@@ -749,6 +749,94 @@ export function emptyGlobalReaderPrefs(): GlobalReaderPrefs {
 }
 
 /* ------------------------------------------------------------------ *
+ * 十一之二、各实体的默认值工厂（**唯一来源**）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 为什么要有这些工厂：服务端 REST 端点/前端迁移期会收到**不完整**的对象，
+ * 需要在缺字段时补默认值。若在端点里手写字面量，默认值就会分散到多处漂移
+ * （本文件已锁字段数，但**默认值漂移**是另一类更隐蔽的 bug）。
+ * 因此：**新建对象一律用工厂**，不要在业务代码里手写 `{ time: Date.now(), ... }`。
+ */
+
+/** {@link Bookmark} 默认值（`Bookmark.kt:14-24`） */
+export function emptyBookmark(now: number = Date.now()): Bookmark {
+  return {
+    time: now,
+    bookName: '',
+    bookAuthor: '',
+    chapterIndex: 0,
+    chapterPos: 0,
+    chapterName: '',
+    bookText: '',
+    content: '',
+  };
+}
+
+/** {@link BookHighlight} 默认值（`BookHighlight.kt:20-38`；注意 `layoutTitleLength` 是 -1 哨兵） */
+export function emptyBookHighlight(now: number = Date.now()): BookHighlight {
+  return {
+    time: now,
+    bookUrl: '',
+    chapterUrl: '',
+    bookName: '',
+    bookAuthor: '',
+    chapterIndex: 0,
+    chapterPos: 0,
+    chapterPosEnd: 0,
+    layoutTitleLength: UNKNOWN_TITLE_LENGTH,
+    chapterName: '',
+    bookText: '',
+    style: '',
+    note: '',
+  };
+}
+
+/** {@link ReplaceRule} 默认值（`ReplaceRule.kt:26-65`；`order` 默认 `Int.MIN_VALUE`） */
+export function emptyReplaceRule(id: number = Date.now()): ReplaceRule {
+  return {
+    id,
+    name: '',
+    group: null,
+    pattern: '',
+    replacement: '',
+    scope: null,
+    scopeTitle: false,
+    scopeSource: false,
+    scopeContent: true,
+    excludeScope: null,
+    isEnabled: true,
+    isRegex: true,
+    timeoutMillisecond: 3000,
+    order: REPLACE_RULE_ORDER_DEFAULT,
+  };
+}
+
+/** {@link BookGroup} 默认值（`BookGroup.kt:15-30`；`bookSort = -1` 表示跟随全局） */
+export function emptyBookGroup(groupId: number = 1, groupName = ''): BookGroup {
+  return {
+    groupId,
+    groupName,
+    cover: null,
+    order: 0,
+    enableRefresh: true,
+    show: true,
+    bookSort: -1,
+    onlyUpdateRead: false,
+  };
+}
+
+/** {@link ReadRecord} 默认值（`ReadRecord.kt:9-21`） */
+export function emptyReadRecord(deviceId: string, bookName: string, now: number = Date.now()): ReadRecord {
+  return { deviceId, bookName, author: '', readTime: 0, lastRead: now };
+}
+
+/** {@link CacheEntry} 默认值（`Cache.kt:8-13`；`deadline = 0` 表示永不过期） */
+export function emptyCacheEntry(key: string, value: string | null = null, deadline = 0): CacheEntry {
+  return { key, value, deadline };
+}
+
+/* ------------------------------------------------------------------ *
  * 十二、与现状（localStorage）的映射与待决策
  * ------------------------------------------------------------------ */
 

@@ -24,8 +24,14 @@ import {
   WEBDAV_TAG,
   displayCover,
   displayIntro,
+  emptyBookmark,
+  emptyBookHighlight,
+  emptyBookGroup,
   emptyBookReadConfig,
+  emptyCacheEntry,
   emptyGlobalReaderPrefs,
+  emptyReadRecord,
+  emptyReplaceRule,
   emptyShelfBook,
   emptyShelfChapter,
   highlightBodyPos,
@@ -224,6 +230,43 @@ test('ChineseConvertType：1=繁转简 2=简转繁（BookChapter.kt:131-136）',
   assert.equal(ChineseConvertType.none, 0);
   assert.equal(ChineseConvertType.t2s, 1);
   assert.equal(ChineseConvertType.s2t, 2);
+});
+
+test('默认值工厂：字段数与关键默认值（与接口一一对应）', () => {
+  for (const [name, obj, count] of [
+    ['emptyShelfBook', emptyShelfBook(0), 34],
+    ['emptyBookReadConfig', emptyBookReadConfig(), 19],
+    ['emptyShelfChapter', emptyShelfChapter(), 17],
+    ['emptyBookmark', emptyBookmark(0), 8],
+    ['emptyBookHighlight', emptyBookHighlight(0), 13],
+    ['emptyReplaceRule', emptyReplaceRule(1), 14],
+    ['emptyBookGroup', emptyBookGroup(1), 8],
+    ['emptyReadRecord', emptyReadRecord('d', 'b', 0), 5],
+    ['emptyCacheEntry', emptyCacheEntry('k'), 3],
+    ['emptyGlobalReaderPrefs', emptyGlobalReaderPrefs(), 8],
+  ] as const) {
+    assert.equal(Object.keys(obj).length, count, `${name} 字段数`);
+  }
+
+  // 关键默认值：这几个一旦漂移就会造成"用户数据看着有、其实不对"
+  assert.equal(emptyBookmark(7).time, 7, '可为测试注入时间');
+  assert.equal(emptyBookmark(0).content, '', '书签备注默认空串（不是 null）');
+  assert.equal(
+    emptyBookHighlight(0).layoutTitleLength,
+    UNKNOWN_TITLE_LENGTH,
+    '高亮 layoutTitleLength 默认必须是 -1 哨兵，不能是 0',
+  );
+  assert.equal(emptyReplaceRule(9).order, REPLACE_RULE_ORDER_DEFAULT, 'ReplaceRule.order 默认 Int.MIN_VALUE');
+  assert.equal(emptyReplaceRule(9).scopeContent, true, '净化默认作用于正文');
+  assert.equal(emptyReplaceRule(9).isRegex, true, '净化默认按正则');
+  assert.equal(emptyReplaceRule(9).timeoutMillisecond, 3000);
+  assert.equal(emptyReplaceRule(9).id, 9, 'id 由调用方给');
+  assert.equal(emptyBookGroup(3).bookSort, -1, 'bookSort=-1 表示跟随全局');
+  assert.equal(emptyBookGroup(3).enableRefresh, true);
+  assert.equal(emptyBookGroup(3).onlyUpdateRead, false);
+  assert.equal(emptyReadRecord('dev', 'book', 5).readTime, 0, '新记录时长为 0');
+  assert.equal(emptyCacheEntry('k').deadline, 0, 'deadline=0 表示永不过期');
+  assert.equal(emptyCacheEntry('k').value, null);
 });
 
 test('GlobalReaderPrefs 默认值（AppConfig/ReadBookConfig 出处见契约注释）', () => {

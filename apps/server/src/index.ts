@@ -10,6 +10,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
+import type { FastifyReply } from 'fastify';
 import { EngineHub } from '@yuedu/facade';
 import { LegadoEngine } from '@yuedu/engine-legado';
 import { classifyLoginUrl } from '@yuedu/engine-legado';
@@ -18,8 +19,33 @@ import { DemoEngine } from './demo-engine';
 import { openLoginWindow, harvestLoginCookies, loginWindowStatus, closeLoginWindow, closeAllLoginWindows } from './browser-login';
 import { createLayeredRenderer } from './renderer';
 import { SourceOverlay } from './source-overlay';
-import type { EngineAction, UnifiedRequest, EngineEvent, UserDataStore } from '@yuedu/core';
-import { createWorkerSandboxPool, createFileKeyValueStore, harvestHosts, openUserStore, createBlobStore } from '@yuedu/core';
+import type {
+  EngineAction,
+  UnifiedRequest,
+  EngineEvent,
+  UserDataStore,
+  ShelfBook,
+  ShelfChapter,
+  Bookmark,
+  BookHighlight,
+  ReplaceRule,
+  BookGroup,
+  BookshelfSort,
+  ProgressPatch,
+} from '@yuedu/core';
+import {
+  createWorkerSandboxPool,
+  createFileKeyValueStore,
+  harvestHosts,
+  openUserStore,
+  createBlobStore,
+  emptyShelfBook,
+  emptyShelfChapter,
+  emptyBookmark,
+  emptyBookHighlight,
+  emptyReplaceRule,
+  emptyBookGroup,
+} from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 
 // 桌面 bundle 中 import.meta.url 会被 esbuild 替换为 __filename（裸路径，非 file URL）→ 双形态兼容；
@@ -269,6 +295,402 @@ app.get('/api/user/_health', async (_req, reply) => {
     // 打不开存储时如实上报，而不是让端点 500 掉
     return reply.code(503).send({ error: 'USER_STORE_UNAVAILABLE', detail: String(e instanceof Error ? e.message : e) });
   }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Phase 1.3 · 用户数据 REST（/api/user/*）
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// ## 两条刻意的设计选择（别改成"更 RESTful"的样子）
+// 1. **标识一律走 query/body，不用路径参数**（`?bookUrl=` 而不是 `/books/:bookUrl`）。
+//    因为 `bookUrl` 里含 `/` `:` `?`，当路径参数会破坏路由 —— 项目在「源 id」上踩过同一个坑
+//    （见 `safeSourceId`）。用户数据的身份不该为了 URL 好看而被改写。
+// 2. **写端点接受"不完整对象"，缺字段用契约层的工厂补默认值**：前端迁移期（1.4）会分批发送，
+//    严格要求全字段只会把复杂度推给调用方。补默认值一律用 `emptyXxx()`，**不在端点里手写字面量**
+//    （否则默认值会分散到多处漂移）。
+//
+// ## 为后续 WebDAV 留的余地
+// `/api/user/snapshot` 可一次导出全部用户数据（元数据级；`includeChapters=1` 才带目录），
+// 打包上传/换设备恢复都走它，不需要新增协议。
+
+/** 去掉值为 `undefined` 的键：否则会把契约默认值覆盖成 undefined（SQLite 不接受 undefined 绑定） */
+function stripUndefined<T extends Record<string, unknown>>(o: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(o)) if (v !== undefined) out[k] = v;
+  return out as T;
+}
+
+/** 取用户数据存储；不可用时回 503 并返回 null（避免每个端点重复 try/catch） */
+async function userStoreOr503(reply: FastifyReply): Promise<UserDataStore | null> {
+  try {
+    const { store, degraded } = await userStoreReady;
+    // 降级（JSON 回落实现）对调用方是重要信息：性能差一个数量级，暴露在响应头里便于排查
+    if (degraded) reply.header('x-yuedu-user-store-degraded', '1');
+    return store;
+  } catch (e) {
+    void reply.code(503).send({
+      error: 'USER_STORE_UNAVAILABLE',
+      detail: String(e instanceof Error ? e.message : e),
+    });
+    return null;
+  }
+}
+
+/** 查询参数里的数字（位掩码/分页用同一种"缺省即 undefined"语义） */
+function qNum(v: string | undefined): number | undefined {
+  if (v === undefined || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+const BOOK_SORTS: readonly BookshelfSort[] = ['lastRead', 'manual', 'name', 'author', 'latestChapter', 'updateTime'];
+function qSort(v: string | undefined): BookshelfSort | undefined {
+  return v && (BOOK_SORTS as readonly string[]).includes(v) ? (v as BookshelfSort) : undefined;
+}
+
+/* ---------------- 书架 ---------------- */
+
+app.get<{ Querystring: { group?: string; type?: string; search?: string; sort?: string; limit?: string; offset?: string } }>(
+  '/api/user/books',
+  async (req, reply) => {
+    const store = await userStoreOr503(reply);
+    if (!store) return;
+    return store.listBooks({
+      ...(qNum(req.query.group) === undefined ? {} : { group: qNum(req.query.group)! }),
+      ...(qNum(req.query.type) === undefined ? {} : { type: qNum(req.query.type)! }),
+      ...(req.query.search ? { search: req.query.search } : {}),
+      ...(qSort(req.query.sort) ? { sort: qSort(req.query.sort)! } : {}),
+      ...(qNum(req.query.limit) === undefined ? {} : { limit: qNum(req.query.limit)! }),
+      ...(qNum(req.query.offset) === undefined ? {} : { offset: qNum(req.query.offset)! }),
+    });
+  },
+);
+
+app.get<{ Querystring: { bookUrl?: string } }>('/api/user/books/one', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const bookUrl = req.query.bookUrl ?? '';
+  if (!bookUrl) return reply.code(400).send({ error: 'BOOK_URL_REQUIRED' });
+  const book = await store.getBook(bookUrl);
+  if (!book) return reply.code(404).send({ error: 'BOOK_NOT_FOUND' });
+  return book;
+});
+
+app.put<{ Body: Partial<ShelfBook> }>('/api/user/books', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const body = stripUndefined((req.body ?? {}) as Record<string, unknown>);
+  if (typeof body['bookUrl'] !== 'string' || body['bookUrl'] === '') {
+    return reply.code(400).send({ error: 'BOOK_URL_REQUIRED' });
+  }
+  // 缺字段用契约默认值补齐（`emptyShelfBook` 是默认值的唯一来源）
+  const book: ShelfBook = { ...emptyShelfBook(), ...(body as Partial<ShelfBook>) };
+  await store.upsertBook(book);
+  return { ok: true, bookUrl: book.bookUrl };
+});
+
+app.post<{ Body: { books?: Partial<ShelfBook>[] } }>('/api/user/books/batch', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const raw = Array.isArray(req.body?.books) ? req.body.books : [];
+  const books: ShelfBook[] = [];
+  const skipped: number[] = [];
+  raw.forEach((it, i) => {
+    const merged = { ...emptyShelfBook(), ...stripUndefined((it ?? {}) as Record<string, unknown>) } as ShelfBook;
+    if (!merged.bookUrl) skipped.push(i);
+    else books.push(merged);
+  });
+  const res = await store.upsertBooks(books);
+  return { ok: true, ...res, skipped };
+});
+
+app.delete<{ Querystring: { bookUrl?: string } }>('/api/user/books', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const bookUrl = req.query.bookUrl ?? '';
+  if (!bookUrl) return reply.code(400).send({ error: 'BOOK_URL_REQUIRED' });
+  // 目录随外键级联删除（JSON 回落实现里是手写的等价物）
+  return { ok: await store.deleteBook(bookUrl), bookUrl };
+});
+
+/** 高频轻量端点：只更新 6 个进度字段，不整本重写（阅读时每次翻章都会打） */
+app.put<{ Body: { bookUrl?: string } & Partial<ProgressPatch> }>('/api/user/books/progress', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const b = req.body ?? {};
+  if (!b.bookUrl) return reply.code(400).send({ error: 'BOOK_URL_REQUIRED' });
+  if (typeof b.durChapterIndex !== 'number' || typeof b.durChapterPos !== 'number') {
+    return reply.code(400).send({ error: 'PROGRESS_FIELDS_REQUIRED', detail: '需要 durChapterIndex 与 durChapterPos' });
+  }
+  const patch = stripUndefined({
+    durChapterIndex: b.durChapterIndex,
+    durChapterPos: b.durChapterPos,
+    durChapterTime: b.durChapterTime,
+    durChapterTitle: b.durChapterTitle,
+    durVolumeIndex: b.durVolumeIndex,
+    chapterInVolumeIndex: b.chapterInVolumeIndex,
+  }) as ProgressPatch;
+  const ok = await store.saveProgress(b.bookUrl, patch);
+  if (!ok) return reply.code(404).send({ error: 'BOOK_NOT_FOUND' });
+  return { ok: true };
+});
+
+/* ---------------- 目录 ---------------- */
+
+app.get<{ Querystring: { bookUrl?: string } }>('/api/user/chapters', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const bookUrl = req.query.bookUrl ?? '';
+  if (!bookUrl) return reply.code(400).send({ error: 'BOOK_URL_REQUIRED' });
+  const chapters = await store.listChapters(bookUrl);
+  return { total: chapters.length, chapters };
+});
+
+app.put<{ Body: { bookUrl?: string; chapters?: Partial<ShelfChapter>[] } }>('/api/user/chapters', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const bookUrl = req.body?.bookUrl ?? '';
+  if (!bookUrl) return reply.code(400).send({ error: 'BOOK_URL_REQUIRED' });
+  const raw = Array.isArray(req.body?.chapters) ? req.body.chapters : [];
+  // 全量替换语义：index 缺省按数组顺序补，避免 (bookUrl,index) 唯一约束撞车
+  const chapters: ShelfChapter[] = raw.map((c, i) => {
+    const merged = { ...emptyShelfChapter(bookUrl, i), ...stripUndefined((c ?? {}) as Record<string, unknown>) } as ShelfChapter;
+    return { ...merged, bookUrl };
+  });
+  const res = await store.replaceChapters(bookUrl, chapters);
+  return { ok: true, bookUrl, ...res };
+});
+
+app.post<{ Body: { chapters?: Partial<ShelfChapter>[] } }>('/api/user/chapters/batch', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const raw = Array.isArray(req.body?.chapters) ? req.body.chapters : [];
+  const chapters: ShelfChapter[] = [];
+  const skipped: number[] = [];
+  raw.forEach((c, i) => {
+    const merged = { ...emptyShelfChapter(), ...stripUndefined((c ?? {}) as Record<string, unknown>) } as ShelfChapter;
+    if (!merged.bookUrl || !merged.url) skipped.push(i);
+    else chapters.push(merged);
+  });
+  const res = await store.upsertChapters(chapters);
+  return { ok: true, ...res, skipped };
+});
+
+/* ---------------- 书签 ---------------- */
+
+app.get<{ Querystring: { bookName?: string } }>('/api/user/bookmarks', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const list = await store.listBookmarks(req.query.bookName);
+  return { total: list.length, bookmarks: list };
+});
+
+app.put<{ Body: Partial<Bookmark> }>('/api/user/bookmarks', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const b = stripUndefined((req.body ?? {}) as Record<string, unknown>);
+  if (typeof b['time'] !== 'number') return reply.code(400).send({ error: 'TIME_REQUIRED' });
+  const mark: Bookmark = { ...emptyBookmark(b['time'] as number), ...(b as Partial<Bookmark>) };
+  await store.upsertBookmark(mark);
+  return { ok: true, time: mark.time };
+});
+
+app.delete<{ Querystring: { time?: string } }>('/api/user/bookmarks', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const time = qNum(req.query.time);
+  if (time === undefined) return reply.code(400).send({ error: 'TIME_REQUIRED' });
+  return { ok: await store.deleteBookmark(time), time };
+});
+
+/* ---------------- 高亮/笔记 ---------------- */
+
+app.get<{ Querystring: { bookUrl?: string } }>('/api/user/highlights', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const list = await store.listHighlights(req.query.bookUrl);
+  return { total: list.length, highlights: list };
+});
+
+app.put<{ Body: Partial<BookHighlight> }>('/api/user/highlights', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const b = stripUndefined((req.body ?? {}) as Record<string, unknown>);
+  if (typeof b['time'] !== 'number') return reply.code(400).send({ error: 'TIME_REQUIRED' });
+  const h: BookHighlight = { ...emptyBookHighlight(b['time'] as number), ...(b as Partial<BookHighlight>) };
+  await store.upsertHighlight(h);
+  return { ok: true, time: h.time };
+});
+
+app.delete<{ Querystring: { time?: string } }>('/api/user/highlights', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const time = qNum(req.query.time);
+  if (time === undefined) return reply.code(400).send({ error: 'TIME_REQUIRED' });
+  return { ok: await store.deleteHighlight(time), time };
+});
+
+/* ---------------- 净化规则 ---------------- */
+
+app.get('/api/user/replace-rules', async (_req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const list = await store.listReplaceRules();
+  return { total: list.length, rules: list };
+});
+
+app.put<{ Body: Partial<ReplaceRule> }>('/api/user/replace-rules', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const b = stripUndefined((req.body ?? {}) as Record<string, unknown>);
+  const id = typeof b['id'] === 'number' ? (b['id'] as number) : Date.now();
+  const rule: ReplaceRule = { ...emptyReplaceRule(id), ...(b as Partial<ReplaceRule>), id };
+  await store.upsertReplaceRule(rule);
+  return { ok: true, id: rule.id };
+});
+
+app.delete<{ Querystring: { id?: string } }>('/api/user/replace-rules', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const id = qNum(req.query.id);
+  if (id === undefined) return reply.code(400).send({ error: 'ID_REQUIRED' });
+  return { ok: await store.deleteReplaceRule(id), id };
+});
+
+/* ---------------- 分组 ---------------- */
+
+app.get('/api/user/groups', async (_req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const list = await store.listBookGroups();
+  return { total: list.length, groups: list };
+});
+
+app.put<{ Body: Partial<BookGroup> }>('/api/user/groups', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const b = stripUndefined((req.body ?? {}) as Record<string, unknown>);
+  if (typeof b['groupId'] !== 'number') return reply.code(400).send({ error: 'GROUP_ID_REQUIRED' });
+  const g: BookGroup = {
+    ...emptyBookGroup(b['groupId'] as number),
+    ...(b as Partial<BookGroup>),
+    groupId: b['groupId'] as number,
+  };
+  await store.upsertBookGroup(g);
+  return { ok: true, groupId: g.groupId };
+});
+
+app.delete<{ Querystring: { groupId?: string } }>('/api/user/groups', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const groupId = qNum(req.query.groupId);
+  if (groupId === undefined) return reply.code(400).send({ error: 'GROUP_ID_REQUIRED' });
+  return { ok: await store.deleteBookGroup(groupId), groupId };
+});
+
+/* ---------------- 阅读时长 ---------------- */
+
+app.get<{ Querystring: { aggregate?: string } }>('/api/user/read-records', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  // aggregate=1 → 跨设备按书名合并（对应 Legado `ReadRecordShow`）
+  if (req.query.aggregate === '1' || req.query.aggregate === 'true') {
+    const shows = await store.listReadRecordShows();
+    return { total: shows.length, records: shows };
+  }
+  const list = await store.listReadRecords();
+  return { total: list.length, records: list };
+});
+
+app.post<{ Body: { bookName?: string; deltaMs?: number; author?: string; deviceId?: string } }>(
+  '/api/user/read-time',
+  async (req, reply) => {
+    const store = await userStoreOr503(reply);
+    if (!store) return;
+    const b = req.body ?? {};
+    if (!b.bookName) return reply.code(400).send({ error: 'BOOK_NAME_REQUIRED' });
+    if (typeof b.deltaMs !== 'number' || b.deltaMs < 0) {
+      return reply.code(400).send({ error: 'DELTA_MS_REQUIRED', detail: 'deltaMs 必须是非负数' });
+    }
+    // 自托管单用户场景：默认 deviceId = 'local'。
+    // 保留该字段是为了将来多设备同步时能按 Legado 语义聚合（D2 决策：主键是 (deviceId, bookName)）。
+    await store.addReadTime(b.deviceId ?? 'local', b.bookName, b.deltaMs, b.author);
+    return { ok: true };
+  },
+);
+
+/* ---------------- 全局阅读偏好 ---------------- */
+
+app.get('/api/user/prefs', async (_req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  return store.getReaderPrefs();
+});
+
+app.patch<{ Body: Record<string, unknown> }>('/api/user/prefs', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const patch = stripUndefined(req.body ?? {});
+  // 合并式写入：只覆盖传来的字段（契约默认值由 store 侧补）
+  const next = await store.setReaderPrefs(patch as never);
+  return next;
+});
+
+/* ---------------- KV 缓存（带 TTL） ---------------- */
+
+app.get<{ Querystring: { prefix?: string } }>('/api/user/cache', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const list = await store.cacheList(req.query.prefix);
+  return { total: list.length, entries: list };
+});
+
+app.put<{ Body: { key?: string; value?: string | null; ttlMs?: number } }>('/api/user/cache', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const b = req.body ?? {};
+  if (!b.key) return reply.code(400).send({ error: 'KEY_REQUIRED' });
+  await store.cacheSet(b.key, b.value ?? null, b.ttlMs);
+  return { ok: true, key: b.key };
+});
+
+app.delete<{ Querystring: { key?: string } }>('/api/user/cache', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const key = req.query.key ?? '';
+  if (!key) return reply.code(400).send({ error: 'KEY_REQUIRED' });
+  return { ok: await store.cacheDelete(key), key };
+});
+
+app.post('/api/user/cache/sweep', async (_req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  return { ok: true, removed: await store.cacheSweep() };
+});
+
+/* ---------------- 快照（WebDAV / 换设备恢复的载体） ---------------- */
+
+app.get<{ Querystring: { includeChapters?: string } }>('/api/user/snapshot', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const books = await store.listBooks();
+  const withChapters = req.query.includeChapters === '1' || req.query.includeChapters === 'true';
+  const chapters: Record<string, ShelfChapter[]> = {};
+  if (withChapters) {
+    for (const b of books) chapters[b.bookUrl] = await store.listChapters(b.bookUrl);
+  }
+  return {
+    version: 1,
+    exportedAt: Date.now(),
+    books,
+    ...(withChapters ? { chapters } : {}),
+    bookmarks: await store.listBookmarks(),
+    highlights: await store.listHighlights(),
+    replaceRules: await store.listReplaceRules(),
+    bookGroups: await store.listBookGroups(),
+    readRecords: await store.listReadRecords(),
+    prefs: await store.getReaderPrefs(),
+  };
 });
 
 // 列出已导入源
