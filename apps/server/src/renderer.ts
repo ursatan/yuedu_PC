@@ -1,0 +1,255 @@
+/**
+ * WebView 替代方案（分层渲染器）——回答「webview 依赖的字段在 web/服务端怎么办」。
+ *
+ * Legado 里依赖 Android WebView 的能力与我们的分层替代：
+ *  ① `java.webView(url)` / `java.startBrowserAwait(url)` / `java.startBrowser(url)`
+ *     —— 取「JS 执行后的 DOM」：**L2 无头 Chromium 可完整覆盖**
+ *  ② `ContentRule.webJs` / URL 尾巴 `,{"webJs":"…"}`（AnalyzeUrl.kt:483 `javaScript = webJs ?: jsStr`）
+ *     —— 需在页面里注入 JS 并取返回值：L3（CDP）或 L4（桌面桥）
+ *  ③ `ContentRule.sourceRegex`（BackstageWebView.kt:343 `onLoadResource` 命中正则 → 取该资源 URL）
+ *     —— 需子资源拦截：L3/L4；L2 退化为「在渲染后的 HTML 里正则找 URL」
+ *  ④ `callBackJs`（eventListener 事件回调，如验证码/登录回调）—— 需真实交互：仅 L4
+ *  ⑤ `payAction`（购买页操作）—— 不实现（属用户交互）
+ *
+ * 分层（按可用性自动选择，全部失败再静态抓取兜底）：
+ *  L1 静态抓取           —— 无依赖（原有行为）
+ *  L2 无头 Chromium      —— 零 npm 依赖：调用本机 Chrome/Edge/Chromium `--dump-dom`
+ *  L3 CDP 渲染（可选）    —— 装了 playwright-core / puppeteer-core 且给到浏览器可执行文件时启用，
+ *                           支持 js 注入 / 子资源拦截（sourceRegex）
+ *  L4 桌面 WebViewProvider 桥 —— 桌面端注册渲染口（/api/internal/renderer），最忠实
+ *  R  远端渲染服务        —— `YUEDU_RENDER_URL`（自建 browserless/puppeteer 服务）
+ */
+import { execFile } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { buildDumpDomArgs, findChromium } from '@yuedu/core';
+
+export interface RenderRequest {
+  /** 在页面里注入执行的 JS（Legado webJs / jsStr）——仅 L3/L4 支持 */
+  js?: string;
+  /** 子资源 URL 正则（Legado sourceRegex）——L3 走拦截；L2 退化为在渲染后 HTML 里匹配 */
+  sourceRegex?: string;
+  /** 额外等待（毫秒）——L2 用 --virtual-time-budget 近似 */
+  delayMs?: number;
+  /** 附加请求头（L3/L4 支持） */
+  headers?: Record<string, string>;
+}
+
+export interface WebRenderer {
+  (url: string, opts?: RenderRequest): Promise<string>;
+  /** 当前生效的渲染层（用于诊断/trace） */
+  readonly layer: () => string;
+}
+
+const DEFAULT_TIMEOUT_MS = 25_000;
+
+/** L2：无头 Chromium `--dump-dom`（零依赖，覆盖「取渲染后 DOM」这一最大类需求） */
+async function renderWithChromium(exe: string, url: string, req: RenderRequest): Promise<string> {
+  const profile = mkdtempSync(join(tmpdir(), 'yuedu-cr-'));
+  const args = [
+    // delayMs 在 dump-dom 层不支持（见 core/net/render.ts 说明）——需要等待请走 L3 CDP
+    ...buildDumpDomArgs(exe, { profileDir: profile }),
+    url,
+  ];
+  try {
+    const html = await new Promise<string>((resolve, reject) => {
+      execFile(exe, args, { encoding: 'utf-8', maxBuffer: 64 * 1024 * 1024, timeout: DEFAULT_TIMEOUT_MS, windowsHide: true }, (err, stdout) => {
+        if (err && !stdout) reject(err);
+        else resolve(String(stdout ?? ''));
+      });
+    });
+    // sourceRegex 退化：dump 出来的 DOM 里找匹配的绝对 URL
+    if (req.sourceRegex) {
+      const m = new RegExp(req.sourceRegex).exec(html);
+      if (m) return m[0];
+    }
+    return html;
+  } finally {
+    try {
+      rmSync(profile, { recursive: true, force: true });
+    } catch {
+      /* Windows 句柄占用时忽略 */
+    }
+  }
+}
+
+/** L3：CDP 渲染（可选依赖；装了才启用。支持 js 注入与子资源拦截） */
+async function loadCdpDriver(): Promise<null | {
+  render: (url: string, req: RenderRequest, exe: string | null) => Promise<string>;
+}> {
+  const require = createRequire(import.meta.url);
+  const pick = (names: string[]): string | null => {
+    for (const n of names) {
+      try {
+        require.resolve(n);
+        return n;
+      } catch {
+        /* 未安装 */
+      }
+    }
+    return null;
+  };
+  const mod = pick(['playwright-core', 'playwright', 'puppeteer-core', 'puppeteer']);
+  if (!mod) return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const lib: any = require(mod);
+    return {
+      async render(url, req, exe) {
+        const isPw = mod.includes('playwright');
+        const timeout = DEFAULT_TIMEOUT_MS;
+        if (isPw) {
+          const browser = await lib.chromium.launch(exe ? { executablePath: exe } : {});
+          try {
+            const page = await browser.newPage();
+            const hit: { url?: string } = {};
+            if (req.sourceRegex) {
+              page.on('request', (r: { url: () => string }) => {
+                const u = r.url();
+                if (!hit.url && new RegExp(req.sourceRegex as string).test(u)) hit.url = u;
+              });
+            }
+            await page.goto(url, { waitUntil: 'load', timeout });
+            if (req.js) {
+              const ret = await page.evaluate(req.js).catch(() => '');
+              if (ret) return typeof ret === 'string' ? ret : JSON.stringify(ret);
+            }
+            if (req.delayMs) await page.waitForTimeout(req.delayMs);
+            if (req.sourceRegex) return hit.url ?? '';
+            return await page.content();
+          } finally {
+            await browser.close();
+          }
+        }
+        const browser = await lib.launch(exe ? { executablePath: exe, headless: 'new' } : { headless: 'new' });
+        try {
+          const page = await browser.newPage();
+          if (req.headers) await page.setExtraHTTPHeaders?.(req.headers);
+          const hit: { url?: string } = {};
+          if (req.sourceRegex) {
+            page.on('request', (r: { url: () => string }) => {
+              const u = r.url();
+              if (!hit.url && new RegExp(req.sourceRegex as string).test(u)) hit.url = u;
+            });
+          }
+          await page.goto(url, { waitUntil: 'load', timeout });
+          if (req.js) {
+            const ret = await page.evaluate(req.js).catch(() => '');
+            if (ret) return typeof ret === 'string' ? ret : JSON.stringify(ret);
+          }
+          if (req.delayMs) await new Promise((r) => setTimeout(r, req.delayMs));
+          if (req.sourceRegex) return hit.url ?? '';
+          return await page.content();
+        } finally {
+          await browser.close();
+        }
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 静态抓取（L1 兜底；也是所有渲染层失败时的最后退路） */
+async function fetchStatic(url: string, req: RenderRequest): Promise<string> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 15_000);
+  try {
+    const r = await fetch(url, { headers: req.headers, redirect: 'follow', signal: ctrl.signal });
+    return r.ok ? await r.text() : '';
+  } catch {
+    return '';
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+export interface RendererOptions {
+  /** 桌面端注册的渲染桥端口（行时注册会覆盖） */
+  bridgePort?: () => number;
+}
+
+/** 组装分层渲染器（返回的函数签名与 hub 的 webRenderer 兼容，额外接受 RenderRequest） */
+export function createLayeredRenderer(opts: RendererOptions = {}): WebRenderer {
+  const chromium = findChromium();
+  // 桌面桥端口由运行时注册（/api/internal/renderer）
+  const bridgePort = opts.bridgePort ?? (() => Number(process.env.YUEDU_RENDER_PORT ?? 0));
+  const remoteUrl = (process.env.YUEDU_RENDER_URL ?? '').trim();
+
+  const render = async (url: string, req: RenderRequest = {}): Promise<string> => {
+    // R：远端渲染服务（自建 browserless / puppeteer 服务）
+    if (remoteUrl) {
+      try {
+        const r = await fetch(remoteUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ url, ...req }),
+          signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+        });
+        if (r.ok) {
+          const text = await r.text();
+          if (text) return text;
+        }
+      } catch {
+        /* 落到下一层 */
+      }
+    }
+    // L4：桌面 WebViewProvider 桥
+    const port = bridgePort();
+    if (port > 0) {
+      try {
+        const qs = new URLSearchParams({ url });
+        if (req.js) qs.set('js', req.js);
+        if (req.sourceRegex) qs.set('sourceRegex', req.sourceRegex);
+        const r = await fetch(`http://127.0.0.1:${port}/render?${qs.toString()}`, {
+          signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+        });
+        if (r.ok) {
+          const text = await r.text();
+          if (text) return text;
+        }
+      } catch {
+        /* 落到下一层 */
+      }
+    }
+    // L3：CDP 渲染（可选依赖）
+    if (req.js || req.sourceRegex) {
+      const cdp = await loadCdpDriver();
+      if (cdp) {
+        try {
+          const out = await cdp.render(url, req, chromium);
+          if (out) return out;
+        } catch {
+          /* 落到下一层 */
+        }
+      }
+    }
+    // L2：无头 Chromium dump-dom（零依赖，覆盖绝大多数「取渲染后 DOM」）
+    if (chromium) {
+      try {
+        const out = await renderWithChromium(chromium, url, req);
+        if (out) return out;
+      } catch {
+        /* 落到静态 */
+      }
+    }
+    // L1：静态抓取
+    return fetchStatic(url, req);
+  };
+
+  const fn = render as WebRenderer;
+  Object.defineProperty(fn, 'layer', {
+    value: () =>
+      [
+        remoteUrl ? 'R:远端' : '',
+        bridgePort() > 0 ? 'L4:桌面桥' : '',
+        chromium ? `L2:无头(${chromium.split(/[\\/]/).slice(-2).join('/')})` : '',
+        'L1:静态',
+      ]
+        .filter(Boolean)
+        .join(' + '),
+  });
+  return fn;
+}

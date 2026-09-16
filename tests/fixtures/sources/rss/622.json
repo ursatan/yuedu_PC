@@ -1,0 +1,22 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "header": "{\n\t\"User-Agent\": \"Mozilla/5.0 (Linux; Android 9) Mobile Safari/537.36\",\"referer\": \"{{baseUrl}}\"\n\t}",
+  "lastUpdateTime": 1763601820439,
+  "loadWithBaseUrl": true,
+  "preload": false,
+  "ruleArticles": "class.download-card fade-in",
+  "ruleLink": "a@href",
+  "rulePubDate": "p@text",
+  "ruleTitle": "h3@text",
+  "showWebLog": false,
+  "singleUrl": false,
+  "sortUrl": "阅读Σ::/c/legado.html#download",
+  "sourceIcon": "https://gitee.com/lyc486/yuedu/raw/master/favicon.svg",
+  "sourceName": "阅读Σ 阅读Sigma版本",
+  "sourceUrl": "https://loyc.xyz/",
+  "type": 0
+}

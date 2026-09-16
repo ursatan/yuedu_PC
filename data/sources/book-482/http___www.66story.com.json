@@ -1,0 +1,45 @@
+{
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂,校验失败",
+ "bookSourceName": "⚡📂66小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://www.66story.com",
+ "bookUrlPattern": "http://www.66story.com/index.php/book/info/.*",
+ "customButton": false,
+ "customOrder": 125,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": false,
+ "eventListener": false,
+ "exploreScreen": "",
+ "header": "{\n\t\"User-Agent\":\"Mozilla/5.0 (Linux; Android 9) Mobile Safari/537.36\",\"referer\":\"{{baseUrl}}\"\n\t}",
+ "lastUpdateTime": 1787216065959,
+ "loginUrl": "http://www.66story.com",
+ "respondTime": 400,
+ "ruleBookInfo": {
+  "author": ".story-detail__info@.author@text",
+  "coverUrl": ".novel_info_main@img@src",
+  "intro": ".intro@text",
+  "lastChapter": ".to100@a@text",
+  "name": ".story-detail__info@.title@text"
+ },
+ "ruleContent": {
+  "content": ".chapter-preview@html"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": ".comic-author.0@text",
+  "bookList": ".search-result@.comic-list-item",
+  "bookUrl": ".comic-name@a@href",
+  "coverUrl": "img.0@src",
+  "intro": ".comic-author.1@text",
+  "name": ".comic-name@text"
+ },
+ "ruleToc": {
+  "chapterList": "#j-catalog-datalist@.item",
+  "chapterName": ".title-text@text",
+  "chapterUrl": ".item-link@a@href"
+ },
+ "searchUrl": "/index.php/book/search?key={{key}}",
+ "weight": 2,
+ "bookSourceComment": "//error:搜索目录失效"
+}

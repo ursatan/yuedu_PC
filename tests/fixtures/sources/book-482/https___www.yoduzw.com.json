@@ -1,0 +1,58 @@
+{
+ "bookSourceComment": "登录搜索",
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+ "bookSourceName": "⚡📂有度中文",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.yoduzw.com",
+ "bookUrlPattern": "https://www.yoduzw.com/book/\\d+/?for-search",
+ "customButton": false,
+ "customOrder": 114,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreScreen": "",
+ "exploreUrl": "❀                       经 典 文 学                      ❀::\n传记回忆::/zhuanjihuiyi/{{page}}.html\n杂文随笔::/zawensuibi/{{page}}.html\n经典历史::/jingdianlishi/{{page}}.html\n侦探推理::/zhentantuili/{{page}}.html\n惊悚悬疑::/jingsongxuanyi/{{page}}.html\n网络玄幻::/wangluoxuanhuan/{{page}}.html\n青春都市::/qingchundushi/{{page}}.html\n社会心理::/shehuixinli/{{page}}.html\n经典科幻::/jingdiankehuan/{{page}}.html\n外国小说::/waiguoxiaoshuo/{{page}}.html\n当代小说::/dangdaixiaoshuo/{{page}}.html\n现代小说::/xiandaixiaoshuo/{{page}}.html\n官场小说::/guanchangxiaoshuo/{{page}}.html\n经典武侠::/jingdianwuxia/{{page}}.html\n纪实报告::/jishibaogao/{{page}}.html\n世界历史::/shijielishi/{{page}}.html\n中国历史::/zhongguolishi/{{page}}.html\n科普学习::/kepuxuexi/{{page}}.html\n宗教哲学::/zongjiaozhexue/{{page}}.html\n文学理论::/wenxuelilun/{{page}}.html\n寓言童话::/yuyantonghua/{{page}}.html\n作  品  集::/zuopinji/{{page}}.html\n国学古籍::/guoxueguji/{{page}}.html\n战争军事::/zhanzhengjunshi/{{page}}.html\n政治经济::/zhengzhijingji/{{page}}.html\n古典文学::/gudianwenxue/{{page}}.html\n经典言情::/jingdianyanqing/{{page}}.html\n英文读本::/yingwenduben/{{page}}.html\n日语读物::/riyuduwu/{{page}}.html\n诗歌戏曲::/shigexiqu/{{page}}.html\n❀                       网 络 小 说                      ❀::\n玄    幻::/xuanhuanxiaoshuo/{{page}}.html\n仙    侠::/xianxiaxiaoshuo/{{page}}.html\n都    市::/dushixiaoshuo/{{page}}.html\n武    侠::/wuxiaxiaoshuo/{{page}}.html\n悬    疑::/xuanyixiaoshuo/{{page}}.html\n军    事::/junshixiaoshuo/{{page}}.html\n灵    异::/lingyixiaoshuo/{{page}}.html\n科    幻::/kehuanxiaoshuo/{{page}}.html\n历    史::/lishixiaoshuo/{{page}}.html\n竞    技::/jingjixiaoshuo/{{page}}.html\n穿    越::/chuanyuexiaoshuo/{{page}}.html\n言    情::/yanqingxiaoshuo/{{page}}.html\n网    游::/wangyouxiaoshuo/{{page}}.html\n❀                       轻 小 说 区                      ❀::\n富士见文库::/fushijianwenku/{{page}}.html\nFami通文库::/Famitongwenku/{{page}}.html\n  电击文库  ::/dianjiwenku/{{page}}.html\n  角川文库  ::/jiaochuanwenku/{{page}}.html\n  少女文库  ::/shaonvwenku/{{page}}.html\n  其他文库  ::/qitawenku/{{page}}.html\n   MF文库J  ::/MFwenkuJ/{{page}}.html\n   GA文库   ::/GAwenku/{{page}}.html\n   HJ文库   ::/HJwenku/{{page}}.html\n一迅社::/yixunshe/{{page}}.html\n集英社::/jiyingshe/{{page}}.html\n小学馆::/xiaoxueguan/{{page}}.html\n讲谈社::/jiangtanshe/{{page}}.html",
+ "lastUpdateTime": 1782638401548,
+ "loginUrl": "https://www.yoduzw.com/",
+ "respondTime": 174,
+ "ruleBookInfo": {
+  "author": "class.mb15 ell _tags pt2@tag.span.0@tag.a@text",
+  "coverUrl": "class.cover g_col_4@tag.img@src",
+  "intro": "class.h112 mb15 det-abt lh1d8 c_strong fs16 hm-scroll@tag.p@text",
+  "kind": "class.c_small ml10 vam ml0@text&&\nclass.mb15 ell _tags pt2@tag.span.1@text&&\nclass.mb15 ell _tags pt2@tag.span.2@text",
+  "lastChapter": "class.ell lst-chapter dib vam@text",
+  "name": "class.g_col_8 pr@tag.h1@text",
+  "wordCount": "class.mb15 ell _tags pt2@tag.span.3@text"
+ },
+ "ruleContent": {
+  "content": "class.read-content@tag.p@textNodes##(本章未完)",
+  "nextContentUrl": "class.mlfy_page@tag.a.4@href"
+ },
+ "ruleExplore": {
+  "author": "class.mb5 ell _tags pt2@tag.span.0@text",
+  "bookList": "class.g_row lis-mn j_bookList@tag.li",
+  "bookUrl": "class.lst-item pr lh1d5@tag.a.1@href",
+  "coverUrl": "tag.img@_src",
+  "intro": "class.lst-item pr lh1d5@tag.a.1@text",
+  "kind": "class.mb5 ell _tags pt2@tag.span.1@text||class.mb5 ell _tags pt2@tag.span.2@text",
+  "name": "class.mb5 fs20 f_mbo pt5 oh@text"
+ },
+ "ruleSearch": {
+  "author": "class.c_small db mb5 ell ttc fs14@tag.span.1@text",
+  "bookList": "class.ser-ret@tag.li",
+  "bookUrl": "class.mb5 fs20 f_mbo pt5 ell@tag.a@href",
+  "coverUrl": "tag.img@_src",
+  "intro": "class.fs16 mb10 c_strong g_ells@text",
+  "kind": "class.c_small db mb5 ell ttc fs14@tag.span.2@text",
+  "lastChapter": "class.db mb5 ell ttc fs16@class.vam@tag.a@text",
+  "name": "class.mb5 fs20 f_mbo pt5 ell@tag.a@text"
+ },
+ "ruleToc": {
+  "chapterList": "id.chapterList@tag.li",
+  "chapterName": "class.w33p@tag.span@text",
+  "chapterUrl": "class.w33p@tag.a@href"
+ },
+ "searchUrl": "https://www.yoduzw.com/sa,{\n\"method\": \"POST\",\n\"body\": \"searchkey={{key}}&searchtype=all\"\n}",
+ "weight": 1
+}

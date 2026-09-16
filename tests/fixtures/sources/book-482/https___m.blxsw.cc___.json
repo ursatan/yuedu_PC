@@ -1,0 +1,46 @@
+{
+ "bookSourceComment": "",
+ "bookSourceGroup": "特殊书源 🔞",
+ "bookSourceName": "🔞耽美小说#",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://m.blxsw.cc#🎃",
+ "customButton": false,
+ "customOrder": 283,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "古代架空::/gudaijiakong/index_{{page}}.html\n穿越重生::/chuanyuechongsheng/index_{{page}}.html\n玄幻灵异::/xuanhuanlingyi/index_{{page}}.html\n推理悬疑::/tuilixuanyi/index_{{page}}.html\n网游竞技::/wangyoujingji/index_{{page}}.html\nＢＬ同人::/BLtongren/index_{{page}}.html\nＧＬ百合::/GLbaihe/index_{{page}}.html\n本站推荐::/bztuijian/\n热门排行::/bzremen/\n周排行榜::/bzremenweek/\n月排行榜::/bzremenmonth/",
+ "lastUpdateTime": 0,
+ "respondTime": 6526,
+ "ruleBookInfo": {
+  "kind": "//td[@class='info_text']/text()"
+ },
+ "ruleContent": {
+  "content": "//td[@id='text']/p[position() < last()-1]",
+  "title": "//td/h1/text()"
+ },
+ "ruleExplore": {
+  "author": "//span[1]/text()",
+  "bookList": "//ul/li[@class='book-li']",
+  "bookUrl": "/a/@href",
+  "coverUrl": "@js:\"https://img.bookscdn.com/nocover.jpg\"",
+  "kind": "//span[2]/text()##\\类型：",
+  "lastChapter": "",
+  "name": "/a//h4/text()"
+ },
+ "ruleSearch": {
+  "author": "//h2/span[2]/text()",
+  "bookList": "//h2",
+  "bookUrl": "//h2/a//@href",
+  "coverUrl": "@js:\"https://img.bookscdn.com/nocover.jpg\"",
+  "name": "//h2/a//text()"
+ },
+ "ruleToc": {
+  "chapterList": "//option",
+  "chapterName": "/text()",
+  "chapterUrl": "/@value"
+ },
+ "searchUrl": "/e/search/index.php,{\n\"method\":\"post\",\n\"body\":\"keyboard={{key}}&show=title&tempid=1&tbname=article\"\n}",
+ "weight": 0
+}

@@ -1,0 +1,18 @@
+{
+  "articleStyle": 0,
+  "cacheFirst": false,
+  "customOrder": -10106659,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "lastUpdateTime": 1779288244598,
+  "loadWithBaseUrl": true,
+  "preload": false,
+  "showWebLog": false,
+  "singleUrl": true,
+  "sourceGroup": "-圣灵",
+  "sourceIcon": "http://apiba.top/icon.png",
+  "sourceName": "圣灵聚合-筛选",
+  "sourceUrl": "http://apiba.top/filter.php",
+  "type": 0
+}

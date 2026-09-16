@@ -1,0 +1,413 @@
+/**
+ * 规则切分与模式识别
+ *
+ * 对照源码：
+ *   - AnalyzeRule.splitSourceRule  / 内部类 SourceRule.init   （JS/模式识别）
+ *   - RuleAnalyzer.splitRule                                （&& || %% 平衡组切分）
+ *   - AppPattern.JS_PATTERN / evalPattern                   （<js>/{{}} 切分）
+ *
+ * 关键约束（源码里有，但极易写错）：
+ *   - && || %% 不能破坏 [] / () 内的分隔符（平衡组感知）。
+ *   - <js>...</js> 与 @js: 是 JS 段；其余按前缀/内容识别模式。
+ *   - @put:{...} 在 SourceRule.init 阶段就剥离，键写入 putMap，值稍后作为规则求值。
+ */
+
+import type { RuleMode } from './types';
+
+// <js>...</js> | @js:...   （大小写不敏感，对齐 AppPattern.JS_PATTERN）
+const JS_RE = /<js>([\w\W]*?)<\/js>|@js:([\w\W]*)/gi;
+// @webjs:...（>=5 字符）
+const WEBJS_RE = /@webjs:([\w\W]{5,})/gi;
+// @put:{...}   （对齐 AppPattern.putPattern）
+const PUT_RE = /@put:(\{[^}]+\})/gi;
+// {{...}} 或 @get:{...}   （对齐 AppPattern.evalPattern，带捕获组供复合段用）
+const EVAL_RE = /@get:\{([^}]+)\}|\{\{[\w\W]*?\}\}/gi;
+
+/** 复合段片段（对齐 Legado SourceRule 的 ruleType/ruleParam 拆分） */
+export type RulePiece =
+  | { type: 'text'; value: string }
+  | { type: 'js'; value: string }      // {{expr}}
+  | { type: 'get'; value: string };    // @get:{key}
+// $n 组引用仅在 getStringList 的正则组场景出现，暂不建 piece（text 透传，与 Legado 非 list 回退一致）
+
+export interface Segment {
+  mode: RuleMode;
+  /** 剥离 @CSS:/@@/@XPath:/@Json: 前缀、并去掉 @put 后的规则文本 */
+  rawRule: string;
+  /** @CSS: 模式：整个规则当“最后 @ 之前是 CSS 选择器，之后是属性” */
+  isCss: boolean;
+  putMap: Record<string, string>;
+  /**
+   * M4 复合段片段（对齐 Legado makeUpRule）：存在时整段 mode='Regex'，
+   * 求值 = 依序拼接各片段（文本 / @get 变量 / {{}} JS），再对拼接结果分离 ##。
+   */
+  pieces?: RulePiece[];
+}
+
+/**
+ * 平衡组感知的切分：按 seps 拆分，但 [] () 内的分隔符不生效。
+ * 返回各段 + 组合类型（'&&' | '||' | '%%' | ''）。
+ * 这是 RuleAnalyzer.splitRule 的直译（JS 版用单遍扫描实现其语义）。
+ */
+export function splitRule(rule: string, seps: string[]): { parts: string[]; type: string } {
+  const parts: string[] = [];
+  let cur = '';
+  let depth = 0;
+  let type = '';
+  const n = rule.length;
+  let i = 0;
+  while (i < n) {
+    const c = rule[i] as string;
+    if (c === '[' || c === '(') {
+      depth++;
+      cur += c;
+      i++;
+      continue;
+    }
+    if (c === ']' || c === ')') {
+      depth = Math.max(0, depth - 1);
+      cur += c;
+      i++;
+      continue;
+    }
+    if (depth === 0) {
+      let matched = false;
+      for (const sep of seps) {
+        if (rule.startsWith(sep, i)) {
+          parts.push(cur);
+          cur = '';
+          type = sep;
+          i += sep.length;
+          matched = true;
+          break;
+        }
+      }
+      if (matched) continue;
+    }
+    cur += c;
+    i++;
+  }
+  parts.push(cur.trim());
+  return { parts, type };
+}
+
+/**
+ * 复合段片段化（对齐 Legado splitSourceRule 的 evalMatcher 循环 + splitRegex）：
+ * 字面文本 → text 片段（内嵌 $n 组引用暂以 text 透传）；@get:{k} → get；{{expr}} → js。
+ */
+function buildPieces(rule: string): RulePiece[] {
+  const pieces: RulePiece[] = [];
+  const re = new RegExp(EVAL_RE.source, 'gi');
+  let start = 0;
+  let m: RegExpExecArray | null;
+  const addText = (s: string) => {
+    if (s) pieces.push({ type: 'text', value: s });
+  };
+  while ((m = re.exec(rule))) {
+    if ((m.index ?? 0) > start) addText(rule.slice(start, m.index));
+    if (m[1] !== undefined) pieces.push({ type: 'get', value: m[1] });
+    else pieces.push({ type: 'js', value: (m[0] as string).slice(2, -2) });
+    start = re.lastIndex;
+  }
+  if (rule.length > start) addText(rule.slice(start));
+  return pieces;
+}
+
+/** 剥离 @put:{...}，把键值对收集到 putMap */
+function extractPut(rule: string): { rule: string; putMap: Record<string, string> } {  const putMap: Record<string, string> = {};
+  const cleaned = rule.replace(PUT_RE, (_m, json: string) => {
+    try {
+      const obj = JSON.parse(json) as Record<string, string>;
+      Object.assign(putMap, obj);
+    } catch {
+      /* 非标准 JSON 容忍：忽略 */
+    }
+    return '';
+  });
+  return { rule: cleaned, putMap };
+}
+
+/**
+ * 模式识别（对齐 SourceRule.init）。
+ * isContentJson：当前 content 是否为 JSON（决定 `$.` 等是否走 Json 模式）。
+ */
+export function detectMode(
+  ruleStr: string,
+  isContentJson: boolean,
+): { mode: RuleMode; rule: string; isCss: boolean } {
+  let mode: RuleMode = 'Default';
+  let rule = ruleStr;
+  // 前缀大小写不敏感（对齐 Legado startsWith(x, ignoreCase=true)：@JSON:/@json: 等写法都存在）
+  const isCss = /^@css:/i.test(rule);
+  if (isCss) {
+    mode = 'Default';
+    // @CSS: 前缀在 CSS 后端内部再剥离（需要 lastIndexOf('@') 语义）
+  } else if (rule.startsWith('@@')) {
+    mode = 'Default';
+    rule = rule.slice(2);
+  } else if (/^@xpath:/i.test(rule)) {
+    mode = 'XPath';
+    rule = rule.slice(7);
+  } else if (/^@json:/i.test(rule)) {
+    mode = 'Json';
+    rule = rule.slice(6);
+  } else if (isContentJson || rule.startsWith('$.') || rule.startsWith('$[')) {
+    mode = 'Json';
+  } else if (rule.startsWith('/')) {
+    mode = 'XPath';
+  }
+  return { mode, rule, isCss };
+}
+
+/**
+ * 把规则串切成 Segment 列表（对齐 AnalyzeRule.splitSourceRule）。
+ * <js>/@js: → Js 段；@webjs: → WebJs 段；其余文本 → 经 detectMode 识别模式。
+ */
+export function splitSourceRule(ruleStr: string, isContentJson = false): Segment[] {
+  const segments: Segment[] = [];
+  let start = 0;
+
+  /**
+   * 文本段入列：先剥 @put，再判「整段即 @get/{...} 或 {{...}}」——
+   * 对齐 Legado 的 getRuleType / jsRuleType 专属段（M4 补齐）。
+   */
+  const pushRuleText = (text: string) => {
+    const t = text.trim();
+    if (!t) return;
+    const { rule, putMap } = extractPut(t);
+    const getM = /^@get:\{([^}]+)\}$/i.exec(rule);
+    if (getM) {
+      segments.push({ mode: 'Get', rawRule: getM[1] ?? '', isCss: false, putMap });
+      return;
+    }
+    const jsM = /^\{\{([\w\W]*?)\}\}$/.exec(rule);
+    // 捕获组内不得再含 {{/}} —— 否则是锚定回溯吞了多个 {{}} 对（如 {{a}} {{b}}），应落复合段
+    if (jsM && !(jsM[1] as string).includes('{{') && !(jsM[1] as string).includes('}}')) {
+      segments.push({ mode: 'Js', rawRule: jsM[1] ?? '', isCss: false, putMap });
+      return;
+    }
+    // 复合段（对齐 Legado splitSourceRule）：含 @get/{{}} 片段且前缀不含 ## →
+    // mode 转 Regex，求值时按片段拼接（makeUpRule 语义）。
+    // 条件对齐：mode != Js/Regex（先探测默认模式）&& (evalStart==0 || 前缀无 ##)
+    const pre = detectMode(rule, isContentJson);
+    const evalRe = new RegExp(EVAL_RE.source, 'gi');
+    const first = evalRe.exec(rule);
+    if (first && pre.mode !== 'Js' && (first.index === 0 || !rule.slice(0, first.index).includes('##'))) {
+      segments.push({ mode: 'Regex', rawRule: rule, isCss: false, putMap, pieces: buildPieces(rule) });
+      return;
+    }
+    segments.push({ mode: pre.mode, rawRule: pre.rule, isCss: pre.isCss, putMap });
+  };
+
+  const jsRe = new RegExp(JS_RE.source, 'gi');
+  const webRe = new RegExp(WEBJS_RE.source, 'gi');
+
+  // 先按 <js>/@js: 切
+  let m: RegExpExecArray | null;
+  while ((m = jsRe.exec(ruleStr))) {
+    if (jsRe.lastIndex > (m.index ?? 0) + m[0].length) {
+      // 防御
+    }
+    if ((m.index ?? 0) > start) {
+      pushRuleText(ruleStr.slice(start, m.index));
+    }
+    const code = m[1] ?? m[2] ?? '';
+    segments.push({ mode: 'Js', rawRule: code, isCss: false, putMap: {} });
+    start = jsRe.lastIndex;
+  }
+  let tail = ruleStr.slice(start);
+
+  // 再按 @webjs: 切（@webjs 在剩余文本里）
+  while ((m = webRe.exec(tail))) {
+    if ((m.index ?? 0) > start) {
+      // webRe 在 tail 上跑，但 pushText 吃的是原始 ruleStr 片段，这里仅处理 tail
+    }
+    if ((m.index ?? 0) > 0) {
+      pushRuleText(tail.slice(0, m.index));
+    }
+    segments.push({ mode: 'WebJs', rawRule: m[1] ?? '', isCss: false, putMap: {} });
+    tail = tail.slice((m.index ?? 0) + m[0].length);
+    webRe.lastIndex = 0;
+  }
+  if (tail.trim()) {
+    pushRuleText(tail);
+  }
+  return segments;
+}
+
+/**
+ * 解析 {{}} / @get:{} 占位符，返回替换后的规则文本。
+ *  - {{expr}} → 作为 JS 求值（bindings.$ = runningValue），非字符串结果转字符串。
+ *  - @get:{key} → 从变量作用域读 key。
+ * runningValue 用于给 $ 绑定（JSON 上下文里的 {{$.x}}）。
+ * 异步：evalFn 可返回 Promise（L4 worker 求值器），逐个 await 后拼接。
+ */
+export async function resolvePlaceholders(
+  rawRule: string,
+  runningValue: unknown,
+  evalFn: (code: string, bindings: Record<string, unknown>) => unknown | Promise<unknown>,
+  getVar: (key: string) => string,
+  jsonFn?: (rule: string, value: unknown) => unknown,
+): Promise<string> {
+  if (!EVAL_RE.test(rawRule)) return rawRule;
+  EVAL_RE.lastIndex = 0;
+  const matches = [...rawRule.matchAll(EVAL_RE)];
+  if (matches.length === 0) return rawRule;
+  let out = '';
+  let last = 0;
+  for (const m of matches) {
+    const whole = m[0];
+    const idx = m.index ?? 0;
+    out += rawRule.slice(last, idx);
+    last = idx + whole.length;
+    if (whole.startsWith('@get:')) {
+      out += getVar(whole.slice(6, -1));
+      continue;
+    }
+    // {{...}}：`$` 开头且提供了 jsonFn 时按 JsonPath 对内容求值（Legado makeUpRule 语义），否则按 JS
+    const expr = whole.slice(2, -2).trim();
+    let v: unknown;
+    let failed = false;
+    try {
+      if (jsonFn && expr.startsWith('$')) {
+        v = jsonFn(expr, runningValue);
+      } else {
+        v = await evalFn(expr, { $: runningValue });
+      }
+    } catch {
+      failed = true; // 内嵌求值失败保留原文（Legado：frv 为空时不替换）
+    }
+    if (failed) {
+      out += whole;
+      continue;
+    }
+    if (v == null) out += '';
+    else if (typeof v === 'string') out += v;
+    else out += String(v);
+  }
+  out += rawRule.slice(last);
+  return out;
+}
+
+
+/**
+ * resolvePlaceholders 的同步变体（java.getElements 等同步规则桥专用）。
+ * evalFn 返回 Promise 时该项保留原文（无法同步取值——同步桥里 JS 段应走 jsEvalSync）。
+ */
+export function resolvePlaceholdersSync(
+  rawRule: string,
+  runningValue: unknown,
+  evalFn: (code: string, bindings: Record<string, unknown>) => unknown,
+  getVar: (key: string) => string,
+  jsonFn?: (rule: string, value: unknown) => unknown,
+): string {
+  if (!EVAL_RE.test(rawRule)) return rawRule;
+  EVAL_RE.lastIndex = 0;
+  return rawRule.replace(EVAL_RE, (whole) => {
+    if (whole.startsWith('@get:')) {
+      return getVar(whole.slice(6, -1));
+    }
+    const expr = whole.slice(2, -2).trim();
+    let v: unknown;
+    try {
+      if (jsonFn && expr.startsWith('$')) {
+        v = jsonFn(expr, runningValue);
+      } else {
+        v = evalFn(expr, { $: runningValue });
+      }
+    } catch {
+      return whole;
+    }
+    if (v == null || typeof v === 'object') return typeof v === 'string' ? v : whole;
+    if (typeof v === 'object') return whole;
+    if (v == null) return '';
+    return String(v);
+  });
+}
+
+/**
+ * 平衡组感知的组合符切分（&& || %%），[] () 内的分隔符不生效。
+ * CSS / XPath / JsonPath / Regex 后端共用。
+ */
+export function splitCombinator(rule: string): { parts: string[]; type: string } {
+  const parts: string[] = [];
+  let cur = '';
+  let depth = 0;
+  let type = '';
+  for (let i = 0; i < rule.length; i++) {
+    const c = rule[i] as string;
+    if (c === '[' || c === '(') {
+      depth++;
+      cur += c;
+      continue;
+    }
+    if (c === ']' || c === ')') {
+      depth = Math.max(0, depth - 1);
+      cur += c;
+      continue;
+    }
+    if (depth === 0) {
+      let matched = false;
+      for (const sep of ['&&', '||', '%%']) {
+        if (rule.startsWith(sep, i)) {
+          parts.push(cur.trim());
+          cur = '';
+          type = sep;
+          i += sep.length - 1;
+          matched = true;
+          break;
+        }
+      }
+      if (matched) continue;
+    }
+    cur += c;
+  }
+  parts.push(cur.trim());
+  return { parts, type };
+}
+
+/** ## 三段（+可选第四段）清洗拆分（对齐 SourceRule.makeUpMode 末尾）
+ *  平衡组感知：[] () {} 内的 ## 不视为分隔（修正 Legado 扁平 split 的已知坑）。 */
+export function splitClean(rule: string): {
+  rule: string;
+  replaceRegex: string;
+  replacement: string;
+  replaceFirst: boolean;
+} {
+  const seg: string[] = [];
+  let cur = '';
+  let depth = 0;
+  let i = 0;
+  while (i < rule.length) {
+    const c = rule[i] as string;
+    if (c === '[' || c === '(' || c === '{') {
+      depth++;
+      cur += c;
+      i++;
+      continue;
+    }
+    if (c === ']' || c === ')' || c === '}') {
+      depth = Math.max(0, depth - 1);
+      cur += c;
+      i++;
+      continue;
+    }
+    // 平衡的 ## 分隔符（不做正则，避免转义字符被吞）
+    if (depth === 0 && c === '#' && rule[i + 1] === '#') {
+      seg.push(cur);
+      cur = '';
+      i += 2; // 跳过两个 #
+      continue;
+    }
+    cur += c;
+    i++;
+  }
+  seg.push(cur);
+  const replaceFirst = seg.length > 3;
+  return {
+    rule: (seg[0] ?? '').trim(),
+    replaceRegex: (seg[1] ?? '').trim(),
+    replacement: (seg[2] ?? '').trim(),
+    replaceFirst,
+  };
+}

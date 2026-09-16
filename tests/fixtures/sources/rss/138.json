@@ -1,0 +1,22 @@
+{
+  "articleStyle": 2,
+  "customOrder": 1039,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": "#posts .post",
+  "ruleContent": "#gallery-2@img@src\n<js>result.split('\\n').map($=>`<li><img src=\"https://yskhd.com/wp-content/themes/modown/static/img/thumbnail.png\" data-src=\"${$.replace('-285x285','')}\"></li>`).join('\\n')</js>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0\">\n\n\n<ul id=\"box\">\n{{result}}\n</ul>\n\n\n<link rel=\"stylesheet\" href=\"https://cdn.bootcdn.net/ajax/libs/viewerjs/1.10.1/viewer.min.css\">\r\n<script src=\"https://cdn.bootcdn.net/ajax/libs/viewerjs/1.10.1/viewer.min.js\"></script>\n<script>\n\troot = document.getElementById('box')\n\tlazy = new IntersectionObserver(entires => {\n\t\tentires.forEach(item => {\n\t\t\tif(item.isIntersecting){\n\t\t\t\titem=item.target\n\t\t\t\titem.src=item.getAttribute('data-src')\n\t\t\t\tlazy.unobserve(item)\n\t\t\t}\n\t\t})\n\t}, {\n\t\troot: root,\n\t\tthreshold: [0],\n\t\trootMargin:\"0px\"\n\t})\n\nimgs = document.getElementsByTagName('img')\nArray.from(imgs).forEach(item => {\n\t\tlazy.observe(item)\n\t})\n\n//查看大图插件\nnew Viewer(root,{title:false,interval:3000})\n</script>",
+  "ruleImage": "img@data-src",
+  "ruleLink": "a.2@href",
+  "ruleNextPage": "text.下一页@href",
+  "rulePubDate": "🔖 {{@a.1@text}}　⏱️ {{@.time@text}}",
+  "ruleTitle": "a.2@text",
+  "singleUrl": false,
+  "sortUrl": "最新::https://yskhd.com/all?paged=1&c&c2&c3&c4&t\n搜索::https://yskhd.com/?s={{if(source.getVariable().match(/^\\s*$/))source.setVariable('妹');source.getVariable()}}\n秀人::https://yskhd.com/all?c=1&c2&c3&c4&t&paged=1\n丝模::https://yskhd.com/all?c=2&c2&c3&c4&t&paged=1\n雅拉伊::https://yskhd.com/all?c=15&c2&c3&c4&t&paged=1",
+  "sourceIcon": "https://yskhd.com/wp-content/themes/modown/static/img/thumbnail.png",
+  "sourceName": "优丝库HD",
+  "sourceUrl": "https://yskhd.com/all",
+  "style": "* {\n\tmargin: 0;\n\tpadding: 0\n}\nul {\n\tfont-size: 0;\n\theight: 100%;\n\toverflow-y: scroll\n}\nli {\n\tlist-style: none;\n\ttext-align: center\n}\nimg {\n\twidth: 100%;\n\theight: auto\n}"
+}

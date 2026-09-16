@@ -1,0 +1,41 @@
+{
+  "bookSourceComment": "同站：\nhttp://i.12bz.net\nhttp://m.111bz.cc\nhttp://m.dybz123.com\nhttp://m.xinbanzhu.net\n御书屋：http://m.yushuwu12.com\nby 无涯客 修改",
+  "bookSourceGroup": "天子门生",
+  "bookSourceName": "第一版主",
+  "bookSourceType": 0,
+  "bookSourceUrl": "http://m.xiaobanzhu.com/",
+  "customOrder": 65,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": true,
+  "lastUpdateTime": "1776474791831",
+  "respondTime": 11313,
+  "ruleBookInfo": {
+    "author": ".block_txt2 p.1 a@text",
+    "coverUrl": ".block_img2 img@src",
+    "intro": ".intro_info@text",
+    "name": ".block_txt2 p.0 a h2@text",
+    "tocUrl": "ablum_read span.1 a@href"
+  },
+  "ruleContent": {
+    "content": "#nr1@html",
+    "nextContentUrl": "text.下一页@href",
+    "replaceRegex": "##\\n.*本章未完.*\\n..",
+    "title": ".nr_title,#nr_title@text "
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": "a.2@text",
+    "bookList": ".line",
+    "bookUrl": "a.1@href",
+    "name": "a.1@text"
+  },
+  "ruleToc": {
+    "chapterList": ".chapter@li",
+    "chapterName": "a@text",
+    "chapterUrl": "a@href",
+    "nextTocUrl": "text.下一页@href"
+  },
+  "searchUrl": "/s.php,{\n  \"body\": \"type=articlename&s={{key}}&submit=\",\n  \"charset\": \"GBK\",\n  \"method\": \"POST\"\n}",
+  "weight": 0
+}

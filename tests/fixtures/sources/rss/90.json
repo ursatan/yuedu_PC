@@ -1,0 +1,21 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "injectJs": "let str = document.body.innerHTML;\nlet imgsrc = '';\nstr.replace(/(?<=(\"image\":\"))([^\"]*)/,(match,key)=>imgsrc = match.replaceAll(/\\\\/g,\"\"))\nlet html = '<meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0,minimum-scale=1.0,maximum-scale=1.0,user-scalable=no\"><body>'\nhtml += '<img width=\"100%\" src=\"'+imgsrc+'\"></body>'\ndocument.write(html)",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": "",
+  "ruleContent": "",
+  "ruleDescription": "",
+  "ruleImage": "",
+  "ruleLink": "",
+  "ruleTitle": "",
+  "singleUrl": true,
+  "sourceIcon": "https://api.j4u.ink/favicon.ico",
+  "sourceName": "每天60秒读懂世界（图片版）",
+  "sourceUrl": "https://api.j4u.ink/v1/store/other/proxy/remote/news/60.json",
+  "style": ""
+}

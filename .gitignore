@@ -1,0 +1,73 @@
+# ══════════════════════════════════════════════════════════════════════
+# 注意：git 不支持"行尾注释"（`pattern  # 说明` 会被当成整个模式），
+#       所有说明必须单独成行。
+# ══════════════════════════════════════════════════════════════════════
+
+# ── 依赖 ──────────────────────────────────────────────────────────────
+node_modules/
+.pnpm-store/
+
+# ── 构建产物（每阶段重建即可；恢复历史版本后需重新 build）──────────────
+# 重建：sh apps/desktop/build-server.sh
+#       pnpm --filter @yuedu/web exec vite build
+#       node apps/desktop/prepare-dist.mjs（如需桌面打包）
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# electron-builder 输出（~378MB）
+apps/desktop/release/
+
+# prepare-dist.mjs 的复制产物（源分别是 apps/web/dist、data/sources/book-482、apps/server/sources/cms）
+apps/desktop/web-dist/
+apps/desktop/book-482/
+apps/desktop/cms/
+
+# esbuild 产物（~17MB）
+apps/desktop/server-bundle.mjs
+apps/desktop/*.backup.mjs
+
+# build-server.sh 生成、patch-bundle.mjs 消费
+apps/desktop/data/patch.json
+apps/data/patch.json
+
+# ── 上游参考项目（各自自带 .git，仅供本地对照；合计 ~850MB）────────────
+legado/
+others/
+
+# ── 运行时数据（含 Cookie 等凭据与用户数据，绝不入库）──────────────────
+# data/sources/ 是源语料（回归测试集），必须入库，故不整体忽略 data/
+data/*.json
+data/*.html
+data/*.txt
+data/yuedu.db
+data/yuedu.db-wal
+data/yuedu.db-shm
+data/blobs/
+data/blobs-index.json
+
+# ── 生成的报告 / 一次性探测输出（可重跑脚本再生成）────────────────────
+zero-chapter-report.md
+/probe-*.txt
+/probe-*.json
+/capture-*.txt
+/*-out.txt
+/collection-probe.json
+/rp-detail.json
+/jb.txt
+/wt.txt
+
+# ── tmp/：只保留可复用诊断工具（脚本），日志与一次性产物不入库 ─────────
+tmp/*
+!tmp/*.mjs
+!tmp/*.mts
+!tmp/*.py
+
+# ── 编辑器 / 系统 / 日志 ──────────────────────────────────────────────
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*

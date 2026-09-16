@@ -1,0 +1,881 @@
+/**
+ * @yuedu/server —— M3 打通层（Fastify + EngineHub）
+ *
+ * 职责：把 EngineHub（统一门面）暴露成 REST + SSE，让 Web/CLI 都能驱动双引擎。
+ * 引擎本身不在这里；这里只做「注册引擎 → 加载源 → 暴露 API → 流式聚合」。
+ *
+ * 参考：docs/01-开发计划.md §7 服务端 API
+ */
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import Fastify from 'fastify';
+import { EngineHub } from '@yuedu/facade';
+import { LegadoEngine } from '@yuedu/engine-legado';
+import { classifyLoginUrl } from '@yuedu/engine-legado';
+import { MacCmsEngine } from '@yuedu/engine-maccms';
+import { DemoEngine } from './demo-engine';
+import { openLoginWindow, harvestLoginCookies, loginWindowStatus, closeLoginWindow, closeAllLoginWindows } from './browser-login';
+import { createLayeredRenderer } from './renderer';
+import { SourceOverlay } from './source-overlay';
+import type { EngineAction, UnifiedRequest, EngineEvent, UserDataStore } from '@yuedu/core';
+import { createWorkerSandboxPool, createFileKeyValueStore, harvestHosts, openUserStore, createBlobStore } from '@yuedu/core';
+import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
+
+// 桌面 bundle 中 import.meta.url 会被 esbuild 替换为 __filename（裸路径，非 file URL）→ 双形态兼容；
+// 桌面端也可通过 YUEDU_SERVER_DIR 直接指定目录
+function computeServerDir(): string {
+  if (process.env.YUEDU_SERVER_DIR) return process.env.YUEDU_SERVER_DIR;
+  try {
+    const u = import.meta.url;
+    if (typeof u === 'string' && u.startsWith('file:')) return path.dirname(fileURLToPath(u));
+    if (typeof u === 'string' && u) return path.dirname(u);
+  } catch {
+    /* fallthrough */
+  }
+  return process.cwd();
+}
+const __dirname = computeServerDir();
+
+/**
+ * 仓库根 = 从 __dirname 向上找第一个含 `pnpm-workspace.yaml` 的目录。
+ * 为什么不能写死 `path.resolve(__dirname, '../../..')`：
+ *  - 源码运行时 __dirname = `<repo>/apps/server/src` → 上跳 3 层正好是 repo；
+ *  - 桌面 bundle 运行时 YUEDU_SERVER_DIR=apps/desktop 是**相对路径**，`path.resolve` 会按 cwd
+ *    展开成 `<repo>/apps/desktop`，再上跳 3 层就落到了**盘根**（曾把 imported-sources.json
+ *    写到 F://data//）。按标志文件向上找是确定性做法。
+ */
+function findRepoRoot(start: string): string {
+  let d = path.resolve(start);
+  for (let i = 0; i < 8; i++) {
+    if (fs.existsSync(path.join(d, 'pnpm-workspace.yaml'))) return d;
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  return process.cwd();
+}
+const REPO_ROOT = findRepoRoot(__dirname);
+const BOOK_DIR = process.env.YUEDU_BOOK_DIR ?? path.join(REPO_ROOT, 'tests/fixtures/sources/book');
+const CMS_DIR = process.env.YUEDU_CMS_DIR ?? path.join(REPO_ROOT, 'apps/server/sources/cms');
+/** 运行期数据目录（cookies / 用户源覆盖层 / kv）：可用 YUEDU_DATA_DIR 覆盖 */
+const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
+const WEB_DIST = path.resolve(process.env.YUEDU_WEB_DIST ?? path.resolve(__dirname, '../../web/dist'));
+const PORT = Number(process.env.PORT ?? 3000);
+
+// ---------------------------------------------------------------------------
+// 用户数据存储（Phase 1.2）：结构化 → SQLite（DATA_DIR/yuedu.db）；二进制 → 文件 blob
+// ---------------------------------------------------------------------------
+// 为什么异步打开：`openUserStore` 要动态探测 `node:sqlite`（缺了就回落 JSON 实现），
+// 探测是异步的；用 promise 持有结果，需要写数据的端点 await 它即可，不必让整个启动阻塞。
+// 打不开也不能让服务起不来 —— 书架/进度坏了是"功能降级"，服务整个挂掉是"不可用"。
+const blobStore = createBlobStore(DATA_DIR);
+const userStoreReady = openUserStore({ dir: DATA_DIR, maintenance: true });
+/** 已打开的 store 引用（退出时同步关库并 checkpoint 用；见文件末尾的 signal 处理） */
+let userStoreRef: UserDataStore | null = null;
+userStoreReady
+  .then((r) => {
+    userStoreRef = r.store;
+    console.log(
+      `[yuedu] 用户数据存储：${r.store.kind}（${DATA_DIR}）` +
+        (r.degraded ? ` ⚠️ 已降级：${r.reason ?? ''}` : ''),
+    );
+  })
+  .catch((e: unknown) => {
+    console.error('[yuedu] 用户数据存储打开失败（书架/进度将不可用）：', e);
+  });
+
+// ---------------------------------------------------------------------------
+// 启动 EngineHub
+// ---------------------------------------------------------------------------
+// WebViewProvider 桥：桌面端 Electron 主进程开本地渲染口（环境变量或运行时注册），
+// java.webView 经此走真渲染；无桌面端时走**分层渲染器**（远端渲染服务 / 无头 Chromium
+// dump-dom / 静态抓取兜底）——见 apps/server/src/renderer.ts。
+let renderBridgePort = Number(process.env.YUEDU_RENDER_PORT ?? 0);
+const webRenderer = createLayeredRenderer({ bridgePort: () => renderBridgePort });
+console.log(`[yuedu] 渲染层：${webRenderer.layer()}`);
+
+const hub = new EngineHub({
+  timeoutMs: 30000,
+  // M4：worker 池沙箱 —— ctx.sandbox 的 JS 在独立线程执行，硬超时自动 terminate
+  sandbox: createWorkerSandboxPool({ size: 4, defaultTimeoutMs: 10_000 }),
+  webRenderer,
+  // 共享存储（落盘）：源变量（七猫分组）、发现页输入（infoMap）等按源状态必须跨请求存活。
+  // 路径统一走 DATA_DIR（= REPO_ROOT/data，可用 YUEDU_DATA_DIR 覆盖）——REPO_ROOT 由
+  // findRepoRoot 按 pnpm-workspace.yaml 定位，不再靠 __dirname 上跳层数（曾落到盘根）。
+  storage: createFileKeyValueStore(process.env.YUEDU_KV_FILE ?? path.join(DATA_DIR, 'kv.json')),
+});
+hub.registerEngine(new LegadoEngine());
+hub.registerEngine(new MacCmsEngine());
+hub.registerEngine(new DemoEngine());
+// 演示源：仅供本地 UI 验证完整链路（不参与真实解析）
+hub.importSource(
+  { name: '演示源', kind: 'demo' },
+  { id: 'demo', preferred: 'demo', state: { enabled: true, searchEnabled: true, exploreEnabled: true } },
+);
+
+const COOKIES_FILE = process.env.YUEDU_COOKIES_FILE ?? path.join(DATA_DIR, 'cookies.json');
+if (fs.existsSync(COOKIES_FILE)) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(COOKIES_FILE, 'utf-8')) as Record<string, string>;
+    for (const [id, cookie] of Object.entries(saved)) hub.setSourceCookies(id, cookie);
+    console.log(`[yuedu] 已恢复 ${Object.keys(saved).length} 个源的登录 Cookie`);
+  } catch {
+    /* 忽略坏文件 */
+  }
+}
+
+const LOGIN_INFO_FILE = process.env.YUEDU_LOGIN_INFO_FILE ?? path.join(DATA_DIR, 'login-info.json');
+if (fs.existsSync(LOGIN_INFO_FILE)) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(LOGIN_INFO_FILE, 'utf-8')) as Record<string, Record<string, string>>;
+    let n = 0;
+    for (const [id, info] of Object.entries(saved)) if (hub.setSourceLoginInfo(id, info)) n++;
+    console.log(`[yuedu] 已恢复 ${n} 个源的登录信息（账号/密码）`);
+  } catch {
+    /* 忽略坏文件 */
+  }
+}
+
+// ---- 源持久化（loadDir 以文件名为 id；校验标记 / 手动编辑自动写回磁盘，重启不丢） ----
+const fileForSource = (id: string): string | undefined => {
+  if (!/^[\w.-]+$/.test(id)) return undefined; // 防路径穿越（URL 型 id 天然排除）
+  for (const dir of [BOOK_DIR, CMS_DIR]) {
+    const p = path.join(dir, `${id}.json`);
+    if (fs.existsSync(p)) return p;
+  }
+  return undefined;
+};
+function persistRaw(id: string): boolean {
+  const f = fileForSource(id);
+  if (!f) return false;
+  try {
+    const s = hub.sources.get(id);
+    if (!s) return false;
+    fs.writeFileSync(f, JSON.stringify(s.raw, null, 1));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const loadedBook = hub.loadDir(BOOK_DIR);
+const loadedCms = hub.loadDir(CMS_DIR);
+
+// ---- 用户源覆盖层（Web 界面导入/新建的源 + 删除墓碑）----
+// 没有它：界面导入的源只活在内存，重启即消失；删掉的文件源重启又回来。
+const IMPORTED_FILE = process.env.YUEDU_IMPORTED_FILE ?? path.join(DATA_DIR, 'imported-sources.json');
+const isFileBacked = (id: string): boolean => !!fileForSource(id);
+const overlay = new SourceOverlay(IMPORTED_FILE, hub, isFileBacked);
+const ov = overlay.apply();
+
+console.log(
+  `[yuedu] 已加载源：${loadedBook.length} 书源 + ${loadedCms.length} CMS 源；` +
+  `用户源覆盖层：恢复 ${ov.restored} 条 / 删除墓碑 ${ov.tombstoned} 条` +
+  (ov.restated ? ` / 开关恢复 ${ov.restated} 条` : '') +
+  (ov.failed ? ` / 失败 ${ov.failed}` : '') +
+  `；引擎：${hub.registry.list().map((e) => e.kind).join(', ')}`,
+);
+/**
+ * 源改动统一落盘入口（调用方不必关心是文件源还是用户源）：
+ *  · raw  → 有磁盘文件就写回文件（persistRaw），没有就存进覆盖层（remember 内部分支）
+ *  · state→ **两种源都要记**：raw 里通常没有 enabled 字段，用户改的开关只能靠覆盖层活过重启
+ */
+function persistSource(id: string): void {
+  persistRaw(id);
+  overlay.remember(id);
+  overlay.persist();
+}
+
+// ---------------------------------------------------------------------------
+// Fastify
+// ---------------------------------------------------------------------------
+// bodyLimit 上调到 256MB：大源合集（20~30MB 粘贴/上传）不会再被 413 拒。
+const app = Fastify({ logger: false, bodyLimit: 256 * 1024 * 1024 });
+
+// 简易 CORS（Web 开发服务器跨端口用）
+app.addHook('onRequest', async (req, reply) => {
+  reply.header('Access-Control-Allow-Origin', '*');
+  reply.header('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  reply.header('Access-Control-Allow-Headers', 'content-type');
+  if (req.method === 'OPTIONS') reply.code(204).send();
+});
+
+function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
+  const raw = (s.raw ?? {}) as Record<string, unknown>;
+  const str = (k: string) => (typeof raw[k] === 'string' ? (raw[k] as string) : undefined);
+  const num = (k: string) => (typeof raw[k] === 'number' ? (raw[k] as number) : undefined);
+  return {
+    id: s.id,
+    kind: s.kind,
+    name: s.name,
+    state: s.state,
+    addedAt: s.addedAt,
+    group: str('bookSourceGroup') ?? str('group'),
+    customOrder: num('customOrder'),
+    respondTime: num('respondTime'),
+    comment: str('bookSourceComment'),
+    loginUrl: str('loginUrl'),
+    lastUpdateTime: num('lastUpdateTime'),
+    // 登录形态：none / url、config-url（开登录页）· js（执行脚本）· ui（loginUi 表单/按钮）
+    // ⚠️ 必须带 loginUi 一起判：`ui` 形态由 loginUi 决定（loginUrl 只是它内部的 login() 脚本）。
+    // 只传 loginUrl 时禁漫天堂这类源会被误报成 'js'，前端源列表的登录标记与实际对话框不一致。
+    loginKind: classifyLoginUrl(str('loginUrl'), str('loginUi')).kind,
+    loginNeedBrowser: classifyLoginUrl(str('loginUrl'), str('loginUi')).needBrowser,
+    hasLoginInfo: Object.keys(hub.getSourceLoginInfo(s.id)).length > 0,
+    // 是否具备发现能力：对齐 Legado BookSourcePart.hasExploreUrl
+    // （`exploreUrl is not null and trim(exploreUrl) <> ''`）+ DAO「发现」查询的
+    // `enabledExplore = 1 and hasExploreUrl = 1`。ruleExplore 只是解析规则，
+    // 没有 exploreUrl 的源在 Legado 发现页里根本不出现。
+    hasExplore: s.kind === 'legado' ? Boolean((str('exploreUrl') ?? '').trim()) : true,
+  };
+}
+
+// 列出已注册引擎
+// 内部：桌面端注册/注销 WebViewProvider 渲染桥端口（本机 127.0.0.1，无鉴权）
+app.post<{ Body: { port?: number } }>('/api/internal/renderer', async (req, reply) => {
+  const port = Number(req.body?.port ?? 0);
+  renderBridgePort = port > 0 ? port : 0;
+  return reply.send({ ok: true, renderBridgePort });
+});
+
+app.get('/api/engines', async () => hub.registry.list());
+
+/**
+ * 用户数据存储自检（Phase 1.2）。
+ *
+ * 为什么要有这个端点：存储层是「静默失效」高发区 —— 一旦 `node:sqlite` 不可用而回落到 JSON 实现，
+ * 功能看着正常但性能差一个数量级（书架列表 2ms vs 4228ms）。把实现种类与降级原因暴露出来，
+ * 排查时一眼定位，不用去猜。
+ */
+app.get('/api/user/_health', async (_req, reply) => {
+  try {
+    const { store, degraded, reason } = await userStoreReady;
+    return {
+      kind: store.kind,
+      degraded,
+      ...(reason === undefined ? {} : { reason }),
+      dir: DATA_DIR,
+      counts: {
+        books: await store.countBooks(),
+        readRecords: (await store.listReadRecords()).length,
+        replaceRules: (await store.listReplaceRules()).length,
+        bookGroups: (await store.listBookGroups()).length,
+        cacheEntries: (await store.cacheList()).length,
+      },
+      blobs: { count: Object.keys(blobStore.list()).length, bytes: blobStore.totalSize() },
+    };
+  } catch (e) {
+    // 打不开存储时如实上报，而不是让端点 500 掉
+    return reply.code(503).send({ error: 'USER_STORE_UNAVAILABLE', detail: String(e instanceof Error ? e.message : e) });
+  }
+});
+
+// 列出已导入源
+app.get('/api/sources', async (req) => {
+  const q = req.query as { kind?: string; enabled?: string };
+  const list = hub.listSources({
+    kind: q.kind,
+    enabled: q.enabled === undefined ? undefined : q.enabled === 'true',
+  });
+  // removed：被界面删掉、但文件仍在磁盘上的源 id（可一键恢复）
+  return { total: list.length, sources: list.map(publicSource), removed: overlay.removedIds() };
+});
+
+// 取单个源（含原始配置，供编辑）
+app.get<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
+  const s = hub.sources.get(req.params.id);
+  if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  return { ...publicSource(s), raw: s.raw };
+});
+
+// 导入一个新源（Web 粘贴 JSON 导入；?preferred= 指定引擎，缺省自动识别）
+// 支持粘贴整个合集（数组）→ 批量导入，返回 {imported, failed, results}
+app.post<{ Querystring: { preferred?: string } }>('/api/sources', async (req, reply) => {
+  try {
+    const body = req.body as unknown;
+    const preferred = req.query.preferred;
+    const opts = preferred ? { preferred } : {};
+    if (Array.isArray(body)) {
+      const results: Array<{ ok: boolean; name?: string; id?: string; error?: string }> = [];
+      let imported = 0;
+      for (const raw of body) {
+        try {
+          const r = hub.importSource(raw, opts);
+          imported++;
+          overlay.remember(r.id); // 用户源落盘（重启不丢）
+          results.push({ ok: true, id: r.id, name: r.name });
+        } catch (e) {
+          results.push({ ok: false, name: String((raw as Record<string, unknown>)?.['bookSourceName'] ?? ''), error: String(e instanceof Error ? e.message : e).slice(0, 120) });
+        }
+      }
+      overlay.persist();
+      return { imported, failed: body.length - imported, results };
+    }
+    if (!body || typeof body !== 'object') return reply.code(400).send({ error: 'BAD_BODY' });
+    const r = hub.importSource(body, opts);
+    overlay.remember(r.id);
+    overlay.persist();
+    return { ...r, state: undefined };
+  } catch (e) {
+    return reply.code(400).send({ error: String(e instanceof Error ? e.message : e) });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 导入源：格式识别 + 预览 + 提交（粘贴文本 / 上传文件内容 / URL 抓取）
+// ---------------------------------------------------------------------------
+// 解析与格式识别都在 @yuedu/facade 的 importer（纯函数，可单测）；这里只做「取文本」。
+// URL 导入由**服务端**抓取：绕开浏览器 CORS，且源站各类防盗链也能带上 UA。
+
+/** 服务端抓取导入 URL（限 http(s)、10MB、15s） */
+async function fetchImportText(url: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: '只支持 http(s) 地址' };
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30_000);
+    const res = await fetch(url, {
+      redirect: 'follow',
+      signal: ctrl.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        Accept: 'application/json,text/plain,*/*',
+      },
+    });
+    clearTimeout(timer);
+    if (!res.ok) return { ok: false, error: `抓取失败：HTTP ${res.status}` };
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > 60 * 1024 * 1024) return { ok: false, error: '文件超过 60MB，请改用「上传文件」' };
+    return { ok: true, text: buf.toString('utf-8') };
+  } catch (e) {
+    return { ok: false, error: `抓取失败：${String(e instanceof Error ? e.message : e)}` };
+  }
+}
+
+/** 导入入参：text 优先；否则 url 抓取。format 为空/'auto' = 自动识别 */
+async function resolveImportInput(
+  body: { text?: string; url?: string } | undefined,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  const text = typeof body?.text === 'string' ? body.text : '';
+  if (text.trim()) return { ok: true, text };
+  const url = String(body?.url ?? '').trim();
+  if (!url) return { ok: false, error: 'EMPTY_INPUT' };
+  return await fetchImportText(url);
+}
+
+/** 导入预览：识别格式 / 解析条数 / 新增·重复·错误统计（**不写任何状态**） */
+app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: string } }>(
+  '/api/sources/import-preview',
+  async (req, reply) => {
+    const got = await resolveImportInput(req.body);
+    if (!got.ok) return reply.code(400).send({ error: got.error });
+    // previewImport 内部只解析一次（含采样编译），preview 已带 rowCount；rows 不下发以控体积
+    const preview = hub.previewImport(got.text, {
+      format: (req.body?.format ?? 'auto') as ImportFormatHint,
+      defaultGroup: req.body?.defaultGroup,
+    });
+    return { ...preview, bytes: Buffer.byteLength(got.text, 'utf-8') };
+  },
+);
+
+/** 导入提交：重新解析同一份文本后入库，结果即最终结果（新增/覆盖/跳过/失败） */
+app.post<{
+  Body: { text?: string; url?: string; format?: string; defaultGroup?: string; dedupe?: 'skip' | 'overwrite' };
+}>('/api/sources/import', async (req, reply) => {
+  const got = await resolveImportInput(req.body);
+  if (!got.ok) return reply.code(400).send({ error: got.error });
+  const format = (req.body?.format ?? 'auto') as ImportFormatHint;
+  const defaultGroup = req.body?.defaultGroup;
+  const parsed = parseImportText(got.text, { format, defaultGroup });
+  const res = hub.importRows(parsed.rows, { dedupe: req.body?.dedupe ?? 'skip' });
+  for (const r of res.results) if (r.ok && r.action !== 'skipped') overlay.remember(r.id);
+  overlay.persist();
+  return {
+    format: parsed.format,
+    parsedTotal: parsed.parsedTotal,
+    parseErrors: parsed.errors,
+    ...res,
+  };
+});
+
+// 编辑源：整体替换 raw 并重新编译（M5 源编辑）
+app.put<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
+  const raw = req.body as unknown;
+  if (!raw || typeof raw !== 'object') return reply.code(400).send({ error: 'BAD_BODY' });
+  try {
+    const r = hub.replaceSource(req.params.id, raw);
+    persistSource(req.params.id); // 编辑落盘
+    return r;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return reply.code(400).send({ error: msg });
+  }
+});
+
+// 删除源（M5 源管理）
+/** 打开交互式登录窗口（人工/安全验证；完成后点 harvest 自动回传 Cookie） */
+app.post<{ Params: { id: string }; Body: { url?: string } }>('/api/sources/:id/login/window', async (req, reply) => {
+  const s = hub.sources.get(req.params.id);
+  if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  const raw = s.raw as Record<string, unknown>;
+  const plan = classifyLoginUrl(raw['loginUrl'], raw['loginUi']);
+  // 未显式给 URL 时：登录页链接 > 源站根域名（「只填了网站域名」的源就是这一支）
+  const siteRoot = String(raw['bookSourceUrl'] ?? '').split('#')[0] ?? '';
+  const fallback = plan.url || siteRoot;
+  const url = String(req.body?.url ?? '').trim() || fallback;
+  const r = await openLoginWindow({ sourceId: req.params.id, url });
+  if (!r.ok) return reply.code(400).send({ ok: false, error: r.error });
+  return { ok: true, url: r.url, pid: r.pid };
+});
+
+/** 登录窗口状态（前端轮询/回显用） */
+app.get<{ Params: { id: string } }>('/api/sources/:id/login/window', async (req) => {
+  const st = loginWindowStatus(req.params.id);
+  return { id: req.params.id, ...st };
+});
+
+/** 抓取登录窗口里的 Cookie → 写进源 CookieStore（人工登录的「自动回传」） */
+app.post<{ Params: { id: string }; Body: { hosts?: string[]; close?: boolean } }>(
+  '/api/sources/:id/login/harvest',
+  async (req, reply) => {
+    const s = hub.sources.get(req.params.id);
+    if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+    const raw = s.raw as Record<string, unknown>;
+    const plan = classifyLoginUrl(raw['loginUrl'], raw['loginUi']);
+    const siteRoot = String(raw['bookSourceUrl'] ?? '').split('#')[0] ?? '';
+    const loginUrl = plan.url || siteRoot;
+    const hosts = req.body?.hosts?.length
+      ? req.body.hosts.map(String)
+      : harvestHosts([loginUrl, String(raw['bookSourceUrl'] ?? '')]);
+    const h = await harvestLoginCookies(req.params.id, hosts);
+    if (!h.ok) return reply.code(400).send({ ok: false, error: h.error });
+    const map: Record<string, string> = {};
+    for (const c of h.cookies) map[c.name] = c.value;
+    if (Object.keys(map).length) hub.mergeSourceCookies(req.params.id, map);
+    try {
+      fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+    } catch {
+      /* 落盘失败不影响内存态 */
+    }
+    const cookie = hub.getSourceCookies(req.params.id);
+    return {
+      ok: Object.keys(map).length > 0,
+      count: Object.keys(map).length,
+      picked: h.cookies.map((c) => `${c.name}@${c.domain}`),
+      hosts,
+      total: h.total,
+      cookie,
+      ...(Object.keys(map).length ? {} : { message: '窗口里没有匹配该域名的 Cookie——确认已在窗口中登录成功' }),
+    };
+  },
+);
+
+/** 关闭登录窗口（不抓取） */
+app.delete<{ Params: { id: string } }>('/api/sources/:id/login/window', async (req) => {
+  await closeLoginWindow(req.params.id);
+  return { id: req.params.id, closed: true };
+});
+
+// 清除登录态（Legado 登录对话框「清除登录信息」）：登录信息 + 登录头 + Cookie 一起清
+app.delete<{ Params: { id: string } }>('/api/sources/:id/login', async (req, reply) => {
+  const ok = await hub.clearSourceLogin(req.params.id);
+  if (!ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  try {
+    fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+    fs.writeFileSync(LOGIN_INFO_FILE, JSON.stringify(hub.exportSourceLoginInfo(), null, 1));
+  } catch {
+    /* 落盘失败不影响内存态 */
+  }
+  return { id: req.params.id, cleared: true };
+});
+
+app.delete<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
+  const isFile = !!fileForSource(req.params.id); // 要在删除前判断
+  const ok = hub.removeSource(req.params.id);
+  if (!ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  // 文件源不删磁盘文件，只记墓碑（可「恢复已删除」一键还原）；用户源直接从覆盖层移除
+  overlay.forget(req.params.id);
+  overlay.persist();
+  return { removed: req.params.id, softDeleted: isFile };
+});
+
+/** 恢复已删除：清空墓碑 + 重新扫描源目录（删掉的文件源全部回来） */
+app.post('/api/sources/restore-removed', async () => {
+  const cleared = overlay.clearRemoved();
+  overlay.persist();
+  const book = hub.loadDir(BOOK_DIR);
+  const cms = hub.loadDir(CMS_DIR);
+  return { cleared, total: book.length + cms.length };
+});
+
+// 批量静态校验（M5）
+app.post('/api/sources/validate-all', async () => hub.validateAll());
+
+// 源变量（Legado「设置源变量」：聚合类源靠它注入 JSON 配置）
+app.get<{ Params: { id: string } }>('/api/sources/:id/variable', async (req, reply) => {
+  if (!hub.sources.has(req.params.id)) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  return { id: req.params.id, value: hub.getSourceVariable(req.params.id) };
+});
+app.post<{ Params: { id: string }; Body: { value?: string } }>('/api/sources/:id/variable', async (req, reply) => {
+  const ok = hub.setSourceVariable(req.params.id, String(req.body?.value ?? ''));
+  if (!ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  return { id: req.params.id, value: String(req.body?.value ?? '') };
+});
+
+// 在线校验（复刻 Legado 书源校验：搜索→发现→详情→目录→正文）
+app.post<{ Params: { id: string }; Body: { keyword?: string; checkDomain?: boolean; checkContent?: boolean; markOnError?: boolean } }>(
+  '/api/sources/:id/verify',
+  async (req, reply) => {
+    try {
+      const r = await hub.verifySource(req.params.id, {
+        keyword: req.body?.keyword,
+        checkDomain: req.body?.checkDomain,
+        checkContent: req.body?.checkContent,
+        markOnError: req.body?.markOnError,
+      });
+      if (req.body?.markOnError) persistSource(req.params.id); // 打标/清标都落盘
+      return r;
+    } catch (e) {
+      return reply.code(404).send({ error: String(e instanceof Error ? e.message : e) });
+    }
+  },
+);
+// 批量在线校验（单批≤50；limit 控制抽样数量；markOnError=true 失败源自动写 //error 注释+分组标记并落盘）
+app.post<{ Body: { limit?: number; concurrency?: number; keyword?: string; kind?: string; markOnError?: boolean } }>(
+  '/api/sources/verify-batch',
+  async (req) => {
+    const { limit = 20, concurrency = 3, keyword, kind, markOnError } = req.body ?? {};
+    const ids = hub.listSources({ kind, enabled: true }).slice(0, Math.min(50, Math.max(1, limit))).map((s) => s.id);
+    const results = await hub.verifySources(ids, { keyword, concurrency, markOnError });
+    if (markOnError) {
+      for (const r of results) persistSource(r.id); // 打标/清标都落盘
+    }
+    return { total: ids.length, results };
+  },
+);
+
+// 导出源合集（Legado 导入格式 JSON 数组）：filter=all|ok|failed（以 //error 标记判定）
+app.get<{ Querystring: { filter?: string; kind?: string } }>('/api/sources/export', async (req, reply) => {
+  const { filter = 'all', kind } = req.query as { filter?: string; kind?: string };
+  const list = hub.listSources({ kind }).filter((s) => {
+    const raw = s.raw as Record<string, unknown>;
+    const comment = typeof raw['bookSourceComment'] === 'string' ? (raw['bookSourceComment'] as string) : '';
+    const marked = comment.includes('//error');
+    if (filter === 'ok') return !marked;
+    if (filter === 'failed') return marked;
+    return true;
+  });
+  reply.header('content-type', 'application/json; charset=utf-8');
+  reply.header('content-disposition', `attachment; filename="yuedu-sources-${filter}-${list.length}.json"`);
+  return list.map((s) => s.raw);
+});
+
+/** 按魔数识别图片类型（解密后的图片上游常给 application/octet-stream） */
+function sniffImageType(b: Uint8Array): string | null {
+  if (b.length < 12) return null;
+  if (b[0] === 0xff && b[1] === 0xd8) return 'image/jpeg';
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return 'image/gif';
+  if (b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
+  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) return 'image/avif';
+  return null;
+}
+
+// 媒体/图片代理：带 Referer/UA 拉取防盗链资源（漫画图、音频直链、封面）并流式回传
+// 用法：/api/proxy?u=<encodeURIComponent(url)>&r=<referer(可选)>&sid=<源 id>&cover=1
+// sid 存在且源声明了 imageDecode / coverDecodeJs 时，服务端在回传前对字节做二次解密
+// （对齐 Legado ImageUtils.decode；浏览器无法执行源 JS）
+app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } }>('/api/proxy', async (req, reply) => {
+  const raw = req.query.u ?? '';
+  if (!/^https?:\/\//i.test(raw)) return reply.code(400).send({ error: 'BAD_URL' });
+  const headers: Record<string, string> = {
+    'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+    Accept: '*/*',
+  };
+  const ref = req.query.r;
+  if (ref && /^https?:\/\//i.test(ref)) headers['Referer'] = ref;
+  else {
+    try {
+      headers['Referer'] = `${new URL(raw).origin}/`;
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20_000);
+    const res = await fetch(raw, { headers, redirect: 'follow', signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!res.ok) return reply.code(502).send({ error: `UPSTREAM_${res.status}` });
+    let type = res.headers.get('content-type') ?? 'application/octet-stream';
+    let buf: Buffer | Uint8Array = Buffer.from(await res.arrayBuffer());
+    // 源声明了图片解密规则 → 服务端跑 JS 解密（失败回落原图，不打断阅读）
+    const sid = req.query.sid;
+    if (sid && !/^audio|^video/i.test(type)) {
+      try {
+        const decoded = await hub.decodeImage(sid, { url: raw, bytes: new Uint8Array(buf), isCover: req.query.cover === '1' });
+        if (decoded?.length) {
+          buf = Buffer.from(decoded);
+          // 解密后按魔数纠正 content-type（上游常给 octet-stream，浏览器需要正确类型才渲染）
+          const sniffed = sniffImageType(buf);
+          if (sniffed) type = sniffed;
+        }
+      } catch {
+        /* 解密失败 → 回传原图 */
+      }
+    }
+    reply.header('content-type', type);
+    reply.header('cache-control', 'public, max-age=3600');
+    return reply.send(buf);
+  } catch (e) {
+    return reply.code(502).send({ error: `PROXY_FAIL: ${String(e instanceof Error ? e.message : e).slice(0, 80)}` });
+  }
+});
+
+// 源登录 Cookie（GET 读取 / POST 导入 "a=b; c=d" 或 JSON；持久化 data/cookies.json）
+app.get<{ Params: { id: string } }>('/api/sources/:id/cookies', async (req, reply) => {
+  if (!hub.sources.has(req.params.id)) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  return { id: req.params.id, cookie: hub.getSourceCookies(req.params.id) };
+});
+app.post<{ Params: { id: string }; Body: { cookie?: string } }>(
+  '/api/sources/:id/cookies',
+  async (req, reply) => {
+    const ok = hub.setSourceCookies(req.params.id, String(req.body?.cookie ?? ''));
+    if (!ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+    try {
+      fs.mkdirSync(path.dirname(COOKIES_FILE), { recursive: true });
+      fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+    } catch {
+      /* 持久化失败不影响内存态 */
+    }
+    return { id: req.params.id, cookie: hub.getSourceCookies(req.params.id) };
+  },
+);
+
+// 源登录（Legado BaseSource.login）：
+//   GET  → 登录形态与当前状态（loginKind / needBrowser / 已存登录信息 / Cookie 条数）
+//   POST → 执行登录脚本（body.info 可一并保存账号密码）；服务端跑不了时返回 action='browser'
+app.get<{ Params: { id: string } }>('/api/sources/:id/login', async (req, reply) => {
+  const s = hub.sources.get(req.params.id);
+  if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  const raw = s.raw as Record<string, unknown>;
+  const plan = classifyLoginUrl(raw['loginUrl'], raw['loginUi']);
+  const cookie = hub.getSourceCookies(req.params.id);
+  const loginInfo = await hub.loadSourceLoginInfo(req.params.id);
+  const loginHeader = await hub.loadSourceLoginHeader(req.params.id);
+  return {
+    id: req.params.id,
+    kind: plan.kind,
+    needBrowser: plan.needBrowser,
+    url: plan.url || null,
+    /** loginUi 行（text/password 表单 + button/toggle 动作）；动态脚本由引擎在登录时求值 */
+    uiFields: plan.fields,
+    uiIsScript: plan.uiIsScript,
+    /** 已保存的登录信息键名（值不下发，避免泄露账号密码） */
+    loginInfoKeys: Object.keys(loginInfo),
+    hasLoginInfo: Object.keys(loginInfo).length > 0,
+    loginHeaderKeys: loginHeader ? Object.keys(JSON.parse(loginHeader) as Record<string, unknown>) : [],
+    hasCookie: !!cookie,
+    cookieCount: cookie ? cookie.split(';').filter((x) => x.includes('=')).length : 0,
+  };
+});
+
+app.post<{ Params: { id: string }; Body: { info?: Record<string, unknown>; action?: string } }>(
+  '/api/sources/:id/login',
+  async (req, reply) => {
+    if (!hub.sources.has(req.params.id)) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+    const result = await hub.login(req.params.id, { info: req.body?.info, action: req.body?.action });
+    // 登录脚本写入的 Cookie 落盘（与 /cookies 端点同一份存储）
+    if (result.cookie) {
+      try {
+        fs.mkdirSync(path.dirname(COOKIES_FILE), { recursive: true });
+        fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+      } catch {
+        /* 持久化失败不影响内存态 */
+      }
+    }
+    if (req.body?.info) {
+      try {
+        fs.mkdirSync(path.dirname(LOGIN_INFO_FILE), { recursive: true });
+        fs.writeFileSync(LOGIN_INFO_FILE, JSON.stringify(hub.exportSourceLoginInfo(), null, 1));
+      } catch {
+        /* 同上 */
+      }
+    }
+    return { id: req.params.id, ...result };
+  },
+);
+
+// 源登录信息（账号/密码）读写——免浏览器登录脚本靠 source.getLoginInfoMap() 读取
+app.get<{ Params: { id: string } }>('/api/sources/:id/login-info', async (req, reply) => {
+  if (!hub.sources.has(req.params.id)) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  return { id: req.params.id, info: hub.getSourceLoginInfo(req.params.id) };
+});
+app.post<{ Params: { id: string }; Body: { info?: Record<string, unknown> } }>(
+  '/api/sources/:id/login-info',
+  async (req, reply) => {
+    const ok = hub.setSourceLoginInfo(req.params.id, req.body?.info ?? {});
+    if (!ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+    try {
+      fs.mkdirSync(path.dirname(LOGIN_INFO_FILE), { recursive: true });
+      fs.writeFileSync(LOGIN_INFO_FILE, JSON.stringify(hub.exportSourceLoginInfo(), null, 1));
+    } catch {
+      /* 持久化失败不影响内存态 */
+    }
+    return { id: req.params.id, info: hub.getSourceLoginInfo(req.params.id) };
+  },
+);
+
+// 修改单个源的开关（启用/禁用 · 搜索 · 发现）
+app.post<{ Params: { id: string }; Body: { enabled?: boolean; searchEnabled?: boolean; exploreEnabled?: boolean } }>(
+  '/api/sources/:id/state',
+  async (req, reply) => {
+    const s = hub.setSourceState(req.params.id, req.body);
+    if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+    persistSource(req.params.id); // 开关也是源状态，重启要保留
+    return { id: s.id, state: s.state };
+  },
+);
+
+// 单源静态校验
+app.post<{ Params: { id: string } }>('/api/sources/:id/validate', async (req, reply) => {
+  const s = hub.sources.get(req.params.id);
+  if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  const engine = hub.registry.get(s.kind);
+  if (!engine) return reply.code(404).send({ error: 'ENGINE_MISSING' });
+  const issues = engine.validate?.(s.rule) ?? [];
+  return { id: s.id, kind: s.kind, ok: issues.every((i) => i.level !== 'error'), issues };
+});
+
+// 单源单动作（search/home/category/detail/content/play）
+app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: number; filters?: Record<string, string>; id?: string; extra?: Record<string, unknown> } }>(
+  '/api/run',
+  async (req, reply) => {
+    const { sourceId, action, keyword, page, filters, id, extra } = req.body;
+    const act = action as EngineAction;
+    if (!sourceId || !act) return reply.code(400).send({ error: 'BAD_BODY' });
+    const uReq: UnifiedRequest = { action: act, keyword, page, filters, id, extra };
+    try {
+      const r = await hub.run(act, sourceId, uReq);
+      return r;
+    } catch (e) {
+      const detail = (e as { detail?: { input?: unknown; rule?: unknown } })?.detail;
+      const stack = (e as Error)?.stack ?? '';
+      return reply.code(502).send({
+        error: String(e instanceof Error ? e.message : e),
+        detail: {
+          input: detail?.input,
+          rule: detail?.rule,
+          stack: stack.split('\n').slice(1, 6).join('\n'),
+        },
+      });
+    }
+  },
+);
+
+// 多源聚合搜索（SSE 逐源流式返回）
+app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?: number; concurrency?: number } }>(
+  '/api/aggregate/search',
+  async (req, reply) => {
+    const { keyword, kinds, groups, limit, concurrency } = req.body;
+    if (!keyword) return reply.code(400).send({ error: 'KEYWORD_REQUIRED' });
+
+    const res = reply.raw;
+    reply.hijack();
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    });
+    let closed = false;
+    res.on('close', () => {
+      closed = true;
+    });
+    const send = (ev: EngineEvent) => {
+      if (!closed) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    };
+
+    try {
+      for await (const ev of hub.aggregateSearch(keyword, { kinds, groups, limit, concurrency })) {
+        if (closed) break;
+        send(ev);
+      }
+    } catch (e) {
+      send({ type: 'trace', sourceId: '-', entry: { stage: 'parse', rule: String(e), at: Date.now() } });
+    } finally {
+      if (!closed) res.end();
+    }
+  },
+);
+
+// ---------------------------------------------------------------------------
+// 静态资源（apps/web/dist）；缺失则回退一个最小可用页面，保证 API 可演示
+// ---------------------------------------------------------------------------
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+app.get('/*', async (req, reply) => {
+  if (!fs.existsSync(WEB_DIST)) return reply.type('text/html').send(FALLBACK_HTML);
+  const rel = (req.params as { '*': string })['*'] || 'index.html';
+  const file = path.join(WEB_DIST, rel);
+  // 注意用 resolve 后比较：Windows 下 rel 会带反斜杠，直接 startsWith(WEB_DIST) 在相对/混合分隔符时恒 false
+  if (!path.resolve(file).startsWith(WEB_DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    // SPA fallback
+    const idx = path.join(WEB_DIST, 'index.html');
+    if (fs.existsSync(idx)) return reply.type('text/html').send(fs.readFileSync(idx));
+    return reply.type('text/html').send(FALLBACK_HTML);
+  }
+  return reply.type(MIME[path.extname(file)] ?? 'application/octet-stream').send(fs.readFileSync(file));
+});
+
+const FALLBACK_HTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<title>EngineHub · 最小演示页</title>
+<style>body{font-family:system-ui;margin:40px;background:#0f172a;color:#e2e8f0}input{padding:8px;width:320px}.card{background:#1e293b;padding:12px;margin:8px 0;border-radius:8px}button{padding:8px 16px;cursor:pointer}</style>
+</head><body>
+<h2>EngineHub 聚合搜索（最小演示页）</h2>
+<p>说明：apps/web 尚未构建时显示此回退页。正式 UI 在 <code>apps/web</code> 构建后自动替换。</p>
+<input id="kw" placeholder="输入关键词" value="剑来" />
+<button onclick="run()">聚合搜索</button>
+<div id="out"></div>
+<script>
+async function run(){
+  const kw=document.getElementById('kw').value;
+  const out=document.getElementById('out'); out.innerHTML='<p>搜索中…</p>';
+  const es=new EventSource('/api/aggregate/search?_='+Date.now());
+  // EventSource 仅支持 GET，这里改用 fetch 流式读取
+  const resp=await fetch('/api/aggregate/search',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({keyword:kw,limit:8,concurrency:4})});
+  const reader=resp.body.getReader(); const dec=new TextDecoder(); let buf='';
+  while(true){const {done,value}=await reader.read(); if(done)break; buf+=dec.decode(value,{stream:true});
+    let i; while((i=buf.indexOf('\\n\\n'))>=0){const line=buf.slice(0,i); buf=buf.slice(i+2);
+      if(line.startsWith('data: ')){const ev=JSON.parse(line.slice(6));
+        if(ev.type==='items'){ev.items.forEach(it=>{const d=document.createElement('div');d.className='card';d.textContent=it.kind+': '+it.title;out.appendChild(d);});}
+      }}}
+  const p=document.createElement('p'); p.textContent='—— 完成 ——'; out.appendChild(p);
+}
+</script></body></html>`;
+
+app.listen({ port: PORT, host: '127.0.0.1' }).then(() => {
+  console.log(`[yuedu] server listening on http://127.0.0.1:${PORT}`);
+});
+
+// 进程级容错：未捕获的异步异常只记日志，不让整个服务退出（桌面/浏览器都会因此黑屏）
+// 退出时关掉可能还开着的交互式登录窗口（避免留下孤儿浏览器进程）
+for (const sig of ['SIGINT', 'SIGTERM', 'exit'] as const) {
+  process.on(sig, () => {
+    closeAllLoginWindows();
+    // 关库：SQLite 实现的 close() 体内全是同步操作（checkpoint + db.close()），
+    // 所以在 'exit' 事件里调用也能跑完；JSON 实现同理（flush 索引）。
+    if (userStoreRef) void userStoreRef.close();
+    blobStore.close();
+  });
+}
+process.on('unhandledRejection', (r) => console.error('[yuedu] unhandledRejection:', r));
+process.on('uncaughtException', (e) => console.error('[yuedu] uncaughtException:', e));

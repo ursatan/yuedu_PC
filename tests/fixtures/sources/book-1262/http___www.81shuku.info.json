@@ -1,0 +1,53 @@
+{
+  "bookSourceGroup": "通常书源 📂",
+  "bookSourceName": "📂八一中文",
+  "bookSourceType": 0,
+  "bookSourceUrl": "http://www.81shuku.info",
+  "bookUrlPattern": "http://www.81shuku.info/\\d+/\\d+/",
+  "customButton": false,
+  "customOrder": 99,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "玄幻小说::/xuanhuanxiaoshuo/1_{{page}}.html\n修真小说::/xiuzhenxiaoshuo/2_{{page}}.html\n都市小说::/dushixiaoshuo/3_{{page}}.html\n穿越小说::/chuanyuexiaoshuo/4_{{page}}.html\n网游小说::/wangyouxiaoshuo/5_{{page}}.html\n科幻小说::/kehuanxiaoshuo/6_{{page}}.html\n其他小说::/qitaxiaoshuo/7_{{page}}.html",
+  "lastUpdateTime": 1787213646340,
+  "loginUrl": "{\n  \"url\": \"null\"\n}",
+  "respondTime": 7515,
+  "ruleBookInfo": {
+    "author": "id.info@tag.p.0@text##作 者：",
+    "coverUrl": "id.fmimg@img@src",
+    "intro": "id.intro@p@text",
+    "kind": "id.info@tag.p.2@text##最后更新：",
+    "lastChapter": "id.list@tag.dd.0@a@text##正文\\s|正文卷\\s|章节目录|免费章节 |正文卷 |正文 |VIP章节 ",
+    "name": "id.info@h1@text"
+  },
+  "ruleContent": {
+    "content": "id.content@html"
+  },
+  "ruleExplore": {
+    "author": "class.s5@text",
+    "bookList": "class.l@li",
+    "bookUrl": "class.s2@a@href",
+    "coverUrl": "class.s2@a@href<js>\nvar id = result.match(/(\\d+)\\/?$/)[1];\nvar iid = parseInt(id/1000);\n'http://www.81shuku.info/files/article/image/'+iid+'/'+id+'/'+id+'s.jpg';\n</js>",
+    "lastChapter": "class.s3@a@text",
+    "name": "class.s2@a@text"
+  },
+  "ruleSearch": {
+    "author": "tag.td.2@text",
+    "bookList": "class.grid@tag.tr!0",
+    "bookUrl": "tag.a.0@href",
+    "coverUrl": "tag.a.0@href<js>\nvar id = result.match(/(\\d+)\\/?$/)[1];\nvar iid = parseInt(id/1000);\n'http://www.81shuku.info/files/article/image/'+iid+'/'+id+'/'+id+'s.jpg';\n</js>",
+    "kind": "tag.td.4@text&&tag.td.5@text",
+    "lastChapter": "tag.td.1@text##章节目录|免费章节 |正文卷 |正文 |VIP章节 ",
+    "name": "tag.td.0@text",
+    "wordCount": "tag.td.3@text"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.dd@tag.a",
+    "chapterName": "text",
+    "chapterUrl": "href"
+  },
+  "searchUrl": "{{java.connect(source.getKey()).raw().request().url()}}modules/article/search.php,{\n  \"method\": \"POST\",\n  \"body\": \"searchkey={{key}}&searchtype=articlename\"\n}",
+  "weight": 0
+}

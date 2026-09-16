@@ -1,0 +1,13 @@
+// vite.config.ts
+import { defineConfig } from "file:///F:/yuedu_PC/node_modules/.pnpm/vite@5.4.21_@types+node@22.20.1/node_modules/vite/dist/node/index.js";
+import vue from "file:///F:/yuedu_PC/node_modules/.pnpm/@vitejs+plugin-vue@5.2.4_vi_6c2454bb3ac8f28e082571b00226557f/node_modules/@vitejs/plugin-vue/dist/index.mjs";
+var vite_config_default = defineConfig({
+  plugins: [vue()],
+  build: { outDir: "dist", emptyOutDir: true },
+  // 开发时把 /api 代理到 Fastify，避免跨端口 CORS 问题
+  server: { proxy: { "/api": "http://127.0.0.1:3000" } }
+});
+export {
+  vite_config_default as default
+};
+//# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsidml0ZS5jb25maWcudHMiXSwKICAic291cmNlc0NvbnRlbnQiOiBbImNvbnN0IF9fdml0ZV9pbmplY3RlZF9vcmlnaW5hbF9kaXJuYW1lID0gXCJGOlxcXFx5dWVkdV9QQ1xcXFxhcHBzXFxcXHdlYlwiO2NvbnN0IF9fdml0ZV9pbmplY3RlZF9vcmlnaW5hbF9maWxlbmFtZSA9IFwiRjpcXFxceXVlZHVfUENcXFxcYXBwc1xcXFx3ZWJcXFxcdml0ZS5jb25maWcudHNcIjtjb25zdCBfX3ZpdGVfaW5qZWN0ZWRfb3JpZ2luYWxfaW1wb3J0X21ldGFfdXJsID0gXCJmaWxlOi8vL0Y6L3l1ZWR1X1BDL2FwcHMvd2ViL3ZpdGUuY29uZmlnLnRzXCI7aW1wb3J0IHsgZGVmaW5lQ29uZmlnIH0gZnJvbSAndml0ZSc7XG5pbXBvcnQgdnVlIGZyb20gJ0B2aXRlanMvcGx1Z2luLXZ1ZSc7XG5cbmV4cG9ydCBkZWZhdWx0IGRlZmluZUNvbmZpZyh7XG4gIHBsdWdpbnM6IFt2dWUoKV0sXG4gIGJ1aWxkOiB7IG91dERpcjogJ2Rpc3QnLCBlbXB0eU91dERpcjogdHJ1ZSB9LFxuICAvLyBcdTVGMDBcdTUzRDFcdTY1RjZcdTYyOEEgL2FwaSBcdTRFRTNcdTc0MDZcdTUyMzAgRmFzdGlmeVx1RkYwQ1x1OTA3Rlx1NTE0RFx1OERFOFx1N0FFRlx1NTNFMyBDT1JTIFx1OTVFRVx1OTg5OFxuICBzZXJ2ZXI6IHsgcHJveHk6IHsgJy9hcGknOiAnaHR0cDovLzEyNy4wLjAuMTozMDAwJyB9IH0sXG59KTtcbiJdLAogICJtYXBwaW5ncyI6ICI7QUFBc1AsU0FBUyxvQkFBb0I7QUFDblIsT0FBTyxTQUFTO0FBRWhCLElBQU8sc0JBQVEsYUFBYTtBQUFBLEVBQzFCLFNBQVMsQ0FBQyxJQUFJLENBQUM7QUFBQSxFQUNmLE9BQU8sRUFBRSxRQUFRLFFBQVEsYUFBYSxLQUFLO0FBQUE7QUFBQSxFQUUzQyxRQUFRLEVBQUUsT0FBTyxFQUFFLFFBQVEsd0JBQXdCLEVBQUU7QUFDdkQsQ0FBQzsiLAogICJuYW1lcyI6IFtdCn0K

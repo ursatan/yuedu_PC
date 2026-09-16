@@ -1,0 +1,36 @@
+{
+ "bookSourceComment": "",
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+ "bookSourceName": "⚡📂思路客",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://www.shuqusk.net",
+ "customButton": false,
+ "customOrder": 229,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": false,
+ "eventListener": false,
+ "lastUpdateTime": 1785477418681,
+ "respondTime": 169,
+ "ruleBookInfo": {
+  "name": "tag.h1@text##全文阅读.*"
+ },
+ "ruleContent": {
+  "content": "id.content@textNodes",
+  "nextContentUrl": "id.link@tag.a.3@href"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "class.odd.1@text",
+  "bookList": "class.grid@tag.tr!0",
+  "bookUrl": "class.odd.0@tag.a@href",
+  "name": "class.odd.0@tag.a@text"
+ },
+ "ruleToc": {
+  "chapterList": "id.list@tag.dd!0:1:2:3:4:5",
+  "chapterName": "tag.a@text",
+  "chapterUrl": "tag.a@href"
+ },
+ "searchUrl": "modules/article/search.php?searchkey={{key}}&action=login,{\n  \"charset\": \"utf-8\"\n}",
+ "weight": 1
+}

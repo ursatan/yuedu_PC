@@ -1,0 +1,22 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "header": "{\"X-Requested-With\": \"XMLHttpRequest\"}",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": ".ylist",
+  "ruleContent": "head@all&&.layui-container > div.layui-row@all\n@js:\nvar jsoup = org.jsoup.Jsoup.parse(result);\r\njsoup.select(\".layui-col-xs6:nth-of-type(2), .layui-card:nth-of-type(2)\").remove();\r\nvar updatedResult = jsoup.html();\r\nupdatedResult;",
+  "ruleLink": "h2@a@href",
+  "ruleNextPage": "page",
+  "rulePubDate": "{{@@p.m-right@text}}　{{@@span.layui-font-black@text}}　{{@@span.layui-font-orange@text}}\u0002　{{@@span.layui-font-red@text&&@@span.layui-font-red@title##\\n##　}}　{{@@span.layui-font-purple@text}}\n@js:\nresult.replace(/(用户|UID|下载):\\s?/g,\"$1：\").replace(/　　/g,\"\")",
+  "ruleTitle": "{{@@h2@a@text##\\shttp.*}}\n{{@@h2@a@text##.*\\s(http)##$1}}",
+  "singleUrl": false,
+  "sortUrl": "书源::yuedu/shuyuan/index.html<,?page={{page}}>\n订阅源::yuedu/rss/index.html<,?page={{page}}>\n书源搜索::yuedu/shuyuan/index.html?keys={{source.getVariable()}}&uid=&order1=time&order2=1&ver=&faxian=&sousuo=&tu=&shengyin=\n书源UID搜索::yuedu/shuyuan/index.html?keys=&uid={{source.getVariable()}}&order1=time&order2=1&ver=&faxian=&sousuo=&tu=&shengyin=\n订阅源搜索::yuedu/rss/index.html?keys={{source.getVariable()}}&uid=&order1=time&order2=1\n订阅源UID搜索::yuedu/rss/index.html?keys=&uid={{source.getVariable()}}&order1=time&order2=1",
+  "sourceComment": "by旅途+修改",
+  "sourceIcon": "",
+  "sourceName": "源仓库",
+  "sourceUrl": "https://www.yckceo.com/"
+}

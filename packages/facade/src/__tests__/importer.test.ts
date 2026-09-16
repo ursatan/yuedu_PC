@@ -1,0 +1,185 @@
+/**
+ * 导入源：格式识别 + 解析 + 预览 + 批量入库（含去重策略）。
+ *
+ * 关键保证：
+ *  1. 「解析出来 ≠ 能入库」—— 编译不过的条目必须进 errors（带原因），不让用户看到
+ *     「预览 29 条、导入 0 条」；
+ *  2. 预览与入库用同一套 id 派生规则（deriveId），重复判定才可信；
+ *  3. TVBox 只认 MacCMS 接口，其余类型如实报错跳过，不假装成功。
+ *
+ * ⚠️ facade 不依赖任何具体引擎包（保持引擎无关性），因此这里用 mock 引擎。
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EngineHub } from '../hub';
+import { detectImportFormat, parseImportText, deriveId, safeSourceId } from '../importer';
+import type { RuleEngine } from '@yuedu/core';
+
+/** mock：认领带 bookSourceUrl 的源，规则队列为空时判为编译失败（模拟 legado 的「不是 Legado 书源」） */
+function mockLegado(): RuleEngine<unknown, unknown> {
+  return {
+    kind: 'legado',
+    version: 't',
+    capabilities: ['search'],
+    detect: (raw: unknown) => typeof (raw as Record<string, unknown>)?.['bookSourceUrl'] === 'string',
+    compile: (raw: unknown) => {
+      const ok = typeof (raw as Record<string, unknown>)?.['ruleSearch'] === 'object';
+      return ok ? { ok: true, rule: raw, issues: [] } : { ok: false, rule: undefined, issues: [{ level: 'error', message: '不是 Legado 书源' }] };
+    },
+    async search() {
+      return { items: [], page: { page: 1, pageCount: 1, total: 0, hasMore: false } };
+    },
+  } as unknown as RuleEngine<unknown, unknown>;
+}
+
+/** mock：认领带 apiUrl 的源 */
+function mockMaccms(): RuleEngine<unknown, unknown> {
+  return {
+    kind: 'maccms',
+    version: 't',
+    capabilities: ['search'],
+    detect: (raw: unknown) => typeof (raw as Record<string, unknown>)?.['apiUrl'] === 'string',
+    compile: (raw: unknown) => ({ ok: true, rule: raw, issues: [] }),
+    async search() {
+      return { items: [], page: { page: 1, pageCount: 1, total: 0, hasMore: false } };
+    },
+  } as unknown as RuleEngine<unknown, unknown>;
+}
+
+function makeHub(): EngineHub {
+  const hub = new EngineHub();
+  hub.registerEngine(mockLegado());
+  hub.registerEngine(mockMaccms());
+  return hub;
+}
+
+const LEGADO_A = {
+  bookSourceUrl: 'https://a.example.com',
+  bookSourceName: '源A',
+  bookSourceGroup: '原创',
+  ruleSearch: { bookList: '.x', name: '.y', bookUrl: 'a@href' },
+};
+
+test('detectImportFormat: Legado / MacCMS 两种形态；首条是占位/噪声时按样本投票', () => {
+  assert.equal(detectImportFormat([LEGADO_A]), 'legado');
+  assert.equal(detectImportFormat([{ name: '影视A', apiUrl: 'https://v.example.com/api.php/provide/vod/' }]), 'maccms');
+  // 首条是占位/噪声时按样本投票，而不是被首条带偏
+  assert.equal(detectImportFormat([{ foo: 1 }, { foo: 2 }, LEGADO_A]), 'legado');
+});
+
+test('parseImportText: Legado 数组 → 行 + 默认分组；缺 bookSourceUrl 计入错误', () => {
+  const r = parseImportText(JSON.stringify([LEGADO_A, { bookSourceName: '没有URL' }]), { defaultGroup: '我的' });
+  assert.equal(r.format, 'legado');
+  assert.equal(r.parsedTotal, 2);
+  assert.equal(r.rows.length, 1);
+  assert.equal(r.rows[0]!.name, '源A');
+  assert.equal(r.rows[0]!.group, '原创', '源自带分组优先于默认分组');
+  assert.equal(r.errors.length, 1);
+  assert.match(r.errors[0]!.reason, /bookSourceUrl/);
+});
+
+test('parseImportText: 默认分组只补空缺', () => {
+  const r = parseImportText(JSON.stringify([{ ...LEGADO_A, bookSourceGroup: '' }]), { defaultGroup: '补上' });
+  assert.equal(r.rows[0]!.group, '补上');
+});
+
+test('parseImportText: 「name,apiUrl」文本清单 → 批量 CMS 源（非 JSON）', () => {
+  const text = [
+    '量子影视,https://v.example.com/api.php/provide/vod/',
+    '番茄工厂,https://fanqie.example.com/api.php/provide/vod/',
+    '# 这是注释行，应被忽略',
+    '坏行没有逗号',
+    '空URL,not-a-url',
+  ].join('\n');
+  const r = parseImportText(text);
+  assert.equal(r.format, 'maccms', '清单被识别为 CMS');
+  assert.equal(r.parsedTotal, 2, '只统计合法数据行（注释/坏行不计入）');
+  assert.equal(r.rows.length, 2, '两条合法 CMS 行入库');
+  assert.equal(r.rows[0]!.name, '量子影视');
+  assert.equal(r.rows[0]!.kind, 'maccms');
+  assert.equal(r.rows[0]!.id, 'https___v.example.com_api.php_provide_vod_');
+  assert.equal(r.errors.length, 0, '坏行被 tryCmsLines 过滤，不计入错误');
+});
+
+test('parseImportText: 不像清单的纯文本 → 如实报「非 JSON 也非 CMS 清单」', () => {
+  const r = parseImportText('随便一段中文不是 json 也没有逗号网址');
+  assert.equal(r.rows.length, 0);
+  assert.match(r.errors[0]!.reason, /JSON|CMS 文本清单/);
+});
+
+test('parseImportText: XML/RSS 文本如实拒绝（本版本没有 RSS 引擎）', () => {
+  const r = parseImportText('<?xml version="1.0"?><rss><channel></channel></rss>');
+  assert.equal(r.rows.length, 0);
+  assert.match(r.errors[0]!.reason, /RSS/);
+});
+
+test('parseImportText: 非 JSON 也非 CMS 清单 → 如实报「既不是 JSON 也不是清单」', () => {
+  const r = parseImportText('{ "bookSourceUrl": }');
+  assert.equal(r.rows.length, 0);
+  assert.match(r.errors[0]!.reason, /JSON|CMS 文本清单/);
+});
+
+test('previewImport + importRows：预览不计入、重复按 id 判定、skip/overwrite 两种策略', () => {
+  const hub = makeHub();
+  const text = JSON.stringify([
+    LEGADO_A,
+    { ...LEGADO_A, bookSourceUrl: 'https://b.example.com', bookSourceName: '源B' },
+  ]);
+
+  // 预览不写状态
+  const p1 = hub.previewImport(text);
+  assert.equal(p1.valid.length, 2);
+  assert.equal(p1.duplicates.length, 0);
+  assert.equal(hub.sources.size(), 0, '预览不得入库');
+
+  const r1 = hub.importRows(parseImportText(text).rows, { dedupe: 'skip' });
+  assert.deepEqual([r1.inserted, r1.updated, r1.skipped, r1.failed], [2, 0, 0, 0]);
+
+  // 再导入一次 → 全部重复
+  const p2 = hub.previewImport(text);
+  assert.equal(p2.valid.length, 0);
+  assert.equal(p2.duplicates.length, 2);
+  assert.equal(p2.duplicates[0]!.existingName, '源A');
+  const r2 = hub.importRows(parseImportText(text).rows, { dedupe: 'skip' });
+  assert.deepEqual([r2.inserted, r2.updated, r2.skipped], [0, 0, 2]);
+  const r3 = hub.importRows(parseImportText(text).rows, { dedupe: 'overwrite' });
+  assert.deepEqual([r3.inserted, r3.updated, r3.skipped], [0, 2, 0]);
+});
+
+test('previewImport：编译不过的条目进 errors 而不是 valid（不会「预览 29、导入 0」）', () => {
+  const hub = makeHub();
+  // 有 bookSourceUrl，但没有 ruleSearch → 引擎判「不是 Legado 书源」
+  const broken = { bookSourceUrl: 'https://x.example.com', bookSourceName: '空规则源' };
+  const p = hub.previewImport(JSON.stringify([broken, LEGADO_A]));
+  assert.equal(p.valid.length, 1);
+  assert.equal(p.valid[0]!.name, '源A');
+  assert.equal(p.errors.length, 1);
+  assert.match(p.errors[0]!.reason, /不是 Legado 书源/);
+});
+
+test('previewImport: 覆盖导入保留用户已有的开关状态', () => {
+  const hub = makeHub();
+  hub.importRows(parseImportText(JSON.stringify([LEGADO_A])).rows);
+  hub.setSourceState('https___a.example.com', { searchEnabled: false });
+  hub.importRows(parseImportText(JSON.stringify([LEGADO_A])).rows, { dedupe: 'overwrite' });
+  assert.equal(hub.sources.get('https___a.example.com')!.state.searchEnabled, false);
+});
+
+test('派生 id 必须是路由安全串（带 / 的 id 会让 /api/sources/:id/* 全部 404）', () => {
+  assert.equal(safeSourceId('https://a.example.com/'), 'https___a.example.com_');
+  assert.equal(deriveId({ bookSourceUrl: 'https://a.example.com' }, 'legado'), 'https___a.example.com');
+  const row = parseImportText(JSON.stringify([LEGADO_A])).rows[0]!;
+  assert.doesNotMatch(row.id, /[/:]/, 'id 不得含斜杠/冒号');
+  assert.equal(row.id, 'https___a.example.com');
+  // 中文域名/路径也应落到安全字符集
+  assert.equal(safeSourceId('https://书.测试/x?q=1'), 'https____.___x_q_1');
+});
+
+test('导入源与同名文件源（id = 文件名）重复判定一致，不会重复入库', () => {
+  const hub = makeHub();
+  // 文件源：hub.loadDir 用文件名当 id → `https___a.example.com`
+  hub.importSource(LEGADO_A, { id: 'https___a.example.com' });
+  const r = hub.importRows(parseImportText(JSON.stringify([LEGADO_A])).rows, { dedupe: 'skip' });
+  assert.deepEqual([r.inserted, r.skipped], [0, 1], '同一个站不该出现两条');
+  assert.equal(hub.sources.size(), 1);
+});

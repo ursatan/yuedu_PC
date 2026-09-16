@@ -1,0 +1,20 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "injectJs": "",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": "html",
+  "ruleContent": "",
+  "ruleImage": "@js:'https://bkimg.cdn.bcebos.com/pic/79f0f736afc379310a555bde1391a04543a98326bbb4'",
+  "ruleLink": "@js:result=baseUrl",
+  "ruleTitle": "title@text",
+  "singleUrl": false,
+  "sortUrl": "源仓库::http://yckceo.vip\npluto网站整合::https://legado.aoaostar.com/\n下载合集密码yuedu::https://wwn.lanzoub.com/b01pihymd\n乌云替换规则::https://www.lanzoux.com/b0bw8jwoh",
+  "sourceIcon": "http://pic.pdowncc.com/upload/2021-6/202164836262322.png",
+  "sourceName": "阅读资源集",
+  "sourceUrl": "合集"
+}

@@ -1,0 +1,49 @@
+{
+ "bookSourceComment": "//error:搜索正文失效,发现失效",
+ "bookSourceGroup": "通常书源 📂,校验失败",
+ "bookSourceName": "📂甜梦文库",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.tmwk.cc",
+ "bookUrlPattern": "https://www.tmwk.cc/go/\\d+/",
+ "customButton": false,
+ "customOrder": 352,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "玄幻::/xuanhuan.html\n现代::/xiandai.html\n古代::/gudai.html\n悬疑::/xuanyi.html\n网游::/wangyou.html\n玻璃::/bl.html\n基佬::/gl.html",
+ "header": "{\"User-Agent\":\"Mozilla/5.0 (Linux; U; Android 13; zh-Hans-CN; PFJM10 Build/TP1A.251121.001) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0.4896.58 Quark/10.0.6.960 Mobile Safari/537.36\",\"Accept-Language\":\"zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7\"}",
+ "lastUpdateTime": 1765617889619,
+ "respondTime": 199,
+ "ruleBookInfo": {
+  "author": "tag.a.8@textNodes",
+  "coverUrl": "img@src\n@js:\na=java.ajax(result)\nif(a==\"\"){\tresult=\"https://www.tmwk.cc/skin/nocover.jpg\"}\nresult",
+  "intro": ".bookintro@html",
+  "kind": "tag.a.7@textNodes",
+  "lastChapter": ".bookchapter@text",
+  "name": ".booktitle@text",
+  "wordCount": "class.blue.0@text"
+ },
+ "ruleContent": {
+  "content": ".readcontent@textNodes",
+  "nextContentUrl": "text.下一@href"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "class.author.0@text##作者：",
+  "bookList": ".bookbox",
+  "bookUrl": "tag.a.0@href",
+  "coverUrl": "{{\"https://www.tmwk.cc/skin/nocover.jpg\"}}",
+  "intro": ".update@ownText",
+  "lastChapter": "tag.a.1@text",
+  "name": "tag.a.0@text",
+  "wordCount": "class.author.1@text##字数：|字"
+ },
+ "ruleToc": {
+  "chapterList": "#list-chapterAll@dd@a",
+  "chapterName": "text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "/modules/article/search.php,{\n  \"body\": \"searchkey={{key}}&action=login&submit=\",\n  \"method\": \"POST\",\n  \"charset\": \"GBK\"\n}",
+ "weight": 0
+}

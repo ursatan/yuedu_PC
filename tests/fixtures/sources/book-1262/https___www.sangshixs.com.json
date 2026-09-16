@@ -1,0 +1,39 @@
+{
+  "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+  "bookSourceName": "⚡📂九九藏书",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.sangshixs.com",
+  "customButton": false,
+  "customOrder": 48,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "@js:\n   let result=[];\n   let push=(title, url, size)=>result.push({\n       \"title\": title,\n       \"url\": url,\n       \"style\": {\n        \"layout_flexGrow\": 1,\n        \"layout_flexBasisPercent\": size\n       }\n});\n   bu=source.key;\n   aj=java.ajax(bu);\n   let a=org.jsoup.Jsoup.parse(aj);\n   let b=a.select('.nav li a');\n   push('💖分类💖','',1);\n   for (i in b) {\n        let url=b[i].attr('href');\n        url=url+\"<,index_{{page}}.html>\";\n        push(b[i].text(), url, 0.25);\n    }\nJSON.stringify(result);",
+  "lastUpdateTime": 1787215490032,
+  "respondTime": 205,
+  "ruleBookInfo": {
+    "coverUrl": "[property$=image]@content",
+    "intro": "&nbsp;{{@@[property$=description]@content}}",
+    "kind": "[property~=category|status|update_time]@content"
+  },
+  "ruleContent": {
+    "content": "#content@html"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": "td.-2@text",
+    "bookList": "tbody tr",
+    "bookUrl": "a.0@href",
+    "kind": "td.-1@text",
+    "lastChapter": "a.1@text##^\\d+、",
+    "name": "a.0@text"
+  },
+  "ruleToc": {
+    "chapterList": "#booklist li a",
+    "chapterName": "text##^\\d+、",
+    "chapterUrl": "href"
+  },
+  "searchUrl": "/e/search/index.php,{\n  \"body\": \"tbname=bookname&show=title,writer&tempid=1&keyboard={{key}}\",\n  \"method\": \"POST\"\n}",
+  "weight": 0
+}

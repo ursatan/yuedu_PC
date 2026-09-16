@@ -1,0 +1,57 @@
+{
+ "bookSourceComment": "稻草人书屋·言璃版 v2.1\n\n【线路】iidcr.com 镜像（Cloudflare）。主域 dcrbk.com 已被 DNS 污染，直连必超时（搜索空/转圈/15秒断连），勿改回。\n\n【修复】旧2.x格式→Legado标准格式（筛选页+搜索恢复）；书名/作者选择器错配；正文翻页死循环（长章节丢后半段）；发现页滞后列表→最新列表（12分类）；标签显示0、封面正则断行、死代码清理。\n\n【防御】浏览器UA+Cookie+1.5秒限速。该站防刷激进，密集请求会封IP约15分钟，静候解封即可。\n\n【维护】无法访问时：换网络或让阅读App走VPN。规则锚点：og:novel:meta、#all-chapter、#cont-body。",
+ "bookSourceGroup": "通常书源 📂",
+ "bookSourceName": "📂稻草人书屋·言璃版",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.iidcr.com",
+ "bookUrlPattern": "https?://www\\.iidcr\\.com/book/.*",
+ "concurrentRate": "1500",
+ "customButton": false,
+ "customOrder": 351,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[{\"title\": \"女生·言情\", \"url\": \"https://www.iidcr.com/nav/sublove-{{page}}.html\", \"style\": {\"layout_flexGrow\": 1, \"layout_flexBasisPercent\": 0.4}}, {\"title\": \"耽美·纯爱\", \"url\": \"https://www.iidcr.com/nav/subbl-{{page}}.html\", \"style\": {\"layout_flexGrow\": 1, \"layout_flexBasisPercent\": 0.4}}, {\"title\": \"奇幻·玄幻\", \"url\": \"https://www.iidcr.com/nav/subqihuan-{{page}}.html\", \"style\": {\"layout_flexGrow\": 1, \"layout_flexBasisPercent\": 0.4}}, {\"title\": \"武侠·仙侠\", \"url\": \"https://www.iidcr.com/nav/subwuxia-{{page}}.html\", \"style\": {\"layout_flexGrow\": 1, \"layout_flexBasisPercent\": 0.4}}, {\"title\": \"科幻·游戏\", \"url\": \"https://www.iidcr.com/nav/subkehuan-{{page}}.html\", \"style\": {\"layout_flexGrow\": 1, \"layout_flexBasisPercent\": 0.4}}, {\"title\": \"都市·娱乐\", \"url\": \"https://www.iidcr.com/nav/subdushi-{{page}}.html\", \"style\": {\"layout_flexGrow\": 1, \"layout_flexBasisPercent\": 0.4}}, {\"title\": \"历史·军事\", \"url\": \"https://www.iidcr.com/nav/sublishi-{{page}}.html\", \"style\": {\"layout_flexGrow\": 1, \"layout_flexBasisPercent\": 0.4}}, {\"title\": \"悬疑·灵异\", \"url\": \"https://www.iidcr.com/nav/subkongbu-{{page}}.html\", \"style\": {\"layout_flexGrow\": 1, \"layout_flexBasisPercent\": 0.4}}, {\"title\": \"轻小说\", \"url\": \"https://www.iidcr.com/nav/sublight-{{page}}.html\", \"style\": {\"layout_flexGrow\": 1, \"layout_flexBasisPercent\": 0.4}}, {\"title\": \"国外文学\", \"url\": \"https://www.iidcr.com/nav/subguowai-{{page}}.html\", \"style\": {\"layout_flexGrow\": 1, \"layout_flexBasisPercent\": 0.4}}, {\"title\": \"现当代\", \"url\": \"https://www.iidcr.com/nav/submodern-{{page}}.html\", \"style\": {\"layout_flexGrow\": 1, \"layout_flexBasisPercent\": 0.4}}, {\"title\": \"名著\", \"url\": \"https://www.iidcr.com/nav/subclassics-{{page}}.html\", \"style\": {\"layout_flexGrow\": 1, \"layout_flexBasisPercent\": 0.4}}]",
+ "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 9; MIX 2 Build/PKQ1.190118.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/80.0.3987.99 Mobile Safari/537.36\", \"Accept-Language\": \"zh-CN,zh;q=0.9\", \"Referer\": \"https://www.iidcr.com/\"}",
+ "lastUpdateTime": 1788161289347,
+ "respondTime": 358,
+ "ruleBookInfo": {
+  "author": "@css:[property$=author]@content",
+  "coverUrl": "@css:[property$=image]@content",
+  "intro": "@css:.book-detail@text",
+  "kind": "@css:[property$=category]@content&&@css:[property$=status]@content",
+  "lastChapter": "@css:[property$=latest_chapter_name]@content",
+  "name": "@css:[property$=book_name]@content",
+  "tocUrl": ""
+ },
+ "ruleContent": {
+  "content": "@js:var doc=org.jsoup.Jsoup.parse(result);var ps=doc.select('#cont-body p');var arr=[];for(var i=0;i<ps.size();i++){var t=ps.get(i).text().trim();if(t)arr.push(t);}var out;if(arr.length==0){out='正文提取失败：页面结构可能变化或网络波动，请刷新重试';}else{out=arr.join('\\n');}out",
+  "nextContentUrl": "@css:#cont-body ~ .page li.active + li a@href"
+ },
+ "ruleExplore": {
+  "author": "",
+  "bookList": "@css:.media",
+  "bookUrl": "@css:h4 a@href",
+  "coverUrl": "@css:img@src",
+  "intro": "@css:.media-info@text",
+  "kind": "",
+  "name": "@css:h4 a@text"
+ },
+ "ruleSearch": {
+  "author": "@css:td:eq(1)@text",
+  "bookList": "@css:tbody tr",
+  "bookUrl": "@css:a.orange@href",
+  "coverUrl": "",
+  "intro": "",
+  "kind": "",
+  "name": "@css:a.orange@title"
+ },
+ "ruleToc": {
+  "chapterList": "@css:#all-chapter a",
+  "chapterName": "@css:a@title",
+  "chapterUrl": "@css:a@href"
+ },
+ "searchUrl": "https://www.iidcr.com/plus/search.php?q={{key}}",
+ "weight": 0
+}

@@ -1,0 +1,51 @@
+{
+  "bookSourceComment": "沱书·文存 - 完整版，支持搜索、详情、目录、正文",
+  "bookSourceGroup": "小说",
+  "bookSourceName": "沱书·文存",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://tuoverse.com",
+  "bookUrlPattern": "",
+  "customOrder": 0,
+  "enabled": true,
+  "enabledExplore": false,
+  "exploreUrl": "",
+  "header": "{\n  \"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\"\n}",
+  "lastUpdateTime": "1784476763414",
+  "loginUrl": "",
+  "ruleBookInfo": {
+    "name": "@css:.detail-title@text",
+    "author": "@css:.detail-author a@text",
+    "kind": "@css:.category-tag@text",
+    "intro": "@css:.description-content@text",
+    "coverUrl": "",
+    "wordCount": "@css:.detail-meta@text",
+    "lastChapter": "@css:.latest-link@text",
+    "tocUrl": ""
+  },
+  "ruleContent": {
+    "content": "@css:.chapter-text p@textNodes",
+    "nextContentUrl": "",
+    "webJs": ""
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "bookList": "@css:.novel-card",
+    "name": "@css:.novel-title a@text",
+    "author": "@css:.author-name@text",
+    "bookUrl": "@css:.novel-title a@href",
+    "coverUrl": "",
+    "kind": "@css:.category-tag@text",
+    "intro": "@css:.novel-description@text",
+    "lastChapter": "@css:.latest-link@text",
+    "wordCount": "@css:.word-count@text"
+  },
+  "ruleToc": {
+    "chapterList": "@css:.page-list__cell",
+    "chapterName": "@css:.page-list__chapter-title@text",
+    "chapterUrl": "href",
+    "nextTocUrl": "",
+    "updateTime": ""
+  },
+  "searchUrl": "/search/?q={{key}}&page={{page}}",
+  "weight": 0
+}

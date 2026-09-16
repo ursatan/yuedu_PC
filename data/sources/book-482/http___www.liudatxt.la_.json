@@ -1,0 +1,47 @@
+{
+ "bookSourceComment": "http://www.liudatxt.la/\nhttp://www.liudatxt.la/\n//error:搜索目录失效",
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂,校验失败",
+ "bookSourceName": "⚡📂溜达小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://www.liudatxt.la/",
+ "customButton": false,
+ "customOrder": 195,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": false,
+ "eventListener": false,
+ "header": "{\n    \"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0\",\n    \"Cookie\":\"0\"\n}",
+ "lastUpdateTime": 1785754363598,
+ "respondTime": 202,
+ "ruleBookInfo": {
+  "author": "#author@a@text",
+  "coverUrl": "#bookimg@img@src",
+  "intro": "#bookintro@p@text",
+  "kind": ".bookright@span.1:5@text",
+  "lastChapter": "#newlist@li.0@a@text",
+  "name": "h1@text",
+  "tocUrl": "div.newrap@a.0@href",
+  "wordCount": ".bookright@span.7@text&&span.uptime@sapn@text@js:result+'字'"
+ },
+ "ruleContent": {
+  "content": "id.content@html"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "class.book_other.0@tag.span.0@text",
+  "bookList": "id.sitembox@tag.dl",
+  "bookUrl": "tag.a.0@href",
+  "coverUrl": "tag.img@src",
+  "kind": "class.book_other.0@tag.span.1@text",
+  "lastChapter": "class.book_other.1@tag.a@text",
+  "name": "tag.a.1@text",
+  "wordCount": "class.book_other.0@tag.span.3@text"
+ },
+ "ruleToc": {
+  "chapterList": "id.readerlist@tag.li@tag.a",
+  "chapterName": "text##正文|_",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "search.php?searchkey={{key}}",
+ "weight": 0
+}

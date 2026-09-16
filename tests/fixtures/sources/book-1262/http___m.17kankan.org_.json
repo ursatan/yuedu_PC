@@ -1,0 +1,44 @@
+{
+  "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+  "bookSourceName": "⚡📂一起看看",
+  "bookSourceType": 0,
+  "bookSourceUrl": "http://m.17kankan.org/",
+  "customButton": false,
+  "customOrder": 34,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": false,
+  "eventListener": false,
+  "lastUpdateTime": 1787215818383,
+  "respondTime": 210,
+  "ruleBookInfo": {
+    "author": "p.0@a.0@text",
+    "coverUrl": "img@src",
+    "intro": ".p2.1@text",
+    "kind": ".tab1@text",
+    "lastChapter": "p.2@a.0@text",
+    "name": "h1.0@text",
+    "tocUrl": ".infolink@a.1@href",
+    "wordCount": "p.1@text##更新："
+  },
+  "ruleContent": {
+    "content": "#novelcontent@html",
+    "nextContentUrl": "text.下一小节@href"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": "a.2@text",
+    "bookList": ".search_box@p",
+    "bookUrl": "a.0@href",
+    "kind": "a.1@text",
+    "name": "a.0@text"
+  },
+  "ruleToc": {
+    "chapterList": "li@a",
+    "chapterName": "a@text",
+    "chapterUrl": "a@href",
+    "nextTocUrl": "text.下一页@href"
+  },
+  "searchUrl": "/s.php,{\n\"body\": \"s={{key}}&type=articlename\",\n\"charset\": \"gbk\", \n\"method\": \"POST\"\n}",
+  "weight": 0
+}

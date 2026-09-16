@@ -1,0 +1,44 @@
+{
+  "bookSourceComment": "全本小说全文阅读，最新热门网络小说免费阅读",
+  "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+  "bookSourceName": "⚡📂百草露小说",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://m.baicaolu.com##",
+  "customButton": false,
+  "customOrder": 191,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "[{\"title\":\"武侠小说\",\"url\":\"/class/lastupdate_2_0_0_1.html\"},{\"title\":\"都市小说\",\"url\":\"/class/lastupdate_3_0_0_1.html\"},{\"title\":\"军史小说\",\"url\":\"/class/lastupdate_4_0_0_1.html\"},{\"title\":\"网游小说\",\"url\":\"/class/lastupdate_5_0_0_1.html\"},{\"title\":\"科幻小说\",\"url\":\"/class/lastupdate_6_0_0_1.html\"},{\"title\":\"灵异小说\",\"url\":\"/class/lastupdate_7_0_0_1.html\"},{\"title\":\"其他小说\",\"url\":\"/class/lastupdate_8_0_0_1.html\"}]",
+  "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36\"}",
+  "lastUpdateTime": 1766847654715,
+  "respondTime": 12700,
+  "ruleBookInfo": {
+    "author": "class.author@text",
+    "coverUrl": "tag.img.0@src",
+    "kind": "class.blue@text",
+    "lastChapter": "class.update@tag.a@text",
+    "name": "class.bookname@h1@text",
+    "tocUrl": "text.查看更多章节@href"
+  },
+  "ruleContent": {
+    "content": "<js>\nvar bes = result.match(/PHA\\+[A-Za-z0-9+\\/]+={0,2}/g);\n//java.log(String(bes))\nif (!bes) {\n    var ml = java.webView(null,baseUrl,null);\n    var txt = java.getString(\".word_read@p@text\",ml);\n    java.toast(\"正文解密失败，转为webView动态加载。\");\n} else {\nvar result = [];\nfor (var i = 0; i < bes.length; i++) {\n    var bsej = java.base64Decode(bes[i]);\n    var txtt = String(bsej);\n    result.push(txtt);\n      }\n\tvar txt = result.join('\\n');\n}\ntxt;\n</js>",
+    "nextContentUrl": "@js:\neval((src.match(/hhekgsv='[^']+?'/)||[]).toString());"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": ".s5@span@text",
+    "bookList": "class.sort_list@tag.li",
+    "bookUrl": ".s2@a@href",
+    "name": ".s2@text"
+  },
+  "ruleToc": {
+    "chapterList": "class.chapter-list@tag.li",
+    "chapterName": "a@text",
+    "chapterUrl": "a@href",
+    "nextTocUrl": "option@value||text.下一页@href"
+  },
+  "searchUrl": "{{cookie.removeCookie(source.getKey())}}\n/search.html, {\"method\": \"POST\", \"body\": \"s={{key}}\"}",
+  "weight": 0
+}

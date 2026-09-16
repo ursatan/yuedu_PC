@@ -1,0 +1,362 @@
+<script setup lang="ts">
+/**
+ * MainLayout —— 复用 OmniFlow 布局骨架（el-container 四态导航 + crumb 顶栏）
+ * 保留 YueDu 自己的：品牌区（顶部）、服务状态（底部）、全局搜索顶栏、导航项（无直播/IPTV）
+ */
+import { computed, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { Search, Location, Plus, Setting as SettingIcon } from '@element-plus/icons-vue';
+import { useSourcesStore } from '../stores/sources';
+import ReaderOverlay from '../components/ReaderOverlay.vue';
+
+const route = useRoute();
+const router = useRouter();
+const st = useSourcesStore();
+
+/* ---- 导航四态（对齐 OmniFlow） ---- */
+type NavMode = 'wide' | 'narrow' | 'icon' | 'hidden';
+const NAV_MODES: NavMode[] = ['wide', 'narrow', 'icon', 'hidden'];
+const NAV_WIDTHS: Record<NavMode, string> = { wide: '240px', narrow: '88px', icon: '64px', hidden: '0px' };
+const NAV_MODE_LABEL: Record<NavMode, string> = { wide: '宽态', narrow: '窄态', icon: '仅图标', hidden: '隐藏' };
+const NAV_STORE_KEY = 'yuedu.ui.navMode';
+const navMode = ref<NavMode>((localStorage.getItem(NAV_STORE_KEY) as NavMode) || 'wide');
+const hiddenCtxVisible = ref(false);
+const navWidth = computed(() => NAV_WIDTHS[navMode.value] ?? '240px');
+const nextLabel = computed(() => {
+  const idx = NAV_MODES.indexOf(navMode.value);
+  return NAV_MODE_LABEL[NAV_MODES[(idx + 1) % NAV_MODES.length] ?? 'wide'] ?? '宽态';
+});
+function cycleNavMode() {
+  const idx = NAV_MODES.indexOf(navMode.value);
+  navMode.value = NAV_MODES[(idx + 1) % NAV_MODES.length] ?? 'wide';
+  hiddenCtxVisible.value = false;
+}
+function onPickNavMode(m: string | number | object) {
+  const mode = String(m) as NavMode;
+  if (NAV_MODES.includes(mode)) navMode.value = mode;
+}
+function shortLabelOf(full: string): string {
+  const s = (full ?? '').trim();
+  if (!s) return '';
+  const step1 = s.includes('·') ? (s.split('·')[0] ?? s) : s;
+  const step2 = step1.includes(' / ') ? (step1.split(' / ')[0] ?? step1) : step1;
+  return step2.length <= 4 ? step2 : step2.slice(0, 2);
+}
+
+type NavItem = { path: string; label: string; shortLabel?: string; icon: string; badge?: string };
+const groups: Array<{ title: string; items: NavItem[] }> = [
+  {
+    title: '',
+    items: [
+      { path: '/', label: '首页', shortLabel: '首页', icon: '⌂' },
+      { path: '/search', label: '跨源搜索', shortLabel: '搜索', icon: '⌕' },
+    ],
+  },
+  {
+    title: '我的库',
+    items: [
+      { path: '/shelf', label: '书架', shortLabel: '书架', icon: '❑' },
+      { path: '/video', label: '影视', shortLabel: '影视', icon: '▷' },
+    ],
+  },
+  {
+    title: '全源发现',
+    items: [
+      { path: '/discovery/books', label: '书院 · 书源', shortLabel: '书院', icon: '❖' },
+      { path: '/discovery/video', label: '影院 · 影视源', shortLabel: '影院', icon: '▣' },
+      { path: '/discovery/rss', label: 'RSS 订阅', shortLabel: 'RSS', icon: '≋', badge: 'Beta' },
+    ],
+  },
+  {
+    title: '工具',
+    items: [
+      { path: '/workshop', label: '规则工坊', shortLabel: '规则', icon: '✎' },
+      { path: '/source-mgr', label: '源管理', shortLabel: '源管', icon: '☰' },
+      { path: '/settings', label: '设置', shortLabel: '设置', icon: '⚙' },
+    ],
+  },
+];
+const flat = groups.flatMap((g) => g.items);
+const currentTitle = computed(() => flat.find((i) => i.path === route.path)?.label ?? '阅读 YueDu');
+
+/* ---- 全局搜索（顶栏） ---- */
+const keyword = ref((route.query.q as string) || '');
+function goSearch() {
+  void router.push({ path: '/search', query: keyword.value ? { q: keyword.value } : {} });
+}
+
+/* ---- 服务心跳（底部） ---- */
+const serverOk = ref(true);
+async function ping() {
+  try {
+    const r = await fetch('/api/engines', { signal: AbortSignal.timeout(4000) });
+    serverOk.value = r.ok;
+  } catch {
+    serverOk.value = false;
+  }
+}
+onMounted(() => {
+  void st.loadMeta();
+  void ping();
+  setInterval(ping, 15000);
+});
+watch(() => route.query.q, (q) => {
+  if (route.path === '/search' && typeof q === 'string') keyword.value = q;
+});
+watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true });
+</script>
+
+<template>
+  <el-container class="omni-root">
+    <!-- 左侧导航 -->
+    <el-aside :width="navWidth" :class="['omni-nav', 'nav-' + navMode]">
+      <!-- 品牌（YueDu 保留） -->
+      <div class="brand" :class="['brand-' + navMode]" @click="router.push('/')">
+        <span class="logo-dot"><span class="logo-y">阅</span></span>
+        <div v-if="navMode === 'wide'" class="brand-text">
+          <div class="name">阅读 YueDu</div>
+          <div class="sub">插件式解析引擎聚合</div>
+        </div>
+        <div v-else-if="navMode === 'narrow'" class="brand-text narrow">
+          <div class="name">阅读</div>
+        </div>
+      </div>
+
+      <el-menu
+        :default-active="route.path"
+        router
+        :class="['nav-menu', 'nav-' + navMode]"
+        background-color="transparent"
+        text-color="var(--text-1)"
+        active-text-color="#ffffff"
+      >
+        <template v-for="g in groups" :key="g.title || 'default'">
+          <div v-if="g.title && navMode === 'wide'" class="menu-group">{{ g.title }}</div>
+          <el-tooltip
+            v-for="item in g.items"
+            :key="item.path"
+            :content="item.label"
+            placement="right"
+            :disabled="navMode !== 'icon'"
+          >
+            <el-menu-item :index="item.path" :class="['menu-item', 'menu-' + navMode]">
+              <span class="mi-icon">{{ item.icon }}</span>
+              <template #title>
+                <span v-if="navMode !== 'icon'" :class="['nav-label', navMode === 'narrow' ? 'narrow' : '']">
+                  {{ navMode === 'narrow' ? (item.shortLabel ?? shortLabelOf(item.label)) : item.label }}
+                </span>
+                <el-tag v-if="item.badge && navMode === 'wide'" size="small" type="warning" effect="dark" class="badge">{{ item.badge }}</el-tag>
+              </template>
+            </el-menu-item>
+          </el-tooltip>
+        </template>
+      </el-menu>
+
+      <!-- 底部：服务状态（YueDu 保留） -->
+      <div v-if="navMode !== 'hidden'" class="nav-footer" :class="'footer-' + navMode">
+        <span class="dot" :class="serverOk ? 'ok' : 'bad'" :title="serverOk ? '服务在线' : '服务离线'"></span>
+        <span v-if="navMode === 'wide'">{{ serverOk ? '服务在线' : '服务离线' }} · {{ st.sources.length }} 源</span>
+        <span v-else-if="navMode === 'narrow'" class="footer-mini">{{ serverOk ? '在线' : '离线' }}</span>
+      </div>
+
+      <!-- 切换条（OmniFlow） -->
+      <el-dropdown trigger="contextmenu" class="nav-toggle-wrap" @command="onPickNavMode">
+        <button
+          type="button"
+          class="nav-toggle-strip"
+          :title="'点击切换导航（下一态：' + nextLabel + ' / 右键菜单选态）'"
+          @click.stop.prevent="cycleNavMode"
+        >
+          <span class="nt-arrow"><span class="a-before"></span></span>
+        </button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item
+              v-for="m in NAV_MODES"
+              :key="m"
+              :command="m"
+              :class="{ 'is-active': navMode === m }"
+            >
+              <span>{{ navMode === m ? '● ' : '○ ' }}{{ NAV_MODE_LABEL[m] }}</span>
+              <span style="float: right; color: var(--faint)">{{ NAV_WIDTHS[m] }}</span>
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+    </el-aside>
+
+    <!-- hidden 态：左边缘展开条 -->
+    <div v-if="navMode === 'hidden'" class="hidden-toggle-wrap">
+      <button
+        type="button"
+        class="nav-toggle-strip strip-hidden"
+        title="展开导航栏（右键选态）"
+        @contextmenu.prevent="hiddenCtxVisible = !hiddenCtxVisible"
+        @click.stop.prevent="cycleNavMode"
+      >
+        <span class="nt-arrow"><span class="a-before"></span></span>
+      </button>
+    </div>
+    <transition name="fade">
+      <ul v-if="navMode === 'hidden' && hiddenCtxVisible" class="hidden-ctx-menu" @mouseleave="hiddenCtxVisible = false">
+        <li
+          v-for="m in NAV_MODES"
+          :key="m"
+          :class="{ on: navMode === m }"
+          @click="onPickNavMode(m); hiddenCtxVisible = false;"
+        >
+          <span>{{ navMode === m ? '● ' : '○ ' }}{{ NAV_MODE_LABEL[m] }}</span>
+          <span style="float: right; color: var(--faint)">{{ NAV_WIDTHS[m] }}</span>
+        </li>
+      </ul>
+    </transition>
+
+    <!-- 主区 -->
+    <el-container class="omni-main">
+      <el-header class="omni-header" height="52px">
+        <div class="crumb">
+          <el-icon><Location /></el-icon>
+          <span class="crumb-text">{{ currentTitle }}</span>
+        </div>
+        <el-input
+          v-model="keyword"
+          placeholder="跨源搜索书籍 / 影视… (Enter)"
+          clearable
+          class="global-search"
+          @keyup.enter="goSearch"
+        >
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+        <div class="header-actions">
+          <el-tooltip content="新建源（跳转规则工坊）" placement="bottom">
+            <el-button type="primary" :icon="Plus" circle @click="router.push('/workshop')" />
+          </el-tooltip>
+          <el-tooltip content="设置" placement="bottom">
+            <el-button :icon="SettingIcon" circle text @click="router.push('/settings')" />
+          </el-tooltip>
+        </div>
+      </el-header>
+      <el-main class="omni-content">
+        <router-view />
+      </el-main>
+    </el-container>
+
+    <!-- 全局浮层：阅读链 -->
+    <ReaderOverlay />
+  </el-container>
+</template>
+
+<style scoped>
+.omni-root { height: 100%; background: var(--bg-0); }
+.omni-nav {
+  position: relative;
+  background: var(--bg-1);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  transition: width 0.18s ease;
+}
+.omni-nav.nav-hidden { display: none !important; }
+
+.brand { padding: 16px 14px 10px; display: flex; align-items: center; gap: 10px; cursor: pointer; overflow: hidden; }
+.brand-narrow { flex-direction: column; padding: 14px 4px 8px; }
+.brand-icon { justify-content: center; padding: 12px 0 8px; }
+.logo-dot {
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 34px; height: 34px; border-radius: 9px;
+  background: linear-gradient(135deg, var(--brand), var(--accent));
+  box-shadow: 0 4px 10px rgba(79, 140, 255, 0.35);
+}
+.logo-y { color: #fff; font-weight: 800; font-size: 16px; }
+.brand-text { line-height: 1.2; overflow: hidden; white-space: nowrap; }
+.brand-text .name { font-weight: 700; font-size: 15px; }
+.brand-text .sub { color: var(--muted); font-size: 11px; margin-top: 3px; }
+.brand-text.narrow { text-align: center; }
+.brand-text.narrow .name { font-size: 12px; }
+
+.nav-menu { border-right: 0; padding: 6px 8px; overflow-x: hidden !important; overflow-y: auto !important; flex: 1; }
+.menu-group { padding: 12px 16px 4px 10px; color: var(--muted); font-size: 11px; letter-spacing: 1.4px; }
+.nav-menu :deep(.el-menu-item) {
+  border-radius: 8px;
+  margin-bottom: 2px;
+  height: 40px;
+  line-height: 40px;
+  padding: 0 10px !important;
+}
+.nav-menu :deep(.el-menu-item.is-active) { background: var(--brand-soft) !important; color: #fff; }
+.mi-icon { display: inline-flex; align-items: center; justify-content: center; width: 20px; font-size: 15px; flex-shrink: 0; }
+.nav-label { color: var(--text-1); }
+.nav-menu :deep(.el-menu-item.is-active) .nav-label { color: #fff; }
+.nav-menu.nav-icon :deep(.el-menu-item) { justify-content: center; padding: 0 !important; height: 44px !important; }
+.nav-menu.nav-narrow :deep(.el-menu-item) {
+  flex-direction: column !important;
+  justify-content: center !important;
+  height: 56px !important;
+  line-height: normal !important;
+  gap: 2px;
+}
+.nav-label.narrow { font-size: 10px; text-align: center; line-height: 1.15; max-width: 60px; overflow: hidden; white-space: normal; }
+.badge { margin-left: auto; }
+
+.nav-footer {
+  display: flex; align-items: center; gap: 6px;
+  padding: 10px 14px; border-top: 1px solid var(--border);
+  color: var(--muted); font-size: 11px;
+  white-space: nowrap; overflow: hidden;
+}
+.footer-icon, .footer-narrow { justify-content: center; }
+.footer-mini { font-size: 10px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.dot.ok { background: var(--green); animation: pulse 2.4s infinite; }
+.dot.bad { background: var(--red); }
+
+/* 切换条（OmniFlow 胶囊） */
+.nav-toggle-wrap { position: absolute; top: 50%; right: 2px; transform: translateY(-50%); z-index: 10; }
+.nav-toggle-strip {
+  width: 18px; min-height: 56px;
+  border: 1px solid var(--border-strong); border-radius: 10px;
+  background: linear-gradient(180deg, var(--bg-3), var(--bg-2));
+  cursor: pointer; color: var(--text-1);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 4px 0; transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
+}
+.nav-toggle-strip:hover {
+  background: linear-gradient(180deg, rgba(79, 140, 255, 0.25), rgba(160, 112, 255, 0.2));
+  color: #fff; border-color: rgba(79, 140, 255, 0.6);
+}
+.nt-arrow { position: relative; width: 16px; height: 14px; display: block; }
+.nt-arrow .a-before {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 0; height: 0; border: 6px solid transparent;
+  border-right-color: currentColor; border-left-width: 0;
+}
+.hidden-toggle-wrap { position: fixed; top: 0; left: 0; width: 8px; height: 100vh; z-index: 9999; }
+.strip-hidden { width: 100%; height: 100%; border: 0; border-right: 1px solid var(--border-strong); background: linear-gradient(180deg, var(--bg-3), var(--bg-2)); color: var(--text-0); cursor: pointer; position: relative; }
+.strip-hidden .nt-arrow .a-before { border-right-color: transparent; border-left-color: currentColor; }
+.hidden-ctx-menu {
+  position: fixed; left: 14px; top: 50%; transform: translateY(-50%); z-index: 10000;
+  list-style: none; padding: 6px 0; margin: 0; min-width: 160px;
+  background: var(--bg-2); border: 1px solid var(--border-strong); border-radius: 8px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+}
+.hidden-ctx-menu li { padding: 7px 12px; cursor: pointer; font-size: 13px; color: var(--text-1); }
+.hidden-ctx-menu li:hover, .hidden-ctx-menu li.on { background: var(--brand-soft); color: #fff; }
+.fade-enter-active, .fade-leave-active { transition: opacity 120ms ease; }
+.fade-enter-from, .fade-leave-to { opacity: 0; }
+
+/* 主区 */
+.omni-main { display: flex; flex-direction: column; min-width: 0; }
+.omni-header {
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 18px;
+  padding: 0 20px;
+}
+.crumb { display: flex; align-items: center; gap: 8px; color: var(--text-1); min-width: 140px; }
+.crumb-text { font-weight: 600; color: var(--text-0); }
+.global-search { flex: 1; max-width: 640px; }
+.header-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.omni-content { padding: 20px 24px; background: var(--bg-0); overflow: auto; height: calc(100vh - 52px); }
+</style>

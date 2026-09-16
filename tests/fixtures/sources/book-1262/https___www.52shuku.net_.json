@@ -1,0 +1,37 @@
+{
+  "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+  "bookSourceName": "⚡📂5shk",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.52shuku.net/",
+  "customButton": false,
+  "customOrder": 110,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": false,
+  "eventListener": false,
+  "lastUpdateTime": 1784436041162,
+  "respondTime": 249,
+  "ruleBookInfo": {
+    "intro": ".article-content@p.1@text",
+    "name": ".article-title@text"
+  },
+  "ruleContent": {
+    "content": "#nr1@p@html##.*52shuku.*",
+    "nextContentUrl": "text.下一页@href"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "bookList": ".excerpt",
+    "bookUrl": "h2@a@href",
+    "intro": ".note@text",
+    "kind": ".muted@a@text",
+    "name": "h4@text##\\d+\\."
+  },
+  "ruleToc": {
+    "chapterList": ".mulu",
+    "chapterName": "a@text",
+    "chapterUrl": "a@href"
+  },
+  "searchUrl": "https://www.52shuku.net/so/search.php?q={{key}}",
+  "weight": 0
+}

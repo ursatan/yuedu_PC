@@ -1,0 +1,57 @@
+{
+ "bookSourceComment": "//error:搜索失效,发现失效",
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂,校验失败",
+ "bookSourceName": "⚡📂飘天文学",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://m.piaotianwxz.com",
+ "concurrentRate": "3",
+ "customButton": false,
+ "customOrder": 405,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "********************全部分类********************\n玄幻奇幻::/sort/xuanhuan/{{page}}.html\n武侠仙侠::/sort/wuxia/{{page}}.html\n都市生活::/sort/dushi/{{page}}.html\n历史军事::/sort/lishi/{{page}}.html\n游戏竞技::/sort/youxi/{{page}}.html\n科幻未来::/sort/kehuan/{{page}}.html\n恐怖悬疑::/sort/xuanyi/{{page}}.html\n其他类型::/sort/qita/{{page}}.html\n古代言情::/sort/guyan/{{page}}.html\n现代言情::/sort/xianyan/{{page}}.html\n幻想奇缘::/sort/huanqing/{{page}}.html\n游戏情缘::/sort/zongcai/{{page}}.html\n浪漫青春::/sort/qingchun/{{page}}.html\n言情美文::/sort/wangluo/{{page}}.html\n科幻灵异::/sort/mmkehuan/{{page}}.html\n其他类型::/sort/mmqita/{{page}}.html\n********************小说排行********************\n总点击::/top/allvisit/{{page}}.html\n月点击::/top/monthvisit/{{page}}.html\n周点击::/top/weekvisit/{{page}}.html\n日点击::/top/dayvisit/{{page}}.html\n总推荐::/top/allvote/{{page}}.html\n月推荐::/top/monthvote/{{page}}.html\n周推荐::/top/weekvote/{{page}}.html\n日推荐::/top/dayvote/{{page}}.html\n总收藏::/top/goodnum/{{page}}.html\n总字数::/top/size/{{page}}.html\n最新入库::/top/postdate/{{page}}.html\n最近更新::/top/lastupdate/{{page}}.html\n********************完本小说********************\n全部分类::/full/allsort/{{page}}.html\n玄幻奇幻::/full/xuanhuan/{{page}}.html\n武侠仙侠::/full/wuxia/{{page}}.html\n都市生活::/full/dushi/{{page}}.html\n历史军事::/full/lishi/{{page}}.html\n游戏竞技::/full/youxi/{{page}}.html\n科幻未来::/full/kehuan/{{page}}.html\n恐怖悬疑::/full/xuanyi/{{page}}.html\n其他类型::/full/qita/{{page}}.html\n古代言情::/full/guyan/{{page}}.html\n现代言情::/full/xianyan/{{page}}.html\n幻想奇缘::/full/huanqing/{{page}}.html\n游戏情缘::/full/zongcai/{{page}}.html\n浪漫青春::/full/qingchun/{{page}}.html\n言情美文::/full/wangluo/{{page}}.html\n科幻灵异::/full/mmkehuan/{{page}}.html\n其他类型::/full/mmqita/{{page}}.html",
+ "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 12; wv) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36\", \"Accept-Language\": \"zh-CN,zh;q=0.9\"}",
+ "lastUpdateTime": 1785478328027,
+ "respondTime": 179,
+ "ruleBookInfo": {
+  "author": "//p[@class='author']/text()",
+  "coverUrl": "//div[@class='synopsisArea_detail']/img/@src",
+  "downloadUrls": "//a[@class='btn_toMyBook link-instanted']/@href",
+  "intro": "//p[@class='review']/text()",
+  "kind": "//p[@class='sort']/text() || //div[@class='synopsisArea_detail']/p[2]/text()",
+  "lastChapter": "//p[1]/a[@class='link-instanted']/text()",
+  "name": "//h1[@class='title']/text()",
+  "tocUrl": "//h2[2]/a/@href",
+  "wordCount": "//p[3]/font/text()"
+ },
+ "ruleContent": {
+  "content": "//div[@id='nr_body']/p[position() < last()-1]/text()",
+  "nextContentUrl": "//a[text()=\"下一页\"]/@href"
+ },
+ "ruleExplore": {
+  "author": "//p[@class='author']/text()",
+  "bookList": "//div[@class=\"hot_sale\"]",
+  "bookUrl": "/a/@href",
+  "coverUrl": "//img[@class='lazy']/@src",
+  "intro": "//p[@class='review']/text()",
+  "name": "//p[@class='title']/text()"
+ },
+ "ruleSearch": {
+  "author": "/a/p[2]/text()",
+  "bookList": "//div[@class='hot_sale']",
+  "bookUrl": "/a/@href",
+  "coverUrl": "/a/img/@src",
+  "intro": "/a/p[3]/text()",
+  "name": "/a/p[1]/text()"
+ },
+ "ruleToc": {
+  "chapterList": "//div[@id='chapterlist']/p[position() >= 2 and position() < last()]",
+  "chapterName": "//a/text()",
+  "chapterUrl": "//a/@href",
+  "nextTocUrl": "//span/following-sibling::a/@href"
+ },
+ "searchUrl": "https://m.piaotianwxz.com/so/,{\n\"method\":\"post\",\n\"body\":\"searchkey={{key}}t=1\"}",
+ "weight": 0
+}

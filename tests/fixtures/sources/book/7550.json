@@ -1,0 +1,48 @@
+{
+  "bookSourceComment": "//搜索/发现走apibi接口；详情、目录、正文走bqg301动态页WebView；封面按书籍id拼接",
+  "bookSourceName": "笔趣阁39",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.bqg39.cc",
+  "bookUrlPattern": "https://www.bqg301.cc/#/book/\\d+/?|https://www.bqg301.cc/#/book/\\d+/\\d+\\.html|https://www.bqg39.cc/chapter/\\d+/?",
+  "customOrder": 0,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "exploreUrl": "[{\"title\":\"玄幻\",\"url\":\"https://apibi.cc/api/sort?sort=xuanhuan\"},{\"title\":\"武侠\",\"url\":\"https://apibi.cc/api/sort?sort=wuxia\"},{\"title\":\"都市\",\"url\":\"https://apibi.cc/api/sort?sort=dushi\"},{\"title\":\"历史\",\"url\":\"https://apibi.cc/api/sort?sort=lishi\"},{\"title\":\"网游\",\"url\":\"https://apibi.cc/api/sort?sort=wangyou\"},{\"title\":\"科幻\",\"url\":\"https://apibi.cc/api/sort?sort=kehuan\"},{\"title\":\"言情\",\"url\":\"https://apibi.cc/api/sort?sort=mm\"},{\"title\":\"完本\",\"url\":\"https://apibi.cc/api/sort?sort=finish\"},{\"title\":\"排行\",\"url\":\"https://apibi.cc/api/sort?sort=top\"}]",
+  "lastUpdateTime": "1783397071873",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": "#author@text##^作者：##||$.author",
+    "coverUrl": ".cover img@src##^//##https://||$.id@js:'https://www.bqg39.cc/bookimg/'+Math.floor(result/1000)+'/'+result+'.jpg'",
+    "intro": "#intro@text##展开全部>>##||$.intro",
+    "kind": "#full@text##^状态：##||#update@text##^更新时间：##||$.sortname||$.full||$.lastupdate",
+    "lastChapter": "#lastchapter a@text||$.lastchapter",
+    "name": "#title@text||$.title"
+  },
+  "ruleContent": {
+    "content": "#chaptercontent@html@js:String(result).replace(/<br\\s*\\/?\\>/gi,'\\n').replace(/<\\/p>/gi,'\\n').replace(/<[^>]+>/g,'').replace(/&nbsp;/g,' ').replace(/请收藏本站[\\s\\S]*/,'').trim()"
+  },
+  "ruleExplore": {
+    "author": "$.author@js:String(result).trim()",
+    "bookList": "$.data[*]",
+    "bookUrl": "$.id@js:'https://www.bqg301.cc/#/book/'+result+'/,{\"webView\":true,\"webViewJsDelay\":2}'",
+    "coverUrl": "$.id@js:'https://www.bqg39.cc/bookimg/'+Math.floor(result/1000)+'/'+result+'.jpg'",
+    "intro": "$.intro",
+    "name": "$.title"
+  },
+  "ruleSearch": {
+    "author": "$.author@js:String(result).trim()",
+    "bookList": "$.data[*]",
+    "bookUrl": "$.id@js:'https://www.bqg301.cc/#/book/'+result+'/,{\"webView\":true,\"webViewJsDelay\":2}'",
+    "coverUrl": "$.id@js:'https://www.bqg39.cc/bookimg/'+Math.floor(result/1000)+'/'+result+'.jpg'",
+    "intro": "$.intro",
+    "name": "$.title"
+  },
+  "ruleToc": {
+    "chapterList": "#list dd a",
+    "chapterName": "text",
+    "chapterUrl": "href@js:var u=String(result);if(u.indexOf('http')<0)u='https://www.bqg301.cc'+u;u+',{\"webView\":true,\"webViewJsDelay\":2}'"
+  },
+  "searchUrl": "https://apibi.cc/api/search?q={{key}}",
+  "weight": 0
+}

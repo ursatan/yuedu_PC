@@ -1,0 +1,434 @@
+/**
+ * JSON 文件用户数据存储（Phase 1.2 的**回落实现**）
+ *
+ * ## 什么时候会用到
+ * `node:sqlite` 需要 **Node ≥22 / Electron ≥35**。若运行时更老（或用了裁剪过的 Node 构建），
+ * SQLite 实现不可用，此时 `openUserStore` 回落到这里 —— 宁可慢，也不能让书架/进度**完全不可用**。
+ *
+ * ## 定位与代价（写清楚，避免误用）
+ * - 全部数据装在**一个 JSON 文件**（`DATA_DIR/user-data.json`）并常驻内存 → 体积与启动解析成本随数据线性增长。
+ *   实测对比见 `docs/移植路线图.md` §5.1：1000 本 × 1500 章时书架列表要 **4228ms**（SQLite 2ms）。
+ * - 因此**只作为降级兜底**，不要在生产路径主动选它。
+ * - 写盘是**防抖**的（{@link FLUSH_DELAY_MS}），`close()` 会强制 flush；进程被 kill 可能丢最后几百毫秒的写入。
+ * - 不实现 `blobs`（二进制走 `blobs.ts`，两种实现共用）。
+ *
+ * ## 语义一致性
+ * D1/D2/D3 三条决策与本文件同样生效（同名同作者只留一条、阅读记录按书名聚合、`group` 位掩码），
+ * 逻辑与 `sqlite.ts` **刻意保持同构**，便于交叉验证。
+ */
+
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import {
+  emptyBookReadConfig,
+  emptyGlobalReaderPrefs,
+  type BookGroup,
+  type BookHighlight,
+  type Bookmark,
+  type CacheEntry,
+  type GlobalReaderPrefs,
+  type ReadRecord,
+  type ReadRecordShow,
+  type ReplaceRule,
+  type ShelfBook,
+  type ShelfChapter,
+} from '../contract/user-data';
+import { AGGREGATE_SEPARATOR, displayAuthors, mergeAuthors } from './author-agg';
+import type {
+  BatchResult,
+  BookListQuery,
+  BookshelfSort,
+  ProgressPatch,
+  UserDataStore,
+  UserStoreOptions,
+} from './types';
+
+/** 写盘防抖窗口 */
+const FLUSH_DELAY_MS = 250;
+/** 文件结构版本 */
+const DOC_VERSION = 1;
+
+interface UserDataDoc {
+  version: number;
+  books: ShelfBook[];
+  chapters: ShelfChapter[];
+  bookmarks: Bookmark[];
+  highlights: BookHighlight[];
+  replaceRules: ReplaceRule[];
+  bookGroups: BookGroup[];
+  readRecords: ReadRecord[];
+  caches: CacheEntry[];
+  prefs: GlobalReaderPrefs;
+}
+
+function emptyDoc(): UserDataDoc {
+  return {
+    version: DOC_VERSION,
+    books: [],
+    chapters: [],
+    bookmarks: [],
+    highlights: [],
+    replaceRules: [],
+    bookGroups: [],
+    readRecords: [],
+    caches: [],
+    prefs: emptyGlobalReaderPrefs(),
+  };
+}
+
+/**
+ * 字符串比较：**按 UTF-16 码元**（`<`/`>`），与 SQLite 默认的 BINARY 排序一致，也对齐 Legado。
+ *
+ * ⚠️ 刻意**不用 `localeCompare`** —— 那会按拼音排序，导致 SQLite 与 JSON 两个实现给出不同的书架顺序。
+ * 中文按拼音排序需要在插入时维护额外排序键（或注册 collation），属 Phase 2 书架体验的事，届时两个实现一起改。
+ */
+const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+const SORTERS: Record<BookshelfSort, (a: ShelfBook, b: ShelfBook) => number> = {
+  lastRead: (a, b) => b.durChapterTime - a.durChapterTime,
+  manual: (a, b) => a.order - b.order || b.durChapterTime - a.durChapterTime,
+  name: (a, b) => cmpStr(a.name, b.name),
+  author: (a, b) => cmpStr(a.author, b.author),
+  latestChapter: (a, b) => b.latestChapterTime - a.latestChapterTime,
+  updateTime: (a, b) => b.lastCheckTime - a.lastCheckTime,
+};
+
+export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserDataStore> {
+  mkdirSync(opts.dir, { recursive: true });
+  const file = join(opts.dir, 'user-data.json');
+
+  let doc: UserDataDoc;
+  try {
+    const raw = readFileSync(file, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<UserDataDoc>;
+    doc = { ...emptyDoc(), ...parsed, prefs: { ...emptyGlobalReaderPrefs(), ...(parsed.prefs ?? {}) } };
+  } catch {
+    // 首次运行 / 文件损坏 → 空文档（不删旧文件，便于人工抢救）
+    doc = emptyDoc();
+  }
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const flushNow = (): void => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    try {
+      writeFileSync(file, JSON.stringify(doc), 'utf-8');
+    } catch {
+      /* 落盘失败不阻断运行（下次写再试） */
+    }
+  };
+  const touch = (): void => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(flushNow, FLUSH_DELAY_MS);
+  };
+
+  /** D1：同名同作者只留一条 —— 删掉「另一本」并连带其目录 */
+  const dropDuplicateTitles = (book: ShelfBook): void => {
+    if (book.name === '' && book.author === '') return;
+    const victims = doc.books.filter(
+      (b) => b.bookUrl !== book.bookUrl && b.name === book.name && b.author === book.author,
+    );
+    for (const v of victims) doc.chapters = doc.chapters.filter((c) => c.bookUrl !== v.bookUrl);
+    doc.books = doc.books.filter((b) => !victims.includes(b));
+  };
+
+  const writeBookOne = (book: ShelfBook): void => {
+    dropDuplicateTitles(book);
+    const i = doc.books.findIndex((b) => b.bookUrl === book.bookUrl);
+    if (i >= 0) doc.books[i] = { ...book };
+    else doc.books.push({ ...book });
+  };
+
+  const writeChapters = (chapters: ShelfChapter[]): BatchResult => {
+    for (const c of chapters) {
+      const i = doc.chapters.findIndex((x) => x.url === c.url && x.bookUrl === c.bookUrl);
+      if (i >= 0) doc.chapters[i] = { ...c };
+      else doc.chapters.push({ ...c });
+    }
+    return { written: chapters.length, yields: 0 };
+  };
+
+  const store: UserDataStore = {
+    kind: 'json',
+    dir: opts.dir,
+
+    /* ---- 书架 ---- */
+
+    async listBooks(query: BookListQuery = {}): Promise<ShelfBook[]> {
+      let out = doc.books.slice();
+      // D3：位掩码筛选
+      if (query.group !== undefined) out = out.filter((b) => (b.group & query.group!) > 0);
+      if (query.type !== undefined) out = out.filter((b) => (b.type & query.type!) > 0);
+      if (query.search) {
+        const k = query.search.toLowerCase();
+        out = out.filter((b) => b.name.toLowerCase().includes(k) || b.author.toLowerCase().includes(k));
+      }
+      out.sort(SORTERS[query.sort ?? 'lastRead']);
+      const offset = query.offset ?? 0;
+      if (query.limit !== undefined) out = out.slice(offset, offset + query.limit);
+      else if (offset) out = out.slice(offset);
+      // 与 SQLite 实现一致：readConfig 为空时惰性给默认值
+      return out.map((b) => ({ ...b, readConfig: b.readConfig ?? emptyBookReadConfig() }));
+    },
+
+    async getBook(bookUrl: string): Promise<ShelfBook | null> {
+      const b = doc.books.find((x) => x.bookUrl === bookUrl);
+      return b ? { ...b, readConfig: b.readConfig ?? emptyBookReadConfig() } : null;
+    },
+
+    async countBooks(): Promise<number> {
+      return doc.books.length;
+    },
+
+    async upsertBook(book: ShelfBook): Promise<void> {
+      writeBookOne(book);
+      touch();
+    },
+
+    async upsertBooks(books: ShelfBook[]): Promise<BatchResult> {
+      for (const b of books) writeBookOne(b);
+      touch();
+      return { written: books.length, yields: 0 };
+    },
+
+    async deleteBook(bookUrl: string): Promise<boolean> {
+      const before = doc.books.length;
+      doc.books = doc.books.filter((b) => b.bookUrl !== bookUrl);
+      // 外键 CASCADE 的等价物：手写实现必须自己删目录
+      doc.chapters = doc.chapters.filter((c) => c.bookUrl !== bookUrl);
+      touch();
+      return doc.books.length < before;
+    },
+
+    async saveProgress(bookUrl: string, patch: ProgressPatch): Promise<boolean> {
+      const b = doc.books.find((x) => x.bookUrl === bookUrl);
+      if (!b) return false;
+      b.durChapterIndex = patch.durChapterIndex;
+      b.durChapterPos = patch.durChapterPos;
+      b.durChapterTime = patch.durChapterTime ?? Date.now();
+      if (patch.durChapterTitle !== undefined) b.durChapterTitle = patch.durChapterTitle;
+      if (patch.durVolumeIndex !== undefined) b.durVolumeIndex = patch.durVolumeIndex;
+      if (patch.chapterInVolumeIndex !== undefined) b.chapterInVolumeIndex = patch.chapterInVolumeIndex;
+      touch();
+      return true;
+    },
+
+    /* ---- 目录 ---- */
+
+    async listChapters(bookUrl: string): Promise<ShelfChapter[]> {
+      return doc.chapters.filter((c) => c.bookUrl === bookUrl).sort((a, b) => a.index - b.index).map((c) => ({ ...c }));
+    },
+
+    async countChapters(bookUrl: string): Promise<number> {
+      return doc.chapters.filter((c) => c.bookUrl === bookUrl).length;
+    },
+
+    async replaceChapters(bookUrl: string, chapters: ShelfChapter[]): Promise<BatchResult> {
+      doc.chapters = doc.chapters.filter((c) => c.bookUrl !== bookUrl);
+      const r = writeChapters(chapters.map((c) => ({ ...c, bookUrl })));
+      touch();
+      return r;
+    },
+
+    async upsertChapters(chapters: ShelfChapter[]): Promise<BatchResult> {
+      const r = writeChapters(chapters);
+      touch();
+      return r;
+    },
+
+    /* ---- 书签 ---- */
+
+    async listBookmarks(bookName?: string): Promise<Bookmark[]> {
+      const list = bookName === undefined ? doc.bookmarks : doc.bookmarks.filter((b) => b.bookName === bookName);
+      return list.slice().sort((a, b) => b.time - a.time).map((b) => ({ ...b }));
+    },
+
+    async upsertBookmark(bk: Bookmark): Promise<void> {
+      const i = doc.bookmarks.findIndex((x) => x.time === bk.time);
+      if (i >= 0) doc.bookmarks[i] = { ...bk };
+      else doc.bookmarks.push({ ...bk });
+      touch();
+    },
+
+    async deleteBookmark(time: number): Promise<boolean> {
+      const before = doc.bookmarks.length;
+      doc.bookmarks = doc.bookmarks.filter((b) => b.time !== time);
+      touch();
+      return doc.bookmarks.length < before;
+    },
+
+    /* ---- 高亮 ---- */
+
+    async listHighlights(bookUrl?: string): Promise<BookHighlight[]> {
+      const list = bookUrl === undefined ? doc.highlights : doc.highlights.filter((h) => h.bookUrl === bookUrl);
+      return list.slice().sort((a, b) => a.chapterIndex - b.chapterIndex || a.chapterPos - b.chapterPos).map((h) => ({ ...h }));
+    },
+
+    async upsertHighlight(h: BookHighlight): Promise<void> {
+      const i = doc.highlights.findIndex((x) => x.time === h.time);
+      if (i >= 0) doc.highlights[i] = { ...h };
+      else doc.highlights.push({ ...h });
+      touch();
+    },
+
+    async deleteHighlight(time: number): Promise<boolean> {
+      const before = doc.highlights.length;
+      doc.highlights = doc.highlights.filter((h) => h.time !== time);
+      touch();
+      return doc.highlights.length < before;
+    },
+
+    /* ---- 净化规则 ---- */
+
+    async listReplaceRules(): Promise<ReplaceRule[]> {
+      return doc.replaceRules.slice().sort((a, b) => a.order - b.order || a.id - b.id).map((r) => ({ ...r }));
+    },
+
+    async upsertReplaceRule(r: ReplaceRule): Promise<void> {
+      const i = doc.replaceRules.findIndex((x) => x.id === r.id);
+      if (i >= 0) doc.replaceRules[i] = { ...r };
+      else doc.replaceRules.push({ ...r });
+      touch();
+    },
+
+    async deleteReplaceRule(id: number): Promise<boolean> {
+      const before = doc.replaceRules.length;
+      doc.replaceRules = doc.replaceRules.filter((r) => r.id !== id);
+      touch();
+      return doc.replaceRules.length < before;
+    },
+
+    /* ---- 分组 ---- */
+
+    async listBookGroups(): Promise<BookGroup[]> {
+      return doc.bookGroups.slice().sort((a, b) => a.order - b.order || a.groupId - b.groupId).map((g) => ({ ...g }));
+    },
+
+    async upsertBookGroup(g: BookGroup): Promise<void> {
+      const i = doc.bookGroups.findIndex((x) => x.groupId === g.groupId);
+      if (i >= 0) doc.bookGroups[i] = { ...g };
+      else doc.bookGroups.push({ ...g });
+      touch();
+    },
+
+    async deleteBookGroup(groupId: number): Promise<boolean> {
+      const before = doc.bookGroups.length;
+      doc.bookGroups = doc.bookGroups.filter((g) => g.groupId !== groupId);
+      touch();
+      return doc.bookGroups.length < before;
+    },
+
+    /* ---- 阅读时长（D2：按书名聚合） ---- */
+
+    async listReadRecords(): Promise<ReadRecord[]> {
+      return doc.readRecords.slice().sort((a, b) => b.lastRead - a.lastRead).map((r) => ({ ...r }));
+    },
+
+    async addReadTime(deviceId: string, bookName: string, deltaMs: number, author?: string, now = Date.now()): Promise<void> {
+      const cur = doc.readRecords.find((r) => r.deviceId === deviceId && r.bookName === bookName);
+      if (cur) {
+        cur.readTime += deltaMs;
+        cur.lastRead = now;
+        if (author) cur.author = mergeAuthors(cur.author, author);
+      } else {
+        doc.readRecords.push({
+          deviceId,
+          bookName,
+          author: author ? mergeAuthors('', author) : '',
+          readTime: deltaMs,
+          lastRead: now,
+        });
+      }
+      touch();
+    },
+
+    async listReadRecordShows(): Promise<ReadRecordShow[]> {
+      const map = new Map<string, { readTime: number; lastRead: number; authors: string[] }>();
+      for (const r of doc.readRecords) {
+        const cur = map.get(r.bookName) ?? { readTime: 0, lastRead: 0, authors: [] };
+        cur.readTime += r.readTime;
+        cur.lastRead = Math.max(cur.lastRead, r.lastRead);
+        cur.authors.push(r.author);
+        map.set(r.bookName, cur);
+      }
+      return [...map.entries()]
+        .map(([bookName, v]) => ({
+          bookName,
+          readTime: v.readTime,
+          lastRead: v.lastRead,
+          author: displayAuthors(v.authors.join(AGGREGATE_SEPARATOR)),
+        }))
+        .sort((a, b) => b.lastRead - a.lastRead);
+    },
+
+    /* ---- KV 缓存 ---- */
+
+    async cacheGet(key: string, now = Date.now()): Promise<string | null> {
+      const i = doc.caches.findIndex((c) => c.key === key);
+      const c = i >= 0 ? doc.caches[i] : undefined;
+      if (!c) return null;
+      if (c.deadline > 0 && c.deadline <= now) {
+        doc.caches.splice(i, 1);
+        touch();
+        return null;
+      }
+      return c.value;
+    },
+
+    async cacheSet(key: string, value: string | null, ttlMs?: number, now = Date.now()): Promise<void> {
+      const deadline = ttlMs === undefined || ttlMs <= 0 ? 0 : now + ttlMs;
+      const i = doc.caches.findIndex((c) => c.key === key);
+      if (i >= 0) doc.caches[i] = { key, value, deadline };
+      else doc.caches.push({ key, value, deadline });
+      touch();
+    },
+
+    async cacheDelete(key: string): Promise<boolean> {
+      const before = doc.caches.length;
+      doc.caches = doc.caches.filter((c) => c.key !== key);
+      touch();
+      return doc.caches.length < before;
+    },
+
+    async cacheSweep(now = Date.now()): Promise<number> {
+      const before = doc.caches.length;
+      doc.caches = doc.caches.filter((c) => !(c.deadline > 0 && c.deadline <= now));
+      const removed = before - doc.caches.length;
+      if (removed) touch();
+      return removed;
+    },
+
+    async cacheList(prefix?: string): Promise<CacheEntry[]> {
+      const list = prefix === undefined ? doc.caches : doc.caches.filter((c) => c.key.startsWith(prefix));
+      return list.slice().sort((a, b) => a.key.localeCompare(b.key)).map((c) => ({ ...c }));
+    },
+
+    /* ---- 全局偏好 ---- */
+
+    async getReaderPrefs(): Promise<GlobalReaderPrefs> {
+      return { ...doc.prefs };
+    },
+
+    async setReaderPrefs(patch: Partial<GlobalReaderPrefs>): Promise<GlobalReaderPrefs> {
+      doc.prefs = { ...doc.prefs, ...patch };
+      touch();
+      return { ...doc.prefs };
+    },
+
+    /* ---- 生命周期 ---- */
+
+    async close(): Promise<void> {
+      flushNow();
+    },
+  };
+
+  return store;
+}
+
+/** JSON 回落实现在内存里持有整份数据 —— 暴露给诊断端点用（体积预警） */
+export function jsonStoreFile(dir: string): string {
+  return join(dir, 'user-data.json');
+}

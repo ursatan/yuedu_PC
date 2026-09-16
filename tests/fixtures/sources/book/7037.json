@@ -1,0 +1,53 @@
+{
+  "bookSourceComment": "测试ai，我历劫了。\n\n2026-03-16 by 天天的鸟蛋蛋（蛋蛋）by 书源驯兽师 AI（虾捣蛋）完成\n\n知识点:\n- 基于真实 HTML 源码分析\n- 目录链接：.list a@href (详情页获取目录页链接)\n- 目录列表：#list li (id 选择器)\n- 正文规则：.con@html (class 选择器)\n- 作者规则：p a[href*='/zuozhe/']@text\n- 封面规则：img.0@src (第一个图片)\n- 使用数字索引替代伪类选择器\n\n真实结构验证:\n- 搜索页：/i/sor.aspx?key={{key}}\n- 搜索结果：.item\n- 书名：.itemtxt h3 a@text\n- 作者：.itemtxt p a@text\n- 分类：.itemtxt p span.1@text\n- 最新章节：.itemtxt ul li.0 a@text\n- 封面：.item img@src\n- 书籍链接：.item a.0@href\n- 详情页：h1 书名，p a[href*='/zuozhe/'] 作者，img.0 封面，.list a@href 目录链接\n- 目录：#list li → a@text, a@href，text.下一页@href 分页\n- 正文：.con@html，text.下一页@href 下一章\n\n版本信息:\n- 技能包版本：v21.0 回退 v17 目录链接版\n- 创建时间：2026-03-16\n- 状态：生产就绪",
+  "bookSourceGroup": "速读古系列",
+  "bookSourceName": "📚 速读古",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.sudugu.org",
+  "concurrentRate": "1000",
+  "customOrder": 0,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "exploreUrl": "最新更新::/zuixin/\n阅读排行::/paihang/\n完结小说::/wanjie/",
+  "lastUpdateTime": "1773660210408",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": "p a[href*='/zuozhe/']@text",
+    "coverUrl": "img.0@src",
+    "intro": ".intro@text",
+    "name": "h1@text",
+    "tocUrl": "text.全文目录@href"
+  },
+  "ruleContent": {
+    "content": ".con@html",
+    "nextContentUrl": "text.下一页@href",
+    "replaceRegex": "##<script[^>]*>[\\s\\S]*?</script>##"
+  },
+  "ruleExplore": {
+    "author": ".itemtxt p a@text",
+    "bookList": ".item",
+    "bookUrl": ".item a.0@href",
+    "coverUrl": ".item img@src",
+    "kind": ".itemtxt p span.1@text",
+    "lastChapter": ".itemtxt ul li.0 a@text",
+    "name": ".itemtxt h3 a@text"
+  },
+  "ruleSearch": {
+    "author": ".itemtxt p a@text",
+    "bookList": ".item",
+    "bookUrl": ".item a.0@href",
+    "coverUrl": ".item img@src",
+    "kind": ".itemtxt p span.1@text",
+    "lastChapter": ".itemtxt ul li.0 a@text",
+    "name": ".itemtxt h3 a@text"
+  },
+  "ruleToc": {
+    "chapterList": "#list li",
+    "chapterName": "a@text",
+    "chapterUrl": "a@href",
+    "nextTocUrl": "text.下一页@href"
+  },
+  "searchUrl": "/i/sor.aspx?key={{key}}",
+  "weight": 0
+}

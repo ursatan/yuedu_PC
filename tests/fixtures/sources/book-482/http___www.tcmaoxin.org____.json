@@ -1,0 +1,41 @@
+{
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+ "bookSourceName": "⚡📂茂鑫小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://www.tcmaoxin.org##尐哖",
+ "customButton": false,
+ "customOrder": 57,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": false,
+ "eventListener": false,
+ "lastUpdateTime": 1787213285717,
+ "respondTime": 208,
+ "ruleBookInfo": {
+  "author": ".fix@p:nth-of-type(1)@text",
+  "intro": "[property=\"og:description\"]@content",
+  "kind": "[property~=category|update_time]@content",
+  "lastChapter": "p:nth-of-type(6)@a@text",
+  "name": "h1@text"
+ },
+ "ruleContent": {
+  "content": "#content@textNodes"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": ".s4@text",
+  "bookList": ".txt-list@li!0",
+  "bookUrl": ".s2@a@href",
+  "kind": ".s1@text",
+  "lastChapter": "{{@@.s3@a@text}} • {{@@.s5@text}}",
+  "name": ".s2@a@text"
+ },
+ "ruleToc": {
+  "chapterList": ".section-list.1@li@a",
+  "chapterName": "text",
+  "chapterUrl": "href",
+  "nextTocUrl": ".middle select option!0@value"
+ },
+ "searchUrl": "http://www.tcmaoxin.org/search.php?keyWord={{key}}",
+ "weight": 0
+}

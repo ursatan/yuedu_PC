@@ -1,0 +1,23 @@
+{
+  "articleStyle": 2,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "header": "{\n\t\"User-Agent\":\"Mozilla/5.0 (Linux; Android 8.0.0; MI 5s Plus Build/OPR1.170623.032; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/71.0.3578.99 Mobile Safari/537.36\"\n}",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": false,
+  "ruleArticles": "$.data.top_list_item_info",
+  "ruleContent": "",
+  "ruleDescription": "{{@@$..}}\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0\">\r\n<link rel=\"stylesheet\" href=\"https://cdn.bootcdn.net/ajax/libs/viewerjs/1.10.1/viewer.min.css\">\r\n<script src=\"https://cdn.bootcdn.net/ajax/libs/viewerjs/1.10.1/viewer.min.js\"></script>\r\n<script src=\"http://lib.sinaapp.com/js/jquery/2.0.2/jquery-2.0.2.min.js\"></script>\r\n<h3 id=\"title\">{{$..title}}</h3>\n<h4 >{{$..plain}}</h4>\r\n<h6 id=\"name\">{{$..uname}}</h6>\r\n<div id=\"box\"></div>\r\n<h6 id=\"loads\"><i>加载中...</i></h6>\n\r\n<script> \r\n    srclist = \"{{$.item_detail.image_list[*].path##\\n##\\$}}\".split(\"$\");\r\n    page = srclist.length\r\n\r\n    box = document.getElementById(\"box\")\r\n    loads = document.getElementById(\"loads\")\r\n\r\n    h5 = '<h5 style=\"border-left:2px solid#000;margin-bottom:0;padding-left:5;\">'\r\n    h55 = '/' + page + '</h5>'\r\n\r\n    img = '<img onload=\"box.viewer.update()\" src=\"'\r\n\r\n    $(document).ready(function () {\n    \t   \r\n        //初始加载四张图\r\n        for (i = 0; i < 1; i++) {\r\n            box.innerHTML += h5 + (i + 1) + h55\r\n            box.innerHTML += img + srclist[i] + '\">'\r\n        }\r\n        new Viewer(box, { title: false, interval: 3000 })\r\n        i = 1\r\n        io = new IntersectionObserver(x => {\r\n            if (x[0].intersectionRatio <= 0) return\r\n            for (I = 0; I < 4; I++) {\r\n                getImg(i, page, srclist)\r\n                i += 1\r\n            }\r\n        }).observe(loads)\r\n\r\n    })\r\n\r\n    function getImg(i, page, srclist) {\r\n\r\n        if (i <= page && srclist[i] != undefined) {\r\n            box.innerHTML += h5 + (i + 1) + h55\r\n            box.innerHTML += img + srclist[i] + '\">'\r\n        } else {\r\n            $('#loads').html(\"\");\r\n        }\r\n    }\r\n</script>",
+  "ruleImage": "item_detail.cover",
+  "ruleLink": "since",
+  "ruleNextPage": "page",
+  "rulePubDate": "$.item_detail.uname",
+  "ruleTitle": "{{$.item_detail.work||$..title||$..plain##\\n}}🖼{{$.item_detail.image_list.size()}}p",
+  "singleUrl": false,
+  "sortUrl": "cos周榜::https://bcy.net/apiv3/rank/list/itemInfo?p={{page}}&ttype=cos&sub_type=week\ncos日榜::https://bcy.net/apiv3/rank/list/itemInfo?p={{page}}&ttype=cos&sub_type=lastday\ncos新人榜::https://bcy.net/apiv3/rank/list/itemInfo?p={{page}}&ttype=cos&sub_type=newPeople\n绘画周榜::https://bcy.net/apiv3/rank/list/itemInfo?p={{page}}&ttype=illust&sub_type=week\n绘画日榜::https://bcy.net/apiv3/rank/list/itemInfo?p={{page}}&ttype=illust&sub_type=lastday\n绘画新人榜::https://bcy.net/apiv3/rank/list/itemInfo?p={{page}}&ttype=illust&sub_type=newPeople",
+  "sourceIcon": "https://p3-bcy.bcyimg.com/obj/ttfe/bcy/web/bcy.ico",
+  "sourceName": "半次元榜单",
+  "sourceUrl": "https://bcy.net/"
+}

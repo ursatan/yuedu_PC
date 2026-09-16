@@ -1,0 +1,56 @@
+{
+ "bookSourceComment": "\n\t\njm = Object.keys(link_Params).map((key)=>link_Params[key]).join(\"\");\n_md5 = String(java.md5Encode(jm));\nmd5 = _md5.substring(3,_md5.length-5);\napi_Params = {\n   \"ver\": \"1.6.4\",\n   \"md5\": md5\n};\nbody = Object.assign(link_Params, api_Params);\noption = {'method':'POST','body':JSON.stringify(body)};\nurl = link_Urlpath +\",\"+ JSON.stringify(option);\n//error:搜索目录失效,发现失效:RULE_PARSE@parse",
+ "bookSourceGroup": "通常书源 📂,校验失败",
+ "bookSourceName": "📂乐读小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://api.book.bookld.com/",
+ "customButton": false,
+ "customOrder": 301,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "@js:\nsort=[];\npush=(title,url,type1,type2)=>sort.push({\n\t\ttitle: title,\n\t\turl: url,\n\t\tstyle: {\n\t\t\t\tlayout_flexGrow: type1,\n\t\t\t\tlayout_flexBasisPercent: type2\n\t\t\t}\n\t});\n\npush('榜单', null, 1, 1);\n  bd=[\"综合\",\"新书\",\"完结\",\"男生\",\"女生\",\"收藏\"];\n    bd.map((title,type)=>{\t\t\t\t\t\n\t\t\turl = `@js:link_Urlpath = \"/Book/RankingList\";\n\t   \tlink_Params =\t{\"ranking_id\":${type+91},\"start\":(page-1)*20,\"limit\":20};\t\n\t\t \teval(String(source.bookSourceComment));`;\n\t\t \t\n\t\t\t\tif(type+1 <= bd.length - bd.length%3)\n\t\t\t {\tpush(title, url, 1, 0.25);}\n\t\t\t\telse{ push(title, url, 0, 0.3);}\t\t\t\t\t\t\t\t\t\t\n\t\t\t});\n\n   fl =[[\"男频\",\"100\",\n[\"都市\",\"玄幻\",\"仙侠\",\"灵异\",\"军史\",\"科幻\",\"竞技\",\"N次元\"]],\n[\"女频\",\"200\",\n[\"现言\",\"古言\",\"幻言\",\"灵异\",\"科幻\",\"青春\"]],\n[\"名著\",\"300\",\n[\"中国名著\",\"外国名著\"]]\n];\nfl.map([title,gender,list]=>{\n  \t\n\tpush(title, null, 1, 1);\n\t  list.map((title,type)=>{\n\t  \turl = `@js:link_Urlpath = \"/Book/QueryBookForCtgr\";\n\t   \tlink_Params =\t{\"type\":${type+1+Number(gender)},\"category\":0,\"serials\":\"不限\",\"vip\":\"不限\",\"start\":(page-1)*20,\"limit\":20};\t\n\t\t \teval(String(source.bookSourceComment));`;\n\tif(list.length > 3){\n\t\tif(type+1 <= list.length - list.length%3)\n\t\t\t {\tpush(title, url, 1, 0.25);}\n\t\t\t\telse{ push(title, url, 0, 0.29);}\n\t\t\t\t}\n\t\t\t\telse{ push(title, url, 1, 0.25);}\n    \t});\n\t});\n\nJSON.stringify(sort);",
+ "lastUpdateTime": 1782367766589,
+ "respondTime": 44,
+ "ruleBookInfo": {
+  "author": "$.author",
+  "coverUrl": "$.cover",
+  "intro": "🔖 标签：{{$.tags##\\n##,}}\n🕰 更新：{{$.updated}}\n♠️ 版权：{{$.MoreInfo##免责声明：|，.*}}\n📂 简介：{{$.longIntro}}##(^|[。！？]+[”」）】]?)##$1<br>",
+  "kind": "{{$.majorCate}}\n{{r=java.getString('isSerial');if(r!=\"\") r!='true'?'完结':'连载';}}\n{{$.updated##\\s.*}}",
+  "lastChapter": "$.lastChapter",
+  "name": "$.title",
+  "tocUrl": "@js:\nlink_Urlpath = \"/Book/CatelogueList\";\nlink_Params =\t{ \n\t \"_id\": java.put('_id',java.getString('$._id')),\n  \"userID\": \"312818\"\n  };\neval(String(source.bookSourceComment));",
+  "wordCount": "$.wordCount"
+ },
+ "ruleContent": {
+  "content": "<js>\n$ = JSON.parse(result);\nbody = $.chapter.body;\nif(body!=null){\n\t\n\n//解密方式一（阅读内置方法）：\njmkey=\"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjYFYoMbA0uW8by6+YIghxxsvibS9YW4yKVSulykAzZZwZ/+dNTkZ4inY7Pj08aksm6RCGKS6+WfvVQo/EdkcS5p2LY2/76qVzapyHsyQf/Pud6ATPKnwxNt/DaqjL35Z9K0NI/RF9x732RdIEOTKXppfRdzCa/1Ctm/5ZFilY8UmZsppkjDd3XkuPr3n3wVC8WFvqmdJ1N55prRlnaRaO+mIOXo3OsOzIxE5EdcE0TLT9OFZ3Wlbi3E0iI0v/ZsrWoL57YvLwo7BsARp7BansDCx8NZg6ObGQN/tNrE/nKqQTXeJjnFWXdLfhI7xivPPphkj5fNpiufIsIUEd7eXBwIDAQAB\";\ndata = java.base64DecodeToByteArray(body);\nkey = java.base64DecodeToByteArray(jmkey);\n\ncontent = java.createAsymmetricCrypto(\"RSA\").setPublicKey(key).decryptStr(data)\n\t\n/*\t\n//解密方式二（构造函数）：\nvar javaImport = new JavaImporter();\njavaImport.importPackage(\n\t   Packages.java.lang,\n     Packages.java.security,\n     Packages.java.security.interfaces,\n     Packages.java.security.spec,\n     Packages.android.util,\n     Packages.java.io,      \n     Packages.javax.crypto,\n     Packages.javax.crypto.spec\n);\nwith(javaImport){\n function Decode(str){\njmkey=\"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjYFYoMbA0uW8by6+YIghxxsvibS9YW4yKVSulykAzZZwZ/+dNTkZ4inY7Pj08aksm6RCGKS6+WfvVQo/EdkcS5p2LY2/76qVzapyHsyQf/Pud6ATPKnwxNt/DaqjL35Z9K0NI/RF9x732RdIEOTKXppfRdzCa/1Ctm/5ZFilY8UmZsppkjDd3XkuPr3n3wVC8WFvqmdJ1N55prRlnaRaO+mIOXo3OsOzIxE5EdcE0TLT9OFZ3Wlbi3E0iI0v/ZsrWoL57YvLwo7BsARp7BansDCx8NZg6ObGQN/tNrE/nKqQTXeJjnFWXdLfhI7xivPPphkj5fNpiufIsIUEd7eXBwIDAQAB\";\n \tpublicKey = \tKeyFactory.getInstance(\"RSA\").generatePublic(new X509EncodedKeySpec(Base64.decode(jmkey, 0)));\n\n       instance = Cipher.getInstance(\"RSA\");\n        instance.init(2, publicKey);\n        decode = Base64.decode(str,0);\n        blockSize = instance.getBlockSize();\n        byteArrayOutputStream = new ByteArrayOutputStream(64);\n         i = 0;\n        while (true) {\n             i2 = i * blockSize;\n            if (decode.length - i2 > 0) {\n                byteArrayOutputStream.write(instance.doFinal(decode, i2, blockSize));\n                i++;\n            } else {\n                decode = byteArrayOutputStream.toByteArray();\n                byteArrayOutputStream.close();\n                return new String(decode);\n            }\n        }\n    }\n}\ncontent = Decode(body);\n\n*/\n\n}\nelse{ msg = $.msg; }\n</js>"
+ },
+ "ruleExplore": {
+  "author": "$.author",
+  "bookList": "$.books",
+  "bookUrl": "@js:\nlink_Urlpath = \"/Book/ArticleInfo\";\nlink_Params =\t{ \n\t \"_id\": \"{{$._id}}\",\n  \"userID\": \"312818\"\n  };\neval(String(source.bookSourceComment));",
+  "coverUrl": "$.cover",
+  "intro": "$.shortIntro",
+  "kind": "{{$.majorCate}}\n{{r=java.getString('isSerial');if(r!=\"\") r!='true'?'完结':'连载';}}\n{{$.updated##\\s.*}}",
+  "name": "$.title",
+  "wordCount": "$.lastChapter"
+ },
+ "ruleSearch": {
+  "author": "$.author",
+  "bookList": "$.books",
+  "bookUrl": "@js:\nlink_Urlpath = \"/Book/ArticleInfo\";\nlink_Params =\t{ \n\t \"_id\": \"{{$._id}}\",\n  \"userID\": \"312818\"\n  };\neval(String(source.bookSourceComment));",
+  "coverUrl": "$.cover",
+  "intro": "$.shortIntro",
+  "kind": "{{$.majorCate}}\n{{r=java.getString('isSerial');if(r!=\"\") r!='true'?'完结':'连载';}}\n{{$.updated##\\s.*}}",
+  "lastChapter": "$.lastChapter",
+  "name": "$.title"
+ },
+ "ruleToc": {
+  "chapterList": "$.mixToc.chapters",
+  "chapterName": "$.title",
+  "chapterUrl": "@js:\nlink_Urlpath = \"/Book/ChapterContent\";\nlink_Params =\t{ \n\t \"_id\": java.get(\"_id\"),\n  \"chapter_id\": \"{{$.chapter_id}}\",\n  };\neval(String(source.bookSourceComment));"
+ },
+ "searchUrl": "@js:\nlink_Urlpath = \"/Book/QueryArticleByName\";\nlink_Params =\t{\"query\": key};\neval(String(source.bookSourceComment));",
+ "weight": 0
+}

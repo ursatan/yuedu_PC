@@ -1,0 +1,18 @@
+{
+  "articleStyle": 0,
+  "cacheFirst": false,
+  "customOrder": 2,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "injectJs": "//$(\"div.layui-panel\").eq(0).remove();\nsetInterval(function () {\n    $(\"div.layui-hide-md\").css(\"display\",\"none\");\n},100)",
+  "lastUpdateTime": 1774678267975,
+  "loadWithBaseUrl": true,
+  "preload": false,
+  "showWebLog": false,
+  "singleUrl": true,
+  "sourceIcon": "https://www.yck2026.top/favicon.ico",
+  "sourceName": "改—源仓库(去底部广告)",
+  "sourceUrl": "https://www.yck2026.top/yuedu/index/index.html",
+  "type": 0
+}

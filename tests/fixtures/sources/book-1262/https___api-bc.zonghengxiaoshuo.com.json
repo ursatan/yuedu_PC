@@ -1,0 +1,47 @@
+{
+  "bookSourceComment": "/*\n星空免费小说\thttps://api-bc.zonghengxiaoshuo.com\n熊猫脑洞小说\nhttps://api-bc.xmxsapp.com\n七猫免费小说\nhttps://api-bc.wtzw.com\n*/\napi_Params = {\n\t\"imei_ip\":\"\",\n\t\"book_privacy\":\"1\",\n\t\"read_preference\":\"0\"\n\t};\n\t\n\tfunction sign($){\n\t\ts = $.replace(/&/g,\"\") + \"d3dGiJc651gSQ8w1\";\n\t\treturn String(java.md5Encode(s));\n\t};\n\t\n\tfunction body($){\n\t\tif(!/app/.test(JSON.stringify($))){\n\t\t\tif(/chapter/.test(link_Urlpath)){\n\t\t\t\tapi_Params = {};}\n\t\t\t$ = Object.assign(api_Params, $);}\n\t\telse { $ = $;}\n\ts = Object.keys($).sort().map(key=>key+\"=\"+$[key]).join('&');\n\t\treturn String(s);\n\t};\n\t\nif(headers==\"\"){\n  link_Params.sign = sign(body(link_Params));\n  burl = source.getKey();\n  if(/chapter/.test(link_Urlpath)){\n\t\t\t\tburl = burl.replace(\"api-bc\",\"api-ks\");}\n  url = burl + link_Urlpath + body(link_Params);\n  }",
+  "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+  "bookSourceName": "⚡📂星空小说",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://api-bc.zonghengxiaoshuo.com",
+  "customButton": false,
+  "customOrder": 170,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "@js:\nsort=[];\npush=(title,url,type1,type2)=>sort.push({\n\t\ttitle: title,\n\t\turl: url,\n\t\tstyle: {\n\t\t\t\tlayout_flexGrow: type1,\n\t\t\t\tlayout_flexBasisPercent: type2\n\t\t\t}\n\t});\n\npush(\"榜单\", null, 1, 1); \nbd = [\n[\"推荐榜\",\"rec_list\"],\n[\"大热榜\",\"hot_list\"],\n[\"完结榜\",\"end_list\"],\n[\"新书榜\",\"new_list\"],\n[\"热搜榜\",\"hot_search_list\"],\n[\"打赏榜\",\"reward_value_list\"],\n[\"粉丝榜\",\"reward_user_list\"]\n];\nbd.map(([t2,type],index)=>{\n\t\t\t[\"男频\",\"女频\"].map((t1,tab)=>{\n\theaders = \"\";\nlink_Urlpath = \"/api/v1/leader-board?\";\nlink_Params = {\n\t\t\"rank_type\": type,\n\t  \"category_id\":\"0\",\n\t  \"tab_type\": tab+1,\n\t  \"category_type\":\"0\"\t\n\t};\n\teval(String(source.bookSourceComment));\t\t\t \t\t\n\t\t\t\tpush(t1+t2, url, 1, 0.4);\t\t\t\t\t\t\t\t\t\t\t\t\t\n\t\t\t});\n\t});\t\n\nfunction fl(tab) {\t\t\t\n\theaders = \"\";\nlink_Urlpath = \"/api/v5/category/index?\";\nlink_Params = {\n\t \t\"gender\":\"0\",\n\t  \"category_id\":\"0\",\n\t  \"tab_type\": tab,\n\t  \"cache_ver\": \"\"\n\t};\n\teval(String(source.bookSourceComment));\t\t\t \n\thtml = java.ajax(url);\nreturn  JSON.parse(html).data.category_list; \t\t\n\t\t}\n\t\t\n\t\t[[\"男频🔸\",fl(1)[0]],\n\t\t[\"男频🔸\",fl(1)[1]],\n\t\t[\"女频🔸♀️\",fl(2)[0]],\n\t\t[\"女频🔸♀️\",fl(2)[1]]\n\t\t].map([title,$]=>{\t\t\t\t\t\t\t\n \t\tpush(title+$.show_title , null, 1, 1);\n \t\tlist = $.list;\n   list.map(($,index)=>{\t   \t    \t\t\nurl = `@js:headers = \"\";\nlink_Urlpath = \"/api/v5/category/get-list?\";\nlink_Params = {\n\t\t\"category_id\": ${$.category_id},\n\t  \"page\": page,\n\t  \"category_type\": ${$.category_type},\n\t  \"gender\": \"0\",\n\t   \"book_preference\": \"1\",\n\t  \"over\": \"-99\",\n\t   \"words\": \"-99\",\n\t  \"sort\": \"-99\",\n\t   \"need_filters\": \"1\",\n\t   \"from\": \"4\",\n\t   \"need_supplement\": \"\"\n\t};\n\teval(String(source.bookSourceComment));`;\t\n\t\t\t\tif(index+1 <= list.length - list.length%3)\n\t\t\t {\tpush($.title, url, 1, 0.25);}\n\t\t\t\telse{ push($.title, url, 0, 0.29);}\t\t\t\t\t\t\t\t\t\t\t\t\t\n\t\t\t});\n\t});\n\t\t\n\t\t\nJSON.stringify(sort);",
+  "header": "@js:\nif(/xmxsapp/.test(source.getKey())){\napplication = \"com.xm.freader\";\n}\nelse if(/zonghengxiaoshuo/.test(source.getKey())){\napplication = \"com.xk.qreader\";\n}\nelse if(/wtzw/.test(source.getKey())){\napplication = \"com.****.reader\";\n}\n\nheaders={ \n\t\"app-version\":\"21500\",\n\t\"net-env\":\"4\",\t\n\t\"channel\":\"pd-tengxun_lf\",\n\t\"is-white\":\"0\",\n\t\"platform\":\"android\",\n\t\"application-id\": application,\n\t\"AUTHORIZATION\": \"\",\n\t\"reg\":\"\",\n \"qm-params\":\"\"\n};\neval(String(source.bookSourceComment));\nheaders.sign = sign(body(headers));\nJSON.stringify(headers)",
+  "lastUpdateTime": 1784020446623,
+  "respondTime": 258,
+  "ruleBookInfo": {
+    "author": "$.author",
+    "coverUrl": "$.image_link",
+    "init": "$.data.book",
+    "intro": "<br>\n🔔 更新时间：{{java.timeFormat(java.getString('$.update_time')*1000)}}\n🏅 评分：{{$.attribute.score}}分\n🏷 标签：{{$.book_tag_list[*].title##\\s##，}}\n♠️ 来源：{{$.statement##如有疑问.*}}\n📂 简介：{{$.intro}}",
+    "lastChapter": "$.latest_chapter_title",
+    "name": "$.title",
+    "tocUrl": "@js:\nheaders = \"\";\nlink_Urlpath = \"/api/v1/chapter/chapter-list?\";\nlink_Params = {\n\t\t\"id\": \"{{$.id}}\"\n\t};\neval(String(source.bookSourceComment));"
+  },
+  "ruleContent": {
+    "content": "$.data.content\n@js:\nvar javaImport = new JavaImporter();\njavaImport.importPackage(\n    Packages.java.lang,\n    Packages.javax.crypto.spec,\n    Packages.javax.crypto,\n    Packages.java.util\n);\nwith(javaImport) {\n    function decode(result) {\n        var ivEncData = Base64.getDecoder().decode(String(result));\n        var key = SecretKeySpec(String(\"242ccb8230d709e1\").getBytes(), \"AES\");\n        var iv = IvParameterSpec(Arrays.copyOfRange(ivEncData, 0, 16));\n        var chipher = Cipher.getInstance(\"AES/CBC/PKCS5Padding\");\n        chipher.init(2, key, iv);\n        return String(chipher.doFinal(Arrays.copyOfRange(ivEncData, 16, ivEncData.length)));\n    }\n}\ndecode(result)"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": "$.original_author",
+    "bookList": "$.data.books",
+    "bookUrl": "@js:\nheaders = \"\";\nlink_Urlpath = \"/api/v5/book/detail?\";\nlink_Params = {\n\t\t\"id\": \"{{$.id}}\",\n   \t\"teeny_mode\": \"0\",\n\t};\neval(String(source.bookSourceComment));",
+    "coverUrl": "$.image_link",
+    "intro": "$.intro",
+    "kind": "{{r=String(java.getString('$.score'));r==''?'':r+ '分'}}\n{{$.sub_title##・\\d+.*}}##・##,",
+    "name": "$.original_title||$.title",
+    "wordCount": "$.words_num"
+  },
+  "ruleToc": {
+    "chapterList": "$.data.chapter_lists",
+    "chapterName": "$.title",
+    "chapterUrl": "@js:\nheaders = \"\";\nlink_Urlpath = \"/api/v1/chapter/content?\";\nlink_Params = {\n\t\t\"id\": baseUrl.match(/id=(\\d+)/)[1],\n\t\t\"chapterId\":\"{{$.id}}\"\n\t};\neval(String(source.bookSourceComment));"
+  },
+  "searchUrl": "@js:\nheaders = \"\";\nlink_Urlpath = \"/api/v7/search/words?\";\nlink_Params = {\n\t \"book_id\":\"143185,141577,150567,215243,211615,157237\",\n  \t\"tab\":\"1\",\t\n  \t\"gender\":\"0\",\n\t\t\"page\":page,\n   \t\"wd\":key\n\t};\neval(String(source.bookSourceComment));",
+  "weight": 0
+}

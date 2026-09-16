@@ -1,0 +1,19 @@
+{
+  "articleStyle": 0,
+  "customOrder": -10106416,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": ".recipe-96-horizon,.recipe-list>li",
+  "ruleImage": "img@data-src",
+  "ruleLink": "a@href",
+  "ruleTitle": "header@text",
+  "singleUrl": false,
+  "sortUrl": "搜索::https://m.xiachufang.com/search/?keyword={{source.getVariable()}}\n家常菜::https://m.xiachufang.com/search/?keyword=家常菜\n下饭菜::https://m.xiachufang.com/search/?keyword=下饭菜\n烘焙::https://m.xiachufang.com/search/?keyword=烘焙\n肉类::https://m.xiachufang.com/search/?keyword=肉类\n早餐::https://m.xiachufang.com/search/?keyword=早餐\n蔬菜::https://m.xiachufang.com/search/?keyword=蔬菜\n汤粥主食::https://m.xiachufang.com/search/?keyword=汤粥主食\n快手菜::https://m.xiachufang.com/search/?keyword=快手菜\n素菜::https://m.xiachufang.com/search/?keyword=素菜\n甜品饮品::https://m.xiachufang.com/search/?keyword=甜品饮品\n小吃::https://m.xiachufang.com/search/?keyword=小吃\n零食::https://m.xiachufang.com/search/?keyword=零食\n懒人食谱::https://m.xiachufang.com/search/?keyword=懒人食谱\n下酒菜::https://m.xiachufang.com/search/?keyword=下酒菜\n沙拉凉菜::https://m.xiachufang.com/search/?keyword=沙拉凉菜\n一人食::https://m.xiachufang.com/search/?keyword=一人食\n宴客::https://m.xiachufang.com/search/?keyword=宴客\n下午茶::https://m.xiachufang.com/search/?keyword=下午茶\n便当::https://m.xiachufang.com/search/?keyword=便当\n宿舍::https://m.xiachufang.com/search/?keyword=宿舍\n宵夜::https://m.xiachufang.com/search/?keyword=宵夜\n鱼虾水产::https://m.xiachufang.com/search/?keyword=鱼虾水产\n水果::https://m.xiachufang.com/search/?keyword=水果\n蛋类豆类::https://m.xiachufang.com/search/?keyword=蛋类豆类\n奶类::https://m.xiachufang.com/search/?keyword=奶类\n腌肉腌菜::https://m.xiachufang.com/search/?keyword=腌肉腌菜\n创意菜::https://m.xiachufang.com/search/?keyword=创意菜\n自制::https://m.xiachufang.com/search/?keyword=自制\n外貌协会::https://m.xiachufang.com/search/?keyword=外貌协会\n野餐::https://m.xiachufang.com/search/?keyword=野餐\n视频菜谱::https://m.xiachufang.com/search/?keyword=视频菜谱\n异国风味::https://m.xiachufang.com/search/?keyword=异国风味\n大师秘方::https://m.xiachufang.com/search/?keyword=大师秘方\n餐厅Cosplay::https://m.xiachufang.com/search/?keyword=restaurant-cosplay/\n影视\n深夜食堂::https://m.xiachufang.com/search/?keyword=深夜食堂\n孤独的美食家::https://m.xiachufang.com/search/?keyword=孤独的美食家\n小森林::https://m.xiachufang.com/search/?keyword=小森林\n拜托了冰箱::https://m.xiachufang.com/search/?keyword=拜托了冰箱\nHappy Together::https://m.xiachufang.com/search/?keyword=Happy Together\n食戟之灵::https://m.xiachufang.com/search/?keyword=食戟之灵\n多谢款待::https://m.xiachufang.com/search/?keyword=多谢款待\n一起吃饭吧::https://m.xiachufang.com/search/?keyword=一起吃饭吧\n地狱厨房::https://m.xiachufang.com/search/?keyword=地狱厨房\n梦色蛋糕师::https://m.xiachufang.com/search/?keyword=梦色蛋糕师\n十二道锋味::https://m.xiachufang.com/search/?keyword=十二道锋味\n没有名字的甜点店::https://m.xiachufang.com/search/?keyword=没有名字的甜点店\n康熙来了::https://m.xiachufang.com/search/?keyword=康熙来了\n面包和汤和猫好天气::https://m.xiachufang.com/search/?keyword=面包和汤和猫好天气\n白熊咖啡厅::https://m.xiachufang.com/search/?keyword=白熊咖啡厅\n型男大主厨::https://m.xiachufang.com/search/?keyword=型男大主厨\n中华小当家::https://m.xiachufang.com/search/?keyword=中华小当家\n料理仙姬::https://m.xiachufang.com/search/?keyword=料理仙姬\n花之懒散饭::https://m.xiachufang.com/search/?keyword=花之懒散饭\n调酒师Bartender::https://m.xiachufang.com/search/?keyword=调酒师Bartender",
+  "sourceComment": "┍   　  　书源作者：闻君三月　　  　┒\n├───┬────────────┤\n│！免责│本书源只提供代码进行技术│\n│！声明│交流，请于２４小时后删除│\n└────────────────┘",
+  "sourceIcon": "https://i2.chuimg.com/68f5fd36f49611e58561b82a72e00100.png",
+  "sourceName": "下厨房",
+  "sourceUrl": "https://m.xiachufang.com/category/"
+}

@@ -1,0 +1,46 @@
+{
+ "bookSourceGroup": "通常书源 📂,校验失败",
+ "bookSourceName": "📂笔趣阁小说网",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.biqu5200.com/",
+ "customButton": false,
+ "customOrder": 94,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[\n{\"title\":\"玄幻\",\"url\":\"https://www.biqu5200.com/list1/<,{{page}}.html>\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.4}},\n{\"title\":\"武侠\",\"url\":\"https://www.biqu5200.com/list2/<,{{page}}.html>\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.4}},\n{\"title\":\"都市\",\"url\":\"https://www.biqu5200.com/list3/<,{{page}}.html>\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.4}},\n{\"title\":\"历史\",\"url\":\"https://www.biqu5200.com/list4/<,{{page}}.html>\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.4}},\n{\"title\":\"网游\",\"url\":\"https://www.biqu5200.com/list5/<,{{page}}.html>\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.4}},\n{\"title\":\"科幻\",\"url\":\"https://www.biqu5200.com/list6/<,{{page}}.html>\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.4}},\n{\"title\":\"言情\",\"url\":\"https://www.biqu5200.com/list7/<,{{page}}.html>\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.4}},\n{\"title\":\"其他\",\"url\":\"https://www.biqu5200.com/list8/<,{{page}}.html>\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.4}},\n{\"title\":\"排行\",\"url\":\"\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":1}},\n{\"title\":\"周榜\",\"url\":\"https://www.biqu5200.com/top/week_0_{{page}}.html\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.24}},\n{\"title\":\"总榜\",\"url\":\"https://www.biqu5200.com/top/month_0_{{page}}.html\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.24}},\n{\"title\":\"月榜\",\"url\":\"https://www.biqu5200.com/top/all_0_{{page}}.html\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.24}}\n]",
+ "lastUpdateTime": 1785381541374,
+ "respondTime": 296,
+ "ruleBookInfo": {
+  "author": "class.options@li.0@a@text",
+  "coverUrl": "class.img-thumbnail@img@src",
+  "intro": "[property=\"og:description\"]@content",
+  "lastChapter": "class.col-12.-1@a@text",
+  "name": "class.col-9 col-md-10 pl-md-3 info@h1@text"
+ },
+ "ruleContent": {
+  "content": "class.font_max@html##第(.*)页",
+  "nextContentUrl": "id.next@a@href",
+  "replaceRegex": "##.*\\.com[\\S\\s]*##"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "class.book_other@span@text",
+  "bookList": "class.col-12 col-md-6@dl",
+  "bookUrl": "dt.0@a@href",
+  "coverUrl": "dt.0@a@img@src",
+  "kind": "h3@text##\\[(.*)\\].*##$1",
+  "lastChapter": "class.book_other@a@text",
+  "name": "h3@text##\\[.*\\]"
+ },
+ "ruleToc": {
+  "chapterList": "class.book_list book_list2@class.col-md-3@a",
+  "chapterName": "text",
+  "chapterUrl": "href",
+  "nextTocUrl": "@js:\nif(src.match(/index_2\\.html/)){\n\tlist=[];\n let a=src.match(/class\\=\\\"page-link\\\"[\\S\\s]*href\\=\\\"(\\/.*\\/.*\\/)index_(\\d+).*\\\".*?/)\n let b=a[1]\n let c=a[2]\n//java.log(JSON.stringify(a))\n for(let i=2;i<=c;i++){\nlist.push(`https://www.biqu5200.com${b}index_${i}.html`)\nlist\n }\n}else {\n\n}"
+ },
+ "searchUrl": "https://www.biqu5200.com/search.php?q={{key}}&p={{page}}",
+ "weight": 0,
+ "bookSourceComment": "//error:搜索正文失效,发现失效"
+}

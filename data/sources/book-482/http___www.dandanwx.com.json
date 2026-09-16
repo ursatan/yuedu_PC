@@ -1,0 +1,46 @@
+{
+ "bookSourceComment": "",
+ "bookSourceGroup": "通常书源 📂",
+ "bookSourceName": "📂华东看书",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://www.dandanwx.com",
+ "customButton": false,
+ "customOrder": 174,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": false,
+ "eventListener": false,
+ "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 9) Mobile Safari/537.36\"}",
+ "lastUpdateTime": 1754707482193,
+ "respondTime": 1431,
+ "ruleBookInfo": {
+  "author": "[property=\"og:novel:author\"]@content",
+  "coverUrl": "[property=\"og:image\"]@content",
+  "intro": "[property=\"og:description\"]@content",
+  "kind": "[property=\"og:novel:category\"]@content",
+  "lastChapter": "{{@@[property=\"og:novel:latest_chapter_name\"]@content}}·{{@@[property=\"og:novel:update_time\"]@content##\\s.*}}",
+  "name": "[property=\"og:novel:book_name\"]@content"
+ },
+ "ruleContent": {
+  "content": ".content@html##.*未完，请点.*|最新网址.*|{{chapter.title}}.*\\(第\\d+\\/\\d+页\\)",
+  "nextContentUrl": "text.下一页@href"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": ".s4@text",
+  "bookList": ".txt-list@li!0",
+  "bookUrl": ".s2@a@href",
+  "checkKeyWord": "我的",
+  "kind": ".s1@text##\\[|\\]",
+  "lastChapter": "{{@@.s3@text}}·{{@@.s5@text}}",
+  "name": ".s2@a@text"
+ },
+ "ruleToc": {
+  "chapterList": ".section-list.1@li",
+  "chapterName": "a@text",
+  "chapterUrl": "a@href",
+  "nextTocUrl": "option@value||text.下一页@href##$##,{'webView': true}"
+ },
+ "searchUrl": "{{cookie.removeCookie(source.getKey())}}\nhttp://www.dandanwx.com/search.html?keyWord={{key}}",
+ "weight": 0
+}

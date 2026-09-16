@@ -1,0 +1,45 @@
+{
+  "bookSourceGroup": "4小说",
+  "bookSourceName": "漫花小说",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://m.23mhx.com/##",
+  "customButton": false,
+  "customOrder": 12,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "[{\"title\":\"全部小说\",\"url\":\"/sort/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":1,\"layout_flexGrow\":1}},\n{\"title\":\"玄幻魔法\",\"url\":\"/sort/1/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},\n{\"title\":\"武侠修真\",\"url\":\"/sort/2/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},\n{\"title\":\"都市言情\",\"url\":\"/sort/3/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},\n{\"title\":\"历史军事\",\"url\":\"/sort/4/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},\n{\"title\":\"游戏竞技\",\"url\":\"/sort/5/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},\n{\"title\":\"科幻小说\",\"url\":\"/sort/6/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},\n{\"title\":\"辣文肉文\",\"url\":\"/sort/9/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},\n{\"title\":\"精品小说\",\"url\":\"/sort/10/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}}\n]",
+  "lastUpdateTime": "1781321721984",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": "[property$=author]@content",
+    "coverUrl": "[property$=image]@content",
+    "intro": "[property$=description]@content",
+    "kind": "[property~=category|status|update_time]@content",
+    "lastChapter": "[property$=latest_chapter_name]@content",
+    "name": "[property$=book_name]@content",
+    "tocUrl": "text.章节目录@href"
+  },
+  "ruleContent": {
+    "content": "<js>\nvar res = baseUrl.match(/\\/(\\d+)\\/(\\d+)\\.html/);\nvar aid = res[1],\n    cid = res[2];\n    pid = 1;\nres = ''\nvar url = `https://m.23mhx.com/api/chapter_api.php?aid=${aid}&cid=${cid}&pid=${pid}&_=0`;\nvar resp = java.ajax(url);\nresp = JSON.parse(resp);\npid = resp.max;\nres += resp.html;\nif (pid > 1) {\n  for (let i = 2; i <= pid; i ++) {\n  url = `https://m.23mhx.com/api/chapter_api.php?aid=${aid}&cid=${cid}&pid=${i}&_=1780397771314`\n  resp = java.ajax(url);\n  resp = JSON.parse(resp);\nres += resp.html;\n}\n}\nres;\n</js>",
+    "replaceRegex": "##.*获取最新地址|<img.*>|最新发布地址.*|記住發郵件到.*”"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": "a.-1@text",
+    "bookList": ".content@dl",
+    "bookUrl": "a.0@href",
+    "coverUrl": "img@data-original",
+    "intro": "dd.0@text",
+    "name": "img@alt||a.0@title"
+  },
+  "ruleToc": {
+    "chapterList": "ul@li@a",
+    "chapterName": "text",
+    "chapterUrl": "href",
+    "nextTocUrl": "text.下一页@href"
+  },
+  "searchUrl": "/search/?searchkey={{key}}",
+  "weight": 0
+}

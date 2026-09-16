@@ -1,0 +1,45 @@
+{
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂,校验失败",
+ "bookSourceName": "⚡📂4电子书",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://m.4020xs.com",
+ "customButton": false,
+ "customOrder": 461,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": false,
+ "eventListener": false,
+ "header": "{\n  \"User-Agent\": \"Mozilla/5.0 (Linux; Android 8.1.0; JKM-AL00b Build/HUAWEIJKM-AL00b; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/66.0.3359.126 MQQBrowser/6.2 TBS/044807 Mobile Safari/537.36\"\n}",
+ "lastUpdateTime": 1782988071004,
+ "respondTime": 294,
+ "ruleBookInfo": {
+  "author": "class.block_txt2@tag.p.1@text##作者：",
+  "coverUrl": "class.block_img2@tag.img@src",
+  "intro": "class.intro_info@text##最新章节推荐地址.*",
+  "kind": "class.block_txt2@tag.a.0@text",
+  "lastChapter": "class.block_txt2@tag.a.1@text",
+  "name": "class.block_txt2@tag.h2@text"
+ },
+ "ruleContent": {
+  "content": "id.nr1@html##（本章未完.*?继续阅读）|<div id=\"cont_tip\">.*?</div>|\\(第\\d+/\\d+页\\)",
+  "nextContentUrl": "id.pb_next@href<js>\n(function(result){\n    result=String(result);\n    if(result&&result.match(/_\\d+\\.html/))return result;\n    return\"\";\n})(result)\n</js>"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "class.author@text##作者：",
+  "bookList": "class.bookbox",
+  "bookUrl": "class.bookname@tag.a@href",
+  "coverUrl": "class.bookimg@tag.img@src",
+  "lastChapter": "class.updatelast@tag.a@text",
+  "name": "class.bookname@tag.a@text"
+ },
+ "ruleToc": {
+  "chapterList": "class.chapter@tag.li@tag.a",
+  "chapterName": "text",
+  "chapterUrl": "href",
+  "nextTocUrl": "class.listpage@tag.select@tag.option@value"
+ },
+ "searchUrl": "/search.php,{\"method\":\"POST\",\"body\":\"searchkey={{key}}&act=search\"}",
+ "weight": 0,
+ "bookSourceComment": "//error:搜索正文失效"
+}

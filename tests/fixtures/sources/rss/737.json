@@ -1,0 +1,18 @@
+{
+  "articleStyle": 0,
+  "cacheFirst": false,
+  "customOrder": 4,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "preload": false,
+  "showWebLog": false,
+  "singleUrl": true,
+  "sourceGroup": "legado",
+  "sourceIcon": "https://cdn.jsdelivr.net/gh/mgz0227/meowcloud/icon.png",
+  "sourceName": "Meow云",
+  "sourceUrl": "https://pan.miaogongzi.net",
+  "type": 0
+}

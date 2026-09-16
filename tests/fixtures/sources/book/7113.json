@@ -1,0 +1,47 @@
+{
+  "bookSourceName": "小原文学网",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.min-yuan.com",
+  "customButton": false,
+  "customOrder": 0,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "玄幻::/xuanhuan/{{page}}.html\n武侠::/wuxia/{{page}}.html\n都市::/dushi/{{page}}.html\n历史::/lishi/{{page}}.html\n科幻::/kehuan/{{page}}.html\n游戏::/youxi/{{page}}.html\n女生::/nvsheng/{{page}}.html\n其他::/qita/{{page}}.html",
+  "lastUpdateTime": "1775395272505",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": "#info@p.0@ownText##作者：",
+    "coverUrl": "#fmimg@img@src",
+    "intro": "#intro@textNodes",
+    "kind": "p.sort@textNodes##类别：",
+    "lastChapter": "p.hidden-xs@a@textNodes",
+    "name": "#info@h1@ownText"
+  },
+  "ruleContent": {
+    "content": "#booktxt@p@textNodes"
+  },
+  "ruleExplore": {
+    "author": "dl@div@ownText",
+    "bookList": "div.hotcontent@div.rank@div.item",
+    "bookUrl": ".image@a@href",
+    "coverUrl": "@img@src",
+    "intro": ".image@dl@dd@textNodes",
+    "name": ".image@a@title",
+    "wordCount": "dl@div@"
+  },
+  "ruleSearch": {
+    "checkKeyWord": "https://www.min-yuan.com/txt/mrl/",
+    "name": "text##.*《([^》]+)》.*##$1",
+    "bookList": "ol#b_results .b_algo",
+    "bookUrl": "h2 a@href##.*min-yuan\\.com/(?:book|bookinfo)/([^/?]+).*##https://min-yuan.com/book/$1/"
+  },
+  "ruleToc": {
+    "chapterList": "#newlist@dd",
+    "chapterName": "a@title",
+    "chapterUrl": "a@href"
+  },
+  "searchUrl": "https://cn.bing.com/search?q=site:min-yuan.com+{{key}}&first={{(page-1)*10}}",
+  "weight": 0
+}

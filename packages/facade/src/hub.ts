@@ -1,0 +1,1006 @@
+/**
+ * EngineHub —— 统一门面（M3）
+ *
+ * 职责：
+ *  1. 持有 EngineRegistry（detect/compile/invoke 复用 core 的）。
+ *  2. 管理「已导入的源」（SourceStore）：raw + 编译后的 rule + 用户可调的 state。
+ *  3. 在**所有** action 上强制 SourceState（总开关 / 搜索 / 发现）—— 任务 #11 的统一落点。
+ *  4. 多源聚合搜索：并发跑 + 逐源流式产出 EngineEvent（喂 SSE）。
+ *
+ * 对上层（server/web）只暴露 EngineHub，不暴露任何具体引擎。
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as net from 'node:net';
+import {
+  EngineRegistry,
+  createHttpClient,
+  createTraceSink,
+  createVariableStore,
+  createMemoryKeyValueStore,
+  resolveSourceState,
+  EngineError,
+  type RuleEngine,
+  type CookieStore,
+  type EngineContext,
+  type HttpClient,
+  type KeyValueStore,
+  LOGIN_HEADER_PREFIX,
+  LOGIN_INFO_PREFIX,
+  type JsSandboxPool,
+  type EngineEvent,
+  type UnifiedRequest,
+  type UnifiedListResult,
+  type UnifiedDetail,
+  type UnifiedContent,
+  type UnifiedPlay,
+  type SourceState,
+  type EngineAction,
+  type UnifiedLoginResult,
+} from '@yuedu/core';
+import {
+  deriveId,
+  parseImportText,
+  type ImportFormatHint,
+  type ImportParseResult,
+  type ImportPreview,
+  type ImportPreviewItem,
+  type ImportRow,
+} from './importer';
+import { SourceStore, type HubSource } from './source-store';
+import { noopSandbox } from './sandbox';
+
+export interface HubOptions {
+  /** JS 沙箱，默认 noop（M4 替换 worker 池） */
+  sandbox?: JsSandboxPool;
+  /** JS 渲染器（可选）：Electron 桥接时注入，java.webView 走真渲染 */
+  webRenderer?: (url: string) => Promise<string>;
+  /** 注入到每次请求的默认 HTTP 头（UA 等） */
+  httpHeaders?: Record<string, string>;
+  /** 单次请求超时毫秒 */
+  timeoutMs?: number;
+  /** http 工厂，默认 createHttpClient。测试可注入 mock。 */
+  httpFactory?: () => HttpClient;
+  /** 共享键值存储（跨请求持久）：宿主可注入文件版（core 的 createFileKeyValueStore）；
+   *  缺省内存版。源变量 / 发现页输入（infoMap）等都存在这里，**绝不能每请求新建**。 */
+  storage?: KeyValueStore;
+}
+
+/** 极小的不依赖具体引擎的事件通道，用于并发聚合时的流式 yield */
+class Channel<T> {
+  private q: T[] = [];
+  private waiters: Array<(v: T | null) => void> = [];
+  private done = false;
+  push(v: T): void {
+    const w = this.waiters.shift();
+    if (w) w(v);
+    else this.q.push(v);
+  }
+  end(): void {
+    this.done = true;
+    const w = this.waiters.shift();
+    if (w) w(null);
+  }
+  pull(): Promise<T | null> {
+    if (this.q.length) return Promise.resolve(this.q.shift()!);
+    if (this.done) return Promise.resolve(null);
+    return new Promise((res) => this.waiters.push(res));
+  }
+}
+
+// 源 id 派生与导入解析均在 ./importer（Web 端与服务端共用同一套规则，避免预览/入库不一致）
+
+export type AggregateEvent = EngineEvent;
+
+/** 源校验结果（复刻 Legado CheckOutcome + 分组标签） */
+export interface VerifyStage {
+  ok: boolean;
+  error?: string;
+}
+export interface VerifyOutcome {
+  ok: boolean;
+  message: string;
+  /** 响应耗时毫秒（Legado respondTime） */
+  respondTime: number;
+  stages: Partial<Record<'domain' | 'search' | 'explore' | 'info' | 'toc' | 'content', VerifyStage>>;
+}
+
+export class EngineHub {
+  readonly registry = new EngineRegistry();
+  readonly sources = new SourceStore();
+  private sandbox: JsSandboxPool;
+  private webRenderer?: (url: string) => Promise<string>;
+  private httpHeaders: Record<string, string>;
+  private timeoutMs: number;
+  private httpFactory: () => HttpClient;
+  /** 源变量（Legado「设置源变量」）：source.getVariable() 读取，按 sourceId 持久（进程内 + storage 落盘） */
+  private sourceVariables = new Map<string, string>();
+  /** 共享存储（宿主可注入文件版实现以获得跨重启持久；缺省内存版） */
+  private storage: KeyValueStore;
+  /** 源级 Cookie（登录态）：sourceId → {name: value}；server 侧持久化 */
+  private sourceCookies = new Map<string, Record<string, string>>();
+  /**
+   * 登录信息（账号/密码…，Legado `BaseSource.getLoginInfoMap()`）。
+   * 免浏览器的 API 登录源靠它：`source.getLoginInfoMap().get("账号")`。
+   */
+  private sourceLoginInfo = new Map<string, Map<string, string>>();
+
+  constructor(opts: HubOptions = {}) {
+    this.sandbox = opts.sandbox ?? noopSandbox;
+    this.webRenderer = opts.webRenderer;
+    this.httpHeaders = opts.httpHeaders ?? {};
+    this.timeoutMs = opts.timeoutMs ?? 30000; // 慢站友好（12s 曾把可访问源误判网络失败）
+    this.httpFactory = opts.httpFactory ?? (() => createHttpClient(this.httpHeaders));
+    this.storage = opts.storage ?? createMemoryKeyValueStore();
+  }
+
+  registerEngine(engine: RuleEngine<unknown, unknown>): this {
+    this.registry.register(engine);
+    return this;
+  }
+
+  /** 导入一份源配置：自动 detect + compile + 入库。返回 id/kind/state。 */
+  importSource(
+    raw: unknown,
+    opts: { preferred?: string; id?: string; state?: SourceState; name?: string } = {},
+  ): { id: string; kind: string; name?: string; state: Required<SourceState> } {
+    const engine = this.registry.detect(raw, opts.preferred);
+    const result = engine.compile(raw);
+    if (!result.ok || result.rule === undefined) {
+      throw new EngineError('RULE_PARSE', 'validate', {
+        engine: engine.kind,
+        sourceId: String(opts.id ?? ''),
+        input: result.issues,
+        trace: [],
+      });
+    }
+    const id = opts.id ?? deriveId(raw, engine.kind);
+    const name = opts.name ?? (raw as Record<string, unknown>)['bookSourceName']
+      ?? (raw as Record<string, unknown>)['name']
+      ?? (raw as Record<string, unknown>)['apiUrl']
+      ?? id;
+    // state 优先级：调用方显式传入 > 源自带 state > Legado 原生布尔字段
+    // （Legado BookSource 只有 enabled / enabledExplore / enabledCookieJar 三个开关——
+    //  数据集里 119 个源声明 enabledExplore:false，此前被忽略 → 这些源仍出现在发现页
+    //  并被执行 explore 请求）
+    const rawEnabled = (raw as Record<string, unknown>)['enabled'];
+    const rawEnabledExplore = (raw as Record<string, unknown>)['enabledExplore'];
+    const rawState = (raw as Record<string, unknown>)['state'] as SourceState | undefined;
+    const mergedState: SourceState = {
+      ...(typeof rawEnabled === 'boolean' ? { enabled: rawEnabled } : {}),
+      ...(typeof rawEnabledExplore === 'boolean' ? { exploreEnabled: rawEnabledExplore } : {}),
+      ...rawState,
+      ...opts.state,
+    };
+    this.sources.add({ id, kind: engine.kind, name: name as string | undefined, raw, rule: result.rule, state: mergedState });
+    return { id, kind: engine.kind, name: name as string | undefined, state: resolveSourceState(mergedState) };
+  }
+
+  /**
+   * 导入**预览**：解析 + 引擎编译 dry-run + 去重判定，**不写任何状态**。
+   *
+   * 为什么编译也要在这里跑：解析得出来 ≠ 能入库。源缺 bookSourceUrl / 规则结构不对时
+   * `importSource` 会抛 RULE_PARSE —— 如果只在 commit 时才报，用户会看到「预览 29 条、导入 0 条」。
+   * 因此把编译失败也计入 `errors`（带原因），预览即最终结果。
+   *
+   * 大数据集（数千源、20~30MB）优化：逐条编译是预览的主要成本，故只对前 `COMPILE_SAMPLE`
+   * 条做完整编译校验；超出部分仅做了结构解析，先计为可入库，导入时 `importRows` 会逐条编译，
+   * 保证最终正确。这样即使粘贴 30MB 文本，预览也能在毫秒级返回，不会卡住服务。
+   */
+  previewImport(
+    input: string | unknown,
+    opts: { format?: ImportFormatHint; defaultGroup?: string } = {},
+  ): ImportPreview {
+    const parsed: ImportParseResult = parseImportText(input, opts);
+    const valid: ImportPreviewItem[] = [];
+    const duplicates: Array<ImportPreviewItem & { existingName?: string }> = [];
+    const errors = [...parsed.errors];
+
+    const COMPILE_SAMPLE = 500;
+    const budget = parsed.rows.length > COMPILE_SAMPLE ? COMPILE_SAMPLE : parsed.rows.length;
+
+    parsed.rows.forEach((row, i) => {
+      const item: ImportPreviewItem = { id: row.id, kind: row.kind, name: row.name, group: row.group };
+      const exist = this.sources.get(row.id);
+      if (exist) {
+        duplicates.push({ ...item, existingName: exist.name });
+        return;
+      }
+      if (i < budget) {
+        const engine = this.registry.get(row.kind);
+        if (!engine) {
+          errors.push({ index: i + 1, reason: `没有 ${row.kind} 引擎，无法导入「${row.name}」` });
+          return;
+        }
+        const c = engine.compile(row.raw);
+        if (!c.ok || c.rule === undefined) {
+          const first = (c.issues?.[0] as { message?: string } | undefined)?.message ?? '规则编译失败';
+          errors.push({ index: i + 1, reason: `${row.name}：${first}` });
+          return;
+        }
+        valid.push(item);
+      } else {
+        // 超出采样预算：结构已通过解析，先计为可入库；导入时再逐条编译
+        valid.push(item);
+      }
+    });
+
+    const note =
+      parsed.rows.length > COMPILE_SAMPLE
+        ? `已对前 ${COMPILE_SAMPLE} 条做完整编译校验，其余 ${parsed.rows.length - COMPILE_SAMPLE} 条仅做了结构解析（导入时会逐条编译，确保最终正确）`
+        : undefined;
+
+    return {
+      format: parsed.format,
+      parsedTotal: parsed.parsedTotal,
+      valid,
+      duplicates,
+      errors,
+      preview: parsed.preview,
+      rowCount: parsed.rows.length,
+      note,
+    };
+  }
+
+  /**
+   * 批量入库（`rows` 来自 previewImport 的 rows，或再次 parseImportText 的结果）。
+   * dedupe='skip' 跳过已存在的 id；'overwrite' 覆盖（保留用户原有的开关状态）。
+   */
+  importRows(
+    rows: ImportRow[],
+    opts: { dedupe?: 'skip' | 'overwrite' } = {},
+  ): {
+    inserted: number;
+    updated: number;
+    skipped: number;
+    failed: number;
+    results: Array<{ id: string; ok: boolean; name?: string; error?: string; action?: 'inserted' | 'updated' | 'skipped' }>;
+  } {
+    const dedupe = opts.dedupe ?? 'skip';
+    const results: Array<{ id: string; ok: boolean; name?: string; error?: string; action?: 'inserted' | 'updated' | 'skipped' }> = [];
+    let inserted = 0;
+    let updated = 0;
+    let skipped = 0;
+    let failed = 0;
+    for (const row of rows) {
+      const exist = this.sources.get(row.id);
+      if (exist && dedupe === 'skip') {
+        skipped++;
+        results.push({ id: row.id, ok: true, name: row.name, action: 'skipped' });
+        continue;
+      }
+      try {
+        // 覆盖导入保留用户已改的开关（Legado 导入不改动 enabled 的直觉语义）
+        const r = this.importSource(row.raw, {
+          id: row.id,
+          preferred: row.kind,
+          ...(exist ? { state: exist.state } : {}),
+        });
+        if (exist) {
+          updated++;
+          results.push({ id: r.id, ok: true, name: r.name, action: 'updated' });
+        } else {
+          inserted++;
+          results.push({ id: r.id, ok: true, name: r.name, action: 'inserted' });
+        }
+      } catch (e) {
+        failed++;
+        results.push({ id: row.id, ok: false, name: row.name, error: String(e instanceof Error ? e.message : e).slice(0, 160) });
+      }
+    }
+    return { inserted, updated, skipped, failed, results };
+  }
+
+  /** 从目录批量导入（每个 .json 一份源，跳过 _ 开头的汇总文件） */
+  loadDir(dir: string): Array<{ id: string; kind: string; name?: string }> {
+    if (!fs.existsSync(dir)) return [];
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json') && !f.startsWith('_'));
+    const out: Array<{ id: string; kind: string; name?: string }> = [];
+    for (const f of files) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+        out.push(this.importSource(raw, { id: f.replace(/\.json$/, '') }));
+      } catch {
+        // 跳过坏文件，不阻断其它源
+      }
+    }
+    return out;
+  }
+
+  /** 列出源（可按 kind / enabled 过滤） */
+  listSources(filter?: { kind?: string; enabled?: boolean }): HubSource[] {
+    return this.sources.list(filter);
+  }
+
+  /** 用户修改开关（Web/CLI 调用） */
+  setSourceState(id: string, partial: SourceState): HubSource | undefined {
+    return this.sources.setState(id, partial);
+  }
+
+  /**
+   * 校验失败落标记（对齐 App 端习惯）：
+   *  - bookSourceComment 追加 `//error:<message>`（同一行多次校验去重，只保留最近一条）
+   *  - bookSourceGroup 追加「校验失败」标签（Legado 分组是逗号分隔多值，追加便于筛选）
+   */
+  private markVerifyFailure(id: string, message: string): void {
+    const s = this.sources.get(id);
+    if (!s) return;
+    const raw = { ...(s.raw as Record<string, unknown>) };
+    const errTag = `//error:${message.slice(0, 200)}`;
+    const oldComment = typeof raw['bookSourceComment'] === 'string' ? (raw['bookSourceComment'] as string) : '';
+    const stripped = oldComment.replace(/\/\/error:[^\n]*/g, '').replace(/\s+$/, '');
+    raw['bookSourceComment'] = (stripped ? stripped + '\n' : '') + errTag;
+    const oldGroup = typeof raw['bookSourceGroup'] === 'string' ? (raw['bookSourceGroup'] as string) : '';
+    if (!oldGroup.split(',').some((g) => g.trim() === '校验失败')) {
+      raw['bookSourceGroup'] = oldGroup ? oldGroup + ',校验失败' : '校验失败';
+    }
+    try {
+      this.replaceSource(id, raw);
+    } catch {
+      // 规则编译失败时保留原 raw（标记以原样回写原始 JSON，不重编译）
+      (s as { raw: unknown }).raw = raw;
+    }
+  }
+
+  /** 校验通过后清除历史失败标记（注释去 //error 行、分组去「校验失败」标签） */
+  private clearVerifyMark(id: string): void {
+    const s = this.sources.get(id);
+    if (!s) return;
+    const raw = { ...(s.raw as Record<string, unknown>) };
+    const oldComment = typeof raw['bookSourceComment'] === 'string' ? (raw['bookSourceComment'] as string) : '';
+    const oldGroup = typeof raw['bookSourceGroup'] === 'string' ? (raw['bookSourceGroup'] as string) : '';
+    const hasMark = oldComment.includes('//error:') || oldGroup.split(',').some((g) => g.trim() === '校验失败');
+    if (!hasMark) return;
+    raw['bookSourceComment'] = oldComment.replace(/\s*\/\/error:[^\n]*/g, '').replace(/^\n+/, '');
+    raw['bookSourceGroup'] = oldGroup
+      .split(',')
+      .map((g) => g.trim())
+      .filter((g) => g && g !== '校验失败')
+      .join(',');
+    try {
+      this.replaceSource(id, raw);
+    } catch {
+      (s as { raw: unknown }).raw = raw;
+    }
+  }
+
+  /**
+   * 编辑源：用新的 raw 替换并重新 detect + compile（M5 源编辑）。
+   * id 保持不变；编译失败抛 RULE_PARSE，调用方可回滚显示。
+   */
+  replaceSource(
+    id: string,
+    raw: unknown,
+  ): { id: string; kind: string; name?: string; state: Required<SourceState> } {
+    const old = this.sources.get(id);
+    if (!old) throw new EngineError('SOURCE_NOT_FOUND', 'validate', { engine: '-', sourceId: id, trace: [] });
+    const engine = this.registry.detect(raw, old.kind);
+    const result = engine.compile(raw);
+    if (!result.ok || result.rule === undefined) {
+      throw new EngineError('RULE_PARSE', 'validate', {
+        engine: engine.kind,
+        sourceId: id,
+        input: result.issues,
+        trace: [],
+      });
+    }
+    const name =
+      (raw as Record<string, unknown>)['bookSourceName']
+      ?? (raw as Record<string, unknown>)['name']
+      ?? (raw as Record<string, unknown>)['apiUrl']
+      ?? old.name;
+    this.sources.replace(id, raw, result.rule, engine.kind, name as string | undefined);
+    return { id, kind: engine.kind, name: name as string | undefined, state: old.state };
+  }
+
+  /** 删除源（M5 源管理） */
+  removeSource(id: string): boolean {
+    return this.sources.remove(id);
+  }
+
+  /**
+   * 批量静态校验（M5）：对全部已导入源跑引擎的 validate，返回逐源结果。
+   * validate 未实现的引擎视为通过（issues 为空）。
+   */
+  validateAll(): {
+    total: number;
+    okCount: number;
+    failedCount: number;
+    results: Array<{ id: string; kind: string; name?: string; ok: boolean; issues: unknown[] }>;
+  } {
+    const results: Array<{ id: string; kind: string; name?: string; ok: boolean; issues: unknown[] }> = [];
+    for (const s of this.sources.list()) {
+      const engine = this.registry.get(s.kind);
+      const issues = engine?.validate ? engine.validate(s.rule) : [];
+      const ok = issues.every((i) => i.level !== 'error');
+      results.push({ id: s.id, kind: s.kind, name: s.name, ok, issues });
+    }
+    return {
+      total: results.length,
+      okCount: results.filter((r) => r.ok).length,
+      failedCount: results.filter((r) => !r.ok).length,
+      results,
+    };
+  }
+
+  private makeContext(sourceId: string): EngineContext {
+    const variables = createVariableStore();
+    // 注入源变量（Legado source.getVariable() 读取）
+    const sv = this.sourceVariables.get(sourceId);
+    if (sv !== undefined) variables.set('sourceVariable', sv);
+    return {
+      reqId: `${sourceId}@${Date.now()}`,
+      sourceId,
+      signal: AbortSignal.timeout(this.timeoutMs),
+      http: this.httpFactory(),
+      sandbox: this.sandbox,
+      webRenderer: this.webRenderer,
+      trace: createTraceSink(),
+      variables,
+      // ★ 共享同一个 storage 实例：源变量 / 发现页输入（infoMap）等「按源状态」必须跨请求存活。
+      //   （此前每请求 new 一个内存 store → 状态请求结束即丢：切换分组后再点二级控件又跳回默认）
+      storage: this.storage,
+      cookies: this.makeCookieStore(sourceId),
+      ...(this.sourceLoginInfo.has(sourceId) ? { loginInfo: this.sourceLoginInfo.get(sourceId)! } : {}),
+    };
+  }
+
+  /** 源级 Cookie 存储（引擎请求头注入 + java cookie 桩透传） */
+  private makeCookieStore(sourceId: string): CookieStore {
+    const map = this.sourceCookies.get(sourceId) ?? {};
+    return {
+      get: (k: string) => map[k] ?? '',
+      set: (k: string, v: string) => {
+        map[k] = v;
+        this.sourceCookies.set(sourceId, map);
+      },
+      remove: (k: string) => {
+        delete map[k];
+        this.sourceCookies.set(sourceId, map);
+      },
+      clear: () => {
+        // 对齐 Legado CookieStore.removeCookie(sourceKey)：整体清空（source.removeLoginHeader())
+        for (const k of Object.keys(map)) delete map[k];
+        this.sourceCookies.set(sourceId, map);
+      },
+      header: () =>
+        Object.entries(map)
+          .map(([k, v]) => `${k}=${v}`)
+          .join('; '),
+    };
+  }
+
+  /** 导入 Cookie 串（"a=b; c=d" 或 JSON map），返回是否成功 */
+  setSourceCookies(sourceId: string, cookieStr: string): boolean {
+    if (!this.sources.has(sourceId)) return false;
+    const map: Record<string, string> = {};
+    const t = cookieStr.trim();
+    if (t.startsWith('{')) {
+      try {
+        Object.assign(map, JSON.parse(t) as Record<string, string>);
+      } catch {
+        return false;
+      }
+    } else {
+      for (const pair of t.split(';')) {
+        const i = pair.indexOf('=');
+        if (i > 0) map[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
+      }
+    }
+    this.sourceCookies.set(sourceId, map);
+    return true;
+  }
+
+  /** 合并导入 cookie（登录窗口抓回的场景：只增补，不清掉已有的） */
+  mergeSourceCookies(sourceId: string, cookies: Record<string, string>): boolean {
+    if (!this.sources.has(sourceId)) return false;
+    const map = this.sourceCookies.get(sourceId) ?? {};
+    for (const [k, v] of Object.entries(cookies ?? {})) {
+      if (!k) continue;
+      map[k] = String(v ?? '');
+    }
+    this.sourceCookies.set(sourceId, map);
+    return true;
+  }
+
+  /** 读取 Cookie 串（Cookie 头格式） */
+  getSourceCookies(sourceId: string): string {
+    const map = this.sourceCookies.get(sourceId);
+    if (!map) return '';
+    return Object.entries(map)
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ');
+  }
+
+  /** 导出全部源 Cookie（持久化用）：sourceId → Cookie 头串 */
+  // ---- 登录信息（账号/密码）与登录调度 ----
+
+  /** 保存源登录信息（空对象等同清除）；返回是否源存在 */
+  /**
+   * 保存登录信息（Legado `BaseSource.putLoginInfo`）。
+   * **合并**语义：UI 每次只提交表单里那几个字段，不能把之前存的其它键冲掉
+   * （Legado `getLoginData` = 已存 loginInfo ⊕ 本次表单值）。
+   */
+  setSourceLoginInfo(sourceId: string, info: Record<string, unknown>): boolean {
+    if (!this.sources.has(sourceId)) return false;
+    const map = new Map(this.sourceLoginInfo.get(sourceId) ?? []);
+    for (const [k, v] of Object.entries(info ?? {})) {
+      if (v == null) continue;
+      // 空串也是合法值（Legado：没文本时存空字符串，而不是删除 loginInfo）
+      map.set(k, String(v));
+    }
+    if (map.size) {
+      this.sourceLoginInfo.set(sourceId, map);
+      void this.storage.set(`${LOGIN_INFO_PREFIX}${sourceId}`, JSON.stringify(Object.fromEntries(map)));
+    } else {
+      this.sourceLoginInfo.delete(sourceId);
+      void this.storage.delete(`${LOGIN_INFO_PREFIX}${sourceId}`);
+    }
+    return true;
+  }
+
+  /** 从持久层读登录信息（跨进程重启后也能读到；引擎 primeSourceState 走同一份存储） */
+  async loadSourceLoginInfo(sourceId: string): Promise<Record<string, string>> {
+    try {
+      const raw = await this.storage.get(`${LOGIN_INFO_PREFIX}${sourceId}`);
+      if (!raw) return {};
+      const o = JSON.parse(raw) as Record<string, unknown>;
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(o ?? {})) if (v != null) out[k] = String(v);
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  /** 读登录头（Legado `BaseSource.getLoginHeader`） */
+  async loadSourceLoginHeader(sourceId: string): Promise<string> {
+    try {
+      return (await this.storage.get(`${LOGIN_HEADER_PREFIX}${sourceId}`)) ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * 清除登录态（Legado 登录对话框工具栏「清除登录信息」）：
+   * 登录信息 + 登录头 + Cookie 三者一起清。
+   */
+  async clearSourceLogin(sourceId: string): Promise<boolean> {
+    if (!this.sources.has(sourceId)) return false;
+    this.sourceLoginInfo.delete(sourceId);
+    try {
+      await this.storage.delete(`${LOGIN_INFO_PREFIX}${sourceId}`);
+      await this.storage.delete(`${LOGIN_HEADER_PREFIX}${sourceId}`);
+    } catch {
+      /* ignore */
+    }
+    this.sourceCookies.set(sourceId, {});
+    return true;
+  }
+
+  getSourceLoginInfo(sourceId: string): Record<string, string> {
+    return Object.fromEntries(this.sourceLoginInfo.get(sourceId) ?? []);
+  }
+
+  exportSourceLoginInfo(): Record<string, Record<string, string>> {
+    const out: Record<string, Record<string, string>> = {};
+    for (const [id, map] of this.sourceLoginInfo) out[id] = Object.fromEntries(map);
+    return out;
+  }
+
+  /**
+   * 源登录：把 loginUrl（三种形态）交给对应引擎执行。
+   * 引擎不支持 login 时返回 action='none'。
+   */
+  async login(
+    sourceId: string,
+    opts: { info?: Record<string, unknown>; action?: string } = {},
+  ): Promise<UnifiedLoginResult> {
+    const s = this.sources.get(sourceId);
+    if (!s) return { ok: false, action: 'none', message: '源不存在' };
+    // 表单值先落盘：引擎 primeSourceState 会把它读成 `result` / `source.getLoginInfoMap()`
+    if (opts.info) this.setSourceLoginInfo(sourceId, opts.info);
+    const engine = this.registry.get(s.kind) as
+      | (RuleEngine<unknown, unknown> & { login?: RuleEngine<unknown, unknown>['login'] })
+      | undefined;
+    if (!engine?.login) {
+      return { ok: false, action: 'none', message: `引擎 ${s.kind} 不支持登录` };
+    }
+    const req = { action: 'detail', ...(opts.action ? { loginAction: opts.action } : {}) } as UnifiedRequest;
+    return engine.login(s.rule, req, this.makeContext(sourceId));
+  }
+
+  exportSourceCookies(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [id, map] of this.sourceCookies) {
+      out[id] = Object.entries(map)
+        .map(([k, v]) => `${k}=${v}`)
+        .join('; ');
+    }
+    return out;
+  }
+
+  /** 设置源变量（Legado「设置源变量」；source.getVariable() 读取） */
+  setSourceVariable(sourceId: string, value: string): boolean {
+    if (!this.sources.has(sourceId)) return false;
+    this.sourceVariables.set(sourceId, value);
+    void this.storage.set(`source-var:${sourceId}`, value); // 落盘（与引擎 source.setVariable 共用同一键）
+    return true;
+  }
+
+  /** 读取源变量 */
+  getSourceVariable(sourceId: string): string {
+    return this.sourceVariables.get(sourceId) ?? '';
+  }
+
+  // -----------------------------------------------------------------------
+  // 源校验（复刻 Legado CheckSourceService，2026-09-06 对照源码实现）
+  // 流程：域名存活 → 搜索 → 发现 → 详情 → 目录 → 正文；失败写「xx失效」分类。
+  // 与 Legado 的差异：结果不写回源分组（只返回），由调用方决定是否落库。
+  // -----------------------------------------------------------------------
+
+  /** 域名存活：TCP connect bookSourceUrl 的 host:port（Legado isDomainReachable：1.6s） */
+  private checkDomainReachable(url: string, timeoutMs = 1600): Promise<boolean> {
+    return new Promise((resolve) => {
+      let u: URL;
+      try {
+        u = new URL(url);
+      } catch {
+        resolve(false);
+        return;
+      }
+      const port = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
+      const socket = net.createConnection({ host: u.hostname, port });
+      const done = (ok: boolean) => {
+        socket.removeAllListeners();
+        socket.destroy();
+        resolve(ok);
+      };
+      socket.setTimeout(timeoutMs, () => done(false));
+      socket.once('connect', () => done(true));
+      socket.once('error', () => done(false));
+    });
+  }
+
+  /**
+   * 单源完整校验。
+   * @param opts.checkKeyword 默认「我的」（Legado CheckSource.keyword）；
+   *   源的 ruleSearch.checkKeyWord 非空且不含 http/::/++/-- 时优先（Legado getCheckKeyword）。
+   */
+  async verifySource(
+    sourceId: string,
+    opts: {
+      keyword?: string;
+      checkDomain?: boolean;
+      checkSearch?: boolean;
+      checkDiscovery?: boolean;
+      checkInfo?: boolean;
+      checkCategory?: boolean;
+      checkContent?: boolean;
+      /** 校验失败时：源注释追加 //error 信息 + 分组追加「校验失败」标签（用于筛选） */
+      markOnError?: boolean;
+    } = {},
+  ): Promise<VerifyOutcome> {
+    const s = this.sources.get(sourceId);
+    if (!s) throw new EngineError('SOURCE_NOT_FOUND', 'validate', { engine: '-', sourceId, trace: [] });
+    const rule = (s.rule ?? {}) as Record<string, unknown>;
+    const ruleSearch = (rule['ruleSearch'] ?? {}) as Record<string, unknown>;
+    const isJsSource = typeof rule['mainJs'] === 'string' && rule['mainJs'] !== '';
+
+    const start = Date.now();
+    const stages: VerifyOutcome['stages'] = {};
+    let ok = true;
+    const failedNames: string[] = [];
+    const fail = (stage: keyof VerifyOutcome['stages'], error: string) => {
+      stages[stage] = { ok: false, error };
+      ok = false;
+      failedNames.push(error);
+    };
+    const pass = (stage: keyof VerifyOutcome['stages']) => {
+      stages[stage] = { ok: true };
+    };
+    /** SOURCE_DISABLED / SOURCE_NOT_FOUND = 用户开关问题，视为跳过而非失败 */
+    const isSkippable = (e: unknown) =>
+      e instanceof EngineError && (e.code === 'SOURCE_DISABLED' || e.code === 'SOURCE_NOT_FOUND');
+
+    try {
+      // 1. 域名存活（Legado checkDomain 默认关）
+      if (opts.checkDomain === true) {
+        try {
+          if (await this.checkDomainReachable(String(rule['bookSourceUrl'] ?? ''))) pass('domain');
+          else fail('domain', '域名失效');
+        } catch (e) {
+          fail('domain', '域名失效:' + String(e instanceof Error ? e.message : e));
+        }
+        if (!ok) {
+          return { ok, message: '校验失败:' + failedNames.join(','), respondTime: Date.now() - start, stages };
+        }
+      }
+
+      // 2. 搜索（Legado checkSearch 默认开）
+      if (opts.checkSearch ?? true) {
+        const rawCheck = typeof ruleSearch['checkKeyWord'] === 'string' ? (ruleSearch['checkKeyWord'] as string) : '';
+        const checkKeyword =
+          rawCheck && !rawCheck.includes('http') && !rawCheck.includes('::') && !rawCheck.includes('++') && !rawCheck.includes('--')
+            ? rawCheck
+            : opts.keyword ?? '我的';
+        const hasSearchRule = typeof rule['searchUrl'] === 'string' && rule['searchUrl'] !== ''
+          || (ruleSearch['searchUrl'] !== undefined && ruleSearch['searchUrl'] !== null);
+        if (!hasSearchRule && !isJsSource) {
+          fail('search', '搜索链接规则为空');
+        } else {
+          try {
+            const r = await this.search(sourceId, checkKeyword, 1);
+            if (r.items.length === 0) fail('search', '搜索失效');
+            else {
+              pass('search');
+              // 3. 详情（Legado：取搜索第一本继续）
+              if (opts.checkInfo ?? true) {
+                try {
+                  const first = r.items[0] as { payload?: unknown };
+                  const d = (await this.detail(sourceId, JSON.stringify(first?.payload ?? {}))) as {
+                    chapters?: unknown[];
+                  };
+                  pass('info');
+                  // 4. 目录
+                  if (opts.checkCategory ?? true) {
+                    if (!d.chapters || d.chapters.length === 0) fail('toc', '搜索目录失效');
+                    else {
+                      pass('toc');
+                      // 5. 正文（Legado checkContent 默认开）
+                      if (opts.checkContent ?? true) {
+                        try {
+                          const ch = d.chapters[0] as { payload?: unknown } | undefined;
+                          const c = (await this.content(sourceId, JSON.stringify(ch?.payload ?? {}))) as {
+                            paragraphs?: unknown[];
+                          };
+                          if (!c.paragraphs || c.paragraphs.length === 0) fail('content', '搜索正文失效');
+                          else pass('content');
+                        } catch (e) {
+                          if (!isSkippable(e)) fail('content', '搜索正文失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
+                        }
+                      }
+                    }
+                  }
+                } catch (e) {
+                  if (!isSkippable(e)) fail('info', '详情失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
+                }
+              }
+            }
+          } catch (e) {
+            if (!isSkippable(e)) fail('search', '搜索失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
+          }
+        }
+      }
+
+      // 6. 发现（Legado：exploreUrl 非空时校验第一个分类；我们未实现分类解析，用 home 动作近似）
+      if ((opts.checkDiscovery ?? true) && typeof rule['exploreUrl'] === 'string' && rule['exploreUrl'] !== '') {
+        try {
+          const r = await this.home(sourceId);
+          if (r.items.length === 0) fail('explore', '发现失效');
+          else pass('explore');
+        } catch (e) {
+          if (!isSkippable(e)) fail('explore', '发现失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
+        }
+      }
+    } catch (e) {
+      ok = false;
+      failedNames.push(String(e instanceof Error ? e.message : e));
+    }
+
+    const outcome: VerifyOutcome = {
+      ok,
+      message: ok ? '校验成功' : '校验失败:' + failedNames.join('，'),
+      respondTime: Date.now() - start,
+      stages,
+    };
+    // 纯网络类失败不打标（超时/连接失败属环境问题，源本身可能可用——
+    // 之前会把可访问源误标「校验失败」，用户需手动清标）
+    const onlyNetwork = !ok && failedNames.length > 0 && failedNames.every((m) => isNetworkFailureText(m));
+    // 校验失败标记（对齐 App 端习惯：注释追加 //error、分组追加「校验失败」标签便于筛选）
+    if (!ok && opts.markOnError && !onlyNetwork) {
+      try {
+        this.markVerifyFailure(sourceId, failedNames.join(',') || outcome.message);
+      } catch {
+        // 标记失败不影响校验结果
+      }
+    }
+    // 校验通过 → 清除历史失败标记（标记可逆，修好的源自动归位）
+    if (ok && opts.markOnError) {
+      try {
+        this.clearVerifyMark(sourceId);
+      } catch {
+        /* ignore */
+      }
+    }
+    return outcome;
+  }
+
+  /**
+   * 批量在线校验（复刻 Legado check_source MCP 工具：单批≤50，并发受限）。
+   */
+  async verifySources(
+    sourceIds: string[],
+    opts: Parameters<EngineHub['verifySource']>[1] & { concurrency?: number; markOnError?: boolean } = {},
+  ): Promise<Array<{ id: string; outcome: VerifyOutcome | { ok: false; message: string; respondTime: number; stages: {} } }>> {
+    const concurrency = Math.min(50, Math.max(1, opts.concurrency ?? 3));
+    const queue = sourceIds.slice(0, 50);
+    const out: Array<{ id: string; outcome: VerifyOutcome | { ok: false; message: string; respondTime: number; stages: {} } }> = [];
+    const { concurrency: _c, ...perSource } = opts;
+    let idx = 0;
+    const worker = async (): Promise<void> => {
+      while (idx < queue.length) {
+        const id = queue[idx++] as string;
+        try {
+          out.push({ id, outcome: await this.verifySource(id, perSource) });
+        } catch (e) {
+          out.push({ id, outcome: { ok: false, message: String(e instanceof Error ? e.message : e), respondTime: 0, stages: {} } });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
+    return out;
+  }
+
+  /** 统一的 action 分发：先查源、再强制 SourceState、再路由到引擎对应方法 */
+  /**
+   * 图片二次解密（Legado imageDecode / coverDecodeJs）：
+   * 源声明了解密规则时对图片 bytes 跑 JS；未声明/失败返回 null（调用方回传原图）。
+   */
+  async decodeImage(
+    sourceId: string,
+    opts: { url: string; bytes: Uint8Array; isCover?: boolean },
+  ): Promise<Uint8Array | null> {
+    const s = this.sources.get(sourceId);
+    if (!s) return null;
+    const engine = this.registry.get(s.kind) as
+      | (RuleEngine<unknown, unknown> & {
+          decodeImage?: (
+            rule: unknown,
+            req: { url: string; bytes: Uint8Array; isCover?: boolean },
+            ctx: EngineContext,
+          ) => Promise<Uint8Array | null>;
+        })
+      | undefined;
+    if (!engine?.decodeImage) return null;
+    return engine.decodeImage(s.rule, opts, this.makeContext(sourceId));
+  }
+
+  async run(
+    action: EngineAction,
+    sourceId: string,
+    req: UnifiedRequest,
+  ): Promise<UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay> {
+    const s = this.sources.get(sourceId);
+    if (!s) throw new EngineError('SOURCE_NOT_FOUND', 'validate', { engine: '-', sourceId, trace: [] });
+
+    const st = s.state;
+    if (!st.enabled) {
+      throw new EngineError('SOURCE_DISABLED', 'validate', { engine: s.kind, sourceId, rule: 'enabled', trace: [] });
+    }
+    if (action === 'search' && !st.searchEnabled) {
+      throw new EngineError('SOURCE_DISABLED', 'validate', { engine: s.kind, sourceId, rule: 'searchEnabled', trace: [] });
+    }
+    if ((action === 'home' || action === 'category') && !st.exploreEnabled) {
+      throw new EngineError('SOURCE_DISABLED', 'validate', { engine: s.kind, sourceId, rule: 'exploreEnabled', trace: [] });
+    }
+
+    const engine = this.registry.get(s.kind);
+    if (!engine) throw new EngineError('SOURCE_INVALID', 'validate', { engine: s.kind, sourceId, trace: [] });
+
+    const fn = (engine as unknown as Record<string, unknown>)[action];
+    if (typeof fn !== 'function') {
+      throw new EngineError('UNSUPPORTED_ACTION', 'validate', { engine: s.kind, sourceId, rule: action, trace: [] });
+    }
+    const ctx = this.makeContext(sourceId);
+    const out = (fn as (rule: unknown, r: UnifiedRequest, c: EngineContext) => Promise<unknown>).call(engine, s.rule, req, ctx) as
+      Promise<UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay>;
+    // 引擎可能通过 source.setVariable() 改了源变量（七猫分组等）：请求结束后同步回 hub 的
+    // 内存映射，供**下次请求**的 makeContext 注入（storage 落盘由引擎侧 persistSourceVariable 完成）
+    void out.finally(() => {
+      const cur = ctx.variables.get('sourceVariable');
+      if (typeof cur === 'string' && cur && cur !== this.sourceVariables.get(sourceId)) {
+        this.sourceVariables.set(sourceId, cur);
+      }
+    });
+    return out;
+  }
+
+  // ---- 便利方法：自动填好 action + 构造 req ----
+  search(sourceId: string, keyword: string, page = 1): Promise<UnifiedListResult> {
+    return this.run('search', sourceId, { action: 'search', keyword, page }) as Promise<UnifiedListResult>;
+  }
+  home(sourceId: string, page = 1): Promise<UnifiedListResult> {
+    return this.run('home', sourceId, { action: 'home', page }) as Promise<UnifiedListResult>;
+  }
+  category(sourceId: string, filters?: Record<string, string>, page = 1): Promise<UnifiedListResult> {
+    return this.run('category', sourceId, { action: 'category', page, filters }) as Promise<UnifiedListResult>;
+  }
+  detail(sourceId: string, itemId: string, extra?: Record<string, unknown>): Promise<UnifiedDetail> {
+    return this.run('detail', sourceId, { action: 'detail', id: itemId, extra }) as Promise<UnifiedDetail>;
+  }
+  content(sourceId: string, itemId: string, extra?: Record<string, unknown>): Promise<UnifiedContent> {
+    return this.run('content', sourceId, { action: 'content', id: itemId, extra }) as Promise<UnifiedContent>;
+  }
+  play(sourceId: string, extra: Record<string, unknown>): Promise<UnifiedPlay> {
+    return this.run('play', sourceId, { action: 'play', extra }) as Promise<UnifiedPlay>;
+  }
+
+  /**
+   * 多源聚合搜索：并发跑所有「已启用 + 启用搜索」的源，
+   * 逐源流式产出 EngineEvent（items / done），可直接喂 SSE。
+   */
+  async *aggregateSearch(
+    keyword: string,
+    opts: { kinds?: string[]; groups?: string[]; concurrency?: number; page?: number; limit?: number; onEvent?: (e: EngineEvent) => void } = {},
+  ): AsyncGenerator<EngineEvent> {
+    const page = opts.page ?? 1;
+    const limit = Math.max(1, opts.concurrency ?? 4);
+    // 分组匹配：raw 的 bookSourceGroup/group（逗号/中文逗号/& 分隔的多分组）含任一所选分组即命中
+    const srcGroups = (s: { raw: unknown }): string[] => {
+      const raw = (s.raw ?? {}) as Record<string, unknown>;
+      const g = raw['bookSourceGroup'] ?? raw['group'];
+      return String(g ?? '')
+        .split(/[,，&]/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+    };
+    let pool = this.sources
+      .list({ enabled: true })
+      .filter((s) => s.state.searchEnabled && (!opts.kinds || opts.kinds.includes(s.kind)))
+      .filter((s) => !opts.groups || opts.groups.length === 0 || opts.groups.some((x) => srcGroups(s).includes(x)));
+    // 演示/生产都能用的熔断：限制单次聚合扫描的源数量，避免成百上千个死源拖垮首屏
+    if (opts.limit && opts.limit > 0) pool = pool.slice(0, opts.limit);
+
+    const queue = pool.slice();
+    const ch = new Channel<EngineEvent>();
+    const scannedIds = pool.map((s) => s.id);
+    const okIds: string[] = [];
+    const failedMap: Record<string, string> = {};
+
+    const worker = async (): Promise<void> => {
+      while (queue.length) {
+        const s = queue.shift()!;
+        void Date.now();
+        let ok = false;
+        try {
+          const r = await this.search(s.id, keyword, page);
+          ok = true;
+          okIds.push(s.id);
+          const evt: EngineEvent = { type: 'items', sourceId: s.id, items: r.items };
+          opts.onEvent?.(evt);
+          ch.push(evt);
+        } catch (e) {
+          // 单源失败不影响其它源；记录失败原因，推给前端做诊断
+          const msg = e instanceof Error ? e.message : String(e);
+          failedMap[s.id] = msg;
+          opts.onEvent?.({ type: 'trace', sourceId: s.id, entry: { stage: 'parse', rule: msg, at: Date.now() } });
+        } finally {
+          const evt: EngineEvent = { type: 'done', sourceId: s.id, ok };
+          opts.onEvent?.(evt);
+          ch.push(evt);
+        }
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(limit, pool.length) }, worker);
+    void Promise.all(workers).then(() => {
+      ch.push({ type: 'scan', scanned: scannedIds, ok: okIds, failed: failedMap });
+      ch.end();
+    });
+
+    while (true) {
+      const e = await ch.pull();
+      if (e === null) break;
+      yield e;
+    }
+  }
+}
+
+/** 纯网络类失败文本判别（超时/连接/DNS）——校验打标时跳过，避免误标可访问源 */
+function isNetworkFailureText(msg: string): boolean {
+  return /timeout|timed out|aborted|fetch failed|NETWORK|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|网络/.test(
+    msg,
+  );
+}

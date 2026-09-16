@@ -1,0 +1,52 @@
+{
+  "bookSourceComment": "↓漫蛙走失页：\nhttps://mwmissing7.cc\nhttps://fuwbl.cc/maKapG\n\n↓大陆网域，会自动跳转最新的网域：\nhttps://fuwbl.cc\nhttps://manwapm.cc\nhttps://manwapl.cc\nhttps://manwapk.cc\n(进不去请先切换WiFi/4g及开关飞航模式试试刷新试试看)\n\n↓非大陆地区：\nhttps://manwa.me",
+  "bookSourceName": "🐸漫蛙",
+  "bookSourceType": 2,
+  "bookSourceUrl": "https://manwapm.cc/",
+  "customButton": false,
+  "customOrder": 18,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "全部::/booklist/?page={{page}}\n连载中::/booklist?tag=&end=2&gender=-1&has_full=-1&area=&sort=-1&level=-1&page={{page}}\n完结::/booklist?tag=&end=1&gender=-1&has_full=-1&area=&sort=-1&level=-1&page={{page}}\n收藏::/booklist?tag=&end=&gender=-1&has_full=-1&area=&sort=1&level=-1&page={{page}}\n新漫::/booklist?tag=&end=&gender=-1&has_full=-1&area=&sort=2&level=-1&page={{page}}\n一般向::/booklist?tag=&end=&gender=2&has_full=-1&area=&sort=-1&level=-1&page={{page}}\nBL向::/booklist?tag=&end=&gender=0&has_full=-1&area=&sort=-1&level=-1&page={{page}}\n禁漫::/booklist?tag=&end=&gender=1&has_full=-1&area=&sort=-1&level=-1&page={{page}}\nTL向::/booklist?tag=&end=&gender=3&has_full=-1&area=&sort=-1&level=-1&page={{page}}\nGL向::/booklist?tag=&end=&gender=4&has_full=-1&area=&sort=-1&level=-1&page={{page}}\n韩漫::/booklist?tag=&end=&gender=-1&has_full=-1&area=2&sort=-1&level=-1&page={{page}}\n日漫::/booklist?tag=&end=&gender=-1&has_full=-1&area=3&sort=-1&level=-1&page={{page}}\n国漫::/booklist?tag=&end=&gender=-1&has_full=-1&area=4&sort=-1&level=-1&page={{page}}\n台漫::/booklist?tag=&end=&gender=-1&has_full=-1&area=5&sort=-1&level=-1&page={{page}}\n其他::/booklist?tag=&end=&gender=-1&has_full=-1&area=6&sort=-1&level=-1&page={{page}}\n未分类::/booklist?tag=&end=&gender=-1&has_full=-1&area=1&sort=-1&level=-1&page={{page}}\n                            标  签                              \n中文::/booklist?page={{page}}&tag=中文\n巨乳::/booklist?page={{page}}&tag=巨乳\n中出::/booklist?page={{page}}&tag=中出\n口交::/booklist?page={{page}}&tag=口交\n19R::/booklist?page={{page}}&tag=19R\n透视::/booklist?page={{page}}&tag=透视\n全彩::/booklist?page={{page}}&tag=全彩\n 3D ::/booklist?page={{page}}&tag=3D\n自己添加",
+  "lastUpdateTime": "1781616991687",
+  "loginUrl": "/login",
+  "respondTime": 27995,
+  "ruleBookInfo": {
+    "author": ".detail-main-info-author@a@text",
+    "coverUrl": ".detail-main-cover@img@data-original",
+    "intro": ".detail-desc@text",
+    "kind": ".detail-main-info-class@a@text",
+    "lastChapter": ".detail-list-select@a.-1@text",
+    "name": ".detail-main-info-title@text"
+  },
+  "ruleContent": {
+    "content": ".content-img@data-r-src\n@js:\nheaders={\"headers\":{\"Referer\":\"https://manwapg.cc/\"}};\nresult.split(\"\\n\").map(x=>'<img src=\\\"'+x+','+JSON.stringify(headers)+'\\\">').join(\"\\n\")",
+    "imageDecode": "/**  https://manwa2.site/static/js/ch.js?v=202208132\n*/\n\nfunction decode(bytes, key){\n\nreturn java.createSymmetricCrypto(\n\t\"aes/cbc/pkcs7padding\", \n\t key,\n\t key\n\t)\n.decrypt(bytes)\n}\n\nkey = cache.get(\"manwa_aes_key\") || \"my2ecret782ecret\"\n\ndecode(result, key)",
+    "imageStyle": "FULL"
+  },
+  "ruleExplore": {
+    "bookList": ".manga-list@li",
+    "bookUrl": "a@href",
+    "coverUrl": "img@src",
+    "intro": ".manga-list-2-tip@text",
+    "name": ".manga-list-2-title@text"
+  },
+  "ruleSearch": {
+    "author": "span.0@text##作者：",
+    "bookList": ".book-list@li",
+    "bookUrl": "a@href",
+    "coverUrl": "img@data-original",
+    "intro": ".book-list-info-desc@text",
+    "kind": "span.1@text",
+    "name": ".book-list-info-title@text"
+  },
+  "ruleToc": {
+    "chapterList": ".detail-list-select@li a",
+    "chapterName": "text",
+    "chapterUrl": "href"
+  },
+  "searchUrl": "/search?keyword={{key}}&page={{page}}",
+  "weight": 0
+}

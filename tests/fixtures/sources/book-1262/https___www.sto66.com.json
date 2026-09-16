@@ -1,0 +1,52 @@
+{
+  "bookSourceComment": "sto66.com 普通网页书源。只抓在线阅读；遇到风控时可用登录/网页登录打开首页刷新 Cookie。",
+  "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+  "bookSourceName": "⚡📂思兔阅读",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.sto66.com",
+  "bookUrlPattern": "https://www.sto66.com/book/.*?\\.html",
+  "customButton": false,
+  "customOrder": 40,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": false,
+  "eventListener": false,
+  "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36\", \"Referer\": \"https://www.sto66.com/\"}",
+  "lastUpdateTime": 1781280274241,
+  "loginUrl": "https://www.sto66.com/",
+  "respondTime": 145,
+  "ruleBookInfo": {
+    "author": "//*[contains(@class, 'booktag')]/a[contains(@class, 'red')][1]/text()",
+    "canReName": "1",
+    "coverUrl": "//*[contains(@class, 'bookcover')]//img/@src",
+    "intro": "//*[contains(@class, 'bookintro')]//text()",
+    "kind": "//*[contains(@class, 'booktag')]/a[contains(@class, 'blue')]/text()",
+    "lastChapter": "//*[contains(@class, 'bookchapter')]/text()",
+    "name": "//*[contains(@class, 'booktitle')]/text()",
+    "tocUrl": "//*[@id='allchapter']//a[contains(text(), '查看全部章节')]/@href",
+    "wordCount": "//*[contains(@class, 'booktag')]/span[contains(@class, 'blue')][1]/text()"
+  },
+  "ruleContent": {
+    "content": "//*[@id='content']/p/text()",
+    "title": "//*[contains(@class, 'read')]/h1/text()"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": "@XPath:.//*[contains(@class, 'author')][1]/text()##作者：",
+    "bookList": "//*[contains(@class, 'bookbox')]",
+    "bookUrl": "@XPath:.//*[contains(@class, 'bookname')]/a/@href",
+    "checkKeyWord": "夜无疆",
+    "intro": "@XPath:.//*[contains(@class, 'update')]//text()##简介：",
+    "lastChapter": "@XPath:.//*[contains(@class, 'cat')]//a/text()",
+    "name": "@XPath:.//*[contains(@class, 'bookname')]/a/text()",
+    "wordCount": "@XPath:.//*[contains(@class, 'author')][contains(text(), '字数')]/text()##字数："
+  },
+  "ruleToc": {
+    "chapterList": "//*[@id='allchapter']//dd[a]",
+    "chapterName": "@XPath:.//a/text()",
+    "chapterUrl": "@XPath:.//a/@href",
+    "nextTocUrl": "//*[@id='linkNext' and contains(text(), '下一页')]/@href"
+  },
+  "searchUrl": "https://www.sto66.com/search/{{encodeURIComponent(key)}}{{page > 1 ? '/' + page : ''}}.html",
+  "weight": 0
+}

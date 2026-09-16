@@ -1,0 +1,23 @@
+{
+  "articleStyle": 0,
+  "customOrder": 188,
+  "enableJs": true,
+  "enabled": true,
+  "header": "{\"User-Agent\":\"Mozilla/5.0 (Linux; Android 10.0.0;  XXX Pro Build/MOB31T) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/85.0.4183.102 Safari/537.36\"}",
+  "loadWithBaseUrl": true,
+  "ruleArticles": "class.container@class.col-md-3 col-xs-6",
+  "ruleContent": "all## <script type=\"text/javascript\">var cnzz_protocol = [\\s\\S]+?</script> ",
+  "ruleDescription": "",
+  "ruleImage": "img@src",
+  "ruleLink": "tag.a.0@href",
+  "ruleNextPage": "class.pager@tag.a.-1@href",
+  "rulePubDate": "class.table@span@text##\\n##·",
+  "ruleTitle": "class.card-caption@text",
+  "singleUrl": false,
+  "sortUrl": "搜索用::https://www.yikm.net/search?name=三国\n\n\nGBA游戏::https://www.yikm.net/nes?page=1&tag=&e=2\n街机游戏::https://www.yikm.net/nes?page=1&tag=9\nH5游戏::https://www.yikm.net/nes?page=1&tag=1\n动作冒险::https://www.yikm.net/nes?page=1&tag=2\n小游戏::https://www.yikm.net/nes?page=1&tag=8\n飞行射击::https://www.yikm.net/nes?page=1&tag=3\n格斗::https://www.yikm.net/nes?page=1&tag=4\n棋牌::https://www.yikm.net/nes?page=1&tag=5\n射击::https://www.yikm.net/nes?page=1&tag=6\n运动比赛::https://www.yikm.net/nes?page=1&tag=7\n角色扮演::https://www.yikm.net/nes?page=1&tag=10",
+  "sourceComment": "搜索栏“三国”改自己想搜的",
+  "sourceGroup": "游戏",
+  "sourceIcon": "http://srvcn.xbext.com/touch_icons/96x96/mobile.h5_games.png",
+  "sourceName": "在线游戏（小霸王带搜索）",
+  "sourceUrl": "https://www.yikm.net/nes?tag=9"
+}

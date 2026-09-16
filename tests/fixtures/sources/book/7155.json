@@ -1,0 +1,40 @@
+{
+  "bookSourceComment": "同站https://www.larouwen .com/\nhttps://www.yedyge.com/（搜索页只能显示第一页）",
+  "bookSourceGroup": "天子门生",
+  "bookSourceName": "辣肉文",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.yiyechunxiao.com",
+  "customOrder": 0,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "lastUpdateTime": "1776787708084",
+  "respondTime": 5981,
+  "ruleBookInfo": {
+    "author": ".info  dl.0@text ",
+    "intro": ".desc-more desc-content-over@text ",
+    "name": ".info h1@text ",
+    "tocUrl": ".btns a.-2@href"
+  },
+  "ruleContent": {
+    "content": ".content@html ",
+    "nextContentUrl": ".chapter-page a.2@href ",
+    "title": ".title@text "
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": ".author@text ",
+    "bookList": ".novel-item",
+    "bookUrl": ".title@href",
+    "coverUrl": ".cover img@data-src",
+    "intro": ".desc@text ",
+    "name": ".title@text "
+  },
+  "ruleToc": {
+    "chapterList": ".chapter-list a",
+    "chapterName": "a h4@text ",
+    "chapterUrl": "a@href "
+  },
+  "searchUrl": "https://www.yiyechunxiao.com/search/?q={{key}}",
+  "weight": 0
+}

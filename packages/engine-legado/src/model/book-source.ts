@@ -1,0 +1,163 @@
+/**
+ * Legado 书源数据模型（L1 需要的最小子集）
+ *
+ * 字段名对齐官方 BookSource / SearchRule / BookInfoRule / TocRule / ContentRule。
+ * 全部可选：导入时允许字段缺失（见 docs/01-开发计划.md §5.9 对象/字符串双形态）。
+ */
+
+import { isLegacyFlatSource, migrateLegacySource } from '../legacy/migrate';
+
+export interface RuleSearch {
+  bookList?: string;
+  name?: string;
+  author?: string;
+  coverUrl?: string;
+  intro?: string;
+  kind?: string;
+  lastChapter?: string;
+  bookUrl?: string;
+  wordCount?: string;
+  searchUrl?: string;
+  checkKeyWord?: string;
+  nextUrl?: string;
+}
+
+export interface RuleExplore {
+  bookList?: string;
+  name?: string;
+  author?: string;
+  coverUrl?: string;
+  intro?: string;
+  kind?: string;
+  bookUrl?: string;
+  [k: string]: string | undefined;
+}
+
+export interface RuleBookInfo {
+  name?: string;
+  author?: string;
+  coverUrl?: string;
+  intro?: string;
+  kind?: string;
+  lastChapter?: string;
+  bookUrl?: string;
+  wordCount?: string;
+  tocUrl?: string;
+  [k: string]: string | undefined;
+}
+
+export interface RuleToc {
+  /** 目录更新前脚本（Legado：更新目录时执行，可用 java.refreshTocUrl / java.reGetBook） */
+  preUpdateJs?: string;
+  chapterList?: string;
+  chapterName?: string;
+  chapterUrl?: string;
+  /** 章节名格式化 JS（bindings: index / gInt / title / chapter），返回值作为章节名 */
+  formatJs?: string;
+  /** 卷标题判定（命中即为分节标题，无正文） */
+  isVolume?: string;
+  isVip?: string;
+  isPay?: string;
+  updateTime?: string;
+  nextTocUrl?: string;
+  [k: string]: string | undefined;
+}
+
+export interface RuleContent {
+  content?: string;
+  /** 副文规则：歌词 / 弹幕 / 追加正文（值为 http 开头时先抓该 URL） */
+  subContent?: string;
+  /** 章节标题规则（有些站点只能在正文页取标题；命中 <img> 时拆出图片） */
+  title?: string;
+  nextContentUrl?: string;
+  /** 正文页 JS（抓下一页时作为 AnalyzeUrl 的 jsStr 注入） */
+  webJs?: string;
+  sourceRegex?: string;
+  replaceRegex?: string;
+  /** 图片展示样式：DEFAULT / FULL / TEXT / SINGLE */
+  imageStyle?: string;
+  /** 图片 bytes 二次解密 JS（返回解密后的 bytes） */
+  imageDecode?: string;
+  /** 购买操作：js 或含 {{js}} 的 url */
+  payAction?: string;
+  /** 事件回调 JS */
+  callBackJs?: string;
+  [k: string]: string | undefined;
+}
+
+export interface BookSource {
+  bookSourceName?: string;
+  /** 封面图片二次解密 JS（Legado BaseSource.coverDecodeJs，ImageUtils.getRuleJs） */
+  coverDecodeJs?: string;
+  bookSourceUrl?: string;
+  bookSourceType?: number; // 0文本 1音频 2图片 3文件 4视频
+  bookSourceGroup?: string;
+  enabledExplore?: boolean;
+  enabledCookieJar?: boolean;
+  /** 启用状态（启用/禁用、搜索、发现）—— 见 @yuedu/core SourceState */
+  state?: import('@yuedu/core').SourceState;
+  header?: string;
+  jsLib?: string;
+  searchUrl?: string;
+  exploreUrl?: string;
+  ruleSearch?: RuleSearch;
+  ruleExplore?: RuleExplore;
+  ruleBookInfo?: RuleBookInfo;
+  ruleToc?: RuleToc;
+  ruleContent?: RuleContent;
+  // 其余 117 字段容错：允许任意附加字段
+  [k: string]: unknown;
+}
+
+/** 编译后的书源（一期仅做规范化 + 校验，规则仍是字符串，运行时由选择器引擎解析） */
+export type CompiledBookSource = BookSource;
+
+/** 判定一份配置是不是 Legado 书源（与 MacCMS 的 apiUrl、ZYFun 的 rule 区分） */
+export function detectBookSource(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const r = raw as Record<string, unknown>;
+  // MacCMS / ZYFun 不是书源
+  if (typeof r['apiUrl'] === 'string') return false;
+  if (typeof r['rule'] === 'string' && !r['bookSourceUrl']) return false;
+  if (typeof r['bookSourceUrl'] !== 'string') return false;
+  return (
+    typeof r['searchUrl'] === 'string' ||
+    typeof r['ruleSearch'] === 'object' ||
+    typeof r['ruleBookInfo'] === 'object' ||
+    typeof r['ruleToc'] === 'object'
+  );
+}
+
+export interface CompileOutcome {
+  ok: boolean;
+  rule?: CompiledBookSource;
+  issues: Array<{ level: 'error' | 'warn' | 'info'; path?: string; message: string }>;
+}
+
+/** 预编译：规范化类型 + 静态校验（不抛错，问题写入 issues） */
+export function compileBookSource(raw: unknown): CompileOutcome {
+  const issues: CompileOutcome['issues'] = [];
+  // 旧版扁平格式（v1 / ruleChapterList 时代）先迁移到新版结构（对齐 Legado ImportOldData.kt）——
+  // 此前迁移器从未被调用（死代码），旧格式源导入后 ruleToc/ruleContent 全空 → 详情 0 章。
+  // 注意：detectBookSource 只认新格式结构，必须先迁移再判定。
+  const normalized = isLegacyFlatSource(raw) ? migrateLegacySource(raw as Record<string, unknown>) : raw;
+  if (!detectBookSource(normalized)) {
+    return { ok: false, issues: [{ level: 'error', message: '不是 Legado 书源' }] };
+  }
+  const src = normalized as BookSource;
+  // 规范化数字
+  if (src.bookSourceType != null && typeof src.bookSourceType === 'string') {
+    src.bookSourceType = Number(src.bookSourceType);
+  }
+  // 校验：搜索至少需要一个入口
+  const hasSearch = !!(src.searchUrl || src.ruleSearch?.searchUrl || src.ruleSearch?.bookList);
+  if (!hasSearch) {
+    issues.push({ level: 'warn', path: 'ruleSearch', message: '缺少搜索入口（searchUrl / ruleSearch）' });
+  }
+  // 校验：详情至少需要 toc 或 bookInfo
+  if (!src.ruleBookInfo && !src.ruleToc) {
+    issues.push({ level: 'info', path: 'ruleBookInfo', message: '未配置详情/目录规则' });
+  }
+  const ok = !issues.some((i) => i.level === 'error');
+  return { ok, rule: src, issues };
+}

@@ -1,0 +1,60 @@
+{
+  "bookSourceComment": "快眼看书",
+  "bookSourceGroup": "小说",
+  "bookSourceName": "快眼看书",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.szncb.com",
+  "bookUrlPattern": "https?://www\\.szncb\\.com/.*",
+  "customOrder": 0,
+  "enabled": true,
+  "enabledExplore": true,
+  "exploreUrl": "最近更新::https://www.szncb.com/\n风云榜::https://www.szncb.com/",
+  "header": "{\"User-Agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\"}",
+  "lastUpdateTime": "1775314372727",
+  "loginUrl": "",
+  "ruleBookInfo": {
+    "author": "//div[contains(@class,'info')]//span[contains(text(),'作者')]/following-sibling::a/text()",
+    "coverUrl": "//div[contains(@class,'cover')]//img/@src",
+    "intro": "//div[contains(@class,'intro')]//text()",
+    "kind": "//div[contains(@class,'info')]//span[contains(text(),'分类')]/following-sibling::a/text()",
+    "lastChapter": "//div[contains(@class,'last')]//a/text()",
+    "name": "//h1/text()",
+    "tocUrl": "//a[contains(text(),'目录') or contains(text(),'阅读')]/@href",
+    "wordCount": "//div[contains(@class,'info')]//span[contains(text(),'字数')]/following-sibling::text()"
+  },
+  "ruleContent": {
+    "content": "//div[@id='content']//p@textNodes##请记住本站.*|最快更新.*|无弹窗.*|阅读网址.*|手机用户.*",
+    "nextContentUrl": "//a[contains(text(),'下一章')]/@href",
+    "webJs": ""
+  },
+  "ruleExplore": {
+    "author": "//li/span[@class='author']/text()",
+    "bookList": "//ul[contains(@class,'list')]/li",
+    "bookUrl": "//a/@href",
+    "coverUrl": "//img/@src",
+    "intro": "",
+    "kind": "//span[@class='type']/text()",
+    "lastChapter": "//span[@class='last']/text()",
+    "name": "//a/@title",
+    "wordCount": ""
+  },
+  "ruleSearch": {
+    "author": "//dd/span[@class='author']/text()",
+    "bookList": "//div[contains(@class,'search')]//dl",
+    "bookUrl": "//dt/a/@href",
+    "coverUrl": "//dt/img/@src",
+    "intro": "//dd[@class='intro']/text()",
+    "kind": "//dd/span[@class='class']/text()",
+    "lastChapter": "//dd/span[@class='last']/a/text()",
+    "name": "//dt/a/text()",
+    "wordCount": "//dd/span[@class='words']/text()"
+  },
+  "ruleToc": {
+    "chapterList": "//div[contains(@class,'list')]//dd|//ul[contains(@class,'chapter')]//li",
+    "chapterName": "//a/text()",
+    "chapterUrl": "//a/@href",
+    "nextTocUrl": "//a[contains(text(),'下一页')]/@href"
+  },
+  "searchUrl": "https://www.szncb.com/search.php?keyword={{key}}&page={{page}},{\"charset\":\"utf-8\",\"method\":\"GET\"}",
+  "weight": 0
+}

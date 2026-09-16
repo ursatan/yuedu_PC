@@ -1,0 +1,39 @@
+{
+  "bookSourceName": "69 成人小說網",
+  "bookSourceUrl": "https://69story.com",
+  "bookSourceType": 0,
+  "bookSourceGroup": "自制,小说,繁体",
+  "bookSourceComment": "2026-08-01 按 69story.com 当前 HTML 结构编写。站点普通搜索、REST API、RSS 搜索均不可用或不按关键词过滤，因此本书源只启用发现/分类/正文，不启用阅读 App 全局搜索。",
+  "enabled": true,
+  "enabledExplore": true,
+  "enabledCookieJar": true,
+  "header": "{\"User-Agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36\",\"Accept-Language\":\"zh-TW,zh;q=0.9\"}",
+  "lastUpdateTime": "1785587184372",
+  "weight": 0,
+  "exploreUrl": "最新::https://69story.com/page/{{page}}\n人妻熟女::https://69story.com/wife/page/{{page}}\n學生校園::https://69story.com/school/page/{{page}}\n家庭亂倫::https://69story.com/family/page/{{page}}\n強暴虐待::https://69story.com/bdsm-abuse/page/{{page}}\n都市生活::https://69story.com/sex-in-the-city/page/{{page}}\n主題-人妻::https://69story.com/topic/%e8%80%81%e5%a9%86/page/{{page}}\n主題-學生::https://69story.com/topic/%e5%ad%b8%e7%94%9f/page/{{page}}\n主題-第一次::https://69story.com/topic/%e7%ac%ac%e4%b8%80%e6%ac%a1/page/{{page}}",
+  "ruleExplore": {
+    "bookList": "@css:tr.post",
+    "name": "@css:td.entry-content a[rel=bookmark]@text##\\s*/\\s*.*$##",
+    "author": "69 成人小說網",
+    "kind": "@css:td.entry-header small a@text",
+    "intro": "@css:td.entry-content a[rel=bookmark]@text",
+    "bookUrl": "@css:td.entry-content a[rel=bookmark]@href"
+  },
+  "ruleBookInfo": {
+    "name": "@css:h1.entry-title@text",
+    "author": "69 成人小說網",
+    "kind": "@css:ul.cat-list-icon a@text&&@css:ul.tag-list-icon a@text",
+    "intro": "@css:meta[name=description]@content",
+    "tocUrl": "@js:baseUrl"
+  },
+  "ruleToc": {
+    "chapterList": "@css:article",
+    "chapterName": "@css:h1.entry-title@text",
+    "chapterUrl": "@js:baseUrl"
+  },
+  "ruleContent": {
+    "title": "@css:h1.entry-title@text",
+    "content": "@css:.entry-content p@text##The post[\\s\\S]*$##",
+    "nextContentUrl": ""
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "articleStyle": 2,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "header": "{\"accept\":\"text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\",\n\"user-agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36\"\n}",
+  "jsLib": "getPage = (result) => {\nif (result.match(/<!DOCTYPE html>/)){\nreturn result;\n}\nresult = result.match(/<script>(.*?)<\\/script>.*/)[1];\nresult = result.replace('document.write(', '').replace(')', '');\nresult = 'let doc = ' + result;\neval(result);\nreturn doc;\n}",
+  "lastUpdateTime": 1780244446675,
+  "loadWithBaseUrl": false,
+  "ruleArticles": "<js>\nresult = getPage(result);\n</js>\ndiv.card",
+  "ruleContent": "<js>\nresult = getPage(result);\n</js>\n#content@html",
+  "ruleImage": "img@src",
+  "ruleLink": "a@href",
+  "ruleNextPage": "page",
+  "ruleTitle": ".card-body@a@text",
+  "singleUrl": false,
+  "sortUrl": "搜索::/q/{{(source.getVariable()==''||source.getVariable()==null)?'丝袜':source.getVariable()}}?category_id=&page={{page}}\n絲襪美腿::/cat/4?page={{page}}&per-page=100\n極品美女::/cat/11?page={{page}}&per-page=100\n清涼寫真::/cat/3?page={{page}}&per-page=100\n性感激情::/cat/7?page={{page}}&per-page=100\n歐美寫真::/cat/1?page={{page}}&per-page=100\n美女圖::/cat/5?page={{page}}&per-page=100\nCOSPLAY::/cat/8?page={{page}}&per-page=100\n亞洲美女::/cat/9?page={{page}}&per-page=100\n素人正妹::/cat/6?page={{page}}&per-page=100\nChinese::/cat/17?page={{page}}&per-page=100\nAidol::/cat/13?page={{page}}&per-page=100\nGravure::/cat/12?page={{page}}&per-page=100\n歐美美女::/cat/10?page={{page}}&per-page=100\nThailand::/cat/16?page={{page}}&per-page=100\nKorea::/cat/15?page={{page}}&per-page=100\n國產美女::/cat/21?page={{page}}&per-page=100\n港台美女::/cat/20?page={{page}}&per-page=100\nMagazine::/cat/14?page={{page}}&per-page=100\n日韓美女::/cat/19?page={{page}}&per-page=100\n夜店辣妹::/cat/2?page={{page}}&per-page=100",
+  "sourceIcon": "https://tupian-2025094.xxnet06.com/logo.png",
+  "sourceName": "色图网",
+  "sourceUrl": "https://tupian-2025094.xxnet06.com/newweb"
+}

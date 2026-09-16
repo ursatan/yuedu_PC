@@ -1,0 +1,42 @@
+{
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+ "bookSourceName": "⚡📂新龙小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.xinlongge.com",
+ "customButton": false,
+ "customOrder": 295,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "@js:\nvar result = [];\njava.toast(\"🔥正在刷新列表,请稍等！\");\nvar push = (title, url, size) => result.push({\n    \"title\": title,\n    \"url\": url,\n    \"style\": {\n        \"layout_flexGrow\": 1,\n        \"layout_flexBasisPercent\": size\n    }\n});\nvar baseUrl = \"https://www3.longtimebook.com/category/\";\nvar tag = java.ajax(baseUrl);\nif (tag) {\n    var a = org.jsoup.Jsoup.parse(tag).select(\".CGsectionTwo-left p span a\");\n    push(\"🔥分类小说🔥\", null, 1);\n    for (var i = 0; i < a.length ; i++) {\n        var title = a[i].text();\n        var url = a[i].attr(\"href\");\n        var size = 0.25;\n        title = String(title).replace(/\\s/g, \"\");\n        url = String(url).replace(/$/,'{{page}}.html');      \n        push(title, url, size);\n    }\n} else {\n  java.toast(\"🤔列表刷新失败！！！\");     \n} \nJSON.stringify(result);",
+ "header": "@js:\nJSON.stringify({\n\"Accept-Language\": \"zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7\"\n})",
+ "lastUpdateTime": 1785345243049,
+ "respondTime": 172,
+ "ruleBookInfo": {
+  "coverUrl": "[property=\"og:image\"]@content",
+  "intro": "[property=\"og:description\"]@content",
+  "lastChapter": "[property=\"og:novel:lastest_chapter_name\"]@content",
+  "tocUrl": "{{baseUrl}}catalog/"
+ },
+ "ruleContent": {
+  "content": "@js:\na=result.match(/d\\(\"(.*)\", /)[1]\nb=result.match(/d\\(\".*\", \"(.*)\"/)[1]\nc=java.md5Encode(b)\nkey=c.slice(16)\niv=c.slice(0,16)\nre=java.createSymmetricCrypto(\"AES/CBC/PKCS7Padding\", key, iv).decryptStr(a)"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "span.2@a@text||span.0@text",
+  "bookList": ".SHsectionThree-middle p||.CGsectionTwo-right-content-unit",
+  "bookUrl": "a.1@href",
+  "intro": "p.-2@text",
+  "kind": "span.0@a@text",
+  "name": "span.1@a@text||.title@text"
+ },
+ "ruleToc": {
+  "chapterList": "class.BCsectionTwo-top-chapter@li\n<js>\nlist = result.toArray();\ns = /originalOrder = .*?;/.test(src)?eval(src.match(/originalOrder = (.*?);/)[1]):result;\nl = [];\nif(/<li.*?\"\\d+\" .*?-[^\"]+=\"\\d+\">/.test(result)){\n\tnum = String(result).match(/<li.*?\"\\d+\" (.*?-[^\"]+)=\"\\d+\">/)[1];\n\tl = list.sort((a,b)=>a.attr(num)-b.attr(num));\n\t}else{\nfor(i in list){ l[s[i]] = list[i]};\n}\nl.join(\"\")\n</js>\ntag.a",
+  "chapterName": "<js>\ntry{\nresult = String(result);\n!/\\.html/.test(result)?result.match(/class=\"g\".*?=\"[a-zA-Z\\d\\+=\\/]{30,}?\".*?=\"(.*?)\"/)[1]:java.getString(\"@@data-real||text\");\n}catch(e){\n\tresult = result.match(/class=\"g\".*?=\"(.*?)\".*?=\"[a-zA-Z\\d\\+=\\/]{30,}?\"/)[1]\n\t}\n</js>",
+  "chapterUrl": "@href\n<js>\ntry{\nlet re = /class=\"g\" .*?=\"([a-zA-Z\\d\\+=\\/]{30,})\"/;\nresult = /\\.html/.test(result)?result:java.base64Decode(String(src).match(re)[1])\n}catch(e){}\n</js>",
+  "nextTocUrl": "text.下一页@href||text.下一頁@href"
+ },
+ "searchUrl": "/search/{{key}}/{{page}}",
+ "weight": 0
+}

@@ -1,0 +1,50 @@
+{
+  "bookSourceComment": "較前版加了搜索功能，目前只有比较热门的32本书，尤其是某個糖糖的書，不定期上新更新延迟5-7天。\n公益网站，可进论坛求书和交流輕小說，論壇頁：\nhttps://bbs.xiaoxiaoshuo8.com\n广而告之：推荐NNSSNE大佬的legado C分支企鹅群1101873338 ，進群給開發著大佬送溫暖（催更🤣）",
+  "bookSourceName": "千白羽轻小说交流站",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.xiaoxiaoshuo8.com",
+  "bookUrlPattern": "(https?://)?(www\\.)?xiaoxiaoshuo8\\.com",
+  "customButton": false,
+  "customOrder": 3,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "[{\"title\":\"全部小说\",\"url\":\"https://www.xiaoxiaoshuo8.com/xiaoshuodaquan/\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":1}}]",
+  "lastUpdateTime": "1787194533463",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": "div#info > p.0@text",
+    "intro": "div#intro > p@text",
+    "kind": "div.con_top > a.1@text",
+    "lastChapter": "div#list > dl > dd > a.0@text",
+    "name": "div#info > h1@text",
+    "wordCount": "<js>\nlet id = book.bookUrl.match(/_(\\d+)\\/?$/)[1];\nresult = java.ajax(\n\t `https://www.xiaoxiaoshuo8.com/modules/article/52mb_uptime.php?id=${id}&type=lastupdate`\n).match(/\\d{4}-\\d{2}-\\d{2}/)[0]+'更新';\n</js>"
+  },
+  "ruleContent": {
+    "content": "#content@html"
+  },
+  "ruleExplore": {
+    "bookList": "div#wrapper > div#main > div.novellist > ul > li",
+    "bookUrl": "a@href",
+    "coverUrl": "<js>var href = java.getString('a@href'); var p = href.lastIndexOf('/'); var id = href.substring(0,p); var q = id.lastIndexOf('_'); var a = id.substring(id.lastIndexOf('/')+1,q); var b = id.substring(q+1); result = 'https://www.xiaoxiaoshuo8.com/files/article/image/' + a + '/' + b + '/' + b + 's.jpg';</js>",
+    "name": "a@text"
+  },
+  "ruleSearch": {
+    "author": ".author.0@text##.* | ",
+    "bookList": "div.hot_sale",
+    "bookUrl": "a@href",
+    "coverUrl": "@js:\nvar url = \"{{@@.hot_sale a@href}}\"\nvar id = url.match(/\\d+/g)\nvar a=id[1]\nvar b = \"https://www.xiaoxiaoshuo8.com/files/article/image/\"\nvar coverUrl = b + \"0\" + \"/\" + a + \"/\" + a + \"s.jpg\"\njava.log(coverUrl)",
+    "kind": ".author.0@text##\\| .*",
+    "lastChapter": ".author.1@text##.* 更新：",
+    "name": "p.title@text",
+    "wordCount": ".author.1@text##\\| .*"
+  },
+  "ruleToc": {
+    "chapterList": "div#wrapper > div.box_con > div#list > dl > dd[9:]",
+    "chapterName": "a@text",
+    "chapterUrl": "a@href"
+  },
+  "searchUrl": "https://m.xiaoxiaoshuo8.com/s.php,{\n  \"body\": \"keyword={{key}}&t=1\",\n  \"charset\": \"UTF-8\",\n  \"method\": \"POST\",\n  \"webView\": true\n}",
+  "weight": 0
+}

@@ -1,0 +1,52 @@
+{
+  "name": "@yuedu/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "node prepare-dist.mjs && electron-builder --win portable",
+    "prep-dist": "node prepare-dist.mjs"
+  },
+  "devDependencies": {
+    "electron": "^35.7.5",
+    "electron-builder": "^26.15.3"
+  },
+  "description": "悦读 EngineHub 桌面端",
+  "author": "yuedu",
+  "build": {
+    "appId": "com.yuedu.enginehub",
+    "productName": "YueDu",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.js",
+      "server-bundle.mjs",
+      "xhr-sync-worker.js",
+      "web-dist/**/*"
+    ],
+    "asarUnpack": [
+      "server-bundle.mjs",
+      "web-dist/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "book-482",
+        "to": "book-482"
+      },
+      {
+        "from": "cms",
+        "to": "cms"
+      }
+    ],
+    "win": {
+      "target": [
+        "portable"
+      ]
+    },
+    "portable": {
+      "artifactName": "YueDu-portable.exe"
+    }
+  }
+}

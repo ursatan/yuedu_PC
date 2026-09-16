@@ -1,0 +1,47 @@
+{
+ "bookSourceComment": "https://www.dmwx.org/\n//error:详情失效:RULE_PARSE@parse",
+ "bookSourceGroup": "特殊书源 🔞,校验失败",
+ "bookSourceName": "🔞耽美小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.dmx5.cc/",
+ "bookUrlPattern": "https://www.dmwx.org/book/\\d+/\\d+/",
+ "customButton": false,
+ "customOrder": 17,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": false,
+ "eventListener": false,
+ "header": "{\n  \"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.36\"\n}",
+ "lastUpdateTime": 1788234378147,
+ "respondTime": 17326,
+ "ruleBookInfo": {
+  "author": "[property=\"og:novel:author\"]@content",
+  "coverUrl": "[property=\"og:image\"]@content",
+  "intro": "[property=\"og:description\"]@content##(^|[。！？]+[”」）】]?)##$1<br>",
+  "kind": "[property=\"og:novel:category\"]@content&&[property=\"og:novel:status\"]@content&&.msg@em.2@text##更新时间：",
+  "lastChapter": "[property=\"og:novel:latest_chapter_name\"]@content&&.msg@em.2@text##更新时间：20\n<js>result.replace(/(.*)\\n/,'$1 ⌚️')</js>\n<js>result.replace(/^(正文|VIP章节|最新章节)?(\\s+|_)|[\\(\\{（｛【].*[求更谢乐发推票盟补加字Kk\\/].*[\\)\\}）｝】]/g,'')</js>\n<js>\nresult.replace(/^(\\d+)、第.+章/,'第$1章')\n.replace(/^(\\d+)、\\d+、/,'第$1章 ')\n.replace(/^(\\d+)、\\d+/,'第$1章')\n.replace(/^(第.+章)\\s?\\d+\\s/,'$1 ')\n.replace(/^(\\d+)(、|. ?)/,'第$1章 ')\n.replace(/^(第.+章)\\s?第.+章/,'$1')\n.replace(/第\\s(.+)\\s章/,'第$1章')\n.replace(/.*(chapter|Chapter)\\s?(\\d+)\\s?/,'$1 $2 ')\n.replace(/(章)([^\\s]+)(\\s·)*/,'$1 $2$3')\n.replace(/第([零一二三四五六七八九十百千]+)章/g,java.toNumChapter(result))\n.replace(/第0+/,'第')\n</js>",
+  "name": ".rt@h1@text",
+  "tocUrl": "text.查看目录@href"
+ },
+ "ruleContent": {
+  "content": ".yd_text2@html",
+  "replaceRegex": "##紧急通知:耽美小说网更换新域名www.dmwx.org。请重新加入收藏,原缓存页面需重复刷新！\n<js>result.replace(/作者有话要说：\\s*|作者有话要说/,'【作话】\\n')</js>\n##【作话】\\s*感谢(在|投出|灌溉|小天使|.*扔了)*.*(小天使|老板|营养液|火箭炮|地雷|手榴弹|浅水炸弹|深水鱼雷)[\\s\\S]+|感谢(在|投出|灌溉|小天使|.*扔了).*?(小天使|老板|营养液|火箭炮|地雷|手榴弹|浅水炸弹|深水鱼雷)[\\s\\S]+|感谢阅读，请您牢记.*"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "span.2@text",
+  "bookList": ".booklist@li!0",
+  "bookUrl": "tag.span.0@a@href",
+  "coverUrl": "img@src",
+  "kind": "span.4@text",
+  "lastChapter": "span.1@text&&span.3@text\n<js>result.replace(/(.*)\\s/,'$1 ⌚️')</js>\n<js>result.replace(/^(正文|VIP章节|最新章节)?(\\s+|_)|[\\(（【].*[求更谢乐发推订].*/g,'')</js>",
+  "name": "span.0@text"
+ },
+ "ruleToc": {
+  "chapterList": ".mulu li a",
+  "chapterName": "text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "https://www.dmx5.cc/search/book,{\n  \"charset\": \"gbk\",\n  \"method\": \"POST\",\n  \"body\": \"searchkey={{key}}\"\n}",
+ "weight": 0
+}

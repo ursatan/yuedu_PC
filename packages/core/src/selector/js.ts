@@ -1,0 +1,1826 @@
+/**
+ * JS 求值器（L2-lite）
+ *
+ * ⚠️ 一期为「同步、未硬化」实现：直接用 new Function 在宿主线程执行。
+ *    - 没有硬超时（依赖宿主 try/catch 兜底）。
+ *    - 没有进程/worker 隔离（L4 会换成 worker_threads + node:vm 池）。
+ *    - 仅用于受信任 / 已审核的书源；恶意书源风险见 docs/01-开发计划.md R7。
+ *
+ * 对齐 Legado evalJS 的 binding 集合：java / cookie / cache / source / book /
+ * result / baseUrl / chapter / title / src / nextChapterUrl / rssArticle /
+ * fromBookInfo / page / key，以及 this（指向解析上下文）。
+ *
+ * 返回值约定（对齐 Rhino）：脚本体最后对 `result` 的赋值即返回值；
+ * 若脚本显式 `return X`，则以 X 为准。
+ */
+
+import { execFileSync } from 'node:child_process';
+// opencc-js：简繁转换（pnpm hoist 到根 node_modules，运行时 require 即可——装不上时降级为原文）
+let OpenCC: any = null;
+try { OpenCC = require('opencc-js'); } catch { /* 降级 */ }
+import { createCipheriv, createDecipheriv, createHash, createHmac } from 'node:crypto';
+import { readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { VariableStore, WebRendererHook } from '../contract/engine';
+import { recordBlock } from '../diag/block-stats';
+import { parseHtml } from '../dom';
+import { syncRenderHtml } from '../net/render';
+import { prepareRequest } from '../net/url-prep';
+import type { JsEvaluator } from './types';
+import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY } from './types';
+
+/**
+ * org.jsoup.Jsoup 仿真：parse(html).select(css) → 元素 POJO 数组（带 size/get/text/attr/html/
+ * select 链式/first/last/toArray/isEmpty/toString）。Legado 源高频用法（exploreUrl JS 构造）。
+ * L1 直接用 linkedom；worker 场景含 .select( 的脚本本就走 L1（DOM_API_RE）。
+ */
+export function jsoupSelect(html: string, selector: string): Array<{ outerHTML: string; innerHTML: string; text: string; attrs: Record<string, string> }> {
+  const root = parseHtml(String(html ?? '')).root;
+  const els = selector && selector !== '*'
+    ? Array.from(root.querySelectorAll(selector))
+    : [root, ...Array.from(root.querySelectorAll('*'))];
+  return els.map((e) => {
+    const attrs: Record<string, string> = {};
+    for (const a of Array.from((e as unknown as { attributes?: NamedNodeMap }).attributes ?? [])) {
+      attrs[a.name] = a.value;
+    }
+    return { outerHTML: (e as unknown as { outerHTML: string }).outerHTML ?? '', innerHTML: (e as unknown as { innerHTML: string }).innerHTML ?? '', text: (e.textContent ?? '').trim(), attrs };
+  });
+}
+
+function makeElementList(list: Array<{ outerHTML: string; innerHTML: string; text: string; attrs: Record<string, string> }>): unknown {
+  const arr = list.map((e) => {
+    const el: Record<string, unknown> = {
+      outerHTML: e.outerHTML,
+      innerHTML: e.innerHTML,
+      attrs: e.attrs,
+      toString: () => e.outerHTML,
+      html: () => e.innerHTML,
+      text: () => e.text,
+      attr: (n: unknown) => e.attrs[String(n)] ?? '',
+      select: (sel: unknown) => makeElementList(jsoupSelect(e.outerHTML, String(sel))),
+    };
+    return el;
+  });
+  const def = Object.defineProperty;
+  def(arr, 'size', { value: () => list.length });
+  def(arr, 'get', { value: (i: unknown) => arr[Number(i)] });
+  def(arr, 'first', { value: () => arr[0] });
+  def(arr, 'last', { value: () => arr[list.length - 1] });
+  def(arr, 'text', { value: () => list.map((e) => e.text).join('\n') });
+  def(arr, 'attr', { value: (n: unknown) => (list[0]?.attrs ?? {})[String(n)] ?? '' });
+  def(arr, 'toArray', { value: () => arr.slice() });
+  def(arr, 'isEmpty', { value: () => list.length === 0 });
+  return arr;
+}
+
+/** org 命名空间桥（Legado：org.jsoup.Jsoup.parse(html).select(css)） */
+function makeOrgStub(): Record<string, unknown> {
+  return {
+    jsoup: {
+      Jsoup: {
+        parse: (html: unknown) => {
+          const h = String(html ?? '');
+          const doc: Record<string, unknown> = {
+            select: (sel: unknown) => makeElementList(jsoupSelect(h, String(sel))),
+            toString: () => h,
+            html: () => h,
+            text: () => jsoupSelect(h, 'body')[0]?.text ?? '',
+          };
+          defAll(doc);
+          return doc;
+        },
+      },
+    },
+  };
+}
+function defAll(o: Record<string, unknown>): void {
+  Object.defineProperty(o, 'size', { value: () => 1 });
+}
+
+/**
+ * 同步 HTTP（Legado java.ajax/post/get 需要在脚本内同步拿响应）。
+ * Node 主线程无同步 fetch，用系统 curl（Windows 10+ / macOS / Linux 均自带）。
+ * 返回「可链式」的 body 字符串：附加 .body() / .headers() / .code()（Legado StrResponse 语义）。
+ */
+/**
+ * 同步请求预算：java.ajax/connect 等同步 HTTP 阻塞事件循环（execFileSync）。
+ * 部分源规则对每个列表项发一次 ajax（几十项 × 最长 10s）——单次事件循环内累计
+ * 阻塞超预算后快速失败，防止整服务卡死数分钟。宏任务间（setImmediate）重置。
+ */
+const SYNC_BUDGET_MS = 20_000;
+
+/**
+ * 单次**同步** HTTP 请求的默认超时（毫秒）。
+ *
+ * 为什么要 15s 而不是 10s：站点响应抖动极大（实测 51acgs.com/category 在 2.1s~14.7s 之间），
+ * 10s 会把「其实能出内容的源」判成空 body，下游再报晦涩的 `JSON.parse('')` 错误。
+ * 宿主可经 `JsEvalOptions.syncTimeoutMs` 覆盖。
+ *
+ * ⚠️ **与 worker 求值超时的关系**：`createHybridJsEvaluator` 给含 HTTP 的脚本传
+ * `本值 + 5s` 作为 worker 求值超时。两者必须保持这个大小关系，否则 worker 会先在 HTTP 超时之前被 kill
+ * （改这个值时要一起看 `createHybridJsEvaluator` 里的注释）。
+ */
+const SYNC_HTTP_TIMEOUT_DEFAULT_MS = 15_000;
+
+/** 脚本里出现这些 = 会发**同步** HTTP（用于给 worker 求值分级设超时） */
+const HTTP_API_RE = /java\.(ajax|ajaxAll|post|get|connect|head|getStrResponse)\s*\(/;
+let syncBudgetUsed = 0;
+
+/** 同步 HTTP 请求（`syncFetch` 注入点的形状） */
+export interface SyncHttpRequest {
+  method: 'GET' | 'POST' | 'HEAD';
+  url: string;
+  body?: string;
+  headers: Record<string, string>;
+  /** 期望超时（毫秒）——传输实现自行换算 */
+  timeoutMs: number;
+}
+
+/** 同步 HTTP 响应。`setCookie` 单独成数组：多条 Set-Cookie 合并成一条会被 Expires 里的逗号破坏。 */
+export interface SyncHttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  setCookie: string[];
+  body: string;
+}
+
+/**
+ * 缺省同步传输：**curl 子进程**。
+ *
+ * 为什么不是注入的 `HttpClient`：`java.ajax` 在源脚本里是**同步语义**
+ * （`var s = java.ajax(u); JSON.parse(s)`），而 `HttpClient.request` 是 Promise。
+ * 进程内没有「同步等待 Promise」的干净手段，故默认用 `execFileSync`。
+ *
+ * 想换成别的 HTTP 栈（或测试打桩）→ 传 `JsEvalOptions.syncFetch`；
+ * 需要走注入 HttpClient（代理/mock/统一超时）的脚本请走 worker 池
+ * （`HybridEvalOptions.http`，宿主异步 fetch，worker 内同步 RPC 回宿主）。
+ */
+export function curlSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
+  const secs = Math.max(1, Math.round(req.timeoutMs / 1000));
+  const args = ['-s', '-L', '--max-time', String(secs), '-X', req.method];
+  const headerFile = join(tmpdir(), `yuedu-curl-h-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  args.push('-D', headerFile);
+  for (const [k, v] of Object.entries(req.headers)) args.push('-H', `${k}: ${v}`);
+  if (req.body !== undefined && req.body !== '') args.push('--data-binary', req.body);
+  args.push(req.url);
+  let body = '';
+  const t0 = Date.now();
+  try {
+    body = execFileSync('curl', args, { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+  } catch (e) {
+    // 网络失败（DNS/超时/拒绝连接）→ 空 body：上层规则走兜底/SELECTOR_MISS，而非 RULE_PARSE
+    if (process.env.YUEDU_DEBUG_SYNCFETCH) {
+      const er = e as { status?: number; code?: string; stderr?: unknown; message?: string };
+      console.error('[syncfetch] curl 失败', req.method, req.url, 'status=', er.status, 'code=', er.code,
+        'msg=', er.message, 'stderr=', String(er.stderr ?? '').slice(0, 200));
+    }
+    body = '';
+  } finally {
+    // 埋点：这是「事件循环被同步阻塞」的头号来源，见 diag/block-stats.ts
+    recordBlock('curl', Date.now() - t0, `${req.method} ${req.url}`);
+  }
+  const headers: Record<string, string> = {};
+  const setCookie: string[] = [];
+  let status = 0;
+  try {
+    const raw = readFileSync(headerFile, 'utf-8');
+    for (const line of raw.split(/\r?\n/)) {
+      const m = /^HTTP\/\d[\d.]*\s+(\d{3})/.exec(line);
+      if (m) { status = Number(m[1]); continue; } // 重定向时以最后一个响应为准（-L 跟随后的）
+      const i = line.indexOf(':');
+      if (i <= 0) continue;
+      const k = line.slice(0, i).trim().toLowerCase();
+      const v = line.slice(i + 1).trim();
+      if (k === 'set-cookie') {
+        setCookie.push(v);
+        headers[k] = headers[k] ? `${headers[k]}\n${v}` : v; // 用 \n 保留多条（对齐 harvestCookies）
+        continue;
+      }
+      headers[k] = v;
+    }
+  } catch {
+    /* 头文件缺失则忽略 */
+  } finally {
+    try { rmSync(headerFile, { force: true }); } catch { /* ignore */ }
+  }
+  return { status, headers, setCookie, body };
+}
+/**
+ * 同步 HTTP。
+ *
+ * `defaultHeaders` = **源级默认请求头**（源 `header` 规则 + 登录头 + 源 Cookie），
+ * 由 `createJsEvaluator` 注入。对齐 Legado `AnalyzeUrl(url, baseUrl, source)`：
+ * 源 `header` 是**基底**，URL 自带的 `,{"headers":{…}}` 覆盖同名项
+ * （Legado `UrlOption` 的 headerMap 在 source header 之后 putAll）。
+ *
+ * 为什么必须有：`java.ajax` 过去只发 URL 自带的头，源 `header` 规则（App 版 UA /
+ * application-id / 签名头）**完全没发出去** → 带签名校验的源（星空小说那类）必失败。
+ */
+function syncHttp(
+  method: 'GET' | 'POST' | 'HEAD',
+  url: string,
+  body?: string,
+  headers?: Record<string, unknown>,
+  defaultHeaders?: () => Record<string, string>,
+  extra?: {
+    /** 同步传输实现（缺省 curl）；宿主/测试可替换 */
+    transport?: (req: SyncHttpRequest) => SyncHttpResponse;
+    /** 响应回调：同步路径的 Set-Cookie 回收、状态码统计等（core 用它写回源 CookieStore） */
+    onResponse?: (res: SyncHttpResponse, url: string) => void;
+    /** 单次同步请求超时（毫秒，缺省 15_000） */
+    timeoutMs?: number;
+  },
+): string {
+  const merged: Record<string, unknown> = { ...(defaultHeaders?.() ?? {}), ...(headers ?? {}) };
+  if (syncBudgetUsed > SYNC_BUDGET_MS) return ''; // 预算耗尽：本次事件循环内不再阻塞
+  const t0 = Date.now();
+  setImmediate(() => { syncBudgetUsed = 0; }); // 事件循环空闲即重置
+  const plain: Record<string, string> = {};
+  for (const [k, v] of Object.entries(merged)) if (v != null) plain[k] = String(v);
+  const res = (extra?.transport ?? curlSyncFetch)({
+    method,
+    url: String(url),
+    ...(body !== undefined ? { body } : {}),
+    headers: plain,
+    // 超时可配（缺省 15s）：实测慢站在 1.6~15s 间抖动，旧的硬编码 10s 会让「能出内容的源」
+    // 变成空 body → 下游 JSON.parse('') 抛晦涩错误。宿主可经 syncTimeoutMs 覆盖。
+    timeoutMs: extra?.timeoutMs ?? SYNC_HTTP_TIMEOUT_DEFAULT_MS,
+  });
+  syncBudgetUsed += Date.now() - t0;
+  extra?.onResponse?.(res, String(url));
+  const respBody = res.body;
+  const respHeaders = res.headers;
+  // StrResponse 语义：字符串本体可当 body 用，也可 .body() / .headers() / .code() 链式取
+  const out = new String(respBody) as string & Record<string, unknown>;
+  out.body = () => respBody;
+  out.headers = () => respHeaders;
+  out.header = (name?: unknown) =>
+    name === undefined ? respHeaders : (respHeaders[String(name).toLowerCase()] ?? '');
+  out.code = () => res.status;
+  out.statusCode = () => res.status;
+  out.url = () => String(url);
+  out.raw = () => {
+    const req = { url: String(url), method, body: body ?? '', headers: headers ?? {} };
+    // body 兼容两种用法：当字符串读 / 当 .body() 调（复用 String 包装技巧）
+    const bodyOut = new String(respBody) as string & Record<string, unknown>;
+    bodyOut.body = () => respBody;
+    bodyOut.code = () => res.status;
+    return {
+      body: bodyOut,
+      headers: respHeaders,
+      code: res.status,
+      request: () => ({
+        url: () => req.url,
+        method: () => req.method,
+        body: () => req.body,
+        headers: () => req.headers,
+      }),
+      headersObj: () => respHeaders,
+    };
+  };
+  return out;
+}
+
+/**
+ * 脚本内 HTTP：先按 **Legado `AnalyzeUrl` 语义**解析 URL（`{{内嵌 JS}}` / `<1,2,3>` /
+ * `,{options}` 尾巴 / 相对路径绝对化），再发出同步请求。
+ *
+ * 为什么必须有这一层：`java.ajax/all/get/post` 收到的字符串是**源脚本自己拼**的，
+ * 它天然带着 Legado 的 URL 约定。直接丢给 curl 会出现两类硬失败：
+ *  · `url,{"method":"POST","body":"id=12&page=1"}` → 整串当 GET URL（绿柠小说 ajaxAll）；
+ *  · `url,{"headers":{…}}`（签名头）→ 签名头根本发不出去（七猫 ruleExplore）。
+ */
+function syncHttpSpec(
+  raw: unknown,
+  fallback: { method?: 'GET' | 'POST' | 'HEAD'; body?: string; headers?: Record<string, unknown> } = {},
+  defaultHeaders?: () => Record<string, string>,
+  extra?: Parameters<typeof syncHttp>[5],
+): string {
+  const spec = prepareRequest(String(raw ?? ''), fallback);
+  // spec.headers 已含 URL 自带的 `,{headers}`（覆盖 fallback）；再叠源级默认头（最低优先级）
+  return syncHttp(spec.method, spec.url, spec.body, spec.headers, defaultHeaders, extra);
+}
+
+// ---- StrResponse 兼容对象（Legado `io.legado.app.help.http.StrResponse` 的 JS 视图） ----
+//
+// Legado 在 takeResponse 之后把 StrResponse 交给 loginCheckJs 的 `result` 绑定
+// （WebBook.kt:75/149/227/327/454 —— search/explore/detail/toc/content 五处出口都会跑）。
+// 源脚本读 result.url() / result.body() / result.code() / result.headers()，
+// 也会用 `Packages.io.legado.app.help.http.StrResponse(url, body)` 造一个新的返回。
+//
+// 两个刻意的宽容设计：
+//   1) url / body 既是方法又是「可字符串化」的值（函数对象自带 toString/valueOf）——
+//      Kotlin 里 `url` 同时是方法与属性（StrResponse.kt:57-64），源里两种写法都有；
+//   2) headers() 返回大小写不敏感的 okhttp Headers 视图（get/names/values/size/toMultimap）。
+
+const STR_RESPONSE_FLAG = '__yueduStrResponse';
+const STR_RESPONSE_PARTS = '__yueduStrResponseParts';
+
+export interface StrResponseParts {
+  url: string;
+  body: string;
+  code: number;
+  headers: Record<string, string>;
+}
+
+/** 构造 StrResponse 兼容对象（源脚本的 `result`，或脚本自造返回值） */
+export function makeStrResponse(
+  url: string,
+  body: string,
+  code = 200,
+  headers: Record<string, string> = {},
+  message = 'OK',
+): Record<string, unknown> {
+  const asValue = (v: string) => Object.assign(() => v, { toString: () => v, valueOf: () => v });
+  const lower: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers ?? {})) lower[k.toLowerCase()] = String(v);
+  const headerView = {
+    get: (n: unknown) => lower[String(n).toLowerCase()] ?? null,
+    size: () => Object.keys(lower).length,
+    names: () => Object.keys(lower),
+    values: (n: unknown) => {
+      const v = lower[String(n).toLowerCase()];
+      return v == null ? [] : [v];
+    },
+    toMultimap: () => ({ ...lower }),
+    toString: () => Object.entries(lower).map(([k, v]) => `${k}: ${v}`).join('\n'),
+  };
+  const obj: Record<string, unknown> = {
+    url: asValue(url),
+    body: asValue(body),
+    code: () => code,
+    message: () => message,
+    headers: () => headerView,
+    isSuccessful: () => code >= 200 && code < 300,
+    errorBody: () => null,
+    callTime: () => 0,
+    raw: () => ({}),
+    // Legado 的 toString() 返回 raw.toString()（okhttp Response 的调试串），实战里源要的是正文
+    toString: () => body,
+  };
+  Object.defineProperty(obj, STR_RESPONSE_FLAG, { value: true, enumerable: false });
+  Object.defineProperty(obj, STR_RESPONSE_PARTS, { value: { url, body, code, headers: lower } satisfies StrResponseParts, enumerable: false });
+  return obj;
+}
+
+/** 是否是 StrResponse 兼容对象 */
+export function isStrResponse(v: unknown): boolean {
+  return !!v && typeof v === 'object' && (v as Record<string, unknown>)[STR_RESPONSE_FLAG] === true;
+}
+
+/** 取出 StrResponse 兼容对象的原始 url/body/code；非 StrResponse 返回 null */
+export function readStrResponse(v: unknown): StrResponseParts | null {
+  if (!isStrResponse(v)) return null;
+  const parts = (v as Record<string, unknown>)[STR_RESPONSE_PARTS] as StrResponseParts | undefined;
+  return parts ?? null;
+}
+
+/**
+ * L1 同步渲染是否可用：
+ *  - 宿主注入了同步渲染钩子（hooks.renderHtml）→ 由钩子决定；
+ *  - 否则默认启用（本机 Chromium `--dump-dom`）；
+ *  - **测试环境默认关闭**（NODE_TEST_CONTEXT）：拉起浏览器会让单测变慢且不确定
+ *    （需要时用 YUEDU_SYNC_RENDER=1 显式开启）；YUEDU_SYNC_RENDER=0 可全局关闭。
+ */
+function syncRenderEnabled(): boolean {
+  const flag = process.env.YUEDU_SYNC_RENDER;
+  if (flag === '0') return false;
+  if (process.env.NODE_TEST_CONTEXT) return flag === '1';
+  return true;
+}
+
+/** webView 系列统一入口：同步钩子 → 同步渲染（可门控）→ 静态抓取兜底 */
+function renderOrFetch(
+  url: string,
+  hooks: {
+    renderHtml?: (u: string) => string;
+    onBrowserOpen?: (u: string) => void;
+    /** 源级默认请求头（渲染不可用时的静态兜底抓取要带上，否则拿到的是未登录/无身份的页面） */
+    baseHeaders?: () => Record<string, string>;
+    /** 同步传输与响应回调（同 makeJavaStub 的 sync） */
+    sync?: Parameters<typeof syncHttp>[5];
+  },
+): string {
+  hooks.onBrowserOpen?.(url); // 记录「脚本想打开浏览器」——登录流程据此提示/打开登录页
+  if (hooks.renderHtml) return hooks.renderHtml(url);
+  if (syncRenderEnabled()) {
+    const html = syncRenderHtml(url);
+    if (html) return html;
+  }
+  return syncHttp('GET', url, undefined, undefined, hooks.baseHeaders, hooks.sync);
+}
+
+function makeJavaStub(
+  variables: VariableStore,
+  hooks: {
+    evalRule?: (rule: string, value: unknown) => string;
+    contextValue?: () => unknown;
+    javaExtra?: Record<string, unknown>;
+    /** java.getCookie(tag, key?) 读取（注入 cookie 桩，Legado JsExtensions.kt:449-462） */
+    getCookie?: (tag: string, key?: string) => string;
+    /** 同步渲染钩子（宿主可注入；缺省用本机 Chromium `--dump-dom`）——java.webView 系列 */
+    renderHtml?: (url: string) => string;
+    /** 同步「渲染 + sourceRegex 取资源 URL」钩子——java.webViewGetSource */
+    renderSource?: (url: string, sourceRegex: string) => string;
+    /**
+     * `java.toast` / `java.longToast` 回调（Legado JsExtensions.kt:60-70 —— App 里弹
+     * Toast 给用户看）。服务端没有 UI，早期是**静默丢弃**，导致大量源的关键反馈
+     * （禁漫天堂登录按钮 `log()` → `java.longToast`、独阅读网接口 `tip`）全部消失，
+     * 用户只看到「点了没反应」。现在由宿主收集后回传（如登录结果附带 toasts）。
+     */
+    onToast?: (msg: string, long: boolean) => void;
+    /**
+     * 源级默认请求头提供者（源 `header` 规则 + 登录头；Cookie 由本模块自己从 `cookies` 补）。
+     *
+     * 由宿主（engine-legado）注入——`header` 规则可能是 `@js:`，只有引擎知道怎么求值。
+     * 惰性调用：脚本不发 HTTP 就完全不会产生求值开销。
+     */
+    getSourceHeaders?: () => Record<string, string> | undefined;
+    /** 页面内 JS 注入渲染（Legado webJs；仅 CDP 渲染层支持），缺省返回空串 */
+    renderWithJs?: (url: string, js: string) => string;
+    /**
+     * 「脚本要求打开浏览器」回调（Legado `startBrowser` / `startBrowserAwait` / `webView`）。
+     * 服务端拿得到渲染结果，但**人工登录/验证码**必须真浏览器 —— 登录流程据此把 URL 交给前端打开。
+     */
+    onBrowserOpen?: (url: string) => void;
+    /**
+     * 源级默认请求头（源 `header` 规则 + 登录头 + 源 Cookie）。
+     * `java.ajax/connect/post/get/getStrResponse/ajaxAll` 全部以它为基底发请求
+     * —— 对齐 Legado `AnalyzeUrl(url, baseUrl, source)` 的 `source.getHeaderMap()`。
+     */
+    baseHeaders?: () => Record<string, string>;
+    /** 同步传输与响应回调（`syncFetch` 注入 + Set-Cookie 回收），透传给每次 syncHttp 调用 */
+    sync?: Parameters<typeof syncHttp>[5];
+  } = {},
+): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    log: (...a: unknown[]) => console.log('[legado-js]', ...a),
+    // Legado JsExtensions.kt:60-70 —— java.toast / java.longToast 都是「弹给用户看」的反馈。
+    // App 里是 Toast；服务端没有 UI，改为回调宿主（登录流程会回传前端弹 toast）。
+    toast: (m: unknown) => {
+      try { hooks.onToast?.(String(m ?? ''), false); } catch { /* 回调不得影响脚本 */ }
+      return undefined;
+    },
+    longToast: (m: unknown) => {
+      try { hooks.onToast?.(String(m ?? ''), true); } catch { /* 同上 */ }
+      return undefined;
+    },
+    randomUUID: () => globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2),
+    base64Encode: (s: string) => Buffer.from(String(s), 'utf-8').toString('base64'),
+    base64Decode: (s: string) => Buffer.from(String(s), 'base64').toString('utf-8'),
+    base64DecodeToByteArray: (s: string) => new Uint8Array(Buffer.from(String(s), 'base64')),
+    hexDecodeToString: (s: string) => Buffer.from(String(s), 'hex').toString('utf-8'),
+    hexEncodeToString: (s: string) => Buffer.from(String(s), 'utf-8').toString('hex'),
+    md5Encode: (s: string) => createHash('md5').update(String(s)).digest('hex'),
+    sha1Encode: (s: string) => createHash('sha1').update(String(s)).digest('hex'),
+    // 摘要 / HMAC（Legado JsEncodeUtils.kt:456-500；hutool DigestUtil.digester(algorithm).digestHex）
+    digestHex: (data: unknown, algorithm: unknown) =>
+      createHash(digestAlgoName(algorithm)).update(String(data ?? ''), 'utf-8').digest('hex'),
+    digestBase64Str: (data: unknown, algorithm: unknown) =>
+      createHash(digestAlgoName(algorithm)).update(String(data ?? ''), 'utf-8').digest('base64'),
+    HMacHex: (data: unknown, algorithm: unknown, key: unknown) =>
+      createHmac(digestAlgoName(algorithm), toKeyBytes(key)).update(String(data ?? ''), 'utf-8').digest('hex'),
+    HMacBase64: (data: unknown, algorithm: unknown, key: unknown) =>
+      createHmac(digestAlgoName(algorithm), toKeyBytes(key)).update(String(data ?? ''), 'utf-8').digest('base64'),
+    string: (s: unknown) => String(s),
+    encodeURI: (s: unknown) => encodeURIComponent(String(s)),
+    decodeURI: (s: unknown) => {
+      try { return decodeURIComponent(String(s)); } catch { return String(s); }
+    },
+    // 同步 HTTP（对齐 Legado java.ajax / post / get）——统一走 Legado AnalyzeUrl 语义：
+    //   `{{内嵌 JS}}` 求值、`<1,2,3>` 页码模式、`,{options}` 尾巴（method/headers/body）、相对路径绝对化。
+    //   此前这些 URL 被原样丢给 curl → 源脚本拼出的请求必然失败（绿柠 ajaxAll / 七猫 ruleExplore 都栽在这）。
+    ajax: (url: unknown) => syncHttpSpec(url, {}, hooks.baseHeaders, hooks.sync),
+    connect: (url: unknown, headers?: unknown) => {
+      // Legado 返回 Connection：body() 取文本；headers 可为 Java Map 或普通对象
+      const h = headers instanceof Map ? Object.fromEntries(headers as Map<string, string>) : (headers as Record<string, unknown> | undefined);
+      const body = syncHttpSpec(url, { headers: h }, hooks.baseHeaders, hooks.sync);
+      const out = new String(body) as unknown as Record<string, unknown>;
+      out.body = () => body;
+      out.code = () => 200;
+      out.headers = () => ({});
+      return out;
+    },
+    post: (url: unknown, body?: unknown, headers?: Record<string, unknown>) =>
+      syncHttpSpec(
+        url,
+        {
+          method: 'POST',
+          body: body === undefined ? undefined : String(body),
+          headers,
+        },
+        hooks.baseHeaders,
+        hooks.sync,
+      ),
+    // 规则求值桥（Legado java.getString(ruleStr) 对当前上下文求规则）
+    getString: (rule: string) => hooks.evalRule ? hooks.evalRule(rule, hooks.contextValue?.() ?? undefined) : '',
+    // java.get 双语义：java.get(url, headers) → HTTP GET；java.get(key) → 取变量（Legado 两处同名）
+    get: (...a: unknown[]) => {
+      if (a.length >= 2 || /^https?:\/\//i.test(String(a[0] ?? ''))) {
+        return syncHttpSpec(a[0], { headers: a[1] as Record<string, unknown> }, hooks.baseHeaders, hooks.sync);
+      }
+      return (variables.get(String(a[0])) as string | undefined) ?? '';
+    },
+    // 变量存取（Legado java.put/get → 章节变量作用域）
+    put: (k: string, v: unknown) => {
+      variables.set(k, String(v));
+      return v;
+    },
+    // 读 Cookie（Legado JsExtensions.kt:449-462 java.getCookie(tag, key?) → CookieStore）
+    getCookie: (tag: unknown, key?: unknown) => hooks.getCookie?.(String(tag ?? ''), key == null ? undefined : String(key)) ?? '',
+    // 对称加密（Legado java.createSymmetricCrypto —— AES/CBC/ECB，key/iv 取 UTF-8 字节）
+    createSymmetricCrypto: (transformation: string, key: unknown, iv?: unknown) => {
+      const parts = String(transformation).split('/');
+      const alg = (parts[0] ?? 'aes').toLowerCase();
+      const mode = (parts[1] ?? 'cbc').toLowerCase();
+      const pad = (parts[2] ?? 'pkcs5').toLowerCase();
+      // Legado JsEncodeUtils.kt:45-75 —— key/iv 都是 **ByteArray**（另有 String 重载 = UTF-8 字节）。
+      // 源脚本里的常见写法是 `java.hexDecodeToByteArray(java.digestHex(secret, "SHA-256"))`
+      // → 传进来的是 Uint8Array；此前用 String(bytes) 拼成 "12,34,..." → 长度校验直接炸。
+      const keyBuf = toKeyBytes(key);
+      if (![16, 24, 32].includes(keyBuf.length)) {
+        throw new Error(
+          `createSymmetricCrypto: AES key 长度须 16/24/32 字节，当前 ${keyBuf.length}` +
+            `（若源脚本传的是 hex/base64 字符串，请先 java.hexDecodeToByteArray / java.base64DecodeToByteArray）`,
+        );
+      }
+      const algo = `${alg}-${keyBuf.length * 8}-${mode === 'ecb' ? 'ecb' : mode}` as Parameters<typeof createCipheriv>[0];
+      const ivBuf = iv !== undefined && iv !== null && mode !== 'ecb' ? toKeyBytes(iv) : null;
+      const enc = (data: Buffer) => {
+        const c = ivBuf ? createCipheriv(algo, keyBuf, ivBuf) : createCipheriv(algo, keyBuf, null);
+        if (pad === 'nopadding') c.setAutoPadding(false);
+        // update+final 拼接：autoPadding 下 update 缓冲不足一块的数据，final 才吐出尾块
+        return Buffer.concat([c.update(data), c.final()]);
+      };
+      const dec = (data: Buffer) => {
+        const d = ivBuf ? createDecipheriv(algo, keyBuf, ivBuf) : createDecipheriv(algo, keyBuf, null);
+        if (pad === 'nopadding') d.setAutoPadding(false);
+        return Buffer.concat([d.update(data), d.final()]);
+      };
+      const toBytes = (d: unknown): Buffer => {
+        if (d instanceof Uint8Array) return Buffer.from(d);
+        if (Array.isArray(d)) return Buffer.from(d as number[]);
+        return Buffer.from(String(d), 'utf-8');
+      };
+      return {
+        encrypt: (d: unknown) => Array.from(enc(toBytes(d))),
+        decrypt: (d: unknown) => Array.from(dec(toBytes(d))),
+        encryptStr: (d: unknown) => enc(toBytes(d)).toString('utf-8'),
+        // hutool `SymmetricCrypto.decryptStr(data)`：byte[] 直解（源常传
+        // java.hexDecodeToByteArray(x) 的 Uint8Array——String() 会拼成 "18,52,…" 炸掉）；
+        // 字符串走 SecureUtil.decode（全 hex 则按 hex，否则按 base64）。
+        decryptStr: (d: unknown) => dec(d instanceof Uint8Array ? Buffer.from(d) : decodeAutoCipher(String(d))).toString('utf-8'),
+        encryptBase64: (d: unknown) => enc(toBytes(d)).toString('base64'),
+        decryptBase64: (d: unknown) => dec(Buffer.from(String(d), 'base64')).toString('utf-8'),
+        encryptHex: (d: unknown) => enc(toBytes(d)).toString('hex'),
+        decryptHex: (d: unknown) => dec(Buffer.from(String(d), 'hex')).toString('utf-8'),
+      };
+    },
+    // Legado 返回 Android WebView UA——空串会让源 header 覆盖默认 UA 后触发站点 400，给真实移动端 UA
+    getWebViewUA: () =>
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+    // webView / startBrowserAwait / startBrowser：取「JS 执行后的 DOM」。
+    // 同步语义 → 同步驱动本机 Chromium（`--dump-dom`，零依赖；找不到浏览器则空串，不炸规则）。
+    // 优先用宿主注入的同步渲染钩子（可与 app 层分层渲染器共用实现）。
+    webView: (url: unknown) => renderOrFetch(String(url), hooks),
+    // startBrowserAwait 在 Legado 里返回 **StrResponse**（JsExtensions.kt:364-391）——
+    // 源脚本常写 `result = java.startBrowserAwait(...)`，必须给兼容对象而不是裸字符串，
+    // 否则 loginCheckJs 的重写语义接不上（会被当成「随便一个字符串」）。
+    startBrowserAwait: (url: unknown, _tag?: unknown, _refetch?: unknown, _html?: unknown) =>
+      makeStrResponse(String(url), renderOrFetch(String(url), hooks)),
+    startBrowser: (url: unknown) => renderOrFetch(String(url), hooks),
+    // java.webViewGetSource(html?, url?, js?, sourceRegex)（JsExtensions.kt:261-289）：
+    // Legado 用后台 WebView 打开页面并拦截**子资源**（命中 sourceRegex 的资源 URL 即返回）。
+    // 服务端降级：渲染 url 后在 DOM 里找匹配的绝对 URL（子资源拦截需 CDP，见 app 层 L3）。
+    webViewGetSource: (html: unknown, url: unknown, js: unknown, sourceRegex: unknown) => {
+      const target = url != null && String(url) ? String(url) : '';
+      void html;
+      void js;
+      if (!target) return '';
+      const re = sourceRegex == null ? '' : String(sourceRegex);
+      if (hooks.renderSource) return hooks.renderSource(target, re);
+      if (!syncRenderEnabled()) return '';
+      return syncRenderHtml(target, { sourceRegex: re || undefined });
+    },
+    androidId: () => '0000000000000000',
+    // 时间格式化（对齐 Legado：默认 "yyyy/MM/dd HH:mm"，AppConst.dateFormat）
+    // —— 默认 UA（Legado getUserAgent：headerMap UA 或默认）——
+    getUserAgent: () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+    timeFormat: (t: unknown, fmt?: unknown) =>
+      javaTimeFormat(Number(t), typeof fmt === 'string' ? fmt : 'yyyy/MM/dd HH:mm'),
+    timeFormatUTC: (t: unknown, fmt: unknown, sh: unknown) => {
+      const d = new Date(Number(t) + Number(sh ?? 0) * 3600_000);
+      return javaTimeFormat(d.getTime(), typeof fmt === 'string' ? fmt : 'yyyy-MM-dd');
+    },
+  };
+  return new Proxy(base, {
+    get(target, prop: string) {
+      if (prop in target) return (target as Record<string, unknown>)[prop];
+      // AnalyzeRule 规则桥（java.getElements/getStringList/setContent——Legado bindings["java"]=this）
+      const extra = hooks.javaExtra;
+      if (extra && prop in extra) return extra[prop];
+      // 未实现的 java.* API 返回空串（对齐 cookie/cache 桩）——炸规则会整源失败，空串可走后续兜底规则
+      return () => '';
+    },
+  });
+}
+
+/** java.timeFormat 的时间格式化（支持 yyyy/MM/dd/HH/mm/ss 词元） */
+function javaTimeFormat(ms: number, pattern: string): string {
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return pattern
+    .replace(/yyyy/g, String(d.getFullYear()))
+    .replace(/MM/g, pad(d.getMonth() + 1))
+    .replace(/dd/g, pad(d.getDate()))
+    .replace(/HH/g, pad(d.getHours()))
+    .replace(/mm/g, pad(d.getMinutes()))
+    .replace(/ss/g, pad(d.getSeconds()));
+}
+
+/** cookie 桩：优先接源级 CookieStore（登录态/持久化），否则进程内 KV */
+/**
+ * cookie 桩（Legado `bindings["cookie"] = CookieStore`，JsExtensions.kt:896）——
+ * 对齐 CookieManagerInterface 的 **URL 形态** API：
+ *   getCookie(url) / setCookie(url, cookie) / replaceCookie(url, cookie) / removeCookie(url)
+ *   / getKey(url, key) / cookieToMap / mapToCookie
+ * 我们的存储是「每源一份扁平 name→value」（Legado 按二级域名分桶），故 url 参数不参与分桶。
+ */
+function makeCookieStub(external?: import('../contract/engine').CookieStore): Record<string, unknown> {
+  const store = new Map<string, string>();
+  const getK = (k: string) => external?.get(k) ?? store.get(k) ?? '';
+  const setK = (k: string, v: unknown) => {
+    if (external) external.set(k, String(v));
+    else store.set(k, String(v));
+  };
+  const delK = (k: string) => {
+    if (external?.remove) external.remove(k);
+    else store.delete(k);
+  };
+  const parsePairs = (cookie: unknown): Array<[string, string]> =>
+    String(cookie ?? '')
+      .split(';')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => {
+        const eq = s.indexOf('=');
+        return eq < 0 ? ([s, ''] as [string, string]) : ([s.slice(0, eq).trim(), s.slice(eq + 1).trim()] as [string, string]);
+      })
+      .filter(([k]) => !!k);
+  const header = () =>
+    external ? external.header() : Object.entries(Object.fromEntries(store)).map(([k, v]) => `${k}=${v}`).join('; ');
+  return new Proxy(
+    {
+      // 简写（非 Legado，保留兼容）
+      get: getK,
+      set: setK,
+      remove: delK,
+      header,
+      // Legado CookieStore API
+      getCookie: (_url: string) => header(),
+      setCookie: (_url: string, cookie: unknown) => {
+        for (const [k, v] of parsePairs(cookie)) setK(k, v);
+      },
+      replaceCookie: (_url: string, cookie: unknown) => {
+        // 合并语义 = 逐键覆盖（对齐 CookieStore.replaceCookie → mergeCookie）
+        for (const [k, v] of parsePairs(cookie)) setK(k, v);
+      },
+      removeCookie: (_url: string) => {
+        // 每源独立 store：整清相当于移除该域 cookie
+        for (const k of Object.keys(Object.fromEntries(store))) delK(k);
+      },
+      getKey: (_url: string, key: string) => getK(String(key)),
+      cookieToMap: (cookie: unknown) => Object.fromEntries(parsePairs(cookie)),
+      mapToCookie: (map: Record<string, unknown> | Map<string, unknown>) => {
+        const entries = map instanceof Map ? [...map.entries()] : Object.entries(map ?? {});
+        return entries.map(([k, v]) => `${k}=${String(v)}`).join('; ');
+      },
+    },
+    {
+      get(target, prop: string) {
+        if (prop in target) return (target as Record<string, unknown>)[prop];
+        return () => '';
+      },
+    },
+  );
+}
+
+/** cache 桩：内存 KV（对齐 Legado cache.putMemory / getMemory / getFromMemory） */
+function makeCacheStub(): Record<string, unknown> {
+  const mem = new Map<string, string>();
+  return new Proxy(
+    {
+      putMemory: (k: string, v: unknown) => {
+        mem.set(k, String(v));
+      },
+      getMemory: (k: string) => mem.get(k) ?? '',
+      getFromMemory: (k: string) => mem.get(k) ?? '',
+      put: (k: string, v: unknown) => {
+        mem.set(k, String(v));
+      },
+      get: (k: string) => mem.get(k) ?? '',
+    },
+    {
+      get(target, prop: string) {
+        if (prop in target) return (target as Record<string, unknown>)[prop];
+        return () => '';
+      },
+    },
+  );
+}
+
+/** 构造 this 上下文：this.M / this.get / this.put / this.setHeaders 等 */
+function makeThisScope(variables: VariableStore) {
+  return {
+    M: (k: string) => variables.get(k) ?? '',
+    get: (k: string) => variables.get(k) ?? '',
+    put: (k: string, v: string) => {
+      variables.set(k, v);
+      return v;
+    },
+    setHeaders: (_h: unknown) => undefined,
+    encode: (s: string) => encodeURIComponent(String(s)),
+  };
+}
+
+export interface JsEvalOptions {
+  variables: VariableStore;
+  /** AnalyzeRule 规则桥合并点（java.getElements/getStringList/setContent；AnalyzeRule 构造时写入同一对象） */
+  javaExtra?: Record<string, unknown>;
+  /** java.getCookie(tag, key?) 读取（注入 cookie 桩） */
+  getCookie?: (tag: string, key?: string) => string;
+  /** java.toast / java.longToast 回调（宿主收集；见 makeJavaStub 的 onToast 说明） */
+  onToast?: (msg: string, long: boolean) => void;
+  /**
+   * 源级默认请求头提供者（源 `header` 规则 ⊕ 登录头；Cookie 由本模块从 `cookies` 补）。
+   *
+   * 由引擎注入（`header` 规则可能是 `@js:`，只有引擎知道怎么求值）。惰性调用：
+   * 脚本不发 HTTP 就零开销；L1 与 worker(经 hostRpc) 两条路径都会带上，
+   * 对齐 Legado `AnalyzeUrl(url, baseUrl, source)` 的 `source.getHeaderMap()`。
+   */
+  getSourceHeaders?: () => Record<string, string> | undefined;
+  /**
+   * 同步 HTTP 传输实现（缺省 curl 子进程，见 `curlSyncFetch`）。
+   *
+   * 存在的意义：
+   *  · **测试可打桩** —— 过去 `java.ajax` 绕过一切注入点，只能靠真实网络验证；
+   *  · **宿主可换栈** —— 想接到自带 HTTP 客户端/代理上时不必改 core。
+   * 需要走注入 `HttpClient`（mock/代理/统一超时）的脚本请走 worker 池（`HybridEvalOptions.http`）。
+   */
+  syncFetch?: (req: SyncHttpRequest) => SyncHttpResponse;
+  /**
+   * 单次同步 HTTP 超时（毫秒，缺省 15 000）。
+   * 实测慢站响应在 1.6~15s 抖动，旧的硬编码 10s 会把「能出内容的源」变成空 body。
+   */
+  syncTimeoutMs?: number;
+  /** 源级 Cookie 存储（登录态），可选；cookie.get/set 透传到此 */
+  cookies?: import('../contract/engine').CookieStore;
+  /** 源的 jsLib：每次求值前注入的前导代码（Legado AnalyzeRule.getJSLib 语义） */
+  lib?: string;
+  /**
+   * 规则求值桥：java.getString(ruleStr) 对当前上下文（bindings.$）求规则。
+   * 引擎注入（JSON 文档走 jsonGetString 等）。
+   */
+  evalRule?: (rule: string, value: unknown) => string;
+  /**
+   * 「脚本要求打开浏览器」回调（java.startBrowser / startBrowserAwait / webView）。
+   * 引擎用它记录 URL，登录流程据此把登录页交给前端打开（人工/验证码）。
+   */
+  onBrowserOpen?: (url: string) => void;
+}
+
+/**
+ * 「顶层声明提升」——对齐 Rhino：脚本顶层的 `function foo(){}` / `var foo = …`
+ * 会成为**全局对象的属性**，所以源脚本大量使用 `this.foo()`（例：独阅读网 loginUrl 的
+ * `this.auto_reg()` / `this.Login(param)` / `this.decrypt(res)`）。
+ *
+ * 我们用的是直接 eval：非严格模式下 eval 里的 function/var 声明只落在 **eval 所在函数的作用域**，
+ * `this.foo`（this = globalThis）拿不到 → 报 `this.foo is not a function`。
+ *
+ * 对齐方式（关键在**时序**：脚本自己那句 `this.foo()` 也在同一个 eval 里执行）：
+ *   1) 函数声明在 JS 里是提升的 → 把 `globalThis.x = x` 放在**同作用域的最前面**即可，
+ *      此时 x 已绑定。lib 的声明提升到 `fn` 函数体顶部，code 的声明提升到 eval 字符串顶部，
+ *      故两处都要前置注入（分别注入到对应的作用域里）。
+ *   2) `var x = function(){}` 是**语句**赋值，只能在语句执行之后补挂 → 放在 eval 之后。
+ *   3) 全部包 `typeof x !== "undefined"` 守卫：名字不存在时跳过，绝不误设 undefined。
+ */
+/** key/iv 归一：ByteArray（Uint8Array/number[]）直用；字符串按 UTF-8（对齐 Kotlin encodeToByteArray） */
+function toKeyBytes(v: unknown): Buffer {
+  if (v instanceof Uint8Array) return Buffer.from(v);
+  if (Array.isArray(v)) return Buffer.from(v.map((x) => Number(x) & 0xff));
+  return Buffer.from(String(v ?? ''), 'utf-8');
+}
+
+/**
+ * 密文解码（对齐 hutool `SecureUtil.decode` + `Validator.isHex`）：
+ * 全 `[0-9a-fA-F]+` → hex，否则 → base64。
+ */
+function decodeAutoCipher(s: string): Buffer {
+  const t = s.trim();
+  if (t && /^[0-9a-fA-F]+$/.test(t) && t.length % 2 === 0) return Buffer.from(t, 'hex');
+  try {
+    return Buffer.from(t, 'base64');
+  } catch {
+    return Buffer.from(t, 'utf-8');
+  }
+}
+
+/**
+ * Java 摘要算法名 → Node 名。
+ * "SHA-256" → "sha256" · "MD5" → "md5" · "SHA-1"/"SHA" → "sha1" · "HmacSHA256" → "sha256"
+ * （Java 的 HMac 算法名带 `Hmac` 前缀，Node 的 createHmac 只认裸算法名）
+ */
+function digestAlgoName(algorithm: unknown): string {
+  let raw = String(algorithm ?? 'md5').trim().toLowerCase().replace(/[-_]/g, '');
+  if (raw.startsWith('hmac')) raw = raw.slice(4);
+  const aliases: Record<string, string> = { sha: 'sha1', md5: 'md5' };
+  return aliases[raw] ?? raw;
+}
+
+function hoistStmts(names: Iterable<string>): string {
+  const list = [...names];
+  if (!list.length) return '';
+  return (
+    list.map((n) => `try{if(typeof ${n}!=="undefined") globalThis[${JSON.stringify(n)}]=${n};}catch(e){}`).join('') + '\n'
+  );
+}
+
+/** 扫描脚本里的声明名：函数声明（可提升，前置挂）与 var 声明（语句赋值，后置挂）分开 */
+function scanDecls(code: string, fns: Set<string>, vars: Set<string>): void {
+  const fnRe = /(?:^|[;{}(),=\n])\s*function\s+([A-Za-z_$][\w$]*)\s*\(/g;
+  const varRe = /(?:^|[;{}\n])\s*var\s+([A-Za-z_$][\w$]*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = fnRe.exec(code))) fns.add(m[1] as string);
+  while ((m = varRe.exec(code))) vars.add(m[1] as string);
+}
+
+/**
+ * `var f = function(){}` / `var f = () => {}` 这类「顶层辅助函数」改写为
+ * `var f = globalThis["f"] = …`：Rhino 里该赋值语句执行后 `f` 就是全局属性，
+ * 所以脚本内随后的 `this.f()` 必须能拿到。只改写**初始值确实是函数**的 var，
+ * 避免把 `for (var i = 0; …)` 这类循环变量也挂到全局。
+ */
+const VAR_FN_RE =
+  /\bvar\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?=function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/g;
+
+/** 供回归测试单点验证（worker 路径依赖同一份改写） */
+export const inlineVarFnHoistForTest = inlineVarFnHoist;
+
+function inlineVarFnHoist(code: string): string {
+  return code.replace(VAR_FN_RE, (_m, name: string) => `var ${name}=globalThis[${JSON.stringify(name)}]=`);
+}
+
+/**
+ * Rhino → V8 语法兼容预处理（只做「Rhino 能跑、V8 语法错」的改写）。
+ *
+ * ① **数组解构形参不加括号**：Rhino 接受 `[a, b] => ...`，V8 抛
+ *    `SyntaxError: Malformed arrow function parameter list`。
+ *    实测番茄系聚合源大量写 `.map([title, id] => {...})`，不改写则整个 exploreUrl
+ *    脚本语法错 → 分类列表为空（引擎 catch 后静默返回 []，表现就是「取不到分类」）。
+ *
+ * 扫描时跳过字符串 / 模板串 / 正则 / 注释，避免误伤数组字面量与文本。
+ * 只在「`[` 处于表达式起始位」且「配对 `]` 后紧跟 `=>`」时补括号 —— 已带括号的
+ * `([a, b]) => ...` 不匹配（`]` 与 `=>` 之间有 `)`），数组字面量 `.map(...)` 也不匹配。
+ */
+export function normalizeRhinoSyntax(code: string): string {
+  if (!code.includes('=>')) return code;
+  const out: string[] = [];
+  let i = 0;
+  let prev = ''; // 上一个「有意义的」非空白字符（判断 `/` 是正则还是除号、`[` 是否在表达式起始位）
+  const n = code.length;
+  const EXPR_START = new Set(['', '(', ',', '=', ':', '[', '{', ';', '&', '|', '!', '?', '+', '-', '*', '%', '<', '>', '~']);
+
+  while (i < n) {
+    const c = code[i] as string;
+    const c2 = code.slice(i, i + 2);
+
+    // 注释 / 字符串 / 模板串 / 正则：原样拷贝，内部一律不改写
+    if (c2 === '//' || c2 === '/*') {
+      const end = c2 === '//' ? (code.indexOf('\n', i) === -1 ? n : code.indexOf('\n', i)) : (code.indexOf('*/', i) === -1 ? n : code.indexOf('*/', i) + 2);
+      out.push(code.slice(i, end));
+      i = end;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') {
+      let j = i + 1;
+      while (j < n) {
+        if (code[j] === '\\') { j += 2; continue; }
+        if (code[j] === c) { j++; break; }
+        j++;
+      }
+      out.push(code.slice(i, j));
+      prev = c;
+      i = j;
+      continue;
+    }
+    if (c === '/') {
+      // 正则字面量判定：前一个有意义字符允许正则起始（`= /re/` 而非 `a / b`）
+      const isRegex = EXPR_START.has(prev);
+      if (isRegex) {
+        let j = i + 1;
+        let inClass = false;
+        while (j < n) {
+          if (code[j] === '\\') { j += 2; continue; }
+          if (code[j] === '[') inClass = true;
+          else if (code[j] === ']') inClass = false;
+          else if (code[j] === '/' && !inClass) { j++; break; }
+          else if (code[j] === '\n') break;
+          j++;
+        }
+        out.push(code.slice(i, j));
+        prev = '/';
+        i = j;
+        continue;
+      }
+    }
+
+    if (c === '[' && EXPR_START.has(prev)) {
+      // 找配对 `]`（考虑嵌套与字符串），看其后是否紧跟 `=>` → 补括号
+      let depth = 0;
+      let j = i;
+      let matched = -1;
+      while (j < n) {
+        const d = code[j] as string;
+        if (d === '"' || d === "'" || d === '`') {
+          let k = j + 1;
+          while (k < n) {
+            if (code[k] === '\\') { k += 2; continue; }
+            if (code[k] === d) { k++; break; }
+            k++;
+          }
+          j = k;
+          continue;
+        }
+        if (d === '[') depth++;
+        else if (d === ']') {
+          depth--;
+          if (depth === 0) { matched = j; break; }
+        }
+        j++;
+      }
+      if (matched > 0) {
+        const after = code.slice(matched + 1).match(/^\s*=>/);
+        if (after) {
+          out.push('(', code.slice(i, matched + 1), ')');
+          i = matched + 1;
+          prev = ')';
+          continue;
+        }
+      }
+    }
+
+    out.push(c);
+    if (!/\s/.test(c)) prev = c;
+    i++;
+  }
+  return out.join('');
+}
+
+/** 缺省 source 桩：jsLib 等未显式绑定 source 的场景。
+ *  必须是实体方法对象（不能用 Proxy）—— this 合并依赖对象展开。 */
+const defaultSourceStub: Record<string, unknown> = {
+  // Legado `BaseSource.getKey()` 的 JavaBean 属性视图（源里 `source.key` 与 `source.getKey()` 并存）
+  key: '',
+  getKey: () => '',
+  get: (_k: unknown) => '',
+  put: (_k: unknown, v: unknown) => v,
+  set: (_k: unknown, _v: unknown) => undefined,
+  getVariable: () => '',
+  setVariable: (_v: unknown) => undefined,
+  getLoginInfoMap: () => new Map<string, string>(), // Legado 返回 Java Map（源脚本 info.get(name)）
+  getHeaderMap: () => ({}),
+  getComment: () => '',
+  putLoginHeader: (_h: unknown) => undefined,
+};
+
+export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
+  const ctxHolder: { value: unknown } = { value: undefined };
+  const cookie = makeCookieStub(opts.cookies);
+  const cache = makeCacheStub();
+  /**
+   * 同步 HTTP 的默认请求头 = 源 `header` 规则 + 源 Cookie。
+   * （登录头 `source.putLoginHeader` 由宿主合进 getSourceHeaders——它与源 header 同源，见 engine.makeEnv）
+   * 惰性：只有脚本真的发请求时才求值。
+   */
+  const baseHeaders = (): Record<string, string> => {
+    const out: Record<string, string> = { ...(opts.getSourceHeaders?.() ?? {}) };
+    const ck = (cookie['header'] as (() => string) | undefined)?.() ?? '';
+    if (ck && !Object.keys(out).some((k) => k.toLowerCase() === 'cookie')) out['Cookie'] = ck;
+    return out;
+  };
+  /**
+   * 同步 HTTP 的响应回调：把 `Set-Cookie` 写回源 CookieStore。
+   *
+   * 为什么关键：不少源的**登录动作就在脚本里**（禁漫天堂 `java.ajax(url + '/login', {...})`、
+   * 独阅读网 `this.Login()`），会话 Cookie 只在响应头里。此前同步路径的响应头**读出来就扔**，
+   * 于是「脚本登录成功、后续请求仍匿名」。Legado 走 okhttp + CookieJar，天然回写 —— 这里补齐。
+   */
+  const sync = {
+    ...(opts.syncFetch ? { transport: opts.syncFetch } : {}),
+    ...(opts.syncTimeoutMs ? { timeoutMs: opts.syncTimeoutMs } : {}),
+    onResponse: (res: SyncHttpResponse, url: string): void => {
+      if (!res.setCookie.length) return;
+      const ck = cookie as { setCookie?: (u: string, c: string) => void; remove?: (k: string) => void };
+      for (const one of res.setCookie) {
+        const pair = (one.split(';')[0] ?? '').trim();
+        const eq = pair.indexOf('=');
+        if (eq <= 0) continue;
+        const name = pair.slice(0, eq).trim();
+        // Max-Age=0 / 已过期 → 删除（对齐 engine.harvestCookies 语义）
+        if (/max-age\s*=\s*0\b/i.test(one)) {
+          try { ck.remove?.(name); } catch { /* ignore */ }
+          continue;
+        }
+        try { ck.setCookie?.(url, pair); } catch { /* 不得影响脚本 */ }
+      }
+    },
+  };
+  const java = makeJavaStub(opts.variables, {
+    evalRule: opts.evalRule,
+    ...(opts.onBrowserOpen ? { onBrowserOpen: opts.onBrowserOpen } : {}),
+    ...(opts.onToast ? { onToast: opts.onToast } : {}),
+    baseHeaders,
+    sync,
+    contextValue: () => ctxHolder.value,
+    javaExtra: opts.javaExtra,
+    getCookie: (_tag: string, key?: string) =>
+      key === undefined
+        ? (cookie['header'] as () => string)()
+        : (cookie['getKey'] as (u: string, k: string) => string)('', key),
+  });
+  attachExtendedJavaApi(java, cookie, baseHeaders, sync);
+  const thisScope = makeThisScope(opts.variables);
+  const lib = opts.lib ? `${opts.lib}\n` : '';
+  // lib（jsLib）里的函数声明提升到 fn 体顶部 → 前置挂到 globalThis 供 `this.foo()` 使用
+  const libFns = new Set<string>();
+  const libVarsTmp = new Set<string>();
+  if (opts.lib) scanDecls(opts.lib, libFns, libVarsTmp);
+  const l1Eval = (code: string, bindings: Record<string, unknown>): unknown => {
+    ctxHolder.value = bindings?.['$'];
+    const full: Record<string, unknown> = {
+      ...thisScope, // this.M / this.get / this.put / this.setHeaders / this.encode
+      java,
+      cookie,
+      cache,
+      source: defaultSourceStub,
+      book: undefined,
+      result: undefined,
+      baseUrl: undefined,
+      chapter: undefined,
+      title: undefined,
+      src: undefined,
+      nextChapterUrl: undefined,
+      rssArticle: undefined,
+      fromBookInfo: false,
+      page: undefined,
+      key: undefined,
+      // Rhino Java 桥桩：源脚本可能引用 Packages.xxx
+      Packages: makePackagesStub(), // Rhino Java 包访问（Packages.java.util.ArrayList 等）
+      // URL(...) 函数式调用 shim（Rhino 允许无 new 调用构造器；返回真 URL 实例，instanceof 仍成立）
+      URL: Object.assign(function (u: unknown) { return new URL(String(u)); }, { prototype: URL.prototype }),
+      // Rhino 默认全局可见的 Java 顶层包名（源脚本直接写 org.jsoup.xxx / com.xxx 等）
+      // org 单独给 jsoup 桥（org.jsoup.Jsoup.parse 是 Legado 源 exploreUrl 高频用法）
+      org: makeOrgStub(),
+      com: javaPkgStub,
+      net: javaPkgStub,
+      javax: javaPkgStub,
+      edu: javaPkgStub,
+      // Legado 作用域级方法（jsLib 里 this.getHeaderMap() 等调用）
+      getHeaderMap: () => ({}),
+      ...bindings,
+    };
+    // ★ Rhino 全局作用域仿真：把绑定直接挂到 globalThis 上再 eval——
+    //   1) jsLib 的顶层函数声明成为全局函数，调用时 this = globalThis（含全部绑定），
+    //      `function Map(e){ this.getHeaderMap() }` / `const {java,source} = this` 均成立；
+    //   2) 未声明赋值（sign_key='xxx'）落 globalThis —— 与 Rhino 非 strict 一致；
+    //   3) eval 返回「完成值」= 最后一个表达式的值（{{key;java.put("k",key)}} → key）。
+    //   eval 前快照 globalThis，eval 后恢复——绑定与隐式全局都不跨调用泄漏。
+    const g = globalThis as Record<string | symbol, unknown>;
+    const before = new Map<PropertyKey, unknown>(Reflect.ownKeys(g).map((k) => [k, g[k]]));
+    try {
+      Object.assign(g, full);
+      // 顶层声明提升：lib 的声明提升到 fn 体顶部、code 的声明提升到 eval 顶部 → 都前置注入；
+      // code 里的 `var x = function(){}` 属语句赋值 → eval 之后补挂。
+      const codeFns = new Set<string>();
+      const codeVars = new Set<string>();
+      scanDecls(code, codeFns, codeVars);
+      // ⚠️ code 的函数声明在 **eval 自己的作用域**里（不在 fn 体里），所以前置挂必须写进
+      // eval 的源码字符串；写成 fn 体里的独立语句会因为作用域不同而 typeof 为 undefined。
+      // 先做 Rhino→V8 语法兼容（`[a,b]=>` → `([a,b])=>`），再挂提升语句
+      const prepared = `${hoistStmts(codeFns)}${inlineVarFnHoist(normalizeRhinoSyntax(code))}`;
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const fn = new Function(
+        `${lib}${hoistStmts(libFns)}var __yueduRet=eval(${JSON.stringify(prepared)});` +
+          `${hoistStmts(codeVars)}return __yueduRet;`,
+      );
+      return fn.call(g);
+    } catch (e) {
+      // 调试钩子（YUEDU_DEBUG_JS_FAIL=1 时开启）：脚本报错无栈帧，落盘原文便于定位
+      if (process.env.YUEDU_DEBUG_JS_FAIL) {
+        try {
+          const { appendFileSync } = require('node:fs') as typeof import('node:fs');
+          const keys = Object.keys(bindings ?? {});
+          const types: Record<string, string> = {};
+          for (const k of keys) {
+            const v = (bindings as Record<string, unknown>)[k];
+            types[k] = Array.isArray(v) ? `array(${v.length})` : v == null ? String(v) : typeof v;
+          }
+          appendFileSync(
+            'debug-js-fail.log',
+            `\n===== ${new Date().toISOString()} =====\nerror: ${String(e instanceof Error ? e.message : e)}\nbindings: ${JSON.stringify(types)}\ncode://n${String(code).slice(0, 4000)}\n`,
+            'utf-8',
+          );
+        } catch { /* 落盘失败不影响主流程 */ }
+      }
+      throw e;
+    } finally {
+      for (const k of Reflect.ownKeys(g)) if (!before.has(k)) {
+        try { delete g[k as string]; } catch { /* non-configurable（undici Symbol 等） */ }
+      }
+      for (const [k, v] of before) {
+        try {
+          if (g[k] !== v) g[k] = v;
+        } catch {
+          // 只读全局（如 NaN / Infinity）跳过
+        }
+      }
+    }
+  };
+  // 埋点：L1 是**同步**求值，脚本内 java.ajax 会阻塞事件循环（curl 子进程）。
+  // 记录耗时 + 是否发 HTTP + 脚本片段，用于把「服务假死」精确归因到哪一次求值。
+  const HTTP_IN_CODE = /java\.(ajax|ajaxAll|post|get|connect|head|getStrResponse)\s*\(/;
+  return (code: string, bindings: Record<string, unknown>): unknown => {
+    const t0 = Date.now();
+    try {
+      return l1Eval(code, bindings);
+    } finally {
+      recordBlock('l1-eval', Date.now() - t0, `${HTTP_IN_CODE.test(code) ? 'HTTP ' : ''}${code.replace(/\s+/g, ' ').slice(0, 90)}`);
+    }
+  };
+}
+
+/** Rhino `Packages` 命名空间桩：Packages.java.util.ArrayList 等可 new 使用（列表/映射语义） */
+function makePackagesStub(): Record<string, unknown> {
+  class ArrayList {
+    private a: unknown[] = [];
+    add(x: unknown): boolean { this.a.push(x); return true; }
+    push(x: unknown): void { this.a.push(x); }
+    size(): number { return this.a.length; }
+    get(i: number): unknown { return this.a[i]; }
+    isEmpty(): boolean { return this.a.length === 0; }
+    toArray(): unknown[] { return this.a.slice(); }
+    clear(): void { this.a = []; }
+    toString(): string { return String(this.a); }
+  }
+  class HashMap {
+    private m = new Map<string, unknown>();
+    put(k: unknown, v: unknown): unknown { const p = this.m.get(String(k)); this.m.set(String(k), v); return p; }
+    get(k: unknown): unknown { return this.m.get(String(k)); }
+    containsKey(k: unknown): boolean { return this.m.has(String(k)); }
+    remove(k: unknown): unknown { const p = this.m.get(String(k)); this.m.delete(String(k)); return p; }
+    size(): number { return this.m.size; }
+    isEmpty(): boolean { return this.m.size === 0; }
+    keySet(): string[] { return [...this.m.keys()]; }
+  }
+  const javaNs: Record<string, unknown> = {
+    util: {
+      ArrayList,
+      HashMap,
+      List: ArrayList,
+      Map: HashMap,
+      Arrays: { asList: (a: unknown) => (Array.isArray(a) ? a : [a]), toString: (a: unknown) => String(a) },
+      UUID: { randomUUID: () => (globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)) },
+      Base64: {
+        getEncoder: () => ({ encodeToString: (s: unknown) => Buffer.from(String(s ?? ''), 'utf-8').toString('base64') }),
+        getDecoder: () => ({ decode: (s: unknown) => Buffer.from(String(s ?? ''), 'base64').toString('utf-8') }),
+      },
+    },
+    lang: {
+      // new Packages.java.lang.String(bytes, 'UTF-8') → String 包装（String(new ...) 可还原文本）
+      String: function JString(a?: unknown, b?: unknown) {
+        void b;
+        const bytes = Buffer.isBuffer(a) || a instanceof Uint8Array ? Buffer.from(a as Uint8Array) : Buffer.from(String(a ?? ''), 'base64');
+        return new String(bytes.toString('utf-8'));
+      },
+      Integer: { parseInt: (s: unknown) => parseInt(String(s), 10) || 0 },
+    },
+  };
+  // Android API 仿真（音频源常见：Packages.android.util.Base64.decode(b64, flags)）
+  const androidNs: Record<string, unknown> = {
+    util: {
+      Base64: {
+        decode: (input: unknown, _flags?: unknown) => Buffer.from(String(input ?? ''), 'base64'), // 返回 byte[]（Uint8Array）
+        encode: (input: unknown, _flags?: unknown) => Buffer.from(String(input ?? '')).toString('base64'),
+        encodeToString: (input: unknown, _flags?: unknown) => Buffer.from(String(input ?? '')).toString('base64'),
+        NO_WRAP: 2,
+        DEFAULT: 0,
+      },
+    },
+  };
+  // 任意深度下钻：Packages.xxx.yyy.zzz 都可访问（未实现项返回可继续下钻的空桩，不炸规则）
+  const nest = (): unknown =>
+    new Proxy(function () { return ''; } as unknown as Record<string, unknown>, {
+      get: (_t, prop: string) => (prop === 'prototype' ? undefined : nest()),
+      apply: () => '',
+    });
+  // Legado 源里的 `new Packages.io.legado.app.help.http.StrResponse(url, body)`（loginCheckJs 高频：
+  // 「点众阅读」「聚合书库」用它重建解密后的响应）。Rhino 允许无 new 调用 Java 构造器 → 普通函数即可。
+  const StrResponseCtor = function StrResponse(u?: unknown, b?: unknown, c?: unknown) {
+    return makeStrResponse(String(u ?? ''), b == null ? '' : String(b), typeof c === 'number' ? c : 200);
+  };
+  const legadoHttpNs = { StrResponse: StrResponseCtor, StrResponseKt: StrResponseCtor };
+  const ioNs: Record<string, unknown> = { legado: { app: { help: { http: legadoHttpNs } } } };
+  return new Proxy({ java: javaNs, android: androidNs, io: ioNs } as Record<string, unknown>, {
+    get: (t, prop: string) => (prop in t ? t[prop] : nest()),
+  });
+}
+
+// ---- 自引用桥（base 字面量内不可引用 base，字面量完成后补挂） ----
+const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
+
+function attachExtendedJavaApi(
+  base: Record<string, unknown>,
+  cookie: Record<string, unknown>,
+  /** 源级默认请求头（源 header 规则 + 登录头 + 源 Cookie）——与 makeJavaStub 同一份 */
+  baseHeaders?: () => Record<string, string>,
+  /** 同步传输与响应回调——与 makeJavaStub 同一份 */
+  sync?: Parameters<typeof syncHttp>[5],
+): void {
+  let t2sCv: ((s: string) => string) | null | undefined;
+  let s2tCv: ((s: string) => string) | null | undefined;
+  let cnMap: Record<string, number> | null = null;
+
+  base.t2s = (t: unknown) => {
+    const s = String(t ?? '');
+    if (!s || !OpenCC) return s;
+    t2sCv ??= (() => { try { return OpenCC.Converter({ from: 'tw', to: 'cn' }) as (x: string) => string; } catch { return null; } })();
+    try { return t2sCv ? t2sCv(s) : s; } catch { return s; }
+  };
+  base.s2t = (t: unknown) => {
+    const s = String(t ?? '');
+    if (!s || !OpenCC) return s;
+    s2tCv ??= (() => { try { return OpenCC.Converter({ from: 'cn', to: 'tw' }) as (x: string) => string; } catch { return null; } })();
+    try { return s2tCv ? s2tCv(s) : s; } catch { return s; }
+  };
+  base.getCookie = (_tag: unknown, key?: unknown) => {
+    if (key !== undefined) {
+      const v = cookie?.get ? (cookie.get as (k: string) => string)(String(key)) : '';
+      return v ?? '';
+    }
+    return cookie?.header ? (cookie.header as () => string)() : '';
+  };
+  base.aesBase64DecodeToString = (data: unknown, key: unknown, transformation: unknown, iv: unknown) => {
+    try {
+      const c = (base.createSymmetricCrypto as (...a: unknown[]) => Record<string, unknown>)(String(transformation), String(key), iv === undefined ? undefined : String(iv));
+      // Legado 语义：输入是 base64 密文 → 解密 → utf8（等价 decryptBase64）
+      return (c.decryptBase64 as (d: string) => string)(String(data));
+    } catch { return ''; }
+  };
+  base.toNumChapter = (s: unknown) => {
+    const str = s == null ? null : String(s);
+    if (!str) return null;
+    const m = /第([〇零一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾佰仟万亿]+)(章)/.exec(str);
+    if (!m) return str;
+    cnMap ??= {
+      '〇':0,'零':0,'一':1,'壹':1,'二':2,'贰':2,'三':3,'叁':3,'四':4,'肆':4,
+      '五':5,'伍':5,'六':6,'陆':6,'七':7,'柒':7,'八':8,'捌':8,'九':9,'玖':9,
+      '十':10,'拾':10,'百':100,'佰':100,'千':1000,'仟':1000,'万':10000,'亿':100000000,'两':2,
+    };
+    // 中文数字组合解析（对齐 StringUtils.stringToInt 语义：十/百/千/万 位权组合）
+    const raw = m[1] as string;
+    let total = 0;
+    let section = 0;
+    let digit = 0;
+    for (const ch of raw) {
+      const d = cnMap[ch] ?? -1;
+      if (d < 0) return str;
+      if (d >= 10000) { total = (total + section + digit) * d; section = 0; digit = 0; }
+      else if (d >= 10) { section += (digit || 1) * d; digit = 0; }
+      else digit = d;
+    }
+    const num = total + section + digit;
+    return `第${num}${m[2]}`;
+  };
+  base.getUserAgent = () => DEFAULT_UA;
+  // —— Rhino Java 包访问：Packages.java.util.ArrayList / HashMap 等（源脚本直接 new 使用）——
+  base.Packages = makePackagesStub();
+  // —— java.util（Legado 源常用 java.util.Base64 / UUID 等 Rhino 原生包访问）——
+  const b64 = {
+    encode: (s: unknown) => Buffer.from(String(s ?? ''), 'utf-8').toString('base64'),
+    decode: (s: unknown) => Buffer.from(String(s ?? ''), 'base64').toString('utf-8'),
+  };
+  base.util = new Proxy(
+    {
+      Base64: {
+        getEncoder: () => ({ encodeToString: (s: unknown) => b64.encode(s), encode: (s: unknown) => b64.encode(s) }),
+        getDecoder: () => ({ decode: (s: unknown) => b64.decode(s), decodeToString: (s: unknown) => b64.decode(s) }),
+        encode: (s: unknown) => b64.encode(s),
+        decode: (s: unknown) => b64.decode(s),
+      },
+      UUID: { randomUUID: () => (globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)) },
+      Arrays: { toString: (a: unknown) => String(a), asList: (a: unknown) => (Array.isArray(a) ? a : [a]) },
+    } as Record<string, unknown>,
+    {
+      // 未实现的 java.util.*：返回可继续下钻的空桩（避免 undefined.xxx 炸规则）
+      get: (t, prop: string) => (prop in t ? t[prop] : () => ''),
+    },
+  );
+
+  // —— HEAD 请求（Legado head：返 status/headers/url，无 body 省流量）——
+  base.head = (url: unknown, headers?: unknown, timeout?: unknown) => {
+    // Legado `head(url, headers, timeout)` 的 timeout 单位是 ms，缺省 15s
+    const timeoutMs = typeof timeout === 'number' && timeout > 0 ? timeout : SYNC_HTTP_TIMEOUT_DEFAULT_MS;
+    const spec = prepareRequest(String(url), { method: 'HEAD', headers: headers as Record<string, unknown> });
+    // 优先级：源级默认头（最低）< 调用方 headers < URL 自带 `,{headers}`（spec.headers，最高）
+    const plain: Record<string, string> = {};
+    for (const [k, v] of Object.entries({
+      ...(baseHeaders?.() ?? {}),
+      ...(headers as Record<string, unknown> ?? {}),
+      ...spec.headers,
+    })) {
+      if (v != null) plain[k] = String(v);
+    }
+    const res = (sync?.transport ?? curlSyncFetch)({ method: 'HEAD', url: spec.url, headers: plain, timeoutMs });
+    sync?.onResponse?.(res, spec.url);
+    const respHeaders = res.headers;
+    const out = new String('') as string & Record<string, unknown>;
+    out.body = () => '';
+    out.headers = () => respHeaders;
+    out.header = (n?: unknown) => (n === undefined ? respHeaders : (respHeaders[String(n).toLowerCase()] ?? ''));
+    out.code = () => res.status;
+    out.statusCode = () => res.status;
+    out.url = () => String(url);
+    return out;
+  };
+  // —— getStrResponse：带 headers 的 GET（同样走 URL 选项解析）——
+  base.getStrResponse = (url: unknown, headers?: unknown) =>
+    syncHttpSpec(url, { headers: headers as Record<string, unknown> }, baseHeaders, sync);
+  // —— ajaxAll：多 URL 抓取返数组（L1 同步串行；worker 走 rpc 并发）——
+  //   每个 URL 都按 AnalyzeUrl 语义解析（绿柠小说的 ajaxAll 每个元素都带 POST body 尾巴）
+  base.ajaxAll = (urls: unknown) => {
+    const arr = Array.isArray(urls) ? (urls as unknown[]) : [];
+    return arr.map((u) => syncHttpSpec(u, {}, baseHeaders, sync));
+  };
+  // —— 字节/字符串桥 ——
+  base.strToBytes = (s: unknown, charset?: unknown) => {
+    try { return Buffer.from(String(s), (charset as BufferEncoding) || 'utf-8'); }
+    catch { return Buffer.alloc(0); }
+  };
+  base.bytesToStr = (b: unknown, charset?: unknown) => {
+    try { return Buffer.from(b as Buffer).toString((charset as BufferEncoding) || 'utf-8'); }
+    catch { return ''; }
+  };
+  base.hexDecodeToByteArray = (hex: unknown) => {
+    try { return Buffer.from(String(hex), 'hex'); }
+    catch { return Buffer.alloc(0); }
+  };
+  // —— 摘要（Legado DigestUtil.digester(algorithm).digestHex）——
+  base.digestHex = (data: unknown, algorithm: unknown) => {
+    try { return createHash(String(algorithm).toLowerCase()).update(String(data)).digest('hex'); }
+    catch { return ''; }
+  };
+}
+
+/** Java 顶层包名桩（Rhino 语义）：org.jsoup / com.alibaba 等任意下钻，调用返回空串 */
+const javaPkgStub: unknown = new Proxy(function () { return ''; } as unknown as Record<string, unknown>, {
+  get: (_t, prop: string) => {
+    if (typeof prop === 'symbol') return undefined;
+    if (prop === 'then') return undefined;
+    return javaPkgStub;
+  },
+  apply: () => '',
+});
+
+// ---------------------------------------------------------------------------
+// L4 混合求值器：结构化绑定 → worker 池（异步、不阻塞主线程）；DOM 绑定 → L1 同步
+// ---------------------------------------------------------------------------
+
+/** 判定 bindings 是否可结构化克隆（跨 worker postMessage）。DOM 节点/函数/类实例 → 否 */
+function isCloneable(v: unknown, depth = 0): boolean {
+  if (v == null) return true;
+  const t = typeof v;
+  if (t === 'string' || t === 'number' || t === 'boolean') return true;
+  if (t === 'function' || t === 'symbol' || t === 'bigint' || t === 'undefined') return t === 'undefined';
+  if (depth > 4) return false;
+  if (v instanceof Date || v instanceof RegExp) return true;
+  if (Array.isArray(v)) return v.every((x) => isCloneable(x, depth + 1));
+  if (typeof v === 'object') {
+    const proto = Object.getPrototypeOf(v);
+    if (proto !== Object.prototype && proto !== null) return false; // String 包装 / DOM 节点 / 类实例
+    return Object.values(v as Record<string, unknown>).every((x) => isCloneable(x, depth + 1));
+  }
+  return false;
+}
+
+export interface HybridEvalOptions extends JsEvalOptions {
+  /** worker 池（须由 createWorkerSandboxPool 创建——带品牌标记；不传/非品牌 → 全部走 L1） */
+  pool?: import('../contract/engine').JsSandboxPool & { __yueduWorkerPool?: boolean };
+  /** JS 渲染器（WebViewProvider）：java.webView/startBrowserAwait 走真渲染；不传降级静态抓取 */
+  renderer?: WebRendererHook;
+  /** 源级 Cookie（worker 内 java.getCookie 经 RPC 回宿主） */
+  cookies?: import('../contract/engine').CookieStore;
+  /**
+   * 宿主 HTTP 实现：worker 内 `java.ajax/post/get/head/getStrResponse` 经 RPC 回宿主时用它替代全局 fetch。
+   *
+   * 引擎传 `ctx.http` 进来即可让 worker 里的脚本请求也走**注入的 HTTP 层**
+   * （代理 / mock / 统一超时 / UA / Cookie 落盘），这是 L1 同步路径做不到的。
+   */
+  http?: (req: { method: 'GET' | 'POST' | 'HEAD'; url: string; body?: string; headers: Record<string, string> }) => Promise<{
+    status: number;
+    headers: Record<string, string>;
+    body: string;
+  }>;
+}
+
+/** 宿主侧 RPC 处理：worker 的 java.ajax/webView → 全局 fetch（异步非阻塞）；getString → 规则桥 */
+async function hostRpc(
+  evalRule: ((rule: string, value: unknown) => string) | undefined,
+  method: string,
+  args: unknown,
+  renderer?: WebRendererHook,
+  cookies?: import('../contract/engine').CookieStore,
+  /** 源级默认请求头（源 header 规则 ⊕ 登录头）——worker 的 java.ajax 经此补上，与 L1 行为一致 */
+  defaultHeaders?: () => Record<string, string> | undefined,
+  /** 宿主 HTTP 实现（注入的 HttpClient）；缺省用全局 fetch */
+  http?: HybridEvalOptions['http'],
+  /** 真正的 source 桩（宿主侧那份）——worker 里重建出来的 source 每个调用都回到它 */
+  sourceStub?: Record<string, unknown>,
+  /** 真正的 infoMap（宿主侧那份持久 Map）——worker 里的写入回流到此 */
+  infoMap?: Map<string, string>,
+): Promise<unknown> {
+  if (method === 'convert') {
+    const a = (args ?? {}) as { dir?: string; text?: string };
+    const text = String(a.text ?? '');
+    if (!text) return '';
+    if (!OpenCC) return text;
+    try {
+      const cv = OpenCC.Converter(a.dir === 's2t' ? { from: 'cn', to: 'tw' } : { from: 'tw', to: 'cn' }) as (s: string) => string;
+      return cv(text);
+    } catch { return text; }
+  }
+  if (method === 'getCookie') {
+    const a = (args ?? {}) as { key?: string | null };
+    if (a.key != null) return cookies ? cookies.get(a.key) : '';
+    return cookies ? cookies.header() : '';
+  }
+  /**
+   * org.jsoup 桥（Phase 0.1）：worker 里的 `Jsoup.parse(html).select(sel)` 经此回宿主求值。
+   *
+   * 为什么走 RPC：DOM 后端（jsdom）只在宿主可用，而 `jsoupSelect` 的产出**本就是可序列化 POJO**
+   * （`{outerHTML, innerHTML, text, attrs}`，见 makeElementList），回传零损失，
+   * 且与 L1 共用同一份实现 → **语义完全一致**，不会引入兼容性差异。
+   *
+   * 这一桥的意义：把「用 jsoup 又发 java.ajax」的源（语料里 25 个）从 L1 挪进 worker，
+   * 于是 java.ajax 走异步 RPC，不再用 execFileSync 阻塞事件循环。
+   */
+  if (method === 'dom') {
+    const a = (args ?? {}) as { op?: string; html?: string; sel?: string };
+    if (a.op === 'select') {
+      const t0 = Date.now();
+      try {
+        return jsoupSelect(String(a.html ?? ''), String(a.sel ?? ''));
+      } finally {
+        // 埋点：jsoupSelect 内部走 jsdom，是**同步 CPU**（宿主直接阻塞）——
+        // 这是 worker 桥之后剩下的唯一阻塞来源，量出来才好判断是否需要再优化。
+        recordBlock('dom-select', Date.now() - t0, `${String(a.sel ?? '')} ${String(a.html ?? '').length}B`);
+      }
+    }
+    return [];
+  }
+  if (method === 'render') {
+    const a = (args ?? {}) as { url: string; js?: string };
+    if (renderer) {
+      try {
+        return { body: await renderer(a.url, a.js ? { js: a.js } : undefined), headers: {}, code: 200 };
+      } catch (e) {
+        return { body: '', headers: {}, code: 0 };
+      }
+    }
+    // 无渲染器：降级静态抓取（复用 http 分支语义）
+    return hostRpc(evalRule, 'http', { url: a.url });
+  }
+  // java.webViewGetSource → 渲染 + js 注入 + sourceRegex 取资源 URL（Legado JsExtensions.kt:261-289）
+  if (method === 'renderSource') {
+    const a = (args ?? {}) as { url?: string; js?: string; sourceRegex?: string };
+    if (renderer && a.url) {
+      try {
+        const body = await renderer(a.url, {
+          ...(a.js ? { js: a.js } : {}),
+          ...(a.sourceRegex ? { sourceRegex: a.sourceRegex } : {}),
+        });
+        return { body, headers: {}, code: body ? 200 : 0 };
+      } catch {
+        return { body: '', headers: {}, code: 0 };
+      }
+    }
+    return { body: '', headers: {}, code: 0 };
+  }
+  if (method === 'http') {
+    const a = (args ?? {}) as { url: string; method?: string; body?: string; headers?: Record<string, string> };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000); // worker eval 默认 10s 超时内完成
+    // 源级默认头（源 header 规则 + 登录头）为基底；worker 传来的 URL 自带头覆盖同名项；
+    // Cookie 从源 CookieStore 补（worker 里拿不到宿主 cookie jar）。
+    const merged: Record<string, string> = { ...(defaultHeaders?.() ?? {}), ...(a.headers ?? {}) };
+    if (cookies && !Object.keys(merged).some((k) => k.toLowerCase() === 'cookie')) {
+      const ck = cookies.header();
+      if (ck) merged['Cookie'] = ck;
+    }
+    const httpMethod: 'GET' | 'POST' | 'HEAD' =
+      a.method === 'HEAD' ? 'HEAD' : a.body ? 'POST' : 'GET';
+    try {
+      // 宿主注入了 HttpClient 就走它（拿代理/超时/UA/Cookie 落盘/mock 的全部好处）
+      if (http) {
+        const r = await http({ method: httpMethod, url: a.url, ...(a.body ? { body: a.body } : {}), headers: merged });
+        return { body: r.body, headers: r.headers, code: r.status };
+      }
+      const resp = await fetch(a.url, {
+        method: httpMethod === 'HEAD' ? 'HEAD' : httpMethod,
+        headers: merged,
+        body: a.body ? a.body : undefined,
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      const body = await resp.text();
+      const headers: Record<string, string> = {};
+      resp.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
+      return { body, headers, code: resp.status };
+    } catch {
+      return { body: '', headers: {}, code: 0 }; // 对齐 L1 容错语义：网络失败 → 空 body
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  if (method === 'evalRule') {
+    const a = (args ?? {}) as { rule?: string; value?: unknown };
+    return evalRule ? evalRule(String(a.rule ?? ''), a.value) : '';
+  }
+  // —— 重建在 worker 里的 source 活对象（见 worker-pool 的 __yueduPrepareBindings）——
+  if (method === 'sourceCall') {
+    const a = (args ?? {}) as { m?: string; args?: unknown[] };
+    const s = sourceStub as Record<string, unknown> | undefined;
+    const fn = s?.[String(a.m ?? '')];
+    if (typeof fn !== 'function') return '';
+    try {
+      const out = (fn as (...x: unknown[]) => unknown)(...(a.args ?? []));
+      // Legado `getLoginInfoMap()` 返回 Java Map（不可 JSON 序列化）→ 转纯对象，worker 侧再包 .get()
+      if (out instanceof Map) return Object.fromEntries(out as Map<string, string>);
+      if (out === undefined) return '';
+      return typeof out === 'object' ? JSON.parse(JSON.stringify(out)) : out;
+    } catch {
+      return '';
+    }
+  }
+  // —— worker 里 infoMap 的写入回流到宿主那份持久 Map ——
+  if (method === 'infoMapSet') {
+    const a = (args ?? {}) as { k?: string; v?: unknown };
+    if (infoMap && a.k !== undefined) infoMap.set(String(a.k), String(a.v ?? ''));
+    return '';
+  }
+  if (method === 'infoMapRemove') {
+    const a = (args ?? {}) as { k?: string };
+    if (infoMap && a.k !== undefined) infoMap.delete(String(a.k));
+    return '';
+  }
+  return '';
+}
+
+// 描述符键定义在 ./types（避免与本文件的循环依赖）；此处仅转发，便于调用方从 js.ts 取
+export { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY } from './types';
+
+/**
+ * 取对象的**可结构化克隆字段**（丢掉方法/Proxy/类实例）。
+ * 用于把 `source` 桩压成能跨 postMessage 的快照。返回 null = 无法安全快照（调用方应回退 L1）。
+ */
+export function cloneableFieldsOf(src: Record<string, unknown> | undefined): Record<string, unknown> | null {
+  if (!src || typeof src !== 'object') return null;
+  let keys: string[];
+  try {
+    keys = Object.keys(src); // Proxy over function → []（拿不到字段）→ 视为不可快照
+  } catch {
+    return null;
+  }
+  const out: Record<string, unknown> = {};
+  for (const k of keys) {
+    let v: unknown;
+    try {
+      v = src[k];
+    } catch {
+      return null;
+    }
+    if (isCloneable(v)) out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * 混合求值器（L4）：
+ *  - bindings 全部结构化可克隆（JSON/字符串场景：JSON 路径规则、searchUrl JS 构造等）→ worker 池执行，
+ *    worker 内 java.ajax/post/get/webView 经 RPC 回宿主 fetch（异步，主线程零阻塞）；
+ *  - 绑定含 DOM/函数（CSS 上下文 JS 规则）→ L1 进程内同步求值（罕见路径）。
+ *
+ * ⚠️ **性能要点（Phase 0.1）**：L1 的 `java.ajax` 走 `execFileSync`，会**同步阻塞 Node 事件循环**
+ * —— 并发一高，请求就在事件循环里排队等 curl，表现为大面积 TIMEOUT（实测并发 2→10 时
+ * 发现链正文通过率 27%→4%）。而 worker 内的同步 RPC 用 `Atomics.wait` **只阻塞 worker 线程**，
+ * 宿主异步执行后回填，所以只要把「会发 HTTP 的脚本」送进 worker，就能既保持脚本的同步语义、
+ * 又解放主线程。为此对 `source` / `infoMap` 这两个不可克隆的绑定做**描述符化**：
+ * 传纯字段快照过去，worker 内部重建成「方法齐全、读写经 RPC 回流宿主」的等价对象。
+ */
+export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
+  const l1 = createJsEvaluator(opts);
+  const pool = opts.pool?.__yueduWorkerPool ? opts.pool : undefined;
+  if (!pool) return l1;
+  const lib = opts.lib ? `${opts.lib}\n` : '';
+  // 需要 jsoup/DOM API 的脚本（result.toArray()/select()/attr() 等）必须走 L1：
+  // worker 内无 jsdom，绑定里的 DOM 桥接对象无法跨 postMessage，字符串 result 也就没有这些 API。
+  const DOM_API_RE = /\.(toArray|select|attr|html|text|first|last|children|size|getElements|getElement|getStringList|setContent)\s*\(/;
+  /**
+   * **在宿主 DOM 绑定上**调 DOM 方法（`$` / `result` / `src` 是「String 包装 + 挂载 jsoup 方法」
+   * 或 bridgeDom 的 DOM 桥）——这些对象不可结构化克隆，只能留在 L1。
+   *
+   * 为什么不能像旧版那样「代码里出现 DOM API 就回 L1」：脚本自己写的
+   * `org.jsoup.Jsoup.parse(str).select(...)` 由 worker 的 RPC 桥支持（见 worker-pool 的
+   * `__yueduJsoup`），而这类源恰恰是「jsoup + java.ajax」重灾区（语料 25 个）。
+   * 旧判定把它们全推回 L1 → java.ajax 走 execFileSync → **事件循环被阻塞 4~9.5s**。
+   */
+  const DOM_ON_BINDING_RE =
+    /(?:\$|result|src|nextChapterUrl)\s*\.\s*(?:toArray|select|attr|html|outerHTML|outerHtml|innerHTML|text|first|last|children|size|getElements|getElement|getStringList|setContent)\s*\(/;
+  return (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
+    const src = bindings ?? {};
+    const hostDomBound = (['$', 'result', 'src'] as const).some((k) => {
+      const v = src[k];
+      return v != null && typeof v !== 'string';
+    });
+    if (hostDomBound && DOM_ON_BINDING_RE.test(code)) return l1(code, bindings);
+    const liveSource = src['source'] as Record<string, unknown> | undefined;
+    const rawInfoMap = src[INFOMAP_RAW_KEY] instanceof Map
+      ? (src[INFOMAP_RAW_KEY] as Map<string, string>)
+      : src['infoMap'] instanceof Map
+        ? (src['infoMap'] as Map<string, string>)
+        : undefined;
+
+    // 压成可克隆形态：source / infoMap 用描述符表达，worker 侧重建为 RPC 活对象
+    const workerBindings: Record<string, unknown> = { ...src };
+    delete workerBindings[INFOMAP_RAW_KEY];
+    // ⚠️ `entityStub` 返回的是**Proxy over function** → `typeof` 是 'function' 不是 'object'。
+    //    早期只判 'object' 导致 source/book/chapter 从没被替换掉（HTTP 脚本始终回 L1）。
+    const isEntityish = (v: unknown): boolean => typeof v === 'object' || typeof v === 'function';
+    if (liveSource && isEntityish(liveSource)) {
+      const fields = src[SOURCE_FIELDS_KEY] ?? cloneableFieldsOf(liveSource);
+      if (fields && typeof fields === 'object') {
+        delete workerBindings['source'];
+        workerBindings[SOURCE_FIELDS_KEY] = fields;
+      }
+    }
+    // `$` / `result` / `src`：宿主侧是「String 包装 + 挂载的 jsoup 方法」。
+    // 若脚本不用 jsoup（DOM_API_RE 为 false 已排除），worker 里给**纯字符串**即可 ——
+    // String 原型方法（replace/match/split）一样有；这样 CSS 上下文的 HTTP 脚本也能进 worker。
+    // 宿主侧 `$` / `result` / `src` 是「String 包装 + 挂载的 jsoup 方法」。既已排除
+    // 「在绑定上调 DOM 方法」的用法，worker 里给**纯字符串**即可 ——
+    // String 原型方法（replace/match/split）一样有；这类脚本因而也能进 worker。
+    for (const k of ['$', 'result', 'src']) {
+      const v = src[k];
+      if (v instanceof String) workerBindings[k] = String(v);
+    }
+    if (rawInfoMap) {
+      delete workerBindings['infoMap'];
+      workerBindings[INFOMAP_ENTRIES_KEY] = Object.fromEntries(rawInfoMap);
+    }
+    // book / chapter / rssArticle 同样是 entityStub（函数型 Proxy）→ 用字段快照描述符替代。
+    // ⚠️ 安全守卫：脚本若**赋值**给这些实体（如 preUpdateJs 改 `book.bookUrl` 换域名），
+    // 必须留在 L1 —— worker 里的写入经 JSON 回流太脆，丢写会造成「换域名失效」这类隐性 bug。
+    const writesEntity = /\b(book|chapter|rssArticle)\s*(?:\.[\w$]+|\[[^\]]+\])\s*=[^=]/.test(code);
+    if (!writesEntity) {
+      for (const [bind, key] of [
+        ['book', BOOK_FIELDS_KEY],
+        ['chapter', CHAPTER_FIELDS_KEY],
+        ['rssArticle', RSS_FIELDS_KEY],
+      ] as const) {
+        const fields = src[key];
+        if (fields && typeof fields === 'object' && isCloneable(fields)) delete workerBindings[bind];
+      }
+    }
+
+    // 绑定仍不可克隆（真 DOM 上下文等）→ 只能回退 L1（此时 java.ajax 仍会阻塞，
+    // 但这类脚本是 CSS 上下文里的少数；主战场 exploreUrl/searchUrl 已可描述符化）
+    const cloneable = Object.values(workerBindings).every((v) => isCloneable(v));
+    if (process.env.YUEDU_DEBUG_HYBRID) {
+      const bad = Object.entries(workerBindings)
+        .filter(([, v]) => !isCloneable(v))
+        .map(([k, v]) => `${k}:${typeof v}`);
+      console.log(
+        `[hybrid] ${cloneable ? 'worker' : 'L1'} dom=${DOM_API_RE.test(code)} ` +
+          `http=${/java\.(ajax|ajaxAll|post|get|connect|head|getStrResponse)\s*\(/.test(code)} ` +
+          `keys=[${Object.keys(workerBindings).join(',')}]` +
+          (bad.length ? ` 不可克隆=[${bad.join(' ')}]` : ''),
+      );
+    }
+    if (!cloneable) return l1(code, bindings);
+    const rpc = (method: string, args: unknown) => {
+      // worker 里的 java.startBrowser/startBrowserAwait/webView 会走 render RPC —— 在这里
+      // 补记录「脚本要求打开浏览器」（L1 路径由 makeJavaStub 的 hooks 直接记录）
+      if (method === 'render' || method === 'renderSource') {
+        const u = (args as { url?: string } | undefined)?.url;
+        if (u) opts.onBrowserOpen?.(u);
+      }
+      return hostRpc(
+        opts.evalRule, method, args, opts.renderer, opts.cookies, opts.getSourceHeaders, opts.http,
+        liveSource, rawInfoMap,
+      );
+    };
+    /**
+     * ⚠️ **worker 路径必须复刻 L1 的脚本预处理**，否则会引入两类静默回归
+     * （2026-09-16 由 Web 端 20+ 源实测暴露，且都是我自己的 Phase 0.1 改动引入的）：
+     *   ① **Rhino→V8 语法兼容**：`[a,b]=>` 是 Rhino 特有写法，V8 抛
+     *      `Malformed arrow function parameter list`。不做则整段脚本语法错
+     *      （表现：分类条显示 `ERROR：Malformed arrow fun..`）。
+     *   ② **顶层声明提升**：Rhino 里函数声明即全局属性，源脚本大量写 `this.foo()`；
+     *      V8 的 eval 里声明落在 eval 作用域 → `this.getData is not a function`。
+     * 正则/改写逻辑只在宿主这一份，worker 只按名字挂载（避免两处漂移）。
+     */
+    const normalized = normalizeRhinoSyntax(lib + code);
+    const hoistFns = new Set<string>();
+    const hoistVars = new Set<string>();
+    scanDecls(normalized, hoistFns, hoistVars);
+    /**
+     * ⚠️ **含同步 HTTP 的脚本必须给更大的求值超时**，否则「把同步 HTTP 超时调到 15s」这条改动
+     * 在 worker 路径上**完全无效** —— worker 的默认求值超时（池的 `defaultTimeoutMs`，10s）会先炸，
+     * 表现是 `JS_TIMEOUT@parse`，而不是优雅的空 body。
+     *
+     * 为什么会踩到：站点响应时间抖动极大（实测 51acgs.com/category：2.4s / 2.1s / **14.7s**），
+     * 而 Phase 0.1 之后绝大多数含 `java.ajax` 的脚本都走 worker。此时 10s 的求值超时成了真正的天花板。
+     *
+     * 做法：**分级超时** —— 含 HTTP 的脚本给 `同步 HTTP 超时 + 5s`（留出解析/序列化余量），
+     * 纯计算脚本不给 → 仍受池默认值（10s）的硬超时保护，避免死循环脚本长期占用 worker。
+     */
+    const httpTimeoutMs = opts.syncTimeoutMs ?? SYNC_HTTP_TIMEOUT_DEFAULT_MS;
+    return pool.eval<string>({
+      code: inlineVarFnHoist(normalized),
+      bindings: workerBindings,
+      hoistFns: [...hoistFns],
+      hoistVars: [...hoistVars],
+      rpc,
+      ...(HTTP_API_RE.test(code) ? { timeoutMs: httpTimeoutMs + 5_000 } : {}),
+    });
+  };
+}
+
+/**
+ * 「类 Map」绑定（Legado `InfoMap : MutableMap<String,String>` 的等价物）——给发现页
+ * 交互输入态用，也可被其他引擎（RSS 参数、海阔小程序入参）复用。
+ *
+ * 为什么不是 JS `Map`：源脚本按 Rhino/Java Map 语义写 **方括号** 读写
+ * （`infoMap["频道"]` / `infoMap["频道"] = '男生频道'`），JS Map 的方括号取值恒为
+ * undefined；而 InfoMap 同时提供 `get/put/remove/containsKey/size` 等 Map API。
+ * 这里用 Proxy 同时满足两种写法，且**直接读写传入的 Map**（无同步延迟）。
+ *
+ * ⚠️ Proxy 不可结构化克隆 —— 需要它的求值请走进程内同步求值（jsEvalSync），
+ *    不要丢进 worker 池（worker 里写入无法回传）。
+ */
+export function makeInfoMapBinding(map: Map<string, string>): Record<string, unknown> {
+  const toStr = (v: unknown) => (v == null ? '' : String(v));
+  return new Proxy({} as Record<string, unknown>, {
+    get(_t, prop) {
+      if (typeof prop === 'symbol') return undefined;
+      const key = String(prop);
+      switch (key) {
+        case 'get': return (k: unknown) => map.get(String(k));
+        case 'put':
+        case 'set': return (k: unknown, v: unknown) => { map.set(String(k), toStr(v)); return v; };
+        case 'remove':
+        case 'delete': return (k: unknown) => { const p = map.get(String(k)); map.delete(String(k)); return p; };
+        case 'containsKey': return (k: unknown) => map.has(String(k));
+        case 'containsValue': return (v: unknown) => [...map.values()].includes(toStr(v));
+        case 'isEmpty': return () => map.size === 0;
+        case 'clear': return () => { map.clear(); };
+        case 'keys':
+        case 'keySet': return [...map.keys()];
+        case 'values': return [...map.values()];
+        case 'entries': return [...map.entries()];
+        case 'forEach': return (fn: (v: string, k: string) => void) => { for (const [k, v] of map) fn(v, k); };
+        case 'toJSON':
+        case 'toString': return () => JSON.stringify(Object.fromEntries(map));
+        case 'size': return map.size;
+        default: return map.get(key);
+      }
+    },
+    set(_t, prop, v) {
+      if (typeof prop === 'string') map.set(prop, toStr(v));
+      return true;
+    },
+    deleteProperty(_t, prop) {
+      if (typeof prop === 'string') map.delete(prop);
+      return true;
+    },
+    has(_t, prop) { return typeof prop === 'string' && map.has(prop); },
+    ownKeys() { return [...map.keys()]; },
+    getOwnPropertyDescriptor(_t, prop) {
+      return typeof prop === 'string'
+        ? { value: map.get(prop), enumerable: true, configurable: true, writable: true }
+        : undefined;
+    },
+  });
+}

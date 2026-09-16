@@ -1,0 +1,54 @@
+{
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂,校验失败",
+ "bookSourceName": "⚡📂少年梦阅读",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://api.shaoniandream.com#🎃",
+ "customButton": false,
+ "customOrder": 115,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": false,
+ "eventListener": false,
+ "header": "{\n\t\"version\": \"v3\"\n}",
+ "lastUpdateTime": 1787213550978,
+ "loginUi": "[\n    {\n        \"name\": \"账号\",\n        \"type\": \"text\"\n    },\n    {\n        \"name\": \"密码\",\n        \"type\": \"password\"\n    }\n]",
+ "loginUrl": "<js>\n  function login() {\n    const user = String(source.getLoginInfoMap().get(\"账号\"))\n    const pw = String(source.getLoginInfoMap().get(\"密码\"))\n    let sign = java.md5Encode(`isDevice=Android&password=${pw}&phone=${user}&regDevice=2&key=87ac02d392a8d3566fe7748c8de00af3&secrect=57dcuidu8aa8062bfe8042ea65310669`).toString().toUpperCase()\n    let data = JSON.stringify({\n      isDevice: \"Android\",\n      password: pw,\n      phone: user,\n      regDevice: \"2\",\n      sign: sign\n    })\n    let op = JSON.stringify({\n      method: \"POST\",\n      body: data\n    })\n    let res = java.ajax(`https://api.shaoniandream.com/Login/login,${op}`)\n    let $ = JSON.parse(res)\n    if($.status != 1) java.toast($.msg)\n    java.put(\"uid\",$.data.id)\n    source.putLoginHeader(JSON.stringify({\n      logintoken: $.data.logintoken\n    }))\n  }\n</js>",
+ "respondTime": 27,
+ "ruleBookInfo": {
+  "author": "AuthorObj.penName",
+  "coverUrl": "http://alioss.shaoniandream.com{{$.picture}}",
+  "init": "data",
+  "intro": "jianjie",
+  "kind": "sortName",
+  "lastChapter": "ChapterName##连载至",
+  "name": "title",
+  "tocUrl": "<js>\n  let uid =  java.get(\"uid\") != \"undefined\" ? java.get(\"uid\") : \"-1\"\n  let sign = java.md5Encode(`BookID={{$.id}}&UserID=${uid}&isDevice=Android&regDevice=2&key=87ac02d392a8d3566fe7748c8de00af3&secrect=57dcuidu8aa8062bfe8042ea65310669`).toString().toUpperCase()\n  let data = JSON.stringify({\n    BookID: {{$.id}},\n    UserID: uid,\n    isDevice: \"Android\",\n    regDevice: \"2\",\n    sign: sign\n  })\n  let op = JSON.stringify({\n      method: \"POST\",\n      body: data\n    })\n  \"https://api.shaoniandream.com/Booklibrary/readdir,\" + op\n</js>",
+  "wordCount": "FontCount"
+ },
+ "ruleContent": {
+  "content": "<js>\n  let $ = JSON.parse(result)\n  let content = $.data.show_content.map((item)=>{\n    return java.base64Decode(item.content)\n  }).join(\"\\n\").trim()\n  let img = $.data.chapterpic.map((item)=>{\n    return `<img src=\"http://alioss.shaoniandream.com${item.url}\" />`\n  }).join(\"\\n\").trim()\n  let miaoshu = java.base64Decode($.data.miaoshu)\n  let txt = \"\"\n  if(miaoshu != \"\")\n    txt = `${content}\\n${img}\\n作者有话说：\\n${miaoshu}`\n  else txt = `${content}\\n${img}`\n  txt\n</js>"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "penName",
+  "bookList": "data",
+  "bookUrl": "<js>\n  let uid =  java.get(\"uid\") != \"undefined\" ? java.get(\"uid\") : \"-1\"\n  let sign = java.md5Encode(`BookID={{$.BooksID}}&UserID=${uid}&isDevice=Android&regDevice=2&key=87ac02d392a8d3566fe7748c8de00af3&secrect=57dcuidu8aa8062bfe8042ea65310669`).toString().toUpperCase()\n  let data = JSON.stringify({\n    BookID: {{$.BooksID}},\n    UserID: uid,\n    isDevice: \"Android\",\n    regDevice: \"2\",\n    sign: sign\n  })\n  let op = JSON.stringify({\n      method: \"POST\",\n      body: data\n    })\n  \"https://api.shaoniandream.com/Booklibrary/bookdetail,\" + op\n</js>",
+  "coverUrl": "http://alioss.shaoniandream.com{{$.picture}}",
+  "intro": "jianjie",
+  "kind": "SortObj.cname",
+  "name": "title",
+  "wordCount": "FontCount"
+ },
+ "ruleToc": {
+  "chapterList": "<js>\n  let $ = JSON.parse(result)\n  let uid = java.get(\"uid\") != \"undefined\" ? java.get(\"uid\") : \"-1\"\n  let array = []\n  $.data.chapterList.forEach((booklet) => {\n    array.push({\n    \t name: booklet.title,\n    \t isv: true\n    })\n    booklet.chapterList.forEach((chapter) => {\n    \t let sign = java.md5Encode(`BookID=${$.data.id}&UserID=${uid}&chapter_id=${chapter.id}&isDevice=Android&isMarket=true&regDevice=2&key=87ac02d392a8d3566fe7748c8de00af3&secrect=57dcuidu8aa8062bfe8042ea65310669`).toString().toUpperCase()\n    \t let data = JSON.stringify({\n    \t   BookID: $.data.id,\n    \t   UserID: uid,\n    \t   chapter_id: chapter.id,\n    \t   isDevice: \"Android\",\n    \t   isMarket:\"true\",\n    \t   regDevice: \"2\",\n    \t   sign: sign\n    \t })\n      let op = JSON.stringify({\n        method: \"POST\",\n        body: data\n      })\n      array.push({\n        name: chapter.title,\n        url: \"https://api.shaoniandream.com/Booklibrary/readchapter,\" + op,\n        time: java.timeFormat(chapter.release_time_now * 1000),\n        vip: chapter.isFree == 1,\n        buy: chapter.lock == 1\n      })\n    })\n  })\n  array\n</js>",
+  "chapterName": "name",
+  "chapterUrl": "url",
+  "isPay": "buy",
+  "isVip": "vip",
+  "isVolume": "isv",
+  "updateTime": "time"
+ },
+ "searchUrl": "<js>\n  let sign = java.md5Encode(`count=10&isDevice=Android&keywords=${key}&page=1&regDevice=2&key=87ac02d392a8d3566fe7748c8de00af3&secrect=57dcuidu8aa8062bfe8042ea65310669`).toString().toUpperCase()\n  let data = JSON.stringify({\n    count: 10,\n    isDevice: \"Android\",\n    keywords: key,\n    page: 1,\n    regDevice: \"2\",\n    sign: sign\n  })\n  let op = JSON.stringify({\n      method: \"POST\",\n      body: data\n    })\n  \"https://api.shaoniandream.com/Booklibrary/index,\" + op\n</js>",
+ "weight": 88,
+ "bookSourceComment": "//error:详情失效:RULE_PARSE@parse"
+}

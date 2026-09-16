@@ -1,0 +1,43 @@
+{
+ "bookSourceComment": "",
+ "bookSourceGroup": "通常书源 📂",
+ "bookSourceName": "📂爱雅小说网",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://tw.iyabooks.com",
+ "customButton": false,
+ "customOrder": 304,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": false,
+ "eventListener": false,
+ "jsLib": "function decodeContent(encodedContent, replaceMap) {\n    var decodedContent = encodedContent;\n    for (var key in replaceMap) {\n        if (replaceMap.hasOwnProperty(key)) {\n            var value = replaceMap[key];\n            var regex = new RegExp(key, \"g\");\n            decodedContent = decodedContent.replace(regex, String.fromCharCode(parseInt(value, 16)));\n        }\n    }\n    return decodedContent;\n}",
+ "lastUpdateTime": 1753679909228,
+ "respondTime": 168,
+ "ruleBookInfo": {
+  "author": ".blue@text",
+  "intro": ".iyabooks\\.com > p@html",
+  "name": ".title@text",
+  "tocUrl": ".weui-btn_plain-primary@href"
+ },
+ "ruleContent": {
+  "content": "@js:\nsc = org.jsoup.Jsoup.parse(src).select(\"script\");\ncu = sc[3].data().match(/initTxt\\(\"(.+)\",\".+\"\\)/)[1];\nc = java.ajax(\"https:\" + cu).slice(10, -1);\nr = eval('(' + c + ')');\nvar e = r.replace;\nfor (var n in e) {\n    var i = new RegExp(e[n], \"ig\");\n    r.content = r.content.replace(i, n);\n}\nresult = r.content;"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": ".gray@text@js:java.t2s(result)##\\/",
+  "bookList": ".list-item",
+  "bookUrl": ".item-text@href",
+  "coverUrl": "img@data-lazy",
+  "kind": ".tag@text@js:java.t2s(result)##\\[|\\]",
+  "lastChapter": "p:nth-child(3)@textNodes@js:java.t2s(result)##\\/",
+  "name": "p:nth-child(1)@textNodes@js:java.t2s(result)"
+ },
+ "ruleToc": {
+  "chapterList": ".BGsectionThree-content > li > a",
+  "chapterName": "text",
+  "chapterUrl": "href",
+  "nextTocUrl": "text.下页@href"
+ },
+ "searchUrl": "/search/,{\n  \"body\": \"keyword={{key}}&submit=\",\n  \"method\": \"POST\"\n}",
+ "weight": 0
+}

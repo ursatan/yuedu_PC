@@ -1,0 +1,52 @@
+{
+ "bookSourceComment": "同站：\nhttps://m.popofree.com\nhttps://m.po18n.com\nhttps://wap.po18.city\nhttps://m.po18me.com\n御书屋：https://m.yushuwu.uk\n PO文：https://m.powenxue13.com\n//error:搜索目录失效,发现失效",
+ "bookSourceGroup": "特殊书源 🔞,校验失败",
+ "bookSourceName": "🔞肉色屋",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://m.rousewu.cc/#🚀",
+ "customButton": false,
+ "customOrder": 291,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreScreen": "",
+ "exploreUrl": "   全 部   ::/wapsort/0_{{page}}.html\n玄幻奇幻::/wapsort/1_{{page}}.html\n武侠修真::/wapsort/2_{{page}}.html\n都市言情::/wapsort/3_{{page}}.html\n历史军事::/wapsort/4_{{page}}.html\n网游竞技::/wapsort/5_{{page}}.html\n科幻异能::/wapsort/6_{{page}}.html\n恐怖灵异::/wapsort/7_{{page}}.html\n其他类型::/wapsort/8_{{page}}.html",
+ "lastUpdateTime": 1785669365424,
+ "respondTime": 56227,
+ "ruleBookInfo": {
+  "author": ".article_info_td.0@div.0@text",
+  "intro": "[style=\"padding:5px;font-size:12px;color:#666; line-height:auto\"]@text",
+  "kind": ".article_info_td.0@div.3:1@text&&.article_info_td.1@div.0@text##.*：",
+  "lastChapter": ".article_info_td.0@div.2@a@text&&class.article_info_td@tag.time@text\n<js>result.replace(/(.*)\\s/,'$1 • ')</js>",
+  "name": "[style=\"background:none;\"]@text",
+  "tocUrl": "[style=\"color:red;\"]@href"
+ },
+ "ruleContent": {
+  "content": "#nr1@html"
+ },
+ "ruleExplore": {
+  "author": ".author@text||strong@text||span@text",
+  "bookList": ".s_m@.last_li||id.list_ul@li||.common-bookele",
+  "bookUrl": ".name@href||a.1@href||a.0@href",
+  "coverUrl": "@js:'https://img.gb84.com/image/1/1024/1024s.jpg'",
+  "intro": ".abstract@text",
+  "kind": ".words@text||time@text||a.0@text##.*：",
+  "name": ".name@text||h3@text||a.1@text"
+ },
+ "ruleSearch": {
+  "author": "strong@text",
+  "bookList": ".common-bookele",
+  "bookUrl": "a.0@href",
+  "coverUrl": "@js:'https://img.gb84.com/image/1/1024/1024s.jpg'",
+  "kind": ".lastupdate@text",
+  "name": ".articlename@text"
+ },
+ "ruleToc": {
+  "chapterList": "ul@li!-1@a",
+  "chapterName": "text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "/s.php,{\n'charset': '',\n'method': 'POST',\n'body': 'type=articlename&s={{key}}'\n}",
+ "weight": 0
+}

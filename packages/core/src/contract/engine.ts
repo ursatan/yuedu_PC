@@ -1,0 +1,222 @@
+/**
+ * 引擎契约
+ *
+ * 【插件化的核心就在这个文件】
+ *
+ * 关键点：TRule 是泛型，每个引擎私有。
+ * facade（统一门面）层对 TRule 完全无感 ——
+ * 它只负责「拿到一份配置 → 问每个引擎 detect() 认不认 → 交给认领的那个」。
+ *
+ * 这就是「引擎互不污染」的落地方式：
+ * Legado 的 ruleSearch / ruleToc 这些私有字段，永远不会出现在 MacCMS 的类型里。
+ */
+
+import type {
+  EngineAction,
+  UnifiedRequest,
+  UnifiedListResult,
+  UnifiedDetail,
+  UnifiedContent,
+  UnifiedPlay,
+  UnifiedLoginResult,
+} from './types';
+import type { TraceSink } from '../trace';
+
+// ---------------------------------------------------------------------------
+// 注入给引擎的能力（具体实现在 core 的 net / sandbox / store 模块）
+// ---------------------------------------------------------------------------
+
+export interface HttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  /** 响应体。按 charset 解码后的字符串，或二进制 */
+  body: string | ArrayBuffer;
+  /** 最终 URL（跟随重定向后） */
+  url: string;
+}
+
+export interface HttpRequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD';
+  headers?: Record<string, string>;
+  body?: string | URLSearchParams | FormData;
+  /** 超时毫秒 */
+  timeout?: number;
+  /** 响应编码，Legado 里很常见（gbk / gb2312） */
+  charset?: string;
+  /** 返回二进制（图片 / 字体 / 压缩包） */
+  responseType?: 'text' | 'arraybuffer';
+  signal?: AbortSignal;
+}
+
+export interface HttpClient {
+  request(url: string, opts?: HttpRequestOptions): Promise<HttpResponse>;
+}
+
+/** JS 沙箱 —— 跑书源里的 <js> / {{}} / mainJs */
+export interface JsSandboxPool {
+  /**
+   * 在沙箱里执行一段脚本，返回最后一个表达式的值。
+   * 每次调用是独立的上下文（不共享全局变量），
+   * 这一点对齐 Legado：JsSourceEngine 每次调用都 buildScope。
+   */
+  eval<T = unknown>(opts: {
+    code: string;
+    /** 注入到 JS 作用域的变量 */
+    bindings?: Record<string, unknown>;
+    timeoutMs?: number;
+    /** 宿主 RPC：worker 内 java.ajax/webView/getString 回宿主异步执行（仅 worker 池支持） */
+    rpc?: (method: string, args: unknown) => Promise<unknown>;
+    /**
+     * 顶层声明提升名单（宿主用 `scanDecls` 扫出，worker 按名字挂到 globalThis）。
+     *
+     * 为什么需要：Legado 用 Rhino，**函数声明即全局属性**，所以源脚本大量写 `this.foo()`；
+     * V8 的 `eval` 里声明落在 eval 自己的作用域 → `this.foo` 取不到。名单由宿主算（正则只此一份），
+     * worker 只管挂载，避免两处正则漂移。
+     */
+    hoistFns?: string[];
+    /** 同上，`var` 声明（语句赋值，需在 eval 之后挂） */
+    hoistVars?: string[];
+  }): Promise<T>;
+}
+
+/** 变量存储（Legado 的 @put: / @get:，跨阶段传递） */
+export interface VariableStore {
+  get(key: string): unknown;
+  set(key: string, value: unknown): void;
+  has(key: string): boolean;
+  delete(key: string): void;
+  /** 导出全部，用于跨阶段传递 */
+  dump(): Record<string, unknown>;
+  load(vars: Record<string, unknown>): void;
+}
+
+/** 键值存储（Cookie / 登录态 / 用户变量，按 sourceId 隔离） */
+export interface KeyValueStore {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
+/** 渲染器钩子（WebView 替代）：url → 渲染后的 HTML。
+ *  分层实现见 `apps/server/src/renderer.ts`（远端服务 / 桌面桥 / 无头 Chromium / 静态抓取）。 */
+export type WebRendererHook = (
+  url: string,
+  opts?: { js?: string; sourceRegex?: string; delayMs?: number; headers?: Record<string, string> },
+) => Promise<string>;
+
+/** 流式事件（多源聚合搜索时，先返回的先推给前端） */
+export type EngineEvent =
+  | { type: 'trace'; sourceId: string; entry: unknown }
+  | { type: 'items'; sourceId: string; items: UnifiedListResult['items'] }
+  | { type: 'done'; sourceId: string; ok: boolean }
+  /** 聚合扫描汇总（流末尾发出）：scanned=总扫描数，ok=成功源，failed=失败源+原因 */
+  | { type: 'scan'; scanned: string[]; ok: string[]; failed: Record<string, string> };
+
+// ---------------------------------------------------------------------------
+// 引擎上下文
+// ---------------------------------------------------------------------------
+
+/** 源级 Cookie 存储（登录态） */
+export interface CookieStore {
+  get(key: string): string;
+  set(key: string, value: string): void;
+  /** 删除 cookie（响应 Set-Cookie 带 Max-Age=0 / 过期时间时） */
+  remove?(key: string): void;
+  /** 清空该源的全部 cookie（Legado `CookieStore.removeCookie(sourceKey)`，登出/移除登录头用） */
+  clear?(): void;
+  /** 整串 Cookie 头（a=b; c=d），空则空串 */
+  header(): string;
+}
+
+export interface EngineContext {
+  /** 本次请求 ID，日志串联用 */
+  reqId: string;
+  /** 源 ID（Legado 是 bookSourceUrl / sourceUrl） */
+  sourceId: string;
+  /** 中断信号 */
+  signal: AbortSignal;
+  http: HttpClient;
+  sandbox: JsSandboxPool;
+  trace: TraceSink;
+  variables: VariableStore;
+  storage: KeyValueStore;
+  /** 源级 Cookie 存储（登录态），可选；引擎注入到请求头与 java cookie 桩 */
+  cookies?: CookieStore;
+  /**
+   * 登录信息（账号/密码等，Legado `BaseSource.getLoginInfoMap()`）——
+   * 源脚本 `source.getLoginInfoMap().get("账号")` 读取，用于**免浏览器**的 API 登录。
+   */
+  loginInfo?: Map<string, string>;
+  /** JS 渲染器（WebView 替代）：url → 渲染后的 HTML。
+   *  opts.js = 页面内注入脚本（Legado webJs，仅 CDP 渲染层支持）；
+   *  opts.sourceRegex = 子资源 URL 正则（Legado sourceRegex）。 */
+  webRenderer?: WebRendererHook;
+  /** 流式回调，可选 */
+  emit?: (evt: EngineEvent) => void;
+}
+
+// ---------------------------------------------------------------------------
+// 引擎接口
+// ---------------------------------------------------------------------------
+
+export interface CompileResult<TRule> {
+  ok: boolean;
+  rule?: TRule;
+  /** 编译期发现的问题（不致命，但提示用户） */
+  issues: ValidationIssue[];
+}
+
+export interface ValidationIssue {
+  level: 'error' | 'warn' | 'info';
+  /** JSON 路径，例如 ruleSearch.name */
+  path?: string;
+  message: string;
+}
+
+/**
+ * 所有引擎都要实现的接口。
+ *
+ * 注意所有方法都是可选的（除了 kind / detect / compile），
+ * 因为不同引擎能力不同：MacCMS 没有 content，Legado 小说源没有 play。
+ * 调用方用 capabilities 判断，或者直接判断方法是否存在。
+ */
+export interface RuleEngine<TRule = unknown, TRaw = unknown> {
+  /** 引擎标识：'legado' | 'maccms' | 'zyfun' | ... */
+  readonly kind: string;
+  readonly version: string;
+  readonly capabilities: EngineAction[];
+
+  /** 这份配置你能不能认领？facade 靠它分发 */
+  detect(raw: TRaw): boolean;
+
+  /** 预编译（解析规则字符串、缓存正则），避免每次请求重复解析 */
+  compile(raw: TRaw): CompileResult<TRule>;
+
+  /** 静态校验，给编辑界面用 */
+  validate?(rule: TRule): ValidationIssue[];
+
+  home?(rule: TRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult>;
+  category?(rule: TRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult>;
+  search?(rule: TRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult>;
+  detail?(rule: TRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedDetail>;
+  content?(rule: TRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedContent>;
+  play?(rule: TRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedPlay>;
+
+  /**
+   * 源登录（Legado BaseSource.login()：执行 loginUrl 的 JS；或返回需打开的登录页 URL）。
+   * 返回 ok=false 且 action='browser' 时，调用方应交给桌面端/前台浏览器完成。
+   */
+  login?(rule: TRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedLoginResult>;
+
+  /**
+   * 图片字节二次解密（Legado ContentRule.imageDecode / BaseSource.coverDecodeJs）。
+   * 源未声明解密规则或解密失败时返回 null（调用方回传原图）。
+   */
+  decodeImage?(
+    rule: TRule,
+    req: { url: string; bytes: Uint8Array; isCover?: boolean },
+    ctx: EngineContext,
+  ): Promise<Uint8Array | null>;
+
+  dispose?(): void;
+}

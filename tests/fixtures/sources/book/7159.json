@@ -1,0 +1,48 @@
+{
+  "bookSourceName": "可乐小说网",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.kelexs.com/",
+  "customButton": false,
+  "customOrder": 0,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "eventListener": false,
+  "header": "{\n  \"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 Edg/147.0.0.0\",\n\"Referer\":\"https://www.qbenxsw.com/\"\n}",
+  "lastUpdateTime": "1776942004371",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": "class.infoM.0@dl.0@dd@text",
+    "coverUrl": "img.0@src",
+    "intro": "class.txtI@text",
+    "kind": "class.labels@span@text",
+    "lastChapter": "class.infoM.0@dl.-1@dd@text",
+    "name": "class.txtb.0@class.name.0@a.0@text",
+    "tocUrl": "@js:\nvar bookIdMatch = baseUrl.match(/book\\/([A-Za-z0-9]+)\\.html/);\nvar bookId = bookIdMatch ? bookIdMatch[1] : '';\njava.put('bookId', bookId);\nvar tocHtml = java.ajax('https://www.kelexs.com/chapter/' + bookId + '.html');\nvar pageItems = tocHtml.match(/<li data-p=\"\\d+/g);\nvar maxPage = pageItems ? pageItems.length : 1;\njava.put('maxPage', maxPage);\n'https://www.kelexs.com/index.php?action=loadChapterPage,' + JSON.stringify({body: 'id=' + bookId + '&page=1', method: 'POST'});",
+    "wordCount": "class.aboutM@class.t_c.2@b@text##^(.*)##$1万字"
+  },
+  "ruleContent": {
+    "content": "class.content@html",
+    "nextContentUrl": "text.下一页@a@href"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": "class.info.0@dl.0@dd@text",
+    "bookList": "class.dList@ul@li",
+    "bookUrl": "@js:\nvar bookHtml = String(result);\nvar commentMatch = bookHtml.match(/<!--[\\s\\S]*?upclick\\s*\\(\\s*['\"]([^'\"]+)['\"][\\s\\S]*?-->/i);\nif (commentMatch && commentMatch[1]) {\n  'https://www.kelexs.com/book/' + commentMatch[1] + '.html';\n} else {\n  var coverMatch = bookHtml.match(/\\/(\\d+)s\\./i);\n  if (coverMatch && coverMatch[1]) {\n    'https://www.kelexs.com/book/' + coverMatch[1] + '.html';\n  } else {\n    '';\n  }\n}",
+    "checkKeyWord": "水猴子",
+    "coverUrl": "img@src",
+    "intro": "class.intro@text",
+    "kind": "class.info.0@dl.1@dd@text",
+    "lastChapter": "class.info.0@dl.-1@dd@text",
+    "name": "class.txtb@class.name@text"
+  },
+  "ruleToc": {
+    "chapterList": "$.data",
+    "chapterName": "$.chaptername",
+    "chapterUrl": "$.chapterurl",
+    "nextTocUrl": "@js:\nvar bookId = java.get('bookId');\nvar maxPage = java.get('maxPage');\nvar urls = [];\nif (maxPage > 1 && bookId) {\n    for (var i = 2; i <= maxPage; i++) {\n        urls.push('https://www.kelexs.com/index.php?action=loadChapterPage,' + JSON.stringify({body: 'id=' + bookId + '&page=' + i, method: 'POST'}));\n    }\n}\nurls;"
+  },
+  "searchUrl": "@js:\nvar password = 'zc89s30ipHG2Dw';\nvar keyStr = password.padEnd(32, '\\0');\nvar ivStr = password.padEnd(16, '\\0');\nvar cipher = java.createSymmetricCrypto('AES/CBC/PKCS5Padding', keyStr, ivStr);\nvar encrypted = cipher.encryptBase64(key);\nvar encoded = encodeURIComponent(encrypted);\n'https://www.rrssk.com/k-' + encoded + '.html'",
+  "weight": 0
+}

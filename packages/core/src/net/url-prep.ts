@@ -1,0 +1,230 @@
+/**
+ * 「URL 构造」的 Legado 等价实现（`AnalyzeUrl.initUrl`）——`java.ajax/ajaxAll/get/post/head`
+ * 这类**由脚本直接发起的请求**必须走同一套语义，否则源脚本拼出来的 URL 会被原样丢给 HTTP 层。
+ *
+ * 覆盖三步（逐条对齐 Legado `AnalyzeUrl.kt`）：
+ *  1. `replaceKeyPageJs()` 第一步：`{{内嵌 JS}}` → **evalJS**（`AnalyzeUrl.kt:200-212`）
+ *     ——注意 `<1,2,3>` 才是「页码模式」，`{{page}}` 在 Legado 里同样按 JS 求值（`page` 是绑定）。
+ *  2. `replaceKeyPageJs()` 第二步：`<(1,2,3)>` 页码模式（`pagePattern = "<(.*?)>"`，`AnalyzeUrl.kt:801`）
+ *  3. `analyzeUrl()`：按 `paramPattern = "\s*,\s*(?=\{"` **切首个** `,{` → URL 主体 + `UrlOption` JSON
+ *     （method / headers / body / charset / retry / webView / webJs / js / bodyJs / type …）
+ *
+ * 为什么是「源码字符串」而不是普通 TS 函数：worker 沙箱（`sandbox/worker-pool.ts`）里的 java 桩是
+ * 在 Worker 里以字符串源码求值的，无法 import TS 函数。这里导出**一份** JS 源码，L1（宿主）与 worker
+ * 各自注入同一份逻辑，避免两处实现漂移（此前 worker 与 L1 的 java 面就因手抄副本漂移过）。
+ */
+
+/** 由 `URL_PREP_SOURCE` 定义出来的可调用对象（宿主侧类型） */
+export interface UrlOptionLike {
+  method?: unknown;
+  charset?: unknown;
+  headers?: unknown;
+  body?: unknown;
+  retry?: unknown;
+  type?: unknown;
+  webView?: unknown;
+  webJs?: unknown;
+  js?: unknown;
+  bodyJs?: unknown;
+  timeout?: unknown;
+  followRedirects?: unknown;
+  origin?: unknown;
+  [k: string]: unknown;
+}
+
+export interface PreparedUrl {
+  url: string;
+  option: UrlOptionLike | null;
+}
+
+export interface PreparedRequest {
+  url: string;
+  method: 'GET' | 'POST' | 'HEAD';
+  body?: string;
+  headers: Record<string, string>;
+  /** 选项原样保留（webView/webJs/js/type/charset/retry…），供上层决定是否走渲染层 */
+  option: UrlOptionLike | null;
+}
+
+/* eslint-disable no-useless-escape */
+export const URL_PREP_SOURCE = String.raw`
+/**
+ * Legado AnalyzeUrl.initUrl 等价：{{内嵌 JS}} → <1,2,3> 页码 → ,{options} 拆分 → 相对路径绝对化。
+ * 依赖调用方的全局绑定（page / baseUrl / source / java…），因为源脚本里这些就是全局可见的。
+ */
+function __yueduPrepareUrl(raw) {
+  var s = String(raw == null ? '' : raw);
+  // ① {{内嵌 JS}}（与 Legado 一致：内容是 JS 表达式，page/key 等就是绑定名）
+  if (s.indexOf('{{') >= 0 && s.indexOf('}}') >= 0) {
+    s = s.replace(/\{\{([\s\S]*?)\}\}/g, function (_m, expr) {
+      try {
+        var v = eval(expr);
+        if (v == null) return '';
+        if (typeof v === 'number' && v % 1 === 0) return String(Math.trunc(v));
+        return String(v);
+      } catch (e) {
+        return '';
+      }
+    });
+  }
+  // ② 页码模式 <1,2,3>（Legado pagePattern = "<(.*?)>"）
+  var pg = 1;
+  try {
+    if (typeof page !== 'undefined' && page != null && !isNaN(Number(page))) pg = Number(page);
+  } catch (e) { /* page 未绑定 → 用 1 */ }
+  if (s.indexOf('<') >= 0 && s.indexOf('>') >= 0) {
+    s = s.replace(/<([^<>]+)>/g, function (_m, inner) {
+      var parts = String(inner).split(',');
+      var pick = pg < parts.length ? parts[pg - 1] : parts[parts.length - 1];
+      return String(pick == null ? '' : pick).replace(/^\s+|\s+$/g, '');
+    });
+  }
+  // ③ ,{options} 尾巴（首个「逗号后紧跟 {」处切分，与 Legado paramPattern 一致）
+  var out = { url: s, option: null };
+  var m = /\s*,\s*(?=\{)/.exec(s);
+  if (m) {
+    out.url = s.slice(0, m.index);
+    var optStr = s.slice(m.index + m[0].length);
+    try {
+      out.option = JSON.parse(optStr);
+    } catch (e) {
+      // GSON 宽松语义：允许单引号 / 无引号键（Legado 会打日志提示「JSON 格式不规范」）
+      try { out.option = eval('(' + optStr + ')'); } catch (e2) { out.option = null; }
+    }
+  }
+  out.url = String(out.url == null ? '' : out.url).replace(/^\s+|\s+$/g, '');
+  // ④ 相对路径绝对化（NetworkUtils.getAbsoluteURL(baseUrl, url)）
+  var b = '';
+  try { if (typeof baseUrl !== 'undefined' && baseUrl) b = String(baseUrl); } catch (e) { /* 未绑定 */ }
+  out.url = __yueduAbsolute(out.url, b);
+  return out;
+}
+
+/**
+ * 绝对化：**不能用 new URL()** —— 沙箱在求值期会把 URL shim 挂到 globalThis
+ * （见 core/selector/js.ts 的 full.URL），宿主闭包里的 new URL(u, base) 会被劫持成
+ * 单参版本并抛错（本条曾导致「java.ajax 的相对 URL 永远保留原样」）。这里纯字符串拼装。
+ */
+function __yueduAbsolute(u, base) {
+  if (!u) return u;
+  if (/^[a-zA-Z][a-zA-Z0-9+.\-]*:/.test(u)) return u; // 已带协议
+  if (u.indexOf('//') === 0) {
+    var pm = base ? /^([a-zA-Z][a-zA-Z0-9+.\-]*:)/.exec(base) : null;
+    return pm ? pm[1] + u : u;
+  }
+  if (!base) return u;
+  var bm = /^([a-zA-Z][a-zA-Z0-9+.\-]*:\/\/[^\/?#]*)([^?#]*)/.exec(base);
+  if (!bm) return u; // base 本身不是绝对 URL（如 file: 以外的怪值）→ 原样返回
+  if (u.charAt(0) === '/') return bm[1] + u;
+  var dir = (bm[2] || '/').replace(/[^\/]*$/, '');
+  return bm[1] + dir + u.replace(/^\.\//, '');
+}
+
+/** UrlOption → 请求三元组（method / body / headers），对齐 Legado UrlOption 的取值语义 */
+function __yueduOptionRequest(option, fallbackMethod, fallbackBody, fallbackHeaders) {
+  var method = fallbackMethod || 'GET';
+  var body = fallbackBody;
+  var headers = {};
+  if (fallbackHeaders && typeof fallbackHeaders === 'object') {
+    for (var k in fallbackHeaders) {
+      if (fallbackHeaders[k] != null) headers[k] = String(fallbackHeaders[k]);
+    }
+  }
+  if (option && typeof option === 'object') {
+    if (option.method != null && String(option.method) !== '') {
+      var mm = String(option.method).toUpperCase();
+      method = mm === 'POST' ? 'POST' : mm === 'HEAD' ? 'HEAD' : 'GET';
+    }
+    if (option.headers != null) {
+      var hs = option.headers;
+      // Legado：headers 既接受 Map<String,String>，也接受 [[k,v],…] 形态
+      if (Array.isArray(hs)) {
+        hs.forEach(function (pair) {
+          if (Array.isArray(pair) && pair.length >= 2 && pair[0] != null) headers[String(pair[0])] = String(pair[1]);
+        });
+      } else if (typeof hs === 'object') {
+        for (var hk in hs) if (hs[hk] != null) headers[hk] = String(hs[hk]);
+      }
+    }
+    if (option.body != null) {
+      // Legado getBody()：String 原样；对象/数组 → JSON 序列化（setBody 已把 JSON 串转成对象）
+      body = typeof option.body === 'string' ? option.body : JSON.stringify(option.body);
+    }
+  }
+  return { method: method, body: body, headers: headers };
+}
+`;
+
+/** 宿主侧（L1）：把源码编译成可直接调用的两个函数 */
+const compiled = ((): {
+  prepare: (raw: string) => PreparedUrl;
+  toRequest: (
+    option: UrlOptionLike | null,
+    fallbackMethod?: string,
+    fallbackBody?: string,
+    fallbackHeaders?: Record<string, unknown>,
+  ) => { method: 'GET' | 'POST' | 'HEAD'; body?: string; headers: Record<string, string> };
+} => {
+  try {
+    // Function 体是非严格作用域 → 内部 eval 能把全局绑定（page/baseUrl/…）解析到 globalThis
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const factory = new Function(
+      `${URL_PREP_SOURCE}; return { prepare: __yueduPrepareUrl, toRequest: __yueduOptionRequest };`,
+    ) as () => {
+      prepare: (raw: string) => PreparedUrl;
+      toRequest: (
+        option: UrlOptionLike | null,
+        fallbackMethod?: string,
+        fallbackBody?: string,
+        fallbackHeaders?: Record<string, unknown>,
+      ) => { method: 'GET' | 'POST' | 'HEAD'; body?: string; headers: Record<string, string> };
+    };
+    return factory();
+  } catch {
+    return {
+      prepare: (raw: string) => ({ url: String(raw ?? '').trim(), option: null }),
+      toRequest: (_o, fallbackMethod, fallbackBody, fallbackHeaders) => ({
+        method: (fallbackMethod as 'GET' | 'POST' | 'HEAD') ?? 'GET',
+        body: fallbackBody,
+        headers: Object.fromEntries(
+          Object.entries(fallbackHeaders ?? {}).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]),
+        ),
+      }),
+    };
+  }
+})();
+
+/** 解析 URL（含 `,{options}` 尾巴、`{{}}` 与 `<1,2,3>`） */
+export function prepareUrl(raw: string): PreparedUrl {
+  return compiled.prepare(raw);
+}
+
+/** 纯 TS 版：把 URL 拆成「主体 + 选项」（不含 `{{}}`/页码，供宿主非脚本路径复用） */
+export function splitUrlOptions(raw: string): { url: string; option: UrlOptionLike | null } {
+  const s = String(raw ?? '');
+  const m = /\s*,\s*(?=\{)/.exec(s);
+  if (!m) return { url: s.trim(), option: null };
+  const url = s.slice(0, m.index).trim();
+  const optStr = s.slice(m.index + m[0].length).trim();
+  try {
+    return { url, option: JSON.parse(optStr) as UrlOptionLike };
+  } catch {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const o = new Function(`return (${optStr})`)() as UrlOptionLike;
+      return { url, option: o && typeof o === 'object' ? o : null };
+    } catch {
+      return { url, option: null };
+    }
+  }
+}
+
+/** 组装一次请求：解析 URL → 选项覆盖 method/body/headers */
+export function prepareRequest(
+  raw: string,
+  fallback: { method?: 'GET' | 'POST' | 'HEAD'; body?: string; headers?: Record<string, unknown> } = {},
+): PreparedRequest {
+  const parsed = prepareUrl(raw);
+  const req = compiled.toRequest(parsed.option, fallback.method, fallback.body, fallback.headers);
+  return { url: parsed.url, method: req.method, body: req.body, headers: req.headers, option: parsed.option };
+}

@@ -1,0 +1,54 @@
+{
+  "bookSourceComment": "",
+  "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+  "bookSourceName": "⚡📂33文学",
+  "bookSourceType": 0,
+  "bookSourceUrl": "http://z.303wx.com/",
+  "customButton": false,
+  "customOrder": 192,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "青春::/sort/1_{{page}}.html\n古代::/sort/2_{{page}}.html\n穿越::/sort/3_{{page}}.html\n百合::/sort/4_{{page}}.html\n现代::/sort/5_{{page}}.html\n虐心::/sort/6_{{page}}.html\n美文::/sort/7_{{page}}.html",
+  "lastUpdateTime": 1784645815085,
+  "respondTime": 52,
+  "ruleBookInfo": {
+    "author": ".catalogyfw_author@text",
+    "coverUrl": "img@src",
+    "intro": ".catalogyfw_intor@text##全文免费阅读.*免费阅读。|本书简介：##",
+    "kind": ".s1@text&&.s2@text&&",
+    "lastChapter": ".catalogyfw_newest a@text&&.catalogyfw_updatetime@text##更新：",
+    "name": ".catalogyfw_info_right h3@text"
+  },
+  "ruleContent": {
+    "content": ".chapter_content@textNodes##",
+    "nextContentUrl": "text.下一页@href",
+    "replaceRegex": "##【请收藏 303文学 303wx.com】|.*www.303wx.com.*|您现在阅读的是##"
+  },
+  "ruleExplore": {
+    "author": "tag.a.2@text",
+    "bookList": ".sortyfw_box_list",
+    "bookUrl": "tag.a.1@href",
+    "coverUrl": "img@src",
+    "intro": ".newbook_intor@text",
+    "kind": ".s1@text",
+    "name": "tag.a.1@text"
+  },
+  "ruleSearch": {
+    "author": ".newbook_author a@text",
+    "bookList": ".sort_box_list",
+    "bookUrl": "tag.a.0@href",
+    "coverUrl": "img@src",
+    "intro": ".newbook_intor@text",
+    "name": ".newbook_title a@text"
+  },
+  "ruleToc": {
+    "chapterList": ".catalogyfw_list ul li",
+    "chapterName": "a@text",
+    "chapterUrl": "a@href",
+    "nextTocUrl": "option@value||text.下一页@href"
+  },
+  "searchUrl": "/search.php,{\n  \"body\": \"searchkey={{key}}\",\n  \"charset\": \"GBK\",\n  \"method\": \"POST\"\n}",
+  "weight": 39
+}

@@ -1,0 +1,16 @@
+{
+  "articleStyle": 0,
+  "customOrder": -10098333,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "header": "{\n    'User-Agent': 'Mozilla/5.0 (Linux; Android 11; Pixel 3 XL Build/RQ3A.211001.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/102.0.4988.0 Mobile Safari/537.36 SearchCraft/3.9.2 (Baidu; P1 11) '\n}",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "singleUrl": true,
+  "sortUrl": "",
+  "sourceGroup": "论坛",
+  "sourceIcon": "https://legado.cn/template/comiis_app/pic/icon114.png",
+  "sourceName": "阅读论坛",
+  "sourceUrl": "https://legado.cn/forum.php?mod=guide&view=hot&mobile=2"
+}

@@ -1,0 +1,102 @@
+/**
+ * 规则解析引擎 —— 类型层
+ *
+ * 复刻 Legado `AnalyzeRule` / `SourceRule` 的运行时数据模型。
+ * 全部对照 /f/legado/.../analyzeRule/ 源码，不靠猜测。
+ */
+
+import type { VariableStore } from '../contract/engine';
+
+/** 选择器模式（对齐 Legado `AnalyzeRule.Mode`；'Get' 对齐其 getRuleType 段） */
+export type RuleMode = 'XPath' | 'Json' | 'Default' | 'Js' | 'Regex' | 'WebJs' | 'Get';
+
+/**
+ * 一次解析的运行态值。
+ * Legado 里 running result 可能是 Node / Element / JSON 对象 / 字符串 / 列表，
+ * 这里用联合类型显式表达，避免 any 满天飞。
+ */
+export type RuleValue =
+  | { type: 'nodes'; nodes: Node[] }
+  | { type: 'json'; value: unknown }
+  | { type: 'string'; value: string }
+  | { type: 'null' };
+
+/** JS 表达式求值器：可同步（L1 进程内）或异步（L4 worker 池）——调用方一律 await */
+export interface JsEvaluator {
+  (
+    code: string,
+    bindings: Record<string, unknown>,
+  ): unknown | Promise<unknown>;
+}
+
+/** 解析环境：每次请求注入一次 */
+/**
+ * 宿主 → worker 的**描述符键**（worker 侧 `__yueduPrepareBindings` 消费）。
+ *
+ * 背景：worker 的 bindings 必须可结构化克隆，而 `source`（Proxy + 方法）与 `infoMap`
+ * （Proxy over Map）都不可克隆 → 过去含 `java.ajax` 的脚本只能留在 L1，而 L1 的
+ * `execFileSync` 会**同步阻塞事件循环**（实测并发 2→10 时正文通过率 27%→4%）。
+ * 改为传纯快照，worker 内重建成 RPC 活对象，脚本的同步语义不变而主线程解放。
+ */
+export const SOURCE_FIELDS_KEY = '__yueduSourceFields';
+/** book / chapter / rssArticle 实体字段快照（同 source：`entityStub` 是函数型 Proxy，不可克隆） */
+export const BOOK_FIELDS_KEY = '__yueduBookFields';
+export const CHAPTER_FIELDS_KEY = '__yueduChapterFields';
+export const RSS_FIELDS_KEY = '__yueduRssFields';
+export const INFOMAP_ENTRIES_KEY = '__yueduInfoMapEntries';
+/** 只给宿主用的原始 infoMap（Map 实例不可克隆，不进 worker，只用来服务 worker 的写入 RPC） */
+export const INFOMAP_RAW_KEY = '__yueduInfoMapRaw';
+
+export interface AnalyzeEnv {
+  baseUrl?: string;
+  /** @put / @get / {{}} 的变量作用域（简化版单一作用域） */
+  variables: VariableStore;
+  /** <js> / {{}} 求值器 */
+  jsEval: JsEvaluator;
+  /** URL 绝对化（href/src 用），不传则原样返回 */
+  toAbsolute?: (url: string) => string;
+  /**
+   * java 桥扩展点（AnalyzeRule 实例注入 ruleApi：getElements/getStringList/setContent…）。
+   * java Proxy 的 fallback 在查完自身桩后查这里——Legado `bindings["java"] = this` 的等价实现。
+   */
+  javaExtra?: Record<string, unknown>;
+  /** 同步 JS 求值器（java.getElements 等同步规则桥专用：L1 进程内，无 worker） */
+  jsEvalSync?: JsEvaluator;
+  /** 实体数据：book/chapter 桩的真实字段（bookUrl/name/author 等，引擎在 detail/toc/content 阶段注入） */
+  bookData?: Record<string, unknown>;
+  chapterData?: Record<string, unknown>;
+  /**
+   * 源实体（Legado `bindings["source"] = source`，AnalyzeRule.kt:898）——
+   * 源脚本常写 source.bookSourceUrl / source.loginUrl / source.getKey()。
+   */
+  sourceData?: Record<string, unknown>;
+  /**
+   * `sourceData` 的**可结构化克隆字段快照**（只含原始值，丢掉方法）。
+   *
+   * 用途：worker 池执行脚本时，`sourceData` 是 Proxy/含方法 → 不可跨 postMessage。
+   * 引擎把它压成纯字段快照，worker 侧据 `__yueduSourceFields` 重建出「方法齐全、
+   * 读写经 RPC 回流宿主」的等价 source（见 `sandbox/worker-pool.ts` 的 __yueduPrepareBindings）。
+   * 这样「会发同步 HTTP 的脚本」才能离开 L1（L1 的 execFileSync 会阻塞事件循环）。
+   */
+  sourceFields?: Record<string, unknown>;
+  /**
+   * 目录是否来自详情页（Legado `bindings["fromBookInfo"]`，AnalyzeRule.kt:907）。
+   * 影响 preUpdateJs 里的 refreshTocUrl（同页已加载 → 跳过重复加载）。
+   */
+  fromBookInfo?: boolean;
+}
+
+/** 单条 SourceRule（对齐 Legado 内部类 SourceRule 的关键字段） */
+export interface CompiledRule {
+  mode: RuleMode;
+  /** 去掉 @put / 解析 {{}} 之前的原始 rule 文本 */
+  rawRule: string;
+  /** @put:{...} 收集到的变量（key → 待求值的规则串） */
+  putMap: Record<string, string>;
+  /** ## 三段清洗：replaceRegex */
+  replaceRegex: string;
+  /** ## 三段清洗：replacement */
+  replacement: string;
+  /** ## 四段：仅替换首个匹配 */
+  replaceFirst: boolean;
+}

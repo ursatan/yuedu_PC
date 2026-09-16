@@ -1,0 +1,55 @@
+{
+  "bookSourceName": "爱丽丝书屋",
+  "bookSourceGroup": "成人小说",
+  "bookSourceUrl": "https://www.alicesw.com",
+  "bookSourceType": 0,
+  "bookUrlPattern": "https?://www\\.alicesw\\.com/novel/\\d+\\.html",
+  "searchUrl": "https://www.alicesw.com/search.html?q={{key}}",
+  "exploreUrl": "乱伦::https://www.alicesw.com/lists/65.html\n都市::https://www.alicesw.com/lists/64.html\n玄幻::https://www.alicesw.com/lists/62.html\n校园::https://www.alicesw.com/lists/61.html\n同人::https://www.alicesw.com/lists/73.html\n系统::https://www.alicesw.com/lists/69.html\n穿越::https://www.alicesw.com/lists/70.html\n重口::https://www.alicesw.com/lists/21.html\nNTR::https://www.alicesw.com/lists/54.html\n调教::https://www.alicesw.com/lists/58.html",
+  "ruleSearch": {
+    "bookList": "h2 a, li:has(a), .novel-item",
+    "name": "a@text",
+    "author": "作者：@text|作者：(.*?)\\s",
+    "coverUrl": "img@src||https://www.alicesw.com/favicon.ico",
+    "kind": "字数：@text|分类：@text",
+    "intro": "@text",
+    "lastChapter": "",
+    "bookUrl": "a@href"
+  },
+  "ruleExplore": {
+    "bookList": "table tr, tbody tr, li:has(a[href*='/novel/']), .list-item",
+    "name": "a@text",
+    "author": "作者@text",
+    "coverUrl": "img@src||https://www.alicesw.com/favicon.ico",
+    "kind": "",
+    "intro": "@text",
+    "lastChapter": "最新章节@text",
+    "bookUrl": "a@href"
+  },
+  "ruleBookInfo": {
+    "name": "h1@text",
+    "author": "作 者：@text|作者：(.*?)\\s",
+    "kind": "分 类：@text",
+    "intro": "内容简介：@text|简介@text",
+    "coverUrl": "img@src||https://www.alicesw.com/favicon.ico",
+    "lastChapter": "最新章节：@text"
+  },
+  "ruleToc": {
+    "chapterList": "#chapters a, .chapter-list a, .list a",
+    "chapterName": "a@text",
+    "chapterUrl": "a@href"
+  },
+  "ruleContent": {
+    "content": "#content@html|article@html|div.content@html|.chapter-content@html",
+    "nextUrl": "下一章@href|下一页@href",
+    "replaceRegex": {
+      "0": "\\s+阅读更多请访问.*",
+      "1": "爱丽丝书屋.*",
+      "2": "本书由网友上传.*",
+      "3": "所有小说中出现的人物均为18岁以上的成人.*"
+    }
+  },
+  "httpUserAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+  "weight": 100,
+  "lastUpdateTime": "1783933338604"
+}

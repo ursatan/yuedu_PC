@@ -1,0 +1,40 @@
+{
+  "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+  "bookSourceName": "⚡📂笔尖中文",
+  "bookSourceType": 0,
+  "bookSourceUrl": "http://www.badaoge.org",
+  "customButton": false,
+  "customOrder": 287,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": false,
+  "eventListener": false,
+  "lastUpdateTime": 1780935226355,
+  "respondTime": 1384,
+  "ruleBookInfo": {
+    "author": "id.info@tag.p.0@text",
+    "intro": "id.intro@tag.p@text##(作者：.+所写的.+无弹窗免费全文阅读为转载作品,章节由网友发布。|推荐地址：http://www.badaoge.org/book/.+)",
+    "kind": "class.con_top@tag.a.2@text",
+    "lastChapter": "id.list@tag.dd.0@text",
+    "name": "id.info@tag.h1@text"
+  },
+  "ruleContent": {
+    "content": "id.content@html##(最新网址：www.badaoge.org|请记住本书首发域名：www.badaoge.org。笔尖中文手机版阅读网址：m.badaoge.org|http://www.badaoge.org/book/.+.html)",
+    "imageStyle": "0"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": "tag.span@text",
+    "bookList": "id.hotcontent@class.item",
+    "bookUrl": "class.image@tag.a@href",
+    "coverUrl": "tag.img.0@src",
+    "name": "tag.a.1@text"
+  },
+  "ruleToc": {
+    "chapterList": "id.list@tag.dd!0:1:2:3:4:5:6:7:8:9",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href"
+  },
+  "searchUrl": "/modules/article/search.php,{'body':'searchkey={{key}}','method':'POST'}",
+  "weight": 0
+}

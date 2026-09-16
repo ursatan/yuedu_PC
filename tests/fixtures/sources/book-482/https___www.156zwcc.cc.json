@@ -1,0 +1,54 @@
+{
+ "bookSourceComment": "",
+ "bookSourceGroup": "通常书源 📂",
+ "bookSourceName": "📂基本中文",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.156zwcc.cc",
+ "bookUrlPattern": "",
+ "concurrentRate": "",
+ "customButton": false,
+ "customOrder": 427,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": false,
+ "eventListener": false,
+ "exploreUrl": "",
+ "header": "{\n\t\"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0.5938.92 Safari/537.36\",\n\t\"Referer\": \"https://www.156zwcc.cc/\"\n}",
+ "jsLib": "",
+ "lastUpdateTime": 1732976123801,
+ "loginCheckJs": "",
+ "loginUi": "",
+ "loginUrl": "{\n  \"url\": \"\"\n}",
+ "respondTime": 4917,
+ "ruleBookInfo": {
+  "coverUrl": "id.fmimg@img@src",
+  "intro": "id.intro@tag.p.0@textNodes",
+  "lastChapter": "id.list@tag.dd.0@a@text"
+ },
+ "ruleContent": {
+  "content": "#nr@html",
+  "imageDecode": "",
+  "imageStyle": "",
+  "payAction": "",
+  "sourceRegex": "",
+  "title": "",
+  "webJs": ""
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "class.s4@text",
+  "bookList": "class.l@li",
+  "bookUrl": "tag.a.0@href",
+  "kind": "class.s1@text##\\[|]",
+  "lastChapter": "class.s3@a@text",
+  "name": "class.s2@a@text"
+ },
+ "ruleToc": {
+  "chapterList": "id.list@dd@a",
+  "chapterName": "text",
+  "chapterUrl": "href##//www.##//m."
+ },
+ "searchUrl": "Search/{{key}}",
+ "variableComment": "",
+ "weight": 60
+}

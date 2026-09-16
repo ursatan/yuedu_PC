@@ -1,0 +1,22 @@
+{
+  "articleStyle": 1,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": ".module-items@a",
+  "ruleContent": ".module-info-introduction-content@p@html",
+  "ruleImage": "img@data-original||img@src",
+  "ruleLink": "a@href",
+  "ruleNextPage": "page",
+  "ruleTitle": "img@alt||.module-poster-item-info@text",
+  "singleUrl": false,
+  "sortUrl": "搜索::vodsearch/-------------.html?wd={{source.getVariable()}}\nCOS::artshow-516/page/{{page}}.html\n写真::artshow-517/page/{{page}}.html\n网红::artshow-518/page/{{page}}.html\n漫画::artshow-519/page/{{page}}.html\n插画::artshow-520.html\nCG::artdetail-6119.html",
+  "sourceComment": "https://all.baozouj8.icu/",
+  "sourceGroup": "图片",
+  "sourceIcon": "https://all.baozouj8.icu/images/headimg_dl.jpg",
+  "sourceName": "暴走",
+  "sourceUrl": "https://tianna.coshan.sbs/"
+}

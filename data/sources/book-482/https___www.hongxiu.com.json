@@ -1,0 +1,57 @@
+{
+ "bookSourceComment": "//error:发现失效",
+ "bookSourceGroup": "正版书源 🏷,校验失败",
+ "bookSourceName": "🏷红袖添香",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.hongxiu.com",
+ "customButton": false,
+ "customOrder": 148,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[{\"title\":\"现代言情\",\"url\":\"/category/30020_f1_f1_f1_f1_f1_0_{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}},{\"title\":\"古代言情\",\"url\":\"/category/30013_f1_f1_f1_f1_f1_0_{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}},{\"title\":\"浪漫青春\",\"url\":\"/category/30031_f1_f1_f1_f1_f1_0_{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}},{\"title\":\"玄幻言情\",\"url\":\"/category/30001_f1_f1_f1_f1_f1_0_{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}},{\"title\":\"仙侠奇缘\",\"url\":\"/category/30008_f1_f1_f1_f1_f1_0_{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}},{\"title\":\"悬疑恐怖\",\"url\":\"/category/30036_f1_f1_f1_f1_f1_0_{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}},{\"title\":\"科幻空间\",\"url\":\"/category/30042_f1_f1_f1_f1_f1_0_{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}},{\"title\":\"游戏竞技\",\"url\":\"/category/30050_f1_f1_f1_f1_f1_0_{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}},{\"title\":\"短篇小说\",\"url\":\"/category/30083_f1_f1_f1_f1_f1_0_{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}},{\"title\":\"轻小说\",\"url\":\"/category/30055_f1_f1_f1_f1_f1_0_{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}}]",
+ "lastUpdateTime": 1785476943381,
+ "loginUrl": "https://www.hongxiu.com/",
+ "respondTime": 52,
+ "ruleBookInfo": {
+  "author": "class.writer@tag.a@text##著",
+  "coverUrl": "id.bookImg@tag.img@src",
+  "intro": "class.intro@textNodes",
+  "kind": "class.tag@tag.i@text",
+  "lastChapter": "class.update@tag.a@text##更新至.",
+  "name": "class.book-info@tag.em.2@text",
+  "wordCount": "class.total@tag.span.0@text@js:result+'万字'"
+ },
+ "ruleContent": {
+  "content": "class.read-content@tag.p@text",
+  "imageStyle": "0"
+ },
+ "ruleExplore": {
+  "author": "class.default@tag.a@text",
+  "bookList": "class.right-book-list@tag.li",
+  "bookUrl": "class.book-info@tag.a@href",
+  "coverUrl": "class.book-img@tag.img@src",
+  "intro": "class.intro@textNodes",
+  "kind": "class.tag@tag.span.0@text&&class.tag@tag.span.1@text",
+  "name": "class.book-info@tag.a.0@text",
+  "wordCount": "class.tag@tag.span.2@text"
+ },
+ "ruleSearch": {
+  "author": "class.author@tag.a.0@text",
+  "bookList": "id.result-list@tag.li",
+  "bookUrl": "tag.a@href",
+  "coverUrl": "class.book-img-box@tag.img@src",
+  "intro": "class.intro@textNodes",
+  "kind": "class.author@tag.a.1@text&&class.author@tag.span@text&&class.update@tag.span@text##\\s.*",
+  "lastChapter": "class.update@tag.a@text##最新更新.",
+  "name": "class.book-mid-info@tag.a.0@text"
+ },
+ "ruleToc": {
+  "chapterList": "class.volume@tag.ul@tag.li",
+  "chapterName": "tag.a@text",
+  "chapterUrl": "tag.a@href"
+ },
+ "searchUrl": "search?kw={{key}}&pageNum={{page}}",
+ "weight": 0
+}

@@ -1,0 +1,19 @@
+{
+  "articleStyle": 0,
+  "customOrder": -24366,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": "//entry",
+  "ruleDescription": "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0\">\n<title>{{//title/text()}}</title>\n{{//content /text()}}",
+  "ruleLink": "/link@href",
+  "ruleNextPage": "page",
+  "rulePubDate": "//published/text()",
+  "ruleTitle": "//title/text()",
+  "singleUrl": false,
+  "sourceIcon": "http://www.ruanyifeng.com/favicon.ico",
+  "sourceName": "阮一峰的网络日志",
+  "sourceUrl": "http://www.ruanyifeng.com/blog/atom.xml"
+}

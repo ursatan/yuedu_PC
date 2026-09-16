@@ -1,0 +1,53 @@
+{
+ "bookSourceComment": "",
+ "bookSourceGroup": "通常书源 📂",
+ "bookSourceName": "📂第九中文网",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.d9zww.org",
+ "concurrentRate": "3",
+ "customButton": false,
+ "customOrder": 124,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[\n  {\n    \"title\": \"全部小说\",\n    \"url\": \"/category/0/{{page}}.html\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 1\n    }\n  },\n  {\n    \"title\": \"玄幻修真\",\n    \"url\": \"/category/1/{{page}}.html\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.4\n    }\n  },\n  {\n    \"title\": \"重生穿越\",\n    \"url\": \"/category/2/{{page}}.html\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.4\n    }\n  },\n  {\n    \"title\": \"都市小说\",\n    \"url\": \"/category/3/{{page}}.html\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.4\n    }\n  },\n  {\n    \"title\": \"军史小说\",\n    \"url\": \"/category/4/{{page}}.html\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.4\n    }\n  },\n  {\n    \"title\": \"网游小说\",\n    \"url\": \"/category/5/{{page}}.html\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.4\n    }\n  },\n  {\n    \"title\": \"科幻小说\",\n    \"url\": \"/category/6/{{page}}.html\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.4\n    }\n  },\n  {\n    \"title\": \"灵异小说\",\n    \"url\": \"/category/7/{{page}}.html\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.4\n    }\n  },\n  {\n    \"title\": \"言情小说\",\n    \"url\": \"/category/8/{{page}}.html\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.4\n    }\n  },\n  {\n    \"title\": \"其他小说\",\n    \"url\": \"/category/9/{{page}}.html\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.4\n    }\n  }\n]",
+ "header": "{\"User-Agent\":\"Mozilla/5.0 (Linux; U; Android 13; zh-Hans-CN; PFJM10 Build/TP1A.220905.001) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/135.0.4896.58 Quark/6.13.6.581 Mobile Safari/537.36\",\"Accept-Language\":\"zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7\"}",
+ "lastUpdateTime": 1785667781022,
+ "respondTime": 5185,
+ "ruleBookInfo": {
+  "author": "[property=\"og:novel:author\"]@content",
+  "coverUrl": "[property=\"og:image\"]@content##\\d+\\/(\\d+)\\.jpg##$1.jpg",
+  "intro": "[property=\"og:description\"]@content",
+  "kind": "[property~=category|status|update_time]@content",
+  "lastChapter": "[property~=las?test_chapter_name]@content",
+  "name": "[property=\"og:novel:book_name\"]@content",
+  "tocUrl": "{{baseUrl}}##$##1_desc.html"
+ },
+ "ruleContent": {
+  "content": "<js>\nvar bes = result.match(/PHA\\+[A-Za-z0-9+\\/]+={0,2}/g);\n//java.log(String(bes))\nif (!bes) {\n    var ml = java.webView(null,baseUrl,null);\n    var txt = java.getString(\"#txt@html\");\n    java.longToast(\"正文解密失败，转为webView动态加载。\");\n} else {\nvar result = [];\nfor (var i = 0; i < bes.length; i++) {\n    // 遍历数组，使用阅读内置Base64解码方法\n    var bsej = java.base64Decode(bes[i]);\n    var txtt = String(bsej);\n    result.push(txtt);\n      }\n\tvar txt = result.join('\\n');\n}\ntxt;\n</js>",
+  "nextContentUrl": "[rel$=prefetch].1@href\n@js:\nvar next=/_\\d+\\.html/.test(result) ? result : '';\nnext;"
+ },
+ "ruleExplore": {
+  "bookList": ".dv1@a",
+  "bookUrl": "href",
+  "coverUrl": "href##.*\\/(\\d+)\\/##/img/$1.jpg",
+  "intro": ".info@text",
+  "name": "h4@text"
+ },
+ "ruleSearch": {
+  "bookList": ".fmtj.0@a",
+  "bookUrl": "href",
+  "coverUrl": "img@data-original##\\d+\\/(\\d+)\\.jpg##$1.jpg",
+  "intro": ".info@text",
+  "name": "h4@text"
+ },
+ "ruleToc": {
+  "chapterList": "-.ph_list.0@.br-b-1@a",
+  "chapterName": "text",
+  "chapterUrl": "onclick##.*\\((.*)\\);##$1\n@js:\na=parseInt(baseUrl.match(/novel\\/(\\d+)\\//)[1])\nb=parseInt(a/1000)\nurl=\"/novel/\"+b+\"_\"+a+\"/\"+result+\".html\"",
+  "nextTocUrl": "option@value"
+ },
+ "searchUrl": "/search.html,{\n  \"body\": \"s={{key}}\",\n  \"method\": \"POST\"\n}",
+ "weight": 0
+}

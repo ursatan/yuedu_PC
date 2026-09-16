@@ -1,0 +1,47 @@
+{
+  "bookSourceComment": "by狼崽儿",
+  "bookSourceName": "🌟毒牙漫画",
+  "bookSourceType": 2,
+  "bookSourceUrl": "http://www.duya.cc",
+  "customOrder": 0,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "header": "{  \"User-Agent\": \"Mozilla/5.0 (Linux; Android 8.1.0; JKM-AL00b Build/HUAWEIJKM-AL00b; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/66.0.3359.126 MQQBrowser/6.2 TBS/044807 Mobile Safari/537.36\"}",
+  "lastUpdateTime": "1779885218015",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": "meta[property='og:novel:author']@content",
+    "coverUrl": "meta[property='og:image']@content",
+    "intro": "meta[property='og:description']@content",
+    "kind": "meta[property='og:novel:category']@content",
+    "name": "meta[property='og:novel:book_name']@content"
+  },
+  "ruleContent": {
+    "content": "img.lazy@data-original@js:result.split(String.fromCharCode(10)).filter(function(u){return u}).map(function(u){return '<img src=\\\"'+u+'\\\" >'}).join(String.fromCharCode(10))",
+    "imageStyle": "FULL"
+  },
+  "ruleExplore": {
+    "author": "",
+    "bookList": "",
+    "coverUrl": "",
+    "intro": "",
+    "kind": "",
+    "name": ""
+  },
+  "ruleSearch": {
+    "author": "div.nmain_cl_author@text",
+    "bookList": "div.nmain_cl li",
+    "bookUrl": "a@href",
+    "coverUrl": "img.lazyload@data-src",
+    "intro": "",
+    "name": "div.nmain_cl_tit@text"
+  },
+  "ruleToc": {
+    "chapterList": "ul[id='ncp3_ul'] li",
+    "chapterName": ".ncp3li_title@text",
+    "chapterUrl": "a@href"
+  },
+  "searchUrl": "{{(function(){var h=java.ajax('http://www.duya.cc/');var p=(h.match(/href=\\\"[/]([a-z0-9]+)\\\" class=\\\"search\\\"/)||[,'f51'])[1];var s=Date.now();while(Date.now()-s<2000){};return 'http://www.duya.cc/'+p+'?searchkey='+java.encodeURI(key)+',{\\\"webView\\\":true}'})()}}",
+  "weight": 0
+}

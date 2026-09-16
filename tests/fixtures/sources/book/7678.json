@@ -1,0 +1,32 @@
+{
+  "bookSourceUrl": "https://m.zjrtqs.com",
+  "bookSourceName": "燃文小说",
+  "bookSourceGroup": "小说",
+  "bookSourceType": 0,
+  "loginUrl": "",
+  "ruleSearch": {
+    "list": "css: article",
+    "name": "css: .title",
+    "author": "css: p:nth-child(2)",
+    "cover": "css: div.image img@src",
+    "detail": "css: div.image a@href",
+    "intro": "css: .intro"
+  },
+  "ruleBookInfo": {
+    "name": "css: .info .title",
+    "author": "css: .info p:nth-child(2)",
+    "cover": "css: .image img@src",
+    "intro": "css: .introbar"
+  },
+  "ruleToc": {
+    "list": "css: .chapter li a",
+    "name": "text",
+    "url": "@href",
+    "next": "css: .listpage .right a@href"
+  },
+  "ruleContent": {
+    "content": "css: #text p",
+    "next": "css: .pagebar a:nth-child(4)@href"
+  },
+  "lastUpdateTime": "1786091900268"
+}

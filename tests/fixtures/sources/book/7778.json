@@ -1,0 +1,49 @@
+{
+  "bookSourceGroup": "小说",
+  "bookSourceName": "久久小说网",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.aijjxs.com",
+  "bookUrlPattern": "https://www\\.aijjxs\\.com/txt/\\d+\\.html",
+  "customButton": false,
+  "customOrder": 0,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "穿越::https://www.aijjxs.com/txt/chuanyue/index_{{page}}.html\n重生::https://www.aijjxs.com/txt/chongshengxiaoshuo/index_{{page}}.html\n古代架空::https://www.aijjxs.com/txt/lsjs/index_{{page}}.html\n现代言情::https://www.aijjxs.com/txt/young/index_{{page}}.html\n总裁豪门::https://www.aijjxs.com/txt/qinggan/index_{{page}}.html\n仙侠幻想::https://www.aijjxs.com/txt/wuxia/index_{{page}}.html\n同人衍生::https://www.aijjxs.com/txt/tongrenxiaoshuo/index_{{page}}.html\n无限流::https://www.aijjxs.com/txt/wuxianliu/index_{{page}}.html\n耽于纯美::https://www.aijjxs.com/txt/dmtr/index_{{page}}.html\n玄幻魔法::https://www.aijjxs.com/txt/xuanhuan/index_{{page}}.html\n都市异能::https://www.aijjxs.com/txt/dushi/index_{{page}}.html\n历史军事::https://www.aijjxs.com/txt/tiexue/index_{{page}}.html\n网游小说::https://www.aijjxs.com/txt/juben/index_{{page}}.html\n惊悚悬疑::https://www.aijjxs.com/txt/kongbu/index_{{page}}.html\n文学名著::https://www.aijjxs.com/txt/gdmz/index_{{page}}.html",
+  "header": "{\"User-Agent\":\"Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36\"}",
+  "lastUpdateTime": "1788232204348",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": ".kv a@text",
+    "coverUrl": ".pic img@src",
+    "intro": ".intro-panel .desc@text",
+    "kind": ".kv p:contains(分类)@text##.*：",
+    "name": "article.panel h3@text##《|》",
+    "tocUrl": "a:contains(在线阅读)@href"
+  },
+  "ruleContent": {
+    "content": "#view_content_txt@html"
+  },
+  "ruleExplore": {
+    "author": "span.mainGreen a@text",
+    "bookList": "div.listbg",
+    "bookUrl": "span.title a@href",
+    "coverUrl": "a.img img@src",
+    "intro": "div[style]:eq(0)@text",
+    "name": "span.title a@text"
+  },
+  "ruleSearch": {
+    "author": "@text##.*作者：",
+    "bookList": "div.searchTopic",
+    "bookUrl": "a.searchtitle@href",
+    "name": "a.searchtitle@text"
+  },
+  "ruleToc": {
+    "chapterList": "ul.chapter-list li a",
+    "chapterName": "@text",
+    "chapterUrl": "@href"
+  },
+  "searchUrl": "https://www.aijjxs.com/e/search/index.php,{\"method\":\"POST\",\"body\":\"keyboard={{key}}&show=title,writer\"}",
+  "weight": 0
+}

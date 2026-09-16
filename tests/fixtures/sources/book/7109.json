@@ -1,0 +1,44 @@
+{
+  "bookSourceComment": "微山书院 337939",
+  "bookSourceGroup": "自制",
+  "bookSourceName": "微山书院",
+  "bookSourceType": 0,
+  "bookSourceUrl": "http://www.337939.com",
+  "bookUrlPattern": "https?://www\\.337939\\.com/book/\\d+/?",
+  "customOrder": 0,
+  "enabled": true,
+  "enabledExplore": false,
+  "exploreUrl": "",
+  "header": "{\n  \"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36\",\n  \"Referer\": \"http://www.337939.com/\"\n}",
+  "lastUpdateTime": "1775227523244",
+  "loginUrl": "",
+  "ruleBookInfo": {
+    "name": "@css:[property=og:novel:book_name]@content",
+    "author": "@css:[property=og:novel:author]@content",
+    "kind": "@css:[property=og:novel:category]@content",
+    "lastChapter": "@css:[property=og:novel:lastest_chapter_name]@content",
+    "coverUrl": "@css:[property=og:image]@content",
+    "intro": "@css:.bookinfo .bookintro@text##《[^》]+》是[^。]+。##",
+    "tocUrl": "<js>baseUrl</js>"
+  },
+  "ruleContent": {
+    "content": "@css:#rtext@html##<a[^>]*>↑返回顶部↑</a>##",
+    "nextContentUrl": "@css:#linkNext@href##.*/read/\\d+/\\d+_\\d+\\.html##$0###"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "bookList": "@css:.bookbox",
+    "name": "@css:.bookname a@text",
+    "author": "@css:.bookinfo .author.0@text##作者：##",
+    "lastChapter": "@css:.bookinfo .cat a@text",
+    "intro": "@css:.bookinfo .update@text##^简介：\\s*##",
+    "bookUrl": "@css:.bookname a@href"
+  },
+  "ruleToc": {
+    "chapterList": "@css:#list-chapterAll dd",
+    "chapterName": "@css:a@text",
+    "chapterUrl": "@css:a@href"
+  },
+  "searchUrl": "http://www.337939.com/search/,{\n  \"method\": \"POST\",\n  \"body\": \"searchkey={{encodeURIComponent(key)}}&searchtype=all\",\n  \"headers\": {\n    \"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36\",\n    \"Referer\": \"http://www.337939.com/\",\n    \"Content-Type\": \"application/x-www-form-urlencoded\"\n  }\n}",
+  "weight": 0
+}

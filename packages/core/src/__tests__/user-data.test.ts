@@ -1,0 +1,239 @@
+/**
+ * 用户数据契约回归测试（Phase 1.1）。
+ *
+ * 目的有二：
+ * 1. **锁住「字段数量」** —— 契约要求逐条对照 `F:\legado` 实体，字段数是硬指标
+ *    （历史上出过 BookSource 38/33、RssSource 40/45 的估算错误）。
+ *    将来有人多写/少写一个字段，这里会红。
+ * 2. **锁住「默认值」** —— 默认值全部来自 Legado 源码，改动即破坏兼容。
+ *
+ * 若某条断言失败，**先回去核对 Legado 源文件**，不要顺手改断言。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  BOOK_TYPE_ALL,
+  BOOK_TYPE_ALL_LOCAL,
+  BookGroupId,
+  BookType,
+  ChineseConvertType,
+  LOCAL_TAG,
+  REPLACE_RULE_ORDER_DEFAULT,
+  UNKNOWN_TITLE_LENGTH,
+  WEBDAV_TAG,
+  displayCover,
+  displayIntro,
+  emptyBookReadConfig,
+  emptyGlobalReaderPrefs,
+  emptyShelfBook,
+  emptyShelfChapter,
+  highlightBodyPos,
+  isBookType,
+  replaceRuleTimeout,
+  toReadProgress,
+  unreadChapterNum,
+} from '../contract/user-data';
+
+/* ---------------- 字段数量（对应 Legado 实体的持久化字段数） ---------------- */
+
+test('契约字段数：与 Legado 实体逐条一致', () => {
+  // Book.kt:43-129 —— 34 个持久化字段（不含 @Ignore/@IgnoredOnParcel 的 infoHtml/tocHtml/downloadUrls 等）
+  assert.equal(Object.keys(emptyShelfBook()).length, 34, 'ShelfBook');
+  // Book.ReadConfig（Book.kt:494-513）—— 19 个字段
+  assert.equal(Object.keys(emptyBookReadConfig()).length, 19, 'BookReadConfig');
+  // BookChapter.kt:43-59 —— 17 个字段
+  assert.equal(Object.keys(emptyShelfChapter()).length, 17, 'ShelfChapter');
+  // AppConfig/ReadBookConfig 全局项 —— 8 项（只收录有源码证据的）
+  assert.equal(Object.keys(emptyGlobalReaderPrefs()).length, 8, 'GlobalReaderPrefs');
+});
+
+/* ---------------- BookType 位掩码（BookType.kt:14-54） ---------------- */
+
+test('BookType 位值与 Legado 一致', () => {
+  assert.equal(BookType.video, 4);
+  assert.equal(BookType.text, 8);
+  assert.equal(BookType.updateError, 16);
+  assert.equal(BookType.audio, 32);
+  assert.equal(BookType.image, 64);
+  assert.equal(BookType.webFile, 128);
+  assert.equal(BookType.local, 256);
+  assert.equal(BookType.archive, 512);
+  assert.equal(BookType.notShelf, 1024);
+  // allBookType = video | text | image | audio | webFile = 4+8+64+32+128 = 236
+  assert.equal(BOOK_TYPE_ALL, 236);
+  assert.equal(BOOK_TYPE_ALL_LOCAL, 236 + 256);
+  assert.equal(LOCAL_TAG, 'loc_book');
+  assert.equal(WEBDAV_TAG, 'webDav::');
+});
+
+test('isBookType 是位掩码判定（DAO 用 `type & :type > 0`）', () => {
+  const t = BookType.video | BookType.audio;
+  assert.equal(isBookType(t, BookType.video), true);
+  assert.equal(isBookType(t, BookType.audio), true);
+  assert.equal(isBookType(t, BookType.text), false);
+  assert.equal(isBookType(t, BookType.local), false);
+});
+
+/* ---------------- ShelfBook 默认值（Book.kt） ---------------- */
+
+test('emptyShelfBook：默认值与 Book.kt 的 @ColumnInfo default 一致', () => {
+  const now = 1_700_000_000_000;
+  const b = emptyShelfBook(now);
+  assert.equal(b.bookUrl, '', 'bookUrl 是主键，默认空串');
+  assert.equal(b.origin, LOCAL_TAG, 'origin 默认 BookType.localTag（是"本地书"而不是空串）');
+  assert.equal(b.type, BookType.text, 'type 默认 BookType.text(8)（SQL 列默认 "0" 是历史遗留）');
+  assert.equal(b.group, 0);
+  assert.equal(b.canUpdate, true);
+  assert.equal(b.totalChapterNum, 0);
+  assert.equal(b.durChapterIndex, 0);
+  assert.equal(b.durVolumeIndex, 0, 'durVolumeIndex 默认 0');
+  assert.equal(b.chapterInVolumeIndex, 0, 'chapterInVolumeIndex 默认 0');
+  assert.equal(b.durChapterPos, 0);
+  assert.equal(b.syncTime, 0, 'syncTime 默认 0（唯一不用当前时间的时间字段）');
+  assert.equal(b.readConfig, null, 'readConfig 默认 null，读时惰性初始化');
+  // 三个时间字段默认取当前时间 → 用注入值保证可测试
+  assert.equal(b.latestChapterTime, now);
+  assert.equal(b.lastCheckTime, now);
+  assert.equal(b.durChapterTime, now);
+  // 需要「空」的字段确实是 null 而不是 ''
+  for (const k of ['kind', 'customTag', 'coverUrl', 'customCoverUrl', 'intro', 'customIntro', 'charset', 'latestChapterTitle', 'durChapterTitle', 'wordCount', 'variable', 'persistedCoverUrl'] as const) {
+    assert.equal(b[k], null, `${k} 应为 null（Kotlin 侧是可空类型）`);
+  }
+});
+
+test('ShelfBook 的 null 语义与空串语义不能混（Kotlin `String?` vs `String`）', () => {
+  const b = emptyShelfBook(0);
+  // 不可空字段是 ''，可空字段是 null —— 这是 Legado 的原始区分，别统一成一种
+  assert.equal(typeof b.name, 'string');
+  assert.equal(b.name, '');
+  assert.equal(b.coverUrl, null);
+});
+
+/* ---------------- BookReadConfig 默认值（Book.kt:494-513） ---------------- */
+
+test('emptyBookReadConfig：默认值与 ReadConfig 主构造器一致', () => {
+  const c = emptyBookReadConfig();
+  assert.equal(c.reverseToc, false);
+  assert.equal(c.tocExpanded, true);
+  assert.equal(c.pageAnim, null);
+  assert.equal(c.reSegment, false);
+  assert.equal(c.imageStyle, null);
+  assert.equal(c.useReplaceRule, null, 'null = 跟随全局 replaceEnableDefault');
+  assert.equal(c.delTag, 0);
+  assert.equal(c.ttsEngine, null);
+  assert.equal(c.splitLongChapter, true);
+  assert.equal(c.readSimulating, false);
+  assert.equal(c.startDate, null);
+  assert.equal(c.startChapter, null);
+  assert.equal(c.dailyChapters, 3);
+  assert.equal(c.openCredits, 0);
+  assert.equal(c.closeCredits, 0);
+  assert.equal(c.playMode, 0);
+  assert.equal(c.playSpeed, 1.0);
+  assert.equal(c.useGlobalAudioSkip, false);
+  assert.deepEqual(c.manualReplaceRuleIds, []);
+});
+
+/* ---------------- ShelfChapter 默认值（BookChapter.kt:42-60） ---------------- */
+
+test('emptyShelfChapter：默认值 + 复合主键两个字段', () => {
+  const ch = emptyShelfChapter('https://b/1', 7);
+  assert.equal(ch.url, '', 'url 是复合主键之一');
+  assert.equal(ch.bookUrl, 'https://b/1', 'bookUrl 是复合主键之一');
+  assert.equal(ch.index, 7);
+  assert.equal(ch.isVolume, false);
+  assert.equal(ch.isVip, false);
+  assert.equal(ch.isPay, false);
+  assert.equal(ch.title, '');
+  assert.equal(ch.baseUrl, '');
+  for (const k of ['resourceUrl', 'tag', 'wordCount', 'start', 'end', 'startFragmentId', 'endFragmentId', 'variable', 'imgUrl'] as const) {
+    assert.equal(ch[k], null, `${k} 应为 null`);
+  }
+});
+
+/* ---------------- 派生逻辑（照抄 Legado 方法） ---------------- */
+
+test('displayCover 优先级：persistedCoverUrl > customCoverUrl > coverUrl', () => {
+  assert.equal(displayCover({ persistedCoverUrl: 'p', customCoverUrl: 'c', coverUrl: 's' }), 'p');
+  assert.equal(displayCover({ persistedCoverUrl: '', customCoverUrl: 'c', coverUrl: 's' }), 'c');
+  assert.equal(displayCover({ persistedCoverUrl: null, customCoverUrl: '', coverUrl: 's' }), 's');
+  assert.equal(displayCover({ persistedCoverUrl: null, customCoverUrl: null, coverUrl: null }), null);
+});
+
+test('displayIntro：customIntro 为空串时回落到 intro', () => {
+  assert.equal(displayIntro({ customIntro: '我的简介', intro: '源简介' }), '我的简介');
+  assert.equal(displayIntro({ customIntro: '', intro: '源简介' }), '源简介');
+  assert.equal(displayIntro({ customIntro: null, intro: '源简介' }), '源简介');
+});
+
+test('unreadChapterNum：clamp 到 0（Book.getUnreadChapterNum）', () => {
+  assert.equal(unreadChapterNum({ totalChapterNum: 100, durChapterIndex: 10 }), 89);
+  assert.equal(unreadChapterNum({ totalChapterNum: 10, durChapterIndex: 9 }), 0);
+  assert.equal(unreadChapterNum({ totalChapterNum: 10, durChapterIndex: 99 }), 0, '不能出现负数');
+});
+
+test('toReadProgress：从书架条目派生进度视图（BookProgress.kt:12-19）', () => {
+  const b = emptyShelfBook(1234);
+  b.name = '书名';
+  b.author = '作者';
+  b.durChapterIndex = 5;
+  b.durChapterPos = 100;
+  b.durChapterTitle = '第五章';
+  assert.deepEqual(toReadProgress(b), {
+    name: '书名',
+    author: '作者',
+    durChapterIndex: 5,
+    durChapterPos: 100,
+    durChapterTime: 1234,
+    durChapterTitle: '第五章',
+  });
+});
+
+/* ---------------- 其它实体的常量/工具 ---------------- */
+
+test('ReplaceRule：默认超时 3000ms，≤0 时回落到 3000', () => {
+  assert.equal(replaceRuleTimeout({ timeoutMillisecond: 5000 }), 5000);
+  assert.equal(replaceRuleTimeout({ timeoutMillisecond: 0 }), 3000);
+  assert.equal(replaceRuleTimeout({ timeoutMillisecond: -1 }), 3000);
+  assert.equal(REPLACE_RULE_ORDER_DEFAULT, -2147483648, 'Int.MIN_VALUE');
+});
+
+test('BookHighlight：layoutTitleLength 哨兵与正文偏移换算', () => {
+  assert.equal(UNKNOWN_TITLE_LENGTH, -1);
+  // 已知标题长度：直接减
+  assert.equal(highlightBodyPos(100, 10, 999), 90);
+  // 未知：用当前标题长度
+  assert.equal(highlightBodyPos(100, UNKNOWN_TITLE_LENGTH, 10), 90);
+  // 不能为负
+  assert.equal(highlightBodyPos(5, 10, 0), 0);
+});
+
+test('BookGroupId 内置分组常量（BookGroup.kt:32-41）', () => {
+  assert.equal(BookGroupId.root, -100);
+  assert.equal(BookGroupId.all, -1);
+  assert.equal(BookGroupId.local, -2);
+  assert.equal(BookGroupId.audio, -3);
+  assert.equal(BookGroupId.netNone, -4);
+  assert.equal(BookGroupId.localNone, -5);
+  assert.equal(BookGroupId.video, -6);
+  assert.equal(BookGroupId.error, -11);
+});
+
+test('ChineseConvertType：1=繁转简 2=简转繁（BookChapter.kt:131-136）', () => {
+  assert.equal(ChineseConvertType.none, 0);
+  assert.equal(ChineseConvertType.t2s, 1);
+  assert.equal(ChineseConvertType.s2t, 2);
+});
+
+test('GlobalReaderPrefs 默认值（AppConfig/ReadBookConfig 出处见契约注释）', () => {
+  const p = emptyGlobalReaderPrefs();
+  assert.equal(p.themeMode, '0', 'themeMode 是字符串 "0".."3"（PreferKey 存 String）');
+  assert.equal(p.chineseConverterType, 0);
+  assert.equal(p.bookshelfSort, 0);
+  assert.equal(p.replaceEnableDefault, true);
+  assert.equal(p.readBodyToLh, true);
+  assert.equal(p.autoReadSpeed, 10);
+  assert.equal(p.audioSkipOpenCredits, 0);
+  assert.equal(p.audioSkipCloseCredits, 0);
+});

@@ -1,0 +1,54 @@
+{
+ "bookSourceGroup": "通常书源 📂",
+ "bookSourceName": "📂破万卷吧",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://www.powanjuan.cc/",
+ "customButton": false,
+ "customOrder": 144,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[{\"title\":\"都市言情\",\"url\":\"/dsyq/<,index_{{page}}.html>\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"青春言情\",\"url\":\"/qcyq/<,index_{{page}}.html>\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"耽美小说\",\"url\":\"/dmtr/<,index_{{page}}.html>\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"同人小说\",\"url\":\"/tongren/<,index_{{page}}.html>\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"玄幻奇幻\",\"url\":\"/wxxz/<,index_{{page}}.html>\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"武侠修真\",\"url\":\"/wxxz2/<,index_{{page}}.html>\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"穿越架空\",\"url\":\"/cyjk/<,index_{{page}}.html>\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"科幻魔法\",\"url\":\"/khjj/<,index_{{page}}.html>\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"游戏竞技\",\"url\":\"/yxjj/<,index_{{page}}.html>\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"鬼话悬疑\",\"url\":\"/ghxy/<,index_{{page}}.html>\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"军事历史\",\"url\":\"/jsls/<,index_{{page}}.html>\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"乡土风情\",\"url\":\"/xtfq/<,index_{{page}}.html>\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}}]",
+ "lastUpdateTime": 1787553590132,
+ "respondTime": 329,
+ "ruleBookInfo": {
+  "author": "##作者：([^<]+)##$1###",
+  "coverUrl": ".cover img@src",
+  "intro": ".descInfo p@html",
+  "kind": ".sNav a.1@text&&.descTip span.-1@text##.*：",
+  "lastChapter": ".clearfix a.-1@text",
+  "name": ".desc h1@text##\\(.*\\)",
+  "wordCount": "##大小：([^<]+)##$1###"
+ },
+ "ruleContent": {
+  "content": "#mycontent@p@text",
+  "imageStyle": "0"
+ },
+ "ruleExplore": {
+  "author": "span.0@text",
+  "bookList": ".list li",
+  "bookUrl": "a.0@href",
+  "intro": "a.1@text",
+  "kind": "span.2@text",
+  "lastChapter": "a.0@text##.*\\(|\\)",
+  "name": "a.0@text##\\(.*\\)",
+  "wordCount": "span.1@text"
+ },
+ "ruleSearch": {
+  "bookList": ".clearfix li",
+  "bookUrl": "a.1@href",
+  "coverUrl": "img@src",
+  "intro": "a.2@text",
+  "kind": "span.1@text##.*：",
+  "name": "a.1@text##\\(.*\\)",
+  "wordCount": "span.0@text##.*："
+ },
+ "ruleToc": {
+  "chapterList": ".clearfix li a",
+  "chapterName": "text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "/e/search/index.php,{\n  \"charset\": \"gbk\",\n  \"method\": \"POST\",\n  \"body\": \"show=title&classid=0&keyboard={{key}}\"\n}",
+ "weight": 0
+}

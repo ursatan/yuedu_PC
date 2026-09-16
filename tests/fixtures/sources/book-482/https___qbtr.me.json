@@ -1,0 +1,50 @@
+{
+ "bookSourceGroup": "同人书源 🎭",
+ "bookSourceName": "🎭全本同人小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://qbtr.me",
+ "customButton": false,
+ "customOrder": 482,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "同人小说::https://qbtr.me/tongren/<,index_{{page}}.html>\n常规小说::https://qbtr.me/changgui/<,index_{{page}}.html>",
+ "header": "{\n  \"User-Agent\": \"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/78.0.3904.96 Safari/537.36\"\n}",
+ "lastUpdateTime": 1781280305482,
+ "respondTime": 209,
+ "ruleBookInfo": {
+  "author": ".date span@text##作者：",
+  "intro": "p@text",
+  "kind": "div.date@textNodes##日期：",
+  "name": "h1@text",
+  "tocUrl": ".clearfix@li@tag.a"
+ },
+ "ruleContent": {
+  "content": ".read_chapterDetail p@all"
+ },
+ "ruleExplore": {
+  "author": "class.booknews@textNodes",
+  "bookList": ".bk",
+  "bookUrl": "tag.a@href",
+  "coverUrl": "img@src",
+  "intro": "p@text",
+  "kind": "class.date@text",
+  "name": "h3@textNodes"
+ },
+ "ruleSearch": {
+  "author": "div.booknews@textNodes",
+  "bookList": "div.bk",
+  "bookUrl": "h3 a@href",
+  "intro": "p@all##简介：",
+  "kind": "label@text",
+  "name": "h3 a@text"
+ },
+ "ruleToc": {
+  "chapterList": ".clearfix@li@tag.a",
+  "chapterName": "text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "/e/search/index.php,{\n  \"charset\": \"gb2312\",\n  \"method\": \"POST\",\n  \"body\": \"keyboard={{key}}&show=title&classid=0\"\n}",
+ "weight": 0
+}

@@ -1,0 +1,18 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": "details@ul@children",
+  "ruleContent": "",
+  "ruleLink": "@js:\nresult=\"https://www.coolapk.com/link?url={{@ul@li.1@a@href}}\"",
+  "rulePubDate": "🕰️{{@ul@li.-2@text}}🕰️{{@ul@li.-1@text}}",
+  "ruleTitle": "@textNodes",
+  "singleUrl": false,
+  "sourceIcon": "https://www.aoaostar.com/favicon.ico",
+  "sourceName": "「阅读」APP 资源",
+  "sourceUrl": "https://legado.aoaostar.com/"
+}

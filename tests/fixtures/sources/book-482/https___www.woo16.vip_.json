@@ -1,0 +1,53 @@
+{
+ "bookSourceComment": "地址改用m.的目录URL规则：\n{{baseUrl}}##(.*?)m(.*)##$1m$2",
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+ "bookSourceName": "⚡📂心动小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.woo16.vip/",
+ "customButton": false,
+ "customOrder": 268,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[{\"title\":\"☑️排行\",\"url\":\"\",\"style\":{\"layout_flexBasisPercent\":1,\"layout_flexGrow\":1}},\n{\"title\":\"总收藏榜\",\"url\":\"/paihang/goodnum_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},\n{\"title\":\"最新入库\",\"url\":\"/paihang/postdate_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},\n{\"title\":\"最近更新\",\"url\":\"/paihang/lastupdate_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},\n{\"title\":\"总排行榜\",\"url\":\"/paihang/allvisit_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.4,\"layout_flexGrow\":1}},\n{\"title\":\"月排行榜\",\"url\":\"/paihang/monthvisit_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.4,\"layout_flexGrow\":1}},\n{\"title\":\"周排行榜\",\"url\":\"/paihang/weekvisit_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.4,\"layout_flexGrow\":1}},\n{\"title\":\"日排行榜\",\"url\":\"/paihang/dayvisit_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.4,\"layout_flexGrow\":1}},\n{\"title\":\"总推荐榜\",\"url\":\"/paihang/allvote_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.4,\"layout_flexGrow\":1}},\n{\"title\":\"月推荐榜\",\"url\":\"/paihang/monthvote_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.4,\"layout_flexGrow\":1}},\n{\"title\":\"周推荐榜\",\"url\":\"/paihang/weekvote_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.4,\"layout_flexGrow\":1}},\n{\"title\":\"日推荐榜\",\"url\":\"/paihang/dayvote_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.4,\"layout_flexGrow\":1}},\n{\"title\":\"☑️分类\",\"url\":\"\",\"style\":{\"layout_flexBasisPercent\":1,\"layout_flexGrow\":1}},\n{\"title\":\"都市\",\"url\":\"/dushi_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.2,\"layout_flexGrow\":1}},\n{\"title\":\"浓情\",\"url\":\"/nongqing_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.2,\"layout_flexGrow\":1}},\n{\"title\":\"言情\",\"url\":\"/yanqing_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.2,\"layout_flexGrow\":1}},\n{\"title\":\"校园\",\"url\":\"/xiaoyuan_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.2,\"layout_flexGrow\":1}},\n{\"title\":\"武侠\",\"url\":\"/wuxia_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.2,\"layout_flexGrow\":1}},\n{\"title\":\"玄幻\",\"url\":\"/xuanhuan_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.2,\"layout_flexGrow\":1}},\n{\"title\":\"穿越\",\"url\":\"/chuanyue_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.2,\"layout_flexGrow\":1}},\n{\"title\":\"惊悚\",\"url\":\"/jingsong_{{page}}.html\",\"style\":{\"layout_flexBasisPercent\":0.2,\"layout_flexGrow\":1}}]",
+ "lastUpdateTime": 1785668337404,
+ "respondTime": 208,
+ "ruleBookInfo": {
+  "coverUrl": "$.thumbnail\n@js:\nresult||\"https://s3.bmp.ovh/imgs/2023/08/01/8a0ab481ea31a36f.jpg\"",
+  "intro": ".p3@text",
+  "lastChapter": ".p4 a@text",
+  "tocUrl": "{{baseUrl}}##(.*?)www(.*)##$1m$2"
+ },
+ "ruleContent": {
+  "content": "id.nr@html"
+ },
+ "ruleExplore": {
+  "author": ".p2 a@text||a.-1@text",
+  "bookList": ".lists li||.listcon ul li",
+  "bookUrl": "a.0@href",
+  "coverUrl": "$.thumbnail\n@js:\nresult||\"https://s3.bmp.ovh/imgs/2023/08/01/1bb4968e49eedf2b.jpg\"",
+  "intro": ".p3@text",
+  "kind": "span.0@text&&span.-1@text##\\[|\\]|更新时间：",
+  "lastChapter": ".lastchapter a@text",
+  "name": "img@alt||a.0@text"
+ },
+ "ruleSearch": {
+  "author": "a.-1@text",
+  "bookList": ".lists li",
+  "bookUrl": "a.0@href",
+  "coverUrl": "$.thumbnail\n@js:\nresult||\"https://s3.bmp.ovh/imgs/2023/08/01/2c5709f38795b4d1.jpg\"",
+  "kind": "span.0@text&&span.-1@text##\\[|\\]|更新时间：",
+  "lastChapter": "a.1@text",
+  "name": "a.0@text"
+ },
+ "ruleToc": {
+  "chapterList": ".lb li!-1",
+  "chapterName": "a@text",
+  "chapterUrl": "a@href",
+  "isPay": "ttt",
+  "nextTocUrl": ".showpage@a@href"
+ },
+ "searchUrl": "/modules/article/search.php,{\n  \"body\": \"searchtype=articlename&searchkey={{key}}&t_btnsearch=\",\n  \"charset\": \"GBK\",\n  \"method\": \"POST\"\n}",
+ "weight": 0
+}

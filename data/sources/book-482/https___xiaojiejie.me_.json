@@ -1,0 +1,42 @@
+{
+ "bookSourceComment": "2026.3.24\n正文规则是夜泽川大佬提供\nby墨殇\n//error:搜索目录失效,发现失效",
+ "bookSourceGroup": "图片书源 📷,特殊书源 🔞,校验失败",
+ "bookSourceName": "📷🔞小姐姐写真",
+ "bookSourceType": 2,
+ "bookSourceUrl": "https://xiaojiejie.me/",
+ "bookUrlPattern": "^https?://xiaojiejie\\.me/(\\d+)/[^\\s/]+(?:/\\d+)?/?$",
+ "customButton": false,
+ "customOrder": 453,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[{\"title\":\"首页\",\"url\":\"/page/{{page}}/\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":1.00}},{\"title\":\"coser\",\"url\":\"/coser/ucoser/page/{{page}}/\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}},{\"title\":\"美女\",\"url\":\"/life/yygirls/page/{{page}}/\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}},{\"title\":\"AI美女\",\"url\":\"/aigirls/page/{{page}}/\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}}]",
+ "lastUpdateTime": 1774334897343,
+ "respondTime": 426,
+ "ruleBookInfo": {
+  "author": "h1@text##\\-.*| –.*| .*",
+  "coverUrl": "#image_div img.0@src",
+  "kind": ".item_images_info cl span@text",
+  "name": "h1@text"
+ },
+ "ruleContent": {
+  "content": "@js:\nid = baseUrl.match(/\\d+/)[0];\njava.post(\"https://xiaojiejie.me/wp-admin/admin-ajax.php\", `action=chenxing_imageall&type=all&post_id=${id}`, {}).body();"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": ".meta-title@text##\\-.*| –.*| .*",
+  "bookList": ".i_list",
+  "bookUrl": "a@href",
+  "checkKeyWord": "玉汇",
+  "coverUrl": "img@data-original||img@data-src||img@src",
+  "kind": ".meta-post@textNodes",
+  "name": ".meta-title@text"
+ },
+ "ruleToc": {
+  "chapterList": "html",
+  "chapterName": "h1@text"
+ },
+ "searchUrl": "/page/{{page}}/?post_type=post&s={{key}}",
+ "weight": 0
+}

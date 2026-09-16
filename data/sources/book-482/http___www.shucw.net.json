@@ -1,0 +1,49 @@
+{
+ "bookSourceComment": "//error:搜索失效:RULE_PARSE@parse",
+ "bookSourceGroup": "通常书源 📂,校验失败",
+ "bookSourceName": "📂书城",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://www.shucw.net",
+ "customButton": false,
+ "customOrder": 286,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": false,
+ "eventListener": false,
+ "header": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+ "lastUpdateTime": 1785672173702,
+ "respondTime": 305,
+ "ruleBookInfo": {
+  "author": "i > a@text",
+  "coverUrl": "img@src",
+  "intro": ".intro > p:nth-child(2)@text",
+  "kind": "p > span:nth-child(1)@text",
+  "lastChapter": ".to100 > a@text",
+  "name": "h1@text",
+  "tocUrl": "class.act@tag.a@href"
+ },
+ "ruleContent": {
+  "content": "id.article@html",
+  "nextContentUrl": "id.next_url@href"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "p:nth-child(2)@text## .*",
+  "bookList": ".searchresult",
+  "bookUrl": "class.img_span@tag.a.0@href",
+  "checkKeyWord": "我的",
+  "coverUrl": "class.lazy@tag.img@src",
+  "intro": ".searchresult_p@text",
+  "kind": ".img_span span@text##(.*)/(.*)##$1##",
+  "lastChapter": "p:nth-child(4)@text",
+  "name": "tag.h3@text",
+  "wordCount": "p:nth-child(2)@text##(.*)( .*)( .*)( .*)##$2$3##"
+ },
+ "ruleToc": {
+  "chapterList": "#ul_all_chapters@li@a",
+  "chapterName": "text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "@js:\n\nvar url=source.getKey();\n\nvar html = java.ajax(url);\n\nso = org.jsoup.Jsoup.parse(html).select('form[name=t_frmsearch]').attr('action');\n\ncookie.removeCookie(url)\n\nurl+so+\",\"+JSON.stringify({\n  \"body\": \"searchkey={{key}}&searchtype=all\",\n  \"method\": \"post\"\n})",
+ "weight": 0
+}

@@ -1,0 +1,19 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "header": "{\n    'User-Agent': 'Mozilla/5.0 (Linux; Android 11; Pixel 3 XL Build/RQ3A.211001.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/102.0.4988.0 Mobile Safari/537.36 SearchCraft/3.9.2 (Baidu; P1 11) '\n}",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "loginUrl": "https://linux.do",
+  "ruleArticles": "",
+  "singleUrl": true,
+  "sortUrl": "",
+  "sourceComment": "邀请链接：https://linux.do/invites/NHbqjjBANN\n或者直接搜索“邀请链接”",
+  "sourceGroup": "AI,Linux",
+  "sourceIcon": "https://pic.imgdb.cn/item/65ede9ae9f345e8d0351a2e1.png",
+  "sourceName": "linux.do",
+  "sourceUrl": "https://linux.do"
+}

@@ -1,0 +1,35 @@
+{
+  "bookSourceName": "无错",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.wcshuba.com",
+  "customOrder": 2,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": true,
+  "lastUpdateTime": "1786333297987",
+  "loginUrl": "/",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "tocUrl": ".bookchaptermore@href"
+  },
+  "ruleContent": {
+    "content": ".content@html"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": "dd:last-of-type a@text",
+    "bookList": ".content > dl",
+    "bookUrl": "dt.cover-wrapper a@href",
+    "coverUrl": "img@src",
+    "intro": "dd:first-of-type@text",
+    "name": "dt a@title"
+  },
+  "ruleToc": {
+    "chapterList": ".bookchapter>ul>li",
+    "chapterName": "a@text",
+    "chapterUrl": "a@href",
+    "nextTocUrl": "a:contains(下一页)@href"
+  },
+  "searchUrl": "https://www.wcshuba.com/search/?searchkey={{key}}",
+  "weight": 0
+}

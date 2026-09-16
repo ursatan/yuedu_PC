@@ -1,0 +1,199 @@
+/**
+ * 用户数据存储适配器契约（Phase 1.2）
+ *
+ * ## 为什么要有这层接口
+ * 结构化用户数据落 SQLite（`node:sqlite`），但 `node:sqlite` 目前仍带 ExperimentalWarning，
+ * 且将来可能换 `better-sqlite3`（原生模块，性能更好但安装失败率高）。
+ * 因此**所有业务代码只依赖本接口**，不直接 import `node:sqlite`；
+ * 换实现只需要在 {@link openUserStore} 里改一行。
+ *
+ * ## 与契约层的关系
+ * 实体类型（{@link ShelfBook} / {@link ShelfChapter} / …）定义在 `contract/user-data.ts`，
+ * 字段与 Legado 实体逐条对齐；本文件只描述**怎么读写**，不重复定义字段。
+ *
+ * ## 已确认的设计决策（用户拍板，勿改）
+ * - **D1**：`books` 表**保留 `(name, author)` 唯一约束** → 同名同作者只存一条
+ *   （与 Legado `Book.kt:37` + `BookDao.kt:217` 的 REPLACE 语义一致）。
+ * - **D2**：`read_records` **按书名聚合**（主键 `(deviceId, bookName)`，照抄 `ReadRecord.kt:8`）。
+ * - **D3**：`books.group` 用**位掩码**（对齐 DAO `WHERE (group & :group) > 0`）。
+ *
+ * @see docs/移植路线图.md §1.2 / §5.1
+ */
+
+import type {
+  BookGroup,
+  BookHighlight,
+  Bookmark,
+  CacheEntry,
+  GlobalReaderPrefs,
+  ReadRecord,
+  ReadRecordShow,
+  ReplaceRule,
+  ShelfBook,
+  ShelfChapter,
+} from '../contract/user-data';
+
+/** 存储实现种类（诊断/上报用） */
+export type UserStoreKind = 'sqlite' | 'json';
+
+/** 打开存储的参数 */
+export interface UserStoreOptions {
+  /** 数据目录（`DATA_DIR`）。DB 与 blob 都会落在这里 */
+  dir: string;
+  /** 强制指定实现（缺省自动探测：sqlite 优先，不可用回落 json） */
+  kind?: UserStoreKind;
+  /** 打开时是否执行 `PRAGMA wal_checkpoint(TRUNCATE)` 之外的压缩等维护动作 */
+  maintenance?: boolean;
+}
+
+/**
+ * 书架排序。
+ *
+ * ⚠️ 这是**我们自定义的枚举**，故意不复刻 Legado 的 `AppConfig.bookshelfSort`（那是"排序菜单下标"，
+ * 与菜单顺序耦合，移植到 Web/PC 会立刻错位）。Legado 的默认排序是
+ * `order by durChapterTime desc`（`BookDao.kt:56`），对应这里的 `lastRead`。
+ */
+export type BookshelfSort =
+  /** 最近阅读（Legado 默认） */
+  | 'lastRead'
+  /** 手动排序（`order` 升序） */
+  | 'manual'
+  /** 书名 */
+  | 'name'
+  /** 作者 */
+  | 'author'
+  /** 最近更新章节 */
+  | 'latestChapter'
+  /** 最近检查更新 */
+  | 'updateTime';
+
+/** 书架查询条件 */
+export interface BookListQuery {
+  /**
+   * 按分组筛选。**位掩码**，语义同 Legado `WHERE (group & :group) > 0`（D3）。
+   * 传 {@link BookGroupId}-类内置值或用户分组位；不传 = 不筛选。
+   */
+  group?: number;
+  /** 按类型筛选。**位掩码**，`type & :type > 0`（如传 `BookType.video` 只出影视） */
+  type?: number;
+  /** 名称/作者模糊搜索（`name LIKE %k% OR author LIKE %k%`，对齐 `BookDao.kt:98`） */
+  search?: string;
+  /** 排序，缺省 `lastRead` */
+  sort?: BookshelfSort;
+  limit?: number;
+  offset?: number;
+}
+
+/** 阅读进度写入参数（高频小写，独立于整本 upsert） */
+export interface ProgressPatch {
+  durChapterIndex: number;
+  durChapterPos: number;
+  durChapterTime?: number;
+  durChapterTitle?: string | null;
+  durVolumeIndex?: number;
+  chapterInVolumeIndex?: number;
+}
+
+/** 批量写入结果 */
+export interface BatchResult {
+  /** 实际写入条数 */
+  written: number;
+  /**
+   * 事件循环让出次数。
+   * 用来证明「大批量写入没有卡死事件循环」——`DatabaseSync` 是同步 API，
+   * 实测 150 万行一次性导入会阻塞 21.5s（见路线图 §5.1），因此必须分批 + 让出。
+   */
+  yields: number;
+}
+
+/**
+ * 用户数据存储。
+ *
+ * **所有方法都是 async**：即使 SQLite 是同步 API，也统一成 Promise 以便
+ * ① 将来换异步实现（better-sqlite3 的异步包装、远端存储）② 批量写入时能 `await` 让出事件循环。
+ */
+export interface UserDataStore {
+  /** 实际使用的实现 */
+  readonly kind: UserStoreKind;
+  /** 数据目录 */
+  readonly dir: string;
+
+  // ---------------- 书架（books） ----------------
+  listBooks(query?: BookListQuery): Promise<ShelfBook[]>;
+  getBook(bookUrl: string): Promise<ShelfBook | null>;
+  countBooks(): Promise<number>;
+  /**
+   * 写入一本书（存在则更新）。
+   *
+   * ⚠️ **D1 语义**：若已存在**另一本**同 `(name, author)` 的书，会先删除它
+   * （连带其目录，外键级联），再写入当前这本 —— 对齐 Legado `save()` + REPLACE。
+   */
+  upsertBook(book: ShelfBook): Promise<void>;
+  /** 批量写入（分批 + 让出事件循环） */
+  upsertBooks(books: ShelfBook[]): Promise<BatchResult>;
+  /** 删除书（目录随外键 CASCADE 一并删除） */
+  deleteBook(bookUrl: string): Promise<boolean>;
+  /** 轻量写阅读进度（只更新 6 个进度字段，不整本重写） */
+  saveProgress(bookUrl: string, patch: ProgressPatch): Promise<boolean>;
+
+  // ---------------- 目录（chapters） ----------------
+  listChapters(bookUrl: string): Promise<ShelfChapter[]>;
+  /** 全量替换某书的目录（事务：先删后插；用于目录更新） */
+  replaceChapters(bookUrl: string, chapters: ShelfChapter[]): Promise<BatchResult>;
+  /** 增量 upsert 目录（PK `(url, bookUrl)` 冲突则替换） */
+  upsertChapters(chapters: ShelfChapter[]): Promise<BatchResult>;
+  countChapters(bookUrl: string): Promise<number>;
+
+  // ---------------- 书签（bookmarks） ----------------
+  listBookmarks(bookName?: string): Promise<Bookmark[]>;
+  upsertBookmark(b: Bookmark): Promise<void>;
+  deleteBookmark(time: number): Promise<boolean>;
+
+  // ---------------- 高亮/笔记（highlights） ----------------
+  listHighlights(bookUrl?: string): Promise<BookHighlight[]>;
+  upsertHighlight(h: BookHighlight): Promise<void>;
+  deleteHighlight(time: number): Promise<boolean>;
+
+  // ---------------- 净化规则（replace_rules） ----------------
+  listReplaceRules(): Promise<ReplaceRule[]>;
+  upsertReplaceRule(r: ReplaceRule): Promise<void>;
+  deleteReplaceRule(id: number): Promise<boolean>;
+
+  // ---------------- 分组（book_groups） ----------------
+  listBookGroups(): Promise<BookGroup[]>;
+  upsertBookGroup(g: BookGroup): Promise<void>;
+  deleteBookGroup(groupId: number): Promise<boolean>;
+
+  // ---------------- 阅读时长（read_records，D2 按书名聚合） ----------------
+  listReadRecords(): Promise<ReadRecord[]>;
+  /** 累加阅读时长并刷新 lastRead（不存在则新建）。`author` 用于辅助识别（Legado 会合并多作者） */
+  addReadTime(deviceId: string, bookName: string, deltaMs: number, author?: string, now?: number): Promise<void>;
+  /** 跨设备聚合视图（对应 `ReadRecordShow`） */
+  listReadRecordShows(): Promise<ReadRecordShow[]>;
+
+  // ---------------- KV 缓存（caches，带 TTL） ----------------
+  cacheGet(key: string, now?: number): Promise<string | null>;
+  cacheSet(key: string, value: string | null, ttlMs?: number, now?: number): Promise<void>;
+  cacheDelete(key: string): Promise<boolean>;
+  /** 清理已过期的条目，返回删除条数（`deadline = 0` 视为永不过期） */
+  cacheSweep(now?: number): Promise<number>;
+  cacheList(prefix?: string): Promise<CacheEntry[]>;
+
+  // ---------------- 全局阅读偏好（单行） ----------------
+  getReaderPrefs(): Promise<GlobalReaderPrefs>;
+  setReaderPrefs(patch: Partial<GlobalReaderPrefs>): Promise<GlobalReaderPrefs>;
+
+  // ---------------- 生命周期 ----------------
+  /** 关库（幂等）。SQLite 实现会先 checkpoint */
+  close(): Promise<void>;
+}
+
+/** 打开存储失败（两个实现都不可用 / 目录不可写）时抛这个，便于调用方给用户可操作的提示 */
+export class UserStoreOpenError extends Error {
+  readonly kind: UserStoreKind | 'none';
+  constructor(message: string, kind: UserStoreKind | 'none' = 'none') {
+    super(message);
+    this.name = 'UserStoreOpenError';
+    this.kind = kind;
+  }
+}

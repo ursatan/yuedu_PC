@@ -1,0 +1,19 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": ".fojing@ul@li",
+  "ruleContent": ".post@all",
+  "ruleLink": "a@href",
+  "ruleTitle": "a@text<js>\nresult=result.replace(\"大正藏\" ,\"\").replace(\"乾隆大藏经\" ,\"\").replace(\"中央统战部\" ,\"\").replace(\"国家宗教事务局\" ,\"\").replace(\"人民网\" ,\"\").replace(\"新华网\" ,\"\").replace(\"中国网\" ,\"\").replace(\"支付宝公益\" ,\"\").replace(\"腾讯公益\" ,\"\")\nresult\n</js>",
+  "singleUrl": false,
+  "sortUrl": "",
+  "sourceIcon": "https://img1.baidu.com/it/u=4002694570,770476022&fm=253&fmt=auto&app=138&f=JPEG?w=500&h=534",
+  "sourceName": "经典佛经",
+  "sourceUrl": "https://www.fojingzaixian.com/",
+  "style": "*{\n\tmax-width:100%;\n\theight: auto;\n\tletter-spacing: 0.5;\n\tword-wrap: break-word\n}\n"
+}

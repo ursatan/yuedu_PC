@@ -1,0 +1,23 @@
+{
+  "articleStyle": 2,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": "ul@li",
+  "ruleContent": "text.下一页@href##_(\\d+)##$10###\n<js>pagelist=Number(result)+1\nurl=baseUrl.replace('.html','_')\n\nnurl=[]\nfor(i=n=2;i<pagelist;i++){\n\t\tnurl.push(url+i+'.html,{\"retry\": 5}')\n\t}\njava.ajaxAll(nurl).map($=>{\n\t\tjava.toast('加载中...\\n　进度: '+(Math.floor(n/i*10000)/100)+'%')\n\t\tn++\n\t\tsrc += $.body()\n\t})\njava.toast('加载成功\\n　正在获取图片')\nsrc\n</js>\nid.imgc@id.picg@html\n",
+  "ruleImage": "imgc@src",
+  "ruleLink": "a.0@href",
+  "ruleNextPage": "pagelist",
+  "ruleTitle": "class.title@text",
+  "singleUrl": false,
+  "sortUrl": "套图::http://www.sytuk.com/shey/yingtiiurm/1_{{page}}.html\n\n日韩::http://www.sytuk.com/shey/yingtiiurm/2_{{page}}.html\n\n内衣::http://www.sytuk.com/shey/yingtiiurm/9_{{page}}.html\n\n萌妹::http://www.sytuk.com/shey/yingtiiurm/11_{{page}}.html\n\n精品::http://www.sytuk.com/shey/yingtiiurm/18_{{page}}.html\n\n高清::http://www.sytuk.com/shey/yingtiiurm/24_{{page}}.html\n\n无圣光::http://www.sytuk.com/shey/yingtiiurm/25_{{page}}.html",
+  "sourceComment": "下一页内容没调好，无法全部显示\n同类网站\nhttp://www.mtxzt.com\nhttp://www.jdtaotu.com\nhttp://www.nsmeitu.com\nhttp://www.jpmnt.com\nhttp://www.gqwht.com\nhttp://www.plwht.com\nhttp://www.mtsyt.com\nhttp://www.plmeitu.com\nhttp://www.sfxzt.com\nhttp://www.jpnst.com\nhttp://www.gcxzt.com\nhttp://www.sntaotu.com\n",
+  "sourceGroup": "图片",
+  "sourceIcon": "",
+  "sourceName": "摄影图库",
+  "sourceUrl": "http://www.sytuk.com/",
+  "style": "/*标题相关*/\r\nh3{text-align:center}\r\nh6{margin-bottom:0}\r\nimg{width:100%}\nh5{margin-bottom:0;padding-left:5;}"
+}

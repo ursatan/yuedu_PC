@@ -1,0 +1,49 @@
+{
+ "bookSourceComment": "//@youke2580发现规则\n//error:搜索失效:RULE_PARSE@parse,发现失效:RULE_PARSE@parse",
+ "bookSourceGroup": "通常书源 📂,校验失败",
+ "bookSourceName": "📂爱看小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://m.2kk.la",
+ "customButton": false,
+ "customOrder": 379,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreScreen": "",
+ "exploreUrl": "@js:\nvar sort=[];\nvar push=(title,url,size)=>sort.push({\n  \t\"title\": title,\n  \t\"url\": url,\n  \t\"style\": {\n   \"layout_flexGrow\": 1,\n   \"layout_flexBasisPercent\": size\n   }\n });\n\nvar url=source.key;\nvar fl=url+\"/xs1.html\";\nvar ph=url+\"/top/\";\nvar qb=url+\"/quanben.html\";\nvar html=java.ajax(fl);\nvar src=java.ajax(qb);\n\nif(html&&src){\na=org.jsoup.Jsoup.parse(html).select(\".sortChannel_nav a\");\nb=org.jsoup.Jsoup.parse(src).select(\".sortChannel_nav a\");\npush(\"🌹分类🌹\",null,1)\n    for(i in a){\n        title=a[i].text()\n        url=a[i].attr(\"href\")\n        size=0.25;\n  url=String(url).replace(\".html\",\"<,_{{page}}>.html\")\n        push(title,url,size)\n    };\n push(\"🌹全本🌹\",null,1)\n    for(i in b){\n        title=b[i].text()\n        url=b[i].attr(\"href\")\n  url=String(url).replace(\".html\",\"<,_{{page}}>.html\")\n        size=0.25;\n        push(title,url,size)\n    }\n    \n}else{\n  java.toast(\"发现列表获取失败！\")\n}\n\nJSON.stringify(sort)\n",
+ "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 9) Mobile Safari/537.36\"}",
+ "lastUpdateTime": 1769602765648,
+ "respondTime": 386,
+ "ruleBookInfo": {
+  "author": "p.author@text",
+  "coverUrl": ".synopsisArea_detail img@src",
+  "intro": "p.review@text",
+  "kind": ".synopsisArea_detail p.1:2:3@text\n##类别：|状态：|更新：",
+  "lastChapter": ".str-over-dot a@text",
+  "name": "span.title@text",
+  "tocUrl": "text.完整目录@href"
+ },
+ "ruleContent": {
+  "content": "#chaptercontent>p@html",
+  "nextContentUrl": "text.下一页@href",
+  "replaceRegex": "##（本章未完.*继续阅读）|{{chapter.title}}| \\(第.+页\\)"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "p.1@text",
+  "bookList": ".hot_sale",
+  "bookUrl": "a@href",
+  "coverUrl": "img@data-original",
+  "intro": "p.2@text##简介：",
+  "kind": "0",
+  "name": "p.0@text"
+ },
+ "ruleToc": {
+  "chapterList": "#chapterlist p!0@a",
+  "chapterName": "text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "/search.php,{\n  \"body\": \"searchkey={{key}}\",\n  \"method\": \"POST\"\n}",
+ "weight": 1
+}

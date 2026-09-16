@@ -1,0 +1,59 @@
+{
+ "bookSourceGroup": "通常书源 📂",
+ "bookSourceName": "📂鸟书网",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://wap.99wx.info/",
+ "bookUrlPattern": "http?://wap.99xs.info/\\d+/",
+ "customButton": false,
+ "customOrder": 410,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "首页::/\n玄幻::/type/1<,_{{page}}>.html\n武侠::/type/2<,_{{page}}>.html\n都市::/type/3<,_{{page}}>.html\n历史::/type/4<,_{{page}}>.html\n网游::/type/5<,_{{page}}>.html\n科幻::/type/6<,_{{page}}>.html\n女生::/type/7<,_{{page}}>.html\n排行榜::/type/9<,_{{page}}>.html\n全本::/type/0<,_{{page}}>.html",
+ "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 9) Mobile Safari/537.36\"}",
+ "lastUpdateTime": 1752216513549,
+ "respondTime": 339,
+ "ruleBookInfo": {
+  "author": "text.作者：@text",
+  "coverUrl": ".cover img@src",
+  "intro": ".book_about dd@text\n##各位书友如果觉得.*|展开>>",
+  "kind": "text.分类：@text&&\ntext.状态：@text&&\ntext.更新时间.0@text\n##.*：",
+  "lastChapter": ".book_last a.0@text",
+  "name": "dt.name@text",
+  "tocUrl": "{{$.}}list.html",
+  "wordCount": "text.字数：@text##字数："
+ },
+ "ruleContent": {
+  "content": "#chaptercontent@html",
+  "nextContentUrl": "text.下一页@href",
+  "replaceRegex": "##{{title}}\\s*\\(第\\d+.*页\\)\\s*|\\s*.?本章未完.+\\s*|\\s*手机版阅读网址：.+"
+ },
+ "ruleExplore": {
+  "author": "span@text",
+  "bookList": ".item",
+  "bookUrl": "a.1@href",
+  "coverUrl": "img@src",
+  "intro": "dd@text",
+  "kind": "0",
+  "name": "a.1@text"
+ },
+ "ruleSearch": {
+  "author": ".author@text",
+  "bookList": ".bookbox",
+  "bookUrl": "a.1@href",
+  "checkKeyWord": "剑来",
+  "coverUrl": "img@src",
+  "kind": ".cat@text##分类：",
+  "lastChapter": "a.-1@text",
+  "name": "h4@text"
+ },
+ "ruleToc": {
+  "chapterList": "dl dd a,dt",
+  "chapterName": "text##正文",
+  "chapterUrl": "href##正文",
+  "isVolume": "dt@text##正文"
+ },
+ "searchUrl": "/search.php,{\n  \"body\": \"searchkey={{key}}\",\n  \"method\": \"POST\"\n}",
+ "weight": 0
+}

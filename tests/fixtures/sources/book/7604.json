@@ -1,0 +1,45 @@
+{
+  "bookSourceComment": "基于AO3-3订阅源，二改修复了目录无法解析的问题\n原作者：Baovine\n如有侵权等问题请联系：behtnnrtop@163.com\n\n\n【原注释如下：】\n\n来自Boavine\n自用，注意该站阅读需科学上网。你也可以把源URL改为镜像网站（自己找）\n为方便阅读，可以科学上网缓存后关闭书籍更新即可随时阅读。也可以将源类型改为3(文件)然后下载阅读。无需操作或登录即可直接阅读成人向作品。\n如有疑问请联系boavine@163.com\n\n【2024.4.5更新】\n相较AO3-2 1、增加了下载功能 2、去除了简介中的donate宣传\n\n【下载说明】\n将源类型改成3（文件）！\n如果不想要epub\n可以将下载地址中的li.1改为对应序号\nli.0 AZW3; li.1 epub; li.2 MOBI; li.3 PDF; li.4 html",
+  "bookSourceGroup": "ao3",
+  "bookSourceName": "AO3-3 修复目录",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://archiveofourown.org",
+  "customButton": false,
+  "customOrder": 5,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": false,
+  "eventListener": false,
+  "lastUpdateTime": "1784606804956",
+  "loginUrl": "https://archiveofourown.org/",
+  "respondTime": 187094,
+  "ruleBookInfo": {
+    "downloadUrls": "@js:\nvar h0=java.getString(\"class.download@ul@li.1@a@href\"); \nvar url0=h0.match(/.*(?=\\?updated)/); \nresult=\"https://archiveofourown.org\"+url0;\n//下载格式说明：如果不想要epub，可以将下载地址中的li.1改为对应序号\n//li.0 AZW3; li.1 epub; li.2 MOBI; li.3 PDF; li.4 html",
+    "intro": "{{@@class.summary module@class.userstuff@html}}\n{{@@class.fandom@text}}\n{{@@class.relationship@text}}\n{{@@dt.character@text}}\n{{@@dd.character@a@text##\\n## ※ }}\n{{@@dt.freeform@text}}\n{{@@dd.freeform@a@text##\\n## ※ }}\n{{@@dt.warning@text}}\n{{@@dd.warning@a@text##\\n## ※ }}\n{{@@class.category@text&&class.hits@text}}##(.*):\\n##[$1]：",
+    "kind": "class.work meta group@dd.characters&&dd.relationship@ul@li@text&&dd.language@ul@li@text",
+    "lastChapter": "class.stats.-1@class.chapters.-1@text",
+    "tocUrl": "@js:\nif(result.match(/Proceed/)){\n    result=result.match(/href=\"([^\"]+)\".*?Proceed/)[1]\n}else{\n    result=baseUrl\n}\nresult+\"?view_adult=true\""
+  },
+  "ruleContent": {
+    "content": "id.chapters@tag.p@html"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": "h4@a.1@text",
+    "bookList": "tag.li",
+    "bookUrl": "@js:\n\"https://archiveofourown.org\"+java.getString(\"h4@tag.a.0@href\")",
+    "checkKeyWord": "授权翻译",
+    "intro": "tag.blockquote@text",
+    "kind": "class.tags commas@tag.li@class.characters@text&&class.tags commas@tag.li@class.relationships@text## - Relationship",
+    "lastChapter": "dd.chapters@text##(.*)##Chapter: $1##",
+    "name": "h4@a.0@text",
+    "wordCount": "dl@dd.1@text"
+  },
+  "ruleToc": {
+    "chapterList": "tag.select@option",
+    "chapterName": "@text",
+    "chapterUrl": "@value"
+  },
+  "searchUrl": "/works/search?page={{page}}&utf8=%E2%9C%93&work_search%5Bquery%5D={{key}}",
+  "weight": 0
+}

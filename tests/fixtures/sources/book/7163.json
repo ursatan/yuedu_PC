@@ -1,0 +1,45 @@
+{
+  "bookSourceComment": "速读谷",
+  "bookSourceGroup": "自定义,-自制",
+  "bookSourceName": "速读谷",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.sudugu.org/",
+  "customOrder": 0,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": false,
+  "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36\", \"Referer\": \"{{baseUrl}}\", \"Accept-Language\": \"zh-CN,zh;q=0.9,en;q=0.8\"}",
+  "lastUpdateTime": "1777305620479",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": ".itemtxt p:nth-child(3) a@text##作者：(.*?)##$1",
+    "coverUrl": ".item img@src",
+    "intro": ".des@text",
+    "kind": ".itemtxt p:nth-child(2) span:nth-child(2)@text",
+    "lastChapter": ".itemtxt ul li:first-child a@text",
+    "name": ".item h1 a@text",
+    "tocUrl": ".item a@href"
+  },
+  "ruleContent": {
+    "content": ".con@html",
+    "nextContentUrl": ".prenext span:last-child a@href",
+    "replaceRegex": "##首页速读谷菜单|玄幻小说仙侠小说都市小说历史小说军事小说科幻小说言情小说|共1本小说|© 2026 速读谷 谷内无错 可以速读"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": ".itemtxt p:nth-child(3) a@text##作者：(.*?)##$1",
+    "bookList": ".item",
+    "bookUrl": ".item a@href",
+    "checkKeyWord": "我有一枚命运魔骰",
+    "kind": ".itemtxt p:nth-child(2) span:nth-child(2)@text",
+    "name": ".itemtxt h3 a@text"
+  },
+  "ruleToc": {
+    "chapterList": "#list ul li",
+    "chapterName": "a@text",
+    "chapterUrl": "a@href",
+    "nextTocUrl": "#pages a.gr@href"
+  },
+  "searchUrl": "/i/sor.aspx?key={{key}}",
+  "weight": 0
+}

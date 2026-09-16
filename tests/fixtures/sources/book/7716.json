@@ -1,0 +1,59 @@
+{
+  "bookSourceComment": "阳光小说 - 搜索尝试POST /api/search，只带q；若失败，可能需要完整参数。",
+  "bookSourceGroup": "阳光小说",
+  "bookSourceName": "阳光小说",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://m.66shuwu.com",
+  "bookUrlPattern": "",
+  "concurrentRate": "",
+  "customOrder": 0,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": false,
+  "exploreUrl": "",
+  "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36\"}",
+  "lastUpdateTime": "1787106657897",
+  "loginCheckJs": "",
+  "loginUi": "",
+  "loginUrl": "",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": "//*[@property='og:novel:author']/@content",
+    "coverUrl": "//*[@property='og:image']/@content",
+    "init": "",
+    "intro": "//*[@property='og:description']/@content",
+    "kind": "//*[@property='og:novel:category']/@content",
+    "lastChapter": "//*[@property='og:novel:last_chapter_name']/@content",
+    "name": "//*[@property='og:novel:book_name']/@content",
+    "tocUrl": "//*[@property='og:novel:read_url']/@content",
+    "wordCount": ""
+  },
+  "ruleContent": {
+    "content": "id.text@html",
+    "nextContentUrl": "",
+    "sourceRegex": "",
+    "webJs": ""
+  },
+  "ruleExplore": {},
+  "ruleReview": {},
+  "ruleSearch": {
+    "author": "$.author",
+    "bookList": "$.data.search[*]",
+    "bookUrl": "$.book_list_url",
+    "coverUrl": "$.cover",
+    "intro": "$.intro",
+    "kind": "$.kind",
+    "lastChapter": "$.last_chapter",
+    "name": "$.title",
+    "wordCount": ""
+  },
+  "ruleToc": {
+    "chapterList": "//ul[@class='chapter']/li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "tag.a@href",
+    "nextTocUrl": "",
+    "updateTime": ""
+  },
+  "searchUrl": "https://m.66shuwu.com/api/search,{\"method\":\"POST\",\"body\":\"q={{key}}\",\"charset\":\"UTF-8\"}",
+  "weight": 0
+}

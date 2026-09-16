@@ -1,0 +1,47 @@
+{
+  "bookSourceComment": "@author: syiism",
+  "bookSourceGroup": "9",
+  "bookSourceName": "福书网",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.fushucun.com",
+  "bookUrlPattern": "(https?://)?(www\\.)?fushucun\\.com",
+  "customButton": false,
+  "customOrder": 266,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "穿越重生::https://www.fushucun.com/chuanyuechongsheng/index{{(page - 1) === 0 ? '' : `index_${page}`}}.html\n玄幻网游::https://www.fushucun.com/xuanhuanwangyou/index{{(page - 1) === 0 ? '' : `index_${page}`}}.html\n现代都市::https://www.fushucun.com/xiandaixiaoshuo/index{{(page - 1) === 0 ? '' : `index_${page}`}}.html\n古代架空::https://www.fushucun.com/gudaixiaoshuo/index{{(page - 1) === 0 ? '' : `index_${page}`}}.html\n同人BL::https://www.fushucun.com/tongrenxiaoshuo/index{{(page - 1) === 0 ? '' : `index_${page}`}}.html\n百合GL::https://www.fushucun.com/baihexiaoshuo/index{{(page - 1) === 0 ? '' : `index_${page}`}}.html\n穿越专题::https://www.fushucun.com/chywzt/index{{(page - 1) === 0 ? '' : `index_${page}`}}.html\n修真专题::https://www.fushucun.com/xzhwzt/index{{(page - 1) === 0 ? '' : `index_${page}`}}.html\n兽人专题::https://www.fushucun.com/shrwzt/index{{(page - 1) === 0 ? '' : `index_${page}`}}.html\n末世专题::https://www.fushucun.com/mshwzt/index{{(page - 1) === 0 ? '' : `index_${page}`}}.html",
+  "header": "@js:\nJSON.stringify({\n    \"User-Agent\": java.getWebViewUA()\n})",
+  "lastUpdateTime": "1781078108192",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "intro": "#id@p.[:4]"
+  },
+  "ruleContent": {
+    "content": "td#text@html",
+    "replaceRegex": "##{{book.name}}|上一页|下一页|首页|尾页|\\(\\d+\\)|\\d+/\\d+  \\d+ \\d+ \\d+ \\d+ \\d+ \\d+  "
+  },
+  "ruleExplore": {
+    "author": "a@text##.*——(.*)##$1",
+    "bookList": ".box@li",
+    "bookUrl": "a@href",
+    "kind": "a@text##.*（(.*?)）——.*##$1",
+    "name": "a@text"
+  },
+  "ruleSearch": {
+    "author": "a@text##.*——(.*?)##$1",
+    "bookList": "ul.article-list > li",
+    "bookUrl": "a@href",
+    "checkKeyWord": "系统",
+    "kind": "a@text##.*（(.*?)）——.*##$1",
+    "name": "a@text"
+  },
+  "ruleToc": {
+    "chapterList": "//select[@name=\"titleselect\"]/option",
+    "chapterName": "text",
+    "chapterUrl": "value"
+  },
+  "searchUrl": "https://www.fushucun.com/e/search/index.php,{\"charset\":\"gbk\",\"method\":\"POST\",\"body\":\"keyboard={{key}}&show=title&tempid=1&classid=2%2C6&x=23&y=15&page={{page}}\"}",
+  "weight": 0
+}

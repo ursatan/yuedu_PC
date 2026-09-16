@@ -1,0 +1,22 @@
+{
+  "articleStyle": 0,
+  "customOrder": -24370,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "header": "{\r\n\"User-Agent\": \"Dalvik/2.1.0 (Linux; U; Android 7.1.2; BAH3-W09 Build/N2G47H)\"\r\n}",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": "$.result.newsList",
+  "ruleContent": "<js>\nhtml='';\r\nnurl=[];\r\nbase=\"https://www.banyuetanapp.com/\";\r\nnurl.push(base+\"{{$.result.htmlUrl}},{'retry':16}\")\t\r\njava.log(base+\"{{$.result.htmlUrl}},{'retry':16}\")\r\nres=java.ajaxAll(nurl)\r\nfor(i in res){\r\n\thtml += org.jsoup.Jsoup.parse(res[i].body())\r\n}\r\n\r\n</js>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0\">\n{{result}}",
+  "ruleImage": "https://www.banyuetanapp.com/{{$.imgUrlForList}}",
+  "ruleLink": "https://www.banyuetanapp.com/byt-api/news/newsDetail?newsId={{$.id}}",
+  "ruleNextPage": "page",
+  "rulePubDate": "{{java.timeFormatUTC(java.getString(\"startTime\"),\"YYYY-MM-dd HH:mm:ss\",8)}}",
+  "ruleTitle": "$.title",
+  "singleUrl": false,
+  "sortUrl": "今日谈::byt-api/news/newsListV2?startTime=0&channelId=100000001&pageNo={{page}}&pageSize=1000\n时政讲解::byt-api/news/newsListV2?startTime=0&channelId=100000002&pageNo={{page}}&pageSize=1000\n军事::byt-api/news/newsListV2?startTime=0&channelId=100000020&pageNo={{page}}&pageSize=1000\n国际::byt-api/news/newsListV2?startTime=0&channelId=100000027&pageNo={{page}}&pageSize=1000\n基层治理::byt-api/news/newsListV2?startTime=0&channelId=100000015&pageNo={{page}}&pageSize=1000\n文化::byt-api/news/newsListV2?startTime=0&channelId=100000004&pageNo={{page}}&pageSize=1000\n教育::byt-api/news/newsListV2?startTime=0&channelId=100000005&pageNo={{page}}&pageSize=1000\n经济::byt-api/news/newsListV2?startTime=0&channelId=100000017&pageNo={{page}}&pageSize=1000\n人物::byt-api/news/newsListV2?startTime=0&channelId=100000019&pageNo={{page}}&pageSize=1000\n思想::byt-api/news/newsListV2?startTime=0&channelId=100000022&pageNo={{page}}&pageSize=1000\n民生::byt-api/news/newsListV2?startTime=0&channelId=100000032&pageNo={{page}}&pageSize=1000",
+  "sourceIcon": "https://www.banyuetanapp.com/source/image/logo/um_share_logo.png",
+  "sourceName": "半月谈",
+  "sourceUrl": "https://www.banyuetanapp.com/"
+}

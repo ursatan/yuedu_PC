@@ -1,0 +1,49 @@
+{
+ "bookSourceComment": "//error:搜索目录失效",
+ "bookSourceGroup": "通常书源 📂,校验失败",
+ "bookSourceName": "📂人人小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://apk.renrenapi.com",
+ "customButton": false,
+ "customOrder": 284,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": false,
+ "eventListener": false,
+ "header": "{\n  \"User-Agent\": \"RenRenBook/1.0\"\n}",
+ "lastUpdateTime": 1783492430751,
+ "respondTime": 6337,
+ "ruleBookInfo": {
+  "author": "$.author",
+  "coverUrl": "$.url_cover",
+  "init": "$.data.infos",
+  "intro": "$.intro",
+  "kind": "{{$.fullflag}},{{$.sortname}},总浏览{{$.allvisit}},月浏览{{$.monthvisit}},周浏览{{$.weekvisit}}",
+  "lastChapter": "{{$.lastchapter}}·更新于{{$.lastupdate}}",
+  "name": "$.articlename",
+  "tocUrl": "https://apk.renrenapi.com/code/chapterlist.php?aid={{$.articleid}}",
+  "wordCount": "$.size"
+ },
+ "ruleContent": {
+  "content": "$.chapter.body"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "$.author",
+  "bookList": "$.data.rows",
+  "bookUrl": "<js>sign_key='RenRenBook2026Key888'\nparams={'aid':{{$.articleid}},'timestamp':String(Math.floor(Date.now()/1000))}\nparams['sign']=String(java.md5Encode(Object.keys(params).sort().reduce((pre,n)=>pre+n+'='+params[n],'')+sign_key))\nfullUrl='https://apk.renrenapi.com/code/book.php?'+Object.keys(params).map(k=>k+'='+encodeURIComponent(params[k])).join('&')</js>",
+  "coverUrl": "$.url_cover",
+  "intro": "$.intro",
+  "kind": "$.fullflag",
+  "lastChapter": "{{$.sortname}},{{$.score}}分",
+  "name": "$.articlename",
+  "wordCount": "{{$.size_w}}万字"
+ },
+ "ruleToc": {
+  "chapterList": "$.mixToc.chapters<js>java.put('aid',java.getString('$.mixToc._id'));result</js>",
+  "chapterName": "$.title",
+  "chapterUrl": "<js>'https://apk.renrenapi.com/code/chapter.php?aid=' + java.get('aid') + '&cid=' + result.link</js>"
+ },
+ "searchUrl": "<js>sign_key='RenRenBook2026Key888'\nparams={'t':'search','searchkey':key,'page':page,'timestamp':String(Math.floor(Date.now()/1000))}\nparams['sign']=String(java.md5Encode(Object.keys(params).sort().reduce((pre,n)=>pre+n+'='+params[n],'')+sign_key))\nfullUrl='https://apk.renrenapi.com/code/list.php?'+Object.keys(params).map(k=>k+'='+encodeURIComponent(params[k])).join('&')</js>",
+ "weight": 0
+}

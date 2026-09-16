@@ -1,0 +1,33 @@
+{
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂,校验失败",
+ "bookSourceName": "⚡📂久久小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://w7w.23fgh.com",
+ "customButton": false,
+ "customOrder": 69,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": false,
+ "eventListener": false,
+ "lastUpdateTime": 1787216285463,
+ "respondTime": 327,
+ "ruleBookInfo": {},
+ "ruleContent": {
+  "content": "div@textNodes"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "bookList": "ul@li",
+  "bookUrl": "a@href",
+  "checkKeyWord": "催眠",
+  "intro": "p@text",
+  "name": "div@text##20.*| .*"
+ },
+ "ruleToc": {
+  "chapterList": "div",
+  "chapterName": "h1@text"
+ },
+ "searchUrl": "https://w7w.23fgh.com/public/api.php?app=search&q={{key}}&page={{page}}",
+ "weight": 0,
+ "bookSourceComment": "//error:搜索正文失效:SOURCE_INVALID@request: chapterUrl"
+}

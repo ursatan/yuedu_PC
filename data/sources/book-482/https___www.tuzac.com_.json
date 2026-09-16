@@ -1,0 +1,50 @@
+{
+ "bookSourceComment": "//2025.5.18  夜明空 制作\n//源社区首发：https://taoba.cf\n//打不开就开代理;“发现”底部显示“加载失败”,说明加载完毕,无内容可获取\n//同类站(可替换,但替换后发现页的对应地址也要换)：\nhttps://www.kkc3.com\n//error:搜索失效:NETWORK@request,发现失效:RULE_PARSE@parse",
+ "bookSourceGroup": "图片书源 📷,特殊书源 🔞,校验失败",
+ "bookSourceName": "📷🔞图宅网-夜明空",
+ "bookSourceType": 2,
+ "bookSourceUrl": "https://www.tuzac.com/",
+ "customButton": false,
+ "customOrder": 244,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "@js:\nvar result = [];\nvar seenTitles = new Set();\njava.toast(\"📖动态获取中……\");\n\n// 获取首页热门搜索\nvar homeHtml = java.ajax(\"https://www.tuzac.com\");\nif (homeHtml) {\n    result.push({\n        \"title\": \"🔥热门搜索🔥\",\n        \"url\": \"\",\n        \"style\": {\"layout_flexGrow\":1, \"layout_flexBasisPercent\":1}\n    });\n    \n    var doc = org.jsoup.Jsoup.parse(homeHtml);\n    var hotLinks = doc.select(\".hot-searches a.hot-modal\");\n    \n    for (var i = 0; i < hotLinks.size(); i++) {\n        var a = hotLinks.get(i);\n        var title = a.text();\n        // 构造分页URL：/search/{{page}}?term=xxx\n        var url = a.attr(\"href\").replace(\"search\", \"search/{{page}}\"); \n        result.push({\n            \"title\": title,\n            \"url\": url,\n            \"style\": {\"layout_flexGrow\":1, \"layout_flexBasisPercent\":0.25}\n        });\n    }\n}\n\nresult.push({\n    \"title\": \"🔖标签分类🔖\",\n    \"url\": \"\",\n    \"style\": {\"layout_flexGrow\":1, \"layout_flexBasisPercent\":1}\n});\n\n// 获取最大页数\nvar getMaxPage = function() {\n    var html = java.ajax(\"https://www.tuzac.com/all-tags?sort=4\");\n    if (!html) return 1;\n    \n    var doc = org.jsoup.Jsoup.parse(html);\n    var lastPage = doc.selectFirst(\"#pager a:contains(末页)\");\n    if (lastPage) {\n        var href = lastPage.attr(\"href\");\n        var pageNum = href.match(/\\/all-tags\\/(\\d+)/)?.[1] || 1;\n        java.toast(\"📚检测到\" + pageNum + \"页分类\");\n        return parseInt(pageNum);\n    }\n    return 1;\n};\n\nvar maxPage = getMaxPage();\nvar start = new Date().getTime();\nwhile (new Date().getTime() < start + 3000);\njava.toast(\"😘内容过多,请耐心等待😘\");\n\n// 分类抓取主循环\nfor (var page = 1; page <= maxPage; page++) {\n    var url = page === 1 \n        ? \"https://www.tuzac.com/all-tags?sort=4\" \n        : \"https://www.tuzac.com/all-tags/\" + page + \"?sort=4\";\n    \n    var html = java.ajax(url);\n    if (!html) continue;\n    \n    var links = org.jsoup.Jsoup.parse(html).select(\".teaser-thumbnail a\");\n    for (var i = 0; i < links.size(); i++) {\n        var a = links.get(i);\n        var title = a.text().trim();\n        var url = a.attr(\"href\") + \"/{{page}}\";\n        // 分类去重\n        if (!seenTitles.has(title)) {\n            result.push({\n                \"title\": title,\n                \"url\": url,\n                \"style\": {\"layout_flexGrow\":1, \"layout_flexBasisPercent\":0.4}\n            });\n            seenTitles.add(title);\n        }\n    }\n}\n\nJSON.stringify(result);",
+ "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 12; 22041211AC Build/SP1A.210812.016) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/96.0.4664.104 Mobile Safari/537.36\"}",
+ "lastUpdateTime": 1787169395892,
+ "respondTime": 275,
+ "ruleBookInfo": {
+  "intro": "&nbsp;\n👤 上传用户：{{@@.file-info.0@text##上传用户[:：]}}\n🕰 上传时间：{{@@.file-info.1@text##上传时间[:：]}}\n👁️ 观看次数：{{@@.file-info.2@text##观看次数[:：]}}\n👗 模特信息：{{@@.file-description@html}}\n⬇️ 高清无水印下载：\n{{@@.file-album-download a@href}}\n🔑 解压密码：{{//div[@class=\"fc-text-content\"]//div[2]/text()##解压密码[:：]}}\n⚠️ 简易教学：\n建议使用x浏览器，开启广告强力拦截，按顺序点击：\nI'M A HUMAN→GET LINK\n进入后是网盘界面，不是网盘界面说明跳转到广告了，勿点错，其余情况请自行探索",
+  "kind": "#tags_box_links@a@text",
+  "name": "h1@text"
+ },
+ "ruleContent": {
+  "content": "@js: \n   let pics=java.getString('.image-loading-box@img@data-src');   \n   let p=String(pics).split(\"\\n\").map(i=>`<img src=\"${i}\">`).join(\"\\n\");\n   p;",
+  "imageStyle": "FULL",
+  "nextContentUrl": "text.末页@href\n@js:\nif(result[0]&&(res = result[0].match(/(.*at=)(\\d+)/))){\n    data = [];\n    baseUrl = 'https://www.tuzac.com' + res[1];\n    maxPage = parseInt(res[2]);\n    for(i=2; i<=maxPage; i++){\n        data.push(baseUrl + i);\n    }\n    data;\n}"
+ },
+ "ruleExplore": {
+  "author": "//div[@class=\"teaser-file-info\"]/text()##By[:：]",
+  "bookList": "#content@article[0:-1]",
+  "bookUrl": "#task@a@href",
+  "coverUrl": ".lazy@img@data-src",
+  "name": ".teaser-file-title@text",
+  "wordCount": "{{@@.right@textNodes##\\,}}观看"
+ },
+ "ruleSearch": {
+  "author": "//div[@class=\"teaser-file-info\"]/text()##By[:：]",
+  "bookList": "#content@article[0:-1]",
+  "bookUrl": "a@href",
+  "coverUrl": ".lazy@img@data-src",
+  "name": ".teaser-file-title@textNodes",
+  "wordCount": "{{@@.right@textNodes##\\,}}观看"
+ },
+ "ruleToc": {
+  "chapterList": ".fc-text-content",
+  "chapterName": ".fc-text-content@h1@text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "/search/{{page}}?term={{key}}",
+ "weight": 0
+}

@@ -1,0 +1,14 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "injectJs": "\nsetInterval(() => {\n  $(\"iframe\").remove();\n  $(\"ins.adsbygoogle\").remove();\n}, 500);\n$(\"div.site-addswarp\").remove();\n$(\"#ri_home_division_widget-2\").remove();\n$(\"#ri_home_slider_widget-2\").remove();\n$(\"#ri_home_cmspost_widget-2\").remove();\n$(\"#ri_home_catpost_widget-5\").remove();\n$(\"#ri_home_catpost_widget-4\").remove();\n$(\"#ri_home_catpost_widget-6\").remove();\n$(\"#ri_home_background_widget-2\").remove();\n$(\"div.entry-copyright\").remove();\n$(\"div.related-posts\").remove();\n$(\"div#comments\").remove();\n$(\"div.sidebar-wrapper.col-md-12.col-lg-3.h-100\").remove();\n$(\"footer div.container\").remove();\n$(\"footer.site-footer\").css(\"background\",\"#ededed\");\n",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "singleUrl": true,
+  "sourceIcon": "https://www.ahhhhfs.com/wp-content/uploads/2021/07/1625221481-04bb5153c0db541-192x192.webp",
+  "sourceName": "A姐分享",
+  "sourceUrl": "https://www.ahhhhfs.com/"
+}

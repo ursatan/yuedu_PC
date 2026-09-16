@@ -1,0 +1,53 @@
+{
+  "bookSourceComment": "// Error: 下载链接为空\n\nError: 搜索内容和发现书籍为空\nreferer",
+  "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+  "bookSourceName": "⚡📂WebTOONS",
+  "bookSourceType": 3,
+  "bookSourceUrl": "https://www.webtoons.com",
+  "customButton": false,
+  "customOrder": 204,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "全部分类::https://www.webtoons.com/zh-hant/genre\n\n动作&奇幻::https://www.webtoons.com/zh-hant/top?rankingGenre=ACTION_FANTASY&target=MALE10",
+  "lastUpdateTime": 1769587520596,
+  "respondTime": 93,
+  "ruleBookInfo": {
+    "author": "class.author@ownText",
+    "intro": "class.summary@text",
+    "kind": "class.genre@text",
+    "lastChapter": "class.tx.0@text&&class.subj.1@text",
+    "name": "tag.h3@text",
+    "tocUrl": "@js:\nheader={\n  \"User-Agent\": \"Mozilla/5.0 (Linux; Android 8.1.0; JKM-AL00b Build/HUAWEIJKM-AL00b; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/66.0.3359.126 MQQBrowser/6.2 TBS/044807 Mobile Safari/537.36\"\n}\nheaders={\"headers\":JSON.stringify(header)}\n\n'https://m.webtoons.com'+baseUrl.replace(/http.*?com/,'')+','+JSON.stringify(headers);"
+  },
+  "ruleContent": {
+    "content": "id._imageList@img@data-url##webtoon##mwebtoon\n@js:header={\"Referer\":baseUrl};\nheaders={\"headers\":JSON.stringify(header)};\nresult.split(\"\\n\").map(x=>'<img src=\\\"'+x+','+JSON.stringify(headers)+'\\\">').join(\"\\n\")",
+    "imageStyle": "FULL"
+  },
+  "ruleExplore": {
+    "author": ".author@text",
+    "bookList": ".card_lst@li||.lst_type1@li",
+    "bookUrl": "a@href",
+    "coverUrl": "img@src@js:header={\"Referer\":baseUrl}\nheaders={\"headers\":JSON.stringify(header)}\nresult=result+','+JSON.stringify(headers)",
+    "intro": ".summary@text",
+    "kind": ".genre g_fantasy@text",
+    "name": ".subj@text"
+  },
+  "ruleSearch": {
+    "author": "class.author@text",
+    "bookList": "class.challenge_lst@li",
+    "bookUrl": "tag.a.0@href",
+    "coverUrl": "img@src##webtoon##mwebtoon@js:header={\"Referer\":baseUrl}\nheaders={\"headers\":JSON.stringify(header)}\nresult=result+','+JSON.stringify(headers)",
+    "kind": "class.g_romance@text",
+    "name": "class.subj@text"
+  },
+  "ruleToc": {
+    "chapterList": "-id._episodeList@li@a",
+    "chapterName": "class.sub_title@text",
+    "chapterUrl": "href",
+    "updateTime": "class.date@text"
+  },
+  "searchUrl": "https://www.webtoons.com/zh-hant/search?searchType=ALL&keyword={{key}}",
+  "weight": 0
+}

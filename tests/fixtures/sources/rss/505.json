@@ -1,0 +1,21 @@
+{
+  "articleStyle": 0,
+  "customOrder": -10098464,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "header": "{'User-Agent':'Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.198 Mobile Safari/537.36',\n\"Referer\":\"https://m.lezuocai.com/\"}",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": ".clist li a",
+  "ruleImage": "img@original",
+  "ruleLink": "href",
+  "ruleNextPage": "page",
+  "ruleTitle": "text",
+  "singleUrl": false,
+  "sortUrl": "搜索::https://m.lezuocai.com/so/{{source.getVariable()}}/{{page==1?'':'index_'+page+'.html'}}\n家常菜::https://m.lezuocai.com/caipu/jiachangcai/{{page==1?'':'index_'+page+'.html'}}\n下饭菜::https://m.lezuocai.com/caipu/xiafancai/{{page==1?'':'index_'+page+'.html'}}\n素菜::https://m.lezuocai.com/caipu/sucai/{{page==1?'':'index_'+page+'.html'}}\n肉::https://m.lezuocai.com/caipu/dayudarou/{{page==1?'':'index_'+page+'.html'}}\n下酒菜::https://m.lezuocai.com/caipu/xiaojiucai/{{page==1?'':'index_'+page+'.html'}}\n小清新::https://m.lezuocai.com/caipu/xiaoqingxin/{{page==1?'':'index_'+page+'.html'}}\n创意菜::https://m.lezuocai.com/caipu/chuangyicai/{{page==1?'':'index_'+page+'.html'}}\n抖音菜::https://m.lezuocai.com/caipu/douyincai/{{page==1?'':'index_'+page+'.html'}}\n凉菜::https://m.lezuocai.com/caipu/liangcai/{{page==1?'':'index_'+page+'.html'}}",
+  "sourceComment": "",
+  "sourceIcon": "https://m.lezuocai.com/favicon.ico",
+  "sourceName": "乐做菜",
+  "sourceUrl": "https://m.lezuocai.com/"
+}

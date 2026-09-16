@@ -1,0 +1,2292 @@
+/**
+ * Legado 引擎（一期 L1 + L2-lite）
+ *
+ * 实现 contract/engine.ts 的 RuleEngine 接口：
+ *   search / home（发现） / detail（详情+目录） / content（正文）
+ *
+ * 管道：request → parse（选择器引擎） → normalize（统一模型）。
+ * 规则解析全部走 @yuedu/core 的 AnalyzeRule（对齐 Legado AnalyzeRule.kt）。
+ */
+
+import {
+  AnalyzeRule,
+  makeStrResponse,
+  readStrResponse,
+  type AnalyzeEnv,
+  createHybridJsEvaluator,
+  createJsEvaluator,
+  resolveUrl,
+  jsonGetString,
+  EngineError,
+  resolveSourceState,
+  EXPLORE_INPUT_KEY,
+  EXPLORE_ACTION_KEY,
+  LOGIN_HEADER_PREFIX,
+  LOGIN_INFO_PREFIX,
+  makeInfoMapBinding,
+  cloneableFieldsOf,
+  SOURCE_FIELDS_KEY,
+  INFOMAP_ENTRIES_KEY,
+  INFOMAP_RAW_KEY,
+  type RuleEngine,
+  type EngineAction,
+  type CompileResult,
+  type EngineContext,
+  type UnifiedRequest,
+  type UnifiedListResult,
+  type UnifiedDetail,
+  type UnifiedContent,
+  type UnifiedChapter,
+  type UnifiedItem,
+  type ValidationIssue,
+  type HttpResponse,
+  type UnifiedLoginResult,
+  type UnifiedPlay,
+  recordBlock,
+} from '@yuedu/core';
+import { execFileSync } from 'node:child_process';
+import * as iconv from 'iconv-lite';
+import { detectBookSource, compileBookSource } from './model/book-source';
+import { classifyLoginUrl, extractInlineJs, normalizeLoginField, parseLoginUiText, type LoginField } from './model/login';
+import type {
+  CompiledBookSource,
+  RuleSearch,
+  RuleBookInfo,
+  RuleToc,
+  RuleContent,
+} from './model/book-source';
+
+const UA = 'Mozilla/5.0 (compatible; EngineHub/0.1)';
+
+function emptyList(page = 1): UnifiedListResult {
+  return { items: [], page: { page, pageCount: 0, total: 0, hasMore: false } };
+}
+
+/** 远程 jsLib 缓存（Legado 支持 jsLib 为 URL：下载一次，进程内缓存） */
+const jsLibCache = new Map<string, string>();
+
+/** jsLib 兼容两种形态：内联 JS 代码 / 远程 URL（下载并缓存） */
+function resolveLib(lib?: string): string | undefined {
+  if (!lib) return lib;
+  const url = lib.trim();
+  if (!/^https?:\/\//i.test(url)) return lib;
+  const hit = jsLibCache.get(url);
+  if (hit !== undefined) return hit;
+  const t0 = Date.now();
+  try {
+    // 同步下载（curl）：jsEval 构造是同步的，Legado 里也是阻塞式下载缓存
+    const body = execFileSync(
+      'curl',
+      ['-s', '-L', '--max-time', '20', '-A', 'Mozilla/5.0 (compatible; yuedu/0.1)', url],
+      { encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024, windowsHide: true },
+    );
+    jsLibCache.set(url, body);
+    return body;
+  } catch {
+    return undefined; // 下载失败：当无 jsLib 处理，不让单个源拖死
+  } finally {
+    // 埋点：jsLib 远程下载也是同步 curl，会阻塞事件循环（仅首次）
+    recordBlock('jsLib-curl', Date.now() - t0, url);
+  }
+}
+
+/**
+ * Legado `bindings["source"] = BaseSource` 的桩：规则字段 + BaseSource 的 JS 方法。
+ * 方法不再是「可下钻空桩」（那样 `source.getLoginInfoMap().get("账号")` 会 TypeError），
+ * 而是真实现：getKey / get / put / getVariable / setVariable / getLoginInfoMap /
+ * getHeaderMap / putLoginHeader / getComment / hasLogin（BaseSource.kt:95-230）。
+ */
+function makeSourceStub(
+  ctx: EngineContext,
+  rule: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!rule) return undefined;
+  return {
+    ...rule,
+    bookSourceUrl: String(rule.bookSourceUrl ?? ''),
+    bookSourceName: String(rule.bookSourceName ?? ''),
+    bookSourceGroup: String(rule.bookSourceGroup ?? ''),
+    loginUrl: String(rule.loginUrl ?? ''),
+    bookSourceType: Number(rule.bookSourceType ?? 0),
+    // Legado `BaseSource.getKey()` 在 Rhino 里是 **JavaBean 属性**：源脚本两种写法都有——
+    // `source.getKey()`（42 源）与 `source.key`（26 源，如 51漫画 exploreUrl）。
+    // 早期只桩了方法 → `source.key` 得到 undefined，拼出 `undefined/category` 的 URL，
+    // 随后 `.select('script').find(...).html()` 炸「Cannot read properties of undefined」。
+    key: String(rule.bookSourceUrl ?? ''),
+    getKey: () => String(rule.bookSourceUrl ?? ''),
+    get: (k: unknown) => rule[String(k)] ?? '',
+    put: (k: unknown, v: unknown) => {
+      ctx.variables.set(String(k), String(v));
+      return v;
+    },
+    getVariable: () => (ctx.variables.get('sourceVariable') as string | undefined) ?? '{}',
+    setVariable: (v: unknown) => {
+      ctx.variables.set('sourceVariable', String(v));
+    },
+    // —— Legado BaseSource 登录信息 API（`loginUi` 表单值 / 源脚本读写）——
+    // 读写都落在 `ctx.variables['__loginInfo']`（JSON 串，由 primeSourceState 预置、
+    // persistSourceState 落盘）——脚本内是同步 API，不能直接 await storage。
+    getLoginInfoMap: () => new Map<string, string>(readLoginInfoMap(ctx)),
+    getLoginInfo: () => ctx.variables.get('__loginInfo') || '{}',
+    putLoginInfo: (v: unknown) => {
+      try {
+        const t = String(v ?? '');
+        const o = JSON.parse(t) as unknown;
+        if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
+        ctx.variables.set('__loginInfo', t);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    removeLoginInfo: () => {
+      ctx.variables.set('__loginInfo', '{}');
+    },
+    getHeaderMap: () => ({}),
+    getComment: () => String(rule.bookSourceComment ?? ''),
+    // —— Legado BaseSource 登录头 API（`putLoginHeader`/`getLoginHeader`/`removeLoginHeader`）——
+    // 登录头会注入**后续所有请求**（对齐 getHeaderMap(hasLoginHeader = true)）
+    getLoginHeader: () => ctx.variables.get('__loginHeader') || '',
+    putLoginHeader: (h: unknown) => {
+      const t = String(h ?? '');
+      try {
+        const o = JSON.parse(t) as Record<string, string>;
+        if (!o || typeof o !== 'object') return;
+        ctx.variables.set('__loginHeader', t);
+        // 同时把 Cookie 落进 CookieStore（对齐 Legado CookieStore.replaceCookie）
+        const ck = o['Cookie'] ?? o['cookie'] ?? '';
+        for (const pair of String(ck).split(';')) {
+          const eq = pair.indexOf('=');
+          if (eq > 0) ctx.cookies?.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+        }
+      } catch {
+        /* 非 JSON 忽略（Legado 同样 try/catch） */
+      }
+    },
+    removeLoginHeader: () => {
+      ctx.variables.set('__loginHeader', '');
+      ctx.cookies?.clear?.();
+    },
+    hasLogin: () => !!String(rule.loginUrl ?? '').trim() || !!String(rule.loginUi ?? '').trim(),
+  };
+}
+
+function makeEnv(
+  ctx: EngineContext,
+  baseUrl?: string,
+  lib?: string,
+  src?: Record<string, unknown>,
+  /**
+   * `java.toast` / `java.longToast` 收集器（可选）。传入时脚本弹出的每条文本都按序收集，
+   * 供调用方回传 UI（登录流程用它实现「按钮点击有反馈」）。
+   */
+  toastSink?: string[],
+): AnalyzeEnv {
+  // java 规则桥合并点（AnalyzeRule 实例构造时写入 ruleApi；java Proxy fallback 查这里）
+  const javaExtra: Record<string, unknown> = {
+    // 发现页交互 API（Legado JsExtensions）——服务端语义下均为空实现：
+    //  · refreshExplore()：App 里通知 UI 重算 kinds；我们每次 home 请求都会重跑 exploreUrl 脚本，
+    //    用户的交互选择经 filters[$input] 持久化后即时生效，故等价于已完成刷新。
+    //  · searchBook(kw, tag)：App 里跳转到搜索页；Web 端由前端决定跳转，引擎不产生副作用。
+    refreshExplore: () => '',
+    searchBook: () => '',
+  };
+  // evalRule 完整规则求值：对当前上下文值建临时 AnalyzeRule（java=规则桥可继续嵌套）。
+  // envRef 自引用：env 对象随后构造完成（evalRule 惰性解引用）。
+  let envRef: AnalyzeEnv | undefined;
+  const evalRuleFull = (rule: string, value: unknown): string => {
+    const r = rule.trim();
+    if (value != null && typeof value === 'object' && /^(\$\.|\$\[)/.test(r)) {
+      return jsonGetString(r, value, { baseUrl, variables: ctx.variables, jsEval: () => '' });
+    }
+    if (envRef && value != null && value !== '') {
+      try {
+        return new AnalyzeRule(envRef).setContent(value, baseUrl).syncGetString(r);
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  };
+  // 「脚本要求打开浏览器」记录（java.startBrowser/startBrowserAwait/webView）→
+  // 登录流程用它把登录页交给前端打开（人工/验证码）。不记录会退化成静默失败。
+  const onBrowserOpen = (u: string): void => {
+    if (u) ctx.variables.set('__browserUrl', u);
+  };
+  const onToast = (m: string, long: boolean): void => {
+    const text = String(m ?? '').trim();
+    if (!text) return;
+    if (toastSink) toastSink.push(text);
+    // 同时打日志：服务端无 UI，排障时 console 是唯一现场（长 toast 前缀区分）
+    console.log(`[legado-toast]${long ? '(long)' : ''} ${text}`);
+  };
+  /**
+   * 源级默认请求头 —— `java.ajax/connect/post/get/getStrResponse/ajaxAll` 的基底。
+   *
+   * 对齐 Legado `AnalyzeUrl(url, baseUrl, source)`：请求头 = **源 `header` 规则** ⊕ **登录头**
+   * （`getHeaderMap(hasLoginHeader = true)` 在源 header 之后 putAll）+ 源 Cookie（由 core 补）。
+   *
+   * 为什么要有这个：此前 `java.ajax` 只把 URL 自带的 `,{headers}` 发出去，源 `header` 规则
+   * （App 版 UA / application-id / 签名头）**一个都没发** → 星空小说这类「接口要签名头」的源
+   * 在发现页必然拿不到数据。这是与 Legado 最实质的一处差距。
+   *
+   * 特性：
+   *  · **惰性**——脚本不发 HTTP 就零开销；
+   *  · **按请求 memo**——makeEnv 每次请求新建，同一次请求内多次 ajax 不重复求值；
+   *  · **同步求值**——`@js:` 用 jsEvalSync（与 JS 规则段同一求值器）；
+   *  · **防重入**——header 规则里若自己调了 `java.ajax`，内层返回空头而不是无限递归。
+   */
+  let srcHeadersMemo: Record<string, string> | null = null;
+  let srcHeadersRunning = false;
+  const getSourceHeaders = (): Record<string, string> => {
+    if (srcHeadersMemo) return srcHeadersMemo;
+    if (srcHeadersRunning) return {};
+    srcHeadersRunning = true;
+    const out: Record<string, string> = { 'User-Agent': UA };
+    try {
+      const raw = typeof src?.['header'] === 'string' ? String(src['header']).trim() : '';
+      if (raw) {
+        const isJs = raw.startsWith('@js:') || raw.startsWith('<js>');
+        let parsed: unknown;
+        if (isJs) {
+          const code = raw.startsWith('@js:') ? raw.slice(4) : raw.slice(4, -5);
+          const v = envRef?.jsEvalSync?.(code, { baseUrl: envRef.baseUrl });
+          parsed = typeof v === 'string' ? JSON.parse(v) : v;
+        } else {
+          parsed = JSON.parse(raw);
+        }
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+            if (k && v != null) out[k] = String(v);
+          }
+        }
+      }
+    } catch {
+      /* header 规则求值失败 → 只用默认 UA（与 resolveHeaders 的兜底一致） */
+    }
+    // 登录头覆盖源 header 同名项（与 engine 正常请求路径的顺序保持一致）
+    const lh = ctx.variables.get('__loginHeader');
+    if (typeof lh === 'string' && lh) {
+      try {
+        const o = JSON.parse(lh) as Record<string, unknown>;
+        for (const [k, v] of Object.entries(o ?? {})) if (v != null) out[k] = String(v);
+      } catch {
+        /* 非 JSON 忽略 */
+      }
+    }
+    srcHeadersRunning = false;
+    srcHeadersMemo = out;
+    return out;
+  };
+  const syncEvalOpts = {
+    variables: ctx.variables,
+    cookies: ctx.cookies,
+    lib: resolveLib(lib),
+    javaExtra,
+    evalRule: evalRuleFull,
+    onBrowserOpen,
+    onToast,
+    getSourceHeaders,
+  };
+  const srcStub = makeSourceStub(ctx, src);
+  const env: AnalyzeEnv = {
+    baseUrl,
+    variables: ctx.variables,
+    javaExtra,
+    // Legado bindings["source"] = source（规则字段 + BaseSource 方法桩）
+    sourceData: srcStub,
+    // 同 source 的**可克隆字段快照**：让含 java.ajax 的脚本能进 worker 池执行
+    // （L1 的 execFileSync 同步阻塞事件循环 → 并发雪崩，见 roadmap Phase 0.1）
+    ...(srcStub ? { sourceFields: cloneableFieldsOf(srcStub) ?? undefined } : {}),
+    jsEvalSync: createJsEvaluator(syncEvalOpts),
+    jsEval: createHybridJsEvaluator({
+      variables: ctx.variables,
+      cookies: ctx.cookies,
+      lib: resolveLib(lib),
+      javaExtra,
+      // java.getString(ruleStr) 桥：完整规则求值（JSONPath 快路径 + CSS/JS/正则走 AnalyzeRule）
+      evalRule: evalRuleFull,
+      // L4：worker 池（server 注入，带品牌标记才启用；测试桩自动回落 L1 进程内求值）
+      pool: ctx.sandbox as import('@yuedu/core').JsSandboxPool & { __yueduWorkerPool?: boolean },
+      // WebViewProvider：java.webView/startBrowserAwait 走真渲染（桌面端注入）
+      renderer: ctx.webRenderer,
+      // 「脚本要求打开浏览器」记录（登录流程据此把登录页交前端打开）
+      onBrowserOpen,
+      // java.toast / java.longToast 收集（登录按钮的反馈通路；L1 回落路径同样生效）
+      onToast,
+      // java.ajax 等的源级默认请求头（源 header 规则 ⊕ 登录头；Cookie 由 core 补）
+      getSourceHeaders,
+      // worker 里的 java.ajax/post/get/head/getStrResponse：经 RPC 回宿主时走**注入的 HttpClient**
+      // （代理 / 统一超时 / UA / mock 全生效），并把响应 Set-Cookie 回收进源 CookieStore。
+      // L1 同步路径做不到这点（execFileSync 无法 await Promise），故那条路仍用 curl + core 的
+      // onResponse 回写 Cookie —— 两条路都补齐了登录态落库，区别只在「是否走注入的 HTTP 栈」。
+      http: async (r) => {
+        const resp = await ctx.http.request(r.url, {
+          method: r.method,
+          headers: r.headers,
+          ...(r.body !== undefined ? { body: r.body } : {}),
+          timeout: 25_000,
+        });
+        harvestCookies(ctx, resp);
+        // HttpResponse.body 可能是 ArrayBuffer（二进制模式）；脚本按字符串用 → UTF-8 解码
+        const body = typeof resp.body === 'string' ? resp.body : Buffer.from(resp.body).toString('utf-8');
+        return { status: resp.status, headers: resp.headers, body };
+      },
+    }),
+    // 绝对化基准 = **当前页 URL**（env.baseUrl 会随每次请求更新；Legado 用 redirectUrl 绝对化）
+    toAbsolute: (u) => resolveUrl(envRef?.baseUrl ?? baseUrl, u),
+  };
+  envRef = env;
+  return env;
+}
+
+/** 网络类错误判别（站点失联/超时/TLS）——包装层不得误报为规则错误 */
+function isNetworkError(e: unknown): boolean {
+  const parts: string[] = [String(e instanceof Error ? e.message : e)];
+  const cause = (e as { cause?: unknown })?.cause;
+  if (cause) parts.push(String((cause as Error)?.message ?? cause));
+  const code = String((cause as { code?: string })?.code ?? '');
+  parts.push(code);
+  return /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|certificate|TLS|socket hang up|aborted/i.test(parts.join(' | '));
+}
+
+/**
+ * 反混淆解包：部分站点把真实页面整体 base64 编码塞进 <script>，用
+ * `document.writeln(atob(...))` 输出——非 JS 客户端只能拿到壳（规则选择器全落空）。
+ * 壳判据成立时自动解出真实页面，语义等价浏览器执行 writeln 后的 DOM：
+ *   ① 存在 `var x="base64大blob"`（≥500 字符）且页面含 atob；
+ *   ② 解码结果是完整 HTML 文档；
+ *   ③ 壳页 <script> 外的可见文本极少（正常页面不会整体包进 script）。
+ * 另一变体（book4 目录 API）：整个响应就是一个 `x="base64"` 赋值——解码（再 URL 解码）
+ * 后是 JSON/文本则替换。两种形态均为「浏览器能看、客户端拿壳」的站点自混淆。
+ */
+function unwrapWritelnShell(html: string): string {
+  // 变体 B：纯 JS 赋值壳 `x="BASE64"` + 少量 atob 解码脚本（book4 目录 API：
+  // 尾部自带 JSON.parse(decodeURIComponent(atob(dstr)))——解码方式站点自证）
+  if (!html.includes('document.wr') && html.includes('atob')) {
+    const bare = /([A-Za-z_$][\w$]*)\s*=\s*"([A-Za-z0-9+/=]{500,})"/.exec(html);
+    if (bare) {
+      const rest = html.replace(bare[0] as string, '').replace(/<[^>]*>/g, '').trim();
+      if (rest.length < 400) {
+        try {
+          const dec = Buffer.from(bare[2] as string, 'base64').toString('utf-8');
+          const plain = /%[0-9A-Fa-f]{2}/.test(dec) ? decodeURIComponent(dec) : dec;
+          if (/^[\{\["]/.test(plain)) return plain;
+        } catch {
+          /* 解不开保持原样 */
+        }
+      }
+    }
+    return html;
+  }
+  if (!html.includes('document.wr') || !html.includes('atob')) return html;
+  const m = html.match(/([A-Za-z_$][\w$]*)\s*=\s*"([A-Za-z0-9+/=]{500,})"/);
+  if (!m) return html;
+  let dec: string;
+  try {
+    dec = Buffer.from(m[2] as string, 'base64').toString('utf-8');
+  } catch {
+    return html;
+  }
+  if (!/^\s*(<!DOCTYPE|<html|<body)/i.test(dec) || !/<\/html>/i.test(dec)) return html;
+  const visible = html
+    .replace(/<script[\w\W]*?<\/script>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .trim();
+  if (visible.length > 800) return html;
+  return dec;
+}
+
+/** 把响应体解析为内容（惰性：字符串一律原样保留，DOM/JSON 由规则按需解析，R1）
+ *  对齐 Legado：<js> 段的 result 是原始响应串；Json/CSS 规则按需 parse。
+ *  例外：writeln(atob) 壳页自动解包（浏览器语义，见 unwrapWritelnShell）。 */
+function parseResponse(resp: { body: string | ArrayBuffer; url: string }): { content: unknown } {
+  if (typeof resp.body !== 'string') {
+    const text = Buffer.from(resp.body as ArrayBuffer).toString('utf-8');
+    return { content: unwrapWritelnShell(text) };
+  }
+  return { content: unwrapWritelnShell(resp.body) };
+}
+
+/** 按目标字符集把单个字符百分号编码（GBK 站搜索词对齐 Legado encodeParams 语义） */
+function percentEncode(ch: string, charset: string): string {
+  const bytes = iconv.encode(ch, charset);
+  let out = '';
+  for (const b of bytes) out += '%' + b.toString(16).toUpperCase().padStart(2, '0');
+  return out;
+}
+
+/** {{}} 内嵌规则先按当前内容求值替换进 URL/脚本文本（Legado makeUpRule 对 Js 段/URL 同样生效）：
+ *  `$.` 开头按 JsonPath 对内容求值，其余按 JS 求值（key/page 绑定可用） */
+async function resolveInnerRules(
+  code: string,
+  content: unknown,
+  env: AnalyzeEnv,
+  baseUrl: string,
+  keyword: string,
+  page: number,
+): Promise<string> {
+  const matches = [...code.matchAll(/\{\{([\w\W]*?)\}\}/g)];
+  if (!matches.length) return code;
+  let out = '';
+  let last = 0;
+  for (const m of matches) {
+    const whole = m[0];
+    const expr = (m[1] ?? '').trim();
+    const idx = m.index ?? 0;
+    out += code.slice(last, idx);
+    last = idx + whole.length;
+    if (!expr) {
+      out += whole;
+      continue;
+    }
+    let v: unknown;
+    try {
+      if (expr.startsWith('$')) {
+        v = content == null || content === '' ? '' : jsonGetString(expr, content, env);
+      } else {
+        v = await env.jsEval(expr, { $: content ?? '', key: keyword, page, baseUrl });
+      }
+    } catch {
+      out += '';
+      continue;
+    }
+    out += v == null ? '' : String(v);
+  }
+  out += code.slice(last);
+  return out;
+}
+
+/**
+ * 求值 `loginUi` 动态脚本（`@js:` / `<js>`）得到行数组。
+ * 对齐 Legado `BaseSource.getLoginInfoMap()` 里的 evalJS：
+ *   `${getLoginJs()}\n$loginUiJs`，bindings 预置 `result = {}`（脚本可能用 `result = JSON.stringify(rows)`）。
+ */
+async function resolveLoginFields(plan: { js: string; uiRaw: string }, env: AnalyzeEnv): Promise<LoginField[]> {
+  const uiJs = extractInlineJs(plan.uiRaw) ?? '';
+  if (!uiJs) return [];
+  const code = `${plan.js ? `${plan.js}\n` : ''}${uiJs}`;
+  let out: unknown;
+  try {
+    out = await env.jsEval(code, { result: {}, source: env.sourceData, baseUrl: env.baseUrl });
+  } catch {
+    return [];
+  }
+  if (typeof out === 'string') return parseLoginUiText(out);
+  if (Array.isArray(out)) return out.map(normalizeLoginField).filter((x): x is LoginField => !!x);
+  return [];
+}
+
+/** 同步读登录信息 map（`ctx.variables['__loginInfo']`；源脚本里 `source.getLoginInfoMap()` 用） */
+function readLoginInfoMap(ctx: EngineContext): Array<[string, string]> {
+  try {
+    const raw = ctx.variables.get('__loginInfo');
+    if (typeof raw !== 'string' || !raw) return [];
+    const o = JSON.parse(raw) as Record<string, unknown>;
+    return Object.entries(o ?? {})
+      .filter(([, v]) => v != null)
+      .map(([k, v]) => [k, String(v)] as [string, string]);
+  } catch {
+    return [];
+  }
+}
+
+/** 列表为空时给前端一个「为什么空」的线索（对齐用户诉求：不要静默空卡片） */
+function emptyHintOf(body: unknown): string | undefined {
+  const t = typeof body === 'string' ? body : body instanceof ArrayBuffer ? Buffer.from(body).toString('utf-8') : '';
+  const s = t.trim();
+  if (!s) return '站点返回空响应（可能是网络被拦、需要登录或源已失效）';
+  if (s.length > 400) return undefined; // 正常大小的页面：不猜（多为选择器不匹配）
+  if (s.startsWith('<')) return undefined; // 像 HTML：不猜
+  return `站点返回：${s.slice(0, 200)}`;
+}
+
+/** options 尾巴解析：严格 JSON 优先，失败回退 JS 对象字面量（Legado 源常见 `body:` 无引号键写法） */
+async function parseOptionsTolerant(str: string, env: AnalyzeEnv): Promise<Record<string, unknown> | undefined> {
+  try {
+    return JSON.parse(str) as Record<string, unknown>;
+  } catch {
+    /* fallthrough */
+  }
+  try {
+    const o = await env.jsEval(`(${str})`, {});
+    if (o && typeof o === 'object') return o as Record<string, unknown>;
+  } catch {
+    /* ignore */
+  }
+  return undefined;
+}
+
+/** 规整请求头（支持 JSON 字符串 / @js: 表达式） */
+/** 丢弃无效 header 值：空串 / JS 求值残留的 undefined、null——
+ *  okhttp 语义：永不发送空 UA；空 UA 会被部分 nginx 直接 400 */
+function cleanHeaders(h: object): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(h)) {
+    const s = typeof v === 'string' ? v.trim() : v == null ? '' : String(v);
+    if (s && s !== 'undefined' && s !== 'null') out[k] = s;
+  }
+  return out;
+}
+
+async function resolveHeaders(header: string | undefined, env: AnalyzeEnv): Promise<Record<string, string>> {
+  const base: Record<string, string> = { 'User-Agent': UA };
+  if (!header) return base;
+  if (header.startsWith('@js:') || header.startsWith('<js>')) {
+    const code = header.startsWith('@js:') ? header.slice(4) : header.slice(4, -5);
+    try {
+      // 绑定 baseUrl（对齐 Legado AnalyzeUrl initBind——源 header JS 常用 baseUrl 拼 Referer）
+      const o = await env.jsEval(code, { baseUrl: env.baseUrl });
+      return { ...base, ...cleanHeaders(typeof o === 'string' ? (JSON.parse(o) as object) : (o as object)) };
+    } catch {
+      return base;
+    }
+  }
+  try {
+    return { ...base, ...cleanHeaders(JSON.parse(header) as object) };
+  } catch {
+    return base;
+  }
+}
+
+/** 插值 URL 模板：{{key}} / {{page}} 等（含 JS 求值） */
+async function interpUrl(
+  tpl: string,
+  keyword: string,
+  page: number,
+  env: AnalyzeEnv,
+  source?: Record<string, unknown>,
+): Promise<string> {
+  const matches = [...tpl.matchAll(/\{\{([\w\W]*?)\}\}/g)];
+  if (!matches.length) return tpl;
+  let out = '';
+  let last = 0;
+  for (const m of matches) {
+    const idx = m.index ?? 0;
+    out += tpl.slice(last, idx);
+    last = idx + m[0].length;
+    // Legado AnalyzeUrl.kt:377-394 evalJS 的 bindings：java/baseUrl/page/key/book/source/result
+    // —— {{baseUrl}} 这类 URL 模板全靠 baseUrl 绑定（此前缺失 → 解析成空串）
+    const v = await env.jsEval(m[1] as string, {
+      $: '',
+      key: keyword,
+      page,
+      baseUrl: env.baseUrl ?? (env.variables.get('baseUrl') as string | undefined) ?? '',
+      book: env.bookData ?? {},
+      source: source ?? env.sourceData ?? { getKey: () => '', getVariable: () => '', getLoginInfoMap: () => new Map() },
+    });
+    out += v == null ? '' : String(v);
+  }
+  out += tpl.slice(last);
+  return out;
+}
+
+/** 正文/图片/媒体页内容提取（供首页与分页循环复用） */
+type ContentKind = 'text' | 'image' | 'media';
+function extractFromRaw(raw: string, base: string, kind: ContentKind, literal?: string): { paragraphs: string[]; media?: UnifiedContent['media'] } {
+  if (kind === 'image') {
+    const urls = new Set<string>();
+    const imgRe = /<img[^>]*?(?:data-src|data-original|src)\s*=\s*["']([^"']+)["']/gi;
+    let im: RegExpExecArray | null;
+    while ((im = imgRe.exec(raw))) urls.add(im[1] as string);
+    if (urls.size === 0) {
+      for (const line of raw.split(/\s+/)) {
+        if (/^(https?:\/\/|data:image)/.test(line)) urls.add(line);
+      }
+    }
+    const paragraphs = [...urls].map((u0) => {
+      const comma = u0.indexOf(',{');
+      const url = comma >= 0 ? u0.slice(0, comma) : u0;
+      return /^(https?:\/\/|data:image)/i.test(url) ? url : resolveUrl(base, url) ?? url;
+    });
+    return { paragraphs };
+  }
+  if (kind === 'media') {
+    const urls: string[] = [];
+    const srcRe = /<(?:audio|video|source)[^>]*?src\s*=\s*["']([^"']+)["']/gi;
+    let sm: RegExpExecArray | null;
+    while ((sm = srcRe.exec(raw))) urls.push(sm[1] as string);
+    if (!urls.length && literal) urls.push(literal);
+    if (!urls.length) {
+      // 扫描兜底只认**绝对** URL——raw 是 HTML 片段时，"div"、"/div" 这类 token 不是播放地址
+      for (const line of raw.split(/[\s"'<>]+/)) {
+        if (/^https?:\/\/\S+$/.test(line)) urls.push(line);
+      }
+    }
+    const u0 = urls[0] ?? '';
+    const comma = u0.indexOf(',{');
+    let headers: Record<string, string> | undefined;
+    const url = comma >= 0 ? u0.slice(0, comma) : u0;
+    if (comma >= 0) {
+      try {
+        const opts = JSON.parse(u0.slice(comma + 1)) as Record<string, unknown>;
+        const h = (opts['headers'] ?? opts) as Record<string, unknown>;
+        headers = Object.fromEntries(Object.entries(h).map(([k, v]) => [k, String(v)]));
+      } catch {
+        /* 选项解析失败忽略 */
+      }
+    }
+    const abs = url ? (/^https?:\/\//i.test(url) ? url : resolveUrl(base, url) ?? url) : '';
+    const media: UnifiedContent['media'] = abs ? { url: abs, headers, format: inferPlayFormat(abs) } : undefined;
+    return { paragraphs: [], media };
+  }
+  // 阅读层清理：<br>/块级闭合标签 → 换行，图片 → 占位，剥离其余标签
+  const readable = raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|section|article|h[1-6]|li|blockquote|dd|dt)>/gi, '\n')
+    .replace(/<img[^>]*?alt=["']([^"']*)["'][^>]*>/gi, (_m, alt: string) => `[图:${alt}]`)
+    .replace(/<img[^>]*>/gi, '[图]')
+    .replace(/<[^>]+>/g, '');
+  const paragraphs = readable
+    .split('\n')
+    .map((s) => s.replace(/\u00a0/g, ' ').trim())
+    .filter(Boolean);
+  return { paragraphs };
+}
+
+/** 分页上限（目录/正文）：防源规则异常导致无限追页 */
+const MAX_TOC_PAGES = 200;
+const MAX_CONTENT_PAGES = 30;
+
+/**
+ * 响应 Set-Cookie 回收进源级 Cookie 存储（对齐 okhttp CookieJar / Legado CookieStore）：
+ * 登录与反爬流程常靠「响应下发 cookie → 后续请求自动带上」，此前只发不收 → 会话拿不到。
+ * 带 Max-Age=0 / 1970 过期时间的条目视为删除。
+ */
+function harvestCookies(ctx: EngineContext, resp: { headers: Record<string, string> }): void {
+  const raw = resp.headers['set-cookie'];
+  if (!raw || !ctx.cookies) return;
+  for (const line of raw.split('\n')) {
+    const pair = (line.split(';')[0] ?? '').trim();
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (!name) continue;
+    if (/max-age=0(?!\d)|expires=thu,\s*01\s*jan\s*1970/i.test(line)) {
+      ctx.cookies.remove?.(name);
+      continue;
+    }
+    ctx.cookies.set(name, value);
+  }
+}
+
+/** 数 Cookie 条数（`a=b; c=d` → 2） */
+function countCookies(header: string): number {
+  return header
+    .split(';')
+    .map((s) => s.trim())
+    .filter((s) => s.includes('=')).length;
+}
+
+/** 字节数组归一（图片解密返回值可能是 Array/Uint8Array/Buffer；其它类型视为无效） */
+function toBytesOrNull(v: unknown): Uint8Array | null {
+  if (v == null) return null;
+  if (v instanceof Uint8Array) return v;
+  if (Array.isArray(v)) return Uint8Array.from(v.map((x) => Number(x) & 0xff));
+  if (typeof v === 'string') return null; // 字符串不是图片字节
+  return null;
+}
+
+/**
+ * Legado String.isTrue()（StringExtensions.kt:76）：空/"null" → nullIsTrue(false)；
+ * 其余只要不是 false/no/not/0/0.0 就算 true（章节的 isVip/isPay/isVolume 判定）
+ */
+function legadoIsTrue(v: string | null | undefined, nullIsTrue = false): boolean {
+  if (v == null || v.trim() === '' || v === 'null') return nullIsTrue;
+  return !/^(?:false|no|not|0|0\.0)$/i.test(v.trim());
+}
+
+/** 封面 URL 有效性：规则未匹配时常产出「站点根 + #」这类垃圾值（如 https://x.com/#）——
+ *  过滤为 undefined，让 UI 显示占位而不是加载无意义图片 */
+function validCover(u: string | undefined): string | undefined {
+  if (!u) return undefined;
+  const s = u.trim();
+  if (!/^https?:\/\//i.test(s)) return undefined;
+  if (/#$/.test(s) || /^https?:\/\/[^/]+\/#$/.test(s)) return undefined;
+  return s;
+}
+
+function mapKind(t: number | undefined): UnifiedItem['kind'] {
+  switch (t) {
+    case 1:
+      return 'audio';
+    case 2:
+      return 'image';
+    case 3:
+      return 'file';
+    case 4:
+      return 'video';
+    default:
+      return 'book';
+  }
+}
+
+/** 从文本里找媒体直链（视频源的播放地址可能出现在正文文本/JS 片段里） */
+const MEDIA_URL_RE = /https?:\/\/[^\s"'<>\\]+?\.(?:m3u8|mp4|mpd|flv|mkv)(?:\?[^\s"'<>]*)?/i;
+function findMediaUrl(text: string): string {
+  return MEDIA_URL_RE.exec(text)?.[0] ?? '';
+}
+
+/** 播放格式推断（交给播放器选择内核） */
+function inferPlayFormat(url: string): UnifiedPlay['format'] {
+  const u = url.split('?')[0]?.toLowerCase() ?? '';
+  if (u.endsWith('.m3u8')) return 'm3u8';
+  if (u.endsWith('.mp4')) return 'mp4';
+  if (u.endsWith('.mpd')) return 'mp4';
+  if (/\.(mp3|m4a|aac|flac|wav)$/.test(u)) return 'audio';
+  return 'unknown';
+}
+
+function splitTags(s: string): string[] {  // 净化：源里 kind 规则可能误匹配到长文本（如简介）——丢弃过长/含句读的脏段，最多 8 个
+  return s
+    .split(/[,，;；|\s]+/)
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0 && x.length <= 12 && !/[。！？!?.…]/.test(x))
+    .slice(0, 8);
+}
+
+function readPayload(id: unknown): Record<string, string> {
+  if (id == null) return {};
+  if (typeof id === 'string') {
+    try {
+      const o = JSON.parse(id);
+      if (o && typeof o === 'object') return o as Record<string, string>;
+    } catch {
+      /* not json */
+    }
+    return { bookUrl: id };
+  }
+  return id as Record<string, string>;
+}
+
+/**
+ * 解析 exploreUrl → 分类列表（对齐 Legado BookSourceExtensions.exploreKinds:43-99 + ExploreKind）：
+ *  1. @js:/<js> 前缀 → 求值（bindings: infoMap），结果**可能是真数组**（脚本 return arr）
+ *     或字符串（脚本 return JSON.stringify(arr) / 规则字面量）
+ *  2. 数组/JSON 数组串 → [{title,url,style,type,...}]（GSON 语义：单引号、无引号键也吃）
+ *  3. 否则按 && 或换行切分，每行「名称::URL」
+ *  4. 保留 Legado 的版式信息：`style.layout_flexGrow` / `layout_flexBasisPercent`；
+ *     `type:"text"` 或 url 为空 = 分组标题（ExploreAdapter 渲染为不可点标签，按 style 占位）
+ */
+interface ExploreKind {
+  title: string;
+  url?: string;
+  /** Legado ExploreKind.type：url（默认，可点分类）/ text / button / toggle / select */
+  type?: string;
+  /** FlexChildStyle 的子集（Android flexbox 布局 → Web 用 percent 换算列宽） */
+  layout?: { flexGrow?: number; flexBasisPercent?: number };
+  /** toggle/select 的候选值（Legado ExploreKind.chars） */
+  chars?: string[];
+  /** 初始值（Legado ExploreKind.default） */
+  default?: string;
+  /** button 的点击动作 JS（Legado ExploreKind.action） */
+  action?: string;
+}
+
+/** 分类项归一：字符串 / {title,url,...} 均可 */
+function normalizeKind(raw: unknown): ExploreKind | undefined {
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    if (!s) return undefined;
+    const idx = s.indexOf('::');
+    return idx > 0 ? { title: s.slice(0, idx).trim(), url: s.slice(idx + 2).trim() || undefined } : { title: s };
+  }
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  const title = o['title'] == null ? '' : String(o['title']);
+  const urlRaw = o['url'];
+  const style = (o['style'] ?? undefined) as Record<string, unknown> | undefined;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  const flexGrow = style ? num(style['layout_flexGrow']) : undefined;
+  const flexBasisPercent = style ? num(style['layout_flexBasisPercent']) : undefined;
+  const type = o['type'] == null ? undefined : String(o['type']);
+  const charsRaw = o['chars'];
+  const chars = Array.isArray(charsRaw)
+    ? charsRaw.filter((c) => c != null).map((c) => String(c))
+    : undefined;
+  const def = o['default'];
+  const action = o['action'];
+  if (!title && !urlRaw) return undefined;
+  return {
+    title,
+    url: urlRaw == null || urlRaw === '' ? undefined : String(urlRaw),
+    ...(type && type !== 'url' ? { type } : {}),
+    ...(flexGrow !== undefined || flexBasisPercent !== undefined
+      ? { layout: { ...(flexGrow !== undefined ? { flexGrow } : {}), ...(flexBasisPercent !== undefined ? { flexBasisPercent } : {}) } }
+      : {}),
+    ...(chars && chars.length ? { chars } : {}),
+    ...(def != null && def !== '' ? { default: String(def) } : {}),
+    ...(typeof action === 'string' && action.trim() ? { action: action.trim() } : {}),
+  };
+}
+
+async function parseExploreKinds(
+  tpl: string,
+  env: AnalyzeEnv,
+  infoMap: Map<string, string>,
+  /** source 绑定（脚本常写 `source.getVariable()` 读分组/历史——七猫「选择分组」就靠它） */
+  srcStub?: Record<string, unknown>,
+): Promise<ExploreKind[]> {
+  if (!tpl) return [];
+  let value: unknown = tpl;
+  const jsM = /^@js:([\w\W]*)$/i.exec(tpl) ?? /^<js>([\w\W]*?)(?:<\/js>)?$/i.exec(tpl);
+  if (jsM) {
+    try {
+      // 脚本可能直接 return 数组（不 stringify）——保留结构化值，别中途 String() 掉。
+      //
+      // ⚠️ **必须走混合求值器（env.jsEval），不能走 jsEvalSync**（Phase 0.1）：
+      // exploreUrl 是「会发 java.ajax」的重灾区，而 L1 的 java.ajax 用 execFileSync
+      // **同步阻塞 Node 事件循环** → 并发一高请求就排队等 curl（实测并发 2→10 时正文通过率 27%→4%）。
+      // 走 env.jsEval 时这类脚本会被路由进 worker 池：worker 内的同步 RPC 只阻塞 worker 线程，
+      // 宿主异步执行后回填，脚本的同步语义不变而主线程解放。
+      //
+      // infoMap / source 都是 Proxy，不可结构化克隆 → 用**描述符**传纯快照过去，
+      // worker 侧重建为「方法齐全、读写经 RPC 回流宿主」的等价对象：
+      //   · infoMap 方括号赋值 / put()  → infoMapSet RPC → 宿主那份持久 Map（切分组后分类才变）
+      //   · source.setVariable()/getVariable() → sourceCall RPC → 宿主 ctx.variables
+      const code = jsM[1] as string;
+      const bindings: Record<string, unknown> = {
+        $: '',
+        infoMap: makeInfoMapBinding(infoMap),
+        [INFOMAP_RAW_KEY]: infoMap,
+        [INFOMAP_ENTRIES_KEY]: Object.fromEntries(infoMap),
+        key: '',
+        page: 1,
+      };
+      if (srcStub) {
+        bindings['source'] = srcStub;
+        const fields = cloneableFieldsOf(srcStub);
+        if (fields) bindings[SOURCE_FIELDS_KEY] = fields;
+      }
+      value = await env.jsEval(code, bindings);
+    } catch (e) {
+      // 对齐 Legado BookSourceExtensions.exploreKinds 的 onFailure：
+      // 脚本报错时**不静默返回空**，而是产出一条 `ERROR:...` 分类（ExploreKind.type 缺省 = url，
+      // 但 url 为空 → 前端渲染为不可点标签）。静默吞错会让用户看到「分类列表空的」却无从排查
+      // ——番茄系聚合源 `[a,b]=>` 语法不兼容就是这么暴露出来的。
+      const msg = e instanceof Error ? e.message : String(e);
+      console.warn(`[legado] exploreUrl 脚本执行失败（source=${srcStub?.['bookSourceName'] ?? '?'}）：${msg}`);
+      return [{ title: `ERROR:${msg}`, type: 'text' }];
+    }
+  }
+  if (value && typeof (value as Promise<unknown>).then === 'function') {
+    try {
+      value = await (value as Promise<unknown>);
+    } catch {
+      return [];
+    }
+  }
+  // ① 真数组（脚本 return [...] 或 <js> 求值结果）
+  if (Array.isArray(value)) {
+    return value.map(normalizeKind).filter((k): k is ExploreKind => !!k);
+  }
+  const ruleStr = value == null ? '' : String(value).trim();
+  if (!ruleStr) return [];
+  // ② JSON / JS 对象字面量数组串（GSON 宽松：单引号、无引号键、尾逗号）
+  if (ruleStr.startsWith('[')) {
+    try {
+      const arr = JSON.parse(ruleStr) as unknown;
+      if (Array.isArray(arr)) return arr.map(normalizeKind).filter((k): k is ExploreKind => !!k);
+    } catch {
+      try {
+        const arr = await env.jsEval(`(${ruleStr})`, {});
+        if (Array.isArray(arr)) return arr.map(normalizeKind).filter((k): k is ExploreKind => !!k);
+      } catch {
+        /* 非数组字面量 → 走文本切分 */
+      }
+    }
+  }
+  // ③ 文本切分：「名称::URL」按 && / 换行
+  return ruleStr
+    .split(/&&|\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const idx = line.indexOf('::');
+      if (idx <= 0) return { title: line } as ExploreKind;
+      return { title: line.slice(0, idx).trim(), url: line.slice(idx + 2).trim() || undefined } as ExploreKind;
+    })
+    .filter((k) => k.title && (k.url || /[/{]/.test(k.title))); // 无 :: 但形如 URL 模板的行保留（旧测试语义）
+}
+
+// ---------------------------------------------------------------------------
+// 发现页交互输入态（Legado infoMap）：按源持久化，作为 exploreUrl 脚本的 infoMap 绑定
+// ---------------------------------------------------------------------------
+
+/**
+ * 源变量（Legado `BaseSource.variable`）：`source.getVariable()/setVariable()` 读写，
+ * **按源持久化**。很多源（如七猫）把「发现页分组/搜索历史」存这里——不持久化就会
+ * 出现「切换分组后分类列表不变」。
+ */
+function sourceVarKey(sourceId: string): string {
+  return `source-var:${sourceId}`;
+}
+
+/** 把持久化的源变量预置进本次请求的 variables（供同步的 source.getVariable 读取） */
+async function primeSourceVariable(ctx: EngineContext): Promise<void> {
+  try {
+    const v = await ctx.storage.get(sourceVarKey(ctx.sourceId));
+    ctx.variables.set('sourceVariable', v ?? '{}');
+  } catch {
+    ctx.variables.set('sourceVariable', '{}');
+  }
+}
+
+/** 把本次请求里 source.setVariable 的写入落盘 */
+async function persistSourceVariable(ctx: EngineContext): Promise<void> {
+  try {
+    const v = ctx.variables.get('sourceVariable');
+    if (typeof v === 'string' && v) await ctx.storage.set(sourceVarKey(ctx.sourceId), v);
+  } catch {
+    /* 存储失败不影响本次结果 */
+  }
+}
+
+/**
+ * 请求前把「按源状态」全部预置进 `ctx.variables`（源脚本同步读取用）：
+ *  · `sourceVariable` → `source.getVariable()`
+ *  · `__loginInfo`    → `source.getLoginInfo()` / `getLoginInfoMap()`
+ *  · `__loginHeader`  → `source.getLoginHeader()`，并由 fetchRuleUrl 注入到请求头
+ * 三者都必需：很多源在**普通请求的规则脚本**里读登录信息/登录头（如签名），
+ * 不只是登录那一刻（Legado：`getHeaderMap(hasLoginHeader = true)` 每个请求都合）。
+ */
+async function primeSourceState(ctx: EngineContext): Promise<void> {
+  await primeSourceVariable(ctx);
+  try {
+    const stored = await ctx.storage.get(LOGIN_INFO_PREFIX + ctx.sourceId);
+    const fromStore = stored ? (JSON.parse(stored) as Record<string, unknown>) : {};
+    // 宿主注入的 ctx.loginInfo 作为覆盖层（hub 与 storage 一致；测试/旧路径只给 ctx）
+    const fromCtx = ctx.loginInfo ? Object.fromEntries(ctx.loginInfo) : {};
+    const merged: Record<string, string> = {};
+    for (const [k, v] of Object.entries({ ...fromStore, ...fromCtx })) if (v != null) merged[k] = String(v);
+    ctx.variables.set('__loginInfo', JSON.stringify(merged));
+  } catch {
+    ctx.variables.set('__loginInfo', '{}');
+  }
+  try {
+    const header = await ctx.storage.get(LOGIN_HEADER_PREFIX + ctx.sourceId);
+    ctx.variables.set('__loginHeader', header ?? '');
+  } catch {
+    ctx.variables.set('__loginHeader', '');
+  }
+}
+
+/** 请求后落盘：源变量 + 登录信息（source.putLoginInfo）+ 登录头（source.putLoginHeader） */
+async function persistSourceState(ctx: EngineContext): Promise<void> {
+  await persistSourceVariable(ctx);
+  try {
+    const info = ctx.variables.get('__loginInfo');
+    if (typeof info === 'string' && info && info !== '{}') {
+      await saveLoginInfo(ctx, JSON.parse(info) as Record<string, string>);
+    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    const header = ctx.variables.get('__loginHeader');
+    if (typeof header === 'string') {
+      if (header) await ctx.storage.set(LOGIN_HEADER_PREFIX + ctx.sourceId, header);
+      else await ctx.storage.delete(LOGIN_HEADER_PREFIX + ctx.sourceId);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * 登录信息（Legado `BaseSource.getLoginInfo`/`putLoginInfo`/`removeLoginInfo`）。
+ * 值是 JSON 对象字符串（`loginUi` 表单的 name→值）。Legado 用 AES 加密存本地，
+ * 我们落在宿主注入的 storage 里（进程内 + 文件版落盘）。
+ */
+async function loadLoginInfo(ctx: EngineContext): Promise<Record<string, string>> {
+  try {
+    const raw = await ctx.storage.get(LOGIN_INFO_PREFIX + ctx.sourceId);
+    if (!raw) return {};
+    const o = JSON.parse(raw) as unknown;
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(o as Record<string, unknown>)) if (v != null) out[k] = String(v);
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+async function saveLoginInfo(ctx: EngineContext, info: Record<string, string>): Promise<void> {
+  try {
+    if (!Object.keys(info).length) await ctx.storage.delete(LOGIN_INFO_PREFIX + ctx.sourceId);
+    else await ctx.storage.set(LOGIN_INFO_PREFIX + ctx.sourceId, JSON.stringify(info));
+  } catch {
+    /* 存储失败不影响本次结果 */
+  }
+}
+
+/** 登录头（Legado `BaseSource.getLoginHeader`）：`putLoginHeader` 写入的请求头 JSON */
+async function loadLoginHeader(ctx: EngineContext): Promise<Record<string, string>> {
+  try {
+    const raw = await ctx.storage.get(LOGIN_HEADER_PREFIX + ctx.sourceId);
+    if (!raw) return {};
+    const o = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(o ?? {})) if (v != null) out[k] = String(v);
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** 交互输入态的存储键（同源共享；storage 由宿主注入，跨进程持久） */
+function exploreInputKey(sourceId: string): string {
+  return `explore-input:${sourceId}`;
+}
+
+/** 读取源的交互输入态（损坏/缺失 → 空 Map） */
+async function loadExploreInput(ctx: EngineContext): Promise<Map<string, string>> {
+  try {
+    const raw = await ctx.storage.get(exploreInputKey(ctx.sourceId));
+    if (!raw) return new Map();
+    const o = JSON.parse(raw) as Record<string, unknown>;
+    const m = new Map<string, string>();
+    for (const [k, v] of Object.entries(o ?? {})) if (v != null) m.set(k, String(v));
+    return m;
+  } catch {
+    return new Map();
+  }
+}
+
+async function saveExploreInput(ctx: EngineContext, map: Map<string, string>): Promise<void> {
+  try {
+    await ctx.storage.set(exploreInputKey(ctx.sourceId), JSON.stringify(Object.fromEntries(map)));
+  } catch {
+    /* 存储失败不影响本次求值 */
+  }
+}
+
+/**
+ * 交互控件的初值播种（对齐 Legado ExploreAdapter：type=select/toggle 渲染时
+ * `infoMap[title] = kind.default ?: chars[0]`）——源脚本常写 `infoMap["频道"] || "默认"`，
+ * 播种后下一次求值即可读到用户/默认选择。
+ */
+function seedInputDefaults(kinds: ExploreKind[], infoMap: Map<string, string>): boolean {
+  let changed = false;
+  for (const k of kinds) {
+    if (k.type !== 'select' && k.type !== 'toggle') continue;
+    if (infoMap.get(k.title)) continue;
+    const v = k.default ?? k.chars?.[0];
+    if (v != null && v !== '') {
+      infoMap.set(k.title, v);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/** 解析请求里的输入态（filters[EXPLORE_INPUT_KEY] = JSON 串），合并进持久 Map */
+function mergeInputFromRequest(filters: Record<string, string> | undefined, infoMap: Map<string, string>): boolean {
+  const raw = filters?.[EXPLORE_INPUT_KEY];
+  if (!raw) return false;
+  try {
+    const o = JSON.parse(raw) as Record<string, unknown>;
+    let changed = false;
+    for (const [k, v] of Object.entries(o ?? {})) {
+      if (v == null) continue;
+      const s = String(v);
+      if (infoMap.get(k) !== s) {
+        infoMap.set(k, s);
+        changed = true;
+      }
+    }
+    return changed;
+  } catch {
+    return false;
+  }
+}
+
+export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
+  readonly kind = 'legado';
+  readonly version = '0.1.0';
+  readonly capabilities: EngineAction[] = ['home', 'category', 'search', 'detail', 'content', 'play', 'login'];
+  /** preUpdateJs 去重（同一个请求上下文只执行一次；对齐 Legado 每次更新目录执行一次） */
+  private readonly preUpdateRan = new WeakSet<object>();
+
+  detect(raw: unknown): boolean {
+    return detectBookSource(raw);
+  }
+
+  compile(raw: unknown): CompileResult<CompiledBookSource> {
+    const r = compileBookSource(raw);
+    return { ok: r.ok, rule: r.rule, issues: r.issues as ValidationIssue[] };
+  }
+
+  validate(rule: CompiledBookSource): ValidationIssue[] {
+    return compileBookSource(rule).issues as ValidationIssue[];
+  }
+
+  // ---- 列表类（搜索 / 发现） ----
+  async search(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    return this.runList(rule, 'search', req, ctx);
+  }
+
+  async home(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    return this.runList(rule, 'home', req, ctx);
+  }
+
+  /** 分类：req.filters['explore'] = home 返回的选中分类 URL（exploreKinds 语义） */
+  async category(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    return this.runList(rule, 'home', req, ctx, req.filters?.['explore']);
+  }
+
+  private async runList(
+    rule: CompiledBookSource,
+    mode: 'search' | 'home',
+    req: UnifiedRequest,
+    ctx: EngineContext,
+    exploreTplOverride?: string,
+  ): Promise<UnifiedListResult> {
+    // 源开关：被禁用 / 禁用发现 → 返回空（facade 也会在主拦截层跳过）
+    // rule.state（hub 合并态，已含源自带 enabledExplore）优先；rule.enabledExplore 作引擎层防线
+    // （对齐 BookSourceDao.kt:87 `enabledExplore = 1` —— Legado 只有 enabled / enabledExplore 开关）
+    const st = resolveSourceState(
+      rule.state ??
+        (typeof rule.enabledExplore === 'boolean' ? { exploreEnabled: rule.enabledExplore } : undefined),
+    );
+    if (!st.enabled) return emptyList(req.page ?? 1);
+    if (mode === 'search' && !st.searchEnabled) return emptyList(req.page ?? 1);
+    if (mode === 'home' && (!st.exploreEnabled || rule.enabledExplore === false)) return emptyList(req.page ?? 1);
+    const timer = ctx.trace.begin('parse', mode, req.keyword ?? req.filters);
+    try {
+      await primeSourceState(ctx); // 源变量 + 登录信息 + 登录头（源脚本同步读取用）
+      const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+      // 发现页交互输入态：请求携带（filters[$input]）→ 合并持久 → 供 exploreUrl 脚本作 infoMap 绑定
+      const infoMap = await loadExploreInput(ctx);
+      const inputChanged = mergeInputFromRequest(req.filters, infoMap);
+      if (inputChanged) await saveExploreInput(ctx, infoMap);
+      // 交互动作（Legado ExploreKind.action）：对齐 ExploreAdapter —— 改值后**先执行控件脚本**
+      // （脚本会继续写 infoMap，如七猫「选择分组」的 IIFE），再重跑 exploreUrl 脚本
+      const actionScript = req.filters?.[EXPLORE_ACTION_KEY];
+      if (actionScript) {
+        try {
+          const srcStub = makeSourceStub(ctx, rule as unknown as Record<string, unknown>);
+          const actBindings: Record<string, unknown> = {
+            infoMap: makeInfoMapBinding(infoMap),
+            [INFOMAP_RAW_KEY]: infoMap,
+            [INFOMAP_ENTRIES_KEY]: Object.fromEntries(infoMap),
+            source: srcStub,
+            java: env.javaExtra,
+            baseUrl: env.baseUrl,
+          };
+          const actFields = cloneableFieldsOf(srcStub);
+          if (actFields) actBindings[SOURCE_FIELDS_KEY] = actFields;
+          // 控件脚本常写 infoMap（方括号 / Map API）→ 走混合求值：
+          // 含 java.ajax 时进 worker（不阻塞事件循环），写入经 RPC 回流宿主那份 Map（下方 save 照常生效）
+          await env.jsEval(actionScript, actBindings);
+          await saveExploreInput(ctx, infoMap);
+          await persistSourceState(ctx); // 控件脚本常写源变量（source.setVariable）
+        } catch {
+          /* 控件脚本失败不阻断分类刷新（Legado：仅记日志） */
+        }
+      }
+      let tpl: string;
+      if (mode === 'search') {
+        tpl = rule.searchUrl || rule.ruleSearch?.searchUrl || '';
+      } else {
+        // 发现（exploreKinds 语义，对齐 Legado BookSourceExtensions + ExploreAdapter）：
+        //   exploreUrl 可为 @js:/<js> 构造、JSON/JS 对象字面量数组、或「名称::url」按 &&/换行切分
+        //   · 只要有**可点分类**（url 非空）就返回 filters（1 个也渲染分类条——Legado
+        //     ExploreAdapter.upKindList 总是渲染 kinds，点击才加载内容；我们此前把「单分类」
+        //     自动加载掉了，分类条不显示）
+        //   · 交互型 kind（select/toggle/text/button）连同 chars/default/action 一起透传，
+        //     用户选择经 filters[$input] 回传并**按源持久化**，作为脚本的 infoMap 绑定
+        const exploreRaw = rule.exploreUrl || rule.ruleExplore?.bookList || '';
+        if (exploreTplOverride) {
+          tpl = exploreTplOverride;
+        } else {
+          const kinds = await parseExploreKinds(exploreRaw, env, infoMap, makeSourceStub(ctx, rule as unknown as Record<string, unknown>));
+          const clickable = kinds.filter((k) => k.url);
+          // 脚本报错（ERROR:… 分类）时也要把 filters 返回给前端 —— 否则「分类空」无从排查。
+          // 此时无任何可点分类，前端只会看到一个不可点标签。
+          const hasErrorKind = kinds.some((k) => k.title.startsWith('ERROR:'));
+          if (clickable.length > 0 || hasErrorKind) {
+            // 交互控件初值播种（对齐 ExploreAdapter 渲染时的 infoMap[title] = default ?: chars[0]）
+            if (seedInputDefaults(kinds, infoMap)) await saveExploreInput(ctx, infoMap);
+            const result: UnifiedListResult = {
+              items: [],
+              page: emptyList(req.page ?? 1).page,
+              filters: [
+                {
+                  name: '分类',
+                  key: 'explore',
+                  options: kinds.map((k) => ({
+                    name: k.title,
+                    value: k.url ?? '',
+                    // 分组标题（url 为空且非交互型，如「地区」大标题）：不可点，UI 渲染为标签。
+                    // 交互型（text/button/toggle/select）无 url 但**不是**标题，交给控件渲染。
+                    ...(k.url || (k.type && k.type !== 'url') ? {} : { header: true }),
+                    ...(k.type ? { kind: k.type } : {}),
+                    ...(k.layout ? { layout: k.layout } : {}),
+                    ...(k.chars ? { chars: k.chars } : {}),
+                    ...(k.default ? { default: k.default } : {}),
+                    ...(k.action ? { action: k.action } : {}),
+                  })),
+                },
+              ],
+            };
+            timer.end(result);
+            return result;
+          }
+          if (kinds.length === 0) {
+            // exploreUrl 存在但无有效分类（纯模板/解析失败）——按模板直接列书（保持旧行为）
+            if (!exploreRaw) {
+              const result = emptyList(req.page ?? 1);
+              timer.end(result);
+              return result;
+            }
+          }
+          tpl = clickable[0]?.url || exploreRaw;
+        }
+      }
+      if (!tpl) {
+        throw new EngineError('SOURCE_INVALID', 'request', {
+          engine: this.kind,
+          sourceId: ctx.sourceId,
+          rule: mode === 'search' ? 'searchUrl' : 'exploreUrl',
+          input: rule.bookSourceName,
+          trace: ctx.trace.tail(20),
+          retryable: false,
+        });
+      }
+      const keyword = req.keyword ?? '';
+      const page = req.page ?? 1;
+
+      const { resp } = await this.fetchRuleUrl(ctx, env, rule, tpl, { keyword, page });
+      const { content } = parseResponse(resp);
+      ctx.variables.set('baseUrl', resp.url);
+      env.baseUrl = resp.url;
+
+      // 对齐 Legado BookList.kt:84-88：搜索 → ruleSearch；发现 → ruleExplore.bookList
+      // 为空（或整个 ruleExplore 缺失）时**整体回落 ruleSearch**（含 name/bookUrl/coverUrl
+      // 等字段级规则）。此前只回落 bookList、info 仍取半空 ruleExplore → 字段全空 → 条目全被
+      // `if (!title) continue` 跳过（腾讯漫画等 ruleExplore 只有分组信息的源发现页 0 条）。
+      const exploreBlank =
+        mode !== 'search' && !String(rule.ruleExplore?.bookList ?? '').trim();
+      const listRule =
+        mode === 'search'
+          ? rule.ruleSearch?.bookList || rule.ruleExplore?.bookList
+          : exploreBlank
+            ? rule.ruleSearch?.bookList
+            : rule.ruleExplore?.bookList || rule.ruleSearch?.bookList;
+      const info: RuleSearch | RuleBookInfo = mode === 'search'
+        ? rule.ruleSearch ?? {}
+        : exploreBlank
+          ? rule.ruleSearch ?? {}
+          : rule.ruleExplore && Object.keys(rule.ruleExplore).length
+            ? rule.ruleExplore
+            : rule.ruleSearch ?? {};
+
+      const ar = new AnalyzeRule(env).setContent(content, resp.url);
+      const items0 = await ar.getElements(listRule ?? '');
+      const items: UnifiedItem[] = [];
+      for (const item of items0) {
+        const ia = new AnalyzeRule(env).setContent(item, resp.url);
+        const title = await ia.getString(info.name ?? '');
+        if (!title) continue;
+        // Legado BookList.kt:281-284：bookUrl 按 isUrl 求值，**为空时回落当前（搜索/发现）页 URL**
+        const bookUrl = (await ia.getString(info.bookUrl ?? '', true)) || resp.url;
+        const kindStr = await ia.getString(info.kind ?? '');
+        items.push({
+          id: String(items.length),
+          kind: mapKind(rule.bookSourceType),
+          title,
+          cover: validCover(await ia.getString(info.coverUrl ?? '', true)),
+          subtitle: (await ia.getString(info.author ?? '')) || undefined,
+          summary: (await ia.getString(info.intro ?? '')) || undefined,
+          tags: kindStr ? splitTags(kindStr) : undefined,
+          layout: 'grid-card',
+          payload: { bookUrl },
+          raw: item,
+        });
+      }
+
+      const result: UnifiedListResult = {
+        items,
+        page: { page, pageCount: 0, total: 0, hasMore: items.length > 0 },
+        ...(items.length ? {} : { hint: emptyHintOf(resp.body) }),
+      };
+      await persistSourceState(ctx);
+      timer.end(result);
+      return result;
+    } catch (e) {
+      timer.end(undefined, e);
+      if (e instanceof EngineError) throw e;
+      if (isNetworkError(e)) {
+        throw new EngineError('NETWORK', 'request', {
+          engine: this.kind,
+          sourceId: ctx.sourceId,
+          input: String(e instanceof Error ? e.message : e),
+          trace: ctx.trace.tail(20),
+          retryable: true,
+        });
+      }
+      throw new EngineError('RULE_PARSE', 'parse', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        input: String(e instanceof Error ? e.message : e),
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+  }
+
+  // ---- 详情 + 目录 ----
+  /** 统一请求构造器（对齐 Legado AnalyzeUrl）：
+   *  url,{options} 尾巴（宽松解析）→ @js/<js> 整段构造（{{}} 内嵌规则先按内容替换）→ 插值 →
+   *  相对路径补全 → 非ASCII/charset 百分号编码 → POST 默认 content-type → 发请求 */
+  private async fetchRuleUrl(
+    ctx: EngineContext,
+    env: AnalyzeEnv,
+    rule: CompiledBookSource,
+    rawUrl: string,
+    interp: { keyword?: string; page?: number; content?: unknown } = {},
+  ) {
+    const keyword = interp.keyword ?? '';
+    const page = interp.page ?? 1;
+    // {{$.x}} 内嵌规则的内容载体：字符串 JSON 先解析成对象
+    let contentObj: unknown = interp.content;
+    if (typeof contentObj === 'string') {
+      try {
+        contentObj = JSON.parse(contentObj);
+      } catch {
+        /* HTML/其它文本保持原样 */
+      }
+    }
+
+    let tplUrl = rawUrl.trim();
+    // resolveUrl 的 new URL() 会把 { } " 编码成 %7B %7D %22 —— 先还原，否则 ,{options} 尾巴识别不到
+    if (/%7B|%7D|%22/i.test(tplUrl)) {
+      tplUrl = tplUrl.replace(/%7B/gi, '{').replace(/%7D/gi, '}').replace(/%22/g, '"');
+    }
+    let reqOpts: Record<string, unknown> | undefined;
+    const optM = /^(.*),(\s*\{[\w\W]*\})\s*$/.exec(tplUrl);
+    if (optM && !/^@js:/.test(tplUrl)) {
+      tplUrl = (optM[1] ?? '').trim();
+      reqOpts = await parseOptionsTolerant(optM[2] as string, env);
+    }
+
+    // source = 规则字段 + BaseSource 方法桩（与 AnalyzeRule 的 source 绑定同一实现）
+    const srcStub = makeSourceStub(ctx, rule as unknown as Record<string, unknown>)!;
+
+    let url: string;
+    const jsM = /^@js:([\w\W]*)$/.exec(tplUrl) ?? /^<js>([\w\W]*?)(?:<\/js>)?$/.exec(tplUrl);
+    if (jsM) {
+      const prepared = await resolveInnerRules(jsM[1] as string, contentObj, env, rule.bookSourceUrl ?? '', keyword, page);
+      const v = await env.jsEval(prepared, {
+        $: contentObj ?? '',
+        key: keyword,
+        page,
+        searchWord: keyword,
+        baseUrl: rule.bookSourceUrl,
+        source: srcStub,
+      });
+      url = v == null ? '' : String(v).trim();
+      // JS 构造的 URL 也可能自带 ,{options} 尾巴（脚本返回 url + ',' + JSON.stringify(opts)）
+      const optM2 = /^(.*),(\s*\{[\w\W]*\})\s*$/.exec(url);
+      if (optM2) {
+        url = (optM2[1] ?? '').trim();
+        if (!reqOpts) reqOpts = await parseOptionsTolerant(optM2[2] as string, env);
+      }
+    } else {
+      url = (await interpUrl(tplUrl, keyword, page, env, srcStub)).trim();
+    }
+    if (url && !/^https?:\/\//i.test(url)) {
+      url = resolveUrl(rule.bookSourceUrl, url) ?? url;
+    }
+    // URL 里的非 ASCII 字符自动百分号编码（已编码的 %xx 序列不受影响）
+    url = url.replace(/[^\x21-\x7E]/g, (ch) => encodeURIComponent(ch));
+
+    const reqCharset = typeof reqOpts?.['charset'] === 'string' ? (reqOpts['charset'] as string).toLowerCase() : '';
+    if (reqCharset && reqCharset !== 'escape' && !/^(utf-?8|ascii)$/i.test(reqCharset)) {
+      url = url.replace(/[^\x21-\x7E]/g, (ch) => percentEncode(ch, reqCharset));
+    }
+
+    const optMethod = typeof reqOpts?.['method'] === 'string' ? (reqOpts['method'] as string).toUpperCase() : 'GET';
+    let optBody =
+      typeof reqOpts?.['body'] === 'string'
+        ? await interpUrl(reqOpts['body'] as string, keyword, page, env, srcStub)
+        : undefined;
+    if (optBody !== undefined && reqCharset && reqCharset !== 'escape' && !/^(utf-?8|ascii)$/i.test(reqCharset)) {
+      optBody = optBody.replace(/[^\x21-\x7E]/g, (ch) => percentEncode(ch, reqCharset));
+    }
+    const optHeaders =
+      reqOpts?.['headers'] && typeof reqOpts['headers'] === 'object' ? (reqOpts['headers'] as Record<string, string>) : undefined;
+    const headers = { ...(optHeaders ?? {}), ...(await resolveHeaders(rule.header, env)) };
+    if (optMethod === 'POST' && optBody !== undefined && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
+      headers['content-type'] = /^\s*[\{\[]/.test(optBody) ? 'application/json' : 'application/x-www-form-urlencoded';
+    }
+    // 登录头注入（Legado `getHeaderMap(hasLoginHeader = true)` —— 在源 header 之后 putAll，
+    // 所以**覆盖**源 header 的同名项；值来自 source.putLoginHeader() 持久化的 JSON）
+    const loginHeaderRaw = ctx.variables.get('__loginHeader');
+    if (typeof loginHeaderRaw === 'string' && loginHeaderRaw) {
+      try {
+        const lh = JSON.parse(loginHeaderRaw) as Record<string, unknown>;
+        for (const [k, v] of Object.entries(lh ?? {})) if (v != null) headers[k] = String(v);
+      } catch {
+        /* 非 JSON 忽略 */
+      }
+    }
+    // 源级 Cookie（登录态）自动注入
+    if (ctx.cookies) {
+      const ck = ctx.cookies.header();
+      if (ck && !Object.keys(headers).some((k) => k.toLowerCase() === 'cookie')) headers['Cookie'] = ck;
+    }
+    const httpOpts = {
+      headers,
+      method: (optMethod === 'POST' ? 'POST' : 'GET') as 'GET' | 'POST',
+      ...(optBody !== undefined ? { body: optBody } : {}),
+      ...(reqCharset ? { charset: reqCharset } : {}),
+      // 25s：慢站（老站/海外源）不被误判为 NETWORK（12s 曾把可访问源标成网络失败）
+      timeout: 25_000,
+    };
+    let resp;
+    try {
+      // WebView 分支（对齐 AnalyzeUrl.kt:255-500）：
+      //   · 选项尾巴 `,{"webView":true}`（或 `,{"webJs":"…"}`）→ 走渲染器（取 JS 执行后的 DOM）；
+      //   · `webJs` / 选项内 `js` → 注入脚本（仅 CDP 渲染层支持，dump-dom 层忽略并记录）；
+      //   · POST + webView：Legado 先做 POST 再把 html 交给 WebView——服务端退化为直接渲染 URL。
+      const wantWebView =
+        (typeof reqOpts?.['webView'] === 'string'
+          ? !/^(false|0)$/i.test(String(reqOpts['webView']))
+          : Boolean(reqOpts?.['webView'])) || typeof reqOpts?.['webJs'] === 'string';
+      const webJs = typeof reqOpts?.['webJs'] === 'string' ? (reqOpts['webJs'] as string) : '';
+      if (wantWebView && ctx.webRenderer) {
+        const html = await ctx.webRenderer(url, webJs ? { js: webJs } : undefined);
+        resp = { status: html ? 200 : 0, headers: {}, body: html, url };
+      } else {
+        resp = await ctx.http.request(url, httpOpts);
+      }
+      harvestCookies(ctx, resp);
+    } catch (e) {
+      // GET 网络失败重试一次（抖动/首包慢）；POST 不重试（避免重复提交）
+      if (httpOpts.method !== 'GET') throw e;
+      resp = await ctx.http.request(url, httpOpts);
+      harvestCookies(ctx, resp);
+    }
+    // Legado WebBook：每个请求出口都跑 loginCheckJs（「检测书源是否已登录」）
+    resp = await this.applyLoginCheck(ctx, env, rule, resp, url);
+    return { resp, url };
+  }
+
+  /**
+   * loginCheckJs 响应拦截器（Legado WebBook.kt:75/149/227/327/454 —— search / explore /
+   * bookInfo / toc / content 五处出口）。`result` 绑定是 StrResponse（url()/body()/code()/headers()）。
+   *
+   * 返回语义（对照 Legado `runCatching { … evalJS(checkJs, it) as StrResponse }`）：
+   *   - StrResponse  → 替换响应（url / body / code 三处生效）
+   *   - 返回 code=500 → Legado 视作「检测失败」信号（`if (it.code() == 500) throw throwable`）→ 抛 ANTI_BOT
+   *   - 其它任何返回值（含字符串）→ **保留原响应**
+   *     ⚠️ 这里刻意比 Legado 宽容：Legado 对非 StrResponse 会 ClassCastException 并让整个请求失败；
+   *     而语料里不少源把「环境探测」脚本塞在 loginCheckJs 里（末表达式是 `java.getStrResponse(...)`
+   *     / `java.log(...)` 之类的非响应值），照搬严格语义会把**本来能用的源**打挂。
+   *     （曾经把字符串当新 body → 页面被替成 '' → 全源 RULE_PARSE，已回退。）
+   *   - 脚本抛错     → 保留原响应 + trace（源大多自带 try/catch；一次检测脚本炸掉整个请求得不偿失）
+   */
+  private async applyLoginCheck(
+    ctx: EngineContext,
+    env: AnalyzeEnv,
+    rule: CompiledBookSource,
+    resp: HttpResponse,
+    reqUrl: string,
+  ): Promise<HttpResponse> {
+    const raw = typeof rule.loginCheckJs === 'string' ? rule.loginCheckJs.trim() : '';
+    if (!raw || raw === 'null') return resp;
+    const body = typeof resp.body === 'string' ? resp.body : '';
+    const sr = makeStrResponse(resp.url, body, resp.status, resp.headers);
+    let out: unknown;
+    try {
+      out = await new AnalyzeRule(env).runJs(raw, { result: sr });
+    } catch (e) {
+      ctx.trace.push({
+        stage: 'request',
+        rule: 'loginCheckJs',
+        input: reqUrl,
+        output: '已忽略，保留原响应',
+        error: e instanceof Error ? e.message : String(e),
+        ms: 0,
+      });
+      return resp;
+    }
+    const parts = readStrResponse(out);
+    if (parts) {
+      if (parts.code === 500) {
+        // Legado 的「未登录/验证未通过」信号 —— 让上层看到明确诊断而不是「0 章」
+        throw new EngineError('ANTI_BOT', 'request', {
+          engine: this.kind,
+          sourceId: ctx.sourceId,
+          rule: 'loginCheckJs',
+          input: reqUrl,
+          trace: ctx.trace.tail(20),
+          retryable: false,
+        });
+      }
+      const nextBody = typeof resp.body === 'string' ? parts.body : resp.body;
+      return { ...resp, url: parts.url || resp.url, body: nextBody, status: parts.code || resp.status };
+    }
+    // 非 StrResponse 的返回值一律忽略（见函数头注释：宽容策略，避免探测脚本打挂可用源）
+    return resp;
+  }
+
+  async detail(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedDetail> {
+    const timer = ctx.trace.begin('parse', 'detail', req.id);
+    try {
+      await primeSourceState(ctx);
+      const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+      const payload = readPayload(req.id);
+      let bookUrl = payload.bookUrl ?? (typeof req.id === 'string' ? req.id : '');
+      if (!bookUrl) {
+        throw new EngineError('SOURCE_INVALID', 'request', {
+          engine: this.kind,
+          sourceId: ctx.sourceId,
+          rule: 'bookUrl',
+          input: req.id,
+          trace: ctx.trace.tail(20),
+          retryable: false,
+        });
+      }
+      // book 实体桩（源脚本 book.bookUrl 拼章节链接依赖；Legado bindings["book"] = book）
+      env.bookData = { bookUrl, name: (req as { title?: string }).title };
+
+      // Legado WebBook.kt:281-293 runPreUpdateJs：目录更新前脚本。
+      // 该 AnalyzeRule 实例**不带 content**（Legado 新建 AnalyzeRule(book, source, preUpdateJs=true)），
+      // 故这里在详情页请求之前执行；失败只记日志、不阻断目录。
+      {
+        const preUpdateJs = typeof (rule.ruleToc || {}).preUpdateJs === 'string' ? ((rule.ruleToc || {}).preUpdateJs as string).trim() : '';
+        if (preUpdateJs && preUpdateJs !== 'null' && !this.preUpdateRan.has(ctx)) {
+          this.preUpdateRan.add(ctx);
+          try {
+            env.javaExtra = Object.assign(env.javaExtra ?? {}, {
+              // Legado：refreshTocUrl/reGetBook 会重跑详情/搜索更新 tocUrl；
+              // 我们每次 detail 都是新鲜抓取（且同页解析无重复加载必要，对齐 isFromBookInfo 跳过分支）→ 空实现
+              refreshTocUrl: () => '',
+              reGetBook: () => '',
+            });
+            env.fromBookInfo = true; // Legado bindings["fromBookInfo"]
+            // 走 AnalyzeRule.runJs：带 book/source/java 等全套 bindings（Legado evalJS(preUpdateJs)）
+            await new AnalyzeRule(env).runJs(preUpdateJs);
+          } catch {
+            // Legado 同样只记日志（AppLog.put）
+          }
+          // 脚本可改写 book.bookUrl（换域名，如爱丽丝书屋）——book 是活对象，改写生效
+          const rewritten = typeof env.bookData?.bookUrl === 'string' ? env.bookData.bookUrl.trim() : '';
+          if (rewritten && rewritten !== bookUrl) bookUrl = rewritten;
+        }
+      }
+
+      // 详情页（bookUrl 支持 ,{options} 尾巴与 js 构造，统一走请求构造器）
+      const { resp } = await this.fetchRuleUrl(ctx, env, rule, bookUrl, {});
+      /**
+       * **原始响应内容**（未过 `ruleBookInfo.init`）。
+       *
+       * 为什么必须单独留一份：Legado 里 `BookInfo` 与 `BookChapterList` 是**两个独立阶段**，
+       * 各自持有自己的内容 —— 详情页规则跑 `ruleBookInfo.init`，目录阶段则重新取
+       * `book.tocUrl.ifEmpty { book.bookUrl }` 的响应再跑 `ruleToc.init`。
+       * 我们早期让目录阶段复用 init 改写后的内容，导致「init 与 chapterList 是同一段解密脚本」
+       * 的源二次解密必然失败（实测：全免漫画 chapterList 对已解密的 JSON 再取 `$.data` → 0 章）。
+       */
+      const rawContent: unknown = parseResponse(resp).content;
+      let content: unknown = rawContent;
+      ctx.variables.set('baseUrl', resp.url);
+      env.baseUrl = resp.url;
+      env.bookData = { ...env.bookData, bookUrl };
+
+      const info: RuleBookInfo = rule.ruleBookInfo || {};
+      const ar = new AnalyzeRule(env).setContent(content, resp.url);
+      // Legado BookInfo.kt:58 —— init 规则先行执行，其返回值替换后续规则的求值内容
+      // （book4 类源：init 从页面挖出 book={...} JSON 返回，后续 $.author/$.dir 全对这个 JSON 求值）
+      const initRule = typeof info.init === 'string' ? info.init.trim() : '';
+      if (initRule) {
+        try {
+          const initVal = (await ar.getElements(initRule))[0];
+          if (initVal != null && initVal !== '') {
+            content = initVal;
+            ar.setContent(initVal, resp.url);
+          }
+        } catch {
+          // init 失败沿用原内容（后续规则仍按页面解析）
+        }
+      }
+      const title = await ar.getString(info.name ?? '');
+      const toc: RuleToc = rule.ruleToc || {};
+
+      // tocUrl 二次请求（Legado：tocUrl 非空且 ≠ bookUrl 时单独抓目录页；支持 js/插值/options）
+      // `$.x` / `$[x]` 形式：先按规则对（init 后的）内容求值出真实 URL——对齐 AnalyzeUrl 的 RuleUrlModel
+      const tocUrlRule = typeof info.tocUrl === 'string' ? info.tocUrl.trim() : '';
+      // Legado：tocUrl 按**规则链**求值（BookInfo.kt: analyzeRule.getString(tocUrl, isUrl=true)）——
+      // 支持 css@attr##正则##替换、$.jsonpath、@js/<js>；仅当整串就是 URL/模板时走模板路径
+      let tocUrlResolved = tocUrlRule;
+      if (tocUrlRule && tocUrlRule !== 'null' && !/^(https?:\/\/|\/|\{\{)/.test(tocUrlRule)) {
+        try {
+          tocUrlResolved = (await ar.getString(tocUrlRule, false)).trim();
+          tocUrlResolved = tocUrlResolved ? (resolveUrl(resp.url, tocUrlResolved) ?? tocUrlResolved) : '';
+        } catch {
+          tocUrlResolved = '';
+        }
+      }
+      // ⚠️ 目录阶段的起点是**原始响应**（不是 init 改写后的 content）——理由见 rawContent 注释。
+      // Legado BookChapterList 会重新取 `tocUrl || bookUrl` 的响应；我们已有同一份响应体，无需二次网络请求。
+      let tocContent: unknown = rawContent;
+      let tocBaseUrl = resp.url;
+      if (tocUrlResolved && tocUrlResolved !== 'null' && tocUrlResolved !== bookUrl) {
+        try {
+          const built = await this.fetchRuleUrl(ctx, env, rule, tocUrlResolved, { content });
+          tocContent = parseResponse(built.resp).content;
+          tocBaseUrl = built.resp.url;
+          ctx.variables.set('baseUrl', tocBaseUrl);
+          env.baseUrl = tocBaseUrl;
+        } catch {
+          // 目录页抓取失败回退详情页找章节
+        }
+      }
+
+      const chapters = await (async () => {
+        // Legado BookChapterList.kt:53-60：chapterList 前导 `-` = 目录倒序（源站新章在前，需反转）；
+        // `+` = 强制正序（虚拟前缀，直接剥掉）
+        let listRule = typeof toc.chapterList === 'string' ? toc.chapterList.trim() : '';
+        if (!listRule) return undefined;
+        let reverse = false;
+        if (listRule.startsWith('-')) {
+          reverse = true;
+          listRule = listRule.slice(1).trim();
+        } else if (listRule.startsWith('+')) {
+          listRule = listRule.slice(1).trim();
+        }
+        if (!listRule) return undefined;
+
+        const out: UnifiedChapter[] = [];
+        const collect = async (pageContent: unknown, pageBase: string) => {
+          const ca = new AnalyzeRule(env).setContent(pageContent, pageBase);
+          const els = await ca.getElements(listRule);
+          for (const el of els) {
+            const ea = new AnalyzeRule(env).setContent(el, pageBase);
+            const ct = await ea.getString(toc.chapterName ?? '');
+            if (!ct) continue;
+            // 卷判定要先于 url（Legado：卷没有真实 url，用 title+index 占位）
+            const isVolume = legadoIsTrue(await ea.getString(toc.isVolume ?? ''));
+            // Legado BookChapterList: bookChapter.url = getString(urlRule)（isUrl=false 取**原始**值，
+            // 空值判断才成立）；绝对化统一在抓取时按 redirectUrl 解析 → 这里用当前目录页 pageBase
+            let rawUrl = (await ea.getString(toc.chapterUrl ?? '')).trim();
+            let chapterUrl: string;
+            if (!rawUrl) {
+              // Legado BookChapterList.kt:262-276：url 缺失时卷用「标题+序号」占位（Legado 靠
+              // url.startsWith(title) 识别卷），普通章节用 baseUrl 兜底——占位符不再做绝对化
+              chapterUrl = isVolume ? `${ct}${out.length}` : pageBase;
+            } else {
+              chapterUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : (resolveUrl(pageBase, rawUrl) ?? rawUrl);
+            }
+            const tag = (await ea.getString(toc.updateTime ?? '')).trim();
+            out.push({
+              title: ct,
+              // payload 带上 title：content 阶段 `chapter.title` / `title` 绑定（Legado AnalyzeRule.kt:902-903）
+              payload: { chapterUrl, title: ct, ...(isVolume ? { isVolume: true } : {}) },
+              order: out.length + 1,
+              ...(isVolume ? { isVolume: true } : {}),
+              ...(legadoIsTrue(await ea.getString(toc.isVip ?? '')) ? { isVip: true } : {}),
+              ...(legadoIsTrue(await ea.getString(toc.isPay ?? '')) ? { isPay: true } : {}),
+              ...(tag ? { tag } : {}),
+            });
+          }
+        };
+        await collect(tocContent, tocBaseUrl);
+
+        // Legado BookChapterList：nextTocUrl 用 getStringList 求值（①单 URL → 链式追页；
+        // ②URL 数组/多行 → 并发抓取全部页），每项按**当前页**绝对化并去重（对齐 getStringList(isUrl=true)）
+        const nextTocRule = typeof toc.nextTocUrl === 'string' ? toc.nextTocUrl.trim() : '';
+        if (nextTocRule && nextTocRule !== 'null') {
+          const seen = new Set<string>([tocBaseUrl]);
+          const fetchPage = async (nextUrl: string, fromContent: unknown): Promise<{ content: unknown; base: string } | null> => {
+            try {
+              const built = await this.fetchRuleUrl(ctx, env, rule, nextUrl, { content: fromContent });
+              return { content: parseResponse(built.resp).content, base: built.resp.url };
+            } catch {
+              return null;
+            }
+          };
+          let pageContent = tocContent;
+          let pageBase = tocBaseUrl;
+          for (let i = 0; i < MAX_TOC_PAGES; i++) {
+            let list: string[] = [];
+            try {
+              list = await new AnalyzeRule(env).setContent(pageContent, pageBase).getStringList(nextTocRule);
+            } catch {
+              break;
+            }
+            const urls = list
+              .map((u) => (resolveUrl(pageBase, u.trim()) ?? u.trim()))
+              .filter((u) => u && u !== 'null' && !seen.has(u));
+            if (!urls.length) break;
+            urls.forEach((u) => seen.add(u));
+
+            if (urls.length === 1) {
+              // 单页链式：抓下一页 → 继续找它的下一页
+              const page = await fetchPage(urls[0] as string, pageContent);
+              if (!page) break;
+              pageContent = page.content;
+              pageBase = page.base;
+              env.baseUrl = pageBase;
+              ctx.variables.set('baseUrl', pageBase);
+              await collect(pageContent, pageBase);
+            } else {
+              // 多页并发（Legado：else 分支 flow 并发解析）
+              const pages = await Promise.all(urls.map((u) => fetchPage(u, pageContent)));
+              let added = 0;
+              for (const pg of pages) {
+                if (!pg) continue;
+                const before = out.length;
+                await collect(pg.content, pg.base);
+                added += out.length - before;
+              }
+              if (!added) break;
+            }
+          }
+        }
+        if (!out.length) return undefined;
+
+        // —— Legado BookChapterList.kt:124-137 对齐 ——
+        // ① 无 `-` 前缀先整体 reverse；② LinkedHashSet 去重（index 此时尚未赋值全为 0，
+        //    判等等价 url+title+isVolume）；③ book.reverseToc 默认 false → 再 reverse。
+        // 两次 reverse 夹一次去重，净效果：
+        //   无 `-`：保持解析顺序，每章保留**后出现**的那份（「最新章节预览块 + 完整目录」
+        //          场景正确落在完整目录上——目录重复/多匹配的根源就是缺这步去重）；
+        //   带 `-`：反转为正序，保留**先出现**的那份。
+        const dedupKey = (ch: UnifiedChapter) =>
+          `${ch.title}\u0000${(ch.payload as { chapterUrl?: string } | undefined)?.chapterUrl ?? ''}\u0000${ch.isVolume ? 1 : 0}`;
+        let ordered = reverse ? out : [...out].reverse();
+        {
+          const seen = new Set<string>();
+          ordered = ordered.filter((ch) => {
+            const k = dedupKey(ch);
+            if (seen.has(k)) return false;
+            seen.add(k);
+            return true;
+          });
+        }
+        ordered.reverse(); // book.getReverseToc() = false（默认）→ 恒 reverse
+        out.length = 0;
+        for (const ch of ordered) out.push(ch); // 逐个 push（万级章节避免 spread 栈深限制）
+
+        // Legado BookChapterList.kt:139-157：formatJs 逐章格式化标题
+        // bindings: index（从 1 开始）/ gInt / title / chapter（章节对象）
+        const formatJs = typeof toc.formatJs === 'string' ? toc.formatJs.trim() : '';
+        if (formatJs) {
+          for (let i = 0; i < out.length; i++) {
+            const ch = out[i] as UnifiedChapter;
+            try {
+              const ret = await env.jsEval(formatJs, {
+                index: i + 1,
+                gInt: 0,
+                title: ch.title,
+                chapter: { ...ch, title: ch.title, url: (ch.payload as { chapterUrl?: string })?.chapterUrl },
+              });
+              const t = ret == null ? '' : String(ret).trim();
+              if (t) ch.title = t;
+            } catch {
+              // 单章格式化失败不影响其他章节（Legado 同样只记日志）
+            }
+          }
+        }
+        out.forEach((ch, i) => {
+          ch.order = i + 1;
+        });
+        return out;
+      })();
+
+      const result: UnifiedDetail = {
+        id: bookUrl,
+        kind: mapKind(rule.bookSourceType),
+        title: title || payload.title || bookUrl,
+        cover: validCover(await ar.getString(info.coverUrl ?? '', true)),
+        subtitle: (await ar.getString(info.author ?? '')) || undefined,
+        summary: (await ar.getString(info.intro ?? '')) || undefined,
+        tags: (await ar.getString(info.kind ?? '')) ? splitTags(await ar.getString(info.kind ?? '')) : undefined,
+        meta: {
+          ...(await ar.getString(info.lastChapter ?? '')
+            ? { 最新章节: await ar.getString(info.lastChapter ?? '') }
+            : {}),
+          ...(await ar.getString(info.wordCount ?? '')
+            ? { 字数: await ar.getString(info.wordCount ?? '') }
+            : {}),
+        },
+        chapters,
+        // 封面二次解密（Legado coverDecodeJs）：前端需走服务端代理
+        ...(typeof rule.coverDecodeJs === 'string' && rule.coverDecodeJs.trim() && rule.coverDecodeJs.trim() !== 'null'
+          ? { coverDecode: true }
+          : {}),
+        raw: content,
+      };
+      timer.end(result);
+      return result;
+    } catch (e) {
+      timer.end(undefined, e);
+      if (e instanceof EngineError) throw e;
+      if (isNetworkError(e)) {
+        throw new EngineError('NETWORK', 'request', {
+          engine: this.kind,
+          sourceId: ctx.sourceId,
+          input: String(e instanceof Error ? e.message : e),
+          trace: ctx.trace.tail(20),
+          retryable: true,
+        });
+      }
+      throw new EngineError('RULE_PARSE', 'parse', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        input: String(e instanceof Error ? e.message : e),
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+  }
+
+  // ---- 登录（Legado BaseSource.login / getLoginJs） ----
+  /**
+   * 源登录。三种形态（见 model/login.ts）：
+   *   - 登录页 URL / JSON 配置 → `action:'browser'` + url（由桌面端开登录窗收 Cookie）
+   *   - 需要 WebView 的脚本     → `action:'browser'` + needBrowser（服务端跑不了，明说）
+   *   - 纯 HTTP 脚本            → 服务端直接执行（Legado BaseSource.kt:160-175 的调用方式）
+   *
+   * Legado 执行语义：
+   *   `$loginJs; if (typeof login=='function') { login.apply(this); } else { throw('Function login not implements!!!') }`
+   * 登录信息（账号/密码）走 `source.getLoginInfoMap()`（ctx.loginInfo 注入）。
+   */
+  /**
+   * 登录（对齐 Legado `SourceLoginDialog` + `BaseSource.login()`）。
+   *
+   * 形态与动作（实测 484 源：loginUrl 100 / loginUi 37，其中 LoginUiV2 **0 覆盖**故不实现）：
+   *  1. `url` / `config-url` → **打开登录页**人工/安全验证（`showBrowser`）；
+   *  2. `ui`                → `loginUi` 驱动：text/password 收进 loginInfo，
+   *                           button/toggle 的 action 决定「打开页面」还是「跑脚本」；
+   *  3. `js`                → 直接执行 `loginJs + login.apply(this)`（可能内部走 WebView）。
+   *
+   * 关键绑定（Legado `runScriptWithContext`）：
+   *  · `result` = 登录信息 map（= 已存 loginInfo ⊕ 本次提交的表单值）
+   *  · `source` = 源对象（`getLoginInfoMap()/putLoginInfo()/putLoginHeader()/removeLoginHeader()…`）
+   *  · `java`   = 登录扩展（cookie / startBrowserAwait / open / getVerificationCode …）
+   *
+   * 表单优先：有 text/password 行且**没提交过值**时先返回 `action:'form'`（Legado 先渲染
+   * 登录对话框、点「确定」才跑脚本）。`req.loginAction` 非空表示点击了某个按钮。
+   */
+  async login(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedLoginResult> {
+    const r = rule as unknown as Record<string, unknown>;
+    const plan = classifyLoginUrl(r['loginUrl'], r['loginUi']);
+    const loginAction = String(req.loginAction ?? '').trim();
+
+    if (plan.kind === 'none') {
+      return {
+        ok: false,
+        action: 'none',
+        message: '该源未配置登录（loginUrl / loginUi 都为空）',
+      };
+    }
+    if (plan.kind === 'url' || plan.kind === 'config-url') {
+      return {
+        ok: false,
+        action: 'browser',
+        url: plan.url,
+        message: '该源用登录页登录：打开登录页完成人工/安全验证后，Cookie 会自动保存',
+      };
+    }
+
+    // toast 收集器：脚本里 java.toast / java.longToast 的文本按序收集，随结果回传前端弹出。
+    // （禁漫天堂的登录按钮只靠 toast 反馈——切换分流/线路不改 Cookie，没有 toast 用户就等于「点了没反应」）
+    const toasts: string[] = [];
+    const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, r, toasts);
+    env.bookData = { bookUrl: rule.bookSourceUrl ?? '', name: '' };
+    env.fromBookInfo = true;
+    await primeSourceState(ctx);
+    // 有效登录信息 = storage ⊕ 宿主注入的 ctx.loginInfo（primeSourceState 已合并到变量里）。
+    // ⚠️ 不能直接 loadLoginInfo（只读 storage）——测试/宿主只给 ctx.loginInfo 时会被判成「没填过」。
+    const existing: Record<string, string> = (() => {
+      try {
+        const raw = ctx.variables.get('__loginInfo');
+        return typeof raw === 'string' && raw ? (JSON.parse(raw) as Record<string, string>) : {};
+      } catch {
+        return {};
+      }
+    })();
+
+    // ① loginUi 行：静态数组直接用；`@js:` 动态脚本要求值（Legado evalJS("loginJs + loginUiJs")）
+    let fields: LoginField[] = plan.fields;
+    if (plan.uiIsScript) {
+      fields = await resolveLoginFields(plan, env);
+    }
+    const formFields = fields.filter((f) => f.type === 'text' || f.type === 'password');
+    const buttonFields = fields.filter((f) => f.type === 'button' || f.type === 'toggle');
+
+    // ② 没有 loginUrl 脚本（只有 loginUi 表单）→ 保存即完成（表单值供源规则 getLoginInfo 使用）
+    if (!plan.js) {
+      if (formFields.length && !Object.keys(existing).length) {
+        return { ok: false, action: 'form', fields, message: '请填写登录信息（该源无登录脚本，值供规则内 getLoginInfo() 使用）' };
+      }
+      return {
+        ok: true,
+        action: 'form',
+        fields,
+        hasLoginInfo: Object.keys(existing).length > 0,
+        message: '已保存登录信息',
+      };
+    }
+
+    // ③ 表单未填写且本次不是按钮动作 → 先要表单（Legado：getLoginData 为空则 removeLoginInfo 并关闭）
+    if (formFields.length && !loginAction && !Object.keys(existing).length) {
+      return { ok: false, action: 'form', fields, message: '请先填写登录信息再登录' };
+    }
+
+    const before = ctx.cookies?.header() ?? '';
+    const beforeHeader = await loadLoginHeader(ctx);
+    // Legado：按钮点击跑 `loginJs + action`；「确定」跑 `loginJs + login.apply(this)`
+    const code = loginAction
+      ? `${plan.js}\n${loginAction}`
+      : `${plan.js}\nif (typeof login === 'function') { login.apply(this); } else { throw new Error('Function login not implements!!!'); }`;
+    const resultMap: Record<string, string> = { ...existing };
+    try {
+      await new AnalyzeRule(env).runJs(code, {
+        result: resultMap,
+        ...(loginAction ? {} : {}),
+      });
+    } catch (e) {
+      const cookie = ctx.cookies?.header() ?? '';
+      const gained = cookie && cookie !== before;
+      const errMsg = e instanceof Error ? e.message : String(e);
+      // ⚠️ 「需浏览器」只在**错误本身**指向 WebView/浏览器 API 时成立。此前用「脚本里出现过
+      //   startBrowser」判定 → 七猫那种（`startBrowser` 只在无关函数里、真正报错是
+      //   `this.setcsh is not a function`）会被误报成「依赖浏览器」，用户照做也永远登不上。
+      const browserBlocked = /startBrowser|startBrowserAwait|webView|WebView|getVerificationCode|openVideoPlayer/i.test(errMsg);
+      const notAFunction = /is not a function|undefined is not|not implemented/i.test(errMsg);
+      return {
+        ok: false,
+        action: 'server',
+        needBrowser: browserBlocked,
+        ...(fields.length ? { fields } : {}),
+        ...(cookie ? { cookie, count: countCookies(cookie) } : {}),
+        ...(toasts.length ? { toasts } : {}),
+        hasLoginInfo: Object.keys(existing).length > 0,
+        message:
+          `登录脚本执行失败：${errMsg}` +
+          (gained ? '（脚本中途写入了 Cookie，可尝试继续使用）' : '') +
+          (browserBlocked ? '；脚本确实调用了 WebView 交互 API，需桌面端 + 人工操作' : '') +
+          (notAFunction && !browserBlocked
+            ? '；脚本引用了本环境未提供的函数——如果源作者依赖自定义函数（非 Legado java.* API），该源登录脚本可能已失效'
+            : ''),
+      };
+    }
+
+    // 脚本写完的「登录信息 / 登录头」落盘（Legado putLoginInfo/putLoginHeader 都是持久化）
+    await persistSourceState(ctx);
+
+    // ④ 脚本若调用过 startBrowser/startBrowserAwait/webView → 说明它要**真浏览器**
+    //    （人工登录 / 验证码）。服务端渲染只能拿到静态结果，所以把 URL 交回前端打开。
+    const browserUrl = String(ctx.variables.get('__browserUrl') ?? '');
+    if (browserUrl) {
+      return {
+        ok: false,
+        action: 'browser',
+        url: browserUrl,
+        needBrowser: true,
+        ...(fields.length ? { fields } : {}),
+        ...(toasts.length ? { toasts } : {}),
+        message: '登录脚本要求打开浏览器（人工登录 / 安全验证）：已提供登录页地址，请在浏览器完成后再回来「重新检测」',
+      };
+    }
+
+    // ⑤ 登录脚本可能改了 loginInfo（source.putLoginInfo）与登录头（source.putLoginHeader）
+    const afterInfo = await loadLoginInfo(ctx);
+    const beforeKeys = Object.keys(existing).length;
+    const loginHeader = await loadLoginHeader(ctx);
+    const cookieChanged = (ctx.cookies?.header() ?? '') !== before;
+    const headerChanged = JSON.stringify(loginHeader) !== JSON.stringify(beforeHeader);
+    const cookie = ctx.cookies?.header() ?? '';
+    const count = countCookies(cookie);
+    // 「按钮动作」语义：源脚本的 button 行（如禁漫天堂「切换分流线路」「切换国际线路」）只改
+    // **源变量**，既不写 Cookie 也不写登录头。若按「登录态有没有变」判 ok，这些按钮永远被判失败，
+    // 用户看到的是「登录脚本执行成功，但登录态与登录前一致」这种误导性文案 —— 实际按钮已生效。
+    // 对齐 Legado：button 点击 = 跑脚本 + 弹 toast，跑完就算完成。
+    const actionOk = !!loginAction;
+    const ok = actionOk || (count > 0 && cookieChanged) || headerChanged || Object.keys(afterInfo).length > beforeKeys;
+    return {
+      ok,
+      action: 'server',
+      needBrowser: plan.needBrowser && !ok && buttonFields.length === 0 && loginAction === '',
+      ...(fields.length ? { fields } : {}),
+      ...(cookie ? { cookie, count } : {}),
+      ...(Object.keys(loginHeader).length ? { loginHeader: JSON.stringify(loginHeader) } : {}),
+      ...(toasts.length ? { toasts } : {}),
+      hasLoginInfo: Object.keys(afterInfo).length > 0,
+      ...(ok
+        ? actionOk && !cookieChanged && !headerChanged
+          ? { message: toasts.at(-1) ?? (plan.uiRaw ? '按钮动作已执行（改了源变量，未涉及 Cookie）' : '已执行') }
+          : {}
+        : {
+            message:
+              count === 0 && !headerChanged
+                ? '登录脚本执行成功，但没有产生 Cookie / 登录头（可能站点用 Token 且需桌面端 WebView 交互）'
+                : '登录脚本执行成功，但登录态与登录前一致（可能未真正登录或凭据为空）',
+          }),
+    };
+  }
+
+  // ---- 图片二次解密（Legado ImageUtils.decode） ----
+  /**
+   * 图片字节解密：ContentRule.imageDecode（正文图，isCover=false）/ coverDecodeJs（封面，isCover=true）。
+   * Legado ImageUtils.kt:21-40：JS 以 `result`（ByteArray）与 `src`（图片 URL）为入参，返回解密后的 ByteArray；
+   * 规则为空 → 原图；执行/解密失败 → null（调用方回传原图，不让 500 打断阅读）。
+   */
+  async decodeImage(
+    rule: CompiledBookSource,
+    req: { url: string; bytes: Uint8Array; isCover?: boolean },
+    ctx: EngineContext,
+  ): Promise<Uint8Array | null> {
+    const code = (req.isCover ? rule.coverDecodeJs : rule.ruleContent?.imageDecode) ?? '';
+    const js = code.trim();
+    if (!js || js === 'null') return null;
+    const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+    env.bookData = { bookUrl: rule.bookSourceUrl ?? '', name: '' };
+    try {
+      const out = await new AnalyzeRule(env).runJs(js, { result: req.bytes, src: req.url });
+      return toBytesOrNull(out);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 播放（视频类书源，bookSourceType=4）：Legado 里视频源的「正文」就是播放页——
+   * 正文规则/`content` JS 从播放页里解析出 m3u8/mp4 直链（如电源先生解析 `player_aaaa` 配置），
+   * 客户端直接播放该地址。因此这里**复用 content 管线**取直链，而不是另做一套解析。
+   */
+  async play(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedPlay> {
+    const timer = ctx.trace.begin('parse', 'play', req.id);
+    try {
+      const content = await this.content(rule, req, ctx);
+      const fromMedia = content.media?.url ?? '';
+      const fromText = fromMedia ? '' : findMediaUrl(content.paragraphs.join('\n'));
+      const url = fromMedia || fromText;
+      if (!url) {
+        throw new EngineError('RULE_PARSE', 'parse', {
+          engine: this.kind,
+          sourceId: ctx.sourceId,
+          rule: rule.ruleContent?.content ?? 'content',
+          input: '未从播放页解析出媒体地址（m3u8/mp4/mpd/flv）',
+          trace: ctx.trace.tail(20),
+          retryable: false,
+        });
+      }
+      const out: UnifiedPlay = {
+        url,
+        format: inferPlayFormat(url),
+        ...(content.media?.headers ? { headers: content.media.headers } : {}),
+      };
+      timer.end(out);
+      return out;
+    } catch (e) {
+      timer.end(undefined, e);
+      if (e instanceof EngineError) throw e;
+      throw new EngineError('RULE_PARSE', 'parse', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        input: String(e instanceof Error ? e.message : e),
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+  }
+
+  // ---- 正文 ----
+  async content(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedContent> {
+    const timer = ctx.trace.begin('parse', 'content', req.id);
+    try {
+      await primeSourceState(ctx);
+      const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+      const payload = readPayload(req.id);
+      const chapterUrl = payload.chapterUrl ?? (typeof req.id === 'string' ? req.id : '');
+      // Legado：卷章节（isVolume）没有真实正文页——直接返回空内容，不发请求
+      // （否则会去打 title+index 这种伪 URL，产出 NETWORK/RULE_PARSE 噪声）
+      if (payload.isVolume) {
+        const empty: UnifiedContent = { paragraphs: [], ...(payload.title ? { title: String(payload.title) } : {}) };
+        timer.end(empty);
+        return empty;
+      }
+      if (!chapterUrl) {
+        throw new EngineError('SOURCE_INVALID', 'request', {
+          engine: this.kind,
+          sourceId: ctx.sourceId,
+          rule: 'chapterUrl',
+          input: req.id,
+          trace: ctx.trace.tail(20),
+          retryable: false,
+        });
+      }
+      // 章节实体（Legado bindings["chapter"] / ["title"]，AnalyzeRule.kt:902-903）——
+      // ContentRule.title 用 `title`、正文规则用 `chapter.title` 都靠它。
+      // 放在请求**之前**：loginCheckJs 也吃 chapter 绑定（Legado AnalyzeUrl(..., chapter = bookChapter)）
+      env.chapterData = { ...(payload as Record<string, unknown>), title: (payload.title as string) ?? '', url: chapterUrl };
+
+      // 正文页（chapterUrl 支持 ,{options} 尾巴与 js 构造，统一走请求构造器）
+      const { resp } = await this.fetchRuleUrl(ctx, env, rule, chapterUrl, {});
+      const { content } = parseResponse(resp);
+      ctx.variables.set('baseUrl', resp.url);
+      env.baseUrl = resp.url;
+
+      // 图片源（漫画，bookSourceType=2）：契约 UnifiedContent——每段是一个图片 URL。
+      // 音频(1)/文件(3)/视频(4)源：章节即一个媒体直链（Legado content 规则返回播放 URL）
+      const srcType = Number(rule.bookSourceType ?? 0);
+      const isImageKind = srcType === 2;
+      const isMediaKind = srcType === 1 || srcType === 3 || srcType === 4;
+
+      const c: RuleContent = rule.ruleContent || {};
+      const ar = new AnalyzeRule(env).setContent(content, resp.url);
+      // media 类源：规则本身就是字面 URL（无规则标记）时直接采用，不送规则求值器（CSS 会抛 Invalid selector）
+      const ruleStr = typeof c.content === 'string' ? c.content.trim() : '';
+      const literalUrl = (isImageKind || isMediaKind) && (/^https?:\/\/[^@\s]*$/.test(ruleStr) || /^\/(?!\/)[^@\s]*$/.test(ruleStr));
+      const raw = literalUrl ? ruleStr : await ar.getString(ruleStr);
+
+      const kind: ContentKind = isImageKind ? 'image' : isMediaKind ? 'media' : 'text';
+      const first = extractFromRaw(raw, resp.url, kind, literalUrl ? ruleStr : undefined);
+      let paragraphs = first.paragraphs;
+      let media = first.media;
+
+      // Legado nextContentUrl：正文多页——循环追页合并（尾页无「下一页」即止，上限保护）
+      const nextContentRule = typeof c.nextContentUrl === 'string' ? c.nextContentUrl.trim() : '';
+      if (nextContentRule && nextContentRule !== 'null' && !media) {
+        const seen = new Set<string>([resp.url]);
+        let pageContent = content;
+        let pageBase = resp.url;
+        for (let i = 0; i < MAX_CONTENT_PAGES; i++) {
+          let list: string[] = [];
+          try {
+            // Legado BookContent：getStringList(nextContentUrl, isUrl=true)（数组/多行均可）
+            list = await new AnalyzeRule(env).setContent(pageContent, pageBase).getStringList(nextContentRule);
+          } catch {
+            break;
+          }
+          const urls = list
+            .map((u) => (resolveUrl(pageBase, u.trim()) ?? u.trim()))
+            .filter((u) => u && u !== 'null' && !seen.has(u));
+          if (!urls.length) break;
+          urls.forEach((u) => seen.add(u));
+          let added = 0;
+          for (const nextUrl of urls) {
+            try {
+              const built = await this.fetchRuleUrl(ctx, env, rule, nextUrl, { content: pageContent });
+              pageContent = parseResponse(built.resp).content;
+              pageBase = built.resp.url;
+              const ar2 = new AnalyzeRule(env).setContent(pageContent, pageBase);
+              const raw2 = await ar2.getString(typeof c.content === 'string' ? c.content.trim() : '');
+              const page = extractFromRaw(raw2, pageBase, kind, undefined);
+              if (page.paragraphs.length) {
+                paragraphs = paragraphs.concat(page.paragraphs);
+                added++;
+              }
+            } catch {
+              /* 单页失败跳过 */
+            }
+          }
+          if (!added) break;
+        }
+      }
+
+      // 净化规则（对齐 Legado BookContent：replaceRegex 作为完整规则对正文求值，典型 `正则##替换`）
+      if (c.replaceRegex && c.replaceRegex.trim()) {
+        try {
+          const purified = await new AnalyzeRule(env)
+            .setContent(paragraphs.join('\n'), resp.url)
+            .getString(c.replaceRegex);
+          paragraphs = purified.split('\n').map((s) => s.trim()).filter(Boolean);
+        } catch {
+          // 净化规则出错不阻断正文
+        }
+      }
+
+      // Legado BookContent.kt:176-198：ContentRule.title —— 有些站点章节标题只能在正文页取到。
+      // 命中 AppPattern.imgRegex（`(.*)((?:data|https?):[\s\S]+)$`）时前半是标题、后半是章节配图。
+      let chapterTitle: string | undefined;
+      const titleRule = typeof c.title === 'string' ? c.title.trim() : '';
+      if (titleRule) {
+        try {
+          const t = (await ar.getString(titleRule)).trim();
+          const m = /([\s\S]*?)((?:data|https?):[\s\S]+)$/.exec(t);
+          if (m) {
+            const head = (m[1] ?? '').trim();
+            if (head) chapterTitle = head; // 前半为空时保留目录里的标题（对齐 Legado）
+          } else if (t) {
+            chapterTitle = t;
+          }
+        } catch {
+          // 标题取不到不阻断正文
+        }
+      }
+
+      // Legado BookContent.kt:128-165：ContentRule.subContent —— 副内容
+      // （在线文本 → 追加正文；音频 → 歌词；视频 → 弹幕；值为 http 开头先抓该地址）
+      const subRule = typeof c.subContent === 'string' ? c.subContent.trim() : '';
+      let subContent: string | undefined;
+      if (subRule) {
+        try {
+          let sub = (await ar.getString(subRule)).trim();
+          if (/^https?:\/\//i.test(sub)) {
+            const subResp = await this.fetchRuleUrl(ctx, env, rule, sub, { content });
+            sub = String(parseResponse(subResp.resp).content ?? '').trim();
+          }
+          subContent = sub || undefined;
+        } catch {
+          // 副文失败不阻断正文
+        }
+      }
+      if (subContent && kind === 'text') {
+        paragraphs = paragraphs.concat(subContent.split('\n').map((s) => s.trim()).filter(Boolean));
+      }
+
+      // Legado ReadBook.kt:491-496：ContentRule.imageStyle（忽略大小写）；
+      // 图片/漫画类书源未声明时默认 FULL（最大宽度）
+      const styleRaw = String(c.imageStyle ?? '').trim().toUpperCase();
+      const imageStyle =
+        styleRaw === 'FULL' || styleRaw === 'SINGLE' || styleRaw === 'TEXT' || styleRaw === 'DEFAULT'
+          ? (styleRaw as 'DEFAULT' | 'FULL' | 'TEXT' | 'SINGLE')
+          : isImageKind
+            ? 'FULL'
+            : undefined;
+
+      // 图片二次解密（Legado ContentRule.imageDecode）：浏览器无法跑源 JS → 前端需走服务端代理
+      const needsDecode = !!(typeof c.imageDecode === 'string' && c.imageDecode.trim() && c.imageDecode.trim() !== 'null');
+
+      const result: UnifiedContent = {
+        paragraphs,
+        nextPayload: undefined,
+        ...(media ? { media } : {}),
+        ...(chapterTitle ? { title: chapterTitle } : {}),
+        ...(subContent ? { subContent } : {}),
+        ...(imageStyle ? { imageStyle } : {}),
+        ...(needsDecode ? { imageDecode: true } : {}),
+      };
+      timer.end(result);
+      return result;
+    } catch (e) {
+      timer.end(undefined, e);
+      if (e instanceof EngineError) throw e;
+      if (isNetworkError(e)) {
+        throw new EngineError('NETWORK', 'request', {
+          engine: this.kind,
+          sourceId: ctx.sourceId,
+          input: String(e instanceof Error ? e.message : e),
+          trace: ctx.trace.tail(20),
+          retryable: true,
+        });
+      }
+      throw new EngineError('RULE_PARSE', 'parse', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        input: String(e instanceof Error ? e.message : e),
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+  }
+}

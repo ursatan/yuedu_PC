@@ -1,0 +1,56 @@
+{
+ "bookSourceGroup": "通常书源 📂",
+ "bookSourceName": "📂5书库",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://www.shuku520.net",
+ "bookUrlPattern": "http://www.shuku520.net/\\d+_\\d+/",
+ "customButton": false,
+ "customOrder": 465,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[\n  {\n    \"title\": \"♨️分类小说♨️\",\n    \"url\": \"\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 1\n    }\n  },\n  {\n    \"title\": \"首页\",\n    \"url\": \"/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"玄幻\",\n    \"url\": \"/class/xuanhuan/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"武侠\",\n    \"url\": \"/class/wuxia/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"都市\",\n    \"url\": \"/class/dushi/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"历史\",\n    \"url\": \"/class/lishi/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"科幻\",\n    \"url\": \"/class/kehuan/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"游戏\",\n    \"url\": \"/class/youxi/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"女生\",\n    \"url\": \"/class/nvsheng/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"其他\",\n    \"url\": \"/class/qita/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"全本\",\n    \"url\": \"/quanben/class/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"热门\",\n    \"url\": \"/rank/allvisit/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  }\n]",
+ "lastUpdateTime": 1788250394661,
+ "respondTime": 152,
+ "ruleBookInfo": {
+  "author": "[property$=author]@content",
+  "coverUrl": "[property$=image]@content",
+  "intro": "[property$=description]@content",
+  "kind": "[property~=category|status|update_time]@content",
+  "lastChapter": "{{@@[property$=chapter_name]@content}}\n@js:result\n.replace(\"••\",\"\")\n.replace(/^(\\d+).第/,'第')\n.replace(/^(正文|VIP章节|最新章节)?(\\s+|_)|[\\(\\{（｛【].*[求含理更谢乐发推票盟补加字Kk\\/].*/g,'')\n.replace(/^(\\d+)[、．]第.+章/,'第$1章')\n.replace(/^(\\d+)、\\d+、/,'第$1章 ')\n.replace(/^(\\d+)、\\d+/,'第$1章')\n.replace(/^(第.+章)\\s?\\d+/,'$1')\n.replace(/^(\\d+)、/,'第$1章 ')\n.replace(/^(第.+章)\\s?第.+章/,'$1')\n.replace(/第\\s(.+)\\s章/,'第$1章')\n.replace(/.*(chapter|Chapter)\\s?(\\d+)\\s?/,'$1 $2 ')\n.replace(/\\(.+\\)/,'')\n.replace(/\\[|。/,'')\n.replace(/第([零一二两三四五六七八九十百千]+)章/g,java.toNumChapter(result))\n##(章)([^\\s]+)(\\s·)##$1 $2$3",
+  "name": "[property$=book_name]@content",
+  "tocUrl": "text.章节目录@href"
+ },
+ "ruleContent": {
+  "content": "#booktxt@p@textNodes",
+  "nextContentUrl": "text.下一页@href",
+  "replaceRegex": "##本章未完.*|最近转码严重.*"
+ },
+ "ruleExplore": {
+  "author": ".s5@text&&a.2@text",
+  "bookList": ".r@ul@li&&.item",
+  "bookUrl": "a.0@href",
+  "coverUrl": "img@src",
+  "intro": "dd@text",
+  "kind": ".s1@text&&em.0:1@text",
+  "name": ".s2@text&&a.1@text"
+ },
+ "ruleSearch": {
+  "author": "a.2@text",
+  "bookList": ".item",
+  "bookUrl": "a.0@href",
+  "checkKeyWord": "快穿",
+  "coverUrl": "img@src",
+  "intro": "dd@text",
+  "kind": "em.0:1@text",
+  "name": "a.1@text"
+ },
+ "ruleToc": {
+  "chapterList": "#content_1 a",
+  "chapterName": "text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "{{url=source.getKey();\ncookie.removeCookie(url);\njava.ajax(url).match(/form.*action=\"(.+?)\"/)[1]}}?searchkey={{key}}",
+ "weight": 0
+}

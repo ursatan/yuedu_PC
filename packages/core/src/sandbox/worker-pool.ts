@@ -1,0 +1,854 @@
+/**
+ * Worker 池沙箱（M4）
+ *
+ * 实现 core 契约的 JsSandboxPool：
+ *  - 每个求值在独立 worker_threads 里跑，与宿主进程隔离；
+ *  - 硬超时：超时直接 terminate 该 worker 并重新补位（Legado 的 JsSourceEngine
+ *    没有硬中断，这是我们超出原版的安全增强，对齐 docs R7 风险项）；
+ *  - worker 代码以 `eval: true` 字符串注入 —— 避免依赖 TS loader 对 worker
+ *    文件的支持（tsx 下 `new Worker('./x.ts')` 不可靠）；
+ *  - `java` 等绑定在 worker 内部自建（postMessage 无法传函数），宿主只传
+ *    结构化数据绑定（result / baseUrl / key / page / $ ...）。
+ *
+ * 结果约定与 core/selector/js.ts 保持一致（对齐 Legado evalJS）：
+ *  - 多行/语句脚本：返回 `result` 变量的值；
+ *  - 单表达式：直接返回表达式值。
+ *
+ * ⚠️ 绑定必须是结构可克隆的（string/number/boolean/plain object/array）。
+ *    DOM 节点、函数等无法跨越 postMessage —— 该场景应走进程内 jsEval。
+ */
+
+import { Worker } from 'node:worker_threads';
+import { randomUUID } from 'node:crypto';
+import { EngineError } from '../contract/error';
+import type { JsSandboxPool } from '../contract/engine';
+import { URL_PREP_SOURCE } from '../net/url-prep';
+import { recordBlock } from '../diag/block-stats';
+
+/**
+ * worker 脚本（纯 JS，注意：本字符串内的正则已按「最终 JS」书写，
+ * 在 TS 模板串里 `\\s` 会输出为 `\s`）。
+ * java 绑定集合镜像 core/selector/js.ts 的 makeJavaStub —— 两处需同步维护。
+ * URL 构造逻辑（`{{}}` / `<1,2,3>` / `,{options}`）直接注入 core 的同一份源码，
+ * 不再手抄副本（该逻辑曾因两处漂移导致 java.ajax 行为不一致）。
+ */
+const WORKER_SRC = String.raw`
+const { parentPort } = require('node:worker_threads');
+const { createHash, createHmac, createCipheriv, createDecipheriv } = require('node:crypto');
+
+// —— URL 构造（Legado AnalyzeUrl 等价）——与宿主 L1 共用同一份源码 ——
+${URL_PREP_SOURCE}
+
+function httpRpcSpec(raw, fallback) {
+  const p = __yueduPrepareUrl(String(raw == null ? '' : raw));
+  const r = __yueduOptionRequest(
+    p.option,
+    (fallback && fallback.method) || 'GET',
+    fallback ? fallback.body : undefined,
+    fallback ? fallback.headers : undefined,
+  );
+  return httpRpc(r.method, p.url, r.body, r.headers);
+}
+
+// —— 与宿主 L1（core/selector/js.ts）同名的工具函数：两处需同步维护 ——
+// key/iv 归一：ByteArray（Uint8Array/number[]）直用；字符串按 UTF-8
+function toKeyBytes(v) {
+  if (v instanceof Uint8Array) return Buffer.from(v);
+  if (Array.isArray(v)) return Buffer.from(v.map((x) => Number(x) & 0xff));
+  return Buffer.from(String(v ?? ''), 'utf-8');
+}
+// 密文解码（hutool SecureUtil.decode）：全 hex → hex，否则 → base64
+function decodeAutoCipher(s) {
+  const t = String(s ?? '').trim();
+  if (t && /^[0-9a-fA-F]+$/.test(t) && t.length % 2 === 0) return Buffer.from(t, 'hex');
+  return Buffer.from(t, 'base64');
+}
+// Java 摘要算法名 → Node 名（"SHA-256"→"sha256"，"HmacSHA256"→"sha256"）
+function digestAlgoName(algorithm) {
+  let raw = String(algorithm ?? 'md5').trim().toLowerCase().replace(/[-_]/g, '');
+  if (raw.startsWith('hmac')) raw = raw.slice(4);
+  const aliases = { sha: 'sha1', md5: 'md5' };
+  return aliases[raw] ?? raw;
+}
+
+// this 上下文：对齐 Legado（this.put/get/M 可跨脚本存取；本沙箱每次调用独立，
+// 变量传递由宿主通过 bindings 注入完成）
+const thisScope = {
+  M: (k) => '',
+  get: (k) => '',
+  put: (_k, v) => v,
+  setHeaders: () => undefined,
+  encode: (s) => encodeURIComponent(String(s)),
+};
+
+// ---- 同步 RPC：java.ajax 等在脚本里是同步语义（Legado 源如此）。
+// 机制：postMessage 发请求 → Atomics.wait 同步阻塞本 worker（不阻塞宿主）→
+//       宿主异步执行后把结果写入 SharedArrayBuffer 并 Atomics.notify → 本 worker 醒来读结果。
+// SAB 布局（byte 偏移）：i32[0]=callId, i32[1]=status(0 等/1 完成), i32[2]=结果字节长, 16 起为结果 JSON。
+let SAB = null;
+let rpcSeq = 0;
+function rpc(method, args) {
+  const callId = ++rpcSeq;
+  parentPort.postMessage({ kind: 'rpc', callId, method, args });
+  const i32 = new Int32Array(SAB, 0, 4);
+  Atomics.wait(i32, 1, 0); // 同步等宿主回填（worker 线程允许 wait；硬超时由宿主 terminate 兜底）
+  const len = Atomics.load(i32, 2);
+  Atomics.store(i32, 1, 0); // 复位，供下一次调用
+  const bytes = new Uint8Array(SAB, 16, len);
+  const obj = JSON.parse(new TextDecoder().decode(bytes));
+  if (obj.ok) return obj.value;
+  throw new Error(obj.error || 'rpc failed');
+}
+
+/**
+ * org.jsoup 仿真（worker 版）。
+ *
+ * Legado 源高频写法：org.jsoup.Jsoup.parse(java.ajax(url)).select(sel)...
+ * DOM 后端（jsdom）只在宿主可用 → select 经 RPC 回宿主求值（jsoupSelect），
+ * 而它的产出本就是可序列化 POJO，回传零损失，与 L1 是**同一份实现**（语义一致）。
+ * 这样「用 jsoup 又发 java.ajax」的脚本就能进 worker：java.ajax 走异步 RPC，
+ * 不再用 execFileSync 阻塞宿主事件循环（Phase 0.1 的核心）。
+ *
+ * 注意：本函数体整段位于 String.raw 模板内 ——
+ *   ① 注释里**不能出现反引号**（会截断模板）；
+ *   ② 需要换行符请用 String.fromCharCode(10)，不要写转义（String.raw 不解释转义）。
+ */
+function __yueduJsoup() {
+  function mkList(list) {
+    var arr = list.map(function (e) {
+      return {
+        outerHTML: e.outerHTML,
+        innerHTML: e.innerHTML,
+        attrs: e.attrs,
+        toString: function () { return e.outerHTML; },
+        html: function () { return e.innerHTML; },
+        text: function () { return e.text; },
+        attr: function (n) { return e.attrs[String(n)] === undefined ? '' : e.attrs[String(n)]; },
+        select: function (sel) {
+          return mkList(rpc('dom', { op: 'select', html: e.outerHTML, sel: String(sel) }) || []);
+        },
+      };
+    });
+    Object.defineProperty(arr, 'size', { value: function () { return list.length; } });
+    Object.defineProperty(arr, 'get', { value: function (i) { return arr[Number(i)]; } });
+    Object.defineProperty(arr, 'first', { value: function () { return arr[0]; } });
+    Object.defineProperty(arr, 'last', { value: function () { return arr[list.length - 1]; } });
+    Object.defineProperty(arr, 'text', { value: function () { return list.map(function (x) { return x.text; }).join(String.fromCharCode(10)); } });
+    Object.defineProperty(arr, 'attr', { value: function (n) { return list.length ? (list[0].attrs[String(n)] || '') : ''; } });
+    Object.defineProperty(arr, 'toArray', { value: function () { return arr.slice(); } });
+    Object.defineProperty(arr, 'isEmpty', { value: function () { return list.length === 0; } });
+    return arr;
+  }
+  return {
+    parse: function (html) {
+      var h = String(html == null ? '' : html);
+      var doc = {
+        select: function (sel) { return mkList(rpc('dom', { op: 'select', html: h, sel: String(sel) }) || []); },
+        toString: function () { return h; },
+        html: function () { return h; },
+        text: function () {
+          var r = rpc('dom', { op: 'select', html: h, sel: 'body' }) || [];
+          return r.length ? r[0].text : '';
+        },
+      };
+      Object.defineProperty(doc, 'size', { value: function () { return 1; } });
+      return doc;
+    },
+  };
+}
+
+/**
+ * 把宿主传来的「可序列化描述符」重建成「活对象」（RPC 支撑）。
+ *
+ * 为什么需要：java.ajax 在 L1 走 execFileSync（同步阻塞 Node 事件循环）→ 并发一高就雪崩。
+ * 把含 HTTP 的脚本送进 worker 能解决（本 worker 的 Atomics.wait 只阻塞 worker 线程），
+ * 但 worker 的 bindings 必须可结构化克隆，而 source（Proxy + 方法）与 infoMap（Proxy over Map）
+ * 都不可克隆。于是约定：宿主传 __yueduSourceFields（纯字段）/ __yueduInfoMapEntries（纯键值），
+ * 由本函数在 worker 内重建出「方法齐全、读写经 RPC 回流宿主」的等价对象。
+ * 这样脚本看到的 source.setVariable(...) 语义不变，而状态仍落在宿主（引擎）那一份。
+ *
+ * 注意：本函数体整段位于模板字符串内 —— 注释里**不能出现反引号**（会截断模板）。
+ */
+function __yueduPrepareBindings(b) {
+  const out = Object.assign({}, b || {});
+  // book / chapter / rssArticle：宿主侧是 entityStub（函数型 Proxy + 未知字段下钻桩）。
+  // 这里用「字段快照 + 下钻桩」等价重建，让含 java.ajax 的字段级规则也能进 worker。
+  // （只读语义；脚本若**写**这些实体，宿主不会给快照、会留在 L1 —— 见 createHybridJsEvaluator）
+  function __yueduEntityLike(fields) {
+    var data = Object.assign({}, fields || {});
+    function nest() {
+      var f = function () { return ''; };
+      return new Proxy(f, {
+        get: function (t, p) {
+          if (typeof p === 'symbol' || p === 'then') return undefined;
+          if (p === 'toString' || p === 'valueOf') return function () { return ''; };
+          return nest();
+        },
+        apply: function () { return ''; },
+      });
+    }
+    var top = nest();
+    return new Proxy(top, {
+      get: function (t, p) {
+        if (typeof p !== 'symbol' && Object.prototype.hasOwnProperty.call(data, p)) return data[p];
+        return t[p];
+      },
+      set: function (t, p, v) { if (typeof p !== 'symbol') data[p] = v; return true; },
+      has: function (t, p) { return typeof p === 'string' && Object.prototype.hasOwnProperty.call(data, p) ? true : (p in t); },
+    });
+  }
+  if (out.__yueduBookFields) { out.book = __yueduEntityLike(out.__yueduBookFields); delete out.__yueduBookFields; }
+  if (out.__yueduChapterFields) { out.chapter = __yueduEntityLike(out.__yueduChapterFields); delete out.__yueduChapterFields; }
+  if (out.__yueduRssFields) { out.rssArticle = __yueduEntityLike(out.__yueduRssFields); delete out.__yueduRssFields; }
+  if (out.__yueduSourceFields) {
+    const fields = out.__yueduSourceFields || {};
+    delete out.__yueduSourceFields;
+    const call = (m, args) => rpc('sourceCall', { m: m, args: args || [] });
+    out.source = Object.assign({}, fields, {
+      getKey: () => call('getKey'),
+      get: (k) => call('get', [String(k)]),
+      put: (k, v) => call('put', [String(k), v]),
+      getVariable: () => call('getVariable'),
+      setVariable: (v) => call('setVariable', [v]),
+      getComment: () => call('getComment'),
+      hasLogin: () => call('hasLogin'),
+      getLoginInfo: () => call('getLoginInfo'),
+      putLoginInfo: (v) => call('putLoginInfo', [v]),
+      removeLoginInfo: () => call('removeLoginInfo'),
+      getLoginHeader: () => call('getLoginHeader'),
+      putLoginHeader: (v) => call('putLoginHeader', [v]),
+      removeLoginHeader: () => call('removeLoginHeader'),
+      // Legado 返回 Java Map：脚本写 .get("账号")；同时兼容方括号与 put/size
+      getLoginInfoMap: () => {
+        const o = call('getLoginInfoMap') || {};
+        const wrapped = Object.assign(Object.create(null), o);
+        wrapped.get = (k) => (Object.prototype.hasOwnProperty.call(o, String(k)) ? String(o[String(k)]) : '');
+        wrapped.put = (k, v) => { o[String(k)] = String(v); return v; };
+        wrapped.containsKey = (k) => Object.prototype.hasOwnProperty.call(o, String(k));
+        wrapped.size = () => Object.keys(o).length;
+        return wrapped;
+      },
+    });
+  }
+  if (out.__yueduInfoMapEntries) {
+    const initial = out.__yueduInfoMapEntries || {};
+    delete out.__yueduInfoMapEntries;
+    // 方括号读写（Rhino/Java Map 语义）+ Map API 双通；每次写入经 RPC 回流宿主那份持久 Map。
+    // ⚠️ 语义必须与宿主 makeInfoMapBinding **逐项一致**（size 是数字不是函数、keys/values/entries
+    //    返回数组），否则同一段源脚本在 L1 与 worker 下行为不同。
+    out.infoMap = new Proxy(Object.assign({}, initial), {
+      get: function (t, p) {
+        if (typeof p === 'symbol') return undefined;
+        const k = String(p);
+        const has = (n) => Object.prototype.hasOwnProperty.call(t, String(n));
+        const write = (n, v) => { t[String(n)] = v == null ? '' : String(v); rpc('infoMapSet', { k: String(n), v: t[String(n)] }); return v; };
+        if (k === 'get') return (n) => (has(n) ? String(t[String(n)]) : undefined);
+        if (k === 'put' || k === 'set') return write;
+        if (k === 'remove' || k === 'delete') return (n) => { const prev = t[String(n)]; delete t[String(n)]; rpc('infoMapRemove', { k: String(n) }); return prev; };
+        if (k === 'containsKey') return has;
+        if (k === 'containsValue') return (v) => Object.keys(t).some((n) => String(t[n]) === String(v == null ? '' : v));
+        if (k === 'isEmpty') return () => Object.keys(t).length === 0;
+        if (k === 'clear') return () => { for (const n of Object.keys(t)) { delete t[n]; rpc('infoMapRemove', { k: n }); } };
+        if (k === 'keys' || k === 'keySet') return Object.keys(t);
+        if (k === 'values') return Object.keys(t).map((n) => String(t[n]));
+        if (k === 'entries') return Object.keys(t).map((n) => [n, String(t[n])]);
+        if (k === 'forEach') return (fn) => { for (const n of Object.keys(t)) fn(String(t[n]), n); };
+        if (k === 'toJSON' || k === 'toString') return () => JSON.stringify(t);
+        if (k === 'size') return Object.keys(t).length;
+        return t[k];
+      },
+      set: function (t, p, v) {
+        if (typeof p === 'symbol') return false;
+        t[String(p)] = v == null ? '' : String(v);
+        rpc('infoMapSet', { k: String(p), v: t[String(p)] });
+        return true;
+      },
+      deleteProperty: function (t, p) {
+        if (typeof p === 'symbol') return false;
+        delete t[String(p)];
+        rpc('infoMapRemove', { k: String(p) });
+        return true;
+      },
+      has: function (t, p) { return typeof p === 'string' && Object.prototype.hasOwnProperty.call(t, p); },
+      ownKeys: function (t) { return Object.keys(t); },
+      getOwnPropertyDescriptor: function (t, p) {
+        return typeof p === 'string' && Object.prototype.hasOwnProperty.call(t, p)
+          ? { value: t[p], enumerable: true, configurable: true, writable: true }
+          : undefined;
+      },
+    });
+  }
+  return out;
+}
+
+// StrResponse 语义（对齐宿主 syncHttp 返回）：字符串本体可当 body，也可链式取
+function strResponse(body, headers, code, req) {
+  const out = new String(body);
+  out.body = () => body;
+  out.headers = () => headers;
+  out.header = (name) => (name === undefined ? headers : (headers[String(name).toLowerCase()] ?? ''));
+  out.code = () => code;
+  out.raw = () => {
+    const bodyOut = new String(body);
+    bodyOut.body = () => body;
+    bodyOut.code = () => code;
+    return {
+      body: bodyOut,
+      headers,
+      code,
+      request: () => ({
+        url: () => req.url,
+        method: () => req.method,
+        body: () => req.body,
+        headers: () => req.headers,
+      }),
+      headersObj: () => headers,
+    };
+  };
+  return out;
+}
+function httpRpc(method, url, body, headers) {
+  const r = rpc('http', { method, url: String(url), body: body === undefined ? '' : String(body), headers: headers || {} });
+  return strResponse(r.body, r.headers || {}, r.code || 0, { url: String(url), method, body: body === undefined ? '' : String(body), headers: headers || {} });
+}
+
+// 时间格式化（对齐宿主 javaTimeFormat）
+function timeFmt(ms, pattern) {
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return String(pattern)
+    .replace(/yyyy/g, String(d.getFullYear()))
+    .replace(/MM/g, pad(d.getMonth() + 1))
+    .replace(/dd/g, pad(d.getDate()))
+    .replace(/HH/g, pad(d.getHours()))
+    .replace(/mm/g, pad(d.getMinutes()))
+    .replace(/ss/g, pad(d.getSeconds()));
+}
+
+/**
+ * 顶层声明提升（对齐 L1 的 hoistStmts）：把脚本里的顶层声明挂到 globalThis。
+ *
+ * 为什么必须：Legado 用 Rhino，**函数声明即全局属性** → 源脚本大量写 this.foo()，
+ * 而 V8 的 eval 里声明只落在 eval 自己作用域 → this.foo 取不到（实测报
+ * "this.getData is not a function"）。名单由宿主 scanDecls 扫出，这里只挂载。
+ *
+ * 注意：本函数体在 String.raw 模板内 —— 不能出现反引号，不要写转义（用 String.fromCharCode）。
+ */
+function __yueduHoist(names) {
+  if (!names || !names.length) return '';
+  var out = '';
+  for (var i = 0; i < names.length; i++) {
+    var n = names[i];
+    if (typeof n !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n)) continue;
+    out += 'try{if(typeof ' + n + '!=="undefined") globalThis[' + JSON.stringify(n) + ']=' + n + ';}catch(e){}';
+  }
+  return out;
+}
+
+async function handle(msg) {
+  const { id, code, bindings = {}, hoistFns = [], hoistVars = [] } = msg;
+  // 每次调用独立的变量 / cookie / cache 内存（put 后同脚本内 get 可见）
+  const localVars = new Map();
+  const cookieStore = new Map();
+  const cacheStore = new Map();
+  const java = new Proxy(
+    {
+      log: (...a) => console.log('[sandbox-js]', ...a),
+      toast: () => undefined,
+      longToast: () => undefined,
+      base64Encode: (s) => Buffer.from(String(s), 'utf-8').toString('base64'),
+      base64Decode: (s) => Buffer.from(String(s), 'base64').toString('utf-8'),
+      md5Encode: (s) => createHash('md5').update(String(s)).digest('hex'),
+      sha1Encode: (s) => createHash('sha1').update(String(s)).digest('hex'),
+      string: (s) => String(s),
+      put: (k, v) => { localVars.set(String(k), String(v)); return v; },
+      get: (...a) => {
+        // 双语义：java.get(url, headers) → HTTP；java.get(key) → 取变量（对齐宿主）
+        if (a.length >= 2 || /^https?:\/\//i.test(String(a[0] ?? ''))) return httpRpcSpec(a[0], { headers: a[1] });
+        return localVars.get(String(a[0])) ?? '';
+      },
+      // java.ajax/connect/post/get 一律经 httpRpcSpec（AnalyzeUrl 语义）；post 仅作默认 method
+      ajax: (url) => httpRpcSpec(url),
+      connect: (url) => httpRpcSpec(url),
+      post: (url, body, headers) => httpRpcSpec(url, { method: 'POST', body: body === undefined ? undefined : String(body), headers: headers }),
+      // webView / startBrowserAwait：回宿主 render 通道（有 WebViewProvider 时真渲染，否则静态抓取）
+      webView: (url) => { const r = rpc('render', { url: String(url) }); return strResponse(r.body, r.headers || {}, r.code || 0, { url: String(url), method: 'GET', body: '', headers: {} }); },
+      startBrowserAwait: (url) => { const r = rpc('render', { url: String(url) }); return strResponse(r.body, r.headers || {}, r.code || 0, { url: String(url), method: 'GET', body: '', headers: {} }); },
+      startBrowser: (url) => { const r = rpc('render', { url: String(url) }); return strResponse(r.body, r.headers || {}, r.code || 0, { url: String(url), method: 'GET', body: '', headers: {} }); },
+      // java.webViewGetSource(html?, url?, js?, sourceRegex)（JsExtensions.kt:261-289）
+      // → 宿主 renderSource 通道：渲染 + js 注入（CDP 层）+ sourceRegex 取资源 URL
+      webViewGetSource: (html, url, js, sourceRegex) => {
+        const r = rpc('renderSource', {
+          html: html == null ? '' : String(html),
+          url: url == null ? '' : String(url),
+          js: js == null ? '' : String(js),
+          sourceRegex: sourceRegex == null ? '' : String(sourceRegex),
+        });
+        return strResponse(r.body, r.headers || {}, r.code || 0, { url: String(url ?? ''), method: 'GET', body: '', headers: {} });
+      },
+      // java.getString(ruleStr)：回宿主按规则引擎求值（宿主侧同步、无网络）
+      getString: (ruleStr) => rpc('evalRule', { rule: String(ruleStr), value: bindings && bindings.$ !== undefined ? bindings.$ : null }),
+      // —— 对称加密：与 L1 createSymmetricCrypto 全对齐（encrypt/decrypt 返回字节数组、
+      //    ByteArray key、nopadding、decryptStr 自动 hex/base64）——此前缺 encrypt/decrypt，
+      //    Proxy 兜底返回 '' → 源 header JS（java.createSymmetricCrypto(...).encrypt(body)）
+      //    产出空密文，站点返回错误页（点众阅读 71 字节）——worker 池改坏 JS 构造请求的根源。
+      createSymmetricCrypto: (transformation, key, iv) => {
+        const parts = String(transformation).split('/');
+        const alg = (parts[0] || 'aes').toLowerCase();
+        const mode = (parts[1] || 'cbc').toLowerCase();
+        const pad = (parts[2] || 'pkcs5').toLowerCase();
+        const keyBuf = toKeyBytes(key);
+        if (![16, 24, 32].includes(keyBuf.length)) throw new Error('createSymmetricCrypto: AES key 长度须 16/24/32 字节，当前 ' + keyBuf.length);
+        const algo = alg + '-' + keyBuf.length * 8 + '-' + (mode === 'ecb' ? 'ecb' : mode);
+        const ivBuf = iv !== undefined && iv !== null && mode !== 'ecb' ? toKeyBytes(iv) : null;
+        const toBytes = (d) => {
+          if (d instanceof Uint8Array) return Buffer.from(d);
+          if (Array.isArray(d)) return Buffer.from(d);
+          return Buffer.from(String(d), 'utf-8');
+        };
+        const enc = (d) => { const c = ivBuf ? createCipheriv(algo, keyBuf, ivBuf) : createCipheriv(algo, keyBuf, null); if (pad === 'nopadding') c.setAutoPadding(false); return Buffer.concat([c.update(d), c.final()]); };
+        const dec = (d) => { const c = ivBuf ? createDecipheriv(algo, keyBuf, ivBuf) : createDecipheriv(algo, keyBuf, null); if (pad === 'nopadding') c.setAutoPadding(false); return Buffer.concat([c.update(d), c.final()]); };
+        return {
+          encrypt: (d) => Array.from(enc(toBytes(d))),
+          decrypt: (d) => Array.from(dec(toBytes(d))),
+          encryptStr: (d) => enc(toBytes(d)).toString('utf-8'),
+          decryptStr: (d) => dec(d instanceof Uint8Array ? Buffer.from(d) : decodeAutoCipher(String(d))).toString('utf-8'),
+          encryptBase64: (d) => enc(toBytes(d)).toString('base64'),
+          decryptBase64: (d) => dec(Buffer.from(String(d), 'base64')).toString('utf-8'),
+          encryptHex: (d) => enc(toBytes(d)).toString('hex'),
+          decryptHex: (d) => dec(Buffer.from(String(d), 'hex')).toString('utf-8'),
+        };
+      },
+      randomUUID: () => (globalThis.crypto && globalThis.crypto.randomUUID ? globalThis.crypto.randomUUID() : Math.random().toString(36).slice(2)),
+      base64DecodeToByteArray: (s) => new Uint8Array(Buffer.from(String(s ?? ''), 'base64')),
+      hexDecodeToString: (s) => { try { return Buffer.from(String(s ?? ''), 'hex').toString('utf-8'); } catch { return ''; } },
+      hexEncodeToString: (s) => Buffer.from(String(s ?? ''), 'utf-8').toString('hex'),
+      digestBase64Str: (data, algorithm) => {
+        try { return createHash(digestAlgoName(algorithm)).update(String(data ?? ''), 'utf-8').digest('base64'); }
+        catch { return ''; }
+      },
+      HMacHex: (data, algorithm, key) => {
+        try { return createHmac(digestAlgoName(algorithm), toKeyBytes(key)).update(String(data ?? ''), 'utf-8').digest('hex'); }
+        catch { return ''; }
+      },
+      HMacBase64: (data, algorithm, key) => {
+        try { return createHmac(digestAlgoName(algorithm), toKeyBytes(key)).update(String(data ?? ''), 'utf-8').digest('base64'); }
+        catch { return ''; }
+      },
+      encodeURI: (s) => encodeURIComponent(String(s)),
+      decodeURI: (s) => { try { return decodeURIComponent(String(s)); } catch { return String(s); } },
+      getWebViewUA: () => 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+      aesBase64DecodeToString: (data, key, transformation, iv) => {
+        try {
+          const parts = String(transformation).split('/');
+          const mode = (parts[1] || 'cbc').toLowerCase();
+          const keyBuf = toKeyBytes(key);
+          const algo = (parts[0] || 'aes').toLowerCase() + '-' + keyBuf.length * 8 + '-' + (mode === 'ecb' ? 'ecb' : mode);
+          const ivBuf = iv !== undefined && mode !== 'ecb' ? toKeyBytes(iv) : null;
+          const c = ivBuf ? createDecipheriv(algo, keyBuf, ivBuf) : createDecipheriv(algo, keyBuf, null);
+          return Buffer.concat([c.update(Buffer.from(String(data), 'base64')), c.final()]).toString('utf-8');
+        } catch { return ''; }
+      },
+      androidId: () => '0000000000000000',
+      timeFormat: (t, fmt) => timeFmt(Number(t), typeof fmt === 'string' ? fmt : 'yyyy/MM/dd HH:mm'),
+      timeFormatUTC: (t, fmt, sh) => timeFmt(Number(t) + Number(sh ?? 0) * 3600000, typeof fmt === 'string' ? fmt : 'yyyy-MM-dd'),
+      // —— 简繁/源 cookie：回宿主（opencc 字典/源级 CookieStore 在宿主侧）——
+      t2s: (t) => rpc('convert', { dir: 't2s', text: String(t ?? '') }),
+      s2t: (t) => rpc('convert', { dir: 's2t', text: String(t ?? '') }),
+      getCookie: (tag, key) => rpc('getCookie', { key: key === undefined ? null : String(key) }),
+      // —— 摘要（node crypto 自足；算法名归一对齐 L1 digestAlgoName）——
+      digestHex: (data, algorithm) => {
+        try { return createHash(digestAlgoName(algorithm)).update(String(data ?? ''), 'utf-8').digest('hex'); }
+        catch { return ''; }
+      },
+      // —— HEAD：rpc http（同样先按 AnalyzeUrl 语义解析 URL/选项）——
+      head: (url, headers) => {
+        const p = __yueduPrepareUrl(String(url == null ? '' : url));
+        const o = __yueduOptionRequest(p.option, 'HEAD', undefined, headers);
+        const r = rpc('http', { method: 'HEAD', url: p.url, body: '', headers: o.headers || {} });
+        const out = strResponse('', r.headers || {}, r.code || 0, { url: p.url, method: 'HEAD', body: '', headers: o.headers || {} });
+        return out;
+      },
+      getStrResponse: (url, headers) => httpRpcSpec(url, { headers: headers }),
+      ajax: (url) => httpRpcSpec(url),
+      connect: (url) => httpRpcSpec(url),
+      post: (url, body, headers) => httpRpcSpec(url, { method: 'POST', body: body === undefined ? undefined : String(body), headers: headers }),
+      ajaxAll: (urls) => {
+        const arr = Array.isArray(urls) ? urls : [];
+        return arr.map((u) => httpRpcSpec(u));
+      },
+      // —— 字节桥（Buffer 自足）——
+      strToBytes: (s, charset) => { try { return Buffer.from(String(s), charset || 'utf-8'); } catch { return Buffer.alloc(0); } },
+      bytesToStr: (b, charset) => { try { return Buffer.from(b).toString(charset || 'utf-8'); } catch { return ''; } },
+      hexDecodeToByteArray: (hex) => { try { return Buffer.from(String(hex), 'hex'); } catch { return Buffer.alloc(0); } },
+      // —— 章节数转数字（对齐宿主 attachExtendedJavaApi）——
+      toNumChapter: (() => {
+        const cnMap = {
+          '〇':0,'零':0,'一':1,'壹':1,'二':2,'贰':2,'三':3,'叁':3,'四':4,'肆':4,
+          '五':5,'伍':5,'六':6,'陆':6,'七':7,'柒':7,'八':8,'捌':8,'九':9,'玖':9,
+          '十':10,'拾':10,'百':100,'佰':100,'千':1000,'仟':1000,'万':10000,'亿':100000000,'两':2,
+        };
+        return (s) => {
+          const str = s == null ? null : String(s);
+          if (!str) return null;
+          const m = /第([〇零一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾佰仟万亿]+)(章)/.exec(str);
+          if (!m) return str;
+          const raw = m[1];
+          let total = 0, section = 0, digit = 0;
+          for (const ch of raw) {
+            const d = cnMap[ch] ?? -1;
+            if (d < 0) return str;
+            if (d >= 10000) { total = (total + section + digit) * d; section = 0; digit = 0; }
+            else if (d >= 10) { section += (digit || 1) * d; digit = 0; }
+            else digit = d;
+          }
+          return '第' + (total + section + digit) + m[2];
+        };
+      })(),
+      getUserAgent: () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+      // —— java.util.Base64 / UUID（源常用 Rhino 原生包访问）——
+      util: new Proxy({
+        Base64: {
+          getEncoder: () => ({ encodeToString: (s) => Buffer.from(String(s ?? ''), 'utf-8').toString('base64'), encode: (s) => Buffer.from(String(s ?? ''), 'utf-8').toString('base64') }),
+          getDecoder: () => ({ decode: (s) => Buffer.from(String(s ?? ''), 'base64').toString('utf-8'), decodeToString: (s) => Buffer.from(String(s ?? ''), 'base64').toString('utf-8') }),
+          encode: (s) => Buffer.from(String(s ?? ''), 'utf-8').toString('base64'),
+          decode: (s) => Buffer.from(String(s ?? ''), 'base64').toString('utf-8'),
+        },
+        UUID: { randomUUID: () => (globalThis.crypto && globalThis.crypto.randomUUID ? globalThis.crypto.randomUUID() : Math.random().toString(36).slice(2)) },
+      }, { get: (t, p) => (p in t ? t[p] : () => '') }),
+    },
+    { get: (t, p) => (p in t ? t[p] : () => '') },
+  );
+  const cookie = new Proxy(
+    {
+      get: (k) => cookieStore.get(String(k)) ?? '',
+      set: (k, v) => { cookieStore.set(String(k), String(v)); },
+      remove: (k) => { cookieStore.delete(String(k)); },
+      removeCookie: () => '',
+      getKey: () => '',
+    },
+    { get: (t, p) => (p in t ? t[p] : () => '') },
+  );
+  const cache = new Proxy(
+    {
+      putMemory: (k, v) => { cacheStore.set(String(k), String(v)); },
+      getMemory: (k) => cacheStore.get(String(k)) ?? '',
+      getFromMemory: (k) => cacheStore.get(String(k)) ?? '',
+      put: (k, v) => { cacheStore.set(String(k), String(v)); },
+      get: (k) => cacheStore.get(String(k)) ?? '',
+    },
+    { get: (t, p) => (p in t ? t[p] : () => '') },
+  );
+  const full = {
+    java,
+    cookie,
+    cache,
+    source: undefined,
+    book: undefined,
+    result: undefined,
+    baseUrl: undefined,
+    chapter: undefined,
+    title: undefined,
+    src: undefined,
+    nextChapterUrl: undefined,
+    rssArticle: undefined,
+    fromBookInfo: false,
+    page: undefined,
+    key: undefined,
+    org: (function () {
+      function nest() {
+        var f = function () { return ''; };
+        return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } });
+      }
+      // org.jsoup.Jsoup 走真实现（其余 org.* 仍是空桩）；见 __yueduJsoup
+      var jsoupNs = { Jsoup: __yueduJsoup() };
+      return new Proxy(function () { return ''; }, {
+        get: function (_t, prop) {
+          if (prop === 'jsoup') return jsoupNs;
+          return typeof prop === 'symbol' || prop === 'then' ? undefined : nest();
+        },
+        apply: function () { return ''; },
+      });
+    })(),
+    com: (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })(),
+    net: (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })(),
+    javax: (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })(),
+    Packages: (function () {
+      function ArrayList() { this.a = []; }
+      ArrayList.prototype.add = function (x) { this.a.push(x); return true; };
+      ArrayList.prototype.push = function (x) { this.a.push(x); };
+      ArrayList.prototype.size = function () { return this.a.length; };
+      ArrayList.prototype.get = function (i) { return this.a[i]; };
+      ArrayList.prototype.isEmpty = function () { return this.a.length === 0; };
+      ArrayList.prototype.toArray = function () { return this.a.slice(); };
+      ArrayList.prototype.clear = function () { this.a = []; };
+      ArrayList.prototype.toString = function () { return String(this.a); };
+      function HashMap() { this.m = {}; }
+      HashMap.prototype.put = function (k, v) { var p = this.m[String(k)]; this.m[String(k)] = v; return p; };
+      HashMap.prototype.get = function (k) { return this.m[String(k)]; };
+      HashMap.prototype.containsKey = function (k) { return String(k) in this.m; };
+      HashMap.prototype.remove = function (k) { var p = this.m[String(k)]; delete this.m[String(k)]; return p; };
+      HashMap.prototype.size = function () { return Object.keys(this.m).length; };
+      HashMap.prototype.isEmpty = function () { return Object.keys(this.m).length === 0; };
+      HashMap.prototype.keySet = function () { return Object.keys(this.m); };
+      var javaNs = {
+        util: {
+          ArrayList: ArrayList, HashMap: HashMap, List: ArrayList, Map: HashMap,
+          Arrays: { asList: function (a) { return Array.isArray(a) ? a : [a]; }, toString: function (a) { return String(a); } },
+          UUID: { randomUUID: function () { return (require('node:crypto').randomUUID ? require('node:crypto').randomUUID() : Math.random().toString(36).slice(2)); } },
+          Base64: {
+            getEncoder: function () { return { encodeToString: function (s) { return Buffer.from(String(s || ''), 'utf-8').toString('base64'); } }; },
+            getDecoder: function () { return { decode: function (s) { return Buffer.from(String(s || ''), 'base64').toString('utf-8'); } }; },
+          },
+        },
+        lang: {
+          // new Packages.java.lang.String(bytes, 'UTF-8') → String 包装
+          String: function (a, b) { void b; var bytes = Buffer.isBuffer(a) || a instanceof Uint8Array ? Buffer.from(a) : Buffer.from(String(a || ''), 'base64'); return new String(bytes.toString('utf-8')); },
+          Integer: { parseInt: function (s) { return parseInt(String(s), 10) || 0; } },
+        },
+      };
+      var androidNs = {
+        util: {
+          Base64: {
+            decode: function (input, flags) { void flags; return Buffer.from(String(input || ''), 'base64'); },
+            encode: function (input, flags) { void flags; return Buffer.from(String(input || '')).toString('base64'); },
+            encodeToString: function (input, flags) { void flags; return Buffer.from(String(input || '')).toString('base64'); },
+            NO_WRAP: 2, DEFAULT: 0,
+          },
+        },
+      };
+      function nest() {
+        var f = function () { return ''; };
+        return new Proxy(f, { get: function (_t, prop) { return prop === 'prototype' ? undefined : nest(); }, apply: function () { return ''; } });
+      }
+      return new Proxy({ java: javaNs, android: androidNs }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
+    })(),
+    ...__yueduPrepareBindings(bindings),
+  };
+  // ★ Rhino 全局作用域仿真：绑定挂 worker 的 globalThis 再 eval（this=globalThis
+  //   含全部绑定；jsLib 函数/隐式全局一致）。快照/恢复防跨调用泄漏。
+  const g = globalThis;
+  const before = new Set(Reflect.ownKeys(g));
+  const saved = new Map();
+  for (const k of Object.keys(full)) { saved.set(k, g[k]); g[k] = full[k]; }
+  try {
+    // 顶层声明提升（对齐 L1）：函数声明**置于 eval 源码内**（它们只在 eval 作用域里）、
+    // var 在 eval 之后挂（sloppy 模式下 var 会泄漏到本函数作用域）。
+    // ⚠️ code 由宿主做过 Rhino→V8 语法兼容与「var f = function」改写（见 createHybridJsEvaluator）。
+    const prepared = __yueduHoist(hoistFns) + String(code);
+    const fn = new Function(
+      'var __yueduRet=eval(' + JSON.stringify(prepared) + ');' + __yueduHoist(hoistVars) + 'return __yueduRet;',
+    );
+    const value = await fn.call(g);
+    parentPort.postMessage({ id, ok: true, value });
+  } catch (e) {
+    parentPort.postMessage({ id, ok: false, error: e instanceof Error ? e.message : String(e) });
+  } finally {
+    for (const k of Reflect.ownKeys(g)) if (!before.has(k)) { try { delete g[k]; } catch { /* non-configurable */ } }
+    for (const [k, v] of saved) { try { if (g[k] !== v) g[k] = v; } catch { /* read-only global */ } }
+  }
+}
+parentPort.on('message', (msg) => {
+  if (msg && msg.kind === 'init' && msg.sab) { SAB = msg.sab; return; }
+  if (msg && msg.id && msg.code !== undefined) void handle(msg);
+});
+`;
+
+interface PooledWorker {
+  worker: Worker;
+  busy: boolean;
+  /** 同步 RPC 回填缓冲（worker Atomics.wait 用） */
+  sab: SharedArrayBuffer;
+  /** 已完成的 eval 次数（达到阈值即回收换新，防止脚本全局累积泄漏） */
+  evals: number;
+}
+
+const SAB_SIZE = 4 * 1024 * 1024; // 结果 JSON 上限（大 HTML body）
+const SAB_DATA_OFF = 16;
+
+/** 把 RPC 结果写入 SAB 并唤醒 worker（跨线程 notify） */
+function sabReply(pw: PooledWorker, callId: number, payload: { ok: boolean; value?: unknown; error?: string }): void {
+  const json = Buffer.from(JSON.stringify(payload), 'utf-8');
+  if (json.length > SAB_SIZE - SAB_DATA_OFF) {
+    // 超大结果降级为错误（真实源 body 4MB 内足够）
+    const err = Buffer.from(JSON.stringify({ ok: false, error: 'rpc result exceeds SAB' }), 'utf-8');
+    new Uint8Array(pw.sab, SAB_DATA_OFF).set(err);
+    Atomics.store(new Int32Array(pw.sab, 0, 4), 2, err.length);
+  } else {
+    new Uint8Array(pw.sab, SAB_DATA_OFF).set(json);
+    Atomics.store(new Int32Array(pw.sab, 0, 4), 2, json.length);
+  }
+  const i32 = new Int32Array(pw.sab, 0, 4);
+  Atomics.store(i32, 0, callId);
+  Atomics.store(i32, 1, 1);
+  Atomics.notify(i32, 1);
+}
+
+export interface WorkerSandboxOptions {
+  /** 池大小，默认 4 */
+  size?: number;
+  /** 默认硬超时毫秒，默认 10_000 */
+  defaultTimeoutMs?: number;
+}
+
+export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSandboxPool {
+  const size = Math.max(1, opts.size ?? 4);
+  const defaultTimeoutMs = opts.defaultTimeoutMs ?? 10_000;
+  const pool: PooledWorker[] = [];
+  const waiters: Array<() => void> = [];
+
+  function spawn(): PooledWorker {
+    const t0 = Date.now();
+    const worker = new Worker(WORKER_SRC, { eval: true });
+    // 埋点：new Worker 会同步编译 WORKER_SRC（~35KB），属调用线程的同步开销
+    recordBlock('worker-spawn', Date.now() - t0, `pool size=${pool.length + 1}`);
+    worker.unref(); // 不阻止进程退出（测试/CLI 场景）
+    const pw: PooledWorker = { worker, busy: false, sab: new SharedArrayBuffer(SAB_SIZE), evals: 0 };
+    worker.postMessage({ kind: 'init', sab: pw.sab });
+    return pw;
+  }
+
+  function refill(): void {
+    // 超时/错误后补位，保持池容量
+    while (pool.length < size) pool.push(spawn());
+  }
+
+  /**
+   * worker 回收阈值：脚本在 worker 顶层 eval 里声明的 var/function 会永久留在
+   * 该 worker 的全局作用域（每次调用又是独立 bindings，无法清理），常驻池跑久了
+   * 全局累积导致 OOM。每次 eval 计数，达到阈值即终止换新——泄漏有界。
+   */
+  const RECYCLE_AFTER_EVALS = 100;
+
+  function release(pw: PooledWorker): void {
+    pw.evals++;
+    if (pw.evals >= RECYCLE_AFTER_EVALS) {
+      terminate(pw); // 从池中移除并杀掉；refill() 在下次取用时补位
+      return;
+    }
+    pw.busy = false;
+    const next = waiters.shift();
+    if (next) next();
+  }
+
+  function terminate(pw: PooledWorker): void {
+    const i = pool.indexOf(pw);
+    if (i >= 0) pool.splice(i, 1);
+    void pw.worker.terminate();
+  }
+
+  const poolApi = {
+    async eval<T = unknown>(evalOpts: {
+      code: string;
+      bindings?: Record<string, unknown>;
+      timeoutMs?: number;
+      /** 宿主 RPC：worker 内 java.ajax/webView/getString 回调（宿主异步执行，不阻塞） */
+      rpc?: (method: string, args: unknown) => Promise<unknown>;
+      /** 顶层声明提升名单（宿主 scanDecls 扫出）——见 JsSandboxPool.eval 注释 */
+      hoistFns?: string[];
+      hoistVars?: string[];
+    }): Promise<T> {
+      // 逐个获取空闲 worker（保持 FIFO 公平）
+      let pw: PooledWorker | undefined;
+      while (!pw) {
+        refill();
+        pw = pool.find((p) => !p.busy);
+        if (pw) {
+          pw.busy = true;
+          break;
+        }
+        // 等待任意一个 release
+        await new Promise<void>((res) => waiters.push(res));
+      }
+
+      const timeoutMs = evalOpts.timeoutMs ?? defaultTimeoutMs;
+      const worker = pw.worker;
+
+      try {
+        return await new Promise<T>((resolve, reject) => {
+          const id = randomUUID();
+          let settled = false;
+
+          const cleanup = () => {
+            clearTimeout(timer);
+            worker.off('message', onMessage);
+            worker.off('error', onError);
+            worker.off('exit', onExit);
+          };
+
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            terminate(pw!); // 硬中断：杀掉超时 worker（release 由 refill 补位）
+            reject(
+              new EngineError('JS_TIMEOUT', 'parse', {
+                engine: 'sandbox',
+                sourceId: '-',
+                rule: evalOpts.code.slice(0, 60),
+                input: { timeoutMs },
+                trace: [],
+                retryable: false,
+              }),
+            );
+          }, timeoutMs);
+
+          const onMessage = (m: { id?: string; callId?: string; kind?: string; ok?: boolean; value?: unknown; error?: string; method?: string; args?: unknown }) => {
+            // worker 的 RPC 请求：宿主异步执行后回帖（不占用 eval 结果通道）
+            if (m.kind === 'rpc') {
+              const callId = Number(m.callId);
+              const handler = evalOpts.rpc;
+              if (!handler) {
+                sabReply(pw!, callId, { ok: false, error: 'no rpc handler on host' });
+                return;
+              }
+              handler(m.method as string, m.args)
+                .then((value) => sabReply(pw!, callId, { ok: true, value }))
+                .catch((err: unknown) => sabReply(pw!, callId, { ok: false, error: String(err instanceof Error ? err.message : err) }));
+              return;
+            }
+            const mm = m as { id: string; ok: boolean; value?: unknown; error?: string };
+            if (mm.id !== id || settled) return;
+            settled = true;
+            cleanup();
+            release(pw!);
+            if (mm.ok) resolve(mm.value as T);
+            else reject(new Error(mm.error ?? 'sandbox eval failed'));
+          };
+          const onError = (e: Error) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            terminate(pw!);
+            reject(e);
+          };
+          const onExit = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            terminate(pw!);
+            reject(new Error('sandbox worker 意外退出'));
+          };
+
+          worker.on('message', onMessage);
+          worker.on('error', onError);
+          worker.on('exit', onExit);
+          worker.postMessage({
+            id,
+            code: evalOpts.code,
+            bindings: evalOpts.bindings ?? {},
+            hoistFns: evalOpts.hoistFns ?? [],
+            hoistVars: evalOpts.hoistVars ?? [],
+          });
+        });
+      } catch (e) {
+        // 超时/错误路径已在内部 terminate；这里不再 release，避免复用坏 worker
+        throw e;
+      }
+    },
+  };
+  // 品牌标记：createHybridJsEvaluator 据此区分「真 worker 池」与测试桩
+  Object.defineProperty(poolApi, '__yueduWorkerPool', { value: true });
+  return poolApi as JsSandboxPool & { __yueduWorkerPool: true };
+}

@@ -1,0 +1,50 @@
+{
+ "bookSourceComment": "发现规则来自@游客2580大佬\n//error:搜索失效,发现失效",
+ "bookSourceGroup": "通常书源 📂,校验失败",
+ "bookSourceName": "📂桃子小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://www.taozitxt.net/#喜静",
+ "customButton": false,
+ "customOrder": 468,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[{\"title\":\"全部分类\",\"url\":\"\",\"style\":{\"layout_flexBasisPercent\":1,\"layout_flexGrow\":1}},{\"title\":\"综合类型\",\"url\":\"/class/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"玄幻魔法\",\"url\":\"/class/xuanhuanmofa/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"仙侠修真\",\"url\":\"/class/xianxiaxiuzhen/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"都市言情\",\"url\":\"/class/dushiyanqing/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"历史军事\",\"url\":\"/class/lishijunshi/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"网游动漫\",\"url\":\"/class/wangyoudongman/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"科幻小说\",\"url\":\"/class/kehuanxiaoshuo/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"女生小说\",\"url\":\"/class/nvshengxiaoshuo/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"其他小说\",\"url\":\"/class/qitaxiaoshuo/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"完结分类\",\"url\":\"\",\"style\":{\"layout_flexBasisPercent\":1,\"layout_flexGrow\":1}},{\"title\":\"综合类型\",\"url\":\"/quanben/class/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"玄幻魔法\",\"url\":\"/quanben/class/xuanhuanmofa/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"仙侠修真\",\"url\":\"/quanben/class/xianxiaxiuzhen/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"都市言情\",\"url\":\"/quanben/class/dushiyanqing/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"历史军事\",\"url\":\"/quanben/class/lishijunshi/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"网游动漫\",\"url\":\"/quanben/class/wangyoudongman/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"科幻小说\",\"url\":\"/quanben/class/kehuanxiaoshuo/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"女生小说\",\"url\":\"/quanben/class/nvshengxiaoshuo/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}},{\"title\":\"其他小说\",\"url\":\"/quanben/class/qitaxiaoshuo/{{page}}/\",\"style\":{\"layout_flexBasisPercent\":0.25,\"layout_flexGrow\":1}}]",
+ "lastUpdateTime": 1780642603952,
+ "respondTime": 147,
+ "ruleBookInfo": {
+  "author": "a",
+  "coverUrl": "c",
+  "init": "@js:\n$ = (_) => java.getString(_);\n({\n    n: $(\".booktitle@text\"),\n    a: $(\"[property$=author]@content\"),\n    k: $(\"[property~=category|status|update_time]@content\"),\n    w: $(\"text.字数@text\\#\\#字数[：:]\"),\n    l: $(\"[property~=las?test_chapter_name]@content\"),\n    i: $(\"[property$=description]@content\"),\n    c: $(\"[property$=image]@content\"),\n    t: $(\"text.目录@href\"),\n    d: $(\"text.下载@href\")\n});",
+  "intro": "i",
+  "kind": "k",
+  "lastChapter": "l",
+  "name": "n",
+  "wordCount": "w"
+ },
+ "ruleContent": {
+  "content": "#rtext@html",
+  "nextContentUrl": "#linkNext@href",
+  "replaceRegex": "##↑返回顶部↑|最近转码严重，让我们更有动力，更新更快，麻烦你动动小手退出阅读模式。谢谢"
+ },
+ "ruleExplore": {
+  "coverUrl": "图片{{\"https://img.321cdn.com/img/01.png\"}}"
+ },
+ "ruleSearch": {
+  "author": ".bookbox .bookinfo div:contains(作者：)@text",
+  "bookList": ".bookbox",
+  "bookUrl": "tag.a.0@href",
+  "coverUrl": "{{$.coverUrl}}http://u3v.cn/5zBiW8",
+  "intro": ".update@text",
+  "lastChapter": "tag.a.1@text",
+  "name": "tag.a.0@text"
+ },
+ "ruleToc": {
+  "chapterList": "#list-chapterAll dd a",
+  "chapterName": "text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "http://www.taozitxt.net/search/,{\n  \"body\": \"searchkey={{key}}\",\n  \"method\": \"POST\",\n  \"webView\": true\n}",
+ "weight": 23
+}

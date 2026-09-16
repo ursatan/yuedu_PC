@@ -1,0 +1,41 @@
+{
+  "bookSourceComment": "風月文學網 h528.com\n短篇为主，一篇文章=一本书\n分类已全部加入\n正文使用JS精准截取（标题后 → 全文完）\n建议开启WebView\n仅供学习交流",
+  "bookSourceGroup": "成人小说",
+  "bookSourceName": "風月文學網 h528",
+  "bookSourceType": 0,
+  "bookSourceUrl": "http://www.h528.com",
+  "customOrder": 0,
+  "enabled": true,
+  "enabledExplore": true,
+  "exploreUrl": "人妻熟女::http://www.h528.com/post/category/%e4%ba%ba%e5%a6%bb%e7%86%9f%e5%a5%b3\n家庭亂倫::http://www.h528.com/post/category/%e5%ae%b6%e5%ba%ad%e4%ba%82%e5%80%ab\n強暴虐待::http://www.h528.com/post/category/%e5%bc%b7%e6%9a%b4%e8%99%90%e5%be%85\n學生校園::http://www.h528.com/post/category/%e6%a0%a1%e5%9c%92%e5%b8%ab%e7%94%9f\n武俠科幻::http://www.h528.com/post/category/%e6%ad%a6%e4%bf%a0%e7%a7%91%e5%b9%bb\n動漫改編::http://www.h528.com/post/category/%e5%8b%95%e6%bc%ab%e6%94%b9%e7%b7%a8\n名人明星::http://www.h528.com/post/category/%e5%90%8d%e4%ba%ba%e6%98%8e%e6%98%9f\n都市生活::http://www.h528.com/post/category/%e9%83%bd%e5%b8%82%e7%94%9f%e6%b4%bb\n變身系列::http://www.h528.com/post/category/%e8%ae%8a%e8%ba%ab%e7%b3%bb%e5%88%97\n經驗故事::http://www.h528.com/post/category/%e7%b6%93%e9%a9%97%e6%95%85%e4%ba%8b\n另類其它::http://www.h528.com/post/category/%e5%8f%a6%e9%a1%9e%e5%85%b6%e5%ae%83\n性知識::http://www.h528.com/post/category/%e6%80%a7%e7%9f%a5%e8%ad%98\n最新::http://www.h528.com/",
+  "header": "{\"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\"}",
+  "lastUpdateTime": "1788118329733",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": "",
+    "intro": "",
+    "name": "h2@text||h1@text||title@text##-.*風月.*|\\s*-.*",
+    "tocUrl": ""
+  },
+  "ruleContent": {
+    "content": "@js:\nlet t = result.replace(/\\r/g,'').replace(/\\n+/g,'\\n');\nlet start = t.search(/當|我|他|她|在|這|那|有一天|有一次|話說|正文|第[一二三四五六七八九十\\d]+[章節回]/);\nif(start < 0) start = t.indexOf('\\n') > 0 ? t.indexOf('\\n')+1 : 0;\nlet end = t.search(/全文完|☆★☆|分類\\*|最新文章|分站|Page \\d+ of/);\nif(end < 0) end = t.length;\nlet content = t.substring(start, end).trim();\ncontent = content.replace(/《\\s*\\[.*?\\]\\s*》/g,'').replace(/meme104|173免費|視訊|聊天網/g,'').trim();\ncontent;",
+    "replaceRegex": ""
+  },
+  "ruleExplore": {
+    "bookList": "a[href*=/post/][href$=.html]",
+    "bookUrl": "href",
+    "name": "text"
+  },
+  "ruleSearch": {
+    "bookList": "a[href*=/post/][href$=.html]",
+    "bookUrl": "href",
+    "name": "text"
+  },
+  "ruleToc": {
+    "chapterList": "@js:\n[{\n  \"name\": book.name || \"正文\",\n  \"url\": baseUrl\n}]",
+    "chapterName": "name",
+    "chapterUrl": "url"
+  },
+  "searchUrl": "http://www.h528.com/?s={{key}}",
+  "weight": 0
+}

@@ -1,0 +1,451 @@
+/**
+ * MacCMS（苹果CMS）引擎（M2，T1 JSON 协议）
+ *
+ * 实现 contract/engine.ts 的 RuleEngine 接口：
+ *   home / category / search / detail / play
+ *
+ * 兼容性设计（对照用户现场问题 + others/CMS_/cms.ts）：
+ *   - 响应形状自动归一：V1–V6（code=1 / status=200；data./list./data数组 任意位置）→ normalizeCmsList/Detail
+ *   - 分页别名：pageindex/pagecount/pagesize/recordcount + page 对象自动识别
+ *   - ac 双发降级：列表/搜索先 ac=videolist 再退 ac=list；详情 ac=detail；首页 ac=class 退 ac=list
+ *   - 封面降级：列表缺封面时批量补 detail（§6.3）
+ *   - 反爬/验证页：检测 HTML 验证页 → 抛 ANTI_BOT
+ *   - 搜索被禁：code=1002 / 暂不支持搜索 / err not serarch → 优雅返回空，不报错
+ *   - 选集解析：dollar-hash / crlf / colon / 双数组 / vod_url 兜底；m3u8 前置
+ *   - 参数名可覆盖：ac/wd/pg/t/ids + extraParams（用户在 Web 导入/编辑时自主修改）
+ *   - 源开关：state.enabled / searchEnabled / exploreEnabled 短路
+ */
+
+import {
+  EngineError,
+  resolveSourceState,
+  type RuleEngine,
+  type EngineAction,
+  type CompileResult,
+  type EngineContext,
+  type ValidationIssue,
+  type UnifiedRequest,
+  type UnifiedListResult,
+  type UnifiedDetail,
+  type UnifiedItem,
+  type UnifiedPlay,
+  type FilterGroup,
+} from '@yuedu/core';
+import {
+  type CmsSource,
+  type CmsVod,
+  detectCmsSource,
+  compileCmsSource,
+} from './model/cms-source';
+import { parsePlayList, inferFormat, type PlaySplit } from './playlist';
+import { isXmlText, cmsXmlToJson } from './xml';
+import {
+  normalizeCmsList,
+  normalizeCmsDetail,
+  detectAntiBot,
+  isJsonText,
+  isSearchForbidden,
+  hasListContent,
+} from './normalize';
+
+const UA = 'Mozilla/5.0 (compatible; EngineHub/0.1)';
+
+/** 语义参数 → 实际参数名（可被源覆盖） */
+interface SemanticParams {
+  ac?: string;
+  wd?: string;
+  pg?: string;
+  t?: string;
+  ids?: string;
+}
+
+function buildUrl(rule: CmsSource, p: SemanticParams): string {
+  const acP = rule.acParam || 'ac';
+  const wdP = rule.wdParam || 'wd';
+  const pgP = rule.pgParam || 'pg';
+  const tP = rule.typeParam || 't';
+  const idsP = rule.idsParam || 'ids';
+  const q = new URLSearchParams();
+  if (p.ac !== undefined) q.append(acP, p.ac);
+  if (p.wd !== undefined) q.append(wdP, p.wd);
+  if (p.pg !== undefined) q.append(pgP, p.pg);
+  if (p.t !== undefined) q.append(tP, p.t);
+  if (p.ids !== undefined) q.append(idsP, p.ids);
+  if (rule.extraParams) {
+    for (const [k, v] of Object.entries(rule.extraParams)) q.append(k, v);
+  }
+  const sep = rule.apiUrl.includes('?') ? '&' : '?';
+  return `${rule.apiUrl}${sep}${q.toString()}`;
+}
+
+/** 极简 JSONPath 取值（仅覆盖 §6.5 的 $.url 形式） */
+function firstByPath(obj: unknown, path: string): unknown {
+  const norm = path.replace(/^\$\.?/, '');
+  if (!norm) return obj;
+  const segs = norm.split(/[.\[\]]/).map((s) => s.trim()).filter(Boolean);
+  let cur: any = obj;
+  for (const seg of segs) {
+    if (cur == null) return undefined;
+    cur = cur[seg];
+  }
+  return cur;
+}
+
+function emptyList(page = 1): UnifiedListResult {
+  return { items: [], page: { page, pageCount: 0, total: 0, hasMore: false } };
+}
+
+export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
+  readonly kind = 'maccms';
+  readonly version = '0.1.0';
+  readonly capabilities: EngineAction[] = ['home', 'category', 'search', 'detail', 'play'];
+
+  detect(raw: unknown): boolean {
+    return detectCmsSource(raw);
+  }
+
+  compile(raw: unknown): CompileResult<CmsSource> {
+    const r = compileCmsSource(raw);
+    return { ok: r.ok, rule: r.rule, issues: r.issues as ValidationIssue[] };
+  }
+
+  validate(rule: CmsSource): ValidationIssue[] {
+    return compileCmsSource(rule).issues as ValidationIssue[];
+  }
+
+  // ---- 公共：请求 + 解析 JSON（带反爬检测） ----
+  private async raw(ctx: EngineContext, url: string): Promise<Record<string, unknown>> {
+    const resp = await ctx.http.request(url, { headers: { 'User-Agent': UA }, method: 'GET' });
+    const body = resp.body;
+    if (typeof body !== 'string') {
+      throw new EngineError('DECODE', 'request', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        rule: url,
+        input: 'binary response',
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+    // XML 接口（at/xml）：解析后转标准 JSON 形状，下游归一化零改动
+    if (isXmlText(body)) {
+      try {
+        return cmsXmlToJson(body) as unknown as Record<string, unknown>;
+      } catch (e) {
+        throw new EngineError('RULE_PARSE', 'parse', {
+          engine: this.kind,
+          sourceId: ctx.sourceId,
+          rule: url,
+          input: `xml: ${String(e instanceof Error ? e.message : e)}: ${body.slice(0, 120)}`,
+          trace: ctx.trace.tail(20),
+          retryable: false,
+        });
+      }
+    }
+    // 反爬 / 验证页（HTML 而非 JSON）
+    if (!isJsonText(body)) {
+      const reason = detectAntiBot(body);
+      throw new EngineError('ANTI_BOT', 'parse', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        rule: url,
+        input: reason ? `${reason}: ${body.slice(0, 120)}` : `non-json body: ${body.slice(0, 120)}`,
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+    try {
+      return JSON.parse(body) as Record<string, unknown>;
+    } catch (e) {
+      throw new EngineError('RULE_PARSE', 'parse', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        rule: url,
+        input: String(e instanceof Error ? e.message : e),
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+  }
+
+  /**
+   * 请求 T1 接口，primary 失败且无有效内容时尝试 fallback（ac=list 降级）。
+   * 两者都失败则抛 SELECTOR_MISS。
+   */
+  private async fetchT1(
+    ctx: EngineContext,
+    rule: CmsSource,
+    primary: SemanticParams,
+    fallback?: SemanticParams,
+  ): Promise<Record<string, unknown>> {
+    const primaryUrl = buildUrl(rule, primary);
+    let resp = await this.raw(ctx, primaryUrl);
+    if (!hasListContent(resp) && fallback) {
+      const fbUrl = buildUrl(rule, fallback);
+      resp = await this.raw(ctx, fbUrl);
+    }
+    if (!hasListContent(resp)) {
+      const ruleStr = Object.entries(primary)
+        .map(([k, v]) => `${k}=${v}`)
+        .join('&');
+      throw new EngineError('SELECTOR_MISS', 'parse', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        rule: ruleStr,
+        input: resp,
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+    return resp;
+  }
+
+  /** 单条 vod → UnifiedItem */
+  private toItem(v: CmsVod): UnifiedItem {
+    return {
+      id: String(v.vod_id),
+      kind: 'video',
+      title: String(v.vod_name ?? ''),
+      cover: v.vod_pic ? String(v.vod_pic) : undefined,
+      subtitle: v.vod_remarks ? String(v.vod_remarks) : undefined,
+      summary: v.vod_blurb || v.vod_content ? String(v.vod_blurb || v.vod_content) : undefined,
+      tags: v.type_name ? [String(v.type_name)] : undefined,
+      layout: 'grid-card',
+      payload: { vod_id: String(v.vod_id) },
+      raw: v,
+    };
+  }
+
+  /**
+   * 列表映射 + 封面降级（§6.3）。
+   * 当首条缺 vod_pic 时，批量补 detail 覆盖整张 list（detail 含封面）。
+   */
+  private async mapList(ctx: EngineContext, rule: CmsSource, list: CmsVod[] | undefined): Promise<UnifiedItem[]> {
+    if (!Array.isArray(list) || list.length === 0) return [];
+    let items = list;
+    if (!list[0]?.vod_pic) {
+      const ids = list.map((v) => String(v.vod_id)).filter(Boolean).join(',');
+      if (ids) {
+        try {
+          const d = await this.raw(ctx, buildUrl(rule, { ac: rule.acDetail || 'detail', ids }));
+          const dv = normalizeCmsDetail(d);
+          if (dv && dv.vod_pic) items = [dv];
+        } catch {
+          /* 降级失败就用原 list，不阻断 */
+        }
+      }
+    }
+    return items.map((v) => this.toItem(v));
+  }
+
+  private pageInfo(n: ReturnType<typeof normalizeCmsList>, page: number) {
+    return {
+      page,
+      pageCount: n.pageCount,
+      total: n.total,
+      hasMore: n.pageCount ? page < n.pageCount : false,
+    };
+  }
+
+  // ---- 首页 / 发现：取分类 + 推荐 ----
+  async home(rule: CmsSource, _req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    const state = resolveSourceState(rule.state);
+    if (!state.enabled || !state.exploreEnabled) return emptyList();
+    const resp = await this.fetchT1(
+      ctx,
+      rule,
+      { ac: rule.acClass || 'class' },
+      { ac: rule.acList || 'list' },
+    );
+    const n = normalizeCmsList(resp);
+    const filters: FilterGroup[] | undefined = n.classes.length
+      ? [
+          {
+            name: '分类',
+            key: 't',
+            options: n.classes.map((c) => ({ name: String(c.type_name), value: String(c.type_id) })),
+          },
+        ]
+      : undefined;
+    const items = await this.mapList(ctx, rule, n.list);
+    return { items, page: emptyList().page, filters };
+  }
+
+  // ---- 分类列表 ----
+  async category(rule: CmsSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    const state = resolveSourceState(rule.state);
+    if (!state.enabled || !state.exploreEnabled) return emptyList(req.page ?? 1);
+    const tid = req.filters?.['t'];
+    if (!tid) {
+      throw new EngineError('SOURCE_INVALID', 'request', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        rule: 'filters.t',
+        input: req.filters,
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+    const page = req.page ?? 1;
+    const resp = await this.fetchT1(
+      ctx,
+      rule,
+      { ac: rule.acList || 'videolist', t: String(tid), pg: String(page) },
+      { ac: rule.acList || 'list', t: String(tid), pg: String(page) },
+    );
+    const n = normalizeCmsList(resp);
+    const items = await this.mapList(ctx, rule, n.list);
+    return { items, page: this.pageInfo(n, page) };
+  }
+
+  // ---- 搜索 ----
+  async search(rule: CmsSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    const state = resolveSourceState(rule.state);
+    if (!state.enabled || !state.searchEnabled) return emptyList(req.page ?? 1);
+    const wd = (req.keyword ?? '').trim();
+    if (!wd) {
+      throw new EngineError('SOURCE_INVALID', 'request', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        rule: 'keyword',
+        input: req.keyword,
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+    const page = req.page ?? 1;
+    const acList = rule.acList || 'videolist';
+    const acListFb = rule.acList || 'list';
+    // 先发主接口；若被站点禁止搜索 → 优雅返回空（不报错、不降级）
+    const primaryResp = await this.raw(ctx, buildUrl(rule, { ac: acList, wd, pg: String(page) }));
+    if (isSearchForbidden(primaryResp)) return emptyList(page);
+    let resp = primaryResp;
+    // 主接口无有效内容 → 降级 ac=list
+    if (!hasListContent(resp)) {
+      const fbResp = await this.raw(ctx, buildUrl(rule, { ac: acListFb, wd, pg: String(page) }));
+      if (isSearchForbidden(fbResp)) return emptyList(page);
+      resp = fbResp;
+    }
+    if (!hasListContent(resp)) {
+      throw new EngineError('SELECTOR_MISS', 'parse', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        rule: `ac=${acList}&wd=${wd}`,
+        input: resp,
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+    const n = normalizeCmsList(resp);
+    const items = await this.mapList(ctx, rule, n.list);
+    return { items, page: this.pageInfo(n, page) };
+  }
+
+  // ---- 详情 + 目录（播放链） ----
+  async detail(rule: CmsSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedDetail> {
+    // id 兼容多形态：统一契约里前端传 JSON.stringify(payload)，这里是 {"vod_id":"..."}；也接受纯 id / 数字
+    let ids = String(req.id ?? '').trim();
+    if (ids.startsWith('{') || ids.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(ids) as Record<string, unknown>;
+        const extracted = parsed['vod_id'] ?? parsed['id'] ?? (Array.isArray(parsed) ? (parsed[0] as Record<string, unknown>)?.['vod_id'] : undefined);
+        ids = extracted != null ? String(extracted) : '';
+      } catch {
+        /* 保底用原串 */
+      }
+    }
+    if (!ids) {
+      throw new EngineError('SOURCE_INVALID', 'request', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        rule: 'id',
+        input: req.id,
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+    const resp = await this.raw(ctx, buildUrl(rule, { ac: rule.acDetail || 'detail', ids }));
+    const v = normalizeCmsDetail(resp);
+    if (!v) {
+      throw new EngineError('SELECTOR_MISS', 'parse', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        rule: `ac=${rule.acDetail || 'detail'}&ids=${ids}`,
+        input: resp,
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+    const split: PlaySplit = rule.playSplit || 'dollar-hash';
+    const plays = parsePlayList(v.vod_play_from, v.vod_play_url, { split, vodUrl: v.vod_url });
+    let order = 0;
+    const chapters = plays.flatMap((p) =>
+      p.episodes.map((ep) => ({
+        title: ep.text,
+        payload: { from: p.from, episode: ep.text, raw: ep.link, index: order },
+        order: order++,
+      })),
+    );
+    return {
+      id: String(v.vod_id),
+      kind: 'video',
+      title: String(v.vod_name ?? ''),
+      cover: v.vod_pic ? String(v.vod_pic) : undefined,
+      subtitle: v.vod_remarks ? String(v.vod_remarks) : undefined,
+      summary: v.vod_blurb || v.vod_content ? String(v.vod_blurb || v.vod_content) : undefined,
+      tags: v.type_name ? [String(v.type_name)] : undefined,
+      meta: {
+        ...(v.vod_year ? { 年份: String(v.vod_year) } : {}),
+        ...(v.vod_area ? { 地区: String(v.vod_area) } : {}),
+        ...(v.vod_director ? { 导演: String(v.vod_director) } : {}),
+        ...(v.vod_actor ? { 主演: String(v.vod_actor) } : {}),
+      },
+      chapters,
+      raw: v,
+    };
+  }
+
+  // ---- 播放地址解析（§6.5） ----
+  async play(rule: CmsSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedPlay> {
+    const raw =
+      (typeof req.extra?.['playRaw'] === 'string' && (req.extra['playRaw'] as string)) ||
+      (typeof req.extra?.['playUrl'] === 'string' && (req.extra['playUrl'] as string)) ||
+      '';
+    if (!raw) {
+      throw new EngineError('SOURCE_INVALID', 'request', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        rule: 'extra.playRaw',
+        input: req.extra,
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+
+    // 已匹配直链
+    if (/\.(m3u8|mp4|mpd|flv|mkv)(\?|#|$)/i.test(raw)) {
+      return { url: raw, format: inferFormat(raw) };
+    }
+
+    const playUrl = rule.playUrl;
+    if (playUrl && playUrl.startsWith('json:')) {
+      const target = playUrl.replace('json:', '') + encodeURIComponent(raw);
+      const resp = await this.raw(ctx, target);
+      const url = firstByPath(resp, '$.url');
+      if (url != null && String(url).length) {
+        return { url: String(url), format: inferFormat(String(url)) };
+      }
+      throw new EngineError('DECODE', 'parse', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        rule: 'json: play url',
+        input: resp,
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+
+    // 其他：交给外部解析（parse = 1）
+    return { url: raw, format: inferFormat(raw) };
+  }
+}

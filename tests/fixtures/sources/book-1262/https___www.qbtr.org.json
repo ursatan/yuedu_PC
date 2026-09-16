@@ -1,0 +1,41 @@
+{
+  "bookSourceComment": "",
+  "bookSourceGroup": "同人书源 🎭",
+  "bookSourceName": "🎭全本同人小说网",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.qbtr.org",
+  "customButton": false,
+  "customOrder": 280,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "@js:\nvar url = source.key\nvar result = [];\nvar push = (title, url, type) => result.push({\n    title: title, url: url,\n    style: {\n    layout_flexGrow: 1,\n    layout_flexBasisPercent: type } });\n\npush(\"🏷️全部分类🏷️\",null, 1)\ntry {\nvar a = org.jsoup.Jsoup.parse(java.ajax(url))\nvar lis = a.select(\".newNav a\");\nfor (var i = 0; i < lis.length; i++) {\n    var text = lis[i].select('a').text();\n    var href = url +String(lis[i].select('a').attr('href')).replace(/\\d+\\.html$/,\"\")+\"<,index_{{page}}.html>\";\n    push(text, href, 0.33);\n}\n  java.toast(\"🎉 列表刷新完成，数据已更新❗\");\n  JSON.stringify(result); \n\n} catch (error) {\n  java.toast(\"❌ 列表刷新失败，未获取到数据❗\");\n}",
+  "lastUpdateTime": 1785404094583,
+  "respondTime": 208,
+  "ruleBookInfo": {
+    "author": "span@text",
+    "intro": "p@text",
+    "kind": "{{@@##日期：([^<]+)<##$1###}}",
+    "name": "h1@text"
+  },
+  "ruleContent": {
+    "content": ".read_chapterDetail@html"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": ".booknews@textNodes",
+    "bookList": ".bk",
+    "bookUrl": "a.0@href",
+    "intro": "p@text",
+    "kind": "label@text",
+    "name": "h3@text"
+  },
+  "ruleToc": {
+    "chapterList": ".clearfix.1@li@a",
+    "chapterName": "text",
+    "chapterUrl": "href"
+  },
+  "searchUrl": "https://www.qbtr.org/e/search/index.php,{\n  \"body\": \"show=title&keyboard={{key}}&classid=0\",\n  \"charset\": \"GB2312\",\n  \"headers\": {\n  \"User-Agent\": \"Mozilla/5.0 (Linux; Android 14; V2403A Build/UP1A.231005.007; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36\",\n  \"Accept-Language\": \"zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7,en-GB;q=0.6\"},\n  \"method\": \"POST\"\n}\n@js:\nso = String(result).replace(\"{{key}}\", key);\nvar url = java.connect(so)\n.raw().request().url();\nString(url).replace(/result.*searchid/,\n\"result/index.php?page={{page-1}}&searchid\");",
+  "weight": 0
+}

@@ -1,0 +1,102 @@
+{
+  "bookSourceName": "58小说网",
+  "bookSourceUrl": "https://m.xbfdc.net",
+  "bookSourceGroup": "小说",
+  "bookSourceType": 0,
+  "bookSourceComment": "免费小说书源，支持搜索、排行、分类",
+  "enabled": true,
+  "enabledExplore": true,
+  "loginUrl": "",
+  "loginUi": null,
+  "loginCheckJs": "",
+  "loginChecker": "",
+  "cookieJar": "",
+  "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+  "bookInfoUrl": "",
+  "bookInfoRule": {
+    "init": "",
+    "title": "h2.title@text",
+    "author": "p:contains(作者)@text",
+    "cover": "div.image img@src",
+    "intro": "p.intro@text",
+    "category": "",
+    "updateTime": "",
+    "lastChapter": "",
+    "chapterUrl": "",
+    "tocUrl": ""
+  },
+  "searchUrl": "https://m.xbfdc.net/search.php?q={{key}}",
+  "searchRule": {
+    "bookList": "article",
+    "name": "div.info h2.title@text",
+    "author": "div.info p:first@text",
+    "cover": "div.image img@src",
+    "detail": "div.image a@href",
+    "intro": "div.info p.intro@text"
+  },
+  "tocUrl": "https://m.xbfdc.net{{bookDetailUrl}}",
+  "tocRule": {
+    "chapterList": "#chapterlist li a",
+    "chapterName": "a@text",
+    "chapterUrl": "a@href"
+  },
+  "chapterUrl": "https://m.xbfdc.net{{chapterUrl}}",
+  "chapterRule": {
+    "content": "#content@html"
+  },
+  "exploreUrl": "https://m.xbfdc.net/like/{id}/",
+  "exploreRule": {
+    "bookList": "article",
+    "name": "div.info h2.title@text",
+    "author": "div.info p:first@text",
+    "cover": "div.image img@src",
+    "detail": "div.image a@href"
+  },
+  "exploreUrlList": {
+    "0": {
+      "name": "玄幻魔法",
+      "url": "https://m.xbfdc.net/like/1/"
+    },
+    "1": {
+      "name": "武侠修真",
+      "url": "https://m.xbfdc.net/like/2/"
+    },
+    "2": {
+      "name": "都市言情",
+      "url": "https://m.xbfdc.net/like/3/"
+    },
+    "3": {
+      "name": "历史军事",
+      "url": "https://m.xbfdc.net/like/4/"
+    },
+    "4": {
+      "name": "女生言情",
+      "url": "https://m.xbfdc.net/like/5/"
+    },
+    "5": {
+      "name": "网游动漫",
+      "url": "https://m.xbfdc.net/like/6/"
+    },
+    "6": {
+      "name": "科幻灵异",
+      "url": "https://m.xbfdc.net/like/7/"
+    },
+    "7": {
+      "name": "其他小说",
+      "url": "https://m.xbfdc.net/like/8/"
+    },
+    "8": {
+      "name": "强推",
+      "url": "https://m.xbfdc.net/"
+    },
+    "9": {
+      "name": "周排行",
+      "url": "https://m.xbfdc.net/paihang/weekvisit/"
+    },
+    "10": {
+      "name": "全本",
+      "url": "https://m.xbfdc.net/quanben/"
+    }
+  },
+  "lastUpdateTime": "1786089684138"
+}

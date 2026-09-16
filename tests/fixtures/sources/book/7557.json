@@ -1,0 +1,57 @@
+{
+  "bookSourceComment": "修复转码失败：当章节正文转码失败时，自动从换源列表提取可用源链接，\n请求该链接并提取正文内容。使用纯字符串方法避免正则标志错误。\n{{cookie.removeCookie(source.key)}}\n修复日期：2026-07-03\n\n网站正文会换源",
+  "bookSourceGroup": "AI，18加",
+  "bookSourceName": "🔞87书屋",
+  "bookSourceType": 0,
+  "bookSourceUrl": "http://m.87sw.com",
+  "bookUrlPattern": "http://m.87sw.com/novel/\\d+/",
+  "customButton": false,
+  "customOrder": 15,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "—————————总点击—————————\n玄幻::/type/1_0_0_allvisit_{{page}}.html\n仙侠::/type/2_0_0_allvisit_{{page}}.html\n都市::/type/3_0_0_allvisit_{{page}}.html\n职场::/type/4_0_0_allvisit_{{page}}.html\n历史::/type/5_0_0_allvisit_{{page}}.html\n军事::/type/6_0_0_allvisit_{{page}}.html\n科幻::/type/7_0_0_allvisit_{{page}}.html\n游戏::/type/8_0_0_allvisit_{{page}}.html\n灵异::/type/9_0_0_allvisit_{{page}}.html\n短篇::/type/10_0_0_allvisit_{{page}}.html\n现言::/type/11_0_0_allvisit_{{page}}.html\n古言::/type/12_0_0_allvisit_{{page}}.html\n幻侠::/type/13_0_0_allvisit_{{page}}.html\n穿越::/type/14_0_0_allvisit_{{page}}.html\n总裁::/type/15_0_0_allvisit_{{page}}.html\n浪漫::/type/16_0_0_allvisit_{{page}}.html\n耽美::/type/17_0_0_allvisit_{{page}}.html\n\n—————————月点击—————————\n玄幻::/type/1_0_0_monthvisit_{{page}}.html\n仙侠::/type/2_0_0_monthvisit_{{page}}.html\n都市::/type/3_0_0_monthvisit_{{page}}.html\n职场::/type/4_0_0_monthvisit_{{page}}.html\n历史::/type/5_0_0_monthvisit_{{page}}.html\n军事::/type/6_0_0_monthvisit_{{page}}.html\n科幻::/type/7_0_0_monthvisit_{{page}}.html\n游戏::/type/8_0_0_monthvisit_{{page}}.html\n灵异::/type/9_0_0_monthvisit_{{page}}.html\n短篇::/type/10_0_0_monthvisit_{{page}}.html\n现言::/type/11_0_0_monthvisit_{{page}}.html\n古言::/type/12_0_0_monthvisit_{{page}}.html\n幻侠::/type/13_0_0_monthvisit_{{page}}.html\n穿越::/type/14_0_0_monthvisit_{{page}}.html\n总裁::/type/15_0_0_monthvisit_{{page}}.html\n浪漫::/type/16_0_0_monthvisit_{{page}}.html\n耽美::/type/17_0_0_monthvisit_{{page}}.html\n\n—————————日点击—————————\n玄幻::/type/1_0_0_dayvisit_{{page}}.html\n仙侠::/type/2_0_0_dayvisit_{{page}}.html\n都市::/type/3_0_0_dayvisit_{{page}}.html\n职场::/type/4_0_0_dayvisit_{{page}}.html\n历史::/type/5_0_0_dayvisit_{{page}}.html\n军事::/type/6_0_0_dayvisit_{{page}}.html\n科幻::/type/7_0_0_dayvisit_{{page}}.html\n游戏::/type/8_0_0_dayvisit_{{page}}.html\n灵异::/type/9_0_0_dayvisit_{{page}}.html\n短篇::/type/10_0_0_dayvisit_{{page}}.html\n现言::/type/11_0_0_dayvisit_{{page}}.html\n古言::/type/12_0_0_dayvisit_{{page}}.html\n幻侠::/type/13_0_0_dayvisit_{{page}}.html\n穿越::/type/14_0_0_dayvisit_{{page}}.html\n总裁::/type/15_0_0_dayvisit_{{page}}.html\n浪漫::/type/16_0_0_dayvisit_{{page}}.html\n耽美::/type/17_0_0_dayvisit_{{page}}.html\n\n—————————总下载—————————\n玄幻::/type/1_0_0_downnum_{{page}}.html\n仙侠::/type/2_0_0_downnum_{{page}}.html\n都市::/type/3_0_0_downnum_{{page}}.html\n职场::/type/4_0_0_downnum_{{page}}.html\n历史::/type/5_0_0_downnum_{{page}}.html\n军事::/type/6_0_0_downnum_{{page}}.html\n科幻::/type/7_0_0_downnum_{{page}}.html\n游戏::/type/8_0_0_downnum_{{page}}.html\n灵异::/type/9_0_0_downnum_{{page}}.html\n短篇::/type/10_0_0_downnum_{{page}}.html\n现言::/type/11_0_0_downnum_{{page}}.html\n古言::/type/12_0_0_downnum_{{page}}.html\n幻侠::/type/13_0_0_downnum_{{page}}.html\n穿越::/type/14_0_0_downnum_{{page}}.html\n总裁::/type/15_0_0_downnum_{{page}}.html\n浪漫::/type/16_0_0_downnum_{{page}}.html\n耽美::/type/17_0_0_downnum_{{page}}.html\n\n—————————总收藏—————————\n玄幻::/type/1_0_0_marknum_{{page}}.html\n仙侠::/type/2_0_0_marknum_{{page}}.html\n都市::/type/3_0_0_marknum_{{page}}.html\n职场::/type/4_0_0_marknum_{{page}}.html\n历史::/type/5_0_0_marknum_{{page}}.html\n军事::/type/6_0_0_marknum_{{page}}.html\n科幻::/type/7_0_0_marknum_{{page}}.html\n游戏::/type/8_0_0_marknum_{{page}}.html\n灵异::/type/9_0_0_marknum_{{page}}.html\n短篇::/type/10_0_0_marknum_{{page}}.html\n现言::/type/11_0_0_marknum_{{page}}.html\n古言::/type/12_0_0_marknum_{{page}}.html\n幻侠::/type/13_0_0_marknum_{{page}}.html\n穿越::/type/14_0_0_marknum_{{page}}.html\n总裁::/type/15_0_0_marknum_{{page}}.html\n浪漫::/type/16_0_0_marknum_{{page}}.html\n耽美::/type/17_0_0_marknum_{{page}}.html\n\n—————————最近更新—————————\n玄幻::/type/1_0_0_lastupdate_{{page}}.html\n仙侠::/type/2_0_0_lastupdate_{{page}}.html\n都市::/type/3_0_0_lastupdate_{{page}}.html\n职场::/type/4_0_0_lastupdate_{{page}}.html\n历史::/type/5_0_0_lastupdate_{{page}}.html\n军事::/type/6_0_0_lastupdate_{{page}}.html\n科幻::/type/7_0_0_lastupdate_{{page}}.html\n游戏::/type/8_0_0_lastupdate_{{page}}.html\n灵异::/type/9_0_0_lastupdate_{{page}}.html\n短篇::/type/10_0_0_lastupdate_{{page}}.html\n现言::/type/11_0_0_lastupdate_{{page}}.html\n古言::/type/12_0_0_lastupdate_{{page}}.html\n幻侠::/type/13_0_0_lastupdate_{{page}}.html\n穿越::/type/14_0_0_lastupdate_{{page}}.html\n总裁::/type/15_0_0_lastupdate_{{page}}.html\n浪漫::/type/16_0_0_lastupdate_{{page}}.html\n耽美::/type/17_0_0_lastupdate_{{page}}.html\n\n—————————最新入库—————————\n玄幻::/type/1_0_0_postdate_{{page}}.html\n仙侠::/type/2_0_0_postdate_{{page}}.html\n都市::/type/3_0_0_postdate_{{page}}.html\n职场::/type/4_0_0_postdate_{{page}}.html\n历史::/type/5_0_0_postdate_{{page}}.html\n军事::/type/6_0_0_postdate_{{page}}.html\n科幻::/type/7_0_0_postdate_{{page}}.html\n游戏::/type/8_0_0_postdate_{{page}}.html\n灵异::/type/9_0_0_postdate_{{page}}.html\n短篇::/type/10_0_0_postdate_{{page}}.html\n现言::/type/11_0_0_postdate_{{page}}.html\n古言::/type/12_0_0_postdate_{{page}}.html\n幻侠::/type/13_0_0_postdate_{{page}}.html\n穿越::/type/14_0_0_postdate_{{page}}.html\n总裁::/type/15_0_0_postdate_{{page}}.html\n浪漫::/type/16_0_0_postdate_{{page}}.html\n耽美::/type/17_0_0_postdate_{{page}}.html",
+  "header": "@js:JSON.stringify({\"referer\":baseUrl})",
+  "lastUpdateTime": "1783442401167",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": ".rx-ly@text##作者：",
+    "coverUrl": ".rrx-img@img@src",
+    "intro": ".rxs-cot@text",
+    "kind": ".rx-tp@text&&.rx-zt@text&&.rx-dt@text##分类：|状态：|时间：",
+    "lastChapter": ".rxs-zj@a[0]@text",
+    "name": ".rx-name@h2@text",
+    "tocUrl": "text.查看更多@href"
+  },
+  "ruleContent": {
+    "content": "@js:var c=java.getString('.mrx-cot@p@html');if(c&&String(c).length>50){result=c;}else{var linkList=java.getStringList('.pt-card a@href');var found=false;if(linkList!=null){var len=linkList.size();var tried={};for(var i=0;i<len;i++){var link=String(linkList.get(i));if(link.indexOf('read_')<0)continue;if(tried[link])continue;tried[link]=true;var fullUrl=link;if(fullUrl.indexOf('http')!=0){if(fullUrl.charAt(0)!='/'){fullUrl='/'+fullUrl;}fullUrl='http://m.87sw.com'+fullUrl;}if(fullUrl==baseUrl)continue;var altHtml=String(java.ajax(fullUrl)||'');if(altHtml.indexOf('mrx-cot')>=0){var altContent=java.getString('.mrx-cot@p@html',altHtml);if(altContent&&String(altContent).length>50){result=altContent;java.setContent(altHtml,fullUrl);found=true;break;}}}}if(!found){result=c;}}result",
+    "nextContentUrl": "text.下一页@href",
+    "replaceRegex": "##\\s本章未完.*\\s|本章完|\\s第.*章.*\\n|\\sPS.*\\n|\\s\\【麻烦读者.*\\n|\\s网页版章节.*\\n|\\s请退出转码页面.*\\n|\\s天籁小说网.*\\n"
+  },
+  "ruleExplore": {
+    "author": ".rs-wt@text##著",
+    "bookList": ".rs-list@li",
+    "bookUrl": "a@href",
+    "coverUrl": ".rs-img@img@src",
+    "intro": ".rs-cot@text",
+    "kind": ".rs-tp@text&&.rs-zt@text",
+    "name": ".rs-name@text"
+  },
+  "ruleSearch": {
+    "bookList": ".new-books@li",
+    "bookUrl": "a@href",
+    "coverUrl": ".xs-img@img@src",
+    "intro": ".xs-cot@text",
+    "kind": ".xs-type@text",
+    "name": ".xs-name@text"
+  },
+  "ruleToc": {
+    "chapterList": ".rxs-zj a",
+    "chapterName": "text",
+    "chapterUrl": "href",
+    "nextTocUrl": "option@value"
+  },
+  "searchUrl": "{{cookie.removeCookie(source.key)}}/search.html,{\n  \"body\": \"searchtype=novelname&searchkey={{key}}\",\n  \"charset\": \"UTF-8\",\n  \"method\": \"POST\"\n}",
+  "weight": 0
+}

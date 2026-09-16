@@ -1,0 +1,43 @@
+{
+  "bookSourceComment": "//修复正文，走api by狼崽儿 2026.8.8\n原作者是jhkliqpl，原名是野蛮漫画-M\n如果换域名了，记得把正文里的api域名一起换了",
+  "bookSourceGroup": "",
+  "bookSourceName": "野蛮漫画（优）",
+  "bookSourceType": 2,
+  "bookSourceUrl": "https://mhbao.colacomic.com",
+  "customOrder": 303,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": true,
+  "exploreUrl": "周一::/update/1.html\n周二::/update/2.html\n周三::/update/3.html\n周四::/update/4.html\n周五::/update/5.html\n周六::/update/6.html\n周日::/update/7.html\n全部::/comiclists/9/全部/3/{{page}}.html\n长条::/comiclists/9/长条/3/{{page}}.html\n大女主::/comiclists/9/大女主/3/{{page}}.html\n百合::/comiclists/9/百合/3/{{page}}.html\n耽美::/comiclists/9/耽美/3/{{page}}.html\n纯爱::/comiclists/9/纯爱/3/{{page}}.html\n後宫::/comiclists/9/後宫/3/{{page}}.html\n韩漫::/comiclists/9/韩漫/3/{{page}}.html\n奇幻::/comiclists/9/奇幻/3/{{page}}.html\n轻小说::/comiclists/9/轻小说/3/{{page}}.html\n生活::/comiclists/9/生活/3/{{page}}.html\n悬疑::/comiclists/9/悬疑/3/{{page}}.html\n格斗::/comiclists/9/格斗/3/{{page}}.html\n搞笑::/comiclists/9/搞笑/3/{{page}}.html\n伪娘::/comiclists/9/伪娘/3/{{page}}.html\n竞技::/comiclists/9/竞技/3/{{page}}.html\n职场::/comiclists/9/职场/3/{{page}}.html\n萌系::/comiclists/9/萌系/3/{{page}}.html\n冒险::/comiclists/9/冒险/3/{{page}}.html\n治愈::/comiclists/9/治愈/3/{{page}}.html\n都市::/comiclists/9/都市/3/{{page}}.html\n霸总::/comiclists/9/霸总/3/{{page}}.html\n神鬼::/comiclists/9/神鬼/3/{{page}}.html\n侦探::/comiclists/9/侦探/3/{{page}}.html\n爱情::/comiclists/9/爱情/3/{{page}}.html\n古风::/comiclists/9/古风/3/{{page}}.html\n欢乐向::/comiclists/9/欢乐向/3/{{page}}.html\n科幻::/comiclists/9/科幻/3/{{page}}.html\n穿越::/comiclists/9/穿越/3/{{page}}.html\n性转换::/comiclists/9/性转换/3/{{page}}.html\n校园::/comiclists/9/校园/3/{{page}}.html\n美食::/comiclists/9/美食/3/{{page}}.html\n悬疑::/comiclists/9/悬疑/3/{{page}}.html\n剧情::/comiclists/9/剧情/3/{{page}}.html\n热血::/comiclists/9/热血/3/{{page}}.html\n节操::/comiclists/9/节操/3/{{page}}.html\n励志::/comiclists/9/励志/3/{{page}}.html\n异世界::/comiclists/9/异世界/3/{{page}}.html\n历史::/comiclists/9/历史/3/{{page}}.html\n战争::/comiclists/9/战争/3/{{page}}.html\n恐怖::/comiclists/9/恐怖/3/{{page}}.html\n霸总::/comiclists/9/霸总/3/{{page}}.html\n日漫::/comiclists/1/%E5%85%A8%E9%83%A8/3/{{page}}.html\n港台::/comiclists/2/%E5%85%A8%E9%83%A8/3/{{page}}.html\n美漫::/comiclists/3/%E5%85%A8%E9%83%A8/3/{{page}}.html\n国漫::/comiclists/4/%E5%85%A8%E9%83%A8/3/{{page}}.html\n韩漫::/comiclists/5/%E5%85%A8%E9%83%A8/3/{{page}}.html\n未分类::/comiclists/6/%E5%85%A8%E9%83%A8/3/{{page}}.html\n连载中::/comiclists/9/%E5%85%A8%E9%83%A8/4/{{page}}.html\n已完结::/comiclists/9/%E5%85%A8%E9%83%A8/1/{{page}}.html",
+  "header": "{\n  \"User-Agent\": \"Mozilla/5.0 (Linux; Android 10; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/78.0.3904.108 Mobile Safari/537.36 SearchCraft/3.6.5 (Baidu; P1 9.0)\"\n}",
+  "lastUpdateTime": "1786195882832",
+  "loginUrl": "",
+  "respondTime": 5575,
+  "ruleBookInfo": {
+    "author": "span.author@text",
+    "intro": "id.js_desc_content@text",
+    "kind": "ul.types@tag.a@text",
+    "lastChapter": "span.last-chapter@text",
+    "name": "h1.name@textNodes"
+  },
+  "ruleContent": {
+    "content": "@js:\nvar m = baseUrl.match(/\\/chapter\\/(\\d+)\\/(\\d+)\\.html/);\nvar aid = m[1];\nvar cid = m[2];\nvar api = 'https://mhbao.colacomic.com/api/comic/read/pics';\nvar UA = 'Mozilla/5.0 (Linux; Android 10; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/78.0.3904.108 Mobile Safari/537.36 SearchCraft/3.6.5 (Baidu; P1 9.0)';\nvar imgOpts = ',' + JSON.stringify({headers: {'User-Agent': UA, Referer: 'https://mhbao.colacomic.com/'}});\nvar urls = [];\nvar offset = 0;\nwhile (true) {\n  var opts = ',' + JSON.stringify({method: 'POST', headers: {'User-Agent': UA}, body: 'id=' + cid + '&aid=' + aid + '&offset=' + offset + '&limit=5'});\n  var res = java.ajax(api + opts);\n  var d = JSON.parse(res);\n  if (d.code != 1 || !d.data || !d.data.pic || d.data.pic.length === 0) break;\n  for (var i = 0; i < d.data.pic.length; i++) {\n    var p = d.data.pic[i].pic.trim();\n    urls.push('<img src=\"' + p + imgOpts + '\">');\n  }\n  if (d.data.pic.length < 5) break;\n  offset += 5;\n}\nresult = urls.join('\\n');",
+    "imageStyle": "FULL",
+    "nextContentUrl": ""
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "bookList": "li.comic-item",
+    "bookUrl": "tag.a.0@href",
+    "coverUrl": "img@src@js:\nheader={\"Referer\":\"https://yemancomic.com\"}\nheaders={\"headers\":JSON.stringify(header)}\nresult=result+','+JSON.stringify(headers)",
+    "lastChapter": "span.chapter@text",
+    "name": "p.title@text"
+  },
+  "ruleToc": {
+    "chapterList": ".chapter-list@ul@li@a",
+    "chapterName": "text",
+    "chapterUrl": "href"
+  },
+  "searchUrl": "/search?searchkey={{key}}",
+  "weight": 0
+}

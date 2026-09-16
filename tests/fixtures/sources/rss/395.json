@@ -1,0 +1,21 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "header": "{\"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.36\"}",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": "class.flex-1@tag.h2",
+  "ruleContent": "<!DOCTYPE html>\n<html lang=\"zh\">\n<head>\n    <meta charset=\"UTF-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n    <title>{{@class.post-title@h2@text}}</title>\n    <style>\n        body {\n            font-family: Arial, sans-serif;\n            background-color: #f0f0f0;\n            padding: 20px;\n        }\n        .card {\n            background-color: white;\n            border-radius: 10px;\n            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);\n            padding: 20px;\n            max-width: 500px;\n            margin: 0 auto;\n        }\n        h1 {\n            text-align: center;\n            color: #333;\n        }\n        p {\n            line-height: 1.5;\n            color: #666;\n        }\n    </style>\n</head>\n<body>\n    <div class=\"card\">\n    {{@class.markdown-body@html}}\n    </div>\n</body>\n</html>",
+  "ruleDescription": "@class.category@text",
+  "ruleLink": "@a@href",
+  "ruleNextPage": "page",
+  "ruleTitle": "@text",
+  "singleUrl": false,
+  "sourceIcon": "https://yyjingyan.com/usr/themes/Single-master/img/ip_card.jpg",
+  "sourceName": "有用经验",
+  "sourceUrl": "https://yyjingyan.com/index.php/page/{{page}}",
+  "style": ""
+}

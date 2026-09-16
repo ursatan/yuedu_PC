@@ -1,0 +1,52 @@
+{
+  "bookSourceGroup": "GPT制作书源",
+  "bookSourceName": "小說狂人czbooks.net",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://czbooks.net",
+  "customOrder": 6,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "exploreUrl": "[{\"title\": \"精選日榜\", \"url\": \"/c/normal/day/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"精選週榜\", \"url\": \"/c/normal/week/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"精選總榜\", \"url\": \"/c/normal/total/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"人氣榜\", \"url\": \"/c/all/day/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"收藏榜\", \"url\": \"/c/favorite/day/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"完本榜\", \"url\": \"/c/finish/day/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"玄幻奇幻\", \"url\": \"/c/xuanhuan/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"言情\", \"url\": \"/c/yanqing/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"武俠仙俠\", \"url\": \"/c/xianxia/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"軍事歷史\", \"url\": \"/c/lishi/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"科幻未來\", \"url\": \"/c/wangyou/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"靈異玄幻\", \"url\": \"/c/lingyi/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"女生同人\", \"url\": \"/c/tongren/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"原創同人\", \"url\": \"/c/erciyuan/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"耽美\", \"url\": \"/c/danmei/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"百合\", \"url\": \"/c/baihe/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"日系\", \"url\": \"/c/japan/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"奇幻冒險\", \"url\": \"/c/fanatsy/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"電視劇\", \"url\": \"/c/drama/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"經典文學\", \"url\": \"/c/classicbook/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"推理\", \"url\": \"/c/suspense/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"女性向\", \"url\": \"/c/girl/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}, {\"title\": \"短篇\", \"url\": \"/c/short/{{page}}\", \"style\": {\"layout_flexGrow\": 1}}]",
+  "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36\", \"Referer\": \"https://czbooks.net/\", \"Accept-Language\": \"zh-TW,zh-CN;q=0.9,en;q=0.8\"}",
+  "lastUpdateTime": "1779625678545",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": "span.author@a@text",
+    "coverUrl": ".thumbnail@img@src",
+    "intro": "div.description@html",
+    "kind": "div.novel-detail@div.state@tbody@tr.0@td.1@text&&div.novel-detail@div.state@tbody@tr.3@td.1@text&&div.novel-detail@div.state@tbody@tr.4@td.1@a@text",
+    "lastChapter": "#chapter-list@a.-1@text",
+    "name": "span.title@text##《|》"
+  },
+  "ruleContent": {
+    "content": ".content@html",
+    "replaceRegex": "##\\s*鍵盤左右鍵\\s*←\\s*→\\s*可以切換章節\\s*|czbooks\\.net|小說狂人|本網站無廣告.*|聯繫方式:.*|章節問題回報[\\s\\S]*|翻譯有問題|章節內容不符|章節內容空白|章節內容殘缺|上下章節連動錯誤|小說很久沒更新了|其他訊息|送出",
+    "title": "h1@text"
+  },
+  "ruleExplore": {
+    "author": ".novel-item-author@a@text",
+    "bookList": "li.novel-item-wrapper, div.novel-item",
+    "bookUrl": "a.0@href",
+    "coverUrl": "img@src",
+    "kind": ".novel-item-date@text",
+    "lastChapter": ".novel-item-newest-chapter@a@text",
+    "name": ".novel-item-title@text##^\\s*(已完結|看這本！|無法修復|試閱本)\\s*"
+  },
+  "ruleSearch": {
+    "author": ".novel-item-author@a@text",
+    "bookList": "li.novel-item-wrapper, div.novel-item",
+    "bookUrl": "a.0@href",
+    "coverUrl": "img@src",
+    "kind": ".novel-item-date@text",
+    "lastChapter": ".novel-item-newest-chapter@a@text",
+    "name": ".novel-item-title@text##^\\s*(已完結|看這本！|無法修復|試閱本)\\s*"
+  },
+  "ruleToc": {
+    "chapterList": "#chapter-list a",
+    "chapterName": "text",
+    "chapterUrl": "href"
+  },
+  "searchUrl": "https://czbooks.net/s/{{key}}/{{page}}",
+  "weight": 0
+}

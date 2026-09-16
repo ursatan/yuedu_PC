@@ -1,0 +1,53 @@
+{
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+ "bookSourceName": "⚡📂亿软小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://m.iyruan.info",
+ "bookUrlPattern": "http://www.iyruan.info/article/\\d+.html",
+ "customButton": false,
+ "customOrder": 76,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "玄幻小说::http://m.iyruan.info/sort/1/{{page}}.html\n仙侠小说::http://m.iyruan.info/sort/2/{{page}}.html\n都市小说::http://m.iyruan.info/sort/3/{{page}}.html\n军史小说::http://m.iyruan.info/sort/4/{{page}}.html\n网游小说::http://m.iyruan.info/sort/5/{{page}}.html\n科幻小说::http://m.iyruan.info/sort/6/{{page}}.html",
+ "lastUpdateTime": 1787213681656,
+ "loginUrl": "{\n  \"url\": \"null\"\n}",
+ "respondTime": 177,
+ "ruleBookInfo": {
+  "author": "id.info@tag.p.0@text",
+  "coverUrl": "id.fmimg@img@src",
+  "intro": "id.intro@tag.p.0@text",
+  "kind": "id.info@tag.p.3@text&&\nid.info@tag.p.1@text##日 期：|类 别:",
+  "lastChapter": "id.info@tag.p.2@a@text##百度搜索.*",
+  "name": "id.info@tag.h1@text"
+ },
+ "ruleContent": {
+  "content": "id.content@html##<!--go--> |<!--over--> "
+ },
+ "ruleExplore": {
+  "author": "class.author@text",
+  "bookList": "class.article",
+  "bookUrl": "h6@a@href@js:'http://www.iyruan.info'+result",
+  "coverUrl": "img@src",
+  "intro": "class.simple@text",
+  "name": "h6@a@text"
+ },
+ "ruleSearch": {
+  "author": "tag.td.2@text",
+  "bookList": "class.grid@tag.tr!0",
+  "bookUrl": "tag.td.0@tag.a@href",
+  "coverUrl": "tag.td.0@tag.a@href@js:\r\nvar id = result.match(/\\/(\\d+)\\.?/)[1];\r\n'/files/article/image/'+parseInt(id/1000)+'/'+id+'/'+id+'s.jpg';",
+  "kind": "tag.td.4@text&&\ntag.td.5@text",
+  "lastChapter": "tag.td.1@tag.a@text##百度搜索.*",
+  "name": "tag.td.0@tag.a@text",
+  "wordCount": "tag.td.3@text"
+ },
+ "ruleToc": {
+  "chapterList": "id.list@tag.dd",
+  "chapterName": "tag.a@text",
+  "chapterUrl": "tag.a@href"
+ },
+ "searchUrl": "http://www.iyruan.info/modules/article/search.php?searchkey={{key}}",
+ "weight": 0
+}

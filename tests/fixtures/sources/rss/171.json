@@ -1,0 +1,18 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": "//div[@class=\"xe-card col-sm-4 col-md-3 col-lg-2 \"]",
+  "ruleImage": "//a/div/div[1]/img/@src",
+  "ruleLink": "//a/@href",
+  "ruleTitle": "//a/@title",
+  "singleUrl": false,
+  "sourceGroup": "ai工具集",
+  "sourceIcon": "https://73496.com/wp-content/uploads/2023/03/logo_1.png",
+  "sourceName": "ai导航",
+  "sourceUrl": "https://73496.com/"
+}

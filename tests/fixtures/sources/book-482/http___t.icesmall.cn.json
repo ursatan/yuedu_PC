@@ -1,0 +1,60 @@
+{
+ "bookSourceComment": "",
+ "bookSourceGroup": "出版书源 🏛",
+ "bookSourceName": "🏛世界名著网百度site",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://t.icesmall.cn",
+ "customButton": false,
+ "customOrder": 450,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": false,
+ "eventListener": false,
+ "exploreUrl": "",
+ "header": "",
+ "lastUpdateTime": 1632624680543,
+ "respondTime": 91,
+ "ruleBookInfo": {
+  "author": "h2@text##《.*|大家正在读|[:：]",
+  "coverUrl": ".dirShow img@src",
+  "intro": ".dirShow p@text",
+  "kind": "",
+  "lastChapter": "",
+  "name": "h2@text##.*《|》.*|大家正在读",
+  "tocUrl": "text.本书目录@href",
+  "wordCount": ""
+ },
+ "ruleContent": {
+  "content": "#Content@html##<!--.*-->",
+  "nextContentUrl": "text.下一页@href||text.下一章@href",
+  "replaceRegex": "",
+  "webJs": ""
+ },
+ "ruleExplore": {
+  "author": "",
+  "bookList": "",
+  "bookUrl": "",
+  "coverUrl": "",
+  "intro": "",
+  "kind": "",
+  "lastChapter": "",
+  "name": "",
+  "wordCount": ""
+ },
+ "ruleSearch": {
+  "author": "",
+  "bookList": "tag.article",
+  "bookUrl": "tag.a.0@href\n<js>java.ajax(result)</js>\n##window.location.replace\\(\"([^\"]+)\"\\);##$1###",
+  "coverUrl": "",
+  "intro": "",
+  "name": "h3@text<js>if(result.match(/《.*?》/)){result.replace(/.*《/g,'').replace(/》.*/,'')}else{null}</js>"
+ },
+ "ruleToc": {
+  "chapterList": "div:has(h3) ~ ul li a",
+  "chapterName": "text##.*《.*》.*",
+  "chapterUrl": "href",
+  "nextTocUrl": ""
+ },
+ "searchUrl": "https://m.baidu.com/from=1022705b/s?pn={{page*10-10}}&word={{key}} inurl:wapbookDir site:t.icesmall.cn",
+ "weight": 0
+}

@@ -1,0 +1,44 @@
+{
+ "bookSourceComment": "网站正文故障\n//error:搜索目录失效",
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂,校验失败",
+ "bookSourceName": "⚡📂必去吧楼",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://m.bequ6.info",
+ "customButton": false,
+ "customOrder": 214,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": false,
+ "eventListener": false,
+ "lastUpdateTime": 1784912433169,
+ "respondTime": 1219,
+ "ruleBookInfo": {
+  "author": "text.作者：@text",
+  "coverUrl": ".block_img2@img@src",
+  "intro": ".intro_info@text",
+  "kind": "text.分类：@text&&\ntext.状态：@text&&\ntext.更新：@text",
+  "lastChapter": ".block_txt2@a.-1@text",
+  "name": "h2@text",
+  "tocUrl": "text.查看目录@href"
+ },
+ "ruleContent": {
+  "content": "#nr1@textNodes",
+  "nextContentUrl": "text.下一页@href"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "//*[not(@class='blue')]/text()##\\[.*\\]|\\/",
+  "bookList": ".line",
+  "bookUrl": ".blue@href",
+  "kind": "##\\[(.*)\\]##$1##",
+  "name": ".blue@text"
+ },
+ "ruleToc": {
+  "chapterList": ".chapter li a",
+  "chapterName": "text",
+  "chapterUrl": "href",
+  "nextTocUrl": "option@value||text.下一页@href"
+ },
+ "searchUrl": "/search?searchkey={{key}}",
+ "weight": 0
+}

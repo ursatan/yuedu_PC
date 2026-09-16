@@ -1,0 +1,57 @@
+{
+ "bookSourceComment": "",
+ "bookSourceGroup": "通常书源 📂",
+ "bookSourceName": "📂小说屋",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.xiaoshuo5.com",
+ "customButton": false,
+ "customOrder": 41,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[\n  {\"title\":\"玄幻小说\",\"url\":\"/list1/{{page}}.html\",\"style\":{\"layout_flexGrow\":1}},\n  {\"title\":\"武侠小说\",\"url\":\"/list2/{{page}}.html\",\"style\":{\"layout_flexGrow\":1}},\n  {\"title\":\"都市小说\",\"url\":\"/list3/{{page}}.html\",\"style\":{\"layout_flexGrow\":1}},\n  {\"title\":\"历史小说\",\"url\":\"/list4/{{page}}.html\",\"style\":{\"layout_flexGrow\":1}},\n  {\"title\":\"网游小说\",\"url\":\"/list5/{{page}}.html\",\"style\":{\"layout_flexGrow\":1}},\n  {\"title\":\"科幻小说\",\"url\":\"/list6/{{page}}.html\",\"style\":{\"layout_flexGrow\":1}},\n  {\"title\":\"言情小说\",\"url\":\"/list7/{{page}}.html\",\"style\":{\"layout_flexGrow\":1}},\n  {\"title\":\"其他小说\",\"url\":\"/list8/{{page}}.html\",\"style\":{\"layout_flexGrow\":1}},\n  {\"title\":\"总排行榜\",\"url\":\"/top/all_0_{{page}}.html\",\"style\":{\"layout_flexGrow\":1}},\n  {\"title\":\"完本小说\",\"url\":\"/full/0_{{page}}.html\",\"style\":{\"layout_flexGrow\":1}}\n]",
+ "header": "{\n  \"User-Agent\": \"Mozilla/5.0 (Linux; Android 12; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36\"\n}",
+ "lastUpdateTime": 1784381200000,
+ "respondTime": 201,
+ "ruleBookInfo": {
+  "author": "[property=\"og:novel:author\"]@content",
+  "coverUrl": "[property=\"og:image\"]@content",
+  "intro": "[property=\"og:description\"]@content",
+  "kind": "[property=\"og:novel:category\"]@content&&[property=\"og:novel:status\"]@content",
+  "lastChapter": "[property=\"og:novel:latest_chapter_name\"]@content",
+  "name": "[property=\"og:novel:book_name\"]@content",
+  "tocUrl": "[property=\"og:novel:read_url\"]@content"
+ },
+ "ruleContent": {
+  "content": "article@html",
+  "nextContentUrl": "@js:\nvar nextUrl = String(org.jsoup.Jsoup.parse(result).select('#next1').attr('href'));\nif (nextUrl.indexOf('_') > -1) {\n    nextUrl;\n} else {\n    \"\";\n}",
+  "replaceRegex": "##第\\(\\d+/\\d+\\)页"
+ },
+ "ruleExplore": {
+  "author": ".book_other:contains(作者) span@text||.author a@text||span.update:contains(作者)@text##作者：##",
+  "bookList": ".box.hot .row > div:has(h3)",
+  "bookUrl": "h3 a@href",
+  "coverUrl": "img@src",
+  "kind": "h3 a@text##^\\s*\\[([^\\]]+)\\].*##$1###.book_other:contains(状态)@text",
+  "lastChapter": ".book_other:contains(最新) a@text||.book_other:contains(最新章节) a@text",
+  "name": "h3 a@text##\\[.*\\]##"
+ },
+ "ruleSearch": {
+  "author": ".book_other:contains(作者) a@text",
+  "bookList": ".box.hot .row > div:has(h3)",
+  "bookUrl": "h3 a@href",
+  "coverUrl": "img@src",
+  "kind": "h3 a@text",
+  "lastChapter": ".book_other:contains(最新) a@text",
+  "name": "h3 a@text"
+ },
+ "ruleToc": {
+  "chapterList": ".book_list2 ul li a",
+  "chapterName": "text",
+  "chapterUrl": "href",
+  "nextTocUrl": "@js:\nvar tocUrls = [];\nvar totalText = String(org.jsoup.Jsoup.parse(result).select('.book_list2').prev('h2').text());\nvar totalMatch = totalText.match(/共\\s*(\\d+)\\s*章/);\nif(totalMatch) {\n    var totalChapters = parseInt(totalMatch[1]);\n    var totalPages = Math.ceil(totalChapters / 100);\n    for(var i = 1; i <= totalPages; i++) {\n        tocUrls.push(baseUrl + 'index_' + i + '.html');\n    }\n}\ntocUrls;"
+ },
+ "searchUrl": "/search.php?q={{key}}&p={{page}}",
+ "weight": 10
+}

@@ -1,0 +1,44 @@
+{
+ "bookSourceComment": "by猿神启动\n//error:搜索目录失效,发现失效",
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂,校验失败",
+ "bookSourceName": "⚡📂9559小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.95590.org",
+ "bookUrlPattern": "https://www.95590.org/books/.*",
+ "customButton": false,
+ "customOrder": 58,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "官场小说::/?p={{page}}\n影视小说::/yingshi/?p={{page}}\n文学小说::/wenxue/?p={{page}}\n玄幻小说::/xuanhuan/?p={{page}}\n网络小说::/wangluo/?p={{page}}\n职场小说::/zhichang/?p={{page}}",
+ "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36\"}",
+ "lastUpdateTime": 1782345605158,
+ "respondTime": 1420,
+ "ruleBookInfo": {
+  "intro": "meta[name=description]@content||meta[property=og:description]@content",
+  "name": "h2.entry-title a@text||h1.entry-title a@text||h1.entry-title@text",
+  "tocUrl": "{{baseUrl}}"
+ },
+ "ruleContent": {
+  "content": ".entry-content@html",
+  "nextContentUrl": "a[rel='next']@href"
+ },
+ "ruleExplore": {
+  "bookList": "article.hentry",
+  "bookUrl": "h2.entry-title a@href",
+  "name": "h2.entry-title a@text"
+ },
+ "ruleSearch": {
+  "bookList": "article.hentry",
+  "bookUrl": "h2.entry-title a@href",
+  "name": "h2.entry-title a@text"
+ },
+ "ruleToc": {
+  "chapterList": ".entry-content ul li a",
+  "chapterName": "a@text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "/?s={{key}}",
+ "weight": 0
+}

@@ -1,0 +1,18 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "singleUrl": false,
+  "sourceGroup": "ai工具集",
+  "sourceIcon": "https://www.aigc.cn/wp-content/uploads/2023/04/AIGC-logo-%E9%BB%91-2-2.png",
+  "sourceName": "aigc导航",
+  "sourceUrl": "https://www.aigc.cn/favorites/aiwebnav",
+  "ruleArticles": "//div[@class=\"url-card col-sm-6 col-md-4 col-xl-3 \"]",
+  "ruleLink": "//div/a[1]/@href",
+  "ruleImage": "//div/a[1]/div/div[1]/img/@data-src",
+  "ruleTitle": "//div/a[1]/div/div[2]/div/strong/text()"
+}

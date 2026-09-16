@@ -1,0 +1,46 @@
+{
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+ "bookSourceName": "⚡📂神藏小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://www.swangwx.la",
+ "customButton": false,
+ "customOrder": 88,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "@js:\nvar result = [];\njava.toast(\"🔥正在刷新列表,请稍等！\");\nvar push = (title, url, size) => result.push({\n    \"title\": title,\n    \"url\": url,\n    \"style\": {\n        \"layout_flexGrow\": 1,\n        \"layout_flexBasisPercent\": size\n    }\n});\nvar baseUrl = \"http://www.swangwx.la/sort.html\";\nvar tag = java.ajax(baseUrl);\nif (tag) {\n    var a = org.jsoup.Jsoup.parse(tag).select(\".toplist li a\");\n    push(\"🔥分类小说🔥\", null, 1);\n    for (var i = 0; i < a.length ; i++) {\n        var title = a[i].text();\n        var url = a[i].attr(\"href\");\n        var size = 0.25;\n        title = String(title).replace(/\\s/g, \"\");\n        url = String(url).replace(/\\.html/,'')+`/{{page}}.html`\n        push(title, url, size);\n    }\n} else {\n  java.toast(\"🤔列表刷新失败！！！\");     \n} \nJSON.stringify(result);",
+ "lastUpdateTime": 1787215535277,
+ "respondTime": 195,
+ "ruleBookInfo": {
+  "intro": "id.intro@tag.p.0@text"
+ },
+ "ruleContent": {
+  "content": "<js>\na=src.match(/get\\('(.*?)'/)[1]\nb=source.key+a\nresult=java.ajax(b)\n</js>$.info"
+ },
+ "ruleExplore": {
+  "author": ".a@text",
+  "bookList": ".updatelist li",
+  "bookUrl": "a.1@href",
+  "coverUrl": "a.1@href##.*\\/(\\d+)(\\d{3})##/files/article/image/$1/$1$2/$1$2s.jpg###",
+  "kind": ".n@a.0@text",
+  "lastChapter": ".c@text",
+  "name": "strong@text"
+ },
+ "ruleSearch": {
+  "author": "tag.span.1@tag.a@text",
+  "bookList": "class.librarylist@children",
+  "bookUrl": "tag.span.0@tag.a@href",
+  "coverUrl": "class.pt-ll-l@tag.img@src",
+  "kind": "tag.span.2@tag.a@text",
+  "lastChapter": "class.last.0@tag.a@text",
+  "name": "tag.span.0@tag.a@text"
+ },
+ "ruleToc": {
+  "chapterList": "class.dirlist three clearfix@tag.li@tag.a",
+  "chapterName": "text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "/search.html?searchtype=novelname&searchkey={{key}}",
+ "weight": 0
+}

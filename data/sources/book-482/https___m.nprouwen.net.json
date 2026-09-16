@@ -1,0 +1,55 @@
+{
+ "bookSourceComment": "//error:发现失效",
+ "bookSourceGroup": "特殊书源 🔞,校验失败",
+ "bookSourceName": "🔞️新御宅屋",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://m.nprouwen.net",
+ "customButton": false,
+ "customOrder": 168,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "                                榜   单                                 \n最近更新::/top/lastupdate_{{page}}/\n最新入库::/top/postdate_{{page}}/\n总收藏榜::/top/goodnum_{{page}}/\n总点击榜::/top/allvisit_{{page}}/\n日点击榜::/top/dayvisit_{{page}}/\n周点击榜::/top/weekvisit_{{page}}/\n月点击榜::/top/monthvisit_{{page}}/\n总推荐榜::/top/allvote_{{page}}/\n字数排行::/top/size_{{page}}/\n                                分   类                                  \n校园言情::/sort/1_{{page}}/\n都市言情::/sort/2_{{page}}/\n古代言情::/sort/3_{{page}}/\n#罗曼史 ::/sort/4_{{page}}/\n  耽 美  ::/sort/5_{{page}}/\n  百 合  ::/sort/6_{{page}}/\n  同 人  ::/sort/7_{{page}}/\n奇幻玄幻::/sort/8_{{page}}/\n网游竞技::/sort/9_{{page}}/\n科幻异能::/sort/10_{{page}}/\n恐怖灵异::/sort/11_{{page}}/\n惊悚推理::/sort/12_{{page}}/\n武侠仙侠::/sort/13_{{page}}/\n历史军事::/sort/14_{{page}}/\n穿越重生::/sort/15_{{page}}/\n综合其他::/sort/16_{{page}}/\n  完 本  ::/full/{{page}}/",
+ "lastUpdateTime": 1769592574171,
+ "respondTime": 56003,
+ "ruleBookInfo": {
+  "author": ".tab@tag.p.0@text##.*：",
+  "coverUrl": ".tu@img@src",
+  "intro": ".jj@p@html",
+  "kind": ".tab1@tag.p.0@text&&.tab1@tag.p.1@text##小说",
+  "lastChapter": ".tab@a@text",
+  "name": "tag.h1.0@text##\\_.*",
+  "wordCount": ".tab1@tag.p.2@text"
+ },
+ "ruleContent": {
+  "content": "#novelcontent@textNodes",
+  "replaceRegex": "##分卷阅读.*|.*作者.*"
+ },
+ "ruleExplore": {
+  "author": ".p4@text||.p3 a@text",
+  "bookList": ".tt||.content_link",
+  "bookUrl": "tag.a.1@href",
+  "coverUrl": "class.content_link@tag.p.1@a@href||tag.a.0@href##.*/(\\d+)/(\\d+)/##https://img.nprouwen.net/image/$1/$2/$2s.jpg",
+  "intro": ".p5@text##.*简介.|\\s",
+  "kind": "p@.p2@text&&.p1 a@text##\\[|\\]",
+  "name": "tag.a.1@text##\\_.*",
+  "wordCount": "p@.p3@text"
+ },
+ "ruleSearch": {
+  "author": "tag.a.2@text",
+  "bookList": ".search_list",
+  "bookUrl": "tag.a.0@href",
+  "coverUrl": "class.content_link@tag.p.1@a@href||tag.a.0@href##.*/(\\d+)/(\\d+)/##https://img.nprouwen.net/image/$1/$2/$2s.jpg",
+  "kind": "tag.a.1@text",
+  "name": "tag.a.0@text##\\_.*"
+ },
+ "ruleToc": {
+  "chapterList": "li",
+  "chapterName": "tag.a@text",
+  "chapterUrl": "tag.a@href",
+  "nextTocUrl": "option@value"
+ },
+ "searchUrl": "s.php,{\n  \"charset\": \"gbk\",\n  \"method\": \"POST\",\n  \"body\": \"s={{key}}&type=articlename\"\n}",
+ "weight": 0
+}

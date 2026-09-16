@@ -1,0 +1,17 @@
+{
+  "articleStyle": 0,
+  "customOrder": -10098339,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "header": "{\n    'User-Agent': 'Mozilla/5.0 (Linux; Android 11; Pixel 3 XL Build/RQ3A.211001.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/102.0.4988.0 Mobile Safari/537.36 SearchCraft/3.9.2 (Baidu; P1 11) '\n}",
+  "injectJs": "if(location.href.indexOf('https://passport.csdn.net/signwap')!=-1 || location.href.indexOf('https://passport.gitcode.net/cross')!=-1){localStorage.removeItem('isLogin')};function getCookie(name){var cookies = document.cookie.split(';');for (var i = 0; i < cookies.length; i++) {var cookie = cookies[i].trim();if (cookie.indexOf(name + '=') === 0) {return cookie.substring(name.length + 1);}} return null;}if(getCookie('UserName') && localStorage.getItem('isLogin')!=1){localStorage.setItem('isLogin',1);location.href=`https://blog.csdn.net/${getCookie('UserName')}`};setTimeout(()=>{ if(getCookie('UserName')){if(document.querySelector('.logout')){var para = document.createElement('a');para.setAttribute('href','https://passport.csdn.net/account/logout');para.setAttribute('class','openApp');para.innerHTML='退出';document.querySelector('.openApp').parentNode.replaceChild(para,document.querySelector('.openApp'));}else{var para = document.createElement('a');para.setAttribute('href',`https://blog.csdn.net/${getCookie('UserName')}`);para.setAttribute('class','openApp');para.innerHTML='个人中心';document.querySelector('.openApp').parentNode.replaceChild(para,document.querySelector('.openApp'));}}else{ document.querySelector('.openApp').parentNode.removeChild(document.querySelector('.openApp'));} },300);setTimeout(()=>{document.querySelector('.m_toolbar_left_app_btn').parentNode.removeChild(document.querySelector('.m_toolbar_left_app_btn'));},300);",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "singleUrl": true,
+  "sourceGroup": "csdn",
+  "sourceIcon": "https://g.csdnimg.cn/static/logo/favicon32.ico",
+  "sourceName": "CSDN",
+  "sourceUrl": "https://passport.csdn.net/signwap",
+  "style": ".openApp,.m_toolbar_left_app_btn{display:none !important;}"
+}

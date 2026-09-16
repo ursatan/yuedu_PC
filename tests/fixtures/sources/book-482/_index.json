@@ -1,0 +1,3876 @@
+{
+ "total": 482,
+ "unique": 482,
+ "duplicates": 0,
+ "categories": {
+  "快速书源": 157,
+  "特殊书源": 65,
+  "通常书源": 152,
+  "有声书源": 12,
+  "其它": 15,
+  "漫画书源": 35,
+  "正版/出版书源": 23,
+  "轻文书源": 5,
+  "聚合书源": 7,
+  "下载书源": 11
+ },
+ "withErrorComment": 14,
+ "sources": [
+  {
+   "file": "http___www.hunhun.cc.json",
+   "name": "⚡📂混混小说网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.hunhun.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___b.sis.la.json",
+   "name": "🔞SiS文學網简体",
+   "group": "特殊书源 🔞",
+   "url": "https://b.sis.la",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.pilishuwu.com.json",
+   "name": "📂霹雳书屋",
+   "group": "通常书源 📂",
+   "url": "https://www.pilishuwu.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.tnmm.cc.json",
+   "name": "🔞🎨天脉漫画",
+   "group": "特殊书源 🔞,漫画书源 🎨",
+   "url": "https://www.tnmm.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.3004gg.com_.json",
+   "name": "📷🎨🔞三四娱乐",
+   "group": "图片书源 📷,漫画书源 🎨,特殊书源 🔞",
+   "url": "https://www.3004gg.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___furrynovel.ink.json",
+   "name": "🔞 Linpx",
+   "group": "特殊书源 🔞",
+   "url": "https://furrynovel.ink",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___tingyou.fm.json",
+   "name": "🔊听友M",
+   "group": "有声书源 🔊",
+   "url": "https://tingyou.fm",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.qmao.net.json",
+   "name": "🎬七猫短剧",
+   "group": "影视频源 🎬",
+   "url": "https://www.qmao.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___manhua.zaimanhua.com.json",
+   "name": "🎨再漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://manhua.zaimanhua.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___ts3.txs12.com.json",
+   "name": "⚡📂听小说APP",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://ts3.txs12.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___ocean.shuqireader.com_1.json",
+   "name": "🏷书旗小说",
+   "group": "正版书源 🏷",
+   "url": "https://ocean.shuqireader.com#1",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___nnhm91.com.json",
+   "name": "🎨🔞鸟鸟韩漫",
+   "group": "漫画书源 🎨,特殊书源 🔞",
+   "url": "https://nnhm91.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___book15.net_.json",
+   "name": "📂网阅小说",
+   "group": "通常书源 📂",
+   "url": "https://book15.net/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.bilinovel.net.json",
+   "name": "📘哔哩轻小说",
+   "group": "轻文书源 📘",
+   "url": "https://www.bilinovel.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___api.midureader.com.json",
+   "name": "⚡📂米读小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://api.midureader.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.fushuw.org.json",
+   "name": "⚡📂福书网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://m.fushuw.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.dmx5.cc_.json",
+   "name": "🔞耽美小说",
+   "group": "特殊书源 🔞",
+   "url": "https://www.dmx5.cc/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "________.json",
+   "name": "🏷七猫四合一本地版",
+   "group": "正版书源 🏷",
+   "url": "七猫四合一本地版",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___zh.virtualtaboo.live______.json",
+   "name": "🎬🔞VirtalTaboo直播",
+   "group": "影视频源 🎬,特殊书源 🔞",
+   "url": "https://zh.virtualtaboo.live##吉吉国王",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___s.bailushuyuan.org.json",
+   "name": "📂白鹿书院",
+   "group": "通常书源 📂",
+   "url": "https://s.bailushuyuan.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___cn.zhys.tw.json",
+   "name": "🔑免费小说",
+   "group": "有验证源 🔑",
+   "url": "https://cn.zhys.tw",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___i.weread.qq.com.json",
+   "name": "🏷微信读书二合一本地源",
+   "group": "正版书源 🏷",
+   "url": "https://i.weread.qq.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___app.1001p.com.json",
+   "name": "⚡📂新小书亭",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://app.1001p.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.kalamanhua.com.json",
+   "name": "🎨卡拉漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://www.kalamanhua.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.quanwenyuedu.io_77.json",
+   "name": "⚡📂免费小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.quanwenyuedu.io#77",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___mdcmai4.xyz.json",
+   "name": "🎬🔞麻豆传媒AI",
+   "group": "影视频源 🎬,特殊书源 🔞",
+   "url": "https://mdcmai4.xyz",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.g-mh.org_.json",
+   "name": "🎨G站漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://m.g-mh.org/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "____.json",
+   "name": "📚书山聚合",
+   "group": "聚合书源 📚",
+   "url": "书山聚合",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___download.biqugexsapp.com.json",
+   "name": "⚡📂猫眼看书",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://download.biqugexsapp.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "_____VIP5.0.json",
+   "name": "💸📚大灰狼聚合5.8.20(vip完全版)",
+   "group": "死要钱源 💸,聚合书源 📚",
+   "url": "大灰狼融合VIP5.0",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.jjwxc.net_channel_.json",
+   "name": "🏷晋江文学【阅读版本请用3.6版本及以上】",
+   "group": "正版书源 🏷",
+   "url": "https://m.jjwxc.net/channel/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___hddj.tv.json",
+   "name": "🎬🔞黄豆短剧",
+   "group": "影视频源 🎬,特殊书源 🔞",
+   "url": "https://hddj.tv",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___slash.newlucifer.com.json",
+   "name": "🎭🎬露西弗同人站",
+   "group": "同人书源 🎭,影视频源 🎬",
+   "url": "https://slash.newlucifer.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.17kankan.org_.json",
+   "name": "⚡📂一起看看",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://m.17kankan.org/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___lucifer-club.com.json",
+   "name": "🎭🎬露西弗俱乐部",
+   "group": "同人书源 🎭,影视频源 🎬",
+   "url": "https://lucifer-club.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___higequ.com.json",
+   "name": "🔊Hi歌曲音乐网",
+   "group": "有声书源 🔊",
+   "url": "https://higequ.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___manwapm.cc.json",
+   "name": "🎨漫蛙",
+   "group": "漫画书源 🎨",
+   "url": "https://manwapm.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.shuzhaige.com.json",
+   "name": "📂书斋阁",
+   "group": "通常书源 📂",
+   "url": "https://www.shuzhaige.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.sjks88.com_.json",
+   "name": "📂手机看书",
+   "group": "通常书源 📂",
+   "url": "https://www.sjks88.com#",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.sto66.com.json",
+   "name": "⚡📂思兔阅读",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.sto66.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.xiaoshuo5.com.json",
+   "name": "📂小说屋",
+   "group": "通常书源 📂",
+   "url": "https://www.xiaoshuo5.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___betam.taoyuewenhua.com.json",
+   "name": "⚡📂淘小说书城",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://betam.taoyuewenhua.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.vikbook.com_.json",
+   "name": "📂阅读书屋",
+   "group": "通常书源 📂",
+   "url": "https://www.vikbook.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.po18to.com___.json",
+   "name": "🔞PO18文学",
+   "group": "特殊书源 🔞",
+   "url": "https://www.po18to.com#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.alicesw.com.json",
+   "name": "🌍🔞爱丽丝书屋",
+   "group": "代理书源 🌍,特殊书源 🔞",
+   "url": "https://www.alicesw.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___jmcomicui.net.json",
+   "name": "🎨🔞禁漫天堂",
+   "group": "漫画书源 🎨,特殊书源 🔞",
+   "url": "https://jmcomicui.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.3yt.la_.json",
+   "name": "⚡📂若雨中文",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.3yt.la#",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.sangshixs.com.json",
+   "name": "⚡📂九九藏书",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.sangshixs.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___api.xqjcool.com.json",
+   "name": "⚡📂丁丁小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://api.xqjcool.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.bswtan.com_.json",
+   "name": "⚡📂笔趣阁",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://m.bswtan.com#",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___api.sxwlyhzp.com.json",
+   "name": "⚡📂快手趣阁",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://api.sxwlyhzp.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.zdzn.net.json",
+   "name": "⚡📂笔趣全家桶",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://m.zdzn.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.miaobige.cc.json",
+   "name": "⚡📂笔趣阁",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.miaobige.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.shubang.net.json",
+   "name": "⚡📂双语小说（英）",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.shubang.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.huanmengacg.com___.json",
+   "name": "📘幻梦轻小说",
+   "group": "轻文书源 📘",
+   "url": "https://www.huanmengacg.com#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.yibige.org.json",
+   "name": "📂一笔阁",
+   "group": "通常书源 📂",
+   "url": "https://m.yibige.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.tcmaoxin.org____.json",
+   "name": "⚡📂茂鑫小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.tcmaoxin.org##尐哖",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.95590.org.json",
+   "name": "⚡📂9559小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.95590.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.linovel.net_.json",
+   "name": "📘轻之文库（优+）",
+   "group": "轻文书源 📘",
+   "url": "https://www.linovel.net/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.quexs.biz.json",
+   "name": "⚡📂唔缺小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.quexs.biz",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___yz4.chaoxing.com.json",
+   "name": "🏛古典文学",
+   "group": "出版书源 🏛",
+   "url": "http://yz4.chaoxing.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.wenxue88.com_.json",
+   "name": "📂文学小说",
+   "group": "通常书源 📂",
+   "url": "https://www.wenxue88.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___api.daislou.com_novel.json",
+   "name": "⚡📂盗版顶点",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://api.daislou.com/novel",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___quickapi.biduwenxue.com_.json",
+   "name": "📂灵猫小说",
+   "group": "通常书源 📂",
+   "url": "http://quickapi.biduwenxue.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.dyxs.net.json",
+   "name": "📂第一小说",
+   "group": "通常书源 📂",
+   "url": "http://www.dyxs.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.tuku.cc.json",
+   "name": "🎨图库漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://www.tuku.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.janpn.net_.json",
+   "name": "⚡📂键盘小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.janpn.net/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.xtyxsw.org.json",
+   "name": "📂天悦小说",
+   "group": "通常书源 📂",
+   "url": "https://www.xtyxsw.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___w7w.23fgh.com.json",
+   "name": "⚡📂久久小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://w7w.23fgh.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.shuyinfm.com.json",
+   "name": "🔊书音M",
+   "group": "有声书源 🔊",
+   "url": "https://m.shuyinfm.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___lnovel.tw_.json",
+   "name": "📘轻小说",
+   "group": "轻文书源 📘",
+   "url": "https://lnovel.tw/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.kunnu8.com.json",
+   "name": "📂梦阮读书",
+   "group": "通常书源 📂",
+   "url": "https://www.kunnu8.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.gscenes.com.json",
+   "name": "🎬GScenes短剧",
+   "group": "影视频源 🎬",
+   "url": "https://www.gscenes.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.silukezw.com.json",
+   "name": "⚡📂思路客",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.silukezw.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.wanbenshenzhan.com.json",
+   "name": "📂完本神站（登录）",
+   "group": "通常书源 📂",
+   "url": "https://m.wanbenshenzhan.com",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "http___m.iyruan.info.json",
+   "name": "⚡📂亿软小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://m.iyruan.info",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___x-novel.com.json",
+   "name": "🔞🎨🔊夜读小说（三合一vpn）",
+   "group": "特殊书源 🔞,漫画书源 🎨,有声书源 🔊",
+   "url": "https://x-novel.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "_____2.json",
+   "name": "💸📚光遇聚合(26.8.28)",
+   "group": "死要钱源 💸,聚合书源 📚",
+   "url": "光遇聚合",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___api-bc.wenxueapp.com.json",
+   "name": "⚡📂茄子免费小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://api-bc.wenxueapp.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.xqishuta.org_.json",
+   "name": "⚡📂奇书网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.xqishuta.org/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___manhuafree.com_.json",
+   "name": "🎨吉站漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://manhuafree.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.zhulang.com.json",
+   "name": "⚡📂逐浪小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.zhulang.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.tiandizw.com.json",
+   "name": "📂天地中文",
+   "group": "通常书源 📂",
+   "url": "http://www.tiandizw.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___cn.bzmanga.com.json",
+   "name": "🎨包子漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://cn.bzmanga.com",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "https___m.qidian.com_______.json",
+   "name": "🏷起点(部分可看)",
+   "group": "正版书源 🏷",
+   "url": "https://m.qidian.com##限免部分书",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.wwxsc.com.json",
+   "name": "⚡📂万象书城",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.wwxsc.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.tycqzw.info.json",
+   "name": "⚡📂天域",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.tycqzw.info",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.swangwx.la.json",
+   "name": "⚡📂神藏小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.swangwx.la",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.yssm5.xyz.json",
+   "name": "🔊🔞有声骚麦",
+   "group": "有声书源 🔊,特殊书源 🔞",
+   "url": "https://www.yssm5.xyz",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___ubook.reader.qq.com.json",
+   "name": "⚡📂企鹅阅读",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://ubook.reader.qq.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___qmbook.taoyuewenhua.net_____.json",
+   "name": "📂全免小说",
+   "group": "通常书源 📂",
+   "url": "http://qmbook.taoyuewenhua.net/#@遇知",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.quanben5.com.json",
+   "name": "⚡📂全本小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.quanben5.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___xiaoshuo.uc.cn.json",
+   "name": "📂阿巴小说",
+   "group": "通常书源 📂",
+   "url": "https://xiaoshuo.uc.cn",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.biqu5200.com_.json",
+   "name": "📂笔趣阁小说网",
+   "group": "通常书源 📂",
+   "url": "https://www.biqu5200.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.daomubiji.com.json",
+   "name": "📂盗墓笔记",
+   "group": "通常书源 📂",
+   "url": "http://www.daomubiji.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___app2.motie.com.json",
+   "name": "⚡📂磨铁中文",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://app2.motie.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___onehu.xyz.json",
+   "name": "📂我是盐神",
+   "group": "通常书源 📂",
+   "url": "https://onehu.xyz",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.po18bb.com.json",
+   "name": "🔞️PO脸红心跳",
+   "group": "特殊书源 🔞",
+   "url": "https://m.po18bb.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.81shuku.info.json",
+   "name": "📂八一中文",
+   "group": "通常书源 📂",
+   "url": "http://www.81shuku.info",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.16kbook.net.json",
+   "name": "📂商店小说",
+   "group": "通常书源 📂",
+   "url": "http://www.16kbook.net",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "http___23.224.242.55_.json",
+   "name": "⚡📂森林",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://23.224.242.55/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___kgbook.com.json",
+   "name": "📥苦瓜书盘",
+   "group": "下载书源 📥",
+   "url": "https://kgbook.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___touchlife.cootekservice.com.json",
+   "name": "⚡📂追光阅读",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://touchlife.cootekservice.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___app.shubl.com.json",
+   "name": "🔞书耽",
+   "group": "特殊书源 🔞",
+   "url": "https://app.shubl.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.qishuxia.com.json",
+   "name": "⚡📂奇书网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.qishuxia.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.chamabooks.net.json",
+   "name": "📂茶马小说",
+   "group": "通常书源 📂",
+   "url": "https://www.chamabooks.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___fuciyuanbang.ciyuans.com_.json",
+   "name": "🔊潇社音乐",
+   "group": "有声书源 🔊",
+   "url": "http://fuciyuanbang.ciyuans.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.qiluwx.com.json",
+   "name": "📂齐鲁文学",
+   "group": "通常书源 📂",
+   "url": "https://www.qiluwx.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.yybsw.com___.json",
+   "name": "📂夜伴书屋",
+   "group": "通常书源 📂",
+   "url": "https://www.yybsw.com#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.52shuku.net_.json",
+   "name": "⚡📂5shk",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.52shuku.net/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.azycjd.com_yc1101.json",
+   "name": "⚡📂安之原创",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.azycjd.com#yc1101",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___zhuishushenqi.com.json",
+   "name": "⚡🏷追书神器",
+   "group": "快速书源 ⚡,正版书源 🏷",
+   "url": "https://zhuishushenqi.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___api.huaya.cc.json",
+   "name": "⚡📂画涯爱子",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://api.huaya.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.yoduzw.com.json",
+   "name": "⚡📂有度中文",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.yoduzw.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___api.shaoniandream.com___.json",
+   "name": "⚡📂少年梦阅读",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://api.shaoniandream.com#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.22mt.net.json",
+   "name": "📂墨坛文学",
+   "group": "通常书源 📂",
+   "url": "http://www.22mt.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.qunxs.com_.json",
+   "name": "📂车群小说",
+   "group": "通常书源 📂",
+   "url": "http://www.qunxs.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___danwenku.cc.json",
+   "name": "🔞蛋文库",
+   "group": "特殊书源 🔞",
+   "url": "https://danwenku.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.dongtanxs.com__.json",
+   "name": "⚡📂东滩小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.dongtanxs.com##",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.xs99.org.json",
+   "name": "📂言情小说大全",
+   "group": "通常书源 📂",
+   "url": "https://www.xs99.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___wap.80ge.info_.json",
+   "name": "⚡📂八零小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://wap.80ge.info/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.tadu.com_.json",
+   "name": "🏷塔读文学",
+   "group": "正版书源 🏷",
+   "url": "https://www.tadu.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.yuewen.com___.json",
+   "name": "🏷阅文集团",
+   "group": "正版书源 🏷",
+   "url": "https://www.yuewen.com#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.d9zww.org.json",
+   "name": "📂第九中文网",
+   "group": "通常书源 📂",
+   "url": "https://www.d9zww.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.66story.com.json",
+   "name": "⚡📂66小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.66story.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.qiexs.cc.json",
+   "name": "⚡📂企鹅小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.qiexs.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.yingsx.com.json",
+   "name": "📂小刀阅读",
+   "group": "通常书源 📂",
+   "url": "https://www.yingsx.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.xxsy.net.json",
+   "name": "🏷潇湘书院",
+   "group": "正版书源 🏷",
+   "url": "https://www.xxsy.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___fiction.fengduxiaoshuo.com.json",
+   "name": "⚡📂疯读小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://fiction.fengduxiaoshuo.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___api.jmlldsc.com_____.json",
+   "name": "⚡📂猫眼看书",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://api.jmlldsc.com##@曦灵",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___wechat.idejian.com__.json",
+   "name": "⚡📂得间小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://wechat.idejian.com##",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.readnovel.com.json",
+   "name": "📂小说阅读",
+   "group": "通常书源 📂",
+   "url": "https://www.readnovel.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.banshanren.com_.json",
+   "name": "📂搬山人小说网",
+   "group": "通常书源 📂",
+   "url": "https://www.banshanren.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.deqixs.cc_.json",
+   "name": "⚡📂得奇小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.deqixs.cc/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.biqutsxs.com.json",
+   "name": "⚡📂笔趣阁",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.biqutsxs.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.ayushuwu.com_.json",
+   "name": "🔞新御书屋",
+   "group": "特殊书源 🔞",
+   "url": "https://m.ayushuwu.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___luoxiadushu.com_.json",
+   "name": "⚡📂落霞读书",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://luoxiadushu.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___xn--drdgrjra-xx6n10qjm3s.cartoonav-01.top.json",
+   "name": "🎨🔞H禁漫画",
+   "group": "漫画书源 🎨,特殊书源 🔞",
+   "url": "https://xn--drdgrjra-xx6n10qjm3s.cartoonav-01.top",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.ypppt.com.json",
+   "name": "📥优品文档",
+   "group": "下载书源 📥",
+   "url": "https://www.ypppt.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___cn.bzmgcn.com.json",
+   "name": "🎨包子漫画（优）",
+   "group": "漫画书源 🎨",
+   "url": "https://cn.bzmgcn.com",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "https___xn--vcsx64d.als1010.space.json",
+   "name": "🔞爱丽丝书屋",
+   "group": "特殊书源 🔞",
+   "url": "https://xn--vcsx64d.als1010.space",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.tatays.com_allbook.json",
+   "name": "📂菜小说网",
+   "group": "通常书源 📂",
+   "url": "https://www.tatays.com/allbook",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.xyushuwu5.com.json",
+   "name": "🔞新御书屋",
+   "group": "特殊书源 🔞",
+   "url": "https://www.xyushuwu5.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.powanjuan.cc_.json",
+   "name": "📂破万卷吧",
+   "group": "通常书源 📂",
+   "url": "http://www.powanjuan.cc/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.ik258.net.json",
+   "name": "📂艾克小说网",
+   "group": "通常书源 📂",
+   "url": "http://www.ik258.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___hqqh.cc.json",
+   "name": "🎨七七漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://hqqh.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___reader.browser.miui.com_v2.json",
+   "name": "📂小米阅读",
+   "group": "通常书源 📂",
+   "url": "https://reader.browser.miui.com/v2",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.hongxiu.com.json",
+   "name": "🏷红袖添香",
+   "group": "正版书源 🏷",
+   "url": "https://www.hongxiu.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___api-bc.wtzw.com_____API.json",
+   "name": "🏷七猫[官方]v3.1",
+   "group": "正版书源 🏷",
+   "url": "https://api-bc.wtzw.com#七猫官方API",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___novel.html5.qq.com.json",
+   "name": "🏷QQ浏览器",
+   "group": "正版书源 🏷",
+   "url": "https://novel.html5.qq.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___xapi.xinmanhua.net.json",
+   "name": "🎨新人漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://xapi.xinmanhua.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.cthulhuclub.com.json",
+   "name": "⚡📂克苏鲁公社",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.cthulhuclub.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.esjzone.one_.json",
+   "name": "📂SJZone@zone",
+   "group": "通常书源 📂",
+   "url": "https://www.esjzone.one/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___mm.sfacg.com_.json",
+   "name": "🎨SF漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://mm.sfacg.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.luoxia123.com.json",
+   "name": "⚡📂️落霞小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.luoxia123.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___23.225.142.42.json",
+   "name": "🎬非凡资源网",
+   "group": "影视频源 🎬",
+   "url": "http://23.225.142.42",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___g.hongshu.com_.json",
+   "name": "⚡📂红薯小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://g.hongshu.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.libahao2.com.json",
+   "name": "⚡📂篱笆文学",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://m.libahao2.com",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "https___www.cupfox7.com_.json",
+   "name": "🎬茶杯狐狸",
+   "group": "影视频源 🎬",
+   "url": "https://www.cupfox7.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___23.224.101.30_.json",
+   "name": "🎬量子资源网",
+   "group": "影视频源 🎬",
+   "url": "http://23.224.101.30/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.cuoceng.com_.json",
+   "name": "⚡📂错层小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://m.cuoceng.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.ttwcm.net.json",
+   "name": "📂️笔趣阁移动版",
+   "group": "通常书源 📂",
+   "url": "https://www.ttwcm.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___b.faloo.com_____.json",
+   "name": "🏷飞卢小说",
+   "group": "正版书源 🏷",
+   "url": "https://b.faloo.com#温暖满怀",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.huigre.com.json",
+   "name": "📂灰色小说网",
+   "group": "通常书源 📂",
+   "url": "http://www.huigre.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.lrts.me_.json",
+   "name": "🔊懒人听书",
+   "group": "有声书源 🔊",
+   "url": "https://m.lrts.me/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___tiantangxiangzuoshenzhenwangyou.qwyd.net.json",
+   "name": "📂天堂深圳",
+   "group": "通常书源 📂",
+   "url": "http://tiantangxiangzuoshenzhenwangyou.qwyd.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.ximalaya.com.json",
+   "name": "🔊喜马拉雅",
+   "group": "有声书源 🔊",
+   "url": "https://www.ximalaya.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.nprouwen.net.json",
+   "name": "🔞️新御宅屋",
+   "group": "特殊书源 🔞",
+   "url": "https://m.nprouwen.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.bingfengzw.net.json",
+   "name": "⚡📂爱奇电子书",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://m.bingfengzw.net",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "https___api-bc.zonghengxiaoshuo.com.json",
+   "name": "⚡📂星空小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://api-bc.zonghengxiaoshuo.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.pokanshu.com_.json",
+   "name": "🔞PO5",
+   "group": "特殊书源 🔞",
+   "url": "https://www.pokanshu.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.xdishuge.org.json",
+   "name": "📂️帝书阁",
+   "group": "通常书源 📂",
+   "url": "http://m.xdishuge.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___h5.17k.com.json",
+   "name": "🏷17k小说",
+   "group": "正版书源 🏷",
+   "url": "https://h5.17k.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.dandanwx.com.json",
+   "name": "📂华东看书",
+   "group": "通常书源 📂",
+   "url": "http://www.dandanwx.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___wap.4pan.org.json",
+   "name": "⚡📂永恒小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://wap.4pan.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.dm5.com.json",
+   "name": "🎨漫画小屋",
+   "group": "漫画书源 🎨",
+   "url": "https://m.dm5.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___fapi.fanxxs.com.json",
+   "name": "⚡📂繁星小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://fapi.fanxxs.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.cread.com.json",
+   "name": "⚡📂中文书城",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://m.cread.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.liyuxiangku.org_.json",
+   "name": "📂鲤鱼乡",
+   "group": "通常书源 📂",
+   "url": "https://www.liyuxiangku.org/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___sma.yueyouxs.com_.json",
+   "name": "⚡📂阅友小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://sma.yueyouxs.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.7kbook.com___.json",
+   "name": "📂去看小说",
+   "group": "通常书源 📂",
+   "url": "http://www.7kbook.com#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___api.anwaben.com___.json",
+   "name": "📂顶点小说#6",
+   "group": "通常书源 📂",
+   "url": "http://api.anwaben.com#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___xx.knit.bid_.json",
+   "name": "📷🔞爱妹子",
+   "group": "图片书源 📷,特殊书源 🔞",
+   "url": "https://xx.knit.bid/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.ddyueshv.cc_.json",
+   "name": "⚡📂顶点小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.ddyueshv.cc/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.kuuai.com.json",
+   "name": "📂快读网",
+   "group": "通常书源 📂",
+   "url": "http://www.kuuai.com",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "http___www.8xiaoshuo.net.json",
+   "name": "⚡📂年代小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.8xiaoshuo.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.97k.cc.json",
+   "name": "📂就去看网",
+   "group": "通常书源 📂",
+   "url": "https://www.97k.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.biquge7.xyz___.json",
+   "name": "⚡📂笔趣阁",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.biquge7.xyz#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.yxgxs.org___.json",
+   "name": "📂云霄小说",
+   "group": "通常书源 📂",
+   "url": "http://www.yxgxs.org#🎃",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "Dragon.json",
+   "name": "🏷QB女生",
+   "group": "正版书源 🏷",
+   "url": "Dragon",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.baicaolu.com__.json",
+   "name": "⚡📂百草露小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://m.baicaolu.com##",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___z.303wx.com_.json",
+   "name": "⚡📂33文学",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://z.303wx.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.qq787.com.json",
+   "name": "📂亲亲小说",
+   "group": "通常书源 📂",
+   "url": "http://www.qq787.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.txt80.cc.json",
+   "name": "📥️八零电子",
+   "group": "下载书源 📥",
+   "url": "https://m.txt80.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.liudatxt.la_.json",
+   "name": "⚡📂溜达小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.liudatxt.la/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.sdxs.cc.json",
+   "name": "📂搜读小说",
+   "group": "通常书源 📂",
+   "url": "http://www.sdxs.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___api.rouwenapp.com.json",
+   "name": "🔞肉文",
+   "group": "特殊书源 🔞",
+   "url": "https://api.rouwenapp.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.yjxsw.com.json",
+   "name": "📂永久小说",
+   "group": "通常书源 📂",
+   "url": "http://www.yjxsw.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.jingzhi5.com.json",
+   "name": "⚡📂经致文学",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.jingzhi5.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___hongniuziyuan.com.json",
+   "name": "⚡📂红牛资源",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://hongniuziyuan.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___api.asmr-200.com.json",
+   "name": "🌍🔊🔞asmr",
+   "group": "代理书源 🌍,有声书源 🔊,特殊书源 🔞",
+   "url": "https://api.asmr-200.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___123xiaoqiang.me.json",
+   "name": "📂小强小说网",
+   "group": "通常书源 📂",
+   "url": "http://123xiaoqiang.me",
+   "enabled": false,
+   "hasError": false
+  },
+  {
+   "file": "https___android.goreadnovels.com.json",
+   "name": "⚡📂绿柠小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://android.goreadnovels.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.webtoons.com.json",
+   "name": "⚡📂WebTOONS",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.webtoons.com",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "https___www.yqk.net.json",
+   "name": "📂️言情小说",
+   "group": "通常书源 📂",
+   "url": "https://www.yqk.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.ciweimao.com.json",
+   "name": "🏷📘刺猬猫备用",
+   "group": "正版书源 🏷,轻文书源 📘",
+   "url": "https://www.ciweimao.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___s1.ftn178.com.json",
+   "name": "⚡📂飛天小說",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://s1.ftn178.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___asgportal.kkyd.cn.json",
+   "name": "⚡📂点众阅读",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://asgportal.kkyd.cn",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___vreader.vivo.com.cn_.json",
+   "name": "⚡📂趣悦小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://vreader.vivo.com.cn/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.sjshuku.com.json",
+   "name": "⚡📂手机小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.sjshuku.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.xwenxuem.com.json",
+   "name": "📂女生文学",
+   "group": "通常书源 📂",
+   "url": "http://www.xwenxuem.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.zwduxs.com.json",
+   "name": "⚡📂八一中文网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://m.zwduxs.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.zhonghuashici.com_.json",
+   "name": "📂中华诗词（优+）",
+   "group": "通常书源 📂",
+   "url": "https://m.zhonghuashici.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.bequ6.info.json",
+   "name": "⚡📂必去吧楼",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://m.bequ6.info",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.yanqinggang.com_.json",
+   "name": "📂言情港吧（优）",
+   "group": "通常书源 📂",
+   "url": "https://www.yanqinggang.com#",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.dbxsz.com.json",
+   "name": "📂独步小说",
+   "group": "通常书源 📂",
+   "url": "https://www.dbxsz.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.dtxsw.com.json",
+   "name": "📂大唐小说",
+   "group": "通常书源 📂",
+   "url": "https://www.dtxsw.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.bimidu.com.json",
+   "name": "📂笔迷读",
+   "group": "通常书源 📂",
+   "url": "https://www.bimidu.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.miduxs.com.json",
+   "name": "⚡📂米读小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://m.miduxs.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.biqusk.net.json",
+   "name": "⚡📂笔趣阁gei",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://m.biqusk.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___kakuyomu.jp_.json",
+   "name": "⚡📂风扇枕说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://kakuyomu.jp/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.txt808.cc.json",
+   "name": "📥八零电子书",
+   "group": "下载书源 📥",
+   "url": "https://m.txt808.cc",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "https___www.biquges123.com.json",
+   "name": "📂新笔趣阁",
+   "group": "通常书源 📂",
+   "url": "https://www.biquges123.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.biyingmh.com.json",
+   "name": "🎨必应漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://www.biyingmh.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.suixkan.com_.json",
+   "name": "⚡📂阅友小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://m.suixkan.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___api.ieasou.com.json",
+   "name": "📂宜搜小说（优）",
+   "group": "通常书源 📂",
+   "url": "https://api.ieasou.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.8biquge.com.json",
+   "name": "⚡📂笔趣阁",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.8biquge.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.shuqusk.net.json",
+   "name": "⚡📂思路客",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.shuqusk.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___s30007.zhongyue001.com.json",
+   "name": "⚡📂灯读文学",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://s30007.zhongyue001.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.xlaidudu.la.json",
+   "name": "📂来读读小说",
+   "group": "通常书源 📂",
+   "url": "http://m.xlaidudu.la",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.pksge.la.json",
+   "name": "⚡📂平凡文学",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.pksge.la",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.mxjtedu.com_.json",
+   "name": "⚡📂梦想文学",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.mxjtedu.com/",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "https___www.sxcnw.org.json",
+   "name": "📥伪书香",
+   "group": "下载书源 📥",
+   "url": "https://www.sxcnw.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.qiushu.info.json",
+   "name": "⚡📂求书网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.qiushu.info",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.xbiqugu.la.json",
+   "name": "⚡📂香书小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.xbiqugu.la",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.dybz123.com.json",
+   "name": "📂版主13",
+   "group": "通常书源 📂",
+   "url": "http://m.dybz123.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___wuxianbook.com.json",
+   "name": "⚡📂无限小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://wuxianbook.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___alhs.xyz_.json",
+   "name": "🔞艾利浩斯学院",
+   "group": "特殊书源 🔞",
+   "url": "https://alhs.xyz/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.lcread.com.json",
+   "name": "📂️连城读书",
+   "group": "通常书源 📂",
+   "url": "https://www.lcread.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.xheiyan.org.json",
+   "name": "📂️黑岩",
+   "group": "通常书源 📂",
+   "url": "http://www.xheiyan.org",
+   "enabled": false,
+   "hasError": false
+  },
+  {
+   "file": "https___m.kepub.net.json",
+   "name": "🏷可阅文学",
+   "group": "正版书源 🏷",
+   "url": "https://m.kepub.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.tuzac.com_.json",
+   "name": "📷🔞图宅网-夜明空",
+   "group": "图片书源 📷,特殊书源 🔞",
+   "url": "https://www.tuzac.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.bayiwxw.com_.json",
+   "name": "📂八一中文",
+   "group": "通常书源 📂",
+   "url": "https://www.bayiwxw.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.yydsmh.com_.json",
+   "name": "🎨永远漫画（优）",
+   "group": "漫画书源 🎨",
+   "url": "https://www.yydsmh.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___wap.qiqixs.info.json",
+   "name": "⚡📂手机版平板电子书网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://wap.qiqixs.info",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.ruoxia.com_.json",
+   "name": "⚡📂若夏",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.ruoxia.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.cqzww.com___.json",
+   "name": "📂传奇中文",
+   "group": "通常书源 📂",
+   "url": "http://www.cqzww.com#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.7shuwu.org.json",
+   "name": "📂琦书网啦（魔法）",
+   "group": "通常书源 📂",
+   "url": "https://www.7shuwu.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.kaobei.org_.json",
+   "name": "🎨拷贝漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://www.kaobei.org/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___66shuba.com.json",
+   "name": "📂66书吧",
+   "group": "通常书源 📂",
+   "url": "https://66shuba.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.sdthy.net.json",
+   "name": "⚡📂笔趣全家桶",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://m.sdthy.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.meiyeewk.com.json",
+   "name": "📂美艺言情小说书馆",
+   "group": "通常书源 📂",
+   "url": "http://m.meiyeewk.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.duokan.com.json",
+   "name": "⚡📂多看阅读",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.duokan.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___book4.cc.json",
+   "name": "📚聚合书库（+++）",
+   "group": "聚合书源 📚",
+   "url": "https://book4.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.agedm.org_search_.json",
+   "name": "🎬艾格动漫（优）",
+   "group": "影视频源 🎬",
+   "url": "https://www.agedm.org/search#",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.kadokado.com.tw_.json",
+   "name": "⚡📂角角者",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.kadokado.com.tw/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___comic.mkzcdn.com.json",
+   "name": "🎨武芊漫画（优+）",
+   "group": "漫画书源 🎨",
+   "url": "https://comic.mkzcdn.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.shuhuangxs.com.json",
+   "name": "⚡📂书荒小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.shuhuangxs.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.52shuku123.org.json",
+   "name": "📂无奈书库",
+   "group": "通常书源 📂",
+   "url": "https://www.52shuku123.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___novel.cooks.tw___.json",
+   "name": "📂小说阅读",
+   "group": "通常书源 📂",
+   "url": "https://novel.cooks.tw#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___wap.56pinshu.net.json",
+   "name": "⚡📂56书库",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://wap.56pinshu.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.ailisw.com.json",
+   "name": "🔞爱丽丝书屋",
+   "group": "特殊书源 🔞",
+   "url": "https://m.ailisw.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___fu44.pw.json",
+   "name": "⚡📂逆鳞小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://fu44.pw",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.6mj.com.json",
+   "name": "📂民间故事（优+）",
+   "group": "通常书源 📂",
+   "url": "https://www.6mj.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.fuxsb.cc.json",
+   "name": "🔞腐小说",
+   "group": "特殊书源 🔞",
+   "url": "http://www.fuxsb.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.woo16.vip_.json",
+   "name": "⚡📂心动小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.woo16.vip/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.x2552.com.json",
+   "name": "⚡📂️吾爱文学",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://m.x2552.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.diancang.xyz.json",
+   "name": "⚡📂中华典藏",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.diancang.xyz",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.elkoparts.net_.json",
+   "name": "⚡📂饿狼小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://m.elkoparts.net#",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "http___www.x81zws.com_.json",
+   "name": "⚡📂八一中文网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.x81zws.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.wu55comic.store.json",
+   "name": "🎨🔞污污漫画",
+   "group": "漫画书源 🎨,特殊书源 🔞",
+   "url": "https://www.wu55comic.store",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.xkushu.org.json",
+   "name": "⚡📂三五中文",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.xkushu.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "__________________________________________________________________________________________.json",
+   "name": "📚木里聚合s.11.20[公益正式]",
+   "group": "聚合书源 📚",
+   "url": "项目接口:公益密钥版\n项目作者:木里\n听书修复:小说迷\n搜索优化:小说迷\n我的书架修复:\n关于书源\n新项目正式开坑,书源功能基本上继承上个项目的书源,部分不支持的功能已经删除！能看到的几乎都能用！\n整理时间:2026年5月2日16:30",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.suimeng.la.json",
+   "name": "📂笔趣阁_书友",
+   "group": "通常书源 📂",
+   "url": "https://m.suimeng.la",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.bqgcq.com_.json",
+   "name": "📂冰清阁小说",
+   "group": "通常书源 📂",
+   "url": "http://m.bqgcq.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.ganggou.net_.json",
+   "name": "📂刚够小说网",
+   "group": "通常书源 📂",
+   "url": "https://m.ganggou.net/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.banwenwu.com_.json",
+   "name": "⚡📂爱搬文屋",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.banwenwu.com#",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.qbtr.org.json",
+   "name": "🎭全本同人小说网",
+   "group": "同人书源 🎭",
+   "url": "https://www.qbtr.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.xs63e.com.json",
+   "name": "📂小说路上",
+   "group": "通常书源 📂",
+   "url": "https://m.xs63e.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.powenwu15.com.json",
+   "name": "🔞PO18文学",
+   "group": "特殊书源 🔞",
+   "url": "https://www.powenwu15.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.blxsw.cc___.json",
+   "name": "🔞耽美小说#",
+   "group": "特殊书源 🔞",
+   "url": "https://m.blxsw.cc#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___apk.renrenapi.com.json",
+   "name": "📂人人小说",
+   "group": "通常书源 📂",
+   "url": "https://apk.renrenapi.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.ranwenxs.cc.json",
+   "name": "📂燃文小说(解密版)",
+   "group": "通常书源 📂",
+   "url": "https://m.ranwenxs.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.shucw.net.json",
+   "name": "📂书城",
+   "group": "通常书源 📂",
+   "url": "http://www.shucw.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.badaoge.org.json",
+   "name": "⚡📂笔尖中文",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.badaoge.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.apap.net.json",
+   "name": "⚡📂全本小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.apap.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.aiqu999.com_.json",
+   "name": "📥爱去小说",
+   "group": "下载书源 📥",
+   "url": "https://www.aiqu999.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.dameishuwang.net_.json",
+   "name": "📂大美书网",
+   "group": "通常书源 📂",
+   "url": "https://www.dameishuwang.net/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.rousewu.cc____.json",
+   "name": "🔞肉色屋",
+   "group": "特殊书源 🔞",
+   "url": "https://m.rousewu.cc/#🚀",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___wap.po18cx.com.json",
+   "name": "🔞PO18文学#3",
+   "group": "特殊书源 🔞",
+   "url": "https://wap.po18cx.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.bixiange.top.json",
+   "name": "⚡📂️笔趣阁⁵",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.bixiange.top",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.po18.asia.json",
+   "name": "🔞PO18文学",
+   "group": "特殊书源 🔞",
+   "url": "https://www.po18.asia",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.xinlongge.com.json",
+   "name": "⚡📂新龙小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.xinlongge.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.baowx.com.json",
+   "name": "📂玩文学",
+   "group": "通常书源 📂",
+   "url": "http://www.baowx.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___gateway.kugou.com.json",
+   "name": "📂酷狗小说",
+   "group": "通常书源 📂",
+   "url": "https://gateway.kugou.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___furrynovel.com.json",
+   "name": "🔞兽人小说站",
+   "group": "特殊书源 🔞",
+   "url": "https://furrynovel.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.bookwenxue.com_.json",
+   "name": "⚡📂武道文学",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.bookwenxue.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___api.basusan.com_.json",
+   "name": "⚡📂顶点小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://api.basusan.com#",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___api.book.bookld.com_.json",
+   "name": "📂乐读小说",
+   "group": "通常书源 📂",
+   "url": "http://api.book.bookld.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.ciyuanji.com.json",
+   "name": "📂次元姬子（优）",
+   "group": "通常书源 📂",
+   "url": "https://www.ciyuanji.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___xn--yu725ajisgecom-2z4y408c0i8ffa6452kztvb.jishuge-vip.com.json",
+   "name": "🔞集书阁",
+   "group": "特殊书源 🔞",
+   "url": "https://xn--yu725ajisgecom-2z4y408c0i8ffa6452kztvb.jishuge-vip.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___tw.iyabooks.com.json",
+   "name": "📂爱雅小说网",
+   "group": "通常书源 📂",
+   "url": "https://tw.iyabooks.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___wap.wangshugu.info.json",
+   "name": "⚡📂望书阁网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://wap.wangshugu.info",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.qinkan.net___.json",
+   "name": "📥请看小说",
+   "group": "下载书源 📥",
+   "url": "https://m.qinkan.net#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.36xs.net.json",
+   "name": "🔞36小说网",
+   "group": "特殊书源 🔞",
+   "url": "https://www.36xs.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___api.520diandu.com.json",
+   "name": "🏛名著阅读❶",
+   "group": "出版书源 🏛",
+   "url": "https://api.520diandu.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.xiaobanzhu.com.json",
+   "name": "📂️小版主",
+   "group": "通常书源 📂",
+   "url": "http://m.xiaobanzhu.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___ukuzy.com_.json",
+   "name": "🎬U酷资源",
+   "group": "影视频源 🎬",
+   "url": "https://ukuzy.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___n.cmread.com_r_p_zonghesywap.jsp.json",
+   "name": "⚡📂️咪咕阅读",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://n.cmread.com/r/p/zonghesywap.jsp",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.ndlib.cn.json",
+   "name": "⚡📂移动阅读",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://m.ndlib.cn",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.aishu8.org.json",
+   "name": "⚡📂爱书小说网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.aishu8.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___23.225.143.232.json",
+   "name": "📂零点看书",
+   "group": "通常书源 📂",
+   "url": "http://23.225.143.232",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___re0zero.top.json",
+   "name": "⚡📂rezero",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://re0zero.top",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___115.191.49.140_80_.json",
+   "name": "⚡📂不死神王书城",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://115.191.49.140:80/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___hareading.com.json",
+   "name": "📂悦读小说",
+   "group": "通常书源 📂",
+   "url": "https://hareading.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.liyuxiangall.com____.json",
+   "name": "📂鲤鱼乡",
+   "group": "通常书源 📂",
+   "url": "https://www.liyuxiangall.com/#🚀",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.shfljx.com.json",
+   "name": "⚡📂笔趣阁",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.shfljx.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.ruochenwenxue.com.json",
+   "name": "📂若晨文学",
+   "group": "通常书源 📂",
+   "url": "https://www.ruochenwenxue.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.gongzicp.com.json",
+   "name": "🏷长佩文学",
+   "group": "正版书源 🏷",
+   "url": "https://www.gongzicp.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___cin.onl_.json",
+   "name": "🎨🔞Cin漫",
+   "group": "漫画书源 🎨,特殊书源 🔞",
+   "url": "https://cin.onl/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.aaccoo.com.json",
+   "name": "🔞成人小说网",
+   "group": "特殊书源 🔞",
+   "url": "https://www.aaccoo.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___search.ruochu.com.json",
+   "name": "⚡📂若初文学",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://search.ruochu.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___hentai-cosplay-xxx.com_.json",
+   "name": "📷🔞HentaiCosplay",
+   "group": "图片书源 📷,特殊书源 🔞",
+   "url": "https://hentai-cosplay-xxx.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.zhuishu.com.json",
+   "name": "📂追书网",
+   "group": "通常书源 📂",
+   "url": "https://www.zhuishu.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.dongmanmanhua.cn.json",
+   "name": "🎨咚漫",
+   "group": "漫画书源 🎨",
+   "url": "https://m.dongmanmanhua.cn",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___120.25.175.92_.json",
+   "name": "⚡📂涨姿势",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://120.25.175.92#",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.lofter.com.json",
+   "name": "📂乐乎文章（优）",
+   "group": "通常书源 📂",
+   "url": "https://www.lofter.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.mkzhan.com_Haxc1107.json",
+   "name": "🎨漫客栈",
+   "group": "漫画书源 🎨",
+   "url": "https://www.mkzhan.com#Haxc1107",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___zxcs.zip.json",
+   "name": "📥知轩藏书",
+   "group": "下载书源 📥",
+   "url": "https://zxcs.zip",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.yoyomanga.com.json",
+   "name": "🎨COLA漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://www.yoyomanga.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.royalroad.com_home.json",
+   "name": "📂Royalroad",
+   "group": "通常书源 📂",
+   "url": "https://www.royalroad.com/home",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___silidm.com.json",
+   "name": "🎬电源先生",
+   "group": "影视频源 🎬",
+   "url": "https://silidm.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.haitangsoushu.com.json",
+   "name": "📚海棠搜书/蓝海⊙明月⊙",
+   "group": "聚合书源 📚",
+   "url": "https://www.haitangsoushu.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.quyoulai.net_.json",
+   "name": "📂趣又来吧",
+   "group": "通常书源 📂",
+   "url": "https://m.quyoulai.net/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.alicesw.tw_.json",
+   "name": "🔞爱丽丝书屋",
+   "group": "特殊书源 🔞",
+   "url": "https://www.alicesw.tw/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.itxtbook.net.json",
+   "name": "📂小说之家",
+   "group": "通常书源 📂",
+   "url": "http://www.itxtbook.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___mycomic.com_cn.json",
+   "name": "🎨MY漫画辞晨",
+   "group": "漫画书源 🎨",
+   "url": "https://mycomic.com/cn",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.lingdxsw.com___.json",
+   "name": "📂零点小说#",
+   "group": "通常书源 📂",
+   "url": "https://www.lingdxsw.com#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.samsbook.com.json",
+   "name": "📂神马小说",
+   "group": "通常书源 📂",
+   "url": "http://www.samsbook.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___xgmf.zuanqianyi.com.json",
+   "name": "⚡📂西瓜小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://xgmf.zuanqianyi.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.sswsk.com_.json",
+   "name": "📂圣武书屋",
+   "group": "通常书源 📂",
+   "url": "https://www.sswsk.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.lulushuwu.com.json",
+   "name": "📂露露书屋",
+   "group": "通常书源 📂",
+   "url": "https://m.lulushuwu.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___zh.porn-images-xxx.com.json",
+   "name": "📷🔞AsianPornImage",
+   "group": "图片书源 📷,特殊书源 🔞",
+   "url": "https://zh.porn-images-xxx.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.booksoyes.com.json",
+   "name": "📚海棠搜书蓝海搜书",
+   "group": "聚合书源 📚",
+   "url": "https://www.booksoyes.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.dingdianxiaoshuo.com.json",
+   "name": "📂顶点小说网",
+   "group": "通常书源 📂",
+   "url": "http://www.dingdianxiaoshuo.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.xsabc.com.json",
+   "name": "⚡📂小说ABC",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.xsabc.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.zongheng.com.json",
+   "name": "🏷纵横中文",
+   "group": "正版书源 🏷",
+   "url": "https://www.zongheng.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.kandzww.com.json",
+   "name": "⚡📂️看点中文网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.kandzww.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.iidcr.com.json",
+   "name": "📂稻草人书屋·言璃版",
+   "group": "通常书源 📂",
+   "url": "https://www.iidcr.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.tmwk.cc.json",
+   "name": "📂甜梦文库",
+   "group": "通常书源 📂",
+   "url": "https://www.tmwk.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___api.lfdapengu.com.json",
+   "name": "⚡📂猫眼看书（优++）",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://api.lfdapengu.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.tingroom.com.json",
+   "name": "📂英语资源（英语）",
+   "group": "通常书源 📂",
+   "url": "http://m.tingroom.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___66yy.net.json",
+   "name": "🎬榴莲影视",
+   "group": "影视频源 🎬",
+   "url": "https://66yy.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___chuangshi.qq.com.json",
+   "name": "🏷创世中文网[自写]",
+   "group": "正版书源 🏷",
+   "url": "https://chuangshi.qq.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___api.myweipin.com.json",
+   "name": "⚡📂猫眼看书",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://api.myweipin.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.oneceng.com.json",
+   "name": "⚡📂万层中文",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.oneceng.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___wap.s288.org.json",
+   "name": "🔞爱尚小说网",
+   "group": "特殊书源 🔞",
+   "url": "https://wap.s288.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.ethxs.com.json",
+   "name": "📂以太小说网",
+   "group": "通常书源 📂",
+   "url": "https://m.ethxs.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___51acgs.com.json",
+   "name": "🎨51漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://51acgs.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.jwxs.org.json",
+   "name": "📂精武小说",
+   "group": "通常书源 📂",
+   "url": "https://www.jwxs.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.antbyw.com.json",
+   "name": "🎨漫画搬运（优+）",
+   "group": "漫画书源 🎨",
+   "url": "https://www.antbyw.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.quanben.io.json",
+   "name": "⚡📂全本小说网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.quanben.io",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.pinshulou.com.json",
+   "name": "📂品书楼小说网",
+   "group": "通常书源 📂",
+   "url": "http://www.pinshulou.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.lizhi.fm_.json",
+   "name": "🔊荔枝有声（优）",
+   "group": "有声书源 🔊",
+   "url": "https://m.lizhi.fm/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.kanman.com.json",
+   "name": "🎨看漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://m.kanman.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___lbxjtjs.com_bh.json",
+   "name": "🔞Bi话（可搜索）",
+   "group": "特殊书源 🔞",
+   "url": "https://lbxjtjs.com/bh",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.yswnovel.com.json",
+   "name": "🔞新御书屋",
+   "group": "特殊书源 🔞",
+   "url": "https://m.yswnovel.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.cnnovel.xyz.json",
+   "name": "🔊🔞华语中文",
+   "group": "有声书源 🔊,特殊书源 🔞",
+   "url": "https://www.cnnovel.xyz",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.qf917.com.json",
+   "name": "⚡📂清风小说网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.qf917.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.mangacopy.com_.json",
+   "name": "🎨拷贝漫画（优++）",
+   "group": "漫画书源 🎨",
+   "url": "https://www.mangacopy.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.enjing.net.json",
+   "name": "📥恩京的书房",
+   "group": "下载书源 📥",
+   "url": "https://www.enjing.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___xuejieba2026.com___.json",
+   "name": "📷🔞学姐吧",
+   "group": "图片书源 📷,特殊书源 🔞",
+   "url": "https://xuejieba2026.com/#啊",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___119.45.176.116_5006.json",
+   "name": "⚡📂全本小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://119.45.176.116:5006",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.fbook.net.json",
+   "name": "⚡📂书盟小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.fbook.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.qingting.fm_.json",
+   "name": "🔊蜻蜓M",
+   "group": "有声书源 🔊",
+   "url": "https://m.qingting.fm/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.2kk.la.json",
+   "name": "📂爱看小说",
+   "group": "通常书源 📂",
+   "url": "http://m.2kk.la",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.18mhx.com.json",
+   "name": "🎨🔞18禁漫辞晨",
+   "group": "漫画书源 🎨,特殊书源 🔞",
+   "url": "https://m.18mhx.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.gexingshuo.com___.json",
+   "name": "📂签名诗句",
+   "group": "通常书源 📂",
+   "url": "https://www.gexingshuo.com#一程",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.pingshu365.com.json",
+   "name": "🔊天天评书",
+   "group": "有声书源 🔊",
+   "url": "http://www.pingshu365.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___ac.qq.com.json",
+   "name": "🏷🎨腾讯漫画",
+   "group": "正版书源 🏷,漫画书源 🎨",
+   "url": "https://ac.qq.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.guoman8.cc.json",
+   "name": "🎨国漫吧",
+   "group": "漫画书源 🎨",
+   "url": "http://www.guoman8.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___yanyan.life_.json",
+   "name": "🔞爱腐文",
+   "group": "特殊书源 🔞",
+   "url": "https://yanyan.life/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.sougou.work.json",
+   "name": "🔞PO18全本(移动屏蔽)",
+   "group": "特殊书源 🔞",
+   "url": "https://www.sougou.work",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___yunqi.qq.com.json",
+   "name": "⚡📂云起书院",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://yunqi.qq.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.bbqqgg.com.json",
+   "name": "🔞笔趣阁成人版",
+   "group": "特殊书源 🔞",
+   "url": "https://www.bbqqgg.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.1616ys.com.json",
+   "name": "📂一流书院",
+   "group": "通常书源 📂",
+   "url": "http://www.1616ys.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.yingyuxiaoshuo.com.json",
+   "name": "⚡📂英文小说（英）",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.yingyuxiaoshuo.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.52dzxy.com.json",
+   "name": "📂过期杂志",
+   "group": "通常书源 📂",
+   "url": "https://www.52dzxy.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___fqbook.cc.json",
+   "name": "🔞疯情书库",
+   "group": "特殊书源 🔞",
+   "url": "https://fqbook.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___api-cdn.kaimanhua.com_.json",
+   "name": "🎨全免漫画（优）",
+   "group": "漫画书源 🎨",
+   "url": "https://api-cdn.kaimanhua.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.eyxsw.com.json",
+   "name": "📂眼小说网",
+   "group": "通常书源 📂",
+   "url": "http://www.eyxsw.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___ting55.com_.json",
+   "name": "🔊恋听网吧",
+   "group": "有声书源 🔊",
+   "url": "https://ting55.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___book.eayue.com.json",
+   "name": "📂神魔",
+   "group": "通常书源 📂",
+   "url": "https://book.eayue.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.feishuwx.la.json",
+   "name": "⚡📂奇塔小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.feishuwx.la",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "https___www.didimh.com.json",
+   "name": "🎨滴滴漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://www.didimh.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___appi.kuwo.cn.json",
+   "name": "⚡📂酷我小说[api]",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://appi.kuwo.cn",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.kuaikanmanhua.com_.json",
+   "name": "🎨快看漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://m.kuaikanmanhua.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.9191net.com___.json",
+   "name": "⚡📂久久小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://m.9191net.com#🎃",
+   "enabled": true,
+   "hasError": true
+  },
+  {
+   "file": "https___app.cddaoyue.cn.json",
+   "name": "⚡📂️独阅读网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://app.cddaoyue.cn",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___api.longchunbajiao.com_.json",
+   "name": "⚡📂笔趣阁",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://api.longchunbajiao.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.mhkami.com.json",
+   "name": "🎨漫神",
+   "group": "漫画书源 🎨",
+   "url": "https://m.mhkami.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.piaotianwxz.com.json",
+   "name": "⚡📂飘天文学",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://m.piaotianwxz.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.zymk.cn_.json",
+   "name": "🎨知音漫客",
+   "group": "漫画书源 🎨",
+   "url": "https://m.zymk.cn/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___manhwa18.cc_.json",
+   "name": "🔞MANHUA18",
+   "group": "特殊书源 🔞",
+   "url": "https://manhwa18.cc/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___nlzq.one.json",
+   "name": "📥AO3-3",
+   "group": "下载书源 📥",
+   "url": "https://nlzq.one",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.hbpas.org.json",
+   "name": "📂️挥笔书屋",
+   "group": "通常书源 📂",
+   "url": "http://m.hbpas.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___wap.99wx.info_.json",
+   "name": "📂鸟书网",
+   "group": "通常书源 📂",
+   "url": "http://wap.99wx.info/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.aikanxs.cc_.json",
+   "name": "📂爱看小说网",
+   "group": "通常书源 📂",
+   "url": "https://m.aikanxs.cc/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.qbmfxs.com.json",
+   "name": "⚡📂全本免费小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.qbmfxs.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.99sy.net.json",
+   "name": "📂久久书院",
+   "group": "通常书源 📂",
+   "url": "http://www.99sy.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.23zw.org.json",
+   "name": "📂傲世中文网",
+   "group": "通常书源 📂",
+   "url": "http://www.23zw.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.kanshuw.com.json",
+   "name": "📂看书",
+   "group": "通常书源 📂",
+   "url": "https://www.kanshuw.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.zhkanshu.com_.json",
+   "name": "📂八一中文网『移动屏蔽』",
+   "group": "通常书源 📂",
+   "url": "http://www.zhkanshu.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.ailewx.com___.json",
+   "name": "⚡📂爱乐文学",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.ailewx.com#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.kushuge.com.json",
+   "name": "📂酷书阁",
+   "group": "通常书源 📂",
+   "url": "https://www.kushuge.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.d9cn.cc.json",
+   "name": "⚡📂第九中文",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.d9cn.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.xxtxt.com.json",
+   "name": "📂星星小说",
+   "group": "通常书源 📂",
+   "url": "http://www.xxtxt.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.favcomic.com_.json",
+   "name": "🎨🔞喜漫漫画",
+   "group": "漫画书源 🎨,特殊书源 🔞",
+   "url": "https://www.favcomic.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.smepc.com.json",
+   "name": "📂笔趣阁zdzn",
+   "group": "通常书源 📂",
+   "url": "https://www.smepc.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.yushuwx.com___.json",
+   "name": "🔞新御书屋#3",
+   "group": "特殊书源 🔞",
+   "url": "https://www.yushuwx.com#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.ku1373.cc.json",
+   "name": "📷🔞美女图片网",
+   "group": "图片书源 📷,特殊书源 🔞",
+   "url": "https://m.ku1373.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___myself-bbs.com.json",
+   "name": "🎬盗随动漫（优+）",
+   "group": "影视频源 🎬",
+   "url": "https://myself-bbs.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.hzcjn.com.json",
+   "name": "📂新落秋",
+   "group": "通常书源 📂",
+   "url": "https://www.hzcjn.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.156zwcc.cc.json",
+   "name": "📂基本中文",
+   "group": "通常书源 📂",
+   "url": "https://www.156zwcc.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.ccrip.com____Mengteen.json",
+   "name": "🔞🎨漫小肆韓漫",
+   "group": "特殊书源 🔞,漫画书源 🎨",
+   "url": "https://www.ccrip.com/##@Mengteen",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.fnshu.cc.json",
+   "name": "📂墨坛文学(感谢)",
+   "group": "通常书源 📂",
+   "url": "https://www.fnshu.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.lwshuku.org.json",
+   "name": "📂️乐文小说",
+   "group": "通常书源 📂",
+   "url": "http://www.lwshuku.org",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.zongcaixiaoshuow.com_.json",
+   "name": "📂总裁小说",
+   "group": "通常书源 📂",
+   "url": "https://www.zongcaixiaoshuow.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.aliwx.com.cn.json",
+   "name": "📂阿里文学",
+   "group": "通常书源 📂",
+   "url": "https://www.aliwx.com.cn",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.scirym.club.json",
+   "name": "📂米国度备用",
+   "group": "通常书源 📂",
+   "url": "https://m.scirym.club",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.seying.cc_.json",
+   "name": "📂无影小说网",
+   "group": "通常书源 📂",
+   "url": "https://www.seying.cc/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___meitulu.me_.json",
+   "name": "📷🔞美图网",
+   "group": "图片书源 📷,特殊书源 🔞",
+   "url": "https://meitulu.me/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.miduwx.com.json",
+   "name": "📂米读",
+   "group": "通常书源 📂",
+   "url": "http://m.miduwx.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.biqumh.com.json",
+   "name": "🎨笔趣漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://www.biqumh.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.qbxsw.com_.json",
+   "name": "⚡📂全本小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://m.qbxsw.com#",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___wuxianxs123.com.json",
+   "name": "⚡📂无限小说网13",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://wuxianxs123.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___cn.baozimhcn.com.json",
+   "name": "🎨包子漫画（优）",
+   "group": "漫画书源 🎨",
+   "url": "https://cn.baozimhcn.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.38xs.com.json",
+   "name": "📂三八小说",
+   "group": "通常书源 📂",
+   "url": "https://www.38xs.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.xyushuwu7.com.json",
+   "name": "🔞新御书屋",
+   "group": "特殊书源 🔞",
+   "url": "https://m.xyushuwu7.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.biqusan.com_.json",
+   "name": "⚡📂笔趣阁",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.biqusan.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.duixs.com_.json",
+   "name": "📂对小说-夜明空",
+   "group": "通常书源 📂",
+   "url": "http://www.duixs.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.shuww.com.json",
+   "name": "📂书文小说",
+   "group": "通常书源 📂",
+   "url": "https://www.shuww.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.xquanben.net.json",
+   "name": "📂新书本网",
+   "group": "通常书源 📂",
+   "url": "http://www.xquanben.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.whzh-xs.cc.json",
+   "name": "📂笔趣阁11（发现）",
+   "group": "通常书源 📂",
+   "url": "https://www.whzh-xs.cc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.laimanhua.org_.json",
+   "name": "🎨来漫画",
+   "group": "漫画书源 🎨",
+   "url": "https://m.laimanhua.org/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___t.icesmall.cn.json",
+   "name": "🏛世界名著网百度site",
+   "group": "出版书源 🏛",
+   "url": "http://t.icesmall.cn",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___lgqm.huijiwiki.com.json",
+   "name": "📂灰机小说",
+   "group": "通常书源 📂",
+   "url": "https://lgqm.huijiwiki.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.kyxsw.info.json",
+   "name": "⚡📂️快眼小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.kyxsw.info",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___xiaojiejie.me_.json",
+   "name": "📷🔞小姐姐写真",
+   "group": "图片书源 📷,特殊书源 🔞",
+   "url": "https://xiaojiejie.me/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.yunxuange.cc_.json",
+   "name": "⚡📂云轩阁小说网",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.yunxuange.cc/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.patternrecognition.cn.json",
+   "name": "🎨178漫画网-幕惜",
+   "group": "漫画书源 🎨",
+   "url": "https://www.patternrecognition.cn",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.biquge365.net_.json",
+   "name": "⚡📂笔趣阁",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://m.biquge365.net#",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.terry-haass.com.json",
+   "name": "⚡📂顶点小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://m.terry-haass.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.huarenv5.com.json",
+   "name": "⚡📂华人论坛（须登陆）存档",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.huarenv5.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.nunubook.com.json",
+   "name": "⚡📂努努书坊",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://www.nunubook.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.freexiaoshuo.com_.json",
+   "name": "📥次元小说（下载）",
+   "group": "下载书源 📥",
+   "url": "http://www.freexiaoshuo.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.4020xs.com.json",
+   "name": "⚡📂4电子书",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://m.4020xs.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.hongyue8.co_.json",
+   "name": "📂去读读小说网",
+   "group": "通常书源 📂",
+   "url": "http://www.hongyue8.co/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.czhiyao.com.json",
+   "name": "📂知妖-中国妖怪百集",
+   "group": "通常书源 📂",
+   "url": "https://www.czhiyao.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___wap.zwkan.cc___.json",
+   "name": "📂中文看",
+   "group": "通常书源 📂",
+   "url": "http://wap.zwkan.cc#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.shuku520.net.json",
+   "name": "📂5书库",
+   "group": "通常书源 📂",
+   "url": "http://www.shuku520.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.aikushuge.com.json",
+   "name": "⚡📂大帝小书库",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "http://www.aikushuge.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.ygzww.com___.json",
+   "name": "📂阳光中文网",
+   "group": "通常书源 📂",
+   "url": "http://www.ygzww.com#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.taozitxt.net____.json",
+   "name": "📂桃子小说",
+   "group": "通常书源 📂",
+   "url": "http://www.taozitxt.net/#喜静",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___m.liehuozw.com.json",
+   "name": "🔞烈火中文",
+   "group": "特殊书源 🔞",
+   "url": "https://m.liehuozw.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___novelapi.baidu.com.json",
+   "name": "🏷百度小说",
+   "group": "正版书源 🏷",
+   "url": "https://novelapi.baidu.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___api.wanshu.com.json",
+   "name": "📂️绾书文学",
+   "group": "通常书源 📂",
+   "url": "https://api.wanshu.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.yuesewen.com.json",
+   "name": "🔞月色书屋",
+   "group": "特殊书源 🔞",
+   "url": "https://www.yuesewen.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.zzdushu.com___.json",
+   "name": "📂滋滋读书",
+   "group": "通常书源 📂",
+   "url": "http://www.zzdushu.com#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___m.xvipxs.net.json",
+   "name": "📂VIP中文",
+   "group": "通常书源 📂",
+   "url": "http://m.xvipxs.net",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___api.midukanshu.com.json",
+   "name": "⚡📂米读看书",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://api.midukanshu.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___ao3mirror.com.json",
+   "name": "📂AO3镜像网站",
+   "group": "通常书源 📂",
+   "url": "https://ao3mirror.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.tshu8.com.json",
+   "name": "📂天书小说网",
+   "group": "通常书源 📂",
+   "url": "http://www.tshu8.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.lsds.cn__yc.json",
+   "name": "📂连尚读书",
+   "group": "通常书源 📂",
+   "url": "http://www.lsds.cn#♤yc",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "http___www.xbiquta.info.json",
+   "name": "📂炫书网",
+   "group": "通常书源 📂",
+   "url": "http://www.xbiquta.info",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___wap.pan8.org___.json",
+   "name": "⚡📂超凡小说",
+   "group": "快速书源 ⚡,通常书源 📂",
+   "url": "https://wap.pan8.org#🎃",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.xiangtxsw.com.json",
+   "name": "📂乡土小说",
+   "group": "通常书源 📂",
+   "url": "https://www.xiangtxsw.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___qbtr.me.json",
+   "name": "🎭全本同人小说",
+   "group": "同人书源 🎭",
+   "url": "https://qbtr.me",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.missevan.com.json",
+   "name": "🔊猫耳听书",
+   "group": "有声书源 🔊",
+   "url": "https://www.missevan.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___book.sfacg.com.json",
+   "name": "📘SF轻小说",
+   "group": "轻文书源 📘",
+   "url": "https://book.sfacg.com",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___so.itingwa.com_.json",
+   "name": "🔊听蛙音乐",
+   "group": "有声书源 🔊",
+   "url": "https://so.itingwa.com/",
+   "enabled": true,
+   "hasError": false
+  },
+  {
+   "file": "https___www.446m.com_.json",
+   "name": "📷🔞萌图社",
+   "group": "图片书源 📷,特殊书源 🔞",
+   "url": "https://www.446m.com/",
+   "enabled": true,
+   "hasError": false
+  }
+ ]
+}

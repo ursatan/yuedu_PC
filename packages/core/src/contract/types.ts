@@ -1,0 +1,327 @@
+/**
+ * 统一数据模型
+ *
+ * 【这是整个项目最重要的一层】
+ * 上层（Web 页面 / 服务端接口）只认这里的类型，完全不知道底层是 Legado 还是 MacCMS。
+ * 新增引擎时，只要把它的产出转成这些类型，前端一行代码都不用改。
+ *
+ * kind 的取值直接对齐 Legado BookSourceType:
+ *   0=文本 1=音频 2=图片 3=文件 4=视频
+ * 注意：Legado 书源本身就能产出 video，所以这个统一模型不是硬凑的抽象。
+ */
+
+/** 引擎支持的动作 */
+export type EngineAction =
+  | 'home' // 首页 / 发现
+  | 'category' // 分类筛选
+  | 'search' // 搜索
+  | 'detail' // 详情（书籍信息 / 目录 / 影视详情）
+  | 'content' // 正文
+  | 'play' // 播放地址解析
+  | 'login'; // 源登录（loginUrl / loginUi）
+
+/** 管道阶段 —— 出错时用来定位「死在哪一步」 */
+export type PipelineStage =
+  | 'validate' // 校验配置
+  | 'preScript' // 前置脚本（Legado 的 header/jsLib 求值）
+  | 'request' // 发请求
+  | 'parse' // 解析列表 / 详情
+  | 'clean' // 字段清洗（## / 替换规则）
+  | 'paginate' // 分页
+  | 'normalize'; // 归一化成 UnifiedItem
+
+/** 统一请求 —— 所有引擎收的参数长得一模一样 */
+export interface UnifiedRequest {
+  action: EngineAction;
+  keyword?: string; // search 用
+  page?: number; // 从 1 开始
+  filters?: Record<string, string>; // category 用（分类/地区/年份...）
+  id?: string; // detail / content / play 用
+  extra?: Record<string, unknown>; // 引擎私有透传
+  /**
+   * loginUi 按钮动作（Legado `SourceLoginDialog.handleButtonClick`）：
+   * 点击 loginUi 里的 button/toggle 行时，引擎执行 `loginJs + '\n' + loginAction`
+   * （bindings 含 `result` = 登录信息 map、`source`、`java`）。
+   * 若 action 是绝对 URL，前端应直接打开页面而不是回传（对齐 `openUrl(action)`）。
+   */
+  loginAction?: string;
+}
+
+/** 前端渲染用的版式标识 —— 新增引擎不改 UI 的关键 */
+export type ItemLayout = 'grid-card' | 'wide-card' | 'text-row';
+
+/**
+ * 源的启用状态（总开关 + 搜索 + 发现）。
+ * 用于「每个源都可独立启用/禁用、启用搜索/禁用搜索、启用发现/禁用发现」。
+ *
+ * 设计要点：
+ * - 默认全开（enabled/searchEnabled/exploreEnabled 缺省均视为 true），
+ *   这样旧源 / 导入源无需逐个字段也能正常工作。
+ * - 这是「源管理状态」，不是源解析规则本身；Web 导入/编辑时由用户自主修改并持久化。
+ * - 引擎层做防御性短路（被禁用时返回空结果），facade 层做主拦截（完全不调度被禁源）。
+ */
+export interface SourceState {
+  /** 总开关，默认 true */
+  enabled?: boolean;
+  /** 是否启用搜索，默认 true */
+  searchEnabled?: boolean;
+  /** 是否启用发现（home / category），默认 true */
+  exploreEnabled?: boolean;
+}
+
+/** 把任意 SourceState（含 undefined）归一成确定性布尔，缺省全 true */
+export function resolveSourceState(s?: SourceState | null): Required<SourceState> {
+  return {
+    enabled: s?.enabled !== false,
+    searchEnabled: s?.searchEnabled !== false,
+    exploreEnabled: s?.exploreEnabled !== false,
+  };
+}
+
+/** 统一列表项 —— 小说 / 影视 / 文章共用一套 */
+export interface UnifiedItem {
+  id: string;
+  kind: 'book' | 'video' | 'article' | 'audio' | 'image' | 'file';
+  title: string;
+  cover?: string;
+  subtitle?: string; // 作者 / 备注 / 更新至
+  summary?: string; // 简介
+  tags?: string[];
+  layout: ItemLayout;
+
+  /**
+   * 传给下一阶段的最小上下文（引擎私有）。
+   * 例如 Legado 的书籍详情页 URL、MacCMS 的 vod_id。
+   * 前端不用管里面是什么，原样回传即可。
+   */
+  payload: unknown;
+
+  raw?: unknown; // 原始条目，仅调试面板用
+}
+
+/** 筛选器（分类栏） */
+export interface FilterOption {
+  name: string;
+  value: string;
+  /**
+   * 分组标题（Legado exploreKinds 里 url 为空 / type:"text" 的项，如「地区」大标题）：
+   * 只做展示，点击无意义。
+   */
+  header?: boolean;
+  /** 交互类型（Legado ExploreKind.type）：url / text / button / toggle / select。
+   *  非 url 项由 UI 渲染成控件，其当前值经 `EXPLORE_INPUT_KEY` 回传（见下）。 */
+  kind?: string;
+  /**
+   * Legado FlexChildStyle 子集（Android flexbox → Web 列宽/占位）：
+   * layout_flexBasisPercent=1 → 整行；0.25 → 一行 4 个；0.5 → 一行 2 个。
+   */
+  layout?: { flexGrow?: number; flexBasisPercent?: number };
+  /** toggle / select 的候选值（Legado ExploreKind.chars）——点一次换下一个 */
+  chars?: string[];
+  /** 初始值（Legado ExploreKind.default）；UI 未选过时用它将输入态播种进引擎 */
+  default?: string;
+  /** button 的点击动作脚本（Legado ExploreKind.action，如 java.searchBook(...) / java.refreshExplore()） */
+  action?: string;
+}
+
+/**
+ * 发现页「交互输入态」在请求里的键名（Legado `infoMap` 的等价物）。
+ *
+ * 语义：`req.filters[EXPLORE_INPUT_KEY]` = JSON 字符串形式的 `{ [控件名]: 值 }`，
+ * 引擎按**源**持久化，并在下一次求值 `exploreUrl` 脚本时作为 `infoMap` 绑定注入
+ * （对齐 Legado `exploreInfoMapList[bookSourceUrl]` + `SourceExploreAdapter` 的
+ * `infoMap[title] = value` 写回 + `AnalyzeUrl` 的 `bindings["infoMap"]`）。
+ *
+ * 例：`{ explore: '/list-3/{{page}}.html', $input: '{"频道":"男生频道"}' }`
+ */
+export const EXPLORE_INPUT_KEY = '$input';
+
+/**
+ * 登录信息（Legado `BaseSource.putLoginInfo`）：`loginUi` 表单里的 text/password 值，
+ * 或登录脚本通过 `source.putLoginInfo(...)` 写入。按源持久化。
+ * 引擎把它作为 `ctx.loginInfo` 注入，`source.getLoginInfoMap()` 读它。
+ */
+export const LOGIN_INFO_PREFIX = 'login-info:';
+
+/**
+ * 登录头（Legado `BaseSource.putLoginHeader`）：登录脚本写入的请求头 JSON（常含 `Cookie`）。
+ * 按源持久化；后续**所有**请求自动带上（对齐 `getHeaderMap(hasLoginHeader = true)`）。
+ */
+export const LOGIN_HEADER_PREFIX = 'login-header:';
+
+/**
+ * 发现页「交互动作」在请求里的键名（Legado `ExploreKind.action` 的等价物）。
+ *
+ * 语义：`req.filters[EXPLORE_ACTION_KEY]` = 本次交互控件对应的 action 脚本；
+ * 引擎在合并 `$input` 之后、重跑 `exploreUrl` 脚本之前执行它（bindings 含 `infoMap`）。
+ *
+ * 为什么必须有这一步：Legado `ExploreAdapter` 里 select/toggle 改变值后会执行
+ * `kind.action`（如七猫的 `选择分组` 控件用一段 IIFE 依据分组重算 infoMap），
+ * 不执行 action 的话「切换分组后分类/标签列表不变」。
+ */
+export const EXPLORE_ACTION_KEY = '$action';
+export interface FilterGroup {
+  name: string; // 「分类」「地区」「年份」
+  key: string; // 提交时放到 req.filters[key]
+  options: FilterOption[];
+}
+
+/** 统一列表结果 */
+export interface UnifiedListResult {
+  items: UnifiedItem[];
+  page: {
+    page: number;
+    pageCount: number; // 总页数，未知填 0
+    total: number; // 总数，未知填 0
+    hasMore: boolean;
+  };
+  filters?: FilterGroup[];
+  /**
+   * 结果为空时「为什么空」的线索（站点返回的短文本/状态文案）。
+   * 例：七猫 API 返回 `{"Status":"Unauthorized"}` → 前端显示「站点返回：…」，
+   * 让用户能区分「源失效/需登录」和「解析规则不匹配」，而不是看一个静默空卡片。
+   */
+  hint?: string;
+}
+
+/** 详情结果 */
+export interface UnifiedDetail {
+  id: string;
+  kind: UnifiedItem['kind'];
+  title: string;
+  cover?: string;
+  subtitle?: string;
+  summary?: string;
+  tags?: string[];
+  meta?: Record<string, string>; // 作者/状态/字数/导演/主演...
+  /** 目录（小说章节 / 剧集列表） */
+  chapters?: UnifiedChapter[];
+  /** 封面声明了二次解密规则（Legado coverDecodeJs）→ 前端走服务端代理拉封面 */
+  coverDecode?: boolean;
+  raw?: unknown;
+}
+
+export interface UnifiedChapter {
+  title: string;
+  /** 传给 content 用的标识，引擎私有 */
+  payload: unknown;
+  order?: number;
+  /**
+   * 卷标题行（对齐 Legado BookChapter.isVolume / TocRule.isVolume）。
+   * 卷没有正文页，UI 应作为分节标题展示且不可点击；引擎对卷章节直接返回空内容、不发请求。
+   */
+  isVolume?: boolean;
+  /** VIP 章节（TocRule.isVip） */
+  isVip?: boolean;
+  /** 付费章节（TocRule.isPay） */
+  isPay?: boolean;
+  /** 章节备注原文（TocRule.updateTime：更新时间 / 字数等，对齐 Legado BookChapter.tag） */
+  tag?: string;
+}
+
+/** 正文结果 */
+export interface UnifiedContent {
+  title?: string;
+  /** 段落数组。图片/漫画类型时，每段是一个图片 URL */
+  paragraphs: string[];
+  /** 下一页的 payload，没有则为空（表示已到最后一页） */
+  nextPayload?: unknown;
+  /**
+   * 副内容（对齐 Legado ContentRule.subContent）：歌词 / 弹幕 / 追加正文。
+   * 音频类源通常是歌词，视频类是弹幕，文本类已在引擎里拼接到 paragraphs 之后。
+   */
+  subContent?: string;
+  /**
+   * 图片展示样式（对齐 Legado ContentRule.imageStyle / Book.imgStyle*，ReadBook.kt:491-496）：
+   * FULL = 整宽连续（图片类源空白时默认）· SINGLE = 单图逐屏 · TEXT = 用 [图] 占位不加载 · DEFAULT = 跟随用户设置
+   */
+  imageStyle?: 'DEFAULT' | 'FULL' | 'TEXT' | 'SINGLE';
+  /**
+   * 该源的图片声明了二次解密规则（Legado ContentRule.imageDecode）。
+   * 浏览器无法执行源 JS → 前端必须走服务端 `/api/proxy?u=…&sid=…` 拉图（服务端解密后再回传）。
+   */
+  imageDecode?: boolean;
+  /** 媒体源（音频/视频/文件类书源）：章节即一个可播放/下载的直链 */
+  media?: {
+    url: string;
+    /** 需要透传给播放器的请求头（防盗链 Referer 等，来自规则的 url,{options}） */
+    headers?: Record<string, string>;
+    /**
+     * 媒体格式（对齐 `inferPlayFormat`）：交给前端选择播放器内核。
+     * - `audio` → 音频播放器
+     * - `mp4` / `m3u8` → 视频播放器
+     * - `unknown` → 未知，前端按直链兜底
+     */
+    format?: 'm3u8' | 'mp4' | 'audio' | 'unknown';
+  };
+}
+
+/** 播放结果（影视） */
+/**
+ * 登录结果（Legado BaseSource.login() / loginUrl / loginUi 的归一产物）
+ *
+ * 源有三类登录形态，这里统一收口：
+ *   - 纯 URL / JSON 配置 → `action: 'browser'`，由桌面端打开登录窗收集 Cookie
+ *   - 纯 HTTP 的 JS（java.post/cookie 等）→ `action: 'server'`，服务端直接跑
+ *   - 依赖 WebView 的 JS（java.startBrowserAwait 等）→ `action: 'browser'`，服务端跑不了
+ */
+export interface UnifiedLoginResult {
+  /** 登录是否成功（脚本跑通且拿到可用 Cookie / 或已交给浏览器） */
+  ok: boolean;
+  /**
+   * 登录形态：
+   *  - `server`    → 服务端跑了登录脚本
+   *  - `browser`   → 需要打开登录页（人工/安全验证）
+   *  - `form`      → 有 `loginUi` 表单，需要用户先填写（Legado 登录对话框）
+   *  - `none`      → 该源无登录配置
+   */
+  action: 'server' | 'browser' | 'form' | 'none';
+  /** 需要真实浏览器（java.startBrowserAwait / startBrowser / webView / 验证码） */
+  needBrowser?: boolean;
+  /** 可直接打开的登录页（action=browser 且源给了 URL 时） */
+  url?: string;
+  /** loginUi 表单行（action=form 时；type=text/password 需填写，button/toggle 是动作） */
+  fields?: LoginField[];
+  /** 登录后该源的 Cookie 串（a=b; c=d） */
+  cookie?: string;
+  /** Cookie 条数 */
+  count?: number;
+  /** 登录头（Legado `putLoginHeader` 写入的 JSON，含 Cookie 等，后续请求自动附带） */
+  loginHeader?: string;
+  /** 是否已保存登录信息（loginUi 表单值 / 脚本写入） */
+  hasLoginInfo?: boolean;
+  /** 脚本异常 / 未实现 login() 时的说明（中文，直接展示） */
+  message?: string;
+  /**
+   * 登录脚本执行期间 `java.toast` / `java.longToast` 弹出的文本（按顺序）。
+   *
+   * 为什么必须回传：很多源的登录 UI 按钮（如禁漫天堂「切换分流线路」）**只有 toast 反馈**，
+   * 不改 Cookie 也不改登录头。服务端早期把 toast 静默丢弃 → 用户点按钮「毫无反应」，
+   * 误以为功能坏了。前端拿到后逐条弹出，等价于 Legado App 里的 Toast。
+   */
+  toasts?: string[];
+}
+
+/** `loginUi` 的一行（Legado `RowUi` 子集，见 engine-legado/model/login.ts） */
+export interface LoginField {
+  name: string;
+  /** text / password / button / label / toggle / select */
+  type: string;
+  action?: string;
+  chars?: string[];
+  default?: string;
+  hint?: string;
+  value?: string;
+  options?: string[];
+  countdown?: number;
+  style?: { flexGrow?: number; flexBasisPercent?: number };
+}
+
+export interface UnifiedPlay {
+  /** 解析后的直链 */
+  url: string;
+  /** 需要透传给播放器的请求头（Referer / User-Agent） */
+  headers?: Record<string, string>;
+  /** 播放类型，交给播放器决定怎么放 */
+  format?: 'm3u8' | 'mp4' | 'audio' | 'unknown';
+}

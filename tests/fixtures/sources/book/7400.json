@@ -1,0 +1,42 @@
+{
+  "bookSourceName": "悠久小说",
+  "bookSourceType": 0,
+  "bookSourceUrl": "http://wap.ujxsw.org/##@鱼",
+  "customOrder": 229,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "exploreUrl": "[\n    {\n        \"title\": \"🍁排行榜🍁\",\n        \"url\": \"\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 1\n        }\n    },\n    {\n        \"title\": \"点击榜\",\n        \"url\": \"/top/allvisit_{{page}}/\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.25\n        }\n    },\n    {\n        \"title\": \"收藏榜\",\n        \"url\": \"/top/goodnum_{{page}}/\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.25\n        }\n    },\n    {\n        \"title\": \"推荐榜\",\n        \"url\": \"/top/allvote_{{page}}/\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.25\n        }\n    },\n    {\n        \"title\": \"最新小说\",\n        \"url\": \"/top/postdate_{{page}}/\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.25\n        }\n    },\n    {\n        \"title\": \"最近更新\",\n        \"url\": \"/top/lastupdate_{{page}}/\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.25\n        }\n    },\n    {\n        \"title\": \"字数排行\",\n        \"url\": \"/top/size_{{page}}/\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.25\n        }\n    },\n    {\n        \"title\": \"🍁分类🍁\",\n        \"url\": \"\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 1\n        }\n    },\n    {\n        \"title\": \"玄幻奇幻\",\n        \"url\": \"/xuanhuan/{{page}}\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.4\n        }\n    },\n    {\n        \"title\": \"仙侠修真\",\n        \"url\": \"/wuxia/{{page}}\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.4\n        }\n    },\n    {\n        \"title\": \"都市青春\",\n        \"url\": \"/dushi/{{page}}\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.4\n        }\n    },\n    {\n        \"title\": \"历史穿越\",\n        \"url\": \"/lishi/{{page}}\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.4\n        }\n    },\n    {\n        \"title\": \"游戏动漫\",\n        \"url\": \"/youxi/{{page}}\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.4\n        }\n    },\n    {\n        \"title\": \"科幻灵异\",\n        \"url\": \"/kehuan/{{page}}\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.4\n        }\n    },\n    {\n        \"title\": \"女生言情\",\n        \"url\": \"/yanqing/{{page}}\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.4\n        }\n    },\n    {\n        \"title\": \"全本完结\",\n        \"url\": \"/full/{{page}}.html\",\n        \"style\": {\n            \"layout_flexGrow\": 1,\n            \"layout_flexBasisPercent\": 0.4\n        }\n    }\n]",
+  "lastUpdateTime": "1780890951942",
+  "respondTime": 10907,
+  "ruleBookInfo": {
+    "author": ".block_txt2 tag.a.1@text",
+    "coverUrl": ".block_img2 img@src",
+    "intro": "☁️ 更新时间：\n\n{{@@.block_txt2@tag.p.6@text##更新时间：}}\n\n👻  简介：\n\n{{@@.bk-intro-bd@textNodes##.*网址.*}}",
+    "kind": ".block_txt2@tag.p.3@tag.a@text",
+    "lastChapter": ".block_txt2 tag.a.-1@text",
+    "name": "h2@text",
+    "tocUrl": "text.章节目录@href",
+    "wordCount": "{{@@.block_txt2@tag.p.5@text##热度：}}{{@@.block_txt2@tag.p.4@text##状态：}}"
+  },
+  "ruleContent": {
+    "content": "#nr@html##.*悠久小说.*|.*百度.*|.*佰度.*|.*第.*页.*|.*标记书.*|.*转载自网络.*|上一章|下一章|上一页|下一页|关灯|护眼|报错|查看目录|最新网址.*|.*免费小说.*|.*入书架.*|手机版|电脑版|催更|.*联系予.*|.*继续阅读.*|\\*|.*本章完.*|.*本章节.*|.*第\\d章.*|79免费.*",
+    "nextContentUrl": "text.下一页@href"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": ".author a@text",
+    "bookList": ".bookbox",
+    "bookUrl": "a@href",
+    "coverUrl": "img@src",
+    "lastChapter": "{{@@.intro_line a@text}}🔸{{@@.cat@text##时间：}}",
+    "name": ".bookname a@text"
+  },
+  "ruleToc": {
+    "chapterList": "#chapterList a",
+    "chapterName": "text",
+    "chapterUrl": "href"
+  },
+  "searchUrl": "/searchbooks.php,{\n  \"body\": \"searchkey={{key}}\",\n  \"method\": \"POST\"\n}",
+  "weight": 0
+}

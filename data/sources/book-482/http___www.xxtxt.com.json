@@ -1,0 +1,48 @@
+{
+ "bookSourceComment": "//error:详情失效:RULE_PARSE@parse,发现失效",
+ "bookSourceGroup": "通常书源 📂,校验失败",
+ "bookSourceName": "📂星星小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://www.xxtxt.com",
+ "concurrentRate": "5",
+ "customButton": false,
+ "customOrder": 420,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[{\"title\":\"首页\",\"url\":\"/\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":1}}]",
+ "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 12; wv) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36\", \"Accept-Language\": \"zh-CN,zh;q=0.9\"}",
+ "lastUpdateTime": 1785042405208,
+ "respondTime": 219,
+ "ruleBookInfo": {
+  "author": "[property$=author]@content",
+  "coverUrl": "[property$=image]@content",
+  "intro": "[property$=description]@content",
+  "kind": "[property~=category|status|update_time]@content",
+  "lastChapter": "{{@@[property$=chapter_name]@content}}\n@js:result\n.replace(\"••\",\"\")\n.replace(/^(\\d+).第/,'第')\n.replace(/^(正文|VIP章节|最新章节)?(\\s+|_)|[\\(\\{（｛【].*[求含理更谢乐发推票盟补加字Kk\\/].*/g,'')\n.replace(/^(\\d+)[、．]第.+章/,'第$1章')\n.replace(/^(\\d+)、\\d+、/,'第$1章 ')\n.replace(/^(\\d+)、\\d+/,'第$1章')\n.replace(/^(第.+章)\\s?\\d+/,'$1')\n.replace(/^(\\d+)、/,'第$1章 ')\n.replace(/^(第.+章)\\s?第.+章/,'$1')\n.replace(/第\\s(.+)\\s章/,'第$1章')\n.replace(/.*(chapter|Chapter)\\s?(\\d+)\\s?/,'$1 $2 ')\n.replace(/\\(.+\\)/,'')\n.replace(/\\[|。/,'')\n.replace(/第([零一二两三四五六七八九十百千]+)章/g,java.toNumChapter(result))\n##(章)([^\\s]+)(\\s·)##$1 $2$3",
+  "name": "[property$=book_name]@content"
+ },
+ "ruleContent": {
+  "content": "class.font_max@html",
+  "nextContentUrl": "text.下一@href"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": ".book_other.0@span.0@text",
+  "bookList": "class.col-12 col-md-6",
+  "bookUrl": "a.0@href",
+  "coverUrl": "img@src",
+  "kind": ".book_other.1:2@text##.*：|.*：",
+  "lastChapter": ".book_other.3@a@text",
+  "name": "h3@a@text##.*\\]"
+ },
+ "ruleToc": {
+  "chapterList": ".book_list2 li a",
+  "chapterName": "text",
+  "chapterUrl": "href",
+  "nextTocUrl": ".page-link@a@href\n@js:\nnext = [];\nurl = result[0];\nlength = result.length;\np = src.match(/page-link\">1\\/(\\d+)/)||[];\npage = Number(p[1]);\nif(length < page){\n\tfor(i = 2; i <= page; i++){\n\t\tlink = String(url).replace(/_\\d+/,`_${i}`);\n\t\tnext.push(link)\n\t\t}\n\t\tnext;\n\t}else result"
+ },
+ "searchUrl": "http://www.xxtxt.com/search.php?q={{key}},{\n  \"method\": \"GET\"\n}",
+ "weight": 1
+}

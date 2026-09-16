@@ -1,0 +1,55 @@
+{
+  "bookSourceComment": "书斋阁 完美版 - 净化章节首尾提示文字",
+  "bookSourceGroup": "自建书源",
+  "bookSourceName": "书斋阁(shuzhaige)",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.shuzhaige.com",
+  "bookUrlPattern": "https://www\\.shuzhaige\\.com/(?!e/search/).+/",
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": true,
+  "exploreUrl": "[{\"title\": \"最近更新\", \"url\": \"https://www.shuzhaige.com\", \"style\": {\"layout_flexGrow\": 1}}]",
+  "header": "{\"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\"}",
+  "searchUrl": "/e/search/index.php,{\"method\":\"POST\",\"body\":\"tbname=bookname&show=title,writer&tempid=1&keyboard={{key}}\"}",
+  "ruleSearch": {
+    "author": "@css:td:nth-of-type(3)@text",
+    "bookList": "@css:table.table tbody tr",
+    "bookUrl": "@css:td:nth-of-type(1) a@href",
+    "coverUrl": "",
+    "intro": "",
+    "kind": "",
+    "lastChapter": "@css:td:nth-of-type(2) a@text",
+    "name": "@css:td:nth-of-type(1) a@text"
+  },
+  "ruleBookInfo": {
+    "author": "//meta[@property='og:novel:author']/@content",
+    "coverUrl": "//meta[@property='og:image']/@content",
+    "intro": "//meta[@property='og:description']/@content",
+    "kind": "//meta[@property='og:novel:category']/@content",
+    "lastChapter": "//meta[@property='og:novel:latest_chapter_name']/@content",
+    "name": "//meta[@property='og:title']/@content",
+    "tocUrl": "{{book.bookUrl}}"
+  },
+  "ruleToc": {
+    "chapterList": "@css:#play_0 ul li a",
+    "chapterName": "text",
+    "chapterUrl": "href",
+    "nextTocUrl": ""
+  },
+  "ruleContent": {
+    "content": "@css:div#content@html##(.|\\n)*?如果被U/C.*?阅读模式直接到原站阅读。|^上一章.*$|^\\s*下一章.*$",
+    "nextContentUrl": "text.下一章@href"
+  },
+  "ruleExplore": {
+    "author": "@css:td:nth-of-type(3)@text",
+    "bookList": "@css:table.table tbody tr",
+    "bookUrl": "@css:td:nth-of-type(1) a@href",
+    "coverUrl": "",
+    "intro": "",
+    "kind": "",
+    "lastChapter": "@css:td:nth-of-type(2) a@text",
+    "name": "@css:td:nth-of-type(1) a@text"
+  },
+  "weight": 0,
+  "lastUpdateTime": "1779708176296"
+}

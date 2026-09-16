@@ -1,0 +1,41 @@
+{
+ "bookSourceComment": "//2025.3.6@ys4568",
+ "bookSourceGroup": "漫画书源 🎨",
+ "bookSourceName": "🎨必应漫画",
+ "bookSourceType": 2,
+ "bookSourceUrl": "https://www.biyingmh.com",
+ "customButton": false,
+ "customOrder": 225,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[{\"title\":\"韩国漫画\",\"url\":\"/category/list/1\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}},{\"title\":\"少女漫画\",\"url\":\"/category/list/2\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}},{\"title\":\"青年漫画\",\"url\":\"/category/list/3\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}},{\"title\":\"日本漫画\",\"url\":\"/category/list/4\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}},{\"title\":\"写真\",\"url\":\"/category/list/5\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}},{\"title\":\"最新更新\",\"url\":\"/custom/update\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}},{\"title\":\"漫画热榜\",\"url\":\"/custom/top\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.25}}]",
+ "lastUpdateTime": 1786741586089,
+ "respondTime": 6924,
+ "ruleBookInfo": {
+  "author": ".module-info-item-content.0@text",
+  "intro": ".module-info-introduction-content@text",
+  "kind": ".module-info-tag-link@text&&.module-info-item-content.1@text&&.module-info-item.-1@text##\\：##\\:"
+ },
+ "ruleContent": {
+  "content": ".img@img@html",
+  "imageStyle": "FULL"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "bookList": "class.module-poster-item module-item",
+  "bookUrl": ".module-poster-item@href",
+  "checkKeyWord": "姐姐",
+  "coverUrl": ".lazyload@src",
+  "lastChapter": ".module-item-note@text",
+  "name": "class.module-poster-item-title@text##《备》"
+ },
+ "ruleToc": {
+  "chapterList": ".module-play-list-link",
+  "chapterName": ".module-play-list-link@span@text",
+  "chapterUrl": ".module-play-list-link@href"
+ },
+ "searchUrl": "/search?key={{key}}",
+ "weight": 0
+}

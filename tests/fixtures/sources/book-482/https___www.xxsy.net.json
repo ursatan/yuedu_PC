@@ -1,0 +1,49 @@
+{
+ "bookSourceGroup": "正版书源 🏷",
+ "bookSourceName": "🏷潇湘书院",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.xxsy.net",
+ "customButton": false,
+ "customOrder": 128,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": false,
+ "eventListener": false,
+ "exploreScreen": "",
+ "lastUpdateTime": 1787214048820,
+ "loginUrl": "https://www.xxsypro.com/?from=oldxxsy",
+ "respondTime": 77,
+ "ruleBookInfo": {
+  "author": ".title span@text##文\\/",
+  "coverUrl": ".bookprofile img.0@src",
+  "intro": "#book_intro@text",
+  "kind": ".sub-cols span@text&&.sub-tags@a@text\n##类别：|发布：",
+  "lastChapter": ".sub-newest p@text",
+  "name": ".title h1@text",
+  "tocUrl": "text.目录@href",
+  "wordCount": ".sub-data span@text"
+ },
+ "ruleContent": {
+  "content": "#content@html"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "h4 a.1@textNodes",
+  "bookList": ".result-list li",
+  "bookUrl": "a.1@href",
+  "coverUrl": "a img@src",
+  "intro": ".detail@text",
+  "kind": ".subtitle span.0:1@text&&h4 a!0:1@text",
+  "name": "h4 a.0@text",
+  "wordCount": "{{@@.number span@text##字数：}}字"
+ },
+ "ruleToc": {
+  "chapterList": ".profile-main li",
+  "chapterName": "a@text||li[style~=width:100%;]@text",
+  "chapterUrl": "a@href",
+  "isVip": "i svg@class",
+  "isVolume": "li[style~=width:100%;]@text"
+ },
+ "searchUrl": "https://www.xxsy.net/search/{{key}}",
+ "weight": 1
+}

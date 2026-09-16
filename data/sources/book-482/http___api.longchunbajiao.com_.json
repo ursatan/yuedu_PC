@@ -1,0 +1,40 @@
+{
+ "bookSourceComment": "build 2025-12-11\n雨落星辰\n失效反馈：961955482\n//error:搜索目录失效,发现失效",
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂,校验失败",
+ "bookSourceName": "⚡📂笔趣阁",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://api.longchunbajiao.com/",
+ "customButton": false,
+ "customOrder": 403,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "@js:\nsort = [];\nburl = \"http://api.longchunbajiao.com\";\npush = (title, url, type1, type2) => sort.push({\n    title: title,\n    url: url,\n    style: {\n        layout_flexGrow: type1,\n        layout_flexBasisPercent: type2\n    }\n});\n\n// 男频榜单\npush(\"♂男生\", null, 1, 1);\nconst ranks = [\n    [\"必读榜\", 1],\n    [\"完本榜\", 2],\n    [\"更新榜\", 3],\n    [\"搜索榜\", 4],\n    [\"潜力榜\", 5],\n    [\"评论榜\", 6]\n];\nranks.map(([title, type]) => {\n    const url = `${burl}/module/rank?type=${type}&channel=1&page={{page}}`;\n    push(title, url, 1, 0.25);\n});\n\n// 女频榜单\npush(\"♀女生\", null, 1, 1);\nranks.map(([title, type]) => {\n    const url = `${burl}/module/rank?type=${type}&channel=2&page={{page}}`;\n    push(title, url, 1, 0.25);\n});\n\nJSON.stringify(sort);\n",
+ "lastUpdateTime": 1765382602466,
+ "respondTime": 378,
+ "ruleBookInfo": {},
+ "ruleContent": {
+  "content": "content"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "authorName",
+  "bookList": "data[*]",
+  "bookUrl": "http://api.longchunbajiao.com/novel/{{$.novelId}}/chapters",
+  "checkKeyWord": "剑来",
+  "coverUrl": "cover",
+  "intro": "收录：{{$.createdAt}}\n评分：{{$.averageScore}}\n热度：{{$.hotInfo}}\n简介：{{$.summary}}",
+  "kind": "categoryNames[*].className",
+  "name": "novelName",
+  "wordCount": "wordNum"
+ },
+ "ruleToc": {
+  "chapterList": "<js>\nconst requestHeader = {\n    \"client-device\": \"3c4fbe8cb7d2ebc26009d1ae24a81742\",\n    \"client-brand\": \"vivo\",\n    \"client-version\": \"9.9.9\",\n    \"client-channel\": \"android\",\n    \"client-name\": \"app.maoyankanshu.novel\",\n    \"alias-name\": \"maoyankanshu\",\n    \"client-source\": \"android\",\n    \"Authorization\": \"bearereyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJodHRwOlwvXC9hcGkubG9uZ2NodW5iYWppYW8uY29tXC9hdXRoXC90aGlyZCIsImlhdCI6MTc2NTM4MDMyOCwiZXhwIjoxODU4NjkyMzI4LCJuYmYiOjE3NjUzODAzMjgsImp0aSI6ImtVRHZYT0NNZ1UxS2tSTU0iLCJzdWIiOjE1Mjc0ODcsInBydiI6ImExY2IwMzcxODAyOTZjNmExOTM4ZWYzMGI0Mzc5NDY3MmRkMDE2YzUifQ.HJf-Wyo2NHH-jR5o6a4aHu3dc1K9_d7tnhVwxXaFMR8\"\n};\nconst headerStr = JSON.stringify(requestHeader);\nconst response = java.connect(baseUrl, headerStr);\nresult = response.body();\n//java.log(result)\nresult\n</js>\n.list[*]",
+  "chapterName": "chapterName",
+  "chapterUrl": "path\n<js>\nconst KEY_BASE64 = \"ZjA0MWM0OTcxNGQzOTkwOA==\";\nconst IV_BASE64 = \"MDEyMzQ1Njc4OWFiY2RlZg==\";\nvar txt = \"\";\ntry {\n    var keyBytes = java.base64DecodeToByteArray(KEY_BASE64);\n    var ivBytes = java.base64DecodeToByteArray(IV_BASE64);\n      var crypto = java.createSymmetricCrypto(\"AES/CBC/PKCS5Padding\", keyBytes, ivBytes);\n      var decrypted = crypto.decrypt(result);\n    txt += java.bytesToStr(decrypted);\n    result = txt;\n} catch (e) {\n    java.log(\"AES解密失败: \" + e.toString());\n    result = \"解密失败\";\n}\nresult\n</js>",
+  "isVip": "isChapterBuy"
+ },
+ "searchUrl": "/search?keyword={{key}}&page={{page}}",
+ "weight": 0
+}

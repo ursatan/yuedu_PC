@@ -1,0 +1,309 @@
+// 与 Fastify 服务通信的薄封装（REST + SSE 流式聚合）
+
+export interface EngineInfo {
+  kind: string;
+  version: string;
+  capabilities: string[];
+}
+export interface SrcState {
+  enabled: boolean;
+  searchEnabled: boolean;
+  exploreEnabled: boolean;
+}
+export interface SourceInfo {
+  id: string;
+  kind: string;
+  name?: string;
+  state: SrcState;
+  addedAt: number;
+  group?: string;
+  customOrder?: number;
+  respondTime?: number;
+  comment?: string;
+  loginUrl?: string;
+  /** 登录形态：none / url、config-url（打开登录页）/ js（执行脚本）/ ui（loginUi 表单） */
+  loginKind?: string;
+  loginNeedBrowser?: boolean;
+  /** 是否已保存账号密码（免浏览器登录脚本用） */
+  hasLoginInfo?: boolean;
+  /** 是否具备发现能力（legado：有 exploreUrl/ruleExplore 规则；CMS 恒 true） */
+  hasExplore?: boolean;
+  lastUpdateTime?: number;
+}
+
+const BASE = '/api';
+
+export async function getEngines(): Promise<EngineInfo[]> {
+  const r = await fetch(`${BASE}/engines`);
+  return r.json();
+}
+
+export interface SourcesPayload {
+  sources: SourceInfo[];
+  /** 被界面删掉、磁盘上仍有文件的源 id（可「恢复已删除」一键还原） */
+  removed: string[];
+}
+
+export async function getSourcesPayload(kind?: string): Promise<SourcesPayload> {
+  const url = kind ? `${BASE}/sources?kind=${encodeURIComponent(kind)}` : `${BASE}/sources`;
+  const r = await fetch(url);
+  const j = await r.json();
+  return { sources: (j.sources ?? []) as SourceInfo[], removed: (j.removed ?? []) as string[] };
+}
+
+export async function getSources(kind?: string): Promise<SourceInfo[]> {
+  return (await getSourcesPayload(kind)).sources;
+}
+
+/** 恢复已删除（清空删除墓碑 + 重扫源目录） */
+export async function restoreRemoved(): Promise<{ cleared: number; total: number }> {
+  const r = await fetch(`${BASE}/sources/restore-removed`, { method: 'POST' });
+  return r.json();
+}
+
+export async function setSourceState(
+  id: string,
+  patch: Partial<SrcState>,
+): Promise<{ id: string; state: SrcState }> {
+  const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/state`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  return r.json();
+}
+
+/**
+ * SSE 聚合搜索：用 fetch 流式读取（服务端是 POST）。
+ * onEvent 在每条 EngineEvent 到达时回调。
+ */
+export async function aggregateSearch(
+  keyword: string,
+  opts: { kinds?: string[]; groups?: string[]; limit?: number; concurrency?: number } = {},
+  onEvent: (ev: EngineEvent) => void,
+): Promise<void> {
+  const r = await fetch(`${BASE}/aggregate/search`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ keyword, ...opts }),
+  });
+  if (!r.body) return;
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i: number;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 2);
+      if (line.startsWith('data: ')) {
+        try {
+          onEvent(JSON.parse(line.slice(6)));
+        } catch {
+          /* ignore malformed */
+        }
+      }
+    }
+  }
+}
+
+export interface ScanSummary {
+  scanned: string[];
+  ok: string[];
+  failed: Record<string, string>;
+}
+export type EngineEvent =
+  | { type: 'items'; sourceId: string; items: unknown[] }
+  | { type: 'done'; sourceId: string; ok: boolean }
+  | { type: 'trace'; sourceId: string; entry: unknown }
+  | { type: 'scan'; scanned: string[]; ok: string[]; failed: Record<string, string> };
+
+// ---- M5：源编辑 / 删除 / 批量校验 / 调试运行 ----
+
+export interface ValidationIssue {
+  level: string;
+  path: string;
+  message: string;
+}
+export interface ValidateSummary {
+  total: number;
+  okCount: number;
+  failedCount: number;
+  results: Array<{ id: string; kind: string; name?: string; ok: boolean; issues: ValidationIssue[] }>;
+}
+
+export async function updateSource(
+  id: string,
+  raw: unknown,
+): Promise<{ id: string; kind: string; name?: string }> {
+  const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(raw),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j;
+}
+
+export async function deleteSource(id: string): Promise<void> {
+  const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!r.ok) throw new Error('删除失败 ' + r.status);
+}
+
+export async function validateAll(): Promise<ValidateSummary> {
+  const r = await fetch(`${BASE}/sources/validate-all`, { method: 'POST' });
+  return r.json();
+}
+
+export async function runAction(
+  sourceId: string,
+  action: string,
+  opts: { keyword?: string; page?: number; id?: string; filters?: Record<string, string>; extra?: Record<string, unknown> } = {},
+): Promise<unknown> {
+  const r = await fetch(`${BASE}/run`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sourceId, action, ...opts }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j;
+}
+
+export async function createSource(
+  raw: unknown,
+  preferred?: string,
+): Promise<{ id: string; kind: string; name?: string }> {
+  const url = preferred && preferred !== 'auto'
+    ? `${BASE}/sources?preferred=${encodeURIComponent(preferred)}`
+    : `${BASE}/sources`;
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(raw),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j;
+}
+
+// ---- 在线校验（复刻 Legado 书源校验） ----
+export interface VerifyOutcome {
+  ok: boolean;
+  message: string;
+  respondTime: number;
+  stages: Partial<Record<string, { ok: boolean; error?: string }>>;
+}
+
+export async function verifySource(id: string, opts: { keyword?: string; markOnError?: boolean } = {}): Promise<VerifyOutcome> {
+  const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/verify`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(opts),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j;
+}
+
+export async function verifyBatch(
+  opts: { limit?: number; concurrency?: number; keyword?: string; kind?: string; markOnError?: boolean } = {},
+): Promise<{ total: number; results: Array<{ id: string; outcome: VerifyOutcome }> }> {
+  const r = await fetch(`${BASE}/sources/verify-batch`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(opts),
+  });
+  return r.json();
+}
+
+// ---- 导入源（格式识别 + 预览 + 提交）：解析在服务端做一份权威实现 ----
+export type ImportFormat = 'legado' | 'maccms';
+export type ImportFormatHint = 'auto' | ImportFormat;
+
+export interface ImportPreviewItem {
+  id: string;
+  kind: string;
+  name: string;
+  group?: string;
+}
+export interface ImportPreview {
+  format: ImportFormat;
+  /** 解析出的候选项总数 */
+  parsedTotal: number;
+  /** 可入库的新源 */
+  valid: ImportPreviewItem[];
+  /** 与现有源 id 重复的条目 */
+  duplicates: Array<ImportPreviewItem & { existingName?: string }>;
+  errors: Array<{ index: number; reason: string }>;
+  /** 原文前 140 字符 */
+  preview: string;
+  bytes: number;
+  rowCount: number;
+  /** 预览提示（如超大合集只采样编译了前 N 条） */
+  note?: string;
+}
+
+export interface ImportInput {
+  /** 粘贴文本 / 上传文件内容；与 url 二选一（text 优先） */
+  text?: string;
+  /** 由**服务端**抓取（绕开浏览器 CORS） */
+  url?: string;
+  format?: ImportFormatHint;
+  defaultGroup?: string;
+}
+
+/**
+ * 网络层失败的统一文案。
+ *
+ * 为什么需要：浏览器对「服务没响应」只抛一句 `TypeError: Failed to fetch`，
+ * 用户看到「预览失败：Failed to fetch」完全无法判断原因（用户真实上报过这一幕：
+ * 当时桌面端服务因内存溢出崩了，导入按钮点不动）。这类失败与文件内容无关，
+ * 必须说清「是连不上服务」并给出下一步动作。
+ */
+async function fetchOrExplain(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch {
+    throw new Error('连不上后端服务：服务可能未启动或已崩溃。请确认服务在运行（大文件导入后建议看一眼服务日志）再重试');
+  }
+}
+
+/** 预览（不写任何状态）：识别格式 / 解析条数 / 新增·重复·错误统计 */
+export async function importPreview(body: ImportInput): Promise<ImportPreview> {
+  const r = await fetchOrExplain(`${BASE}/sources/import-preview`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as ImportPreview;
+}
+
+export interface ImportResult {
+  format: ImportFormat;
+  parsedTotal: number;
+  parseErrors: Array<{ index: number; reason: string }>;
+  inserted: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  results: Array<{ id: string; ok: boolean; name?: string; error?: string; action?: 'inserted' | 'updated' | 'skipped' }>;
+}
+
+/** 提交导入（重复处理：跳过 / 覆盖） */
+export async function importCommit(body: ImportInput & { dedupe?: 'skip' | 'overwrite' }): Promise<ImportResult> {
+  const r = await fetchOrExplain(`${BASE}/sources/import`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as ImportResult;
+}

@@ -1,0 +1,51 @@
+{
+  "bookSourceComment": "自建书籍索引提供搜索功能",
+  "bookSourceName": "小原文学网(搜索修复)",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://www.min-yuan.com",
+  "bookUrlPattern": "https://(www\\.)?min-yuan\\.com/txt/.+",
+  "customOrder": 63,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "exploreUrl": "首页::https://www.min-yuan.com/\n玄幻::https://www.min-yuan.com/xuanhuan/\n武侠::https://www.min-yuan.com/wuxia/\n都市::https://www.min-yuan.com/dushi/\n历史::https://www.min-yuan.com/lishi/\n科幻::https://www.min-yuan.com/kehuan/\n游戏::https://www.min-yuan.com/youxi/\n女生::https://www.min-yuan.com/nvsheng/\n其他::https://www.min-yuan.com/qita/",
+  "header": "{\n  \"User-Agent\": \"Mozilla/5.0 (Linux; Android 12; OXF-AN00 Build/HUAWEIOXF-AN00; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/114.0.5735.196 Mobile Safari/537.36\",\n  \"Accept-Language\": \"zh-CN,zh;q=0.9,en;q=0.8\"\n}",
+  "lastUpdateTime": "1780884660032",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": "meta[property=og:novel:author]@content||#info p@text##作者：||text.作者@p@text##作者：",
+    "coverUrl": "id.fmimg@tag.img@data-original##^/##https://www.min-yuan.com/||meta[property=og:image]@content##^/##https://www.min-yuan.com/",
+    "intro": "id.intro@text||meta[property=og:description]@content##<[^>]+>",
+    "kind": "meta[property=og:novel:category]@content||.con_top a.1@text",
+    "lastChapter": "meta[property=og:novel:latest_chapter_name]@content||.hidden-xs@text##最新章节：",
+    "name": "meta[property=og:novel:book_name]@content||meta[property=og:title]@content||#info h1@text||img@alt"
+  },
+  "ruleContent": {
+    "content": "id.booktxt@html",
+    "nextContentUrl": "class.bottem2@tag.a.-1@href##^(?!.*_\\d+\\.html$)[\\s\\S]*$##",
+    "title": "class.con_top@tag.h1@text"
+  },
+  "ruleExplore": {
+    "author": "div.btm@text||span.s5@text||i@text",
+    "bookList": "#main .hotcontent .item, #main .hotcontent .m6-843z-re00-3r5a, #main .novelslist .m6-slli-37oy-gi71, #main .rank .item",
+    "bookUrl": "a[title]@href",
+    "coverUrl": "img@data-original",
+    "intro": "dd@text",
+    "kind": ".s1@text",
+    "name": "a[title]@title"
+  },
+  "ruleSearch": {
+    "author": "$.author",
+    "bookList": "$.data[*]",
+    "bookUrl": "$.bookUrl",
+    "intro": "@js:\"短ID: \" + java.getString(\"$.short_id\")",
+    "name": "$.name"
+  },
+  "ruleToc": {
+    "chapterList": "id.newlist@tag.a",
+    "chapterName": "title",
+    "chapterUrl": "href"
+  },
+  "searchUrl": "@js:\n\"https://cwfboxrycdsxosmfzztt.supabase.co/functions/v1/min-yuan-search?q=\" + encodeURIComponent(key) + \"&limit=20,\" + JSON.stringify({\n  headers: {\n    \"x-min-yuan-key\": \"my-ORcLUsV0_sTMJEA6-iTf_QKuVTlFo05a\"\n  }\n})",
+  "weight": 0
+}

@@ -1,0 +1,49 @@
+{
+  "bookSourceComment": "30s搜索间隔",
+  "bookSourceGroup": "☣️精选senhora",
+  "bookSourceName": "福书网🎃[分页]",
+  "bookSourceType": 0,
+  "bookSourceUrl": "http://m.fushutxt.cc#🎃",
+  "bookUrlPattern": "http://m.fushutxt.cc/\\w+/\\d+.html",
+  "customButton": false,
+  "customOrder": -149,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "最近更新::lastdate/{{page==1?'':'index_'+page+'.html'}}\n现代都市::xiandaidushi/{{page==1?'':'index_'+page+'.html'}}\n古代架空::gudaijiakong/{{page==1?'':'index_'+page+'.html'}}\n穿越重生::chuanyuechongsheng/{{page==1?'':'index_'+page+'.html'}}\n玄幻灵异::xuanhuanlingyi/{{page==1?'':'index_'+page+'.html'}}\n推理悬疑::tuilixuanyi/{{page==1?'':'index_'+page+'.html'}}\n网游竞技::wangyoujingji/{{page==1?'':'index_'+page+'.html'}}\n B L 同人::BLtongren/{{page==1?'':'index_'+page+'.html'}}\n G L 百合::GLbaihe/{{page==1?'':'index_'+page+'.html'}}\n本站推荐::bztuijian/{{page==1?'':'index_'+page+'.html'}}\n周排行榜::bzremenweek/{{page==1?'':'index_'+page+'.html'}}\n月排行榜::bzremenmonth/{{page==1?'':'index_'+page+'.html'}}",
+  "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 9) Mobile Safari/537.36\"}",
+  "lastUpdateTime": "1788530530526",
+  "respondTime": 184180,
+  "ruleBookInfo": {
+    "author": "text.作者：.0@text##.*作者：",
+    "coverUrl": "img@data-original",
+    "intro": "#text p:gt(5):lt(13)@html",
+    "name": "h1@text"
+  },
+  "ruleContent": {
+    "content": "#text>p@textNodes"
+  },
+  "ruleExplore": {
+    "author": "p.1@text||span.1@text\n@js: result##.*作者：",
+    "bookList": ".book-li",
+    "bookUrl": "a@href",
+    "coverUrl": "img@src",
+    "kind": "p.2@text||span.2@text\n@js:result##类型：|时间：",
+    "name": "h4@text"
+  },
+  "ruleSearch": {
+    "author": "span.-1@text",
+    "bookList": "h2",
+    "bookUrl": "a@href",
+    "checkKeyWord": "冒牌货",
+    "name": "a@text"
+  },
+  "ruleToc": {
+    "chapterList": "@js:\nvar page=src.match(/<b>(\\d+)<.b>/)[1];\nvar url=baseUrl.replace(/.html/,\"_0.html\")\nvar list=[{text:\"第1页\",href:baseUrl}];\nif(page&&list){\n\tfor(i=1;i<page;i++){\n\t\tlist.push({text:`第${i+1}页`,href:url.replace(/_0/,\"_\"+i)})\n\t\t}\n\t\tlist;\n\t}else{\n\t\tjava.longToast(\"目录获取失败，检查网络或稍后再试！\")\n\t\t}",
+    "chapterName": "text",
+    "chapterUrl": "href"
+  },
+  "searchUrl": "https://m.fushutxt.cc/e/search/index.php,{\"method\":\"POST\",\"body\":\"keyboard={{key}}&show=title&tempid=1&tbname=article\"}",
+  "weight": 0
+}

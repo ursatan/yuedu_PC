@@ -1,0 +1,41 @@
+{
+  "bookSourceGroup": "🔞",
+  "bookSourceName": "成人小说网",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://crxs.me",
+  "customOrder": 2,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": true,
+  "exploreUrl": "@js:\nlet list = [];\r\nlet html = java.ajax(\"https://crxs.me/categories.html\"); \r\nlist.push({\r\n    \"title\": \"小说分类\",\r\n    \"url\": \"\",\r\n    \"style\": { \"layout_flexGrow\": 1, \"layout_flexBasisPercent\": 1 }\r\n});\r\n\r\nlet reg = /href=\"(\\/fictions\\/tag-\\d+)\\.html\"[\\s\\S]*?<div class=\"title\">([^<]+)<\\/div>/g;\r\nlet match;\r\nwhile ((match = reg.exec(html)) !== null) {\r\n    list.push({\r\n        \"title\": match[2],        \r\n        \"url\": match[1] + \"/{{page}}.html\", \r\n        \"style\": {\r\n            \"layout_flexGrow\": 1,\r\n            \"layout_flexBasisPercent\": 0.2\r\n        }\r\n    });\r\n}\r\nJSON.stringify(list);",
+  "lastUpdateTime": "1777220930138",
+  "respondTime": 246146,
+  "ruleBookInfo": {
+    "author": "text.作者@a@.tag@text",
+    "coverUrl": ".fiction-cover@style##background-image: url\\((https://.*\\.\\w+)\\);##$1",
+    "intro": ".fiction-overview-brief@ownText",
+    "kind": "text.标签@a@.tag@text",
+    "lastChapter": "text.章节@text##章节：",
+    "name": ".right-5 .title@text",
+    "wordCount": "text.字数@text##字数："
+  },
+  "ruleContent": {
+    "content": ".fiction-body p@text##（看精彩成人小说上《成人小说网》：https://crxs.me）"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": ".tags@text.作者@text##作者：",
+    "bookList": ".item.fiction",
+    "bookUrl": "a@href",
+    "coverUrl": "div.img@style##background-image:url\\('(https://.*\\.\\w+)'\\);##$1",
+    "intro": ".brief@text",
+    "name": ".title>a@text##[《》]"
+  },
+  "ruleToc": {
+    "chapterList": ".chapter-container >a || .title",
+    "chapterName": "text",
+    "chapterUrl": "href"
+  },
+  "searchUrl": "https://crxs.me/fictions/keyword-{{key}}/sort-read/{{page}}.html",
+  "weight": 0
+}

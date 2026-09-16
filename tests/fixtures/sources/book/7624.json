@@ -1,0 +1,52 @@
+{
+  "bookSourceGroup": "AI",
+  "bookSourceName": "爱笔楼",
+  "bookSourceType": 0,
+  "bookSourceUrl": "http://m.biqutu.info",
+  "bookUrlPattern": "https?://m\\.biqutu\\.info/(?!author|login|bookcase|gj|ph|quanben|xclass|sort|SearchBook|js|css|layui|images|files|api|4XfCJvNn)",
+  "customButton": false,
+  "customOrder": 0,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "周榜·全::http://m.biqutu.info/ph/week{{page}}.html\n周榜·玄幻::http://m.biqutu.info/ph/week1_{{page}}.html\n周榜·修真::http://m.biqutu.info/ph/week2_{{page}}.html\n周榜·都市::http://m.biqutu.info/ph/week3_{{page}}.html\n周榜·历史::http://m.biqutu.info/ph/week4_{{page}}.html\n周榜·网游::http://m.biqutu.info/ph/week5_{{page}}.html\n周榜·科幻::http://m.biqutu.info/ph/week6_{{page}}.html\n周榜·其它::http://m.biqutu.info/ph/week7_{{page}}.html\n月榜·全::http://m.biqutu.info/ph/month{{page}}.html\n月榜·玄幻::http://m.biqutu.info/ph/month1_{{page}}.html\n月榜·修真::http://m.biqutu.info/ph/month2_{{page}}.html\n月榜·都市::http://m.biqutu.info/ph/month3_{{page}}.html\n月榜·历史::http://m.biqutu.info/ph/month4_{{page}}.html\n月榜·网游::http://m.biqutu.info/ph/month5_{{page}}.html\n月榜·科幻::http://m.biqutu.info/ph/month6_{{page}}.html\n月榜·其它::http://m.biqutu.info/ph/month7_{{page}}.html\n总榜·全::http://m.biqutu.info/ph/all{{page}}.html\n总榜·玄幻::http://m.biqutu.info/ph/all1_{{page}}.html\n总榜·修真::http://m.biqutu.info/ph/all2_{{page}}.html\n总榜·都市::http://m.biqutu.info/ph/all3_{{page}}.html\n总榜·历史::http://m.biqutu.info/ph/all4_{{page}}.html\n总榜·网游::http://m.biqutu.info/ph/all5_{{page}}.html\n总榜·科幻::http://m.biqutu.info/ph/all6_{{page}}.html\n总榜·其它::http://m.biqutu.info/ph/all7_{{page}}.html\n全本·全::http://m.biqutu.info/quanben{{page}}.html\n全本·玄幻::http://m.biqutu.info/quanben1_{{page}}.html\n全本·修真::http://m.biqutu.info/quanben2_{{page}}.html\n全本·都市::http://m.biqutu.info/quanben3_{{page}}.html\n全本·历史::http://m.biqutu.info/quanben4_{{page}}.html\n全本·网游::http://m.biqutu.info/quanben5_{{page}}.html\n全本·科幻::http://m.biqutu.info/quanben6_{{page}}.html\n全本·其它::http://m.biqutu.info/quanben7_{{page}}.html",
+  "header": "{\"User-Agent\": \"Mozilla/5.0\"}",
+  "lastUpdateTime": "1785302037166",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": "meta[property=\"og:novel:author\"]@content",
+    "coverUrl": "meta[property=\"og:image\"]@content",
+    "intro": "meta[property=\"og:description\"]@content",
+    "kind": "meta[property=\"og:novel:category\"]@content",
+    "lastChapter": "meta[property=\"og:novel:latest_chapter_name\"]@content",
+    "name": "meta[property=\"og:novel:book_name\"]@content",
+    "tocUrl": "meta[property=\"og:novel:read_url\"]@content##_##/"
+  },
+  "ruleContent": {
+    "content": "@css:div#chaptercontent@html",
+    "nextContentUrl": "@css:a#pt_next@href"
+  },
+  "ruleExplore": {
+    "author": "@css:.bookinfo .author a@text",
+    "bookList": "@css:.hot_sale",
+    "bookUrl": "@css:.bookinfo>a@href",
+    "coverUrl": "@css:.bookimg img@data-original",
+    "intro": "@css:.review@text",
+    "name": "@css:.bookinfo .title@text"
+  },
+  "ruleSearch": {
+    "author": ".author a.1@text",
+    "bookList": "@css:.hot_sale",
+    "bookUrl": "@css:a@href",
+    "lastChapter": "@css:p.author a[style]@text",
+    "name": "@css:a>p.title@text"
+  },
+  "ruleToc": {
+    "chapterList": "#chapterlist p a:not([href=\"#bottom\"])",
+    "chapterName": "text",
+    "chapterUrl": "href"
+  },
+  "searchUrl": "http://m.biqutu.info/SearchBook.php?keyword={{key}}",
+  "weight": 0
+}

@@ -1,0 +1,989 @@
+/**
+ * SQLite 用户数据存储（Phase 1.2）
+ *
+ * 用 **`node:sqlite`**（Node ≥22 内置模块，零安装/零依赖/单文件）。
+ * 实测基准见 `docs/移植路线图.md` §5.1：1000 本 × 1500 章下书架列表 2ms、写进度 2ms。
+ *
+ * ## 四条纪律
+ * 1. **不 import 具体实现到业务层**：本文件只被 `openUserStore` 使用。
+ * 2. **分批 + 让出事件循环**：`DatabaseSync` 是同步 API，150 万行一次性导入实测阻塞 21.5s。
+ *    因此所有批量写入都按 {@link YIELD_EVERY} 分批，批间 `await setImmediate`。
+ * 3. **动态 import**：`node:sqlite` 仍标 Experimental，且并非所有运行时都有 →
+ *    用 `await import('node:sqlite')` 探测，拿不到就抛 {@link UserStoreOpenError} 让上层回落。
+ * 4. ⚠️ **写 `books` 绝不能用 `INSERT OR REPLACE`**：REPLACE 的语义是「删除冲突行再插入」，
+ *    而 `chapters` 对 `books` 有 `ON DELETE CASCADE` → **每次刷新书籍信息都会清空目录**。
+ *    必须用 `INSERT ... ON CONFLICT(bookUrl) DO UPDATE`（真正走 UPDATE，不触发级联）。
+ *    叶子表（bookmarks/highlights/…）没有子表，用 REPLACE 是安全的。
+ *
+ * ## 与 Legado 的对应
+ * 表结构逐条来自 `F:\legado` 的 Room 实体（`books` / `chapters` / `bookmarks` / `highlights` /
+ * `replace_rules` / `book_groups` / `readRecord` / `caches`），字段名与默认值见 `contract/user-data.ts`。
+ */
+
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+import {
+  emptyBookReadConfig,
+  emptyGlobalReaderPrefs,
+  type BookGroup,
+  type BookHighlight,
+  type Bookmark,
+  type BookReadConfig,
+  type CacheEntry,
+  type GlobalReaderPrefs,
+  type ReadRecord,
+  type ReadRecordShow,
+  type ReplaceRule,
+  type ShelfBook,
+  type ShelfChapter,
+} from '../contract/user-data';
+import { AGGREGATE_SEPARATOR, displayAuthors, mergeAuthors } from './author-agg';
+import {
+  UserStoreOpenError,
+  type BatchResult,
+  type BookListQuery,
+  type BookshelfSort,
+  type ProgressPatch,
+  type UserDataStore,
+  type UserStoreOptions,
+} from './types';
+
+/** 每批写入条数；批间让出事件循环。权衡：太小 → 事务开销大；太大 → 单次卡顿变长 */
+const YIELD_EVERY = 2000;
+/** 当前 schema 版本（写进 `PRAGMA user_version`） */
+const SCHEMA_VERSION = 1;
+
+/**
+ * 让出事件循环。
+ *
+ * ⚠️ **必须用 `setTimeout(0)` 而不是 `setImmediate`**：`setImmediate` 的回调在**同一轮**的 check 阶段执行，
+ * `await` 的续体是微任务、紧随其后就恢复 → 事件循环根本走不到 **timers 阶段**，
+ * 结果定时器（HTTP 超时、防抖落盘、心跳）依然被饿死。
+ * 实测：用 `setImmediate` 让出时，一个 1ms 的 `setInterval` 在 2500 条批量写入期间**一次都没触发**。
+ * `setTimeout(0)`（Node 实际按 1ms 处理）才会真正过一轮完整循环。批量写入的让出次数很少（每
+ * {@link YIELD_EVERY} 条一次），多出的毫秒级开销远小于"服务器假死"的代价。
+ */
+const yieldNow = (): Promise<void> => new Promise<void>((r) => setTimeout(r, 0));
+
+/* ------------------------------------------------------------------ *
+ * 行值转换（SQLOutputValue 是未知联合类型，必须显式收窄）
+ * ------------------------------------------------------------------ */
+
+const s = (v: unknown): string => (v == null ? '' : String(v));
+const ns = (v: unknown): string | null => (v == null ? null : String(v));
+/** 数值：SQLite 可能返回 bigint */
+const n = (v: unknown): number => (typeof v === 'number' ? v : typeof v === 'bigint' ? Number(v) : Number(v ?? 0));
+const nn = (v: unknown): number | null => (v == null ? null : n(v));
+/** SQLite 无 boolean → 存 0/1 */
+const b = (v: unknown): boolean => n(v) !== 0;
+const bv = (v: boolean): number => (v ? 1 : 0);
+
+function jsonOf<T>(v: unknown, fallback: T): T {
+  if (typeof v !== 'string' || v === '') return fallback;
+  try {
+    const parsed = JSON.parse(v) as T;
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 建表 DDL
+ * ------------------------------------------------------------------ */
+
+const DDL = `
+CREATE TABLE IF NOT EXISTS books (
+  bookUrl              TEXT PRIMARY KEY,
+  tocUrl               TEXT NOT NULL DEFAULT '',
+  origin               TEXT NOT NULL DEFAULT 'loc_book',
+  originName           TEXT NOT NULL DEFAULT '',
+  name                 TEXT NOT NULL DEFAULT '',
+  author               TEXT NOT NULL DEFAULT '',
+  kind                 TEXT,
+  customTag            TEXT,
+  coverUrl             TEXT,
+  customCoverUrl       TEXT,
+  intro                TEXT,
+  customIntro          TEXT,
+  charset              TEXT,
+  type                 INTEGER NOT NULL DEFAULT 8,
+  "group"              INTEGER NOT NULL DEFAULT 0,
+  latestChapterTitle   TEXT,
+  latestChapterTime    INTEGER NOT NULL DEFAULT 0,
+  lastCheckTime        INTEGER NOT NULL DEFAULT 0,
+  lastCheckCount       INTEGER NOT NULL DEFAULT 0,
+  totalChapterNum      INTEGER NOT NULL DEFAULT 0,
+  durChapterTitle      TEXT,
+  durChapterIndex      INTEGER NOT NULL DEFAULT 0,
+  durVolumeIndex       INTEGER NOT NULL DEFAULT 0,
+  chapterInVolumeIndex INTEGER NOT NULL DEFAULT 0,
+  durChapterPos        INTEGER NOT NULL DEFAULT 0,
+  durChapterTime       INTEGER NOT NULL DEFAULT 0,
+  wordCount            TEXT,
+  canUpdate            INTEGER NOT NULL DEFAULT 1,
+  "order"              INTEGER NOT NULL DEFAULT 0,
+  originOrder          INTEGER NOT NULL DEFAULT 0,
+  variable             TEXT,
+  readConfig           TEXT,
+  syncTime             INTEGER NOT NULL DEFAULT 0,
+  persistedCoverUrl    TEXT
+);
+-- D1：同名同作者视为同一本书（Legado Book.kt:37 的唯一索引 + BookDao REPLACE 语义）。
+-- 实现细则：排除「书名与作者都为空」的占位行 —— Legado 不会插入空书，我们的新建流程可能，
+-- 若不做此排除，第二本空书就会撞唯一约束。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_books_name_author
+  ON books(name, author) WHERE NOT (name = '' AND author = '');
+
+CREATE TABLE IF NOT EXISTS chapters (
+  url             TEXT NOT NULL DEFAULT '',
+  title           TEXT NOT NULL DEFAULT '',
+  isVolume        INTEGER NOT NULL DEFAULT 0,
+  baseUrl         TEXT NOT NULL DEFAULT '',
+  bookUrl         TEXT NOT NULL DEFAULT '',
+  "index"         INTEGER NOT NULL DEFAULT 0,
+  isVip           INTEGER NOT NULL DEFAULT 0,
+  isPay           INTEGER NOT NULL DEFAULT 0,
+  resourceUrl     TEXT,
+  tag             TEXT,
+  wordCount       TEXT,
+  start           INTEGER,
+  "end"           INTEGER,
+  startFragmentId TEXT,
+  endFragmentId   TEXT,
+  variable        TEXT,
+  imgUrl          TEXT,
+  PRIMARY KEY (url, bookUrl),
+  FOREIGN KEY (bookUrl) REFERENCES books(bookUrl) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_chapters_book ON chapters(bookUrl);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chapters_book_index ON chapters(bookUrl, "index");
+
+CREATE TABLE IF NOT EXISTS bookmarks (
+  time         INTEGER PRIMARY KEY,
+  bookName     TEXT NOT NULL DEFAULT '',
+  bookAuthor   TEXT NOT NULL DEFAULT '',
+  chapterIndex INTEGER NOT NULL DEFAULT 0,
+  chapterPos   INTEGER NOT NULL DEFAULT 0,
+  chapterName  TEXT NOT NULL DEFAULT '',
+  bookText     TEXT NOT NULL DEFAULT '',
+  content      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_bookmarks_book ON bookmarks(bookName, bookAuthor);
+
+CREATE TABLE IF NOT EXISTS highlights (
+  time              INTEGER PRIMARY KEY,
+  bookUrl           TEXT NOT NULL DEFAULT '',
+  chapterUrl        TEXT NOT NULL DEFAULT '',
+  bookName          TEXT NOT NULL DEFAULT '',
+  bookAuthor        TEXT NOT NULL DEFAULT '',
+  chapterIndex      INTEGER NOT NULL DEFAULT 0,
+  chapterPos        INTEGER NOT NULL DEFAULT 0,
+  chapterPosEnd     INTEGER NOT NULL DEFAULT 0,
+  layoutTitleLength INTEGER NOT NULL DEFAULT -1,
+  chapterName       TEXT NOT NULL DEFAULT '',
+  bookText          TEXT NOT NULL DEFAULT '',
+  style             TEXT NOT NULL DEFAULT '',
+  note              TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_highlights_book ON highlights(bookUrl);
+
+CREATE TABLE IF NOT EXISTS replace_rules (
+  id                 INTEGER PRIMARY KEY,
+  name               TEXT NOT NULL DEFAULT '',
+  "group"            TEXT,
+  pattern            TEXT NOT NULL DEFAULT '',
+  replacement        TEXT NOT NULL DEFAULT '',
+  scope              TEXT,
+  scopeTitle         INTEGER NOT NULL DEFAULT 0,
+  scopeSource        INTEGER NOT NULL DEFAULT 0,
+  scopeContent       INTEGER NOT NULL DEFAULT 1,
+  excludeScope       TEXT,
+  isEnabled          INTEGER NOT NULL DEFAULT 1,
+  isRegex            INTEGER NOT NULL DEFAULT 1,
+  timeoutMillisecond INTEGER NOT NULL DEFAULT 3000,
+  "order"            INTEGER NOT NULL DEFAULT -2147483648
+);
+
+CREATE TABLE IF NOT EXISTS book_groups (
+  groupId        INTEGER PRIMARY KEY,
+  groupName      TEXT NOT NULL DEFAULT '',
+  cover          TEXT,
+  "order"        INTEGER NOT NULL DEFAULT 0,
+  enableRefresh  INTEGER NOT NULL DEFAULT 1,
+  show           INTEGER NOT NULL DEFAULT 1,
+  bookSort       INTEGER NOT NULL DEFAULT -1,
+  onlyUpdateRead INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS read_records (
+  deviceId TEXT NOT NULL DEFAULT '',
+  bookName TEXT NOT NULL DEFAULT '',
+  author   TEXT NOT NULL DEFAULT '',
+  readTime INTEGER NOT NULL DEFAULT 0,
+  lastRead INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (deviceId, bookName)
+);
+
+CREATE TABLE IF NOT EXISTS caches (
+  key      TEXT PRIMARY KEY,
+  value    TEXT,
+  deadline INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_caches_key ON caches(key);
+
+CREATE TABLE IF NOT EXISTS prefs (
+  id    INTEGER PRIMARY KEY CHECK (id = 1),
+  value TEXT NOT NULL DEFAULT '{}'
+);
+`;
+
+/* ------------------------------------------------------------------ *
+ * 语句
+ * ------------------------------------------------------------------ */
+
+/** `books` 的全部列（顺序即 INSERT 参数顺序） */
+const BOOK_COLUMNS = [
+  'bookUrl', 'tocUrl', 'origin', 'originName', 'name', 'author', 'kind', 'customTag',
+  'coverUrl', 'customCoverUrl', 'intro', 'customIntro', 'charset', 'type', '"group"',
+  'latestChapterTitle', 'latestChapterTime', 'lastCheckTime', 'lastCheckCount', 'totalChapterNum',
+  'durChapterTitle', 'durChapterIndex', 'durVolumeIndex', 'chapterInVolumeIndex', 'durChapterPos',
+  'durChapterTime', 'wordCount', 'canUpdate', '"order"', 'originOrder', 'variable', 'readConfig',
+  'syncTime', 'persistedCoverUrl',
+] as const;
+
+const BOOK_PARAMS = BOOK_COLUMNS.map((c) => ':' + c.replace(/"/g, '')).join(', ');
+/** `DO UPDATE SET` 子句：除主键外的所有列（用 `excluded.` 取新值）
+ *  ⚠️ 列名若在 SQL 里需要引号（如 `"group"`/`"order"` 是关键字），`excluded.` 后面**也必须带引号**，
+ *  否则 `excluded.group` 会报 `near "group": syntax error`。 */
+const BOOK_DO_UPDATE = BOOK_COLUMNS.filter((c) => c !== 'bookUrl')
+  .map((c) => `  ${c} = excluded.${c}`)
+  .join(',\n');
+
+const SQL = {
+  /** ⚠️ 不能用 INSERT OR REPLACE —— 会触发 chapters 的 ON DELETE CASCADE（见文件头第 4 条） */
+  upsertBook: `INSERT INTO books (${BOOK_COLUMNS.join(', ')}) VALUES (${BOOK_PARAMS})
+ON CONFLICT(bookUrl) DO UPDATE SET
+${BOOK_DO_UPDATE}`,
+  deleteSameNameAuthor: 'DELETE FROM books WHERE name = :name AND author = :author AND bookUrl <> :bookUrl',
+  getBook: 'SELECT * FROM books WHERE bookUrl = ?',
+  deleteBook: 'DELETE FROM books WHERE bookUrl = ?',
+  countBooks: 'SELECT COUNT(*) AS c FROM books',
+  saveProgress: `UPDATE books SET durChapterIndex = :durChapterIndex, durChapterPos = :durChapterPos,
+      durChapterTime = :durChapterTime, durChapterTitle = :durChapterTitle,
+      durVolumeIndex = :durVolumeIndex, chapterInVolumeIndex = :chapterInVolumeIndex
+    WHERE bookUrl = :bookUrl`,
+
+  listChapters: 'SELECT * FROM chapters WHERE bookUrl = ? ORDER BY "index" ASC',
+  countChapters: 'SELECT COUNT(*) AS c FROM chapters WHERE bookUrl = ?',
+  deleteChapters: 'DELETE FROM chapters WHERE bookUrl = ?',
+  /** chapters 是叶子表 → REPLACE 安全（还能顺带解决 (bookUrl,index) 唯一冲突） */
+  insertChapter: `INSERT OR REPLACE INTO chapters
+    (url, title, isVolume, baseUrl, bookUrl, "index", isVip, isPay, resourceUrl, tag, wordCount,
+     start, "end", startFragmentId, endFragmentId, variable, imgUrl)
+    VALUES (:url, :title, :isVolume, :baseUrl, :bookUrl, :index, :isVip, :isPay, :resourceUrl, :tag,
+     :wordCount, :start, :end, :startFragmentId, :endFragmentId, :variable, :imgUrl)`,
+
+  upsertBookmark: `INSERT OR REPLACE INTO bookmarks
+    (time, bookName, bookAuthor, chapterIndex, chapterPos, chapterName, bookText, content)
+    VALUES (:time, :bookName, :bookAuthor, :chapterIndex, :chapterPos, :chapterName, :bookText, :content)`,
+  deleteBookmark: 'DELETE FROM bookmarks WHERE time = ?',
+
+  upsertHighlight: `INSERT OR REPLACE INTO highlights
+    (time, bookUrl, chapterUrl, bookName, bookAuthor, chapterIndex, chapterPos, chapterPosEnd,
+     layoutTitleLength, chapterName, bookText, style, note)
+    VALUES (:time, :bookUrl, :chapterUrl, :bookName, :bookAuthor, :chapterIndex, :chapterPos,
+     :chapterPosEnd, :layoutTitleLength, :chapterName, :bookText, :style, :note)`,
+  deleteHighlight: 'DELETE FROM highlights WHERE time = ?',
+
+  upsertReplaceRule: `INSERT OR REPLACE INTO replace_rules
+    (id, name, "group", pattern, replacement, scope, scopeTitle, scopeSource, scopeContent,
+     excludeScope, isEnabled, isRegex, timeoutMillisecond, "order")
+    VALUES (:id, :name, :group, :pattern, :replacement, :scope, :scopeTitle, :scopeSource,
+     :scopeContent, :excludeScope, :isEnabled, :isRegex, :timeoutMillisecond, :order)`,
+  deleteReplaceRule: 'DELETE FROM replace_rules WHERE id = ?',
+
+  upsertBookGroup: `INSERT OR REPLACE INTO book_groups
+    (groupId, groupName, cover, "order", enableRefresh, show, bookSort, onlyUpdateRead)
+    VALUES (:groupId, :groupName, :cover, :order, :enableRefresh, :show, :bookSort, :onlyUpdateRead)`,
+  deleteBookGroup: 'DELETE FROM book_groups WHERE groupId = ?',
+
+  getReadRecord: 'SELECT * FROM read_records WHERE deviceId = ? AND bookName = ?',
+  insertReadRecord: `INSERT INTO read_records (deviceId, bookName, author, readTime, lastRead)
+    VALUES (:deviceId, :bookName, :author, :readTime, :lastRead)`,
+  updateReadRecord: `UPDATE read_records SET readTime = :readTime, lastRead = :lastRead, author = :author
+    WHERE deviceId = :deviceId AND bookName = :bookName`,
+  listReadRecords: 'SELECT * FROM read_records ORDER BY lastRead DESC',
+
+  cacheGet: 'SELECT value, deadline FROM caches WHERE key = ?',
+  cacheSet: 'INSERT OR REPLACE INTO caches (key, value, deadline) VALUES (:key, :value, :deadline)',
+  cacheDelete: 'DELETE FROM caches WHERE key = ?',
+  cacheSweep: 'DELETE FROM caches WHERE deadline > 0 AND deadline <= ?',
+  cacheListAll: 'SELECT * FROM caches ORDER BY key ASC',
+  cacheListPrefix: 'SELECT * FROM caches WHERE substr(key, 1, length(?)) = ? ORDER BY key ASC',
+
+  getPrefs: 'SELECT value FROM prefs WHERE id = 1',
+  setPrefs: 'INSERT OR REPLACE INTO prefs (id, value) VALUES (1, ?)',
+
+  userVersion: 'PRAGMA user_version',
+} as const;
+
+/** 排序 → ORDER BY。映射是白名单，杜绝 SQL 注入 */
+const ORDER_BY: Record<BookshelfSort, string> = {
+  lastRead: 'durChapterTime DESC',
+  manual: '"order" ASC, durChapterTime DESC',
+  name: 'name ASC',
+  author: 'author ASC',
+  latestChapter: 'latestChapterTime DESC',
+  updateTime: 'lastCheckTime DESC',
+};
+
+/* ------------------------------------------------------------------ *
+ * 最小化 SQL 接口（避免把 node:sqlite 的类型泄漏到公开签名）
+ * ------------------------------------------------------------------ */
+
+type SqlValue = null | number | bigint | string | Uint8Array;
+
+interface SqlStatement {
+  setAllowBareNamedParameters(enabled: boolean): void;
+  run(...args: unknown[]): { changes: number | bigint };
+  get(...args: unknown[]): unknown;
+  all(...args: unknown[]): unknown;
+}
+
+interface SqlDatabase {
+  exec(sql: string): void;
+  prepare(sql: string): SqlStatement;
+  close(): void;
+}
+
+interface SqliteModule {
+  DatabaseSync: new (path: string, options?: { enableForeignKeyConstraints?: boolean }) => SqlDatabase;
+}
+
+/** 动态加载 node:sqlite；不可用返回 null（不抛，由调用方决定回落策略） */
+async function importSqliteModule(): Promise<SqliteModule | null> {
+  try {
+    const mod = (await import('node:sqlite')) as unknown as SqliteModule;
+    return typeof mod.DatabaseSync === 'function' ? mod : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 建表 + 版本校验。
+ * - `user_version = 0` → 首次运行：建表后置为 {@link SCHEMA_VERSION}
+ * - 大于当前代码支持的版本 → 抛错（用户用新版建过库，回退代码会读坏数据）
+ */
+function migrate(db: SqlDatabase): void {
+  const row = db.prepare(SQL.userVersion).get() as { user_version?: number | bigint } | undefined;
+  const version = row?.user_version === undefined ? 0 : Number(row.user_version);
+  if (version > SCHEMA_VERSION) {
+    throw new UserStoreOpenError(
+      `数据目录里的 yuedu.db 版本更新（user_version=${version}，本代码支持 ${SCHEMA_VERSION}）。请升级应用，或换一个数据目录。`,
+      'sqlite',
+    );
+  }
+  db.exec(DDL);
+  if (version < SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+}
+
+/* ------------------------------------------------------------------ *
+ * 主体
+ * ------------------------------------------------------------------ */
+
+export async function createSqliteUserStore(opts: UserStoreOptions): Promise<UserDataStore> {
+  const mod = await importSqliteModule();
+  if (!mod) {
+    throw new UserStoreOpenError(
+      'node:sqlite 不可用（需要 Node ≥22；Electron 需 ≥35）。请升级运行时，或改用 kind="json" 回落实现。',
+    );
+  }
+
+  mkdirSync(opts.dir, { recursive: true });
+  const dbPath = join(opts.dir, 'yuedu.db');
+  const db = new mod.DatabaseSync(dbPath, {
+    // 外键必须开启，否则 chapters 的 ON DELETE CASCADE 不生效（SQLite 默认关闭）
+    enableForeignKeyConstraints: true,
+  });
+
+  // WAL：读写并发更好、崩溃恢复更稳；synchronous=NORMAL 是 WAL 下的推荐折中
+  db.exec('PRAGMA journal_mode = WAL');
+  db.exec('PRAGMA synchronous = NORMAL');
+  db.exec('PRAGMA foreign_keys = ON');
+
+  migrate(db);
+
+  /* ---------------- 语句缓存与事务 ---------------- */
+
+  const stmtCache = new Map<string, SqlStatement>();
+  const stmt = (sql: string): SqlStatement => {
+    let cached = stmtCache.get(sql);
+    if (!cached) {
+      cached = db.prepare(sql);
+      cached.setAllowBareNamedParameters(true);
+      stmtCache.set(sql, cached);
+    }
+    return cached;
+  };
+  const all = (sql: string, ...params: SqlValue[]): Record<string, unknown>[] =>
+    stmt(sql).all(...params) as Record<string, unknown>[];
+  const one = (sql: string, ...params: SqlValue[]): Record<string, unknown> | undefined =>
+    stmt(sql).get(...params) as Record<string, unknown> | undefined;
+
+  /** 嵌套安全的事务（SQLite 的 BEGIN 不可嵌套，SAVEPOINT 可以） */
+  let depth = 0;
+  const tx = <T>(fn: () => T): T => {
+    const name = `sp${depth}`;
+    db.exec(`SAVEPOINT ${name}`);
+    depth += 1;
+    try {
+      const out = fn();
+      depth -= 1;
+      db.exec(`RELEASE ${name}`);
+      return out;
+    } catch (e) {
+      depth -= 1;
+      try {
+        db.exec(`ROLLBACK TO ${name}`);
+        db.exec(`RELEASE ${name}`);
+      } catch {
+        /* 回滚失败（如连接已断）→ 让上层拿到原始错误 */
+      }
+      throw e;
+    }
+  };
+
+  /* ---------------- 书架映射 ---------------- */
+
+  const bookParams = (bk: ShelfBook): Record<string, SqlValue> => ({
+    bookUrl: bk.bookUrl,
+    tocUrl: bk.tocUrl,
+    origin: bk.origin,
+    originName: bk.originName,
+    name: bk.name,
+    author: bk.author,
+    kind: bk.kind,
+    customTag: bk.customTag,
+    coverUrl: bk.coverUrl,
+    customCoverUrl: bk.customCoverUrl,
+    intro: bk.intro,
+    customIntro: bk.customIntro,
+    charset: bk.charset,
+    type: bk.type,
+    group: bk.group,
+    latestChapterTitle: bk.latestChapterTitle,
+    latestChapterTime: bk.latestChapterTime,
+    lastCheckTime: bk.lastCheckTime,
+    lastCheckCount: bk.lastCheckCount,
+    totalChapterNum: bk.totalChapterNum,
+    durChapterTitle: bk.durChapterTitle,
+    durChapterIndex: bk.durChapterIndex,
+    durVolumeIndex: bk.durVolumeIndex,
+    chapterInVolumeIndex: bk.chapterInVolumeIndex,
+    durChapterPos: bk.durChapterPos,
+    durChapterTime: bk.durChapterTime,
+    wordCount: bk.wordCount,
+    canUpdate: bv(bk.canUpdate),
+    order: bk.order,
+    originOrder: bk.originOrder,
+    variable: bk.variable,
+    readConfig: bk.readConfig ? JSON.stringify(bk.readConfig) : null,
+    syncTime: bk.syncTime,
+    persistedCoverUrl: bk.persistedCoverUrl,
+  });
+
+  const rowToBook = (r: Record<string, unknown>): ShelfBook => ({
+    bookUrl: s(r['bookUrl']),
+    tocUrl: s(r['tocUrl']),
+    origin: s(r['origin']),
+    originName: s(r['originName']),
+    name: s(r['name']),
+    author: s(r['author']),
+    kind: ns(r['kind']),
+    customTag: ns(r['customTag']),
+    coverUrl: ns(r['coverUrl']),
+    customCoverUrl: ns(r['customCoverUrl']),
+    intro: ns(r['intro']),
+    customIntro: ns(r['customIntro']),
+    charset: ns(r['charset']),
+    type: n(r['type']),
+    group: n(r['group']),
+    latestChapterTitle: ns(r['latestChapterTitle']),
+    latestChapterTime: n(r['latestChapterTime']),
+    lastCheckTime: n(r['lastCheckTime']),
+    lastCheckCount: n(r['lastCheckCount']),
+    totalChapterNum: n(r['totalChapterNum']),
+    durChapterTitle: ns(r['durChapterTitle']),
+    durChapterIndex: n(r['durChapterIndex']),
+    durVolumeIndex: n(r['durVolumeIndex']),
+    chapterInVolumeIndex: n(r['chapterInVolumeIndex']),
+    durChapterPos: n(r['durChapterPos']),
+    durChapterTime: n(r['durChapterTime']),
+    wordCount: ns(r['wordCount']),
+    canUpdate: b(r['canUpdate']),
+    order: n(r['order']),
+    originOrder: n(r['originOrder']),
+    variable: ns(r['variable']),
+    // 空 → 按 Legado `Book.config` 语义惰性给默认值（只影响返回对象，不回写库）
+    readConfig: r['readConfig'] == null
+      ? emptyBookReadConfig()
+      : jsonOf<BookReadConfig>(r['readConfig'], emptyBookReadConfig()),
+    syncTime: n(r['syncTime']),
+    persistedCoverUrl: ns(r['persistedCoverUrl']),
+  });
+
+  /** 写一本书：先按 D1 删掉同名同作者的「另一本」，再 upsert（UPSERT 不触发级联） */
+  const writeBookOne = (bk: ShelfBook): void => {
+    if (bk.name !== '' || bk.author !== '') {
+      stmt(SQL.deleteSameNameAuthor).run({ name: bk.name, author: bk.author, bookUrl: bk.bookUrl });
+    }
+    stmt(SQL.upsertBook).run(bookParams(bk));
+  };
+
+  /* ---------------- 章节映射 ---------------- */
+
+  const chapterParams = (c: ShelfChapter): Record<string, SqlValue> => ({
+    url: c.url,
+    title: c.title,
+    isVolume: bv(c.isVolume),
+    baseUrl: c.baseUrl,
+    bookUrl: c.bookUrl,
+    index: c.index,
+    isVip: bv(c.isVip),
+    isPay: bv(c.isPay),
+    resourceUrl: c.resourceUrl,
+    tag: c.tag,
+    wordCount: c.wordCount,
+    start: c.start,
+    end: c.end,
+    startFragmentId: c.startFragmentId,
+    endFragmentId: c.endFragmentId,
+    variable: c.variable,
+    imgUrl: c.imgUrl,
+  });
+
+  const rowToChapter = (r: Record<string, unknown>): ShelfChapter => ({
+    url: s(r['url']),
+    title: s(r['title']),
+    isVolume: b(r['isVolume']),
+    baseUrl: s(r['baseUrl']),
+    bookUrl: s(r['bookUrl']),
+    index: n(r['index']),
+    isVip: b(r['isVip']),
+    isPay: b(r['isPay']),
+    resourceUrl: ns(r['resourceUrl']),
+    tag: ns(r['tag']),
+    wordCount: ns(r['wordCount']),
+    start: nn(r['start']),
+    end: nn(r['end']),
+    startFragmentId: ns(r['startFragmentId']),
+    endFragmentId: ns(r['endFragmentId']),
+    variable: ns(r['variable']),
+    imgUrl: ns(r['imgUrl']),
+  });
+
+  /** 通用分批写入：每 {@link YIELD_EVERY} 条提交一次事务并让出事件循环 */
+  const writeBatched = async <T>(items: T[], writeOne: (item: T) => void): Promise<BatchResult> => {
+    let written = 0;
+    let yields = 0;
+    for (let i = 0; i < items.length; i += YIELD_EVERY) {
+      const chunk = items.slice(i, i + YIELD_EVERY);
+      tx(() => {
+        for (const it of chunk) writeOne(it);
+      });
+      written += chunk.length;
+      if (i + YIELD_EVERY < items.length) {
+        yields += 1;
+        await yieldNow();
+      }
+    }
+    return { written, yields };
+  };
+
+  const readPrefs = (): GlobalReaderPrefs =>
+    jsonOf<GlobalReaderPrefs>(one(SQL.getPrefs)?.['value'], emptyGlobalReaderPrefs());
+
+  /* ---------------- 实现 ---------------- */
+
+  const store: UserDataStore = {
+    kind: 'sqlite',
+    dir: opts.dir,
+
+    /* ---- 书架 ---- */
+
+    async listBooks(query: BookListQuery = {}): Promise<ShelfBook[]> {
+      const where: string[] = [];
+      const params: SqlValue[] = [];
+      // D3：位掩码筛选，语义同 Legado `WHERE (group & :group) > 0`
+      if (query.group !== undefined) {
+        where.push('("group" & ?) > 0');
+        params.push(query.group);
+      }
+      if (query.type !== undefined) {
+        where.push('(type & ?) > 0');
+        params.push(query.type);
+      }
+      if (query.search) {
+        where.push('(name LIKE ? OR author LIKE ?)');
+        params.push(`%${query.search}%`, `%${query.search}%`);
+      }
+      const order = ORDER_BY[query.sort ?? 'lastRead'];
+      let sql = `SELECT * FROM books${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order}`;
+      if (query.limit !== undefined) {
+        sql += ' LIMIT ?';
+        params.push(query.limit);
+        if (query.offset !== undefined) {
+          sql += ' OFFSET ?';
+          params.push(query.offset);
+        }
+      }
+      return all(sql, ...params).map(rowToBook);
+    },
+
+    async getBook(bookUrl: string): Promise<ShelfBook | null> {
+      const r = one(SQL.getBook, bookUrl);
+      return r ? rowToBook(r) : null;
+    },
+
+    async countBooks(): Promise<number> {
+      return n(one(SQL.countBooks)?.['c']);
+    },
+
+    async upsertBook(book: ShelfBook): Promise<void> {
+      tx(() => writeBookOne(book));
+    },
+
+    async upsertBooks(books: ShelfBook[]): Promise<BatchResult> {
+      return writeBatched(books, writeBookOne);
+    },
+
+    async deleteBook(bookUrl: string): Promise<boolean> {
+      return n(stmt(SQL.deleteBook).run(bookUrl).changes) > 0;
+    },
+
+    async saveProgress(bookUrl: string, patch: ProgressPatch): Promise<boolean> {
+      const r = stmt(SQL.saveProgress).run({
+        bookUrl,
+        durChapterIndex: patch.durChapterIndex,
+        durChapterPos: patch.durChapterPos,
+        durChapterTime: patch.durChapterTime ?? Date.now(),
+        durChapterTitle: patch.durChapterTitle ?? null,
+        durVolumeIndex: patch.durVolumeIndex ?? 0,
+        chapterInVolumeIndex: patch.chapterInVolumeIndex ?? 0,
+      });
+      return n(r.changes) > 0;
+    },
+
+    /* ---- 目录 ---- */
+
+    async listChapters(bookUrl: string): Promise<ShelfChapter[]> {
+      return all(SQL.listChapters, bookUrl).map(rowToChapter);
+    },
+
+    async countChapters(bookUrl: string): Promise<number> {
+      return n(one(SQL.countChapters, bookUrl)?.['c']);
+    },
+
+    async replaceChapters(bookUrl: string, chapters: ShelfChapter[]): Promise<BatchResult> {
+      // 全量替换：先删后插，避免 (bookUrl, index) 唯一约束冲突
+      stmt(SQL.deleteChapters).run(bookUrl);
+      return writeBatched(chapters, (c) => {
+        stmt(SQL.insertChapter).run(chapterParams({ ...c, bookUrl }));
+      });
+    },
+
+    async upsertChapters(chapters: ShelfChapter[]): Promise<BatchResult> {
+      return writeBatched(chapters, (c) => {
+        stmt(SQL.insertChapter).run(chapterParams(c));
+      });
+    },
+
+    /* ---- 书签 ---- */
+
+    async listBookmarks(bookName?: string): Promise<Bookmark[]> {
+      const list = bookName === undefined
+        ? all('SELECT * FROM bookmarks ORDER BY time DESC')
+        : all('SELECT * FROM bookmarks WHERE bookName = ? ORDER BY time DESC', bookName);
+      return list.map((r) => ({
+        time: n(r['time']),
+        bookName: s(r['bookName']),
+        bookAuthor: s(r['bookAuthor']),
+        chapterIndex: n(r['chapterIndex']),
+        chapterPos: n(r['chapterPos']),
+        chapterName: s(r['chapterName']),
+        bookText: s(r['bookText']),
+        content: s(r['content']),
+      }));
+    },
+
+    async upsertBookmark(bk: Bookmark): Promise<void> {
+      stmt(SQL.upsertBookmark).run({
+        time: bk.time,
+        bookName: bk.bookName,
+        bookAuthor: bk.bookAuthor,
+        chapterIndex: bk.chapterIndex,
+        chapterPos: bk.chapterPos,
+        chapterName: bk.chapterName,
+        bookText: bk.bookText,
+        content: bk.content,
+      });
+    },
+
+    async deleteBookmark(time: number): Promise<boolean> {
+      return n(stmt(SQL.deleteBookmark).run(time).changes) > 0;
+    },
+
+    /* ---- 高亮 ---- */
+
+    async listHighlights(bookUrl?: string): Promise<BookHighlight[]> {
+      const list = bookUrl === undefined
+        ? all('SELECT * FROM highlights ORDER BY time DESC')
+        : all('SELECT * FROM highlights WHERE bookUrl = ? ORDER BY chapterIndex ASC, chapterPos ASC', bookUrl);
+      return list.map((r) => ({
+        time: n(r['time']),
+        bookUrl: s(r['bookUrl']),
+        chapterUrl: s(r['chapterUrl']),
+        bookName: s(r['bookName']),
+        bookAuthor: s(r['bookAuthor']),
+        chapterIndex: n(r['chapterIndex']),
+        chapterPos: n(r['chapterPos']),
+        chapterPosEnd: n(r['chapterPosEnd']),
+        layoutTitleLength: n(r['layoutTitleLength']),
+        chapterName: s(r['chapterName']),
+        bookText: s(r['bookText']),
+        style: s(r['style']),
+        note: s(r['note']),
+      }));
+    },
+
+    async upsertHighlight(h: BookHighlight): Promise<void> {
+      stmt(SQL.upsertHighlight).run({
+        time: h.time,
+        bookUrl: h.bookUrl,
+        chapterUrl: h.chapterUrl,
+        bookName: h.bookName,
+        bookAuthor: h.bookAuthor,
+        chapterIndex: h.chapterIndex,
+        chapterPos: h.chapterPos,
+        chapterPosEnd: h.chapterPosEnd,
+        layoutTitleLength: h.layoutTitleLength,
+        chapterName: h.chapterName,
+        bookText: h.bookText,
+        style: h.style,
+        note: h.note,
+      });
+    },
+
+    async deleteHighlight(time: number): Promise<boolean> {
+      return n(stmt(SQL.deleteHighlight).run(time).changes) > 0;
+    },
+
+    /* ---- 净化规则 ---- */
+
+    async listReplaceRules(): Promise<ReplaceRule[]> {
+      return all('SELECT * FROM replace_rules ORDER BY "order" ASC, id ASC').map((r) => ({
+        id: n(r['id']),
+        name: s(r['name']),
+        group: ns(r['group']),
+        pattern: s(r['pattern']),
+        replacement: s(r['replacement']),
+        scope: ns(r['scope']),
+        scopeTitle: b(r['scopeTitle']),
+        scopeSource: b(r['scopeSource']),
+        scopeContent: b(r['scopeContent']),
+        excludeScope: ns(r['excludeScope']),
+        isEnabled: b(r['isEnabled']),
+        isRegex: b(r['isRegex']),
+        timeoutMillisecond: n(r['timeoutMillisecond']),
+        order: n(r['order']),
+      }));
+    },
+
+    async upsertReplaceRule(r: ReplaceRule): Promise<void> {
+      stmt(SQL.upsertReplaceRule).run({
+        id: r.id,
+        name: r.name,
+        group: r.group,
+        pattern: r.pattern,
+        replacement: r.replacement,
+        scope: r.scope,
+        scopeTitle: bv(r.scopeTitle),
+        scopeSource: bv(r.scopeSource),
+        scopeContent: bv(r.scopeContent),
+        excludeScope: r.excludeScope,
+        isEnabled: bv(r.isEnabled),
+        isRegex: bv(r.isRegex),
+        timeoutMillisecond: r.timeoutMillisecond,
+        order: r.order,
+      });
+    },
+
+    async deleteReplaceRule(id: number): Promise<boolean> {
+      return n(stmt(SQL.deleteReplaceRule).run(id).changes) > 0;
+    },
+
+    /* ---- 分组 ---- */
+
+    async listBookGroups(): Promise<BookGroup[]> {
+      return all('SELECT * FROM book_groups ORDER BY "order" ASC, groupId ASC').map((r) => ({
+        groupId: n(r['groupId']),
+        groupName: s(r['groupName']),
+        cover: ns(r['cover']),
+        order: n(r['order']),
+        enableRefresh: b(r['enableRefresh']),
+        show: b(r['show']),
+        bookSort: n(r['bookSort']),
+        onlyUpdateRead: b(r['onlyUpdateRead']),
+      }));
+    },
+
+    async upsertBookGroup(g: BookGroup): Promise<void> {
+      stmt(SQL.upsertBookGroup).run({
+        groupId: g.groupId,
+        groupName: g.groupName,
+        cover: g.cover,
+        order: g.order,
+        enableRefresh: bv(g.enableRefresh),
+        show: bv(g.show),
+        bookSort: g.bookSort,
+        onlyUpdateRead: bv(g.onlyUpdateRead),
+      });
+    },
+
+    async deleteBookGroup(groupId: number): Promise<boolean> {
+      return n(stmt(SQL.deleteBookGroup).run(groupId).changes) > 0;
+    },
+
+    /* ---- 阅读时长（D2：按书名聚合） ---- */
+
+    async listReadRecords(): Promise<ReadRecord[]> {
+      return all(SQL.listReadRecords).map((r) => ({
+        deviceId: s(r['deviceId']),
+        bookName: s(r['bookName']),
+        author: s(r['author']),
+        readTime: n(r['readTime']),
+        lastRead: n(r['lastRead']),
+      }));
+    },
+
+    async addReadTime(deviceId: string, bookName: string, deltaMs: number, author?: string, now = Date.now()): Promise<void> {
+      // 照抄 Legado：主键 (deviceId, bookName)，同名书共用一条；author 按 ReadRecordAuthors 规则合并
+      const cur = one(SQL.getReadRecord, deviceId, bookName);
+      if (cur) {
+        stmt(SQL.updateReadRecord).run({
+          deviceId,
+          bookName,
+          author: author ? mergeAuthors(s(cur['author']), author) : s(cur['author']),
+          readTime: n(cur['readTime']) + deltaMs,
+          lastRead: now,
+        });
+      } else {
+        stmt(SQL.insertReadRecord).run({
+          deviceId,
+          bookName,
+          author: author ? mergeAuthors('', author) : '',
+          readTime: deltaMs,
+          lastRead: now,
+        });
+      }
+    },
+
+    async listReadRecordShows(): Promise<ReadRecordShow[]> {
+      // 跨设备聚合：同名书 readTime 求和、lastRead 取最大，author 用 \u001F 串联后交给展示层去重
+      const map = new Map<string, { readTime: number; lastRead: number; authors: string[] }>();
+      for (const r of all(SQL.listReadRecords)) {
+        const name = s(r['bookName']);
+        const cur = map.get(name) ?? { readTime: 0, lastRead: 0, authors: [] };
+        cur.readTime += n(r['readTime']);
+        cur.lastRead = Math.max(cur.lastRead, n(r['lastRead']));
+        cur.authors.push(s(r['author']));
+        map.set(name, cur);
+      }
+      return [...map.entries()]
+        .map(([bookName, v]) => ({
+          bookName,
+          readTime: v.readTime,
+          lastRead: v.lastRead,
+          author: displayAuthors(v.authors.join(AGGREGATE_SEPARATOR)),
+        }))
+        .sort((a, x) => x.lastRead - a.lastRead);
+    },
+
+    /* ---- KV 缓存 ---- */
+
+    async cacheGet(key: string, now = Date.now()): Promise<string | null> {
+      const r = one(SQL.cacheGet, key);
+      if (!r) return null;
+      const deadline = n(r['deadline']);
+      if (deadline > 0 && deadline <= now) {
+        // 惰性过期：命中已过期条目顺手删掉
+        stmt(SQL.cacheDelete).run(key);
+        return null;
+      }
+      return ns(r['value']);
+    },
+
+    async cacheSet(key: string, value: string | null, ttlMs?: number, now = Date.now()): Promise<void> {
+      // deadline = 0 表示永不过期（照抄 Legado `Cache.deadline`）
+      const deadline = ttlMs === undefined || ttlMs <= 0 ? 0 : now + ttlMs;
+      stmt(SQL.cacheSet).run({ key, value, deadline });
+    },
+
+    async cacheDelete(key: string): Promise<boolean> {
+      return n(stmt(SQL.cacheDelete).run(key).changes) > 0;
+    },
+
+    async cacheSweep(now = Date.now()): Promise<number> {
+      return n(stmt(SQL.cacheSweep).run(now).changes);
+    },
+
+    async cacheList(prefix?: string): Promise<CacheEntry[]> {
+      const list = prefix === undefined
+        ? all(SQL.cacheListAll)
+        : all(SQL.cacheListPrefix, prefix, prefix);
+      return list.map((r) => ({ key: s(r['key']), value: ns(r['value']), deadline: n(r['deadline']) }));
+    },
+
+    /* ---- 全局偏好 ---- */
+
+    async getReaderPrefs(): Promise<GlobalReaderPrefs> {
+      return readPrefs();
+    },
+
+    async setReaderPrefs(patch: Partial<GlobalReaderPrefs>): Promise<GlobalReaderPrefs> {
+      const next: GlobalReaderPrefs = { ...readPrefs(), ...patch };
+      stmt(SQL.setPrefs).run(JSON.stringify(next));
+      return next;
+    },
+
+    /* ---- 生命周期 ---- */
+
+    async close(): Promise<void> {
+      try {
+        // 把 WAL 合并回主库文件，避免留下 -wal/-shm 残留
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      } catch {
+        /* 关闭路径不抛错 */
+      }
+      stmtCache.clear();
+      db.close();
+    },
+  };
+
+  if (opts.maintenance) {
+    await store.cacheSweep();
+  }
+
+  return store;
+}
+
+/** 探测当前运行时是否支持 `node:sqlite`（供 `openUserStore` 与诊断端点使用） */
+export async function hasSqliteSupport(): Promise<boolean> {
+  return (await importSqliteModule()) !== null;
+}
+
+/** 当前 schema 版本（测试/诊断用） */
+export const USER_STORE_SCHEMA_VERSION = SCHEMA_VERSION;

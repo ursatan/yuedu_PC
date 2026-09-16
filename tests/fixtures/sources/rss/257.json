@@ -1,0 +1,14 @@
+{
+  "articleStyle": 0,
+  "customOrder": -100941,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "shouldOverrideUrlLoading": "if (url.startsWith(\"https://m.sm.cn/s\")) {\n    var xxx = java.toURL(url)\n    var searchKey = xxx.searchParams.get(\"q\")\n    java.searchBook(String(searchKey).split(\" \")[0])\n    true\n} else false",
+  "singleUrl": true,
+  "sourceIcon": "https://www.logosc.cn/uploads/icon/2021/01/07//c0409859-780a-4b5f-b918-d0ae879368e7.png",
+  "sourceName": "星云推书",
+  "sourceUrl": "https://vt.sm.cn/api/novelStarReco/index?uc_param_str=dnntnwvepffrgibijbprsvdsdicheiniu#/"
+}

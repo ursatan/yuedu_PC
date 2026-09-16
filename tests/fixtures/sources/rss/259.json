@@ -1,0 +1,15 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "singleUrl": true,
+  "sourceGroup": "",
+  "sourceIcon": "https://www.yckceo.com/favicon.ico",
+  "sourceName": "源仓库(去底部广告)",
+  "sourceUrl": "https://www.yckceo.com/",
+  "injectJs": "//$(\"div.layui-panel\").eq(0).remove();\nsetInterval(function () {\n    $(\"div.layui-hide-md\").css(\"display\",\"none\");\n},100)"
+}

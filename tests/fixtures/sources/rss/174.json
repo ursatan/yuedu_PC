@@ -1,0 +1,21 @@
+{
+  "articleStyle": 0,
+  "customOrder": 65,
+  "enableJs": true,
+  "enabled": false,
+  "enabledCookieJar": true,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": "class.list@li",
+  "ruleContent": "script@all<js>\nresult=result.match(/http.*m3u8/)[0]</js>\n<video src=\"{{result}}\" width=\"100%\" height=\"auto\" controls></video>  \n{{@@title@text##-亚洲学院}}",
+  "ruleImage": "img@data-original",
+  "ruleLink": "a@href",
+  "ruleNextPage": "page",
+  "ruleTitle": "class.info@text",
+  "singleUrl": false,
+  "sortUrl": "搜索::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/{{source.getVariable()}}/\n玩偶::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/HONGKONGDO/\n最新::http://apw7y.com/label/hot/by/time/nid/1/page/{{page}}/sid/1/\n国产自拍::http://apw7y.com/t/5/nid/1/page/{{page}}/sid/1/\n主播诱惑::http://apw7y.com/t/6-{{page}}/\n探花约炮::http://apw7y.com/t/7-{{page}}/\n偷拍偷窥::http://apw7y.com/t/8-{{page}}/\n乱伦侵犯::http://apw7y.com/t/9-{{page}}/\n网爆吃瓜::http://apw7y.com/t/10-{{page}}/\n短视频::http://apw7y.com/t/11-{{page}}/\n传媒剧情::http://apw7y.com/t/12-{{page}}/\n网爆::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E7%BD%91%E7%88%86/\n泄密::http://apw7y.com/s/nid/1/page/{{page}}/sid/1wd/%E6%B3%84%E5%AF%86/\n事件::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E4%BA%8B%E4%BB%B6/\n自拍::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E8%87%AA%E6%8B%8D/\n偷拍::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E5%81%B7%E6%8B%8D/\n乱伦::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E4%B9%B1%E4%BC%A6/\n强奸::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E5%BC%BA%E5%A5%B8/\n偷看::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E5%81%B7%E7%AA%A5/\n内射::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E5%86%85%E5%B0%84/\n不雅::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E4%B8%8D%E9%9B%85/\n流出::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E6%B5%81%E5%87%BA/\n电话::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/tag/%E7%94%B5%E8%AF%9D/\n探花::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E6%8E%A2%E8%8A%B1/\n白虎::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/tag/%E7%99%BD%E8%99%8E/\n约炮::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E7%BA%A6%E7%82%AE/\n漏出::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E6%BC%8F%E5%87%BA/\n调教::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E8%B0%83%E6%95%99/\n诱惑::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E8%AF%B1%E6%83%91/\n日韩自拍::http://apw7y.com/t/13-{{page}}/\n日韩无码::http://apw7y.com/t/14-{{page}}/\n中文::http://apw7y.com/t/15-2/\n中文字幕::http://apw7y.com/t/15-{{page}}/\nav解说::http://apw7y.com/t/17-{{page}}/\n换脸明星::http://apw7y.com/t/18-{{page}}/\n无码字幕::http://apw7y.com/t/19-{{page}}/\n港台伦理::http://apw7y.com/t/29-{{page}}/\n日韩伦理::http://apw7y.com/t/30-{{page}}/\n3D动漫::http://apw7y.com/t/27-{{page}}/\n岬奈奈::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E5%B2%AC%E5%A5%88%E5%A5%88/\n天使萌::http://apw7y.com/s/nid/1/page/{{page}}/sid/1/wd/%E5%A4%A9%E4%BD%BF%E8%90%8C/",
+  "sourceComment": "发布地址：https://18fby.com/?new18w",
+  "sourceIcon": "https://i03piccdn.sogoucdn.com/14b82bd552025ec1",
+  "sourceName": "亚洲学院",
+  "sourceUrl": "http://apw7y.com/"
+}

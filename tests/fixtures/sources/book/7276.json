@@ -1,0 +1,39 @@
+{
+  "bookSourceGroup": "。。。置顶",
+  "bookSourceName": "爱丽丝-WebView纯测试",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://xn--vcsx64d.als3.sbs/search.html",
+  "customOrder": -18,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "header": "{\"User-Agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36 Edg/138.0.0.0\",\"Referer\":\"{{baseUrl}}\"}",
+  "lastUpdateTime": "1779425586265",
+  "respondTime": 2328,
+  "ruleBookInfo": {
+    "coverUrl": "tag.img[1]@src\n@js:\nif (!result){\n\t\"https://img.321cdn.com/img/01.png\";\n}else{\n\tresult;\n\t\t}",
+    "intro": "class.jianjie@text##(内容简介：\\t*?|爱丽丝书屋所有小说中出现的人物均为18岁以上的成人，若有不妥之处，仅是文学创作效果)",
+    "name": "class.novel_title@text",
+    "tocUrl": "class.tabtitle@tag.a@href"
+  },
+  "ruleContent": {
+    "content": "class.read-content@text"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": "tag.a[1]@text",
+    "bookList": "class.list-group-item",
+    "bookUrl": "tag.a[0]@href",
+    "checkKeyWord": "姐姐",
+    "intro": "class.content-txt@text",
+    "kind": "class.text-muted[2]@tag.a@text###",
+    "name": "tag.a[0]@text##[0-9]+\\."
+  },
+  "ruleToc": {
+    "chapterList": "class.mulu_list@tag.li",
+    "chapterName": "tag.a@text",
+    "chapterUrl": "a@href##$##,{'webView': true}"
+  },
+  "searchUrl": "https://xn--vcsx64d.als3.sbs/search.html?q={{key}}&f=_all&sort=relevance&p={{page}}&serialize=",
+  "weight": 0
+}

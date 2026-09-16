@@ -1,0 +1,50 @@
+{
+ "bookSourceComment": "//error:搜索目录失效,发现失效",
+ "bookSourceGroup": "通常书源 📂,校验失败",
+ "bookSourceName": "📂新书本网",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://www.xquanben.net",
+ "bookUrlPattern": "http://www.xquanben.net/txt/\\d+.html",
+ "customButton": false,
+ "customOrder": 447,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[\n  {\n    \"title\": \"♨️分类小说♨️\",\n    \"url\": \"\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 1\n    }\n  },\n  {\n    \"title\": \"首页\",\n    \"url\": \"/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"玄幻\",\n    \"url\": \"/class/xuanhuanqihuan/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"武侠\",\n    \"url\": \"/class/wuxiaxiuzhen/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"都市\",\n    \"url\": \"/class/dushichongsheng/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"历史\",\n    \"url\": \"/class/lishijunshi/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"网游\",\n    \"url\": \"/class/wangyoujingji/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"科幻\",\n    \"url\": \"/class/kehuanchiyuan/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"灵异\",\n    \"url\": \"/class/lingyikongbu/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"女生\",\n    \"url\": \"/class/nvshengyanqing/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"热门\",\n    \"url\": \"/rank/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  },\n  {\n    \"title\": \"全本\",\n    \"url\": \"/quanben/class/{{page}}/\",\n    \"style\": {\n      \"layout_flexGrow\": 1,\n      \"layout_flexBasisPercent\": 0.25\n    }\n  }\n]",
+ "lastUpdateTime": 1736042689038,
+ "respondTime": 335,
+ "ruleBookInfo": {
+  "author": "[property=\"og:novel:author\"]@content",
+  "coverUrl": "[property=\"og:image\"]@content",
+  "intro": "[property=\"og:description\"]@content",
+  "kind": "[property=\"og:novel:category\"]@content&&\n[property=\"og:novel:status\"]@content&&\n[property=\"og:novel:update_time\"]@content",
+  "lastChapter": "[property=\"og:novel:latest_chapter_name\"]@content",
+  "name": "[property=\"og:novel:book_name\"]@content",
+  "tocUrl": "text.章节目录@href"
+ },
+ "ruleContent": {
+  "content": "id.content@html",
+  "nextContentUrl": "text.下一页@href",
+  "replaceRegex": "##本章未完，点击下一页继续阅读。|章节报错|.*[(免登录)]"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "class.btm@a@text",
+  "bookList": "class.item",
+  "bookUrl": "a.0@href",
+  "coverUrl": "class.image@img@src",
+  "intro": "dl@dd@text",
+  "lastChapter": "class.btm@em.1@text",
+  "name": "dl@dt@a@text",
+  "wordCount": "class.btm@em.0@text"
+ },
+ "ruleToc": {
+  "chapterList": "id.content_1@a",
+  "chapterName": "text",
+  "chapterUrl": "href",
+  "nextTocUrl": "text.下一页@href"
+ },
+ "searchUrl": "{{url=source.getKey();\ncookie.removeCookie(url);\njava.ajax(url).match(/form.*action=\"(.+?)\"/)[1]}}?searchkey={{key}}",
+ "weight": 0
+}

@@ -1,0 +1,19 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "header": "{\n    'User-Agent': 'Mozilla/5.0 (Linux; Android 11; Pixel 3 XL Build/RQ3A.211001.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/102.0.4988.0 Mobile Safari/537.36 SearchCraft/3.9.2 (Baidu; P1 11) '\n}",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "loginUrl": "",
+  "ruleArticles": "",
+  "singleUrl": true,
+  "sortUrl": "",
+  "sourceComment": "画图需要登录，也不太好用，右上角设置-Cookie设置-完整Cookie，访问bing获取完整Cookie然后填入\n如果不能访问或访问过慢，可以尝试自己部署，然后把地址换成自己部署的地址\nvercel部署，不需要服务器，如果自己有域名更好\n部署地址：https://github.com/Harry-zklcdc/go-proxy-bingai",
+  "sourceGroup": "AI,Bing,画图",
+  "sourceIcon": "https://pic.imgdb.cn/item/65ede32c9f345e8d033426f9.webp",
+  "sourceName": "BingAI",
+  "sourceUrl": "https://bing.zjydn.top"
+}

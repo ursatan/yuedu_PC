@@ -1,0 +1,21 @@
+{
+  "articleStyle": 0,
+  "customOrder": -24370,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": ".clearFix.1@li",
+  "ruleContent": "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0\">\n{{@tag.title@html}}\n{{@.detail_top@html}}",
+  "ruleImage": "img@src",
+  "ruleLink": "a.0@href",
+  "ruleNextPage": ".listnext@href",
+  "rulePubDate": "{{@tag.span@text}}",
+  "ruleTitle": "img@alt",
+  "singleUrl": false,
+  "sortUrl": "今日谈::http://www.banyuetan.org/byt/jinritan/index.html\n时政讲解::http://www.banyuetan.org/byt/shizhengjiangjie/index.html\n军事::http://www.banyuetan.org/byt/junshi/index.html\n国际::http://www.banyuetan.org/byt/guoji/index.html\n基层治理::http://www.banyuetan.org/byt/jicengzhili/index.html\n文化::http://www.banyuetan.org/byt/wenhua/index.html\n教育::http://www.banyuetan.org/byt/jiaoyu/index.html\n经济::http://www.banyuetan.org/byt/jingji/index.html\n人物::http://www.banyuetan.org/byt/renwu/index.html\n思想::http://www.banyuetan.org/byt/sixiang/index.html\n民生::http://www.banyuetan.org/byt/minshenghuati/index.html\n思政::http://www.banyuetan.org/byt/zllb/index.html\n",
+  "sourceIcon": "http://www.banyuetan.org/favicon.ico",
+  "sourceName": "半月谈",
+  "sourceUrl": "http://www.banyuetan.org/"
+}

@@ -1,0 +1,49 @@
+{
+  "bookSourceComment": "网站打不开",
+  "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+  "bookSourceName": "⚡📂快手趣阁",
+  "bookSourceType": 0,
+  "bookSourceUrl": "http://api.sxwlyhzp.com",
+  "customButton": false,
+  "customOrder": 51,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": false,
+  "eventListener": false,
+  "header": "{\n\t \"client-device\": \"d3e7353f4d87aac594e68a5fd71dcf37\",\n\t \"client-brand\": \"vivo\",\n\t \"client-version\": \"1.0.0\",\n\t \"client-name\": \"app.maoyankanshu.novel\",\n\t \"client-source\": \"android\",\n\t \t \"Authorization\": \"bearereyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJodHRwOlwvXC9hcGkubG9uZ2NodW5iYWppYW8uY29tXC9hdXRoXC90aGlyZCIsImlhdCI6MTcwMjgyNTAyNCwiZXhwIjoxNzk2MTM3MDI0LCJuYmYiOjE3MDI4MjUwMjQsImp0aSI6IlRra2FWVHNKdUdXMDQxYzciLCJzdWIiOjczOTA2MCwicHJ2IjoiYTFjYjAzNzE4MDI5NmM2YTE5MzhlZjMwYjQzNzk0NjcyZGQwMTZjNSJ9.Q3Uc9Yr1oUSNleRDqSRhmzpdUsAfbtJ9jKt_8UUSJF8\",\n\t \"User-Agent\": \"okhttp/4.9.2\"\n}",
+  "lastUpdateTime": 1780793463220,
+  "respondTime": 405,
+  "ruleBookInfo": {
+    "author": "$.authorName",
+    "coverUrl": "$.cover",
+    "init": "$.data",
+    "intro": "$.summary",
+    "kind": "$.categoryNames[*]className&&$.lastUpdatedAt",
+    "lastChapter": "$.lastChapter.chapterName",
+    "name": "$.novelName",
+    "tocUrl": "http://api.wzyjxf.com/novel/{{$.novelId}}/chapters",
+    "wordCount": "$.wordNum"
+  },
+  "ruleContent": {
+    "content": "$.content"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": "$.authorName",
+    "bookList": "$.data[*]",
+    "bookUrl": "http://api.wzyjxf.com/novel/{{$.novelId}}?isSearch=1",
+    "coverUrl": "$.cover",
+    "intro": "$.summary",
+    "kind": "$.categoryNames[*]className",
+    "name": "$.novelName",
+    "wordCount": "$.wordNum"
+  },
+  "ruleToc": {
+    "chapterList": "$.data.list[*]",
+    "chapterName": "$.chapterName",
+    "chapterUrl": "$.path\n<js>\na=java.createSymmetricCrypto(\"AES/CBC/PKCS5Padding\", \"f041c49714d39908\", \"0123456789abcdef\").decryptStr(String(result))\n</js>",
+    "updateTime": "$.updatedAt"
+  },
+  "searchUrl": "http://api.wzyjxf.com/search?page={{page}}&keyword={{key}}",
+  "weight": 0
+}

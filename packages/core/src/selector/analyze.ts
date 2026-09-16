@@ -1,0 +1,749 @@
+/**
+ * 规则解析编排器（对齐 Legado AnalyzeRule.kt）
+ *
+ * 这是「引擎的引擎」：把一条规则串，按 SourceRule 拆分，逐级应用 CSS / XPath /
+ * JSONPath / Regex / JS 后端，处理 @put / {{}} / @get / ## 清洗 / && || %% 组合符，
+ * 最终产出 字符串 / 节点列表 / 字符串列表。
+ *
+ * 六大模式的分发、双层容器解析、组合符语义，全部对照 /f/legado 源码实现，不猜测。
+ */
+
+import type { AnalyzeEnv } from './types';
+import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY } from './types';
+import { splitSourceRule, resolvePlaceholders, resolvePlaceholdersSync, splitClean } from './rule-analyzer';
+import { cssGetString, cssGetElements } from './css';
+import { xpathGetString, xpathGetElements } from './xpath';
+import { jsonGetString, jsonGetList } from './jsonpath';
+import { regexGetString, regexGetElements, compileKotlinRegex } from './regex';
+import { parseHtml } from '../dom';
+
+function isNode(v: unknown): v is Node {
+  return typeof v === 'object' && v !== null && typeof (v as Node).nodeType === 'number';
+}
+
+function isJsonValue(v: unknown): boolean {
+  if (v == null) return false;
+  if (isNode(v)) return false;
+  if (typeof v === 'object') return true;
+  if (typeof v === 'string') {
+    const s = v.trim();
+    return s.startsWith('{') || s.startsWith('[');
+  }
+  return false;
+}
+
+function asNodes(v: unknown): Element[] {
+  if (v == null) return [];
+  if (Array.isArray(v)) return v.filter((x) => isNode(x)) as Element[];
+  if (isNode(v)) return [v as Element];
+  if (typeof v === 'string') {
+    if (v.trim().startsWith('<') || /<[a-zA-Z]/.test(v)) {
+      return [parseHtml(v).root];
+    }
+    return [parseHtml(`<body>${v}</body>`).root];
+  }
+  // JSON 对象被当成字符串处理（对齐 Jsoup.parse(json.toString())）
+  return [parseHtml(String(v)).root];
+}
+
+function asJson(v: unknown): unknown {
+  if (v == null) return null;
+  if (isNode(v)) return null;
+  if (typeof v === 'object') return v;
+  if (typeof v === 'string') {
+    try {
+      return JSON.parse(v);
+    } catch {
+      return v;
+    }
+  }
+  return v;
+}
+
+function asString(v: unknown): string {
+  if (v == null) return '';
+  if (typeof v === 'string') return v;
+  if (isNode(v)) return (v as Element).textContent ?? '';
+  // JS 段返回数组（Legado getStringList 语义：nextTocUrl 等处常见 URL 数组）→ 逐项连接
+  if (Array.isArray(v)) return v.map((x) => asString(x)).join('\n');
+  return String(v);
+}
+
+const ENTITY_MAP: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&apos;': "'",
+  '&nbsp;': ' ',
+};
+function unescapeHtml(s: string): string {
+  if (s.indexOf('&') < 0) return s;
+  return s.replace(/&(?:amp|lt|gt|quot|apos|nbsp);/g, (m) => ENTITY_MAP[m] ?? m);
+}
+
+function applyClean(s: string, clean: { replaceRegex: string; replacement: string; replaceFirst: boolean }): string {  if (!clean.replaceRegex) return s;
+  let regex: RegExp;
+  try {
+    regex = compileKotlinRegex(clean.replaceRegex);
+  } catch {
+    return s;
+  }
+  // 清洗需替换全部匹配（对齐 Legado replaceAll）；replaceFirst 才只替换首个
+  const globalRegex = regex.global ? regex : new RegExp(regex.source, regex.flags + 'g');
+  if (clean.replaceFirst) {
+    const m = regex.exec(s);
+    if (!m) return '';
+    return m[0].replace(regex, clean.replacement);
+  }
+  return s.replace(globalRegex, clean.replacement);
+}
+
+/** {{expr}} 内容是否本身是一条规则（对齐 Legado SourceRule.isRule） */
+function isRuleExpr(s: string): boolean {
+  return s.startsWith('@') || s.startsWith('$.') || s.startsWith('$[') || s.startsWith('//');
+}
+
+/** Elements API 桥：给 jsdom Element 挂 Legado JS 常用方法（attr/select/text/…）。
+ *  直接在元素对象上扩展（jsdom Element 可扩展）；列表时方法作用于全部元素。 */
+function bridgeDom(v: unknown): unknown {
+  // 对齐 Legado：JS 段的字符串 result 需「双重人格」——
+  //  ①当字符串用（result.replace/match/split——String 原型方法）
+  //  ②当 Elements 用（result.toArray()/select()/attr()——jsoup API）
+  // 实现：String 包装 + defineProperty 挂 jsoup 方法（内部 Elements 按需 parse）
+  const raw = v instanceof String ? String(v) : v;
+  if (typeof raw === 'string') return strWithJsoup(raw);
+  const val =
+    Array.isArray(raw) && !raw.some((x) => isNode(x))
+      ? (raw as unknown[]).map((x) => parseHtml(String(x ?? '')).root)
+      : raw;
+  const nodes = Array.isArray(val) ? val.filter((x) => isNode(x)) : isNode(val) ? [val as Element] : [];
+  if (nodes.length === 0) {
+    // 空列表同样桥接（Legado 空 Elements 仍可 .toArray()/.size()——源脚本依赖方法存在）
+    if (Array.isArray(val)) return bridgeList([]);
+    return v;
+  }
+  return bridgeList(nodes as Element[]);
+}
+
+/** 字符串 + jsoup API 双人格包装（replace/match/split 走 String 原型；toArray/select 走挂载方法） */
+function strWithJsoup(html: string, els?: Element[]): unknown {
+  const elements = els ?? [parseHtml(html).root];
+  const out = new String(html) as string & Record<string, unknown>;
+  out.attr = (n: unknown) => elements[0]?.getAttribute(String(n)) ?? '';
+  out.text = () => elements.map((e) => (e.textContent ?? '').trim()).join('\n');
+  out.html = () => elements[0]?.innerHTML ?? '';
+  out.select = (sel: unknown) => bridgeDom(elements.flatMap((e) => Array.from(e.querySelectorAll(String(sel)))));
+  out.size = () => elements.length;
+  out.children = () => bridgeDom(elements.flatMap((e) => Array.from(e.children)));
+  out.toArray = () => elements.map((e) => bridgeDom(e));
+  out.first = () => bridgeDom(elements[0]);
+  out.last = () => bridgeDom(elements[elements.length - 1]);
+  out.get = (i: unknown) => bridgeDom(elements[Number(i)]);
+  return out;
+}
+
+/** 给元素列表（可为空）挂 jsoup 风格 API，返回首个元素（方法作用于整列表） */
+function bridgeList(arr: Element[]): unknown {
+  const primary = (arr[0] ?? ({} as unknown)) as unknown as Record<string, unknown>;
+  if (typeof primary.attr === 'function') return primary; // 已桥接过
+  // 空列表：primary 是新建空对象——直接挂方法（下游 .toArray()/.size() 返回空语义）
+  // 非空但非 Node（不应发生）：原样返回
+  if (arr.length > 0 && typeof (primary as unknown as { nodeType?: number }).nodeType !== 'number') return primary;
+  // defineProperty + try：children/html 等 DOM 原生只读 getter 不能直接赋值
+  const def = (k: string, fn: (...a: unknown[]) => unknown) => {
+    try {
+      Object.defineProperty(primary, k, { value: fn, writable: true, configurable: true });
+    } catch {
+      /* 只读属性跳过 */
+    }
+  };
+  def('attr', (n: unknown) => arr[0]?.getAttribute(String(n)) ?? '');
+  def('text', () => arr.map((e) => (e.textContent ?? '').trim()).join('\n'));
+  def('html', () => arr[0]?.innerHTML ?? '');
+  def('select', (sel: unknown) => bridgeDom(arr.flatMap((e) => Array.from(e.querySelectorAll(String(sel))))));
+  def('get', (i: unknown) => bridgeDom(arr[Number(i)]));
+  def('size', () => arr.length);
+  def('children', () => bridgeDom(arr.flatMap((e) => Array.from(e.children))));
+  def('toArray', () => arr.map((e) => bridgeDom(e)));
+  def('first', () => bridgeDom(arr[0]));
+  def('last', () => bridgeDom(arr[arr.length - 1]));
+  // Legado 语义：String(element) = outerHTML（源脚本 String(e).includes('xxx') 过滤依赖）
+  def('toString', () => arr[0]?.outerHTML ?? '');
+  def(Symbol.toPrimitive as unknown as string, () => arr[0]?.outerHTML ?? '');
+  return primary;
+}
+
+/**
+ * Legado java.getElement 语义：返回**全部元素**的可迭代列表（源脚本 Array.from(java.getElement(...))
+ * 依赖 iterable），同时挂 Elements 方法（attr/text/html/size/…）。
+ */
+function bridgeElementList(arr: Element[]): unknown {
+  const list = arr.map((e) => bridgeDom(e)) as unknown as Record<string, unknown> & unknown[];
+  const def = (k: string | symbol, fn: (...a: unknown[]) => unknown) => {
+    try {
+      Object.defineProperty(list, k, { value: fn, writable: true, configurable: true });
+    } catch {
+      /* 只读跳过 */
+    }
+  };
+  def('attr', (n: unknown) => arr[0]?.getAttribute(String(n)) ?? '');
+  def('text', () => arr.map((e) => (e.textContent ?? '').trim()).join('\n'));
+  def('html', () => arr[0]?.innerHTML ?? '');
+  def('select', (sel: unknown) => bridgeDom(arr.flatMap((e) => Array.from(e.querySelectorAll(String(sel))))));
+  def('get', (i: unknown) => bridgeDom(arr[Number(i)]));
+  def('size', () => arr.length);
+  def('children', () => bridgeDom(arr.flatMap((e) => Array.from(e.children))));
+  def('toArray', () => arr.map((e) => bridgeDom(e)));
+  def('first', () => bridgeDom(arr[0]));
+  def('last', () => bridgeDom(arr[arr.length - 1]));
+  return list;
+}
+
+/**
+ * 实体桩：Legado 里 book/chapter/rssArticle 是实体对象，源脚本会 book.getVariable()、
+ * chapter.title 等混合使用（当字段读、当函数调）。给「可调用 + 可无限下钻」的空桩：
+ * 任何属性访问返回嵌套桩、任何调用返回空串——不炸规则，语义为空。
+ * `real` 里的字段优先（引擎在 detail/toc/content 阶段注入 bookUrl/name 等——
+ * 源脚本 `book.bookUrl + path` 拼章节链接依赖真实值，空串会把链接拼错）。
+ */
+function entityStub(real?: Record<string, unknown>): Record<string, unknown> {
+  const data: Record<string, unknown> = { ...(real ?? {}) };
+  const nest = (): unknown => {
+    const f = function () {
+      return '';
+    } as unknown as Record<string, unknown>;
+    return new Proxy(f, {
+      get: (_t, prop: string | symbol) => {
+        if (typeof prop === 'symbol') return undefined;
+        if (prop === 'then') return undefined; // 防 thenable 误判
+        if (prop === 'toString' || prop === (Symbol.toPrimitive as unknown) || prop === 'valueOf') return () => '';
+        return nest() as Record<string, unknown>;
+      },
+      apply: () => '',
+    });
+  };
+  const top = nest() as Record<string, unknown>;
+  return new Proxy(top, {
+    get: (t, prop: string | symbol) => {
+      if (typeof prop !== 'symbol' && prop in data) return data[prop];
+      return (t as Record<string, unknown>)[prop as string];
+    },
+    // Legado 里 book/source 是**活对象**：JS 赋值会真正落到实体上（如 preUpdateJs 的
+    // `book.bookUrl = ...` 换域名、`book.canUpdate = false`）。写回 real 供引擎后续阶段读取。
+    set: (_t, prop: string | symbol, value: unknown) => {
+      if (typeof prop === 'symbol') return true;
+      data[prop] = value;
+      if (real) real[prop] = value;
+      return true;
+    },
+  });
+}
+
+export class AnalyzeRule {
+  private content: unknown = null;
+  private isJson = false;
+  private madeUpActive = false;
+  private baseUrl?: string;
+
+  constructor(private readonly env: AnalyzeEnv) {
+    // Legado `bindings["java"] = this`：把本实例的规则桥挂到 env.javaExtra，
+    // java Proxy 的 fallback 会查到这里（同 env 多实例时后写覆盖，引擎管道串行使用安全）
+    if (env.javaExtra) Object.assign(env.javaExtra, this.ruleApi());
+  }
+
+  /** 规则桥（java.getElements/getStringList/setContent/getElement/getString 的同步实现） */
+  private ruleApi(): Record<string, unknown> {
+    const self = this;
+    return {
+      setContent: (content: unknown, baseUrl?: string) => {
+        self.setContent(content, baseUrl);
+        return content;
+      },
+      getString: (rule: string, mContent?: unknown, isUrl?: boolean) => {
+        const ar = mContent !== undefined ? new AnalyzeRule(self.env).setContent(mContent, self.baseUrl) : self;
+        return ar.syncGetString(String(rule ?? ''), isUrl);
+      },
+      getStringList: (rule: string, mContent?: unknown) => {
+        const ar = mContent !== undefined ? new AnalyzeRule(self.env).setContent(mContent, self.baseUrl) : self;
+        return ar.syncGetStringList(String(rule ?? ''));
+      },
+      getElements: (rule: string, mContent?: unknown) => {
+        const ar = mContent !== undefined ? new AnalyzeRule(self.env).setContent(mContent, self.baseUrl) : self;
+        // 桥接 jsoup API（toArray/select/attr…）——源脚本 list.toArray() 依赖
+        return bridgeDom(ar.syncGetElements(String(rule ?? '')));
+      },
+      getElement: (rule: string, mContent?: unknown) => {
+        const ar = mContent !== undefined ? new AnalyzeRule(self.env).setContent(mContent, self.baseUrl) : self;
+        // Legado getElement 返回全部元素的可迭代列表（Array.from(java.getElement(...)) 依赖）
+        const els = (ar.syncGetElements(String(rule ?? '')) as unknown[]).filter(isNode) as Element[];
+        return bridgeElementList(els);
+      },
+    };
+  }
+
+  /**
+   * getString 的同步变体（java.getString / java.getElements 桥专用）。
+   * 与 async getString 同逻辑：Js 段走 env.jsEvalSync（L1 同步），其余后端本就是同步函数。
+   */
+  syncGetString(ruleStr: string, isUrl = false): string {
+    if (!ruleStr) return '';
+    let madeUpActive = false;
+    if (ruleStr.includes('{{') && ruleStr.includes('}}') && !/^\s*\{\{[\w\W]*\}\}\s*$/.test(ruleStr)) {
+      const after = resolvePlaceholdersSync(
+        ruleStr,
+        this.content,
+        this.env.jsEvalSync ?? (() => ''),
+        (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+        (r, v) => jsonGetString(r, asJson(v), this.env),
+      );
+      if (after !== ruleStr) {
+        madeUpActive = true;
+        ruleStr = after;
+        if (!/\{\{|@get:|@put:|##/.test(ruleStr)) {
+          return isUrl ? this.absolutize(ruleStr) : ruleStr;
+        }
+      }
+    }
+    void madeUpActive;
+    const ruleList = splitSourceRule(ruleStr, this.isJson);
+    let result: unknown = this.content;
+    for (const seg of ruleList) {
+      for (const [k, v] of Object.entries(seg.putMap)) {
+        this.env.variables.set(k, this.syncGetString(v, false));
+      }
+      if (seg.mode === 'Get') {
+        const v = this.env.variables.get(seg.rawRule);
+        result = v == null ? '' : v;
+        continue;
+      }
+      if (seg.pieces) {
+        let made = '';
+        for (const p of seg.pieces) {
+          if (p.type === 'text') made += p.value;
+          else if (p.type === 'get') made += String(this.env.variables.get(p.value) ?? '');
+          else if (isRuleExpr(p.value)) made += this.syncGetString(p.value, false);
+          else {
+            const v = this.syncEval(p.value, this.bindings(result));
+            made += v == null ? '' : asString(v);
+          }
+        }
+        const madeClean = splitClean(made);
+        result = madeClean.rule;
+        if (madeClean.replaceRegex && typeof result === 'string') result = applyClean(result, madeClean);
+        continue;
+      }
+      const resolved = resolvePlaceholdersSync(
+        seg.rawRule,
+        result,
+        this.env.jsEvalSync ?? (() => ''),
+        (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+      );
+      const clean = splitClean(resolved);
+      if (seg.mode === 'Js') {
+        const prepared = resolvePlaceholdersSync(clean.rule, result, this.env.jsEvalSync ?? (() => ''), (k) => (this.env.variables.get(k) as string | undefined) ?? '');
+        try {
+          result = this.syncEval(prepared, this.bindings(result));
+        } catch (e) {
+          const t = prepared.trim();
+          if (/^\.\.[\w-]+|^\$\$?\.\.[\w-]+|^\$\.?[\w-]+(\.[\w-]+|\[\d+\])*$/.test(t) && /\.\.|^[\$]/.test(t) && !/\(|=|;|\s\+\s/.test(t)) {
+            result = jsonGetString(t, result, this.env);
+          } else {
+            throw e;
+          }
+        }
+      } else {
+        result = this.dispatchString(seg.mode, clean.rule, result, false);
+      }
+      if (clean.replaceRegex && typeof result === 'string') result = applyClean(result, clean);
+    }
+    let out = typeof result === 'string' ? result : asString(result);
+    out = unescapeHtml(out);
+    if (isUrl) return this.absolutize(out);
+    return out;
+  }
+
+  /**
+   * 直接执行 JS 片段，带 Legado 全套 bindings（book/source/java/$/title/chapter/baseUrl…）。
+   * 用于 preUpdateJs 这类「没有规则、只有脚本」的场景（Legado: evalJS(preUpdateJs)）。
+   * 注意 book/source 是**活对象**：脚本内赋值会经 entityStub 的 set 陷阱写回 env.bookData/sourceData。
+   */
+  async runJs(code: string, extra?: Record<string, unknown>): Promise<unknown> {
+    return this.env.jsEval(code, { ...this.bindings(this.content), ...(extra ?? {}) });
+  }
+
+  /** URL 绝对化：空值不绝对化（否则 resolveUrl(基址,'') 会把空属性变成站点根——Legado 直接过滤空项） */
+  private absolutize(v: string): string {
+    const first = v.split('\n').find((s) => s.trim() !== '') ?? '';
+    if (!first.trim()) return '';
+    return this.env.toAbsolute ? this.env.toAbsolute(first) : first;
+  }
+
+  /** 同步 JS 段求值：优先 jsEvalSync（L1）；未配置时同步桥里跳过（返回 undefined） */
+  private syncEval(code: string, bindings: Record<string, unknown>): unknown {
+    const fn = this.env.jsEvalSync;
+    if (!fn) return undefined;
+    return fn(code, bindings);
+  }
+
+  /** getElements 的同步变体（java.getElements 桥专用） */
+  syncGetElements(ruleStr: string): unknown[] {
+    if (!ruleStr) return [];
+    let reverse = false;
+    if (ruleStr.startsWith('-')) {
+      reverse = true;
+      ruleStr = ruleStr.slice(1);
+    } else if (ruleStr.startsWith('+')) {
+      ruleStr = ruleStr.slice(1);
+    }
+    const ruleList = splitSourceRule(ruleStr, this.isJson);
+    let result: unknown = this.content;
+    for (const seg of ruleList) {
+      for (const [k, v] of Object.entries(seg.putMap)) {
+        this.env.variables.set(k, this.syncGetString(v, false));
+      }
+      if (seg.mode === 'Get') {
+        const v = this.env.variables.get(seg.rawRule);
+        result = v == null ? '' : v;
+        continue;
+      }
+      if (seg.pieces) {
+        let made = '';
+        for (const p of seg.pieces) {
+          if (p.type === 'text') made += p.value;
+          else if (p.type === 'get') made += String(this.env.variables.get(p.value) ?? '');
+          else if (isRuleExpr(p.value)) made += this.syncGetString(p.value, false);
+          else {
+            const v = this.syncEval(p.value, this.bindings(result));
+            made += v == null ? '' : asString(v);
+          }
+        }
+        const madeClean = splitClean(made);
+        const res = asString(result);
+        result = regexGetElements(madeClean.rule, res).map((g) => (Array.isArray(g) ? g.join('') : ''));
+        if (madeClean.replaceRegex && typeof result === 'string') result = applyClean(result, madeClean);
+        continue;
+      }
+      const resolved = resolvePlaceholdersSync(
+        seg.rawRule,
+        result,
+        this.env.jsEvalSync ?? (() => ''),
+        (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+      );
+      const clean = splitClean(resolved);
+      if (seg.mode === 'Js') {
+        const prepared = resolvePlaceholdersSync(clean.rule, result, this.env.jsEvalSync ?? (() => ''), (k) => (this.env.variables.get(k) as string | undefined) ?? '');
+        result = this.syncEval(prepared, this.bindings(result));
+      } else if (seg.mode === 'Regex') {
+        const res = asString(result);
+        result = regexGetElements(clean.rule, res).map((g) => (Array.isArray(g) ? g.join('') : ''));
+      } else if (seg.mode === 'Json') {
+        result = jsonGetList(clean.rule, asJson(result), this.env);
+      } else if (seg.mode === 'XPath') {
+        result = xpathGetElements(clean.rule, asNodes(result), this.env);
+      } else {
+        result = cssGetElements(clean.rule, asNodes(result), this.env);
+      }
+      if (clean.replaceRegex && typeof result === 'string') result = applyClean(result, clean);
+    }
+    const out = toList(result);
+    return reverse ? out.reverse() : out;
+  }
+
+  /** getStringList 的同步变体 */
+  syncGetStringList(ruleStr: string): string[] {
+    const s = this.syncGetString(ruleStr, false);
+    return s.split('\n').map((x) => x.trim()).filter(Boolean);
+  }
+
+  setContent(content: unknown, baseUrl?: string): this {
+    this.content = content;
+    if (baseUrl) this.baseUrl = baseUrl;
+    this.isJson = isJsonValue(content);
+    return this;
+  }
+
+  // ---- 单条规则串求值，返回字符串（最常用入口） ----
+  async getString(ruleStr: string, isUrl = false): Promise<string> {
+    if (!ruleStr) return '';
+    this.madeUpActive = false;
+    // makeUpRule（对齐 Legado）：非整段 JS 规则中的 {{...}} 内嵌规则先按当前内容求值替换。
+    // 整段 {{js}} 是 JS 执行本身，交给下方 Js 段处理，不在此预解析。
+    let madeUp = false;
+    if (ruleStr.includes('{{') && ruleStr.includes('}}') && !/^\s*\{\{[\w\W]*\}\}\s*$/.test(ruleStr)) {
+      const after = await resolvePlaceholders(
+        ruleStr,
+        this.content,
+        this.env.jsEval,
+        (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+        (r, v) => jsonGetString(r, asJson(v), this.env),
+      );
+      if (after !== ruleStr) { madeUp = true; this.madeUpActive = true; }
+      ruleStr = after;
+      // 内嵌全部解析完且无剩余段标记 → 结果即字面量拼接串（Legado makeUpRule 拼接语义）
+      // ⚠️ **JS 段标记也属于「未解析完」**（2026-09-16 修）：`@js:` 规则的脚本体里经常出现
+      // `{{}}`（例如 `@js:` + `"https://x?id={{$.comic_id}}," + JSON.stringify(opt)`）。
+      // 若不排除，`{{}}` 替换掉之后本行会误判为「纯字面量拼接串」而**提前 return 脚本原文**
+      // —— 再经 `toAbsolute()` 编码就变成 `base + '@js:t=%22...'` 这种垃圾相对 URL。
+      // 实测症状：全免漫画搜索结果的 bookUrl 是规则原文 → 详情页把规则当书名显示、目录为空。
+      if (madeUp && !/(?:\{\{|@get:|@put:|@js:|<js>|##)/.test(ruleStr)) {
+        return isUrl && this.env.toAbsolute ? this.env.toAbsolute(ruleStr) : ruleStr;
+      }
+    }
+    const ruleList = splitSourceRule(ruleStr, this.isJson);
+    let result: unknown = this.content;
+    for (const seg of ruleList) {
+      // @put:{...}：键写入变量作用域，值为规则串先求值
+      for (const [k, v] of Object.entries(seg.putMap)) {
+        const val = await this.getString(v, false);
+        this.env.variables.set(k, val);
+      }
+      // @get:{key} 整段（Legado getRuleType）：直接取变量值
+      if (seg.mode === 'Get') {
+        const v = this.env.variables.get(seg.rawRule);
+        result = v == null ? '' : v;
+        continue;
+      }
+      // 复合段（Legado makeUpRule）：依序拼接 text/@get/{{}} 片段，再对拼接结果分离 ##。
+      // getString 里 Regex 段 = 拼接文本本身（Legado: `else -> rule`）。
+      if (seg.pieces) {
+        let made = '';
+        for (const p of seg.pieces) {
+          if (p.type === 'text') made += p.value;
+          else if (p.type === 'get') made += String(this.env.variables.get(p.value) ?? '');
+          else if (isRuleExpr(p.value)) made += await this.getString(p.value, false);
+          else {
+            const v = await this.env.jsEval(p.value, this.bindings(result));
+            made += v == null ? '' : asString(v);
+          }
+        }
+        const madeClean = splitClean(made);
+        result = madeClean.rule;
+        if (madeClean.replaceRegex && typeof result === 'string') result = applyClean(result, madeClean);
+        continue;
+      }
+      const resolved = await resolvePlaceholders(
+        seg.rawRule,
+        result,
+        this.env.jsEval,
+        (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+      );
+      const clean = splitClean(resolved);
+
+      if (seg.mode === 'Js') {
+        // 对齐 Legado makeUpRule：<js> 段内的 {{}}/@get 先按当前内容替换进脚本文本，再整段执行
+        const prepared = await resolvePlaceholders(clean.rule, result, this.env.jsEval, (k) => (this.env.variables.get(k) as string | undefined) ?? '');
+        try {
+          result = await this.env.jsEval(prepared, this.bindings(result));
+        } catch (e) {
+          // 对齐 Legado：JS 求值失败且内容形如 JsonPath（$..x / $.x）时按规则解析回退
+          const t = prepared.trim();
+          if (/^\.\.[\w-]+|^\$\$?\.\.[\w-]+|^\$\.?[\w-]+(\.[\w-]+|\[\d+\])*$/.test(t) && /\.\.|^[\$]/.test(t) && !/\(|=|;|\s\+\s/.test(t)) {
+            result = jsonGetString(t, result, this.env);
+          } else {
+            throw e;
+          }
+        }
+      } else if (seg.mode === 'WebJs') {
+        throw new Error('WebJs/WebView 不在 L1 范围（需 L4 沙箱）');
+      } else {
+        result = this.dispatchString(seg.mode, clean.rule, result, false);
+      }
+      if (clean.replaceRegex && typeof result === 'string') {
+        result = applyClean(result, clean);
+      }
+    }
+    let out = typeof result === 'string' ? result : asString(result);
+    out = unescapeHtml(out);
+    if (isUrl) return this.absolutize(out);
+    return out;
+  }
+
+  // ---- 返回元素 / 对象列表（用于 bookList / 目录 容器解析） ----
+  async getElements(ruleStr: string): Promise<unknown[]> {
+    if (!ruleStr) return [];
+    // 对齐 Legado BookList/BookChapterList：列表规则前缀 `-` = 结果倒序，`+` = allInOne 标志（均剥离后解析）
+    let reverse = false;
+    if (ruleStr.startsWith('-')) {
+      reverse = true;
+      ruleStr = ruleStr.slice(1);
+    } else if (ruleStr.startsWith('+')) {
+      ruleStr = ruleStr.slice(1);
+    }
+    const ruleList = splitSourceRule(ruleStr, this.isJson);
+    let result: unknown = this.content;
+    for (const seg of ruleList) {
+      for (const [k, v] of Object.entries(seg.putMap)) {
+        this.env.variables.set(k, await this.getString(v, false));
+      }
+      // @get:{key} 整段：直接取变量值
+      if (seg.mode === 'Get') {
+        const v = this.env.variables.get(seg.rawRule);
+        result = v == null ? '' : v;
+        continue;
+      }
+      // 复合段（elements 路径，对齐 Legado getStringList/getElement）：
+      // Regex 段 → 对拼接文本做正则抽取。
+      if (seg.pieces) {
+        let made = '';
+        for (const p of seg.pieces) {
+          if (p.type === 'text') made += p.value;
+          else if (p.type === 'get') made += String(this.env.variables.get(p.value) ?? '');
+          else if (isRuleExpr(p.value)) made += await this.getString(p.value, false);
+          else {
+            const v = await this.env.jsEval(p.value, this.bindings(result));
+            made += v == null ? '' : asString(v);
+          }
+        }
+        const madeClean = splitClean(made);
+        const res = asString(result);
+        result = regexGetElements(madeClean.rule, res).map((g) => (Array.isArray(g) ? g.join('') : ''));
+        if (madeClean.replaceRegex && typeof result === 'string') result = applyClean(result, madeClean);
+        continue;
+      }
+      const resolved = await resolvePlaceholders(
+        seg.rawRule,
+        result,
+        this.env.jsEval,
+        (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+      );
+      const clean = splitClean(resolved);
+
+      if (seg.mode === 'Js') {
+        const prepared = await resolvePlaceholders(clean.rule, result, this.env.jsEval, (k) => (this.env.variables.get(k) as string | undefined) ?? '');
+        try {
+          result = await this.env.jsEval(prepared, this.bindings(result));
+        } catch (e) {
+          // 对齐 Legado：JS 求值失败且内容形如 JsonPath（$..x / $.x）时按规则解析回退
+          const t = prepared.trim();
+          if (/^\.\.[\w-]+|^\$\$?\.\.[\w-]+|^\$\.?[\w-]+(\.[\w-]+|\[\d+\])*$/.test(t) && /\.\.|^[\$]/.test(t) && !/\(|=|;|\s\+\s/.test(t)) {
+            result = jsonGetString(t, result, this.env);
+          } else {
+            throw e;
+          }
+        }
+      } else if (seg.mode === 'WebJs') {
+        throw new Error('WebJs/WebView 不在 L1 范围（需 L4 沙箱）');
+      } else if (seg.mode === 'Regex') {
+        const res = asString(result);
+        result = regexGetElements(clean.rule, res).map((g) => (Array.isArray(g) ? g.join('') : ''));
+      } else if (seg.mode === 'Json') {
+        result = jsonGetList(clean.rule, asJson(result), this.env);
+      } else if (seg.mode === 'XPath') {
+        result = xpathGetElements(clean.rule, asNodes(result), this.env);
+      } else {
+        result = cssGetElements(clean.rule, asNodes(result), this.env);
+      }
+      if (clean.replaceRegex && typeof result === 'string') {
+        result = applyClean(result, clean);
+      }
+    }
+    const out = toList(result);
+    return reverse ? out.reverse() : out;
+  }
+
+  // ---- 返回字符串列表（少数字段需要，如标签） ----
+  async getStringList(ruleStr: string): Promise<string[]> {
+    const s = await this.getString(ruleStr, false);
+    // 容忍 JS 段返回 JSON 数组字符串（部分源 JSON.stringify(urls)）——Legado 里 JS 直接返回数组即列表
+    const t = s.trim();
+    if (t.startsWith('[') && t.endsWith(']')) {
+      try {
+        const arr = JSON.parse(t) as unknown;
+        if (Array.isArray(arr)) return arr.map((x) => String(x).trim()).filter(Boolean);
+      } catch {
+        /* 非 JSON，走换行切分 */
+      }
+    }
+    return s.split('\n').map((x) => x.trim()).filter(Boolean);
+  }
+
+  private bindings(running: unknown): Record<string, unknown> {
+    return {
+      $: bridgeDom(running),
+      result: bridgeDom(running),
+      baseUrl: this.baseUrl,
+      src: bridgeDom(this.content),
+      // Legado 里 book/chapter/rssArticle 是实体对象；源脚本常读 book.xxx / chapter.title。
+      // env.bookData/chapterData 有真实实体字段时优先（如 book.bookUrl 拼章节链接），
+      // 其余字段走可下钻空桩（未知字段返空串）。
+      book: entityStub(this.env.bookData),
+      chapter: entityStub(this.env.chapterData),
+      rssArticle: entityStub(),
+      // Legado AnalyzeRule.kt:898,903,905,907 —— source/title/nextChapterUrl/fromBookInfo
+      source: entityStub(this.env.sourceData),
+      // 可克隆字段快照：让「会发同步 HTTP 的脚本」能进 worker（L1 的 execFileSync 阻塞事件循环）。
+      // 混合求值器只在脚本**不写**这些实体时才用快照（写了就留 L1，保证写回语义）。
+      ...(this.env.sourceFields ? { [SOURCE_FIELDS_KEY]: this.env.sourceFields } : {}),
+      // 三个实体**始终**给快照（缺数据就给 {}）——worker 侧用「空字段 + 下钻桩」重建，
+      // 与 `entityStub(undefined)` 语义一致；否则 chapter 常因无数据而漏发 → 整条链回 L1。
+      [BOOK_FIELDS_KEY]: this.env.bookData ?? {},
+      [CHAPTER_FIELDS_KEY]: this.env.chapterData ?? {},
+      [RSS_FIELDS_KEY]: {},
+      title: (this.env.chapterData?.['title'] as string | undefined) ?? undefined,
+      nextChapterUrl: (this.env.variables.get('nextChapterUrl') as string | undefined) || undefined,
+      fromBookInfo: this.env.fromBookInfo ?? false,
+      page: this.env.variables.get('page') || undefined,
+      key: this.env.variables.get('key') || undefined,
+    };
+  }
+
+  private dispatchString(mode: string, rule: string, running: unknown, _isUrl: boolean): string {
+    switch (mode) {
+      case 'Json':
+        return jsonGetString(rule, asJson(running), this.env, false);
+      case 'XPath':
+        return xpathGetString(rule, asNodes(running), this.env, false);
+      case 'Regex':
+        return regexGetString(rule, asString(running), this.env, false);
+      default: // Default (CSS)
+        {
+          // JSON 内容（Legado isJson）：字面 URL/文本中的 {$.path} 内嵌按内容展开
+          // （对齐 AnalyzeByJSonPath.innerRule("{$.")，如 chapterUrl: https://x/{$.bookId}.txt）
+          if (this.isJson && /\{\$[^}]*\}/.test(rule)) {
+            let changed = false;
+            const expanded = rule.replace(/\{\$([^}]*)\}/g, (_m, p: string) => {
+              try {
+                const v = jsonGetString('$' + p, asJson(running), this.env);
+                if (v == null) return _m;
+                changed = true;
+                return String(v);
+              } catch {
+                return _m;
+              }
+            });
+            if (changed) return expanded;
+          }
+          const nodes = asNodes(running);
+          try {
+            const out = cssGetString(rule, nodes, this.env, false);
+            // 无元素上下文（JSON/字面量场景）时 CSS 无从选择——规则文本即字面量
+            if (out === '' && nodes.length === 0) return rule;
+            return out;
+          } catch (e) {
+            // makeUpRule 拼接出的字面量含选择器非法字符时按文本返回（Legado isRule 回退）
+            if (this.madeUpActive && /Invalid selector|not a valid selector/i.test(String(e instanceof Error ? e.message : e))) {
+              return rule;
+            }
+            throw e;
+          }
+        }
+    }
+  }
+}
+
+function toList(v: unknown): unknown[] {
+  if (v == null) return [];
+  if (Array.isArray(v)) return v;
+  return [v];
+}
+
+// 便捷工厂：直接用规则 + content 拿到字符串
+export async function analyzeString(
+  rule: string,
+  content: unknown,
+  env: AnalyzeEnv,
+  opts: { isUrl?: boolean; baseUrl?: string } = {},
+): Promise<string> {
+  return new AnalyzeRule(env).setContent(content, opts.baseUrl).getString(rule, opts.isUrl);
+}

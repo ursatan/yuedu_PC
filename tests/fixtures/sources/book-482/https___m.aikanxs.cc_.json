@@ -1,0 +1,46 @@
+{
+ "bookSourceComment": "书源失效反馈：961955482\n书源发布页：https://link3.cc/yuluoxci",
+ "bookSourceGroup": "通常书源 📂",
+ "bookSourceName": "📂爱看小说网",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://m.aikanxs.cc/",
+ "customButton": false,
+ "customOrder": 411,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "@js:\nvar result = [];\nvar push = (title, url, size) => result.push({\"title\": title,\"url\": url,\"style\": {\"layout_flexGrow\": 1,\"layout_flexBasisPercent\": size}});\nvar u = source.key;\nvar tagUrl = u + \"/sort.html\";\nvar tag = java.ajax(tagUrl);\nvar tagList = org.jsoup.Jsoup.parse(tag).select(\".content ul li a\");\nvar tagSize = 0.4;\npush(\"分类\", null, 1);\nfor (var i = 0; i < tagList.length - 1; i++) {\nvar title = tagList[i].text();\nvar url = source.key + String(tagList[i].attr(\"href\")).replace(/(\\d+)(?!.*\\d)/, \"{{page}}\");\ntitle = String(title).replace(/\\s/g, \"\");\npush(title, url, tagSize);\n}\nvar spaceLength = tagList.length % 2;\nfor (i = 0; i < spaceLength; i++) {\npush(\"{{——}}\", null, tagSize);\n}\nJSON.stringify(result);",
+ "lastUpdateTime": 1762396961312,
+ "respondTime": 223,
+ "ruleBookInfo": {
+  "author": ".block_txt2@p.-5@text",
+  "coverUrl": "img@src",
+  "intro": ".intro_info@text",
+  "kind": ".block_txt2@p.-4@text##分类：",
+  "lastChapter": ".block_txt2@p.-1@text##最新：",
+  "name": "h2@text",
+  "tocUrl": "text.查看目录@href"
+ },
+ "ruleContent": {
+  "content": "id.nr1@html",
+  "nextContentUrl": "text.下一页@href"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "a.-1@text",
+  "bookList": ".cover@.line",
+  "bookUrl": "a.1@href",
+  "checkKeyWord": "你好",
+  "kind": "a.0@text",
+  "name": "a.1@text"
+ },
+ "ruleToc": {
+  "chapterList": ".chapter@li",
+  "chapterName": "a@text",
+  "chapterUrl": "a@href",
+  "nextTocUrl": "text.下一页@href"
+ },
+ "searchUrl": "https://m.aikanxs.cc/s11.php,{\n  \"body\": \"type=articlename&s=你好&submit=\",\n  \"charset\": \"GBK\",\n  \"method\": \"POST\"\n}",
+ "weight": 0
+}

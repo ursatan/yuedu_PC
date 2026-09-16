@@ -1,0 +1,22 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": ".archive-wrap@class.entry-grid",
+  "ruleImage": ".entry-featured-img-wrap@a@img@src",
+  "ruleLink": ".entry-featured-img-wrap@a@href",
+  "ruleNextPage": ".nav-links@.next@href",
+  "rulePubDate": ".entry-byline-date@time@text",
+  "ruleTitle": ".entry-header@.entry-title@text",
+  "singleUrl": false,
+  "sortUrl": "全部::/page/{{page}}\n搜索::/page/{{page}}?s={{source.getVariable()}}",
+  "sourceComment": "设置源变量搜索",
+  "sourceGroup": "🕹游戏",
+  "sourceIcon": "https://imgtu.com/uploads/a8bznhs5/r-1000005204.webp",
+  "sourceName": "游戏天堂",
+  "sourceUrl": "https://www.zzzzz688.com"
+}

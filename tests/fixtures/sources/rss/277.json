@@ -1,0 +1,17 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "loadWithBaseUrl": true,
+  "ruleArticles": "data",
+  "ruleImage": "pic",
+  "ruleLink": "playlink",
+  "ruleNextPage": "page",
+  "rulePubDate": "{{$.category}}😊{{$.html5introduce}}",
+  "ruleTitle": "title",
+  "singleUrl": false,
+  "sourceIcon": "",
+  "sourceName": "4399变态版在线玩",
+  "sourceUrl": "http://h.4399.com/data/android_s148_{{page}}.js?t=1650965242"
+}

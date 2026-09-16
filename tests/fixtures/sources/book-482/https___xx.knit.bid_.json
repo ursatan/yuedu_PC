@@ -1,0 +1,47 @@
+{
+ "bookSourceComment": "//2025.6.1 by.◎辞晨◎",
+ "bookSourceGroup": "图片书源 📷,特殊书源 🔞",
+ "bookSourceName": "📷🔞爱妹子",
+ "bookSourceType": 2,
+ "bookSourceUrl": "https://xx.knit.bid/",
+ "customButton": false,
+ "customOrder": 183,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "@js:\nsort=[];\npush=(title,url,type1,type2)=>sort.push({\n\t\ttitle: title,\n\t\turl: url,\n\t\tstyle: {\n\t\t\t\tlayout_flexGrow: type1,\n\t\t\t\tlayout_flexBasisPercent: type2\n\t\t\t}\n\t});\npush(\"全部🌊分类\",null,1,1)\n\tarList=[[\"最新发布\",\"sort/new\"],[\"最受欢迎\",\"sort/hot\"],[\"性感美女\",\"type/1\"],[\"清纯美女\",\"type/2\"],[\"丝袜美女\",\"type/3\"],[\"美腿美女\",\"type/4\"],[\"美胸美女\",\"type/5\"],[\"Cosplay\",\"type/6\"],[\"制服诱或\",\"type/7\"],[\"网络美女\",\"type/8\"],[\"大尺度美女\",\"type/9\"],[\"AI美女\",\"type/10\"],[\"花絮\",\"bits-of-news\"]]\n\tarList.map(([tag,url])=>{\n\t\turl=`/${url}/page/{{page}}/`;\n\t\tpush(tag, url, 1, 0.25);\n\t\t});\n//java.log(JSON.stringify(sort))\nJSON.stringify(sort)",
+ "header": "@js:\nJSON.stringify({\n  'User-Agent': \"Mozilla/5.0 (Linux; Android 15; V2304A Build/AP3A.240905.015.A2; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/132.0.6834.163 Mobile Safari/537.36\",\n  'sec-ch-ua-platform': \"\\\"Android\\\"\",\n  'origin': baseUrl,\n  'x-requested-with': \"cn.mujiankeji.mbrowser\",\n  'Referer': baseUrl,\n  'Accept-language': \"zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7\"\n})",
+ "jsLib": "function type(){\n\tconst { java,source } = this;\n\tvar n=\"漫画\";\n\ttry{\n\tlet m=JSON.parse(source.getVariable())[0].type;\n\t  return  m;\n    }catch(e){\n   return n;\n   }\n}",
+ "lastUpdateTime": 1786288643928,
+ "loginUi": "[\n\n{\n\"name\": \"　 漫画 　\",\n\"type\": \"button\",\n\"action\": \"setup(1)\",\n\"style\":\n{\n\"layout_flexGrow\": 1,\n\"layout_flexBasisPercent\": 0.39\n}\n\n},\n{\n\"name\": \"　 视频 　\",\n\"type\": \"button\",\n\"action\": \"setup(2)\",\n\"style\":\n{\n\"layout_flexGrow\": 1,\n\"layout_flexBasisPercent\": 0.39\n}\n\n}]",
+ "loginUrl": "var types=[\n\"漫画\",\n\"视频\"\n];\nfunction setup(index){\n\tif(index>=1&& index <= types.length){\tsource.setVariable(JSON.stringify([{\"type\": types[index-1]}]));\n   java.toast('\\n设置成功'+ types[index-1])\n\t}else{\n\t\tjava.toast('\\n无效搜索')\n\t\t}\n\t}\n",
+ "respondTime": 346,
+ "ruleBookInfo": {
+  "author": "[name=\"og:novel:author\"]@content",
+  "coverUrl": "[name=\"og:image\"]@content",
+  "kind": "[name=\"keywords\"]@content",
+  "name": "[name=\"twitter:title\"]@content"
+ },
+ "ruleContent": {
+  "content": "<js>\nlet pans=type();\nif (pans=='漫画') {\nlet burl=baseUrl;\nresult=java.ajax(burl);\npage=String(java.getString('.pagination@a.-2@html',result)).match(/\\>(\\d+)\\</)?.[1]||java.toast('不存在');\npageSum=parseInt(page);\n//java.log(pageSum)\nresult=Array.from({length:pageSum-1},\n(_,i)=>java.ajax(`${burl}page/${i+1}/`))\n//java.log(result.join('\\n'))\nresult;\nimg=java.getString('img@data-src',result.join('\\n'))\nimg.split('\\n').map(x=>`<img src=\"https://xx.knit.bid${x}\">`).join('\\n');\n}else if (pans=='视频'){\n\tlet sp=result.match(/source src\\=\\\"(.*?)\\\"/)?.[1]||java.toast('不存在');\n\tb64 = java['base64Encode'](`\n\t\t    <html>\n    <head>\n        <meta name=\"viewport\" content=\"width=device-width\">\n        <style>\n            body {\n                margin: 0;\n                font-family: Arial, sans-serif;\n                background: linear-gradient(135deg, #ece9e6, #ffffff);\n                display: flex;\n                flex-direction: column;\n                align-items: center;\n                justify-content: flex-start;\n                padding: 20px;\n            }\n            .container {\n                width: 100%;\n                max-width: 800px;\n                background: #fff;\n                border-radius: 10px;\n                box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);\n                overflow: hidden;\n                margin-bottom: 20px;\n            }\n            h3 {\n                margin: 0;\n                padding: 10px 20px;\n                font-size: 0.9em;\n                background: #333;\n                color: #fff;\n                border-radius: 10px 10px 0 0;\n            }\n            .video-container {\n                width: 100%;\n                background: #000;\n                position: relative;\n            }\n            video {\n                width: 100%;\n                height: auto;\n                display: block;\n            }\n            .info-container {\n                padding: 20px;\n            }\n            .info-container p {\n                margin: 10px 0;\n                color: #555;\n            }\n            .info-container p span {\n                font-weight: bold;\n                color: #000;\n            }\n        </style>\n    </head>\n    <body>\n        <div class=\"container\">\n            <h3>{{book.name}}</h3>\n            <div class=\"video-container\">\n                <video id=\"video\" src=\"${sp}\" poster=\"{{book.coverUrl}}\" controls></video>\n            </div>\n        </div>\n        <div class=\"info-container\">\n        <p>🔖 标签：<span>{{book.kind}}</span></p>\n                   </div>\n        <script>\n            // 获取视频元素\n            const video = document.getElementById('video');\n            let touchStartX = 0;\n            let touchStartY = 0;\n            let touchStartTime = 0;\n            let isLongPress = false;\n\n            // 滑动快进\n            video.addEventListener('touchstart', (e) => {\n                touchStartX = e.touches[0].clientX;\n                touchStartY = e.touches[0].clientY;\n                touchStartTime = Date.now();\n                isLongPress = false;\n            });\n\n            video.addEventListener('touchmove', (e) => {\n                const deltaX = e.touches[0].clientX - touchStartX;\n                const deltaY = e.touches[0].clientY - touchStartY;\n\n                // 如果是水平滑动，且未进入长按状态\n                if (Math.abs(deltaX) > Math.abs(deltaY) && !isLongPress) {\n                    const duration = video.duration;\n                    const seekTime = video.currentTime + (deltaX / 50); // 每滑动50px快进1秒\n                    video.currentTime = Math.min(Math.max(seekTime, 0), duration);\n                }\n                e.preventDefault(); // 防止默认行为（如页面滚动）\n            });\n\n            // 长按快进\n            video.addEventListener('touchend', (e) => {\n                const touchEndTime = Date.now();\n                const touchDuration = touchEndTime - touchStartTime;\n\n                // 如果长按时间超过500ms，进入长按快进状态\n                if (touchDuration > 500) {\n                    isLongPress = true;\n\n                    // 在长按状态下，根据滑动距离快进\n                    const deltaX = e.changedTouches[0].clientX - touchStartX;\n                    const duration = video.duration;\n                    const seekTime = video.currentTime + (deltaX / 100); // 每滑动100px快进1秒\n                    video.currentTime = Math.min(Math.max(seekTime, 0), duration);\n                } else {\n                    isLongPress = false;\n                }\n            });\n               const hlsUrl = '${sp}';\n              if (Hls.isSupported()) {\n                   const hls = new Hls();\n                   hls.loadSource(hlsUrl);\n                   hls.attachMedia(video);\n              } else if (video.canPlayType('application/vnd.apple.mpegurl')) {\n                 video.src = hlsUrl;\n               }\n\n        </script>\n    </body>\n    </html>\n`);\ndataUrl = 'data:text/html;base64,' + b64;\n      java['startBrowser'](dataUrl, title);\n      java['toast']('正在加载视频\\n视频加载较慢，请耐心等待');\n    '【刷新正文】播放\\n✅直链:\\n' + `${sp}`;\n\n\t}\n</js>",
+  "imageStyle": "FULL"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "bookList": ".image-container@article",
+  "bookUrl": "h2@a@href",
+  "checkKeyWord": "小恩 - 体操服 80P",
+  "coverUrl": "img@data-original-src",
+  "intro": "<js>\npd=String(result).match(/(play-icon)/)?.[1]||null;\nresult = pd? '❗👻有视频哦(*ˊૢᵕˋૢ*)👻❗' : '没视频哦ヾ(Ő∀Ő๑)ﾉ太好惹';\npoo=`模式：{{type()}}     切换时清缓存`\nresult=poo+ '\\n'+result\n</js>",
+  "kind": "{{@@a.0@text}},{{@@hot@text}},{{@@a.-1@text}}",
+  "name": "h2@a@text"
+ },
+ "ruleToc": {
+  "chapterList": "<js>\nlet name=java.getString('title@text');\nlet  pan=type();\nlet list = [];\nif (pan=='漫画') {\n  book.type = 64;\n} else if (pan=='视频') {\n  book.type = 8;\n}\nlet obj = {\n  text:name, \n  href:baseUrl\n};\nlist.push(obj);\nlist\n</js>",
+  "chapterName": "text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "/search/page/{{page}}/?s={{key}}",
+ "weight": 0
+}

@@ -1,0 +1,23 @@
+{
+  "articleStyle": 2,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "header": "{\n     \"Referer\":\"https://xchina.co\",\n     \"User-Agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0\",\n     \"Origin\":\"https://xchina.co\"\n}",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "loginUrl": "https://xchina.co/login.html",
+  "ruleArticles": "div.item.photo",
+  "ruleContent": "@js:\nlet imgs = '';\nlet next = baseUrl;\nlet maxPage = java.getString('.pager-num.-1@text');\n\nfor (let a = 1 ; a <= maxPage ; a++) {\n    next = baseUrl.replace('.html', `/${a}.html`);\n    result = java.get(next, {}).body()\njava.setContent(result);\njava.log(baseUrl);\nresult = java.getString('div.item.photo-image@div.img@style');\nimgs += result.split(\"\\n\").map(x=>{\n    x = x.match(/\\('(.*)'\\)/)[1];\n    x = x.slice(0, x.indexOf('_')) + '.jpg';\n    return '<img src=\"'+x+'\">'\n}).join(\"\\n\")\n}\nresult = imgs;\n",
+  "ruleImage": "div.img@style##\\('(.*)'\\)##$1###",
+  "ruleLink": "a.0@href",
+  "ruleNextPage": "page",
+  "ruleTitle": "div.title@text",
+  "singleUrl": false,
+  "sortUrl": "搜索::/photos/keyword-{{(source.getVariable()==''||source.getVariable()==null)?'丝袜':source.getVariable()}}/{{page}}.html\n露底::/photos/tag/pussy-visible/{{page}}\n互动::/photos/tag/interaction/{{page}}\n性爱::/photos/tag/sex/{{page}}\n露出::/photos/tag/exposure/{{page}}\n丝袜::/photos/tag/stockings/{{page}}\n情趣内衣::/photos/tag/lingerie/{{page}}\n道具::/photos/tag/props/{{page}}\n白虎::/photos/tag/shaved/{{page}}\n捆绑::/photos/tag/bondage/{{page}}\n女同::/photos/tag/lesbian/{{page}}\nCosplay::/photos/tag/cosplay/{{page}}\n女仆::/photos/tag/maid/{{page}}\nJK::/photos/tag/jk/{{page}}\nOL::/photos/tag/ol/{{page}}\n古装::/photos/tag/ancient/{{page}}\n护士::/photos/tag/nurse/{{page}}\n警察::/photos/tag/police/{{page}}\n兔女郎::/photos/tag/bunny-girl/{{page}}\n空姐::/photos/tag/air-hostess/{{page}}\n教师::/photos/tag/teacher/{{page}}\n连体泳装::/photos/tag/one-piece-swimsuit/{{page}}\n渔网袜::/photos/tag/fishnet/{{page}}\n吊袜带::/photos/tag/garter/{{page}}\n连裤袜::/photos/tag/pantyhose/{{page}}\n白丝袜::/photos/tag/white-stockings/{{page}}\n黑丝袜::/photos/tag/black-stockings/{{page}}\n彩色丝袜::/photos/tag/color-stockings/{{page}}\n高跟鞋::/photos/tag/high-heels/{{page}}\n户外::/photos/tag/outdoor/{{page}}\n浴室::/photos/tag/bathroom/{{page}}\n车内::/photos/tag/car/{{page}}\n教室::/photos/tag/classroom/{{page}}\n婚纱::/photos/tag/wedding-dress/{{page}}\n比基尼::/photos/tag/bikini/{{page}}\n旗袍::/photos/tag/cheongsam/{{page}}\n掰穴::/photos/tag/spreading/{{page}}\n放尿::/photos/tag/peeing/{{page}}",
+  "sourceComment": "挂梯使用，裸连大概率连不上。",
+  "sourceIcon": "https://p3-search.byteimg.com/obj/labis/0a5502af6b95a6b49d3acd488aae8398",
+  "sourceName": "小黄书-套图",
+  "sourceUrl": "https://xchina.co"
+}

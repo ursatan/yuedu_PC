@@ -1,0 +1,468 @@
+/**
+ * CSS 选择器后端（对齐 Legado AnalyzeByJSoup.kt + ElementsSingle）
+ *
+ * 实现要点（全部对照源码，不猜测）：
+ *   - @ 递归分级分隔符（默认模式）。
+ *   - @CSS: 模式：只认最后一个 @，前段整体当一个 CSS 选择器，后段为属性（§5.2）。
+ *   - 属性指令：text / textNodes / ownText / html / all / 任意 attr（§5.5）。
+ *   - ElementsSingle 简写索引 DSL：tag.div.-1:10:2 / tag.div!0:3 / tag.div[-1,3:-2:-10,2]（§5.7）。
+ *   - && || %% 组合符（§5.4）。
+ *
+ * 说明：本后端操作“单一 DOM 树”（架构红线 R1），由调用方保证。
+ */
+
+import type { AnalyzeEnv } from './types';
+import { splitCombinator } from './rule-analyzer';
+
+// ---- 文本归一（对齐 Jsoup Element.text() 的 whitespace 归并） ----
+function normalizeWs(s: string): string {
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Legado AnalyzeByJSoup.getResultLast 的关键字（有专门语义）；
+ * 其余单 token 规则一律当**属性名**（element.attr(rule)）——isVolume:"isv"、chapterUrl:"href"、
+ * isVip:"@class" 这类简写都靠它（Legado 里 attr() 取不到就跳过）。
+ */
+const GET_RESULT_KEYWORD_RE = /^(text|textNodes|ownText|html|all)$/;
+/** 单 token 规则：可当作属性名 / 关键字的形态（不含 CSS 组合符、类、伪类等） */
+const SINGLE_TOKEN_RE = /^@?[A-Za-z_][\w-]*$/;
+
+function ownText(el: Element): string {
+  let out = '';
+  el.childNodes.forEach((n) => {
+    if (n.nodeType === 3 /* TEXT_NODE */) out += n.textContent ?? '';
+  });
+  return normalizeWs(out);
+}
+
+function getElementsContainingOwnText(root: Element, text: string): Element[] {
+  const out: Element[] = [];
+  const walk = (el: Element) => {
+    if (ownText(el).includes(text)) out.push(el);
+    Array.from(el.children).forEach((c: Element) => walk(c));
+  };
+  walk(root);
+  return out;
+}
+
+// ---- ElementsSingle 简写索引 DSL（§5.7） ----
+interface IndexState {
+  split: string; // '!' 排除 | '.' 选择 | ' ' 全选
+  beforeRule: string; // 选择器前缀
+  indexes: Array<number | [number, number, number]>; // 单索引 | [start,end,step]
+  indexDefault: number[];
+}
+
+function findIndexSet(rule: string): IndexState {
+  const rus = rule.trim();
+  const st: IndexState = { split: ' ', beforeRule: rus, indexes: [], indexDefault: [] };
+  if (rus.length === 0) return st;
+
+  const head = rus[rus.length - 1] === ']';
+  let len = rus.length;
+  let l = '';
+  let curMinus = false;
+  const curList: Array<number | null> = [];
+
+  if (head) {
+    len--; // 跳过 ']'
+    while (len-- >= 0) {
+      const rl = rus[len] as string;
+      if (rl === ' ') continue;
+      if (rl >= '0' && rl <= '9') {
+        l = rl + l;
+        continue;
+      }
+      if (rl === '-') {
+        curMinus = true;
+        continue;
+      }
+      const curInt: number | null = l === '' ? null : curMinus ? -parseInt(l, 10) : parseInt(l, 10);
+      if (rl === ':') {
+        curList.push(curInt);
+      } else {
+        if (curList.length === 0) {
+          if (curInt === null) break; // 是 jsoup 选择器而非索引
+          st.indexes.push(curInt);
+        } else {
+          const end = curInt ?? (st.indexes.length, len - 1);
+          const step = curList.length === 2 ? (curList[0] as number) : 1;
+          st.indexes.push([curInt ?? 0, end as number, step]);
+          curList.length = 0;
+        }
+        if (rl === '!') {
+          st.split = '!';
+          while (len > 0 && rus[--len] === ' ');
+        }
+        if (rl === '[') {
+          st.beforeRule = rus.substring(0, len);
+          return st;
+        }
+        if (rl !== ',') break;
+      }
+      l = '';
+      curMinus = false;
+    }
+    return st;
+  }
+
+  // 阅读原生写法：逆向遍历
+  while (len-- >= 0) {
+    const rl = rus[len] as string;
+    if (rl === ' ') continue;
+    if (rl >= '0' && rl <= '9') {
+      l = rl + l;
+      continue;
+    }
+    if (rl === '-') {
+      curMinus = true;
+      continue;
+    }
+    if (rl === '!' || rl === '.' || rl === ':') {
+      st.indexDefault.push(curMinus ? -parseInt(l, 10) : parseInt(l, 10));
+      if (rl !== ':') {
+        st.split = rl;
+        st.beforeRule = rus.substring(0, len);
+        return st;
+      }
+    } else {
+      break;
+    }
+    l = '';
+    curMinus = false;
+  }
+  st.split = ' ';
+  st.beforeRule = rus;
+  return st;
+}
+
+function elementsSingle(temp: Element, rule: string): Element[] {
+  const { split, beforeRule, indexes, indexDefault } = findIndexSet(rule);
+
+  let elements: Element[];
+  if (beforeRule === '') {
+    elements = Array.from(temp.children);
+  } else {
+    const rules = beforeRule.split('.');
+    switch (rules[0]) {
+      // ⚠️ jsoup 的 getElementsByClass/getElementsByTag/Collector.collect/select **都从 root 自身开始遍历**
+      // （含自身匹配）——linkedom 的 getElementsBy* / querySelectorAll 只搜后代，故这里显式补 self。
+      // 否则 `tag.a@href` 作用在 <a> 行上恒为空（超高频写法）。
+      case 'children':
+        elements = Array.from(temp.children);
+        break;
+      case 'class': {
+        const cls = rules[1] ?? '';
+        elements = Array.from(temp.getElementsByClassName(cls));
+        if (cls && typeof temp.classList?.contains === 'function' && temp.classList.contains(cls)) elements.unshift(temp);
+        break;
+      }
+      case 'tag': {
+        const tag = (rules[1] ?? '').toLowerCase();
+        elements = Array.from(temp.getElementsByTagName(tag));
+        if (tag && (temp.localName ?? '').toLowerCase() === tag) elements.unshift(temp);
+        break;
+      }
+      case 'id': {
+        const id = rules[1] ?? '';
+        const selfMatch = id && (temp.getAttribute('id') ?? '') === id ? temp : null;
+        const found = selfMatch ? null : temp.querySelector('#' + id);
+        elements = selfMatch ? [selfMatch] : found ? [found as Element] : [];
+        break;
+      }
+      case 'text':
+        elements = getElementsContainingOwnText(temp, rules[1] ?? '');
+        break;
+      default: {
+        elements = Array.from(temp.querySelectorAll(beforeRule));
+        if (typeof temp.matches === 'function' && temp.matches(beforeRule)) elements.unshift(temp);
+      }
+    }
+  }
+
+  const len = elements.length;
+  if (len === 0) return [];
+
+  // 计算索引集合
+  const indexSet = new Set<number>();
+  const lastIdx = (indexes.length === 0 ? indexDefault.length : indexes.length) - 1;
+  if (indexes.length === 0) {
+    for (let ix = lastIdx; ix >= 0; ix--) {
+      const it = indexDefault[ix] as number;
+      if (it >= 0 && it < len) indexSet.add(it);
+      else if (it < 0 && len >= -it) indexSet.add(it + len);
+    }
+  } else {
+    for (let ix = lastIdx; ix >= 0; ix--) {
+      const item = indexes[ix];
+      if (Array.isArray(item)) {
+        const [startX, endX, stepX] = item;
+        let start = startX ?? 0;
+        if (start < 0) start += len;
+        let end = endX ?? len - 1;
+        if (end < 0) end += len;
+        if ((start < 0 && end < 0) || (start >= len && end >= len)) continue;
+        if (start >= len) start = len - 1;
+        else if (start < 0) start = 0;
+        if (end >= len) end = len - 1;
+        else if (end < 0) end = 0;
+        if (start === end || stepX >= len) {
+          indexSet.add(start);
+          continue;
+        }
+        const step = stepX > 0 ? stepX : -stepX < len ? stepX + len : 1;
+        if (end > start) {
+          for (let i = start; i <= end; i += step) indexSet.add(i);
+        } else {
+          for (let i = start; i >= end; i += step) indexSet.add(i);
+        }
+      } else {
+        const it = item as number;
+        if (it >= 0 && it < len) indexSet.add(it);
+        else if (it < 0 && len >= -it) indexSet.add(it + len);
+      }
+    }
+  }
+
+  if (split === '!') {
+    const kept = elements.filter((_, i) => !indexSet.has(i));
+    return kept;
+  }
+  if (split === '.') {
+    const picked: Element[] = [];
+    indexSet.forEach((i) => {
+      if (i >= 0 && i < len) picked.push(elements[i] as Element);
+    });
+    return picked;
+  }
+  return elements;
+}
+
+// ---- 属性指令（对齐 getResultLast） ----
+function getResultLast(elements: Element[], lastRule: string): string[] {
+  const textS: string[] = [];
+  switch (lastRule) {
+    case 'text':
+      for (const el of elements) {
+        const t = normalizeWs(el.textContent ?? '');
+        if (t) textS.push(t);
+      }
+      break;
+    case 'textNodes':
+      for (const el of elements) {
+        const tn: string[] = [];
+        el.childNodes.forEach((n) => {
+          if (n.nodeType === 3) {
+            const t = (n.textContent ?? '').trim();
+            if (t) tn.push(t);
+          }
+        });
+        if (tn.length) textS.push(tn.join('\n'));
+      }
+      break;
+    case 'ownText':
+      for (const el of elements) {
+        const t = ownText(el);
+        if (t) textS.push(t);
+      }
+      break;
+    case 'html': {
+      const clone = elements.map((e) => e.cloneNode(true) as Element);
+      clone.forEach((e) => {
+        e.querySelectorAll('script').forEach((s) => s.remove());
+        e.querySelectorAll('style').forEach((s) => s.remove());
+      });
+      clone.forEach((e) => {
+        const h = e.outerHTML;
+        if (h) textS.push(h);
+      });
+      break;
+    }
+    case 'all':
+      for (const el of elements) {
+        const h = el.outerHTML;
+        if (h) textS.push(h);
+      }
+      break;
+    default:
+      for (const el of elements) {
+        const url = el.getAttribute(lastRule) ?? '';
+        if (!url || textS.includes(url)) continue;
+        textS.push(url);
+      }
+  }
+  return textS;
+}
+
+// ---- 内部：递归 getElements（@ 分级） ----
+function getElementsRec(temp: Element, rule: string): Element[] {
+  const rs = rule.split('@');
+  let els: Element[] = [temp];
+  for (const rl of rs) {
+    const next: Element[] = [];
+    for (const et of els) next.push(...elementsSingle(et, rl));
+    els = next;
+  }
+  return els;
+}
+
+function combineElementLists(lists: Element[][], type: string): Element[] {
+  if (type === '%%' && lists.length) {
+    const out: Element[] = [];
+    const max = Math.max(...lists.map((l) => l.length));
+    for (let i = 0; i < max; i++) {
+      for (const l of lists) if (i < l.length) out.push(l[i] as Element);
+    }
+    return out;
+  }
+  return lists.flat();
+}
+
+/** CSS 模式：取 Element 列表（用于 bookList / 目录 容器） */
+/** CSS 规则体预处理：
+ *  - :matches( → :is(（jsdom 只认新名）
+ *  - Legado 默认模式选择器前缀：class.X → .X（X 可含空格 = 多类复合，jsoup getElementsByClass 语义）
+ *    id.X → #X · tag.X → X（首段或组合器/括号后生效） */
+function normalizeCssBody(body: string): string {
+  return body
+    .replace(/:matches\(/gi, ':is(')
+    .replace(/(^|[\s>+,(\[])class\.([\w\-]+(?:\s+[\w\-]+)*)/g, (_m, p: string, names: string) =>
+      p + names.split(/\s+/).map((c) => '.' + c).join(''))
+    .replace(/(^|[\s>+,(\[])id\.([\w-]+)/g, '$1#$2')
+    .replace(/(^|[\s>+,(\[])tag\.([\w-]+)/g, '$1$2');
+}
+
+/** 提取尾部 :eq(N)（jsoup/jQuery 语法，jsdom 不认）→ { sel, eq }；eq=null 表示无 */
+function extractEq(sel: string): { sel: string; eq: number | null } {
+  const m = sel.match(/:eq\((\d+)\)\s*$/i);
+  if (!m) return { sel, eq: null };
+  return { sel: sel.slice(0, m.index), eq: Number(m[1]) };
+}
+
+/** 属性选择器值兼容：未引号值加引号；值内含 | 拆成 :is([a=v1],[a=v2])（jsdom 严格 CSS） */
+function quoteAttrValues(sel: string): string {
+  return sel.replace(/\[([\w-]+)([~^$*|]?)=([^\[\]"']+)\]/g, (m, name: string, op: string, val: string) => {
+    const v = val.trim();
+    if (v.startsWith('"') || v.startsWith("'")) return m;
+    if (v.includes('|')) {
+      const parts = v.split('|').filter(Boolean).map((x) => `[${name}${op}="${x}"]`);
+      return parts.length > 1 ? `:is(${parts.join(',')})` : parts[0] ?? m;
+    }
+    return `[${name}${op}="${v}"]`;
+  });
+}
+
+/** jsdom 容错查询：非法选择器返回空（源可走 || 兜底规则），不炸整源 */
+function safeQSA(root: Element, sel: string): Element[] {
+  try {
+    return Array.from(root.querySelectorAll(sel));
+  } catch {
+    return [];
+  }
+}
+
+export function cssGetElements(rule: string, roots: Element[], _env: AnalyzeEnv): Element[] {
+  const isCss = rule.startsWith("@CSS:") || rule.startsWith("@css:");
+  const { sel: ruleBody, eq } = extractEq(quoteAttrValues(normalizeCssBody(isCss ? rule.slice(5).trim() : rule)));
+  const { parts, type } = splitCombinator(ruleBody);
+  const lists: Element[][] = [];
+  for (const part of parts) {
+    if (!part) continue;
+    let el: Element[];
+    if (isCss) {
+      const lastAt = part.lastIndexOf('@');
+      const sel = lastAt === -1 ? part : part.slice(0, lastAt);
+      el = roots.flatMap((r) => safeQSA(r, sel));
+      if (eq !== null && parts.length === 1) el = [el[eq]].filter((x): x is Element => !!x);
+    } else {
+      el = roots.flatMap((r) => getElementsRec(r, part));
+    }
+    if (el.length) {
+      lists.push(el);
+      if (type === '||') break;
+    }
+  }
+  return combineElementLists(lists, type);
+}
+
+/**
+ * CSS 模式：取字符串列表（每段按 getResultLast 取属性）
+ *
+ * 属性指令（@ 之后的最后一段）语义对齐 Legado AnalyzeByJSoup：
+ *   - 无 @  → 默认取元素文本（text）
+ *   - @text / @textNodes / @ownText / @html / @all → 对应取文本/HTML
+ *   - @任意字符串 → 取该属性（href / src / ...）
+ * 非 @CSS: 模式下，@ 之前的段为逐级下降选择器（.a@.b@href → a 内找 b 取 href）。
+ */
+export function cssGetStringList(rule0: string, roots: Element[], _env: AnalyzeEnv): string[] {
+  // Legado RuleAnalyzer.trim()：规则开头的 `@`/空白先剥掉（`@href` → `href`、`@text` → `text`）。
+  // 不剥的话 `rs = '@href'.split('@')` 会产生空下降段 → 落到「取子元素」的兜底，取到子节点属性（错值）。
+  const isCssRule = rule0.startsWith('@CSS:') || rule0.startsWith('@css:');
+  const rule = isCssRule ? rule0 : rule0.replace(/^[@\s]+/, '');
+  // Legado 语义（AnalyzeByJSoup.getResultList/getResultLast）：
+  // 规则最后一个 @ 段（无 @ 则整条）是「关键字」或「属性名」——
+  //   · 关键字 text/textNodes/ownText/html/all → 内建语义
+  //   · 其余一律 element.attr(token)  ← chapterUrl:"href" / isVolume:"isv" / isVip:"@class"
+  // 单 token 且非关键字时优先按属性取；取不到再按旧行为（当选择器取文本）兜底，避免回归。
+  const token = rule.trim();
+  if (roots.length > 0 && SINGLE_TOKEN_RE.test(token)) {
+    const name = token.replace(/^@+/, '');
+    if (GET_RESULT_KEYWORD_RE.test(name)) return getResultLast(roots, name).filter((s) => s !== '');
+    if (name === 'outerHtml') return getResultLast(roots, 'all').filter((s) => s !== ''); // 非 Legado 关键字，宽松兼容
+    const attrs = getResultLast(roots, name).filter((s) => s !== '');
+    if (attrs.length) return attrs;
+    // 属性为空 → 继续走下面的 CSS 选择器路径（tag 名之类的历史行为）
+  }
+  const isCss = rule.startsWith("@CSS:") || rule.startsWith("@css:");
+  const { sel: ruleBody, eq } = extractEq(quoteAttrValues(normalizeCssBody(isCss ? rule.slice(5).trim() : rule)));
+  if (ruleBody === '') return roots.map((r) => r.textContent ?? '').filter(Boolean);
+  const { parts, type } = splitCombinator(ruleBody);
+  const results: string[][] = [];
+  for (const part of parts) {
+    if (!part) continue;
+    let textS: string[];
+    if (isCss) {
+      const lastAt = part.lastIndexOf('@');
+      const sel = lastAt === -1 ? part : part.slice(0, lastAt);
+      const prop = lastAt === -1 ? 'text' : part.slice(lastAt + 1);
+      let els = roots.flatMap((r) => safeQSA(r, sel));
+      if (eq !== null && parts.length === 1) els = [els[eq]].filter((x): x is Element => !!x);
+      textS = getResultLast(els, prop);
+    } else {
+      const rs = part.split('@');
+      const property = rs.length > 1 ? (rs[rs.length - 1] as string) : 'text';
+      const descent = rs.length > 1 ? rs.slice(0, -1) : rs;
+      let els: Element[] = [...roots];
+      for (const ds of descent) {
+        const next: Element[] = [];
+        for (const et of els) next.push(...elementsSingle(et, ds));
+        els = next;
+      }
+      textS = getResultLast(els, property);
+    }
+    if (textS.length) {
+      results.push(textS);
+      if (type === '||') break;
+    }
+  }
+  if (type === '%%' && results.length) {
+    const out: string[] = [];
+    const max = Math.max(...results.map((r) => r.length));
+    for (let i = 0; i < max; i++) for (const r of results) if (i < r.length) out.push(r[i] as string);
+    return out;
+  }
+  return results.flat();
+}
+
+/** CSS 模式：取单个字符串（多段用 \n 连接，对齐 AnalyzeByJSoup.getString） */
+export function cssGetString(rule: string, roots: Element[], env: AnalyzeEnv, isUrl = false): string {
+  // cssGetStringList 内部已做 :matches( → :is( 预处理
+  const list = cssGetStringList(rule, roots, env);
+  if (list.length === 0) return '';
+  if (isUrl) {
+    const first = list.find((s) => s.trim() !== '');
+    return env.toAbsolute ? env.toAbsolute(first ?? '') : first ?? '';
+  }
+  return list.length === 1 ? list[0] as string : list.join('\n');
+}

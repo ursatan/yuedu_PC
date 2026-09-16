@@ -1,0 +1,22 @@
+{
+  "articleStyle": 1,
+  "customOrder": -10106327,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": "class.listing-videos@li",
+  "ruleContent": "<js>title=java.getElements('title').text();let videoSrc=java.getElements('video#xanimeporn-video').attr('src');if(!videoSrc){videoSrc=java.getElements('video').attr('src');}if(videoSrc){java.toast('视频获取成功！加载中...');result='<html><head><meta charset=utf-8><meta name=viewport content=width=device-width,initial-scale=1><link rel=stylesheet href=https://cdn.jsdelivr.net/npm/dplayer@1.25.0/dist/DPlayer.min.css><style>html,body{margin:0;padding:0;background:#000;width:100%;height:100vh;overflow:hidden}.dplayer{width:100%!important;height:100%!important}</style><title>'+title+'</title></head><body><div class=dplayer id=dplayer></div><script src=https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js></script><script src=https://cdn.jsdelivr.net/npm/dplayer@1.25.0/dist/DPlayer.min.js></script><script>new DPlayer({element:document.getElementById(\\\"dplayer\\\"),autoplay:true,lang:\\\"zh-cn\\\",video:{url:\\\"'+videoSrc+'\\\",type:\\\"auto\\\"}})</script></body></html>';}else{java.toast('视频获取失败');result='<html><head><meta charset=utf-8><meta name=viewport content=width=device-width,initial-scale=1></head><body><h2 style=color:#fff;text-align:center>加载失败</h2></body></html>';}result</js>",
+  "ruleImage": "img@src",
+  "ruleLink": "a.0@href##/$##\n<js>\nif(!result.match(/sub-eng/)){\n\tresult=result+\"-episode-1-sub-eng/\"\n}else{\n\tresult\n}\n</js>",
+  "ruleNextPage": "page",
+  "rulePubDate": "class.time-infos@text##^##时长：",
+  "ruleTitle": "a@text",
+  "singleUrl": false,
+  "sortUrl": "搜索::https://www.xanimeporn.com/page/{{page}}/?s={{source.getVariable()}}\n播放量::https://www.xanimeporn.com/page/{{page}}/?filtre=views&cat=0\n评分::https://www.xanimeporn.com/page/{{page}}/?filtre=rate&cat=0\n最新::https://www.xanimeporn.com/page/{{page}}/?display=tube&filtre=date\n时长::https://www.xanimeporn.com/page/{{page}}/?display=tube&filtre=duree",
+  "sourceGroup": "R-18可用需翻,动漫,生肉",
+  "sourceIcon": "https://img1.baidu.com/it/u=2189826692,2238731457&fm=253&fmt=auto?w=500&h=500",
+  "sourceName": "XAnime",
+  "sourceUrl": "https://www.xanimeporn.com/"
+}

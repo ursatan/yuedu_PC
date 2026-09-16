@@ -1,0 +1,130 @@
+/**
+ * 分页 P0 形态测试（对齐 Legado 源码语义）：
+ *  ① nextTocUrl 返回 URL 数组（BookChapterList: getStringList 多页并发）
+ *  ② nextTocUrl 单 URL 链式追页
+ *  ③ tocUrl 走规则链（css@attr##正则##替换，BookInfo.kt）
+ *  ④ nextContentUrl 返回数组（BookContent: getStringList）
+ * mock http，不依赖真实站点。
+ */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { LegadoEngine } from '../engine';
+import { compileBookSource } from '../model/book-source';
+import type { EngineContext, HttpResponse } from '@yuedu/core';
+import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+
+const BASE = 'https://pg.test';
+
+function makeCtx(pages: Record<string, string>): EngineContext {
+  return {
+    reqId: 'pg-test',
+    sourceId: 'test',
+    signal: new AbortController().signal,
+    http: {
+      async request(url: string): Promise<HttpResponse> {
+        const body = pages[url] ?? pages['*'] ?? '<html><body></body></html>';
+        return { status: 200, headers: { 'content-type': 'text/html' }, body, url };
+      },
+    },
+    sandbox: { async eval() { return ''; } } as never,
+    trace: createTraceSink(),
+    variables: createVariableStore(),
+    storage: createMemoryKeyValueStore(),
+  };
+}
+
+function makeSrc(over: Record<string, unknown> = {}) {
+  const raw = {
+    bookSourceUrl: BASE,
+    bookSourceName: '分页测试源',
+    bookSourceType: 0,
+    searchUrl: `${BASE}/s?q={{key}}`,
+    ruleSearch: { bookList: '.item', name: 'a@text', bookUrl: 'a@href' },
+    ruleBookInfo: { name: 'h1@text', tocUrl: '/book/1/' },
+    ruleToc: { chapterList: '#list li', chapterName: 'a@text', chapterUrl: 'a@href' },
+    ruleContent: { content: '.con@html' },
+    ...over,
+  };
+  const out = compileBookSource(raw);
+  assert.ok(out.ok && out.rule, 'compile 失败');
+  return out.rule!;
+}
+
+const ch = (n: number) => `<li><a href="/c/${n}.html">第${n}章</a></li>`;
+const page = (nums: number[]) => `<html><body><ul id="list">${nums.map(ch).join('')}</ul></body></html>`;
+
+test('P0①: nextTocUrl 返回 URL 数组 → 并发抓取全部页', async () => {
+  const rule = makeSrc({
+    ruleBookInfo: { name: 'h1@text', tocUrl: '/book/1/' },
+    ruleToc: {
+      chapterList: '#list li',
+      chapterName: 'a@text',
+      chapterUrl: 'a@href',
+      nextTocUrl: `<js>JSON.stringify(['${BASE}/book/1/p2/', '${BASE}/book/1/p3/'])</js>`,
+    },
+  });
+  const ctx = makeCtx({
+    '*': '<html><body><h1>书</h1><ul id="list"></ul></body></html>',
+    [`${BASE}/book/1/`]: page([1, 2]),
+    [`${BASE}/book/1/p2/`]: page([3, 4]),
+    [`${BASE}/book/1/p3/`]: page([5, 6]),
+  });
+  const d = await new LegadoEngine().detail(rule as never, { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/book/1/` }) }, ctx);
+  assert.equal(d.chapters?.length, 6, '三页共 6 章');
+  assert.deepEqual(d.chapters?.map((c) => c.title), ['第1章', '第2章', '第3章', '第4章', '第5章', '第6章']);
+});
+
+test('P0②: nextTocUrl 单 URL 链式追页（相对链接按当前页解析）', async () => {
+  const rule = makeSrc({
+    ruleBookInfo: { name: 'h1@text', tocUrl: '/book/2/' },
+    ruleToc: {
+      chapterList: '#list li',
+      chapterName: 'a@text',
+      chapterUrl: 'a@href',
+      nextTocUrl: 'a.next@href', // 相对链接 p2.html
+    },
+  });
+  const ctx = makeCtx({
+    '*': '<html><body><h1>书</h1></body></html>',
+    [`${BASE}/book/2/`]: `<html><body><ul id="list">${ch(1)}</ul><a class="next" href="p2.html">下一页</a></body></html>`,
+    [`${BASE}/book/2/p2.html`]: `<html><body><ul id="list">${ch(2)}</ul></body></html>`,
+  });
+  const d = await new LegadoEngine().detail(rule as never, { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/book/2/` }) }, ctx);
+  assert.equal(d.chapters?.length, 2, '链式两页共 2 章');
+  assert.equal(d.chapters?.[1]?.title, '第2章');
+});
+
+test('P0③: tocUrl 规则链 css@attr##正则##替换 → 单独目录页', async () => {
+  const rule = makeSrc({
+    ruleBookInfo: { name: 'h1@text', tocUrl: "class.cat@onclick##jumpPage\\('(.*?)'\\)##$1" },
+  });
+  const detailHtml = `<html><body><h1>书</h1><a class="cat" onclick="jumpPage('/toc/9/')">目录</a></body></html>`;
+  const ctx = makeCtx({
+    '*': '<html><body><h1>书</h1></body></html>',
+    [`${BASE}/book/1/`]: detailHtml,
+    [`${BASE}/toc/9/`]: page([1, 2, 3]),
+  });
+  const d = await new LegadoEngine().detail(rule as never, { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/book/1/` }) }, ctx);
+  assert.equal(d.chapters?.length, 3, '目录页 3 章');
+});
+
+test('P0④: nextContentUrl 返回数组 → 正文多页合并', async () => {
+  const rule = makeSrc({
+    ruleBookInfo: { name: 'h1@text', tocUrl: '/book/3/' },
+    ruleContent: {
+      content: '.con@html',
+      nextContentUrl: `<js>JSON.stringify(['${BASE}/c/1_2.html'])</js>`,
+    },
+  });
+  const ctx = makeCtx({
+    '*': '<html><body><h1>书</h1></body></html>',
+    [`${BASE}/book/3/`]: page([1]),
+    [`${BASE}/c/1.html`]: '<html><body><div class="con"><p>第一页正文</p></div></body></html>',
+    [`${BASE}/c/1_2.html`]: '<html><body><div class="con"><p>第二页正文</p></div></body></html>',
+  });
+  const engine = new LegadoEngine();
+  const d = await engine.detail(rule as never, { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/book/3/` }) }, ctx);
+  assert.ok(d.chapters?.length, '应有章节');
+  const c = await engine.content(rule as never, { action: 'content', id: JSON.stringify(d.chapters![0]!.payload) }, ctx);
+  assert.deepEqual(c.paragraphs, ['第一页正文', '第二页正文'], '两页正文合并');
+});

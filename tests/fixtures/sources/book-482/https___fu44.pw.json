@@ -1,0 +1,36 @@
+{
+ "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+ "bookSourceName": "⚡📂逆鳞小说",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://fu44.pw",
+ "customButton": false,
+ "customOrder": 265,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "激情::https://fu44.pw/e/action/ListInfo/index.php?page={{page}}&classid=13\n古代::https://fu44.pw/e/action/ListInfo/index.php?page={{page}}&classid=14\n家庭::https://fu44.pw/e/action/ListInfo/index.php?page={{page}}&classid=15\n浪漫::https://fu44.pw/e/action/ListInfo/index.php?page={{page}}&classid=16\n绝品::https://fu44.pw/e/action/ListInfo/index.php?page={{page}}&classid=1\n同居::https://fu44.pw/e/action/ListInfo/index.php?page={{page}}&classid=2\n古典::https://fu44.pw/e/action/ListInfo/index.php?page={{page}}&classid=3\n诱惑::https://fu44.pw/e/action/ListInfo/index.php?page={{page}}&classid=4\n女子::https://fu44.pw/e/action/ListInfo/index.php?page={{page}}&classid=5",
+ "lastUpdateTime": 1787221290942,
+ "respondTime": 228,
+ "ruleBookInfo": {
+  "kind": "[property=\"og:novel:category\"]@content&&[property=\"og:novel:status\"]@content"
+ },
+ "ruleContent": {
+  "content": "class.entry@html"
+ },
+ "ruleExplore": {},
+ "ruleSearch": {
+  "author": "class.author@text||span@text##.*作者：",
+  "bookList": "class.result||class.blockLink",
+  "bookUrl": "a@href",
+  "coverUrl": "img@src",
+  "name": "class.title@textNodes||span@text##【|】|作者.*"
+ },
+ "ruleToc": {
+  "chapterList": "class.contitle",
+  "chapterName": "text",
+  "chapterUrl": "href"
+ },
+ "searchUrl": "https://fu44.pw/e/search/index.php,{\n  \"charset\": \"gb2312\",\n  \"method\": \"POST\",\n  \"body\": \"show=title&tempid=1&tbname=article&mid=1&dopost=search&keyboard={{key}}&submit=\"\n}",
+ "weight": 0
+}

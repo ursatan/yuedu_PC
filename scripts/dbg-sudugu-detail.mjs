@@ -1,0 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { EngineHub } from '../packages/facade/src/index.js';
+import { LegadoEngine } from '../packages/engine-legado/src/engine.js';
+const raw = JSON.parse(readFileSync('data/sources/book-482/https___www.shudugu.org.json', 'utf-8'));
+const hub = new EngineHub({ timeoutMs: 60000 });
+hub.registerEngine(new LegadoEngine());
+hub.importSource(raw, { id: 'sudugu' });
+const out = await hub.run('search', 'sudugu', { action: 'search', keyword: '我的', page: 1 });
+console.log('搜索:', out.items.length, '| 首条:', out.items[0]?.title);
+const d = await hub.run('detail', 'sudugu', { action: 'detail', id: JSON.stringify(out.items[0].payload) });
+console.log('★ 章节数:', d.chapters?.length, '| 末章:', d.chapters?.[d.chapters.length - 1]?.title);

@@ -1,0 +1,65 @@
+{
+ "bookSourceComment": "//2025.5.4  夜明空 制作\n//源社区首发：https://taoba.cf\n//error:搜索目录失效,发现失效",
+ "bookSourceGroup": "通常书源 📂,校验失败",
+ "bookSourceName": "📂对小说-夜明空",
+ "bookSourceType": 0,
+ "bookSourceUrl": "http://www.duixs.com/",
+ "bookUrlPattern": "",
+ "customButton": false,
+ "customOrder": 445,
+ "enabled": true,
+ "enabledCookieJar": false,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "[\n{\"title\":\"🔖​分类🔖​\",\"url\":\"\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":1}},\n{\"title\":\"玄幻\",\"url\":\"/xuanhuan/{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}},{\"title\":\"仙侠\",\"url\":\"/xianxia/{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}},{\"title\":\"都市\",\"url\":\"/dushi/{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}},{\"title\":\"历史\",\"url\":\"/lishi/{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}},{\"title\":\"网游\",\"url\":\"/wangyou/{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}},{\"title\":\"科幻\",\"url\":\"/kehuan/{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}},{\"title\":\"恐怖\",\"url\":\"/kongbu/{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}},{\"title\":\"热门\",\"url\":\"/rank/{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}},{\"title\":\"推荐\",\"url\":\"/votelist/{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}},{\"title\":\"全本\",\"url\":\"/quanben/{{page}}\",\"style\":{\"layout_flexGrow\":1,\"layout_flexBasisPercent\":0.2}}]",
+ "header": "@js:\nJSON.stringify({\n\"Accept-Language\": \"zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7\"\n})>",
+ "lastUpdateTime": 1746356703077,
+ "respondTime": 206,
+ "ruleBookInfo": {
+  "author": "#info.0@p.0@a@text",
+  "coverUrl": "img@data-original",
+  "downloadUrls": ".readbtn@a.2@href",
+  "intro": "&nbsp;\n📖 书名：{{@@#info.0@h1@text}}\n👤 作者：{{@@#info.0@p.0@a@text}}\n🕰 最新：{{@@#info.0@p.5@a@text}}\n⚡ 时间：{{@@#info.0@p.6@text##最后更新：}}\n▶️ 点击：{{@@#info.0@p.1@text##点击：}}\n📄 简介：{{@@#intro@textNodes}}",
+  "kind": "{{@@#info.0@p.3@text##状态：}},{{@@#info.0@p.6@text##最后更新：|(\\d+):(\\d+):(\\d+)}}",
+  "lastChapter": "#info.0@p.5@a@text",
+  "name": "#info.0@h1@text",
+  "tocUrl": "{{baseUrl}}##txt_(.*)##/read/$1###",
+  "wordCount": ""
+ },
+ "ruleContent": {
+  "content": "#booktxt@html",
+  "nextContentUrl": "<js>\nif (p = java.getString(\"h1@text\").match(/\\/\\s*(\\d+)/)) {\n    pi = String(baseUrl).replace(/^(.*?)\\.html/, '$1');\n    var data = [];\n    for (var i = 2; i <= p[1]; i++) {\n        data.push(pi + '_' + i + '.html');\n    }\n    data;\n}\n</js>",
+  "replaceRegex": "",
+  "title": ""
+ },
+ "ruleExplore": {
+  "author": "",
+  "bookList": "",
+  "bookUrl": "a@href",
+  "coverUrl": "",
+  "intro": "",
+  "kind": "",
+  "lastChapter": "",
+  "name": "",
+  "wordCount": ""
+ },
+ "ruleSearch": {
+  "author": ".btm@a@text",
+  "bookList": ".item",
+  "bookUrl": "a@href",
+  "checkKeyWord": "炮灰暴富手册",
+  "coverUrl": "img@data-original",
+  "intro": "dl@dd@text",
+  "kind": ".btm@em.1@text",
+  "name": "dl@dt@a@text",
+  "wordCount": ".btm@em.0@text"
+ },
+ "ruleToc": {
+  "chapterList": "id.list@dl@id.content_1@a",
+  "chapterName": "dd@text",
+  "chapterUrl": "a@href",
+  "nextTocUrl": "option@value"
+ },
+ "searchUrl": "{{cookie.removeCookie(source.getKey())}}/search/,{\n  \"body\": \"keyword={{key}}&_token=B9O4FjN1fnTHZPWotQuJ4oJHigXHQOzErZdQCuOj&page={{page}}\",\n  \"method\": \"POST\"\n}",
+ "weight": 0
+}

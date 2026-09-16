@@ -1,0 +1,19 @@
+{
+  "articleStyle": 0,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": "//div[@class=\"url-card io-px-2 col-6  col-2a col-sm-2a col-md-2a col-lg-3a col-xl-5a col-xxl-6a   \"]",
+  "ruleContent": "",
+  "ruleImage": "//div/a/div/div[1]/img/@data-src",
+  "ruleLink": "//div/a/@href",
+  "ruleTitle": "//div/a/div/div[2]/div/strong/text()",
+  "singleUrl": false,
+  "sourceGroup": "ai工具集",
+  "sourceIcon": "https://ai-bot.cn/wp-content/uploads/2023/03/ai-bot-logo-black.png",
+  "sourceName": "ai-bot",
+  "sourceUrl": "https://ai-bot.cn/"
+}

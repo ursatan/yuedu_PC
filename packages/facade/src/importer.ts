@@ -1,0 +1,285 @@
+/**
+ * 源导入解析层（Web「导入源」对话框 + 服务端 /api/sources/import* 共用）。
+ *
+ * 为什么要单独一层：
+ *  - 解析/格式识别/去重判定必须**在服务端**做一份权威实现（Web 只需展示预览），
+ *    否则前后端各写一套识别规则，必然出现「预览说 29 条新增、导入却 0 条」。
+ *  - 纯函数、无 IO → 可单测。
+ *
+ * 支持形态（本仓库已实现的引擎）：
+ *  · `legado`  —— Legado 书源：单个对象 / 对象数组
+ *  · `maccms`  —— 苹果 CMS（MacCMS）影视源：`{apiUrl|api, name}`
+ *                也支持纯文本清单（每行一条 `name,apiUrl`，非 JSON，便于批量导入）
+ */
+
+export type ImportFormat = 'legado' | 'maccms';
+export type ImportFormatHint = 'auto' | ImportFormat;
+
+/** 解析出的单条待导入源（还没有进 hub） */
+export interface ImportRow {
+  /** 入库 id（与 hub 的 deriveId 同一规则，便于前端预览时判定重复） */
+  id: string;
+  /** 引擎 kind：legado / maccms */
+  kind: string;
+  name: string;
+  group?: string;
+  raw: unknown;
+}
+
+/** 预览里的单条源（不含 raw，体积可控） */
+export interface ImportPreviewItem {
+  id: string;
+  kind: string;
+  name: string;
+  group?: string;
+}
+
+/** 导入预览结果（UI 直接渲染） */
+export interface ImportPreview {
+  format: ImportFormat;
+  /** 解析出的候选项总数 */
+  parsedTotal: number;
+  /** 可入库的新源 */
+  valid: ImportPreviewItem[];
+  /** 与现有源 id 重复的条目 */
+  duplicates: Array<ImportPreviewItem & { existingName?: string }>;
+  errors: Array<{ index: number; reason: string }>;
+  /** 原文前 140 字符 */
+  preview: string;
+  /** 解析出的条目总数（含重复/错误，用于 UI 展示） */
+  rowCount: number;
+  /** 预览提示（如超大合集只采样编译了前 N 条） */
+  note?: string;
+}
+
+export interface ImportParseResult {
+  format: ImportFormat;
+  /** 解析出的条目总数（含后面被判定为错误的） */
+  parsedTotal: number;
+  rows: ImportRow[];
+  errors: Array<{ index: number; reason: string }>;
+  /** 原文前 140 字符（UI 预览） */
+  preview: string;
+}
+
+/**
+ * id 安全化：**非 `[A-Za-z0-9_.-]` 的字符逐个换成 `_`**（不合并、不去首尾）。
+ *
+ * 为什么要这一步（实测踩到）：`https://a.com` 直接当 id 会带 `/`、`:`，
+ * 而服务端路由是 `/api/sources/:id/...` —— 带斜杠的 id **所有按源操作的接口都会 404**
+ * （删除/开关/校验/登录/源变量全挂），且 Fastify 对 `%2F` 也不解，编码也救不回来。
+ * 同时文件源的 id 就是文件名（`hub.loadDir` 用 `f.replace(/\.json$/,'')`），
+ * 不规则会影响去重：同一个站从文件加载是 `https___a.com`、导入进来是 `https://a.com`
+ * → 判定成两个源，重复入库。
+ */
+export function safeSourceId(id: string): string {
+  return String(id ?? '').trim().replace(/[^\w.-]/g, '_');
+}
+
+/**
+ * 源 id 派生（与 hub.importSource 保持一致）：
+ * bookSourceUrl / sourceUrl / apiUrl / id / _id，缺失则 JSON 稳定 hash。
+ * 字符串候选一律过 `safeSourceId`（对齐文件源「文件名即 id」的规则）。
+ */
+export function deriveId(raw: unknown, kind: string): string {
+  const r = raw as Record<string, unknown>;
+  const cand = r['bookSourceUrl'] ?? r['sourceUrl'] ?? r['apiUrl'] ?? r['id'] ?? r['_id'];
+  if (typeof cand === 'string' && cand) {
+    const safe = safeSourceId(cand);
+    if (safe) return safe;
+  }
+  let h = 5381;
+  const s = JSON.stringify(raw);
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return `${kind}:${(h >>> 0).toString(36)}`;
+}
+
+function str(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+/** 单条是否像 Legado 书源（对齐 legado detectBookSource 的核心特征） */
+function looksLegado(o: Record<string, unknown>): boolean {
+  if (typeof o['apiUrl'] === 'string' && typeof o['bookSourceUrl'] !== 'string') return false;
+  return (
+    typeof o['bookSourceUrl'] === 'string'
+    || typeof o['bookSourceName'] === 'string'
+    || typeof o['ruleSearch'] === 'object'
+    || typeof o['ruleBookInfo'] === 'object'
+  );
+}
+
+/** 单条是否像 MacCMS 源 */
+function looksMaccms(o: Record<string, unknown>): boolean {
+  if (typeof o['bookSourceUrl'] === 'string') return false;
+  const api = o['apiUrl'] ?? o['api'];
+  return typeof api === 'string' && api.trim().length > 0;
+}
+
+// （TVBox 配置导入已移除：本仓库没有 TVBox 引擎，相关源无法落地，故不再做 TVBox 识别/展开）
+
+/** 格式识别：数组时按前 10 条样本投票（避免首条占位条误判） */
+export function detectImportFormat(raw: unknown): ImportFormat {
+  if (Array.isArray(raw)) {
+    const sample = raw.slice(0, 10).filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
+    let legado = 0;
+    let maccms = 0;
+    for (const it of sample) {
+      if (looksLegado(it)) legado++;
+      else if (looksMaccms(it)) maccms++;
+    }
+    if (maccms > legado) return 'maccms';
+    return 'legado';
+  }
+  if (raw && typeof raw === 'object') {
+    const o = raw as Record<string, unknown>;
+    if (looksMaccms(o)) return 'maccms';
+    if (looksLegado(o)) return 'legado';
+  }
+  return 'legado';
+}
+
+// （MacCMS 接口有效性交由引擎运行时校验；导入层只要求 apiUrl 为非空 http(s) 地址）
+
+function groupOf(raw: Record<string, unknown>): string {
+  return str(raw['bookSourceGroup']) || str(raw['group']);
+}
+
+/** 把默认分组写进 raw（仅在源自身没有分组时；id 保持稳定不受分组影响） */
+function withDefaultGroup(raw: Record<string, unknown>, kind: string, defaultGroup?: string): Record<string, unknown> {
+  const g = defaultGroup?.trim();
+  if (!g || groupOf(raw)) return raw;
+  return kind === 'legado' ? { ...raw, bookSourceGroup: g } : { ...raw, group: g };
+}
+
+/**
+ * 解析「CMS 文本清单」：每行一条 `name,apiUrl`（逗号分隔，URL 必须是 http(s)）。
+ * 用于非 JSON 的批量导入（大量影视源站常以此格式分发）。
+ * 仅当文本整体像清单时才认（≥60% 数据行符合），否则交回 JSON 错误路径。
+ */
+function tryCmsLines(text: string): Array<Record<string, unknown>> | null {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const data = lines.filter((l) => !l.startsWith('#'));
+  if (data.length === 0) return null;
+  const rows: Array<Record<string, unknown>> = [];
+  let matched = 0;
+  for (const line of data) {
+    const idx = line.indexOf(',');
+    if (idx <= 0) continue; // 没有逗号，或名字为空
+    const name = line.slice(0, idx).trim();
+    const url = line.slice(idx + 1).trim();
+    if (!name || !/^https?:\/\//i.test(url)) continue;
+    matched++;
+    rows.push({ name, apiUrl: url });
+  }
+  if (matched === 0 || matched < Math.ceil(data.length * 0.5)) return null;
+  return rows;
+}
+
+/**
+ * 解析导入文本。`text` 可以是 JSON 原文；已是对象的也可直接传（`value`）。
+ * 只做语法/结构层解析 —— **不**做引擎编译（那一步由 hub.previewImport 干，以便把
+ * 「能解析但编译不过」的条目也如实报成错误）。
+ */
+export function parseImportText(
+  input: string | unknown,
+  opts: { format?: ImportFormatHint; defaultGroup?: string } = {},
+): ImportParseResult {
+  const preview = typeof input === 'string' ? input.trim().slice(0, 140) : JSON.stringify(input ?? '').slice(0, 140);
+  const errors: Array<{ index: number; reason: string }> = [];
+  /** 当文本是「CMS 文本清单」时被设为 'maccms'（忽略格式下拉，清单即 CMS） */
+  let forcedFormat: ImportFormat | null = null;
+
+  let parsed: unknown = input;
+  if (typeof input === 'string') {
+    const t = input.trim();
+    if (!t) {
+      return { format: 'legado', parsedTotal: 0, rows: [], errors: [{ index: 0, reason: '内容为空' }], preview };
+    }
+    // XML/RSS/Atom 之类：本仓库还没有对应引擎，如实说清楚，不要假装解析出 0 条
+    if (/^\s*<(\?xml|rss|feed|html)\b/i.test(t)) {
+      return {
+        format: 'legado',
+        parsedTotal: 0,
+        rows: [],
+        errors: [{ index: 0, reason: '这是 XML / RSS / HTML 文本，本版本还没有 RSS 引擎（仅支持 Legado 书源、MacCMS 影视源，以及「name,apiUrl」文本清单）' }],
+        preview,
+      };
+    }
+    try {
+      parsed = JSON.parse(t);
+    } catch {
+      // 非 JSON：尝试当作「name,apiUrl」文本清单（CMS 批量导入）
+      const cmsLines = tryCmsLines(t);
+      if (cmsLines) {
+        parsed = cmsLines;
+        forcedFormat = 'maccms';
+      } else {
+        return {
+          format: opts.format && opts.format !== 'auto' ? opts.format : 'legado',
+          parsedTotal: 0,
+          rows: [],
+          errors: [{ index: 0, reason: '既不是合法的书源 JSON，也不是「name,apiUrl」形式的 CMS 文本清单' }],
+          preview,
+        };
+      }
+    }
+  }
+
+  const format: ImportFormat = forcedFormat ?? (opts.format && opts.format !== 'auto' ? opts.format : detectImportFormat(parsed));
+
+  const push = (raw: Record<string, unknown>, kind: string): void => {
+    const withGroup = withDefaultGroup(raw, kind, opts.defaultGroup);
+    const id = deriveId(withGroup, kind);
+    const name =
+      str(withGroup['bookSourceName']) || str(withGroup['name']) || str(withGroup['apiUrl']) || str(withGroup['api']) || id;
+    rows.push({ id, kind, name, group: groupOf(withGroup) || undefined, raw: withGroup });
+  };
+
+  const rows: ImportRow[] = [];
+  /** 解析出的候选条目数（不含「lives 已忽略」这类整体提示） */
+  let parsedTotal = 0;
+
+  if (Array.isArray(parsed)) {
+    parsedTotal = parsed.length;
+    parsed.forEach((it, i) => {
+      if (!it || typeof it !== 'object' || Array.isArray(it)) {
+        errors.push({ index: i + 1, reason: '不是 JSON 对象' });
+        return;
+      }
+      const o = it as Record<string, unknown>;
+      if (format === 'legado') {
+        if (!str(o['bookSourceUrl'])) {
+          errors.push({ index: i + 1, reason: `第 ${i + 1} 条缺少 bookSourceUrl（Legado 书源必需）` });
+          return;
+        }
+        push(o, 'legado');
+      } else {
+        const api = str(o['apiUrl']) || str(o['api']);
+        if (!api) {
+          errors.push({ index: i + 1, reason: `第 ${i + 1} 条缺少 apiUrl / api（MacCMS 影视源必需）` });
+          return;
+        }
+        push(o, 'maccms');
+      }
+    });
+  } else if (parsed && typeof parsed === 'object') {
+    const o = parsed as Record<string, unknown>;
+    parsedTotal = 1;
+    if (format === 'legado') {
+      if (!str(o['bookSourceUrl'])) errors.push({ index: 1, reason: '缺少 bookSourceUrl（Legado 书源必需）' });
+      else push(o, 'legado');
+    } else {
+      const api = str(o['apiUrl']) || str(o['api']);
+      if (!api) errors.push({ index: 1, reason: '缺少 apiUrl / api（MacCMS 影视源必需）' });
+      else push(o, 'maccms');
+    }
+  } else {
+    errors.push({ index: 0, reason: '顶层必须是 JSON 对象或数组' });
+  }
+
+  return { format, parsedTotal, rows, errors, preview };
+}

@@ -1,0 +1,47 @@
+{
+  "bookSourceGroup": "精品",
+  "bookSourceName": "随梦小说网",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://m.suimeng.co/",
+  "customButton": false,
+  "customOrder": 3,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "enabledExplore": true,
+  "eventListener": false,
+  "header": "\"User-Agent\": \"Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1\",\n\"accept\": \"text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\",\n\"accept-encoding\": \"gzip, deflate, br, zstd\",\n\"accept-language\": \"zh-CN,zh;q=0.9\",\n\"cache-control\": \"max-age=0\",\n\"dnt\": \"1\",\n\"priority\": \"u=0, i\",\n\"referer\": \"https://m.suimeng.co/\",\n\"sec-fetch-dest\": \"empty\",\n\"sec-fetch-mode\": \"navigate\",\n\"sec-fetch-site\": \"same-origin\",\n\"upgrade-insecure-requests\": \"1\",",
+  "lastUpdateTime": "1773316520995",
+  "respondTime": 180000,
+  "ruleBookInfo": {
+    "author": ".p_author@tag.a@text",
+    "coverUrl": "#bookimg@tag.img@src",
+    "intro": ".bookright@tag.div.3@tag.p@text",
+    "kind": "#count@tag.ul@tag.li.0@tag.span@text",
+    "name": ".d_title@text",
+    "tocUrl": "<js>\nvar baseurl = baseUrl\nvar start_num = baseurl.indexOf(\"-\") + 1\nvar end_num = baseurl.length - 1\nvar num = baseurl.slice(start_num, end_num)\nvar url = \"https://m.suimeng.co/list-dd-\"+num+\"-1.html\"\nurl\n</js>",
+    "wordCount": "#count@tag.ul@tag.li.1@tag.span@text"
+  },
+  "ruleContent": {
+    "content": "#TextContent@html"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": ".book_other@tag.a@text",
+    "bookList": "#nr",
+    "bookUrl": "tag.h3@tag.a@href",
+    "checkKeyWord": "半岛",
+    "coverUrl": "tag.dt@tag.a.0@tag.img@src",
+    "kind": "tag.dt@tag.a.1@text",
+    "lastChapter": ".book_other@tag.span@text",
+    "name": "tag.h3@tag.a@text"
+  },
+  "ruleToc": {
+    "chapterList": "#chapters_list_desc@tag.dd",
+    "chapterName": "a@text",
+    "chapterUrl": "a@href",
+    "preUpdateJs": "java.refreshTocUrl()"
+  },
+  "searchUrl": "<js>if(java.ajax(\"https://m.suimeng.co/modules/article/search.php?searchkey\").match(/.*反机器人访问验证/)){java.longToast('请根据网页提示点击勾选「我是人类，继续搜索」来通过人机验证。');java.startBrowserAwait(\"https://m.suimeng.co/modules/article/search.php?searchkey\",'我是人类');};</js>/modules/article/search.php?searchkey={{key}}",
+  "weight": 0,
+  "bookSourceComment": "获取目录有问题，提示Cloudflare认证，但无法认证"
+}

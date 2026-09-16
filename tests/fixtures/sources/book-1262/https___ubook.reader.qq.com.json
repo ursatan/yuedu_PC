@@ -1,0 +1,58 @@
+{
+  "bookSourceGroup": "快速书源 ⚡,通常书源 📂",
+  "bookSourceName": "⚡📂企鹅阅读",
+  "bookSourceType": 0,
+  "bookSourceUrl": "https://ubook.reader.qq.com",
+  "customButton": false,
+  "customOrder": 90,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": false,
+  "eventListener": false,
+  "header": "{\n  \"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/99.0.4844.74 Safari/537.36 Edg/99.0.1150.55\"\n}",
+  "lastUpdateTime": 1785756790654,
+  "loginUrl": "https://book.qq.com/",
+  "respondTime": 56,
+  "ruleBookInfo": {
+    "author": ".book-title-wrap@a.0@text",
+    "coverUrl": ".book-wrap@tag.a.1@tag.img@src",
+    "intro": ".book-info@div.5@html",
+    "kind": "a.tag@text&&.update-time@text##.*：",
+    "lastChapter": ".book-last-chapter@a.0@text",
+    "name": ".book-info@h1.0@text",
+    "tocUrl": "text.目录@href"
+  },
+  "ruleContent": {
+    "content": "id.article@p@html"
+  },
+  "ruleExplore": {
+    "author": ".book-large.rank-book@.other@a.0@text",
+    "bookList": ".tabs-content@.book-large.rank-book",
+    "bookUrl": ".book-large.rank-book@a.0@href",
+    "coverUrl": ".book-large.rank-book@a.0@href##(\\d+)(...)##https://wfqqreader-1252317822.image.myqcloud.com/cover/$2/$1$2/t5_$1$2.jpg###",
+    "intro": ".book-large.rank-book@.intro@text",
+    "kind": ".book-large.rank-book@.other@a.1@text&&.book-large.rank-book@.other@span.0@text##\\·",
+    "lastChapter": ".book-large.rank-book@a.3@text##最新章节\\s|\\s\\d+\\-\\d+\\-\\d+|\\s\\d+\\:\\d+\\:\\d+",
+    "name": ".book-large.rank-book@h4@text",
+    "wordCount": ".book-large.rank-book@.other@span.1@text##\\·"
+  },
+  "ruleSearch": {
+    "author": ".other@a.0@text",
+    "bookList": ".result-item",
+    "bookUrl": "a.0@href",
+    "checkKeyWord": "深空彼岸",
+    "coverUrl": ".result-item@a.0@href##(\\d+)(...)##https://wfqqreader-1252317822.image.myqcloud.com/cover/$2/$1$2/t5_$1$2.jpg###",
+    "intro": ".intro@text",
+    "kind": ".other@a.1@text&&.other@span.0@text##\\·",
+    "name": "a.0@title",
+    "wordCount": ".other@span.1@text##\\·"
+  },
+  "ruleToc": {
+    "chapterList": ".book-dir.1@li",
+    "chapterName": "span@text##更新时间.*",
+    "chapterUrl": "a@href",
+    "isVip": ".list@.lock@html"
+  },
+  "searchUrl": "https://book.qq.com/book-search/{{key}}",
+  "weight": 0
+}

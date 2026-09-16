@@ -1,0 +1,48 @@
+{
+  "bookSourceGroup": "a",
+  "bookSourceName": "漫畫狗网",
+  "bookSourceType": 2,
+  "bookSourceUrl": "https://dogemanga.com",
+  "customButton": false,
+  "customOrder": 425,
+  "enabled": true,
+  "enabledCookieJar": false,
+  "enabledExplore": true,
+  "eventListener": false,
+  "exploreUrl": "热门排行::https://dogemanga.com/?s=0\n最新连载::https://dogemanga.com/?s=1",
+  "header": "{\"User-Agent\": \"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/104.0.5112.102 Safari/537.36 Edg/104.0.1293.70\"}",
+  "lastUpdateTime": "1785815736427",
+  "loginCheckJs": "var src = result.body();\nif (src.match(/Just a moment|Checking your browser|Performing security verification|Verifying you are human/)) {\n    cookie.removeCookie(source.bookSourceUrl);\n    var url = result.url();\n    java.startBrowserAwait(url, \"Cloudflare验证\");\n    result = java.connect(url);\n}\nresult;",
+  "loginUrl": "https://dogemanga.com",
+  "respondTime": 2725,
+  "ruleBookInfo": {
+    "author": "tag.h4@text",
+    "intro": ".site-card__brief@text",
+    "kind": "class.text-muted@text@js:String(result).match(/連載完結|連載中/)",
+    "lastChapter": "class.vstack.0@text",
+    "name": ".site-navbar__title@text"
+  },
+  "ruleContent": {
+    "content": "class.site-reader__image@data-page-image-url@js:\nlist = result.split(\"\\n\");\nvar ref = JSON.stringify({headers: {Referer: \"https://dogemanga.com/\"}});\nvar html = \"\";\nfor (var i = 0; i < list.length; i++) {\n    var u = list[i].trim();\n    if (u) {\n        html += '<img src=\"' + u + ',' + ref + '\">\\n';\n    }\n}\nhtml;",
+    "imageStyle": "FULL"
+  },
+  "ruleExplore": {},
+  "ruleSearch": {
+    "author": "tag.h6@text",
+    "bookList": ".site-scroll__list@.col-12 ",
+    "bookUrl": "tag.a.0@href",
+    "coverUrl": "tag.img@src@js:result + ',{\"headers\":{\"Referer\":\"https://dogemanga.com/\"}}'",
+    "intro": "tag.p@text",
+    "kind": "class.text-muted@text@js:String(result).match(/連載完結|連載中/)",
+    "lastChapter": "class.list-group-item.0@text",
+    "name": "tag.h5@text",
+    "wordCount": "class.mb-2@tag.li.1@text##.*連載狀態：|最快更新："
+  },
+  "ruleToc": {
+    "chapterList": "-class.site-selector@option!0",
+    "chapterName": "text",
+    "chapterUrl": "value"
+  },
+  "searchUrl": "https://dogemanga.com/?q={{key}}&o={{(page-1)*12}}",
+  "weight": 0
+}

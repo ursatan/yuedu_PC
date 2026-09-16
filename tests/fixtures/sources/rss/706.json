@@ -1,0 +1,23 @@
+{
+  "articleStyle": 2,
+  "customOrder": 0,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "header": "{\n  \"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\",\n  \"Referer\": \"https://www.yinghua228.com/\",\n  \"Cookie\": \"ad_dismiss=1\"\n}",
+  "injectJs": "##<div[^>]*?style[^>]*?fixed[^>]*?bottom[^>]*?>[\\s\\S]*?<\\/div>\n##<div[^>]*?z-index: 2147483647[\\s\\S]*?<\\/div>\n##<a[^>]*?href[^>]*?\\.com[^>]*?><img[^>]*?src[^>]*?>[\\s\\S]*?<\\/a>\n##<div[^>]*?>实时更新[\\s\\S]*?免费看片[\\s\\S]*?<\\/div>\n",
+  "lastUpdateTime": 0,
+  "loadWithBaseUrl": true,
+  "ruleArticles": ".col-md-6||ul.col-pd@li",
+  "ruleContent": "",
+  "ruleImage": "a@data-original",
+  "ruleLink": "a@href",
+  "ruleNextPage": "text.下一页@href||page",
+  "ruleTitle": "a@text",
+  "singleUrl": false,
+  "sortUrl": "日本动漫::/index.php/vod/type/id/20.html\n国产动漫::/index.php/vod/type/id/21.html\n欧美动漫::/index.php/vod/type/id/22.html\n动漫电影::/index.php/vod/type/id/23.html\n其他动漫::/index.php/vod/type/id/24.html\n里番::/index.php/vod/show/by/hits/id/26.html\n搜索::/index.php/vod/search/wd/{{source.getVariable()}}",
+  "sourceGroup": "动漫",
+  "sourceIcon": "https://tse2.mm.bing.net/th/id/OIP.0w67-qvgh_VqOurfrC377AHaEK?dpr=3.5&pid=ImgDetMain&o=7&rm=3",
+  "sourceName": "樱花动漫",
+  "sourceUrl": "https://www.yinghua228.com/"
+}

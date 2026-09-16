@@ -1,0 +1,51 @@
+{
+ "bookSourceComment": "",
+ "bookSourceGroup": "通常书源 📂",
+ "bookSourceName": "📂菜小说网",
+ "bookSourceType": 0,
+ "bookSourceUrl": "https://www.tatays.com/allbook",
+ "customButton": false,
+ "customOrder": 142,
+ "enabled": true,
+ "enabledCookieJar": true,
+ "enabledExplore": true,
+ "eventListener": false,
+ "exploreUrl": "玄幻奇幻::/xuanhuan/p{{page}}.html\n武侠修真::/wuxia/p{{page}}.html\n都市言情::/yanqing/p{{page}}.html\n历史军事::/lishi/p{{page}}.html\n科幻小说::/kehuan/p{{page}}.html\n网游小说::/wangyou/p{{page}}.html\n女生小说::/nvsheng/p{{page}}.html\n其他小说::/qita/p{{page}}.html",
+ "header": "{\"User-Agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\"}",
+ "lastUpdateTime": 1786781775918,
+ "respondTime": 255,
+ "ruleBookInfo": {
+  "coverUrl": "class.chapter-list-info@class.chapter-img@tag.img@src",
+  "intro": "class.chapter-detail@class.info@class.intro@text",
+  "kind": "class.mid@class.clearfix@tag.dd[1]@text##类型：",
+  "wordCount": "class.mid@class.clearfix@tag.dd[2]@text##字数："
+ },
+ "ruleContent": {
+  "content": "class.content-box@class.chapter-content@html"
+ },
+ "ruleExplore": {
+  "author": "tag.p[0]@text##\\| 连载",
+  "bookList": "class.list-content@class.list-box@class.list-title clears@tag.li",
+  "bookUrl": "tag.a@href",
+  "coverUrl": "tag.a@tag.img@src",
+  "intro": "tag.p[1]@text",
+  "lastChapter": "tag.p[2]@tag.a@text",
+  "name": "tag.h2@text"
+ },
+ "ruleSearch": {
+  "author": "class.three@text",
+  "bookList": "class.main-wrap@class.sort-list search_words@tag.li[!0]",
+  "bookUrl": "class.one@tag.a@href",
+  "lastChapter": "class.two@tag.a@text",
+  "name": "class.one@tag.a@text",
+  "wordCount": "class.four@text"
+ },
+ "ruleToc": {
+  "chapterList": "class.chapter-box@class.chapter-list clears@tag.ul@tag.li",
+  "chapterName": "tag.a@text",
+  "chapterUrl": "tag.a@href",
+  "nextTocUrl": "text.下一页@href"
+ },
+ "searchUrl": "https://www.tatays.com/modules/article/search.php,\n{\n    \"webView\":true,\n    \"method\":\"POST\",\n    \"body\":\"searchtype=all&searchkey={{key}}\"\n}",
+ "weight": 0
+}

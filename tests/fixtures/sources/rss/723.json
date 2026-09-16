@@ -1,0 +1,18 @@
+{
+  "articleStyle": 0,
+  "cacheFirst": false,
+  "customOrder": -10100171,
+  "enableJs": true,
+  "enabled": true,
+  "enabledCookieJar": true,
+  "lastUpdateTime": 1773884634950,
+  "loadWithBaseUrl": true,
+  "preload": false,
+  "showWebLog": false,
+  "singleUrl": true,
+  "sourceComment": "官网：www.yiove.com",
+  "sourceIcon": "https://shuyuan.yiove.com/logo.jpeg",
+  "sourceName": "Yiove 书源仓库",
+  "sourceUrl": "https://shuyuan.yiove.com",
+  "type": 0
+}
