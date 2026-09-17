@@ -14,6 +14,8 @@
  * 各自注入同一份逻辑，避免两处实现漂移（此前 worker 与 L1 的 java 面就因手抄副本漂移过）。
  */
 
+import { parseJsonLoose } from '../json-loose';
+
 /** 由 `URL_PREP_SOURCE` 定义出来的可调用对象（宿主侧类型） */
 export interface UrlOptionLike {
   method?: unknown;
@@ -48,6 +50,26 @@ export interface PreparedRequest {
 
 /* eslint-disable no-useless-escape */
 export const URL_PREP_SOURCE = String.raw`
+/**
+ * 修非法 JSON 转义：JSON 里合法的只有 " \ / b f n r t uXXXX，其余 \X 补成 \\X。
+ * 目的：解析手写 JSON 时保留反斜杠（正则片段 \d / \w / \.）。
+ * 用 eval 兜底会把反斜杠吃掉（\d 变 d，正则 /(\d+)/ 退化成 /(d+)/），
+ * 实测把悦读小说的 POST body 变成 bookId=d → 站点返 [] → 目录 0 章。
+ */
+function __yueduFixEscapes(s) {
+  var out = '';
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charAt(i);
+    if (c !== '\\') { out += c; continue; }
+    var nx = s.charAt(i + 1);
+    if (nx === '') { out += '\\'; continue; }
+    if ('"\\/bfnrtu'.indexOf(nx) >= 0) { out += c + nx; i++; continue; }
+    out += '\\' + nx;
+    i++;
+  }
+  return out;
+}
+
 /**
  * Legado AnalyzeUrl.initUrl 等价：{{内嵌 JS}} → <1,2,3> 页码 → ,{options} 拆分 → 相对路径绝对化。
  * 依赖调用方的全局绑定（page / baseUrl / source / java…），因为源脚本里这些就是全局可见的。
@@ -88,8 +110,14 @@ function __yueduPrepareUrl(raw) {
     try {
       out.option = JSON.parse(optStr);
     } catch (e) {
-      // GSON 宽松语义：允许单引号 / 无引号键（Legado 会打日志提示「JSON 格式不规范」）
-      try { out.option = eval('(' + optStr + ')'); } catch (e2) { out.option = null; }
+      // GSON 宽松语义：允许单引号 / 无引号键（Legado 会打日志提示「JSON 格式不规范」）。
+      // ⚠️ 先修「非法转义」再 JSON.parse，**不能直接 eval**：JS 字符串会吃掉未知转义的
+      // 反斜杠（反斜杠 + d 变成 d），把 body 里的 /(\d+)/ 静默改成 /(d+)/
+      // —— 实测源：悦读小说（POST body 变成 bookId=d → 站点返 [] → 目录 0 章）。
+      try { out.option = JSON.parse(__yueduFixEscapes(optStr)); }
+      catch (e2) {
+        try { out.option = eval('(' + optStr + ')'); } catch (e3) { out.option = null; }
+      }
     }
   }
   out.url = String(out.url == null ? '' : out.url).replace(/^\s+|\s+$/g, '');
@@ -209,13 +237,10 @@ export function splitUrlOptions(raw: string): { url: string; option: UrlOptionLi
   try {
     return { url, option: JSON.parse(optStr) as UrlOptionLike };
   } catch {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-implied-eval
-      const o = new Function(`return (${optStr})`)() as UrlOptionLike;
-      return { url, option: o && typeof o === 'object' ? o : null };
-    } catch {
-      return { url, option: null };
-    }
+    // 手写 JSON：先用 core 的宽松解析（保留反斜杠——new Function 会把 \d 吃成 d）
+    const loose = parseJsonLoose(optStr);
+    if (loose && typeof loose === 'object') return { url, option: loose as UrlOptionLike };
+    return { url, option: null };
   }
 }
 

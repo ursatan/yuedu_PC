@@ -10,6 +10,8 @@
 
 import {
   AnalyzeRule,
+  isRuleExpr,
+  parseJsonLooseObject,
   makeStrResponse,
   readStrResponse,
   type AnalyzeEnv,
@@ -147,6 +149,17 @@ function makeSourceStub(
     // —— Legado BaseSource 登录头 API（`putLoginHeader`/`getLoginHeader`/`removeLoginHeader`）——
     // 登录头会注入**后续所有请求**（对齐 getHeaderMap(hasLoginHeader = true)）
     getLoginHeader: () => ctx.variables.get('__loginHeader') || '',
+    /** Legado `BaseSource.getLoginHeaderMap(): Map?`（BaseSource.kt:213）——书耽等源直接读它 */
+    getLoginHeaderMap: (): Map<string, string> | null => {
+      const raw = String(ctx.variables.get('__loginHeader') ?? '');
+      if (!raw) return null;
+      try {
+        const o = JSON.parse(raw) as Record<string, unknown>;
+        return new Map(Object.entries(o ?? {}).map(([k, v]) => [k, String(v)]));
+      } catch {
+        return null;
+      }
+    },
     putLoginHeader: (h: unknown) => {
       const t = String(h ?? '');
       try {
@@ -167,6 +180,25 @@ function makeSourceStub(
       ctx.variables.set('__loginHeader', '');
       ctx.cookies?.clear?.();
     },
+    /** Legado `BaseSource.putVariable(String?)`（BaseSource.kt:325）——与 setVariable 同一落点 */
+    putVariable: (v: unknown) => {
+      ctx.variables.set('sourceVariable', v == null ? '{}' : String(v));
+    },
+    /** Legado `BookSource.putLoginInfoMap(Map)` —— 表单式登录信息写入 */
+    putLoginInfoMap: (m: unknown) => {
+      try {
+        const obj = m instanceof Map ? Object.fromEntries(m as Map<string, string>) : (m as Record<string, unknown>);
+        ctx.variables.set('__loginInfo', JSON.stringify(obj ?? {}));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    // —— App 端 UI/调度动作（BaseSource.kt:361-389）：服务端无对应语义 ——
+    // 源脚本调用它们是为了让 **App 清缓存/改并发**；这里给无害桩，避免 `is not a function` 打挂整条规则。
+    refreshExplore: () => true,
+    refreshJSLib: () => true,
+    putConcurrent: () => true,
     hasLogin: () => !!String(rule.loginUrl ?? '').trim() || !!String(rule.loginUi ?? '').trim(),
   };
 }
@@ -335,6 +367,8 @@ function makeEnv(
     }),
     // 绝对化基准 = **当前页 URL**（env.baseUrl 会随每次请求更新；Legado 用 redirectUrl 绝对化）
     toAbsolute: (u) => resolveUrl(envRef?.baseUrl ?? baseUrl, u),
+    // `@put:{k:v}` 的持久落点（Legado AnalyzeRule.putRule → put()）
+    putVariable: (k, v) => putSharedVariable(ctx, k, v),
   };
   envRef = env;
   return env;
@@ -502,19 +536,16 @@ function emptyHintOf(body: unknown): string | undefined {
 }
 
 /** options 尾巴解析：严格 JSON 优先，失败回退 JS 对象字面量（Legado 源常见 `body:` 无引号键写法） */
-async function parseOptionsTolerant(str: string, env: AnalyzeEnv): Promise<Record<string, unknown> | undefined> {
-  try {
-    return JSON.parse(str) as Record<string, unknown>;
-  } catch {
-    /* fallthrough */
-  }
-  try {
-    const o = await env.jsEval(`(${str})`, {});
-    if (o && typeof o === 'object') return o as Record<string, unknown>;
-  } catch {
-    /* ignore */
-  }
-  return undefined;
+/**
+ * 解析 `,{...}` 请求选项（method/body/headers/charset）。
+ *
+ * ⚠️ 兜底**不能是 jsEval**（2026-09-16 修）：JS 字符串字面量会吃掉未知转义的反斜杠，
+ * 把 `body:"bookId={{baseUrl.match(/(\d+)/)[1]}}"` 的 `\d` 变成 `d` → 正则退化成 `/(d+)/`
+ * → body 变成 `bookId=d` → 站点返回 `[]` → 目录 0 章（实测源：悦读小说）。
+ * 改用 core 的 `parseJsonLoose`：标准 JSON → 修非法转义 → 宽松 tokenizer（无引号键/值）。
+ */
+function parseOptionsTolerant(str: string): Record<string, unknown> | undefined {
+  return parseJsonLooseObject(str);
 }
 
 /** 规整请求头（支持 JSON 字符串 / @js: 表达式） */
@@ -556,6 +587,9 @@ async function interpUrl(
   page: number,
   env: AnalyzeEnv,
   source?: Record<string, unknown>,
+  content?: unknown,
+  /** `{{<规则>}}` 的规则求值器（Legado makeUpRule 的 isRule 分支）——省略时统一按 JS 求值 */
+  evalRule?: (rule: string) => Promise<string>,
 ): Promise<string> {
   const matches = [...tpl.matchAll(/\{\{([\w\W]*?)\}\}/g)];
   if (!matches.length) return tpl;
@@ -565,16 +599,27 @@ async function interpUrl(
     const idx = m.index ?? 0;
     out += tpl.slice(last, idx);
     last = idx + m[0].length;
-    // Legado AnalyzeUrl.kt:377-394 evalJS 的 bindings：java/baseUrl/page/key/book/source/result
-    // —— {{baseUrl}} 这类 URL 模板全靠 baseUrl 绑定（此前缺失 → 解析成空串）
-    const v = await env.jsEval(m[1] as string, {
-      $: '',
-      key: keyword,
-      page,
-      baseUrl: env.baseUrl ?? (env.variables.get('baseUrl') as string | undefined) ?? '',
-      book: env.bookData ?? {},
-      source: source ?? env.sourceData ?? { getKey: () => '', getVariable: () => '', getLoginInfoMap: () => new Map() },
-    });
+    const param = (m[1] as string).trim();
+    // Legado AnalyzeRule.SourceRule.makeUpRule:791-808 —— `{{}}` 里若是**规则**
+    // （`@`/`$.`/`$[`/`//` 开头，isRule）先走规则求值，否则才当 JS 表达式。
+    // ⚠️ 旧实现一律走 jsEval：`$..comic_id` 在 JS 里是语法错误 → 恒为空串，
+    // 于是 `tocUrl: "…?comic_id={{$..comic_id}}"` 解析成 `…?comic_id=`（武芊漫画目录只剩 1 条）。
+    let v: unknown;
+    if (evalRule && isRuleExpr(param)) {
+      v = await evalRule(param);
+    } else {
+      // Legado AnalyzeUrl.kt:377-394 evalJS 的 bindings：java/baseUrl/page/key/result/book/source
+      // ⚠️ `$`/`result` 必须绑当前内容（2026-09-16 修）——否则 `{{$.x}}` 恒为空。
+      v = await env.jsEval(param, {
+        $: content ?? '',
+        result: content ?? '',
+        key: keyword,
+        page,
+        baseUrl: env.baseUrl ?? (env.variables.get('baseUrl') as string | undefined) ?? '',
+        book: env.bookData ?? {},
+        source: source ?? env.sourceData ?? { getKey: () => '', getVariable: () => '', getLoginInfoMap: () => new Map() },
+      });
+    }
     out += v == null ? '' : String(v);
   }
   out += tpl.slice(last);
@@ -583,6 +628,27 @@ async function interpUrl(
 
 /** 正文/图片/媒体页内容提取（供首页与分页循环复用） */
 type ContentKind = 'text' | 'image' | 'media';
+/** 媒体直链**后缀**判定（用于「源把播放地址写在图片类规则里」的形态兜底，见 extractFromRaw） */
+const MEDIA_EXT_RE = /\.(m3u8|mp4|m4v|webm|flv|mkv|ts|mp3|m4a|aac|flac|wav|ogg)(\?|#|$)/i;
+
+/** `url,{options}` → media（options 里的 headers 透传给播放器，防盗链用） */
+function toMedia(u0: string, base: string): UnifiedContent['media'] {
+  const comma = u0.indexOf(',{');
+  const url = comma >= 0 ? u0.slice(0, comma) : u0;
+  let headers: Record<string, string> | undefined;
+  if (comma >= 0) {
+    try {
+      const opts = JSON.parse(u0.slice(comma + 1)) as Record<string, unknown>;
+      const h = (opts['headers'] ?? opts) as Record<string, unknown>;
+      headers = Object.fromEntries(Object.entries(h).map(([k, v]) => [k, String(v)]));
+    } catch {
+      /* 选项解析失败忽略 */
+    }
+  }
+  const abs = url ? (/^https?:\/\//i.test(url) ? url : resolveUrl(base, url) ?? url) : '';
+  return abs ? { url: abs, headers, format: inferPlayFormat(abs) } : undefined;
+}
+
 function extractFromRaw(raw: string, base: string, kind: ContentKind, literal?: string): { paragraphs: string[]; media?: UnifiedContent['media'] } {
   if (kind === 'image') {
     const urls = new Set<string>();
@@ -590,6 +656,14 @@ function extractFromRaw(raw: string, base: string, kind: ContentKind, literal?: 
     let im: RegExpExecArray | null;
     while ((im = imgRe.exec(raw))) urls.add(im[1] as string);
     if (urls.size === 0) {
+      // 救援：整段就是**单个媒体直链** → 产出 media 而不是一张坏图。
+      // 实测：红牛资源 `bookSourceType=2`（图片）但 content 规则返回一个 m3u8 直链。
+      // Legado 靠 `BookType` 分流阅读器，我们按**内容形态**兜底（前端据 media 直接起播放器）。
+      const sole = raw.trim();
+      const naked = (sole.split(',{')[0] ?? sole).trim();
+      if (/^https?:\/\/\S+$/i.test(naked) && MEDIA_EXT_RE.test(naked)) {
+        return { paragraphs: [], media: toMedia(sole, base) };
+      }
       for (const line of raw.split(/\s+/)) {
         if (/^(https?:\/\/|data:image)/.test(line)) urls.add(line);
       }
@@ -613,22 +687,7 @@ function extractFromRaw(raw: string, base: string, kind: ContentKind, literal?: 
         if (/^https?:\/\/\S+$/.test(line)) urls.push(line);
       }
     }
-    const u0 = urls[0] ?? '';
-    const comma = u0.indexOf(',{');
-    let headers: Record<string, string> | undefined;
-    const url = comma >= 0 ? u0.slice(0, comma) : u0;
-    if (comma >= 0) {
-      try {
-        const opts = JSON.parse(u0.slice(comma + 1)) as Record<string, unknown>;
-        const h = (opts['headers'] ?? opts) as Record<string, unknown>;
-        headers = Object.fromEntries(Object.entries(h).map(([k, v]) => [k, String(v)]));
-      } catch {
-        /* 选项解析失败忽略 */
-      }
-    }
-    const abs = url ? (/^https?:\/\//i.test(url) ? url : resolveUrl(base, url) ?? url) : '';
-    const media: UnifiedContent['media'] = abs ? { url: abs, headers, format: inferPlayFormat(abs) } : undefined;
-    return { paragraphs: [], media };
+    return { paragraphs: [], media: toMedia(urls[0] ?? '', base) };
   }
   // 阅读层清理：<br>/块级闭合标签 → 换行，图片 → 占位，剥离其余标签
   const readable = raw
@@ -921,6 +980,29 @@ async function parseExploreKinds(
  */
 function sourceVarKey(sourceId: string): string {
   return `source-var:${sourceId}`;
+}
+
+/**
+ * `@put:{k:v}` 的变量落点（Legado `AnalyzeRule.putRule` → `put()`）。
+ *
+ * Legado 的 `put` 会写进 chapter/book/ruleData 的**内存变量表**（随 Book 对象存活），
+ * 因此 `ruleBookInfo` 里 put 的键，`ruleToc` / `ruleContent` 阶段（甚至后续另一次请求）
+ * 都能用 `@get:{k}` 读到。我们是无状态服务，等价落点只有**按源持久化的源变量**，
+ * 所以这里同时做两件事：
+ *   ① 写进本次请求的 `variables`（本请求内立即生效，`@get:{k}` / `{{}}` 都能用）
+ *   ② 并入源变量 JSON（跨阶段、跨请求可读；与 `source.setVariable` 同一份存储）
+ * 语料里 4 个源正是跨请求用法（如 17k小说 ruleSearch put → ruleBookInfo get）。
+ */
+function putSharedVariable(ctx: EngineContext, key: string, value: string): void {
+  ctx.variables.set(key, value);
+  try {
+    const raw = ctx.variables.get('sourceVariable');
+    const obj: Record<string, unknown> = raw && typeof raw === 'string' ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    obj[key] = value;
+    ctx.variables.set('sourceVariable', JSON.stringify(obj));
+  } catch {
+    /* 源变量不是合法 JSON（源脚本自己写的）→ 只保留 ①，不破坏原值 */
+  }
 }
 
 /** 把持久化的源变量预置进本次请求的 variables（供同步的 source.getVariable 读取） */
@@ -1294,16 +1376,22 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         // Legado BookList.kt:281-284：bookUrl 按 isUrl 求值，**为空时回落当前（搜索/发现）页 URL**
         const bookUrl = (await ia.getString(info.bookUrl ?? '', true)) || resp.url;
         const kindStr = await ia.getString(info.kind ?? '');
+        const author = (await ia.getString(info.author ?? '')) || undefined;
         items.push({
           id: String(items.length),
           kind: mapKind(rule.bookSourceType),
           title,
           cover: validCover(await ia.getString(info.coverUrl ?? '', true)),
-          subtitle: (await ia.getString(info.author ?? '')) || undefined,
+          subtitle: author,
           summary: (await ia.getString(info.intro ?? '')) || undefined,
           tags: kindStr ? splitTags(kindStr) : undefined,
           layout: 'grid-card',
-          payload: { bookUrl },
+          // payload = 我们的「Book 身份」（Legado 搜索阶段的 SearchBook 对象）。
+          // ⚠️ 必须带上 name/author：Legado 的 Book 从搜索阶段就带着书名，详情阶段
+          // `ruleBookInfo.name` **为空时不覆盖**（BookInfo.kt:68-73 `book.name.isEmpty()` 才写），
+          // 所以没有 ruleBookInfo 的源（绾书/磨铁/红薯/疯读/武芊…）书名一直是搜索值。
+          // 旧实现 payload 只有 bookUrl，详情页于是把 bookUrl 当书名显示（用户实测的「书名变链接」）。
+          payload: { bookUrl, name: title, ...(author ? { author } : {}) },
           raw: item,
         });
       }
@@ -1370,7 +1458,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     const optM = /^(.*),(\s*\{[\w\W]*\})\s*$/.exec(tplUrl);
     if (optM && !/^@js:/.test(tplUrl)) {
       tplUrl = (optM[1] ?? '').trim();
-      reqOpts = await parseOptionsTolerant(optM[2] as string, env);
+      reqOpts = parseOptionsTolerant(optM[2] as string);
     }
 
     // source = 规则字段 + BaseSource 方法桩（与 AnalyzeRule 的 source 绑定同一实现）
@@ -1393,10 +1481,16 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       const optM2 = /^(.*),(\s*\{[\w\W]*\})\s*$/.exec(url);
       if (optM2) {
         url = (optM2[1] ?? '').trim();
-        if (!reqOpts) reqOpts = await parseOptionsTolerant(optM2[2] as string, env);
+        if (!reqOpts) reqOpts = parseOptionsTolerant(optM2[2] as string);
       }
     } else {
-      url = (await interpUrl(tplUrl, keyword, page, env, srcStub)).trim();
+      // `{{<规则>}}` 片段（如 `{{$..comic_id}}`）按规则求值——Legado makeUpRule 的 isRule 分支
+      const evalRuleForUrl =
+        contentObj === undefined
+          ? undefined
+          : async (r: string): Promise<string> =>
+              (await new AnalyzeRule(env).setContent(contentObj, env.baseUrl).getString(r, false)) ?? '';
+      url = (await interpUrl(tplUrl, keyword, page, env, srcStub, contentObj, evalRuleForUrl)).trim();
     }
     if (url && !/^https?:\/\//i.test(url)) {
       url = resolveUrl(rule.bookSourceUrl, url) ?? url;
@@ -1412,7 +1506,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     const optMethod = typeof reqOpts?.['method'] === 'string' ? (reqOpts['method'] as string).toUpperCase() : 'GET';
     let optBody =
       typeof reqOpts?.['body'] === 'string'
-        ? await interpUrl(reqOpts['body'] as string, keyword, page, env, srcStub)
+        ? await interpUrl(reqOpts['body'] as string, keyword, page, env, srcStub, contentObj)
         : undefined;
     if (optBody !== undefined && reqCharset && reqCharset !== 'escape' && !/^(utf-?8|ascii)$/i.test(reqCharset)) {
       optBody = optBody.replace(/[^\x21-\x7E]/g, (ch) => percentEncode(ch, reqCharset));
@@ -1802,7 +1896,12 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       const result: UnifiedDetail = {
         id: bookUrl,
         kind: mapKind(rule.bookSourceType),
-        title: title || payload.title || bookUrl,
+        // 书名回落链（对齐 Legado BookInfo.kt:68-73）：ruleBookInfo.name 为空**不覆盖**已有书名。
+        // 已有书名来自搜索/发现阶段的 payload.name（见 list 阶段注释）。
+        // ⚠️ 末位**不能是 bookUrl** —— 大量源没有 ruleBookInfo（或 name 规则为空），
+        // 旧实现会让详情页把 bookUrl（常是 chapterList API 链接）当书名显示，用户实测的
+        // 「详情页书名变链接 / 阅读页章节名变链接」全都源于此。bookUrl 仅作最后兜底。
+        title: title || payload.name || payload.title || bookUrl,
         cover: validCover(await ar.getString(info.coverUrl ?? '', true)),
         subtitle: (await ar.getString(info.author ?? '')) || undefined,
         summary: (await ar.getString(info.intro ?? '')) || undefined,

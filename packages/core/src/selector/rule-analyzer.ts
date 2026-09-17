@@ -113,16 +113,110 @@ function buildPieces(rule: string): RulePiece[] {
   return pieces;
 }
 
-/** 剥离 @put:{...}，把键值对收集到 putMap */
-function extractPut(rule: string): { rule: string; putMap: Record<string, string> } {  const putMap: Record<string, string> = {};
-  const cleaned = rule.replace(PUT_RE, (_m, json: string) => {
-    try {
-      const obj = JSON.parse(json) as Record<string, string>;
-      Object.assign(putMap, obj);
-    } catch {
-      /* 非标准 JSON 容忍：忽略 */
+/**
+ * 宽松解析 `@put:{...}` 的键值对（对齐 Legado `AnalyzeRule.splitPutRule` 的两级回落：
+ * 先 GSONStrict、失败再宽松 GSON）。
+ *
+ * ⚠️ **不能只依赖 `JSON.parse`**（2026-09-16 修，Task #74）：语料里 34 处 `@put:` **全部**是非
+ * 标准 JSON —— 无引号键（`{n:"..."}`），甚至键值都无引号（`{comic_id:$..comic_id}`）。
+ * `JSON.parse` 抛错后旧实现直接 `catch` 丢弃 → **@put 静默失效** → 后续 `@get:{k}` 恒为空串。
+ * 实测症状：武芊漫画 chapterUrl 的 `comic_id=` 为空、全免漫画正文取不到图片。
+ */
+export function parsePutPairs(json: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const body = json.startsWith('{') && json.endsWith('}') ? json.slice(1, -1) : json;
+  let i = 0;
+  const n = body.length;
+  /** 去掉包裹引号；带引号时走 JSON.parse 还原转义 */
+  const unquote = (s: string): string => {
+    const t = s.trim();
+    if (t.length >= 2 && t.startsWith('"')) {
+      try {
+        return String(JSON.parse(t));
+      } catch {
+        return t.slice(1, -1);
+      }
     }
-    return '';
+    if (t.length >= 2 && t.startsWith("'") && t.endsWith("'")) return t.slice(1, -1);
+    return t;
+  };
+  while (i < n) {
+    // 跳过空白与分隔逗号（含多行 JSON 里的换行/制表）
+    while (i < n && /[\s,]/.test(body[i]!)) i++;
+    if (i >= n) break;
+    // —— 键：到第一个未入引号的 ':' 为止 ——
+    let key = '';
+    while (i < n) {
+      const c = body[i]!;
+      if (c === '"' || c === "'") {
+        const q = c;
+        key += c;
+        i++;
+        while (i < n && body[i] !== q) {
+          if (body[i] === '\\' && i + 1 < n) {
+            key += body[i]! + body[i + 1]!;
+            i += 2;
+            continue;
+          }
+          key += body[i]!;
+          i++;
+        }
+        if (i < n) {
+          key += body[i]!;
+          i++;
+        }
+        continue;
+      }
+      if (c === ':') break;
+      key += c;
+      i++;
+    }
+    if (i < n && body[i] === ':') i++;
+    // —— 值：到下一个顶层逗号为止（引号内的逗号不算）——
+    let val = '';
+    while (i < n) {
+      const c = body[i]!;
+      if (c === '"' || c === "'") {
+        const q = c;
+        val += c;
+        i++;
+        while (i < n && body[i] !== q) {
+          if (body[i] === '\\' && i + 1 < n) {
+            val += body[i]! + body[i + 1]!;
+            i += 2;
+            continue;
+          }
+          val += body[i]!;
+          i++;
+        }
+        if (i < n) {
+          val += body[i]!;
+          i++;
+        }
+        continue;
+      }
+      if (c === ',') break;
+      val += c;
+      i++;
+    }
+    const k = unquote(key);
+    if (k) out[k] = unquote(val);
+  }
+  return out;
+}
+
+/** 剥离 @put:{...}，把键值对收集到 putMap */
+function extractPut(rule: string): { rule: string; putMap: Record<string, string> } {
+  const putMap: Record<string, string> = {};
+  const cleaned = rule.replace(PUT_RE, (_m, json: string) => {
+    // 先试标准 JSON（引号/转义最规范），失败再走宽松解析
+    try {
+      Object.assign(putMap, JSON.parse(json) as Record<string, string>);
+      return '';
+    } catch {
+      Object.assign(putMap, parsePutPairs(json));
+      return '';
+    }
   });
   return { rule: cleaned, putMap };
 }

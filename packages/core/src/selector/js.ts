@@ -1488,6 +1488,18 @@ async function hostRpc(
         recordBlock('dom-select', Date.now() - t0, `${String(a.sel ?? '')} ${String(a.html ?? '').length}B`);
       }
     }
+    // jsoup `Elements.remove()`：删掉匹配元素并返回**改写后的 HTML**。
+    // worker 里的 DOM 在宿主，所以必须回流内容，否则脚本体里后续 `doc`/`.html()` 看不到删除效果
+    // （实测源：悦读小说 `doc.select(".articleHide").remove(); doc`）。
+    if (a.op === 'remove') {
+      try {
+        const doc = parseHtml(String(a.html ?? ''));
+        for (const el of Array.from(doc.root.querySelectorAll(String(a.sel ?? '')))) el.remove();
+        return (doc.root as unknown as { outerHTML?: string }).outerHTML ?? '';
+      } catch {
+        return String(a.html ?? '');
+      }
+    }
     return [];
   }
   if (method === 'render') {

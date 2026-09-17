@@ -84,6 +84,14 @@ export interface AnalyzeEnv {
    * 影响 preUpdateJs 里的 refreshTocUrl（同页已加载 → 跳过重复加载）。
    */
   fromBookInfo?: boolean;
+  /**
+   * `@put:{k:v}` 的落点钩子（Legado `AnalyzeRule.putRule` → `put()`）。
+   *
+   * 不提供时退化为「只写 `variables`」= 仅本次请求可见。引擎会注入一个**持久**落点
+   * （同时并入源变量 JSON），因为 Legado 里 `@put` 写的是随 Book 存活的内存变量，
+   * 会跨阶段/跨请求被 `@get:{k}` 读到（语料里 4 个源正是这种跨请求用法）。
+   */
+  putVariable?: (key: string, value: string) => void;
 }
 
 /** 单条 SourceRule（对齐 Legado 内部类 SourceRule 的关键字段） */

@@ -89,7 +89,12 @@ let SAB = null;
 let rpcSeq = 0;
 function rpc(method, args) {
   const callId = ++rpcSeq;
-  parentPort.postMessage({ kind: 'rpc', callId, method, args });
+  try {
+    parentPort.postMessage({ kind: 'rpc', callId, method, args });
+  } catch (e) {
+    // 参数不可结构化克隆（源脚本把带方法的对象塞进 RPC 参数）——报出方法名便于定位
+    throw new Error('rpc ' + String(method) + ' 参数不可克隆: ' + (e && e.message ? e.message : String(e)));
+  }
   const i32 = new Int32Array(SAB, 0, 4);
   Atomics.wait(i32, 1, 0); // 同步等宿主回填（worker 线程允许 wait；硬超时由宿主 terminate 兜底）
   const len = Atomics.load(i32, 2);
@@ -114,7 +119,9 @@ function rpc(method, args) {
  *   ② 需要换行符请用 String.fromCharCode(10)，不要写转义（String.raw 不解释转义）。
  */
 function __yueduJsoup() {
-  function mkList(list) {
+  // docState 用来承载「DOM 改写」的结果：宿主才是真正持 DOM 的一侧，
+  // Elements.remove() 必须把改写后的 HTML 回流进来，否则后续 toString()/html() 看不到删除效果。
+  function mkList(list, docState, sel) {
     var arr = list.map(function (e) {
       return {
         outerHTML: e.outerHTML,
@@ -123,31 +130,55 @@ function __yueduJsoup() {
         toString: function () { return e.outerHTML; },
         html: function () { return e.innerHTML; },
         text: function () { return e.text; },
+        outerHtml: function () { return e.outerHTML; },
+        tagName: function () { return String(e.attrs && e.attrs.tagName ? e.attrs.tagName : ''); },
+        data: function (k) { return e.attrs['data-' + String(k)] === undefined ? '' : e.attrs['data-' + String(k)]; },
+        hasClass: function (c) { return (' ' + (e.attrs['class'] || '') + ' ').indexOf(' ' + String(c) + ' ') >= 0; },
+        isEmpty: function () { return false; },
         attr: function (n) { return e.attrs[String(n)] === undefined ? '' : e.attrs[String(n)]; },
-        select: function (sel) {
-          return mkList(rpc('dom', { op: 'select', html: e.outerHTML, sel: String(sel) }) || []);
+        select: function (s) {
+          return mkList(rpc('dom', { op: 'select', html: e.outerHTML, sel: String(s) }) || [], docState, String(s));
+        },
+        selectFirst: function (s) {
+          var r = rpc('dom', { op: 'select', html: e.outerHTML, sel: String(s) }) || [];
+          return r.length ? mkList(r, docState, String(s))[0] : null;
         },
       };
     });
-    Object.defineProperty(arr, 'size', { value: function () { return list.length; } });
-    Object.defineProperty(arr, 'get', { value: function (i) { return arr[Number(i)]; } });
-    Object.defineProperty(arr, 'first', { value: function () { return arr[0]; } });
-    Object.defineProperty(arr, 'last', { value: function () { return arr[list.length - 1]; } });
-    Object.defineProperty(arr, 'text', { value: function () { return list.map(function (x) { return x.text; }).join(String.fromCharCode(10)); } });
-    Object.defineProperty(arr, 'attr', { value: function (n) { return list.length ? (list[0].attrs[String(n)] || '') : ''; } });
-    Object.defineProperty(arr, 'toArray', { value: function () { return arr.slice(); } });
-    Object.defineProperty(arr, 'isEmpty', { value: function () { return list.length === 0; } });
+    function def(k, fn) { Object.defineProperty(arr, k, { value: fn }); }
+    def('size', function () { return list.length; });
+    def('get', function (i) { return arr[Number(i)]; });
+    def('eq', function (i) { return arr[Number(i)]; });
+    def('first', function () { return arr[0]; });
+    def('last', function () { return arr[list.length - 1]; });
+    def('eachText', function () { return list.map(function (x) { return x.text; }); });
+    def('text', function () { return list.map(function (x) { return x.text; }).join(String.fromCharCode(10)); });
+    def('attr', function (n) { return list.length ? (list[0].attrs[String(n)] || '') : ''; });
+    def('hasClass', function (c) { return list.length ? (' ' + (list[0].attrs['class'] || '') + ' ').indexOf(' ' + String(c) + ' ') >= 0 : false; });
+    def('toArray', function () { return arr.slice(); });
+    def('isEmpty', function () { return list.length === 0; });
+    def('html', function () { return list.length ? list[0].innerHTML : ''; });
+    def('outerHtml', function () { return list.length ? list[0].outerHTML : ''; });
+    def('toString', function () { return list.map(function (x) { return x.outerHTML; }).join(''); });
+    // jsoup Elements.remove()：宿主执行删除并把新 HTML 存回 docState
+    def('remove', function () {
+      if (docState && typeof sel === 'string' && sel) {
+        var nh = rpc('dom', { op: 'remove', html: docState.html, sel: sel });
+        if (nh != null && nh !== '') docState.html = String(nh);
+      }
+      return arr;
+    });
     return arr;
   }
   return {
     parse: function (html) {
-      var h = String(html == null ? '' : html);
+      var state = { html: String(html == null ? '' : html) };
       var doc = {
-        select: function (sel) { return mkList(rpc('dom', { op: 'select', html: h, sel: String(sel) }) || []); },
-        toString: function () { return h; },
-        html: function () { return h; },
+        select: function (sel) { return mkList(rpc('dom', { op: 'select', html: state.html, sel: String(sel) }) || [], state, String(sel)); },
+        toString: function () { return state.html; },
+        html: function () { return state.html; },
         text: function () {
-          var r = rpc('dom', { op: 'select', html: h, sel: 'body' }) || [];
+          var r = rpc('dom', { op: 'select', html: state.html, sel: 'body' }) || [];
           return r.length ? r[0].text : '';
         },
       };
@@ -228,6 +259,23 @@ function __yueduPrepareBindings(b) {
         wrapped.size = () => Object.keys(o).length;
         return wrapped;
       },
+      // Legado BaseSource.kt:213 —— 返回 Java Map 或 null（书耽等源直接读它）
+      getLoginHeaderMap: () => {
+        const o = call('getLoginHeaderMap');
+        if (!o || typeof o !== 'object') return null;
+        const wrapped = Object.assign(Object.create(null), o);
+        wrapped.get = (k) => (Object.prototype.hasOwnProperty.call(o, String(k)) ? String(o[String(k)]) : '');
+        wrapped.containsKey = (k) => Object.prototype.hasOwnProperty.call(o, String(k));
+        wrapped.size = () => Object.keys(o).length;
+        return wrapped;
+      },
+      putLoginInfoMap: (m) => call('putLoginInfoMap', [m]),
+      putVariable: (v) => call('putVariable', [v]),
+      getHeaderMap: () => call('getHeaderMap') || {},
+      // App 端 UI/调度动作（服务端无害桩，避免 is not a function 打挂规则）
+      refreshExplore: () => true,
+      refreshJSLib: () => true,
+      putConcurrent: () => true,
     });
   }
   if (out.__yueduInfoMapEntries) {
@@ -344,6 +392,24 @@ function __yueduHoist(names) {
     out += 'try{if(typeof ' + n + '!=="undefined") globalThis[' + JSON.stringify(n) + ']=' + n + ';}catch(e){}';
   }
   return out;
+}
+
+/**
+ * 结果「可发送化」：postMessage 要求可结构化克隆，而源脚本常返回**带方法的对象**
+ * （典型：org.jsoup.Jsoup.parse(html) 的 doc —— 上面 __yueduJsoup 造的 doc/元素列表）。
+ * L1 路径由调用方 asString() 转字符串，worker 路径必须在此等价转换，否则会报
+ * could not be cloned 把整条规则打挂（实测源：悦读小说正文规则 ...remove(); doc）。
+ * 注意：本函数体位于模板字符串内 —— 注释里不能出现反引号。
+ */
+function __yueduSendable(v) {
+  if (v == null) return v;
+  if (typeof v === 'function' || typeof v === 'symbol') return '';
+  try {
+    structuredClone(v);
+    return v;
+  } catch (e) {
+    try { return String(v); } catch (e2) { return ''; }
+  }
 }
 
 async function handle(msg) {
@@ -641,7 +707,14 @@ async function handle(msg) {
       'var __yueduRet=eval(' + JSON.stringify(prepared) + ');' + __yueduHoist(hoistVars) + 'return __yueduRet;',
     );
     const value = await fn.call(g);
-    parentPort.postMessage({ id, ok: true, value });
+    let payload;
+    try {
+      payload = __yueduSendable(value);
+      parentPort.postMessage({ id, ok: true, value: payload });
+    } catch (e) {
+      // 兜底：结果仍不可克隆（极少数嵌套函数对象）→ 退化为字符串，绝不让规则因克隆失败而打挂
+      parentPort.postMessage({ id, ok: true, value: value == null ? '' : String(value) });
+    }
   } catch (e) {
     parentPort.postMessage({ id, ok: false, error: e instanceof Error ? e.message : String(e) });
   } finally {
@@ -834,13 +907,32 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
           worker.on('message', onMessage);
           worker.on('error', onError);
           worker.on('exit', onExit);
-          worker.postMessage({
-            id,
-            code: evalOpts.code,
-            bindings: evalOpts.bindings ?? {},
-            hoistFns: evalOpts.hoistFns ?? [],
-            hoistVars: evalOpts.hoistVars ?? [],
-          });
+          try {
+            worker.postMessage({
+              id,
+              code: evalOpts.code,
+              bindings: evalOpts.bindings ?? {},
+              hoistFns: evalOpts.hoistFns ?? [],
+              hoistVars: evalOpts.hoistVars ?? [],
+            });
+          } catch (e) {
+            // 绑定里混进了不可克隆的值（函数/Proxy/DOM）——报出**键名**，便于定位是谁
+            const bad: string[] = [];
+            for (const [k, v] of Object.entries(evalOpts.bindings ?? {})) {
+              try {
+                structuredClone(v);
+              } catch {
+                bad.push(k);
+              }
+            }
+            cleanup();
+            reject(
+              new Error(
+                `worker 绑定不可克隆（键：${bad.join(',') || '未知'}）：${e instanceof Error ? e.message : String(e)}`,
+              ),
+            );
+            return;
+          }
         });
       } catch (e) {
         // 超时/错误路径已在内部 terminate；这里不再 release，避免复用坏 worker

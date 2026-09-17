@@ -99,8 +99,8 @@ function applyClean(s: string, clean: { replaceRegex: string; replacement: strin
   return s.replace(globalRegex, clean.replacement);
 }
 
-/** {{expr}} 内容是否本身是一条规则（对齐 Legado SourceRule.isRule） */
-function isRuleExpr(s: string): boolean {
+/** {{expr}} 内容是否本身是一条规则（对齐 Legado SourceRule.isRule:834-839） */
+export function isRuleExpr(s: string): boolean {
   return s.startsWith('@') || s.startsWith('$.') || s.startsWith('$[') || s.startsWith('//');
 }
 
@@ -126,21 +126,76 @@ function bridgeDom(v: unknown): unknown {
   return bridgeList(nodes as Element[]);
 }
 
+/**
+ * 给「元素 / 元素列表 / 字符串」桥接 jsoup API（Legado `Elements` / `Element` 常用子集）。
+ *
+ * 三个入口（`strWithJsoup` / `bridgeList` / `bridgeElementList`）共用这一份实现，
+ * 避免方法面三处漂移。方法集合按**语料实测频次**选取（`.remove(` 38 次、`.hasClass(` 3、
+ * `.selectFirst(` 2、`.eq(` 2、`.isEmpty(` 2、`.outerHtml(` 1、`.eachText(` 1…）。
+ */
+function attachJsoupMethods<T extends Record<string, unknown>>(target: T, els: Element[]): T {
+  const def = (k: string | symbol, fn: (...a: unknown[]) => unknown) => {
+    try {
+      Object.defineProperty(target, k, { value: fn, writable: true, configurable: true });
+    } catch {
+      /* 只读属性（如 Element.tagName）跳过 */
+    }
+  };
+  const q = (sel: unknown): Element[] => els.flatMap((e) => Array.from(e.querySelectorAll(String(sel))));
+  def('attr', (n: unknown) => els[0]?.getAttribute(String(n)) ?? '');
+  def('text', () => els.map((e) => (e.textContent ?? '').trim()).join('\n'));
+  def('eachText', () => els.map((e) => (e.textContent ?? '').trim()));
+  def('html', () => els[0]?.innerHTML ?? '');
+  def('outerHtml', () => els[0]?.outerHTML ?? '');
+  def('data', (k: unknown) => els[0]?.getAttribute(`data-${String(k)}`) ?? '');
+  def('tagName', () => (els[0]?.tagName ?? '').toLowerCase());
+  def('select', (sel: unknown) => bridgeDom(q(sel)));
+  def('selectFirst', (sel: unknown) => bridgeDom(q(sel)[0]));
+  def('getElementsByTagName', (t: unknown) => bridgeDom(q(String(t)).concat(els.flatMap((e) => Array.from(e.getElementsByTagName(String(t)))))));
+  def('get', (i: unknown) => bridgeDom(els[Number(i)]));
+  def('eq', (i: unknown) => bridgeDom(els[Number(i)]));
+  def('size', () => els.length);
+  def('isEmpty', () => els.length === 0);
+  def('children', () => bridgeDom(els.flatMap((e) => Array.from(e.children))));
+  def('parents', () => bridgeDom(els.map((e) => e.parentElement).filter((e): e is HTMLElement => !!e)));
+  def('next', () => bridgeDom(els.map((e) => e.nextElementSibling).filter((e): e is Element => !!e)));
+  def('prev', () => bridgeDom(els.map((e) => e.previousElementSibling).filter((e): e is Element => !!e)));
+  def('toArray', () => els.map((e) => bridgeDom(e)));
+  def('first', () => bridgeDom(els[0]));
+  def('last', () => bridgeDom(els[els.length - 1]));
+  def('hasClass', (c: unknown) => !!els[0]?.classList.contains(String(c)));
+  def('remove', () => {
+    for (const e of els) {
+      try {
+        e.remove();
+      } catch {
+        /* 已脱离文档的节点 remove 可能抛错 —— 忽略 */
+      }
+    }
+    return target;
+  });
+  def('removeAttr', (n: unknown) => {
+    for (const e of els) e.removeAttribute(String(n));
+    return target;
+  });
+  def('addClass', (c: unknown) => {
+    for (const e of els) e.classList.add(String(c));
+    return target;
+  });
+  def('removeClass', (c: unknown) => {
+    for (const e of els) e.classList.remove(String(c));
+    return target;
+  });
+  // Legado 语义：String(element) = outerHTML（源脚本 `String(e).includes('xxx')` 过滤依赖）
+  def('toString', () => els[0]?.outerHTML ?? '');
+  def(Symbol.toPrimitive as unknown as string, () => els[0]?.outerHTML ?? '');
+  return target;
+}
+
 /** 字符串 + jsoup API 双人格包装（replace/match/split 走 String 原型；toArray/select 走挂载方法） */
 function strWithJsoup(html: string, els?: Element[]): unknown {
   const elements = els ?? [parseHtml(html).root];
-  const out = new String(html) as string & Record<string, unknown>;
-  out.attr = (n: unknown) => elements[0]?.getAttribute(String(n)) ?? '';
-  out.text = () => elements.map((e) => (e.textContent ?? '').trim()).join('\n');
-  out.html = () => elements[0]?.innerHTML ?? '';
-  out.select = (sel: unknown) => bridgeDom(elements.flatMap((e) => Array.from(e.querySelectorAll(String(sel)))));
-  out.size = () => elements.length;
-  out.children = () => bridgeDom(elements.flatMap((e) => Array.from(e.children)));
-  out.toArray = () => elements.map((e) => bridgeDom(e));
-  out.first = () => bridgeDom(elements[0]);
-  out.last = () => bridgeDom(elements[elements.length - 1]);
-  out.get = (i: unknown) => bridgeDom(elements[Number(i)]);
-  return out;
+  return attachJsoupMethods(new String(html) as unknown as Record<string, unknown>, elements);
 }
 
 /** 给元素列表（可为空）挂 jsoup 风格 API，返回首个元素（方法作用于整列表） */
@@ -150,28 +205,7 @@ function bridgeList(arr: Element[]): unknown {
   // 空列表：primary 是新建空对象——直接挂方法（下游 .toArray()/.size() 返回空语义）
   // 非空但非 Node（不应发生）：原样返回
   if (arr.length > 0 && typeof (primary as unknown as { nodeType?: number }).nodeType !== 'number') return primary;
-  // defineProperty + try：children/html 等 DOM 原生只读 getter 不能直接赋值
-  const def = (k: string, fn: (...a: unknown[]) => unknown) => {
-    try {
-      Object.defineProperty(primary, k, { value: fn, writable: true, configurable: true });
-    } catch {
-      /* 只读属性跳过 */
-    }
-  };
-  def('attr', (n: unknown) => arr[0]?.getAttribute(String(n)) ?? '');
-  def('text', () => arr.map((e) => (e.textContent ?? '').trim()).join('\n'));
-  def('html', () => arr[0]?.innerHTML ?? '');
-  def('select', (sel: unknown) => bridgeDom(arr.flatMap((e) => Array.from(e.querySelectorAll(String(sel))))));
-  def('get', (i: unknown) => bridgeDom(arr[Number(i)]));
-  def('size', () => arr.length);
-  def('children', () => bridgeDom(arr.flatMap((e) => Array.from(e.children))));
-  def('toArray', () => arr.map((e) => bridgeDom(e)));
-  def('first', () => bridgeDom(arr[0]));
-  def('last', () => bridgeDom(arr[arr.length - 1]));
-  // Legado 语义：String(element) = outerHTML（源脚本 String(e).includes('xxx') 过滤依赖）
-  def('toString', () => arr[0]?.outerHTML ?? '');
-  def(Symbol.toPrimitive as unknown as string, () => arr[0]?.outerHTML ?? '');
-  return primary;
+  return attachJsoupMethods(primary, arr);
 }
 
 /**
@@ -180,23 +214,17 @@ function bridgeList(arr: Element[]): unknown {
  */
 function bridgeElementList(arr: Element[]): unknown {
   const list = arr.map((e) => bridgeDom(e)) as unknown as Record<string, unknown> & unknown[];
-  const def = (k: string | symbol, fn: (...a: unknown[]) => unknown) => {
-    try {
-      Object.defineProperty(list, k, { value: fn, writable: true, configurable: true });
-    } catch {
-      /* 只读跳过 */
-    }
-  };
-  def('attr', (n: unknown) => arr[0]?.getAttribute(String(n)) ?? '');
-  def('text', () => arr.map((e) => (e.textContent ?? '').trim()).join('\n'));
-  def('html', () => arr[0]?.innerHTML ?? '');
-  def('select', (sel: unknown) => bridgeDom(arr.flatMap((e) => Array.from(e.querySelectorAll(String(sel))))));
-  def('get', (i: unknown) => bridgeDom(arr[Number(i)]));
-  def('size', () => arr.length);
-  def('children', () => bridgeDom(arr.flatMap((e) => Array.from(e.children))));
-  def('toArray', () => arr.map((e) => bridgeDom(e)));
-  def('first', () => bridgeDom(arr[0]));
-  def('last', () => bridgeDom(arr[arr.length - 1]));
+  attachJsoupMethods(list, arr);
+  // jsoup `Elements.toString()` = 全部元素的 outerHTML 拼接（与单元素的「首个 outerHTML」不同）
+  try {
+    Object.defineProperty(list, 'toString', {
+      value: () => arr.map((e) => e.outerHTML ?? '').join(''),
+      writable: true,
+      configurable: true,
+    });
+  } catch {
+    /* 忽略 */
+  }
   return list;
 }
 
@@ -310,7 +338,7 @@ export class AnalyzeRule {
     let result: unknown = this.content;
     for (const seg of ruleList) {
       for (const [k, v] of Object.entries(seg.putMap)) {
-        this.env.variables.set(k, this.syncGetString(v, false));
+        this.putVar(k, this.syncGetString(v, false));
       }
       if (seg.mode === 'Get') {
         const v = this.env.variables.get(seg.rawRule);
@@ -400,7 +428,7 @@ export class AnalyzeRule {
     let result: unknown = this.content;
     for (const seg of ruleList) {
       for (const [k, v] of Object.entries(seg.putMap)) {
-        this.env.variables.set(k, this.syncGetString(v, false));
+        this.putVar(k, this.syncGetString(v, false));
       }
       if (seg.mode === 'Get') {
         const v = this.env.variables.get(seg.rawRule);
@@ -496,7 +524,7 @@ export class AnalyzeRule {
       // @put:{...}：键写入变量作用域，值为规则串先求值
       for (const [k, v] of Object.entries(seg.putMap)) {
         const val = await this.getString(v, false);
-        this.env.variables.set(k, val);
+        this.putVar(k, val);
       }
       // @get:{key} 整段（Legado getRuleType）：直接取变量值
       if (seg.mode === 'Get') {
@@ -560,6 +588,16 @@ export class AnalyzeRule {
   }
 
   // ---- 返回元素 / 对象列表（用于 bookList / 目录 容器解析） ----
+  /**
+   * `@put:{k:v}` 写入（Legado `AnalyzeRule.putRule` → `put()`）。
+   * 宿主注入 `env.putVariable` 时可做**持久落点**（跨请求 `@get:{k}` 也能读到）；
+   * 未注入则退化为仅本次请求可见。
+   */
+  private putVar(key: string, value: string): void {
+    if (this.env.putVariable) this.env.putVariable(key, value);
+    else this.env.variables.set(key, value);
+  }
+
   async getElements(ruleStr: string): Promise<unknown[]> {
     if (!ruleStr) return [];
     // 对齐 Legado BookList/BookChapterList：列表规则前缀 `-` = 结果倒序，`+` = allInOne 标志（均剥离后解析）
@@ -574,7 +612,7 @@ export class AnalyzeRule {
     let result: unknown = this.content;
     for (const seg of ruleList) {
       for (const [k, v] of Object.entries(seg.putMap)) {
-        this.env.variables.set(k, await this.getString(v, false));
+        this.putVar(k, await this.getString(v, false));
       }
       // @get:{key} 整段：直接取变量值
       if (seg.mode === 'Get') {

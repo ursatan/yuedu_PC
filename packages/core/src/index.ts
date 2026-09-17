@@ -7,6 +7,7 @@ export { createTraceSink } from './trace';
 export type { TraceEntry, TraceSink, TraceTimer } from './trace';
 export { EngineRegistry, registry } from './registry';
 export { createVariableStore, createMemoryKeyValueStore, createFileKeyValueStore } from './store';
+export { parseJsonLoose, parseJsonLooseObject } from './json-loose';
 export * from './user-store';
 export { createWorkerSandboxPool } from './sandbox/worker-pool';
 export type { WorkerSandboxOptions } from './sandbox/worker-pool';

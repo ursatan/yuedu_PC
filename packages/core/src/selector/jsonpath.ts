@@ -9,9 +9,22 @@ import { JSONPath as jsonpath } from 'jsonpath-plus';
 import { splitCombinator } from './rule-analyzer';
 import type { AnalyzeEnv } from './types';
 
+/**
+ * 路径归一（对齐 Legado 的 Jayway JsonPath 语义）。
+ *
+ * ⚠️ jsonpath-plus 把 **`$.[`** 当成 `$..`（递归下降）—— `$.[*]` 于是返回「所有后代节点」，
+ * 而 Legado/Jayway 里 `$.[*]` 等价于 `$[*]`（只取根数组元素）。
+ * 实测（绿柠小说 `ruleToc.chapterList = "$.[*]"`）：我们得到 **2444** 个节点，真实章节只有 **188**
+ * —— 章节数错，且下游逐元素解析暴涨 13 倍（每元素一次 HTML 解析 → 内存雪崩/OOM）。
+ * 只修「根处」的 `$.[`：`$..[...]`（真递归）与 `$.a[0]` 不受影响。
+ */
+function normalizeJsonPath(path: string): string {
+  return path.startsWith('$.[') ? `$[${path.slice(3)}` : path;
+}
+
 function safeRead(path: string, json: unknown): unknown {
   try {
-    return jsonpath({ path, json: json as object, wrap: false });
+    return jsonpath({ path: normalizeJsonPath(path), json: json as object, wrap: false });
   } catch {
     return undefined;
   }
