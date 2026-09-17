@@ -293,8 +293,9 @@ function makeEnv(
           }
         }
       }
-    } catch {
-      /* header 规则求值失败 → 只用默认 UA（与 resolveHeaders 的兜底一致） */
+    } catch (e) {
+      /* header 规则求值失败 → 只用默认 UA（与 resolveHeaders 的兜底一致）；但必须留痕 */
+      warnOnce('header', `${baseUrl}` , `源 header 规则求值失败（java.ajax 源级请求头），已退化为默认 UA：${errText(e)}`);
     }
     // 登录头覆盖源 header 同名项（与 engine 正常请求路径的顺序保持一致）
     const lh = ctx.variables.get('__loginHeader');
@@ -479,7 +480,7 @@ async function resolveInnerRules(
       if (expr.startsWith('$')) {
         v = content == null || content === '' ? '' : jsonGetString(expr, content, env);
       } else {
-        v = await env.jsEval(expr, { $: content ?? '', key: keyword, page, baseUrl });
+        v = await env.jsEval(expr, baseBindings(env, { $: content ?? '', key: keyword, page, baseUrl }));
       }
     } catch {
       out += '';
@@ -551,13 +552,70 @@ function parseOptionsTolerant(str: string): Record<string, unknown> | undefined 
 /** 规整请求头（支持 JSON 字符串 / @js: 表达式） */
 /** 丢弃无效 header 值：空串 / JS 求值残留的 undefined、null——
  *  okhttp 语义：永不发送空 UA；空 UA 会被部分 nginx 直接 400 */
+/**
+ * 规整源 `header` 规则产出的头。
+ *
+ * ⚠️ **必须保留「值为空串」的头**（2026-09-17 实锤，接口鉴权类失败的真因）：
+ * 旧实现用 `if (s && ...)` 把空值头一起丢掉，而**签名 API 的服务端会按收到的字段集重算签名**
+ * —— 少几个「存在但为空」的头，字段集就与源脚本签名时不一致 → 站点判定签名无效。
+ *
+ * 实测（星空小说 `https://api-bc.zonghengxiaoshuo.com`，同一 URL 同一 sign，只差三个空值头）：
+ *   丢弃空值头 → `401 {"Status":"Unauthorized"}`
+ *   补回空值头 → `200` + 9452 字节真实书单
+ * Legado 的 `getHeaderMap()` 是原样 putAll，不过滤空值。
+ *
+ * 只丢弃 **null / undefined 字面量**（JSON 里显式 null，或字符串 "null"/"undefined" 这类
+ * JS 未赋值痕迹）；空串是源作者的**有意声明**，必须发出。
+ */
 function cleanHeaders(h: object): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(h)) {
-    const s = typeof v === 'string' ? v.trim() : v == null ? '' : String(v);
-    if (s && s !== 'undefined' && s !== 'null') out[k] = s;
+    if (v == null) continue;
+    const s = typeof v === 'string' ? v : String(v);
+    if (s === 'undefined' || s === 'null') continue;
+    out[k] = s;
   }
   return out;
+}
+
+/** 错误对象 → 一行可读文本（源脚本抛出的常常是字符串/Proxy 值，不是 Error） */
+function errText(e: unknown): string {
+  if (e instanceof Error) return `${e.name}: ${e.message}`;
+  return String(e);
+}
+
+/**
+ * 每个「源 + 阶段」只警告一次。
+ * 用途：引擎里若干 `catch` 出于健壮性必须兜底（如 header 规则失败退化为 UA），
+ * 但**静默兜底 = 无从排查**。兜底要保留，同时必须留痕。
+ */
+const warnedKeys = new Set<string>();
+function warnOnce(stage: string, key: string, msg: string): void {
+  const id = `${stage}|${key}`;
+  if (warnedKeys.has(id)) return;
+  warnedKeys.add(id);
+  console.warn(`[legado] ${msg}`);
+}
+
+/**
+ * 规则求值的**标准绑定**（对齐 Legado `AnalyzeUrl.kt:377-394` 的 evalJS bindings：
+ * java / baseUrl / page / key / result / book / source）。
+ *
+ * ⚠️ **为什么要有这个函数**（2026-09-17 实测教训）：
+ * 求值点原先各自手写 bindings，导致**绑定面不一致** —— 同一个 `@js:` 规则在 A 处能拿到
+ * `source`、在 B 处却只能拿到空桩（`defaultSourceStub.key === ''`）。
+ * 后果不是报错而是**静默错值**：源 header 里 `if(/zonghengxiaoshuo/.test(source.getKey()))`
+ * 恒假 → 变量未赋值 → 整条 header 规则抛错 → 被 catch 吞掉 → **只发 UA，签名字段全丢**
+ * → 站点回 `{"Status":"Unauthorized"}`（星空小说实测）。这类「接口鉴权失败」长期被误判成
+ * 「站点侧不可控」，真因是引擎绑定面不齐。
+ */
+function baseBindings(env: AnalyzeEnv, extra?: Record<string, unknown>): Record<string, unknown> {
+  return {
+    baseUrl: env.baseUrl ?? '',
+    book: env.bookData ?? {},
+    source: env.sourceData ?? {},
+    ...(extra ?? {}),
+  };
 }
 
 async function resolveHeaders(header: string | undefined, env: AnalyzeEnv): Promise<Record<string, string>> {
@@ -566,10 +624,11 @@ async function resolveHeaders(header: string | undefined, env: AnalyzeEnv): Prom
   if (header.startsWith('@js:') || header.startsWith('<js>')) {
     const code = header.startsWith('@js:') ? header.slice(4) : header.slice(4, -5);
     try {
-      // 绑定 baseUrl（对齐 Legado AnalyzeUrl initBind——源 header JS 常用 baseUrl 拼 Referer）
-      const o = await env.jsEval(code, { baseUrl: env.baseUrl });
+      // 绑定 baseUrl + **source**（对齐 Legado AnalyzeUrl initBind）
+      const o = await env.jsEval(code, baseBindings(env, { result: {} }));
       return { ...base, ...cleanHeaders(typeof o === 'string' ? (JSON.parse(o) as object) : (o as object)) };
-    } catch {
+    } catch (e) {
+      warnOnce('header', env.baseUrl ?? '', `源 header 规则求值失败，已退化为默认 UA：${errText(e)}`);
       return base;
     }
   }

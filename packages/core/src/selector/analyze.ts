@@ -126,12 +126,36 @@ function bridgeDom(v: unknown): unknown {
   return bridgeList(nodes as Element[]);
 }
 
+/** 从原型链上取原生实现，**绕过同名自有属性**。
+ *
+ *  为什么需要：`bridgeList` 是**就地改写**（`target` 往往就是 `els[0]` 这个 jsdom 节点），
+ *  一旦把 `remove` 这类原生方法名写成自有的 jsoup 语义函数，闭包里再 `e.remove()`
+ *  调到的就是自己 → 无限递归（栈溢出 / 被 catch 吞成静默 no-op）。
+ *  所以桥接里凡是**要调用同名原生能力**的地方，都必须走原型链取原始实现。 */
+function nativeProtoMethod(el: Element, name: string): ((...a: unknown[]) => unknown) | undefined {
+  // ⚠️ **从原型开始找，跳过自有属性**：桥接就在元素自身上写同名函数，
+  // 若从 `el` 自身开始找，拿到的还是我们的 jsoup 函数 → 依旧自递归（这个坑踩过一次）。
+  let p: object | null = Object.getPrototypeOf(el) as object | null;
+  while (p) {
+    const d = Object.getOwnPropertyDescriptor(p, name);
+    if (d && typeof d.value === 'function') return d.value as (...a: unknown[]) => unknown;
+    p = Object.getPrototypeOf(p) as object | null;
+  }
+  return undefined;
+}
+
 /**
  * 给「元素 / 元素列表 / 字符串」桥接 jsoup API（Legado `Elements` / `Element` 常用子集）。
  *
  * 三个入口（`strWithJsoup` / `bridgeList` / `bridgeElementList`）共用这一份实现，
- * 避免方法面三处漂移。方法集合按**语料实测频次**选取（`.remove(` 38 次、`.hasClass(` 3、
- * `.selectFirst(` 2、`.eq(` 2、`.isEmpty(` 2、`.outerHtml(` 1、`.eachText(` 1…）。
+ * 避免方法面三处漂移。方法集合按**语料实测频次**选取（`.get(` 262、`.select(` 163、`.attr(` 100、
+ * `.text(` 83、`.size(` 74、`.first(` 33、`.remove(` 32…）。
+ *
+ * ⚠️ **只挂语料真的用得上的名字，且不得覆盖原生 DOM 属性**（2026-09-17 实测教训）：
+ * 桥接是**就地改写节点对象**，所以把原生名（`children`/`tagName`/`getElementsByTagName`）
+ * 覆盖成 jsoup 函数后，① 闭包内再调同名原生方法 → 自递归 → `Maximum call stack size exceeded`；
+ * ② 其它子系统（`css.ts` 的 `tag.`/`children` 分支）拿到同一个节点时读到的是**函数**而不是集合
+ * → 静默空值。这三个名字语料使用次数均为 **0**，已删除；`remove` 保留但走 `nativeProtoMethod`。
  */
 function attachJsoupMethods<T extends Record<string, unknown>>(target: T, els: Element[]): T {
   const def = (k: string | symbol, fn: (...a: unknown[]) => unknown) => {
@@ -148,15 +172,12 @@ function attachJsoupMethods<T extends Record<string, unknown>>(target: T, els: E
   def('html', () => els[0]?.innerHTML ?? '');
   def('outerHtml', () => els[0]?.outerHTML ?? '');
   def('data', (k: unknown) => els[0]?.getAttribute(`data-${String(k)}`) ?? '');
-  def('tagName', () => (els[0]?.tagName ?? '').toLowerCase());
   def('select', (sel: unknown) => bridgeDom(q(sel)));
   def('selectFirst', (sel: unknown) => bridgeDom(q(sel)[0]));
-  def('getElementsByTagName', (t: unknown) => bridgeDom(q(String(t)).concat(els.flatMap((e) => Array.from(e.getElementsByTagName(String(t)))))));
   def('get', (i: unknown) => bridgeDom(els[Number(i)]));
   def('eq', (i: unknown) => bridgeDom(els[Number(i)]));
   def('size', () => els.length);
   def('isEmpty', () => els.length === 0);
-  def('children', () => bridgeDom(els.flatMap((e) => Array.from(e.children))));
   def('parents', () => bridgeDom(els.map((e) => e.parentElement).filter((e): e is HTMLElement => !!e)));
   def('next', () => bridgeDom(els.map((e) => e.nextElementSibling).filter((e): e is Element => !!e)));
   def('prev', () => bridgeDom(els.map((e) => e.previousElementSibling).filter((e): e is Element => !!e)));
@@ -167,7 +188,8 @@ function attachJsoupMethods<T extends Record<string, unknown>>(target: T, els: E
   def('remove', () => {
     for (const e of els) {
       try {
-        e.remove();
+        const rm = nativeProtoMethod(e, 'remove');
+        if (rm) rm.call(e);
       } catch {
         /* 已脱离文档的节点 remove 可能抛错 —— 忽略 */
       }
@@ -201,7 +223,12 @@ function strWithJsoup(html: string, els?: Element[]): unknown {
 /** 给元素列表（可为空）挂 jsoup 风格 API，返回首个元素（方法作用于整列表） */
 function bridgeList(arr: Element[]): unknown {
   const primary = (arr[0] ?? ({} as unknown)) as unknown as Record<string, unknown>;
-  if (typeof primary.attr === 'function') return primary; // 已桥接过
+  // ⚠️ **不得「已桥接过就早返回」**（2026-09-17 实测）：jsoup 方法把 `els` 捕获进闭包，
+  // 而同一个节点既可能代表「单个元素」也可能代表「元素列表的首元素」。早返回会让
+  // `doc.select('p')` 拿到**上一次**那批元素：实测 `remove()` 之后
+  // `doc.select('p').size()` 仍返回 2（闭包里的旧数组），而同一份 DOM 上
+  // `doc.select('p').toArray()` 只有 1 个 —— 两种说法不一致，源脚本的过滤/删除逻辑静默走错。
+  // 每次桥接都用当前 `els` 重新定义（`configurable: true`，覆盖安全）。
   // 空列表：primary 是新建空对象——直接挂方法（下游 .toArray()/.size() 返回空语义）
   // 非空但非 Node（不应发生）：原样返回
   if (arr.length > 0 && typeof (primary as unknown as { nodeType?: number }).nodeType !== 'number') return primary;
