@@ -135,6 +135,63 @@ export interface CompileOutcome {
 }
 
 /** 预编译：规范化类型 + 静态校验（不抛错，问题写入 issues） */
+/**
+ * HTML 分发源包容错：还原规则字段里的 HTML 实体。
+ *
+ * 背景（2026-09-17 实测）：中文源包常以**网页形式**分发，字段里会残留实体
+ * （`&lt;js&gt;`、`&amp;`）。Legado 的 `<js>` 标记一旦变成 `&lt;js&gt;` 就**不再被识别为内联脚本**
+ * → 引擎把整段脚本文本当 URL 请求 → 分类条恒空（实测「松鹤庭沐·言璃版」：
+ * 还原前 0 分类、且真的去请求了 `https://so.html5.qq.com/&lt;js&gt;var%20U=…`；还原后 **121 分类 + 20 条内容**）。
+ *
+ * ⚠️ **必须窄**（踩过的坑，别放宽）：
+ * 1. **不动 `jsLib`**：实测把 jsLib 一起还原会让脚本报 `Invalid or unexpected token`
+ *    （实体还原会把 JS 字符串字面量里的 `&quot;` 变成引号 → 字符串提前闭合）。
+ * 2. **不动 `ruleContent`**：正文规则里可能出现 `/&amp;/g` 这类**要用实体本身做匹配**的正则，
+ *    还原会把它改成 `/&/` 从而改坏规则。
+ * 因此只处理「URL / 选择器 / 登录」这类字段，且只在该字段确实含实体时才改写。
+ */
+const HTML_ENTITY_FIELDS = [
+  'searchUrl',
+  'exploreUrl',
+  'tocUrl',
+  'nextTocUrl',
+  'bookUrl',
+  'header',
+  'loginUrl',
+  'loginCheckJs',
+] as const;
+
+/** `rule*` 里可安全还原的子字段所属规则（不含 ruleContent，理由见上） */
+const HTML_ENTITY_RULES = ['ruleSearch', 'ruleExplore', 'ruleBookInfo', 'ruleToc'] as const;
+
+function unescapeEntitiesInRules(src: Record<string, unknown>): number {
+  let changed = 0;
+  const fix = (s: string): string => {
+    if (!/&(lt|gt|amp|nbsp|quot|apos|#\d+);/.test(s)) return s;
+    changed++;
+    return s
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&#(\d+);/g, (_m, d: string) => String.fromCharCode(Number(d)))
+      .replace(/&amp;/g, '&');
+  };
+  for (const k of HTML_ENTITY_FIELDS) {
+    const v = src[k];
+    if (typeof v === 'string') src[k] = fix(v);
+  }
+  for (const rk of HTML_ENTITY_RULES) {
+    const obj = src[rk];
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+    for (const [kk, vv] of Object.entries(obj as Record<string, unknown>)) {
+      if (typeof vv === 'string') (obj as Record<string, unknown>)[kk] = fix(vv);
+    }
+  }
+  return changed;
+}
+
 export function compileBookSource(raw: unknown): CompileOutcome {
   const issues: CompileOutcome['issues'] = [];
   // 旧版扁平格式（v1 / ruleChapterList 时代）先迁移到新版结构（对齐 Legado ImportOldData.kt）——
@@ -145,6 +202,16 @@ export function compileBookSource(raw: unknown): CompileOutcome {
     return { ok: false, issues: [{ level: 'error', message: '不是 Legado 书源' }] };
   }
   const src = normalized as BookSource;
+  // HTML 分发源包容错：还原规则字段里的实体（`&lt;js&gt;` → `<js>`、`&amp;` → `&`）——
+  // 否则 `<js>` 内联脚本不被识别，整段脚本文本会被当 URL 请求（实测「松鹤庭沐」分类条恒空）。
+  const unescaped = unescapeEntitiesInRules(src as unknown as Record<string, unknown>);
+  if (unescaped > 0) {
+    issues.push({
+      level: 'info',
+      path: 'rule',
+      message: `已还原 ${unescaped} 处 HTML 实体（源包以网页形式分发，字段残留 &lt;js&gt;/&amp; 等）`,
+    });
+  }
   // 规范化数字
   if (src.bookSourceType != null && typeof src.bookSourceType === 'string') {
     src.bookSourceType = Number(src.bookSourceType);

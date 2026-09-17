@@ -217,7 +217,29 @@ function attachJsoupMethods<T extends Record<string, unknown>>(target: T, els: E
 /** 字符串 + jsoup API 双人格包装（replace/match/split 走 String 原型；toArray/select 走挂载方法） */
 function strWithJsoup(html: string, els?: Element[]): unknown {
   const elements = els ?? [parseHtml(html).root];
-  return attachJsoupMethods(new String(html) as unknown as Record<string, unknown>, elements);
+  const w = attachJsoupMethods(new String(html) as unknown as Record<string, unknown>, elements);
+  // ⚠️ **字符串人格必须还原**（2026-09-17 实测，三个源同一根因）：
+  // `attachJsoupMethods` 里统一写的是**元素语义**（`toString` = `els[0].outerHTML`），
+  // 但字符串包装为了提供 jsoup 方法会把这段文本 `parseHtml()` 一遍 →
+  // `String(包装)` 就变成 `parseHtml('{"a":1}').root.outerHTML`
+  // = `<html><head></head><body>{"a":1}</body></html>`。
+  // 后果：源脚本 `JSON.parse(result)` 拿到 HTML（枫叶音乐盒/绿柠小说报
+  // `Unexpected token '<'`）、`&&` 拼接与模板串把纯文本包成整页 HTML（腾讯漫画章节名）。
+  // Legado 语义：**字符串就是字符串**；只有 Element / Elements 的 toString() 才是 outerHTML。
+  const asString = () => html;
+  for (const k of ['toString', 'valueOf'] as const) {
+    try {
+      Object.defineProperty(w, k, { value: asString, writable: true, configurable: true });
+    } catch {
+      /* 忽略 */
+    }
+  }
+  try {
+    Object.defineProperty(w, Symbol.toPrimitive, { value: asString, writable: true, configurable: true });
+  } catch {
+    /* 忽略 */
+  }
+  return w;
 }
 
 /** 给元素列表（可为空）挂 jsoup 风格 API，返回首个元素（方法作用于整列表） */
