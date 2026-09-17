@@ -1521,8 +1521,14 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       const i = s.lastIndexOf(',{');
       return i < 0 ? { head: s } : { head: s.slice(0, i), tail: s.slice(i + 1) };
     };
-    let cut = cutTail(tplUrl);
-    if (!cut.tail && /%7B/i.test(tplUrl)) {
+    // ⚠️ **`@js:`/`<js>` 模板块绝不能在这里切尾巴**：JS 源码里常常出现 `,{` 字面量
+    //    （如 `url + ',{"method":"POST","body":' + JSON.stringify(body)`），
+    //    切下去会把 JS **源码从字符串中间截断** → `Invalid or unexpected token`
+    //    （实测回归：番茄听书[官方] 搜索 20 → 0）。JS 块返回的 URL 由下方 jsM 分支处理
+    //    （那里对**求值结果**再切一次尾巴，才是正确时机）。
+    const isJsTpl = /^@js:|^<js>/.test(tplUrl);
+    let cut = isJsTpl ? { head: tplUrl } : cutTail(tplUrl);
+    if (!isJsTpl && !cut.tail && /%7B/i.test(tplUrl)) {
       // 编码形态下 `,{` 不存在 → 粗还原后再定位
       const loose = tplUrl.replace(/%7B/gi, '{').replace(/%7D/gi, '}').replace(/%22/g, '"');
       cut = cutTail(loose);

@@ -42,10 +42,11 @@ if (has('diff')) {
     const os = o.get(id);
     if (!os) continue;
     for (const st of stages) {
-      if (os[st]?.ok && !ns[st]?.ok) {
+      if (!ns[st]) continue; // 前一段失败 → 该段没跑（不是回归）
+      if (os[st]?.ok && !ns[st].ok) {
         regress++;
-        console.log(`🔴 回归 ${ns.name} [${st}] ${os[st].n} → 失败(${ns[st].err ?? ns[st].reason ?? '?'})`);
-      } else if (!os[st]?.ok && ns[st]?.ok) {
+        console.log(`🔴 回归 ${ns.name} [${st}] ${os[st].n} → 失败(${ns[st].err ?? '?'})`);
+      } else if (!os[st]?.ok && ns[st].ok) {
         fixed++;
       }
     }

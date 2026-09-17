@@ -72,6 +72,30 @@ test('选项尾巴被百分号编码：detail 请求必须仍是 POST 且带 bod
   assert.equal(r.body, 'abc', `body 必须解析出来：${JSON.stringify(r)}`);
 });
 
+test('@js: 模板块里的 `,{` 字面量不得被当成选项尾巴切走（否则 JS 源码被截断）', async () => {
+  // 实测回归：番茄听书[官方] searchUrl = `@js: … url + ',{"method":"POST","body":' + … '}'`
+  //   —— 在整段上切 `,{` 会把 JS 从字符串中间截断 → `Invalid or unexpected token`（搜索 20 → 0）。
+  const rule = makeSrc({
+    searchUrl: [
+      '@js:',
+      "var url = 'https://d.test/api/search';",
+      "var body = JSON.stringify({ q: key });",
+      "url + ',{\"method\":\"POST\",\"body\":' + JSON.stringify(body) + '}'",
+    ].join('\n'),
+    ruleSearch: { bookList: '.i', name: 'a@text', bookUrl: 'a@href' },
+  });
+  const { ctx, reqs } = makeCtx();
+  const s = (await new LegadoEngine().search(rule, { action: 'search', keyword: 'x' }, ctx)) as unknown as {
+    items?: unknown[];
+  };
+  const r = reqs[0];
+  assert.ok(r, `必须发出请求（不得因 JS 被截断而报语法错）`);
+  assert.equal(r.url, 'https://d.test/api/search', `URL 主体：${r.url}`);
+  assert.equal(r.method, 'POST', `JS 返回的尾巴仍要解析出 POST：${JSON.stringify(r)}`);
+  assert.equal(r.body, JSON.stringify({ q: 'x' }), `body 要正确：${r.body}`);
+  void s;
+});
+
 test('未编码的选项尾巴（原有能力）不得被这次修复破坏', async () => {
   const rule = makeSrc();
   const { ctx, reqs } = makeCtx();
