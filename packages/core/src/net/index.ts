@@ -10,6 +10,48 @@
 
 import type { HttpClient, HttpRequestOptions, HttpResponse } from '../contract/engine';
 
+/**
+ * 网络错误 → 可读原因（#85 错误分级）。
+ *
+ * 为什么必须做：基线实测 557 源里 **42 个**报 `NETWORK@request: fetch failed` —— 这句
+ * 「fetch failed」把四种完全不同的情况混成一句，导致「站点侧不可控」的误判反复出现。
+ * 实测归因（`scripts/dbg-net.mjs --class fetchfailed`）：
+ *   · `ENOTFOUND/ENOENT`（域名已失效）· `CERT_HAS_EXPIRED` / `ERR_TLS_CERT_ALTNAME_INVALID`
+ *   · `ECONNREFUSED` / `ECONNRESET` / `UND_ERR_CONNECT_TIMEOUT`
+ * 这些**都是站点侧**，但只有把原因写出来才能一眼判定，而不是去查引擎。
+ */
+const NET_ERROR_REASONS: Record<string, string> = {
+  ENOTFOUND: 'DNS 解析失败（域名可能已失效）',
+  ENOENT: 'DNS 解析失败（域名可能已失效）',
+  EAI_AGAIN: 'DNS 暂时不可用（可重试）',
+  ECONNREFUSED: '连接被拒绝（端口未开放）',
+  ECONNRESET: '连接被重置',
+  ETIMEDOUT: '连接超时',
+  UND_ERR_CONNECT_TIMEOUT: '连接超时',
+  UND_ERR_HEADERS_TIMEOUT: '响应头超时',
+  UND_ERR_BODY_TIMEOUT: '响应体超时',
+  UND_ERR_SOCKET: '连接中断',
+  CERT_HAS_EXPIRED: 'TLS 证书已过期（站点证书问题）',
+  ERR_TLS_CERT_ALTNAME_INVALID: 'TLS 证书域名不匹配（站点证书问题）',
+  DEPTH_ZERO_SELF_SIGNED_CERT: 'TLS 自签名证书（站点证书问题）',
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: 'TLS 证书链无法验证（站点证书问题）',
+  ERR_TLS_CERT_SIGNATURE_ALGORITHM_UNSUPPORTED: 'TLS 证书签名算法不受支持',
+  EPROTO: 'TLS/协议错误',
+  ERR_INVALID_URL: 'URL 非法',
+};
+
+/** 把 fetch 抛出的错误转成一行可读原因（保留原始 code 便于再分类） */
+export function describeNetworkError(e: unknown, timeoutMs?: number): string {
+  const err = e as Error & { cause?: { code?: string; message?: string }; code?: string };
+  const code = err?.cause?.code ?? err?.code ?? '';
+  if (code && NET_ERROR_REASONS[code]) return NET_ERROR_REASONS[code] as string;
+  const msg = String(err?.cause?.message ?? err?.message ?? e);
+  if (/abort/i.test(err?.name ?? '') || /aborted/i.test(msg)) {
+    return timeoutMs ? `请求超时（>${timeoutMs}ms）` : '请求被中断/超时';
+  }
+  return code ? `${code}${msg && msg !== code ? `：${msg}` : ''}` : msg;
+}
+
 export function createHttpClient(_defaultHeaders: Record<string, string> = {}): HttpClient {
   return {
     async request(url: string, opts: HttpRequestOptions = {}): Promise<HttpResponse> {
@@ -65,6 +107,13 @@ export function createHttpClient(_defaultHeaders: Record<string, string> = {}): 
           }
         }
         return { status: res.status, headers, body: bodyText, url: finalUrl };
+      } catch (e) {
+        // 网络失败必须**带上可读原因**（别让上层只看到 `fetch failed`）——见 describeNetworkError 注释
+        const reason = describeNetworkError(e, opts.timeout);
+        const wrapped = new Error(reason) as Error & { cause?: unknown; code?: string };
+        wrapped.cause = e;
+        wrapped.code = 'NETWORK';
+        throw wrapped;
       } finally {
         if (timer) clearTimeout(timer);
       }
