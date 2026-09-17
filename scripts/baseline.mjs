@@ -98,7 +98,11 @@ const KW = keywordMap();
 
 let targets = all.filter((s) => s.engine === 'legado' || !s.engine);
 const only = flag('only');
-if (only) targets = targets.filter((s) => s.id === only || (s.name ?? '').includes(only));
+if (only) {
+  // 支持逗号分隔的多片段（复跑一组回归候选时用；单个片段行为不变）
+  const frags = only.split(',').map((x) => x.trim()).filter(Boolean);
+  targets = targets.filter((s) => frags.some((f) => s.id === f || (s.name ?? '').includes(f)));
+}
 const limit = Number(flag('limit', 0));
 if (limit > 0) targets = targets.slice(0, limit);
 const CONC = Number(flag('concurrency', 3));

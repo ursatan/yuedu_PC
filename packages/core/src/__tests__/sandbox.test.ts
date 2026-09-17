@@ -45,7 +45,9 @@ test('sandbox: 硬超时 terminate 死循环脚本，池补位后继续可用', 
     (e: Error) => e.name === 'EngineError' || /TIMEOUT|timeout/i.test(e.message),
   );
   // 池已补位：下一个求值正常
-  assert.equal(await pool.eval<number>({ code: '40+2' }), 42);
+  // ⚠️ 必须显式给足超时：池的 defaultTimeoutMs=300 是给死循环用的，
+  //    全量并行跑测试时 CPU 抖动会让 40+2 也超过 300ms → 误报（曾在整轮套件里偶发失败）
+  assert.equal(await pool.eval<number>({ code: '40+2', timeoutMs: 10_000 }), 42);
 });
 
 test('sandbox: 并发超过池大小仍全部完成（排队）', async () => {

@@ -432,6 +432,8 @@ export class EngineHub {
       reqId: `${sourceId}@${Date.now()}`,
       sourceId,
       signal: AbortSignal.timeout(this.timeoutMs),
+      // 行动预算的**绝对截止时刻**：引擎据此把每个请求的超时压进剩余预算（见 EngineContext.deadlineAt）
+      deadlineAt: Date.now() + this.timeoutMs,
       http: this.httpFactory(),
       sandbox: this.sandbox,
       webRenderer: this.webRenderer,

@@ -135,6 +135,15 @@ export interface EngineContext {
   sourceId: string;
   /** 中断信号 */
   signal: AbortSignal;
+  /**
+   * 本次行动的**截止时刻**（epoch ms），可选。
+   *
+   * 为什么要它：`signal` 是「中断信号」，但引擎里没有任何地方会去「等」它 —— 只有把请求
+   * 超时压到**剩余预算**内，服务端才能在自己的预算里结束并如实报错。否则一次行动会远跑过
+   * 预算（旧实现单请求最坏 25s×2=50s），客户端先超时退出，服务端还在跑：
+   * 既拿不到错误原因，也无法区分「站点慢」与「引擎挂住」。
+   */
+  deadlineAt?: number;
   http: HttpClient;
   sandbox: JsSandboxPool;
   trace: TraceSink;

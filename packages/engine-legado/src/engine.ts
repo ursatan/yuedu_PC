@@ -60,6 +60,21 @@ import type {
 
 const UA = 'Mozilla/5.0 (compatible; EngineHub/0.1)';
 
+/**
+ * 单次请求超时 = min(25s 上限, 本次行动的剩余预算)。
+ *
+ * ① 25s 上限：慢站（老站/海外源）不被误判为 NETWORK（12s 曾把可访问源标成网络失败）。
+ * ② 剩余预算：`ctx.deadlineAt`（由宿主按自己的行动预算给出）。**没有它，行动会远跑过预算** ——
+ *    客户端先超时退出、服务端还在跑，于是既拿不到错误原因、也无法区分「站点慢」与「引擎挂住」
+ *    （这正是 557 源基线里 68 处网络 TIMEOUT 呈现出的形态：耗时精确落在客户端预算边界上）。
+ * ③ 下限 1s：避免「预算刚好用尽」时算出 0/负数，让请求变成必然失败。
+ */
+function requestTimeout(ctx: { deadlineAt?: number }): number {
+  const cap = 25_000;
+  if (!ctx.deadlineAt) return cap;
+  return Math.max(1_000, Math.min(cap, ctx.deadlineAt - Date.now()));
+}
+
 function emptyList(page = 1): UnifiedListResult {
   return { items: [], page: { page, pageCount: 0, total: 0, hasMore: false } };
 }
@@ -358,7 +373,7 @@ function makeEnv(
           method: r.method,
           headers: r.headers,
           ...(r.body !== undefined ? { body: r.body } : {}),
-          timeout: 25_000,
+          timeout: requestTimeout(ctx),
         });
         harvestCookies(ctx, resp);
         // HttpResponse.body 可能是 ArrayBuffer（二进制模式）；脚本按字符串用 → UTF-8 解码
@@ -376,13 +391,23 @@ function makeEnv(
 }
 
 /** 网络类错误判别（站点失联/超时/TLS）——包装层不得误报为规则错误 */
+/**
+ * 「这是网络层失败」的判定 —— 决定报 `NETWORK@request` 还是 `RULE_PARSE@parse`。
+ *
+ * 为什么必须认 `code` 与我们自己的中文文案：`core/src/net/index.ts` 的 `createHttpClient`
+ * 会把失败包成 `Error`，**message 是 `describeNetworkError()` 的中文归因**、`code = 'NETWORK'`。
+ * 而旧实现只扫 `cause.code` + 一层英文/errno 正则 → 我们自己的文案**一条都不匹配**，
+ * 于是「DNS 解析失败（域名可能已失效）」被归成 `RULE_PARSE@parse`：
+ * 用户看到的是「解析错误」，真因是网络 —— 与 #85 要消灭的误导性归因同类。
+ */
 function isNetworkError(e: unknown): boolean {
-  const parts: string[] = [String(e instanceof Error ? e.message : e)];
-  const cause = (e as { cause?: unknown })?.cause;
-  if (cause) parts.push(String((cause as Error)?.message ?? cause));
-  const code = String((cause as { code?: string })?.code ?? '');
-  parts.push(code);
-  return /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|certificate|TLS|socket hang up|aborted/i.test(parts.join(' | '));
+  const err = e as { message?: unknown; code?: unknown; cause?: { message?: unknown; code?: unknown } };
+  const parts: string[] = [String(err?.message ?? e)];
+  if (err?.cause) parts.push(String(err.cause.message ?? err.cause));
+  parts.push(String(err?.code ?? ''), String(err?.cause?.code ?? ''));
+  return /fetch failed|ENOTFOUND|ENOENT|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|certificate|CERT_|TLS|socket hang up|aborted|NETWORK|DNS 解析失败|证书|连接超时|连接被拒|连接被重置|连接被中断|请求超时|请求被中断/i.test(
+    parts.join(' | '),
+  );
 }
 
 /**
@@ -1629,20 +1654,29 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       method: (optMethod === 'POST' ? 'POST' : 'GET') as 'GET' | 'POST',
       ...(optBody !== undefined ? { body: optBody } : {}),
       ...(reqCharset ? { charset: reqCharset } : {}),
-      // 25s：慢站（老站/海外源）不被误判为 NETWORK（12s 曾把可访问源标成网络失败）
-      timeout: 25_000,
+      // 25s 上限（慢站不被误判为 NETWORK：12s 曾把可访问源标成网络失败），
+      // 且**不得超过本次行动的剩余预算** —— 否则客户端先超时、服务端还在跑（见 EngineContext.deadlineAt）
+      timeout: requestTimeout(ctx),
     };
-    let resp;
-    try {
-      // WebView 分支（对齐 AnalyzeUrl.kt:255-500）：
-      //   · 选项尾巴 `,{"webView":true}`（或 `,{"webJs":"…"}`）→ 走渲染器（取 JS 执行后的 DOM）；
-      //   · `webJs` / 选项内 `js` → 注入脚本（仅 CDP 渲染层支持，dump-dom 层忽略并记录）；
-      //   · POST + webView：Legado 先做 POST 再把 html 交给 WebView——服务端退化为直接渲染 URL。
-      const wantWebView =
-        (typeof reqOpts?.['webView'] === 'string'
-          ? !/^(false|0)$/i.test(String(reqOpts['webView']))
-          : Boolean(reqOpts?.['webView'])) || typeof reqOpts?.['webJs'] === 'string';
-      const webJs = typeof reqOpts?.['webJs'] === 'string' ? (reqOpts['webJs'] as string) : '';
+    let resp: HttpResponse;
+    // WebView 分支（对齐 AnalyzeUrl.kt:255-500）：
+    //   · 选项尾巴 `,{"webView":true}`（或 `,{"webJs":"…"}`）→ 走渲染器（取 JS 执行后的 DOM）；
+    //   · `webJs` / 选项内 `js` → 注入脚本（仅 CDP 渲染层支持，dump-dom 层忽略并记录）；
+    //   · POST + webView：Legado 先做 POST 再把 html 交给 WebView——服务端退化为直接渲染 URL。
+    const wantWebView =
+      (typeof reqOpts?.['webView'] === 'string'
+        ? !/^(false|0)$/i.test(String(reqOpts['webView']))
+        : Boolean(reqOpts?.['webView'])) || typeof reqOpts?.['webJs'] === 'string';
+    const webJs = typeof reqOpts?.['webJs'] === 'string' ? (reqOpts['webJs'] as string) : '';
+    // Legado 的 retry 语义（OkHttpUtils.kt:29-44 `newCallResponse`）：
+    //   · 次数 = UrlOption.retry，**默认 0**（`AnalyzeUrl.kt:121 retry=0`，`getRetry()` 缺省 0）；
+    //   · 仅当响应**非 2xx/3xx** 时才重试；网络异常（`await()` 抛 IOException）**直接抛出，不重试**。
+    // 旧实现正好相反：网络异常无条件重试一次、HTTP 错误状态不重试。后果是**单请求最坏 25s×2=50s**，
+    // 超过任何客户端预算 → 客户端先超时、服务端还在跑 → 「超时」既无法归因也不可复现
+    // （实测：557 源基线里 68 处网络 TIMEOUT，多数落在客户端预算边界）。语料 484 源里 `retry` 使用 0 处，
+    // 即**全部源都应走默认 0 次**。
+    const retryTimes = Math.max(0, Math.trunc(Number(reqOpts?.['retry'] ?? 0) || 0));
+    for (let attempt = 0; ; attempt++) {
       if (wantWebView && ctx.webRenderer) {
         const html = await ctx.webRenderer(url, webJs ? { js: webJs } : undefined);
         resp = { status: html ? 200 : 0, headers: {}, body: html, url };
@@ -1650,11 +1684,8 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         resp = await ctx.http.request(url, httpOpts);
       }
       harvestCookies(ctx, resp);
-    } catch (e) {
-      // GET 网络失败重试一次（抖动/首包慢）；POST 不重试（避免重复提交）
-      if (httpOpts.method !== 'GET') throw e;
-      resp = await ctx.http.request(url, httpOpts);
-      harvestCookies(ctx, resp);
+      const ok = resp.status >= 200 && resp.status < 400;
+      if (ok || attempt >= retryTimes) break;
     }
     // Legado WebBook：每个请求出口都跑 loginCheckJs（「检测书源是否已登录」）
     resp = await this.applyLoginCheck(ctx, env, rule, resp, url);

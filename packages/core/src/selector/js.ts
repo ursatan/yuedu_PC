@@ -590,7 +590,21 @@ function makeJavaStub(
     // 否则 loginCheckJs 的重写语义接不上（会被当成「随便一个字符串」）。
     startBrowserAwait: (url: unknown, _tag?: unknown, _refetch?: unknown, _html?: unknown) =>
       makeStrResponse(String(url), renderOrFetch(String(url), hooks)),
-    startBrowser: (url: unknown) => renderOrFetch(String(url), hooks),
+    /**
+     * Legado `java.startBrowser(url, title, html?)`（`JsExtensions.kt:352-359`）
+     * → `SourceVerificationHelp.startBrowser`（`SourceVerificationHelp.kt:348-373`）
+     * → `appCtx.startActivity<WebViewActivity>{...}` —— **发射即返回（返回 Unit），不等待页面**。
+     *
+     * 「打开并等结果」是**另一个 API**（`startBrowserAwait`，同上 :364-391，返回 StrResponse）。
+     * 旧实现让 `startBrowser` await 一次真渲染，把 UI 语义变成了阻塞语义：
+     * 源只想去开浏览器，却付了整轮渲染的代价，而渲染时间算进 worker 的 10s JS 预算
+     * → `JS_TIMEOUT`（实测：麻豆传媒AI 正文规则 `@js: … java.startBrowser(url,'') …`）。
+     * 语料：`startBrowser` 64 次 / 20 源，字段覆盖 ruleContent/ruleExplore/exploreUrl/jsLib/loginUrl。
+     */
+    startBrowser: (url: unknown) => {
+      hooks.onBrowserOpen?.(String(url)); // 记录「脚本想打开浏览器」→ 引擎交前端打开
+      return ''; // Rhino 里真实返回 undefined；给 '' 更安全（有源把它当字符串拼，见 兽人小说站 return startBrowser(...)）
+    },
     // java.webViewGetSource(html?, url?, js?, sourceRegex)（JsExtensions.kt:261-289）：
     // Legado 用后台 WebView 打开页面并拦截**子资源**（命中 sourceRegex 的资源 URL 即返回）。
     // 服务端降级：渲染 url 后在 DOM 里找匹配的绝对 URL（子资源拦截需 CDP，见 app 层 L3）。
@@ -1451,6 +1465,11 @@ async function hostRpc(
   /** 真正的 infoMap（宿主侧那份持久 Map）——worker 里的写入回流到此 */
   infoMap?: Map<string, string>,
 ): Promise<unknown> {
+  if (method === 'browser') {
+    // java.startBrowser 的 fire-and-forget 通道：只登记「要打开浏览器」，不做渲染、不返回内容。
+    // 与 L1 的 makeJavaStub.startBrowser 同语义（Legado startActivity）。
+    return '';
+  }
   if (method === 'convert') {
     const a = (args ?? {}) as { dir?: string; text?: string };
     const text = String(a.text ?? '');
@@ -1733,8 +1752,9 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     if (!cloneable) return l1(code, bindings);
     const rpc = (method: string, args: unknown) => {
       // worker 里的 java.startBrowser/startBrowserAwait/webView 会走 render RPC —— 在这里
-      // 补记录「脚本要求打开浏览器」（L1 路径由 makeJavaStub 的 hooks 直接记录）
-      if (method === 'render' || method === 'renderSource') {
+      // 补记录「脚本要求打开浏览器」（L1 路径由 makeJavaStub 的 hooks 直接记录）。
+      // 'browser' 是 startBrowser 的 **fire-and-forget** 通道（Legado startActivity 语义）：只记录，不渲染。
+      if (method === 'render' || method === 'renderSource' || method === 'browser') {
         const u = (args as { url?: string } | undefined)?.url;
         if (u) opts.onBrowserOpen?.(u);
       }

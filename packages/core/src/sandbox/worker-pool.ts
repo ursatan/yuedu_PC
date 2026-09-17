@@ -112,6 +112,23 @@ function rpc(method, args) {
 }
 
 /**
+ * 不等待回包的 RPC（fire-and-forget）：只把请求发给宿主，立刻返回。
+ *
+ * 为什么需要它：Legado 的 java.startBrowser 是 startActivity 语义（发射即返回，见
+ * SourceVerificationHelp.kt:348-373）。若用上面的同步 rpc 去等一次渲染，worker 会
+ * 一直阻塞到渲染完成，把宿主 10s 的 JS 预算吃光，最后报 JS_TIMEOUT
+ * （实测：麻豆传媒AI 正文规则 java.startBrowser(url,'') ）。
+ * 失败不抛（fire-and-forget 语义：打开浏览器失败不该打挂整条规则）。
+ */
+function rpcNoWait(method, args) {
+  try {
+    parentPort.postMessage({ kind: 'rpc', noReply: true, method, args });
+  } catch (e) {
+    /* 参数不可克隆 / 通道关闭 —— 忽略 */
+  }
+}
+
+/**
  * org.jsoup 仿真（worker 版）。
  *
  * Legado 源高频写法：org.jsoup.Jsoup.parse(java.ajax(url)).select(sel)...
@@ -453,7 +470,9 @@ async function handle(msg) {
       // webView / startBrowserAwait：回宿主 render 通道（有 WebViewProvider 时真渲染，否则静态抓取）
       webView: (url) => { const r = rpc('render', { url: String(url) }); return strResponse(r.body, r.headers || {}, r.code || 0, { url: String(url), method: 'GET', body: '', headers: {} }); },
       startBrowserAwait: (url) => { const r = rpc('render', { url: String(url) }); return strResponse(r.body, r.headers || {}, r.code || 0, { url: String(url), method: 'GET', body: '', headers: {} }); },
-      startBrowser: (url) => { const r = rpc('render', { url: String(url) }); return strResponse(r.body, r.headers || {}, r.code || 0, { url: String(url), method: 'GET', body: '', headers: {} }); },
+      // Legado startBrowser 是 fire-and-forget（startActivity 后立即返回，不等待页面）——
+      // 必须用 rpcNoWait：用同步 rpc 去等渲染会把 10s JS 预算吃光（实测麻豆传媒AI 正文）。
+      startBrowser: (url) => { rpcNoWait('browser', { url: String(url) }); return ''; },
       // java.webViewGetSource(html?, url?, js?, sourceRegex)（JsExtensions.kt:261-289）
       // → 宿主 renderSource 通道：渲染 + js 注入（CDP 层）+ sourceRegex 取资源 URL
       webViewGetSource: (html, url, js, sourceRegex) => {
@@ -862,7 +881,28 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
             worker.off('exit', onExit);
           };
 
-          const timer = setTimeout(() => {
+          /**
+           * 硬超时 = **纯计算预算**，而不是墙上时钟。
+           *
+           * 为什么必须这样：Legado 用 Rhino 跑脚本，**没有 CPU 上限**；源脚本里
+           * `java.ajax` / 渲染（`startBrowserAwait`）是**正常且可能很慢**的一步
+           * （语料：startBrowserAwait 66 次 / 18 源，分布在 ruleSearch/ruleToc/ruleBookInfo…）。
+           * 若把宿主 RPC 的等待时间算进 10s 预算，「站点慢」就会被误报成
+           * `JS_TIMEOUT`（实测：麻豆传媒AI 正文、武芊漫画（优+）详情）。
+           *
+           * 我们的超时存在的**唯一目的**是打断死循环 —— 而死循环永远不会发起 RPC
+           * （worker 是单线程同步执行的），所以「RPC 在飞时暂停计时」既保住这个目的，
+           * 又不会把网络等待算成 CPU 时间。
+           */
+          let deadline = Date.now() + timeoutMs;
+          let pausedAt = 0;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const armTimer = () => {
+            if (timer) clearTimeout(timer);
+            if (pausedAt) return; // 宿主工作中：暂停
+            timer = setTimeout(onBudgetExhausted, Math.max(0, deadline - Date.now()));
+          };
+          const onBudgetExhausted = () => {
             if (settled) return;
             settled = true;
             cleanup();
@@ -872,25 +912,46 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
                 engine: 'sandbox',
                 sourceId: '-',
                 rule: evalOpts.code.slice(0, 60),
-                input: { timeoutMs },
+                input: { timeoutMs, note: '纯计算超时（宿主 RPC 等待时间已扣除）' },
                 trace: [],
                 retryable: false,
               }),
             );
-          }, timeoutMs);
+          };
+          const beginHostWork = () => {
+            if (settled || pausedAt) return;
+            pausedAt = Date.now();
+            if (timer) clearTimeout(timer);
+          };
+          const endHostWork = () => {
+            if (settled || !pausedAt) return;
+            deadline += Date.now() - pausedAt; // 把宿主耗时「还」给预算
+            pausedAt = 0;
+            armTimer();
+          };
+          armTimer();
 
-          const onMessage = (m: { id?: string; callId?: string; kind?: string; ok?: boolean; value?: unknown; error?: string; method?: string; args?: unknown }) => {
+          const onMessage = (m: { id?: string; callId?: string; kind?: string; ok?: boolean; value?: unknown; error?: string; method?: string; args?: unknown; noReply?: boolean }) => {
             // worker 的 RPC 请求：宿主异步执行后回帖（不占用 eval 结果通道）
             if (m.kind === 'rpc') {
               const callId = Number(m.callId);
               const handler = evalOpts.rpc;
               if (!handler) {
-                sabReply(pw!, callId, { ok: false, error: 'no rpc handler on host' });
+                if (!m.noReply) sabReply(pw!, callId, { ok: false, error: 'no rpc handler on host' });
                 return;
               }
+              // fire-and-forget（java.startBrowser 等）：执行但不回包、不占用 JS 预算
+              if (m.noReply) {
+                void Promise.resolve()
+                  .then(() => handler(m.method as string, m.args))
+                  .catch(() => undefined);
+                return;
+              }
+              beginHostWork();
               handler(m.method as string, m.args)
                 .then((value) => sabReply(pw!, callId, { ok: true, value }))
-                .catch((err: unknown) => sabReply(pw!, callId, { ok: false, error: String(err instanceof Error ? err.message : err) }));
+                .catch((err: unknown) => sabReply(pw!, callId, { ok: false, error: String(err instanceof Error ? err.message : err) }))
+                .finally(() => endHostWork());
               return;
             }
             const mm = m as { id: string; ok: boolean; value?: unknown; error?: string };
