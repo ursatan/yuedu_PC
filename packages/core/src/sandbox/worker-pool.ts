@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 import { EngineError } from '../contract/error';
 import type { JsSandboxPool } from '../contract/engine';
 import { URL_PREP_SOURCE } from '../net/url-prep';
+import { JSON_MAP_METHODS_SOURCE, JSON_MAP_BINDING_KEYS } from '../selector/json-map';
 import { recordBlock } from '../diag/block-stats';
 
 /**
@@ -38,6 +39,11 @@ const { createHash, createHmac, createCipheriv, createDecipheriv } = require('no
 
 // —— URL 构造（Legado AnalyzeUrl 等价）——与宿主 L1 共用同一份源码 ——
 ${URL_PREP_SOURCE}
+
+// —— JSON 绑定的 Java Map/List 方法（与宿主 attachJsonMapMethods 共用同一份源码）——
+//    非枚举属性不会随 structuredClone 过来，所以必须在 worker 里再挂一次。
+${JSON_MAP_METHODS_SOURCE}
+const __YUEDU_JSON_MAP_KEYS = ${JSON.stringify([...JSON_MAP_BINDING_KEYS])};
 
 function httpRpcSpec(raw, fallback) {
   const p = __yueduPrepareUrl(String(raw == null ? '' : raw));
@@ -325,6 +331,12 @@ function __yueduPrepareBindings(b) {
           : undefined;
       },
     });
+  }
+  // JSON 内容绑定补 Java Map/List 方法（与宿主 attachJsonMapMethods **同一份注入源码**）。
+  // 宿主侧的 Map 方法是非枚举的 → structuredClone 不会带过来 → 这里必须再挂一次，
+  // 否则同一个 kind 规则在 L1 能跑、进 worker 就报 result.get is not a function。
+  for (const k of __YUEDU_JSON_MAP_KEYS) {
+    if (out[k] !== undefined && out[k] !== null) out[k] = __yueduAttachJsonMap(out[k]);
   }
   return out;
 }

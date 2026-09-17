@@ -1509,13 +1509,39 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     }
 
     let tplUrl = rawUrl.trim();
-    // resolveUrl 的 new URL() 会把 { } " 编码成 %7B %7D %22 —— 先还原，否则 ,{options} 尾巴识别不到
-    if (/%7B|%7D|%22/i.test(tplUrl)) {
-      tplUrl = tplUrl.replace(/%7B/gi, '{').replace(/%7D/gi, '}').replace(/%22/g, '"');
-    }
+    // `,{options}` 尾巴：先按 Legado 语义用 `lastIndexOf(',{')` 定位（**不要在整串上做正则**——
+    // 规则产出的 URL 可能含 `{`，贪心匹配会把尾巴切错）。
+    // ⚠️ **尾巴可能被百分号编码**（源规则求值 → URL 处理链路会编码 `{` `"` 空格等）：
+    // 实测点众阅读的 bookUrl 尾巴 = `%7B%22method%22:%20%22post%22,%20body:%20%22c404…%22%7D`。
+    // 旧实现只还原 `%7B/%7D/%22`，`%20` 残留 → 宽松解析把键值切成 `%20body` / `%20"post"`
+    // → `reqOpts['method']` 取不到 POST → **请求静默退化成 GET** → 站点 405、详情/目录全空。
+    // 所以：定位到尾巴后**整体 decodeURIComponent** 再解析（Legado 收到的尾巴本就是原始 JSON）。
     let reqOpts: Record<string, unknown> | undefined;
+    const cutTail = (s: string): { head: string; tail?: string } => {
+      const i = s.lastIndexOf(',{');
+      return i < 0 ? { head: s } : { head: s.slice(0, i), tail: s.slice(i + 1) };
+    };
+    let cut = cutTail(tplUrl);
+    if (!cut.tail && /%7B/i.test(tplUrl)) {
+      // 编码形态下 `,{` 不存在 → 粗还原后再定位
+      const loose = tplUrl.replace(/%7B/gi, '{').replace(/%7D/gi, '}').replace(/%22/g, '"');
+      cut = cutTail(loose);
+    }
+    if (cut.tail) {
+      tplUrl = cut.head.trim();
+      let optStr = cut.tail;
+      if (/%[0-9A-Fa-f]{2}/.test(optStr)) {
+        try {
+          optStr = decodeURIComponent(optStr);
+        } catch {
+          /* 非法转义保持原样，交给宽松解析 */
+        }
+      }
+      reqOpts = parseOptionsTolerant(optStr);
+    }
+    // 兼容旧形态：`@js:` 构造的 URL 也允许带尾巴（上一段已切走时这里不再命中）
     const optM = /^(.*),(\s*\{[\w\W]*\})\s*$/.exec(tplUrl);
-    if (optM && !/^@js:/.test(tplUrl)) {
+    if (!reqOpts && optM && !/^@js:/.test(tplUrl)) {
       tplUrl = (optM[1] ?? '').trim();
       reqOpts = parseOptionsTolerant(optM[2] as string);
     }

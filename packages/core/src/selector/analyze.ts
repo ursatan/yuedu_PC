@@ -15,6 +15,7 @@ import { cssGetString, cssGetElements } from './css';
 import { xpathGetString, xpathGetElements } from './xpath';
 import { jsonGetString, jsonGetList } from './jsonpath';
 import { regexGetString, regexGetElements, compileKotlinRegex } from './regex';
+import { attachJsonMapMethods } from './json-map';
 import { parseHtml } from '../dom';
 
 function isNode(v: unknown): v is Node {
@@ -115,13 +116,18 @@ function bridgeDom(v: unknown): unknown {
   if (typeof raw === 'string') return strWithJsoup(raw);
   const val =
     Array.isArray(raw) && !raw.some((x) => isNode(x))
-      ? (raw as unknown[]).map((x) => parseHtml(String(x ?? '')).root)
+      ? (raw as unknown[]).every((x) => typeof x === 'string')
+        ? (raw as unknown[]).map((x) => parseHtml(String(x ?? '')).root)
+        : raw // 元素是对象？（JSON 数组）→ 保留数组，走下面的 Map/List 方法
       : raw;
   const nodes = Array.isArray(val) ? val.filter((x) => isNode(x)) : isNode(val) ? [val as Element] : [];
   if (nodes.length === 0) {
     // 空列表同样桥接（Legado 空 Elements 仍可 .toArray()/.size()——源脚本依赖方法存在）
-    if (Array.isArray(val)) return bridgeList([]);
-    return v;
+    if (Array.isArray(val)) return attachJsonMapMethods(bridgeList([]));
+    // 普通对象（JSON 内容）：Legado 的 result 是 GSON LinkedTreeMap，源脚本会用
+    // `result.get("k")` / `size()` / `keySet()` 等 **Java Map API**（实测点众阅读 kind 规则）
+    // → 挂非枚举的 Map 方法；worker 侧用同一份注入源码再挂一次。
+    return attachJsonMapMethods(v);
   }
   return bridgeList(nodes as Element[]);
 }

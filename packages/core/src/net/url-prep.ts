@@ -103,10 +103,19 @@ function __yueduPrepareUrl(raw) {
   }
   // ③ ,{options} 尾巴（首个「逗号后紧跟 {」处切分，与 Legado paramPattern 一致）
   var out = { url: s, option: null };
-  var m = /\s*,\s*(?=\{)/.exec(s);
+  // 尾巴可能被**百分号编码**（源规则求值链路会编码 { " 空格）→ 先粗还原再切分，
+  // 否则尾巴切不出来（整段当成 URL）或键值被污染成 %20body 之类（选项静默失效）。
+  var probe = s;
+  if (/%7B/i.test(probe)) {
+    probe = probe.replace(/%7B/gi, '{').replace(/%7D/gi, '}').replace(/%22/g, '"').replace(/%20/g, ' ');
+  }
+  var m = /\s*,\s*(?=\{)/.exec(probe);
   if (m) {
-    out.url = s.slice(0, m.index);
-    var optStr = s.slice(m.index + m[0].length);
+    out.url = probe.slice(0, m.index);
+    var optStr = probe.slice(m.index + m[0].length);
+    if (/%[0-9A-Fa-f]{2}/.test(optStr)) {
+      try { optStr = decodeURIComponent(optStr); } catch (e0) { /* 非法转义保持原样 */ }
+    }
     try {
       out.option = JSON.parse(optStr);
     } catch (e) {
