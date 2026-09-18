@@ -15,6 +15,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, JAVA_BRIDGE_RE } from './java-bridge'; // #77 Java 类桥
 // opencc-js：简繁转换（pnpm hoist 到根 node_modules，运行时 require 即可——装不上时降级为原文）
 let OpenCC: any = null;
 try { OpenCC = require('opencc-js'); } catch { /* 降级 */ }
@@ -471,7 +472,7 @@ function makeJavaStub(
     base64Encode: (s: string) => Buffer.from(String(s), 'utf-8').toString('base64'),
     base64Decode: (s: string) => Buffer.from(String(s), 'base64').toString('utf-8'),
     base64DecodeToByteArray: (s: string) => new Uint8Array(Buffer.from(String(s), 'base64')),
-    hexDecodeToString: (s: string) => Buffer.from(String(s), 'hex').toString('utf-8'),
+    hexDecodeToString: (s: string) => Buffer.from(hexStrict(String(s)), 'hex').toString('utf-8'),
     hexEncodeToString: (s: string) => Buffer.from(String(s), 'utf-8').toString('hex'),
     md5Encode: (s: string) => createHash('md5').update(String(s)).digest('hex'),
     sha1Encode: (s: string) => createHash('sha1').update(String(s)).digest('hex'),
@@ -521,11 +522,43 @@ function makeJavaStub(
       if (a.length >= 2 || /^https?:\/\//i.test(String(a[0] ?? ''))) {
         return syncHttpSpec(a[0], { headers: a[1] as Record<string, unknown> }, hooks.baseHeaders, hooks.sync);
       }
-      return (variables.get(String(a[0])) as string | undefined) ?? '';
+      const key = String(a[0]);
+      const direct = variables.get(key);
+      if (direct != null && String(direct) !== '') return String(direct);
+      // 回落到「按源持久变量」（Legado `get` 链的 `source.get(key)` 一级）：
+      // 七猫官方/聚合类源把 headers/bid 在**上一个动作**里 put，本动作 get —— 两个 HTTP 请求
+      // 各有自己的 variables 实例，不回落就必然读到空串。
+      try {
+        const raw = variables.get('sourceVariable');
+        if (typeof raw === 'string' && raw) {
+          const v = (JSON.parse(raw) as Record<string, unknown>)[key];
+          if (v != null && String(v) !== '') return String(v);
+        }
+      } catch {
+        /* 源变量不是合法 JSON（源脚本自己写的）→ 按未命中处理 */
+      }
+      return '';
     },
-    // 变量存取（Legado java.put/get → 章节变量作用域）
+    /**
+     * 变量存取（Legado `AnalyzeRule.put` → chapter/book/ruleData/**source** 变量链）。
+     *
+     * ⚠️ Legado 这条链是**跨阶段可读**的（`ruleBookInfo` 里 put 的键，`ruleContent` 阶段照样 get 到），
+     * 而我们是无状态服务：每次 HTTP 动作新建一个 `variables`（hub），只写本地那一份就是
+     * 「跨阶段必丢」。所以写本地之外，还要经 `javaExtra.putVariable`（引擎注入 → 按源持久化，
+     * 与 `@put:{k:v}` 同一落点，实测七猫官方 toc 阶段 put headers → content 阶段 get 得到）。
+     */
     put: (k: string, v: unknown) => {
-      variables.set(k, String(v));
+      const key = String(k);
+      const val = String(v);
+      variables.set(key, val);
+      const persist = hooks.javaExtra?.['putVariable'];
+      if (typeof persist === 'function') {
+        try {
+          (persist as (k: string, v: string) => void)(key, val);
+        } catch {
+          /* 持久化失败不影响脚本继续（值已在本请求内生效） */
+        }
+      }
       return v;
     },
     // 读 Cookie（Legado JsExtensions.kt:449-462 java.getCookie(tag, key?) → CookieStore）
@@ -639,6 +672,31 @@ function makeJavaStub(
       return () => '';
     },
   });
+}
+
+/**
+ * 严格 hex 解码（对齐 hutool `HexUtil.decodeHexStr` / `Base16Codec.decode`，Legado
+ * `java.hexDecodeToString` / `hexDecodeToByteArray` 的实现）：
+ *   · 空串 → 原样返回（hutool `StrUtil.isEmpty` 早返回）；
+ *   · 先去空白（hutool `StrUtil.cleanBlank`）；
+ *   · 奇数长度**前面补 0**凑偶（hutool 同款）；
+ *   · 出现非 hex 字符 → **抛错**（hutool `toDigit` 抛
+ *     `Illegal hexadecimal character {} at index {}`）。
+ *
+ * 为什么必须严格：Node 的 `Buffer.from(s,'hex')` 遇非法字符**静默截断**——七猫官方正文
+ * 传进来的是 `"630355/90f43448…"`（含 `/`），旧实现安静地解出 3 个字节，规则随后拿它当
+ * chapterId 去请求 → 站点「参数错误」→ 最终表现为 `Cannot read properties of undefined
+ * (reading 'data')`。整条链路没有一个环节报错，排查成本极高（静默错值）。
+ */
+function hexStrict(s: string): string {
+  const cleaned = String(s ?? '').replace(/\s+/g, '');
+  if (!cleaned) return '';
+  const padded = cleaned.length % 2 ? `0${cleaned}` : cleaned;
+  if (!/^[0-9a-fA-F]+$/.test(padded)) {
+    const bad = padded.search(/[^0-9a-fA-F]/);
+    throw new Error(`Illegal hexadecimal character ${JSON.stringify(padded[bad])} at index ${bad}`);
+  }
+  return padded;
 }
 
 /** java.timeFormat 的时间格式化（支持 yyyy/MM/dd/HH/mm/ss 词元） */
@@ -1092,7 +1150,8 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       page: undefined,
       key: undefined,
       // Rhino Java 桥桩：源脚本可能引用 Packages.xxx
-      Packages: makePackagesStub(), // Rhino Java 包访问（Packages.java.util.ArrayList 等）
+      Packages: javaPackages, // Rhino Java 类桥（#77：String.getBytes/javax.crypto/Arrays/Thread…）
+      JavaImporter: javaImporterCtor, // with(importer){ 裸类名 } 语义（七猫官方/茄子/星空）
       // URL(...) 函数式调用 shim（Rhino 允许无 new 调用构造器；返回真 URL 实例，instanceof 仍成立）
       URL: Object.assign(function (u: unknown) { return new URL(String(u)); }, { prototype: URL.prototype }),
       // Rhino 默认全局可见的 Java 顶层包名（源脚本直接写 org.jsoup.xxx / com.xxx 等）
@@ -1177,80 +1236,10 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
 }
 
 /** Rhino `Packages` 命名空间桩：Packages.java.util.ArrayList 等可 new 使用（列表/映射语义） */
-function makePackagesStub(): Record<string, unknown> {
-  class ArrayList {
-    private a: unknown[] = [];
-    add(x: unknown): boolean { this.a.push(x); return true; }
-    push(x: unknown): void { this.a.push(x); }
-    size(): number { return this.a.length; }
-    get(i: number): unknown { return this.a[i]; }
-    isEmpty(): boolean { return this.a.length === 0; }
-    toArray(): unknown[] { return this.a.slice(); }
-    clear(): void { this.a = []; }
-    toString(): string { return String(this.a); }
-  }
-  class HashMap {
-    private m = new Map<string, unknown>();
-    put(k: unknown, v: unknown): unknown { const p = this.m.get(String(k)); this.m.set(String(k), v); return p; }
-    get(k: unknown): unknown { return this.m.get(String(k)); }
-    containsKey(k: unknown): boolean { return this.m.has(String(k)); }
-    remove(k: unknown): unknown { const p = this.m.get(String(k)); this.m.delete(String(k)); return p; }
-    size(): number { return this.m.size; }
-    isEmpty(): boolean { return this.m.size === 0; }
-    keySet(): string[] { return [...this.m.keys()]; }
-  }
-  const javaNs: Record<string, unknown> = {
-    util: {
-      ArrayList,
-      HashMap,
-      List: ArrayList,
-      Map: HashMap,
-      Arrays: { asList: (a: unknown) => (Array.isArray(a) ? a : [a]), toString: (a: unknown) => String(a) },
-      UUID: { randomUUID: () => (globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)) },
-      Base64: {
-        getEncoder: () => ({ encodeToString: (s: unknown) => Buffer.from(String(s ?? ''), 'utf-8').toString('base64') }),
-        getDecoder: () => ({ decode: (s: unknown) => Buffer.from(String(s ?? ''), 'base64').toString('utf-8') }),
-      },
-    },
-    lang: {
-      // new Packages.java.lang.String(bytes, 'UTF-8') → String 包装（String(new ...) 可还原文本）
-      String: function JString(a?: unknown, b?: unknown) {
-        void b;
-        const bytes = Buffer.isBuffer(a) || a instanceof Uint8Array ? Buffer.from(a as Uint8Array) : Buffer.from(String(a ?? ''), 'base64');
-        return new String(bytes.toString('utf-8'));
-      },
-      Integer: { parseInt: (s: unknown) => parseInt(String(s), 10) || 0 },
-    },
-  };
-  // Android API 仿真（音频源常见：Packages.android.util.Base64.decode(b64, flags)）
-  const androidNs: Record<string, unknown> = {
-    util: {
-      Base64: {
-        decode: (input: unknown, _flags?: unknown) => Buffer.from(String(input ?? ''), 'base64'), // 返回 byte[]（Uint8Array）
-        encode: (input: unknown, _flags?: unknown) => Buffer.from(String(input ?? '')).toString('base64'),
-        encodeToString: (input: unknown, _flags?: unknown) => Buffer.from(String(input ?? '')).toString('base64'),
-        NO_WRAP: 2,
-        DEFAULT: 0,
-      },
-    },
-  };
-  // 任意深度下钻：Packages.xxx.yyy.zzz 都可访问（未实现项返回可继续下钻的空桩，不炸规则）
-  const nest = (): unknown =>
-    new Proxy(function () { return ''; } as unknown as Record<string, unknown>, {
-      get: (_t, prop: string) => (prop === 'prototype' ? undefined : nest()),
-      apply: () => '',
-    });
-  // Legado 源里的 `new Packages.io.legado.app.help.http.StrResponse(url, body)`（loginCheckJs 高频：
-  // 「点众阅读」「聚合书库」用它重建解密后的响应）。Rhino 允许无 new 调用 Java 构造器 → 普通函数即可。
-  const StrResponseCtor = function StrResponse(u?: unknown, b?: unknown, c?: unknown) {
-    return makeStrResponse(String(u ?? ''), b == null ? '' : String(b), typeof c === 'number' ? c : 200);
-  };
-  const legadoHttpNs = { StrResponse: StrResponseCtor, StrResponseKt: StrResponseCtor };
-  const ioNs: Record<string, unknown> = { legado: { app: { help: { http: legadoHttpNs } } } };
-  return new Proxy({ java: javaNs, android: androidNs, io: ioNs } as Record<string, unknown>, {
-    get: (t, prop: string) => (prop in t ? t[prop] : nest()),
-  });
-}
+/** Java 类桥（#77）：单一实例，L1 全局与 attachExtendedJavaApi 共用同一份（防两处漂移） */
+const javaPackages = makeJavaPackages();
+const javaImporterCtor = makeJavaImporterCtor();
+wireStrResponseFactory(makeStrResponse);
 
 // ---- 自引用桥（base 字面量内不可引用 base，字面量完成后补挂） ----
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
@@ -1320,7 +1309,8 @@ function attachExtendedJavaApi(
   };
   base.getUserAgent = () => DEFAULT_UA;
   // —— Rhino Java 包访问：Packages.java.util.ArrayList / HashMap 等（源脚本直接 new 使用）——
-  base.Packages = makePackagesStub();
+  base.Packages = javaPackages;
+  base.JavaImporter = javaImporterCtor;
   // —— java.util（Legado 源常用 java.util.Base64 / UUID 等 Rhino 原生包访问）——
   const b64 = {
     encode: (s: unknown) => Buffer.from(String(s ?? ''), 'utf-8').toString('base64'),
@@ -1387,10 +1377,7 @@ function attachExtendedJavaApi(
     try { return Buffer.from(b as Buffer).toString((charset as BufferEncoding) || 'utf-8'); }
     catch { return ''; }
   };
-  base.hexDecodeToByteArray = (hex: unknown) => {
-    try { return Buffer.from(String(hex), 'hex'); }
-    catch { return Buffer.alloc(0); }
-  };
+  base.hexDecodeToByteArray = (hex: unknown) => Buffer.from(hexStrict(String(hex)), 'hex');
   // —— 摘要（Legado DigestUtil.digester(algorithm).digestHex）——
   base.digestHex = (data: unknown, algorithm: unknown) => {
     try { return createHash(String(algorithm).toLowerCase()).update(String(data)).digest('hex'); }
@@ -1681,6 +1668,10 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     /(?:\$|result|src|nextChapterUrl)\s*\.\s*(?:toArray|select|attr|html|outerHTML|outerHtml|innerHTML|text|first|last|children|size|getElements|getElement|getStringList|setContent)\s*\(/;
   return (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
     const src = bindings ?? {};
+    // Java 类桥（JavaImporter / Packages.）：**lib + code 一起判** —— 四合一/聚合类源把
+    // `JavaImporter`、`Packages.javax.crypto.*` 写在 jsLib，规则代码里只有 `qmXxx.call(this,…)`
+    // （语料 11 源桥在 jsLib、7 源代码里零字面量）。只看 code 会判漏 → 落 worker → 类桩缺失 → 静默失败。
+    if (JAVA_BRIDGE_RE.test(lib + code)) return l1(code, bindings);
     const hostDomBound = (['$', 'result', 'src'] as const).some((k) => {
       const v = src[k];
       return v != null && typeof v !== 'string';

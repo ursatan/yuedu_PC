@@ -122,7 +122,7 @@ const webRenderer = createLayeredRenderer({ bridgePort: () => renderBridgePort }
 console.log(`[yuedu] 渲染层：${webRenderer.layer()}`);
 
 const hub = new EngineHub({
-  timeoutMs: 30000,
+  timeoutMs: 60_000, // Legado callTimeout（HttpHelper.kt:62）
   // M4：worker 池沙箱 —— ctx.sandbox 的 JS 在独立线程执行，硬超时自动 terminate
   sandbox: createWorkerSandboxPool({ size: 4, defaultTimeoutMs: 10_000 }),
   webRenderer,

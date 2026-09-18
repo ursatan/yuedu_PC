@@ -129,7 +129,7 @@ export class EngineHub {
     this.sandbox = opts.sandbox ?? noopSandbox;
     this.webRenderer = opts.webRenderer;
     this.httpHeaders = opts.httpHeaders ?? {};
-    this.timeoutMs = opts.timeoutMs ?? 30000; // 慢站友好（12s 曾把可访问源误判网络失败）
+    this.timeoutMs = opts.timeoutMs ?? 60_000; // 对齐 Legado callTimeout=60s（HttpHelper.kt:62；30s 曾把慢站判死）
     this.httpFactory = opts.httpFactory ?? (() => createHttpClient(this.httpHeaders));
     this.storage = opts.storage ?? createMemoryKeyValueStore();
   }

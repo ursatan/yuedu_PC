@@ -16,7 +16,11 @@
  * ② 行动预算（`EngineHub.timeoutMs`）是**死字段**
  *    它只被写进 `ctx.signal`，而**没有任何地方消费 signal** → 一次行动可以无限跑；
  *    服务端因此无法在自己的预算内结束并如实报错。
- *    修法：`ctx.deadlineAt`（绝对截止时刻），每个请求超时 = min(25s, 剩余预算)。
+ *    修法：`ctx.deadlineAt`（绝对截止时刻），每个请求超时 = min(60s, 剩余预算)。
+ *
+ * ③ 单请求预算对齐 Legado：**callTimeout 60s**（`HttpHelper.kt:59-62`）
+ *    post3 基线实测：25s 上限太紧 —— retry 归零后慢站没有第二次窗口，
+ *    search 308→291、TIMEOUT 71→90，形态全是「25s 整点请求超时」。
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -125,11 +129,11 @@ test('② 行动预算：请求超时不得超过剩余预算（deadlineAt）', 
   assert.ok(t > 3_000 && t <= 4_000, `超时应压进剩余预算（约 4s），实际 ${t}ms`);
 });
 
-test('②b 无 deadlineAt 时用 25s 上限（慢站不误判为 NETWORK）', async () => {
+test('②b 无 deadlineAt 时用 60s 上限（Legado callTimeout，HttpHelper.kt:62）', async () => {
   const rule = makeSrc();
   const { ctx, reqs } = makeCtx({ respond: () => ({ ...DETAIL_OK, url: `${BASE}/api/6` }) });
   await new LegadoEngine().detail(rule, { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/api/6` }) }, ctx);
-  assert.equal(reqs[0]?.timeout, 25_000, `缺省应为 25s，实际 ${reqs[0]?.timeout}`);
+  assert.equal(reqs[0]?.timeout, 60_000, `缺省应为 60s（Legado callTimeout），实际 ${reqs[0]?.timeout}`);
 });
 
 test('②c 预算已用尽时保底 1s（不得算出 0/负数让请求必然失败）', async () => {
@@ -137,4 +141,45 @@ test('②c 预算已用尽时保底 1s（不得算出 0/负数让请求必然失
   const { ctx, reqs } = makeCtx({ respond: () => ({ ...DETAIL_OK, url: `${BASE}/api/7` }), deadlineAt: Date.now() - 10_000 });
   await new LegadoEngine().detail(rule, { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/api/7` }) }, ctx);
   assert.equal(reqs[0]?.timeout, 1_000, `应保底 1000ms，实际 ${reqs[0]?.timeout}`);
+});
+
+/**
+ * ②d 源选项 `timeout`（毫秒）→ Legado 落到 **readTimeout**（AnalyzeUrl.kt:268-271），
+ *    并派生 `callTimeout = max(60s, read×2)`（AnalyzeUrlNetworkOptions.kt:77-84）。
+ *    我们只有一个「整请求超时」（= callTimeout 语义），故取派生值。
+ *    语料 484 源用 0 处（潜在字段，#84）：既不能漏消费，也不能因它把默认预算改小。
+ */
+test('②d UrlOption.timeout=1500 → callTimeout 取派生值 max(60s, 1.5s×2) = 60s（不得缩到 3s）', async () => {
+  const rule = makeSrc();
+  const { ctx, reqs } = makeCtx({ respond: () => ({ ...DETAIL_OK, url: `${BASE}/api/8` }) });
+  await new LegadoEngine().detail(
+    rule,
+    { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/api/8,{"timeout":1500}` }) },
+    ctx,
+  );
+  assert.equal(reqs[0]?.timeout, 60_000, `派生下限是 60s，实际 ${reqs[0]?.timeout}`);
+});
+
+test('②e UrlOption.timeout=90000 → callTimeout = 90000×2 = 180s（显式放宽必须生效）', async () => {
+  const rule = makeSrc();
+  const { ctx, reqs } = makeCtx({ respond: () => ({ ...DETAIL_OK, url: `${BASE}/api/9` }) });
+  await new LegadoEngine().detail(
+    rule,
+    { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/api/9,{"timeout":90000}` }) },
+    ctx,
+  );
+  assert.equal(reqs[0]?.timeout, 180_000, `应为 read×2，实际 ${reqs[0]?.timeout}`);
+});
+
+test('②f 非法 timeout（0 / 负数 / 非数字）被忽略，回落 60s（parseRequestTimeoutMillis 只认 1..Int.MAX）', async () => {
+  for (const bad of ['0', '-5', '"abc"']) {
+    const rule = makeSrc();
+    const { ctx, reqs } = makeCtx({ respond: () => ({ ...DETAIL_OK, url: `${BASE}/api/10` }) });
+    await new LegadoEngine().detail(
+      rule,
+      { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/api/10,{"timeout":${bad}}` }) },
+      ctx,
+    );
+    assert.equal(reqs[0]?.timeout, 60_000, `timeout=${bad} 应被忽略 → 60s，实际 ${reqs[0]?.timeout}`);
+  }
 });

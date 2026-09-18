@@ -60,17 +60,31 @@ import type {
 
 const UA = 'Mozilla/5.0 (compatible; EngineHub/0.1)';
 
+/** 解析源选项 `timeout`（毫秒）。Legado `parseRequestTimeoutMillis`（AnalyzeUrlNetworkOptions.kt:12-23）：
+ *  接受数值/数字字符串，仅 `1..Int.MAX_VALUE` 有效，其余（0/负数/非数字）忽略。 */
+function toValidTimeoutMs(v: unknown): number | null {
+  if (v == null || v === '') return null;
+  const n = typeof v === 'number' ? v : Number(String(v).trim());
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > 2_147_483_647) return null;
+  return n;
+}
+
 /**
- * 单次请求超时 = min(25s 上限, 本次行动的剩余预算)。
+ * 单次请求超时（= OkHttp **callTimeout** 语义：整请求截止；core 用 AbortController 落地）。
  *
- * ① 25s 上限：慢站（老站/海外源）不被误判为 NETWORK（12s 曾把可访问源标成网络失败）。
- * ② 剩余预算：`ctx.deadlineAt`（由宿主按自己的行动预算给出）。**没有它，行动会远跑过预算** ——
- *    客户端先超时退出、服务端还在跑，于是既拿不到错误原因、也无法区分「站点慢」与「引擎挂住」
- *    （这正是 557 源基线里 68 处网络 TIMEOUT 呈现出的形态：耗时精确落在客户端预算边界上）。
- * ③ 下限 1s：避免「预算刚好用尽」时算出 0/负数，让请求变成必然失败。
+ * ① 缺省 60s：**Legado HttpHelper.kt:59-62** —— connect/write 15s、read 60s、callTimeout 60s。
+ *    post3 基线证明 25s 太紧：retry=0（Legado 语义）后没有第二次窗口，25~50s 的慢站从
+ *    「重试侥幸成功」变成硬失败（search 308→291、TIMEOUT 71→90）。60s 让慢站回到可成功区间。
+ * ② 源选项 `timeout`：Legado 把它落到 **readTimeout**（AnalyzeUrl.kt:268-271），
+ *    并派生 `callTimeout = max(60s, read×2)`（AnalyzeUrlNetworkOptions.kt:77-84 derivedCallTimeoutMillis）。
+ *    我们只有单一整请求超时 → 取派生后的 callTimeout。语料 484 源用 0 处，属潜在字段（#84）。
+ * ③ 剩余预算：`ctx.deadlineAt`（宿主行动预算的绝对截止）。没有它，行动会远跑过预算 ——
+ *    客户端先超时退出、服务端还在跑（post2 基线 68 处 TIMEOUT 落在客户端预算边界即此形态）。
+ * ④ 下限 1s：避免「预算刚好用尽」时算出 0/负数，让请求变成必然失败。
  */
-function requestTimeout(ctx: { deadlineAt?: number }): number {
-  const cap = 25_000;
+function requestTimeout(ctx: { deadlineAt?: number }, explicit?: unknown): number {
+  const fromSource = toValidTimeoutMs(explicit);
+  const cap = fromSource == null ? 60_000 : Math.max(60_000, fromSource * 2);
   if (!ctx.deadlineAt) return cap;
   return Math.max(1_000, Math.min(cap, ctx.deadlineAt - Date.now()));
 }
@@ -1649,14 +1663,27 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       const ck = ctx.cookies.header();
       if (ck && !Object.keys(headers).some((k) => k.toLowerCase() === 'cookie')) headers['Cookie'] = ck;
     }
+    // Legado `AnalyzeUrl.kt:443-445`：**URL 选项带 `type`** 时，响应体不是文本，
+    // 而是「原始字节的 hex 串」——
+    //     `if (type != null) return StrResponse(url, HexUtil.encodeHexStr(getByteArrayAwait()))`
+    // 且该分支在 WebView / executeStrRequest **之前**返回（有 type 就永不渲染、永不按 charset 解码）。
+    //
+    // 典型用法（七猫官方正文）：目录把章节页造成 `data:;base64,<cid/content_md5>,{"type":"qm"}`，
+    // 正文脚本 `java.hexDecodeToString(result)` 再把 hex 还原成 `<cid>/<content_md5>` 去取密文。
+    // 不实现这条，`hexDecodeToString` 收到的就是明文（含 `/`）→ hutool decodeHex 抛
+    // `Illegal hexadecimal character`（我们旧实现是 Node 的「遇非法字符截断」，更隐蔽）。
+    // 语料 17 源使用 URL 选项 `type`（qm/qtqd/jjwx/ywc/gycatalog…）。
+    const typeOptRaw = reqOpts?.['type'];
+    const bodyAsHex = typeOptRaw != null && String(typeOptRaw).trim() !== '';
     const httpOpts = {
       headers,
       method: (optMethod === 'POST' ? 'POST' : 'GET') as 'GET' | 'POST',
       ...(optBody !== undefined ? { body: optBody } : {}),
       ...(reqCharset ? { charset: reqCharset } : {}),
-      // 25s 上限（慢站不被误判为 NETWORK：12s 曾把可访问源标成网络失败），
+      ...(bodyAsHex ? { responseType: 'arraybuffer' as const } : {}),
+      // 60s 上限（Legado callTimeout，HttpHelper.kt:62）+ 源选项 timeout 派生值，
       // 且**不得超过本次行动的剩余预算** —— 否则客户端先超时、服务端还在跑（见 EngineContext.deadlineAt）
-      timeout: requestTimeout(ctx),
+      timeout: requestTimeout(ctx, reqOpts?.['timeout']),
     };
     let resp: HttpResponse;
     // WebView 分支（对齐 AnalyzeUrl.kt:255-500）：
@@ -1677,7 +1704,8 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     // 即**全部源都应走默认 0 次**。
     const retryTimes = Math.max(0, Math.trunc(Number(reqOpts?.['retry'] ?? 0) || 0));
     for (let attempt = 0; ; attempt++) {
-      if (wantWebView && ctx.webRenderer) {
+      // 有 `type` → 走「字节 → hex」通道，Legado 里此分支先于 WebView 返回（不做渲染）
+      if (!bodyAsHex && wantWebView && ctx.webRenderer) {
         const html = await ctx.webRenderer(url, webJs ? { js: webJs } : undefined);
         resp = { status: html ? 200 : 0, headers: {}, body: html, url };
       } else {
@@ -1686,6 +1714,10 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       harvestCookies(ctx, resp);
       const ok = resp.status >= 200 && resp.status < 400;
       if (ok || attempt >= retryTimes) break;
+    }
+    // `type` 分支的正文：原始字节的 hex 串（Legado `HexUtil.encodeHexStr(bytes)`）
+    if (bodyAsHex && typeof resp.body !== 'string') {
+      resp = { ...resp, body: Buffer.from(resp.body as ArrayBuffer).toString('hex') };
     }
     // Legado WebBook：每个请求出口都跑 loginCheckJs（「检测书源是否已登录」）
     resp = await this.applyLoginCheck(ctx, env, rule, resp, url);

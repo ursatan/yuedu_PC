@@ -130,7 +130,7 @@ function errClass(d) {
   return null;
 }
 
-async function api(body, ms = 30_000) {
+async function api(body, ms = 70_000) {
   try {
     const r = await fetch(`${BASE}/api/run`, {
       method: 'POST',
@@ -149,7 +149,7 @@ async function probe(src) {
   const rec = { id: src.id, name: src.name, search: null, detail: null, toc: null, content: null };
   const t0 = Date.now();
   const kw = KW.get(src.id) ?? '剑';
-  const s = await api({ sourceId: src.id, action: 'search', keyword: kw }, 40_000);
+  const s = await api({ sourceId: src.id, action: 'search', keyword: kw }, 75_000);
   const items = s?.items ?? [];
   rec.search = { ok: items.length > 0, n: items.length, ms: Date.now() - t0 };
   const ec = errClass(s);
@@ -161,7 +161,7 @@ async function probe(src) {
   }
 
   const t1 = Date.now();
-  const d = await api({ sourceId: src.id, action: 'detail', id: JSON.stringify(items[0].payload ?? {}) }, 45_000);
+  const d = await api({ sourceId: src.id, action: 'detail', id: JSON.stringify(items[0].payload ?? {}) }, 75_000);
   const chs = d?.chapters ?? [];
   rec.detail = { ok: !!d?.title, n: chs.length, ms: Date.now() - t1, title: clip(d?.title, 40) };
   const ec2 = errClass(d);
@@ -175,7 +175,7 @@ async function probe(src) {
   if (!rec.detail.ok) rec.toc.partial = true;
 
   const t2 = Date.now();
-  const c = await api({ sourceId: src.id, action: 'content', id: JSON.stringify(chs[0].payload ?? {}) }, 60_000);
+  const c = await api({ sourceId: src.id, action: 'content', id: JSON.stringify(chs[0].payload ?? {}) }, 75_000);
   const paras = c?.paragraphs ?? [];
   rec.content = { ok: paras.length > 0 || !!c?.media, n: paras.length, ms: Date.now() - t2, media: !!c?.media };
   const ec3 = errClass(c);
