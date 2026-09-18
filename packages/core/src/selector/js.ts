@@ -28,6 +28,7 @@ import { recordBlock } from '../diag/block-stats';
 import { parseHtml } from '../dom';
 import { syncRenderHtml } from '../net/render';
 import { prepareRequest } from '../net/url-prep';
+import { selectJsoup } from './jsoup-select';
 import type { JsEvaluator } from './types';
 import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY } from './types';
 
@@ -38,8 +39,9 @@ import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY,
  */
 export function jsoupSelect(html: string, selector: string): Array<{ outerHTML: string; innerHTML: string; text: string; attrs: Record<string, string> }> {
   const root = parseHtml(String(html ?? '')).root;
+  // jsoup 专有伪类（:eq/:contains/:matches…）由兼容层接管
   const els = selector && selector !== '*'
-    ? Array.from(root.querySelectorAll(selector))
+    ? selectJsoup(root, selector)
     : [root, ...Array.from(root.querySelectorAll('*'))];
   return els.map((e) => {
     const attrs: Record<string, string> = {};
@@ -1516,7 +1518,7 @@ async function hostRpc(
     if (a.op === 'remove') {
       try {
         const doc = parseHtml(String(a.html ?? ''));
-        for (const el of Array.from(doc.root.querySelectorAll(String(a.sel ?? '')))) el.remove();
+        for (const el of selectJsoup(doc.root, String(a.sel ?? ''))) el.remove();
         return (doc.root as unknown as { outerHTML?: string }).outerHTML ?? '';
       } catch {
         return String(a.html ?? '');

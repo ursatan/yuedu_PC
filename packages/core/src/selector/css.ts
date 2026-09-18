@@ -13,6 +13,7 @@
 
 import type { AnalyzeEnv } from './types';
 import { splitCombinator } from './rule-analyzer';
+import { matchesJsoup, selectJsoup } from './jsoup-select';
 
 // ---- 文本归一（对齐 Jsoup Element.text() 的 whitespace 归并） ----
 function normalizeWs(s: string): string {
@@ -175,8 +176,8 @@ function elementsSingle(temp: Element, rule: string): Element[] {
         elements = getElementsContainingOwnText(temp, rules[1] ?? '');
         break;
       default: {
-        elements = Array.from(temp.querySelectorAll(beforeRule));
-        if (typeof temp.matches === 'function' && temp.matches(beforeRule)) elements.unshift(temp);
+        elements = safeQSA(temp, beforeRule);
+        if (matchesJsoup(temp, beforeRule)) elements.unshift(temp);
       }
     }
   }
@@ -356,7 +357,9 @@ function quoteAttrValues(sel: string): string {
 /** jsdom 容错查询：非法选择器返回空（源可走 || 兜底规则），不炸整源 */
 function safeQSA(root: Element, sel: string): Element[] {
   try {
-    return Array.from(root.querySelectorAll(sel));
+    // jsoup 专有伪类（:eq/:gt/:lt/:contains/:matches/:has+文本）由兼容层接管——
+    // nwsapi 对 `:contains` 是**语法接受、恒不匹配**（静默空），必须自己算
+    return selectJsoup(root, sel);
   } catch {
     return [];
   }

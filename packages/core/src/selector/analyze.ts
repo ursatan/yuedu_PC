@@ -16,6 +16,7 @@ import { xpathGetString, xpathGetElements } from './xpath';
 import { jsonGetString, jsonGetList } from './jsonpath';
 import { regexGetString, regexGetElements, compileKotlinRegex } from './regex';
 import { attachJsonMapMethods } from './json-map';
+import { selectJsoupFrom } from './jsoup-select';
 import { parseHtml } from '../dom';
 
 function isNode(v: unknown): v is Node {
@@ -171,7 +172,8 @@ function attachJsoupMethods<T extends Record<string, unknown>>(target: T, els: E
       /* 只读属性（如 Element.tagName）跳过 */
     }
   };
-  const q = (sel: unknown): Element[] => els.flatMap((e) => Array.from(e.querySelectorAll(String(sel))));
+  // jsoup 专有伪类（:eq/:gt/:lt/:contains/:matches）由兼容层接管（nwsapi 对 :contains 恒不匹配）
+  const q = (sel: unknown): Element[] => selectJsoupFrom(els, String(sel));
   def('attr', (n: unknown) => els[0]?.getAttribute(String(n)) ?? '');
   def('text', () => els.map((e) => (e.textContent ?? '').trim()).join('\n'));
   def('eachText', () => els.map((e) => (e.textContent ?? '').trim()));

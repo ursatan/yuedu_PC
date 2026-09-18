@@ -1,0 +1,155 @@
+/**
+ * 回归锁：jsoup 选择器兼容层（`core/src/selector/jsoup-select.ts`）。
+ *
+ * 为什么必须有这层：Legado 的 CSS 规则是 **jsoup 语法**，而我们的 DOM 后端是 jsdom(nwsapi)。
+ * 对 jsoup 专有伪类，nwsapi 的反应是两种坏法：
+ *   · `:eq/:gt/:lt/:matches/:matchesOwn/:containsOwn` → 抛 `Unknown pseudo-class`（可见，尚可）；
+ *   · **`:contains(...)` → 语法接受、恒不匹配**（实测 `li:contains(苹果)` 返回 0 条且不报错）
+ *     → `:contains(下一页)` 这类规则**静默少内容**，最坏的一种。
+ *
+ * 语义全部照 jsoup 源码（见模块头注释的出处），测试里用**能区分「兄弟索引」与「匹配集下标」**的
+ * DOM 结构来锁死 `:eq/:gt/:lt` —— 这两种解释在多数源上结果相同，只有交错标签时才分叉。
+ */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { JSDOM } from 'jsdom';
+import { matchesJsoup, needsJsoupFilter, rewriteIndexPseudos, selectJsoup, selectJsoupFrom } from '../selector/jsoup-select';
+
+function root(html: string): Element {
+  return new JSDOM(`<body>${html}</body>`).window.document.body as unknown as Element;
+}
+const texts = (els: Element[]) => els.map((e) => (e.textContent ?? '').trim());
+/** 元素自有文本（仅直接子文本节点），用于 :containsOwn / :matchesOwn 断言 */
+const ownText = (el: Element) =>
+  Array.from(el.childNodes)
+    .filter((n) => n.nodeType === 3)
+    .map((n) => n.nodeValue ?? '')
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+// ---------------------------------------------------------------------------
+// :eq / :gt / :lt —— jsoup 语义 = elementSiblingIndex()（**不是**匹配结果集里的下标）
+// ---------------------------------------------------------------------------
+
+test(':eq(n) 以「父元素下的元素兄弟序号」为准（与「匹配集下标」分叉的判别用例）', () => {
+  // span 是兄弟 0；两个 p 分别是兄弟 1 / 2 → 元素兄弟序号 2 的 p 是**第二个** p？
+  // 不：p 们的序号是 1 和 2 → `p:eq(1)` 命中「序号=1」的那个 p（即第一个 p）
+  const r = root('<div><span>x</span><p>甲</p><p>乙</p></div>');
+  assert.deepEqual(texts(selectJsoup(r, 'div p:eq(1)')), ['甲'], '兄弟序号语义');
+  assert.deepEqual(texts(selectJsoup(r, 'div p:eq(2)')), ['乙']);
+  assert.deepEqual(texts(selectJsoup(r, 'div p:eq(0)')), [], '序号 0 是 span，不是 p');
+});
+
+test(':gt(n) / :lt(n) 同样是兄弟序号比较', () => {
+  const r = root('<dl><a>1</a><a>2</a><a>3</a><a>4</a><a>5</a></dl>');
+  assert.deepEqual(texts(selectJsoup(r, 'dl>a:gt(2)')), ['4', '5'], '序号 > 2');
+  assert.deepEqual(texts(selectJsoup(r, 'dl>a:lt(2)')), ['1', '2'], '序号 < 2');
+  assert.deepEqual(texts(selectJsoup(r, 'dl>a:gt(10)')), [], '越界为空（实测语料 #list dl>a:gt(10)）');
+});
+
+test('非数字索引按 jsoup 抛错（不静默返回空）', () => {
+  assert.throws(() => rewriteIndexPseudos('a:eq(x)'), /Index must be numeric/, 'jsoup: Index must be numeric');
+  assert.throws(() => rewriteIndexPseudos('a:eq(-1)'), /Index must be numeric/, '负数同样非法');
+});
+
+test(':eq 改写不碰属性选择器里的冒号', () => {
+  const out = rewriteIndexPseudos('a[href^="http:"]:eq(1)');
+  assert.equal(out, 'a[href^="http:"]:nth-child(2)', out);
+});
+
+// ---------------------------------------------------------------------------
+// :contains / :containsOwn —— 去空白折叠 + 双方小写（jsoup ContainsText）
+// ---------------------------------------------------------------------------
+
+test(':contains 大小写不敏感 + 空白折叠', () => {
+  const r = root('<li>苹果 Apple</li><li>香 蕉</li><li>橙子</li>');
+  assert.deepEqual(texts(selectJsoup(r, 'li:contains(apple)')), ['苹果 Apple'], '小写也要命中（jsoup 大小写不敏感）');
+  assert.deepEqual(texts(selectJsoup(r, 'li:contains(苹果)')), ['苹果 Apple']);
+  assert.deepEqual(texts(selectJsoup(r, 'li:contains(香 蕉)')), ['香 蕉'], '空白折叠（"香 蕉" 单空格）');
+});
+
+test(':contains 参数只做反斜杠 unescape、**不剥引号**（照 jsoup）', () => {
+  const r = root(`<li>字数 12</li><li>'字数' 带引号</li>`);
+  assert.deepEqual(texts(selectJsoup(r, "li:contains('字数')")), ["'字数' 带引号"], "jsoup 不剥引号 → 只命中真的含引号者");
+  assert.deepEqual(texts(selectJsoup(r, 'li:contains(字数)')), ['字数 12', "'字数' 带引号"]);
+});
+
+test(':containsOwn 只看自有文本，不含后代', () => {
+  const r = root('<div><p>子文本</p>父文本</div>');
+  const hit = selectJsoup(r, 'div:containsOwn(父文本)');
+  assert.equal(hit.length, 1, '自有文本命中');
+  assert.equal(ownText(hit[0] as Element), '父文本', 'own 文本不含后代');
+  assert.deepEqual(selectJsoup(r, 'div:containsOwn(子文本)'), [], '后代文本不算 own');
+  assert.equal(selectJsoup(r, 'div:contains(子文本)').length, 1, '而 :contains 看全文本，应命中');
+});
+
+// ---------------------------------------------------------------------------
+// :matches / :matchesOwn —— jsoup 用无标志 Pattern + find()（**区分大小写**）
+// ---------------------------------------------------------------------------
+
+test(':matches 区分大小写（jsoup Regex.compile 无 CASE_INSENSITIVE）', () => {
+  const r = root('<li>Apple</li><li>apple</li>');
+  assert.deepEqual(texts(selectJsoup(r, 'li:matches(A.pl)')), ['Apple'], '大写 A 只命中首项');
+  assert.deepEqual(texts(selectJsoup(r, 'li:matches((?i)apple)')), ['Apple', 'apple'], '源自带 (?i) 才忽略大小写');
+});
+
+test(':matchesOwn 只匹配自有文本', () => {
+  const r = root('<div><span>AAA</span>BBB</div>');
+  const hit = selectJsoup(r, 'div:matchesOwn(B+)');
+  assert.equal(hit.length, 1);
+  assert.equal(ownText(hit[0] as Element), 'BBB');
+  assert.deepEqual(selectJsoup(r, 'div:matchesOwn(A+)'), [], '后代文本不参与');
+});
+
+// ---------------------------------------------------------------------------
+// :has 嵌套文本伪类（语料 15 处，如 div:has(a:contains(下一页))）
+// ---------------------------------------------------------------------------
+
+test(':has 内部含 :contains 时由本层求值（nwsapi 对此恒空）', () => {
+  const r = root('<div id="a"><a>下一页</a></div><div id="b"><a>上一页</a></div>');
+  const hit = selectJsoup(r, 'div:has(a:contains(下一页))');
+  assert.equal(hit.length, 1);
+  assert.equal(hit[0]?.getAttribute('id'), 'a');
+});
+
+test(':has 内部只含标准 CSS 时交给 nwsapi（零改动零开销）', () => {
+  const r = root('<div id="a"><b>x</b></div><div id="b">y</div>');
+  const hit = selectJsoup(r, 'div:has(b)');
+  assert.equal(hit[0]?.getAttribute('id'), 'a');
+});
+
+// ---------------------------------------------------------------------------
+// 组合链 / 多根 / 等价性
+// ---------------------------------------------------------------------------
+
+test('组合链：后代 + 子 + 文本过滤混用', () => {
+  const r = root('<div id="list"><p>甲 目录</p><p>乙 目录</p><span>丙 目录</span></div>');
+  assert.deepEqual(texts(selectJsoup(r, '#list p:contains(目录)')), ['甲 目录', '乙 目录']);
+  assert.deepEqual(texts(selectJsoup(r, '#list > span:contains(丙)')), ['丙 目录']);
+});
+
+test('selectJsoupFrom：多根去重且保持顺序', () => {
+  const r = root('<div class="a"><p>x</p></div><div class="a"><p>x</p></div>');
+  const roots = Array.from(r.querySelectorAll('div.a'));
+  const out = selectJsoupFrom(roots, 'p:contains(x)');
+  assert.equal(out.length, 2, '两根各命中一次，不得重复计数');
+});
+
+test('无 jsoup 伪类时与 querySelectorAll 完全等价（不得引入行为变化）', () => {
+  const r = root('<ul class="u"><li>1</li><li>2</li></ul>');
+  for (const sel of ['.u li', 'ul > li:first-child', 'li:nth-child(2)', 'li:not(.x)']) {
+    const a = texts(selectJsoup(r, sel));
+    const b = texts(Array.from(r.querySelectorAll(sel)));
+    assert.deepEqual(a, b, `${sel} 必须等价`);
+    assert.equal(needsJsoupFilter(sel), false, `${sel} 不该走 JS 过滤路径`);
+  }
+});
+
+test('matchesJsoup：自身匹配也支持 jsoup 伪类（css.ts 补 self 用）', () => {
+  const r = root('<div class="c">甲</div>');
+  const el = r.querySelector('div.c') as Element;
+  assert.equal(matchesJsoup(el, 'div:contains(甲)'), true);
+  assert.equal(matchesJsoup(el, 'div:contains(乙)'), false);
+  assert.equal(matchesJsoup(el, 'span'), false);
+});
