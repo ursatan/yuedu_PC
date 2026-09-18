@@ -1622,6 +1622,28 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
               (await new AnalyzeRule(env).setContent(contentObj, env.baseUrl).getString(r, false)) ?? '';
       url = (await interpUrl(tplUrl, keyword, page, env, srcStub, contentObj, evalRuleForUrl)).trim();
     }
+    // URL 选项 `js`：**用它改写/构造 URL**（Legado `AnalyzeUrl.kt:274-278`）——
+    //     `option.getJs()?.let { jsStr -> evalJS(jsStr, url)?.toString()?.let { url = it } }`
+    // 绑定面照 `AnalyzeUrl.evalJS`（`:377-394`）：`result` = 当前 URL（源里常见 `'...+result+'...`），
+    // 外加 baseUrl / key / page / source / book / java（由 AnalyzeRule 统一提供）。
+    //
+    // ⚠️ 语义细节：**返回 null/undefined 时 URL 必须保持原样** —— 语料里大量 `js` 是纯副作用脚本
+    // （`java.toast('正在加载详情页…')` 大美书网/猫眼看书），它们不返回 URL；
+    // 旧实现直接忽略 `js` 选项，等于「用 JS 构造 URL」的源（晋江 `book?result:toReview(...)`）
+    // 一律请求到错误地址。语料 5 源使用 URL 选项 `js`。
+    const optJs = typeof reqOpts?.['js'] === 'string' ? (reqOpts['js'] as string).trim() : '';
+    if (optJs && optJs !== 'null') {
+      try {
+        const out = await new AnalyzeRule(env).runJs(optJs, { result: url });
+        if (out != null) {
+          const next = String(out).trim();
+          if (next) url = next;
+        }
+      } catch (e) {
+        // 兜底但留痕（静默兜底 = 无从排查）：保留原 URL，请求照发，让站点自己报错
+        warnOnce('url-js', url, `URL 选项 js 求值失败（保留原 URL）：${errText(e)}`);
+      }
+    }
     if (url && !/^https?:\/\//i.test(url)) {
       url = resolveUrl(rule.bookSourceUrl, url) ?? url;
     }

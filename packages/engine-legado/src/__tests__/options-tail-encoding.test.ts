@@ -109,3 +109,63 @@ test('未编码的选项尾巴（原有能力）不得被这次修复破坏', as
   assert.equal(r?.method, 'POST', '明文尾巴仍要能解析出 POST');
   assert.equal(r?.body, 'xyz');
 });
+
+/**
+ * URL 选项 `js`（Legado `AnalyzeUrl.kt:274-278`）：
+ *     `option.getJs()?.let { evalJS(it, url)?.toString()?.let { u -> url = u } }`
+ * 即「用一段 JS 改写/构造 URL」，绑定面里 `result` = 当前 URL（源里常见 `'...' + result + '...'`）。
+ *
+ * 语义要点：**返回 null/undefined 时 URL 必须保持原样** —— 语料里多数 `js` 是纯副作用脚本
+ * （`java.toast('正在加载详情页…')`），旧实现整体忽略 `js`，等于「用 JS 拼 URL」的源一律请求错地址。
+ */
+test('URL 选项 js：返回值必须替换请求 URL（含 result 绑定）', async () => {
+  const rule = makeSrc();
+  const { ctx, reqs } = makeCtx();
+  await new LegadoEngine().detail(
+    rule,
+    { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/api/js1,{"js":"result + '&x=1'"}` }) },
+    ctx,
+  );
+  assert.equal(reqs[0]?.url, `${BASE}/api/js1&x=1`, `js 返回值必须成为新 URL：${reqs[0]?.url}`);
+});
+
+test('URL 选项 js：返回 undefined（纯副作用脚本）时 URL 不得被改坏', async () => {
+  const rule = makeSrc();
+  const { ctx, reqs } = makeCtx();
+  await new LegadoEngine().detail(
+    rule,
+    { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/api/js2,{"js":"java.toast('hi')"}` }) },
+    ctx,
+  );
+  assert.equal(reqs[0]?.url, `${BASE}/api/js2`, `副作用脚本不得改动 URL：${reqs[0]?.url}`);
+});
+
+test('URL 选项 js：可用 JS 直接构造绝对 URL（相对结果仍会被绝对化）', async () => {
+  const rule = makeSrc();
+  const { ctx, reqs } = makeCtx();
+  await new LegadoEngine().detail(
+    rule,
+    { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/api/js3,{"js":"'${BASE}/built'"}` }) },
+    ctx,
+  );
+  assert.equal(reqs[0]?.url, `${BASE}/built`, `JS 构造的绝对 URL：${reqs[0]?.url}`);
+
+  const { ctx: ctx2, reqs: reqs2 } = makeCtx();
+  await new LegadoEngine().detail(
+    rule,
+    { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/api/js4,{"js":"'book?from=js'"}` }) },
+    ctx2,
+  );
+  assert.equal(reqs2[0]?.url, `${BASE}/book?from=js`, `相对结果必须绝对化：${reqs2[0]?.url}`);
+});
+
+test('URL 选项 js：脚本抛错时保留原 URL 且请求照发（兜底必须留痕）', async () => {
+  const rule = makeSrc();
+  const { ctx, reqs } = makeCtx();
+  await new LegadoEngine().detail(
+    rule,
+    { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/api/js5,{"js":"throw new Error('boom')"}` }) },
+    ctx,
+  );
+  assert.equal(reqs[0]?.url, `${BASE}/api/js5`, `抛错必须保留原 URL：${reqs[0]?.url}`);
+});
