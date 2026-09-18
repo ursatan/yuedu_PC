@@ -1,5 +1,8 @@
 /**
- * 回归锁：`java.put` / `java.get` 必须落在**跨阶段可读**的作用域（Legado `AnalyzeRule.put/get`）。
+ * 回归锁：**变量作用域与 `this` 作用域面** —— `java.put`/`java.get` 必须跨阶段可读，
+ * 且 L1 与 worker 两条路径的 `this.*` 方法面必须一致。
+ *
+ * —— `java.put` / `java.get` 部分 ——
  *
  * Legado（`AnalyzeRule.kt:853-888`）的变量链是
  *   `chapter.variable → book.variable → ruleData.variable → source.variable`
@@ -122,4 +125,40 @@ test('worker 路径：java.put 必须回流宿主持久落点（javaExtra.putVar
   } finally {
     await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
   }
+});
+
+/**
+ * `this` 作用域面：jsLib 里的 `this.xxx()` 在 **L1 与 worker 两路必须同面**。
+ *
+ * 实测（晋江文学 v3.6+）：jsLib 调 `this.getHeaderMap()` —— L1 有该方法、worker 的 thisScope 里
+ * **根本没有** → 走 worker 的规则抛 `NOT_A_FUNCTION: this.getHeaderMap is not a function`
+ * （同一份源在「不带 java.ajax 的规则（L1）」与「带 java.ajax 的规则（worker）」上表现不同，
+ * 这类「看路径」的失败最难排查）。
+ * 另外该方法的**旧实现是空桩 `() => ({})`** → 即便调通也拿不到签名字段（静默缺失）。
+ */
+test('worker 路径：this.getHeaderMap() 必须可用且返回宿主真值（与 L1 同面）', async () => {
+  const { pool, st } = countingPool(createWorkerSandboxPool({ size: 1 }));
+  const headers = { 'User-Agent': 'UA-X', sign: 'SIGNED-1' };
+  const ev = createHybridJsEvaluator({
+    variables: createVariableStore(),
+    pool,
+    getSourceHeaders: () => headers,
+    http: async () => ({ status: 200, headers: {}, body: 'x' }),
+  });
+  try {
+    // 用 java.ajax 触发 worker 路由
+    const out = await Promise.resolve(ev('java.ajax("https://h.test/a"); String(this.getHeaderMap().sign)', {}));
+    assert.equal(String(out), 'SIGNED-1', `worker 的 this.getHeaderMap 必须回宿主取真值：${String(out)}`);
+    assert.ok(st.evals > 0, '必须真的走 worker 池（否则本条测试是空转）');
+  } finally {
+    await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+  }
+});
+
+test('L1 路径：this.getHeaderMap() 同样返回宿主真值（不是空桩）', () => {
+  const ev = createJsEvaluator({
+    variables: createVariableStore(),
+    getSourceHeaders: () => ({ sign: 'SIGNED-L1' }),
+  });
+  assert.equal(String(ev('String(this.getHeaderMap().sign)', {})), 'SIGNED-L1', 'L1 不得是空桩');
 });

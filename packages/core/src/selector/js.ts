@@ -815,17 +815,34 @@ function makeCacheStub(): Record<string, unknown> {
   );
 }
 
-/** 构造 this 上下文：this.M / this.get / this.put / this.setHeaders 等 */
-function makeThisScope(variables: VariableStore) {
+/**
+ * 构造 this 上下文：`this.M / this.get / this.put / this.setHeaders / this.encode / this.getHeaderMap`。
+ *
+ * ⚠️ 这张面必须与 worker 里的 `thisScope`（`worker-pool.ts` 的 WORKER_SRC）**逐项一致** ——
+ * 否则「同一份源在带 java.ajax 的规则（走 worker）与不带（走 L1）」表现不同。
+ * 实测：晋江文学 v3.6+ 的 jsLib 调 `this.getHeaderMap()`，worker 侧原本连这个方法都没有 → NOT_A_FUNCTION。
+ *
+ * `put`/`get` 与 `java.put`/`java.get` **共用同一条链**（本地 variables ⊕ 按源持久落点），
+ * 不再各写一份（历史教训：`this.*` 与 `java.*` 语义分叉）。
+ */
+function makeThisScope(
+  variables: VariableStore,
+  opts?: { persist?: (k: string, v: string) => void; headers?: () => Record<string, string> },
+) {
   return {
     M: (k: string) => variables.get(k) ?? '',
-    get: (k: string) => variables.get(k) ?? '',
+    get: (k: string) => javaVarGet(variables, k),
     put: (k: string, v: string) => {
-      variables.set(k, v);
+      const key = String(k);
+      const val = String(v);
+      variables.set(key, val);
+      opts?.persist?.(key, val);
       return v;
     },
     setHeaders: (_h: unknown) => undefined,
     encode: (s: string) => encodeURIComponent(String(s)),
+    /** Legado `BaseSource.getHeaderMap()`：jsLib 里常写 `this.getHeaderMap()` 取签名字段 */
+    getHeaderMap: () => opts?.headers?.() ?? {},
   };
 }
 
@@ -1135,7 +1152,13 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
         : (cookie['getKey'] as (u: string, k: string) => string)('', key),
   });
   attachExtendedJavaApi(java, cookie, baseHeaders, sync);
-  const thisScope = makeThisScope(opts.variables);
+  const thisScope = makeThisScope(opts.variables, {
+    persist: (k, v) => {
+      const p = opts.javaExtra?.['putVariable'];
+      if (typeof p === 'function') (p as (k: string, v: string) => void)(k, v);
+    },
+    headers: () => opts.getSourceHeaders?.() ?? {},
+  });
   const lib = opts.lib ? `${opts.lib}\n` : '';
   // lib（jsLib）里的函数声明提升到 fn 体顶部 → 前置挂到 globalThis 供 `this.foo()` 使用
   const libFns = new Set<string>();
@@ -1172,8 +1195,7 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       net: javaPkgStub,
       javax: javaPkgStub,
       edu: javaPkgStub,
-      // Legado 作用域级方法（jsLib 里 this.getHeaderMap() 等调用）
-      getHeaderMap: () => ({}),
+      // `this.getHeaderMap()` 由 makeThisScope 提供（与 worker 同一份定义，防两处漂移）
       ...bindings,
     };
     // ★ Rhino 全局作用域仿真：把绑定直接挂到 globalThis 上再 eval——
@@ -1620,6 +1642,10 @@ async function hostRpc(
     const a = (args ?? {}) as { k?: string };
     if (infoMap && a.k !== undefined) infoMap.delete(String(a.k));
     return '';
+  }
+  // —— worker 的 this.getHeaderMap() / java.getHeaderMap() 取源级请求头（与 L1 同面）——
+  if (method === 'getSourceHeaders') {
+    return defaultHeaders?.() ?? {};
   }
   // —— worker 的 java.put / java.get(key) 回流宿主变量作用域（与 L1 同语义）——
   if (method === 'javaVarGet') {

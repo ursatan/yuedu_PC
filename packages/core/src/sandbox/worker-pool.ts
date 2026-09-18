@@ -77,14 +77,18 @@ function digestAlgoName(algorithm) {
   return aliases[raw] ?? raw;
 }
 
-// this 上下文：对齐 Legado（this.put/get/M 可跨脚本存取；本沙箱每次调用独立，
-// 变量传递由宿主通过 bindings 注入完成）
+// this 上下文：对齐 Legado（this.put/get/M 跨脚本存取）与 L1 的 makeThisScope —— **逐项一致**。
+// ⚠️ 这张面此前**定义了却从未接到作用域上**（this.getHeaderMap / this.put 全缺），
+// 于是「带 java.ajax 的规则（走 worker）」里 jsLib 的 this.xxx() 会抛 NOT_A_FUNCTION。
+// get/put 经 RPC 回宿主（同一份变量链：本地 variables ⊕ 按源持久），与 java.get/java.put 同语义。
 const thisScope = {
-  M: (k) => '',
-  get: (k) => '',
-  put: (_k, v) => v,
+  M: (k) => rpc('javaVarGet', { k: String(k) }) || '',
+  get: (k) => rpc('javaVarGet', { k: String(k) }) || '',
+  put: (k, v) => { rpc('javaVarPut', { k: String(k), v: String(v) }); return v; },
   setHeaders: () => undefined,
   encode: (s) => encodeURIComponent(String(s)),
+  // Legado BaseSource.getHeaderMap()：jsLib 里常写 this.getHeaderMap() 取签名字段
+  getHeaderMap: () => rpc('getSourceHeaders', {}) || {},
 };
 
 // ---- 同步 RPC：java.ajax 等在脚本里是同步语义（Legado 源如此）。
@@ -648,6 +652,9 @@ async function handle(msg) {
     { get: (t, p) => (p in t ? t[p] : () => '') },
   );
   const full = {
+    // this.M / this.get / this.put / this.setHeaders / this.encode / this.getHeaderMap
+    // ——与 L1 的 makeThisScope 逐项一致（此前后者定义了却没接上，导致 worker 里 this.* 全缺）
+    ...thisScope,
     java,
     cookie,
     cache,

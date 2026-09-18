@@ -130,6 +130,8 @@ function resolveLib(lib?: string): string | undefined {
 function makeSourceStub(
   ctx: EngineContext,
   rule: Record<string, unknown> | undefined,
+  /** 源级请求头（源 header 规则 ⊕ 登录头）——`source.getHeaderMap()` / jsLib 里 `this.getHeaderMap()` 用 */
+  sourceHeaders?: () => Record<string, string>,
 ): Record<string, unknown> | undefined {
   if (!rule) return undefined;
   return {
@@ -173,7 +175,9 @@ function makeSourceStub(
     removeLoginInfo: () => {
       ctx.variables.set('__loginInfo', '{}');
     },
-    getHeaderMap: () => ({}),
+    // Legado `BaseSource.getHeaderMap(hasLoginHeader = false)`：源 header 规则解析出的 Map。
+    // 旧实现是**空桩** → 源里 `this.getHeaderMap()` 拿不到签名字段 → 请求被站点拒（静默失败形态）。
+    getHeaderMap: () => sourceHeaders?.() ?? {},
     getComment: () => String(rule.bookSourceComment ?? ''),
     // —— Legado BaseSource 登录头 API（`putLoginHeader`/`getLoginHeader`/`removeLoginHeader`）——
     // 登录头会注入**后续所有请求**（对齐 getHeaderMap(hasLoginHeader = true)）
@@ -350,7 +354,7 @@ function makeEnv(
     onToast,
     getSourceHeaders,
   };
-  const srcStub = makeSourceStub(ctx, src);
+  const srcStub = makeSourceStub(ctx, src, getSourceHeaders);
   const env: AnalyzeEnv = {
     baseUrl,
     variables: ctx.variables,
