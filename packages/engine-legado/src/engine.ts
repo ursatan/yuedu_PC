@@ -328,7 +328,14 @@ function makeEnv(
       }
     } catch (e) {
       /* header 规则求值失败 → 只用默认 UA（与 resolveHeaders 的兜底一致）；但必须留痕 */
-      warnOnce('header', `${baseUrl}` , `源 header 规则求值失败（java.ajax 源级请求头），已退化为默认 UA：${errText(e)}`);
+      // 附首个栈帧：源 header 脚本常调 jsLib 里的函数，只有 message 时无法定位是哪一层
+      // （实测：晋江文学 header 失败只报 "this.getHeaderMap is not a function"，看不出调用链）
+      const frame = (e instanceof Error ? (e.stack ?? '').split('\n').find((l) => /\bat\b/.test(l)) : undefined) ?? '';
+      warnOnce(
+        'header',
+        `${baseUrl}`,
+        `源 header 规则求值失败（java.ajax 源级请求头），已退化为默认 UA：${errText(e)}${frame ? ` |${frame.trim()}` : ''}`,
+      );
     }
     // 登录头覆盖源 header 同名项（与 engine 正常请求路径的顺序保持一致）
     const lh = ctx.variables.get('__loginHeader');
