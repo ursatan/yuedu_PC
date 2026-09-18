@@ -16,8 +16,30 @@
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createJsEvaluator } from '../selector/js';
+import { createHybridJsEvaluator, createJsEvaluator } from '../selector/js';
+import { createWorkerSandboxPool } from '../sandbox/worker-pool';
 import { createVariableStore } from '../store';
+
+/**
+ * 包一层计数：两条 worker 用例必须**真的**走池（否则回落 L1 也会通过 → 测试空转）。
+ * `__yueduWorkerPool` 品牌标记经 Proxy 透传（hybrid 靠它判定是否启用 worker）。
+ */
+function countingPool(raw: ReturnType<typeof createWorkerSandboxPool>) {
+  const st = { evals: 0 };
+  const pool = new Proxy(raw as unknown as Record<string, unknown>, {
+    get(t, p: string) {
+      const v = Reflect.get(t, p) as unknown;
+      if (p === 'eval') {
+        return (...a: unknown[]) => {
+          st.evals++;
+          return (v as (...x: unknown[]) => unknown).apply(t, a);
+        };
+      }
+      return typeof v === 'function' ? (v as (...x: unknown[]) => unknown).bind(t) : v;
+    },
+  }) as unknown as ReturnType<typeof createWorkerSandboxPool>;
+  return { pool, st };
+}
 
 test('java.put 必须回流到引擎的持久落点（javaExtra.putVariable）', () => {
   const variables = createVariableStore();
@@ -61,4 +83,43 @@ test('java.get(url, headers) 的 HTTP 语义不受变量回落影响', () => {
   const out = ev('java.get("https://x.test/a", {"X-A":"1"})', {});
   assert.equal(String(out), 'OK', '两参形态必须走 HTTP');
   assert.deepEqual(calls, ['https://x.test/a'], `URL 必须原样发出：${JSON.stringify(calls)}`);
+});
+
+/**
+ * worker 路径（含 java.ajax 的脚本会被路由进 worker 池）：`java.put` / `java.get(key)`
+ * 必须与 L1 **同语义** —— 旧实现只在 worker 的 `localVars` 里自留一份，跨阶段直接丢。
+ * 语料 11 源（七猫系/聚合）正是「toc 阶段 put headers → content 阶段 get」的形态。
+ */
+test('worker 路径：java.get(key) 必须回落到宿主变量（跨阶段可读），不得只在 worker 内自留', async () => {
+  const { pool, st } = countingPool(createWorkerSandboxPool({ size: 1 }));
+  const variables = createVariableStore({ sourceVariable: JSON.stringify({ headers: '{"sign":"abc"}' }) });
+  const ev = createHybridJsEvaluator({ variables, pool, http: async () => ({ status: 200, headers: {}, body: 'x' }) });
+  try {
+    // 含 java.ajax 的脚本才进 worker；这里用 java.ajax 触发路由，再读上一阶段 put 的键
+    const out = await Promise.resolve(ev('java.ajax("https://h.test/a"); java.get("headers")', {}));
+    assert.equal(String(out), '{"sign":"abc"}', `worker 必须能读到宿主持久变量：${String(out)}`);
+    assert.ok(st.evals > 0, '必须真的走 worker 池（否则本条测试是空转）');
+  } finally {
+    await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+  }
+});
+
+test('worker 路径：java.put 必须回流宿主持久落点（javaExtra.putVariable）', async () => {
+  const { pool, st } = countingPool(createWorkerSandboxPool({ size: 1 }));
+  const variables = createVariableStore();
+  const persisted: Array<[string, string]> = [];
+  const ev = createHybridJsEvaluator({
+    variables,
+    pool,
+    javaExtra: { putVariable: (k: string, v: string) => persisted.push([k, v]) },
+    http: async () => ({ status: 200, headers: {}, body: 'x' }),
+  });
+  try {
+    const out = await Promise.resolve(ev('java.ajax("https://h.test/a"); java.put("headers", "SIGNED"); "ok"', {}));
+    assert.equal(String(out), 'ok');
+    assert.deepEqual(persisted, [['headers', 'SIGNED']], `worker 的 put 必须回流宿主：${JSON.stringify(persisted)}`);
+    assert.ok(st.evals > 0, '必须真的走 worker 池（否则本条测试是空转）');
+  } finally {
+    await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+  }
 });

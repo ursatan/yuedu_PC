@@ -523,21 +523,7 @@ function makeJavaStub(
         return syncHttpSpec(a[0], { headers: a[1] as Record<string, unknown> }, hooks.baseHeaders, hooks.sync);
       }
       const key = String(a[0]);
-      const direct = variables.get(key);
-      if (direct != null && String(direct) !== '') return String(direct);
-      // 回落到「按源持久变量」（Legado `get` 链的 `source.get(key)` 一级）：
-      // 七猫官方/聚合类源把 headers/bid 在**上一个动作**里 put，本动作 get —— 两个 HTTP 请求
-      // 各有自己的 variables 实例，不回落就必然读到空串。
-      try {
-        const raw = variables.get('sourceVariable');
-        if (typeof raw === 'string' && raw) {
-          const v = (JSON.parse(raw) as Record<string, unknown>)[key];
-          if (v != null && String(v) !== '') return String(v);
-        }
-      } catch {
-        /* 源变量不是合法 JSON（源脚本自己写的）→ 按未命中处理 */
-      }
-      return '';
+      return javaVarGet(variables, key);
     },
     /**
      * 变量存取（Legado `AnalyzeRule.put` → chapter/book/ruleData/**source** 变量链）。
@@ -697,6 +683,29 @@ function hexStrict(s: string): string {
     throw new Error(`Illegal hexadecimal character ${JSON.stringify(padded[bad])} at index ${bad}`);
   }
   return padded;
+}
+
+/**
+ * `java.get(key)` 的取值链：本请求 `variables` → **按源持久变量** `sourceVariable`。
+ *
+ * L1 与 worker（经 `javaVarGet` RPC）**共用这一份实现**，避免两条路径语义漂移。
+ * 为什么必须回落：Legado 的变量链（`AnalyzeRule.get` :872-888）跨阶段可读，而 hub 每个 HTTP
+ * 动作新建一个 variables，只写本地那份就「跨阶段必丢」——七猫系在 toc 阶段 put 的 headers
+ * （含签名）在 content 阶段读到空，表现为「请求不带签名字段」的静默失败。
+ */
+function javaVarGet(variables: { get: (k: string) => unknown }, key: string): string {
+  const direct = variables.get(key);
+  if (direct != null && String(direct) !== '') return String(direct);
+  try {
+    const raw = variables.get('sourceVariable');
+    if (typeof raw === 'string' && raw) {
+      const v = (JSON.parse(raw) as Record<string, unknown>)[key];
+      if (v != null && String(v) !== '') return String(v);
+    }
+  } catch {
+    /* 源变量不是合法 JSON（源脚本自己写的）→ 按未命中处理 */
+  }
+  return '';
 }
 
 /** java.timeFormat 的时间格式化（支持 yyyy/MM/dd/HH/mm/ss 词元） */
@@ -1451,6 +1460,13 @@ async function hostRpc(
   sourceStub?: Record<string, unknown>,
   /** 真正的 infoMap（宿主侧那份持久 Map）——worker 里的写入回流到此 */
   infoMap?: Map<string, string>,
+  /**
+   * 变量作用域（worker 的 `java.put` / `java.get(key)` 回流宿主）：
+   *  · `read` = 与 L1 同一份 `javaVarGet`（本请求 variables → 按源持久变量）；
+   *  · `put`  = 引擎注入的 `javaExtra.putVariable`（与 `@put:{k:v}` 同一持久落点）。
+   * 不给就退化为「worker 内自留」——那正是旧行为（跨阶段必丢）。
+   */
+  javaScope?: { read: (k: string) => string; put?: (k: string, v: string) => void },
 ): Promise<unknown> {
   if (method === 'browser') {
     // java.startBrowser 的 fire-and-forget 通道：只登记「要打开浏览器」，不做渲染、不返回内容。
@@ -1603,6 +1619,16 @@ async function hostRpc(
     if (infoMap && a.k !== undefined) infoMap.delete(String(a.k));
     return '';
   }
+  // —— worker 的 java.put / java.get(key) 回流宿主变量作用域（与 L1 同语义）——
+  if (method === 'javaVarGet') {
+    const a = (args ?? {}) as { k?: unknown };
+    return javaScope ? javaScope.read(String(a.k ?? '')) : '';
+  }
+  if (method === 'javaVarPut') {
+    const a = (args ?? {}) as { k?: unknown; v?: unknown };
+    javaScope?.put?.(String(a.k ?? ''), String(a.v ?? ''));
+    return '';
+  }
   return '';
 }
 
@@ -1752,6 +1778,15 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
       return hostRpc(
         opts.evalRule, method, args, opts.renderer, opts.cookies, opts.getSourceHeaders, opts.http,
         liveSource, rawInfoMap,
+        {
+          // worker 的 java.get(key) / java.put 回到宿主同一份取值链与持久落点（否则跨阶段必丢）
+          read: (k: string) => javaVarGet(opts.variables, k),
+          put: (k: string, v: string) => {
+            const persist = opts.javaExtra?.['putVariable'];
+            if (typeof persist === 'function') (persist as (k: string, v: string) => void)(k, v);
+            else opts.variables.set(k, v);
+          },
+        },
       );
     };
     /**

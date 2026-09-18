@@ -457,11 +457,21 @@ async function handle(msg) {
       md5Encode: (s) => createHash('md5').update(String(s)).digest('hex'),
       sha1Encode: (s) => createHash('sha1').update(String(s)).digest('hex'),
       string: (s) => String(s),
-      put: (k, v) => { localVars.set(String(k), String(v)); return v; },
+      put: (k, v) => {
+        // 本脚本内可见 + 回流宿主（= L1 的 java.put：写本地并持久化到按源变量）
+        localVars.set(String(k), String(v));
+        try { rpc('javaVarPut', { k: String(k), v: String(v) }); } catch (e) { /* 宿主不可达：本脚本内仍可见 */ }
+        return v;
+      },
       get: (...a) => {
         // 双语义：java.get(url, headers) → HTTP；java.get(key) → 取变量（对齐宿主）
         if (a.length >= 2 || /^https?:\/\//i.test(String(a[0] ?? ''))) return httpRpcSpec(a[0], { headers: a[1] });
-        return localVars.get(String(a[0])) ?? '';
+        var k = String(a[0]);
+        var local = localVars.get(k);
+        if (local !== undefined && local !== '') return local;
+        // 回落到宿主变量表 / 按源持久变量（跨阶段可读）——不回落则 worker 路由的规则读不到
+        // 上一阶段 java.put 的键（如七猫系 headers），表现为「请求不带签名字段」的静默失败
+        try { return rpc('javaVarGet', { k: k }) || ''; } catch (e) { return ''; }
       },
       // java.ajax/connect/post/get 一律经 httpRpcSpec（AnalyzeUrl 语义）；post 仅作默认 method
       ajax: (url) => httpRpcSpec(url),
