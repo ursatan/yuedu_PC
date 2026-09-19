@@ -369,6 +369,11 @@ function strResponse(body, headers, code, req) {
   out.headers = () => headers;
   out.header = (name) => (name === undefined ? headers : (headers[String(name).toLowerCase()] ?? ''));
   out.code = () => code;
+  // 与 L1（core/selector/js.ts 的 syncHttp 返回值）**同面**：statusCode / url 也要有。
+  // 实测缺 statusCode → 走 worker 的脚本报 NOT_A_FUNCTION: response.statusCode
+  // （同一份源走 L1 却正常 —— 又一例「两路不一致」）。
+  out.statusCode = () => code;
+  out.url = () => req.url;
   out.raw = () => {
     const bodyOut = new String(body);
     bodyOut.body = () => body;
@@ -586,8 +591,12 @@ async function handle(msg) {
       connect: (url) => httpRpcSpec(url),
       post: (url, body, headers) => httpRpcSpec(url, { method: 'POST', body: body === undefined ? undefined : String(body), headers: headers }),
       ajaxAll: (urls) => {
-        const arr = Array.isArray(urls) ? urls : [];
-        return arr.map((u) => httpRpcSpec(u));
+        var arr = Array.isArray(urls) ? urls : [];
+        // 与 L1 同形态：同序 StrResponse 数组（Legado JsExtensions.ajaxAll :154-168）
+        return arr.map(function (u) {
+          var t = httpRpcSpec(u);
+          return strResponse(t, {}, 200, { url: String(u), method: 'GET', body: '', headers: {} });
+        });
       },
       // —— 字节桥（Buffer 自足）——
       strToBytes: (s, charset) => { try { return Buffer.from(String(s), charset || 'utf-8'); } catch { return Buffer.alloc(0); } },

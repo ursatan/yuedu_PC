@@ -496,6 +496,24 @@ function makeJavaStub(
     //   `{{内嵌 JS}}` 求值、`<1,2,3>` 页码模式、`,{options}` 尾巴（method/headers/body）、相对路径绝对化。
     //   此前这些 URL 被原样丢给 curl → 源脚本拼出的请求必然失败（绿柠 ajaxAll / 七猫 ruleExplore 都栽在这）。
     ajax: (url: unknown) => syncHttpSpec(url, {}, hooks.baseHeaders, hooks.sync),
+    /**
+     * Legado `JsExtensions.ajaxAll(urlList)`（`:154-168`）：**并发**请求一组 URL，
+     * 返回**同序**的 `StrResponse` 数组（`urlList.asFlow().mapAsync(...).toList()` 保序）。
+     *
+     * ⚠️ 旧实现只在 **worker** 里有，L1 缺失 → L1 路径下 `java.ajaxAll(...)` 落到
+     * 「未实现的 java.* 返回空串」兜底 → 脚本里 `ah[0]` 恒 undefined → 依赖它的**动态分类/列表静默为空**
+     * （实测绿柠小说 exploreUrl：只剩 `push_list` 的分组头，`cy(ah[0])` 一条子分类都推不出来）。
+     * worker 侧同步补齐为同一形态（`strResponse` 包装 = `new String(body)`，
+     * 所以 `JSON.parse(res)` 与 `res.body()` 两种写法都能用）。
+     */
+    ajaxAll: (urls: unknown) => {
+      const list = Array.isArray(urls) ? urls : [];
+      // 复用 `syncHttp` 的返回值（它本身就是 StrResponse 形态：字符串本体 + .body()/.code()/.statusCode()）
+      return list.map((u) => {
+        const spec = prepareRequest(String(u ?? ''), {});
+        return syncHttp(spec.method, spec.url, spec.body, spec.headers, hooks.baseHeaders, hooks.sync);
+      });
+    },
     connect: (url: unknown, headers?: unknown) => {
       // Legado 返回 Connection：body() 取文本；headers 可为 Java Map 或普通对象
       const h = headers instanceof Map ? Object.fromEntries(headers as Map<string, string>) : (headers as Record<string, unknown> | undefined);

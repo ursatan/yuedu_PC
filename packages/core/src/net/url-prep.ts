@@ -188,6 +188,17 @@ function __yueduOptionRequest(option, fallbackMethod, fallbackBody, fallbackHead
       body = typeof option.body === 'string' ? option.body : JSON.stringify(option.body);
     }
   }
+  // POST 表单体的默认 Content-Type —— 对齐 Legado（POST 非 JSON/XML 体走 OkHttp FormBody，
+  // 由 FormBody 带上 application/x-www-form-urlencoded）。
+  // ⚠️ 不补会有「路径相关」的静默失败：L1 走 curl（对 --data 自带表单头）没事，
+  // worker 走 undici fetch（字符串体默认 text/plain）就被站点按「字段缺失」处理 ——
+  // 实测绿柠小说 java.ajaxAll 的 POST：worker 路径站点回
+  // {"status":0,"message":"二级聚合id缺失"}，补上头即回正常 JSON（status 1 + data 数组）。
+  var hasCt = false;
+  for (var ck in headers) if (ck.toLowerCase() === 'content-type') hasCt = true;
+  if (method === 'POST' && body != null && String(body) !== '' && !hasCt) {
+    headers['Content-Type'] = /^\s*[\[{]/.test(String(body)) ? 'application/json' : 'application/x-www-form-urlencoded';
+  }
   return { method: method, body: body, headers: headers };
 }
 `;

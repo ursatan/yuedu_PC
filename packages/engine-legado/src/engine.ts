@@ -798,10 +798,13 @@ function extractFromRaw(raw: string, base: string, kind: ContentKind, literal?: 
     }
     return { paragraphs: [], media: toMedia(urls[0] ?? '', base) };
   }
-  // 阅读层清理：<br>/块级闭合标签 → 换行，图片 → 占位，剥离其余标签
+  // 阅读层清理：块级标签边界 → 换行，图片 → 占位，剥离其余标签。
+  // ⚠️ **开标签也要算边界**（不只闭标签）：HTML 允许块级元素省略闭合标签，站点正文里
+  // `…。<p>街上…<p>当今…` 这种「裸 `<p>` 分隔」非常常见（实测绿柠小说 `downloadchapter` 的
+  // `Content` 解密后就是这种形态）—— 只认 `</p>` 会让整章被并成**一段**（前端显示成一坨）。
   const readable = raw
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|section|article|h[1-6]|li|blockquote|dd|dt)>/gi, '\n')
+    .replace(/<\/?(?:p|div|section|article|h[1-6]|li|blockquote|dd|dt)\b[^>]*>/gi, '\n')
     .replace(/<img[^>]*?alt=["']([^"']*)["'][^>]*>/gi, (_m, alt: string) => `[图:${alt}]`)
     .replace(/<img[^>]*>/gi, '[图]')
     .replace(/<[^>]+>/g, '');
