@@ -54,8 +54,26 @@ export function itemKey(sourceId: string, payload: unknown): string {
 export const useReaderStore = defineStore('reader', () => {
   const open = ref(false);
   const sourceId = ref('');
+  /**
+   * 详情数据（**引擎契约字段为准**）。
+   *
+   * ⚠️ 字段名必须与 `@yuedu/core` 的 `UnifiedDetail` 一致：作者 = `subtitle`、简介 = `summary`
+   * （引擎 `engine.ts` 的 detail 组装：`subtitle: author 规则`、`summary: intro 规则`）。
+   * 这里曾声明/渲染成 `author` / `intro` —— 引擎从不返回这两个名字，且**没有映射层**，
+   * 结果书籍详情页的**作者与简介永远不显示**（只剩书名/封面/标签/meta，与影视详情页行为不一致）。
+   * `author` / `intro` 仅作**兼容别名**保留（`normalizeDetail` 会把契约字段填进来）。
+   */
   const detail = ref<{
-    title?: string; author?: string; intro?: string; cover?: string;
+    id?: string;
+    title?: string;
+    /** 引擎契约：作者 */
+    subtitle?: string;
+    /** 引擎契约：简介 */
+    summary?: string;
+    /** 兼容别名（= subtitle / summary，由 normalizeDetail 填） */
+    author?: string;
+    intro?: string;
+    cover?: string;
     kind?: string;
     coverDecode?: boolean;
     chapters?: Array<{
@@ -181,11 +199,45 @@ export const useReaderStore = defineStore('reader', () => {
   const bookShelf = computed(() => shelfSorted.value.filter((b) => b.kind !== 'video'));
   const videoShelf = computed(() => shelfSorted.value.filter((b) => b.kind === 'video'));
 
+  type ReaderDetail = NonNullable<typeof detail.value>;
+
+  /** 引擎详情响应 → UI 形态：把契约字段（`subtitle`/`summary`）补成历史别名（`author`/`intro`），
+   *  模板里两套名字都能用，避免「字段名不匹配 → 静默不显示」。 */
+  function normalizeDetail(d: ReaderDetail): ReaderDetail {
+    return {
+      ...d,
+      author: d.author ?? d.subtitle,
+      intro: d.intro ?? d.summary,
+    };
+  }
+
+  /**
+   * 同一本书的详情**再加载**：只补缺失，不清空已有。
+   *
+   * 为什么需要：详情区（封面/标签/简介/meta）与目录来自同一次 detail 响应，某些源/某些时刻
+   * 响应字段偏少（只剩书名），直接 `detail.value = r` 会让上方详情区「只剩书名」——
+   * 用户实测的「目录加载成功后详情信息消失」正是这个形态。这里按 `id` 判断同一本书：
+   *   · 换书（id 不同）→ 直接用新对象（绝不串书）；
+   *   · 同书 → 新值优先，缺失项回落到旧值。
+   */
+  function mergeDetail(prev: ReaderDetail | null, next: ReaderDetail): ReaderDetail {
+    const n = normalizeDetail(next);
+    if (!prev?.id || !n.id || prev.id !== n.id) return n;
+    const out: ReaderDetail = { ...n };
+    for (const k of ['subtitle', 'author', 'summary', 'intro', 'cover'] as const) {
+      if (!out[k] && prev[k]) out[k] = prev[k];
+    }
+    if (!out.tags?.length && prev.tags?.length) out.tags = prev.tags;
+    if (!(out.meta && Object.keys(out.meta).length) && prev.meta) out.meta = prev.meta;
+    if (!out.chapters?.length && prev.chapters?.length) out.chapters = prev.chapters;
+    return out;
+  }
+
   async function loadDetail(it: Record<string, unknown>) {
     detailLoading.value = true;
     try {
-      const r = (await runAction(sourceId.value, 'detail', { id: JSON.stringify(it.payload ?? {}) })) as NonNullable<typeof detail.value>;
-      detail.value = r;
+      const r = (await runAction(sourceId.value, 'detail', { id: JSON.stringify(it.payload ?? {}) })) as ReaderDetail;
+      detail.value = mergeDetail(detail.value, r);
       // 影视：详情打开即记入观影历史
       if (it.kind === 'video') {
         recordWatch(sourceId.value, it.payload ?? {}, r.title ?? String(it.title ?? ''), r.cover ?? (it.cover ? String(it.cover) : undefined));
@@ -288,8 +340,8 @@ export const useReaderStore = defineStore('reader', () => {
     detail.value = { title: b.title, author: b.author, cover: b.cover };
     detailLoading.value = true;
     try {
-      const r = (await runAction(b.sourceId, 'detail', { id: JSON.stringify(b.payload ?? {}) })) as NonNullable<typeof detail.value>;
-      if (r) detail.value = r;
+      const r = (await runAction(b.sourceId, 'detail', { id: JSON.stringify(b.payload ?? {}) })) as ReaderDetail;
+      if (r) detail.value = mergeDetail(detail.value, r);
       const chs = detail.value?.chapters ?? [];
       if (b.lastChapter && chs.length) {
         // 优先按**章节 URL** 定位（标题会变、索引会因目录更新而漂移，URL 最稳）
@@ -339,8 +391,8 @@ export const useReaderStore = defineStore('reader', () => {
     reset();
     detailLoading.value = true;
     try {
-      const d = (await runAction(r.sourceId, 'detail', { id: JSON.stringify(r.payload ?? {}) })) as NonNullable<typeof detail.value>;
-      if (d) detail.value = d;
+      const d = (await runAction(r.sourceId, 'detail', { id: JSON.stringify(r.payload ?? {}) })) as ReaderDetail;
+      if (d) detail.value = mergeDetail(detail.value, d);
       // 书架条目迁到新源，保留已读进度（对齐 Legado 换源会更新 Book 记录）
       if (entry) {
         const toKey = itemKey(r.sourceId, r.payload);

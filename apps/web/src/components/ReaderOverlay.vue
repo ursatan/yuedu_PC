@@ -82,7 +82,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
     <div class="se-panel">
       <div class="se-head">
         <strong>{{ r.detail?.title || (r.detailLoading ? '加载中…' : '详情') }}</strong>
-        <span class="se-kind" v-if="r.detail?.author">{{ r.detail?.author }}</span>
+        <span class="se-kind" v-if="r.detail?.subtitle || r.detail?.author">{{ r.detail?.subtitle || r.detail?.author }}</span>
         <button class="btn mini" @click="r.toggleShelf()">{{ r.inCurrentShelf ? '移出书架' : '加入书架' }}</button>
         <button class="btn mini" @click="r.openSwitch()">换源</button>
         <span style="flex: 1"></span>
@@ -172,14 +172,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             />
             <div style="min-width: 0">
               <div class="rd-title">{{ r.detail.title }}</div>
-              <div class="sub" v-if="r.detail.author">{{ r.detail.author }}</div>
+              <div class="sub" v-if="r.detail.subtitle || r.detail.author">{{ r.detail.subtitle || r.detail.author }}</div>
               <div class="meta-grid" v-if="r.detail.meta && Object.keys(r.detail.meta).length">
                 <span v-for="(v, k) in r.detail.meta" :key="k" class="meta-item" v-show="v"><b>{{ k }}</b>{{ v }}</span>
               </div>
               <div class="tag-row" v-if="r.detail.tags && r.detail.tags.length">
                 <span v-for="t in r.detail.tags" :key="t" class="tag">{{ t }}</span>
               </div>
-              <div class="summary" v-if="r.detail.intro">{{ r.detail.intro }}</div>
+              <!-- 简介：引擎契约字段是 summary（历史别名 intro）——曾经只读 intro → 简介永不显示 -->
+              <div class="summary" v-if="r.detail.summary || r.detail.intro">{{ r.detail.summary || r.detail.intro }}</div>
             </div>
           </div>
           <h3 class="rd-chapter">目录（{{ r.detail.chapters?.length ?? 0 }} 章）</h3>
