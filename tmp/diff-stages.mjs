@@ -39,10 +39,10 @@ for (const s of B.sources) {
     if (a !== b) {
       if (b) better++;
       else worse++;
-      bits.push(`${stage} ${a ? '✔' : '✘'}→${b ? '✔' : '✘'} (${detail(stage, s)})`);
+      bits.push(`${b ? 'BETTER' : 'WORSE'} ${stage} (${detail(stage, s)})`);
     }
   }
   if (bits.length) rows.push([s.name, bits.join(' | ')]);
 }
-for (const [name, info] of rows) console.log(String(name).padEnd(30), info);
-console.log(`\n转好 ${better} 处 / 变差 ${worse} 处`);
+for (const [name, info] of rows) console.log(`[${info.includes('WORSE') ? 'W' : 'B'}] ${name} :: ${info}`);
+console.log(`SUMMARY better=${better} worse=${worse}`);
