@@ -1094,6 +1094,8 @@ app.get<{ Params: { id: string } }>('/api/sources/:id/login', async (req, reply)
     /** loginUi 行（text/password 表单 + button/toggle 动作）；动态脚本由引擎在登录时求值 */
     uiFields: plan.fields,
     uiIsScript: plan.uiIsScript,
+    /** 是否存在 `login()` 登录脚本：决定前端按钮文案（「保存并登录」 vs 仅「保存登录信息」） */
+    hasLoginScript: Boolean(String(plan.js ?? '').trim()),
     /** 已保存的登录信息键名（值不下发，避免泄露账号密码） */
     loginInfoKeys: Object.keys(loginInfo),
     hasLoginInfo: Object.keys(loginInfo).length > 0,

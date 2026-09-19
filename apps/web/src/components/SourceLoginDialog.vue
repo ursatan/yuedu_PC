@@ -32,6 +32,8 @@ interface Plan {
   needBrowser?: boolean;
   uiFields?: LoginField[];
   uiIsScript?: boolean;
+  /** 是否存在 login() 登录脚本（决定 ✓ 按钮文案） */
+  hasLoginScript?: boolean;
   loginInfoKeys?: string[];
   hasLoginInfo?: boolean;
   loginHeaderKeys?: string[];
@@ -66,6 +68,10 @@ const loading = ref(true);
 const winOpen = ref(false);
 const winBusy = ref(false);
 const winMsg = ref('');
+/** 窗口期静默回传到的 Cookie 条数（关闭窗口时用于给出结论） */
+const harvested = ref(0);
+/** 静默回传进行中（避免与手动 harvest 撞车） */
+let harvestBusy = false;
 let winPoll: ReturnType<typeof setInterval> | null = null;
 
 const isAbsUrl = (s: string): boolean => /^https?:\/\//i.test(String(s ?? '').trim());
@@ -159,20 +165,59 @@ async function openWindow(url?: string): Promise<void> {
   }
 }
 
+/**
+ * 轮询登录窗口状态 + **周期性回传 Cookie**。
+ *
+ * ⚠️ 为什么必须周期回传（用户实测：「在登录窗口里填完信息、直接把窗口关掉 → 信息没被保存」）：
+ * 用户关掉窗口 = 那个 Chromium 进程结束，CDP 会话随之消失 → **关闭后无法再抓 Cookie**。
+ * 对齐 Legado 的语义：它在 WebView 里登录时 Cookie 是**随写随存**（共享 CookieStore），
+ * 所以这里窗口开着时每 5s 静默 harvest 一次；用户随手关窗也不会丢登录态。
+ */
 function startWinPoll(): void {
   if (winPoll) return;
   winPoll = setInterval(() => {
     void fetch(`/api/sources/${props.sourceId}/login/window`)
       .then((x) => x.json())
-      .then((st: { open?: boolean }) => {
-        if (!st.open && winOpen.value) {
-          winOpen.value = false;
-          stopWinPoll();
-          winMsg.value = '登录窗口已关闭。若已登录成功，请重新打开并点「完成并保存 Cookie」；也可用源管理页导入 Cookie。';
+      .then(async (st: { open?: boolean }) => {
+        if (!st.open) {
+          if (winOpen.value) {
+            winOpen.value = false;
+            stopWinPoll();
+            // 关窗前的那次静默 harvest 已经把 Cookie 落库；这里只提示结果
+            winMsg.value = harvested.value
+              ? `登录窗口已关闭；已回传 Cookie ${harvested.value} 条 ✅`
+              : '登录窗口已关闭。若尚未登录成功，可重新打开窗口或导入 Cookie。';
+          }
+          return;
         }
+        await silentHarvest();
       })
       .catch(() => undefined);
-  }, 3000);
+  }, 5000);
+}
+
+/** 静默回传（不弹 toast、不关窗）：窗口开着时周期性执行，保证「随手关窗」也不丢登录态 */
+async function silentHarvest(): Promise<void> {
+  if (winBusy.value || harvestBusy) return;
+  harvestBusy = true;
+  try {
+    const r = (await (
+      await fetch(`/api/sources/${props.sourceId}/login/harvest`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+    ).json()) as { ok?: boolean; count?: number };
+    if (r.ok && (r.count ?? 0) > 0 && (r.count ?? 0) !== harvested.value) {
+      harvested.value = r.count ?? 0;
+      winMsg.value = `已回传 Cookie ${harvested.value} 条（窗口关闭后仍保留）`;
+      emit('changed');
+    }
+  } catch {
+    /* 窗口未就绪 / CDP 抖动：下一轮再试 */
+  } finally {
+    harvestBusy = false;
+  }
 }
 
 function stopWinPoll(): void {
@@ -214,6 +259,8 @@ async function harvest(): Promise<void> {
 }
 
 async function closeWindow(): Promise<void> {
+  // 关窗前先回传一次：用户关掉窗口 = Chromium 进程结束 → CDP 会话消失，之后再也抓不到 Cookie
+  await silentHarvest();
   try {
     await fetch(`/api/sources/${props.sourceId}/login/window`, { method: 'DELETE' });
   } catch {
@@ -224,6 +271,19 @@ async function closeWindow(): Promise<void> {
   winMsg.value = '已关闭登录窗口';
 }
 
+/**
+ * 表单当前值（Legado `SourceLoginDialog.kt:811-824 getLoginData(rowUis)`）：
+ * **每个 text/password 行都取**，空文本存空字符串（而不是删键）；服务端 `setSourceLoginInfo`
+ * 会与已存信息**合并**，所以只填一部分字段不会清掉其它键。
+ */
+function currentFormValues(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const f of fields.value) {
+    if (f.type === 'text' || f.type === 'password') out[f.name] = info.value[f.name] ?? '';
+  }
+  return out;
+}
+
 /** 提交表单登录（`result` = 登录信息 map，Legado `getLoginData`） */
 async function submit(): Promise<void> {
   if (busy.value) return;
@@ -231,10 +291,7 @@ async function submit(): Promise<void> {
   msg.value = '';
   try {
     const body: Record<string, unknown> = {};
-    const payload: Record<string, string> = {};
-    for (const f of fields.value) {
-      if (f.type === 'text' || f.type === 'password') payload[f.name] = info.value[f.name] ?? '';
-    }
+    const payload = currentFormValues();
     if (Object.keys(payload).length) body['info'] = payload;
     await post(body);
   } finally {
@@ -242,7 +299,14 @@ async function submit(): Promise<void> {
   }
 }
 
-/** 点击 loginUi 的按钮/开关行（Legado `handleButtonClick`） */
+/**
+ * 点击 loginUi 的按钮/开关行（Legado `handleButtonClick`，`SourceLoginDialog.kt:785-809`）。
+ *
+ * ⚠️ Legado 会把**表单当前值**作为 `result` 一起传给按钮脚本（`put("result", getLoginData(rowUis))`）——
+ * 源里的按钮函数常写 `result.账号` / `result.密码`。此前我们只发 `{action}`，
+ * 脚本读不到用户刚填的内容（按钮「点了没反应」的真因之一）。这里连同 `info` 一起发：
+ * 服务端既把它作为脚本 `result`，也顺手落库（避免「填了没保存」）。
+ */
 async function runField(f: LoginField): Promise<void> {
   const action = String(f.action ?? '').trim();
   if (isAbsUrl(action)) {
@@ -258,7 +322,8 @@ async function runField(f: LoginField): Promise<void> {
   busy.value = true;
   msg.value = '';
   try {
-    await post({ action });
+    const vals = currentFormValues();
+    await post({ action, ...(Object.keys(vals).length ? { info: vals } : {}) });
   } finally {
     busy.value = false;
   }
@@ -385,8 +450,8 @@ defineExpose({ loadPlan });
         </div>
 
         <div class="lg-foot">
-          <button class="btn sm" :disabled="busy" @click="submit">
-            {{ busy ? '⟳ 处理中…' : '直接登录（服务端跑脚本）' }}
+          <button class="btn sm primary" :disabled="busy" @click="submit">
+            {{ busy ? '⟳ 处理中…' : plan.hasLoginScript ? '✓ 保存并登录' : '✓ 保存登录信息' }}
           </button>
           <button v-if="lastUrl" class="btn sm" @click="openPage(lastUrl)">浏览器新标签打开 ↗</button>
           <button class="btn sm" :disabled="busy" @click="loadPlan">重新检测</button>
@@ -395,9 +460,11 @@ defineExpose({ loadPlan });
 
         <div v-if="msg" class="lg-hint">{{ msg }}</div>
         <div class="lg-tip">
-          说明：<b>登录窗口</b>解决人工登录/验证码 —— 本机真浏览器打开登录页，完成后点「完成并保存 Cookie」，
-          服务端经 CDP 读回 Cookie 写进该源（含登录头一起可清）。<br />
-          服务端能直连跑通的登录脚本用「直接登录」更快；脚本内部要真浏览器（startBrowserAwait）时会提示改用登录窗口。
+          说明：<b>✓ 保存并登录</b> 对齐 Legado 登录对话框的「✓」—— 先**保存**表单里的账号/密码
+          （只填一部分不会清掉其它已存字段），源里有 `login()` 脚本时再执行它；
+          源没有登录脚本时该按钮就是纯「保存登录信息」（值供规则里的 `getLoginInfo()` 使用）。<br />
+          <b>登录窗口</b>解决人工登录/验证码 —— 本机真浏览器打开登录页，**窗口开着时 Cookie 会自动回传**
+          （每 5 秒一次，随手关窗也不会丢），也可手动点「完成并保存 Cookie」。<br />
           浏览器新标签打开只能人工登录、Cookie 不会自动回传，故仅作为备选。
         </div>
       </template>
