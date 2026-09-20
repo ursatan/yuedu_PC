@@ -254,6 +254,14 @@ export function detectMode(
 }
 
 /**
+ * `{{expr}}` 内容是否本身是一条规则（对齐 Legado `SourceRule.isRule:834-839`）。
+ * 权威定义放这里（rule-analyzer 不能反向 import analyze.ts，会成环）；analyze.ts 再导出同名符号。
+ */
+export function isRuleExpr(s: string): boolean {
+  return s.startsWith('@') || s.startsWith('$.') || s.startsWith('$[') || s.startsWith('//');
+}
+
+/**
  * 把规则串切成 Segment 列表（对齐 AnalyzeRule.splitSourceRule）。
  * <js>/@js: → Js 段；@webjs: → WebJs 段；其余文本 → 经 detectMode 识别模式。
  */
@@ -277,7 +285,18 @@ export function splitSourceRule(ruleStr: string, isContentJson = false): Segment
     const jsM = /^\{\{([\w\W]*?)\}\}$/.exec(rule);
     // 捕获组内不得再含 {{/}} —— 否则是锚定回溯吞了多个 {{}} 对（如 {{a}} {{b}}），应落复合段
     if (jsM && !(jsM[1] as string).includes('{{') && !(jsM[1] as string).includes('}}')) {
-      segments.push({ mode: 'Js', rawRule: jsM[1] ?? '', isCss: false, putMap });
+      const inner = String(jsM[1]);
+      // ★ 对齐 Legado `makeUpRule` 的 jsRuleType 分支（:791-808）：`{{...}}` 里的文本
+      //   **本身是一条规则**时（`isRule`：以 `@` / `$.` / `$[` / `//` 起头）必须当**规则**求值
+      //   —— 可带 `##替换##` 尾巴、`@css:`/`@@`/`@xpath:` 前缀等；只有真 JS 表达式才 evalJS。
+      //   实测（⚡📂英文小说（英））：正文规则是 `{{@css:.text-content1 .c-en@text||.text-content1@text}}`，
+      //   旧实现把 `@css:…` 当 JS 编译 → `Invalid or unexpected token` → 正文全空。
+      //   语料该形态共 21 处（`@` 前缀 12 + JSONPath 起头 9，如 `{{@@h1@text}}`、`{{@@meta[…]@content##…##…}}`）。
+      if (isRuleExpr(inner)) {
+        pushRuleText(inner);
+        return;
+      }
+      segments.push({ mode: 'Js', rawRule: inner, isCss: false, putMap });
       return;
     }
     // 复合段（对齐 Legado splitSourceRule）：含 @get/{{}} 片段且前缀不含 ## →
@@ -460,8 +479,24 @@ export function splitCombinator(rule: string): { parts: string[]; type: string }
   return { parts, type };
 }
 
-/** ## 三段（+可选第四段）清洗拆分（对齐 SourceRule.makeUpMode 末尾）
- *  平衡组感知：[] () {} 内的 ## 不视为分隔（修正 Legado 扁平 split 的已知坑）。 */
+/** ## 三段（+可选第四段）清洗拆分（对齐 SourceRule.makeUpMode 末尾 :820-831）
+ *
+ *  Legado 用的是**扁平** `rule.split("##")`；我们做「边界感知」的等价扫描，理由与代价都有实证：
+ *
+ *  ⚠️ 旧实现只按「括号配平」判断，结果在真实规则上**误判**成「不配平」→ `##` 永不切分 →
+ *  替换段被当成 JS 一起求值 → `RULE_PARSE@parse:Invalid or unexpected token`
+ *  （实测 10 个源 detail 全挂：顶点小说#6 / VIP中文 / 书群小说 / 星星小说 / 大唐小说 /
+ *   全本同人小说网 / 九九藏书 / 书荒小说 / 追书网 / 英文小说）。
+ *  真凶是**正则里的转义括号**：`[\(\{（｛【]` 里 `\(`、`\{` 被当成真括号 → 深度 +2 再也回不来。
+ *
+ *  现在的扫描规则（三条都必要）：
+ *   ① **转义感知**：`\x` 整对跳过（正则里的 `\(` `\{` `\[` 不算分组）；
+ *   ② **字符类感知**：`[...]` 内部只认 `]` 与转义，里面的 `(` `{` `'` 都是字面量（如 `/[(]/`）；
+ *   ③ **字符串字面量感知**：`'…'` / `"…"` / `` `…` `` 内部不算分组（如 `.replace("(", "")`）。
+ *
+ *  **兜底**：三条感知都没找到分隔符、但原文确实含 `##` 时，回退成 Legado 的扁平 split
+ *  —— 保证「Legado 会切开的，我们一定也切开」，绝不因扫描器保守而漏切。
+ */
 export function splitClean(rule: string): {
   rule: string;
   replaceRegex: string;
@@ -470,24 +505,55 @@ export function splitClean(rule: string): {
 } {
   const seg: string[] = [];
   let cur = '';
-  let depth = 0;
+  let brackets = 0; // [ ]
+  let parens = 0; // ( ) { }
+  let quote = ''; // ' " `
   let i = 0;
   while (i < rule.length) {
     const c = rule[i] as string;
-    if (c === '[' || c === '(' || c === '{') {
-      depth++;
+    if (c === '\\') {
+      cur += c + (rule[i + 1] ?? '');
+      i += 2;
+      continue;
+    }
+    if (brackets > 0) {
+      // 字符类内部：只有 ] 有意义
+      if (c === ']') brackets--;
       cur += c;
       i++;
       continue;
     }
-    if (c === ']' || c === ')' || c === '}') {
-      depth = Math.max(0, depth - 1);
+    if (quote) {
+      if (c === quote) quote = '';
       cur += c;
       i++;
       continue;
     }
-    // 平衡的 ## 分隔符（不做正则，避免转义字符被吞）
-    if (depth === 0 && c === '#' && rule[i + 1] === '#') {
+    if (c === "'" || c === '"' || c === '`') {
+      quote = c;
+      cur += c;
+      i++;
+      continue;
+    }
+    if (c === '[') {
+      brackets++;
+      cur += c;
+      i++;
+      continue;
+    }
+    if (c === '(' || c === '{') {
+      parens++;
+      cur += c;
+      i++;
+      continue;
+    }
+    if (c === ')' || c === '}') {
+      parens = Math.max(0, parens - 1);
+      cur += c;
+      i++;
+      continue;
+    }
+    if (parens === 0 && c === '#' && rule[i + 1] === '#') {
       seg.push(cur);
       cur = '';
       i += 2; // 跳过两个 #
@@ -497,11 +563,13 @@ export function splitClean(rule: string): {
     i++;
   }
   seg.push(cur);
-  const replaceFirst = seg.length > 3;
+  // 兜底：扫描器（因引号/转义未闭合而）没找到分隔符时，退回 Legado 的扁平切分
+  const parts = seg.length > 1 ? seg : rule.split('##');
+  const replaceFirst = parts.length > 3;
   return {
-    rule: (seg[0] ?? '').trim(),
-    replaceRegex: (seg[1] ?? '').trim(),
-    replacement: (seg[2] ?? '').trim(),
+    rule: (parts[0] ?? '').trim(),
+    replaceRegex: (parts[1] ?? '').trim(),
+    replacement: (parts[2] ?? '').trim(),
     replaceFirst,
   };
 }

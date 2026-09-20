@@ -10,7 +10,7 @@
 
 import type { AnalyzeEnv } from './types';
 import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY } from './types';
-import { splitSourceRule, resolvePlaceholders, resolvePlaceholdersSync, splitClean } from './rule-analyzer';
+import { splitSourceRule, resolvePlaceholders, resolvePlaceholdersSync, splitClean, isRuleExpr } from './rule-analyzer';
 import { cssGetString, cssGetElements } from './css';
 import { xpathGetString, xpathGetElements } from './xpath';
 import { jsonGetString, jsonGetList } from './jsonpath';
@@ -101,10 +101,9 @@ function applyClean(s: string, clean: { replaceRegex: string; replacement: strin
   return s.replace(globalRegex, clean.replacement);
 }
 
-/** {{expr}} 内容是否本身是一条规则（对齐 Legado SourceRule.isRule:834-839） */
-export function isRuleExpr(s: string): boolean {
-  return s.startsWith('@') || s.startsWith('$.') || s.startsWith('$[') || s.startsWith('//');
-}
+/** {{expr}} 内容是否本身是一条规则（对齐 Legado SourceRule.isRule:834-839）
+ *  —— 实现已移到 rule-analyzer.ts（那边切段时也要用它，不能反向 import 本文件），此处仅再导出。 */
+export { isRuleExpr };
 
 /** Elements API 桥：给 jsdom Element 挂 Legado JS 常用方法（attr/select/text/…）。
  *  直接在元素对象上扩展（jsdom Element 可扩展）；列表时方法作用于全部元素。 */

@@ -24,6 +24,7 @@ import { EngineError } from '../contract/error';
 import type { JsSandboxPool } from '../contract/engine';
 import { URL_PREP_SOURCE } from '../net/url-prep';
 import { JSON_MAP_METHODS_SOURCE, JSON_MAP_BINDING_KEYS } from '../selector/json-map';
+import { JS_ERROR_EXPLAIN_SOURCE } from '../selector/js-error';
 import { recordBlock } from '../diag/block-stats';
 
 /**
@@ -39,6 +40,9 @@ const { createHash, createHmac, createCipheriv, createDecipheriv } = require('no
 
 // —— URL 构造（Legado AnalyzeUrl 等价）——与宿主 L1 共用同一份源码 ——
 ${URL_PREP_SOURCE}
+
+// —— 语法错可定位化（与宿主 explainJsError 同逻辑）——见 selector/js-error.ts ——
+${JS_ERROR_EXPLAIN_SOURCE}
 
 // —— JSON 绑定的 Java Map/List 方法（与宿主 attachJsonMapMethods 共用同一份源码）——
 //    非枚举属性不会随 structuredClone 过来，所以必须在 worker 里再挂一次。
@@ -755,13 +759,25 @@ async function handle(msg) {
   const before = new Set(Reflect.ownKeys(g));
   const saved = new Map();
   for (const k of Object.keys(full)) { saved.set(k, g[k]); g[k] = full[k]; }
+  // 求值源码（catch 里靠它给出「出错行 + 片段」，所以提到 try 外）
+  let prepared = '';
   try {
     // 顶层声明提升（对齐 L1）：函数声明**置于 eval 源码内**（它们只在 eval 作用域里）、
     // var 在 eval 之后挂（sloppy 模式下 var 会泄漏到本函数作用域）。
     // ⚠️ code 由宿主做过 Rhino→V8 语法兼容与「var f = function」改写（见 createHybridJsEvaluator）。
-    const prepared = __yueduHoist(hoistFns) + String(code);
+    prepared = __yueduHoist(hoistFns) + String(code);
+    // 同名 var 预置（与 L1 同逻辑，见 selector/js.ts 的注释）：脚本里写 var result = ... 时
+    // V8 会把它提升成 fn 作用域本地变量 → 遮蔽注入的绑定 → 读到 undefined
+    // （实测 ⚡📂书荒小说 正文 result.match(...) → Cannot read properties of undefined）。
+    // ⚠️ 本注释不得出现反引号：WORKER_SRC 是模板字符串，反引号会截断它（已踩四次）。
+    var __shadow = [];
+    for (var __si = 0; __si < hoistVars.length; __si++) {
+      var __sn = hoistVars[__si];
+      if (Object.prototype.hasOwnProperty.call(full, __sn)) __shadow.push(__sn + '=globalThis[' + JSON.stringify(__sn) + ']');
+    }
+    var __pre = __shadow.length ? 'var ' + __shadow.join(',') + ';' : '';
     const fn = new Function(
-      'var __yueduRet=eval(' + JSON.stringify(prepared) + ');' + __yueduHoist(hoistVars) + 'return __yueduRet;',
+      __pre + 'var __yueduRet=eval(' + JSON.stringify(prepared) + ');' + __yueduHoist(hoistVars) + 'return __yueduRet;',
     );
     const value = await fn.call(g);
     let payload;
@@ -773,7 +789,7 @@ async function handle(msg) {
       parentPort.postMessage({ id, ok: true, value: value == null ? '' : String(value) });
     }
   } catch (e) {
-    parentPort.postMessage({ id, ok: false, error: e instanceof Error ? e.message : String(e) });
+    parentPort.postMessage({ id, ok: false, error: __yueduExplainJsError(e instanceof Error ? e.message : String(e), prepared) });
   } finally {
     for (const k of Reflect.ownKeys(g)) if (!before.has(k)) { try { delete g[k]; } catch { /* non-configurable */ } }
     for (const [k, v] of saved) { try { if (g[k] !== v) g[k] = v; } catch { /* read-only global */ } }

@@ -16,6 +16,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, JAVA_BRIDGE_RE } from './java-bridge'; // #77 Java 类桥
+import { explainJsError } from './js-error';
 // opencc-js：简繁转换（pnpm hoist 到根 node_modules，运行时 require 即可——装不上时降级为原文）
 let OpenCC: any = null;
 try { OpenCC = require('opencc-js'); } catch { /* 降级 */ }
@@ -958,6 +959,14 @@ function digestAlgoName(algorithm: unknown): string {
   return aliases[raw] ?? raw;
 }
 
+/** JS 保留字：`var` 预置语句里不能出现（scanDecls 的标识符正则理论上不会给出，这里是保险） */
+const JS_RESERVED = new Set([
+  'var', 'let', 'const', 'function', 'return', 'if', 'else', 'for', 'while', 'do', 'switch', 'case',
+  'break', 'continue', 'new', 'delete', 'typeof', 'instanceof', 'in', 'of', 'this', 'null', 'true',
+  'false', 'class', 'extends', 'super', 'import', 'export', 'default', 'try', 'catch', 'finally',
+  'throw', 'void', 'yield', 'await', 'async', 'static', 'get', 'set',
+]);
+
 function hoistStmts(names: Iterable<string>): string {
   const list = [...names];
   if (!list.length) return '';
@@ -1224,6 +1233,8 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
     //   eval 前快照 globalThis，eval 后恢复——绑定与隐式全局都不跨调用泄漏。
     const g = globalThis as Record<string | symbol, unknown>;
     const before = new Map<PropertyKey, unknown>(Reflect.ownKeys(g).map((k) => [k, g[k]]));
+    /** 求值源码（catch 里靠它给出「出错行 + 片段」，所以提到 try 外） */
+    let prepared = '';
     try {
       Object.assign(g, full);
       // 顶层声明提升：lib 的声明提升到 fn 体顶部、code 的声明提升到 eval 顶部 → 都前置注入；
@@ -1234,14 +1245,37 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       // ⚠️ code 的函数声明在 **eval 自己的作用域**里（不在 fn 体里），所以前置挂必须写进
       // eval 的源码字符串；写成 fn 体里的独立语句会因为作用域不同而 typeof 为 undefined。
       // 先做 Rhino→V8 语法兼容（`[a,b]=>` → `([a,b])=>`），再挂提升语句
-      const prepared = `${hoistStmts(codeFns)}${inlineVarFnHoist(normalizeRhinoSyntax(code))}`;
+      prepared = `${hoistStmts(codeFns)}${inlineVarFnHoist(normalizeRhinoSyntax(code))}`;
+      /**
+       * ★ **同名 `var` 预置**（否则注入的绑定会被静默遮蔽成 undefined）。
+       *
+       * 脚本里写 `var result = ...`（哪怕在**没走到的分支**里）时，V8 会把整段 eval 的 `result`
+       * 提升为 `fn` 作用域的**本地变量**；本地变量遮蔽 `globalThis` 上的注入绑定，
+       * 于是脚本开头读 `result.match(...)` 拿到 undefined。
+       * Rhino 的 `var` 落在作用域对象上、不会把已有属性清成 undefined —— 这就是同一份源
+       * 「Legado 能跑、我们报 Cannot read properties of undefined」的原因。
+       * 实测：⚡📂书荒小说 正文规则 `var bes = result.match(/PHA\+…/g)` → 撞上 `else` 分支里的
+       * `var result = []` → `Cannot read properties of undefined (reading 'match')`。
+       *
+       * 做法：对「同时是绑定名」的 var 名，在 eval 之前先按绑定值声明初始化
+       * （`var result=globalThis["result"];`）——读到的是注入值；脚本内赋值仍落在本地，
+       * 最后由 `hoistStmts(codeVars)` 回写 globalThis，与 Rhino 语义一致。
+       */
+      const shadowed = [...new Set([...codeVars, ...libVarsTmp])].filter((n) => n in full && !JS_RESERVED.has(n));
+      const preassign = shadowed.length
+        ? `var ${shadowed.map((n) => `${n}=globalThis[${JSON.stringify(n)}]`).join(',')};`
+        : '';
       // eslint-disable-next-line @typescript-eslint/no-implied-eval
       const fn = new Function(
-        `${lib}${hoistStmts(libFns)}var __yueduRet=eval(${JSON.stringify(prepared)});` +
+        `${lib}${hoistStmts(libFns)}${preassign}var __yueduRet=eval(${JSON.stringify(prepared)});` +
           `${hoistStmts(codeVars)}return __yueduRet;`,
       );
       return fn.call(g);
     } catch (e) {
+      // 语法错补「出错位置 + 片段」（两条路径同逻辑，见 selector/js-error.ts）——
+      // 原来只有一句 "Invalid or unexpected token"，看不出是哪条规则/哪一行
+      const rawMsg = String(e instanceof Error ? e.message : e);
+      const msg = explainJsError(rawMsg, prepared);
       // 调试钩子（YUEDU_DEBUG_JS_FAIL=1 时开启）：脚本报错无栈帧，落盘原文便于定位
       if (process.env.YUEDU_DEBUG_JS_FAIL) {
         try {
@@ -1259,6 +1293,7 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
           );
         } catch { /* 落盘失败不影响主流程 */ }
       }
+      if (msg !== rawMsg) throw new Error(msg, { cause: e });
       throw e;
     } finally {
       for (const k of Reflect.ownKeys(g)) if (!before.has(k)) {
