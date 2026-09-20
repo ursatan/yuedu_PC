@@ -1,6 +1,6 @@
 # Legado 能力对照矩阵（自动生成）
 
-> 生成时间：2026-09-17T08:38:22.641Z　生成脚本：`scripts/gen-capability-matrix.mjs`
+> 生成时间：2026-09-20T04:09:46.184Z　生成脚本：`scripts/gen-capability-matrix.mjs`
 > 状态含义：**声明** = 类型里有该字段；**迁移** = field-map 里做了旧→新映射；**管线消费** = engine.ts 实际读取并执行该规则。
 > 关键结论：字段「声明/迁移」齐 ≠ 引擎「消费」齐——nextTocUrl/nextContentUrl 就是声明+迁移都有、但管线从未消费的例子。
 
