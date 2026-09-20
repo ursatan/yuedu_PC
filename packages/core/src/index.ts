@@ -2,6 +2,7 @@ export * from './contract/types';
 export * from './contract/error';
 export * from './contract/engine';
 export * from './contract/user-data';
+export * from './contract/login-v2';
 export * from './diag/block-stats';
 export { createTraceSink } from './trace';
 export type { TraceEntry, TraceSink, TraceTimer } from './trace';

@@ -45,6 +45,16 @@ export interface UnifiedRequest {
    * 若 action 是绝对 URL，前端应直接打开页面而不是回传（对齐 `openUrl(action)`）。
    */
   loginAction?: string;
+  /**
+   * **LoginUiV2 的会话状态**（`loginUi(state)` / `loginAction(action,state,form)` 的 `state`）。
+   * 由引擎返回、前端原样回传；引擎不解释其内容（Legado 同）。空/缺省时按 `{}` 处理。
+   */
+  loginState?: string;
+  /**
+   * **LoginUiV2 的表单快照**（`{key: value}` 的 JSON 字符串）——动作脚本的第三个参数。
+   * v1 不用（v1 的值走 `result` = loginInfo map）。
+   */
+  loginForm?: string;
 }
 
 /** 前端渲染用的版式标识 —— 新增引擎不改 UI 的关键 */
@@ -282,6 +292,17 @@ export interface UnifiedLoginResult {
   url?: string;
   /** loginUi 表单行（action=form 时；type=text/password 需填写，button/toggle 是动作） */
   fields?: LoginField[];
+  /**
+   * 本次结果是否来自 **LoginUiV2**（`loginUi = {"version":2}`）。
+   * v2 的 `fields` 是**每次渲染**由源脚本 `loginUi(state)` 产出的行，前端据此整表重绘。
+   */
+  uiV2?: boolean;
+  /** v2：下一次动作要回传的会话状态（前端原样留存，别解释） */
+  loginState?: string;
+  /** v2：字段级错误（`key → 文案`）；key 不在表单里时按 toast 展示（Legado 同） */
+  fieldErrors?: Record<string, string>;
+  /** v2：源脚本要求关闭登录对话框（`{"close":true}`） */
+  close?: boolean;
   /** 登录后该源的 Cookie 串（a=b; c=d） */
   cookie?: string;
   /** Cookie 条数 */
@@ -304,9 +325,15 @@ export interface UnifiedLoginResult {
 
 /** `loginUi` 的一行（Legado `RowUi` 子集，见 engine-legado/model/login.ts） */
 export interface LoginField {
+  /** 显示名（v1 里也是 loginInfo 的存储键） */
   name: string;
   /** text / password / button / label / toggle / select */
   type: string;
+  /**
+   * **LoginUiV2 的存储键**（Legado `RowUi.key`）——v2 里 `name` 只是显示名、`key` 才是值存的键；
+   * v1 表单没有这个字段（v1 用 `name` 当键）。
+   */
+  key?: string;
   action?: string;
   chars?: string[];
   default?: string;

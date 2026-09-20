@@ -597,7 +597,17 @@ export class EngineHub {
    */
   async login(
     sourceId: string,
-    opts: { info?: Record<string, unknown>; action?: string } = {},
+    opts: {
+      info?: Record<string, unknown>;
+      action?: string;
+      /**
+       * LoginUiV2：上一次渲染返回的会话状态（`loginAction(action,state,form)` 的第二参）。
+       * 引擎不解释其内容 —— 前端原样存、原样回传（Legado `SourceLoginV2Delegate.stateJson`）。
+       */
+      loginState?: string;
+      /** LoginUiV2：表单快照（`{key: value}` 的 JSON 串）——动作脚本的第三参 */
+      loginForm?: string;
+    } = {},
   ): Promise<UnifiedLoginResult> {
     const s = this.sources.get(sourceId);
     if (!s) return { ok: false, action: 'none', message: '源不存在' };
@@ -609,7 +619,13 @@ export class EngineHub {
     if (!engine?.login) {
       return { ok: false, action: 'none', message: `引擎 ${s.kind} 不支持登录` };
     }
-    const req = { action: 'detail', ...(opts.action ? { loginAction: opts.action } : {}) } as UnifiedRequest;
+    const req = {
+      action: 'detail',
+      ...(opts.action ? { loginAction: opts.action } : {}),
+      // v2 的会话状态 / 表单快照：**不要**走 opts.info（那会按 v1 语义直接落盘 loginInfo）
+      ...(opts.loginState != null ? { loginState: opts.loginState } : {}),
+      ...(opts.loginForm != null ? { loginForm: opts.loginForm } : {}),
+    } as UnifiedRequest;
     return engine.login(s.rule, req, this.makeContext(sourceId));
   }
 

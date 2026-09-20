@@ -1116,17 +1116,32 @@ app.get<{ Params: { id: string } }>('/api/sources/:id/login', async (req, reply)
     /** 已保存的登录信息键名（值不下发，避免泄露账号密码） */
     loginInfoKeys: Object.keys(loginInfo),
     hasLoginInfo: Object.keys(loginInfo).length > 0,
+    // LoginUiV2：前端看到它就知道「行要等 loginUi(state) 渲染出来」（不是空表单，也不要提示去写表单）
+    uiV2: plan.uiV2 === true,
     loginHeaderKeys: loginHeader ? Object.keys(JSON.parse(loginHeader) as Record<string, unknown>) : [],
     hasCookie: !!cookie,
     cookieCount: cookie ? cookie.split(';').filter((x) => x.includes('=')).length : 0,
   };
 });
 
-app.post<{ Params: { id: string }; Body: { info?: Record<string, unknown>; action?: string } }>(
-  '/api/sources/:id/login',
-  async (req, reply) => {
-    if (!hub.sources.has(req.params.id)) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
-    const result = await hub.login(req.params.id, { info: req.body?.info, action: req.body?.action });
+app.post<{
+  Params: { id: string };
+  Body: {
+    info?: Record<string, unknown>;
+    action?: string;
+    /** LoginUiV2 会话状态（回传引擎，别在服务端解释） */
+    loginState?: string;
+    /** LoginUiV2 表单快照 JSON（`{key: value}`），动作脚本的第三参 */
+    loginForm?: string;
+  };
+}>('/api/sources/:id/login', async (req, reply) => {
+  if (!hub.sources.has(req.params.id)) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  const result = await hub.login(req.params.id, {
+    info: req.body?.info,
+    action: req.body?.action,
+    loginState: req.body?.loginState,
+    loginForm: req.body?.loginForm,
+  });
     // 登录脚本写入的 Cookie 落盘（与 /cookies 端点同一份存储）
     if (result.cookie) {
       try {

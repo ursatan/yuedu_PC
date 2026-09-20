@@ -39,6 +39,8 @@ interface Plan {
   loginHeaderKeys?: string[];
   hasCookie?: boolean;
   cookieCount?: number;
+  /** LoginUiV2（`loginUi = {"version":2}`）：行由源脚本 `loginUi(state)` 渲染，打开对话框先渲染一次 */
+  uiV2?: boolean;
 }
 
 interface LoginResult {
@@ -46,6 +48,14 @@ interface LoginResult {
   action?: string;
   url?: string;
   fields?: LoginField[];
+  /** LoginUiV2（`loginUi = {"version":2}`）：fields 是「本次渲染」的行，前端整表重绘 */
+  uiV2?: boolean;
+  /** v2：会话状态 —— 原样保存、下次动作原样回传（引擎/UI 都不解释它） */
+  loginState?: string;
+  /** v2：字段级错误（key → 文案） */
+  fieldErrors?: Record<string, string>;
+  /** v2：源脚本要求关闭对话框（`{"close":true}`） */
+  close?: boolean;
   needBrowser?: boolean;
   cookie?: string;
   count?: number;
@@ -60,6 +70,21 @@ interface LoginResult {
 const plan = ref<Plan>({});
 const fields = ref<LoginField[]>([]);
 const info = ref<Record<string, string>>({});
+/** LoginUiV2：源脚本的会话状态（原样存、原样回传） */
+const uiState = ref('{}');
+/** LoginUiV2：字段级错误（key → 文案；key 不在表单里时按 toast） */
+const fieldErrors = ref<Record<string, string>>({});
+/** LoginUiV2：按钮倒计时（action → 剩余秒） */
+const countdown = ref<Record<string, number>>({});
+const countdownTimers = new Map<string, ReturnType<typeof setInterval>>();
+/** 本次登录流程是否走 LoginUiV2（由服务端结果决定） */
+const isV2 = ref(false);
+/**
+ * v2 的 `login` 命令把登录信息写进**源变量**（引擎 `ctx.variables['__loginInfo']`，Legado `putLoginInfo` 同义），
+ * 而面板顶部那个「已登录」标记读的是 hub 层的 `/login-info`（v1 表单值走这条）——两者不是一个存储。
+ * 所以这里用结果里的 `hasLoginInfo` 兜一层，避免「刚登录成功却显示未登录」。
+ */
+const v2LoggedIn = ref(false);
 const busy = ref(false);
 const msg = ref('');
 const lastUrl = ref('');
@@ -89,8 +114,14 @@ async function loadPlan(): Promise<void> {
     for (const f of fields.value) if (f.default != null && f.default !== '') init[f.name] = f.default;
     info.value = init;
     lastUrl.value = r.url ?? '';
+    isV2.value = r.uiV2 === true;
     if (r.kind === 'none') msg.value = '该源未配置登录';
-    else if (r.uiIsScript && !fields.value.length) msg.value = '该源登录界面由脚本动态生成，直接点「登录」执行';
+    else if (isV2.value) {
+      // v2 的行要由源脚本 `loginUi(state)` 产出来 —— 打开对话框就先渲染一次（Legado 同）
+      uiState.value = '{}';
+      fieldErrors.value = {};
+      void post({ loginState: '{}' });
+    } else if (r.uiIsScript && !fields.value.length) msg.value = '该源登录界面由脚本动态生成，直接点「登录」执行';
   } catch (e) {
     msg.value = '读取登录方案失败：' + (e instanceof Error ? e.message : String(e));
   } finally {
@@ -322,20 +353,66 @@ async function clearBrowserData(): Promise<void> {
  * **每个 text/password 行都取**，空文本存空字符串（而不是删键）；服务端 `setSourceLoginInfo`
  * 会与已存信息**合并**，所以只填一部分字段不会清掉其它键。
  */
+/** 行的存储键：**v2 用 `key`**（Legado `RowUi.key`）、v1 用 `name` */
+function fieldKey(f: LoginField): string {
+  return String(f.key ?? f.name ?? '');
+}
+
 function currentFormValues(): Record<string, string> {
   const out: Record<string, string> = {};
   for (const f of fields.value) {
-    if (f.type === 'text' || f.type === 'password') out[f.name] = info.value[f.name] ?? '';
+    const k = fieldKey(f);
+    if (!k) continue;
+    if (f.type === 'text' || f.type === 'password' || f.type === 'select') out[k] = info.value[k] ?? '';
+    else if (f.type === 'toggle') out[k] = (info.value[k] ?? f.value ?? 'false') === 'true' ? 'true' : 'false';
   }
   return out;
+}
+
+/** v2：toggle 行的勾选（Legado：改变即派发它的 action） */
+function onToggleChange(f: LoginField, ev: Event): void {
+  const k = fieldKey(f);
+  const on = (ev.target as HTMLInputElement).checked;
+  info.value = { ...info.value, [k]: on ? 'true' : 'false' };
+  if (f.action) void runField(f);
+}
+
+/** v2：按钮倒计时（Legado `SourceLoginV2Delegate.startCountdown`：按钮文案 `名称 (Ns)` 且禁用） */
+function startCountdown(action: string, seconds: number): void {
+  const old = countdownTimers.get(action);
+  if (old) clearInterval(old);
+  countdown.value = { ...countdown.value, [action]: seconds };
+  const timer = setInterval(() => {
+    const left = (countdown.value[action] ?? 1) - 1;
+    if (left <= 0) {
+      clearInterval(timer);
+      countdownTimers.delete(action);
+      const next = { ...countdown.value };
+      delete next[action];
+      countdown.value = next;
+    } else {
+      countdown.value = { ...countdown.value, [action]: left };
+    }
+  }, 1000);
+  countdownTimers.set(action, timer);
 }
 
 /** 提交表单登录（`result` = 登录信息 map，Legado `getLoginData`） */
 async function submit(): Promise<void> {
   if (busy.value) return;
+  if ((countdown.value[action] ?? 0) > 0) return; // v2：倒计时期间不可再点
   busy.value = true;
   msg.value = '';
+  fieldErrors.value = {};
   try {
+    if (isV2.value) {
+      // v2：值走 `loginForm`（**不走 `info`** —— 那会按 v1 语义直接落盘 loginInfo，
+      // 而 v2 是「由 `login` 命令决定存什么」）
+      await post({ action, loginState: uiState.value, loginForm: JSON.stringify(currentFormValues()) });
+      const cd = Number(f.countdown ?? 0);
+      if (cd > 0 && !Object.keys(fieldErrors.value).length) startCountdown(action, cd);
+      return;
+    }
     const body: Record<string, unknown> = {};
     const payload = currentFormValues();
     if (Object.keys(payload).length) body['info'] = payload;
@@ -391,9 +468,28 @@ async function post(body: Record<string, unknown>): Promise<void> {
       })
     ).json()) as LoginResult;
     if (r.fields?.length) fields.value = r.fields;
+    if (r.uiV2) {
+      isV2.value = true;
+      if (r.loginState != null) uiState.value = r.loginState;
+      fieldErrors.value = r.fieldErrors ?? {};
+      if (r.hasLoginInfo) v2LoggedIn.value = true;
+    }
     // 脚本自己弹的 toast：逐条弹（源作者写的中文提示，信息量最大）
     const said = (r.toasts ?? []).filter((t) => String(t ?? '').trim());
     for (const t of said) toast(t, 'info');
+    // ── LoginUiV2：结果由**命令**决定（state/error/login/close），不是「跑完就成功」 ──
+    if (r.uiV2) {
+      if (r.close) {
+        msg.value = r.message ?? '登录流程已关闭';
+        emit('changed');
+        emit('close');
+        return;
+      }
+      msg.value = r.message ?? (r.ok ? '已执行' : '未能完成');
+      if (!said.length) toast(msg.value, r.ok ? 'ok' : 'warn');
+      emit('changed');
+      return;
+    }
     if (r.action === 'browser' && r.url) {
       lastUrl.value = r.url;
       msg.value = `${r.message ?? '需要浏览器'}（可用下方「登录窗口」完成人工登录）`;
@@ -445,7 +541,7 @@ defineExpose({ loadPlan });
       <template v-else>
         <div class="lg-state">
           <span class="tag" :class="{ acc: plan.hasCookie || plan.hasLoginInfo }">
-            {{ plan.hasCookie || plan.hasLoginInfo ? '已登录' : '未登录' }}
+            {{ plan.hasCookie || plan.hasLoginInfo || v2LoggedIn ? '已登录' : '未登录' }}
           </span>
           <span v-if="plan.cookieCount" class="tag">Cookie {{ plan.cookieCount }}</span>
           <span v-if="plan.loginInfoKeys?.length" class="tag">信息：{{ plan.loginInfoKeys.join('/') }}</span>
@@ -453,28 +549,55 @@ defineExpose({ loadPlan });
           <span class="tag">形态：{{ plan.kind }}</span>
         </div>
 
-        <!-- 表单行（text/password） -->
-        <div v-for="f in fields.filter((x) => x.type === 'text' || x.type === 'password')" :key="f.name" class="lg-row">
-          <label class="lg-label">{{ f.name }}</label>
-          <input
-            class="lg-input"
-            :type="f.type === 'password' ? 'password' : 'text'"
-            :placeholder="f.hint || f.default || ''"
-            v-model="info[f.name]"
-          />
-        </div>
+        <!-- 表单行：text/password/select（v2 用 key 作存储键；v1 用 name） -->
+        <template v-for="f in fields" :key="fieldKey(f) || f.name">
+          <div
+            v-if="f.type === 'text' || f.type === 'password' || f.type === 'select'"
+            class="lg-row"
+          >
+            <label class="lg-label">{{ f.name }}</label>
+            <select v-if="f.type === 'select'" class="lg-input" v-model="info[fieldKey(f)]">
+              <option v-for="o in f.options ?? []" :key="o" :value="o">{{ o }}</option>
+            </select>
+            <input
+              v-else
+              class="lg-input"
+              :class="{ 'lg-input-err': !!fieldErrors[fieldKey(f)] }"
+              :type="f.type === 'password' ? 'password' : 'text'"
+              :placeholder="f.hint || f.default || ''"
+              v-model="info[fieldKey(f)]"
+            />
+          </div>
+          <!-- v2 说明行（label）：只显示文字，不参与提交 -->
+          <div v-else-if="f.type === 'label'" class="lg-row lg-note">{{ f.name }}</div>
+          <!-- v2 开关行（toggle）：改变即派发 action -->
+          <div v-else-if="f.type === 'toggle'" class="lg-row">
+            <label class="lg-label">{{ f.name }}</label>
+            <label class="lg-note" style="cursor: pointer">
+              <input
+                type="checkbox"
+                :checked="(info[fieldKey(f)] ?? f.value ?? 'false') === 'true'"
+                @change="onToggleChange(f, $event)"
+              />
+              已开启
+            </label>
+          </div>
+          <div v-if="fieldErrors[fieldKey(f)]" class="lg-row lg-err">{{ fieldErrors[fieldKey(f)] }}</div>
+        </template>
 
-        <!-- 动作行（button/toggle/select） -->
-        <div v-if="fields.some((x) => x.type === 'button' || x.type === 'toggle')" class="lg-actions">
+        <!-- 动作行（button；v2 支持 countdown 倒计时） -->
+        <div v-if="fields.some((x) => x.type === 'button')" class="lg-actions">
           <button
-            v-for="f in fields.filter((x) => x.type === 'button' || x.type === 'toggle')"
-            :key="f.name"
+            v-for="f in fields.filter((x) => x.type === 'button')"
+            :key="fieldKey(f) || f.name"
             class="btn sm"
-            :disabled="busy"
+            :disabled="busy || (countdown[String(f.action ?? '')] ?? 0) > 0"
             :title="f.action || ''"
             @click="runField(f)"
           >
-            {{ f.name }}{{ isAbsUrl(String(f.action ?? '')) ? ' ↗' : '' }}
+            {{ f.name
+            }}<span v-if="countdown[String(f.action ?? '')]"> ({{ countdown[String(f.action ?? '')] }}s)</span
+            >{{ isAbsUrl(String(f.action ?? '')) ? ' ↗' : '' }}
           </button>
         </div>
 
@@ -537,6 +660,10 @@ defineExpose({ loadPlan });
 .lg-state { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .lg-row { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
 .lg-label { width: 84px; flex: 0 0 auto; color: var(--muted); font-size: 12.5px; }
+/* LoginUiV2：说明行 / 字段级错误 / 出错输入框 */
+.lg-note { color: var(--muted); font-size: 12.5px; }
+.lg-err { color: var(--red, #e5534b); font-size: 12.5px; padding-left: 84px; }
+.lg-input-err { border-color: var(--red, #e5534b) !important; }
 .lg-input {
   flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--border);
   border-radius: 6px; background: var(--bg); color: var(--fg); font-size: 13px;

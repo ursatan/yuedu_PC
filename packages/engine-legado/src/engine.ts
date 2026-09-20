@@ -45,6 +45,8 @@ import {
   type UnifiedLoginResult,
   type UnifiedPlay,
   recordBlock,
+  parseLoginUiV2Render,
+  parseLoginUiV2Action,
 } from '@yuedu/core';
 import { execFileSync } from 'node:child_process';
 import * as iconv from 'iconv-lite';
@@ -2222,6 +2224,140 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         return {};
       }
     })();
+
+    // ── LoginUiV2（`loginUi = {"version":2}`）────────────────────────────────────────
+    // 逐条对齐 Legado `BaseSource.evalLoginUiV2/evalLoginActionV2` + `SourceLoginV2Delegate`：
+    //   · 渲染：`${loginJs}\nloginUi(JSON.parse(String(__loginState)))` → `{"rows":[…]}`（走 parseRender 全套校验）
+    //   · 动作：`${loginJs}\nloginAction(String(__loginAction), JSON.parse(String(__loginState)), JSON.parse(String(__loginForm)))`
+    //     → 四命令 `state` / `error` / `login` / `close`（未知键忽略，与 Legado 同）
+    //   ⚠️ v1 的「跑完脚本就算成功」在 v2 不成立：**成功与否由命令与是否还有 error 决定**。
+    if (plan.uiV2) {
+      if (!plan.js) {
+        return {
+          ok: false,
+          action: 'server',
+          uiV2: true,
+          message: '登录UI v2 缺少 loginUi/loginAction 脚本（loginUrl 里需定义 loginUi(state) 与 loginAction(action,state,form)）',
+        };
+      }
+      const stateIn = String(req.loginState ?? '').trim() || '{}';
+      const formIn = String(req.loginForm ?? '').trim() || '{}';
+      const v2 = new AnalyzeRule(env);
+      const renderRows = async (st: string) => {
+        const raw = await v2.runJs(`${plan.js}\nloginUi(JSON.parse(String(__loginState)))`, {
+          __loginState: st,
+          result: existing,
+        });
+        return parseLoginUiV2Render(raw == null ? '' : String(raw));
+      };
+
+      if (loginAction) {
+        let raw: unknown;
+        try {
+          raw = await v2.runJs(
+            `${plan.js}\nloginAction(String(__loginAction), JSON.parse(String(__loginState)), JSON.parse(String(__loginForm)))`,
+            { __loginAction: loginAction, __loginState: stateIn, __loginForm: formIn, result: existing },
+          );
+        } catch (e) {
+          const msg = errText(e);
+          return {
+            ok: false,
+            action: 'server',
+            uiV2: true,
+            loginState: stateIn,
+            needBrowser: /startBrowser|startBrowserAwait|webView|WebView|getVerificationCode|openVideoPlayer/i.test(msg),
+            ...(toasts.length ? { toasts } : {}),
+            message: `登录UI v2 动作「${loginAction}」执行失败：${msg}`,
+          };
+        }
+        const cmd = parseLoginUiV2Action(raw == null ? '' : String(raw));
+        if (cmd.malformed) {
+          return {
+            ok: false,
+            action: 'server',
+            uiV2: true,
+            loginState: stateIn,
+            ...(toasts.length ? { toasts } : {}),
+            message: '登录UI v2 动作返回了无效命令（state/error/login 需为对象，close 需为布尔）',
+          };
+        }
+        // `login` 命令 → 落盘登录信息（Legado `source.putLoginInfo(loginJson)`；失败即中断）
+        if (cmd.loginJson) ctx.variables.set('__loginInfo', cmd.loginJson);
+        const nextState = cmd.stateJson ?? stateIn;
+        let rows: LoginField[] | null = null;
+        if (cmd.stateJson) {
+          try {
+            rows = await renderRows(nextState);
+          } catch (e) {
+            warnOnce('login-v2-render', rule.bookSourceUrl ?? '', `登录UI v2 重渲染失败：${errText(e)}`);
+            rows = null;
+          }
+        }
+        await persistSourceState(ctx);
+        const afterInfo = await loadLoginInfo(ctx);
+        const errs = cmd.error ?? {};
+        if (cmd.close) {
+          return {
+            ok: true,
+            action: 'server',
+            uiV2: true,
+            close: true,
+            loginState: nextState,
+            ...(rows ? { fields: rows } : {}),
+            hasLoginInfo: Object.keys(afterInfo).length > 0,
+            ...(toasts.length ? { toasts } : {}),
+            message: toasts.at(-1) ?? '登录流程已关闭',
+          };
+        }
+        return {
+          ok: Object.keys(errs).length === 0,
+          action: 'server',
+          uiV2: true,
+          loginState: nextState,
+          ...(rows ? { fields: rows } : {}),
+          ...(Object.keys(errs).length ? { fieldErrors: errs } : {}),
+          hasLoginInfo: Object.keys(afterInfo).length > 0,
+          ...(toasts.length ? { toasts } : {}),
+          message:
+            Object.keys(errs).length > 0
+              ? '请修正标红的字段后重试'
+              : (toasts.at(-1) ?? '已执行'),
+        };
+      }
+
+      // 无动作 = 打开对话框时的初始渲染（Legado `SourceLoginV2Delegate.render`）
+      try {
+        const rows = await renderRows(stateIn);
+        if (!rows) {
+          return {
+            ok: false,
+            action: 'form',
+            uiV2: true,
+            loginState: stateIn,
+            ...(toasts.length ? { toasts } : {}),
+            message: '登录UI v2 渲染结果格式错误（rows 缺失 / 行非法 / key 或 action 重复）',
+          };
+        }
+        return {
+          ok: true,
+          action: 'form',
+          uiV2: true,
+          loginState: stateIn,
+          fields: rows,
+          hasLoginInfo: Object.keys(existing).length > 0,
+          ...(toasts.length ? { toasts } : {}),
+        };
+      } catch (e) {
+        return {
+          ok: false,
+          action: 'form',
+          uiV2: true,
+          loginState: stateIn,
+          ...(toasts.length ? { toasts } : {}),
+          message: `登录UI v2 渲染出错：${errText(e)}`,
+        };
+      }
+    }
 
     // ① loginUi 行：静态数组直接用；`@js:` 动态脚本要求值（Legado evalJS("loginJs + loginUiJs")）
     let fields: LoginField[] = plan.fields;

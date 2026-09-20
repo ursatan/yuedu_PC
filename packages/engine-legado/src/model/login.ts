@@ -34,6 +34,7 @@ export function extractInlineJs(rule: string | undefined | null): string | null 
 /** 脚本是否依赖真实浏览器（WebView）——服务端无法执行的标志 */
 const BROWSER_API = /startBrowserAwait|startBrowser\b|startBrowser\s*\(|webView\s*\(|webview\s*\(|getVerificationCode|openVideoPlayer/;
 
+import { isLoginUiV2 } from '@yuedu/core';
 import type { LoginField } from '@yuedu/core';
 
 /** 登录形态：none / url、config-url（打开登录页）/ js（执行脚本）/ ui（loginUi 表单或按钮） */
@@ -55,6 +56,12 @@ export interface LoginPlan {
   uiRaw: string;
   /** 静态可解析时的行（动态脚本由引擎求值后再填） */
   fields: LoginField[];
+  /**
+   * 是否 **LoginUiV2**（`loginUi = {"version":2}`）。
+   * v2 的 `loginUi` 只是标记，行由 `loginUrl` 脚本里的全局 `loginUi(state)` 产出，
+   * 动作由 `loginAction(action,state,form)` 产出（Legado `LoginUiV2` + `SourceLoginV2Delegate`）。
+   */
+  uiV2?: boolean;
 }
 
 /** RowUi 行归一（容忍缺省字段；type 缺省 = text，对齐 RowUi 默认值） */
@@ -128,8 +135,22 @@ export function classifyLoginUrl(raw: unknown, loginUiRaw?: unknown): LoginPlan 
     uiIsScript,
     uiRaw: uiText,
     fields: uiFields,
+    // 显式 false（而不是缺省 undefined）：调用方可以无脑判 `plan.uiV2`，测试也用它锁「不是 v2」
+    uiV2: false,
   };
   const t = String(raw ?? '').trim();
+
+  // ③ LoginUiV2（`{"version":2}`）：**行与动作都由 loginUrl 里的脚本产出**，不是 loginUi 字段本身。
+  //    Legado `BaseSource.getLoginJs()` = loginUrl（去 `<js>`/`@js:` 外壳）；
+  //    求值入口 `evalLoginUiV2(state)` → `loginUi(JSON.parse(state))`、
+  //    `evalLoginActionV2(action,state,form)` → `loginAction(...)`（见 engine.login 的 v2 分支）。
+  //    ⚠️ 必须在下面「纯 URL / JSON 配置」判定**之前**返回：v2 的 loginUrl 是脚本块，
+  //    而被当成 URL/JSON 配置都会走错路径（表现为「点了登录只打开一个页面」）。
+  if (isLoginUiV2(uiText)) {
+    const v2js = extractInlineJs(t) ?? (/^https?:\/\//i.test(t) ? '' : t);
+    // 没给脚本 → 仍标 uiV2，由引擎报「缺少 loginUi/loginAction 脚本」（Legado 同文案）
+    return { ...none, kind: 'ui', js: v2js, needBrowser: BROWSER_API.test(v2js), uiV2: true };
+  }
 
   // loginUi 存在（静态数组，或动态脚本——Legado 里 loginUi 可以是 @js: 生成数组）
   // 且 loginUrl 是脚本（Legado `login()` 入口）→ 「表单/按钮驱动登录」
