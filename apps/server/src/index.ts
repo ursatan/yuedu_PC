@@ -16,7 +16,15 @@ import { LegadoEngine } from '@yuedu/engine-legado';
 import { classifyLoginUrl } from '@yuedu/engine-legado';
 import { MacCmsEngine } from '@yuedu/engine-maccms';
 import { DemoEngine } from './demo-engine';
-import { openLoginWindow, harvestLoginCookies, loginWindowStatus, closeLoginWindow, closeAllLoginWindows } from './browser-login';
+import {
+  openLoginWindow,
+  harvestLoginCookies,
+  loginWindowStatus,
+  closeLoginWindow,
+  clearLoginBrowserData,
+  setBrowserProfileRoot,
+  browserProfileDir,
+} from './browser-login';
 import { createLayeredRenderer } from './renderer';
 import { SourceOverlay } from './source-overlay';
 import type {
@@ -86,6 +94,8 @@ const BOOK_DIR = process.env.YUEDU_BOOK_DIR ?? path.join(REPO_ROOT, 'tests/fixtu
 const CMS_DIR = process.env.YUEDU_CMS_DIR ?? path.join(REPO_ROOT, 'apps/server/sources/cms');
 /** 运行期数据目录（cookies / 用户源覆盖层 / kv）：可用 YUEDU_DATA_DIR 覆盖 */
 const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
+// 登录窗口的浏览器 profile 根目录（每个源一个持久子目录：关窗/重启服务都不丢登录态）
+setBrowserProfileRoot(path.join(DATA_DIR, 'browser-profiles'));
 const WEB_DIST = path.resolve(process.env.YUEDU_WEB_DIST ?? path.resolve(__dirname, '../../web/dist'));
 const PORT = Number(process.env.PORT ?? 3000);
 
@@ -836,7 +846,7 @@ app.put<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
 });
 
 // 删除源（M5 源管理）
-/** 打开交互式登录窗口（人工/安全验证；完成后点 harvest 自动回传 Cookie） */
+/** 打开交互式登录窗口（人工/安全验证）。同一源重复调用复用同一只浏览器（profile 持久），不会打断正在进行的验证 */
 app.post<{ Params: { id: string }; Body: { url?: string } }>('/api/sources/:id/login/window', async (req, reply) => {
   const s = hub.sources.get(req.params.id);
   if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
@@ -848,16 +858,16 @@ app.post<{ Params: { id: string }; Body: { url?: string } }>('/api/sources/:id/l
   const url = String(req.body?.url ?? '').trim() || fallback;
   const r = await openLoginWindow({ sourceId: req.params.id, url });
   if (!r.ok) return reply.code(400).send({ ok: false, error: r.error });
-  return { ok: true, url: r.url, pid: r.pid };
+  return { ok: true, url: r.url, pid: r.pid, reused: r.reused };
 });
 
-/** 登录窗口状态（前端轮询/回显用） */
+/** 登录窗口状态（前端轮询/回显用）：按调试端口探活，服务重启后也能重新接管已开的窗口 */
 app.get<{ Params: { id: string } }>('/api/sources/:id/login/window', async (req) => {
-  const st = loginWindowStatus(req.params.id);
+  const st = await loginWindowStatus(req.params.id);
   return { id: req.params.id, ...st };
 });
 
-/** 抓取登录窗口里的 Cookie → 写进源 CookieStore（人工登录的「自动回传」） */
+/** 抓取登录窗口里的 Cookie → 写进源 CookieStore（人工登录的「自动回传」）。**默认不关窗** */
 app.post<{ Params: { id: string }; Body: { hosts?: string[]; close?: boolean } }>(
   '/api/sources/:id/login/harvest',
   async (req, reply) => {
@@ -870,7 +880,7 @@ app.post<{ Params: { id: string }; Body: { hosts?: string[]; close?: boolean } }
     const hosts = req.body?.hosts?.length
       ? req.body.hosts.map(String)
       : harvestHosts([loginUrl, String(raw['bookSourceUrl'] ?? '')]);
-    const h = await harvestLoginCookies(req.params.id, hosts);
+    const h = await harvestLoginCookies(req.params.id, hosts, { close: req.body?.close === true });
     if (!h.ok) return reply.code(400).send({ ok: false, error: h.error });
     const map: Record<string, string> = {};
     for (const c of h.cookies) map[c.name] = c.value;
@@ -887,16 +897,23 @@ app.post<{ Params: { id: string }; Body: { hosts?: string[]; close?: boolean } }
       picked: h.cookies.map((c) => `${c.name}@${c.domain}`),
       hosts,
       total: h.total,
+      fromProfile: h.fromProfile === true,
       cookie,
       ...(Object.keys(map).length ? {} : { message: '窗口里没有匹配该域名的 Cookie——确认已在窗口中登录成功' }),
     };
   },
 );
 
-/** 关闭登录窗口（不抓取） */
+/** 关闭登录窗口（不抓取；**profile 保留**，重开即复用登录态） */
 app.delete<{ Params: { id: string } }>('/api/sources/:id/login/window', async (req) => {
   await closeLoginWindow(req.params.id);
   return { id: req.params.id, closed: true };
+});
+
+/** 清除该源的浏览器登录数据（删 profile 目录；下次需重新登录） */
+app.delete<{ Params: { id: string } }>('/api/sources/:id/login/browser-data', async (req) => {
+  const removed = await clearLoginBrowserData(req.params.id);
+  return { id: req.params.id, removed, profileDir: browserProfileDir(req.params.id) };
 });
 
 // 清除登录态（Legado 登录对话框「清除登录信息」）：登录信息 + 登录头 + Cookie 一起清
@@ -1291,10 +1308,13 @@ app.listen({ port: PORT, host: '127.0.0.1' }).then(() => {
 });
 
 // 进程级容错：未捕获的异步异常只记日志，不让整个服务退出（桌面/浏览器都会因此黑屏）
-// 退出时关掉可能还开着的交互式登录窗口（避免留下孤儿浏览器进程）
+//
+// ⚠️ 这里**刻意不关**交互式登录窗口：用户很可能正在窗口里做安全验证（扫码/短信/点选），
+// 开发期一次服务重启就把窗口收掉等于把用户的输入毁掉。profile 是持久的，
+// 重启后 `ensureSession` 会按 `DevToolsActivePort` **重新接管**同一只浏览器，窗口与登录态继续可用
+// （这正是「页面还没操作完就被关掉」那条反馈的根因之一）。
 for (const sig of ['SIGINT', 'SIGTERM', 'exit'] as const) {
   process.on(sig, () => {
-    closeAllLoginWindows();
     // 关库：SQLite 实现的 close() 体内全是同步操作（checkpoint + db.close()），
     // 所以在 'exit' 事件里调用也能跑完；JSON 实现同理（flush 索引）。
     if (userStoreRef) void userStoreRef.close();

@@ -70,6 +70,8 @@ const winBusy = ref(false);
 const winMsg = ref('');
 /** 窗口期静默回传到的 Cookie 条数（关闭窗口时用于给出结论） */
 const harvested = ref(0);
+/** 该源是否已有浏览器登录数据（profile 存在）——关窗后仍可复用 */
+const hasProfile = ref(false);
 /** 静默回传进行中（避免与手动 harvest 撞车） */
 let harvestBusy = false;
 let winPoll: ReturnType<typeof setInterval> | null = null;
@@ -98,13 +100,19 @@ async function loadPlan(): Promise<void> {
 
 onMounted(async () => {
   await loadPlan();
-  // 已在窗口中的会话要能回显
+  // 已在窗口中的会话要能回显；窗口已关但 profile 里有登录数据时也要提示（可复用，不必重新登录）
   try {
-    const st = (await (await fetch(`/api/sources/${props.sourceId}/login/window`)).json()) as { open?: boolean };
+    const st = (await (await fetch(`/api/sources/${props.sourceId}/login/window`)).json()) as {
+      open?: boolean;
+      hasProfile?: boolean;
+    };
+    hasProfile.value = st.hasProfile === true;
     if (st.open) {
       winOpen.value = true;
-      winMsg.value = '登录窗口已打开，请完成登录后点「完成并保存 Cookie」';
+      winMsg.value = '登录窗口已打开，请完成登录后点「✓ 完成并保存 Cookie」';
       startWinPoll();
+    } else if (hasProfile.value) {
+      winMsg.value = '该源已有浏览器登录数据（上次登录留下的）——点「打开登录窗口」会直接复用，无需重新登录';
     }
   } catch {
     /* ignore */
@@ -124,17 +132,23 @@ watch(
   },
 );
 
-function openPage(url: string): void {
+/**
+ * 打开登录页 —— **一律走本机登录窗口**（真 Chromium + 该源专属持久 profile）。
+ *
+ * ⚠️ 为什么不再用 `window.open` 新标签页：那是在**用户日常浏览器**里打开，cookie 落在用户的
+ * Chrome/Edge profile 里，我们既读不到、也没法回传（用户实测反馈：「浏览器新标签页打开无法传回 cookie」）。
+ * 登录窗口是我们自己启动的 Chromium，带 `--remote-debugging-port`，能经 CDP 把 cookie 读回源存储。
+ */
+async function openPage(url: string): Promise<void> {
   if (!url) return;
-  window.open(url, '_blank', 'noopener');
-  msg.value = '已在新标签页打开登录页：完成登录/验证后回到这里点「重新检测」';
-  toast(msg.value, 'info');
+  await openWindow(url);
 }
 
 /**
- * 打开本机交互式登录窗口（真 Chromium + 独立临时 profile，零 npm 依赖）。
+ * 打开本机交互式登录窗口。
  * 适合：登录页链接、需要人工/验证码、或脚本内部 startBrowserAwait 的源。
- * 「自动回传」= 用户完成登录后点「完成并保存 Cookie」→ 服务端经 CDP 读回 cookie 写进源。
+ * 「自动回传」= 窗口开着时**每 5 秒**静默读一次 cookie（读操作**不关窗**），
+ * 用户也可以随时点「✓ 完成并保存 Cookie」显式收尾。
  */
 async function openWindow(url?: string): Promise<void> {
   if (winBusy.value) return;
@@ -147,15 +161,17 @@ async function openWindow(url?: string): Promise<void> {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(url ? { url } : {}),
       })
-    ).json()) as { ok?: boolean; url?: string; error?: string };
+    ).json()) as { ok?: boolean; url?: string; reused?: boolean; error?: string };
     if (!r.ok) {
       winMsg.value = `打开失败：${r.error ?? '未知原因'}`;
       toast(winMsg.value, 'warn');
       return;
     }
     winOpen.value = true;
-    winMsg.value = `登录窗口已打开：${r.url}　请在其中完成登录/安全验证，完成后点「完成并保存 Cookie」`;
-    toast('登录窗口已打开，请在其中完成登录后点「完成并保存 Cookie」', 'ok');
+    winMsg.value = r.reused
+      ? `已复用该源原有的登录窗口（登录态保留）：${r.url}`
+      : `登录窗口已打开：${r.url}　请在其中完成登录/安全验证（窗口不会被自动关闭）`;
+    toast(r.reused ? '已复用登录窗口' : '登录窗口已打开，请在其中完成登录/验证', 'ok');
     startWinPoll();
   } catch (e) {
     winMsg.value = '打开登录窗口失败：' + (e instanceof Error ? e.message : String(e));
@@ -166,19 +182,22 @@ async function openWindow(url?: string): Promise<void> {
 }
 
 /**
- * 轮询登录窗口状态 + **周期性回传 Cookie**。
+ * 轮询登录窗口状态 + **周期性回传 Cookie**（读操作**不关窗**）。
  *
- * ⚠️ 为什么必须周期回传（用户实测：「在登录窗口里填完信息、直接把窗口关掉 → 信息没被保存」）：
- * 用户关掉窗口 = 那个 Chromium 进程结束，CDP 会话随之消失 → **关闭后无法再抓 Cookie**。
- * 对齐 Legado 的语义：它在 WebView 里登录时 Cookie 是**随写随存**（共享 CookieStore），
- * 所以这里窗口开着时每 5s 静默 harvest 一次；用户随手关窗也不会丢登录态。
+ * ⚠️ 两条踩过的坑（都体现在这里）：
+ *  1. 「用户随手关窗 → 信息没保存」：关窗 = Chromium 进程结束、CDP 会话消失 → 之后抓不到 cookie。
+ *     所以窗口开着时每 5s 静默 harvest 一次（对齐 Legado WebView 登录“随写随存”的语义）。
+ *  2. 「页面还没操作完，浏览器就自动关闭」：服务端旧实现 harvest 的 finally 里顺手 `closeLoginWindow()`，
+ *     于是这个 5s 轮询等于「开窗 5 秒后自动关窗」，用户根本来不及做完安全验证（腾讯漫画实测）。
+ *     现在服务端 harvest **只读不关**，关窗只由显式动作触发（本文件的「✓ 完成并保存 Cookie」/「关闭窗口」）。
  */
 function startWinPoll(): void {
   if (winPoll) return;
   winPoll = setInterval(() => {
     void fetch(`/api/sources/${props.sourceId}/login/window`)
       .then((x) => x.json())
-      .then(async (st: { open?: boolean }) => {
+      .then(async (st: { open?: boolean; hasProfile?: boolean }) => {
+        if (st.hasProfile) hasProfile.value = true;
         if (!st.open) {
           if (winOpen.value) {
             winOpen.value = false;
@@ -186,7 +205,7 @@ function startWinPoll(): void {
             // 关窗前的那次静默 harvest 已经把 Cookie 落库；这里只提示结果
             winMsg.value = harvested.value
               ? `登录窗口已关闭；已回传 Cookie ${harvested.value} 条 ✅`
-              : '登录窗口已关闭。若尚未登录成功，可重新打开窗口或导入 Cookie。';
+              : '登录窗口已关闭。若尚未登录成功，可重新打开窗口（会复用同一浏览器数据）或导入 Cookie。';
           }
           return;
         }
@@ -227,7 +246,11 @@ function stopWinPoll(): void {
   }
 }
 
-/** 抓取窗口里的 Cookie → 写进源（人工登录的自动回传） */
+/**
+ * 抓取窗口里的 Cookie → 写进源（人工登录的自动回传）。
+ * 「✓ 完成并保存 Cookie」= harvest + **显式关窗**（profile 保留，重开即复用登录态）。
+ * 若窗口已被用户手动关掉，服务端会用同一 profile 起无头实例补读一次（只能拿到持久 cookie）。
+ */
 async function harvest(): Promise<void> {
   if (winBusy.value) return;
   winBusy.value = true;
@@ -239,14 +262,18 @@ async function harvest(): Promise<void> {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({}),
       })
-    ).json()) as { ok?: boolean; count?: number; picked?: string[]; error?: string; message?: string };
-    winOpen.value = false;
-    stopWinPoll();
+    ).json()) as {
+      ok?: boolean; count?: number; picked?: string[]; error?: string; message?: string; fromProfile?: boolean;
+    };
     if (r.ok) {
-      winMsg.value = `✅ 已回传 ${r.count ?? 0} 条 Cookie：${(r.picked ?? []).slice(0, 6).join('、')}`;
-      toast(winMsg.value, 'ok');
+      winMsg.value = `✅ 已回传 ${r.count ?? 0} 条 Cookie：${(r.picked ?? []).slice(0, 6).join('、')}${
+        r.fromProfile ? '（窗口已关闭，从该源浏览器数据里补读）' : ''
+      }`;
+      toast(`已回传 ${r.count ?? 0} 条 Cookie`, 'ok');
       emit('changed');
       void loadPlan();
+      await closeWindow(true); // 显式收尾：关窗但保留 profile
+      winMsg.value += '　窗口已关闭（登录态保留，下次「打开登录窗口」直接复用）';
     } else {
       winMsg.value = r.error ?? r.message ?? '没有取到匹配的 Cookie';
       toast(winMsg.value, 'warn');
@@ -258,9 +285,9 @@ async function harvest(): Promise<void> {
   }
 }
 
-async function closeWindow(): Promise<void> {
-  // 关窗前先回传一次：用户关掉窗口 = Chromium 进程结束 → CDP 会话消失，之后再也抓不到 Cookie
-  await silentHarvest();
+/** 关闭窗口（`silent`= 不覆盖已有提示文案） */
+async function closeWindow(silent = false): Promise<void> {
+  if (!silent) await silentHarvest();
   try {
     await fetch(`/api/sources/${props.sourceId}/login/window`, { method: 'DELETE' });
   } catch {
@@ -268,7 +295,26 @@ async function closeWindow(): Promise<void> {
   }
   winOpen.value = false;
   stopWinPoll();
-  winMsg.value = '已关闭登录窗口';
+  if (!silent) winMsg.value = '已关闭登录窗口（登录态保留在源专属浏览器数据里）';
+}
+
+/** 清除该源的浏览器登录数据（删 profile；下次需重新登录） */
+async function clearBrowserData(): Promise<void> {
+  if (winBusy.value) return;
+  winBusy.value = true;
+  try {
+    const r = (await (
+      await fetch(`/api/sources/${props.sourceId}/login/browser-data`, { method: 'DELETE' })
+    ).json()) as { removed?: boolean };
+    winOpen.value = false;
+    stopWinPoll();
+    harvested.value = 0;
+    winMsg.value = r.removed ? '已清除该源的浏览器登录数据（Cookie 存储里的登录态未动，可另点「清除登录」）' : '该源没有浏览器登录数据';
+  } catch (e) {
+    winMsg.value = '清除失败：' + (e instanceof Error ? e.message : String(e));
+  } finally {
+    winBusy.value = false;
+  }
 }
 
 /**
@@ -436,15 +482,20 @@ defineExpose({ loadPlan });
         <div class="lg-win" :class="{ primary: plan.kind === 'url' || plan.kind === 'config-url' }">
           <div class="lg-win-head">
             <b>登录窗口</b>
-            <span class="lg-win-sub">在本机打开真浏览器（独立临时配置，不影响你日常浏览器），完成登录/验证码后一键把 Cookie 回传到该源</span>
+            <span class="lg-win-sub">
+              在本机打开真浏览器（该源<b>专属</b>浏览器数据，不影响你日常浏览器；关窗/重启都不丢登录态），
+              完成登录/验证码后 Cookie 自动回传
+            </span>
           </div>
           <div class="lg-foot">
             <button class="btn sm primary" :disabled="winBusy" @click="openWindow(lastUrl || plan.url || undefined)">
-              {{ winOpen ? '重新打开登录窗口 ↗' : '打开登录窗口 ↗' }}
+              {{ winOpen ? '回到登录窗口 ↗' : hasProfile ? '打开登录窗口（复用上次登录）↗' : '打开登录窗口 ↗' }}
             </button>
-            <button v-if="winOpen" class="btn sm acc" :disabled="winBusy" @click="harvest">完成并保存 Cookie</button>
-            <button v-if="winOpen" class="btn sm" :disabled="winBusy" @click="closeWindow">关闭窗口</button>
+            <button v-if="winOpen" class="btn sm acc" :disabled="winBusy" @click="harvest">✓ 完成并保存 Cookie</button>
+            <button v-if="winOpen" class="btn sm" :disabled="winBusy" @click="closeWindow(false)">关闭窗口</button>
+            <button v-if="!winOpen && hasProfile" class="btn sm" :disabled="winBusy" @click="clearBrowserData">清除浏览器数据</button>
             <span v-if="winOpen" class="tag acc">窗口已打开</span>
+            <span v-else-if="hasProfile" class="tag">有登录数据</span>
           </div>
           <div v-if="winMsg" class="lg-hint">{{ winMsg }}</div>
         </div>
@@ -453,7 +504,7 @@ defineExpose({ loadPlan });
           <button class="btn sm primary" :disabled="busy" @click="submit">
             {{ busy ? '⟳ 处理中…' : plan.hasLoginScript ? '✓ 保存并登录' : '✓ 保存登录信息' }}
           </button>
-          <button v-if="lastUrl" class="btn sm" @click="openPage(lastUrl)">浏览器新标签打开 ↗</button>
+          <button v-if="lastUrl" class="btn sm" @click="openPage(lastUrl)">登录页在登录窗口打开 ↗</button>
           <button class="btn sm" :disabled="busy" @click="loadPlan">重新检测</button>
           <button class="btn sm" :disabled="busy" @click="clearLogin">清除登录</button>
         </div>
@@ -463,9 +514,12 @@ defineExpose({ loadPlan });
           说明：<b>✓ 保存并登录</b> 对齐 Legado 登录对话框的「✓」—— 先**保存**表单里的账号/密码
           （只填一部分不会清掉其它已存字段），源里有 `login()` 脚本时再执行它；
           源没有登录脚本时该按钮就是纯「保存登录信息」（值供规则里的 `getLoginInfo()` 使用）。<br />
-          <b>登录窗口</b>解决人工登录/验证码 —— 本机真浏览器打开登录页，**窗口开着时 Cookie 会自动回传**
-          （每 5 秒一次，随手关窗也不会丢），也可手动点「完成并保存 Cookie」。<br />
-          浏览器新标签打开只能人工登录、Cookie 不会自动回传，故仅作为备选。
+          <b>登录窗口</b>解决人工登录/验证码 —— 本机真浏览器打开登录页，<b>窗口不会被自动关闭</b>；
+          只要窗口开着就每 5 秒自动把 Cookie 回传一次，也可以点「✓ 完成并保存 Cookie」手动收尾。<br />
+          该源有专属的浏览器数据目录：<b>关掉窗口、甚至重启服务都不丢登录态</b>，
+          再点「打开登录窗口」会复用同一只浏览器继续登录（不会再弹一个需要重新登录的新窗口）。<br />
+          <b>为什么不在你日常浏览器的新标签页打开</b>：那样 Cookie 落在你自己的浏览器 profile 里，
+          我们既读不到也无法回传；所有登录页统一在本机登录窗口打开，才能自动回传。
         </div>
       </template>
     </div>

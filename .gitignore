@@ -46,6 +46,8 @@ data/yuedu.db-wal
 data/yuedu.db-shm
 data/blobs/
 data/blobs-index.json
+# 登录窗口的浏览器 profile（每个源一份，含 Cookie/登录态凭据，~15MB/源）——绝不入库
+data/browser-profiles/
 
 # ── 生成的报告 / 一次性探测输出（可重跑脚本再生成）────────────────────
 zero-chapter-report.md
