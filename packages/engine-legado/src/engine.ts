@@ -235,6 +235,23 @@ function makeSourceStub(
     hasLogin: () => !!String(rule.loginUrl ?? '').trim() || !!String(rule.loginUi ?? '').trim(),
   };
 }
+/**
+ * 内层异常的类型 + 栈（剔除引擎自身的包装帧）。
+ *
+ * EngineError 只带 code/stage，原始异常的**栈与出错行**原本全丢 —— 实测归因 #103 的
+ * 「可乐小说 nodeName」时，接口返回里连一个有效帧都没有，只能靠不断加探针。
+ * 现在统一附 `detail.cause`，从 API 一次就能看到「哪一行、谁抛的」。
+ */
+function causeOf(e: unknown): string {
+  if (!(e instanceof Error)) return String(e);
+  const frames = String(e.stack ?? '')
+    .split('\n')
+    .slice(1) // 去掉首行（message 已单独给出）
+    .filter((l) => !/LegadoEngine\.|engine-legado|engine\.ts|server-bundle/.test(l))
+    .slice(0, 6)
+    .join('\n');
+  return frames ? `${e.name}: ${e.message}\n${frames}` : `${e.name}: ${e.message}`;
+}
 
 function makeEnv(
   ctx: EngineContext,
@@ -1525,6 +1542,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           sourceId: ctx.sourceId,
           input: String(e instanceof Error ? e.message : e),
           trace: ctx.trace.tail(20),
+          cause: causeOf(e),
           retryable: true,
         });
       }
@@ -1533,6 +1551,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         sourceId: ctx.sourceId,
         input: String(e instanceof Error ? e.message : e),
         trace: ctx.trace.tail(20),
+        cause: causeOf(e),
         retryable: false,
       });
     }
@@ -2122,6 +2141,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           sourceId: ctx.sourceId,
           input: String(e instanceof Error ? e.message : e),
           trace: ctx.trace.tail(20),
+          cause: causeOf(e),
           retryable: true,
         });
       }
@@ -2130,6 +2150,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         sourceId: ctx.sourceId,
         input: String(e instanceof Error ? e.message : e),
         trace: ctx.trace.tail(20),
+        cause: causeOf(e),
         retryable: false,
       });
     }
@@ -2383,6 +2404,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         sourceId: ctx.sourceId,
         input: String(e instanceof Error ? e.message : e),
         trace: ctx.trace.tail(20),
+        cause: causeOf(e),
         retryable: false,
       });
     }
@@ -2566,6 +2588,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           sourceId: ctx.sourceId,
           input: String(e instanceof Error ? e.message : e),
           trace: ctx.trace.tail(20),
+          cause: causeOf(e),
           retryable: true,
         });
       }
@@ -2574,6 +2597,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         sourceId: ctx.sourceId,
         input: String(e instanceof Error ? e.message : e),
         trace: ctx.trace.tail(20),
+        cause: causeOf(e),
         retryable: false,
       });
     }

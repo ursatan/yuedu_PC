@@ -1,0 +1,115 @@
+/**
+ * 单源**全链路 + 原始 I/O** 探针：搜索 → 详情 → 正文，逐步打印真实请求与响应。
+ *
+ * 为什么需要它：#103 剩余项全是「静默空 / 信封取不到值」这类**看不到中间态**的失败，
+ * 只看最终结果无法区分「站点返回错误信封」和「规则取错字段」。这里把每一步的
+ * method/url/status/长度/前 200 字都打出来，并可对任意一步复算（0a 流程）。
+ *
+ * 用法：pnpm exec tsx tmp/probe-chain.mts <源名> [关键词] [search|detail|content]
+ */
+import { readFileSync } from 'node:fs';
+import { LegadoEngine } from '../packages/engine-legado/src/engine';
+import { compileBookSource } from '../packages/engine-legado/src/model/book-source';
+import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '../packages/core/src/index';
+
+const want = process.argv[2] ?? '';
+const kw = process.argv[3] ?? '剑';
+const stopAt = (process.argv[4] ?? 'content') as 'search' | 'detail' | 'content';
+
+const ov = JSON.parse(readFileSync('data/imported-sources.json', 'utf8')) as {
+  sources: Array<{ id: string; name?: string; raw: Record<string, unknown> }>;
+};
+let raw = ov.sources.find((s) => String(s.name ?? '').includes(want))?.raw;
+let tag = '导入源';
+if (!raw) {
+  // 回退语料目录（book-482）：按文件名先粗筛，再按 bookSourceName 精确匹配
+  const fs = await import('node:fs');
+  const dir = 'data/sources/book-482';
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith('.json')) continue;
+    const o = JSON.parse(fs.readFileSync(`${dir}/${f}`, 'utf8')) as Record<string, unknown>;
+    if (String(o['bookSourceName'] ?? '').includes(want)) { raw = o; tag = `语料 ${f}`; break; }
+  }
+}
+if (!raw) throw new Error(`找不到源：${want}`);
+const compiled = compileBookSource(raw);
+if (!compiled.ok || !compiled.rule) throw new Error(`compile 失败：${JSON.stringify(compiled.issues)}`);
+console.log(`源：${raw['bookSourceName']} | ${raw['bookSourceUrl']} | ${tag}`);
+
+let n = 0;
+const ctx = {
+  reqId: 'probe-chain',
+  sourceId: String(raw['bookSourceUrl'] ?? ''),
+  signal: new AbortController().signal,
+  http: {
+    async request(url: string, opts?: { headers?: Record<string, string>; method?: string; body?: unknown }) {
+      const method = opts?.method ?? 'GET';
+      const body = typeof opts?.body === 'string' ? opts.body : undefined;
+      const keys = Object.keys(opts?.headers ?? {});
+      console.log(`\n→ [${++n}] ${method} ${url.slice(0, 160)}`);
+      console.log(`     头(${keys.length}): ${keys.join(', ')}${body !== undefined ? ` | body=${body.slice(0, 120)}` : ''}`);
+      const r = await fetch(url, {
+        method,
+        headers: (opts?.headers ?? {}) as Record<string, string>,
+        ...(body !== undefined ? { body } : {}),
+        signal: AbortSignal.timeout(25_000),
+        redirect: 'follow',
+      });
+      const t = await r.text();
+      console.log(`   ← ${r.status} len=${t.length} ct=${(r.headers.get('content-type') ?? '').split(';')[0]}`);
+      console.log(`     head: ${t.slice(0, 200).replace(/\s+/g, ' ')}`);
+      return { status: r.status, headers: { 'content-type': r.headers.get('content-type') ?? '' }, body: t, url };
+    },
+  },
+  sandbox: { async eval() { return ''; } },
+  trace: createTraceSink(),
+  variables: createVariableStore(),
+  storage: createMemoryKeyValueStore(),
+} as never;
+
+const eng = new LegadoEngine();
+const show = (label: string, v: unknown) => console.log(`\n【${label}】`, JSON.stringify(v).slice(0, 700));
+const fail = (label: string, e: unknown) => {
+  const err = e as Error & { detail?: { rule?: string; input?: unknown; cause?: string } };
+  console.log(`\n【${label} 抛错】${err.message}`);
+  if (err.detail?.rule) console.log('  rule :', err.detail.rule);
+  if (err.detail?.input !== undefined) console.log('  input:', String(err.detail.input).slice(0, 300));
+  if (err.detail?.cause) console.log('  cause:', String(err.detail.cause).slice(0, 500));
+};
+
+// ① 搜索
+let book: Record<string, unknown> | undefined;
+try {
+  const res = (await eng.search(compiled.rule, { action: 'search', keyword: kw }, ctx)) as unknown as {
+    items?: Array<{ payload?: Record<string, unknown> }>;
+  };
+  show('搜索', { count: res.items?.length, first: res.items?.[0]?.payload });
+  book = res.items?.[0]?.payload;
+} catch (e) { fail('搜索', e); }
+if (!book || stopAt === 'search') process.exit(0);
+
+// ② 详情（含目录）
+let first: Record<string, unknown> | undefined;
+try {
+  const det = (await eng.detail(compiled.rule, { action: 'detail', id: JSON.stringify(book) }, ctx)) as unknown as {
+    chapters?: Array<Record<string, unknown>>;
+  } & Record<string, unknown>;
+  const chapters = det.chapters ?? [];
+  show('详情', { title: det['title'], author: det['author'], keys: Object.keys(det), chapterCount: chapters.length });
+  show('首章对象', chapters[0]);
+  first = { ...(chapters[0] ?? {}) };
+} catch (e) { fail('详情', e); }
+if (!first || stopAt === 'detail') process.exit(0);
+
+// ③ 正文
+const payload: Record<string, unknown> = {
+  ...book,
+  title: first['title'],
+  chapterUrl: first['url'] ?? (first['payload'] as { chapterUrl?: string } | undefined)?.chapterUrl,
+};
+try {
+  const c = (await eng.content(compiled.rule, { action: 'content', id: JSON.stringify(payload) }, ctx)) as unknown as Record<string, unknown>;
+  show('正文', { title: c['title'], paragraphs: (c['paragraphs'] as unknown[] | undefined)?.length, media: c['media'] });
+  const ps = (c['paragraphs'] as string[] | undefined) ?? [];
+  if (ps.length) console.log('首段:', String(ps[0]).slice(0, 200));
+} catch (e) { fail('正文', e); }

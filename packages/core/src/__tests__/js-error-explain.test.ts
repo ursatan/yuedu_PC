@@ -16,9 +16,10 @@ const req = createRequire(import.meta.url);
 const workerExplain = new Function('require', `${JS_ERROR_EXPLAIN_SOURCE}\nreturn __yueduExplainJsError;`)(req) as (
   msg: string,
   src: string,
+  stack?: string,
 ) => string;
 
-const CASES: Array<{ name: string; msg: string; src: string }> = [
+const CASES: Array<{ name: string; msg: string; src: string; stack?: string }> = [
   {
     name: '尾部 ## 残留（真实踩坑形态）',
     msg: 'Invalid or unexpected token',
@@ -31,17 +32,24 @@ const CASES: Array<{ name: string; msg: string; src: string }> = [
     msg: 'Invalid regular expression: /[/: Unterminated character class',
     src: 'var a = /[/;',
   },
-  { name: '运行时错（不该被改写）', msg: "Cannot read properties of undefined (reading 'match')", src: 'foo.match(1)' },
+  { name: '运行时错（无栈 → 不该被改写）', msg: "Cannot read properties of undefined (reading 'match')", src: 'foo.match(1)' },
   { name: '网络错（不该被改写）', msg: 'DNS 解析失败（域名可能已失效）', src: 'java.ajax("https://x.test")' },
+  {
+    // 实测形态：可乐小说 searchUrl 里 document.documentElement.nodeName 读到 undefined
+    name: '运行时错 + 栈 → 补出错行',
+    msg: "Cannot read properties of undefined (reading 'nodeName')",
+    src: 'var document = { documentElement: null };\nvar t = document.documentElement.nodeName;\nt;',
+    stack: "TypeError: Cannot read properties of undefined (reading 'nodeName')\n    at eval (eval at <anonymous> (x:1:1), <anonymous>:2:34)\n    at x:1:1",
+  },
 ];
 
 test('宿主 explainJsError 与 worker 注入实现逐字同结果', () => {
   for (const c of CASES) {
-    assert.equal(workerExplain(c.msg, c.src), explainJsError(c.msg, c.src), `两侧结果不一致：${c.name}`);
+    assert.equal(workerExplain(c.msg, c.src, c.stack), explainJsError(c.msg, c.src, c.stack), `两侧结果不一致：${c.name}`);
   }
 });
 
-test('语法错必须补出「出错位置 + 片段」；非语法错原样返回', () => {
+test('语法错必须补出「出错位置 + 片段」；非语法错（无栈）原样返回', () => {
   const bad = CASES[0]!;
   const out = explainJsError(bad.msg, bad.src);
   assert.ok(out.startsWith(bad.msg), `应保留原始 message：${out}`);
@@ -49,9 +57,17 @@ test('语法错必须补出「出错位置 + 片段」；非语法错原样返�
   assert.ok(out.includes('片段='), `应给出代码片段：${out}`);
   assert.ok(out.includes('##(章)'), `片段要包含真正的出错文本：${out}`);
 
-  for (const c of CASES.slice(4)) {
+  for (const c of CASES.slice(4, 6)) {
     assert.equal(explainJsError(c.msg, c.src), c.msg, `${c.name} 不得被改写（会影响错误分类）`);
   }
+});
+
+test('运行期错带栈时必须补出「出错行 + 尖号」', () => {
+  const c = CASES[6]!;
+  const out = explainJsError(c.msg, c.src, c.stack);
+  assert.ok(out.startsWith(c.msg), `应保留原始 message：${out}`);
+  assert.ok(out.includes('运行期 2:34'), `应给出行:列：${out}`);
+  assert.ok(out.includes('document.documentElement.nodeName'), `应给出出错行原文：${out}`);
 });
 
 test('片段长度受限（避免把整条规则塞进错误信息）', () => {

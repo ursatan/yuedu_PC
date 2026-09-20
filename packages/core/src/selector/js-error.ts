@@ -45,22 +45,60 @@ function syntaxLocation(src: string): string {
 }
 
 /**
- * 给错误信息补「出错位置 + 代码片段」。
- * 非语法错原样返回（不改变 NETWORK 等类别的文案，避免影响 isNetworkError 判定）。
+ * **运行期**错误的出错行：V8 对 eval 源码的栈帧形如 `<anonymous>:12:7`
+ * （实测 `new Function('eval(src)')` 里抛错时，行号就是 src 的行号），
+ * 用它把出错那一行原文 + 尖号摘出来。
  */
-export function explainJsError(msg: string, src: string): string {
-  if (!JS_SYNTAX_ERROR_RE.test(msg)) return msg;
-  const where = syntaxLocation(src);
+function runtimeLocation(src: string, stack?: string): string {
+  const m = /<anonymous>:(\d+):(\d+)/.exec(String(stack ?? ''));
+  if (!m) return '';
+  const line = Number(m[1]);
+  const col = Number(m[2]);
+  const lines = String(src).split('\n');
+  const text = lines[line - 1];
+  if (text === undefined) return '';
+  const caret = `${' '.repeat(Math.max(0, col - 1))}^`;
+  return `${line}:${col} | ${text.trim().slice(0, 160)} | ${caret}`;
+}
+
+/**
+ * 给错误信息补「出错位置 + 代码片段」。
+ *
+ *  · 语法错：用 `vm.Script` 复现编译拿「文件名:行号 + 原文 + 尖号」；
+ *  · 运行期错（TypeError/ReferenceError…）：从错误自身栈里的 `<anonymous>:行:列` 定位到
+ *    **eval 源码的那一行**——这是 `Cannot read properties of undefined` 类问题唯一能自证的线索
+ *    （实测可乐小说 `document.documentElement.nodeName` 就是这么定位的）。
+ *  · 拿不到位置时**原样返回**（不改变 NETWORK 等类别文案，避免影响 isNetworkError 判定）。
+ */
+export function explainJsError(msg: string, src: string, stack?: string): string {
   const snippet = String(src).slice(0, 240).replace(/\s+/g, ' ');
-  return `${msg}｜${where ? `出现在 ${where}｜` : ''}片段=${snippet}`;
+  if (JS_SYNTAX_ERROR_RE.test(msg)) {
+    const where = syntaxLocation(src);
+    return `${msg}｜${where ? `出现在 ${where}｜` : ''}片段=${snippet}`;
+  }
+  const at = runtimeLocation(src, stack);
+  return at ? `${msg}｜运行期 ${at}｜片段=${snippet}` : msg;
 }
 
 /** worker 侧的同逻辑源码（ES5 安全、**不含反引号**——WORKER_SRC 是模板字符串） */
 export const JS_ERROR_EXPLAIN_SOURCE = String.raw`
-/** 见 core/selector/js-error.ts：语法错补「出错位置 + 片段」（与宿主 explainJsError 同逻辑） */
-function __yueduExplainJsError(msg, src) {
+/** 见 core/selector/js-error.ts：语法错/运行期错补「出错位置 + 片段」（与宿主 explainJsError 同逻辑） */
+function __yueduExplainJsError(msg, src, stack) {
   var re = /Invalid or unexpected token|Unexpected token|Unexpected identifier|Unexpected number|Unexpected string|Unexpected end of input|missing \) after|missing \} after|Unterminated|Invalid shorthand|Invalid left-hand|Invalid regular expression/i;
-  if (!re.test(msg)) return msg;
+  var snippet = String(src).slice(0, 240).replace(/\s+/g, ' ');
+  if (!re.test(msg)) {
+    // 运行期错：从 '<anonymous>:行:列' 定位到 eval 源码的出错行
+    var m = /<anonymous>:(\d+):(\d+)/.exec(String(stack || ''));
+    if (!m) return msg;
+    var ln = Number(m[1]);
+    var col = Number(m[2]);
+    var arr = String(src).split('\n');
+    var text = arr[ln - 1];
+    if (text === undefined) return msg;
+    var pad = '';
+    for (var p = 0; p < Math.max(0, col - 1); p++) pad += ' ';
+    return msg + '｜运行期 ' + ln + ':' + col + ' | ' + text.trim().slice(0, 160) + ' | ' + pad + '^' + '｜片段=' + snippet;
+  }
   var where = '';
   try {
     var vm = require('node:vm');
@@ -74,7 +112,6 @@ function __yueduExplainJsError(msg, src) {
       }
     }
   }
-  var snippet = String(src).slice(0, 240).replace(/\s+/g, ' ');
   return msg + '｜' + (where ? '出现在 ' + where + '｜' : '') + '片段=' + snippet;
 }
 `;

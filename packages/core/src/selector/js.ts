@@ -1275,7 +1275,7 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       // 语法错补「出错位置 + 片段」（两条路径同逻辑，见 selector/js-error.ts）——
       // 原来只有一句 "Invalid or unexpected token"，看不出是哪条规则/哪一行
       const rawMsg = String(e instanceof Error ? e.message : e);
-      const msg = explainJsError(rawMsg, prepared);
+      const msg = explainJsError(rawMsg, prepared, e instanceof Error ? e.stack : undefined);
       // 调试钩子（YUEDU_DEBUG_JS_FAIL=1 时开启）：脚本报错无栈帧，落盘原文便于定位
       if (process.env.YUEDU_DEBUG_JS_FAIL) {
         try {

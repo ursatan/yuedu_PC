@@ -35,6 +35,14 @@ export interface EngineErrorDetail {
   /** 出错的规则原文，直接展示给用户 */
   rule?: string;
   input?: unknown;
+  /**
+   * 内层异常的类型 + 栈（已剔除引擎自身的包装帧）。
+   *
+   * 为什么必须有：`EngineError` 只保留 code/stage，内层异常的**栈与出错行**全丢，
+   * 导致 `RULE_PARSE@parse` 这类报错只能看到一句 message（实测归因 #103 时，
+   * 「可乐小说 nodeName」在服务端返回里连一个有效帧都没有）。**只在失败路径填充**。
+   */
+  cause?: string;
   /** 最后 N 条执行轨迹 */
   trace: TraceEntry[];
   retryable: boolean;

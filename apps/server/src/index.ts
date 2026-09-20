@@ -1201,13 +1201,15 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
       const r = await hub.run(act, sourceId, uReq);
       return r;
     } catch (e) {
-      const detail = (e as { detail?: { input?: unknown; rule?: unknown } })?.detail;
+      const detail = (e as { detail?: { input?: unknown; rule?: unknown; cause?: unknown } })?.detail;
       const stack = (e as Error)?.stack ?? '';
       return reply.code(502).send({
         error: String(e instanceof Error ? e.message : e),
         detail: {
           input: detail?.input,
           rule: detail?.rule,
+          // 内层异常（引擎包装前的原始错误）的类型+栈：归因「哪一行」靠它，见 engine.ts causeOf
+          cause: detail?.cause,
           stack: stack.split('\n').slice(1, 6).join('\n'),
         },
       });

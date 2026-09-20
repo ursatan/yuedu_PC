@@ -789,7 +789,7 @@ async function handle(msg) {
       parentPort.postMessage({ id, ok: true, value: value == null ? '' : String(value) });
     }
   } catch (e) {
-    parentPort.postMessage({ id, ok: false, error: __yueduExplainJsError(e instanceof Error ? e.message : String(e), prepared) });
+    parentPort.postMessage({ id, ok: false, error: __yueduExplainJsError(e instanceof Error ? e.message : String(e), prepared, e instanceof Error ? e.stack : '') });
   } finally {
     for (const k of Reflect.ownKeys(g)) if (!before.has(k)) { try { delete g[k]; } catch { /* non-configurable */ } }
     for (const [k, v] of saved) { try { if (g[k] !== v) g[k] = v; } catch { /* read-only global */ } }

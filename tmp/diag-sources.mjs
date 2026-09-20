@@ -43,6 +43,8 @@ function errOf(d) {
   const bits = [String(d.error)];
   if (det.input) bits.push(`input=${clip(det.input, 150)}`);
   if (det.rule) bits.push(`rule=${clip(det.rule, 60)}`);
+  // 内层异常（引擎包装前的原始错误）：出错行/栈都在这里
+  if (det.cause) bits.push(`cause=${clip(det.cause, 400)}`);
   const st = String(det.stack ?? '').split('\n').find((l) => /at .*\(|Error:/.test(l));
   if (st) bits.push(`@${clip(st.trim(), 90)}`);
   return bits.join(' | ');
