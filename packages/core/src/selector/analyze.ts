@@ -84,6 +84,38 @@ function unescapeHtml(s: string): string {
   return s.replace(/&(?:amp|lt|gt|quot|apos|nbsp);/g, (m) => ENTITY_MAP[m] ?? m);
 }
 
+
+/**
+ * 对任意 result 应用 `##替换##`（对齐 Legado AnalyzeRule.kt:263-271）。
+ *
+ * Legado 分两支：列表 → **逐项** `item.toString()` 后替换并保持列表；其余 → `result.toString()` 后替换。
+ * 此前我们用 `typeof result === 'string'` 做前置条件 → **元素/对象类域的替换被静默跳过**
+ * （实测 66书吧 ruleSearch.bookUrl = `##href="//m.qidian.com/chapter/(\\d+)/0/"##{{ho}}/book/$1/###`
+ * 取不到书号 → 详情/目录全空）。语料：该形态约 21 处字段规则。
+ */
+
+/**
+ * Legado 的 `result.toString()`（替换入参，`AnalyzeRule.kt:263-271`）：
+ * 字符串 → 自身；列表 → 逐项；**元素的 toString = outerHtml**（不是 textContent）。
+ *
+ * ⚠️ 不能复用 `asString`：它对节点取 textContent（供 getString 收尾用），
+ * 而替换路径靠 outerHtml 才能匹配到 attr（实测 66书吧 bookUrl）。
+ */
+function legadoToString(v: unknown): string {
+  if (v == null) return '';
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v)) return v.map((x) => legadoToString(x)).join('\n');
+  if (isNode(v)) {
+    const el = v as Element & { outerHTML?: string };
+    return typeof el.outerHTML === 'string' ? el.outerHTML : (el.textContent ?? '');
+  }
+  return String(v);
+}
+
+function applyCleanResult(result: unknown, clean: { replaceRegex: string; replacement: string; replaceFirst: boolean }): unknown {
+  if (Array.isArray(result)) return result.map((x) => applyClean(legadoToString(x), clean));
+  return applyClean(legadoToString(result), clean);
+}
 function applyClean(s: string, clean: { replaceRegex: string; replacement: string; replaceFirst: boolean }): string {  if (!clean.replaceRegex) return s;
   let regex: RegExp;
   try {
@@ -436,10 +468,14 @@ export class AnalyzeRule {
             throw e;
           }
         }
-      } else {
+      } else if (clean.rule.trim() !== '' || !clean.replaceRegex) {
+        // 对齐 Legado AnalyzeRule.kt:343 `if (rule.isNotBlank() || sourceRule.replaceRegex.isEmpty())`：
+        // 规则体为空 且 有 replaceRegex 时 **不做 mode 求值** —— 保留当前 result（元素/对象）
+        // 交给替换正则（Legado 用 result.toString()，元素即 outerHtml）。
+        // 典型语料：`##href="//m.qidian.com/chapter/(\\d+)/0/"##{{ho}}/book/$1/###`（ruleSearch.bookUrl）
         result = this.dispatchString(seg.mode, clean.rule, result, false);
       }
-      if (clean.replaceRegex && typeof result === 'string') result = applyClean(result, clean);
+      if (clean.replaceRegex) result = applyCleanResult(result, clean);
     }
     let out = typeof result === 'string' ? result : asString(result);
     out = unescapeHtml(out);
@@ -630,12 +666,11 @@ export class AnalyzeRule {
         }
       } else if (seg.mode === 'WebJs') {
         throw new Error('WebJs/WebView 不在 L1 范围（需 L4 沙箱）');
-      } else {
+      } else if (clean.rule.trim() !== '' || !clean.replaceRegex) {
+        // 同步版说明：Legado AnalyzeRule.kt:343——规则体为空且有 replaceRegex 时跳过 mode 求值
         result = this.dispatchString(seg.mode, clean.rule, result, false);
       }
-      if (clean.replaceRegex && typeof result === 'string') {
-        result = applyClean(result, clean);
-      }
+      if (clean.replaceRegex) result = applyCleanResult(result, clean);
     }
     let out = typeof result === 'string' ? result : asString(result);
     out = unescapeHtml(out);

@@ -1,0 +1,16 @@
+import { AnalyzeRule, createJsEvaluator, createVariableStore, parseHtml } from '../packages/core/src/index';
+import { splitClean, splitSourceRule, resolvePlaceholdersSync } from '../packages/core/src/selector/rule-analyzer';
+const HTML = '<div class="y-list__item"><h2>青葫剑仙</h2><a href="//m.qidian.com/chapter/1034567/0/">详情</a></div>';
+const variables = createVariableStore();
+variables.set('ho', 'https://m.qidian.com');
+const env = { baseUrl: 'https://66shuba.com/', variables, jsEval: createJsEvaluator({ variables }) };
+const el = parseHtml(HTML, 'https://66shuba.com/').root.querySelector('div.y-list__item') as Element;
+const raw = '##href="//m.qidian.com/chapter/(\\d+)/0/"##{{ho}}/book/$1/###';
+console.log('segments =', JSON.stringify(splitSourceRule(raw).map((s) => ({ mode: s.mode, raw: s.rawRule }))).slice(0, 300));
+const resolved = resolvePlaceholdersSync(raw, el, (() => '') as never, (k) => (variables.get(k) as string | undefined) ?? '');
+console.log('resolved  =', JSON.stringify(resolved));
+console.log('splitClean=', JSON.stringify(splitClean(resolved)));
+console.log('String(el)=', JSON.stringify(String(el as unknown)).slice(0, 160));
+const r = new AnalyzeRule(env).setContent(el as never, 'https://66shuba.com/');
+console.log('sync out  =', JSON.stringify(r.syncGetString('a@href')));
+console.log('clean out =', JSON.stringify(await r.getString(raw)));
