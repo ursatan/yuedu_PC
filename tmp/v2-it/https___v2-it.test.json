@@ -1,0 +1,26 @@
+{
+ "bookSourceName": "V2登录合成源",
+ "bookSourceUrl": "https://v2-it.test",
+ "bookSourceType": 0,
+ "enabled": true,
+ "searchUrl": "https://v2-it.test/s?q={{key}}",
+ "ruleSearch": {
+  "bookList": ".item",
+  "name": "a@text",
+  "bookUrl": "a@href"
+ },
+ "ruleBookInfo": {
+  "name": "h1@text",
+  "tocUrl": "/book/1/"
+ },
+ "ruleToc": {
+  "chapterList": "#list li",
+  "chapterName": "a@text",
+  "chapterUrl": "a@href"
+ },
+ "ruleContent": {
+  "content": ".con@html"
+ },
+ "loginUi": "{\"version\":2}",
+ "loginUrl": "function loginUi(state) {\n  var extra = (state && state.step === 2) ? [{ name: '验证码', type: 'text', key: 'code', hint: '短信验证码' }] : [];\n  return JSON.stringify({ rows: [\n    { name: '账号', type: 'text', key: 'user' },\n    { name: '密码', type: 'password', key: 'pass' },\n    { name: '说明', type: 'label' },\n    { name: '线路', type: 'select', key: 'line', options: ['主线', '备用'] },\n    { name: '自动登录', type: 'toggle', key: 'auto', value: 'false', action: 'toggleAuto' },\n    { name: '登录', type: 'button', action: 'doLogin', countdown: 3 }\n  ].concat(extra) });\n}\nfunction loginAction(action, state, form) {\n  if (action === 'doLogin') {\n    if (!form.user) return JSON.stringify({ error: { user: '账号不能为空' } });\n    return JSON.stringify({ login: { user: form.user, pass: form.pass }, state: { step: 2 } });\n  }\n  if (action === 'toggleAuto') return JSON.stringify({ state: { auto: form.auto === 'true' }, foo: 1 });\n  if (action === 'closeMe') return JSON.stringify({ close: true });\n  return JSON.stringify({});\n}"
+}
