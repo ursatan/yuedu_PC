@@ -20,6 +20,7 @@
  *    直接拼 `''+bytes` 会得到 "1,2,3"（源不会这么写，但要防 toString 污染）。
  */
 import * as nodeCrypto from 'node:crypto';
+import { recordBlock } from '../diag/block-stats';
 
 function asBytes(buf: Buffer): Uint8Array {
   const out = new Uint8Array(buf.byteLength);
@@ -224,18 +225,39 @@ export function makeMessageDigestNs(): Record<string, unknown> {
 
 /* ---- java.lang.Thread / System ---- */
 let sleepWarned = false;
+/** 当前是否运行在 worker 线程（worker-pool 的 WORKER_SRC 会置位） */
+function inWorkerThread(): boolean {
+  return (globalThis as { __yueduInWorker?: boolean }).__yueduInWorker === true;
+}
 function threadNs(): Record<string, unknown> {
   return {
-    // Legado 语义 = 阻塞当前脚本线程；我们是单线程宿主，真睡会拖住所有源 → 上限 3s + 留痕
+    /**
+     * Legado 语义 = 阻塞当前线程；我们**宿主是单线程**，真睡会把整个事件循环拖住
+     * —— 表现为「其它源全部请求超时」（2026-09-21 实测归因：全量基线里 120 起
+     * `连接超时` / 60 起 60s 超时，除网络因素外，主线程被同步阻塞也是放大器）。
+     *
+     * 分级上限（缺陷类T 的一部分）：
+     *  · **worker 线程内**：只阻塞本脚本 → 保留 3s（Legado 保真）
+     *  · **L1/主线程内**：限 200ms —— 把「一条源睡 3s」对全局的影响压到可接受，
+     *    同时 `recordBlock` 留痕，避免变成静默行为退化。
+     */
     sleep: (msRaw: unknown): void => {
-      const ms = Math.min(3_000, Math.max(0, Number(msRaw) || 0));
-      if (Number(msRaw) > 1_000 && !sleepWarned) {
+      const inWorker = inWorkerThread();
+      const cap = inWorker ? 3_000 : 200;
+      const raw = Math.max(0, Number(msRaw) || 0);
+      const ms = Math.min(cap, raw);
+      if (raw > cap && !sleepWarned) {
         sleepWarned = true;
-        console.warn('[java-bridge] Thread.sleep 阻塞宿主线程（Legado 语义）——超过 1s 已截断为 3s 上限');
+        console.warn(
+          `[java-bridge] Thread.sleep(${raw}ms) 被截断为 ${cap}ms（${inWorker ? 'worker' : '主线程/L1'}）——` +
+            '主线程阻塞会拖慢所有并发源，见 docs/02-交接文档.md 缺陷类T',
+        );
       }
       if (ms > 0) {
         const sab = new Int32Array(new SharedArrayBuffer(4));
+        const started = Date.now();
         Atomics.wait(sab, 0, 0, ms);
+        if (!inWorker) recordBlock('thread-sleep', Date.now() - started, 'java.lang.Thread.sleep（主线程）');
       }
     },
   };

@@ -60,6 +60,10 @@ function httpRpcSpec(raw, fallback) {
   return httpRpc(r.method, p.url, r.body, r.headers);
 }
 
+// 「当前在 worker 线程里」标记：java.lang.Thread.sleep 据此决定能否长阻塞
+// （worker 里阻塞只影响本脚本；**L1/主线程里阻塞会把整个事件循环拖住 → 其它源全部超时**）
+globalThis.__yueduInWorker = true;
+
 // —— 与宿主 L1（core/selector/js.ts）同名的工具函数：两处需同步维护 ——
 // key/iv 归一：ByteArray（Uint8Array/number[]）直用；字符串按 UTF-8
 function toKeyBytes(v) {

@@ -53,6 +53,11 @@ import {
   emptyBookHighlight,
   emptyReplaceRule,
   emptyBookGroup,
+  netGuardConfig,
+  netStats,
+  resetNetStats,
+  blockCounters,
+  formatBlocks,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 
@@ -704,6 +709,30 @@ app.get<{ Querystring: { includeChapters?: string } }>('/api/user/snapshot', asy
 });
 
 // 列出已导入源
+/**
+ * 网络护栏 / 阻塞点 诊断（2026-09-21，缺陷类T）。
+ *
+ * 为什么要它：用户报告「跑基线时占满带宽 → 同局域网其它设备断网」，而**真正的请求发生在服务端进程**，
+ * 从外面看不到「同时在飞多少、跑了多少字节、有没有被截断、事件循环被谁阻塞」。
+ * 这个端点把四个量直接暴露出来：
+ *   · `guard`   —— 当前生效的并发/带宽/体积上限（对照 env 是否生效）
+ *   · `net`     —— 累计请求数、**峰值在飞**、累计字节、被截断次数、限速累计等待时间
+ *   · `blocks`  —— 事件循环阻塞计数器（`java.ajax` L1 同步 curl / Chromium spawnSync / Thread.sleep…）
+ *   · `blocksText` —— 同一份数据的人读格式
+ * 用法：`curl -s localhost:3000/api/diag | python -m json.tool`；
+ * `?reset=1` 清零计数器（配合「跑前清零 → 跑后读」得到单次基线窗口的真实占用）。
+ */
+app.get('/api/diag', async (req) => {
+  const reset = (req.query as { reset?: string } | undefined)?.reset;
+  if (reset === '1') resetNetStats();
+  return {
+    guard: netGuardConfig(),
+    net: { ...netStats },
+    blocks: blockCounters(),
+    blocksText: formatBlocks(),
+  };
+});
+
 app.get('/api/sources', async (req) => {
   const q = req.query as { kind?: string; enabled?: string };
   const list = hub.listSources({

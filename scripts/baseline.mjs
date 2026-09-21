@@ -11,6 +11,15 @@
  *   node scripts/baseline.mjs --only 腾讯漫画      只跑名称匹配的源
  *   node scripts/baseline.mjs --concurrency 3     并发（默认 3；站点抖动大时降到 2）
  *   node scripts/baseline.mjs --diff <旧.json> [新.json]   只列「由通过变失败」的源
+ *   node scripts/baseline.mjs --quiet              静默模式：每 25 个源才打一行（后台跑用）
+ *
+ * ⚠️ **带宽/并发护栏**（2026-09-21 新增，缺陷类T）：真正的网络请求发生在**服务端进程**里，
+ *    所以护栏环境变量要设在**启动服务的那条命令**上（不是这个脚本）：
+ *      YUEDU_NET_MAX_CONCURRENT=6     全局并发上限（默认 6）
+ *      YUEDU_NET_MAX_PER_HOST=2       单主机并发上限（默认 2）
+ *      YUEDU_NET_LINK_MBPS=100        线路带宽；护栏取 30%（默认 100 → 3.75MB/s）
+ *      YUEDU_NET_MAX_BPS=<字节/秒>     直接指定上限（覆盖上一条）
+ *      YUEDU_NET_MAX_BODY_MB=8        单响应体上限（超过截断 + 留痕）
  *
  * 判定口径（与 tmp/diag-sources.mjs 一致，避免两套标准）：
  *   搜索 ok = items > 0；详情 ok = 拿到 title；目录 ok = chapters > 0；正文 ok = paragraphs > 0 或 media
@@ -106,6 +115,8 @@ if (only) {
 const limit = Number(flag('limit', 0));
 if (limit > 0) targets = targets.slice(0, limit);
 const CONC = Number(flag('concurrency', 3));
+/** 静默模式：后台跑时每 25 个源才打一行，避免刷屏/抢 IO */
+const QUIET = args.includes('--quiet');
 
 /* ── 单源四段 ──────────────────────────────────────────────────────── */
 const clip = (s, n = 120) => {
@@ -201,7 +212,9 @@ async function worker() {
     results.push(rec);
     done++;
     const mark = ['search', 'detail', 'toc', 'content'].map((k) => (rec[k]?.ok ? '●' : '○')).join('');
-    console.log(`[${String(done).padStart(3)}/${targets.length}] ${mark} ${clip(rec.name, 24)} ${rec.totalMs ?? ''}ms${rec.search?.err ? ` ${rec.search.err.slice(0, 50)}` : ''}`);
+    if (!QUIET || done % 25 === 0 || done === targets.length) {
+      console.log(`[${String(done).padStart(3)}/${targets.length}] ${mark} ${clip(rec.name, 24)} ${rec.totalMs ?? ''}ms${rec.search?.err ? ` ${rec.search.err.slice(0, 50)}` : ''}`);
+    }
   }
 }
 const T0 = Date.now();
@@ -222,6 +235,11 @@ const file = `data/baseline/${stamp}.json`;
 writeFileSync(file, JSON.stringify(out, null, 1));
 
 const stages = ['search', 'detail', 'toc', 'content'];
+console.log(
+  `\n护栏：并发 ${process.env.YUEDU_NET_MAX_CONCURRENT ?? 6} · 单主机 ${process.env.YUEDU_NET_MAX_PER_HOST ?? 2} · ` +
+    `带宽 ${process.env.YUEDU_NET_MAX_BPS ?? `${Math.floor(((Number(process.env.YUEDU_NET_LINK_MBPS ?? 100) * 1e6) / 8) * 0.3)}B/s（线路×30%）`} · ` +
+    `体积上限 ${process.env.YUEDU_NET_MAX_BODY_MB ?? 8}MB  ← 若与本行不符，说明**服务端**没按新代码重启`,
+);
 console.log('\n===== 分段通过率 =====');
 for (const st of stages) {
   const pool = results.filter((r) => r[st]);

@@ -238,6 +238,29 @@ function makeSourceStub(
   };
 }
 /**
+ * **有界并发 map**（缺陷类T 的一部分，2026-09-21）。
+ *
+ * 为什么不能再用 `Promise.all(items.map(fn))`：源可能一次给出几十个下一页 URL，
+ * 无界扇出会同时开几十个 socket → 路由器 NAT/连接表被打满 → **同局域网其它设备一起断网**
+ * （用户实测报告）。这里给扇出加显式上限，与网络护栏（全局并发 6 / 单主机 2）配合。
+ */
+async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const n = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(
+    Array.from({ length: n }, async () => {
+      for (;;) {
+        const i = next++;
+        if (i >= items.length) return;
+        out[i] = await fn(items[i] as T, i);
+      }
+    }),
+  );
+  return out;
+}
+
+/**
  * 内层异常的类型 + 栈（剔除引擎自身的包装帧）。
  *
  * EngineError 只带 code/stage，原始异常的**栈与出错行**原本全丢 —— 实测归因 #103 的
@@ -1778,6 +1801,16 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     }
     // Legado WebBook：每个请求出口都跑 loginCheckJs（「检测书源是否已登录」）
     resp = await this.applyLoginCheck(ctx, env, rule, resp, url);
+    // 网络护栏把超大响应体截断了 → **必须留痕**（缺陷类T）：否则上层只会看到
+    // 「JSON.parse 失败 / 选择器取空」这类看不出原因的症状，被误判成站点或规则问题。
+    if (resp.truncated) {
+      warnOnce(
+        'net-truncated',
+        ctx.sourceId,
+        `有响应体被网络护栏截断（上限见 YUEDU_NET_MAX_BODY_MB）；` +
+          `如需整包请调大该环境变量。首个被截断 URL：${url.slice(0, 140)}`,
+      );
+    }
     return { resp, url };
   }
 
@@ -2048,7 +2081,10 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
               await collect(pageContent, pageBase);
             } else {
               // 多页并发（Legado：else 分支 flow 并发解析）
-              const pages = await Promise.all(urls.map((u) => fetchPage(u, pageContent)));
+              // ⚠️ **必须有界**（缺陷类T）：源可能一次给出几十个下一页 URL，`Promise.all` 会
+              // 同时开几十个 socket → 路由器 NAT/连接表被打满，**同局域网其它设备一起断网**
+              // （2026-09-21 用户实测报告）。上限取 4：与网络护栏（全局 6 / 单主机 2）相乘仍在安全区。
+              const pages = await mapLimited(urls, 4, (u) => fetchPage(u, pageContent));
               let added = 0;
               for (const pg of pages) {
                 if (!pg) continue;

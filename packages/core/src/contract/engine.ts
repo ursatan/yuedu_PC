@@ -33,6 +33,13 @@ export interface HttpResponse {
   body: string | ArrayBuffer;
   /** 最终 URL（跟随重定向后） */
   url: string;
+  /**
+   * 响应体是否被**网络护栏**截断（超过 `YUEDU_NET_MAX_BODY_MB`）。
+   *
+   * 为什么要透出：截断是"省带宽/防 NAT 打满"的必要手段（媒体源整包可达数十 MB），
+   * 但**绝不能静默**——上层据此可判「媒体过大，只取到前 N MB」而不是给出错误的数据。
+   */
+  truncated?: boolean;
 }
 
 export interface HttpRequestOptions {
@@ -46,6 +53,11 @@ export interface HttpRequestOptions {
   /** 返回二进制（图片 / 字体 / 压缩包） */
   responseType?: 'text' | 'arraybuffer';
   signal?: AbortSignal;
+  /**
+   * 本次请求的响应体上限（字节）。不传则用护栏默认（文本 8MB / arraybuffer 4 倍）。
+   * 用于「这条明确知道要整包」的场景（如导出/快照，见 `SNAPSHOT` 用法）。
+   */
+  maxBodyBytes?: number;
 }
 
 export interface HttpClient {
