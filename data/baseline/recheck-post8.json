@@ -1,0 +1,206 @@
+{
+ "base": "http://127.0.0.1:3000",
+ "date": "recheck-post8",
+ "total": 12,
+ "concurrency": 1,
+ "elapsedMs": 226914,
+ "sources": [
+  {
+   "id": "APP____",
+   "name": "听小说APP[短剧_官方本地解密]",
+   "search": {
+    "ok": true,
+    "n": 19,
+    "ms": 1329
+   },
+   "detail": {
+    "ok": true,
+    "n": 87,
+    "ms": 1889,
+    "title": "剑斩诸天，我的系统只给反派选项"
+   },
+   "toc": {
+    "ok": true,
+    "n": 87
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 99,
+    "media": false
+   },
+   "totalMs": 3317
+  },
+  {
+   "id": "____________by_______________",
+   "name": "番茄听书[官方]",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1419
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 713,
+    "title": "十日终焉"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 2132
+  },
+  {
+   "id": "http___119.45.176.116_5006",
+   "name": "⚡📂全本小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 60008,
+    "err": "NETWORK@request:请求超时（>59999ms）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 60008
+  },
+  {
+   "id": "http___1e6e.com_",
+   "name": "🎬 奇优影院",
+   "search": {
+    "ok": true,
+    "n": 99,
+    "ms": 2635
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 861,
+    "title": "百家讲坛"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 3496
+  },
+  {
+   "id": "http___api.basusan.com_",
+   "name": "⚡📂顶点小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 60015,
+    "err": "NETWORK@request:请求超时（>59987ms）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 60015
+  },
+  {
+   "id": "http___api.book.bookld.com_",
+   "name": "📂乐读小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 60015,
+    "err": "NETWORK@request:请求超时（>59994ms）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 60015
+  },
+  {
+   "id": "http___www.apap.net",
+   "name": "⚡📂全本小说",
+   "search": {
+    "ok": true,
+    "n": 43,
+    "ms": 4249
+   },
+   "detail": {
+    "ok": true,
+    "n": 243,
+    "ms": 3550,
+    "title": "剑来：开局断剑救宁姚，她送我压裙刀"
+   },
+   "toc": {
+    "ok": true,
+    "n": 243
+   },
+   "content": {
+    "ok": true,
+    "n": 1070,
+    "ms": 18905,
+    "media": false
+   },
+   "totalMs": 26704
+  },
+  {
+   "id": "https___m.qbxsw.com_",
+   "name": "⚡📂全本小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2525
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2525
+  },
+  {
+   "id": "https___m.terry-haass.com",
+   "name": "⚡📂顶点小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2891
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2891
+  },
+  {
+   "id": "https___www.ddyueshv.cc_",
+   "name": "⚡📂顶点小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2034,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2034
+  },
+  {
+   "id": "https___www.quanben.io",
+   "name": "⚡📂全本小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3745
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3745
+  },
+  {
+   "id": "https___www.quanben5.com",
+   "name": "⚡📂全本小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 19,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 19
+  }
+ ]
+}

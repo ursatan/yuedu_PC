@@ -1,0 +1,62 @@
+{
+ "base": "http://127.0.0.1:3000",
+ "date": "recheck-code2",
+ "total": 2,
+ "concurrency": 1,
+ "elapsedMs": 5758,
+ "sources": [
+  {
+   "id": "https___book4.cc",
+   "name": "📚聚合书库（+++）",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1075
+   },
+   "detail": {
+    "ok": true,
+    "n": 145,
+    "ms": 1522,
+    "title": "玄媚剑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 145
+   },
+   "content": {
+    "ok": true,
+    "n": 40,
+    "ms": 179,
+    "media": false
+   },
+   "totalMs": 2776
+  },
+  {
+   "id": "https___mu-jie.cc_musicBox___",
+   "name": "枫叶音乐盒",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 370
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 112,
+    "title": "剑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 2496,
+    "media": false,
+    "err": "RULE_PARSE@parse:rpc result exceeds SAB｜运行期 15:17 | var resp = java.get(clean…"
+   },
+   "totalMs": 2978
+  }
+ ]
+}

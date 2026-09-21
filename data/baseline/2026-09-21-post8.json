@@ -1,0 +1,9535 @@
+{
+ "base": "http://127.0.0.1:3000",
+ "date": "2026-09-21-post8",
+ "total": 558,
+ "concurrency": 3,
+ "elapsedMs": 2144598,
+ "sources": [
+  {
+   "id": "APP____",
+   "name": "听小说APP[短剧_官方本地解密]",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 18,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 18
+  },
+  {
+   "id": "Dragon",
+   "name": "🏷QB女生",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1045
+   },
+   "detail": {
+    "ok": true,
+    "n": 1362,
+    "ms": 18630,
+    "title": "大王饶命"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1362
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 117,
+    "media": false
+   },
+   "totalMs": 19792
+  },
+  {
+   "id": "__-____",
+   "name": "添加-目录网址",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "SOURCE_INVALID@request: searchUrl:添加-目录网址"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "__Lofter",
+   "name": "📖Lofter",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 21,
+    "err": "RULE_PARSE@parse:URI malformed"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 21
+  },
+  {
+   "id": "___",
+   "name": "爱发电",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "SOURCE_DISABLED@validate: enabled:"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "____API____",
+   "name": "🍎 终极全栖接口聚合 ",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 84,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 84
+  },
+  {
+   "id": "____APP",
+   "name": "花花短剧APP[本地解密_自动解锁剧集]",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 19,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 19
+  },
+  {
+   "id": "_____",
+   "name": "小雨的世界",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 256,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 256
+  },
+  {
+   "id": "____________",
+   "name": "七猫四合一本地版（同人）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 310,
+    "err": "RULE_PARSE@parse:七猫接口返回空响应"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 310
+  },
+  {
+   "id": "____________by_______________",
+   "name": "番茄听书[官方]",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10638,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10638
+  },
+  {
+   "id": "demo",
+   "name": "演示源",
+   "search": {
+    "ok": true,
+    "n": 2,
+    "ms": 63
+   },
+   "detail": {
+    "ok": true,
+    "n": 30,
+    "ms": 13,
+    "title": "《1》· 正版全集"
+   },
+   "toc": {
+    "ok": true,
+    "n": 30
+   },
+   "content": {
+    "ok": true,
+    "n": 12,
+    "ms": 5,
+    "media": false
+   },
+   "totalMs": 81
+  },
+  {
+   "id": "http___101.35.133.34_5000",
+   "name": "🍅 番茄小说聚合API",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10557,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10557
+  },
+  {
+   "id": "http___115.191.49.140_80_",
+   "name": "⚡📂不死神王书城",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 590
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 1391,
+    "title": "身为抖M的我在满是异能的世界上觉醒抽奖系统6"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 1981
+  },
+  {
+   "id": "http___119.45.176.116_5006",
+   "name": "⚡📂全本小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 60008,
+    "err": "NETWORK@request:请求超时（>59997ms）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 60008
+  },
+  {
+   "id": "http___120.25.175.92_",
+   "name": "⚡📂涨姿势",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 124
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 124
+  },
+  {
+   "id": "http___123xiaoqiang.me",
+   "name": "📂小强小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "SOURCE_DISABLED@validate: enabled:"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___1e6e.com_",
+   "name": "🎬 奇优影院",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 105,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 105
+  },
+  {
+   "id": "http___23.224.101.30_",
+   "name": "🎬量子资源网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 30572
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 447,
+    "title": "冒牌剑侠[电影解说]"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 1453,
+    "media": true
+   },
+   "totalMs": 32472
+  },
+  {
+   "id": "http___23.224.242.55_",
+   "name": "⚡📂森林",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 11515
+   },
+   "detail": {
+    "ok": true,
+    "n": 17,
+    "ms": 2884,
+    "title": "心剑辛剑星剑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 17
+   },
+   "content": {
+    "ok": true,
+    "n": 21,
+    "ms": 60012,
+    "media": false
+   },
+   "totalMs": 74411
+  },
+  {
+   "id": "http___23.225.142.42",
+   "name": "🎬非凡资源网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 10998
+   },
+   "detail": {
+    "ok": true,
+    "n": 13,
+    "ms": 450,
+    "title": "剑道凌天动态漫画"
+   },
+   "toc": {
+    "ok": true,
+    "n": 13
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 3216,
+    "media": true
+   },
+   "totalMs": 14664
+  },
+  {
+   "id": "http___23.225.143.232",
+   "name": "📂零点看书",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 476
+   },
+   "detail": {
+    "ok": true,
+    "n": 586,
+    "ms": 61040,
+    "title": "夜无疆"
+   },
+   "toc": {
+    "ok": true,
+    "n": 586
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 10737,
+    "media": false,
+    "err": "NETWORK@request:连接超时"
+   },
+   "totalMs": 72253
+  },
+  {
+   "id": "http___api.anwaben.com___",
+   "name": "📂顶点小说#6",
+   "search": {
+    "ok": true,
+    "n": 15,
+    "ms": 1547
+   },
+   "detail": {
+    "ok": true,
+    "n": 80,
+    "ms": 5100,
+    "title": "剑无剑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 80
+   },
+   "content": {
+    "ok": true,
+    "n": 40,
+    "ms": 836,
+    "media": false
+   },
+   "totalMs": 7483
+  },
+  {
+   "id": "http___api.basusan.com_",
+   "name": "⚡📂顶点小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 60015,
+    "err": "NETWORK@request:请求超时（>59990ms）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 60015
+  },
+  {
+   "id": "http___api.book.bookld.com_",
+   "name": "📂乐读小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 15,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 15
+  },
+  {
+   "id": "http___api.daislou.com_novel",
+   "name": "⚡📂盗版顶点",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 8,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 8
+  },
+  {
+   "id": "http___api.huaya.cc",
+   "name": "⚡📂画涯爱子",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___api.jmlldsc.com_____",
+   "name": "⚡📂猫眼看书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 7,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 7
+  },
+  {
+   "id": "http___api.lfdapengu.com",
+   "name": "⚡📂猫眼看书（优++）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 7,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 7
+  },
+  {
+   "id": "http___api.longchunbajiao.com_",
+   "name": "⚡📂笔趣阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___api.myweipin.com",
+   "name": "⚡📂猫眼看书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 11,
+    "hint": "站点返回：e5bc80e5b180e59ca3e4babae4bfaee4b8baefbc8ce5a5b3e5b89de68890e4ba86e5898de5a…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 11
+  },
+  {
+   "id": "http___api.sxwlyhzp.com",
+   "name": "⚡📂快手趣阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 9,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 9
+  },
+  {
+   "id": "http___api.xqjcool.com",
+   "name": "⚡📂丁丁小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___app.1001p.com",
+   "name": "⚡📂新小书亭",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___betam.taoyuewenhua.com",
+   "name": "⚡📂淘小说书城",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "http___download.biqugexsapp.com",
+   "name": "⚡📂猫眼看书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 8,
+    "err": "RULE_PARSE:NOT_A_FUNCTION:.map is not a function"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 8
+  },
+  {
+   "id": "http___fuciyuanbang.ciyuans.com_",
+   "name": "🔊潇社音乐",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___m.17kankan.org_",
+   "name": "⚡📂一起看看",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "http___m.2kk.la",
+   "name": "📂爱看小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___m.4020xs.com",
+   "name": "⚡📂4电子书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___m.9191net.com___",
+   "name": "⚡📂久久小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___m.bequ6.info",
+   "name": "⚡📂必去吧楼",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___m.bingfengzw.net",
+   "name": "⚡📂爱奇电子书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___m.biqusk.net",
+   "name": "⚡📂笔趣阁gei",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___m.bqgcq.com_",
+   "name": "📂冰清阁小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 11,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 11
+  },
+  {
+   "id": "http___m.dybz123.com",
+   "name": "📂版主13",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 7,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 7
+  },
+  {
+   "id": "http___m.elkoparts.net_",
+   "name": "⚡📂饿狼小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___m.fushutxt.cc___",
+   "name": "福书网🎃[分页]",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 25,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 25
+  },
+  {
+   "id": "http___m.hbpas.org",
+   "name": "📂️挥笔书屋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___m.iyruan.info",
+   "name": "⚡📂亿软小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___m.meiyeewk.com",
+   "name": "📂美艺言情小说书馆",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___m.miduwx.com",
+   "name": "📂米读",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 16,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 16
+  },
+  {
+   "id": "http___m.miduxs.com",
+   "name": "⚡📂米读小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 7,
+    "err": "RULE_PARSE:NULL_DEREF"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 7
+  },
+  {
+   "id": "http___m.ndlib.cn",
+   "name": "⚡📂移动阅读",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 14,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 14
+  },
+  {
+   "id": "http___m.suixkan.com_",
+   "name": "⚡📂阅友小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___m.tingroom.com",
+   "name": "📂英语资源（英语）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___m.x2552.com",
+   "name": "⚡📂️吾爱文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___m.xdishuge.org",
+   "name": "📂️帝书阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___m.xiaobanzhu.com",
+   "name": "📂️小版主",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___m.xlaidudu.la",
+   "name": "📂来读读小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___m.xvipxs.net",
+   "name": "📂VIP中文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___qmbook.taoyuewenhua.net_____",
+   "name": "📂全免小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___quickapi.biduwenxue.com_",
+   "name": "📂灵猫小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "http___s1.ftn178.com",
+   "name": "⚡📂飛天小說",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___search.ruochu.com",
+   "name": "⚡📂若初文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___t.icesmall.cn",
+   "name": "🏛世界名著网百度site",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___tiantangxiangzuoshenzhenwangyou.qwyd.net",
+   "name": "📂天堂深圳",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___touchlife.cootekservice.com",
+   "name": "⚡📂追光阅读",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___wap.4pan.org",
+   "name": "⚡📂永恒小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 9,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 9
+  },
+  {
+   "id": "http___wap.56pinshu.net",
+   "name": "⚡📂56书库",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___wap.80ge.info_",
+   "name": "⚡📂八零小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___wap.99wx.info_",
+   "name": "📂鸟书网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___wap.qiqixs.info",
+   "name": "⚡📂手机版平板电子书网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___wap.wangshugu.info",
+   "name": "⚡📂望书阁网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___wap.zwkan.cc___",
+   "name": "📂中文看",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 14,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 14
+  },
+  {
+   "id": "http___www.1616ys.com",
+   "name": "📂一流书院",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___www.16kbook.net",
+   "name": "📂商店小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.22mt.net",
+   "name": "📂墨坛文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.23zw.org",
+   "name": "📂傲世中文网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.3yt.la_",
+   "name": "⚡📂若雨中文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.66story.com",
+   "name": "⚡📂66小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.7kbook.com___",
+   "name": "📂去看小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.81shuku.info",
+   "name": "📂八一中文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 7,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 7
+  },
+  {
+   "id": "http___www.8biquge.com",
+   "name": "⚡📂笔趣阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.8xiaoshuo.net",
+   "name": "⚡📂年代小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.99sy.net",
+   "name": "📂久久书院",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.aikushuge.com",
+   "name": "⚡📂大帝小书库",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.aishu8.org",
+   "name": "⚡📂爱书小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "http___www.apap.net",
+   "name": "⚡📂全本小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "RULE_PARSE:NULL_DEREF"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.azycjd.com_yc1101",
+   "name": "⚡📂安之原创",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.badaoge.org",
+   "name": "⚡📂笔尖中文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.baowx.com",
+   "name": "📂玩文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.biqutsxs.com",
+   "name": "⚡📂笔趣阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.bookwenxue.com_",
+   "name": "⚡📂武道文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.cqzww.com___",
+   "name": "📂传奇中文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 7
+  },
+  {
+   "id": "http___www.d9cn.cc",
+   "name": "⚡📂第九中文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "http___www.dandanwx.com",
+   "name": "📂华东看书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "http___www.daomubiji.com",
+   "name": "📂盗墓笔记",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.dingdianxiaoshuo.com",
+   "name": "📂顶点小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 7,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 7
+  },
+  {
+   "id": "http___www.dongtanxs.com__",
+   "name": "⚡📂东滩小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "http___www.duixs.com_",
+   "name": "📂对小说-夜明空",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 9,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 9
+  },
+  {
+   "id": "http___www.dyxs.net",
+   "name": "📂第一小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "http___www.eyxsw.com",
+   "name": "📂眼小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 8,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 8
+  },
+  {
+   "id": "http___www.fbook.net",
+   "name": "⚡📂书盟小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 7,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 7
+  },
+  {
+   "id": "http___www.feishuwx.la",
+   "name": "⚡📂奇塔小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 13,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 13
+  },
+  {
+   "id": "http___www.freexiaoshuo.com_",
+   "name": "📥次元小说（下载）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1046
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1046
+  },
+  {
+   "id": "http___www.fuxsb.cc",
+   "name": "🔞腐小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.guoman8.cc",
+   "name": "🎨国漫吧",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.h528.com",
+   "name": "風月文學網 h528",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 13,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 13
+  },
+  {
+   "id": "http___www.hongyue8.co_",
+   "name": "📂去读读小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 7,
+    "err": "RULE_PARSE:NULL_DEREF"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 7
+  },
+  {
+   "id": "http___www.huarenv5.com",
+   "name": "⚡📂华人论坛（须登陆）存档",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.huigre.com",
+   "name": "📂灰色小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.hunhun.cc",
+   "name": "⚡📂混混小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "http___www.ik258.net",
+   "name": "📂艾克小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.itxtbook.net",
+   "name": "📂小说之家",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.jingzhi5.com",
+   "name": "⚡📂经致文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.kuuai.com",
+   "name": "📂快读网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.kyxsw.info",
+   "name": "⚡📂️快眼小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.liudatxt.la_",
+   "name": "⚡📂溜达小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.lsds.cn__yc",
+   "name": "📂连尚读书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.lwshuku.org",
+   "name": "📂️乐文小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.miaobige.cc",
+   "name": "⚡📂笔趣阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.mxjtedu.com_",
+   "name": "⚡📂梦想文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___www.oneceng.com",
+   "name": "⚡📂万层中文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.pingshu365.com",
+   "name": "🔊天天评书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.pinshulou.com",
+   "name": "📂品书楼小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.pksge.la",
+   "name": "⚡📂平凡文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___www.powanjuan.cc_",
+   "name": "📂破万卷吧",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.qiexs.cc",
+   "name": "⚡📂企鹅小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.qiushu.info",
+   "name": "⚡📂求书网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.qq787.com",
+   "name": "📂亲亲小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.quexs.biz",
+   "name": "⚡📂唔缺小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.qunxs.com_",
+   "name": "📂车群小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 16,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 16
+  },
+  {
+   "id": "http___www.ruoxia.com_",
+   "name": "⚡📂若夏",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.samsbook.com",
+   "name": "📂神马小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.sdxs.cc",
+   "name": "📂搜读小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.shfljx.com",
+   "name": "⚡📂笔趣阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 13,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 13
+  },
+  {
+   "id": "http___www.shucw.net",
+   "name": "📂书城",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 16,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 16
+  },
+  {
+   "id": "http___www.shuku520.net",
+   "name": "📂5书库",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "RULE_PARSE:NULL_DEREF"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "http___www.shuqusk.net",
+   "name": "⚡📂思路客",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___www.silukezw.com",
+   "name": "⚡📂思路客",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.sjshuku.com",
+   "name": "⚡📂手机小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___www.swangwx.la",
+   "name": "⚡📂神藏小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___www.taozitxt.net____",
+   "name": "📂桃子小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 885
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 885
+  },
+  {
+   "id": "http___www.tcmaoxin.org____",
+   "name": "⚡📂茂鑫小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "http___www.tiandizw.com",
+   "name": "📂天地中文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.tshu8.com",
+   "name": "📂天书小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___www.tycqzw.info",
+   "name": "⚡📂天域",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.x81zws.com_",
+   "name": "⚡📂八一中文网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:URL 非法"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___www.xbiqugu.la",
+   "name": "⚡📂香书小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.xbiquta.info",
+   "name": "📂炫书网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___www.xheiyan.org",
+   "name": "📂️黑岩",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2,
+    "err": "SOURCE_DISABLED@validate: enabled:"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2
+  },
+  {
+   "id": "http___www.xkushu.org",
+   "name": "⚡📂三五中文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "http___www.xqishuta.org_",
+   "name": "⚡📂奇书网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.xquanben.net",
+   "name": "📂新书本网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 12,
+    "err": "RULE_PARSE:NULL_DEREF"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 12
+  },
+  {
+   "id": "http___www.xsabc.com",
+   "name": "⚡📂小说ABC",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.xwenxuem.com",
+   "name": "📂女生文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___www.xxtxt.com",
+   "name": "📂星星小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.ygzww.com___",
+   "name": "📂阳光中文网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.yjxsw.com",
+   "name": "📂永久小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.yunxuange.cc_",
+   "name": "⚡📂云轩阁小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___www.yxgxs.org___",
+   "name": "📂云霄小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 17,
+    "err": "RULE_PARSE@parse:URI malformed"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 17
+  },
+  {
+   "id": "http___www.zhkanshu.com_",
+   "name": "📂八一中文网『移动屏蔽』",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "http___www.zzdushu.com___",
+   "name": "📂滋滋读书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___yz4.chaoxing.com",
+   "name": "🏛古典文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___z.303wx.com_",
+   "name": "⚡📂33文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "http___zuidazy.org",
+   "name": "最大资源网-http://zuidazy.org",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "https___38.34.172.127_",
+   "name": "夜伴书屋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 69,
+    "err": "NETWORK@request:ENETUNREACH：connect ENETUNREACH 38.34.172.127:443"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 69
+  },
+  {
+   "id": "https___51acgs.com",
+   "name": "🎨51漫画",
+   "search": {
+    "ok": true,
+    "n": 60,
+    "ms": 5926
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 4664,
+    "title": "https://javcomics.com/book/38128 已收藏"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 10591
+  },
+  {
+   "id": "https___66shuba.com",
+   "name": "📂66书吧",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 682
+   },
+   "detail": {
+    "ok": true,
+    "n": 788,
+    "ms": 3994,
+    "title": "文娱2000：捧女明星百倍返利"
+   },
+   "toc": {
+    "ok": true,
+    "n": 788
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 2615,
+    "media": false
+   },
+   "totalMs": 7291
+  },
+  {
+   "id": "https___66yy.net",
+   "name": "🎬榴莲影视",
+   "search": {
+    "ok": true,
+    "n": 37,
+    "ms": 4987
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 4127,
+    "title": "独剑九天"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 9114
+  },
+  {
+   "id": "https___ac.qq.com",
+   "name": "🏷🎨腾讯漫画",
+   "search": {
+    "ok": true,
+    "n": 23,
+    "ms": 1026
+   },
+   "detail": {
+    "ok": true,
+    "n": 119,
+    "ms": 4788,
+    "title": "剑途"
+   },
+   "toc": {
+    "ok": true,
+    "n": 119
+   },
+   "content": {
+    "ok": true,
+    "n": 65,
+    "ms": 429,
+    "media": false
+   },
+   "totalMs": 6243
+  },
+  {
+   "id": "https___alhs.xyz_",
+   "name": "🔞艾利浩斯学院",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 246,
+    "err": "NETWORK@request:连接被重置"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 246
+  },
+  {
+   "id": "https___android.goreadnovels.com",
+   "name": "⚡📂绿柠小说",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 1249
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 625,
+    "title": "平民剑圣"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 1874
+  },
+  {
+   "id": "https___ao3mirror.com",
+   "name": "📂AO3镜像网站",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10155,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10155
+  },
+  {
+   "id": "https___api-bc.wenxueapp.com",
+   "name": "⚡📂茄子免费小说",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 394
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 514,
+    "title": "第一瞳术师"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 908
+  },
+  {
+   "id": "https___api-bc.wtzw.com_____API",
+   "name": "🏷七猫[官方]v3.1",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 216
+   },
+   "detail": {
+    "ok": true,
+    "n": 1627,
+    "ms": 11748,
+    "title": "我在末世变废为宝"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1627
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 323,
+    "media": false,
+    "err": "RULE_PARSE:NULL_DEREF"
+   },
+   "totalMs": 12287
+  },
+  {
+   "id": "https___api-bc.zonghengxiaoshuo.com",
+   "name": "⚡📂星空小说",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 317
+   },
+   "detail": {
+    "ok": true,
+    "n": 2509,
+    "ms": 17220,
+    "title": "剑墟"
+   },
+   "toc": {
+    "ok": true,
+    "n": 2509
+   },
+   "content": {
+    "ok": true,
+    "n": 85,
+    "ms": 113,
+    "media": false
+   },
+   "totalMs": 17650
+  },
+  {
+   "id": "https___api-cdn.kaimanhua.com_",
+   "name": "🎨全免漫画（优）",
+   "search": {
+    "ok": true,
+    "n": 14,
+    "ms": 443
+   },
+   "detail": {
+    "ok": true,
+    "n": 403,
+    "ms": 3252,
+    "title": "修罗剑尊"
+   },
+   "toc": {
+    "ok": true,
+    "n": 403
+   },
+   "content": {
+    "ok": true,
+    "n": 53,
+    "ms": 257,
+    "media": false
+   },
+   "totalMs": 3952
+  },
+  {
+   "id": "https___api.520diandu.com",
+   "name": "🏛名著阅读❶",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 149
+   },
+   "detail": {
+    "ok": true,
+    "n": 255,
+    "ms": 230,
+    "title": "封神演义"
+   },
+   "toc": {
+    "ok": true,
+    "n": 255
+   },
+   "content": {
+    "ok": true,
+    "n": 1,
+    "ms": 155,
+    "media": false
+   },
+   "totalMs": 534
+  },
+  {
+   "id": "https___api.asmr-200.com",
+   "name": "🌍🔊🔞asmr",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 16935,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 16935
+  },
+  {
+   "id": "https___api.ieasou.com",
+   "name": "📂宜搜小说（优）",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 448
+   },
+   "detail": {
+    "ok": true,
+    "n": 51,
+    "ms": 471,
+    "title": "剑与剑灵"
+   },
+   "toc": {
+    "ok": true,
+    "n": 51
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 63,
+    "media": false
+   },
+   "totalMs": 982
+  },
+  {
+   "id": "https___api.midukanshu.com",
+   "name": "⚡📂米读看书",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 284
+   },
+   "detail": {
+    "ok": true,
+    "n": 1103,
+    "ms": 917,
+    "title": "陆地剑仙：剑阁守剑八十年"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1103
+   },
+   "content": {
+    "ok": true,
+    "n": 83,
+    "ms": 100,
+    "media": false
+   },
+   "totalMs": 1301
+  },
+  {
+   "id": "https___api.midureader.com",
+   "name": "⚡📂米读小说",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 336
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 232,
+    "title": "陆地剑仙：剑阁守剑八十年"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 568
+  },
+  {
+   "id": "https___api.rouwenapp.com",
+   "name": "🔞肉文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2963
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2963
+  },
+  {
+   "id": "https___api.shaoniandream.com___",
+   "name": "⚡📂少年梦阅读",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 272
+   },
+   "detail": {
+    "ok": true,
+    "n": 261,
+    "ms": 317,
+    "title": "莎棠剑主"
+   },
+   "toc": {
+    "ok": true,
+    "n": 261
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "media": false
+   },
+   "totalMs": 592
+  },
+  {
+   "id": "https___api.wanshu.com",
+   "name": "📂️绾书文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 118,
+    "err": "NETWORK@request:TLS 证书已过期（站点证书问题）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 118
+  },
+  {
+   "id": "https___apk.renrenapi.com",
+   "name": "📂人人小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 724,
+    "hint": "站点返回：{\"status\":false,\"msg_code\":true,\"msg\":\"\\u641c\\u7d22\\u8bcd\\u81f3\\u5c11\\u8981…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 724
+  },
+  {
+   "id": "https___app-api.pixiv.net_",
+   "name": "🐱Pixiv小喵",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "err": "SOURCE_DISABLED@validate: enabled:"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5
+  },
+  {
+   "id": "https___app-api.pixiv.net___",
+   "name": "🐱Pixiv小喵（自动翻译）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 8,
+    "err": "SOURCE_DISABLED@validate: enabled:"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 8
+  },
+  {
+   "id": "https___app.cddaoyue.cn",
+   "name": "⚡📂️独阅读网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 147,
+    "err": "RULE_PARSE@parse:缺少参数｜运行期 20:11 | return JSON.parse(source.getVariable()); | …"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 147
+  },
+  {
+   "id": "https___app.shubl.com",
+   "name": "🔞书耽",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 167,
+    "hint": "站点返回：Z1KvCUnM8bGwZ/4AHURmnT5ebvTB330fiuN0CwBWn8adzpv1u11Wv7SGHXw52YSeHpSEZnyagaG…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 167
+  },
+  {
+   "id": "https___app.unifans.io_feed",
+   "name": "引力圈【只能搜索作者】",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 64,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 64
+  },
+  {
+   "id": "https___app2.motie.com",
+   "name": "⚡📂磨铁中文",
+   "search": {
+    "ok": true,
+    "n": 19,
+    "ms": 955
+   },
+   "detail": {
+    "ok": true,
+    "n": 4250,
+    "ms": 2817,
+    "title": "太古剑尊"
+   },
+   "toc": {
+    "ok": true,
+    "n": 4250
+   },
+   "content": {
+    "ok": true,
+    "n": 101,
+    "ms": 164,
+    "media": false
+   },
+   "totalMs": 3936
+  },
+  {
+   "id": "https___appi.kuwo.cn",
+   "name": "⚡📂酷我小说[api]",
+   "search": {
+    "ok": true,
+    "n": 30,
+    "ms": 172
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 50653,
+    "title": "",
+    "err": "JS_TIMEOUT@parse: baseUrl.replace('?paging=0',''):[object Object]"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 50825
+  },
+  {
+   "id": "https___asgportal.kkyd.cn",
+   "name": "⚡📂点众阅读",
+   "search": {
+    "ok": true,
+    "n": 5,
+    "ms": 449
+   },
+   "detail": {
+    "ok": true,
+    "n": 5016,
+    "ms": 4725,
+    "title": "天王殿"
+   },
+   "toc": {
+    "ok": true,
+    "n": 5016
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 213,
+    "media": false,
+    "err": "RULE_PARSE:NULL_DEREF"
+   },
+   "totalMs": 5387
+  },
+  {
+   "id": "https___b.faloo.com_____",
+   "name": "🏷飞卢小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 222
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 222
+  },
+  {
+   "id": "https___b.sis.la",
+   "name": "🔞SiS文學網简体",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 11138,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 11138
+  },
+  {
+   "id": "https___blog.xbookcn.net",
+   "name": "中文成人文学网-短篇(简体)",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 116,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 116
+  },
+  {
+   "id": "https___book.eayue.com",
+   "name": "📂神魔",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 724
+   },
+   "detail": {
+    "ok": true,
+    "n": 773,
+    "ms": 18968,
+    "title": "最强御兽系统"
+   },
+   "toc": {
+    "ok": true,
+    "n": 773
+   },
+   "content": {
+    "ok": true,
+    "n": 65,
+    "ms": 32931,
+    "media": false
+   },
+   "totalMs": 52623
+  },
+  {
+   "id": "https___book.sfacg.com",
+   "name": "📘SF轻小说",
+   "search": {
+    "ok": true,
+    "n": 30,
+    "ms": 477
+   },
+   "detail": {
+    "ok": true,
+    "n": 2162,
+    "ms": 6808,
+    "title": "卷刃长剑和某失恋村民 VIP 五征长篇"
+   },
+   "toc": {
+    "ok": true,
+    "n": 2162
+   },
+   "content": {
+    "ok": true,
+    "n": 1,
+    "ms": 367,
+    "media": false
+   },
+   "totalMs": 7652
+  },
+  {
+   "id": "https___book15.net_",
+   "name": "📂网阅小说",
+   "search": {
+    "ok": true,
+    "n": 15,
+    "ms": 1627
+   },
+   "detail": {
+    "ok": true,
+    "n": 3054,
+    "ms": 21007,
+    "title": "我主剑域叶玄叶灵"
+   },
+   "toc": {
+    "ok": true,
+    "n": 3054
+   },
+   "content": {
+    "ok": true,
+    "n": 3390,
+    "ms": 31907,
+    "media": false
+   },
+   "totalMs": 54541
+  },
+  {
+   "id": "https___book4.cc",
+   "name": "📚聚合书库（+++）",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1884
+   },
+   "detail": {
+    "ok": true,
+    "n": 145,
+    "ms": 2277,
+    "title": "玄媚剑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 145
+   },
+   "content": {
+    "ok": true,
+    "n": 40,
+    "ms": 1006,
+    "media": false
+   },
+   "totalMs": 5167
+  },
+  {
+   "id": "https___chuangshi.qq.com",
+   "name": "🏷创世中文网[自写]",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 608
+   },
+   "detail": {
+    "ok": true,
+    "n": 773,
+    "ms": 4735,
+    "title": "神墓"
+   },
+   "toc": {
+    "ok": true,
+    "n": 773
+   },
+   "content": {
+    "ok": true,
+    "n": 4211,
+    "ms": 55493,
+    "media": false
+   },
+   "totalMs": 60836
+  },
+  {
+   "id": "https___cin.onl_",
+   "name": "🎨🔞Cin漫",
+   "search": {
+    "ok": true,
+    "n": 25,
+    "ms": 1109
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 1642,
+    "title": "🇨🇳 [パイレーツキャット] 教えてアゲル♥〜巨乳美人お姉さんと浪人生の僕の…"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 91,
+    "ms": 724,
+    "media": false
+   },
+   "totalMs": 3475
+  },
+  {
+   "id": "https___cn.baozimhcn.com",
+   "name": "🎨包子漫画（优）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 478,
+    "hint": "站点返回：{\"challenge_url\":\"/__gatekeeper_challenge/start?return=%2Fsearch%3Fq%3D%25E…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 478
+  },
+  {
+   "id": "https___cn.bzmanga.com",
+   "name": "🎨包子漫画",
+   "search": {
+    "ok": true,
+    "n": 88,
+    "ms": 3877
+   },
+   "detail": {
+    "ok": true,
+    "n": 567,
+    "ms": 9422,
+    "title": "非人哉"
+   },
+   "toc": {
+    "ok": true,
+    "n": 567
+   },
+   "content": {
+    "ok": true,
+    "n": 36,
+    "ms": 1820,
+    "media": false
+   },
+   "totalMs": 15119
+  },
+  {
+   "id": "https___cn.bzmgcn.com",
+   "name": "🎨包子漫画（优）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 475,
+    "hint": "站点返回：{\"challenge_url\":\"/__gatekeeper_challenge/start?return=%2Fsearch%3Fq%3D%25E…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 475
+  },
+  {
+   "id": "https___cn.zhys.tw",
+   "name": "🔑免费小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10526
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10526
+  },
+  {
+   "id": "https___comic.mkzcdn.com",
+   "name": "🎨武芊漫画（优+）",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 10662
+   },
+   "detail": {
+    "ok": true,
+    "n": 639,
+    "ms": 22321,
+    "title": "逆天剑神"
+   },
+   "toc": {
+    "ok": true,
+    "n": 639
+   },
+   "content": {
+    "ok": true,
+    "n": 55,
+    "ms": 69,
+    "media": false
+   },
+   "totalMs": 33052
+  },
+  {
+   "id": "https___danwenku.cc",
+   "name": "🔞蛋文库",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 2431
+   },
+   "detail": {
+    "ok": true,
+    "n": 32,
+    "ms": 419,
+    "title": "明明只是在玩游戏结果真成刀剑了by一字江雪"
+   },
+   "toc": {
+    "ok": true,
+    "n": 32
+   },
+   "content": {
+    "ok": true,
+    "n": 249,
+    "ms": 261,
+    "media": false
+   },
+   "totalMs": 3111
+  },
+  {
+   "id": "https___fanqienovel.com",
+   "name": "番茄（发现）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 315,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 315
+  },
+  {
+   "id": "https___fapi.fanxxs.com",
+   "name": "⚡📂繁星小说",
+   "search": {
+    "ok": true,
+    "n": 62,
+    "ms": 1136
+   },
+   "detail": {
+    "ok": true,
+    "n": 94,
+    "ms": 1991,
+    "title": "极品无上剑仙"
+   },
+   "toc": {
+    "ok": true,
+    "n": 94
+   },
+   "content": {
+    "ok": true,
+    "n": 48,
+    "ms": 253,
+    "media": false
+   },
+   "totalMs": 3380
+  },
+  {
+   "id": "https___fiction.fengduxiaoshuo.com",
+   "name": "⚡📂疯读小说",
+   "search": {
+    "ok": true,
+    "n": 7,
+    "ms": 767
+   },
+   "detail": {
+    "ok": true,
+    "n": 6003,
+    "ms": 2452,
+    "title": "绝世剑神"
+   },
+   "toc": {
+    "ok": true,
+    "n": 6003
+   },
+   "content": {
+    "ok": true,
+    "n": 68,
+    "ms": 126,
+    "media": false
+   },
+   "totalMs": 3345
+  },
+  {
+   "id": "https___fq.taijiwang.top",
+   "name": "🍅 番茄小说聚合API",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 201,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 201
+  },
+  {
+   "id": "https___fqbook.cc",
+   "name": "🔞疯情书库",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 804,
+    "err": "NETWORK@request:连接被重置"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 804
+  },
+  {
+   "id": "https___fu44.pw",
+   "name": "⚡📂逆鳞小说",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1480
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 821,
+    "title": "銆愬垢绂忓ぇ鍘︺€戯紙1-8锛� 浣滆€�: 鍥涘悎闄㈤鏁呬簨"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 1062,
+    "ms": 716,
+    "media": false
+   },
+   "totalMs": 3017
+  },
+  {
+   "id": "https___furrynovel.com",
+   "name": "🔞兽人小说站",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1377,
+    "err": "RULE_PARSE:EMPTY_BODY"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1377
+  },
+  {
+   "id": "https___furrynovel.ink",
+   "name": "🔞 Linpx",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2042,
+    "err": "RULE_PARSE:EMPTY_BODY"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2042
+  },
+  {
+   "id": "https___g.hongshu.com_",
+   "name": "⚡📂红薯小说",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 547
+   },
+   "detail": {
+    "ok": true,
+    "n": 188,
+    "ms": 1168,
+    "title": "平民剑圣"
+   },
+   "toc": {
+    "ok": true,
+    "n": 188
+   },
+   "content": {
+    "ok": true,
+    "n": 22,
+    "ms": 242,
+    "media": false
+   },
+   "totalMs": 1957
+  },
+  {
+   "id": "https___gateway.kugou.com",
+   "name": "📂酷狗小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 80,
+    "hint": "站点返回：{ \"status\" : 0, \"error_code\":20006, \"error_msg\":\"err signature\", \"data\":{ \"…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 80
+  },
+  {
+   "id": "https___h5.17k.com",
+   "name": "🏷17k小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2019
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2019
+  },
+  {
+   "id": "https___hareading.com",
+   "name": "📂悦读小说",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 356
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 726,
+    "title": "剑者本心（ALL风）"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 73,
+    "ms": 193,
+    "media": false
+   },
+   "totalMs": 1275
+  },
+  {
+   "id": "https___hddj.tv",
+   "name": "🎬🔞黄豆短剧",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10788,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10788
+  },
+  {
+   "id": "https___hentai-cosplay-xxx.com_",
+   "name": "📷🔞HentaiCosplay",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 6141
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 31,
+    "title": "",
+    "err": "RULE_PARSE@parse:Illegal hexadecimal character \"/\" at index 0｜运行期 9:47 | [{na…"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 6172
+  },
+  {
+   "id": "https___higequ.com",
+   "name": "🔊Hi歌曲音乐网",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 1270
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 1434,
+    "title": "知我(剑来)"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 788,
+    "media": true
+   },
+   "totalMs": 3492
+  },
+  {
+   "id": "https___hongniuziyuan.com",
+   "name": "⚡📂红牛资源",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 1336
+   },
+   "detail": {
+    "ok": true,
+    "n": 54,
+    "ms": 696,
+    "title": "独剑九天"
+   },
+   "toc": {
+    "ok": true,
+    "n": 54
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 66,
+    "media": true
+   },
+   "totalMs": 2098
+  },
+  {
+   "id": "https___hqqh.cc",
+   "name": "🎨七七漫画",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 1400
+   },
+   "detail": {
+    "ok": true,
+    "n": 6,
+    "ms": 929,
+    "title": "与狮子一同坠落的恋情[耽美] 与狮子一同坠落的恋情[耽美] 堕落英雄龙宙[腐漫]…"
+   },
+   "toc": {
+    "ok": true,
+    "n": 6
+   },
+   "content": {
+    "ok": true,
+    "n": 64,
+    "ms": 395,
+    "media": false
+   },
+   "totalMs": 2724
+  },
+  {
+   "id": "https___huangguo.video",
+   "name": "黄果剧场",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 31,
+    "err": "SOURCE_DISABLED@validate: enabled:"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 31
+  },
+  {
+   "id": "https___i.weread.qq.com",
+   "name": "🏷微信读书二合一本地源",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 11,
+    "err": "RULE_PARSE@parse:缺少 APP 登录参数。请先点击游客登录或微信扫码登录；抓包登录则需填写同一请求的 vid、accessToken 和完…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 11
+  },
+  {
+   "id": "https___ixdzs8.com",
+   "name": "爱下电子（优）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5461,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5461
+  },
+  {
+   "id": "https___jmcomicqa.cc",
+   "name": "🎨禁漫天堂",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 38,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 38
+  },
+  {
+   "id": "https___jmcomicui.net",
+   "name": "🎨🔞禁漫天堂",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2945
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2945
+  },
+  {
+   "id": "https___kakuyomu.jp_",
+   "name": "⚡📂风扇枕说",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 2157
+   },
+   "detail": {
+    "ok": true,
+    "n": 28,
+    "ms": 21765,
+    "title": "好きだった女子に告白されたから受け入れたら翌日ネットで『勘違い男』として晒されて…"
+   },
+   "toc": {
+    "ok": true,
+    "n": 28
+   },
+   "content": {
+    "ok": true,
+    "n": 282,
+    "ms": 900,
+    "media": false
+   },
+   "totalMs": 24822
+  },
+  {
+   "id": "https___kgbook.com",
+   "name": "📥苦瓜书盘",
+   "search": {
+    "ok": true,
+    "n": 15,
+    "ms": 22149
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 2688,
+    "title": "阿拉伯的劳伦斯"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 10780,
+    "media": false
+   },
+   "totalMs": 35617
+  },
+  {
+   "id": "https___kxmanhua.com",
+   "name": "🔞开心看漫画",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 45,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 45
+  },
+  {
+   "id": "https___lbxjtjs.com_bh",
+   "name": "🔞Bi话（可搜索）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 21693,
+    "err": "NETWORK@request:连接被重置"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 21693
+  },
+  {
+   "id": "https___lgqm.huijiwiki.com",
+   "name": "📂灰机小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1287
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1287
+  },
+  {
+   "id": "https___lnovel.tw_",
+   "name": "📘轻小说",
+   "search": {
+    "ok": true,
+    "n": 98,
+    "ms": 2680
+   },
+   "detail": {
+    "ok": true,
+    "n": 139,
+    "ms": 4985,
+    "title": "一周一次买同学的那些事～两个人的时间，借口的五千元～"
+   },
+   "toc": {
+    "ok": true,
+    "n": 139
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 10,
+    "media": false
+   },
+   "totalMs": 7675
+  },
+  {
+   "id": "https___lucifer-club.com",
+   "name": "🎭🎬露西弗俱乐部",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 7441
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 7441
+  },
+  {
+   "id": "https___luoxiadushu.com_",
+   "name": "⚡📂落霞读书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 15,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 15
+  },
+  {
+   "id": "https___m.18mhx.com",
+   "name": "🎨🔞18禁漫辞晨",
+   "search": {
+    "ok": true,
+    "n": 30,
+    "ms": 755
+   },
+   "detail": {
+    "ok": true,
+    "n": 8,
+    "ms": 2347,
+    "title": "建太家的秘密"
+   },
+   "toc": {
+    "ok": true,
+    "n": 8
+   },
+   "content": {
+    "ok": true,
+    "n": 40,
+    "ms": 356,
+    "media": false
+   },
+   "totalMs": 3458
+  },
+  {
+   "id": "https___m.63sg.com",
+   "name": "63书阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 73,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 73
+  },
+  {
+   "id": "https___m.66shuwu.com",
+   "name": "阳光小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 366,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 366
+  },
+  {
+   "id": "https___m.aikanxs.cc_",
+   "name": "📂爱看小说网",
+   "search": {
+    "ok": true,
+    "n": 110,
+    "ms": 1156
+   },
+   "detail": {
+    "ok": true,
+    "n": 82,
+    "ms": 2828,
+    "title": "你好，大贤良师了解一下"
+   },
+   "toc": {
+    "ok": true,
+    "n": 82
+   },
+   "content": {
+    "ok": true,
+    "n": 45,
+    "ms": 759,
+    "media": false
+   },
+   "totalMs": 4743
+  },
+  {
+   "id": "https___m.ailisw.com",
+   "name": "🔞爱丽丝书屋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 8555
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 8555
+  },
+  {
+   "id": "https___m.ayushuwu.com_",
+   "name": "🔞新御书屋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 19073
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 19073
+  },
+  {
+   "id": "https___m.baicaolu.com__",
+   "name": "⚡📂百草露小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 487,
+    "err": "NETWORK@request:TLS 证书链无法验证（站点证书问题）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 487
+  },
+  {
+   "id": "https___m.biquge365.net_",
+   "name": "⚡📂笔趣阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 15,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 15
+  },
+  {
+   "id": "https___m.blxsw.cc___",
+   "name": "🔞耽美小说#",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 6162
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 616,
+    "title": "解剑拜仇 穿成剑尊的剑灵后，我一身反骨 [剑三]策师傅今天复国了吗 赔剑 （剑三…"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 6778
+  },
+  {
+   "id": "https___m.bswtan.com_",
+   "name": "⚡📂笔趣阁",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 11461
+   },
+   "detail": {
+    "ok": true,
+    "n": 20,
+    "ms": 1199,
+    "title": "剑行剑缘"
+   },
+   "toc": {
+    "ok": true,
+    "n": 20
+   },
+   "content": {
+    "ok": true,
+    "n": 89,
+    "ms": 3262,
+    "media": false
+   },
+   "totalMs": 15922
+  },
+  {
+   "id": "https___m.cread.com",
+   "name": "⚡📂中文书城",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 193
+   },
+   "detail": {
+    "ok": true,
+    "n": 101,
+    "ms": 527,
+    "title": "逍遥剑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 101
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 77,
+    "media": false
+   },
+   "totalMs": 797
+  },
+  {
+   "id": "https___m.cuoceng.com_",
+   "name": "⚡📂错层小说",
+   "search": {
+    "ok": true,
+    "n": 12,
+    "ms": 10358
+   },
+   "detail": {
+    "ok": true,
+    "n": 2000,
+    "ms": 7919,
+    "title": "青葫剑仙"
+   },
+   "toc": {
+    "ok": true,
+    "n": 2000
+   },
+   "content": {
+    "ok": true,
+    "n": 1266,
+    "ms": 17932,
+    "media": false
+   },
+   "totalMs": 36209
+  },
+  {
+   "id": "https___m.czqiumao.com_",
+   "name": "秋猫小说(待修改)",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 29,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 29
+  },
+  {
+   "id": "https___m.dm5.com",
+   "name": "🎨漫画小屋",
+   "search": {
+    "ok": true,
+    "n": 22,
+    "ms": 435
+   },
+   "detail": {
+    "ok": true,
+    "n": 63,
+    "ms": 1339,
+    "title": "剑魂"
+   },
+   "toc": {
+    "ok": true,
+    "n": 63
+   },
+   "content": {
+    "ok": true,
+    "n": 31,
+    "ms": 1056,
+    "media": false
+   },
+   "totalMs": 2830
+  },
+  {
+   "id": "https___m.dongmanmanhua.cn",
+   "name": "🎨咚漫",
+   "search": {
+    "ok": true,
+    "n": 12,
+    "ms": 1602
+   },
+   "detail": {
+    "ok": true,
+    "n": 28,
+    "ms": 2231,
+    "title": "史无前例的剑术天才"
+   },
+   "toc": {
+    "ok": true,
+    "n": 28
+   },
+   "content": {
+    "ok": true,
+    "n": 95,
+    "ms": 1409,
+    "media": false
+   },
+   "totalMs": 5242
+  },
+  {
+   "id": "https___m.ethxs.com",
+   "name": "📂以太小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3670
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3670
+  },
+  {
+   "id": "https___m.fushuw.org",
+   "name": "⚡📂福书网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 840
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 840
+  },
+  {
+   "id": "https___m.g-mh.org_",
+   "name": "🎨G站漫画",
+   "search": {
+    "ok": true,
+    "n": 30,
+    "ms": 1278
+   },
+   "detail": {
+    "ok": true,
+    "n": 191,
+    "ms": 3802,
+    "title": "万界守门人 連載中"
+   },
+   "toc": {
+    "ok": true,
+    "n": 191
+   },
+   "content": {
+    "ok": true,
+    "n": 45,
+    "ms": 9513,
+    "media": false
+   },
+   "totalMs": 14593
+  },
+  {
+   "id": "https___m.ganggou.net_",
+   "name": "📂刚够小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 823
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 823
+  },
+  {
+   "id": "https___m.jjwxc.net_channel_",
+   "name": "🏷晋江文学【阅读版本请用3.6版本及以上】",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 142,
+    "err": "RULE_PARSE:NOT_A_FUNCTION:this.getHeaderMap is not a function"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 142
+  },
+  {
+   "id": "https___m.kanman.com",
+   "name": "🎨看漫画",
+   "search": {
+    "ok": true,
+    "n": 6,
+    "ms": 261
+   },
+   "detail": {
+    "ok": true,
+    "n": 14,
+    "ms": 901,
+    "title": "灵剑尊"
+   },
+   "toc": {
+    "ok": true,
+    "n": 14
+   },
+   "content": {
+    "ok": true,
+    "n": 11,
+    "ms": 406,
+    "media": false
+   },
+   "totalMs": 1568
+  },
+  {
+   "id": "https___m.kepub.net",
+   "name": "🏷可阅文学",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 549
+   },
+   "detail": {
+    "ok": true,
+    "n": 1569,
+    "ms": 10508,
+    "title": "鲁迅书信集"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1569
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 34,
+    "media": false
+   },
+   "totalMs": 11091
+  },
+  {
+   "id": "https___m.ku1373.cc",
+   "name": "📷🔞美女图片网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 892
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 892
+  },
+  {
+   "id": "https___m.kuaikanmanhua.com_",
+   "name": "🎨快看漫画",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 176
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 235,
+    "title": "",
+    "err": "RULE_PARSE:NULL_DEREF"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 411
+  },
+  {
+   "id": "https___m.laimanhua.org_",
+   "name": "🎨来漫画",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 880
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 880
+  },
+  {
+   "id": "https___m.lianaiya.com_",
+   "name": "笔趣阁·恋爱呀",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5581,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5581
+  },
+  {
+   "id": "https___m.libahao2.com",
+   "name": "⚡📂篱笆文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 580,
+    "hint": "站点返回：暂停搜索功能!"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 580
+  },
+  {
+   "id": "https___m.liehuozw.com",
+   "name": "🔞烈火中文",
+   "search": {
+    "ok": true,
+    "n": 524,
+    "ms": 1431
+   },
+   "detail": {
+    "ok": true,
+    "n": 18,
+    "ms": 734,
+    "title": "被清冷剑尊灌满后小司命跑了又跑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 18
+   },
+   "content": {
+    "ok": true,
+    "n": 90,
+    "ms": 855,
+    "media": false
+   },
+   "totalMs": 3020
+  },
+  {
+   "id": "https___m.lizhi.fm_",
+   "name": "🔊荔枝有声（优）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5870,
+    "hint": "站点返回：{\"msg\":\"未找到信息\",\"rCode\":1}"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5870
+  },
+  {
+   "id": "https___m.lrts.me_",
+   "name": "🔊懒人听书",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 370
+   },
+   "detail": {
+    "ok": true,
+    "n": 966,
+    "ms": 2112,
+    "title": "御兽之王|2024新晋白金作家轻泉流响|起点霸榜|快节奏爽文"
+   },
+   "toc": {
+    "ok": true,
+    "n": 966
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 214,
+    "media": true
+   },
+   "totalMs": 2696
+  },
+  {
+   "id": "https___m.lulushuwu.com",
+   "name": "📂露露书屋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1773
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1773
+  },
+  {
+   "id": "https___m.mhkami.com",
+   "name": "🎨漫神",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 1221
+   },
+   "detail": {
+    "ok": true,
+    "n": 49,
+    "ms": 366,
+    "title": "坎公骑冠剑日服官方四格漫画~"
+   },
+   "toc": {
+    "ok": true,
+    "n": 49
+   },
+   "content": {
+    "ok": true,
+    "n": 1,
+    "ms": 975,
+    "media": false
+   },
+   "totalMs": 2562
+  },
+  {
+   "id": "https___m.nprouwen.net",
+   "name": "🔞️新御宅屋",
+   "search": {
+    "ok": true,
+    "n": 631,
+    "ms": 2398
+   },
+   "detail": {
+    "ok": true,
+    "n": 19,
+    "ms": 867,
+    "title": "被清冷剑尊灌满后小司命跑了又跑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 19
+   },
+   "content": {
+    "ok": true,
+    "n": 75,
+    "ms": 257,
+    "media": false
+   },
+   "totalMs": 3522
+  },
+  {
+   "id": "https___m.piaotianwxz.com",
+   "name": "⚡📂飘天文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1608
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1608
+  },
+  {
+   "id": "https___m.po18bb.com",
+   "name": "🔞️PO脸红心跳",
+   "search": {
+    "ok": true,
+    "n": 1537,
+    "ms": 8828
+   },
+   "detail": {
+    "ok": true,
+    "n": 20,
+    "ms": 1820,
+    "title": "被清冷剑尊灌满后小司命跑了又跑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 20
+   },
+   "content": {
+    "ok": true,
+    "n": 75,
+    "ms": 1509,
+    "media": false
+   },
+   "totalMs": 12157
+  },
+  {
+   "id": "https___m.qbxsw.com_",
+   "name": "⚡📂全本小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1155
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1155
+  },
+  {
+   "id": "https___m.qidian.com_______",
+   "name": "🏷起点(部分可看)",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 8047
+   },
+   "detail": {
+    "ok": true,
+    "n": 788,
+    "ms": 2948,
+    "title": "文娱2000：捧女明星百倍返利"
+   },
+   "toc": {
+    "ok": true,
+    "n": 788
+   },
+   "content": {
+    "ok": true,
+    "n": 120,
+    "ms": 969,
+    "media": false
+   },
+   "totalMs": 11964
+  },
+  {
+   "id": "https___m.qimanwu.app",
+   "name": "奇漫屋（qimanwu）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 25,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 25
+  },
+  {
+   "id": "https___m.qingting.fm_",
+   "name": "🔊蜻蜓M",
+   "search": {
+    "ok": true,
+    "n": 81,
+    "ms": 11176
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 671,
+    "title": "746白话《史记》第57篇 孟尝君列传 译文"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 11847
+  },
+  {
+   "id": "https___m.qinkan.net___",
+   "name": "📥请看小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1306,
+    "hint": "站点返回空响应（可能是网络被拦、需要登录或源已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1306
+  },
+  {
+   "id": "https___m.quyoulai.net_",
+   "name": "📂趣又来吧",
+   "search": {
+    "ok": true,
+    "n": 15,
+    "ms": 3618
+   },
+   "detail": {
+    "ok": true,
+    "n": 328,
+    "ms": 2650,
+    "title": "斗罗：偷听心声，女神们秀到飞起"
+   },
+   "toc": {
+    "ok": true,
+    "n": 328
+   },
+   "content": {
+    "ok": true,
+    "n": 121,
+    "ms": 1928,
+    "media": false
+   },
+   "totalMs": 8196
+  },
+  {
+   "id": "https___m.ranwenxs.cc",
+   "name": "📂燃文小说(解密版)",
+   "search": {
+    "ok": true,
+    "n": 6,
+    "ms": 690
+   },
+   "detail": {
+    "ok": true,
+    "n": 143,
+    "ms": 735,
+    "title": "官场美人图"
+   },
+   "toc": {
+    "ok": true,
+    "n": 143
+   },
+   "content": {
+    "ok": true,
+    "n": 37,
+    "ms": 3581,
+    "media": false
+   },
+   "totalMs": 5006
+  },
+  {
+   "id": "https___m.rousewu.cc____",
+   "name": "🔞肉色屋",
+   "search": {
+    "ok": true,
+    "n": 627,
+    "ms": 2682
+   },
+   "detail": {
+    "ok": true,
+    "n": 19,
+    "ms": 1007,
+    "title": "被清冷剑尊灌满后小司命跑了又跑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 19
+   },
+   "content": {
+    "ok": true,
+    "n": 75,
+    "ms": 1112,
+    "media": false
+   },
+   "totalMs": 4801
+  },
+  {
+   "id": "https___m.scirym.club",
+   "name": "📂米国度备用",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 516,
+    "err": "RULE_PARSE:HTML_AS_JSON"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 516
+  },
+  {
+   "id": "https___m.sdthy.net",
+   "name": "⚡📂笔趣全家桶",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1585
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1585
+  },
+  {
+   "id": "https___m.shuyinfm.com",
+   "name": "🔊书音M",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1051
+   },
+   "detail": {
+    "ok": true,
+    "n": 3580,
+    "ms": 18266,
+    "title": "剑来"
+   },
+   "toc": {
+    "ok": true,
+    "n": 3580
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 274,
+    "media": false
+   },
+   "totalMs": 19591
+  },
+  {
+   "id": "https___m.suimeng.la",
+   "name": "📂笔趣阁_书友",
+   "search": {
+    "ok": true,
+    "n": 12,
+    "ms": 2558
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 1750,
+    "title": "拒绝室友强制修罗场+番外"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 4308
+  },
+  {
+   "id": "https___m.terry-haass.com",
+   "name": "⚡📂顶点小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 921
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 921
+  },
+  {
+   "id": "https___m.txt80.cc",
+   "name": "📥️八零电子",
+   "search": {
+    "ok": true,
+    "n": 5,
+    "ms": 2402
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 327,
+    "title": "武逆成仙"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 2729
+  },
+  {
+   "id": "https___m.txt808.cc",
+   "name": "📥八零电子书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2029
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2029
+  },
+  {
+   "id": "https___m.uaa.com",
+   "name": "UAA小说·言璃版",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "err": "SOURCE_INVALID@request: searchUrl:UAA小说·言璃版"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "https___m.wanbenshenzhan.com",
+   "name": "📂完本神站（登录）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 951
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 951
+  },
+  {
+   "id": "https___m.weibo.cn",
+   "name": "📖微博",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 9,
+    "err": "NETWORK@request:URL 非法"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 9
+  },
+  {
+   "id": "https___m.xs63e.com",
+   "name": "📂小说路上",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1132,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1132
+  },
+  {
+   "id": "https___m.xyushuwu7.com",
+   "name": "🔞新御书屋",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1310
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 946,
+    "title": "被清冷剑尊灌满后小司命跑了又跑"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 2256
+  },
+  {
+   "id": "https___m.yibige.org",
+   "name": "📂一笔阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 828
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 828
+  },
+  {
+   "id": "https___m.yswnovel.com",
+   "name": "🔞新御书屋",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 2301
+   },
+   "detail": {
+    "ok": true,
+    "n": 19,
+    "ms": 1699,
+    "title": "被清冷剑尊灌满后小司命跑了又跑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 19
+   },
+   "content": {
+    "ok": true,
+    "n": 75,
+    "ms": 371,
+    "media": false
+   },
+   "totalMs": 4371
+  },
+  {
+   "id": "https___m.zdzn.net",
+   "name": "⚡📂笔趣全家桶",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1658
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1658
+  },
+  {
+   "id": "https___m.zhonghuashici.com_",
+   "name": "📂中华诗词（优+）",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 3745
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 767,
+    "title": "蝶恋花·春江暖涨桃花水"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 14,
+    "ms": 500,
+    "media": false
+   },
+   "totalMs": 5012
+  },
+  {
+   "id": "https___m.zwduxs.com",
+   "name": "⚡📂八一中文网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 20,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 20
+  },
+  {
+   "id": "https___m.zymk.cn_",
+   "name": "🎨知音漫客",
+   "search": {
+    "ok": true,
+    "n": 5,
+    "ms": 539
+   },
+   "detail": {
+    "ok": true,
+    "n": 14,
+    "ms": 307,
+    "title": "灵剑尊"
+   },
+   "toc": {
+    "ok": true,
+    "n": 14
+   },
+   "content": {
+    "ok": true,
+    "n": 11,
+    "ms": 549,
+    "media": false
+   },
+   "totalMs": 1395
+  },
+  {
+   "id": "https___manhua.zaimanhua.com",
+   "name": "🎨再漫画",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 126
+   },
+   "detail": {
+    "ok": true,
+    "n": 60,
+    "ms": 72,
+    "title": "半调子恋人"
+   },
+   "toc": {
+    "ok": true,
+    "n": 60
+   },
+   "content": {
+    "ok": true,
+    "n": 19,
+    "ms": 32,
+    "media": false
+   },
+   "totalMs": 230
+  },
+  {
+   "id": "https___manhuafree.com_",
+   "name": "🎨吉站漫画",
+   "search": {
+    "ok": true,
+    "n": 30,
+    "ms": 1168
+   },
+   "detail": {
+    "ok": true,
+    "n": 105,
+    "ms": 2607,
+    "title": "剑神的生活才不要那么无聊"
+   },
+   "toc": {
+    "ok": true,
+    "n": 105
+   },
+   "content": {
+    "ok": true,
+    "n": 1,
+    "ms": 742,
+    "media": false
+   },
+   "totalMs": 4517
+  },
+  {
+   "id": "https___manhwa18.cc_",
+   "name": "🔞MANHUA18",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 974
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 974
+  },
+  {
+   "id": "https___manwapm.cc",
+   "name": "🎨漫蛙",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 12421,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 12421
+  },
+  {
+   "id": "https___mdcmai4.xyz",
+   "name": "🎬🔞麻豆传媒AI",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 742
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 301,
+    "title": "仙剑奇侠传三【AI成人版】"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 1,
+    "ms": 508,
+    "media": false
+   },
+   "totalMs": 1551
+  },
+  {
+   "id": "https___meitulu.me_",
+   "name": "📷🔞美图网",
+   "search": {
+    "ok": true,
+    "n": 12,
+    "ms": 770
+   },
+   "detail": {
+    "ok": true,
+    "n": 112,
+    "ms": 7578,
+    "title": "[BOMB.tv] 柳百合菜/柳ゆり菜 Yurina Yanagi 写真 推荐您…"
+   },
+   "toc": {
+    "ok": true,
+    "n": 112
+   },
+   "content": {
+    "ok": true,
+    "n": 6,
+    "ms": 384,
+    "media": false
+   },
+   "totalMs": 8732
+  },
+  {
+   "id": "https___mm.sfacg.com_",
+   "name": "🎨SF漫画",
+   "search": {
+    "ok": true,
+    "n": 7,
+    "ms": 253
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 162,
+    "title": "即使是不起眼剑圣亦是最强"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 415
+  },
+  {
+   "id": "https___mu-jie.cc_musicBox___",
+   "name": "枫叶音乐盒",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 28,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 28
+  },
+  {
+   "id": "https___mulides-pyfq.ms.show_",
+   "name": "🍅木里书屋🍅",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 41,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 41
+  },
+  {
+   "id": "https___mycomic.com_cn",
+   "name": "🎨MY漫画辞晨",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 647
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 647
+  },
+  {
+   "id": "https___myself-bbs.com",
+   "name": "🎬盗随动漫（优+）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1302
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1302
+  },
+  {
+   "id": "https___n.cmread.com_r_p_zonghesywap.jsp",
+   "name": "⚡📂️咪咕阅读",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 1999
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 2616,
+    "title": "",
+    "err": "RULE_PARSE:NULL_DEREF"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 4615
+  },
+  {
+   "id": "https___nlzq.one",
+   "name": "📥AO3-3",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 674
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 994,
+    "title": "【云熠】溺水蔷薇"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 1668
+  },
+  {
+   "id": "https___nnhanman88.org",
+   "name": "鸟鸟韩漫_ST",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 152,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 152
+  },
+  {
+   "id": "https___nnhm91.com",
+   "name": "🎨🔞鸟鸟韩漫",
+   "search": {
+    "ok": true,
+    "n": 18,
+    "ms": 1506
+   },
+   "detail": {
+    "ok": true,
+    "n": 20,
+    "ms": 684,
+    "title": "人妻廻春館"
+   },
+   "toc": {
+    "ok": true,
+    "n": 20
+   },
+   "content": {
+    "ok": true,
+    "n": 221,
+    "ms": 611,
+    "media": false
+   },
+   "totalMs": 2801
+  },
+  {
+   "id": "https___novel.cooks.tw___",
+   "name": "📂小说阅读",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1110
+   },
+   "detail": {
+    "ok": true,
+    "n": 463,
+    "ms": 1700,
+    "title": "荒野求生：我只懂亿点点求生知识"
+   },
+   "toc": {
+    "ok": true,
+    "n": 463
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 208,
+    "media": false
+   },
+   "totalMs": 3018
+  },
+  {
+   "id": "https___novel.html5.qq.com",
+   "name": "🏷QQ浏览器",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 840
+   },
+   "detail": {
+    "ok": true,
+    "n": 547,
+    "ms": 2361,
+    "title": "斗罗：谪仙临尘，酒剑弑神"
+   },
+   "toc": {
+    "ok": true,
+    "n": 547
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 106,
+    "media": false
+   },
+   "totalMs": 3307
+  },
+  {
+   "id": "https___novelapi.baidu.com",
+   "name": "🏷百度小说",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 651
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 791,
+    "title": "我有一片造化海"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 1442
+  },
+  {
+   "id": "https___ocean.shuqireader.com",
+   "name": "书旗听书本地源（同人）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1097,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1097
+  },
+  {
+   "id": "https___ocean.shuqireader.com_1",
+   "name": "🏷书旗小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 25,
+    "err": "RULE_PARSE@parse:Identifier 'sourceUrl' has already been declared｜运行期 3:70 | …"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 25
+  },
+  {
+   "id": "https___onehu.xyz",
+   "name": "📂我是盐神",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 645
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 994,
+    "title": "有没有超级虐的虐文？"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 1328,
+    "ms": 234,
+    "media": false
+   },
+   "totalMs": 1873
+  },
+  {
+   "id": "https___pixiv__.luoyacheng.ip-ddns.com",
+   "name": "🌈pixiv小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 14,
+    "err": "NETWORK@request:ENETUNREACH：connect ENETUNREACH 210.140.139.155:443"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 14
+  },
+  {
+   "id": "https___pixiv__.luoyacheng.ip-ddns.com_____",
+   "name": "🌈pixiv小说（免梯小说漫画）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 50,
+    "err": "NETWORK@request:ENETUNREACH：connect ENETUNREACH 210.140.139.155:443"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 50
+  },
+  {
+   "id": "https___qbtr.me",
+   "name": "🎭全本同人小说",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 2232
+   },
+   "detail": {
+    "ok": true,
+    "n": 246,
+    "ms": 595,
+    "title": "斗罗：武魂修罗剑，无上杀神"
+   },
+   "toc": {
+    "ok": true,
+    "n": 246
+   },
+   "content": {
+    "ok": true,
+    "n": 98,
+    "ms": 270,
+    "media": false
+   },
+   "totalMs": 3097
+  },
+  {
+   "id": "https___re0zero.top",
+   "name": "⚡📂rezero",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 279
+   },
+   "detail": {
+    "ok": true,
+    "n": 909,
+    "ms": 11583,
+    "title": "Re:从零开始的异世界生活"
+   },
+   "toc": {
+    "ok": true,
+    "n": 909
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "media": false
+   },
+   "totalMs": 11866
+  },
+  {
+   "id": "https___reader.browser.miui.com_v2",
+   "name": "📂小米阅读",
+   "search": {
+    "ok": true,
+    "n": 19,
+    "ms": 1566
+   },
+   "detail": {
+    "ok": true,
+    "n": 384,
+    "ms": 265,
+    "title": "剑荡九阙"
+   },
+   "toc": {
+    "ok": true,
+    "n": 384
+   },
+   "content": {
+    "ok": true,
+    "n": 49,
+    "ms": 104,
+    "media": false
+   },
+   "totalMs": 1935
+  },
+  {
+   "id": "https___s.bailushuyuan.org",
+   "name": "📂白鹿书院",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 2556
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 481,
+    "title": "",
+    "err": "RULE_PARSE:NOT_A_FUNCTION:doc.getAllElements is not a function"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 3037
+  },
+  {
+   "id": "https___s30007.zhongyue001.com",
+   "name": "⚡📂灯读文学",
+   "search": {
+    "ok": true,
+    "n": 2,
+    "ms": 194
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 508,
+    "title": "",
+    "err": "RULE_PARSE:NULL_DEREF"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 702
+  },
+  {
+   "id": "https___shuhuangw.com",
+   "name": "书荒网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "https___silidm.com",
+   "name": "🎬电源先生",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 1274
+   },
+   "detail": {
+    "ok": true,
+    "n": 27,
+    "ms": 1488,
+    "title": "独剑九天"
+   },
+   "toc": {
+    "ok": true,
+    "n": 27
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 505,
+    "media": true
+   },
+   "totalMs": 3267
+  },
+  {
+   "id": "https___slash.newlucifer.com",
+   "name": "🎭🎬露西弗同人站",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 983,
+    "hint": "站点返回：{\"data\":{},\"msg\":\"token.len\\u5e94\\u8be5\\u5927\\u4e8e\\u6216\\u7b49\\u4e8e32, \\u…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 983
+  },
+  {
+   "id": "https___sma.yueyouxs.com_",
+   "name": "⚡📂阅友小说",
+   "search": {
+    "ok": true,
+    "n": 5,
+    "ms": 110
+   },
+   "detail": {
+    "ok": true,
+    "n": 6968,
+    "ms": 4108,
+    "title": "剑帝"
+   },
+   "toc": {
+    "ok": true,
+    "n": 6968
+   },
+   "content": {
+    "ok": true,
+    "n": 58,
+    "ms": 1069,
+    "media": false
+   },
+   "totalMs": 5287
+  },
+  {
+   "id": "https___so.html5.qq.com_v2___",
+   "name": "松鹤庭沐·言璃版",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 17,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 17
+  },
+  {
+   "id": "https___so.itingwa.com_",
+   "name": "🔊听蛙音乐",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4575,
+    "hint": "站点返回：网站正式关闭，谢谢大家16年的支持！"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4575
+  },
+  {
+   "id": "https___ting55.com_",
+   "name": "🔊恋听网吧",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 12,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 12
+  },
+  {
+   "id": "https___tingyou.fm",
+   "name": "🔊听友M",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 318
+   },
+   "detail": {
+    "ok": true,
+    "n": 1389,
+    "ms": 6852,
+    "title": "狱锁狂龙|都市爽文江湖热血|会员免费|多人有声剧 "
+   },
+   "toc": {
+    "ok": true,
+    "n": 1389
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 299,
+    "media": false,
+    "err": "RULE_PARSE@parse:WebJs/WebView 不在 L1 范围（需 L4 沙箱）"
+   },
+   "totalMs": 7469
+  },
+  {
+   "id": "https___ts3.txs12.com",
+   "name": "⚡📂听小说APP",
+   "search": {
+    "ok": true,
+    "n": 30,
+    "ms": 462
+   },
+   "detail": {
+    "ok": true,
+    "n": 2810,
+    "ms": 48271,
+    "title": "无敌剑域"
+   },
+   "toc": {
+    "ok": true,
+    "n": 2810
+   },
+   "content": {
+    "ok": true,
+    "n": 63,
+    "ms": 2201,
+    "media": false
+   },
+   "totalMs": 50934
+  },
+  {
+   "id": "https___tw.iyabooks.com",
+   "name": "📂爱雅小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 34134,
+    "err": "NETWORK@request:连接中断"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 34134
+  },
+  {
+   "id": "https___twkan.com",
+   "name": "台湾小说网 TWKan",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 42,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 42
+  },
+  {
+   "id": "https___ubook.reader.qq.com",
+   "name": "⚡📂企鹅阅读",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 354
+   },
+   "detail": {
+    "ok": true,
+    "n": 1455,
+    "ms": 26539,
+    "title": "深空彼岸"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1455
+   },
+   "content": {
+    "ok": true,
+    "n": 66,
+    "ms": 322,
+    "media": false
+   },
+   "totalMs": 27215
+  },
+  {
+   "id": "https___ukuzy.com_",
+   "name": "🎬U酷资源",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 1730
+   },
+   "detail": {
+    "ok": true,
+    "n": 27,
+    "ms": 854,
+    "title": "独剑九天"
+   },
+   "toc": {
+    "ok": true,
+    "n": 27
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 638,
+    "media": true
+   },
+   "totalMs": 3222
+  },
+  {
+   "id": "https___vreader.vivo.com.cn_",
+   "name": "⚡📂趣悦小说",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 323
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 136,
+    "title": "苍天剑帝"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 459
+  },
+  {
+   "id": "https___w7w.23fgh.com",
+   "name": "⚡📂久久小说",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 1022
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 842,
+    "title": "笨蛋! "
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 6,
+    "ms": 384,
+    "media": false
+   },
+   "totalMs": 2248
+  },
+  {
+   "id": "https___wap.pan8.org___",
+   "name": "⚡📂超凡小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 361,
+    "err": "NETWORK@request:连接被重置"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 361
+  },
+  {
+   "id": "https___wap.po18cx.com",
+   "name": "🔞PO18文学#3",
+   "search": {
+    "ok": true,
+    "n": 3,
+    "ms": 1682
+   },
+   "detail": {
+    "ok": true,
+    "n": 20,
+    "ms": 639,
+    "title": "进化游戏"
+   },
+   "toc": {
+    "ok": true,
+    "n": 20
+   },
+   "content": {
+    "ok": true,
+    "n": 95,
+    "ms": 405,
+    "media": false
+   },
+   "totalMs": 2726
+  },
+  {
+   "id": "https___wap.s288.org",
+   "name": "🔞爱尚小说网",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 1271
+   },
+   "detail": {
+    "ok": true,
+    "n": 153,
+    "ms": 624,
+    "title": "逆斗星空"
+   },
+   "toc": {
+    "ok": true,
+    "n": 153
+   },
+   "content": {
+    "ok": true,
+    "n": 507,
+    "ms": 17977,
+    "media": false
+   },
+   "totalMs": 19873
+  },
+  {
+   "id": "https___wechat.idejian.com__",
+   "name": "⚡📂得间小说",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 399
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 518,
+    "title": "",
+    "err": "RULE_PARSE:HTML_AS_JSON"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 917
+  },
+  {
+   "id": "https___wuxianbook.com",
+   "name": "⚡📂无限小说",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1901
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 1042,
+    "title": "死对头成了我的剑灵！？"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 2943
+  },
+  {
+   "id": "https___wuxianxs123.com",
+   "name": "⚡📂无限小说网13",
+   "search": {
+    "ok": true,
+    "n": 17,
+    "ms": 1601
+   },
+   "detail": {
+    "ok": true,
+    "n": 16,
+    "ms": 1069,
+    "title": "这个剑我一定要贩"
+   },
+   "toc": {
+    "ok": true,
+    "n": 16
+   },
+   "content": {
+    "ok": true,
+    "n": 113,
+    "ms": 373,
+    "media": false
+   },
+   "totalMs": 3043
+  },
+  {
+   "id": "https___www.13txt.net_",
+   "name": "138阅读网🌟",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 152,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 152
+  },
+  {
+   "id": "https___www.156zwcc.cc",
+   "name": "📂基本中文",
+   "search": {
+    "ok": true,
+    "n": 1000,
+    "ms": 2781
+   },
+   "detail": {
+    "ok": true,
+    "n": 612,
+    "ms": 944,
+    "title": "桃花剑仙赐福：开局强吻高冷校花"
+   },
+   "toc": {
+    "ok": true,
+    "n": 612
+   },
+   "content": {
+    "ok": true,
+    "n": 80,
+    "ms": 721,
+    "media": false
+   },
+   "totalMs": 4446
+  },
+  {
+   "id": "https___www.3004gg.com_",
+   "name": "📷🎨🔞三四娱乐",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 1172
+   },
+   "detail": {
+    "ok": true,
+    "n": 50,
+    "ms": 1351,
+    "title": "行动扫码鸡"
+   },
+   "toc": {
+    "ok": true,
+    "n": 50
+   },
+   "content": {
+    "ok": true,
+    "n": 1,
+    "ms": 406,
+    "media": false
+   },
+   "totalMs": 2929
+  },
+  {
+   "id": "https___www.36xs.net",
+   "name": "🔞36小说网",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 1914
+   },
+   "detail": {
+    "ok": true,
+    "n": 175,
+    "ms": 2145,
+    "title": "他与剑【黑白两道1v2】"
+   },
+   "toc": {
+    "ok": true,
+    "n": 175
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 365,
+    "media": false
+   },
+   "totalMs": 4424
+  },
+  {
+   "id": "https___www.38xs.com",
+   "name": "📂三八小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 678
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 678
+  },
+  {
+   "id": "https___www.446m.com_",
+   "name": "📷🔞萌图社",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75020,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75020
+  },
+  {
+   "id": "https___www.52dzxy.com",
+   "name": "📂过期杂志",
+   "search": {
+    "ok": true,
+    "n": 150,
+    "ms": 727
+   },
+   "detail": {
+    "ok": true,
+    "n": 26,
+    "ms": 393,
+    "title": "2026年第14期"
+   },
+   "toc": {
+    "ok": true,
+    "n": 26
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 1,
+    "media": false
+   },
+   "totalMs": 1121
+  },
+  {
+   "id": "https___www.52shuku.net_",
+   "name": "⚡📂5shk",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 706
+   },
+   "detail": {
+    "ok": true,
+    "n": 1593,
+    "ms": 932,
+    "title": "九幽天帝(中)_给力【完结】"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1593
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 505,
+    "media": false
+   },
+   "totalMs": 2143
+  },
+  {
+   "id": "https___www.52shuku123.org",
+   "name": "📂无奈书库",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 14,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 14
+  },
+  {
+   "id": "https___www.6mj.com",
+   "name": "📂民间故事（优+）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1209
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1209
+  },
+  {
+   "id": "https___www.7shuwu.org",
+   "name": "📂琦书网啦（魔法）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5146
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5146
+  },
+  {
+   "id": "https___www.95590.org",
+   "name": "⚡📂9559小说",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 1651
+   },
+   "detail": {
+    "ok": true,
+    "n": 1214,
+    "ms": 1781,
+    "title": "侯卫东官场笔记（全集）"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1214
+   },
+   "content": {
+    "ok": true,
+    "n": 984,
+    "ms": 42953,
+    "media": false
+   },
+   "totalMs": 46385
+  },
+  {
+   "id": "https___www.97k.cc",
+   "name": "📂就去看网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2215
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2215
+  },
+  {
+   "id": "https___www.aaccoo.com",
+   "name": "🔞成人小说网",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 834
+   },
+   "detail": {
+    "ok": true,
+    "n": 872,
+    "ms": 782,
+    "title": "挥剑诗篇"
+   },
+   "toc": {
+    "ok": true,
+    "n": 872
+   },
+   "content": {
+    "ok": true,
+    "n": 12,
+    "ms": 417,
+    "media": false
+   },
+   "totalMs": 2033
+  },
+  {
+   "id": "https___www.agedm.org_search_",
+   "name": "🎬艾格动漫（优）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1545,
+    "err": "RULE_PARSE:NOT_A_FUNCTION:.select is not a function"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1545
+  },
+  {
+   "id": "https___www.aijjxs.com",
+   "name": "久久小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 23,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 23
+  },
+  {
+   "id": "https___www.ailewx.com___",
+   "name": "⚡📂爱乐文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 893,
+    "hint": "站点返回空响应（可能是网络被拦、需要登录或源已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 893
+  },
+  {
+   "id": "https___www.aiqu999.com_",
+   "name": "📥爱去小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4672
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4672
+  },
+  {
+   "id": "https___www.alicesw.com",
+   "name": "🌍🔞爱丽丝书屋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10943,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10943
+  },
+  {
+   "id": "https___www.alicesw.tw_",
+   "name": "🔞爱丽丝书屋",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 4559
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 4623,
+    "title": "我的美母人妻(美母为妻)"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 9182
+  },
+  {
+   "id": "https___www.aliwx.com.cn",
+   "name": "📂阿里文学",
+   "search": {
+    "ok": true,
+    "n": 9,
+    "ms": 962
+   },
+   "detail": {
+    "ok": true,
+    "n": 2506,
+    "ms": 8398,
+    "title": "剑墟"
+   },
+   "toc": {
+    "ok": true,
+    "n": 2506
+   },
+   "content": {
+    "ok": true,
+    "n": 85,
+    "ms": 1274,
+    "media": false
+   },
+   "totalMs": 10634
+  },
+  {
+   "id": "https___www.antbyw.com",
+   "name": "🎨漫画搬运（优+）",
+   "search": {
+    "ok": true,
+    "n": 2,
+    "ms": 5843
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 1503,
+    "title": "怪兽8号 side B"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 7346
+  },
+  {
+   "id": "https___www.asianfanfics.com",
+   "name": "Aff",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6187
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6187
+  },
+  {
+   "id": "https___www.banshanren.com_",
+   "name": "📂搬山人小说网",
+   "search": {
+    "ok": true,
+    "n": 17,
+    "ms": 5348
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 75004,
+    "title": "",
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 80352
+  },
+  {
+   "id": "https___www.banwenwu.com_",
+   "name": "⚡📂爱搬文屋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75005,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75005
+  },
+  {
+   "id": "https___www.banzhu44444444.net___",
+   "name": "第一版主·言璃版",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 85,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 85
+  },
+  {
+   "id": "https___www.bayiwxw.com_",
+   "name": "📂八一中文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75013,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75013
+  },
+  {
+   "id": "https___www.bbqqgg.com",
+   "name": "🔞笔趣阁成人版",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75015,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75015
+  },
+  {
+   "id": "https___www.bilinovel.net",
+   "name": "📘哔哩轻小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75002,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75002
+  },
+  {
+   "id": "https___www.bimidu.com",
+   "name": "📂笔迷读",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75002,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75002
+  },
+  {
+   "id": "https___www.biqu5200.com_",
+   "name": "📂笔趣阁小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75004,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75004
+  },
+  {
+   "id": "https___www.biquge7.xyz___",
+   "name": "⚡📂笔趣阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75007,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75007
+  },
+  {
+   "id": "https___www.biquges123.com",
+   "name": "📂新笔趣阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75012,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75012
+  },
+  {
+   "id": "https___www.biqumh.com",
+   "name": "🎨笔趣漫画",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75002,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75002
+  },
+  {
+   "id": "https___www.biqusan.com_",
+   "name": "⚡📂笔趣阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75008,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75008
+  },
+  {
+   "id": "https___www.bixiange.top",
+   "name": "⚡📂️笔趣阁⁵",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75011,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75011
+  },
+  {
+   "id": "https___www.biyingmh.com",
+   "name": "🎨必应漫画",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75004,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75004
+  },
+  {
+   "id": "https___www.boluomao.com",
+   "name": "菠萝猫小说v2.2",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 884,
+    "err": "RULE_PARSE@parse:无法从中转页获取到签名令牌(_t)｜运行期 32:19 | throw new Error(\"无法从中转页获取到签名令牌…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 884
+  },
+  {
+   "id": "https___www.book630.org",
+   "name": "恋上你中文（登录搜索）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 340,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 340
+  },
+  {
+   "id": "https___www.booksoyes.com",
+   "name": "📚海棠搜书蓝海搜书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75006,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75006
+  },
+  {
+   "id": "https___www.ccrip.com____Mengteen",
+   "name": "🔞🎨漫小肆韓漫",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75001,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75001
+  },
+  {
+   "id": "https___www.chamabooks.net",
+   "name": "📂茶马小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75005,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75005
+  },
+  {
+   "id": "https___www.ciweimao.com",
+   "name": "🏷📘刺猬猫备用",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75008,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75008
+  },
+  {
+   "id": "https___www.ciyuanji.com",
+   "name": "📂次元姬子（优）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75013,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75013
+  },
+  {
+   "id": "https___www.cncjbz.com",
+   "name": "海棠文学城",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 168,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 168
+  },
+  {
+   "id": "https___www.cnnovel.xyz",
+   "name": "🔊🔞华语中文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75002,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75002
+  },
+  {
+   "id": "https___www.cthulhuclub.com",
+   "name": "⚡📂克苏鲁公社",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75003,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75004
+  },
+  {
+   "id": "https___www.cunshu.la",
+   "name": "存书啦（用户自传）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 76,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 77
+  },
+  {
+   "id": "https___www.cupfox7.com_",
+   "name": "🎬茶杯狐狸",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75006,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75006
+  },
+  {
+   "id": "https___www.czhiyao.com",
+   "name": "📂知妖-中国妖怪百集",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75001,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75001
+  },
+  {
+   "id": "https___www.d9zww.org",
+   "name": "📂第九中文网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75014,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75014
+  },
+  {
+   "id": "https___www.dameishuwang.net_",
+   "name": "📂大美书网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75009,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75009
+  },
+  {
+   "id": "https___www.dbxsz.com",
+   "name": "📂独步小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75001,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75001
+  },
+  {
+   "id": "https___www.ddyueshv.cc_",
+   "name": "⚡📂顶点小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75005,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75005
+  },
+  {
+   "id": "https___www.deqixs.cc_",
+   "name": "⚡📂得奇小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75003,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75003
+  },
+  {
+   "id": "https___www.diancang.xyz",
+   "name": "⚡📂中华典藏",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75014,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75014
+  },
+  {
+   "id": "https___www.didimh.com",
+   "name": "🎨滴滴漫画",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75006,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75006
+  },
+  {
+   "id": "https___www.dmx5.cc_",
+   "name": "🔞耽美小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75002,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75003
+  },
+  {
+   "id": "https___www.dtxsw.com",
+   "name": "📂大唐小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75007,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75007
+  },
+  {
+   "id": "https___www.duokan.com",
+   "name": "⚡📂多看阅读",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75016,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75016
+  },
+  {
+   "id": "https___www.enjing.net",
+   "name": "📥恩京的书房",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75004,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75004
+  },
+  {
+   "id": "https___www.esjzone.one_",
+   "name": "📂SJZone@zone",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75012,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75012
+  },
+  {
+   "id": "https___www.fanren7.com",
+   "name": "凡人小说网🌟",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 69,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 69
+  },
+  {
+   "id": "https___www.favcomic.com_",
+   "name": "🎨🔞喜漫漫画",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75007,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75007
+  },
+  {
+   "id": "https___www.fdxrz.com",
+   "name": "金银小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 110,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 110
+  },
+  {
+   "id": "https___www.fnshu.cc",
+   "name": "📂墨坛文学(感谢)",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75013,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75013
+  },
+  {
+   "id": "https___www.gexingshuo.com___",
+   "name": "📂签名诗句",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75011,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75011
+  },
+  {
+   "id": "https___www.ggd66.com",
+   "name": "格格党网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 185,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 185
+  },
+  {
+   "id": "https___www.gongzicp.com",
+   "name": "🏷长佩文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75005,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75005
+  },
+  {
+   "id": "https___www.gscenes.com",
+   "name": "🎬GScenes短剧",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 75014,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 75014
+  },
+  {
+   "id": "https___www.haitangsoushu.com",
+   "name": "📚海棠搜书/蓝海⊙明月⊙",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 35765,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 35765
+  },
+  {
+   "id": "https___www.hongxiu.com",
+   "name": "🏷红袖添香",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 34141,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 34141
+  },
+  {
+   "id": "https___www.huanmengacg.com___",
+   "name": "📘幻梦轻小说",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 18314
+   },
+   "detail": {
+    "ok": true,
+    "n": 190,
+    "ms": 19909,
+    "title": "圣剑学院的魔剑使"
+   },
+   "toc": {
+    "ok": true,
+    "n": 190
+   },
+   "content": {
+    "ok": true,
+    "n": 59,
+    "ms": 468,
+    "media": false
+   },
+   "totalMs": 38691
+  },
+  {
+   "id": "https___www.hzcjn.com",
+   "name": "📂新落秋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 61030,
+    "err": "RULE_PARSE:NULL_DEREF"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 61030
+  },
+  {
+   "id": "https___www.ihuaben.com",
+   "name": "话本小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 418,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 418
+  },
+  {
+   "id": "https___www.iidcr.com",
+   "name": "📂稻草人书屋·言璃版",
+   "search": {
+    "ok": true,
+    "n": 395,
+    "ms": 6382
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 2552,
+    "title": "仗剑一笑踩蘑菇"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 8934
+  },
+  {
+   "id": "https___www.ingml.cc",
+   "name": "瀚海书阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 97,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 97
+  },
+  {
+   "id": "https___www.janpn.net_",
+   "name": "⚡📂键盘小说",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 5806
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 595,
+    "title": "末日成神：我的我的我的都是我的异能"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 92,
+    "ms": 4401,
+    "media": false
+   },
+   "totalMs": 10802
+  },
+  {
+   "id": "https___www.jwxs.org",
+   "name": "📂精武小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 35634,
+    "hint": "站点返回空响应（可能是网络被拦、需要登录或源已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 35634
+  },
+  {
+   "id": "https___www.kadokado.com.tw_",
+   "name": "⚡📂角角者",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 60023,
+    "err": "NETWORK@request:请求超时（>59999ms）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 60023
+  },
+  {
+   "id": "https___www.kalamanhua.com",
+   "name": "🎨卡拉漫画",
+   "search": {
+    "ok": true,
+    "n": 6,
+    "ms": 3736
+   },
+   "detail": {
+    "ok": true,
+    "n": 55,
+    "ms": 18363,
+    "title": "Junk? Junk! (台版)"
+   },
+   "toc": {
+    "ok": true,
+    "n": 55
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 12892,
+    "media": false
+   },
+   "totalMs": 34991
+  },
+  {
+   "id": "https___www.kandzww.com",
+   "name": "⚡📂️看点中文网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 33790
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 33790
+  },
+  {
+   "id": "https___www.kanshuw.com",
+   "name": "📂看书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10295,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10295
+  },
+  {
+   "id": "https___www.kaobei.org_",
+   "name": "🎨拷贝漫画",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5596,
+    "err": "RULE_PARSE@parse:Position 34: Unparsed tokens: ) / @ style"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5596
+  },
+  {
+   "id": "https___www.kelexs.com",
+   "name": "可乐小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10663,
+    "err": "NETWORK@request:URL 非法"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10663
+  },
+  {
+   "id": "https___www.kelexs.com_",
+   "name": "可乐小说（使用webView环境）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 21,
+    "err": "RULE_PARSE@parse:搜索关键字只允许2~8个字之间｜运行期 20:15 | throw new Error(\"搜索关键字只允许2~8个字之间…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 21
+  },
+  {
+   "id": "https___www.kunnu8.com",
+   "name": "📂梦阮读书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1505,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1505
+  },
+  {
+   "id": "https___www.kushuge.com",
+   "name": "📂酷书阁",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 5398
+   },
+   "detail": {
+    "ok": true,
+    "n": 571,
+    "ms": 61961,
+    "title": "无上剑仙"
+   },
+   "toc": {
+    "ok": true,
+    "n": 571
+   },
+   "content": {
+    "ok": true,
+    "n": 46,
+    "ms": 6316,
+    "media": false
+   },
+   "totalMs": 73675
+  },
+  {
+   "id": "https___www.lcread.com",
+   "name": "📂️连城读书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 60011,
+    "err": "NETWORK@request:请求超时（>59999ms）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 60011
+  },
+  {
+   "id": "https___www.lingdxsw.com___",
+   "name": "📂零点小说#",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3784
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3784
+  },
+  {
+   "id": "https___www.linovel.net_",
+   "name": "📘轻之文库（优+）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10335,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10335
+  },
+  {
+   "id": "https___www.liyuxiangall.com____",
+   "name": "📂鲤鱼乡",
+   "search": {
+    "ok": true,
+    "n": 4,
+    "ms": 3826
+   },
+   "detail": {
+    "ok": true,
+    "n": 3,
+    "ms": 748,
+    "title": "[魔道祖师]问灵十三年"
+   },
+   "toc": {
+    "ok": true,
+    "n": 3
+   },
+   "content": {
+    "ok": true,
+    "n": 8,
+    "ms": 1155,
+    "media": false
+   },
+   "totalMs": 5729
+  },
+  {
+   "id": "https___www.liyuxiangku.org_",
+   "name": "📂鲤鱼乡",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2652
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2652
+  },
+  {
+   "id": "https___www.lofter.com",
+   "name": "📂乐乎文章（优）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1965
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1965
+  },
+  {
+   "id": "https___www.luoxia123.com",
+   "name": "⚡📂️落霞小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10466,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10466
+  },
+  {
+   "id": "https___www.m.libahao2.com",
+   "name": "篱笆好文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 78,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 78
+  },
+  {
+   "id": "https___www.mangacopy.com",
+   "name": "拷贝轻小说[Yolo]",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 14,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 14
+  },
+  {
+   "id": "https___www.mangacopy.com_",
+   "name": "🎨拷贝漫画（优++）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 251,
+    "err": "NETWORK@request:连接被重置"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 251
+  },
+  {
+   "id": "https___www.manwaye.cc",
+   "name": "漫蛙",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 176,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 176
+  },
+  {
+   "id": "https___www.missevan.com",
+   "name": "🔊猫耳听书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 60015,
+    "err": "NETWORK@request:请求超时（>59997ms）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 60015
+  },
+  {
+   "id": "https___www.mkzhan.com_Haxc1107",
+   "name": "🎨漫客栈",
+   "search": {
+    "ok": true,
+    "n": 26,
+    "ms": 1635
+   },
+   "detail": {
+    "ok": true,
+    "n": 639,
+    "ms": 3254,
+    "title": "逆天剑神"
+   },
+   "toc": {
+    "ok": true,
+    "n": 639
+   },
+   "content": {
+    "ok": true,
+    "n": 55,
+    "ms": 918,
+    "media": false
+   },
+   "totalMs": 5807
+  },
+  {
+   "id": "https___www.mowan.lol",
+   "name": "魔丸小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 223,
+    "err": "RULE_PARSE:NOT_A_FUNCTION:this.getCookie is not a function"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 224
+  },
+  {
+   "id": "https___www.mqzjw.com",
+   "name": "奇漫屋（mqzjw）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 28,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 28
+  },
+  {
+   "id": "https___www.mwwz.cc",
+   "name": "🥝猕猴桃漫画",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10523,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10523
+  },
+  {
+   "id": "https___www.netflixgc.com",
+   "name": "奈飞工厂",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 169,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 169
+  },
+  {
+   "id": "https___www.nunubook.com",
+   "name": "⚡📂努努书坊",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 43,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 43
+  },
+  {
+   "id": "https___www.patternrecognition.cn",
+   "name": "🎨178漫画网-幕惜",
+   "search": {
+    "ok": true,
+    "n": 49,
+    "ms": 13116
+   },
+   "detail": {
+    "ok": true,
+    "n": 30,
+    "ms": 3438,
+    "title": "武极天尊"
+   },
+   "toc": {
+    "ok": true,
+    "n": 30
+   },
+   "content": {
+    "ok": true,
+    "n": 12,
+    "ms": 1412,
+    "media": false
+   },
+   "totalMs": 17966
+  },
+  {
+   "id": "https___www.pilishuwu.com",
+   "name": "📂霹雳书屋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 8617
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 8617
+  },
+  {
+   "id": "https___www.pinshuzhai.com",
+   "name": "品书斋🌟",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6
+  },
+  {
+   "id": "https___www.po18.asia",
+   "name": "🔞PO18文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4494
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4494
+  },
+  {
+   "id": "https___www.po18to.com___",
+   "name": "🔞PO18文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1402
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1402
+  },
+  {
+   "id": "https___www.pokanshu.com_",
+   "name": "🔞PO5",
+   "search": {
+    "ok": true,
+    "n": 18,
+    "ms": 2099
+   },
+   "detail": {
+    "ok": true,
+    "n": 208,
+    "ms": 10575,
+    "title": "合欢宗唯一男弟子（‎高‍‍‌H‍）"
+   },
+   "toc": {
+    "ok": true,
+    "n": 208
+   },
+   "content": {
+    "ok": true,
+    "n": 24,
+    "ms": 935,
+    "media": false
+   },
+   "totalMs": 13609
+  },
+  {
+   "id": "https___www.powenwu15.com",
+   "name": "🔞PO18文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3604
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3604
+  },
+  {
+   "id": "https___www.ppshu.net",
+   "name": "皮皮小说（登录搜索）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 212,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 212
+  },
+  {
+   "id": "https___www.qbmfxs.com",
+   "name": "⚡📂全本免费小说",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 4343
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 60015,
+    "title": "",
+    "err": "NETWORK@request:请求超时（>59999ms）"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 64358
+  },
+  {
+   "id": "https___www.qbtr.org",
+   "name": "🎭全本同人小说网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 4770
+   },
+   "detail": {
+    "ok": true,
+    "n": 246,
+    "ms": 477,
+    "title": "斗罗：武魂修罗剑，无上杀神"
+   },
+   "toc": {
+    "ok": true,
+    "n": 246
+   },
+   "content": {
+    "ok": true,
+    "n": 98,
+    "ms": 565,
+    "media": false
+   },
+   "totalMs": 5812
+  },
+  {
+   "id": "https___www.qf917.com",
+   "name": "⚡📂清风小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1143,
+    "err": "NETWORK@request:TLS 证书链无法验证（站点证书问题）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1143
+  },
+  {
+   "id": "https___www.qiluwx.com",
+   "name": "📂齐鲁文学",
+   "search": {
+    "ok": true,
+    "n": 2,
+    "ms": 9306
+   },
+   "detail": {
+    "ok": true,
+    "n": 106,
+    "ms": 3463,
+    "title": "[综英美]蝙蝠家今天被误解了吗？"
+   },
+   "toc": {
+    "ok": true,
+    "n": 106
+   },
+   "content": {
+    "ok": true,
+    "n": 35,
+    "ms": 3629,
+    "media": false
+   },
+   "totalMs": 16398
+  },
+  {
+   "id": "https___www.qishuxia.com",
+   "name": "⚡📂奇书网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1171
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1171
+  },
+  {
+   "id": "https___www.qmao.net",
+   "name": "🎬七猫短剧",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 3266
+   },
+   "detail": {
+    "ok": true,
+    "n": 21,
+    "ms": 29567,
+    "title": "独剑九天"
+   },
+   "toc": {
+    "ok": true,
+    "n": 21
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 455,
+    "media": true
+   },
+   "totalMs": 33288
+  },
+  {
+   "id": "https___www.quanben.io",
+   "name": "⚡📂全本小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2666
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2666
+  },
+  {
+   "id": "https___www.quanben5.com",
+   "name": "⚡📂全本小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 12,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 12
+  },
+  {
+   "id": "https___www.quanwenyuedu.io_77",
+   "name": "⚡📂免费小说",
+   "search": {
+    "ok": true,
+    "n": 48,
+    "ms": 1324
+   },
+   "detail": {
+    "ok": true,
+    "n": 1490,
+    "ms": 11443,
+    "title": "剑道独尊"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1490
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 60048,
+    "media": false,
+    "err": "NETWORK@request:请求超时（>60000ms）"
+   },
+   "totalMs": 72815
+  },
+  {
+   "id": "https___www.readnovel.com",
+   "name": "📂小说阅读",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 666
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 60014,
+    "title": "",
+    "err": "NETWORK@request:请求超时（>60000ms）"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 60680
+  },
+  {
+   "id": "https___www.royalroad.com_home",
+   "name": "📂Royalroad",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1700
+   },
+   "detail": {
+    "ok": true,
+    "n": 4,
+    "ms": 3529,
+    "title": "Super"
+   },
+   "toc": {
+    "ok": true,
+    "n": 4
+   },
+   "content": {
+    "ok": true,
+    "n": 8,
+    "ms": 1090,
+    "media": false
+   },
+   "totalMs": 6319
+  },
+  {
+   "id": "https___www.rrssk.com_",
+   "name": "可乐小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5218
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5218
+  },
+  {
+   "id": "https___www.ruochenwenxue.com",
+   "name": "📂若晨文学",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 13841
+   },
+   "detail": {
+    "ok": true,
+    "n": 19,
+    "ms": 7793,
+    "title": "被清冷剑尊灌满后小司命跑了又跑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 19
+   },
+   "content": {
+    "ok": true,
+    "n": 75,
+    "ms": 1589,
+    "media": false
+   },
+   "totalMs": 23223
+  },
+  {
+   "id": "https___www.sangshixs.com",
+   "name": "⚡📂九九藏书",
+   "search": {
+    "ok": true,
+    "n": 24,
+    "ms": 5594
+   },
+   "detail": {
+    "ok": true,
+    "n": 88,
+    "ms": 1596,
+    "title": "[综武侠]剑侠大佬红包群"
+   },
+   "toc": {
+    "ok": true,
+    "n": 88
+   },
+   "content": {
+    "ok": true,
+    "n": 102,
+    "ms": 3916,
+    "media": false
+   },
+   "totalMs": 11106
+  },
+  {
+   "id": "https___www.seying.cc_",
+   "name": "📂无影小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1791
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1791
+  },
+  {
+   "id": "https___www.shubang.net",
+   "name": "⚡📂双语小说（英）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1369
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1369
+  },
+  {
+   "id": "https___www.shudugu.org",
+   "name": "速读谷",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 3057
+   },
+   "detail": {
+    "ok": true,
+    "n": 488,
+    "ms": 4385,
+    "title": "借剑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 488
+   },
+   "content": {
+    "ok": true,
+    "n": 114,
+    "ms": 6649,
+    "media": false
+   },
+   "totalMs": 14091
+  },
+  {
+   "id": "https___www.shudugu.org_",
+   "name": "速读谷",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 41,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 41
+  },
+  {
+   "id": "https___www.shudugu.org_2",
+   "name": "速读谷²",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 4618
+   },
+   "detail": {
+    "ok": true,
+    "n": 1057,
+    "ms": 10130,
+    "title": "没钱修什么仙？"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1057
+   },
+   "content": {
+    "ok": true,
+    "n": 761,
+    "ms": 62076,
+    "media": false
+   },
+   "totalMs": 76824
+  },
+  {
+   "id": "https___www.shuhuangxs.com",
+   "name": "⚡📂书荒小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10635,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10635
+  },
+  {
+   "id": "https___www.shuww.com",
+   "name": "📂书文小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4039
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4039
+  },
+  {
+   "id": "https___www.shuzhaige.com",
+   "name": "📂书斋阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 46,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 46
+  },
+  {
+   "id": "https___www.sjks88.com_",
+   "name": "📂手机看书",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 5770
+   },
+   "detail": {
+    "ok": true,
+    "n": 518,
+    "ms": 3736,
+    "title": "洪荒：从拜师西王母开始"
+   },
+   "toc": {
+    "ok": true,
+    "n": 518
+   },
+   "content": {
+    "ok": true,
+    "n": 106,
+    "ms": 1342,
+    "media": false
+   },
+   "totalMs": 10848
+  },
+  {
+   "id": "https___www.smepc.com",
+   "name": "📂笔趣阁zdzn",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3813,
+    "hint": "站点返回：{\"code\":0,\"msg\":\"\",\"data\":{\"search\":[]}}"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3813
+  },
+  {
+   "id": "https___www.snxsw.com",
+   "name": "少年小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 453,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 453
+  },
+  {
+   "id": "https___www.sougou.work",
+   "name": "🔞PO18全本(移动屏蔽)",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1753
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1753
+  },
+  {
+   "id": "https___www.sswsk.com_",
+   "name": "📂圣武书屋",
+   "search": {
+    "ok": true,
+    "n": 394,
+    "ms": 1567
+   },
+   "detail": {
+    "ok": true,
+    "n": 1198,
+    "ms": 2664,
+    "title": "刀剑神皇"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1198
+   },
+   "content": {
+    "ok": true,
+    "n": 880,
+    "ms": 27859,
+    "media": false
+   },
+   "totalMs": 32090
+  },
+  {
+   "id": "https___www.sto66.com",
+   "name": "⚡📂思兔阅读",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 3471
+   },
+   "detail": {
+    "ok": true,
+    "n": 4,
+    "ms": 896,
+    "title": "夜无疆"
+   },
+   "toc": {
+    "ok": true,
+    "n": 4
+   },
+   "content": {
+    "ok": true,
+    "n": 195,
+    "ms": 1442,
+    "media": false
+   },
+   "totalMs": 5809
+  },
+  {
+   "id": "https___www.sxcnw.org",
+   "name": "📥伪书香",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2781,
+    "err": "NETWORK@request:URL 非法"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2781
+  },
+  {
+   "id": "https___www.tadu.com_",
+   "name": "🏷塔读文学",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 1973
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 270,
+    "title": "剑中一帝"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 79,
+    "ms": 977,
+    "media": false
+   },
+   "totalMs": 3220
+  },
+  {
+   "id": "https___www.tatays.com_allbook",
+   "name": "📂菜小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4737
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4737
+  },
+  {
+   "id": "https___www.tmwk.cc",
+   "name": "📂甜梦文库",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3439
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3439
+  },
+  {
+   "id": "https___www.tnmm.cc",
+   "name": "🔞🎨天脉漫画",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1674
+   },
+   "detail": {
+    "ok": true,
+    "n": 183,
+    "ms": 3356,
+    "title": "剑道学姊"
+   },
+   "toc": {
+    "ok": true,
+    "n": 183
+   },
+   "content": {
+    "ok": true,
+    "n": 1,
+    "ms": 845,
+    "media": false
+   },
+   "totalMs": 5875
+  },
+  {
+   "id": "https___www.ttwcm.net",
+   "name": "📂️笔趣阁移动版",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 14,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 14
+  },
+  {
+   "id": "https___www.tuku.cc",
+   "name": "🎨图库漫画",
+   "search": {
+    "ok": true,
+    "n": 21,
+    "ms": 2003
+   },
+   "detail": {
+    "ok": true,
+    "n": 63,
+    "ms": 1443,
+    "title": "剑魂"
+   },
+   "toc": {
+    "ok": true,
+    "n": 63
+   },
+   "content": {
+    "ok": true,
+    "n": 951,
+    "ms": 26705,
+    "media": false
+   },
+   "totalMs": 30151
+  },
+  {
+   "id": "https___www.tuzac.com_",
+   "name": "📷🔞图宅网-夜明空",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 305,
+    "err": "NETWORK@request:连接被重置"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 305
+  },
+  {
+   "id": "https___www.uaa.com",
+   "name": "UAA小说·言璃版",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 42,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 42
+  },
+  {
+   "id": "https___www.vikbook.com_",
+   "name": "📂阅读书屋",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1345
+   },
+   "detail": {
+    "ok": true,
+    "n": 2,
+    "ms": 6793,
+    "title": "赞扬与责备：剑桥大学的沟通课"
+   },
+   "toc": {
+    "ok": true,
+    "n": 2
+   },
+   "content": {
+    "ok": true,
+    "n": 497,
+    "ms": 2750,
+    "media": false
+   },
+   "totalMs": 10888
+  },
+  {
+   "id": "https___www.webtoons.com",
+   "name": "⚡📂WebTOONS",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 279
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 279
+  },
+  {
+   "id": "https___www.wenxue88.com_",
+   "name": "📂文学小说",
+   "search": {
+    "ok": true,
+    "n": 5,
+    "ms": 2647
+   },
+   "detail": {
+    "ok": true,
+    "n": 24,
+    "ms": 418,
+    "title": "碧血剑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 24
+   },
+   "content": {
+    "ok": true,
+    "n": 236,
+    "ms": 1949,
+    "media": false
+   },
+   "totalMs": 5014
+  },
+  {
+   "id": "https___www.whzh-xs.cc",
+   "name": "📂笔趣阁11（发现）",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 2256
+   },
+   "detail": {
+    "ok": true,
+    "n": 1887,
+    "ms": 3105,
+    "title": "葬神渊"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1887
+   },
+   "content": {
+    "ok": true,
+    "n": 93,
+    "ms": 7972,
+    "media": false
+   },
+   "totalMs": 13333
+  },
+  {
+   "id": "https___www.woo16.vip_",
+   "name": "⚡📂心动小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1152
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1152
+  },
+  {
+   "id": "https___www.wu55comic.store",
+   "name": "🎨🔞污污漫画",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1203
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1203
+  },
+  {
+   "id": "https___www.wwxsc.com",
+   "name": "⚡📂万象书城",
+   "search": {
+    "ok": true,
+    "n": 380,
+    "ms": 1976
+   },
+   "detail": {
+    "ok": true,
+    "n": 789,
+    "ms": 2677,
+    "title": "魔兽剑圣异界纵横"
+   },
+   "toc": {
+    "ok": true,
+    "n": 789
+   },
+   "content": {
+    "ok": true,
+    "n": 53,
+    "ms": 2467,
+    "media": false
+   },
+   "totalMs": 7121
+  },
+  {
+   "id": "https___www.xbanxia.cc_",
+   "name": "🍊 半夏小说[梯]",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 137,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 137
+  },
+  {
+   "id": "https___www.xiangtxsw.com",
+   "name": "📂乡土小说",
+   "search": {
+    "ok": true,
+    "n": 40,
+    "ms": 5597
+   },
+   "detail": {
+    "ok": true,
+    "n": 22,
+    "ms": 2257,
+    "title": "当剑修穿到西幻世界"
+   },
+   "toc": {
+    "ok": true,
+    "n": 22
+   },
+   "content": {
+    "ok": true,
+    "n": 66,
+    "ms": 5895,
+    "media": false
+   },
+   "totalMs": 13749
+  },
+  {
+   "id": "https___www.xiaoshuo5.com",
+   "name": "📂小说屋",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 3863
+   },
+   "detail": {
+    "ok": true,
+    "n": 100,
+    "ms": 2447,
+    "title": "我有一把诛仙剑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 100
+   },
+   "content": {
+    "ok": true,
+    "n": 323,
+    "ms": 60024,
+    "media": false
+   },
+   "totalMs": 66334
+  },
+  {
+   "id": "https___www.xiaoxiaoshuo8.com",
+   "name": "千白羽轻小说交流站",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4010
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4010
+  },
+  {
+   "id": "https___www.ximalaya.com",
+   "name": "🔊喜马拉雅",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 457
+   },
+   "detail": {
+    "ok": true,
+    "n": 1800,
+    "ms": 4898,
+    "title": "《剑来》下 | 原文无删减&大斌"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1800
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 14487,
+    "media": true
+   },
+   "totalMs": 19842
+  },
+  {
+   "id": "https___www.xinlongge.com",
+   "name": "⚡📂新龙小说",
+   "search": {
+    "ok": true,
+    "n": 18,
+    "ms": 3456
+   },
+   "detail": {
+    "ok": true,
+    "n": 159,
+    "ms": 6580,
+    "title": "漂亮美人的18+之旅【快穿np】"
+   },
+   "toc": {
+    "ok": true,
+    "n": 159
+   },
+   "content": {
+    "ok": true,
+    "n": 91,
+    "ms": 823,
+    "media": false
+   },
+   "totalMs": 10859
+  },
+  {
+   "id": "https___www.xs99.org",
+   "name": "📂言情小说大全",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2482
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2482
+  },
+  {
+   "id": "https___www.xtyxsw.org",
+   "name": "📂天悦小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2758
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2758
+  },
+  {
+   "id": "https___www.xxsy.net",
+   "name": "🏷潇湘书院",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1007
+   },
+   "detail": {
+    "ok": true,
+    "n": 1522,
+    "ms": 6026,
+    "title": "她是剑修"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1522
+   },
+   "content": {
+    "ok": true,
+    "n": 13,
+    "ms": 1500,
+    "media": false
+   },
+   "totalMs": 8533
+  },
+  {
+   "id": "https___www.xyushuwu5.com",
+   "name": "🔞新御书屋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 914
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 914
+  },
+  {
+   "id": "https___www.yanqinggang.com_",
+   "name": "📂言情港吧（优）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 67,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 67
+  },
+  {
+   "id": "https___www.yaoluku.com",
+   "name": "要撸小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4616
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4616
+  },
+  {
+   "id": "https___www.yingsx.com",
+   "name": "📂小刀阅读",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 6363
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 1229,
+    "title": "末日成神：我的我的我的都是我的异能"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 92,
+    "ms": 2465,
+    "media": false
+   },
+   "totalMs": 10057
+  },
+  {
+   "id": "https___www.yingyuxiaoshuo.com",
+   "name": "⚡📂英文小说（英）",
+   "search": {
+    "ok": true,
+    "n": 3,
+    "ms": 769
+   },
+   "detail": {
+    "ok": true,
+    "n": 22,
+    "ms": 243,
+    "title": "皮加纳众神 The Gods of Pegana"
+   },
+   "toc": {
+    "ok": true,
+    "n": 22
+   },
+   "content": {
+    "ok": true,
+    "n": 1,
+    "ms": 335,
+    "media": false
+   },
+   "totalMs": 1347
+  },
+  {
+   "id": "https___www.yoduzw.com",
+   "name": "⚡📂有度中文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2008
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2008
+  },
+  {
+   "id": "https___www.yoyomanga.com",
+   "name": "🎨COLA漫画",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 6771
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 681,
+    "title": "星剑大师"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 860,
+    "media": false
+   },
+   "totalMs": 8312
+  },
+  {
+   "id": "https___www.ypppt.com",
+   "name": "📥优品文档",
+   "search": {
+    "ok": true,
+    "n": 21,
+    "ms": 804
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 207,
+    "title": "青春毕业旅行相册PPT模板"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 134,
+    "media": true
+   },
+   "totalMs": 1145
+  },
+  {
+   "id": "https___www.yqk.net",
+   "name": "📂️言情小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1792
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1792
+  },
+  {
+   "id": "https___www.yssm5.xyz",
+   "name": "🔊🔞有声骚麦",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 17,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 17
+  },
+  {
+   "id": "https___www.yuesewen.com",
+   "name": "🔞月色书屋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 7,
+    "err": "RULE_PARSE@parse:Unexpected token ':'｜出现在 yuedu-rule.js:1 | {\"crypto\":\"https:…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 7
+  },
+  {
+   "id": "https___www.yuewen.com___",
+   "name": "🏷阅文集团",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 198,
+    "hint": "站点返回：{\"Result\":-3,\"Message\":\"设备信息错误\"}"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 198
+  },
+  {
+   "id": "https___www.yushuwx.com___",
+   "name": "🔞新御书屋#3",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10488,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10488
+  },
+  {
+   "id": "https___www.yybsw.com___",
+   "name": "📂夜伴书屋",
+   "search": {
+    "ok": true,
+    "n": 399,
+    "ms": 9305
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 60017,
+    "title": "",
+    "err": "NETWORK@request:请求超时（>60000ms）"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 69323
+  },
+  {
+   "id": "https___www.yydsmh.com_",
+   "name": "🎨永远漫画（优）",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 2587
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 2836,
+    "title": "杖与剑的魔剑谭~"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 1,
+    "ms": 682,
+    "media": false
+   },
+   "totalMs": 6105
+  },
+  {
+   "id": "https___www.zhaoshu.la",
+   "name": "🔍 找书啦·求书互助",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 119,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 119
+  },
+  {
+   "id": "https___www.zhuishu.com",
+   "name": "📂追书网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 2359
+   },
+   "detail": {
+    "ok": true,
+    "n": 100,
+    "ms": 4274,
+    "title": "这剑道还挺好走"
+   },
+   "toc": {
+    "ok": true,
+    "n": 100
+   },
+   "content": {
+    "ok": true,
+    "n": 55,
+    "ms": 7541,
+    "media": false
+   },
+   "totalMs": 14174
+  },
+  {
+   "id": "https___www.zhulang.com",
+   "name": "⚡📂逐浪小说",
+   "search": {
+    "ok": true,
+    "n": 9,
+    "ms": 2210
+   },
+   "detail": {
+    "ok": true,
+    "n": 241,
+    "ms": 5639,
+    "title": "豪门龙婿"
+   },
+   "toc": {
+    "ok": true,
+    "n": 241
+   },
+   "content": {
+    "ok": true,
+    "n": 71,
+    "ms": 2131,
+    "media": false
+   },
+   "totalMs": 9980
+  },
+  {
+   "id": "https___www.zongcaixiaoshuow.com_",
+   "name": "📂总裁小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 14,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 14
+  },
+  {
+   "id": "https___www.zongheng.com",
+   "name": "🏷纵横中文",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 2307
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 60025,
+    "title": "",
+    "err": "NETWORK@request:请求超时（>59999ms）"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 62332
+  },
+  {
+   "id": "https___www.zongheng.com___zhbyjm7783",
+   "name": "纵横中文网api[搜书专用]",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 17,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 17
+  },
+  {
+   "id": "https___x-novel.com",
+   "name": "🔞🎨🔊夜读小说（三合一vpn）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1348
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1348
+  },
+  {
+   "id": "https___xapi.xinmanhua.net",
+   "name": "🎨新人漫画",
+   "search": {
+    "ok": true,
+    "n": 9,
+    "ms": 1690
+   },
+   "detail": {
+    "ok": true,
+    "n": 3,
+    "ms": 232,
+    "title": "刀剑斗神传"
+   },
+   "toc": {
+    "ok": true,
+    "n": 3
+   },
+   "content": {
+    "ok": true,
+    "n": 23,
+    "ms": 953,
+    "media": false
+   },
+   "totalMs": 2875
+  },
+  {
+   "id": "https___xgmf.zuanqianyi.com",
+   "name": "⚡📂西瓜小说",
+   "search": {
+    "ok": true,
+    "n": 15,
+    "ms": 1497
+   },
+   "detail": {
+    "ok": true,
+    "n": 2445,
+    "ms": 4107,
+    "title": "剑阁扫地八十年，出山已无敌"
+   },
+   "toc": {
+    "ok": true,
+    "n": 2445
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 82,
+    "media": false,
+    "err": "RULE_PARSE@parse:Unexpected token 'h', \"https://xg\"... is not valid JSON｜片段=t…"
+   },
+   "totalMs": 5686
+  },
+  {
+   "id": "https___xiaojiejie.me_",
+   "name": "📷🔞小姐姐写真",
+   "search": {
+    "ok": true,
+    "n": 12,
+    "ms": 11484
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 10419,
+    "title": "玉汇 粽叶仙 [120P2V-1.68GB] [120P](120P)"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 120,
+    "ms": 8670,
+    "media": false
+   },
+   "totalMs": 30573
+  },
+  {
+   "id": "https___xiaoshuo.uc.cn",
+   "name": "📂阿巴小说",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 1121
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 1215,
+    "title": "剑墟"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 2336
+  },
+  {
+   "id": "https___xn--drdgrjra-xx6n10qjm3s.cartoonav-01.top",
+   "name": "🎨🔞H禁漫画",
+   "search": {
+    "ok": true,
+    "n": 2,
+    "ms": 8295
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 11785,
+    "title": "金克丝-剑道部"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 42,
+    "ms": 3916,
+    "media": false
+   },
+   "totalMs": 23996
+  },
+  {
+   "id": "https___xn--pxtr7m.com",
+   "name": "📖废文网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1,
+    "err": "SOURCE_DISABLED@validate: enabled:"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1
+  },
+  {
+   "id": "https___xn--vcsx64d.als1010.space",
+   "name": "🔞爱丽丝书屋",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 7055
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 13673,
+    "title": "逸剑风云决：姑苏城飞贼罗摹探花扮乞儿，赏灯会指奸露出名剑欧阳雪"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 20728
+  },
+  {
+   "id": "https___xn--yu725ajisgecom-2z4y408c0i8ffa6452kztvb.jishuge-vip.com",
+   "name": "🔞集书阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4270
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4270
+  },
+  {
+   "id": "https___xuejieba2026.com___",
+   "name": "📷🔞学姐吧",
+   "search": {
+    "ok": true,
+    "n": 8,
+    "ms": 2391
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 2974,
+    "title": "一些关于「楼凤」的冷知识 进来看看你了解多少"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 1,
+    "ms": 2839,
+    "media": false
+   },
+   "totalMs": 8204
+  },
+  {
+   "id": "https___xx.knit.bid_",
+   "name": "📷🔞爱妹子",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1297,
+    "err": "NETWORK@request:连接被重置"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1297
+  },
+  {
+   "id": "https___yanyan.life_",
+   "name": "🔞爱腐文",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 635
+   },
+   "detail": {
+    "ok": true,
+    "n": 26,
+    "ms": 535,
+    "title": "祭山神"
+   },
+   "toc": {
+    "ok": true,
+    "n": 26
+   },
+   "content": {
+    "ok": true,
+    "n": 1,
+    "ms": 509,
+    "media": false
+   },
+   "totalMs": 1679
+  },
+  {
+   "id": "https___yswhub.cc",
+   "name": "御宅屋🌟",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 25,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 25
+  },
+  {
+   "id": "https___yunqi.qq.com",
+   "name": "⚡📂云起书院",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 229,
+    "hint": "站点返回：{\"url\":\"/search/%E5%89%91\",\"statusCode\":404,\"statusMessage\":\"Not Found\",\"me…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 229
+  },
+  {
+   "id": "https___zh.porn-images-xxx.com",
+   "name": "📷🔞AsianPornImage",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2993
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2993
+  },
+  {
+   "id": "https___zh.virtualtaboo.live______",
+   "name": "🎬🔞VirtalTaboo直播",
+   "search": {
+    "ok": true,
+    "n": 6,
+    "ms": 24836
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 60018,
+    "title": "",
+    "err": "NETWORK@request:请求超时（>59999ms）"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 84854
+  },
+  {
+   "id": "https___zhuishushenqi.com",
+   "name": "⚡🏷追书神器",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 60015,
+    "err": "NETWORK@request:请求超时（>59998ms）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 60015
+  },
+  {
+   "id": "https___ztopaq7zrz.hq555.icu_1678",
+   "name": "Icu",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 30,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 30
+  },
+  {
+   "id": "https___zxcs.zip",
+   "name": "📥知轩藏书",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 5939
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 12965,
+    "title": "凶兽时代：开局扮演盲剑客"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 18904
+  },
+  {
+   "id": "sjsw_youke",
+   "name": "四季书屋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 111,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 111
+  }
+ ]
+}
