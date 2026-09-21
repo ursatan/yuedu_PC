@@ -188,8 +188,28 @@ export function isSearchForbidden(raw: unknown): boolean {
   return /forbid|暂不支持搜索|not serarch|not search|disable.{0,6}search|搜索.{0,4}(关闭|禁用|不支持)/.test(msg);
 }
 
-/** 列表接口是否返回了有效内容（用于 ac 降级判定） */
+/**
+ * 列表接口是否返回了有效内容（用于 ac 降级判定）。
+ *
+ * ⚠️ 注意它**不能**用来判「有没有拿到分类」：`ac=class` 在部分站点返回的是**视频列表**
+ * （见 `hasClassContent` 的说明），此时 `list.length > 0` 会让调用方误以为"拿到了分类"。
+ */
 export function hasListContent(raw: unknown): boolean {
   const n = normalizeCmsList(raw);
   return n.list.length > 0 || n.classes.length > 0;
+}
+
+/**
+ * 响应里是否**真的给出了分类数组**（`class[]`，或 `list[]` 本身就是分类的站点）。
+ *
+ * 为什么要单独一个判定（2026-09-21 用户报告「CMS 分类获取失败」）：
+ * `ac=class` **不是** maccms 标准动作，标准做法是 `ac=list`（返回 `{class:[…], code, limit, list:[…]}`）。
+ * 实测 `api.xjzyapi.com`（小鸡资源）：
+ *   · `ac=class` → `{code, limit, list:[20 条 vod]}` —— **没有 class**，但 `list` 有内容；
+ *   · `ac=list`  → `class: 38 条` + `list: 20 条`（分类与短列表同时给出，还支持 `t`/`pg`/`wd`）。
+ * 旧逻辑在 home() 里用 `hasListContent` 判「主请求是否可用」，于是 `ac=class` 直接"通过"、不再降级
+ * → `classes` 为空 → **前端拿不到分类**。所以取分类必须用**本函数**判定。
+ */
+export function hasClassContent(raw: unknown): boolean {
+  return normalizeCmsList(raw).classes.length > 0;
 }

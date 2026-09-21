@@ -15,6 +15,7 @@ import {
 } from '@yuedu/core';
 import { MacCmsEngine } from '../engine';
 import { parsePlayList, inferFormat } from '../playlist';
+import { hasClassContent, hasListContent } from '../normalize';
 import type { CmsResponse } from '../model/cms-source';
 
 const noopSandbox = { eval: async () => undefined } as unknown as JsSandboxPool;
@@ -222,6 +223,37 @@ test('封面降级（§6.3）：列表无封面 → 批量补 detail', async () 
   assert.equal(r.items[0]!.cover, 'https://p/fixed.jpg');
 });
 
+test('封面降级（§6.3）：多条目无封面 → 按 vod_id 逐条补齐，**不得把列表塌成 1 条**', async () => {
+  const http = mockHttp({
+    'ac=videolist&wd=': {
+      code: 1,
+      list: [
+        { vod_id: 1, vod_name: 'A' },
+        { vod_id: 2, vod_name: 'B' },
+        { vod_id: 3, vod_name: 'C' },
+      ],
+    },
+    // 键用前缀匹配：`URLSearchParams` 会把逗号编码成 %2C（真实站点接受，见 e2e 验证）
+    'ac=detail&ids=': {
+      code: 1,
+      list: [
+        { vod_id: 1, vod_name: 'A', vod_pic: 'https://p/1.jpg' },
+        { vod_id: 2, vod_name: 'B', vod_pic: 'https://p/2.jpg' },
+        // 3 故意缺失：应保持原样（title 仍是列表里的值）
+      ],
+    },
+  });
+  const r = await engine.search(engine.compile(SOURCE).rule!, { action: 'search', keyword: 'x' }, makeCtx(http));
+  assert.equal(r.items.length, 3, `条数必须保持 3（旧实现会塌成 1 条），实际 ${r.items.length}`);
+  assert.deepEqual(
+    r.items.map((i) => i.title),
+    ['A', 'B', 'C'],
+  );
+  assert.equal(r.items[0]!.cover, 'https://p/1.jpg');
+  assert.equal(r.items[1]!.cover, 'https://p/2.jpg');
+  assert.equal(r.items[2]!.cover, undefined, '详情里没有的条目应保持原样，不臆造');
+});
+
 test('ac=list 降级（§6.1）：videolist 失败 → list 成功', async () => {
   const http = mockHttp({
     'ac=videolist&wd=': { code: 0, msg: 'fail' }, // 模拟主接口失败
@@ -378,4 +410,64 @@ test('compile：缺协议补全 https + 去尾部斜杠（对齐 Legado 源 clea
   const c = engine.compile({ name: 'x', api: 'www.example.com/api/provide/vod/' });
   assert.equal(c.ok, true);
   assert.equal(c.rule?.apiUrl, 'https://www.example.com/api/provide/vod');
+});
+
+/* ── 分类列表兼容（2026-09-21 用户报告：`ac=list` 返回 class + list 时「分类获取失败」）──────────
+ *
+ * 现场（`api.xjzyapi.com` 小鸡资源，实测）：
+ *   · `ac=class` → `{code,limit,list:[20 条 vod]}` —— **没有 class**（该动作在标准 maccms 里不存在）
+ *   · `ac=list`  → `class:38 条 + list:20 条 + page/pagecount/total`（标准形态，且支持 t/pg/wd）
+ * 旧逻辑在 home() 用 `hasListContent` 判「主请求可用」→ `ac=class` 因 list 有内容而"通过"、不再降级
+ * → `classes` 为空 → 前端没有分类。修法：取分类改用 `hasClassContent` 判定 + 候选 ac 逐个尝试。
+ */
+
+const XJZY_CLASS = [
+  { type_id: 1, type_name: '国产自拍', type_pid: 0 },
+  { type_id: 2, type_name: '日韩AV', type_pid: 0 },
+];
+const XJZY_VOD = [{ vod_id: 106469, vod_name: '李素英合1', vod_pic: 'https://p/1.jpg' }];
+
+test('hasClassContent：区分「有分类」与「只有视频列表」（ac=class 的坑），并识别 list 即分类的结构', () => {
+  assert.equal(hasClassContent({ class: XJZY_CLASS }), true);
+  assert.equal(hasClassContent({ code: 1, limit: 20, list: XJZY_VOD }), false);
+  // 旧判定（仍在用，但只表达"有内容"）会把上一种也算"有内容" —— 这正是踩坑点
+  assert.equal(hasListContent({ code: 1, limit: 20, list: XJZY_VOD }), true);
+  // list[] 自身就是分类（结构1）
+  assert.equal(hasClassContent({ list: [{ list_id: 5, list_name: '电影' }] }), true);
+});
+
+test('home：分类在 ac=list 里（标准 maccms / 小鸡资源形态）—— ac=class 只有视频时不得当成"拿到分类"', async () => {
+  const http = mockHttp({
+    'ac=class': { code: 1, limit: 20, list: XJZY_VOD }, // 只有视频
+    'ac=list': { class: XJZY_CLASS, code: 1, limit: 20, list: XJZY_VOD }, // 分类 + 短列表
+  });
+  const r = await engine.home(engine.compile(SOURCE).rule!, { action: 'home' }, makeCtx(http));
+  assert.equal(r.filters?.[0]!.key, 't');
+  assert.equal(r.filters?.[0]!.options.length, 2);
+  assert.equal(r.filters?.[0]!.options[0]!.name, '国产自拍');
+  assert.equal(r.filters?.[0]!.options[0]!.value, '1');
+  assert.equal(r.items[0]!.title, '李素英合1');
+});
+
+test('home：源显式配 acClass 但站点不实现该动作（返错）→ 容忍失败，继续用 ac=list 取分类', async () => {
+  const http = mockHttp({ 'ac=list': { class: XJZY_CLASS, code: 1, list: XJZY_VOD } });
+  const rule = engine.compile({ ...SOURCE, acClass: 'class' }).rule!;
+  const r = await engine.home(rule, { action: 'home' }, makeCtx(http));
+  assert.equal(r.filters?.[0]!.options.length, 2);
+  assert.equal(r.items[0]!.title, '李素英合1');
+});
+
+test('home：所有候选都不含 class → 不给 filters 但仍返回推荐（不报错、不静默变空）', async () => {
+  const http = mockHttp({
+    'ac=list': { code: 1, list: XJZY_VOD },
+    'ac=class': { code: 1, list: XJZY_VOD },
+  });
+  const r = await engine.home(engine.compile(SOURCE).rule!, { action: 'home' }, makeCtx(http));
+  assert.equal(r.filters, undefined);
+  assert.equal(r.items.length, 1);
+});
+
+test('home：所有候选都失败 → 报错（不静默返回空首页）', async () => {
+  const http = mockHttp({ 'ac=never-matched': { code: 0 } });
+  await assert.rejects(() => engine.home(engine.compile(SOURCE).rule!, { action: 'home' }, makeCtx(http)), /no mock for/);
 });

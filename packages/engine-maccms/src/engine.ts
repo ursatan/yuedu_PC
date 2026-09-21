@@ -46,6 +46,7 @@ import {
   isJsonText,
   isSearchForbidden,
   hasListContent,
+  hasClassContent,
 } from './normalize';
 
 const UA = 'Mozilla/5.0 (compatible; EngineHub/0.1)';
@@ -218,18 +219,39 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
 
   /**
    * 列表映射 + 封面降级（§6.3）。
-   * 当首条缺 vod_pic 时，批量补 detail 覆盖整张 list（detail 含封面）。
+   *
+   * 列表里有条目缺字段（主要是 `vod_pic`）时，用 `ac=detail&ids=…` **批量**取回详情补缺。
+   *
+   * ⚠️ **2026-09-21 修（用户可见缺陷）**：旧实现是 `normalizeCmsDetail(d)`（**只取首条**）
+   * 然后 `items = [dv]` —— 把**整张列表塌成 1 条**。实测 `api.xjzyapi.com`：
+   * `ac=list` 的短列表普遍无图 → 首页/分类页 20 条只剩 1 张卡。
+   * 而该接口对多 id 是**逐条返回**的（`ids=106469,102654,106467` → `list.length=2`），
+   * 所以正确做法是「按 `vod_id` 建索引 → 逐条补齐**空缺**字段」，**条数与顺序保持不变**。
+   * 补齐语义：列表里已有的非空值**优先**（列表就是调用方要的数据），只填空缺/空串。
    */
   private async mapList(ctx: EngineContext, rule: CmsSource, list: CmsVod[] | undefined): Promise<UnifiedItem[]> {
     if (!Array.isArray(list) || list.length === 0) return [];
     let items = list;
-    if (!list[0]?.vod_pic) {
+    if (list.some((v) => !v.vod_pic)) {
       const ids = list.map((v) => String(v.vod_id)).filter(Boolean).join(',');
       if (ids) {
         try {
           const d = await this.raw(ctx, buildUrl(rule, { ac: rule.acDetail || 'detail', ids }));
-          const dv = normalizeCmsDetail(d);
-          if (dv && dv.vod_pic) items = [dv];
+          // 整表（不是首条）——多 id 请求会逐条返回
+          const detail = normalizeCmsList(d).list;
+          if (detail.length) {
+            const byId = new Map(detail.map((v) => [String(v.vod_id), v as Record<string, unknown>]));
+            items = list.map((v) => {
+              const dv = byId.get(String(v.vod_id));
+              if (!dv) return v;
+              const merged = { ...(v as unknown as Record<string, unknown>) };
+              for (const [k, val] of Object.entries(dv)) {
+                const cur = merged[k];
+                if (cur == null || cur === '') merged[k] = val;
+              }
+              return merged as unknown as CmsVod;
+            });
+          }
         } catch {
           /* 降级失败就用原 list，不阻断 */
         }
@@ -247,16 +269,54 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
     };
   }
 
+  /**
+   * 取**分类**（首页 `filters` 的来源）：候选 `ac` 依次尝试，取第一个**真的给出 class 列表**的响应。
+   *
+   * ⚠️ 为什么不能只发 `ac=class`（2026-09-21 用户报告「CMS 分类获取失败」）：
+   * `ac=class` **不是** maccms 标准动作，标准是 `ac=list`（分类 + 短列表一起返回）。
+   * 实测 `api.xjzyapi.com`：`ac=class` → `{code,limit,list:[20 条 vod]}`（**没有 class**），
+   * `ac=list` → `class: 38 条 + list: 20 条`。旧逻辑判「有 list 就算有内容」→ `ac=class` 直接通过、
+   * 不再降级 → 分类为空。详见 `hasClassContent` 的注释。
+   *
+   * 候选顺序：源显式配置的 `acClass` → `list`（标准）→ `class`（扩展），去重。
+   * 逐个请求，**单个候选失败不中断**（不实现 `ac=class` 的站点会 404/返错，应继续找下一个）；
+   * 全部都不含 class 时返回「最后一个有内容的响应」（保证首页仍有推荐位），一个都没有才抛错。
+   */
+  private async fetchClassList(ctx: EngineContext, rule: CmsSource): Promise<Record<string, unknown>> {
+    const cands: string[] = [];
+    for (const ac of [rule.acClass, 'list', 'class']) {
+      if (ac && !cands.includes(ac)) cands.push(ac);
+    }
+    let lastWithContent: Record<string, unknown> | null = null;
+    let lastErr: unknown = null;
+    for (const ac of cands) {
+      let resp: Record<string, unknown>;
+      try {
+        resp = await this.raw(ctx, buildUrl(rule, { ac }));
+      } catch (e) {
+        lastErr = e; // 站点不实现该 ac（404/HTML/反爬）→ 继续下一个候选
+        continue;
+      }
+      if (hasClassContent(resp)) return resp;
+      if (hasListContent(resp)) lastWithContent = resp;
+    }
+    if (lastWithContent) return lastWithContent;
+    if (lastErr) throw lastErr;
+    throw new EngineError('SELECTOR_MISS', 'parse', {
+      engine: this.kind,
+      sourceId: ctx.sourceId,
+      rule: `ac=${cands.join('|')}`,
+      input: null,
+      trace: ctx.trace.tail(20),
+      retryable: false,
+    });
+  }
+
   // ---- 首页 / 发现：取分类 + 推荐 ----
   async home(rule: CmsSource, _req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
     const state = resolveSourceState(rule.state);
     if (!state.enabled || !state.exploreEnabled) return emptyList();
-    const resp = await this.fetchT1(
-      ctx,
-      rule,
-      { ac: rule.acClass || 'class' },
-      { ac: rule.acList || 'list' },
-    );
+    const resp = await this.fetchClassList(ctx, rule);
     const n = normalizeCmsList(resp);
     const filters: FilterGroup[] | undefined = n.classes.length
       ? [
