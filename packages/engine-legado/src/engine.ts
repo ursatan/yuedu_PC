@@ -1953,6 +1953,39 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         }
       }
       const title = await ar.getString(info.name ?? '');
+
+      /**
+       * 详情字段的**逐字段隔离**（对齐 Legado `BookInfo.kt:84-152` 的 try/catch 边界）。
+       *
+       * Legado 只把 **kind / wordCount / lastChapter / intro / coverUrl** 各自包在 try/catch 里
+       * （`name` / `author` / `init` **不包**），字段内部报错**只让该字段为空**，不影响其它字段，
+       * 也不让整条详情失败。我们此前没有隔离 → **任一字段抛错就让整个详情挂掉**。
+       * 实测（🎨快看漫画）：`ruleBookInfo.wordCount` 的 @js 里 `result.match(/__NUXT__…/)` 返回 null
+       * → `[0]` 抛错 → 整条详情失败；而书名/作者/简介/最新章节本来都取到了（用户可见症状＝"详情空"）。
+       *
+       * ⚠️ 边界必须与 Legado 一致：**不要把 name/author 也包进来** —— 那会把"源规则彻底写错"
+       * 掩盖成"字段为空"，与参考实现的行为分叉（宁可显式失败）。
+       */
+      const field = async (label: string, ruleStr: string, isUrl = false): Promise<string> => {
+        const rs = (ruleStr ?? '').trim();
+        if (!rs) return '';
+        try {
+          return await ar.getString(ruleStr, isUrl);
+        } catch (e) {
+          warnOnce(
+            `bookinfo:${label}`,
+            ctx.sourceId,
+            `详情字段「${label}」求值失败，已留空（不影响其它字段）：${errText(e)}`,
+          );
+          return '';
+        }
+      };
+      const kindStr = await field('kind', info.kind ?? '');
+      const introStr = await field('intro', info.intro ?? '');
+      const coverStr = await field('coverUrl', info.coverUrl ?? '', true);
+      const lastChapterStr = await field('lastChapter', info.lastChapter ?? '');
+      const wordCountStr = await field('wordCount', info.wordCount ?? '');
+
       const toc: RuleToc = rule.ruleToc || {};
 
       // tocUrl 二次请求（Legado：tocUrl 非空且 ≠ bookUrl 时单独抓目录页；支持 js/插值/options）
@@ -2156,17 +2189,13 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         // 旧实现会让详情页把 bookUrl（常是 chapterList API 链接）当书名显示，用户实测的
         // 「详情页书名变链接 / 阅读页章节名变链接」全都源于此。bookUrl 仅作最后兜底。
         title: title || payload.name || payload.title || bookUrl,
-        cover: validCover(await ar.getString(info.coverUrl ?? '', true)),
+        cover: validCover(coverStr),
         subtitle: (await ar.getString(info.author ?? '')) || undefined,
-        summary: (await ar.getString(info.intro ?? '')) || undefined,
-        tags: (await ar.getString(info.kind ?? '')) ? splitTags(await ar.getString(info.kind ?? '')) : undefined,
+        summary: introStr || undefined,
+        tags: kindStr ? splitTags(kindStr) : undefined,
         meta: {
-          ...(await ar.getString(info.lastChapter ?? '')
-            ? { 最新章节: await ar.getString(info.lastChapter ?? '') }
-            : {}),
-          ...(await ar.getString(info.wordCount ?? '')
-            ? { 字数: await ar.getString(info.wordCount ?? '') }
-            : {}),
+          ...(lastChapterStr ? { 最新章节: lastChapterStr } : {}),
+          ...(wordCountStr ? { 字数: wordCountStr } : {}),
         },
         chapters,
         // 封面二次解密（Legado coverDecodeJs）：前端需走服务端代理

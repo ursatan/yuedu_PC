@@ -68,7 +68,9 @@ const ctx = {
 } as never;
 
 const eng = new LegadoEngine();
-const show = (label: string, v: unknown) => console.log(`\n【${label}】`, JSON.stringify(v).slice(0, 700));
+// ⚠️ JSON.stringify(undefined) === undefined → 直接 .slice 会抛「Cannot read properties of undefined
+// (reading 'slice')」，曾被误读成"详情抛错"（实为探针自己崩）。统一兜底成 null。
+const show = (label: string, v: unknown) => console.log(`\n【${label}】`, JSON.stringify(v ?? null).slice(0, 700));
 const fail = (label: string, e: unknown) => {
   const err = e as Error & { detail?: { rule?: string; input?: unknown; cause?: string } };
   console.log(`\n【${label} 抛错】${err.message}`);
