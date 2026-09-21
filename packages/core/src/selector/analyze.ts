@@ -195,7 +195,24 @@ function nativeProtoMethod(el: Element, name: string): ((...a: unknown[]) => unk
  * ② 其它子系统（`css.ts` 的 `tag.`/`children` 分支）拿到同一个节点时读到的是**函数**而不是集合
  * → 静默空值。这三个名字语料使用次数均为 **0**，已删除；`remove` 保留但走 `nativeProtoMethod`。
  */
-function attachJsoupMethods<T extends Record<string, unknown>>(target: T, els: Element[]): T {
+function attachJsoupMethods<T extends Record<string, unknown>>(
+  target: T,
+  elsArg: Element[] | (() => Element[]),
+): T {
+  /**
+   * 元素源**惰性化**（2026-09-21 修，缺陷类 R）。
+   *
+   * 为什么必须惰性：字符串 result 的桥接（`strWithJsoup`）此前**立刻** `parseHtml(html)`，
+   * 而 jsdom 每次 parse 会**常驻约 1MB**（`tmp/probe-leak5.mts`：强 GC 后仍留存 959KB/次）。
+   * `bindings()` 对**每个 JS 段**的 result 都要桥接 → 每次求值泄漏 ~2MB（`$`/`result` 各一次）。
+   * 实测后果：📂书文小说（1500+ 章、目录 16 页）在详情阶段把 2GB 堆打爆
+   * （`Reached heap limit`）；而绝大多数脚本只把 result 当**字符串**用（replace/match/indexOf），
+   * 根本用不到 jsoup 方法 —— 解析纯属浪费 + 泄漏。
+   * 现改为**首次真正调用 jsoup 方法时才解析**，且同一包装内只解析一次。
+   */
+  let cached: Element[] | null = null;
+  const els: () => Element[] =
+    typeof elsArg === 'function' ? () => (cached ??= elsArg()) : () => elsArg;
   const def = (k: string | symbol, fn: (...a: unknown[]) => unknown) => {
     try {
       Object.defineProperty(target, k, { value: fn, writable: true, configurable: true });
@@ -204,28 +221,28 @@ function attachJsoupMethods<T extends Record<string, unknown>>(target: T, els: E
     }
   };
   // jsoup 专有伪类（:eq/:gt/:lt/:contains/:matches）由兼容层接管（nwsapi 对 :contains 恒不匹配）
-  const q = (sel: unknown): Element[] => selectJsoupFrom(els, String(sel));
-  def('attr', (n: unknown) => els[0]?.getAttribute(String(n)) ?? '');
-  def('text', () => els.map((e) => (e.textContent ?? '').trim()).join('\n'));
-  def('eachText', () => els.map((e) => (e.textContent ?? '').trim()));
-  def('html', () => els[0]?.innerHTML ?? '');
-  def('outerHtml', () => els[0]?.outerHTML ?? '');
-  def('data', (k: unknown) => els[0]?.getAttribute(`data-${String(k)}`) ?? '');
+  const q = (sel: unknown): Element[] => selectJsoupFrom(els(), String(sel));
+  def('attr', (n: unknown) => els()[0]?.getAttribute(String(n)) ?? '');
+  def('text', () => els().map((e) => (e.textContent ?? '').trim()).join('\n'));
+  def('eachText', () => els().map((e) => (e.textContent ?? '').trim()));
+  def('html', () => els()[0]?.innerHTML ?? '');
+  def('outerHtml', () => els()[0]?.outerHTML ?? '');
+  def('data', (k: unknown) => els()[0]?.getAttribute(`data-${String(k)}`) ?? '');
   def('select', (sel: unknown) => bridgeDom(q(sel)));
   def('selectFirst', (sel: unknown) => bridgeDom(q(sel)[0]));
-  def('get', (i: unknown) => bridgeDom(els[Number(i)]));
-  def('eq', (i: unknown) => bridgeDom(els[Number(i)]));
-  def('size', () => els.length);
-  def('isEmpty', () => els.length === 0);
-  def('parents', () => bridgeDom(els.map((e) => e.parentElement).filter((e): e is HTMLElement => !!e)));
-  def('next', () => bridgeDom(els.map((e) => e.nextElementSibling).filter((e): e is Element => !!e)));
-  def('prev', () => bridgeDom(els.map((e) => e.previousElementSibling).filter((e): e is Element => !!e)));
-  def('toArray', () => els.map((e) => bridgeDom(e)));
-  def('first', () => bridgeDom(els[0]));
-  def('last', () => bridgeDom(els[els.length - 1]));
-  def('hasClass', (c: unknown) => !!els[0]?.classList.contains(String(c)));
+  def('get', (i: unknown) => bridgeDom(els()[Number(i)]));
+  def('eq', (i: unknown) => bridgeDom(els()[Number(i)]));
+  def('size', () => els().length);
+  def('isEmpty', () => els().length === 0);
+  def('parents', () => bridgeDom(els().map((e) => e.parentElement).filter((e): e is HTMLElement => !!e)));
+  def('next', () => bridgeDom(els().map((e) => e.nextElementSibling).filter((e): e is Element => !!e)));
+  def('prev', () => bridgeDom(els().map((e) => e.previousElementSibling).filter((e): e is Element => !!e)));
+  def('toArray', () => els().map((e) => bridgeDom(e)));
+  def('first', () => bridgeDom(els()[0]));
+  def('last', () => bridgeDom(els()[els().length - 1]));
+  def('hasClass', (c: unknown) => !!els()[0]?.classList.contains(String(c)));
   def('remove', () => {
-    for (const e of els) {
+    for (const e of els()) {
       try {
         const rm = nativeProtoMethod(e, 'remove');
         if (rm) rm.call(e);
@@ -236,27 +253,31 @@ function attachJsoupMethods<T extends Record<string, unknown>>(target: T, els: E
     return target;
   });
   def('removeAttr', (n: unknown) => {
-    for (const e of els) e.removeAttribute(String(n));
+    for (const e of els()) e.removeAttribute(String(n));
     return target;
   });
   def('addClass', (c: unknown) => {
-    for (const e of els) e.classList.add(String(c));
+    for (const e of els()) e.classList.add(String(c));
     return target;
   });
   def('removeClass', (c: unknown) => {
-    for (const e of els) e.classList.remove(String(c));
+    for (const e of els()) e.classList.remove(String(c));
     return target;
   });
   // Legado 语义：String(element) = outerHTML（源脚本 `String(e).includes('xxx')` 过滤依赖）
-  def('toString', () => els[0]?.outerHTML ?? '');
-  def(Symbol.toPrimitive as unknown as string, () => els[0]?.outerHTML ?? '');
+  def('toString', () => els()[0]?.outerHTML ?? '');
+  def(Symbol.toPrimitive as unknown as string, () => els()[0]?.outerHTML ?? '');
   return target;
 }
 
 /** 字符串 + jsoup API 双人格包装（replace/match/split 走 String 原型；toArray/select 走挂载方法） */
 function strWithJsoup(html: string, els?: Element[]): unknown {
-  const elements = els ?? [parseHtml(html).root];
-  const w = attachJsoupMethods(new String(html) as unknown as Record<string, unknown>, elements);
+  // ⚠️ 传 **thunk**（不是数组）：字符串场景下 jsoup 方法常常用不到，
+  //    提前 parseHtml 会每次求值泄漏 ~1MB（见 attachJsoupMethods 的惰性说明）。
+  const w = attachJsoupMethods(
+    new String(html) as unknown as Record<string, unknown>,
+    els ? () => els : () => [parseHtml(html).root],
+  );
   // ⚠️ **字符串人格必须还原**（2026-09-17 实测，三个源同一根因）：
   // `attachJsoupMethods` 里统一写的是**元素语义**（`toString` = `els[0].outerHTML`），
   // 但字符串包装为了提供 jsoup 方法会把这段文本 `parseHtml()` 一遍 →
@@ -405,11 +426,18 @@ export class AnalyzeRule {
   syncGetString(ruleStr: string, isUrl = false): string {
     if (!ruleStr) return '';
     let madeUpActive = false;
-    if (ruleStr.includes('{{') && ruleStr.includes('}}') && !/^\s*\{\{[\w\W]*\}\}\s*$/.test(ruleStr)) {
+    // ⚠️ 复合段（含 {{}}/@get 且会走 pieces 分支）**不在 pre-pass 处理**：那会把 {{}} 提前吃掉，
+    //    导致 splitSourceRule 认不出 Mode.Regex，规则被误当 CSS 选择器（见 hasCompositeSegment 注释）。
+    if (
+      ruleStr.includes('{{') &&
+      ruleStr.includes('}}') &&
+      !/^\s*\{\{[\w\W]*\}\}\s*$/.test(ruleStr) &&
+      !this.hasCompositeSegment(ruleStr)
+    ) {
       const after = resolvePlaceholdersSync(
         ruleStr,
         this.content,
-        this.env.jsEvalSync ?? (() => ''),
+        this.placeEvalSync(this.content),
         (k) => (this.env.variables.get(k) as string | undefined) ?? '',
         (r, v) => jsonGetString(r, asJson(v), this.env),
       );
@@ -452,12 +480,12 @@ export class AnalyzeRule {
       const resolved = resolvePlaceholdersSync(
         seg.rawRule,
         result,
-        this.env.jsEvalSync ?? (() => ''),
+        this.placeEvalSync(result),
         (k) => (this.env.variables.get(k) as string | undefined) ?? '',
       );
       const clean = splitClean(resolved);
       if (seg.mode === 'Js') {
-        const prepared = resolvePlaceholdersSync(clean.rule, result, this.env.jsEvalSync ?? (() => ''), (k) => (this.env.variables.get(k) as string | undefined) ?? '');
+        const prepared = resolvePlaceholdersSync(clean.rule, result, this.placeEvalSync(result), (k) => (this.env.variables.get(k) as string | undefined) ?? '');
         try {
           result = this.syncEval(prepared, this.bindings(result));
         } catch (e) {
@@ -490,6 +518,63 @@ export class AnalyzeRule {
    */
   async runJs(code: string, extra?: Record<string, unknown>): Promise<unknown> {
     return this.env.jsEval(code, { ...this.bindings(this.content), ...(extra ?? {}) });
+  }
+
+  /**
+   * 这条规则是否会落到「复合段」（`pieces`）——即 Legado 的 `Mode.Regex` 段
+   * （含 `{{}}`/`@get:{k}` 且首个占位符在 0 位或前缀不含 `##`；见 `splitSourceRule`）。
+   *
+   * ⚠️ **2026-09-21 修（缺陷类 Q 的第二半）**：pre-pass 一旦把 `{{}}` 提前替换掉，
+   * 后续 `splitSourceRule` 就**再也看不到 `{{}}`** → 复合段消失 → 规则退化成普通 CSS 段。
+   * 而 Legado 的 `mode` 是 **SourceRule 构造时**（替换前）定的，替换后仍保持 `Mode.Regex`
+   * —— `getString` 对 `Mode.Regex` 走 `else -> rule`（**结果就是替换后的文本本身**）。
+   * 实测（📂书文小说）`tocUrl = '{{baseUrl}}##$##d1.html'`：
+   *   · 修前：`{{baseUrl}}` 被抹空 → 退化成 `##$##d1.html` → 结果 = **正文内容 + "d1.html"**；
+   *   · 只修 bindings 后：替换成 `…/77343/##$##d1.html` → 被当 CSS 选择器 → 结果 = `"d1.html"`；
+   *   · 两半都修：复合段自己替换，替换后按 `else -> rule` 取**文本本身** → `…/77343/d1.html` ✓
+   * 所以：**规则会落复合段时，pre-pass 必须让路**（复合段内部已按 makeUpRule 语义替换）。
+   */
+  private hasCompositeSegment(ruleStr: string): boolean {
+    return splitSourceRule(ruleStr, this.isJson).some((s) => s.pieces);
+  }
+
+  /**
+   * `{{expr}}` 占位符的求值器（**带全套 bindings**）——pre-pass（makeUpRule）专用。
+   *
+   * ⚠️ **2026-09-21 修（缺陷类 Q）**：pre-pass 此前直接把**裸求值器** `env.jsEval` 交给
+   * `resolvePlaceholders`，而裸求值器只有 `variables`，没有 `bindings()` 里那些名字
+   * （`baseUrl` / `book` / `chapter` / `source` / `title` / `$` / `result` / `page` / `key` …）。
+   * JS 里这些名字求值为 `undefined` → `resolvePlaceholders` 对 `v == null` 的处理是
+   * **替换成空串**（`if (v == null) out += ''`）→ 占位符被**静默抹掉**。
+   *
+   * 实测（📂书文小说）：`ruleBookInfo.tocUrl = '{{baseUrl}}##$##d1.html'` 的 `{{baseUrl}}` 被抹成空，
+   * 规则退化为 `'##$##d1.html'` → 求值结果成了**正文内容 + "d1.html"** → 目录请求打到非章节页
+   * → 源脚本解密失败 → 正文 0 段。语料该形态共 **82 处**（`book` 30 · `baseUrl` 24 · `source` 10 ·
+   * `result` 8 · `chapter` 7 · `title` 2 · `page` 1，涉及 14+ 源，如 `{{book.name}}`、`{{title}}`、
+   * `{{baseUrl.match(/(\d+)/)[1]}}`）。
+   *
+   * Legado 的 `makeUpRule` 走 `evalJS(expr, result)`（同一条 JS 上下文，bindings 齐全），故此处必须一致。
+   */
+  private placeEval(running: unknown): (code: string, extra: Record<string, unknown>) => unknown {
+    return (code, extra) => this.env.jsEval(code, { ...this.bindings(running), ...extra });
+  }
+
+  /**
+   * `placeEval` 的同步变体。
+   *
+   * ⚠️ 同步求值器**不可用时抛错**（`resolvePlaceholdersSync` 会捕获并**保留原文**），
+   * 而不是像旧代码那样 `?? (() => '')` —— 后者会把所有 `{{}}` 静默抹成空串，
+   * 正是缺陷类 Q 的最恶劣形态（无报错、值全丢）。
+   */
+  private placeEvalSync(running: unknown): (code: string, extra: Record<string, unknown>) => unknown {
+    const fn = this.env.jsEvalSync;
+    // ⚠️ 抛错必须发生在**被调用时**，不能在这里直接 `throw` —— 本函数是作为**实参**传给
+    //    `resolvePlaceholdersSync` 的（`resolvePlaceholdersSync(..., this.placeEvalSync(result), ...)`），
+    //    直接抛会逃出它的 try/catch，把「保留原文」变成「整条规则抛错」。
+    return (code, extra) => {
+      if (!fn) throw new Error('同步求值器不可用 —— 占位符保留原文（不静默抹空）');
+      return fn(code, { ...this.bindings(running), ...extra });
+    };
   }
 
   /** URL 绝对化：空值不绝对化（否则 resolveUrl(基址,'') 会把空属性变成站点根——Legado 直接过滤空项） */
@@ -547,12 +632,12 @@ export class AnalyzeRule {
       const resolved = resolvePlaceholdersSync(
         seg.rawRule,
         result,
-        this.env.jsEvalSync ?? (() => ''),
+        this.placeEvalSync(result),
         (k) => (this.env.variables.get(k) as string | undefined) ?? '',
       );
       const clean = splitClean(resolved);
       if (seg.mode === 'Js') {
-        const prepared = resolvePlaceholdersSync(clean.rule, result, this.env.jsEvalSync ?? (() => ''), (k) => (this.env.variables.get(k) as string | undefined) ?? '');
+        const prepared = resolvePlaceholdersSync(clean.rule, result, this.placeEvalSync(result), (k) => (this.env.variables.get(k) as string | undefined) ?? '');
         result = this.syncEval(prepared, this.bindings(result));
       } else if (seg.mode === 'Regex') {
         const res = asString(result);
@@ -590,11 +675,17 @@ export class AnalyzeRule {
     // makeUpRule（对齐 Legado）：非整段 JS 规则中的 {{...}} 内嵌规则先按当前内容求值替换。
     // 整段 {{js}} 是 JS 执行本身，交给下方 Js 段处理，不在此预解析。
     let madeUp = false;
-    if (ruleStr.includes('{{') && ruleStr.includes('}}') && !/^\s*\{\{[\w\W]*\}\}\s*$/.test(ruleStr)) {
+    // 同 sync：复合段让路（见 hasCompositeSegment 注释）
+    if (
+      ruleStr.includes('{{') &&
+      ruleStr.includes('}}') &&
+      !/^\s*\{\{[\w\W]*\}\}\s*$/.test(ruleStr) &&
+      !this.hasCompositeSegment(ruleStr)
+    ) {
       const after = await resolvePlaceholders(
         ruleStr,
         this.content,
-        this.env.jsEval,
+        this.placeEval(this.content),
         (k) => (this.env.variables.get(k) as string | undefined) ?? '',
         (r, v) => jsonGetString(r, asJson(v), this.env),
       );
@@ -645,14 +736,14 @@ export class AnalyzeRule {
       const resolved = await resolvePlaceholders(
         seg.rawRule,
         result,
-        this.env.jsEval,
+        this.placeEval(result),
         (k) => (this.env.variables.get(k) as string | undefined) ?? '',
       );
       const clean = splitClean(resolved);
 
       if (seg.mode === 'Js') {
         // 对齐 Legado makeUpRule：<js> 段内的 {{}}/@get 先按当前内容替换进脚本文本，再整段执行
-        const prepared = await resolvePlaceholders(clean.rule, result, this.env.jsEval, (k) => (this.env.variables.get(k) as string | undefined) ?? '');
+        const prepared = await resolvePlaceholders(clean.rule, result, this.placeEval(result), (k) => (this.env.variables.get(k) as string | undefined) ?? '');
         try {
           result = await this.env.jsEval(prepared, this.bindings(result));
         } catch (e) {
@@ -733,13 +824,13 @@ export class AnalyzeRule {
       const resolved = await resolvePlaceholders(
         seg.rawRule,
         result,
-        this.env.jsEval,
+        this.placeEval(result),
         (k) => (this.env.variables.get(k) as string | undefined) ?? '',
       );
       const clean = splitClean(resolved);
 
       if (seg.mode === 'Js') {
-        const prepared = await resolvePlaceholders(clean.rule, result, this.env.jsEval, (k) => (this.env.variables.get(k) as string | undefined) ?? '');
+        const prepared = await resolvePlaceholders(clean.rule, result, this.placeEval(result), (k) => (this.env.variables.get(k) as string | undefined) ?? '');
         try {
           result = await this.env.jsEval(prepared, this.bindings(result));
         } catch (e) {
@@ -788,9 +879,12 @@ export class AnalyzeRule {
   }
 
   private bindings(running: unknown): Record<string, unknown> {
+    // `$` 与 `result` 在 Legado 里是**同一个值**（AnalyzeRule 的绑定面只放一次），
+    // 此前桥接两次 —— 字符串场景下就是两次 parseHtml（每次 ~1MB，见缺陷类 R）。
+    const bridged = bridgeDom(running);
     return {
-      $: bridgeDom(running),
-      result: bridgeDom(running),
+      $: bridged,
+      result: bridged,
       baseUrl: this.baseUrl,
       src: bridgeDom(this.content),
       // Legado 里 book/chapter/rssArticle 是实体对象；源脚本常读 book.xxx / chapter.title。

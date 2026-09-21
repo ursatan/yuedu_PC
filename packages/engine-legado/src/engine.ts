@@ -1928,7 +1928,14 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       // Legado：tocUrl 按**规则链**求值（BookInfo.kt: analyzeRule.getString(tocUrl, isUrl=true)）——
       // 支持 css@attr##正则##替换、$.jsonpath、@js/<js>；仅当整串就是 URL/模板时走模板路径
       let tocUrlResolved = tocUrlRule;
-      if (tocUrlRule && tocUrlRule !== 'null' && !/^(https?:\/\/|\/|\{\{)/.test(tocUrlRule)) {
+      // ⚠️ **2026-09-21 修（缺陷类 Q 的引擎侧一半）**：旧守卫「以 `{{` 起头就跳过规则链」把
+      // `{{baseUrl}}##$##d1.html` 这类**以占位符起头、但带 `##` 替换段**的规则误判成「纯 URL 模板」，
+      // 于是整串（含 `##`）被当 URL 去请求 → 目录页 404/拿到详情页 → 章节 URL 脏 → 正文解密失败。
+      // 判据修正：**含 `##` 一律按规则链求值**（纯 URL 模板不会带 `##`）。
+      // 语料同族 9 处：📂书文小说 `{{baseUrl}}##$##d1.html` · ⚡📂第九中文网 `##$##1_desc.html` ·
+      // ⚡📂清风小说网 `##$##1/desc.html` · ⚡📂笔趣阁 `##/$##_1/` · ⚡📂心动小说 `##(.*?)www(.*)##$1m$2` …
+      const tocUrlIsRuleText = tocUrlRule.includes('##') || !/^(https?:\/\/|\/|\{\{)/.test(tocUrlRule);
+      if (tocUrlRule && tocUrlRule !== 'null' && tocUrlIsRuleText) {
         try {
           tocUrlResolved = (await ar.getString(tocUrlRule, false)).trim();
           tocUrlResolved = tocUrlResolved ? (resolveUrl(resp.url, tocUrlResolved) ?? tocUrlResolved) : '';
