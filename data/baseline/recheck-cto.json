@@ -1,0 +1,391 @@
+{
+ "base": "http://127.0.0.1:3000",
+ "date": "recheck-cto",
+ "total": 21,
+ "concurrency": 3,
+ "elapsedMs": 57535,
+ "sources": [
+  {
+   "id": "http___101.35.133.34_5000",
+   "name": "🍅 番茄小说聚合API",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10492,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10492
+  },
+  {
+   "id": "https___ao3mirror.com",
+   "name": "📂AO3镜像网站",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10625,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10625
+  },
+  {
+   "id": "https___api.asmr-200.com",
+   "name": "🌍🔊🔞asmr",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10628,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10628
+  },
+  {
+   "id": "https___b.sis.la",
+   "name": "🔞SiS文學網简体",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10633,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10633
+  },
+  {
+   "id": "https___blog.xbookcn.net",
+   "name": "中文成人文学网-短篇(简体)",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 10251,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 10251
+  },
+  {
+   "id": "https___fq.taijiwang.top",
+   "name": "🍅 番茄小说聚合API",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 1867
+   },
+   "detail": {
+    "ok": true,
+    "n": 4253,
+    "ms": 20371,
+    "title": "太古剑尊"
+   },
+   "toc": {
+    "ok": true,
+    "n": 4253
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "media": false
+   },
+   "totalMs": 22241
+  },
+  {
+   "id": "https___hddj.tv",
+   "name": "🎬🔞黄豆短剧",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 19250,
+    "err": "NETWORK@request:连接超时"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 19250
+  },
+  {
+   "id": "https___m.aikanxs.cc_",
+   "name": "📂爱看小说网",
+   "search": {
+    "ok": true,
+    "n": 110,
+    "ms": 1210
+   },
+   "detail": {
+    "ok": true,
+    "n": 82,
+    "ms": 3352,
+    "title": "你好，大贤良师了解一下"
+   },
+   "toc": {
+    "ok": true,
+    "n": 82
+   },
+   "content": {
+    "ok": true,
+    "n": 45,
+    "ms": 695,
+    "media": false
+   },
+   "totalMs": 5257
+  },
+  {
+   "id": "https___m.blxsw.cc___",
+   "name": "🔞耽美小说#",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 2494
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 608,
+    "title": "解剑拜仇 穿成剑尊的剑灵后，我一身反骨 [剑三]策师傅今天复国了吗 赔剑 （剑三…"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 3102
+  },
+  {
+   "id": "https___m.ethxs.com",
+   "name": "📂以太小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5339
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5339
+  },
+  {
+   "id": "https___m.g-mh.org_",
+   "name": "🎨G站漫画",
+   "search": {
+    "ok": true,
+    "n": 30,
+    "ms": 2080
+   },
+   "detail": {
+    "ok": true,
+    "n": 191,
+    "ms": 3232,
+    "title": "万界守门人 連載中"
+   },
+   "toc": {
+    "ok": true,
+    "n": 191
+   },
+   "content": {
+    "ok": true,
+    "n": 45,
+    "ms": 382,
+    "media": false
+   },
+   "totalMs": 5694
+  },
+  {
+   "id": "https___m.ganggou.net_",
+   "name": "📂刚够小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 944
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 944
+  },
+  {
+   "id": "https___m.kanman.com",
+   "name": "🎨看漫画",
+   "search": {
+    "ok": true,
+    "n": 6,
+    "ms": 294
+   },
+   "detail": {
+    "ok": true,
+    "n": 14,
+    "ms": 1250,
+    "title": "灵剑尊"
+   },
+   "toc": {
+    "ok": true,
+    "n": 14
+   },
+   "content": {
+    "ok": true,
+    "n": 11,
+    "ms": 287,
+    "media": false
+   },
+   "totalMs": 1831
+  },
+  {
+   "id": "https___m.kepub.net",
+   "name": "🏷可阅文学",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 354
+   },
+   "detail": {
+    "ok": true,
+    "n": 1569,
+    "ms": 6930,
+    "title": "鲁迅书信集"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1569
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 19,
+    "media": false
+   },
+   "totalMs": 7303
+  },
+  {
+   "id": "https___m.ku1373.cc",
+   "name": "📷🔞美女图片网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 7329
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 7329
+  },
+  {
+   "id": "https___m.kuaikanmanhua.com_",
+   "name": "🎨快看漫画",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 154
+   },
+   "detail": {
+    "ok": false,
+    "n": 0,
+    "ms": 219,
+    "title": "",
+    "err": "RULE_PARSE:NULL_DEREF"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 373
+  },
+  {
+   "id": "https___m.laimanhua.org_",
+   "name": "🎨来漫画",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3446
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3446
+  },
+  {
+   "id": "https___m.libahao2.com",
+   "name": "⚡📂篱笆文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 567,
+    "hint": "站点返回：暂停搜索功能!"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 567
+  },
+  {
+   "id": "https___m.liehuozw.com",
+   "name": "🔞烈火中文",
+   "search": {
+    "ok": true,
+    "n": 524,
+    "ms": 1731
+   },
+   "detail": {
+    "ok": true,
+    "n": 18,
+    "ms": 795,
+    "title": "被清冷剑尊灌满后小司命跑了又跑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 18
+   },
+   "content": {
+    "ok": true,
+    "n": 90,
+    "ms": 2815,
+    "media": false
+   },
+   "totalMs": 5341
+  },
+  {
+   "id": "https___m.lrts.me_",
+   "name": "🔊懒人听书",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 366
+   },
+   "detail": {
+    "ok": true,
+    "n": 966,
+    "ms": 4955,
+    "title": "御兽之王|2024新晋白金作家轻泉流响|起点霸榜|快节奏爽文"
+   },
+   "toc": {
+    "ok": true,
+    "n": 966
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 96,
+    "media": true
+   },
+   "totalMs": 5417
+  },
+  {
+   "id": "https___m.lulushuwu.com",
+   "name": "📂露露书屋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2775
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2775
+  }
+ ]
+}

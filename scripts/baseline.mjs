@@ -256,4 +256,31 @@ for (const r of results) {
 console.log('\n===== 错误类别 Top 20 =====');
 [...errs.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20).forEach(([e, n]) => console.log(`  ${String(n).padStart(3)}  ${e}`));
 console.log(`\n基线已写入 ${file}（${Math.round(out.elapsedMs / 1000)}s）`);
+
+// ── 真实占用与错误分类（缺陷类T 的"事后可复核"）──────────────────────────────────
+// 为什么必读：post8 曾出现「209 个主机同时报 10s 连接超时」而当时没有分类计数，
+// 只能事后翻 JSON 统计。现在跑完自动拉 `/api/diag`，一眼看到「峰值在飞 / 累计字节 /
+// 重试 / 连接超时数 / DNS 失败数 / 阻塞点」—— 判"本机侧还是站点侧"不需要再猜。
+try {
+  const diag = await (await fetch(`${BASE}/api/diag`)).json();
+  const nt = diag.net ?? {};
+  console.log('\n===== 服务端网络占用与错误分类（run 期间累计）=====');
+  console.log(
+    `  峰值在飞 ${nt.peakInFlight}（上限 ${diag.guard?.maxConcurrent}）· 尝试 ${nt.requests} 次 · ` +
+      `重试 ${nt.retries}（恢复 ${nt.retryRecovered}）· 流量 ${((nt.bytes ?? 0) / 1048576).toFixed(1)}MB · ` +
+      `截断 ${nt.truncated} · 限速等待 ${((nt.throttledMs ?? 0) / 1000).toFixed(1)}s`,
+  );
+  console.log(
+    `  失败分类：连接超时 ${nt.errConnectTimeout ?? 0} · DNS ${nt.errDns ?? 0} · 连接重置 ${nt.errReset ?? 0} · ` +
+      `整体超时 ${nt.errTimeout ?? 0} · 其它 ${nt.errOther ?? 0}`,
+  );
+  if (diag.env?.proxyMismatch) {
+    console.log(
+      '  ⚠️ 本机有代理环境变量但 Node 的 fetch 不走它（直连）——「curl 能通」不能证明「引擎能通」，' +
+        '判可达性时务必对齐代理由：' + JSON.stringify(diag.env.proxyEnv),
+    );
+  }
+} catch (e) {
+  console.log(`（读 /api/diag 失败，跳过占用统计：${e instanceof Error ? e.message : e}）`);
+}
 console.log('对比回归：node scripts/baseline.mjs --diff data/baseline/<旧>.json');

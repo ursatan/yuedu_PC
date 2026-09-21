@@ -55,6 +55,7 @@ import {
   emptyBookGroup,
   netGuardConfig,
   netStats,
+  netEnvFacts,
   resetNetStats,
   blockCounters,
   formatBlocks,
@@ -727,6 +728,9 @@ app.get('/api/diag', async (req) => {
   if (reset === '1') resetNetStats();
   return {
     guard: netGuardConfig(),
+    // 本机网络环境事实：**有代理 env 但 Node 的 fetch 不读它**（`proxyMismatch`）——
+    // post8 归因时正是这里最容易误判（curl 通 ≠ 引擎通），所以显式暴露。
+    env: netEnvFacts(),
     net: { ...netStats },
     blocks: blockCounters(),
     blocksText: formatBlocks(),

@@ -6,7 +6,7 @@
  * 二进制响应（responseType: 'arraybuffer'）。
  *
  * ── 网络护栏（缺陷类T，2026-09-21 新增）─────────────────────────────────────────────
- * **背景（用户实测报告）**：跑全量基线时「占满全部网络带宽 → 同局域网其它设备卡死无法上网」，
+ * **背景（用户实测报告）**：跑全量基线时「占满全部网络资源 → 同局域网其它设备卡死无法上网」，
  * 且伴随服务端 60s 超时暴增。取证后确认三条独立成因：
  *   ① 此前是**裸 `fetch()`**：没有 Agent、没有连接上限、没有并发上限 —— undici 默认对单 origin
  *      的连接数不设上限，一次扇出就能开上百个 socket → **路由器 NAT/连接表被打满**，
@@ -24,10 +24,28 @@
  *   | `YUEDU_NET_LINK_MBPS` | 100 | 用户线路带宽（Mbps）；护栏取 **30%** |
  *   | `YUEDU_NET_MAX_BPS` | — | 直接指定字节/秒上限，覆盖上面那条 |
  *   | `YUEDU_NET_MAX_BODY_MB` | 8 | 单个响应体上限（超过则截断 + 留痕） |
+ *   | `YUEDU_NET_RETRY` | 1 | **幂等请求**（GET/HEAD 无 body）在**连接阶段瞬时失败**时的重试次数 |
  *
  * 为什么默认按「线路 100Mbps 的 30%」而不是写死字节数：用户要求「不超过 30%」，
  * 而"30% 的绝对带宽"取决于用户线路（100M/500M/1000M 差 10 倍）。所以给两个旋钮：
  * 有线路参数就设 `YUEDU_NET_LINK_MBPS`，没有就直接设 `YUEDU_NET_MAX_BPS`。
+ *
+ * ── post8 大规模「连接超时」归因（2026-09-21 第二轮，护栏的补强）────────────────────
+ * 现象：全量基线里 **209 个源（跨 209 个不同主机）全部在 10.1–10.6s 失败于 `连接超时`**，
+ * 而 post7 同一批源正常。指纹非常明确 —— `10s` 正是 undici 的 `connectTimeout` 默认值，
+ * 且不同主机"同时"连不上 ⇒ **本机侧**，不是 209 个站点同时坏（用户同时观察到整局域网冻结，同因）。
+ * 取证：
+ *   · DNS 负载探针（`tmp/probe-dns-load.mjs`）：200 并发下 p95 仅 **509ms**、6.5% 失败，
+ *     降到 6 并发立刻恢复（p50 15ms）⇒ **DNS 只是次要放大器，不是 10s 级主因**；
+ *   · 本机存在 `http_proxy=127.0.0.1:62931`（curl 会走它，Node 的 `fetch` **不读代理环境变量**
+ *     → 直连），且部分域名 DNS 被污染（`hddj.tv` 解析到 Facebook 的 IP）；这些站点**经代理也是 502**，
+ *     属真不可达，但与"209 主机同时 10s 超时"不是一类；
+ *   · 护栏生效后同批真回归样本（post7 通过 → post8b 连接超时，135 个里抽 20 个）：
+ *     **0/24 → 22/24 通过**（`data/baseline/recheck-cto2.json`）。
+ * 结论：主因是**自身并发把本机连接能力（NAT/端口表）打满**；无界扇出让它一旦越线就整轮越线。
+ * 加固：① 护栏把 socket 数封顶（结构上不可能再打满）；② **幂等请求连接阶段自动重试一次**
+ * （把瞬时 10s 超时变成可恢复）；③ `netStats` 增加**错误分类计数**，`/api/diag` 一眼可判；
+ * ④ 暴露"本机有代理 env 但 Node 不读"这一环境事实，避免再把它误判成站点侧。
  */
 
 import type { HttpClient, HttpRequestOptions, HttpResponse } from '../contract/engine';
@@ -66,11 +84,33 @@ const NET_ERROR_REASONS: Record<string, string> = {
   ECONNABORTED: '连接被中止',
 };
 
+/**
+ * 可读原因后面的**可操作提示**（只在最需要的几类上加，避免文案噪音）。
+ *
+ * 重点是「连接超时」：它的公认可读解释是"站点慢"，但 post8 实测里它的主导成因是**本机侧**
+ * （连接能力被打满 / 需要走代理而 Node 不走 / DNS 被污染），不加提示就会反复误判成站点问题。
+ */
+const NET_ERROR_HINTS: Record<string, string> = {
+  UND_ERR_CONNECT_TIMEOUT:
+    '本机未在 10s 内建立连接（常见成因：本机连接数被占满、DNS 被污染、或该站需走代理而 Node 的 fetch 不读系统代理）',
+  ETIMEDOUT: '本机未在 10s 内建立连接（常见成因：本机连接数被占满、DNS 被污染、或该站需走代理而 Node 的 fetch 不读系统代理）',
+  EAI_AGAIN: 'DNS 服务器暂时不可用，稍后重试即可（多为本机/路由器 DNS 被自身请求量压住）',
+  ENOTFOUND: '域名解析不出地址（域名失效，或本机 DNS 被污染/被拦截）',
+};
+
+/** 取出底层错误码（fetch 会把真实 code 放在 `cause.code`） */
+function netErrCode(e: unknown): string {
+  const err = e as { cause?: { code?: string }; code?: string } | null;
+  return err?.cause?.code ?? err?.code ?? '';
+}
+
 /** 把 fetch 抛出的错误转成一行可读原因（保留原始 code 便于再分类） */
 export function describeNetworkError(e: unknown, timeoutMs?: number): string {
   const err = e as Error & { cause?: { code?: string; message?: string }; code?: string };
   const code = err?.cause?.code ?? err?.code ?? '';
-  if (code && NET_ERROR_REASONS[code]) return NET_ERROR_REASONS[code] as string;
+  const hint = code ? NET_ERROR_HINTS[code] : undefined;
+  const withHint = (reason: string): string => (hint ? `${reason}（${hint}）` : reason);
+  if (code && NET_ERROR_REASONS[code]) return withHint(NET_ERROR_REASONS[code] as string);
   const msg = String(err?.cause?.message ?? err?.message ?? e);
   if (/abort/i.test(err?.name ?? '') || /aborted/i.test(msg)) {
     return timeoutMs ? `请求超时（>${timeoutMs}ms）` : '请求被中断/超时';
@@ -87,7 +127,7 @@ function envInt(name: string, def: number): number {
   const raw = process.env[name];
   if (raw == null || raw === '') return def;
   const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : def;
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : def;
 }
 
 export interface NetGuardConfig {
@@ -99,6 +139,8 @@ export interface NetGuardConfig {
   maxBytesPerSec: number;
   /** 单响应体上限（字节）；超过则截断并留痕 */
   maxBodyBytes: number;
+  /** 幂等请求在连接阶段瞬时失败时的重试次数 */
+  maxRetries: number;
 }
 
 /** 护栏配置（可在运行时被 `configureNetGuard` 覆盖；测试与内嵌实例用它） */
@@ -107,12 +149,13 @@ let guardConfig: NetGuardConfig | null = null;
 /** 组装默认护栏：线路 100Mbps 的 **30%**（用户要求），可用环境变量调整 */
 export function defaultNetGuardConfig(): NetGuardConfig {
   const linkMbps = envInt('YUEDU_NET_LINK_MBPS', 100);
-  const thirtyPercentBps = Math.max(16 * 1024, Math.floor((linkMbps * 1_000_000) / 8 * 0.3));
+  const thirtyPercentBps = Math.max(16 * 1024, Math.floor(((linkMbps * 1_000_000) / 8) * 0.3));
   return {
     maxConcurrent: envInt('YUEDU_NET_MAX_CONCURRENT', 6),
     maxPerHost: envInt('YUEDU_NET_MAX_PER_HOST', 2),
     maxBytesPerSec: envInt('YUEDU_NET_MAX_BPS', thirtyPercentBps),
     maxBodyBytes: envInt('YUEDU_NET_MAX_BODY_MB', 8) * 1024 * 1024,
+    maxRetries: envInt('YUEDU_NET_RETRY', 1),
   };
 }
 
@@ -126,6 +169,32 @@ export function netGuardConfig(): NetGuardConfig {
 export function configureNetGuard(cfg: Partial<NetGuardConfig> | null): NetGuardConfig {
   guardConfig = cfg === null ? defaultNetGuardConfig() : { ...netGuardConfig(), ...cfg };
   return guardConfig;
+}
+
+/**
+ * 本机**网络环境事实**（诊断用，`/api/diag` 会带上它）。
+ *
+ * 为什么需要：本机 `http_proxy/https_proxy` 指向一个本地代理（curl 走它），而
+ * **Node 的 `fetch` 不读这些环境变量**（Node 22 没有 `--use-env-proxy`）—— 于是"curl 通"
+ * 完全不能证明"引擎通"（反之亦然）。post8 归因时我用 curl 成功得出过"网络没问题"的结论，
+ * 这个推论在**代理不一致**的前提下是不成立的 —— 把它显式暴露出来，避免后人重犯。
+ */
+export function netEnvFacts(env: Record<string, string | undefined> = process.env): {
+  /** 本机代理环境变量（`http_proxy`/`https_proxy`/`no_proxy`），未设置则为空 */
+  proxyEnv: Record<string, string>;
+  /** Node 的 fetch 是否会被配置为走该代理（当前实现：否，见上） */
+  fetchUsesProxy: boolean;
+  /** 是否处于"有代理但不走"的易误判状态 */
+  proxyMismatch: boolean;
+} {
+  const keys = ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'no_proxy', 'NO_PROXY'];
+  const proxyEnv: Record<string, string> = {};
+  for (const k of keys) {
+    const v = env[k];
+    if (v) proxyEnv[k] = v.replace(/\/\/[^@/]*@/, '//***@'); // 去掉可能的账号密码
+  }
+  const hasProxy = Boolean(proxyEnv['http_proxy'] ?? proxyEnv['HTTP_PROXY'] ?? proxyEnv['https_proxy'] ?? proxyEnv['HTTPS_PROXY']);
+  return { proxyEnv, fetchUsesProxy: false, proxyMismatch: hasProxy };
 }
 
 /**
@@ -215,14 +284,34 @@ function capacityOf(rate: number): number {
 }
 const bucket = new TokenBucket();
 
-/** 网络护栏统计（诊断/测试用；`scripts/dbg-net.mjs` 与回归测试都读它） */
+/**
+ * 网络护栏统计（诊断/测试用；`/api/diag`、`scripts/baseline.mjs` 与回归测试都读它）。
+ *
+ * `err*` 四个计数器是 **post8 归因的直接产物**：那轮 209 个主机全报 `连接超时`，
+ * 但当时没有任何分类计数，只能靠事后翻 JSON 统计。现在跑完一轮 `/api/diag` 就能一眼判：
+ * 如果 `errConnectTimeout` 成规模，先怀疑**本机连接能力/环境**，而不是站点。
+ */
 export const netStats = {
+  /** 实际发出的 HTTP 尝试次数（含重试） */
   requests: 0,
   peakInFlight: 0,
   inFlight: 0,
   bytes: 0,
   truncated: 0,
   throttledMs: 0,
+  /** 连接阶段瞬时失败后的重试次数 */
+  retries: 0,
+  /** 重试后最终成功的次数 */
+  retryRecovered: 0,
+  /** 最终失败于「10s 内没建立连接」（本机侧或站点侧都可能，需结合计数面判） */
+  errConnectTimeout: 0,
+  /** 最终失败于 DNS 解析 */
+  errDns: 0,
+  /** 最终失败于连接被重置/中断 */
+  errReset: 0,
+  /** 最终失败于整体超时（我们自己的 AbortController） */
+  errTimeout: 0,
+  errOther: 0,
 };
 export function resetNetStats(): void {
   netStats.requests = 0;
@@ -231,7 +320,34 @@ export function resetNetStats(): void {
   netStats.bytes = 0;
   netStats.truncated = 0;
   netStats.throttledMs = 0;
+  netStats.retries = 0;
+  netStats.retryRecovered = 0;
+  netStats.errConnectTimeout = 0;
+  netStats.errDns = 0;
+  netStats.errReset = 0;
+  netStats.errTimeout = 0;
+  netStats.errOther = 0;
 }
+
+/** 把最终失败按错误码归类计数（供事后一眼判"哪一类"） */
+function bumpErrCounter(code: string, aborted: boolean): void {
+  if (aborted) {
+    netStats.errTimeout++;
+    return;
+  }
+  if (code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'ETIMEDOUT') netStats.errConnectTimeout++;
+  else if (code === 'ENOTFOUND' || code === 'ENOENT' || code === 'EAI_AGAIN') netStats.errDns++;
+  else if (code === 'ECONNRESET' || code === 'UND_ERR_SOCKET' || code === 'ECONNABORTED') netStats.errReset++;
+  else netStats.errOther++;
+}
+
+/**
+ * 可重试的错误码 —— 只收**连接阶段**的瞬时故障。
+ *
+ * 刻意**不含**：`ENOTFOUND`（域名真的不存在，重试无意义）、TLS 证书类（确定性失败）、
+ * `ECONNREFUSED`（端口没开，重试只会白等）、以及我们自己的 abort（时间预算已耗尽）。
+ */
+const RETRYABLE_NET_CODES = new Set(['UND_ERR_CONNECT_TIMEOUT', 'ETIMEDOUT', 'ECONNRESET', 'UND_ERR_SOCKET', 'EAI_AGAIN']);
 
 function warnOnce(key: string, msg: string): void {
   const seen = (warnOnce as unknown as { seen?: Set<string> }).seen ?? ((warnOnce as unknown as { seen?: Set<string> }).seen = new Set<string>());
@@ -297,6 +413,65 @@ async function readBodyLimited(res: Response, maxBodyBytes: number, url: string)
   return { buf: out, truncated };
 }
 
+/** 单次 HTTP 尝试（不含闸门与重试） */
+async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSignal): Promise<HttpResponse> {
+  const cfg = netGuardConfig();
+  const res = await fetch(url, {
+    method: opts.method ?? 'GET',
+    headers: opts.headers,
+    body: opts.body as BodyInit | undefined,
+    redirect: 'follow',
+    signal,
+  });
+
+  const headers: Record<string, string> = {};
+  res.headers.forEach((v, k) => {
+    headers[k] = v;
+  });
+  // Set-Cookie 可能有多条（forEach 会按规范逗号合并，而 Expires 里也有逗号）——
+  // 用 getSetCookie() 取原始多值，换行分隔供 cookie jar 逐条解析
+  const setCookies = (res.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.();
+  if (setCookies?.length) headers['set-cookie'] = setCookies.join('\n');
+
+  const finalUrl = res.url || url;
+  // 体积上限：`arraybuffer`（媒体/二进制）场景给足 4 倍（但要**显式** opt-in），文本类用默认
+  const maxBody = opts.maxBodyBytes ?? (opts.responseType === 'arraybuffer' ? cfg.maxBodyBytes * 4 : cfg.maxBodyBytes);
+  const { buf, truncated } = await readBodyLimited(res, maxBody, finalUrl);
+
+  if (opts.responseType === 'arraybuffer') {
+    // `out` 是**恰好 total 字节**的新分配缓冲（无多余容量），可直接取底層 ArrayBuffer
+    return {
+      status: res.status,
+      headers,
+      body: buf.buffer as ArrayBuffer,
+      url: finalUrl,
+      ...(truncated ? { truncated: true } : {}),
+    };
+  }
+
+  let bodyText: string;
+  if (opts.charset && !/utf-?8/i.test(opts.charset)) {
+    bodyText = new TextDecoder(opts.charset).decode(buf);
+  } else {
+    // 字符集自动检测（对齐浏览器/Legado okhttp 语义）：
+    //   ① Content-Type charset → ② 页面 <meta charset>/<meta http-equiv> 嗅探 → ③ UTF-8
+    // 大量中文老站（GBK/GB2312）Content-Type 不带 charset，只在本页 meta 里声明——
+    // 不做检测会整页乱码（选择器/CSS 全失效）。
+    const ctCharset = /charset=["']?([\w-]+)/i.exec(headers['content-type'] ?? '')?.[1];
+    let cs = opts.charset ?? ctCharset;
+    if (!cs) {
+      const head = new TextDecoder('latin1').decode(buf.slice(0, 2048));
+      cs = /<meta[^>]+charset=["']?([\w-]+)/i.exec(head)?.[1] ?? /charset=([\w-]+)/i.exec(head)?.[1];
+    }
+    try {
+      bodyText = new TextDecoder(cs ?? 'utf-8').decode(buf);
+    } catch {
+      bodyText = new TextDecoder('utf-8').decode(buf);
+    }
+  }
+  return { status: res.status, headers, body: bodyText, url: finalUrl, ...(truncated ? { truncated: true } : {}) };
+}
+
 export function createHttpClient(_defaultHeaders: Record<string, string> = {}): HttpClient {
   return {
     async request(url: string, opts: HttpRequestOptions = {}): Promise<HttpResponse> {
@@ -313,7 +488,6 @@ export function createHttpClient(_defaultHeaders: Record<string, string> = {}): 
       // 两级闸门：先全局（socket 上限），再单主机（不打单站）——顺序固定避免死锁
       await globalSem.acquire();
       netStats.inFlight++;
-      netStats.requests++;
       netStats.peakInFlight = Math.max(netStats.peakInFlight, netStats.inFlight);
       try {
         await hostGate.acquire();
@@ -323,69 +497,43 @@ export function createHttpClient(_defaultHeaders: Record<string, string> = {}): 
         throw e;
       }
       try {
-        const res = await fetch(url, {
-          method: opts.method ?? 'GET',
-          headers: opts.headers,
-          body: opts.body as BodyInit | undefined,
-          redirect: 'follow',
-          signal: controller.signal,
-        });
-
-        const headers: Record<string, string> = {};
-        res.headers.forEach((v, k) => {
-          headers[k] = v;
-        });
-        // Set-Cookie 可能有多条（forEach 会按规范逗号合并，而 Expires 里也有逗号）——
-        // 用 getSetCookie() 取原始多值，换行分隔供 cookie jar 逐条解析
-        const setCookies = (res.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.();
-        if (setCookies?.length) headers['set-cookie'] = setCookies.join('\n');
-
-        const finalUrl = res.url || url;
-        // 体积上限：`arraybuffer`（媒体/二进制）场景给足 4 倍（但要**显式** opt-in），文本类用默认
-        const maxBody = opts.maxBodyBytes ?? (opts.responseType === 'arraybuffer' ? cfg.maxBodyBytes * 4 : cfg.maxBodyBytes);
-        const { buf, truncated } = await readBodyLimited(res, maxBody, finalUrl);
-
-        if (opts.responseType === 'arraybuffer') {
-          // `out` 是**恰好 total 字节**的新分配缓冲（无多余容量），可直接取底層 ArrayBuffer
-          return {
-            status: res.status,
-            headers,
-            body: buf.buffer as ArrayBuffer,
-            url: finalUrl,
-            ...(truncated ? { truncated: true } : {}),
-          };
-        }
-
-        let bodyText: string;
-        if (opts.charset && !/utf-?8/i.test(opts.charset)) {
-          bodyText = new TextDecoder(opts.charset).decode(buf);
-        } else {
-          // 字符集自动检测（对齐浏览器/Legado okhttp 语义）：
-          //   ① Content-Type charset → ② 页面 <meta charset>/<meta http-equiv> 嗅探 → ③ UTF-8
-          // 大量中文老站（GBK/GB2312）Content-Type 不带 charset，只在本页 meta 里声明——
-          // 不做检测会整页乱码（选择器/CSS 全失效）。
-          const ctCharset = /charset=["']?([\w-]+)/i.exec(headers['content-type'] ?? '')?.[1];
-          let cs = opts.charset ?? ctCharset;
-          if (!cs) {
-            const head = new TextDecoder('latin1').decode(buf.slice(0, 2048));
-            cs =
-              /<meta[^>]+charset=["']?([\w-]+)/i.exec(head)?.[1] ??
-              /charset=([\w-]+)/i.exec(head)?.[1];
-          }
+        // ── 幂等请求的**连接阶段重试**（post8 归因补强）──────────────────────────────
+        // 背景：本机连接能力被占满时，undici 会在 10s 后报 `UND_ERR_CONNECT_TIMEOUT`，
+        // 而这类失败**多为瞬时**（连接表/路由器状态一恢复就好，实测同一批源几分钟后 92% 通过）。
+        // 只对幂等请求（GET/HEAD 且无 body）重试，且**只重试连接阶段**的瞬时错误码；
+        // 重试在**同一个闸门槽位内**做（不额外占 socket，重试期间也不放行新请求）。
+        const method = (opts.method ?? 'GET').toUpperCase();
+        const canRetry = (method === 'GET' || method === 'HEAD') && !opts.body;
+        const maxAttempts = canRetry ? 1 + Math.max(0, cfg.maxRetries) : 1;
+        let lastWrapped: Error | null = null;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          netStats.requests++;
           try {
-            bodyText = new TextDecoder(cs ?? 'utf-8').decode(buf);
-          } catch {
-            bodyText = new TextDecoder('utf-8').decode(buf);
+            const out = await fetchOnce(url, opts, controller.signal);
+            if (attempt > 1) netStats.retryRecovered++;
+            return out;
+          } catch (e) {
+            // 网络失败必须**带上可读原因**（别让上层只看到 `fetch failed`）——见 describeNetworkError 注释
+            const reason = describeNetworkError(e, opts.timeout);
+            const wrapped = new Error(reason) as Error & { cause?: unknown; code?: string };
+            wrapped.cause = e;
+            wrapped.code = 'NETWORK';
+            lastWrapped = wrapped;
+
+            const aborted = controller.signal.aborted || /abort/i.test((e as Error)?.name ?? '');
+            const code = netErrCode(e);
+            const retryable = !aborted && RETRYABLE_NET_CODES.has(code);
+            if (retryable && attempt < maxAttempts) {
+              netStats.retries++;
+              // 抖动退避：250–500ms（避免同一批源在同一时刻一起重试，又形成一次脉冲）
+              await new Promise<void>((resolve) => setTimeout(resolve, 250 + Math.floor(Math.random() * 250)));
+              continue;
+            }
+            bumpErrCounter(code, aborted);
+            throw wrapped;
           }
         }
-        return { status: res.status, headers, body: bodyText, url: finalUrl, ...(truncated ? { truncated: true } : {}) };
-      } catch (e) {
-        // 网络失败必须**带上可读原因**（别让上层只看到 `fetch failed`）——见 describeNetworkError 注释
-        const reason = describeNetworkError(e, opts.timeout);
-        const wrapped = new Error(reason) as Error & { cause?: unknown; code?: string };
-        wrapped.cause = e;
-        wrapped.code = 'NETWORK';
-        throw wrapped;
+        throw lastWrapped ?? new Error('请求失败');
       } finally {
         if (timer) clearTimeout(timer);
         hostGate.release();

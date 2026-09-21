@@ -16,6 +16,7 @@ import {
   createHttpClient,
   configureNetGuard,
   netStats,
+  netEnvFacts,
   resetNetStats,
   defaultNetGuardConfig,
 } from '../index';
@@ -124,4 +125,94 @@ test('⑤ 默认护栏：按「线路 100Mbps 的 30%」推导，且并发/体�
   // 100Mbps 的 30% = 30Mbps = 3.75MB/s
   assert.equal(cfg.maxBytesPerSec, Math.floor((100 * 1_000_000) / 8 * 0.3));
   assert.equal(cfg.maxBodyBytes, 8 * 1024 * 1024);
+});
+
+/* ── ⑥⑦⑧⑨ 连接阶段重试 / 错误分类计数 / 代理环境事实（post8 归因补强，2026-09-21）────────── */
+
+/**
+ * 造一个「连接刚建立就断开」的服务器：用于验证**连接阶段的瞬时失败会不会被重试**。
+ * `dropAll=false` → 只断第 1 条连接（第二次就正常，模拟"瞬时"）；`true` → 全断（模拟持续故障）。
+ */
+async function makeFlaky(dropAll: boolean): Promise<{ url: string; conns: () => number; close: () => Promise<void> }> {
+  let conns = 0;
+  const srv = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('ok');
+  });
+  srv.on('connection', (sock) => {
+    conns++;
+    if (dropAll || conns === 1) sock.destroy();
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const port = (srv.address() as { port: number }).port;
+  return {
+    url: `http://127.0.0.1:${port}/flaky`,
+    conns: () => conns,
+    close: async () => {
+      srv.closeAllConnections?.();
+      await new Promise<void>((r) => srv.close(() => r()));
+    },
+  };
+}
+
+const LOOSE = { maxConcurrent: 4, maxPerHost: 4, maxBytesPerSec: 50 * 1024 * 1024, maxBodyBytes: 8 * 1024 * 1024 };
+
+test('⑥ 幂等 GET：连接阶段瞬时失败自动重试一次并恢复（post8「209 主机同时 10s 连接超时」的补强）', async () => {
+  configureNetGuard({ ...LOOSE, maxRetries: 1 });
+  resetCounters();
+  const f = await makeFlaky(false);
+  try {
+    const http = createHttpClient();
+    const res = await http.request(f.url);
+    assert.equal(res.status, 200, '重试后应成功');
+    assert.equal(netStats.retries, 1, `应发生 1 次重试，实际 ${netStats.retries}`);
+    assert.equal(netStats.retryRecovered, 1, '重试应被记为"恢复成功"');
+    assert.equal(netStats.requests, 2, `总尝试次数应为 2，实际 ${netStats.requests}`);
+    assert.equal(netStats.errReset + netStats.errConnectTimeout, 0, '恢复成功则不应计入失败分类');
+    assert.ok(f.conns() >= 2, '服务端应看到 ≥2 条连接（第一次被断、第二次成功）');
+  } finally {
+    await f.close();
+  }
+});
+
+test('⑦ 非幂等请求（POST 带 body）**不重试**：避免重复提交副作用', async () => {
+  configureNetGuard({ ...LOOSE, maxRetries: 3 });
+  resetCounters();
+  const f = await makeFlaky(true);
+  try {
+    const http = createHttpClient();
+    await assert.rejects(() => http.request(f.url, { method: 'POST', body: 'a=1' }));
+    assert.equal(netStats.requests, 1, `POST 不得重试，实际尝试 ${netStats.requests} 次`);
+    assert.equal(netStats.retries, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('⑧ 连接被拒（ECONNREFUSED）不重试，且落进错误分类计数', async () => {
+  configureNetGuard({ ...LOOSE, maxRetries: 1 });
+  resetCounters();
+  // 先占一个端口再释放 → 拿到"一定没人监听"的端口号
+  const tmp = createServer();
+  await new Promise<void>((r) => tmp.listen(0, '127.0.0.1', r));
+  const port = (tmp.address() as { port: number }).port;
+  await new Promise<void>((r) => tmp.close(() => r()));
+
+  const http = createHttpClient();
+  await assert.rejects(() => http.request(`http://127.0.0.1:${port}/nobody`));
+  assert.equal(netStats.requests, 1, 'ECONNREFUSED 是确定性失败，不该重试');
+  assert.equal(netStats.errOther, 1, `应计入 errOther，实际 ${JSON.stringify(netStats)}`);
+});
+
+test('⑨ netEnvFacts：暴露"有代理 env 但 Node 的 fetch 不读它"的易误判状态（并脱敏凭据）', () => {
+  // ⚠️ 注入 env 而不是改 `process.env`：Windows 的环境变量名**大小写不敏感**
+  //    （`http_proxy` 与 `HTTP_PROXY` 是同一个键），先设后删会把它自己删掉 —— 实测踩过。
+  const f = netEnvFacts({ http_proxy: 'http://user:secret@127.0.0.1:1234' });
+  assert.equal(f.proxyMismatch, true, '有代理 env 时必须标记 mismatch');
+  assert.equal(f.fetchUsesProxy, false, '当前实现不读代理 env');
+  assert.ok(!JSON.stringify(f.proxyEnv).includes('secret'), `凭据必须脱敏：${JSON.stringify(f.proxyEnv)}`);
+
+  const none = netEnvFacts({});
+  assert.equal(none.proxyMismatch, false);
+  assert.deepEqual(none.proxyEnv, {});
 });
