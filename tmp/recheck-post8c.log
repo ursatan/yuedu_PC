@@ -1,0 +1,34 @@
+[  1/13] ○○○○ ⚡📂八一中文网 32ms NETWORK@request:DNS 解析失败（域名可能已失效）
+[  2/13] ●●●○ ⚡📂rezero 20109ms
+[  3/13] ○○○○ 📂无奈书库 13ms NETWORK@request:DNS 解析失败（域名可能已失效）
+[  4/13] ●●○○ ⚡📂爱乐文学 2407ms
+[  5/13] ●●●● ⚡📂爱搬文屋 25702ms
+[  6/13] ●●●● 📂齐鲁文学 6937ms
+[  7/13] ●●●● 📂冰清阁小说 28694ms
+[  8/13] ○○○○ ⚡📂若雨中文 34ms NETWORK@request:DNS 解析失败（域名可能已失效）
+[  9/13] ●●●● 🔊天天评书 9622ms
+[ 10/13] ○○○○ ⚡📂八一中文网 8ms NETWORK@request:URL 非法
+[ 11/13] ●●●● 📂滋滋读书 27068ms
+[ 12/13] ●●●○ 枫叶音乐盒 18766ms
+[ 13/13] ○○○○ 63书阁 1017ms
+
+护栏：并发 6 · 单主机 2 · 带宽 3750000B/s（线路×30%） · 体积上限 8MB  ← 若与本行不符，说明**服务端**没按新代码重启
+
+===== 分段通过率 =====
+  search     8/13  62%
+  detail     8/8   100%
+  toc        7/7   100%
+  content    5/7   71%
+
+===== 错误类别 Top 20 =====
+    3  NETWORK@request:DNS 解析失败（域名可能已失效）
+    1  NETWORK@request:URL 非法
+    1  RULE_PARSE@parse:rpc result exceeds SAB｜运行期 15:17 | var resp = java.get(clean…
+
+基线已写入 data/baseline/recheck-post8c.json（140s）
+
+===== 服务端网络占用与错误分类（run 期间累计）=====
+  峰值在飞 6（上限 6）· 尝试 3367 次 · 重试 29（恢复 4）· 流量 130.2MB · 截断 0 · 限速等待 3.0s
+  失败分类：连接超时 11 · DNS 32 · 连接重置 15 · 整体超时 25 · 其它 18
+  ⚠️ 本机有代理环境变量但 Node 的 fetch 不走它（直连）——「curl 能通」不能证明「引擎能通」，判可达性时务必对齐代理由：{"http_proxy":"http://127.0.0.1:62931","https_proxy":"http://127.0.0.1:62931","HTTP_PROXY":"http://127.0.0.1:62931","HTTPS_PROXY":"http://127.0.0.1:62931"}
+对比回归：node scripts/baseline.mjs --diff data/baseline/<旧>.json
