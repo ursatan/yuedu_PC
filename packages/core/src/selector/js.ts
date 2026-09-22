@@ -810,24 +810,202 @@ function makeCookieStub(external?: import('../contract/engine').CookieStore): Re
   );
 }
 
-/** cache 桩：内存 KV（对齐 Legado cache.putMemory / getMemory / getFromMemory） */
-function makeCacheStub(): Record<string, unknown> {
-  const mem = new Map<string, string>();
+/* ── `cache.*` 的两层落点（对齐 Legado `CacheManager.kt`）──────────────────────────
+ *
+ * Legado 把 `cache` 绑成 `CacheManager`（`AnalyzeRule.kt:897`、`AnalyzeUrl.kt:382`）：key 是**全局**的，
+ * 两层存储 —— 内存 LruCache（进程级，50MB 上限）+ DB（持久）；`put(key, value, saveTime)` 的 saveTime
+ * **单位是秒**、`0` = 不过期，且**带 TTL 时不驻内存**（`CacheManager.put` 里 `deleteMemory`）。
+ *
+ * 我们落成两层，都放进 `variables`（**同步可读**，与 `sourceVariable` / `__loginInfo` 同一手法）：
+ *   · 持久层 `__srcCache`：JSON `{k: {v, dl}}`。引擎请求前从 storage 注入、请求后落盘
+ *     （`primeSourceCache` / `persistSourceCache`）→ **跨请求 + 跨重启**；
+ *   · 内存层 `__memCache`：JSON `{k: v}`。宿主进程内保留（hub 注入 / 回写）→ **跨请求、不落盘**，
+ *     对齐 Legado 的进程级 LruCache（`putMemory` 语义）。
+ *
+ * 为什么必须分成两层（2026-09-22 语料实测，不是照搬 Legado 的结构）：
+ *   · 🎨快看漫画 `ruleBookInfo.init` 里 `cache.put("kkmh", json)` → `ruleToc` 里 `cache.get('kkmh')`
+ *     ⇒ 详情与目录是**两次 HTTP 请求**，需要持久层；
+ *   · 📂小说阅读 `init` 里 `cache.putMemory('articleid', id)` → `ruleToc.chapterUrl` 的
+ *     `{{cache.getFromMemory('articleid')}}` ⇒ 同样跨请求，但源选的是**内存层**：若把内存层实现成
+ *     「本次求值内有效」，这个源的章节 URL 会静默拼成空；
+ *   · 🏷晋江文学 `cache.put("jjtime", true, 11600)` ⇒ **必须消费 TTL 第三参**；
+ *   · ⚡酷我小说 / 🔊懒人听书 用 `cache.getFile/putFile` ⇒ 文件层（Legado 落 ACache 文件，我们复用持久层）。
+ *
+ * ⚠️ **未命中返回 `null`**（对齐 Legado `CacheManager.get(): String?`），**不是空串**。
+ *   旧的 `makeCacheStub` 返回 `''`：会让源的「未命中」判定失效
+ *   （⚡酷我小说 `sort = cache.getFile('KuwoNovels'); if (sort==null){…}`），
+ *   并把 `JSON.parse(cache.get(k))` 从「正常走未命中分支」打成抛错。
+ *
+ * ⚠️ 与 Legado 的**有意偏离**：Legado 的 key 是全局的，我们**按源隔离**（持久层落 `source-cache:{源}`，
+ *   内存层由 hub 按 sourceId 维护）。理由：同名 key 跨源相撞本就是源作者的 bug，按源隔离既不会破坏
+ *   任何合法用法（同源内行为完全一致），又能按源清理、避免一个源把全局缓存撑爆。
+ */
+const CACHE_BINDING_DISK = '__srcCache';
+const CACHE_BINDING_MEM = '__memCache';
+/** 文件层用持久层 + 前缀（Legado 把文件缓存放 ACache 文件，我们没必要真写盘） */
+const CACHE_FILE_PREFIX = 'file:';
+/** 单键值上限（对齐 `YUEDU_NET_MAX_BODY_MB=8`）：超限**不缓存并留痕**，防单个大 body 撑爆 storage */
+const CACHE_MAX_VALUE = 8 * 1024 * 1024;
+/** 单层键数上限：防源脚本用循环键名（按时间戳/URL）把 storage 撑大 */
+const CACHE_MAX_KEYS = 500;
+const cacheWarned = new Set<string>();
+function cacheWarn(tag: string, msg: string): void {
+  if (cacheWarned.has(tag)) return;
+  cacheWarned.add(tag);
+  // eslint-disable-next-line no-console
+  console.warn(`[cache] ${msg}`);
+}
+
+interface CacheEntry {
+  v?: unknown;
+  dl?: unknown;
+}
+
+function readCacheBag(variables: VariableStore, binding: string): Record<string, CacheEntry> {
+  const raw = variables.get(binding);
+  if (typeof raw !== 'string' || !raw) return {};
+  try {
+    const o = JSON.parse(raw) as unknown;
+    return o && typeof o === 'object' && !Array.isArray(o) ? (o as Record<string, CacheEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function cacheRead(variables: VariableStore, binding: string, key: string): string | null {
+  const e = readCacheBag(variables, binding)[key];
+  if (!e || typeof e !== 'object') return null;
+  const dl = Number(e.dl ?? 0);
+  // 过期按未命中处理（对齐 Legado：get 只判 deadline，不做顺带清理）
+  if (dl > 0 && dl <= Date.now()) return null;
+  return e.v == null ? null : String(e.v);
+}
+
+function cacheWrite(variables: VariableStore, binding: string, key: string, value: string, saveTime: number): void {
+  if (value.length > CACHE_MAX_VALUE) {
+    cacheWarn(`big:${binding}`, `缓存值 ${(value.length / 1048576).toFixed(1)}MB 超过 ${CACHE_MAX_VALUE / 1048576}MB 上限，本次不缓存（键 ${key}）`);
+    return;
+  }
+  const bag = readCacheBag(variables, binding);
+  if (!(key in bag) && Object.keys(bag).length >= CACHE_MAX_KEYS) {
+    cacheWarn(`full:${binding}`, `缓存键数已达 ${CACHE_MAX_KEYS} 上限，本次不写入（键 ${key}）`);
+    return;
+  }
+  bag[key] = { v: value, dl: saveTime > 0 ? Date.now() + saveTime * 1000 : 0 };
+  variables.set(binding, JSON.stringify(bag));
+}
+
+function cacheDelete(variables: VariableStore, binding: string, key: string): void {
+  const bag = readCacheBag(variables, binding);
+  if (!(key in bag)) return;
+  delete bag[key];
+  variables.set(binding, JSON.stringify(bag));
+}
+
+/** `cache.put/putFile` 的第三个参数（秒，0/非正/非法 = 不过期） */
+function toSaveTime(v: unknown): number {
+  const n = Number(v ?? 0);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/**
+ * `cache.*` 的**宿主面**：L1 的 `makeCacheStub` 与 worker（经 `cacheGet/cachePut/…` RPC → `hostRpc`）
+ * **共用这一份实现**，避免两条路径语义漂移（历史教训：`this.*` 与 `java.*` 各写一份 → 分叉）。
+ */
+export interface CacheOps {
+  get: (k: string, onlyDisk?: boolean) => string | null;
+  put: (k: string, v: string, saveTime?: number) => void;
+  remove: (k: string) => void;
+  memGet: (k: string) => string | null;
+  memPut: (k: string, v: string) => void;
+  memRemove: (k: string) => void;
+  getFile: (k: string) => string | null;
+  putFile: (k: string, v: string, saveTime?: number) => void;
+}
+
+export function makeCacheOps(variables: VariableStore): CacheOps {
+  return {
+    // Legado `get(key)`：先内存 LRU，再 DB；`get(key, onlyDisk=true)` 跳过内存
+    get: (k, onlyDisk) => {
+      if (!onlyDisk) {
+        const m = cacheRead(variables, CACHE_BINDING_MEM, k);
+        if (m !== null) return m;
+      }
+      return cacheRead(variables, CACHE_BINDING_DISK, k);
+    },
+    put: (k, v, saveTime = 0) => {
+      // 带 TTL ⇒ 不驻内存（对齐 CacheManager.put 的 deleteMemory 分支）
+      if (saveTime > 0) cacheDelete(variables, CACHE_BINDING_MEM, k);
+      else cacheWrite(variables, CACHE_BINDING_MEM, k, v, 0);
+      cacheWrite(variables, CACHE_BINDING_DISK, k, v, saveTime);
+    },
+    // Legado `delete`：DB + 内存 + 文件三处全删
+    remove: (k) => {
+      cacheDelete(variables, CACHE_BINDING_MEM, k);
+      cacheDelete(variables, CACHE_BINDING_DISK, k);
+      cacheDelete(variables, CACHE_BINDING_DISK, CACHE_FILE_PREFIX + k);
+    },
+    memGet: (k) => cacheRead(variables, CACHE_BINDING_MEM, k),
+    memPut: (k, v) => cacheWrite(variables, CACHE_BINDING_MEM, k, v, 0),
+    memRemove: (k) => cacheDelete(variables, CACHE_BINDING_MEM, k),
+    getFile: (k) => cacheRead(variables, CACHE_BINDING_DISK, CACHE_FILE_PREFIX + k),
+    putFile: (k, v, saveTime = 0) => cacheWrite(variables, CACHE_BINDING_DISK, CACHE_FILE_PREFIX + k, v, saveTime),
+  };
+}
+
+/** Proxy 上不触发「未实现方法」告警的属性（运行时探测，不是源脚本调用） */
+const CACHE_PROBE_KEYS = new Set(['then', 'toJSON', 'inspect', 'constructor', 'prototype', 'valueOf', 'toString']);
+
+/**
+ * L1 的 `cache` 绑定：Legado `CacheManager` 的公开面（`put/get/putMemory/getFromMemory/delete/…`）。
+ * 所有落点经 `makeCacheOps` —— 与 worker RPC 面**同源**。
+ */
+function makeCacheStub(variables: VariableStore): Record<string, unknown> {
+  const ops = makeCacheOps(variables);
+  const num = (k: string, f: (x: number) => number): number | null => {
+    const raw = ops.get(k); // Legado getInt/getLong/getDouble/getFloat 先内存后磁盘
+    if (raw == null || raw === '') return null;
+    const x = Number(raw);
+    return Number.isFinite(x) ? f(x) : null;
+  };
   return new Proxy(
     {
+      put: (k: string, v: unknown, saveTime?: unknown) => {
+        ops.put(String(k), v == null ? '' : String(v), toSaveTime(saveTime));
+        return v;
+      },
       putMemory: (k: string, v: unknown) => {
-        mem.set(k, String(v));
+        ops.memPut(String(k), v == null ? '' : String(v));
+        return v;
       },
-      getMemory: (k: string) => mem.get(k) ?? '',
-      getFromMemory: (k: string) => mem.get(k) ?? '',
-      put: (k: string, v: unknown) => {
-        mem.set(k, String(v));
+      get: (k: string, onlyDisk?: unknown) => ops.get(String(k), Boolean(onlyDisk)),
+      getMemory: (k: string) => ops.memGet(String(k)),
+      getFromMemory: (k: string) => ops.memGet(String(k)),
+      delete: (k: string) => {
+        ops.remove(String(k));
+        return true;
       },
-      get: (k: string) => mem.get(k) ?? '',
+      deleteMemory: (k: string) => {
+        ops.memRemove(String(k));
+        return true;
+      },
+      putFile: (k: string, v: unknown, saveTime?: unknown) => {
+        ops.putFile(String(k), v == null ? '' : String(v), toSaveTime(saveTime));
+        return v;
+      },
+      getFile: (k: string) => ops.getFile(String(k)),
+      getInt: (k: string) => num(String(k), Math.trunc),
+      getLong: (k: string) => num(String(k), Math.trunc),
+      getDouble: (k: string) => num(String(k), (x) => x),
+      getFloat: (k: string) => num(String(k), (x) => x),
     },
     {
       get(target, prop: string) {
         if (prop in target) return (target as Record<string, unknown>)[prop];
+        if (!CACHE_PROBE_KEYS.has(String(prop)) && typeof prop === 'string') {
+          // 未实现的 cache API 不静默：源脚本用了我们没做的能力必须能看见
+          cacheWarn(`method:${prop}`, `源脚本调用了未实现的 cache.${prop}() —— 已按空值返回`);
+        }
         return () => '';
       },
     },
@@ -1126,7 +1304,7 @@ const defaultSourceStub: Record<string, unknown> = {
 export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
   const ctxHolder: { value: unknown } = { value: undefined };
   const cookie = makeCookieStub(opts.cookies);
-  const cache = makeCacheStub();
+  const cache = makeCacheStub(opts.variables);
   /**
    * 同步 HTTP 的默认请求头 = 源 `header` 规则 + 源 Cookie。
    * （登录头 `source.putLoginHeader` 由宿主合进 getSourceHeaders——它与源 header 同源，见 engine.makeEnv）
@@ -1543,7 +1721,12 @@ async function hostRpc(
    *  · `put`  = 引擎注入的 `javaExtra.putVariable`（与 `@put:{k:v}` 同一持久落点）。
    * 不给就退化为「worker 内自留」——那正是旧行为（跨阶段必丢）。
    */
-  javaScope?: { read: (k: string) => string; put?: (k: string, v: string) => void },
+  javaScope?: {
+    read: (k: string) => string;
+    put?: (k: string, v: string) => void;
+    /** `cache.*` 宿主面（worker 的 cache.get/put/delete… 回流到与 L1 同一份两层存储） */
+    cache?: CacheOps;
+  },
 ): Promise<unknown> {
   if (method === 'browser') {
     // java.startBrowser 的 fire-and-forget 通道：只登记「要打开浏览器」，不做渲染、不返回内容。
@@ -1710,6 +1893,48 @@ async function hostRpc(
     javaScope?.put?.(String(a.k ?? ''), String(a.v ?? ''));
     return '';
   }
+  /**
+   * —— worker 的 `cache.*` 回流宿主 ——
+   *
+   * 与 L1 的 `makeCacheStub` **共用 `javaScope.cache`（= makeCacheOps 那一份）**，所以
+   * 「带 java.ajax 的规则（走 worker）」与「纯 JS 规则（走 L1）」的 cache 语义完全一致，
+   * 且**共用同一份存储** —— 这正是一条规则在 worker 里 `cache.put`、另一条在 L1 里 `cache.get`
+   * 也能读到的前提（源里很常见：详情 init 走 L1，目录脚本因带 java.ajax 而走 worker）。
+   *
+   * ⚠️ 回传走 SAB（4MB，见 `SAB_SIZE`）：`cacheGet` 回传超大字符串会降级为
+   * `rpc result exceeds SAB` 错误（**可见**，不是静默空值）。单键 8MB 上限也挡了大部分情况。
+   */
+  if (method === 'cacheGet' || method === 'cachePut' || method === 'cacheRemove' || method === 'cacheFileGet' || method === 'cacheFilePut' || method === 'memCacheGet' || method === 'memCachePut' || method === 'memCacheRemove') {
+    const c = javaScope?.cache;
+    if (!c) return null; // 宿主没给 cache 面（旧调用点）→ 未命中语义
+    const a = (args ?? {}) as { k?: unknown; v?: unknown; saveTime?: unknown; onlyDisk?: unknown };
+    const k = String(a.k ?? '');
+    switch (method) {
+      case 'cacheGet':
+        return c.get(k, Boolean(a.onlyDisk));
+      case 'cachePut':
+        c.put(k, String(a.v ?? ''), toSaveTime(a.saveTime));
+        return a.v == null ? '' : String(a.v);
+      case 'cacheRemove':
+        c.remove(k);
+        return true;
+      case 'cacheFileGet':
+        return c.getFile(k);
+      case 'cacheFilePut':
+        c.putFile(k, String(a.v ?? ''), toSaveTime(a.saveTime));
+        return a.v == null ? '' : String(a.v);
+      case 'memCacheGet':
+        return c.memGet(k);
+      case 'memCachePut':
+        c.memPut(k, String(a.v ?? ''));
+        return a.v == null ? '' : String(a.v);
+      case 'memCacheRemove':
+        c.memRemove(k);
+        return true;
+      default:
+        return null;
+    }
+  }
   return '';
 }
 
@@ -1773,12 +1998,30 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
    */
   const DOM_ON_BINDING_RE =
     /(?:\$|result|src|nextChapterUrl)\s*\.\s*(?:toArray|select|attr|html|outerHTML|outerHtml|innerHTML|text|first|last|children|size|getElements|getElement|getStringList|setContent)\s*\(/;
+  /**
+   * `java.` 规则桥里**只有 L1 实现了**的四个方法（替代文档内容 / 取元素列表）。
+   *
+   * ⚠️ 为什么必须留 L1（2026-09-22 修，缺陷类W）：这四个方法在 `WORKER_SRC` 里**没有定义**、
+   * `hostRpc` 里也**没有分支** → worker 路径下落到 java Proxy 的「未实现 → 返回空串」兜底，
+   * **静默失效**。用户可见症状 = 🎨快看漫画「详情通了但目录 0 章」：
+   *   `<js>java.setContent(cache.get('kkmh')); result = java.getElements('$.data[*].comicList[*]')</js>`
+   * 同一份源、同一次请求：走 L1 = 目录 **26 章** ✅；走 worker = setContent 无效、getElements 返回空串
+   * → **0 章**（用 `tmp/diag-sources.mjs` 与 `tmp/probe-chain.mts` 对照实测）。
+   *
+   * 语料里 **32 个源**用这类 API（其中 18 个同时用 `java.ajax`）。
+   * TODO(#108)：把这四个方法也 RPC 化（与 `__yueduJsoup` 桥同一模式）后可撤掉本兜底 ——
+   * 那时这 18 个源的 `java.ajax` 也能回到 worker（不再同步阻塞事件循环）。
+   */
+  const JAVA_RULE_API_RE = /\bjava\s*\.\s*(?:setContent|getElements|getElement|getStringList)\s*\(/;
   return (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
     const src = bindings ?? {};
     // Java 类桥（JavaImporter / Packages.）：**lib + code 一起判** —— 四合一/聚合类源把
     // `JavaImporter`、`Packages.javax.crypto.*` 写在 jsLib，规则代码里只有 `qmXxx.call(this,…)`
     // （语料 11 源桥在 jsLib、7 源代码里零字面量）。只看 code 会判漏 → 落 worker → 类桩缺失 → 静默失败。
     if (JAVA_BRIDGE_RE.test(lib + code)) return l1(code, bindings);
+    // `java.setContent/getElements/…`（Java 规则桥，worker 无实现）——见 JAVA_RULE_API_RE 的注释。
+    // 看 `lib + code`：jsLib 里调这些 API 的源（如 Linpx）同样必须留 L1，否则整源静默失败。
+    if (JAVA_RULE_API_RE.test(lib + code)) return l1(code, bindings);
     const hostDomBound = (['$', 'result', 'src'] as const).some((k) => {
       const v = src[k];
       return v != null && typeof v !== 'string';
@@ -1867,6 +2110,8 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
             if (typeof persist === 'function') (persist as (k: string, v: string) => void)(k, v);
             else opts.variables.set(k, v);
           },
+          // worker 的 cache.* 回到宿主同一份两层存储（与 L1 的 makeCacheStub 同源 ⇒ 零漂移）
+          cache: makeCacheOps(opts.variables),
         },
       );
     };

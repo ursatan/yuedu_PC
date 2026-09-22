@@ -89,6 +89,15 @@ function digestAlgoName(algorithm) {
 // ⚠️ 这张面此前**定义了却从未接到作用域上**（this.getHeaderMap / this.put 全缺），
 // 于是「带 java.ajax 的规则（走 worker）」里 jsLib 的 this.xxx() 会抛 NOT_A_FUNCTION。
 // get/put 经 RPC 回宿主（同一份变量链：本地 variables ⊕ 按源持久），与 java.get/java.put 同语义。
+// cache.getInt/getLong/getDouble/getFloat 的数值化（Legado CacheManager 的同名方法）：
+// 未命中或非数字 → null（不是 0/NaN），与 get() 的 null 语义一致。
+function cacheNum(v, truncate) {
+  if (v === null || v === undefined || v === '') return null;
+  var x = Number(v);
+  if (!Number.isFinite(x)) return null;
+  return truncate ? Math.trunc(x) : x;
+}
+
 const thisScope = {
   M: (k) => rpc('javaVarGet', { k: String(k) }) || '',
   get: (k) => rpc('javaVarGet', { k: String(k) }) || '',
@@ -460,10 +469,10 @@ function __yueduSendable(v) {
 
 async function handle(msg) {
   const { id, code, bindings = {}, hoistFns = [], hoistVars = [] } = msg;
-  // 每次调用独立的变量 / cookie / cache 内存（put 后同脚本内 get 可见）
+  // 每次调用独立的变量 / cookie 内存（put 后同脚本内 get 可见）
+  // ⚠️ cache **不在这里**：它必须跨调用存活（详见下面 cache 代理的注释），一律经 RPC 回宿主。
   const localVars = new Map();
   const cookieStore = new Map();
-  const cacheStore = new Map();
   const java = new Proxy(
     {
       log: (...a) => console.log('[sandbox-js]', ...a),
@@ -658,13 +667,39 @@ async function handle(msg) {
     },
     { get: (t, p) => (p in t ? t[p] : () => '') },
   );
+  // —— cache：Legado CacheManager 面，**全部经 RPC 回宿主**（与 L1 的 makeCacheStub 同源）——
+  //
+  // ⚠️ 曾经的实现是 worker 内的一个 Map，注释写「put 后同脚本内 get 可见」——那是**假的跨阶段保证**：
+  //   详情 init 里 cache.put 的键，到目录阶段（另一次 eval、可能另一个 worker 甚至 L1）就读不到。
+  //   语料实测跨阶段依赖 cache 是常态：🎨快看漫画（init.put -> toc.get）、
+  //   📂小说阅读（init.putMemory -> toc.chapterUrl 的 {{cache.getFromMemory(...)}}）。
+  //   现在 put/get/delete 一律回宿主，两层（__srcCache 持久 / __memCache 进程内）与 L1 完全共用。
+  //
+  // ⚠️ 回传走 SAB（4MB）：cacheGet 拿到超大字符串会降级为可见的 'rpc result exceeds SAB' 错误。
   const cache = new Proxy(
     {
-      putMemory: (k, v) => { cacheStore.set(String(k), String(v)); },
-      getMemory: (k) => cacheStore.get(String(k)) ?? '',
-      getFromMemory: (k) => cacheStore.get(String(k)) ?? '',
-      put: (k, v) => { cacheStore.set(String(k), String(v)); },
-      get: (k) => cacheStore.get(String(k)) ?? '',
+      put: (k, v, saveTime) => {
+        rpc('cachePut', { k: String(k), v: v == null ? '' : String(v), saveTime: Number(saveTime || 0) });
+        return v;
+      },
+      putMemory: (k, v) => {
+        rpc('memCachePut', { k: String(k), v: v == null ? '' : String(v) });
+        return v;
+      },
+      get: (k, onlyDisk) => rpc('cacheGet', { k: String(k), onlyDisk: !!onlyDisk }),
+      getMemory: (k) => rpc('memCacheGet', { k: String(k) }),
+      getFromMemory: (k) => rpc('memCacheGet', { k: String(k) }),
+      delete: (k) => { rpc('cacheRemove', { k: String(k) }); return true; },
+      deleteMemory: (k) => { rpc('memCacheRemove', { k: String(k) }); return true; },
+      putFile: (k, v, saveTime) => {
+        rpc('cacheFilePut', { k: String(k), v: v == null ? '' : String(v), saveTime: Number(saveTime || 0) });
+        return v;
+      },
+      getFile: (k) => rpc('cacheFileGet', { k: String(k) }),
+      getInt: (k) => cacheNum(rpc('cacheGet', { k: String(k) }), true),
+      getLong: (k) => cacheNum(rpc('cacheGet', { k: String(k) }), true),
+      getDouble: (k) => cacheNum(rpc('cacheGet', { k: String(k) }), false),
+      getFloat: (k) => cacheNum(rpc('cacheGet', { k: String(k) }), false),
     },
     { get: (t, p) => (p in t ? t[p] : () => '') },
   );

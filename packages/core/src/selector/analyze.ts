@@ -154,8 +154,25 @@ function bridgeDom(v: unknown): unknown {
       : raw;
   const nodes = Array.isArray(val) ? val.filter((x) => isNode(x)) : isNode(val) ? [val as Element] : [];
   if (nodes.length === 0) {
-    // 空列表同样桥接（Legado 空 Elements 仍可 .toArray()/.size()——源脚本依赖方法存在）
-    if (Array.isArray(val)) return attachJsonMapMethods(bridgeList([]));
+    /**
+     * ⚠️ **JSON 对象数组必须保留内容**（2026-09-22 修，缺陷类V）。
+     *
+     * 此前对「非空但不是 DOM 节点」的数组无条件 `bridgeList([])` —— 把 `[{id,…},{id,…}]`
+     * 直接换成**空列表**（`length` 为 undefined、`[0]` 为 undefined、`size()` 返回 0）。
+     *
+     * 症状（用户可见）：🎨快看漫画的目录规则
+     *   `<js>java.setContent(cache.get('kkmh')); result = java.getElements('$.data[*].comicList[*]')</js>`
+     * 永远取到 0 条 → **「详情通了但目录 0 章」**。实测该源 NUXT 里 `data[0].comicList` 有 26 条，
+     * 而 `java.getElements(...)` 拿到的是空列表（引擎内探针实测 `innerLen: 2` → `bridged: isArr=false, size=0`）。
+     *
+     * 对齐 Legado：`Mode.Json -> getAnalyzeByJSonPath(result).getList(rule)`
+     * （`AnalyzeRule.kt:440`）把 GSON 对象列表**原样**交给脚本 —— JSONPath 这一支里
+     * 没有「DOM 元素」的语义，不能拿 jsoup 的 Elements 桥接去套。
+     */
+    if (Array.isArray(val)) {
+      const list = val as unknown[];
+      return attachJsonMapMethods(list.length > 0 ? list : bridgeList([]));
+    }
     // 普通对象（JSON 内容）：Legado 的 result 是 GSON LinkedTreeMap，源脚本会用
     // `result.get("k")` / `size()` / `keySet()` 等 **Java Map API**（实测点众阅读 kind 规则）
     // → 挂非枚举的 Map 方法；worker 侧用同一份注入源码再挂一次。
@@ -377,6 +394,31 @@ function entityStub(real?: Record<string, unknown>): Record<string, unknown> {
   });
 }
 
+/**
+ * env 级「**当前求值实例**」槽（Symbol 避免与源脚本的字段撞名）。
+ *
+ * 为什么必须有它 —— Legado 每次 `evalJS` 都把 `java` 绑成**当前那个 AnalyzeRule 实例**
+ * （`bindings["java"] = this`，`AnalyzeRule.kt:895`），所以源脚本里
+ * `java.setContent(x); … ; java.getElements(rule)` 的两次调用**落在同一个实例**上，
+ * setContent 设的文档就是 getElements 读的文档。
+ *
+ * 我们的 `java` 桥是 env 级共享的（Proxy fallback 查 `env.javaExtra`，见 `makeJavaStub`），
+ * 而同一个 env 里会构造**多个** AnalyzeRule（字段求值、`java.getString(rule, content)` 的临时 ar…），
+ * 构造时的 `Object.assign` 让「最后一个构造的」赢 —— 于是脚本里的 `setContent` 与 `getElements`
+ * 可能落在**不同实例**，`setContent` 形同没设。
+ *
+ * 实测（🎨快看漫画目录规则，2026-09-22）：
+ *   `<js>java.setContent(cache.get('kkmh')); result = java.getElements('$.data[*].comicList[*]')</js>`
+ * 无论缓存内容多完整（`cache.get('kkmh')` 实测返回 20405 字符的 NUXT JSON，
+ * 手工 `JSON.parse` 能得到 `data[0].comicList` 26 条），`java.getElements` 恒为空列表
+ * —— 因为它基于另一个实例的 content 求值。用户可见症状 = **「详情通了但目录 0 章」**。
+ *
+ * 做法：每次求值（`getString/syncGetString/…` 六个入口）进入时把本实例写进槽、退出时恢复，
+ * `ruleApi` 的方法改成**调用时**从槽取实例（取不到才回落到构造它的那个实例）。
+ */
+const CURRENT_RULE = Symbol('yuedu.currentAnalyzeRule');
+type EnvWithCurrentRule = AnalyzeEnv & { [CURRENT_RULE]?: AnalyzeRule };
+
 export class AnalyzeRule {
   private content: unknown = null;
   private isJson = false;
@@ -385,35 +427,74 @@ export class AnalyzeRule {
 
   constructor(private readonly env: AnalyzeEnv) {
     // Legado `bindings["java"] = this`：把本实例的规则桥挂到 env.javaExtra，
-    // java Proxy 的 fallback 会查到这里（同 env 多实例时后写覆盖，引擎管道串行使用安全）
+    // java Proxy 的 fallback 会查到这里。
+    // ⚠️ `Object.assign` 只保证**方法存在**（否则 `java.getElements` 是 undefined → NOT_A_FUNCTION）；
+    //    「谁是 self」不再由它决定 —— 那由 `CURRENT_RULE` 槽在**求值时**决定（见其注释）。
     if (env.javaExtra) Object.assign(env.javaExtra, this.ruleApi());
+  }
+
+  /** 求值期间把「当前实例」设为 this（同步）；退出恢复，支持嵌套。 */
+  private withCurrent<T>(fn: () => T): T {
+    const env = this.env as EnvWithCurrentRule;
+    const prev = env[CURRENT_RULE];
+    env[CURRENT_RULE] = this;
+    try {
+      return fn();
+    } finally {
+      env[CURRENT_RULE] = prev;
+    }
+  }
+
+  /** 同上，异步版（必须有：槽要在 `await` 完成之后才恢复，否则异步求值期间槽已被还原）。 */
+  private async withCurrentAsync<T>(fn: () => Promise<T>): Promise<T> {
+    const env = this.env as EnvWithCurrentRule;
+    const prev = env[CURRENT_RULE];
+    env[CURRENT_RULE] = this;
+    try {
+      return await fn();
+    } finally {
+      env[CURRENT_RULE] = prev;
+    }
   }
 
   /** 规则桥（java.getElements/getStringList/setContent/getElement/getString 的同步实现） */
   private ruleApi(): Record<string, unknown> {
-    const self = this;
+    /**
+     * **调用时**解析「当前求值实例」——不是构造时闭包的那个 `this`。
+     * 取不到槽才回落到 `this`（脚本在求值之外被调用，或宿主直接持有该 java 面时）。
+     */
+    const selfOf = (): AnalyzeRule => (this.env as EnvWithCurrentRule)[CURRENT_RULE] ?? this;
     return {
       setContent: (content: unknown, baseUrl?: string) => {
-        self.setContent(content, baseUrl);
+        selfOf().setContent(content, baseUrl);
         return content;
       },
       getString: (rule: string, mContent?: unknown, isUrl?: boolean) => {
-        const ar = mContent !== undefined ? new AnalyzeRule(self.env).setContent(mContent, self.baseUrl) : self;
+        const s = selfOf();
+        const ar = mContent !== undefined ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
         return ar.syncGetString(String(rule ?? ''), isUrl);
       },
       getStringList: (rule: string, mContent?: unknown) => {
-        const ar = mContent !== undefined ? new AnalyzeRule(self.env).setContent(mContent, self.baseUrl) : self;
+        const s = selfOf();
+        const ar = mContent !== undefined ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
         return ar.syncGetStringList(String(rule ?? ''));
       },
       getElements: (rule: string, mContent?: unknown) => {
-        const ar = mContent !== undefined ? new AnalyzeRule(self.env).setContent(mContent, self.baseUrl) : self;
+        const s = selfOf();
+        const ar = mContent !== undefined ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
         // 桥接 jsoup API（toArray/select/attr…）——源脚本 list.toArray() 依赖
         return bridgeDom(ar.syncGetElements(String(rule ?? '')));
       },
       getElement: (rule: string, mContent?: unknown) => {
-        const ar = mContent !== undefined ? new AnalyzeRule(self.env).setContent(mContent, self.baseUrl) : self;
+        const s = selfOf();
+        const ar = mContent !== undefined ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
         // Legado getElement 返回全部元素的可迭代列表（Array.from(java.getElement(...)) 依赖）
-        const els = (ar.syncGetElements(String(rule ?? '')) as unknown[]).filter(isNode) as Element[];
+        const all = ar.syncGetElements(String(rule ?? '')) as unknown[];
+        const els = all.filter(isNode) as Element[];
+        // ⚠️ 与 getElements 同一缺陷面（2026-09-22，缺陷类V）：JSONPath 取出的**对象数组**不是 DOM 节点，
+        //    此前被 `filter(isNode)` 全部滤掉 → 挂有 JSON 列表的源静默拿到 0 条。
+        //    没有 DOM 节点时改走 bridgeDom（它保留 JSON 对象数组的内容）。
+        if (els.length === 0) return bridgeDom(all);
         return bridgeElementList(els);
       },
     };
@@ -424,6 +505,11 @@ export class AnalyzeRule {
    * 与 async getString 同逻辑：Js 段走 env.jsEvalSync（L1 同步），其余后端本就是同步函数。
    */
   syncGetString(ruleStr: string, isUrl = false): string {
+    return this.withCurrent(() => this.syncGetStringInner(ruleStr, isUrl));
+  }
+
+  /** `syncGetString` 的实现体（外层包装负责把 `java.*` 绑到本次求值实例，见 `CURRENT_RULE`） */
+  private syncGetStringInner(ruleStr: string, isUrl = false): string {
     if (!ruleStr) return '';
     let madeUpActive = false;
     // ⚠️ 复合段（含 {{}}/@get 且会走 pieces 分支）**不在 pre-pass 处理**：那会把 {{}} 提前吃掉，
@@ -593,6 +679,11 @@ export class AnalyzeRule {
 
   /** getElements 的同步变体（java.getElements 桥专用） */
   syncGetElements(ruleStr: string): unknown[] {
+    return this.withCurrent(() => this.syncGetElementsInner(ruleStr));
+  }
+
+  /** `syncGetElements` 的实现体（外层包装见 `CURRENT_RULE`） */
+  private syncGetElementsInner(ruleStr: string): unknown[] {
     if (!ruleStr) return [];
     let reverse = false;
     if (ruleStr.startsWith('-')) {
@@ -657,6 +748,11 @@ export class AnalyzeRule {
 
   /** getStringList 的同步变体 */
   syncGetStringList(ruleStr: string): string[] {
+    return this.withCurrent(() => this.syncGetStringListInner(ruleStr));
+  }
+
+  /** `syncGetStringList` 的实现体（外层包装见 `CURRENT_RULE`） */
+  private syncGetStringListInner(ruleStr: string): string[] {
     const s = this.syncGetString(ruleStr, false);
     return s.split('\n').map((x) => x.trim()).filter(Boolean);
   }
@@ -670,6 +766,11 @@ export class AnalyzeRule {
 
   // ---- 单条规则串求值，返回字符串（最常用入口） ----
   async getString(ruleStr: string, isUrl = false): Promise<string> {
+    return this.withCurrentAsync(() => this.getStringInner(ruleStr, isUrl));
+  }
+
+  /** `getString` 的实现体（外层包装见 `CURRENT_RULE`） */
+  private async getStringInner(ruleStr: string, isUrl = false): Promise<string> {
     if (!ruleStr) return '';
     this.madeUpActive = false;
     // makeUpRule（对齐 Legado）：非整段 JS 规则中的 {{...}} 内嵌规则先按当前内容求值替换。
@@ -781,6 +882,11 @@ export class AnalyzeRule {
   }
 
   async getElements(ruleStr: string): Promise<unknown[]> {
+    return this.withCurrentAsync(() => this.getElementsInner(ruleStr));
+  }
+
+  /** `getElements` 的实现体（外层包装见 `CURRENT_RULE`） */
+  private async getElementsInner(ruleStr: string): Promise<unknown[]> {
     if (!ruleStr) return [];
     // 对齐 Legado BookList/BookChapterList：列表规则前缀 `-` = 结果倒序，`+` = allInOne 标志（均剥离后解析）
     let reverse = false;
@@ -864,6 +970,11 @@ export class AnalyzeRule {
 
   // ---- 返回字符串列表（少数字段需要，如标签） ----
   async getStringList(ruleStr: string): Promise<string[]> {
+    return this.withCurrentAsync(() => this.getStringListInner(ruleStr));
+  }
+
+  /** `getStringList` 的实现体（外层包装见 `CURRENT_RULE`） */
+  private async getStringListInner(ruleStr: string): Promise<string[]> {
     const s = await this.getString(ruleStr, false);
     // 容忍 JS 段返回 JSON 数组字符串（部分源 JSON.stringify(urls)）——Legado 里 JS 直接返回数组即列表
     const t = s.trim();

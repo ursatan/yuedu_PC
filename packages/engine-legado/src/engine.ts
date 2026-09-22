@@ -1137,6 +1137,21 @@ function sourceVarKey(sourceId: string): string {
 }
 
 /**
+ * 源级 `cache` 的落盘键（Legado `CacheManager` 的持久层）。
+ *
+ * 与 `source-var:` 同一手法（按源隔离 + 走宿主 storage），值是该源的缓存 bag：
+ * JSON `{键: {v, dl}}`（格式与读写实现都在 core 的 `makeCacheOps`，**只有那一份**）。
+ *
+ * 为什么需要持久层：语料里 cache 的典型用法是**跨请求**的 ——
+ * 🎨快看漫画 `ruleBookInfo.init` 里 `cache.put("kkmh", JSON.stringify(__NUXT__))`，
+ * `ruleToc.chapterList` 里 `cache.get('kkmh')`（详情与目录是两次 HTTP 请求）。
+ * Legado 落 DB（`appDb.cacheDao`），我们落 storage（进程内 + 文件版落盘）。
+ */
+function sourceCacheKey(sourceId: string): string {
+  return `source-cache:${sourceId}`;
+}
+
+/**
  * `@put:{k:v}` 的变量落点（Legado `AnalyzeRule.putRule` → `put()`）。
  *
  * Legado 的 `put` 会写进 chapter/book/ruleData 的**内存变量表**（随 Book 对象存活），
@@ -1189,6 +1204,13 @@ async function persistSourceVariable(ctx: EngineContext): Promise<void> {
  */
 async function primeSourceState(ctx: EngineContext): Promise<void> {
   await primeSourceVariable(ctx);
+  // 源级 cache 持久层：注入 `__srcCache` 供脚本**同步**读写（cache.get/put 是同步 API，不能 await）
+  try {
+    const c = await ctx.storage.get(sourceCacheKey(ctx.sourceId));
+    ctx.variables.set('__srcCache', c && c !== '{}' ? c : '{}');
+  } catch {
+    ctx.variables.set('__srcCache', '{}');
+  }
   try {
     const stored = await ctx.storage.get(LOGIN_INFO_PREFIX + ctx.sourceId);
     const fromStore = stored ? (JSON.parse(stored) as Record<string, unknown>) : {};
@@ -1208,9 +1230,22 @@ async function primeSourceState(ctx: EngineContext): Promise<void> {
   }
 }
 
-/** 请求后落盘：源变量 + 登录信息（source.putLoginInfo）+ 登录头（source.putLoginHeader） */
+/** 请求后落盘：源变量 + 登录信息（source.putLoginInfo）+ 登录头（source.putLoginHeader）+ 源级 cache */
 async function persistSourceState(ctx: EngineContext): Promise<void> {
   await persistSourceVariable(ctx);
+  /**
+   * 源级 cache 落盘。
+   *
+   * ⚠️ **空 bag 也要写**（`'{}'`）：否则 `cache.delete(k)` 只清了内存那份，storage 里还留着旧值，
+   * 下次请求 prime 又"复活"—— 🔞Linpx 的 `cache.delete` 语义就废了。
+   * `__srcCache` 为 undefined 表示本次请求没经过 prime（如直接调引擎工具函数）→ 不写，避免造垃圾键。
+   */
+  try {
+    const c = ctx.variables.get('__srcCache');
+    if (typeof c === 'string' && c) await ctx.storage.set(sourceCacheKey(ctx.sourceId), c);
+  } catch {
+    /* 存储失败不影响本次结果 */
+  }
   try {
     const info = ctx.variables.get('__loginInfo');
     if (typeof info === 'string' && info && info !== '{}') {

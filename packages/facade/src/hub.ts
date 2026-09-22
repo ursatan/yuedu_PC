@@ -115,6 +115,17 @@ export class EngineHub {
   private httpFactory: () => HttpClient;
   /** 源变量（Legado「设置源变量」）：source.getVariable() 读取，按 sourceId 持久（进程内 + storage 落盘） */
   private sourceVariables = new Map<string, string>();
+  /**
+   * 源级 cache 的**内存层**（Legado `CacheManager.putMemory`/`getFromMemory` 的等价物：进程级 LruCache）。
+   *
+   * 为什么不放 storage：`putMemory` 的语义就是**不落盘**（进程重启即失）。但它必须**跨请求**存活 ——
+   * 语料实测 📂小说阅读 在 `ruleBookInfo.init` 里 `cache.putMemory('articleid', id)`，
+   * 到 `ruleToc.chapterUrl` 的 `{{cache.getFromMemory('articleid')}}` 里读（详情 → 目录是两次请求）。
+   * 所以由 hub 在 `makeContext` 注入、请求结束回写（与 `sourceVariables` 同一节奏）。
+   *
+   * 持久层（`cache.put/get`）不在这里：它走 ctx.storage（`source-cache:{源}`），由引擎 prime/persist。
+   */
+  private sourceMemCaches = new Map<string, string>();
   /** 共享存储（宿主可注入文件版实现以获得跨重启持久；缺省内存版） */
   private storage: KeyValueStore;
   /** 源级 Cookie（登录态）：sourceId → {name: value}；server 侧持久化 */
@@ -428,6 +439,9 @@ export class EngineHub {
     // 注入源变量（Legado source.getVariable() 读取）
     const sv = this.sourceVariables.get(sourceId);
     if (sv !== undefined) variables.set('sourceVariable', sv);
+    // 注入 cache 内存层（`cache.putMemory` 的落点；持久层由引擎从 storage prime）
+    const mc = this.sourceMemCaches.get(sourceId);
+    if (mc !== undefined) variables.set('__memCache', mc);
     return {
       reqId: `${sourceId}@${Date.now()}`,
       sourceId,
@@ -920,6 +934,11 @@ export class EngineHub {
       const cur = ctx.variables.get('sourceVariable');
       if (typeof cur === 'string' && cur && cur !== this.sourceVariables.get(sourceId)) {
         this.sourceVariables.set(sourceId, cur);
+      }
+      // cache 内存层回写（`cache.putMemory` 的写入要在下一次请求可见；与上面同一节奏）
+      const mc = ctx.variables.get('__memCache');
+      if (typeof mc === 'string' && mc !== this.sourceMemCaches.get(sourceId)) {
+        this.sourceMemCaches.set(sourceId, mc);
       }
     });
     return out;
