@@ -111,7 +111,17 @@ const thisScope = {
 // ---- 同步 RPC：java.ajax 等在脚本里是同步语义（Legado 源如此）。
 // 机制：postMessage 发请求 → Atomics.wait 同步阻塞本 worker（不阻塞宿主）→
 //       宿主异步执行后把结果写入 SharedArrayBuffer 并 Atomics.notify → 本 worker 醒来读结果。
-// SAB 布局（byte 偏移）：i32[0]=callId, i32[1]=status(0 等/1 完成), i32[2]=结果字节长, 16 起为结果 JSON。
+//
+// SAB 布局（i32 索引，头部 8 个 = byte 0..31，数据从 byte 32 起）：
+//   [0] callId   [1] status（0 等 / 1 单片完成 / 2 分片模式）   [2] 本片字节长
+//   [3] 分片握手位（本 worker 消费完一片 → 置 1 + notify 宿主，请它写下一片）
+//   [4] 当前片号  [5] 总片数  [6] 结果总字节长（诊断用）  [7] 保留
+//
+// 为什么要分片（#105）：宿主回传的大结果（媒体 body）会超过单块 SAB 的容量。
+// 分片用**同一块 SAB 反复写**，靠 i32[3] 握手推进 —— 不加大 SAB（内存 × 池大小），
+// 也不新建 SAB（worker 正卡在 Atomics.wait 里，收不到 postMessage，换不了通道）。
+var SAB_HEAD_I32 = 8;
+var SAB_DATA_OFF_BYTES = 32;
 let SAB = null;
 let rpcSeq = 0;
 function rpc(method, args) {
@@ -122,12 +132,38 @@ function rpc(method, args) {
     // 参数不可结构化克隆（源脚本把带方法的对象塞进 RPC 参数）——报出方法名便于定位
     throw new Error('rpc ' + String(method) + ' 参数不可克隆: ' + (e && e.message ? e.message : String(e)));
   }
-  const i32 = new Int32Array(SAB, 0, 4);
+  const i32 = new Int32Array(SAB, 0, SAB_HEAD_I32);
   Atomics.wait(i32, 1, 0); // 同步等宿主回填（worker 线程允许 wait；硬超时由宿主 terminate 兜底）
+  if (Atomics.load(i32, 1) === 2) return rpcReadChunked(i32);
   const len = Atomics.load(i32, 2);
   Atomics.store(i32, 1, 0); // 复位，供下一次调用
-  const bytes = new Uint8Array(SAB, 16, len);
-  const obj = JSON.parse(new TextDecoder().decode(bytes));
+  const obj = JSON.parse(new TextDecoder().decode(new Uint8Array(SAB, SAB_DATA_OFF_BYTES, len)));
+  if (obj.ok) return obj.value;
+  throw new Error(obj.error || 'rpc failed');
+}
+
+/**
+ * 分片模式的读取循环（宿主已置 status=2）。
+ * 握手顺序：宿主写片 + notify i32[1] → 本函数读片 → 还有下一片就置 i32[3]=1 + notify i32[3]
+ * → (宿主 waitAsync 醒来写下一片) → 本函数再 wait i32[1]。
+ */
+function rpcReadChunked(i32) {
+  var total = Atomics.load(i32, 5);
+  if (!(total > 0)) throw new Error('rpc 分片协议异常: total=' + String(total));
+  var parts = [];
+  for (var i = 0; ; i++) {
+    var len = Atomics.load(i32, 2);
+    // ⚠️ 必须 slice 复制：SAB 是同一块内存，下一片会把它覆盖掉
+    parts.push(Buffer.from(new Uint8Array(SAB, SAB_DATA_OFF_BYTES, len)));
+    if (i + 1 >= total) break;
+    Atomics.store(i32, 3, 1);
+    Atomics.notify(i32, 3);
+    Atomics.store(i32, 1, 0);
+    Atomics.wait(i32, 1, 0); // 宿主可能已写好（值≠0 → 立即返回）
+  }
+  Atomics.store(i32, 1, 0);
+  Atomics.store(i32, 3, 0);
+  var obj = JSON.parse(Buffer.concat(parts).toString('utf-8'));
   if (obj.ok) return obj.value;
   throw new Error(obj.error || 'rpc failed');
 }
@@ -849,25 +885,95 @@ interface PooledWorker {
   evals: number;
 }
 
-const SAB_SIZE = 4 * 1024 * 1024; // 结果 JSON 上限（大 HTML body）
-const SAB_DATA_OFF = 16;
+/** 单块 SAB 的容量。刻意保持 4MB：它是**每块**（每 worker 一块）的常驻内存，池 4 个 = 16MB。 */
+const SAB_SIZE = 4 * 1024 * 1024;
+/** 头部 i32 个数（byte 0..31）；数据从 byte 32 起。与 `WORKER_SRC` 里的 `SAB_HEAD_I32` 必须一致。 */
+const SAB_HEAD_I32 = 8;
+const SAB_DATA_OFF = 32;
+/**
+ * 单次 RPC 回传的**硬上限**（超过就直接报错，不再分片）。
+ *
+ * 为什么要有：分片解决了 4MB 天花板，但**没有**解决「一个脚本要求宿主回传 1GB」这种情况 ——
+ * 那会把宿主内存和 SAB 往返都拖死。256MB 远高于任何合法用法（最大的是媒体 body / HTML 列表）。
+ * 可用 `YUEDU_WORKER_SAB_MAX_MB` 调整。
+ */
+const SAB_MAX_TOTAL = (() => {
+  const mb = Number(process.env['YUEDU_WORKER_SAB_MAX_MB'] ?? 0);
+  return (Number.isFinite(mb) && mb > 0 ? mb : 256) * 1024 * 1024;
+})();
 
-/** 把 RPC 结果写入 SAB 并唤醒 worker（跨线程 notify） */
-function sabReply(pw: PooledWorker, callId: number, payload: { ok: boolean; value?: unknown; error?: string }): void {
+/**
+ * 把 RPC 结果写入 SAB 并唤醒 worker（跨线程 notify）。**大结果自动分片**（#105）。
+ *
+ * ## 为什么是「同一块 SAB 分片」而不是「动态多 SAB / 加大 SAB」
+ *
+ * 实测（2026-09-22，枫叶音乐盒正文：`var resp = java.get(clean, headers)` 回传音频/媒体 body）：
+ * 超过 4MB 时旧实现直接把结果丢成 `rpc result exceeds SAB` 错误 —— 源**必然**失败。
+ *
+ * 三条路的取舍：
+ *  1. **加大 SAB**（如 64MB）：最简单，但每 worker 常驻 64MB × 池 4 = 256MB，且仍有上限；
+ *  2. **动态新建 SAB 通道**：❌ 不可行 —— worker 此刻**正卡在 `Atomics.wait` 里**（阻塞状态
+ *     没有事件循环），宿主 `postMessage` 过去的 SAB 它**收不到**；
+ *  3. **同一块 SAB 分片**（本实现）：把结果切成 ≤ 容量的片，用 `i32[3]` 做握手位交替推进。
+ *     宿主是主线程、**不能** `Atomics.wait`（会阻塞事件循环），所以用 `Atomics.waitAsync`
+ *     异步等 worker 消费完一片（Node ≥ 12.16 支持，本机 Node 22 实测可用）。
+ *
+ * 分片只在**超过容量时**触发；小结果走原来那条单片路径（行为逐字不变，零回归风险）。
+ */
+async function sabReply(
+  pw: PooledWorker,
+  callId: number,
+  payload: { ok: boolean; value?: unknown; error?: string },
+): Promise<void> {
   const json = Buffer.from(JSON.stringify(payload), 'utf-8');
-  if (json.length > SAB_SIZE - SAB_DATA_OFF) {
-    // 超大结果降级为错误（真实源 body 4MB 内足够）
-    const err = Buffer.from(JSON.stringify({ ok: false, error: 'rpc result exceeds SAB' }), 'utf-8');
-    new Uint8Array(pw.sab, SAB_DATA_OFF).set(err);
-    Atomics.store(new Int32Array(pw.sab, 0, 4), 2, err.length);
-  } else {
+  const i32 = new Int32Array(pw.sab, 0, SAB_HEAD_I32);
+  const capacity = SAB_SIZE - SAB_DATA_OFF;
+
+  if (json.length <= capacity) {
+    // —— 常见路径：单片（与旧协议一致，只多了几个头部槽的写入）——
     new Uint8Array(pw.sab, SAB_DATA_OFF).set(json);
-    Atomics.store(new Int32Array(pw.sab, 0, 4), 2, json.length);
+    Atomics.store(i32, 2, json.length);
+    Atomics.store(i32, 3, 0);
+    Atomics.store(i32, 4, 0);
+    Atomics.store(i32, 5, 1);
+    Atomics.store(i32, 6, json.length);
+    Atomics.store(i32, 0, callId);
+    Atomics.store(i32, 1, 1);
+    Atomics.notify(i32, 1);
+    return;
   }
-  const i32 = new Int32Array(pw.sab, 0, 4);
-  Atomics.store(i32, 0, callId);
-  Atomics.store(i32, 1, 1);
-  Atomics.notify(i32, 1);
+
+  if (json.length > SAB_MAX_TOTAL) {
+    const msg = `rpc result too large: ${(json.length / 1048576).toFixed(1)}MB > ${(SAB_MAX_TOTAL / 1048576).toFixed(0)}MB（分片上限于 YUEDU_WORKER_SAB_MAX_MB 可调）`;
+    const err = Buffer.from(JSON.stringify({ ok: false, error: msg }), 'utf-8');
+    new Uint8Array(pw.sab, SAB_DATA_OFF).set(err);
+    Atomics.store(i32, 2, err.length);
+    Atomics.store(i32, 5, 1);
+    Atomics.store(i32, 0, callId);
+    Atomics.store(i32, 1, 1);
+    Atomics.notify(i32, 1);
+    return;
+  }
+
+  // —— 大结果：分片（status=2 告诉 worker 进分片读取循环）——
+  const total = Math.ceil(json.length / capacity);
+  for (let i = 0; i < total; i++) {
+    const chunk = json.subarray(i * capacity, Math.min((i + 1) * capacity, json.length));
+    new Uint8Array(pw.sab, SAB_DATA_OFF, chunk.length).set(chunk);
+    Atomics.store(i32, 2, chunk.length);
+    Atomics.store(i32, 3, 0); // 握手位清零，等 worker 消费
+    Atomics.store(i32, 4, i);
+    Atomics.store(i32, 5, total);
+    Atomics.store(i32, 6, json.length);
+    Atomics.store(i32, 0, callId);
+    Atomics.store(i32, 1, 2);
+    Atomics.notify(i32, 1);
+    if (i + 1 < total) {
+      // 等 worker 读完本片（它会置 i32[3]=1 + notify）。已经置好时 waitAsync 返回 async:false。
+      const w = Atomics.waitAsync(i32, 3, 0);
+      if (w.async) await w.value;
+    }
+  }
 }
 
 export interface WorkerSandboxOptions {
@@ -1018,7 +1124,7 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
               const callId = Number(m.callId);
               const handler = evalOpts.rpc;
               if (!handler) {
-                if (!m.noReply) sabReply(pw!, callId, { ok: false, error: 'no rpc handler on host' });
+                if (!m.noReply) void sabReply(pw!, callId, { ok: false, error: 'no rpc handler on host' });
                 return;
               }
               // fire-and-forget（java.startBrowser 等）：执行但不回包、不占用 JS 预算

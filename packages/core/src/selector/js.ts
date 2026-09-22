@@ -536,8 +536,25 @@ function makeJavaStub(
         hooks.baseHeaders,
         hooks.sync,
       ),
-    // 规则求值桥（Legado java.getString(ruleStr) 对当前上下文求规则）
-    getString: (rule: string) => hooks.evalRule ? hooks.evalRule(rule, hooks.contextValue?.() ?? undefined) : '',
+    /**
+     * 规则求值桥（Legado `java.getString(ruleStr, mContent?)`）。
+     *
+     * ⚠️ 两个分支的**优先级**是有意的（2026-09-22 修 #109）：
+     *  · **给了第二参 `mContent`** → 交回 `AnalyzeRule` 的规则桥（`javaExtra.getString`），
+     *    它按 Legado 语义「用 mContent 当文档建临时 AnalyzeRule」求值。
+     *    此处曾**把第二参整个丢掉**（签名只有 `rule`），且因为 java Proxy 的 fallback 是
+     *    「base 优先于 javaExtra」（`prop in target`），`AnalyzeRule.ruleApi().getString` 永远轮不到
+     *    → `java.getString(rule, content)` 的 content 静默失效。
+     *  · **没给第二参** → 保持原路径（宿主注入的 `evalRule` + `contextValue`），
+     *    与历史行为逐字一致（零回归）。它和规则桥在正常流程下等价（引擎的当前实例就是 contextValue 的来源）。
+     */
+    getString: (rule: string, mContent?: unknown) => {
+      if (mContent !== undefined) {
+        const api = hooks.javaExtra?.['getString'];
+        if (typeof api === 'function') return (api as (r: string, c?: unknown) => unknown)(rule, mContent);
+      }
+      return hooks.evalRule ? hooks.evalRule(rule, hooks.contextValue?.() ?? undefined) : '';
+    },
     // java.get 双语义：java.get(url, headers) → HTTP GET；java.get(key) → 取变量（Legado 两处同名）
     get: (...a: unknown[]) => {
       if (a.length >= 2 || /^https?:\/\//i.test(String(a[0] ?? ''))) {

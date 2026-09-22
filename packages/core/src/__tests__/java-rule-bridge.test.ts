@@ -144,3 +144,32 @@ test('类W：不含规则桥调用的脚本仍走 worker（兜底判定不得把
     await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
   }
 });
+
+test('#109：`java.getString(rule, mContent)` 的第二参必须生效（此前被 base 的单参数签名丢掉）', () => {
+  const { jsEval } = makeL1();
+  const out = jsEval(
+    'String(java.getString("$.a", JSON.stringify({a: "FROM-MCONTENT"})))',
+    { $: '' },
+  );
+  assert.equal(String(out), 'FROM-MCONTENT', '第二参给了就必须拿它当文档求值（Legado 语义）');
+});
+
+test('#109：`java.getString(rule)`（无第二参）仍走宿主 evalRule —— 保持历史路径不变', () => {
+  const variables = createVariableStore();
+  const javaExtra: Record<string, unknown> = {};
+  const seen: Array<[string, unknown]> = [];
+  const jsEval = createJsEvaluator({
+    variables,
+    javaExtra,
+    evalRule: (r, v) => {
+      seen.push([r, v]);
+      return 'EVALRULE';
+    },
+  });
+  new AnalyzeRule({ variables, javaExtra, jsEvalSync: jsEval, jsEval } as never);
+  assert.equal(String(jsEval('String(java.getString("$.x"))', { $: 'DOC' })), 'EVALRULE');
+  assert.equal(seen.length, 1, '无第二参时必须走 evalRule（而不是规则桥）');
+  assert.equal(seen[0]?.[0], '$.x');
+  // contextValue 由求值器内部提供（= 当前 `$` 绑定），不是可注入项
+  assert.equal(seen[0]?.[1], 'DOC');
+});
