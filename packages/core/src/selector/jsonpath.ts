@@ -22,6 +22,41 @@ function normalizeJsonPath(path: string): string {
   return path.startsWith('$.[') ? `$[${path.slice(3)}` : path;
 }
 
+/**
+ * 文档归一化（对齐 Legado `AnalyzeByJSonPath.kt:18-22`）：
+ * ```kotlin
+ * fun parse(json: Any): ReadContext = when {
+ *     is String -> JsonPath.parse(json)   // 字符串按 JSON 文本解析
+ *     else -> JsonPath.parse(json)
+ * }
+ * ```
+ * 两种形态必须在这里解析，否则 JSONPath 会在「字符串/包装对象」上找字段 → **恒空**：
+ *  1. **JSON 字符串**：复合规则的段间传递就是这种形态 —— 段 1 是 `<js>`，段 2 是 `$.content`
+ *     （实测 ① 宜搜小说正文规则 `<js>…java.ajax(url)</js>$.content<js>…</js>`；
+ *      51漫画目录规则 `<js>…JSON.stringify(d)</js>$[*]` → 目录恒 0 章）。
+ *  2. **String 包装对象**：`java.ajax` 返回的 StrResponse 是 `new String(body)` + 若干方法 ——
+ *     `typeof` 是 `'object'`，旧逻辑直接原样交给 jsonpath → 同样恒空。
+ *     这也是 ① 的第二层原因（段 1 的返回值就是 StrResponse）。
+ *
+ * ⚠️ 只在「看起来是 JSON」时才 parse：HTML/纯文本文档照旧原样传入（jsonpath 自然取不到值），
+ * 与旧行为一致，也避免无谓的异常。
+ */
+function normalizeJsonDoc(v: unknown): unknown {
+  let text: string | undefined;
+  if (typeof v === 'string') text = v;
+  else if (v instanceof String) text = String(v);
+  if (text === undefined) return v;
+  const t = text.trim();
+  if ((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))) {
+    try {
+      return JSON.parse(t) as unknown;
+    } catch {
+      return v;
+    }
+  }
+  return v;
+}
+
 function safeRead(path: string, json: unknown): unknown {
   try {
     return jsonpath({ path: normalizeJsonPath(path), json: json as object, wrap: false });
@@ -38,7 +73,8 @@ function expandEmbedded(rule: string, json: unknown): string {
   });
 }
 
-export function jsonGetList(rule: string, value: unknown, _env: AnalyzeEnv): unknown[] {
+export function jsonGetList(rule: string, valueIn: unknown, _env: AnalyzeEnv): unknown[] {
+  const value = normalizeJsonDoc(valueIn);
   const { parts, type } = splitCombinator(rule);
   const lists: unknown[][] = [];
   for (const part of parts) {
@@ -80,7 +116,8 @@ function jsonValueToText(x: unknown): string {
   return String(x);
 }
 
-export function jsonGetStringList(rule: string, value: unknown, _env: AnalyzeEnv): string[] {
+export function jsonGetStringList(rule: string, valueIn: unknown, _env: AnalyzeEnv): string[] {
+  const value = normalizeJsonDoc(valueIn);
   const { parts, type } = splitCombinator(rule);
   const results: string[][] = [];
   for (const part of parts) {

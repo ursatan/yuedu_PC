@@ -49,6 +49,57 @@ ${JS_ERROR_EXPLAIN_SOURCE}
 ${JSON_MAP_METHODS_SOURCE}
 const __YUEDU_JSON_MAP_KEYS = ${JSON.stringify([...JSON_MAP_BINDING_KEYS])};
 
+/* 对称加密工厂（Legado JsEncodeUtils.kt:45-75 / hutool SymmetricCrypto 的等价物）。
+   抽成顶层函数：createSymmetricCrypto 与 aesBase64DecodeToString 都要用它，
+   避免两处各写一份导致漂移（历史上就这么漂过：worker 的 aesBase64DecodeToString
+   自己拼算法名 → 不支持 DES、固定 base64 解 → 宜搜小说正文在 worker 路径恒空）。
+   注意：本段在 String.raw 模板内，注释里不能出现反引号。 */
+function __yueduSymCrypto(transformation, key, iv) {
+        const parts = String(transformation).split('/');
+        const alg = (parts[0] || 'aes').toLowerCase();
+        const mode = (parts[1] || 'cbc').toLowerCase();
+        const pad = (parts[2] || 'pkcs5').toLowerCase();
+        const keyBuf = toKeyBytes(key);
+        // 算法名映射 + DES 退化 —— 与 L1 同一份逻辑（见 selector/js.ts 的同名注释）
+        const isDes = alg === 'des' || alg === 'desede' || alg === 'tripledes' || alg === 'des3';
+        let algoName;
+        let keyUse = keyBuf;
+        if (isDes) {
+          const m = mode === 'ecb' ? 'ecb' : mode;
+          if (alg === 'des') {
+            if (keyBuf.length !== 8) throw new Error('createSymmetricCrypto: DES key 长度须 8 字节，当前 ' + keyBuf.length);
+            keyUse = Buffer.concat([keyBuf, keyBuf, keyBuf]);
+            algoName = 'des-ede3-' + m;
+          } else {
+            if (keyBuf.length === 16) algoName = 'des-ede-' + m;
+            else if (keyBuf.length === 24) algoName = 'des-ede3-' + m;
+            else throw new Error('createSymmetricCrypto: DESede key 长度须 16/24 字节，当前 ' + keyBuf.length);
+          }
+        } else {
+          if (![16, 24, 32].includes(keyBuf.length)) throw new Error('createSymmetricCrypto: AES key 长度须 16/24/32 字节，当前 ' + keyBuf.length);
+          algoName = alg + '-' + keyBuf.length * 8 + '-' + (mode === 'ecb' ? 'ecb' : mode);
+        }
+        const algo = algoName;
+        const ivBuf = iv !== undefined && iv !== null && mode !== 'ecb' ? toKeyBytes(iv) : null;
+        const toBytes = (d) => {
+          if (d instanceof Uint8Array) return Buffer.from(d);
+          if (Array.isArray(d)) return Buffer.from(d);
+          return Buffer.from(String(d), 'utf-8');
+        };
+        const enc = (d) => { const c = ivBuf ? createCipheriv(algo, keyUse, ivBuf) : createCipheriv(algo, keyUse, null); if (pad === 'nopadding') c.setAutoPadding(false); return Buffer.concat([c.update(d), c.final()]); };
+        const dec = (d) => { const c = ivBuf ? createDecipheriv(algo, keyUse, ivBuf) : createDecipheriv(algo, keyUse, null); if (pad === 'nopadding') c.setAutoPadding(false); return Buffer.concat([c.update(d), c.final()]); };
+        return {
+          encrypt: (d) => Array.from(enc(toBytes(d))),
+          decrypt: (d) => Array.from(dec(toBytes(d))),
+          encryptStr: (d) => enc(toBytes(d)).toString('utf-8'),
+          decryptStr: (d) => dec(d instanceof Uint8Array ? Buffer.from(d) : decodeAutoCipher(String(d))).toString('utf-8'),
+          encryptBase64: (d) => enc(toBytes(d)).toString('base64'),
+          decryptBase64: (d) => dec(Buffer.from(String(d), 'base64')).toString('utf-8'),
+          encryptHex: (d) => enc(toBytes(d)).toString('hex'),
+          decryptHex: (d) => dec(Buffer.from(String(d), 'hex')).toString('utf-8'),
+        };
+}
+
 function httpRpcSpec(raw, fallback) {
   const p = __yueduPrepareUrl(String(raw == null ? '' : raw));
   const r = __yueduOptionRequest(
@@ -562,33 +613,7 @@ async function handle(msg) {
       //    ByteArray key、nopadding、decryptStr 自动 hex/base64）——此前缺 encrypt/decrypt，
       //    Proxy 兜底返回 '' → 源 header JS（java.createSymmetricCrypto(...).encrypt(body)）
       //    产出空密文，站点返回错误页（点众阅读 71 字节）——worker 池改坏 JS 构造请求的根源。
-      createSymmetricCrypto: (transformation, key, iv) => {
-        const parts = String(transformation).split('/');
-        const alg = (parts[0] || 'aes').toLowerCase();
-        const mode = (parts[1] || 'cbc').toLowerCase();
-        const pad = (parts[2] || 'pkcs5').toLowerCase();
-        const keyBuf = toKeyBytes(key);
-        if (![16, 24, 32].includes(keyBuf.length)) throw new Error('createSymmetricCrypto: AES key 长度须 16/24/32 字节，当前 ' + keyBuf.length);
-        const algo = alg + '-' + keyBuf.length * 8 + '-' + (mode === 'ecb' ? 'ecb' : mode);
-        const ivBuf = iv !== undefined && iv !== null && mode !== 'ecb' ? toKeyBytes(iv) : null;
-        const toBytes = (d) => {
-          if (d instanceof Uint8Array) return Buffer.from(d);
-          if (Array.isArray(d)) return Buffer.from(d);
-          return Buffer.from(String(d), 'utf-8');
-        };
-        const enc = (d) => { const c = ivBuf ? createCipheriv(algo, keyBuf, ivBuf) : createCipheriv(algo, keyBuf, null); if (pad === 'nopadding') c.setAutoPadding(false); return Buffer.concat([c.update(d), c.final()]); };
-        const dec = (d) => { const c = ivBuf ? createDecipheriv(algo, keyBuf, ivBuf) : createDecipheriv(algo, keyBuf, null); if (pad === 'nopadding') c.setAutoPadding(false); return Buffer.concat([c.update(d), c.final()]); };
-        return {
-          encrypt: (d) => Array.from(enc(toBytes(d))),
-          decrypt: (d) => Array.from(dec(toBytes(d))),
-          encryptStr: (d) => enc(toBytes(d)).toString('utf-8'),
-          decryptStr: (d) => dec(d instanceof Uint8Array ? Buffer.from(d) : decodeAutoCipher(String(d))).toString('utf-8'),
-          encryptBase64: (d) => enc(toBytes(d)).toString('base64'),
-          decryptBase64: (d) => dec(Buffer.from(String(d), 'base64')).toString('utf-8'),
-          encryptHex: (d) => enc(toBytes(d)).toString('hex'),
-          decryptHex: (d) => dec(Buffer.from(String(d), 'hex')).toString('utf-8'),
-        };
-      },
+      createSymmetricCrypto: __yueduSymCrypto,
       randomUUID: () => (globalThis.crypto && globalThis.crypto.randomUUID ? globalThis.crypto.randomUUID() : Math.random().toString(36).slice(2)),
       base64DecodeToByteArray: (s) => new Uint8Array(Buffer.from(String(s ?? ''), 'base64')),
       hexDecodeToString: (s) => { try { return Buffer.from(String(s ?? ''), 'hex').toString('utf-8'); } catch { return ''; } },
@@ -608,15 +633,23 @@ async function handle(msg) {
       encodeURI: (s) => encodeURIComponent(String(s)),
       decodeURI: (s) => { try { return decodeURIComponent(String(s)); } catch { return String(s); } },
       getWebViewUA: () => 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+      /**
+       * Legado JsEncodeUtils.kt:188-192 = createSymmetricCrypto(transformation, key, iv).decryptStr(str)。
+       *
+       * ⚠️ 此前这里是**另一份手写实现**（自己拼 alg-bits-mode、固定按 base64 解），与
+       * L1 的 createSymmetricCrypto 委托版**漂移**，于是两件事同时坏掉：
+       *   · 不支持 DES/DESede（算法名拼成 des-64-cbc → OpenSSL 报不支持 → 被 catch 吞成 空串）；
+       *   · 固定按 base64 解，传 hex 密文的源解不出来。
+       * 实测（宜搜小说正文用 java.aesBase64DecodeToString(...,"DES/CBC/PKCS5Padding",...)）：
+       * L1 路径能出正文、worker 路径**恒空** —— 就是这份漂移。
+       * 现在与 L1 完全一致：委托 createSymmetricCrypto，用 hutool 语义的 decryptStr（全 hex 按 hex、否则 base64）。
+       *
+       * 本段在 String.raw 模板内 —— 注释里不能出现反引号（否则模板被截断）。
+       */
       aesBase64DecodeToString: (data, key, transformation, iv) => {
         try {
-          const parts = String(transformation).split('/');
-          const mode = (parts[1] || 'cbc').toLowerCase();
-          const keyBuf = toKeyBytes(key);
-          const algo = (parts[0] || 'aes').toLowerCase() + '-' + keyBuf.length * 8 + '-' + (mode === 'ecb' ? 'ecb' : mode);
-          const ivBuf = iv !== undefined && mode !== 'ecb' ? toKeyBytes(iv) : null;
-          const c = ivBuf ? createDecipheriv(algo, keyBuf, ivBuf) : createDecipheriv(algo, keyBuf, null);
-          return Buffer.concat([c.update(Buffer.from(String(data), 'base64')), c.final()]).toString('utf-8');
+          const c = __yueduSymCrypto(String(transformation), key, iv === undefined || iv === null ? undefined : String(iv));
+          return c.decryptStr(String(data));
         } catch { return ''; }
       },
       androidId: () => '0000000000000000',
@@ -808,6 +841,31 @@ async function handle(msg) {
           // new Packages.java.lang.String(bytes, 'UTF-8') → String 包装
           String: function (a, b) { void b; var bytes = Buffer.isBuffer(a) || a instanceof Uint8Array ? Buffer.from(a) : Buffer.from(String(a || ''), 'base64'); return new String(bytes.toString('utf-8')); },
           Integer: { parseInt: function (s) { return parseInt(String(s), 10) || 0; } },
+          System: {
+            currentTimeMillis: function () { return Date.now(); },
+            nanoTime: function () { return Number(process.hrtime.bigint()); },
+            lineSeparator: function () { return '\n'; },
+            getProperty: function (k) { return ({ 'line.separator': '\n', 'file.separator': '/', 'os.name': 'Linux' })[String(k)]; },
+          },
+          /**
+           * Packages.java.lang.Thread.sleep(ms)（注意：本段是 String.raw 模板内，
+           * 注释里一律不能出现反引号，否则会把模板截断 —— 已踩过两次）。
+           *
+           * ⚠️ 此前 worker 的 javaNs.lang 只有 String/Integer（L1 有 Thread/System）——
+           * 两处实现漂移，导致「登录脚本里 Thread.sleep(500)」在 worker 路径炸
+           * Cannot read properties of undefined (reading 'sleep')。
+           * 实测（⚡📂️独阅读网）：鉴权刚修好（表单编码）就撞上这一层 → 搜索 0 条。
+           *
+           * 语义与 L1 的 threadNs() 一致：worker 内真睡（只阻塞本脚本），上限 3s。
+           */
+          Thread: {
+            sleep: function (ms) {
+              var raw = Math.max(0, Number(ms) || 0);
+              var ms2 = Math.min(raw, 3000);
+              if (ms2 > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms2);
+            },
+            currentThread: function () { return { getName: function () { return 'worker'; } }; },
+          },
         },
       };
       var androidNs = {

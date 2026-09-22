@@ -18,6 +18,7 @@ import { regexGetString, regexGetElements, compileKotlinRegex } from './regex';
 import { attachJsonMapMethods } from './json-map';
 import { selectJsoupFrom } from './jsoup-select';
 import { parseHtml } from '../dom';
+import { unescapeHtml4 } from './html-format';
 
 function isNode(v: unknown): v is Node {
   return typeof v === 'object' && v !== null && typeof (v as Node).nodeType === 'number';
@@ -51,6 +52,21 @@ function asNodes(v: unknown): Element[] {
 function asJson(v: unknown): unknown {
   if (v == null) return null;
   if (isNode(v)) return null;
+  /**
+   * ⚠️ **String 包装对象必须先取出字符串**（2026-09-22 修，缺陷类AB）。
+   * `java.ajax` 返回的 StrResponse 是 `new String(body)` + `.body()/.code()` 等方法，
+   * `typeof` 为 `'object'` —— 旧逻辑 `typeof v === 'object' → return v` 直接原样返回，
+   * 于是 `$.content`/`$.title` 之类在**包装对象**上找字段 → 恒空。
+   * 实测：① 宜搜小说正文（`<js>…java.ajax()</js>$.content<js>…</js>` 段间传递）、
+   * 51漫画目录（`<js>…JSON.stringify(d)</js>$[*]` → 目录 0 章）都是这个形态。
+   */
+  if (v instanceof String) {
+    try {
+      return JSON.parse(String(v));
+    } catch {
+      return String(v);
+    }
+  }
   if (typeof v === 'object') return v;
   if (typeof v === 'string') {
     try {
@@ -71,17 +87,17 @@ function asString(v: unknown): string {
   return String(v);
 }
 
-const ENTITY_MAP: Record<string, string> = {
-  '&amp;': '&',
-  '&lt;': '<',
-  '&gt;': '>',
-  '&quot;': '"',
-  '&apos;': "'",
-  '&nbsp;': ' ',
-};
+/**
+ * 实体解码（`getString` 的收尾步骤，对齐 Legado `AnalyzeRule.getString(..., unescape = true)`）。
+ *
+ * ⚠️ 此前这里是一张 **只有 6 个实体**的小表（amp/lt/gt/quot/apos/nbsp）——
+ * 于是 `&emsp;`/`&lrm;`/`&thinsp;`/`&#8230;` 全部原样漏进简介与正文
+ * （2026-09-22 用户实测：51漫画简介里出现字面量 `&lrm;`）。
+ * 现在直接调 `unescapeHtml4`（commons-text 权威表，253 条命名实体 + 数字实体，**程序化生成**
+ * 见 `scripts/gen-html-entities.mjs`），与 Legado 的 `StringEscapeUtils.unescapeHtml4` 同源。
+ */
 function unescapeHtml(s: string): string {
-  if (s.indexOf('&') < 0) return s;
-  return s.replace(/&(?:amp|lt|gt|quot|apos|nbsp);/g, (m) => ENTITY_MAP[m] ?? m);
+  return unescapeHtml4(s);
 }
 
 

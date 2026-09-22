@@ -7,6 +7,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { runAction } from '../api';
 import { useVodStore } from '../stores/vod';
+import RichIntro from '../components/RichIntro.vue';
 import { useReaderStore, itemKey } from '../stores/reader';
 
 const router = useRouter();
@@ -140,7 +141,7 @@ function metaLine(): string {
             <div class="tag-row" v-if="detail?.tags?.length">
               <span v-for="t in detail.tags" :key="t" class="tag">{{ t }}</span>
             </div>
-            <div class="desc">{{ detail?.summary || '暂无简介。' }}</div>
+            <RichIntro :text="detail?.summary" fallback="暂无简介。" />
             <div class="act-row">
               <button class="btn primary" :disabled="!lines.length" @click="playAt(activeLine, 0)">▶ 播放{{ curLine ? `（${curLine.name}）` : '' }}</button>
               <button class="btn" @click="toggleFav">{{ inShelf ? '★ 已收藏' : '☆ 收藏' }}</button>

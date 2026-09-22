@@ -29,6 +29,7 @@ import { recordBlock } from '../diag/block-stats';
 import { parseHtml } from '../dom';
 import { syncRenderHtml } from '../net/render';
 import { prepareRequest } from '../net/url-prep';
+import { withFormEncodedBody } from '../net/form-body';
 import { selectJsoup } from './jsoup-select';
 import type { JsEvaluator } from './types';
 import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY } from './types';
@@ -238,22 +239,39 @@ function syncHttp(
   },
 ): string {
   const merged: Record<string, unknown> = { ...(defaultHeaders?.() ?? {}), ...(headers ?? {}) };
-  // `YUEDU_DEBUG_DETAIL=1`：L1（curl）路径的同步 HTTP 留痕 —— 与 worker 路径的 `[ajax]` 对应，
-  // 排查「init 里的 java.ajax 拿到站点错误页」时必须能同时看清两条路径发了什么（只打 header 键名）。
-  if (process.env['YUEDU_DEBUG_DETAIL']) {
-    // eslint-disable-next-line no-console
-    console.log(`[ajax:L1] ${method} ${String(url).slice(0, 140)} | hdr=[${Object.keys(merged).join(',')}]`);
-  }
   if (syncBudgetUsed > SYNC_BUDGET_MS) return ''; // 预算耗尽：本次事件循环内不再阻塞
   const t0 = Date.now();
   setImmediate(() => { syncBudgetUsed = 0; }); // 事件循环空闲即重置
   const plain: Record<string, string> = {};
   for (const [k, v] of Object.entries(merged)) if (v != null) plain[k] = String(v);
+  /**
+   * **POST 表单体编码**（Legado `AnalyzeUrl.encodeParams`；见 `net/form-body.ts` 的长注释）。
+   *
+   * 放在 `syncHttp` 是**有意为之**：它是 L1 侧所有同步 HTTP 的**唯一出口**
+   * （`java.ajax` / `java.post` / `ajaxAll` / `getStrResponse` / `HEAD` 全经过它），
+   * 所以在这里做一次即可覆盖全部 L1 用法，不必在 7 个绑定上各写一遍。
+   * worker 侧对应位置是宿主 `hostRpc('http')` 分支（同一份 `withFormEncodedBody`）。
+   *
+   * 修的是用户实测 ③：⚡📂️独阅读网 `secret_content=<base64>` 里的 `+` 被 form 语义解成空格
+   * ⇒ 站点 AES 解不开 ⇒ `{"code":"200001","tip":"缺少参数"}`。
+   */
+  const formPrepared = withFormEncodedBody(method, body, plain);
+  const reqBody = formPrepared.body;
+  const reqHeaders = formPrepared.headers;
+  // `YUEDU_DEBUG_DETAIL=1`：L1（curl）路径的同步 HTTP 留痕 —— 与 worker 路径的 `[ajax]` 对应，
+  // 排查「init 里的 java.ajax 拿到站点错误页」时必须能同时看清两条路径发了什么（只打 header 键名）。
+  if (process.env['YUEDU_DEBUG_DETAIL']) {
+    // eslint-disable-next-line no-console
+    console.log(
+      `[ajax:L1] ${method} ${String(url).slice(0, 140)} | hdr=[${Object.keys(reqHeaders).join(',')}]` +
+        `${reqBody !== undefined ? ` | body=${String(reqBody).slice(0, 60)}` : ''}`,
+    );
+  }
   const res = (extra?.transport ?? curlSyncFetch)({
     method,
     url: String(url),
-    ...(body !== undefined ? { body } : {}),
-    headers: plain,
+    ...(reqBody !== undefined ? { body: reqBody } : {}),
+    headers: reqHeaders,
     // 超时可配（缺省 15s）：实测慢站在 1.6~15s 间抖动，旧的硬编码 10s 会让「能出内容的源」
     // 变成空 body → 下游 JSON.parse('') 抛晦涩错误。宿主可经 syncTimeoutMs 覆盖。
     timeoutMs: extra?.timeoutMs ?? SYNC_HTTP_TIMEOUT_DEFAULT_MS,
@@ -603,22 +621,60 @@ function makeJavaStub(
       // 源脚本里的常见写法是 `java.hexDecodeToByteArray(java.digestHex(secret, "SHA-256"))`
       // → 传进来的是 Uint8Array；此前用 String(bytes) 拼成 "12,34,..." → 长度校验直接炸。
       const keyBuf = toKeyBytes(key);
-      if (![16, 24, 32].includes(keyBuf.length)) {
-        throw new Error(
-          `createSymmetricCrypto: AES key 长度须 16/24/32 字节，当前 ${keyBuf.length}` +
-            `（若源脚本传的是 hex/base64 字符串，请先 java.hexDecodeToByteArray / java.base64DecodeToByteArray）`,
-        );
+      /**
+       * 算法名映射 + DES 退化（2026-09-22 修，缺陷类AC；用户实测 ① 宜搜小说正文空）。
+       *
+       * Legado 走 hutool 的通用 `createSymmetricCrypto(transformation, key, iv)`，
+       * 所以 **DES / DESede 都能用**（`JsEncodeUtils.kt:188-192`）。
+       * 而 node(OpenSSL 3) **默认禁用单 DES**（legacy provider，报
+       * `digital envelope routines::unsupported`）—— DES 由语料里 **7 个源**使用
+       * （宜搜小说 / 晋江文学 / 书山聚合 / 移动阅读 / 阅文集团…），实测宜搜正文因此**恒空**。
+       *
+       * 解法（**无需 legacy provider、无新依赖**）：`DES(K) ≡ 3DES(K,K,K)` ——
+       * EDE 的等密钥退化，而 `des-ede3-*` 在默认 provider 里**可用**。
+       * 实测：宜搜正文用 `des-ede3-cbc` + `K||K||K` 解出完整中文正文 ✅。
+       *
+       * 各算法的 node 算法名与密钥长度：
+       *   · AES      → `aes-128/192/256-<mode>`（长度 16/24/32）
+       *   · DES      → `des-ede3-<mode>` + 密钥重复三次（长度 8）
+       *   · DESede  → `des-ede3-<mode>`（24 字节）；16 字节 → `des-ede-<mode>`
+       */
+      const isDes = alg === 'des' || alg === 'desede' || alg === 'tripledes' || alg === 'des3';
+      let algoName: string;
+      let keyUse = keyBuf;
+      if (isDes) {
+        const m = mode === 'ecb' ? 'ecb' : mode;
+        if (alg === 'des') {
+          if (keyBuf.length !== 8) throw new Error('createSymmetricCrypto: DES key 长度须 8 字节，当前 ' + keyBuf.length);
+          keyUse = Buffer.concat([keyBuf, keyBuf, keyBuf]); // DES(K) ≡ 3DES(K,K,K)
+          algoName = 'des-ede3-' + m;
+        } else {
+          if (keyBuf.length === 16) algoName = 'des-ede-' + m;
+          else if (keyBuf.length === 24) algoName = 'des-ede3-' + m;
+          else throw new Error('createSymmetricCrypto: DESede key 长度须 16/24 字节，当前 ' + keyBuf.length);
+        }
+      } else {
+        if (![16, 24, 32].includes(keyBuf.length)) {
+          throw new Error(
+            'createSymmetricCrypto: AES key 长度须 16/24/32 字节，当前 ' +
+              keyBuf.length +
+              '（若源脚本传的是 hex/base64 字符串，请先 java.hexDecodeToByteArray / java.base64DecodeToByteArray；' +
+              '若是 DES/DESede 请写全 transformation，如 DES/CBC/PKCS5Padding）',
+          );
+        }
+        algoName = alg + '-' + keyBuf.length * 8 + '-' + (mode === 'ecb' ? 'ecb' : mode);
       }
-      const algo = `${alg}-${keyBuf.length * 8}-${mode === 'ecb' ? 'ecb' : mode}` as Parameters<typeof createCipheriv>[0];
+      const algo = algoName as Parameters<typeof createCipheriv>[0];
+
       const ivBuf = iv !== undefined && iv !== null && mode !== 'ecb' ? toKeyBytes(iv) : null;
       const enc = (data: Buffer) => {
-        const c = ivBuf ? createCipheriv(algo, keyBuf, ivBuf) : createCipheriv(algo, keyBuf, null);
+        const c = ivBuf ? createCipheriv(algo, keyUse, ivBuf) : createCipheriv(algo, keyUse, null);
         if (pad === 'nopadding') c.setAutoPadding(false);
         // update+final 拼接：autoPadding 下 update 缓冲不足一块的数据，final 才吐出尾块
         return Buffer.concat([c.update(data), c.final()]);
       };
       const dec = (data: Buffer) => {
-        const d = ivBuf ? createDecipheriv(algo, keyBuf, ivBuf) : createDecipheriv(algo, keyBuf, null);
+        const d = ivBuf ? createDecipheriv(algo, keyUse, ivBuf) : createDecipheriv(algo, keyUse, null);
         if (pad === 'nopadding') d.setAutoPadding(false);
         return Buffer.concat([d.update(data), d.final()]);
       };
@@ -1565,8 +1621,10 @@ function attachExtendedJavaApi(
   base.aesBase64DecodeToString = (data: unknown, key: unknown, transformation: unknown, iv: unknown) => {
     try {
       const c = (base.createSymmetricCrypto as (...a: unknown[]) => Record<string, unknown>)(String(transformation), String(key), iv === undefined ? undefined : String(iv));
-      // Legado 语义：输入是 base64 密文 → 解密 → utf8（等价 decryptBase64）
-      return (c.decryptBase64 as (d: string) => string)(String(data));
+      // Legado：`createSymmetricCrypto(...).decryptStr(str)`（JsEncodeUtils.kt:191）——
+      // hutool 的 `decryptStr` 走 `SecureUtil.decode`：**全 hex 按 hex、否则按 base64**。
+      // 旧实现固定 `decryptBase64` ⇒ 传 hex 密文的源解不出来（如宜搜小说正文）。
+      return (c.decryptStr as (d: string) => string)(String(data));
     } catch { return ''; }
   };
   base.toNumChapter = (s: unknown) => {
@@ -1849,6 +1907,17 @@ async function hostRpc(
     const httpMethod: 'GET' | 'POST' | 'HEAD' =
       a.method === 'HEAD' ? 'HEAD' : a.body ? 'POST' : 'GET';
     /**
+     * **POST 表单体编码**（与 L1 的 `syncHttp` 用**同一份** `withFormEncodedBody`，防两条路径漂移）。
+     *
+     * 这条分支是 worker 侧 `java.ajax/post/ajaxAll` 的**唯一出口**（worker 里
+     * `httpRpcSpec` → `rpc('http', …)` → 这里），所以只需在此处理一次。
+     * 修的是用户实测 ③：⚡📂️独阅读网 `secret_content=<base64>` 里的 `+` 被 form 语义解成空格
+     * ⇒ 站点 AES 解不开 ⇒ `{"code":"200001","tip":"缺少参数"}`。
+     */
+    const formPrepared = withFormEncodedBody(httpMethod, a.body, merged);
+    const reqBody = formPrepared.body;
+    const reqHeaders = formPrepared.headers;
+    /**
      * `YUEDU_DEBUG_DETAIL=1` 时打印 worker 侧 `java.ajax` 的**实际请求**。
      *
      * 为什么需要：worker 的 `java.ajax` 走这条 `hostRpc('http')` 分支，**不经过引擎的
@@ -1859,24 +1928,36 @@ async function hostRpc(
     if (process.env['YUEDU_DEBUG_DETAIL']) {
       // eslint-disable-next-line no-console
       console.log(
-        `[ajax] ${httpMethod} ${String(a.url).slice(0, 140)} | hdr=[${Object.keys(merged).join(',')}]` +
-          `${a.body ? ` | body=${String(a.body).slice(0, 60)}` : ''}`,
+        `[ajax] ${httpMethod} ${String(a.url).slice(0, 140)} | hdr=[${Object.keys(reqHeaders).join(',')}]` +
+          `${a.body ? ` | body=${String(reqBody).slice(0, 60)}` : ''}`,
       );
     }
     try {
       // 宿主注入了 HttpClient 就走它（拿代理/超时/UA/Cookie 落盘/mock 的全部好处）
+      /**
+       * `YUEDU_DEBUG_DETAIL=1`：打印 `java.ajax` 的**响应**头部（状态 + 前 120 字）。
+       * 只有请求留痕时，「站点回了错误信封 / 回了空」这类失败仍然看不到原因
+       * （实测 ① 宜搜小说：请求 URL 看起来正常，但站点回 `非法身份` —— 必须看到响应才能定案）。
+       */
+      const logResp = (code: number, body: unknown): void => {
+        if (!process.env['YUEDU_DEBUG_DETAIL']) return;
+        // eslint-disable-next-line no-console
+        console.log(`[ajax] ← ${code} len=${String(body ?? '').length} | ${String(body ?? '').replace(/\s+/g, ' ').slice(0, 120)}`);
+      };
       if (http) {
-        const r = await http({ method: httpMethod, url: a.url, ...(a.body ? { body: a.body } : {}), headers: merged });
+        const r = await http({ method: httpMethod, url: a.url, ...(reqBody ? { body: reqBody } : {}), headers: reqHeaders });
+        logResp(r.status, r.body);
         return { body: r.body, headers: r.headers, code: r.status };
       }
       const resp = await fetch(a.url, {
         method: httpMethod === 'HEAD' ? 'HEAD' : httpMethod,
-        headers: merged,
-        body: a.body ? a.body : undefined,
+        headers: reqHeaders,
+        body: reqBody !== undefined ? reqBody : undefined,
         redirect: 'follow',
         signal: controller.signal,
       });
       const body = await resp.text();
+      logResp(resp.status, body);
       const headers: Record<string, string> = {};
       resp.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
       return { body, headers, code: resp.status };

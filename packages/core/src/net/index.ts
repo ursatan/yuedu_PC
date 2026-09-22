@@ -577,6 +577,7 @@ export function resolveUrl(base: string | undefined, url: string): string {
 export { findChromium, findFullChromium, isHeadlessShell, buildDumpDomArgs, syncRenderHtml, renderLayerInfo } from './render';
 export type { SyncRenderOptions } from './render';
 export { prepareUrl, prepareRequest, splitUrlOptions, URL_PREP_SOURCE } from './url-prep';
+export { javaFormEncode, isFormEncoded, encodeFormBody, looksJsonOrXml, withFormEncodedBody } from './form-body';
 export type { PreparedUrl, PreparedRequest, UrlOptionLike } from './url-prep';
 export { harvestHosts, hostMatches, pickLoginCookies } from './login-hosts';
 export type { HarvestCookie } from './login-hosts';

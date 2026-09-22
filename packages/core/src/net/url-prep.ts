@@ -188,17 +188,19 @@ function __yueduOptionRequest(option, fallbackMethod, fallbackBody, fallbackHead
       body = typeof option.body === 'string' ? option.body : JSON.stringify(option.body);
     }
   }
-  // POST 表单体的默认 Content-Type —— 对齐 Legado（POST 非 JSON/XML 体走 OkHttp FormBody，
-  // 由 FormBody 带上 application/x-www-form-urlencoded）。
-  // ⚠️ 不补会有「路径相关」的静默失败：L1 走 curl（对 --data 自带表单头）没事，
-  // worker 走 undici fetch（字符串体默认 text/plain）就被站点按「字段缺失」处理 ——
-  // 实测绿柠小说 java.ajaxAll 的 POST：worker 路径站点回
-  // {"status":0,"message":"二级聚合id缺失"}，补上头即回正常 JSON（status 1 + data 数组）。
-  var hasCt = false;
-  for (var ck in headers) if (ck.toLowerCase() === 'content-type') hasCt = true;
-  if (method === 'POST' && body != null && String(body) !== '' && !hasCt) {
-    headers['Content-Type'] = /^\s*[\[{]/.test(String(body)) ? 'application/json' : 'application/x-www-form-urlencoded';
-  }
+  // POST 体的默认 Content-Type 与表单编码已移到两个出口统一处理：
+  //   · L1     → selector/js.ts 的 syncHttp（所有同步 HTTP 的唯一出口）
+  //   · worker → 宿主 hostRpc('http') 分支
+  //   两者都调 net/form-body.ts 的 withFormEncodedBody（同一份实现）。
+  //
+  // 为什么不在这里做（曾在这里，2026-09-22 移出）：本函数是**共享源码串**
+  // （URL_PREP_SOURCE，L1 与 worker 各编译一份），若在这里补 Content-Type，
+  // 出口处就分不清「源作者显式声明的 Content-Type」与「我们自动补的」——
+  // 而 Legado 的表单编码判据恰恰是「源没显式声明 Content-Type」（AnalyzeUrl.kt:286）。
+  // 实测后果：独阅读网的 secret_content=<base64>（含 +）被跳过编码
+  // → 站点解码失败 → {"code":"200001","tip":"缺少参数"}。
+  //
+  // 注意：不要在这里再补 Content-Type（会造成上述误判），出口处会补。
   return { method: method, body: body, headers: headers };
 }
 `;

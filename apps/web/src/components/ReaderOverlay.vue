@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from 'vue';
 import { useReaderStore } from '../stores/reader';
+import RichIntro from './RichIntro.vue';
 
 const r = useReaderStore();
 import { computed, ref, watch } from 'vue';
@@ -179,8 +180,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
               <div class="tag-row" v-if="r.detail.tags && r.detail.tags.length">
                 <span v-for="t in r.detail.tags" :key="t" class="tag">{{ t }}</span>
               </div>
-              <!-- 简介：引擎契约字段是 summary（历史别名 intro）——曾经只读 intro → 简介永不显示 -->
-              <div class="summary" v-if="r.detail.summary || r.detail.intro">{{ r.detail.summary || r.detail.intro }}</div>
+              <!-- 简介：引擎契约字段是 summary（历史别名 intro）——曾经只读 intro → 简介永不显示。
+                   渲染交给 RichIntro：普通简介走「纯文本 + pre-wrap」（保住 formatIntro 还原的换行，⑤）；
+                   以 `<useweb>`/`<usehtml>` 开头的富文本走沙箱 iframe（对齐 Legado 的 WebView，②）。 -->
+              <RichIntro v-if="r.detail.summary || r.detail.intro" :text="r.detail.summary || r.detail.intro" />
             </div>
           </div>
           <h3 class="rd-chapter">目录（{{ r.detail.chapters?.length ?? 0 }} 章）</h3>
@@ -241,7 +244,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .rd-head { display: flex; gap: 14px; margin-bottom: 12px; }
 .rd-title { font-weight: 700; font-size: 17px; }
 .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
-.summary { font-size: 12.5px; color: var(--text-1); margin-top: 8px; line-height: 1.6; }
+/* 简介的样式已移入 RichIntro（需要 pre-wrap 与 iframe 两种形态）；本类不再使用 */
+
 .meta-grid { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
 .meta-item { font-size: 12px; color: var(--muted); }
 .meta-item b { color: var(--faint); margin-right: 4px; font-weight: 500; }

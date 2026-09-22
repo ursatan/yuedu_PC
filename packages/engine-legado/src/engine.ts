@@ -45,6 +45,10 @@ import {
   type UnifiedLoginResult,
   type UnifiedPlay,
   recordBlock,
+  normalizeIntro,
+  formatIntro,
+  encodeFormBody,
+  looksJsonOrXml,
   parseLoginUiV2Render,
   parseLoginUiV2Action,
 } from '@yuedu/core';
@@ -1554,10 +1558,11 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       const keyword = req.keyword ?? '';
       const page = req.page ?? 1;
 
-      const { resp } = await this.fetchRuleUrl(ctx, env, rule, tpl, { keyword, page });
+      const { resp, scriptUrl } = await this.fetchRuleUrl(ctx, env, rule, tpl, { keyword, page });
       const { content } = parseResponse(resp);
-      ctx.variables.set('baseUrl', resp.url);
-      env.baseUrl = resp.url;
+      // Legado 给脚本的 baseUrl 是 `analyzeUrl.url`（**未编码**原始串，见 scriptUrl 注释）
+      ctx.variables.set('baseUrl', scriptUrl ?? resp.url);
+      env.baseUrl = scriptUrl ?? resp.url;
 
       // 对齐 Legado BookList.kt:84-88：搜索 → ruleSearch；发现 → ruleExplore.bookList
       // 为空（或整个 ruleExplore 缺失）时**整体回落 ruleSearch**（含 name/bookUrl/coverUrl
@@ -1579,11 +1584,12 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
             ? rule.ruleExplore
             : rule.ruleSearch ?? {};
 
-      const ar = new AnalyzeRule(env).setContent(content, resp.url);
+      // setContent 的第二参就是脚本里的 `baseUrl` 绑定（analyze.ts 的 bindings()）→ 用**未编码**的 scriptUrl
+      const ar = new AnalyzeRule(env).setContent(content, scriptUrl ?? resp.url);
       const items0 = await ar.getElements(listRule ?? '');
       const items: UnifiedItem[] = [];
       for (const item of items0) {
-        const ia = new AnalyzeRule(env).setContent(item, resp.url);
+        const ia = new AnalyzeRule(env).setContent(item, scriptUrl ?? resp.url);
         const title = await ia.getString(info.name ?? '');
         if (!title) continue;
         // Legado BookList.kt:281-284：bookUrl 按 isUrl 求值，**为空时回落当前（搜索/发现）页 URL**
@@ -1596,7 +1602,9 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           title,
           cover: validCover(await ia.getString(info.coverUrl ?? '', true)),
           subtitle: author,
-          summary: (await ia.getString(info.intro ?? '')) || undefined,
+          // Legado `BookList.kt:260`：列表项简介**一律** formatIntro（没有 `<useweb>` 例外——
+        // 那个例外只在详情 `BookInfo.kt:125` 有）。列表卡片空间小，剥掉 HTML 才不会撑破布局。
+        summary: formatIntro(await ia.getString(info.intro ?? '')) || undefined,
           tags: kindStr ? splitTags(kindStr) : undefined,
           layout: 'grid-card',
           // payload = 我们的「Book 身份」（Legado 搜索阶段的 SearchBook 对象）。
@@ -1764,6 +1772,20 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     if (url && !/^https?:\/\//i.test(url)) {
       url = resolveUrl(rule.bookSourceUrl, url) ?? url;
     }
+    /**
+     * **脚本可见的 URL**（Legado `AnalyzeUrl.url`）—— 即「尚未做百分号编码」的那个串。
+     *
+     * 为什么必须与请求用的 URL 分开（2026-09-22 用户实测 ① 宜搜小说正文空）：
+     * 源在正文脚本里用 `baseUrl.match(/chapter_name=(.*$)/)` 取出章节名**去算签名**，
+     * 而 Legado 给脚本的 `baseUrl` 是**原始串**（`BookContent.kt:63` 传 `analyzeUrl.url`，
+     * 编码只发生在 OkHttp 出站层）。我们此前把 `resp.url`（已被下面这行编码过）当 `baseUrl`
+     * ⇒ 脚本拿到 `%E7%AC%AC%E4%B8%80%E7%AB%A0…` 去算 md5 ⇒ 站点解码后重算不一致
+     * ⇒ 回 `{"errorlog":"非法身份"}` ⇒ **正文恒空**。
+     * 站点侧对照（同一算法，只改签名用的名字形态）：
+     *   · 用原始名算 snk → HTTP 200 / 16628 字节 ✅
+     *   · 用编码名算 snk → `非法身份` ❌
+     */
+    const scriptUrl = url;
     // URL 里的非 ASCII 字符自动百分号编码（已编码的 %xx 序列不受影响）
     url = url.replace(/[^\x21-\x7E]/g, (ch) => encodeURIComponent(ch));
 
@@ -1783,6 +1805,32 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     const optHeaders =
       reqOpts?.['headers'] && typeof reqOpts['headers'] === 'object' ? (reqOpts['headers'] as Record<string, string>) : undefined;
     const headers = { ...(optHeaders ?? {}), ...(await resolveHeaders(rule.header, env)) };
+    /**
+     * 「源是否**显式**声明了 Content-Type」——必须在下面自动补之前判定
+     * （Legado `AnalyzeUrl.kt:286` 的 `headerMap["Content-Type"].isNullOrEmpty()`）。
+     *
+     * ⚠️ 有意偏离 Legado 一处：那里是**大小写敏感**的 `headerMap["Content-Type"]` 字面查表，
+     * 我们按大小写不敏感判定 —— 源里写 `content-type` 的情况同样应视为「作者已声明」，
+     * 否则会把它本已按 JSON/自定义格式写好的体再编码一遍（Legado 在该形态下是拼运气）。
+     */
+    const hasExplicitContentType = Object.keys(headers).some((k) => k.toLowerCase() === 'content-type');
+    /**
+     * POST 表单体编码（Legado `AnalyzeUrl.kt:284-289` + `encodeParams`）——见上方 `javaFormEncode` 注释。
+     *
+     * 条件与 Legado 一致：**POST** 且体**非 JSON 非 XML** 且**源未显式设 Content-Type**。
+     * `checkEncoded` 对应 Legado 的 `charset.isNullOrEmpty()`：默认（无 charset）要"已编码段跳过"，
+     * 避免源里已经写好的 `%XX` 被二次编码。
+     * ⚠️ 源指定了非 UTF-8 的 `charset` 时**不走这里**（那份语义是逐字节换字符集，
+     * 由上面的 `percentEncode` 分支负责）—— 语料中该形态罕见，遇到时留痕。
+     */
+    if (optMethod === 'POST' && optBody !== undefined && !hasExplicitContentType && !looksJsonOrXml(optBody)) {
+      if (!reqCharset || /^utf-?8$/i.test(reqCharset)) {
+        // 与 core（L1 `syncHttp` / worker 宿主 `http` 分支）**共用同一份实现**，防三处漂移
+        optBody = encodeFormBody(optBody, !reqCharset);
+      } else {
+        warnOnce('form-charset', url, `POST 表单体指定了 charset=${reqCharset}，跳过表单编码（保留原样）`);
+      }
+    }
     if (optMethod === 'POST' && optBody !== undefined && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
       headers['content-type'] = /^\s*[\{\[]/.test(optBody) ? 'application/json' : 'application/x-www-form-urlencoded';
     }
@@ -1814,6 +1862,21 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     // 语料 17 源使用 URL 选项 `type`（qm/qtqd/jjwx/ywc/gycatalog…）。
     const typeOptRaw = reqOpts?.['type'];
     const bodyAsHex = typeOptRaw != null && String(typeOptRaw).trim() !== '';
+    /**
+     * `YUEDU_DEBUG_DETAIL=1`：**所有规则驱动请求**的留痕（method / url / header 键 / body 头部）。
+     *
+     * 与 `[ajax]`/`[ajax:L1]` 互补：那两条只覆盖**源脚本里**的 `java.ajax`，而
+     * 搜/详情/目录/正文的**引擎侧请求**（`fetchRuleUrl`）此前完全不可见 ——
+     * 排查「请求发成了 GET / body 丢了」（实测 ⑥ 点众发现页分类 items=0）时只能猜。
+     * 只打 header **键名**与 body 前 120 字，避免把 token/密码写进日志。
+     */
+    if (process.env['YUEDU_DEBUG_DETAIL']) {
+      // eslint-disable-next-line no-console
+      console.log(
+        `[req] ${optMethod} ${url.slice(0, 150)} | hdr=[${Object.keys(headers).join(',')}]` +
+          `${optBody !== undefined ? ` | body=${optBody.slice(0, 120)}` : ''}`,
+      );
+    }
     const httpOpts = {
       headers,
       method: (optMethod === 'POST' ? 'POST' : 'GET') as 'GET' | 'POST',
@@ -1870,7 +1933,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           `如需整包请调大该环境变量。首个被截断 URL：${url.slice(0, 140)}`,
       );
     }
-    return { resp, url };
+    return { resp, url, scriptUrl };
   }
 
   /**
@@ -1979,7 +2042,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       }
 
       // 详情页（bookUrl 支持 ,{options} 尾巴与 js 构造，统一走请求构造器）
-      const { resp } = await this.fetchRuleUrl(ctx, env, rule, bookUrl, {});
+      const { resp, scriptUrl } = await this.fetchRuleUrl(ctx, env, rule, bookUrl, {});
       /**
        * **原始响应内容**（未过 `ruleBookInfo.init`）。
        *
@@ -1991,12 +2054,13 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
        */
       const rawContent: unknown = parseResponse(resp).content;
       let content: unknown = rawContent;
-      ctx.variables.set('baseUrl', resp.url);
-      env.baseUrl = resp.url;
+      // Legado 给脚本的 baseUrl 是 `analyzeUrl.url`（**未编码**原始串，见 scriptUrl 注释）
+      ctx.variables.set('baseUrl', scriptUrl ?? resp.url);
+      env.baseUrl = scriptUrl ?? resp.url;
       env.bookData = { ...env.bookData, bookUrl };
 
       const info: RuleBookInfo = rule.ruleBookInfo || {};
-      const ar = new AnalyzeRule(env).setContent(content, resp.url);
+      const ar = new AnalyzeRule(env).setContent(content, scriptUrl ?? resp.url);
       const dbg = process.env['YUEDU_DEBUG_DETAIL'] ? makeDetailDebug(ctx.sourceId) : undefined;
       // Legado BookInfo.kt:58 —— init 规则先行执行，其返回值替换后续规则的求值内容
       // （book4 类源：init 从页面挖出 book={...} JSON 返回，后续 $.author/$.dir 全对这个 JSON 求值）
@@ -2050,7 +2114,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           }
           if (initVal !== '' && initVal != null) {
             content = initVal;
-            ar.setContent(initVal, resp.url);
+            ar.setContent(initVal, scriptUrl ?? resp.url);
           }
         } catch (e) {
           // init 失败沿用原内容（后续规则仍按页面解析）
@@ -2088,7 +2152,14 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         }
       };
       const kindStr = await field('kind', info.kind ?? '');
-      const introStr = await field('intro', info.intro ?? '');
+      /**
+       * 简介归一化（Legado `BookInfo.kt:123-133`）：
+       * `<usehtml>` / `<md>` / `<useweb>` 开头 → **原样保留**（UI 负责渲染，如 ②米读小说那张 HTML 卡片）；
+       * 其余 → `formatIntro`（剥标签、块级标签还原换行、`&nbsp;` 变空格）。
+       * 修的是用户实测 ④（51漫画 `.comic-cate-intor@html` → 简介里留着一整段 `<div class=…>`）
+       * 与 ⑤（多源简介换行被吞）。
+       */
+      const introStr = normalizeIntro(await field('intro', info.intro ?? ''));
       const coverStr = await field('coverUrl', info.coverUrl ?? '', true);
       const lastChapterStr = await field('lastChapter', info.lastChapter ?? '');
       const wordCountStr = await field('wordCount', info.wordCount ?? '');
@@ -2123,12 +2194,12 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       // ⚠️ 目录阶段的起点是**原始响应**（不是 init 改写后的 content）——理由见 rawContent 注释。
       // Legado BookChapterList 会重新取 `tocUrl || bookUrl` 的响应；我们已有同一份响应体，无需二次网络请求。
       let tocContent: unknown = rawContent;
-      let tocBaseUrl = resp.url;
+      let tocBaseUrl = scriptUrl ?? resp.url;
       if (tocUrlResolved && tocUrlResolved !== 'null' && tocUrlResolved !== bookUrl) {
         try {
           const built = await this.fetchRuleUrl(ctx, env, rule, tocUrlResolved, { content });
           tocContent = parseResponse(built.resp).content;
-          tocBaseUrl = built.resp.url;
+          tocBaseUrl = built.scriptUrl ?? built.resp.url;
           ctx.variables.set('baseUrl', tocBaseUrl);
           env.baseUrl = tocBaseUrl;
         } catch {
@@ -2194,7 +2265,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           const fetchPage = async (nextUrl: string, fromContent: unknown): Promise<{ content: unknown; base: string } | null> => {
             try {
               const built = await this.fetchRuleUrl(ctx, env, rule, nextUrl, { content: fromContent });
-              return { content: parseResponse(built.resp).content, base: built.resp.url };
+              return { content: parseResponse(built.resp).content, base: built.scriptUrl ?? built.resp.url };
             } catch {
               return null;
             }
@@ -2760,10 +2831,11 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       env.chapterData = { ...(payload as Record<string, unknown>), title: (payload.title as string) ?? '', url: chapterUrl };
 
       // 正文页（chapterUrl 支持 ,{options} 尾巴与 js 构造，统一走请求构造器）
-      const { resp } = await this.fetchRuleUrl(ctx, env, rule, chapterUrl, {});
+      const { resp, scriptUrl } = await this.fetchRuleUrl(ctx, env, rule, chapterUrl, {});
       const { content } = parseResponse(resp);
-      ctx.variables.set('baseUrl', resp.url);
-      env.baseUrl = resp.url;
+      // Legado 给脚本的 baseUrl 是 `analyzeUrl.url`（**未编码**原始串，见 scriptUrl 注释）
+      ctx.variables.set('baseUrl', scriptUrl ?? resp.url);
+      env.baseUrl = scriptUrl ?? resp.url;
 
       // 图片源（漫画，bookSourceType=2）：契约 UnifiedContent——每段是一个图片 URL。
       // 音频(1)/文件(3)/视频(4)源：章节即一个媒体直链（Legado content 规则返回播放 URL）
@@ -2772,7 +2844,18 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       const isMediaKind = srcType === 1 || srcType === 3 || srcType === 4;
 
       const c: RuleContent = rule.ruleContent || {};
-      const ar = new AnalyzeRule(env).setContent(content, resp.url);
+      /**
+       * `YUEDU_DEBUG_DETAIL=1`：正文阶段的 baseUrl 留痕。
+       * 「正文空」的头号原因就是**脚本拿到的 baseUrl 与预期不符**（编码形态/被 redirect 换掉）——
+       * 实测 ① 宜搜小说：脚本用 baseUrl 里的章节名算签名，拿到编码名就会 `非法身份`。
+       */
+      if (process.env['YUEDU_DEBUG_DETAIL']) {
+        // eslint-disable-next-line no-console
+        console.log(
+          `[content] baseUrl=${String(scriptUrl ?? resp.url).slice(0, 200)} | reqUrl=${String(resp.url).slice(0, 120)}`,
+        );
+      }
+      const ar = new AnalyzeRule(env).setContent(content, scriptUrl ?? resp.url);
       // media 类源：规则本身就是字面 URL（无规则标记）时直接采用，不送规则求值器（CSS 会抛 Invalid selector）
       const ruleStr = typeof c.content === 'string' ? c.content.trim() : '';
       const literalUrl = (isImageKind || isMediaKind) && (/^https?:\/\/[^@\s]*$/.test(ruleStr) || /^\/(?!\/)[^@\s]*$/.test(ruleStr));
@@ -2827,7 +2910,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       if (c.replaceRegex && c.replaceRegex.trim()) {
         try {
           const purified = await new AnalyzeRule(env)
-            .setContent(paragraphs.join('\n'), resp.url)
+            .setContent(paragraphs.join('\n'), scriptUrl ?? resp.url)
             .getString(c.replaceRegex);
           paragraphs = purified.split('\n').map((s) => s.trim()).filter(Boolean);
         } catch {
