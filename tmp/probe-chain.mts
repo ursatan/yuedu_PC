@@ -10,7 +10,16 @@
 import { readFileSync } from 'node:fs';
 import { LegadoEngine } from '../packages/engine-legado/src/engine';
 import { compileBookSource } from '../packages/engine-legado/src/model/book-source';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '../packages/core/src/index';
+import { createTraceSink, createVariableStore, createMemoryKeyValueStore, createWorkerSandboxPool } from '../packages/core/src/index';
+
+/**
+ * `WORKER=1` 时用**真 worker 池**（与服务端同路径），否则用假桩（强制回落 L1）。
+ *
+ * 为什么必须有这个开关：L1 与 worker 是两条**行为可能不同**的路径
+ * （已定案过：`java.setContent/getElements` 在 worker 里根本没有实现 → 目录 0 章，
+ * 而 L1 正常 26 章）。只跑一条路径就会把「实现面缺陷」误判成「站点问题」。
+ */
+const useWorker = process.env.WORKER === '1';
 
 const want = process.argv[2] ?? '';
 const kw = process.argv[3] ?? '剑';
@@ -34,7 +43,7 @@ if (!raw) {
 if (!raw) throw new Error(`找不到源：${want}`);
 const compiled = compileBookSource(raw);
 if (!compiled.ok || !compiled.rule) throw new Error(`compile 失败：${JSON.stringify(compiled.issues)}`);
-console.log(`源：${raw['bookSourceName']} | ${raw['bookSourceUrl']} | ${tag}`);
+console.log(`源：${raw['bookSourceName']} | ${raw['bookSourceUrl']} | ${tag} | 路径=${useWorker ? 'worker（真池）' : 'L1（假桩）'}`);
 
 let n = 0;
 const ctx = {
@@ -61,7 +70,7 @@ const ctx = {
       return { status: r.status, headers: { 'content-type': r.headers.get('content-type') ?? '' }, body: t, url };
     },
   },
-  sandbox: { async eval() { return ''; } },
+  sandbox: useWorker ? createWorkerSandboxPool({ size: 1 }) : { async eval() { return ''; } },
   trace: createTraceSink(),
   variables: createVariableStore(),
   storage: createMemoryKeyValueStore(),
@@ -101,7 +110,16 @@ try {
   show('首章对象', chapters[0]);
   first = { ...(chapters[0] ?? {}) };
 } catch (e) { fail('详情', e); }
-if (!first || stopAt === 'detail') process.exit(0);
+if (!first || stopAt === 'detail') {
+  // 引擎自带的 trace（每步的 stage/rule/input/output/error）——排查「静默空」的中间态就靠它
+  const sink = ctx.trace as unknown as { tail?: (n: number) => Array<Record<string, unknown>> };
+  const rows = sink.tail?.(40) ?? [];
+  console.log('\n【trace 尾部】');
+  for (const r of rows.slice(-14)) {
+    console.log('  ', String(r['stage'] ?? ''), '|', String(r['rule'] ?? '').slice(0, 90), '| out=', String(r['output'] ?? '').slice(0, 70), r['error'] ? '| ERR=' + String(r['error']).slice(0, 90) : '');
+  }
+  process.exit(0);
+}
 
 // ③ 正文
 const payload: Record<string, unknown> = {

@@ -76,3 +76,19 @@ console.log('   syncGetElements(对象内容)   =', JSON.stringify(ar.syncGetEle
   console.log('⑤ setContent 后 TS 侧 syncGetString   =', JSON.stringify(ar5.syncGetString('$.data[0].comicList[0].id')));
   console.log('⑤ setContent 后 TS 侧 isJson 探测     =', JSON.stringify(ar5.syncGetElements('$.data[0].comicList')));
 }
+
+// ── ⑥ 最小复现：`{{$.book_info.id}}` 在 JSON 文档上求值（灯读文学 tocUrl 的形态）──
+{
+  const { createJsEvaluator } = await import('../packages/core/src/selector/js');
+  const variables4 = createVariableStore();
+  const javaExtra: Record<string, unknown> = {};
+  const jsEval = createJsEvaluator({ variables: variables4, javaExtra });
+  const ar6 = new AnalyzeRule({ variables: variables4, javaExtra, jsEvalSync: jsEval, jsEval } as never);
+  const doc = JSON.stringify({ last_chapter: { id: '115521' }, book_info: { id: '10663', name: '蜀山剑玄录之剑诀' } });
+  ar6.setContent(doc);
+  console.log('⑥ {{$.book_info.id}}  →', JSON.stringify(ar6.syncGetString('https://x/chapter/index?bid={{$.book_info.id}}')));
+  console.log('⑥ 裸 $.book_info.id     →', JSON.stringify(ar6.syncGetString('$.book_info.id')));
+  console.log('⑥ 裸 $.last_chapter.id  →', JSON.stringify(ar6.syncGetString('$.last_chapter.id')));
+  // 复合规则形态（init 的 `{换行}@js:`）
+  console.log('⑥ 两段复合(Json+Js)     →', JSON.stringify(ar6.syncGetString('$.book_info.id\n@js:result + "-x"')));
+}
