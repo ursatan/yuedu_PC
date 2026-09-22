@@ -1147,6 +1147,30 @@ function sourceVarKey(sourceId: string): string {
  * `ruleToc.chapterList` 里 `cache.get('kkmh')`（详情与目录是两次 HTTP 请求）。
  * Legado 落 DB（`appDb.cacheDao`），我们落 storage（进程内 + 文件版落盘）。
  */
+/**
+ * 详情阶段的**字段级**调试留痕（`YUEDU_DEBUG_DETAIL=1` 时开启）。
+ *
+ * 为什么需要它：引擎自带的 `ctx.trace` 是 **stage 级**（`detail` 一条记录），
+ * 而「详情静默空」类缺陷（`#103`/`#110`/`#111`/`#112`）恰恰卡在**字段之间**：
+ * `init` 的返回值有没有成为后续字段的文档？某个字段的规则到底求值出什么？
+ * 没有这层留痕只能靠改源码打 console，成本极高（实测 #110 就卡在这）。
+ *
+ * 输出形如：`[detail] <源尾24> init: rule=… raw=object/1023 ⇒ out={"last_chapter":…`
+ * —— `raw` 的 **typeof/长度** 是关键：它能一眼看出「`init` 返回的是 StrResponse 对象而不是字符串」。
+ */
+function makeDetailDebug(sourceId: string): (label: string, rule: string, raw: unknown, out: unknown) => void {
+  const tag = sourceId.slice(-24);
+  return (label, rule, raw, out) => {
+    const rawDesc = raw === undefined ? '-' : `${typeof raw}/${String(raw).length}`;
+    const outStr = String(out ?? '').replace(/\s+/g, ' ');
+    // eslint-disable-next-line no-console
+    console.log(
+      `[detail] ${tag} ${label}: rule=${rule.replace(/\s+/g, ' ').slice(0, 64)} ` +
+        `raw=${rawDesc} ⇒ out=${outStr.slice(0, 70)}${outStr.length > 70 ? '…' : ''}`,
+    );
+  };
+}
+
 function sourceCacheKey(sourceId: string): string {
   return `source-cache:${sourceId}`;
 }
@@ -1973,18 +1997,64 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
 
       const info: RuleBookInfo = rule.ruleBookInfo || {};
       const ar = new AnalyzeRule(env).setContent(content, resp.url);
+      const dbg = process.env['YUEDU_DEBUG_DETAIL'] ? makeDetailDebug(ctx.sourceId) : undefined;
       // Legado BookInfo.kt:58 —— init 规则先行执行，其返回值替换后续规则的求值内容
       // （book4 类源：init 从页面挖出 book={...} JSON 返回，后续 $.author/$.dir 全对这个 JSON 求值）
       const initRule = typeof info.init === 'string' ? info.init.trim() : '';
       if (initRule) {
         try {
-          const initVal = (await ar.getElements(initRule))[0];
-          if (initVal != null && initVal !== '') {
+          const initRaw = (await ar.getElements(initRule))[0];
+          /**
+           * ⚠️ **必须字符串化 String 包装对象**（2026-09-22 修，#110 用户可见）。
+           *
+           * 对齐 Legado：`BookInfo.kt:62` 是 `analyzeRule.setContent(analyzeRule.getElement(it))`，
+           * 而 Legado 的 `java.ajax(...)` 返回 **String** —— 所以那里的 init 值天然是字符串。
+           *
+           * 我们的 `java.ajax` 返回 **StrResponse**（`new String(body)` + `.body()/.code()` 等方法，
+           * 见 `makeStrResponse`）。它是一个 **String 包装对象**：直接 `setContent(对象)` 之后，
+           * 后续 `$.book_info.id` 之类的 JSONPath 会在这个"对象"上找 `book_info` → 取不到 → **静默空**。
+           *
+           * 实测（⚡📂灯读文学）：`init` 是 `$.data.book_info_link\n@js:java.ajax(result)`，
+           * 拿到的 CDN JSON 里 `book_info.id = 10663`，但 `tocUrl` 求值出 `.../chapter/index?bid=`
+           * （**bid 空**）→ 目录页拿到「小说已下架」→ 目录 0 章。
+           * 单元层 `{{$.book_info.id}}` 在同结构 JSON 上本来能取到 10663（`tmp/probe-jsonpath.mts` ⑥）。
+           *
+           * ⚠️ 边界：只有 **String/String 包装** 才取字符串内容；**真正的对象**（如 🔞Linpx 的
+           * `@js:objParse(...)` 返回 JS 对象）必须原样保留 —— 它本身就是后续规则的 JSON 文档。
+           */
+          const initVal: unknown =
+            initRaw == null
+              ? ''
+              : typeof initRaw === 'string' || initRaw instanceof String
+                ? String(initRaw)
+                : initRaw;
+          dbg?.('init', initRule, initRaw, initVal);
+          /**
+           * 调试补充（仅 `YUEDU_DEBUG_DETAIL`）：把 init 的**第一段**单独求值一次。
+           *
+           * 为什么需要：init 常见形态是「取一个 URL（段1）+ java.ajax 它（段2）」，
+           * 而「请求发去了错误的 URL」这种故障，光看段2 的返回值看不出是哪一段坏了。
+           * 实测（#110 灯读文学）：段2 请求的是
+           * `https://s30007.zhongyue001.com/book/htmlhead/headbodyhttps://cdn.…` ——
+           * **绝对 URL 被拼上了前缀**，所以段1 必须单独看一眼。
+           */
+          if (dbg && initRule.includes('@js:')) {
+            const firstSeg = initRule.split('@js:')[0]?.trim() ?? '';
+            if (firstSeg && firstSeg !== initRule) {
+              dbg('init:段1(isUrl=true)', firstSeg, undefined, ar.syncGetString(firstSeg, true));
+              dbg('init:段1(isUrl=false)', firstSeg, undefined, ar.syncGetString(firstSeg, false));
+              // 段2 里 `result` 到底是什么？（复合规则的段间传递是本条的关键）
+              const probeRule = `${firstSeg}\n@js:JSON.stringify({t: typeof result, len: String(result).length, head: String(result).slice(0, 130)})`;
+              dbg('init:段2看到的result', probeRule, undefined, ar.syncGetString(probeRule));
+            }
+          }
+          if (initVal !== '' && initVal != null) {
             content = initVal;
             ar.setContent(initVal, resp.url);
           }
-        } catch {
+        } catch (e) {
           // init 失败沿用原内容（后续规则仍按页面解析）
+          dbg?.('init', initRule, undefined, `(抛错，沿用原内容) ${errText(e)}`);
         }
       }
       const title = await ar.getString(info.name ?? '');
@@ -2005,7 +2075,9 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         const rs = (ruleStr ?? '').trim();
         if (!rs) return '';
         try {
-          return await ar.getString(ruleStr, isUrl);
+          const v = await ar.getString(ruleStr, isUrl);
+          dbg?.(`field:${label}`, ruleStr, undefined, v);
+          return v;
         } catch (e) {
           warnOnce(
             `bookinfo:${label}`,
@@ -2039,10 +2111,14 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       if (tocUrlRule && tocUrlRule !== 'null' && tocUrlIsRuleText) {
         try {
           tocUrlResolved = (await ar.getString(tocUrlRule, false)).trim();
+          dbg?.('tocUrl', tocUrlRule, undefined, tocUrlResolved);
           tocUrlResolved = tocUrlResolved ? (resolveUrl(resp.url, tocUrlResolved) ?? tocUrlResolved) : '';
-        } catch {
+        } catch (e) {
+          dbg?.('tocUrl', tocUrlRule, undefined, `(抛错) ${errText(e)}`);
           tocUrlResolved = '';
         }
+      } else if (tocUrlRule) {
+        dbg?.('tocUrl', tocUrlRule, undefined, tocUrlRule);
       }
       // ⚠️ 目录阶段的起点是**原始响应**（不是 init 改写后的 content）——理由见 rawContent 注释。
       // Legado BookChapterList 会重新取 `tocUrl || bookUrl` 的响应；我们已有同一份响应体，无需二次网络请求。

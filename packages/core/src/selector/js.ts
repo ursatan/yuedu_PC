@@ -238,6 +238,12 @@ function syncHttp(
   },
 ): string {
   const merged: Record<string, unknown> = { ...(defaultHeaders?.() ?? {}), ...(headers ?? {}) };
+  // `YUEDU_DEBUG_DETAIL=1`：L1（curl）路径的同步 HTTP 留痕 —— 与 worker 路径的 `[ajax]` 对应，
+  // 排查「init 里的 java.ajax 拿到站点错误页」时必须能同时看清两条路径发了什么（只打 header 键名）。
+  if (process.env['YUEDU_DEBUG_DETAIL']) {
+    // eslint-disable-next-line no-console
+    console.log(`[ajax:L1] ${method} ${String(url).slice(0, 140)} | hdr=[${Object.keys(merged).join(',')}]`);
+  }
   if (syncBudgetUsed > SYNC_BUDGET_MS) return ''; // 预算耗尽：本次事件循环内不再阻塞
   const t0 = Date.now();
   setImmediate(() => { syncBudgetUsed = 0; }); // 事件循环空闲即重置
@@ -1842,6 +1848,21 @@ async function hostRpc(
     }
     const httpMethod: 'GET' | 'POST' | 'HEAD' =
       a.method === 'HEAD' ? 'HEAD' : a.body ? 'POST' : 'GET';
+    /**
+     * `YUEDU_DEBUG_DETAIL=1` 时打印 worker 侧 `java.ajax` 的**实际请求**。
+     *
+     * 为什么需要：worker 的 `java.ajax` 走这条 `hostRpc('http')` 分支，**不经过引擎的
+     * `ctx.http`**（见下方 `http` 选项与 `fetch` 分支），所以外层的探针/日志**看不到**它 ——
+     * 排查「init 里 java.ajax 拿到的是站点错误页」时，看不到 URL 就只能猜。
+     * 只打印 **header 的键名**（不打值），避免把 token 写进日志。
+     */
+    if (process.env['YUEDU_DEBUG_DETAIL']) {
+      // eslint-disable-next-line no-console
+      console.log(
+        `[ajax] ${httpMethod} ${String(a.url).slice(0, 140)} | hdr=[${Object.keys(merged).join(',')}]` +
+          `${a.body ? ` | body=${String(a.body).slice(0, 60)}` : ''}`,
+      );
+    }
     try {
       // 宿主注入了 HttpClient 就走它（拿代理/超时/UA/Cookie 落盘/mock 的全部好处）
       if (http) {
