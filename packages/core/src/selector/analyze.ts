@@ -663,10 +663,31 @@ export class AnalyzeRule {
     };
   }
 
-  /** URL 绝对化：空值不绝对化（否则 resolveUrl(基址,'') 会把空属性变成站点根——Legado 直接过滤空项） */
+  /**
+   * URL 绝对化：空值不绝对化（否则 `resolveUrl(基址,'')` 会把空属性变成站点根——Legado 直接过滤空项）。
+   *
+   * ⚠️ **跨行的 `,{options}` 尾巴不得被截断**（2026-09-22 修，用户实测回归）。
+   *
+   * URL 规则常把 Legado 的 **UrlOption** 写在**下一行**，例如 ⚡📂绿柠小说的搜索书名页：
+   * ```
+   * https://android.goreadnovels.com/getBooksList,{
+   *   "body": "bids={{$.bid}}",
+   *   "method": "POST"
+   * }
+   * ```
+   * 旧实现 `v.split('\n').find(…)` **只取第一行** → 值被截成 `…getBooksList,{`
+   * ⇒ 详情请求退化成 GET（`body`/`method` 全丢）→ 站点返回的不是详情数据 → **所有字段空**
+   * → `bid` 空 → 目录 0 章、正文空（用户对比 post7 基线发现的回归）。
+   *
+   * 对齐 Legado：`NetworkUtils.getAbsoluteURL(base, url)` 只判断「是否已是绝对地址」，
+   * **不做切行**；`,{options}` 交给后续 `AnalyzeUrl` 统一解析（它本身允许跨行 JSON）。
+   * 所以：**含 `,{` 的多行值整体返回**（保住选项），其余仍按「首行非空」处理（保持历史行为）。
+   */
   private absolutize(v: string): string {
-    const first = v.split('\n').find((s) => s.trim() !== '') ?? '';
+    const lines = v.split('\n').filter((s) => s.trim() !== '');
+    const first = lines[0] ?? '';
     if (!first.trim()) return '';
+    if (lines.length > 1 && /,\s*\{/.test(v)) return v.trim();
     return this.env.toAbsolute ? this.env.toAbsolute(first) : first;
   }
 
