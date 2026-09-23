@@ -24,15 +24,43 @@ function isNode(v: unknown): v is Node {
   return typeof v === 'object' && v !== null && typeof (v as Node).nodeType === 'number';
 }
 
+/**
+ * 内容是否该按 **JSON 后端**求值（决定 `detectMode` 的 `isContentJson`，
+ * 它一旦为真 ⇒ **任何规则都被当成 JSONPath**，CSS/XPath 规则全数静默返空）。
+ *
+ * 权威语义（Legado `AnalyzeRule.setContent:104-107`）：
+ *     `isJSON = when (content) { is Node -> false; else -> content.toString().isJson() }`
+ * 即「**先字符串化，再判是不是 JSON**」；只有 DOM Node 例外。
+ *
+ * ⚠️ 我们此前写的是「`typeof v === 'object'` → true」，对**字符串包装对象**判错
+ * （2026-09-23 修，缺陷类AK）。包装对象是引擎里的常态：
+ *   · `src` 绑定 = `bridgeDom(content)` = `strWithJsoup(html)` = `new String(html)` + jsoup 方法；
+ *   · `java.ajax` 的返回 = `new String(body)` + `.body()/.code()`。
+ * 它们的 `typeof` 是 `'object'` 但语义是**字符串**。
+ *
+ * 实测症状（🎨51漫画「单章目录 0 章」）：源的目录回退分支写
+ *     `[{ title: book.name, url: java.getString(".btn-read@href", src) }]`
+ * `java.getString(rule, mContent)` → `new AnalyzeRule(env).setContent(mContent)`，
+ * `mContent` 是 HTML 的 String 包装 ⇒ 旧实现判成 JSON ⇒ `.btn-read@href` 走 JSONPath ⇒ **恒空**
+ * ⇒ 章节 url 为空、标题也为空 ⇒ 被 `if (!ct) continue` 全滤掉 ⇒ 目录 0 章。
+ * 引擎内探针实测（`tmp/probe-51-bridge.mts`）：同一份 HTML，
+ *   原始字符串 → `"/comic/10944/chapter/28643"` ✅；String 包装 → `""` ❌。
+ */
 function isJsonValue(v: unknown): boolean {
   if (v == null) return false;
   if (isNode(v)) return false;
+  // 字符串包装（bridgeDom / StrResponse）：**按原文判**，不能按 typeof 判
+  if (v instanceof String) return isJsonText(String(v));
+  // 元素数组不是 JSON（Legado：Elements.toString() = outerHTML，以 `<` 起头）
+  if (Array.isArray(v) && v.some((x) => isNode(x))) return false;
   if (typeof v === 'object') return true;
-  if (typeof v === 'string') {
-    const s = v.trim();
-    return s.startsWith('{') || s.startsWith('[');
-  }
+  if (typeof v === 'string') return isJsonText(v);
   return false;
+}
+
+function isJsonText(s: string): boolean {
+  const t = s.trim();
+  return t.startsWith('{') || t.startsWith('[');
 }
 
 function asNodes(v: unknown): Element[] {

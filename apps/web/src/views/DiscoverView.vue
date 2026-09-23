@@ -39,6 +39,8 @@ const scrollerCats = computed<CatOption[]>(() => {
   const clean = (s: string) => s.replace(/^[\s✲＊*·•\-—_]+|[\s✲＊*·•\-—_]+$/g, '') || s;
   return g.options.map((o) => ({
     label: clean(o.name),
+    // 原始 name：交互控件读写 infoMap 必须用它（clean 会剥装饰符 → 键对不上 → 选中态不显示）
+    rawLabel: o.name,
     value: o.value ?? '',
     // Legado exploreKinds 的版式/类型透传：分组标题不可点、flexBasisPercent 决定列宽、
     // 交互型（select/toggle/text/button）由控件渲染
@@ -54,7 +56,7 @@ const scrollerValue = computed<CatOption | null>(() => {
   const g = primaryGroup.value;
   if (!g || !b.value.active || b.value.active.key !== g.key) return null;
   const opt = g.options.find((o) => !o.header && o.value === b.value.active?.value);
-  return opt ? { label: opt.name, value: opt.value ?? '' } : null;
+  return opt ? { label: opt.name, rawLabel: opt.name, value: opt.value ?? '' } : null;
 });
 const activeCatLabel = computed(() => scrollerValue.value?.label ?? '未选分类');
 const restGroups = computed(() => b.value.filters.slice(1));
@@ -340,10 +342,12 @@ watch(
         @input="onCatInput"
         @action="onCatAction"
       />
-      <!-- 「刷新分类」按钮：交互输入变化后重跑 exploreUrl 脚本（Legado refreshExplore 的等价触发） -->
+      <!-- 「重算分类」按钮：交互输入变化后重跑 exploreUrl 脚本（Legado refreshExplore 的等价触发）。
+           交互控件改值现在**自动重算**（见 discover store 的 load() 排队逻辑），这里是手动兜底。
+           按钮**保留交互输入态**（与「重算」语义一致；换源才由 onSourceChange 重置）。 -->
       <div v-if="hasInteractive" class="cat-hint">
         <span>交互筛选：选择后自动重算分类（值按源持久化，引擎 infoMap）</span>
-        <button class="btn sm" :disabled="b.loading" @click="disc.onSourceChange(kind)">↻ 重算分类</button>
+        <button class="btn sm" :disabled="b.loading" @click="disc.reloadCategories(kind)">↻ 重算分类</button>
       </div>
       <!-- 仅在「确实没有任何分类」时提示（此前条件写错，会在有分类时渲染出一个空卡片条） -->
       <div v-else-if="!b.loading && b.sourceId && !scrollerCats.length" class="cat-scroller-placeholder card">

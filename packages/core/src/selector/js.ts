@@ -167,7 +167,24 @@ export function curlSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
   const args = ['-s', '-L', '--max-time', String(secs), '-X', req.method];
   const headerFile = join(tmpdir(), `yuedu-curl-h-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   args.push('-D', headerFile);
-  for (const [k, v] of Object.entries(req.headers)) args.push('-H', `${k}: ${v}`);
+  for (const [k, v] of Object.entries(req.headers)) {
+    const val = v == null ? '' : String(v);
+    /**
+     * ⚠️ **curl 的 `-H 'Name:'` 语义是「删除该头」，不是「发空值头」**（2026-09-22 修，缺陷类AI）。
+     * 要真的发出一个空值头必须用**分号**形式 `-H 'Name;'`（curl 文档原文：
+     * "If you send the custom header with no-value then its header must be terminated with a semicolon"）。
+     *
+     * 为什么这条会毁掉一个源（实测 🏷七猫[官方]v3.1 正文 `验签失败 44010120`）：
+     * 该源把签名头写成 `{…, 'AUTHORIZATION':'', 'qm-params':''}` 并对**全部字段**算 sign ——
+     * 站点按「实际收到的字段集」重算 sign。curl 把两个空值头删掉后，服务端只看到 7 个字段
+     * → sign 不一致 → 拒绝。**同一次运行里引擎侧请求（走 undici fetch，空值头能正常发出）却全部正常**
+     * —— 于是症状表现为「只有 `java.ajax` 的请求失败」，极易误判成站点改版。
+     * 站点侧因果对照（同一签名、只改是否带这两个头）：
+     *   · 带 → 200 / 9500 字节（`data.content` 有值）；不带 → 115 字节 `{"code":"44010120","title":"验签失败"}`。
+     * 这与 #81（header 规则缺 source）/ 空值头必须保留 是同一族：**空值头是源作者的有意声明**。
+     */
+    args.push('-H', val === '' ? `${k};` : `${k}: ${val}`);
+  }
   if (req.body !== undefined && req.body !== '') args.push('--data-binary', req.body);
   args.push(req.url);
   let body = '';
@@ -278,6 +295,19 @@ function syncHttp(
   });
   syncBudgetUsed += Date.now() - t0;
   extra?.onResponse?.(res, String(url));
+  /**
+   * `YUEDU_DEBUG_DETAIL=1`：L1（curl）路径的**响应**留痕。
+   *
+   * 只有请求留痕时，「站点回错误信封 / 回空」这类失败仍然看不到原因 ——
+   * 实测（🏷七猫[官方]v3.1 正文）：请求 URL 看着完全正常（`id=203436&chapterId=630355&sign=…`），
+   * 必须看到响应体才能判断是**签名被拒**还是**接口改了**。worker 侧对应 `[ajax]` 的那条 `logResp`。
+   */
+  if (process.env['YUEDU_DEBUG_DETAIL']) {
+    // eslint-disable-next-line no-console
+    console.log(
+      `[ajax:L1] ← ${res.status} len=${String(res.body ?? '').length} | ${String(res.body ?? '').replace(/\s+/g, ' ').slice(0, 160)}`,
+    );
+  }
   const respBody = res.body;
   const respHeaders = res.headers;
   // StrResponse 语义：字符串本体可当 body 用，也可 .body() / .headers() / .code() 链式取

@@ -223,6 +223,163 @@ export function makeMessageDigestNs(): Record<string, unknown> {
   };
 }
 
+/* ---- cn.hutool（2026-09-23 补，缺陷类AO） ---- */
+
+/** hutool 摘要算法名 → Node 名（与 `makeMessageDigestNs` 同一张表） */
+function hutoolAlgo(a: unknown): string | undefined {
+  const key = String(a ?? '').toUpperCase().replace(/-/g, '');
+  return { MD5: 'md5', SHA1: 'sha1', SHA: 'sha1', SHA256: 'sha256', SHA384: 'sha384', SHA512: 'sha512' }[key];
+}
+
+/** `DigestUtil.md5Hex(x)` 等：hutool 统一返回**小写 hex 串** */
+function hutoolDigestHex(algo: unknown, data: unknown): string {
+  const impl = hutoolAlgo(algo);
+  if (!impl) throw new Error(`DigestUtil: 不支持的算法 ${String(algo)}（已实现 MD5/SHA-1/SHA-256/SHA-384/SHA-512）`);
+  return nodeCrypto.createHash(impl).update(Buffer.from(toJavaBytes(data))).digest('hex');
+}
+
+/**
+ * `cn.hutool.*` 命名空间。
+ *
+ * ⚠️ **为什么必须真实现**（2026-09-23 修，缺陷类AO）：`makeJavaPackages` 对**未知顶级包**
+ * 走的是 `nest()` 兜底 —— 一个「任何属性访问都返回自身、调用一律返回 `''`」的 Proxy。
+ * 于是 `Packages.cn.hutool.crypto.digest.DigestUtil.md5Hex(x)` **静默返回空串**。
+ *
+ * 实测症状（🏷七猫四合一本地版「发现页无内容卡片：站点返回 {"Status":"Unauthorized"}」）：
+ * 该源 jsLib 的签名链是
+ *     `qmSign(v) = qmMd5(v + QM_SECRET)`；`qmMd5(v) = Packages.cn.hutool.crypto.digest.DigestUtil.md5Hex(v)`
+ * 空串顺着链子传下去 ⇒ `sign` 头、`qm-request-id` 头、以及 URL 上的 `sign=` 查询参数**全是空串**
+ * （留痕实测：三个字段长度均为 0）⇒ 站点判签名缺失 ⇒ 401 `{"Status":"Unauthorized"}`。
+ * 而**登录接口不校验签名**，所以同一轮里 `POST /api/v1/login/tourist` 还是 200 登录成功 ——
+ * 正是这种「一半成功一半失败」的形态最容易把类缺陷误读成「站点改版」。
+ *
+ * 语料实证（484 源）用到 `cn.hutool` 的只有 4 个源，调用面就这几项：
+ *   · `crypto.digest.DigestUtil.md5(key)`（阅文集团）
+ *   · `crypto.digest.DigestUtil.md5Hex(str)`（七猫四合一本地版）
+ *   · `core.codec.Base64.encode(str)`（长佩文学）
+ *   · `importPackage(Packages.cn.hutool.core.util / core.codec / crypto.digest)` + 裸类名
+ *     `StrUtil` / `Base64` / `DigestUtil`（木里聚合——它同时 import 了 `Packages.okhttp3`，那部分仍未实现）
+ * 所以这里返回的是**真实对象**（不是 Proxy）：`JavaImporter.importPackage` 靠 `Object.keys` 取类名，
+ * Proxy 没有 own keys ⇒ 裸类名一个都挂不上。
+ */
+function makeHutoolNs(): Record<string, unknown> {
+  const DigestUtil = {
+    md5: (d: unknown) => hutoolDigestHex('MD5', d),
+    md5Hex: (d: unknown) => hutoolDigestHex('MD5', d),
+    sha1: (d: unknown) => hutoolDigestHex('SHA-1', d),
+    sha1Hex: (d: unknown) => hutoolDigestHex('SHA-1', d),
+    sha256: (d: unknown) => hutoolDigestHex('SHA-256', d),
+    sha256Hex: (d: unknown) => hutoolDigestHex('SHA-256', d),
+    /** 源里常见写法：`DigestUtil.digester("MD5").digestHex(str)` */
+    digester: (algo: unknown) => ({
+      digestHex: (d: unknown) => hutoolDigestHex(algo, d),
+      digestHex16: (d: unknown) => hutoolDigestHex(algo, d),
+      digest: (d: unknown) => new Uint8Array(Buffer.from(hutoolDigestHex(algo, d), 'hex')),
+    }),
+  };
+  const Base64 = {
+    // hutool `Base64.encode(String)` → String；`Base64.encode(byte[])` → byte[]（base64 的 ASCII 字节）
+    encode: (v: unknown): unknown =>
+      typeof v === 'string' ? Buffer.from(v, 'utf-8').toString('base64') : asBytes(Buffer.from(Buffer.from(toJavaBytes(v)).toString('base64'))),
+    encodeStr: (v: unknown, charset?: unknown) => Buffer.from(bytesToText(toJavaBytes(v), charset)).toString('base64'),
+    encodeString: (v: unknown) => Buffer.from(String(v ?? ''), 'utf-8').toString('base64'),
+    decode: (s: unknown) => new Uint8Array(Buffer.from(String(s ?? ''), 'base64')),
+    decodeStr: (s: unknown) => Buffer.from(String(s ?? ''), 'base64').toString('utf-8'),
+  };
+  const StrUtil = {
+    isEmpty: (s: unknown) => s == null || String(s).length === 0,
+    isNotEmpty: (s: unknown) => s != null && String(s).length > 0,
+    isBlank: (s: unknown) => s == null || String(s).trim().length === 0,
+    isNotBlank: (s: unknown) => s != null && String(s).trim().length > 0,
+    cleanBlank: (s: unknown) => String(s ?? '').replace(/\s+/g, ''),
+    sub: (s: unknown, from: unknown, to: unknown) =>
+      String(s ?? '').slice(Math.max(0, Number(from) || 0), to == null ? undefined : Number(to) || 0),
+    format: (tpl: unknown, ...args: unknown[]) =>
+      String(tpl ?? '').replace(/\{(\d*)\}/g, (_m, i: string) => String(i === '' ? args.shift() : args[Number(i)]) ?? ''),
+  };
+  return {
+    hutool: {
+      crypto: { digest: { DigestUtil } },
+      core: { codec: { Base64 }, util: { StrUtil } },
+    },
+  };
+}
+
+/**
+ * 未实现的 Java 类/成员**留痕**（铁律 3：允许兜底，但兜底必须可观测）。
+ *
+ * 为什么必需：`nest()` 是「任何路径都存在、调用一律返回空串」的兜底 —— 它让**类缺失**
+ * 与**站点返回空**在症状上完全一样。缺陷类AO（`cn.hutool.DigestUtil` 缺失 → 签名空 →
+ * 401 Unauthorized）之所以能潜伏很久，就是因为这里一声不响。每条路径只报一次，量级可控。
+ */
+const warnedJavaClasses = new Set<string>();
+/** JS/Proxy 内部协议属性 —— 它们被访问不代表源脚本要用某个 Java 类 */
+const JAVA_NEST_SKIP = new Set<string | symbol>([
+  'prototype', 'then', 'toString', 'valueOf', 'constructor', 'inspect',
+  'toJSON', 'length', 'name', 'call', 'apply', 'bind', 'nodeType', 'hasOwnProperty',
+]);
+
+/** 缺失 Java 类/成员的统一留痕入口（每路径一次） */
+function warnMissingJavaClass(path: string): void {
+  if (warnedJavaClasses.has(path)) return;
+  warnedJavaClasses.add(path);
+  // eslint-disable-next-line no-console
+  console.warn(
+    `[java-bridge] 未实现的 Java 类/成员：Packages.${path} —— 访问被兜底成空串` +
+      `（源脚本若依赖它，症状是**静默空值**，不是报错；需要时在 makeJavaPackages 里补实现）`,
+  );
+}
+
+/** 未知包/类的兜底 Proxy（任何路径都存在、调用一律返回空串），带路径留痕 */
+function nest(path = ''): unknown {
+  return new Proxy(function () { return ''; } as unknown as Record<string, unknown>, {
+    get: (_t, prop: string | symbol) => {
+      if (prop === 'prototype') return undefined;
+      if (typeof prop === 'string' && !JAVA_NEST_SKIP.has(prop)) {
+        const full = path ? `${path}.${prop}` : prop;
+        warnMissingJavaClass(full);
+        return nest(full);
+      }
+      return undefined;
+    },
+    apply: () => '',
+  });
+}
+
+/**
+ * 已实现命名空间的包装：**真键可枚举 + 未知子路径走留痕兜底**。
+ *
+ * 两个约束必须同时满足，所以不能图省事只用其中一种：
+ *   · `JavaImporter.importPackage(pkg)` 靠 `Object.keys(pkg)` 取类名 → 必须是**真对象**
+ *     （纯 Proxy 的 ownKeys 为空 ⇒ 裸类名一个都挂不上，木里聚合那种写法直接失效）；
+ *   · 但真对象上取不存在的成员会得到 `undefined`，再往下点就 **TypeError**
+ *     （`Packages.cn.hutool.definitely.not.implemented()` → `Cannot read properties of undefined`）
+ *     —— 与「未实现的能力一律兜底成空串」的历史语义不一致，会把「静默空」变成「硬报错」。
+ * 做法：Proxy 转发真实属性（ownKeys/描述符也转发），未命中则回落到 `nest()` 并留痕。
+ */
+function nsProxy(obj: Record<string, unknown>, path = ''): Record<string, unknown> {
+  return new Proxy(obj, {
+    get: (t, prop: string | symbol) => {
+      if (typeof prop === 'symbol') return undefined;
+      if (Object.prototype.hasOwnProperty.call(t, prop)) return (t as Record<string, unknown>)[prop];
+      if (prop === 'prototype' || JAVA_NEST_SKIP.has(prop)) return undefined;
+      const full = path ? `${path}.${prop}` : prop;
+      warnMissingJavaClass(full);
+      return nest(full);
+    },
+  });
+}
+
+/** 递归包装：让**每一级**都已实现对象都具备「未知路径兜底」能力 */
+function deepNsProxy(obj: Record<string, unknown>, path = ''): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    const p = path ? `${path}.${k}` : k;
+    out[k] = v && typeof v === 'object' && !Array.isArray(v) ? deepNsProxy(v as Record<string, unknown>, p) : v;
+  }
+  return nsProxy(out, path);
+}
+
 /* ---- java.lang.Thread / System ---- */
 let sleepWarned = false;
 /** 当前是否运行在 worker 线程（worker-pool 的 WORKER_SRC 会置位） */
@@ -415,14 +572,11 @@ export function makeJavaPackages(): Record<string, unknown> {
       kazusa: { utils: { TimeoutCancellationException: function TimeoutCancellationException(msg?: unknown) { return new Error(String(msg ?? 'TimeoutCancellationException')); } } },
     },
   };
-  const nest = (): unknown =>
-    new Proxy(function () { return ''; } as unknown as Record<string, unknown>, {
-      get: (_t, prop: string) => (prop === 'prototype' ? undefined : nest()),
-      apply: () => '',
-    });
+  const cnNs: Record<string, unknown> = deepNsProxy(makeHutoolNs(), 'cn');
   return new Proxy(
-    { java: javaNs, javax: javaxNs, android: androidNs, io: ioLegadoNs } as Record<string, unknown>,
-    { get: (t, prop: string) => (prop in t ? t[prop] : nest()) },
+    { java: javaNs, javax: javaxNs, android: androidNs, io: ioLegadoNs, cn: cnNs } as Record<string, unknown>,
+    // 顶级未实现包（`Packages.xxx`）同样留痕兜底
+    { get: (t, prop: string) => (prop in t ? t[prop] : (warnMissingJavaClass(prop), nest(prop))) },
   );
 }
 

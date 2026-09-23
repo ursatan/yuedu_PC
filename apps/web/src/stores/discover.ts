@@ -44,10 +44,15 @@ interface DiscState {
   refreshing: boolean;
   /** 交互输入态（Legado infoMap）：控件名 → 当前值；请求时以 filters.$input 回传 */
   inputs: Record<string, string>;
+  /**
+   * **排队中的重算请求**（进行中改值用，只保留最后一次）。
+   * 见 `load()` 里 `b.loading` 分支的长注释：丢弃 = 子分类列表不刷新。
+   */
+  queued: { action?: string; opts: { autoPickFirst?: boolean } } | null;
 }
 
 function blank(): DiscState {
-  return { sourceId: '', loading: false, err: '', items: [], filters: [], hint: '', active: null, loadedAt: 0, page: 1, hasMore: false, loadingMore: false, refreshing: false, inputs: {} };
+  return { sourceId: '', loading: false, err: '', items: [], filters: [], hint: '', active: null, loadedAt: 0, page: 1, hasMore: false, loadingMore: false, refreshing: false, inputs: {}, queued: null };
 }
 
 /** 发现页状态：home 拉首页 / category 按筛选组拉分类。按 kind 分桶互不干扰、跨路由保留。 */
@@ -61,7 +66,29 @@ export const useDiscoverStore = defineStore('discover', () => {
 
   async function load(kind: string, action?: string, opts: { autoPickFirst?: boolean } = {}) {
     const b = bucket(kind);
-    if (!b.sourceId || b.loading) return;
+    if (!b.sourceId) return;
+    /**
+     * ⚠️ **进行中改值必须排队，绝不能丢弃**（2026-09-23 修）。
+     *
+     * 此前这里是 `if (!b.sourceId || b.loading) return;` —— 而 `setInput`（改 select/toggle/text）
+     * 与 `selectExplore`（点分类 chip）都是「清掉旧选择 → 立刻 load」的写法：
+     * 只要上一次 load 还在飞，这次改值就被**静默吞掉**，`exploreUrl` 脚本没重跑，
+     * 子分类列表保持旧的一批 —— 用户可见症状正是
+     * 「子分类有时展开、有时不展开」（取决于上一次请求是否刚好结束）。
+     *
+     * 触发条件很容易满足：🏷七猫[官方]v3.1 的 exploreUrl 有 41 个 URL 项、还要跑游客登录，
+     * 单次 home 就要 2~5s；在这期间点「📁 选择分组」「📜 分类」等 select 必然被吞。
+     *
+     * 对齐 Legado：`ExploreAdapter.Type.select.onItemSelected` 里 `infoMap[title] = …` 之后
+     * **必定执行 `kind.action`**（源的 action 内部会调 `java.refreshExplore()` → `reUiView`
+     * → `clearExploreKindsCache()` + 重跑 `exploreKinds()` → 刷新列表），没有任何「丢弃」路径。
+     *
+     * 做法：记下**最后一次**请求参数，当前请求结束后补跑（连点只保留最后一次，不堆积）。
+     */
+    if (b.loading) {
+      b.queued = { ...(action !== undefined ? { action } : {}), opts };
+      return;
+    }
     b.loading = true;
     b.err = '';
     let autoPicked = false;
@@ -103,6 +130,14 @@ export const useDiscoverStore = defineStore('discover', () => {
       b.err = String(e instanceof Error ? e.message : e);
     } finally {
       b.loading = false;
+    }
+    // 补跑排队中的那次（改值/按钮动作在飞行期间到达）—— 先于 autoPickFirst，
+    // 因为补跑本身就是更「新」的用户意图。
+    const queued = b.queued;
+    b.queued = null;
+    if (queued) {
+      await load(kind, queued.action, queued.opts);
+      return;
     }
     if (autoPicked) await load(kind); // 选中后立即拉该分类内容卡片
   }
@@ -199,7 +234,22 @@ export const useDiscoverStore = defineStore('discover', () => {
     b.items = [];
     b.err = '';
     b.inputs = {}; // 切源/刷新分类：交互输入态重置（Legado 按源独立存 infoMap）
+    b.queued = null; // 换源是「全新意图」，飞行期间排队的旧请求作废
     void load(kind, undefined, { autoPickFirst: true });
+  }
+
+  /**
+   * 「重算分类」按钮：**保留交互输入态**，重跑 `exploreUrl` 脚本（Legado `java.refreshExplore()`
+   * → `SourceLoginJsExtensions.Callback.reUiView` → `clearExploreKindsCache()` + 重跑 `exploreKinds()`）。
+   *
+   * 与 `onSourceChange` 的区别：那个是「换源/重置」（会清掉交互输入态），这个只重算。
+   * 交互控件改值现在会自动重算（见 `load()` 的排队逻辑），所以这个按钮是手动兜底。
+   */
+  async function reloadCategories(kind: string) {
+    const b = bucket(kind);
+    if (!b.sourceId) return;
+    b.active = null; // 置空 → load 走 home 语义（重跑 exploreUrl），而不是 category
+    await load(kind);
   }
 
   /** 首次进入某发现页：按 kind 选默认源（仅「具备发现能力 + 未禁用发现」的源）并加载 */
@@ -228,5 +278,5 @@ export const useDiscoverStore = defineStore('discover', () => {
     return discoverableSources(kind);
   }
 
-  return { buckets, bucket, load, loadMore, refreshContent, selectExplore, onSourceChange, ensureLoaded, sourcesOf, discoverableSources, setInput };
+  return { buckets, bucket, load, loadMore, refreshContent, selectExplore, onSourceChange, reloadCategories, ensureLoaded, sourcesOf, discoverableSources, setInput };
 });

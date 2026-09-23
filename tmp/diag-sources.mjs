@@ -102,12 +102,24 @@ for (const src of targets) {
     console.log(`       author=${clip(d?.author, 40)} cover=${clip(d?.cover, 70)}${d?.tocUrl ? ` tocUrl=${clip(d.tocUrl, 70)}` : ''}`);
     if (errOf(d)) console.log(`       ${errOf(d)}`);
     console.log(`目录 : chapters=${chs.length}${d?.hint ? ` | hint=${clip(d.hint)}` : ''}`);
-    if (chs[0]) console.log(`       首章 title=${clip(chs[0].title, 70)}`);
-    if (chs[0]) console.log(`       首章 payload=${clip(JSON.stringify(chs[0].payload), 150)}`);
+    /**
+     * ⚠️ **样本必须跳过「卷」条目**（2026-09-23 修本脚本）：
+     * 目录里混有 `isVolume:true` 的分卷标题（Legado 阅读器把它们当分隔行渲染、不取正文），
+     * 它们是**没有正文**的。旧版固定取 `chs[0]`，一旦首章恰好是卷首（⚡📂️独阅读网
+     * 「第一卷」、`chapterUrl="第一卷0"`），就会把「卷条目无正文」误报成「正文加载失败」。
+     * 这正是「探针自身缺陷污染归因」的典型 —— 报正文 0 之前必须先确认取的是**真章节**。
+     */
+    const isVol = (c) => c?.isVolume === true || c?.payload?.isVolume === true;
+    const ch0 = chs.find((c) => !isVol(c)) ?? chs[0];
+    const volN = chs.filter(isVol).length;
+    if (chs[0]) console.log(`       首条 title=${clip(chs[0].title, 70)}${isVol(chs[0]) ? '（卷条目，不作为正文样本）' : ''}`);
+    if (chs[0]) console.log(`       首条 payload=${clip(JSON.stringify(chs[0].payload), 150)}`);
+    if (volN) console.log(`       其中卷条目 ${volN} 条`);
+    if (ch0 && ch0 !== chs[0]) console.log(`       正文样本（首个非卷）title=${clip(ch0.title, 70)}`);
 
     // —— 正文 ——
-    if (chs[0]) {
-      const c = await api({ sourceId: src.id, action: 'content', id: JSON.stringify(chs[0].payload) }).catch(() => null);
+    if (ch0) {
+      const c = await api({ sourceId: src.id, action: 'content', id: JSON.stringify(ch0.payload) }).catch(() => null);
       const paras = c?.paragraphs ?? [];
       const media = c?.media;
       console.log(`正文 : paragraphs=${paras.length} media=${media ? clip(media.url, 80) : '无'}${media?.format ? ` fmt=${media.format}` : ''}${errOf(c) ? ` | ${errOf(c)}` : ''}${c?.hint ? ` | hint=${clip(c.hint)}` : ''}`);

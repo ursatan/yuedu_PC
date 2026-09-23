@@ -153,11 +153,31 @@ function makeSourceStub(
     // 随后 `.select('script').find(...).html()` 炸「Cannot read properties of undefined」。
     key: String(rule.bookSourceUrl ?? ''),
     getKey: () => String(rule.bookSourceUrl ?? ''),
-    get: (k: unknown) => rule[String(k)] ?? '',
-    put: (k: unknown, v: unknown) => {
-      ctx.variables.set(String(k), String(v));
-      return v;
-    },
+    /**
+     * `source.get(k)` / `source.put(k, v)` —— Legado `BaseSource.kt:345-356`。
+     *
+     * ⚠️ **这是一套与 `getVariable/setVariable` 完全不同的命名空间**（2026-09-23 修，缺陷类AN）：
+     * Legado 里
+     *   · `setVariable(v)` / `getVariable()` → `CacheManager` 键 `sourceVariable_<源key>`（一个 JSON 串）
+     *   · `put(k, v)`      / `get(k)`        → `CacheManager` 键 `v_<源key>_<k>`（**逐个键**独立存盘）
+     * 两者都落盘、都跨请求可读，但**互不相干**。
+     *
+     * 我们此前把 `get` 实现成「读源规则字段」、`put` 实现成「写本次请求的 variables」——
+     * 两条都不对：`get` 语义错（读到了字段而不是缓存），`put` **根本不落盘**。
+     *
+     * 实测症状（🏷七猫四合一本地版「发现页无内容卡片：站点返回 {"Status":"Unauthorized"}」）：
+     * 该源 jsLib 的 `qmDevice()` 把设备指纹缓存在 `source.get('qm_device') / source.put('qm_device', …)`，
+     * `qmLogin()` 把 token 缓存在 `source.get('qm_token') / put('qm_token', …)`。
+     * 因为 `put` 不落盘，**每次调用 `qmDevice()` 都重新随机生成 uuid / device_id**：
+     *   · 登录请求声称设备 A ⇒ 站点签发**绑定设备 A** 的 token；
+     *   · 紧接着的榜单请求又生成设备 B 拼进 `qm-params`（并据此算 `sign`）
+     *     ⇒ 站点判「token 与设备不符」⇒ 回 `{"Status":"Unauthorized"}`。
+     * 留痕证据：`data/kv.json` 里 `source-var:____________` 与 `source-cache:____________` 均为 `{}`
+     * （设备/token 一个都没存下来），而同一轮的 `[ajax:L1] POST …/login/tourist` 是 **200 登录成功**。
+     * 站点侧因果链清晰：**登录成功 + 后续带 token 的请求被拒** = 请求方身份漂移。
+     */
+    get: (k: unknown) => sourceKvGet(ctx, k),
+    put: (k: unknown, v: unknown) => sourceKvPut(ctx, k, v),
     getVariable: () => (ctx.variables.get('sourceVariable') as string | undefined) ?? '{}',
     setVariable: (v: unknown) => {
       ctx.variables.set('sourceVariable', String(v));
@@ -300,6 +320,25 @@ function makeEnv(
     //    用户的交互选择经 filters[$input] 持久化后即时生效，故等价于已完成刷新。
     //  · searchBook(kw, tag)：App 里跳转到搜索页；Web 端由前端决定跳转，引擎不产生副作用。
     refreshExplore: () => '',
+    /**
+     * `java.put(k, v)` 的**持久落点**（跨阶段可读的关键）。
+     *
+     * ⚠️ **此前这个钩子一直没被设置**（2026-09-22 修，缺陷类AH）：
+     * `java.put` 的实现读的是 `hooks.javaExtra['putVariable']`（见 core `selector/js.ts` 的 `put`），
+     * 而我们只设了 `env.putVariable`（那是给 `@put:{k:v}` 用的，走 `analyze.ts`）。
+     * 结果：**脚本里的 `java.put` 只写进本请求的 `variables`，永不落盘** ⇒ 跨阶段必丢。
+     *
+     * 实测（🏷七猫[官方]v3.1）：tocUrl 脚本用 `java.put('headers', …)` 存签名头，
+     * 正文脚本用 `java.get('headers')` 取回拼到 ajax 的 options 尾巴上。
+     * 因为没持久化，正文那次 ajax **一个签名头都没带** → 站点回
+     * `{"errors":{"code":"44010120","title":"验签失败"}}` → `.data` 不存在 → `RULE_PARSE@parse`。
+     * 留痕证据：`[js.put] headers persist=undefined`（共 6 次调用，全部丢弃）。
+     *
+     * 与 `env.putVariable` 指向**同一个函数**，两条写入路径（`@put:` 与 `java.put`）落点一致。
+     * worker 侧同一条钩子被 `javaScope.put` 复用（core `js.ts` 的 `hostRpc('javaVarPut')`），
+     * 所以 L1 与 worker 也一致。
+     */
+    putVariable: (k: string, v: string) => putSharedVariable(ctx, k, v),
     searchBook: () => '',
   };
   // evalRule 完整规则求值：对当前上下文值建临时 AnalyzeRule（java=规则桥可继续嵌套）。
@@ -804,12 +843,53 @@ function toMedia(u0: string, base: string): UnifiedContent['media'] {
   return abs ? { url: abs, headers, format: inferPlayFormat(abs) } : undefined;
 }
 
+/**
+ * 从单个 `<img …>` 标签里取图片 URL —— **对齐 Legado `HtmlFormatter.formatImagePattern`**。
+ *
+ * 分支顺序**就是优先级**（Legado 用正则 alternation 表达，从左到右先命中先赢）：
+ *   ① `src` 的值是 `{…}` 未展开模板（`src="{$.url}.jpg"`）→ 取它
+ *   ② **`data-src` / `data-original` / `data-srcset`** → 取它
+ *   ③ `src`（双引号形态）
+ *   ④ 其它 `data-*` / `src`
+ *
+ * ⚠️ 为什么必须有（2026-09-23 修，缺陷类AM）：**懒加载图站点的 `<img>` 里
+ * `src` 是占位符、真实图在 `data-src`**，而属性顺序是 `src=` 在前。
+ * 我们此前用的正则 `/<img[^>]*?(?:data-src|data-original|src)\s*=\s*["']([^"']+)["']/gi`
+ * 里 `[^>]*?` 是**懒惰**的 —— 引擎从左往右扫，一碰到 `src=` 就命中并捕获**占位符**，
+ * 于是 data-src 永远轮不到。
+ * 实测（🎨51漫画正文，`ruleContent.content = ".comics@img@html"`）：
+ * 章节页每个 `<img src="/static/web/images/loading.png" data-src="https://xi.dzuxta.cn/…jpeg?auth_key=…">`
+ * 占位符全站同一张 ⇒ 去重后**正文只剩 1 张占位图**（用户可见症状：正文只有一张 lazy 占位图片）。
+ * 站点侧对照：同一页面 `data-src` 有 11 张真实图（`…-1.jpeg` … `…-11.jpeg`）。
+ */
+const IMG_ATTR_RES: readonly RegExp[] = [
+  // ① src 含 {…} 未展开模板
+  /\ssrc\s*=\s*['"]([^'"{}]*\{(?:[^{}]|\{[^}>]+\})+\})['"]/i,
+  // ② 懒加载属性（优先级高于 src —— 这是本条修复的核心）
+  /\sdata-(?:src|original|srcset)\s*=\s*['"]([^'">]+)['"]/i,
+  // ③ 普通 src（双引号）
+  /\ssrc\s*=\s*"([^">]+)"/i,
+  // ④ 任意 data-* 或 src（单引号/空值兜底）
+  /\s(?:data-[^=>]*|src)=\s*['"]([^'">]*)['"]/i,
+];
+function extractImgUrl(tag: string): string {
+  for (const re of IMG_ATTR_RES) {
+    const m = re.exec(tag);
+    if (m && m[1]) return m[1];
+  }
+  return '';
+}
+
 function extractFromRaw(raw: string, base: string, kind: ContentKind, literal?: string): { paragraphs: string[]; media?: UnifiedContent['media'] } {
   if (kind === 'image') {
     const urls = new Set<string>();
-    const imgRe = /<img[^>]*?(?:data-src|data-original|src)\s*=\s*["']([^"']+)["']/gi;
+    // 逐个 `<img …>` 标签抽取（属性优先级见 IMG_ATTR_RES），而不是在整段上找「第一个出现的属性」
+    const tagRe = /<img\b[^>]*>/gi;
     let im: RegExpExecArray | null;
-    while ((im = imgRe.exec(raw))) urls.add(im[1] as string);
+    while ((im = tagRe.exec(raw))) {
+      const u = extractImgUrl(im[0]);
+      if (u) urls.add(u);
+    }
     if (urls.size === 0) {
       // 救援：整段就是**单个媒体直链** → 产出 media 而不是一张坏图。
       // 实测：红牛资源 `bookSourceType=2`（图片）但 content 规则返回一个 m3u8 直链。
@@ -1141,6 +1221,49 @@ function sourceVarKey(sourceId: string): string {
 }
 
 /**
+ * `source.get/put` 的落盘键 —— Legado `BaseSource.put/get` 用的**独立命名空间**
+ * （`CacheManager` 键 `v_<源key>_<键>`，见 `BaseSource.kt:345-356`）。
+ *
+ * ⚠️ 与 `source-var:`（= `getVariable/setVariable` 的那个 JSON 串）**不是一回事**，
+ * 两者必须分开存：语料里同一个源可以同时用 `source.setVariable(...)` 与 `source.put('k', …)`
+ * （🏷七猫四合一本地版就是：`source.put('qm_device'/'qm_token')` 缓存设备与登录态）。
+ */
+function sourceKvKey(sourceId: string): string {
+  return `source-kv:${sourceId}`;
+}
+
+/** `source.get/put` 的内存副本槽名（JSON 对象串；prime 从 storage 载入，persist 写回） */
+const SOURCE_KV_SLOT = '__sourceKV';
+
+/** 读 `source.get/put` 的内存副本（解析失败/未 prime → 空表） */
+function readSourceKv(ctx: EngineContext): Record<string, string> {
+  const raw = ctx.variables.get(SOURCE_KV_SLOT);
+  if (typeof raw !== 'string' || !raw) return {};
+  try {
+    const o = JSON.parse(raw) as unknown;
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return {};
+    return o as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+/** Legado `BaseSource.get(key)`：取不到回**空串**（不是 undefined、也不回退到源字段） */
+function sourceKvGet(ctx: EngineContext, k: unknown): string {
+  const v = readSourceKv(ctx)[String(k)];
+  return v == null ? '' : String(v);
+}
+
+/** Legado `BaseSource.put(key, value)`：写入并**返回 value**（语料 `return source.put(...)` 依赖） */
+function sourceKvPut(ctx: EngineContext, k: unknown, v: unknown): string {
+  const value = v == null ? '' : String(v);
+  const map = readSourceKv(ctx);
+  map[String(k)] = value;
+  ctx.variables.set(SOURCE_KV_SLOT, JSON.stringify(map));
+  return value;
+}
+
+/**
  * 源级 `cache` 的落盘键（Legado `CacheManager` 的持久层）。
  *
  * 与 `source-var:` 同一手法（按源隔离 + 走宿主 storage），值是该源的缓存 bag：
@@ -1191,6 +1314,17 @@ function sourceCacheKey(sourceId: string): string {
  * 语料里 4 个源正是跨请求用法（如 17k小说 ruleSearch put → ruleBookInfo get）。
  */
 function putSharedVariable(ctx: EngineContext, key: string, value: string): void {
+  /**
+   * `YUEDU_DEBUG_DETAIL=1`：`@put:{k:v}` / `java.put(k,v)` 的写入留痕。
+   *
+   * 为什么必须有：跨阶段的「变量为空」类症状（如七猫官方正文 `java.get('bid')` 为空）
+   * 无法区分两种情况 —— ① **没写**（`@put` 所在的字段/阶段没跑到）；② **写了但读不到**（落点不一致）。
+   * 只有把写入点打出来才能定案。
+   */
+  if (process.env['YUEDU_DEBUG_DETAIL']) {
+    // eslint-disable-next-line no-console
+    console.log(`[put] reqId=${String(ctx.reqId ?? '-')} ${key} = ${String(value).slice(0, 60)}`);
+  }
   ctx.variables.set(key, value);
   try {
     const raw = ctx.variables.get('sourceVariable');
@@ -1206,6 +1340,10 @@ function putSharedVariable(ctx: EngineContext, key: string, value: string): void
 async function primeSourceVariable(ctx: EngineContext): Promise<void> {
   try {
     const v = await ctx.storage.get(sourceVarKey(ctx.sourceId));
+    if (process.env['YUEDU_DEBUG_DETAIL']) {
+      // eslint-disable-next-line no-console
+      console.log(`[prime] reqId=${String(ctx.reqId ?? '-')} src=${ctx.sourceId.slice(-22)} sv=${String(v ?? '{}').slice(0, 80)}`);
+    }
     ctx.variables.set('sourceVariable', v ?? '{}');
   } catch {
     ctx.variables.set('sourceVariable', '{}');
@@ -1216,6 +1354,10 @@ async function primeSourceVariable(ctx: EngineContext): Promise<void> {
 async function persistSourceVariable(ctx: EngineContext): Promise<void> {
   try {
     const v = ctx.variables.get('sourceVariable');
+    if (process.env['YUEDU_DEBUG_DETAIL']) {
+      // eslint-disable-next-line no-console
+      console.log(`[persist] reqId=${String(ctx.reqId ?? '-')} src=${ctx.sourceId.slice(-22)} sv=${String(v ?? '').slice(0, 80)}`);
+    }
     if (typeof v === 'string' && v) await ctx.storage.set(sourceVarKey(ctx.sourceId), v);
   } catch {
     /* 存储失败不影响本次结果 */
@@ -1238,6 +1380,13 @@ async function primeSourceState(ctx: EngineContext): Promise<void> {
     ctx.variables.set('__srcCache', c && c !== '{}' ? c : '{}');
   } catch {
     ctx.variables.set('__srcCache', '{}');
+  }
+  // `source.get/put` 的持久层（Legado `CacheManager` 的 `v_<源key>_<键>`）——与 `source-var:` 分开
+  try {
+    const kv = await ctx.storage.get(sourceKvKey(ctx.sourceId));
+    ctx.variables.set(SOURCE_KV_SLOT, kv && kv !== '{}' ? kv : '{}');
+  } catch {
+    ctx.variables.set(SOURCE_KV_SLOT, '{}');
   }
   try {
     const stored = await ctx.storage.get(LOGIN_INFO_PREFIX + ctx.sourceId);
@@ -1271,6 +1420,21 @@ async function persistSourceState(ctx: EngineContext): Promise<void> {
   try {
     const c = ctx.variables.get('__srcCache');
     if (typeof c === 'string' && c) await ctx.storage.set(sourceCacheKey(ctx.sourceId), c);
+  } catch {
+    /* 存储失败不影响本次结果 */
+  }
+  // `source.put` 的落盘（与 `source.setVariable` 的 `source-var:` 分开，见 sourceKvKey 注释）。
+  // 与 `__srcCache` 同一纪律：空表也要写（否则脚本里 `source.put(k,'')` 清了值，storage 里
+  // 旧值下次 prime 又"复活"）；`__sourceKV` 为 undefined 表示本次没 prime → 不写，避免造垃圾键。
+  try {
+    const kv = ctx.variables.get(SOURCE_KV_SLOT);
+    if (typeof kv === 'string' && kv) {
+      await ctx.storage.set(sourceKvKey(ctx.sourceId), kv);
+      if (process.env['YUEDU_DEBUG_DETAIL']) {
+        // eslint-disable-next-line no-console
+        console.log(`[source-kv] 落盘 src=${ctx.sourceId.slice(-22)} ${kv.slice(0, 160)}`);
+      }
+    }
   } catch {
     /* 存储失败不影响本次结果 */
   }
@@ -1673,33 +1837,43 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     }
 
     let tplUrl = rawUrl.trim();
-    // `,{options}` 尾巴：先按 Legado 语义用 `lastIndexOf(',{')` 定位（**不要在整串上做正则**——
-    // 规则产出的 URL 可能含 `{`，贪心匹配会把尾巴切错）。
-    // ⚠️ **尾巴可能被百分号编码**（源规则求值 → URL 处理链路会编码 `{` `"` 空格等）：
-    // 实测点众阅读的 bookUrl 尾巴 = `%7B%22method%22:%20%22post%22,%20body:%20%22c404…%22%7D`。
-    // 旧实现只还原 `%7B/%7D/%22`，`%20` 残留 → 宽松解析把键值切成 `%20body` / `%20"post"`
-    // → `reqOpts['method']` 取不到 POST → **请求静默退化成 GET** → 站点 405、详情/目录全空。
-    // 所以：定位到尾巴后**整体 decodeURIComponent** 再解析（Legado 收到的尾巴本就是原始 JSON）。
+    /**
+     * `,{options}` 尾巴的解析（对齐 Legado `AnalyzeUrl.kt:800` 的 `paramPattern = \s*,\s*(?=\{)`）。
+     *
+     * ⚠️ **必须在「插值之后」调用**（2026-09-23 修，缺陷类AJ）。
+     * Legado 的顺序写在 `AnalyzeUrl.initUrl():167-175`：
+     *     `analyzeJs()`（`@js:`/`<js>`）→ `replaceKeyPageJs()`（`{{ }}` / 页数）→ `analyzeUrl()`
+     * 而切尾巴在最后一步 `analyzeUrl()` 里，源码注释原文：
+     * 「replaceKeyPageJs 已经替换掉额外内容，此处 url 是基础形式，可以直接切首个 ',' 之前字符串」。
+     * 我们此前把切尾巴提到了**插值之前** ⇒ 任何「模板本身含 `,{`」的源都被切坏。
+     * 实测（⚡📂️独阅读网）：explore 选项值 = `{{ URL("/bookcity/get_rank_book_list", {…}) }}`，
+     * `URL(` 的**第二个实参** `, {…}` 被当成 URL 选项尾巴切走 ⇒ 模板只剩
+     * `{{ URL("/bookcity/get_rank_book_list"`（**没有闭合 `}}`**）⇒ 正则零匹配、`interpUrl` 原样返回
+     * ⇒ 请求发成 `…/%7B%7B%20URL(%22/bookcity/get_rank_book_list%22`（**无任何 ERR 留痕 = 静默失败**）
+     * ⇒ 站点回错误信封 ⇒ 脚本 `decrypt` 抛 `wrong final block length` ⇒ `RULE_PARSE@parse`。
+     *
+     * 切法也照 Legado：取 `\s*,\s*(?=\{)` 的**首个**匹配（不是 `lastIndexOf`）——
+     * 与 Legado 一致才不会对同一份源得出不同结果。
+     * ⚠️ **尾巴可能被百分号编码**（实测点众阅读 bookUrl 尾巴 =
+     * `%7B%22method%22:%20%22post%22,%20body:%20%22c404…%22%7D`）：定位到尾巴后**整体
+     * decodeURIComponent** 再解析（Legado 收到的尾巴本就是原始 JSON）；编码形态下 `,{`
+     * 字面量不存在，故先粗还原 `%7B`/`%7D`/`%22` 再定位。
+     */
     let reqOpts: Record<string, unknown> | undefined;
-    const cutTail = (s: string): { head: string; tail?: string } => {
-      const i = s.lastIndexOf(',{');
-      return i < 0 ? { head: s } : { head: s.slice(0, i), tail: s.slice(i + 1) };
-    };
-    // ⚠️ **`@js:`/`<js>` 模板块绝不能在这里切尾巴**：JS 源码里常常出现 `,{` 字面量
-    //    （如 `url + ',{"method":"POST","body":' + JSON.stringify(body)`），
-    //    切下去会把 JS **源码从字符串中间截断** → `Invalid or unexpected token`
-    //    （实测回归：番茄听书[官方] 搜索 20 → 0）。JS 块返回的 URL 由下方 jsM 分支处理
-    //    （那里对**求值结果**再切一次尾巴，才是正确时机）。
-    const isJsTpl = /^@js:|^<js>/.test(tplUrl);
-    let cut = isJsTpl ? { head: tplUrl } : cutTail(tplUrl);
-    if (!isJsTpl && !cut.tail && /%7B/i.test(tplUrl)) {
-      // 编码形态下 `,{` 不存在 → 粗还原后再定位
-      const loose = tplUrl.replace(/%7B/gi, '{').replace(/%7D/gi, '}').replace(/%22/g, '"');
-      cut = cutTail(loose);
-    }
-    if (cut.tail) {
-      tplUrl = cut.head.trim();
-      let optStr = cut.tail;
+    const cutUrlOptionsTail = (raw: string): { url: string; opts?: Record<string, unknown> } => {
+      const firstTail = (s: string): { head: string; tail?: string } => {
+        // `\s*,\s*\{` 与 Legado 的 `\s*,\s*(?=\{)` 等价（这里把 `{` 一起吃掉，便于取 tail）
+        const m = /\s*,\s*\{/.exec(s);
+        if (!m) return { head: s };
+        return { head: s.slice(0, m.index), tail: s.slice(m.index + m[0].length - 1) };
+      };
+      let found = firstTail(raw);
+      if (!found.tail && /%7B/i.test(raw)) {
+        // 编码形态下 `,{` 不存在 → 粗还原后再定位
+        found = firstTail(raw.replace(/%7B/gi, '{').replace(/%7D/gi, '}').replace(/%22/g, '"'));
+      }
+      if (!found.tail) return { url: raw };
+      let optStr = found.tail;
       if (/%[0-9A-Fa-f]{2}/.test(optStr)) {
         try {
           optStr = decodeURIComponent(optStr);
@@ -1707,14 +1881,13 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           /* 非法转义保持原样，交给宽松解析 */
         }
       }
-      reqOpts = parseOptionsTolerant(optStr);
-    }
-    // 兼容旧形态：`@js:` 构造的 URL 也允许带尾巴（上一段已切走时这里不再命中）
-    const optM = /^(.*),(\s*\{[\w\W]*\})\s*$/.exec(tplUrl);
-    if (!reqOpts && optM && !/^@js:/.test(tplUrl)) {
-      tplUrl = (optM[1] ?? '').trim();
-      reqOpts = parseOptionsTolerant(optM[2] as string);
-    }
+      const url = found.head.trim();
+      if (process.env['YUEDU_DEBUG_DETAIL']) {
+        // eslint-disable-next-line no-console
+        console.log(`[url-tail] ${url.slice(0, 120)} | opts=${optStr.replace(/\s+/g, ' ').slice(0, 110)}`);
+      }
+      return { url, opts: parseOptionsTolerant(optStr) };
+    };
 
     // source = 规则字段 + BaseSource 方法桩（与 AnalyzeRule 的 source 绑定同一实现）
     const srcStub = makeSourceStub(ctx, rule as unknown as Record<string, unknown>)!;
@@ -1731,13 +1904,15 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         baseUrl: rule.bookSourceUrl,
         source: srcStub,
       });
-      url = v == null ? '' : String(v).trim();
-      // JS 构造的 URL 也可能自带 ,{options} 尾巴（脚本返回 url + ',' + JSON.stringify(opts)）
-      const optM2 = /^(.*),(\s*\{[\w\W]*\})\s*$/.exec(url);
-      if (optM2) {
-        url = (optM2[1] ?? '').trim();
-        if (!reqOpts) reqOpts = parseOptionsTolerant(optM2[2] as string);
-      }
+      // JS 构造的 URL 自带 `,{options}` 尾巴（脚本返回 `url + ',' + JSON.stringify(opts)`）——
+      // ⚠️ 只能对**求值结果**切，绝不能先切：JS 源码里常有 `,{` 字面量
+      //    （`url + ',{"method":"POST","body":' + JSON.stringify(body)`），
+      //    先切会把 JS **从字符串中间截断** → `Invalid or unexpected token`
+      //    （实测回归：番茄听书[官方] 搜索 20 → 0）。
+      //    与 `{{ }}` 分支同一时机（Legado：`analyzeJs()` 先跑，`analyzeUrl()` 后切）。
+      const cutJs = cutUrlOptionsTail(v == null ? '' : String(v).trim());
+      url = cutJs.url;
+      reqOpts = cutJs.opts;
     } else {
       // `{{<规则>}}` 片段（如 `{{$..comic_id}}`）按规则求值——Legado makeUpRule 的 isRule 分支
       const evalRuleForUrl =
@@ -1745,7 +1920,30 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           ? undefined
           : async (r: string): Promise<string> =>
               (await new AnalyzeRule(env).setContent(contentObj, env.baseUrl).getString(r, false)) ?? '';
-      url = (await interpUrl(tplUrl, keyword, page, env, srcStub, contentObj, evalRuleForUrl)).trim();
+      if (process.env['YUEDU_DEBUG_DETAIL']) {
+        // eslint-disable-next-line no-console
+        console.log(`[url-in] ${tplUrl.replace(/\s+/g, ' ').slice(0, 150)}`);
+      }
+      try {
+        url = (await interpUrl(tplUrl, keyword, page, env, srcStub, contentObj, evalRuleForUrl)).trim();
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.log(`[url-interp-ERR] ${errText(e).slice(0, 200)}`);
+        url = tplUrl;
+      }
+      if (process.env['YUEDU_DEBUG_DETAIL']) {
+        // eslint-disable-next-line no-console
+        console.log(`[url-out] ${url.replace(/\s+/g, ' ').slice(0, 150)}`);
+      }
+      /**
+       * ★ **尾巴在插值之后切**（Legado `AnalyzeUrl.initUrl` 的顺序）。
+       * 这句必须在 `interpUrl` 之后：`{{ }}`/`@js:` 的求值结果**才**可能含 `,{options}`
+       * （典型的登录态源：jsLib 的 `URL()` 返回 `BASEURL+path,{"method":"POST",…}`）。
+       * 详见 `cutUrlOptionsTail` 的长注释（缺陷类AJ）。
+       */
+      const cutAfterInterp = cutUrlOptionsTail(url);
+      url = cutAfterInterp.url;
+      reqOpts = cutAfterInterp.opts;
     }
     // URL 选项 `js`：**用它改写/构造 URL**（Legado `AnalyzeUrl.kt:274-278`）——
     //     `option.getJs()?.let { jsStr -> evalJS(jsStr, url)?.toString()?.let { url = it } }`
@@ -2122,6 +2320,24 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         }
       }
       const title = await ar.getString(info.name ?? '');
+      /**
+       * **书名回填到 book 实体**（2026-09-23 修，缺陷类AL）。
+       *
+       * 对齐 Legado 的数据流：`BookChapterList.kt:200` 用的 AnalyzeRule 是
+       * `AnalyzeRule(book, bookSource, …)` —— 传进去的 `book` 是**已被 BookInfo 填好字段**的实体。
+       * 所以目录规则里的 `<js>… book.name …</js>` 拿到的是**刚解析出的书名**。
+       *
+       * 我们此前只在**抓详情页之前**设过 `env.bookData = { bookUrl, name: req.title }`
+       * （上面 2088 行附近），而 `req.title` 在真实调用里几乎总是空的（搜索/发现页给的 payload
+       * 用的是 `name` 键），于是目录脚本里 `book.name` 恒为 `undefined`。
+       *
+       * 实测症状（🎨51漫画「单章目录 0 章」）：源的目录回退分支
+       * `[{ title: book.name, url: java.getString(".btn-read@href", src) }]` 产出
+       * `{"url":""}`（**连 `title` 键都没有** —— `JSON.stringify` 丢掉 undefined），
+       * 而 `toc.chapterName = "$.title"` 求值为空 ⇒ 被 `if (!ct) continue` 滤掉 ⇒ 0 章。
+       * 引擎内探针实测的中间态就是 `el={"url":""}`。
+       */
+      if (title) env.bookData = { ...(env.bookData ?? {}), name: title };
 
       /**
        * 详情字段的**逐字段隔离**（对齐 Legado `BookInfo.kt:84-152` 的 try/catch 边界）。
@@ -2225,10 +2441,42 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         const collect = async (pageContent: unknown, pageBase: string) => {
           const ca = new AnalyzeRule(env).setContent(pageContent, pageBase);
           const els = await ca.getElements(listRule);
+          /**
+           * `YUEDU_DEBUG_DETAIL=1`：**目录段留痕**。
+           *
+           * 为什么必须有：「目录 0 章」有两种完全不同的成因，只看结果分不出 ——
+           *   ① 段链取到 0 个元素（选择器/JS 没命中）；
+           *   ② 取到了 N 个元素，但 `chapterName` 求值为空 → 被下面的 `if (!ct) continue` 全滤掉。
+           * 实测（🎨51漫画）：站点已改版，单章漫画没有「章节目录」JSON-LD 脚本 → 源的 `<js>` 走
+           * 回退分支 `[{title: book.name, url: java.getString(".btn-read@href", src)}]`。
+           * 不给留痕就只能看见「0 章」而无法区分上面两种。
+           */
+          if (process.env['YUEDU_DEBUG_DETAIL']) {
+            // eslint-disable-next-line no-console
+            console.log(
+              `[toc] els=${els.length} base=${String(pageBase).slice(0, 90)} rule=${listRule.replace(/\s+/g, ' ').slice(0, 110)}`,
+            );
+          }
           for (const el of els) {
             const ea = new AnalyzeRule(env).setContent(el, pageBase);
             const ct = await ea.getString(toc.chapterName ?? '');
-            if (!ct) continue;
+            if (!ct) {
+              if (process.env['YUEDU_DEBUG_DETAIL']) {
+                // eslint-disable-next-line no-console
+                console.log(
+                  `[toc] 元素 title 为空被滤掉 | nameRule=${String(toc.chapterName ?? '')} | el=${(() => {
+                    try {
+                      return JSON.stringify(el);
+                    } catch {
+                      return String(el);
+                    }
+                  })()
+                    .replace(/\s+/g, ' ')
+                    .slice(0, 200)}`,
+                );
+              }
+              continue;
+            }
             // 卷判定要先于 url（Legado：卷没有真实 url，用 title+index 占位）
             const isVolume = legadoIsTrue(await ea.getString(toc.isVolume ?? ''));
             // Legado BookChapterList: bookChapter.url = getString(urlRule)（isUrl=false 取**原始**值，
@@ -2386,10 +2634,44 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           : {}),
         raw: content,
       };
+      /**
+       * 落盘源状态（**含 `@put:{k:v}` / `java.put(k,v)` / `source.setVariable` 的写入**）。
+       *
+       * ⚠️ **本阶段此前漏了这一步**（2026-09-22 修，缺陷类AG）：
+       * `putSharedVariable()` 只把值写进**本次请求**的 `variables`，真正落盘靠 `persistSourceState`。
+       * detail 有 `prime` 没有 `persist` ⇒ 详情阶段写的 `bid` 到正文阶段就没了。
+       * 实测（🏷七猫[官方]v3.1）：`BookInfo.name = "title@put:{bid:id}"` 在详情阶段确实执行
+       * （`[put] bid = 203436`），但 `data/kv.json` 里该源的 `source-var:` 仍是 `{}`；
+       * 正文脚本 `java.get("bid")` 拿到空串 → 请求 URL 变成 `.../chapter/content?&id=&chapterId=630355`
+       * → 站点返回不含 `data` → `RULE_PARSE@parse`。
+       * 失败路径也要落盘：已经发生的写入是**真实副作用**，不该因为后续字段/目录出错而丢弃。
+       */
+      try {
+        await persistSourceState(ctx);
+      } catch {
+        /* 落盘失败不影响本次结果 */
+      }
       timer.end(result);
       return result;
     } catch (e) {
       timer.end(undefined, e);
+      /**
+       * 落盘源状态（**含 `@put:{k:v}` / `java.put(k,v)` / `source.setVariable` 的写入**）。
+       *
+       * ⚠️ **本阶段此前漏了这一步**（2026-09-22 修，缺陷类AG）：
+       * `putSharedVariable()` 只把值写进**本次请求**的 `variables`，真正落盘靠 `persistSourceState`。
+       * detail 有 `prime` 没有 `persist` ⇒ 详情阶段写的 `bid` 到正文阶段就没了。
+       * 实测（🏷七猫[官方]v3.1）：`BookInfo.name = "title@put:{bid:id}"` 在详情阶段确实执行
+       * （`[put] bid = 203436`），但 `data/kv.json` 里该源的 `source-var:` 仍是 `{}`；
+       * 正文脚本 `java.get("bid")` 拿到空串 → 请求 URL 变成 `.../chapter/content?&id=&chapterId=630355`
+       * → 站点返回不含 `data` → `RULE_PARSE@parse`。
+       * 失败路径也要落盘：已经发生的写入是**真实副作用**，不该因为后续字段/目录出错而丢弃。
+       */
+      try {
+        await persistSourceState(ctx);
+      } catch {
+        /* 落盘失败不影响本次结果 */
+      }
       if (e instanceof EngineError) throw e;
       if (isNetworkError(e)) {
         throw new EngineError('NETWORK', 'request', {
@@ -2979,10 +3261,44 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         ...(imageStyle ? { imageStyle } : {}),
         ...(needsDecode ? { imageDecode: true } : {}),
       };
+      /**
+       * 落盘源状态（**含 `@put:{k:v}` / `java.put(k,v)` / `source.setVariable` 的写入**）。
+       *
+       * ⚠️ **本阶段此前漏了这一步**（2026-09-22 修，缺陷类AG）：
+       * `putSharedVariable()` 只把值写进**本次请求**的 `variables`，真正落盘靠 `persistSourceState`。
+       * detail 有 `prime` 没有 `persist` ⇒ 详情阶段写的 `bid` 到正文阶段就没了。
+       * 实测（🏷七猫[官方]v3.1）：`BookInfo.name = "title@put:{bid:id}"` 在详情阶段确实执行
+       * （`[put] bid = 203436`），但 `data/kv.json` 里该源的 `source-var:` 仍是 `{}`；
+       * 正文脚本 `java.get("bid")` 拿到空串 → 请求 URL 变成 `.../chapter/content?&id=&chapterId=630355`
+       * → 站点返回不含 `data` → `RULE_PARSE@parse`。
+       * 失败路径也要落盘：已经发生的写入是**真实副作用**，不该因为后续字段/目录出错而丢弃。
+       */
+      try {
+        await persistSourceState(ctx);
+      } catch {
+        /* 落盘失败不影响本次结果 */
+      }
       timer.end(result);
       return result;
     } catch (e) {
       timer.end(undefined, e);
+      /**
+       * 落盘源状态（**含 `@put:{k:v}` / `java.put(k,v)` / `source.setVariable` 的写入**）。
+       *
+       * ⚠️ **本阶段此前漏了这一步**（2026-09-22 修，缺陷类AG）：
+       * `putSharedVariable()` 只把值写进**本次请求**的 `variables`，真正落盘靠 `persistSourceState`。
+       * detail 有 `prime` 没有 `persist` ⇒ 详情阶段写的 `bid` 到正文阶段就没了。
+       * 实测（🏷七猫[官方]v3.1）：`BookInfo.name = "title@put:{bid:id}"` 在详情阶段确实执行
+       * （`[put] bid = 203436`），但 `data/kv.json` 里该源的 `source-var:` 仍是 `{}`；
+       * 正文脚本 `java.get("bid")` 拿到空串 → 请求 URL 变成 `.../chapter/content?&id=&chapterId=630355`
+       * → 站点返回不含 `data` → `RULE_PARSE@parse`。
+       * 失败路径也要落盘：已经发生的写入是**真实副作用**，不该因为后续字段/目录出错而丢弃。
+       */
+      try {
+        await persistSourceState(ctx);
+      } catch {
+        /* 落盘失败不影响本次结果 */
+      }
       if (e instanceof EngineError) throw e;
       if (isNetworkError(e)) {
         throw new EngineError('NETWORK', 'request', {

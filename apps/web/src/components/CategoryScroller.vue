@@ -5,6 +5,12 @@
  *  kind/chars/default/action → Legado ExploreKind 交互型分类（select/toggle/text/button） */
 export interface CatOption {
   label: string;
+  /**
+   * **原始 name**（未经装饰清理）。交互型控件（text/select/toggle）读写 `inputs` 时必须用它 ——
+   * `inputs` 的键就是引擎 infoMap 的键 = `ExploreKind.title` 原文。
+   * 见 `inputKey()` 注释（2026-09-23 修：「多按钮处选中状态」）。
+   */
+  rawLabel?: string;
   value?: string;
   header?: boolean;
   kind?: string;
@@ -67,8 +73,19 @@ const hasScrolled = computed(() => scrollLeft.value > 0 || maxScroll.value > 0);
 
 const innerStyle = computed(() => ({ transform: `translateX(${-scrollLeft.value}px)` }));
 
+/**
+ * 交互控件的 **infoMap 键**。
+ *
+ * ⚠️ 必须用 `rawLabel`（引擎给的 `ExploreKind.title` 原文），不能用渲染用的 `label`
+ * （`label` 来自 DiscoverView 的 `clean()`，会剥掉首尾的 `✲＊*·•-—_` 装饰）。
+ * 两者一旦不同，`props.inputs[label]` 永远读不到 → 控件回退到 `default`
+ * ⇒ 用户切完 select 后**显示的还是旧值**（用户实测的「多按钮处选中状态」问题）。
+ */
+function inputKey(c: CatOption): string {
+  return c.rawLabel ?? c.label;
+}
 function keyOf(c: CatOption): string {
-  return `${c.header ? '#' : ''}${c.kind && c.kind !== 'url' ? c.kind + '@' : ''}${c.label}::${c.value ?? ''}`;
+  return `${c.header ? '#' : ''}${c.kind && c.kind !== 'url' ? c.kind + '@' : ''}${inputKey(c)}::${c.value ?? ''}`;
 }
 /** 交互型（Legado ExploreKind.type: text/button/toggle/select）——渲染成控件而非分类 chip */
 function isInteractive(c: CatOption): boolean {
@@ -94,21 +111,21 @@ function isFullHeader(c: CatOption): boolean {
 }
 /** 交互输入态当前值（Legado infoMap[name]；未设置时用 default / chars[0]） */
 function inputValue(c: CatOption): string {
-  return props.inputs?.[c.label] ?? c.default ?? c.chars?.[0] ?? '';
+  return props.inputs?.[inputKey(c)] ?? c.default ?? c.chars?.[0] ?? '';
 }
 /** toggle 点击：在 chars 里轮换（对齐 ExploreAdapter Type.toggle） */
 function onToggle(c: CatOption) {
   const chars = c.chars?.length ? c.chars : [inputValue(c)];
   const cur = inputValue(c);
   const next = chars[(Math.max(0, chars.indexOf(cur)) + 1) % chars.length] ?? chars[0] ?? '';
-  emit('input', { name: c.label, value: next, ...(c.action ? { action: c.action } : {}) });
+  emit('input', { name: inputKey(c), value: next, ...(c.action ? { action: c.action } : {}) });
 }
 function onSelect(c: CatOption, ev: Event) {
-  emit('input', { name: c.label, value: (ev.target as HTMLSelectElement).value, ...(c.action ? { action: c.action } : {}) });
+  emit('input', { name: inputKey(c), value: (ev.target as HTMLSelectElement).value, ...(c.action ? { action: c.action } : {}) });
 }
 function onTextInput(c: CatOption, ev: Event) {
   const v = (ev.target as HTMLInputElement).value ?? '';
-  if (v !== inputValue(c)) emit('input', { name: c.label, value: v, ...(c.action ? { action: c.action } : {}) });
+  if (v !== inputValue(c)) emit('input', { name: inputKey(c), value: v, ...(c.action ? { action: c.action } : {}) });
 }
 function setChipRef(k: string, el: HTMLElement | null) { chipRefs[k] = el; }
 

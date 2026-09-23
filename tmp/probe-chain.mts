@@ -51,11 +51,15 @@ const ctx = {
   sourceId: String(raw['bookSourceUrl'] ?? ''),
   signal: new AbortController().signal,
   http: {
-    async request(url: string, opts?: { headers?: Record<string, string>; method?: string; body?: unknown }) {
+    async request(
+      url: string,
+      opts?: { headers?: Record<string, string>; method?: string; body?: unknown; responseType?: string },
+    ) {
       const method = opts?.method ?? 'GET';
       const body = typeof opts?.body === 'string' ? opts.body : undefined;
       const keys = Object.keys(opts?.headers ?? {});
-      console.log(`\n→ [${++n}] ${method} ${url.slice(0, 160)}`);
+      const wantBuf = opts?.responseType === 'arraybuffer';
+      console.log(`\n→ [${++n}] ${method} ${url.slice(0, 160)}${wantBuf ? '  [responseType=arraybuffer]' : ''}`);
       console.log(`     头(${keys.length}): ${keys.join(', ')}${body !== undefined ? ` | body=${body.slice(0, 120)}` : ''}`);
       const r = await fetch(url, {
         method,
@@ -64,6 +68,23 @@ const ctx = {
         signal: AbortSignal.timeout(25_000),
         redirect: 'follow',
       });
+      /**
+       * ⚠️ **必须支持 `responseType: 'arraybuffer'`**（2026-09-22 补）。
+       * 引擎的 URL 选项 `type`（Legado `AnalyzeUrl.kt:443-445`：`type != null` → body = **原始字节的 hex**）
+       * 依赖它拿字节。桩若忽略这一项，引擎的 hex 转换会被跳过（`typeof resp.body !== 'string'` 不成立）
+       * → 复现「七猫官方正文」时会停在 `hexDecodeToString`，与真实服务端路径**行为不一致**，
+       * 从而把「桩的缺陷」误判成「源的缺陷」。
+       */
+      if (wantBuf) {
+        const buf = Buffer.from(await r.arrayBuffer());
+        console.log(`   ← ${r.status} len=${buf.length}B（二进制）| hex 前 60: ${buf.toString('hex').slice(0, 60)}`);
+        return {
+          status: r.status,
+          headers: { 'content-type': r.headers.get('content-type') ?? '' },
+          body: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+          url,
+        };
+      }
       const t = await r.text();
       console.log(`   ← ${r.status} len=${t.length} ct=${(r.headers.get('content-type') ?? '').split(';')[0]}`);
       console.log(`     head: ${t.slice(0, 200).replace(/\s+/g, ' ')}`);
@@ -106,6 +127,15 @@ try {
     chapters?: Array<Record<string, unknown>>;
   } & Record<string, unknown>;
   const chapters = det.chapters ?? [];
+  /**
+   * 变量作用域留痕：`java.get(k)` 读「本请求 variables → 按源持久变量（`sourceVariable`）」。
+   * 「正文里 `java.get('bid')` 为空」这类症状必须能一眼看出**是谁没写**（detail 没 put？还是读不到？）。
+   */
+  {
+    const vs = ctx.variables as unknown as { get: (k: string) => unknown };
+    console.log('【detail 后的 sourceVariable】', String(vs.get('sourceVariable')).slice(0, 300));
+    console.log('【detail 后的 bid（直接读）】', JSON.stringify(vs.get('bid')));
+  }
   show('详情', { title: det['title'], author: det['author'], keys: Object.keys(det), chapterCount: chapters.length });
   show('首章对象', chapters[0]);
   first = { ...(chapters[0] ?? {}) };
