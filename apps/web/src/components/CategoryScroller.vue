@@ -1,38 +1,30 @@
 <script lang="ts">
-/** 分类项（label 显示 / value 回传筛选）
- *  header=true → Legado exploreKinds 的分组标题（url 为空 / type:text），不可点
+/**
+ * 分类项（label 显示 / value 回传筛选）
  *  layout → Legado FlexChildStyle 子集（0.25 = 一行 4 个；1 = 整行标题）
- *  kind/chars/default/action → Legado ExploreKind 交互型分类（select/toggle/text/button） */
+ *
+ * ⚠️ **本组件只管「分类条」**（2026-09-23 重构：功能组件与分类分离）。
+ * 交互型控件（select/toggle/text/button）与纯标题型分组标题都已迁到 `CatToolbar.vue`，
+ * 由 DiscoverView 先按分组切好再传进来（见 `docs/02-交接文档.md` §4.2 类Q）。
+ */
 export interface CatOption {
   label: string;
   /**
-   * **原始 name**（未经装饰清理）。交互型控件（text/select/toggle）读写 `inputs` 时必须用它 ——
-   * `inputs` 的键就是引擎 infoMap 的键 = `ExploreKind.title` 原文。
-   * 见 `inputKey()` 注释（2026-09-23 修：「多按钮处选中状态」）。
+   * **原始 name**（未经装饰清理）。分类 chip 的选中态比对用它 ——
+   * `label` 会被调用方 `clean()` 剥掉首尾装饰符，而 `scrollerValue` 侧用的是原始 name，
+   * 两者不一致时「点了分类但不高亮」。
    */
   rawLabel?: string;
   value?: string;
-  header?: boolean;
-  kind?: string;
   layout?: { flexGrow?: number; flexBasisPercent?: number };
-  chars?: string[];
-  default?: string;
-  action?: string;
-}
-
-/** 交互输入变更（select/toggle/text）—— 回传给引擎持久化（Legado infoMap）
- *  action = 该控件的 action 脚本（Legado ExploreKind.action）：引擎会先执行它再重跑分类脚本 */
-export interface CatInputPayload {
-  name: string;
-  value: string;
-  action?: string;
 }
 </script>
 
 <script setup lang="ts">
 /**
- * CategoryScroller —— 分类横滚条（移植自 OmniFlow）
+ * CategoryScroller —— 分类横滚条（移植自 OmniFlow，2026-09-23 收为「纯分类条」）
  * 单行横向滚动：滚轮横滑 / 拖拽 / 点击居中 / 右端下拉弹层全量选择 / 位置持久化
+ * 只渲染**当前分组**的 url 型子分类；100+ 分类的源靠「分组 + 横滚 + 全量下拉」三层消化。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 
@@ -43,22 +35,18 @@ const props = withDefaults(defineProps<{
   searchable?: boolean;
   /** 滚动位置持久化 key（通常传 sourceId） */
   scopeKey?: string;
-  /** 交互输入态（Legado infoMap）：控件当前值 */
-  inputs?: Record<string, string>;
+  /** 全量下拉弹层的标题（通常是「源名 · 分组名」） */
+  popTitle?: string;
 }>(), {
   emptyHint: '暂无项目',
   searchable: true,
   scopeKey: '',
-  inputs: () => ({}),
+  popTitle: '',
 });
 
 const emit = defineEmits<{
   (e: 'update:modelValue', v: CatOption): void;
   (e: 'change', v: CatOption): void;
-  /** 交互型分类的输入变更（select/toggle/text） */
-  (e: 'input', p: CatInputPayload): void;
-  /** button 型分类被点击（Legado ExploreKind.action） */
-  (e: 'action', p: CatOption): void;
 }>();
 
 const scrollEl = ref<HTMLDivElement | null>(null);
@@ -74,29 +62,21 @@ const hasScrolled = computed(() => scrollLeft.value > 0 || maxScroll.value > 0);
 const innerStyle = computed(() => ({ transform: `translateX(${-scrollLeft.value}px)` }));
 
 /**
- * 交互控件的 **infoMap 键**。
+ * 分类 chip 的身份键。
  *
- * ⚠️ 必须用 `rawLabel`（引擎给的 `ExploreKind.title` 原文），不能用渲染用的 `label`
- * （`label` 来自 DiscoverView 的 `clean()`，会剥掉首尾的 `✲＊*·•-—_` 装饰）。
- * 两者一旦不同，`props.inputs[label]` 永远读不到 → 控件回退到 `default`
- * ⇒ 用户切完 select 后**显示的还是旧值**（用户实测的「多按钮处选中状态」问题）。
+ * ⚠️ 用 `rawLabel`（引擎给的 `ExploreKind.title` 原文）而非渲染用的 `label`：
+ * `label` 会被调用方 `clean()` 剥掉首尾装饰符（`✲＊*·•-—_`），
+ * 而 DiscoverView 传下来的 `modelValue` 用的是**原始 name** —— 两者不一致时
+ * 会出现「点了分类但不高亮 / 高亮错项」。
  */
-function inputKey(c: CatOption): string {
-  return c.rawLabel ?? c.label;
-}
 function keyOf(c: CatOption): string {
-  return `${c.header ? '#' : ''}${c.kind && c.kind !== 'url' ? c.kind + '@' : ''}${inputKey(c)}::${c.value ?? ''}`;
-}
-/** 交互型（Legado ExploreKind.type: text/button/toggle/select）——渲染成控件而非分类 chip */
-function isInteractive(c: CatOption): boolean {
-  return c.kind === 'select' || c.kind === 'toggle' || c.kind === 'text' || c.kind === 'button';
+  return `${c.rawLabel ?? c.label}::${c.value ?? ''}`;
 }
 function isActive(c: CatOption): boolean {
-  if (c.header || isInteractive(c)) return false;
   if (props.modelValue == null) return false;
   return keyOf(props.modelValue) === keyOf(c);
 }
-/** Legado FlexChildStyle → chip 尺寸：0.25 → 一行 4 个（窄）；0.5 → 两个；1 → 整行标题 */
+/** Legado FlexChildStyle → chip 尺寸：0.25 → 一行 4 个（窄）；0.5 → 两个；1 → 整行 */
 function chipStyle(c: CatOption): Record<string, string> {
   const pct = c.layout?.flexBasisPercent;
   if (pct == null) return {};
@@ -104,28 +84,6 @@ function chipStyle(c: CatOption): Record<string, string> {
   if (pct >= 0.5) return { minWidth: '120px' };
   if (pct >= 0.25) return { minWidth: '92px' };
   return {};
-}
-/** 分组标题：整行标题（flexBasisPercent>=1）加分隔感 */
-function isFullHeader(c: CatOption): boolean {
-  return !!c.header && (c.layout?.flexBasisPercent ?? 0) >= 1;
-}
-/** 交互输入态当前值（Legado infoMap[name]；未设置时用 default / chars[0]） */
-function inputValue(c: CatOption): string {
-  return props.inputs?.[inputKey(c)] ?? c.default ?? c.chars?.[0] ?? '';
-}
-/** toggle 点击：在 chars 里轮换（对齐 ExploreAdapter Type.toggle） */
-function onToggle(c: CatOption) {
-  const chars = c.chars?.length ? c.chars : [inputValue(c)];
-  const cur = inputValue(c);
-  const next = chars[(Math.max(0, chars.indexOf(cur)) + 1) % chars.length] ?? chars[0] ?? '';
-  emit('input', { name: inputKey(c), value: next, ...(c.action ? { action: c.action } : {}) });
-}
-function onSelect(c: CatOption, ev: Event) {
-  emit('input', { name: inputKey(c), value: (ev.target as HTMLSelectElement).value, ...(c.action ? { action: c.action } : {}) });
-}
-function onTextInput(c: CatOption, ev: Event) {
-  const v = (ev.target as HTMLInputElement).value ?? '';
-  if (v !== inputValue(c)) emit('input', { name: inputKey(c), value: v, ...(c.action ? { action: c.action } : {}) });
 }
 function setChipRef(k: string, el: HTMLElement | null) { chipRefs[k] = el; }
 
@@ -156,7 +114,6 @@ function schedulePersist() {
 }
 
 function onPick(c: CatOption) {
-  if (c.header) return; // 分组标题不可点（Legado ExploreAdapter: type=url 才进分类）
   popVisible.value = false;
   emit('update:modelValue', c);
   emit('change', c);
@@ -191,7 +148,8 @@ function onWheel(e: WheelEvent) {
 /** 交互型控件（select/input/按钮）——不参与拖拽，且不能阻止其默认行为
  *  （此前 track 上挂 `@mousedown.left.prevent` 无条件 preventDefault → 原生
  *    <select> 展不开、「点击无反应」，input 也无法聚焦） */
-const INTERACTIVE_SELECTOR = '.cs-select, .cs-text, .cs-btn, .cs-toggle, .cs-pop-btn, .cs-popup';
+// 只有弹层按钮/弹层本身不该触发拖拽（交互控件已迁到 CatToolbar）
+const INTERACTIVE_SELECTOR = '.cs-pop-btn, .cs-popup';
 function onInteractiveTarget(e: MouseEvent): boolean {
   const t = e.target as HTMLElement | null;
   return typeof t?.closest === 'function' && !!t.closest(INTERACTIVE_SELECTOR);
@@ -320,53 +278,16 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
       @mouseleave="onDragEnd"
     >
       <div class="cs-inner" :style="innerStyle">
-        <template v-for="c in categories" :key="keyOf(c)">
-          <!-- 交互型分类（Legado ExploreKind）：select / toggle / text / button -->
-          <select
-            v-if="c.kind === 'select'"
-            class="cs-chip cs-select"
-            :style="chipStyle(c)"
-            :value="inputValue(c)"
-            :title="c.label"
-            @change="onSelect(c, $event)"
-          >
-            <option v-for="ch in (c.chars ?? [])" :key="ch" :value="ch">{{ ch }}</option>
-          </select>
-          <div
-            v-else-if="c.kind === 'toggle'"
-            class="cs-chip cs-toggle"
-            :style="chipStyle(c)"
-            :ref="(el) => setChipRef(keyOf(c), el as HTMLElement | null)"
-            :title="`${c.label}（点击切换：${(c.chars ?? []).join(' / ')}）`"
-            @click="onToggle(c)"
-          >{{ inputValue(c) }}{{ c.label }}</div>
-          <input
-            v-else-if="c.kind === 'text'"
-            class="cs-chip cs-text"
-            :style="chipStyle(c)"
-            :value="inputValue(c)"
-            :placeholder="c.label"
-            @change="onTextInput(c, $event)"
-            @keyup.enter="onTextInput(c, $event)"
-          />
-          <div
-            v-else-if="c.kind === 'button'"
-            class="cs-chip cs-btn"
-            :style="chipStyle(c)"
-            :ref="(el) => setChipRef(keyOf(c), el as HTMLElement | null)"
-            :title="c.action ? `动作：${c.action}` : '动作按钮'"
-            @click="emit('action', c)"
-          >{{ c.label }}</div>
-          <div
-            v-else
-            class="cs-chip"
-            :class="{ on: isActive(c), hd: c.header, 'hd-full': isFullHeader(c) }"
-            :style="chipStyle(c)"
-            :title="c.header ? '分组标题（不可点）' : ''"
-            :ref="(el) => setChipRef(keyOf(c), el as HTMLElement | null)"
-            @click="onPick(c)"
-          >{{ c.label }}</div>
-        </template>
+        <!-- 分类 chip（只有 url 型子分类会传进来；交互控件与分组标题在 CatToolbar） -->
+        <div
+          v-for="c in categories"
+          :key="keyOf(c)"
+          class="cs-chip"
+          :class="{ on: isActive(c) }"
+          :style="chipStyle(c)"
+          :ref="(el) => setChipRef(keyOf(c), el as HTMLElement | null)"
+          @click="onPick(c)"
+        >{{ c.label }}</div>
         <span v-if="!categories.length" class="hint-tip">{{ emptyHint }}</span>
       </div>
     </div>
@@ -384,7 +305,7 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
     <transition name="fade">
       <ul v-if="popVisible" class="cs-popup" @mouseleave="popVisible = false">
         <li class="pop-head">
-          <div><b>全部 {{ categories.length }} 项</b></div>
+          <div><b>{{ popTitle ? popTitle + ' · ' : '' }}{{ categories.length }} 项</b></div>
           <span class="pop-close" @click="popVisible = false">×</span>
         </li>
         <li v-if="searchable" class="pop-search">
@@ -396,13 +317,12 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
               v-for="c in filteredCategories"
               :key="keyOf(c)"
               class="pop-row"
-              :class="{ on: isActive(c), hd: c.header }"
+              :class="{ on: isActive(c) }"
               @click="onPick(c)"
             >
-              <span class="r-idx">{{ c.header ? '§' : filteredCategories.indexOf(c) + 1 }}</span>
+              <span class="r-idx">{{ filteredCategories.indexOf(c) + 1 }}</span>
               <span class="r-label">{{ c.label }}</span>
               <span v-if="isActive(c)" class="r-on">● 已选</span>
-              <span v-else-if="c.header" class="r-hd">分组</span>
             </div>
             <div v-if="!filteredCategories.length" class="pop-empty">无匹配项目</div>
           </div>
@@ -489,65 +409,6 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
   font-weight: 600;
 }
 .hint-tip { color: var(--muted); font-size: 12px; padding: 4px 6px; }
-
-/* 分组标题（Legado exploreKinds：url 为空 / type:text）——不可点 */
-.cs-chip.hd {
-  cursor: default;
-  color: var(--text-0);
-  font-weight: 700;
-  letter-spacing: 0.2px;
-  position: relative;
-}
-.cs-chip.hd:hover { background: transparent; border-color: transparent; }
-.cs-chip.hd-full {
-  padding-left: 4px;
-  margin: 0 6px 0 2px;
-}
-.cs-chip.hd-full::before {
-  content: '';
-  display: inline-block;
-  width: 3px;
-  height: 12px;
-  border-radius: 2px;
-  background: var(--brand);
-  margin-right: 8px;
-  vertical-align: -1px;
-}
-.cs-chip.hd:not(.hd-full) { color: var(--muted); font-weight: 600; }
-
-/* 交互型分类控件（Legado ExploreKind: select/toggle/text/button） */
-.cs-select {
-  appearance: none;
-  padding-right: 26px;
-  background-image: linear-gradient(45deg, transparent 50%, var(--text-1) 50%), linear-gradient(135deg, var(--text-1) 50%, transparent 50%);
-  background-position: calc(100% - 14px) 55%, calc(100% - 9px) 55%;
-  background-size: 5px 5px, 5px 5px;
-  background-repeat: no-repeat;
-  background-color: var(--bg-3);
-  border-color: var(--border-strong);
-  cursor: pointer;
-}
-.cs-select option { background: var(--bg-1); color: var(--text-0); }
-.cs-toggle {
-  background: var(--bg-3);
-  border-color: var(--border-strong);
-  font-weight: 600;
-}
-.cs-text {
-  min-width: 150px;
-  background: var(--bg-2);
-  border-color: var(--border-strong);
-  outline: none;
-  cursor: text;
-}
-.cs-text:focus { border-color: rgba(79, 140, 255, 0.55); box-shadow: 0 0 0 2px rgba(79, 140, 255, 0.18); }
-.cs-btn {
-  background: linear-gradient(135deg, rgba(79, 140, 255, 0.22), rgba(160, 112, 255, 0.22));
-  border-color: rgba(79, 140, 255, 0.45);
-  color: #fff;
-  font-weight: 600;
-}
-.cs-btn:hover { border-color: rgba(79, 140, 255, 0.8); }
 
 .cs-pop-btn {
   position: absolute;
@@ -677,10 +538,6 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
   padding: 0 8px;
 }
 .pop-row .r-on { color: var(--green); font-size: 11.5px; font-weight: 600; }
-.pop-row .r-hd { color: var(--muted); font-size: 11px; }
-.pop-row.hd { cursor: default; color: var(--text-0); font-weight: 700; }
-.pop-row.hd:hover { background: var(--bg-2); }
-.pop-row.hd .r-idx { color: var(--brand); font-weight: 700; }
 .pop-row.on {
   background: linear-gradient(135deg, rgba(79, 140, 255, 0.18), rgba(160, 112, 255, 0.18));
   color: #fff;

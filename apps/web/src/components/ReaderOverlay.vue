@@ -6,27 +6,29 @@ import RichIntro from './RichIntro.vue';
 const r = useReaderStore();
 import { computed, ref, watch } from 'vue';
 
+// 图片/封面统一走服务端代理（防盗链 + 解密 + 动图透传）——见 utils/img.ts
+import { imgSrc } from '../utils/img';
 // 漫画模式：kind=image 时段落即图片 URL，整宽渲染
 const isComic = computed(() => r.detail?.kind === 'image');
 // 图片展示样式（引擎按 Legado imageStyle 归一：FULL 整宽 / SINGLE 单图逐屏 / TEXT 占位 / DEFAULT 跟随）
 const comicStyle = computed(() => (r.chapter?.imageStyle ?? 'FULL').toUpperCase());
 const showImages = computed(() => comicStyle.value !== 'TEXT');
 
-// 防盗链代理：直连失败/需 Referer 的媒体走服务端 /api/proxy（带 Referer+UA 拉取）
-const proxied = (u: string, ref?: string) =>
-  `/api/proxy?u=${encodeURIComponent(u)}${ref ? `&r=${encodeURIComponent(ref)}` : ''}`;
-// 图片二次解密（Legado imageDecode）：浏览器跑不了源 JS，必须带 sid 走服务端解密
-const needsDecode = computed(() => r.chapter?.imageDecode === true);
-const proxiedDecode = (u: string, cover = false) =>
-  `/api/proxy?u=${encodeURIComponent(u)}&sid=${encodeURIComponent(r.sourceId)}${cover ? '&cover=1' : ''}`;
+// 图片/封面/媒体一律走服务端代理（`imgSrc`，见 utils/img.ts）：
+//  · 防盗链靠**源自己的 Referer/UA/Cookie**（服务端按源 header 规则解析）；
+//  · 源声明的图片二次解密（Legado imageDecode / coverDecodeJs）由服务端按 `sid` 决定，
+//    前端不再自己判断 `imageDecode`（少一处会漂移的分支）；
+//  · 动图（gif/webp/avif）原字节透传 + 按魔数纠正 content-type。
 // ⚠️ 图片兜底映射必须按 **图片 URL** 索引，不能按数组下标：
 // 按下标时换章/换书后旧下标仍命中上一章（甚至另一本漫画）的代理 URL →
 // 「新章节显示旧图片、新图只能追加在后面」的串位 bug。
 const imgOverride = ref<Record<string, string>>({});
-const srcOf = (p: string) => imgOverride.value[p] ?? (needsDecode.value ? proxiedDecode(p) : p);
+// 正文图：**主路走服务端代理**（防盗链 Referer + 源图片解密 + 动图原样透传），
+// 代理仍失败才回退直连（例如服务端不可用时至少还能试一下裸连），最后隐藏。
+const srcOf = (p: string) => imgOverride.value[p] ?? imgSrc(p, { sourceId: r.sourceId });
 function onImgError(p: string, ev: Event) {
   if (!imgOverride.value[p]) {
-    imgOverride.value[p] = proxied(p); // 首次失败 → 走代理重试
+    imgOverride.value[p] = p; // 代理失败 → 回退直连
   } else {
     (ev.target as HTMLImageElement).style.visibility = 'hidden';
   }
@@ -110,13 +112,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             <audio
               v-if="r.detail?.kind === 'audio' && r.chapter.media?.url"
               controls
-              :src="r.chapter.media.headers ? proxied(r.chapter.media.url, r.chapter.media.headers['Referer']) : r.chapter.media.url"
+              :src="imgSrc(r.chapter.media.url, { sourceId: r.sourceId, referer: r.chapter.media.headers?.['Referer'] })"
               style="width: 100%"
             ></audio>
             <video
               v-else-if="r.detail?.kind === 'video' && r.chapter.media?.url"
               controls
-              :src="r.chapter.media.headers ? proxied(r.chapter.media.url, r.chapter.media.headers['Referer']) : r.chapter.media.url"
+              :src="imgSrc(r.chapter.media.url, { sourceId: r.sourceId, referer: r.chapter.media.headers?.['Referer'] })"
               style="width: 100%; max-height: 60vh"
             ></video>
             <a
@@ -167,7 +169,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <div class="rd-head">
             <img
               v-if="r.detail.cover"
-              :src="r.detail.coverDecode ? proxiedDecode(r.detail.cover, true) : r.detail.cover"
+              :src="imgSrc(r.detail.cover, { sourceId: r.sourceId, cover: true })"
               class="rd-cover" alt=""
               @error="($event.target as HTMLImageElement).style.display = 'none'"
             />

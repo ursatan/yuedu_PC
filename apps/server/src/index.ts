@@ -15,6 +15,9 @@ import { EngineHub } from '@yuedu/facade';
 import { LegadoEngine } from '@yuedu/engine-legado';
 import { classifyLoginUrl } from '@yuedu/engine-legado';
 import { MacCmsEngine } from '@yuedu/engine-maccms';
+// 取图/媒体代理必须走**同一份网络护栏**（见 proxyHttp）——此前用裸 fetch，一页 60 张封面
+// 就是 60 个无上限的上游请求（用户实测过「同局域网其它设备卡死」的自伤形态）。
+import { createHttpClient } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 import {
   openLoginWindow,
@@ -27,6 +30,8 @@ import {
 } from './browser-login';
 import { createLayeredRenderer } from './renderer';
 import { SourceOverlay } from './source-overlay';
+// 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
+import { resolveWebDist } from './web-dist';
 import type {
   EngineAction,
   UnifiedRequest,
@@ -102,7 +107,6 @@ const CMS_DIR = process.env.YUEDU_CMS_DIR ?? path.join(REPO_ROOT, 'apps/server/s
 const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
 // 登录窗口的浏览器 profile 根目录（每个源一个持久子目录：关窗/重启服务都不丢登录态）
 setBrowserProfileRoot(path.join(DATA_DIR, 'browser-profiles'));
-const WEB_DIST = path.resolve(process.env.YUEDU_WEB_DIST ?? path.resolve(__dirname, '../../web/dist'));
 const PORT = Number(process.env.PORT ?? 3000);
 
 // ---------------------------------------------------------------------------
@@ -1054,36 +1058,116 @@ function sniffImageType(b: Uint8Array): string | null {
   return null;
 }
 
+/**
+ * 代理取图用的**源侧请求头**（2026-09-23 新增，用户实测 ②）。
+ *
+ * 为什么必需：防盗链图站只认「站点自己的 Referer/UA」。实测 📷🔞学姐吧：
+ * 同一张封面 URL —— 带 `Referer: https://xuejieba2026.com` → **200 / 61394 字节**；
+ * 不带（＝浏览器直连本应用页面时的 Referer）→ **404 text/html**。
+ * 前端此前封面用**裸 URL** 直连 → 一律 404 → 被 `@error` 隐藏 → 表现成「无封面」。
+ *
+ * 合并顺序对齐引擎侧 `makeEnv` 的 `getSourceHeaders`（同一语义，防两处漂移）：
+ *   ① 源 `header` 规则（**只处理静态 JSON**；脚本型交给引擎那条路，这里跳过并留痕）
+ *   ② 登录头（`source.putLoginHeader` 持久化的 JSON）——**覆盖** ① 的同名项
+ *   ③ 源 Cookie（`Cookie` 头）
+ * `Referer` 若最后由调用方显式给（`?r=`）则以它为准（前端知道更精确的来源页）。
+ */
+async function sourceProxyHeaders(sid?: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  if (!sid || !hub.sources.has(sid)) return out;
+  const rawHeader = (hub.sources.get(sid)?.raw as Record<string, unknown> | undefined)?.['header'];
+  if (typeof rawHeader === 'string' && rawHeader.trim()) {
+    const t = rawHeader.trim();
+    if (/^@js:|^<js>/.test(t)) {
+      if (!warnedScriptHeader.has(sid)) {
+        warnedScriptHeader.add(sid);
+        console.warn(`[proxy] 源 ${sid} 的 header 是脚本型 —— 取图代理只支持静态 JSON header，本次不带源头`);
+      }
+    } else {
+      try {
+        const o = JSON.parse(t) as unknown;
+        if (o && typeof o === 'object' && !Array.isArray(o)) {
+          for (const [k, v] of Object.entries(o as Record<string, unknown>)) if (v != null) out[k] = String(v);
+        }
+      } catch {
+        /* 非 JSON：忽略（与引擎的宽松解析不同，取图代理宁可少带头也不要发错头） */
+      }
+    }
+  }
+  try {
+    const lh = await hub.loadSourceLoginHeader(sid);
+    if (lh) {
+      const o = JSON.parse(lh) as Record<string, unknown>;
+      for (const [k, v] of Object.entries(o ?? {})) if (v != null) out[k] = String(v);
+    }
+  } catch {
+    /* 登录头解析失败忽略 */
+  }
+  try {
+    const ck = hub.getSourceCookies(sid);
+    if (ck && !Object.keys(out).some((k) => k.toLowerCase() === 'cookie')) out['Cookie'] = ck;
+  } catch {
+    /* ignore */
+  }
+  return out;
+}
+/** 已告警过的「脚本型 header」源（每个只报一次） */
+const warnedScriptHeader = new Set<string>();
+
+/**
+ * 取图/媒体代理专用的 HTTP 客户端 —— **复用引擎同一份网络护栏**
+ * （全局并发 6 / 单主机 2 / 带宽 30% / 响应体 8MB，见 core `net/index.ts`）。
+ *
+ * 为什么必须：2026-09-23 起封面/图片**统一走代理**（防盗链 + 动图透传），
+ * 此前这个路由用的是**裸 `fetch`** —— 一次发现页就可能有 60 张封面在飞，
+ * 无上限扇出正是用户实测过的「占满网络 → 同局域网其它设备卡死」（缺陷类T）的自伤形态。
+ * 走护栏后：并发被 6/2 封顶、单响应体被 8MB 截断，且流量计入 `/api/diag` 的 `netStats`（可观测）。
+ */
+const proxyHttp = createHttpClient();
+
 // 媒体/图片代理：带 Referer/UA 拉取防盗链资源（漫画图、音频直链、封面）并流式回传
 // 用法：/api/proxy?u=<encodeURIComponent(url)>&r=<referer(可选)>&sid=<源 id>&cover=1
 // sid 存在且源声明了 imageDecode / coverDecodeJs 时，服务端在回传前对字节做二次解密
 // （对齐 Legado ImageUtils.decode；浏览器无法执行源 JS）
+//
+// ⚠️ **动图（gif/webp/avif）必须原字节透传**：本路由只做「解密（源要求时）+ content-type 纠正」，
+//    不做任何转码/重编码；解密后的类型用**魔数**判定（`sniffImageType` 已覆盖 gif/webp/avif）
+//    —— 这样封面是动图时浏览器拿到的是原始动图，动画照常播。
 app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } }>('/api/proxy', async (req, reply) => {
   const raw = req.query.u ?? '';
   if (!/^https?:\/\//i.test(raw)) return reply.code(400).send({ error: 'BAD_URL' });
+  const sid = req.query.sid;
+  // 源自己的头（含源 header 规则里的 Referer / UA / 登录头 / Cookie）作为基底
+  const srcHeaders = await sourceProxyHeaders(sid);
   const headers: Record<string, string> = {
     'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
     Accept: '*/*',
+    ...srcHeaders,
   };
-  const ref = req.query.r;
-  if (ref && /^https?:\/\//i.test(ref)) headers['Referer'] = ref;
-  else {
+  /**
+   * Referer 解析顺序（2026-09-23 修：**不再默认用图片自身的 origin**）：
+   *   ① 调用方显式 `?r=`
+   *   ② 源 header 规则里声明的 Referer（源作者最权威）
+   *   ③ **源站点 origin**（`bookSourceUrl`）—— CDN 图床必需：图在 `xi.dzuxta.cn`、
+   *      站点在 `51acgs.com`，用图片 origin 当 Referer 一定被拒
+   *   ④ 兜底：图片自身 origin
+   */
+  const originOf = (u: unknown): string => {
     try {
-      headers['Referer'] = `${new URL(raw).origin}/`;
+      return new URL(String(u)).origin + '/';
     } catch {
-      /* ignore */
+      return '';
     }
-  }
+  };
+  const srcSite = originOf((hub.sources.get(sid ?? '')?.raw as Record<string, unknown> | undefined)?.['bookSourceUrl']);
+  const refTo = (req.query.r && /^https?:\/\//i.test(req.query.r) ? req.query.r : '') || headers['Referer'] || srcSite || originOf(raw);
+  if (refTo && /^https?:\/\//i.test(refTo)) headers['Referer'] = refTo;
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 20_000);
-    const res = await fetch(raw, { headers, redirect: 'follow', signal: ctrl.signal });
-    clearTimeout(timer);
-    if (!res.ok) return reply.code(502).send({ error: `UPSTREAM_${res.status}` });
-    let type = res.headers.get('content-type') ?? 'application/octet-stream';
-    let buf: Buffer | Uint8Array = Buffer.from(await res.arrayBuffer());
+    const res = await proxyHttp.request(raw, { headers, timeout: 20_000, responseType: 'arraybuffer' });
+    if (res.status >= 400) return reply.code(502).send({ error: `UPSTREAM_${res.status}` });
+    let type = res.headers['content-type'] ?? 'application/octet-stream';
+    let buf: Buffer | Uint8Array = Buffer.from(res.body as ArrayBuffer);
     // 源声明了图片解密规则 → 服务端跑 JS 解密（失败回落原图，不打断阅读）
-    const sid = req.query.sid;
     if (sid && !/^audio|^video/i.test(type)) {
       try {
         const decoded = await hub.decodeImage(sid, { url: raw, bytes: new Uint8Array(buf), isCover: req.query.cover === '1' });
@@ -1096,6 +1180,11 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
       } catch {
         /* 解密失败 → 回传原图 */
       }
+    }
+    // 上游没给可识别类型时也按魔数纠一次（**只改 type，不动字节** —— 动图靠这条才不会被当成 octet-stream）
+    if (!/^image\//i.test(type)) {
+      const sniffed = sniffImageType(buf instanceof Buffer ? new Uint8Array(buf) : buf);
+      if (sniffed) type = sniffed;
     }
     reply.header('content-type', type);
     reply.header('cache-control', 'public, max-age=3600');
@@ -1314,7 +1403,9 @@ const MIME: Record<string, string> = {
 };
 
 app.get('/*', async (req, reply) => {
-  if (!fs.existsSync(WEB_DIST)) return reply.type('text/html').send(FALLBACK_HTML);
+  // 每次请求重新探测（构建完成后无需重启即可切到正式 UI）
+  const WEB_DIST = resolveWebDist();
+  if (!WEB_DIST) return reply.type('text/html').send(FALLBACK_HTML);
   const rel = (req.params as { '*': string })['*'] || 'index.html';
   const file = path.join(WEB_DIST, rel);
   // 注意用 resolve 后比较：Windows 下 rel 会带反斜杠，直接 startsWith(WEB_DIST) 在相对/混合分隔符时恒 false

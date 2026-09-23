@@ -10,6 +10,8 @@ import { useVodStore } from '../stores/vod';
 import RichIntro from '../components/RichIntro.vue';
 import { useReaderStore, itemKey } from '../stores/reader';
 
+// 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
+import { imgSrc } from '../utils/img';
 const router = useRouter();
 const vod = useVodStore();
 const reader = useReaderStore();
@@ -124,7 +126,7 @@ function metaLine(): string {
         <div class="card hero">
           <div class="poster" :class="{ ph: !detail?.cover }">
             <img
-              v-if="detail?.cover" :src="detail.cover" alt="" loading="lazy"
+              v-if="detail?.cover" :src="imgSrc(detail.cover, { sourceId: session.sourceId, cover: true })" alt="" loading="lazy"
               @error="($event.target as HTMLImageElement).style.display = 'none'"
             />
             <div v-else class="ph-in">

@@ -1,0 +1,36 @@
+/**
+ * 图片/封面地址 → **服务端代理地址**（`/api/proxy`）。
+ *
+ * 为什么统一走代理（2026-09-23 用户实测 ②）：
+ *  ① **防盗链**：图站只认站点自己的 Referer/UA。实测 📷🔞学姐吧 同一张封面 ——
+ *     带 `Referer: https://xuejieba2026.com` → 200 / 61394 字节；
+ *     浏览器直连（Referer = 本应用地址）→ **404 text/html** ⇒ 被 `@error` 隐藏 ⇒ 用户看到「无封面」。
+ *  ② **源声明的图片二次解密**（Legado `imageDecode` / `coverDecodeJs`）浏览器跑不了源 JS，
+ *     必须带 `sid` 交给服务端解。
+ *  ③ **动图（gif/webp/avif）原样显示**：服务端只做「解密 + 按魔数纠正 content-type」，
+ *     **不做任何转码**；上游把动图当 `application/octet-stream` 返回时，纠正后才不会被浏览器当静态图。
+ *  ④ **本机 IP 不外泄**：上游只看到服务端地址。
+ *
+ * 代理侧同时复用引擎的**网络护栏**（并发 6 / 单主机 2 / 带宽 30% / 体积 8MB），
+ * 所以一页几十张封面也不会把线路打满（用户实测过该自伤形态）。
+ *
+ * @param url      原始图片地址
+ * @param opts.sourceId 源 id（= `bookSourceUrl`）：用于取源头 Referer/UA/Cookie 与图片解密
+ * @param opts.referer  显式 Referer（可选；不给时服务端按「源 header → 源站点 origin → 图片 origin」解析）
+ * @param opts.cover    标记为封面（源的 `coverDecodeJs` 与 `imageDecode` 是两套规则）
+ */
+export function imgSrc(
+  url: unknown,
+  opts: { sourceId?: string; referer?: string; cover?: boolean } = {},
+): string {
+  const u = String(url ?? '').trim();
+  if (!u) return '';
+  // 内联/本地资源不需要代理
+  if (/^(data:|blob:)/i.test(u) || u.startsWith('/')) return u;
+  if (!/^https?:\/\//i.test(u)) return u;
+  const p = new URLSearchParams({ u });
+  if (opts.sourceId) p.set('sid', opts.sourceId);
+  if (opts.referer) p.set('r', opts.referer);
+  if (opts.cover) p.set('cover', '1');
+  return `/api/proxy?${p.toString()}`;
+}

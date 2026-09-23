@@ -7,6 +7,8 @@ import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useReaderStore, type ShelfBook } from '../stores/reader';
 
+// 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
+import { imgSrc } from '../utils/img';
 const router = useRouter();
 const reader = useReaderStore();
 const activeGroup = ref('all');
@@ -95,7 +97,7 @@ function openDetail(b: ShelfBook) {
             <div v-for="(b, i) in filteredBooks" :key="b.title" class="book-card">
               <div class="poster" :class="posterClass(i)">
                 <img
-                  v-if="b.cover" class="poster-img" :src="b.cover" alt="" loading="lazy"
+                  v-if="b.cover" class="poster-img" :src="imgSrc(b.cover, { sourceId: b.sourceId, cover: true })" alt="" loading="lazy"
                   @error="($event.target as HTMLImageElement).style.display = 'none'"
                 />
                 <div class="ph">

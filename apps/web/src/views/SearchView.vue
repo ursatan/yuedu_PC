@@ -7,6 +7,8 @@ import { useSourcesStore } from '../stores/sources';
 import { useReaderStore } from '../stores/reader';
 import { useVodStore } from '../stores/vod';
 
+// 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
+import { imgSrc } from '../utils/img';
 const route = useRoute();
 const ss = useSearchStore();
 const st = useSourcesStore();
@@ -131,7 +133,7 @@ function readFirst(it: Record<string, unknown>) {
     <div v-else class="result-list">
       <div v-for="(it, i) in ss.items" :key="i" class="item-card">
         <img
-          v-if="it.cover" :src="String(it.cover)" class="cover" alt="" @click="openDetail(it)"
+          v-if="it.cover" :src="imgSrc(it.cover, { sourceId: String(it.sourceId ?? ''), cover: true })" class="cover" alt="" @click="openDetail(it)"
           @error="($event.target as HTMLImageElement).style.display = 'none'"
         />
         <div v-else class="cover ph poster" :class="posterClass(i)" @click="openDetail(it)"><span class="t">{{ it.title }}</span></div>

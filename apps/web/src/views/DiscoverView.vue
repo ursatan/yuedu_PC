@@ -6,7 +6,10 @@ import { useSourcesStore } from '../stores/sources';
 import { useReaderStore } from '../stores/reader';
 import { useVodStore } from '../stores/vod';
 import CategoryScroller, { type CatOption } from '../components/CategoryScroller.vue';
+import CatToolbar, { type ToolbarOption, type ToolbarGroup } from '../components/CatToolbar.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
+// 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
+import { imgSrc } from '../utils/img';
 
 const route = useRoute();
 const router = useRouter();
@@ -33,25 +36,111 @@ const pageTitle = computed(() => {
 /** 第一筛选组 → 横滚条。分类**只来自源规则**（exploreKinds/分类代码），不注入「全部」——
  *  影院(maccms) 同书院(legado) 一致；清空筛选的方式是「再点一次已选中的分类」（Toggle）。 */
 const primaryGroup = computed(() => b.value.filters[0] ?? null);
-const scrollerCats = computed<CatOption[]>(() => {
-  const g = primaryGroup.value;
-  if (!g) return [];
-  const clean = (s: string) => s.replace(/^[\s✲＊*·•\-—_]+|[\s✲＊*·•\-—_]+$/g, '') || s;
-  return g.options.map((o) => ({
-    label: clean(o.name),
-    // 原始 name：交互控件读写 infoMap 必须用它（clean 会剥装饰符 → 键对不上 → 选中态不显示）
+/** 装饰清理：源常在分类名首尾放 ✲＊*·•-—_ 之类的标记，横滚条里显示出来很脏 */
+const cleanName = (s: string) => s.replace(/^[\s✲＊*·•\-—_]+|[\s✲＊*·•\-—_]+$/g, '') || s;
+
+type RawOpt = NonNullable<typeof primaryGroup.value>['options'][number];
+/** 原始选项 → 分类条 chip（只有 url 型子分类才进分类条） */
+function toCatOption(o: RawOpt): CatOption {
+  return {
+    label: cleanName(o.name),
+    // 原始 name：选中态比对/交互键都用它（cleanName 会剥装饰符 → 对不上就不高亮）
     rawLabel: o.name,
     value: o.value ?? '',
-    // Legado exploreKinds 的版式/类型透传：分组标题不可点、flexBasisPercent 决定列宽、
-    // 交互型（select/toggle/text/button）由控件渲染
-    ...(o.header ? { header: true } : {}),
+    ...(o.layout ? { layout: o.layout } : {}),
+  };
+}
+/** 原始选项 → 组件区控件（交互型） */
+function toToolbarOption(o: RawOpt): ToolbarOption {
+  return {
+    label: cleanName(o.name),
+    rawLabel: o.name,
+    value: o.value ?? '',
     ...(o.kind ? { kind: o.kind } : {}),
     ...(o.layout ? { layout: o.layout } : {}),
     ...(o.chars ? { chars: o.chars } : {}),
     ...(o.default ? { default: o.default } : {}),
     ...(o.action ? { action: o.action } : {}),
-  }));
+  };
+}
+
+/**
+ * **分组切分**（用户实测 ① 的重构核心）。
+ *
+ * Legado 的 `exploreKinds` 里 `url` 为空的纯标题项就是「分组标题」，其后的 url 项归它管；
+ * 源没有分组标题时全部子分类同属一组（`title: ''`，行为与重构前一致）。
+ *
+ * 为什么要分组：部分源的 exploreUrl 产出 100+ 分类（🏷七猫[官方]v3.1 实测 50 项 / 41 个 url 项；
+ * 🏷七猫四合一 33 项 / 3 个分组标题），平铺在一条横滚里既点不准也看不出层次。
+ * ⚠️ 切分组**纯前端**（数据来自同一次 explore 结果）——**不重跑源脚本**（重算是交互控件的职责）。
+ */
+const catGroups = computed<{ title: string; options: CatOption[] }[]>(() => {
+  const g = primaryGroup.value;
+  if (!g) return [];
+  const out: { title: string; options: CatOption[] }[] = [];
+  for (const o of g.options) {
+    // 交互型（select/toggle/text/button）不上分类条，进组件区
+    if (o.kind && o.kind !== 'url') continue;
+    // 纯标题型（url 为空且非交互）→ 分组标题
+    if (o.header || (!o.value && !o.kind)) {
+      out.push({ title: cleanName(o.name), options: [] });
+      continue;
+    }
+    if (!out.length) out.push({ title: '', options: [] });
+    out[out.length - 1]!.options.push(toCatOption(o));
+  }
+  // 丢掉没有任何子分类的空分组（只留标题会点出空条）
+  const nonEmpty = out.filter((x) => x.options.length > 0);
+  return nonEmpty.length ? nonEmpty : out;
 });
+/** 组件区控件（交互型） */
+const toolbarInteractives = computed<ToolbarOption[]>(() =>
+  (primaryGroup.value?.options ?? []).filter((o) => o.kind && o.kind !== 'url').map(toToolbarOption),
+);
+/** 组件区分组选择器（纯标题型提升上来的） */
+const groupTabs = computed<ToolbarGroup[]>(() =>
+  catGroups.value.map((g) => ({ title: g.title, count: g.options.length })),
+);
+/** 有分组标题才显示分组选择器（只有一组 = 源没分组） */
+const hasGroups = computed(() => catGroups.value.length > 1 && groupTabs.value.some((g) => g.title));
+
+const GROUP_KEY_PREFIX = 'yuedu.catgroup.v1.';
+function groupCacheKey(): string {
+  return GROUP_KEY_PREFIX + (b.value.sourceId?.trim() || '__default__');
+}
+function readSavedGroup(): string {
+  try {
+    return sessionStorage.getItem(groupCacheKey()) ?? '';
+  } catch {
+    return '';
+  }
+}
+/**
+ * 当前分组下标。持久化存**分组标题**而不是下标 ——
+ * 交互控件重算后分组集合会变（下标会指到别处），按标题才能稳定还原。
+ */
+const activeGroupIdx = ref(0);
+function pickGroup(i: number) {
+  activeGroupIdx.value = i;
+  try {
+    sessionStorage.setItem(groupCacheKey(), catGroups.value[i]?.title ?? '');
+  } catch {
+    /* ignore */
+  }
+}
+// 分组集合变化（换源 / 交互控件重算）→ 按标题恢复；标题没了就回第一组
+watch(
+  [() => b.value.sourceId, () => catGroups.value.map((g) => g.title).join('\u0000')],
+  () => {
+    const saved = readSavedGroup();
+    const i = catGroups.value.findIndex((g) => g.title === saved);
+    activeGroupIdx.value = i >= 0 ? i : 0;
+  },
+  { immediate: true },
+);
+
+/** 分类条只显示**当前分组**的子分类 */
+const scrollerCats = computed<CatOption[]>(() => catGroups.value[activeGroupIdx.value]?.options ?? []);
 const scrollerValue = computed<CatOption | null>(() => {
   const g = primaryGroup.value;
   if (!g || !b.value.active || b.value.active.key !== g.key) return null;
@@ -88,10 +177,10 @@ function onPickCat(opt: CatOption) {
   }
   disc.selectExplore(kind.value, g.key, opt.value);
 }
-/** 是否存在交互型分类（select/toggle/text/button）——用于展示交互提示条 */
-const hasInteractive = computed(() =>
-  (b.value.filters[0]?.options ?? []).some((o) => o.kind && o.kind !== 'url'),
-);
+/** 是否存在交互型分类（select/toggle/text/button）——组件区是否显示控件与重算按钮 */
+const hasInteractive = computed(() => toolbarInteractives.value.length > 0);
+/** 组件区是否有内容（控件 or 分组选择器）；都没有就不渲染那一行 */
+const hasToolbar = computed(() => hasInteractive.value || hasGroups.value);
 /** 交互输入变更（Legado infoMap 写回 → 执行控件 action → 重算分类） */
 function onCatInput(p: { name: string; value: string; action?: string }) {
   disc.setInput(kind.value, p.name, p.value, p.action);
@@ -330,28 +419,34 @@ watch(
         </button>
       </div>
 
-      <!-- 分类横滚条 -->
+      <!-- ① 功能组件区：交互控件（select/toggle/text/button）+ 纯标题型分组标题提升成的分组选择器。
+           分工见 CatToolbar 头注：组件区负责「切换」，分类条负责「显示当前分组的子分类」。 -->
+      <CatToolbar
+        v-if="hasToolbar"
+        :interactives="toolbarInteractives"
+        :groups="groupTabs"
+        :active-group="activeGroupIdx"
+        :inputs="b.inputs"
+        :loading="b.loading"
+        @input="onCatInput"
+        @action="onCatAction"
+        @pick-group="pickGroup"
+        @recompute="disc.reloadCategories(kind)"
+      />
+
+      <!-- ② 分类条：只显示当前分组的 url 型子分类（分组见 catGroups 注释） -->
       <CategoryScroller
         v-if="scrollerCats.length"
         :categories="scrollerCats"
         :model-value="scrollerValue"
-        :scope-key="b.sourceId"
-        :inputs="b.inputs"
-        :empty-hint="'该源暂无分类'"
+        :scope-key="b.sourceId + '@' + activeGroupIdx"
+        :empty-hint="'该分组暂无分类'"
+        :pop-title="hasGroups ? (groupTabs[activeGroupIdx]?.title || '全部') : ''"
         @update:model-value="onPickCat"
-        @input="onCatInput"
-        @action="onCatAction"
       />
-      <!-- 「重算分类」按钮：交互输入变化后重跑 exploreUrl 脚本（Legado refreshExplore 的等价触发）。
-           交互控件改值现在**自动重算**（见 discover store 的 load() 排队逻辑），这里是手动兜底。
-           按钮**保留交互输入态**（与「重算」语义一致；换源才由 onSourceChange 重置）。 -->
-      <div v-if="hasInteractive" class="cat-hint">
-        <span>交互筛选：选择后自动重算分类（值按源持久化，引擎 infoMap）</span>
-        <button class="btn sm" :disabled="b.loading" @click="disc.reloadCategories(kind)">↻ 重算分类</button>
-      </div>
       <!-- 仅在「确实没有任何分类」时提示（此前条件写错，会在有分类时渲染出一个空卡片条） -->
-      <div v-else-if="!b.loading && b.sourceId && !scrollerCats.length" class="cat-scroller-placeholder card">
-        <span>该源暂无分类——点左侧「刷新分类」重试或换一个源</span>
+      <div v-if="!b.loading && b.sourceId && hasToolbar && !scrollerCats.length" class="cat-scroller-placeholder card">
+        <span>该源分组下暂无分类——点组件区「↻ 重算分类」重试或换一个源</span>
       </div>
 
       <!-- 其余筛选组（普通 chips） -->
@@ -389,7 +484,7 @@ watch(
         <div v-for="(it, i) in b.items" :key="i" class="pcard">
           <div class="poster-wrap" @click="openDetail(it)">
             <img
-              v-if="it.cover" :src="String(it.cover)" class="poster" alt=""
+              v-if="it.cover" :src="imgSrc(it.cover, { sourceId: b.sourceId, cover: true })" class="poster" alt=""
               @error="($event.target as HTMLImageElement).style.display = 'none'"
             />
             <div v-else class="poster ph" :class="posterClass(i)">
@@ -411,7 +506,7 @@ watch(
       <div v-else-if="viewMode === 'list' && b.items.length" class="result-list">
         <div v-for="(it, i) in b.items" :key="i" class="item-card">
           <img
-            v-if="it.cover" :src="String(it.cover)" class="cover" alt="" @click="openDetail(it)"
+            v-if="it.cover" :src="imgSrc(it.cover, { sourceId: b.sourceId, cover: true })" class="cover" alt="" @click="openDetail(it)"
             @error="($event.target as HTMLImageElement).style.display = 'none'"
           />
           <div v-else class="cover ph poster" :class="posterClass(i)" @click="openDetail(it)"><span class="t">{{ it.title }}</span></div>

@@ -3,6 +3,8 @@ import { useRouter } from 'vue-router';
 import { useReaderStore, type ShelfBook, type WatchEntry } from '../stores/reader';
 import { useVodStore } from '../stores/vod';
 
+// 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
+import { imgSrc } from '../utils/img';
 const reader = useReaderStore();
 const vod = useVodStore();
 const router = useRouter();
@@ -31,7 +33,7 @@ function openFav(b: ShelfBook) {
       <div v-for="(e, i) in reader.watchSorted" :key="e.title" class="pcard">
         <div @click="openWatch(e)">
           <img
-            v-if="e.cover" :src="e.cover" class="poster" alt=""
+            v-if="e.cover" :src="imgSrc(e.cover, { sourceId: e.sourceId, cover: true })" class="poster" alt=""
             @error="($event.target as HTMLImageElement).style.display = 'none'"
           />
           <div v-else class="poster ph" :class="posterClass(i)"><span class="t">{{ e.title }}</span></div>
@@ -52,7 +54,7 @@ function openFav(b: ShelfBook) {
       <div v-for="(b, i) in reader.videoShelf" :key="b.title" class="pcard">
         <div @click="openFav(b)">
           <img
-            v-if="b.cover" :src="b.cover" class="poster" alt=""
+            v-if="b.cover" :src="imgSrc(b.cover, { sourceId: b.sourceId, cover: true })" class="poster" alt=""
             @error="($event.target as HTMLImageElement).style.display = 'none'"
           />
           <div v-else class="poster ph" :class="posterClass(i)"><span class="t">{{ b.title }}</span></div>
