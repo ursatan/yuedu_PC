@@ -69,7 +69,9 @@ const LEGADO_TABS: TabDef[] = [
     { path: 'bookSourceUrl', label: '源 URL (bookSourceUrl)' },
     { path: 'bookSourceName', label: '源名称 (bookSourceName)' },
     { path: 'bookSourceGroup', label: '源分组 (bookSourceGroup)' },
-    { path: 'bookSourceType', label: '源类型 (bookSourceType)：0文本 1音频 2图片 3文件' },
+    // 源类型取值以 Legado `BookSourceType.kt` 为准：0 文本 / 1 音频 / 2 图片 /
+    // 3 只提供下载服务的网站（文件）/ 4 视频 —— 共 **5** 类（此处文案曾漏掉「4视频」）
+    { path: 'bookSourceType', label: '源类型 (bookSourceType)：0文本 1音频 2图片 3文件(下载站) 4视频' },
     { path: 'bookSourceComment', label: '源注释 (bookSourceComment)', rows: 4 },
     { path: 'bookUrlPattern', label: '书籍 URL 正则 (bookUrlPattern)' },
     { path: 'customOrder', label: '手动排序 (customOrder)' },

@@ -2407,6 +2407,32 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       } else if (tocUrlRule) {
         dbg?.('tocUrl', tocUrlRule, undefined, tocUrlRule);
       }
+      /**
+       * ★ **把解析后的 tocUrl 回填到 `book`**（缺陷类AU，2026-09-24）。
+       *
+       * Legado `BookInfo.kt:157-158`：
+       * ```kotlin
+       * book.tocUrl = analyzeRule.getString(infoRule.tocUrl, isUrl = true)
+       * if (book.tocUrl.isEmpty()) book.tocUrl = baseUrl
+       * ```
+       * 也就是说 `book.tocUrl` 是 **Book 的标准字段**，目录/正文章节的 `@js` 规则可以读它。
+       * 我们此前只在需要抓目录页时**局部**算出 `tocUrlResolved`，从未回填 `env.bookData`
+       * ⇒ 依赖它的源全部静默走错分支。实测（🔊书音M，音频源）：
+       * ```js
+       * var u=(typeof book!=='undefined'&&book&&book.tocUrl)?String(book.tocUrl):String(baseUrl||'');
+       * var m=u.match(/id=(\d+)/); var wid=m?m[1]:'';        // ← book.tocUrl 缺失 ⇒ wid=''
+       * …'act=wapseries&id='+wid+'&mod=movie&movieId={{$.id}}…'   // 请求 URL 变成 `id=`
+       * ```
+       * ⇒ 站点回 `{"code":0,"data":[],"message":"参数错误"}` ⇒ **正文 0 段 / 「未取到媒体地址」**。
+       * 回填后 `id=116759` 正常，章节链接可解。
+       *
+       * ⚠️ **必须回填「实际使用的 URL」而不是 `tocUrlResolved` 原文**：当 `ruleBookInfo.tocUrl` 是
+       * `https://…&id={{$.data.detail.id}}&…` 这种**模板**时，`tocUrlResolved` 保持**未替换**的原文
+       * （模板展开发生在 `fetchRuleUrl` 内部），拿它去 `match(/id=(\d+)/)` 一个数字都取不到
+       * —— 本修复的第一版就踩了这个坑（`id=` 仍为空）。所以放在**抓取之后**用 `tocBaseUrl`。
+       *
+       * ⚠️ 顺序：必须在**章节循环之前**（`chapterUrl` 脚本要用）。
+       */
       // ⚠️ 目录阶段的起点是**原始响应**（不是 init 改写后的 content）——理由见 rawContent 注释。
       // Legado BookChapterList 会重新取 `tocUrl || bookUrl` 的响应；我们已有同一份响应体，无需二次网络请求。
       let tocContent: unknown = rawContent;
@@ -2422,6 +2448,9 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           // 目录页抓取失败回退详情页找章节
         }
       }
+      // ★ 见上方注释块：把**实际使用的目录页 URL** 回填到 `book.tocUrl`（Legado BookInfo.kt:157-158）。
+      //   放在抓取之后 —— 模板形态（`{{$.x}}`）只有到这里才是展开后的真 URL。
+      env.bookData = { ...(env.bookData ?? {}), tocUrl: tocBaseUrl || resp.url };
 
       const chapters = await (async () => {
         // Legado BookChapterList.kt:53-60：chapterList 前导 `-` = 目录倒序（源站新章在前，需反转）；

@@ -1,3 +1,10 @@
+/**
+ * ⚠️ **必须在所有 import 之前**：core 的 package.json 入口指向 `./src/index.ts`（各消费包直接
+ * 编译本包源码），而 `jpeg-js` / `pngjs` 这类**无类型声明**的依赖需要在编译期可见 ——
+ * triple-slash reference 会随入口文件被加载，消费者（engine-legado / facade / apps/server…）
+ * 无需各自再 include 一遍。
+ */
+/// <reference path="../typings/vendor-shims.d.ts" />
 export * from './contract/types';
 export * from './contract/error';
 export * from './contract/engine';
