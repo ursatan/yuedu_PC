@@ -374,6 +374,27 @@ watch(sentinel, (el) => {
 watch(kind, () => {
   if (!isRss.value) disc.ensureLoaded(kind.value);
 });
+/**
+ * **换源 / 换分类 → 滚动条回顶**（用户实测 2026-09-24：切分类后卡片重新加载了，
+ * 但 `.content-scroll` 的 `scrollTop` 仍停在底部，看起来像没换内容）。
+ *
+ * 为什么必须显式做：内容区是**独立滚动容器**（`overflow-y: auto`），内容清空再填充
+ * **不会**让它自动归零（只有 window 级滚动才会）。
+ *
+ * 触发面只取「源 id + 分类（active）」：**翻页**（append 不换 active）与
+ * **同分类刷新内容**都不会命中，避免把用户读到一半的位置顶掉。
+ */
+watch(
+  () => {
+    const b = disc.bucket(kind.value);
+    return `${b.sourceId}|${b.active?.key ?? ''}|${b.active?.value ?? ''}`;
+  },
+  () => {
+    const el = contentScroll.value;
+    if (el) el.scrollTop = 0;
+  },
+  { flush: 'post' },
+);
 // 首屏/切源/切分类/刷新内容后：若没铺满视窗自动续载
 watch(
   () => {

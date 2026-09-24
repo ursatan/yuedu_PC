@@ -64,12 +64,55 @@ function isJsonText(s: string): boolean {
 }
 
 function asNodes(v: unknown): Element[] {
+  if (process.env['YUEDU_DEBUG_DETAIL']) {
+    // #110 取证（覆盖**所有**分支）：打印每个进入 asNodes 的「非 DOM 值」+ 调用栈。
+    // 上一版只插在 `<body>` 兜底分支却没命中 ⇒ 说明送进来的字符串**已经带 HTML 标签**，
+    // 所以要看全部入口，找出「谁把一个 URL 变成了 `<html>…<body>URL</body></html>`」。
+    const t = typeof v;
+    const isNodeLike = (t === 'object' || t === 'function') && v !== null && 'nodeType' in (v as object);
+    if (v != null && !isNodeLike) {
+      let len = -1;
+      let head = '';
+      try {
+        const s = String(v);
+        len = s.length;
+        head = JSON.stringify(s.slice(0, 80));
+      } catch {
+        head = '(无法字符串化)';
+      }
+      // eslint-disable-next-line no-console
+      console.log(
+        `[asNodes] typeof=${t} len=${len} head=${head} :: ` +
+          String(new Error().stack ?? '')
+            .split('\n')
+            .slice(2, 6)
+            .map((l) => l.trim().replace(/^at /, ''))
+            .join(' <- '),
+      );
+    }
+  }
   if (v == null) return [];
   if (Array.isArray(v)) return v.filter((x) => isNode(x)) as Element[];
   if (isNode(v)) return [v as Element];
   if (typeof v === 'string') {
     if (v.trim().startsWith('<') || /<[a-zA-Z]/.test(v)) {
       return [parseHtml(v).root];
+    }
+    if (process.env['YUEDU_DEBUG_DETAIL']) {
+      // #110 取证：把「非 HTML 的普通字符串」包成 `<body>` 再 parse，是引擎里**唯一**会把
+      // 一个 URL 变成 `HTMLHtmlElement` 的路径。实测灯读文学（挂账 #110）的 `java.ajax` 实参
+      // 就是这种元素（`<html><head></head><body>https://cdn…</body></html>`），随后被
+      // `__yueduAbsolute` 当相对路径拼成 `…/book/htmlhead/headbodyhttps://cdn…` → 站点报错。
+      // 这里打调用栈，抓出「谁把 URL 传进来的」。
+      // eslint-disable-next-line no-console
+      console.log(
+        `[asNodes-wrap] len=${v.length} head=${JSON.stringify(String(v).slice(0, 90))} :: ` +
+          String(new Error().stack ?? '')
+            .split('\n')
+            .slice(2, 7)
+            .map((l) => l.trim().replace(/^at /, ''))
+            .join(' <- '),
+      );
     }
     return [parseHtml(`<body>${v}</body>`).root];
   }
@@ -193,7 +236,22 @@ function bridgeDom(v: unknown): unknown {
   const val =
     Array.isArray(raw) && !raw.some((x) => isNode(x))
       ? (raw as unknown[]).every((x) => typeof x === 'string')
-        ? (raw as unknown[]).map((x) => parseHtml(String(x ?? '')).root)
+        ? /**
+         * ⚠️ **字符串数组不能 parseHtml 成 DOM**（2026-09-24 修；挂账 `#110` 的根因）。
+         *
+         * 此前这里写的是 `raw.map((x) => parseHtml(String(x)).root)` —— 把
+         * `['https://cdn.zhongyue001.com/xxx.js']` 变成 `[<html><head></head><body>https://…</body></html>]`。
+         * 而 `bridgeList()` 是**就地改写**（target 往往就是 `els[0]`），于是脚本拿到的 `result`
+         * 就是那个**元素**：`String(元素)` = outerHTML，再经 `__yueduPrepareUrl` 的页码替换
+         * （`<html><head></head><body>` → `htmlhead/headbody`）与绝对化拼前缀，最终请求
+         * `…/book/htmlhead/headbodyhttps://cdn…` ⇒ 站点返回空 ⇒ 「详情通了但目录 0 章」。
+         * 实测 TRACE：`java.ajax` 实参 `ctor=HTMLHtmlElement len=138`，调用栈落在
+         * `_AnalyzeRule.getElementsInner`（灯读文学的 `ruleBookInfo.init` 段）。
+         *
+         * Legado 语义：`List<String>` 就是**字符串列表**（脚本按数组用），
+         * **只有真正的 `Elements`/`Element` 才 parse**（下一次按需桥接）。
+         */
+        (raw as unknown[]).map((x) => String(x ?? ''))
         : raw // 元素是对象？（JSON 数组）→ 保留数组，走下面的 Map/List 方法
       : raw;
   const nodes = Array.isArray(val) ? val.filter((x) => isNode(x)) : isNode(val) ? [val as Element] : [];

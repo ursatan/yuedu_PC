@@ -356,6 +356,27 @@ function syncHttpSpec(
   defaultHeaders?: () => Record<string, string>,
   extra?: Parameters<typeof syncHttp>[5],
 ): string {
+  if (process.env['YUEDU_DEBUG_DETAIL']) {
+    // #110 取证：`java.ajax/all/get/post/head` 收到的**实参形态**（上一轮只看到最终请求 URL 被拼了
+    // 前缀，看不到实参本身）。打印 `typeof / instanceof String / 构造器名 / 长度 / 头部` 以便判断
+    // 是「源脚本自己拼的」还是「我们的包装对象字符串化异常」。
+    try {
+      const s = String(raw ?? '');
+      const ctor = raw && (raw as { constructor?: { name?: string } }).constructor?.name;
+      // eslint-disable-next-line no-console
+      console.log(
+        `[ajax-in] typeof=${typeof raw} str=${raw instanceof String} ctor=${ctor ?? '-'} len=${s.length} head=${JSON.stringify(s.slice(0, 140))} :: ` +
+          String(new Error().stack ?? '')
+            .split('\n')
+            .slice(2, 9)
+            .map((l) => l.trim().replace(/^at /, ''))
+            .join(' <- '),
+      );
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.log(`[ajax-in] 打印失败: ${String(e).slice(0, 80)}`);
+    }
+  }
   const spec = prepareRequest(String(raw ?? ''), fallback);
   // spec.headers 已含 URL 自带的 `,{headers}`（覆盖 fallback）；再叠源级默认头（最低优先级）
   return syncHttp(spec.method, spec.url, spec.body, spec.headers, defaultHeaders, extra);
