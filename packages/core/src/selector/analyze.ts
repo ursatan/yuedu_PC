@@ -361,6 +361,7 @@ function attachJsoupMethods<T extends Record<string, unknown>>(
   def('last', () => bridgeDom(els()[els().length - 1]));
   def('hasClass', (c: unknown) => !!els()[0]?.classList.contains(String(c)));
   def('remove', () => {
+    markDomTouched(); // 动过 DOM → 本请求内停用共享（见 markDomTouched 注释）
     for (const e of els()) {
       try {
         const rm = nativeProtoMethod(e, 'remove');
@@ -372,14 +373,17 @@ function attachJsoupMethods<T extends Record<string, unknown>>(
     return target;
   });
   def('removeAttr', (n: unknown) => {
+    markDomTouched();
     for (const e of els()) e.removeAttribute(String(n));
     return target;
   });
   def('addClass', (c: unknown) => {
+    markDomTouched();
     for (const e of els()) e.classList.add(String(c));
     return target;
   });
   def('removeClass', (c: unknown) => {
+    markDomTouched();
     for (const e of els()) e.classList.remove(String(c));
     return target;
   });
@@ -521,6 +525,96 @@ function entityStub(real?: Record<string, unknown>): Record<string, unknown> {
 const CURRENT_RULE = Symbol('yuedu.currentAnalyzeRule');
 type EnvWithCurrentRule = AnalyzeEnv & { [CURRENT_RULE]?: AnalyzeRule };
 
+/**
+ * env 级「**同一次请求内已解析的 DOM**」共享槽（Symbol 避免与源脚本字段撞名）。
+ *
+ * 为什么必须有（2026-09-24，挂账 `#93` 核查的结论）：
+ * 一次 `search()/detail()/content()` 调用里会构造**很多** AnalyzeRule，而
+ * `java.getString(rule, mContent)` / `java.getElements(rule, mContent)` 这类「带 mContent 的调用」
+ * 每次都 `new AnalyzeRule(env).setContent(mContent)` —— **同一份页面文本被反复解析**。
+ *
+ * 实测（`tmp/probe-93-hotspot.mts` + `YUEDU_TRACE_PARSE_HTML=1`，24 源）：
+ *   231 次 parseHtml 里 **42 次是同一份内容**（sha1 相同），且重复的多是**整页**
+ *   ⇒ **重复解析的输入字节占全部解析字节的 46%**；而 DOM 解析本身占进程 CPU **40.7%**。
+ *   最极端的：一份 5787 字符的搜索结果页在**一个源的一次请求**里被解析了 **8 次**。
+ *
+ * 这与架构红线 R1「一次解析只产出一棵 DOM 树」相悖，所以修在缓存层而不是换解析器
+ * （`JSDOM.fragment()` 实测快 23~43×，但**语义不等价**：无 `documentElement`、文档级 XPath 失效、
+ *  head/body 会被压平 ⇒ 只能覆盖「短串包装且不依赖文档级能力」这一小撮，见 `tmp/probe-93-fragment.mts`）。
+ *
+ * ⚠️ **安全阀**（源脚本动过 DOM 就退回老行为）见 `markDomTouched()`。
+ * ⚠️ **生命周期** = env 的生命周期 = 一次引擎调用（`makeEnv` 每次新建 env），请求结束即释放。
+ */
+const SHARED_DOM = Symbol('yuedu.sharedDom');
+/** 源脚本动过 DOM ⇒ 本请求内停用共享（否则改过的树会被下一个实例看到） */
+const DOM_TOUCHED = Symbol('yuedu.domTouched');
+interface SharedDomEntry {
+  src: string;
+  nodes: Element[];
+}
+type EnvWithSharedDom = AnalyzeEnv & {
+  [SHARED_DOM]?: SharedDomEntry[];
+  [DOM_TOUCHED]?: boolean;
+};
+
+/**
+ * 当前正在求值的 env（仅 `withCurrent*` 期间有效）。
+ *
+ * 为什么需要：DOM 桥的**变更方法**（`remove/removeAttr/addClass/removeClass`）定义在
+ * `attachJsoupMethods()` 里，那里拿不到 env；而变更一定会发生在**规则求值期间**，
+ * 所以用这个槽做「求值期当前 env」指针（`CURRENT_RULE` 是存在 env 上的，反查不到）。
+ */
+let ACTIVE_ENV: EnvWithSharedDom | null = null;
+
+/**
+ * 源脚本改了 DOM → **本请求内不再共享 DOM**，退回「谁用谁解析」（= 改动前行为）。
+ *
+ * 为什么必须这样兜底：共享一份 DOM 会让「A 实例删掉的节点」对 B 实例也消失，
+ * 而 Legado 的语义是每个 `setContent` 各自一棵树。语料里只有 **6 个源**
+ * 用到 `remove()/removeAttr()`（AO3镜像/悦读小说/晋江/就去看网/光遇聚合/七猫四合一），
+ * 让它们完全走老路径，代价可忽略、正确性有保障。
+ */
+function markDomTouched(): void {
+  if (!ACTIVE_ENV) return;
+  ACTIVE_ENV[DOM_TOUCHED] = true;
+  ACTIVE_ENV[SHARED_DOM] = [];
+}
+
+/** 共享槽容量（条目数）。默认 2：够覆盖「同一页面被多实例反复解析」，又不会多份大 DOM 常驻。 */
+function sharedDomMaxEntries(): number {
+  const n = Number(process.env.YUEDU_DOM_CACHE_MAX ?? 2);
+  return Number.isFinite(n) && n > 0 ? Math.min(8, Math.floor(n)) : 2;
+}
+
+/**
+ * 共享槽单条上限（字符数）。默认 1MB。
+ *
+ * 为什么要有上限：jsdom 的 DOM 体积约为 HTML 的 **90×**（6.19MB 页面 ⇒ 常驻约 530MB，见 `#115`）。
+ * 共享会把这条 DOM 的寿命**延长到请求结束**，对巨型页面来说得不偿失（实测重复的多在 6~73KB，
+ * 1MB 已完全覆盖）。要放宽就设 `YUEDU_DOM_CACHE_MAX_CHARS`。
+ */
+function sharedDomMaxChars(): number {
+  const n = Number(process.env.YUEDU_DOM_CACHE_MAX_CHARS ?? 1_048_576);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 1_048_576;
+}
+
+/**
+ * 共享槽的**键**：只对「文本型」内容生效，并区分**原始字符串**与 **String 包装对象**。
+ *
+ * 为什么要区分子类型：`asNodes()` 对两者走**不同分支** ——
+ *   · 原始字符串 → HTML 形态走 `parseHtml(v)`，纯文本走 `parseHtml('<body>'+v+'</body>')`；
+ *   · `String` 包装对象（`strWithJsoup` 的产物，`typeof` 是 object）→ 一律走末尾的
+ *     `parseHtml(String(v))`。
+ * 实测（`📂VIP中文`）：源里 `java.getString(rule, result)` 传的就是**包装对象**，
+ * 同一份 5787 字符的页面因此被解析 **7 次** —— 只认 `typeof v === 'string'` 会漏掉这一大类。
+ * （两者的 DOM 实际等价，但既然分支不同就不共用一个键，宁可不省也不冒语义风险。）
+ */
+function sharedKey(v: unknown): string | null {
+  if (typeof v === 'string') return `p:${v}`;
+  if (v instanceof String) return `w:${String(v)}`;
+  return null;
+}
+
 export class AnalyzeRule {
   private content: unknown = null;
   private isJson = false;
@@ -558,10 +652,14 @@ export class AnalyzeRule {
     const env = this.env as EnvWithCurrentRule;
     const prev = env[CURRENT_RULE];
     env[CURRENT_RULE] = this;
+    // 一并维护 `ACTIVE_ENV`：DOM 桥的变更方法（remove/removeAttr/…）靠它回写「动过 DOM」标记
+    const prevEnv = ACTIVE_ENV;
+    ACTIVE_ENV = env as EnvWithSharedDom;
     try {
       return fn();
     } finally {
       env[CURRENT_RULE] = prev;
+      ACTIVE_ENV = prevEnv;
     }
   }
 
@@ -570,10 +668,13 @@ export class AnalyzeRule {
     const env = this.env as EnvWithCurrentRule;
     const prev = env[CURRENT_RULE];
     env[CURRENT_RULE] = this;
+    const prevEnv = ACTIVE_ENV;
+    ACTIVE_ENV = env as EnvWithSharedDom;
     try {
       return await fn();
     } finally {
       env[CURRENT_RULE] = prev;
+      ACTIVE_ENV = prevEnv;
     }
   }
 
@@ -587,9 +688,65 @@ export class AnalyzeRule {
   private nodesOf(v: unknown): Element[] {
     const c = this.domCache;
     if (c && c.src === v) return c.nodes;
+    // ② 共享槽（同一次引擎调用内、跨实例）：见 `SHARED_DOM` 注释
+    const shared = this.sharedNodes(v);
+    if (shared) {
+      this.domCache = { src: v, nodes: shared };
+      return shared;
+    }
     const nodes = asNodes(v);
     this.domCache = { src: v, nodes };
+    this.rememberShared(v, nodes);
     return nodes;
+  }
+
+  /**
+   * 从**共享槽**取已解析的 DOM（命中返回副本，未命中返回 null）。
+   *
+   * 为什么只对字符串生效：元素 / 元素数组本就零解析（`asNodes` 直接透传），
+   * 而字符串才走 `parseHtml`。
+   * 为什么返回**副本**：调用方会就地改动返回的数组（`css.ts` 的 `elements.unshift(temp)`
+   * 这类「含自身匹配」补位），直接给出缓存数组会被污染。
+   */
+  private sharedNodes(v: unknown): Element[] | null {
+    const key = sharedKey(v);
+    if (key == null) return null;
+    const env = this.env as EnvWithSharedDom;
+    if (env[DOM_TOUCHED]) {
+      if (process.env.YUEDU_DEBUG_DOM_CACHE) console.log('[dom-cache] 停用（本请求动过 DOM）');
+      return null;
+    }
+    const list = env[SHARED_DOM];
+    if (!list?.length) {
+      if (process.env.YUEDU_DEBUG_DOM_CACHE) console.log(`[dom-cache] miss(空槽) len=${key.length}`);
+      return null;
+    }
+    const i = list.findIndex((e) => e.src === key);
+    if (i < 0) {
+      if (process.env.YUEDU_DEBUG_DOM_CACHE) {
+        console.log(`[dom-cache] miss(不匹配) len=${key.length} 槽内=${list.map((e) => e.src.length).join(',')}`);
+      }
+      return null;
+    }
+    if (process.env.YUEDU_DEBUG_DOM_CACHE) console.log(`[dom-cache] HIT len=${key.length}`);
+    const [hit] = list.splice(i, 1);
+    list.unshift(hit as SharedDomEntry); // LRU：命中提到最前
+    return (hit as SharedDomEntry).nodes.slice();
+  }
+
+  /** 把刚解析出的 DOM 存进共享槽（LRU 裁剪）。见 `sharedDomMaxEntries/MaxChars`。 */
+  private rememberShared(v: unknown, nodes: Element[]): void {
+    const key = sharedKey(v);
+    if (key == null) return;
+    if (!nodes.length) return;
+    if (key.length > sharedDomMaxChars()) return;
+    const env = this.env as EnvWithSharedDom;
+    if (env[DOM_TOUCHED]) return;
+    const list = (env[SHARED_DOM] ??= []);
+    if (list.some((e) => e.src === key)) return;
+    list.unshift({ src: key, nodes: nodes.slice() });
+    const max = sharedDomMaxEntries();
+    if (list.length > max) list.length = max;
   }
 
   private ruleApi(): Record<string, unknown> {
