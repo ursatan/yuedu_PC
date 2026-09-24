@@ -21,6 +21,8 @@
  */
 import * as nodeCrypto from 'node:crypto';
 import { recordBlock } from '../diag/block-stats';
+// `Packages.android.graphics` 的位图实现（图片切条还原，禁漫天堂等）——只在 L1 生效
+import { makeAndroidGraphicsNs } from './android-graphics';
 
 function asBytes(buf: Buffer): Uint8Array {
   const out = new Uint8Array(buf.byteLength);
@@ -548,6 +550,11 @@ export function makeJavaPackages(): Record<string, unknown> {
   };
   const javaxNs: Record<string, unknown> = { crypto: { Cipher: makeCipherNs(), spec: specNs } };
   const androidNs: Record<string, unknown> = {
+    /**
+     * `Packages.android.graphics`（2026-09-24 新增）—— 图片切条还原（禁漫天堂等漫画源）。
+     * 实现见 `android-graphics.ts`；**只在 L1 可用**（用到 Node 侧的 JPEG/PNG 编解码器）。
+     */
+    graphics: makeAndroidGraphicsNs(),
     util: {
       Base64: {
         decode: (input: unknown, _flags?: unknown): Uint8Array => new Uint8Array(Buffer.from(String(input ?? ''), 'base64')),
@@ -623,5 +630,10 @@ export function makeJavaImporterCtor(): unknown {
  *    jsLib 内同时有 `java.ajax` 的源（实测 3 个：微信读书二合一 / 大灰狼聚合 / 木里聚合）
  *    会因此变慢 —— 但它们在 worker 里本来就是**失败**的，先要正确性。
  *    彻底解法见挂账「worker 侧 Java 桥补全」。
+ * ④ `android.graphics`（2026-09-24 补）：`Bitmap`/`BitmapFactory`/`Canvas` 的实现在
+ *    `android-graphics.ts`，**依赖 Node 侧的 JPEG/PNG 编解码器 ⇒ 只在 L1 存在**。
+ *    故把这三个裸类名也纳入判定：否则脚本若写成 `BitmapFactory.decodeByteArray(...)`
+ *    （不带 `Packages.`/`JavaImporter` 前缀）会落 worker → 类桩缺失 → **静默回原图**。
+ *    影响面极小：语料里只有 🎨🔞禁漫天堂 1 个源用这几个名字。
  */
-export const JAVA_BRIDGE_RE = /\bJavaImporter\b|\bPackages\s*\./;
+export const JAVA_BRIDGE_RE = /\bJavaImporter\b|\bPackages\s*\.|\bBitmapFactory\b|\bCanvas\b|\bBitmap\b/;

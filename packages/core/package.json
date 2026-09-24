@@ -13,9 +13,11 @@
     "test": "tsx --test src/**/*.test.ts"
   },
   "dependencies": {
+    "jpeg-js": "^0.4.4",
     "jsdom": "^30.0.1",
     "jsonpath-plus": "^10.4.0",
-    "opencc-js": "^1.4.2"
+    "opencc-js": "^1.4.2",
+    "pngjs": "^7.0.0"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0"

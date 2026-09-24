@@ -3033,8 +3033,30 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     env.bookData = { bookUrl: rule.bookSourceUrl ?? '', name: '' };
     try {
       const out = await new AnalyzeRule(env).runJs(js, { result: req.bytes, src: req.url });
-      return toBytesOrNull(out);
-    } catch {
+      const bytes = toBytesOrNull(out);
+      // 规则「跑通了但没吐出字节」也是缺陷（例如脚本最后一个表达式是赋值/undefined）——
+      // 症状与「站点图片本来就这样」完全一样，必须留痕。
+      if (!bytes || !bytes.length) {
+        warnOnce('image-decode', rule.bookSourceUrl ?? '', `图片解密脚本未返回字节（回原图）：src=${req.url.slice(0, 120)}`);
+      }
+      return bytes;
+    } catch (e) {
+      /**
+       * ⚠️ **不许静默**（铁律 3）：以前这里 `catch { return null }`，
+       * 于是「解密脚本抛错 → 回原图」的表现是**图片看起来是错乱的横条**，
+       * 而日志里一个字都没有 —— 与「站点图片本来就没打乱」的症状不可分辨。
+       * 现在至少打一次 warn（含首帧调用栈，用来区分「脚本自身写错」和「引擎缺 Java 类」）。
+       */
+      const stack = String((e as Error).stack ?? '')
+        .split('\n')
+        .slice(1, 4)
+        .map((l) => l.trim().replace(/^at /, ''))
+        .join(' <- ');
+      warnOnce(
+        'image-decode',
+        rule.bookSourceUrl ?? '',
+        `图片解密失败，已回退原图（图片可能表现为错乱的横条）：src=${req.url.slice(0, 120)} | ${errText(e)} | ${stack}`,
+      );
       return null;
     }
   }

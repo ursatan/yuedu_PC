@@ -15,5 +15,14 @@ sed -i 's|import_meta\([0-9]*\) = { }|import_meta\1 = { url: require("node:url")
 mkdir -p apps/desktop/data
 cp -f node_modules/.pnpm/css-tree@3.2.1/node_modules/css-tree/data/patch.json apps/desktop/data/patch.json
 # jsdom 的 xhr-sync-worker（相对 require，bundle 同目录解析）
-cp -f node_modules/.pnpm/jsdom@30.0.1/node_modules/jsdom/lib/jsdom/living/xhr/xhr-sync-worker.js apps/desktop/xhr-sync-worker.js
+# ⚠️ 不要写死 `.pnpm/jsdom@<版本>/`：pnpm 的目录名可能带 peer 后缀
+#    （本机实际为 `jsdom@30.0.1_@noble+hashes@2.4.0`），写死会**静默** cp 失败
+#    （本脚本没有 set -e），于是 apps/desktop 下留着一份**过期**的 worker 副本。
+#    改为让 node 解析真实路径，并把失败显式说出来。
+JSDOM_XHR="$(node -e "console.log(require.resolve('jsdom/lib/jsdom/living/xhr/xhr-sync-worker.js'))" 2>/dev/null || true)"
+if [ -n "$JSDOM_XHR" ]; then
+  cp -f "$JSDOM_XHR" apps/desktop/xhr-sync-worker.js
+else
+  echo "[build] warn: 未找到 jsdom 的 xhr-sync-worker.js（仅同步 XHR 用；bundle 其余功能不受影响）"
+fi
 node apps/desktop/patch-bundle.mjs
