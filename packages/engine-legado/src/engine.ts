@@ -911,18 +911,11 @@ function extractFromRaw(raw: string, base: string, kind: ContentKind, literal?: 
     return { paragraphs };
   }
   if (kind === 'media') {
-    const urls: string[] = [];
-    const srcRe = /<(?:audio|video|source)[^>]*?src\s*=\s*["']([^"']+)["']/gi;
-    let sm: RegExpExecArray | null;
-    while ((sm = srcRe.exec(raw))) urls.push(sm[1] as string);
-    if (!urls.length && literal) urls.push(literal);
-    if (!urls.length) {
-      // 扫描兜底只认**绝对** URL——raw 是 HTML 片段时，"div"、"/div" 这类 token 不是播放地址
-      for (const line of raw.split(/[\s"'<>]+/)) {
-        if (/^https?:\/\/\S+$/.test(line)) urls.push(line);
-      }
-    }
-    return { paragraphs: [], media: toMedia(urls[0] ?? '', base) };
+    // 统一走「按可信度排序」的候选收集（见 collectMediaCandidates 注释）——
+    // 原来只认 `<audio|video|source src>` + 「第一个绝对 URL」，后者在真实播放页上
+    // 通常命中 css/js/图片 CDN，必然取错（用户看到「未取到媒体地址」）。
+    const cands = collectMediaCandidates(raw, literal);
+    return { paragraphs: [], media: toMedia(cands[0] ?? '', base) };
   }
   // 阅读层清理：块级标签边界 → 换行，图片 → 占位，剥离其余标签。
   // ⚠️ **开标签也要算边界**（不只闭标签）：HTML 允许块级元素省略闭合标签，站点正文里
@@ -938,6 +931,26 @@ function extractFromRaw(raw: string, base: string, kind: ContentKind, literal?: 
     .split('\n')
     .map((s) => s.replace(/\u00a0/g, ' ').trim())
     .filter(Boolean);
+  /**
+   * ★ **文本源里的「裸媒体直链」→ 升级为 `media`**（2026-09-24，B 项）。
+   *
+   * 为什么必须按**内容形态**兜底：视频源常被标成 `bookSourceType=0`（文本）——
+   * 用户实测 🎬🔞麻豆传媒AI 就是这种，`ruleContent.content` 直接产出一个 m3u8 代理直链：
+   * `https://mdcmai4.xyz/api/v1/m3u8/proxy?path=…/f55a885a….m3u8`
+   * 按 type 分流的话它只会变成**一段文本**（前端当正文显示一串 URL），`media` 永远为空
+   * ⇒ 用户看到「未取到媒体地址」。这与图片源那条救援注释（红牛资源 type=2 却返回 m3u8）
+   * 是同一个判断：**类型标记不可信，看内容形态**。
+   *
+   * 保守条件（避免把正常正文误判成媒体）：整章**只有一段**、是**单个不含空白的 http(s) 串**、
+   * 且带媒体扩展名（`MEDIA_EXT_RE`，含 query 里的 `.m3u8`）。
+   */
+  if (paragraphs.length === 1) {
+    const sole = (paragraphs[0] ?? '').trim();
+    if (!/\s/.test(sole) && /^https?:\/\//i.test(sole) && MEDIA_EXT_RE.test(sole)) {
+      const media = toMedia(sole, base);
+      if (media) return { paragraphs: [], media };
+    }
+  }
   return { paragraphs };
 }
 
@@ -1032,7 +1045,89 @@ function inferPlayFormat(url: string): UnifiedPlay['format'] {
   if (u.endsWith('.mp4')) return 'mp4';
   if (u.endsWith('.mpd')) return 'mp4';
   if (/\.(mp3|m4a|aac|flac|wav)$/.test(u)) return 'audio';
+  /**
+   * 路径里没有扩展名时，再看**整串**（含 query）。
+   *
+   * 为什么必须补：🎬🔞麻豆传媒AI 的直链形如
+   * `https://mdcmai4.xyz/api/v1/m3u8/proxy?path=…/xxx.m3u8` —— pathname 是 `/api/v1/m3u8/proxy`，
+   * 按 pathname 判会得到 `unknown`，播放器选不出内核。
+   */
+  const full = url.toLowerCase();
+  if (full.includes('.m3u8')) return 'm3u8';
+  if (full.includes('.mpd')) return 'mp4';
+  if (full.includes('.mp4')) return 'mp4';
+  if (/\.(mp3|m4a|aac|flac|wav)\b/.test(full)) return 'audio';
   return 'unknown';
+}
+
+/**
+ * 媒体直链候选收集（**按可信度排序**）—— 「直链兜底提取」的核心。
+ *
+ * ## 为什么需要它
+ * 很多视频/音频源把播放地址放在**页面里的 JS 变量或 JSON** 中（播放器配置 `player_aaaa`、
+ * `url_next`、`"file":"…"` 等），`ruleContent.content` 往往只能取到整段 HTML
+ * （或压根没有可用规则）。原来 `extractFromRaw` 的兜底是「**第一个绝对 URL**」——
+ * 那通常是 `css`/`js`/图片 CDN 地址，**必然取错**，用户看到的就是「未取到媒体地址」。
+ *
+ * ## 排序（先后即优先）
+ * ① `<video|audio|source>` 的 `src` / `data-src` / `data-url`（懒加载播放器常用 data-*）
+ * ② 播放器常见变量/JSON 键：`url_next` `videoUrl` `playUrl` `m3u8` `hls` `file` `source` `url` …
+ * ③ 规则字面量（源规则本身就是个 URL 时由调用方传入）
+ * ④ 裸的**媒体扩展名** URL（含 query 里的 `.m3u8` —— 麻豆那种 `/api/v1/m3u8/proxy?path=x.m3u8`）
+ * ⑤ 最后兜底：任意绝对 URL（保持历史行为，但降到最低优先级）
+ *
+ * ⚠️ **反向转义**：JSON 里嵌的 URL 常写作 `https:\/\/x.com\/a.m3u8`，必须先还原
+ * （`\/`→`/`、`\u0026`→`&`），否则拿到的字符串带反斜杠，播放器直接加载失败。
+ */
+const MEDIA_KEY_RE =
+  /["']?(url_next|videoUrl|playUrl|play_url|video_url|m3u8url|m3u8|hls|file|source|src|url)["']?\s*[:=]\s*["']([^"'\s]{6,})["']/gi;
+
+/** JSON/JS 串里的 URL 反向转义（`https:\/\/` → `https://`） */
+function unescapeJsUrl(s: string): string {
+  return s
+    .replace(/\\\//g, '/')
+    .replace(/\\u002[fF]/g, '/')
+    .replace(/\\u0026/gi, '&');
+}
+
+function collectMediaCandidates(raw: string, literal?: string): string[] {
+  const out: string[] = [];
+  const push = (u: unknown): void => {
+    const v = unescapeJsUrl(String(u ?? '').trim()).replace(/[",;]+$/, '');
+    if (v && !out.includes(v)) out.push(v);
+  };
+
+  // ① 媒体标签（src 优先，其次懒加载用的 data-*）
+  for (const m of raw.matchAll(/<(?:video|audio|source)\b[^>]*>/gi)) {
+    const tag = m[0];
+    const attr =
+      /\bsrc\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1] ??
+      /\bdata-(?:src|url|original)\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1];
+    if (attr) push(attr);
+  }
+
+  // ② 播放器变量 / JSON 键（值里必须像个媒体地址，避免把 `src: "a.js"` 之类当播放地址）
+  for (const m of raw.matchAll(MEDIA_KEY_RE)) {
+    const v = m[2] ?? '';
+    if (MEDIA_EXT_RE.test(v.replace(/\\/g, '')) || /\/m3u8|hls|\.mp4|\/video\//i.test(v)) push(v);
+  }
+
+  // ③ 规则字面量（调用方明确告知「规则本身就是 URL」）
+  if (literal) push(literal);
+
+  // ④ 裸的媒体扩展名 URL —— 含 query 里的 `.m3u8`（麻豆 `/api/v1/m3u8/proxy?path=x.m3u8`）
+  for (const m of raw.matchAll(/https?:\/\/[^\s"'<>\\]+/gi)) {
+    const u = m[0];
+    if (MEDIA_EXT_RE.test(u)) push(u);
+  }
+
+  // ⑤ 最后兜底：任意绝对 URL（保持历史行为；只在上面都没命中时才轮到它）
+  if (!out.length) {
+    for (const line of raw.split(/[\s"'<>;]+/)) {
+      if (/^https?:\/\/\S+$/.test(line)) push(line);
+    }
+  }
+  return out;
 }
 
 function splitTags(s: string): string[] {  // 净化：源里 kind 规则可能误匹配到长文本（如简介）——丢弃过长/含句读的脏段，最多 8 个
