@@ -8,6 +8,7 @@
  * 用法：
  *   node scripts/baseline.mjs                     跑全量 → data/baseline/YYYY-MM-DD.json
  *   node scripts/baseline.mjs --limit 30          只跑前 30 个（冒烟）
+ *   node scripts/baseline.mjs --offset 210 --limit 210   只跑第 211~420 个（分段跑全量用）
  *   node scripts/baseline.mjs --only 腾讯漫画      只跑名称匹配的源
  *   node scripts/baseline.mjs --concurrency 3     并发（默认 3；站点抖动大时降到 2）
  *   node scripts/baseline.mjs --diff <旧.json> [新.json]   只列「由通过变失败」的源
@@ -113,7 +114,18 @@ if (only) {
   targets = targets.filter((s) => frags.some((f) => s.id === f || (s.name ?? '').includes(f)));
 }
 const limit = Number(flag('limit', 0));
-if (limit > 0) targets = targets.slice(0, limit);
+/**
+ * 区间切片（2026-09-23 加）：`--offset 210 --limit 210` = 第 211~420 个。
+ *
+ * 为什么需要：614 源一次跑完时**服务端堆会触顶**
+ * （`FATAL ERROR: Reached heap limit ... 4050.8 (4130.6) MB`，堆上限 4144MB）。
+ * 实测内存是**锯齿**不是泄漏（150 源跑完 heap 从峰值 1.1GB 回落到 97MB），
+ * 所以拆段跑、段与段之间让进程自然释放，峰值就不累积。
+ * 只给 `--limit` 时行为与以前完全一致（仍从第 0 个开始）。
+ */
+const offset = Number(flag('offset', 0));
+if (offset > 0) targets = targets.slice(offset, limit > 0 ? offset + limit : undefined);
+else if (limit > 0) targets = targets.slice(0, limit);
 const CONC = Number(flag('concurrency', 3));
 /** 静默模式：后台跑时每 25 个源才打一行，避免刷屏/抢 IO */
 const QUIET = args.includes('--quiet');

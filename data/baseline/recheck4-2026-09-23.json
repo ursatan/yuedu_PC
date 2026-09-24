@@ -1,0 +1,74 @@
+{
+ "base": "http://127.0.0.1:3000",
+ "date": "recheck4-2026-09-23",
+ "total": 4,
+ "concurrency": 3,
+ "elapsedMs": 7321,
+ "sources": [
+  {
+   "id": "https___cn.bzmanga.com",
+   "name": "🎨包子漫画",
+   "search": {
+    "ok": true,
+    "n": 88,
+    "ms": 3086
+   },
+   "detail": {
+    "ok": true,
+    "n": 567,
+    "ms": 3693,
+    "title": "非人哉"
+   },
+   "toc": {
+    "ok": true,
+    "n": 567
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 535,
+    "media": false
+   },
+   "totalMs": 7315
+  },
+  {
+   "id": "https___m.bswtan.com_",
+   "name": "⚡📂笔趣阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4903
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4903
+  },
+  {
+   "id": "https___nlzq.one",
+   "name": "📥AO3-3",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4967
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4967
+  },
+  {
+   "id": "https___wechat.idejian.com__",
+   "name": "⚡📂得间小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1961
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1961
+  }
+ ]
+}

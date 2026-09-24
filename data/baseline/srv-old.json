@@ -1,0 +1,359 @@
+{
+ "base": "http://127.0.0.1:3000",
+ "date": "srv-old",
+ "total": 17,
+ "concurrency": 3,
+ "elapsedMs": 92079,
+ "sources": [
+  {
+   "id": "http___119.45.176.116_5006",
+   "name": "⚡📂全本小说",
+   "search": {
+    "ok": true,
+    "n": 64,
+    "ms": 137
+   },
+   "detail": {
+    "ok": true,
+    "n": 433,
+    "ms": 553,
+    "title": "剑江湖"
+   },
+   "toc": {
+    "ok": true,
+    "n": 433
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 88,
+    "media": false
+   },
+   "totalMs": 778
+  },
+  {
+   "id": "http___23.224.101.30_",
+   "name": "🎬量子资源网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 786
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 416,
+    "title": "冒牌剑侠[电影解说]"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 718,
+    "media": true
+   },
+   "totalMs": 1920
+  },
+  {
+   "id": "http___23.224.242.55_",
+   "name": "⚡📂森林",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 5881
+   },
+   "detail": {
+    "ok": true,
+    "n": 17,
+    "ms": 4250,
+    "title": "心剑辛剑星剑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 17
+   },
+   "content": {
+    "ok": true,
+    "n": 41,
+    "ms": 13273,
+    "media": false
+   },
+   "totalMs": 23404
+  },
+  {
+   "id": "http___23.225.143.232",
+   "name": "📂零点看书",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 488
+   },
+   "detail": {
+    "ok": true,
+    "n": 846,
+    "ms": 2521,
+    "title": "夜无疆"
+   },
+   "toc": {
+    "ok": true,
+    "n": 846
+   },
+   "content": {
+    "ok": true,
+    "n": 72,
+    "ms": 739,
+    "media": false
+   },
+   "totalMs": 3748
+  },
+  {
+   "id": "http___api.anwaben.com___",
+   "name": "📂顶点小说#6",
+   "search": {
+    "ok": true,
+    "n": 15,
+    "ms": 414
+   },
+   "detail": {
+    "ok": true,
+    "n": 80,
+    "ms": 644,
+    "title": "剑无剑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 80
+   },
+   "content": {
+    "ok": true,
+    "n": 40,
+    "ms": 199,
+    "media": false
+   },
+   "totalMs": 1257
+  },
+  {
+   "id": "http___api.basusan.com_",
+   "name": "⚡📂顶点小说",
+   "search": {
+    "ok": true,
+    "n": 15,
+    "ms": 348
+   },
+   "detail": {
+    "ok": true,
+    "n": 80,
+    "ms": 630,
+    "title": "剑无剑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 80
+   },
+   "content": {
+    "ok": true,
+    "n": 40,
+    "ms": 196,
+    "media": false
+   },
+   "totalMs": 1174
+  },
+  {
+   "id": "http___api.book.bookld.com_",
+   "name": "📂乐读小说",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 360
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 155,
+    "title": "剑侠"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 515
+  },
+  {
+   "id": "http___www.23zw.org",
+   "name": "📂傲世中文网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 774
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 483,
+    "title": "我们来修仙"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 1257
+  },
+  {
+   "id": "http___www.apap.net",
+   "name": "⚡📂全本小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1192
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1192
+  },
+  {
+   "id": "https___66shuba.com",
+   "name": "📂66书吧",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 768
+   },
+   "detail": {
+    "ok": true,
+    "n": 788,
+    "ms": 2908,
+    "title": "文娱2000：捧女明星百倍返利"
+   },
+   "toc": {
+    "ok": true,
+    "n": 788
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 1645,
+    "media": false
+   },
+   "totalMs": 5321
+  },
+  {
+   "id": "https___m.qbxsw.com_",
+   "name": "⚡📂全本小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1382
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1382
+  },
+  {
+   "id": "https___m.terry-haass.com",
+   "name": "⚡📂顶点小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1344
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1344
+  },
+  {
+   "id": "https___www.ddyueshv.cc_",
+   "name": "⚡📂顶点小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 51,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 51
+  },
+  {
+   "id": "https___www.dtxsw.com",
+   "name": "📂大唐小说",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 2474
+   },
+   "detail": {
+    "ok": true,
+    "n": 100,
+    "ms": 28140,
+    "title": "我有一把诛仙剑"
+   },
+   "toc": {
+    "ok": true,
+    "n": 100
+   },
+   "content": {
+    "ok": true,
+    "n": 212,
+    "ms": 60075,
+    "media": false
+   },
+   "totalMs": 90689
+  },
+  {
+   "id": "https___www.quanben.io",
+   "name": "⚡📂全本小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2601
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2601
+  },
+  {
+   "id": "https___www.quanben5.com",
+   "name": "⚡📂全本小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 17,
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 17
+  },
+  {
+   "id": "https___www.shuww.com",
+   "name": "📂书文小说",
+   "search": {
+    "ok": true,
+    "n": 12,
+    "ms": 2053
+   },
+   "detail": {
+    "ok": true,
+    "n": 2270,
+    "ms": 3935,
+    "title": "我，被废太子，皇陵签到千年"
+   },
+   "toc": {
+    "ok": true,
+    "n": 2270
+   },
+   "content": {
+    "ok": true,
+    "n": 75,
+    "ms": 616,
+    "media": false
+   },
+   "totalMs": 6605
+  }
+ ]
+}

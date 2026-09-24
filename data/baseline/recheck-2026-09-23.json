@@ -1,0 +1,396 @@
+{
+ "base": "http://127.0.0.1:3000",
+ "date": "recheck-2026-09-23",
+ "total": 18,
+ "concurrency": 3,
+ "elapsedMs": 217632,
+ "sources": [
+  {
+   "id": "http___m.ndlib.cn",
+   "name": "⚡📂移动阅读",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 103,
+    "hint": "站点返回：{\"resultCode\":9999,\"returnObject\":\"系统异常,请稍后重试\"}"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 103
+  },
+  {
+   "id": "http___www.99sy.net",
+   "name": "📂久久书院",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 734
+   },
+   "detail": {
+    "ok": true,
+    "n": 328,
+    "ms": 4881,
+    "title": "剑宗外门"
+   },
+   "toc": {
+    "ok": true,
+    "n": 328
+   },
+   "content": {
+    "ok": true,
+    "n": 1182,
+    "ms": 30985,
+    "media": false
+   },
+   "totalMs": 36600
+  },
+  {
+   "id": "http___www.aishu8.org",
+   "name": "⚡📂爱书小说网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 809
+   },
+   "detail": {
+    "ok": true,
+    "n": 24,
+    "ms": 3218,
+    "title": "无剑起风云"
+   },
+   "toc": {
+    "ok": true,
+    "n": 24
+   },
+   "content": {
+    "ok": true,
+    "n": 525,
+    "ms": 60011,
+    "media": false
+   },
+   "totalMs": 64038
+  },
+  {
+   "id": "http___www.guoman8.cc",
+   "name": "🎨国漫吧",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 709
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 1757,
+    "title": "剑一郎的未婚夫！"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 32,
+    "ms": 602,
+    "media": false
+   },
+   "totalMs": 3068
+  },
+  {
+   "id": "http___www.lsds.cn__yc",
+   "name": "📂连尚读书",
+   "search": {
+    "ok": true,
+    "n": 29,
+    "ms": 551
+   },
+   "detail": {
+    "ok": true,
+    "n": 100,
+    "ms": 865,
+    "title": "剑神纵横异界"
+   },
+   "toc": {
+    "ok": true,
+    "n": 100
+   },
+   "content": {
+    "ok": true,
+    "n": 58,
+    "ms": 12691,
+    "media": false
+   },
+   "totalMs": 14107
+  },
+  {
+   "id": "http___www.tshu8.com",
+   "name": "📂天书小说网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 679
+   },
+   "detail": {
+    "ok": true,
+    "n": 300,
+    "ms": 4822,
+    "title": "九界剑君"
+   },
+   "toc": {
+    "ok": true,
+    "n": 300
+   },
+   "content": {
+    "ok": true,
+    "n": 1107,
+    "ms": 11019,
+    "media": false
+   },
+   "totalMs": 16520
+  },
+  {
+   "id": "http___www.ygzww.com___",
+   "name": "📂阳光中文网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 618
+   },
+   "detail": {
+    "ok": true,
+    "n": 328,
+    "ms": 60581,
+    "title": "剑宗外门"
+   },
+   "toc": {
+    "ok": true,
+    "n": 328
+   },
+   "content": {
+    "ok": true,
+    "n": 1182,
+    "ms": 27433,
+    "media": false
+   },
+   "totalMs": 88632
+  },
+  {
+   "id": "http___www.yunxuange.cc_",
+   "name": "⚡📂云轩阁小说网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 628
+   },
+   "detail": {
+    "ok": true,
+    "n": 677,
+    "ms": 2484,
+    "title": "剑之遥"
+   },
+   "toc": {
+    "ok": true,
+    "n": 677
+   },
+   "content": {
+    "ok": true,
+    "n": 31,
+    "ms": 14349,
+    "media": false
+   },
+   "totalMs": 17461
+  },
+  {
+   "id": "https___cn.bzmanga.com",
+   "name": "🎨包子漫画",
+   "search": {
+    "ok": true,
+    "n": 88,
+    "ms": 4008
+   },
+   "detail": {
+    "ok": true,
+    "n": 567,
+    "ms": 2885,
+    "title": "非人哉"
+   },
+   "toc": {
+    "ok": true,
+    "n": 567
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 563,
+    "media": false
+   },
+   "totalMs": 7456
+  },
+  {
+   "id": "https___m.bswtan.com_",
+   "name": "⚡📂笔趣阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3382
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3382
+  },
+  {
+   "id": "https___m.kanman.com",
+   "name": "🎨看漫画",
+   "search": {
+    "ok": true,
+    "n": 6,
+    "ms": 385
+   },
+   "detail": {
+    "ok": true,
+    "n": 14,
+    "ms": 711,
+    "title": "灵剑尊"
+   },
+   "toc": {
+    "ok": true,
+    "n": 14
+   },
+   "content": {
+    "ok": true,
+    "n": 11,
+    "ms": 59,
+    "media": false
+   },
+   "totalMs": 1155
+  },
+  {
+   "id": "https___nlzq.one",
+   "name": "📥AO3-3",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5752
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5752
+  },
+  {
+   "id": "https___wechat.idejian.com__",
+   "name": "⚡📂得间小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 730
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 730
+  },
+  {
+   "id": "https___www.446m.com_",
+   "name": "📷🔞萌图社",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 60029,
+    "err": "NETWORK@request:请求超时（>59997ms）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 60029
+  },
+  {
+   "id": "https___www.antbyw.com",
+   "name": "🎨漫画搬运（优+）",
+   "search": {
+    "ok": true,
+    "n": 2,
+    "ms": 1774
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 2200,
+    "title": "怪兽8号 side B"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 3974
+  },
+  {
+   "id": "https___www.netflixgc.com",
+   "name": "奈飞工厂",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 20104,
+    "hint": "站点返回空响应（可能是网络被拦、需要登录或源已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 20104
+  },
+  {
+   "id": "https___www.zhuishu.com",
+   "name": "📂追书网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1547
+   },
+   "detail": {
+    "ok": true,
+    "n": 100,
+    "ms": 1408,
+    "title": "九界剑君"
+   },
+   "toc": {
+    "ok": true,
+    "n": 100
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 75024,
+    "media": false,
+    "err": "TIMEOUT:The operation was aborted due to timeout"
+   },
+   "totalMs": 77980
+  },
+  {
+   "id": "https___zhuishushenqi.com",
+   "name": "⚡🏷追书神器",
+   "search": {
+    "ok": true,
+    "n": 40,
+    "ms": 23887
+   },
+   "detail": {
+    "ok": true,
+    "n": 1186,
+    "ms": 34217,
+    "title": "蜀山签到三千年，出关陆地剑仙"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1186
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 60009,
+    "media": false,
+    "err": "NETWORK@request:请求超时（>60000ms）"
+   },
+   "totalMs": 118113
+  }
+ ]
+}

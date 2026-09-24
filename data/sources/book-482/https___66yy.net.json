@@ -36,5 +36,5 @@
  },
  "searchUrl": "/vodsearch/-------------.html?wd={{key}}&submit=",
  "weight": 0,
- "bookSourceComment": "//error:详情失效:RULE_PARSE@parse"
+ "bookSourceComment": "//error:搜索目录失效"
 }

@@ -9,6 +9,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { getHeapStatistics } from 'node:v8';
 import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
 import { EngineHub } from '@yuedu/facade';
@@ -727,11 +728,41 @@ app.get<{ Querystring: { includeChapters?: string } }>('/api/user/snapshot', asy
  * 用法：`curl -s localhost:3000/api/diag | python -m json.tool`；
  * `?reset=1` 清零计数器（配合「跑前清零 → 跑后读」得到单次基线窗口的真实占用）。
  */
+/**
+ * 进程堆**峰值**（每 500ms 采一次；`/api/diag?reset=1` 清零）。
+ *
+ * 为什么需要：跑批时只读「当前 heapUsed」会漏掉瞬时峰值 —— 而 OOM 恰恰是**峰值**触顶。
+ * 2026-09-23 跑全量基线时服务端两次 OOM（堆 4050MB/上限 4144MB），
+ * 有了这个读数就能回答「这批源跑下来堆最多顶到多少」。
+ */
+let memPeakHeapMB = 0;
+setInterval(() => {
+  const u = Math.round(process.memoryUsage().heapUsed / 1048576);
+  if (u > memPeakHeapMB) memPeakHeapMB = u;
+}, 500).unref();
+
 app.get('/api/diag', async (req) => {
   const reset = (req.query as { reset?: string } | undefined)?.reset;
-  if (reset === '1') resetNetStats();
+  if (reset === '1') {
+    resetNetStats();
+    memPeakHeapMB = 0;
+  }
+  const m = process.memoryUsage();
+  const mb = (n: number) => Math.round(n / 1048576);
   return {
     guard: netGuardConfig(),
+    // 进程内存（2026-09-23 加）：定位「跑全量基线到一半 OOM」这类问题。
+    // heapUsedMB 贴近 heapLimitMB = 堆触顶前兆；externalMB 是 Buffer / jsdom 之类堆外持有；
+    // rssMB 含 worker 线程之外的一切。用法：跑批期间每 30s 采一次，看它随源数是否线性增长。
+    mem: {
+      heapUsedMB: mb(m.heapUsed),
+      heapTotalMB: mb(m.heapTotal),
+      heapLimitMB: mb(getHeapStatistics().heap_size_limit),
+      externalMB: mb(m.external),
+      rssMB: mb(m.rss),
+      peakHeapUsedMB: memPeakHeapMB,
+      uptimeSec: Math.round(process.uptime()),
+    },
     // 本机网络环境事实：**有代理 env 但 Node 的 fetch 不读它**（`proxyMismatch`）——
     // post8 归因时正是这里最容易误判（curl 通 ≠ 引擎通），所以显式暴露。
     env: netEnvFacts(),
