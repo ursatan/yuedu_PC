@@ -294,7 +294,30 @@ function nearBottom(el: { scrollTop: number; clientHeight: number; scrollHeight:
 }
 function onScroll() {
   const el = contentScroll.value;
-  if (el && nearBottom(el)) void fillViewport();
+  if (el && nearBottom(el)) void loadNext();
+}
+
+/**
+ * **触底翻页**（哨兵 IO 与 scroll 事件都走它）。
+ *
+ * ⚠️ 2026-09-24 修（用户实测：**滚动到底不自动加载，必须手点「加载下一页」**）：
+ * 此前 IO 回调与 `onScroll` 都接到 `fillViewport()`，而它**第一句**就是
+ * `if (el.scrollHeight > el.clientHeight + 50) break;`（已有滚动条就放弃）
+ * ⇒ 只有「内容不足一屏」才会触发加载，**一旦出现滚动条就永远不翻页**。
+ *
+ * 对齐 OmniFlow `views/Discovery/AcademyView.vue:553`：哨兵**直接调 `loadNextPage()`** ——
+ * 「首屏铺满」（`fillViewport`）与「触底翻页」（本函数）是**两条独立路径，不能合并**。
+ */
+let loadingNext = false;
+async function loadNext(): Promise<void> {
+  const b = disc.bucket(kind.value);
+  if (loadingNext || b.loading || b.loadingMore || !b.hasMore || !b.items.length) return;
+  loadingNext = true;
+  try {
+    await disc.loadMore(kind.value);
+  } finally {
+    loadingNext = false;
+  }
 }
 
 /** 内容不足一屏时自动续载下一页直到铺满（或没有下一页）；上限 6 页防失控。
@@ -333,8 +356,9 @@ onMounted(async () => {
   boundScroll = contentScroll.value;
   boundScroll?.addEventListener('scroll', onScroll, { passive: true });
   observer = new IntersectionObserver((entries) => {
-    if (entries.some((e) => e.isIntersecting)) void fillViewport();
-  }, { root: contentScroll.value ?? null, rootMargin: '600px' });
+    // `intersectionRatio > 0.05` + threshold：对齐 OmniFlow:555，避免「刚露出一像素」就狂触发
+    if (entries.some((e) => e.isIntersecting && e.intersectionRatio > 0.05)) void loadNext();
+  }, { root: contentScroll.value ?? null, rootMargin: '600px 0px', threshold: [0.05, 0.2] });
   if (sentinel.value) observer.observe(sentinel.value);
 });
 onBeforeUnmount(() => {
@@ -342,8 +366,11 @@ onBeforeUnmount(() => {
   observer?.disconnect();
 });
 watch(sentinel, (el) => {
+  // 先 disconnect 再 observe：哨兵随 `v-if="b.items.length"` 重建，避免旧元素仍被观察
+  // （对齐 OmniFlow:561 的同一处理）
+  observer?.disconnect();
   if (observer && el) observer.observe(el);
-});
+}, { flush: 'post' });
 watch(kind, () => {
   if (!isRss.value) disc.ensureLoaded(kind.value);
 });
