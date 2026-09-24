@@ -8,6 +8,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { Search, Location, Plus, Setting as SettingIcon } from '@element-plus/icons-vue';
 import { useSourcesStore } from '../stores/sources';
 import ReaderOverlay from '../components/ReaderOverlay.vue';
+import AudioPlayer from '../components/AudioPlayer.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -243,6 +244,8 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 
     <!-- 全局浮层：阅读链 -->
     <ReaderOverlay />
+    <!-- 全局浮窗：音频播放（跨路由常驻，见 stores/audio.ts） -->
+    <AudioPlayer />
   </el-container>
 </template>
 

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from 'vue';
-import { useReaderStore } from '../stores/reader';
+import { useReaderStore, itemKey } from '../stores/reader';
+import { useAudioStore, type AudioChapter } from '../stores/audio';
 import RichIntro from './RichIntro.vue';
 
 const r = useReaderStore();
+const audio = useAudioStore();
 import { computed, ref, watch } from 'vue';
 
 // 图片/封面统一走服务端代理（防盗链 + 解密 + 动图透传）——见 utils/img.ts
@@ -44,6 +46,80 @@ watch(
 );
 // 媒体模式：音频/视频/文件类书源，章节即一个媒体直链
 const isMedia = computed(() => ['audio', 'video', 'file'].includes(r.detail?.kind ?? ''));
+
+/* ---- 音频源（bookSourceType=1）：目录即播放列表，播放交给全局浮窗播放器 ----
+ *
+ * 为什么不在这个浮层里放 `<audio>`：用户要求「浮窗常驻 + 切路由不停播」，
+ * 而本浮层是**会被关闭的**（Esc / 点遮罩 / 关闭按钮），播放器放在里面
+ * 必然出现「关掉浮层音乐就停」。所以这里只做**分流**：把详情与目录交给
+ * `stores/audio.ts`（全局唯一媒体元素），浮层本身退回目录态。
+ */
+const isAudio = computed(() => r.detail?.kind === 'audio');
+/** 当前浮层里的书 == 浮窗正在播的书 */
+const playingThis = computed(() => {
+  if (!audio.book || !r.it0) return false;
+  try {
+    return audio.book.key === itemKey(r.sourceId, r.it0.payload);
+  } catch {
+    return false;
+  }
+});
+
+/** 目录下标（含卷标题行）→ 播放列表下标（卷不入列表，必须重算） */
+function readableIdxOf(chs: Array<{ isVolume?: boolean }>, target: number): number {
+  let n = 0;
+  for (let i = 0; i < chs.length && i < target; i++) if (!chs[i]!.isVolume) n += 1;
+  return n;
+}
+
+function audioBookOpts() {
+  const d = r.detail;
+  const author = d?.subtitle ?? d?.author;
+  return {
+    sourceId: r.sourceId,
+    payload: r.it0?.payload ?? {},
+    title: d?.title ?? '',
+    ...(d?.cover ? { cover: d.cover } : {}),
+    ...(author ? { author } : {}),
+    chapters: (d?.chapters ?? []) as AudioChapter[],
+  };
+}
+
+/** 「播放全部」：从第一首开始（不复用续播点——按钮语义就是从头） */
+function playAll(): void {
+  if (!r.detail || !r.it0) return;
+  void audio.playBook({ ...audioBookOpts(), startIdx: 0 });
+}
+
+/** 单章播放（目录第 i 项） */
+function playChapter(i: number): void {
+  if (!r.detail || !r.it0) return;
+  const chs = r.detail.chapters ?? [];
+  void audio.playBook({ ...audioBookOpts(), startIdx: readableIdxOf(chs, Math.max(0, i)) });
+}
+
+/** 目录点击：音频源 → 交给浮窗播放器；其余 → 常规正文阅读 */
+function onTocClick(ch: { title: string; payload: unknown }, i: number): void {
+  if (isAudio.value) {
+    playChapter(i);
+    return;
+  }
+  void r.openChapter(ch);
+}
+
+/**
+ * 音频源：所有「打开正文」的入口（卡片「阅读」= readFirst、书架续读、换源）
+ * 最终都会落到 `openChapter`。在这里统一改道给播放器，浮层退回目录 ——
+ * 三个入口行为一致，不必在每个视图里各写一份分流。
+ */
+watch(
+  () => [isAudio.value, r.chapter] as const,
+  ([isA, ch]) => {
+    if (!isA || !ch || !r.it0) return;
+    playChapter(Math.max(0, r.chapterIdx));
+    r.reset();
+  },
+);
 
 // 翻页快捷键（浮层打开时生效）：←/→ 上下章、空格/PageDown 下一章、Esc 关闭、+/- 字号
 function onKey(e: KeyboardEvent) {
@@ -109,12 +185,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           </div>
           <h3 class="rd-chapter">{{ r.chapter.title }}</h3>
           <div v-if="isMedia" class="rd-media">
-            <audio
-              v-if="r.detail?.kind === 'audio' && r.chapter.media?.url"
-              controls
-              :src="imgSrc(r.chapter.media.url, { sourceId: r.sourceId, referer: r.chapter.media.headers?.['Referer'] })"
-              style="width: 100%"
-            ></audio>
+            <!-- 音频源不走这里：`openChapter` 已被改道给全局浮窗播放器（见 script 里的 watch）。
+                 这一段是防御性提示 —— 万一有时序让浮层先进了正文，用户也能一键转交。 -->
+            <div v-if="r.detail?.kind === 'audio'" class="rd-media-go">
+              <span>🎧 音频由右下角「浮窗播放器」播放（关掉本浮层也不会中断）</span>
+              <button class="btn mini primary" @click="onTocClick(r.chapter, r.chapterIdx)">▶ 在浮窗播放本章</button>
+            </div>
             <video
               v-else-if="r.detail?.kind === 'video' && r.chapter.media?.url"
               controls
@@ -188,14 +264,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
               <RichIntro v-if="r.detail.summary || r.detail.intro" :text="r.detail.summary || r.detail.intro" />
             </div>
           </div>
-          <h3 class="rd-chapter">目录（{{ r.detail.chapters?.length ?? 0 }} 章）</h3>
+          <div class="rd-toc-head">
+            <h3 class="rd-chapter">目录（{{ r.detail.chapters?.length ?? 0 }} 章）</h3>
+            <button v-if="isAudio" class="btn mini primary" @click="playAll()">▶ 播放全部</button>
+            <span v-if="isAudio && playingThis" class="rd-toc-tip">🎧 正在右下角浮窗播放 · {{ audio.index + 1 }}/{{ audio.tracks.length }}</span>
+          </div>
           <div class="rd-toc">
             <template v-for="(ch, i) in r.detail.chapters" :key="i">
               <!-- 卷标题行（TocRule.isVolume）：分节标题，无正文页 -->
               <div v-if="ch.isVolume" class="rd-ch rd-vol">{{ ch.title }}</div>
               <button
-                v-else class="rd-ch" :class="{ 'is-cur': r.chapterIdx === i }"
-                :disabled="r.contentLoading" @click="r.openChapter(ch)"
+                v-else class="rd-ch"
+                :class="{ 'is-cur': isAudio ? (playingThis && audio.index === readableIdxOf(r.detail.chapters ?? [], i)) : r.chapterIdx === i }"
+                :disabled="!isAudio && r.contentLoading" @click="onTocClick(ch, i)"
               >
                 <span class="t">{{ ch.title }}</span>
                 <span v-if="ch.tag" class="tag">{{ ch.tag }}</span>
@@ -253,6 +334,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .meta-item b { color: var(--faint); margin-right: 4px; font-weight: 500; }
 .rd-cover { width: 96px; height: 130px; object-fit: cover; border-radius: 8px; background: var(--bg3); flex: none; }
 .rd-chapter { font-size: 13px; color: var(--muted); margin: 14px 0 8px; }
+/* 目录标题行 + 音频源操作（播放全部 / 正在播放提示） */
+.rd-toc-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rd-toc-head .rd-chapter { margin: 14px 0 8px; }
+.rd-toc-tip { font-size: 11.5px; color: var(--muted); margin-left: auto; }
+.rd-media-go { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; font-size: 12.5px; color: var(--muted); }
 .rd-toolbar { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
 .rd-toolbar-bottom { margin: 16px 0 4px; padding-top: 12px; border-top: 1px solid var(--border); }
 .rd-pos { font-size: 12px; color: var(--faint); margin: 0 auto; font-family: var(--mono); }

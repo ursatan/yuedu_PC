@@ -1168,6 +1168,20 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
   const raw = req.query.u ?? '';
   if (!/^https?:\/\//i.test(raw)) return reply.code(400).send({ error: 'BAD_URL' });
   const sid = req.query.sid;
+  /**
+   * **Range 透传**（2026-09-24 新增；音频/视频内嵌播放的前提）。
+   *
+   * 为什么必须有：本路由早期是「一次性 arraybuffer 拉全量 → `reply.send(buf)`」，即
+   *   ① 响应里没有 `Accept-Ranges` ⇒ `<audio>`/`<video>` 拖不动进度（拖动=重新整包下载）；
+   *   ② 整包还要过 arraybuffer 体积护栏（`YUEDU_NET_MAX_BODY_MB`×4 = 32MB），
+   *      长音频/视频会被**静默截断** ⇒ 播到一半就停，且没有任何可观测痕迹。
+   * 现在把客户端的 `Range` 原样交给上游，并把 206 的 `Content-Range` 原样回传。
+   *
+   * 只放行**格式合法的单区段**（`bytes=a-b` / `bytes=a-` / `bytes=-n`）——
+   * 多区段（含逗号）与畸形值一律丢弃，退回整包语义（不猜、不自行改写成别的区段）。
+   */
+  const rangeRaw = typeof req.headers['range'] === 'string' ? req.headers['range'].trim() : '';
+  const range = /^bytes=\d*-\d*$/.test(rangeRaw) && rangeRaw !== 'bytes=-' ? rangeRaw : '';
   // 源自己的头（含源 header 规则里的 Referer / UA / 登录头 / Cookie）作为基底
   const srcHeaders = await sourceProxyHeaders(sid);
   const headers: Record<string, string> = {
@@ -1175,6 +1189,9 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
     Accept: '*/*',
     ...srcHeaders,
   };
+  // 区段请求必须要求「不压缩」：一旦上游 gzip 了切片，字节偏移就不再对应文件偏移
+  if (range) headers['Range'] = range;
+  if (range) headers['Accept-Encoding'] = 'identity';
   /**
    * Referer 解析顺序（2026-09-23 修：**不再默认用图片自身的 origin**）：
    *   ① 调用方显式 `?r=`
@@ -1194,12 +1211,20 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
   const refTo = (req.query.r && /^https?:\/\//i.test(req.query.r) ? req.query.r : '') || headers['Referer'] || srcSite || originOf(raw);
   if (refTo && /^https?:\/\//i.test(refTo)) headers['Referer'] = refTo;
   try {
-    const res = await proxyHttp.request(raw, { headers, timeout: 20_000, responseType: 'arraybuffer' });
+    const res = await proxyHttp.request(raw, {
+      headers,
+      // 媒体整包/区段都可能很慢（长音频首包、大图床），区段请求给更宽的超时
+      timeout: range ? 60_000 : 20_000,
+      responseType: 'arraybuffer',
+    });
     if (res.status >= 400) return reply.code(502).send({ error: `UPSTREAM_${res.status}` });
     let type = res.headers['content-type'] ?? 'application/octet-stream';
     let buf: Buffer | Uint8Array = Buffer.from(res.body as ArrayBuffer);
+    /** 区段响应（206）：字节不是完整文件，**一律不做图片解密** */
+    const partial = res.status === 206;
     // 源声明了图片解密规则 → 服务端跑 JS 解密（失败回落原图，不打断阅读）
-    if (sid && !/^audio|^video/i.test(type)) {
+    // ⚠️ 206 绝不解密：解密规则面向完整文件（切条/异或等），对切片跑只会产出坏字节
+    if (sid && !partial && !/^audio|^video/i.test(type)) {
       try {
         const decoded = await hub.decodeImage(sid, { url: raw, bytes: new Uint8Array(buf), isCover: req.query.cover === '1' });
         if (decoded?.length) {
@@ -1219,6 +1244,36 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
     }
     reply.header('content-type', type);
     reply.header('cache-control', 'public, max-age=3600');
+    /**
+     * `accept-ranges` **跟随上游**，不无条件声明。
+     *
+     * 实测（禁漫天堂 CDN 的 webp）：同一 URL 直连带 `Range: bytes=0-1023` 也返回
+     * `200` 全量、且**没有** `accept-ranges` —— 即该上游根本不支持区段请求。
+     * 此时若我们谎称支持，浏览器会对每张图先发一次 Range 再回退全量（白跑一趟），
+     * 音频播放器更会被误导成「可以 seek」而卡住。只有上游确实支持（206 或声明了
+     * `accept-ranges: bytes`）时才回传。
+     */
+    if (partial || /bytes/i.test(res.headers['accept-ranges'] ?? '')) {
+      reply.header('accept-ranges', 'bytes');
+    }
+    if (partial) {
+      /**
+       * 206 透传。`Content-Range` 决定播放器的时间轴长度，**截断时必须改写**：
+       * 原样回传一个「总长 N」但只给 M 字节（M < N）会让播放器一直等剩余字节（卡住不动），
+       * 改写成 `bytes 0-(M-1)/*` 表示「总长未知的部分内容」，播放器会主动再发 Range 继续取。
+       * 未截断时原样透传上游值（含真实总长，进度条才有长度）。
+       */
+      reply.code(206);
+      const cr = res.headers['content-range'] ?? '';
+      if (res.truncated) {
+        const len = buf.byteLength;
+        reply.header('content-range', len > 0 ? `bytes 0-${len - 1}/*` : 'bytes */0');
+        console.warn(`[proxy] 区段响应被体积护栏截断 → content-range 改写为部分内容（${raw.slice(0, 100)}）`);
+      } else if (cr) {
+        reply.header('content-range', cr);
+      }
+      return reply.send(buf);
+    }
     return reply.send(buf);
   } catch (e) {
     return reply.code(502).send({ error: `PROXY_FAIL: ${String(e instanceof Error ? e.message : e).slice(0, 80)}` });
