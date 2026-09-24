@@ -32,7 +32,7 @@ import { prepareRequest } from '../net/url-prep';
 import { withFormEncodedBody } from '../net/form-body';
 import { selectJsoup } from './jsoup-select';
 import type { JsEvaluator } from './types';
-import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY } from './types';
+import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY, DOCUMENT_THUNK } from './types';
 
 /**
  * org.jsoup.Jsoup 仿真：parse(html).select(css) → 元素 POJO 数组（带 size/get/text/attr/html/
@@ -1545,6 +1545,41 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
     let prepared = '';
     try {
       Object.assign(g, full);
+      /**
+       * ★ `document` 的**惰性 getter**（挂账 `#92`）。
+       *
+       * 绑定里放的是工厂（`DOCUMENT_THUNK`），这里才定义成 getter —— 因为 `{...bindings}`
+       * 的对象展开会**立刻求值 getter**，那就退化成「每段 JS 都先解析一遍内容」（缺陷类 R）。
+       * 定义在 `globalThis` 上而不是 `full` 里：`Object.assign` 已把其它绑定摊平，
+       * 这里补一个访问器即可；函数末尾的 `finally` 会把它一并还原/删除。
+       * 取不到工厂（非 AnalyzeRule 构造的绑定集）就跳过 —— 此时 `document` 保持未定义。
+       */
+      const docThunk = (bindings as Record<string | symbol, unknown> | undefined)?.[DOCUMENT_THUNK];
+      if (typeof docThunk === 'function') {
+        Object.defineProperty(g, 'document', {
+          get: docThunk as () => unknown,
+          configurable: true,
+          enumerable: false,
+        });
+        /**
+         * ★ `window`（挂账 `#92` 的第二半）。
+         *
+         * 站点探针实测枚举（30 次抓取、21 种表达式，见 `tmp/probe-92-probes.mjs`）：除
+         * `document.getElementsByTagName('html')` / `document.children` 外，还有
+         * `eval("1 * (!window.Array) + 1")` —— **没有 `window` 同样整条规则崩**。
+         *
+         * 语义取「浏览器事实」：浏览器里 `window` **就是全局对象**（`window === globalThis`，
+         * `window.Array` / `window.document` / `window.java` 都能取到）。所以这里直接返回 `g`
+         * 本身，而不是另造一个只有几个字段的假对象 —— 后者会在别的探针上继续崩。
+         * 赋值语义也一致：`window.x = 1` 落在 globalThis（求值结束由 `finally` 还原）。
+         * ⚠️ 只在确有 `document` 工厂时定义（非 AnalyzeRule 的绑定集不注入）。
+         */
+        Object.defineProperty(g, 'window', {
+          get: () => g,
+          configurable: true,
+          enumerable: false,
+        });
+      }
       // 顶层声明提升：lib 的声明提升到 fn 体顶部、code 的声明提升到 eval 顶部 → 都前置注入；
       // code 里的 `var x = function(){}` 属语句赋值 → eval 之后补挂。
       const codeFns = new Set<string>();
@@ -2183,12 +2218,28 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
    * 那时这 18 个源的 `java.ajax` 也能回到 worker（不再同步阻塞事件循环）。
    */
   const JAVA_RULE_API_RE = /\bjava\s*\.\s*(?:setContent|getElements|getElement|getStringList)\s*\(/;
+  /**
+   * **脚本引用 `document`** ⇒ 必须留 L1（挂账 `#92`）。
+   *
+   * 为什么：`document` 只有宿主进程能给（当前内容的 jsdom Document，见 `AnalyzeRule.documentOf`）；
+   * worker 内既无 DOM 也无 jsdom，跨 postMessage 又传不了 Document ⇒ 落 worker 会退化成
+   * `document is not defined`。实测（🏷🎨腾讯漫画 正文）：站点把
+   * `eval("!!document.getElementsByTagName('html')")` 塞进 nonce 表达式，**15 次抓取里 3 次**会出现
+   * ⇒ 走 L1 的请求正常、走 worker 的必崩（症状是「非确定性失败」）。
+   *
+   * 注意它判的是**脚本文本**：腾讯漫画那句 `document.…` 是写在 `eval("…")` 的**字符串**里的，
+   * 文本正则照样能命中（这正是我们要的）。
+   * 代价可控：语料里出现 `document` 的脚本很少，且这些脚本本就不发 `java.ajax`（阻塞风险小）。
+   */
+  const HOST_DOCUMENT_RE = /\bdocument\s*[.[(]/;
   return (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
     const src = bindings ?? {};
     // Java 类桥（JavaImporter / Packages.）：**lib + code 一起判** —— 四合一/聚合类源把
     // `JavaImporter`、`Packages.javax.crypto.*` 写在 jsLib，规则代码里只有 `qmXxx.call(this,…)`
     // （语料 11 源桥在 jsLib、7 源代码里零字面量）。只看 code 会判漏 → 落 worker → 类桩缺失 → 静默失败。
     if (JAVA_BRIDGE_RE.test(lib + code)) return l1(code, bindings);
+    // 引用 `document`（宿主 DOM）—— 见 HOST_DOCUMENT_RE 注释
+    if (HOST_DOCUMENT_RE.test(lib + code)) return l1(code, bindings);
     // `java.setContent/getElements/…`（Java 规则桥，worker 无实现）——见 JAVA_RULE_API_RE 的注释。
     // 看 `lib + code`：jsLib 里调这些 API 的源（如 Linpx）同样必须留 L1，否则整源静默失败。
     if (JAVA_RULE_API_RE.test(lib + code)) return l1(code, bindings);
@@ -2207,6 +2258,9 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     // 压成可克隆形态：source / infoMap 用描述符表达，worker 侧重建为 RPC 活对象
     const workerBindings: Record<string, unknown> = { ...src };
     delete workerBindings[INFOMAP_RAW_KEY];
+    // `document` 工厂是函数、且 worker 里没有 DOM（引用它的脚本已在上方被强制留 L1）——
+    // 显式删掉，避免把函数塞进 postMessage（结构化克隆不支持函数）。
+    delete (workerBindings as Record<string | symbol, unknown>)[DOCUMENT_THUNK];
     // ⚠️ `entityStub` 返回的是**Proxy over function** → `typeof` 是 'function' 不是 'object'。
     //    早期只判 'object' 导致 source/book/chapter 从没被替换掉（HTTP 脚本始终回 L1）。
     const isEntityish = (v: unknown): boolean => typeof v === 'object' || typeof v === 'function';

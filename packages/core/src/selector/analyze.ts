@@ -9,7 +9,7 @@
  */
 
 import type { AnalyzeEnv } from './types';
-import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY } from './types';
+import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, DOCUMENT_THUNK } from './types';
 import { splitSourceRule, resolvePlaceholders, resolvePlaceholdersSync, splitClean, isRuleExpr } from './rule-analyzer';
 import { cssGetString, cssGetElements } from './css';
 import { xpathGetString, xpathGetElements } from './xpath';
@@ -1333,7 +1333,47 @@ export class AnalyzeRule {
       fromBookInfo: this.env.fromBookInfo ?? false,
       page: this.env.variables.get('page') || undefined,
       key: this.env.variables.get('key') || undefined,
+      // `document` 的惰性工厂（挂账 #92）：求值器把它定义成 globalThis 上的 getter，
+      // **只有脚本真的读 `document`** 时才解析内容（见 DOCUMENT_THUNK 注释与 js.ts 的 l1Eval）。
+      [DOCUMENT_THUNK]: () => this.documentOf(running),
     };
+  }
+
+  /**
+   * 给脚本用的 `document`（挂账 `#92`）。
+   *
+   * ## 为什么需要
+   * 站点会在页面里塞**浏览器环境探针**，把结果算进签名。实测 🏷🎨腾讯漫画 正文页
+   * （`ac.qq.com`）连续抓 15 次有 **3 次**出现：
+   * ```
+   * window["no"+"nce"] = "60cb…" + (+eval("!!document.getElementsByTagName('html')")).toString() + …
+   * ```
+   * 规则必须 `eval` 这段**页面自带**的代码才能拿到正确的 nonce，进而解密 `DATA`。
+   * 我们（以及 Legado 的 Rhino）沙箱里都没有 `document` ⇒ ReferenceError `document is not defined`
+   * ⇒ 整条正文规则失败 —— 这正是「腾讯漫画正文**非确定性**失败」的真因（约 1/5 的请求踩中）。
+   *
+   * ## 语义
+   * 返回**当前内容真实的 jsdom Document**（不是伪造对象）：浏览器里
+   * `document.getElementsByTagName('html')` 非空 ⇒ `!!` 为 `true`，jsdom 同构 ⇒ 取值一致。
+   * 为什么定位在 L1：jsdom 在宿主进程里；worker 内既无 DOM 也无 jsdom，
+   * 所以引用 `document` 的脚本由 `HOST_DOCUMENT_RE` 强制留 L1（见 js.ts 的路由守卫）。
+   *
+   * ## 惰性 + 复用
+   * 只有脚本读 `document` 才会走到这里；解析走 `nodesOf()` ⇒ 命中 `SHARED_DOM` 共享槽
+   * （缺陷类AS），同一份内容不会因为「要看一眼 document」而多解析一次。
+   */
+  private documentOf(running: unknown): Document | null {
+    const c = running ?? this.content;
+    if (c == null) return null;
+    if (typeof c === 'object') {
+      const n = c as Node;
+      if (typeof (n as { nodeType?: unknown }).nodeType === 'number') {
+        // 已是节点：Document 直接用，元素/文本取 ownerDocument
+        return n.nodeType === 9 ? (n as unknown as Document) : n.ownerDocument;
+      }
+    }
+    const nodes = this.nodesOf(c);
+    return nodes[0]?.ownerDocument ?? null;
   }
 
   private dispatchString(mode: string, rule: string, running: unknown, _isUrl: boolean): string {

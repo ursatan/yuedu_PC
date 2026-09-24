@@ -108,3 +108,15 @@ export interface CompiledRule {
   /** ## 四段：仅替换首个匹配 */
   replaceFirst: boolean;
 }
+
+/**
+ * 绑定槽：**`document` 的惰性工厂**（挂账 `#92`，2026-09-24）。
+ *
+ * 为什么用「符号 + 工厂」而不是直接把 `document` 放进 bindings：
+ * 求值器是用 `{...thisScope, ...bindings}`（对象展开）把绑定摊进 `full` 再 `Object.assign`
+ * 到 `globalThis` 的 —— 展开会**立刻执行 getter**，于是「只在脚本真读到 document 时才解析」
+ * 这个前提就破了（会退化成「每段 JS 都先解析一遍内容」，正是缺陷类 R 的老毛病）。
+ * 所以这里传一个**工厂函数**，由求值器在 globalThis 上用 `Object.defineProperty` 定义成
+ * **惰性 getter**（见 `js.ts` 的 l1Eval）：解析只发生在脚本真的读 `document` 那一刻。
+ */
+export const DOCUMENT_THUNK = Symbol('yuedu.documentThunk');
