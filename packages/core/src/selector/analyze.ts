@@ -280,7 +280,22 @@ function bridgeDom(v: unknown): unknown {
     // → 挂非枚举的 Map 方法；worker 侧用同一份注入源码再挂一次。
     return attachJsonMapMethods(v);
   }
-  return bridgeList(nodes as Element[]);
+  /**
+   * ⚠️ **多元素结果必须是「真数组」**（2026-09-25 修；🎨🔞禁漫天堂「目录只剩一章」的根因）。
+   *
+   * 此前这里无条件 `bridgeList(nodes)`，而 `bridgeList()` 把 jsoup 列表方法**挂在 `arr[0]` 上并返回它**
+   * —— 于是脚本拿到的 `result` 是**第 0 个元素**（`result.size()` 却返回真实条数，两者自相矛盾）。
+   * 目录规则几乎都以 `<js> … result </js>` 结尾（原样把上一段结果交下去），于是
+   * **N 个章节元素 → 1 个**：实测 `/album/1232836` 有 73 话，引擎只出 1 章且标题恒为「第1话」。
+   *
+   * Legado 语义（`AnalyzeByJSoup.getElements`）：每段产出的都是 `org.jsoup.select.Elements`
+   * （`ArrayList<Element>`，**真数组**），`bindings["result"]` 就是这个列表 ⇒ 原样返回仍是 N 项。
+   *
+   * 单元素走原路径（`bridgeList`）保持 jsoup `Element` 语义不变 —— 降回归面；
+   * 多元素才用 `bridgeElementList`（真数组 + Elements 方法 + `toString()` 拼全部 outerHTML）。
+   */
+  if (nodes.length === 1) return bridgeList(nodes as Element[]);
+  return bridgeElementList(nodes as Element[]);
 }
 
 /** 从原型链上取原生实现，**绕过同名自有属性**。

@@ -42,6 +42,7 @@
 
 import { decode as jpegDecode, encode as jpegEncode } from 'jpeg-js';
 import { PNG } from 'pngjs';
+import { decodeWebp } from './webp';
 
 /** 接受源脚本可能传来的各种字节形态（Uint8Array / Buffer / Array / 数字数组） */
 function toBytes(v: unknown): Uint8Array {
@@ -179,9 +180,19 @@ function makeBitmapFactory(): Record<string, unknown> {
         const d = PNG.sync.read(Buffer.from(buf));
         return new AndroidBitmap(d.width, d.height, d.data);
       }
+      /**
+       * webp（2026-09-25 补）：禁漫天堂那类源的正文图现在是 **webp（有损 VP8）**，
+       * 而切条还原脚本必须拿到像素才能重排 ⇒ 缺 webp 解码就会抛错回退原图
+       * （用户症状：「图片还是切条的，没有解密」；实测直连/经代理字节 sha1 全等 = 原样回退）。
+       * `decodeWebp` 是**同步**的纯 wasm 实现（见 webp.ts 的说明）。
+       */
+      if (kind === 'webp') {
+        const d = decodeWebp(buf);
+        return new AndroidBitmap(d.width, d.height, d.data);
+      }
       throw new Error(
-        `BitmapFactory.decodeByteArray: 不支持的图片格式「${kind}」（已实现 JPEG/PNG；` +
-          `gif/webp 未实现 —— 源规则通常对 gif 走 result 直返，webp 需 wasm 解码器）`,
+        `BitmapFactory.decodeByteArray: 不支持的图片格式「${kind}」（已实现 JPEG/PNG/WebP；` +
+          `gif 未实现 —— 源规则通常对 gif 走 result 直返）`,
       );
     },
   };

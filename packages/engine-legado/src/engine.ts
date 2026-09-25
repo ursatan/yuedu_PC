@@ -358,10 +358,22 @@ function makeEnv(
     }
     return '';
   };
-  // 「脚本要求打开浏览器」记录（java.startBrowser/startBrowserAwait/webView）→
+  // 「脚本要求打开浏览器」记录（java.startBrowser / startBrowserAwait / webView）→
   // 登录流程用它把登录页交给前端打开（人工/验证码）。不记录会退化成静默失败。
   const onBrowserOpen = (u: string): void => {
-    if (u) ctx.variables.set('__browserUrl', u);
+    if (!u) return;
+    // ① 单值槽：登录流程读它（保持原语义 —— 最后一个胜出）
+    ctx.variables.set('__browserUrl', u);
+    /**
+     * ② 列表槽（2026-09-25 新增）：**一次请求内可能多次要求开浏览器**，
+     * 而媒体兜底需要**全部**候选，不能被后一个覆盖。
+     * 实测 🎬茶杯狐狸正文规则 `java.startBrowserAwait(pUrl, title)` —— pUrl 就是
+     * 从正文页 `"url_next"` 抽出来的播放页地址，是「未取到媒体地址」唯一的线索来源。
+     */
+    const prev = ctx.variables.get('__browserUrls');
+    const list = Array.isArray(prev) ? (prev as string[]) : [];
+    if (!list.includes(u)) list.push(u);
+    ctx.variables.set('__browserUrls', list);
   };
   const onToast = (m: string, long: boolean): void => {
     const text = String(m ?? '').trim();
@@ -1912,6 +1924,53 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
   /** 统一请求构造器（对齐 Legado AnalyzeUrl）：
    *  url,{options} 尾巴（宽松解析）→ @js/<js> 整段构造（{{}} 内嵌规则先按内容替换）→ 插值 →
    *  相对路径补全 → 非ASCII/charset 百分号编码 → POST 默认 content-type → 发请求 */
+  /**
+   * **跟随一层**：把「脚本要求打开的 URL」当播放页抓一次，在其 HTML 里找媒体直链。
+   *
+   * 这是 A 项「视频源分层解析」的第②层（第①层＝页面内已有直链，由 `collectMediaCandidates`
+   * 覆盖；第③层无头嗅探 / 第④层弹窗兜底不在本轮）。调用点在 content 组装里，**仅当 media 为空**。
+   *
+   * 候选来源：`onBrowserOpen` 累积的 `__browserUrls`（`java.startBrowser` / `startBrowserAwait`）。
+   * 实测 🎬茶杯狐狸：`ruleContent` 自己用正则从正文页抽出 `"url_next"` 再交给 `startBrowserAwait`
+   * ⇒ 播放页地址本来就在手里，**根本不需要嗅探**。
+   *
+   * 为什么限制这么死：
+   *   · `startBrowser` 也用于「让用户手动过验证/登录」—— 那种页面跟随抓取必然失败，
+   *     所以失败一律静默（只留痕），绝不能把正文或整条规则带崩；
+   *   · 只跟随**一层**且最多 2 个候选，避免套娃抓取与多开窗造成的请求放大；
+   *   · 跳过与当前正文页相同的 URL（自环）。
+   */
+  private async followPlayPage(
+    ctx: EngineContext,
+    env: AnalyzeEnv,
+    rule: CompiledBookSource,
+    selfUrl: string,
+    content: unknown,
+  ): Promise<UnifiedContent['media'] | undefined> {
+    const rawList = ctx.variables.get('__browserUrls');
+    const cands = (Array.isArray(rawList) ? (rawList as unknown[]) : [])
+      .map((x) => String(x ?? '').trim())
+      .filter((u) => /^https?:\/\//i.test(u) && u !== selfUrl);
+    if (!cands.length) return undefined;
+    for (const u of cands.slice(-2)) {
+      try {
+        const built = await this.fetchRuleUrl(ctx, env, rule, u, { content });
+        const html = String(parseResponse(built.resp).content ?? '');
+        const all = collectMediaCandidates(html);
+        // 优先带媒体扩展名的直链；其次认「无扩展名但明显是流媒体」的形态
+        const hit = all.find((x) => MEDIA_EXT_RE.test(x)) ?? all.find((x) => /m3u8|\/hls\/|\.mp4/i.test(x));
+        if (hit) {
+          warnOnce('follow-play', u, `播放页跟随成功：${u.slice(0, 110)} → ${hit.slice(0, 110)}`);
+          return toMedia(hit, built.resp.url);
+        }
+        warnOnce('follow-play-miss', u, `播放页跟随到页面但未找到媒体直链（可能需要第③层嗅探）：${u.slice(0, 110)}`);
+      } catch (e) {
+        warnOnce('follow-play-fail', u, `播放页跟随失败（静默回退，不影响正文）：${u.slice(0, 110)} | ${errText(e)}`);
+      }
+    }
+    return undefined;
+  }
+
   private async fetchRuleUrl(
     ctx: EngineContext,
     env: AnalyzeEnv,
@@ -3394,6 +3453,29 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           : isImageKind
             ? 'FULL'
             : undefined;
+
+      /**
+       * ★ **播放页 → 跟随一层**（2026-09-25，A 项「视频源分层解析」第②层）。
+       *
+       * 背景：很多视频源不把直链放进正文产物，而是给出**播放页 URL**（或由脚本交给
+       * `java.startBrowser(Await)` 去开窗）。实测 🎬茶杯狐狸 `ruleContent`：
+       * ```
+       * var pUrl = result.match(/"url_next":"([^"]*)"/)[1].replace(/\\/g, '');
+       * java.startBrowserAwait(pUrl, title);      // ← 播放页地址就在这儿
+       * "请刷新查看内容";                          // ← 规则最终只返回这句提示
+       * ```
+       * 于是 `media` 必然为空 ⇒ 用户看到「未取到媒体地址」/「请刷新查看内容」。
+       *
+       * 做法：把「**本请求内**脚本要求打开的 URL」（`onBrowserOpen` 累积的 `__browserUrls`）
+       * 当候选，**仅在 media 为空时跟随一层** —— 抓该页，在返回 HTML 里再找媒体直链。
+       *
+       * 约束（防误伤，见 `followPlayPage` 注释）：只跟随一层、最多 2 个候选、跳过自环、
+       * 失败静默但留痕。第③层（无头嗅探）与第④层（弹窗兜底）不在本轮范围。
+       */
+      if (!media?.url) {
+        const followed = await this.followPlayPage(ctx, env, rule, resp.url, content);
+        if (followed) media = followed;
+      }
 
       // 图片二次解密（Legado ContentRule.imageDecode）：浏览器无法跑源 JS → 前端需走服务端代理
       const needsDecode = !!(typeof c.imageDecode === 'string' && c.imageDecode.trim() && c.imageDecode.trim() !== 'null');

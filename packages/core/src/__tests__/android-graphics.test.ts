@@ -19,11 +19,14 @@
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { PNG } from 'pngjs';
 
 import { AnalyzeRule, createJsEvaluator, createVariableStore } from '../index';
+import { decodeWebp } from '../selector/webp';
 
 /** 取自 `data/sources/book-482/https___jmcomicui.net.json` 的 `ruleContent.imageDecode`（原文） */
 const JM_SCRIPT = `
@@ -183,16 +186,47 @@ test('③ 早退分支：gif / bookId < 220980 原样返回（不得被二次处
   assert.deepEqual(Array.from(byId), Array.from(img), 'bookId < 220980 应原样返回');
 });
 
-test('④ 不支持的格式必须抛错带原因（不得静默回退原图）', async () => {
-  const webp = new Uint8Array(24);
-  webp.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
-  webp.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+test('④ 数据不合法时必须抛错带原因（不得静默回退原图）', async () => {
+  const fakeWebp = new Uint8Array(24);
+  fakeWebp.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  fakeWebp.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
   await assert.rejects(
-    () => runScript(webp, SRC_URL),
+    () => runScript(fakeWebp, SRC_URL),
     (e: Error) => {
-      assert.match(e.message, /不支持|webp|WASM/i, `错误信息应说明原因：${e.message}`);
+      assert.match(e.message, /webp|解码/i, `错误信息应说明原因：${e.message}`);
       return true;
     },
-    'webp 必须显式报错（由引擎层留痕），不能静默',
+    '不合法的 webp 必须显式报错（由引擎层留痕），不能静默回退原图',
+  );
+});
+
+/**
+ * ⑤ **webp 解码**（2026-09-25 补）。
+ *
+ * 站点的正文图已改成 **webp（有损 VP8）** —— 实测 `/album/303036` 的
+ * `…/media/photos/303036/00001.webp`（216924 字节）就是 VP8。而切条还原脚本
+ * 必须解码出像素才能重排，所以 `BitmapFactory` 缺 webp 分支时会抛错回退原图：
+ * 用户看到「图片还是切条的，没有解密」。
+ *
+ * 样本是**合成图**（`tmp/gen-webp-fixture.mjs` 用无头 Chrome 的
+ * `canvas.toDataURL('image/webp')` 生成，VP8X 容器 + VP8 有损），不引用站点素材。
+ */
+test('⑤ webp（有损 VP8）能被解码并完成切条重排（不再报「不支持的图片格式」）', async () => {
+  const bytes = new Uint8Array(readFileSync(fileURLToPath(new URL('./fixtures/sample.webp', import.meta.url))));
+  // ⚠️ TypedArray 的 toString 是 join(',')，要看四个 ASCII 字节必须走 Buffer
+  assert.equal(Buffer.from(bytes.subarray(12, 16)).toString('latin1'), 'VP8X', '样本应为 VP8X 容器');
+  const src = decodeWebp(bytes);
+  assert.equal(src.width, 64, 'webp 宽度');
+  assert.equal(src.height, 120, 'webp 高度');
+
+  const out = (await runScript(bytes, SRC_URL)) as Uint8Array;
+  assert.ok(out && out.length, `脚本应返回字节（说明 webp 已被解码），实际 ${typeof out}`);
+  const got = decodePng(out);
+  assert.equal(got.w, 64, '重排后宽度必须保持');
+  assert.equal(got.h, 120, '重排后高度必须保持');
+  assert.notDeepEqual(
+    Array.from(got.data),
+    Array.from(src.data),
+    '输出应与 webp 原图不同 —— 说明确实做了切条重排（而不是原样回退）',
   );
 });

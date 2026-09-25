@@ -758,8 +758,22 @@ function makeJavaStub(
     // startBrowserAwait 在 Legado 里返回 **StrResponse**（JsExtensions.kt:364-391）——
     // 源脚本常写 `result = java.startBrowserAwait(...)`，必须给兼容对象而不是裸字符串，
     // 否则 loginCheckJs 的重写语义接不上（会被当成「随便一个字符串」）。
-    startBrowserAwait: (url: unknown, _tag?: unknown, _refetch?: unknown, _html?: unknown) =>
-      makeStrResponse(String(url), renderOrFetch(String(url), hooks)),
+    startBrowserAwait: (url: unknown, _tag?: unknown, _refetch?: unknown, _html?: unknown) => {
+      /**
+       * 与 `startBrowser` **一致地**把「脚本要求打开浏览器」通知宿主（2026-09-25 补）。
+       *
+       * 为什么：源常把**播放页 URL** 交给它 —— 实测 🎬茶杯狐狸 `ruleContent`：
+       * ```
+       * var pUrl = result.match(/"url_next":"([^"]*)"/)[1]…;  java.startBrowserAwait(pUrl, title)
+       * ```
+       * 即「播放地址就在正文页 HTML 里，作者只是选择用弹窗打开」。宿主据此可以把该 URL
+       * 当作**媒体候选**（跟随一层解析出 m3u8/mp4），从而用内嵌播放器替代弹窗
+       * （见 `engine.ts` 的 `followPlayPage`）。此前只有 `startBrowser` 通知、
+       * `startBrowserAwait` 静默 → 这条最关键的地址线索被丢掉。
+       */
+      hooks.onBrowserOpen?.(String(url));
+      return makeStrResponse(String(url), renderOrFetch(String(url), hooks));
+    },
     /**
      * Legado `java.startBrowser(url, title, html?)`（`JsExtensions.kt:352-359`）
      * → `SourceVerificationHelp.startBrowser`（`SourceVerificationHelp.kt:348-373`）
