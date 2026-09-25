@@ -405,7 +405,8 @@ test('openUserStore：默认走 SQLite，schema 版本已写入', async () => {
     assert.equal(r.reason, undefined);
     await r.store.close();
     assert.ok(await hasSqliteSupport(), '本机 Node 应支持 node:sqlite');
-    assert.equal(USER_STORE_SCHEMA_VERSION, 1);
+    // v2：`books` 增加本仓扩展列 `payload`（Phase 1.4，见 contract/user-data.ts 同名字段）
+    assert.equal(USER_STORE_SCHEMA_VERSION, 2);
   } finally {
     cleanup(dir);
   }
@@ -460,6 +461,73 @@ test('JSON 实现：单文件落盘，close() 强制 flush', async () => {
     const doc = JSON.parse(readFileSync(join(dir, 'user-data.json'), 'utf-8')) as { version: number; books: unknown[] };
     assert.equal(doc.version, 1);
     assert.equal(doc.books.length, 1);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+
+/**
+ * `payload` 扩展字段往返（Phase 1.4；见 `contract/user-data.ts` 的同名字段注释）。
+ *
+ * 为什么单独锁它：这个字段**不是 Legado 的**，而 SQLite 实现是**列白名单**式读写
+ * （`BOOK_COLUMNS` / `bookParams` / `rowToBook` **三处都要改**）—— 漏一处就是
+ * 「写入看似成功、读回来 undefined」的静默丢失。而它一丢，书架里的书就**打不开了**
+ * （缺引擎定位上下文）。JSON 实现是对象整体存取、自动兼容 ⇒ 本用例同时验证**两实现语义一致**。
+ */
+test('payload 扩展字段：两实现都能往返（更新其它字段后也不丢）', async () => {
+  for (const mk of [createSqliteUserStore, createJsonUserStore]) {
+    const dir = tempDir();
+    try {
+      const store = await mk({ dir });
+      const url = 'https://src.test/book/payload';
+      const payload = JSON.stringify({ bookUrl: url, name: '书一', author: '作者' });
+      await store.upsertBook({ ...emptyShelfBook(), bookUrl: url, name: '书一', author: '作者', payload });
+      const a = await store.getBook(url);
+      assert.equal(a?.payload, payload, `${store.kind}：payload 必须原样往返（丢失 = 书架里的书打不开）`);
+
+      // 再 upsert 一次（走 ON CONFLICT DO UPDATE / 对象覆盖分支），payload 不能被别的字段冲掉
+      await store.upsertBook({ ...a!, durChapterIndex: 3 });
+      const b = await store.getBook(url);
+      assert.equal(b?.payload, payload, `${store.kind}：更新其它字段后 payload 仍要在`);
+      assert.equal(b?.durChapterIndex, 3, `${store.kind}：其它字段也要正常写入`);
+      await store.close();
+    } finally {
+      cleanup(dir);
+    }
+  }
+});
+
+/**
+ * **schema 迁移 v1 → v2**：用户数据目录里已经有 v1 的 `yuedu.db`，升级后必须能自动补上
+ * `books.payload` 列，且**老数据一条都不能丢**（`CREATE TABLE IF NOT EXISTS` 不会给已有表补列，
+ * 这正是需要 `ALTER TABLE` 的原因）。
+ *
+ * 做法：建库 → 手工把库「回退」成 v1（删列 + 版本号写回 1）→ 重新打开 → 断言列已补、数据仍在、新列可读写。
+ */
+test('schema 迁移 v1 → v2：老库自动补 payload 列且不丢数据', async () => {
+  if (!(await hasSqliteSupport())) return;
+  const dir = tempDir();
+  try {
+    const s1 = await createSqliteUserStore({ dir });
+    await s1.upsertBook({ ...emptyShelfBook(), bookUrl: 'https://src.test/old', name: '老书', author: 'a' });
+    await s1.close();
+
+    // 把库回退成 v1（模拟升级前的用户库）
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(join(dir, 'yuedu.db'));
+    db.exec('ALTER TABLE books DROP COLUMN payload');
+    db.exec('PRAGMA user_version = 1');
+    db.close();
+
+    // 重新打开：应自动 ALTER 补列
+    const s2 = await createSqliteUserStore({ dir });
+    const b = await s2.getBook('https://src.test/old');
+    assert.equal(b?.name, '老书', '迁移不得丢老数据');
+    assert.equal(b?.payload, null, '新列默认 null');
+    await s2.upsertBook({ ...b!, payload: '{"k":1}' });
+    assert.equal((await s2.getBook('https://src.test/old'))?.payload, '{"k":1}', '迁移后新列可正常读写');
+    await s2.close();
   } finally {
     cleanup(dir);
   }

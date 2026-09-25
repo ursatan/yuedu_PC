@@ -52,7 +52,7 @@ import {
 /** 每批写入条数；批间让出事件循环。权衡：太小 → 事务开销大；太大 → 单次卡顿变长 */
 const YIELD_EVERY = 2000;
 /** 当前 schema 版本（写进 `PRAGMA user_version`） */
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 /**
  * 让出事件循环。
@@ -128,7 +128,11 @@ CREATE TABLE IF NOT EXISTS books (
   variable             TEXT,
   readConfig           TEXT,
   syncTime             INTEGER NOT NULL DEFAULT 0,
-  persistedCoverUrl    TEXT
+  persistedCoverUrl    TEXT,
+  -- ⚠️ 本仓扩展列（Legado 的 books 表没有）：引擎 payload（JSON 字符串）。
+  -- 为什么与 variable 分开存：variable 是**源脚本的命名空间**（语料 10 个源在用 book.getVariable()），
+  -- 借它存引擎数据会撞车。详见 contract/user-data.ts 的同名字段注释。
+  payload              TEXT
 );
 -- D1：同名同作者视为同一本书（Legado Book.kt:37 的唯一索引 + BookDao REPLACE 语义）。
 -- 实现细则：排除「书名与作者都为空」的占位行 —— Legado 不会插入空书，我们的新建流程可能，
@@ -250,7 +254,7 @@ const BOOK_COLUMNS = [
   'latestChapterTitle', 'latestChapterTime', 'lastCheckTime', 'lastCheckCount', 'totalChapterNum',
   'durChapterTitle', 'durChapterIndex', 'durVolumeIndex', 'chapterInVolumeIndex', 'durChapterPos',
   'durChapterTime', 'wordCount', 'canUpdate', '"order"', 'originOrder', 'variable', 'readConfig',
-  'syncTime', 'persistedCoverUrl',
+  'syncTime', 'persistedCoverUrl', 'payload',
 ] as const;
 
 const BOOK_PARAMS = BOOK_COLUMNS.map((c) => ':' + c.replace(/"/g, '')).join(', ');
@@ -387,6 +391,21 @@ function migrate(db: SqlDatabase): void {
     );
   }
   db.exec(DDL);
+  /**
+   * v1 → v2：`books` 增加扩展列 `payload`（Phase 1.4 用；见 contract/user-data.ts 的同名字段）。
+   *
+   * 为什么需要 ALTER：`CREATE TABLE IF NOT EXISTS` 对**已存在的表**不会补列，
+   * 而用户的数据目录里已经有 v1 的 `yuedu.db`。
+   */
+  if (version === 1) {
+    try {
+      db.exec('ALTER TABLE books ADD COLUMN payload TEXT');
+    } catch (e) {
+      // 只有「列已存在」可以吞（幂等重跑）；其它错误必须冒泡 —— 否则会「迁移看起来成功、
+      // 但列没加上」⇒ 后续所有 payload 读写静默失败。
+      if (!/duplicate column/i.test(String((e as Error)?.message ?? e))) throw e;
+    }
+  }
   if (version < SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 }
 
@@ -493,6 +512,7 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
     readConfig: bk.readConfig ? JSON.stringify(bk.readConfig) : null,
     syncTime: bk.syncTime,
     persistedCoverUrl: bk.persistedCoverUrl,
+    payload: bk.payload ?? null,
   });
 
   const rowToBook = (r: Record<string, unknown>): ShelfBook => ({
@@ -533,6 +553,8 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
       : jsonOf<BookReadConfig>(r['readConfig'], emptyBookReadConfig()),
     syncTime: n(r['syncTime']),
     persistedCoverUrl: ns(r['persistedCoverUrl']),
+    // 本仓扩展列（列见 DDL 注释）：JSON 字符串原样带回，前端自己 JSON.parse
+    payload: ns(r['payload']),
   });
 
   /** 写一本书：先按 D1 删掉同名同作者的「另一本」，再 upsert（UPSERT 不触发级联） */

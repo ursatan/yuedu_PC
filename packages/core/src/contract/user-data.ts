@@ -257,6 +257,19 @@ export interface ShelfBook {
   syncTime: number;
   /** 保存到本地的网络封面。默认 null。展示优先级：persistedCoverUrl > customCoverUrl > coverUrl */
   persistedCoverUrl: string | null;
+  /**
+   * ⚠️ **本仓扩展字段（Legado 没有）** —— 存引擎的 `payload`（JSON 字符串，默认 null）。
+   *
+   * 为什么必须存：`payload` 是引擎「传给下一阶段的最小上下文」（契约 `types.ts:102-107`，
+   * 例如书籍详情页 URL、MacCMS 的 `vod_id`），前端**必须原样回传**才能定位同一本书。
+   * 它与 `variable` 不同：`variable` 是**给源规则的**命名空间（按书），`payload` 是**引擎私有**的。
+   * 而它**无法重建**：不是 URL 的简单派生（影视源是 `vodId`、有的源是整段 JSON），
+   * 重建要再发一次 search（慢 + 站点可能已变 + 得恰好命中同一本），章节 payload 更是只在 toc 那一刻存在。
+   *
+   * 用户 2026-09-25 决策：**在 `ShelfBook` 上加一个显式标注为本仓扩展的字段**（而非借用 `variable`
+   * —— 那会撞源脚本命名空间：语料 10 个源在用 `book.getVariable()`；也不放 KV —— 那是"必需数据进缓存表"）。
+   */
+  payload: string | null;
 }
 
 /** `Book.ReadConfig` 的默认值（`Book.get() config` 惰性初始化时用 `ReadConfig(useGlobalAudioSkip = true)`，`Book.kt:198-204`） */
@@ -327,6 +340,7 @@ export function emptyShelfBook(now: number = Date.now()): ShelfBook {
     readConfig: null,
     syncTime: 0,
     persistedCoverUrl: null,
+    payload: null,
   };
 }
 

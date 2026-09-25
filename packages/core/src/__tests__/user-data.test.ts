@@ -43,9 +43,28 @@ import {
 
 /* ---------------- 字段数量（对应 Legado 实体的持久化字段数） ---------------- */
 
-test('契约字段数：与 Legado 实体逐条一致', () => {
+/**
+ * **本仓扩展字段**（Legado 实体里**没有**的）—— 新增时必须登记在这里。
+ *
+ * 为什么要这份名单：本文件的其它断言锁的是「与 Legado 逐条一致」，
+ * 而扩展字段天然会让字段数多出来。若不显式分开，只有两种坏结果：
+ * ① 有人直接把期望数字 +1（那「与 Legado 一致」就失效了，以后随便加字段没人管）；
+ * ② 有人不敢加扩展字段（于是去借 `variable` 之类的槽 —— 2026-09-25 评估过，会撞源脚本命名空间）。
+ * 所以：**总数 = Legado 字段数 + 本名单长度**，且名单里的字段必须真实存在。
+ */
+const SHELF_BOOK_EXTENSIONS = ['payload'] as const;
+
+test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩展字段）', () => {
   // Book.kt:43-129 —— 34 个持久化字段（不含 @Ignore/@IgnoredOnParcel 的 infoHtml/tocHtml/downloadUrls 等）
-  assert.equal(Object.keys(emptyShelfBook()).length, 34, 'ShelfBook');
+  const keys = Object.keys(emptyShelfBook());
+  assert.equal(
+    keys.length,
+    34 + SHELF_BOOK_EXTENSIONS.length,
+    `ShelfBook = 34 个 Legado 字段 + ${SHELF_BOOK_EXTENSIONS.length} 个本仓扩展`,
+  );
+  for (const k of SHELF_BOOK_EXTENSIONS) {
+    assert.ok(keys.includes(k), `登记的扩展字段「${k}」必须真实存在于契约里（登记与实现不能脱节）`);
+  }
   // Book.ReadConfig（Book.kt:494-513）—— 19 个字段
   assert.equal(Object.keys(emptyBookReadConfig()).length, 19, 'BookReadConfig');
   // BookChapter.kt:43-59 —— 17 个字段
@@ -234,7 +253,8 @@ test('ChineseConvertType：1=繁转简 2=简转繁（BookChapter.kt:131-136）',
 
 test('默认值工厂：字段数与关键默认值（与接口一一对应）', () => {
   for (const [name, obj, count] of [
-    ['emptyShelfBook', emptyShelfBook(0), 34],
+    // 34 个 Legado 字段 + 显式登记的扩展字段（见文件上方 SHELF_BOOK_EXTENSIONS）
+    ['emptyShelfBook', emptyShelfBook(0), 34 + SHELF_BOOK_EXTENSIONS.length],
     ['emptyBookReadConfig', emptyBookReadConfig(), 19],
     ['emptyShelfChapter', emptyShelfChapter(), 17],
     ['emptyBookmark', emptyBookmark(0), 8],
