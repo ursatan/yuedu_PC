@@ -18,6 +18,7 @@ import type {
   EngineAction,
   UnifiedItem,
 } from '@yuedu/core';
+import { LOGIN_INFO_PREFIX, LOGIN_HEADER_PREFIX } from '@yuedu/core';
 
 // ---- mock 引擎：认领 kind=echo，search 返回源 id 拼关键字 ----
 function makeEchoEngine(): RuleEngine<unknown, unknown> {
@@ -331,4 +332,65 @@ test('sourceVariable 写回：引擎在 variables 里改的源变量会同步回
   await hub.run('home', id, { action: 'home' });
   await hub.run('home', id, { action: 'home' });
   assert.equal(hub.getSourceVariable(id), '{"hits":"2"}', 'hub.getSourceVariable 与引擎写入一致');
+});
+
+/**
+ * `§4.8d` 缺口 A：**删源必须清理源级运行时数据**。
+ *
+ * 旧实现删源只做 `sources.remove(id)`（一句 `map.delete`）⇒ 登录信息 / 登录头 / Cookie /
+ * 源变量 / 源级 KV / 源缓存**全部残留**。症状是「删掉源、过几天重新导入同一个源，
+ * **旧登录态与变量复活**」。用户 2026-09-25 决策：删源即清数据；源本身可从回收站恢复，
+ * 但**数据不还原**（需重新登录/重新设置）。
+ *
+ * 键名与引擎的 `sourceStorageKeys()` 一致 —— 由服务端在 DELETE 端点组装后传入
+ * （facade 不依赖 engine-legado，所以这里写死并加注释；端到端验证在服务端侧做）。
+ */
+test('§4.8d 缺口 A：purgeSourceData 清掉源级持久数据（登录信息/登录头/源变量/KV/缓存）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  const store = (hub as unknown as {
+    storage: { get(k: string): Promise<string | null>; set(k: string, v: string): Promise<void> };
+  }).storage;
+  const sid = 'src-purge';
+  const engineKeys = [`source-var:${sid}`, `source-kv:${sid}`, `source-cache:${sid}`];
+  const loginKeys = [`${LOGIN_INFO_PREFIX}${sid}`, `${LOGIN_HEADER_PREFIX}${sid}`];
+  for (const k of [...engineKeys, ...loginKeys]) await store.set(k, 'x');
+
+  // 同时塞内存态：不清这层，本进程后续请求仍会读到「已删除源」的旧值
+  const mem = hub as unknown as {
+    sourceVariables: Map<string, string>;
+    sourceMemCaches: Map<string, string>;
+    sourceLoginInfo: Map<string, unknown>;
+    sourceCookies: Map<string, unknown>;
+  };
+  mem.sourceVariables.set(sid, '{}');
+  mem.sourceMemCaches.set(sid, '{}');
+  mem.sourceLoginInfo.set(sid, {});
+  mem.sourceCookies.set(sid, {});
+
+  const cleared = await hub.purgeSourceData(sid, engineKeys);
+  assert.equal(cleared.length, 5, `应清掉 5 个持久键，实际 ${cleared.length}：${cleared.join(',')}`);
+  for (const k of [...engineKeys, ...loginKeys]) {
+    const v = await store.get(k);
+    assert.ok(v == null || v === '', `${k} 必须被清掉（残留就是「旧登录态复活」的根因）`);
+  }
+  assert.equal(mem.sourceVariables.has(sid), false, '内存态源变量也要清');
+  assert.equal(mem.sourceMemCaches.has(sid), false, '内存态 cache 也要清');
+  assert.equal(mem.sourceLoginInfo.has(sid), false, '内存态登录信息也要清');
+  assert.equal(mem.sourceCookies.has(sid), false, '内存态 Cookie 也要清');
+});
+
+test('§4.8d 缺口 A：不传引擎键时只清登录类数据（不误删其它源的数据）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  const store = (hub as unknown as {
+    storage: { get(k: string): Promise<string | null>; set(k: string, v: string): Promise<void> };
+  }).storage;
+  await store.set(`source-var:other`, 'keep');
+  await store.set(`${LOGIN_INFO_PREFIX}other`, 'keep');
+  await hub.purgeSourceData('other'); // 不传 engineKeys
+  // 不传引擎键 ⇒ 引擎侧数据不动（这是「调用方漏传」的可见后果，而不是静默全清）
+  assert.equal(await store.get('source-var:other'), 'keep', '未传引擎键时不得顺手清掉引擎数据');
+  assert.ok(
+    (await store.get(`${LOGIN_INFO_PREFIX}other`)) == null,
+    '登录信息无论如何都要清（它在 hub 的职责范围内）',
+  );
 });

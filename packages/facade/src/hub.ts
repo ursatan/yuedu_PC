@@ -410,6 +410,46 @@ export class EngineHub {
   }
 
   /**
+   * **彻底清理某个源的运行时数据**（删源时调用 —— 交接文档 §4.8d 缺口 A）。
+   *
+   * ## 清哪些（键名已逐个核实）
+   * · 内存态：`sourceVariables` / `sourceMemCaches` / `sourceLoginInfo` / `sourceCookies`；
+   * · 持久态：`LOGIN_INFO_PREFIX<id>`（登录信息）、`LOGIN_HEADER_PREFIX<id>`（登录头），
+   *   外加 `extraKeys`（引擎的源级键 `source-var:` / `source-kv:` / `source-cache:`，
+   *   由 `sourceStorageKeys()` 提供 —— 见其注释：不让调用方拼字符串，否则前缀会漂移）。
+   *
+   * ## 为什么必须有
+   * 旧实现删源只做 `sources.remove(id)`（一句 `map.delete`）⇒ 上面这些**全部残留**，
+   * 症状是「删掉源、过几天重新导入同一个源，**旧登录态与变量复活**」。
+   *
+   * ## 与「回收站」的关系（用户 2026-09-25 决策）
+   * 源定义仍走**软删除**（墓碑 + 「恢复已删除」可选中恢复），但**数据不还原** ——
+   * 恢复后需重新登录/重新设置。所以这里清数据是**预期行为**，不是副作用。
+   *
+   * @param extraKeys 引擎侧源级键（服务端传 `sourceStorageKeys(id)`）；省略则只清登录类数据
+   * @returns 实际执行过 delete 的键列表（便于验证与留痕）
+   */
+  async purgeSourceData(sourceId: string, extraKeys: string[] = []): Promise<string[]> {
+    // ① 内存态：不清这层，本进程内后续请求仍能读到「已删除源」的旧值
+    this.sourceVariables.delete(sourceId);
+    this.sourceMemCaches.delete(sourceId);
+    this.sourceLoginInfo.delete(sourceId);
+    this.sourceCookies.delete(sourceId);
+    // ② 持久态
+    const keys = [`${LOGIN_INFO_PREFIX}${sourceId}`, `${LOGIN_HEADER_PREFIX}${sourceId}`, ...extraKeys];
+    const cleared: string[] = [];
+    for (const k of keys) {
+      try {
+        await this.storage.delete(k);
+        cleared.push(k);
+      } catch {
+        /* 单键失败不阻断其余 —— 返回列表里少了哪个一目了然（不静默） */
+      }
+    }
+    return cleared;
+  }
+
+  /**
    * 批量静态校验（M5）：对全部已导入源跑引擎的 validate，返回逐源结果。
    * validate 未实现的引擎视为通过（issues 为空）。
    */

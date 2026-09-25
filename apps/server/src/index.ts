@@ -15,6 +15,7 @@ import type { FastifyReply } from 'fastify';
 import { EngineHub } from '@yuedu/facade';
 import { LegadoEngine } from '@yuedu/engine-legado';
 import { classifyLoginUrl } from '@yuedu/engine-legado';
+import { sourceStorageKeys } from '@yuedu/engine-legado';
 import { MacCmsEngine } from '@yuedu/engine-maccms';
 // 取图/媒体代理必须走**同一份网络护栏**（见 proxyHttp）——此前用裸 fetch，一页 60 张封面
 // 就是 60 个无上限的上游请求（用户实测过「同局域网其它设备卡死」的自伤形态）。
@@ -1004,7 +1005,33 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) =>
   // 文件源不删磁盘文件，只记墓碑（可「恢复已删除」一键还原）；用户源直接从覆盖层移除
   overlay.forget(req.params.id);
   overlay.persist();
-  return { removed: req.params.id, softDeleted: isFile };
+  /**
+   * **清理该源的运行时数据**（登录信息 / 登录头 / Cookie / 源变量 / 源级 KV / 源缓存）。
+   *
+   * 交接文档 §4.8d 缺口 A：旧实现删源只做 `sources.remove(id)`（一句 `map.delete`），
+   * 这些数据**全部残留** ⇒ 删源后重新导入同一个源，**旧登录态与变量会「复活」**。
+   * 用户 2026-09-25 决策：**删源即清数据**；源本身仍可从回收站恢复，但**数据不还原**。
+   *
+   * `sourceStorageKeys` 由引擎提供（不让这里拼字符串 —— 前缀漂移会导致「清理看起来执行了、
+   * 数据却还在」的静默残留）。
+   */
+  const cleared = await hub.purgeSourceData(req.params.id, sourceStorageKeys(req.params.id));
+  /**
+   * ⚠️ **必须同步刷新这两份「全量导出」文件** —— 登录信息与 Cookie 各有**两条独立落盘路径**：
+   *   ① `hub.storage`（`login-info:<id>` / 源 Cookie，走 kv/DB）
+   *   ② 这两个 JSON 文件（`exportSourceLoginInfo()` / `exportSourceCookies()` 全量导出），
+   *      且**启动时会被载入**（见文件头部的 `if (fs.existsSync(...))`）。
+   * 只清 ① 的话，重启后 ② 会把已删源的登录态**载回来** —— 这就是「删源后旧登录态复活」的另一半根因。
+   * 清理已在 hub 内存态做过，这里直接按当前内存态重写文件即可。
+   */
+  try {
+    fs.mkdirSync(path.dirname(COOKIES_FILE), { recursive: true });
+    fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+    fs.writeFileSync(LOGIN_INFO_FILE, JSON.stringify(hub.exportSourceLoginInfo(), null, 1));
+  } catch {
+    /* 落盘失败不影响内存态（与其它端点同口径） */
+  }
+  return { removed: req.params.id, softDeleted: isFile, clearedKeys: cleared };
 });
 
 /** 恢复已删除：清空墓碑 + 重新扫描源目录（删掉的文件源全部回来） */

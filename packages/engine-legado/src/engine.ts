@@ -1486,6 +1486,20 @@ function sourceCacheKey(sourceId: string): string {
 }
 
 /**
+ * **源级持久数据的全部 storage 键**（删源清理用 —— 见交接文档 §4.8d 缺口 A）。
+ *
+ * 为什么必须由本模块导出、而不是让调用方自己拼字符串：这三个前缀属于**引擎的存储布局**。
+ * 调用方（`hub` / 服务端）硬编码就会漂移，而漂移的表现是「清理看起来执行了，但数据还在」
+ * —— 静默残留是最难发现的一类问题。这里与上面三个 `*Key()` 函数**同一来源**。
+ *
+ * ⚠️ 不含登录信息/登录头（`LOGIN_INFO_PREFIX` / `LOGIN_HEADER_PREFIX`，定义在 core、由 hub 自己清）。
+ * 调用方（服务端）把本函数的返回值作为**额外键**传给 `hub.purgeSourceData()`。
+ */
+export function sourceStorageKeys(sourceId: string): string[] {
+  return [sourceVarKey(sourceId), sourceKvKey(sourceId), sourceCacheKey(sourceId)];
+}
+
+/**
  * `@put:{k:v}` 的变量落点（Legado `AnalyzeRule.putRule` → `put()`）。
  *
  * Legado 的 `put` 会写进 chapter/book/ruleData 的**内存变量表**（随 Book 对象存活），
