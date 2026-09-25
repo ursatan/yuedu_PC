@@ -1,5 +1,7 @@
 // 与 Fastify 服务通信的薄封装（REST + SSE 流式聚合）
 
+import { androidToast } from './android-toast';
+
 export interface EngineInfo {
   kind: string;
   version: string;
@@ -101,7 +103,17 @@ export async function aggregateSearch(
       buf = buf.slice(i + 2);
       if (line.startsWith('data: ')) {
         try {
-          onEvent(JSON.parse(line.slice(6)));
+          const ev = JSON.parse(line.slice(6)) as EngineEvent;
+          /*
+           * 源脚本 toast（`java.toast` / `java.longToast`）随 SSE 流逐条下发。
+           * 集中在这里展示即可 —— 聚合搜索的调用方都不必各自处理（与 `runAction` 的
+           * `showRunToasts` 同一意图：反馈通路只在一个地方）。
+           */
+          if (ev.type === 'toast') {
+            const s = String(ev.text ?? '').trim();
+            if (s) androidToast(s);
+          }
+          onEvent(ev);
         } catch {
           /* ignore malformed */
         }
@@ -119,6 +131,8 @@ export type EngineEvent =
   | { type: 'items'; sourceId: string; items: unknown[] }
   | { type: 'done'; sourceId: string; ok: boolean }
   | { type: 'trace'; sourceId: string; entry: unknown }
+  /** 源脚本 `java.toast` / `java.longToast` 的原话（聚合搜索 SSE 事件流里逐条下发） */
+  | { type: 'toast'; sourceId: string; text: string }
   | { type: 'scan'; scanned: string[]; ok: string[]; failed: Record<string, string> };
 
 // ---- M5：源编辑 / 删除 / 批量校验 / 调试运行 ----
@@ -171,7 +185,27 @@ export async function runAction(
   });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));
+  showRunToasts(j);
   return j;
+}
+
+/**
+ * 展示 `/api/run` 响应里**源脚本**弹出的 toast（`java.toast` / `java.longToast`）。
+ *
+ * 为什么放在 API 层、而不是各个页面自己处理：`runAction` 是**全应用唯一的行动入口**
+ * （发现页 / 搜索 / 详情 / 目录 / 正文 / 播放都走它）—— 放这里一处即覆盖所有入口，
+ * 以后新增页面也自动生效，不必依赖「记得加一行」。
+ *
+ * 为什么必须做：很多源的反馈**只有 toast**（动作不改任何字段），旧实现服务端静默丢弃
+ * ⇒ 用户点按钮「毫无反应」，误以为功能坏了。等价于 Legado App 里的原生 Toast。
+ */
+function showRunToasts(j: unknown): void {
+  const list = (j as { toasts?: unknown } | null)?.toasts;
+  if (!Array.isArray(list)) return;
+  for (const t of list) {
+    const s = String(t ?? '').trim();
+    if (s) androidToast(s);
+  }
 }
 
 export async function createSource(

@@ -563,8 +563,13 @@ async function handle(msg) {
   const java = new Proxy(
     {
       log: (...a) => console.log('[sandbox-js]', ...a),
-      toast: () => undefined,
-      longToast: () => undefined,
+      // java.toast / java.longToast → 宿主（引擎侧收集后回传前端）
+      // 用**同步** rpc 而不是 rpcNoWait：把消息交到宿主是让调用方拿到 toast 的前提，
+      // 而 rpcNoWait 是「发完就走」，宿主处理发生在下一个事件循环 tick ——
+      // 若引擎已返回、宿主已把结果发走，尾部 toast 就丢了（这正是旧实现的缺陷形状）。
+      // 空文本在 worker 内挡掉（源脚本常 toast 一个可能为空的变量）：省一次 RPC 往返。
+      toast: (m) => { var s = String(m == null ? '' : m).trim(); if (s) rpc('toast', { msg: s, long: false }); return ''; },
+      longToast: (m) => { var s = String(m == null ? '' : m).trim(); if (s) rpc('toast', { msg: s, long: true }); return ''; },
       base64Encode: (s) => Buffer.from(String(s), 'utf-8').toString('base64'),
       base64Decode: (s) => Buffer.from(String(s), 'base64').toString('utf-8'),
       md5Encode: (s) => createHash('md5').update(String(s)).digest('hex'),

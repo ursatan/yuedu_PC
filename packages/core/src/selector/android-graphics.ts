@@ -30,11 +30,9 @@
  * 不模拟 Android 的完整 Bitmap API：
  *   · 像素格式统一 **RGBA8888**（`Bitmap.Config.ARGB_8888`；Android 的 ARGB 在内存里
  *     也是 R,G,B,A 顺序的 `int`，对「搬运像素」这类操作等价）；
- *   · 解码支持 **JPEG / PNG**（`jpeg-js` / `pngjs`，纯 JS、无原生编译 ⇒ Electron 打包安全）；
- *   · 编码支持 **PNG / JPEG**（脚本用的是 PNG，与 Legado 一致）；
- *   · **WebP 未实现** —— 会抛带原因的错（引擎层留痕），不做静默降级。
- *     ⚠️ 语料里用到 `android.graphics` 的只有 1 个源（禁漫天堂），其图片是 jpg 系；
- *     若日后遇到 webp 需引入 wasm 解码器，届时按留痕的证据再加。
+ *   · 解码支持 **JPEG / PNG / WebP**（`jpeg-js` / `pngjs` / 内联 libwebp wasm，全纯 JS ⇒ Electron 打包安全）；
+ *   · 编码支持 **PNG / JPEG**；
+ *   · 脚本请求 `compress(PNG)` 时，宿主按**体积策略**默认改输出 JPEG（见下 `BITMAP_OUTPUT`，`#128`）。
  *
  * ⚠️ **只在 L1 生效**：脚本含 `JavaImporter` / `Packages.`（禁漫天堂两条都有）⇒
  * `JAVA_BRIDGE_RE` 强制留 L1；worker 侧没有 Node 编解码器，也不该有。
@@ -43,6 +41,43 @@
 import { decode as jpegDecode, encode as jpegEncode } from 'jpeg-js';
 import { PNG } from 'pngjs';
 import { decodeWebp } from './webp';
+
+/**
+ * 位图**输出格式**策略（`#128`：解密还原后体积膨胀 ~11×）。
+ *
+ * ## 成因（必须先理解，否则会以为是 bug）
+ * 图片解密脚本按 Legado 语义调 `Bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)`
+ * —— 在 Android 上这是「最保险、无损」的选择。但解密还原的是**照片类**图像（漫画页），
+ * 而 **PNG 是无损格式**，对连续色调照片的压缩率极低：
+ *
+ * | 形态 | 字节 | 说明 |
+ * |---|---|---|
+ * | 站点原图 webp（有损 VP8） | 216,924 | 细节已被丢弃，换取高压缩比 |
+ * | 解码后位图 RGBA（1280×1790×4） | 9,164,800 | 内存里的真实像素量 |
+ * | 脚本 compress(PNG) 输出 | 2,478,347 | DEFLATE 只能压到 3.7:1（照片上几乎无效） |
+ *
+ * ⇒ 实测 **11.4×**。一话 30 张 ≈ 70MB，而用户实测**部分章回 200+ 张 ⇒ 单话 ~480MB**，
+ * 浏览器加载必然卡死。**膨胀不是缺陷，是格式选错了**：有损源图不该用无损格式承载。
+ * 正解是继续用有损格式 ⇒ 输出 JPEG（本仓已有 `jpeg-js` 编码器，**零新依赖**）。
+ *
+ * ## 为什么可以替脚本改格式（影响面已核实）
+ * 全语料**只有 1 个源**（禁漫天堂）调用 `Bitmap.compress`，且脚本拿到字节后只做
+ * base64 回传给引擎，**不解析图片头、不依赖 PNG 的透明通道**（漫画页无透明）
+ * ⇒ 改输出格式对脚本**完全无感**，语义损失为零。
+ *
+ * ## 开关
+ * `YUEDU_BITMAP_OUTPUT=png` 切回无损（排障用）；`YUEDU_BITMAP_QUALITY` 调质量（默认 85）。
+ */
+function bitmapOutputFormat(): 'jpeg' | 'png' {
+  return String(process.env.YUEDU_BITMAP_OUTPUT ?? 'jpeg').toLowerCase() === 'png' ? 'png' : 'jpeg';
+}
+/** PNG→JPEG 替代时的质量：85 在漫画（线稿+网点）上肉眼几乎无差，体积约 1/5 */
+function bitmapJpegQuality(): number {
+  const q = Number(process.env.YUEDU_BITMAP_QUALITY ?? 85);
+  return Number.isFinite(q) && q > 0 && q <= 100 ? q : 85;
+}
+/** 「脚本请求 PNG 但被改写成 JPEG」只留痕一次，避免每张图刷屏 */
+let lossySubstitutionLogged = false;
 
 /** 接受源脚本可能传来的各种字节形态（Uint8Array / Buffer / Array / 数字数组） */
 function toBytes(v: unknown): Uint8Array {
@@ -145,21 +180,39 @@ export class AndroidBitmap {
 
   private encode(fmt: string, quality: number): Uint8Array {
     if (fmt.includes('PNG')) {
+      /**
+       * 体积策略（`#128`）：脚本按 Legado 语义要**无损 PNG**，但解密还原的是**照片类**图像
+       * ⇒ 默认改输出有损 JPEG（一次成像的细节本来就在源 webp 里丢过，无损只是把
+       * 9.2MB 像素用 2.4MB「装回去」）。详见本文件头 `bitmapOutputFormat` 的注释。
+       */
+      if (bitmapOutputFormat() === 'jpeg') {
+        const q = bitmapJpegQuality();
+        if (!lossySubstitutionLogged) {
+          lossySubstitutionLogged = true;
+          console.log(
+            `[legado] Bitmap.compress(PNG) → JPEG(q=${q})：解密产物为照片类，` +
+              `无损 PNG 会让体积膨胀约 11×（#128）。设 YUEDU_BITMAP_OUTPUT=png 可切回无损。`,
+          );
+        }
+        return this.encodeJpeg(q);
+      }
       const png = new PNG({ width: this.width, height: this.height });
       png.data = Buffer.from(this.data.buffer, this.data.byteOffset, this.data.length);
       return new Uint8Array(PNG.sync.write(png));
     }
-    if (fmt.includes('JPEG')) {
-      // jpeg-js 期望 RGBA 输入，内部自行转 RGB；quality 取 1~100（Legado 传 100）
-      const out = jpegEncode(
-        { data: Buffer.from(this.data.buffer, this.data.byteOffset, this.data.length), width: this.width, height: this.height },
-        quality,
-      );
-      return new Uint8Array(out.data);
-    }
+    if (fmt.includes('JPEG')) return this.encodeJpeg(quality);
     throw new Error(
-      `Bitmap.compress: 不支持的 CompressFormat「${fmt}」（已实现 PNG/JPEG；WebP 需 wasm 解码器，未实现）`,
+      `Bitmap.compress: 不支持的 CompressFormat「${fmt}」（已实现 PNG/JPEG；WebP 编码未实现——本仓内联的只有解码器）`,
     );
+  }
+
+  /** JPEG 编码（jpeg-js 期望 RGBA 输入，内部自行转 RGB；quality 取 1~100） */
+  private encodeJpeg(quality: number): Uint8Array {
+    const out = jpegEncode(
+      { data: Buffer.from(this.data.buffer, this.data.byteOffset, this.data.length), width: this.width, height: this.height },
+      quality,
+    );
+    return new Uint8Array(out.data);
   }
 }
 

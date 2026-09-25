@@ -926,6 +926,16 @@ export class EngineHub {
       throw new EngineError('UNSUPPORTED_ACTION', 'validate', { engine: s.kind, sourceId, rule: action, trace: [] });
     }
     const ctx = this.makeContext(sourceId);
+    /**
+     * `java.toast` / `java.longToast` 的**原话收集槽**。
+     *
+     * 为什么要挂在 ctx 上：源脚本弹 toast 与阶段无关 —— 搜索/详情/目录/正文/登录任何一步都可能
+     * （语料里大量源用 toast 报「未登录」「解析失败」「已切换线路」，而这些动作往往**不改任何字段**，
+     * 也就是说 toast 是**唯一反馈**）。引擎侧 L1 与 worker 两条路径都写 `ctx.toastSink`。
+     * 请求结束后附在响应上（`toasts`）回传前端逐条弹。
+     */
+    const toasts: string[] = [];
+    ctx.toastSink = toasts;
     const out = (fn as (rule: unknown, r: UnifiedRequest, c: EngineContext) => Promise<unknown>).call(engine, s.rule, req, ctx) as
       Promise<UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay>;
     // 引擎可能通过 source.setVariable() 改了源变量（七猫分组等）：请求结束后同步回 hub 的
@@ -941,7 +951,10 @@ export class EngineHub {
         this.sourceMemCaches.set(sourceId, mc);
       }
     });
-    return out;
+    const res = await out;
+    // 只在本轮真有脚本原话时附加字段（不给所有响应都挂一个空数组）
+    if (toasts.length) (res as { toasts?: string[] }).toasts = toasts;
+    return res;
   }
 
   // ---- 便利方法：自动填好 action + 构造 req ----
@@ -1005,6 +1018,19 @@ export class EngineHub {
           const r = await this.search(s.id, keyword, page);
           ok = true;
           okIds.push(s.id);
+          /**
+           * 源脚本的 toast 随流下发（`run` 已把它收集在 `r.toasts`）。
+           *
+           * 为什么必须补这一步：聚合搜索是 **SSE 流**，不走 `/api/run` 的请求-响应通道，
+           * 若只把 `toasts` 挂在结果对象上，前端永远看不到它 —— 而搜索阶段恰恰是
+           * toast 最密集的地方（「未检测到登录状态」「今日搜索次数已用完」…）。
+           * 顺序：先 toast 再 items（提示先于结果，符合阅读顺序）。
+           */
+          for (const t of (r as { toasts?: string[] }).toasts ?? []) {
+            const evt: EngineEvent = { type: 'toast', sourceId: s.id, text: t };
+            opts.onEvent?.(evt);
+            ch.push(evt);
+          }
           const evt: EngineEvent = { type: 'items', sourceId: s.id, items: r.items };
           opts.onEvent?.(evt);
           ch.push(evt);

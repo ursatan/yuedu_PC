@@ -25,8 +25,18 @@ import test from 'node:test';
 
 import { PNG } from 'pngjs';
 
+import { decode as jpegDecode } from 'jpeg-js';
+
 import { AnalyzeRule, createJsEvaluator, createVariableStore } from '../index';
 import { decodeWebp } from '../selector/webp';
+
+/**
+ * 用例 ①②⑤ 断言的是**像素级保真**（与参照实现逐字节比对）⇒ 显式要求无损 PNG 输出。
+ *
+ * 生产默认是 **JPEG**（体积策略，`#128`：无损 PNG 让解密产物膨胀约 11×）——
+ * 那条路径由用例 ⑥ 单独覆盖，它会在用例内临时切回默认值。
+ */
+process.env.YUEDU_BITMAP_OUTPUT = 'png';
 
 /** 取自 `data/sources/book-482/https___jmcomicui.net.json` 的 `ruleContent.imageDecode`（原文） */
 const JM_SCRIPT = `
@@ -114,6 +124,33 @@ function makeImage(W: number, H: number): Uint8Array {
       a[o] = (y * 13 + x * 7) & 0xff;
       a[o + 1] = (y * 29 + x * 3) & 0xff;
       a[o + 2] = (y * 61 + x * 5) & 0xff;
+      a[o + 3] = 255;
+    }
+  }
+  return a;
+}
+
+/**
+ * 造一张**类照片**的图（用于体积对比用例 ⑥）。
+ *
+ * 为什么不能复用 `makeImage`：它是逐行线性渐变 + 取模跳变，属**高频噪声**——
+ * PNG（DEFLATE）和 JPEG（DCT）在这种内容上都压不动，两者体积接近（实测 58.6KB vs 59.6KB），
+ * 体现不出策略差异。真实漫画页是**大面积平色 + 柔和网点 + 少量线稿**，
+ * 正是 JPEG 的 DCT 最擅长、PNG 最无力的形态（实测站点素材 216KB webp ↔ 2.4MB PNG）。
+ *
+ * 这里用低频正弦叠加**确定性小抖动**（模拟照片噪声：JPEG 会把它量化掉，PNG 却必须逐像素存）。
+ */
+function makePhotoLike(W: number, H: number): Uint8Array {
+  const a = new Uint8Array(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const o = (y * W + x) * 4;
+      // 确定性伪随机抖动（±3）：让无损编码无从下手，而有损量化会直接吃掉
+      const n = (((x * 7 + y * 13) % 5) + ((x * 3 + y * 11) % 3)) - 3;
+      const cl = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+      a[o] = cl(128 + 80 * Math.sin(x / 37) * Math.cos(y / 53) + n);
+      a[o + 1] = cl(120 + 70 * Math.sin((x + y) / 61) + n);
+      a[o + 2] = cl(110 + 60 * Math.cos((x - y) / 47) + n);
       a[o + 3] = 255;
     }
   }
@@ -229,4 +266,45 @@ test('⑤ webp（有损 VP8）能被解码并完成切条重排（不再报「�
     Array.from(src.data),
     '输出应与 webp 原图不同 —— 说明确实做了切条重排（而不是原样回退）',
   );
+});
+
+/**
+ * ⑥ **体积策略**（`#128`，2026-09-25 补）：脚本要 PNG，宿主默认给 JPEG。
+ *
+ * 用户实测「有些章回有 200+ 照片」⇒ 无损 PNG 下**单话约 480MB**（单张 216KB webp → 2.4MB PNG）。
+ * 解密产物是照片类图像，PNG（DEFLATE）在连续色调上几乎压不动，必须改用有损格式承载。
+ * 全语料只有 1 个源调 `Bitmap.compress`，且脚本只做 base64 回传、不解析图片头 ⇒ 改格式无感。
+ *
+ * 这个用例锁三件事：① 默认确实输出 JPEG（SOI 魔数）；② **体积显著更小**；③ 尺寸不变、能解码
+ * （证明不是「输出坏了所以小」）。
+ */
+test('⑥ 体积策略：默认 compress(PNG) 实际输出 JPEG，体积显著更小且可解码', async () => {
+  const W2 = 160;
+  const H2 = 320;
+  // 类照片样本（见 makePhotoLike 的注释：高频噪声图上两者体积接近，看不出策略差异）
+  const input = makePhotoLike(W2, H2);
+  const pngIn = encodePng(input, W2, H2);
+
+  // ① 无损 PNG 基准
+  process.env.YUEDU_BITMAP_OUTPUT = 'png';
+  const pngOut = (await runScript(pngIn, SRC_URL)) as Uint8Array;
+
+  // ② 默认（JPEG）
+  delete process.env.YUEDU_BITMAP_OUTPUT;
+  const jpgOut = (await runScript(pngIn, SRC_URL)) as Uint8Array;
+  process.env.YUEDU_BITMAP_OUTPUT = 'png'; // 还原，避免影响其它用例
+
+  assert.equal(jpgOut[0], 0xff, 'JPEG 应以 SOI 0xFF 开头');
+  assert.equal(jpgOut[1], 0xd8, 'JPEG 应以 SOI 0xD8 开头');
+  assert.ok(
+    jpgOut.length * 4 < pngOut.length,
+    `JPEG 体积应显著小于 PNG（实际 ${jpgOut.length} vs ${pngOut.length}）`,
+  );
+  // 能解码 + 尺寸正确 ⇒ 证明是「真的图」，不是输出坏掉所以变小
+  const dec = jpegDecode(Buffer.from(jpgOut));
+  assert.equal(dec.width, W2, 'JPEG 宽度必须保持');
+  assert.equal(dec.height, H2, 'JPEG 高度必须保持');
+
+  // 开关能切回无损（排障路径必须可用）
+  assert.equal(pngOut[1], 0x50, 'PNG 应以 0x50（P）开头');
 });

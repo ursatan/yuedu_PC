@@ -537,13 +537,19 @@ function makeJavaStub(
   const base: Record<string, unknown> = {
     log: (...a: unknown[]) => console.log('[legado-js]', ...a),
     // Legado JsExtensions.kt:60-70 —— java.toast / java.longToast 都是「弹给用户看」的反馈。
-    // App 里是 Toast；服务端没有 UI，改为回调宿主（登录流程会回传前端弹 toast）。
+    // App 里是 Toast；服务端没有 UI，改为回调宿主（引擎收集后回传前端弹 Android 风格 Toast）。
+    // 空文本在**这里**就挡掉：源脚本常写 `java.toast(someVar)` 而变量可能为空，
+    // 不挡就会弹出一串空气泡。
     toast: (m: unknown) => {
-      try { hooks.onToast?.(String(m ?? ''), false); } catch { /* 回调不得影响脚本 */ }
+      const s = String(m ?? '').trim();
+      if (!s) return undefined;
+      try { hooks.onToast?.(s, false); } catch { /* 回调不得影响脚本 */ }
       return undefined;
     },
     longToast: (m: unknown) => {
-      try { hooks.onToast?.(String(m ?? ''), true); } catch { /* 同上 */ }
+      const s = String(m ?? '').trim();
+      if (!s) return undefined;
+      try { hooks.onToast?.(s, true); } catch { /* 同上 */ }
       return undefined;
     },
     randomUUID: () => globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2),
@@ -2329,7 +2335,24 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
       );
     }
     if (!cloneable) return l1(code, bindings);
-    const rpc = (method: string, args: unknown) => {
+    const rpc = async (method: string, args: unknown) => {
+      /**
+       * worker 的 `java.toast` / `java.longToast` 回宿主 —— 与 L1 的 `makeJavaStub` 走同一条
+       * `opts.onToast`（宿主收集后回传前端逐条弹）。**必须在这里短路**、不进 `hostRpc`：
+       * hostRpc 没有 `toast` 分支，落到末尾会返回 undefined（对无返回值的调用无害，但白跑一趟）。
+       */
+      if (method === 'toast') {
+        const a = (args ?? {}) as { msg?: unknown; long?: unknown };
+        const s = String(a.msg ?? '').trim();
+        if (s) {
+          try {
+            opts.onToast?.(s, Boolean(a.long));
+          } catch {
+            /* 宿主回调不得影响脚本执行 */
+          }
+        }
+        return '';
+      }
       // worker 里的 java.startBrowser/startBrowserAwait/webView 会走 render RPC —— 在这里
       // 补记录「脚本要求打开浏览器」（L1 路径由 makeJavaStub 的 hooks 直接记录）。
       // 'browser' 是 startBrowser 的 **fire-and-forget** 通道（Legado startActivity 语义）：只记录，不渲染。

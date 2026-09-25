@@ -308,8 +308,11 @@ function makeEnv(
   lib?: string,
   src?: Record<string, unknown>,
   /**
-   * `java.toast` / `java.longToast` 收集器（可选）。传入时脚本弹出的每条文本都按序收集，
-   * 供调用方回传 UI（登录流程用它实现「按钮点击有反馈」）。
+   * `java.toast` / `java.longToast` 收集器（可选）。
+   *
+   * 不传时回落到 `ctx.toastSink`（宿主在 ctx 上注入的全局收集器）—— 这样**搜索/详情/目录/正文**
+   * 这四个阶段不需要逐个改调用点也能收齐脚本原话（旧实现只有登录流程传了这个参数，
+   * 其余阶段的 toast 全部静默丢弃）。两处都缺省时只打日志（见 onToast）。
    */
   toastSink?: string[],
 ): AnalyzeEnv {
@@ -378,7 +381,9 @@ function makeEnv(
   const onToast = (m: string, long: boolean): void => {
     const text = String(m ?? '').trim();
     if (!text) return;
-    if (toastSink) toastSink.push(text);
+    // sink 优先级：**显式传入**（登录流程 → 随登录结果回传）> `ctx.toastSink`（宿主全局收集）。
+    // 两级都缺省时不静默 —— 下面那行 console 是排障现场（服务端无 UI）。
+    (toastSink ?? ctx.toastSink)?.push(text);
     // 同时打日志：服务端无 UI，排障时 console 是唯一现场（长 toast 前缀区分）
     console.log(`[legado-toast]${long ? '(long)' : ''} ${text}`);
   };

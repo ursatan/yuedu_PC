@@ -121,6 +121,14 @@ export type EngineEvent =
   | { type: 'trace'; sourceId: string; entry: unknown }
   | { type: 'items'; sourceId: string; items: UnifiedListResult['items'] }
   | { type: 'done'; sourceId: string; ok: boolean }
+  /**
+   * 源脚本 `java.toast` / `java.longToast` 的原话（聚合搜索的 SSE 流里逐条下发）。
+   *
+   * 为什么聚合搜索需要专门的事件：它**不走** `/api/run` 那条请求-响应通道
+   * （前端拿到的是 SSE 事件流，`toasts` 字段无处安放），而搜索恰恰是 toast 最密集的阶段之一
+   * （「未检测到登录状态」「今日搜索次数已用完」这类提示全在这里）。
+   */
+  | { type: 'toast'; sourceId: string; text: string }
   /** 聚合扫描汇总（流末尾发出）：scanned=总扫描数，ok=成功源，failed=失败源+原因 */
   | { type: 'scan'; scanned: string[]; ok: string[]; failed: Record<string, string> };
 
@@ -174,6 +182,18 @@ export interface EngineContext {
   webRenderer?: WebRendererHook;
   /** 流式回调，可选 */
   emit?: (evt: EngineEvent) => void;
+  /**
+   * `java.toast` / `java.longToast` 收集器（可选）。
+   *
+   * 为什么必须挂在 ctx 上、而不是逐调用点传参：源脚本弹 toast 与**阶段无关** ——
+   * 搜索 / 详情 / 目录 / 正文 / 登录任何一步都可能弹（语料里大量源用 toast 报
+   * 「未登录」「解析失败」「已切换线路」）。早期只有登录流程传了 sink
+   * ⇒ 其余四个阶段的 toast **全部静默丢弃**，用户只看到「点了没反应」。
+   *
+   * 宿主传一个数组进来，引擎（L1）与 worker 沙箱各把每条文本按序 push；
+   * 请求结束后宿主把数组回传前端，逐条弹 Android 风格 Toast。
+   */
+  toastSink?: string[];
 }
 
 // ---------------------------------------------------------------------------
