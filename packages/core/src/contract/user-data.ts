@@ -858,14 +858,29 @@ export function emptyCacheEntry(key: string, value: string | null = null, deadli
  * | `WatchEntry`（`yuedu-watch-history`） | 也是 `ShelfBook`（`type` 含 `video`）+ `durChapterTime` | Web 现在把「书」与「剧」分成两个数组；Legado 只有一个 `books` 表 |
  * | `readerFont` / `readerTheme`（`yuedu-reader-font` / `yuedu-reader-theme`） | {@link GlobalReaderPrefs} + Phase 3 主题配置 | ⚠️ Web 的 `'dark' \| 'sepia'` **不能**直接映射到 `themeMode`（Legado 无 sepia）；Phase 3 主题系统落地时统一 |
  *
- * ## 待决策（必须由用户拍板，不要自行选择）
- * 1. **`(name, author)` 唯一索引是否保留？**
- *    Legado 保留（同名同作者只存一条，`Book.kt:37` + `BookDao.kt:217` REPLACE）；
- *    Web 现状允许同名跨源共存（`itemKey` = 源 + `bookUrl`）。
- *    保留 → 更贴 Legado 但会让用户"加不进第二本同名书"；不保留 → 与 Legado 行为分叉。
- * 2. **`ReadRecord` 是否也按书名聚合？** 它和 `books` 是两个口径，照抄会带来「按书名统计阅读时长」的怪行为。
- * 3. **`Book.group` 用位掩码还是单值？** DAO 证明是位掩码（一本书可属多组），但注释写"索引号"。
+ * ## 已决策（2026-09-16 用户拍板，**实现已落地** —— 结论勿再询问）
  *
- * 以上三条**只记录，不实现**；等 Phase 1.2 建表前给用户一次选择。
+ * ⚠️ **这一节原本写的是「待决策」，结论一直没有回填，导致 2026-09-25 我又把同样三条拿去问了一遍用户。**
+ * 教训：**决策要落在能读到的地方**（契约注释 + 路线图两处都要写），只写一处就会重复询问。
+ *
+ * | # | 决策 | 实现落点（详见 `docs/移植路线图.md` §1.2「D1/D2/D3 执行结果」） |
+ * |---|---|---|
+ * | D1 | **保留** `(name, author)` 唯一索引 | `books` 唯一索引 + `upsertBook` 先删「另一本」再 upsert（其目录随级联删除）。**细则**：索引带 `WHERE NOT (name='' AND author='')`，排除双空占位行（Legado 从不插空书，我们可能） |
+ * | D2 | **照抄**（按书名聚合，**不搞两个口径**） | `read_records` 主键 `(deviceId, bookName)`；`addReadTime` 累加并合并 `author`；`listReadRecordShows` 跨设备聚合 |
+ * | D3 | **位掩码** | `group`/`type` 筛选均为 `(col & ?) > 0`，JSON 实现同构 |
+ *
+ * ## ⏸ 仍未决策（Phase 1.4 迁移前必须定 —— **只剩这一条**）
+ *
+ * **`ShelfBook.payload`（引擎 item payload）存哪？** 本契约的 `ShelfBook` 没有对应字段，
+ * 而前端必须靠它才能重调引擎（`runAction(sourceId, 'detail', { id: JSON.stringify(payload) })`）。
+ * 三个候选的完整对比见 `docs/02-交接文档.md` §4.8c：
+ *   ① 借用 `variable` 字段；② 放 `/api/user/cache`（KV）；③ 在 `ShelfBook` 加一个**显式标注为本仓扩展**的字段。
+ *
+ * ⚠️ 两条已核实的反对理由：
+ *   · ① 会与**源脚本的命名空间**撞车 —— 语料 **10 个源**在用 `book.getVariable()/setVariable()`，
+ *     而那个槽是**单独一份字符串**，无法用「再包一层命名空间」隔离（源脚本整体 parse 后取自己的字段）；
+ *   · ② 有被 `POST /api/user/cache/sweep` **清掉**的风险 —— 把「必需数据」放「缓存」里是语义错位
+ *     （清掉的表现是「书架里的书打不开」），且需要额外一次请求。
  */
+
 export type UserDataMappingDoc = never;
