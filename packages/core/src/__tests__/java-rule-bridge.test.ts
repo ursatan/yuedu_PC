@@ -55,6 +55,36 @@ function makeL1() {
   return { variables, javaExtra, jsEval, ar };
 }
 
+/**
+ * 规则桥的**测试替身** —— 与引擎 `makeEnv` 注入的 `ruleBridge` 同构：
+ * 用 core 自己的 `AnalyzeRule` 求值，再把结果转成可序列化描述符。
+ *
+ * 为什么测试要自己造一份而不是直接用引擎的：这一层的职责边界就是「宿主提供求值能力、
+ * worker 只做描述符→活列表的重建」，用同构替身能证明**边界契约**本身成立。
+ */
+function makeRuleBridge(variables: ReturnType<typeof createVariableStore>) {
+  return async (op: 'elements' | 'strings', rule: string, content: string) => {
+    const ar = new AnalyzeRule({ variables } as never).setContent(content, 'https://t.test');
+    if (op === 'strings') return await ar.getStringList(rule);
+    const els = (await ar.getElements(rule)) as unknown[];
+    const arr = Array.isArray(els) ? els : [els];
+    return arr.filter((x) => x != null).map((n) => {
+      const el = n as { outerHTML?: string; innerHTML?: string; textContent?: string };
+      return {
+        outerHTML: String(el.outerHTML ?? JSON.stringify(n)),
+        innerHTML: String(el.innerHTML ?? ''),
+        text: String(el.textContent ?? JSON.stringify(n)),
+        attrs: {},
+      };
+    });
+  };
+}
+
+/** 池销毁（测试收尾，避免 worker 泄漏） */
+function destroyPool(pool: unknown): Promise<void> {
+  return (pool as { destroy?: () => Promise<void> }).destroy?.() ?? Promise.resolve();
+}
+
 const NUXT = JSON.stringify({
   layout: 'default',
   data: [{ id: '3963', topicInfo: { title: '执子之剑' }, comicList: [{ id: 174225, title: '序章 结契之路' }, { id: 174226, title: '第 1 话' }] }],
@@ -101,30 +131,77 @@ test('类V：`java.getElements` 与 TS 侧直接求值必须一致（防再次�
   assert.equal(String(viaJava), direct, 'java 桥与直接求值必须给出同一结果（此前 java 桥多了一层把数组清空）');
 });
 
-test('类W：含 `java.setContent` 的脚本必须留 L1（worker 侧没有这些方法实现）', async () => {
+/**
+ * `#108`（2026-09-25）：四个规则桥方法**已 RPC 化** —— 不再把这类脚本推回 L1。
+ *
+ * 旧锁（类W）断言的是「必须留 L1」，那是当时的兜底；代价是语料里 18 个**同时用 `java.ajax`**
+ * 的源也跟着回 L1，而 L1 的同步 HTTP（execFileSync）会阻塞进程事件循环。
+ * 现在断言反过来：**必须真的进 worker，且结果与 L1 一致**。
+ */
+test('#108：java.setContent/getElements 在 worker 路径下经 RPC 生效（不再静默空）', async () => {
   const { pool, st } = countingPool(createWorkerSandboxPool({ size: 1 }));
   const variables = createVariableStore();
-  const javaExtra: Record<string, unknown> = {};
-  // 规则桥（`java.setContent/getElements`）由 AnalyzeRule 注入 javaExtra —— 与引擎 makeEnv 同构
-  createJsEvaluator({ variables, javaExtra });
-  new AnalyzeRule({ variables, javaExtra } as never);
   const ev = createHybridJsEvaluator({
     variables,
-    javaExtra,
     pool,
+    ruleBridge: makeRuleBridge(variables),
     http: async () => ({ status: 200, headers: {}, body: 'x' }),
   });
   try {
-    // ⚠️ 传的是**纯 JS 代码**（`<js>` 是规则语法，由 splitSourceRule 剥掉后才到手）。
-    //    这个脚本不含 java.ajax，只有规则桥调用 —— 若路由判定漏了，它会进 worker 并静默失效。
+    // setContent 之后**不带 mContent** 的 getElements 必须能读到刚设的内容（#108 的核心语义）
     const code =
       `java.setContent(${JSON.stringify(NUXT)}); ` +
-      'JSON.stringify({n: java.getElements("$.data[*].comicList[*]").length})';
+      'String(java.getElements("$.data[*].comicList[*]").size())';
     const out = await Promise.resolve(ev(code, { $: '' }));
-    assert.equal(String(out), '{"n":2}', `java 规则桥必须生效：${String(out)}`);
-    assert.equal(st.evals, 0, '`java.setContent/getElements` 的脚本**不得**进 worker（worker 无实现 → 静默空）');
+    assert.equal(String(out), '2', `规则桥必须经 RPC 生效，实际：${String(out)}`);
+    assert.ok(st.evals > 0, '必须真的走 worker（兜底正则已撤；若为 0 说明仍在 L1）');
   } finally {
-    await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+    await destroyPool(pool);
+  }
+});
+
+test('#108：java.getStringList 经 RPC 返回字符串数组（与 L1 结果一致）', async () => {
+  const { pool, st } = countingPool(createWorkerSandboxPool({ size: 1 }));
+  const variables = createVariableStore();
+  const ev = createHybridJsEvaluator({
+    variables,
+    pool,
+    ruleBridge: makeRuleBridge(variables),
+    http: async () => ({ status: 200, headers: {}, body: 'x' }),
+  });
+  try {
+    const code =
+      `java.setContent(${JSON.stringify(NUXT)}); ` +
+      'JSON.stringify(java.getStringList("$.data[*].comicList[*].title"))';
+    const out = await Promise.resolve(ev(code, { $: '' }));
+    assert.deepEqual(JSON.parse(String(out)), ['序章 结契之路', '第 1 话']);
+    assert.ok(st.evals > 0, '必须走 worker');
+  } finally {
+    await destroyPool(pool);
+  }
+});
+
+test('#108：java.getElement 在 worker 里也返回**可迭代的列表**（Legado 语义，不是单个）', async () => {
+  const { pool } = countingPool(createWorkerSandboxPool({ size: 1 }));
+  const variables = createVariableStore();
+  const ev = createHybridJsEvaluator({
+    variables,
+    pool,
+    ruleBridge: makeRuleBridge(variables),
+    http: async () => ({ status: 200, headers: {}, body: 'x' }),
+  });
+  try {
+    const code =
+      `java.setContent(${JSON.stringify(NUXT)}); ` +
+      'var se = java.getElement("$.data[*].comicList[*]"); ' +
+      'JSON.stringify({isArr: Array.isArray(se), n: se.length, size: se.size()})';
+    const out = await Promise.resolve(ev(code, { $: '' }));
+    const r = JSON.parse(String(out)) as { isArr: boolean; n: number; size: number };
+    assert.equal(r.isArr, true, 'getElement 返回的必须是数组（脚本 Array.from(...) 依赖）');
+    assert.equal(r.n, 2);
+    assert.equal(r.size, 2);
+  } finally {
+    await destroyPool(pool);
   }
 });
 

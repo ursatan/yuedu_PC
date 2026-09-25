@@ -302,6 +302,14 @@ function __yueduJsoup() {
     return arr;
   }
   return {
+    /**
+     * 元素列表构造器（**对外暴露**，供 'java.getElements/getElement' 的规则桥复用）。
+     *
+     * 为什么必须共用同一份：它决定了「元素上挂哪些方法」（'select/attr/text/size/toArray/…'）。
+     * 若规则桥自己再写一套，两处会慢慢漂移 —— 而漂移的表现是「某个源在 worker 里少一个方法」
+     * 这类极难定位的静默失败（'NOT_A_FUNCTION' 只在日志里一闪而过）。
+     */
+    list: mkList,
     parse: function (html) {
       var state = { html: String(html == null ? '' : html) };
       var doc = {
@@ -560,6 +568,15 @@ async function handle(msg) {
   // ⚠️ cache **不在这里**：它必须跨调用存活（详见下面 cache 代理的注释），一律经 RPC 回宿主。
   const localVars = new Map();
   const cookieStore = new Map();
+  /**
+   * 'java.setContent(html)' 的**本次求值内状态**（规则桥缺省内容）。
+   *
+   * 与 L1 的 'AnalyzeRule.mContent' 同语义：只在这一次 eval 内有效、不跨请求。
+   * 源里的典型写法是
+   *   'java.setContent(cache.get('x')); java.getElements('$.data[*]')'
+   * —— 第二步不带 mContent，必须能读到第一步设的内容（否则目录恒 0 章，见 #108）。
+   */
+  const ruleState = { content: '' };
   const java = new Proxy(
     {
       log: (...a) => console.log('[sandbox-js]', ...a),
@@ -590,6 +607,39 @@ async function handle(msg) {
         // 回落到宿主变量表 / 按源持久变量（跨阶段可读）——不回落则 worker 路由的规则读不到
         // 上一阶段 java.put 的键（如七猫系 headers），表现为「请求不带签名字段」的静默失败
         try { return rpc('javaVarGet', { k: k }) || ''; } catch (e) { return ''; }
+      },
+      /**
+       * 'java.setContent / getElements / getElement / getStringList' —— **规则桥**（#108）。
+       *
+       * 旧实现在 worker 里**这四个方法都不存在** ⇒ 落到 java Proxy 的「未实现 → 返回空串」兜底 ⇒
+       * 静默失效（用户可见症状：🎨快看漫画「详情通了但目录 0 章」）。当时的对策是
+       * 'JAVA_RULE_API_RE' 把用这四个 API 的脚本**强制留 L1**，代价是其中 18 个同时用
+       * 'java.ajax' 的源也跟着回 L1 —— 而 L1 的 java.ajax 用 execFileSync **同步阻塞进程**。
+       *
+       * 现在改成与 '__yueduJsoup' 同一模式：**求值仍回宿主**（那边才有 jsdom 与 AnalyzeRule），
+       * 返回值是可序列化描述符，再用 'mkList' 在 worker 内重建出「带 jsoup 方法的活列表」
+       * ⇒ 脚本后续 '.select()/.attr()/.toArray()' 照常可用（只回一次性快照会让 '.select()' 失效，
+       * 那是另一种静默失败）。
+       */
+      setContent: (content) => {
+        ruleState.content = content == null ? '' : String(content);
+        return content;
+      },
+      getStringList: (rule, mContent) => {
+        var c = mContent === undefined || mContent === null ? ruleState.content : String(mContent);
+        return rpc('rule', { op: 'strings', rule: String(rule == null ? '' : rule), content: String(c) }) || [];
+      },
+      getElements: (rule, mContent) => {
+        var c = mContent === undefined || mContent === null ? ruleState.content : String(mContent);
+        var list = rpc('rule', { op: 'elements', rule: String(rule == null ? '' : rule), content: String(c) }) || [];
+        return __yueduJsoup().list(list, null, '');
+      },
+      getElement: (rule, mContent) => {
+        var c = mContent === undefined || mContent === null ? ruleState.content : String(mContent);
+        var list = rpc('rule', { op: 'elements', rule: String(rule == null ? '' : rule), content: String(c) }) || [];
+        // Legado 语义：getElement 返回的是**全部匹配元素**（'Array.from(java.getElement(...))' 依赖），
+        // 不是「第一个」—— 名字有误导性，但对齐上游行为优先。
+        return __yueduJsoup().list(list, null, '');
       },
       // java.ajax/connect/post/get 一律经 httpRpcSpec（AnalyzeUrl 语义）；post 仅作默认 method
       ajax: (url) => httpRpcSpec(url),

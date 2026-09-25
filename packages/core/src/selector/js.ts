@@ -1885,6 +1885,26 @@ export interface HybridEvalOptions extends JsEvalOptions {
     headers: Record<string, string>;
     body: string;
   }>;
+  /**
+   * **规则桥**（`java.setContent / getElements / getElement / getStringList`，挂账 `#108`）。
+   *
+   * 为什么必须回宿主：这四个方法的求值要**真 DOM + `AnalyzeRule`**，而 worker 里两样都没有
+   * （旧实现直接「未实现 → 空串」，是静默失效；当时的兜底是把用它们的脚本全推回 L1，
+   * 副作用是其中 18 个含 `java.ajax` 的源也跟着同步阻塞进程）。
+   *
+   * 返回**可序列化描述符**（`{outerHTML, innerHTML, text, attrs}`）——worker 侧再用
+   * `__yueduJsoup().list()` 重建出「带 jsoup 方法的活列表」，这样脚本后续的
+   * `.select()/.attr()/.toArray()` 仍然可用（**只回一次性快照会让 `.select()` 一律失效**，
+   * 那是另一种静默失败，评估文档里专门点过）。
+   *
+   * `op='strings'` 时返回 `string[]`；`op='elements'` 时返回描述符数组。
+   * 不注入 → 返回空（与旧行为一致，不引入新的崩溃点）。
+   */
+  ruleBridge?: (
+    op: 'elements' | 'strings',
+    rule: string,
+    content: string,
+  ) => Promise<Array<{ outerHTML: string; innerHTML: string; text: string; attrs: Record<string, string> }> | string[]>;
 }
 
 /** 宿主侧 RPC 处理：worker 的 java.ajax/webView → 全局 fetch（异步非阻塞）；getString → 规则桥 */
@@ -2224,20 +2244,20 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
   const DOM_ON_BINDING_RE =
     /(?:\$|result|src|nextChapterUrl)\s*\.\s*(?:toArray|select|attr|html|outerHTML|outerHtml|innerHTML|text|first|last|children|size|getElements|getElement|getStringList|setContent)\s*\(/;
   /**
-   * `java.` 规则桥里**只有 L1 实现了**的四个方法（替代文档内容 / 取元素列表）。
+   * ✅ **已撤（2026-09-25，挂账 `#108` 完成）**：这里曾用 `JAVA_RULE_API_RE` 把「脚本里出现
+   * `java.setContent/getElements/getElement/getStringList`」的源**强制留 L1**。
    *
-   * ⚠️ 为什么必须留 L1（2026-09-22 修，缺陷类W）：这四个方法在 `WORKER_SRC` 里**没有定义**、
-   * `hostRpc` 里也**没有分支** → worker 路径下落到 java Proxy 的「未实现 → 返回空串」兜底，
-   * **静默失效**。用户可见症状 = 🎨快看漫画「详情通了但目录 0 章」：
-   *   `<js>java.setContent(cache.get('kkmh')); result = java.getElements('$.data[*].comicList[*]')</js>`
-   * 同一份源、同一次请求：走 L1 = 目录 **26 章** ✅；走 worker = setContent 无效、getElements 返回空串
-   * → **0 章**（用 `tmp/diag-sources.mjs` 与 `tmp/probe-chain.mts` 对照实测）。
+   * 原因回顾（缺陷类W，2026-09-22）：那四个方法在 worker 里没有实现、`hostRpc` 也没有分支
+   * ⇒ 落到 java Proxy 的「未实现 → 空串」兜底 ⇒ 静默失效（🎨快看漫画「详情通了但目录 0 章」：
+   * 同一份源 L1 = 26 章、worker = 0 章）。
    *
-   * 语料里 **32 个源**用这类 API（其中 18 个同时用 `java.ajax`）。
-   * TODO(#108)：把这四个方法也 RPC 化（与 `__yueduJsoup` 桥同一模式）后可撤掉本兜底 ——
-   * 那时这 18 个源的 `java.ajax` 也能回到 worker（不再同步阻塞事件循环）。
+   * 当时的兜底代价：语料里 **32 个源**用这类 API，其中 **18 个同时用 `java.ajax`** ——
+   * 这些源被迫回 L1，而 L1 的同步 HTTP（`execFileSync`）**阻塞进程事件循环**，并发一高就雪崩。
+   *
+   * 现在四个方法都已**RPC 化**（worker 侧声明 → `rpc('rule')` → 宿主用同一份 `AnalyzeRule` 求值 →
+   * 描述符回流 → `mkList` 重建带 jsoup 方法的活列表），与 `__yueduJsoup` 同一模式，故撤掉兜底。
+   * 回归锁：`java-rule-bridge.test.ts` 的 `#108` 用例（断言**真的进了 worker**且结果正确）。
    */
-  const JAVA_RULE_API_RE = /\bjava\s*\.\s*(?:setContent|getElements|getElement|getStringList)\s*\(/;
   /**
    * **脚本引用 `document`** ⇒ 必须留 L1（挂账 `#92`）。
    *
@@ -2260,9 +2280,6 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     if (JAVA_BRIDGE_RE.test(lib + code)) return l1(code, bindings);
     // 引用 `document`（宿主 DOM）—— 见 HOST_DOCUMENT_RE 注释
     if (HOST_DOCUMENT_RE.test(lib + code)) return l1(code, bindings);
-    // `java.setContent/getElements/…`（Java 规则桥，worker 无实现）——见 JAVA_RULE_API_RE 的注释。
-    // 看 `lib + code`：jsLib 里调这些 API 的源（如 Linpx）同样必须留 L1，否则整源静默失败。
-    if (JAVA_RULE_API_RE.test(lib + code)) return l1(code, bindings);
     const hostDomBound = (['$', 'result', 'src'] as const).some((k) => {
       const v = src[k];
       return v != null && typeof v !== 'string';
@@ -2336,6 +2353,19 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     }
     if (!cloneable) return l1(code, bindings);
     const rpc = async (method: string, args: unknown) => {
+      /**
+       * worker 的**规则桥**（`java.setContent/getElements/getElement/getStringList`，`#108`）。
+       *
+       * 与 L1 的 `AnalyzeRule.ruleApi()` 是同语义的两侧实现：求值统一回宿主（那边才有
+       * jsdom + AnalyzeRule），worker 只负责把描述符重建成带 jsoup 方法的活列表。
+       */
+      if (method === 'rule') {
+        const a = (args ?? {}) as { op?: unknown; rule?: unknown; content?: unknown };
+        const bridge = opts.ruleBridge;
+        const op: 'elements' | 'strings' = a.op === 'strings' ? 'strings' : 'elements';
+        if (!bridge) return []; // 未注入 → 空（旧行为，不崩）
+        return bridge(op, String(a.rule ?? ''), String(a.content ?? ''));
+      }
       /**
        * worker 的 `java.toast` / `java.longToast` 回宿主 —— 与 L1 的 `makeJavaStub` 走同一条
        * `opts.onToast`（宿主收集后回传前端逐条弹）。**必须在这里短路**、不进 `hostRpc`：

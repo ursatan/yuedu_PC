@@ -302,6 +302,50 @@ function causeOf(e: unknown): string {
   return frames ? `${e.name}: ${e.message}\n${frames}` : `${e.name}: ${e.message}`;
 }
 
+/**
+ * 把规则求值出的一条结果转成**可序列化描述符**（worker 规则桥用，`#108`）。
+ *
+ * 为什么需要「两种形态」都覆盖：
+ *  · **DOM 节点**（CSS 选择器 / JS 段产出）→ 取 `outerHTML/innerHTML/textContent` + 属性表；
+ *    属性表里额外塞 `tagName` —— worker 的 `mkList` 用 `attrs.tagName` 实现 `tagName()`。
+ *  · **JSON 对象 / 标量**（JSONPath 产出）→ 包成「文本元素」。**不能因为「不是 DOM 节点」就丢掉**：
+ *    L1 的 `bridgeDom` 对 JSON 数组也是保留内容的，两侧语义必须一致，否则
+ *    「同一规则 L1 出 N 条、worker 出 0 条」会再次发生（缺陷类V 的形状）。
+ */
+function describeRuleNode(n: unknown): {
+  outerHTML: string;
+  innerHTML: string;
+  text: string;
+  attrs: Record<string, string>;
+} {
+  const attrs: Record<string, string> = {};
+  if (n && typeof n === 'object' && 'outerHTML' in (n as Record<string, unknown>)) {
+    const el = n as unknown as {
+      outerHTML?: string;
+      innerHTML?: string;
+      textContent?: string;
+      tagName?: string;
+      attributes?: ArrayLike<{ name?: string; value?: string }>;
+    };
+    const list = el.attributes;
+    if (list) {
+      for (let i = 0; i < list.length; i += 1) {
+        const a = list[i];
+        if (a?.name) attrs[String(a.name)] = String(a.value ?? '');
+      }
+    }
+    attrs['tagName'] = String(el.tagName ?? '').toLowerCase();
+    return {
+      outerHTML: String(el.outerHTML ?? ''),
+      innerHTML: String(el.innerHTML ?? ''),
+      text: String(el.textContent ?? ''),
+      attrs,
+    };
+  }
+  const s = n == null ? '' : typeof n === 'object' ? JSON.stringify(n) : String(n);
+  return { outerHTML: s, innerHTML: s, text: s, attrs: {} };
+}
+
 function makeEnv(
   ctx: EngineContext,
   baseUrl?: string,
@@ -491,6 +535,33 @@ function makeEnv(
       onToast,
       // java.ajax 等的源级默认请求头（源 header 规则 ⊕ 登录头；Cookie 由 core 补）
       getSourceHeaders,
+      /**
+       * **规则桥**（`java.setContent/getElements/getElement/getStringList`，挂账 `#108`）。
+       *
+       * worker 里这四个方法经 `rpc('rule')` 回到这里求值 —— 宿主才持有 jsdom 与 `AnalyzeRule`。
+       * 用**同一份 `AnalyzeRule`**（同一个 envRef）⇒ 与 L1 的 `ruleApi()` 语义一致，
+       * 不会出现「同一规则 L1 与 worker 结果不同」的漂移。
+       *
+       * 失败**不静默**：`warnOnce` 留痕（否则又是「目录 0 章但日志干净」的形状）。
+       */
+      ruleBridge: async (op: 'elements' | 'strings', ruleStr: string, content: string) => {
+        const e2 = envRef;
+        if (!e2) return [];
+        try {
+          const ar = new AnalyzeRule(e2).setContent(content, baseUrl);
+          if (op === 'strings') return await ar.getStringList(ruleStr);
+          const els = (await ar.getElements(ruleStr)) as unknown[];
+          const arr = Array.isArray(els) ? els : [els];
+          return arr.filter((x) => x != null).map(describeRuleNode);
+        } catch (e) {
+          warnOnce(
+            'rule-bridge',
+            `${baseUrl}`,
+            `规则桥求值失败（java.${op === 'strings' ? 'getStringList' : 'getElements'}）：${errText(e)}`,
+          );
+          return [];
+        }
+      },
       // worker 里的 java.ajax/post/get/head/getStrResponse：经 RPC 回宿主时走**注入的 HttpClient**
       // （代理 / 统一超时 / UA / mock 全生效），并把响应 Set-Cookie 回收进源 CookieStore。
       // L1 同步路径做不到这点（execFileSync 无法 await Promise），故那条路仍用 curl + core 的
