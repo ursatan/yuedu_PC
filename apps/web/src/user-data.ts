@@ -1,0 +1,218 @@
+/**
+ * `/api/user/*` 的**前端薄封装** —— Phase 1.4（前端 localStorage → 服务端）的接线层。
+ *
+ * ## 为什么要有这一层（而不是各 store 自己 fetch）
+ * 迁移前，前端各处直接写 `fetch('/api/user/...')`，会把 URL、HTTP 方法、错误处理、
+ * JSON 形状散在 5 个文件里；契约类型也会退化成**手写第二份真相源**（必与 core 漂移）。
+ * 这里集中一次：
+ *  · 端点 URL 与请求方法**只有这一份**；
+ *  · 类型全部来自 `@yuedu/core/contract`（Phase 1.4 已拍板：给 web 加 `@yuedu/core` 依赖
+ *    —— 契约已用测试锁住字段数，手写必漂移）；
+ *  · 只 `import type` ⇒ **编译期擦除**，浏览器 bundle 里不会出现 `node:sqlite` / `jsdom`。
+ *
+ * ## 错误语义（迁移期最关键的一条）
+ * 所有方法在**非 2xx 时抛错**（`UserDataError`）。调用方必须能区分：
+ *  · 服务端未启动 / 网络失败 ⇒ **降级回 localStorage**（前端仍可用，这是迁移期的安全网）；
+ *  · 其它错误 ⇒ 照常抛。
+ * 所以这里**不做静默兜底**（静默兜底会让「迁移没生效」看起来像「数据本来就没有」，与铁律 3 冲突）。
+ */
+import type {
+  BookGroup,
+  BookHighlight,
+  Bookmark,
+  ReadRecord,
+  ReplaceRule,
+  ShelfBook,
+  ShelfChapter,
+  /** 全局阅读偏好（Legado `ReadConfig` 的全局部分）—— 契约里的真实名字是 GlobalReaderPrefs */
+  GlobalReaderPrefs,
+} from '@yuedu/core/contract';
+
+const BASE = '/api/user';
+
+/** 错误带上 HTTP 状态码，便于调用方区分「服务端不可用」与「请求本身有问题」 */
+export class UserDataError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'UserDataError';
+    this.status = status;
+  }
+  /** 服务端不可达/未启动（迁移期据此降级到 localStorage） */
+  get offline(): boolean {
+    return this.status === 0;
+  }
+}
+
+async function req<T>(method: 'GET' | 'PUT' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
+  let r: Response;
+  try {
+    r = await fetch(`${BASE}${path}`, {
+      method,
+      ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    });
+  } catch (e) {
+    // 网络层失败（服务端未启动、被 CORS/代理拦）→ status=0，调用方据此降级
+    throw new UserDataError(String((e as Error)?.message ?? e), 0);
+  }
+  const text = await r.text();
+  let j: unknown = null;
+  if (text) {
+    try {
+      j = JSON.parse(text);
+    } catch {
+      j = text;
+    }
+  }
+  if (!r.ok) {
+    const msg = (j as { error?: string } | null)?.error ?? `HTTP ${r.status}`;
+    throw new UserDataError(String(msg), r.status);
+  }
+  return j as T;
+}
+
+const q = (o: Record<string, string | number | boolean | undefined>): string => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(o)) if (v !== undefined) p.set(k, String(v));
+  const s = p.toString();
+  return s ? `?${s}` : '';
+};
+
+// ---- 书架（ShelfBook，主键 bookUrl）----
+
+export function listBooks(): Promise<ShelfBook[]> {
+  return req<ShelfBook[]>('GET', '/books');
+}
+
+export function getBook(bookUrl: string): Promise<ShelfBook | null> {
+  return req<ShelfBook | null>('GET', `/books/one${q({ bookUrl })}`);
+}
+
+/** 单条新增/更新（书架「加入书架」「改进度」用） */
+export function putBook(book: Partial<ShelfBook>): Promise<unknown> {
+  return req('PUT', '/books', book);
+}
+
+/** 批量（**一次性搬迁**用：localStorage → 服务端） */
+export function putBooksBatch(books: Partial<ShelfBook>[]): Promise<{ count?: number }> {
+  return req<{ count?: number }>('POST', '/books/batch', { books });
+}
+
+export function deleteBook(bookUrl: string): Promise<unknown> {
+  return req('DELETE', `/books${q({ bookUrl })}`);
+}
+
+/** 只写阅读进度（高频小写，避免整条重写） */
+export function putProgress(bookUrl: string, patch: Record<string, unknown>): Promise<unknown> {
+  return req('PUT', '/books/progress', { bookUrl, ...patch });
+}
+
+// ---- 目录缓存（ShelfChapter）----
+
+export function listChapters(bookUrl: string): Promise<ShelfChapter[]> {
+  return req<ShelfChapter[]>('GET', `/chapters${q({ bookUrl })}`);
+}
+
+export function putChapters(bookUrl: string, chapters: Partial<ShelfChapter>[]): Promise<unknown> {
+  return req('PUT', '/chapters', { bookUrl, chapters });
+}
+
+// ---- 书签 / 高亮 ----
+
+export function listBookmarks(bookName?: string): Promise<Bookmark[]> {
+  return req<Bookmark[]>('GET', `/bookmarks${q({ bookName })}`);
+}
+
+export function putBookmark(b: Partial<Bookmark>): Promise<unknown> {
+  return req('PUT', '/bookmarks', b);
+}
+
+export function deleteBookmark(time: string | number): Promise<unknown> {
+  return req('DELETE', `/bookmarks${q({ time })}`);
+}
+
+export function listHighlights(bookUrl?: string): Promise<BookHighlight[]> {
+  return req<BookHighlight[]>('GET', `/highlights${q({ bookUrl })}`);
+}
+
+export function putHighlight(h: Partial<BookHighlight>): Promise<unknown> {
+  return req('PUT', '/highlights', h);
+}
+
+export function deleteHighlight(time: string | number): Promise<unknown> {
+  return req('DELETE', `/highlights${q({ time })}`);
+}
+
+// ---- 净化规则 / 分组 ----
+
+export function listReplaceRules(): Promise<ReplaceRule[]> {
+  return req<ReplaceRule[]>('GET', '/replace-rules');
+}
+
+export function putReplaceRule(r: Partial<ReplaceRule>): Promise<unknown> {
+  return req('PUT', '/replace-rules', r);
+}
+
+export function deleteReplaceRule(id: string): Promise<unknown> {
+  return req('DELETE', `/replace-rules${q({ id })}`);
+}
+
+export function listGroups(): Promise<BookGroup[]> {
+  return req<BookGroup[]>('GET', '/groups');
+}
+
+export function putGroup(g: Partial<BookGroup>): Promise<unknown> {
+  return req('PUT', '/groups', g);
+}
+
+export function deleteGroup(groupId: string): Promise<unknown> {
+  return req('DELETE', `/groups${q({ groupId })}`);
+}
+
+// ---- 阅读记录 / 时长 ----
+
+export function listReadRecords(aggregate?: boolean): Promise<ReadRecord[]> {
+  return req<ReadRecord[]>('GET', `/read-records${q({ aggregate: aggregate ? 1 : undefined })}`);
+}
+
+export function putReadTime(patch: Record<string, unknown>): Promise<unknown> {
+  return req('PUT', '/read-time', patch);
+}
+
+// ---- 偏好 / KV 缓存 ----
+
+export function getPrefs(): Promise<GlobalReaderPrefs> {
+  return req<GlobalReaderPrefs>('GET', '/prefs');
+}
+
+export function patchPrefs(patch: Record<string, unknown>): Promise<unknown> {
+  return req('PATCH', '/prefs', patch);
+}
+
+export function getCacheValue(prefix?: string): Promise<Record<string, string>> {
+  return req<Record<string, string>>('GET', `/cache${q({ prefix })}`);
+}
+
+export function putCacheValue(key: string, value: string | null, ttlMs?: number): Promise<unknown> {
+  return req('PUT', '/cache', { key, value, ttlMs });
+}
+
+/** 全量快照（导出/备份用；`includeChapters` 才带目录） */
+export function getSnapshot(includeChapters = false): Promise<Record<string, unknown>> {
+  return req<Record<string, unknown>>('GET', `/snapshot${q({ includeChapters: includeChapters ? 1 : undefined })}`);
+}
+
+/**
+ * 服务端用户数据是否可用（迁移期的**探针**，不做任何写入）。
+ *
+ * 为什么要它：迁移期前端需要决定「走服务端还是降级 localStorage」。
+ * 直接 try 一次真实读代替专门的探测请求即可（`/prefs` 最轻）。
+ */
+export async function userDataAvailable(): Promise<boolean> {
+  try {
+    await getPrefs();
+    return true;
+  } catch (e) {
+    return !(e instanceof UserDataError && e.offline);
+  }
+}
