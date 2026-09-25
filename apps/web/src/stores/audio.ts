@@ -18,6 +18,7 @@
  */
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
+import Hls from 'hls.js';
 import { runAction } from '../api';
 import { imgSrc } from '../utils/img';
 import { itemKey } from './reader';
@@ -41,10 +42,25 @@ type ProgMap = Record<string, ProgEntry>;
 const PROGRESS_KEY = 'yuedu-audio-progress';
 const VOLUME_KEY = 'yuedu-audio-volume';
 const RATE_KEY = 'yuedu-audio-rate';
+/** 浮窗位置（跨会话记忆） */
+const POS_KEY = 'yuedu-audio-pos';
+/** 置顶开关（跨会话记忆） */
+const ONTOP_KEY = 'yuedu-audio-ontop';
 /** 进度表最多保留多少本（超出按 updatedAt 淘汰，防止 localStorage 无限增长） */
 const PROG_MAX = 200;
 /** 进度落盘节流：`timeupdate` 每秒数次，不能每次都写 localStorage */
 const SAVE_THROTTLE_MS = 5000;
+/**
+ * 媒体直链缓存的有效期（毫秒）。
+ *
+ * ⚠️ **为什么要 TTL**（用户报 `no supported source` 的头号嫌疑）：
+ * 这类直链**普遍带时效签名**。实测 🔊Hi歌曲音乐网 同一首歌两次解析出的地址不同：
+ *   `…/dbf9fdf227915b14a77504cfa8dfafeb/6ab63191/resource/…/xxx.mp3`
+ *   `…/5f1bfb50acd5f7a649ea40aef33b1183/6ab6321d/resource/…/xxx.mp3`
+ * 路径里那两段就是**签名与过期时间**。缓存住一个过期签名，播放器只会得到 403/HTML，
+ * 报出来就是「不支持该媒体源」。所以缓存必须**过期 + 失败即失效重解析**（见 `playAt` 的两轮）。
+ */
+const URL_TTL_MS = 5 * 60_000;
 
 /** 声音文件扩展名（正文段落里出现这种裸链时也认） */
 const AUDIO_EXT_RE = /^https?:\/\/[^\s"'<>]+\.(m3u8|mp3|m4a|aac|flac|wav|ogg|opus|webm|mp4)(\?|#|$)/i;
@@ -59,9 +75,37 @@ function readJson<T>(key: string, fallback: T): T {
 }
 
 export const useAudioStore = defineStore('audio', () => {
-  // ---- 全应用唯一媒体元素 ----
-  const el = new Audio();
+  /**
+   * ---- 全应用唯一媒体元素 ----
+   *
+   * ⚠️ **用 `<video>` 而不是 `new Audio()`**（2026-09-25 修，用户报「音乐播放失败 /
+   * `The element has no supported sources`」时发现的类级问题）：
+   *  ① 两者都是 `HTMLMediaElement`，`<video>` 播**纯音频**文件（mp3/m4a）行为完全一致
+   *     —— 没有视频轨道就不渲染任何画面（且它本来就 `display:none`），
+   *     事件、`Media Session`、音量、倍速、`textTracks` 全部相同；
+   *  ② 但 **`<audio>` 放不了 HLS（`.m3u8`）** —— Chromium 没有原生 HLS，
+   *     要靠 hls.js，而 hls.js 的 `attachMedia()` 接受的是 `HTMLMediaElement`
+   *     （业界标准用法就是 `<video>`）。用 `<audio>` 遇到 m3u8 只会报
+   *     `no supported source`，**错误信息完全看不出是格式问题**。
+   *     语料实测：14 个音频源目前全返回 mp3/m4a，但「播放页返回 m3u8」是常见形态
+   *     （同一批语料里有 10 个源带 m3u8），不该留这个洞。
+   */
+  const el: HTMLVideoElement = document.createElement('video');
   el.preload = 'metadata';
+  el.playsInline = true;
+  /** m3u8 时挂载的 hls.js 实例（非 HLS 流 / 已停止时为 null） */
+  let hls: Hls | null = null;
+  /**
+   * **请求序号** —— 播放请求的并发闸门。
+   *
+   * 为什么必需（用户报的 `The play() request was interrupted by a new load request.`）：
+   * 一次 `playAt()` 要经历「解析地址（网络）→ 设 src → `await play()`」，耗时数百毫秒到数秒。
+   * 这期间用户**再点一次**（或目录点击与播放器自身的改道 watch 同时触发）就会并发进来，
+   * 后来的 `el.src = …` 会把前一个还在 pending 的 `play()` 打断 —— 浏览器抛 AbortError，
+   * UI 上就成了一条看不懂的「播放失败」。
+   * 有了序号：**只有最新一次请求能改元素状态与写错误**，被取代的静默退出（那不是失败）。
+   */
+  let reqSeq = 0;
   /**
    * 把媒体元素挂进文档（`display:none`）。
    *
@@ -99,6 +143,15 @@ export const useAudioStore = defineStore('audio', () => {
   /** 定时关闭到期时间戳（0 = 未设置）与剩余秒数（仅供显示） */
   const sleepEndAt = ref(0);
   const sleepLeft = ref(0);
+  /**
+   * 浮窗位置（视窗左上角坐标，单位 px）。`null` = 用默认位（右下角）。
+   * 放 store 而不是组件：组件会随路由卸载，位置却要跨路由保留。
+   */
+  const floatPos = ref<{ x: number; y: number } | null>(readJson<{ x: number; y: number } | null>(POS_KEY, null));
+  /** 贴边隐藏状态：拖到左/右边缘后自动半隐，鼠标移上去再展开 */
+  const edgeDock = ref<'left' | 'right' | null>(null);
+  /** 是否置顶（用户可切换；`false` 时降到普通层级，让阅读浮层盖住它） */
+  const onTop = ref(readJson<boolean>(ONTOP_KEY, true));
 
   const visible = computed(() => !!book.value && !closed.value);
   const cur = computed(() => tracks.value[index.value] ?? null);
@@ -142,68 +195,244 @@ export const useAudioStore = defineStore('audio', () => {
   }
 
   // ---- 媒体地址解析（按章节 payload 调引擎 content）----
-  /** 同一章节重复点播不再打网络（换书时清空） */
-  let urlCache = new Map<string, string>();
-  async function resolveUrl(sid: string, ch: AudioChapter): Promise<string> {
+  /**
+   * 一次解析的产物：**已过代理**的候选地址（按序尝试）+ 格式 + 防盗链头。
+   *
+   * 为什么是「候选列表」而不是单个地址：引擎按可信度排序，但排序是**启发式**
+   * （标签 → 播放器变量 → 规则字面量 → 裸扩展名 URL），真实播放页上常常同时有
+   * 广告位/预告/多线路，**必然有取错的时候**。判定「真放不出来」只有前端能做。
+   */
+  interface Resolved {
+    urls: string[];
+    format: string;
+    headers?: Record<string, string>;
+  }
+  /** 缓存：值带时间戳（见 `URL_TTL_MS` 的注释） */
+  let urlCache = new Map<string, { at: number; v: Resolved }>();
+
+  /** 章节 payload → 代理后的绝对地址 */
+  function toProxy(u: string, sid: string, headers: Record<string, string> | undefined, format: string): string {
+    /**
+     * **m3u8 一律走代理**（2026-09-25 实测修正）。
+     *
+     * 先前这里写的是「m3u8 不套代理，避免相对分片地址被解析错」。那条顾虑本身成立
+     * （hls.js 相对**列表自身 URL** 解析分片），但结论错了 —— 实测在**页内 fetch**
+     * （受同源策略约束的真实环境）：
+     *   · m3u8 播放列表**直连被 CORS 拦掉**（`Failed to fetch`）；
+     *   · 分片与 AES 密钥直连是 200。
+     * 即：播放列表**没有**别的选择，必须过服务端；而「相对地址」的问题由**服务端**
+     * 在回传前补成绝对解决（`rewriteHlsPlaylist`），不在前端绕。
+     */
+    const isHls = format === 'm3u8';
+    return imgSrc(u, {
+      sourceId: sid,
+      ...(headers?.['Referer'] ? { referer: headers['Referer'] } : {}),
+    });
+  }
+
+  /**
+   * 解析一个章节的媒体地址（带缓存）。
+   * @param fresh 跳过缓存（播放失败后的第二轮：**换掉过期签名**）
+   */
+  async function resolveUrls(sid: string, ch: AudioChapter, opts: { fresh?: boolean } = {}): Promise<Resolved> {
     const p = (ch.payload ?? {}) as Record<string, unknown>;
     const ck = `${sid}\u0000${String(p.chapterUrl ?? JSON.stringify(p))}`;
     const hit = urlCache.get(ck);
-    if (hit) return hit;
+    if (hit && !opts.fresh && Date.now() - hit.at < URL_TTL_MS) return hit.v;
     const r = (await runAction(sid, 'content', { id: JSON.stringify(p) })) as
-      | { media?: { url?: string; headers?: Record<string, string> }; paragraphs?: string[] }
+      | {
+          media?: { url?: string; headers?: Record<string, string>; format?: string; alternatives?: string[] };
+          paragraphs?: string[];
+        }
       | null;
-    let u = r?.media?.url ?? '';
+    const media = r?.media;
+    const format = String(media?.format ?? '');
+    const raw: string[] = [];
+    if (media?.url) raw.push(media.url);
+    // 引擎下发的备选（本次新增）—— 主地址失败后按序试
+    for (const a of media?.alternatives ?? []) if (a) raw.push(a);
     // 兜底：媒体直链落在正文段落里（引擎 collectMediaCandidates 已尽量归到 media，
     // 这里再兜一层，避免「media 空但 paragraphs 第一段就是 mp3 地址」被漏掉）
-    if (!u) {
-      u = (r?.paragraphs ?? []).map((x) => String(x)).find((x) => AUDIO_EXT_RE.test(x)) ?? '';
+    if (!raw.length) {
+      const fromPara = (r?.paragraphs ?? [])
+        .map((x) => String(x))
+        .filter((x) => AUDIO_EXT_RE.test(x));
+      raw.push(...fromPara);
     }
-    if (!u) return '';
-    const proxied = imgSrc(u, {
-      sourceId: sid,
-      ...(r?.media?.headers?.['Referer'] ? { referer: r.media.headers['Referer'] } : {}),
-    });
-    urlCache.set(ck, proxied);
-    return proxied;
+    const urls = [...new Set(raw.map((u) => toProxy(u, sid, media?.headers, format)))].filter(Boolean);
+    const v: Resolved = { urls, format, ...(media?.headers ? { headers: media.headers } : {}) };
+    // 空结果也缓存：避免「同一个坏章节被反复解析」（TTL 到期后自然重试）
+    urlCache.set(ck, { at: Date.now(), v });
+    return v;
+  }
+
+  /** 让某个章节的缓存立即失效（播放失败后调用） */
+  function invalidate(sid: string, ch: AudioChapter): void {
+    const p = (ch.payload ?? {}) as Record<string, unknown>;
+    urlCache.delete(`${sid}\u0000${String(p.chapterUrl ?? JSON.stringify(p))}`);
+  }
+
+  // ---- 媒体元素装载 ----
+  /** 断开当前媒体源（销毁 hls、清 src 并 `load()` 释放解码器与网络请求） */
+  function detach(): void {
+    if (hls) {
+      try {
+        hls.destroy();
+      } catch {
+        /* 销毁失败不影响后续装载 */
+      }
+      hls = null;
+    }
+    try {
+      el.pause();
+      el.removeAttribute('src');
+      // `load()` 在无 src 时会把元素重置为 EMPTY：**这是让浏览器释放缓冲与
+      // 系统媒体通知的唯一可靠方式**（只 pause 会留下「驻留」）
+      el.load();
+    } catch {
+      /* 极端时序下忽略 */
+    }
+  }
+
+  /** 媒体错误码 → 人话（浏览器原生 message 是英文且与中文 UI 风格不符） */
+  function explainMediaError(err: unknown): string {
+    const code = el.error?.code;
+    if (code === 1) return '播放被中断（已加载新的地址）';
+    if (code === 2) return '网络错误：直链已失效或无法连接';
+    if (code === 3) return '解码失败：媒体文件可能已损坏';
+    if (code === 4) return '该地址无法播放（格式不支持，或直链已失效/防盗链拦截）';
+    const msg = String(err instanceof Error ? err.message : err);
+    if (/NotAllowedError/i.test(msg)) return '浏览器拦截了自动播放：请点一下播放按钮';
+    if (/AbortError|interrupted by a new load/i.test(msg)) return '播放被新的加载请求中断';
+    if (/no supported source|NotSupportedError/i.test(msg)) return '该地址无法播放（格式不支持，或直链已失效）';
+    return msg.slice(0, 100) || '播放失败';
+  }
+
+  /**
+   * 装载一个地址并开始播放（**会先 detach 旧源**）。
+   *
+   * 先 `detach()` 再设新地址，是消除 `The play() request was interrupted by a
+   * new load request` 的关键：旧源的 pending `play()` 被显式结束，而不是被新 src 撞掉。
+   */
+  async function loadAndPlay(
+    u: string,
+    format: string,
+    startAt: number,
+    opt: { sid: string; headers?: Record<string, string> },
+  ): Promise<void> {
+    detach();
+    const isHls = format === 'm3u8' || /\.m3u8(\?|#|$)/i.test(u);
+    if (isHls) {
+      if (!Hls.isSupported()) throw new Error('当前浏览器不支持 HLS(m3u8) 播放');
+      // 源声明了防盗链头时，子请求（分片/密钥）也必须过代理 —— 浏览器设不了 Referer。
+      // 未声明时**不代理**：分片数量多、体积大，能直连就直连（与 MediaPlayer 同一判断）。
+      const inst = new Hls(
+        opt.headers?.['Referer']
+          ? {
+              xhrSetup: (xhr, url) => {
+                if (!/^https?:\/\//i.test(url)) return;
+                xhr.open('GET', imgSrc(url, { sourceId: opt.sid, referer: opt.headers?.['Referer'] ?? '' }), true);
+              },
+            }
+          : {},
+      );
+      hls = inst;
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const done = (): void => {
+          settled = true;
+          inst.off(Hls.Events.ERROR, onErr);
+          inst.off(Hls.Events.MANIFEST_PARSED, onOk);
+        };
+        const onErr = (_e: unknown, data: { fatal?: boolean; type?: string; details?: string }): void => {
+          if (!data?.fatal || settled) return;
+          done();
+          reject(new Error(`HLS ${String(data.type)}/${String(data.details)}`));
+        };
+        const onOk = (): void => {
+          if (settled) return;
+          done();
+          resolve();
+        };
+        inst.on(Hls.Events.ERROR, onErr);
+        inst.on(Hls.Events.MANIFEST_PARSED, onOk);
+        inst.loadSource(u);
+        inst.attachMedia(el);
+      });
+    } else {
+      el.src = u;
+    }
+    el.playbackRate = rate.value;
+    el.volume = volume.value;
+    if (startAt > 0) {
+      const onMeta = (): void => {
+        el.removeEventListener('loadedmetadata', onMeta);
+        try {
+          el.currentTime = startAt;
+        } catch {
+          /* seek 越界（续播点超过新文件时长）→ 从头播 */
+        }
+      };
+      el.addEventListener('loadedmetadata', onMeta);
+    }
+    // 源不支持时 Chromium 会以 NotSupportedError 拒绝 play() ⇒ 被上层捕获、试下一个候选
+    await el.play();
   }
 
   // ---- 播放控制 ----
+  /**
+   * 播放第 i 章。
+   *
+   * 三层稳健性（都对应用户实测到的一条错误）：
+   *  ① **请求序号**：并发调用只有最后一次生效 ⇒ 消除
+   *     `The play() request was interrupted by a new load request`；
+   *  ② **候选逐个尝试**：引擎给的 `url` + `alternatives` 依次试 ⇒ 缓解
+   *     `no supported source`（排序启发式挑错时仍有救）；
+   *  ③ **失败后重解析一轮**：直链普遍带时效签名（见 `URL_TTL_MS`），
+   *     第一轮全挂就丢掉缓存、重新问引擎要地址再试一遍 ⇒ 缓解「放了一会儿就放不了」。
+   */
   async function playAt(i: number, startAt = 0): Promise<void> {
     const b = book.value;
     const t = tracks.value[i];
     if (!b || !t) return;
+    const my = ++reqSeq;
     index.value = i;
     loading.value = true;
     err.value = '';
     ensureMounted();
+    let lastErr: unknown = null;
     try {
-      const u = await resolveUrl(b.sourceId, t);
-      if (!u) throw new Error('未取到媒体地址');
-      mediaUrl.value = u;
-      // 换 src 会触发 load；先用一次性 loadedmetadata 钩子恢复播放位置
-      if (startAt > 0) {
-        const onMeta = (): void => {
-          el.removeEventListener('loadedmetadata', onMeta);
+      for (let round = 0; round < 2; round += 1) {
+        const r = await resolveUrls(b.sourceId, t, { fresh: round > 0 });
+        if (my !== reqSeq) return; // 已被更新的播放请求取代 —— 这不是失败
+        if (!r.urls.length) {
+          lastErr = new Error('未取到媒体地址（源未返回 media，正文里也没有媒体直链）');
+          continue; // 第二轮换个解析结果再试
+        }
+        for (const u of r.urls) {
+          if (my !== reqSeq) return;
           try {
-            el.currentTime = startAt;
-          } catch {
-            /* seek 越界（续播点超过新文件时长）→ 从头播 */
+            await loadAndPlay(u, r.format, startAt, { sid: b.sourceId, ...(r.headers ? { headers: r.headers } : {}) });
+            if (my !== reqSeq) return;
+            mediaUrl.value = u;
+            syncMediaSession();
+            persist(true);
+            return; // 成功
+          } catch (e) {
+            if (my !== reqSeq) return; // 被新的请求打断：交由新请求汇报
+            lastErr = e;
+            // 单条候选失败不应打断整轮：用户看到的是「最终有没有播起来」
           }
-        };
-        el.addEventListener('loadedmetadata', onMeta);
+        }
+        // 本轮候选全败 ⇒ 下一轮强制重解析（换掉可能过期的签名）
+        invalidate(b.sourceId, t);
       }
-      el.src = u;
-      el.playbackRate = rate.value;
-      el.volume = volume.value;
-      await el.play();
-      syncMediaSession();
-      persist(true);
+      throw lastErr ?? new Error('媒体加载失败');
     } catch (e) {
       playing.value = false;
-      const msg = String(e instanceof Error ? e.message : e);
-      err.value = /NotAllowedError/i.test(msg) ? '浏览器拦截了自动播放：请点一下播放按钮' : '播放失败：' + msg.slice(0, 80);
+      err.value = '播放失败：' + explainMediaError(e);
     } finally {
-      loading.value = false;
+      if (my === reqSeq) loading.value = false;
     }
   }
 
@@ -227,7 +456,7 @@ export const useAudioStore = defineStore('audio', () => {
     const key = itemKey(opts.sourceId, opts.payload);
     const isNewBook = book.value?.key !== key;
     if (isNewBook) {
-      urlCache = new Map();
+      urlCache.clear();
       listOpen.value = false;
     }
     book.value = {
@@ -275,8 +504,10 @@ export const useAudioStore = defineStore('audio', () => {
       void playAt(0);
       return;
     }
-    void el.play().catch((e: unknown) => {
-      err.value = '播放失败：' + String(e instanceof Error ? e.message : e).slice(0, 80);
+    // ⚠️ 这里**不设错误**：`playAt` 正在装载新地址时，元素上的 `play()` 必然被打断
+    // （AbortError）—— 那是正常时序，不是「播放失败」。真正的错误由 `playAt` 汇报。
+    void el.play().catch(() => {
+      /* 交给 playAt / 元素 error 事件留痕 */
     });
   }
   function pause(): void {
@@ -412,22 +643,74 @@ export const useAudioStore = defineStore('audio', () => {
   });
   el.addEventListener('error', () => {
     if (!mediaUrl.value) return; // 清空 src 时的伪 error
+    // 只标状态，**不改 `err` 文案**：`playAt` 正在按候选/重解析兜底，
+    // 这里抢先写一条英文原话会把「正在自愈」显示成「失败」（且提示无法解释原因）。
     playing.value = false;
-    err.value = '媒体加载失败（防盗链或地址已失效）';
   });
 
-  /** 关闭浮窗：停止播放但**保留进度**（下次进同一本书可续播） */
-  function close(): void {
-    el.pause();
-    persist(true);
-    closed.value = true;
-    listOpen.value = false;
+  // ---- 浮窗位置 / 层级（用户要求：视窗内拖动、记忆位置、置顶、贴边隐藏）----
+  /** 记住浮窗位置（视窗左上角坐标；调用方负责已做边界收敛） */
+  function setFloatPos(p: { x: number; y: number } | null): void {
+    floatPos.value = p;
     try {
-      navigator.mediaSession?.setActionHandler('play', null);
-      navigator.mediaSession?.setActionHandler('pause', null);
-      navigator.mediaSession?.setActionHandler('previoustrack', null);
-      navigator.mediaSession?.setActionHandler('nexttrack', null);
-      navigator.mediaSession?.setActionHandler('seekto', null);
+      if (p) localStorage.setItem(POS_KEY, JSON.stringify(p));
+      else localStorage.removeItem(POS_KEY);
+    } catch {
+      /* 配额满：位置丢失不影响播放 */
+    }
+  }
+  /** 设置贴边状态（`null` = 不吸附） */
+  function setEdgeDock(e: 'left' | 'right' | null): void {
+    edgeDock.value = e;
+  }
+  /** 切换置顶 */
+  function setOnTop(v: boolean): void {
+    onTop.value = v;
+    try {
+      localStorage.setItem(ONTOP_KEY, JSON.stringify(v));
+    } catch {
+      /* 同上 */
+    }
+  }
+
+  /**
+   * 关闭浮窗 = **完全退出**（用户 2026-09-25：「点击关闭仍有驻留？点击关闭应完全退出」）。
+   *
+   * 旧实现只 `pause()` + `closed = true`，于是留下三处驻留：
+   *  ① 元素仍持有 src 与已缓冲数据 ⇒ 浏览器标签页/任务栏继续显示「正在播放」并占内存；
+   *  ② `Media Session` 的元数据与动作处理器还在 ⇒ 系统媒体面板仍显示这首歌；
+   *  ③ store 里 `book/tracks` 还在 ⇒ 界面上「关不掉」的观感。
+   * 现在：先落进度（**续播点不丢**，下次进同一本书照旧接着听）→ 再彻底断源、清状态。
+   */
+  function close(): void {
+    persist(true);
+    reqSeq += 1; // 让在途的解析/装载请求失效，避免它把关闭后的状态又写回来
+    detach(); // 销毁 hls + 清 src + load() 释放缓冲
+    playing.value = false;
+    loading.value = false;
+    mediaUrl.value = '';
+    err.value = '';
+    position.value = 0;
+    duration.value = 0;
+    index.value = -1;
+    tracks.value = [];
+    book.value = null;
+    closed.value = false;
+    minimized.value = false;
+    listOpen.value = false;
+    setSleep(0);
+    try {
+      const ms = navigator.mediaSession;
+      if (ms) {
+        ms.metadata = null;
+        ms.setActionHandler('play', null);
+        ms.setActionHandler('pause', null);
+        ms.setActionHandler('previoustrack', null);
+        ms.setActionHandler('nexttrack', null);
+        ms.setActionHandler('seekto', null);
+        ms.setActionHandler('seekbackward', null);
+        ms.setActionHandler('seekforward', null);
+      }
     } catch {
       /* 忽略 */
     }
@@ -437,11 +720,13 @@ export const useAudioStore = defineStore('audio', () => {
     // 状态
     book, tracks, index, playing, position, duration, mediaUrl, loading, err,
     minimized, closed, listOpen, volume, rate, sleepEndAt, sleepLeft,
+    floatPos, edgeDock, onTop,
     // 派生
     visible, cur, hasPrev, hasNext, progressPct,
     // 动作
     playBook, playAt, play, pause, toggle, next, prev, seek, setVolume, setRate,
     setSleep, close, progressOf, persist, syncMediaSession,
+    setFloatPos, setEdgeDock, setOnTop,
     /** 暴露媒体元素（组件/调试用；正常通过上面动作操作） */
     element: el,
   };

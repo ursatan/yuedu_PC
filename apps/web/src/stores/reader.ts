@@ -261,8 +261,19 @@ export const useReaderStore = defineStore('reader', () => {
       };
       // 引擎的 ContentRule.title 会修正章节名（有些站点标题只能在正文页取到）
       chapter.value = { title: r.title ?? ch.title, paragraphs: r.paragraphs ?? [], subContent: r.subContent, imageStyle: r.imageStyle, imageDecode: r.imageDecode, media: r.media };
-      if (!r.paragraphs?.length) detailErr.value = '正文为空';
-      else saveProgress(ch);
+      /**
+       * 「正文为空」只在**真的什么都没有**时报。
+       *
+       * ⚠️ 媒体类章节（视频/m3u8/文件）`paragraphs` **本来就是空的** —— 内容在 `media` 里。
+       * 旧判断只看 paragraphs ⇒ 播放器上方永远挂一条「正文为空」，
+       * 看着像出错（用户实测 🎬🔞麻豆传媒AI 打开后就是这个观感）。
+       */
+      if (!r.paragraphs?.length && !r.media?.url) {
+        detailErr.value = '正文为空';
+      } else {
+        detailErr.value = '';
+        saveProgress(ch);
+      }
     } catch (e) {
       detailErr.value = '正文加载失败：' + String(e instanceof Error ? e.message : e);
     } finally {

@@ -10,11 +10,100 @@
  *   · 迷你条（`minimized`）：一行胶囊（封面 + 曲名 + 播放/暂停 + 展开 + 关闭）
  *   · 展开卡：封面/曲名/进度条/上一首下一首/音量/倍速/定时关闭/播放列表
  */
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useAudioStore } from '../stores/audio';
 import { imgSrc } from '../utils/img';
 
 const a = useAudioStore();
+
+/* ---- 浮窗拖动 / 位置记忆 / 贴边隐藏 ----
+ *
+ * 设计取舍：
+ *  · **位置状态放 store**（`floatPos`），因为组件会随路由卸载 —— 放组件里切页就丢；
+ *  · **拖动过程只写本地 `live`**，松手才落 localStorage：`pointermove` 每秒几十次，
+ *    每次都写盘既卡又无意义；
+ *  · **拖动面 = 整块浮窗**，但排除 `button/input/select`（否则点按钮会变成拖拽）。
+ *    比单独做一条「拖拽条」更好用 —— 迷你条那么矮，专门留条会挤掉信息。
+ *  · **贴边判定用「元素边缘离视窗边缘 ≤ EDGE_SNAP px」**，命中后吸附到边界并半隐，
+ *    鼠标移上去自动展开（CSS `:hover`）。
+ */
+const EDGE_SNAP = 24;
+const wrapEl = ref<HTMLElement | null>(null);
+/** 拖动中的实时位置（松手后清空、以 store 的持久值接管） */
+const live = ref<{ x: number; y: number } | null>(null);
+const dragging = ref(false);
+let startX = 0;
+let startY = 0;
+let originX = 0;
+let originY = 0;
+
+/** 浮窗定位样式：无记忆位置时返回 null，交给 CSS 的右下角默认位 */
+const posStyle = computed<Record<string, string> | null>(() => {
+  const p = live.value ?? a.floatPos;
+  if (!p) return null;
+  return { left: `${p.x}px`, top: `${p.y}px`, right: 'auto', bottom: 'auto' };
+});
+/** 置顶开关：`false` 时降到阅读浮层（z-index 1000）之下 */
+const layerStyle = computed(() => ({ zIndex: a.onTop ? 1200 : 500 }));
+
+function dragStart(e: PointerEvent): void {
+  const t = e.target as HTMLElement | null;
+  // 面板/按钮/输入控件上按下时**不拖动**（否则控件点不动）
+  if (t?.closest('button, input, select, a')) return;
+  const el = wrapEl.value;
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  dragging.value = true;
+  a.setEdgeDock(null); // 一旦开始拖就退出贴边态，否则会「拖着半隐的窗」
+  startX = e.clientX;
+  startY = e.clientY;
+  originX = r.left;
+  originY = r.top;
+  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  e.preventDefault();
+}
+function dragMove(e: PointerEvent): void {
+  if (!dragging.value) return;
+  const el = wrapEl.value;
+  if (!el) return;
+  // 边界收敛：整个浮窗必须留在视窗内（否则拖出屏幕就再也抓不回来）
+  const maxX = Math.max(0, window.innerWidth - el.offsetWidth);
+  const maxY = Math.max(0, window.innerHeight - el.offsetHeight);
+  live.value = {
+    x: Math.min(Math.max(0, originX + e.clientX - startX), maxX),
+    y: Math.min(Math.max(0, originY + e.clientY - startY), maxY),
+  };
+}
+function dragEnd(): void {
+  if (!dragging.value) return;
+  dragging.value = false;
+  const el = wrapEl.value;
+  const p = live.value;
+  live.value = null;
+  if (!el || !p) return;
+  const w = el.offsetWidth;
+  const rightGap = window.innerWidth - (p.x + w);
+  if (p.x <= EDGE_SNAP) {
+    a.setFloatPos({ x: 0, y: p.y });
+    a.setEdgeDock('left');
+  } else if (rightGap <= EDGE_SNAP) {
+    a.setFloatPos({ x: Math.max(0, window.innerWidth - w), y: p.y });
+    a.setEdgeDock('right');
+  } else {
+    a.setFloatPos(p);
+  }
+}
+/** 视窗尺寸变化：把记忆位置重新收敛回可见区域（浏览器窗口缩小后可能已在屏外） */
+function clampToViewport(): void {
+  const p = a.floatPos;
+  const el = wrapEl.value;
+  if (!p || !el) return;
+  const maxX = Math.max(0, window.innerWidth - el.offsetWidth);
+  const maxY = Math.max(0, window.innerHeight - el.offsetHeight);
+  const nx = Math.min(p.x, maxX);
+  const ny = Math.min(p.y, maxY);
+  if (nx !== p.x || ny !== p.y) a.setFloatPos({ x: nx, y: ny });
+}
 
 /** 拖动进度条时的本地值（避免每个 input 事件都真 seek，那会卡顿） */
 const dragPos = ref<number | null>(null);
@@ -61,10 +150,31 @@ function onSleep(e: Event): void {
 function onRate(e: Event): void {
   a.setRate(Number((e.target as HTMLSelectElement).value));
 }
+
+onMounted(() => window.addEventListener('resize', clampToViewport));
+onBeforeUnmount(() => window.removeEventListener('resize', clampToViewport));
+// 浮窗重新出现时（换书/重新打开）也要收敛一次：上一轮可能是窄窗拖到右边的位置
+watch(() => a.visible, (v) => { if (v) requestAnimationFrame(clampToViewport); });
 </script>
 
 <template>
-  <div v-if="a.visible" class="ap-wrap" :class="{ mini: a.minimized }">
+  <div
+    v-if="a.visible"
+    ref="wrapEl"
+    class="ap-wrap"
+    :class="{
+      mini: a.minimized,
+      dragging,
+      'dock-left': a.edgeDock === 'left',
+      'dock-right': a.edgeDock === 'right',
+    }"
+    :style="{ ...posStyle, ...layerStyle }"
+    title="拖动可移动位置；拖到左右边缘会自动贴边隐藏"
+    @pointerdown="dragStart"
+    @pointermove="dragMove"
+    @pointerup="dragEnd"
+    @pointercancel="dragEnd"
+  >
     <!-- 迷你条 -->
     <div v-if="a.minimized" class="ap-mini">
       <img v-if="a.book?.cover" class="ap-mini-cover" :src="imgSrc(a.book.cover, { sourceId: a.book.sourceId, cover: true })" alt="" />
@@ -74,15 +184,18 @@ function onRate(e: Event): void {
       </div>
       <button class="ap-btn" :title="a.playing ? '暂停' : '播放'" @click="a.toggle()">{{ a.playing ? '⏸' : '▶' }}</button>
       <button class="ap-btn" title="展开" @click="a.minimized = false">⤢</button>
-      <button class="ap-btn" title="关闭（保留进度）" @click="a.close()">✕</button>
+      <button class="ap-btn" :class="{ on: a.onTop }" :title="a.onTop ? '取消置顶' : '置顶显示'" @click="a.setOnTop(!a.onTop)">📌</button>
+      <button class="ap-btn" title="关闭（停止播放并退出）" @click="a.close()">✕</button>
     </div>
 
     <!-- 展开卡 -->
     <div v-else class="ap-card">
       <div class="ap-head">
+        <span class="hd-grip" title="按住拖动">⠿</span>
         <div class="hd-t" :title="a.book?.title">{{ a.book?.title }}</div>
+        <button class="ap-btn" :class="{ on: a.onTop }" :title="a.onTop ? '取消置顶' : '置顶显示'" @click="a.setOnTop(!a.onTop)">📌</button>
         <button class="ap-btn" title="收起" @click="a.minimized = true">⤡</button>
-        <button class="ap-btn" title="关闭（保留进度）" @click="a.close()">✕</button>
+        <button class="ap-btn" title="关闭（停止播放并退出）" @click="a.close()">✕</button>
       </div>
 
       <div class="ap-main">
@@ -151,7 +264,21 @@ function onRate(e: Event): void {
 </template>
 
 <style scoped>
-.ap-wrap { position: fixed; right: 18px; bottom: 18px; z-index: 900; }
+.ap-wrap {
+  position: fixed; right: 18px; bottom: 18px;
+  /* z-index 由内联样式控制（`a.onTop`：置顶 1200 / 普通 500）——
+   * ⚠️ 原来的固定 900 **低于阅读浮层的 1000**，所以「浮窗被详情页盖住」是必然的。 */
+  transition: transform 0.18s ease;
+  touch-action: none;
+}
+.ap-wrap.dragging { cursor: grabbing; user-select: none; }
+.ap-wrap.dragging .ap-btn { cursor: grabbing; }
+/* 贴边隐藏：只留 16px 在视窗内，鼠标移上去自动滑出 */
+.ap-wrap.dock-left { transform: translateX(calc(-100% + 16px)); }
+.ap-wrap.dock-right { transform: translateX(calc(100% - 16px)); }
+.ap-wrap.dock-left:hover,
+.ap-wrap.dock-right:hover { transform: translateX(0); }
+.hd-grip { color: var(--faint); font-size: 13px; cursor: grab; flex: none; padding: 0 2px; user-select: none; }
 .ap-mini {
   display: flex; align-items: center; gap: 8px;
   background: var(--bg-1); border: 1px solid var(--border-strong);

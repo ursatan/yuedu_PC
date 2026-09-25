@@ -914,7 +914,14 @@ type ContentKind = 'text' | 'image' | 'media';
 const MEDIA_EXT_RE = /\.(m3u8|mp4|m4v|webm|flv|mkv|ts|mp3|m4a|aac|flac|wav|ogg)(\?|#|$)/i;
 
 /** `url,{options}` → media（options 里的 headers 透传给播放器，防盗链用） */
-function toMedia(u0: string, base: string): UnifiedContent['media'] {
+/**
+ * 拆一个媒体候选串 → `{ url, headers }`。
+ *
+ * 形态来自 Legado：`url` 或 `url,{"headers":{…}}`（`,{` 之后是 JSON 选项）。
+ * 抽成函数是为了**主候选与备选走同一套解析** —— 备选同样可能带 `,{…}` 选项，
+ * 只给主候选解析会得到一个「看起来能播、实际缺防盗链头」的地址。
+ */
+function parseMediaCandidate(u0: string): { url: string; headers?: Record<string, string> } {
   const comma = u0.indexOf(',{');
   const url = comma >= 0 ? u0.slice(0, comma) : u0;
   let headers: Record<string, string> | undefined;
@@ -927,8 +934,41 @@ function toMedia(u0: string, base: string): UnifiedContent['media'] {
       /* 选项解析失败忽略 */
     }
   }
-  const abs = url ? (/^https?:\/\//i.test(url) ? url : resolveUrl(base, url) ?? url) : '';
-  return abs ? { url: abs, headers, format: inferPlayFormat(abs) } : undefined;
+  return { url: url.trim(), headers };
+}
+
+/** 候选串 → 绝对地址（相对路径按 base 解析；空串返回空） */
+function absMediaUrl(u: string, base: string): string {
+  const s = u.trim();
+  if (!s) return '';
+  return /^https?:\/\//i.test(s) ? s : resolveUrl(base, s) ?? s;
+}
+
+/**
+ * 组装 `media`（主候选 + **全部备选**）。
+ *
+ * ⚠️ **备选必须下发**（2026-09-25 用户报「音乐播放失败 / no supported source」时补）：
+ * 此前只发 `cands[0]`。而候选排序是**启发式**（标签 → 播放器变量 → 规则字面量 →
+ * 裸扩展名 URL → 任意绝对 URL），真实播放页上常常同时有广告位/预告/多清晰度线路，
+ * 排序**必然有取错的时候**。判定「真的放不出来」只有前端能做（媒体元素的 error 事件），
+ * 所以服务端该做的是**把候选交出去**，而不是替前端挑一个。
+ */
+function toMedia(u0: string, base: string, alts: readonly string[] = []): UnifiedContent['media'] {
+  const first = parseMediaCandidate(u0);
+  const abs = absMediaUrl(first.url, base);
+  if (!abs) return undefined;
+  const extra: string[] = [];
+  for (const a of alts) {
+    const cand = absMediaUrl(parseMediaCandidate(a).url, base);
+    // 去重（含与主候选相同的情况）：重复候选只会让前端白试一次
+    if (cand && cand !== abs && !extra.includes(cand)) extra.push(cand);
+  }
+  return {
+    url: abs,
+    headers: first.headers,
+    format: inferPlayFormat(abs),
+    ...(extra.length ? { alternatives: extra } : {}),
+  };
 }
 
 /**
@@ -1003,7 +1043,8 @@ function extractFromRaw(raw: string, base: string, kind: ContentKind, literal?: 
     // 原来只认 `<audio|video|source src>` + 「第一个绝对 URL」，后者在真实播放页上
     // 通常命中 css/js/图片 CDN，必然取错（用户看到「未取到媒体地址」）。
     const cands = collectMediaCandidates(raw, literal);
-    return { paragraphs: [], media: toMedia(cands[0] ?? '', base) };
+    // 备选一并下发：排序是启发式的，哪条真能放只有前端知道（见 toMedia 注释）
+    return { paragraphs: [], media: toMedia(cands[0] ?? '', base, cands.slice(1)) };
   }
   // 阅读层清理：块级标签边界 → 换行，图片 → 占位，剥离其余标签。
   // ⚠️ **开标签也要算边界**（不只闭标签）：HTML 允许块级元素省略闭合标签，站点正文里
@@ -3360,6 +3401,8 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         url,
         format: inferPlayFormat(url),
         ...(content.media?.headers ? { headers: content.media.headers } : {}),
+        // content 阶段算出的备选原样透传（播放页同样存在「多条线路」的形态）
+        ...(content.media?.alternatives ? { alternatives: content.media.alternatives } : {}),
       };
       timer.end(out);
       return out;

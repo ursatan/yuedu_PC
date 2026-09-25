@@ -263,6 +263,17 @@ export interface UnifiedContent {
      * - `unknown` → 未知，前端按直链兜底
      */
     format?: 'm3u8' | 'mp4' | 'audio' | 'unknown';
+    /**
+     * **备选直链**（按可信度排序，`url` 之后的候选）。
+     *
+     * 为什么必须下发而不是只挑一个：同一个播放页上往往同时存在多个「看起来像直链」的地址
+     * （广告位、预告、清晰度线路），排序只能靠启发式，**必然有取错的时候**。
+     * 而前端是唯一能判定「真的放不出来」的一方（`<audio>`/`<video>` 的 error 事件）。
+     * 只给一个候选 ⇒ 取错就只能报「加载失败」，用户无从下手。
+     *
+     * 前端语义：**按序尝试**，`url` 失败后才用备选（成功即停）。
+     */
+    alternatives?: string[];
   };
 }
 
@@ -351,4 +362,6 @@ export interface UnifiedPlay {
   headers?: Record<string, string>;
   /** 播放类型，交给播放器决定怎么放 */
   format?: 'm3u8' | 'mp4' | 'audio' | 'unknown';
+  /** 备选直链（同 `UnifiedContent.media.alternatives`：前端按序尝试，成功即停） */
+  alternatives?: string[];
 }

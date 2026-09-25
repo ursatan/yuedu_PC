@@ -3,6 +3,8 @@ import { onBeforeUnmount, onMounted } from 'vue';
 import { useReaderStore, itemKey } from '../stores/reader';
 import { useAudioStore, type AudioChapter } from '../stores/audio';
 import RichIntro from './RichIntro.vue';
+// 通用媒体播放器（artplayer + hls.js）：m3u8 在 Chromium 里必须靠 hls.js 解封装
+import MediaPlayer from './MediaPlayer.vue';
 
 const r = useReaderStore();
 const audio = useAudioStore();
@@ -45,7 +47,26 @@ watch(
   },
 );
 // 媒体模式：音频/视频/文件类书源，章节即一个媒体直链
-const isMedia = computed(() => ['audio', 'video', 'file'].includes(r.detail?.kind ?? ''));
+/**
+ * ⚠️ **不能只看 `detail.kind`**（2026-09-25 修，用户报「🎬🔞麻豆传媒AI 点目录未唤起播放器」）。
+ *
+ * 该源 `bookSourceType=0`（文本）⇒ `detail.kind` 是普通书籍；**但 `content` 产出的却是
+ * m3u8 直链**（引擎已按「内容形态」把它归到 `media`，见 `extractFromRaw` 的媒体救援注释）。
+ * 旧判断只看 kind ⇒ 整块播放器**根本不渲染**，用户点完目录什么都看不到（连错误提示都没有）。
+ * 现在：`kind` 命中媒体类 **或** 本章真的带 `media.url` ⇒ 都进媒体分支 ——
+ * 与引擎那条「类型标记不可信，看内容形态」是同一个原则。
+ */
+const isMedia = computed(
+  () => ['audio', 'video', 'file'].includes(r.detail?.kind ?? '') || !!r.chapter?.media?.url,
+);
+/** 播放器报上来的错误（换章时清空，否则上一章的错误会挂在新章上） */
+const mediaErr = ref('');
+watch(
+  () => r.chapter,
+  () => {
+    mediaErr.value = '';
+  },
+);
 
 /* ---- 音频源（bookSourceType=1）：目录即播放列表，播放交给全局浮窗播放器 ----
  *
@@ -191,17 +212,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
               <span>🎧 音频由右下角「浮窗播放器」播放（关掉本浮层也不会中断）</span>
               <button class="btn mini primary" @click="onTocClick(r.chapter, r.chapterIdx)">▶ 在浮窗播放本章</button>
             </div>
-            <video
-              v-else-if="r.detail?.kind === 'video' && r.chapter.media?.url"
-              controls
-              :src="imgSrc(r.chapter.media.url, { sourceId: r.sourceId, referer: r.chapter.media.headers?.['Referer'] })"
-              style="width: 100%; max-height: 60vh"
-            ></video>
-            <a
+            <!-- 文件类：直接给下载/打开入口（浏览器不播 .zip/.txt 这类） -->
+            <template v-else-if="r.detail?.kind === 'file' && r.chapter.media?.url">
+              <a class="btn" :href="r.chapter.media.url" target="_blank" rel="noopener">下载 / 打开文件</a>
+            </template>
+            <!-- 视频 / m3u8 / 以及「文本源但正文是媒体直链」（麻豆传媒AI 这类）：统一交给通用播放器 -->
+            <MediaPlayer
               v-else-if="r.chapter.media?.url"
-              class="btn" :href="r.chapter.media.url" target="_blank" rel="noopener"
-            >下载 / 打开文件</a>
+              :src="r.chapter.media.url"
+              :alternatives="r.chapter.media.alternatives"
+              :format="r.chapter.media.format"
+              :source-id="r.sourceId"
+              :referer="r.chapter.media.headers?.['Referer']"
+              @error="mediaErr = $event"
+            />
             <p v-else class="err-text">未取到媒体地址</p>
+            <p v-if="mediaErr" class="err-text">{{ mediaErr }}</p>
             <details v-if="r.chapter.subContent" class="rd-sub">
               <summary>{{ r.detail?.kind === 'video' ? '弹幕' : '歌词 / 附加内容' }}</summary>
               <pre class="rd-sub-body">{{ r.chapter.subContent }}</pre>

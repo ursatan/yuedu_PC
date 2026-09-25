@@ -34,6 +34,7 @@ import { createLayeredRenderer } from './renderer';
 import { SourceOverlay } from './source-overlay';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
 import { resolveWebDist } from './web-dist';
+import { isHlsPlaylist, rewriteHlsPlaylist } from './hls';
 import type {
   EngineAction,
   UnifiedRequest,
@@ -1268,6 +1269,20 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
     if (!/^image\//i.test(type)) {
       const sniffed = sniffImageType(buf instanceof Buffer ? new Uint8Array(buf) : buf);
       if (sniffed) type = sniffed;
+    }
+    /**
+     * **HLS 播放列表重写**（见 `rewriteHlsPlaylist` 注释）。
+     *
+     * 位置要求：必须在「图片解密」之后、`content-type` 回传之前 —— 它只改文本不改字节语义，
+     * 而区段响应（206）是二进制切片，绝不能走这里。
+     */
+    if (!partial && isHlsPlaylist(type, raw)) {
+      try {
+        buf = Buffer.from(rewriteHlsPlaylist(buf.toString('utf8'), raw), 'utf8');
+      } catch {
+        /* 重写失败 → 回传原列表（相对地址能不能用取决于 hls.js，但至少不阻断） */
+      }
+      type = 'application/vnd.apple.mpegurl';
     }
     reply.header('content-type', type);
     reply.header('cache-control', 'public, max-age=3600');
