@@ -36,6 +36,13 @@ interface Plan {
   hasLoginScript?: boolean;
   loginInfoKeys?: string[];
   hasLoginInfo?: boolean;
+  /**
+   * 已保存登录信息里的**非敏感字段**（服务端原样回填 —— 用户 2026-09-25 决策：
+   * 「账号密码框用 `*` 代替，非敏感文本原样回填」）。
+   */
+  loginInfo?: Record<string, string>;
+  /** 有值但**不下发真值**的敏感字段键名（输入框改为 placeholder 提示「已保存，留空则不修改」） */
+  loginInfoMasked?: string[];
   loginHeaderKeys?: string[];
   hasCookie?: boolean;
   cookieCount?: number;
@@ -70,6 +77,8 @@ interface LoginResult {
 const plan = ref<Plan>({});
 const fields = ref<LoginField[]>([]);
 const info = ref<Record<string, string>>({});
+/** 服务端「有值但不下发真值」的敏感字段键（用于 placeholder 提示 + 「留空＝不修改」判定） */
+const savedSecretKeys = ref<Set<string>>(new Set());
 /** LoginUiV2：源脚本的会话状态（原样存、原样回传） */
 const uiState = ref('{}');
 /** LoginUiV2：字段级错误（key → 文案；key 不在表单里时按 toast） */
@@ -109,10 +118,15 @@ async function loadPlan(): Promise<void> {
     const r = (await (await fetch(`/api/sources/${props.sourceId}/login`)).json()) as Plan;
     plan.value = r;
     fields.value = r.uiFields ?? [];
-    // 表单默认值（Legado：`RowUi.default`；账号密码不回填——服务端不下发值）
+    // 表单默认值（Legado：`RowUi.default`）+ **服务端回填**（用户 2026-09-25 决策）：
+    //  · 非敏感字段（设备名/接口地址…）**原样回填真值**（`plan.loginInfo`）；
+    //  · 账号密码类**不下发真值**（`plan.loginInfoMasked` 只给键名）⇒ 输入框改用 placeholder
+    //    提示「已保存（•），留空则不修改」，提交时留空即**不覆盖**旧值。
     const init: Record<string, string> = {};
     for (const f of fields.value) if (f.default != null && f.default !== '') init[f.name] = f.default;
+    for (const [k, v] of Object.entries(r.loginInfo ?? {})) init[k] = v;
     info.value = init;
+    savedSecretKeys.value = new Set(r.loginInfoMasked ?? []);
     lastUrl.value = r.url ?? '';
     isV2.value = r.uiV2 === true;
     if (r.kind === 'none') msg.value = '该源未配置登录';
@@ -358,11 +372,15 @@ function fieldKey(f: LoginField): string {
   return String(f.key ?? f.name ?? '');
 }
 
-function currentFormValues(): Record<string, string> {
+function currentFormValues(opts: { skipUnchangedSecret?: boolean } = {}): Record<string, string> {
   const out: Record<string, string> = {};
   for (const f of fields.value) {
     const k = fieldKey(f);
     if (!k) continue;
+    // 「留空＝不修改」：服务端回填过（savedSecretKeys）的敏感字段，用户没输入就不发送 ——
+    // 否则发空串会把服务端已存的密码**覆盖成空**（`setSourceLoginInfo` 是合并语义，
+    // 但空串是合法值，会真的覆盖）。仅 v1 通道启用；v2 的值由源脚本自己解释，不改其语义。
+    if (opts.skipUnchangedSecret && savedSecretKeys.value.has(k) && !String(info.value[k] ?? '').trim()) continue;
     if (f.type === 'text' || f.type === 'password' || f.type === 'select') out[k] = info.value[k] ?? '';
     else if (f.type === 'toggle') out[k] = (info.value[k] ?? f.value ?? 'false') === 'true' ? 'true' : 'false';
   }
@@ -414,7 +432,7 @@ async function submit(): Promise<void> {
       return;
     }
     const body: Record<string, unknown> = {};
-    const payload = currentFormValues();
+    const payload = currentFormValues({ skipUnchangedSecret: true });
     if (Object.keys(payload).length) body['info'] = payload;
     await post(body);
   } finally {
@@ -564,7 +582,7 @@ defineExpose({ loadPlan });
               class="lg-input"
               :class="{ 'lg-input-err': !!fieldErrors[fieldKey(f)] }"
               :type="f.type === 'password' ? 'password' : 'text'"
-              :placeholder="f.hint || f.default || ''"
+              :placeholder="savedSecretKeys.has(fieldKey(f)) ? '已保存（•），留空则不修改' : f.hint || f.default || ''"
               v-model="info[fieldKey(f)]"
             />
           </div>

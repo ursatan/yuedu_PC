@@ -1330,6 +1330,26 @@ app.post<{ Params: { id: string }; Body: { cookie?: string } }>(
 // 源登录（Legado BaseSource.login）：
 //   GET  → 登录形态与当前状态（loginKind / needBrowser / 已存登录信息 / Cookie 条数）
 //   POST → 执行登录脚本（body.info 可一并保存账号密码）；服务端跑不了时返回 action='browser'
+/**
+ * 判断某个登录信息字段是否**敏感**（不下发真值，只在表单里显示「已保存」占位）。
+ *
+ * 覆盖范围按用户 2026-09-25 的原话：「**账号密码框**用 `*` 代替，非敏感文本原样回填」——
+ * 所以**账号类也在内**（它的 `type` 是 `text`，只看 type 会漏），另外把常见的凭据/token/密钥、
+ * 以及手机号/邮箱这类身份标识一并算进来。
+ *
+ * 为什么倾向「宁可多判」：误判成敏感的代价只是「用户少看到一次回填」，
+ * 而**漏判的代价是账号密码明文出现在浏览器内存与网络响应里**。两边不对称，所以偏保守。
+ *
+ * 判定顺序：先看 `uiFields` 的 `type === 'password'`，再按键名启发式
+ * （v1 的信息可能是用户手填的、或来自更早的版本，未必有字段定义）。
+ */
+function isSecretLoginField(name: string, type?: string): boolean {
+  if (type === 'password') return true;
+  return /密码|口令|账号|帐号|登录名|用户名|user(name)?|account|pass(word|wd)?|pwd|secret|token|credential|凭据|密钥|api[-_]?key|手机号|邮箱|email|phone/i.test(
+    name,
+  );
+}
+
 app.get<{ Params: { id: string } }>('/api/sources/:id/login', async (req, reply) => {
   const s = hub.sources.get(req.params.id);
   if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
@@ -1338,6 +1358,22 @@ app.get<{ Params: { id: string } }>('/api/sources/:id/login', async (req, reply)
   const cookie = hub.getSourceCookies(req.params.id);
   const loginInfo = await hub.loadSourceLoginInfo(req.params.id);
   const loginHeader = await hub.loadSourceLoginHeader(req.params.id);
+  /**
+   * 登录信息**回填策略**（用户 2026-09-25 决策：「账号密码框用 `*` 代替，非敏感文本原样回填」）。
+   *
+   * · 非敏感字段 → 放进 `loginInfo` **原样下发**（设备名/接口地址这类，不回填就没意义）；
+   * · 敏感字段 → 只把**键名**放进 `loginInfoMasked`，真值**永不出服务端** ——
+   *   前端据此在输入框显示「已保存（•），留空则不修改」占位（原设计「值不下发」的安全属性保留）。
+   *
+   * 敏感判定优先用 `uiFields` 的 `type === 'password'`，否则按键名启发式（见 `isSecretLoginField`）。
+   */
+  const fieldTypeOf = new Map((plan.fields ?? []).map((f) => [String(f.name), String(f.type)] as const));
+  const loginInfoPublic: Record<string, string> = {};
+  const loginInfoMaskedKeys: string[] = [];
+  for (const [k, v] of Object.entries(loginInfo)) {
+    if (isSecretLoginField(k, fieldTypeOf.get(k))) loginInfoMaskedKeys.push(k);
+    else loginInfoPublic[k] = v;
+  }
   return {
     id: req.params.id,
     kind: plan.kind,
@@ -1348,7 +1384,11 @@ app.get<{ Params: { id: string } }>('/api/sources/:id/login', async (req, reply)
     uiIsScript: plan.uiIsScript,
     /** 是否存在 `login()` 登录脚本：决定前端按钮文案（「保存并登录」 vs 仅「保存登录信息」） */
     hasLoginScript: Boolean(String(plan.js ?? '').trim()),
-    /** 已保存的登录信息键名（值不下发，避免泄露账号密码） */
+    /** 已保存登录信息里的**非敏感字段**（原样回填表单 —— 用户 2026-09-25 决策） */
+    loginInfo: loginInfoPublic,
+    /** 有值但**不下发真值**的敏感字段键名（前端输入框显示「已保存（•），留空则不修改」） */
+    loginInfoMasked: loginInfoMaskedKeys,
+    /** 已保存的登录信息键名（保留：前端「信息：账号/密码」这类只读展示在用） */
     loginInfoKeys: Object.keys(loginInfo),
     hasLoginInfo: Object.keys(loginInfo).length > 0,
     // LoginUiV2：前端看到它就知道「行要等 loginUi(state) 渲染出来」（不是空表单，也不要提示去写表单）
