@@ -226,11 +226,19 @@ export const useReaderStore = defineStore('reader', () => {
   /** 左栏只显示 `show` 的分组（Legado `BookGroup.show` + `BookGroupDao.flowShow`） */
   const groupsVisible = computed(() => groupsSorted.value.filter((g) => g.show));
 
+  /**
+   * 书架页**实际展示**的书（不含影视收藏）。
+   *
+   * 影视有自己的页面（`views/VideoLibView.vue`），但收藏条目和书共用 `shelf` 数组
+   * （`toggleShelf` 只按 `kind` 区分）。分组计数**必须用同一个池子**，否则会出现
+   * 「全部分组 2 本、未分组 3 本」这种自相矛盾的数字（实测过）。
+   */
+  const shelfPool = computed(() => shelf.value.filter((b) => b.kind !== 'video'));
   function groupBookCount(groupId: number): number {
-    return shelf.value.filter((b) => isInGroup(b.group, groupId)).length;
+    return shelfPool.value.filter((b) => isInGroup(b.group, groupId)).length;
   }
   const ungroupedCount = computed(
-    () => shelf.value.filter((b) => isUngrouped(b.group, groups.value)).length,
+    () => shelfPool.value.filter((b) => isUngrouped(b.group, groups.value)).length,
   );
 
   /** 新建分组（照 Legado `GroupViewModel.addGroup`：`order = maxOrder + 1` ⇒ 排在最后） */
