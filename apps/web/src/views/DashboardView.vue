@@ -34,8 +34,8 @@ function openBook(b: ShelfBook) {
   void reader.openShelfBook(b);
 }
 function openWatch(e: WatchEntry) {
+  // 影视详情改为**浮窗**（openDetail 内部即置 detailOpen=true），不再整页跳转
   vod.openDetail({ sourceId: e.sourceId, payload: e.payload, title: e.title, cover: e.cover });
-  void router.push('/v-detail');
 }
 function whenLabel(ts?: number): string {
   if (!ts) return '';

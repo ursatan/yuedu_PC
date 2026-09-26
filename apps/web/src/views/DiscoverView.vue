@@ -270,7 +270,6 @@ function posterClass(i: number): string {
 function openDetail(it: Record<string, unknown>) {
   if (String(it.kind) === 'video') {
     vod.openDetail({ sourceId: b.value.sourceId, payload: it.payload ?? {}, title: String(it.title ?? ''), cover: it.cover ? String(it.cover) : undefined });
-    void router.push('/v-detail');
     return;
   }
   reader.openDetail(b.value.sourceId, it);

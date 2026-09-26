@@ -2,12 +2,15 @@
 import { onBeforeUnmount, onMounted } from 'vue';
 import { useReaderStore, itemKey } from '../stores/reader';
 import { useAudioStore, type AudioChapter } from '../stores/audio';
+// 视频播放浮窗（Legado 视频类源的目录即播放列表 —— 用户要求「点目录项直接切播放页」）
+import { usePlayerStore } from '../stores/player';
 import RichIntro from './RichIntro.vue';
 // 通用媒体播放器（artplayer + hls.js）：m3u8 在 Chromium 里必须靠 hls.js 解封装
 import MediaPlayer from './MediaPlayer.vue';
 
 const r = useReaderStore();
 const audio = useAudioStore();
+const player = usePlayerStore();
 import { computed, ref, watch } from 'vue';
 
 // 图片/封面统一走服务端代理（防盗链 + 解密 + 动图透传）——见 utils/img.ts
@@ -61,10 +64,62 @@ const isMedia = computed(
 );
 /** 播放器报上来的错误（换章时清空，否则上一章的错误会挂在新章上） */
 const mediaErr = ref('');
+
+/**
+ * 是否「视频类」媒体（决定交给播放浮窗还是内嵌阅读）。
+ *
+ * 判据刻意宽松：只要有 `media.url`、不是文件类、且格式不是纯音频 ⇒ 当视频处理。
+ * 因为**源类型标记不可信**（`bookSourceType=0` 的文本源正文可能就是 m3u8，如麻豆），
+ * 而且 `format` 可能是 `unknown`（路径与 query 都没有扩展名）。
+ */
+function isVideoMedia(m?: { url?: string; format?: string } | null): boolean {
+  if (!m?.url) return false;
+  if (r.detail?.kind === 'file') return false; // 文件类给「下载/打开」入口，不进播放器
+  return m.format !== 'audio';
+}
+
+/**
+ * 用当前详情的**目录**打开视频播放浮窗（目录 ⇒ 播放列表）。
+ *
+ * 为什么视频不再内嵌在阅读页里（用户 2026-09-25 要求）：
+ * 视频要的是「选集切换 + 大画面 + 进度条」，内嵌在详情浮层的正文区里既小又别扭；
+ * 而音频那条路早就统一交给浮窗了（见下），现在把视频也统一过去 ——
+ * 于是「点目录项」在三类源里行为一致：音频 → 音频浮窗，视频 → 播放浮窗，文本/漫画 → 内嵌。
+ */
+function openPlayerAt(i: number): void {
+  const d = r.detail;
+  if (!d || !r.it0) return;
+  const chapters = d.chapters ?? [];
+  const items = chapters
+    .filter((c) => !c.isVolume) // 卷标题行没有正文/播放页，与阅读器「跳过卷」一致
+    .map((c) => ({ title: c.title, payload: c.payload }));
+  if (!items.length) return;
+  player.openSession({
+    mode: 'content',
+    sourceId: r.sourceId,
+    title: d.title ?? '',
+    ...(d.cover ? { cover: d.cover } : {}),
+    items,
+    index: readableIdxOf(chapters, Math.max(0, i)),
+    ...(r.it0.payload ? { vodPayload: r.it0.payload } : {}),
+  });
+}
+
 watch(
   () => r.chapter,
-  () => {
+  (ch) => {
     mediaErr.value = '';
+    if (!ch || !r.it0) return;
+    if (isAudio.value) return; // 音频由下面那条 watch 处理
+    /**
+     * **类型标记不可信**（与引擎同一条原则）：源声明是文本源、详情也是普通书籍，
+     * 但正文加载出来才发现是媒体直链（🎬🔞麻豆传媒AI 就是这种）⇒ 此时才转交播放浮窗。
+     * 转交后 `r.reset()` 让浮层退回目录态（否则会内嵌一个没人看的小播放器）。
+     */
+    if (isVideoMedia(ch.media)) {
+      openPlayerAt(r.chapterIdx);
+      r.reset();
+    }
   },
 );
 
@@ -106,23 +161,31 @@ function audioBookOpts() {
   };
 }
 
-/** 「播放全部」：从第一首开始（不复用续播点——按钮语义就是从头） */
-function playAll(): void {
-  if (!r.detail || !r.it0) return;
-  void audio.playBook({ ...audioBookOpts(), startIdx: 0 });
-}
-
-/** 单章播放（目录第 i 项） */
+/**
+ * 单章播放（目录第 i 项）。
+ *
+ * 注：原先还有一个「▶ 播放全部」按钮（用户 2026-09-25 要求去掉）——
+ * 点目录项本身就进播放器了，那个按钮只是让用户多按一次。
+ */
 function playChapter(i: number): void {
   if (!r.detail || !r.it0) return;
   const chs = r.detail.chapters ?? [];
   void audio.playBook({ ...audioBookOpts(), startIdx: readableIdxOf(chs, Math.max(0, i)) });
 }
 
-/** 目录点击：音频源 → 交给浮窗播放器；其余 → 常规正文阅读 */
+/**
+ * 目录点击 —— 三类源行为统一（用户 2026-09-25 要求「点目录项就直接进播放器」）：
+ *   · 音频源 → **音频浮窗**（直接播，不需要先点「播放全部」）
+ *   · 视频源 → **视频播放浮窗**（目录即播放列表）
+ *   · 其余（文本/漫画）→ 内嵌阅读
+ */
 function onTocClick(ch: { title: string; payload: unknown }, i: number): void {
   if (isAudio.value) {
     playChapter(i);
+    return;
+  }
+  if (r.detail?.kind === 'video') {
+    openPlayerAt(i);
     return;
   }
   void r.openChapter(ch);
@@ -292,8 +355,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           </div>
           <div class="rd-toc-head">
             <h3 class="rd-chapter">目录（{{ r.detail.chapters?.length ?? 0 }} 章）</h3>
-            <button v-if="isAudio" class="btn mini primary" @click="playAll()">▶ 播放全部</button>
-            <span v-if="isAudio && playingThis" class="rd-toc-tip">🎧 正在右下角浮窗播放 · {{ audio.index + 1 }}/{{ audio.tracks.length }}</span>
+            <span v-if="isAudio" class="rd-toc-tip">🎧 点任意目录项即开始播放</span>
+            <span v-else-if="r.detail.kind === 'video'" class="rd-toc-tip">🎬 点任意目录项即开始播放</span>
+            <span v-if="isAudio && playingThis" class="rd-toc-tip">
+              ▶ 正在右下角浮窗播放 · {{ audio.index + 1 }}/{{ audio.tracks.length }}
+            </span>
           </div>
           <div class="rd-toc">
             <template v-for="(ch, i) in r.detail.chapters" :key="i">

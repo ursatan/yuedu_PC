@@ -1,0 +1,188 @@
+/**
+ * 视频**播放浮窗**状态（影视 + Legado 视频源共用）。
+ *
+ * ## 为什么需要它（2026-09-25 用户要求）
+ *
+ * 用户要「点内容 → 浮窗详情 → 点播放 → **浮窗播放页**」，而不是整页跳转。同时还有两类
+ * 视频内容需要同一套播放界面：
+ *   · **CMS/影视源**：直链要经 `play` 动作解析（选集的 payload 里带 `raw`/`from`）；
+ *   · **Legado 视频类源**（含 `bookSourceType=0` 但正文是 m3u8 的那种）：直链要经
+ *     `content` 动作解析（章节 payload）。
+ * 两者**只有「怎么拿直链」不同**，播放器/选集/上下集/观影历史完全一样 ⇒ 用一个 store +
+ * 一个组件（`components/PlayerOverlay.vue`）收口，用 `mode` 区分解析方式。
+ *
+ * ## 为什么要「序号闸门」
+ * 与 `stores/audio.ts` 同因：解析直链是网络操作（数百 ms~数秒），期间用户连点两集 /
+ * 切线路会并发进来，后一次的结果可能先返回、把 UI 写成错的剧集。`seq` 保证只有最新一次生效。
+ */
+import { defineStore } from 'pinia';
+import { computed, ref } from 'vue';
+import { runAction } from '../api';
+import { useReaderStore } from './reader';
+
+/** 一集 / 一章 */
+export interface PlayItem {
+  title: string;
+  payload: unknown;
+}
+
+/**
+ * 解析方式：
+ *  · `play`    → CMS/影视源：`runAction(sid,'play',{id, extra:{playRaw, from}})`
+ *  · `content` → Legado 源：`runAction(sid,'content',{id})` 取 `media`
+ */
+export type PlayerMode = 'play' | 'content';
+
+export interface PlayerSession {
+  mode: PlayerMode;
+  sourceId: string;
+  /** 影片 / 书籍标题 */
+  title: string;
+  /** 副标题（线路名等） */
+  subtitle?: string;
+  cover?: string;
+  items: PlayItem[];
+  index: number;
+  /** 整部影片的 payload（写观影历史用；`content` 模式可为空） */
+  vodPayload?: unknown;
+}
+
+interface Resolved {
+  url: string;
+  format?: string;
+  alternatives?: string[];
+  /** 需要走服务端代理时透传（浏览器设不了 Referer） */
+  referer?: string;
+}
+
+export const usePlayerStore = defineStore('player', () => {
+  const session = ref<PlayerSession | null>(null);
+  const open = ref(false);
+  const listOpen = ref(false);
+  const loading = ref(false);
+  const err = ref('');
+  const url = ref('');
+  const format = ref<string | undefined>(undefined);
+  const alternatives = ref<string[] | undefined>(undefined);
+  const referer = ref<string | undefined>(undefined);
+
+  const cur = computed<PlayItem | null>(() => session.value?.items[session.value.index] ?? null);
+  const total = computed(() => session.value?.items.length ?? 0);
+  const hasPrev = computed(() => (session.value?.index ?? -1) > 0);
+  const hasNext = computed(() => {
+    const s = session.value;
+    return !!s && s.index >= 0 && s.index < s.items.length - 1;
+  });
+
+  let seq = 0;
+
+  /** 解析某一集的直链（两种模式在此分流） */
+  async function resolve(i: number): Promise<Resolved> {
+    const s = session.value;
+    const item = s?.items[i];
+    if (!s || !item) throw new Error('没有选集');
+    const payload = (item.payload ?? {}) as Record<string, unknown>;
+    if (s.mode === 'play') {
+      const r = (await runAction(s.sourceId, 'play', {
+        id: JSON.stringify(item.payload ?? {}),
+        extra: { playRaw: String(payload['raw'] ?? ''), from: String(payload['from'] ?? '') },
+      })) as { url?: string; format?: string; alternatives?: string[]; headers?: Record<string, string> } | null;
+      if (!r?.url) throw new Error('play 未返回直链');
+      return {
+        url: r.url,
+        ...(r.format ? { format: r.format } : {}),
+        ...(r.alternatives?.length ? { alternatives: r.alternatives } : {}),
+        ...(r.headers?.['Referer'] ? { referer: r.headers['Referer'] } : {}),
+      };
+    }
+    const r = (await runAction(s.sourceId, 'content', { id: JSON.stringify(item.payload ?? {}) })) as
+      | { media?: { url?: string; format?: string; alternatives?: string[]; headers?: Record<string, string> }; paragraphs?: string[] }
+      | null;
+    const m = r?.media;
+    if (!m?.url) throw new Error('该章节没有媒体直链');
+    return {
+      url: m.url,
+      ...(m.format ? { format: m.format } : {}),
+      ...(m.alternatives?.length ? { alternatives: m.alternatives } : {}),
+      ...(m.headers?.['Referer'] ? { referer: m.headers['Referer'] } : {}),
+    };
+  }
+
+  /** 播放第 i 集（含观影历史：仅 `play` 模式的影视条目记） */
+  async function playAt(i: number): Promise<void> {
+    const s = session.value;
+    if (!s) return;
+    const idx = Math.max(0, Math.min(s.items.length - 1, i));
+    const my = ++seq;
+    s.index = idx;
+    loading.value = true;
+    err.value = '';
+    // 换集先清空旧地址：不清的话播放器会短暂显示上一集（且旧 URL 可能已过期）
+    url.value = '';
+    alternatives.value = undefined;
+    try {
+      const r = await resolve(idx);
+      if (my !== seq) return; // 已被更新的请求取代（用户连点）
+      url.value = r.url;
+      format.value = r.format;
+      alternatives.value = r.alternatives;
+      referer.value = r.referer;
+      if (s.mode === 'play') {
+        useReaderStore().recordWatch(s.sourceId, s.vodPayload ?? {}, s.title, s.cover, {
+          title: s.items[idx]?.title ?? '',
+          payload: s.items[idx]?.payload,
+        });
+      }
+    } catch (e) {
+      if (my !== seq) return;
+      err.value = '播放失败：' + String(e instanceof Error ? e.message : e).slice(0, 120);
+    } finally {
+      if (my === seq) loading.value = false;
+    }
+  }
+
+  /** 打开播放浮窗并从第 index 集开始 */
+  function openSession(s: Omit<PlayerSession, 'index'> & { index?: number }): void {
+    const idx = Math.max(0, s.index ?? 0);
+    session.value = { ...s, index: idx };
+    open.value = true;
+    listOpen.value = false;
+    url.value = '';
+    format.value = undefined;
+    alternatives.value = undefined;
+    referer.value = undefined;
+    if (s.items.length) void playAt(idx);
+    else err.value = '该源没有可播放的选集';
+  }
+
+  /** 关闭 = 彻底退出（断开媒体源由播放器组件的卸载负责；这里清状态避免下次打开闪旧数据） */
+  function close(): void {
+    seq += 1;
+    open.value = false;
+    session.value = null;
+    listOpen.value = false;
+    url.value = '';
+    format.value = undefined;
+    alternatives.value = undefined;
+    referer.value = undefined;
+    err.value = '';
+    loading.value = false;
+  }
+
+  function next(): void {
+    if (hasNext.value) void playAt((session.value?.index ?? 0) + 1);
+  }
+  function prev(): void {
+    if (hasPrev.value) void playAt((session.value?.index ?? 0) - 1);
+  }
+  /** 播放器报错时让上层显示（并允许用户换线路） */
+  function setError(msg: string): void {
+    err.value = msg;
+  }
+
+  return {
+    session, open, listOpen, loading, err, url, format, alternatives, referer,
+    cur, total, hasPrev, hasNext,
+    openSession, close, playAt, next, prev, setError,
+  };
+});

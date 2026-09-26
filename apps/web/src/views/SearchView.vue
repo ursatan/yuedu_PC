@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, watch } from 'vue';
-import { useRouter } from 'vue-router';
 import { useRoute } from 'vue-router';
 import { useSearchStore } from '../stores/search';
 import { useSourcesStore } from '../stores/sources';
@@ -14,7 +13,6 @@ const ss = useSearchStore();
 const st = useSourcesStore();
 const reader = useReaderStore();
 const vod = useVodStore();
-const router = useRouter();
 
 onMounted(() => {
   void st.loadMeta();
@@ -55,7 +53,6 @@ function posterClass(i: number): string {
 function openDetail(it: Record<string, unknown>) {
   if (String(it.kind) === 'video') {
     vod.openDetail({ sourceId: String(it.sourceId ?? ''), payload: it.payload ?? {}, title: String(it.title ?? ''), cover: it.cover ? String(it.cover) : undefined });
-    void router.push('/v-detail');
     return;
   }
   reader.openDetail(String(it.sourceId ?? ''), it);

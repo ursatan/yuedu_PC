@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { useRouter } from 'vue-router';
 import { useReaderStore, type ShelfBook, type WatchEntry } from '../stores/reader';
 import { useVodStore } from '../stores/vod';
 
@@ -7,18 +6,15 @@ import { useVodStore } from '../stores/vod';
 import { imgSrc } from '../utils/img';
 const reader = useReaderStore();
 const vod = useVodStore();
-const router = useRouter();
 
 function posterClass(i: number): string {
   return 'p' + ((i % 8) + 1);
 }
 function openWatch(e: WatchEntry) {
   vod.openDetail({ sourceId: e.sourceId, payload: e.payload, title: e.title, cover: e.cover });
-  void router.push('/v-detail');
 }
 function openFav(b: ShelfBook) {
   vod.openDetail({ sourceId: b.sourceId, payload: b.payload, title: b.title, cover: b.cover });
-  void router.push('/v-detail');
 }
 </script>
 

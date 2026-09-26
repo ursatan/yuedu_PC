@@ -9,6 +9,9 @@ import { Search, Location, Plus, Setting as SettingIcon } from '@element-plus/ic
 import { useSourcesStore } from '../stores/sources';
 import ReaderOverlay from '../components/ReaderOverlay.vue';
 import AudioPlayer from '../components/AudioPlayer.vue';
+// 影视链浮窗（原 VDetailView / PlayerView 整页跳转的浮窗化 —— 见 stores/vod.ts 注释）
+import VDetailOverlay from '../components/VDetailOverlay.vue';
+import PlayerOverlay from '../components/PlayerOverlay.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -244,6 +247,9 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 
     <!-- 全局浮层：阅读链 -->
     <ReaderOverlay />
+    <!-- 全局浮层：影视链（详情 → 播放；原为整页路由，见 components/VDetailOverlay.vue） -->
+    <VDetailOverlay />
+    <PlayerOverlay />
     <!-- 全局浮窗：音频播放（跨路由常驻，见 stores/audio.ts） -->
     <AudioPlayer />
   </el-container>
