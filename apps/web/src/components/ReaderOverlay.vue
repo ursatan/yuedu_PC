@@ -7,6 +7,8 @@ import { usePlayerStore } from '../stores/player';
 import RichIntro from './RichIntro.vue';
 // 通用媒体播放器（artplayer + hls.js）：m3u8 在 Chromium 里必须靠 hls.js 解封装
 import MediaPlayer from './MediaPlayer.vue';
+// 「加入书架」对话框（用户实测 ①-3：选现有分组 / 就地新建分组）
+import AddToShelfDialog from './AddToShelfDialog.vue';
 
 const r = useReaderStore();
 const audio = useAudioStore();
@@ -64,6 +66,16 @@ const isMedia = computed(
 );
 /** 播放器报上来的错误（换章时清空，否则上一章的错误会挂在新章上） */
 const mediaErr = ref('');
+/**
+ * 「加入书架」对话框（用户实测 ①-3）。
+ * 未在书架 → 点按钮弹对话框（选分组 / 新建分组 / 取消 / 确认加入）；
+ * 已在书架 → 保持原来的「移出书架」一键行为（改分组请到书架卡片的「⇄ 分组」）。
+ */
+const addShelfOpen = ref(false);
+function onAddToShelf(groupId: number): void {
+  r.addToShelf(groupId);
+  addShelfOpen.value = false;
+}
 
 /**
  * 是否「视频类」媒体（决定交给播放浮窗还是内嵌阅读）。
@@ -246,7 +258,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       <div class="se-head">
         <strong>{{ r.detail?.title || (r.detailLoading ? '加载中…' : '详情') }}</strong>
         <span class="se-kind" v-if="r.detail?.subtitle || r.detail?.author">{{ r.detail?.subtitle || r.detail?.author }}</span>
-        <button class="btn mini" @click="r.toggleShelf()">{{ r.inCurrentShelf ? '移出书架' : '加入书架' }}</button>
+        <!-- 加入书架：弹「选分组」对话框（①-3）；已在书架则一键移出 -->
+        <button v-if="!r.inCurrentShelf" class="btn mini" @click="addShelfOpen = true">加入书架</button>
+        <button v-else class="btn mini" @click="r.toggleShelf()">移出书架</button>
         <button class="btn mini" @click="r.openSwitch()">换源</button>
         <span style="flex: 1"></span>
         <button class="btn mini" v-if="r.chapter" @click="r.reset()">返回目录</button>
@@ -392,6 +406,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         </div>
       </div>
     </div>
+
+    <!-- 加入书架：选分组 / 就地新建分组（①-3） -->
+    <AddToShelfDialog
+      v-if="addShelfOpen"
+      title="加入书架"
+      :book-title="r.detail?.title"
+      @confirm="onAddToShelf"
+      @close="addShelfOpen = false"
+    />
   </div>
 </template>
 

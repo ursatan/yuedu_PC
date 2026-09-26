@@ -1,6 +1,11 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { runAction, aggregateSearch } from '../api';
+import {
+  DEFAULT_BOOK_SORT, addGroupBit, isInGroup, isUngrouped, nextGroupId, removeGroupBit,
+  uniqueGroupName, type ShelfGroup,
+} from '../shelf-groups';
+export type { ShelfGroup };
 
 /** 书架条目（localStorage 持久化）。kind: book(默认)/video——影视收藏走 video */
 export interface ShelfBook {
@@ -21,6 +26,22 @@ export interface ShelfBook {
    */
   progressSec?: number;
   durationSec?: number;
+  /**
+   * **分组位掩码**（契约 `ShelfBook.group`，见 `shelf-groups.ts` 顶部注释）。
+   * 一本书可同时属于多个分组；`0` = 未分组。
+   */
+  group?: number;
+  /**
+   * 「更新时间」排序用 —— ⚠️ **本仓是近似口径**：取**最近一次成功加载这本书目录的时间**。
+   *
+   * 为什么不能照 Legado 取真值：Legado 的 `latestChapterTime` 来自目录刷新时对章节
+   * `updateTime` 的解析，而我们的引擎把 `ruleToc.updateTime` 输出成**字符串** `chapter.tag`
+   * （`packages/core/src/contract/types.ts:228` 注释：更新时间/字数等），**没有时间戳**。
+   * 与其编一个数字，不如如实记录「我们最后一次确认它的目录是什么时候」，UI 提示里写清。
+   */
+  latestChapterTime?: number;
+  /** 目录章节总数（加载目录时记录）—— 对应 Legado `Book.totalChapterNum`；给「按进度」排序算百分比 */
+  totalChapterNum?: number;
 }
 
 /** 观影历史（影视详情/播放时记录） */
@@ -141,12 +162,169 @@ export const useReaderStore = defineStore('reader', () => {
         author: d.author,
         cover: d.cover,
         kind: (it0.value?.kind as string) ?? 'book',
+        // `updatedAt` ≈ Legado `durChapterTime`，其默认值就是「当前时间」（`Book.kt:87`）——
+        // 排序（最近阅读）与影视库都靠它，新加入的书不该是 0
+        updatedAt: Date.now(),
       });
     }
     saveShelf();
   }
   function removeFromShelf(b: ShelfBook) {
     shelf.value = shelf.value.filter((x) => x !== b);
+    saveShelf();
+  }
+
+  /**
+   * **加入书架并可指定分组**（「加入书架」对话框的落地动作；用户实测 ①-3）。
+   * 已在书架时只更新分组（同一个入口也能当「改分组」用）。
+   */
+  function addToShelf(groupId?: number): void {
+    const d = detail.value;
+    if (!d?.title) return;
+    const key = currentKey.value;
+    let b = shelf.value.find((x) => x.key === key);
+    if (!b) {
+      b = {
+        key,
+        sourceId: sourceId.value,
+        payload: (it0.value ?? {}).payload ?? {},
+        title: d.title,
+        author: d.author,
+        cover: d.cover,
+        kind: (it0.value?.kind as string) ?? 'book',
+        updatedAt: Date.now(),
+      };
+      shelf.value.unshift(b);
+    }
+    if (groupId !== undefined) setBookGroup(b, groupId);
+    saveShelf();
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 书架分组（模型与语义见 `apps/web/src/shelf-groups.ts` 顶部）
+   * ------------------------------------------------------------------ */
+
+  const GROUPS_KEY = 'yuedu-shelf-groups';
+  /**
+   * 全局书架排序（对应 Legado `AppConfig.bookshelfSort`）：分组 `bookSort < 0`（跟随全局）时用它。
+   * 「全部 / 未分组」这两个虚拟视图没有自己的组，也走这个值。
+   */
+  const SHELF_SORT_KEY = 'yuedu-bookshelf-sort';
+  const shelfSort = ref<number>(Number(localStorage.getItem(SHELF_SORT_KEY) ?? String(DEFAULT_BOOK_SORT)));
+  function setShelfSort(v: number): void {
+    shelfSort.value = v;
+    localStorage.setItem(SHELF_SORT_KEY, String(v));
+  }
+  const groups = ref<ShelfGroup[]>(JSON.parse(localStorage.getItem(GROUPS_KEY) ?? '[]'));
+  function saveGroups() {
+    localStorage.setItem(GROUPS_KEY, JSON.stringify(groups.value));
+  }
+  /** 按 `order` 排好的分组（管理页与左栏共用，保证两处顺序一致） */
+  const groupsSorted = computed(() =>
+    groups.value.slice().sort((a, b) => a.order - b.order || a.groupId - b.groupId),
+  );
+  /** 左栏只显示 `show` 的分组（Legado `BookGroup.show` + `BookGroupDao.flowShow`） */
+  const groupsVisible = computed(() => groupsSorted.value.filter((g) => g.show));
+
+  function groupBookCount(groupId: number): number {
+    return shelf.value.filter((b) => isInGroup(b.group, groupId)).length;
+  }
+  const ungroupedCount = computed(
+    () => shelf.value.filter((b) => isUngrouped(b.group, groups.value)).length,
+  );
+
+  /** 新建分组（照 Legado `GroupViewModel.addGroup`：`order = maxOrder + 1` ⇒ 排在最后） */
+  function createGroup(name: string, bookSort = -1, show = true): ShelfGroup | null {
+    const gid = nextGroupId(groups.value);
+    if (!gid) return null; // 已达上限（见 shelf-groups.ts 的 SHELF_GROUP_MAX）
+    const g: ShelfGroup = {
+      groupId: gid,
+      groupName: uniqueGroupName(name, groups.value),
+      order: groups.value.reduce((m, x) => Math.max(m, x.order), 0) + 1,
+      show,
+      bookSort,
+    };
+    groups.value = [...groups.value, g];
+    saveGroups();
+    return g;
+  }
+
+  function updateGroup(groupId: number, patch: Partial<Omit<ShelfGroup, 'groupId'>>): void {
+    const g = groups.value.find((x) => x.groupId === groupId);
+    if (!g) return;
+    const next: Partial<ShelfGroup> = { ...patch };
+    if (patch.groupName !== undefined) next.groupName = patch.groupName.trim() || g.groupName;
+    Object.assign(g, next);
+    saveGroups();
+  }
+
+  /**
+   * 删除分组。**两步都要做**（照 Legado `GroupViewModel.delGroup`）：
+   * ① 从每本书上清掉这一位；② 删组。
+   * 只删组不清位 ⇒ 书上留着指向不存在分组的位 ⇒ 该书在「未分组」里查不到、
+   * 又不在任何分组里，变成**看不见的书**（Legado 的 `flowNetNoGroup` 判据正是为这种情况兜底）。
+   */
+  function deleteGroup(groupId: number): void {
+    for (const b of shelf.value) b.group = removeGroupBit(b.group ?? 0, groupId);
+    groups.value = groups.value.filter((g) => g.groupId !== groupId);
+    saveShelf();
+    saveGroups();
+  }
+
+  /** 分组排序：与相邻分组交换位置，并把 order 重写成紧凑的 1..N（持久化/迁移都干净） */
+  function moveGroup(groupId: number, delta: number): void {
+    const list = groupsSorted.value.slice();
+    const i = list.findIndex((g) => g.groupId === groupId);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    const moved = list.splice(i, 1)[0];
+    if (!moved) return;
+    list.splice(j, 0, moved);
+    // 注意：`list` 里的对象就是 `groups` 里的对象（slice 只复制数组），改 order 直接生效
+    list.forEach((g, idx) => {
+      g.order = idx + 1;
+    });
+    saveGroups();
+  }
+
+  /**
+   * 设置书的分组（**下拉单选语义**：先清掉所有用户分组位，再置目标位；`groupId <= 0` = 未分组）。
+   *
+   * ⚠️ Legado 原始的「加入书架」对话框是**多选**（直接改位掩码，一本书可同时在多个组）；
+   * 用户实测 ①-3 要求「现有分组**下拉列表**选择」⇒ 这里是单选语义。
+   * 字段仍是位掩码（见 `shelf-groups.ts`），将来要做多选不用改数据。
+   */
+  function setBookGroup(b: ShelfBook, groupId: number): void {
+    let mask = b.group ?? 0;
+    for (const g of groups.value) mask = removeGroupBit(mask, g.groupId);
+    if (groupId > 0) mask = addGroupBit(mask, groupId);
+    b.group = mask;
+    saveShelf();
+  }
+
+  /** 0~100 进度：「按进度」排序用。视频按 播放秒/总秒；书籍按 (读到第几章+1)/章节总数 */
+  function progressPercentOf(b: ShelfBook): number {
+    if (b.durationSec && b.durationSec > 0 && b.progressSec) {
+      return Math.min(100, Math.round((100 * b.progressSec) / b.durationSec));
+    }
+    if (b.totalChapterNum && b.totalChapterNum > 0 && b.lastIdx !== undefined && b.lastIdx >= 0) {
+      return Math.min(100, Math.round((100 * (b.lastIdx + 1)) / b.totalChapterNum));
+    }
+    return 0;
+  }
+
+  /**
+   * 目录加载成功 → 记「更新时间」与章节总数（只对**已在书架**的书生效）。
+   *
+   * 口径与 Legado 一致（不是编的）：`BookChapterList.kt:173` 在（重新）加载目录后
+   * `book.latestChapterTime = System.currentTimeMillis()`；章节数对应 `Book.totalChapterNum`。
+   */
+  function noteTocLoaded(chapterCount: number): void {
+    if (!(chapterCount > 0)) return;
+    const b = shelf.value.find((x) => x.key === currentKey.value);
+    if (!b) return;
+    b.latestChapterTime = Date.now();
+    b.totalChapterNum = chapterCount;
     saveShelf();
   }
 
@@ -277,6 +455,8 @@ export const useReaderStore = defineStore('reader', () => {
     try {
       const r = (await runAction(sourceId.value, 'detail', { id: JSON.stringify(it.payload ?? {}) })) as ReaderDetail;
       detail.value = mergeDetail(detail.value, r);
+      // 目录到位 → 记「更新时间」与章节总数（只对已在书架的书生效，见 noteTocLoaded）
+      noteTocLoaded(detail.value?.chapters?.length ?? 0);
       // 影视：详情打开即记入观影历史
       if (it.kind === 'video') {
         recordWatch(sourceId.value, it.payload ?? {}, r.title ?? String(it.title ?? ''), r.cover ?? (it.cover ? String(it.cover) : undefined));
@@ -392,6 +572,7 @@ export const useReaderStore = defineStore('reader', () => {
     try {
       const r = (await runAction(b.sourceId, 'detail', { id: JSON.stringify(b.payload ?? {}) })) as ReaderDetail;
       if (r) detail.value = mergeDetail(detail.value, r);
+      noteTocLoaded(detail.value?.chapters?.length ?? 0);
       const chs = detail.value?.chapters ?? [];
       if (b.lastChapter && chs.length) {
         // 优先按**章节 URL** 定位（标题会变、索引会因目录更新而漂移，URL 最稳）
@@ -443,6 +624,7 @@ export const useReaderStore = defineStore('reader', () => {
     try {
       const d = (await runAction(r.sourceId, 'detail', { id: JSON.stringify(r.payload ?? {}) })) as ReaderDetail;
       if (d) detail.value = mergeDetail(detail.value, d);
+      noteTocLoaded(detail.value?.chapters?.length ?? 0);
       // 书架条目迁到新源，保留已读进度（对齐 Legado 换源会更新 Book 记录）
       if (entry) {
         const toKey = itemKey(r.sourceId, r.payload);
@@ -475,7 +657,10 @@ export const useReaderStore = defineStore('reader', () => {
     open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx,
     readerFont, readerTheme, it0, switching, switchResults, switchOpen, shelf,
     watchHistory, watchSorted, recordWatch, removeWatch, clearHistory, recordProgress, bookShelf, videoShelf,
-    saveShelf, currentKey, hasInShelf, inCurrentShelf, toggleShelf, removeFromShelf,
+    saveShelf, currentKey, hasInShelf, inCurrentShelf, toggleShelf, removeFromShelf, addToShelf,
+    // 书架分组（见 shelf-groups.ts）
+    groups, groupsSorted, groupsVisible, groupBookCount, ungroupedCount, shelfSort, setShelfSort,
+    createGroup, updateGroup, deleteGroup, moveGroup, setBookGroup, progressPercentOf, noteTocLoaded,
     openDetail, readFirst, openFromDiscover, openShelfBook,
     openChapter, chOffset, openSwitch, switchTo, close, reset,
     setFont, setTheme,
