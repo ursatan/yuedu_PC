@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useDiscoverStore } from '../stores/discover';
 import { useSourcesStore } from '../stores/sources';
@@ -20,8 +20,20 @@ const vod = useVodStore();
 
 const kind = computed(() => ((route.meta.kinds as string[]) ?? ['legado'])[0]!);
 const b = computed(() => disc.bucket(kind.value));
-const listQuery = ref('');
-const viewMode = ref<'grid' | 'list'>('grid');
+/**
+ * ⚠️ 以下三项**必须从 bucket 取**，不能是组件级 `ref`：
+ * 书院(`/discovery/books`) 与影院(`/discovery/video`) 共用同一个路由组件，Vue Router **复用实例**
+ * ⇒ 组件 ref 会跨页串值（用户实测：「书源里输入了筛选文字，切到影院还是书源的文字」）。
+ * 放进 bucket 后天然按发现页隔离，且跨路由往返不丢（见 `DiscState.srcQuery` 注释）。
+ */
+const listQuery = computed({
+  get: () => b.value.srcQuery,
+  set: (v: string) => { b.value.srcQuery = v; },
+});
+const viewMode = computed({
+  get: () => b.value.viewMode,
+  set: (v: 'grid' | 'list') => { b.value.viewMode = v; },
+});
 const sources = computed(() => disc.sourcesOf(kind.value));
 
 const kindLabel = computed(() => {
@@ -152,12 +164,117 @@ const restGroups = computed(() => b.value.filters.slice(1));
 /** legado 源有「分类代码」（exploreKinds）语义：分类只来自规则，无「全部」回退 */
 const isLegado = computed(() => kind.value === 'legado');
 
+/**
+ * **源分组筛选**（用户实测 ①-3：把「▣书源 433」单标签改成下拉式分组筛选）。
+ *
+ * 分组字段 = Legado `bookSourceGroup`（服务端 `publicSource()` 已下发的 `group`），
+ * 约定用 `,`/`，`/`&` 分隔、**一个源可属多组**（与 API `?groups=` 的语义一致）。
+ * 计数基于**该发现页的可选源**（`sources` = 已按 kind/启用/发现能力过滤后的池），
+ * 否则会出现「下拉里有这个分组、选中却 0 条」。
+ */
+/** 「未分组」哨兵：不能直接用 ''（'' 已被「全部分组」占用） */
+const UNGROUPED = '\u0000__ungrouped__';
+function groupsOf(s: { group?: string }): string[] {
+  return String(s.group ?? '').split(/[,，&]/).map((x) => x.trim()).filter(Boolean);
+}
+const groupOptions = computed(() => {
+  const m = new Map<string, number>();
+  let ungrouped = 0;
+  for (const s of sources.value) {
+    const gs = groupsOf(s);
+    if (!gs.length) ungrouped++;
+    for (const g of gs) m.set(g, (m.get(g) ?? 0) + 1);
+  }
+  const list = [...m.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, z) => z.count - a.count || a.name.localeCompare(z.name, 'zh'));
+  // 「未分组」排在最后（它是兜底桶，不该抢占头部）
+  if (ungrouped) list.push({ name: UNGROUPED, count: ungrouped });
+  return list;
+});
+const srcGroup = computed({
+  get: () => b.value.srcGroup,
+  set: (v: string) => { b.value.srcGroup = v; },
+});
+const activeGroupFilterName = computed(() => {
+  const g = srcGroup.value;
+  if (!g) return '全部分组';
+  return g === UNGROUPED ? '未分组' : g;
+});
+const groupMenuOpen = ref(false);
+function pickSrcGroup(g: string): void {
+  srcGroup.value = g;
+  groupMenuOpen.value = false;
+  // 列表内容变了（行数/位置都可能变）→ 把已选中的源重新调进可视区
+  void nextTick(() => ensureSelectedVisible());
+}
+function onDocClick(e: MouseEvent): void {
+  if (!groupMenuOpen.value) return;
+  if ((e.target as HTMLElement | null)?.closest('.sg-wrap')) return;
+  groupMenuOpen.value = false;
+}
+
 const filteredSources = computed(() => {
+  let list = sources.value;
+  if (srcGroup.value) {
+    list = srcGroup.value === UNGROUPED
+      ? list.filter((s) => !groupsOf(s).length)
+      : list.filter((s) => groupsOf(s).includes(srcGroup.value));
+  }
   const q = listQuery.value.trim().toLowerCase();
-  if (!q) return sources.value;
-  return sources.value.filter((s) => (s.name ?? '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q));
+  if (q) list = list.filter((s) => (s.name ?? '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q));
+  return list;
 });
 const isRss = computed(() => kind.value === 'rss');
+
+/**
+ * 源列表滚动位置**按发现页各自记住**。
+ *
+ * ⚠️ 2026-09-26 修（用户实测 ①-2：「从别处切回书院/影院，已选中的源不在可视区，要重新滚动找」）：
+ * 左栏 `.src-list` 是**同一个 DOM 元素**，但切换 kind 时 `v-for` 的子节点几乎全换（key = 源 id）
+ * ⇒ `scrollHeight` 变成新列表的高度 ⇒ 浏览器**把 scrollTop 钳小**
+ * （影院 51 条 vs 书院 433 条，钳得最狠）。切回来时 scrollTop 停在钳后的值，观感像
+ * 「列表刷新/重载了、位置丢了」。
+ *
+ * ★ 事实上**列表数据并没有重载**：源集合是 `computed`，只有 `st.sources` 真正变化
+ * （导入新源 / 删除源 / 禁用发现等）才会变。丢的只是**滚动位置**，所以这里只补回位置。
+ */
+const srcListEl = ref<HTMLElement | null>(null);
+const srcScrollTops = new Map<string, number>();
+let lastKind = kind.value;
+/** 把「已选中的源」调进可视区（最小滚动：已在视区内则完全不动） */
+function ensureSelectedVisible(): void {
+  const el = srcListEl.value;
+  if (!el) return;
+  const row = el.querySelector<HTMLElement>('.src-row.on');
+  if (!row) return;
+  const lr = el.getBoundingClientRect();
+  const rr = row.getBoundingClientRect();
+  if (rr.top < lr.top) el.scrollTop -= lr.top - rr.top;
+  else if (rr.bottom > lr.bottom) el.scrollTop += rr.bottom - lr.bottom;
+}
+watch(
+  () => kind.value,
+  async (k) => {
+    // flush:'pre' → 此刻 DOM 还是旧列表，读到的才是**离开时**的真实滚动位置
+    const el = srcListEl.value;
+    if (el) srcScrollTops.set(lastKind, el.scrollTop);
+    lastKind = k;
+    await nextTick();
+    const el2 = srcListEl.value;
+    if (!el2) return;
+    const saved = srcScrollTops.get(k);
+    if (saved === undefined) {
+      // **首次进入这一页**（第一次切过来）：把已选中的源滚进可视区
+      ensureSelectedVisible();
+      srcScrollTops.set(k, el2.scrollTop);
+    } else {
+      // 来过就**原样还原**用户的浏览位置（他可能就是滚到某处看别的源，不该被顶走）
+      el2.scrollTop = saved;
+    }
+  },
+  { flush: 'pre' },
+);
 
 function pickSource(id: string) {
   if (b.value.sourceId === id) return;
@@ -348,8 +465,13 @@ let boundScroll: HTMLElement | null = null;
 let observer: IntersectionObserver | null = null;
 
 onMounted(async () => {
+  document.addEventListener('click', onDocClick);
   await st.loadMeta();
   if (!isRss.value) disc.ensureLoaded(kind.value);
+  // 首屏：把已选中的源滚进可视区（源列表按 id 排序靠后时尤其明显），并把结果记为初始位置
+  await nextTick();
+  ensureSelectedVisible();
+  srcScrollTops.set(kind.value, srcListEl.value?.scrollTop ?? 0);
   // 内容滚动容器：scroll 事件 + IO 哨兵双保险（IO root 必须是滚动容器本身，
   // 否则内容滚出容器底后对 viewport「不可见」，哨兵永不触发——上一版踩过）
   boundScroll = contentScroll.value;
@@ -361,6 +483,7 @@ onMounted(async () => {
   if (sentinel.value) observer.observe(sentinel.value);
 });
 onBeforeUnmount(() => {
+  document.removeEventListener('click', onDocClick);
   boundScroll?.removeEventListener('scroll', onScroll);
   observer?.disconnect();
 });
@@ -410,12 +533,32 @@ watch(
     <div class="card left-panel">
       <div class="lp-title">{{ pageTitle }}</div>
 
-      <!-- 类型 chips（该发现页支持的源类型 + 数量） -->
-      <div class="kind-chips">
-        <div class="kind-chip on">
-          <span class="kc-ico">▣</span>{{ kindLabel }}
-          <em class="kc-n">{{ sources.length }}</em>
-        </div>
+      <!-- 源分组筛选（原「▣书源 433」单标签 → 下拉式分组筛选，见 groupOptions 注释） -->
+      <div class="sg-wrap">
+        <button
+          class="sg-btn" :class="{ open: groupMenuOpen }"
+          :title="`${kindLabel} · ${activeGroupFilterName}（点击切换分组）`"
+          @click.stop="groupMenuOpen = !groupMenuOpen"
+        >
+          <span class="kc-ico">▣</span>
+          <span class="sg-text">{{ kindLabel }} · {{ activeGroupFilterName }}</span>
+          <em class="kc-n">{{ filteredSources.length }}</em>
+          <span class="sg-caret">▾</span>
+        </button>
+        <ul v-if="groupMenuOpen" class="sg-menu">
+          <li :class="{ on: !srcGroup }" @click="pickSrcGroup('')">
+            <span class="nm">全部分组</span><em>{{ sources.length }}</em>
+          </li>
+          <li
+            v-for="g in groupOptions" :key="g.name"
+            :class="{ on: srcGroup === g.name }"
+            @click="pickSrcGroup(g.name)"
+          >
+            <span class="nm" :title="g.name === UNGROUPED ? '未分组' : g.name">{{ g.name === UNGROUPED ? '未分组' : g.name }}</span>
+            <em>{{ g.count }}</em>
+          </li>
+          <li v-if="!groupOptions.length" class="sg-none">该类型暂无分组</li>
+        </ul>
       </div>
 
       <input v-model="listQuery" class="disc-search src-filter" :placeholder="`筛选${kindLabel}源…`" />
@@ -427,7 +570,7 @@ watch(
       </button>
 
       <!-- 源列表 -->
-      <div class="src-list">
+      <div ref="srcListEl" class="src-list">
         <div
           v-for="(s, i) in filteredSources" :key="s.id"
           class="src-row" :class="{ on: s.id === b.sourceId }"
@@ -606,22 +749,45 @@ watch(
 /* 左栏 */
 .left-panel { padding: 14px 12px; max-height: calc(100vh - 110px); display: flex; flex-direction: column; }
 .lp-title { font-size: 14px; font-weight: 700; padding: 0 4px; margin-bottom: 10px; }
-.kind-chips { display: flex; gap: 6px; margin-bottom: 10px; }
-.kind-chip {
-  flex: 1; display: flex; align-items: center; gap: 6px;
+/* 源分组下拉（原 kind-chip 单标签 → 分组筛选，见 groupOptions 注释） */
+.sg-wrap { position: relative; margin-bottom: 10px; }
+.sg-btn {
+  width: 100%; display: flex; align-items: center; gap: 6px;
   padding: 8px 10px; border-radius: 9px; font-size: 13px;
-  background: var(--bg-2); border: 1px solid var(--line);
-  color: var(--text-1); cursor: pointer; position: relative;
+  background: var(--brand-soft); border: 1px solid var(--brand); color: #fff;
+  cursor: pointer; font-family: var(--font); text-align: left;
 }
-.kind-chip.on {
-  background: var(--brand-soft); border-color: var(--brand); color: #fff;
-}
-.kc-ico { font-size: 13px; }
+.sg-btn.open { filter: brightness(1.1); }
+.sg-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sg-caret { font-size: 10px; opacity: 0.85; flex-shrink: 0; }
+.kc-ico { font-size: 13px; flex-shrink: 0; }
 .kc-n {
-  margin-left: auto; font-style: normal; font-size: 10px;
-  background: var(--bg-3); border-radius: 999px; padding: 1px 6px;
+  font-style: normal; font-size: 10px; flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.15); color: #fff;
+  border-radius: 999px; padding: 1px 6px;
 }
-.kind-chip.on .kc-n { background: rgba(255, 255, 255, 0.15); color: #fff; }
+.sg-menu {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30;
+  max-height: 330px; overflow: auto; margin: 0; padding: 4px;
+  list-style: none; border-radius: 9px;
+  background: var(--bg-2); border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+}
+.sg-menu li {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 9px; border-radius: 7px; font-size: 12.5px;
+  color: var(--text-1); cursor: pointer;
+}
+.sg-menu li:hover { background: var(--bg-3); }
+.sg-menu li.on { background: var(--brand-soft); color: #fff; }
+.sg-menu li .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sg-menu li em {
+  font-style: normal; font-family: var(--mono); font-size: 10.5px;
+  color: var(--muted); background: var(--bg-3); border-radius: 999px; padding: 1px 7px;
+}
+.sg-menu li.on em { background: rgba(255, 255, 255, 0.15); color: #fff; }
+.sg-menu li.sg-none { justify-content: center; color: var(--muted); cursor: default; }
+.sg-menu li.sg-none:hover { background: transparent; }
 .src-filter { width: 100%; margin-bottom: 8px; }
 .cat-sync {
   width: 100%; padding: 8px 10px; margin-bottom: 10px;

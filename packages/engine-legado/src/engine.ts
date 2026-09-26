@@ -3473,6 +3473,48 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       // 放在请求**之前**：loginCheckJs 也吃 chapter 绑定（Legado AnalyzeUrl(..., chapter = bookChapter)）
       env.chapterData = { ...(payload as Record<string, unknown>), title: (payload.title as string) ?? '', url: chapterUrl };
 
+      // 源类型分流（原本在抓取之后才算，提前到这里：「正文规则为空」分支要用）
+      const srcType = Number(rule.bookSourceType ?? 0);
+      const isImageKind = srcType === 2;
+      const isMediaKind = srcType === 1 || srcType === 3 || srcType === 4;
+      const c: RuleContent = rule.ruleContent || {};
+      const contentRuleStr = typeof c.content === 'string' ? c.content.trim() : '';
+      /**
+       * ★ **`ruleContent.content` 为空 → 正文就是章节链接**（Legado `WebBook.kt:429-432`，缺陷类BK）：
+       *
+       * ```kotlin
+       * val contentRule = bookSource.getContentRule()
+       * if (contentRule.content.isNullOrEmpty()) {
+       *     Debug.log(bookSource.bookSourceUrl, "⇒正文规则为空,使用章节链接:${bookChapter.url}")
+       *     return bookChapter.url
+       * }
+       * ```
+       * 语义要点：**根本不发正文页请求**，直接把 `bookChapter.url` 当作正文返回。
+       * 「章节链接本身就是媒体直链」的音乐/音频源全靠这条（实测 🔊潇社音乐：
+       * `ruleContent` 是空对象、`ruleToc.chapterUrl` 就是 `…/47994081035470.mp3`）——
+       * 我们此前照常去抓那个 mp3（拿到二进制）→ 空规则求值为 `''` → `{paragraphs:[]}` ⇒ 前端
+       * 「未取到媒体地址（源未返回 media，正文里也没有媒体直链）」。
+       *
+       * 实现上把「章节链接」当作 raw 内容喂给同一套抽取器（`extractFromRaw`）：
+       * 媒体类源 → `media.url`；图片类源 → 一段图片地址；文本源 → 一段 URL 文本
+       * （★ 与 Legado 一致：Legado 就是把这个字符串当 content 交给 UI，不做类型特判）。
+       */
+      if (!contentRuleStr || contentRuleStr === 'null') {
+        const absChapterUrl = ((): string => {
+          const u = chapterUrl.trim();
+          if (/^https?:\/\//i.test(u)) return u;
+          const toc = typeof env.bookData?.tocUrl === 'string' ? env.bookData.tocUrl : '';
+          return resolveUrl(toc || rule.bookSourceUrl || '', u) ?? u;
+        })();
+        const kind: ContentKind = isImageKind ? 'image' : isMediaKind ? 'media' : 'text';
+        const ex = extractFromRaw(absChapterUrl, absChapterUrl, kind);
+        const out: UnifiedContent = { paragraphs: ex.paragraphs };
+        if (ex.media) out.media = ex.media;
+        if (payload.title) out.title = String(payload.title);
+        timer.end(out);
+        return out;
+      }
+
       // 正文页（chapterUrl 支持 ,{options} 尾巴与 js 构造，统一走请求构造器）
       const { resp, scriptUrl } = await this.fetchRuleUrl(ctx, env, rule, chapterUrl, {});
       const { content } = parseResponse(resp);
@@ -3482,11 +3524,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
 
       // 图片源（漫画，bookSourceType=2）：契约 UnifiedContent——每段是一个图片 URL。
       // 音频(1)/文件(3)/视频(4)源：章节即一个媒体直链（Legado content 规则返回播放 URL）
-      const srcType = Number(rule.bookSourceType ?? 0);
-      const isImageKind = srcType === 2;
-      const isMediaKind = srcType === 1 || srcType === 3 || srcType === 4;
-
-      const c: RuleContent = rule.ruleContent || {};
+      // （`srcType` / `isImageKind` / `isMediaKind` / `c` 已在函数上方的「空规则分支」前算好）
       /**
        * `YUEDU_DEBUG_DETAIL=1`：正文阶段的 baseUrl 留痕。
        * 「正文空」的头号原因就是**脚本拿到的 baseUrl 与预期不符**（编码形态/被 redirect 换掉）——
@@ -3500,7 +3538,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       }
       const ar = new AnalyzeRule(env).setContent(content, scriptUrl ?? resp.url);
       // media 类源：规则本身就是字面 URL（无规则标记）时直接采用，不送规则求值器（CSS 会抛 Invalid selector）
-      const ruleStr = typeof c.content === 'string' ? c.content.trim() : '';
+      const ruleStr = contentRuleStr;
       const literalUrl = (isImageKind || isMediaKind) && (/^https?:\/\/[^@\s]*$/.test(ruleStr) || /^\/(?!\/)[^@\s]*$/.test(ruleStr));
       const raw = literalUrl ? ruleStr : await ar.getString(ruleStr);
 

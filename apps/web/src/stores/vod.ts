@@ -17,6 +17,14 @@ export interface VodDetailSession {
   payload: unknown;
   title: string;
   cover?: string;
+  /**
+   * 打开详情浮窗后**自动起播**（影视库「▶ 播放 / 续播」按钮用，对齐 OmniFlow 的
+   * `pickLine`/`pickEp` 续播语义）。
+   *
+   * 按**线路名 + 集标题**定位，不用下标：目录会随源更新而漂移（集数增删/线路换序），
+   * 下标会指到别的集。找不到就退回「第一条线路的第 1 集」。
+   */
+  autoPlay?: { line?: string; ep?: string };
 }
 
 export const useVodStore = defineStore('vod', () => {

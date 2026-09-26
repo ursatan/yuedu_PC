@@ -15,6 +15,12 @@ export interface ShelfBook {
   key?: string;
   sourceId: string; payload: unknown; title: string; author?: string; cover?: string; kind?: string;
   lastChapter?: { title: string; payload: unknown }; lastIdx?: number; updatedAt?: number;
+  /**
+   * 播放进度（秒）。**对齐 OmniFlow** 的 `progressSec`/`durationSec`（影视库进度条用）。
+   * 仅视频类会写；由 `PlayerOverlay` 节流上报（见 `recordProgress`）。
+   */
+  progressSec?: number;
+  durationSec?: number;
 }
 
 /** 观影历史（影视详情/播放时记录） */
@@ -23,6 +29,9 @@ export interface WatchEntry {
   sourceId: string; payload: unknown; title: string; cover?: string;
   lastEpisode?: { title: string; payload: unknown };
   updatedAt?: number;
+  /** 播放进度（秒）—— 影视库「继续观看」的进度条 / 续播定位用 */
+  progressSec?: number;
+  durationSec?: number;
 }
 const WATCH_KEY = 'yuedu-watch-history';
 
@@ -172,6 +181,36 @@ export const useReaderStore = defineStore('reader', () => {
   function removeWatch(e: WatchEntry) {
     watchHistory.value = watchHistory.value.filter((x) => x !== e);
     saveWatch();
+  }
+  /** 清空观影历史（**保留影视收藏** —— 收藏在 shelf 里，见影视库「清空历史」按钮） */
+  function clearHistory() {
+    watchHistory.value = [];
+    saveWatch();
+  }
+  /**
+   * 记录播放进度（秒）。对齐 OmniFlow：`progressSec` / `durationSec` 写入观影历史，
+   * 影视库据此画进度条、「继续观看」据此续播。
+   *
+   * ⚠️ 由播放器**节流**后调用（见 `PlayerOverlay`）：`timeupdate` 每秒触发 4 次，
+   * 每次都写 localStorage 会明显卡顿。
+   * 同时更新架上的影视条目（收藏卡片也要进度条）。
+   */
+  function recordProgress(sid: string, payload: unknown, sec: number, dur: number) {
+    if (!Number.isFinite(sec) || !Number.isFinite(dur) || dur <= 0) return;
+    const key = itemKey(sid, payload);
+    const w = watchHistory.value.find((x) => x.key === key);
+    if (w) {
+      w.progressSec = sec;
+      w.durationSec = dur;
+      w.updatedAt = Date.now();
+      saveWatch();
+    }
+    const b = shelf.value.find((x) => x.key === key);
+    if (b) {
+      b.progressSec = sec;
+      b.durationSec = dur;
+      saveShelf();
+    }
   }
 
   // ---- 老数据迁移：早期条目没有 key（当时按书名识别）→ 按新规则补算 ----
@@ -435,7 +474,7 @@ export const useReaderStore = defineStore('reader', () => {
     firstReadableIndex,
     open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx,
     readerFont, readerTheme, it0, switching, switchResults, switchOpen, shelf,
-    watchHistory, watchSorted, recordWatch, removeWatch, bookShelf, videoShelf,
+    watchHistory, watchSorted, recordWatch, removeWatch, clearHistory, recordProgress, bookShelf, videoShelf,
     saveShelf, currentKey, hasInShelf, inCurrentShelf, toggleShelf, removeFromShelf,
     openDetail, readFirst, openFromDiscover, openShelfBook,
     openChapter, chOffset, openSwitch, switchTo, close, reset,

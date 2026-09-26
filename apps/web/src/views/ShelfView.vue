@@ -32,8 +32,34 @@ const filteredBooks = computed(() => {
   return list;
 });
 
+/** 来源内容类型标记（引擎契约 `kind`，对齐 Legado BookSourceType）：
+ *  2=image(漫画) / 1=audio(有声) / 3=file(文件)。'book' 是默认值，不显示标记。 */
+const KIND_TAG: Record<string, { text: string; cls: string }> = {
+  image: { text: '漫', cls: 'orange' },
+  audio: { text: '听', cls: 'cy' },
+  file: { text: '文', cls: 'green' },
+  video: { text: '影', cls: 'gold' },
+  article: { text: '报', cls: 'acc' },
+};
+function kindTag(kind?: string): { text: string; cls: string } | null {
+  return kind ? (KIND_TAG[kind] ?? null) : null;
+}
+/** 展示行：把「类型标记 / 相对时间」预先算好（模板里不做 TS 断言、不重复调函数） */
+const rows = computed(() =>
+  filteredBooks.value.map((book) => ({ book, tag: kindTag(book.kind), when: fmtAgo(book.updatedAt) })),
+);
 function posterClass(i: number): string {
   return 'p' + ((i % 8) + 1);
+}
+/** 相对时间（对齐 OmniFlow 书架卡片的「最近阅读」时间显示） */
+function fmtAgo(ts?: number): string {
+  if (!ts) return '';
+  const diff = (Date.now() - ts) / 1000;
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  if (diff < 86400 * 7) return `${Math.floor(diff / 86400)} 天前`;
+  return new Date(ts).toLocaleDateString();
 }
 function openReader(b: ShelfBook) {
   void reader.openShelfBook(b); // 续读：自动到最后阅读章节
@@ -94,26 +120,28 @@ function openDetail(b: ShelfBook) {
             <p>该分组下暂无书籍，试试 <b>全部</b> 分组吧。</p>
           </div>
           <div v-else class="book-grid">
-            <div v-for="(b, i) in filteredBooks" :key="b.title" class="book-card">
+            <div v-for="(r, i) in rows" :key="r.book.title" class="book-card">
               <div class="poster" :class="posterClass(i)">
                 <img
-                  v-if="b.cover" class="poster-img" :src="imgSrc(b.cover, { sourceId: b.sourceId, cover: true })" alt="" loading="lazy"
+                  v-if="r.book.cover" class="poster-img" :src="imgSrc(r.book.cover, { sourceId: r.book.sourceId, cover: true })" alt="" loading="lazy"
                   @error="($event.target as HTMLImageElement).style.display = 'none'"
                 />
                 <div class="ph">
-                  <div class="t">{{ b.title }}</div>
-                  <div class="s">{{ b.author ?? '' }}</div>
+                  <div class="t">{{ r.book.title }}</div>
+                  <div class="s">{{ r.book.author ?? '' }}</div>
                 </div>
                 <div class="cover-actions">
-                  <button class="cover-btn ghost" @click.stop="openDetail(b)">ⓘ 详情</button>
-                  <button class="cover-btn primary" @click.stop="openReader(b)">▶ {{ b.lastChapter ? '继续' : '开始' }}</button>
+                  <button class="cover-btn ghost" @click.stop="openDetail(r.book)">ⓘ 详情</button>
+                  <button class="cover-btn primary" @click.stop="openReader(r.book)">▶ {{ r.book.lastChapter ? '继续' : '开始' }}</button>
                 </div>
               </div>
-              <div class="nm" :title="b.lastChapter?.title">
-                {{ b.title }}
-                <button class="rm" title="移出书架" @click.stop="reader.removeFromShelf(b)">×</button>
+              <div class="nm" :title="r.book.lastChapter?.title">
+                {{ r.book.title }}
+                <span v-if="r.tag" class="tag" :class="r.tag.cls">{{ r.tag.text }}</span>
+                <button class="rm" title="移出书架" @click.stop="reader.removeFromShelf(r.book)">×</button>
               </div>
-              <div class="au">{{ b.lastChapter ? `读到：${b.lastChapter.title}` : (b.author ?? '未开始阅读') }}</div>
+              <div class="au">{{ r.book.lastChapter ? `读到：${r.book.lastChapter.title}` : (r.book.author ?? '未开始阅读') }}</div>
+              <div v-if="r.when" class="au dim">{{ r.when }}</div>
             </div>
           </div>
         </div>
@@ -187,12 +215,14 @@ function openDetail(b: ShelfBook) {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   display: flex; align-items: center;
 }
+.book-card .nm .tag { flex: none; margin-left: 5px; }
 .book-card .nm .rm {
   margin-left: auto; border: none; background: none; color: var(--muted);
   font-size: 14px; cursor: pointer; padding: 0 2px; line-height: 1;
 }
 .book-card .nm .rm:hover { color: var(--red); }
 .book-card .au { font-size: 11px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.book-card .au.dim { color: var(--faint); font-size: 10.5px; }
 
 @media (max-width: 1000px) {
   .bs-layout { grid-template-columns: 1fr; }

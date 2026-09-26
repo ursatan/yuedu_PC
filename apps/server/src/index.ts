@@ -35,6 +35,7 @@ import { SourceOverlay } from './source-overlay';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
 import { resolveWebDist } from './web-dist';
 import { isHlsPlaylist, rewriteHlsPlaylist } from './hls';
+import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
 import type {
   EngineAction,
   UnifiedRequest,
@@ -1221,30 +1222,38 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
   if (range) headers['Range'] = range;
   if (range) headers['Accept-Encoding'] = 'identity';
   /**
-   * Referer 解析顺序（2026-09-23 修：**不再默认用图片自身的 origin**）：
-   *   ① 调用方显式 `?r=`
-   *   ② 源 header 规则里声明的 Referer（源作者最权威）
-   *   ③ **源站点 origin**（`bookSourceUrl`）—— CDN 图床必需：图在 `xi.dzuxta.cn`、
-   *      站点在 `51acgs.com`，用图片 origin 当 Referer 一定被拒
-   *   ④ 兜底：图片自身 origin
+   * ⚠️ 旧版 Referer 解析顺序（2026-09-23：**不再默认用资源自身的 origin**）已被
+   * 「两段阶梯」取代 —— 那时的单值顺序对 CDN 图床正确、对媒体直链会把 Referer 设错（403）。
+   * 历史保留在 git；规则与理由见 `proxy-referer.ts`（含回归锁）。
    */
-  const originOf = (u: unknown): string => {
-    try {
-      return new URL(String(u)).origin + '/';
-    } catch {
-      return '';
-    }
-  };
   const srcSite = originOf((hub.sources.get(sid ?? '')?.raw as Record<string, unknown> | undefined)?.['bookSourceUrl']);
-  const refTo = (req.query.r && /^https?:\/\//i.test(req.query.r) ? req.query.r : '') || headers['Referer'] || srcSite || originOf(raw);
-  if (refTo && /^https?:\/\//i.test(refTo)) headers['Referer'] = refTo;
-  try {
-    const res = await proxyHttp.request(raw, {
-      headers,
+  const refKey = Object.keys(headers).find((k) => k.toLowerCase() === 'referer');
+  const headerRef = refKey ? headers[refKey]! : '';
+  if (refKey) delete headers[refKey]; // 统一由 refererChain 设置，避免出现两个 Referer
+  const refChain = refererChain({
+    explicit: req.query.r ?? '',
+    headerRef,
+    srcSite,
+    assetOrigin: originOf(raw),
+  });
+  let res!: Awaited<ReturnType<typeof proxyHttp.request>>;
+  for (let attemptRef = 0; attemptRef < refChain.length; attemptRef++) {
+    const h: Record<string, string> = { ...headers };
+    const ref = refChain[attemptRef] ?? '';
+    if (ref && /^https?:\/\//i.test(ref)) h['Referer'] = ref;
+    res = await proxyHttp.request(raw, {
+      headers: h,
       // 媒体整包/区段都可能很慢（长音频首包、大图床），区段请求给更宽的超时
       timeout: range ? 60_000 : 20_000,
       responseType: 'arraybuffer',
     });
+    if (res.status < 400 || attemptRef >= refChain.length - 1) break;
+    if (!REFERER_RETRY_STATUS.has(res.status)) break;
+    console.warn(
+      `[proxy] 上游 ${res.status}，换 Referer 重试：${ref || '(无)'} → ${refChain[attemptRef + 1] || '(无)'}（${raw.slice(0, 90)}）`,
+    );
+  }
+  try {
     if (res.status >= 400) return reply.code(502).send({ error: `UPSTREAM_${res.status}` });
     let type = res.headers['content-type'] ?? 'application/octet-stream';
     let buf: Buffer | Uint8Array = Buffer.from(res.body as ArrayBuffer);

@@ -49,10 +49,26 @@ interface DiscState {
    * 见 `load()` 里 `b.loading` 分支的长注释：丢弃 = 子分类列表不刷新。
    */
   queued: { action?: string; opts: { autoPickFirst?: boolean } } | null;
+  /**
+   * —— 左侧栏「查看态」（**必须按 kind 分桶**）——
+   *
+   * ⚠️ 2026-09-26 修（用户实测 ①「筛选框没有隔离」）：书院(`/discovery/books`) 与影院
+   * (`/discovery/video`) 用的是**同一个路由组件 DiscoverView**，Vue Router 会**复用组件实例**
+   * ⇒ 组件级 `ref('')` 在切换时不会重建，书源里输入的文字会原样出现在影院页。
+   *
+   * 放进按 kind 分桶的 state（而不是组件 ref、也不是「切 kind 时清空」）的原因：
+   * 三者都应当**按发现页各自记住**，且**跨路由往返不丢**（与 `sourceId`/`active` 同一语义）。
+   */
+  /** 源列表筛选词 */
+  srcQuery: string;
+  /** 源分组筛选（'' = 全部分组） */
+  srcGroup: string;
+  /** 内容区视图：多列 / 列表 */
+  viewMode: 'grid' | 'list';
 }
 
 function blank(): DiscState {
-  return { sourceId: '', loading: false, err: '', items: [], filters: [], hint: '', active: null, loadedAt: 0, page: 1, hasMore: false, loadingMore: false, refreshing: false, inputs: {}, queued: null };
+  return { sourceId: '', loading: false, err: '', items: [], filters: [], hint: '', active: null, loadedAt: 0, page: 1, hasMore: false, loadingMore: false, refreshing: false, inputs: {}, queued: null, srcQuery: '', srcGroup: '', viewMode: 'grid' };
 }
 
 /** 发现页状态：home 拉首页 / category 按筛选组拉分类。按 kind 分桶互不干扰、跨路由保留。 */

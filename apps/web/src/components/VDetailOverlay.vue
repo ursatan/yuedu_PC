@@ -48,6 +48,13 @@ async function load(): Promise<void> {
     detail.value = r;
     // 观影历史：详情打开即记录
     reader.recordWatch(s.sourceId, s.payload ?? {}, r.title ?? s.title, r.cover ?? s.cover);
+    // 影视库「▶ 播放 / 续播」：详情到位后直接起播（按线路名 + 集标题定位，见 VodDetailSession.autoPlay）
+    if (s.autoPlay) {
+      const li = Math.max(0, lines.value.findIndex((l) => l.name === s.autoPlay?.line));
+      const eps = lines.value[li]?.episodes ?? [];
+      const ei = eps.findIndex((e) => e.title === s.autoPlay?.ep);
+      playAt(li, ei < 0 ? 0 : ei);
+    }
   } catch (e) {
     errMsg.value = '详情加载失败：' + String(e instanceof Error ? e.message : e);
   } finally {

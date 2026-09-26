@@ -45,6 +45,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'error', msg: string): void;
   (e: 'ready'): void;
+  /** 播放进度（秒）—— 上层落盘为影视库进度条 / 续播定位（见 reader.recordProgress） */
+  (e: 'progress', sec: number, dur: number): void;
 }>();
 
 const shell = ref<HTMLDivElement | null>(null);
@@ -53,6 +55,23 @@ const errMsg = ref('');
 const tryIdx = ref(0);
 let art: Artplayer | null = null;
 let hls: Hls | null = null;
+
+/**
+ * 播放进度上报。
+ * `timeupdate` 每秒触发约 4 次 —— **必须节流**（上层会写 localStorage，每次都写会卡顿）。
+ * 暂停/播完时 `force` 补一次：否则「看到 03:20 就关掉」会丢掉最后那段进度。
+ */
+let lastProgAt = 0;
+function reportProgress(force = false): void {
+  if (!art) return;
+  const d = Number(art.duration);
+  const c = Number(art.currentTime);
+  if (!(d > 0) || !Number.isFinite(c)) return;
+  const now = Date.now();
+  if (!force && now - lastProgAt < 4000) return;
+  lastProgAt = now;
+  emit('progress', c, d);
+}
 
 /** 候选表：主地址 + 备选（去重、去空） */
 const candidates = computed(() => {
@@ -267,6 +286,10 @@ function mount(): void {
   // artplayer 的错误事件（非 HLS 路径：mp4 403/404、编码不支持等）
   art.on('error', () => fail('播放失败：地址无法加载或格式不支持'));
   art.on('ready', () => emit('ready'));
+  // 播放进度上报（节流见 reportProgress；暂停/播完强制补一次，避免丢最后一段）
+  art.on('video:timeupdate', () => reportProgress());
+  art.on('video:pause', () => reportProgress(true));
+  art.on('video:ended', () => reportProgress(true));
 }
 
 onMounted(() => void mount());

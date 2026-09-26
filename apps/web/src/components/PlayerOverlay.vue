@@ -10,12 +10,25 @@
  */
 import { computed, onBeforeUnmount, onMounted } from 'vue';
 import { usePlayerStore } from '../stores/player';
+import { useReaderStore } from '../stores/reader';
 import MediaPlayer from './MediaPlayer.vue';
 import { imgSrc } from '../utils/img';
 
 const p = usePlayerStore();
+const reader = useReaderStore();
 /** 播放器自身报错（与 store 的解析错误分开显示，便于定位是「拿不到地址」还是「地址放不出来」） */
 const playerErr = computed(() => p.err);
+
+/**
+ * 播放进度 → 观影历史 / 影视收藏（对齐 OmniFlow 的 `progressSec`/`durationSec`）。
+ * 仅 `play` 模式（CMS/影视源）有此语义：`content` 模式（Legado 视频源）没有「整部影片」payload。
+ * 节流在 `MediaPlayer` 内部做（≥4s 一次 + 暂停/播完强制补）。
+ */
+function onProgress(sec: number, dur: number): void {
+  const s = p.session;
+  if (!s || s.mode !== 'play' || !s.vodPayload) return;
+  reader.recordProgress(s.sourceId, s.vodPayload, sec, dur);
+}
 
 /**
  * Esc 关闭。
@@ -71,6 +84,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             :source-id="p.session.sourceId"
             :referer="p.referer"
             @error="p.setError($event)"
+            @progress="onProgress"
           />
           <div v-else class="pl-hint">
             <span v-if="p.loading">🔍 解析播放地址中…</span>
