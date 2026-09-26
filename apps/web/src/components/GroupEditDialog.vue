@@ -9,10 +9,12 @@
  * 所以它只做「收集字段 + 校验」，不碰存储（调用方拿 `submit` 去建/改）。
  *
  * 字段与取值范围全部来自 `shelf-groups.ts`（照 Legado `BookGroup` 契约）：
- * `groupName` / `bookSort` / `show`。
+ * `groupName` / `bookSort`。
  *
- * ⚠️ 滑块（显示/隐藏分组）只在**编辑**时出现 —— 用户对「新建」列的字段是
- * 「分组名称输入框 / 排序下拉框」，滑块只出现在「编辑」那一项；照做，不擅自加。
+ * ⚠️ 2026-09-26 用户调整：**移除本对话框的「在左栏显示/隐藏」滑块** ——
+ * 显示/隐藏改到**分组管理列表里每行删除按钮右侧的滑块**上（见 `ShelfGroupManager.vue`），
+ * 那里更直接（一目了然看到每个分组当前是否显示，点一下就切）。
+ * 所以本对话框**不再产出 `show`**，调用方更新分组时也不会碰到这个字段。
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { BOOK_SORT_OPTIONS, type ShelfGroup } from '../shelf-groups';
@@ -22,18 +24,15 @@ const props = defineProps<{
   title: string;
   /** 编辑时传入；新建时不给 */
   group?: ShelfGroup | null;
-  /** 是否显示「显示/隐藏分组」滑块（编辑态传 true） */
-  withShow?: boolean;
 }>();
 
 const emit = defineEmits<{
-  submit: [{ groupName: string; bookSort: number; show: boolean }];
+  submit: [{ groupName: string; bookSort: number }];
   close: [];
 }>();
 
 const name = ref(props.group?.groupName ?? '');
 const bookSort = ref(props.group ? props.group.bookSort : -1);
-const show = ref(props.group ? props.group.show : true);
 const err = ref('');
 
 function submit(): void {
@@ -42,7 +41,7 @@ function submit(): void {
     err.value = '分组名称不能为空';
     return;
   }
-  emit('submit', { groupName: n, bookSort: bookSort.value, show: show.value });
+  emit('submit', { groupName: n, bookSort: bookSort.value });
 }
 
 /** Esc 关自己（一次 Esc 只做一件事；父级浮层各自有闸门，见 ShelfGroupManager） */
@@ -82,20 +81,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <div class="ged-hint">
           {{ BOOK_SORT_OPTIONS.find((o) => o.value === bookSort)?.hint }}
         </div>
-        <!-- 滑块：显示 / 隐藏分组（仅编辑态；关掉只是不在左栏列出，分组与书籍都还在）
-             ⚠️ 不能用 `v-model`：Vue 的 `vModelText` **只对 `type="number"` 自动转数字**
-             （`castToNumber = number || el.type === 'number'`），`type="range"` 拿到的是**字符串**
-             —— `"0"` 是**真值**，会静默变成「隐藏不生效」。这里显式转成布尔。 -->
-        <label v-if="withShow" class="ged-row">
-          <span class="ged-label">在左栏显示</span>
-          <span class="ged-switch">
-            <input
-              :value="show ? 1 : 0" type="range" min="0" max="1" step="1" class="ged-slider"
-              @input="show = Number(($event.target as HTMLInputElement).value) === 1"
-            />
-            <span class="ged-switch-text" :class="{ off: !show }">{{ show ? '显示' : '隐藏' }}</span>
-          </span>
-        </label>
         <div v-if="err" class="err-text ged-err">{{ err }}</div>
       </div>
       <div class="ged-foot">
@@ -133,10 +118,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 }
 .ged-input:focus { border-color: var(--acc-dim); }
 .ged-hint { font-size: 11px; color: var(--faint); padding-left: 94px; line-height: 1.5; }
-.ged-switch { flex: 1; display: flex; align-items: center; gap: 10px; }
-.ged-slider { flex: 1; accent-color: var(--acc); }
-.ged-switch-text { font-size: 12px; color: var(--green); width: 32px; }
-.ged-switch-text.off { color: var(--muted); }
 .ged-err { margin: 0; }
 .ged-foot {
   display: flex; justify-content: flex-end; gap: 8px;

@@ -24,12 +24,14 @@ const editing = ref<{ mode: 'create' | 'edit'; group?: ShelfGroup } | null>(null
 /** 待确认删除的分组 id（两步确认：不用 window.confirm —— 无头浏览器里它恒返回 false，测不了） */
 const confirmingDelete = ref<number | null>(null);
 
-function onCreate(p: { groupName: string; bookSort: number; show: boolean }): void {
-  reader.createGroup(p.groupName, p.bookSort, p.show);
+function onCreate(p: { groupName: string; bookSort: number }): void {
+  reader.createGroup(p.groupName, p.bookSort);
   editing.value = null;
 }
-function onEdit(p: { groupName: string; bookSort: number; show: boolean }): void {
+function onEdit(p: { groupName: string; bookSort: number }): void {
   const g = editing.value?.group;
+  // ⚠️ 只更新名称与组内排序：`show`（显示/隐藏）现在由列表里每行右侧的**滑块**负责，
+  // 这里不要把它带进来，否则会覆盖掉滑块刚切的开关（见 GroupEditDialog 头注）。
   if (g) reader.updateGroup(g.groupId, p);
   editing.value = null;
 }
@@ -72,7 +74,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
       <div class="sgm-toolbar">
         <button class="btn mini primary" @click="editing = { mode: 'create' }">＋ 新建分组</button>
-        <span class="sgm-tip">↑↓ 调整分组顺序；「编辑」里可改名称、组内书籍排序，以及显示/隐藏</span>
+        <span class="sgm-tip">↑↓ 调整分组顺序；「编辑」改名称与组内书籍排序；右侧滑块控制是否在左栏显示</span>
       </div>
 
       <div class="sgm-body">
@@ -104,6 +106,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             <button class="btn mini" @click="editing = { mode: 'edit', group: g }">编辑</button>
             <button class="btn mini" @click="confirmingDelete = g.groupId">删除</button>
           </template>
+          <!-- 滑块：是否在**左侧分组列表**显示（用户 2026-09-26 要求；原在编辑对话框里的滑块移到这儿）
+               只影响左栏的列出，分组与里面的书都还在；关掉后仍可正常往里放书（下拉里会标「已隐藏」） -->
+          <button
+            class="sgm-switch" :class="{ on: g.show }" role="switch" :aria-checked="g.show"
+            :title="g.show ? '在左侧分组列表中显示 —— 点击隐藏' : '已从左侧分组列表隐藏 —— 点击显示'"
+            @click="reader.updateGroup(g.groupId, { show: !g.show })"
+          >
+            <span class="sgm-knob"></span>
+          </button>
         </div>
       </div>
 
@@ -122,7 +133,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       v-else-if="editing?.mode === 'edit'"
       title="编辑分组"
       :group="editing.group ?? null"
-      with-show
       @submit="onEdit"
       @close="editing = null"
     />
@@ -171,5 +181,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .sgm-name { font-size: 13px; font-weight: 600; color: var(--text-0); display: flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sgm-meta { font-size: 11px; color: var(--faint); margin-top: 2px; font-family: var(--mono); }
 .sgm-warn { font-size: 12px; color: var(--orange); }
+/* 显示/隐藏滑块（开关形态：点击整块即切换）。
+   ⚠️ 用 `<button>` + 两个 span 手写，不用 `<input type="range">` ——
+   后者在 Vue 里 `v-model` **不会自动转数字**（字符串 "0" 是真值），且拖动语义不适合开关。 */
+.sgm-switch {
+  flex: none; width: 36px; height: 20px; border-radius: 999px; padding: 2px;
+  border: 1px solid var(--line); background: var(--bg-3); cursor: pointer;
+  display: inline-flex; align-items: center; transition: background 0.16s, border-color 0.16s;
+}
+.sgm-switch .sgm-knob {
+  width: 14px; height: 14px; border-radius: 50%; background: var(--muted);
+  transition: transform 0.16s, background 0.16s;
+}
+.sgm-switch.on { background: var(--brand-soft); border-color: var(--brand); }
+.sgm-switch.on .sgm-knob { background: var(--brand); transform: translateX(16px); }
 .sgm-foot { display: flex; justify-content: flex-end; padding: 10px 14px; border-top: 1px solid var(--border); }
 </style>

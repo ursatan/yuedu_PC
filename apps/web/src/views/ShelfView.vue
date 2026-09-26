@@ -20,7 +20,6 @@ import {
 } from '../shelf-groups';
 import ShelfGroupManager from '../components/ShelfGroupManager.vue';
 import GroupEditDialog from '../components/GroupEditDialog.vue';
-import AddToShelfDialog from '../components/AddToShelfDialog.vue';
 
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
@@ -28,10 +27,17 @@ import { imgSrc } from '../utils/img';
 const router = useRouter();
 const reader = useReaderStore();
 
-/** 分组管理浮层 / 新建分组对话框 / 改分组对话框 */
+/** 分组管理浮层 / 新建分组对话框 */
 const managerOpen = ref(false);
 const newGroupOpen = ref(false);
-const regroupTarget = ref<ShelfBook | null>(null);
+
+/**
+ * ⚠️ **单本书的「改分组」入口已移除，等用户确认接口形态**（2026-09-26 用户要求）：
+ * 之前书卡 hover 里放过一个「⇄ 分组」按钮（复用「加入书架」对话框），
+ * 用户明确要求「鼠标移入不浮现分组调整按钮，单书籍的分组调整接口等我确认」
+ * ⇒ 先撤掉；当前**只有加入书架那一刻**能选分组（`components/AddToShelfDialog.vue`）。
+ * 数据层（`reader.setBookGroup` / 位掩码）与 UI 组件都还在，接口定了直接接上即可。
+ */
 
 /** 左栏底部「＋ 新建分组」：建完**直接切到新分组**（否则新建完看不到效果，像没成功） */
 function onCreateGroup(p: { groupName: string; bookSort: number; show: boolean }): void {
@@ -144,21 +150,6 @@ function openReader(b: ShelfBook) {
 function openDetail(b: ShelfBook) {
   void reader.openShelfBook({ ...b, lastChapter: undefined, lastIdx: undefined }); // 停详情页
 }
-/** 改分组：复用「加入书架」对话框（预选当前分组） */
-function openRegroup(b: ShelfBook) {
-  regroupTarget.value = b;
-}
-function onRegroup(groupId: number) {
-  const b = regroupTarget.value;
-  if (b) reader.setBookGroup(b, groupId);
-  regroupTarget.value = null;
-}
-/** 改分组对话框的预选值：0 = 未分组；多组时取第一个（位掩码仍完整保留） */
-const regroupInitial = computed(() => {
-  const b = regroupTarget.value;
-  if (!b) return 0;
-  return reader.groupsSorted.find((g) => isInGroup(b.group, g.groupId))?.groupId ?? 0;
-});
 // Esc 由各个浮层**自己**处理（一次 Esc 只关最上面那层）：
 //   `ShelfGroupManager` 内部再叠 `GroupEditDialog`，所以那边用「有没有开对话框」做闸门。
 </script>
@@ -240,7 +231,6 @@ const regroupInitial = computed(() => {
                 </div>
                 <div class="cover-actions">
                   <button class="cover-btn ghost" @click.stop="openDetail(r.book)">ⓘ 详情</button>
-                  <button class="cover-btn ghost" @click.stop="openRegroup(r.book)">⇄ 分组</button>
                   <button class="cover-btn primary" @click.stop="openReader(r.book)">▶ {{ r.book.lastChapter ? '继续' : '开始' }}</button>
                 </div>
               </div>
@@ -263,12 +253,6 @@ const regroupInitial = computed(() => {
     <GroupEditDialog
       v-if="newGroupOpen" title="新建分组"
       @submit="onCreateGroup" @close="newGroupOpen = false"
-    />
-    <AddToShelfDialog
-      v-if="regroupTarget"
-      title="修改分组" confirm-text="确定" :initial-group-id="regroupInitial"
-      :book-title="regroupTarget.title"
-      @confirm="onRegroup" @close="regroupTarget = null"
     />
   </div>
 </template>
