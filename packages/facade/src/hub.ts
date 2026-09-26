@@ -978,19 +978,33 @@ export class EngineHub {
     ctx.toastSink = toasts;
     const out = (fn as (rule: unknown, r: UnifiedRequest, c: EngineContext) => Promise<unknown>).call(engine, s.rule, req, ctx) as
       Promise<UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay>;
-    // 引擎可能通过 source.setVariable() 改了源变量（七猫分组等）：请求结束后同步回 hub 的
-    // 内存映射，供**下次请求**的 makeContext 注入（storage 落盘由引擎侧 persistSourceVariable 完成）
-    void out.finally(() => {
-      const cur = ctx.variables.get('sourceVariable');
-      if (typeof cur === 'string' && cur && cur !== this.sourceVariables.get(sourceId)) {
-        this.sourceVariables.set(sourceId, cur);
+    /**
+     * 引擎可能通过 `source.setVariable()` 改了源变量（七猫分组等）：请求结束后同步回 hub 的
+     * 内存映射，供**下次请求**的 makeContext 注入（storage 落盘由引擎侧 persistSourceVariable 完成）。
+     *
+     * ⚠️ **必须用 `then(ok, fail)` 双分支，不能用 `void out.finally(…)`**（2026-09-26 修）：
+     * `.finally()` 会**派生一个新 promise**，原 promise 拒绝时它**也拒绝** —— 而这里把它 `void`
+     * 丢掉了，于是**每一次单源失败都会产生一条 unhandledRejection**。
+     * 用户实测日志原文：`[yuedu] unhandledRejection: EngineError: NETWORK@request`，
+     * 栈顶就是 `at LegadoEngine.runList`（源侧网络抖动「连接被重置」时必然出现）。
+     * 双分支写法既不丢同步语义，也不会派生一个没人接的拒绝。
+     */
+    const syncSourceState = (): void => {
+      try {
+        const cur = ctx.variables.get('sourceVariable');
+        if (typeof cur === 'string' && cur && cur !== this.sourceVariables.get(sourceId)) {
+          this.sourceVariables.set(sourceId, cur);
+        }
+        // cache 内存层回写（`cache.putMemory` 的写入要在下一次请求可见；与上面同一节奏）
+        const mc = ctx.variables.get('__memCache');
+        if (typeof mc === 'string' && mc !== this.sourceMemCaches.get(sourceId)) {
+          this.sourceMemCaches.set(sourceId, mc);
+        }
+      } catch {
+        /* 同步内存映射失败不影响本次响应（下次请求顶多少一次注入） */
       }
-      // cache 内存层回写（`cache.putMemory` 的写入要在下一次请求可见；与上面同一节奏）
-      const mc = ctx.variables.get('__memCache');
-      if (typeof mc === 'string' && mc !== this.sourceMemCaches.get(sourceId)) {
-        this.sourceMemCaches.set(sourceId, mc);
-      }
-    });
+    };
+    void out.then(syncSourceState, syncSourceState);
     const res = await out;
     // 只在本轮真有脚本原话时附加字段（不给所有响应都挂一个空数组）
     if (toasts.length) (res as { toasts?: string[] }).toasts = toasts;
@@ -1049,10 +1063,26 @@ export class EngineHub {
     const okIds: string[] = [];
     const failedMap: Record<string, string> = {};
 
+    /**
+     * 事件投递**绝不能把 worker 带崩**。
+     *
+     * 为什么（2026-09-26 修）：`opts.onEvent` 在服务端是**写 SSE 响应流**。客户端断开
+     * （网络重置/切页）时写流会抛，而它原先在 worker 的 `catch`/`finally` 块里**没有保护** ⇒
+     * worker 拒绝 ⇒ `Promise.all` 拒绝 ⇒ 既产生 unhandledRejection，又让下面的
+     * `ch.end()` **永不执行**（SSE 流挂死，前端一直转圈）。
+     */
+    const emit = (evt: EngineEvent): void => {
+      try {
+        opts.onEvent?.(evt);
+      } catch {
+        /* 客户端可能已断开：吞掉即可，流仍由 ch.end() 正常收尾 */
+      }
+      ch.push(evt);
+    };
+
     const worker = async (): Promise<void> => {
       while (queue.length) {
         const s = queue.shift()!;
-        void Date.now();
         let ok = false;
         try {
           const r = await this.search(s.id, keyword, page);
@@ -1067,31 +1097,30 @@ export class EngineHub {
            * 顺序：先 toast 再 items（提示先于结果，符合阅读顺序）。
            */
           for (const t of (r as { toasts?: string[] }).toasts ?? []) {
-            const evt: EngineEvent = { type: 'toast', sourceId: s.id, text: t };
-            opts.onEvent?.(evt);
-            ch.push(evt);
+            emit({ type: 'toast', sourceId: s.id, text: t });
           }
-          const evt: EngineEvent = { type: 'items', sourceId: s.id, items: r.items };
-          opts.onEvent?.(evt);
-          ch.push(evt);
+          emit({ type: 'items', sourceId: s.id, items: r.items });
         } catch (e) {
           // 单源失败不影响其它源；记录失败原因，推给前端做诊断
           const msg = e instanceof Error ? e.message : String(e);
           failedMap[s.id] = msg;
-          opts.onEvent?.({ type: 'trace', sourceId: s.id, entry: { stage: 'parse', rule: msg, at: Date.now() } });
+          emit({ type: 'trace', sourceId: s.id, entry: { stage: 'parse', rule: msg, at: Date.now() } });
         } finally {
-          const evt: EngineEvent = { type: 'done', sourceId: s.id, ok };
-          opts.onEvent?.(evt);
-          ch.push(evt);
+          emit({ type: 'done', sourceId: s.id, ok });
         }
       }
     };
 
     const workers = Array.from({ length: Math.min(limit, pool.length) }, worker);
-    void Promise.all(workers).then(() => {
-      ch.push({ type: 'scan', scanned: scannedIds, ok: okIds, failed: failedMap });
-      ch.end();
-    });
+    void Promise.all(workers)
+      // worker 内部已各自 try/catch；这里再兜一层，保证 `scan`/`end` **一定**发出（否则 SSE 挂死）
+      .catch((e: unknown) => {
+        failedMap['__aggregate'] = e instanceof Error ? e.message : String(e);
+      })
+      .finally(() => {
+        ch.push({ type: 'scan', scanned: scannedIds, ok: okIds, failed: failedMap });
+        ch.end();
+      });
 
     while (true) {
       const e = await ch.pull();

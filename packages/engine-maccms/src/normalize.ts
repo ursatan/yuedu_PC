@@ -140,6 +140,29 @@ export function normalizeCmsList(raw: unknown): NormalizedCmsList {
   return { page, pageCount, limit, total, list, classes: clsArr };
 }
 
+/**
+ * 播放串**字段变体**归一：把 `vod_url` 形态补成标准的 `vod_play_url`。
+ *
+ * 背景（2026-09-26 用户实测「大地资源：没有解析到选集」）：
+ * 部分 CMS 变体**不用** `vod_play_from` / `vod_play_url` 这对字段，而是：
+ *   · `vod_play` = **线路名 / 播放器标记**（实测 `"dadim3u8"`）
+ *   · `vod_url`  = **集串**，形态与 `vod_play_url` 一致（`集名$地址#集名$地址`）
+ * 实测 `https://dadiapi.com/feifei2/?ac=videolist&ids=250796`：
+ *   `vod_play = "dadim3u8"`、`vod_url = "在线播放$https://v202510.ddcdnbf.com/…/index.m3u8"`
+ * 而引擎只读 `vod_play_url` ⇒ 解析出 0 章 ⇒ 用户看到「没有解析到选集」。
+ *
+ * ⚠️ 只在 `vod_play_url` **为空**时才用 `vod_url` 顶替，且要求它含 `$`
+ * （否则可能是别的语义的 URL，例如详情页地址 —— 不能当集串）。
+ */
+export function normalizeCmsPlayFields(v: CmsVod): CmsVod {
+  const cur = typeof v.vod_play_url === 'string' ? v.vod_play_url.trim() : '';
+  if (cur) return v;
+  const alt = typeof v.vod_url === 'string' ? v.vod_url.trim() : '';
+  if (!alt || !alt.includes('$')) return v;
+  const from = (typeof v.vod_play === 'string' && v.vod_play.trim()) || v.vod_play_from || '默认线路';
+  return { ...v, vod_play_url: alt, vod_play_from: from };
+}
+
 /** 规范化详情响应为单条 vod（兼容 {status,page,data:[vod]} / {code,page,data:[vod]} / data.list / data.vod / 单条对象） */
 export function normalizeCmsDetail(raw: unknown): CmsVod | null {
   const obj = asObj(raw);

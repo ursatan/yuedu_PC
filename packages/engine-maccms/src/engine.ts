@@ -42,6 +42,7 @@ import { isXmlText, cmsXmlToJson } from './xml';
 import {
   normalizeCmsList,
   normalizeCmsDetail,
+  normalizeCmsPlayFields,
   detectAntiBot,
   isJsonText,
   isSearchForbidden,
@@ -425,8 +426,8 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
       });
     }
     const resp = await this.raw(ctx, buildUrl(rule, { ac: rule.acDetail || 'detail', ids }));
-    const v = normalizeCmsDetail(resp);
-    if (!v) {
+    const rawV = normalizeCmsDetail(resp);
+    if (!rawV) {
       throw new EngineError('SELECTOR_MISS', 'parse', {
         engine: this.kind,
         sourceId: ctx.sourceId,
@@ -437,7 +438,36 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
       });
     }
     const split: PlaySplit = rule.playSplit || 'dollar-hash';
-    const plays = parsePlayList(v.vod_play_from, v.vod_play_url, { split, vodUrl: v.vod_url });
+    let v = normalizeCmsPlayFields(rawV);
+    let plays = parsePlayList(v.vod_play_from, v.vod_play_url, { split, vodUrl: v.vod_url });
+    /**
+     * **0 集兜底：改用列表端点再取一次。**
+     *
+     * 为什么需要（2026-09-26 用户实测「大地资源：没有解析到选集」）：
+     * 该站的 `ac=detail` 是**精简版**，只返回 `{vod_id, vod_name, list_name, vod_play}` ——
+     * **既没有 `vod_play_url` 也没有 `vod_url`**；而**同一个 id 走 `ac=videolist&ids=`**
+     * 才带播放串（实测 `vod_url = "在线播放$https://…/index.m3u8"`）。
+     * 注意 `ac=videolist` 在标准 AppleCMS 里同样接受 `ids` ⇒ 这条兜底对标准源也安全，
+     * 且**只在 detail 解析出 0 集时才多打一次请求**（正常源不受影响）。
+     * 失败不抛：保持「0 集」的原结果，由上层显示提示（不掩盖真正的原因）。
+     */
+    if (!plays.length && v.vod_id != null) {
+      try {
+        const fb = await this.raw(ctx, buildUrl(rule, { ac: rule.acList || 'videolist', ids: String(v.vod_id) }));
+        const fbV = normalizeCmsDetail(fb);
+        if (fbV) {
+          const nv = normalizeCmsPlayFields(fbV);
+          const fbPlays = parsePlayList(nv.vod_play_from, nv.vod_play_url, { split, vodUrl: nv.vod_url });
+          if (fbPlays.length) {
+            plays = fbPlays;
+            // 列表端点的字段更全（封面/简介/演员等），整条替换掉精简版
+            v = { ...nv, vod_id: v.vod_id };
+          }
+        }
+      } catch {
+        /* 兜底失败 → 保持 0 集 */
+      }
+    }
     let order = 0;
     const chapters = plays.flatMap((p) =>
       p.episodes.map((ep) => ({

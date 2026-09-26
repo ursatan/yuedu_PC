@@ -1275,8 +1275,12 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
      *
      * 位置要求：必须在「图片解密」之后、`content-type` 回传之前 —— 它只改文本不改字节语义，
      * 而区段响应（206）是二进制切片，绝不能走这里。
+     *
+     * `YUEDU_HLS_REWRITE=0` 可关掉它：这是**故障复现开关** —— 用户实测过「服务端跑旧 bundle
+     * （没有这段重写）⇒ master 多码率源的相对子列表被解析到代理 URL 下 ⇒ `levelParsingError`」。
+     * 关掉后才能验证「客户端自带重写后，服务端不重写也能播」这条兜底是否真的有效。
      */
-    if (!partial && isHlsPlaylist(type, raw)) {
+    if (!partial && process.env['YUEDU_HLS_REWRITE'] !== '0' && isHlsPlaylist(type, raw)) {
       try {
         buf = Buffer.from(rewriteHlsPlaylist(buf.toString('utf8'), raw), 'utf8');
       } catch {

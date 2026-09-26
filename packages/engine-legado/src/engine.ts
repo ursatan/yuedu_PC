@@ -1998,12 +1998,29 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         const bookUrl = (await ia.getString(info.bookUrl ?? '', true)) || resp.url;
         const kindStr = await ia.getString(info.kind ?? '');
         const author = (await ia.getString(info.author ?? '')) || undefined;
+        /**
+         * `lastChapter` / `wordCount`：Legado `BookList.kt` 对**每个列表项**都会求值它们。
+         *
+         * ⚠️ 我们此前**完全没求值**（列表阶段只求了 name/bookUrl/kind/author/coverUrl/intro），
+         * 于是两类问题：
+         *  ① 卡片上「更新至…」永远不显示（值丢了）；
+         *  ② **更要命：这些字段里的副作用也不会发生** —— 源常把「传数据」塞进字段的 JS 里，
+         *     而字段值本身用不上。实测 🔊潇社音乐（2026-09-26 用户报「目录 0」）：
+         *     `ruleSearch.lastChapter = "@js:java.put('json',JSON.stringify(result));''"`，
+         *     目录规则再 `java.get('json')` 取回来当章节列表。列表阶段不求值 lastChapter ⇒
+         *     `json` **从未写入** ⇒ 目录恒为 0 章。铁证：开 `YUEDU_DEBUG_DETAIL=1` 后
+         *     `[put]` 留痕**一条都没有**（能区分「没写」与「写了读不到」）。
+         * 这类「借字段副作用传数据」的写法在语料里不止一个源，所以按**类别**补齐。
+         */
+        const lastChapter = info.lastChapter ? await ia.getString(info.lastChapter) : '';
+        if (info.wordCount) await ia.getString(info.wordCount); // 只为副作用（值暂无展示位）
         items.push({
           id: String(items.length),
           kind: mapKind(rule.bookSourceType),
           title,
           cover: validCover(await ia.getString(info.coverUrl ?? '', true)),
-          subtitle: author,
+          // 契约：`subtitle` = 「作者 / 备注 / 更新至」⇒ 没作者时回落「更新至」
+          subtitle: author || lastChapter || undefined,
           // Legado `BookList.kt:260`：列表项简介**一律** formatIntro（没有 `<useweb>` 例外——
         // 那个例外只在详情 `BookInfo.kt:125` 有）。列表卡片空间小，剥掉 HTML 才不会撑破布局。
         summary: formatIntro(await ia.getString(info.intro ?? '')) || undefined,
@@ -2014,7 +2031,13 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           // `ruleBookInfo.name` **为空时不覆盖**（BookInfo.kt:68-73 `book.name.isEmpty()` 才写），
           // 所以没有 ruleBookInfo 的源（绾书/磨铁/红薯/疯读/武芊…）书名一直是搜索值。
           // 旧实现 payload 只有 bookUrl，详情页于是把 bookUrl 当书名显示（用户实测的「书名变链接」）。
-          payload: { bookUrl, name: title, ...(author ? { author } : {}) },
+          payload: {
+            bookUrl,
+            name: title,
+            ...(author ? { author } : {}),
+            // 「更新至」随条目带走：详情页没配 ruleBookInfo.lastChapter 时也能显示（且便于排障）
+            ...(lastChapter ? { lastChapter } : {}),
+          },
           raw: item,
         });
       }
