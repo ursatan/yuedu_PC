@@ -254,6 +254,25 @@ try {
     // 气泡内容 = `data-tip`（章节名本身），**不是** `textContent`（后者还含 VIP/付费 角标）
     check(b?.text === h?.tip, `气泡内容 = 完整章节名（${b?.text}）`);
     check(!!b && b.left >= (h?.x ?? 0) && b.top >= (h?.y ?? 0), `气泡在光标右下方（光标 ${h?.x},${h?.y} → 气泡 ${b?.left},${b?.top}）`);
+    // 趁气泡还在，留一张图给用户看（脚本里"截屏"永远比口头描述可信）
+    // ⚠️ `Page.captureScreenshot` 之后要**重新派发一次 hover 再截** —— 直接截会拍到没有气泡的那一帧
+    //    （截屏本身会触发一次布局/滚动，而 HoverTip 在 scroll 上会立刻收回）。
+    //    这里另挑一个「当前就在视口内 + 真被截断」的章节，避免依赖刚才那次的滚动位置。
+    {
+      const visTrunc = await evaluate(`(() => {
+        const bs = [...document.querySelectorAll('.se-mask .rd-ch')];
+        return bs.findIndex((b) => {
+          const r = b.getBoundingClientRect();
+          return r.top > 130 && r.bottom < 700 && b.scrollWidth > b.clientWidth + 1;
+        });
+      })()`);
+      if (visTrunc >= 0) {
+        await dispatchHover('.se-mask .rd-ch', visTrunc);
+        await sleep(300);
+        const shot = await send('Page.captureScreenshot', { format: 'png' });
+        writeFileSync(`${SHOTDIR}/hovertip-toc.png`, Buffer.from(shot.data, 'base64'));
+      }
+    }
     await unhover('.se-mask .rd-ch', trunc.trunc);
     await sleep(250);
     check((await bubble()) === null, '移开后气泡消失');
@@ -278,6 +297,14 @@ try {
   const cardTip = await bubble();
   console.log('  卡片第三行:', JSON.stringify(cardH), '→ 气泡:', JSON.stringify(cardTip));
   check(!!cardTip && (cardTip?.text ?? '').length > 0, `卡片长文本悬停出气泡：${cardTip?.text}`);
+  // 留一张「气泡在图上」的图：重新 hover → 立即截（截屏本身会触发 scroll，把气泡收掉）
+  await dispatchHover('.pcard .pc-line3');
+  await sleep(300);
+  const beforeShot = await bubble();
+  const shot2 = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(`${SHOTDIR}/hovertip-card.png`, Buffer.from(shot2.data, 'base64'));
+  const afterShot = await bubble();
+  console.log('  截屏前后气泡还在吗:', JSON.stringify({ beforeShot: !!beforeShot, afterShot: !!afterShot }));
   await unhover('.pcard .pc-line3');
   await sleep(200);
   check((await bubble()) === null, '移开后气泡消失');
