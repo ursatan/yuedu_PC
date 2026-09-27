@@ -429,6 +429,22 @@ async function readBodyLimited(res: Response, maxBodyBytes: number, url: string)
 /** 单次 HTTP 尝试（不含闸门与重试） */
 async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSignal): Promise<HttpResponse> {
   const cfg = netGuardConfig();
+  /**
+   * 出口留痕开关（`YUEDU_DEBUG_HTTP=1`）：打印**真正发出去**的 method / URL / 头 / 体前 300 字。
+   *
+   * 为什么需要它：一次「站点返回 400 / 空信封」的排障，光看引擎打印的 URL 与源规则里的 body
+   * 是推不出结论的 —— 请求在「规则 → prepareUrl → toRequest → 补 Content-Type / 表单编码 →
+   * fetch」这条链上被改过好几手，**只有出口那一眼是真的**。
+   * 实测（2026-09-27，🏷QB女生 正文 0 段）：源里写的 POST 体用 curl 手发是 200，
+   * 引擎发出去是 `{"ret":400,"errMsg":"invalid Request Param"}` —— 必须看出口才知道差在哪。
+   */
+  if (process.env.YUEDU_DEBUG_HTTP === '1') {
+    console.warn(
+      `[http] → ${opts.method ?? 'GET'} ${url}\n     头: ${JSON.stringify(opts.headers ?? {})}\n     体: ${
+        opts.body ? String(opts.body).replace(/\s+/g, ' ').slice(0, 300) : '(无)'
+      }`,
+    );
+  }
   const res = await fetch(url, {
     method: opts.method ?? 'GET',
     headers: opts.headers,

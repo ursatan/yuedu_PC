@@ -2301,10 +2301,30 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     }
 
     const optMethod = typeof reqOpts?.['method'] === 'string' ? (reqOpts['method'] as string).toUpperCase() : 'GET';
+    /**
+     * POST 体：**字符串体**原样插值；**对象/数组体先 `JSON.stringify`**。
+     *
+     * 后者是 Legado 的权威语义（`UrlOption.getBody()`：非字符串体走 `JsonUtils.toJson(body)`），
+     * 我们此前只认字符串体 ⇒ **对象体被静默丢弃 ⇒ POST 发成「无体」**。
+     *
+     * 实测（2026-09-27 第十七批，`🏷QB女生` / `🏷QQ浏览器` 的 `ruleToc.chapterUrl`）：
+     * 端点 `novel.html5.qq.com/be-api/content/ads-read` 要求
+     * `{"Scene":"chapter","ContentAnchorBatch":[{"BookID":"…","ChapterSeqNo":[1]}]}`：
+     *   · 引擎（体被丢）→ **HTTP 400 `{"ret":400,"errMsg":"invalid Request Param"}`** ⇒ 2170 章正文**全空**
+     *   · 同一 URL + 体用 curl 手发 → **200** + `{"ret":0,…,"Content":[{"ChapterInfo":{…` ✅
+     * ⇒ 归因**不是站点问题**。语料 6 源命中（`ruleToc.chapterUrl` 2 · `ruleToc.chapterList` 1 ·
+     * `ruleBookInfo.tocUrl` 1 · `exploreUrl` 2）。
+     *
+     * 插值（`interpUrl`）照做：体里的 `{{…}}` 在部分形态下**尚未**在上一阶段被替换
+     * （例如体是顶层选项、而 URL 本体不含 `{{}}`）。
+     */
+    const rawBody = reqOpts?.['body'];
     let optBody =
-      typeof reqOpts?.['body'] === 'string'
-        ? await interpUrl(reqOpts['body'] as string, keyword, page, env, srcStub, contentObj)
-        : undefined;
+      typeof rawBody === 'string'
+        ? await interpUrl(rawBody, keyword, page, env, srcStub, contentObj)
+        : rawBody !== null && typeof rawBody === 'object'
+          ? await interpUrl(JSON.stringify(rawBody), keyword, page, env, srcStub, contentObj)
+          : undefined;
     if (optBody !== undefined && reqCharset && reqCharset !== 'escape' && !/^(utf-?8|ascii)$/i.test(reqCharset)) {
       optBody = optBody.replace(/[^\x21-\x7E]/g, (ch) => percentEncode(ch, reqCharset));
     }
