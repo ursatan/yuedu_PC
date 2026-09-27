@@ -133,3 +133,33 @@ test('源 header 求值失败时不阻断 java.ajax（降级为空头 + 默认 U
   assert.ok(String(req.headers['user-agent'] ?? '').length > 0, '至少有默认 UA');
   assert.equal(r.filters?.[0]?.options[0]?.name, 'tag:none');
 });
+
+/**
+ * 缺陷类BN 回归锁：**java.ajax 的源级 header 脚本里必须能拿到 `source`**。
+ *
+ * 此前这条路径只绑了 `baseUrl` ⇒ 落到 core 的默认 source 桩（`getKey() → ''`）。
+ * 语料里的源普遍是这种写法（⚡📂星空小说）：
+ * ```js
+ * if(/…zonghengxiaoshuo…/.test(source.getKey())){ application = "com.xk.qreader"; }
+ * headers = { "application-id": application, … };   // application 从没被赋值 ⇒ ReferenceError
+ * ```
+ * 于是**整条 header 脚本失败**（退回默认 UA）⇒ 站点 401 ⇒ exploreUrl 脚本里
+ * `JSON.parse(html).data` 取 undefined，用户看到的是「exploreUrl 脚本执行失败」。
+ * ⇒ 断言必须落在「头真的带上了脚本算出来的值」，而不是「没抛错」。
+ */
+test('源 header 脚本里能用 source.getKey()（隐式全局赋值 + 源键）', async () => {
+  const rule = makeSrc(
+    '@js:\n' +
+      'if(/x\\.com/.test(source.getKey())){ application = "com.xk.qreader"; }\n' +
+      'JSON.stringify({ "X-From-Rule": application, "X-Key": source.getKey() });',
+  );
+  const r = await engine.home(rule, { action: 'home' }, makeCtx());
+  const req = seen().at(-1);
+  assert.equal(
+    req?.headers['x-from-rule'],
+    'com.xk.qreader',
+    'source.getKey() 拿不到值 ⇒ 分支不命中 ⇒ application 未赋值 ⇒ 整条 header 脚本失败',
+  );
+  assert.equal(req?.headers['x-key'], 'https://x.com', 'source.getKey() = bookSourceUrl（Legado BaseSource 语义）');
+  assert.equal(r.filters?.[0]?.options[0]?.name, 'tag:com.xk.qreader');
+});

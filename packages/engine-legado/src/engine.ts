@@ -461,7 +461,30 @@ function makeEnv(
         let parsed: unknown;
         if (isJs) {
           const code = raw.startsWith('@js:') ? raw.slice(4) : raw.slice(4, -5);
-          const v = envRef?.jsEvalSync?.(code, { baseUrl: envRef.baseUrl });
+          /**
+           * ⚠️ **必须绑定 `source`**（2026-09-27 修，缺陷类BN）。
+           *
+           * 这里此前只绑了 `baseUrl` ⇒ 求值器落到 core 的**默认 source 桩**（`getKey() → ''`）。
+           * 后果不是「某个头少了个值」，而是**整条 header 脚本炸**：源普遍写成
+           * ```js
+           * if(/xmxsapp/.test(source.getKey())){ application = "com.xm.freader"; }
+           * else if(/zonghengxiaoshuo/.test(source.getKey())){ application = "com.xk.qreader"; }
+           * ...
+           * headers = { "application-id": application, ... }   // ← 读一个从没被赋值的名字
+           * ```
+           * `getKey()` 恒空 ⇒ 三个分支全不命中 ⇒ `application` 从未赋值 ⇒ **读它就 ReferenceError**
+           * （赋值才会隐式建全局；读取未声明变量在 Rhino 与 JS 里**都**报错）。
+           *
+           * 实测（⚡📂星空小说）：header 整条失败 → 退回默认 UA → 站点回 **401 `{"Status":"Unauthorized"}`**
+           * → `exploreUrl` 脚本里 `JSON.parse(html).data.category_list` 取 `data` 为 undefined
+           * → 发现页只剩一个 `ERROR:` 选项。**用户看到的是"exploreUrl 脚本失败"，真因在 header**。
+           * 语料受影响：2 源（`⚡📂星空小说` / `🏷长佩文学`，即 header 是 JS 且引用 `source.*` 的全部）。
+           */
+          const e = envRef;
+          const v = e?.jsEvalSync?.(code, {
+            baseUrl: e.baseUrl,
+            ...(e.sourceData ? { source: e.sourceData } : {}),
+          });
           parsed = typeof v === 'string' ? JSON.parse(v) : v;
         } else {
           parsed = JSON.parse(raw);
@@ -3461,6 +3484,54 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         retryable: false,
       });
     }
+  }
+
+  /**
+   * **字典查词**（用户 4-5；照 Legado `DictRule.search` 实现）。
+   *
+   * Legado 的语义只有两步（`DictRule.kt:44-56`）：
+   * ```kotlin
+   * val analyzeUrl = AnalyzeUrl(urlRule, key = word)          // ① urlRule 里用 {{key}} 取词
+   * val body = analyzeUrl.getStrResponseAwait().body
+   * if (showRule.isBlank()) return body!!                      // ② 没写 showRule 就原样返回
+   * return AnalyzeRule().getString(showRule, mContent = body)  // ③ 否则按规则在响应体上取
+   * ```
+   * 所以我们**不需要**一个「字典源」实体：把 `urlRule` 当成一次普通的规则驱动请求
+   * （复用 `fetchRuleUrl` ⇒ URL 选项/编码/表单体/Referer 阶梯/超时全都一致），
+   * `showRule` 交给同一个 `AnalyzeRule`（CSS / JSONPath / `@js:` 都支持）。
+   *
+   * ⚠️ 字典是**跨源**能力，与具体书源无关 ⇒ `ctx.sourceId` 用占位串（`__dict__`），
+   * 但 `header`/`baseUrl` 由调用方传入（有些词典站点要 Referer/UA）。
+   */
+  async dictLookup(
+    ctx: EngineContext,
+    input: { word: string; urlRule: string; showRule?: string; header?: string; baseUrl?: string },
+  ): Promise<{ text: string; url: string }> {
+    const word = String(input.word ?? '').trim();
+    const urlRule = String(input.urlRule ?? '').trim();
+    if (!word) throw new EngineError('RULE_PARSE', 'parse', { engine: 'legado', sourceId: ctx.sourceId, rule: 'dict.key', input: '词典名不能为空', trace: ctx.trace.tail(20), retryable: false });
+    if (!urlRule) throw new EngineError('RULE_PARSE', 'parse', { engine: 'legado', sourceId: ctx.sourceId, rule: 'dict.urlRule', input: 'URL 规则不能为空', trace: ctx.trace.tail(20), retryable: false });
+    const baseUrl = String(input.baseUrl ?? '').trim() || 'https://dict.local';
+    const compiled = compileBookSource({
+      bookSourceUrl: baseUrl,
+      bookSourceName: '字典',
+      bookSourceType: 0,
+      searchUrl: 'https://dict.local/?q={{key}}',
+      ruleSearch: { bookList: '.i', name: 'a@text', bookUrl: 'a@href' },
+      ...(input.header ? { header: String(input.header) } : {}),
+    });
+    if (!compiled.ok || !compiled.rule) {
+      throw new EngineError('SOURCE_INVALID', 'validate', { engine: 'legado', sourceId: ctx.sourceId, rule: 'dict', input: '字典规则编译失败', trace: ctx.trace.tail(20), retryable: false });
+    }
+    const rule = compiled.rule;
+    const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+    const { resp } = await this.fetchRuleUrl(ctx, env, rule, urlRule, { keyword: word });
+    const body = String(resp.body ?? '');
+    const show = String(input.showRule ?? '').trim();
+    const url = String(resp.url ?? '');
+    if (!show) return { text: body, url };
+    const text = await new AnalyzeRule(env).setContent(body, url).getString(show, false);
+    return { text: String(text ?? ''), url };
   }
 
   // ---- 正文 ----
