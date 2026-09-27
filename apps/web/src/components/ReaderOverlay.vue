@@ -223,8 +223,19 @@ const tocList = computed(() => {
   return tocDesc.value ? filtered.slice().reverse() : filtered;
 });
 
-/** ③-2 重新拉取详情/目录（不动当前章节与阅读位置 —— 只补数据，不重置上下文） */
+/** 「刷新中」闸门（两个刷新动作共用 —— 同一时刻只允许一个在飞） */
 const refreshing = ref(false);
+
+/**
+ * ① **详情页刷新 ≠ 阅读页刷新**（用户 2026-09-27 要求两者隔离）。
+ *
+ * 同一个浮层里有两个语义完全不同的视图，之前那个「↻ 刷新」在两个视图里都去重拉详情+目录：
+ *   · **目录视图**（`r.chapter` 为空）→ 重拉**详情 + 目录**（源改了章节表/简介时用）；
+ *   · **正文视图**（有 `r.chapter`）→ **只重拉当前这一章的正文**（正文取空了、站点临时抖、
+ *     反爬页混进来时用）。此时若还去重拉目录，既浪费一次慢请求，又会把阅读位置搅乱。
+ *
+ * 两个动作**都不重置上下文**：目录刷新不动当前章节，正文刷新不动 `chapterIdx`。
+ */
 async function reloadDetail(): Promise<void> {
   const it = r.it0;
   if (!it || refreshing.value) return;
@@ -235,6 +246,31 @@ async function reloadDetail(): Promise<void> {
     refreshing.value = false;
   }
 }
+
+/**
+ * 重拉**当前章正文**：走与「点目录」完全相同的那条路径（`openChapter` 内已含
+ * 图片源/媒体源/`ruleContent` 为空等全部分支），所以刷新后的行为与重新点一次这一章一致。
+ */
+async function reloadChapter(): Promise<void> {
+  if (refreshing.value) return;
+  const chs = r.detail?.chapters ?? [];
+  const ch = chs[r.chapterIdx];
+  if (!ch) return;
+  refreshing.value = true;
+  try {
+    await r.openChapter(ch);
+  } finally {
+    refreshing.value = false;
+  }
+}
+
+/** 头部「↻」按钮的唯一入口：按当前视图分流（文案与 title 也随之变，避免用户误判） */
+async function onRefresh(): Promise<void> {
+  if (r.chapter) await reloadChapter();
+  else await reloadDetail();
+}
+const refreshLabel = computed(() => (refreshing.value ? '⟳ 刷新中…' : r.chapter ? '↻ 刷新正文' : '↻ 刷新详情'));
+const refreshHint = computed(() => (r.chapter ? '重新加载当前章正文（不动目录与阅读位置）' : '重新加载详情与目录（不动阅读位置）'));
 
 /**
  * 音频源：所有「打开正文」的入口（卡片「阅读」= readFirst、书架续读、换源）
@@ -297,12 +333,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <button class="btn mini" @click="r.openSwitch()">换源</button>
         <span style="flex: 1"></span>
         <button class="btn mini" v-if="r.chapter" @click="r.reset()">返回目录</button>
-        <!-- ③-2 关闭按钮左侧：重新拉取详情/目录（不动当前阅读位置） -->
+        <!-- ① 刷新按钮：**按视图分流** —— 目录视图刷新详情/目录，正文视图只刷新正文
+             （用户 2026-09-27 要求两者隔离；实现见 script 的 onRefresh） -->
         <button
           class="btn mini" :disabled="refreshing || r.detailLoading"
-          title="重新拉取详情与目录（不动当前章节与阅读位置）"
-          @click="reloadDetail()"
-        >{{ refreshing ? '⟳ 刷新中…' : '↻ 刷新' }}</button>
+          :title="refreshHint"
+          @click="onRefresh()"
+        >{{ refreshLabel }}</button>
         <button class="btn mini" @click="r.close()">关闭</button>
       </div>
       <div class="se-body" ref="bodyEl">
@@ -431,11 +468,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <div class="rd-toc">
             <template v-for="({ ch, i }) in tocList" :key="i">
               <!-- 卷标题行（TocRule.isVolume）：分节标题，无正文页 -->
-              <div v-if="ch.isVolume" class="rd-ch rd-vol">{{ ch.title }}</div>
+              <div v-if="ch.isVolume" class="rd-ch rd-vol" :data-tip="ch.title">{{ ch.title }}</div>
+              <!-- ② 长章节名会被省略号截断 ⇒ `data-tip` 悬停显示全名（全局 HoverTip，
+                   只在真被截断时才弹；见 components/HoverTip.vue） -->
               <button
                 v-else class="rd-ch"
                 :class="{ 'is-cur': isAudio ? (playingThis && audio.index === readableIdxOf(r.detail.chapters ?? [], i)) : r.chapterIdx === i }"
-                :disabled="!isAudio && r.contentLoading" @click="onTocClick(ch, i)"
+                :disabled="!isAudio && r.contentLoading" :data-tip="ch.title" @click="onTocClick(ch, i)"
               >
                 <span class="t">{{ ch.title }}</span>
                 <span v-if="ch.tag" class="tag">{{ ch.tag }}</span>

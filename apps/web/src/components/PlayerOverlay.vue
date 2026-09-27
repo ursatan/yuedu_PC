@@ -59,7 +59,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <div class="pl-titlewrap">
           <div class="pl-title">{{ p.session.title }}</div>
           <div class="pl-sub">
-            <span v-if="p.cur" class="tag cy">{{ p.cur.title }}</span>
+            <span v-if="p.cur" class="tag cy" :data-tip="p.cur.title">{{ p.cur.title }}</span>
             <span v-if="p.session.subtitle" class="tag">{{ p.session.subtitle }}</span>
             <span class="pl-idx">{{ p.session.index + 1 }} / {{ p.total }}</span>
           </div>
@@ -70,6 +70,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <button class="btn mini" :class="{ on: p.listOpen }" @click="p.listOpen = !p.listOpen">
           选集（{{ p.total }}）
         </button>
+        <!-- ① 播放页的「刷新」= **重新解析当前这一集的播放地址**（用户 2026-09-27 要求与详情页隔离：
+             详情页刷新重拉详情+选集，播放页刷新只重拉当前集的直链）。地址过期/线路抖时一键重试。 -->
+        <button
+          class="btn mini" :disabled="p.loading || !p.total"
+          title="重新解析当前这一集的播放地址（不动选集与线路）" @click="p.playAt(p.session.index)"
+        >{{ p.loading ? '⟳ 解析中…' : '↻ 刷新' }}</button>
         <button class="btn mini" @click="p.close()">关闭</button>
       </div>
 
@@ -97,9 +103,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <!-- 选集侧栏（目录 → 播放列表） -->
         <div v-if="p.listOpen" class="pl-list">
           <div class="pl-list-head">选集（{{ p.total }}）</div>
+          <!-- ② 长集名会被截断 ⇒ `data-tip` 悬停看全名（见 components/HoverTip.vue） -->
           <button
             v-for="(it, i) in p.session.items" :key="i"
-            class="pl-li" :class="{ on: i === p.session.index }"
+            class="pl-li" :class="{ on: i === p.session.index }" :data-tip="it.title"
             @click="p.playAt(i)"
           >{{ it.title }}</button>
         </div>

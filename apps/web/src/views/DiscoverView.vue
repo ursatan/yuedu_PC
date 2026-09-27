@@ -729,10 +729,11 @@ watch(
               </button>
             </div>
           </div>
-          <!-- ② 下方信息：①书名 ②作者 ③最新章节+其他信息（影视：①影片名 ②分类 ③最新集） -->
-          <div class="pc-title" :title="String(it.title ?? '')" @click="openDetail(it)">{{ it.title }}</div>
-          <div class="pc-line2" :title="cardLine2(it)">{{ cardLine2(it) }}</div>
-          <div class="pc-line3" :title="cardLine3(it)">{{ cardLine3(it) }}</div>
+          <!-- ② 下方信息：①书名 ②作者 ③最新章节+其他信息（影视：①影片名 ②分类 ③最新集）
+               `data-tip` 与目录/选集共用同一个全局 Tooltip（HoverTip）—— 只在文字被截断时才弹 -->
+          <div class="pc-title" :data-tip="String(it.title ?? '')" @click="openDetail(it)">{{ it.title }}</div>
+          <div class="pc-line2" :data-tip="cardLine2(it)">{{ cardLine2(it) }}</div>
+          <div class="pc-line3" :data-tip="cardLine3(it)">{{ cardLine3(it) }}</div>
         </div>
       </div>
 

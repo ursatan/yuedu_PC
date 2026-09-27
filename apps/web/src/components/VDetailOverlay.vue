@@ -243,12 +243,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             <span class="vd-line-label">线路</span>
             <button
               v-for="(ln, li) in lines" :key="ln.name"
-              class="vd-chip" :class="{ on: activeLine === li }"
+              class="vd-chip" :class="{ on: activeLine === li }" :data-tip="`${ln.name} · ${ln.episodes.length} 集`"
               @click="activeLine = li"
             >{{ ln.isM3u8 ? '⚡ ' : '' }}{{ ln.name }} <span class="n">{{ ln.episodes.length }}集</span></button>
           </div>
           <div v-if="curLine?.episodes.length" class="vd-eps">
-            <button v-for="({ ep, i }) in shownEps" :key="i" class="vd-ep" @click="playAt(activeLine, i)">{{ ep.title }}</button>
+            <!-- ② 长集名会被截断 ⇒ `data-tip` 悬停看全名（见 components/HoverTip.vue） -->
+            <button
+              v-for="({ ep, i }) in shownEps" :key="i" class="vd-ep" :data-tip="ep.title"
+              @click="playAt(activeLine, i)"
+            >{{ ep.title }}</button>
             <div v-if="!shownEps.length" class="empty">没有匹配「{{ epFilter }}」的集数</div>
           </div>
           <div v-else-if="!loading" class="err-text">没有解析到选集——该源可能未返回播放列表。</div>
