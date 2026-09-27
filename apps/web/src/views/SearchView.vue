@@ -131,6 +131,7 @@ function readFirst(it: Record<string, unknown>) {
       <div v-for="(it, i) in ss.items" :key="i" class="item-card">
         <img
           v-if="it.cover" :src="imgSrc(it.cover, { sourceId: String(it.sourceId ?? ''), cover: true })" class="cover" alt="" @click="openDetail(it)"
+          loading="lazy" decoding="async" fetchpriority="low"
           @error="($event.target as HTMLImageElement).style.display = 'none'"
         />
         <div v-else class="cover ph poster" :class="posterClass(i)" @click="openDetail(it)"><span class="t">{{ it.title }}</span></div>

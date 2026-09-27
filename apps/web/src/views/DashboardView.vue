@@ -92,7 +92,7 @@ function whenLabel(ts?: number): string {
     <div v-if="recentWatch.length" class="grid cols6">
       <div v-for="(e, i) in recentWatch" :key="e.title" class="poster-wrap">
         <div class="poster" :class="posterClass(i)" @click="openWatch(e)">
-          <img v-if="e.cover" class="poster-img" :src="imgSrc(e.cover, { sourceId: e.sourceId, cover: true })" alt="" loading="lazy" @error="($event.target as HTMLImageElement).style.display = 'none'" />
+          <img v-if="e.cover" class="poster-img" :src="imgSrc(e.cover, { sourceId: e.sourceId, cover: true })" alt="" loading="lazy" fetchpriority="low" @error="($event.target as HTMLImageElement).style.display = 'none'" />
           <div class="ph">
             <div class="t">{{ e.title }}</div>
             <div class="s">{{ e.lastEpisode?.title ?? '' }}<span class="when">{{ whenLabel(e.updatedAt) }}</span></div>
@@ -118,7 +118,7 @@ function whenLabel(ts?: number): string {
     <div v-if="recentRead.length" class="grid cols6">
       <div v-for="(b, i) in recentRead" :key="b.title">
         <div class="poster" :class="posterClass(i)" @click="openBook(b)">
-          <img v-if="b.cover" class="poster-img" :src="imgSrc(b.cover, { sourceId: b.sourceId, cover: true })" alt="" loading="lazy" @error="($event.target as HTMLImageElement).style.display = 'none'" />
+          <img v-if="b.cover" class="poster-img" :src="imgSrc(b.cover, { sourceId: b.sourceId, cover: true })" alt="" loading="lazy" fetchpriority="low" @error="($event.target as HTMLImageElement).style.display = 'none'" />
           <div class="ph">
             <div class="t">{{ b.title }}</div>
             <div class="s">{{ b.lastChapter?.title ?? b.author ?? '' }}<span class="when">{{ whenLabel(b.updatedAt) }}</span></div>

@@ -109,6 +109,35 @@ function playAt(lineIdx: number, epIdx = 0): void {
     vodPayload: s.payload ?? {},
   });
 }
+
+/**
+ * ③-1 **选集筛选 + 正序/倒序**（用户实测：几百集的剧集很需要；线条数多时也更好定位）。
+ *
+ * ⚠️ 与阅读浮层的目录同一个坑：`playAt(activeLine, i)` 要的是**线路内原始下标**
+ * （它直接当 `player.openSession` 的 `index` 用），所以展示列表要带 `i`，
+ * 模板用 `i` 而不是 `v-for` 的下标，否则筛选后点第 1 集可能播成别的集。
+ */
+const epFilter = ref('');
+const epDesc = ref(false);
+const shownEps = computed(() => {
+  const eps = curLine.value?.episodes ?? [];
+  const kw = epFilter.value.trim().toLowerCase();
+  const idx = eps.map((ep, i) => ({ ep, i }));
+  const f = kw ? idx.filter(({ ep }) => String(ep.title ?? '').toLowerCase().includes(kw)) : idx;
+  return epDesc.value ? f.slice().reverse() : f;
+});
+
+/** ③-2 重新拉取详情/线路/选集 */
+const refreshing = ref(false);
+async function reloadDetail(): Promise<void> {
+  if (refreshing.value) return;
+  refreshing.value = true;
+  try {
+    await load();
+  } finally {
+    refreshing.value = false;
+  }
+}
 function toggleFav(): void {
   const s = session.value;
   if (!s) return;
@@ -148,6 +177,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <span class="vd-kind" v-if="episodes.length">{{ episodes.length }} 集</span>
         <span style="flex: 1"></span>
         <button class="btn mini" @click="toggleFav()">{{ inShelf ? '★ 已收藏' : '☆ 收藏' }}</button>
+        <!-- ③-2 关闭按钮左侧：重新拉取详情/线路/选集 -->
+        <button
+          class="btn mini" :disabled="refreshing || loading"
+          title="重新拉取详情与选集（不动播放状态）" @click="reloadDetail()"
+        >{{ refreshing ? '⟳ 刷新中…' : '↻ 刷新' }}</button>
         <button class="btn mini" @click="vod.closeDetail()">关闭</button>
       </div>
 
@@ -190,6 +224,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <div class="vd-sec-head">
             <h3>选集</h3>
             <span class="sub">{{ episodes.length }} 集 · {{ lines.length }} 条线路 · 点选集直接开始播放</span>
+            <span style="flex: 1"></span>
+            <!-- ③-1 筛选 + 正序/倒序（右侧） -->
+            <input
+              v-model="epFilter" class="vd-ep-filter" type="search"
+              :placeholder="`筛选集数（共 ${curLine?.episodes.length ?? 0}）`"
+            />
+            <div class="vd-order" :title="epDesc ? '当前：倒序（最新一集在前）' : '当前：正序（第 1 集在前）'">
+              <span class="vd-order-label" :class="{ on: !epDesc }">正序</span>
+              <button
+                class="vd-switch" :class="{ on: epDesc }" role="switch" :aria-checked="epDesc"
+                @click="epDesc = !epDesc"
+              ><span class="vd-knob"></span></button>
+              <span class="vd-order-label" :class="{ on: epDesc }">倒序</span>
+            </div>
           </div>
           <div v-if="lines.length > 1" class="vd-lines">
             <span class="vd-line-label">线路</span>
@@ -200,7 +248,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             >{{ ln.isM3u8 ? '⚡ ' : '' }}{{ ln.name }} <span class="n">{{ ln.episodes.length }}集</span></button>
           </div>
           <div v-if="curLine?.episodes.length" class="vd-eps">
-            <button v-for="(ep, i) in curLine.episodes" :key="i" class="vd-ep" @click="playAt(activeLine, i)">{{ ep.title }}</button>
+            <button v-for="({ ep, i }) in shownEps" :key="i" class="vd-ep" @click="playAt(activeLine, i)">{{ ep.title }}</button>
+            <div v-if="!shownEps.length" class="empty">没有匹配「{{ epFilter }}」的集数</div>
           </div>
           <div v-else-if="!loading" class="err-text">没有解析到选集——该源可能未返回播放列表。</div>
         </template>
@@ -241,8 +290,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .vd-title { margin: 0 0 8px; font-size: 19px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .vd-meta { font-size: 12.5px; color: var(--muted); line-height: 1.8; }
 .vd-act { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
-.vd-sec-head { display: flex; align-items: baseline; gap: 10px; margin: 18px 0 8px; }
+.vd-sec-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 18px 0 8px; }
 .vd-sec-head h3 { margin: 0; font-size: 15px; }
+/* ③-1 选集筛选 + 正序/倒序（右侧） */
+.vd-ep-filter {
+  width: 140px; flex: none; padding: 4px 8px; border-radius: 7px;
+  background: var(--bg-3); border: 1px solid var(--line); color: var(--text-0);
+  font-family: var(--font); font-size: 12px; outline: none;
+}
+.vd-ep-filter:focus { border-color: var(--acc-dim); }
+.vd-order { display: flex; align-items: center; gap: 6px; flex: none; user-select: none; }
+.vd-order-label { font-size: 11px; color: var(--faint); }
+.vd-order-label.on { color: var(--text-0); font-weight: 600; }
+/* 开关（手写 button+span：`<input type="range">` 在 Vue 里 v-model 不自动转数字） */
+.vd-switch {
+  width: 34px; height: 18px; border-radius: 999px; padding: 2px; flex: none;
+  border: 1px solid var(--line); background: var(--bg-3); cursor: pointer;
+  display: inline-flex; align-items: center; transition: background 0.16s, border-color 0.16s;
+}
+.vd-knob { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); transition: transform 0.16s, background 0.16s; }
+.vd-switch.on { background: var(--brand-soft); border-color: var(--brand); }
+.vd-switch.on .vd-knob { background: var(--brand); transform: translateX(16px); }
 .vd-lines { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 .vd-line-label { font-size: 12px; color: var(--muted); }
 .vd-chip {
@@ -253,6 +321,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .vd-chip .n { color: var(--faint); font-size: 11px; }
 .vd-chip.on { background: var(--brand-soft); border-color: var(--brand); color: #fff; }
 .vd-eps { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
+/* 「没有匹配」提示要占满整行（否则会被当成一个网格单元挤在角落） */
+.vd-eps .empty { grid-column: 1 / -1; }
 .vd-ep {
   padding: 9px 10px; border-radius: 8px;
   background: var(--bg-1); border: 1px solid var(--border);

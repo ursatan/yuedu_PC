@@ -170,7 +170,7 @@ function removeRow(c: Card): void {
         <div class="poster" :class="posterCls(c.title)" @click="openDetail(c)">
           <img
             v-if="c.cover" class="poster-img"
-            :src="imgSrc(c.cover, { sourceId: c.sourceId, cover: true })" alt="" loading="lazy"
+            :src="imgSrc(c.cover, { sourceId: c.sourceId, cover: true })" alt="" loading="lazy" fetchpriority="low"
             @error="($event.target as HTMLImageElement).style.display = 'none'"
           />
           <div class="ph"><div class="t">{{ c.title }}</div></div>

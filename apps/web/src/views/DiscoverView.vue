@@ -403,6 +403,36 @@ function metaLine(it: Record<string, unknown>): string {
     .filter(Boolean)
     .join(' · ');
 }
+/**
+ * 卡片下方信息（用户实测 ② 的调整，**按真实字段定**，见探针 dump）：
+ *
+ * | | ① | ② | ③ |
+ * |---|---|---|---|
+ * | 书籍 | `title` | `subtitle`（= 作者，引擎按 `ruleExplore/ruleSearch.author` 填） | **最新章节**（`payload.lastChapter`）+ 其他信息（`tags`） |
+ * | 影视 | `title` | **分类**（`tags`，CMS 的 `vod_class`） | **最新集**（`subtitle`，CMS 的 `vod_remarks`） |
+ *
+ * 为什么书籍的「最新章节」取 `payload.lastChapter`：列表阶段已按 Legado `BookList.kt`
+ * 逐条求值它（值回落 `subtitle`），实测 🏷QB女生 `payload.lastChapter = "【新书《月亮在怀里》】"`。
+ * 源没配该规则时它与作者相同 ⇒ **重复就不显示**（否则两行一模一样）。
+ * 原来的 ③「原名称（书源名）· 作者」按用户要求去掉。
+ */
+function latestChapterOf(it: Record<string, unknown>): string {
+  const p = (it.payload ?? {}) as Record<string, unknown>;
+  return typeof p['lastChapter'] === 'string' ? p['lastChapter'].trim() : '';
+}
+function cardLine2(it: Record<string, unknown>): string {
+  const tags = Array.isArray(it.tags) ? (it.tags as string[]).join(' · ') : '';
+  if (String(it.kind) === 'video') return tags;           // 影视 ②：分类
+  return it.subtitle ? String(it.subtitle) : '';          // 书籍 ②：作者
+}
+function cardLine3(it: Record<string, unknown>): string {
+  const tags = Array.isArray(it.tags) ? (it.tags as string[]).join(' · ') : '';
+  const subtitle = it.subtitle ? String(it.subtitle) : '';
+  if (String(it.kind) === 'video') return subtitle;       // 影视 ③：最新集
+  const last = latestChapterOf(it);
+  // 书籍 ③：最新章节（与作者重复时不重复显示）+ 其他信息
+  return [last && last !== subtitle ? `最新：${last}` : '', tags].filter(Boolean).join(' · ');
+}
 
 /** 触底检测：内容滚动容器（.content-scroll）距底 500px 内触发下一页 */
 function nearBottom(el: { scrollTop: number; clientHeight: number; scrollHeight: number }): boolean {
@@ -673,22 +703,36 @@ watch(
       <div v-if="viewMode === 'grid' && b.items.length" class="poster-grid cinema-grid">
         <div v-for="(it, i) in b.items" :key="i" class="pcard">
           <div class="poster-wrap" @click="openDetail(it)">
+            <!-- 封面：`loading="lazy"` + `decoding="async"` + `fetchpriority="low"`。
+                 ⚠️ 别把 lazy 当成「首屏就不打了」的银弹 —— 实测首屏 20 张**全部落在
+                 Chromium 的懒加载阈值内**，请求数并没有减少（`probe-loadmode-browser.mjs`：
+                 「现状 3s 内封面请求 20 个」与「强制 eager 20 个」相同）。它的真实收益是
+                 **第二页及以下（无限滚动出来的那批）**：那些卡片远在视口外，不滚到就不拉。
+                 真正把「用户点卡片时的排队」解掉的是另外两处：
+                   · 服务端：`/api/proxy` 全标 `priority:'low'`（`net-priority.test.ts` 锁住语义）
+                   · 浏览器：`fetchpriority="low"` 让封面在**同源 6 连接队列**里让位给 `/api/run`
+                 `decoding="async"` 顺带不阻塞主线程解码。 -->
             <img
               v-if="it.cover" :src="imgSrc(it.cover, { sourceId: b.sourceId, cover: true })" class="poster" alt=""
+              loading="lazy" decoding="async" fetchpriority="low"
               @error="($event.target as HTMLImageElement).style.display = 'none'"
             />
             <div v-else class="poster ph" :class="posterClass(i)">
               <span class="t">{{ it.title }}</span>
               <span class="s">{{ it.subtitle }}</span>
             </div>
+            <!-- ② 详情 / 阅读·播放 浮现在封面区域（对齐书架 / 影视库卡片） -->
+            <div class="cover-actions">
+              <button class="cover-btn ghost" @click.stop="openDetail(it)">ⓘ 详情</button>
+              <button class="cover-btn primary" @click.stop="readFirst(it)">
+                ▶ {{ isRss ? '打开' : String(it.kind) === 'video' ? '播放' : '阅读' }}
+              </button>
+            </div>
           </div>
+          <!-- ② 下方信息：①书名 ②作者 ③最新章节+其他信息（影视：①影片名 ②分类 ③最新集） -->
           <div class="pc-title" :title="String(it.title ?? '')" @click="openDetail(it)">{{ it.title }}</div>
-          <div class="pc-meta">{{ metaLine(it) }}</div>
-          <div class="pc-src">{{ (st.sources.find((s) => s.id === b.sourceId)?.name || b.sourceId).slice(0, 20) }} · {{ it.subtitle }}</div>
-          <div class="pc-actions">
-            <button class="btn mini" @click="openDetail(it)">详情</button>
-            <button class="btn mini primary" @click="readFirst(it)">▶ {{ isRss ? '打开' : (String(it.kind) === 'video' ? '播放' : '阅读') }}</button>
-          </div>
+          <div class="pc-line2" :title="cardLine2(it)">{{ cardLine2(it) }}</div>
+          <div class="pc-line3" :title="cardLine3(it)">{{ cardLine3(it) }}</div>
         </div>
       </div>
 
@@ -697,6 +741,7 @@ watch(
         <div v-for="(it, i) in b.items" :key="i" class="item-card">
           <img
             v-if="it.cover" :src="imgSrc(it.cover, { sourceId: b.sourceId, cover: true })" class="cover" alt="" @click="openDetail(it)"
+            loading="lazy" decoding="async" fetchpriority="low"
             @error="($event.target as HTMLImageElement).style.display = 'none'"
           />
           <div v-else class="cover ph poster" :class="posterClass(i)" @click="openDetail(it)"><span class="t">{{ it.title }}</span></div>
@@ -850,9 +895,23 @@ watch(
 .pcard .poster.ph .s { font-size: 11px; }
 .pc-title { font-size: 13px; font-weight: 700; margin-top: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .pcard:hover .pc-title { color: #a5b1ff; }
-.pc-meta { font-size: 11px; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
-.pc-src { font-size: 10.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
-.pc-actions { display: flex; gap: 6px; margin-top: 5px; }
+.pc-line2 { font-size: 11px; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+.pc-line3 { font-size: 10.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+/* 封面上的操作条（② 用户要求：按书架/影视库卡片样式，浮现在封面区域） */
+.cover-actions {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  display: flex; gap: 6px; padding: 8px;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.72), transparent);
+  opacity: 0; transition: opacity 0.18s;
+}
+.pcard:hover .cover-actions { opacity: 1; }
+.cover-btn {
+  flex: 1; padding: 5px 0; border-radius: 7px; white-space: nowrap;
+  border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(255, 255, 255, 0.12);
+  color: #fff; font-size: 11px; cursor: pointer; backdrop-filter: blur(4px);
+}
+.cover-btn.primary { background: var(--brand); border-color: var(--brand); }
+.cover-btn:hover { filter: brightness(1.15); }
 
 /* 列表 */
 .result-list { display: flex; flex-direction: column; gap: 10px; }

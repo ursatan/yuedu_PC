@@ -1246,6 +1246,16 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
       // 媒体整包/区段都可能很慢（长音频首包、大图床），区段请求给更宽的超时
       timeout: range ? 60_000 : 20_000,
       responseType: 'arraybuffer',
+      /**
+       * **后台资源一律低优先**（2026-09-26，见 `HttpRequestOptions.priority`）。
+       *
+       * 护栏的并发槽位是**模块级单例**，图片代理与引擎 `/api/run` 共用：
+       * 发现页一屏几十张封面 / 漫画一话上百张图会把 6 个槽位占满，用户这时点卡片，
+       * detail/toc 只能排在队尾（实测服务端 +820ms、叠加浏览器同源连接限制 +1784ms）。
+       * 标成 low 后：**有空槽照样立刻放行**（吞吐不变），只在排队时让位给交互请求。
+       * 这里所有 `/api/proxy` 都是「取资源字节」，没有一条是用户正盯着转圈的解析请求。
+       */
+      priority: 'low',
     });
     if (res.status < 400 || attemptRef >= refChain.length - 1) break;
     if (!REFERER_RETRY_STATUS.has(res.status)) break;

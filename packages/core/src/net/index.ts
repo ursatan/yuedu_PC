@@ -198,28 +198,41 @@ export function netEnvFacts(env: Record<string, string | undefined> = process.en
 }
 
 /**
- * 并发计数器（FIFO）。用于「全局在飞」与「单主机在飞」两级限流。
+ * 并发计数器（**两级优先 + 各自 FIFO**）。用于「全局在飞」与「单主机在飞」两级限流。
  *
  * 为什么要 FIFO 而不是随便放行：加上限后若乱序放行，先到的请求可能被后来的挤到队尾，
  * 表现为「同一批请求里有的秒回、有的等很久」——FIFO 下耗时更可预期，也更好复现问题。
+ *
+ * 为什么还要**优先级**（2026-09-26 新增，见 `HttpRequestOptions.priority`）：
+ * `globalSem`/`hostSem` 是模块级单例 —— 图片代理 `/api/proxy` 与引擎 `/api/run`
+ * **共用同一组槽位**。发现页一屏几十张封面会把槽位占满，用户此时点卡片，
+ * detail/toc 就被顶在队尾（实测排队成本：服务端 +820ms / 浏览器侧 +1784ms）。
+ * 所以给后台资源（封面图）一个低优先通道：**有空槽照样立刻放行**（不影响吞吐），
+ * 只有在需要排队时才让位给交互请求。两个队列各自 FIFO，避免同类请求乱序。
+ *
+ * （`export` 只为回归测试单点验证 —— 见 `__tests__/net-priority.test.ts`，与
+ * `normalizeRhinoSyntax` 同样的做法。）
  */
-class Semaphore {
+export class Semaphore {
   private active = 0;
-  private readonly waiters: Array<() => void> = [];
+  private readonly hi: Array<() => void> = [];
+  private readonly lo: Array<() => void> = [];
   constructor(private readonly max: () => number) {}
 
-  async acquire(): Promise<void> {
+  async acquire(priority: 'high' | 'low' = 'high'): Promise<void> {
     if (this.active < this.max()) {
       this.active++;
       return;
     }
-    await new Promise<void>((resolve) => this.waiters.push(resolve));
+    const q = priority === 'low' ? this.lo : this.hi;
+    await new Promise<void>((resolve) => q.push(resolve));
     this.active++;
   }
 
   release(): void {
     this.active = Math.max(0, this.active - 1);
-    this.waiters.shift()?.();
+    // 高优先先出队；高优先队列空了才轮到低优先
+    (this.hi.shift() ?? this.lo.shift())?.();
   }
 }
 
@@ -485,12 +498,14 @@ export function createHttpClient(_defaultHeaders: Record<string, string> = {}): 
         host = url.slice(0, 40);
       }
       const hostGate = hostSem(host);
+      // 排队优先级：低优先只影响**排队顺序**，有空槽时照样立刻放行（见 Semaphore 注释）
+      const prio: 'high' | 'low' = opts.priority === 'low' ? 'low' : 'high';
       // 两级闸门：先全局（socket 上限），再单主机（不打单站）——顺序固定避免死锁
-      await globalSem.acquire();
+      await globalSem.acquire(prio);
       netStats.inFlight++;
       netStats.peakInFlight = Math.max(netStats.peakInFlight, netStats.inFlight);
       try {
-        await hostGate.acquire();
+        await hostGate.acquire(prio);
       } catch (e) {
         globalSem.release();
         netStats.inFlight--;

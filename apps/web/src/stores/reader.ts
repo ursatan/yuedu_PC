@@ -669,7 +669,8 @@ export const useReaderStore = defineStore('reader', () => {
     // 书架分组（见 shelf-groups.ts）
     groups, groupsSorted, groupsVisible, groupBookCount, ungroupedCount, shelfSort, setShelfSort,
     createGroup, updateGroup, deleteGroup, moveGroup, setBookGroup, progressPercentOf, noteTocLoaded,
-    openDetail, readFirst, openFromDiscover, openShelfBook,
+    // `loadDetail` 必须导出：详情浮层的「↻ 刷新」按钮（③-2）要重新拉一次详情/目录
+    openDetail, readFirst, openFromDiscover, openShelfBook, loadDetail,
     openChapter, chOffset, openSwitch, switchTo, close, reset,
     setFont, setTheme,
   };

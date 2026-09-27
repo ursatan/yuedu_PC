@@ -58,6 +58,20 @@ export interface HttpRequestOptions {
    * 用于「这条明确知道要整包」的场景（如导出/快照，见 `SNAPSHOT` 用法）。
    */
   maxBodyBytes?: number;
+  /**
+   * 排队优先级（只在**并发槽位不够、需要排队**时起作用）。
+   *
+   * `low` = 后台资源（封面/图片等「可以晚一点」的批量取图），**让位**给默认的 `high`。
+   * 语义边界（别用错）：
+   *   · 有**空槽**时低优先照样立刻拿到槽位 ⇒ 不影响吞吐，只影响**排队顺序**；
+   *   · `high` 是默认值，所以引擎的解析请求（`/api/run` 的 search/detail/toc/content）
+   *     不需要改任何代码就自动优先 —— 用户正盯着转圈的那条路。
+   *
+   * 为什么需要（2026-09-26 实测）：护栏的 `globalSem`(6)/`hostSem`(2) 是**模块级单例**，
+   * 图片代理与引擎**共用**同一组槽位且是 FIFO ⇒ 发现页几十张封面会把后来的 detail 顶在队尾。
+   * 受控 A/B：封面洪峰中 detail 多等 **+820ms（+23%）**；浏览器侧（同源 6 连接）**+1784ms（+47%）**。
+   */
+  priority?: 'high' | 'low';
 }
 
 export interface HttpClient {

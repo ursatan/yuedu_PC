@@ -222,7 +222,7 @@ function openDetail(b: ShelfBook) {
             <div v-for="(r, i) in rows" :key="r.book.title" class="book-card">
               <div class="poster" :class="posterClass(i)">
                 <img
-                  v-if="r.book.cover" class="poster-img" :src="imgSrc(r.book.cover, { sourceId: r.book.sourceId, cover: true })" alt="" loading="lazy"
+                  v-if="r.book.cover" class="poster-img" :src="imgSrc(r.book.cover, { sourceId: r.book.sourceId, cover: true })" alt="" loading="lazy" fetchpriority="low"
                   @error="($event.target as HTMLImageElement).style.display = 'none'"
                 />
                 <div class="ph">

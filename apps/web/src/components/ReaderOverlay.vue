@@ -204,6 +204,39 @@ function onTocClick(ch: { title: string; payload: unknown }, i: number): void {
 }
 
 /**
+ * ③-1 **目录筛选 + 正序/倒序**（用户实测：上千章的书很需要）。
+ *
+ * ⚠️ 展示列表必须**带上原始下标**：`onTocClick(ch, i)` 里的 `i` 是**含卷标题行的目录下标**
+ * （音频播放列表／影视选集都用它换算），一旦按筛选结果重新编号就会点错章。
+ * 所以这里返回 `{ ch, i }`，模板用 `i` 而不是 `v-for` 的下标。
+ *
+ * 不做「只渲染前 N 条」的窗口化：实测 2170 个项目渲染只要 ~180ms（见探针 `probe-toc-render.mjs`），
+ * 而窗口化会让「滚动到第 1500 章」这种操作变复杂 —— 没量到收益就不加。
+ */
+const tocFilter = ref('');
+const tocDesc = ref(false);
+const tocList = computed(() => {
+  const chs = r.detail?.chapters ?? [];
+  const kw = tocFilter.value.trim().toLowerCase();
+  const idx = chs.map((ch, i) => ({ ch, i }));
+  const filtered = kw ? idx.filter(({ ch }) => String(ch.title ?? '').toLowerCase().includes(kw)) : idx;
+  return tocDesc.value ? filtered.slice().reverse() : filtered;
+});
+
+/** ③-2 重新拉取详情/目录（不动当前章节与阅读位置 —— 只补数据，不重置上下文） */
+const refreshing = ref(false);
+async function reloadDetail(): Promise<void> {
+  const it = r.it0;
+  if (!it || refreshing.value) return;
+  refreshing.value = true;
+  try {
+    await r.loadDetail(it);
+  } finally {
+    refreshing.value = false;
+  }
+}
+
+/**
  * 音频源：所有「打开正文」的入口（卡片「阅读」= readFirst、书架续读、换源）
  * 最终都会落到 `openChapter`。在这里统一改道给播放器，浮层退回目录 ——
  * 三个入口行为一致，不必在每个视图里各写一份分流。
@@ -264,6 +297,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <button class="btn mini" @click="r.openSwitch()">换源</button>
         <span style="flex: 1"></span>
         <button class="btn mini" v-if="r.chapter" @click="r.reset()">返回目录</button>
+        <!-- ③-2 关闭按钮左侧：重新拉取详情/目录（不动当前阅读位置） -->
+        <button
+          class="btn mini" :disabled="refreshing || r.detailLoading"
+          title="重新拉取详情与目录（不动当前章节与阅读位置）"
+          @click="reloadDetail()"
+        >{{ refreshing ? '⟳ 刷新中…' : '↻ 刷新' }}</button>
         <button class="btn mini" @click="r.close()">关闭</button>
       </div>
       <div class="se-body" ref="bodyEl">
@@ -314,7 +353,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <div v-else-if="isComic" class="rd-content rd-comic" :class="{ single: comicStyle === 'SINGLE' }">
             <template v-if="showImages">
               <img
-                v-for="(p, i) in r.chapter.paragraphs" :key="p + '#' + i" :src="srcOf(p)" loading="lazy" alt=""
+                v-for="(p, i) in r.chapter.paragraphs" :key="p + '#' + i" :src="srcOf(p)" loading="lazy" decoding="async" alt=""
                 @error="onImgError(p, $event)"
               />
             </template>
@@ -349,7 +388,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             <img
               v-if="r.detail.cover"
               :src="imgSrc(r.detail.cover, { sourceId: r.sourceId, cover: true })"
-              class="rd-cover" alt=""
+              class="rd-cover" alt="" loading="lazy" decoding="async"
               @error="($event.target as HTMLImageElement).style.display = 'none'"
             />
             <div style="min-width: 0">
@@ -374,9 +413,23 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             <span v-if="isAudio && playingThis" class="rd-toc-tip">
               ▶ 正在右下角浮窗播放 · {{ audio.index + 1 }}/{{ audio.tracks.length }}
             </span>
+            <span style="flex: 1"></span>
+            <!-- ③-1 筛选 + 正序/倒序（右侧） -->
+            <input
+              v-model="tocFilter" class="rd-toc-filter" type="search"
+              :placeholder="`筛选章节（共 ${r.detail.chapters?.length ?? 0}）`"
+            />
+            <div class="rd-order" :title="tocDesc ? '当前：倒序（最新的在前）' : '当前：正序（第 1 章在前）'">
+              <span class="rd-order-label" :class="{ on: !tocDesc }">正序</span>
+              <button
+                class="rd-switch" :class="{ on: tocDesc }" role="switch" :aria-checked="tocDesc"
+                @click="tocDesc = !tocDesc"
+              ><span class="rd-knob"></span></button>
+              <span class="rd-order-label" :class="{ on: tocDesc }">倒序</span>
+            </div>
           </div>
           <div class="rd-toc">
-            <template v-for="(ch, i) in r.detail.chapters" :key="i">
+            <template v-for="({ ch, i }) in tocList" :key="i">
               <!-- 卷标题行（TocRule.isVolume）：分节标题，无正文页 -->
               <div v-if="ch.isVolume" class="rd-ch rd-vol">{{ ch.title }}</div>
               <button
@@ -390,6 +443,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
                 <span v-if="ch.isPay" class="badge pay">付费</span>
               </button>
             </template>
+            <div v-if="!tocList.length" class="empty">没有匹配「{{ tocFilter }}」的章节</div>
           </div>
         </template>
 
@@ -480,6 +534,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .rd-sepia { color: #5b4636; background: #f4ecd8; border-radius: 8px; padding: 16px; }
 .rd-content p { margin: 0 0 14px; text-indent: 2em; }
 .rd-toc { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; max-height: 46vh; overflow: auto; }
+/* 「没有匹配的章节」要占满整行（否则被当成一个网格单元挤在角落） */
+.rd-toc .empty { grid-column: 1 / -1; }
 .rd-ch {
   text-align: left; font-size: 13px; cursor: pointer;
   background: var(--bg2); color: var(--text-1);
@@ -487,6 +543,26 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .rd-ch:hover:not(:disabled) { border-color: var(--acc-dim); color: var(--text-0); }
+
+/* ③-1 目录筛选 + 正序/倒序（右侧） */
+.rd-toc-filter {
+  width: 150px; flex: none; padding: 5px 8px; border-radius: 7px;
+  background: var(--bg-3); border: 1px solid var(--line); color: var(--text-0);
+  font-family: var(--font); font-size: 12px; outline: none;
+}
+.rd-toc-filter:focus { border-color: var(--acc-dim); }
+.rd-order { display: flex; align-items: center; gap: 6px; flex: none; user-select: none; }
+.rd-order-label { font-size: 11px; color: var(--faint); }
+.rd-order-label.on { color: var(--text-0); font-weight: 600; }
+/* 开关（手写 button+span：`<input type="range">` 在 Vue 里 v-model 不自动转数字） */
+.rd-switch {
+  width: 34px; height: 18px; border-radius: 999px; padding: 2px; flex: none;
+  border: 1px solid var(--line); background: var(--bg-3); cursor: pointer;
+  display: inline-flex; align-items: center; transition: background 0.16s, border-color 0.16s;
+}
+.rd-knob { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); transition: transform 0.16s, background 0.16s; }
+.rd-switch.on { background: var(--brand-soft); border-color: var(--brand); }
+.rd-switch.on .rd-knob { background: var(--brand); transform: translateX(16px); }
 .rd-ch:disabled { opacity: 0.6; }
 .switch-panel { background: var(--bg-0); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-top: 10px; max-height: 40vh; overflow: auto; }
 .sw-item { padding: 6px 8px; font-size: 13px; color: var(--text-1); cursor: pointer; border-bottom: 1px solid var(--border); border-radius: 6px; }
