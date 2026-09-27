@@ -76,6 +76,7 @@ const groups: Array<{ title: string; items: NavItem[] }> = [
     items: [
       { path: '/workshop', label: '规则工坊', shortLabel: '规则', icon: '✎' },
       { path: '/source-mgr', label: '源管理', shortLabel: '源管', icon: '☰' },
+      { path: '/dict', label: '字典', shortLabel: '字典', icon: '字' },
       { path: '/settings', label: '设置', shortLabel: '设置', icon: '⚙' },
     ],
   },

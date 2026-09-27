@@ -1,15 +1,34 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { runAction, aggregateSearch } from '../api';
+// 离线缓存（IndexedDB）：章节正文的读写，见 utils/chapter-cache.ts 的语义说明
+import { getCachedChapter, putCachedChapter, countCached, clearCached } from '../utils/chapter-cache';
 import {
   DEFAULT_BOOK_SORT, addGroupBit, isInGroup, isUngrouped, nextGroupId, removeGroupBit,
   uniqueGroupName, type ShelfGroup,
 } from '../shelf-groups';
 export type { ShelfGroup };
 
+/**
+ * 书签（用户 4-4）。字段**照 Legado `Bookmark.kt` 逐条对齐**：
+ * `time`(主键) / `bookName` / `bookAuthor` / `chapterIndex` / `chapterPos` /
+ * `chapterName` / `bookText`(章节名快照) / `content`(选中文本)。
+ * 本仓另加 `sourceId` —— Legado 用「书名+作者」定位书，同名书会串；加源 id 更稳。
+ */
+export interface Bookmark {
+  time: number;
+  sourceId: string;
+  bookName: string;
+  bookAuthor: string;
+  chapterIndex: number;
+  chapterPos: number;
+  chapterName: string;
+  bookText: string;
+  content: string;
+}
+
 /** 书架条目（localStorage 持久化）。kind: book(默认)/video——影视收藏走 video */
-export interface ShelfBook {
-  /**
+export interface ShelfBook {  /**
    * 唯一键（`itemKey(sourceId, payload)`）。
    *
    * ⚠️ 早期版本**用书名当键**，导致两个真 bug（2026-09-16 修）：
@@ -138,6 +157,51 @@ export const useReaderStore = defineStore('reader', () => {
 
   function saveShelf() {
     localStorage.setItem(SHELF_KEY, JSON.stringify(shelf.value));
+  }
+
+  /**
+   * 书签（用户 4-4；字段照 Legado `Bookmark.kt` 逐条对齐）。
+   *
+   * Legado 的字段与我们的落点：
+   *   · `time`（主键，毫秒）→ 我们同样用它当主键（同一毫秒重复由 `at` 兜底去重）;
+   *   · `bookName` / `bookAuthor` / `chapterIndex` / `chapterPos` / `chapterName` /
+   *     `bookText`（章节名快照）/ `content`（选中文本）→ **原样保留**；
+   *   · 额外加 `sourceId`：Legado 用「书名+作者」定位书（同名书会串），我们加源 id 更稳。
+   *
+   * `chapterPos` 是**选中文本在本章正文里的字符偏移**（Legado 用它把书签跳回原位置），
+   * 我们按「本章拼接后的纯文本」算，跳转时用它滚动定位。
+   */
+  const BOOKMARK_KEY = 'yuedu-bookmarks';
+  const bookmarks = ref<Bookmark[]>(JSON.parse(localStorage.getItem(BOOKMARK_KEY) ?? '[]'));
+  function saveBookmarks() {
+    localStorage.setItem(BOOKMARK_KEY, JSON.stringify(bookmarks.value));
+  }
+  /** 当前这本书的书签（按 time 倒序：最新的在前） */
+  const currentBookmarks = computed(() =>
+    bookmarks.value.filter((b) => b.sourceId === sourceId.value && b.bookName === (detail.value?.title ?? '')).sort((a, b) => b.time - a.time),
+  );
+  function addBookmark(p: { chapterIndex: number; chapterPos: number; chapterName: string; content: string }): Bookmark {
+    const b: Bookmark = {
+      time: Date.now(),
+      sourceId: sourceId.value,
+      bookName: detail.value?.title ?? '',
+      bookAuthor: detail.value?.author ?? detail.value?.subtitle ?? '',
+      chapterIndex: p.chapterIndex,
+      chapterPos: p.chapterPos,
+      chapterName: p.chapterName,
+      bookText: p.chapterName,
+      content: p.content,
+    };
+    bookmarks.value = [b, ...bookmarks.value].slice(0, 500);
+    saveBookmarks();
+    return b;
+  }
+  function removeBookmark(time: number): void {
+    bookmarks.value = bookmarks.value.filter((b) => b.time !== time);
+    saveBookmarks();
+  }
+  function hasBookmarkAt(chapterIndex: number, pos: number): boolean {
+    return currentBookmarks.value.some((b) => b.chapterIndex === chapterIndex && Math.abs(b.chapterPos - pos) < 2);
   }
 
   /** 当前正在看的书/剧的键（详情页上下文由 sourceId + it0.payload 决定） */
@@ -476,15 +540,38 @@ export const useReaderStore = defineStore('reader', () => {
     }
   }
 
-  async function openChapter(ch: { title: string; payload: unknown }) {
+  /**
+   * 打开一章。
+   *
+   * `opts.cache`（默认 `'read'`）：
+   *   · `'read'`  → 先查**离线缓存**，命中直接用（断网/离线也能读）；未命中才请求并**不写**缓存；
+   *   · `'refresh'` → **绕过缓存**（用户点「↻ 刷新正文」就是想要最新的）；
+   *   · `'write'`  → 请求后**写入缓存**（后台批量缓存用，见 `cacheChapters`）。
+   * 只有显式点「离线缓存」才会写盘 —— 不在阅读时偷偷攒缓存（对源站不礼貌、也占用户磁盘）。
+   */
+  async function openChapter(ch: { title: string; payload: unknown }, opts: { cache?: 'read' | 'refresh' | 'write' } = {}) {
     const chs = detail.value?.chapters ?? [];
     chapterIdx.value = chs.findIndex((c) => c.payload === ch.payload || JSON.stringify(c.payload) === JSON.stringify(ch.payload));
+    const mode = opts.cache ?? 'read';
+    if (mode === 'read') {
+      const hit = await getCachedChapter(sourceId.value, ch.payload);
+      if (hit) {
+        chapter.value = {
+          title: hit.title ?? ch.title, paragraphs: hit.paragraphs ?? [], subContent: hit.subContent,
+          imageStyle: hit.imageStyle, imageDecode: hit.imageDecode, media: hit.media,
+        };
+        detailErr.value = !hit.paragraphs?.length && !hit.media?.url ? '正文为空' : '';
+        contentLoading.value = false;
+        saveProgress(ch);
+        return;
+      }
+    }
     contentLoading.value = true;
     detailErr.value = '';
     try {
       const r = (await runAction(sourceId.value, 'content', { id: JSON.stringify(ch.payload ?? {}) })) as {
         title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean;
-        media?: { url: string; headers?: Record<string, string> };
+        media?: { url: string; format?: string; alternatives?: string[]; headers?: Record<string, string> };
       };
       // 引擎的 ContentRule.title 会修正章节名（有些站点标题只能在正文页取到）
       chapter.value = { title: r.title ?? ch.title, paragraphs: r.paragraphs ?? [], subContent: r.subContent, imageStyle: r.imageStyle, imageDecode: r.imageDecode, media: r.media };
@@ -501,11 +588,69 @@ export const useReaderStore = defineStore('reader', () => {
         detailErr.value = '';
         saveProgress(ch);
       }
+      if (mode === 'write') {
+        await putCachedChapter(sourceId.value, ch.payload, {
+          ...(r.title ? { title: r.title } : {}),
+          paragraphs: r.paragraphs ?? [],
+          ...(r.subContent ? { subContent: r.subContent } : {}),
+          ...(r.imageStyle ? { imageStyle: r.imageStyle } : {}),
+          ...(r.imageDecode !== undefined ? { imageDecode: r.imageDecode } : {}),
+          ...(r.media ? { media: r.media } : {}),
+        });
+      }
     } catch (e) {
       detailErr.value = '正文加载失败：' + String(e instanceof Error ? e.message : e);
     } finally {
       contentLoading.value = false;
     }
+  }
+
+  /**
+   * **后台批量缓存**（用户 4-3 的「离线缓存」）。
+   *
+   * 语义：把 `[from, to]` 章**逐章真实请求一遍**并写进 IndexedDB。
+   *  · 只跳过卷标题行（没有正文页）；已缓存过的**也重抓一次**（用户点缓存通常就是要最新）；
+   *  · **小并发 3**：既比串行快，又不至于把源站打成爬虫（这里没有走网络护栏 ——
+   *    那是引擎侧 `/api/run` 的槽位，请求本身就是逐条的）；
+   *  · 逐章回报进度（`done/total/failed`），UI 用它显示「缓存中 x/y」；
+   *  · 可取消（`cancelCache()`），关闭浮层不自动停 —— 但用户可以手动停。
+   */
+  const cacheJob = ref<{ running: boolean; from: number; to: number; done: number; total: number; failed: number; err: string }>(
+    { running: false, from: 0, to: 0, done: 0, total: 0, failed: 0, err: '' },
+  );
+  let cacheSeq = 0;
+  async function cacheChapters(from: number, to: number): Promise<void> {
+    const chs = detail.value?.chapters ?? [];
+    if (!chs.length) return;
+    const lo = Math.max(0, Math.min(from, to));
+    const hi = Math.min(chs.length - 1, Math.max(from, to));
+    const targets = chs.slice(lo, hi + 1).map((ch, k) => ({ ch, idx: lo + k })).filter((x) => !x.ch.isVolume);
+    const my = ++cacheSeq;
+    cacheJob.value = { running: true, from: lo + 1, to: hi + 1, done: 0, total: targets.length, failed: 0, err: '' };
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (my !== cacheSeq) return; // 被取消 / 被新任务取代
+        const i = next++;
+        const t = targets[i];
+        if (!t) return;
+        try {
+          await openChapter(t.ch, { cache: 'write' });
+          if (my === cacheSeq) cacheJob.value.done += 1;
+        } catch {
+          if (my === cacheSeq) cacheJob.value.failed += 1;
+        }
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(3, targets.length) }, worker));
+    } finally {
+      if (my === cacheSeq) cacheJob.value.running = false;
+    }
+  }
+  function cancelCache(): void {
+    cacheSeq += 1;
+    cacheJob.value.running = false;
   }
 
   /** 上下章：跳过卷标题行（卷没有正文页，对齐 Legado 阅读器行为） */
@@ -672,6 +817,10 @@ export const useReaderStore = defineStore('reader', () => {
     // `loadDetail` 必须导出：详情浮层的「↻ 刷新」按钮（③-2）要重新拉一次详情/目录
     openDetail, readFirst, openFromDiscover, openShelfBook, loadDetail,
     openChapter, chOffset, openSwitch, switchTo, close, reset,
+    // 离线缓存（4-3 的「离线缓存」按钮）
+    cacheJob, cacheChapters, cancelCache, countCached, clearCached,
+    // 书签（4-4）
+    bookmarks, currentBookmarks, addBookmark, removeBookmark, hasBookmarkAt,
     setFont, setTheme,
   };
 });

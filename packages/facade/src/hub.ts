@@ -105,6 +105,9 @@ export interface VerifyOutcome {
   stages: Partial<Record<'domain' | 'search' | 'explore' | 'info' | 'toc' | 'content', VerifyStage>>;
 }
 
+/** 字典查词用的占位 sourceId（字典不属于任何书源；见 `dictLookup`） */
+const DICT_PSEUDO_SOURCE = '__dict__';
+
 export class EngineHub {
   readonly registry = new EngineRegistry();
   readonly sources = new SourceStore();
@@ -937,6 +940,39 @@ export class EngineHub {
       | undefined;
     if (!engine?.decodeImage) return null;
     return engine.decodeImage(s.rule, opts, this.makeContext(sourceId));
+  }
+
+  /**
+   * **字典查词**（用户 4-5）。
+   *
+   * 字典是**跨源**能力（Legado `DictRule` 独立于书源），所以不入 `sources` 表：
+   * 直接把规则传给 legado 引擎执行（`urlRule` 取正文 → `showRule` 求值）。
+   * `ctx` 用占位 sourceId（`__dict__`）—— `makeContext` 对未知 id 也是安全的（只是没有源变量/Cookie）。
+   */
+  async dictLookup(input: {
+    word: string;
+    urlRule: string;
+    showRule?: string;
+    header?: string;
+    baseUrl?: string;
+  }): Promise<{ text: string; url: string }> {
+    const engine = this.registry.get('legado') as unknown as
+      | {
+          dictLookup?: (
+            ctx: EngineContext,
+            i: { word: string; urlRule: string; showRule?: string; header?: string; baseUrl?: string },
+          ) => Promise<{ text: string; url: string }>;
+        }
+      | undefined;
+    if (!engine?.dictLookup) {
+      throw new EngineError('UNSUPPORTED_ACTION', 'validate', {
+        engine: 'legado',
+        sourceId: DICT_PSEUDO_SOURCE,
+        rule: 'dictLookup',
+        trace: [],
+      });
+    }
+    return engine.dictLookup(this.makeContext(DICT_PSEUDO_SOURCE), input);
   }
 
   async run(

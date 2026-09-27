@@ -1517,6 +1517,36 @@ app.post<{ Params: { id: string } }>('/api/sources/:id/validate', async (req, re
   return { id: s.id, kind: s.kind, ok: issues.every((i) => i.level !== 'error'), issues };
 });
 
+/**
+ * 字典查词（用户 4-5）。
+ *
+ * 规则由**前端持有**（`yuedu-dict-rules`，见 `apps/web/src/stores/dict.ts`）：
+ * 字典是纯客户端配置，且要支持「导入/新建/启停」即时生效 —— 先不落服务端库，
+ * 与书架分组同一策略（Phase 1.4 用户数据迁移时再统一搬到 server 存储）。
+ * 服务端只负责**执行**：`urlRule`（`{{key}}` 取词）→ `showRule` 在响应体上求值。
+ */
+app.post<{ Body: { word?: string; urlRule?: string; showRule?: string; header?: string; baseUrl?: string } }>(
+  '/api/dict/query',
+  async (req, reply) => {
+    const { word, urlRule, showRule, header, baseUrl } = req.body ?? {};
+    if (!String(word ?? '').trim() || !String(urlRule ?? '').trim()) {
+      return reply.code(400).send({ error: 'BAD_BODY' });
+    }
+    try {
+      return await hub.dictLookup({
+        word: String(word),
+        urlRule: String(urlRule),
+        ...(showRule ? { showRule: String(showRule) } : {}),
+        ...(header ? { header: String(header) } : {}),
+        ...(baseUrl ? { baseUrl: String(baseUrl) } : {}),
+      });
+    } catch (e) {
+      const err = e as { code?: string; message?: string; detail?: unknown };
+      return reply.code(200).send({ error: err.code ?? 'DICT_FAILED', message: err.message ?? String(e), detail: err.detail });
+    }
+  },
+);
+
 // 单源单动作（search/home/category/detail/content/play）
 app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: number; filters?: Record<string, string>; id?: string; extra?: Record<string, unknown> } }>(
   '/api/run',

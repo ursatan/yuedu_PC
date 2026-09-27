@@ -1,0 +1,216 @@
+<script setup lang="ts">
+/**
+ * 字典（用户 4-5）：**在线字典**规则的管理与试查。
+ *
+ * 结构照 Legado 的三层：`字典 → 在线字典 → 字典规则`（本地字典是独立工程，见 stores/dict.ts 的说明）。
+ *  · 规则字段：`name`(主键) / `urlRule` / `showRule` / `enabled` / `sortNumber` —— 与
+ *    `DictRule.kt` 逐条对齐；
+ *  · 「导入」直接吃 Legado 导出的字典规则 JSON（`[{name,urlRule,showRule,enabled,sortNumber}]`）；
+ *  · 「试查」把词发给服务端 `/api/dict/query` 执行 —— **规则求值在服务端**（与书源同一套引擎，不漂移）。
+ */
+import { computed, ref } from 'vue';
+import { useDictStore, BUILTIN_DICT_RULES, type DictRule } from '../stores/dict';
+import { toast } from '../toast';
+import { sanitizeHtml as sanitize } from '../utils/sanitize';
+
+const dict = useDictStore();
+const editing = ref<DictRule | null>(null);
+const creating = ref(false);
+const importOpen = ref(false);
+const importText = ref('');
+const testWord = ref('');
+
+/** `{{key}}` 这类字面量在模板里会被当成插值 ⇒ 一律走常量绑定（`{{ '{{' }}` 那种写法太脏） */
+const KEY_TOKEN = '{{key}}';
+const URL_PLACEHOLDER = 'https://…?q={{key}}';
+
+/** 编辑/新建对话框的草稿（新建时给一份空模板；名称是主键，改名 = 新增） */
+const draft = computed<DictRule>(() => {
+  if (creating.value) return { name: '', urlRule: '', showRule: '', enabled: true, sortNumber: dict.rules.length };
+  return editing.value ?? { name: '', urlRule: '', showRule: '', enabled: true, sortNumber: 0 };
+});
+const dName = ref('');
+const dUrl = ref('');
+const dShow = ref('');
+const dEnabled = ref(true);
+
+function openEdit(r: DictRule): void {
+  creating.value = false;
+  editing.value = r;
+  dName.value = r.name;
+  dUrl.value = r.urlRule;
+  dShow.value = r.showRule;
+  dEnabled.value = r.enabled;
+}
+function openCreate(): void {
+  creating.value = true;
+  editing.value = null;
+  dName.value = '';
+  dUrl.value = '';
+  dShow.value = '';
+  dEnabled.value = true;
+}
+function submitDraft(): void {
+  const name = dName.value.trim();
+  if (!name) { toast('字典名不能为空', 'warn'); return; }
+  if (!dUrl.value.trim()) { toast('URL 规则不能为空', 'warn'); return; }
+  const old = editing.value?.name;
+  if (old && old !== name) dict.removeRule(old); // 改名 = 换主键（Legado 的 name 就是主键）
+  dict.upsertRule({
+    name,
+    urlRule: dUrl.value.trim(),
+    showRule: dShow.value,
+    enabled: dEnabled.value,
+    sortNumber: editing.value?.sortNumber ?? dict.rules.length,
+  });
+  toast(old ? '已保存' : '已新建', 'ok');
+  editing.value = null;
+  creating.value = false;
+}
+function doImport(): void {
+  const r = dict.importRules(importText.value);
+  toast(r.err || `已导入 ${r.added} 条字典规则`, r.err ? 'warn' : 'ok');
+  if (!r.err) { importOpen.value = false; importText.value = ''; }
+}
+async function testLookup(): Promise<void> {
+  const w = testWord.value.trim();
+  if (!w) { toast('先输入要查的词', 'warn'); return; }
+  await dict.lookup(w);
+}
+</script>
+
+<template>
+  <div class="page">
+    <div class="card">
+      <div class="row-head">
+        <h3 style="margin: 0">字典 · 在线字典</h3>
+        <span class="sub">共 {{ dict.rules.length }} 条 · 启用 {{ dict.enabledRules.length }} 条</span>
+        <span style="flex: 1"></span>
+        <button class="btn sm" @click="openCreate()">＋ 新建</button>
+        <button class="btn sm" @click="importOpen = true">⇩ 导入</button>
+        <button class="btn sm" @click="dict.restoreBuiltin()">↺ 恢复内置</button>
+      </div>
+      <p class="tip">
+        规则来自 Legado 的「字典规则」：<code>urlRule</code> 用 <code>{{ KEY_TOKEN }}</code> 取词，
+        <code>showRule</code> 在响应体上求值（CSS / JSONPath / <code>@js:</code>，空则原样展示响应体）。
+        阅读时选中文字 → 「字典」即可查询。
+      </p>
+
+      <div class="dict-list">
+        <div v-for="r in dict.rulesSorted" :key="r.name" class="dict-row" :class="{ off: !r.enabled }">
+          <span class="dict-name">{{ r.name }}</span>
+          <span class="dict-url" :data-tip="r.urlRule">{{ r.urlRule }}</span>
+          <span class="dict-show" :class="{ none: !r.showRule }">{{ r.showRule ? 'showRule' : '直出响应体' }}</span>
+          <button class="btn mini" @click="dict.moveRule(r.name, -1)">↑</button>
+          <button class="btn mini" @click="dict.moveRule(r.name, 1)">↓</button>
+          <button class="btn mini" @click="dict.toggleRule(r.name, !r.enabled)">{{ r.enabled ? '停用' : '启用' }}</button>
+          <button class="btn mini" @click="openEdit(r)">编辑</button>
+          <button class="btn mini" @click="dict.removeRule(r.name)">删除</button>
+        </div>
+        <div v-if="!dict.rules.length" class="empty">还没有字典规则 —— 点「＋ 新建」或「⇩ 导入」。</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row-head">
+        <h3 style="margin: 0">试查</h3>
+        <input v-model="testWord" class="kw" placeholder="输入词语后回车（用所有启用的字典查询）" @keyup.enter="testLookup()" />
+        <button class="btn sm primary" :disabled="dict.querying" @click="testLookup()">{{ dict.querying ? '查询中…' : '查词' }}</button>
+      </div>
+      <div class="test-results">
+        <div v-for="(res, i) in dict.results" :key="i" class="dict-sec">
+          <div class="dict-sec-name">{{ res.name }}<span class="ms">{{ res.ms }}ms</span></div>
+          <div v-if="res.err" class="err-text">{{ res.err }}</div>
+          <div v-else class="dict-html" v-html="sanitize(res.text)"></div>
+        </div>
+        <div v-if="!dict.results.length" class="empty">还没查过词。</div>
+      </div>
+    </div>
+
+    <div class="card dim-card">
+      <div class="row-head">
+        <h3 style="margin: 0">本地字典（离线词库）</h3>
+        <span class="tag">远期</span>
+      </div>
+      <p class="tip">
+        本地字典指**离线词库文件**的检索（词库解析 + 索引 + 查询），与在线字典是两套实现，
+        属独立工程量 —— 按需求「先占位、远期实现」，此处不放假入口。届时入口挂在同一个「字典」下。
+      </p>
+    </div>
+
+    <!-- 新建 / 编辑 -->
+    <div v-if="creating || editing" class="mask" @click.self="creating = false; editing = null">
+      <div class="dlg">
+        <h3 style="margin: 0 0 12px">{{ creating ? '新建字典' : `编辑「${editing?.name}」` }}</h3>
+        <label class="fld"><span>名称</span><input v-model="dName" placeholder="唯一，重名即覆盖" /></label>
+        <label class="fld"><span>URL 规则</span><input v-model="dUrl" :placeholder="URL_PLACEHOLDER" /></label>
+        <label class="fld">
+          <span>showRule</span>
+          <textarea v-model="dShow" rows="4" placeholder="留空 = 直接展示响应体；支持 CSS / JSONPath / @js:"></textarea>
+        </label>
+        <label class="fld inline"><span>启用</span><input v-model="dEnabled" type="checkbox" /></label>
+        <div class="dlg-btns">
+          <button class="btn sm" @click="creating = false; editing = null">取消</button>
+          <button class="btn sm primary" @click="submitDraft()">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 导入 -->
+    <div v-if="importOpen" class="mask" @click.self="importOpen = false">
+      <div class="dlg">
+        <h3 style="margin: 0 0 8px">导入字典规则</h3>
+        <p class="tip" style="margin-top: 0">
+          粘贴 Legado 导出的字典规则 JSON（单个对象或数组均可，字段
+          <code>name / urlRule / showRule / enabled / sortNumber</code>）。
+        </p>
+        <textarea v-model="importText" rows="8" placeholder='[{"name":"海词英文","urlRule":"…","showRule":"…","enabled":true,"sortNumber":1}]'></textarea>
+        <div class="dlg-btns">
+          <button class="btn sm" @click="importOpen = false">取消</button>
+          <button class="btn sm primary" @click="doImport()">导入</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="foot">
+      内置预设（来自 Legado 官方默认字典）：
+      <span v-for="b in BUILTIN_DICT_RULES" :key="b.name" class="chip">{{ b.name }}</span>
+    </p>
+  </div>
+</template>
+
+<style scoped>
+.page { display: flex; flex-direction: column; gap: 14px; }
+.card { background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--r); padding: 14px; }
+.dim-card { opacity: 0.92; }
+.row-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sub { font-size: 12px; color: var(--muted); }
+.tip { font-size: 12px; color: var(--muted); line-height: 1.8; }
+.tip code { background: var(--bg-3); padding: 1px 4px; border-radius: 4px; font-size: 11.5px; }
+.dict-list { margin-top: 10px; }
+.dict-row { display: flex; align-items: center; gap: 8px; padding: 7px 6px; border-bottom: 1px solid var(--border); }
+.dict-row.off { opacity: 0.5; }
+.dict-name { flex: none; width: 96px; font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dict-url { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--muted); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dict-show { flex: none; font-size: 11px; color: var(--faint); }
+.dict-show.none { color: var(--orange, #d08700); }
+.kw { flex: 1 1 260px; padding: 6px 10px; border-radius: 8px; background: var(--bg-3); border: 1px solid var(--line); color: var(--text-0); font-family: var(--font); font-size: 13px; }
+.test-results { margin-top: 12px; max-height: 46vh; overflow: auto; }
+.dict-sec { border-bottom: 1px dashed var(--border); padding-bottom: 10px; margin-bottom: 10px; }
+.dict-sec-name { font-size: 12.5px; font-weight: 700; color: var(--brand); margin-bottom: 6px; }
+.ms { font-size: 10.5px; color: var(--faint); font-family: var(--mono); margin-left: 6px; font-weight: 400; }
+.dict-html { font-size: 13px; line-height: 1.8; color: var(--text-1); word-break: break-word; }
+.dict-html :deep(img) { max-width: 100%; }
+.dict-html :deep(h1), .dict-html :deep(h2), .dict-html :deep(h3) { font-size: 14px; margin: 10px 0 4px; }
+.dict-html :deep(a) { color: var(--brand); }
+.mask { position: fixed; inset: 0; z-index: 1200; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; justify-content: center; }
+.dlg { width: min(620px, 94vw); background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); padding: 16px; box-shadow: var(--shadow); }
+.dlg textarea { width: 100%; box-sizing: border-box; padding: 8px; border-radius: 8px; background: var(--bg-3); border: 1px solid var(--line); color: var(--text-0); font-family: var(--mono); font-size: 12px; }
+.fld { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.fld.inline { align-items: center; }
+.fld > span { flex: none; width: 78px; font-size: 12.5px; color: var(--muted); }
+.fld input:not([type='checkbox']) { flex: 1; min-width: 0; padding: 6px 9px; border-radius: 8px; background: var(--bg-3); border: 1px solid var(--line); color: var(--text-0); font-family: var(--font); font-size: 13px; }
+.dlg-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.foot { font-size: 11.5px; color: var(--faint); }
+.chip { display: inline-block; margin: 0 4px; padding: 1px 7px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--border); }
+</style>

@@ -9,11 +9,17 @@ import RichIntro from './RichIntro.vue';
 import MediaPlayer from './MediaPlayer.vue';
 // 「加入书架」对话框（用户实测 ①-3：选现有分组 / 就地新建分组）
 import AddToShelfDialog from './AddToShelfDialog.vue';
+// 全局 Toast（操作反馈：已加书签 / 目录已更新 / 缓存进度…）
+import { toast } from '../toast';
+// 字典（4-5）：规则 + 查词（执行在服务端 `/api/dict/query`，见 stores/dict.ts）
+import { useDictStore } from '../stores/dict';
+// 远端 HTML 的最小消毒（字典结果是 HTML，要 v-html）
+import { sanitizeHtml } from '../utils/sanitize';
 
 const r = useReaderStore();
 const audio = useAudioStore();
 const player = usePlayerStore();
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 
 // 图片/封面统一走服务端代理（防盗链 + 解密 + 动图透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
@@ -44,11 +50,18 @@ function onImgError(p: string, ev: Event) {
 }
 
 // 换章后滚动容器回到顶部（否则新章内容从上次的滚动位置开始 → 看起来像「新图接在旧图后面」）
+// 同时清掉**按下标索引**的图片状态（换章后下标含义全变了）并重算进度
 const bodyEl = ref<HTMLElement | null>(null);
 watch(
   () => r.chapter,
   () => {
     if (bodyEl.value) bodyEl.value.scrollTop = 0;
+    imgState.value = {};
+    imgRetry.value = {};
+    mediaErr.value = '';
+    hideSelMenu();
+    selText.value = '';
+    void nextTick(updateProgress);
   },
 );
 // 媒体模式：音频/视频/文件类书源，章节即一个媒体直链
@@ -272,6 +285,247 @@ async function onRefresh(): Promise<void> {
 const refreshLabel = computed(() => (refreshing.value ? '⟳ 刷新中…' : r.chapter ? '↻ 刷新正文' : '↻ 刷新详情'));
 const refreshHint = computed(() => (r.chapter ? '重新加载当前章正文（不动目录与阅读位置）' : '重新加载详情与目录（不动阅读位置）'));
 
+/* ===================================================================================
+ * 4-1 图片加载态 / 4-2 浮动进度条 / 4-3 目录侧滑浮层 + 缓存 / 4-4 书签 / 4-5 字典
+ * =================================================================================== */
+
+/**
+ * **4-1 图片加载状态**（用户要求：不要只剩一条黑条，要有加载提示；失败给「重新加载」）。
+ *
+ * 状态按**下标**存（换章时清空，见下面的 watch）：
+ *   `undefined` = 还没加载（懒加载还没轮到）→ 显示占位 + 转圈；
+ *   `'ok'`      = 已加载完 → 占位消失；
+ *   `'err'`     = 代理与直连都失败 → 显示「↻ 重新加载」。
+ * 重试靠 `imgRetry` 计数 → 在**代理 URL** 上追加 `&_r=N` 打掉浏览器缓存（直连/data: URL 不加，
+ * 加了反而会坏）。`imgOverride` 的既有「代理失败回退直连」策略保留，只是最后一级不再静默隐藏。
+ */
+const imgState = ref<Record<number, 'ok' | 'err'>>({});
+const imgRetry = ref<Record<number, number>>({});
+function imgSrcOf(p: string, i: number): string {
+  const base = imgOverride.value[p] ?? imgSrc(p, { sourceId: r.sourceId });
+  const n = imgRetry.value[i] ?? 0;
+  if (!n) return base;
+  // ⚠️ `imgSrc` 给的是**相对地址**（`/api/proxy?…`）—— 第一版只放行 `^https?:` ⇒ 重试参数永远加不上
+  //    （探针抓到：点重试后 src 仍是原样）。这里同时接受绝对与根相对两种形态。
+  if (!/^(https?:|\/)/i.test(base) || !base.includes('/api/proxy')) return base;
+  return `${base}&_r=${n}`;
+}
+function onComicImgLoad(i: number): void {
+  imgState.value = { ...imgState.value, [i]: 'ok' };
+}
+function onComicImgError(p: string, i: number, ev: Event): void {
+  if (!imgOverride.value[p]) {
+    imgOverride.value[p] = p; // 第一级：代理失败 → 回退直连（与旧行为一致，但**不显示失败**）
+    return;
+  }
+  (ev.target as HTMLImageElement).style.visibility = 'hidden';
+  imgState.value = { ...imgState.value, [i]: 'err' };
+}
+function retryComicImg(p: string, i: number): void {
+  delete imgOverride.value[p];
+  imgRetry.value = { ...imgRetry.value, [i]: (imgRetry.value[i] ?? 0) + 1 };
+  const next = { ...imgState.value };
+  delete next[i];
+  imgState.value = next;
+}
+
+/**
+ * **4-2 半透明浮动进度条**。
+ *  · 漫画：`章回名 · 图 x/y · 章节 x/y · 总进度 %`
+ *  · 书籍：`章节名 · 章节 x/y · 总进度 %`
+ * 「总进度」= `(已读完章数 + 本章内进度) / 总章数`；本章内进度：漫画按**当前图序号**，
+ * 文本按**已滚过的正文比例**（用 rect 计算，不依赖 offsetParent）。
+ */
+const curImg = ref(1);
+const readRatio = ref(0);
+const totalCh = computed(() => r.detail?.chapters?.length ?? 0);
+const comicImgCount = computed(() => (isComic.value ? (r.chapter?.paragraphs?.length ?? 0) : 0));
+const totalPct = computed(() => {
+  const n = totalCh.value;
+  if (!n || !r.chapter) return 0;
+  const done = Math.max(0, r.chapterIdx);
+  const within = isComic.value ? (comicImgCount.value ? curImg.value / comicImgCount.value : 1) : readRatio.value;
+  const pct = ((done + Math.min(1, Math.max(0, within))) / n) * 100;
+  return Math.min(100, Math.max(0, pct));
+});
+/**
+ * 总进度的**显示文本**：位数自适应。
+ *
+ * 为什么不能直接用整数：一本 2170 章的书，第 1 章读到底也只有 `0.046%` ——
+ * 四舍五入成整数会**长时间显示 0%**，看着像坏了。所以 <1% 给两位、<10% 给一位、其余取整。
+ */
+const totalPctText = computed(() => {
+  const p = totalPct.value;
+  if (p >= 10) return `${Math.round(p)}%`;
+  if (p >= 1) return `${p.toFixed(1)}%`;
+  return `${p.toFixed(2)}%`;
+});
+function updateProgress(): void {
+  const el = bodyEl.value;
+  if (!el || !r.chapter) return;
+  if (isComic.value) {
+    const imgs = Array.from(el.querySelectorAll<HTMLImageElement>('.rd-comic img'));
+    if (!imgs.length) { curImg.value = 1; readRatio.value = 1; return; }
+    const top = el.getBoundingClientRect().top + 8;
+    let idx = imgs.length;
+    for (let i = 0; i < imgs.length; i += 1) {
+      if (imgs[i]!.getBoundingClientRect().bottom > top) { idx = i + 1; break; }
+    }
+    curImg.value = idx;
+    readRatio.value = idx / imgs.length;
+    return;
+  }
+  const content = el.querySelector<HTMLElement>('.rd-content');
+  if (!content) { readRatio.value = 1; return; }
+  const bodyRect = el.getBoundingClientRect();
+  const cRect = content.getBoundingClientRect();
+  const h = cRect.height || 1;
+  readRatio.value = Math.min(1, Math.max(0, (bodyRect.bottom - cRect.top) / h));
+}
+let progressRaf = 0;
+function onBodyScroll(): void {
+  if (progressRaf) return;
+  progressRaf = requestAnimationFrame(() => { progressRaf = 0; updateProgress(); });
+}
+
+/** **4-3 目录 / 书签侧滑浮层** */
+const sidePanel = ref(false);
+const sideTab = ref<'toc' | 'bookmarks'>('toc');
+const sideTocEl = ref<HTMLElement | null>(null);
+/** 打开浮层后把**当前章**滚进可视区（用户要求：选中状态 + 自动滚动到可见） */
+function scrollSideToCurrent(): void {
+  const el = sideTocEl.value;
+  if (!el) return;
+  const cur = el.querySelector<HTMLElement>('.is-cur');
+  if (cur) cur.scrollIntoView({ block: 'center' });
+}
+function openSide(tab: 'toc' | 'bookmarks' = 'toc'): void {
+  sideTab.value = tab;
+  sidePanel.value = true;
+  void nextTick(() => {
+    if (tab === 'toc') scrollSideToCurrent();
+  });
+}
+/** 「更新目录」：重拉详情+目录；书架里的书会顺带刷新本地化的目录信息（章节数/更新时间） */
+async function updateToc(): Promise<void> {
+  await reloadDetail();
+  toast('目录已更新', 'ok');
+}
+
+/** **4-3 离线缓存对话框** */
+const cacheOpen = ref(false);
+const cacheFrom = ref(1);
+const cacheTo = ref(1);
+function openCacheDialog(): void {
+  cacheFrom.value = Math.max(1, r.chapterIdx + 1);
+  cacheTo.value = Math.max(1, totalCh.value);
+  cacheOpen.value = true;
+}
+function confirmCache(): void {
+  const from = Math.max(1, Number(cacheFrom.value) || 1);
+  const to = Math.max(1, Number(cacheTo.value) || 1);
+  cacheOpen.value = false;
+  toast(`开始后台缓存：第 ${Math.min(from, to)} ~ ${Math.max(from, to)} 章`, 'info');
+  void r.cacheChapters(from - 1, to - 1);
+}
+
+/** **4-4 选中文字菜单**（复制 / 全选 / 书签 / 字典 / 本地字典） */
+const selMenuOpen = ref(false);
+const selText = ref('');
+const selPos = ref(0);
+const selXY = ref({ x: 0, y: 0 });
+function hideSelMenu(): void {
+  selMenuOpen.value = false;
+}
+/** 只在**正文区**的选区上弹菜单（工具栏/目录里的选择不弹） */
+function onSelectionChange(): void {
+  const sel = window.getSelection();
+  const text = sel?.toString().trim() ?? '';
+  if (!sel || !text || !sel.rangeCount) { hideSelMenu(); return; }
+  const anchor = sel.anchorNode;
+  const el = anchor?.nodeType === Node.TEXT_NODE ? anchor.parentElement : (anchor as HTMLElement | null);
+  const content = el?.closest?.('.rd-content');
+  if (!content) { hideSelMenu(); return; }
+  const rect = sel.getRangeAt(0).getBoundingClientRect();
+  const full = (content as HTMLElement).textContent ?? '';
+  const idx = full.indexOf(text);
+  selText.value = text;
+  selPos.value = idx < 0 ? 0 : idx;
+  selXY.value = { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top) };
+  selMenuOpen.value = true;
+}
+async function copySelection(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(selText.value);
+    toast('已复制', 'ok');
+  } catch {
+    toast('复制失败（浏览器未授权剪贴板）', 'warn');
+  }
+  hideSelMenu();
+}
+function selectAllText(): void {
+  const content = bodyEl.value?.querySelector('.rd-content');
+  if (!content) return;
+  const range = document.createRange();
+  range.selectNodeContents(content);
+  const sel = window.getSelection();
+  sel?.removeAllRanges();
+  sel?.addRange(range);
+}
+function addBookmarkFromSelection(): void {
+  if (!r.chapter) return;
+  r.addBookmark({
+    chapterIndex: Math.max(0, r.chapterIdx),
+    chapterPos: selPos.value,
+    chapterName: r.chapter.title,
+    content: selText.value,
+  });
+  toast('已加书签', 'ok');
+  hideSelMenu();
+}
+function lookupSelection(): void {
+  void dict.lookup(selText.value);
+  hideSelMenu();
+}
+/** 本地字典：**远期功能**，先明确告知（不做假实现） */
+function lookupLocalDict(): void {
+  toast('本地字典（离线词库）为远期功能，暂未实现', 'warn', 6000);
+  hideSelMenu();
+}
+
+/** 书签跳转：换到那一章并把位置滚进视区（Legado 用 chapterPos 定位） */
+async function jumpBookmark(b: { chapterIndex: number; chapterPos: number }): Promise<void> {
+  const ch = r.detail?.chapters?.[b.chapterIndex];
+  if (!ch) return;
+  sidePanel.value = false;
+  await r.openChapter(ch);
+  await nextTick();
+  scrollToChapterPos(b.chapterPos);
+}
+function scrollToChapterPos(pos: number): void {
+  const el = bodyEl.value;
+  if (!el) return;
+  const ps = Array.from(el.querySelectorAll<HTMLElement>('.rd-content p'));
+  let acc = 0;
+  for (const p of ps) {
+    const len = (p.textContent ?? '').length;
+    if (pos <= acc + len) {
+      p.scrollIntoView({ block: 'center' });
+      p.classList.add('rd-flash');
+      window.setTimeout(() => p.classList.remove('rd-flash'), 1600);
+      return;
+    }
+    acc += len;
+  }
+}
+
+/**
+ * 字典结果的**最小消毒**再 `v-html`（实现见 `utils/sanitize.ts`，与字典管理页共用一份）。
+ */
+const sanitizeDictHtml = sanitizeHtml;
+
+const dict = useDictStore();
+
 /**
  * 音频源：所有「打开正文」的入口（卡片「阅读」= readFirst、书架续读、换源）
  * 最终都会落到 `openChapter`。在这里统一改道给播放器，浮层退回目录 ——
@@ -317,8 +571,30 @@ function onKey(e: KeyboardEvent) {
       break;
   }
 }
-onMounted(() => window.addEventListener('keydown', onKey));
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
+/** 4-4 选中文字 → 菜单：用 `selectionchange`（鼠标与键盘选择都会触发），节流 150ms */
+let selTimer = 0;
+function onSelectionChangeThrottled(): void {
+  if (selTimer) return;
+  selTimer = window.setTimeout(() => { selTimer = 0; onSelectionChange(); }, 150);
+}
+const onEscClose = (e: KeyboardEvent): void => {
+  if (e.key !== 'Escape') return;
+  if (selMenuOpen.value) hideSelMenu();
+  if (sidePanel.value) sidePanel.value = false;
+  if (cacheOpen.value) cacheOpen.value = false;
+};
+onMounted(() => {
+  window.addEventListener('keydown', onKey);
+  window.addEventListener('keydown', onEscClose);
+  document.addEventListener('selectionchange', onSelectionChangeThrottled);
+  window.addEventListener('scroll', hideSelMenu, true);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey);
+  window.removeEventListener('keydown', onEscClose);
+  document.removeEventListener('selectionchange', onSelectionChangeThrottled);
+  window.removeEventListener('scroll', hideSelMenu, true);
+});
 </script>
 
 <template>
@@ -332,7 +608,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <button v-else class="btn mini" @click="r.toggleShelf()">移出书架</button>
         <button class="btn mini" @click="r.openSwitch()">换源</button>
         <span style="flex: 1"></span>
-        <button class="btn mini" v-if="r.chapter" @click="r.reset()">返回目录</button>
+        <!-- 缓存进度（4-3）：后台跑，不挡阅读；可手动停 -->
+        <span v-if="r.cacheJob.running" class="rd-cachechip">
+          ⬇ 缓存 {{ r.cacheJob.done }}/{{ r.cacheJob.total }}<template v-if="r.cacheJob.failed">（失败 {{ r.cacheJob.failed }}）</template>
+          <button class="rd-cachechip-stop" title="停止缓存" @click="r.cancelCache()">✕</button>
+        </span>
+        <!-- 4-3：目录（右侧滑入，含 目录/书签 两个 tab） -->
+        <button class="btn mini" v-if="r.detail" title="目录 / 书签（从右侧滑入）" @click="openSide('toc')">
+          ☰ 目录
+        </button>
+        <!-- 4-3：离线缓存（选章节范围后台缓存） -->
+        <button class="btn mini" v-if="r.chapter" title="离线缓存：选择章节范围，后台缓存到本地" @click="openCacheDialog()">
+          ⬇ 缓存
+        </button>
+        <!-- 4-3：返回详情（原来是「返回目录」——目录已独立成侧滑浮层） -->
+        <button class="btn mini" v-if="r.chapter" title="返回详情页" @click="r.reset()">← 返回详情</button>
         <!-- ① 刷新按钮：**按视图分流** —— 目录视图刷新详情/目录，正文视图只刷新正文
              （用户 2026-09-27 要求两者隔离；实现见 script 的 onRefresh） -->
         <button
@@ -342,7 +632,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         >{{ refreshLabel }}</button>
         <button class="btn mini" @click="r.close()">关闭</button>
       </div>
-      <div class="se-body" ref="bodyEl">
+      <div class="se-body" ref="bodyEl" @scroll="onBodyScroll">
         <div v-if="r.detailErr" class="err-text" style="margin-bottom: 8px">{{ r.detailErr }}</div>
 
         <!-- 正文 -->
@@ -389,10 +679,26 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           </div>
           <div v-else-if="isComic" class="rd-content rd-comic" :class="{ single: comicStyle === 'SINGLE' }">
             <template v-if="showImages">
-              <img
-                v-for="(p, i) in r.chapter.paragraphs" :key="p + '#' + i" :src="srcOf(p)" loading="lazy" decoding="async" alt=""
-                @error="onImgError(p, $event)"
-              />
+              <!-- 4-1：每张图包一层 —— 未加载时给「占位 + 转圈」，失败给「↻ 重新加载」，
+                   不让中间那张图只剩一条黑条（用户实测：看不出是没加载还是加载失败） -->
+              <div
+                v-for="(p, i) in r.chapter.paragraphs" :key="p + '#' + i"
+                class="rd-imgwrap" :class="imgState[i] ?? 'loading'"
+              >
+                <img
+                  :src="imgSrcOf(p, i)" loading="lazy" decoding="async" alt=""
+                  :style="imgState[i] === 'err' ? 'visibility:hidden' : ''"
+                  @load="onComicImgLoad(i)"
+                  @error="onComicImgError(p, i, $event)"
+                />
+                <div v-if="imgState[i] === 'err'" class="rd-imgfail">
+                  <span>第 {{ i + 1 }} 张加载失败</span>
+                  <button class="btn mini" @click.stop="retryComicImg(p, i)">↻ 重新加载</button>
+                </div>
+                <div v-else-if="imgState[i] !== 'ok'" class="rd-imgload">
+                  <span class="rd-spin"></span>第 {{ i + 1 }}/{{ r.chapter.paragraphs.length }} 张加载中…
+                </div>
+              </div>
             </template>
             <!-- imageStyle=TEXT：不加载图片，仅按文本占位（对齐 Legado imgStyleText） -->
             <p v-else v-for="(p, i) in r.chapter.paragraphs" :key="'t' + i" class="rd-imgtext">[图] {{ p }}</p>
@@ -407,15 +713,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             </details>
           </div>
 
-          <!-- 底部翻章栏：漫画/长文滚到底后无需再回顶部找按钮 -->
-          <div class="rd-toolbar rd-toolbar-bottom">
-            <button class="btn mini" :disabled="r.chapterIdx <= 0" @click="r.chOffset(-1)">← 上一章</button>
-            <span class="rd-pos">{{ r.chapterIdx + 1 }} / {{ r.detail?.chapters?.length ?? 0 }}</span>
-            <button
-              class="btn mini"
-              :disabled="r.chapterIdx >= (r.detail?.chapters?.length ?? 0) - 1"
-              @click="r.chOffset(1)"
-            >下一章 →</button>
+          <!-- 4-2 **半透明浮动进度条**（取代原来的底部翻章栏）：
+               上方工具栏固定不动（sticky），底部这条只报进度、不带按钮 —— 用户要求。
+               漫画：章回名 · 图 x/y · 章节 x/y · 总进度%；书籍：章节名 · 章节 x/y · 总进度% -->
+          <div class="rd-floatbar">
+            <span class="rd-fb-title" :title="r.chapter.title">{{ r.chapter.title }}</span>
+            <span v-if="isComic && comicImgCount" class="rd-fb-item">图 {{ curImg }}/{{ comicImgCount }}</span>
+            <span class="rd-fb-item">章节 {{ r.chapterIdx + 1 }}/{{ totalCh }}</span>
+            <span class="rd-fb-item rd-fb-pct">总进度 {{ totalPctText }}</span>
+            <span class="rd-fb-track"><i :style="{ width: totalPct + '%' }"></i></span>
           </div>
         </template>
 
@@ -508,6 +814,137 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       @confirm="onAddToShelf"
       @close="addShelfOpen = false"
     />
+
+    <!-- 4-3 **目录 / 书签侧滑浮层**（从右侧滑入） -->
+    <div v-if="sidePanel" class="rd-side-mask" @click.self="sidePanel = false">
+      <div class="rd-side">
+        <div class="rd-side-head">
+          <button class="rd-side-tab" :class="{ on: sideTab === 'toc' }" @click="sideTab = 'toc'; nextTick(scrollSideToCurrent)">
+            目录（{{ totalCh }}）
+          </button>
+          <button class="rd-side-tab" :class="{ on: sideTab === 'bookmarks' }" @click="sideTab = 'bookmarks'">
+            书签（{{ r.currentBookmarks.length }}）
+          </button>
+          <span style="flex: 1"></span>
+          <button class="btn mini" :disabled="refreshing || r.detailLoading" title="重新拉取目录（书架里的书会同步更新本地目录信息）" @click="updateToc()">
+            {{ refreshing ? '⟳ 更新中…' : '↻ 更新目录' }}
+          </button>
+          <button class="btn mini" @click="sidePanel = false">✕</button>
+        </div>
+
+        <!-- 目录 tab -->
+        <template v-if="sideTab === 'toc'">
+          <div class="rd-side-tools">
+            <input v-model="tocFilter" class="rd-toc-filter" type="search" :placeholder="`筛选章节（共 ${totalCh}）`" />
+            <div class="rd-order" :title="tocDesc ? '当前：倒序（最新的在前）' : '当前：正序（第 1 章在前）'">
+              <span class="rd-order-label" :class="{ on: !tocDesc }">正序</span>
+              <button class="rd-switch" :class="{ on: tocDesc }" role="switch" :aria-checked="tocDesc" @click="tocDesc = !tocDesc">
+                <span class="rd-knob"></span>
+              </button>
+              <span class="rd-order-label" :class="{ on: tocDesc }">倒序</span>
+            </div>
+          </div>
+          <div class="rd-toc rd-toc-side" ref="sideTocEl">
+            <template v-for="({ ch, i }) in tocList" :key="'s' + i">
+              <div v-if="ch.isVolume" class="rd-ch rd-vol" :data-tip="ch.title">{{ ch.title }}</div>
+              <button
+                v-else class="rd-ch"
+                :class="{ 'is-cur': isAudio ? (playingThis && audio.index === readableIdxOf(r.detail?.chapters ?? [], i)) : r.chapterIdx === i }"
+                :data-tip="ch.title"
+                @click="onTocClick(ch, i); sidePanel = false"
+              >
+                <span class="t">{{ ch.title }}</span>
+                <span v-if="ch.tag" class="tag">{{ ch.tag }}</span>
+                <span v-if="ch.isVip" class="badge vip">VIP</span>
+                <span v-if="ch.isPay" class="badge pay">付费</span>
+              </button>
+            </template>
+            <div v-if="!tocList.length" class="empty">没有匹配「{{ tocFilter }}」的章节</div>
+          </div>
+        </template>
+
+        <!-- 书签 tab（4-4）：按书存储，字段照 Legado Bookmark 对齐 -->
+        <template v-else>
+          <div class="rd-bm-list">
+            <div v-for="b in r.currentBookmarks" :key="b.time" class="rd-bm">
+              <div class="rd-bm-head">
+                <span class="rd-bm-ch" :data-tip="b.chapterName">{{ b.chapterName }}</span>
+                <span class="rd-bm-time">{{ new Date(b.time).toLocaleString() }}</span>
+                <button class="btn mini" @click="jumpBookmark(b)">跳转</button>
+                <button class="btn mini" @click="r.removeBookmark(b.time)">删除</button>
+              </div>
+              <div class="rd-bm-text">{{ b.content }}</div>
+            </div>
+            <div v-if="!r.currentBookmarks.length" class="empty">
+              还没有书签。阅读时选中文字即可加入书签。
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <!-- 4-3 离线缓存对话框 -->
+    <div v-if="cacheOpen" class="rd-dlg-mask" @click.self="cacheOpen = false">
+      <div class="rd-dlg">
+        <h3 class="rd-chapter" style="margin-top: 0">离线缓存</h3>
+        <p class="rd-dlg-tip">
+          把指定范围的章节正文缓存到本机（IndexedDB），之后离线/源站不稳时也能读。
+          缓存后台执行，可随时停止。
+        </p>
+        <div class="rd-dlg-row">
+          <span>第</span>
+          <input v-model.number="cacheFrom" type="number" min="1" :max="totalCh" class="rd-dlg-num" />
+          <span>章 至 第</span>
+          <input v-model.number="cacheTo" type="number" min="1" :max="totalCh" class="rd-dlg-num" />
+          <span>章（共 {{ totalCh }} 章）</span>
+        </div>
+        <div v-if="r.cacheJob.running" class="rd-dlg-prog">
+          缓存中 {{ r.cacheJob.done }}/{{ r.cacheJob.total }}<template v-if="r.cacheJob.failed"> · 失败 {{ r.cacheJob.failed }}</template>
+        </div>
+        <div class="rd-dlg-btns">
+          <button class="btn mini" @click="cacheOpen = false">取消</button>
+          <button class="btn mini primary" :disabled="r.cacheJob.running" @click="confirmCache()">确定（开始后台缓存）</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4-4 选中文字菜单 -->
+    <div
+      v-if="selMenuOpen" class="rd-selmenu"
+      :style="{ left: selXY.x + 'px', top: selXY.y + 'px' }"
+    >
+      <button @click="copySelection()">复制</button>
+      <button @click="selectAllText()">全选</button>
+      <button @click="addBookmarkFromSelection()">书签</button>
+      <button @click="lookupSelection()">字典</button>
+      <button @click="lookupLocalDict()">本地字典</button>
+    </div>
+
+    <!-- 4-5 字典查词结果 -->
+    <div v-if="dict.lookupOpen" class="rd-dict-mask" @click.self="dict.lookupOpen = false">
+      <div class="rd-dict">
+        <div class="rd-dict-head">
+          <strong>查词：{{ dict.word }}</strong>
+          <span v-if="dict.querying" class="rd-dict-tip">查询中…</span>
+          <span style="flex: 1"></span>
+          <button class="btn mini" @click="dict.lookupOpen = false">关闭</button>
+        </div>
+        <div class="rd-dict-body">
+          <div v-for="(res, i) in dict.results" :key="i" class="rd-dict-sec">
+            <div class="rd-dict-name">
+              {{ res.name }}
+              <span class="rd-dict-ms">{{ res.ms }}ms</span>
+            </div>
+            <div v-if="res.err" class="err-text">{{ res.err }}</div>
+            <!-- 字典站的输出是 HTML（Legado 同样按 HTML 渲染）；先做最小消毒再 v-html -->
+            <div v-else class="rd-dict-html" v-html="sanitizeDictHtml(res.text)"></div>
+          </div>
+          <div v-if="!dict.results.length" class="empty">
+            没有启用的字典。去「工具 → 字典」里新建或导入字典规则。
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -552,9 +989,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .rd-pos { font-size: 12px; color: var(--faint); margin: 0 auto; font-family: var(--mono); }
 .rd-content { line-height: 1.9; }
 .rd-ch.rd-vol { color: var(--muted, #8a8f98); font-weight: 600; text-align: left; cursor: default; background: transparent; border-left: 3px solid var(--line, #2a2d34); padding: 6px 8px; }
-.rd-ch .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rd-ch .tag { color: var(--muted, #8a8f98); font-size: 11px; margin-left: 6px; }
-.rd-ch .badge { font-size: 10px; padding: 0 4px; border-radius: 3px; margin-left: 4px; }
+/* flex 行内的省略：`.t` 必须 `min-width:0`，否则 flex 项不会小于内容宽度、ellipsis 失效 */
+.rd-ch .t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* tag（源可给「字数/更新时间」这类附加信息）**最多占 42%**，超了自己省略，绝不挤掉标题 */
+.rd-ch .tag {
+  flex: 0 1 auto; max-width: 30%; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted, #8a8f98); font-size: 11px;
+}
+.rd-ch .badge { flex: none; font-size: 10px; padding: 0 4px; border-radius: 3px; margin-left: 4px; }
 .rd-ch .badge.vip { background: #b8860b; color: #fff; }
 .rd-ch .badge.pay { background: #a33; color: #fff; }
 .rd-ch.is-cur { outline: 1px solid var(--accent, #4c8bf5); }
@@ -572,14 +1015,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .rd-dark { color: var(--text-0); }
 .rd-sepia { color: #5b4636; background: #f4ecd8; border-radius: 8px; padding: 16px; }
 .rd-content p { margin: 0 0 14px; text-indent: 2em; }
-.rd-toc { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; max-height: 46vh; overflow: auto; }
+.rd-toc { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px; max-height: 46vh; overflow: auto; }
 /* 「没有匹配的章节」要占满整行（否则被当成一个网格单元挤在角落） */
 .rd-toc .empty { grid-column: 1 / -1; }
+/**
+ * 目录项：**标题优先，tag 让位**（用户实测 ①，2026-09-27）。
+ *
+ * 起因：📂宜搜小说 的 `ruleToc.updateTime` 是 `字数：{{$.wordCount}} 时间：{{…}}`，
+ * 每章都带一条很长的 tag（`字数：3394 时间：1970/01/18 12:32`）。
+ * 之前 `.rd-ch` 是 `nowrap + ellipsis` 的**单行文本流**，tag 把整行挤满 ⇒
+ * **连「第3章　看见」这种 6 字标题都被截成「第3章　看…」**，用户看到的
+ * 就是「不管长短全是 名称+…」。
+ *
+ * 现在改成 flex：`.t` 占剩余空间（`min-width:0` 才能在 flex 里触发 ellipsis）、
+ * tag 最多占 42% 且自己也能省略、徽章永不收缩。短标题因此能完整显示。
+ */
 .rd-ch {
+  display: flex; align-items: center; gap: 6px;
   text-align: left; font-size: 13px; cursor: pointer;
   background: var(--bg2); color: var(--text-1);
   border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  overflow: hidden; white-space: nowrap;
 }
 .rd-ch:hover:not(:disabled) { border-color: var(--acc-dim); color: var(--text-0); }
 
@@ -607,4 +1063,127 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .sw-item { padding: 6px 8px; font-size: 13px; color: var(--text-1); cursor: pointer; border-bottom: 1px solid var(--border); border-radius: 6px; }
 .sw-item:hover { background: var(--bg3); }
 .sw-src { color: var(--faint); font-size: 11px; margin-left: 8px; font-family: var(--mono); }
+/* ============ 4-1 图片加载态 ============ */
+/* 未加载时给一个**有高度的占位**（黑底 + 转圈），这样「中间还缺一张图」一眼可见；
+   加载成功后占位收起（去掉 min-height），不留空隙。 */
+.rd-imgwrap {
+  position: relative; width: 100%; min-height: 240px;
+  display: flex; align-items: center; justify-content: center;
+  background: #111;
+}
+.rd-imgwrap.ok { min-height: 0; background: transparent; }
+.rd-imgwrap img { width: 100%; height: auto; display: block; }
+.rd-imgload {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px;
+  color: #9aa0a6; font-size: 12px; pointer-events: none;
+}
+.rd-imgfail {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  color: #d98b8b; font-size: 12px;
+}
+.rd-spin {
+  width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid #3a3f46; border-top-color: #8a8f98;
+  animation: rd-spin 0.8s linear infinite;
+}
+@keyframes rd-spin { to { transform: rotate(360deg); } }
+
+/* ============ 4-2 固定工具栏 + 半透明浮动进度条 ============ */
+/* 上方的章内工具栏**固定不动**（`.se-body` 是滚动容器 ⇒ sticky 生效） */
+.rd-toolbar {
+  position: sticky; top: -14px; z-index: 4;   /* -14 抵消 .se-body 的 padding-top，贴住顶部不留缝 */
+  background: var(--bg-1); padding: 6px 0 8px; margin-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+/* 底部浮动条：半透明 + 毛玻璃，只报进度不带按钮（用户要求「下方工具栏取消」） */
+.rd-floatbar {
+  position: sticky; bottom: -14px; z-index: 4;
+  display: flex; align-items: center; gap: 10px; flex-wrap: nowrap;
+  margin: 14px -6px -8px; padding: 7px 12px; border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-1) 72%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  font-size: 11.5px; color: var(--muted);
+}
+.rd-fb-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-1); }
+.rd-fb-item { flex: none; font-family: var(--mono); }
+.rd-fb-pct { color: var(--text-0); font-weight: 600; }
+.rd-fb-track { flex: 1 1 auto; min-width: 40px; height: 3px; border-radius: 2px; background: var(--bg-3); overflow: hidden; }
+.rd-fb-track i { display: block; height: 100%; background: var(--brand); transition: width 0.2s; }
+
+/* 书签高亮闪烁（跳转书签后定位） */
+.rd-flash { animation: rd-flash 1.5s ease; }
+@keyframes rd-flash { 0%, 100% { background: transparent; } 25% { background: var(--brand-soft); } }
+
+/* ============ 4-3 缓存进度 / 侧滑目录 / 缓存对话框 ============ */
+.rd-cachechip {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  font-size: 11.5px; color: var(--text-1); background: var(--bg-3);
+  border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px;
+}
+.rd-cachechip-stop { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 11px; }
+.rd-side-mask { position: absolute; inset: 0; z-index: 6; background: rgba(0, 0, 0, 0.28); }
+.rd-side {
+  position: absolute; top: 0; right: 0; bottom: 0; width: min(440px, 94vw);
+  display: flex; flex-direction: column;
+  background: var(--bg-1); border-left: 1px solid var(--border-strong);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.28);
+  animation: rd-slide-in 0.18s ease;
+}
+@keyframes rd-slide-in { from { transform: translateX(18px); opacity: 0.4; } to { transform: none; opacity: 1; } }
+.rd-side-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.rd-side-tab {
+  border: none; background: none; color: var(--muted); cursor: pointer;
+  font-size: 13px; padding: 4px 2px; font-family: var(--font);
+}
+.rd-side-tab.on { color: var(--text-0); font-weight: 700; box-shadow: inset 0 -2px 0 var(--brand); }
+.rd-side-tools { display: flex; align-items: center; gap: 8px; padding: 10px 12px 4px; }
+.rd-toc-side { flex: 1; min-height: 0; max-height: none; overflow: auto; padding: 6px 12px 14px; grid-template-columns: 1fr 1fr; }
+.rd-bm-list { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
+.rd-bm { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; background: var(--bg-2); }
+.rd-bm-head { display: flex; align-items: center; gap: 6px; }
+.rd-bm-ch { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-0); font-weight: 600; }
+.rd-bm-time { flex: none; font-size: 11px; color: var(--faint); font-family: var(--mono); }
+.rd-bm-text { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.rd-dlg-mask { position: absolute; inset: 0; z-index: 7; background: rgba(0, 0, 0, 0.42); display: flex; align-items: center; justify-content: center; }
+.rd-dlg { width: min(520px, 92vw); background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); padding: 16px; box-shadow: var(--shadow); }
+.rd-dlg-tip { font-size: 12px; color: var(--muted); line-height: 1.7; margin: 0 0 12px; }
+.rd-dlg-row { display: flex; align-items: center; gap: 8px; font-size: 13px; flex-wrap: wrap; }
+.rd-dlg-num {
+  width: 88px; padding: 5px 8px; border-radius: 7px; background: var(--bg-3);
+  border: 1px solid var(--line); color: var(--text-0); font-family: var(--mono); font-size: 13px;
+}
+.rd-dlg-prog { margin-top: 10px; font-size: 12px; color: var(--text-1); font-family: var(--mono); }
+.rd-dlg-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+/* ============ 4-4 选中文字菜单 ============ */
+.rd-selmenu {
+  position: fixed; z-index: 1030; transform: translate(-50%, calc(-100% - 8px));
+  display: flex; gap: 2px; padding: 4px; border-radius: 8px;
+  background: var(--bg-3); border: 1px solid var(--border-strong); box-shadow: var(--shadow);
+  animation: fadein 0.12s ease;
+}
+.rd-selmenu button {
+  border: none; background: none; color: var(--text-0); cursor: pointer;
+  font-size: 12px; padding: 5px 9px; border-radius: 6px; font-family: var(--font);
+}
+.rd-selmenu button:hover { background: var(--brand-soft); color: #fff; }
+
+/* ============ 4-5 字典结果 ============ */
+.rd-dict-mask { position: absolute; inset: 0; z-index: 7; background: rgba(0, 0, 0, 0.42); display: flex; align-items: center; justify-content: center; }
+.rd-dict {
+  width: min(760px, 94vw); max-height: 84vh; display: flex; flex-direction: column;
+  background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); box-shadow: var(--shadow);
+}
+.rd-dict-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.rd-dict-tip { font-size: 11.5px; color: var(--muted); }
+.rd-dict-body { overflow: auto; padding: 12px 14px; }
+.rd-dict-sec { border-bottom: 1px dashed var(--border); padding-bottom: 10px; margin-bottom: 10px; }
+.rd-dict-sec:last-child { border-bottom: 0; }
+.rd-dict-name { font-size: 12.5px; font-weight: 700; color: var(--brand); margin-bottom: 6px; }
+.rd-dict-ms { font-size: 10.5px; color: var(--faint); font-family: var(--mono); margin-left: 6px; font-weight: 400; }
+.rd-dict-html { font-size: 13px; line-height: 1.8; color: var(--text-1); word-break: break-word; }
+.rd-dict-html img { max-width: 100%; }
+.rd-dict-html h1, .rd-dict-html h2, .rd-dict-html h3 { font-size: 14px; margin: 10px 0 4px; color: var(--text-0); }
+.rd-dict-html a { color: var(--brand); }
 </style>
