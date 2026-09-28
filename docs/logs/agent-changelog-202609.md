@@ -6,6 +6,18 @@
 
 ---
 
+[2026-09-28 17:20] **纠正过期信息：`#66` 拍板项早已落地 + `#131` 用户答复与代码不符**（提交 `9a782c7` 之后）｜
+`docs/live/project-status.md`（核心目标 ①、`#66`/`#131` 待办、阻塞点表、摘要）· `docs/live/agent-handover.md`（§5 当前状态、§6 自检项）。
+★ **`#66`**：用户 2026-09-28 拍板「加 `@yuedu/core` 依赖」，但核对发现**提交 `aa934ba`（2026-09-25）
+早已落地**该依赖 + 接线层 `apps/web/src/user-data.ts`（`/api/user/*` 全端点封装，类型 `import type` 自
+`@yuedu/core/contract`）⇒ 原文档「需用户拍板 / 最大阻塞」是**过期信息**，已改正；剩余＝把 store 接上。
+且登记**可迁移范围**：只有 `reader.ts` 一族有对应实体；字典规则 / `navMode` / `cm-theme` / 音量倍速
+在 24 端点里没有对应，**别硬塞**。
+★ **`#131`**：用户答复「已在书架-源管理-书籍封面浮现分组按钮实现」，与代码不符 ——
+`ShelfView.vue:37-41` 注释 + 提交 `d8d2362`(2026-09-26) 记「书卡**不再**浮现『分组』按钮（用户要求）」；
+当前只有①管理模式「分组切换」`ShelfView.vue:407` ②加入书架 `AddToShelfDialog.vue`；
+`源管理`(`/source-mgr`) 的「分组」列是**书源**分组。**未动手，待用户指认**（不猜）。
+
 [2026-09-28 17:00] **类BQ `~=` 是正则 find，被当 CSS 空白分词 ⇒ 静默空**（提交 `2713748`）｜
 `packages/core/src/selector/jsoup-select.ts`（新增 `parseJsoupAttrOp` + `ATTR_OP_RE`；`quoteAttrValues` 联动：见 `~=` 一律不碰）·
 `packages/core/src/__tests__/jsoup-select.test.ts`（+5 条）；探针 `tmp/probe-bq-attr-regex.mts`（10/10）、
