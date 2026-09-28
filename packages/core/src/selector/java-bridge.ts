@@ -409,7 +409,7 @@ function threadNs(): Record<string, unknown> {
         sleepWarned = true;
         console.warn(
           `[java-bridge] Thread.sleep(${raw}ms) 被截断为 ${cap}ms（${inWorker ? 'worker' : '主线程/L1'}）——` +
-            '主线程阻塞会拖慢所有并发源，见 docs/02-交接文档.md 缺陷类T',
+            '主线程阻塞会拖慢所有并发源，见 docs/archive/handover-changelog-20260928.md 缺陷类T',
         );
       }
       if (ms > 0) {

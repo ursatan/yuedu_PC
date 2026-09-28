@@ -1,0 +1,70 @@
+# docs 总索引
+
+> 本仓库文档的**唯一入口**。想找什么先看这里。
+> 结构约定：**live = 当前有效**，**logs = 只追加的变更记录**，**archive = 只读历史快照**，**ref = 大块原始数据**。
+
+---
+
+## 目录职责
+
+| 目录 | 用途 | 规则 |
+|---|---|---|
+| **`live/`** | 【活跃工作区】正在使用、会被持续更新的核心文档 | 只保留**当前有效**信息；单文件正文尽量 3000~4500 字；**禁止堆积历史**；超 4500 字先快照进 archive 再精简 |
+| **`logs/`** | 【追加日志区】变更记录、过程追踪 | **只追加，绝不修改删除已有内容**；单文件到 8000 字即新建下一个月度文件（`agent-changelog-YYYYMM.md`） |
+| **`archive/`** | 【归档快照区】过期版本、历史快照 | **只读**，只做备份回溯，日常不编辑 |
+| **`ref/`** | 【静态参考区】原始 JSON / 长脚本 / 原始调试输出 / 大块对照表 | 主文档只放**链接 + 摘要**，不内嵌大段原始内容 |
+
+---
+
+## live/ 核心文档（当前有效）
+
+| 文档 | 管什么 | 什么时候看 |
+|---|---|---|
+| [`live/handover-manual.md`](live/handover-manual.md) | **新 Agent 自举手册**：跑起来、诊断工具箱、环境陷阱、SOP | **第一入口**，开工先读 |
+| [`live/memory.md`](live/memory.md) | 铁律 / 用户偏好 / 术语映射 / 环境常量 / 参考链接 | 判断「该不该这么做」时 |
+| [`live/project-status.md`](live/project-status.md) | 当前目标、待办、阻塞、风险、里程碑 | 决定「下一步做什么」时 |
+| [`live/dev-plan.md`](live/dev-plan.md) | 当前开发计划：范围 / 不在范围 / 任务拆解 / 验收标准 | 规划新功能时 |
+| [`live/porting-roadmap.md`](live/porting-roadmap.md) | 移植阶段路线、兼容性策略、**回滚方案** | 讨论「移植到哪一步了 / 出问题怎么退」时 |
+| [`live/legado-capability-matrix.md`](live/legado-capability-matrix.md) | Legado 能力对照摘要 + 当前缺口 | 判断「某个能力实现了没」时 |
+| [`live/engine-integration-spec.md`](live/engine-integration-spec.md) | 新引擎接入契约（RuleEngine / 统一模型 / WebView 分层 / 登录） | 新增引擎或改共享层时 |
+
+## ref/ 原始数据（只读）
+
+| 文档 | 内容 |
+|---|---|
+| [`ref/legado-capability-matrix-full-20260928.md`](ref/legado-capability-matrix-full-20260928.md) | 能力矩阵**全表**：27+11+12+13+2+1 字段逐条、74 个 Java API、34 个 `AnalyzeRule` 方法 |
+| [`ref/phase0-baseline-20260928.md`](ref/phase0-baseline-20260928.md) | Phase 0 实测基线 + 滚动修复记录（过程数据，查证据用） |
+| [`ref/probe-inventory-20260928.md`](ref/probe-inventory-20260928.md) | 探针**完整清单**（20+ 个前端 CDP 探针与取证脚本，常用项说明见 handover-manual §4.2） |
+| [`ref/legado-src/`](ref/legado-src/) | Legado 上游源码摘录（`AnalyzeRule.kt` / `AnalyzeUrl.kt` / `AnalyzeByJSoup.kt` / `AnalyzeByXPath.kt` / `AnalyzeByJSonPath.kt` / `SearchRule.kt`）—— 逐条提取语义时的**权威对照**（全文源码在 `F:\legado`）。★ 目录名用 `legado-src` 而非 `legado`：`.gitignore` 里有 `legado/` 规则，叫 `legado` 会被**静默忽略、不进版本库** |
+
+## archive/ 历史快照（只读）
+
+| 文档 | 内容 |
+|---|---|
+| [`archive/handover-changelog-20260928.md`](archive/handover-changelog-20260928.md) | 交接文档 §4 的**历次批次记录（第 1~23 批）**：每批改了什么、真因、实测数字 |
+| `archive/02-交接文档-snapshot-20260928.md` | 重构前《交接文档》全量快照（含 §4 历史 + §9 自举段） |
+| `archive/移植路线图-snapshot-20260928.md` | 重构前《移植路线图》全量快照（含 Phase 2~8 全部条目、功能全清单 × 移植状态表） |
+| `archive/01-开发计划-snapshot-20260928.md` | 重构前《一期开发计划》全量快照（含 §5 契约细节、§5.13 编辑界面映射 86 框 vs 117 字段） |
+| `archive/引擎接入规范-snapshot-20260928.md` | 重构前《引擎接入规范》全量快照（含 CDP 登录窗口四坑、导入格式表决等细节） |
+| `archive/legado-capability-matrix-snapshot-20260928.md` | 重构前能力矩阵全量快照 |
+| `archive/00-从零开始-snapshot-20260928.md` | 重构前《从 0 开始：搭建指南》全量快照（环境、抓源、测试集分层抽样） |
+
+## logs/ 变更记录（只追加）
+
+- [`logs/agent-changelog-202609.md`](logs/agent-changelog-202609.md) —— 2026-09 的变更记录（含本次文档重构的迁移清单）
+
+---
+
+## 文档维护硬性规则（每次改文档都要遵守）
+
+1. **live 只维护当前生效信息**：已完成任务、过期方案**不要原地堆积** ⇒ 生成带时间戳快照进 `archive/`。
+2. **阈值触发**：live 单文件正文 > **4500 字** ⇒ ① 完整内容另存带时间戳快照到 archive ② 精简 live 主文档
+   ③ 在 changelog 追加归档记录。
+3. **logs 到 8000 字** ⇒ 新建下一个月度日志文件，旧文件保留不动。
+4. **Markdown 规范**：标准 `#`/`##`/`###` 层级，禁止大段无层级文本；大段调试输出用
+   `<details><summary>…</summary>` **默认折叠**；超长 JSON/脚本/原始返回**禁止内嵌**主文档 ⇒ 存 `ref/` 并写链接。
+5. **信息分离**：live 放【结论 / 当前状态 / 生效约束 / 正在执行的计划】；过程、调试、历史变更放 `logs`/`archive`/`ref`。
+6. **每次改完文档必须**在对应月份的 `logs/agent-changelog-YYYYMM.md` 追加一条：
+   `[时间] 操作简述｜涉及文件｜快照/附件路径`。
+
+> 迁移/归档的历史操作记录见 `logs/agent-changelog-202609.md` 的 2026-09-28 条目。

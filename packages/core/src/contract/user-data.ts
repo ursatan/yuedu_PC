@@ -887,7 +887,7 @@ export function emptyCacheEntry(key: string, value: string | null = null, deadli
  *
  * **`ShelfBook.payload`（引擎 item payload）存哪？** 本契约的 `ShelfBook` 没有对应字段，
  * 而前端必须靠它才能重调引擎（`runAction(sourceId, 'detail', { id: JSON.stringify(payload) })`）。
- * 三个候选的完整对比见 `docs/02-交接文档.md` §4.8c：
+ * 三个候选的完整对比见 `docs/archive/handover-changelog-20260928.md` §4.8c：
  *   ① 借用 `variable` 字段；② 放 `/api/user/cache`（KV）；③ 在 `ShelfBook` 加一个**显式标注为本仓扩展**的字段。
  *
  * ⚠️ 两条已核实的反对理由：
