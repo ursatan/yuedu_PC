@@ -1,15 +1,21 @@
 # Project-Status 项目当前状态
 
-> 摘要：引擎主干可用（目录 100%、正文 87%、书源搜索 59%，其余失败绝大多数是站点侧）。当前主线 = Phase 1 用户数据上服务端；`#66` 的拍板项**已定并已落地**（`aa934ba`），剩余＝把 store 接上接线层。
+> 摘要：引擎主干可用（目录 100%、正文 87%、书源搜索 59%，其余失败绝大多数是站点侧）。
+> 当前主线 = Phase 1 用户数据上服务端。`#66`（契约类型来源拍板 + 接线层）**已完成**，
+> 但**迁移本身未开工**（`stores/reader.ts` 仍有 19 处 localStorage）。
+> 2026-09-28 做过一轮**待办核查**：`#95`/`#69 腾讯漫画` 已完成；`#111` 真因被改判（不是我方原推断）；`#140` 机制其实已落地。
 
 ---
 
 ## 当前核心目标
 
-1. **Phase 1 · 用户数据上服务端**（P0 关键路径）：把 `apps/web` 里 10 处 localStorage 迁到 `/api/user/*`（24 端点已就绪）。
-   **拍板项已定且已落地**（提交 `aa934ba`，2026-09-25）：`apps/web` 已加 `@yuedu/core` 依赖，
-   接线层 `apps/web/src/user-data.ts` 已封好全部端点（类型 `import type` 自 `@yuedu/core/contract`）。
-   ⇒ 剩余＝**把 store 真正接上**，不是选型。
+1. **Phase 1 · 用户数据上服务端**（P0 关键路径）：把 `apps/web` 里的 localStorage 迁到 `/api/user/*`（24 端点已就绪）。
+   - 前置的 `#66`（**契约类型来源**）**已完成**：提交 `aa934ba`（2026-09-25）给 `apps/web` 加了 `@yuedu/core` 依赖 +
+     接线层 `apps/web/src/user-data.ts`（封好全部端点，类型 `import type` 自 `@yuedu/core/contract`）；
+     提交 `6169cd0` 又补了 `ShelfBook` 的 payload 扩展字段与 schema v1→v2 迁移。
+   - ⚠️ **但迁移本身没做**：`apps/web/src/stores/reader.ts` 里仍有 **19 处 `localStorage`**，
+     且 `user-data.ts` **没有被任何文件 import**（`shelf-groups.ts` 只是注释里提到 `/api/user/*`，
+     文件头明确写着「存储暂时仍是 localStorage」）。⇒ 剩余＝**把 store 真正接上接线层**。
 2. **Phase 0 · 长期共存线**（持续）：按缺陷类别修引擎 + 全量基线护栏，保证「按类别修，不按源修」。
 3. 应用层体验按用户实测清单逐轮推进（阅读界面 / 书架 / 发现页 / 播放器 / 字典）。
 
@@ -19,12 +25,40 @@
 
 ### 引擎 / 归因（P1）
 
-- [ ] `#111` **咪咕阅读**：详情 `title` 空、目录 0。`ruleBookInfo.name='aside p@text'`（无 `init`）；
-      `tocUrl` 依赖 `@get:{bid}`（**bid 从哪 put 的待查**）。现象=静默空 ⇒ 先看详情页真实结构（H5，可能需渲染）
-- [ ] `#112` **Linpx**：详情空、目录 0。`init` 是 `@js:` + `java.get("util").objParse(...)`，
-      `init` 不受字段隔离保护 ⇒ `util` 缺失会让**整条详情失败**而症状只是「title 空」⇒ 查 `util` 是否被 put 过
+- [ ] `#111` **咪咕阅读**：详情 `title` 空、目录 0 —— ⚠️ **真因已改判（2026-09-28 核实，原描述是误判）**：
+      原写「`tocUrl` 依赖 `@get:{bid}`（**bid 从哪 put 的待查**）」⇒ **bid 根本不是问题**，
+      实测 `[put] reqId=… bid = 354235511`（`ruleSearch.wordCount = '@put:{bid:$.bookId}'` 正常生效）。
+      **真因**：`engine.ts:2748` 的守卫
+      `tocUrlIsRuleText = tocUrlRule.includes('##') || !/^(https?:\/\/|\/|\{\{)/.test(tocUrlRule)`
+      把以 `http`/`/`/`{{` 开头的 `ruleBookInfo.tocUrl` **一律当「纯 URL」不求值**，
+      而后续 `fetchRuleUrl` 的插值**只认 `{{}}`、不认 `@get:{…}`** ⇒ URL 里的 `@get:{bid}` **原样发出**。
+      实测证据：`[detail] field:tocUrl out=` 就是规则原文；`[url-in] == [url-out]`
+      （`…catalogForWap.jsp?cm=0000&bid=@get:{bid}&order=0&…`）⇒ 站点自然取不到目录。
+      **上游权威**：`BookInfo.kt:157` `book.tocUrl = analyzeRule.getString(infoRule.tocUrl, isUrl = true)`
+      —— **无条件**求值（仅受 `!book.isWebFile` 门控），而 `AnalyzeRule.kt:699-730` 用 `evalPattern`
+      把规则串里**任意位置**的 `@get:{…}` / `{{…}}` 都切成 token 求值。
+      **同类形态语料 2 源**（`scripts/scan-bs-url-placeholder.mjs` 收窄到该守卫唯一作用字段）：咪咕阅读 ·
+      🏷17k小说（`https://h5.17k.com/list/@get:{id}.html`）。
+      ⚠️ 修法要**窄**：只把含 `@get:`/`@js:`/`<js>` 的 tocUrl 纳入求值；纯 `{{}}` 的保持原样
+      （那 33 源现在靠 `fetchRuleUrl` 插值本来是对的，别一起动）
+- [ ] `#112` **Linpx**：详情空、目录 0 —— ⚠️ **症状已更新（2026-09-28 核实，原描述已不适用）**：
+      · **搜索其实正常**：经真实服务端实测 **46 条**、且带 cover。
+      · **详情仍 `RULE_PARSE@parse`**，错误原文＝`resp.textCount = resp.content.length` 处
+        `resp.content` 为 **undefined**（源 `init` JS 第 22 行）—— **不是**原写的「`util` 是否被 put 过」。
+      · 下一步＝看该接口（`api.linpx.ink`）真实响应结构，再定「源规则过期」还是「我们的封装形态不符」。
+      ⚠️ **判这个源时不能用 L1 探针**：`probe-chain` 打出来的是 `[ajax:L1] ← 0 len=0`
+      （本沙箱禁 spawn curl ⇒ 恒空，见 `#116`）⇒ 会得出「搜索也坏了」的错误结论。
+      必须走服务端实例或 `WORKER=1`，或直接打 `/api/run`。
 - [ ] `#127` 发现页 `explore` 可能选中**空 URL 的标题行**（禁漫天堂 `home` 实测 HTTP 200 但 items=0，
       实际请求丢了 `?o=mr&page=1`）。**不要先改代码**：先读 Legado `usedIndexes` 语义再定
+      —— 核查（2026-09-28）：全仓**无任何 `usedIndexes` 实现** ⇒ 本条**确实未动**，仍是有效待办
+- [ ] 类BS（**本轮新发现，未修**）**URL 形状的规则被守卫误判为「纯 URL」而不求值** ——
+      `engine.ts:2748` 的 `tocUrlIsRuleText` 用「是否以 `http`/`/`/`{{` 开头」判定要不要走规则链，
+      但 `@get:{…}` 是**可以出现在 URL 中间**的（如 `…/list/@get:{id}.html`），
+      `fetchRuleUrl` 的插值又只认 `{{}}` ⇒ 这类 URL **原样发出**。上游 `BookInfo.kt:157` 无条件求值。
+      实测 2 源：**咪咕阅读 · 17k小说**（见 `#111` 的完整证据）。
+      ⚠️ **口径提醒**：同形状的 `searchUrl = https://…?q={{key}}`（**399 源**）走的是**另一条路径**、
+      本来就会求值，**不能算进来** —— 这是本轮扫描第一遍把 684 处 / 426 源算成影响面、被自己纠正的坑
 - [ ] 类BR（**本轮已量测 → 决定不动手**，留证据防重复劳动）jsoup `=`/`^=`/`$=`/`*=` 走
       `AttributeKeyPair` 的 **trim + `equalsIgnoreCase`**（`^=`/`$=` 传 `trimValue=false`）——
       上游语义确实与 CSS 的区分大小写不同。**实测量级**（`scripts/scan-jsoup-attr-sel.mjs`，485 源）：
@@ -38,20 +72,31 @@
       `attr(key).trim()`），换来零个已证实故障。**再动手的前提是拿到一个「两边大小写确实不同」的真实源**。
       `~=` / `!=` 已按上游语义对齐（`2713748`）。别让「上游语义有差异」自动升级成「必须改」
 - [ ] `#86` 目录 0 / 正文静默空 **归因**（长期条目：用 `tmp/diag-sources.mjs` 归到已有类别）
-- [ ] `#95` 把 Java 桥搬进 worker（消除 `lib+code` 命中即回 L1 的回落）
-- [ ] `#69` 封面缺失（腾讯漫画 / 网阅 / 蛋文库）—— 需 live 探针
 - [ ] `#83` 站点挑战自动升级浏览器（`var seqid=` 网关挑战：得间小说 / 包子漫画）
-- [ ] `#140` 响应体 8MB 上限（低优先）
-- [ ] 本地字典（离线词库 mdx/mdd）：**远期占位**，UI 只给入口与说明，不做假实现
+      —— 核查（2026-09-28）：全仓**无 challenge / 网关注入实现** ⇒ 确实未动
+- [ ] `#140` 响应体 8MB 上限（低优先）—— 核查（2026-09-28）：**机制其实已落地** ——
+      `YUEDU_NET_MAX_BODY_MB`（默认 8，`core/src/net/index.ts:157`）+ 超限**截断** +
+      `engine.ts:2477` 的 `warnOnce('net-truncated', …)` 留痕 + 契约带 `truncated` 字段
+      （`core/src/contract/engine.ts:37`）+ `net-guard.test.ts` 回归锁。
+      ⇒ 剩余只有一件：把「**被截断**」与「站点返回空」在**用户可见层面**分开（现在只有服务端 warn 日志），
+      属低优先。**别再把它当成「功能没做」**
+- [ ] 本地字典（离线词库 mdx/mdd）：**远期占位** —— 有意不做，不是欠账：
+      UI 已如实提示（`ReaderOverlay.vue:563` toast「本地字典（离线词库）为远期功能，暂未实现」），
+      `stores/dict.ts:23` 也写明了为什么不做假实现。**保持现状即可**
 
 ### 前端 / 用户数据（P0-P1）
 
-- [ ] `#66` **Phase 1.4 前端 localStorage → 服务端**（拍板项已定，见「阻塞点」）：
+- [ ] **阶段 1.4 · 前端 localStorage → 服务端**（⚠️ 原挂 `#66`，**2026-09-28 拆清标签**）：
+      · `#66` ＝「web 端**契约类型来源**」这一个**拍板项** + 接线层 ⇒ **已完成**（`aa934ba` / `6169cd0`），
+        **不要再把它当待办**（用户已指出「#66 早已完成」，核对属实）。
+      · **迁移本身未开工**：实测 `apps/web/src/stores/reader.ts` 仍有 **19 处 `localStorage`**，
+        且 `user-data.ts` **未被任何文件 import**。⇒ 这才是待办。
       按端点逐个接 `apps/web/src/user-data.ts`。**可迁移的只有 `reader.ts` 一族**
       （books / groups / bookmarks / prefs / chapters）——`dict.ts` 的**字典规则**、
       `navMode` / `cm-theme` / 音量·倍速 / 最近分组 这些**纯设备 UI 项在 24 端点里没有对应实体**，
       别硬塞（硬塞＝造第二份真相源）。
-      起点建议：`reader.ts` 的**书架分组**（`shelf-groups.ts` 已注明字段与 `BookGroup` 同名同义）
+      起点建议：`reader.ts` 的**书架分组**（`shelf-groups.ts` 已注明字段与 `BookGroup` 同名同义，
+      且文件头写明「存储暂时仍是 localStorage」——迁移只换存储层，UI 与排序语义一行都不用动）
 - [ ] `#130` 阅读设置（字号/主题）迁移 —— **用户 2026-09-26 已拍板：等 Phase 3 主题系统一起做**，不再追问
 - [ ] Phase 3 主题系统（含 `#130`）：契约需新增字号字段；Legado `themeMode` 有 4 取值而本仓 Web 只有暗色系
 - [ ] `#131` **单本书的「改分组」入口** —— ⚠️ **用户答复与代码不符，待用户指认**：
@@ -70,12 +115,35 @@
 - [ ] `#94` 七猫官方 = 站点验签变更（引擎链路已实证全通）
 - [ ] `#96` 晋江文学 jsLib 遮蔽内建 `Map`（等源自身修）
 - [ ] `#116` `java.ajax` 在**本沙箱**恒返回空（curl 起不来）—— **归因陷阱**：查这类源前先跑
-      `tmp/probe-jm-ajax-alive.mts` 确认可用，否则结论作废
+      `tmp/probe-jm-ajax-alive.mts` 确认可用，否则结论作废。
+      ★ 2026-09-28 又实战踩到一次：🔞 Linpx 用 L1 探针看是「搜索也坏」，改走服务端实测
+      **搜索正常（46 条）** —— 凡 `[ajax:L1] ← 0 len=0` 一律先当环境，别当结论
+- [ ] 📂**网阅小说**（`book15.net`）—— 「封面/搜索都取不到」= **站点不可达**：
+      真实请求 `GET https://book15.net/books/search.html?kw=剑` 直连 **25s 超时、无任何响应**；
+      源作者已自标 `//error:搜索目录失效,发现失效`。（源里 `coverUrl` 规则是**有**的：`img@src`）
+- [ ] 🔞**蛋文库**（`danwenku.cc`）—— 「无封面」= **源侧**：站点 200 可达、搜索有 20 条，
+      但源**自己没写 cover 规则**（`ruleSearch.coverUrl` 与 `ruleBookInfo.coverUrl` **都是空串**）；
+      作者亦自标 `//error:搜索失效:NETWORK@request,发现失效`
+- [ ] 源作者自标 `//error:…` 的源（批量识别：`grep -l "//error" data/sources/book-482/*.json`）——
+      这是**源侧最硬的证据**。本轮遇到：咪咕阅读 `//error:详情失效:RULE_PARSE@parse`（但它**另有引擎侧原因**，见 `#111`）、
+      17k小说 `//error:搜索失效:RULE_PARSE@parse` ⇒ **作者自标 ≠ 一定是源侧**，仍要做引擎内复现
 
 ---
 
 ## 已完成（近期少量，全量见 archive 快照）
 
+- [x] **2026-09-28 待办核查一轮 → 3 项其实是「已完成/已落地」**（本节就是这次核查的产出）：
+      · `#95` **Java 桥搬进 worker** —— **已完成**：`worker-pool.ts:612-640` 已有
+        `setContent / getStringList / getElements / getElement` 规则桥；`js.ts:2247` 明写
+        「✅ 已撤（2026-09-25，挂账 `#108` 完成）…`JAVA_RULE_API_RE` 强制留 L1」⇒ L1 回落已消除（`667da1b`）
+      · `#69` **封面缺失** —— **拆分定性**（探针 `scripts/probe-69-covers.mjs`）：
+        🏷🎨**腾讯漫画已修**：列表阶段与详情阶段**都产出 cover**，且走前端实际那条路
+        （`/api/proxy?u=…&sid=…&cover=1`）**HTTP 200 / image/jpeg / 95160 字节 / 205ms**；
+        📂网阅小说 + 🔞蛋文库 归**源侧**（见「站点侧」段，各有硬证据）
+      · `#140` **响应体 8MB 上限** —— **机制已落地**（配置 + 截断 + 留痕 + 契约字段 + 回归锁），
+        剩余只是「用户可见层面的区分」，已降级为低优先（见待办段）
+      · `#66` **契约类型来源拍板 + 接线层** —— **已完成**（`aa934ba` / `6169cd0`），标签已从「迁移」上剥离
+      ★ 同时**改判了两条待办的真因**（`#111` 不是我方原推断；`#112` 症状已变）——详见待办段
 - [x] **2026-09-28 引擎缺陷类别两条**（`#129` 及同批发现）：
       · **类BP** —— 属性选择器的值**未加引号**（jsoup 允许 / CSS 拒绝）⇒ 含冒号即
         `Invalid selector`；修法＝在 `selectJsoup`/`selectJsoupFrom`/`matchesAny` 统一点补引号
@@ -102,12 +170,12 @@
 
 | 类型 | 内容 | 影响 / 应对 |
 |---|---|---|
-| ~~需用户拍板~~ **已解除** | `#66` 契约类型来源：**已定＝加 `@yuedu/core` 依赖**，且**早已落地**（提交 `aa934ba`，2026-09-25） | 剩余只是「把 store 接上接线层」，**不再是阻塞**（原文档写「需拍板」是过期信息） |
-| **环境限制** | 本沙箱**禁止 spawn curl** ⇒ `java.ajax` 恒空，`spawnSync curl EBUSY` | 最多 9 条测试恒失败（**环境非代码**）；判据 `YUEDU_DEBUG_SYNCFETCH=1` |
+| ~~需用户拍板~~ **已解除** | `#66` 契约类型来源：**已定＝加 `@yuedu/core` 依赖**，且**早已落地**（提交 `aa934ba`） | **该项已关闭**，不再是阻塞；剩余是「阶段 1.4 迁移本身」，属工作量不属阻塞 |
+| **环境限制** | 本沙箱**禁止 spawn curl** ⇒ `java.ajax` 恒空，`spawnSync curl EBUSY` | 最多 9 条测试恒失败（**环境非代码**）；判据 `YUEDU_DEBUG_SYNCFETCH=1`。★ 探针里看到 `[ajax:L1] ← 0 len=0` 一律先当环境（已在 Linpx 上踩过一次） |
 | **代理陷阱** | 本机 `http_proxy` 指向沙箱代理：**curl 走代理、Node fetch 直连** | 「curl 能通」不能证明引擎能通；`/api/diag` 的 `env.proxyMismatch` 标此状态 |
 | **站点侧不可控** | 域名失效 / 限频 / 验签变更 / DNS 污染（解析到 Facebook 等 IP） | 属「真不可达」，**不要记成回归**；归因必须走三步流程 |
 | **后台进程回收** | 工具调用结束时后台进程常被回收（日志停在 listening，无崩溃栈） | 启动 + 探活/探针必须放在**同一次调用**里 |
-| **数据层** | Phase 1.4 未完成前，web 端用户数据仍在 localStorage | 跨设备同步/备份做不了 |
+| **数据层** | Phase 1.4 迁移未开工前，web 端用户数据仍在 localStorage（`reader.ts` 19 处） | 跨设备同步/备份做不了 |
 
 ---
 
@@ -118,7 +186,7 @@
 | 引擎主干可用（search→detail→toc→content 全链路） | ✅ 目录 100% / 正文 87% |
 | **Phase 0 回归门禁通过** | ✅ 2026-09-21（`--diff post7` 转好 56 / 回归 12，**零代码回归**） |
 | 阅读界面 4-1~4-5 + 书架 5-1~5-5 落地 | ✅ 2026-09-26 ~ 09-28 |
-| Phase 1 · 用户数据上服务端 | ⏳ **卡在 `#66` 拍板** |
+| Phase 1 · 用户数据上服务端 | ⏳ **未开工**（`#66` 拍板项 + 接线层已完成；剩阶段 1.4 迁移） |
 | Phase 3 · 主题与个性化（含 `#130`） | ⏳ 未开工 |
 
 > 完整历史快照查看 `../archive/` 目录；变更记录看 `../logs/agent-changelog-YYYYMM.md`；

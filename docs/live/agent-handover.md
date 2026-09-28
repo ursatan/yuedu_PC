@@ -159,10 +159,13 @@ F:\yuedu_PC
 ## 5. 当前状态与下一步（详见 `project-status.md`）
 
 - **引擎主干可用**；最近全量基线 `2026-09-25-r3.json`（622 源）；测试 629（620 通过 + 9 环境失败）。
-- **最大待办**：`#66` **Phase 1.4 前端 localStorage → 服务端**（服务端 24 端点已就绪）。
-  ⚠️ **不要再问「web 端契约类型来源」——2026-09-28 用户已拍板＝加 `@yuedu/core` 依赖，
-  且提交 `aa934ba`（2026-09-25）早就落地了**（依赖已加 + 接线层 `apps/web/src/user-data.ts` 已封全端点）。
-  剩余＝把 store 接上接线层；可迁移的只有 `reader.ts` 一族（books/groups/bookmarks/prefs/chapters）。
+- **最大待办**：**阶段 1.4 前端 localStorage → 服务端**（服务端 24 端点已就绪）。
+  ⚠️ **它不该再挂 `#66`**：`#66` ＝「web 端**契约类型来源**」这一个拍板项 + 接线层，
+  **2026-09-28 已核实完成**（`aa934ba` 依赖 + `apps/web/src/user-data.ts` 封全端点；`6169cd0` payload/schema）——
+  **不要把它当待办**。真正的待办是**迁移本身，且尚未开工**：
+  实测 `apps/web/src/stores/reader.ts` 仍有 **19 处 `localStorage`**、`user-data.ts` **未被任何文件 import**。
+  可迁移的只有 `reader.ts` 一族（books/groups/bookmarks/prefs/chapters）；起点＝书架分组
+  （`shelf-groups.ts` 字段已与 `BookGroup` 同名同义，只换存储层）。
 - 已修（不再是待办）：`#129` jsoup 属性选择器带冒号值 → **类BP**（提交 `63d1c9a`）；
   同批发现的 **类BQ**（jsoup `~=` 是正则 find，被当 CSS 空白分词 ⇒ 静默空，语料 100 处/59 源）→ 提交 `2713748`。
 - **已量测并决定「不改」**：**类BR**（`=`/`^=`/`$=`/`*=` 的 trim+`equalsIgnoreCase` 差异）——
@@ -170,6 +173,16 @@ F:\yuedu_PC
   （起点/66书吧 `searchBook` 在 97KB 真实页命中 **0**；求书网 `describe`/`Other categories` 在 17KB 真实页**各 0**）
   ⇒ 完全对齐要改全部 834 处、换零个已证实故障。**再动手的前提是拿到一个「两边大小写确实不同」的真实源**
   （提交 `7ac2bea`；量级工具：`node scripts/scan-jsoup-attr-sel.mjs`）
+- **2026-09-28 待办核查一轮**（用户要求「清理已完成待办」）—— 3 项其实已完成/已落地、2 项真因被改判：
+  · `#95` **已完成**（`worker-pool.ts:612-640` 已有规则桥，`JAVA_RULE_API_RE` 强制 L1 已撤）
+  · `#69` **拆分**：🏷🎨腾讯漫画**已修**（列表+详情都有 cover，经 `/api/proxy` 取图 200 / image/jpeg / 95160B）；
+    📂网阅小说（域名 25s 超时）+ 🔞蛋文库（**源自己没写 cover 规则**）归**源侧**
+  · `#140` **机制已落地**（`YUEDU_NET_MAX_BODY_MB` + 截断 + `warnOnce('net-truncated')` + 契约 `truncated` + 回归锁）
+  · `#111` 真因改判：**不是**「bid 从哪 put」——bid 正常 put；真因是 `engine.ts:2748` 的守卫把 URL 形状的
+    `tocUrl` 当「纯 URL」不求值，而 `fetchRuleUrl` 插值只认 `{{}}` 不认 `@get:{…}`（**类BS**，语料 2 源）
+  · `#112` 症状已变：**搜索正常（46 条）**，详情才挂在 `resp.content.length`
+  · 探针（**均为受 git 跟踪的脚本**）：`scripts/probe-69-covers.mjs`（封面三段验收）·
+    `scripts/scan-bs-url-placeholder.mjs`（类BS 量级，**已收窄口径**）
 - 其余待办：`#131`（单本书改分组入口，**动手前先问用户**；⚠️ 2026-09-28 用户答复与代码不符，见 `project-status.md`）·
   `#127`（explore `usedIndexes` 语义，先读 Legado 源码）· `#111`/`#112`（静默空长尾）·
   Phase 2（简繁转换/划线高亮/全文搜索）· Phase 3 主题系统（含 `#130`）· RSS 入口需先隐藏。

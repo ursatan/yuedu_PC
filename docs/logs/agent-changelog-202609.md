@@ -6,6 +6,40 @@
 
 ---
 
+[2026-09-28 18:40] **待办核查一轮：3 项实为已完成、2 项真因被改判**（用户要求「清理已完成待办」）｜
+`docs/live/project-status.md`（待办全段重写 + 摘要 + 核心目标 + 已完成 + 阻塞点表 + 里程碑）·
+`docs/live/agent-handover.md`（§5）· `docs/live/dev-plan.md`（阶段 1.4 依赖 / `#129` 勾掉 / 人力审批）·
+`docs/live/porting-roadmap.md`（1.4 卡点 / 风险表）｜
+探针 `scripts/probe-69-covers.mjs`（封面三段验收，**已提升为受 git 跟踪的脚本**）·
+`scripts/scan-bs-url-placeholder.mjs`（类BS 量级，**已收窄口径**，同样提升为受控脚本）。
+★ **已完成（移入已完成段）**：
+· `#95` Java 桥搬进 worker —— `worker-pool.ts:612-640` 已有 `setContent/getStringList/getElements/getElement`；
+  `js.ts:2247` 明写「✅ 已撤（2026-09-25，挂账 `#108` 完成）…`JAVA_RULE_API_RE` 强制留 L1」（`667da1b`）
+· `#69` 封面 —— 🏷🎨腾讯漫画**已修**：列表与详情**都产出 cover**，且前端实际那条路
+  （`/api/proxy?u=…&sid=…&cover=1`）**HTTP 200 / image/jpeg / 95160 字节 / 205ms**；
+  📂网阅小说（`book15.net` 直连 **25s 超时无响应**）+ 🔞蛋文库（**源自身 `coverUrl` 为空串**）归**源侧**
+· `#140` 8MB 上限 —— **机制已落地**（`YUEDU_NET_MAX_BODY_MB` 默认 8 + 截断 +
+  `warnOnce('net-truncated')` + 契约 `truncated` + `net-guard.test.ts`）；剩余仅「用户可见层面的区分」
+· `#66` —— 拍板项 + 接线层**已完成**（`aa934ba` / `6169cd0`），**标签已从「迁移」上剥离**
+★ **真因改判（两条待办的原描述已失效）**：
+· `#111` 咪咕阅读：**不是**「bid 从哪 put」—— 实测 `[put] reqId=… bid = 354235511` 正常生效。
+  真因＝`engine.ts:2748` 的守卫把 URL 形状的 `ruleBookInfo.tocUrl` 当「纯 URL」不求值，
+  而 `fetchRuleUrl` 插值**只认 `{{}}` 不认 `@get:{…}`** ⇒ `…?bid=@get:{bid}&…` **原样发出**
+  （`[detail] field:tocUrl out=` 即规则原文；`[url-in] == [url-out]`）。
+  上游权威 `BookInfo.kt:157` 是无条件 `getString(tocUrl, isUrl = true)`。**新类别「类BS」，语料 2 源**（咪咕 / 17k小说）。
+· `#112` Linpx：**搜索其实正常**（真实服务端实测 **46 条**、带 cover）；详情才挂
+  （错误原文＝`resp.content.length` 处 `resp.content` 为 undefined，源 `init` 第 22 行）。
+  ★ **踩坑留痕**：L1 探针打出来是 `[ajax:L1] ← 0 len=0`（本沙箱禁 spawn curl）⇒ 差点把
+  「搜索也不可用」写成结论；凡此形态一律先当环境（`#116`），必须走服务端或 `WORKER=1`。
+★ **口径教训（已同步进技能库）**：类BS 第一遍扫描把影响面算成 **684 处 / 426 源**，收窄到守卫**真正作用的字段**
+  （`ruleBookInfo.tocUrl`）后才是 35 源、其中含 `@get:` 的 **2 源** —— 同形状的
+  `searchUrl = https://…?q={{key}}`（**399 源**）走的是另一条路径、本来就会求值。**先 grep 守卫用在哪几处，再数。**
+★ **仍是有效待办**（核查后确认未动）：`#127`（全仓无 `usedIndexes`）· `#83`（全仓无 challenge/网关注入）·
+  `#86` · `#131`（待用户指认）· **阶段 1.4 迁移**（`stores/reader.ts` 仍 19 处 localStorage、
+  `user-data.ts` 未被任何文件 import）· Phase 3 / `#130` · 本地字典（**有意不做**，UI 已如实提示）。
+
+---
+
 [2026-09-28 18:05] **类BR 量级实测 → 结论「不动手」；选择器扫描器提升为受控脚本**｜
 新增 `scripts/scan-jsoup-attr-sel.mjs`（**受 git 跟踪**，内部先 `JSON.parse` 再在字符串叶子节点匹配）·
 `docs/live/project-status.md`（类BR 待办条 → 改写成带证据的「决定不改」记录）·
