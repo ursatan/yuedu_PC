@@ -1,9 +1,17 @@
 # Agent 变更日志 · 2026-09
 
 > 规则：**只追加，不修改已有条目**。每条格式：`[时间] 操作简述｜涉及文件｜快照/附件路径`。
+> **新的条目写在最上面**（倒序，最新易读）。
 > 本文件到 8000 字即新建 `agent-changelog-202610.md`，本文件保留不动。
 
 ---
+
+[2026-09-28 14:45] **文档重构提交 `1165077`**（`docs: 存量文档整体重构（四区目录 live/logs/archive/ref）+ 建立长期维护规范`）｜
+涉及 `docs/**`（新增 live 7 份 + README + logs；archive 7 份；ref 4 份 + `ref/legado-src/`）+
+6 个旧文件改指针 + 引用点同步（`.agent-memory.md`、`packages/core/src/contract/user-data.ts`、
+`packages/core/src/selector/java-bridge.ts`、skill `legado-source-triage`）。
+补充事实：`docs/reference/legado`（上游 .kt 摘录）原被 `.gitignore` 的 `legado/` 规则**静默忽略**（`git mv` 报 "source directory is empty" 才发现），
+已改名为 `docs/ref/legado-src/` 纳入版本库。
 
 [2026-09-28 14:30] **执行存量文档整体重构（四区目录 + live 精简 + 归档/ref 分离）**｜
 建立 `docs/{live,logs,archive,ref}/` + `docs/README.md` 总索引；
