@@ -23,7 +23,8 @@
 | [`live/agent-handover.md`](live/agent-handover.md) | **跨账号交接**：换 WorkBuddy 账号后的启动清单、可复制的交接台词、必需资源位置（文档/探针/技能/记忆）、交接协议、往返交接 | **换账号时第一份读它** |
 | [`live/handover-manual.md`](live/handover-manual.md) | **新 Agent 自举手册**：跑起来、诊断工具箱、环境陷阱、SOP | 开工先读 |
 | [`live/memory.md`](live/memory.md) | 铁律 / 用户偏好 / 术语映射 / 环境常量 / 参考链接 | 判断「该不该这么做」时 |
-| [`live/project-status.md`](live/project-status.md) | 当前目标、待办、阻塞、风险、里程碑 | 决定「下一步做什么」时 |
+| [`live/backlog.md`](live/backlog.md) | ★ **挂账任务清单 = 编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起 + 工作流约定（不建分支、完成即归档、回归主线） | **决定「做哪一项」或要指定编号时** —— 报编号即可 |
+| [`live/project-status.md`](live/project-status.md) | 当前目标、阻塞与风险、**已完成**、里程碑（**待办清单已移出到 `backlog.md`**） | 想知道「现在到哪一步了」时 |
 | [`live/dev-plan.md`](live/dev-plan.md) | 当前开发计划：范围 / 不在范围 / 任务拆解 / 验收标准 | 规划新功能时 |
 | [`live/porting-roadmap.md`](live/porting-roadmap.md) | 移植阶段路线、兼容性策略、**回滚方案** | 讨论「移植到哪一步了 / 出问题怎么退」时 |
 | [`live/legado-capability-matrix.md`](live/legado-capability-matrix.md) | Legado 能力对照摘要 + 当前缺口 | 判断「某个能力实现了没」时 |
@@ -61,6 +62,8 @@
 ## 文档维护硬性规则（每次改文档都要遵守）
 
 1. **live 只维护当前生效信息**：已完成任务、过期方案**不要原地堆积** ⇒ 生成带时间戳快照进 `archive/`。
+   ★ **待办清单只允许存在一份**（`live/backlog.md`）：其它 live 文档只放**指针**，
+   不在两处维护同一份清单（两份必然漂移）。
 2. **阈值触发**：live 单文件正文 > **4500 字** ⇒ ① 完整内容另存带时间戳快照到 archive ② 精简 live 主文档
    ③ 在 changelog 追加归档记录。
 3. **logs 到 8000 字** ⇒ 新建下一个月度日志文件，旧文件保留不动。

@@ -6,6 +6,20 @@
 
 ---
 
+[2026-09-28 22:20] **建立「编号唯一源」挂账清单 + 服务端 CORS 收紧（`#154`）+ 分支/归档约定**｜
+**新建** `docs/live/backlog.md`（任务 `#141` 起 / 待拍板 `D1` 起；含 §0.3 工作流约定：**不新建分支**、
+用户 Add 的支线**完成即归档并写明回到主线的哪一条编号**）·
+`docs/live/project-status.md`（**待办段整段移出**到 backlog，本文件只管目标/阻塞/已完成/里程碑：
+33KB→14KB；阻塞点表加「待决断 2 项」与「安全暴露已修」两行；里程碑更新 Phase 1＝主体完成）·
+`docs/live/dev-plan.md`（§4 任务拆解改为引用编号；§5 台账；摘要）·
+`docs/live/agent-handover.md`（§2.1 加 backlog 行；§4.4 加「不新建分支 + 支线归档」；
+**§5 整段重写**为指针+当前状态；§6 自检改为「能说清编号规则」）·
+`docs/README.md`（登记 `live/backlog.md` + 新增硬规则「待办清单只允许存在一份」）｜
+**代码**：新增 `apps/server/src/cors.ts`（白名单判定**纯函数**，可测）+
+`apps/server/src/__tests__/cors.test.ts`（**7/7**）+ `scripts/probe-cors-origin.mjs`（端到端，含防空转）·
+`apps/server/src/index.ts`（CORS 从 `Access-Control-Allow-Origin: *` 改为白名单）｜
+⚠️ 改了 server ⇒ **已重打 bundle + 3407 冒烟 ⇒ 用户需重启 `start-server.bat`**。
+
 [2026-09-28 21:30] **SQLite 读取层统一 NUL 防护（类BU 收口）+ 规则工坊筛选跨视图保持/新增分组筛选 + 源管理「分类↔分组」联动**｜
 `packages/core/src/user-store/sqlite.ts`（`all`/`one` 统一 `CAST(... AS BLOB)` 读 TEXT 列）·
 新增 `packages/core/src/__tests__/user-store-nul.test.ts`（**21 条相关测试全绿**）·

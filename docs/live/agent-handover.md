@@ -28,6 +28,7 @@
 | 参考源码（只读） | `F:\legado`（Kotlin/Android 上游） | 克隆 `LegadoTeam/legado`（**语义以它为准**）。⚠️ 上游源码**不入库**：曾放在 `docs/ref/legado-src/` 的摘录已于 2026-09-28 移除，需要对照就直接读 `F:\legado` |
 | 语料 | `F:\yuedu_PC\data\sources\book-482\` | 已在仓库内 ✓ |
 | 文档 | `F:\yuedu_PC\docs\{live,logs,archive,ref}\` + `README.md` | 已在仓库内 ✓ |
+| **待办与编号** | ★ [`docs/live/backlog.md`](backlog.md)（**编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起） | 已在仓库内 ✓。**「下一步做什么」只看它** |
 | 探针 | `F:\yuedu_PC\tmp\probe-*.mjs` **（不在 git 里！）** | 同机同盘 ⇒ 直接可用；换机器：先把 `F:\yuedu_PC\tmp\probe-*` 打包拷过去（清单见 `docs/ref/probe-inventory-20260928.md`） |
 | 技能（Skill） | `C:\Users\SATAN\.workbuddy\skills\` | 见 §2.3 |
 | 工作区记忆 | `C:\Users\SATAN\WorkBuddy\<日期时间>\.workbuddy\memory\` | 见 §2.4（**新账号的工作区目录名不同，需要复制**） |
@@ -140,10 +141,16 @@ F:\yuedu_PC
 
 ### 4.4 Git 与文档纪律
 
+- ★ **不新建分支**（用户 2026-09-28 定）：全部工作在 `main` 上，本仓也只有 `main`。
+  用户 Add 的支线任务（源实测 / Web 体验修正）**不产生分支**。
+- **支线完成即归档**：① `project-status.md`「已完成」留一行（含提交号）② `backlog.md` 把该条移到 §9
+  只留「编号 + 一行结论 + 提交号」③ `logs/` 追加一条 ⇒ ④ **写明回到主线的哪一条编号**。
+  规则全文见 `backlog.md` §0.3。**「支线做完就自然漂到下一个支线」是不允许的**。
 - 提交：`git add <显式路径> && git commit`（**仓库无远端**，不需要 push）；信息三段式
   ——① 症状与判据（含实测数字）② 真因与上游出处 ③ 修法与回归测试。**别提交 `data/sources` 的批量产物**。
 - 文档：**每次改动都要在 `docs/logs/agent-changelog-YYYYMM.md` 追加一条**（倒序，最新在上）；
   live 单文件 > 4500 字 ⇒ 先快照 `docs/archive/` 再精简；大段原始数据进 `docs/ref/`。
+  ★ **待办清单只允许存在一份**（`live/backlog.md`），其它 live 文档只放指针。
 - 批量任务：不得占满带宽（≤ 线路 30%）、静默后台跑、**跑批量期间禁止并发其它网络请求**。
 
 ### 4.5 环境限制（本机特有，别误判成代码问题）
@@ -156,60 +163,35 @@ F:\yuedu_PC
 
 ---
 
-## 5. 当前状态与下一步（详见 `project-status.md`）
+## 5. 当前状态与下一步（**待办与编号见 [`backlog.md`](backlog.md)**）
 
 - **引擎主干可用**；最近全量基线 `2026-09-25-r3.json`（622 源）；测试 629（620 通过 + 9 环境失败）。
-- **待办主线**：**阶段 1.4 前端 localStorage → 服务端**（服务端 24 端点已就绪）。
-  ⚠️ **它不该再挂 `#66`**：`#66` ＝「web 端**契约类型来源**」这一个拍板项 + 接线层，
-  **2026-09-28 已核实完成**（`aa934ba` 依赖 + `apps/web/src/user-data.ts` 封全端点；`6169cd0` payload/schema）——
-  **不要把它当待办**。
-- **迁移已完成三个实体（2026-09-28）**：**书架分组 · 书架 · 书签**（策略见 `apps/web/src/utils/server-sync.ts`，
-  字段映射见 `utils/user-map.ts`）。**剩余**：观看记录 / 目录 / 高亮 / 净化规则 —— 照同一套路接。
-  ★ 三条必须照做的：① `main.ts` **mount 前 await** hydrate；② 推送方式按实体选
-  （分组 `reconcile` 全量；书架/书签 `createPusher`→`pushDiff` 增量）；③ **契约里没有的字段**
-  （`lastChapter.payload` / `progressSec` / `durationSec` / 书签 `sourceId`）由本地缓存**回填**。
-  验收：`apps/web/tests/{server-sync,user-map}.test.ts` **22/22** · `scripts/probe-shelf-bm-sync.mjs` **真浏览器 26/26**。
-- ★ **`apps/web` 现在有类型检查了**（`vue-tsc` + `typecheck` 脚本，`pnpm -r typecheck` 覆盖 6 个包）——
-  首跑 20 条错误全修，**其中 4 条是真 bug**（详见 `project-status.md` 的「已完成」段）。
-- ★ **新类别「类BU」**：`itemKey()` 用 `\u0000` 作分隔符，而 **`node:sqlite` 读回时在第一个 NUL 处截断**
-  （实测写 52 读回 22；`WHERE k = ?` 用原值仍命中）⇒ 上服务端前必须 `encodeItemKey()` 转义。
-  **同族风险**（其它自由文本字段）已挂账，**要不要在 `user-store/sqlite.ts` 统一防护需用户拍板**。
-- 已修（不再是待办）：`#129` jsoup 属性选择器带冒号值 → **类BP**（提交 `63d1c9a`）；
-  同批发现的 **类BQ**（jsoup `~=` 是正则 find，被当 CSS 空白分词 ⇒ 静默空，语料 100 处/59 源）→ 提交 `2713748`。
-- **已量测并决定「不改」**：**类BR**（`=`/`^=`/`$=`/`*=` 的 trim+`equalsIgnoreCase` 差异）——
-  语料 834 处里**规则值含大写仅 11 处 / 7 源（1.3%）**，且实测最能命中的 2 例**都是源侧过期**
-  （起点/66书吧 `searchBook` 在 97KB 真实页命中 **0**；求书网 `describe`/`Other categories` 在 17KB 真实页**各 0**）
-  ⇒ 完全对齐要改全部 834 处、换零个已证实故障。**再动手的前提是拿到一个「两边大小写确实不同」的真实源**
-  （提交 `7ac2bea`；量级工具：`node scripts/scan-jsoup-attr-sel.mjs`）
-- **2026-09-28 待办核查一轮**（用户要求「清理已完成待办」）—— 3 项其实已完成/已落地、2 项真因被改判：
-  · `#95` **已完成**（`worker-pool.ts:612-640` 已有规则桥，`JAVA_RULE_API_RE` 强制 L1 已撤）
-  · `#69` **拆分**：🏷🎨腾讯漫画**已修**（列表+详情都有 cover，经 `/api/proxy` 取图 200 / image/jpeg / 95160B）；
-    📂网阅小说（域名 25s 超时）+ 🔞蛋文库（**源自己没写 cover 规则**）归**源侧**
-  · `#140` **机制已落地**（`YUEDU_NET_MAX_BODY_MB` + 截断 + `warnOnce('net-truncated')` + 契约 `truncated` + 回归锁）
-  · `#111` 真因改判：**不是**「bid 从哪 put」——bid 正常 put；真因是 `engine.ts:2748` 的守卫把 URL 形状的
-    `tocUrl` 当「纯 URL」不求值，而 `fetchRuleUrl` 插值只认 `{{}}` 不认 `@get:{…}`（**类BS**，语料 2 源）
-  · `#112` 症状已变：**搜索正常（46 条）**，详情才挂在 `resp.content.length`
-  · 探针（**均为受 git 跟踪的脚本**）：`scripts/probe-69-covers.mjs`（封面三段验收）·
-    `scripts/scan-bs-url-placeholder.mjs`（类BS 量级，**已收窄口径**）
-- **已修（2026-09-28）**：**类BS + 类BT 两条一起 ⇒ `#111` 咪咕阅读目录 0 → 2069 章**。
-  ⚠️ **同一症状是两个独立缺陷，只修一条都没用**（这条形态以前没记过，务必记住）：
-  · **类BS**：`engine.ts` 的 `tocUrlIsRuleText` 守卫把 URL 形状的规则当「纯 URL」⇒ `@get:{…}` 原样发出
-    （`interpUrl` 只认 `{{}}`）。修法加 `tocUrlNeedsRuleChain`；**刻意不含 `{{` 起头与 `<js>/@js:`**（都踩过）
-  · **类BT**：`@get:{k}` 只读顶层 `variables`，不回落「按源持久变量」⇒ **同进程探针全绿、服务端跨请求为空**
-    （Legado 里 `@get:{k}` 与 `java.get(k)` 是同一条链）。修法：上收为 `rule-analyzer.getVarValue` 唯一实现
-  · 回归锁 `tocurl-rule-chain.test.ts`（3+1skip）· `get-variable-chain.test.ts`（6/6）
-  · ★★ **探针纪律（新）**：`probe-chain` 是「搜索+详情同进程、同一个 `variables`」，**验不到跨阶段变量链**；
-    凡涉及 `@put`/`@get`/`java.get`/`cache` 的源，**必须用两次独立 `/api/run` 或重启过的服务端实例**验
-- **`#131` 已关闭**：入口＝书架 → 书卡标题栏右侧「✕ 管理」→ 封面中间「▣ 分组」（`ShelfView.vue:408-411`）。
-  ⚠️ 此前判「用户答复与代码不符」是**误读**（把「管理」当成了 `/source-mgr` 源管理路由）
-- **协议**：上游 Legado = **GPL-3.0**；本仓是其**语义移植/逐条对齐**（不再随包摘录上游源码，
-  2026-09-28 已把 `docs/ref/legado-src/` 移除）⇒ 仍以 **GPL-3.0** 发布（保守选择 + 尊重上游）
-  （`LICENSE` + `NOTICE.md` 已加）。⚠️ **「最终 git 版本不含任何源」与 `.gitignore` 现有约定冲突**，
-  处理方式待用户拍板（源语料目前仍在 git 内）
-- 其余待办：`#131`（单本书改分组入口，**动手前先问用户**；⚠️ 2026-09-28 用户答复与代码不符，见 `project-status.md`）·
-  `#127`（explore `usedIndexes` 语义，先读 Legado 源码）· `#111`/`#112`（静默空长尾）·
-  Phase 2（简繁转换/划线高亮/全文搜索）· Phase 3 主题系统（含 `#130`）· RSS 入口需先隐藏。
-- **站点侧不修**：`#94` 七猫官方验签变更 · `#96` 晋江 jsLib 遮蔽 `Map`（已定性，不做源级 hack）。
+- ★ **「下一步做什么」只看 [`backlog.md`](backlog.md)**（任务 `#141` 起 / 待拍板 `D1` 起）。
+  `project-status.md` 从此只管目标 / 阻塞 / 已完成 / 里程碑，**不再维护待办清单** —— 两份必然漂移。
+- **阶段 1.4（用户数据上服务端）主体已完成**（2026-09-28）：书架分组 · 书架 · 书签。
+  策略唯一实现在 `apps/web/src/utils/server-sync.ts`；字段映射在 `apps/web/src/utils/user-map.ts`。
+  **剩余 `#141`（观看记录）/ `#142`（目录）都卡在决断 `D1`/`D2`**（都是改数据模型 / 架构，不是换存储层）
+  ⇒ **主线下一项 = `#143` 阶段 1.5 断网可用**。
+- 接手要知道的几条硬事实（都踩过）：
+  · `apps/web` 现在**有**类型检查了（`vue-tsc`，`pnpm -r typecheck` 覆盖 6 个包）。
+    它首跑一次就抓出 5 个真 bug ⇒ **别省这一步**。
+  · **类BU**：`node:sqlite` 读回时在第一个 NUL 处截断（实测写 52 读回 22）⇒
+    **已在 `packages/core/src/user-store/sqlite.ts` 读取层统一防护**（`CAST(... AS BLOB)` 读回再还原；
+    只 CAST TEXT 列；列名重复时不改写并留痕）。回归锁 `user-store-nul.test.ts`。
+  · **类BS + 类BT**：`#111` 咪咕阅读目录 0 → 2069 章 —— **同一症状的两个独立缺陷，只修一条都没用**。
+  · **探针纪律**：`probe-chain` 是「搜索 + 详情同进程、同一个 `variables`」⇒ **验不到跨阶段变量链**；
+    凡涉及 `@put` / `@get` / `java.get` / `cache` 的源，必须用**两次独立 `/api/run`** 或重启过的实例验。
+  · 探针里看到 `[ajax:L1] ← 0 len=0` **一律先当环境**（沙箱禁 spawn curl）⇒ 换服务端 / `WORKER=1` 复测。
+- **已定性「不做」的别重复发起**：类BR（量级已测 ⇒ 不划算）· 本地字典（有意不做）·
+  站点侧（`#94` 七猫 / `#96` 晋江 / 网阅小说 / 蛋文库）—— 证据都在 `backlog.md` §7。
+- **协议与源**：上游 Legado = **GPL-3.0**；本仓是**语义移植 / 逐条对齐**（不随包摘录上游源码）
+  ⇒ 以 **GPL-3.0** 发布（`LICENSE` + `NOTICE.md`）。
+  ★ **源**：**开发期继续入库**（便于回归），**发布正式版时才清** —— `YUEDU_RELEASE=1` 打包开关已做，
+  自检脚本见 `#153`；**源只由用户自己导入 / 新建**，发布出去的 server / web / PC 端都不带源。
+- **已关闭的历史工单**（别再当待办）：`#66`（契约类型来源，`aa934ba`）·
+  `#131`（单本书改分组；入口＝书架 → 书卡标题栏「✕ 管理」→ 封面中间「▣ 分组」）·
+  `#129`（类BP，`63d1c9a`）· `#95` · `#69`（腾讯漫画已修，另两个归源侧）· `#140`（机制已落地）。
+
 
 ---
 
@@ -218,10 +200,12 @@ F:\yuedu_PC
 - [ ] `git log --oneline -3` 能看到历史；`node -v` ≥ 22
 - [ ] 健康检查返回 `HTTP 200`（否则请用户起 `start-server.bat`）
 - [ ] `pnpm -r typecheck` 无输出
-- [ ] 读完了 `docs/README.md` + `docs/live/handover-manual.md` + `docs/live/project-status.md`
+- [ ] 读完了 `docs/README.md` + `docs/live/handover-manual.md` + `docs/live/backlog.md` + `docs/live/project-status.md`
 - [ ] 能说出「四个铁律」与「改了服务端代码要做的四步」
 - [ ] 至少跑通一个探针（如 `APP=http://127.0.0.1:3000 node tmp/probe-dict-html-unit.mts`）
-- [ ] 知道待办里哪一项**必须先问用户**（`#131` 接口形态；⚠️ `#66` 的「契约类型来源」**已拍板且已落地**，别再问）
+- [ ] **能说清编号规则**：任务 `#141` 起、待拍板 `D1` 起，唯一源是 `docs/live/backlog.md`
+- [ ] 知道当前**没有**「必须先问用户才能动手」的事项：需要拍板的只有 `D1`/`D2`/`D3`/`D4`
+      （**报编号即可**），其余任务可直接开工
 
 ---
 
@@ -229,7 +213,8 @@ F:\yuedu_PC
 
 1. `cd /f/yuedu_PC && git log --oneline -20` —— 看新账号做了什么。
 2. 读 `docs/logs/agent-changelog-YYYYMM.md`（**只追加**，倒序）—— 每次改动都有条目。
-3. 读 `docs/live/project-status.md` 与 `docs/live/porting-roadmap.md` —— 状态与路线是否被推进。
+3. 读 `docs/live/backlog.md`（**编号唯一源**：`#141`+ 的完成/新增都能对上）+
+   `docs/live/project-status.md`（已完成与阻塞）—— 判断主线是否被推进、支线是否都归档了。
 4. 若新账号留下了 `docs/archive/*-snapshot-*.md`，说明它做过结构整理，以 live 为准、archive 备查。
 5. 环境复查：§2.2 的三条命令 + `pnpm --filter web build`（确认 3000 上跑的是最新产物）。
 6. 与用户确认「上次停在哪」，再按 `project-status.md` 的待办继续。

@@ -36,6 +36,7 @@ import { SourceOverlay } from './source-overlay';
 import { resolveWebDist } from './web-dist';
 import { isHlsPlaylist, rewriteHlsPlaylist } from './hls';
 import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
+import { corsOriginFor } from './cors';
 import type {
   EngineAction,
   UnifiedRequest,
@@ -243,11 +244,19 @@ function persistSource(id: string): void {
 // bodyLimit 上调到 256MB：大源合集（20~30MB 粘贴/上传）不会再被 413 拒。
 const app = Fastify({ logger: false, bodyLimit: 256 * 1024 * 1024 });
 
-// 简易 CORS（Web 开发服务器跨端口用）
+// CORS：**白名单，不是通配**。判据与理由见 `cors.ts`（那里能测；本文件有 app.listen 副作用、不可测）。
+// 一句话版：原先是 `*` 且 `/api` 无鉴权 ⇒ 本机任意网页能读走用户数据与源登录凭据；
+// 而前端全部走相对路径 `/api`（开发走 vite proxy、生产同源）⇒ 收紧后合法路径一个都不受影响。
 app.addHook('onRequest', async (req, reply) => {
-  reply.header('Access-Control-Allow-Origin', '*');
-  reply.header('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  reply.header('Access-Control-Allow-Headers', 'content-type');
+  const allow = corsOriginFor(req.headers.origin);
+  if (allow) {
+    reply.header('Access-Control-Allow-Origin', allow); // 回显来源，**不是 `*`**
+    reply.header('Vary', 'Origin');
+    reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    reply.header('Access-Control-Allow-Headers', 'content-type');
+  }
+  // ★ 不在白名单 ⇒ **一个 CORS 头都不加**，浏览器据此拒绝把响应交给调用方。
+  //  （服务端没法阻止请求本身；能阻止的是「被跨源页面读到」。被拦下的写入也会因预检失败而不发生。）
   if (req.method === 'OPTIONS') reply.code(204).send();
 });
 
