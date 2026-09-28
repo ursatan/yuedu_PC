@@ -151,8 +151,9 @@ node tmp/diff-stages.mjs A.json B.json                                # 阶段�
 | `find-source.mjs` / `find-series.mjs` | 按名字取源规则原文 / 找「有多集剧」的 CMS 源 |
 | 前端探针 | 见「折叠清单」，全部是 CDP 端到端 + 可复核断言 |
 | `probe-selmenu-dict.mjs` | **选中菜单时机 + 字典 tab/排序**（真鼠标拖选、请求计数、撞号排序） |
-| `probe-dict-html.mjs` | **字典结果渲染**（自起本地假字典站，不依赖外网）：图片补全+代理+真加载、链接新标签、发音按钮接管、短文本走提示块 |
+| `probe-dict-html.mjs` | **字典结果渲染**（自起本地假字典站，不依赖外网）：图片补全+代理+真加载、链接新标签、发音按钮接管、**笔顺 GIF 插入播放**、短文本走提示块 |
 | `probe-dict-html-unit.mts` | 上面这条的**纯逻辑版**（jsdom 提供 DOMParser，拿真汉典页面跑 `decorateDictHtml`，秒级） |
+| `probe-reader-max.mjs` | **阅读浮层「最大化」几何**：面板贴住视口四边、**正文/浮动条宽度逐像素不变**、还原复原、关闭再开不残留 |
 | `probe-shelf-manage.mjs` | **书架勾选类**（复选框真鼠标双触发、全选↔反选、空槽、角标完整数字） |
 
 > 完整探针清单（20+ 个前端 CDP 探针与取证脚本）→ [`ref/probe-inventory-20260928.md`](../ref/probe-inventory-20260928.md)

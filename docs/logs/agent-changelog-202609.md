@@ -6,6 +6,17 @@
 
 ---
 
+[2026-09-28 16:35] **汉典笔顺动画可播放 + 阅读浮层「最大化」**（提交 `34d1dad`，只改前端）｜
+`apps/web/src/utils/dict-html.ts`（`data-gif` → `data-dict-gif` + `playDictGif()`）、
+`components/ReaderOverlay.vue`（最大化按钮 + `.maxed` 样式 + 字典点击分支）、`views/DictView.vue`；
+探针 `tmp/probe-dict-html.mjs`（**37/37**，新增笔顺 7 项）、`tmp/probe-dict-html-unit.mts`（加单字页用例）、
+**新探针 `tmp/probe-reader-max.mjs`（22/22）**。
+★ 实测：汉典笔顺只在**单字页**有（`<div data-gif="…/kai/jbh/82F9.gif"><button class="char-glyph__play">`），
+站点靠 JS 把 GIF 塞进容器；我们改为自己插入并支持重放（再点一次换 `_r` 重播）。
+★ 最大化踩坑：给 `.se-body` 的**子元素**限宽会差 17px（非最大化时 `.se-body` 有 **15px 滚动条占宽**）
+⇒ 改为**限制滚动容器本身并居中**（`max-width: min(918px, 100%)`，918 = 920 − 2×1px panel 边框）
+⇒ 正文/浮动条宽度**逐像素一致**（867→867、879→879）。
+
 [2026-09-28 16:0x] **字典结果渲染增强**（提交 `b4e54cd`，只改前端）｜ 新增 `apps/web/src/utils/dict-html.ts`；
 改 `stores/dict.ts`（`DictResult.base`）、`components/ReaderOverlay.vue`、`views/DictView.vue`；
 探针 `tmp/probe-dict-html.mjs`（27/27，**自起本地假字典站**）+ `tmp/probe-dict-html-unit.mts`（jsdom 纯逻辑）。
