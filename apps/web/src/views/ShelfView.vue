@@ -41,9 +41,14 @@ const newGroupOpen = ref(false);
  * 数据层（`reader.setBookGroup` / 位掩码）与 UI 组件都还在，接口定了直接接上即可。
  */
 
-/** 左栏底部「＋ 新建分组」：建完**直接切到新分组**（否则新建完看不到效果，像没成功） */
-function onCreateGroup(p: { groupName: string; bookSort: number; show: boolean }): void {
-  const g = reader.createGroup(p.groupName, p.bookSort, p.show);
+/**
+ * 左栏底部「＋ 新建分组」：建完**直接切到新分组**（否则新建完看不到效果，像没成功）。
+ *
+ * ⚠️ `GroupEditDialog` 只 emit `{ groupName, bookSort }`（它没有「是否显示在左栏」这个字段，
+ * 见其 `defineEmits`）—— 新建的分组**默认进左栏**（`show = true`），要隐藏去「分组管理」里关。
+ */
+function onCreateGroup(p: { groupName: string; bookSort: number }): void {
+  const g = reader.createGroup(p.groupName, p.bookSort, true);
   newGroupOpen.value = false;
   if (g) activeGroupId.value = g.groupId;
 }

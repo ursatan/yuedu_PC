@@ -11,15 +11,29 @@ import { useReaderStore } from './stores/reader';
 document.documentElement.classList.add('dark');
 
 const pinia = createPinia();
-createApp(App).use(pinia).use(router).use(ElementPlus).mount('#app');
+const reader = useReaderStore(pinia);
 
 /**
- * Phase 1.4（`#66`）：启动后与**服务端**对齐书架分组。
+ * Phase 1.4（`#66`）：启动时与**服务端**对齐用户数据（书架分组 / 书架 / 书签）。
  *
- * 放在 `mount` 之后：界面先渲染，对齐在后台跑（不阻塞首屏）。
- * 离线（服务端没起 —— 用户关掉 `start-server.bat` 是常态）时 `hydrateGroups()` **不抛错**，
- * 保持 localStorage 里那份继续用；只有非离线错误才需要在这里留痕。
+ * ⚠️ **必须在 `mount` 之前完成**（所以下面用 async IIFE 而不是「挂载后再后台对齐」）：
+ * 策略里有一条「服务端非空 ⇒ 以服务端为准」，若界面先渲染，用户在最初几十毫秒里加的那本书
+ * 会被随后到达的服务端数据**覆盖掉** —— 静默丢数据，且无法复现取证。
+ *
+ * 离线（服务端没起 —— 用户关掉 `start-server.bat` 是常态）时三个 `hydrateX()` **都不抛错**，
+ * 保持 localStorage 里那份继续用；非离线错误（如 503 用户数据不可用）在这里**留痕但不阻断** ——
+ * 对齐失败不该让整个应用白屏。
+ *
+ * 不用顶层 `await`：Vite 默认 `build.target = 'modules'`（es2020）**不支持 TLA**，会直接构建失败。
  */
-void useReaderStore(pinia)
-  .hydrateGroups()
-  .catch((e) => console.warn('[main] 书架分组对齐失败（保持本地缓存）：', e));
+void (async () => {
+  const results = await Promise.allSettled([
+    reader.hydrateGroups(),
+    reader.hydrateShelf(),
+    reader.hydrateBookmarks(),
+  ]);
+  for (const r of results) {
+    if (r.status === 'rejected') console.warn('[main] 用户数据对齐失败（保持本地缓存）：', r.reason);
+  }
+  createApp(App).use(pinia).use(router).use(ElementPlus).mount('#app');
+})();

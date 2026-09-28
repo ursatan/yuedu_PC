@@ -205,7 +205,7 @@ function playChapter(i: number): void {
  *   · 视频源 → **视频播放浮窗**（目录即播放列表）
  *   · 其余（文本/漫画）→ 内嵌阅读
  */
-function onTocClick(ch: { title: string; payload: unknown }, i: number): void {
+function onTocClick(ch: { title?: string; payload?: unknown } | null | undefined, i: number): void {
   if (isAudio.value) {
     playChapter(i);
     return;
@@ -214,7 +214,11 @@ function onTocClick(ch: { title: string; payload: unknown }, i: number): void {
     openPlayerAt(i);
     return;
   }
-  void r.openChapter(ch);
+  // 文本/漫画：`openChapter` 要 payload 才能取正文。模板里有一处传的是**已加载的正文对象**
+  // （`r.chapter`，音频浮层的防御性入口，没有 payload）—— 音频源在上面已经 return 了，
+  // 走到这里却缺 payload 说明调用点不对，**不静默继续**（否则会去请求一个空 payload）。
+  if (!ch) return;
+  void r.openChapter({ title: ch.title ?? '', payload: ch.payload ?? {} });
 }
 
 /**
@@ -546,7 +550,7 @@ function addBookmarkFromSelection(): void {
   r.addBookmark({
     chapterIndex: Math.max(0, r.chapterIdx),
     chapterPos: selPos.value,
-    chapterName: r.chapter.title,
+    chapterName: r.chapter.title ?? '',
     content: selText.value,
   });
   toast('已加书签', 'ok');
@@ -836,7 +840,7 @@ onBeforeUnmount(() => {
                   <button class="btn mini" @click.stop="retryComicImg(p, i)">↻ 重新加载</button>
                 </div>
                 <div v-else-if="imgState[i] !== 'ok'" class="rd-imgload">
-                  <span class="rd-spin"></span>第 {{ i + 1 }}/{{ r.chapter.paragraphs.length }} 张加载中…
+                  <span class="rd-spin"></span>第 {{ i + 1 }}/{{ r.chapter.paragraphs?.length ?? 0 }} 张加载中…
                 </div>
               </div>
             </template>

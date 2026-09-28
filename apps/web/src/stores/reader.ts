@@ -11,14 +11,27 @@ import {
   DEFAULT_BOOK_SORT, addGroupBit, contractToShelfGroup, isInGroup, isUngrouped, nextGroupId,
   removeGroupBit, shelfGroupToContract, uniqueGroupName, type ShelfGroup,
 } from '../shelf-groups';
-// Phase 1.4（#66）：分组改为「本地缓存 + 服务端」。端点封装见 user-data.ts，策略见 utils/server-sync.ts。
-// ⚠️ `deleteGroup` / `listGroups` 在本文件已有同名动作，故一律起 `Remote` 后缀别名。
+// Phase 1.4（#66）：分组 / 书架 / 书签改为「本地缓存 + 服务端」。端点封装见 user-data.ts，
+// 策略见 utils/server-sync.ts，字段映射见 utils/user-map.ts。
+// ⚠️ `deleteGroup` / `listGroups` / `removeBookmark` 在本文件已有同名动作，故一律起 `Remote` 后缀别名。
 import {
+  deleteBook as deleteBookRemote,
+  deleteBookmark as deleteBookmarkRemote,
   deleteGroup as deleteGroupRemote,
+  listBookmarks as listBookmarksRemote,
+  listBooks as listBooksRemote,
   listGroups as listGroupsRemote,
+  putBook as putBookRemote,
+  putBookmark as putBookmarkRemote,
   putGroup as putGroupRemote,
 } from '../user-data';
-import { pull as pullEntity, reconcile as reconcileEntity, type SyncPlan, type SyncSource } from '../utils/server-sync';
+import {
+  contractToBookmark, contractToShelfBook, bookmarkToContract, encodeItemKey, shelfBookToContract,
+} from '../utils/user-map';
+import {
+  createPusher, pull as pullEntity, readLocal, reconcile as reconcileEntity, writeLocal,
+  type SyncPlan, type SyncSource,
+} from '../utils/server-sync';
 export type { ShelfGroup };
 
 /**
@@ -160,7 +173,16 @@ export const useReaderStore = defineStore('reader', () => {
   } | null>(null);
   const detailLoading = ref(false);
   const detailErr = ref('');
-  const chapter = ref<{ title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean; media?: { url: string; headers?: Record<string, string> } } | null>(null);
+  const chapter = ref<{
+    title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean;
+    /**
+     * 媒体直链（音频/视频源）。
+     * ⚠️ `alternatives` / `format` 是引擎**确实会输出**、`MediaPlayer.vue` **确实在消费**的两个字段
+     * （`MediaPlayer.vue:37-38` props）—— 此前这里漏声明，于是模板里 `r.chapter.media.alternatives`
+     * 一直报 TS2339。**类型漏声明不改运行时行为**（模板照样取值），但会让「以后谁去修它」变成猜谜。
+     */
+    media?: { url: string; headers?: Record<string, string>; alternatives?: string[]; format?: string };
+  } | null>(null);
   const contentLoading = ref(false);
   /**
    * 当前阅读到的章节下标（-1 = 未进入任何章节）。
@@ -178,12 +200,90 @@ export const useReaderStore = defineStore('reader', () => {
   const switchResults = ref<Array<{ sourceId: string; title: string; payload: unknown }>>([]);
   const switchOpen = ref(false);
 
-  // 书架（localStorage 持久化）
+  /**
+   * 书架。**存储 = 本地缓存（localStorage）+ 服务端**（Phase 1.4 / `#66`，策略见 `utils/server-sync.ts`）。
+   *
+   * ※ 用 `readLocal` 而不是裸 `JSON.parse`：缓存先坏掉（写一半、被别的扩展改过）时
+   * **不能把整个 store 带崩**（那会白屏）—— 解析失败按空数组 + `console.warn` 留痕。
+   */
   const SHELF_KEY = 'yuedu-bookshelf';
-  const shelf = ref<ShelfBook[]>(JSON.parse(localStorage.getItem(SHELF_KEY) ?? '[]'));
+  const shelf = ref<ShelfBook[]>(readLocal<ShelfBook>(SHELF_KEY));
+
+  /** 书架条目的主键：`key` 缺失时按 `itemKey` 现算（历史条目见文件末尾的补算块） */
+  const shelfKeyOf = (b: ShelfBook): string => b.key ?? itemKey(b.sourceId, b.payload);
+  /** 「上次没推上服务端」标记（`utils/server-sync.ts` 的 pendingSync） */
+  const SHELF_PENDING_KEY = 'yuedu-bookshelf-pending';
+
+  /**
+   * 书架的同步方案。
+   *
+   * ⚠️ **推送走增量（`createPusher` → `pushDiff`），不是 `reconcile`**：
+   * `saveShelf()` 被 12 处调用，其中 `saveProgress`（每翻一章）与 `recordProgress`（播放中节流上报）
+   * 是热路径；`reconcile` 每次都要 `1 GET + N PUT`（100 本 = 101 个请求）⇒ 会打出请求风暴。
+   * 分组只有几十条、改动低频，才继续用 `reconcile`。
+   *
+   * 主键 = `key`（= `itemKey(sourceId, payload)`）**经 `encodeItemKey` 转义**后放进契约 `bookUrl`。
+   * ★ 转义是必需的，不是洁癖：`itemKey` 的分隔符是 `\u0000`，而 `node:sqlite` **读回时在 NUL 处截断**
+   * （实测见 `utils/user-map.ts` 的 `encodeItemKey`）—— 不转义会让服务端读回的主键只剩 sourceId。
+   * `idOf` 与 `toRemote` 必须用**同一个**转义后的形态，否则 `pushDiff` 会把同一条当成两条。
+   */
+  const SHELF_PLAN: SyncPlan<ShelfBook> = {
+    localKey: SHELF_KEY,
+    pendingKey: SHELF_PENDING_KEY,
+    list: async () => (await listBooksRemote()).map(contractToShelfBook),
+    put: (b) => putBookRemote(b as Parameters<typeof putBookRemote>[0]),
+    remove: (id) => deleteBookRemote(id),
+    toRemote: (b) => shelfBookToContract(b, shelfKeyOf(b)) as unknown as Record<string, unknown>,
+    idOf: (b) => encodeItemKey(shelfKeyOf(b)),
+  };
+  const pushShelf = createPusher(SHELF_PLAN, () => shelf.value, '书架');
 
   function saveShelf() {
-    localStorage.setItem(SHELF_KEY, JSON.stringify(shelf.value));
+    writeLocal(SHELF_KEY, shelf.value); // ① 本地缓存（服务端没起时的安全网）
+    pushShelf(); // ② 增量推服务端（防重入 + 合并，见 utils/server-sync.ts）
+  }
+
+  /**
+   * 契约 **42 个字段**里没有对应项、只能由本地缓存承载的三项：
+   * `lastChapter.payload`（引擎章节 payload）/ `progressSec` / `durationSec`（影视播放秒数）。
+   *
+   * 对齐时从「对齐前的本地」回填，否则：
+   *  · 「继续阅读」从「按章节 URL 精确命中」降级为「按章节索引」（跨设备时无所谓，同设备本可精确）；
+   *  · 影视库的续播进度条归零。
+   *
+   * 章节 payload 只在**章节标题一致**时才回填 —— 标题不同说明服务端那份进度更新，
+   * 拿旧 payload 去配新章节会指到错的章节（宁可退化成按索引）。
+   */
+  function mergeLocalExtras(remote: ShelfBook, local: readonly ShelfBook[]): ShelfBook {
+    const l = local.find((x) => shelfKeyOf(x) === shelfKeyOf(remote));
+    if (!l) return remote;
+    const out: ShelfBook = { ...remote };
+    if (l.lastChapter?.payload && out.lastChapter && l.lastChapter.title === out.lastChapter.title) {
+      out.lastChapter = { title: out.lastChapter.title, payload: l.lastChapter.payload };
+    }
+    if (out.progressSec === undefined && l.progressSec !== undefined) out.progressSec = l.progressSec;
+    if (out.durationSec === undefined && l.durationSec !== undefined) out.durationSec = l.durationSec;
+    return out;
+  }
+
+  /**
+   * 启动时与服务端对齐（Phase 1.4 / `#66`）。返回对齐来源，便于探针/日志断言。
+   * 离线时**保持本地不动**（不抛错）—— 服务端没起是常态（用户关窗即停）。
+   *
+   * ⚠️ **必须在任何用户写入之前完成**（`main.ts` 在 `mount` 前 await 它）：
+   * 否则「服务端非空 ⇒ 以服务端为准」这一步会把用户刚加的书覆盖掉。
+   */
+  async function hydrateShelf(): Promise<SyncSource> {
+    const local = shelf.value.slice();
+    const r = await pullEntity(SHELF_PLAN, shelf.value);
+    if (r.items) {
+      shelf.value = r.items.map((it) => mergeLocalExtras(it, local));
+      writeLocal(SHELF_KEY, shelf.value);
+    }
+    if (r.source !== 'server') {
+      console.info(`[reader] 书架对齐来源：${r.source}（共 ${shelf.value.length} 本）`);
+    }
+    return r.source;
   }
 
   /**
@@ -199,14 +299,75 @@ export const useReaderStore = defineStore('reader', () => {
    * 我们按「本章拼接后的纯文本」算，跳转时用它滚动定位。
    */
   const BOOKMARK_KEY = 'yuedu-bookmarks';
-  const bookmarks = ref<Bookmark[]>(JSON.parse(localStorage.getItem(BOOKMARK_KEY) ?? '[]'));
+  /**
+   * 本地**缓存**里最多留多少条书签。
+   *
+   * ⚠️ 这是**缓存体积护栏，不是数据上限**：Phase 1.4 之后权威在服务端（契约 `Bookmark` 表没有条数上限，
+   * Legado 也没有）。所以内存里的 `bookmarks` **不截断**，只有写进 localStorage 的那份截断 ——
+   * 否则「服务端 600 条 → 本地截成 500 → 推送时按差异删掉 100 条」会**静默删用户数据**。
+   */
+  const BOOKMARK_CACHE_MAX = 500;
+  const bookmarks = ref<Bookmark[]>(readLocal<Bookmark>(BOOKMARK_KEY));
+  /** 「上次没推上服务端」标记（`utils/server-sync.ts` 的 pendingSync） */
+  const BOOKMARKS_PENDING_KEY = 'yuedu-bookmarks-pending';
+
+  /**
+   * 书签的同步方案。主键 `time`（毫秒，契约同）。
+   *
+   * ⚠️ 契约 `Bookmark` **8 个字段里没有 `sourceId`**（Legado 用「书名+作者」定位书，
+   * 所以书签按设计就不随换源迁移）。本仓的 `sourceId` 由本地缓存承载，`hydrateBookmarks` 回填。
+   */
+  const BOOKMARKS_PLAN: SyncPlan<Bookmark> = {
+    localKey: BOOKMARK_KEY,
+    pendingKey: BOOKMARKS_PENDING_KEY,
+    list: async () => (await listBookmarksRemote()).map(contractToBookmark),
+    put: (b) => putBookmarkRemote(b as Parameters<typeof putBookmarkRemote>[0]),
+    remove: (time) => deleteBookmarkRemote(time),
+    toRemote: (b) => bookmarkToContract(b) as unknown as Record<string, unknown>,
+    idOf: (b) => String(b.time),
+  };
+  const pushBookmarks = createPusher(BOOKMARKS_PLAN, () => bookmarks.value, '书签');
+
   function saveBookmarks() {
-    localStorage.setItem(BOOKMARK_KEY, JSON.stringify(bookmarks.value));
+    writeLocal(BOOKMARK_KEY, bookmarks.value.slice(0, BOOKMARK_CACHE_MAX)); // ① 本地缓存（有体积上限）
+    pushBookmarks(); // ② 增量推服务端（推的是**未截断**的完整列表）
   }
-  /** 当前这本书的书签（按 time 倒序：最新的在前） */
-  const currentBookmarks = computed(() =>
-    bookmarks.value.filter((b) => b.sourceId === sourceId.value && b.bookName === (detail.value?.title ?? '')).sort((a, b) => b.time - a.time),
-  );
+
+  /**
+   * 启动时与服务端对齐。**回填 `sourceId`**（契约里没有它）——
+   * 不回填的话「打开某本书 → 书签列表空了」（`currentBookmarks` 按 `sourceId` 过滤），
+   * 而书签明明还在，用户只会认为「书签丢了」。
+   */
+  async function hydrateBookmarks(): Promise<SyncSource> {
+    const local = bookmarks.value.slice();
+    const r = await pullEntity(BOOKMARKS_PLAN, bookmarks.value);
+    if (r.items) {
+      bookmarks.value = r.items.map((it) => {
+        if (it.sourceId) return it;
+        const l = local.find((x) => x.time === it.time);
+        return l?.sourceId ? { ...it, sourceId: l.sourceId } : it;
+      });
+      writeLocal(BOOKMARK_KEY, bookmarks.value.slice(0, BOOKMARK_CACHE_MAX));
+    }
+    if (r.source !== 'server') {
+      console.info(`[reader] 书签对齐来源：${r.source}（共 ${bookmarks.value.length} 条）`);
+    }
+    return r.source;
+  }
+
+  /**
+   * 当前这本书的书签（按 time 倒序：最新的在前）。
+   *
+   * 匹配口径：**优先 `sourceId`**（同名书不串，这是本仓比 Legado 更严的地方），
+   * `sourceId` 为空（= 刚从服务端拿回来、本机缓存里没有它的源信息，比如另一台设备加的）
+   * 时**回落到按书名**（Legado 的原口径）—— 宁可同名书合并显示，也不要让书签「凭空消失」。
+   */
+  const currentBookmarks = computed(() => {
+    const title = detail.value?.title ?? '';
+    return bookmarks.value
+      .filter((b) => (b.sourceId ? b.sourceId === sourceId.value && b.bookName === title : b.bookName === title))
+      .sort((a, b) => b.time - a.time);
+  });
   function addBookmark(p: { chapterIndex: number; chapterPos: number; chapterName: string; content: string }): Bookmark {
     const b: Bookmark = {
       time: Date.now(),
@@ -219,7 +380,10 @@ export const useReaderStore = defineStore('reader', () => {
       bookText: p.chapterName,
       content: p.content,
     };
-    bookmarks.value = [b, ...bookmarks.value].slice(0, 500);
+    // ⚠️ 这里**不再** `.slice(0, 500)`：内存里保留完整列表（权威在服务端），
+    // 体积护栏只作用于写进 localStorage 的那份缓存（见 BOOKMARK_CACHE_MAX）。
+    // 原来的写法在「服务端已有 600 条」时会被推送逻辑当成「用户删了 100 条」而真的删掉。
+    bookmarks.value = [b, ...bookmarks.value];
     saveBookmarks();
     return b;
   }
@@ -1208,8 +1372,8 @@ export const useReaderStore = defineStore('reader', () => {
     // 书架分组（见 shelf-groups.ts）
     groups, groupsSorted, groupsVisible, groupBookCount, ungroupedCount, shelfSort, setShelfSort,
     createGroup, updateGroup, deleteGroup, moveGroup, setBookGroup, progressPercentOf, noteTocLoaded,
-    // Phase 1.4（#66）：启动时与服务端对齐（main.ts 调用；离线则保持本地）
-    hydrateGroups,
+    // Phase 1.4（#66）：启动时与服务端对齐（main.ts 在 mount 前 await；离线则保持本地）
+    hydrateGroups, hydrateShelf, hydrateBookmarks,
     // 5-1 进度条 / 未读角标（判据照 Legado，见各函数注释）
     readProgressOf, unreadOf,
     // 5-3 书架维护

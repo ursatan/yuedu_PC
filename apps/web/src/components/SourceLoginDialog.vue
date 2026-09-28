@@ -16,14 +16,32 @@ import { toast } from '../toast';
 const props = defineProps<{ sourceId: string; sourceName?: string; autoWindow?: boolean }>();
 const emit = defineEmits<{ (e: 'close'): void; (e: 'changed'): void }>();
 
+/**
+ * 一行登录 UI —— **照 Legado `RowUi.kt` 逐条对齐**（`data class RowUi`）：
+ * `name` / `type` / `action` / `chars` / `default` / `viewName` / `style` / `key` / `hint` /
+ * `value` / `options` / `countdown`（本仓只用得到其中 11 个，`viewName`/`style` 未用）。
+ *
+ * ⚠️ **v1（`loginUi` 的 `RowUi` 数组）与 v2（源脚本 `loginUi(state)` 产出的 rows）共用这一个类型**：
+ *  · v1 的存储键是 `name`；
+ *  · **v2 的存储键是 `key`**（Legado `SourceLoginV2Delegate` 一律以 key 作 `fieldKey`）。
+ * `key` / `value` / `countdown` 三个字段**此前没声明**，于是 `fieldKey(f)` 与模板里的 `f.value`
+ * 全是 TS2339 —— 运行期一直是好的（源脚本给的 JSON 里确实有这些键），**只有类型漏了**。
+ * Type 取值见 `RowUi.Type`：`text` / `password` / `button` / `label` / `toggle` / `select`。
+ */
 interface LoginField {
   name: string;
   type: string;
+  /** **v2 的存储键**（v1 用 `name`）。见 `fieldKey()` */
+  key?: string;
   action?: string;
   chars?: string[];
   default?: string;
   hint?: string;
   options?: string[];
+  /** 行的当前值（v2 toggle 行的初始勾选态用它） */
+  value?: string;
+  /** v2 按钮行：点击后的倒计时秒数 */
+  countdown?: number;
 }
 
 interface Plan {
@@ -415,22 +433,23 @@ function startCountdown(action: string, seconds: number): void {
   countdownTimers.set(action, timer);
 }
 
-/** 提交表单登录（`result` = 登录信息 map，Legado `getLoginData`） */
+/**
+ * 提交表单登录（`result` = 登录信息 map，Legado `getLoginData`）。
+ *
+ * ⚠️ **它只服务 v1**。LoginUiV2 里**没有**这个「全局提交」按钮 ——
+ * Legado `SourceLoginDialog.kt` 明确写着 `binding.toolBar.menu.findItem(R.id.menu_ok)?.isVisible
+ * = !isLoginUiV2`：v2 的每个动作都由**行自己的 `action`** 驱动（`loginAction(action, state, form)`），
+ * 表单值随每个动作一起发（见 `runField` / `onToggleChange`）。
+ *
+ * 所以模板里那个按钮 `v-if="!isV2"`、这里也没有 v2 分支 ——
+ * 修前它是一段**永远跑不通**的代码（引用了不存在的 `action` / `f`，一点就抛 ReferenceError）。
+ */
 async function submit(): Promise<void> {
   if (busy.value) return;
-  if ((countdown.value[action] ?? 0) > 0) return; // v2：倒计时期间不可再点
   busy.value = true;
   msg.value = '';
   fieldErrors.value = {};
   try {
-    if (isV2.value) {
-      // v2：值走 `loginForm`（**不走 `info`** —— 那会按 v1 语义直接落盘 loginInfo，
-      // 而 v2 是「由 `login` 命令决定存什么」）
-      await post({ action, loginState: uiState.value, loginForm: JSON.stringify(currentFormValues()) });
-      const cd = Number(f.countdown ?? 0);
-      if (cd > 0 && !Object.keys(fieldErrors.value).length) startCountdown(action, cd);
-      return;
-    }
     const body: Record<string, unknown> = {};
     const payload = currentFormValues({ skipUnchangedSecret: true });
     if (Object.keys(payload).length) body['info'] = payload;
@@ -447,6 +466,9 @@ async function submit(): Promise<void> {
  * 源里的按钮函数常写 `result.账号` / `result.密码`。此前我们只发 `{action}`，
  * 脚本读不到用户刚填的内容（按钮「点了没反应」的真因之一）。这里连同 `info` 一起发：
  * 服务端既把它作为脚本 `result`，也顺手落库（避免「填了没保存」）。
+ *
+ * ⚠️ **v1 / v2 的通道不同**（见函数内的分支与注释）：v1 发 `info`；**v2 必须发
+ * `loginState` + `loginForm`**（Legado `evalLoginActionV2(action, stateJson, formJson)`）。
  */
 async function runField(f: LoginField): Promise<void> {
   const action = String(f.action ?? '').trim();
@@ -464,7 +486,26 @@ async function runField(f: LoginField): Promise<void> {
   msg.value = '';
   try {
     const vals = currentFormValues();
-    await post({ action, ...(Object.keys(vals).length ? { info: vals } : {}) });
+    /**
+     * ★★ **v2 的动作必须带三个参数**（Legado `SourceLoginV2Delegate.dispatch`：
+     * `source.evalLoginActionV2(action, stateJson, formJson)`）：
+     *   · `action` —— 行的动作名（引擎 `loginAction(__loginAction, …)` 的第一参）；
+     *   · `loginState` —— **会话状态**，源脚本每次动作**可以换一个新的**，必须原样回传
+     *     （多步登录全靠它，如「先发验证码 → 再填码」）；
+     *   · `loginForm` —— 表单快照，脚本里常写 `form.账号`。
+     *
+     * 修前这里只发 `{action, info}` ⇒ 引擎拿到的是 `stateIn='{}'` / `formIn='{}'`
+     * （`engine.ts:3181-3182` 的缺省），**多步登录会在第二步断掉、脚本读不到用户刚填的值**。
+     * v1 仍走 `info`（v1 的语义就是「表单值直接落 loginInfo」），两条通道不能混。
+     */
+    if (isV2.value) {
+      await post({ action, loginState: uiState.value, loginForm: JSON.stringify(vals) });
+      // Legado `startCountdown`：只在**没有字段错误**时开始倒计时（否则用户要能立刻改完重试）
+      const cd = Number(f.countdown ?? 0);
+      if (cd > 0 && !Object.keys(fieldErrors.value).length) startCountdown(action, cd);
+    } else {
+      await post({ action, ...(Object.keys(vals).length ? { info: vals } : {}) });
+    }
   } finally {
     busy.value = false;
   }
@@ -642,9 +683,12 @@ defineExpose({ loadPlan });
         </div>
 
         <div class="lg-foot">
-          <button class="btn sm primary" :disabled="busy" @click="submit">
+          <!-- LoginUiV2 **没有**这个全局提交按钮（Legado：`menu_ok.isVisible = !isLoginUiV2`）——
+               v2 的每个动作由表单里自己的按钮/开关行驱动，见 `submit()` 的注释 -->
+          <button v-if="!isV2" class="btn sm primary" :disabled="busy" @click="submit">
             {{ busy ? '⟳ 处理中…' : plan.hasLoginScript ? '✓ 保存并登录' : '✓ 保存登录信息' }}
           </button>
+          <span v-else class="tag">该源用「登录UI v2」：请按上面的按钮/开关操作</span>
           <button v-if="lastUrl" class="btn sm" @click="openPage(lastUrl)">登录页在登录窗口打开 ↗</button>
           <button class="btn sm" :disabled="busy" @click="loadPlan">重新检测</button>
           <button class="btn sm" :disabled="busy" @click="clearLogin">清除登录</button>

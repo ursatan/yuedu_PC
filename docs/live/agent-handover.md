@@ -159,13 +159,21 @@ F:\yuedu_PC
 ## 5. 当前状态与下一步（详见 `project-status.md`）
 
 - **引擎主干可用**；最近全量基线 `2026-09-25-r3.json`（622 源）；测试 629（620 通过 + 9 环境失败）。
-- **最大待办**：**阶段 1.4 前端 localStorage → 服务端**（服务端 24 端点已就绪）。
+- **待办主线**：**阶段 1.4 前端 localStorage → 服务端**（服务端 24 端点已就绪）。
   ⚠️ **它不该再挂 `#66`**：`#66` ＝「web 端**契约类型来源**」这一个拍板项 + 接线层，
   **2026-09-28 已核实完成**（`aa934ba` 依赖 + `apps/web/src/user-data.ts` 封全端点；`6169cd0` payload/schema）——
-  **不要把它当待办**。真正的待办是**迁移本身，且尚未开工**：
-  实测 `apps/web/src/stores/reader.ts` 仍有 **19 处 `localStorage`**、`user-data.ts` **未被任何文件 import**。
-  可迁移的只有 `reader.ts` 一族（books/groups/bookmarks/prefs/chapters）；起点＝书架分组
-  （`shelf-groups.ts` 字段已与 `BookGroup` 同名同义，只换存储层）。
+  **不要把它当待办**。
+- **迁移已完成三个实体（2026-09-28）**：**书架分组 · 书架 · 书签**（策略见 `apps/web/src/utils/server-sync.ts`，
+  字段映射见 `utils/user-map.ts`）。**剩余**：观看记录 / 目录 / 高亮 / 净化规则 —— 照同一套路接。
+  ★ 三条必须照做的：① `main.ts` **mount 前 await** hydrate；② 推送方式按实体选
+  （分组 `reconcile` 全量；书架/书签 `createPusher`→`pushDiff` 增量）；③ **契约里没有的字段**
+  （`lastChapter.payload` / `progressSec` / `durationSec` / 书签 `sourceId`）由本地缓存**回填**。
+  验收：`apps/web/tests/{server-sync,user-map}.test.ts` **22/22** · `scripts/probe-shelf-bm-sync.mjs` **真浏览器 26/26**。
+- ★ **`apps/web` 现在有类型检查了**（`vue-tsc` + `typecheck` 脚本，`pnpm -r typecheck` 覆盖 6 个包）——
+  首跑 20 条错误全修，**其中 4 条是真 bug**（详见 `project-status.md` 的「已完成」段）。
+- ★ **新类别「类BU」**：`itemKey()` 用 `\u0000` 作分隔符，而 **`node:sqlite` 读回时在第一个 NUL 处截断**
+  （实测写 52 读回 22；`WHERE k = ?` 用原值仍命中）⇒ 上服务端前必须 `encodeItemKey()` 转义。
+  **同族风险**（其它自由文本字段）已挂账，**要不要在 `user-store/sqlite.ts` 统一防护需用户拍板**。
 - 已修（不再是待办）：`#129` jsoup 属性选择器带冒号值 → **类BP**（提交 `63d1c9a`）；
   同批发现的 **类BQ**（jsoup `~=` 是正则 find，被当 CSS 空白分词 ⇒ 静默空，语料 100 处/59 源）→ 提交 `2713748`。
 - **已量测并决定「不改」**：**类BR**（`=`/`^=`/`$=`/`*=` 的 trim+`equalsIgnoreCase` 差异）——

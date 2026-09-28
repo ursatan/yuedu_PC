@@ -11,7 +11,7 @@
 import { computed, ref } from 'vue';
 import { useDictStore, BUILTIN_DICT_RULES, type DictRule } from '../stores/dict';
 import { toast } from '../toast';
-import { decorateDictHtml, dictResultIsPlain, playDictAudio } from '../utils/dict-html';
+import { decorateDictHtml, dictResultIsPlain, playDictAudio, playDictGif } from '../utils/dict-html';
 
 const dict = useDictStore();
 const editing = ref<DictRule | null>(null);

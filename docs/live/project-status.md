@@ -2,9 +2,10 @@
 
 > 摘要：引擎主干可用（目录 100%、正文 87%、书源搜索 59%，其余失败绝大多数是站点侧）。
 > 当前主线 = **阶段 1.4 用户数据上服务端**：`#66`（拍板项 + 接线层）已完成，
-> **迁移已开工**（2026-09-28 完成「书架分组」，见「已完成」段），剩余书架/书签/观看记录。
+> **迁移已完成三个实体**（2026-09-28：书架分组 · 书架 · 书签），剩余观看记录/目录/高亮/净化规则。
 > 2026-09-28 另做了：待办核查一轮（3 项实为已完成、2 项真因改判）· 引擎 **类BS + 类BT** 修复
-> （`#111` 咪咕阅读 0 → 2069 章）· Legado **GPL-3.0** 合规 + **发布版不含源**的打包开关。
+> （`#111` 咪咕阅读 0 → 2069 章）· Legado **GPL-3.0** 合规 + **发布版不含源**的打包开关 ·
+> `apps/web` **补上类型检查**（`vue-tsc`，首跑 20 条错误全修，其中 4 条是真 bug）· 新类别 **类BU**。
 
 ---
 
@@ -99,26 +100,45 @@
 - [ ] **阶段 1.4 · 前端 localStorage → 服务端**（⚠️ 原挂 `#66`，**2026-09-28 拆清标签**）：
       · `#66` ＝「web 端**契约类型来源**」这一个**拍板项** + 接线层 ⇒ **已完成**（`aa934ba` / `6169cd0`），
         **不要再把它当待办**（用户已指出「#66 早已完成」，核对属实）。
-      · **✅ 已开工（2026-09-28）**，按用户拍板的策略（见下）先做**书架分组**：
-        - **先修了接线层的真缺陷**：`user-data.ts` 把 7 个 list 端点声明成**裸数组**，而路由返回
-          `{total, <key>}` 信封（`apps/server/src/index.ts:470/509/536/563/590/626/669`）
+      · **✅ 已开工（2026-09-28）**，按用户拍板的策略（见下）做完了**三个实体**：
+        - **书架分组**（第一批）：先修了接线层的真缺陷 —— `user-data.ts` 把 7 个 list 端点声明成
+          **裸数组**，而路由返回 `{total, <key>}` 信封（`apps/server/src/index.ts:470/509/536/563/590/626/669`）
           ⇒ `listGroups().length` 恒为 `undefined`。**因为接线层一直没人 import，这个类型谎言藏了 3 天**
           （唯一例外 `/books` 确实是裸数组）。顺带修 `getBook` 的 `| null`（实际 404 抛错）与
           `getCacheValue` 的返回类型（实为 `CacheEntry[]`）
+        - **书架**（第二批）：`SHELF_PLAN` 走**增量推送**（`createPusher` → `pushDiff`）而不是全量对齐 ——
+          `saveShelf()` 被 12 处调用，其中 `saveProgress`（每翻一章）/`recordProgress`（播放中节流上报）
+          是热路径，全量对齐对 100 本书是 **101 个请求/次**。新增
+          `utils/user-map.ts`（42 字段逐条对照）+ `mergeLocalExtras`（回填契约里**没有**的三项：
+          `lastChapter.payload` / `progressSec` / `durationSec`）
+        - **书签**（第二批）：契约恰好 **8 个字段**；本仓扩展的 `sourceId` 由本地缓存回填；
+          `currentBookmarks` 在 `sourceId` 为空时**回落到按书名**匹配（Legado 原口径），
+          否则另一台设备加的书签在 UI 上会「凭空消失」
         - 新增 `apps/web/src/utils/server-sync.ts`（**策略唯一实现**）+ `shelf-groups.ts` 的
           `shelfGroupToContract` / `contractToShelfGroup`（8 字段逐条对照）
-        - `reader.ts`：`saveGroups()` 改「本地缓存 + 推服务端」；新增 `hydrateGroups()`（`main.ts` 启动调用）
-        - **验收**：`apps/web/src/utils/server-sync.test.ts` **8/8**（规约：4 种情形 + 1 条「非离线错误必须抛」）·
-          `tmp/probe-groups-sync.mjs` **8/8**（**真浏览器**：① 一次性搬迁 服务端 0→2 且本地保留；
-          ② 服务端为准 服务端 3 条覆盖本地）
+        - `reader.ts`：`saveGroups()` / `saveShelf()` / `saveBookmarks()` 改「本地缓存 + 推服务端」；
+          新增 `hydrateGroups()` / `hydrateShelf()` / `hydrateBookmarks()`（`main.ts` **在 mount 前** await）
+        - **验收**：单测 `apps/web/tests/{server-sync,user-map}.test.ts` **22/22**（规约 + 往返稳定性 +
+          增量推送 + 闸门 + 主键转义）· `scripts/probe-shelf-bm-sync.mjs` **26/26**（**真浏览器**：
+          ① 书架/书签一次性搬迁 ② 服务端为准 **且契约里没有的字段被回填** ③ 启动瞬间写入被闸门拦下
+          ④ 书签 `sourceId` 回填 ⑤ 管理模式「禁止更新」→ 服务端 `canUpdate=false`）
+        · 分组的老探针 `tmp/probe-groups-sync.mjs` 仍是 **8/8**
       · **同步策略（用户 2026-09-28 拍板，剩余实体照此办理）**：启动时读服务端；**服务端非空 ⇒ 服务端为准**；
         服务端空且本地有数据 ⇒ **一次性搬迁**；写入 = **本地缓存 + 推服务端**；离线 ⇒ 留 `pendingSync`
         下次启动重传（不丢数据）
-      · **剩余**：书架（`reader.ts` 的 `shelf`）· 书签（`bookmarks`）· 观看记录（`watchHistory`）
-        —— 都按同一份 `server-sync.ts` 策略接；`shelfSort` / `readerFont` / `readerTheme` / 预缓存章数
-        属**纯设备 UI 项**，24 个端点里没有对应实体，别硬塞（硬塞＝造第二份真相源）
+      · ⚠️ **「服务端非空 ⇒ 服务端为准」的必然代价**（写下来免得以后被当成 bug）：
+        同一台设备上**服务端已有数据**时，本地那些服务端不知道的条目会被丢弃。
+        正常路径不会踩到（首次接触服务端时它是空的 ⇒ 走一次性搬迁），但**换设备/换数据目录**时要注意
+      · **剩余**：观看记录（`watchHistory`）· 目录（`chapters`）· 高亮划线（`highlights`）· 净化规则
+        （`replaceRules`）—— 都按同一份 `server-sync.ts` 策略接；`shelfSort` / `readerFont` / `readerTheme` /
+        预缓存章数 / `navMode` / 字典规则属**纯设备 UI 项**，24 个端点里没有对应实体，别硬塞（硬塞＝造第二份真相源）
 - [ ] `#130` 阅读设置（字号/主题）迁移 —— **用户 2026-09-26 已拍板：等 Phase 3 主题系统一起做**，不再追问
 - [ ] Phase 3 主题系统（含 `#130`）：契约需新增字号字段；Legado `themeMode` 有 4 取值而本仓 Web 只有暗色系
+- [ ] **用户数据层的 `\u0000` 剩余风险**（类BU 的同族）：本次只修了「书架主键」这一处（转义）。
+      持久层本身**没有**防护 —— `node:sqlite` 读回时一律在第一个 NUL 处截断（实测见 `类BU`）。
+      理论上其它自由文本字段（如章节 `variable`、书签 `content`）若含 NUL 也会被静默截断。
+      **要不要在 `packages/core/src/user-store/sqlite.ts` 统一加防护（读时 `CAST(... AS BLOB)` 再解码），
+      需用户拍板**（会牵动全部读取路径）
 
 ### 站点侧（已定性，**不做源级 hack**）
 
@@ -143,6 +163,35 @@
 ---
 
 ## 已完成（近期少量，全量见 archive 快照）
+
+- [x] **2026-09-28 阶段 1.4 第二增量：书架 + 书签上服务端；`apps/web` 补上类型检查；新类别「类BU」**：
+      · **`apps/web` 此前根本没有类型检查** —— 没有 `typecheck` 脚本，而 vite/esbuild **只擦类型不检查**。
+        已加 `vue-tsc`（devDependency）+ `"typecheck": "vue-tsc --noEmit -p tsconfig.json"`，
+        `pnpm -r typecheck` 现在会覆盖它。首跑 **20 条错误**，全部修完（**其中 5 条是真 bug**，见下）
+      · **装配踩坑**：`pnpm add -D vue-tsc` 之后报 `Cannot find module '@volar/typescript/lib/quickstart/runTsc'`
+        —— `.pnpm/vue-tsc@…/node_modules/@volar/` 是**空目录占位**（链接没建出来），
+        而 pnpm 认为「已最新」拒绝重建。修法见技能库 `pnpm-symlink-doctor` 的「实战补充」
+      · ★ **类BU（新）**：`itemKey()` 的分隔符是 `\u0000`，而 **`node:sqlite` 读回时在第一个 NUL 处截断**
+        （实测：写 52 字符读回 22；按原值 `WHERE k = ?` 仍能命中 ⇒ **写入完整、只有读回被切**）。
+        后果：书架主键存进服务端后读回来只剩 `sourceId` ⇒ 界面表现是「书架的书互相串」。
+        修法＝契约 `bookUrl` 前过 `encodeItemKey()` 可逆转义（`%`→`%25` 先做、`\u0000`→`%00`）
+      · 修掉的 5 条**真 bug**（前 4 条是类型检查一开就现形的）：
+        ① `SourceLoginDialog.vue` 的 `submit()` 引用了不存在的 `action`/`f`（**一点就抛 ReferenceError**）；
+           按 Legado 的 `menu_ok.isVisible = !isLoginUiV2` 改：**v2 没有全局提交按钮**，该分支整段删除
+        ② `DictView.vue` 用了 `playDictGif` 却**没 import** ⇒ 点「笔顺动画」抛 ReferenceError
+        ③ `VideoLibView.vue` 的 `'lastEpisode' in r ? … : r.lastChapter` —— 两个字段都是可选，
+           `in` 排除不掉 `WatchEntry`，且运行期真可能是「没有 lastChapter」⇒ 两次判定
+        ④ `ShelfView.vue` 的 `onCreateGroup` 声明了 `show` 但 `GroupEditDialog` **不 emit 它**
+           ⇒ `p.show` 恒为 `undefined`（新建分组会「不在左栏显示」）
+        ⑤ ★ **`SourceLoginDialog.vue` 的 `runField()` 对 v2 少发两个参数**（顺着 ① 查上传源码时发现，
+           类型检查查不出来）：Legado `SourceLoginV2Delegate.dispatch` 调的是
+           `evalLoginActionV2(action, stateJson, formJson)`，而这里只发 `{action, info}`
+           ⇒ 引擎拿到 `stateIn='{}'` / `formIn='{}'`
+           （`engine.ts:3181-3182` 的缺省）⇒ **v2 多步登录在第二步断掉、脚本读不到用户刚填的值**。
+           已按 v1/v2 分通道修，并把行的 `countdown` 接回 `startCountdown`（修前它已成死代码）
+      · 另有 3 条**类型漏声明**（运行期本来是好的）：`LoginField` 缺 `key`/`value`/`countdown`
+        （Legado `RowUi.kt` 里有这三个）· `reader.ts` 的 `chapter.media` 缺 `alternatives`/`format`
+        （`MediaPlayer.vue` 一直在消费）
 
 - [x] **2026-09-28 阶段 1.4「书架分组」落地（`#66` 开工第一增量）+ 协议/源策略修正**：
       · 同步策略落地（`apps/web/src/utils/server-sync.ts` = 策略唯一实现）；

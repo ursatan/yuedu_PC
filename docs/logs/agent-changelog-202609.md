@@ -6,6 +6,26 @@
 
 ---
 
+[2026-09-28 21:40] **阶段 1.4 第二增量：书架 + 书签上服务端；`apps/web` 补类型检查（首跑 20 条错误全修）；新类别「类BU」**｜
+`apps/web/package.json`（加 `vue-tsc` + `typecheck` 脚本）· 新增 `apps/web/src/utils/user-map.ts`（42 字段映射 + 主键转义）·
+`apps/web/src/utils/server-sync.ts`（加 `pushDiff` / `createPusher` / 「未对齐前不许推送」闸门）·
+`apps/web/src/stores/reader.ts`（`SHELF_PLAN` / `BOOKMARKS_PLAN` / `hydrateShelf` / `hydrateBookmarks` / `mergeLocalExtras`）·
+`apps/web/src/main.ts`（**mount 前** await 三个 hydrate）· `apps/web/tests/{server-sync,user-map}.test.ts`（**22/22**）·
+新增 `scripts/probe-shelf-bm-sync.mjs`（真浏览器 **26/26**）· 修 `SourceLoginDialog.vue` / `DictView.vue` /
+`VideoLibView.vue` / `ShelfView.vue` / `DiscoverView.vue` / `ReaderOverlay.vue` / `VDetailOverlay.vue`（详见下）
+- ★ **类BU（新）**：`itemKey()` 用 `\u0000` 作分隔符，而 **`node:sqlite` 读回时在第一个 NUL 处截断**
+  （实测：写 52 字符读回 22；`WHERE k = ?` 用原值仍命中 ⇒ 写入完整、只有读回被切）。
+  修法＝上服务端前过 `encodeItemKey()` 可逆转义。**同族风险**（其它自由文本字段）已挂账待用户拍板
+- 修掉 5 条**真 bug**（前 4 条类型检查一开就现形）：`SourceLoginDialog` 的 `submit()` 引用不存在的
+  `action`/`f`（一点就抛）⇒ 按 Legado `menu_ok.isVisible = !isLoginUiV2` 改（v2 没有全局提交按钮）·
+  `DictView` 用了没 import 的 `playDictGif` · `VideoLibView` 的 `in` 判定排除不掉联合类型成员 ·
+  `ShelfView.onCreateGroup` 声明了 dialog **不 emit** 的 `show`（`p.show` 恒 undefined）·
+  ★ 第 5 条**类型检查查不出来**（顺着上游源码发现的）：`SourceLoginDialog.runField()` 对 v2
+  **少发 `loginState`/`loginForm`** —— Legado 的 `evalLoginActionV2(action, stateJson, formJson)`
+  要三个参数，只发 `{action, info}` ⇒ 引擎拿 `{}` ⇒ **v2 多步登录断在第二步、脚本读不到用户填的值**；
+  已按 v1/v2 分通道修，并把行的 `countdown` 接回 `startCountdown`（修前它已是死代码）
+- 单测 22/22 · 真浏览器 26/26 · `pnpm -r typecheck` 全绿（含新加入的 `apps/web`）· 构建 ✓
+
 [2026-09-28 20:30] **阶段 1.4「书架分组」落地（`#66` 开工）+ 上游源码不再入库 + 发布模式清源**｜
 新增 `apps/web/src/utils/server-sync.ts`（同步策略唯一实现）· `apps/web/src/utils/server-sync.test.ts`（**8/8**）·
 `apps/web/src/shelf-groups.ts`（+`shelfGroupToContract`/`contractToShelfGroup`，8 字段逐条对照）·

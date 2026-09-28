@@ -23,11 +23,19 @@ const reader = useReaderStore();
 
 const loading = ref(false);
 const errMsg = ref('');
-const detail = ref<{
+/**
+ * 详情返回体（`runAction(..., 'detail')` 的结果）。
+ *
+ * ⚠️ 为什么单独起个名字，而不是 `as NonNullable<typeof detail.value>`：
+ * 那个写法在本仓**推断成了 `never`**（vue-tsc 报「Property 'title' does not exist on type 'never'」，
+ * 即 `r.title` / `r.cover` 全部失类型）—— 显式类型既准确又能被读懂。
+ */
+interface VodDetail {
   title?: string; cover?: string; subtitle?: string; summary?: string;
   tags?: string[]; meta?: Record<string, string>;
   chapters?: Array<{ title: string; payload: unknown }>;
-} | null>(null);
+}
+const detail = ref<VodDetail | null>(null);
 
 const session = computed(() => vod.detail);
 const episodes = computed(() => detail.value?.chapters ?? []);
@@ -44,7 +52,7 @@ async function load(): Promise<void> {
   errMsg.value = '';
   detail.value = null;
   try {
-    const r = (await runAction(s.sourceId, 'detail', { id: JSON.stringify(s.payload ?? {}) })) as NonNullable<typeof detail.value>;
+    const r = (await runAction(s.sourceId, 'detail', { id: JSON.stringify(s.payload ?? {}) })) as VodDetail;
     detail.value = r;
     // 观影历史：详情打开即记录
     reader.recordWatch(s.sourceId, s.payload ?? {}, r.title ?? s.title, r.cover ?? s.cover);

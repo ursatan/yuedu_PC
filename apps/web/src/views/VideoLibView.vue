@@ -63,8 +63,17 @@ interface Card {
   when: string;
   raw: Row;
 }
+/**
+ * 「看到的那一集」：收藏看 `lastChapter`（`ShelfBook`），历史看 `lastEpisode`（`WatchEntry`）。
+ *
+ * ⚠️ 不能写 `'lastEpisode' in r ? r.lastEpisode : r.lastChapter`：两个字段**都是可选的**，
+ * 所以 `in` 无法把 `WatchEntry` 从 else 分支里排除掉（TS 报 `lastChapter` 不存在于 `WatchEntry`），
+ * 而且运行期也真的可能是 `ShelfBook` 没有 `lastChapter`（还没读过）。两次 `in` 判定才严密。
+ */
 function rowEp(r: Row): { title: string; payload: unknown } | undefined {
-  return 'lastEpisode' in r ? r.lastEpisode : r.lastChapter;
+  if ('lastEpisode' in r && r.lastEpisode) return r.lastEpisode;
+  if ('lastChapter' in r) return r.lastChapter;
+  return undefined;
 }
 function rowProgress(r: Row): number {
   const sec = r.progressSec ?? 0;

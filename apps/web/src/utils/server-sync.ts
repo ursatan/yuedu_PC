@@ -17,6 +17,12 @@
  *
  * ## 与 `user-data.ts` 的分工
  * 这一层只管**策略**；端点 URL/方法/信封剥离都在 `user-data.ts`（唯一一份）。
+ *
+ * ## 两种推送方式（选错会打出请求风暴）
+ * | 方式 | 用在哪 | 代价 |
+ * |---|---|---|
+ * | `reconcile`（全量对齐） | 分组（≤52 条、改动低频）、启动兜底 | 每次写 = 1 GET + N PUT |
+ * | `pushDiff`（增量，经 `createPusher`） | **书架**（数百条、翻章就写）、书签 | 每次写只推**变化的那几条** |
  */
 import { UserDataError } from '../user-data';
 
@@ -51,6 +57,8 @@ export interface PushResult {
   ok: boolean;
   /** true = 服务端不可达，已标记 pendingSync（调用方只需留痕，不必重试） */
   offline: boolean;
+  /** true = **尚未与这一端对齐**（`pull` 还没跑）⇒ 主动跳过，避免用本地覆盖服务端 */
+  skipped?: boolean;
 }
 
 export function isOffline(e: unknown): boolean {
@@ -78,14 +86,52 @@ export function clearPending(pendingKey: string): void {
 }
 
 /**
+ * 「上次已同步到服务端」的快照：`localKey → (主键 → 契约 JSON)`。
+ *
+ * 用途只有一处 —— {@link pushDiff} 判断「这一条与上次推的**完全一样**吗」。
+ * **它不是账本**：内容完全从当前状态派生、丢了最多多推几次（PUT 是幂等 upsert），
+ * 所以不需要持久化，也不需要「哪条没推成功」的记录（那是上一版刻意避开的复杂度）。
+ */
+const snapshots = new Map<string, Map<string, string>>();
+
+/**
+ * 「已经与这一端对齐过」的实体（`localKey`）。
+ *
+ * ⚠️ **闸门，不是优化**：{@link pushDiff} 在**对齐之前**一律不推。
+ * 场景：`reader.ts` 启动时有一段**历史数据补算**（早期书架条目没有 `key`）会调 `saveShelf()`，
+ * 那发生在 `main.ts` 的 `hydrateX()` **之前**。若那时就把本地全量推上去，
+ * 而策略本来是「服务端非空 ⇒ 以服务端为准」⇒ **本地会把服务端覆盖掉**（静默丢数据）。
+ * 对齐之后（无论成功、搬迁还是离线）才放行 —— 离线时本地也没有能覆盖的对象。
+ */
+const pulled = new Set<string>();
+const warnedNotPulled = new Set<string>();
+
+function seedSnapshot<T>(p: SyncPlan<T>, items: readonly T[]): void {
+  const m = new Map<string, string>();
+  for (const it of items) m.set(p.idOf(it), JSON.stringify(p.toRemote(it)));
+  snapshots.set(p.localKey, m);
+}
+
+/**
  * **全量对齐**：把本地这份推上去，并删掉服务端多出来的。
  *
  * 为什么是「全量」而不是「逐条增量」：
  *  - 数据量小（分组 ≤52 条），一次 GET + N 次 PUT 完全可接受；
  *  - 它**自带自愈**：不需要追踪「哪一条没推成功」，离线期间的增删改在下次启动时自然收敛；
  *  - 避免「增量推送 + 删除标记」那套没人维护的账本。
+ *
+ * ⚠️ 书架这类「**条数多（可达数百）、写频繁（翻章就写一次）**」的实体**不要用它当写路径**：
+ * 每次写都会 `GET + N 次 PUT`（实测一次 reconcile 对 100 本书是 101 个请求）
+ * ⇒ 那种场景用 {@link createPusher}（内部走 {@link pushDiff} 增量）。
  */
 export async function reconcile<T>(p: SyncPlan<T>, items: readonly T[]): Promise<PushResult> {
+  if (!pulled.has(p.localKey)) {
+    if (!warnedNotPulled.has(p.localKey)) {
+      warnedNotPulled.add(p.localKey);
+      console.warn(`[sync] ${p.localKey} 尚未与服务端对齐（hydrate 未跑）⇒ 本次不推送`);
+    }
+    return { ok: false, offline: false, skipped: true };
+  }
   let remote: T[];
   try {
     remote = await p.list();
@@ -95,6 +141,7 @@ export async function reconcile<T>(p: SyncPlan<T>, items: readonly T[]): Promise
       const id = p.idOf(r);
       if (!localIds.has(id)) await p.remove(id);
     }
+    seedSnapshot(p, items);
     clearPending(p.pendingKey);
     return { ok: true, offline: false };
   } catch (e) {
@@ -107,12 +154,109 @@ export async function reconcile<T>(p: SyncPlan<T>, items: readonly T[]): Promise
 }
 
 /**
+ * **增量推送**：只推「与上次快照不同」的条目，并删掉快照里有、现在没有的（= 已从书架移除的）。
+ *
+ * 给书架这类「条数多、写频繁」的实体用（见 {@link reconcile} 的对比）。
+ * **自愈性**：快照只用来去重 —— 内容全部从**当前状态**现算，与「上次推失败」无关；
+ * 离线失败时 `pendingSync` 会被打上，下次启动的 {@link pull} 走全量 `reconcile` 兜底。
+ *
+ * ⚠️ 快照**逐条推进**（PUT 成功一条才记一条）：中途失败时已成功的不会重推，
+ * 而未成功的下次仍会被判为「有变化」⇒ 不会漏推。
+ */
+export async function pushDiff<T>(p: SyncPlan<T>, items: readonly T[]): Promise<PushResult> {
+  if (!pulled.has(p.localKey)) {
+    if (!warnedNotPulled.has(p.localKey)) {
+      warnedNotPulled.add(p.localKey);
+      console.warn(
+        `[sync] ${p.localKey} 尚未与服务端对齐（hydrate 未跑）⇒ 本次不推送。` +
+          `这是把「启动瞬间的本地写入」与「服务端已有数据」隔开的闸门，见 server-sync.ts 的 pulled 注释`,
+      );
+    }
+    return { ok: false, offline: false, skipped: true };
+  }
+  const snap = snapshots.get(p.localKey) ?? new Map<string, string>();
+  try {
+    const cur = new Map<string, string>();
+    for (const it of items) cur.set(p.idOf(it), JSON.stringify(p.toRemote(it)));
+
+    for (const [id, json] of cur) {
+      if (snap.get(id) === json) continue;
+      await p.put(JSON.parse(json) as Record<string, unknown>);
+      snap.set(id, json);
+    }
+    for (const id of [...snap.keys()]) {
+      if (cur.has(id)) continue;
+      await p.remove(id);
+      snap.delete(id);
+    }
+    snapshots.set(p.localKey, snap);
+    clearPending(p.pendingKey);
+    return { ok: true, offline: false };
+  } catch (e) {
+    if (isOffline(e)) {
+      markPending(p.pendingKey);
+      return { ok: false, offline: true };
+    }
+    throw e; // 非离线错误照常抛 —— 不静默兜底
+  }
+}
+
+/**
+ * 把「写本地缓存 + 推服务端」包成**一个可反复调用的 kick()**（书架/书签共用）。
+ *
+ * ## 为什么需要它（不是过度设计）
+ * `saveShelf()` 被 12 处调用，其中 `saveProgress`（每翻一章）与 `recordProgress`（播放中节流上报）
+ * 是**热路径**。若每次都起一个 `pushDiff`，同一帧内多次写入会并发发同一批请求。
+ * 这里做两件事，都很小但必要：
+ *  1. **防重入**：同一实体同时只跑一个推送；
+ *  2. **合并**：推送期间又来了新写入 ⇒ 跑完再补一轮（用**最新状态**），不会漏。
+ *
+ * 返回的函数**同步返回、不抛错**（调用方是 `saveXxx()` 这种 void 的地方）。
+ * 失败一律 `console.warn` 留痕 —— 静默兜底会让「迁移没生效」看起来像「数据本来就没有」（铁律 3）。
+ */
+export function createPusher<T>(
+  p: SyncPlan<T>,
+  getItems: () => readonly T[],
+  label: string,
+): () => void {
+  let busy = false;
+  let again = false;
+  return function kick(): void {
+    if (busy) {
+      again = true; // 跑完用最新状态补一轮
+      return;
+    }
+    busy = true;
+    void (async () => {
+      try {
+        do {
+          again = false;
+          const r = await pushDiff(p, getItems());
+          if (r.skipped) break; // 还没 hydrate（pushDiff 已留痕）—— 别再转第二圈
+          if (r.offline) {
+            console.warn(`[sync] ${label} 已存本地，服务端不可达 ⇒ 标记 pendingSync，下次启动重传`);
+            break; // 离线就不要再转第二圈（避免空转刷日志）
+          }
+        } while (again);
+      } catch (e) {
+        console.warn(`[sync] ${label} 推送服务端失败（本地已保存，数据未丢）：`, e);
+      } finally {
+        busy = false;
+      }
+    })();
+  };
+}
+
+/**
  * 启动时对齐（策略 1/2 + pendingSync 重传）。
  *
  * 顺序很重要：**先判 pending**（上次没推成功的以本地为准），再判「服务端空 ⇒ 一次性搬迁」，
  * 最后才是「服务端为准」。否则离线期间的修改会被服务端的旧数据覆盖。
  */
 export async function pull<T>(p: SyncPlan<T>, local: readonly T[]): Promise<PullResult<T>> {
+  // 放行推送闸门（成功/搬迁/离线都算「已尝试对齐」—— 见 `pulled` 的注释）。
+  // 离线也放行的理由：否则「离线启动 → 用户改动」会被永久跳过，永远同步不出去。
+  pulled.add(p.localKey);
   try {
     const remote = await p.list();
 
@@ -124,11 +268,22 @@ export async function pull<T>(p: SyncPlan<T>, local: readonly T[]): Promise<Pull
     if (remote.length === 0 && local.length > 0) {
       // 一次性搬迁（本地保留，作为缓存）
       for (const it of local) await p.put(p.toRemote(it));
+      seedSnapshot(p, local);
       return { items: Array.from(local), source: 'migrated' };
     }
+    seedSnapshot(p, remote);
     return { items: remote, source: 'server' };
   } catch (e) {
-    if (isOffline(e)) return { items: null, source: 'offline' };
+    if (isOffline(e)) {
+      /**
+       * 离线：连「服务端现在有什么」都不知道 ⇒ **必须清掉快照**（不是留着旧的）。
+       * 留着会让下一次 {@link pushDiff} 判成「本地与服务端一致 ⇒ 无变化」而**什么都不推**，
+       * 而服务端其实可能一条都没有 —— 那就成了静默的数据丢失。
+       * 清掉最坏也只是「多推一遍」（PUT 幂等 upsert）。
+       */
+      snapshots.delete(p.localKey);
+      return { items: null, source: 'offline' };
+    }
     throw e;
   }
 }

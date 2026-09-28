@@ -283,7 +283,9 @@ function pickSource(id: string) {
 }
 function onPickCat(opt: CatOption) {
   const g = primaryGroup.value;
-  if (!g || opt.header) return; // 分组标题不可点
+  // 分组标题**不在 `CatOption` 里** —— 2026-09-23 重构后分组标题归 `CatToolbar`（`ToolbarOption`），
+  // 分类条只收 url 型子分类（见 `CategoryScroller.vue` 头注）。所以这里只需判「有没有分组上下文」。
+  if (!g) return;
   if (!opt.value) return;
   // 再点一次已选中的分类 = 取消筛选回「全部内容」（替代原先注入的「全部」chip）
   const isSame = b.value.active?.key === g.key && b.value.active?.value === opt.value;
@@ -308,7 +310,7 @@ function onCatInput(p: { name: string; value: string; action?: string }) {
  *  - `java.open('login', …)` → 走源登录（服务端可跑的直接执行；需浏览器时给提示）
  *  - 其他（如 `java.refreshExplore()`）→ 重算分类（并把 action 交给引擎执行以便写 infoMap）
  */
-async function onCatAction(c: CatOption) {
+async function onCatAction(c: ToolbarOption) {
   const action = c.action ?? '';
   if (/searchBook/.test(action)) {
     const kw = Object.values(b.value.inputs).find((v) => v && v.trim())?.trim() ?? '';
