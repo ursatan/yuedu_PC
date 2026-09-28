@@ -130,18 +130,34 @@ export const useDictStore = defineStore('dict', () => {
     const r = rules.value.find((x) => x.name === name);
     if (r) { r.enabled = enabled; save(); }
   }
-  /** 排序号互换成对（只用 ↑↓，与分组排序同一套交互） */
+  /**
+   * 上移 / 下移一格。
+   *
+   * ★★ 用户 2026-09-28 报「新导入的汉典无法排序，而内置三条可以」：真因不是权限或按钮坏了，而是
+   * **`sortNumber` 撞号**——旧实现是「把相邻两条的 `sortNumber` 对调」，若两者值相同（导入的规则常带
+   * `sortNumber: 0`，与内置「海词中文」的 0 撞上），交换两个相同的值等于**没动**。
+   *
+   * 现改为：按**当前显示顺序**交换位置后，把整列**重新编号为 0,1,2…** ——
+   * 撞号 / 跳号 / 负数都被规范化，任何一条（含新导入的）都能移动，内置三条也不再钉死在原位。
+   */
   function moveRule(name: string, delta: number): void {
-    const list = rulesSorted.value;
+    const list = rulesSorted.value; // 当前显示顺序（元素与 rules 里同一批对象引用）
     const i = list.findIndex((r) => r.name === name);
     const j = i + delta;
     if (i < 0 || j < 0 || j >= list.length) return;
-    const a = list[i]!;
-    const b = list[j]!;
-    const t = a.sortNumber;
-    a.sortNumber = b.sortNumber;
-    b.sortNumber = t;
+    const order = list.map((r) => r.name);
+    const t = order[i]!;
+    order[i] = order[j]!;
+    order[j] = t;
+    order.forEach((n, k) => {
+      const rule = rules.value.find((r) => r.name === n);
+      if (rule) rule.sortNumber = k;
+    });
     save();
+  }
+  /** 下一个可用的排序号 = 现有最大值 + 1（保证**不撞号**；撞号正是「无法排序」的根因） */
+  function nextSort(): number {
+    return rules.value.reduce((m, r) => Math.max(m, r.sortNumber), -1) + 1;
   }
   /** 导入：接受 `[{name,urlRule,showRule,enabled,sortNumber}, …]`（Legado 导出的字典规则就是这个形状） */
   function importRules(json: string): { added: number; err: string } {
@@ -156,12 +172,15 @@ export const useDictStore = defineStore('dict', () => {
     for (const it of list) {
       const o = it as Partial<DictRule>;
       if (!o || typeof o.name !== 'string' || typeof o.urlRule !== 'string') continue;
+      const exist = rules.value.find((r) => r.name === o.name);
       upsertRule({
         name: o.name,
         urlRule: o.urlRule,
         showRule: String(o.showRule ?? ''),
         enabled: o.enabled !== false,
-        sortNumber: Number.isFinite(Number(o.sortNumber)) ? Number(o.sortNumber) : rules.value.length,
+        // ★ 不沿用导入 JSON 里的 sortNumber：Legado 导出的常是 0/1/2，会和内置三条撞号 ⇒ 顺序乱、↑↓ 失效。
+        //   新来的追加到末尾；覆盖同名规则时**保留它现在的位置**（别把用户排好的顺序打乱）。
+        sortNumber: exist ? exist.sortNumber : nextSort(),
       });
       added += 1;
     }
@@ -171,7 +190,8 @@ export const useDictStore = defineStore('dict', () => {
     return JSON.stringify(rules.value, null, 2);
   }
   function restoreBuiltin(): void {
-    for (const r of BUILTIN_DICT_RULES) if (!rules.value.some((x) => x.name === r.name)) upsertRule({ ...r });
+    // 补齐缺失的内置规则时也走「追加到末尾」⇒ 不会与现有规则撞号
+    for (const r of BUILTIN_DICT_RULES) if (!rules.value.some((x) => x.name === r.name)) upsertRule({ ...r, sortNumber: nextSort() });
   }
 
   /**

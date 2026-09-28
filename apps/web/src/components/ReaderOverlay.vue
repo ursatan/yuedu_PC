@@ -1296,11 +1296,21 @@ onBeforeUnmount(() => {
 .rd-dlg-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
 /* ============ 4-4 选中文字菜单 ============ */
+/**
+ * ★★ 必须用**纯淡入**的关键帧，不能用全局 `fadein`：
+ * 全局 `fadein` 的关键帧是 `from { opacity:0; transform: translateY(6px) } to { opacity:1; transform:none }`，
+ * **动画期间 transform 会被关键帧覆盖** ⇒ 菜单先以「left=选区中心、top=选区上方 8px、且没有 -50%/-100% 偏移」
+ * 画出来（看着就在**鼠标右侧、鼠标能点到「复制」**），0.12s 动画结束后才弹回
+ * `translate(-50%, calc(-100% - 8px))` 的正确位置 —— 正是用户 2026-09-28 报的「先出现在鼠标右侧再跳到文字上方」。
+ * 所以这里自己定义一个**只动 opacity** 的关键帧。
+ * （通用教训：给**自带 transform** 的元素套 CSS 动画前，先看关键帧里有没有 transform。）
+ */
+@keyframes rd-menu-in { from { opacity: 0; } to { opacity: 1; } }
 .rd-selmenu {
   position: fixed; z-index: 1030; transform: translate(-50%, calc(-100% - 8px));
   display: flex; gap: 2px; padding: 4px; border-radius: 8px;
   background: var(--bg-3); border: 1px solid var(--border-strong); box-shadow: var(--shadow);
-  animation: fadein 0.12s ease;
+  animation: rd-menu-in 0.1s ease;
   /* ★ 菜单本身不参与文字选择：鼠标拖过时不会把「复制/全选…」选进选区（用户报的「误选中」） */
   user-select: none;
 }

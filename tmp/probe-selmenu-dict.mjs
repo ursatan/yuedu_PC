@@ -152,27 +152,40 @@ try {
   check(during.menu === false, `拖选过程中**菜单不出现**（选区已形成：${JSON.stringify(during.sel)}）`);
 
   await mouseAt('mouseReleased', pts.x2, pts.y2, 0);
-  await sleep(400);
-  const after = await evaluate(`(() => {
+  /**
+   * ★★ 量**首帧**位置：只等 25ms（远小于入场动画 100ms）。
+   * 旧实现给菜单套了全局 `fadein`，而它的关键帧带 `transform`（`translateY(6px)` → `none`），
+   * 动画期间**覆盖**了菜单自己的 `translate(-50%, calc(-100% - 8px))` ⇒ 菜单先画在「鼠标右侧」，
+   * 动画结束才"跳"回选区上方。这里就是钉住这个跳动。
+   */
+  const MEASURE = `(() => {
     const m = document.querySelector('.rd-selmenu');
     const sel = window.getSelection();
-    if (!m) return { open: false };
+    if (!m) return null;
     const mr = m.getBoundingClientRect();
     const sr = sel && sel.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : null;
     return {
-      open: true, below: m.classList.contains('below'),
-      userSelect: getComputedStyle(m).userSelect,
-      menuBottom: Math.round(mr.bottom), menuTop: Math.round(mr.top),
+      left: Math.round(mr.left), top: Math.round(mr.top), bottom: Math.round(mr.bottom),
+      userSelect: getComputedStyle(m).userSelect, below: m.classList.contains('below'),
       selTop: sr ? Math.round(sr.top) : null, selBottom: sr ? Math.round(sr.bottom) : null,
       inViewport: mr.left >= 0 && mr.right <= window.innerWidth && mr.top >= 0,
-      text: String(sel?.toString() ?? '').trim().slice(0, 20),
+      text: String(sel ? sel.toString() : '').trim().slice(0, 20),
     };
-  })()`);
-  console.log('  松开后:', JSON.stringify(after));
-  check(after.open === true, '鼠标松开后菜单才出现');
-  check(after.below === false, '菜单位于**选区上方**（`below` 类未启用）');
-  check(after.selTop !== null && after.menuBottom <= after.selTop + 1,
-    `菜单底边 ${after.menuBottom} ≤ 选区顶边 ${after.selTop}（不再压在光标/选区上）`);
+  })()`;
+  await sleep(25);
+  const early = await evaluate(MEASURE);
+  await sleep(350);
+  const after = await evaluate(MEASURE);
+  console.log('  首帧(25ms):', JSON.stringify(early));
+  console.log('  稳定后(375ms):', JSON.stringify(after));
+  check(!!early, '菜单在 25ms 内已渲染（可量首帧）');
+  check(!!early && early.selTop !== null && early.bottom <= early.selTop + 1,
+    `**首帧位置就在选区上方**（菜单底边 ${early?.bottom} ≤ 选区顶边 ${early?.selTop}）—— 没有"先在鼠标右侧再跳"`);
+  check(!!early && !!after && Math.abs(early.left - after.left) <= 1 && Math.abs(early.top - after.top) <= 1,
+    `位置前后一致（首帧 ${early?.left},${early?.top} → 稳定 ${after?.left},${after?.top}）：不跳动`);
+  check(after.below === false, '菜单位于**选区上方**（below 类未启用）');
+  check(after.selTop !== null && after.bottom <= after.selTop + 1,
+    `菜单底边 ${after.bottom} ≤ 选区顶边 ${after.selTop}（不再压在光标/选区上）`);
   check(after.inViewport === true, '菜单完整落在视口内（左右不越界）');
   check(after.userSelect === 'none', '菜单 `user-select: none` —— 拖过菜单不会把「复制/全选…」选进选区');
   await shot('reader-selmenu-above');
@@ -319,6 +332,75 @@ try {
   console.log('  当前 tab 结果:', JSON.stringify(d1));
   check(d1.on !== null, `tab 切换后正文跟随（当前 ${d1.on}，含耗时 = ${d1.hasMs}）`);
   await shot('reader-dict-result');
+
+  // ===================== ④ 字典排序：撞号也能移动（内置也不固定） =====================
+  console.log('\n===== ④ 字典排序：撞号也能移动、内置三条也不固定 =====');
+  /**
+   * 造用户现场：内置三条 sortNumber = 0/1/2，新导入的「汉典」也带 0（Legado 导出的 JSON 常这样）。
+   * 旧实现是「对调相邻两条的 sortNumber」⇒ 交换两个相同的值 = 没动（用户报「汉典无法排序」）。
+   */
+  const RULES = [
+    { name: '海词中文', urlRule: 'https://hanyu.dict.cn/{{key}}', showRule: '', enabled: true, sortNumber: 0 },
+    { name: '海词英文', urlRule: 'https://apii.dict.cn/mini.php?q={{key}}', showRule: '', enabled: true, sortNumber: 1 },
+    { name: '有道', urlRule: 'https://m.youdao.com/translate', showRule: '', enabled: true, sortNumber: 2 },
+    { name: '汉典', urlRule: 'https://www.zdic.net/hans/{{key}}', showRule: '', enabled: true, sortNumber: 0 },
+  ];
+  await send('Page.navigate', { url: `${APP}/?t=${Date.now()}#/dict` });
+  await waitFor(`!!document.querySelector('#app')`, 20000);
+  await evaluate(`localStorage.setItem('yuedu-dict-rules', ${JSON.stringify(JSON.stringify(RULES))}); 1`);
+  await send('Page.navigate', { url: `${APP}/?t=${Date.now()}#/dict` });
+  check(await waitFor(`document.querySelectorAll('.dict-row').length === 4`, 20000), '字典页渲染 4 条规则（3 内置 + 1 导入）');
+
+  const names = () => evaluate(`[...document.querySelectorAll('.dict-row .dict-name')].map((x) => x.textContent.trim())`);
+  const sorts = () => evaluate(`JSON.parse(localStorage.getItem('yuedu-dict-rules') || '[]').map((r) => r.name + ':' + r.sortNumber)`);
+  const clickDir = (dictName, dir) => evaluate(`(() => {
+    const row = [...document.querySelectorAll('.dict-row')].find((x) => x.querySelector('.dict-name') && x.querySelector('.dict-name').textContent.trim() === ${JSON.stringify(dictName)});
+    if (!row) return 'no-row';
+    const b = [...row.querySelectorAll('button')].find((x) => x.textContent.trim() === ${JSON.stringify(dir)});
+    if (!b) return 'no-btn';
+    if (b.disabled) return 'disabled';
+    b.click(); return 'ok';
+  })()`);
+
+  const n0 = await names();
+  const s0 = await sorts();
+  console.log('  初始顺序:', JSON.stringify(n0));
+  console.log('  初始 sortNumber:', JSON.stringify(s0));
+  check(n0.indexOf('汉典') === 1, `撞号的「汉典」(sortNumber=0) 与「海词中文」并列，初始在第 ${n0.indexOf('汉典') + 1} 位`);
+
+  const r1 = await clickDir('汉典', '↑');
+  await sleep(400);
+  const n1 = await names();
+  console.log('  点「汉典 ↑」后:', JSON.stringify(n1));
+  check(r1 === 'ok' && n1[0] === '汉典', `新导入的「汉典」**能上移**到第 1 位（旧实现点 ↑ 顺序不变：${JSON.stringify(n0)}）`);
+  const nums = await evaluate(`JSON.parse(localStorage.getItem('yuedu-dict-rules') || '[]').map((r) => r.sortNumber).sort((a, b) => a - b)`);
+  check(JSON.stringify(nums) === JSON.stringify([0, 1, 2, 3]), `sortNumber 被**重新编号为 0,1,2,3**（实际 ${JSON.stringify(nums)}）`);
+
+  // 内置字典同样可移动（用户要求「默认字典也不固定排序」）
+  const r2 = await clickDir('海词英文', '↓');
+  await sleep(400);
+  const n2 = await names();
+  console.log('  点「海词英文 ↓」后:', JSON.stringify(n2));
+  check(r2 === 'ok' && n2.indexOf('海词英文') === n1.indexOf('海词英文') + 1,
+    `内置的「海词英文」也能下移一位（位次 ${n1.indexOf('海词英文')} → ${n2.indexOf('海词英文')}：${JSON.stringify(n2)}）`);
+
+  // 到顶/到底的方向按钮应置灰（区分「已到头」与「点不动」）
+  const edge = await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('.dict-row')];
+    const first = rows[0].querySelectorAll('button');
+    const last = rows[rows.length - 1].querySelectorAll('button');
+    const up = (bs) => [...bs].find((x) => x.textContent.trim() === '↑');
+    const down = (bs) => [...bs].find((x) => x.textContent.trim() === '↓');
+    return { firstUp: up(first)?.disabled, lastDown: down(last)?.disabled };
+  })()`);
+  check(edge.firstUp === true && edge.lastDown === true, `首行的 ↑ 与末行的 ↓ 均已置灰（${JSON.stringify(edge)}）`);
+
+  // 顺序落盘：刷新页面后保持
+  await send('Page.navigate', { url: `${APP}/?t=${Date.now()}#/dict` });
+  await waitFor(`document.querySelectorAll('.dict-row').length === 4`, 20000);
+  const n3 = await names();
+  check(JSON.stringify(n3) === JSON.stringify(n2), `刷新后顺序保持（${JSON.stringify(n3)}）`);
+  await shot('dict-sort');
 
   console.log(`\n===== 结果：pass=${pass} fail=${fail} =====`);
   process.exitCode = fail ? 1 : 0;

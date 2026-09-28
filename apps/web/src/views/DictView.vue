@@ -97,12 +97,18 @@ async function testLookup(): Promise<void> {
       </p>
 
       <div class="dict-list">
-        <div v-for="r in dict.rulesSorted" :key="r.name" class="dict-row" :class="{ off: !r.enabled }">
+        <!--
+          ★ 排序（用户 2026-09-28）：**所有字典都可上下移动**，内置三条也不固定顺序。
+          之前「新导入的汉典点 ↑↓ 没反应」的真因在 store：旧实现是「对调相邻两条的 sortNumber」，
+          导入的规则若与内置撞号（都是 0）则交换相同的值 = 没动；现在改为按显示顺序**重新编号 0,1,2…**。
+          这里把到头的方向置灰，让「已到顶」和「点不动（bug）」区分开。
+        -->
+        <div v-for="(r, ri) in dict.rulesSorted" :key="r.name" class="dict-row" :class="{ off: !r.enabled }">
           <span class="dict-name">{{ r.name }}</span>
           <span class="dict-url" :data-tip="r.urlRule">{{ r.urlRule }}</span>
           <span class="dict-show" :class="{ none: !r.showRule }">{{ r.showRule ? 'showRule' : '直出响应体' }}</span>
-          <button class="btn mini" @click="dict.moveRule(r.name, -1)">↑</button>
-          <button class="btn mini" @click="dict.moveRule(r.name, 1)">↓</button>
+          <button class="btn mini" :disabled="ri === 0" title="上移（查词 tab 的顺序也跟着变）" @click="dict.moveRule(r.name, -1)">↑</button>
+          <button class="btn mini" :disabled="ri === dict.rulesSorted.length - 1" title="下移（查词 tab 的顺序也跟着变）" @click="dict.moveRule(r.name, 1)">↓</button>
           <button class="btn mini" @click="dict.toggleRule(r.name, !r.enabled)">{{ r.enabled ? '停用' : '启用' }}</button>
           <button class="btn mini" @click="openEdit(r)">编辑</button>
           <button class="btn mini" @click="dict.removeRule(r.name)">删除</button>
