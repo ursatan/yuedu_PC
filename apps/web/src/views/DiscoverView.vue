@@ -7,7 +7,10 @@ import { useReaderStore } from '../stores/reader';
 import { useVodStore } from '../stores/vod';
 import CategoryScroller, { type CatOption } from '../components/CategoryScroller.vue';
 import CatToolbar, { type ToolbarOption, type ToolbarGroup } from '../components/CatToolbar.vue';
+import SourceGroupFilter from '../components/SourceGroupFilter.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
+// 源分组语义的唯一实现（与 stores/sources.ts、views/WorkshopView.vue 共用一份）
+import { matchSourceGroup, sourceGroupOptions } from '../source-groups';
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
 
@@ -167,60 +170,26 @@ const isLegado = computed(() => kind.value === 'legado');
 /**
  * **源分组筛选**（用户实测 ①-3：把「▣书源 433」单标签改成下拉式分组筛选）。
  *
- * 分组字段 = Legado `bookSourceGroup`（服务端 `publicSource()` 已下发的 `group`），
- * 约定用 `,`/`，`/`&` 分隔、**一个源可属多组**（与 API `?groups=` 的语义一致）。
- * 计数基于**该发现页的可选源**（`sources` = 已按 kind/启用/发现能力过滤后的池），
+ * ⚠️ 分组语义（多组分隔符 `,`/`，`/`&`、「未分组」哨兵、计数口径）**只在 `source-groups.ts` 写一遍** ——
+ * 此前这里与 `stores/sources.ts` 各有一份等价实现；2026-09-28 规则工坊要加同款下拉时，
+ * 如果继续抄第三份，三处迟早分叉（正是本仓「不做第二份真相源」要避免的）。
+ *
+ * 计数池 = **该发现页的可选源**（`sources` = 已按 kind/启用/发现能力过滤后的池），
  * 否则会出现「下拉里有这个分组、选中却 0 条」。
  */
-/** 「未分组」哨兵：不能直接用 ''（'' 已被「全部分组」占用） */
-const UNGROUPED = '\u0000__ungrouped__';
-function groupsOf(s: { group?: string }): string[] {
-  return String(s.group ?? '').split(/[,，&]/).map((x) => x.trim()).filter(Boolean);
-}
-const groupOptions = computed(() => {
-  const m = new Map<string, number>();
-  let ungrouped = 0;
-  for (const s of sources.value) {
-    const gs = groupsOf(s);
-    if (!gs.length) ungrouped++;
-    for (const g of gs) m.set(g, (m.get(g) ?? 0) + 1);
-  }
-  const list = [...m.entries()]
-    .map(([name, count]) => ({ name, count }))
-    .sort((a, z) => z.count - a.count || a.name.localeCompare(z.name, 'zh'));
-  // 「未分组」排在最后（它是兜底桶，不该抢占头部）
-  if (ungrouped) list.push({ name: UNGROUPED, count: ungrouped });
-  return list;
-});
+const groupOptions = computed(() => sourceGroupOptions(sources.value, { includeUngrouped: true }));
 const srcGroup = computed({
   get: () => b.value.srcGroup,
   set: (v: string) => { b.value.srcGroup = v; },
 });
-const activeGroupFilterName = computed(() => {
-  const g = srcGroup.value;
-  if (!g) return '全部分组';
-  return g === UNGROUPED ? '未分组' : g;
-});
-const groupMenuOpen = ref(false);
-function pickSrcGroup(g: string): void {
-  srcGroup.value = g;
-  groupMenuOpen.value = false;
-  // 列表内容变了（行数/位置都可能变）→ 把已选中的源重新调进可视区
+/** 选完分组：列表内容变了（行数/位置都可能变）→ 把已选中的源重新调进可视区 */
+function onSrcGroupChange(): void {
   void nextTick(() => ensureSelectedVisible());
-}
-function onDocClick(e: MouseEvent): void {
-  if (!groupMenuOpen.value) return;
-  if ((e.target as HTMLElement | null)?.closest('.sg-wrap')) return;
-  groupMenuOpen.value = false;
 }
 
 const filteredSources = computed(() => {
   let list = sources.value;
-  if (srcGroup.value) {
-    list = srcGroup.value === UNGROUPED
-      ? list.filter((s) => !groupsOf(s).length)
-      : list.filter((s) => groupsOf(s).includes(srcGroup.value));
-  }
+  if (srcGroup.value) list = list.filter((s) => matchSourceGroup(s, srcGroup.value));
   const q = listQuery.value.trim().toLowerCase();
   if (q) list = list.filter((s) => (s.name ?? '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q));
   return list;
@@ -513,7 +482,7 @@ let boundScroll: HTMLElement | null = null;
 let observer: IntersectionObserver | null = null;
 
 onMounted(async () => {
-  document.addEventListener('click', onDocClick);
+  // 「点外面收起分组下拉」的监听随组件走了（SourceGroupFilter 自己管生命周期）
   await st.loadMeta();
   if (!isRss.value) disc.ensureLoaded(kind.value);
   // 首屏：把已选中的源滚进可视区（源列表按 id 排序靠后时尤其明显），并把结果记为初始位置
@@ -531,7 +500,6 @@ onMounted(async () => {
   if (sentinel.value) observer.observe(sentinel.value);
 });
 onBeforeUnmount(() => {
-  document.removeEventListener('click', onDocClick);
   boundScroll?.removeEventListener('scroll', onScroll);
   observer?.disconnect();
 });
@@ -581,33 +549,16 @@ watch(
     <div class="card left-panel">
       <div class="lp-title">{{ pageTitle }}</div>
 
-      <!-- 源分组筛选（原「▣书源 433」单标签 → 下拉式分组筛选，见 groupOptions 注释） -->
-      <div class="sg-wrap">
-        <button
-          class="sg-btn" :class="{ open: groupMenuOpen }"
-          :title="`${kindLabel} · ${activeGroupFilterName}（点击切换分组）`"
-          @click.stop="groupMenuOpen = !groupMenuOpen"
-        >
-          <span class="kc-ico">▣</span>
-          <span class="sg-text">{{ kindLabel }} · {{ activeGroupFilterName }}</span>
-          <em class="kc-n">{{ filteredSources.length }}</em>
-          <span class="sg-caret">▾</span>
-        </button>
-        <ul v-if="groupMenuOpen" class="sg-menu">
-          <li :class="{ on: !srcGroup }" @click="pickSrcGroup('')">
-            <span class="nm">全部分组</span><em>{{ sources.length }}</em>
-          </li>
-          <li
-            v-for="g in groupOptions" :key="g.name"
-            :class="{ on: srcGroup === g.name }"
-            @click="pickSrcGroup(g.name)"
-          >
-            <span class="nm" :title="g.name === UNGROUPED ? '未分组' : g.name">{{ g.name === UNGROUPED ? '未分组' : g.name }}</span>
-            <em>{{ g.count }}</em>
-          </li>
-          <li v-if="!groupOptions.length" class="sg-none">该类型暂无分组</li>
-        </ul>
-      </div>
+      <!-- 源分组筛选（原「▣书源 433」单标签 → 下拉式分组筛选；组件与规则工坊共用） -->
+      <SourceGroupFilter
+        v-model="srcGroup"
+        :options="groupOptions"
+        :all-count="sources.length"
+        :shown-count="filteredSources.length"
+        :label="kindLabel"
+        empty-text="该类型暂无分组"
+        @change="onSrcGroupChange"
+      />
 
       <input v-model="listQuery" class="disc-search src-filter" :placeholder="`筛选${kindLabel}源…`" />
 
@@ -813,45 +764,7 @@ watch(
 /* 左栏 */
 .left-panel { padding: 14px 12px; max-height: calc(100vh - 110px); display: flex; flex-direction: column; }
 .lp-title { font-size: 14px; font-weight: 700; padding: 0 4px; margin-bottom: 10px; }
-/* 源分组下拉（原 kind-chip 单标签 → 分组筛选，见 groupOptions 注释） */
-.sg-wrap { position: relative; margin-bottom: 10px; }
-.sg-btn {
-  width: 100%; display: flex; align-items: center; gap: 6px;
-  padding: 8px 10px; border-radius: 9px; font-size: 13px;
-  background: var(--brand-soft); border: 1px solid var(--brand); color: #fff;
-  cursor: pointer; font-family: var(--font); text-align: left;
-}
-.sg-btn.open { filter: brightness(1.1); }
-.sg-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sg-caret { font-size: 10px; opacity: 0.85; flex-shrink: 0; }
-.kc-ico { font-size: 13px; flex-shrink: 0; }
-.kc-n {
-  font-style: normal; font-size: 10px; flex-shrink: 0;
-  background: rgba(255, 255, 255, 0.15); color: #fff;
-  border-radius: 999px; padding: 1px 6px;
-}
-.sg-menu {
-  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30;
-  max-height: 330px; overflow: auto; margin: 0; padding: 4px;
-  list-style: none; border-radius: 9px;
-  background: var(--bg-2); border: 1px solid var(--border-strong);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
-}
-.sg-menu li {
-  display: flex; align-items: center; gap: 8px;
-  padding: 7px 9px; border-radius: 7px; font-size: 12.5px;
-  color: var(--text-1); cursor: pointer;
-}
-.sg-menu li:hover { background: var(--bg-3); }
-.sg-menu li.on { background: var(--brand-soft); color: #fff; }
-.sg-menu li .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sg-menu li em {
-  font-style: normal; font-family: var(--mono); font-size: 10.5px;
-  color: var(--muted); background: var(--bg-3); border-radius: 999px; padding: 1px 7px;
-}
-.sg-menu li.on em { background: rgba(255, 255, 255, 0.15); color: #fff; }
-.sg-menu li.sg-none { justify-content: center; color: var(--muted); cursor: default; }
-.sg-menu li.sg-none:hover { background: transparent; }
+/* 源分组下拉的样式已随组件走（`components/SourceGroupFilter.vue`）—— 三处共用一份 */
 .src-filter { width: 100%; margin-bottom: 8px; }
 .cat-sync {
   width: 100%; padding: 8px 10px; margin-bottom: 10px;

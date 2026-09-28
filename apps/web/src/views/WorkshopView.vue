@@ -3,6 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useSourcesStore } from '../stores/sources';
 import { useSearchStore } from '../stores/search';
+import { matchSourceGroup } from '../source-groups';
+import SourceGroupFilter from '../components/SourceGroupFilter.vue';
 import WorkshopEditor from '../WorkshopEditor.vue';
 
 const route = useRoute();
@@ -12,7 +14,23 @@ const ss = useSearchStore();
 
 const pickedId = computed(() => (route.query.id as string) || '');
 const picked = computed(() => st.sources.find((s) => s.id === pickedId.value) ?? null);
-const listQuery = ref('');
+
+/**
+ * 左栏筛选（筛选框 + 分组）—— **状态放在 store 里**（`st.wsQuery` / `st.wsGroup`）。
+ *
+ * ⚠️ **不能用组件 `ref`**：工坊是路由页面，切走（如点书院）再回来**组件实例会重建**，
+ * `ref` 就被清空了 —— 这正是用户报的「规则工坊筛选框输入的文字，切换界面后被清空」。
+ * 之所以不复用源管理页的 `st.srcQuery`：两个页面目的不同（那边管全部源，这边挑一个源来编辑），
+ * 共用会让「在源管理里筛过的词」跑到工坊里来。
+ */
+const listQuery = computed({
+  get: () => st.wsQuery,
+  set: (v: string) => { st.wsQuery = v; },
+});
+const srcGroup = computed({
+  get: () => st.wsGroup,
+  set: (v: string) => { st.wsGroup = v; },
+});
 
 // 左栏分区 tab（按引擎加载；点击 → 中栏编辑器切到对应分区）
 interface SectionTab { id: string; name: string }
@@ -43,8 +61,10 @@ watch([pickedId, sections], () => {
 });
 
 const filtered = computed(() => {
-  const q = listQuery.value.trim().toLowerCase();
+  // 先按分组（语义见 source-groups.ts），再按搜索词 —— 与源管理页 / 发现页同一口径
   let list = st.sources.slice();
+  if (srcGroup.value) list = list.filter((s) => matchSourceGroup(s, srcGroup.value));
+  const q = listQuery.value.trim().toLowerCase();
   if (q) list = list.filter((s) => (s.name ?? '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q));
   return list;
 });
@@ -98,9 +118,17 @@ function onRenamed(newId: string) {
         <div v-else class="empty">左侧选择一个源开始。</div>
       </div>
 
-      <!-- 源列表（带筛选） -->
+      <!-- 源列表（分组筛选 + 关键词筛选；二者状态都在 store 里，跨路由不丢） -->
       <div class="card src-panel">
         <div style="padding: 10px 10px 0">
+          <!-- 与发现页左栏**同一个组件**（用户 2026-09-28：「书院发现页左侧源列表上方已有实现」） -->
+          <SourceGroupFilter
+            v-model="srcGroup"
+            :options="st.wsGroupOptions"
+            :all-count="st.sources.length"
+            :shown-count="filtered.length"
+            label="源"
+          />
           <input v-model="listQuery" class="disc-search" style="width: 100%" placeholder="筛选源…" />
         </div>
         <div class="ws-list">

@@ -6,6 +6,31 @@
 
 ---
 
+[2026-09-28 21:30] **SQLite 读取层统一 NUL 防护（类BU 收口）+ 规则工坊筛选跨视图保持/新增分组筛选 + 源管理「分类↔分组」联动**｜
+`packages/core/src/user-store/sqlite.ts`（`all`/`one` 统一 `CAST(... AS BLOB)` 读 TEXT 列）·
+新增 `packages/core/src/__tests__/user-store-nul.test.ts`（**21 条相关测试全绿**）·
+新增 `apps/web/src/source-groups.ts`（源分组语义**唯一实现**）· `apps/web/src/components/SourceGroupFilter.vue`（三页共用下拉）·
+`apps/web/src/stores/sources.ts` · `apps/web/src/views/{WorkshopView,DiscoverView}.vue` ·
+新增 `apps/web/tests/source-groups.test.ts` · 新增 `scripts/probe-workshop-src-filter.mjs`（真浏览器 **20/20**）
+- ★ **类BU 收口**：`node:sqlite` 读 TEXT 时在第一个 NUL 处截断（写 52 读回 22，`WHERE k=?` 用原值仍命中）。
+  `all()`/`one()` 是**所有读的唯一出口**，现统一把 TEXT 列 `CAST(... AS BLOB)` 读回再还原（只 CAST TEXT 列，
+  避免 INTEGER 变 BLOB）；列名重复时**不改写**并 `console.warn` 留痕（子查询无法按列位区分会读错列）。
+  **端到端证据**（新 bundle + 3407 实例）：写含 NUL 的主键（54 字符）→ 读回 54 字符完整、`name` 里的 NUL 也在。
+- ★ **源分组做成了唯一实现**：此前 `stores/sources.ts` 与 `DiscoverView.vue` **各写了一份**等价逻辑
+  （`split(/[,，&]/)` + 未分组哨兵 + 计数），本次提取 `src/source-groups.ts`，并抽出共用下拉组件
+  （**class 名原样保留**，所以既有探针继续有效：`probe-ui-foundation` **32/32** 通过）。
+- ★ **源管理「分类↔分组」未联动**（用户截图）：`groupOptions` 遍历的是**全部源** ⇒ 选了 maccms 后
+  下拉仍列 legado 的几十个分组。改为按 `srcKind` 过滤后再统计，并在分类切换时**清掉已失效的分组**
+  （否则列表空着而界面看不出原因）。探针用 `/api/sources` **独立算出期望值**，不拿界面自己比自己。
+- ★ **规则工坊筛选框被清空**（用户实测）：`listQuery` 是组件 `ref`，路由页面切走再回来组件会重建 ⇒ 丢。
+  改为放进 store（`wsQuery`/`wsGroup`，与源管理页的 `srcQuery`/`srcGroup` **刻意分开**，避免互相串），
+  并在筛选框上方加上**与发现页同一个组件**的分组筛选。
+- ★ 探针纪律（新增一条，已写进技能库）：验证「切走再回来还在吗」**不能用 `Page.navigate`** ——
+  那是整页重载，Pinia 会重建，命题被偷换成「刷新后还在吗」（本轮第一版 4 条断言全红而代码是对的）。
+  要用 `location.hash` 同文档跳转，并加一条「中间步骤确实换了页」的**防空转断言**。
+
+---
+
 [2026-09-28 21:40] **阶段 1.4 第二增量：书架 + 书签上服务端；`apps/web` 补类型检查（首跑 20 条错误全修）；新类别「类BU」**｜
 `apps/web/package.json`（加 `vue-tsc` + `typecheck` 脚本）· 新增 `apps/web/src/utils/user-map.ts`（42 字段映射 + 主键转义）·
 `apps/web/src/utils/server-sync.ts`（加 `pushDiff` / `createPusher` / 「未对齐前不许推送」闸门）·

@@ -1,5 +1,9 @@
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
+import {
+  sourceGroupsOf, matchSourceGroup, sourceGroupOptions,
+  type SourceGroupOption,
+} from '../source-groups';
 import {
   getEngines, getSourcesPayload, setSourceState, deleteSource, validateAll,
   createSource, verifySource, verifyBatch, restoreRemoved,
@@ -22,15 +26,46 @@ export const useSourcesStore = defineStore('sources', () => {
   const srcOnlyEnabled = ref(false);
   const srcOnlyError = ref(false);
 
+  /**
+   * **规则工坊**左栏的筛选 —— 与上面那组（源管理页）**刻意分开**。
+   *
+   * 为什么不共用：两个页面目的不同（源管理＝管全部源；工坊＝挑一个源来编辑），
+   * 共用会让「在源管理里筛过的词」跟着跑到工坊，用户会认为「工坊记错了」。
+   * 但**必须放在 store 里**：工坊是路由页面，切走（如点书院）再回来组件会重建，
+   * 放在组件 `ref` 里就被清空了（2026-09-28 用户实测）。
+   */
+  const wsQuery = ref('');
+  const wsGroup = ref('');
+
+  /**
+   * 分组清单的**池子**：源管理页的口径 = 「当前分类下的源」。
+   *
+   * ⚠️ **这里必须按 `srcKind` 先过滤**（2026-09-28 用户实测报的缺陷）：
+   * 此前 `groupOptions` 遍历的是**全部源** ⇒ 点了「maccms 51」之后，右侧下拉里
+   * 仍列着 legado 的几十个分组，点进去一条都看不到
+   * （正是本仓反复强调的「下拉里有这个分组、选中却 0 条」）。
+   * 口径与发现页左栏一致：**按分类过滤，但不受搜索词 / 仅启用 / 仅报错影响** ——
+   * 这样每一项的计数就是「切过去能看到多少条」。
+   */
+  const srcGroupPool = computed(() =>
+    srcKind.value === 'all' ? sources.value : sources.value.filter((s) => s.kind === srcKind.value),
+  );
   const groupOptions = computed(() => {
     const set = new Set<string>();
-    for (const s of sources.value) {
-      for (const g of String(s.group ?? '').split(/[,，&]/)) {
-        const t = g.trim();
-        if (t) set.add(t);
-      }
-    }
+    for (const s of srcGroupPool.value) for (const g of sourceGroupsOf(s)) set.add(g);
     return [...set].sort((a, b) => a.localeCompare(b, 'zh'));
+  });
+  /** 分组清单 + 计数 + 「未分组」兜底桶（规则工坊的下拉用它） */
+  const wsGroupOptions = computed<SourceGroupOption[]>(() =>
+    sourceGroupOptions(sources.value, { includeUngrouped: true }),
+  );
+
+  /**
+   * 分类一变，已选分组可能整个消失 ⇒ **清掉它**。
+   * 不清的话列表会空着，而界面上看不出「为什么一条都没有」（分组名还挂在下拉里）。
+   */
+  watch(srcKind, () => {
+    if (srcGroup.value && !groupOptions.value.includes(srcGroup.value)) srcGroup.value = '';
   });
 
   const kindCounts = computed(() => {
@@ -47,7 +82,8 @@ export const useSourcesStore = defineStore('sources', () => {
         (s.name ?? '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q) || (s.comment ?? '').toLowerCase().includes(q));
     }
     if (srcKind.value !== 'all') list = list.filter((s) => s.kind === srcKind.value);
-    if (srcGroup.value) list = list.filter((s) => String(s.group ?? '').split(/[,，&]/).some((g) => g.trim() === srcGroup.value));
+    // 分组匹配走唯一实现（多组分隔符 / 「未分组」哨兵的语义只写一遍，见 source-groups.ts）
+    if (srcGroup.value) list = list.filter((s) => matchSourceGroup(s, srcGroup.value));
     if (srcOnlyEnabled.value) list = list.filter((s) => s.state.enabled);
     if (srcOnlyError.value) list = list.filter((s) => (s.comment ?? '').includes('//error'));
     const by = srcSort.value;
@@ -140,6 +176,8 @@ export const useSourcesStore = defineStore('sources', () => {
     sources, engines, loaded,
     srcQuery, srcGroup, srcKind, srcSort, srcOnlyEnabled, srcOnlyError,
     groupOptions, kindCounts, shownSources, eligible, allActions,
+    // 规则工坊左栏（与源管理页的那组刻意分开，见 wsQuery 注释）
+    wsQuery, wsGroup, wsGroupOptions,
     removedIds,
     loadMeta, toggle, batch, doValidate, doCreate, verifyOne, doBatchVerify, remove, exportSources, kindIcon,
     doRestoreRemoved,

@@ -14,6 +14,9 @@
  *    而 `chapters` 对 `books` 有 `ON DELETE CASCADE` → **每次刷新书籍信息都会清空目录**。
  *    必须用 `INSERT ... ON CONFLICT(bookUrl) DO UPDATE`（真正走 UPDATE，不触发级联）。
  *    叶子表（bookmarks/highlights/…）没有子表，用 REPLACE 是安全的。
+ * 5. ★ **读 TEXT 必须走 {@link all}/{@link one}**（别直接 `stmt(sql).get()`）：
+ *    `node:sqlite` 读回时**在第一个 NUL 处截断**，这两个口是**统一防护点**（缺陷类BU）。
+ *    绕过它们 = 任何含 `\u0000` 的字段静默丢后半段。
  *
  * ## 与 Legado 的对应
  * 表结构逐条来自 `F:\legado` 的 Room 实体（`books` / `chapters` / `bookmarks` / `highlights` /
@@ -354,6 +357,8 @@ interface SqlStatement {
   run(...args: unknown[]): { changes: number | bigint };
   get(...args: unknown[]): unknown;
   all(...args: unknown[]): unknown;
+  /** 列元数据（`node:sqlite` 有；NUL 安全读取靠它拿列名与声明类型） */
+  columns?(): Array<{ column: string; type?: string | null }>;
 }
 
 interface SqlDatabase {
@@ -447,10 +452,96 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
     }
     return cached;
   };
-  const all = (sql: string, ...params: SqlValue[]): Record<string, unknown>[] =>
-    stmt(sql).all(...params) as Record<string, unknown>[];
-  const one = (sql: string, ...params: SqlValue[]): Record<string, unknown> | undefined =>
-    stmt(sql).get(...params) as Record<string, unknown> | undefined;
+  /* ------------------------------------------------------------------ *
+   * NUL 安全读取 —— 缺陷类BU 的**统一防护**（所有读都走 all/one 两个口）
+   * ------------------------------------------------------------------ */
+
+  /**
+   * `node:sqlite` 读 TEXT 时**在第一个 NUL 处截断**。
+   *
+   * 实测（2026-09-28，node v22.22.2 · `DatabaseSync`）：
+   * ```
+   * 写入含 \u0000 的 TEXT（52 字符）→ 读回 22 字符（截到 NUL 前）
+   * 但 WHERE k = ? 用**原值**仍能命中 ⇒ 写入是完整的，只有读回被切
+   * ```
+   * 静默、无异常、无日志 —— 是最坏的一类缺陷（本项目的 `itemKey()` 分隔符正是 `\u0000`，
+   * 书架主键就踩在上面，代价是「书架的书互相串」）。
+   *
+   * ## 防护做法：读的时候把 TEXT 列包成 BLOB
+   * `CAST(col AS BLOB)` 拿回的是**原始字节**（含 NUL），`Buffer.from(u8).toString('utf8')`
+   * 就能完整还原。因为不能对 `SELECT *` 整体 CAST，这里用 `stmt.columns()` 取列名与**声明类型**，
+   * 再包一层子查询：
+   * ```sql
+   * SELECT CAST("a" AS BLOB) AS "a", "b", … FROM (<原 SQL>)
+   * ```
+   * 只 CAST **TEXT 列**，其余列原样 —— 避免把 INTEGER 读成 BLOB（实测那样会变成 `object`）。
+   *
+   * ## 两个刻意的保守点（宁可少保护，也不要读错数据）
+   * 1. **列名重复时不改写**（`SELECT a, a` 或带 JOIN 的同名列）：子查询里无法按列位区分，
+   *    改写会把第二列读成第一列的值。此时退回普通读并 `console.warn` 留痕。
+   * 2. **没有 TEXT 列时不改写**（如 `SELECT COUNT(*) AS c`）：省掉无谓的子查询。
+   *
+   * 结果按 SQL 文本缓存；改写只在**第一次**执行某条 SQL 时算一次。
+   */
+  const nulSafeCache = new Map<string, { sql: string; blobCols: string[] } | null>();
+  const nulWarned = new Set<string>();
+  const warnOnceSql = (sql: string, msg: string, e?: unknown): void => {
+    if (nulWarned.has(sql)) return;
+    nulWarned.add(sql);
+    // 兜底必须留痕（铁律 3）：跳过保护意味着「这条读可能被截断」，不能悄悄过去
+    console.warn(`[user-store/sqlite] ${msg}：${sql}`, e ?? '');
+  };
+
+  function nulSafeRead(sql: string): { sql: string; blobCols: string[] } | null {
+    const cached = nulSafeCache.get(sql);
+    if (cached !== undefined) return cached;
+    let out: { sql: string; blobCols: string[] } | null = null;
+    try {
+      const cols = stmt(sql).columns?.() ?? [];
+      const names = cols.map((c) => String(c.column));
+      const textCols = cols.filter((c) => String(c.type ?? '').toUpperCase() === 'TEXT').map((c) => String(c.column));
+      if (!textCols.length) {
+        out = null;
+      } else if (new Set(names).size !== names.length) {
+        warnOnceSql(sql, '该查询有重名列，跳过 NUL 安全读取（避免把同名第二列读成第一列）');
+      } else {
+        const sel = cols
+          .map((c) =>
+            textCols.includes(String(c.column))
+              ? `CAST("${c.column}" AS BLOB) AS "${c.column}"`
+              : `"${c.column}"`,
+          )
+          .join(', ');
+        out = { sql: `SELECT ${sel} FROM (${sql})`, blobCols: textCols };
+      }
+    } catch (e) {
+      warnOnceSql(sql, '取列元数据失败，跳过 NUL 安全读取', e);
+      out = null;
+    }
+    nulSafeCache.set(sql, out);
+    return out;
+  }
+
+  /** 把 TEXT 列读回的 BLOB 还原成字符串（NUL 完整保留）；非 BLOB 值原样返回 */
+  function unblobText(row: Record<string, unknown>, blobCols: readonly string[]): Record<string, unknown> {
+    for (const c of blobCols) {
+      const v = row[c];
+      if (v instanceof Uint8Array) row[c] = Buffer.from(v).toString('utf8');
+    }
+    return row;
+  }
+
+  const all = (sql: string, ...params: SqlValue[]): Record<string, unknown>[] => {
+    const safe = nulSafeRead(sql);
+    if (!safe) return stmt(sql).all(...params) as Record<string, unknown>[];
+    return (stmt(safe.sql).all(...params) as Record<string, unknown>[]).map((r) => unblobText(r, safe.blobCols));
+  };
+  const one = (sql: string, ...params: SqlValue[]): Record<string, unknown> | undefined => {
+    const safe = nulSafeRead(sql);
+    if (!safe) return stmt(sql).get(...params) as Record<string, unknown> | undefined;
+    const r = stmt(safe.sql).get(...params) as Record<string, unknown> | undefined;
+    return r === undefined ? undefined : unblobText(r, safe.blobCols);
+  };
 
   /** 嵌套安全的事务（SQLite 的 BEGIN 不可嵌套，SAVEPOINT 可以） */
   let depth = 0;
