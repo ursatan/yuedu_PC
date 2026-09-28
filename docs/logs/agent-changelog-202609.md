@@ -6,6 +6,23 @@
 
 ---
 
+[2026-09-28 17:00] **类BQ `~=` 是正则 find，被当 CSS 空白分词 ⇒ 静默空**（提交 `2713748`）｜
+`packages/core/src/selector/jsoup-select.ts`（新增 `parseJsoupAttrOp` + `ATTR_OP_RE`；`quoteAttrValues` 联动：见 `~=` 一律不碰）·
+`packages/core/src/__tests__/jsoup-select.test.ts`（+5 条）；探针 `tmp/probe-bq-attr-regex.mts`（10/10）、
+`tmp/probe-bq-yjxsw.mts`（真源详情页逐规则 A/B）、`tmp/scan-jsoup-attr-ops.mjs`、`tmp/probe-bq-ab.mjs`、`tmp/scan-bq-targets.mjs`。
+★ 实测：📂永久小说同一本书两实例 A/B —— 旧响应键 `id,kind,title,subtitle,meta,chapters,raw`（无 cover/summary/tags）
+⇒ 新增 `cover` / `summary` / `tags`，`meta` 从 `{}` 变 `{"最新章节":"第371章 倾覆天下"}`。
+★ 语料：`~=` **100 处 / 59 源**，89 处含正则元字符；`!=` 0 处。core 343（338 通过 / 5 环境失败，零新增）。
+
+[2026-09-28 16:45] **类BP 属性选择器「未加引号的值」含冒号即 `Invalid selector`**（提交 `63d1c9a`，任务 `#129`）｜
+`packages/core/src/selector/jsoup-select.ts`（`quoteAttrValues` 从 css.ts 迁入作单一实现，在
+selectJsoup / selectJsoupFrom / matchesAny 三处入口生效）· `packages/core/src/selector/css.ts`（去重复实现）·
+`packages/core/src/__tests__/jsoup-select.test.ts`（+6 条）；探针 `tmp/probe-129-repro.mts`、`tmp/probe-129-path.mts`、
+`tmp/probe-129-effect.mts`、`tmp/scan-attr-quote.mjs`、`tmp/scan-js-select-attr.mjs`。
+★ 实测：📘哔哩轻小说搜索 `RULE_PARSE@parse | Invalid selector meta[property=og:novel:book_name]`（2184ms）
+⇒ 该报错消失（余「站点返回空响应」，前提校验 `java.ajax 返回 "" 长度 0`＝本沙箱禁 spawn curl，属环境侧）。
+★ 语料：JS 规则 `.select('[未加引号值]')` 仅 2 源（哔哩轻小说、就去看网）。
+
 [2026-09-28 16:35] **汉典笔顺动画可播放 + 阅读浮层「最大化」**（提交 `34d1dad`，只改前端）｜
 `apps/web/src/utils/dict-html.ts`（`data-gif` → `data-dict-gif` + `playDictGif()`）、
 `components/ReaderOverlay.vue`（最大化按钮 + `.maxed` 样式 + 字典点击分支）、`views/DictView.vue`；
