@@ -165,8 +165,12 @@ F:\yuedu_PC
   剩余＝把 store 接上接线层；可迁移的只有 `reader.ts` 一族（books/groups/bookmarks/prefs/chapters）。
 - 已修（不再是待办）：`#129` jsoup 属性选择器带冒号值 → **类BP**（提交 `63d1c9a`）；
   同批发现的 **类BQ**（jsoup `~=` 是正则 find，被当 CSS 空白分词 ⇒ 静默空，语料 100 处/59 源）→ 提交 `2713748`。
+- **已量测并决定「不改」**：**类BR**（`=`/`^=`/`$=`/`*=` 的 trim+`equalsIgnoreCase` 差异）——
+  语料 834 处里**规则值含大写仅 11 处 / 7 源（1.3%）**，且实测最能命中的 2 例**都是源侧过期**
+  （起点/66书吧 `searchBook` 在 97KB 真实页命中 **0**；求书网 `describe`/`Other categories` 在 17KB 真实页**各 0**）
+  ⇒ 完全对齐要改全部 834 处、换零个已证实故障。**再动手的前提是拿到一个「两边大小写确实不同」的真实源**
+  （提交 `7ac2bea`；量级工具：`node scripts/scan-jsoup-attr-sel.mjs`）
 - 其余待办：`#131`（单本书改分组入口，**动手前先问用户**；⚠️ 2026-09-28 用户答复与代码不符，见 `project-status.md`）·
-  类BR（`=`/`^=`/`$=`/`*=` 的 trim+equalsIgnoreCase 差异，量级未测）·
   `#127`（explore `usedIndexes` 语义，先读 Legado 源码）· `#111`/`#112`（静默空长尾）·
   Phase 2（简繁转换/划线高亮/全文搜索）· Phase 3 主题系统（含 `#130`）· RSS 入口需先隐藏。
 - **站点侧不修**：`#94` 七猫官方验签变更 · `#96` 晋江 jsLib 遮蔽 `Map`（已定性，不做源级 hack）。
