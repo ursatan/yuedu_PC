@@ -254,7 +254,8 @@ async function reloadDetail(): Promise<void> {
   if (!it || refreshing.value) return;
   refreshing.value = true;
   try {
-    await r.loadDetail(it);
+    // **强制重拉**（用户 5-4：书架里的书平时读本地，只有点刷新才重新拉并回写本地）
+    await r.loadDetail(it, { force: true });
   } finally {
     refreshing.value = false;
   }
@@ -603,6 +604,8 @@ onBeforeUnmount(() => {
       <div class="se-head">
         <strong>{{ r.detail?.title || (r.detailLoading ? '加载中…' : '详情') }}</strong>
         <span class="se-kind" v-if="r.detail?.subtitle || r.detail?.author">{{ r.detail?.subtitle || r.detail?.author }}</span>
+        <!-- 5-4：书架里的书优先读**本地化**的详情/目录 ⇒ 明确告诉用户"这是本地数据、点刷新可重拉" -->
+        <span v-if="r.detailFromCache" class="se-cachechip" title="详情与目录来自本地缓存；点「↻ 刷新详情」才会重新拉取">💾 本地数据</span>
         <!-- 加入书架：弹「选分组」对话框（①-3）；已在书架则一键移出 -->
         <button v-if="!r.inCurrentShelf" class="btn mini" @click="addShelfOpen = true">加入书架</button>
         <button v-else class="btn mini" @click="r.toggleShelf()">移出书架</button>
@@ -1020,7 +1023,21 @@ onBeforeUnmount(() => {
 .rd-dark { color: var(--text-0); }
 .rd-sepia { color: #5b4636; background: #f4ecd8; border-radius: 8px; padding: 16px; }
 .rd-content p { margin: 0 0 14px; text-indent: 2em; }
-.rd-toc { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px; max-height: 46vh; overflow: auto; }
+/**
+ * 目录网格。
+ *
+ * ⚠️ `grid-auto-rows: max-content` 是**必需的**，不是可选项（用户实测：只有 1~2 章的短目录
+ * 会把目录项拉高、占满整个浮层）。成因链：
+ *   ① `.rd-toc-side` 是 `flex:1` ⇒ **容器高度确定**；
+ *   ② 行的默认尺寸是 `auto`，而项（`.rd-ch`）带 `overflow:hidden` ⇒ 它的**最小内容尺寸为 0**；
+ *   ③ 于是行既能被**拉伸**（项少、有正剩余空间）也能被**压缩**（项多、负剩余空间）。
+ * 实测两种病态（`tmp/probe-toc-short.mjs` 的受控实验：把目录折叠到 2 项）：
+ *   · 2 项  ⇒ 行高 **403px**（撑满 832px 容器，就是用户报的现象）
+ *   · 2170 项 ⇒ 行高 **16px**，而项的内容需要 24px ⇒ **文字被垂直裁掉**（padding 只剩 2px）
+ * 加 `grid-auto-rows: max-content` 后：2 项 35px、2170 项 35px（内容 33px 完整可见）。
+ * ⚠️ 单加 `align-content: start` **不管用**（实测行高仍是 16px）—— 别只改那个。
+ */
+.rd-toc { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); grid-auto-rows: max-content; gap: 6px; max-height: 46vh; overflow: auto; }
 /* 「没有匹配的章节」要占满整行（否则被当成一个网格单元挤在角落） */
 .rd-toc .empty { grid-column: 1 / -1; }
 /**
@@ -1127,6 +1144,11 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px;
 }
 .rd-cachechip-stop { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 11px; }
+/* 5-4：「详情/目录来自本地」提示 */
+.se-cachechip {
+  flex: none; font-size: 10.5px; color: var(--text-1);
+  background: var(--bg-3); border: 1px solid var(--border); border-radius: 999px; padding: 2px 7px;
+}
 /* 目录/书签浮层：**在阅读浮层内部**（父级 `.se-panel` 是 relative）⇒ 它的高度跟着浮层走，
    不再铺满整个窗口高度（用户 A：要「阅读界面的一个子浮层」的观感）。 */
 .rd-side-mask { position: absolute; inset: 0; z-index: 6; background: rgba(0, 0, 0, 0.28); border-radius: var(--r); }

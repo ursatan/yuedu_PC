@@ -1,21 +1,28 @@
 /**
- * 章节正文**离线缓存**（IndexedDB）。
+ * 章节正文**离线缓存** + **书籍详情/目录本地化**（同一个 IndexedDB）。
  *
  * ## 为什么是 IndexedDB 而不是 localStorage
- * 缓存的对象是「一整本书的正文」。localStorage 只有 ~5MB 且是**同步** API（写入会卡主线程），
- * 一本 2000 章的书轻松超过它；IndexedDB 有大得多的配额、全异步，不会阻塞渲染。
+ * 缓存的对象是「一整本书的正文 / 一整本目录（可达数千章）」。
+ * localStorage 只有 ~5MB 且是**同步** API（写入会卡主线程），一本 2000 章的书轻松超过它；
+ * IndexedDB 有大得多的配额、全异步，不会阻塞渲染。
  *
  * ## 语义
- *  · **写**：只在用户显式点「离线缓存」时批量写入（见 `cacheRange`）—— 不在阅读时偷偷写，
- *    否则用户读一遍就把整本抓下来了（对源站不礼貌，也占用户磁盘）。
- *  · **读**：`openChapter` 每次都先查缓存，命中则直接用（离线/断网也能读已缓存的章节）；
- *    **「↻ 刷新正文」会绕过缓存**（用户点刷新就是想要最新的）。
- *  · 键 = `sourceId|章节 payload 的稳定串`。payload 是源给的章节标识（含 chapterUrl/nid/sort 等），
- *    换章/换书天然不冲突；不用数组下标（那会在目录更新后串位）。
+ *  · **写**：
+ *    - 正文：默认在「阅读时按窗口预缓存」写（见 `prefetchWindow`，用户 5-5 要求 20 章未读窗口），
+ *      也支持用户显式点「离线缓存」批量写（`cacheRange`）。
+ *    - 详情/目录（store `books`）：**每次真正拉取详情成功后回写**（用户 5-2/5-4 要求本地化）。
+ *  · **读**：`openChapter` 先查正文缓存；书架书籍打开时先查 `books` 里的详情/目录。
+ *    **「↻ 刷新正文」绕过正文缓存**（用户点刷新就是想要最新的）；
+ *    **「↻ 刷新详情」传 `force`** 重新拉详情并回写。
+ *  · 键 = `sourceId|章节 payload 的稳定串`（正文）/ `itemKey(sourceId,payload)`（详情）。
+ *    payload 是源给的标识（含 chapterUrl/nid/sort 等），换章/换书天然不冲突；
+ *    不用数组下标（那会在目录更新后串位）。
  */
 const DB_NAME = 'yuedu-offline';
-const DB_VERSION = 1;
+/** ⚠️ 升版本必须同时在建库回调里建新 store（v2 加 `books`） */
+const DB_VERSION = 2;
 const STORE = 'chapters';
+const STORE_BOOKS = 'books';
 
 export interface CachedChapter {
   title?: string;
@@ -34,6 +41,8 @@ function openDb(): Promise<IDBDatabase> {
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+      // v2：书籍详情/目录本地化（用户 5-2/5-4）
+      if (!db.objectStoreNames.contains(STORE_BOOKS)) db.createObjectStore(STORE_BOOKS);
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -123,5 +132,127 @@ export async function clearCached(sourceId: string): Promise<number> {
     });
   } catch {
     return 0;
+  }
+}
+
+/* ============================ 书籍详情 / 目录本地化（用户 5-2/5-4） ============================ */
+
+/**
+ * 本地化的「详情 + 目录」。
+ *
+ * `detail` 是引擎 `detail` 动作的完整响应（含 `chapters`，可达成千上万条）——存 IndexedDB 无压力。
+ * `precacheKeys` 是 **5-5 的正文预缓存窗口**当前持有的章节键：窗口滑动时据此精确删除「掉出窗口」的
+ * 那些键，**不会误删用户自己点「⬇ 缓存」批量缓存的章节**（那些不在这个集合里）。
+ */
+export interface CachedBookMeta<T = unknown> {
+  detail: T;
+  at: number;
+  precacheKeys?: string[];
+}
+
+export async function putBookMeta<T>(bookKey: string, detail: T, precacheKeys?: string[]): Promise<void> {
+  /**
+   * ⚠️ **必须先转成纯数据**：调用方传进来的常是 Vue 的 reactive proxy（`detail.value`），
+   * 而 IndexedDB 写入会对值做 structuredClone —— **Proxy 不能被结构化克隆**，
+   * 直接 put 会抛 `DataCloneError`。踩过一次：书架的「详情/目录本地化」全静默失效，
+   * 表现是「每次打开书架的书都重新拉详情」（用户 5-2 报的正是这个），
+   * 而当时的 catch 把它吞了 ⇒ 排查了很久。所以这里既转换、也**留痕**。
+   */
+  let plain: T;
+  try {
+    plain = JSON.parse(JSON.stringify(detail)) as T;
+  } catch (e) {
+    console.warn('[book-cache] 详情无法序列化为纯数据，跳过本地化', e);
+    return;
+  }
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_BOOKS, 'readwrite');
+      const store = tx.objectStore(STORE_BOOKS);
+      const get = store.get(bookKey);
+      get.onsuccess = () => {
+        const prev = (get.result as CachedBookMeta<T> | undefined) ?? undefined;
+        store.put({
+          detail: plain,
+          at: Date.now(),
+          ...(precacheKeys ?? prev?.precacheKeys ? { precacheKeys: precacheKeys ?? prev?.precacheKeys } : {}),
+        }, bookKey);
+      };
+      get.onerror = () => store.put({ detail: plain, at: Date.now() }, bookKey);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+  } catch (e) {
+    console.warn('[book-cache] 写入详情失败（本地化跳过，不影响本次阅读）', e);
+  }
+}
+
+export async function getBookMeta<T>(bookKey: string): Promise<CachedBookMeta<T> | null> {
+  try {
+    const db = await openDb();
+    return await new Promise<CachedBookMeta<T> | null>((resolve) => {
+      const tx = db.transaction(STORE_BOOKS, 'readonly');
+      const req = tx.objectStore(STORE_BOOKS).get(bookKey);
+      req.onsuccess = () => resolve((req.result as CachedBookMeta<T> | undefined) ?? null);
+      req.onerror = () => resolve(null);
+    });
+  } catch (e) {
+    console.warn('[book-cache] 读取详情失败（回落为无本地数据）', e);
+    return null;
+  }
+}
+
+export async function deleteBookMeta(bookKey: string): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_BOOKS, 'readwrite');
+      tx.objectStore(STORE_BOOKS).delete(bookKey);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 只更新 `precacheKeys`（窗口滑动时用，不动 detail） */
+export async function setPrecacheKeys<T>(bookKey: string, keys: string[]): Promise<void> {
+  const cur = await getBookMeta<T>(bookKey);
+  if (!cur) return;
+  await putBookMeta(bookKey, cur.detail, keys);
+}
+
+/** 按**精确的章节键**删除正文缓存（窗口滑出时用；不会波及别的书/用户手动缓存的章节） */
+export async function deleteCachedByKeys(keys: readonly string[]): Promise<number> {
+  if (!keys.length) return 0;
+  try {
+    const db = await openDb();
+    return await new Promise<number>((resolve) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      const store = tx.objectStore(STORE);
+      for (const k of keys) store.delete(k);
+      tx.oncomplete = () => resolve(keys.length);
+      tx.onerror = () => resolve(0);
+    });
+  } catch {
+    return 0;
+  }
+}
+
+/** 该键是否已在正文缓存里（预缓存窗口用它跳过已缓存的章，省流量） */
+export async function hasCachedChapter(key: string): Promise<boolean> {
+  try {
+    const db = await openDb();
+    return await new Promise<boolean>((resolve) => {
+      const tx = db.transaction(STORE, 'readonly');
+      const req = tx.objectStore(STORE).getKey(key);
+      req.onsuccess = () => resolve(req.result !== undefined);
+      req.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
   }
 }

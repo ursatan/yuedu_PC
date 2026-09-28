@@ -11,7 +11,7 @@
  * 分组模型（字段 / bookSort 取值 / 未分组判据 / groupId 分配）全部照 Legado，
  * 说明见 `apps/web/src/shelf-groups.ts` 顶部；存储暂时仍是 localStorage（Phase 1.4 待迁移）。
  */
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useReaderStore, type ShelfBook } from '../stores/reader';
 import {
@@ -20,6 +20,8 @@ import {
 } from '../shelf-groups';
 import ShelfGroupManager from '../components/ShelfGroupManager.vue';
 import GroupEditDialog from '../components/GroupEditDialog.vue';
+import AddToShelfDialog from '../components/AddToShelfDialog.vue';
+import { toast } from '../toast';
 
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
@@ -141,15 +143,123 @@ const rows = computed(() =>
     when: fmtAgo(book.updatedAt),
     // 一本书可属多组（位掩码）；这里列出全部组名，用户才知道它在哪
     groups: reader.groupsSorted.filter((g) => isInGroup(book.group, g.groupId)).map((g) => g.groupName),
+    /**
+     * 5-1：封面进度条 + 右上角未读角标。判据**照 Legado**（见 reader store 的
+     * `readProgressOf` / `unreadOf`）：未开始 ⇒ 不画进度条；目录没加载过 ⇒ 不显示角标（不编数字）。
+     */
+    progress: reader.readProgressOf(book),
+    unread: reader.unreadOf(book),
+    /** 5-1：本次「更新」发现了新章节 ⇒ 角标高亮（Legado `bvUnread.setHighlight(lastCheckCount > 0)`） */
+    unreadHot: (book.lastCheckCount ?? 0) > 0,
+    /** 「禁止更新」的书在管理模式下标出来（避免用户以为更新按钮失灵） */
+    noUpdate: book.canUpdate === false,
   })),
 );
 
 function openReader(b: ShelfBook) {
-  void reader.openShelfBook(b); // 续读：自动到最后阅读章节
+  // 续读：详情/目录优先读**本地化**数据，直接进入上次阅读章节（用户 5-4）
+  void reader.openShelfBook(b, { read: true });
 }
 function openDetail(b: ShelfBook) {
-  void reader.openShelfBook({ ...b, lastChapter: undefined, lastIdx: undefined }); // 停详情页
+  // 详情：同样读本地化的详情/目录；要最新数据请点浮层里的「↻ 刷新详情」（用户 5-4）
+  void reader.openShelfBook(b, { read: false });
 }
+
+/** 单本删除：也走「删除确认」（用户 5-3 要求确认后再删） */
+function onDeleteOne(b: ShelfBook) {
+  selected.value = new Set(b.key ? [b.key] : []);
+  confirmDeleteOpen.value = true;
+}
+
+/* ============================ 5-3 更新 + 管理模式 ============================ */
+
+const manageMode = ref(false);
+/** 管理模式下的选中集合（键 = ShelfBook.key） */
+const selected = ref<Set<string>>(new Set());
+const confirmDeleteOpen = ref(false);
+/** 批量/单个「移入分组」对话框的目标书（复用「加入书架」那个对话框的数据层） */
+const groupTargets = ref<ShelfBook[]>([]);
+
+const selectedBooks = computed(() => filteredBooks.value.filter((b) => b.key && selected.value.has(b.key)));
+const allSelected = computed(() => filteredBooks.value.length > 0 && selectedBooks.value.length === filteredBooks.value.length);
+
+function toggleSelect(b: ShelfBook) {
+  if (!b.key) return;
+  const next = new Set(selected.value);
+  if (next.has(b.key)) next.delete(b.key);
+  else next.add(b.key);
+  selected.value = next;
+}
+function toggleSelectAll() {
+  selected.value = allSelected.value ? new Set() : new Set(filteredBooks.value.map((b) => b.key!).filter(Boolean));
+}
+function toggleManage() {
+  manageMode.value = !manageMode.value;
+  selected.value = new Set();
+}
+/** 「更新」= 更新**当前分组内**书籍的详情/目录（并写回本地） */
+async function updateCurrentGroup() {
+  const list = filteredBooks.value.filter((b) => b.canUpdate !== false);
+  if (!list.length) { toast('该分组里没有可更新的书（都被设为「禁止更新」）', 'info'); return; }
+  toast(`开始更新 ${list.length} 本书的详情/目录…`, 'info');
+  await reader.updateShelfBooks(list);
+  const s = reader.shelfUpdate;
+  toast(`更新完成：成功 ${s.done} · 失败 ${s.failed}`, s.failed ? 'warn' : 'ok');
+}
+/** 批量：更新详情目录（只作用于选中的书） */
+async function batchUpdate() {
+  const list = selectedBooks.value;
+  if (!list.length) return;
+  await reader.updateShelfBooks(list);
+  const s = reader.shelfUpdate;
+  toast(`更新完成：成功 ${s.done} · 失败 ${s.failed} · 跳过（禁止更新）${list.filter((b) => b.canUpdate === false).length}`, s.failed ? 'warn' : 'ok');
+}
+function batchAllowUpdate(allow: boolean) {
+  const list = selectedBooks.value;
+  if (!list.length) return;
+  reader.setBooksAllowUpdate(list, allow);
+  toast(`已${allow ? '允许' : '禁止'}更新 ${list.length} 本`, 'ok');
+}
+async function batchClearCache() {
+  const list = selectedBooks.value;
+  if (!list.length) return;
+  for (const b of list) await reader.clearBookCache(b);
+  toast(`已清理 ${list.length} 本的本地缓存（详情/目录 + 预缓存正文）`, 'ok');
+}
+async function doBatchDelete() {
+  const list = selectedBooks.value;
+  confirmDeleteOpen.value = false;
+  await reader.removeBooks(list);
+  toast(`已移出书架 ${list.length} 本`, 'ok');
+  selected.value = new Set();
+  if (!filteredBooks.value.length) manageMode.value = false;
+}
+/** 书卡上的「分组」按钮 → 用同一个「加入书架」对话框改分组（复用已有数据层） */
+function openGroupSwitch(books: ShelfBook[]) {
+  if (!books.length) return;
+  groupTargets.value = books;
+}
+function onGroupPicked(groupId: number) {
+  const targets = groupTargets.value;
+  groupTargets.value = [];
+  if (!targets.length) return;
+  reader.moveBooksToGroup(targets, groupId);
+  toast(`已把 ${targets.length} 本移入分组`, 'ok');
+}
+const groupInitial = computed(() => {
+  const b = groupTargets.value[0];
+  if (!b) return 0;
+  return reader.groupsSorted.find((g) => isInGroup(b.group, g.groupId))?.groupId ?? 0;
+});
+/** 管理模式下 Esc 退出 */
+function onKey(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return;
+  if (groupTargets.value.length) { groupTargets.value = []; return; }
+  if (confirmDeleteOpen.value) { confirmDeleteOpen.value = false; return; }
+  if (manageMode.value) manageMode.value = false;
+}
+onMounted(() => window.addEventListener('keydown', onKey));
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 // Esc 由各个浮层**自己**处理（一次 Esc 只关最上面那层）：
 //   `ShelfGroupManager` 内部再叠 `GroupEditDialog`，所以那边用「有没有开对话框」做闸门。
 </script>
@@ -174,6 +284,21 @@ function openDetail(b: ShelfBook) {
           <div class="bs-title">我的书架<span>共 {{ bookCount }} 本</span></div>
           <!-- ①-1：分组管理入口 -->
           <button class="bs-manage" title="分组管理：新建 / 排序 / 编辑 / 删除" @click="managerOpen = true">⚙ 分组管理</button>
+        </div>
+        <!-- 5-3 管理模式：左侧提供「全选 + 批量操作」（用户要求） -->
+        <div v-if="manageMode" class="bs-batch">
+          <label class="bs-all">
+            <input type="checkbox" :checked="allSelected" @change="toggleSelectAll()" />
+            <span>全选（已选 {{ selectedBooks.length }} / {{ filteredBooks.length }}）</span>
+          </label>
+          <div class="bs-batch-btns">
+            <button class="bs-bbtn danger" :disabled="!selectedBooks.length" @click="confirmDeleteOpen = true">🗑 删除</button>
+            <button class="bs-bbtn" :disabled="!selectedBooks.length" @click="batchAllowUpdate(true)">✓ 允许更新</button>
+            <button class="bs-bbtn" :disabled="!selectedBooks.length" @click="batchAllowUpdate(false)">⛔ 禁止更新</button>
+            <button class="bs-bbtn" :disabled="!selectedBooks.length" @click="openGroupSwitch(selectedBooks)">▣ 移入分组</button>
+            <button class="bs-bbtn" :disabled="!selectedBooks.length" @click="batchClearCache()">🧹 清理缓存</button>
+            <button class="bs-bbtn" :disabled="!selectedBooks.length" @click="batchUpdate()">↻ 更新详情目录</button>
+          </div>
         </div>
         <div class="bs-sep"></div>
         <div class="bs-body">
@@ -209,6 +334,17 @@ function openDetail(b: ShelfBook) {
         <div class="bm-head">
           <h2>{{ activeGroupName }}</h2>
           <span class="sub">{{ filteredBooks.length }} 本 · 点击封面续读</span>
+          <span style="flex: 1"></span>
+          <!-- 5-3：更新当前分组内书籍的详情/目录（写回本地） -->
+          <button
+            class="bm-btn" :disabled="reader.shelfUpdate.running || !filteredBooks.length"
+            :title="'更新本分组内书籍的详情/目录，并写入本地'"
+            @click="updateCurrentGroup()"
+          >{{ reader.shelfUpdate.running ? `⬆ 更新中 ${reader.shelfUpdate.done}/${reader.shelfUpdate.total}` : '⬆ 更新' }}</button>
+          <!-- 5-3：管理模式开关（按钮变「退出管理」） -->
+          <button class="bm-btn" :class="{ on: manageMode }" @click="toggleManage()">
+            {{ manageMode ? '✕ 退出管理' : '⚙ 管理' }}
+          </button>
         </div>
         <div class="bs-sep"></div>
         <div class="bm-body">
@@ -219,7 +355,11 @@ function openDetail(b: ShelfBook) {
             <p v-else>书架还没有书。</p>
           </div>
           <div v-else class="book-grid">
-            <div v-for="(r, i) in rows" :key="r.book.title" class="book-card">
+            <div
+              v-for="(r, i) in rows" :key="r.book.key ?? r.book.title" class="book-card"
+              :class="{ sel: manageMode && r.book.key && selected.has(r.book.key) }"
+              @click="manageMode && toggleSelect(r.book)"
+            >
               <div class="poster" :class="posterClass(i)">
                 <img
                   v-if="r.book.cover" class="poster-img" :src="imgSrc(r.book.cover, { sourceId: r.book.sourceId, cover: true })" alt="" loading="lazy" fetchpriority="low"
@@ -229,7 +369,25 @@ function openDetail(b: ShelfBook) {
                   <div class="t">{{ r.book.title }}</div>
                   <div class="s">{{ r.book.author ?? '' }}</div>
                 </div>
-                <div class="cover-actions">
+                <!-- 5-1：封面底部阅读进度条（判据照 Legado readProgress；未开始 ⇒ 不画） -->
+                <span v-if="r.progress !== null" class="pc-prog" :title="`阅读进度 ${Math.round((r.progress ?? 0) * 100)}%`">
+                  <i :style="{ width: `${Math.round((r.progress ?? 0) * 100)}%` }"></i>
+                </span>
+                <!-- 5-1：封面右上角未读章节数（对应 Legado 的 bvUnread；lastCheckCount>0 时高亮） -->
+                <span
+                  v-if="r.unread !== null && r.unread > 0" class="pc-unread" :class="{ hot: r.unreadHot }"
+                  :title="r.unreadHot ? `有更新：未读 ${r.unread} 章` : `未读 ${r.unread} 章`"
+                >{{ r.unread > 99 ? '99+' : r.unread }}</span>
+                <!-- 5-3 管理模式：左上角多选框 -->
+                <label v-if="manageMode" class="pc-check" @click.stop="toggleSelect(r.book)">
+                  <input type="checkbox" :checked="!!r.book.key && selected.has(r.book.key)" @change="toggleSelect(r.book)" />
+                </label>
+                <!-- 5-3 管理模式：中间删除 + 分组切换 -->
+                <div v-if="manageMode" class="pc-manage">
+                  <button class="pm-btn danger" @click.stop="selectedBooks.length && toggleSelect(r.book); onDeleteOne(r.book)">🗑 删除</button>
+                  <button class="pm-btn" @click.stop="openGroupSwitch([r.book])">▣ 分组</button>
+                </div>
+                <div v-else class="cover-actions">
                   <button class="cover-btn ghost" @click.stop="openDetail(r.book)">ⓘ 详情</button>
                   <button class="cover-btn primary" @click.stop="openReader(r.book)">▶ {{ r.book.lastChapter ? '继续' : '开始' }}</button>
                 </div>
@@ -237,7 +395,8 @@ function openDetail(b: ShelfBook) {
               <div class="nm" :title="r.book.lastChapter?.title">
                 {{ r.book.title }}
                 <span v-if="r.tag" class="tag" :class="r.tag.cls">{{ r.tag.text }}</span>
-                <button class="rm" title="移出书架" @click.stop="reader.removeFromShelf(r.book)">×</button>
+                <span v-if="r.noUpdate" class="tag gray" title="已设为「禁止更新」：更新按钮会跳过它">禁更</span>
+                <button v-if="!manageMode" class="rm" title="移出书架" @click.stop="reader.removeFromShelf(r.book)">×</button>
               </div>
               <div class="au">{{ r.book.lastChapter ? `读到：${r.book.lastChapter.title}` : (r.book.author ?? '未开始阅读') }}</div>
               <div v-if="r.when" class="au dim" :title="r.groups.length ? '分组：' + r.groups.join('、') : '未分组'">
@@ -248,6 +407,33 @@ function openDetail(b: ShelfBook) {
         </div>
       </div>
     </template>
+
+    <!-- 5-3：删除确认（不弹 window.confirm —— 无头浏览器里它恒返回 false，测不了） -->
+    <div v-if="confirmDeleteOpen" class="del-mask" @click.self="confirmDeleteOpen = false">
+      <div class="del-dlg">
+        <h3>删除书籍</h3>
+        <p>
+          将从书架移出 <b>{{ selectedBooks.length }}</b> 本书，并清理它们的本地缓存
+          （详情/目录 + 预缓存正文）。<br />
+          <span class="del-tip">源站上的书不受影响，之后还能重新加入书架。</span>
+        </p>
+        <div class="del-names" v-if="selectedBooks.length <= 8">{{ selectedBooks.map((b) => b.title).join('、') }}</div>
+        <div class="del-names" v-else>{{ selectedBooks.slice(0, 8).map((b) => b.title).join('、') }} 等 {{ selectedBooks.length }} 本</div>
+        <div class="del-btns">
+          <button class="bm-btn" @click="confirmDeleteOpen = false">取消</button>
+          <button class="bm-btn danger" @click="doBatchDelete()">🗑 确认删除</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5-3：移入分组（复用「加入书架」对话框的数据层与对话框） -->
+    <AddToShelfDialog
+      v-if="groupTargets.length"
+      title="移入分组" confirm-text="确定"
+      :initial-group-id="groupInitial"
+      :book-title="groupTargets.length === 1 ? groupTargets[0]!.title : `${groupTargets.length} 本书`"
+      @confirm="onGroupPicked" @close="groupTargets = []"
+    />
 
     <ShelfGroupManager v-if="managerOpen" @close="managerOpen = false" />
     <GroupEditDialog
@@ -350,4 +536,74 @@ function openDetail(b: ShelfBook) {
 @media (max-width: 1000px) {
   .bs-layout { grid-template-columns: 1fr; }
 }
+/* ============================ 5-1 封面进度条 / 未读角标 ============================ */
+.pc-prog {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 4px;
+  background: rgba(0, 0, 0, 0.45); border-radius: 0 0 8px 8px; overflow: hidden;
+}
+.pc-prog i { display: block; height: 100%; background: var(--acc); transition: width 0.2s; }
+.pc-unread {
+  position: absolute; top: 5px; right: 5px; z-index: 2;
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 10.5px; font-weight: 700; font-family: var(--mono);
+  background: rgba(0, 0, 0, 0.62); color: #fff; border: 1px solid rgba(255, 255, 255, 0.25);
+}
+/* 有更新（Legado lastCheckCount > 0）⇒ 高亮 */
+.pc-unread.hot { background: var(--red); border-color: #fff; }
+
+/* ============================ 5-3 管理模式 ============================ */
+.bm-btn {
+  flex: none; padding: 5px 10px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--bg-3); color: var(--text-1);
+  font-size: 12px; font-family: var(--font);
+}
+.bm-btn:hover:not(:disabled) { border-color: var(--acc-dim); color: var(--text-0); }
+.bm-btn:disabled { opacity: 0.5; cursor: default; }
+.bm-btn.on { background: var(--brand-soft); color: #fff; border-color: var(--brand); }
+.bm-btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, var(--line)); }
+
+.bs-batch { padding: 8px 6px 2px; }
+.bs-all { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-1); cursor: pointer; }
+.bs-batch-btns { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.bs-bbtn {
+  text-align: left; padding: 6px 9px; border-radius: 7px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--bg-3); color: var(--text-1);
+  font-size: 11.5px; font-family: var(--font);
+}
+.bs-bbtn:hover:not(:disabled) { border-color: var(--acc-dim); color: var(--text-0); }
+.bs-bbtn:disabled { opacity: 0.45; cursor: default; }
+.bs-bbtn.danger { color: var(--red); }
+
+/* 管理模式下卡片的浮层控件 */
+.book-card { position: relative; }
+.book-card.sel .poster { outline: 2px solid var(--acc); outline-offset: -2px; }
+.pc-check { position: absolute; top: 5px; left: 5px; z-index: 2; cursor: pointer; }
+.pc-check input { width: 16px; height: 16px; accent-color: var(--acc); cursor: pointer; }
+.pc-manage {
+  position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%);
+  display: flex; flex-direction: column; gap: 6px; padding: 0 10px;
+}
+.pm-btn {
+  padding: 6px 0; border-radius: 7px; cursor: pointer; font-size: 11.5px; font-family: var(--font);
+  border: 1px solid rgba(255, 255, 255, 0.28); background: rgba(0, 0, 0, 0.55); color: #fff;
+}
+.pm-btn:hover { background: rgba(0, 0, 0, 0.72); }
+.pm-btn.danger { background: rgba(220, 38, 38, 0.85); border-color: rgba(255, 255, 255, 0.3); }
+.tag.gray { background: rgba(148, 163, 184, 0.15); color: var(--muted); }
+
+/* 删除确认对话框 */
+.del-mask { position: fixed; inset: 0; z-index: 1040; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; justify-content: center; }
+.del-dlg {
+  width: min(440px, 92vw); padding: 16px 18px; border-radius: var(--r);
+  background: var(--bg-1); border: 1px solid var(--border-strong); box-shadow: var(--shadow);
+}
+.del-dlg h3 { margin: 0 0 8px; font-size: 15px; }
+.del-dlg p { margin: 0; font-size: 13px; color: var(--text-1); line-height: 1.7; }
+.del-tip { font-size: 11.5px; color: var(--muted); }
+.del-names {
+  margin-top: 10px; padding: 8px 10px; border-radius: 8px; font-size: 12px;
+  background: var(--bg-3); color: var(--text-1); line-height: 1.6;
+}
+.del-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 </style>

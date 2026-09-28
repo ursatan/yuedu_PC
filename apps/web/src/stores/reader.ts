@@ -1,8 +1,12 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { runAction, aggregateSearch } from '../api';
-// 离线缓存（IndexedDB）：章节正文的读写，见 utils/chapter-cache.ts 的语义说明
-import { getCachedChapter, putCachedChapter, countCached, clearCached } from '../utils/chapter-cache';
+// 离线缓存（IndexedDB）：章节正文的读写 + 详情/目录本地化，见 utils/chapter-cache.ts 的语义说明
+import {
+  getCachedChapter, putCachedChapter, countCached, clearCached,
+  getBookMeta, putBookMeta, deleteBookMeta, setPrecacheKeys, deleteCachedByKeys, hasCachedChapter,
+  chapterKey,
+} from '../utils/chapter-cache';
 import {
   DEFAULT_BOOK_SORT, addGroupBit, isInGroup, isUngrouped, nextGroupId, removeGroupBit,
   uniqueGroupName, type ShelfGroup,
@@ -40,6 +44,10 @@ export interface ShelfBook {  /**
   sourceId: string; payload: unknown; title: string; author?: string; cover?: string; kind?: string;
   lastChapter?: { title: string; payload: unknown }; lastIdx?: number; updatedAt?: number;
   /**
+   * `lastIdx` = 已读到第几章（**0 基**）—— 对应 Legado `Book.durChapterIndex`。
+   * 未读章节数 / 阅读进度条都由它 + `totalChapterNum` 推出，判据见 `readProgressOf` / `unreadOf`。
+   */
+  /**
    * 播放进度（秒）。**对齐 OmniFlow** 的 `progressSec`/`durationSec`（影视库进度条用）。
    * 仅视频类会写；由 `PlayerOverlay` 节流上报（见 `recordProgress`）。
    */
@@ -61,6 +69,17 @@ export interface ShelfBook {  /**
   latestChapterTime?: number;
   /** 目录章节总数（加载目录时记录）—— 对应 Legado `Book.totalChapterNum`；给「按进度」排序算百分比 */
   totalChapterNum?: number;
+  /**
+   * **允许更新**（对应 Legado `Book.canUpdate`，默认 `true`）。
+   * 「更新」按钮/批量「更新详情目录」会**跳过** `canUpdate === false` 的书（用户 5-3 的「禁止更新」）。
+   */
+  canUpdate?: boolean;
+  /**
+   * 上一次检查更新时**新增的章节数**（对应 Legado `Book.lastCheckCount`）。
+   * > 0 时未读角标**高亮**（Legado `BooksAdapterGrid.kt:100` `bvUnread.setHighlight(lastCheckCount > 0)`）。
+   * 每次「更新」后按 `新章节数 - 旧章节数` 重算；用户读完最新章节后清零。
+   */
+  lastCheckCount?: number;
 }
 
 /** 观影历史（影视详情/播放时记录） */
@@ -211,6 +230,26 @@ export const useReaderStore = defineStore('reader', () => {
   }
   const inCurrentShelf = computed(() => hasInShelf(currentKey.value));
 
+  /**
+   * 把**当前已加载的详情/目录**写进本地（用户 5-2/5-4）。
+   *
+   * 触发点：加入书架的那一刻（`toggleShelf` / `addToShelf`）—— 此时详情往往已经在内存里
+   * （用户是"看了详情才决定加入"的），直接落盘零成本；顺带把章节总数记进书架条目，
+   * 封面进度条与未读角标立刻就有数（`noteTocLoaded` 的判据）。
+   */
+  function localizeNow(title?: string): void {
+    const chs = detail.value?.chapters ?? [];
+    const key = currentKey.value;
+    if (!key || !chs.length) return;
+    const b = shelf.value.find((x) => x.key === key);
+    if (!b) return;
+    // 首章标题补进 lastChapter 之外的信息不必要；这里只管目录规模与本地化
+    if ((b.totalChapterNum ?? 0) < chs.length) b.totalChapterNum = chs.length;
+    if (!b.title && title) b.title = title;
+    saveShelf();
+    void putBookMeta(key, detail.value);
+  }
+
   function toggleShelf() {
     const d = detail.value;
     if (!d?.title) return;
@@ -232,10 +271,12 @@ export const useReaderStore = defineStore('reader', () => {
       });
     }
     saveShelf();
+    // 5-2：**入架当下就把已经拉到的详情/目录本地化**（含章节总数 ⇒ 进度条/未读角标立刻可用）。
+    // 不做的话，「加入书架」后第一次打开还得重新拉一次详情，用户反馈的「每次都重新拉」就是这个形态。
+    localizeNow(d.title);
   }
   function removeFromShelf(b: ShelfBook) {
-    shelf.value = shelf.value.filter((x) => x !== b);
-    saveShelf();
+    void removeBooks([b]);
   }
 
   /**
@@ -262,6 +303,7 @@ export const useReaderStore = defineStore('reader', () => {
     }
     if (groupId !== undefined) setBookGroup(b, groupId);
     saveShelf();
+    localizeNow(d.title);
   }
 
   /* ------------------------------------------------------------------ *
@@ -374,15 +416,48 @@ export const useReaderStore = defineStore('reader', () => {
     saveShelf();
   }
 
-  /** 0~100 进度：「按进度」排序用。视频按 播放秒/总秒；书籍按 (读到第几章+1)/章节总数 */
+  /**
+   * 阅读进度（`0~1`），**照 Legado `BookExtensions.kt:403-409` 逐条对齐**：
+   * ```kotlin
+   * fun Book.readProgress(): Float? {
+   *     if (durChapterIndex == 0 && durChapterPos == 0) return null   // 未开始 ⇒ 不显示进度条
+   *     val chapterCount = simulatedTotalChapterNum()
+   *     if (chapterCount <= 1) return 1f                              // 只有 1 章视为读完
+   *     val lastChapterIndex = chapterCount - 1
+   *     return (durChapterIndex.toFloat() / lastChapterIndex).coerceIn(0f, 1f)
+   * }
+   * ```
+   * ⚠️ 两个容易搞错的点（都照抄 Legado，不要"顺手改合理"）：
+   *  ① 分母是 **`total - 1`**，不是 `total`（读完最后一章才是 100%）；
+   *  ② **未开始返回 `null` ⇒ 不画进度条**（不是画一条 0% 的空槽）。
+   * `simulatedTotalChapterNum()` 只在本仓不支持的「模拟阅读」模式下与 `totalChapterNum` 不同，
+   * 故这里直接用 `totalChapterNum`。
+   */
+  function readProgressOf(b: ShelfBook): number | null {
+    if ((b.lastIdx ?? 0) === 0) return null;
+    const total = b.totalChapterNum ?? 0;
+    if (total <= 1) return 1;
+    return Math.min(1, Math.max(0, (b.lastIdx ?? 0) / (total - 1)));
+  }
+
+  /**
+   * 未读章节数，**照 Legado `Book.kt:172`**：`max(simulatedTotalChapterNum - durChapterIndex - 1, 0)`。
+   * ⇒ `未读 = max(total - lastIdx - 1, 0)`（读完最后一章为 0）。
+   * 目录还没加载过（`totalChapterNum` 为空）时返回 `null` ⇒ UI 不显示角标（**不编数字**）。
+   */
+  function unreadOf(b: ShelfBook): number | null {
+    const total = b.totalChapterNum ?? 0;
+    if (total <= 0) return null;
+    return Math.max(total - (b.lastIdx ?? 0) - 1, 0);
+  }
+
+  /** 0~100 进度：「按进度」排序用。视频按 播放秒/总秒；书籍用 Legado 口径的 `readProgressOf` */
   function progressPercentOf(b: ShelfBook): number {
     if (b.durationSec && b.durationSec > 0 && b.progressSec) {
       return Math.min(100, Math.round((100 * b.progressSec) / b.durationSec));
     }
-    if (b.totalChapterNum && b.totalChapterNum > 0 && b.lastIdx !== undefined && b.lastIdx >= 0) {
-      return Math.min(100, Math.round((100 * (b.lastIdx + 1)) / b.totalChapterNum));
-    }
-    return 0;
+    const p = readProgressOf(b);
+    return p === null ? 0 : Math.min(100, Math.round(p * 100));
   }
 
   /**
@@ -395,7 +470,15 @@ export const useReaderStore = defineStore('reader', () => {
     if (!(chapterCount > 0)) return;
     const b = shelf.value.find((x) => x.key === currentKey.value);
     if (!b) return;
-    b.latestChapterTime = Date.now();
+    /**
+     * `lastCheckCount` 照 Legado `BookChapterList.kt:168-174`：**只在目录变长时**写
+     * `list.size - totalChapterNum`（本次发现的新增章节数），随后 `latestChapterTime = now`。
+     * 没变长就保持原值（Legado 也没清零 —— 清零发生在「开始阅读」那一步，见 `saveProgress`）。
+     */
+    if ((b.totalChapterNum ?? 0) < chapterCount) {
+      b.lastCheckCount = chapterCount - (b.totalChapterNum ?? 0);
+      b.latestChapterTime = Date.now();
+    }
     b.totalChapterNum = chapterCount;
     saveShelf();
   }
@@ -406,6 +489,8 @@ export const useReaderStore = defineStore('reader', () => {
     b.lastChapter = { title: ch.title, payload: ch.payload };
     b.lastIdx = chapterIdx.value;
     b.updatedAt = Date.now();
+    // 照 Legado `ReadBook.saveRead()`：保存阅读进度时清零「有更新」高亮
+    b.lastCheckCount = 0;
     saveShelf();
     if (b.kind === 'video') recordWatch(b.sourceId, b.payload, b.title, b.cover, ch);
   }
@@ -522,16 +607,46 @@ export const useReaderStore = defineStore('reader', () => {
     return out;
   }
 
-  async function loadDetail(it: Record<string, unknown>) {
+  /** 本次详情是否来自**本地缓存**（UI 用它提示「本地数据 · 点刷新重新拉取」，用户 5-4） */
+  const detailFromCache = ref(false);
+
+  /**
+   * 详情/目录：**已在书架的书优先读本地**（用户 5-2/5-4）。
+   *
+   * 语义（照用户口径）：
+   *  · 书架里的书 → 打开时**直接用本地化的详情+目录**（不请求上游）；只有 `force`（点「↻ 刷新详情」/
+   *    「↻ 更新目录」）才重新拉取，并把新结果**回写本地**。
+   *  · 不在书架的书（从发现页/搜索打开）→ 行为不变，每次都拉（本地化只服务书架，避免展示陈旧目录）。
+   *  · 本地读失败/没有 → 回落请求，成功后回写。
+   */
+  async function loadDetail(it: Record<string, unknown>, opts: { force?: boolean } = {}) {
+    const payload = (it.payload ?? {}) as unknown;
+    const key = itemKey(sourceId.value, payload);
+    const inShelf = shelf.value.some((x) => x.key === key);
     detailLoading.value = true;
     try {
-      const r = (await runAction(sourceId.value, 'detail', { id: JSON.stringify(it.payload ?? {}) })) as ReaderDetail;
+      if (!opts.force && inShelf) {
+        const local = await getBookMeta<ReaderDetail>(key);
+        if (local?.detail?.chapters?.length) {
+          detail.value = mergeDetail(detail.value, local.detail);
+          detailFromCache.value = true;
+          noteTocLoaded(detail.value?.chapters?.length ?? 0);
+          if (it.kind === 'video') {
+            recordWatch(sourceId.value, payload, local.detail.title ?? String(it.title ?? ''), local.detail.cover ?? (it.cover ? String(it.cover) : undefined));
+          }
+          return;
+        }
+      }
+      const r = (await runAction(sourceId.value, 'detail', { id: JSON.stringify(payload) })) as ReaderDetail;
       detail.value = mergeDetail(detail.value, r);
+      detailFromCache.value = false;
       // 目录到位 → 记「更新时间」与章节总数（只对已在书架的书生效，见 noteTocLoaded）
       noteTocLoaded(detail.value?.chapters?.length ?? 0);
+      // **回写本地**：详情+目录本地化（用户 5-2）。写失败不影响本次阅读。
+      if (inShelf && detail.value?.chapters?.length) void putBookMeta(key, detail.value);
       // 影视：详情打开即记入观影历史
       if (it.kind === 'video') {
-        recordWatch(sourceId.value, it.payload ?? {}, r.title ?? String(it.title ?? ''), r.cover ?? (it.cover ? String(it.cover) : undefined));
+        recordWatch(sourceId.value, payload, r.title ?? String(it.title ?? ''), r.cover ?? (it.cover ? String(it.cover) : undefined));
       }
     } catch (e) {
       detailErr.value = '详情加载失败：' + String(e instanceof Error ? e.message : e);
@@ -588,6 +703,8 @@ export const useReaderStore = defineStore('reader', () => {
         detailErr.value = '';
         saveProgress(ch);
       }
+      // 5-5：真实抓过一章后维护预缓存窗口（只对书架内书籍生效 + 防抖 800ms）
+      if (mode !== 'refresh') schedulePrefetch();
       if (mode === 'write') {
         await putCachedChapter(sourceId.value, ch.payload, {
           ...(r.title ? { title: r.title } : {}),
@@ -606,7 +723,127 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   /**
-   * **后台批量缓存**（用户 4-3 的「离线缓存」）。
+   * **抓正文并写缓存**，但**不碰任何阅读状态**（不动 `chapter` / `chapterIdx`）。
+   *
+   * ⚠️ 为什么必须与 `openChapter` 分开：`openChapter` 会把结果写进 `chapter.value` 并重设
+   * `chapterIdx` —— 后台批量缓存/预缓存若复用它，**界面会被"劫持"**：用户正在读第 5 章，
+   * 后台缓到第 25 章时正文就跳成第 25 章了。这个坑原先就存在于「⬇ 离线缓存」的批量路径里
+   * （`cacheChapters` 调的是 `openChapter`），5-5 的自动预缓存会让它必现，所以这里拆开。
+   */
+  async function fetchAndCacheChapter(ch: { title: string; payload: unknown }): Promise<void> {
+    const r = (await runAction(sourceId.value, 'content', { id: JSON.stringify(ch.payload ?? {}) })) as {
+      title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean;
+      media?: { url: string; format?: string; alternatives?: string[]; headers?: Record<string, string> };
+    };
+    await putCachedChapter(sourceId.value, ch.payload, {
+      ...(r.title ? { title: r.title } : {}),
+      paragraphs: r.paragraphs ?? [],
+      ...(r.subContent ? { subContent: r.subContent } : {}),
+      ...(r.imageStyle ? { imageStyle: r.imageStyle } : {}),
+      ...(r.imageDecode !== undefined ? { imageDecode: r.imageDecode } : {}),
+      ...(r.media ? { media: r.media } : {}),
+    });
+  }
+
+  /* ============================ 5-5 正文预缓存窗口 ============================ */
+
+  const PRECACHE_KEY = 'yuedu-precache-count';
+  const PRECACHE_DEFAULT = 20;
+  const clampPrecache = (n: number): number =>
+    (Number.isFinite(n) ? Math.max(0, Math.min(200, Math.floor(n))) : PRECACHE_DEFAULT);
+
+  /**
+   * 预缓存窗口大小（章）。**0 = 关闭**；默认 **20**（用户 5-5 明确要求）。
+   * 入口在「设置 → 阅读设置」。语义：保持「当前章之后的 N 章未读正文」在本地，随阅读进度向后滑动。
+   */
+  const precacheCount = ref<number>(clampPrecache(Number(localStorage.getItem(PRECACHE_KEY) ?? PRECACHE_DEFAULT)));
+  function setPrecacheCount(n: number): void {
+    precacheCount.value = clampPrecache(n);
+    localStorage.setItem(PRECACHE_KEY, String(precacheCount.value));
+  }
+
+  /** 每本书「预缓存窗口」当前持有的章节键：内存 + 落盘（窗口滑动时据此**精确**删除掉出窗口的） */
+  const windowKeys = new Map<string, string[]>();
+  let precacheSeq = 0;
+  /** 预缓存进度（给 UI 显示「后台缓存中 x/y」，可与用户手动缓存并存） */
+  const precacheState = ref<{ running: boolean; bookKey: string; done: number; total: number }>(
+    { running: false, bookKey: '', done: 0, total: 0 },
+  );
+  let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * 维护「当前章之后 N 章」的正文缓存窗口。
+   *
+   * 用户口径（5-5）：*默认保持 20 章未读章节正文缓存，随阅读进度继续向后缓存，保持缓存章节数*。
+   * 所以每次滑动都做两件事：
+   *   ① **删**：窗口外的、**且是本窗口持有的**键（`windowKeys`/`meta.precacheKeys`）——
+   *      只删自己管的，**绝不碰用户点「⬇ 缓存」手动缓存的那批**；
+   *   ② **补**：窗口内还没缓存的章，逐个抓（先 `hasCachedChapter` 跳过，省流量）。并发 2，够快也不打源站。
+   * 只在**书架里的书**上跑（用户明确说「书架内书籍」）。
+   */
+  async function prefetchWindow(): Promise<void> {
+    const n = precacheCount.value;
+    const chs = detail.value?.chapters ?? [];
+    if (n <= 0 || !chs.length || chapterIdx.value < 0) return;
+    const key = currentKey.value;
+    if (!key || !shelf.value.some((x) => x.key === key)) return;
+
+    const cur = chapterIdx.value;
+    const win = chs
+      .slice(cur + 1, cur + 1 + n)
+      .filter((c) => !c.isVolume)
+      .map((c) => ({ ch: c, k: chapterKey(sourceId.value, c.payload) }));
+    const winSet = new Set(win.map((x) => x.k));
+
+    const prev = windowKeys.get(key) ?? (await getBookMeta(key))?.precacheKeys ?? [];
+    const drop = prev.filter((k) => !winSet.has(k));
+    if (drop.length) await deleteCachedByKeys(drop);
+    windowKeys.set(key, [...winSet]);
+    void setPrecacheKeys(key, [...winSet]);
+
+    const todo: typeof win = [];
+    for (const w of win) {
+      if (!(await hasCachedChapter(w.k))) todo.push(w);
+    }
+    if (!todo.length) return;
+
+    const my = ++precacheSeq;
+    precacheState.value = { running: true, bookKey: key, done: 0, total: todo.length };
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (my !== precacheSeq) return;
+        const i = next++;
+        const t = todo[i];
+        if (!t) return;
+        try {
+          await fetchAndCacheChapter(t.ch);
+        } catch {
+          /* 单章失败不影响其它（源站抖动/章节需要登录等）——不静默改全局状态 */
+        }
+        if (my === precacheSeq) precacheState.value.done += 1;
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(2, todo.length) }, worker));
+    } finally {
+      if (my === precacheSeq) precacheState.value.running = false;
+    }
+  }
+
+  /** 防抖触发（翻章很频繁，别每章都立刻跑一轮） */
+  function schedulePrefetch(): void {
+    if (precacheCount.value <= 0) return;
+    if (prefetchTimer) clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(() => {
+      prefetchTimer = null;
+      void prefetchWindow();
+    }, 800);
+  }
+
+
+  /**
+   * **后台批量缓存**（用户 4-3 的「离线缓存」对话框）。
    *
    * 语义：把 `[from, to]` 章**逐章真实请求一遍**并写进 IndexedDB。
    *  · 只跳过卷标题行（没有正文页）；已缓存过的**也重抓一次**（用户点缓存通常就是要最新）；
@@ -635,7 +872,9 @@ export const useReaderStore = defineStore('reader', () => {
         const t = targets[i];
         if (!t) return;
         try {
-          await openChapter(t.ch, { cache: 'write' });
+          // ⚠️ 必须用 fetchAndCacheChapter 而不是 openChapter —— 后者会把正文写进 `chapter.value`，
+          //    后台缓到第 25 章时用户界面就跳到第 25 章了（5-5 的自动预缓存会让这个坑必现）
+          await fetchAndCacheChapter(t.ch);
           if (my === cacheSeq) cacheJob.value.done += 1;
         } catch {
           if (my === cacheSeq) cacheJob.value.failed += 1;
@@ -714,20 +953,45 @@ export const useReaderStore = defineStore('reader', () => {
     openDetail(sourceId.value, it);
   }
 
-  /** 书架续读：打开详情 → 有进度则直接到最后阅读章节，否则停详情页 */
-  async function openShelfBook(b: ShelfBook) {
+  /**
+   * 打开书架里的书。
+   *
+   * `opts.read`（默认 `true`）= 「继续阅读」：详情到位后**直接打开上次读到的章节**；
+   * `false` = 「详情」：只把详情/目录铺出来，停在详情页。
+   *
+   * 两条路径都**优先读本地**（用户 5-2/5-4：书架里的书，详情/目录已本地化，不该每点一次就重新拉）。
+   * 只有本地没有（或用户点了刷新）才请求上游，并把结果回写本地。
+   */
+  async function openShelfBook(b: ShelfBook, opts: { read?: boolean; force?: boolean } = {}) {
+    const read = opts.read ?? true;
     open.value = true;
     sourceId.value = b.sourceId;
     it0.value = { payload: b.payload };
     reset();
     detail.value = { title: b.title, author: b.author, cover: b.cover };
+    detailFromCache.value = false;
     detailLoading.value = true;
+    const key = b.key ?? itemKey(b.sourceId, b.payload);
     try {
-      const r = (await runAction(b.sourceId, 'detail', { id: JSON.stringify(b.payload ?? {}) })) as ReaderDetail;
-      if (r) detail.value = mergeDetail(detail.value, r);
+      // ---- ① 本地优先（详情+目录） ----
+      let used = false;
+      if (!opts.force) {
+        const local = await getBookMeta<ReaderDetail>(key);
+        if (local?.detail?.chapters?.length) {
+          detail.value = mergeDetail(detail.value, local.detail);
+          detailFromCache.value = true;
+          used = true;
+        }
+      }
+      // ---- ② 本地没有才请求上游，并回写 ----
+      if (!used) {
+        const r = (await runAction(b.sourceId, 'detail', { id: JSON.stringify(b.payload ?? {}) })) as ReaderDetail;
+        if (r) detail.value = mergeDetail(detail.value, r);
+        if (detail.value?.chapters?.length) void putBookMeta(key, detail.value);
+      }
       noteTocLoaded(detail.value?.chapters?.length ?? 0);
       const chs = detail.value?.chapters ?? [];
-      if (b.lastChapter && chs.length) {
+      if (read && b.lastChapter && chs.length) {
         // 优先按**章节 URL** 定位（标题会变、索引会因目录更新而漂移，URL 最稳）
         const want = (b.lastChapter.payload ?? {}) as { chapterUrl?: string };
         let idx = want.chapterUrl ? chs.findIndex((c) => (c.payload as { chapterUrl?: string } | undefined)?.chapterUrl === want.chapterUrl) : -1;
@@ -736,10 +1000,85 @@ export const useReaderStore = defineStore('reader', () => {
         if (idx >= 0) void openChapter(chs[idx]!);
       }
     } catch (e) {
-      detailErr.value = '详情加载失败：' + String(e instanceof Error ? e.message : e);
+      // 本地有数据时网络失败不该把已有目录抹掉（离线也能继续读）
+      detailErr.value = detailFromCache.value ? '' : '详情加载失败：' + String(e instanceof Error ? e.message : e);
     } finally {
       detailLoading.value = false;
     }
+  }
+
+  /* ============================ 5-3 书架维护（更新 / 批量操作） ============================ */
+
+  /** 「更新」进度：更新一批书的详情/目录（UI 显示 x/y） */
+  const shelfUpdate = ref<{ running: boolean; done: number; total: number; failed: number }>(
+    { running: false, done: 0, total: 0, failed: 0 },
+  );
+  let shelfUpdateSeq = 0;
+
+  /**
+   * 更新一批书的**详情/目录**并**写回本地**（用户 5-3 的「更新」按钮与批量「更新详情目录」）。
+   *
+   * 照 Legado 两条语义：
+   *  · `canUpdate === false` 的书**跳过** —— Legado `Book.canUpdate` 就是给「禁止更新」用的；
+   *  · 目录变长时 `lastCheckCount = 新章节数 - 旧总数`（`BookChapterList.kt:172`），
+   *    未读角标据此**高亮**（`BooksAdapterGrid.kt:100`）；读完一次即清零（`saveProgress`）。
+   */
+  async function updateShelfBooks(books: ShelfBook[]): Promise<void> {
+    const targets = books.filter((b) => b.canUpdate !== false);
+    const my = ++shelfUpdateSeq;
+    shelfUpdate.value = { running: true, done: 0, total: targets.length, failed: 0 };
+    for (const b of targets) {
+      if (my !== shelfUpdateSeq) return;
+      const key = b.key ?? itemKey(b.sourceId, b.payload);
+      try {
+        const r = (await runAction(b.sourceId, 'detail', { id: JSON.stringify(b.payload ?? {}) })) as ReaderDetail;
+        const chapters = r?.chapters ?? [];
+        if (chapters.length) {
+          const before = b.totalChapterNum ?? 0;
+          await putBookMeta(key, r);
+          b.totalChapterNum = chapters.length;
+          if (before < chapters.length) {
+            b.lastCheckCount = chapters.length - before;
+            b.latestChapterTime = Date.now();
+          }
+          if (!b.cover && r?.cover) b.cover = r.cover;
+          if (!b.author && (r?.author ?? r?.subtitle)) b.author = r.author ?? r.subtitle;
+        }
+        shelfUpdate.value.done += 1;
+      } catch {
+        shelfUpdate.value.failed += 1;
+      }
+    }
+    shelfUpdate.value.running = false;
+    saveShelf();
+  }
+
+  /** 清掉某本书的**本地化缓存**（详情/目录 + 预缓存窗口持有的正文；不碰用户手动「⬇ 缓存」的那批） */
+  async function clearBookCache(b: ShelfBook): Promise<void> {
+    const key = b.key ?? itemKey(b.sourceId, b.payload);
+    const keys = windowKeys.get(key) ?? (await getBookMeta(key))?.precacheKeys ?? [];
+    if (keys.length) await deleteCachedByKeys(keys);
+    windowKeys.delete(key);
+    await deleteBookMeta(key);
+  }
+
+  /** 批量移出书架（顺带清本地化缓存，不留残渣） */
+  async function removeBooks(books: ShelfBook[]): Promise<void> {
+    const keys = new Set(books.map((b) => b.key ?? itemKey(b.sourceId, b.payload)));
+    for (const b of books) await clearBookCache(b);
+    shelf.value = shelf.value.filter((x) => !keys.has(x.key ?? itemKey(x.sourceId, x.payload)));
+    saveShelf();
+  }
+
+  /** 批量「允许更新 / 禁止更新」（Legado `Book.canUpdate`） */
+  function setBooksAllowUpdate(books: ShelfBook[], allow: boolean): void {
+    for (const b of books) b.canUpdate = allow;
+    saveShelf();
+  }
+
+  /** 批量移入分组（复用位掩码数据层 `setBookGroup`） */
+  function moveBooksToGroup(books: ShelfBook[], groupId: number): void {
+    for (const b of books) setBookGroup(b, groupId);
   }
 
   /** 换源：按书名跨源搜索 */
@@ -814,8 +1153,14 @@ export const useReaderStore = defineStore('reader', () => {
     // 书架分组（见 shelf-groups.ts）
     groups, groupsSorted, groupsVisible, groupBookCount, ungroupedCount, shelfSort, setShelfSort,
     createGroup, updateGroup, deleteGroup, moveGroup, setBookGroup, progressPercentOf, noteTocLoaded,
+    // 5-1 进度条 / 未读角标（判据照 Legado，见各函数注释）
+    readProgressOf, unreadOf,
+    // 5-3 书架维护
+    shelfUpdate, updateShelfBooks, clearBookCache, removeBooks, setBooksAllowUpdate, moveBooksToGroup,
+    // 5-5 正文预缓存窗口
+    precacheCount, setPrecacheCount, precacheState, prefetchWindow,
     // `loadDetail` 必须导出：详情浮层的「↻ 刷新」按钮（③-2）要重新拉一次详情/目录
-    openDetail, readFirst, openFromDiscover, openShelfBook, loadDetail,
+    openDetail, readFirst, openFromDiscover, openShelfBook, loadDetail, detailFromCache,
     openChapter, chOffset, openSwitch, switchTo, close, reset,
     // 离线缓存（4-3 的「离线缓存」按钮）
     cacheJob, cacheChapters, cancelCache, countCached, clearCached,

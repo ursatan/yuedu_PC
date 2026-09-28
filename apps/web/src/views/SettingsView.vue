@@ -104,6 +104,30 @@ function exportCookies() {
           <div class="setting-info"><b>续读记忆</b><span>打开书架卡片自动定位到最后阅读章节</span></div>
           <span class="tag green">已启用</span>
         </div>
+        <!-- 5-5：正文预缓存窗口（用户要求：默认保持 20 章未读正文缓存） -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>预缓存章节数</b>
+            <span>
+              书架里的书随阅读进度**自动向后缓存**这么多「未读章节」的正文，保持窗口大小（默认 20，0 = 关闭）。
+              缓存后可离线/断网阅读；掉出窗口的缓存会被清理（<b>不会</b>动你点「⬇ 缓存」手动缓存的那批）。
+            </span>
+          </div>
+          <div class="setting-input">
+            <input
+              :value="reader.precacheCount" type="number" min="0" max="200"
+              @change="reader.setPrecacheCount(Number(($event.target as HTMLInputElement).value))"
+            />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>当前预缓存</b>
+            <span v-if="reader.precacheState.running">后台缓存中 {{ reader.precacheState.done }} / {{ reader.precacheState.total }}</span>
+            <span v-else>窗口 {{ reader.precacheCount }} 章 · 空闲</span>
+          </div>
+          <button class="btn sm" @click="reader.prefetchWindow()">立即维护窗口</button>
+        </div>
       </template>
 
       <!-- 播放 -->
