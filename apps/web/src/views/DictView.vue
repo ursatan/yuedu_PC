@@ -11,7 +11,7 @@
 import { computed, ref } from 'vue';
 import { useDictStore, BUILTIN_DICT_RULES, type DictRule } from '../stores/dict';
 import { toast } from '../toast';
-import { sanitizeHtml as sanitize } from '../utils/sanitize';
+import { decorateDictHtml, dictResultIsPlain, playDictAudio } from '../utils/dict-html';
 
 const dict = useDictStore();
 const editing = ref<DictRule | null>(null);
@@ -77,6 +77,13 @@ async function testLookup(): Promise<void> {
   if (!w) { toast('先输入要查的词', 'warn'); return; }
   await dict.lookup(w);
 }
+/** 试查结果里的发音按钮（汉典等）：站点自己的 JS 我们跑不了 ⇒ 自己接管点击（与阅读浮层同一实现） */
+function onResultClick(e: MouseEvent): void {
+  const el = (e.target as HTMLElement | null)?.closest?.('[data-dict-audio]');
+  if (!el) return;
+  e.preventDefault();
+  void playDictAudio(el);
+}
 </script>
 
 <template>
@@ -123,13 +130,18 @@ async function testLookup(): Promise<void> {
         <input v-model="testWord" class="kw" placeholder="输入词语后回车（用所有启用的字典查询）" @keyup.enter="testLookup()" />
         <button class="btn sm primary" :disabled="dict.querying" @click="testLookup()">{{ dict.querying ? '查询中…' : '查词' }}</button>
       </div>
-      <div class="test-results">
+      <div class="test-results" @click="onResultClick">
         <div v-for="(res, i) in dict.results" :key="i" class="dict-sec">
           <div class="dict-sec-name">{{ res.name }}<span class="ms">{{ res.ms }}ms</span></div>
           <!-- 这里的「试查」是**一次问全部**（与阅读浮层「点一个查一个」的 tab 模式不同）⇒ 查询中给个提示 -->
           <div v-if="res.state !== 'done'" style="font-size: 12px; color: var(--muted)">查询中…</div>
           <div v-else-if="res.err" class="err-text">{{ res.err }}</div>
-          <div v-else class="dict-html" v-html="sanitize(res.text)"></div>
+          <!-- 站点返回的短文本（未收录该词 / 404）⇒ 如实提示，别当正文渲染 -->
+          <div v-else-if="dictResultIsPlain(res.text)" class="dict-note">
+            站点返回（不是释义正文）：<code>{{ res.text }}</code>
+          </div>
+          <!-- 与阅读浮层同一套渲染前处理（相对地址补全 / 图片走代理 / 链接新标签 / 发音按钮接管） -->
+          <div v-else class="dict-html" v-html="decorateDictHtml(res.text, res.base)"></div>
         </div>
         <div v-if="!dict.results.length" class="empty">还没查过词。</div>
       </div>
@@ -209,8 +221,17 @@ async function testLookup(): Promise<void> {
 .ms { font-size: 10.5px; color: var(--faint); font-family: var(--mono); margin-left: 6px; font-weight: 400; }
 .dict-html { font-size: 13px; line-height: 1.8; color: var(--text-1); word-break: break-word; }
 .dict-html :deep(img) { max-width: 100%; }
-.dict-html :deep(h1), .dict-html :deep(h2), .dict-html :deep(h3) { font-size: 14px; margin: 10px 0 4px; }
 .dict-html :deep(a) { color: var(--brand); }
+.dict-html :deep(h1), .dict-html :deep(h2), .dict-html :deep(h3) { font-size: 14px; margin: 10px 0 4px; }
+/* 站点返回的短文本提示（未收录该词 / 404） */
+.dict-note { font-size: 12.5px; color: var(--muted); background: var(--bg-3); border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; }
+.dict-note code { font-family: var(--mono); font-size: 11.5px; color: var(--text-0); word-break: break-all; }
+/* 发音按钮（汉典等）：站点自己的样式表没有，我们给基础样式 */
+.dict-html :deep([data-dict-audio]) {
+  cursor: pointer; margin-left: 4px; border: 1px solid var(--line); border-radius: 6px;
+  padding: 1px 6px; background: var(--bg-3); color: var(--text-0);
+}
+.dict-html :deep([data-dict-audio]:hover) { border-color: var(--acc-dim); color: var(--brand); }
 .mask { position: fixed; inset: 0; z-index: 1200; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; justify-content: center; }
 .dlg { width: min(620px, 94vw); background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); padding: 16px; box-shadow: var(--shadow); }
 .dlg textarea { width: 100%; box-sizing: border-box; padding: 8px; border-radius: 8px; background: var(--bg-3); border: 1px solid var(--line); color: var(--text-0); font-family: var(--mono); font-size: 12px; }

@@ -13,8 +13,9 @@ import AddToShelfDialog from './AddToShelfDialog.vue';
 import { toast } from '../toast';
 // 字典（4-5）：规则 + 查词（执行在服务端 `/api/dict/query`，见 stores/dict.ts）
 import { useDictStore } from '../stores/dict';
-// 远端 HTML 的最小消毒（字典结果是 HTML，要 v-html）
-import { sanitizeHtml } from '../utils/sanitize';
+// 字典结果渲染前处理：相对地址补全 / 图片走代理 / 链接新标签 / 发音按钮接管（用户 2026-09-28）
+// （内含 `sanitizeHtml` 的最小消毒，见该文件顶部注释：**先消毒再 decorate**，白名单不放宽）
+import { decorateDictHtml, dictResultIsPlain, playDictAudio } from '../utils/dict-html';
 
 const r = useReaderStore();
 const audio = useAudioStore();
@@ -590,13 +591,32 @@ function scrollToChapterPos(pos: number): void {
 }
 
 /**
- * 字典结果的**最小消毒**再 `v-html`（实现见 `utils/sanitize.ts`，与字典管理页共用一份）。
+ * 字典结果的消毒 + 渲染前处理都在 `utils/dict-html.ts` 的 `decorateDictHtml` 里
+ * （内部先调 `sanitizeHtml`）—— 这里不再单独引用消毒函数，避免两处规则漂移。
  */
-const sanitizeDictHtml = sanitizeHtml;
 
 const dict = useDictStore();
 /** 字典窗当前 tab 的结果（模板里据此判 idle / loading / done） */
 const dictActive = computed(() => dict.results.find((x) => x.name === dict.activeName) ?? null);
+/**
+ * 当前 tab 结果**渲染前处理过**的 HTML（用户 2026-09-28）：
+ * 相对地址补全 / 图片走代理 / 链接新标签打开 / 发音按钮补回行为 —— 见 `utils/dict-html.ts` 顶部注释。
+ */
+const dictActiveHtml = computed(() =>
+  dictActive.value ? decorateDictHtml(dictActive.value.text, dictActive.value.base) : '',
+);
+/**
+ * 结果是「站点返回的短文本」而不是正文 HTML（未收录该词 / 站点 404 / 代理回话）。
+ * 实测：查不成词的「她犹」时汉典 404，本机代理把响应换成 18 字节文案 —— 当正文渲染会莫名其妙。
+ */
+const dictActivePlain = computed(() => (dictActive.value ? dictResultIsPlain(dictActive.value.text) : false));
+/** 字典正文里的发音按钮（汉典 `<button data-audio>`）：站点自己的 JS 我们跑不了 ⇒ 自己接管点击 */
+function onDictBodyClick(e: MouseEvent): void {
+  const el = (e.target as HTMLElement | null)?.closest?.('[data-dict-audio]');
+  if (!el) return;
+  e.preventDefault();
+  void playDictAudio(el);
+}
 /** 字典浮层的「点遮罩关闭」也要防拖选误关（判据同 `.se-mask`，见 `onMaskMouseDown`） */
 let dictMaskDownSelf = false;
 function onDictMaskDown(e: MouseEvent): void { dictMaskDownSelf = e.target === e.currentTarget; }
@@ -1036,7 +1056,7 @@ onBeforeUnmount(() => {
             title="重新查询当前字典（忽略已缓存的结果）" @click="dict.lookupOne(dict.activeName, true)"
           >↻</button>
         </div>
-        <div class="rd-dict-body">
+        <div class="rd-dict-body" @click="onDictBodyClick">
           <div v-if="!dict.results.length" class="empty">
             没有启用的字典。去「工具 → 字典」里新建或导入字典规则。
           </div>
@@ -1051,8 +1071,15 @@ onBeforeUnmount(() => {
                 <span class="rd-dict-ms">{{ dictActive.ms }}ms</span>
               </div>
               <div v-if="dictActive.err" class="err-text">{{ dictActive.err }}</div>
-              <!-- 字典站的输出是 HTML（Legado 同样按 HTML 渲染）；先做最小消毒再 v-html -->
-              <div v-else class="rd-dict-html" v-html="sanitizeDictHtml(dictActive.text)"></div>
+              <!-- 站点返回的是短文本（未收录该词 / 404 / 代理回话）⇒ 如实提示，别当正文渲染 -->
+              <div v-else-if="dictActivePlain" class="rd-dict-note">
+                <span class="rd-dict-note-h">站点返回（不是释义正文，可能是未收录该词）：</span>
+                <span class="rd-dict-note-t">{{ dictActive.text }}</span>
+                <div class="rd-dict-note-hint">换个更完整的词、或换一个字典 tab 再试。</div>
+              </div>
+              <!-- 字典站的输出是 HTML（Legado 同样按 HTML 渲染）；**先消毒再 decorate**：
+                   补全相对地址、图片走代理、链接新标签打开、发音按钮由我们接管 -->
+              <div v-else class="rd-dict-html" v-html="dictActiveHtml"></div>
             </template>
           </template>
         </div>
@@ -1349,12 +1376,32 @@ onBeforeUnmount(() => {
 .rd-dtab.retry:disabled { opacity: 0.45; cursor: default; }
 .rd-dict-body { overflow: auto; padding: 10px 12px; }
 .rd-dict-idle { font-size: 12px; color: var(--muted); padding: 6px 0; }
+/* 「站点返回的短文本」提示块（未收录该词 / 404 / 代理回话） */
+.rd-dict-note { font-size: 12px; line-height: 1.7; color: var(--text-1); background: var(--bg-3); border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; }
+.rd-dict-note-h { display: block; color: var(--muted); font-size: 11.5px; margin-bottom: 4px; }
+.rd-dict-note-t { display: block; font-family: var(--mono); font-size: 11.5px; color: var(--text-0); word-break: break-all; }
+.rd-dict-note-hint { margin-top: 6px; font-size: 11px; color: var(--faint); }
 .rd-dict-sec { border-bottom: 1px dashed var(--border); padding-bottom: 10px; margin-bottom: 10px; }
 .rd-dict-sec:last-child { border-bottom: 0; }
 .rd-dict-name { font-size: 12.5px; font-weight: 700; color: var(--brand); margin-bottom: 6px; }
 .rd-dict-ms { font-size: 10.5px; color: var(--faint); font-family: var(--mono); margin-left: 6px; font-weight: 400; }
 .rd-dict-html { font-size: 12.5px; line-height: 1.75; color: var(--text-1); word-break: break-word; }
-.rd-dict-html img { max-width: 100%; }
-.rd-dict-html h1, .rd-dict-html h2, .rd-dict-html h3 { font-size: 13.5px; margin: 10px 0 4px; color: var(--text-0); }
-.rd-dict-html a { color: var(--brand); }
+/* ★ `v-html` 注入的内容**没有 scoped 属性** ⇒ 它下面的选择器必须用 `:deep()`
+   （否则规则整条失效；探针靠 `getComputedStyle(...).cursor === 'pointer'` 抓到过这个疏漏） */
+.rd-dict-html :deep(img) { max-width: 100%; height: auto; }
+.rd-dict-html :deep(h1), .rd-dict-html :deep(h2), .rd-dict-html :deep(h3) { font-size: 13.5px; margin: 10px 0 4px; color: var(--text-0); }
+.rd-dict-html :deep(a) { color: var(--brand); }
+/* 字典站自己的样式表不会加载（我们只渲染 HTML）⇒ 发音按钮/表格/列表要我们自己给基础样式 */
+.rd-dict-html :deep(table) { border-collapse: collapse; max-width: 100%; }
+.rd-dict-html :deep(td), .rd-dict-html :deep(th) { border: 1px solid var(--border); padding: 2px 6px; }
+.rd-dict-html :deep(ul), .rd-dict-html :deep(ol) { padding-left: 18px; margin: 6px 0; }
+.rd-dict-html :deep([data-dict-audio]) {
+  display: inline-block; cursor: pointer; vertical-align: middle; margin-left: 4px;
+  border: 1px solid var(--line); border-radius: 6px; padding: 1px 5px;
+  background: var(--bg-3); color: var(--text-0); line-height: 1.4;
+}
+.rd-dict-html :deep([data-dict-audio]:hover) { border-color: var(--acc-dim); color: var(--brand); }
+.rd-dict-html :deep([data-dict-audio] svg) { width: 13px; height: 13px; fill: currentColor; vertical-align: -2px; }
+/* 站点图标类小图（logo/分享图标）在窄浮窗里很吵 ⇒ 限制高度，避免撑爆 */
+.rd-dict-html :deep(img[src*="logo"]) { max-height: 22px; }
 </style>

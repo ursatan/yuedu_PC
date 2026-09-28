@@ -26,6 +26,7 @@
  */
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
+import { dictOrigin } from '../utils/dict-html';
 
 export interface DictRule {
   name: string;
@@ -48,6 +49,12 @@ export interface DictResult {
   err: string;
   ms: number;
   state: 'idle' | 'loading' | 'done';
+  /**
+   * 该字典的**站点 origin**（从 `urlRule` 解析）。
+   * 渲染前处理要用它把结果 HTML 里的**相对地址**补全（汉典的图片是 `/images/…`，
+   * 不补全就会打到我们自己的服务 ⇒ 404 ⇒ 「图片不显示」），并作为代理的 Referer（防盗链）。
+   */
+  base: string;
 }
 
 /**
@@ -204,7 +211,7 @@ export const useDictStore = defineStore('dict', () => {
     word.value = text;
     lookupOpen.value = true;
     const targets = enabledRules.value;
-    results.value = targets.map((r) => ({ name: r.name, text: '', err: '', ms: 0, state: 'idle' as const }));
+    results.value = targets.map((r) => ({ name: r.name, text: '', err: '', ms: 0, state: 'idle' as const, base: dictOrigin(r.urlRule) }));
     activeName.value = targets[0]?.name ?? '';
   }
 
@@ -213,6 +220,7 @@ export const useDictStore = defineStore('dict', () => {
     cur.state = 'loading';
     cur.text = '';
     cur.err = '';
+    cur.base = dictOrigin(rule.urlRule); // 渲染前处理要用（相对地址补全 + 代理 Referer）
     const t0 = Date.now();
     let text2 = '';
     let err = '';
