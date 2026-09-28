@@ -170,7 +170,8 @@ try {
   // 进度条宽度照 Legado 口径：round(100 * lastIdx / (total-1))；2170 章读第 6 章 ⇒ 0%（本来就该是 0）
   const expectW = `${Math.round((100 * (b0.lastIdx ?? 0)) / Math.max(1, (b0.totalChapterNum ?? 1) - 1))}%`;
   check(card.hasBar && card.barW === expectW, `5-1：封面底部有阅读进度条（宽 ${card.barW} = round(100*${b0.lastIdx}/${(b0.totalChapterNum ?? 1) - 1})）`);
-  check(card.badge !== null && Number(card.badge.replace('+', '')) === Math.min(expectUnread ?? 0, 99), `5-1：未读角标 = total-lastIdx-1 = ${expectUnread}（显示 ${card.badge}）`);
+  // ★ 2026-09-28 用户要求：角标显示**完整数字**（2846 就写 2846），不再截断成 99+
+  check(card.badge !== null && Number(card.badge) === (expectUnread ?? 0), `5-1：未读角标 = total-lastIdx-1 = ${expectUnread}（显示 ${card.badge}，完整不截断）`);
   check(card.hot === false, '5-1：读完之后「有更新」高亮已清零（Legado saveRead 语义）');
   const shelfShot = await send('Page.captureScreenshot', { format: 'png' });
   writeFileSync(`${SHOTDIR}/shelf-progress.png`, Buffer.from(shelfShot.data, 'base64'));

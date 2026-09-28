@@ -145,7 +145,8 @@ const rows = computed(() =>
     groups: reader.groupsSorted.filter((g) => isInGroup(book.group, g.groupId)).map((g) => g.groupName),
     /**
      * 5-1：封面进度条 + 右上角未读角标。判据**照 Legado**（见 reader store 的
-     * `readProgressOf` / `unreadOf`）：未开始 ⇒ 不画进度条；目录没加载过 ⇒ 不显示角标（不编数字）。
+     * `readProgressOf` / `unreadOf`）：未开始 ⇒ `progress = null`（画空槽，宽度 0）；
+     * 目录没加载过 ⇒ 不显示角标（不编数字）。
      */
     progress: reader.readProgressOf(book),
     unread: reader.unreadOf(book),
@@ -192,6 +193,12 @@ function toggleSelect(b: ShelfBook) {
 }
 function toggleSelectAll() {
   selected.value = allSelected.value ? new Set() : new Set(filteredBooks.value.map((b) => b.key!).filter(Boolean));
+}
+/** Add：反选 —— 已选的取消、当前分组里未选的选上（只作用于可见书单，与全选同一口径） */
+function invertSelect() {
+  const next = new Set<string>();
+  for (const b of filteredBooks.value) if (b.key && !selected.value.has(b.key)) next.add(b.key);
+  selected.value = next;
 }
 function toggleManage() {
   manageMode.value = !manageMode.value;
@@ -287,10 +294,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         </div>
         <!-- 5-3 管理模式：左侧提供「全选 + 批量操作」（用户要求） -->
         <div v-if="manageMode" class="bs-batch">
-          <label class="bs-all">
-            <input type="checkbox" :checked="allSelected" @change="toggleSelectAll()" />
-            <span>全选（已选 {{ selectedBooks.length }} / {{ filteredBooks.length }}）</span>
-          </label>
+          <div class="bs-sel">
+            <label class="bs-all">
+              <input type="checkbox" :checked="allSelected" @change="toggleSelectAll()" />
+              <span>全选（已选 {{ selectedBooks.length }} / {{ filteredBooks.length }}）</span>
+            </label>
+            <!-- Add：反选（已选的取消、未选的选中） -->
+            <button
+              class="bs-invert" :disabled="!filteredBooks.length"
+              title="反选：已选的取消，未选的选中" @click="invertSelect()"
+            >⇄ 反选</button>
+          </div>
           <div class="bs-batch-btns">
             <button class="bs-bbtn danger" :disabled="!selectedBooks.length" @click="confirmDeleteOpen = true">🗑 删除</button>
             <button class="bs-bbtn" :disabled="!selectedBooks.length" @click="batchAllowUpdate(true)">✓ 允许更新</button>
@@ -369,22 +383,30 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
                   <div class="t">{{ r.book.title }}</div>
                   <div class="s">{{ r.book.author ?? '' }}</div>
                 </div>
-                <!-- 5-1：封面底部阅读进度条（判据照 Legado readProgress；未开始 ⇒ 不画） -->
-                <span v-if="r.progress !== null" class="pc-prog" :title="`阅读进度 ${Math.round((r.progress ?? 0) * 100)}%`">
+                <!-- 5-1：封面底部阅读进度条（判据照 Legado readProgress；未开始 ⇒ 空槽，用户要求也画出来） -->
+                <span
+                  class="pc-prog" :class="{ zero: r.progress === null }"
+                  :title="r.progress === null ? '未开始阅读' : `阅读进度 ${Math.round((r.progress ?? 0) * 100)}%`"
+                >
                   <i :style="{ width: `${Math.round((r.progress ?? 0) * 100)}%` }"></i>
                 </span>
-                <!-- 5-1：封面右上角未读章节数（对应 Legado 的 bvUnread；lastCheckCount>0 时高亮） -->
+                <!-- 5-1：封面右上角未读章节数（对应 Legado 的 bvUnread；lastCheckCount>0 时高亮）
+                     ★ 显示完整数字（用户要求：未读 2846 就写 2846），不截断成 99+ -->
                 <span
                   v-if="r.unread !== null && r.unread > 0" class="pc-unread" :class="{ hot: r.unreadHot }"
                   :title="r.unreadHot ? `有更新：未读 ${r.unread} 章` : `未读 ${r.unread} 章`"
-                >{{ r.unread > 99 ? '99+' : r.unread }}</span>
-                <!-- 5-3 管理模式：左上角多选框 -->
-                <label v-if="manageMode" class="pc-check" @click.stop="toggleSelect(r.book)">
+                >{{ r.unread }}</span>
+                <!-- 5-3 管理模式：左上角复选框
+                     ★ 坑：`<label>` 包住 `<input>` 时，点 label 会**转发**一次 click 给 input，
+                       input 再触发一次 `change`。原来 label 自己又带了 `@click` ⇒ toggle 走两遍
+                       ⇒ 集合「加了又删」＝点了没反应。这里 label 只负责 `@click.stop`（挡卡片冒泡），
+                       切换只由 input 的 `change` 触发一次。 -->
+                <label v-if="manageMode" class="pc-check" title="选中 / 取消" @click.stop>
                   <input type="checkbox" :checked="!!r.book.key && selected.has(r.book.key)" @change="toggleSelect(r.book)" />
                 </label>
                 <!-- 5-3 管理模式：中间删除 + 分组切换 -->
                 <div v-if="manageMode" class="pc-manage">
-                  <button class="pm-btn danger" @click.stop="selectedBooks.length && toggleSelect(r.book); onDeleteOne(r.book)">🗑 删除</button>
+                  <button class="pm-btn danger" @click.stop="onDeleteOne(r.book)">🗑 删除</button>
                   <button class="pm-btn" @click.stop="openGroupSwitch([r.book])">▣ 分组</button>
                 </div>
                 <div v-else class="cover-actions">
@@ -542,6 +564,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   background: rgba(0, 0, 0, 0.45); border-radius: 0 0 8px 8px; overflow: hidden;
 }
 .pc-prog i { display: block; height: 100%; background: var(--acc); transition: width 0.2s; }
+/* 未开始 ⇒ 0% 空槽：给一层内描边，浅色封面上也能看出「槽」在哪 */
+.pc-prog.zero { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
 .pc-unread {
   position: absolute; top: 5px; right: 5px; z-index: 2;
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
@@ -564,7 +588,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .bm-btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, var(--line)); }
 
 .bs-batch { padding: 8px 6px 2px; }
-.bs-all { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-1); cursor: pointer; }
+.bs-sel { display: flex; align-items: center; gap: 6px; }
+.bs-all { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-1); cursor: pointer; flex: 1; min-width: 0; }
+.bs-invert {
+  flex: none; padding: 3px 7px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--bg-3); color: var(--text-1);
+  font-size: 11px; font-family: var(--font); line-height: 1.5;
+}
+.bs-invert:hover:not(:disabled) { border-color: var(--acc-dim); color: var(--text-0); }
+.bs-invert:disabled { opacity: 0.45; cursor: default; }
 .bs-batch-btns { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
 .bs-bbtn {
   text-align: left; padding: 6px 9px; border-radius: 7px; cursor: pointer;
@@ -578,7 +610,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 /* 管理模式下卡片的浮层控件 */
 .book-card { position: relative; }
 .book-card.sel .poster { outline: 2px solid var(--acc); outline-offset: -2px; }
-.pc-check { position: absolute; top: 5px; left: 5px; z-index: 2; cursor: pointer; }
+.pc-check { position: absolute; top: 5px; left: 5px; z-index: 2; cursor: pointer; display: flex; line-height: 0; }
 .pc-check input { width: 16px; height: 16px; accent-color: var(--acc); cursor: pointer; }
 .pc-manage {
   position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%);

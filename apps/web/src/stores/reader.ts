@@ -429,7 +429,10 @@ export const useReaderStore = defineStore('reader', () => {
    * ```
    * ⚠️ 两个容易搞错的点（都照抄 Legado，不要"顺手改合理"）：
    *  ① 分母是 **`total - 1`**，不是 `total`（读完最后一章才是 100%）；
-   *  ② **未开始返回 `null` ⇒ 不画进度条**（不是画一条 0% 的空槽）。
+   *  ② **未开始返回 `null`** —— 这是**语义层**的口径（Legado 拿到 null 就 `gone()`）。
+   *    本仓 UI（书架卡片的封面进度条）**按用户 2026-09-28 要求**把 `null` 也渲染成
+   *    「一条 0% 的空槽」（`.pc-prog` + `i` 宽 0%），所以**不要**因为「空槽没宽度」就删掉那层 DOM。
+   *    「有没有在读」与「画不画槽」是两件事：判断是否未开始，请看 `=== null`，别看宽度。
    * `simulatedTotalChapterNum()` 只在本仓不支持的「模拟阅读」模式下与 `totalChapterNum` 不同，
    * 故这里直接用 `totalChapterNum`。
    */
