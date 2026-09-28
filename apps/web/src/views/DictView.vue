@@ -120,7 +120,9 @@ async function testLookup(): Promise<void> {
       <div class="test-results">
         <div v-for="(res, i) in dict.results" :key="i" class="dict-sec">
           <div class="dict-sec-name">{{ res.name }}<span class="ms">{{ res.ms }}ms</span></div>
-          <div v-if="res.err" class="err-text">{{ res.err }}</div>
+          <!-- 这里的「试查」是**一次问全部**（与阅读浮层「点一个查一个」的 tab 模式不同）⇒ 查询中给个提示 -->
+          <div v-if="res.state !== 'done'" style="font-size: 12px; color: var(--muted)">查询中…</div>
+          <div v-else-if="res.err" class="err-text">{{ res.err }}</div>
           <div v-else class="dict-html" v-html="sanitize(res.text)"></div>
         </div>
         <div v-if="!dict.results.length" class="empty">还没查过词。</div>

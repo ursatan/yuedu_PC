@@ -434,12 +434,25 @@ function confirmCache(): void {
 const selMenuOpen = ref(false);
 const selText = ref('');
 const selPos = ref(0);
-const selXY = ref({ x: 0, y: 0 });
+/** 菜单锚点：`x` = 选区水平中心（已做左右防越界），`y` = 贴的那条边，`below` = 上方放不下改放下方 */
+const selXY = ref({ x: 0, y: 0, below: false });
 function hideSelMenu(): void {
   selMenuOpen.value = false;
 }
-/** 只在**正文区**的选区上弹菜单（工具栏/目录里的选择不弹） */
-function onSelectionChange(): void {
+/** 菜单大致高度与半宽：只用来判「上方放得下吗 / 左右越界吗」，比量 DOM 稳（首帧量不到会抖） */
+const SELMENU_H = 34;
+const SELMENU_HALF_W = 175;
+/**
+ * 由**当前选区**决定菜单位置并显示。
+ *
+ * ★★ 调用时机是本轮修复的核心（用户 2026-09-28）：**只在鼠标松开（`mouseup`）/ 键盘选完之后**调用。
+ * 修复前用 `selectionchange`（拖选**过程中**每 150ms 触发）直接弹菜单，造成三个问题：
+ *  ① 菜单跟着光标在选区内跑，看着"先出现在光标下方、再跳到选区上方"；
+ *  ② 鼠标拖过菜单时，菜单里的「复制/全选…」文字被**选进选区**（`user-select` 修复 + 拖选期不显示彻底解决）；
+ *  ③ 松开时若落到浮层背景上，`click` 的 target 变成 `.se-mask` 自身 ⇒ 命中 `@click.self` ⇒ **阅读界面被关掉**。
+ */
+function showSelMenuFromSelection(): void {
+  if (suppressMenu) return;
   const sel = window.getSelection();
   const text = sel?.toString().trim() ?? '';
   if (!sel || !text || !sel.rangeCount) { hideSelMenu(); return; }
@@ -452,8 +465,60 @@ function onSelectionChange(): void {
   const idx = full.indexOf(text);
   selText.value = text;
   selPos.value = idx < 0 ? 0 : idx;
-  selXY.value = { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top) };
+  const cx = Math.round(rect.left + rect.width / 2);
+  const x = Math.min(Math.max(cx, SELMENU_HALF_W + 8), window.innerWidth - SELMENU_HALF_W - 8);
+  // 选区贴近顶部（上方放不下菜单）⇒ 改放选区下方；否则一律贴选区上方
+  const below = rect.top < SELMENU_H + 12;
+  selXY.value = { x, y: below ? Math.round(rect.bottom + 8) : Math.round(rect.top - 8), below };
   selMenuOpen.value = true;
+}
+/** 「全选」会把菜单顶到整个正文的包围盒上（位置没意义）⇒ 这段时间不重定位 */
+let suppressMenu = false;
+/** 鼠标左键是否还按着（拖着选字的过程中不弹菜单 —— 见 showSelMenuFromSelection 的注释） */
+let pointerDown = false;
+function onDocMouseDown(e: MouseEvent): void {
+  const t = e.target as HTMLElement | null;
+  if (t?.closest?.('.rd-selmenu')) return; // 点菜单本身：不动（否则会先把自己收掉）
+  pointerDown = true;
+  hideSelMenu(); // 开始新的选择：先收起上一轮的菜单
+}
+function onDocMouseUp(e: MouseEvent): void {
+  const t = e.target as HTMLElement | null;
+  pointerDown = false;
+  if (t?.closest?.('.rd-selmenu')) return;
+  // ★ 松开在**按钮/输入框**上不弹：点顶部工具栏（如「☰ 目录」）时，正文里可能还残留着上一段选区，
+  //   若照弹就会出现「点了目录按钮、菜单又冒出来」的怪现象。
+  if (t?.closest?.('button, a, input, select, textarea')) return;
+  // ★ 等本 tick 结束再读：mouseup 当下读到的可能是**拖选过程中**的旧选区
+  window.setTimeout(showSelMenuFromSelection, 0);
+}
+/**
+ * 选区变化：**拖拽中只收不弹**；非拖拽（键盘 Shift+方向键、程序性选择）才跟随更新。
+ * 节流 150ms（键盘连续选择时避免频繁 layout）。
+ */
+let selTimer = 0;
+function onSelectionChangeThrottled(): void {
+  if (pointerDown) { hideSelMenu(); return; }
+  if (selTimer) return;
+  selTimer = window.setTimeout(() => {
+    selTimer = 0;
+    if (pointerDown) { hideSelMenu(); return; }
+    showSelMenuFromSelection();
+  }, 150);
+}
+/**
+ * `.se-mask` 的「点背景关闭」：**要求 mousedown 与 click 都落在背景自身**。
+ *
+ * ★★ 血泪（用户 2026-09-28 报「有时会造成阅读界面误关闭」）：单用 `@click.self` 时，
+ * 在正文里**拖选文字**、松开时鼠标落到浮层背景上，浏览器会把 click 的 target 算成
+ * mousedown/mouseup 的**公共祖先**（正是 `.se-mask` 自身）⇒ `@click.self` 命中 ⇒ 浮层被关掉。
+ * 加一道「mousedown 也得在背景上」的闸门，拖选跨界就不会误关（真点背景仍然关）。
+ */
+let maskDownSelf = false;
+function onMaskMouseDown(e: MouseEvent): void { maskDownSelf = e.target === e.currentTarget; }
+function onMaskClick(e: MouseEvent): void {
+  if (maskDownSelf && e.target === e.currentTarget) r.close();
+  maskDownSelf = false;
 }
 async function copySelection(): Promise<void> {
   try {
@@ -472,6 +537,8 @@ function selectAllText(): void {
   const sel = window.getSelection();
   sel?.removeAllRanges();
   sel?.addRange(range);
+  suppressMenu = true;
+  window.setTimeout(() => { suppressMenu = false; }, 400);
 }
 function addBookmarkFromSelection(): void {
   if (!r.chapter) return;
@@ -485,7 +552,9 @@ function addBookmarkFromSelection(): void {
   hideSelMenu();
 }
 function lookupSelection(): void {
-  void dict.lookup(selText.value);
+  // ★ 用户 2026-09-28：打开字典窗**一条请求都不发** —— 只准备 tab，点哪个字典查哪个
+  dict.prepareLookup(selText.value);
+  void dict.lookupOne(dict.activeName);
   hideSelMenu();
 }
 /** 本地字典：**远期功能**，先明确告知（不做假实现） */
@@ -526,6 +595,15 @@ function scrollToChapterPos(pos: number): void {
 const sanitizeDictHtml = sanitizeHtml;
 
 const dict = useDictStore();
+/** 字典窗当前 tab 的结果（模板里据此判 idle / loading / done） */
+const dictActive = computed(() => dict.results.find((x) => x.name === dict.activeName) ?? null);
+/** 字典浮层的「点遮罩关闭」也要防拖选误关（判据同 `.se-mask`，见 `onMaskMouseDown`） */
+let dictMaskDownSelf = false;
+function onDictMaskDown(e: MouseEvent): void { dictMaskDownSelf = e.target === e.currentTarget; }
+function onDictMaskClick(e: MouseEvent): void {
+  if (dictMaskDownSelf && e.target === e.currentTarget) dict.lookupOpen = false;
+  dictMaskDownSelf = false;
+}
 
 /**
  * 音频源：所有「打开正文」的入口（卡片「阅读」= readFirst、书架续读、换源）
@@ -572,14 +650,12 @@ function onKey(e: KeyboardEvent) {
       break;
   }
 }
-/** 4-4 选中文字 → 菜单：用 `selectionchange`（鼠标与键盘选择都会触发），节流 150ms */
-let selTimer = 0;
-function onSelectionChangeThrottled(): void {
-  if (selTimer) return;
-  selTimer = window.setTimeout(() => { selTimer = 0; onSelectionChange(); }, 150);
-}
+/** 4-4 选中文字 → 菜单：`selectionchange` 只负责「拖拽中收起 / 键盘选择时跟随」，
+ *  真正的弹出时机在 `mouseup`（见 `onDocMouseUp` / `showSelMenuFromSelection`）。 */
 const onEscClose = (e: KeyboardEvent): void => {
   if (e.key !== 'Escape') return;
+  // Esc 一次只关最上面那层：字典窗 → 选中菜单 → 目录/书签 → 缓存对话框
+  if (dict.lookupOpen) { dict.lookupOpen = false; return; }
   if (selMenuOpen.value) hideSelMenu();
   if (sidePanel.value) sidePanel.value = false;
   if (cacheOpen.value) cacheOpen.value = false;
@@ -588,18 +664,23 @@ onMounted(() => {
   window.addEventListener('keydown', onKey);
   window.addEventListener('keydown', onEscClose);
   document.addEventListener('selectionchange', onSelectionChangeThrottled);
+  // ★ 捕获阶段监听：子元素 stopPropagation 也拦不住（选区/菜单的收放必须可靠）
+  document.addEventListener('mousedown', onDocMouseDown, true);
+  document.addEventListener('mouseup', onDocMouseUp, true);
   window.addEventListener('scroll', hideSelMenu, true);
 });
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('keydown', onEscClose);
   document.removeEventListener('selectionchange', onSelectionChangeThrottled);
+  document.removeEventListener('mousedown', onDocMouseDown, true);
+  document.removeEventListener('mouseup', onDocMouseUp, true);
   window.removeEventListener('scroll', hideSelMenu, true);
 });
 </script>
 
 <template>
-  <div class="se-mask" v-if="r.open" @click.self="r.close()">
+  <div class="se-mask" v-if="r.open" @mousedown="onMaskMouseDown" @click="onMaskClick">
     <div class="se-panel">
       <div class="se-head">
         <strong>{{ r.detail?.title || (r.detailLoading ? '加载中…' : '详情') }}</strong>
@@ -913,10 +994,13 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 4-4 选中文字菜单 -->
+    <!-- 4-4 选中文字菜单
+         ★ `@mousedown.prevent`：点按钮时**不要清掉选区**（否则 selectionchange 先触发、菜单先消失，click 就丢了）
+         ★ `user-select:none`（见样式）：鼠标拖过菜单时，菜单文字不会被选进选区 -->
     <div
-      v-if="selMenuOpen" class="rd-selmenu"
+      v-if="selMenuOpen" class="rd-selmenu" :class="{ below: selXY.below }"
       :style="{ left: selXY.x + 'px', top: selXY.y + 'px' }"
+      @mousedown.prevent
     >
       <button @click="copySelection()">复制</button>
       <button @click="selectAllText()">全选</button>
@@ -925,28 +1009,52 @@ onBeforeUnmount(() => {
       <button @click="lookupLocalDict()">本地字典</button>
     </div>
 
-    <!-- 4-5 字典查词结果 -->
-    <div v-if="dict.lookupOpen" class="rd-dict-mask" @click.self="dict.lookupOpen = false">
+    <!-- 4-5 字典查词结果：**多 tab，点一个查一个**（打开时一条请求都不发） -->
+    <div v-if="dict.lookupOpen" class="rd-dict-mask" @mousedown="onDictMaskDown" @click="onDictMaskClick">
       <div class="rd-dict">
         <div class="rd-dict-head">
           <strong>查词：{{ dict.word }}</strong>
-          <span v-if="dict.querying" class="rd-dict-tip">查询中…</span>
           <span style="flex: 1"></span>
           <button class="btn mini" @click="dict.lookupOpen = false">关闭</button>
         </div>
+        <!-- tab 条：每条字典一个；`✓` = 已查过（点它只是切过去看，不重复请求） -->
+        <div class="rd-dict-tabs">
+          <button
+            v-for="res in dict.results" :key="res.name" class="rd-dtab"
+            :class="{ on: res.name === dict.activeName, done: res.state === 'done' }"
+            :title="res.state === 'idle' ? `点此查询「${res.name}」`
+              : res.state === 'loading' ? '查询中…' : '已查询，点击查看结果'"
+            @click="dict.openTab(res.name)"
+          >
+            <span class="rd-dtab-nm">{{ res.name }}</span>
+            <span v-if="res.state === 'loading'" class="rd-dtab-st">…</span>
+            <span v-else-if="res.state === 'done'" class="rd-dtab-st">{{ res.err ? '!' : '✓' }}</span>
+          </button>
+          <span style="flex: 1"></span>
+          <button
+            class="rd-dtab retry" :disabled="!dict.activeName || dictActive?.state === 'loading'"
+            title="重新查询当前字典（忽略已缓存的结果）" @click="dict.lookupOne(dict.activeName, true)"
+          >↻</button>
+        </div>
         <div class="rd-dict-body">
-          <div v-for="(res, i) in dict.results" :key="i" class="rd-dict-sec">
-            <div class="rd-dict-name">
-              {{ res.name }}
-              <span class="rd-dict-ms">{{ res.ms }}ms</span>
-            </div>
-            <div v-if="res.err" class="err-text">{{ res.err }}</div>
-            <!-- 字典站的输出是 HTML（Legado 同样按 HTML 渲染）；先做最小消毒再 v-html -->
-            <div v-else class="rd-dict-html" v-html="sanitizeDictHtml(res.text)"></div>
-          </div>
           <div v-if="!dict.results.length" class="empty">
             没有启用的字典。去「工具 → 字典」里新建或导入字典规则。
           </div>
+          <template v-else-if="dictActive">
+            <div v-if="dictActive.state === 'idle'" class="rd-dict-idle">
+              点上面的字典标签开始查询（不会一次全部发起）。
+            </div>
+            <div v-else-if="dictActive.state === 'loading'" class="rd-dict-idle">查询中…</div>
+            <template v-else>
+              <div class="rd-dict-name">
+                {{ dictActive.name }}
+                <span class="rd-dict-ms">{{ dictActive.ms }}ms</span>
+              </div>
+              <div v-if="dictActive.err" class="err-text">{{ dictActive.err }}</div>
+              <!-- 字典站的输出是 HTML（Legado 同样按 HTML 渲染）；先做最小消毒再 v-html -->
+              <div v-else class="rd-dict-html" v-html="sanitizeDictHtml(dictActive.text)"></div>
+            </template>
+          </template>
         </div>
       </div>
     </div>
@@ -1193,28 +1301,50 @@ onBeforeUnmount(() => {
   display: flex; gap: 2px; padding: 4px; border-radius: 8px;
   background: var(--bg-3); border: 1px solid var(--border-strong); box-shadow: var(--shadow);
   animation: fadein 0.12s ease;
+  /* ★ 菜单本身不参与文字选择：鼠标拖过时不会把「复制/全选…」选进选区（用户报的「误选中」） */
+  user-select: none;
 }
+/* 选区贴顶（上方放不下菜单）⇒ 改挂到选区下方 */
+.rd-selmenu.below { transform: translate(-50%, 8px); }
 .rd-selmenu button {
   border: none; background: none; color: var(--text-0); cursor: pointer;
   font-size: 12px; padding: 5px 9px; border-radius: 6px; font-family: var(--font);
 }
 .rd-selmenu button:hover { background: var(--brand-soft); color: #fff; }
 
-/* ============ 4-5 字典结果 ============ */
+/* ============ 4-5 字典结果（用户要求：尺寸取原一半 + 多 tab「点一个查一个」） ============ */
 .rd-dict-mask { position: absolute; inset: 0; z-index: 7; background: rgba(0, 0, 0, 0.42); display: flex; align-items: center; justify-content: center; }
 .rd-dict {
-  width: min(760px, 94vw); max-height: 84vh; display: flex; flex-direction: column;
+  /* 原为 `min(760px, 94vw)` / `84vh` —— 用户要先按**一半**看效果 */
+  width: min(380px, 92vw); max-height: 42vh; display: flex; flex-direction: column;
   background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); box-shadow: var(--shadow);
 }
-.rd-dict-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
-.rd-dict-tip { font-size: 11.5px; color: var(--muted); }
-.rd-dict-body { overflow: auto; padding: 12px 14px; }
+.rd-dict-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+/* tab 条：横向可滚（字典多时不出框） */
+.rd-dict-tabs {
+  display: flex; align-items: center; gap: 4px; padding: 7px 10px 0;
+  border-bottom: 1px solid var(--border); overflow-x: auto; flex: none;
+}
+.rd-dtab {
+  flex: none; display: inline-flex; align-items: center; gap: 4px;
+  padding: 5px 9px; border: 1px solid var(--line); border-bottom: none;
+  border-radius: 7px 7px 0 0; background: var(--bg-3); color: var(--text-1);
+  font-size: 11.5px; font-family: var(--font); cursor: pointer; white-space: nowrap;
+}
+.rd-dtab:hover { color: var(--text-0); border-color: var(--acc-dim); }
+.rd-dtab.on { background: var(--bg-1); color: var(--text-0); border-color: var(--border-strong); font-weight: 700; }
+.rd-dtab.done .rd-dtab-st { color: var(--green, #22c55e); font-size: 12px; }
+.rd-dtab .rd-dtab-st { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.rd-dtab.retry { border-radius: 7px; border-bottom: 1px solid var(--line); }
+.rd-dtab.retry:disabled { opacity: 0.45; cursor: default; }
+.rd-dict-body { overflow: auto; padding: 10px 12px; }
+.rd-dict-idle { font-size: 12px; color: var(--muted); padding: 6px 0; }
 .rd-dict-sec { border-bottom: 1px dashed var(--border); padding-bottom: 10px; margin-bottom: 10px; }
 .rd-dict-sec:last-child { border-bottom: 0; }
 .rd-dict-name { font-size: 12.5px; font-weight: 700; color: var(--brand); margin-bottom: 6px; }
 .rd-dict-ms { font-size: 10.5px; color: var(--faint); font-family: var(--mono); margin-left: 6px; font-weight: 400; }
-.rd-dict-html { font-size: 13px; line-height: 1.8; color: var(--text-1); word-break: break-word; }
+.rd-dict-html { font-size: 12.5px; line-height: 1.75; color: var(--text-1); word-break: break-word; }
 .rd-dict-html img { max-width: 100%; }
-.rd-dict-html h1, .rd-dict-html h2, .rd-dict-html h3 { font-size: 14px; margin: 10px 0 4px; color: var(--text-0); }
+.rd-dict-html h1, .rd-dict-html h2, .rd-dict-html h3 { font-size: 13.5px; margin: 10px 0 4px; color: var(--text-0); }
 .rd-dict-html a { color: var(--brand); }
 </style>
