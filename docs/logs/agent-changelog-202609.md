@@ -6,6 +6,29 @@
 
 ---
 
+[2026-09-28 18:05] **类BR 量级实测 → 结论「不动手」；选择器扫描器提升为受控脚本**｜
+新增 `scripts/scan-jsoup-attr-sel.mjs`（**受 git 跟踪**，内部先 `JSON.parse` 再在字符串叶子节点匹配）·
+`docs/live/project-status.md`（类BR 待办条 → 改写成带证据的「决定不改」记录）·
+`docs/ref/probe-inventory-20260928.md`（登记新脚本 + 该类）。
+★ 上游语义逐字核实（jsoup 1.16.2 `Normalizer` / `AttributeKeyPair` / 各 `Evaluator`）：
+`=`/`!=`/`*=` 走 `AttributeKeyPair(key,value)` → `normalize`＝`lowerCase(trim())`；`^=`/`$=` 传
+`trimValue=false`（引号字面量只小写**不 trim**）；比较用 `equalsIgnoreCase`；`=` 另会 `attr(key).trim()`；
+`!=` **不查 `hasAttr`**。⇒ 与 CSS 的区分大小写**确实不同**。
+★ 但**语料不可观测**：`=`/`^=`/`$=`/`*=` 共 **834 处**（`=` 556 / `$=` 212 / `*=` 49 / `^=` 17），
+其中规则值含大写**仅 11 处 / 7 源**（1.3%），值需 trim **1 处**。
+★ 逐个实测最能命中的 2 例**都是源侧过期、与大小写无关**：起点 / 66书吧 `p[class^=_searchBookAuthor]`
+→ 真实详情页 97KB 里 `searchBook` 命中 **0 次**；求书网 `[property$=Other categories]` →
+真实页 17KB 里 `describe` / `Other categories` **各 0 次**（大小写不敏感搜也是 0，页面实际是
+`property="og:novel:category"` 那套）。
+★ 文档侧大写确实存在（实测 qidian 26.2% / qiushu 1.5% 的属性值含大写），但源作者**逐字照抄站点**
+⇒ 两边大小写天然一致，这正是静态面只有 1.3% 的原因。
+⇒ 完全对齐要改**全部 834 处**（文档侧大小写静态不可知，`=` 还要处理 `attr(key).trim()`），
+换来**零个已证实故障** ⇒ **本轮不修**；再动手的前提是拿到一个「两边大小写确实不同」的真实源。
+★ 教训已写进技能库：**「上游语义不一致」≠「语料可观测」**；且必须把「语料面」与「坏了几处」分开量
+（同类对照：类BP 43 处候选 → 实际仅 2 源真炸）。
+
+---
+
 [2026-09-28 17:20] **纠正过期信息：`#66` 拍板项早已落地 + `#131` 用户答复与代码不符**（提交 `9a782c7` 之后）｜
 `docs/live/project-status.md`（核心目标 ①、`#66`/`#131` 待办、阻塞点表、摘要）· `docs/live/agent-handover.md`（§5 当前状态、§6 自检项）。
 ★ **`#66`**：用户 2026-09-28 拍板「加 `@yuedu/core` 依赖」，但核对发现**提交 `aa934ba`（2026-09-25）
