@@ -17,8 +17,15 @@
 | 运行时 / 包管理 | Node ≥ 22 · pnpm workspaces（`packages/*` + `apps/*`） |
 | 服务 | `3000`（Fastify + 静态托管 `apps/web/dist`） |
 
-**现状一句话**：引擎主干可用 —— 482 书源里 search 通过 **326/557（59%）**、目录 **100%**、正文 **87%**，
-剩余失败绝大多数是**站点侧**（域名失效 / 限频 / 验签变更）。
+**现状一句话**：引擎主干可用，应用层（阅读/书架/发现/播放器/字典）已完成主体；剩余失败绝大多数是**站点侧**
+（域名失效 / 限频 / 验签变更）。
+
+> ⚠️ **数字的口径与时间**（别把旧数字当现状）：
+> · **最近一次全量基线 = `data/baseline/2026-09-25-r3.json`（622 源）**；其后只跑过定向复核
+>   （`recheck-2026-09-25` / `abold-2026-09-25` / `rulebridge-2026-09-25`，均 33 源）。
+> · 「search 通过 326/557（59%）、目录 100%、正文 87%」出自 **2026-09-23 那轮全量分析**，
+>   **尚未按 09-25 基线重新统计** —— 引用时请注明日期，或先跑一次全量基线再更新（见 §3.4）。
+> · 测试/类型检查的**当前实测值**见 §3.2（2026-09-28 实测）。
 
 ```
 packages/core/                 与引擎无关的通用能力
@@ -87,9 +94,12 @@ node -e "fetch('http://127.0.0.1:3000/api/sources').then(r=>console.log('HTTP',r
 
 ```bash
 cd /f/yuedu_PC && pnpm -r typecheck    # 期望：无输出
-cd /f/yuedu_PC && pnpm -r test         # 期望（2026-09-28）：629 条，其中 9 条为**环境失败**
+cd /f/yuedu_PC && pnpm -r test         # 期望（2026-09-28 15:47 实测）：629 条 = 620 通过 + 9 条环境失败
 ```
 
+**实测分包数字（2026-09-28）**：core **332**（327 通过 / 5 失败）· engine-legado **205**（201 / 4）·
+engine-maccms **40**（全过）· facade **33**（全过）· apps/server **19**（全过）。
+**9 条失败全部是环境问题**（沙箱禁止 spawn curl），判据见下：
 - **已知失败（环境，非代码）**：core 的 5 条 js-ajax-headers + 1 条 sab-chunked-rpc；engine-legado 的 4 条 java.ajax 头。
   判据：`YUEDU_DEBUG_SYNCFETCH=1` 会看到 `[syncfetch] curl 失败 … spawnSync curl EBUSY`
   —— **沙箱禁止 spawn curl**，放开沙箱/换机器即通过。**别把这些失败当归因依据，也别去「修」。**
@@ -140,6 +150,10 @@ node tmp/diff-stages.mjs A.json B.json                                # 阶段�
 | `probe-hls-sources.mjs` / `probe-hls-live.mjs` | 播放列表结构取证 / 浏览器侧起播取证（hls.js 报错 + 媒体请求） |
 | `find-source.mjs` / `find-series.mjs` | 按名字取源规则原文 / 找「有多集剧」的 CMS 源 |
 | 前端探针 | 见「折叠清单」，全部是 CDP 端到端 + 可复核断言 |
+| `probe-selmenu-dict.mjs` | **选中菜单时机 + 字典 tab/排序**（真鼠标拖选、请求计数、撞号排序） |
+| `probe-dict-html.mjs` | **字典结果渲染**（自起本地假字典站，不依赖外网）：图片补全+代理+真加载、链接新标签、发音按钮接管、短文本走提示块 |
+| `probe-dict-html-unit.mts` | 上面这条的**纯逻辑版**（jsdom 提供 DOMParser，拿真汉典页面跑 `decorateDictHtml`，秒级） |
+| `probe-shelf-manage.mjs` | **书架勾选类**（复选框真鼠标双触发、全选↔反选、空槽、角标完整数字） |
 
 > 完整探针清单（20+ 个前端 CDP 探针与取证脚本）→ [`ref/probe-inventory-20260928.md`](../ref/probe-inventory-20260928.md)
 
@@ -170,8 +184,16 @@ node tmp/diff-stages.mjs A.json B.json                                # 阶段�
     会把服务端搞成起不来。更稳的做法是**把资源内联成源码常量**（base64 + 同步实例化），
     与 jsdom 的 `xhr-sync-worker.js` 同一策略。验证要**直接起服务端**，别只跑单测（单测走 tsx，暴露不了 `__dirname`）。
 
-### 5.1 「页面全部 failed to fetch / 拒绝连接」
+16. **`v-html` 注入的 HTML 没有 scoped 属性** ⇒ 组件 `<style scoped>` 里针对它的**后代选择器整条失效**
+    （`.rd-dict-html img { … }` 不生效），必须写 `.rd-dict-html :deep(img) { … }`。
+    ★ 本轮被探针抓到：`getComputedStyle(发音按钮).cursor` 仍为 `default`（样式没生效），而 DOM 改写是好的 ——
+    只靠肉眼看"图好像显示了"会漏掉这类问题。
+17. **本机网络层会给「未命中」的外站请求回一句占位文案**（实测：抓 `zdic.net/hans/她犹` 得 404 + 18 字节
+    `route snapshot 不存在`）。⇒ 看到**不像站点风格的短文案**时，先怀疑网络层/代理，别急着归因到站点或代码。
+    ★ 同类教训：字典/外站抓取的探针要**选真实存在的词条**（`她犹` 不成词 ⇒ 站点 404），
+    或干脆**自起本地站点**（`tmp/probe-dict-html.mjs` 就是这么做的）来获得确定性。
 
+### 5.1 「页面全部 failed to fetch / 拒绝连接」
 **症状**：页面框架能显示但所有接口失败，刷新后变「127.0.0.1 拒绝连接」，时好时坏。
 **判据**：`node -e "fetch('http://127.0.0.1:3000/api/sources')…"` —— DOWN 就是 **3000 上没有服务端**
 （用户关掉了 `start-server.bat` 的窗口 / 后台进程被回收），**不是代码问题**。

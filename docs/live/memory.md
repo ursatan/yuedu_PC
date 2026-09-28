@@ -88,7 +88,8 @@
 | 服务端口 | **3000**（Fastify + 静态托管 `apps/web/dist`）；复核用的临时实例请换 3401/3402/3405 |
 | 起服务 | 用户日常双击 `F:\yuedu_PC\start-server.bat`（**必须保持纯 ASCII**；关窗即停） |
 | 语料 | `data/sources/book-482/`（482 书源；实测 484 个 JSON 含 `bookSourceUrl`；363 带 exploreUrl） |
-| 基线快照 | `data/baseline/*.json`（**当前有效基线 = `2026-09-23.json`**，614 源，分段跑合并） |
+| 基线快照 | `data/baseline/*.json`（**最近一次全量基线 = `2026-09-25-r3.json`**，622 源；其后只有 33 源的定向复核 `recheck/abold/rulebridge-2026-09-25`。★ 09-23 的 614 源那份已被取代） |
+| 网络层事实 | 本机沙箱代理对「未命中」的外站请求会回一句**占位短文案**（实测 404 + 18 字节 `route snapshot 不存在`）⇒ 见到不像站点风格的短文本，先怀疑网络层，别归因到站点/代码 |
 | 网络护栏默认 | 并发 6 / 单主机 2 / 带宽 ≤ 线路 30% / 响应体 8MB；幂等 GET 连接阶段失败自动重试 1 次（`YUEDU_NET_RETRY`） |
 | 关键环境变量 | `YUEDU_DEBUG_HTTP=1`（core fetch 出口留痕）· `YUEDU_DEBUG_SYNCFETCH=1`（同步 curl 留痕）· `YUEDU_DEBUG_DETAIL=1`（detail 字段级）· `YUEDU_TRACE_PARSE_HTML=1`（DOM 解析调用栈）· `YUEDU_BITMAP_OUTPUT=png` · `YUEDU_WORKER_SAB_MAX_MB`(256) |
 

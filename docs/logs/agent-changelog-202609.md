@@ -6,6 +6,24 @@
 
 ---
 
+[2026-09-28 16:0x] **字典结果渲染增强**（提交 `b4e54cd`，只改前端）｜ 新增 `apps/web/src/utils/dict-html.ts`；
+改 `stores/dict.ts`（`DictResult.base`）、`components/ReaderOverlay.vue`、`views/DictView.vue`；
+探针 `tmp/probe-dict-html.mjs`（27/27，**自起本地假字典站**）+ `tmp/probe-dict-html-unit.mts`（jsdom 纯逻辑）。
+实测事实：汉典图片是相对路径、链接有协议相对/根相对、发音是 `button[data-audio]`+站点 JS；海词发音是 Flash（不可恢复）；
+**iframe 不可行**（海词 `X-Frame-Options: DENY`、汉典 `SAMEORIGIN`）。顺带：站点返回短文本/404 改走「站点返回：…」提示块。
+
+[2026-09-28 16:1x] **文档信息复核（把进度推进到当前状态）**｜
+`live/handover-manual.md`（现状数字标注来源与日期、测试实测 629=620+9、补 4 个探针、补两条环境陷阱 §5.16/§5.17）·
+`live/memory.md`（基线改为 `2026-09-25-r3.json`/622 源；补网络层占位文案事实）·
+`live/porting-roadmap.md`（阶段 2~8 **逐项核对代码**后打 ✅/🟡/❌：书签已完成、字典已完成、分组已完成、
+缓存离线部分完成、导出导入前端无入口）· `live/project-status.md`（补近期已完成清单）·
+`live/dev-plan.md`（补应用层主体完成 + 当前测试实测）。
+
+[2026-09-28 16:2x] **新增跨账号交接文档** `docs/live/agent-handover.md`｜
+含：可复制的交接台词 · 新账号启动清单（资源位置 + 三条环境检查命令 + 技能清单 + 工作区记忆复制方法）·
+项目地图 · 交接协议（铁律/交付纪律/汇报口径/git 与文档纪律/环境限制）· 当前状态与下一步 ·
+交接自检清单 · **往返交接**（本账号回来怎么接手）。`docs/README.md` 已加入该入口。
+
 [2026-09-28 14:45] **文档重构提交 `1165077`**（`docs: 存量文档整体重构（四区目录 live/logs/archive/ref）+ 建立长期维护规范`）｜
 涉及 `docs/**`（新增 live 7 份 + README + logs；archive 7 份；ref 4 份 + `ref/legado-src/`）+
 6 个旧文件改指针 + 引用点同步（`.agent-memory.md`、`packages/core/src/contract/user-data.ts`、
