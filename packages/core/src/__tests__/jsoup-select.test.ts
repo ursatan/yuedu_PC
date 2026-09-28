@@ -243,3 +243,84 @@ test('类BP：含冒号值的属性选择器可嵌在组合器/伪类里一起�
   assert.deepEqual(texts(selectJsoup(r, 'p[data-k=a:b]:eq(0)')), ['甲'], '与索引伪类共存');
   assert.deepEqual(texts(selectJsoup(r, 'div:has(p[data-k=a:b]) p')), ['甲'], '与 :has 共存');
 });
+
+// ---------------------------------------------------------------------------
+// 类BQ：属性选择器的 `~=` 是**正则 find**（jsoup），不是 CSS 的「空白分词精确匹配」
+//
+// 上游出处（jsoup 1.16.2）：
+//   · QueryParser.byAttribute(): `cq.matchChomp("~=")` → Pattern.compile(cq.remainder())
+//   · Evaluator.AttributeWithValueMatching.matches():
+//       return element.hasAttr(key) && pattern.matcher(element.attr(key)).find();
+//   · Evaluator.AttributeWithValueNot.matches():
+//       return !value.equalsIgnoreCase(element.attr(key));   // 不检查 hasAttr
+// 实测语料：`~=` 共 **100 处 / 59 源**，其中 89 处含正则元字符
+//   （`\S`、`(?i)\.png`、`/read/\d+`、`category$`、`a|b`）⇒ 交给 CSS 全是静默空。
+// ---------------------------------------------------------------------------
+
+test('类BQ：`~=` 是「属性值包含」而非「空白分词等于」——判别 CSS 分词语义的关键用例', () => {
+  const r = metaRoot('<html><head><meta property="og:title" content="标题"></head><body></body></html>');
+  // 原始 nwsapi：CSS `~=` 要求 property 是「空白分词后恰好等于 title」 ⇒ og:title 不匹配（静默空）
+  assert.equal(r.querySelectorAll('[property~=title]').length, 0, '前提：CSS 分词语义下应为 0');
+  // jsoup：正则 title 在 "og:title" 里 find 得到 ⇒ 命中
+  assert.equal(selectJsoup(r, '[property~=title]').length, 1);
+  assert.equal(matchesJsoup(r.querySelector('meta') as Element, '[property~=title]'), true);
+});
+
+test('类BQ：`~=` 支持正则交替/可选/锚点（语料真实写法）', () => {
+  const r = metaRoot(
+    '<html><head>' +
+      '<meta property="og:novel:category" content="都市">' +
+      '<meta property="og:novel:lastest_chapter_name" content="第1章">' +
+      '<meta property="og:novel:latest_chapter_name" content="第2章">' +
+      '<meta property="og:description" content="简介">' +
+    '</head><body></body></html>',
+  );
+  const prop = (els: Element[]) => els.map((e) => e.getAttribute('property'));
+  // 交替：category|status|update_time（语料 44 次）
+  assert.deepEqual(prop(selectJsoup(r, '[property~=category|status|update_time]')), ['og:novel:category']);
+  // `|` 必须留在正则里，不能被「补引号」那步按 | 拆开
+  assert.equal(needsJsoupFilter('[property~=category|status]'), true, '`~=` 必须走 JS 过滤路径');
+  // 可选 `s?`：同时命中 lastest / latest（语料 13 次）
+  assert.deepEqual(prop(selectJsoup(r, '[property~=las?test_chapter_name]')), [
+    'og:novel:lastest_chapter_name',
+    'og:novel:latest_chapter_name',
+  ]);
+  // 锚点 `$`
+  assert.deepEqual(prop(selectJsoup(r, '[property~=description$]')), ['og:description']);
+  // 大小写敏感（无标志的正则）
+  assert.deepEqual(prop(selectJsoup(r, '[property~=CATEGORY]')), [], 'jsoup 用无标志 Pattern ⇒ 大小写敏感');
+});
+
+test('类BQ：`~=` 的其它语料形态 —— 内联 (?i)、转义 \\S、带冒号与分号的值、路径正则', () => {
+  const r = root(
+    '<img src="A.PNG"><img src="b.gif">' +
+      '<a href="javascript:void(0)">js</a><a href="#top">hash</a><a href="/read/12.html">n</a>' +
+      '<div style="width:100%;color:red">d</div>',
+  );
+  const srcs = selectJsoup(r, '[src~=(?i)\\.png]').map((e) => e.getAttribute('src'));
+  assert.deepEqual(srcs, ['A.PNG'], 'Java 内联 (?i) 提为 JS 的 i 标志');
+  assert.equal(selectJsoup(r, '[href~=/read/\\d+]').length, 1, '路径正则');
+  assert.deepEqual(
+    selectJsoup(r, '[href~=^#|javascript:]').map((e) => e.textContent),
+    ['js', 'hash'],
+    '交替 + 锚点，且 `|` 未被拆开',
+  );
+  assert.equal(selectJsoup(r, '[href~=\\S]').length, 3, '\\S 转义：所有非空 href');
+  assert.equal(selectJsoup(r, '[style~=width:100%;]').length, 1, '值里含冒号/分号/百分号');
+});
+
+test('类BQ：`!=` 按 jsoup 语义取反，且**不要求属性存在**（CSS 无此运算符）', () => {
+  const r = root('<p data-x="a">甲</p><p data-x="b">乙</p><p>丙</p>');
+  assert.deepEqual(texts(selectJsoup(r, 'p[data-x!=a]')), ['乙', '丙'], '无该属性者也匹配（jsoup 不查 hasAttr）');
+  assert.deepEqual(texts(selectJsoup(r, 'p[data-x!=A]')), ['乙', '丙'], 'equalsIgnoreCase ⇒ 大小写不敏感');
+  assert.throws(() => r.querySelectorAll('p[data-x!=a]'), /Invalid selector/, '前提：CSS 无 `!=` ⇒ nwsapi 抛错');
+});
+
+test('类BQ：`~=` 与组合器 / 索引伪类 / 补引号 共存', () => {
+  const r = root('<div class="w"><a href="/read/1.html">一</a><a href="/x">二</a></div>');
+  assert.deepEqual(texts(selectJsoup(r, 'div.w a[href~=/read/\\d+]')), ['一']);
+  assert.deepEqual(texts(selectJsoup(r, 'a[href~=/read/\\d+]:eq(0)')), ['一'], '与 :eq 共存');
+  // 同一片段里既有「未加引号值」（类BP）又有 `~=`（类BQ）
+  const r2 = root('<p class="c" data-a="x:y">甲</p>');
+  assert.deepEqual(texts(selectJsoup(r2, 'p[data-a=x:y][data-a~=x]')), ['甲'], '两类修复共存');
+});

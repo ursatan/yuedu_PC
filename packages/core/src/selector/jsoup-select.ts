@@ -27,6 +27,8 @@
 const TEXT_PSEUDO_RE = /:(?:contains|containsOwn|matches|matchesOwn)\s*\(/;
 /** 索引类伪类（可改写为 :nth-child） */
 const INDEX_PSEUDO_RE = /:(?:eq|gt|lt)\s*\(/;
+/** 属性选择器里的 jsoup 专有运算符（`~=` 正则 / `!=` 取反）—— CSS 里没有等价语义 */
+const ATTR_OP_RE = /\[[^\]]*(?:~=|!=)/;
 
 /** 选择器里是否含任何 jsoup 专有伪类（用于快速判断走不走本层） */
 export function hasJsoupPseudo(selector: string): boolean {
@@ -35,7 +37,7 @@ export function hasJsoupPseudo(selector: string): boolean {
 
 /** 该选择器是否必须走 JS 过滤路径（索引类可纯 CSS 改写，不需要） */
 export function needsJsoupFilter(selector: string): boolean {
-  return TEXT_PSEUDO_RE.test(selector);
+  return TEXT_PSEUDO_RE.test(selector) || ATTR_OP_RE.test(selector);
 }
 
 /**
@@ -55,12 +57,15 @@ export function needsJsoupFilter(selector: string): boolean {
  * 修法：只给**未加引号**的值补引号（已加引号的原样保留）。值内含 `|` 时拆成
  * `:is([a=v1],[a=v2])`（历史行为，勿改：语料里 `[href~=^javascript:|^#]` 这类写法依赖它）。
  *
- * ⚠️ 本函数只解决「nwsapi 能不能解析」。jsoup 与 CSS 在**值的比较语义**上另有差异
- * （jsoup `~=` 是正则 `find`、`=` 是 trim 后 `equalsIgnoreCase`）—— 那是另一类别（类BQ），
- * 本函数不处理，别误以为顺手修好了。
+ * ⚠️ 本函数只解决「nwsapi 能不能解析」。`~=` / `!=` 的**比较语义**差异由 `parseJsoupAttrOp`
+ * 用 JS 求值解决（类BQ）—— 因此这里见到 `~=` 一律**不碰**（见下）。
  */
 export function quoteAttrValues(sel: string): string {
   return sel.replace(/\[([\w-]+)([~^$*|]?)=([^\[\]"']+)\]/g, (m, name: string, op: string, val: string) => {
+    // 类BQ：`~=` 的值是**正则**，交给 parseJsoupAttrOp 求值。这里绝不能动 ——
+    // 一按 `|` 拆就把正则的「交替」语义拆没了（如 `[href~=^#|javascript:]`）。
+    // （`!=` 因 `!` 不在运算符字符集里，天然不会被本正则命中。）
+    if (op === '~') return m;
     const v = val.trim();
     if (v.startsWith('"') || v.startsWith("'")) return m;
     if (v.includes('|')) {
@@ -69,6 +74,49 @@ export function quoteAttrValues(sel: string): string {
     }
     return `[${name}${op}="${v}"]`;
   });
+}
+
+/**
+ * jsoup **专有属性运算符** —— 标准 CSS 没有等价语义，必须用 JS 求值（缺陷类别 **类BQ**）。
+ *
+ * 上游出处（jsoup 1.16.2，逐字）：
+ *   · `QueryParser.byAttribute()`：`cq.matchChomp("~=")` → `cp.remainder()` 原样作 Pattern
+ *     （`new Evaluator.AttributeWithValueMatching(key, Pattern.compile(cq.remainder()))`）
+ *   · `Evaluator.AttributeWithValueMatching.matches()`：
+ *       `return element.hasAttr(key) && pattern.matcher(element.attr(key)).find();`
+ *     ⇒ **正则、find（非整串）、大小写敏感、attr 不做 trim**。
+ *     CSS 的 `~=` 却是「空白分词后某一项精确等于」⇒ 语义完全不同。
+ *     实测语料：`[href~=\S]`（就去看网）、`[property~=category|status|update_time]`（44 次）、
+ *     `[src~=(?i)\.png]`、`[property~=category$]`（带锚点）—— 交给 CSS 全是**静默空**。
+ *   · `Evaluator.AttributeWithValueNot.matches()`：`return !value.equalsIgnoreCase(element.attr(key));`
+ *     ⇒ 取反、**不检查 hasAttr**（无该属性者反而匹配）、attr 不 trim；CSS 无 `!=`（nwsapi 直接抛）。
+ *
+ * 返回 null ⇒ 不是这两种运算符，交回 CSS 原生执行。
+ */
+function parseJsoupAttrOp(inner: string): Filter | null {
+  const m = /^\s*([\w:.-]+)\s*(~=|!=)([\s\S]*)$/.exec(inner);
+  if (!m) return null;
+  const key = m[1] as string;
+  const op = m[2] as string;
+  let raw = m[3] as string;
+  // jsoup `AttributeKeyPair`：**首尾同为同一种引号**才剥（`'a"` 不剥）
+  const first = raw[0];
+  const last = raw[raw.length - 1];
+  if (raw.length >= 2 && ((first === '"' && last === '"') || (first === "'" && last === "'"))) {
+    raw = raw.slice(1, -1);
+  }
+  if (op === '!=') {
+    const v = raw.trim().toLowerCase();
+    return (el) => (el.getAttribute(key) ?? '').toLowerCase() !== v;
+  }
+  let re: RegExp;
+  try {
+    // 无标志 Pattern：内联 `(?i)` 等由 compileJsoupRegex 提取成 JS flags（与 :matches 同一策略）
+    re = compileJsoupRegex(raw);
+  } catch {
+    throw new Error(`Pattern syntax error in [${key}~=${raw}]`);
+  }
+  return (el) => el.hasAttribute(key) && re.test(el.getAttribute(key) ?? '');
 }
 
 /** jsoup `StringUtil.normaliseWhitespace`：空白折叠为单个空格并 trim */
@@ -286,17 +334,23 @@ function splitSteps(sel: string): Array<{ comb: ' ' | '>' | '+' | '~'; part: str
 
 /** 从一个片段里剥离文本伪类，返回 [CSS 片段, 过滤器] */
 function stripTextPseudos(part: string): { css: string; filters: Filter[] } {
-  if (!TEXT_PSEUDO_RE.test(part)) return { css: part, filters: [] };
+  // 无事可做 ⇒ 只做「未加引号值补引号」（类BP）后原样返回
+  if (!TEXT_PSEUDO_RE.test(part) && !ATTR_OP_RE.test(part)) return { css: quoteAttrValues(part), filters: [] };
   const filters: Filter[] = [];
   let css = '';
   let i = 0;
   while (i < part.length) {
     const ch = part[i] as string;
     if (ch === '[') {
-      // 属性选择器整段照抄（内部可能有 ':'，如 [href^="http:"]）
+      // 属性选择器：`~=` / `!=`（jsoup 专有语义，类BQ）抽出成过滤器，其余整段照抄
+      // （内部可能有 ':'，如 [href^="http:"]；`~=` 的值是正则，不能补引号）
       const [inner, end] = readBrackets(part, i);
-      void inner;
-      css += part.slice(i, end);
+      const op = parseJsoupAttrOp(inner);
+      if (op) {
+        filters.push(op);
+      } else {
+        css += part.slice(i, end);
+      }
       i = end;
       continue;
     }
@@ -306,8 +360,8 @@ function stripTextPseudos(part: string): { css: string; filters: Filter[] } {
         const kind = m[1] as string;
         const [raw, end] = readParens(part, i + m[0].length - 1);
         if (kind === 'has') {
-          // 只有 inner 里含文本伪类时才接管；否则留给 nwsapi 原生 :has()
-          if (TEXT_PSEUDO_RE.test(raw)) {
+          // inner 里含文本伪类或 jsoup 专有属性运算符时才接管；否则留给 nwsapi 原生 :has()
+          if (TEXT_PSEUDO_RE.test(raw) || ATTR_OP_RE.test(raw)) {
             const inner = raw.trim();
             filters.push((el) => collectHas(el, inner).length > 0);
           } else {
@@ -336,7 +390,8 @@ function stripTextPseudos(part: string): { css: string; filters: Filter[] } {
     css += ch;
     i++;
   }
-  return { css: css.trim() || '*', filters };
+  // 类BP：留在 CSS 里的属性选择器（非 `~=`）统一补引号，nwsapi 才不抛 Invalid selector
+  return { css: quoteAttrValues(css).trim() || '*', filters };
 }
 
 /** `:has(inner)` 递归求值（支持 jsoup 的相对首组合子 `>` / `+` / `~`） */
@@ -358,7 +413,8 @@ function collectHas(el: Element, inner: string): Element[] {
 
 /** 单元素是否匹配选择器（含 jsoup 伪类） */
 function matchesAny(el: Element, selector: string): boolean {
-  const { css, filters } = stripTextPseudos(rewriteIndexPseudos(quoteAttrValues(selector.trim())));
+  // 补引号（类BP）在 stripTextPseudos 内部完成 —— 因为它要先抽出 `~=`/`!=` 再给其余值补引号
+  const { css, filters } = stripTextPseudos(rewriteIndexPseudos(selector.trim()));
   if (css !== '*' && !el.matches(css)) return false;
   return filters.every((f) => f(el));
 }
@@ -391,11 +447,11 @@ function dedupe(list: Element[]): Element[] {
  * 无 jsoup 伪类时与 `root.querySelectorAll` 完全等价（零额外开销 / 零行为变化）。
  */
 export function selectJsoup(root: Element, selector: string): Element[] {
-  // 类BP：jsoup 允许属性值不加引号（`[property=og:x]`），nwsapi 会抛 Invalid selector ⇒ 先补引号
-  const sel = quoteAttrValues(selector.trim());
+  const sel = selector.trim();
   if (!sel) return [];
   const rewritten = rewriteIndexPseudos(sel);
-  if (!needsJsoupFilter(rewritten)) return Array.from(root.querySelectorAll(rewritten));
+  // 快路径无需抽 `~=`/`!=`（needsJsoupFilter 已排除），只需补引号（类BP）
+  if (!needsJsoupFilter(rewritten)) return Array.from(root.querySelectorAll(quoteAttrValues(rewritten)));
 
   let cur: Element[] = [root];
   const steps = splitSteps(rewritten);
@@ -422,10 +478,10 @@ export function selectJsoup(root: Element, selector: string): Element[] {
 /** 多根场景（规则桥里 `els.flatMap(...)`）：等价于对每个根做一次 jsoup select */
 export function selectJsoupFrom(roots: Element[], selector: string): Element[] {
   if (!roots.length) return [];
-  // 类BP：同上 —— Elements 桥的 `doc.select('meta[property=og:x]')` 走的就是这条路径
-  const rewritten = rewriteIndexPseudos(quoteAttrValues(selector.trim()));
+  const rewritten = rewriteIndexPseudos(selector.trim());
+  // 类BP：Elements 桥的 `doc.select('meta[property=og:x]')` 走的就是这条路径 ⇒ 快路径也要补引号
   if (!needsJsoupFilter(rewritten)) {
-    return roots.flatMap((e) => Array.from(e.querySelectorAll(rewritten)));
+    return roots.flatMap((e) => Array.from(e.querySelectorAll(quoteAttrValues(rewritten))));
   }
   return dedupe(roots.flatMap((e) => selectJsoup(e, selector)));
 }
