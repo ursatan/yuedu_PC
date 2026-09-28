@@ -13,7 +13,9 @@
 
 import type { AnalyzeEnv } from './types';
 import { splitCombinator } from './rule-analyzer';
-import { matchesJsoup, selectJsoup } from './jsoup-select';
+// quoteAttrValues 原在本文件，2026-09-28 迁到 jsoup-select.ts 作为**单一实现**（类BP）——
+// 因为 Elements 桥的 `doc.select('[property=og:x]')` 不经过本文件，两处实现会漂移。
+import { matchesJsoup, quoteAttrValues, selectJsoup } from './jsoup-select';
 
 // ---- 文本归一（对齐 Jsoup Element.text() 的 whitespace 归并） ----
 function normalizeWs(s: string): string {
@@ -339,19 +341,6 @@ function extractEq(sel: string): { sel: string; eq: number | null } {
   const m = sel.match(/:eq\((\d+)\)\s*$/i);
   if (!m) return { sel, eq: null };
   return { sel: sel.slice(0, m.index), eq: Number(m[1]) };
-}
-
-/** 属性选择器值兼容：未引号值加引号；值内含 | 拆成 :is([a=v1],[a=v2])（jsdom 严格 CSS） */
-function quoteAttrValues(sel: string): string {
-  return sel.replace(/\[([\w-]+)([~^$*|]?)=([^\[\]"']+)\]/g, (m, name: string, op: string, val: string) => {
-    const v = val.trim();
-    if (v.startsWith('"') || v.startsWith("'")) return m;
-    if (v.includes('|')) {
-      const parts = v.split('|').filter(Boolean).map((x) => `[${name}${op}="${x}"]`);
-      return parts.length > 1 ? `:is(${parts.join(',')})` : parts[0] ?? m;
-    }
-    return `[${name}${op}="${v}"]`;
-  });
 }
 
 /** jsdom 容错查询：非法选择器返回空（源可走 || 兜底规则），不炸整源 */

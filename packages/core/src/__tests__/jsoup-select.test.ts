@@ -13,7 +13,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
-import { matchesJsoup, needsJsoupFilter, rewriteIndexPseudos, selectJsoup, selectJsoupFrom } from '../selector/jsoup-select';
+import {
+  matchesJsoup,
+  needsJsoupFilter,
+  quoteAttrValues,
+  rewriteIndexPseudos,
+  selectJsoup,
+  selectJsoupFrom,
+} from '../selector/jsoup-select';
 
 function root(html: string): Element {
   return new JSDOM(`<body>${html}</body>`).window.document.body as unknown as Element;
@@ -152,4 +159,87 @@ test('matchesJsoup：自身匹配也支持 jsoup 伪类（css.ts 补 self 用）
   assert.equal(matchesJsoup(el, 'div:contains(甲)'), true);
   assert.equal(matchesJsoup(el, 'div:contains(乙)'), false);
   assert.equal(matchesJsoup(el, 'span'), false);
+});
+
+// ---------------------------------------------------------------------------
+// 类BP：属性选择器的值**未加引号**（jsoup 允许 / 标准 CSS 拒绝）
+//
+// 上游出处（jsoup 1.16.2 `select/QueryParser.byAttribute()`）：
+//   TokenQueue cq = new TokenQueue(tq.chompBalanced('[', ']'));
+//   String key = cq.consumeToAny(AttributeEvals);   // "=" "!=" "^=" "$=" "*=" "~="
+//   cq.consumeWhitespace();
+//   if (cq.matchChomp("=")) eval = new Evaluator.AttributeWithValue(key, cq.remainder());
+// ⇒ 值 = `cq.remainder()`：运算符之后**到 `]` 为止的全部字符**，冒号等不是分隔符。
+// 症状（修前）：`Error: Invalid selector meta[property=og:novel:book_name]`
+//   —— 哔哩轻小说搜索 `@js:` 规则里 `doc.select('meta[property=og:novel:book_name]')` 整段失败。
+// ---------------------------------------------------------------------------
+
+/** 属性选择器常见于 <head>，故从 documentElement 起选 */
+function metaRoot(html: string): Element {
+  return new JSDOM(html).window.document.documentElement as unknown as Element;
+}
+
+const META_HTML =
+  '<html><head>' +
+  '<meta property="og:novel:book_name" content="书名">' +
+  '<meta property="og:title" content="标题">' +
+  '<meta property="og:image" content="http://x/y.jpg">' +
+  '</head><body></body></html>';
+
+test('类BP：nwsapi 本身会抛 —— 锁死「缺陷真实存在」（判别对/错两种实现）', () => {
+  const r = metaRoot(META_HTML);
+  assert.throws(
+    () => r.querySelectorAll('meta[property=og:novel:book_name]'),
+    /Invalid selector/,
+    '前提：未加引号的值含冒号时，标准 CSS 解析器必须抛错',
+  );
+});
+
+test('类BP：selectJsoup 给未加引号的值补引号 ⇒ 含冒号的值可选中（不再抛错）', () => {
+  const r = metaRoot(META_HTML);
+  const els = selectJsoup(r, 'meta[property=og:novel:book_name]');
+  assert.equal(els.length, 1, '应命中 1 个 meta');
+  assert.equal(els[0]!.getAttribute('content'), '书名');
+  // 与「手写引号」的等价写法结果一致
+  assert.deepEqual(
+    els.map((e) => e.getAttribute('content')),
+    selectJsoup(r, 'meta[property="og:novel:book_name"]').map((e) => e.getAttribute('content')),
+  );
+});
+
+test('类BP：Elements 桥路径（selectJsoupFrom）同样生效 —— 源脚本 doc.select(\'…\') 走的是这条', () => {
+  const r = metaRoot(META_HTML);
+  const out = selectJsoupFrom([r], 'meta[property=og:novel:book_name]');
+  assert.equal(out.length, 1);
+  assert.equal(out[0]!.getAttribute('content'), '书名');
+});
+
+test('类BP：matchesJsoup 也不因未加引号的值而失效（自身匹配分支）', () => {
+  const r = metaRoot(META_HTML);
+  const el = r.querySelector('meta[property="og:novel:book_name"]') as Element;
+  assert.equal(matchesJsoup(el, 'meta[property=og:novel:book_name]'), true);
+  assert.equal(matchesJsoup(el, 'meta[property=og:title]'), false);
+});
+
+test('类BP：quoteAttrValues 只动「未加引号」的值，已加引号/无反斜杠语义一律不碰', () => {
+  assert.equal(quoteAttrValues('meta[property=og:title]'), 'meta[property="og:title"]');
+  assert.equal(quoteAttrValues('[href^=http]'), '[href^="http"]');
+  assert.equal(quoteAttrValues('[property$=og:title]'), '[property$="og:title"]');
+  // 已加引号 ⇒ 原样（幂等）
+  assert.equal(quoteAttrValues('meta[property="og:title"]'), 'meta[property="og:title"]');
+  assert.equal(quoteAttrValues("meta[property='og:title']"), "meta[property='og:title']");
+  // 无属性选择器 ⇒ 原样
+  assert.equal(quoteAttrValues('div.a > p:contains(甲)'), 'div.a > p:contains(甲)');
+  // 值内含 | ⇒ 拆成 :is(...)（历史行为，语料 [href~=^javascript:|^#] 依赖它）
+  assert.equal(
+    quoteAttrValues('[href*=a|b]'),
+    ':is([href*="a"],[href*="b"])',
+  );
+});
+
+test('类BP：含冒号值的属性选择器可嵌在组合器/伪类里一起用', () => {
+  const r = metaRoot('<html><head></head><body><div class="w"><p data-k="a:b">甲</p></div></body></html>');
+  assert.deepEqual(texts(selectJsoup(r, 'div.w p[data-k=a:b]')), ['甲']);
+  assert.deepEqual(texts(selectJsoup(r, 'p[data-k=a:b]:eq(0)')), ['甲'], '与索引伪类共存');
+  assert.deepEqual(texts(selectJsoup(r, 'div:has(p[data-k=a:b]) p')), ['甲'], '与 :has 共存');
 });

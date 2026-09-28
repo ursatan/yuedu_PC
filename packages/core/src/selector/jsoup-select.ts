@@ -38,6 +38,39 @@ export function needsJsoupFilter(selector: string): boolean {
   return TEXT_PSEUDO_RE.test(selector);
 }
 
+/**
+ * 属性选择器「未加引号的值」兼容（缺陷类别 **类BP**）。
+ *
+ * 为什么必须做：jsoup **允许**属性选择器的值不加引号，标准 CSS **不允许**。
+ *   上游出处（jsoup 1.16.2 `select/QueryParser.byAttribute()`，逐字）：
+ *     TokenQueue cq = new TokenQueue(tq.chompBalanced('[', ']'));
+ *     String key = cq.consumeToAny(AttributeEvals);   // "=", "!=", "^=", "$=", "*=", "~="
+ *     cq.consumeWhitespace();
+ *     if (cq.matchChomp("=")) eval = new Evaluator.AttributeWithValue(key, cq.remainder());
+ *   值一律取 `cq.remainder()` = 运算符之后**到 `]` 为止的全部字符**（中间不消费空白、不剥引号）
+ *   ⇒ `[property=og:novel:book_name]` 里的冒号**不是**分隔符，jsoup 完全接受。
+ *   nwsapi 则要求未加引号的值必须是 CSS 标识符 ⇒ 值含 `:`/`.`/空格等即抛
+ *   `Error: Invalid selector meta[property=og:novel:book_name]`（哔哩轻小说搜索 JS 规则实测）。
+ *
+ * 修法：只给**未加引号**的值补引号（已加引号的原样保留）。值内含 `|` 时拆成
+ * `:is([a=v1],[a=v2])`（历史行为，勿改：语料里 `[href~=^javascript:|^#]` 这类写法依赖它）。
+ *
+ * ⚠️ 本函数只解决「nwsapi 能不能解析」。jsoup 与 CSS 在**值的比较语义**上另有差异
+ * （jsoup `~=` 是正则 `find`、`=` 是 trim 后 `equalsIgnoreCase`）—— 那是另一类别（类BQ），
+ * 本函数不处理，别误以为顺手修好了。
+ */
+export function quoteAttrValues(sel: string): string {
+  return sel.replace(/\[([\w-]+)([~^$*|]?)=([^\[\]"']+)\]/g, (m, name: string, op: string, val: string) => {
+    const v = val.trim();
+    if (v.startsWith('"') || v.startsWith("'")) return m;
+    if (v.includes('|')) {
+      const parts = v.split('|').filter(Boolean).map((x) => `[${name}${op}="${x}"]`);
+      return parts.length > 1 ? `:is(${parts.join(',')})` : parts[0] ?? m;
+    }
+    return `[${name}${op}="${v}"]`;
+  });
+}
+
 /** jsoup `StringUtil.normaliseWhitespace`：空白折叠为单个空格并 trim */
 function normWs(s: string): string {
   return s.replace(/\s+/g, ' ').trim();
@@ -325,7 +358,7 @@ function collectHas(el: Element, inner: string): Element[] {
 
 /** 单元素是否匹配选择器（含 jsoup 伪类） */
 function matchesAny(el: Element, selector: string): boolean {
-  const { css, filters } = stripTextPseudos(rewriteIndexPseudos(selector.trim()));
+  const { css, filters } = stripTextPseudos(rewriteIndexPseudos(quoteAttrValues(selector.trim())));
   if (css !== '*' && !el.matches(css)) return false;
   return filters.every((f) => f(el));
 }
@@ -358,7 +391,8 @@ function dedupe(list: Element[]): Element[] {
  * 无 jsoup 伪类时与 `root.querySelectorAll` 完全等价（零额外开销 / 零行为变化）。
  */
 export function selectJsoup(root: Element, selector: string): Element[] {
-  const sel = selector.trim();
+  // 类BP：jsoup 允许属性值不加引号（`[property=og:x]`），nwsapi 会抛 Invalid selector ⇒ 先补引号
+  const sel = quoteAttrValues(selector.trim());
   if (!sel) return [];
   const rewritten = rewriteIndexPseudos(sel);
   if (!needsJsoupFilter(rewritten)) return Array.from(root.querySelectorAll(rewritten));
@@ -388,7 +422,8 @@ export function selectJsoup(root: Element, selector: string): Element[] {
 /** 多根场景（规则桥里 `els.flatMap(...)`）：等价于对每个根做一次 jsoup select */
 export function selectJsoupFrom(roots: Element[], selector: string): Element[] {
   if (!roots.length) return [];
-  const rewritten = rewriteIndexPseudos(selector.trim());
+  // 类BP：同上 —— Elements 桥的 `doc.select('meta[property=og:x]')` 走的就是这条路径
+  const rewritten = rewriteIndexPseudos(quoteAttrValues(selector.trim()));
   if (!needsJsoupFilter(rewritten)) {
     return roots.flatMap((e) => Array.from(e.querySelectorAll(rewritten)));
   }
