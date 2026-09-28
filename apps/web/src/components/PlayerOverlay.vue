@@ -8,7 +8,7 @@
  *
  * 挂在 MainLayout 根部 ⇒ 跨路由常驻、切换页面不断播。
  */
-import { computed, onBeforeUnmount, onMounted } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { usePlayerStore } from '../stores/player';
 import { useReaderStore } from '../stores/reader';
 import MediaPlayer from './MediaPlayer.vue';
@@ -18,6 +18,52 @@ const p = usePlayerStore();
 const reader = useReaderStore();
 /** 播放器自身报错（与 store 的解析错误分开显示，便于定位是「拿不到地址」还是「地址放不出来」） */
 const playerErr = computed(() => p.err);
+
+/**
+ * **选集浮层的筛选 / 正倒序**（用户 B：与书源目录同一套交互）。
+ *
+ * ⚠️ 与目录列表同一个坑：筛选与倒序都**不能重编号** —— `epShown` 带的是**原始下标 i**，
+ * 点它才对应 `p.playAt(i)`。按展示顺序 `p.playAt(展示序)` 会点错集。
+ */
+const epFilter = ref('');
+const epDesc = ref(false);
+const epShown = computed(() => {
+  const items = p.session?.items ?? [];
+  const kw = epFilter.value.trim().toLowerCase();
+  const idx = items.map((it, i) => ({ it, i }));
+  const filtered = kw ? idx.filter(({ it }) => String(it.title ?? '').toLowerCase().includes(kw)) : idx;
+  return epDesc.value ? filtered.slice().reverse() : filtered;
+});
+function toggleOrder(): void {
+  epDesc.value = !epDesc.value;
+  void nextTick(scrollListToCurrent);
+}
+
+/** 把**当前集**滚进浮层可视区（只滚这个列表，不用 `scrollIntoView` —— 那会连带滚动祖先） */
+const listBodyEl = ref<HTMLElement | null>(null);
+function scrollListToCurrent(): void {
+  const body = listBodyEl.value;
+  const cur = body?.querySelector<HTMLElement>('.pl-li.on');
+  if (!body || !cur) return;
+  body.scrollTop = Math.max(0, cur.offsetTop - body.clientHeight / 2 + cur.clientHeight / 2);
+}
+/** 选集按钮：开/关浮层；打开时**复位筛选**并把当前集滚进可视区 */
+function toggleList(): void {
+  if (p.listOpen) {
+    p.listOpen = false;
+    return;
+  }
+  epFilter.value = '';
+  p.listOpen = true;
+  void nextTick(scrollListToCurrent);
+}
+/** 换集/换片后浮层若开着，让高亮跟着走 */
+watch(
+  () => p.session?.index,
+  () => {
+    if (p.listOpen) void nextTick(scrollListToCurrent);
+  },
+);
 
 /**
  * 播放进度 → 观影历史 / 影视收藏（对齐 OmniFlow 的 `progressSec`/`durationSec`）。
@@ -67,7 +113,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <span style="flex: 1"></span>
         <button class="btn mini" :disabled="!p.hasPrev" @click="p.prev()">‹ 上一集</button>
         <button class="btn mini" :disabled="!p.hasNext" @click="p.next()">下一集 ›</button>
-        <button class="btn mini" :class="{ on: p.listOpen }" @click="p.listOpen = !p.listOpen">
+        <button class="btn mini" :class="{ on: p.listOpen }" @click="toggleList()">
           选集（{{ p.total }}）
         </button>
         <!-- ① 播放页的「刷新」= **重新解析当前这一集的播放地址**（用户 2026-09-27 要求与详情页隔离：
@@ -79,7 +125,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <button class="btn mini" @click="p.close()">关闭</button>
       </div>
 
-      <div class="pl-body" :class="{ 'with-list': p.listOpen }">
+      <div class="pl-body">
         <div class="pl-stage">
           <MediaPlayer
             v-if="p.url"
@@ -100,16 +146,41 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <div v-if="p.url && playerErr" class="pl-err">{{ playerErr }}</div>
         </div>
 
-        <!-- 选集侧栏（目录 → 播放列表） -->
-        <div v-if="p.listOpen" class="pl-list">
-          <div class="pl-list-head">选集（{{ p.total }}）</div>
-          <!-- ② 长集名会被截断 ⇒ `data-tip` 悬停看全名（见 components/HoverTip.vue） -->
-          <button
-            v-for="(it, i) in p.session.items" :key="i"
-            class="pl-li" :class="{ on: i === p.session.index }" :data-tip="it.title"
-            @click="p.playAt(i)"
-          >{{ it.title }}</button>
-        </div>
+        <!-- 选集浮层（用户 B）：**浮在播放区右侧**，不再当 flex 兄弟挤窄视频。
+             含 正序/倒序 开关 + 筛选框；打开时把**当前集**滚进可视区并高亮。 -->
+        <transition name="pl-slide">
+          <div v-if="p.listOpen" class="pl-list">
+            <div class="pl-list-head">
+              <span>选集（{{ epShown.length }}/{{ p.total }}）</span>
+              <span style="flex: 1"></span>
+              <button class="btn mini" @click="p.listOpen = false">✕</button>
+            </div>
+            <div class="pl-list-tools">
+              <input
+                v-model="epFilter" class="pl-ep-filter" type="search"
+                :placeholder="`筛选集数（共 ${p.total}）`"
+              />
+              <div class="pl-order" :title="epDesc ? '当前：倒序（最大的在前）' : '当前：正序（第 1 集在前）'">
+                <span class="pl-order-label" :class="{ on: !epDesc }">正序</span>
+                <button
+                  class="pl-switch" :class="{ on: epDesc }" role="switch" :aria-checked="epDesc"
+                  @click="toggleOrder()"
+                ><span class="pl-knob"></span></button>
+                <span class="pl-order-label" :class="{ on: epDesc }">倒序</span>
+              </div>
+            </div>
+            <div class="pl-list-body" ref="listBodyEl">
+              <!-- ② 长集名会被截断 ⇒ `data-tip` 悬停看全名（见 components/HoverTip.vue）
+                   ⚠️ `i` 必须是**原始下标**（筛选/倒序都不重编号），否则点错集 -->
+              <button
+                v-for="({ it, i }) in epShown" :key="i"
+                class="pl-li" :class="{ on: i === p.session.index }" :data-tip="it.title"
+                @click="p.playAt(i)"
+              >{{ it.title }}</button>
+              <div v-if="!epShown.length" class="pl-list-empty">没有匹配「{{ epFilter }}」的集数</div>
+            </div>
+          </div>
+        </transition>
       </div>
     </div>
   </div>
@@ -138,15 +209,51 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .pl-title { font-size: 14.5px; font-weight: 700; color: var(--text-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-sub { display: flex; gap: 6px; align-items: center; margin-top: 3px; flex-wrap: wrap; }
 .pl-idx { font-size: 11.5px; color: var(--faint); font-family: var(--mono); }
-.pl-body { display: flex; min-height: 0; flex: 1; }
+/* `position: relative`：选集浮层以**播放区**为边界（用户 B：不再挤压视频） */
+.pl-body { position: relative; display: flex; min-height: 0; flex: 1; }
 .pl-stage { flex: 1; min-width: 0; padding: 12px 14px 14px; }
 .pl-hint { display: flex; align-items: center; justify-content: center; min-height: 220px; font-size: 13px; color: var(--muted); }
 .pl-err { margin-top: 8px; font-size: 12px; color: var(--red); line-height: 1.6; }
+/* 选集浮层：绝对定位盖在播放区右侧（视频宽度不变）。
+   ⚠️ z-index 必须**高于 artplayer 内部层级**（它自己的浮层用到 90，见 dist 里的 `.art-settings`），
+   否则播放器控制条会画在列表上面（实拍可见：右下角几个按钮压在列表背景上）。
+   ⚠️ `bottom: 60px` = 播放区 padding-bottom(14) + artplayer 控制条高(46，`--art-control-height`)：
+   让浮层**停在控制条上方**，否则列表会盖住全屏/画中画/清晰度那几个按钮（开着列表就没法全屏）。 */
 .pl-list {
-  width: 240px; flex: none; border-left: 1px solid var(--border);
-  overflow: auto; padding: 10px;
+  position: absolute; top: 0; right: 0; bottom: 60px; z-index: 100;
+  width: min(320px, 78%);
+  display: flex; flex-direction: column;
+  background: var(--bg-1); border-left: 1px solid var(--border-strong);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.3);
 }
-.pl-list-head { font-size: 12.5px; font-weight: 700; color: var(--text-0); padding: 2px 4px 8px; border-bottom: 1px solid var(--border); }
+.pl-slide-enter-active, .pl-slide-leave-active { transition: transform 0.16s ease, opacity 0.16s ease; }
+.pl-slide-enter-from, .pl-slide-leave-to { transform: translateX(16px); opacity: 0.4; }
+.pl-list-head {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12.5px; font-weight: 700; color: var(--text-0);
+  padding: 8px 10px; border-bottom: 1px solid var(--border);
+}
+.pl-list-tools { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.pl-ep-filter {
+  flex: 1 1 auto; min-width: 0; padding: 5px 8px; border-radius: 7px;
+  background: var(--bg-3); border: 1px solid var(--line); color: var(--text-0);
+  font-family: var(--font); font-size: 12px; outline: none;
+}
+.pl-ep-filter:focus { border-color: var(--acc-dim); }
+.pl-order { display: flex; align-items: center; gap: 5px; flex: none; user-select: none; }
+.pl-order-label { font-size: 11px; color: var(--muted); }
+.pl-order-label.on { color: var(--text-0); font-weight: 600; }
+.pl-switch {
+  position: relative; width: 34px; height: 18px; flex: none; cursor: pointer;
+  border-radius: 999px; border: 1px solid var(--line); background: var(--bg-3); padding: 0;
+}
+.pl-switch.on { background: var(--brand); border-color: var(--brand); }
+.pl-knob {
+  position: absolute; top: 1px; left: 1px; width: 14px; height: 14px;
+  border-radius: 50%; background: #fff; transition: left 0.16s;
+}
+.pl-switch.on .pl-knob { left: 17px; }
+.pl-list-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px 12px; }
 .pl-li {
   display: block; width: 100%; text-align: left; margin-top: 3px;
   padding: 7px 9px; border-radius: 7px; cursor: pointer;
@@ -156,9 +263,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 }
 .pl-li:hover { background: var(--bg-3); color: var(--text-0); }
 .pl-li.on { background: var(--brand-soft); border-color: var(--brand); color: #fff; }
+.pl-list-empty { font-size: 12px; color: var(--muted); padding: 10px 4px; }
 .btn.on { background: var(--brand-soft); color: #fff; }
 @media (max-width: 860px) {
-  .pl-body { flex-direction: column; }
-  .pl-list { width: auto; border-left: 0; border-top: 1px solid var(--border); max-height: 220px; }
+  .pl-stage { padding-bottom: 14px; }
+  .pl-list { width: min(280px, 88%); }
 }
 </style>

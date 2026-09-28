@@ -73,3 +73,6 @@ tmp/*
 Thumbs.db
 *.log
 npm-debug.log*
+
+# vite 构建临时文件（vite.config.ts 被改动时会生成 *.timestamp-*.mjs，别提交）
+*.timestamp-*.mjs

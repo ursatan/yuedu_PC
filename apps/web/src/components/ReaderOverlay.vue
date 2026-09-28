@@ -613,8 +613,10 @@ onBeforeUnmount(() => {
           ⬇ 缓存 {{ r.cacheJob.done }}/{{ r.cacheJob.total }}<template v-if="r.cacheJob.failed">（失败 {{ r.cacheJob.failed }}）</template>
           <button class="rd-cachechip-stop" title="停止缓存" @click="r.cancelCache()">✕</button>
         </span>
-        <!-- 4-3：目录（右侧滑入，含 目录/书签 两个 tab） -->
-        <button class="btn mini" v-if="r.detail" title="目录 / 书签（从右侧滑入）" @click="openSide('toc')">
+        <!-- 4-3：目录（**从阅读浮层右侧滑入的子浮层**，含 目录/书签 两个 tab）
+             ⚠️ 只在**正文视图**出现（用户 A）：详情视图本身已经铺了目录列表，
+             再给一个「目录」按钮是重复入口。 -->
+        <button class="btn mini" v-if="r.chapter" title="目录 / 书签（从右侧滑入，含正倒序与筛选）" @click="openSide('toc')">
           ☰ 目录
         </button>
         <!-- 4-3：离线缓存（选章节范围后台缓存） -->
@@ -804,6 +806,74 @@ onBeforeUnmount(() => {
           <div v-if="!r.switching && !r.switchResults.length" class="empty">没有其它源的版本</div>
         </div>
       </div>
+      <!-- 4-3 **目录 / 书签侧滑浮层**（从右侧滑入） -->
+      <div v-if="sidePanel" class="rd-side-mask" @click.self="sidePanel = false">
+        <div class="rd-side">
+          <div class="rd-side-head">
+            <button class="rd-side-tab" :class="{ on: sideTab === 'toc' }" @click="sideTab = 'toc'; nextTick(scrollSideToCurrent)">
+              目录（{{ totalCh }}）
+            </button>
+            <button class="rd-side-tab" :class="{ on: sideTab === 'bookmarks' }" @click="sideTab = 'bookmarks'">
+              书签（{{ r.currentBookmarks.length }}）
+            </button>
+            <span style="flex: 1"></span>
+            <button class="btn mini" :disabled="refreshing || r.detailLoading" title="重新拉取目录（书架里的书会同步更新本地目录信息）" @click="updateToc()">
+              {{ refreshing ? '⟳ 更新中…' : '↻ 更新目录' }}
+            </button>
+            <button class="btn mini" @click="sidePanel = false">✕</button>
+          </div>
+
+          <!-- 目录 tab -->
+          <template v-if="sideTab === 'toc'">
+            <div class="rd-side-tools">
+              <input v-model="tocFilter" class="rd-toc-filter" type="search" :placeholder="`筛选章节（共 ${totalCh}）`" />
+              <div class="rd-order" :title="tocDesc ? '当前：倒序（最新的在前）' : '当前：正序（第 1 章在前）'">
+                <span class="rd-order-label" :class="{ on: !tocDesc }">正序</span>
+                <button class="rd-switch" :class="{ on: tocDesc }" role="switch" :aria-checked="tocDesc" @click="tocDesc = !tocDesc">
+                  <span class="rd-knob"></span>
+                </button>
+                <span class="rd-order-label" :class="{ on: tocDesc }">倒序</span>
+              </div>
+            </div>
+            <div class="rd-toc rd-toc-side" ref="sideTocEl">
+              <template v-for="({ ch, i }) in tocList" :key="'s' + i">
+                <div v-if="ch.isVolume" class="rd-ch rd-vol" :data-tip="ch.title">{{ ch.title }}</div>
+                <button
+                  v-else class="rd-ch"
+                  :class="{ 'is-cur': isAudio ? (playingThis && audio.index === readableIdxOf(r.detail?.chapters ?? [], i)) : r.chapterIdx === i }"
+                  :data-tip="ch.title"
+                  @click="onTocClick(ch, i); sidePanel = false"
+                >
+                  <span class="t">{{ ch.title }}</span>
+                  <span v-if="ch.tag" class="tag">{{ ch.tag }}</span>
+                  <span v-if="ch.isVip" class="badge vip">VIP</span>
+                  <span v-if="ch.isPay" class="badge pay">付费</span>
+                </button>
+              </template>
+              <div v-if="!tocList.length" class="empty">没有匹配「{{ tocFilter }}」的章节</div>
+            </div>
+          </template>
+
+          <!-- 书签 tab（4-4）：按书存储，字段照 Legado Bookmark 对齐 -->
+          <template v-else>
+            <div class="rd-bm-list">
+              <div v-for="b in r.currentBookmarks" :key="b.time" class="rd-bm">
+                <div class="rd-bm-head">
+                  <span class="rd-bm-ch" :data-tip="b.chapterName">{{ b.chapterName }}</span>
+                  <span class="rd-bm-time">{{ new Date(b.time).toLocaleString() }}</span>
+                  <button class="btn mini" @click="jumpBookmark(b)">跳转</button>
+                  <button class="btn mini" @click="r.removeBookmark(b.time)">删除</button>
+                </div>
+                <div class="rd-bm-text">{{ b.content }}</div>
+              </div>
+              <div v-if="!r.currentBookmarks.length" class="empty">
+                还没有书签。阅读时选中文字即可加入书签。
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+
     </div>
 
     <!-- 加入书架：选分组 / 就地新建分组（①-3） -->
@@ -814,74 +884,6 @@ onBeforeUnmount(() => {
       @confirm="onAddToShelf"
       @close="addShelfOpen = false"
     />
-
-    <!-- 4-3 **目录 / 书签侧滑浮层**（从右侧滑入） -->
-    <div v-if="sidePanel" class="rd-side-mask" @click.self="sidePanel = false">
-      <div class="rd-side">
-        <div class="rd-side-head">
-          <button class="rd-side-tab" :class="{ on: sideTab === 'toc' }" @click="sideTab = 'toc'; nextTick(scrollSideToCurrent)">
-            目录（{{ totalCh }}）
-          </button>
-          <button class="rd-side-tab" :class="{ on: sideTab === 'bookmarks' }" @click="sideTab = 'bookmarks'">
-            书签（{{ r.currentBookmarks.length }}）
-          </button>
-          <span style="flex: 1"></span>
-          <button class="btn mini" :disabled="refreshing || r.detailLoading" title="重新拉取目录（书架里的书会同步更新本地目录信息）" @click="updateToc()">
-            {{ refreshing ? '⟳ 更新中…' : '↻ 更新目录' }}
-          </button>
-          <button class="btn mini" @click="sidePanel = false">✕</button>
-        </div>
-
-        <!-- 目录 tab -->
-        <template v-if="sideTab === 'toc'">
-          <div class="rd-side-tools">
-            <input v-model="tocFilter" class="rd-toc-filter" type="search" :placeholder="`筛选章节（共 ${totalCh}）`" />
-            <div class="rd-order" :title="tocDesc ? '当前：倒序（最新的在前）' : '当前：正序（第 1 章在前）'">
-              <span class="rd-order-label" :class="{ on: !tocDesc }">正序</span>
-              <button class="rd-switch" :class="{ on: tocDesc }" role="switch" :aria-checked="tocDesc" @click="tocDesc = !tocDesc">
-                <span class="rd-knob"></span>
-              </button>
-              <span class="rd-order-label" :class="{ on: tocDesc }">倒序</span>
-            </div>
-          </div>
-          <div class="rd-toc rd-toc-side" ref="sideTocEl">
-            <template v-for="({ ch, i }) in tocList" :key="'s' + i">
-              <div v-if="ch.isVolume" class="rd-ch rd-vol" :data-tip="ch.title">{{ ch.title }}</div>
-              <button
-                v-else class="rd-ch"
-                :class="{ 'is-cur': isAudio ? (playingThis && audio.index === readableIdxOf(r.detail?.chapters ?? [], i)) : r.chapterIdx === i }"
-                :data-tip="ch.title"
-                @click="onTocClick(ch, i); sidePanel = false"
-              >
-                <span class="t">{{ ch.title }}</span>
-                <span v-if="ch.tag" class="tag">{{ ch.tag }}</span>
-                <span v-if="ch.isVip" class="badge vip">VIP</span>
-                <span v-if="ch.isPay" class="badge pay">付费</span>
-              </button>
-            </template>
-            <div v-if="!tocList.length" class="empty">没有匹配「{{ tocFilter }}」的章节</div>
-          </div>
-        </template>
-
-        <!-- 书签 tab（4-4）：按书存储，字段照 Legado Bookmark 对齐 -->
-        <template v-else>
-          <div class="rd-bm-list">
-            <div v-for="b in r.currentBookmarks" :key="b.time" class="rd-bm">
-              <div class="rd-bm-head">
-                <span class="rd-bm-ch" :data-tip="b.chapterName">{{ b.chapterName }}</span>
-                <span class="rd-bm-time">{{ new Date(b.time).toLocaleString() }}</span>
-                <button class="btn mini" @click="jumpBookmark(b)">跳转</button>
-                <button class="btn mini" @click="r.removeBookmark(b.time)">删除</button>
-              </div>
-              <div class="rd-bm-text">{{ b.content }}</div>
-            </div>
-            <div v-if="!r.currentBookmarks.length" class="empty">
-              还没有书签。阅读时选中文字即可加入书签。
-            </div>
-          </div>
-        </template>
-      </div>
-    </div>
 
     <!-- 4-3 离线缓存对话框 -->
     <div v-if="cacheOpen" class="rd-dlg-mask" @click.self="cacheOpen = false">
@@ -956,6 +958,9 @@ onBeforeUnmount(() => {
   padding: 4vh 16px;
 }
 .se-panel {
+  /* `position: relative`：**侧滑目录/缓存对话框都是本浮层的子浮层**，绝对定位以这里为边界
+     （用户 A：目录不再从窗口右侧滑入，而是从阅读浮层右侧滑入） */
+  position: relative;
   width: min(920px, 100%); max-height: 92vh;
   display: flex; flex-direction: column;
   background: var(--bg-1); border: 1px solid var(--border-strong);
@@ -1122,11 +1127,14 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px;
 }
 .rd-cachechip-stop { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 11px; }
-.rd-side-mask { position: absolute; inset: 0; z-index: 6; background: rgba(0, 0, 0, 0.28); }
+/* 目录/书签浮层：**在阅读浮层内部**（父级 `.se-panel` 是 relative）⇒ 它的高度跟着浮层走，
+   不再铺满整个窗口高度（用户 A：要「阅读界面的一个子浮层」的观感）。 */
+.rd-side-mask { position: absolute; inset: 0; z-index: 6; background: rgba(0, 0, 0, 0.28); border-radius: var(--r); }
 .rd-side {
-  position: absolute; top: 0; right: 0; bottom: 0; width: min(440px, 94vw);
+  position: absolute; top: 0; right: 0; bottom: 0; width: min(400px, 86%);
   display: flex; flex-direction: column;
   background: var(--bg-1); border-left: 1px solid var(--border-strong);
+  border-radius: 0 var(--r) var(--r) 0;
   box-shadow: -8px 0 24px rgba(0, 0, 0, 0.28);
   animation: rd-slide-in 0.18s ease;
 }
@@ -1138,7 +1146,8 @@ onBeforeUnmount(() => {
 }
 .rd-side-tab.on { color: var(--text-0); font-weight: 700; box-shadow: inset 0 -2px 0 var(--brand); }
 .rd-side-tools { display: flex; align-items: center; gap: 8px; padding: 10px 12px 4px; }
-.rd-toc-side { flex: 1; min-height: 0; max-height: none; overflow: auto; padding: 6px 12px 14px; grid-template-columns: 1fr 1fr; }
+/* 侧滑目录**单列**（用户 A 要求）：宽度只有 400px，两列会把标题挤断 */
+.rd-toc-side { flex: 1; min-height: 0; max-height: none; overflow: auto; padding: 6px 12px 14px; grid-template-columns: 1fr; }
 .rd-bm-list { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
 .rd-bm { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; background: var(--bg-2); }
 .rd-bm-head { display: flex; align-items: center; gap: 6px; }

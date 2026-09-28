@@ -404,34 +404,50 @@ function metaLine(it: Record<string, unknown>): string {
     .join(' · ');
 }
 /**
- * 卡片下方信息（用户实测 ② 的调整，**按真实字段定**，见探针 dump）：
+ * 卡片下方信息（用户口径：**①书名 ②作者 ③最新章节 + 其他信息**）。
  *
  * | | ① | ② | ③ |
  * |---|---|---|---|
- * | 书籍 | `title` | `subtitle`（= 作者，引擎按 `ruleExplore/ruleSearch.author` 填） | **最新章节**（`payload.lastChapter`）+ 其他信息（`tags`） |
+ * | 书籍 | `title` | **作者** `payload.author` | **最新章节** `payload.lastChapter` + 其他信息 `tags` |
  * | 影视 | `title` | **分类**（`tags`，CMS 的 `vod_class`） | **最新集**（`subtitle`，CMS 的 `vod_remarks`） |
  *
- * 为什么书籍的「最新章节」取 `payload.lastChapter`：列表阶段已按 Legado `BookList.kt`
- * 逐条求值它（值回落 `subtitle`），实测 🏷QB女生 `payload.lastChapter = "【新书《月亮在怀里》】"`。
- * 源没配该规则时它与作者相同 ⇒ **重复就不显示**（否则两行一模一样）。
- * 原来的 ③「原名称（书源名）· 作者」按用户要求去掉。
+ * ⚠️ 2026-09-27 修「作者位串位」：② 原来取 `subtitle`，而契约里
+ * `subtitle = 作者 || 更新至`（见引擎 list 阶段）——源没给作者时，**最新章节会被填进作者位**，
+ * 而 ③ 又因为「与 ② 重复就不显示」把它吞掉 ⇒ 两行都错位。改成取**显式字段**：
+ * ② = `payload.author`、③ = `payload.lastChapter`（两个字段引擎都按 Legado `BookList.kt`
+ * 逐条求值并随 payload 带走，出处见 popup 注释）。
+ *
+ * ⚠️ 字段为空就**留空**，不编造：语料里确有这样的源 —— 例如 ⚡📂绿柠小说 的
+ * `ruleExplore` 写的是 `authorname`/`tag`，而站点现在的 `getcategorydetailinfo.do`
+ * 返回的是 `author`/`tags`（**源规则字段名过期**，Legado 同样取不到）；
+ * ⚡📂星空小说 的「男频推荐榜」接口**根本不返回作者**。这两类只能由源侧修。
+ * 原来的 ③「原名称（书源名）」按用户要求已去掉，不再拿源名凑满行数。
  */
 function latestChapterOf(it: Record<string, unknown>): string {
   const p = (it.payload ?? {}) as Record<string, unknown>;
   return typeof p['lastChapter'] === 'string' ? p['lastChapter'].trim() : '';
 }
+/** 作者：引擎在列表阶段写入 `payload.author`（取自 `ruleExplore/ruleSearch.author`） */
+function authorOf(it: Record<string, unknown>): string {
+  const p = (it.payload ?? {}) as Record<string, unknown>;
+  return typeof p['author'] === 'string' ? p['author'].trim() : '';
+}
 function cardLine2(it: Record<string, unknown>): string {
   const tags = Array.isArray(it.tags) ? (it.tags as string[]).join(' · ') : '';
   if (String(it.kind) === 'video') return tags;           // 影视 ②：分类
-  return it.subtitle ? String(it.subtitle) : '';          // 书籍 ②：作者
+  const author = authorOf(it);
+  if (author) return author;
+  // 源没给 author：`subtitle` 还可能是「备注」；但若它就是最新章节本身，留给 ③ 显示
+  const sub = it.subtitle ? String(it.subtitle).trim() : '';
+  return sub && sub !== latestChapterOf(it) ? sub : '';
 }
 function cardLine3(it: Record<string, unknown>): string {
   const tags = Array.isArray(it.tags) ? (it.tags as string[]).join(' · ') : '';
-  const subtitle = it.subtitle ? String(it.subtitle) : '';
+  const subtitle = it.subtitle ? String(it.subtitle).trim() : '';
   if (String(it.kind) === 'video') return subtitle;       // 影视 ③：最新集
   const last = latestChapterOf(it);
-  // 书籍 ③：最新章节（与作者重复时不重复显示）+ 其他信息
-  return [last && last !== subtitle ? `最新：${last}` : '', tags].filter(Boolean).join(' · ');
+  // 书籍 ③：最新章节 + 其他信息（`tags` = 源 `kind` 规则给出的题材/状态等）
+  return [last ? `最新：${last}` : '', tags].filter(Boolean).join(' · ');
 }
 
 /** 触底检测：内容滚动容器（.content-scroll）距底 500px 内触发下一页 */
