@@ -20,6 +20,7 @@ import type {
   BookGroup,
   BookHighlight,
   Bookmark,
+  CacheEntry,
   ReadRecord,
   ReplaceRule,
   ShelfBook,
@@ -78,14 +79,41 @@ const q = (o: Record<string, string | number | boolean | undefined>): string => 
   return s ? `?${s}` : '';
 };
 
+/**
+ * list 端点的**信封剥壳** —— 服务端统一返回 `{ total, <key> }`。
+ *
+ * ★★ **2026-09-28 实测发现并修（#66 开工的第一件事）**：接线层此前把 7 个 list 端点声明成
+ * **裸数组**，而路由返回的是信封（`apps/server/src/index.ts:470 / 509 / 536 / 563 / 590 / 626 / 669`）
+ * ⇒ `listGroups().length` 恒为 `undefined`。**因为接线层建好后一直没人 import**（`aa934ba` 只建了层），
+ * 这个「类型谎言」藏了 3 天 —— 迁移一开工就会撞上，而且症状是「数据像没同步」而不是报错。
+ *
+ * ⚠️ **唯一例外是 `/books`**：路由直接 `return store.listBooks()`（裸数组），不要套壳。
+ * ⚠️ 形状不符 **不是**「服务端不可用」⇒ 抛普通 `Error`，别伪装成 `UserDataError.offline`
+ * （那会触发「降级 localStorage」的安全网，把「接口改了」误判成「服务端没起」，与铁律 3 冲突）。
+ */
+async function reqList<T>(path: string, key: string): Promise<T[]> {
+  const r = await req<Record<string, unknown>>('GET', path);
+  const v = r?.[key];
+  if (!Array.isArray(v)) {
+    throw new Error(`/api/user${path} 响应缺少数组字段 \`${key}\`（实得 ${v === undefined ? 'undefined' : typeof v}）`);
+  }
+  return v as T[];
+}
+
 // ---- 书架（ShelfBook，主键 bookUrl）----
 
 export function listBooks(): Promise<ShelfBook[]> {
   return req<ShelfBook[]>('GET', '/books');
 }
 
-export function getBook(bookUrl: string): Promise<ShelfBook | null> {
-  return req<ShelfBook | null>('GET', `/books/one${q({ bookUrl })}`);
+/**
+ * 取单本书。
+ * ⚠️ **不存在时路由返回 404**（`apps/server/src/index.ts:398`）⇒ 这里会**抛** `UserDataError`，
+ * 不是返回 `null`（原签名写 `| null` 是类型谎言，2026-09-28 一并修正）。
+ * 调用方用 `e instanceof UserDataError && e.status === 404` 判「没有这本书」。
+ */
+export function getBook(bookUrl: string): Promise<ShelfBook> {
+  return req<ShelfBook>('GET', `/books/one${q({ bookUrl })}`);
 }
 
 /** 单条新增/更新（书架「加入书架」「改进度」用） */
@@ -110,7 +138,7 @@ export function putProgress(bookUrl: string, patch: Record<string, unknown>): Pr
 // ---- 目录缓存（ShelfChapter）----
 
 export function listChapters(bookUrl: string): Promise<ShelfChapter[]> {
-  return req<ShelfChapter[]>('GET', `/chapters${q({ bookUrl })}`);
+  return reqList<ShelfChapter>(`/chapters${q({ bookUrl })}`, 'chapters');
 }
 
 export function putChapters(bookUrl: string, chapters: Partial<ShelfChapter>[]): Promise<unknown> {
@@ -120,7 +148,7 @@ export function putChapters(bookUrl: string, chapters: Partial<ShelfChapter>[]):
 // ---- 书签 / 高亮 ----
 
 export function listBookmarks(bookName?: string): Promise<Bookmark[]> {
-  return req<Bookmark[]>('GET', `/bookmarks${q({ bookName })}`);
+  return reqList<Bookmark>(`/bookmarks${q({ bookName })}`, 'bookmarks');
 }
 
 export function putBookmark(b: Partial<Bookmark>): Promise<unknown> {
@@ -132,7 +160,7 @@ export function deleteBookmark(time: string | number): Promise<unknown> {
 }
 
 export function listHighlights(bookUrl?: string): Promise<BookHighlight[]> {
-  return req<BookHighlight[]>('GET', `/highlights${q({ bookUrl })}`);
+  return reqList<BookHighlight>(`/highlights${q({ bookUrl })}`, 'highlights');
 }
 
 export function putHighlight(h: Partial<BookHighlight>): Promise<unknown> {
@@ -146,7 +174,7 @@ export function deleteHighlight(time: string | number): Promise<unknown> {
 // ---- 净化规则 / 分组 ----
 
 export function listReplaceRules(): Promise<ReplaceRule[]> {
-  return req<ReplaceRule[]>('GET', '/replace-rules');
+  return reqList<ReplaceRule>('/replace-rules', 'rules');
 }
 
 export function putReplaceRule(r: Partial<ReplaceRule>): Promise<unknown> {
@@ -158,7 +186,7 @@ export function deleteReplaceRule(id: string): Promise<unknown> {
 }
 
 export function listGroups(): Promise<BookGroup[]> {
-  return req<BookGroup[]>('GET', '/groups');
+  return reqList<BookGroup>('/groups', 'groups');
 }
 
 export function putGroup(g: Partial<BookGroup>): Promise<unknown> {
@@ -172,7 +200,7 @@ export function deleteGroup(groupId: string): Promise<unknown> {
 // ---- 阅读记录 / 时长 ----
 
 export function listReadRecords(aggregate?: boolean): Promise<ReadRecord[]> {
-  return req<ReadRecord[]>('GET', `/read-records${q({ aggregate: aggregate ? 1 : undefined })}`);
+  return reqList<ReadRecord>(`/read-records${q({ aggregate: aggregate ? 1 : undefined })}`, 'records');
 }
 
 export function putReadTime(patch: Record<string, unknown>): Promise<unknown> {
@@ -189,8 +217,9 @@ export function patchPrefs(patch: Record<string, unknown>): Promise<unknown> {
   return req('PATCH', '/prefs', patch);
 }
 
-export function getCacheValue(prefix?: string): Promise<Record<string, string>> {
-  return req<Record<string, string>>('GET', `/cache${q({ prefix })}`);
+/** KV 缓存条目（**不是** `Record<string,string>`：路由返回的是 `CacheEntry[]`，见 `sqlite.ts:969`） */
+export function getCacheValue(prefix?: string): Promise<CacheEntry[]> {
+  return reqList<CacheEntry>(`/cache${q({ prefix })}`, 'entries');
 }
 
 export function putCacheValue(key: string, value: string | null, ttlMs?: number): Promise<unknown> {

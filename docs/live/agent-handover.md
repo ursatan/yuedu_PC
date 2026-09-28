@@ -25,7 +25,7 @@
 | 必须存在 | 路径 | 缺失怎么办 |
 |---|---|---|
 | 代码仓库 | `F:\yuedu_PC`（git 本地仓库，**无远端**） | 从备份/上一账号所在磁盘复制整个目录 |
-| 参考源码（只读） | `F:\legado`（Kotlin/Android 上游） | 克隆 `LegadoTeam/legado`（语义以它为准；`docs/ref/legado-src/` 有常用文件的摘录） |
+| 参考源码（只读） | `F:\legado`（Kotlin/Android 上游） | 克隆 `LegadoTeam/legado`（**语义以它为准**）。⚠️ 上游源码**不入库**：曾放在 `docs/ref/legado-src/` 的摘录已于 2026-09-28 移除，需要对照就直接读 `F:\legado` |
 | 语料 | `F:\yuedu_PC\data\sources\book-482\` | 已在仓库内 ✓ |
 | 文档 | `F:\yuedu_PC\docs\{live,logs,archive,ref}\` + `README.md` | 已在仓库内 ✓ |
 | 探针 | `F:\yuedu_PC\tmp\probe-*.mjs` **（不在 git 里！）** | 同机同盘 ⇒ 直接可用；换机器：先把 `F:\yuedu_PC\tmp\probe-*` 打包拷过去（清单见 `docs/ref/probe-inventory-20260928.md`） |
@@ -194,7 +194,8 @@ F:\yuedu_PC
     凡涉及 `@put`/`@get`/`java.get`/`cache` 的源，**必须用两次独立 `/api/run` 或重启过的服务端实例**验
 - **`#131` 已关闭**：入口＝书架 → 书卡标题栏右侧「✕ 管理」→ 封面中间「▣ 分组」（`ShelfView.vue:408-411`）。
   ⚠️ 此前判「用户答复与代码不符」是**误读**（把「管理」当成了 `/source-mgr` 源管理路由）
-- **协议**：上游 Legado = **GPL-3.0**，本仓逐字复制了 `docs/ref/legado-src/*.kt` ⇒ 同样以 GPL-3.0 发布
+- **协议**：上游 Legado = **GPL-3.0**；本仓是其**语义移植/逐条对齐**（不再随包摘录上游源码，
+  2026-09-28 已把 `docs/ref/legado-src/` 移除）⇒ 仍以 **GPL-3.0** 发布（保守选择 + 尊重上游）
   （`LICENSE` + `NOTICE.md` 已加）。⚠️ **「最终 git 版本不含任何源」与 `.gitignore` 现有约定冲突**，
   处理方式待用户拍板（源语料目前仍在 git 内）
 - 其余待办：`#131`（单本书改分组入口，**动手前先问用户**；⚠️ 2026-09-28 用户答复与代码不符，见 `project-status.md`）·

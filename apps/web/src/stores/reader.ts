@@ -8,9 +8,17 @@ import {
   chapterKey,
 } from '../utils/chapter-cache';
 import {
-  DEFAULT_BOOK_SORT, addGroupBit, isInGroup, isUngrouped, nextGroupId, removeGroupBit,
-  uniqueGroupName, type ShelfGroup,
+  DEFAULT_BOOK_SORT, addGroupBit, contractToShelfGroup, isInGroup, isUngrouped, nextGroupId,
+  removeGroupBit, shelfGroupToContract, uniqueGroupName, type ShelfGroup,
 } from '../shelf-groups';
+// Phase 1.4（#66）：分组改为「本地缓存 + 服务端」。端点封装见 user-data.ts，策略见 utils/server-sync.ts。
+// ⚠️ `deleteGroup` / `listGroups` 在本文件已有同名动作，故一律起 `Remote` 后缀别名。
+import {
+  deleteGroup as deleteGroupRemote,
+  listGroups as listGroupsRemote,
+  putGroup as putGroupRemote,
+} from '../user-data';
+import { pull as pullEntity, reconcile as reconcileEntity, type SyncPlan, type SyncSource } from '../utils/server-sync';
 export type { ShelfGroup };
 
 /**
@@ -322,8 +330,52 @@ export const useReaderStore = defineStore('reader', () => {
     localStorage.setItem(SHELF_SORT_KEY, String(v));
   }
   const groups = ref<ShelfGroup[]>(JSON.parse(localStorage.getItem(GROUPS_KEY) ?? '[]'));
+  /** 「上次没推上服务端」标记（`utils/server-sync.ts` 的 pendingSync） */
+  const GROUPS_PENDING_KEY = 'yuedu-shelf-groups-pending';
+  /**
+   * 分组的同步方案（策略见 `utils/server-sync.ts` 顶部：服务端非空则服务端为准、
+   * 服务端空且有本地数据做一次性搬迁、写入走「本地缓存 + 推服务端」、离线留 pendingSync）。
+   *
+   * 主键统一**字符串化**：契约 `BookGroup.groupId` 是 number，而 DELETE 的 query 参数是字符串
+   * （`apps/server/src/index.ts:607` 用 `qNum` 解析），两边都按 `String(groupId)` 对齐。
+   */
+  const GROUPS_PLAN: SyncPlan<ShelfGroup> = {
+    localKey: GROUPS_KEY,
+    pendingKey: GROUPS_PENDING_KEY,
+    list: async () => (await listGroupsRemote()).map(contractToShelfGroup),
+    put: (g) => putGroupRemote(g as never),
+    remove: (id) => deleteGroupRemote(id),
+    toRemote: (g) => shelfGroupToContract(g) as unknown as Record<string, unknown>,
+    idOf: (g) => String(g.groupId),
+  };
+  /**
+   * 写盘：**先写本地缓存**（保证服务端没起时也能用），再推服务端。
+   * 推送失败只在**离线**时留痕 + 标记 pendingSync（下次启动重传）；其它错误由 `reconcile` 抛给调用方。
+   */
   function saveGroups() {
     localStorage.setItem(GROUPS_KEY, JSON.stringify(groups.value));
+    void reconcileEntity(GROUPS_PLAN, groups.value)
+      .then((r) => {
+        if (r.offline) {
+          console.warn('[reader] 分组已存本地，服务端不可达 ⇒ 标记 pendingSync，下次启动重传');
+        }
+      })
+      .catch((e) => console.warn('[reader] 分组推送服务端失败（本地已保存，数据未丢）：', e));
+  }
+  /**
+   * 启动时与服务端对齐（Phase 1.4 / `#66`）。返回对齐来源，便于探针/日志断言。
+   * 离线时**保持本地不动**（不抛错）—— 服务端没起是常态（用户关窗即停）。
+   */
+  async function hydrateGroups(): Promise<SyncSource> {
+    const r = await pullEntity(GROUPS_PLAN, groups.value);
+    if (r.items) {
+      groups.value = r.items;
+      localStorage.setItem(GROUPS_KEY, JSON.stringify(groups.value));
+    }
+    if (r.source !== 'server') {
+      console.info(`[reader] 书架分组对齐来源：${r.source}（共 ${groups.value.length} 个分组）`);
+    }
+    return r.source;
   }
   /** 按 `order` 排好的分组（管理页与左栏共用，保证两处顺序一致） */
   const groupsSorted = computed(() =>
@@ -1156,6 +1208,8 @@ export const useReaderStore = defineStore('reader', () => {
     // 书架分组（见 shelf-groups.ts）
     groups, groupsSorted, groupsVisible, groupBookCount, ungroupedCount, shelfSort, setShelfSort,
     createGroup, updateGroup, deleteGroup, moveGroup, setBookGroup, progressPercentOf, noteTocLoaded,
+    // Phase 1.4（#66）：启动时与服务端对齐（main.ts 调用；离线则保持本地）
+    hydrateGroups,
     // 5-1 进度条 / 未读角标（判据照 Legado，见各函数注释）
     readProgressOf, unreadOf,
     // 5-3 书架维护

@@ -36,7 +36,9 @@
 | [`ref/legado-capability-matrix-full-20260928.md`](ref/legado-capability-matrix-full-20260928.md) | 能力矩阵**全表**：27+11+12+13+2+1 字段逐条、74 个 Java API、34 个 `AnalyzeRule` 方法 |
 | [`ref/phase0-baseline-20260928.md`](ref/phase0-baseline-20260928.md) | Phase 0 实测基线 + 滚动修复记录（过程数据，查证据用） |
 | [`ref/probe-inventory-20260928.md`](ref/probe-inventory-20260928.md) | 探针**完整清单**（20+ 个前端 CDP 探针与取证脚本，常用项说明见 handover-manual §4.2） |
-| [`ref/legado-src/`](ref/legado-src/) | Legado 上游源码摘录（`AnalyzeRule.kt` / `AnalyzeUrl.kt` / `AnalyzeByJSoup.kt` / `AnalyzeByXPath.kt` / `AnalyzeByJSonPath.kt` / `SearchRule.kt`）—— 逐条提取语义时的**权威对照**（全文源码在 `F:\legado`）。★ 目录名用 `legado-src` 而非 `legado`：`.gitignore` 里有 `legado/` 规则，叫 `legado` 会被**静默忽略、不进版本库** |
+> 上游源码**不入库**（2026-09-28 用户要求）：`docs/ref/legado-src/` 曾放过 6 个常用 `.kt` 摘录，
+> 现已移除 —— **上游全文在 `F:\legado`**（只读参考，`.gitignore` 已排除 `legado/`）。
+> 需要对照语义时直接去 `F:\legado` 读，别把上游源码再拷回仓库。
 
 ## archive/ 历史快照（只读）
 

@@ -6,6 +6,39 @@
 
 ---
 
+[2026-09-28 20:30] **阶段 1.4「书架分组」落地（`#66` 开工）+ 上游源码不再入库 + 发布模式清源**｜
+新增 `apps/web/src/utils/server-sync.ts`（同步策略唯一实现）· `apps/web/src/utils/server-sync.test.ts`（**8/8**）·
+`apps/web/src/shelf-groups.ts`（+`shelfGroupToContract`/`contractToShelfGroup`，8 字段逐条对照）·
+`apps/web/src/stores/reader.ts`（`saveGroups` 改「本地缓存+推服务端」、新增 `hydrateGroups`）·
+`apps/web/src/main.ts`（启动时对齐）· `apps/web/src/user-data.ts`（**修 7 处信封漏剥**）·
+`apps/web/package.json`（加 `test` 脚本）· `apps/desktop/prepare-dist.mjs`（**新增 `YUEDU_RELEASE=1` 发布模式**）·
+移除 `docs/ref/legado-src/`（6 个上游 `.kt` 摘录）· `NOTICE.md` / `docs/README.md` / `docs/live/agent-handover.md` /
+`docs/live/project-status.md` · 探针 `tmp/probe-groups-sync.mjs`（**8/8**）。
+★ **同步策略（用户 2026-09-28 拍板，剩余实体照此办理）**：启动时读服务端；**服务端非空 ⇒ 服务端为准**；
+服务端为空且本地有数据 ⇒ **一次性搬迁**；写入 = **本地缓存 + 推服务端**；离线 ⇒ 留 `pendingSync` 下次重传。
+离线（`UserDataError.status===0`）降级**不抛**；其余错误**照常抛**（不静默兜底）。
+★★ **开工第一件事是修接线层的真缺陷**：`user-data.ts` 把 **7 个 list 端点**声明成裸数组，而路由返回
+`{total, <key>}` 信封（`index.ts:470/509/536/563/590/626/669`）⇒ `listGroups().length` 恒为 `undefined`。
+**因为接线层建好后一直没人 import，这个类型谎言藏了 3 天**（唯一例外 `/books` 确实是裸数组）。
+顺带修 `getBook` 的 `| null`（实际 404 抛错）与 `getCacheValue` 的返回类型（实为 `CacheEntry[]`）。
+★ **验收**：`server-sync.test.ts` **8/8**（4 种情形 + 1 条「非离线错误必须抛」）·
+`tmp/probe-groups-sync.mjs` **8/8**（**真浏览器**：① 一次性搬迁 服务端 0→2、本地保留 2；
+② 服务端为准 服务端 3 条把本地覆盖成 3；探针跑在**临时 `YUEDU_DATA_DIR`** 起的实例上，不动用户数据）。
+★ **上游源码不再入库（用户要求）**：`docs/ref/legado-src/` 的 6 个 `.kt` 摘录已移除（全文在 `F:\legado`）；
+`NOTICE.md` 的 GPL 理由相应改为「语义移植 / 逐条对齐」（**仍按 GPL-3.0 发布**，取保守一侧）。
+★ **「发布版不含源」落地（用户要求：发布时清源，开发期照常入库）**：`prepare-dist.mjs` 新增
+`YUEDU_RELEASE=1` 发布模式 —— **不拷源 + 主动删掉上次开发构建残留的 `book-482/` 与 `cms/`** + 醒目提示。
+⚠️ 此前**开发构建会把 482 个源拷进 `apps/desktop/book-482/`**，直接打包就带源发布。
+缺源目录是**受支持状态**（`hub.loadDir()` 对不存在的目录返回 `[]`，`hub.ts:310`；`main.js:158` 也只在
+目录存在时才设变量）⇒ 应用照常启动、源列表为空。发版自检：产物里 `grep -rl "bookSourceName" .` 应为空。
+★ **事实修正（用户指出）**：`bookSourceComment` / `bookSourceGroup` 有**两个来源** ——
+① 源作者自标（**也可空**）；② **源校验时追加**（`//error:发现失效` / `校验失败`）。
+⇒ 两者都只说明「某次校验没过」，**仍必须做引擎内复现**（反例：咪咕注释里有 `//error:详情失效`，真因在引擎）。
+★ **交付**：本批只改 `apps/web` + `apps/desktop` + 文档 ⇒ `apps/web/dist` 已重建（`✓ built in 49s`）、
+`pnpm -r typecheck` 全绿；**未动 core/engine** ⇒ 3000 无需为它重启（但上一批的 core/engine 改动仍需重启）。
+
+---
+
 [2026-09-28 19:40] **类BS + 类BT 两条一起修 ⇒ `#111` 咪咕阅读目录 0 → 2069 章；`#131` 关闭；Legado 协议合规**｜
 `packages/engine-legado/src/engine.ts`（类BS：`tocUrlNeedsRuleChain`）·
 `packages/core/src/selector/rule-analyzer.ts`（新增 `getVarValue`，唯一实现）·

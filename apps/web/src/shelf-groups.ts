@@ -29,6 +29,8 @@
  * 所以本文件**一律不用位运算符**，改等价算术，见 {@link hasGroupBit}）。
  */
 
+import type { BookGroup } from '@yuedu/core/contract';
+
 /** 书架分组。字段与 `@yuedu/core` 的 `BookGroup` 同名同义（本仓 UI 只用前 5 个） */
 export interface ShelfGroup {
   /** 分组 ID。**主键，必须是 2 的幂**（位掩码模型的硬要求） */
@@ -45,6 +47,52 @@ export interface ShelfGroup {
   cover?: string | null;
   enableRefresh?: boolean;
   onlyUpdateRead?: boolean;
+}
+
+/**
+ * `ShelfGroup` → 契约 `BookGroup`（`PUT /api/user/groups` 的请求体）。
+ *
+ * 逐条对照契约的 **8 个字段**（`packages/core/src/contract/user-data.ts:609-626`）：
+ *
+ * | 契约字段 | 本仓 | 处理 |
+ * |---|---|---|
+ * | `groupId` | 同名 | 原样（主键；路由缺它会 400 `GROUP_ID_REQUIRED`）|
+ * | `groupName` | 同名 | 原样 |
+ * | `cover` | 可选 | `?? null`（契约默认 null）|
+ * | `order` | 同名 | 原样 |
+ * | `enableRefresh` | 可选 | `?? true`（契约默认 **true**）|
+ * | `show` | 同名 | 原样 |
+ * | `bookSort` | 同名 | 原样（契约默认 **-1**）|
+ * | `onlyUpdateRead` | 可选 | `?? false`（契约默认 false）|
+ *
+ * 服务端 `PUT /api/user/groups` 是**按 groupId upsert**（`index.ts:593-606` + `store.upsertBookGroup`），
+ * 且会用 `emptyBookGroup(groupId)` 补默认值 —— 所以这里显式带上默认，避免「靠服务端兜」而分叉。
+ */
+export function shelfGroupToContract(g: ShelfGroup): BookGroup {
+  return {
+    groupId: g.groupId,
+    groupName: g.groupName,
+    cover: g.cover ?? null,
+    order: g.order,
+    enableRefresh: g.enableRefresh ?? true,
+    show: g.show,
+    bookSort: g.bookSort,
+    onlyUpdateRead: g.onlyUpdateRead ?? false,
+  };
+}
+
+/** 契约 `BookGroup` → `ShelfGroup`（服务端读回时用；8 → 5 个常用字段 + 3 个可选原样保留） */
+export function contractToShelfGroup(b: BookGroup): ShelfGroup {
+  return {
+    groupId: b.groupId,
+    groupName: b.groupName,
+    order: b.order,
+    show: b.show,
+    bookSort: b.bookSort,
+    cover: b.cover,
+    enableRefresh: b.enableRefresh,
+    onlyUpdateRead: b.onlyUpdateRead,
+  };
 }
 
 /** 「全部」虚拟分组（Legado `BookGroup.IdAll` = -1） */
