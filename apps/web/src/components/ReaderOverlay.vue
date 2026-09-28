@@ -15,7 +15,7 @@ import { toast } from '../toast';
 import { useDictStore } from '../stores/dict';
 // 字典结果渲染前处理：相对地址补全 / 图片走代理 / 链接新标签 / 发音按钮接管（用户 2026-09-28）
 // （内含 `sanitizeHtml` 的最小消毒，见该文件顶部注释：**先消毒再 decorate**，白名单不放宽）
-import { decorateDictHtml, dictResultIsPlain, playDictAudio } from '../utils/dict-html';
+import { decorateDictHtml, dictResultIsPlain, playDictAudio, playDictGif } from '../utils/dict-html';
 
 const r = useReaderStore();
 const audio = useAudioStore();
@@ -610,12 +610,41 @@ const dictActiveHtml = computed(() =>
  * 实测：查不成词的「她犹」时汉典 404，本机代理把响应换成 18 字节文案 —— 当正文渲染会莫名其妙。
  */
 const dictActivePlain = computed(() => (dictActive.value ? dictResultIsPlain(dictActive.value.text) : false));
+/**
+ * 阅读浮层「最大化」（用户 2026-09-28）：让浮层**铺满整个界面**（不是浏览器的全屏 API，
+ * 不改变窗口/不请求全屏权限）。
+ *
+ * ★ 关键约束（用户明确要求）：最大化后**正文区域宽度不扩张**、**底部半透明条宽度不扩张** ——
+ *   所以不是简单把 panel 拉到 100%，还要给 `.se-body` 的直接子元素限宽（见样式里的 884/896px，
+ *   取的就是最大化前的内容宽：`920 - 2×18`）。
+ * ★ 关闭浮层时自动复原，避免"下次打开还是最大化"的意外状态。
+ */
+const maximized = ref(false);
+function toggleMax(): void {
+  maximized.value = !maximized.value;
+}
+watch(
+  () => r.open,
+  (v) => {
+    if (!v) maximized.value = false;
+  },
+);
+
 /** 字典正文里的发音按钮（汉典 `<button data-audio>`）：站点自己的 JS 我们跑不了 ⇒ 自己接管点击 */
 function onDictBodyClick(e: MouseEvent): void {
-  const el = (e.target as HTMLElement | null)?.closest?.('[data-dict-audio]');
-  if (!el) return;
-  e.preventDefault();
-  void playDictAudio(el);
+  const t = e.target as HTMLElement | null;
+  const audioEl = t?.closest?.('[data-dict-audio]');
+  if (audioEl) {
+    e.preventDefault();
+    void playDictAudio(audioEl);
+    return;
+  }
+  // 笔顺动画（汉典 `data-gif`）：同样由我们插入 GIF 播放，再点一次重放
+  const gifEl = t?.closest?.('[data-dict-gif]');
+  if (gifEl) {
+    e.preventDefault();
+    playDictGif(gifEl);
+  }
 }
 /** 字典浮层的「点遮罩关闭」也要防拖选误关（判据同 `.se-mask`，见 `onMaskMouseDown`） */
 let dictMaskDownSelf = false;
@@ -700,8 +729,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="se-mask" v-if="r.open" @mousedown="onMaskMouseDown" @click="onMaskClick">
-    <div class="se-panel">
+  <div class="se-mask" v-if="r.open" :class="{ maxed: maximized }" @mousedown="onMaskMouseDown" @click="onMaskClick">
+    <div class="se-panel" :class="{ maxed: maximized }">
       <div class="se-head">
         <strong>{{ r.detail?.title || (r.detailLoading ? '加载中…' : '详情') }}</strong>
         <span class="se-kind" v-if="r.detail?.subtitle || r.detail?.author">{{ r.detail?.subtitle || r.detail?.author }}</span>
@@ -736,6 +765,11 @@ onBeforeUnmount(() => {
           :title="refreshHint"
           @click="onRefresh()"
         >{{ refreshLabel }}</button>
+        <!-- 最大化（用户 2026-09-28）：浮层铺满整个界面（不是全屏 API），正文与底部浮动条宽度不变 -->
+        <button
+          class="btn mini" :title="maximized ? '还原窗口大小' : '最大化：铺满整个界面（正文宽度不变）'"
+          @click="toggleMax()"
+        >{{ maximized ? '⧉ 还原' : '⛶ 最大化' }}</button>
         <button class="btn mini" @click="r.close()">关闭</button>
       </div>
       <div class="se-body" ref="bodyEl" @scroll="onBodyScroll">
@@ -1110,6 +1144,15 @@ onBeforeUnmount(() => {
   padding: 12px 16px; border-bottom: 1px solid var(--border);
 }
 .se-head strong { font-size: 15px; }
+/* ===== 最大化（用户 2026-09-28）：浮层铺满整个界面 =====
+   ★ 只拉 panel 与标题栏；**滚动容器 `.se-body` 保持原宽度并居中** ⇒ 正文、滚动条、
+     底部浮动条三者的宽度**都自动与最大化前一致**（用户要求「阅读区域不扩张」）。
+   ⚠️ 一开始是给 `.se-body` 的**子元素**限宽（884/896px），但实测差了 17px：非最大化时
+     `.se-body` 有 **15px 竖向滚动条占宽**（内容 882 → 正文 867），限宽子元素反而让滚动条"消失"
+     变成 884。所以限制**容器**而不是它的内容 —— 滚动条仍在原位置，宽度逐像素一致。 */
+.se-mask.maxed { padding: 0; }
+.se-panel.maxed { width: 100%; max-width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
+.se-panel.maxed .se-body { max-width: min(918px, 100%); margin-left: auto; margin-right: auto; }
 .se-kind { font-size: 12px; color: var(--muted); }
 .se-body { padding: 14px 18px; overflow: auto; }
 .rd-head { display: flex; gap: 14px; margin-bottom: 12px; }
@@ -1402,6 +1445,13 @@ onBeforeUnmount(() => {
 }
 .rd-dict-html :deep([data-dict-audio]:hover) { border-color: var(--acc-dim); color: var(--brand); }
 .rd-dict-html :deep([data-dict-audio] svg) { width: 13px; height: 13px; fill: currentColor; vertical-align: -2px; }
+/* 笔顺动画（汉典 `data-gif`）：容器可点，GIF 由我们插入（站点 JS 不跑） */
+.rd-dict-html :deep([data-dict-gif]) { display: inline-block; cursor: pointer; border-radius: 6px; }
+.rd-dict-html :deep([data-dict-gif]:hover) { outline: 1px dashed var(--acc-dim); outline-offset: 2px; }
+.rd-dict-html :deep([data-dict-gif] img.rd-dict-gif) {
+  display: block; margin: 6px 0; max-width: 100%; max-height: 180px;
+  border: 1px solid var(--border); border-radius: 6px; background: #fff;
+}
 /* 站点图标类小图（logo/分享图标）在窄浮窗里很吵 ⇒ 限制高度，避免撑爆 */
 .rd-dict-html :deep(img[src*="logo"]) { max-height: 22px; }
 </style>

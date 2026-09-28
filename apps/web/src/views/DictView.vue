@@ -77,12 +77,20 @@ async function testLookup(): Promise<void> {
   if (!w) { toast('先输入要查的词', 'warn'); return; }
   await dict.lookup(w);
 }
-/** 试查结果里的发音按钮（汉典等）：站点自己的 JS 我们跑不了 ⇒ 自己接管点击（与阅读浮层同一实现） */
+/** 试查结果里的发音按钮 / 笔顺动画（汉典等）：站点自己的 JS 我们跑不了 ⇒ 自己接管点击（与阅读浮层同一实现） */
 function onResultClick(e: MouseEvent): void {
-  const el = (e.target as HTMLElement | null)?.closest?.('[data-dict-audio]');
-  if (!el) return;
-  e.preventDefault();
-  void playDictAudio(el);
+  const t = e.target as HTMLElement | null;
+  const audioEl = t?.closest?.('[data-dict-audio]');
+  if (audioEl) {
+    e.preventDefault();
+    void playDictAudio(audioEl);
+    return;
+  }
+  const gifEl = t?.closest?.('[data-dict-gif]');
+  if (gifEl) {
+    e.preventDefault();
+    playDictGif(gifEl);
+  }
 }
 </script>
 
@@ -232,6 +240,13 @@ function onResultClick(e: MouseEvent): void {
   padding: 1px 6px; background: var(--bg-3); color: var(--text-0);
 }
 .dict-html :deep([data-dict-audio]:hover) { border-color: var(--acc-dim); color: var(--brand); }
+/* 笔顺动画（汉典 data-gif）：容器可点，GIF 由我们插入 */
+.dict-html :deep([data-dict-gif]) { display: inline-block; cursor: pointer; border-radius: 6px; }
+.dict-html :deep([data-dict-gif]:hover) { outline: 1px dashed var(--acc-dim); outline-offset: 2px; }
+.dict-html :deep([data-dict-gif] img.rd-dict-gif) {
+  display: block; margin: 6px 0; max-width: 100%; max-height: 180px;
+  border: 1px solid var(--border); border-radius: 6px; background: #fff;
+}
 .mask { position: fixed; inset: 0; z-index: 1200; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; justify-content: center; }
 .dlg { width: min(620px, 94vw); background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); padding: 16px; box-shadow: var(--shadow); }
 .dlg textarea { width: 100%; box-sizing: border-box; padding: 8px; border-radius: 8px; background: var(--bg-3); border: 1px solid var(--line); color: var(--text-0); font-family: var(--mono); font-size: 12px; }

@@ -39,15 +39,18 @@ const PNG = Buffer.from(
   'base64',
 );
 const MP3 = Buffer.alloc(800, 0x55); // 任意字节，只用于断言「请求到达」
+// 1×1 透明 GIF（笔顺动画用；断言「GIF 真的取到并渲染出来」）
+const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 
 /** 站点侧计数：这是「资源真的取到了」的硬证据（不靠界面） */
-const hits = { dict: 0, pic: 0, mp3: 0, plain: 0 };
+const hits = { dict: 0, pic: 0, mp3: 0, plain: 0, gif: 0 };
 const DICT_HTML = `<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><style>body{font-family:sans-serif}</style></head><body>
   <h2>本地字典（探针用）</h2>
   <p>释义：苹果，蔷薇科苹果属植物。</p>
   <p><img src="/pic.png" alt="相对图片"> <img src="http://127.0.0.1:${SITE}/pic.png" alt="绝对图片"></p>
   <p>链接：<a href="/page2">根相对</a> · <a href="page3">同级相对</a> · <a href="//127.0.0.1:${SITE}/page4">协议相对</a></p>
   <p>拼音：píng guǒ <button class="audio-btn" type="button" data-audio="/a1.mp3, /a2.mp3">🔊</button></p>
+  <div class="char-glyph-img" data-gif="/bs.gif"><button class="char-glyph__play" type="button">▶ 笔顺</button></div>
 </body></html>`;
 
 const site = createServer((req, res) => {
@@ -62,6 +65,12 @@ const site = createServer((req, res) => {
     hits.mp3 += 1;
     res.writeHead(200, { 'content-type': 'audio/mpeg', 'cache-control': 'no-store' });
     res.end(MP3);
+    return;
+  }
+  if (u.pathname === '/bs.gif') {
+    hits.gif += 1;
+    res.writeHead(200, { 'content-type': 'image/gif', 'cache-control': 'no-store' });
+    res.end(GIF);
     return;
   }
   if (u.pathname === '/dict') {
@@ -284,6 +293,53 @@ try {
   console.log(`  假字典站的 mp3 命中次数: ${hits.mp3}（点击前 ${mp3Before}）`);
   check(hits.mp3 > mp3Before, `点击后**真的取到了音频**（站点侧计数 +${hits.mp3 - mp3Before}）——站点 JS 不可用，由我们接管`);
   await shot('dict-html-audio');
+
+  console.log('\n===== ③b 笔顺动画（汉典 `data-gif`）：补全 + 我们插入 GIF 播放 =====');
+  const gifBox = await evaluate(`(() => {
+    const el = document.querySelector('.rd-dict .rd-dict-html [data-dict-gif]');
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect();
+    return { val: el.getAttribute('data-dict-gif'), legacy: el.hasAttribute('data-gif'),
+             cursor: getComputedStyle(el).cursor, hasImg: !!el.querySelector('img.rd-dict-gif'),
+             x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: Math.round(r.width) };
+  })()`);
+  console.log('  笔顺容器:', JSON.stringify(gifBox));
+  check(!!gifBox, '结果里有笔顺动画容器（`[data-dict-gif]`）');
+  check(!!gifBox && gifBox.val.startsWith('/api/proxy?') && gifBox.val.includes('bs.gif'),
+    'GIF 地址已补全并走代理（`/api/proxy?u=…bs.gif`）');
+  check(!!gifBox && gifBox.legacy === false, '原始 `data-gif` 已移除');
+  check(!!gifBox && gifBox.hasImg === false, '点击前容器里**没有** GIF（站点行为：点了才播）');
+  check(!!gifBox && gifBox.cursor === 'pointer', '容器显示为可点击（我们补的样式）');
+
+  const gifBefore = hits.gif;
+  await mouseAt('mouseMoved', gifBox.x, gifBox.y, 0);
+  await mouseAt('mousePressed', gifBox.x, gifBox.y, 1);
+  await mouseAt('mouseReleased', gifBox.x, gifBox.y, 0);
+  await sleep(1200);
+  const afterGif = await evaluate(`(() => {
+    const el = document.querySelector('.rd-dict .rd-dict-html [data-dict-gif]');
+    const im = el && el.querySelector('img.rd-dict-gif');
+    return im ? { src: im.getAttribute('src'), w: im.naturalWidth, cls: im.className } : null;
+  })()`);
+  console.log('  点击后:', JSON.stringify(afterGif), '| 假站点 /bs.gif 命中', hits.gif, '（点击前', gifBefore, '）');
+  check(!!afterGif, '点击后容器里插入了 GIF 图（`img.rd-dict-gif`）');
+  check(!!afterGif && afterGif.src.startsWith('/api/proxy?'), 'GIF 经 `/api/proxy` 加载（服务端不转码 ⇒ 动画保留）');
+  check(hits.gif > gifBefore, `GIF 真的从站点取到了（站点侧计数 +${hits.gif - gifBefore}）`);
+  await waitFor(`(() => { const im = document.querySelector('.rd-dict .rd-dict-html img.rd-dict-gif'); return !!im && im.naturalWidth > 0; })()`, 8000);
+  const gifLoaded = await evaluate(`(() => { const im = document.querySelector('.rd-dict .rd-dict-html img.rd-dict-gif'); return im ? im.naturalWidth : 0; })()`);
+  check(gifLoaded > 0, `GIF **渲染出来了**（naturalWidth = ${gifLoaded}）`);
+
+  // 再点一次 ⇒ 重新赋 src（带变化的 _r）⇒ 重播
+  const src1 = afterGif?.src;
+  await sleep(120);
+  await mouseAt('mouseMoved', gifBox.x, gifBox.y, 0);
+  await mouseAt('mousePressed', gifBox.x, gifBox.y, 1);
+  await mouseAt('mouseReleased', gifBox.x, gifBox.y, 0);
+  await sleep(600);
+  const src2 = await evaluate(`(() => { const im = document.querySelector('.rd-dict .rd-dict-html img.rd-dict-gif'); return im ? im.getAttribute('src') : null; })()`);
+  check(!!src2 && src2 !== src1, `再点一次会**重新赋 src**（重播：_r 变化 ${String(src1).slice(-10)} → ${String(src2).slice(-10)}）`);
+  await shot('dict-html-gif');
 
   console.log('\n===== ④ 站点返回短文本/404 ⇒ 提示样式，不冒充正文 =====');
   check(await switchTab('短文本404'), '切到「短文本404」tab');

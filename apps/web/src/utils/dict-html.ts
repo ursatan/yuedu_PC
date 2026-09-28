@@ -12,6 +12,10 @@
  *     **站点自己的 JS** 监听 click 播放 —— 我们只渲染 HTML、不跑站点脚本 ⇒ 按钮点了没反应。
  *     ⇒ 把 `data-audio` 补全为绝对地址并序列化到 `data-dict-audio`，由**我们自己的点击处理**顺序播放
  *     （`playDictAudio`，见下）。
+ *  ④ **笔顺动画按钮失效**（用户 2026-09-28 追加）：汉典是
+ *     `<div class="char-glyph-img" data-gif="https://img.zdic.net/kai/jbh/82F9.gif"><button class="char-glyph__play">`
+ *     —— 站点 JS 点击后把 GIF 塞进容器。⇒ 把 `data-gif` 补全到 `data-dict-gif`，由 `playDictGif` 插入播放
+ *     （再点一次重放）。
  *
  * 处理顺序：**先 `sanitizeHtml` 再 decorate** —— decorate 只做「URL 补全 + 加几个属性」，
  * 不引入新标签，所以**不必放宽 sanitize 的白名单**，安全边界不变。
@@ -111,6 +115,18 @@ export function decorateDictHtml(raw: unknown, urlRule: unknown): string {
     el.setAttribute('title', '播放发音');
   });
 
+  // ④ 笔顺动画（汉典）：`<div class="char-glyph-img" data-gif="https://img.zdic.net/kai/jbh/82F9.gif">
+  //    <button class="char-glyph__play">` —— 站点用 JS 在点击时把 GIF 塞进容器，我们跑不了它的脚本，
+  //    于是把 GIF 地址补全后由**我们自己的点击处理**插入播放（见 `playDictGif`）。
+  root.querySelectorAll('[data-gif]').forEach((el) => {
+    const g = absUrl(el.getAttribute('data-gif') ?? '', base);
+    el.removeAttribute('data-gif');
+    if (!g) return;
+    el.setAttribute('data-dict-gif', imgSrc(g, { referer: base }));
+    el.setAttribute('role', 'button');
+    el.setAttribute('title', '点击播放笔顺动画');
+  });
+
   return root.innerHTML;
 }
 
@@ -135,4 +151,28 @@ export async function playDictAudio(el: Element): Promise<void> {
       void a.play().catch(fin);
     });
   }
+}
+
+/**
+ * 播放笔顺动画（汉典 `data-gif`）。
+ *
+ * 站点原逻辑是「点按钮 → JS 把 GIF 塞进 `char-glyph-img` 容器」，我们直接做同一件事：
+ * 往容器里插一张 `<img class="rd-dict-gif">`；**再点一次会重放**（重新赋 `src` 并加一个变化的
+ * `_r` 查询参数 ⇒ 绕开缓存、GIF 从头播）。
+ *
+ * GIF 经 `/api/proxy` 取（服务端只做解密/content-type 纠正、**不做转码** ⇒ 动画保留）。
+ */
+export function playDictGif(el: Element): void {
+  const src = el.getAttribute('data-dict-gif') ?? '';
+  if (!src) return;
+  let img = el.querySelector<HTMLImageElement>('img.rd-dict-gif');
+  if (!img) {
+    img = document.createElement('img');
+    img.className = 'rd-dict-gif';
+    img.alt = '笔顺动画';
+    el.appendChild(img);
+  }
+  const sep = src.includes('?') ? '&' : '?';
+  img.setAttribute('src', `${src}${sep}_r=${Date.now()}`);
+  el.classList.add('playing');
 }
