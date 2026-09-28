@@ -10,7 +10,7 @@
 
 import type { AnalyzeEnv } from './types';
 import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, DOCUMENT_THUNK } from './types';
-import { splitSourceRule, resolvePlaceholders, resolvePlaceholdersSync, splitClean, isRuleExpr } from './rule-analyzer';
+import { splitSourceRule, resolvePlaceholders, resolvePlaceholdersSync, splitClean, isRuleExpr, getVarValue } from './rule-analyzer';
 import { cssGetString, cssGetElements } from './css';
 import { xpathGetString, xpathGetElements } from './xpath';
 import { jsonGetString, jsonGetList } from './jsonpath';
@@ -849,15 +849,14 @@ export class AnalyzeRule {
         this.putVar(k, this.syncGetString(v, false));
       }
       if (seg.mode === 'Get') {
-        const v = this.env.variables.get(seg.rawRule);
-        result = v == null ? '' : v;
+        result = getVarValue(this.env.variables, seg.rawRule);
         continue;
       }
       if (seg.pieces) {
         let made = '';
         for (const p of seg.pieces) {
           if (p.type === 'text') made += p.value;
-          else if (p.type === 'get') made += String(this.env.variables.get(p.value) ?? '');
+          else if (p.type === 'get') made += getVarValue(this.env.variables, p.value);
           else if (isRuleExpr(p.value)) made += this.syncGetString(p.value, false);
           else {
             const v = this.syncEval(p.value, this.bindings(result));
@@ -1026,15 +1025,14 @@ export class AnalyzeRule {
         this.putVar(k, this.syncGetString(v, false));
       }
       if (seg.mode === 'Get') {
-        const v = this.env.variables.get(seg.rawRule);
-        result = v == null ? '' : v;
+        result = getVarValue(this.env.variables, seg.rawRule);
         continue;
       }
       if (seg.pieces) {
         let made = '';
         for (const p of seg.pieces) {
           if (p.type === 'text') made += p.value;
-          else if (p.type === 'get') made += String(this.env.variables.get(p.value) ?? '');
+          else if (p.type === 'get') made += getVarValue(this.env.variables, p.value);
           else if (isRuleExpr(p.value)) made += this.syncGetString(p.value, false);
           else {
             const v = this.syncEval(p.value, this.bindings(result));
@@ -1139,10 +1137,10 @@ export class AnalyzeRule {
         const val = await this.getString(v, false);
         this.putVar(k, val);
       }
-      // @get:{key} 整段（Legado getRuleType）：直接取变量值
+      // @get:{key} 整段（Legado getRuleType）：走**与 `java.get(k)` 同一条链**
+      // （`AnalyzeRule.kt:810-812` 的 `getRuleType -> get(param)`；链末环是「按源持久变量」）—— 见 `getVarValue`。
       if (seg.mode === 'Get') {
-        const v = this.env.variables.get(seg.rawRule);
-        result = v == null ? '' : v;
+        result = getVarValue(this.env.variables, seg.rawRule);
         continue;
       }
       // 复合段（Legado makeUpRule）：依序拼接 text/@get/{{}} 片段，再对拼接结果分离 ##。
@@ -1151,7 +1149,7 @@ export class AnalyzeRule {
         let made = '';
         for (const p of seg.pieces) {
           if (p.type === 'text') made += p.value;
-          else if (p.type === 'get') made += String(this.env.variables.get(p.value) ?? '');
+          else if (p.type === 'get') made += getVarValue(this.env.variables, p.value);
           else if (isRuleExpr(p.value)) made += await this.getString(p.value, false);
           else {
             const v = await this.env.jsEval(p.value, this.bindings(result));
@@ -1233,8 +1231,7 @@ export class AnalyzeRule {
       }
       // @get:{key} 整段：直接取变量值
       if (seg.mode === 'Get') {
-        const v = this.env.variables.get(seg.rawRule);
-        result = v == null ? '' : v;
+        result = getVarValue(this.env.variables, seg.rawRule);
         continue;
       }
       // 复合段（elements 路径，对齐 Legado getStringList/getElement）：
@@ -1243,7 +1240,7 @@ export class AnalyzeRule {
         let made = '';
         for (const p of seg.pieces) {
           if (p.type === 'text') made += p.value;
-          else if (p.type === 'get') made += String(this.env.variables.get(p.value) ?? '');
+          else if (p.type === 'get') made += getVarValue(this.env.variables, p.value);
           else if (isRuleExpr(p.value)) made += await this.getString(p.value, false);
           else {
             const v = await this.env.jsEval(p.value, this.bindings(result));

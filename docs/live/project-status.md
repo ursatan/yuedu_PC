@@ -25,7 +25,11 @@
 
 ### 引擎 / 归因（P1）
 
-- [ ] `#111` **咪咕阅读**：详情 `title` 空、目录 0 —— ⚠️ **真因已改判（2026-09-28 核实，原描述是误判）**：
+- [x] `#111` **咪咕阅读：详情报错 / 目录 0** —— ✅ **已修（2026-09-28；类BS + 类BT 两条，见「已完成」段）**。
+      服务端实测（两次 `/api/run` = 用户所见路径）：`error=null`、**chapters=2069**、
+      `[detail] tocUrl out=…catalogForWap.jsp?cm=0000&bid=576873029&order=0…`。
+      遗留：⚡📂17k小说同形态但**搜索阶段本身 0 条**（站点侧）⇒ 缺线上证据。
+      以下保留**定案过程**（原文档的真因是误判，别照它理解）：
       原写「`tocUrl` 依赖 `@get:{bid}`（**bid 从哪 put 的待查**）」⇒ **bid 根本不是问题**，
       实测 `[put] reqId=… bid = 354235511`（`ruleSearch.wordCount = '@put:{bid:$.bookId}'` 正常生效）。
       **真因**：`engine.ts:2748` 的守卫
@@ -39,8 +43,9 @@
       把规则串里**任意位置**的 `@get:{…}` / `{{…}}` 都切成 token 求值。
       **同类形态语料 2 源**（`scripts/scan-bs-url-placeholder.mjs` 收窄到该守卫唯一作用字段）：咪咕阅读 ·
       🏷17k小说（`https://h5.17k.com/list/@get:{id}.html`）。
-      ⚠️ 修法要**窄**：只把含 `@get:`/`@js:`/`<js>` 的 tocUrl 纳入求值；纯 `{{}}` 的保持原样
-      （那 33 源现在靠 `fetchRuleUrl` 插值本来是对的，别一起动）
+      ⚠️ **实修比当初想的更窄**：只纳入 `@get:`/`@put:`；**不含 `{{` 起头**（交给 `interpUrl`；
+      且**纯 URL 走 `getString` 会返回空串**，已锁成反向断言）· **也不含 `<js>`/`@js:`**
+      （实测纳入后返回空串、更糟 ⇒ 挂成缺口，见下方独立条目）
 - [ ] `#112` **Linpx**：详情空、目录 0 —— ⚠️ **症状已更新（2026-09-28 核实，原描述已不适用）**：
       · **搜索其实正常**：经真实服务端实测 **46 条**、且带 cover。
       · **详情仍 `RULE_PARSE@parse`**，错误原文＝`resp.textCount = resp.content.length` 处
@@ -52,13 +57,17 @@
 - [ ] `#127` 发现页 `explore` 可能选中**空 URL 的标题行**（禁漫天堂 `home` 实测 HTTP 200 但 items=0，
       实际请求丢了 `?o=mr&page=1`）。**不要先改代码**：先读 Legado `usedIndexes` 语义再定
       —— 核查（2026-09-28）：全仓**无任何 `usedIndexes` 实现** ⇒ 本条**确实未动**，仍是有效待办
-- [ ] 类BS（**本轮新发现，未修**）**URL 形状的规则被守卫误判为「纯 URL」而不求值** ——
+- [x] 类BS（**✅ 已修 2026-09-28，见「已完成」段；`<js>` 形态仍是缺口**）**URL 形状的规则被守卫误判为「纯 URL」而不求值** ——
       `engine.ts:2748` 的 `tocUrlIsRuleText` 用「是否以 `http`/`/`/`{{` 开头」判定要不要走规则链，
       但 `@get:{…}` 是**可以出现在 URL 中间**的（如 `…/list/@get:{id}.html`），
       `fetchRuleUrl` 的插值又只认 `{{}}` ⇒ 这类 URL **原样发出**。上游 `BookInfo.kt:157` 无条件求值。
       实测 2 源：**咪咕阅读 · 17k小说**（见 `#111` 的完整证据）。
       ⚠️ **口径提醒**：同形状的 `searchUrl = https://…?q={{key}}`（**399 源**）走的是**另一条路径**、
       本来就会求值，**不能算进来** —— 这是本轮扫描第一遍把 684 处 / 426 源算成影响面、被自己纠正的坑
+- [ ] 类BS 遗留缺口：**URL 形状 + `<js>` 片段**（语料 1 源：🎨拷贝漫画（优++））。
+      实测把它纳入规则链会返回**空串**（连目录页都不请求）、比现状更糟 ⇒ **本轮刻意未修**；
+      回归锁 `tocurl-rule-chain.test.ts` 用 `skip` + 原因标注，**别以为它已修好**。
+      该源搜索阶段本身已 `RULE_PARSE` ⇒ 暂时无法端到端验证
 - [ ] 类BR（**本轮已量测 → 决定不动手**，留证据防重复劳动）jsoup `=`/`^=`/`$=`/`*=` 走
       `AttributeKeyPair` 的 **trim + `equalsIgnoreCase`**（`^=`/`$=` 传 `trimValue=false`）——
       上游语义确实与 CSS 的区分大小写不同。**实测量级**（`scripts/scan-jsoup-attr-sel.mjs`，485 源）：
@@ -99,16 +108,6 @@
       且文件头写明「存储暂时仍是 localStorage」——迁移只换存储层，UI 与排序语义一行都不用动）
 - [ ] `#130` 阅读设置（字号/主题）迁移 —— **用户 2026-09-26 已拍板：等 Phase 3 主题系统一起做**，不再追问
 - [ ] Phase 3 主题系统（含 `#130`）：契约需新增字号字段；Legado `themeMode` 有 4 取值而本仓 Web 只有暗色系
-- [ ] `#131` **单本书的「改分组」入口** —— ⚠️ **用户答复与代码不符，待用户指认**：
-      用户 2026-09-28 答复「已经在书架-源管理-书籍封面浮现分组按钮实现」；但代码核对**没有该按钮** ——
-      · `ShelfView.vue:37-41` 注释留痕：按用户要求撤掉了书卡 hover 的「⇄ 分组」按钮，等确认接口形态
-      · `d8d2362`（2026-09-26）「书卡**不再**浮现『分组』按钮；显示/隐藏滑块移到分组管理行内（用户要求）」
-      · 当前仅两处能改单本书分组：① **管理模式**里选中书籍后的「分组切换」（`ShelfView.vue:407`）
-        ② **加入书架那一刻**（`components/AddToShelfDialog.vue`）
-      · `源管理` 是**独立路由** `/source-mgr`（`SourceManagerView.vue`），那里的「分组」列是**书源**分组，
-        不是单本书
-      ⇒ 起草时**不猜**：请用户指认「在哪个页面/什么操作下看到的」。数据层 `reader.setBookGroup` 与
-      `AddToShelfDialog` 都已就绪，形态一定就能接上
 
 ### 站点侧（已定性，**不做源级 hack**）
 
@@ -119,19 +118,50 @@
       ★ 2026-09-28 又实战踩到一次：🔞 Linpx 用 L1 探针看是「搜索也坏」，改走服务端实测
       **搜索正常（46 条）** —— 凡 `[ajax:L1] ← 0 len=0` 一律先当环境，别当结论
 - [ ] 📂**网阅小说**（`book15.net`）—— 「封面/搜索都取不到」= **站点不可达**：
-      真实请求 `GET https://book15.net/books/search.html?kw=剑` 直连 **25s 超时、无任何响应**；
-      源作者已自标 `//error:搜索目录失效,发现失效`。（源里 `coverUrl` 规则是**有**的：`img@src`）
+      真实请求 `GET https://book15.net/books/search.html?kw=剑` 直连 **25s 超时、无任何响应**。
+      （源里 `coverUrl` 规则是**有**的：`img@src`；注释里带着 `//error:搜索目录失效,发现失效`）
 - [ ] 🔞**蛋文库**（`danwenku.cc`）—— 「无封面」= **源侧**：站点 200 可达、搜索有 20 条，
-      但源**自己没写 cover 规则**（`ruleSearch.coverUrl` 与 `ruleBookInfo.coverUrl` **都是空串**）；
-      作者亦自标 `//error:搜索失效:NETWORK@request,发现失效`
-- [ ] 源作者自标 `//error:…` 的源（批量识别：`grep -l "//error" data/sources/book-482/*.json`）——
-      这是**源侧最硬的证据**。本轮遇到：咪咕阅读 `//error:详情失效:RULE_PARSE@parse`（但它**另有引擎侧原因**，见 `#111`）、
-      17k小说 `//error:搜索失效:RULE_PARSE@parse` ⇒ **作者自标 ≠ 一定是源侧**，仍要做引擎内复现
+      但源**自己没写 cover 规则**（`ruleSearch.coverUrl` 与 `ruleBookInfo.coverUrl` **都是空串**）
+- [ ] ⚠️ **`bookSourceComment` / `bookSourceGroup` 是「会被追加」的字段 —— 别当成作者手写**（用户 2026-09-28 指出）：
+      **源校验会往里加信息** —— `bookSourceComment` 追加 `//error:发现失效` 这类标记，
+      `bookSourceGroup` 追加 `校验失败` 这类分组名（实测 📂66书吧 的 `bookSourceGroup` = `…,校验失败`）。
+      ⇒ 看到这类标记只说明「某次校验没过」，**仍必须做引擎内复现**（反例：咪咕阅读的注释里有
+      `//error:详情失效`，实际另有引擎侧原因，见 `#111` / 类BS）
 
 ---
 
 ## 已完成（近期少量，全量见 archive 快照）
 
+- [x] **2026-09-28 引擎缺陷类别两条：类BS + 类BT ⇒ `#111` 咪咕阅读目录恢复（0 → 2069 章）**
+      —— ⚠️ **这两条是「同一症状的两个独立缺陷」，只修一条都没用**，这是本轮最重要的发现：
+      · **类BS（`engine.ts` 的 `tocUrlIsRuleText` 守卫）**：守卫用「是否以 `http`/`/`/`{{` 开头」
+        判定要不要走规则链 ⇒ `https://…?bid=@get:{bid}&order=0` 被当「纯 URL」直接下发，
+        而兜底的 `interpUrl` **只认 `{{}}`**（`engine.ts:899`）⇒ `@get:{…}` **原样发出**。
+        上游 `BookInfo.kt:157` 是**无条件** `analyzeRule.getString(tocUrl, isUrl = true)`。
+        修法（**窄**）：加 `tocUrlNeedsRuleChain = /^(https?:\/\/|\/)/.test(rule) && /@get:\{|@put:\{/.test(rule)`。
+        ★★ **两个「刻意不含」都是踩出来的**：不含 `{{` 起头的（交给 `interpUrl`）、
+        **不含 `<js>`/`@js:`**（实测纳入后返回空串、更糟）——后者作为缺口挂在待办段
+      · **类BT（`@get:{k}` 不回落源变量袋）**：Legado 里 `@get:{k}` 与 `java.get(k)` **是同一条链**
+        （`AnalyzeRule.kt:810-812` 的 `getRuleType -> get(param)`，链末环是 `source?.get(key)`），
+        而我们的 `@get:{…}`（**8 处**）只读顶层 `variables`，「顶层未命中翻 `sourceVariable` 袋」只在
+        `java.get` 那侧做了 ⇒ **同进程探针能过、服务端跨请求必空**。
+        修法：取值链上收为 `rule-analyzer.getVarValue` **唯一实现**（`analyze.ts` 8 处 + `js.ts` 的
+        `javaVarGet` 全部改调它）
+      · **实测（服务端两次 `/api/run`）**：修复前 `out=…&bid=&order=0…`；
+        修复后 `out=…&bid=576873029&order=0…`、`error=null`、**chapters=2069**
+      · **回归锁**：`tocurl-rule-chain.test.ts`（3 通过 + 1 skip；含**纯 URL 不得被清空**的反向断言，
+        与 `{{}}` 模板行为不变的回归断言）· `get-variable-chain.test.ts`（6/6，含
+        **「`@get:{k}` 与 `java.get(k)` 结果必须一致」**这条最强断言）
+      · **量级口径提醒**：类BS 影响面**只有 2 源**（咪咕阅读 / 17k小说）——
+        同形状的 `searchUrl ?q={{key}}`（**399 源**）走的是另一条路径、本来就会求值；
+        第一遍没收窄，把影响面算成 **684 处 / 426 源**（35 倍高估）
+- [x] **`#131` 单本书「改分组」入口 —— 已关闭（2026-09-28，用户指认 + 截图证据）**：
+      入口＝**书架 → 书卡标题栏右侧「✕ 管理」→ 管理模式 → 封面中间浮现「▣ 分组」**。
+      代码：`ShelfView.vue:408-411`（`v-if="manageMode"` 的 `.pc-manage` 里「🗑 删除」+「▣ 分组」→
+      `openGroupSwitch([r.book])`），数据层 `reader.setBookGroup` / `AddToShelfDialog` 早已就绪。
+      ⚠️ **我此前判「用户答复与代码不符」是误读**：用户说的「管理」＝书架的**管理模式**按钮，
+      我把它当成了 `/source-mgr` 那条**源管理**路由（那里的「分组」列是**书源**分组，是另一回事）。
+      ⇒ **无需新做**。教训：指认入口时先把同名词的路由/模式分清，再下「代码不符」的结论。
 - [x] **2026-09-28 待办核查一轮 → 3 项其实是「已完成/已落地」**（本节就是这次核查的产出）：
       · `#95` **Java 桥搬进 worker** —— **已完成**：`worker-pool.ts:612-640` 已有
         `setContent / getStringList / getElements / getElement` 规则桥；`js.ts:2247` 明写

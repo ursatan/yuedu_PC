@@ -573,3 +573,41 @@ export function splitClean(rule: string): {
     replaceFirst,
   };
 }
+
+/* ------------------------------------------------------------------ *
+ * `@get:{k}` 的取值链 —— **唯一实现**（`java.get(k)` 也走这一份）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 取变量值：**本请求 `variables` 顶层 → 按源持久变量 `sourceVariable`（JSON 袋）**。
+ *
+ * ## 为什么必须有这一份（缺陷类BT，2026-09-28 修）
+ * Legado 里 **`@get:{k}` 与 `java.get(k)` 是同一条链** ——
+ * `AnalyzeRule.kt:810-812` 的 `regType == getRuleType -> get(ruleParam[index])` 调的就是 `get()`，
+ * 而 `get()`（`AnalyzeRule.kt:872-888`）的末环是 **`source?.get(key)`（按源持久变量）**。
+ *
+ * 我们此前只在 `java.get` 那一侧做了「顶层未命中就翻 `sourceVariable` 袋」的回落（`js.ts`），
+ * 而 `@get:{…}`（整段段与复合段片段共 6 处）**只读顶层** ⇒
+ * **同进程内能过、跨请求（服务端两次 `/api/run`）必空**：
+ * `@put` 当次写进顶层，`persistSourceState` 只把值落进 `sourceVariable` 这个 JSON 串，
+ * 下一个请求的 `variables` 里只有那一个字符串 ⇒ 顶层没有 `k` ⇒ 取到空串。
+ *
+ * 实测（⚡📂️咪咕阅读）：`ruleSearch.wordCount = '@put:{bid:$.bookId}'` → 详情阶段
+ * `tocUrl = '…&bid=@get:{bid}&order=0'` 解析成 `…&bid=&order=0` ⇒ 站点取不到目录 ⇒ 0 章。
+ * 探针（搜索+详情同进程）**测不出来**，只有走服务端两次请求才暴露 —— 这类「取数路径不一致」
+ * 必须按「**同一条链只留一份实现**」处理，别在两个文件里各写一遍。
+ */
+export function getVarValue(variables: { get: (k: string) => unknown }, key: string): string {
+  const direct = variables.get(key);
+  if (direct != null && String(direct) !== '') return String(direct);
+  try {
+    const raw = variables.get('sourceVariable');
+    if (typeof raw === 'string' && raw) {
+      const v = (JSON.parse(raw) as Record<string, unknown>)[key];
+      if (v != null && String(v) !== '') return String(v);
+    }
+  } catch {
+    /* 源变量不是合法 JSON（源脚本自己写的）→ 按未命中处理 */
+  }
+  return '';
+}

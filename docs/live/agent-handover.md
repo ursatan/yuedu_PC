@@ -183,6 +183,20 @@ F:\yuedu_PC
   · `#112` 症状已变：**搜索正常（46 条）**，详情才挂在 `resp.content.length`
   · 探针（**均为受 git 跟踪的脚本**）：`scripts/probe-69-covers.mjs`（封面三段验收）·
     `scripts/scan-bs-url-placeholder.mjs`（类BS 量级，**已收窄口径**）
+- **已修（2026-09-28）**：**类BS + 类BT 两条一起 ⇒ `#111` 咪咕阅读目录 0 → 2069 章**。
+  ⚠️ **同一症状是两个独立缺陷，只修一条都没用**（这条形态以前没记过，务必记住）：
+  · **类BS**：`engine.ts` 的 `tocUrlIsRuleText` 守卫把 URL 形状的规则当「纯 URL」⇒ `@get:{…}` 原样发出
+    （`interpUrl` 只认 `{{}}`）。修法加 `tocUrlNeedsRuleChain`；**刻意不含 `{{` 起头与 `<js>/@js:`**（都踩过）
+  · **类BT**：`@get:{k}` 只读顶层 `variables`，不回落「按源持久变量」⇒ **同进程探针全绿、服务端跨请求为空**
+    （Legado 里 `@get:{k}` 与 `java.get(k)` 是同一条链）。修法：上收为 `rule-analyzer.getVarValue` 唯一实现
+  · 回归锁 `tocurl-rule-chain.test.ts`（3+1skip）· `get-variable-chain.test.ts`（6/6）
+  · ★★ **探针纪律（新）**：`probe-chain` 是「搜索+详情同进程、同一个 `variables`」，**验不到跨阶段变量链**；
+    凡涉及 `@put`/`@get`/`java.get`/`cache` 的源，**必须用两次独立 `/api/run` 或重启过的服务端实例**验
+- **`#131` 已关闭**：入口＝书架 → 书卡标题栏右侧「✕ 管理」→ 封面中间「▣ 分组」（`ShelfView.vue:408-411`）。
+  ⚠️ 此前判「用户答复与代码不符」是**误读**（把「管理」当成了 `/source-mgr` 源管理路由）
+- **协议**：上游 Legado = **GPL-3.0**，本仓逐字复制了 `docs/ref/legado-src/*.kt` ⇒ 同样以 GPL-3.0 发布
+  （`LICENSE` + `NOTICE.md` 已加）。⚠️ **「最终 git 版本不含任何源」与 `.gitignore` 现有约定冲突**，
+  处理方式待用户拍板（源语料目前仍在 git 内）
 - 其余待办：`#131`（单本书改分组入口，**动手前先问用户**；⚠️ 2026-09-28 用户答复与代码不符，见 `project-status.md`）·
   `#127`（explore `usedIndexes` 语义，先读 Legado 源码）· `#111`/`#112`（静默空长尾）·
   Phase 2（简繁转换/划线高亮/全文搜索）· Phase 3 主题系统（含 `#130`）· RSS 入口需先隐藏。

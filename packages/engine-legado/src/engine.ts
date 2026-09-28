@@ -2745,7 +2745,29 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       // 判据修正：**含 `##` 一律按规则链求值**（纯 URL 模板不会带 `##`）。
       // 语料同族 9 处：📂书文小说 `{{baseUrl}}##$##d1.html` · ⚡📂第九中文网 `##$##1_desc.html` ·
       // ⚡📂清风小说网 `##$##1/desc.html` · ⚡📂笔趣阁 `##/$##_1/` · ⚡📂心动小说 `##(.*?)www(.*)##$1m$2` …
-      const tocUrlIsRuleText = tocUrlRule.includes('##') || !/^(https?:\/\/|\/|\{\{)/.test(tocUrlRule);
+      //
+      // ★★ **类BS（2026-09-28 修）**：以 `http(s)://` 或 `/` 起头、**却含 `interpUrl` 处理不了的占位符**
+      //    的规则也必须走规则链 —— `interpUrl` **只认 `{{}}`**（见本文件 :899 的 `/\{\{[\w\W]*?\}\}/g`），
+      //    所以 URL 中间的 `@get:{…}` / `@put:{…}` / `@js:` / `<js>` 会被**原样发出**。
+      //    实测（⚡📂️咪咕阅读，`ruleSearch.wordCount = '@put:{bid:$.bookId}'` 先 put、详情再取）：
+      //    ```text
+      //    规则 = https://n.cmread.com/nap/p/catalogForWap.jsp?cm=0000&bid=@get:{bid}&order=0&bid=@get:{bid}&order=0
+      //    实测 = [detail] field:tocUrl out= 规则原文（`@get:{bid}` 未替换）；[url-in] == [url-out]
+      //    ⇒ 站点拿不到 bid ⇒ 目录 0 章（`#111` 的原文档把它记成「bid 从哪 put 的待查」，是误判：
+      //      `[put] bid = 354235511` 本来就正常）
+      //    ```
+      //    ⚡📂17k小说 `https://h5.17k.com/list/@get:{id}.html` 同族。语料 **2 源**。
+      //    Legado 对照：`BookInfo.kt:157` 是**无条件** `analyzeRule.getString(tocUrl, isUrl = true)`，
+      //    而 `AnalyzeRule.kt:699-730` 用 `evalPattern` 把规则串里**任意位置**的占位符都切成 token 求值。
+      //    ⚠️ 刻意**不含 `{{` 起头**的规则：那类交给 `interpUrl` 更稳妥（它的 bindings 更全）；
+      //    且**纯 URL 走 `getString` 会返回空串**（已锁进 `tocurl-rule-chain.test.ts`）——这是守卫存在的理由。
+      //    ⚠️ 刻意**不含 `<js>` / `@js:`**：实测这一形态走规则链会返回**空串**（连目录页都不请求），
+      //    比现状更糟 ⇒ 不在本轮范围内（账挂在 `project-status.md` 的类BS 条目下）。
+      const tocUrlNeedsRuleChain = /^(https?:\/\/|\/)/.test(tocUrlRule) && /@get:\{|@put:\{/.test(tocUrlRule);
+      const tocUrlIsRuleText =
+        tocUrlRule.includes('##') ||
+        tocUrlNeedsRuleChain ||
+        !/^(https?:\/\/|\/|\{\{)/.test(tocUrlRule);
       if (tocUrlRule && tocUrlRule !== 'null' && tocUrlIsRuleText) {
         try {
           tocUrlResolved = (await ar.getString(tocUrlRule, false)).trim();

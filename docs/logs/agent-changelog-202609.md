@@ -6,6 +6,51 @@
 
 ---
 
+[2026-09-28 19:40] **类BS + 类BT 两条一起修 ⇒ `#111` 咪咕阅读目录 0 → 2069 章；`#131` 关闭；Legado 协议合规**｜
+`packages/engine-legado/src/engine.ts`（类BS：`tocUrlNeedsRuleChain`）·
+`packages/core/src/selector/rule-analyzer.ts`（新增 `getVarValue`，唯一实现）·
+`packages/core/src/selector/analyze.ts`（8 处改调）· `packages/core/src/selector/js.ts`（`javaVarGet` 改调）·
+新增回归锁 `packages/engine-legado/src/__tests__/tocurl-rule-chain.test.ts`（3 通过 + 1 skip）·
+`packages/core/src/__tests__/get-variable-chain.test.ts`（**6/6**）·
+新增 `LICENSE`（GPL-3.0，自上游复制）+ `NOTICE.md` + `package.json` 的 `"license": "GPL-3.0-only"` ·
+新脚本 `scripts/probe-69-covers.mjs` · `scripts/scan-bs-url-placeholder.mjs` ·
+文档 `project-status.md` / `agent-handover.md` / `dev-plan.md` / `porting-roadmap.md` / `ref/probe-inventory-20260928.md`。
+
+★★ **本批最重要的一条：同一症状是「两个独立缺陷」，只修一条都没用**（这是文档里从没记过的形态）
+· **类BS**：`engine.ts` 的 `tocUrlIsRuleText` 守卫用「是否以 `http`/`/`/`{{` 开头」判定要不要走规则链
+  ⇒ `https://…?bid=@get:{bid}&order=0` 被当「纯 URL」直接下发，而兜底的 `interpUrl` **只认 `{{}}`**
+  （`engine.ts:899`）⇒ `@get:{…}` **原样发出**。上游 `BookInfo.kt:157` 是**无条件**
+  `analyzeRule.getString(tocUrl, isUrl = true)`。
+  修法（窄）：`tocUrlNeedsRuleChain = /^(https?:\/\/|\/)/.test(rule) && /@get:\{|@put:\{/.test(rule)`。
+  ★ **两个「刻意不含」都是踩出来的**：不含 `{{` 起头的（交给 `interpUrl`，且**纯 URL 走 `getString` 返回空串**）；
+  **不含 `<js>`/`@js:`**（实测纳入后返回空串、比现状更糟）⇒ 后者作为缺口挂账（回归锁里 `skip` 标注）。
+· **类BT**：Legado 里 `@get:{k}` 与 `java.get(k)` **是同一条链**（`AnalyzeRule.kt:810-812` 的
+  `getRuleType -> get(param)`，链末环 `source?.get(key)`），而我们的 `@get:{…}`（**8 处**）只读顶层
+  `variables`「顶层未命中翻 `sourceVariable` 袋」只在 `java.get` 那侧做了
+  ⇒ **同进程探针能过、服务端跨请求必空**。修法：取值链上收为 `rule-analyzer.getVarValue` 唯一实现。
+★ **实测（服务端两次 `/api/run`，即用户所见路径）**：修复前 `out=…&bid=&order=0…` + `RULE_PARSE` / 0 章；
+  **修复后 `out=…&bid=576873029&order=0…`、`error=null`、chapters=2069**。
+★ **量级口径**：类BS 影响面**只有 2 源**（咪咕阅读 / 17k小说）—— 同形状的 `searchUrl ?q={{key}}`
+  （**399 源**）走另一条路径、本来就会求值；第一遍没收窄把影响面算成 **684 处 / 426 源**（35 倍高估）。
+★ **测试**：core 343+6（338 + 6 通过 / 5 环境失败）· legado 209（204 / 4 环境失败 / 1 skip）·
+  maccms 40 · facade 33 —— **零新增失败**（9 条失败全是本沙箱禁 spawn curl 的既有族）。
+  `pnpm -r typecheck` 全绿。
+★ **`#131` 关闭**：入口＝**书架 → 书卡标题栏右侧「✕ 管理」→ 封面中间「▣ 分组」**
+  （`ShelfView.vue:408-411`）。我此前判「用户答复与代码不符」是**误读**：用户说的「管理」＝书架**管理模式**，
+  我当成了 `/source-mgr` 源管理路由。
+★ **事实登记（用户指出）**：`bookSourceComment` / `bookSourceGroup` 是**会被源校验追加**的字段
+  （追加 `//error:发现失效` / `校验失败`），**不等于作者手写** ⇒ 这类标记之后仍必须做引擎内复现
+  （反例：咪咕的注释里有 `//error:详情失效`，实际另有引擎侧原因）。
+★ **协议合规（用户要求「依据 legado 开源协议来」）**：上游 `F:\legado/LICENSE` = **GPL-3.0**，
+  且本仓 `docs/ref/legado-src/*.kt` 是**逐字复制**的上游源码 ⇒ 本仓同样以 GPL-3.0 发布；
+  已补 `LICENSE` + `NOTICE.md`（上游致谢 + 「**最终 git 版本不含任何源**，源由用户自行上传/制作」的约定）。
+  ⚠️ 源语料目前仍在 git 内（`data/sources/book-482` 485 + `tests/fixtures/sources/**` 1602 +
+  `apps/server/sources/cms` 1），而 `.gitignore` 里还写着「源语料必须入库」——**两者冲突，处理方式待用户拍板**。
+★ **交付**：改了 core + engine ⇒ 已 `sh apps/desktop/build-server.sh` 重打 bundle，并在 **3405** 用
+  **服务端实例**冒烟（`error=null` / 2069 章 / `tocUrl out=…bid=576873029…`）⇒ **用户需重启 `start-server.bat`（3000）**。
+
+---
+
 [2026-09-28 18:40] **待办核查一轮：3 项实为已完成、2 项真因被改判**（用户要求「清理已完成待办」）｜
 `docs/live/project-status.md`（待办全段重写 + 摘要 + 核心目标 + 已完成 + 阻塞点表 + 里程碑）·
 `docs/live/agent-handover.md`（§5）· `docs/live/dev-plan.md`（阶段 1.4 依赖 / `#129` 勾掉 / 人力审批）·

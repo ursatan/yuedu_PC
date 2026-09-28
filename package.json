@@ -2,6 +2,7 @@
   "name": "yuedu-pc",
   "version": "0.0.0",
   "private": true,
+  "license": "GPL-3.0-only",
   "description": "插件式解析引擎集合：Legado / AppleCMS / ... 统一门面",
   "packageManager": "pnpm@11.24.0",
   "engines": {

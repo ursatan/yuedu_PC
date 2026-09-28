@@ -29,6 +29,7 @@ import { recordBlock } from '../diag/block-stats';
 import { parseHtml } from '../dom';
 import { syncRenderHtml } from '../net/render';
 import { prepareRequest } from '../net/url-prep';
+import { getVarValue } from './rule-analyzer';
 import { withFormEncodedBody } from '../net/form-body';
 import { selectJsoup } from './jsoup-select';
 import type { JsEvaluator } from './types';
@@ -863,20 +864,14 @@ function hexStrict(s: string): string {
  * 为什么必须回落：Legado 的变量链（`AnalyzeRule.get` :872-888）跨阶段可读，而 hub 每个 HTTP
  * 动作新建一个 variables，只写本地那份就「跨阶段必丢」——七猫系在 toc 阶段 put 的 headers
  * （含签名）在 content 阶段读到空，表现为「请求不带签名字段」的静默失败。
+ *
+ * ★ **2026-09-28（缺陷类BT）**：实现上收到 `rule-analyzer.getVarValue` —— 因为
+ * Legado 里 `@get:{k}` 与 `java.get(k)` 走的是**同一条链**（`AnalyzeRule.kt:810-812` 的
+ * `getRuleType -> get(param)`），而 `@get:{…}` 那 6 处此前只读顶层 ⇒
+ * 「同进程能过、服务端跨请求为空」。**同一条链只留一份实现**，别再在这里重写。
  */
 function javaVarGet(variables: { get: (k: string) => unknown }, key: string): string {
-  const direct = variables.get(key);
-  if (direct != null && String(direct) !== '') return String(direct);
-  try {
-    const raw = variables.get('sourceVariable');
-    if (typeof raw === 'string' && raw) {
-      const v = (JSON.parse(raw) as Record<string, unknown>)[key];
-      if (v != null && String(v) !== '') return String(v);
-    }
-  } catch {
-    /* 源变量不是合法 JSON（源脚本自己写的）→ 按未命中处理 */
-  }
-  return '';
+  return getVarValue(variables, key);
 }
 
 /** java.timeFormat 的时间格式化（支持 yyyy/MM/dd/HH/mm/ss 词元） */
