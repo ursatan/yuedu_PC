@@ -58,6 +58,21 @@ Phase 2/3 功能 `#145`/`#146`（§2）· **已定性「不做」的**（类BR /
 
 ## 已完成（近期少量，全量见 archive 快照）
 
+- [x] **2026-09-28 建立「编号唯一源」挂账清单 + 服务端 CORS 收紧（`#154`）**（提交 `77043ff`）：
+      · **新建 [`backlog.md`](backlog.md)** = 待办与编号唯一源（任务 `#141` 起 / 待拍板 `D1` 起），
+        含 §0.3 工作流约定：**不新建分支** · 用户 Add 的支线**完成即三步归档**并**写明回到主线的哪一条编号**
+      · **本文件的待办段整段移出**（33KB → 14KB）：两份清单必然漂移。此后本文件只管
+        目标 / 阻塞 / 已完成 / 里程碑；`dev-plan.md` 管顺序；`agent-handover.md` §5 只留指针
+      · **`#154` 真缺陷**：原 `Access-Control-Allow-Origin: *` + `/api` 无鉴权 ⇒
+        **本机任意网页**可读走 `/api/user/snapshot` 与 `/api/sources/<id>/login-info`（**无掩码**）。
+        收紧前先取证「不影响合法路径」（前端 `BASE='/api'` 是相对路径 / 开发走 vite proxy /
+        Electron 同源 ⇒ **同源请求不带 `Origin`**）；白名单
+        `['null','http://127.0.0.1:5173','http://localhost:5173']`，**必须留 `null`**（桌面离线页是
+        `data:` URL，不透明 origin）。判定抽成 `apps/server/src/cors.ts` **纯函数**
+        （`index.ts` 有 `app.listen` 副作用、**不可被单测 import**）
+      · 验收：单测 **7/7** · 端到端 `scripts/probe-cors-origin.mjs` **25/25** · server 套件 **26/26** ·
+        `pnpm -r typecheck` 6 包全绿。★ **端到端探针含防空转断言**（只测「外站拿不到 ACAO」是假通过）
+
 - [x] **2026-09-28 第三增量：SQLite NUL 统一防护 + 三处前端筛选问题（用户实测）**：
       · **SQLite 读取层统一防护**（类BU 收口）：`all()`/`one()` 现在把 TEXT 列 `CAST(... AS BLOB)` 读回再还原
         ⇒ 任何含 `\u0000` 的字段都能完整往返。回归锁 `packages/core/src/__tests__/user-store-nul.test.ts`

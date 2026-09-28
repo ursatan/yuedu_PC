@@ -19,6 +19,7 @@
 `apps/server/src/__tests__/cors.test.ts`（**7/7**）+ `scripts/probe-cors-origin.mjs`（端到端，含防空转）·
 `apps/server/src/index.ts`（CORS 从 `Access-Control-Allow-Origin: *` 改为白名单）｜
 ⚠️ 改了 server ⇒ **已重打 bundle + 3407 冒烟 ⇒ 用户需重启 `start-server.bat`**。
+**提交 `77043ff`**；验收：cors 单测 **7/7** · 端到端 `probe-cors-origin.mjs` **25/25** · server 套件 **26/26** · typecheck 6 包全绿。
 
 [2026-09-28 21:30] **SQLite 读取层统一 NUL 防护（类BU 收口）+ 规则工坊筛选跨视图保持/新增分组筛选 + 源管理「分类↔分组」联动**｜
 `packages/core/src/user-store/sqlite.ts`（`all`/`one` 统一 `CAST(... AS BLOB)` 读 TEXT 列）·
