@@ -6,6 +6,22 @@
 
 ---
 
+[2026-09-29 19:20] **`#147` Linpx 定性完成（三层结论）· 交付 `#159`（curl 失败不再静默）· 新发现 `#158`**｜
+**代码**：`packages/core/src/selector/js.ts`（新增导出纯函数 `classifySyncFetchFailure` + `curlSyncFetch`
+的 spawn 级失败 **warnOnce 留痕**）· 新增 `packages/core/src/__tests__/sync-fetch-failure.test.ts`（**5/5**）·
+新增探针 `tmp/probe-147-linpx.mjs`（引擎 vs 预言机逐项对照）· `tmp/probe-147b-oracle.mjs`（接口对照）·
+`tmp/probe-147c-single.mjs`（新鲜 id 测单篇端点）｜
+**文档**：`docs/live/backlog.md`（§3 `#147` 结论 + 新 `#158` · §4 `#159` · §8 标注阻塞 · §9 归档 `#159`）·
+`docs/live/project-status.md`（已完成登记 + 阻塞点表的 `curl/spawn` 行改写）｜
+★ **`#147` 关键结论**：源侧 `getNovelRes` 对空/`{error:true}` **不兜底**（`res` 保持 `[]` ⇒ `oneShotHandler`
+在 `resp.content.length` 抛错）；站点侧 `api.linpx.ink/pixiv/novel/<id>/cache` 对**多数 id 回 `{"error":true}`**
+（7 个 id 只有 1 个拿到 9154 字正文）⇒ 该端点只认已缓存的小说；**我方在本环境无法判定** ——
+Linpx 的 `jsLib` 含 `Packages.java.lang.Thread.sleep` ⇒ `JAVA_BRIDGE_RE` 命中 ⇒ 整源推回 L1，
+而 L1 的 `java.ajax` 走 `execFileSync('curl')`，**本机 spawn 恒 `EBUSY`（连 `cmd.exe` 都起不来）**。
+★★ **本次最大的方法学教训**：我一度据此报出「4 本『站点有数据但引擎仍挂』⇒ 我方缺陷」，
+实为环境假象（`[ajax:L1] ← 0 len=0`）。⇒ **凡 L1 层异常，先证「本机能否 spawn 子进程」，再谈归因。**
+⚠️ 改了 **core** ⇒ 已 `build-server.sh` 重打 bundle ⇒ **用户需重启 `start-server.bat`（3000）**。
+
 [2026-09-29 18:40] **决断登记：`D1`/`D2` 均选「先不动」⇒ 阶段 1.4 收尾；下一批顺序由用户指定 `#147`→`#143`→`#153`→`#156`**｜
 `docs/live/backlog.md`（§1 主线改为「阶段 1.4 收尾」· `#141`/`#142` **移入 §7 已定性「不做」**
 并写明**日后重启的前提** · §6 登记 `D1`/`D2` 答复、只留 `D3`/`D4` 待答 · §8 换成**用户指定的顺序**

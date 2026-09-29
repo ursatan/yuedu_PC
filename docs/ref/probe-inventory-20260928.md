@@ -25,6 +25,14 @@
   出 `=`/`~=`/`$=`/`*=`/`^=`/`!=` 分类计数 + 类BP/类BQ/类BR 候选，`--op=` 单算符、`--upper` 只看大小写候选。
   用法：`node scripts/scan-jsoup-attr-sel.mjs [源目录] [--op=~=] [--upper] [--dump]`。
   上列 `scan-*.mjs` 都是 `tmp/` 里的一次性版本，这个是正式版
+**接口 / 引擎对照类（2026-09-29，`#147` Linpx 定性）** ★ **这个套路值得复用**：
+`scripts/probe-147-linpx-detail.mjs`（**引擎结果 vs 独立预言机逐项对照**：对每个搜索结果
+同时看「引擎 `action:detail` 的 error/chapters」与「直接 `GET` 站点接口的响应形态」，
+**只有当「预言机可用而引擎仍挂」才判我方缺陷** —— 我第一版没有这一层，把环境假象写成了引擎缺陷）。
+同批一次性脚本（`tmp/`）：`probe-147b-oracle.mjs`（同 id 换 UA / 加头 / 网页版对照）·
+`probe-147c-single.mjs`（从**能用的端点**取新鲜 id 再测目标端点）。
+⚠️ 前置：这类源常依赖**持久源变量** ⇒ 探针必须 `YUEDU_KV_FILE=<kv.json 副本>` 做种。
+
 **后端/链路类**：`probe-media-player.mjs`（媒体播放在播/置顶/吸附/关闭彻底退出）· `probe-overlays.mjs`（三个浮窗 +
 hash 不变 + Esc 只关最上层）· `probe-tonal`… 见 `probe-audio-*.mjs`（音频源 media 形态与播放失败归因）·
 `probe-final-check.mjs`（unhandledRejection + SSE 收尾事件）· `probe-cors.mjs`（页内可达性）

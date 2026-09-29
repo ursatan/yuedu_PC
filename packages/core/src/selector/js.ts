@@ -153,6 +153,33 @@ export interface SyncHttpResponse {
 }
 
 /**
+ * `curlSyncFetch` 失败的**分类** —— 纯函数，导出以便单测（不依赖本机能否 spawn 子进程）。
+ *
+ * ## 为什么要分类（2026-09-29 踩的坑，挂账 `#159`）
+ *
+ * 原来两类失败共用「静默 `body = ''`」，于是**环境问题伪装成站点问题**：
+ * `execFileSync` 起不来 curl（`EBUSY`/`ENOENT`/`EACCES`）时，**所有** `java.ajax` 恒返回空串，
+ * 表现成「站点返回空 / 规则报 RULE_PARSE」。我据此把 ⚡Linpx 的失败当成了引擎缺陷，
+ * 实际是本环境 spawn 不可用（判据：`[ajax:L1] ← 0 len=0`，而 bash 里 `curl` 是好的）。
+ *
+ * | 分类 | 判据（Node 官方示例的写法） | 含义 | 处理 |
+ * |---|---|---|---|
+ * | `'spawn'` | **`err.code` 有值**（`EBUSY`/`ENOENT`/`EACCES`…） | 进程**根本没跑起来** ⇒ 环境问题，且是**全局性**的 | **留痕**（once/进程）+ 给出自查方向 |
+ * | `'exit'` | `err.code` 无值（`err.status` 是退出码，如超时 28） | 进程跑了、网络失败 | 静默（语料里成千次，属预期） |
+ *
+ * 依据：Node 文档 `child_process.execFileSync()` 的官方示例 —— 它以 `err.code` **是否有值**
+ * 区分「spawning child process failed」与「exited with non-zero exit code」两种情形。
+ * 本机实测（2026-09-29）：spawn 失败时 `code='EBUSY'`、`status=null`、`stdout/stderr=undefined`，与示例一致。
+ */
+export function classifySyncFetchFailure(e: unknown): 'spawn' | 'exit' {
+  const code = (e as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' && code !== '' ? 'spawn' : 'exit';
+}
+
+/** `'spawn'` 分类的留痕开关（每进程只说一次，避免批量时刷屏） */
+let curlSpawnWarned = false;
+
+/**
  * 缺省同步传输：**curl 子进程**。
  *
  * 为什么不是注入的 `HttpClient`：`java.ajax` 在源脚本里是**同步语义**
@@ -193,10 +220,24 @@ export function curlSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
   try {
     body = execFileSync('curl', args, { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, windowsHide: true });
   } catch (e) {
-    // 网络失败（DNS/超时/拒绝连接）→ 空 body：上层规则走兜底/SELECTOR_MISS，而非 RULE_PARSE
+    const kind = classifySyncFetchFailure(e);
+    if (kind === 'spawn' && !curlSpawnWarned) {
+      // ★ 环境级失败：**不能静默**（铁律 4）。它会让**所有** java.ajax 恒空，
+      //   而症状长得像「站点返回空/规则解析失败」⇒ 极易被误判成源侧或引擎缺陷。
+      curlSpawnWarned = true;
+      const er = e as { code?: string; message?: string };
+      console.warn(
+        `[syncfetch] ⚠️ 起不了 curl 子进程（code=${er.code ?? '?'}）：` +
+          `**本进程内所有 java.ajax 都会返回空串** ⇒ 表现为「站点返回空 / RULE_PARSE」，` +
+          `但真因是环境。自查：① shell 里 \`curl -sS -o /dev/null -w '%{http_code}' https://example.com\` 是否 200；` +
+          `② 本机是否禁止子进程（沙箱/杀软/受限环境）。` +
+          `绕开办法：让该源的规则脚本走 **worker 池**（worker 的 java.ajax 经 RPC 回宿主异步 fetch，不依赖 curl）。` +
+          `首例 URL=${req.url.slice(0, 120)}`,
+      );
+    }
     if (process.env.YUEDU_DEBUG_SYNCFETCH) {
       const er = e as { status?: number; code?: string; stderr?: unknown; message?: string };
-      console.error('[syncfetch] curl 失败', req.method, req.url, 'status=', er.status, 'code=', er.code,
+      console.error('[syncfetch] curl 失败', kind, req.method, req.url, 'status=', er.status, 'code=', er.code,
         'msg=', er.message, 'stderr=', String(er.stderr ?? '').slice(0, 200));
     }
     body = '';
