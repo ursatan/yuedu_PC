@@ -10,8 +10,10 @@
  * ⚠️ ④ 必须比 computed style，不能靠肉眼看截图：色差只有 2px 级时人眼会漏，
  *    而它的真因（编辑器只有内容高、外框比它高）正是这类「静默不一致」。
  *
- * 用法（临时数据目录，**会改源** ⇒ 必须用副本）：
- *   PORT=3407 YUEDU_DATA_DIR=tmp/e2e-x YUEDU_BOOK_DIR=data/sources/book-482 … node server-bundle.mjs
+ * 用法（**临时数据目录 + 临时 CMS 目录** —— 探针会真的改源，
+ * 走一遍 UI 保存必然给源 JSON 留下一个 `"group": ""` 之类的键，所以两处都用副本）：
+ *   cp -r apps/server/sources/cms tmp/e2e-cms
+ *   PORT=3407 YUEDU_DATA_DIR=tmp/e2e-x YUEDU_CMS_DIR=tmp/e2e-cms YUEDU_BOOK_DIR=data/sources/book-482 …
  *   APP=http://127.0.0.1:3407 node scripts/probe-workshop-editor-ui.mjs
  */
 import { spawn } from 'node:child_process';
@@ -191,7 +193,13 @@ try {
     persisted === newGroup,
     `★ 服务端源 JSON 里的 group 已变成「${newGroup}」（改前是「${oldGroup}」）—— 这条才是「入口真的能用」`,
   );
-  // 复位（别把测试数据留在源上）
+  /**
+   * 复位。
+   *
+   * ⚠️ 复位只能把值写回**空串**，**删不掉那个键** —— 走一遍 UI 保存必然给源 JSON 留下
+   * `"group": ""`。所以探针要求服务端用**临时 `YUEDU_CMS_DIR`**（见文件头的用法），
+   * 被改脏的是临时副本，仓库里的 `apps/server/sources/cms/sample-cms.json` 一个字节都不动。
+   */
   await evaluate(`(() => {
     const f = document.querySelectorAll('.we-field')[${idx}];
     const cm = f && f.querySelector('.cm-content');
@@ -211,7 +219,7 @@ try {
     const raw = (await getJson(`/api/sources/${encodeURIComponent(cmsSrc.id)}`)).raw ?? {};
     return String(raw.group ?? '') === oldGroup ? 'y' : null;
   }, 12_000, 400);
-  check(!!restored, `已把 group 复位成「${oldGroup}」（探针不留痕）`);
+  check(!!restored, `已把 group 复位成「${oldGroup}」（值层面不留痕；键本身删不掉，见注释）`);
 
   /* ================= ② 提示语：只剩一条且在 tab 顶部 ================= */
   console.log('\n【② 提示语：整页只剩一条，且在 tab 内容最上方】');
