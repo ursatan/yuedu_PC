@@ -7,11 +7,13 @@ import App from './App.vue';
 import router from './router';
 import './styles/theme.css';
 import { useReaderStore } from './stores/reader';
+import { useSyncStore } from './stores/sync';
 
 document.documentElement.classList.add('dark');
 
 const pinia = createPinia();
 const reader = useReaderStore(pinia);
+const sync = useSyncStore(pinia);
 
 /**
  * Phase 1.4（`#66`）：启动时与**服务端**对齐用户数据（书架分组 / 书架 / 书签）。
@@ -35,5 +37,11 @@ void (async () => {
   for (const r of results) {
     if (r.status === 'rejected') console.warn('[main] 用户数据对齐失败（保持本地缓存）：', r.reason);
   }
+  /**
+   * 阶段 1.5（`#143`）：把**离线指示与自动重传**挂上。
+   * 放在对齐之后、挂载之前都不影响（它只订阅状态 + 起定时器），但必须**在挂载前**——
+   * 否则首帧渲染时 `online` 还是初始值，界面上会闪一下「离线」。
+   */
+  sync.start();
   createApp(App).use(pinia).use(router).use(ElementPlus).mount('#app');
 })();

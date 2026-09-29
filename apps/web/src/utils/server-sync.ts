@@ -77,12 +77,100 @@ export function markPending(pendingKey: string): void {
   try {
     localStorage.setItem(pendingKey, '1');
   } catch { /* 隐私模式等写不进去：不影响主流程 */ }
+  notifySyncChange();
 }
 
 export function clearPending(pendingKey: string): void {
   try {
     localStorage.removeItem(pendingKey);
   } catch { /* 同上 */ }
+  notifySyncChange();
+}
+
+/* ------------------------------------------------------------------ *
+ * 阶段 1.5（`#143`）：**离线可见 + 服务端恢复后自动重传**
+ * ------------------------------------------------------------------ */
+
+/**
+ * 上一次与服务端交互的结果（`true` = 不可达）。
+ *
+ * ⚠️ 这是**这一端自己的看法**，不是「网络断了」：本仓的服务端是本机 3000 端口，
+ * `navigator.onLine` 永远是 true —— 判断依据只能是**我们自己的请求是否抛 status=0**。
+ */
+let serverOffline = false;
+const stateListeners = new Set<() => void>();
+
+export function isServerOffline(): boolean {
+  return serverOffline;
+}
+
+/** 记为「服务端可达 / 不可达」（由下面的 push/pull 自动调用；探针与轮询也可显式调） */
+export function reportServerReachable(reachable: boolean): void {
+  if (serverOffline === !reachable) return;
+  serverOffline = !reachable;
+  notifySyncChange();
+}
+
+/** 订阅状态变化（离线标记 / 待同步标记发生变化时回调）。返回取消订阅。 */
+export function onSyncStateChange(fn: () => void): () => void {
+  stateListeners.add(fn);
+  return () => stateListeners.delete(fn);
+}
+
+/** 手动通知一次（`markPending`/`clearPending` 已内置调用） */
+export function notifySyncChange(): void {
+  for (const l of stateListeners) l();
+}
+
+/**
+ * 一个实体的「重传」句柄 —— 离线恢复后按它把本地变化推回去。
+ *
+ * 为什么要登记而不是让界面自己去 store 里找：{@link resyncAll} 要在**不知道任何 store** 的前提下
+ * 把所有实体重推一遍（`server-sync.ts` 是策略层，不该 import 任何 store —— 那会成环）。
+ * 所以由各 store 在初始化时**自愿登记**（`reader.ts` 的 groups / shelf / bookmarks）。
+ */
+export interface SyncTarget {
+  /** 与 `SyncPlan.localKey` 一致 */
+  localKey: string;
+  /** 与 `SyncPlan.pendingKey` 一致 */
+  pendingKey: string;
+  /** 给人看的名字（界面上「待同步：书架」） */
+  label: string;
+  /** 用**当前**本地状态重推一遍 */
+  resync(): Promise<PushResult>;
+}
+
+const targets = new Map<string, SyncTarget>();
+
+export function registerSyncTarget(t: SyncTarget): void {
+  targets.set(t.localKey, t);
+}
+
+/** 当前打了「待同步」标记的实体（界面的角标用它） */
+export function pendingTargets(): SyncTarget[] {
+  return [...targets.values()].filter((t) => isPending(t.pendingKey));
+}
+
+/**
+ * 把所有「待同步」的实体重推一遍（服务端恢复后调用）。
+ *
+ * **幂等 + 自愈**：底层 `pushDiff`/`reconcile` 都从**当前状态**现算要推什么，
+ * 不依赖「上次推失败」的账本；中途某个体失败只影响它自己，返回明细给调用方留痕。
+ */
+export async function resyncAll(): Promise<Array<{ label: string; ok: boolean; offline: boolean }>> {
+  const out: Array<{ label: string; ok: boolean; offline: boolean }> = [];
+  for (const t of pendingTargets()) {
+    try {
+      const r = await t.resync();
+      out.push({ label: t.label, ok: r.ok, offline: r.offline });
+      if (r.offline) break; // 还是连不上 ⇒ 后面的不用试了
+    } catch (e) {
+      // 非离线错误照常留痕（不静默兜底），但不要让一个实体拖住其它实体
+      console.warn(`[sync] ${t.label} 重传失败：`, e);
+      out.push({ label: t.label, ok: false, offline: false });
+    }
+  }
+  return out;
 }
 
 /**
@@ -143,10 +231,12 @@ export async function reconcile<T>(p: SyncPlan<T>, items: readonly T[]): Promise
     }
     seedSnapshot(p, items);
     clearPending(p.pendingKey);
+    reportServerReachable(true);
     return { ok: true, offline: false };
   } catch (e) {
     if (isOffline(e)) {
       markPending(p.pendingKey);
+      reportServerReachable(false);
       return { ok: false, offline: true };
     }
     throw e; // 非离线错误照常抛 —— 不静默兜底
@@ -191,10 +281,12 @@ export async function pushDiff<T>(p: SyncPlan<T>, items: readonly T[]): Promise<
     }
     snapshots.set(p.localKey, snap);
     clearPending(p.pendingKey);
+    reportServerReachable(true);
     return { ok: true, offline: false };
   } catch (e) {
     if (isOffline(e)) {
       markPending(p.pendingKey);
+      reportServerReachable(false);
       return { ok: false, offline: true };
     }
     throw e; // 非离线错误照常抛 —— 不静默兜底
@@ -269,9 +361,11 @@ export async function pull<T>(p: SyncPlan<T>, local: readonly T[]): Promise<Pull
       // 一次性搬迁（本地保留，作为缓存）
       for (const it of local) await p.put(p.toRemote(it));
       seedSnapshot(p, local);
+      reportServerReachable(true);
       return { items: Array.from(local), source: 'migrated' };
     }
     seedSnapshot(p, remote);
+    reportServerReachable(true);
     return { items: remote, source: 'server' };
   } catch (e) {
     if (isOffline(e)) {
@@ -282,6 +376,7 @@ export async function pull<T>(p: SyncPlan<T>, local: readonly T[]): Promise<Pull
        * 清掉最坏也只是「多推一遍」（PUT 幂等 upsert）。
        */
       snapshots.delete(p.localKey);
+      reportServerReachable(false);
       return { items: null, source: 'offline' };
     }
     throw e;

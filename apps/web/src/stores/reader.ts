@@ -29,7 +29,8 @@ import {
   contractToBookmark, contractToShelfBook, bookmarkToContract, encodeItemKey, shelfBookToContract,
 } from '../utils/user-map';
 import {
-  createPusher, pull as pullEntity, readLocal, reconcile as reconcileEntity, writeLocal,
+  createPusher, pull as pullEntity, pushDiff, readLocal, reconcile as reconcileEntity,
+  registerSyncTarget, writeLocal,
   type SyncPlan, type SyncSource,
 } from '../utils/server-sync';
 export type { ShelfGroup };
@@ -237,6 +238,13 @@ export const useReaderStore = defineStore('reader', () => {
     idOf: (b) => encodeItemKey(shelfKeyOf(b)),
   };
   const pushShelf = createPusher(SHELF_PLAN, () => shelf.value, '书架');
+  // 阶段 1.5（`#143`）：登记给 `resyncAll()`（增量推，书架是热路径）
+  registerSyncTarget({
+    localKey: SHELF_KEY,
+    pendingKey: SHELF_PENDING_KEY,
+    label: '书架',
+    resync: () => pushDiff(SHELF_PLAN, shelf.value),
+  });
 
   function saveShelf() {
     writeLocal(SHELF_KEY, shelf.value); // ① 本地缓存（服务端没起时的安全网）
@@ -327,6 +335,13 @@ export const useReaderStore = defineStore('reader', () => {
     idOf: (b) => String(b.time),
   };
   const pushBookmarks = createPusher(BOOKMARKS_PLAN, () => bookmarks.value, '书签');
+  // 阶段 1.5（`#143`）：登记给 `resyncAll()`
+  registerSyncTarget({
+    localKey: BOOKMARK_KEY,
+    pendingKey: BOOKMARKS_PENDING_KEY,
+    label: '书签',
+    resync: () => pushDiff(BOOKMARKS_PLAN, bookmarks.value),
+  });
 
   function saveBookmarks() {
     writeLocal(BOOKMARK_KEY, bookmarks.value.slice(0, BOOKMARK_CACHE_MAX)); // ① 本地缓存（有体积上限）
@@ -512,6 +527,13 @@ export const useReaderStore = defineStore('reader', () => {
     toRemote: (g) => shelfGroupToContract(g) as unknown as Record<string, unknown>,
     idOf: (g) => String(g.groupId),
   };
+  // 阶段 1.5（`#143`）：登记给 `resyncAll()` —— 服务端恢复后按当前本地状态重推这一份。
+  registerSyncTarget({
+    localKey: GROUPS_KEY,
+    pendingKey: GROUPS_PENDING_KEY,
+    label: '书架分组',
+    resync: () => reconcileEntity(GROUPS_PLAN, groups.value),
+  });
   /**
    * 写盘：**先写本地缓存**（保证服务端没起时也能用），再推服务端。
    * 推送失败只在**离线**时留痕 + 标记 pendingSync（下次启动重传）；其它错误由 `reconcile` 抛给调用方。

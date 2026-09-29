@@ -7,6 +7,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Search, Location, Plus, Setting as SettingIcon } from '@element-plus/icons-vue';
 import { useSourcesStore } from '../stores/sources';
+import { useSyncStore } from '../stores/sync';
 import ReaderOverlay from '../components/ReaderOverlay.vue';
 import AudioPlayer from '../components/AudioPlayer.vue';
 // 影视链浮窗（原 VDetailView / PlayerView 整页跳转的浮窗化 —— 见 stores/vod.ts 注释）
@@ -16,6 +17,8 @@ import PlayerOverlay from '../components/PlayerOverlay.vue';
 const route = useRoute();
 const router = useRouter();
 const st = useSourcesStore();
+/** 服务可达性 + 待同步（阶段 1.5 / `#143`）——**唯一实现**在 stores/sync.ts，这里只是显示 */
+const sync = useSyncStore();
 
 /* ---- 导航四态（对齐 OmniFlow） ---- */
 type NavMode = 'wide' | 'narrow' | 'icon' | 'hidden';
@@ -91,20 +94,13 @@ function goSearch() {
   void router.push({ path: '/search', query: keyword.value ? { q: keyword.value } : {} });
 }
 
-/* ---- 服务心跳（底部） ---- */
-const serverOk = ref(true);
-async function ping() {
-  try {
-    const r = await fetch('/api/engines', { signal: AbortSignal.timeout(4000) });
-    serverOk.value = r.ok;
-  } catch {
-    serverOk.value = false;
-  }
-}
+/* ---- 服务心跳（底部） ----
+ * 2026-09-29（`#143`）：**删掉了这里原本自己那套 `ping` + 15s 定时器** ——
+ * 「服务端可达吗」与 stores/sync.ts 维护的是**同一个语义**，两份必然会漂移
+ * （用户会看到侧栏写「服务在线」而同步提示写「离线」）。现在只读 sync 的状态。
+ */
 onMounted(() => {
   void st.loadMeta();
-  void ping();
-  setInterval(ping, 15000);
 });
 watch(() => route.query.q, (q) => {
   if (route.path === '/search' && typeof q === 'string') keyword.value = q;
@@ -158,11 +154,23 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
         </template>
       </el-menu>
 
-      <!-- 底部：服务状态（YueDu 保留） -->
+      <!-- 底部：服务状态 + 待同步（YueDu 保留；`#143` 加了同步指示） -->
       <div v-if="navMode !== 'hidden'" class="nav-footer" :class="'footer-' + navMode">
-        <span class="dot" :class="serverOk ? 'ok' : 'bad'" :title="serverOk ? '服务在线' : '服务离线'"></span>
-        <span v-if="navMode === 'wide'">{{ serverOk ? '服务在线' : '服务离线' }} · {{ st.sources.length }} 源</span>
-        <span v-else-if="navMode === 'narrow'" class="footer-mini">{{ serverOk ? '在线' : '离线' }}</span>
+        <span class="dot" :class="sync.online ? 'ok' : 'bad'" :title="sync.online ? '服务在线' : '服务离线'"></span>
+        <span v-if="navMode === 'wide'">{{ sync.online ? '服务在线' : '服务离线' }} · {{ st.sources.length }} 源</span>
+        <span v-else-if="navMode === 'narrow'" class="footer-mini">{{ sync.online ? '在线' : '离线' }}</span>
+        <!--
+          同步指示：**在线且无待同步时不显示**（别占地方）。
+          离线时它同时说明「本地照常可用」——否则用户会以为数据丢了。
+        -->
+        <template v-if="navMode === 'wide' && sync.visible">
+          <span class="sync-tag" :class="sync.online ? 'warn' : 'bad'" :title="sync.msg || sync.text">
+            {{ sync.online ? '⟳' : '⚠' }} {{ sync.text }}
+          </span>
+          <button class="sync-retry" :disabled="sync.busy" @click="void sync.retry()">
+            {{ sync.busy ? '同步中…' : '重试' }}
+          </button>
+        </template>
       </div>
 
       <!-- 切换条（OmniFlow） -->
@@ -312,6 +320,8 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 
 .nav-footer {
   display: flex; align-items: center; gap: 6px;
+  /* 加了同步指示后一行放不下（240px 宽）⇒ 允许换行；不加就会把「重试」按钮挤没 */
+  flex-wrap: wrap; row-gap: 4px;
   padding: 10px 14px; border-top: 1px solid var(--border);
   color: var(--muted); font-size: 11px;
   white-space: nowrap; overflow: hidden;
@@ -321,6 +331,23 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .dot.ok { background: var(--green); animation: pulse 2.4s infinite; }
 .dot.bad { background: var(--red); }
+
+/* 同步指示（`#143`）：离线 / 有 N 项待同步。横幅窄，所以让它自己截断 + 换行放下重试按钮 */
+.sync-tag {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis;
+  padding: 1px 6px; border-radius: 6px; font-size: 10px;
+}
+.sync-tag.warn { background: rgba(255, 176, 32, 0.16); color: var(--yellow, #ffb020); }
+.sync-tag.bad { background: rgba(255, 84, 112, 0.16); color: var(--red); }
+.sync-retry {
+  flex-shrink: 0;
+  padding: 1px 7px; border-radius: 6px; cursor: pointer;
+  font-size: 10px; font-family: var(--font);
+  background: var(--bg-3); color: var(--text-1); border: 1px solid var(--border-strong);
+}
+.sync-retry:hover:not(:disabled) { background: var(--brand-soft); color: #fff; }
+.sync-retry:disabled { opacity: 0.6; cursor: default; }
 
 /* 切换条（OmniFlow 胶囊） */
 .nav-toggle-wrap { position: absolute; top: 50%; right: 2px; transform: translateY(-50%); z-index: 10; }
