@@ -16,6 +16,8 @@
 
 import { execFileSync } from 'node:child_process';
 import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, needsJavaBridgeL1 } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
+// #160：缺省同步 HTTP 改为 worker 版（不依赖子进程），curl 保留为兜底。见 net/sync-fetch-worker.ts
+import { defaultSyncFetch } from '../net/sync-fetch-worker';
 import { explainJsError } from './js-error';
 // opencc-js：简繁转换（pnpm hoist 到根 node_modules，运行时 require 即可——装不上时降级为原文）
 let OpenCC: any = null;
@@ -180,11 +182,16 @@ export function classifySyncFetchFailure(e: unknown): 'spawn' | 'exit' {
 let curlSpawnWarned = false;
 
 /**
- * 缺省同步传输：**curl 子进程**。
+ * 同步传输实现：**curl 子进程**。
  *
- * 为什么不是注入的 `HttpClient`：`java.ajax` 在源脚本里是**同步语义**
- * （`var s = java.ajax(u); JSON.parse(s)`），而 `HttpClient.request` 是 Promise。
- * 进程内没有「同步等待 Promise」的干净手段，故默认用 `execFileSync`。
+ * ⚠️ **自 `#160`（2026-09-29）起它不再是缺省** —— 缺省是 `defaultSyncFetch`（worker 版，
+ * 不依赖子进程，见 `net/sync-fetch-worker.ts`）；本函数保留两用：
+ *  1. `YUEDU_SYNC_FETCH=curl` 时的显式选择（回退/对照）；
+ *  2. 本机没有 `SharedArrayBuffer`/`Atomics.wait`/`worker_threads` 时的**自动兜底**。
+ *
+ * 为什么同步：`java.ajax` 在源脚本里是同步语义（`var s = java.ajax(u); JSON.parse(s)`），
+ * 而 `HttpClient.request` 是 Promise —— 进程内没有「同步等待 Promise」的干净手段。
+ * worker 版用的是 `Atomics.wait` + 共享内存（同一条约束下的另一条路）。
  *
  * 想换成别的 HTTP 栈（或测试打桩）→ 传 `JsEvalOptions.syncFetch`；
  * 需要走注入 HttpClient（代理/mock/统一超时）的脚本请走 worker 池
@@ -326,7 +333,7 @@ function syncHttp(
         `${reqBody !== undefined ? ` | body=${String(reqBody).slice(0, 60)}` : ''}`,
     );
   }
-  const res = (extra?.transport ?? curlSyncFetch)({
+  const res = (extra?.transport ?? defaultSyncFetch)({
     method,
     url: String(url),
     ...(reqBody !== undefined ? { body: reqBody } : {}),
@@ -1834,7 +1841,7 @@ function attachExtendedJavaApi(
     })) {
       if (v != null) plain[k] = String(v);
     }
-    const res = (sync?.transport ?? curlSyncFetch)({ method: 'HEAD', url: spec.url, headers: plain, timeoutMs });
+    const res = (sync?.transport ?? defaultSyncFetch)({ method: 'HEAD', url: spec.url, headers: plain, timeoutMs });
     sync?.onResponse?.(res, spec.url);
     const respHeaders = res.headers;
     const out = new String('') as string & Record<string, unknown>;

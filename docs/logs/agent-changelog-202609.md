@@ -6,6 +6,21 @@
 
 ---
 
+[2026-09-29 22:35] **`#160` L1 同步 HTTP 不再依赖外部 curl（worker + 共享内存）· 源编辑界面四条用户实测 · `#147` 定性完成 ⇒ 新增 `#161`**｜
+**代码**：新增 `packages/core/src/net/sync-fetch-worker.ts`（主线程 `Atomics.wait` + worker 内 `fetch` +
+**`SharedArrayBuffer`** 回传；curl 保留为 `YUEDU_SYNC_FETCH=curl` 的显式选择与本机不支持时的自动兜底）·
+`packages/core/src/selector/js.ts`（两处缺省传输 `?? curlSyncFetch` → `?? defaultSyncFetch`；
+`curlSyncFetch` 的文档改成「不再是缺省」）· `packages/core/src/selector/index.ts`（导出诊断用 API）·
+`apps/web/src/CodeField.vue`（新增 `autoH`；compactTheme 的 `&` 加 `height:100%`；导出 `--cf-bg`/`--cf-border`）·
+`apps/web/src/RuleFieldEditor.vue`（删逐字段提示、去 `resize` 把手、底色取变量）·
+`apps/web/src/WorkshopEditor.vue`（MacCMS 加 `group` 字段；提示语移到 tab 顶部并只留一条；不再传 `:rows`）｜
+**测试/探针**：`packages/core/src/__tests__/sync-fetch-worker.test.ts`（**10/10**；★ 被请求的服务跑在
+**另一个 worker** 里 —— 主线程被 `Atomics.wait` 阻塞时无法应答，第一版就栽在这）·
+`scripts/probe-workshop-editor-ui.mjs`（**17/17**）｜**提交**：见本轮｜
+**实测**：`起不了 curl` 警告 **0 次** / worker 失败 **0 次**；Linpx 详情四字段全部有值
+（`wordCount=43927` 与独立预言机**逐字一致**）；**新发现引擎侧缺陷 `#161`**（详情字段全对却被
+目录阶段的抛错整条吞掉）。
+
 [2026-09-29 22:40] **`#143` 阶段 1.5 断网可用（离线可见 + 自动重传）· `#158` 收尾（判定已端到端取证）· 用户实测 Add①②**｜
 **代码**：`apps/web/src/utils/server-sync.ts`（`reportServerReachable`/`isServerOffline`/`onSyncStateChange` +
 `registerSyncTarget`/`pendingTargets`/`resyncAll`；`markPending/clearPending` 现在会通知订阅者）·

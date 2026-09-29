@@ -57,6 +57,9 @@
 | `#153` | ✅ **已交付**（自检脚本 + 发版清单）⇒ §9 |
 | `#156` | ✅ **已交付**（RSS 如实标注）⇒ §9 |
 | Add①② | ✅ 用户实测两条（源管理分组筛选补「未分组」+计数；规则工坊「登录」按钮改开真登录界面）⇒ §9 |
+| `#160` | ✅ **已交付**（L1 同步 HTTP 改 worker 版，不再依赖子进程）⇒ §9 |
+| `#147` | ✅ **定性完成**（`#160` 之后我这边也能端到端复现）：**详情字段全对、失败只在目录，且是源脚本 TypeError** ⇒ 新增 `#161` |
+| 用户实测 4 条 | ✅ 源编辑界面（MacCMS 分组入口 / 提示语收敛 / 高度统一自动拉伸 / 编辑区同色）⇒ §9 |
 | `#156` | ✅ **已交付**（RSS 如实标注，不藏入口）⇒ §9 |
 
 ⇒ **用户指定的四项全部走完**。下面的「下一批候选」见 §8。
@@ -88,13 +91,14 @@
 
 | 编号 | 任务 | 状态 | 备注 |
 |---|---|---|---|
-| **`#147`** | `#112` **Linpx 详情（系列路径）** —— 定性完成，**本轮又拿到一条硬约束：我这边无法验证**。<br>① **源侧不兜底**：`getNovelRes(result)` 在 result 既非 JSON 又非 HTML 时 `res` 保持 `[]`，拿到 `{error:true}` 也只 `java.log`；随后 `oneShotHandler` 在 `resp.content.length` 抛 TypeError ⇒ 整个详情 `RULE_PARSE@parse`。<br>② **分派逻辑**（`ruleToc.chapterList` 末尾）：`resp.novels`→`seriesHandler`（用 `java.ajaxAll`）/ `resp.series`→`seriesContentHandler` / 否则 `oneShotHandler`。你实测的「单篇通、系列挂」正落在这三个分支上。<br>③ ★ **本环境无法验证**：详情链的关键脚本**留在 L1**（两类原因见 `#158`），而 L1 的 `java.ajax` 走 `execFileSync('curl')`、本机 Node 起不了任何子进程 ⇒ 实测 `ajax:L1 = 12`，连你那边「预言机可用」的 `29254016` 也 `RULE_PARSE`。 | 🟡 **待一次「能起子进程」环境的取证** | 取证步骤（**在你的 3000 上**，约 2 分钟）：关掉旧窗口 → 用 `set YUEDU_DEBUG_HYBRID=1` 与 `set YUEDU_DEBUG_DETAIL=1` 起 `start-server.bat` → 对 `29191625`（风花雪月）跑一次详情 → 把日志里 **`[hybrid]`** / **`[ajax`** / **`[detail] … cause`** 三段贴回来。<br>**判据**：出现 `[hybrid] worker` 且仍挂 ⇒ 引擎侧问题（才有得修）；**全是 `[hybrid] L1`** ⇒ 先做 `#160` |
+| **`#147`** | `#112` **Linpx 详情（系列路径）** —— ✅ **定性完成（2026-09-29；`#160` 之后我这边也能端到端复现了）**。<br>① **详情阶段完全正确**：`[detail] field:*` 逐字段留痕显示 tags / description / coverUrl / **wordCount=43927** 全部有值，其中 `wordCount` 与**独立预言机**抓到的 `content=43927字` **逐字一致**。<br>② **失败在目录阶段，而且是源脚本自己的 TypeError**：`ruleToc.chapterList` 的 `seriesHandler` / `seriesContentHandler` 在「系列内某篇的 `/cache` 不可用（站点回 `{"error":true}`）」时会直接崩 —— 实测两处：`while (resp.series.prev …)` 读到 `resp.series` 为 undefined（合并源第 634 行）、`novel.detail.title.trim()` 读到 `novel.detail` 为 undefined（第 621 行）。<br>③ **Legado 同规则同语义也会崩**（同一份 JS、同样的响应）⇒ 这一层**归源侧**（外因：站点对系列内部分篇目没有缓存）。<br>★ 但我方**确实有一个可改进项**，已单独立项 **`#161`**。 | ✅ 定性完成 |
 | **`#158`** | **`JAVA_BRIDGE_RE` 把 `Packages.java.lang.*` 也当成「必须 L1」** —— **✅ 收尾完成（2026-09-29）**。<br>判定已收窄为 `needsJavaBridgeL1()`（只放行**逐成员核对语义一致**的 `lang.Thread` / `lang.System`）+ 回归锁 7/7（含「硬桥仍留 L1」的反向断言）。<br>★ **端到端已证**：`YUEDU_DEBUG_HYBRID=1` 下 Linpx 出现 `[hybrid] worker dom=false http=true …`，`ajax:L1` 从 **8 → 1**（同时出现 `[ajax-in]`，即 worker 侧 RPC 真在跑）。<br>★ **剩下的 L1 是另外两个原因，与 `JAVA_BRIDGE_RE` 无关**：<br>　(a) **写实体的脚本**：`ruleBookInfo.init` 里有 `book.bookUrl = ` ⇒ 命中 `js.ts:2361` 的**刻意安全守卫**（worker 里写实体经 JSON 回流会丢写）⇒ **不是缺陷**；<br>　(b) `result` 绑定是**元素包装**（非 `String` 实例）⇒ `isCloneable` 判否 ⇒ 该脚本回 L1。<br>⇒ 结论：「让这 6 个源**彻底**不依赖 curl」**不能靠 `#158` 达成**，得走 `#160`。 | ✅ **已交付** |
 | **`#148`** | `#127` **explore `usedIndexes` 语义核实** —— 发现页可能选中**空 URL 的标题行**（禁漫天堂 `home` 实测 HTTP 200 但 items=0）。**先读上游 `usedIndexes` 语义再定，不要先改代码** | 待办 | 全仓无任何 `usedIndexes` 实现（已核实） |
+| **`#161`** | **`detail` 里 toc 阶段的失败要隔离（对齐 Legado 的两段式）** —— 现象：Linpx 的详情字段**全部解析成功**（`[detail] field:wordCount ⇒ 43927` 等逐条留痕为证），但目录规则一抛错 ⇒ **整条 `detail` 变成 `RULE_PARSE@parse`、`title`/`wordCount`/`coverUrl` 一个都不下发**。用户可见症状是「详情空 + 目录 0」，**完全看不出「字段其实已经取到了」**。<br>上游依据：Legado 的 `BookInfo.kt`（书籍信息）与 `BookChapterList.kt`（目录）是**两次独立调用**，目录失败只影响目录，不抹掉书籍信息。<br>做法：`engine.detail` 内部把 toc 段包起来 —— 失败时**保留已解析的书籍信息 + `chapters: []`**，并把原因写进 `warnings` / `detail.tocError`（**不静默**，铁律 4）；同时补回归锁与探针。 | 待办 | 证据：`tmp/e2e-160b.log`（`YUEDU_DEBUG_DETAIL=1` 下「字段有值 + error=RULE_PARSE」同时出现）+ 三本 id 对照（`tmp/e2e-160c-*.log`） |
 | **`#150`** | `#86` **目录 0 / 正文静默空 长尾归因** —— 用 `tmp/diag-sources.mjs` 把剩余失败归到**已有类别**，别新增类别名 | 待办 | 长期条目 |
 | **`#151`** | `#83` **站点挑战自动升级浏览器**（`var seqid=` 网关挑战：得间小说 / 包子漫画） | 待办 | 全仓无 challenge/网关注入实现（已核实） |
 | **`#152`** | `#140` **把「被截断」与「站点返回空」在用户可见层面分开** —— 机制早已落地（配置 + 截断 + `warnOnce('net-truncated')` + 契约 `truncated`），现在只有服务端 warn 日志 | 待办 · **低优先** | 别再当成「功能没做」 |
-| **`#160`** | **L1 的同步 HTTP 不再依赖外部 `curl` 子进程** —— 「环境决定能力」的**根治项**。<br>现状：L1 的 `java.ajax` 走 `execFileSync('curl', …)`，只要本机起不了子进程（沙箱 / 杀软 / 受限环境）就**恒返回空**，而症状伪装成「站点返回空 / RULE_PARSE」（`#159` 已让它喊出来，但没解决）。<br>两条路：**① 把脚本继续推离 L1**（(b) 那类「`result` 不可克隆」的判定值得重新评估）；**② 给 L1 换一个不依赖子进程的同步实现**（`worker_threads` + `SharedArrayBuffer`/`Atomics.wait`，worker 内 async fetch —— 与 `Thread.sleep` 同一套路）。<br>收益：不再让「这台机器能不能起 curl」决定源能不能用；也**顺带解掉 `#147` 的验证阻塞**。 | 待办 | ⚠️ 动作面大（L1 是所有脚本的最终兜底）⇒ 先量级、再窄改；建议先做 ① |
+| **`#160`** | **L1 的同步 HTTP 不再依赖外部 `curl` 子进程** —— ✅ **已交付（2026-09-29）**。`java.ajax` 的**缺省同步传输**改为 worker 版（`packages/core/src/net/sync-fetch-worker.ts`）：主线程 `Atomics.wait` 阻塞 → worker 内 `fetch` → 结果经 **`SharedArrayBuffer`** 回传。★ **不能用 `postMessage` 回传**（主线程阻塞期间收不到 message）—— 这是整个方案的关节点，已先用 20 行实验验证。<br>curl 版**一行未删**：仍是 `YUEDU_SYNC_FETCH=curl` 的显式选择、以及本机不支持 `worker_threads`/`SharedArrayBuffer` 时的**自动兜底**（回落时留痕一次）。<br>★ 顺带得到一个副产品：`fetch` 会**原样发出空值头**，不再需要 curl 那个 `-H 'Name;'` 的绕法（缺陷类AI）。 | ✅ 已交付 |
 
 ---
 
@@ -161,11 +165,11 @@
 
 | 顺位 | 编号 | 为什么排这个位置 |
 |---|---|---|
-| 1 | **`#160`** | **L1 的 `java.ajax` 不再依赖外部 curl** —— 它同时是 `#147` 的验证阻塞、也是「这台机器能不能起 curl 决定源能不能用」的根治项。建议**先做「推离 L1」那半**（窄、可验收），再评估换同步实现 |
-| 2 | **`#147` 取证** | 你在 3000 上跑一次（2 分钟）就能定性；**它其实与 `#160` 互为前后**：若日志显示关键脚本都在 L1，就得先 `#160` |
+| 1 | **`#161`** | **`detail` 里 toc 失败要隔离**（对齐 Legado 两段式）—— 它是本轮**唯一**新发现的引擎侧缺陷，改动集中、有现成证据，收益是「目录崩了也不该把已经取到的书名/封面/字数一起吞掉」 |
+| 2 | **`#147` 收尾** | `#160` 已解除它的验证阻塞；等 `#161` 做完，用同一套对照表复核（三本 id 的「字段对 + 目录空」是否变成「字段对 + 目录空但**有警告**」） |
 | 3 | **`#144`** | 「四项端点在前端功能落地时双写」（`#145`/`#146` 做完才有意义） |
 | 4 | **`#148`** | explore `usedIndexes` 语义核实（独立、纯读源码） |
-| 5 | **`#150`** | 目录 0 / 正文静默空的**长尾归因**（是长期条目，随时可做） |
+| 5 | **`#150`** | 目录 0 / 正文静默空的**长尾归因**（长期条目，随时可做） |
 
 > 中途插入的用户实测支线走 §5，完成后仍回到本顺序的当前位置。
 
@@ -177,6 +181,8 @@
 > 超过一屏即整段挪进 `logs/`。
 
 | 编号 | 结论 | 提交 |
+| **`#160`** | **L1 同步 HTTP 不再依赖子进程**（worker + `SharedArrayBuffer` + `Atomics.wait`；curl 保留为兜底与开关）—— 价值已实测：**此前本机（起不了子进程）Linpx 详情必挂，现在详情四字段全部有值**（`wordCount=43927` 与独立预言机逐字一致），日志里 `起不了 curl` 警告 **0 次**、worker 失败 **0 次**。回归锁 10/10（含「空值头必须原样发出」「超时后不串数据」「404 不是错误」「50KB 不错位」）| 见本轮提交 |
+| **UI 四条** | **源编辑界面**（用户实测）：① MacCMS 的「基本」页补 **分组 (group)** 入口（改完保存**真的落进源 JSON**）② 逐字段提示 8 条 → **只留 1 条并移到 tab 顶部** ③ 编辑框**初始高度统一 40px**、回车自动拉伸、**封顶 9 行（176px）** ④ 外框与编辑器**同色**（`rgb(30,41,59)`）。★ 真因两条都写进了注释：高度由 `rows` 决定所以高矮不一；`.cm-editor` 只有内容高所以露出外层底色。探针 17/17 | 见本轮提交 |
 |---|---|---|
 | **Add①** | **源管理：分组筛选补「未分组」+ 每项计数** —— 原来是个**原生 `<select>`**，内容只有「全部分组（N）+ 分组名」⇒ 与书院/影院/规则工坊「看起来不是一个东西」。换成**同一个组件** `SourceGroupFilter` + 同一份 `sourceGroupOptions`（store 侧删掉那份纯字符串清单 `groupOptions`，改 `srcGroupOptions`；`watch(srcKind)` 走 `hasSourceGroup`）。★ 探针必须跟着改：`probe-workshop-src-filter.mjs` 原按 `.toolbar select[0]` 取控件，改造后 toolbar 里第一个 `<select>` 变成「排序」⇒ **会静默测错对象**。现按 `.src-group-filter` 作用域限定并扩到 27 条断言（含「**下拉计数 == 选中后真能筛出的条数**」） | `e6001f4` |
 | **Add②** | **规则工坊：点「登录」没有任何界面打开** —— 旧实现自己在 `WorkshopEditor.vue` 里写了一套简易流程（GET `/login` → 是 `js` 就 POST，否则**只写一句提示**），与书院发现页的 `SourceLoginDialog` 是两套东西。⇒ 直接复用**同一个组件**，并删掉那段旧流程与桌面端 `window.yuedu.login` 桥（对话框走 `/api/sources/:id/login/window`：真 Chromium + 专属持久 profile + 可复用 + 可抓 Cookie，更好）。`loginable` 判据从 `!!loginUrl` 改为服务端下发的 **`loginKind`**。新探针 `probe-workshop-login.mjs` **18/18**（含「`loginKind=none` 不许有按钮」的反向锁；用 `YUEDU_CHROMIUM_PATH_FULL` 指到非浏览器文件，**确保探针不会在你桌面上弹真窗口**） | `e6001f4` |
@@ -190,6 +196,10 @@
 ---
 
 ## 附：本文件的变更记录
+- 2026-09-29（第四轮）：**`#160` 交付并归档**（L1 同步 HTTP 改 worker 版；实测「起不了 curl 警告 0 次、
+  worker 失败 0 次」，Linpx 详情四字段全部有值）· **`#147` 定性完成**（详情对、失败在目录且是源脚本
+  TypeError）⇒ 新增 **`#161`**（detail 里 toc 失败要隔离）· 用户实测 UI 四条交付并归档 ·
+  §8 下一批首选改为 `#161`。
 
 - 2026-09-29（第三轮）：**用户指定的四项走完** —— `#143` **交付并归档**；`#158` **收尾完成**
   （判定生效已端到端取证，剩下的 L1 归为**另外两个原因**，其一为刻意守卫）⇒ 派生 **`#160`**；
