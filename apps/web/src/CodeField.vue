@@ -19,7 +19,21 @@ import { tags as t } from '@lezer/highlight';
 import { oneDark } from '@codemirror/theme-one-dark';
 import beautify from 'js-beautify';
 
-const props = withDefaults(defineProps<{ modelValue: string; rows?: number; placeholder?: string; zoomable?: boolean; fillH?: boolean; zoomTitle?: string }>(), { zoomable: true, fillH: false });
+const props = withDefaults(defineProps<{
+  modelValue: string;
+  rows?: number;
+  placeholder?: string;
+  zoomable?: boolean;
+  fillH?: boolean;
+  zoomTitle?: string;
+  /**
+   * **高度随内容自适应**（2026-09-29 用户实测 ②-b）：初始 = 2 行、回车换行向下拉伸、**最多 9 行**（超出转内滚动）。
+   *
+   * 为什么不用 `rows` 定高：规则字段的 `rows` 各不相同（2/3/4/5/6）⇒ 一屏里编辑框**高矮不一**，
+   * 用户明确要求「初始高度应相同」。`rows` 只在**非** `autoH`（如 JSON 源码区）时才有意义。
+   */
+  autoH?: boolean;
+}>(), { zoomable: true, fillH: false, autoH: false });
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>();
 
 const host = ref<HTMLElement | null>(null);
@@ -110,11 +124,27 @@ function makeExtensions() {
     }),
   ];
 }
+/**
+ * 紧凑编辑器（非放大态）的**配色常量 —— 唯一出处**。
+ *
+ * 2026-09-29 用户实测 ②-c：「编辑区域颜色不一致」，指出同一个框里**上下两块底色不同**。
+ * 真因：`.cf-compact` 的高度由外层容器给（`fill-h` ⇒ 100%），而 CodeMirror 的 `.cm-editor`
+ * 只有**内容高**（约 2 行）⇒ 下面空出来的那一块露出的是**外层 `.rfe-box` 的底色**（`--bg-0`），
+ * 与编辑器底色 `#1e293b` 不同。
+ * ⇒ 两处一起修：① 让 `.cm-editor` 填满容器（见下面 `'&': { height: '100%' }`）
+ *   ② 把这两个颜色**导出成 CSS 变量**（`--cf-bg` / `--cf-border`）供外层容器复用 ——
+ *   这样即便仍有 1~2px 空隙也不会看出色差，而且**颜色只在这一处定义**。
+ */
+const COMPACT_BG = '#1e293b';
+const COMPACT_BORDER = '#334155';
+
 const compactTheme = EditorView.theme({
-  '&': { background: '#1e293b', color: '#e2e8f0', borderRadius: '6px', border: '1px solid #334155' },
-  '.cm-gutters': { background: '#1e293b', color: '#475569', border: 'none' },
+  // `height: 100%` 是 ②-c 的正面修法：容器给多高，编辑器就占多高（不再只占内容高）
+  '&': { background: COMPACT_BG, color: '#e2e8f0', borderRadius: '6px', border: `1px solid ${COMPACT_BORDER}`, height: '100%' },
+  '.cm-gutters': { background: COMPACT_BG, color: '#475569', border: 'none' },
   '.cm-activeLine': { background: '#26334d' },
-  '.cm-scroller': { fontFamily: 'ui-monospace, monospace', minHeight: '2.6em' },
+  // minHeight 2.8em = 2 行（CM 的行高是 1.4em）⇒ 空字段也占 2 行，与「初始高度相同」一致
+  '.cm-scroller': { fontFamily: 'ui-monospace, monospace', minHeight: '2.8em' },
 });
 
 onMounted(() => {
@@ -186,13 +216,33 @@ onBeforeUnmount(() => {
 defineExpose({ openZoom });
 
 const compactHeight = computed(() =>
-  props.fillH ? '100%' : Math.min((props.rows ?? 3) * 20 + 8, 220) + 'px',
+  props.autoH ? 'auto' : props.fillH ? '100%' : Math.min((props.rows ?? 3) * 20 + 8, 220) + 'px',
 );
+
+/**
+ * `autoH` 时的**上限**：9 行（`#143` 同日用户实测 ②-b「最多高度扩充到可显示 9 行文本」）。
+ * 用 `fontSize` 现算而不是写死 px —— 字号是用户在放大编辑器里可调的，写死会在换字号后错位。
+ */
+const MAX_LINES = 9;
+const autoMaxHeight = computed(() => `${Math.round(fontSize.value * 1.4 * MAX_LINES + 10)}px`);
+/** 传给外层容器（`RuleFieldEditor` 的 `.rfe-box`）的变量：底色 / 边框与编辑器保持一致 */
+const wrapVars = computed(() => ({
+  '--cf-bg': COMPACT_BG,
+  '--cf-border': COMPACT_BORDER,
+}));
 </script>
 
 <template>
-  <div class="cf-wrap" :style="props.fillH ? { height: '100%' } : undefined" @dblclick="props.zoomable && openZoom()">
-    <div ref="host" class="cf-compact" :style="{ height: compactHeight }"></div>
+  <div
+    class="cf-wrap"
+    :style="[{ ...wrapVars }, props.fillH ? { height: '100%' } : {}]"
+    @dblclick="props.zoomable && openZoom()"
+  >
+    <div
+      ref="host"
+      class="cf-compact"
+      :style="props.autoH ? { maxHeight: autoMaxHeight } : { height: compactHeight }"
+    ></div>
     <div class="cf-tip">双击放大编辑（Esc 关闭 / Ctrl+F 搜索）</div>
 
     <div v-if="zoomed" class="cf-mask" @click.self="closeZoom">

@@ -62,7 +62,17 @@ function field(path: string) {
 }
 
 // ---- Tab / 字段定义（字段集对照 Legado BookSource.kt / SearchRule / ExploreRule / BookInfoRule / TocRule / ContentRule 逐条提取） ----
-interface FieldDef { path: string; label: string; rows?: number; long?: boolean }
+interface FieldDef {
+  path: string;
+  label: string;
+  /**
+   * ⚠️ `rows` / `long` **当前不再用于高度**（2026-09-29 用户实测 ②-b：各字段高度必须一致，
+   * 统一为「初始 2 行 / 最多 9 行」，见 `RuleFieldEditor` 与 `CodeField.autoH`）。
+   * 保留它们只是「这个字段通常比较长」的备注 —— **不要再拿它去设高度**。
+   */
+  rows?: number;
+  long?: boolean;
+}
 interface TabDef { id: string; name: string; fields: FieldDef[]; note?: string }
 
 const LEGADO_TABS: TabDef[] = [
@@ -162,6 +172,15 @@ const MACCMS_TABS: TabDef[] = [
     { path: 'apiUrl', label: '接口地址 (apiUrl)' },
     { path: 'format', label: '接口类型 (format)：json / xml，留空自动推断' },
     { path: 'name', label: '名称 (name)' },
+    /**
+     * MacCMS 的**分组**字段名是 `group`（不是 legado 的 `bookSourceGroup`）。
+     * 依据：`apps/server/src/index.ts` 的 `publicSource()` 取 `str('bookSourceGroup') ?? str('group')`
+     * —— 源列表的「分组」列与分组筛选读的就是它；引擎不消费这个字段（纯元数据）。
+     *
+     * 2026-09-29 用户实测 ①：此前 MacCMS 源**只能在导入时指定分组、或手改 JSON 源码**
+     * ⇒ 补上这个入口。
+     */
+    { path: 'group', label: '分组 (group)' },
   ]},
   { id: 'adv', name: '进阶', fields: [
     { path: 'acClass', label: '分类接口 (acClass)' },
@@ -451,6 +470,14 @@ defineExpose({ syncJsonToRaw });
 
     <!-- 编辑区 -->
     <div class="we-body">
+      <!--
+        提示语**整页只留这一条**，放在 tab 内容最上方（2026-09-29 用户实测 ②-a）：
+        此前每个字段下面都挂一条（`RuleFieldEditor` 的 `.rfe-tip`），一屏里重复七八遍；
+        末尾还另有一条几乎同义的。现在合成一条、挪到顶。
+      -->
+      <div class="we-hint we-hint-top">
+        所有字段均支持 JS 规则；双击编辑区进入增强编辑（语法高亮 / 补全 / 字号 / 快捷符号 / 格式化）。
+      </div>
       <template v-if="tab === 'json'">
         <CodeField v-model="jsonText" :rows="26" />
         <div v-if="jsonError" class="err-text" style="margin-top: 6px">{{ jsonError }}</div>
@@ -459,13 +486,9 @@ defineExpose({ syncJsonToRaw });
         <div v-if="curTab.note" class="card empty">{{ curTab.note }}</div>
         <div v-for="f in curTab.fields" :key="f.path" class="we-field">
           <label>{{ f.label }}</label>
-          <RuleFieldEditor
-            v-model="field(f.path).value"
-            :rows="f.rows ?? (f.long ? 5 : 2)"
-            :label="f.label"
-          />
+          <!-- ⚠️ 不再传 `:rows`：高度已统一为「初始 2 行 / 最多 9 行」（见 FieldDef 的注释） -->
+          <RuleFieldEditor v-model="field(f.path).value" :label="f.label" />
         </div>
-        <div class="we-hint">所有字段均支持 JS 规则；双击编辑区进入增强编辑（语法高亮 / 补全 / 字号 / 快捷符号 / 格式化）。</div>
       </template>
     </div>
 
@@ -518,6 +541,16 @@ defineExpose({ syncJsonToRaw });
 .we-field { margin-bottom: 10px; }
 .we-field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
 .we-hint { font-size: 12px; color: var(--faint); margin-top: 4px; }
+/* 顶部那条唯一提示（②-a）：贴住内容顶、与下面第一个字段拉开一点距离，别和 label 粘在一起 */
+.we-hint-top {
+  margin: 0 0 12px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
 .we-actions {
   display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
   padding: 10px 14px; border-top: 1px solid var(--border);
