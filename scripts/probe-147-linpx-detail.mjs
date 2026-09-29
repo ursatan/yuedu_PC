@@ -15,16 +15,19 @@
  * 若「预言机可用 ⇒ 引擎通」且「预言机 error ⇒ 引擎挂」，则是**站点侧数据不可用**（源侧健壮性不足）；
  * 若「预言机可用但引擎仍挂」，那才是**我方缺陷**。
  *
- * 用法：BASE=http://127.0.0.1:3407 N=8 node scripts/probe-147-linpx-detail.mjs
+ * 用法（**默认打你日常那个实例 http://127.0.0.1:3000**，直接回车跑）：
+ *     node scripts/probe-147-linpx-detail.mjs
+ * 我自测时用 `BASE=http://127.0.0.1:3407 …` 指到临时实例（不占你的 3000）。
  *
  * ⚠️ 前置：必须用 `YUEDU_KV_FILE=<kv.json 副本>` 做种 —— Linpx 的 `util` 是**持久源变量**，
  *    全新临时数据目录没有它 ⇒ 连搜索都会 RULE_PARSE（踩过一次）。
+ *    **跑你日常的 3000 时不用管这条**（那份数据目录里本来就有 `util`）。
  *
  * 同批另有两个一次性诊断脚本（留在 `tmp/`，未入库）：
  * `probe-147b-oracle.mjs`（同一 id 换 UA / 加头 / 网页版对照）·
  * `probe-147c-single.mjs`（从**能用的端点**取新鲜 id，再测单篇端点）。
  */
-const BASE = (process.env.BASE ?? 'http://127.0.0.1:3407').replace(/\/$/, '');
+const BASE = (process.env.BASE ?? 'http://127.0.0.1:3000').replace(/\/$/, '');
 const KW = process.env.KW ?? '剑';
 const N = Number(process.env.N ?? 8);
 
