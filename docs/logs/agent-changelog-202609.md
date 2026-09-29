@@ -6,6 +6,22 @@
 
 ---
 
+[2026-09-29 22:40] **`#143` 阶段 1.5 断网可用（离线可见 + 自动重传）· `#158` 收尾（判定已端到端取证）· 用户实测 Add①②**｜
+**代码**：`apps/web/src/utils/server-sync.ts`（`reportServerReachable`/`isServerOffline`/`onSyncStateChange` +
+`registerSyncTarget`/`pendingTargets`/`resyncAll`；`markPending/clearPending` 现在会通知订阅者）·
+新增 `apps/web/src/stores/sync.ts`（15s 心跳 + `visibilitychange`/`focus` 立刻探 + 手动 `retry`）·
+`apps/web/src/stores/reader.ts`（groups/shelf/bookmarks 各登记一个重传句柄）·
+`apps/web/src/main.ts`（`sync.start()` 在 mount 前）·
+`apps/web/src/layouts/MainLayout.vue`（底部指示器 + 重试按钮；**删掉它自己那套 `ping`**，同一语义只留一份）·
+`apps/web/src/stores/sources.ts`（`groupOptions` → `srcGroupOptions`，`watch(srcKind)` 走 `hasSourceGroup`）·
+`apps/web/src/views/SourceManagerView.vue`（`<select>` → 共用 `SourceGroupFilter`）·
+`apps/web/src/WorkshopEditor.vue`（登录按钮改开 `SourceLoginDialog`，删掉旧流程与桌面桥）｜
+**测试/探针**：`apps/web/tests/sync-state.test.ts`（5/5）· `scripts/probe-offline-resync.mjs`（**16/16**）·
+`scripts/probe-workshop-login.mjs`（**18/18**）· `scripts/probe-workshop-src-filter.mjs`（**20 → 27**）｜
+**提交**：`e6001f4`（Add①②）· `d1fe2c3`（`#143`）｜
+**结论**：`#143` 交付；`#158` 收尾完成（`ajax:L1` **8 → 1**，剩下的 L1 归为「写实体的刻意守卫」与
+「`result` 不可克隆」两个**别的原因**）⇒ 新挂 **`#160`**；`#147` 记「**我这边无法验证**，待一次取证」。
+
 [2026-09-29 21:05] **`#149` 修（URL 形状 + `<js>`/`@js:` 走规则链）· `#153` 发布前清源自检 · `#156` RSS 如实标注 · `#158` 部分交付 · `#147` 按用户实测改判**｜
 **代码**：`packages/engine-legado/src/engine.ts`（`tocUrlNeedsRuleChain` 纳入 `@js:`/`<js>`）·
 `packages/engine-legado/src/__tests__/tocurl-rule-chain.test.ts`（**skip 1 → 0**，新增 2 条正向锁）·

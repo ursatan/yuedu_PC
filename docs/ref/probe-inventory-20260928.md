@@ -20,6 +20,18 @@
 `probe-bq-ab.mjs`（同一本书在两实例上端到端 A/B，`DUMP=1` 打印全部响应键）·
 扫描：`scan-attr-quote.mjs`（未加引号值规模）· `scan-js-select-attr.mjs`（JS 规则 `.select('[…]')` 规模）·
 `scan-jsoup-attr-ops.mjs`（`~=`/`!=` 规模与形态）· `scan-bq-targets.mjs`（挑 `~=` 落在**对外可见字段**上的源）
+
+**Web 端交互类（2026-09-29）**：`scripts/probe-workshop-src-filter.mjs`（**源筛选**：规则工坊筛选框/分组
+**跨视图保持**用 `location.hash` 同文档跳转 + 防空转断言；源管理「切分类后分组清单跟着换」的期望值由探针
+自己 `fetch('/api/sources?kind=…')` 独立算出。★ 源管理改用共用组件后**选择器必须跟着改**——
+原 `.toolbar select[0]` 已变成「排序」下拉，会**静默测错对象**；现按 `.src-group-filter` 作用域限定）·
+`scripts/probe-workshop-login.mjs`（**规则工坊的登录按钮**：点「登录」必须真的打开 `.lg-panel`；
+`loginKind=none` 的源不许有按钮。**刻意不会弹真窗口**：服务端 `YUEDU_CHROMIUM_PATH_FULL` 指到
+非浏览器文件 ⇒ `spawnBrowser` 必然失败，断言的是「确实去拉了窗口」）·
+`scripts/probe-offline-resync.mjs`（**断网可用 / `#143`**：用 CDP `Network.setBlockedURLs(['*api/user*'])`
+模拟「服务端不可达」而**不杀进程**；断言链 ① 正常无指示器 ② 挡住后写入 ⇒ 「离线 · 待同步 N 项」+
+本地 `pendingSync` + 服务端仍是旧值 ③ 恢复网络 ⇒ **不刷新页面**指示器自己消失 ④ ★ 服务端**真的收到**
+那次改动（**防空转**：否则把重传删掉、只清标记也能过））
 · **已提升为受控脚本（`scripts/`，受 git 跟踪，可长期复用）**：`scripts/scan-jsoup-attr-sel.mjs`
   —— 选择器语料扫描，**先 `JSON.parse` 再在字符串叶子节点匹配**（避开 raw grep 假阳性）；
   出 `=`/`~=`/`$=`/`*=`/`^=`/`!=` 分类计数 + 类BP/类BQ/类BR 候选，`--op=` 单算符、`--upper` 只看大小写候选。
