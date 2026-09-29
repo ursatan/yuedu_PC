@@ -549,6 +549,17 @@ watch(
     <div class="card left-panel">
       <div class="lp-title">{{ pageTitle }}</div>
 
+      <!--
+        `#156`：RSS **没有引擎**（`engine-rss` 在路线图 Phase 5），但路由与导航入口都在册
+        ⇒ 用户点进来只看到空列表，会以为「源加载失败」。这里**如实说明**，而不是把入口藏起来
+        （藏起来会让人找不到「RSS 到哪去了」，且 Phase 5 做完还得再放回来）。
+      -->
+      <div v-if="kind === 'rss'" class="rss-note">
+        <b>ⓘ RSS 引擎尚未实现</b>
+        <span>路线图排在 <b>Phase 5</b> ⇒ 这里<b>没有源是预期的</b>，不是加载失败或没导入成功。
+          书院 / 影院 / 书架不受影响。</span>
+      </div>
+
       <!-- 源分组筛选（原「▣书源 433」单标签 → 下拉式分组筛选；组件与规则工坊共用） -->
       <SourceGroupFilter
         v-model="srcGroup"
@@ -764,6 +775,14 @@ watch(
 /* 左栏 */
 .left-panel { padding: 14px 12px; max-height: calc(100vh - 110px); display: flex; flex-direction: column; }
 .lp-title { font-size: 14px; font-weight: 700; padding: 0 4px; margin-bottom: 10px; }
+/* `#156`：RSS 没有引擎时的如实说明（见模板里的 .rss-note 注释） */
+.rss-note {
+  display: flex; flex-direction: column; gap: 4px;
+  margin: 0 2px 10px; padding: 8px 10px; border-radius: 9px;
+  font-size: 12px; line-height: 1.55; color: var(--text-2);
+  background: var(--bg-3); border: 1px solid var(--border-strong);
+}
+.rss-note b { color: var(--orange); font-weight: 700; }
 /* 源分组下拉的样式已随组件走（`components/SourceGroupFilter.vue`）—— 三处共用一份 */
 .src-filter { width: 100%; margin-bottom: 8px; }
 .cat-sync {

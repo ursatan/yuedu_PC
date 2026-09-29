@@ -15,7 +15,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, JAVA_BRIDGE_RE } from './java-bridge'; // #77 Java 类桥
+import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, needsJavaBridgeL1 } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
 import { explainJsError } from './js-error';
 // opencc-js：简繁转换（pnpm hoist 到根 node_modules，运行时 require 即可——装不上时降级为原文）
 let OpenCC: any = null;
@@ -2313,7 +2313,7 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     // Java 类桥（JavaImporter / Packages.）：**lib + code 一起判** —— 四合一/聚合类源把
     // `JavaImporter`、`Packages.javax.crypto.*` 写在 jsLib，规则代码里只有 `qmXxx.call(this,…)`
     // （语料 11 源桥在 jsLib、7 源代码里零字面量）。只看 code 会判漏 → 落 worker → 类桩缺失 → 静默失败。
-    if (JAVA_BRIDGE_RE.test(lib + code)) return l1(code, bindings);
+    if (needsJavaBridgeL1(lib + code)) return l1(code, bindings);
     // 引用 `document`（宿主 DOM）—— 见 HOST_DOCUMENT_RE 注释
     if (HOST_DOCUMENT_RE.test(lib + code)) return l1(code, bindings);
     const hostDomBound = (['$', 'result', 'src'] as const).some((k) => {

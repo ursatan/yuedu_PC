@@ -64,3 +64,12 @@ YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs
 
 > 注：源本身**不是**本项目的著作权客体（是从公开站点采集/网友分享的规则数据）。
 > 不在发布版里带源，既是为了减小体积与法律风险，也是为了**不替用户决定他用哪些源**。
+
+**发版前必须自检**（`#153`）：产物目录用发布模式生成后跑
+
+```bash
+pnpm check:release          # = node scripts/check-release-clean.mjs
+```
+
+必须 **exit 0**。该检查第一次运行就抓到过 `apps/desktop/release/win-unpacked/resources/book-482`
+里有 **477 个源** —— 一个**已经打出来的包带着源**。完整发版清单见 `docs/live/dev-plan.md` §7。

@@ -10,7 +10,8 @@
   },
   "scripts": {
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test"
+    "test": "pnpm -r test",
+    "check:release": "node scripts/check-release-clean.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

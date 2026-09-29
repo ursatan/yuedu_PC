@@ -68,7 +68,8 @@ const groups: Array<{ title: string; items: NavItem[] }> = [
     items: [
       { path: '/discovery/books', label: '书院 · 书源', shortLabel: '书院', icon: '❖' },
       { path: '/discovery/video', label: '影院 · 影视源', shortLabel: '影院', icon: '▣' },
-      { path: '/discovery/rss', label: 'RSS 订阅', shortLabel: 'RSS', icon: '≋', badge: 'Beta' },
+      // `#156`：RSS 没有引擎（Phase 5）⇒ 徽标别写「Beta」（那像是在测的新功能），直接写明「未实现」
+      { path: '/discovery/rss', label: 'RSS 订阅（引擎未实现）', shortLabel: 'RSS', icon: '≋', badge: '未实现' },
     ],
   },
   {

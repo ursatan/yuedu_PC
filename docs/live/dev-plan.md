@@ -140,3 +140,17 @@
 > 跑通率是当前**唯一**的进度指标。任何时候不要凭「感觉兼容了」推进。
 > 旧版计划的完整条目（含 §5 契约细节、§5.13 编辑界面映射 86 框 vs 117 字段、AppleCMS 兼容性清单）见
 > `../archive/01-开发计划-snapshot-20260928.md`。
+
+### ★ 发版检查清单（`#153` 落地；**打正式包前逐条过**）
+
+| # | 检查 | 命令 / 判据 |
+|---|---|---|
+| 1 | 产物目录用**发布模式**生成 | `YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs`（不拷源 + 清掉上次开发构建残留） |
+| 2 | **产物里没有任何源**（硬证据） | `pnpm check:release`（或 `node scripts/check-release-clean.mjs [目录…]`）⇒ 必须 **exit 0** |
+| 3 | 类型与测试 | `pnpm -r typecheck` 全绿；`pnpm -r test` 除**已知 9 条环境失败**（禁 spawn curl）外全通过 |
+| 4 | 后端产物是最新 | 改过 `packages/*` ⇒ 先 `sh apps/desktop/build-server.sh` |
+| 5 | 只绑本机、CORS 白名单 | `apps/server/src/index.ts` 的 `app.listen({ host: '127.0.0.1' })` 与 `cors.ts` 的白名单未被放宽 |
+
+> ⚠️ 第 2 条**不是形式主义**：该脚本第一次运行就抓到
+> `apps/desktop/release/win-unpacked/resources/book-482` 里有 **477 个源**
+> ——一个**已经打出来的包带着源**。判据细节（为什么不能全文 grep `bookSourceName`）见脚本头部注释。

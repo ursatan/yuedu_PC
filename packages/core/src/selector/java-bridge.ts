@@ -622,11 +622,14 @@ export function makeJavaImporterCtor(): unknown {
  *    `JavaImporter`/`Packages.javax.crypto.*` 全写在 **jsLib** 里，规则代码只有一句
  *    `qmReadContent.call(this, result, baseUrl)`（语料实测：11 源桥在 jsLib、其中 7 源
  *    规则代码里一个字都看不到）。只看 `code` → 判不中 → 落 worker → 类桩缺失 → 静默失败。
- * ② 为什么不是「有 Packages. 就回 L1」的窄化版：worker 桩确实有 ArrayList/HashMap/Arrays，
- *    但语料里同批源还混用 `java.lang.Thread.sleep` / `cn.hutool.core.codec.Base64` /
- *    `io.legado.app.help.http.StrResponse` 等 worker 桩**没有**的名字（17 源）。
- *    worker 补全这些类之前，窄化会把它们从「可用」变成「静默返回 ''」—— 故保持宽判定。
- * ③ 代价：L1 的 `java.ajax` 走 `execFileSync` curl（阻塞事件循环），
+ * ② 为什么**不能**简单窄化成「有 `Packages.` 就回 L1、否则 worker」：语料里同批源混用
+ *    `cn.hutool.core.codec.Base64` / `io.legado.app.help.http.StrResponse` 等 worker 桩**没有**的名字，
+ *    窄化会把它们从「可用」变成「静默返回 ''」。⇒ 见下方 `needsJavaBridgeL1()`：
+ *    **只放行「worker 与 L1 逐项比对过、成员语义完全一致」的那几个命名空间**，其余一律留 L1。
+ *    ⚠️ 本注释 2026-09-29（`#158`）修订过一次：原文写着「`java.lang.Thread.sleep` 是 worker 桩没有的名字」，
+ *    但 worker 侧**后来补上了** `lang.Thread`（`worker-pool.ts:916`，为 ⚡📂️独阅读网 补的）——
+ *    **那个前提已经过期**，于是 Linpx 等 6 个源被一条不再成立的理由长期锁在 L1 上。
+ * ③ 代价（保留）：L1 的 `java.ajax` 走 `execFileSync` curl，会阻塞事件循环；
  *    jsLib 内同时有 `java.ajax` 的源（实测 3 个：微信读书二合一 / 大灰狼聚合 / 木里聚合）
  *    会因此变慢 —— 但它们在 worker 里本来就是**失败**的，先要正确性。
  *    彻底解法见挂账「worker 侧 Java 桥补全」。
@@ -635,5 +638,55 @@ export function makeJavaImporterCtor(): unknown {
  *    故把这三个裸类名也纳入判定：否则脚本若写成 `BitmapFactory.decodeByteArray(...)`
  *    （不带 `Packages.`/`JavaImporter` 前缀）会落 worker → 类桩缺失 → **静默回原图**。
  *    影响面极小：语料里只有 🎨🔞禁漫天堂 1 个源用这几个名字。
+ *
+ * ⚠️ **路由判定请用 `needsJavaBridgeL1()`**；本正则保留只作「硬桥/宽口径」的显式名单，
+ *    直接拿它做判定会把 `Packages.java.lang.Thread` 也锁进 L1（即 `#158` 修掉的那个问题）。
  */
 export const JAVA_BRIDGE_RE = /\bJavaImporter\b|\bPackages\s*\.|\bBitmapFactory\b|\bCanvas\b|\bBitmap\b/;
+
+/**
+ * worker 侧**已实现、且与 L1 的成员语义逐项一致**的 `Packages.*` 命名空间（`#158`，2026-09-29）。
+ *
+ * ## 白名单为什么这么窄
+ * worker 的 `javaNs` 是**手写桩**，L1 的是**另一份手写实现** —— 两边会漂移。判据是
+ * 「**worker 覆盖 L1 的全部成员且语义相同**」，缺一个成员就会从「L1 能跑」变成
+ * worker 里的 `undefined is not a function`（更糟的是未知成员会落到 `nest()` 的空串工厂 ⇒ **静默**）。
+ * 逐项比对结果（L1 = `java-bridge.ts:500-537`，worker = `worker-pool.ts:880-925`）：
+ *
+ * | 命名空间 | 结论 |
+ * |---|---|
+ * | `lang.Thread`  | ✅ worker 是 L1 的**超集**（`sleep` 同语义：worker 内真睡、上限 3s + `currentThread`） |
+ * | `lang.System`  | ✅ 四个成员（`currentTimeMillis`/`nanoTime`/`lineSeparator`/`getProperty`）**完全一致** |
+ * | `lang.Integer` | ❌ worker 缺 `valueOf` |
+ * | `lang.String`  | ❌ 语义不同：L1 的 `makeJString()` 有 `getBytes/length/charAt`…；worker 那个只当 base64 解码用 |
+ * | `util.Arrays`  | ❌ worker 缺 `copyOfRange`/`copyOf` |
+ * | `util.Base64`  | ❌ worker 缺 `getUrlEncoder`/`getUrlDecoder` |
+ * | `util.UUID`    | ❌ 返回类型不同（L1 给 `{toString()}`，worker 给字符串） |
+ * | `util.ArrayList` / `HashMap` / `List` / `Map` | ❌ 成员集未逐项对齐（L1 是完整类） |
+ *
+ * ## 量级（`data/sources/book-482`，485 源，2026-09-29 实测）
+ * 硬桥（`JavaImporter`/`Bitmap`/`Canvas`）必须 L1 的 **11 源**；
+ * 仅因 `Packages.` 被推回 L1 的 **21 源**；其中**本白名单可放行 6 源**：
+ * ⚡📂️独阅读网 · 🔞兽人小说站 · 🔞 Linpx · 🏷晋江文学 · ⚡📂清风小说网 · 📂书文小说。
+ * （另 2 源 🏷书旗小说 / 📚海棠搜书 只有**宽**白名单才放行，成员集不一致 ⇒ **刻意不放**。）
+ *
+ * ## 收益
+ * ① 这些源的 `java.ajax` 改走 **worker 的 RPC**（宿主异步 fetch）⇒ **不再依赖本机能否 spawn curl**
+ *    （见 `#159`：本机 `execFileSync('curl')` 恒 `EBUSY` 时，L1 的 `java.ajax` 全空）。
+ * ② 不再阻塞宿主事件循环（Phase 0.1 的性能坑）。
+ */
+const WORKER_EQUIVALENT_NS_RE = /Packages\s*\.\s*java\s*\.\s*lang\s*\.\s*(?:Thread|System)\b/g;
+
+/**
+ * 该脚本（`lib + code`）是否**必须**留在 L1（进程内）求值。
+ *
+ * 与旧的 `JAVA_BRIDGE_RE.test()` 相比：只把「worker 已实现且语义一致」的 `Packages.java.lang.{Thread,System}`
+ * 从判定里排除，其余一切照旧。
+ *
+ * ⚠️ 替换成 `'__worker_ok__'`（**不带 `Packages.`**）—— 若替换成含 `Packages.` 的字样，
+ * 后面的检查会立刻又命中自己（这个坑很隐蔽）。
+ */
+export function needsJavaBridgeL1(libPlusCode: string): boolean {
+  if (/\bJavaImporter\b|\bBitmapFactory\b|\bCanvas\b|\bBitmap\b/.test(libPlusCode)) return true;
+  return /\bPackages\s*\./.test(libPlusCode.replace(WORKER_EQUIVALENT_NS_RE, '__worker_ok__'));
+}

@@ -2761,9 +2761,22 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       //    而 `AnalyzeRule.kt:699-730` 用 `evalPattern` 把规则串里**任意位置**的占位符都切成 token 求值。
       //    ⚠️ 刻意**不含 `{{` 起头**的规则：那类交给 `interpUrl` 更稳妥（它的 bindings 更全）；
       //    且**纯 URL 走 `getString` 会返回空串**（已锁进 `tocurl-rule-chain.test.ts`）——这是守卫存在的理由。
-      //    ⚠️ 刻意**不含 `<js>` / `@js:`**：实测这一形态走规则链会返回**空串**（连目录页都不请求），
-      //    比现状更糟 ⇒ 不在本轮范围内（账挂在 `project-status.md` 的类BS 条目下）。
-      const tocUrlNeedsRuleChain = /^(https?:\/\/|\/)/.test(tocUrlRule) && /@get:\{|@put:\{/.test(tocUrlRule);
+      //
+      // ★★ **`#149`（2026-09-29 修）**：把 **`@js:` / `<js>`** 也纳入 —— URL 形状的 tocUrl 里带
+      //    JS 片段的形态**确实存在**，且过去被这道守卫原样下发（`<js>…` 被当成 URL 的一部分）。
+      //    ⚠️ 原先排除它的理由是「实测走规则链会返回**空串**」——**那个实测是拿 `<js>""</js>`
+      //    这种人造样例做的**（JS 返回空串 ⇒ 空 URL，属**正确**行为），并不能推广到真实形态。
+      //    2026-09-29 用语料里三条**真实规则**复测（`tmp/probe-149-tocurl-js.mts`）：
+      //      · ⚡📂魔丸小说 `/api/book/chapters?source={{$.data.source}}…\n<js>…base64Encode(result)…</js>`
+      //        ⇒ 解出 `data:;base64,…`（base64 内是**已把 `{{}}` 替换好的**原始 URL）✅
+      //      · 🎨拷贝漫画 `https://api.mangacopy.com/api/v3/comic/{{$..path_word}}\n<js>…</js>`
+      //        ⇒ 解出 `…/comic/abc-def/group/default/chapters?limit=100&offset=0` ✅
+      //      · ⚡📂若夏 `//*[@property='og:novel:read_url']/@content@js:result.replace('/book/','/chapter/')`
+      //        ⇒ 解出 `/chapter/7788/` ✅（这条原本也被误判成「纯 URL」）
+      //    语料合计 **3 源**（`tmp/scan-149-candidates.mjs` 按此形态筛）。
+      //    对照仍成立：纯 URL（无这些标记）走 `getString` 依旧是空串 ⇒ **不进本分支**。
+      const tocUrlNeedsRuleChain =
+        /^(https?:\/\/|\/)/.test(tocUrlRule) && /@get:\{|@put:\{|@js:|<js>/i.test(tocUrlRule);
       const tocUrlIsRuleText =
         tocUrlRule.includes('##') ||
         tocUrlNeedsRuleChain ||

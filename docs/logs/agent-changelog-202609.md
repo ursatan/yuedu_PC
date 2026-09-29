@@ -6,6 +6,29 @@
 
 ---
 
+[2026-09-29 21:05] **`#149` 修（URL 形状 + `<js>`/`@js:` 走规则链）· `#153` 发布前清源自检 · `#156` RSS 如实标注 · `#158` 部分交付 · `#147` 按用户实测改判**｜
+**代码**：`packages/engine-legado/src/engine.ts`（`tocUrlNeedsRuleChain` 纳入 `@js:`/`<js>`）·
+`packages/engine-legado/src/__tests__/tocurl-rule-chain.test.ts`（**skip 1 → 0**，新增 2 条正向锁）·
+`packages/core/src/selector/java-bridge.ts`（新增 `needsJavaBridgeL1()`，逐成员比对后只放行 `lang.{Thread,System}`）·
+`packages/core/src/selector/js.ts`（判定改用 `needsJavaBridgeL1`）·
+新增 `packages/core/src/__tests__/java-bridge-routing.test.ts`（**7/7**）·
+新增 `scripts/check-release-clean.mjs` + `package.json` 的 `check:release` ·
+`apps/web/src/layouts/MainLayout.vue` + `apps/web/src/views/DiscoverView.vue`（RSS 如实标注）·
+新增探针 `tmp/probe-149-tocurl-js.mts`（三条真实规则实测）· `tmp/scan-149-candidates.mjs` · `tmp/probe-158-why-l1.mts`｜
+**文档**：`docs/live/backlog.md`（§1 进度表 · §3 `#147`/`#158` 改写 · §4 `#153`/`#156` · §6 `D3`/`D4` 结案 ·
+§8 更新 · §9 归档 3 条）· `docs/live/dev-plan.md`（§7 新增**发版检查清单**）· `NOTICE.md`（发版自检命令）｜
+★ `#149`：旧结论「走规则链会返回空串」是**拿 `<js>""</js>` 人造样例测的**（JS 返回空 ⇒ 空 URL，属正确行为），
+用三条**真实规则**复测全部解对（魔丸小说 / 拷贝漫画 / 若夏）⇒ 守卫加 `@js:`/`<js>`。
+★ `#153` 首跑就抓到真事：`apps/desktop/release/win-unpacked/resources/book-482` 有 **477 个源**
+（一个**已打出的包带着源**）；判据也纠正过一次——**不能全文 grep `bookSourceName`**
+（前端 bundle 里就有这个界面标签），改为「解析 JSON 再查字段」+ 提示档。
+★ `#147` 用**用户在自己 3000 上的实测数据**改判：**引擎对单篇（one-shot）通、对系列（series）挂**
+（2 通 / 2 挂 / 4 例站点侧无数据）⇒ 下一步锁定「系列路径」。
+⚠️ `#158` **部分交付**：判定谓词已修，但服务端跑 Linpx **仍是 `[ajax:L1]`**（worker 池本身是活的，
+`worker-spawn n=4`）⇒ 还有一条判定在起作用，**未定位，别当已解决**。
+⚠️ **`#143` 本轮未开工**（时间用在上面这些的取证与纠错上），**下一项就是它**。
+⚠️ 改了 **core + engine** ⇒ 已重打 bundle、前端已重建 ⇒ **用户需重启 `start-server.bat`（3000）**。
+
 [2026-09-29 19:20] **`#147` Linpx 定性完成（三层结论）· 交付 `#159`（curl 失败不再静默）· 新发现 `#158`**｜
 **代码**：`packages/core/src/selector/js.ts`（新增导出纯函数 `classifySyncFetchFailure` + `curlSyncFetch`
 的 spawn 级失败 **warnOnce 留痕**）· 新增 `packages/core/src/__tests__/sync-fetch-failure.test.ts`（**5/5**）·
