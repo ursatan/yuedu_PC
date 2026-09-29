@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
 import {
-  sourceGroupsOf, matchSourceGroup, sourceGroupOptions,
+  hasSourceGroup, matchSourceGroup, sourceGroupOptions,
   type SourceGroupOption,
 } from '../source-groups';
 import {
@@ -41,7 +41,7 @@ export const useSourcesStore = defineStore('sources', () => {
    * 分组清单的**池子**：源管理页的口径 = 「当前分类下的源」。
    *
    * ⚠️ **这里必须按 `srcKind` 先过滤**（2026-09-28 用户实测报的缺陷）：
-   * 此前 `groupOptions` 遍历的是**全部源** ⇒ 点了「maccms 51」之后，右侧下拉里
+   * 分组清单最初遍历的是**全部源** ⇒ 点了「maccms 51」之后，右侧下拉里
    * 仍列着 legado 的几十个分组，点进去一条都看不到
    * （正是本仓反复强调的「下拉里有这个分组、选中却 0 条」）。
    * 口径与发现页左栏一致：**按分类过滤，但不受搜索词 / 仅启用 / 仅报错影响** ——
@@ -50,12 +50,20 @@ export const useSourcesStore = defineStore('sources', () => {
   const srcGroupPool = computed(() =>
     srcKind.value === 'all' ? sources.value : sources.value.filter((s) => s.kind === srcKind.value),
   );
-  const groupOptions = computed(() => {
-    const set = new Set<string>();
-    for (const s of srcGroupPool.value) for (const g of sourceGroupsOf(s)) set.add(g);
-    return [...set].sort((a, b) => a.localeCompare(b, 'zh'));
-  });
-  /** 分组清单 + 计数 + 「未分组」兜底桶（规则工坊的下拉用它） */
+  /**
+   * 源管理页的分组下拉项 —— **与书院/影院/规则工坊同源**（`source-groups.ts`）。
+   *
+   * 2026-09-29 用户实测 ①：源管理页此前用的是「纯字符串清单」，于是
+   * ① 少「未分组」（没有分组的源无法被单独筛出来）② 每一项没有计数
+   * ⇒ 与其它三个页面**看起来不是一个东西**。改为同一份 `sourceGroupOptions(pool, { includeUngrouped })`。
+   *
+   * ⚠️ 池子用 `srcGroupPool`（= 已按 `srcKind` 过滤）而不是全量 `sources`：
+   * 否则「全部分组」的计数会把别的分类的源也算进去（见 `srcGroupPool` 的注释）。
+   */
+  const srcGroupOptions = computed<SourceGroupOption[]>(() =>
+    sourceGroupOptions(srcGroupPool.value, { includeUngrouped: true }),
+  );
+  /** 规则工坊的分组下拉项（池子 = 全量源，工坊左栏本来就列全部） */
   const wsGroupOptions = computed<SourceGroupOption[]>(() =>
     sourceGroupOptions(sources.value, { includeUngrouped: true }),
   );
@@ -63,9 +71,14 @@ export const useSourcesStore = defineStore('sources', () => {
   /**
    * 分类一变，已选分组可能整个消失 ⇒ **清掉它**。
    * 不清的话列表会空着，而界面上看不出「为什么一条都没有」（分组名还挂在下拉里）。
+   *
+   * ★ 判据用 `hasSourceGroup`（`source-groups.ts`）而不是内联 `some(...)`：语义只留一份。
+   *   注意它对「未分组」哨兵**没有特殊照顾** —— 哨兵只在池子里确实有未分组源时才入列
+   *   （见 `sourceGroupOptions`），所以池子换了之后它若消失，同样应当被清回「全部分组」；
+   *   这与上一条规则是同一个道理（否则又是「选中却 0 条」）。
    */
   watch(srcKind, () => {
-    if (srcGroup.value && !groupOptions.value.includes(srcGroup.value)) srcGroup.value = '';
+    if (!hasSourceGroup(srcGroupOptions.value, srcGroup.value)) srcGroup.value = '';
   });
 
   const kindCounts = computed(() => {
@@ -175,7 +188,7 @@ export const useSourcesStore = defineStore('sources', () => {
   return {
     sources, engines, loaded,
     srcQuery, srcGroup, srcKind, srcSort, srcOnlyEnabled, srcOnlyError,
-    groupOptions, kindCounts, shownSources, eligible, allActions,
+    srcGroupOptions, srcGroupPool, kindCounts, shownSources, eligible, allActions,
     // 规则工坊左栏（与源管理页的那组刻意分开，见 wsQuery 注释）
     wsQuery, wsGroup, wsGroupOptions,
     removedIds,

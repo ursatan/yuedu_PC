@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useSourcesStore } from '../stores/sources';
+import SourceGroupFilter from '../components/SourceGroupFilter.vue';
 import { setSourceState, verifySource, type SourceInfo, type ValidateSummary } from '../api';
 import ImportSourcesDialog from '../components/ImportSourcesDialog.vue';
 
@@ -216,10 +217,22 @@ function startEdit(s: SourceInfo) {
       </div>
       <div class="toolbar" style="margin-top: 10px">
         <input v-model="st.srcQuery" placeholder="搜索 名称 / URL / 注释…" style="flex: 1; min-width: 180px" />
-        <select v-model="st.srcGroup" style="max-width: 200px">
-          <option value="">全部分组（{{ st.groupOptions.length }}）</option>
-          <option v-for="g in st.groupOptions" :key="g" :value="g">{{ g }}</option>
-        </select>
+        <!--
+          源分组筛选：**与书院/影院/规则工坊共用同一个组件**（2026-09-29 用户实测 ①）。
+          此前这里是一个原生 `<select>`，内容只有「全部分组（N）+ 分组名」——
+          ① 少「未分组」② 每项没有计数 ⇒ 与其它三个页面「看起来不是一个东西」。
+          现在四项内容与观感完全一致（同一份 `SourceGroupFilter` + 同一份 `sourceGroupOptions`）。
+        -->
+        <div class="src-group-filter">
+          <SourceGroupFilter
+            v-model="st.srcGroup"
+            :options="st.srcGroupOptions"
+            :all-count="st.srcGroupPool.length"
+            :shown-count="st.shownSources.length"
+            label="源"
+            empty-text="该分类下暂无分组"
+          />
+        </div>
         <select v-model="st.srcSort" style="max-width: 160px">
           <option value="default">默认排序</option>
           <option value="customOrder">手动排序值</option>
@@ -317,4 +330,11 @@ function startEdit(s: SourceInfo) {
 .batch-item:hover { background: var(--brand-soft); color: #fff; }
 .batch-item.danger { color: var(--red); }
 .batch-item.danger:hover { background: rgba(255, 84, 112, 0.12); color: var(--red); }
+
+/*
+ * 共用组件 `.sg-wrap` 自带 `margin-bottom: 10px`（发现页左栏是竖排，需要它）。
+ * 源管理这里是横排 toolbar ⇒ 归零，否则按钮会往下偏 10px、与旁边的 select 不齐。
+ */
+.src-group-filter { width: 220px; flex: 0 0 auto; }
+.src-group-filter :deep(.sg-wrap) { margin-bottom: 0; }
 </style>

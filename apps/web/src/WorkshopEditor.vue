@@ -12,6 +12,7 @@ import { computed, onMounted, ref } from 'vue';
 import { updateSource, setSourceState, verifySource, createSource, type SourceInfo, type SrcState } from './api';
 import CodeField from './CodeField.vue';
 import RuleFieldEditor from './RuleFieldEditor.vue';
+import SourceLoginDialog from './components/SourceLoginDialog.vue';
 
 const props = defineProps<{ source: SourceInfo }>();
 const emit = defineEmits<{ (e: 'saved'): void; (e: 'debug'): void; (e: 'renamed', id: string): void }>();
@@ -339,75 +340,41 @@ async function editCookies() {
   }
 }
 
-// ---- 登录（Legado BaseSource.login）：服务端优先，需浏览器时转桌面桥 ----
-const desktopLogin = (
-  window as unknown as {
-    yuedu?: { login?: (id: string, url: string, bookSourceUrl?: string) => Promise<{ ok: boolean; cookie?: string; error?: string }> };
-  }
-).yuedu;
-const loginable = computed(() => !!props.source.loginUrl);
-const logining = ref(false);
+// ---- 登录（Legado `SourceLoginDialog`）：打开**与书院发现页同一个**登录界面 ----
+/**
+ * 该源是否有**登录相关规则**（决定标题栏「登录 / 登录信息」两个按钮是否出现）。
+ *
+ * ★ 判据用服务端下发的 `loginKind`（`/api/sources` 里由 `classifyLoginUrl(loginUrl, loginUi)` 算出），
+ *   **不能只看 `loginUrl`**：`ui` 形态（`loginUi` 表单/按钮驱动）的源完全可能没有 `loginUrl`
+ *   —— 那种源此前连按钮都不出现。
+ *
+ * ## 2026-09-29 用户实测 ②：点「登录」打不开登录界面
+ * 旧实现自己写了一套简易流程（GET `/login` → 是 `js` 就 POST → 否则若无桌面桥就**只弹一句提示**），
+ * 与书院发现页用的 `SourceLoginDialog`（表单 / 按钮行 / LoginUiV2 / 打开登录窗口 / 清除登录 /
+ * 敏感字段掩码 …）**是两套东西**。结果就是用户看到的那句
+ * 「该源用登录页登录（…），请在桌面端打开登录窗口」而**没有任何界面打开**。
+ * ⇒ 现在直接复用同一个对话框组件，桌面端的 `window.yuedu.login` 桥也就不再需要了
+ *   （对话框走 `/api/sources/:id/login/window`：真实 Chromium + 持久 profile + 可复用 + Cookie 抓取）。
+ */
+const loginable = computed(() => {
+  const k = props.source.loginKind;
+  if (k) return k !== 'none';
+  return !!props.source.loginUrl; // 兜底：服务端没给 loginKind 时退回旧判据
+});
 
-async function saveLoginCookie(cookie: string) {
-  const r = await fetch(`/api/sources/${encodeURIComponent(props.source.id)}/cookies`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ cookie }),
-  });
-  if (!r.ok) throw new Error(String((await r.json()).error ?? r.status));
-}
+const loginOpen = ref(false);
+/** 打开对话框时是否**自动拉起登录窗口**（`url` / `config-url` 形态：用户要的就是「打开登录页」） */
+const loginAutoWindow = ref(false);
 
-async function doLogin() {
-  if (logining.value) return;
-  logining.value = true;
-  const id = encodeURIComponent(props.source.id);
+async function openLogin(): Promise<void> {
   try {
-    const info = (await (await fetch(`/api/sources/${id}/login`)).json()) as {
-      kind?: string;
-      needBrowser?: boolean;
-      url?: string | null;
-    };
-    if (info.kind === 'none' || !info.kind) {
-      saveMsg.value = '该源未配置 loginUrl（可直接导入 Cookie）';
-      return;
-    }
-    // ① 服务端能跑的纯 HTTP 登录脚本 → 直接执行（桌面端没开也能用）
-    if (info.kind === 'js') {
-      const r = (await (
-        await fetch(`/api/sources/${id}/login`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: '{}',
-        })
-      ).json()) as { ok?: boolean; action?: string; count?: number; message?: string };
-      if (r.ok) {
-        saveMsg.value = `登录成功，已保存 ${r.count ?? 0} 条 Cookie`;
-        return;
-      }
-      if (r.action !== 'browser') {
-        saveMsg.value = '登录未完成：' + (r.message ?? '未知原因');
-        return;
-      }
-    }
-    // ② 需要浏览器：桌面端有桥就走桥（登录页 URL 由服务端给出）
-    if (!desktopLogin?.login) {
-      saveMsg.value = info.needBrowser
-        ? '该源登录依赖浏览器（java.startBrowserAwait 等），请在桌面端完成登录'
-        : `该源用登录页登录（${info.url ?? props.source.loginUrl}），请在桌面端打开登录窗口`;
-      return;
-    }
-    const r = await desktopLogin.login(props.source.id, info.url || props.source.loginUrl || props.source.id, props.source.id);
-    if (!r.ok || !r.cookie) {
-      saveMsg.value = '登录未完成：' + (r.error ?? '未获取到 Cookie');
-      return;
-    }
-    await saveLoginCookie(r.cookie);
-    saveMsg.value = `登录成功，已保存 ${r.cookie.split(';').length} 条 Cookie`;
-  } catch (e) {
-    saveMsg.value = '登录失败：' + String(e instanceof Error ? e.message : e);
-  } finally {
-    logining.value = false;
+    const id = encodeURIComponent(props.source.id);
+    const plan = (await (await fetch(`/api/sources/${id}/login`)).json()) as { kind?: string };
+    loginAutoWindow.value = plan.kind === 'url' || plan.kind === 'config-url';
+  } catch {
+    loginAutoWindow.value = false;
   }
+  loginOpen.value = true;
 }
 
 // ---- 登录信息（账号/密码）：免浏览器登录脚本经 source.getLoginInfoMap() 读取 ----
@@ -474,7 +441,7 @@ defineExpose({ syncJsonToRaw });
       <button class="btn mini" @click="editVariable">源变量</button>
       <button class="btn mini" @click="editCookies">Cookie</button>
       <button v-if="loginable" class="btn mini" @click="editLoginInfo">登录信息</button>
-      <button v-if="loginable" class="btn mini" :disabled="logining" @click="doLogin">{{ logining ? '登录中…' : '登录' }}</button>
+      <button v-if="loginable" class="btn mini" @click="openLogin">登录</button>
     </div>
 
     <!-- Tab 行 -->
@@ -517,6 +484,22 @@ defineExpose({ syncJsonToRaw });
       <span v-if="saveMsg" class="we-msg" :class="{ err: saveMsg.includes('失败') }">{{ saveMsg }}</span>
       <span v-if="verifyMsg" class="we-msg" :class="{ err: verifyMsg.startsWith('❌') }">{{ verifyMsg }}</span>
     </div>
+
+    <!--
+      登录界面：**与书院发现页同一个组件**（2026-09-29 用户实测 ②）。
+      此前工坊自己写了一套简易流程，`url` 形态的源点「登录」只会弹一句
+      「请在桌面端打开登录窗口」——**没有任何界面打开**。
+      `@changed` 转发 `saved`：登录会写 Cookie / 登录信息，父组件据此重取源列表
+      （「已登录」状态、Cookie 条数才会跟着变）。
+    -->
+    <SourceLoginDialog
+      v-if="loginOpen"
+      :source-id="source.id"
+      :source-name="source.name"
+      :auto-window="loginAutoWindow"
+      @close="loginOpen = false"
+      @changed="emit('saved')"
+    />
   </div>
 </template>
 

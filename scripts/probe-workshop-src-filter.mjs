@@ -4,8 +4,10 @@
  * 覆盖面（每条都能单独失败）：
  *  ① 规则工坊：筛选框输入的文字，**切走再回来必须还在**（用户：「点书院，再回来会被清空」）；
  *  ② 规则工坊：新增的**分组筛选**同样要跨视图保持，且筛选确实生效；
- *  ③ 源管理：点了源分类（如 maccms）后，右侧**分组清单要跟着换成该分类的分组**
+ *  ③ 源管理：分组下拉 = 与书院/影院/工坊**共用同一个组件**（2026-09-29 用户实测 ①）：
+ *     项数/顺序、每项计数、**「未分组」兜底桶**都要与预言机一致，且切源分类后整份清单跟着换
  *     （用户：「点击源分类后，筛选框右侧分类列表未对应切换」）。
+ *     其中「**下拉里的计数 == 选中后真能筛出的条数**」是最强的一条口径断言。
  *
  * ★ ③ 的期望值**不取自界面**，而是探针自己去 `/api/sources?kind=…` 算出来（独立预言机）——
  *   否则「界面自己和自己一致」也能过，测不出口径错。
@@ -114,11 +116,40 @@ const sgPick = (idx) => `(() => {
 })()`;
 const sgBtnText = `(document.querySelector('.sg-text')?.textContent || '').trim()`;
 
-/** 源管理：分组 <select> 的选项（第 0 项是「全部分组（N）」） */
-const mgrGroupSelect = `(() => {
-  const sel = document.querySelectorAll('.toolbar select')[0];
-  if (!sel) return null;
-  return { value: sel.value, options: [...sel.options].map((o) => o.textContent.trim()) };
+/**
+ * 源管理：分组下拉（2026-09-29 起改用与书院/影院/规则工坊**共用的组件**，
+ * 不再是原生 `<select>` ⇒ 选择器按 `.src-group-filter` 作用域限定）。
+ *
+ * ⚠️ 旧写法是 `.toolbar select[0]`——改成共用组件后，toolbar 里的第一个 `<select>`
+ * 变成了「排序」，探针会**静默测错对象**（还能跑出结果、但断言的是无关控件）。
+ */
+const mgrOpenGroup = `(() => {
+  const b = document.querySelector('.src-group-filter .sg-btn');
+  if (!b) return 'no-btn';
+  b.click();
+  return 'ok';
+})()`;
+const mgrGroupMenu = `(() => {
+  const lis = [...document.querySelectorAll('.src-group-filter .sg-menu li')];
+  if (!lis.length) return null;
+  return lis.map((li) => ({
+    nm: (li.querySelector('.nm')?.textContent || '').trim(),
+    n: Number((li.querySelector('em')?.textContent || '').trim()),
+  }));
+})()`;
+/** 当前选中的分组名（按钮文案形如「源 · 全部分组」） */
+const mgrActiveGroup = `(() => {
+  const t = (document.querySelector('.src-group-filter .sg-text')?.textContent || '').trim();
+  const i = t.indexOf('·');
+  return i >= 0 ? t.slice(i + 1).trim() : t;
+})()`;
+const mgrPickGroup = (idx) => `(() => {
+  const lis = [...document.querySelectorAll('.src-group-filter .sg-menu li')];
+  const li = lis[${idx}];
+  if (!li) return 'no-li';
+  const nm = (li.querySelector('.nm')?.textContent || '').trim();
+  li.click();
+  return nm;
 })()`;
 const mgrPickKind = (kind) => `(() => {
   const c = [...document.querySelectorAll('.cat-chip')].find((x) => (x.textContent || '').includes(${JSON.stringify(kind)}));
@@ -126,25 +157,27 @@ const mgrPickKind = (kind) => `(() => {
   c.click();
   return 'ok';
 })()`;
-const mgrPickGroup = (idx) => `(() => {
-  const sel = document.querySelectorAll('.toolbar select')[0];
-  if (!sel) return 'no-select';
-  const opt = sel.options[${idx}];
-  if (!opt) return 'no-opt';
-  sel.value = opt.value;
-  sel.dispatchEvent(new Event('change', { bubbles: true }));
-  return sel.value;
-})()`;
 
 /* ---------------- 独立预言机：直接从接口算分组集合 ---------------- */
 const groupsOfStr = (g) => String(g ?? '').split(/[,，&]/).map((x) => x.trim()).filter(Boolean);
 async function apiGroups(kind) {
-  const r = await fetch(`${APP}/api/sources?kind=${kind}`);
+  const r = await fetch(`${APP}/api/sources${kind ? `?kind=${kind}` : ''}`);
   const j = await r.json();
   const list = j.sources ?? [];
   const set = new Set();
-  for (const s of list) for (const g of groupsOfStr(s.group)) set.add(g);
-  return { count: list.length, groups: [...set].sort((a, b) => a.localeCompare(b, 'zh')) };
+  let ungrouped = 0;
+  for (const s of list) {
+    const gs = groupsOfStr(s.group);
+    if (!gs.length) ungrouped += 1;
+    for (const g of gs) set.add(g);
+  }
+  return { count: list.length, groups: [...set].sort((a, b) => a.localeCompare(b, 'zh')), ungrouped };
+}
+/** 打开源管理的分组下拉并取回菜单项（每次都要重新开，选完会收起） */
+async function mgrMenu() {
+  await evaluate(mgrOpenGroup);
+  await sleep(320);
+  return (await evaluate(mgrGroupMenu)) ?? [];
 }
 
 try {
@@ -216,44 +249,78 @@ try {
   check(btnText.includes(firstGroup?.nm ?? '\u0000'), `★ 切回来按钮仍显示「${firstGroup?.nm}」（实得「${btnText}」）`);
   check(afterBackCount === afterPick, `★ 切回来仍是该分组的 ${afterPick} 条（实得 ${afterBackCount}）`);
 
-  /* ================= ③ 源管理：分类 → 分组清单联动 ================= */
-  console.log('\n【③ 源管理：切源分类，分组清单要跟着换】');
+  /* ================= ③ 源管理：分组下拉（未分组 + 计数 + 分类联动） ================= */
+  console.log('\n【③ 源管理：分组下拉要与书院/影院/工坊一致（含「未分组」与每项计数）】');
   const legacy = await apiGroups('legado');
   const mac = await apiGroups('maccms');
-  console.log(`     预言机：legado ${legacy.count} 源 / ${legacy.groups.length} 个分组；maccms ${mac.count} 源 / ${mac.groups.length} 个分组`);
-  check(mac.groups.length !== legacy.groups.length, '两个分类的分组数不同（否则这条断言测不出东西）');
+  /** 「全部分类」那一档的预言机 —— 必须取**不带 kind** 的全量列表（别漏掉 demo 等其它引擎的源） */
+  const all = await apiGroups('');
+  console.log(
+    `     预言机：全部 ${all.count} 源 / ${all.groups.length} 组 / 未分组 ${all.ungrouped}；` +
+    `legado ${legacy.count} 源 / ${legacy.groups.length} 组；maccms ${mac.count} 源 / ${mac.groups.length} 组 / 未分组 ${mac.ungrouped}`,
+  );
+  check(mac.groups.length !== legacy.groups.length, '两个分类的分组数不同（否则下面的「联动」断言测不出东西）');
+  check(all.ungrouped > 0, `语料里确实有「未分组」的源（${all.ungrouped} 个，否则测不到用户报的那条）`);
 
   await nav('#/source-mgr', 5000);
-  const allSel = await waitFor(async () => (await evaluate(mgrGroupSelect)) ?? null);
-  check(!!allSel, '源管理页已渲染');
-  const allGroupsShown = (allSel?.options.length ?? 1) - 1;
-  const expectAll = new Set([...legacy.groups, ...mac.groups]).size;
+  const hasBtn = await waitFor(async () => ((await evaluate(`!!document.querySelector('.src-group-filter .sg-btn')`)) ? 'y' : null));
+  check(hasBtn === 'y', '源管理页的分组下拉已渲染（共用组件 `.src-group-filter .sg-btn`）');
+
+  // ① 默认（全部分类）：1（全部分组）+ 全部分组名 + （有未分组则 1）
+  const menuAll = await mgrMenu();
+  const expectCount = 1 + all.groups.length + (all.ungrouped ? 1 : 0);
+  check(menuAll[0]?.nm === '全部分组', `第一项是「全部分组」（实得「${menuAll[0]?.nm}」）`);
   check(
-    allGroupsShown === expectAll,
-    `默认「全部分组」列出 ${allGroupsShown} 个（预言机：legado∪maccms = ${expectAll}）`,
+    menuAll.length === expectCount,
+    `★ 菜单项数 = ${expectCount}（1 全部分组 + ${all.groups.length} 分组 + ${all.ungrouped ? 1 : 0} 未分组），实得 ${menuAll.length}`,
+  );
+  const lastItem = menuAll[menuAll.length - 1];
+  check(
+    !all.ungrouped || lastItem?.nm === '未分组',
+    `★ 末项是「未分组」（实得「${lastItem?.nm}」）—— 这就是用户报的「少了未分组」`,
+  );
+  check(
+    !all.ungrouped || lastItem?.n === all.ungrouped,
+    `「未分组」计数 = ${all.ungrouped}（实得 ${lastItem?.n}）`,
+  );
+  check(menuAll.every((o) => Number.isFinite(o.n) && o.n > 0), '每一项都带正整数计数（用户报的「每项后面要跟源总数」）');
+  check(
+    menuAll[0].n === all.count,
+    `「全部分组」计数 = 源总数 ${all.count}（实得 ${menuAll[0].n}）`,
   );
 
-  // 先选一个分组（为了验证「切分类后失效分组会被清掉」）
-  const pickedGroup = await evaluate(mgrPickGroup(1));
-  await sleep(400);
-  const rowsWithGroup = await evaluate(JS.mgrRows);
-  check(!!pickedGroup, `先选中一个分组「${pickedGroup}」（列表 ${rowsWithGroup} 条）`);
-
-  const chip = await evaluate(mgrPickKind('maccms'));
+  // ② 计数必须等于「选中后真能筛出多少条」—— 最强的口径断言
+  const pickIdx = menuAll.findIndex((o) => o.nm === legacy.groups[0]);
+  const pickedGroupName = await evaluate(mgrPickGroup(pickIdx));
   await sleep(600);
-  const macSel = await evaluate(mgrGroupSelect);
-  const macGroupsShown = (macSel?.options.length ?? 1) - 1;
-  check(chip === 'ok', '点中「maccms」分类 chip');
+  const rowsAfterPick = await evaluate(JS.mgrRows);
   check(
-    macGroupsShown === mac.groups.length,
-    `★ 分组清单已换成 maccms 的 ${mac.groups.length} 个（界面 ${macGroupsShown} 个）——这就是用户报的「未对应切换」`,
+    pickedGroupName === menuAll[pickIdx]?.nm && rowsAfterPick === menuAll[pickIdx]?.n,
+    `★ 选「${pickedGroupName}」后列表条数 ${rowsAfterPick} = 下拉里的计数 ${menuAll[pickIdx]?.n}`,
   );
-  const shownLabels = (macSel?.options ?? []).slice(1);
-  const missing = mac.groups.filter((g) => !shownLabels.includes(g));
+  const activeAfterPick = await evaluate(mgrActiveGroup);
+  check(activeAfterPick === pickedGroupName, `按钮显示选中的分组（实得「${activeAfterPick}」）`);
+
+  // ③ 切分类 → 清单跟着换（且失效的分组要自动回到「全部分组」）
+  const chip = await evaluate(mgrPickKind('maccms'));
+  await sleep(800);
+  check(chip === 'ok', '点中「maccms」分类 chip');
+  const menuMac = await mgrMenu();
+  const expectMacCount = 1 + mac.groups.length + (mac.ungrouped ? 1 : 0);
+  check(
+    menuMac.length === expectMacCount,
+    `★ 切到 maccms 后菜单项数 = ${expectMacCount}（1 + ${mac.groups.length} 组 + ${mac.ungrouped ? 1 : 0} 未分组），实得 ${menuMac.length}`,
+  );
+  const namesMac = menuMac.slice(1).map((o) => o.nm).filter((n) => n !== '未分组');
+  const missing = mac.groups.filter((g) => !namesMac.includes(g));
   check(missing.length === 0, `maccms 的分组一个不少（缺：${missing.slice(0, 3).join('/') || '无'}）`);
-  const stale = shownLabels.filter((g) => !mac.groups.includes(g));
+  const stale = namesMac.filter((g) => !mac.groups.includes(g));
   check(stale.length === 0, `也不再混着别的分类的分组（多余：${stale.slice(0, 3).join('/') || '无'}）`);
-  check(macSel?.value === '', `★ 原选中的分组在新分类里不存在 ⇒ 自动回到「全部分组」（实得 value=${JSON.stringify(macSel?.value)}）`);
+  const activeAfterKind = await evaluate(mgrActiveGroup);
+  check(
+    activeAfterKind === '全部分组',
+    `★ 原选中的分组在新分类里不存在 ⇒ 自动回到「全部分组」（实得「${activeAfterKind}」）`,
+  );
   const macRows = await evaluate(JS.mgrRows);
   check(macRows === mac.count, `列表条数 = maccms 源数 ${mac.count}（实得 ${macRows}）`);
 } catch (e) {
