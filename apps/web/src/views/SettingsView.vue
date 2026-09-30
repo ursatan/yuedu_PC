@@ -7,6 +7,8 @@ import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
 import { CHINESE_CONVERT_OPTIONS } from '../utils/chinese-convert';
 // `#163`：界面主题（内置壁纸预设 + 给 <input type=color> 的 6 位归一）
 import { WALLPAPER_PRESETS, toRrGgBb } from '../styles/ui-theme';
+// `#164`：阅读样式面板（与阅读界面的「本书样式」**同一个组件**，只换 target）
+import ReadStylePanel from '../components/ReadStylePanel.vue';
 import { computed, onMounted, ref } from 'vue';
 
 const st = useSourcesStore();
@@ -244,18 +246,7 @@ function exportCookies() {
         </div>
         <div class="setting-row">
           <div class="setting-info">
-            <b>正文字号</b><span>阅读浮层内可用 A-/A+ 调节；上游 `Config.textSize` 默认 20</span>
-          </div>
-          <div class="setting-input">
-            <input
-              type="number" min="8" max="80" :value="reader.readerFont"
-              @change="reader.setFont(Number(($event.target as HTMLInputElement).value))"
-            />
-          </div>
-        </div>
-        <div class="setting-row">
-          <div class="setting-info">
-            <b>主题</b><span>4 档照抄上游 `theme_mode`（跟随系统 / 亮色 / 暗色 / 墨水屏）</span>
+            <b>主题模式</b><span>4 档照抄上游 `theme_mode`（跟随系统 / 亮色 / 暗色 / 墨水屏）</span>
           </div>
           <div class="setting-input">
             <select
@@ -268,74 +259,12 @@ function exportCookies() {
             </select>
           </div>
         </div>
-        <div class="setting-row">
-          <div class="setting-info">
-            <b>行间距</b><span>上游 `lineSpacingExtra` 是**行高之外的增量**（px）</span>
-          </div>
-          <div class="setting-input">
-            <input
-              type="number" min="0" max="200" :value="reader.prefs.lineSpacingExtra"
-              @change="reader.patchPrefs({ lineSpacingExtra: Number(($event.target as HTMLInputElement).value) })"
-            />
-          </div>
-        </div>
-        <div class="setting-row">
-          <div class="setting-info"><b>段间距</b><span>上游 `paragraphSpacing`（px）</span></div>
-          <div class="setting-input">
-            <input
-              type="number" min="0" max="200" :value="reader.prefs.paragraphSpacing"
-              @change="reader.patchPrefs({ paragraphSpacing: Number(($event.target as HTMLInputElement).value) })"
-            />
-          </div>
-        </div>
-        <div class="setting-row">
-          <div class="setting-info"><b>字间距</b><span>上游 `letterSpacing`，单位 em</span></div>
-          <div class="setting-input">
-            <input
-              type="number" min="-0.2" max="2" step="0.05" :value="reader.prefs.letterSpacing"
-              @change="reader.patchPrefs({ letterSpacing: Number(($event.target as HTMLInputElement).value) })"
-            />
-          </div>
-        </div>
-        <div class="setting-row">
-          <div class="setting-info">
-            <b>首行缩进</b><span>上游 `paragraphIndent` 是**字符串**（默认两个全角空格）</span>
-          </div>
-          <div class="setting-input">
-            <select
-              :value="reader.prefs.paragraphIndent"
-              @change="reader.patchPrefs({ paragraphIndent: ($event.target as HTMLSelectElement).value })"
-            >
-              <option value="">无缩进</option>
-              <option value="　">1 个全角空格</option>
-              <option value="　　">2 个全角空格（默认）</option>
-            </select>
-          </div>
-        </div>
-        <div class="setting-row">
-          <div class="setting-info"><b>字重</b><span>上游 `textBold`：0 正常 / 1 粗体 / 2 细体</span></div>
-          <div class="setting-input">
-            <select
-              :value="String(reader.prefs.textBold)"
-              @change="reader.patchPrefs({ textBold: Number(($event.target as HTMLSelectElement).value) })"
-            >
-              <option value="0">正常</option>
-              <option value="1">粗体</option>
-              <option value="2">细体</option>
-            </select>
-          </div>
-        </div>
-        <div class="setting-row">
-          <div class="setting-info">
-            <b>章节标题字号</b><span>上游 `titleSize`，**0 = 跟随正文**（哨兵值，不是「0 号字」）</span>
-          </div>
-          <div class="setting-input">
-            <input
-              type="number" min="0" max="120" :value="reader.prefs.titleSize"
-              @change="reader.patchPrefs({ titleSize: Number(($event.target as HTMLInputElement).value) })"
-            />
-          </div>
-        </div>
+        <!-- `#164`：阅读样式的**全部**控件（排版 / 背景 / 文字颜色 / 边距 / 标题 / 下划线）
+             抽成共用面板 —— 阅读界面里的「本书样式」用的是**同一个组件**，只换 `target`。
+             ⚠️ 不要再在下面单独写「正文字号 / 段距 / 字重」这类行：那是同一把设置的两个入口，
+             一定会漂移（本页原来那 7 行已全部并入面板）。 -->
+        <ReadStylePanel target="global" />
+
         <div class="setting-row">
           <div class="setting-info">
             <b>简繁转换</b>

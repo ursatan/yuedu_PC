@@ -270,6 +270,28 @@ export interface ShelfBook {
    * —— 那会撞源脚本命名空间：语料 10 个源在用 `book.getVariable()`；也不放 KV —— 那是"必需数据进缓存表"）。
    */
   payload: string | null;
+  /**
+   * ⚠️⚠️ **本仓扩展字段（Legado 没有）** —— 这本书的**阅读样式覆盖**（`#164`）。
+   * 默认 `null` = **不覆盖，完全跟随全局默认**（{@link GlobalReaderPrefs}）。
+   *
+   * ## 为什么是扩展字段（**用户 2026-09-30 已拍板**）
+   * 上游的阅读样式**是全局的**，逐条核实过：
+   *  · `ReadBookConfig.configList`（6 套命名样式）+ `styleSelect` 都是**全局偏好**；
+   *  · `ReadBookConfig.kt:434` `val config get() = if (shareLayout) shareConfig else durConfig`
+   *    —— **两条分支取的都是全局对象**；
+   *  · `Book.ReadConfig`（**19 字段**）里**没有**字号 / 字距 / 行距 / 颜色。
+   *  ⇒ 「每本书独立排版」在上游**没有对应实体**。用户明确授权「有必要可增加」⇒ 以**显式标注的扩展字段**落地。
+   *
+   * ## 为什么不复用 `readConfig` 列
+   * 上游 `Book.readConfig`（{@link BookReadConfig}）的语义是「**这本书用哪一套命名样式**」（引用），
+   * 不是「样式本身」（值）。往里塞值就是**语义撞车 + 造第二份真相源**。
+   *
+   * ## 合并规则（**唯一实现在 {@link mergeReadStyle}**）
+   * 生效样式 = `全局默认 ⊕ readStyle`（**逐键覆盖**，`null`/`undefined` 的键**不覆盖**）。
+   * 消费点：`apps/web/src/styles/reader-style.ts` 与 `apps/web/src/stores/reader.ts` 的
+   * `effectiveReadStyle` —— **别在别处再写一份合并**。
+   */
+  readStyle: ReadStyleOverride | null;
 }
 
 /** `Book.ReadConfig` 的默认值（`Book.get() config` 惰性初始化时用 `ReadConfig(useGlobalAudioSkip = true)`，`Book.kt:198-204`） */
@@ -341,6 +363,7 @@ export function emptyShelfBook(now: number = Date.now()): ShelfBook {
     syncTime: 0,
     persistedCoverUrl: null,
     payload: null,
+    readStyle: null, // 本仓扩展字段（`#164`）：默认不覆盖，跟随全局
   };
 }
 
@@ -1018,6 +1041,122 @@ export interface GlobalReaderPrefs {
   /** 标题字体。`ReadBookConfig.kt:889`，Kotlin 默认 **`""`**（上游注释：空值**跟随正文字体**） */
   titleFont: string;
 
+  /* ================ 阅读样式全面化（`#164`）================
+   * `ReadBookConfig.Config` 主构造器**脚本实数 80 字段**（`ReadBookConfig.kt:869-948`）。
+   * 下面按组收录 **Web 有对应能力** 的那些；**每个字段都标了上游行号与默认值**。
+   * 明确不移植 / 暂缓的，逐组写在注释里（**不是遗漏，是决策**）—— 造一个「改了看不出变化」的
+   * 设置比不做更糟（本仓已有此先例：净化规则开关、本地字典）。
+   *
+   * ⚠️ **不收录**（Android 专属，Web 无对应能力）：
+   *  · `darkStatusIcon` / `darkStatusIconNight` / `darkStatusIconEInk`（`:877-879`）—— 状态栏图标明暗，浏览器无状态栏；
+   *  · `reviewIconColor` / `reviewIconSvg` / `reviewIconSvgTemplates` / `reviewIconScale`（`:914-917`）—— **段评**图标，本仓无段评功能；
+   *  · `tipHeader*` / `tipFooter*`（6 项，`:932-937`）+ `tip*Template`（6 项，`:938-943`）
+   *    + `tipTextSize` / `tipColor` / `tipDividerColor` / `headerMode` / `footerMode`（`:944-948`）
+   *    —— Android **分页**阅读页的页眉/页脚提示位（时间 / 电量 / 章节名 / 页码）；Web 阅读浮层不分页、无电量。
+   *  · `headerPadding*` / `footerPadding*`（8 项，`:922-929`）—— 同属那两条页眉页脚；绑到本仓浮层的外壳
+   *    （顶栏 + 浮动进度条）会得到「改了看不出变化」的假设置 ⇒ **不收录**，正文边距用 `padding*` 那一组（4 项）。
+   *  · `underlineColorSet` / `underlineConfigVersion`（`:908` / `:913`）—— 上游的**迁移 / 兼容标志**
+   *    （见 `ReadBookConfig.kt:106-127` 的 `underlineConfig()` 与 `TextLine.kt:50-54` 的取色分支），
+   *    没有 Web 语义。本仓把「是否设过颜色」直接表达为 `underlineColor === null`（一个字段表达上游两个）。
+   */
+
+  /* ---------------- 背景（3 套色 + 透明度）---------------- */
+
+  /** 白天背景色。`ReadBookConfig.kt:870`，默认 **`#EEEEEE`**。
+   *  ⚠️ 上游同名字段还会装**图片路径**（由 `bgType` 决定是色还是图，`:874`）；Web **本轮只做颜色背景** ⇒
+   *  类型就是颜色串。`bgType` 那一组见本组末尾的「暂缓」说明。 */
+  bgStr: string;
+  /** 夜间背景色。`:871`，默认 **`#000000`** */
+  bgStrNight: string;
+  /** 墨水屏背景色。`:872`，默认 **`#FFFFFF`** */
+  bgStrEInk: string;
+  /** 背景透明度 **百分比 0–100**。`:873`，默认 **100**。
+   *  消费点：`PageView.kt:343` `bg.alpha = (bgAlpha / 100f * 255).toInt()` —— **只作用于背景**，不影响文字。 */
+  bgAlpha: number;
+
+  /* ---------------- 文字颜色（正文 3 套 + 强调 3 套）---------------- */
+
+  /** 白天正文颜色。`:880`，默认 **`#3E3D3B`** */
+  textColor: string;
+  /** 夜间正文颜色。`:881`，默认 **`#ADADAD`** */
+  textColorNight: string;
+  /** 墨水屏正文颜色。`:882`，默认 **`#000000`** */
+  textColorEInk: string;
+  /** 白天强调色（链接 / 关键词等高亮）。`:883`，默认 **`#E53935`** */
+  textAccentColor: string;
+  /** 夜间强调色。`:884`，默认 **`#FE4D55`** */
+  textAccentColorNight: string;
+  /** 墨水屏强调色。`:885`，默认 **`#000000`** */
+  textAccentColorEInk: string;
+
+  /* ---------------- 正文边距（4 项）---------------- */
+
+  /** 正文上边距。`:921`，默认 **6**（px 语义） */
+  paddingTop: number;
+  /** 正文左边距。`:919`，默认 **16** */
+  paddingLeft: number;
+  /** 正文右边距。`:920`，默认 **16** */
+  paddingRight: number;
+  /** 正文下边距。`:918`，默认 **6** */
+  paddingBottom: number;
+
+  /* ---------------- 章节标题系列 ---------------- */
+
+  /** 标题位置。`:896`，默认 **0**：`0` 居左 / `1` 居中 / `2` **隐藏** / `3` 居右。
+   *  消费点：`TextChapterLayout.kt:118,165,281`（`titleMode != 2` 才画标题）。 */
+  titleMode: number;
+  /** 标题颜色。`:898`，默认 **0** = **跟随正文色**。
+   *  上游判据 `ReadBookConfig.kt:527`：`titleColor.takeIf { it != 0 } ?: textColor`。
+   *  与下划线一样，本仓用 `null` 表达「跟随」⇒ 类型是 `string | null`。 */
+  titleColor: string | null;
+  /** 标题**上**间距。`:903`，默认 **0** */
+  titleTopSpacing: number;
+  /** 标题**下**间距。`:904`，默认 **0** */
+  titleBottomSpacing: number;
+  /** 章节名行距相对字体行高的**偏移**。`:894`，默认 **0**（上游注释：单位 0.1） */
+  titleLineSpacingExtra: number;
+
+  /* ---------------- 下划线 ---------------- */
+
+  /** 下划线样式。`:906`（上游注释「旧字段，保留兼容」）。
+   *  取值照抄 `ReadBookConfig.kt:41-47`：
+   *  `0` 关 / `1` 实线 `SOLID` / `2` 虚线 `DASHED` / `3` 点线 `DOTTED` / `4` 双线 `DOUBLE` /
+   *  `5` 波浪 `WAVY` / `6` 双虚线 `DOUBLE_DASHED`。
+   *  ⚠️ **`6`（双虚线）CSS 无对应** ⇒ 渲染时**回落为虚线**（已写在 `styles/reader-style.ts` 的映射表注释，界面里也不提供该档）。
+   *  生效条件（`TextLine.kt:277-290` 的 `activeUnderlineMode`）：`mode != 0` **且** `underlineWidth > 0`
+   *  **且** 当前行属于「正文 / 标题」中被 `underline*Enabled` 放行的那一类。 */
+  underlineMode: number;
+  /** 下划线颜色。`:907`，默认 **0**。上游是 `underlineColor` + `underlineColorSet` **两个字段**
+   *  （`TextLine.kt:50-54`：`if (underlineColorSet) underlineColor else textColor`）——
+   *  本仓用 **`null` = 跟随正文色** 表达同一件事，不移植那个兼容标志。 */
+  underlineColor: string | null;
+  /** 下划线粗细。`:909`，默认 **1**（上游 `DEFAULT_UNDERLINE_WIDTH = 1f`，`:48`）。
+   *  ⚠️ `<= 0` 表示**不画**（`TextLine.kt:288`），不是「最细」。 */
+  underlineWidth: number;
+  /** 下划线与基线之间的距离。`:910`，默认 **4**（上游 `DEFAULT_UNDERLINE_DISTANCE = 4f`，`:51`） */
+  underlineDistance: number;
+  /** 正文行是否画下划线。`:911`，默认 **true** */
+  underlineBodyEnabled: boolean;
+  /** 标题行是否画下划线。`:912`，默认 **true**。
+   *  ⚠️ 本仓的章节标题是**独立 DOM 元素**（不在正文段落里），所以这一项的实际效果就是「标题要不要下划线」。 */
+  underlineTitleEnabled: boolean;
+
+  /* ---------------- 暂缓 / 不做（写清理由，防止后人当「漏了」再查一遍）----------------
+   * · `bgType` / `bgTypeNight` / `bgTypeEInk`（`:874-876`，0 颜色 / 1 assets 图片 / 2 其它图片）：
+   *   `1`（App 内置 assets）在 Web 无对应；`2`（本地图片）需要「选文件 + 持久化大对象」，与阅读样式不是一件事
+   *   ⇒ 本轮只做颜色背景；真要图片背景时按 `bgType` 的形状补，别在本轮塞一个只有 0 档能用的设置。
+   * · `pageAnim` / `pageAnimEInk`（`:886-887`）：`PageAnim.kt:9-17` = 0 覆盖 / 1 滑动 / 2 仿真 / **3 滚动** / 4 无动画，
+   *   `ReadView.kt:898 isScroll = pageAnim() == 3` —— 上游阅读器是**分页的自定义 View**。
+   *   本仓 Web 阅读浮层是**滚动式卡片**（≡ 上游 `pageAnim = 3`）⇒ 给其它档位就是**假设置**；
+   *   真要翻页动画 = 把阅读器重做成分页视图，属**独立需求**，不混在这一轮。
+   * · `titleNumberSize` / `titleNumberColor` / `titleNumberSpacing`（`:900-902`）：上游用在**分页布局**里
+   *   给章节标题算**行内编号**（`ChapterProvider.kt:293` `textSize = textSize + titleNumberSize`、
+   *   `TextChapterLayout.kt:100,378`）。本仓的 `ch.title` **本身已是「第 N 章 …」**，再加一个编号会重复
+   *   ⇒ 缓做（做之前要先定「编号从哪来、和已有标题怎么共存」）。
+   * · `splitChapterTitle`（`:899`）：上游把「第 N 章」与「标题正文」拆成两行分别排版。
+   *   与上一条同因（标题形态不同）⇒ 缓做。
+   */
+
   /* ---------------- 界面主题 / 封面配置（`#163`）----------------
    * ★ 这三组与上面的排版项**不是一回事**：上面是**正文**的（阅读样式），这里是**界面**的。
    *   上游也分得很开，只是都落在 SharedPreferences 里（所以在本仓同属 `prefs` 这一个对象）。 */
@@ -1061,6 +1200,32 @@ export function emptyGlobalReaderPrefs(): GlobalReaderPrefs {
     paragraphIndent: '　　', // :905（两个全角空格）
     textFont: '', // :888
     titleFont: '', // :889（空 = 跟随正文）
+    // ── 阅读样式全面化（`#164`）：逐条抄 `ReadBookConfig.kt:869-948` 的构造器默认值
+    bgStr: '#EEEEEE', // :870
+    bgStrNight: '#000000', // :871
+    bgStrEInk: '#FFFFFF', // :872
+    bgAlpha: 100, // :873（百分比）
+    textColor: '#3E3D3B', // :880
+    textColorNight: '#ADADAD', // :881
+    textColorEInk: '#000000', // :882
+    textAccentColor: '#E53935', // :883
+    textAccentColorNight: '#FE4D55', // :884
+    textAccentColorEInk: '#000000', // :885
+    paddingTop: 6, // :921
+    paddingLeft: 16, // :919
+    paddingRight: 16, // :920
+    paddingBottom: 6, // :918
+    titleMode: 0, // :896（0 居左）
+    titleColor: null, // :898（0 = 跟随正文色 ⇒ 本仓用 null 表达）
+    titleTopSpacing: 0, // :903
+    titleBottomSpacing: 0, // :904
+    titleLineSpacingExtra: 0, // :894
+    underlineMode: 0, // :906（0 = 关）
+    underlineColor: null, // :907（0 = 跟随正文色 ⇒ null）
+    underlineWidth: 1, // :909 / DEFAULT_UNDERLINE_WIDTH :48
+    underlineDistance: 4, // :910 / DEFAULT_UNDERLINE_DISTANCE :51
+    underlineBodyEnabled: true, // :911
+    underlineTitleEnabled: true, // :912
     // ── 界面主题 / 封面配置（`#163`）
     // ★ **两个槽的默认值都是「深色（本仓）」而不是上游那套亮色 `默认`** —— 这是**刻意**的：
     //   本仓界面的原生观感就是暗色（`styles/theme.css` 的 OmniFlow token）；
@@ -1131,6 +1296,124 @@ export function fillGlobalReaderPrefs(v: unknown): GlobalReaderPrefs {
  */
 export function isDefaultGlobalReaderPrefs(v: unknown): boolean {
   return stableStringify(fillGlobalReaderPrefs(v)) === stableStringify(emptyGlobalReaderPrefs());
+}
+
+/* ------------------------------------------------------------------ *
+ * 十一之三、阅读样式：**可覆盖字段的唯一清单**（`#164`）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 「阅读样式」的全部字段名 —— **全局默认** 与 **每本覆盖** 都只作用于这一集合。
+ *
+ * ## 为什么要有这份清单（而不是「反正都是 `GlobalReaderPrefs` 的键」）
+ * `GlobalReaderPrefs` 里**混着两类东西**（`#163` 起）：
+ *  · **阅读样式**（正文用：字号 / 行距 / 背景 / 文字色 / 边距 / 标题 / 下划线）；
+ *  · **界面主题 / 封面 / 阅读行为**（`uiDayTheme` / `uiThemes` / `cover` / `themeMode` /
+ *    `chineseConverterType` / `bookshelfSort` / `replaceEnableDefault` / `readBodyToLh` / 音频三项）。
+ * 「每本书可覆盖」只对**第一类**成立 —— 比如「这本书用夜间配色」是合理的，
+ * 「这本书用另一套界面主题」「这本书单独设置简繁转换」就荒谬了（那是应用级偏好）。
+ * ⇒ **用白名单显式划界**，而不是把整个 `GlobalReaderPrefs` 都做成可覆盖。
+ *
+ * ⚠️ 新增阅读样式字段时**必须**同步加进这里，否则它在「每本覆盖」里**静默失效**
+ * （表现是「阅读界面改了、退出去再进来又变回去」）—— 回归锁 `read-style.test.ts` 会盯着这件事。
+ */
+export const READ_STYLE_KEYS = [
+  // ── 排版（`#145` 已落地的 9 项）
+  'textSize',
+  'titleSize',
+  'textBold',
+  'letterSpacing',
+  'lineSpacingExtra',
+  'paragraphSpacing',
+  'paragraphIndent',
+  'textFont',
+  'titleFont',
+  // ── 背景（`#164`）
+  'bgStr',
+  'bgStrNight',
+  'bgStrEInk',
+  'bgAlpha',
+  // ── 文字颜色（`#164`）
+  'textColor',
+  'textColorNight',
+  'textColorEInk',
+  'textAccentColor',
+  'textAccentColorNight',
+  'textAccentColorEInk',
+  // ── 正文边距（`#164`）
+  'paddingTop',
+  'paddingLeft',
+  'paddingRight',
+  'paddingBottom',
+  // ── 标题（`#164`）
+  'titleMode',
+  'titleColor',
+  'titleTopSpacing',
+  'titleBottomSpacing',
+  'titleLineSpacingExtra',
+  // ── 下划线（`#164`）
+  'underlineMode',
+  'underlineColor',
+  'underlineWidth',
+  'underlineDistance',
+  'underlineBodyEnabled',
+  'underlineTitleEnabled',
+] as const;
+
+/** 阅读样式字段名 */
+export type ReadStyleKey = (typeof READ_STYLE_KEYS)[number];
+
+/** 从全局偏好里取出的「阅读样式」子集（**全部必填**） */
+export type ReadStyle = Pick<GlobalReaderPrefs, ReadStyleKey>;
+
+/**
+ * **每本书的阅读样式覆盖**（存 {@link ShelfBook.readStyle}）。
+ *
+ * ⚠️ 每个键都 `?` —— 「没写」= 跟随全局。**不要**用 `null` 表示「跟随」：
+ * `null` 在 `titleColor` / `underlineColor` 上**本身就是一个有意义的取值**（= 跟随正文色），
+ * 两者混起来就分不清「没设置」和「设置为跟随」了。所以：
+ *  · 键**不存在** ⇒ 不覆盖；
+ *  · 键 = `null` ⇒ 覆盖成「跟随正文色」（仅 `titleColor` / `underlineColor` 有此取值）。
+ */
+export type ReadStyleOverride = Partial<ReadStyle>;
+
+/**
+ * 从任意对象里**只挑出**阅读样式的键（丢开界面主题/封面/行为项）。
+ *
+ * 用途：`GlobalReaderPrefs` → {@link ReadStyle}（渲染层只需要这一小块）；
+ * **未给的键不出现在结果里**（配合 {@link mergeReadStyle} 才能表达「不覆盖」）。
+ */
+export function pickReadStyle(v: unknown): ReadStyleOverride {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return {};
+  const src = v as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const k of READ_STYLE_KEYS) {
+    // ⚠️ 判的是 `k in src` 而不是 `src[k] !== undefined`：两者在 JSON 往返后等价，
+    //    但显式写了 `undefined` 的键在这里也该被跳过（它不携带信息）。
+    if (src[k] !== undefined) out[k] = src[k];
+  }
+  return out as ReadStyleOverride;
+}
+
+/**
+ * **合并规则唯一实现**：生效阅读样式 = `全局默认` ⊕ `每本覆盖`。
+ *
+ * · 逐键覆盖，**只有 `override` 里存在的键**才生效（`undefined` 不算存在）；
+ * · `override` 里的 `null` **是有效值**，会真的覆盖（见 {@link ReadStyleOverride} 的说明）；
+ * · `global` 不完整时用 {@link emptyGlobalReaderPrefs} 补齐（旧数据 / 局部对象）。
+ *
+ * ⚠️ 别在组件或 store 里再写一份 `{ ...global, ...override }`：**那是 `undefined` 也会覆盖的版本**
+ * （`{...a, b: undefined}` 会把 `a.b` 抹成 `undefined`），于是「只覆盖了字号」会顺手把颜色清空。
+ */
+export function mergeReadStyle(global: unknown, override?: ReadStyleOverride | null): ReadStyle {
+  const g = pickReadStyle(fillGlobalReaderPrefs(global)) as Record<string, unknown>;
+  const o = override && typeof override === 'object' ? override : {};
+  const out: Record<string, unknown> = { ...g };
+  for (const k of READ_STYLE_KEYS) {
+    const v = (o as Record<string, unknown>)[k];
+    if (v !== undefined) out[k] = v;
+  }
+  return out as ReadStyle;
 }
 
 /* ------------------------------------------------------------------ *

@@ -9,6 +9,8 @@ import RichIntro from './RichIntro.vue';
 import MediaPlayer from './MediaPlayer.vue';
 // 「加入书架」对话框（用户实测 ①-3：选现有分组 / 就地新建分组）
 import AddToShelfDialog from './AddToShelfDialog.vue';
+// `#164`：阅读样式面板 —— 与「设置 → 阅读」**同一个组件**（这里 target="book" 改当前书）
+import ReadStylePanel from './ReadStylePanel.vue';
 // 全局 Toast（操作反馈：已加书签 / 目录已更新 / 缓存进度…）
 import { toast } from '../toast';
 // 字典（4-5）：规则 + 查词（执行在服务端 `/api/dict/query`，见 stores/dict.ts）
@@ -428,7 +430,7 @@ function onBodyScroll(): void {
 
 /** **4-3 目录 / 书签 / 搜索侧滑浮层** */
 const sidePanel = ref(false);
-const sideTab = ref<'toc' | 'bookmarks' | 'search'>('toc');
+const sideTab = ref<'toc' | 'bookmarks' | 'search' | 'style'>('toc');
 const sideTocEl = ref<HTMLElement | null>(null);
 /** 侧栏根元素（打开「搜索」tab 后把输入框聚焦用） */
 const sideEl = ref<HTMLElement | null>(null);
@@ -1057,7 +1059,8 @@ onBeforeUnmount(() => {
             <button class="btn mini" title="书内搜索（只搜已缓存的正文）" @click="openSearchTab()">🔍 搜索</button>
             <button class="btn mini" :disabled="r.chapterIdx >= (r.detail?.chapters?.length ?? 0) - 1" @click="r.chOffset(1)" title="快捷键 →">下一章 →</button>
           </div>
-          <h3 class="rd-chapter">{{ r.displayTitle }}</h3>
+          <!-- `#164`：标题是正文卡片的**兄弟**节点 ⇒ 变量要单独绑一次（用不含 background 的那组） -->
+          <h3 class="rd-chapter rd-book-title" :style="r.readerTitleVars">{{ r.displayTitle }}</h3>
           <div v-if="isMedia" class="rd-media">
             <!-- 音频源不走这里：`openChapter` 已被改道给全局浮窗播放器（见 script 里的 watch）。
                  这一段是防御性提示 —— 万一有时序让浮层先进了正文，用户也能一键转交。 -->
@@ -1085,7 +1088,8 @@ onBeforeUnmount(() => {
               <summary>{{ r.detail?.kind === 'video' ? '弹幕' : '歌词 / 附加内容' }}</summary>
               <pre class="rd-sub-body">{{ r.chapter.subContent }}</pre>
             </details>
-            <p class="rd-chapter" style="margin-top: 10px">{{ r.displayTitle }}</p>
+            <!-- 媒体分支的标题同样是「当前章节名」，`#164` 起也吃标题样式（`marginTop` 交给 `--rd-title-mt`） -->
+            <p class="rd-chapter rd-book-title" :style="r.readerTitleVars">{{ r.displayTitle }}</p>
           </div>
           <div v-else-if="isComic" class="rd-content rd-comic" :class="{ single: comicStyle === 'SINGLE' }">
             <template v-if="showImages">
@@ -1234,6 +1238,10 @@ onBeforeUnmount(() => {
             <button class="rd-side-tab" :class="{ on: sideTab === 'search' }" @click="sideTab = 'search'">
               搜索{{ r.bookSearchHits.length ? `（${r.bookSearchHits.length}）` : '' }}
             </button>
+            <!-- `#164` 本书样式：改的是**当前这本书**（设置页改的是全局默认） -->
+            <button class="rd-side-tab" :class="{ on: sideTab === 'style' }" @click="sideTab = 'style'">
+              样式{{ r.hasBookReadStyle ? ' •' : '' }}
+            </button>
             <span style="flex: 1"></span>
             <button class="btn mini" :disabled="refreshing || r.detailLoading" title="重新拉取目录（书架里的书会同步更新本地目录信息）" @click="updateToc()">
               {{ refreshing ? '⟳ 更新中…' : '↻ 更新目录' }}
@@ -1290,6 +1298,15 @@ onBeforeUnmount(() => {
               <div v-if="!r.currentBookmarks.length" class="empty">
                 还没有书签。阅读时选中文字即可加入书签。
               </div>
+            </div>
+          </template>
+
+          <!-- 样式 tab（`#164`）：**当前这本书**的阅读样式覆盖。
+               ⚠️ 与「设置 → 阅读」共用同一个组件（`ReadStylePanel`），只换 `target`：
+               那边写全局默认，这边写 `ShelfBook.readStyle`。 -->
+          <template v-else-if="sideTab === 'style'">
+            <div class="rd-side-scroll">
+              <ReadStylePanel target="book" />
             </div>
           </template>
 
@@ -1512,11 +1529,50 @@ onBeforeUnmount(() => {
   font-weight: var(--rd-fw, 400);
   font-family: var(--rd-font, inherit);
   border-radius: 8px;
-  padding: 12px 16px;
+  /* `#164` 正文边距（上游 `Config.padding*` 默认 6/16/16/6 —— 逐项照抄，见契约同名字段注释） */
+  padding: var(--rd-pt, 6px) var(--rd-pr, 16px) var(--rd-pb, 6px) var(--rd-pl, 16px);
+  /* ⚠️ `#164` 修掉一个 `#145` 留下的真 bug：这里**曾经**还有一条同权重的
+     `.rd-content p { margin: 0 0 14px; text-indent: 2em }` 写在样式表**后面**，
+     把下面这条整个压掉了 ⇒ 用户改的「段距 / 缩进」**完全不生效**（且不报错）。
+     删掉那条；**新增正文段样式时只改这一处**。 */
+  /* 站内搜索/高亮的命中词不能被下划线覆盖成看不清 —— 见 `.rd-hl` 的注释 */
 }
 /* 章节标题：`titleSize = 0`（上游哨兵）时 `--rd-title-fs` 是 `inherit` ⇒ 跟随正文大小 */
 .rd-chapter { font-family: var(--rd-title-font, inherit); font-size: var(--rd-title-fs, inherit); }
-.rd-content p { margin: 0 0 var(--rd-ps, 2px); text-indent: var(--rd-indent, 2em); }
+/**
+ * **正文段落**（`#145` 排版 + `#164` 下划线）。
+ *
+ * ⚠️ 下划线用 `text-decoration` 而**不是** `border-bottom`：上游 `TextLine.kt` 画的是**每行**一条线，
+ * `border-bottom` 只在段尾画一条（多行段落会差很多）。
+ * ⚠️ `text-underline-offset` **不能**写进 `text-decoration` 简写（CSS 不接受）⇒ 单独一条，
+ * 值来自 `--rd-ul-body-offset`（装配见 `styles/reader-theme.ts` 的 `readerUnderlineVars`）。
+ */
+.rd-content p {
+  margin: 0 0 var(--rd-ps, 2px);
+  text-indent: var(--rd-indent, 2em);
+  text-decoration: var(--rd-ul-body, none);
+  text-underline-offset: var(--rd-ul-body-offset, 0px);
+}
+/**
+ * **当前阅读的章节标题**（与目录里那个「目录（N 章）」标题**共用** `.rd-chapter`，
+ * 所以额外挂一个 `rd-book-title` 来区分 —— **只加不改**，既有按 `.rd-chapter` 的断言不受影响）。
+ *
+ * ⚠️ 它**不在** `.rd-content` 里面（是兄弟节点），所以 `:style` 要**单独绑一次** `readerStyleVars`
+ * （见模板）。不绑的话标题拿不到 `--rd-title-*` / `--rd-ul-title*`，设置就成了「只有正文生效」。
+ */
+/* ⚠️ 各处 `var(--x, 默认)` 的**默认值一律取上游 `Config()` 的 Kotlin 默认值**（不取「改之前的观感」）——
+   否则「设置没同步过来」和「默认值」会渲染成两个样子，而两者本该完全一致。
+   代价：标题上下间距的默认值由原来的 `14px/8px` 变成上游的 `0/0`（工具栏自带 8px 下边距，不会贴死）。 */
+.rd-book-title {
+  color: var(--rd-title-color, inherit);
+  display: var(--rd-title-display, block);
+  text-align: var(--rd-title-align, left);
+  margin-top: var(--rd-title-mt, 0px);
+  margin-bottom: var(--rd-title-mb, 0px);
+  line-height: var(--rd-title-lh, inherit);
+  text-decoration: var(--rd-ul-title, none);
+  text-underline-offset: var(--rd-ul-title-offset, 0px);
+}
 /**
  * `#146` 划线高亮的底色。
  *
@@ -1580,7 +1636,10 @@ onBeforeUnmount(() => {
 .rd-imgtext { opacity: .7; word-break: break-all; }
 .rd-comic img { width: 100%; height: auto; display: block; background: #111; min-height: 60px; vertical-align: top; }
 /* 正文区颜色改由内联 `readerStyleVars` 提供（见 `#145` 的 CSS 注释），此处不再有 .rd-dark / .rd-sepia */
-.rd-content p { margin: 0 0 14px; text-indent: 2em; }
+/* ⚠️ `#164`：这里**曾**有一条 `.rd-content p { margin: 0 0 14px; text-indent: 2em }`。
+   它与上面的同选择器规则**权重相同且在后**，把 `--rd-ps` / `--rd-indent` 整个压掉
+   ⇒ 「段距 / 缩进」两个设置在界面上**改了没反应**（而且不报错、控制台也干净）。
+   已删除。**不要**再在这里补 `.rd-content p` 的第二条规则。 */
 /**
  * 目录网格。
  *
@@ -1719,7 +1778,10 @@ onBeforeUnmount(() => {
   animation: rd-slide-in 0.18s ease;
 }
 @keyframes rd-slide-in { from { transform: translateX(18px); opacity: 0.4; } to { transform: none; opacity: 1; } }
-.rd-side-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+/* `#164`：tab 变成 4 个（目录/书签/搜索/样式）⇒ 允许换行，窄屏下不会把「✕」挤出可视区 */
+.rd-side-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+/* 「样式」tab 的内容比目录长得多 ⇒ 自身滚动，别把头部顶出去 */
+.rd-side-scroll { flex: 1; overflow-y: auto; padding: 8px 12px 14px; }
 .rd-side-tab {
   border: none; background: none; color: var(--muted); cursor: pointer;
   font-size: 13px; padding: 4px 2px; font-family: var(--font);

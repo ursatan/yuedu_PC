@@ -37,6 +37,7 @@ import {
   type GlobalReaderPrefs,
   type ReadRecord,
   type ReadRecordShow,
+  type ReadStyleOverride,
   type ReplaceRule,
   type ShelfBook,
   type ShelfChapter,
@@ -54,8 +55,9 @@ import {
 
 /** 每批写入条数；批间让出事件循环。权衡：太小 → 事务开销大；太大 → 单次卡顿变长 */
 const YIELD_EVERY = 2000;
-/** 当前 schema 版本（写进 `PRAGMA user_version`） */
-const SCHEMA_VERSION = 2;
+/** 当前 schema 版本（写进 `PRAGMA user_version`）
+ *  · v2 → v3（`#164`）：`books` 增加扩展列 `readStyle`（每本书的阅读样式覆盖，JSON）。 */
+const SCHEMA_VERSION = 3;
 
 /**
  * 让出事件循环。
@@ -135,7 +137,13 @@ CREATE TABLE IF NOT EXISTS books (
   -- ⚠️ 本仓扩展列（Legado 的 books 表没有）：引擎 payload（JSON 字符串）。
   -- 为什么与 variable 分开存：variable 是**源脚本的命名空间**（语料 10 个源在用 book.getVariable()），
   -- 借它存引擎数据会撞车。详见 contract/user-data.ts 的同名字段注释。
-  payload              TEXT
+  payload              TEXT,
+  -- ⚠️ 本仓扩展列（Legado 的 books 表没有）：每本书的**阅读样式覆盖**（JSON，#164）。
+  -- ⚠️ 本 DDL 是**模板字符串**：注释里**禁反引号**（一个反引号就会截断整段 DDL，报 TS1127）。
+  -- 为什么不复用上面的 readConfig：readConfig 的语义是「这本书用**哪一套**命名样式」（引用），
+  -- 而这里存的是「样式**本身**」（值）—— 塞进去就是语义撞车 + 第二份真相源。
+  -- 详见 contract/user-data.ts 的 ShelfBook.readStyle 注释。
+  readStyle            TEXT
 );
 -- D1：同名同作者视为同一本书（Legado Book.kt:37 的唯一索引 + BookDao REPLACE 语义）。
 -- 实现细则：排除「书名与作者都为空」的占位行 —— Legado 不会插入空书，我们的新建流程可能，
@@ -257,7 +265,7 @@ const BOOK_COLUMNS = [
   'latestChapterTitle', 'latestChapterTime', 'lastCheckTime', 'lastCheckCount', 'totalChapterNum',
   'durChapterTitle', 'durChapterIndex', 'durVolumeIndex', 'chapterInVolumeIndex', 'durChapterPos',
   'durChapterTime', 'wordCount', 'canUpdate', '"order"', 'originOrder', 'variable', 'readConfig',
-  'syncTime', 'persistedCoverUrl', 'payload',
+  'syncTime', 'persistedCoverUrl', 'payload', 'readStyle',
 ] as const;
 
 const BOOK_PARAMS = BOOK_COLUMNS.map((c) => ':' + c.replace(/"/g, '')).join(', ');
@@ -408,6 +416,20 @@ function migrate(db: SqlDatabase): void {
     } catch (e) {
       // 只有「列已存在」可以吞（幂等重跑）；其它错误必须冒泡 —— 否则会「迁移看起来成功、
       // 但列没加上」⇒ 后续所有 payload 读写静默失败。
+      if (!/duplicate column/i.test(String((e as Error)?.message ?? e))) throw e;
+    }
+  }
+  /**
+   * v1/v2 → v3（`#164`）：`books` 增加扩展列 `readStyle`。
+   *
+   * ⚠️ 判据是 `version <= 2` 而**不是** `version === 2` —— 从 v1 直接升到 v3 的用户
+   * （中间那版从没跑过）**同样**要拿到这一列。写成 `=== 2` 会让这批用户的 `readStyle` 永远加不上，
+   * 而症状是「每本覆盖存了就丢」，不报任何错。
+   */
+  if (version <= 2) {
+    try {
+      db.exec('ALTER TABLE books ADD COLUMN readStyle TEXT');
+    } catch (e) {
       if (!/duplicate column/i.test(String((e as Error)?.message ?? e))) throw e;
     }
   }
@@ -604,6 +626,9 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
     syncTime: bk.syncTime,
     persistedCoverUrl: bk.persistedCoverUrl,
     payload: bk.payload ?? null,
+    // 同 readConfig：对象列 → JSON 字符串。`null` 表示「不覆盖，跟随全局」（**不要**存 `'{}'`，
+    // 那样「没设置过」与「设置成空」不可区分 ⇒ 用户点「恢复默认」会留下一个空对象而不是清掉）。
+    readStyle: bk.readStyle ? JSON.stringify(bk.readStyle) : null,
   });
 
   const rowToBook = (r: Record<string, unknown>): ShelfBook => ({
@@ -646,6 +671,9 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
     persistedCoverUrl: ns(r['persistedCoverUrl']),
     // 本仓扩展列（列见 DDL 注释）：JSON 字符串原样带回，前端自己 JSON.parse
     payload: ns(r['payload']),
+    // 本仓扩展列（`#164`）：对象列 → 解析回对象。**`null` 必须原样保留**（= 不覆盖），
+    // 不能因为「解析失败就退回 `{}`」把 `null` 吞掉 —— 那会把「跟随全局」变成「覆盖成空」。
+    readStyle: r['readStyle'] == null ? null : jsonOf<ReadStyleOverride>(r['readStyle'], {}),
   });
 
   /** 写一本书：先按 D1 删掉同名同作者的「另一本」，再 upsert（UPSERT 不触发级联） */

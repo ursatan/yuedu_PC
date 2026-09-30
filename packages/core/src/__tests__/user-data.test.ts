@@ -19,6 +19,7 @@ import {
   BookType,
   ChineseConvertType,
   LOCAL_TAG,
+  READ_STYLE_KEYS,
   REPLACE_RULE_ORDER_DEFAULT,
   UNKNOWN_TITLE_LENGTH,
   WEBDAV_TAG,
@@ -54,7 +55,7 @@ import {
  * ② 有人不敢加扩展字段（于是去借 `variable` 之类的槽 —— 2026-09-25 评估过，会撞源脚本命名空间）。
  * 所以：**总数 = Legado 字段数 + 本名单长度**，且名单里的字段必须真实存在。
  */
-const SHELF_BOOK_EXTENSIONS = ['payload'] as const;
+const SHELF_BOOK_EXTENSIONS = ['payload', 'readStyle'] as const;
 
 /**
  * `GlobalReaderPrefs` 里来自 `ReadBookConfig.Config` 的**排版项**（`#145` 新增）。
@@ -80,6 +81,30 @@ const READ_PREFS_TYPOGRAPHY_KEYS = [
  */
 const READ_PREFS_UI_KEYS = ['uiDayTheme', 'uiNightTheme', 'uiThemes', 'cover'] as const;
 
+/**
+ * `GlobalReaderPrefs` 里 `#164` 新增的**阅读样式全面化**项（25 项）。
+ *
+ * 它们**全部来自 `ReadBookConfig.Config`**（背景 4 / 文字色 6 / 边距 4 / 标题 5 / 下划线 6），
+ * 与上一组「排版项」同源，只是分两批落地（`#145` 9 项 + `#164` 25 项）。
+ * ⚠️ 与契约的 `READ_STYLE_KEYS` 是**两个不同的集合**，别混：
+ *  · 这里的 25 项 = `#164` **新增**到 prefs 的字段（用于数「GlobalReaderPrefs 一共几个字段」）；
+ *  · `READ_STYLE_KEYS`（34 项）= 「**可被每本书覆盖**」的白名单（= 上面的 25 + 排版 9）。
+ *  两者混用会让「字段数」与「可覆盖范围」两个断言互相污染。
+ */
+const READ_PREFS_STYLE_KEYS = [
+  'bgStr', 'bgStrNight', 'bgStrEInk', 'bgAlpha',
+  'textColor', 'textColorNight', 'textColorEInk',
+  'textAccentColor', 'textAccentColorNight', 'textAccentColorEInk',
+  'paddingTop', 'paddingLeft', 'paddingRight', 'paddingBottom',
+  'titleMode', 'titleColor', 'titleTopSpacing', 'titleBottomSpacing', 'titleLineSpacingExtra',
+  'underlineMode', 'underlineColor', 'underlineWidth', 'underlineDistance',
+  'underlineBodyEnabled', 'underlineTitleEnabled',
+] as const;
+
+/** `GlobalReaderPrefs` 字段总数的**权威表达式**（改契约就必须改这里，改不动说明漏了登记） */
+const READ_PREFS_TOTAL =
+  8 + READ_PREFS_TYPOGRAPHY_KEYS.length + READ_PREFS_UI_KEYS.length + READ_PREFS_STYLE_KEYS.length;
+
 test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩展字段）', () => {
   // Book.kt:43-129 —— 34 个持久化字段（不含 @Ignore/@IgnoredOnParcel 的 infoHtml/tocHtml/downloadUrls 等）
   const keys = Object.keys(emptyShelfBook());
@@ -99,8 +124,8 @@ test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩
   const prefsKeys = Object.keys(emptyGlobalReaderPrefs());
   assert.equal(
     prefsKeys.length,
-    8 + READ_PREFS_TYPOGRAPHY_KEYS.length + READ_PREFS_UI_KEYS.length,
-    'GlobalReaderPrefs = 8 个全局项 + 9 个排版项（ReadBookConfig.kt:868-917 的 Config）+ 4 个界面主题项（#163）',
+    READ_PREFS_TOTAL,
+    'GlobalReaderPrefs = 8 个全局项 + 9 个排版项（#145）+ 4 个界面主题项（#163）+ 25 个阅读样式项（#164）',
   );
   for (const k of READ_PREFS_TYPOGRAPHY_KEYS) {
     assert.ok(prefsKeys.includes(k), `登记的排版字段「${k}」必须真实存在于契约里`);
@@ -108,6 +133,19 @@ test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩
   for (const k of READ_PREFS_UI_KEYS) {
     assert.ok(prefsKeys.includes(k), `登记的界面主题字段「${k}」必须真实存在于契约里`);
   }
+  for (const k of READ_PREFS_STYLE_KEYS) {
+    assert.ok(prefsKeys.includes(k), `登记的阅读样式字段「${k}」必须真实存在于契约里`);
+  }
+  /**
+   * ★ 防空转：`READ_PREFS_STYLE_KEYS`（本文件，25 项）与契约的 `READ_STYLE_KEYS`（可覆盖白名单，34 项）
+   * 必须**精确对得上**：`契约白名单 = 排版 9 + 样式 25`。
+   * 只数总数是假通过 —— 「契约里多了一个可覆盖键、但本文件没登记」会让总数照样对（因为另一个方向漏了）。
+   */
+  assert.deepEqual(
+    [...READ_STYLE_KEYS].sort(),
+    [...READ_PREFS_TYPOGRAPHY_KEYS, ...READ_PREFS_STYLE_KEYS].sort(),
+    '契约的可覆盖白名单必须恰好等于「排版 9 + 阅读样式 25」',
+  );
 });
 
 /* ---------------- GlobalReaderPrefs 排版项默认值（`ReadBookConfig.kt:868-917`） ---------------- */
@@ -317,9 +355,9 @@ test('默认值工厂：字段数与关键默认值（与接口一一对应）',
     ['emptyBookGroup', emptyBookGroup(1), 8],
     ['emptyReadRecord', emptyReadRecord('d', 'b', 0), 5],
     ['emptyCacheEntry', emptyCacheEntry('k'), 3],
-    // 8 个全局项 + 9 个排版项（`ReadBookConfig.kt:868-917` 的 Config，见文件上方常量）
-    // + 4 个界面主题项（`#163`）
-    ['emptyGlobalReaderPrefs', emptyGlobalReaderPrefs(), 8 + READ_PREFS_TYPOGRAPHY_KEYS.length + READ_PREFS_UI_KEYS.length],
+    // 8 个全局项 + 9 个排版项（`#145`）+ 4 个界面主题项（`#163`）+ 25 个阅读样式项（`#164`）
+    // —— 权威表达式见文件上方的 READ_PREFS_TOTAL
+    ['emptyGlobalReaderPrefs', emptyGlobalReaderPrefs(), READ_PREFS_TOTAL],
     ['emptyUiThemeConfig', emptyUiThemeConfig('x'), 9], // ThemeConfig.Config 主构造器 = 9 字段（ThemeConfig.kt:492-502）
     ['emptyUiCoverConfig', emptyUiCoverConfig(), 9], // pref_config_cover.xml 收录项（见契约注释的「故意没收录」名单）
   ] as const) {

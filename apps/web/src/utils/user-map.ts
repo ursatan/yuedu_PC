@@ -197,6 +197,10 @@ export function shelfBookToContract(b: ShelfBook, key: string): ContractShelfBoo
     syncTime: 0,
     persistedCoverUrl: null,
     payload: payloadToJson(b.payload),
+    // 每本书的阅读样式覆盖（`#164`，契约里显式标注的本仓扩展字段）。
+    // ⚠️ 必须**双向**映射 —— 漏了任何一边，用户改的「本书样式」就会在下次对齐时静默丢掉
+    // （服务端对齐是「服务端为准」，丢一边＝覆盖被服务端的旧值抹掉）。回归锁 `read-style.test.ts` 盯着这条。
+    readStyle: b.readStyle ?? null,
   };
 }
 
@@ -225,6 +229,11 @@ export function contractToShelfBook(c: ContractShelfBook): ShelfBook {
     totalChapterNum: c.totalChapterNum,
     canUpdate: c.canUpdate,
     lastCheckCount: c.lastCheckCount,
+    // `#164`：每本覆盖。`null` 原样保留（= 不覆盖）——
+    // ⚠️ 别写成 `c.readStyle ?? undefined`：`undefined` 在写回本地缓存时会被 JSON 丢掉，
+    // 而 `null` 会留下来，两者对「这份数据到底有没有这回事」的可见性不同；
+    // 语义上两者都表示「不覆盖」，所以这里保留服务端给的形状即可。
+    readStyle: c.readStyle ?? null,
   };
 }
 

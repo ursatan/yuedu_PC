@@ -406,7 +406,8 @@ test('openUserStore：默认走 SQLite，schema 版本已写入', async () => {
     await r.store.close();
     assert.ok(await hasSqliteSupport(), '本机 Node 应支持 node:sqlite');
     // v2：`books` 增加本仓扩展列 `payload`（Phase 1.4，见 contract/user-data.ts 同名字段）
-    assert.equal(USER_STORE_SCHEMA_VERSION, 2);
+    // v3：`books` 增加本仓扩展列 `readStyle`（`#164` 每本书的阅读样式覆盖）
+    assert.equal(USER_STORE_SCHEMA_VERSION, 3);
   } finally {
     cleanup(dir);
   }

@@ -1,0 +1,181 @@
+/**
+ * 「阅读样式：全局默认 ⊕ 每本覆盖」回归锁（`#164`）。
+ *
+ * ## 为什么值得单独一个文件
+ * 这一块有**两类静默失败**，都不报错、控制台也干净：
+ *  ① **清单与对象漂移**：`READ_STYLE_KEYS` 是「哪些字段可被每本覆盖」的白名单，
+ *     新增一个阅读样式字段却忘了加进去 ⇒ 它在「本书样式」里**静默失效**
+ *     （用户会看到「改了、退出去再进来又变回去」）；
+ *  ② **持久化漏字段**：`readStyle` 要过 `ShelfBook` → `user-map` → REST → SQLite 四道关，
+ *     任何一道漏了都表现为「存了就丢」。
+ *
+ * ## 防空转（本文件最重要的两条）
+ *  · **清单覆盖**：断言 `READ_STYLE_KEYS` 的每一项**都真的存在于** `emptyGlobalReaderPrefs()`，
+ *    且反过来断言「契约里那 34 个排版/样式字段**一个不少**」——
+ *    只测「清单里的键有值」是假通过（清单少写了一项照样过）。
+ *  · **空覆盖 = 不覆盖**：`mergeReadStyle(g, {})` 必须**逐键等于** `pickReadStyle(g)`。
+ *    只测「覆盖生效了」同样会漏掉「顺带把别的键抹空」这种错（`{...a, b: undefined}` 就是它）。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import {
+  READ_STYLE_KEYS,
+  emptyGlobalReaderPrefs,
+  emptyShelfBook,
+  mergeReadStyle,
+  pickReadStyle,
+  type ShelfBook,
+} from '../contract/user-data';
+import { createJsonUserStore, createSqliteUserStore, hasSqliteSupport, type UserDataStore } from '../user-store';
+
+function tempDir(): string {
+  return mkdtempSync(join(tmpdir(), 'yuedu-rstyle-'));
+}
+
+/** 阅读样式字段的**期望全集**（34 项）—— 手写一遍，故意的：清单改了这里就必须跟着改，改不动说明漏了。 */
+const EXPECTED_KEYS = [
+  // 排版 9（`#145`）
+  'textSize', 'titleSize', 'textBold', 'letterSpacing', 'lineSpacingExtra',
+  'paragraphSpacing', 'paragraphIndent', 'textFont', 'titleFont',
+  // 背景 4（`#164`）
+  'bgStr', 'bgStrNight', 'bgStrEInk', 'bgAlpha',
+  // 文字颜色 6（`#164`）
+  'textColor', 'textColorNight', 'textColorEInk',
+  'textAccentColor', 'textAccentColorNight', 'textAccentColorEInk',
+  // 正文边距 4（`#164`）
+  'paddingTop', 'paddingLeft', 'paddingRight', 'paddingBottom',
+  // 标题 5（`#164`）
+  'titleMode', 'titleColor', 'titleTopSpacing', 'titleBottomSpacing', 'titleLineSpacingExtra',
+  // 下划线 6（`#164`）
+  'underlineMode', 'underlineColor', 'underlineWidth', 'underlineDistance',
+  'underlineBodyEnabled', 'underlineTitleEnabled',
+].sort();
+
+test('① 防空转：READ_STYLE_KEYS 恰好覆盖期望的 34 项（多一项/少一项都要红）', () => {
+  assert.deepEqual([...READ_STYLE_KEYS].sort(), EXPECTED_KEYS);
+});
+
+test('② 防空转：清单每一项都**真的存在于** GlobalReaderPrefs 的默认值里', () => {
+  const d = emptyGlobalReaderPrefs() as unknown as Record<string, unknown>;
+  for (const k of READ_STYLE_KEYS) {
+    assert.ok(k in d, `READ_STYLE_KEYS 里的 ${k} 在 emptyGlobalReaderPrefs() 里不存在 —— 清单写错了`);
+  }
+});
+
+test('③ pickReadStyle 只取阅读样式：界面主题 / 封面 / 行为项**必须被丢掉**', () => {
+  const g = emptyGlobalReaderPrefs();
+  const picked = pickReadStyle(g) as Record<string, unknown>;
+  assert.equal(Object.keys(picked).length, READ_STYLE_KEYS.length);
+  for (const notStyle of ['themeMode', 'chineseConverterType', 'bookshelfSort', 'uiDayTheme', 'uiNightTheme', 'uiThemes', 'cover', 'readBodyToLh']) {
+    assert.ok(!(notStyle in picked), `${notStyle} 不是阅读样式，不该出现在 pickReadStyle 结果里`);
+  }
+});
+
+test('④ 防空转：空覆盖 == 不覆盖（逐键等于全局，不许把别的键抹空）', () => {
+  const g = emptyGlobalReaderPrefs();
+  g.bgStr = '#123456';
+  g.textSize = 33;
+  const merged = mergeReadStyle(g, {});
+  const base = pickReadStyle(g) as Record<string, unknown>;
+  assert.equal(Object.keys(merged).length, READ_STYLE_KEYS.length);
+  for (const k of READ_STYLE_KEYS) {
+    assert.equal((merged as Record<string, unknown>)[k], base[k], `${k} 在空覆盖下必须保持全局值`);
+  }
+});
+
+test('⑤ 逐键覆盖：只覆盖给了的键；`null` 是**有效值**（表达「跟随正文色」）', () => {
+  const g = emptyGlobalReaderPrefs();
+  const merged = mergeReadStyle(g, { textSize: 40, titleColor: null });
+  assert.equal(merged.textSize, 40, '给了的键要覆盖');
+  assert.equal(merged.titleColor, null, 'null 必须真的覆盖（它是「跟随正文色」的取值，不是「没给」）');
+  assert.equal(merged.bgStr, g.bgStr, '没给的键保持全局值');
+
+  // ⚠️ 反向锁：`undefined` 必须**等于没给** —— 这正是 `{...global, ...override}` 写法的病
+  const withUndef = mergeReadStyle(g, { textSize: undefined } as never);
+  assert.equal(withUndef.textSize, g.textSize, 'undefined 不该覆盖（否则「只改了颜色」会顺带把字号抹掉）');
+});
+
+test('⑥ 合并时全局对象可以是不完整的旧数据（会被补齐，不是崩）', () => {
+  const merged = mergeReadStyle({ textSize: 26 }, { bgAlpha: 50 });
+  assert.equal(merged.textSize, 26, '旧数据里的值要保住');
+  assert.equal(merged.bgAlpha, 50);
+  assert.equal(merged.paddingLeft, emptyGlobalReaderPrefs().paddingLeft, '缺的键补默认值');
+});
+
+test('⑦ ShelfBook 默认 readStyle 是 null（= 不覆盖，而不是{}）', () => {
+  assert.equal(emptyShelfBook().readStyle, null);
+});
+
+/* ---------------- 持久化往返（两个实现都跑，语义必须一致） ---------------- */
+
+const OVERRIDE = { textSize: 31, bgStr: '#101010', underlineMode: 2, titleColor: null, underlineBodyEnabled: false };
+
+/**
+ * 往返断言（**写完 → 关库 → 重开 → 再读**，不是同一个连接里读）。
+ * ⚠️ 必须重开：同一个句柄里读回走的是内存里的对象，**验不到列映射**；
+ * 只有关库重开才是真的「过了一遍磁盘」。`close()` 也不能省 —— 不关就 `EBUSY` 删不掉临时目录。
+ */
+async function roundTrip(store: UserDataStore, label: string): Promise<void> {
+  const key = `${label}-book`;
+  const b: ShelfBook = { ...emptyShelfBook(), bookUrl: key, origin: 'https://s.example.com', name: '样式往返' };
+  b.readStyle = { ...OVERRIDE };
+  await store.upsertBook(b);
+  // 「不覆盖」也要如实往返（`null` 不能被写成 `{}` 或被丢掉）
+  const b2: ShelfBook = { ...emptyShelfBook(), bookUrl: `${key}-2`, origin: 'https://s.example.com', name: '无覆盖' };
+  await store.upsertBook(b2);
+
+  const got = await store.getBook(key);
+  assert.ok(got, `${label}：应能取回这本书`);
+  assert.deepEqual(got.readStyle, OVERRIDE, `${label}：readStyle 必须逐键往返`);
+  assert.equal((await store.getBook(`${key}-2`))?.readStyle, null, `${label}：没设置过必须读回 null`);
+}
+
+test('⑧ JSON 实现：readStyle 往返', async () => {
+  const dir = tempDir();
+  try {
+    const store = await createJsonUserStore({ dir });
+    try {
+      await roundTrip(store, 'json');
+    } finally {
+      await store.close();
+    }
+    // 关库重开再读一次：JSON 实现是整个文档重写，重开能挡住「只在内存里对」的实现
+    const reopened = await createJsonUserStore({ dir });
+    try {
+      assert.deepEqual((await reopened.getBook('json-book'))?.readStyle, OVERRIDE, 'json：重开后仍要完整');
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('⑨ SQLite 实现：readStyle 往返（列漏加 / 映射漏写都会在这里红）', async (t) => {
+  if (!hasSqliteSupport()) {
+    t.skip('本环境没有 node:sqlite');
+    return;
+  }
+  const dir = tempDir();
+  try {
+    const store = await createSqliteUserStore({ dir });
+    try {
+      await roundTrip(store, 'sqlite');
+    } finally {
+      await store.close();
+    }
+    const reopened = await createSqliteUserStore({ dir });
+    try {
+      assert.deepEqual((await reopened.getBook('sqlite-book'))?.readStyle, OVERRIDE, 'sqlite：重开后仍要完整');
+      assert.equal((await reopened.getBook('sqlite-book-2'))?.readStyle, null, 'sqlite：重开后 null 仍是 null');
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

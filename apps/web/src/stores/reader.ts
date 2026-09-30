@@ -52,8 +52,12 @@ import {
   emptyGlobalReaderPrefs,
   fillGlobalReaderPrefs,
   isDefaultGlobalReaderPrefs,
+  mergeReadStyle,
+  pickReadStyle,
   type BookHighlight,
   type GlobalReaderPrefs,
+  type ReadStyle,
+  type ReadStyleOverride,
   type UiCoverConfig,
   type UiThemeConfig,
   type UnifiedChapter,
@@ -73,9 +77,15 @@ import {
 } from '../utils/book-search';
 import {
   READER_COLORS,
+  bgColorOf,
+  accentColorOf,
   normalizeThemeMode,
+  readStyleColors,
   readerColorSet,
   readerContentVars,
+  readerUnderlineVars,
+  textColorOf,
+  titleColorOf,
   type ReaderThemeMode,
 } from '../styles/reader-theme';
 export type { ShelfGroup };
@@ -147,6 +157,15 @@ export interface ShelfBook {  /**
    * 每次「更新」后按 `新章节数 - 旧章节数` 重算；用户读完最新章节后清零。
    */
   lastCheckCount?: number;
+  /**
+   * **这本书的阅读样式覆盖**（`#164`）—— ⚠️ **本仓扩展字段**，上游没有（理由见契约
+   * `ShelfBook.readStyle` 的长注释：上游阅读样式是全局的，`Book.ReadConfig` 19 字段里不含字号/字距/行距）。
+   *
+   * `undefined` / `null` = **不覆盖，跟随全局**。合并规则**唯一实现**是契约的 `mergeReadStyle`
+   * （逐键覆盖，`undefined` 的键不覆盖）—— 别在这里再写一份 `{ ...global, ...override }`：
+   * 那个版本连 `undefined` 一起覆盖，于是「只改了字号」会顺手把颜色抹空。
+   */
+  readStyle?: ReadStyleOverride | null;
 }
 
 /** 观影历史（影视详情/播放时记录） */
@@ -364,13 +383,62 @@ export const useReaderStore = defineStore('reader', () => {
 
   /** 生效的颜色集（`'day' | 'night' | 'eink'`） */
   const readerColorSetName = computed(() => readerColorSet(themeMode.value, prefersDark.value));
-  /** 生效的三色（上游 `Config()` 默认值，见 `styles/reader-theme.ts`） */
-  const readerColors = computed(() => READER_COLORS[readerColorSetName.value]);
+
+  /* ---------------- 生效阅读样式 = 全局默认 ⊕ 每本覆盖（`#164`） ----------------
+   * ⚠️ 下面几个 computed 里引用了**声明在后面**的 `it0` / `shelf`（第 550/564 行）。
+   *    这是**安全**的：`computed` 的求值是**惰性**的（Vue 只在第一次被读取时调 getter，
+   *    而那时 setup 早已跑完）。**但别把这个函数体的写法抄到非惰性场合**（那会踩 TDZ）。
+   */
+
+  /** 当前打开的书在书架里的条目（不在书架 / 没开书 ⇒ null） */
+  const currentShelfBook = computed<ShelfBook | null>(() => {
+    const q = { sourceId: sourceId.value, payload: it0.value?.payload };
+    if (!sourceId.value) return null;
+    const k = itemKey(q.sourceId, q.payload);
+    return shelf.value.find((b) => b.key === k) ?? null;
+  });
+
+  /** 当前这本书的覆盖（`null` = 没有覆盖 / 书不在书架）—— **「本书已改过样式」的唯一判据** */
+  const currentReadStyleOverride = computed<ReadStyleOverride | null>(
+    () => currentShelfBook.value?.readStyle ?? null,
+  );
+
+  /** 当前这本书**能不能**单独设样式（= 它在书架里）。不能时界面要如实说明，而不是让改动静默丢弃。 */
+  const canOverrideReadStyle = computed(() => currentShelfBook.value !== null);
+
+  /** 当前这本书**是否已经**设过覆盖（界面用它决定显示「恢复跟随全局」按钮） */
+  const hasBookReadStyle = computed(() => Object.keys(currentReadStyleOverride.value ?? {}).length > 0);
+
+  /**
+   * **生效的阅读样式**（渲染正文只认它；不要直接读 `prefs`）。
+   * ⚠️ 不需要自己加记忆化 —— `computed` 本身就是**依赖不变就不重算**的缓存；
+   * 手写一层 Map 缓存会引入「缓存键怎么算」这个新问题（键算错就会串样式）。
+   */
+  const readStyle = computed<ReadStyle>(() => mergeReadStyle(prefs.value, currentReadStyleOverride.value));
+
+  /** 生效的三色（`#164` 起**从偏好取**，不再是从常量表取；见 `styles/reader-theme.ts`） */
+  const readerColors = computed(() => readStyleColors(readStyle.value, readerColorSetName.value));
+
   /** 正文区的 CSS 自定义属性 + 前景/背景色（供 `ReaderOverlay` 直接绑 `:style`） */
   const readerStyleVars = computed<Record<string, string>>(() => ({
-    ...readerContentVars(prefs.value),
-    color: readerColors.value.text,
-    background: readerColors.value.bg,
+    ...readerContentVars(readStyle.value),
+    ...readerUnderlineVars(readStyle.value, readerColorSetName.value),
+    color: textColorOf(readStyle.value, readerColorSetName.value),
+    background: bgColorOf(readStyle.value, readerColorSetName.value),
+    '--rd-accent': accentColorOf(readStyle.value, readerColorSetName.value),
+  }));
+
+  /**
+   * **章节标题**的 CSS 变量（`#164`）。
+   *
+   * ⚠️ 必须与 {@link readerStyleVars} **分开**，不能复用：后者带 `background`，
+   * 而标题是正文卡片**外面**的兄弟元素 —— 套上正文底色会把它渲染成**一条色带**（`#164` 踩过）。
+   * 标题只需要「字体 / 字号 / 颜色 / 间距 / 下划线」这几类。
+   */
+  const readerTitleVars = computed<Record<string, string>>(() => ({
+    ...readerContentVars(readStyle.value),
+    ...readerUnderlineVars(readStyle.value, readerColorSetName.value),
+    color: titleColorOf(readStyle.value, readerColorSetName.value),
   }));
 
   /* ---------------- 界面主题（`#163`）----------------
@@ -1974,11 +2042,65 @@ export const useReaderStore = defineStore('reader', () => {
     patchPrefs({ themeMode: normalizeThemeMode(m) });
   }
 
+  /* ---------------- 阅读样式：全局默认 vs 每本覆盖（`#164`） ----------------
+   * 两件事**必须分开**（用户 2026-09-30 明确要求）：
+   *  · **设置页 → 改全局默认**（`patchReadStyle`）：所有「没单独设过」的书都跟着变；
+   *  · **阅读界面 → 改当前这本书**（`patchBookReadStyle`）：只影响这一本，写进 `ShelfBook.readStyle`。
+   * 两者写的是**不同的存储**：前者进 `prefs`（服务端 `/api/user/prefs`），
+   * 后者进书架条目（随书架的 pushDiff 一起上服务端）——所以**「本书覆盖」换设备也在**。
+   */
+
+  /** 去掉 `undefined` 的键 —— 合并时「没给」必须是**不覆盖**，不能是「覆盖成 undefined」 */
+  function definedOnly<T extends object>(patch: T): Partial<T> {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined) out[k] = v;
+    }
+    return out as Partial<T>;
+  }
+
+  /** 改**全局默认**阅读样式（设置页用）。只写阅读样式的键，界面主题/封面不受影响。 */
+  function patchReadStyle(patch: ReadStyleOverride): void {
+    const cur = pickReadStyle(prefs.value) as Record<string, unknown>;
+    patchPrefs({ ...cur, ...definedOnly(patch) } as Partial<GlobalReaderPrefs>);
+  }
+
+  /**
+   * 改**当前这本书**的阅读样式覆盖（阅读界面用）。
+   *
+   * ⚠️ 书**不在书架**时**不写**（返回 `false`）—— 因为可覆盖的样式存在书架条目上，
+   * 没有条目就没有地方存。这里**不偷偷把书加进书架**（那是用户没要求的副作用），
+   * 而是让界面如实提示「加入书架后可单独设置」。调用方拿返回值决定提示文案。
+   */
+  function patchBookReadStyle(patch: ReadStyleOverride): boolean {
+    const b = currentShelfBook.value;
+    if (!b) return false;
+    b.readStyle = { ...(b.readStyle ?? {}), ...definedOnly(patch) };
+    saveShelf();
+    return true;
+  }
+
+  /**
+   * 清掉当前这本书的覆盖（回到「跟随全局」）。
+   * ⚠️ 赋 `null` 而不是 `{}`：`{}` 在语义上是「覆盖了、但一个键都没有」，
+   * 与「从没覆盖过」不可区分（契约 `ShelfBook.readStyle` 的注释写了这条）。
+   */
+  function clearBookReadStyle(): boolean {
+    const b = currentShelfBook.value;
+    if (!b) return false;
+    b.readStyle = null;
+    saveShelf();
+    return true;
+  }
+
   return {
     firstReadableIndex,
     open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx,
     // 阅读偏好（`#145`：字号 / 主题 / 排版 —— 本地缓存 + 服务端）
-    prefs, readerFont, themeMode, readerColors, readerColorSetName, readerStyleVars, prefersDark,
+    prefs, readerFont, themeMode, readerColors, readerColorSetName, readerStyleVars, readerTitleVars, prefersDark,
+    // 阅读样式（`#164`）：生效样式 / 全局默认写入 / 每本覆盖
+    readStyle, currentReadStyleOverride, canOverrideReadStyle, hasBookReadStyle,
+    patchReadStyle, patchBookReadStyle, clearBookReadStyle,
     // 界面主题 / 封面配置（`#163`）
     uiTheme, uiIsNight, uiBgIsLight, uiThemeVars, uiCoverParams, activeUiThemeName,
     applyUiTheme, patchUiTheme, saveUiThemeAs, deleteUiTheme, patchCover,
