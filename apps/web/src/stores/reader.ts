@@ -18,12 +18,15 @@ import {
   deleteBook as deleteBookRemote,
   deleteBookmark as deleteBookmarkRemote,
   deleteGroup as deleteGroupRemote,
+  deleteHighlight as deleteHighlightRemote,
   listBookmarks as listBookmarksRemote,
   listBooks as listBooksRemote,
   listGroups as listGroupsRemote,
+  listHighlights as listHighlightsRemote,
   putBook as putBookRemote,
   putBookmark as putBookmarkRemote,
   putGroup as putGroupRemote,
+  putHighlight as putHighlightRemote,
 } from '../user-data';
 import {
   contractToBookmark, contractToShelfBook, bookmarkToContract, encodeItemKey, shelfBookToContract,
@@ -37,7 +40,7 @@ import {
   reconcile as reconcileEntity, registerSyncTarget, writeLocal, writeLocalObject,
   type SyncObjectPlan, type SyncPlan, type SyncSource,
 } from '../utils/server-sync';
-import { emptyGlobalReaderPrefs, type GlobalReaderPrefs } from '@yuedu/core/contract';
+import { emptyGlobalReaderPrefs, type BookHighlight, type GlobalReaderPrefs, type UnifiedChapter } from '@yuedu/core/contract';
 import {
   convertChinese,
   convertChineseBatch,
@@ -638,6 +641,138 @@ export const useReaderStore = defineStore('reader', () => {
 
   /** 当前正在看的书/剧的键（详情页上下文由 sourceId + it0.payload 决定） */
   const currentKey = computed(() => itemKey(sourceId.value, it0.value?.payload));
+
+  /* ---------------- 划线高亮 / 笔记（`#146`；契约 `BookHighlight` 13 字段） ----------------
+   *
+   * 与书签同构（同样 `time` 主键、同样「本地缓存 + 服务端」），所以直接复用同一套同步机制，
+   * 不再发明第二种。差异只有两处，都已在下面对应位置写明：
+   *  ① 契约 `BookHighlight` **自带 `bookUrl` / `bookAuthor`** ⇒ 不需要书签那种 `sourceId` 回填；
+   *  ② 定位锚点是**正文偏移**（见 `utils/chapter-text.ts` 的坐标系说明），不是页码。
+   */
+  const HIGHLIGHT_KEY = 'yuedu-highlights';
+  /** 本地缓存条数护栏（同书签：**权威在服务端**，只有写 localStorage 的那份截断） */
+  const HIGHLIGHT_CACHE_MAX = 500;
+  const highlights = ref<BookHighlight[]>(readLocal<BookHighlight>(HIGHLIGHT_KEY));
+  const HIGHLIGHTS_PENDING_KEY = 'yuedu-highlights-pending';
+
+  /**
+   * 章节的「次级定位键」（契约 `BookHighlight.chapterUrl`）。
+   *
+   * 优先取 payload 里的 `chapterUrl`（源给的章节地址；`reader.ts` 的续读定位也按这个口径），
+   * 没有再退回 `url`。**都没有就留空** —— 我们不编造 URL：本章的权威锚点是
+   * `chapterIndex` + 正文偏移，`chapterUrl` 只为「与 Legado 数据对齐 / 跨源重定位」存在。
+   */
+  function chapterUrlOf(ch: UnifiedChapter | undefined): string {
+    const p = ch?.payload as { chapterUrl?: string; url?: string } | undefined;
+    return p?.chapterUrl ?? p?.url ?? '';
+  }
+
+  /** 当前这本书的 `bookUrl`（= `encodeItemKey(itemKey(sourceId, payload))`） */
+  const currentBookUrl = computed(() => encodeItemKey(currentKey.value));
+
+  const HIGHLIGHTS_PLAN: SyncPlan<BookHighlight> = {
+    localKey: HIGHLIGHT_KEY,
+    pendingKey: HIGHLIGHTS_PENDING_KEY,
+    list: async () => listHighlightsRemote(),
+    put: (h) => putHighlightRemote(h),
+    remove: (time) => deleteHighlightRemote(time),
+    // 契约字段与远端一致（没有本仓扩展字段）⇒ 原样上行，不做映射
+    toRemote: (h) => h as unknown as Record<string, unknown>,
+    idOf: (h) => String(h.time),
+  };
+  const pushHighlights = createPusher(HIGHLIGHTS_PLAN, () => highlights.value, '高亮');
+  registerSyncTarget({
+    localKey: HIGHLIGHT_KEY,
+    pendingKey: HIGHLIGHTS_PENDING_KEY,
+    label: '高亮',
+    resync: () => pushDiff(HIGHLIGHTS_PLAN, highlights.value),
+  });
+
+  function saveHighlights(): void {
+    writeLocal(HIGHLIGHT_KEY, highlights.value.slice(0, HIGHLIGHT_CACHE_MAX));
+    pushHighlights();
+  }
+
+  async function hydrateHighlights(): Promise<SyncSource> {
+    const r = await pullEntity(HIGHLIGHTS_PLAN, highlights.value);
+    if (r.items) {
+      highlights.value = r.items;
+      writeLocal(HIGHLIGHT_KEY, highlights.value.slice(0, HIGHLIGHT_CACHE_MAX));
+    }
+    if (r.source !== 'server') {
+      console.info(`[reader] 高亮对齐来源：${r.source}（共 ${highlights.value.length} 条）`);
+    }
+    return r.source;
+  }
+
+  /**
+   * 当前这本书的高亮。
+   *
+   * 匹配口径**优先 `bookUrl`**（`BookHighlight` 自带，也是服务端的过滤器），
+   * 为空时回落到「书名+作者」（Legado 的原口径）—— 与书签同一个理由：
+   * 宁可同名书合并显示，也不要让用户的划线「凭空消失」。
+   */
+  const currentHighlights = computed(() => {
+    const url = currentBookUrl.value;
+    const title = detail.value?.title ?? '';
+    const author = detail.value?.author ?? detail.value?.subtitle ?? '';
+    return highlights.value
+      .filter((h) => (h.bookUrl ? h.bookUrl === url : h.bookName === title && h.bookAuthor === author))
+      .sort((a, b) => a.chapterIndex - b.chapterIndex || a.chapterPos - b.chapterPos);
+  });
+
+  /** 本章的高亮（渲染用） */
+  const currentChapterHighlights = computed(() =>
+    currentHighlights.value.filter((h) => h.chapterIndex === chapterIdx.value),
+  );
+
+  /**
+   * 新建一条划线/笔记。
+   *
+   * `chapterPos/chapterPosEnd` 是 `utils/chapter-text.ts` 坐标系里的**正文偏移**，
+   * 落库时写 `layoutTitleLength = 0`（原因为何如实，见该文件顶部的换算说明）。
+   */
+  function addHighlight(p: {
+    chapterIndex: number;
+    start: number;
+    end: number;
+    text: string;
+    note?: string;
+  }): BookHighlight | null {
+    if (!(p.end > p.start) || !p.text.trim()) return null;
+    const ch = detail.value?.chapters?.[p.chapterIndex];
+    const h: BookHighlight = {
+      time: Date.now(),
+      bookUrl: currentBookUrl.value,
+      chapterUrl: chapterUrlOf(ch),
+      bookName: detail.value?.title ?? '',
+      bookAuthor: detail.value?.author ?? detail.value?.subtitle ?? '',
+      chapterIndex: p.chapterIndex,
+      chapterPos: p.start,
+      chapterPosEnd: p.end,
+      // 我们的正文布局里标题是独立元素 ⇒ 正文里含 0 个标题字符（不等于「未知」的 -1）
+      layoutTitleLength: 0,
+      chapterName: ch?.title ?? chapter.value?.title ?? '',
+      bookText: p.text,
+      style: '',
+      note: p.note ?? '',
+    };
+    highlights.value = [h, ...highlights.value];
+    saveHighlights();
+    return h;
+  }
+
+  /** 给已有划线补/改笔记（`time` 是主键，改完仍是同一条） */
+  function setHighlightNote(time: number, note: string): void {
+    highlights.value = highlights.value.map((h) => (h.time === time ? { ...h, note } : h));
+    saveHighlights();
+  }
+
+  function removeHighlight(time: number): void {
+    highlights.value = highlights.value.filter((h) => h.time !== time);
+    saveHighlights();
+  }
+
   function hasInShelf(key: string): boolean {
     return !!key && shelf.value.some((b) => b.key === key);
   }
@@ -1628,7 +1763,7 @@ export const useReaderStore = defineStore('reader', () => {
     groups, groupsSorted, groupsVisible, groupBookCount, ungroupedCount, shelfSort, setShelfSort,
     createGroup, updateGroup, deleteGroup, moveGroup, setBookGroup, progressPercentOf, noteTocLoaded,
     // Phase 1.4（#66）：启动时与服务端对齐（main.ts 在 mount 前 await；离线则保持本地）
-    hydrateGroups, hydrateShelf, hydrateBookmarks,
+    hydrateGroups, hydrateShelf, hydrateBookmarks, hydrateHighlights,
     // `#145`：阅读偏好对齐（prefs 端点；策略同上）
     hydratePrefs,
     // 5-1 进度条 / 未读角标（判据照 Legado，见各函数注释）
@@ -1644,6 +1779,9 @@ export const useReaderStore = defineStore('reader', () => {
     cacheJob, cacheChapters, cancelCache, countCached, clearCached,
     // 书签（4-4）
     bookmarks, currentBookmarks, addBookmark, removeBookmark, hasBookmarkAt,
+    // 划线高亮/笔记（`#146`；与书签同构：本地缓存 + 服务端，见 HIGHLIGHTS_PLAN）
+    highlights, currentHighlights, currentChapterHighlights,
+    addHighlight, setHighlightNote, removeHighlight,
     setFont, setThemeMode, patchPrefs,
   };
 });

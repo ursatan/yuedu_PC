@@ -18,6 +18,10 @@ import { useDictStore } from '../stores/dict';
 import { decorateDictHtml, dictResultIsPlain, playDictAudio, playDictGif } from '../utils/dict-html';
 // 阅读主题档位表（`#145`：4 档，照抄上游 arrays.xml 的 theme_mode）
 import { READER_THEME_MODES } from '../styles/reader-theme';
+// `#146` 划线高亮：正文偏移坐标系（**只此一份**，说明见该文件顶部）
+import {
+  bodyPosToPara, buildChapterText, domRangeToBodyEx, localRangesForPara, reanchor, segmentText, trimRange,
+} from '../utils/chapter-text';
 
 const r = useReaderStore();
 const audio = useAudioStore();
@@ -475,14 +479,25 @@ function confirmCache(): void {
   void r.cacheChapters(from - 1, to - 1);
 }
 
-/** **4-4 选中文字菜单**（复制 / 全选 / 书签 / 字典 / 本地字典） */
+/** **4-4 选中文字菜单**（复制 / 全选 / 书签 / 划线 / 笔记 / 字典 / 本地字典） */
 const selMenuOpen = ref(false);
 const selText = ref('');
+/** 选区起点（书签跳转用）。**现在是准确值** —— 由 `domRangeToBody()` 算出，不再是 `indexOf` 的首个命中 */
 const selPos = ref(0);
+/**
+ * 选区的 `[起点, 终点)`（正文偏移）。
+ * `null` = 选区**不是一段可划线的正文**（落在标题上 / 漫画图 / 跨出正文容器）⇒ 划线按钮要禁用。
+ * 对齐上游：`ContentTextView.createHighlight()` 里 `if (startLine.isTitle || endLine.isTitle) return null`。
+ */
+const selRange = ref<[number, number] | null>(null);
+/** 「笔记」的内联输入（不用 `window.prompt`：它会阻塞整个页面，且样式与阅读界面完全脱节） */
+const noteOpen = ref(false);
+const noteText = ref('');
 /** 菜单锚点：`x` = 选区水平中心（已做左右防越界），`y` = 贴的那条边，`below` = 上方放不下改放下方 */
 const selXY = ref({ x: 0, y: 0, below: false });
 function hideSelMenu(): void {
   selMenuOpen.value = false;
+  noteOpen.value = false;
 }
 /** 菜单大致高度与半宽：只用来判「上方放得下吗 / 左右越界吗」，比量 DOM 稳（首帧量不到会抖） */
 const SELMENU_H = 34;
@@ -500,16 +515,64 @@ function showSelMenuFromSelection(): void {
   if (suppressMenu) return;
   const sel = window.getSelection();
   const text = sel?.toString().trim() ?? '';
-  if (!sel || !text || !sel.rangeCount) { hideSelMenu(); return; }
+  if (!sel || !text || !sel.rangeCount) {
+    /**
+     * ★★ 选区空了要收面板 —— 但**「笔记」输入展开时不能收**。
+     *
+     * 实测（2026-09-30）：点菜单里的按钮会让浏览器**清空 DOM 选区**（按钮取得焦点），
+     * 于是 `selectionchange` 兜底把整个面板收掉 —— 表现就是「点『笔记』，输入框闪一下没了」。
+     * 划线不受影响，因为它用的是**已经存下来的 `selRange`**，不再读 DOM 选区；
+     * 笔记要先把字打完，所以这一段必须留住。
+     * 用户在别处按下鼠标（`onDocMouseDown`）仍会正常收掉，不会赖着不走。
+     */
+    if (!noteOpen.value) hideSelMenu();
+    return;
+  }
   const anchor = sel.anchorNode;
   const el = anchor?.nodeType === Node.TEXT_NODE ? anchor.parentElement : (anchor as HTMLElement | null);
   const content = el?.closest?.('.rd-content');
   if (!content) { hideSelMenu(); return; }
   const rect = sel.getRangeAt(0).getBoundingClientRect();
-  const full = (content as HTMLElement).textContent ?? '';
-  const idx = full.indexOf(text);
-  selText.value = text;
-  selPos.value = idx < 0 ? 0 : idx;
+  /**
+   * ★ 选区 → 正文偏移：**必须按段落寻址算**，不能用 `content.textContent.indexOf(text)`。
+   * 老写法有三个真问题：① `textContent` 把整块 `.rd-content`（**含标题**）拼在一起 ⇒ 偏移含标题长度；
+   * ② `indexOf` 返回的是**首次出现**位置 ⇒ 选正文里重复出现的短语（「他说」这类）必然定位错；
+   * ③ `textContent` 在段落之间**没有分隔符** ⇒ 与渲染时的段落结构对不上。
+   * 这三点对「划线」是致命的（划歪、划到别处），对书签跳转同样是错的。
+   *
+   * ★★ 还要 `trimRange`：菜单/落库的文字是 trim 过的，而选区端点常多吃一个空格/换行。
+   * 区间与文字**必须同源** —— 不同源的后果是 `reanchor()` 判定「这里不是我要的文字」
+   * 然后跑去找别处的同一句话（实测过：高亮被挪到了另一段）。所以顺序是
+   * **先裁区间，再由区间切出文字**，绝不用 `selection.toString()` 当文字来源。
+   */
+  const range0 = sel.getRangeAt(0);
+  const layout = buildChapterText(r.displayParagraphs ?? []);
+  const mapped = domRangeToBodyEx(layout, content as HTMLElement, {
+    startContainer: range0.startContainer,
+    startOffset: range0.startOffset,
+    endContainer: range0.endContainer,
+    endOffset: range0.endOffset,
+  });
+  const raw = mapped.range;
+  const trimmed = raw ? trimRange(layout.text, raw[0], raw[1]) : null;
+  selRange.value = trimmed && trimmed[1] > trimmed[0] ? trimmed : null;
+  selText.value = selRange.value ? layout.text.slice(selRange.value[0], selRange.value[1]) : text;
+  selPos.value = selRange.value ? selRange.value[0] : 0;
+  if (!selRange.value) {
+    /**
+     * 铁律 3（兜底必须留痕）：选区映射不上时**必须**能查出来。
+     * 否则用户看到的是「选中了字、点『划线』却点不动」，而控制台一片安静，无从下手。
+     */
+    console.warn(
+      '[reader] 选区无法映射到正文偏移（划线/笔记不可用）：'
+      + `why=${mapped.why ?? '区间为空'}`
+      + ` paragraphs=${layout.starts.length}`
+      + ` raw=${raw ? raw.join('~') : 'null'}`
+      + ` trimmed=${trimmed ? trimmed.join('~') : 'null'}`
+      + ` contentParas=${content.querySelectorAll('p[data-p]').length}`
+      + ` selection=${JSON.stringify(text.slice(0, 20))}`,
+    );
+  }
   const cx = Math.round(rect.left + rect.width / 2);
   const x = Math.min(Math.max(cx, SELMENU_HALF_W + 8), window.innerWidth - SELMENU_HALF_W - 8);
   // 选区贴近顶部（上方放不下菜单）⇒ 改放选区下方；否则一律贴选区上方
@@ -602,6 +665,108 @@ function lookupSelection(): void {
   void dict.lookupOne(dict.activeName);
   hideSelMenu();
 }
+
+/* ---------------- `#146` 划线高亮 / 笔记：渲染与交互 ---------------- */
+
+/**
+ * 本章正文的坐标布局（只在 `displayParagraphs` 变化时重算）。
+ *
+ * ★ 用 `displayParagraphs`（**显示层**，简繁转换后）而不是 `chapter.paragraphs`：
+ * 上游是「先转换、再排版」⇒ `chapterPos` 落在转换后的文本上（见 `utils/chapter-text.ts` 顶部）。
+ */
+const hlLayout = computed(() => buildChapterText(r.displayParagraphs ?? []));
+
+/**
+ * 本章高亮的**实际生效区间**（整章坐标）：存下来的偏移先用 `bookText` 纠一次偏。
+ *
+ * 为什么要纠：切换简繁后偏移可能位移；导入的 Legado 数据换算后也可能差一两个字。
+ * 不纠的话画面上就是「划线画在别的字上」，而数据其实没错 —— 最难查的一类问题。
+ */
+const hlRanges = computed<Array<[number, number]>>(() => {
+  const layout = hlLayout.value;
+  return r.currentChapterHighlights.map((h) =>
+    reanchor(layout.text, h.chapterPos, h.chapterPosEnd, h.bookText),
+  );
+});
+
+/**
+ * 渲染用的分段：每段切成 `普通 / 高亮` 交替的片段。
+ *
+ * 走「分段渲染」而不是 `innerHTML` 拼接：**不引入 HTML 注入面**（正文来自站点，是不可信输入），
+ * 也让「点哪一段删哪一条」有确定的 DOM 归属。
+ *
+ * ★ `plain !== null` 表示**这一段没有任何高亮** ⇒ 模板直接输出纯文本、**不包 `<span>`**。
+ * 理由：段落是正文的主体（长章上千段），没有高亮时还逐段包一层 span 会凭空多出上千个节点，
+ * 且会把「没有高亮功能时」的正文 DOM 结构改掉 —— 别的选择器/探针会跟着受影响。
+ */
+const hlSegments = computed(() =>
+  (r.displayParagraphs ?? []).map((text, para) => {
+    const items = segmentText(text, localRangesForPara(hlLayout.value, hlRanges.value, para));
+    const plain = items.length === 1 && !items[0].hl ? items[0].text : null;
+    return { para, plain, items };
+  }),
+);
+
+/** 点在某条高亮上：删掉它（多条重叠时删**最新**的一条，并在提示里说明） */
+function onHighlightClick(para: number, localAt: number): void {
+  const layout = hlLayout.value;
+  const global = (layout.starts[para] ?? 0) + localAt;
+  const hits = r.currentChapterHighlights.filter((_, i) => {
+    const [a, b] = hlRanges.value[i] ?? [0, 0];
+    return global >= a && global < b;
+  });
+  if (hits.length === 0) return;
+  const target = hits.reduce((x, y) => (y.time > x.time ? y : x));
+  r.removeHighlight(target.time);
+  toast(
+    hits.length > 1
+      ? `已删除其中一条划线（此处共 ${hits.length} 条，删的是最新的那条）`
+      : target.note
+        ? '已删除这条划线及其笔记'
+        : '已删除划线',
+    'ok',
+  );
+}
+
+/** 从当前选区新建划线（`note` 为空 = 纯划线） */
+function addHighlightFromSelection(note?: string): void {
+  const range = selRange.value;
+  if (!range || !r.chapter) {
+    toast('这里不能划线（标题或图片上不支持）', 'warn');
+    return;
+  }
+  const h = r.addHighlight({
+    chapterIndex: Math.max(0, r.chapterIdx),
+    start: range[0],
+    end: range[1],
+    text: selText.value,
+    note,
+  });
+  if (!h) {
+    toast('选区太短，没划上', 'warn');
+    return;
+  }
+  toast(note ? '已划线并记下笔记' : '已划线', 'ok');
+  hideSelMenu();
+}
+
+/** 点「笔记」：先展开内联输入（不弹 `prompt`，见 `noteOpen` 的注释） */
+function openNoteInput(): void {
+  noteText.value = '';
+  noteOpen.value = true;
+  // `autofocus` 只在页面首次加载时生效，动态插入的输入框必须自己聚焦
+  void nextTick(() => {
+    bodyEl.value?.querySelector<HTMLInputElement>('.rd-notein-input')?.focus();
+  });
+}
+function saveNote(): void {
+  const note = noteText.value.trim();
+  if (!note) {
+    toast('笔记是空的，只划线的话请点「划线」', 'warn');
+    return;
+  }
+  addHighlightFromSelection(note);
+}
 /** 本地字典：**远期功能**，先明确告知（不做假实现） */
 function lookupLocalDict(): void {
   toast('本地字典（离线词库）为远期功能，暂未实现', 'warn', 6000);
@@ -620,18 +785,17 @@ async function jumpBookmark(b: { chapterIndex: number; chapterPos: number }): Pr
 function scrollToChapterPos(pos: number): void {
   const el = bodyEl.value;
   if (!el) return;
-  const ps = Array.from(el.querySelectorAll<HTMLElement>('.rd-content p'));
-  let acc = 0;
-  for (const p of ps) {
-    const len = (p.textContent ?? '').length;
-    if (pos <= acc + len) {
-      p.scrollIntoView({ block: 'center' });
-      p.classList.add('rd-flash');
-      window.setTimeout(() => p.classList.remove('rd-flash'), 1600);
-      return;
-    }
-    acc += len;
-  }
+  // ★ 与划线共用同一套坐标系（`utils/chapter-text.ts`）：旧写法「逐段累加 textContent 长度、不补分隔符」
+  //   与渲染结构对不上，会跳偏一到两段。这里改成「先算段下标、再按 `data-p` 取元素」。
+  const paras = r.displayParagraphs ?? [];
+  const idx = paras.length ? bodyPosToPara(buildChapterText(paras), pos).para : 0;
+  const target =
+    el.querySelector<HTMLElement>(`.rd-content p[data-p="${idx}"]`) ??
+    el.querySelector<HTMLElement>(`.rd-content p:nth-of-type(${idx + 1})`);
+  if (!target) return;
+  target.scrollIntoView({ block: 'center' });
+  target.classList.add('rd-flash');
+  window.setTimeout(() => target.classList.remove('rd-flash'), 1600);
 }
 
 /**
@@ -891,7 +1055,9 @@ onBeforeUnmount(() => {
           </div>
           <!-- 正文（`#145`）：颜色与排版全部来自 prefs ⇒ 只绑 vars，不在 CSS 里写死主题色 -->
           <div v-else class="rd-content" :class="'rd-theme-' + r.readerColorSetName" :style="r.readerStyleVars">
-            <p v-for="(p, i) in r.displayParagraphs" :key="i">{{ p }}</p>
+            <!-- `#146`：正文按「普通/高亮」交替分段渲染（`data-p` 是选区 → 偏移的寻址依据）；
+                 该段没有高亮时走 `plain`，输出纯文本、不多包 span -->
+            <p v-for="seg in hlSegments" :key="seg.para" :data-p="seg.para"><template v-if="seg.plain !== null">{{ seg.plain }}</template><template v-else><template v-for="(s, j) in seg.items" :key="j"><span v-if="!s.hl">{{ s.text }}</span><span v-else class="rd-hl" @click.stop="onHighlightClick(seg.para, s.at)">{{ s.text }}</span></template></template></p>
             <!-- 副内容（ContentRule.subContent）：歌词 / 弹幕 / 附加段落 -->
             <details v-if="r.chapter.subContent" class="rd-sub">
               <summary>附加内容</summary>
@@ -1111,8 +1277,20 @@ onBeforeUnmount(() => {
       <button @click="copySelection()">复制</button>
       <button @click="selectAllText()">全选</button>
       <button @click="addBookmarkFromSelection()">书签</button>
+      <!-- `#146`：选区不是可划线正文（标题/图片/跨容器）时禁用，而不是点了没反应 -->
+      <button :disabled="!selRange" :title="selRange ? '' : '标题或图片上不支持划线'" @click="addHighlightFromSelection()">划线</button>
+      <button :disabled="!selRange" :title="selRange ? '' : '标题或图片上不支持划线'" @click="openNoteInput()">笔记</button>
       <button @click="lookupSelection()">字典</button>
       <button @click="lookupLocalDict()">本地字典</button>
+      <!-- 笔记内联输入（展开后替代按钮行） -->
+      <span v-if="noteOpen" class="rd-notein">
+        <input
+          v-model="noteText" class="rd-notein-input" placeholder="写点笔记…" autofocus
+          @keydown.enter="saveNote()" @keydown.esc="noteOpen = false"
+        />
+        <button class="primary" @click="saveNote()">保存</button>
+        <button @click="noteOpen = false">取消</button>
+      </span>
     </div>
 
     <!-- 4-5 字典查词结果：**多 tab，点一个查一个**（打开时一条请求都不发） -->
@@ -1247,6 +1425,20 @@ onBeforeUnmount(() => {
 /* 章节标题：`titleSize = 0`（上游哨兵）时 `--rd-title-fs` 是 `inherit` ⇒ 跟随正文大小 */
 .rd-chapter { font-family: var(--rd-title-font, inherit); font-size: var(--rd-title-fs, inherit); }
 .rd-content p { margin: 0 0 var(--rd-ps, 2px); text-indent: var(--rd-indent, 2em); }
+/**
+ * `#146` 划线高亮的底色。
+ *
+ * ★ 用**半透明**色，不用固定色：正文背景有「亮 / 暗 / 墨水屏」三套（`#145`），
+ * 任何一个不透明色都会在其中一套上糊成一片。半透明叠加在三套底色上都能看清。
+ * ★ 同时给一条下边框：光靠底色在墨水屏（白底）上对比度不足，用户会以为没划上。
+ */
+.rd-hl {
+  background: rgba(255, 193, 7, 0.28);
+  border-bottom: 1px solid rgba(255, 152, 0, 0.8);
+  border-radius: 2px;
+  cursor: pointer;
+}
+.rd-hl:hover { background: rgba(255, 152, 0, 0.42); }
 .rd-ch.rd-vol { color: var(--muted, #8a8f98); font-weight: 600; text-align: left; cursor: default; background: transparent; border-left: 3px solid var(--line, #2a2d34); padding: 6px 8px; }
 /* flex 行内的省略：`.t` 必须 `min-width:0`，否则 flex 项不会小于内容宽度、ellipsis 失效 */
 .rd-ch .t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1462,7 +1654,16 @@ onBeforeUnmount(() => {
   border: none; background: none; color: var(--text-0); cursor: pointer;
   font-size: 12px; padding: 5px 9px; border-radius: 6px; font-family: var(--font);
 }
-.rd-selmenu button:hover { background: var(--brand-soft); color: #fff; }
+.rd-selmenu button:hover:not(:disabled) { background: var(--brand-soft); color: #fff; }
+/* 划线/笔记在「标题、图片、选区跨出正文」时禁用 —— 要给用户看得出的理由，而不是点了没反应 */
+.rd-selmenu button:disabled { opacity: 0.4; cursor: not-allowed; }
+/* 「笔记」的内联输入（替代 `window.prompt`：那个会阻塞页面、样式也与阅读界面脱节） */
+.rd-notein { display: flex; align-items: center; gap: 4px; padding-left: 4px; }
+.rd-notein-input {
+  width: 190px; padding: 4px 7px; border-radius: 6px; font-family: var(--font); font-size: 12px;
+  color: var(--text-0); background: var(--bg-1); border: 1px solid var(--border-strong);
+}
+.rd-selmenu button.primary { background: var(--brand-soft); color: #fff; }
 
 /* ============ 4-5 字典结果（用户要求：尺寸取原一半 + 多 tab「点一个查一个」） ============ */
 .rd-dict-mask { position: absolute; inset: 0; z-index: 7; background: rgba(0, 0, 0, 0.42); display: flex; align-items: center; justify-content: center; }

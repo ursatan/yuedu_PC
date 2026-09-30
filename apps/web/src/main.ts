@@ -33,6 +33,8 @@ void (async () => {
     reader.hydrateGroups(),
     reader.hydrateShelf(),
     reader.hydrateBookmarks(),
+    // `#146`：划线高亮/笔记（与书签同构 —— 同一个「mount 前完成」的约束）
+    reader.hydrateHighlights(),
     // `#145`：阅读偏好（字号/主题/排版）也上服务端 —— 同一套策略、同一个「mount 前完成」的约束
     reader.hydratePrefs(),
   ]);
