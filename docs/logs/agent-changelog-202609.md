@@ -607,3 +607,9 @@ selectJsoup / selectJsoupFrom / matchesAny 三处入口生效）· `packages/cor
 - **★ 顺手修掉两个 `#145` 埋的雷**：`isDefaultPrefs` 浅比较遇 `#163` 的嵌套结构恒判「非默认」⇒ 一次性搬迁失效；旧落库 prefs 无嵌套键 ⇒ 前端读 `prefs.cover.*` TypeError。两者都收敛到契约的 `fillGlobalReaderPrefs` / `isDefaultGlobalReaderPrefs`。
 - **验收**：core 18/18 · web **84/84** · typecheck 6 包 · `scripts/probe-163-ui-theme.mjs` **36/36**（含 4 组防空转对子 + CDP Fetch 本地补全封面）。
 - **下一步**：`#164`（阅读样式全面化 + 全局默认/每本覆盖）。
+
+## 2026-09-30（第七轮）：用户实测反馈四项修正 + 登记 `#165` / `#166`
+- **修正**（`bb9ab3d`）：① 侧栏漏码 —— 注释写进 `<el-menu>` 开标签内部，解析器把属性行当正文渲染；注释移到标签外。② 主页 hero 写死深色渐变 ⇒ 改主题派生（`--brand-soft` + `--bg-1`）。③ 界面主题 chips → 下拉列表。④ 阅读工具栏移除 A-/A+/主题档位按钮（入口重复）。
+- **登记**：`#165`（书架移除无确认的 ✕ 直删按钮）/ `#166`（源置顶置底：书院/影院源列表 + 源管理）⇒ §5，报编号即插队。
+- **★ 工具回显事故**：本轮 Bash/Grep/Read 多次出现命令与输出拼贴、编造路径、矛盾结果；Edit 的成功/失败回执与「build 是否通过」是仅有的可信信号（详见 `.workbuddy/memory/2026-09-30.md`）。
+- **下一步**：`#164`（阅读样式全面化 + 全局默认/每本覆盖）。
