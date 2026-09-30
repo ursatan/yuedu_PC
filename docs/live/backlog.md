@@ -82,7 +82,7 @@
 | 编号 | 任务 | 状态 | 阻塞 |
 |---|---|---|---|
 | **`#143`** | ★ **阶段 1.5 · 断网可用**：服务端不可达时继续用本地缓存（`server-sync.ts` 的离线降级已就位，缺的是：① 界面上的「离线 / 有 N 条待同步」指示 ② 服务端恢复后**自动重传**（现在只在下次启动重传）③ 验收探针）。**2026-09-29 未开工 ⇒ 下一项就是它** | ⬜ **待办（下一项）** | 无 |
-| **`#144`** | **四项端点在前端功能落地时双写** —— `prefs`（`getPrefs`/`patchPrefs`）、`read-records`（`putReadTime`）、`highlights`、`replaceRules`。核实结论：**前端此前没有这四个功能**（`user-data.ts` 已封好端点但无 store 调用）⇒ **不是迁移，是「做功能时顺手写服务端」**（别再做一遍迁移）。<br>★ 进度：**`prefs` ✅ 随 `#145`**；**`highlights` ✅ 随 `#146`**（`b82dee0`）；**`replaceRules` ✅ 2026-09-30**（净化规则：契约与端点本就有，**缺的是界面与引擎应用点** —— `useReplaceRule` 此前全仓无人读）⇒ 见 §9；**剩 `read-records`（阅读时长上报）** | 🟡 **部分交付** | 剩 `read-records`（随阅读时长统计落地）；`replaceRules` 已交付 |
+| **`#144`** | **四项端点在前端功能落地时双写** —— `prefs`（`getPrefs`/`patchPrefs`）、`read-records`（`putReadTime`）、`highlights`、`replaceRules`。核实结论：**前端此前没有这四个功能**（`user-data.ts` 已封好端点但无 store 调用）⇒ **不是迁移，是「做功能时顺手写服务端」**（别再做一遍迁移）。<br>★ 进度：**`prefs` ✅ 随 `#145`**；**`highlights` ✅ 随 `#146`**（`b82dee0`）；**`replaceRules` ✅ 2026-09-30**（净化规则：契约与端点本就有，**缺的是界面与引擎应用点** —— `useReplaceRule` 此前全仓无人读）⇒ 见 §9；**剩 `read-records`（阅读时长上报）** | 🟡 **部分交付** | 剩 `read-records`（阅读时长上报）。★ **已核实的落地要点（2026-09-30，别再查一遍）**：`ReadRecord`（`ReadRecord.kt:8-21`）主键 = `(deviceId, bookName)`、字段 `readTime`(累计 ms)/`lastRead`；累计点是 `ReadBook.upReadTime()`（`ReadBook.kt:616-627`）—— 受全局开关 `AppConfig.enableReadRecord`（`AppConfig.kt:556`，默认 **true**）控制、`readTime += now - readStartTime`（**墙钟时间，不是活跃时间**）后重置起点，调用时机是**翻章/进度结算**（`ReadBook.kt:926`）。<br>**本仓现状**：契约 `ReadRecord` ✅（含 `ReadRecordShow`）、端点 `PUT /api/user/read-time`（`deltaMs` 累加，`deviceId` 默认 `'local'`）✅、客户端 `putReadTime` ✅ ⇒ **只差前端计时与上报**；契约**尚缺 `enableReadRecord`**（AppConfig 层，需新增） |
 
 ### Phase 2 / 3 · 功能
 

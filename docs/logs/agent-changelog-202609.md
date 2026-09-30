@@ -676,3 +676,8 @@ selectJsoup / selectJsoupFrom / matchesAny 三处入口生效）· `packages/cor
 - ★ 另把 `warnOnce` 抽成 `utils/warn-once.ts` 全仓唯一实现（原先是 `chinese-convert.ts` 里的私有函数 —— 两份 `Set` 会让「只留一次」的语义失效）。
 - **验收**：单测 `apps/web/tests/replace-rules.test.ts` **10/10** · 端到端 `scripts/probe-144-replace-rules.mjs` **16/16**（★ 防空转三连：**没启用规则时必须是原文** → 启用后正文出现替换结果 → **关掉全局开关后必须回到原文**；另：界面增删改每一条都对服务端真值断言）。探针用内置 demo 引擎 ⇒ **不联网、完全确定性**。
 - ⏸ **未做（写明理由）**：`read-records`（阅读时长上报，属 `#144` 的第二项）· 规则的**导入导出**（跨设备已由服务端同步覆盖；上游还有在线规则订阅，那是另一个功能面）· `scopeSource`（校正源内容，本仓没有源内容编辑界面）· 每本书的 `useReplaceRule` 入口（`ShelfBook.readConfig` 恒 null，等每本书阅读设置落地）。
+
+## 2026-09-30（第十轮收尾）：`#144` 之二 `read-records` —— 只做核实，未动代码
+- **上游语义已核实（写进 `backlog.md` §2 的 `#144` 备注，别再查一遍）**：`ReadRecord.kt:8-21` 主键 `(deviceId, bookName)`、`readTime`(累计 ms)/`lastRead`；累计在 `ReadBook.upReadTime()`（`ReadBook.kt:616-627`），受 `AppConfig.enableReadRecord`（`AppConfig.kt:556`，默认 **true**）控制，`readTime += now - readStartTime`（**墙钟**不是活跃时间）后重置起点；调用时机是**翻章/进度结算**（`ReadBook.kt:926`）。
+- **本仓现状**：契约 `ReadRecord` ✅ · 端点 `PUT /api/user/read-time`（`deltaMs` 累加、`deviceId` 默认 `'local'`）✅ · 客户端 `putReadTime` ✅ ⇒ **只差前端计时与上报**；契约**尚缺 `enableReadRecord`**（AppConfig 层，需新增）。
+- **下一步**：实现前端计时（打开阅读置起点；翻章 / 关浮层 / `visibilitychange` / 每 60s 结算并 `putReadTime`）+ 契约补 `enableReadRecord` + 设置项 + 端到端探针（★ 防空转：上报后从服务端 `GET /api/user/read-records` 读到**同一本书**的 `readTime` 增长；关掉开关则不增长）。之后回到主线的 **`#150`**。
