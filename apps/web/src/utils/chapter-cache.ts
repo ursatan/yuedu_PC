@@ -111,6 +111,39 @@ export async function countCached(sourceId: string): Promise<number> {
   }
 }
 
+/**
+ * 某本书**已缓存章节的 key 集合**（`chapterKey(sourceId, payload)` 形式）。
+ *
+ * 用途：书内全文搜索要判断「这一章能不能搜」—— 对齐上游 `SearchContentActivity`
+ * 的 `cacheChapterNames.contains(chapter.getFileName())`：**只搜已有正文的章节，不联网抓**
+ * （否则搜一本书会变成几百次站点请求）。
+ *
+ * ★ 为什么返回 `Set` 而不是「逐章 `hasCachedChapter()`」：一本 2000 章的书逐章查是 2000 次
+ * IndexedDB 往返；这里**一次游标扫完**（与 `countCached` 同一套路），O(1) 查询。
+ */
+export async function cachedChapterKeys(sourceId: string): Promise<Set<string>> {
+  const keys = new Set<string>();
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE, 'readonly');
+      const req = tx.objectStore(STORE).openKeyCursor();
+      const prefix = `${sourceId}|`;
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) { resolve(); return; }
+        const k = String(cur.key);
+        if (k.startsWith(prefix)) keys.add(k);
+        cur.continue();
+      };
+      req.onerror = () => resolve();
+    });
+  } catch {
+    /* 隐私模式/配额异常 ⇒ 当作「没有缓存」，搜索会如实报告 0 章可搜 */
+  }
+  return keys;
+}
+
 /** 清空某本书的缓存 */
 export async function clearCached(sourceId: string): Promise<number> {
   try {

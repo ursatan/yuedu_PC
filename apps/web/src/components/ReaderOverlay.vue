@@ -438,10 +438,19 @@ function onBodyScroll(): void {
   progressRaf = requestAnimationFrame(() => { progressRaf = 0; updateProgress(); });
 }
 
-/** **4-3 目录 / 书签侧滑浮层** */
+/** **4-3 目录 / 书签 / 搜索侧滑浮层** */
 const sidePanel = ref(false);
-const sideTab = ref<'toc' | 'bookmarks'>('toc');
+const sideTab = ref<'toc' | 'bookmarks' | 'search'>('toc');
 const sideTocEl = ref<HTMLElement | null>(null);
+/** 侧栏根元素（打开「搜索」tab 后把输入框聚焦用） */
+const sideEl = ref<HTMLElement | null>(null);
+/**
+ * 「跳到的命中处」临时标记的区间（显示层坐标系）。
+ *
+ * 与高亮分开存：它**不是**用户数据（不落库、不可点删），2.6 秒后自动清掉。
+ * 若混进 `currentChapterHighlights` 会被当成真高亮（可点、会推送服务端）—— 那是错的。
+ */
+const flashRange = ref<[number, number] | null>(null);
 /** 打开浮层后把**当前章**滚进可视区（用户要求：选中状态 + 自动滚动到可见） */
 function scrollSideToCurrent(): void {
   const el = sideTocEl.value;
@@ -517,10 +526,15 @@ function showSelMenuFromSelection(): void {
   const text = sel?.toString().trim() ?? '';
   if (!sel || !text || !sel.rangeCount) {
     /**
-     * ★★ 选区空了要收面板 —— 但**「笔记」输入展开时不能收**。
+     * 选区空了要收面板 —— 但**「笔记」输入展开时不能收**。
      *
-     * 实测（2026-09-30）：点菜单里的按钮会让浏览器**清空 DOM 选区**（按钮取得焦点），
-     * 于是 `selectionchange` 兜底把整个面板收掉 —— 表现就是「点『笔记』，输入框闪一下没了」。
+     * ⚠️ 先把话说准（2026-09-30 更正）：**真实鼠标点击不会清掉选区** ——
+     * `.rd-selmenu` 上挂着 `@mousedown.prevent`（见模板注释），mousedown 的默认行为被拦掉了。
+     * 所以这不是「用户会遇到的问题」。
+     *
+     * 真正会遇到的是**程序化点击**（自动化/探针 `el.click()` 只派发 click、不派发 mousedown）
+     * 以及其它会清掉选区的路径（例如浏览器把焦点移到别处）：那时 `selectionchange` 兜底
+     * 会把整个面板收掉 ⇒ 「点了『笔记』，输入框还没来得及输入就没了」。
      * 划线不受影响，因为它用的是**已经存下来的 `selRange`**，不再读 DOM 选区；
      * 笔记要先把字打完，所以这一段必须留住。
      * 用户在别处按下鼠标（`onDocMouseDown`）仍会正常收掉，不会赖着不走。
@@ -701,7 +715,16 @@ const hlRanges = computed<Array<[number, number]>>(() => {
  */
 const hlSegments = computed(() =>
   (r.displayParagraphs ?? []).map((text, para) => {
-    const items = segmentText(text, localRangesForPara(hlLayout.value, hlRanges.value, para));
+    // 搜索命中处的临时标记与高亮走**同一套分段**（两套区间分别渲染会互相嵌套、重复文本）
+    const local = localRangesForPara(hlLayout.value, hlRanges.value, para);
+    const flashLocal = flashRange.value
+      ? localRangesForPara(hlLayout.value, [flashRange.value], para)[0]
+      : undefined;
+    const items = segmentText(text, [...local, ...(flashLocal ? [flashLocal] : [])]).map((s) => ({
+      ...s,
+      // 该片段是否落在「本次跳转的命中处」里（用局部区间做一次重叠判定）
+      flash: !!s.hl && !!flashLocal && s.at < flashLocal[1] && s.at + s.text.length > flashLocal[0],
+    }));
     const plain = items.length === 1 && !items[0].hl ? items[0].text : null;
     return { para, plain, items };
   }),
@@ -758,6 +781,59 @@ function openNoteInput(): void {
   void nextTick(() => {
     bodyEl.value?.querySelector<HTMLInputElement>('.rd-notein-input')?.focus();
   });
+}
+
+/* ---------------- `#146` 书内全文搜索：界面侧 ---------------- */
+
+/** 打开侧栏的「搜索」tab（工具栏按钮与选区菜单都走这里） */
+function openSearchTab(query?: string): void {
+  if (query) r.bookSearchQuery = query;
+  sideTab.value = 'search';
+  sidePanel.value = true;
+  void nextTick(() => {
+    sideEl.value?.querySelector<HTMLInputElement>('.rd-search-input')?.focus();
+  });
+}
+/** 用选区文字直接搜（选区菜单的「搜全书」） */
+function searchSelectionInBook(): void {
+  const q = selText.value.trim();
+  hideSelMenu();
+  if (!q) { toast('先选中要搜的文字', 'warn'); return; }
+  openSearchTab(q);
+  void r.runBookSearch();
+}
+
+/** 把片段切成交替的「普通 / 命中」两段（渲染时命中片段用 `<em>`） */
+function hitSegments(h: { text: string; queryIndexInResult: number; query: string }): Array<{ text: string; q: boolean }> {
+  const { text, queryIndexInResult: at, query } = h;
+  if (!query || at < 0 || at + query.length > text.length) return [{ text, q: false }];
+  return [
+    { text: text.slice(0, at), q: false },
+    { text: text.slice(at, at + query.length), q: true },
+    { text: text.slice(at + query.length), q: false },
+  ].filter((s) => s.text.length > 0);
+}
+
+/**
+ * 跳到某条搜索结果。
+ *
+ * ★ `hit.chapterPos` 是**显示层坐标系**的偏移（搜索时用的是与正文渲染同一份转换后的文本，
+ * 见 `stores/reader.ts` 的 `runBookSearch`）⇒ 可以直接交给 `scrollToChapterPos`，不会偏。
+ */
+async function jumpToHit(hit: { chapterIndex: number; chapterPos: number; query: string; text: string; queryIndexInResult: number }): Promise<void> {
+  const ch = r.detail?.chapters?.[hit.chapterIndex];
+  if (!ch) return;
+  sidePanel.value = false;
+  await r.openChapter(ch);
+  await nextTick();
+  // 命中处标一下（`.rd-flash-hl`，2.6 秒后自动消失）—— 否则用户只看到「滚到某段」，找不着是哪一句
+  const start = hit.chapterPos;
+  const end = start + hit.query.length;
+  flashRange.value = [start, end];
+  scrollToChapterPos(start);
+  window.setTimeout(() => {
+    if (flashRange.value && flashRange.value[0] === start) flashRange.value = null;
+  }, 2600);
 }
 function saveNote(): void {
   const note = noteText.value.trim();
@@ -994,6 +1070,7 @@ onBeforeUnmount(() => {
               {{ themeIcon }} {{ themeLabel }}
             </button>
             <span class="rd-pos">{{ r.chapterIdx + 1 }} / {{ r.detail?.chapters?.length ?? 0 }}</span>
+            <button class="btn mini" title="书内搜索（只搜已缓存的正文）" @click="openSearchTab()">🔍 搜索</button>
             <button class="btn mini" :disabled="r.chapterIdx >= (r.detail?.chapters?.length ?? 0) - 1" @click="r.chOffset(1)" title="快捷键 →">下一章 →</button>
           </div>
           <h3 class="rd-chapter">{{ r.displayTitle }}</h3>
@@ -1057,7 +1134,7 @@ onBeforeUnmount(() => {
           <div v-else class="rd-content" :class="'rd-theme-' + r.readerColorSetName" :style="r.readerStyleVars">
             <!-- `#146`：正文按「普通/高亮」交替分段渲染（`data-p` 是选区 → 偏移的寻址依据）；
                  该段没有高亮时走 `plain`，输出纯文本、不多包 span -->
-            <p v-for="seg in hlSegments" :key="seg.para" :data-p="seg.para"><template v-if="seg.plain !== null">{{ seg.plain }}</template><template v-else><template v-for="(s, j) in seg.items" :key="j"><span v-if="!s.hl">{{ s.text }}</span><span v-else class="rd-hl" @click.stop="onHighlightClick(seg.para, s.at)">{{ s.text }}</span></template></template></p>
+            <p v-for="seg in hlSegments" :key="seg.para" :data-p="seg.para"><template v-if="seg.plain !== null">{{ seg.plain }}</template><template v-else><template v-for="(s, j) in seg.items" :key="j"><span v-if="!s.hl">{{ s.text }}</span><span v-else class="rd-hl" :class="{ 'rd-hl-flash': s.flash }" @click.stop="onHighlightClick(seg.para, s.at)">{{ s.text }}</span></template></template></p>
             <!-- 副内容（ContentRule.subContent）：歌词 / 弹幕 / 附加段落 -->
             <details v-if="r.chapter.subContent" class="rd-sub">
               <summary>附加内容</summary>
@@ -1161,13 +1238,17 @@ onBeforeUnmount(() => {
       </div>
       <!-- 4-3 **目录 / 书签侧滑浮层**（从右侧滑入） -->
       <div v-if="sidePanel" class="rd-side-mask" @click.self="sidePanel = false">
-        <div class="rd-side">
+        <div class="rd-side" ref="sideEl">
           <div class="rd-side-head">
             <button class="rd-side-tab" :class="{ on: sideTab === 'toc' }" @click="sideTab = 'toc'; nextTick(scrollSideToCurrent)">
               目录（{{ totalCh }}）
             </button>
             <button class="rd-side-tab" :class="{ on: sideTab === 'bookmarks' }" @click="sideTab = 'bookmarks'">
               书签（{{ r.currentBookmarks.length }}）
+            </button>
+            <!-- `#146` 书内搜索：结果条数即时反映在 tab 上 -->
+            <button class="rd-side-tab" :class="{ on: sideTab === 'search' }" @click="sideTab = 'search'">
+              搜索{{ r.bookSearchHits.length ? `（${r.bookSearchHits.length}）` : '' }}
             </button>
             <span style="flex: 1"></span>
             <button class="btn mini" :disabled="refreshing || r.detailLoading" title="重新拉取目录（书架里的书会同步更新本地目录信息）" @click="updateToc()">
@@ -1211,7 +1292,7 @@ onBeforeUnmount(() => {
           </template>
 
           <!-- 书签 tab（4-4）：按书存储，字段照 Legado Bookmark 对齐 -->
-          <template v-else>
+          <template v-else-if="sideTab === 'bookmarks'">
             <div class="rd-bm-list">
               <div v-for="b in r.currentBookmarks" :key="b.time" class="rd-bm">
                 <div class="rd-bm-head">
@@ -1225,6 +1306,32 @@ onBeforeUnmount(() => {
               <div v-if="!r.currentBookmarks.length" class="empty">
                 还没有书签。阅读时选中文字即可加入书签。
               </div>
+            </div>
+          </template>
+
+          <!-- 搜索 tab（`#146`）：书内全文搜索，**只搜已缓存的正文**（见 stores 的 runBookSearch） -->
+          <template v-else>
+            <div class="rd-side-tools">
+              <input
+                v-model="r.bookSearchQuery" class="rd-toc-filter rd-search-input" type="search"
+                placeholder="在本书里搜索正文…" @keydown.enter="r.runBookSearch()"
+              />
+              <label class="rd-search-regex" title="按正则表达式搜索（例：第[一二三]章）">
+                <input v-model="r.bookSearchRegex" type="checkbox" /> 正则
+              </label>
+              <button v-if="!r.bookSearchRunning" class="btn mini primary" @click="r.runBookSearch()">搜索</button>
+              <button v-else class="btn mini" @click="r.cancelBookSearch()">停止</button>
+            </div>
+            <div v-if="r.bookSearchRunning" class="rd-search-prog">
+              搜索中 {{ r.bookSearchProgress.done }}/{{ r.bookSearchProgress.total }} 章
+            </div>
+            <!-- ★ 说明行**不静默**：正则写错 / 可搜章节数 / 结果被截断 / 已中止 都在这里如实说 -->
+            <div v-if="r.bookSearchNote" class="rd-search-note">{{ r.bookSearchNote }}</div>
+            <div class="rd-search-list">
+              <button v-for="(h, i) in r.bookSearchHits" :key="i" class="rd-search-hit" @click="jumpToHit(h)">
+                <span class="h">{{ h.chapterTitle }}</span>
+                <span class="s"><template v-for="(seg, j) in hitSegments(h)" :key="j"><em v-if="seg.q">{{ seg.text }}</em><template v-else>{{ seg.text }}</template></template></span>
+              </button>
             </div>
           </template>
         </div>
@@ -1280,6 +1387,7 @@ onBeforeUnmount(() => {
       <!-- `#146`：选区不是可划线正文（标题/图片/跨容器）时禁用，而不是点了没反应 -->
       <button :disabled="!selRange" :title="selRange ? '' : '标题或图片上不支持划线'" @click="addHighlightFromSelection()">划线</button>
       <button :disabled="!selRange" :title="selRange ? '' : '标题或图片上不支持划线'" @click="openNoteInput()">笔记</button>
+      <button @click="searchSelectionInBook()">搜全书</button>
       <button @click="lookupSelection()">字典</button>
       <button @click="lookupLocalDict()">本地字典</button>
       <!-- 笔记内联输入（展开后替代按钮行） -->
@@ -1439,6 +1547,30 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .rd-hl:hover { background: rgba(255, 152, 0, 0.42); }
+/**
+ * 「本次跳转的命中处」临时标记（`#146` 书内搜索）。
+ * 与高亮**同色系但更醒目**（左边框 + 更实的底），2.6 秒后由 `flashRange` 自动清掉。
+ * 它不是用户数据：不落库、不可点删（点在它上面仍走「删划线」逻辑，只是那时它已经消失了）。
+ */
+.rd-hl-flash {
+  background: rgba(255, 152, 0, 0.55);
+  box-shadow: inset 2px 0 0 0 rgba(230, 81, 0, 0.95);
+}
+/* 书内搜索结果（侧栏第三个 tab） */
+.rd-search-regex { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-1); white-space: nowrap; }
+.rd-search-prog { padding: 6px 12px 0; font-size: 12px; color: var(--muted); font-family: var(--mono); }
+.rd-search-note { padding: 6px 12px 0; font-size: 11.5px; color: var(--faint); }
+.rd-search-list { flex: 1; overflow-y: auto; padding: 6px 8px 10px; }
+.rd-search-hit {
+  display: block; width: 100%; text-align: left; border: none; background: none; cursor: pointer;
+  padding: 6px 8px; border-radius: 6px; color: var(--text-0); font-family: var(--font);
+}
+.rd-search-hit:hover { background: var(--brand-soft); }
+.rd-search-hit .h { display: block; font-size: 12px; color: var(--acc-dim); margin-bottom: 2px; }
+.rd-search-hit .s { display: block; font-size: 12.5px; color: var(--text-1); line-height: 1.55; word-break: break-all; }
+/* 命中词：**继承片段本身的文字色**（不换成强调色 —— 靛蓝压黄底不好看，且换色后对比度不可控），
+   用加粗 + 黄底 + 圆角标出，任何主题下都保证可读 */
+.rd-search-hit .s em { font-style: normal; font-weight: 700; color: inherit; background: rgba(255, 193, 7, 0.42); border-radius: 2px; }
 .rd-ch.rd-vol { color: var(--muted, #8a8f98); font-weight: 600; text-align: left; cursor: default; background: transparent; border-left: 3px solid var(--line, #2a2d34); padding: 6px 8px; }
 /* flex 行内的省略：`.t` 必须 `min-width:0`，否则 flex 项不会小于内容宽度、ellipsis 失效 */
 .rd-ch .t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

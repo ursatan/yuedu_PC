@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { runAction, aggregateSearch } from '../api';
 // 离线缓存（IndexedDB）：章节正文的读写 + 详情/目录本地化，见 utils/chapter-cache.ts 的语义说明
 import {
-  getCachedChapter, putCachedChapter, countCached, clearCached,
+  getCachedChapter, putCachedChapter, countCached, clearCached, cachedChapterKeys,
   getBookMeta, putBookMeta, deleteBookMeta, setPrecacheKeys, deleteCachedByKeys, hasCachedChapter,
   chapterKey,
 } from '../utils/chapter-cache';
@@ -46,6 +46,14 @@ import {
   convertChineseBatch,
   isChineseConvertOn,
 } from '../utils/chinese-convert';
+// `#146` 书内全文搜索（纯逻辑：片段裁剪 / 定位 / 正则护栏，见该文件顶部说明）
+import {
+  MAX_HITS_PER_CHAPTER,
+  chapterTextOf,
+  searchChapterContent,
+  sortHits,
+  type SearchHit,
+} from '../utils/book-search';
 import {
   READER_COLORS,
   normalizeThemeMode,
@@ -771,6 +779,125 @@ export const useReaderStore = defineStore('reader', () => {
   function removeHighlight(time: number): void {
     highlights.value = highlights.value.filter((h) => h.time !== time);
     saveHighlights();
+  }
+
+  /* ---------------- 书内全文搜索（`#146` 第三步） ----------------
+   *
+   * 对齐上游 `ui/book/searchContent/`：
+   *  · **逐章顺序**扫描，**只搜已有正文的章节**（上游看磁盘章节文件，我们看 IndexedDB）——
+   *    绝不「没有缓存就去抓」：那会把一次搜索变成几百次站点请求。
+   *  · 每章取正文 → 找全部命中 → 每处产出一条（片段 = 关键词左右各 20 字，纯逻辑在 `utils/book-search.ts`）。
+   *  · **增量出结果**（搜到就追加，用户不用等整本扫完）+ 可中止 + 进度可见。
+   *
+   * ★ **刻意没有「净化替换」开关**：上游有 `replaceEnabled`，但本仓引擎还没有净化规则的任何
+   *   应用点（全仓只有 `listReplaceRules()` 与端点）⇒ 给了就是「一个不起作用的设置」。等 `#144` 落地再加。
+   * ★ **正则**开关有（纯前端 `RegExp`），非法正则会**明确提示**而不是静默返回 0 条。
+   */
+  const bookSearchOpen = ref(false);
+  const bookSearchQuery = ref('');
+  const bookSearchRegex = ref(false);
+  const bookSearchRunning = ref(false);
+  const bookSearchHits = ref<SearchHit[]>([]);
+  /** 给用户看的一句说明（正则非法 / 可搜章节数 / 结果被截断）——**不静默** */
+  const bookSearchNote = ref('');
+  const bookSearchProgress = ref({ done: 0, total: 0, cached: 0, truncated: 0 });
+  /** 中止标记（`ref` 不必要：只有搜索循环自己读它） */
+  let bookSearchAbort = false;
+
+  function cancelBookSearch(): void {
+    bookSearchAbort = true;
+    bookSearchRunning.value = false;
+  }
+
+  function closeBookSearch(): void {
+    cancelBookSearch();
+    bookSearchOpen.value = false;
+  }
+
+  async function runBookSearch(): Promise<void> {
+    const q = bookSearchQuery.value.trim();
+    const chs = detail.value?.chapters ?? [];
+    bookSearchHits.value = [];
+    bookSearchNote.value = '';
+    bookSearchProgress.value = { done: 0, total: chs.length, cached: 0, truncated: 0 };
+    if (!q) { bookSearchNote.value = '请输入要搜索的内容'; return; }
+    if (!chs.length) { bookSearchNote.value = '目录还没加载，无法搜索'; return; }
+
+    // 只搜「已缓存正文」的章节 —— 一次游标扫出 key 集合（逐章查是 2000 次 IndexedDB 往返）
+    const keys = await cachedChapterKeys(sourceId.value);
+    bookSearchAbort = false;
+    bookSearchRunning.value = true;
+
+    const type = prefs.value.chineseConverterType;
+    const convert = isChineseConvertOn(type);
+    const acc: SearchHit[] = [];
+    let cachedCount = 0;
+    let truncatedChapters = 0;
+
+    for (let i = 0; i < chs.length; i += 1) {
+      if (bookSearchAbort) break;
+      const ch = chs[i];
+      const cached = ch && !ch.isVolume && keys.has(chapterKey(sourceId.value, ch.payload))
+        ? await getCachedChapter(sourceId.value, ch.payload)
+        : null;
+      if (!cached?.paragraphs?.length) {
+        bookSearchProgress.value = { ...bookSearchProgress.value, done: i + 1, cached: cachedCount, truncated: truncatedChapters };
+        continue;
+      }
+      cachedCount += 1;
+      /**
+       * ★ 开着简繁时**转换正文**再搜（与正文渲染用同一个 `convertChineseBatch`）：
+       * 这样 `chapterPos` 落在**显示层坐标系**里，点结果能精确跳转；
+       * 若改成「转查询词」，位置会落回原文坐标，开着简繁时跳转会偏。
+       */
+      const paras = convert ? await convertChineseBatch(cached.paragraphs, type) : cached.paragraphs;
+      const content = chapterTextOf(paras);
+      const { result, regexError } = searchChapterContent({
+        content,
+        query: q,
+        chapterIndex: i,
+        // 章名也用显示层（上游同样在搜索路径里转 chapter.title）
+        chapterTitle: convertedTocTitles.value?.[i] ?? ch?.title ?? '',
+        isRegex: bookSearchRegex.value,
+      });
+      if (regexError) {
+        bookSearchNote.value = '正则表达式无效，请检查写法';
+        bookSearchRunning.value = false;
+        return;
+      }
+      if (result.truncated) truncatedChapters += 1;
+      if (result.hits.length) {
+        acc.push(...result.hits);
+        bookSearchHits.value = sortHits(acc); // 增量出结果
+      }
+      bookSearchProgress.value = { done: i + 1, total: chs.length, cached: cachedCount, truncated: truncatedChapters };
+      // 每 20 章让出一次主线程：否则一本 2000 章的书会把界面冻住（进度条也刷不出来）
+      if (i % 20 === 19) await new Promise((r) => setTimeout(r, 0));
+    }
+
+    bookSearchRunning.value = false;
+    const p = bookSearchProgress.value;
+    const notes: string[] = [];
+    if (p.cached === 0) {
+      /**
+       * ⚠️ 这句必须**说清怎么才能有缓存** —— 本仓与上游有个真实分歧：
+       * 上游 Legado **阅读时就会把正文写盘**，所以它「只搜已缓存」是对的；
+       * 本仓**刻意不在阅读时偷偷攒缓存**（见 `openChapter` 的 `mode` 说明）。
+       * ⇒ 「已缓存」只有两个来源：用户手动「⬇ 离线缓存」，以及**书架内书籍的自动预缓存窗口**
+       *   （`#5-5`，默认当前章之后 20 章，见 `precacheCount`）。
+       * 所以对一本**没入书架**的书，这里必然 0 条 —— 不能让用户以为「搜索坏了」。
+       */
+      notes.push(
+        '还没有已缓存的正文可搜。两种办法：① 把它加入书架（会自动预缓存当前章之后的章节）；'
+        + '② 用「⬇ 离线缓存」手动缓存一段',
+      );
+    } else {
+      notes.push(`已扫 ${p.cached}/${p.total} 章（只搜已缓存的正文，未缓存的章节不会联网抓）`);
+    }
+    if (truncatedChapters) notes.push(`有 ${truncatedChapters} 章的命中过多、已按每章 ${MAX_HITS_PER_CHAPTER} 条截断`);
+    if (bookSearchAbort) notes.push('已中止');
+    if (!bookSearchHits.value.length && p.cached > 0) notes.push('没有找到匹配内容');
+    bookSearchNote.value = notes.join(' · ');
   }
 
   function hasInShelf(key: string): boolean {
@@ -1782,6 +1909,10 @@ export const useReaderStore = defineStore('reader', () => {
     // 划线高亮/笔记（`#146`；与书签同构：本地缓存 + 服务端，见 HIGHLIGHTS_PLAN）
     highlights, currentHighlights, currentChapterHighlights,
     addHighlight, setHighlightNote, removeHighlight,
+    // 书内全文搜索（`#146` 第三步）
+    bookSearchOpen, bookSearchQuery, bookSearchRegex, bookSearchRunning,
+    bookSearchHits, bookSearchNote, bookSearchProgress,
+    runBookSearch, cancelBookSearch, closeBookSearch,
     setFont, setThemeMode, patchPrefs,
   };
 });
