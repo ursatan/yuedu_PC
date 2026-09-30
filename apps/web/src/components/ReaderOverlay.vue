@@ -448,7 +448,7 @@ function scrollSideToCurrent(): void {
   const cur = el.querySelector<HTMLElement>('.is-cur');
   if (cur) cur.scrollIntoView({ block: 'center' });
 }
-function openSide(tab: 'toc' | 'bookmarks' = 'toc'): void {
+function openSide(tab: 'toc' | 'bookmarks' | 'style' = 'toc'): void {
   sideTab.value = tab;
   sidePanel.value = true;
   void nextTick(() => {
@@ -1006,8 +1006,13 @@ onBeforeUnmount(() => {
   <div class="se-mask" v-if="r.open" :class="{ maxed: maximized }" @mousedown="onMaskMouseDown" @click="onMaskClick">
     <div class="se-panel" :class="{ maxed: maximized }">
       <div class="se-head">
-        <strong>{{ r.detail?.title || (r.detailLoading ? '加载中…' : '详情') }}</strong>
-        <span class="se-kind" v-if="r.detail?.subtitle || r.detail?.author">{{ r.detail?.subtitle || r.detail?.author }}</span>
+        <template v-if="r.chapter">
+          <strong class="rd-head-chapter" :title="r.displayTitle">{{ r.displayTitle }}</strong>
+        </template>
+        <template v-else>
+          <strong>{{ r.detail?.title || (r.detailLoading ? '加载中…' : '详情') }}</strong>
+          <span class="se-kind" v-if="r.detail?.subtitle || r.detail?.author">{{ r.detail?.subtitle || r.detail?.author }}</span>
+        </template>
         <!-- 5-4：书架里的书优先读**本地化**的详情/目录 ⇒ 明确告诉用户"这是本地数据、点刷新可重拉" -->
         <span v-if="r.detailFromCache" class="se-cachechip" title="详情与目录来自本地缓存；点「↻ 刷新详情」才会重新拉取">💾 本地数据</span>
         <!-- 加入书架：弹「选分组」对话框（①-3）；已在书架则一键移出 -->
@@ -1057,6 +1062,7 @@ onBeforeUnmount(() => {
                  字号在「设置→阅读」、主题模式在「设置→外观」，工具栏不再重复入口 -->
             <span class="rd-pos">{{ r.chapterIdx + 1 }} / {{ r.detail?.chapters?.length ?? 0 }}</span>
             <button class="btn mini" title="书内搜索（只搜已缓存的正文）" @click="openSearchTab()">🔍 搜索</button>
+            <button class="btn mini" title="阅读样式（本书覆盖）" @click="openSide('style')">⚙ 样式</button>
             <button class="btn mini" :disabled="r.chapterIdx >= (r.detail?.chapters?.length ?? 0) - 1" @click="r.chOffset(1)" title="快捷键 →">下一章 →</button>
           </div>
           <!-- `#164`：标题是正文卡片的**兄弟**节点 ⇒ 变量要单独绑一次（用不含 background 的那组） -->
@@ -1134,7 +1140,6 @@ onBeforeUnmount(() => {
                上方工具栏固定不动（sticky），底部这条只报进度、不带按钮 —— 用户要求。
                漫画：章回名 · 图 x/y · 章节 x/y · 总进度%；书籍：章节名 · 章节 x/y · 总进度% -->
           <div class="rd-floatbar">
-            <span class="rd-fb-title" :title="r.displayTitle">{{ r.displayTitle }}</span>
             <span v-if="isComic && comicImgCount" class="rd-fb-item">图 {{ curImg }}/{{ comicImgCount }}</span>
             <span class="rd-fb-item">章节 {{ r.chapterIdx + 1 }}/{{ totalCh }}</span>
             <span class="rd-fb-item rd-fb-pct">总进度 {{ totalPctText }}</span>
@@ -1483,6 +1488,7 @@ onBeforeUnmount(() => {
   padding: 12px 16px; border-bottom: 1px solid var(--border);
 }
 .se-head strong { font-size: 15px; }
+.rd-head-chapter { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 /* ===== 最大化（用户 2026-09-28）：浮层铺满整个界面 =====
    ★ 只拉 panel 与标题栏；**滚动容器 `.se-body` 保持原宽度并居中** ⇒ 正文、滚动条、
      底部浮动条三者的宽度**都自动与最大化前一致**（用户要求「阅读区域不扩张」）。
@@ -1744,7 +1750,6 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   font-size: 11.5px; color: var(--muted);
 }
-.rd-fb-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-1); }
 .rd-fb-item { flex: none; font-family: var(--mono); }
 .rd-fb-pct { color: var(--text-0); font-weight: 600; }
 .rd-fb-track { flex: 1 1 auto; min-width: 40px; height: 3px; border-radius: 2px; background: var(--bg-3); overflow: hidden; }

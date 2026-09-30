@@ -239,6 +239,9 @@ function clampInt(v: unknown, min: number, max: number): number {
  * 封面（照抄 BookCover.kt / CoverImageView.kt）
  * ------------------------------------------------------------------ */
 
+/** 默认封面底图路径（从上游 Legado 的 `image_cover_default.jpg` 引入） */
+const DEFAULT_COVER_PATH = '/assets/default-cover.jpg';
+
 /**
  * 日/夜槽的封面参数（照抄 `BookCover.upDefaultCover()`，`BookCover.kt:66-83` 的分支）。
  * ⚠️ `coverHorizontal` / `coverKeepPunctuation` / `useDefaultCover` 是**全局**的（不分日夜）。
@@ -251,7 +254,7 @@ export function coverParamsFor(cfg: UiCoverConfig, isNight: boolean): {
   return {
     showName: isNight ? cfg.coverShowNameN : cfg.coverShowName,
     showAuthor: isNight ? cfg.coverShowAuthorN : cfg.coverShowAuthor,
-    bgImage: (isNight ? cfg.defaultCoverDarkPath : cfg.defaultCoverPath) || null,
+    bgImage: (isNight ? cfg.defaultCoverDarkPath : cfg.defaultCoverPath) || DEFAULT_COVER_PATH,
   };
 }
 

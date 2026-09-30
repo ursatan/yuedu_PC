@@ -957,8 +957,8 @@ export function emptyUiCoverConfig(): UiCoverConfig {
     coverShowAuthorN: true, // :106
     coverHorizontal: false, // :30
     coverKeepPunctuation: false, // :40
-    defaultCoverPath: null,
-    defaultCoverDarkPath: null,
+    defaultCoverPath: '/assets/default-cover.jpg',
+    defaultCoverDarkPath: '/assets/default-cover.jpg',
   };
 }
 

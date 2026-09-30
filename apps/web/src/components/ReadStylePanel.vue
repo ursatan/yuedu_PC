@@ -154,7 +154,7 @@ function valueOf(k: ReadStyleKey): unknown {
 </script>
 
 <template>
-  <div class="rsp" :class="{ 'rsp-blocked': blocked }">
+  <div class="rsp" data-read-style-panel :class="{ 'rsp-blocked': blocked }">
     <div v-if="blocked" class="rsp-hint err-text">
       这本书不在书架里 —— 单独样式存在书架条目上，**加入书架后**才能为它单独设置。
       （设置页里的改动是**全局默认**，对所有书生效。）

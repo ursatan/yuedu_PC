@@ -129,6 +129,9 @@
 | 编号 | 任务 | 状态 |
 |---|---|---|
 | （空） | **§5 支线已全部归档**（`#165` / `#166` 已于 2026-09-30 交付 ⇒ §9）。新支线在此往下加一行并分配新编号 | — |
+| **`#168`** | **阅读界面顶部布局修正**：正文视图左上角显示当前章节标题，移除书名/作者；底部进度条去掉章节名（避免与顶部重复） | ✅ 已交付 2026-09-30 | 见 §9 |
+| **`#169`** | **阅读样式入口迁移**：设置→阅读里的阅读样式面板 / 主题模式迁走；阅读界面工具栏「搜索」与「下一章」之间新增「样式」按钮，点击打开侧滑样式 tab | ✅ 已交付 2026-09-30 | 见 §9 |
+| **`#170`** | **封面设置生效 + 引入 Legado 默认封面**：封面显示书名/作者 / 横排 / 保留标点开关已有实现；新增 `/assets/default-cover.jpg`（来自上游 `image_cover_default.jpg`）作为默认封面底图 | ✅ 已交付 2026-09-30 | 见 §9 |
 
 ---
 
@@ -192,7 +195,7 @@
 > ★ **`#162` 已补登记（2026-09-30）**：上一轮指令里出现过、但全仓**查无此编号**，现已按用户说明登记到 §4
 > （源 CodeMirror 编辑器增强）。它**不在上面的主顺序里** —— 与用户实测支线同性质，**报编号即插队做**，
 > 做完回到「本顺序的当前位置」。
-> ★ `#163` / `#164` / `#165` / `#166` 已于 2026-09-30 用掉 ⇒ **下一个可用号是 `#167`**。
+> ★ `#163` / `#164` / `#165` / `#166` 已于 2026-09-30 用掉 ⇒ **下一个可用号是 `#171`**。
 > ★ `#165`（书架直删按钮）/ `#166`（源置顶置底）已登记 §5（用户 Add 支线）：**报编号即插队**，做完回到主线当前位置（`#164`）。
 
 > 中途插入的用户实测支线走 §5，完成后仍回到本顺序的当前位置。
@@ -207,6 +210,9 @@
 | 编号 | 结论 | 提交 |
 |---|---|---|
 | **`#148`** | **源变量 `source.getVariable()` 的默认值语义**（`#148`）。★ **真因不是 `usedIndexes`**（原登记里「先读上游 `usedIndexes` 语义」的前提是错的：全仓无任何 `usedIndexes` 实现，且与 items=0 无因果）。真因＝本仓 `engine.ts` 把「没存过源变量」**预置成 `'{}'`**，而上游 `BaseSource.getVariable()`（`BaseSource.kt:337`）返回**空串** ⇒ 那些**故意靠 `JSON.parse(...)` 抛错**来走 `catch { $$$ = original }` 兜底的源**兜底永不触发** ⇒ `$$$.url` = `undefined` ⇒ 拼出 `undefined/albums?...` ⇒ 发现页 `items=0`（实测源：禁漫天堂 `https___jmcomicui.net`）。<br>改法三处：`getVariable` 返回 `''`；`primeSourceVariable` 用 `v ?? ''`；`@put` 建袋时空串当 `{}`（★ **不能**直接 `JSON.parse('')` —— 会断掉 `#111` 的 `@put`/`@get` 跨请求变量链）。<br>★ 验收：回归锁 `source-getvariable.test.ts` **3/3**（未设置⇒空串 / 持久化后原样返回 / `@put`+`@get` 跨请求）· engine-legado 全量 **217/217** · 端到端 `scripts/probe-148-source-variable.mjs` **4/4**（★ 防空转：① 无 `undefined` 字面量 ②**必须**有 ≥1 条完整 URL 的 value（否则「没有 undefined」可能是「分类空了」的假通过）③ `header:true` 的纯标题行照旧存在） | （本次） |
+| **`#168`** | **阅读界面顶部布局修正**（用户 2026-09-30 Add）。正文视图时左上角**显示当前章节标题**，移除原书名/作者；底部半透明浮动进度条**去掉章节名**（避免与顶部重复）。涉及 `ReaderOverlay.vue` 的 `.se-head` / `.rd-floatbar`。 | （本次） |
+| **`#169`** | **阅读样式入口迁移**（用户 2026-09-30 Add）。① 从「设置→阅读」移除「主题模式」下拉与 `ReadStylePanel`（阅读样式面板）；② 在阅读界面工具栏「搜索」与「下一章」之间新增「样式」按钮，点击打开侧滑样式 tab（复用已有 `sideTab='style'` 浮层）；③ 设置→外观仍保留主题模式。 | （本次） |
+| **`#170`** | **封面设置生效 + 引入 Legado 默认封面**（用户 2026-09-30 Add）。封面显示书名/作者 / 横排 / 保留标点开关在 `CoverImage.vue` 已有实现；本轮把上游 `image_cover_default.jpg` 放入 `apps/web/public/assets/default-cover.jpg`，并在 `coverParamsFor` / `emptyUiCoverConfig()` 里默认使用它作为底图；`.cv-gen` 增加 `background-size: cover; background-position: center;` 避免小图平铺。★ 逻辑保持：有真实封面时不叠加书名作者，仅在默认/无/失败封面时显示。 | （本次） |
 | **`#162`** | **源 CodeMirror 编辑器增强**（`#162`）。① **JSON 源码 tab 走 `json()` + `jsonParseLinter()`**（新增依赖 `@codemirror/lang-json` / `@codemirror/lint`），JS 规则字段仍走 `javascript()` —— 用 **Compartment**（`langComp`）切，不重挂载编辑器。② **未闭合括号 lint**：JS 侧是本仓自己写的**括号平衡扫描器**（纯函数 `utils/codemirror-lint.ts`，**7/7 单测**：字符串/注释/正则内的括号不报）；★ 关键坑：`@codemirror/lint` 的诊断**不带 `severity` 时默认 info**，只生成 `.cm-lintRange-info` ⇒ 探针按 `-error` 断言恒红，**必须显式 `severity:'error'`**。③ **光标 / 滚动位置跨 tab 记忆**（按 `posKey` = 字段 `path`，会话内有效、不落 localStorage）。<br>★★ **三个只有真浏览器才暴露的坑**：**(a) 模块级 `Map` 存不住** —— 卸载时明明 `set` 成功（`trace` 实证），重挂载却读到**空表** ⇒ 位置表改挂 `globalThis.__cfPos`。(b) **恢复时的 `dispatch(selection)` 自己也是 `selectionSet`** ⇒ 把「刚恢复的 1200」又写成「当时的 0」⇒ 第二次切走必丢，用 `restoring` 标志抑制。(c) **外部整篇替换（工坊切回 JSON 会 `JSON.stringify` 重排一次）会把选区映射回 0 并拽走视口** ⇒ `watch(modelValue)` 里必须**再恢复一次**。<br>★ 探针 `scripts/probe-162-cm-editor.mjs` **19/19**，★ 防空转三条：同一个 `{a: 1}` 在 **JSON 侧必报 / JS 侧必不报**（证明两种模式真分开了）；未闭合括号**报→补 `}` 后消失**（成对）；**★ 探针自己别造滚动** —— 直接赋 `scrollTop` 会被 CM 的测量周期冲掉（同一份代码两次跑出 240 与 0）⇒ 改用**真实滚轮 + 真实点击**。顺序也是坑：A 段（故意把 JSON 改坏）必须最后做，`switchTab` 在 JSON 有语法错时不允许切走 | （本次） |
 | **`#166`** | **源置顶 / 置底**（`#166`）。★ **不新增扩展字段**：改上游就有的 `BookSource.customOrder`（`BookSource.kt` 主构造器实测）；服务端新增 `POST /api/sources/:id/order`（`top` / `bottom` / 显式值），取**全局极值**（不是同 kind 内极值 —— 混合列表里同 kind 取极值会「点了没变化」）。书院 / 影院列表加「置顶」、源管理加「置顶 / 置底」。★ 探针 **17/17**；⚠️ 探针副作用已回滚：它一度把 `customOrder` 写进仓库里的 `apps/server/sources/cms/sample-cms.json`（`YUEDU_CMS_DIR` 指到了真实目录）⇒ 脚本头已注明**必须用临时 CMS 目录** | `e39aa13` |
 | **`#165`** | **书架移除无确认的 ✕ 直删按钮**（`#165`）。删除功能在「管理」模式里已有**且带确认** ⇒ 卡片上那个「点了就删」的是重复且危险的，删掉。★ 动手前先 grep 了既有探针是否按该选择器断言（避免「改了组件但探针静默测错对象」）。验收：`.rm` 按钮数 **0**，且管理模式里的删除入口**仍在**（防空转） | `dfeb8be` |① **契约**：`UiThemeConfig`（照抄 `ThemeConfig.Config` 9 字段）+ `UiCoverConfig`（`pref_config_cover.xml`）；`GlobalReaderPrefs` 增 `uiDayTheme`/`uiNightTheme`/`uiThemes`/`cover` —— **日/夜是两个独立槽**（上游 `getDayTheme`/`getNightTheme`），用哪个由 `themeMode` 经 `isNightTheme` 决定（`AppConfig.kt:172-178`，**墨水屏不算夜间**）。② **两个必踩的坑已修**：(a) `fillGlobalReaderPrefs` —— 旧落库数据没有嵌套键，不补齐则前端读 `prefs.cover.*` 直接 TypeError；(b) `isDefaultGlobalReaderPrefs` —— 原 `#145` 的逐键 `!==` 浅比较遇嵌套对象恒判「非默认」⇒ **一次性搬迁永远不触发**，已改为键排序稳定 JSON 比较。③ **内置预设**：上游 `themeConfig.json` 4 套逐字照抄 + 本仓自有「深色（本仓）」（默认日/夜槽都是它 —— 否则「跟随系统+系统浅色」会让界面突然变亮，一次没人要求的视觉变更）。④ **封面**：`CoverImage.vue` 统一 12 处渲染点（判空/强制默认封面/加载失败回落，三件事只在这一处实现）；文字清洗照抄 `normalizeCoverText`（去 `\p{P}` 不去 `\p{S}`）。⑤ **Android 专属不移植**：`launcherIcon`/`welcomeStyle`/`transparentStatusBar`/`barElevation`/`fontScale`/`bottomBarSkin`/`wallpaperColorFollow`/`loadCoverOnlyWifi`。★ **验收**：单测 core 18/18 · web **84/84**（含 ui-theme 15）· typecheck 6 包全绿 · 端到端 `scripts/probe-163-ui-theme.mjs` **36/36**（防空转：契约真上服务端 / 真封面路径在走 `.cv-img>0`、开关后 `.cv-img===0` / 默认观感必须仍是 `#0B0D12`）；CDP `Fetch` 域把演示源封面**本地补全**为 1×1 PNG ⇒ 封面判定不依赖外网） | （本次） |

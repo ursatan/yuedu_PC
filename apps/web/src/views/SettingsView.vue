@@ -9,8 +9,6 @@ import { CHINESE_CONVERT_OPTIONS } from '../utils/chinese-convert';
 import { WALLPAPER_PRESETS, toRrGgBb } from '../styles/ui-theme';
 // `#144`：用户全局净化（替换）规则面板
 import ReplaceRulesPanel from '../components/ReplaceRulesPanel.vue';
-// `#164`：阅读样式面板（与阅读界面的「本书样式」**同一个组件**，只换 target）
-import ReadStylePanel from '../components/ReadStylePanel.vue';
 import { computed, onMounted, ref } from 'vue';
 
 const st = useSourcesStore();
@@ -245,30 +243,8 @@ function exportCookies() {
       <template v-else-if="section === 'reading'">
         <h3>阅读</h3>
         <div class="sh-sub">
-          阅读器默认参数 —— `#145` 起这些**存在服务端**（`/api/user/prefs`），换设备/换浏览器都能带走；
-          字段与默认值逐条对齐 Legado 的 `ReadBookConfig.Config`。
+          阅读器行为设置。阅读样式（字号 / 排版 / 颜色 / 边距 / 标题 / 下划线）的入口已移到阅读界面工具栏的「样式」按钮。
         </div>
-        <div class="setting-row">
-          <div class="setting-info">
-            <b>主题模式</b><span>4 档照抄上游 `theme_mode`（跟随系统 / 亮色 / 暗色 / 墨水屏）</span>
-          </div>
-          <div class="setting-input">
-            <select
-              :value="reader.themeMode"
-              @change="reader.setThemeMode(($event.target as HTMLSelectElement).value)"
-            >
-              <option v-for="m in THEME_MODES" :key="m.value" :value="m.value" :title="m.hint">
-                {{ m.label }}
-              </option>
-            </select>
-          </div>
-        </div>
-        <!-- `#164`：阅读样式的**全部**控件（排版 / 背景 / 文字颜色 / 边距 / 标题 / 下划线）
-             抽成共用面板 —— 阅读界面里的「本书样式」用的是**同一个组件**，只换 `target`。
-             ⚠️ 不要再在下面单独写「正文字号 / 段距 / 字重」这类行：那是同一把设置的两个入口，
-             一定会漂移（本页原来那 7 行已全部并入面板）。 -->
-        <ReadStylePanel target="global" />
-
         <div class="setting-row">
           <div class="setting-info">
             <b>简繁转换</b>

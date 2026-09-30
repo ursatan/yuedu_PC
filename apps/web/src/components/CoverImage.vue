@@ -92,6 +92,9 @@ const grad = computed(() => `p${((props.index ?? 0) % 8) + 1}`);
   padding: 9% 8%;
   border-radius: inherit;
   overflow: hidden;
+  background-size: cover;
+  background-position: center;
+  background-color: var(--bg-3);
 }
 /* 文字：默认竖排（照抄上游默认 coverHorizontal=false），横排是用户显式选择的 */
 .cv-text {

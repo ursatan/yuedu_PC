@@ -184,8 +184,8 @@ test('coverParamsFor：日夜槽各取各的，横排/保留标点/强制默认�
   assert.deepEqual(coverParamsFor(cfg, false), { showName: true, showAuthor: false, bgImage: 'https://a/day.png' });
   assert.deepEqual(coverParamsFor(cfg, true), { showName: false, showAuthor: true, bgImage: 'https://a/night.png' });
   assert.equal(coverParamsFor({ ...cfg, coverHorizontal: true }, false).showName, true, '横排不影响 showName 的取值');
-  // 空 URL 必须收敛成 null（消费端判 null 决定「用内置渐变」）
-  assert.equal(coverParamsFor(emptyUiCoverConfig(), false).bgImage, null);
+  // 空 URL 时回落到内置默认封面（上游 Legado 的 image_cover_default.jpg）
+  assert.equal(coverParamsFor(emptyUiCoverConfig(), false).bgImage, '/assets/default-cover.jpg');
 });
 
 test('useDefaultCover：强制开关优先；真实封面为空也走默认封面', () => {
