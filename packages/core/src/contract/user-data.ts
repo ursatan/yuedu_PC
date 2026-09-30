@@ -723,9 +723,17 @@ export interface CacheEntry {
  * 全局阅读偏好（**应用级**，与 {@link BookReadConfig} 的「每本书」相对）。
  *
  * ⚠️ 这里**只收录已有源码证据的项**，不预造字段。每项都标注了 Legado 出处与取值语义。
- * 完整的「主题/排版」配置在 Legado 里是 `ReadBookConfig.Config`（`ReadBookConfig.kt:868+`，**100+ 字段**，
- * 含白天/夜间/E-Ink 三套颜色与字体、页眉页脚提示位等），体量很大，
- * **归 Phase 3（主题系统）**，届时按同一纪律逐条提取，不要在本阶段提前拍脑袋。
+ *
+ * ## 与 Legado 的一处**刻意分叉**（2026-09-30，`#145` 落地时记录）
+ * Legado 的「阅读样式」（颜色 / 字号 / 行距 …）不是零散偏好，而是**全局的命名主题列表**：
+ * `assets/defaultData/readConfig.json` 里 **6 条**（`微信读书` / `预设1`~`预设5`，每条 46 个键，
+ * 其余键由 Kotlin 默认值补齐），由 `ReadBookConfig.kt:252` 的 `configs ?: DefaultData.readConfigs` 载入，
+ * 每本书再选其中一条（`Book.ReadConfig.config`）。
+ * ⇒ 本仓 Web 目前**只取单套样式**（全局一份），**不做命名主题与每本选择** —— 那需要契约里的
+ * 「主题列表」实体 + 一套主题编辑 UI，体量另算。
+ * 本轮（`#145`）只把**已有 UI 真正需要**的字号/排版项与 `themeMode` 落进本接口；
+ * **三套颜色仍在前端 CSS**（白天/夜间/E-Ink），取值照抄上游 `Config()` 的 Kotlin 默认值
+ * （`ReadBookConfig.kt:870-885`），出处写在 `apps/web/src/styles/reader-theme.ts` 注释里。
  */
 export interface GlobalReaderPrefs {
   /** 主题模式。`AppConfig.themeMode`（`AppConfig.kt:52`）+ `arrays.xml:71` 的 `theme_mode`，
@@ -746,6 +754,34 @@ export interface GlobalReaderPrefs {
   audioSkipOpenCredits: number;
   /** 音频片尾（全局，`AppConfig.audioSkipCloseCredits`，`AppConfig.kt:724`）。默认 0 */
   audioSkipCloseCredits: number;
+
+  /* ---------------- 排版（`ReadBookConfig.Config`，即 Legado 的「阅读样式」）----------------
+   * 字段名 / 默认值 **逐条照抄** `ReadBookConfig.kt:868-917` 的 `Config` 主构造器
+   * （下面每项各自标注行号）。单位保持上游语义，映射到 CSS 的方式写在使用处。 */
+
+  /** 正文字号。`ReadBookConfig.kt:891`，Kotlin 默认 **20**（上游注释：文字大小）。
+   *  ⚠️ 与 Legado 的其它尺寸一样是 **px 语义**（Android `TextPaint.textSize`）⇒ Web 直接用作 `font-size`。 */
+  textSize: number;
+  /** 章节标题字号。`ReadBookConfig.kt:897`，Kotlin 默认 **0**。
+   *  ⚠️ **`0` 是「不单独设置」的哨兵**（UI 上显示为「跟随正文」）⇒ 消费时必须判 `<= 0` 而不是判 `falsy` 之外的东西。 */
+  titleSize: number;
+  /** 字重。`ReadBookConfig.kt:890`，Kotlin 默认 **0**（上游注释：0:正常, 1:粗体, 2:细体） */
+  textBold: number;
+  /** 字间距。`ReadBookConfig.kt:892`，Kotlin 默认 **0.1f**。
+   *  ⚠️ 单位是 **em**（Android `TextPaint.letterSpacing`）⇒ CSS 用 `letter-spacing: 0.1em`。 */
+  letterSpacing: number;
+  /** 行间距**增量**。`ReadBookConfig.kt:893`，Kotlin 默认 **12**（px 语义，加在行高之外）。
+   *  ⚠️ 是「额外」不是「总行高」⇒ CSS 用 `line-height: calc(1em + 12px)` 这类写法，别直接当 `line-height` 数值。 */
+  lineSpacingExtra: number;
+  /** 段间距。`ReadBookConfig.kt:895`，Kotlin 默认 **2**（px） */
+  paragraphSpacing: number;
+  /** 段落缩进（**直接前置到每段**）。`ReadBookConfig.kt:905`，Kotlin 默认 **`"　　"`**（两个全角空格）。
+   *  ⚠️ 是字符串而不是 CSS `text-indent` —— 上游就是这么做的（因为要兼容「无缩进」= 空串）。 */
+  paragraphIndent: string;
+  /** 正文字体。`ReadBookConfig.kt:888`，Kotlin 默认 **`""`** = 用系统默认字体 */
+  textFont: string;
+  /** 标题字体。`ReadBookConfig.kt:889`，Kotlin 默认 **`""`**（上游注释：空值**跟随正文字体**） */
+  titleFont: string;
 }
 
 /** `GlobalReaderPrefs` 默认值（逐项来自上表注释的 Legado 默认值） */
@@ -759,6 +795,16 @@ export function emptyGlobalReaderPrefs(): GlobalReaderPrefs {
     autoReadSpeed: 10,
     audioSkipOpenCredits: 0,
     audioSkipCloseCredits: 0,
+    // ── 排版：逐条抄 `ReadBookConfig.kt` 的 `Config` 主构造器默认值
+    textSize: 20, // :891
+    titleSize: 0, // :897（0 = 跟随正文）
+    textBold: 0, // :890（0 正常）
+    letterSpacing: 0.1, // :892
+    lineSpacingExtra: 12, // :893
+    paragraphSpacing: 2, // :895
+    paragraphIndent: '　　', // :905（两个全角空格）
+    textFont: '', // :888
+    titleFont: '', // :889（空 = 跟随正文）
   };
 }
 
@@ -870,7 +916,8 @@ export function emptyCacheEntry(key: string, value: string | null = null, deadli
  * | `ShelfBook.lastIdx` | `durChapterIndex` | ⚠️ `lastIdx` 只是兜底，`durChapterIndex` 才是正解（配合 `durChapterPos`） |
  * | `ShelfBook.updatedAt` | `durChapterTime` | |
  * | `WatchEntry`（`yuedu-watch-history`） | 也是 `ShelfBook`（`type` 含 `video`）+ `durChapterTime` | Web 现在把「书」与「剧」分成两个数组；Legado 只有一个 `books` 表 |
- * | `readerFont` / `readerTheme`（`yuedu-reader-font` / `yuedu-reader-theme`） | {@link GlobalReaderPrefs} + Phase 3 主题配置 | ⚠️ Web 的 `'dark' \| 'sepia'` **不能**直接映射到 `themeMode`（Legado 无 sepia）；Phase 3 主题系统落地时统一 |
+ * | `readerFont`（`yuedu-reader-font`，旧默认 15，区间 12~26） | {@link GlobalReaderPrefs}.`textSize` | ✅ 一对一。⚠️ 上游 `Config.textSize` 默认是 **20** ⇒ **搬迁时「本地已有值优先」**（用户可能已经调过），**不要静默改字号**；只有本地没有时用上游默认 |
+ * | `readerTheme`（`yuedu-reader-theme`，`'dark' \| 'sepia'`） | {@link GlobalReaderPrefs}.`themeMode` | ⚠️ **不是一对一**（`#145` 已落地，规则如下）：`'dark'` → `'2'` 暗色；`'sepia'` → `'1'` 亮色。理由：Legado 的 `themeMode` 只有 `跟随系统/亮/暗/墨水屏` **4 档、没有 sepia** ⇒ 不发明第 5 档。**代价**：旧的暖米色（`#f4ecd8`）观感会变成亮色。若日后要做「命名主题」那一期，上游 `预设2`（`bgStr #DDC090` / `textColor #3E3422`）就是这个暖色档，届时可找回 |
  *
  * ## 已决策（2026-09-16 用户拍板，**实现已落地** —— 结论勿再询问）
  *

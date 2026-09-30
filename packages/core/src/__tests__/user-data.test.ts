@@ -54,6 +54,23 @@ import {
  */
 const SHELF_BOOK_EXTENSIONS = ['payload'] as const;
 
+/**
+ * `GlobalReaderPrefs` 里来自 `ReadBookConfig.Config` 的**排版项**（`#145` 新增）。
+ * 单独列出来是为了让「字段数断言」能说清「哪 8 个是全局项、哪 9 个是排版项」，
+ * 而不是变成一句 `=== 17`（数字对不上时看不出是漏了哪个来源）。
+ */
+const READ_PREFS_TYPOGRAPHY_KEYS = [
+  'textSize',
+  'titleSize',
+  'textBold',
+  'letterSpacing',
+  'lineSpacingExtra',
+  'paragraphSpacing',
+  'paragraphIndent',
+  'textFont',
+  'titleFont',
+] as const;
+
 test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩展字段）', () => {
   // Book.kt:43-129 —— 34 个持久化字段（不含 @Ignore/@IgnoredOnParcel 的 infoHtml/tocHtml/downloadUrls 等）
   const keys = Object.keys(emptyShelfBook());
@@ -69,8 +86,33 @@ test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩
   assert.equal(Object.keys(emptyBookReadConfig()).length, 19, 'BookReadConfig');
   // BookChapter.kt:43-59 —— 17 个字段
   assert.equal(Object.keys(emptyShelfChapter()).length, 17, 'ShelfChapter');
-  // AppConfig/ReadBookConfig 全局项 —— 8 项（只收录有源码证据的）
-  assert.equal(Object.keys(emptyGlobalReaderPrefs()).length, 8, 'GlobalReaderPrefs');
+  // AppConfig/ReadBookConfig 全局项 8 项 + ReadBookConfig.kt:868-917 的排版 9 项
+  const prefsKeys = Object.keys(emptyGlobalReaderPrefs());
+  assert.equal(
+    prefsKeys.length,
+    8 + READ_PREFS_TYPOGRAPHY_KEYS.length,
+    'GlobalReaderPrefs = 8 个全局项 + 9 个排版项（ReadBookConfig.kt:868-917 的 Config）',
+  );
+  for (const k of READ_PREFS_TYPOGRAPHY_KEYS) {
+    assert.ok(prefsKeys.includes(k), `登记的排版字段「${k}」必须真实存在于契约里`);
+  }
+});
+
+/* ---------------- GlobalReaderPrefs 排版项默认值（`ReadBookConfig.kt:868-917`） ---------------- */
+
+test('GlobalReaderPrefs 排版默认值逐条等于 Legado Config 主构造器的默认值', () => {
+  const p = emptyGlobalReaderPrefs();
+  // 逐条对照 `ReadBookConfig.kt` 的 `data class Config(...)`（行号见各断言消息）
+  assert.equal(p.textSize, 20, 'ReadBookConfig.kt:891 —— Config.textSize 默认 20（不是 Web 旧默认 15！）');
+  assert.equal(p.titleSize, 0, 'ReadBookConfig.kt:897 —— 0 = 「不单独设置」，UI 上显示为跟随正文');
+  assert.equal(p.textBold, 0, 'ReadBookConfig.kt:890 —— 0 正常 / 1 粗体 / 2 细体');
+  assert.equal(p.letterSpacing, 0.1, 'ReadBookConfig.kt:892 —— 0.1f，单位是 em');
+  assert.equal(p.lineSpacingExtra, 12, 'ReadBookConfig.kt:893 —— 12，是「行高之外的增量」而非总行高');
+  assert.equal(p.paragraphSpacing, 2, 'ReadBookConfig.kt:895');
+  assert.equal(p.paragraphIndent, '　　', 'ReadBookConfig.kt:905 —— 两个全角空格（U+3000）');
+  assert.equal(p.paragraphIndent.length, 2, '缩进必须是 2 个字符（防被 trim 成空串）');
+  assert.equal(p.textFont, '', 'ReadBookConfig.kt:888 —— 空 = 系统默认字体');
+  assert.equal(p.titleFont, '', 'ReadBookConfig.kt:889 —— 空 = 跟随正文字体');
 });
 
 /* ---------------- BookType 位掩码（BookType.kt:14-54） ---------------- */
@@ -263,7 +305,8 @@ test('默认值工厂：字段数与关键默认值（与接口一一对应）',
     ['emptyBookGroup', emptyBookGroup(1), 8],
     ['emptyReadRecord', emptyReadRecord('d', 'b', 0), 5],
     ['emptyCacheEntry', emptyCacheEntry('k'), 3],
-    ['emptyGlobalReaderPrefs', emptyGlobalReaderPrefs(), 8],
+    // 8 个全局项 + 9 个排版项（`ReadBookConfig.kt:868-917` 的 Config，见文件上方常量）
+    ['emptyGlobalReaderPrefs', emptyGlobalReaderPrefs(), 8 + READ_PREFS_TYPOGRAPHY_KEYS.length],
   ] as const) {
     assert.equal(Object.keys(obj).length, count, `${name} 字段数`);
   }
