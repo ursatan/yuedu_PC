@@ -28,7 +28,7 @@ import { join } from 'node:path';
 
 import {
   emptyBookReadConfig,
-  emptyGlobalReaderPrefs,
+  fillGlobalReaderPrefs,
   type BookGroup,
   type BookHighlight,
   type Bookmark,
@@ -717,7 +717,9 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
   };
 
   const readPrefs = (): GlobalReaderPrefs =>
-    jsonOf<GlobalReaderPrefs>(one(SQL.getPrefs)?.['value'], emptyGlobalReaderPrefs());
+    // ⚠️ 必须走 fillGlobalReaderPrefs：旧落库的 JSON 没有 `#163` 的嵌套键（cover/uiDayTheme/…），
+    //    直接返回会让前端读 `prefs.value.cover.xxx` 抛 TypeError（见契约里该函数的说明）。
+    fillGlobalReaderPrefs(jsonOf<unknown>(one(SQL.getPrefs)?.['value'], null));
 
   /* ---------------- 实现 ---------------- */
 

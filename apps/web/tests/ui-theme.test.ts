@@ -1,0 +1,189 @@
+/**
+ * `#163` 界面主题的**纯函数**回归锁（不碰 DOM / 不碰 Vue —— 浏览器侧行为由探针 `probe-163-ui-theme.mjs` 验）。
+ *
+ * 重点锁四类**容易静默错**的东西：
+ *  ① **判槽**（`themeMode` + 系统偏好 → 日槽还是夜槽）—— 上游 `AppConfig.kt:172-178` 的三分支里
+ *     **`"3"`（墨水屏）→ false** 这条最容易被漏（按直觉会以为墨水屏算夜间）；
+ *  ② **hex 解析** —— 上游存的是 **ARGB 8 位**（alpha 在前），按 RGBA 解析会把颜色整个错位；
+ *  ③ **封面文字清洗** —— `keepPunctuation=false` 要去掉 **Unicode 标点类 `\p{P}`**，
+ *     但**不能**把「符号类」（`★`/`→` 这类 `\p{S}`）一起删了（上游的 bdRegex 就是 `\p{P}`，不是 `\p{P}|\p{S}`）；
+ *  ④ **默认主题派生** —— 「深色（本仓）」必须把界面锁在暗色，否则「跟随系统 + 系统浅色」
+ *     会让整个界面突然变亮（一次没人要求的视觉变更）。
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { emptyGlobalReaderPrefs, emptyUiCoverConfig, type UiThemeConfig } from '@yuedu/core/contract';
+
+import {
+  contrastOn,
+  coverParamsFor,
+  effectiveUiTheme,
+  isLightColor,
+  normalizeCoverText,
+  parseHex,
+  relLuminance,
+  uiNightActive,
+  uiThemeVars,
+  useDefaultCover,
+  wallpaperCss,
+} from '../src/styles/ui-theme';
+
+const D = emptyGlobalReaderPrefs();
+
+/** 上游 themeConfig.json 的「默认」套（日间、亮底） */
+const LIGHT: UiThemeConfig = { ...D.uiDayTheme, ...pick(D.uiThemes, '默认') };
+/** 上游「黑白」（夜间、暗底） */
+const BLACKWHITE: UiThemeConfig = { ...D.uiDayTheme, ...pick(D.uiThemes, '黑白') };
+/** 本仓自有「深色（本仓）」（夜间、暗底） */
+const DARK: UiThemeConfig = pick(D.uiThemes, '深色（本仓）')!;
+
+function pick(list: UiThemeConfig[], name: string): UiThemeConfig | undefined {
+  return list.find((t) => t.themeName === name);
+}
+
+/* ---------------- hex 解析（ARGB 的坑） ---------------- */
+
+test('parseHex：6 位是普通 RGB；8 位按上游语义当 ARGB（alpha 在前）', () => {
+  assert.deepEqual(parseHex('#795548'), { r: 0x79, g: 0x55, b: 0x48, a: 1 });
+  // 上游 applyConfig 写出的是 "#${Color.hexString}" —— ARGB。若按 RGBA 解析，r=0xff g=0xc0…整个错位
+  const argb = parseHex('#ffc0edc6');
+  assert.equal(argb.a, 1);
+  assert.equal(argb.r, 0xc0);
+  assert.equal(argb.g, 0xed);
+  assert.equal(argb.b, 0xc6);
+  assert.deepEqual(parseHex('#f00'), { r: 0xff, g: 0, b: 0, a: 1 }, '3 位是 CSS 短写法');
+  assert.deepEqual(parseHex('不是颜色'), { r: 0, g: 0, b: 0, a: 1 }, '脏值落回黑，不抛错');
+  assert.deepEqual(parseHex(''), { r: 0, g: 0, b: 0, a: 1 }, '空串落回黑（契约可空）');
+});
+
+test('isLightColor / relLuminance：上游四套预设的明暗判定正确', () => {
+  assert.equal(isLightColor('#F5F5F5'), true, '默认/典雅蓝的底是亮的');
+  assert.equal(isLightColor('#0B0D12'), false, '本仓深色的底是暗的');
+  assert.equal(isLightColor('#424242'), false, '黑白的底是暗的（0.26 亮度）');
+  assert.equal(isLightColor('#EEEEEE'), true, '底栏 #EEEEEE 是亮的');
+  assert.ok(relLuminance(parseHex('#FFFFFF')) > relLuminance(parseHex('#424242')));
+});
+
+/* ---------------- 判槽（AppConfig.kt:172-178 逐分支） ---------------- */
+
+test('uiNightActive：照抄 AppConfig.isNightTheme 的 getter（含「墨水屏不算夜间」这条）', () => {
+  assert.equal(uiNightActive('1', true), false, '"1" 亮色 → 永远 false');
+  assert.equal(uiNightActive('2', false), true, '"2" 暗色 → 永远 true');
+  assert.equal(uiNightActive('3', true), false, '"3" 墨水屏 → false（AppConfig.kt:175，最易漏的一条）');
+  assert.equal(uiNightActive('0', true), true, '"0" 跟随系统 + 系统深色 → true');
+  assert.equal(uiNightActive('0', false), false, '"0" 跟随系统 + 系统浅色 → false');
+  assert.equal(uiNightActive('', true), true, '其它/脏值 → 跟随系统（else 分支）');
+});
+
+test('effectiveUiTheme：墨水屏强制黑白，不取日/夜槽（ThemeConfig.kt:398-406 的 EInk 分支）', () => {
+  const t = effectiveUiTheme('3', true, LIGHT, BLACKWHITE);
+  assert.equal(t.backgroundColor, '#FFFFFF', 'E-Ink 分支 background = 白');
+  assert.equal(t.themeName, '', '派生的墨水屏不是一套用户主题（别出现在主题列表里）');
+  assert.equal(effectiveUiTheme('2', false, LIGHT, BLACKWHITE).themeName, '黑白', '"2" → 夜槽');
+  assert.equal(effectiveUiTheme('1', true, LIGHT, BLACKWHITE).themeName, '默认', '"1" → 日槽');
+});
+
+/* ---------------- 主题 → CSS 变量 ---------------- */
+
+test('「深色（本仓）」：界面必须保持暗色，且核心变量与原 theme.css 字面值一致', () => {
+  const v = uiThemeVars(DARK);
+  assert.equal(isLightColor(v['--bg-0']!), false, '--bg-0 必须是暗底');
+  assert.equal(v['--bg-0'], '#0B0D12', '页面底 = 原 --bg-0 字面值');
+  assert.equal(v['--bg-1'], '#11141B', '侧栏/顶栏底 = 原 --bg-1 字面值（bottomBackground 的映射）');
+  assert.equal(v['--brand'], '#4F8CFF', '主色 = 原 --brand 字面值');
+  assert.equal(v['--text-0'], '#E8ECF1', '文本用暗色那组（即 theme.css 原值），默认观感不变');
+  assert.equal(v['--ui-page-bg'], 'var(--bg-0)', '没壁纸时页面底就是 --bg-0');
+  assert.equal(v['--ui-wallpaper'], 'none');
+});
+
+test('亮色主题：文本自动换到亮底那组，边框由文字色派生（不再是写死的白色系）', () => {
+  const v = uiThemeVars(LIGHT);
+  assert.equal(isLightColor(v['--bg-0']!), true);
+  assert.equal(v['--text-0'], '#1B1E24', '亮底 → 深色文字');
+  assert.ok(!v['--border']!.includes('255, 255, 255'), '边框若仍是白系，亮底上会整个看不见');
+  // 卡片必须比页面「浮」一层：亮底上更暗、暗底上更亮 —— 用亮度判断，别比较字符串
+  assert.ok(
+    relLuminance(parseHex(v['--bg-2']!)) < relLuminance(parseHex(v['--bg-0']!)),
+    '亮底主题：--bg-2 应比页面底更暗',
+  );
+});
+
+test('暗色主题：卡片比页面底更亮（方向不能反）', () => {
+  const v = uiThemeVars(DARK);
+  assert.ok(relLuminance(parseHex(v['--bg-2']!)) > relLuminance(parseHex(v['--bg-0']!)));
+  assert.ok(relLuminance(parseHex(v['--bg-3']!)) > relLuminance(parseHex(v['--bg-2']!)));
+});
+
+test('--on-brand 跟着主色的明暗走（主色被换成亮色时按钮文字不能再是 #fff）', () => {
+  assert.equal(uiThemeVars(DARK)['--on-brand'], '#FFFFFF', '深色主题主色 #4F8CFF 上用白字');
+  const brightPrimary: UiThemeConfig = { ...DARK, primaryColor: '#FFEB3B' };
+  assert.equal(uiThemeVars(brightPrimary)['--on-brand'], '#0B0D12', '亮黄主色上必须用深字');
+  assert.equal(contrastOn('#FFFFFF'), '#0B0D12');
+});
+
+test('底栏沉浸 / 壁纸：transparentNavBar 让侧栏透底，壁纸让页面底透明', () => {
+  const withWall: UiThemeConfig = { ...DARK, backgroundImgPath: 'https://example.com/bg.jpg', transparentNavBar: true };
+  const v = uiThemeVars(withWall);
+  assert.equal(v['--nav-bg'], 'transparent', '沉浸导航 → 侧栏/顶栏不铺底色');
+  assert.equal(v['--ui-page-bg'], 'transparent', '有壁纸 → 页面底透明（否则壁纸被盖住，永远看不见）');
+  assert.equal(v['--ui-wallpaper'], 'url("https://example.com/bg.jpg")');
+  assert.match(v['--ui-wallpaper-blur']!, /^(\d+)px$/);
+  // 默认主题：不沉浸、不透明
+  assert.equal(uiThemeVars(DARK)['--nav-bg'], '#11141B');
+  assert.equal(uiThemeVars(DARK)['--ui-page-bg'], 'var(--bg-0)');
+});
+
+test('wallpaperCss：只放行预设 / http(s) / data:image —— file: 与 javascript: 必须拒掉', () => {
+  assert.equal(wallpaperCss(null), 'none');
+  assert.equal(wallpaperCss(''), 'none');
+  assert.equal(wallpaperCss('wp-ink'), 'linear-gradient(160deg, #232946 0%, #121629 60%, #0b0d12 100%)', '内置预设按 id 命中');
+  assert.equal(wallpaperCss('http://x/a.png'), 'url("http://x/a.png")');
+  assert.equal(wallpaperCss('data:image/png;base64,AAA'), 'url("data:image/png;base64,AAA")');
+  assert.equal(wallpaperCss('file:///C:/x.png'), 'none', 'file: 既加载不了也不该加载');
+  assert.equal(wallpaperCss('javascript:alert(1)'), 'none', '拒绝脚本型 scheme');
+  assert.equal(wallpaperCss('wp-不存在'), 'none', '未知 id 当作没有，别把它塞进 url()');
+});
+
+test('blur 护栏：负数/超界/脏值都要钳到 0~40px（不能把 NaN 写进 CSS）', () => {
+  assert.equal(uiThemeVars({ ...DARK, backgroundImgBlur: -5 })['--ui-wallpaper-blur'], '0px');
+  assert.equal(uiThemeVars({ ...DARK, backgroundImgBlur: 999 })['--ui-wallpaper-blur'], '40px');
+  assert.equal(uiThemeVars({ ...DARK, backgroundImgBlur: Number.NaN })['--ui-wallpaper-blur'], '0px');
+});
+
+/* ---------------- 封面（BookCover.kt / CoverImageView.kt） ---------------- */
+
+test('normalizeCoverText：照抄上游 —— 去的是 Unicode 标点类 \\p{P}，不是符号类 \\p{S}', () => {
+  assert.equal(normalizeCoverText('斗破苍穹（全集）', false), '斗破苍穹全集', '全角括号是 \\p{P}，会被去掉');
+  assert.equal(normalizeCoverText('斗破苍穹（全集）', true), '斗破苍穹（全集）', 'keepPunctuation=true 原样保留');
+  assert.equal(normalizeCoverText(' 一拳超人！', false), '一拳超人', '首尾空白要裁（上游两处都是 .trim()）');
+  assert.equal(normalizeCoverText('★和→与°', false), '★和→与°', '符号类 \\p{S} 不在 \\p{P} 里，必须保留');
+  assert.equal(normalizeCoverText('《书名·上》', false), '书名上', '间隔号 · 属于 \\p{P}（Po）');
+  assert.equal(normalizeCoverText(null, false), '', '上游返回 null，这里收敛成空串（消费端好判空）');
+  assert.equal(normalizeCoverText('　全角空白　', false), '全角空白', '全角空白也要被 trim 掉');
+});
+
+test('coverParamsFor：日夜槽各取各的，横排/保留标点/强制默认封面是全局的', () => {
+  const cfg = {
+    ...emptyUiCoverConfig(),
+    coverShowName: true,
+    coverShowAuthor: false,
+    coverShowNameN: false,
+    coverShowAuthorN: true,
+    defaultCoverPath: 'https://a/day.png',
+    defaultCoverDarkPath: 'https://a/night.png',
+  };
+  assert.deepEqual(coverParamsFor(cfg, false), { showName: true, showAuthor: false, bgImage: 'https://a/day.png' });
+  assert.deepEqual(coverParamsFor(cfg, true), { showName: false, showAuthor: true, bgImage: 'https://a/night.png' });
+  assert.equal(coverParamsFor({ ...cfg, coverHorizontal: true }, false).showName, true, '横排不影响 showName 的取值');
+  // 空 URL 必须收敛成 null（消费端判 null 决定「用内置渐变」）
+  assert.equal(coverParamsFor(emptyUiCoverConfig(), false).bgImage, null);
+});
+
+test('useDefaultCover：强制开关优先；真实封面为空也走默认封面', () => {
+  const off = emptyUiCoverConfig();
+  assert.equal(useDefaultCover('https://a.png', off), false, '有真实封面且未强制 → 不用默认');
+  assert.equal(useDefaultCover('', off), true, '没封面 → 用默认');
+  assert.equal(useDefaultCover('   ', off), true, '纯空白封面地址 → 用默认');
+  assert.equal(useDefaultCover('https://a.png', { ...off, useDefaultCover: true }), true, '强制开关优先级最高');
+});

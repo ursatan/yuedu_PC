@@ -34,6 +34,8 @@ import {
   emptyReplaceRule,
   emptyShelfBook,
   emptyShelfChapter,
+  emptyUiCoverConfig,
+  emptyUiThemeConfig,
   highlightBodyPos,
   isBookType,
   replaceRuleTimeout,
@@ -71,6 +73,13 @@ const READ_PREFS_TYPOGRAPHY_KEYS = [
   'titleFont',
 ] as const;
 
+/**
+ * `GlobalReaderPrefs` 里 `#163` 新增的**界面主题 / 封面配置**项。
+ * 它们**不属于 Legado 的某个实体**（上游是 `ThemeConfig` + `SharedPreferences` + `themeConfig.json`
+ * 三个来源），所以单独列一组：**总数 = 8 全局项 + 9 排版项 + 本名单长度**。
+ */
+const READ_PREFS_UI_KEYS = ['uiDayTheme', 'uiNightTheme', 'uiThemes', 'cover'] as const;
+
 test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩展字段）', () => {
   // Book.kt:43-129 —— 34 个持久化字段（不含 @Ignore/@IgnoredOnParcel 的 infoHtml/tocHtml/downloadUrls 等）
   const keys = Object.keys(emptyShelfBook());
@@ -86,15 +95,18 @@ test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩
   assert.equal(Object.keys(emptyBookReadConfig()).length, 19, 'BookReadConfig');
   // BookChapter.kt:43-59 —— 17 个字段
   assert.equal(Object.keys(emptyShelfChapter()).length, 17, 'ShelfChapter');
-  // AppConfig/ReadBookConfig 全局项 8 项 + ReadBookConfig.kt:868-917 的排版 9 项
+  // AppConfig/ReadBookConfig 全局项 8 项 + ReadBookConfig.kt:868-917 的排版 9 项 + `#163` 界面主题 4 项
   const prefsKeys = Object.keys(emptyGlobalReaderPrefs());
   assert.equal(
     prefsKeys.length,
-    8 + READ_PREFS_TYPOGRAPHY_KEYS.length,
-    'GlobalReaderPrefs = 8 个全局项 + 9 个排版项（ReadBookConfig.kt:868-917 的 Config）',
+    8 + READ_PREFS_TYPOGRAPHY_KEYS.length + READ_PREFS_UI_KEYS.length,
+    'GlobalReaderPrefs = 8 个全局项 + 9 个排版项（ReadBookConfig.kt:868-917 的 Config）+ 4 个界面主题项（#163）',
   );
   for (const k of READ_PREFS_TYPOGRAPHY_KEYS) {
     assert.ok(prefsKeys.includes(k), `登记的排版字段「${k}」必须真实存在于契约里`);
+  }
+  for (const k of READ_PREFS_UI_KEYS) {
+    assert.ok(prefsKeys.includes(k), `登记的界面主题字段「${k}」必须真实存在于契约里`);
   }
 });
 
@@ -306,7 +318,10 @@ test('默认值工厂：字段数与关键默认值（与接口一一对应）',
     ['emptyReadRecord', emptyReadRecord('d', 'b', 0), 5],
     ['emptyCacheEntry', emptyCacheEntry('k'), 3],
     // 8 个全局项 + 9 个排版项（`ReadBookConfig.kt:868-917` 的 Config，见文件上方常量）
-    ['emptyGlobalReaderPrefs', emptyGlobalReaderPrefs(), 8 + READ_PREFS_TYPOGRAPHY_KEYS.length],
+    // + 4 个界面主题项（`#163`）
+    ['emptyGlobalReaderPrefs', emptyGlobalReaderPrefs(), 8 + READ_PREFS_TYPOGRAPHY_KEYS.length + READ_PREFS_UI_KEYS.length],
+    ['emptyUiThemeConfig', emptyUiThemeConfig('x'), 9], // ThemeConfig.Config 主构造器 = 9 字段（ThemeConfig.kt:492-502）
+    ['emptyUiCoverConfig', emptyUiCoverConfig(), 9], // pref_config_cover.xml 收录项（见契约注释的「故意没收录」名单）
   ] as const) {
     assert.equal(Object.keys(obj).length, count, `${name} 字段数`);
   }

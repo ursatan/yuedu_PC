@@ -716,6 +716,230 @@ export interface CacheEntry {
 }
 
 /* ------------------------------------------------------------------ *
+ * 十之二、界面主题 / 封面配置（`#163`）  [P3]
+ * ------------------------------------------------------------------ */
+
+/**
+ * **界面主题**（一套颜色 + 壁纸）—— 这是用户说的那个「**主题**」（设置界面里的），
+ * **不是** {@link GlobalReaderPrefs.themeMode} 那个「**主题模式**」。
+ *
+ * ## 字段逐条照抄上游（**已逐行核实，不是推断**）
+ * `ThemeConfig.Config` 主构造器 `app/src/main/java/io/legado/app/help/config/ThemeConfig.kt:492-502`
+ * —— **9 个字段**，一个不多一个不少：
+ * ```
+ * data class Config(
+ *     var themeName: String,
+ *     var isNightTheme: Boolean,
+ *     var primaryColor: String,
+ *     var accentColor: String,
+ *     var backgroundColor: String,
+ *     var bottomBackground: String,
+ *     var transparentNavBar: Boolean,
+ *     var backgroundImgPath: String?,
+ *     var backgroundImgBlur: Int
+ * )
+ * ```
+ *
+ * ## 三个最容易搞错的语义（都在上游源码里核过，别按字段名猜）
+ * 1. `isNightTheme` **不是**「这套颜色深不深」的装饰标记，它是**开关**：
+ *    `AppConfig.isNightTheme` 的 setter（`AppConfig.kt:171-183`）在值变化时会**回写 `themeMode`**
+ *    （`true → "2"` 暗色 / `false → "1"` 亮色）；`ThemeConfig.applyConfig()`
+ *    （`ThemeConfig.kt:299-300`）应用一套主题时正是这么做的。
+ *    ⇒ 本仓照抄：**应用一个命名主题会同时改 `themeMode`**。
+ * 2. **日 / 夜是两个独立的槽**：`ThemeConfig.getDayTheme` / `getNightTheme`
+ *    （`ThemeConfig.kt:320-386`）读的是**两组完全不同的偏好**
+ *    （`colorPrimary…` vs `colorPrimaryNight…`）⇒ 本仓对应
+ *    {@link GlobalReaderPrefs.uiDayTheme} / {@link GlobalReaderPrefs.uiNightTheme} 两个槽。
+ *    用哪一个由 `AppConfig.isNightTheme` 的 **getter** 决定（`AppConfig.kt:172-178`）：
+ *    `"1"→false` / `"2"→true` / **`"3"→false`（墨水屏不算夜间）** / 其余（`"0"` 跟随系统）→ 系统日夜偏好。
+ * 3. `backgroundImgPath` 既可以是**本机文件路径**也可以是 **http(s) URL**：
+ *    `getBgImage()`（`ThemeConfig.kt:117-128`）先判 `path.startsWith("http")` 再下载缓存。
+ *
+ * ## 本仓对 Android 专属项的处置（**明确不照抄** —— 照抄就是「给了个不起作用的设置」）
+ * `pref_config_theme.xml` 里另有 `launcherIcon`（换桌面图标）/ `welcomeStyle` /
+ * `transparentStatusBar` / `immNavigationBar` / `barElevation` / `fontScale` /
+ * `bottomBarSkin` / `wallpaperColorFollow`（壁纸取色）+ `wallpaperColorAutoUpdate`
+ * —— 浏览器里**都没有对应能力**，一律不移植（`#163` 范围里已写明）。
+ *
+ * ## 颜色格式（**有一个坑**）
+ * 上游 `Config()` 的 Kotlin 默认值是 **6 位 hex**（如 `#EEEEEE`），但从**保存过的**主题读回来时
+ * `applyConfig` 写的是 `"#${color.hexString}"` —— Android 的 `Color.hexString` 是 **ARGB 8 位**
+ * （前两位是 alpha）。已有的 `readConfig.json` 里就能看到 `#ffc0edc6` 这种。
+ * ⇒ 消费时必须**先剥 alpha 再交给 CSS**（见 `apps/web/src/styles/ui-theme.ts` 的 `parseHex`）。
+ */
+export interface UiThemeConfig {
+  /** 主题名。上游同名即覆盖（`ThemeConfig.addConfig`，`ThemeConfig.kt:171-187`） */
+  themeName: string;
+  /** 是否夜间主题。⚠️ **是开关**：应用它会回写 `themeMode`（见接口注释第 1 条） */
+  isNightTheme: boolean;
+  /** 主色。上游默认 `@color/md_brown_500` = `#795548` */
+  primaryColor: string;
+  /** 强调色。上游默认 `@color/md_red_600` = `#E53935` */
+  accentColor: string;
+  /** 界面背景色。上游默认 `@color/md_grey_100` = `#F5F5F5`（夜间 `md_grey_900` = `#212121`） */
+  backgroundColor: string;
+  /** 底栏背景色。上游默认 `@color/md_grey_200` = `#EEEEEE`（夜间 `md_grey_850`）。
+   *  ⚠️ Web 没有「底栏」，映射到**侧栏 + 顶栏**的背景（见 `apps/web/src/styles/ui-theme.ts`）。 */
+  bottomBackground: string;
+  /** 底栏沉浸（透明）。⚠️ Web 映射：侧栏/顶栏**不铺自己的背景色**，让壁纸透上来 */
+  transparentNavBar: boolean;
+  /** 背景图。本机路径或 http(s) URL；`null` = 不用背景图 */
+  backgroundImgPath: string | null;
+  /** 背景图模糊半径（px 语义）。上游 `PreferKey.bgImageBlurring`，默认 0 = 不模糊 */
+  backgroundImgBlur: number;
+}
+
+/**
+ * 内置命名主题。前 4 条**逐字照抄**上游
+ * `app/src/main/assets/defaultData/themeConfig.json`（**值、顺序、名字都不改**）：
+ * `默认` / `典雅蓝` / `黑白` / `A屏黑`。
+ *
+ * ⚠️ 那份 JSON 每条**只有 6 个键**（没有 `transparentNavBar` / `backgroundImgPath` /
+ * `backgroundImgBlur`）⇒ GSON 反序列化时这三项取 Kotlin 零值（`false` / `null` / `0`）。
+ * 这里**显式补齐**，别误以为「文件里有这几项」。
+ *
+ * ★ 第 1 条 `深色（本仓）` 是**本仓自有**（用户 2026-09-30 授权「有必要可增加自有字段和功能」）：
+ * 它就是本仓界面**一直以来的**那套暗色配色（`apps/web/src/styles/theme.css` 的 token）。
+ * 加它的理由见 {@link emptyGlobalReaderPrefs} 里 `uiDayTheme` 的注释 —— 一句话：
+ * **不加它，用户什么都没做，界面就可能从暗变亮**（那是一次没人要求的视觉变更）。
+ */
+export const UI_THEME_PRESETS: readonly UiThemeConfig[] = [
+  {
+    // 本仓自有：复现 `apps/web/src/styles/theme.css` 原来的 `:root` 暗色 token
+    themeName: '深色（本仓）',
+    isNightTheme: true,
+    primaryColor: '#4F8CFF', // theme.css 的 --brand
+    accentColor: '#A070FF', // theme.css 的 --accent
+    backgroundColor: '#0B0D12', // theme.css 的 --bg-0
+    bottomBackground: '#11141B', // theme.css 的 --bg-1（侧栏 / 顶栏）
+    transparentNavBar: false,
+    backgroundImgPath: null,
+    backgroundImgBlur: 0,
+  },
+  {
+    themeName: '默认',
+    isNightTheme: false,
+    primaryColor: '#795548',
+    accentColor: '#E53935',
+    backgroundColor: '#F5F5F5',
+    bottomBackground: '#EEEEEE',
+    transparentNavBar: false,
+    backgroundImgPath: null,
+    backgroundImgBlur: 0,
+  },
+  {
+    themeName: '典雅蓝',
+    isNightTheme: false,
+    primaryColor: '#03A9F4',
+    accentColor: '#AD1457',
+    backgroundColor: '#F5F5F5',
+    bottomBackground: '#EEEEEE',
+    transparentNavBar: false,
+    backgroundImgPath: null,
+    backgroundImgBlur: 0,
+  },
+  {
+    themeName: '黑白',
+    isNightTheme: true,
+    primaryColor: '#303030',
+    accentColor: '#E0E0E0',
+    backgroundColor: '#424242',
+    bottomBackground: '#424242',
+    transparentNavBar: false,
+    backgroundImgPath: null,
+    backgroundImgBlur: 0,
+  },
+  {
+    themeName: 'A屏黑',
+    isNightTheme: true,
+    primaryColor: '#000000',
+    accentColor: '#FFFFFF',
+    backgroundColor: '#000000',
+    bottomBackground: '#000000',
+    transparentNavBar: false,
+    backgroundImgPath: null,
+    backgroundImgBlur: 0,
+  },
+];
+
+/** 墨水屏（`themeMode === '3'`）的强制配色 —— 上游 `ThemeConfig.applyTheme()` 的 EInk 分支
+ *  （`ThemeConfig.kt:398-406`）：primary/accent/background/bottom 全黑白 + `transparentNavBar=false`。
+ *  ⚠️ `themeName` 用**空串**：它不是一套「用户存的主题」，只是模式派生出来的效果（别让它出现在主题列表里）。 */
+export const EINK_UI_THEME: UiThemeConfig = {
+  themeName: '',
+  isNightTheme: false, // AppConfig.kt:175 —— "3" → isNightTheme = false
+  primaryColor: '#FFFFFF',
+  accentColor: '#000000',
+  backgroundColor: '#FFFFFF',
+  bottomBackground: '#FFFFFF',
+  transparentNavBar: false,
+  backgroundImgPath: null,
+  backgroundImgBlur: 0,
+};
+
+/** {@link UiThemeConfig} 的默认值 = 本仓深色预设（见 {@link UI_THEME_PRESETS} 的说明） */
+export function emptyUiThemeConfig(themeName = ''): UiThemeConfig {
+  return { ...UI_THEME_PRESETS[0]!, themeName };
+}
+
+/**
+ * **封面配置**。字段逐条照抄上游 `app/src/main/res/xml/pref_config_cover.xml`
+ * 的 `android:key` / `android:defaultValue`（消费点 `BookCover.upDefaultCover()`，`BookCover.kt:66-83`）。
+ *
+ * ## 有哪些**故意没收录**（记档，防后人当遗漏来补）
+ * · `loadCoverOnlyWifi`（`pref_config_cover.xml:6`，默认 false）—— 上游用它「移动流量下不加载封面」
+ *   （`SearchAdapter.kt:93` 等三处）。**浏览器里没有「是不是 WiFi」这个概念** ⇒ 移植了就是一个
+ *   永远为 true 或永远为 false 的开关。**不收录**。
+ * · `coverRule`（`:12`）+ `coverRule.json`（`BookCover.configFileName`）—— 「从书名/作者生成封面文字」
+ *   的正则规则表，另有独立对话框 `CoverRuleConfigDialog`。体量独立，**挂账**，不在 `#163`。
+ * · `defaultCover` / `defaultCoverDark`（本机图片路径）—— 已收录为
+ *   {@link UiCoverConfig.defaultCoverPath} / {@link UiCoverConfig.defaultCoverDarkPath}
+ *   （Web 存 URL 或 data URL，与壁纸同一套办法）。
+ */
+export interface UiCoverConfig {
+  /** ★ **强制所有封面都用「生成的默认封面」**（忽略源站给的封面地址）。
+   *  上游 `PreferKey.useDefaultCover` / `AppConfig.kt:53`，**默认 false**。
+   *  消费点 `BookCover.load()`（`BookCover.kt:95-98`）：为真时直接返回 `defaultDrawable`。 */
+  useDefaultCover: boolean;
+  /** 默认封面上画书名。`coverShowName`，**默认 true** */
+  coverShowName: boolean;
+  /** 默认封面上画作者。`coverShowAuthor`，**默认 true**。
+   *  ⚠️ 上游 `CoverConfigFragment.kt:52-53`：`coverShowName` 关掉时作者选项**被禁用**
+   *  （画布上没地方放）⇒ UI 要跟着 disable，别让它看起来能用。 */
+  coverShowAuthor: boolean;
+  /** 夜间槽的书名（`coverShowNameN`，**默认 true**）。日夜切换见 {@link UiThemeConfig.isNightTheme} */
+  coverShowNameN: boolean;
+  /** 夜间槽的作者（`coverShowAuthorN`，**默认 true**） */
+  coverShowAuthorN: boolean;
+  /** 书名**横排**（`coverHorizontal`，默认 false = 上游的竖排）。
+   *  ⚠️ Android 上封面文字默认是**竖排**（`drawBookNameHorizontal = false`，`BookCover.kt:78`）；
+   *  Web/PC 上竖排书名观感很怪，但**照抄默认值**、把选择权留给用户（`writing-mode`）。 */
+  coverHorizontal: boolean;
+  /** 封面文字**保留标点**（`coverKeepPunctuation`，默认 false = 去掉标点） */
+  coverKeepPunctuation: boolean;
+  /** 默认封面底图（日间槽）。`defaultCover`；`null` = 用本仓的内置渐变（见 `theme.css` 的 `.p1`~`.p8`）。
+   *  与 {@link UiThemeConfig.backgroundImgPath} 同一套取值（URL 或 data URL）。 */
+  defaultCoverPath: string | null;
+  /** 默认封面底图（夜间槽）。`defaultCoverDark` */
+  defaultCoverDarkPath: string | null;
+}
+
+/** {@link UiCoverConfig} 默认值（逐项来自 `pref_config_cover.xml` 的 `android:defaultValue`） */
+export function emptyUiCoverConfig(): UiCoverConfig {
+  return {
+    useDefaultCover: false, // :21
+    coverShowName: true, // :62
+    coverShowAuthor: true, // :71
+    coverShowNameN: true, // :97
+    coverShowAuthorN: true, // :106
+    coverHorizontal: false, // :30
+    coverKeepPunctuation: false, // :40
+    defaultCoverPath: null,
+    defaultCoverDarkPath: null,
+  };
+}
+
+/* ------------------------------------------------------------------ *
  * 十一、全局阅读偏好（应用级，对应 `AppConfig` / `ReadBookConfig` 的全局项）  [P2/P3]
  * ------------------------------------------------------------------ */
 
@@ -793,6 +1017,27 @@ export interface GlobalReaderPrefs {
   textFont: string;
   /** 标题字体。`ReadBookConfig.kt:889`，Kotlin 默认 **`""`**（上游注释：空值**跟随正文字体**） */
   titleFont: string;
+
+  /* ---------------- 界面主题 / 封面配置（`#163`）----------------
+   * ★ 这三组与上面的排版项**不是一回事**：上面是**正文**的（阅读样式），这里是**界面**的。
+   *   上游也分得很开，只是都落在 SharedPreferences 里（所以在本仓同属 `prefs` 这一个对象）。 */
+
+  /** **界面主题 —— 日间槽**。对应上游 `PreferKey.cPrimary` / `cAccent` / `cBackground` /
+   *  `cBBackground` / `tNavBar` / `bgImage` / `bgImageBlurring` 这一组
+   *  （`ThemeConfig.getDayTheme()`，`ThemeConfig.kt:320-347`）+ 当前生效的名字 `dThemeName`。 */
+  uiDayTheme: UiThemeConfig;
+  /** **界面主题 —— 夜间槽**。对应上游 `cNPrimary` / `cNAccent` / `cNBackground` /
+   *  `cNBBackground` / `tNavBarN` / `bgImageN` / `bgImageNBlurring` 这一组
+   *  （`ThemeConfig.getNightTheme()`，`ThemeConfig.kt:354-386`）+ `dNThemeName`。
+   *  **用哪个槽**由 `themeMode` 经 `isNightTheme` 决定（见 {@link UiThemeConfig} 注释第 2 条）。 */
+  uiNightTheme: UiThemeConfig;
+  /** **保存的命名主题列表**。对应上游 `themeConfig.json` / `ThemeConfig.configList`
+   *  （`ThemeConfig.kt:53-56`，默认 {@link UI_THEME_PRESETS}）。
+   *  ⚠️ **不含**当前生效的那两个槽 —— 上游也是分开存的（列表是 `themeConfig.json`，
+   *  生效的是 `colorPrimary…` 那一堆偏好）。同名即覆盖（`ThemeConfig.addConfig`）。 */
+  uiThemes: UiThemeConfig[];
+  /** **封面配置**（上游 `pref_config_cover.xml`）。见 {@link UiCoverConfig} */
+  cover: UiCoverConfig;
 }
 
 /** `GlobalReaderPrefs` 默认值（逐项来自上表注释的 Legado 默认值） */
@@ -816,7 +1061,76 @@ export function emptyGlobalReaderPrefs(): GlobalReaderPrefs {
     paragraphIndent: '　　', // :905（两个全角空格）
     textFont: '', // :888
     titleFont: '', // :889（空 = 跟随正文）
+    // ── 界面主题 / 封面配置（`#163`）
+    // ★ **两个槽的默认值都是「深色（本仓）」而不是上游那套亮色 `默认`** —— 这是**刻意**的：
+    //   本仓界面的原生观感就是暗色（`styles/theme.css` 的 OmniFlow token）；
+    //   若日间槽默认成上游的 `默认`（背景 `#F5F5F5` 亮色），那么 `themeMode` 默认 `"0"`（跟随系统）
+    //   在**系统偏好浅色**的机器上会让整个界面突然变亮 —— 用户什么都没做，界面却变了一次，
+    //   而这不是 `#163` 要的效果。上游的 4 套在 {@link UI_THEME_PRESETS} 里原样提供，用户想切随时切。
+    uiDayTheme: { ...UI_THEME_PRESETS[0]! },
+    uiNightTheme: { ...UI_THEME_PRESETS[0]! },
+    uiThemes: UI_THEME_PRESETS.map((t) => ({ ...t })),
+    cover: emptyUiCoverConfig(),
   };
+}
+
+/**
+ * **稳定性 JSON 序列化**（键排序）—— 专门给「默认值比较」用的，不是通用序列化。
+ *
+ * 为什么不用 `JSON.stringify` 直接比：对象键序不保证一致（服务端 merge / 旧数据回读都会变序），
+ * `{a:1,b:2}` 与 `{b:2,a:1}` 语义相同、串却不等 —— `#145` 在 `stores/reader.ts` 的注释里已经踩过这条。
+ */
+function stableStringify(v: unknown): string {
+  if (v === null || v === undefined) return 'null';
+  if (typeof v !== 'object') return JSON.stringify(v) ?? 'null';
+  if (Array.isArray(v)) return `[${v.map(stableStringify).join(',')}]`;
+  const o = v as Record<string, unknown>;
+  return `{${Object.keys(o)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${stableStringify(o[k])}`)
+    .join(',')}}`;
+}
+
+/**
+ * **补齐 `GlobalReaderPrefs` 的嵌套默认值**。
+ *
+ * ## 为什么必须做（而不是 `{ ...默认, ...传来的 }` 一层就够）
+ * `#163` 起这个对象里有**嵌套**结构（`cover` / `uiDayTheme` / `uiNightTheme` / `uiThemes`）。
+ * 旧版本落库的 prefs JSON **没有这些键**，一层 spread 只会把「顶层键」补上、嵌套的仍是 `undefined`
+ * ⇒ 前端读 `prefs.value.cover.xxx` 直接 `TypeError`，而且症状是「设置页一片空白」而不是报错指向根因。
+ *
+ * 三处消费点（**都要走这里，别各写一份**）：
+ * · `packages/core/src/user-store/sqlite.ts` 的 `readPrefs()`（**SQLite 落库的旧数据没有新键**）；
+ * · `packages/core/src/user-store/json.ts` 的文档装载（同上）；
+ * · 前端 `hydratePrefs()`（旧服务端 + 新前端的双保险）。
+ */
+export function fillGlobalReaderPrefs(v: unknown): GlobalReaderPrefs {
+  const d = emptyGlobalReaderPrefs();
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return d;
+  const p = v as Partial<GlobalReaderPrefs>;
+  return {
+    ...d,
+    ...p,
+    uiDayTheme: { ...d.uiDayTheme, ...(p.uiDayTheme ?? {}) },
+    uiNightTheme: { ...d.uiNightTheme, ...(p.uiNightTheme ?? {}) },
+    // uiThemes 是数组：整体以传来的为准，但每一项仍要补齐 9 个字段
+    uiThemes: Array.isArray(p.uiThemes)
+      ? p.uiThemes.map((t) => ({ ...emptyUiThemeConfig(), ...(t ?? {}) }))
+      : d.uiThemes,
+    cover: { ...d.cover, ...(p.cover ?? {}) },
+  };
+}
+
+/**
+ * 「这份偏好**还等于默认值**吗」—— 即「服务端/用户**从没存过**」的判据。
+ *
+ * ⚠️ `#163` 起有嵌套结构 ⇒ **不能再用 `Object.keys(d).forEach(k => got[k] !== d[k])` 的浅比较**：
+ * 嵌套对象按引用比较恒不相等 ⇒ 永远判「非默认」⇒ 「一次性搬迁」永远不触发，
+ * 表现为「换设备/换浏览器后偏好不跟走」，且不报任何错。
+ * `stores/reader.ts` 里那份浅比较就是 `#145` 留下的，已随 `#163` 改走这里。
+ */
+export function isDefaultGlobalReaderPrefs(v: unknown): boolean {
+  return stableStringify(fillGlobalReaderPrefs(v)) === stableStringify(emptyGlobalReaderPrefs());
 }
 
 /* ------------------------------------------------------------------ *

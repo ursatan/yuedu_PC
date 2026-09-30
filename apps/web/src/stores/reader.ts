@@ -40,7 +40,14 @@ import {
   reconcile as reconcileEntity, registerSyncTarget, writeLocal, writeLocalObject,
   type SyncObjectPlan, type SyncPlan, type SyncSource,
 } from '../utils/server-sync';
-import { emptyGlobalReaderPrefs, type BookHighlight, type GlobalReaderPrefs, type UnifiedChapter } from '@yuedu/core/contract';
+import {
+  emptyGlobalReaderPrefs,
+  fillGlobalReaderPrefs,
+  isDefaultGlobalReaderPrefs,
+  type BookHighlight,
+  type GlobalReaderPrefs,
+  type UnifiedChapter,
+} from '@yuedu/core/contract';
 import {
   convertChinese,
   convertChineseBatch,
@@ -244,26 +251,20 @@ export const useReaderStore = defineStore('reader', () => {
   const prefs = ref<GlobalReaderPrefs>(emptyGlobalReaderPrefs());
 
   /**
-   * 逐字段与契约默认值比较 —— 作为「服务端还没存过」的判据。
-   * ⚠️ 不能用 `JSON.stringify` 比较：键顺序不保证一致，会把「没存过」误判成「存过了」。
-   * 也不能用「端点返回 null」：`GET /api/user/prefs` 的实现是
-   * `jsonOf(…, emptyGlobalReaderPrefs())` ⇒ **永远返回一份补齐过默认值的对象**。
+   * 「服务端还没存过」的判据。
+   * ⚠️ `#163` 起改走契约的 {@link isDefaultGlobalReaderPrefs}（**键排序后的稳定 JSON 比较**）：
+   *  · 不能用 `JSON.stringify` 直接比 —— 键序不保证一致；
+   *  · 也不能用「端点返回 null」：`GET /api/user/prefs` 的实现是
+   *    `jsonOf(…, emptyGlobalReaderPrefs())` ⇒ **永远返回一份补齐过默认值的对象**；
+   *  · 更不能用「逐键 `!==` 浅比较」—— `#163` 起有嵌套结构（`cover` / `uiDayTheme` / …），
+   *    嵌套对象按引用比较恒不相等 ⇒ 永远判「非默认」⇒ 「一次性搬迁」永远不触发。
    */
-  function isDefaultPrefs(v: GlobalReaderPrefs): boolean {
-    const d = emptyGlobalReaderPrefs() as unknown as Record<string, unknown>;
-    const got = v as unknown as Record<string, unknown>;
-    for (const k of Object.keys(d)) {
-      if (got[k] !== d[k]) return false;
-    }
-    return true;
-  }
-
   const PREFS_PLAN: SyncObjectPlan<GlobalReaderPrefs> = {
     localKey: PREFS_LOCAL_KEY,
     pendingKey: PREFS_PENDING_KEY,
     get: () => getPrefsRemote(),
     set: (v) => patchPrefsRemote(v as unknown as Record<string, unknown>),
-    isDefault: isDefaultPrefs,
+    isDefault: isDefaultGlobalReaderPrefs,
   };
 
   /**
@@ -319,7 +320,9 @@ export const useReaderStore = defineStore('reader', () => {
     const legacy = fromCache ? null : migrateLegacyDevicePrefs();
     const local = fromCache ?? legacy;
     const r = await pullObject(PREFS_PLAN, local);
-    const next = r.value ?? local; // 离线 ⇒ 保持本地（缓存或迁移值）
+    // ⚠️ fillGlobalReaderPrefs：服务端可能是旧版本落的数据（没有 `#163` 的嵌套键），
+    //    不补齐的话 `prefs.value.cover.xxx` 会直接 TypeError。
+    const next = r.value === null ? (local ? fillGlobalReaderPrefs(local) : null) : fillGlobalReaderPrefs(r.value);
     if (next) {
       setPrefsLocal(next);
       if (legacy) {

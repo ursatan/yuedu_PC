@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import {
   emptyBookReadConfig,
   emptyGlobalReaderPrefs,
+  fillGlobalReaderPrefs,
   type BookGroup,
   type BookHighlight,
   type Bookmark,
@@ -102,7 +103,8 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
   try {
     const raw = readFileSync(file, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<UserDataDoc>;
-    doc = { ...emptyDoc(), ...parsed, prefs: { ...emptyGlobalReaderPrefs(), ...(parsed.prefs ?? {}) } };
+    // ⚠️ 必须走 fillGlobalReaderPrefs：旧落库的 JSON 没有 `#163` 的嵌套键（见契约里该函数的说明）
+    doc = { ...emptyDoc(), ...parsed, prefs: fillGlobalReaderPrefs(parsed.prefs) };
   } catch {
     // 首次运行 / 文件损坏 → 空文档（不删旧文件，便于人工抢救）
     doc = emptyDoc();
