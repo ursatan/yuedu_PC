@@ -26,6 +26,7 @@ import {
   uiNightActive,
   uiThemeVars,
   useDefaultCover,
+  toRrGgBb,
   wallpaperCss,
 } from '../src/styles/ui-theme';
 
@@ -120,6 +121,13 @@ test('--on-brand 跟着主色的明暗走（主色被换成亮色时按钮文字
   const brightPrimary: UiThemeConfig = { ...DARK, primaryColor: '#FFEB3B' };
   assert.equal(uiThemeVars(brightPrimary)['--on-brand'], '#0B0D12', '亮黄主色上必须用深字');
   assert.equal(contrastOn('#FFFFFF'), '#0B0D12');
+});
+
+test('toRrGgBb：喂给 <input type="color"> 前必须剥掉 alpha（该控件不吃 8 位）', () => {
+  assert.equal(toRrGgBb('#ffc0edc6'), '#c0edc6', 'ARGB 8 位 → 剥 alpha');
+  assert.equal(toRrGgBb('#4F8CFF'), '#4f8cff', '6 位原样（统一小写）');
+  assert.equal(toRrGgBb(''), '#888888', '空串给灰，别给空值让取色器清空');
+  assert.equal(toRrGgBb(null), '#888888');
 });
 
 test('底栏沉浸 / 壁纸：transparentNavBar 让侧栏透底，壁纸让页面底透明', () => {
