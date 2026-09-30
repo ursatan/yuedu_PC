@@ -15,3 +15,4 @@
 - **`#173` 阅读样式入口改为独立浮层 + 目录侧滑只保留四类 tab**（用户 Add）。① 点击工具栏「样式」按钮弹出**独立浮层**（`.rd-dlg-style`），不再挂载到右侧目录侧滑；`ReadStylePanel.vue` 重写为顶部分类入口（排版 / 背景 / 文字 / 边距 / 标题 / 下划线 / 简繁）+ 滑块 + 按钮组的紧凑交互；新增「简繁」分类，把 `chineseConverterType` 收进阅读界面。② 目录侧滑只保留 **目录 / 书签 / 标注 / 搜索**，移除「样式」tab；新增「标注」tab 展示本书划线高亮列表，支持跳转与删除。
 - **验收**：全量 typecheck 6 包全绿 · 全量测试 **core 384 / web 111 / facade 33 / maccms 40 / legado 217 / server 26/26** · 端到端 `scripts/probe-ui-fixes3-20260930.mjs` **19/19**（★ 防空转：正文视图顶部左无标题/中央有书名作者/底部有章节名；样式按钮打开的是独立浮层而非侧滑；侧滑恰好 4 个 tab 且含「标注」；无标注时「还没有标注」空态；真实封面卡片无默认封面文字层；列表视图书名仍显示）。
 - **改动文件**：`apps/web/src/components/ReaderOverlay.vue`、`apps/web/src/views/DiscoverView.vue`、`apps/web/src/components/ReadStylePanel.vue`、`scripts/probe-ui-fixes3-20260930.mjs`。
+- **补充提交 `d04578a`**：把「简繁转换」也从「设置→阅读」移除，入口彻底归到阅读界面样式浮层；改 `apps/web/src/views/SettingsView.vue`。
