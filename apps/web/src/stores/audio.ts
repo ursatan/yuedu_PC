@@ -554,7 +554,12 @@ export const useAudioStore = defineStore('audio', () => {
   }
 
   // ---- 定时关闭 ----
-  let sleepTimer: number | undefined;
+  /**
+   * ⚠️ 类型不能写 `number`：`@types/node` 与 DOM 两套 `setInterval` 的返回类型不同
+   * （`Timeout` vs `number`），写死 `number` 会在 Node 类型被引入时报错
+   * （2026-09-30 跑 `vue-tsc` 全量时才发现 —— 之前靠增量缓存没暴露）。
+   */
+  let sleepTimer: ReturnType<typeof setInterval> | undefined;
   function setSleep(minutes: number): void {
     if (sleepTimer !== undefined) {
       clearInterval(sleepTimer);

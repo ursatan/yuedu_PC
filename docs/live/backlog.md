@@ -82,7 +82,7 @@
 | 编号 | 任务 | 状态 | 阻塞 |
 |---|---|---|---|
 | **`#143`** | ★ **阶段 1.5 · 断网可用**：服务端不可达时继续用本地缓存（`server-sync.ts` 的离线降级已就位，缺的是：① 界面上的「离线 / 有 N 条待同步」指示 ② 服务端恢复后**自动重传**（现在只在下次启动重传）③ 验收探针）。**2026-09-29 未开工 ⇒ 下一项就是它** | ⬜ **待办（下一项）** | 无 |
-| **`#144`** | **四项端点在前端功能落地时双写** —— `prefs`（`getPrefs`/`patchPrefs`）、`read-records`（`putReadTime`）、`highlights`、`replaceRules`。核实结论：**前端此前没有这四个功能**（`user-data.ts` 已封好端点但无 store 调用）⇒ **不是迁移，是「做功能时顺手写服务端」**（别再做一遍迁移）。<br>★ 进度：**`prefs` ✅ 随 `#145`**；**`highlights` ✅ 随 `#146`**（`b82dee0`：`HIGHLIGHTS_PLAN` + 重传登记 + 探针验到「清掉本地缓存后仍能从服务端读回」）；剩 `replaceRules`（随净化规则管理界面）/ `read-records`（随阅读进度上报） | ⬜ 待办 | 无（两项随功能落地） |
+| **`#144`** | **四项端点在前端功能落地时双写** —— `prefs`（`getPrefs`/`patchPrefs`）、`read-records`（`putReadTime`）、`highlights`、`replaceRules`。核实结论：**前端此前没有这四个功能**（`user-data.ts` 已封好端点但无 store 调用）⇒ **不是迁移，是「做功能时顺手写服务端」**（别再做一遍迁移）。<br>★ 进度：**`prefs` ✅ 随 `#145`**；**`highlights` ✅ 随 `#146`**（`b82dee0`）；**`replaceRules` ✅ 2026-09-30**（净化规则：契约与端点本就有，**缺的是界面与引擎应用点** —— `useReplaceRule` 此前全仓无人读）⇒ 见 §9；**剩 `read-records`（阅读时长上报）** | 🟡 **部分交付** | 剩 `read-records`（随阅读时长统计落地）；`replaceRules` 已交付 |
 
 ### Phase 2 / 3 · 功能
 

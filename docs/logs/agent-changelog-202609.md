@@ -664,3 +664,15 @@ selectJsoup / selectJsoupFrom / matchesAny 三处入口生效）· `packages/cor
 - **验收**：回归锁 `packages/engine-legado/src/__tests__/source-getvariable.test.ts` **3/3**（未设置⇒空串 / 持久化后原样返回 / `@put`+`@get` 跨请求）· engine-legado 全量 **217/217** · 端到端 `scripts/probe-148-source-variable.mjs` **4/4**（★ 防空转：① options 里无 `undefined` 字面量 ②**必须**有 ≥1 条完整 URL 的 value —— 否则「没有 undefined」可能是「分类整个空了」的假通过 ③ `header:true` 纯标题行照旧存在）。
 - **改动后实测**：`home` 的 filters options 104 条，value 形如 `https://jmcomicui.net/albums?o=mr&page={{page}}`（**不再有 `undefined/` 前缀**），头部「寿横」等纯标题行仍在。
 - **下一步**：`#144`（用户全局净化规则 `replaceRules` 端点双写 + 阅读时长；★ 已核实引擎侧**只有源自身 replaceRegex 的应用点**，没有用户全局规则的应用点）。
+
+## 2026-09-30（第十轮）：`#144` 之一 —— 用户全局净化（替换）规则接上
+- **核实在上游源码（不是凭印象）**：实体 `ReplaceRule.kt:26-65` 主构造器 **14 字段**；应用点 `ContentProcessor.getContent()`（`ContentProcessor.kt:101-237`）与 `BookChapter.getDisplayTitle()`（`BookChapter.kt:124-165`）；作用域 SQL `ReplaceRuleDao.kt:104-133`；正则替换（含 `@js:` 与超时）`RegexExtensions.kt:28-96`；每本书开关 `Book.getUseReplaceRule()`（`Book.kt:226-236`，null ⇒ 走 `AppConfig.replaceEnableDefault`，**图片/epub 书默认关闭**）。
+- **新增 `apps/web/src/utils/replace-rules.ts`（纯函数内核，单测 10/10）**：`effectiveRules`（作用域筛选 + `order` 升序）/ `applyReplaceRules` / `useReplaceRuleFor`。★ 照抄时最容易错的四处都钉住了：**正则必须带 `g`**（上游 `Matcher.find()` 循环是全替换，JS 不带 g 只换第一处）·**非正则是字面替换**（`$1` 不当引用）·**`scope` 必须包含完整书名**（SQL 是 `scope LIKE '%'||name||'%'`，填片段「斗破」配《斗破苍穹》**不命中**）·**标题被整条规则清空时保留原标题**（照抄 `getDisplayTitle` 的 `isNotBlank()`）。
+- **两个刻意不照抄、都留痕**：① **`@js:` 替换未实现** ⇒ 命中时跳过该规则 + `warnOnce`（绝不静默，也绝不把 `@js:` 当字面插进正文）；② **超时中断做不到**（JS 单线程，正则无法中断）⇒ 替换后测耗时、超阈值 `warnOnce`，**不自动禁用**用户规则（上游会禁用，但我们没有中断能力，偷偷改用户设置更糟）。
+- **应用点**：`reader.ts` 新增 `purify()`（**唯一入口**），`openChapter` 的**两条路径**（引擎返回 / **缓存命中**）都过一遍 —— 只做一条会出现「第一次读净化了、再读又没有」。★ **缓存里存的仍是原文**（对齐上游 `BookHelp`），否则关掉规则后缓存里还是净化过的。目录列表标题**不**净化（上游 `ChapterListAdapter` 用的也是 `chapter.title` 原值）。
+- **界面**：设置页新增「净化」分区（全局开关 `replaceEnableDefault` + `components/ReplaceRulesPanel.vue` 增删改/启停/排序/分组/作用域/正则/超时）。同步走阶段 1.4 同一策略（`reconcile`；规则少且低频）。
+- ★ **踩坑（会重复遇到）**：web 侧从 **`@yuedu/core` 根出口**导入运行时函数（这里是 `replaceRuleTimeout`）会把 `node:fs`/`jsdom` 拖进浏览器包 ⇒ Vite 直接报 `"readFileSync" is not exported by "__vite-browser-external"`。必须走 **`@yuedu/core/contract`**（契约子路径，只允许 `import type` + 纯函数）。已写进 `replace-rules.ts` 的 import 注释。
+- ★ **顺手修两处预先存在的类型错误**（`vue-tsc` 全量才暴露，之前靠增量缓存躲过）：`stores/audio.ts` 的 `sleepTimer: number` ⇒ `ReturnType<typeof setInterval>`；`apps/web/tsconfig.json` 的 `lib` ES2022 ⇒ **ES2024**（core 的 `worker-pool.ts` 用了 `Atomics.waitAsync`；本仓 web tsconfig 不继承 base）。
+- ★ 另把 `warnOnce` 抽成 `utils/warn-once.ts` 全仓唯一实现（原先是 `chinese-convert.ts` 里的私有函数 —— 两份 `Set` 会让「只留一次」的语义失效）。
+- **验收**：单测 `apps/web/tests/replace-rules.test.ts` **10/10** · 端到端 `scripts/probe-144-replace-rules.mjs` **16/16**（★ 防空转三连：**没启用规则时必须是原文** → 启用后正文出现替换结果 → **关掉全局开关后必须回到原文**；另：界面增删改每一条都对服务端真值断言）。探针用内置 demo 引擎 ⇒ **不联网、完全确定性**。
+- ⏸ **未做（写明理由）**：`read-records`（阅读时长上报，属 `#144` 的第二项）· 规则的**导入导出**（跨设备已由服务端同步覆盖；上游还有在线规则订阅，那是另一个功能面）· `scopeSource`（校正源内容，本仓没有源内容编辑界面）· 每本书的 `useReplaceRule` 入口（`ShelfBook.readConfig` 恒 null，等每本书阅读设置落地）。

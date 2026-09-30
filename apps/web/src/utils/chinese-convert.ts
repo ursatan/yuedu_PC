@@ -55,13 +55,11 @@ const loadS2T: Loader = async () => {
 const cache = new Map<ChineseConvertType, ConvertFn>();
 const inFlight = new Map<ChineseConvertType, Promise<ConvertFn>>();
 
-/** 只留痕一次（同类问题反复刷日志会淹掉真正要紧的那条） */
-const warned = new Set<string>();
-function warnOnce(key: string, msg: string): void {
-  if (warned.has(key)) return;
-  warned.add(key);
-  console.warn(msg);
-}
+/**
+ * ⚠️ `warnOnce` 已抽到 `utils/warn-once.ts`（全仓唯一实现，2026-09-30）——
+ * 这里改成 import，**不要**再在本文件里各写一份 `Set`（两份去重表会让「只留一次」失效）。
+ */
+import { resetWarnOnce, warnOnce } from './warn-once';
 
 /** `chineseConverterType` 是不是「要转换」（脏值一律当不转换） */
 export function isChineseConvertOn(type: unknown): boolean {
@@ -158,5 +156,5 @@ export async function convertChineseBatch(
 export function __resetChineseConvertCache(): void {
   cache.clear();
   inFlight.clear();
-  warned.clear();
+  resetWarnOnce();
 }

@@ -7,6 +7,8 @@ import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
 import { CHINESE_CONVERT_OPTIONS } from '../utils/chinese-convert';
 // `#163`：界面主题（内置壁纸预设 + 给 <input type=color> 的 6 位归一）
 import { WALLPAPER_PRESETS, toRrGgBb } from '../styles/ui-theme';
+// `#144`：用户全局净化（替换）规则面板
+import ReplaceRulesPanel from '../components/ReplaceRulesPanel.vue';
 // `#164`：阅读样式面板（与阅读界面的「本书样式」**同一个组件**，只换 target）
 import ReadStylePanel from '../components/ReadStylePanel.vue';
 import { computed, onMounted, ref } from 'vue';
@@ -38,6 +40,8 @@ function onWallpaperFile(e: Event) {
 const SECTIONS = [
   { id: 'appearance', name: '外观' },
   { id: 'reading', name: '阅读' },
+  // `#144`：用户全局净化规则（端点与契约早就封好，本轮才接上界面与引擎应用点）
+  { id: 'purify', name: '净化' },
   { id: 'playback', name: '播放' },
   { id: 'network', name: '服务与网络' },
   { id: 'backup', name: '数据备份' },
@@ -311,6 +315,34 @@ function exportCookies() {
           </div>
           <button class="btn sm" @click="reader.prefetchWindow()">立即维护窗口</button>
         </div>
+      </template>
+
+      <!-- `#144`：净化（替换）规则 -->
+      <template v-else-if="section === 'purify'">
+        <h3>净化</h3>
+        <div class="sh-sub">
+          用户**全局**替换规则（对齐 Legado `ReplaceRule`）。规则存在服务端（`/api/user/replace-rules`），
+          换设备/换浏览器都能带走；在**阅读时**应用，**缓存里存的仍是原文**。
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>正文默认启用净化</b>
+            <span>
+              对应上游 `AppConfig.replaceEnableDefault`（默认 **开**）。每本书还可以在阅读界面里单独关
+              —— 本书开关本仓尚未提供入口（跟随这个全局值）。
+            </span>
+          </div>
+          <div class="setting-input">
+            <label class="rr-global" data-rr-global>
+              <input
+                type="checkbox" :checked="reader.prefs.replaceEnableDefault"
+                @change="reader.patchPrefs({ replaceEnableDefault: !reader.prefs.replaceEnableDefault })"
+              />
+              {{ reader.prefs.replaceEnableDefault ? '已启用' : '已关闭' }}
+            </label>
+          </div>
+        </div>
+        <ReplaceRulesPanel />
       </template>
 
       <!-- 播放 -->

@@ -88,6 +88,8 @@ import {
   titleColorOf,
   type ReaderThemeMode,
 } from '../styles/reader-theme';
+/** `#144`：用户全局净化（替换）规则 —— 正文 / 标题的唯一应用入口见下面的 `purify()` */
+import { useReplaceRulesStore } from './replaceRules';
 export type { ShelfGroup };
 
 /**
@@ -206,6 +208,8 @@ export function itemKey(sourceId: string, payload: unknown): string {
  *  做成 pinia store + 全局浮层（MainLayout 挂 ReaderOverlay），
  *  任何视图的卡片都能一键打开，跨路由切换不丢状态。 */
 export const useReaderStore = defineStore('reader', () => {
+  /** `#144`：净化规则（另一个 store）—— 只在 `purify()` 里读它的「应用」方法 */
+  const replaceRules = useReplaceRulesStore();
   const open = ref(false);
   const sourceId = ref('');
   /**
@@ -1566,8 +1570,14 @@ export const useReaderStore = defineStore('reader', () => {
     if (mode === 'read') {
       const hit = await getCachedChapter(sourceId.value, ch.payload);
       if (hit) {
+        /**
+         * `#144`：缓存里存的是**原文**（净化只在展示时做，见 `utils/replace-rules.ts` 文件头）
+         * ⇒ **读缓存这条路径也必须过一遍净化**，否则会变成「第一次读净化了、再读就没有」——
+         * 一个不报错、但用户一定会当成 bug 的现象。
+         */
+        const p = purify(hit.title ?? ch.title, hit.paragraphs ?? []);
         chapter.value = {
-          title: hit.title ?? ch.title, paragraphs: hit.paragraphs ?? [], subContent: hit.subContent,
+          title: p.title, paragraphs: p.paragraphs, subContent: hit.subContent,
           imageStyle: hit.imageStyle, imageDecode: hit.imageDecode, media: hit.media,
         };
         detailErr.value = !hit.paragraphs?.length && !hit.media?.url ? '正文为空' : '';
@@ -1584,7 +1594,8 @@ export const useReaderStore = defineStore('reader', () => {
         media?: { url: string; format?: string; alternatives?: string[]; headers?: Record<string, string> };
       };
       // 引擎的 ContentRule.title 会修正章节名（有些站点标题只能在正文页取到）
-      chapter.value = { title: r.title ?? ch.title, paragraphs: r.paragraphs ?? [], subContent: r.subContent, imageStyle: r.imageStyle, imageDecode: r.imageDecode, media: r.media };
+      const p = purify(r.title ?? ch.title, r.paragraphs ?? []);
+      chapter.value = { title: p.title, paragraphs: p.paragraphs, subContent: r.subContent, imageStyle: r.imageStyle, imageDecode: r.imageDecode, media: r.media };
       /**
        * 「正文为空」只在**真的什么都没有**时报。
        *
@@ -1615,6 +1626,26 @@ export const useReaderStore = defineStore('reader', () => {
     } finally {
       contentLoading.value = false;
     }
+  }
+
+  /**
+   * **`#144` 用户全局净化规则的应用入口（唯一）**。
+   *
+   * ⚠️ 只在**展示时**用，写缓存时**必须用原文**（`putCachedChapter` 那里直接写 `r.paragraphs`）：
+   * 上游 `BookHelp` 存的也是原文、`ContentProcessor` 在展示时处理 ——
+   * 反过来做的话，用户关掉规则后缓存里仍是净化过的正文，而且**没有任何提示**。
+   *
+   * ⚠️ 本书级开关（`BookReadConfig.useReplaceRule`）本仓**还没有 UI 来源**
+   * （`ShelfBook.readConfig` 恒 `null`，见 `utils/user-map.ts:146`）⇒ 这里不传（= 跟随全局
+   * `prefs.replaceEnableDefault`）；等每本书阅读设置落地时，把值传进来即可，语义不用改。
+   */
+  function purify(title: string, paragraphs: string[]): { title: string; paragraphs: string[] } {
+    const book = { name: detail.value?.title ?? '', origin: sourceId.value };
+    const g = prefs.value.replaceEnableDefault;
+    return {
+      title: replaceRules.applyTitle(title, book, g),
+      paragraphs: replaceRules.applyContent(paragraphs, book, g),
+    };
   }
 
   /**
