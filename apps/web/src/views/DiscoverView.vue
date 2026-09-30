@@ -5,6 +5,7 @@ import { useDiscoverStore } from '../stores/discover';
 import { useSourcesStore } from '../stores/sources';
 import { useReaderStore } from '../stores/reader';
 import { useVodStore } from '../stores/vod';
+import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出口 */
 import CategoryScroller, { type CatOption } from '../components/CategoryScroller.vue';
 import CatToolbar, { type ToolbarOption, type ToolbarGroup } from '../components/CatToolbar.vue';
 import SourceGroupFilter from '../components/SourceGroupFilter.vue';
@@ -352,9 +353,6 @@ function syncTime(): string {
   const mm = String(d.getMinutes()).padStart(2, '0');
   return `${hh}:${mm}`;
 }
-function posterClass(i: number): string {
-  return 'p' + ((i % 8) + 1);
-}
 function openDetail(it: Record<string, unknown>) {
   if (String(it.kind) === 'video') {
     vod.openDetail({ sourceId: b.value.sourceId, payload: it.payload ?? {}, title: String(it.title ?? ''), cover: it.cover ? String(it.cover) : undefined });
@@ -692,15 +690,9 @@ watch(
                    · 服务端：`/api/proxy` 全标 `priority:'low'`（`net-priority.test.ts` 锁住语义）
                    · 浏览器：`fetchpriority="low"` 让封面在**同源 6 连接队列**里让位给 `/api/run`
                  `decoding="async"` 顺带不阻塞主线程解码。 -->
-            <img
-              v-if="it.cover" :src="imgSrc(it.cover, { sourceId: b.sourceId, cover: true })" class="poster" alt=""
-              loading="lazy" decoding="async" fetchpriority="low"
-              @error="($event.target as HTMLImageElement).style.display = 'none'"
-            />
-            <div v-else class="poster ph" :class="posterClass(i)">
-              <span class="t">{{ it.title }}</span>
-              <span class="s">{{ it.subtitle }}</span>
-            </div>
+            <!-- `#163`：封面统一走 CoverImage（判空 / 强制默认封面 / 加载失败回落，三件事只在这一处实现）。
+                 生成封面自己会画书名/作者 ⇒ 这里不再需要原来的 `.poster.ph` 兜底文字（信息块里有） -->
+            <CoverImage class="poster" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="String(it.author ?? '')" :index="i" />
             <!-- ② 详情 / 阅读·播放 浮现在封面区域（对齐书架 / 影视库卡片） -->
             <div class="cover-actions">
               <button class="cover-btn ghost" @click.stop="openDetail(it)">ⓘ 详情</button>
@@ -720,12 +712,8 @@ watch(
       <!-- 内容区：列表 -->
       <div v-else-if="viewMode === 'list' && b.items.length" class="result-list">
         <div v-for="(it, i) in b.items" :key="i" class="item-card">
-          <img
-            v-if="it.cover" :src="imgSrc(it.cover, { sourceId: b.sourceId, cover: true })" class="cover" alt="" @click="openDetail(it)"
-            loading="lazy" decoding="async" fetchpriority="low"
-            @error="($event.target as HTMLImageElement).style.display = 'none'"
-          />
-          <div v-else class="cover ph poster" :class="posterClass(i)" @click="openDetail(it)"><span class="t">{{ it.title }}</span></div>
+          <!-- `#163`：同上（列表视图） -->
+          <CoverImage class="cover" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="String(it.author ?? '')" :index="i" @click="openDetail(it)" />
           <div class="body">
             <div class="title" @click="openDetail(it)">{{ it.title }}</div>
             <div class="sub">{{ metaLine(it) }}</div>

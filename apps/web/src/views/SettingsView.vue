@@ -1,15 +1,37 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
 import { useSourcesStore } from '../stores/sources';
 import { useReaderStore } from '../stores/reader';
 // `#145`：主题 4 档（取值与文案照抄上游 arrays.xml 的 theme_mode）
 import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
 // `#146`：简繁转换三档（对齐契约 ChineseConvertType）
 import { CHINESE_CONVERT_OPTIONS } from '../utils/chinese-convert';
+// `#163`：界面主题（内置壁纸预设 + 给 <input type=color> 的 6 位归一）
+import { WALLPAPER_PRESETS, toRrGgBb } from '../styles/ui-theme';
+import { computed, onMounted, ref } from 'vue';
 
 const st = useSourcesStore();
 const reader = useReaderStore();
 const origin = window.location.origin;
+
+/** 当前生效的那套界面主题（响应式：改颜色后这里立刻跟着变） */
+const theme = computed(() => reader.uiTheme);
+/** 另存命名主题的输入框内容 */
+const saveName = ref('');
+
+/** 本机图片 → data URL。⚠️ 上限 400KB：偏好是一个 JSON 对象（localStorage 5MB + 服务端同步），
+ *  塞一张几 MB 的原图进去会把整个 prefs 拖垮 —— 截断是**有意**的，不是偷懒。 */
+function onWallpaperFile(e: Event) {
+  const f = (e.target as HTMLInputElement).files?.[0];
+  if (!f) return;
+  if (f.size > 400 * 1024) {
+    window.alert('图片超过 400KB —— 请压缩后再选（偏好数据会跟着服务端同步，不能太大）');
+    (e.target as HTMLInputElement).value = '';
+    return;
+  }
+  const fr = new FileReader();
+  fr.onload = () => reader.patchUiTheme({ backgroundImgPath: String(fr.result) });
+  fr.readAsDataURL(f);
+}
 
 const SECTIONS = [
   { id: 'appearance', name: '外观' },
@@ -72,18 +94,150 @@ function exportCookies() {
       <!-- 外观 -->
       <template v-if="section === 'appearance'">
         <h3>外观</h3>
-        <div class="sh-sub">主题与显示</div>
+        <div class="sh-sub">
+          `#163` 界面主题 —— 对齐 Legado 的 `ThemeConfig`（不是「主题模式」：模式在下面单独一档，
+          它决定**用日间槽还是夜间槽**的颜色）。
+        </div>
+
+        <!-- 主题模式（`#145` 从「阅读」分区挪过来：它是外观概念，同时决定正文配色与界面日/夜槽） -->
         <div class="setting-row">
-          <div class="setting-info"><b>主题</b><span>暗色主题（OmniFlow 设计令牌）</span></div>
-          <span class="tag acc">Dark</span>
+          <div class="setting-info">
+            <b>主题模式</b><span>照抄上游 `theme_mode` 4 档；「跟随系统/墨水屏」下墨水屏强制黑白、不取槽</span>
+          </div>
+          <div class="setting-input">
+            <select
+              :value="reader.themeMode"
+              @change="reader.setThemeMode(($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="m in THEME_MODES" :key="m.value" :value="m.value" :title="m.hint">
+                {{ m.label }}
+              </option>
+            </select>
+          </div>
+        </div>
+
+        <!-- 命名主题：点击应用 -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>界面主题</b>
+            <span>当前：{{ reader.activeUiThemeName || '（墨水屏 / 未命名）' }} —— 点击下面任意一套应用；同名另存会覆盖</span>
+          </div>
+          <div class="theme-chips">
+            <button
+              v-for="t in reader.prefs.uiThemes" :key="t.themeName"
+              class="theme-chip" :class="{ on: t.themeName === reader.activeUiThemeName }"
+              :title="`${t.backgroundColor} / ${t.primaryColor}`"
+              @click="reader.applyUiTheme(t.themeName)"
+            >
+              <span class="sw" :style="{ background: t.backgroundColor }"></span>
+              <span class="sw" :style="{ background: t.primaryColor }"></span>
+              <span class="sw" :style="{ background: t.accentColor }"></span>
+              <span class="nm">{{ t.themeName }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 当前这套的颜色（直接改槽，不自动进列表） -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>颜色</b><span>主色 / 强调色 / 界面底 / 侧栏底（对应上游 `colorPrimary` 等 4 色）</span>
+          </div>
+          <div class="color-row">
+            <label class="color-item"><input type="color" :value="toRrGgBb(theme.primaryColor)" @change="reader.patchUiTheme({ primaryColor: ($event.target as HTMLInputElement).value })" /><span>主色</span></label>
+            <label class="color-item"><input type="color" :value="toRrGgBb(theme.accentColor)" @change="reader.patchUiTheme({ accentColor: ($event.target as HTMLInputElement).value })" /><span>强调</span></label>
+            <label class="color-item"><input type="color" :value="toRrGgBb(theme.backgroundColor)" @change="reader.patchUiTheme({ backgroundColor: ($event.target as HTMLInputElement).value })" /><span>界面底</span></label>
+            <label class="color-item"><input type="color" :value="toRrGgBb(theme.bottomBackground)" @change="reader.patchUiTheme({ bottomBackground: ($event.target as HTMLInputElement).value })" /><span>侧栏底</span></label>
+          </div>
+        </div>
+
+        <!-- 壁纸 -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>壁纸</b><span>内置预设 / 图片 URL / 本机图片（≤400KB，转 data URL 存储）</span>
+          </div>
+          <div class="setting-input">
+            <select :value="theme.backgroundImgPath ?? ''" @change="reader.patchUiTheme({ backgroundImgPath: ($event.target as HTMLSelectElement).value || null })">
+              <option v-for="w in WALLPAPER_PRESETS" :key="w.id" :value="w.id">{{ w.label }}</option>
+            </select>
+          </div>
         </div>
         <div class="setting-row">
-          <div class="setting-info"><b>侧栏模式</b><span>宽 / 窄两态，侧栏边缘按钮切换，自动记忆</span></div>
-          <span class="tag">已记忆</span>
+          <div class="setting-info"><b>壁纸地址</b><span>http(s) 或 data:image；留空 = 用上面的预设</span></div>
+          <div class="setting-input">
+            <input
+              type="text" placeholder="https://… 或留空"
+              :value="/^https?:|^data:image/.test(theme.backgroundImgPath ?? '') ? theme.backgroundImgPath! : ''"
+              @change="reader.patchUiTheme({ backgroundImgPath: (($event.target as HTMLInputElement).value || null) })"
+            />
+          </div>
         </div>
         <div class="setting-row">
-          <div class="setting-info"><b>首页模块</b><span>继续阅读 / 继续观看 / 快捷入口</span></div>
-          <span class="tag green">已启用</span>
+          <div class="setting-info"><b>本机图片</b><span>转 data URL 存进偏好（跟着服务端走）</span></div>
+          <div class="setting-input"><input type="file" accept="image/*" @change="onWallpaperFile" /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info"><b>壁纸模糊</b><span>上游 `backgroundImgBlur`，0 = 不模糊</span></div>
+          <div class="setting-input">
+            <input
+              type="number" min="0" max="40" :value="theme.backgroundImgBlur"
+              @change="reader.patchUiTheme({ backgroundImgBlur: Number(($event.target as HTMLInputElement).value) })"
+            />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>沉浸侧栏</b>
+            <span>上游 `transparentNavBar`（导航栏透明）；Web 映射：侧栏/顶栏不铺底色，让壁纸透上来</span>
+          </div>
+          <div class="switch" :class="{ on: theme.transparentNavBar }" @click="reader.patchUiTheme({ transparentNavBar: !theme.transparentNavBar })"></div>
+        </div>
+
+        <!-- 另存 / 删除 -->
+        <div class="setting-row">
+          <div class="setting-info"><b>保存当前为主题</b><span>同名即覆盖（照抄上游 `addConfig` 的按名替换）</span></div>
+          <div class="setting-input" style="display: flex; gap: 6px">
+            <input v-model="saveName" type="text" placeholder="主题名" style="width: 110px" />
+            <button class="btn sm" :disabled="!saveName.trim()" @click="reader.saveUiThemeAs(saveName); saveName = ''">另存</button>
+            <button
+              v-if="reader.activeUiThemeName" class="btn sm danger"
+              @click="reader.deleteUiTheme(reader.activeUiThemeName)"
+            >删除当前</button>
+          </div>
+        </div>
+
+        <h3 style="margin-top: 26px">封面</h3>
+        <div class="sh-sub">`#163` 封面配置 —— 对齐上游 `pref_config_cover.xml`；「仅 WiFi 加载」在 Web 上无对应能力，不移植。</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>强制使用默认封面</b>
+            <span>上游 `useDefaultCover`：忽略源站封面，全部用下面生成的封面（书名/作者文字 + 底色）</span>
+          </div>
+          <div class="switch" :class="{ on: reader.prefs.cover.useDefaultCover }" @click="reader.patchCover({ useDefaultCover: !reader.prefs.cover.useDefaultCover })"></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info"><b>封面显示书名 / 作者 —— 日间</b><span>关掉书名时作者一并禁用（照抄上游联动）</span></div>
+          <div class="duo">
+            <div class="switch" :class="{ on: reader.prefs.cover.coverShowName }" @click="reader.patchCover({ coverShowName: !reader.prefs.cover.coverShowName })"></div>
+            <div class="switch" :class="{ on: reader.prefs.cover.coverShowAuthor, off: !reader.prefs.cover.coverShowName }" @click="reader.prefs.cover.coverShowName && reader.patchCover({ coverShowAuthor: !reader.prefs.cover.coverShowAuthor })"></div>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info"><b>封面显示书名 / 作者 —— 夜间</b><span>同上，对应 `coverShowNameN` / `coverShowAuthorN`</span></div>
+          <div class="duo">
+            <div class="switch" :class="{ on: reader.prefs.cover.coverShowNameN }" @click="reader.patchCover({ coverShowNameN: !reader.prefs.cover.coverShowNameN })"></div>
+            <div class="switch" :class="{ on: reader.prefs.cover.coverShowAuthorN, off: !reader.prefs.cover.coverShowNameN }" @click="reader.prefs.cover.coverShowNameN && reader.patchCover({ coverShowAuthorN: !reader.prefs.cover.coverShowAuthorN })"></div>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>封面文字横排</b>
+            <span>上游 `coverHorizontal`；默认关闭 = 竖排（Android 原生习惯，PC 上可按喜好开）</span>
+          </div>
+          <div class="switch" :class="{ on: reader.prefs.cover.coverHorizontal }" @click="reader.patchCover({ coverHorizontal: !reader.prefs.cover.coverHorizontal })"></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info"><b>封面保留标点</b><span>上游 `coverKeepPunctuation`；关闭时去掉 Unicode 标点（`bdRegex` = `\p{P}`）</span></div>
+          <div class="switch" :class="{ on: reader.prefs.cover.coverKeepPunctuation }" @click="reader.patchCover({ coverKeepPunctuation: !reader.prefs.cover.coverKeepPunctuation })"></div>
         </div>
       </template>
 
@@ -329,6 +483,28 @@ function exportCookies() {
   padding: 7px 12px; color: var(--text); font-size: 12px; outline: none;
 }
 .setting-input input:focus, .setting-input select:focus { border-color: var(--acc-dim); }
+
+/* ---- `#163` 界面主题 ---- */
+.theme-chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 340px; }
+.theme-chip {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 4px 8px; border-radius: 8px; cursor: pointer;
+  background: var(--bg-3); border: 1px solid var(--border);
+  color: var(--text-1); font-size: 11px; font-family: var(--font);
+}
+.theme-chip:hover { border-color: var(--acc-dim); }
+.theme-chip.on { border-color: var(--acc-dim); background: var(--brand-soft); color: var(--brand); }
+.theme-chip .sw { width: 10px; height: 10px; border-radius: 3px; border: 1px solid rgba(0, 0, 0, 0.25); }
+.theme-chip .nm { margin-left: 3px; }
+.color-row { display: flex; gap: 10px; }
+.color-item { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; color: var(--muted); }
+.color-item input[type="color"] {
+  width: 40px; height: 26px; padding: 0; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-3); cursor: pointer;
+}
+.duo { display: flex; gap: 8px; align-items: center; }
+/* 上游联动：关掉「显示书名」时「显示作者」禁用（CoverConfigFragment.kt:52-55） */
+.duo .switch.off { opacity: 0.35; cursor: not-allowed; }
 .mono { font-family: var(--mono); font-size: 12px; color: var(--cy); }
 .about-box { text-align: center; padding: 30px 20px; }
 .about-logo {

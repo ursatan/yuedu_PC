@@ -92,6 +92,16 @@ export function withAlpha(input: string, alpha: number): string {
 }
 
 /**
+ * 归一成 6 位 `#rrggbb` —— 给 `<input type="color">` 用。
+ * ⚠️ 那个控件**不吃** 8 位 ARGB（`#ffc0edc6` 会被当成非法值清空），所以喂之前必须剥掉 alpha。
+ * 解析失败返回灰（`#888888`），让用户至少能打开取色器重新选，而不是看到一个空输入框。
+ */
+export function toRrGgBb(input: string | null | undefined): string {
+  const c = parseHex(String(input ?? ''), { r: 0x88, g: 0x88, b: 0x88, a: 1 });
+  return `#${to2(c.r)}${to2(c.g)}${to2(c.b)}`;
+}
+
+/**
  * 在给定底色上可读的前景色（WCAG 对比度最大者）。
  * ⚠️ 只返回黑白两档 —— 上游也是这个思路（E-Ink 分支直接给 `Color.WHITE`/`Color.BLACK`），
  * 这里只是把「选哪档」从硬编码变成按对比度算。
@@ -271,4 +281,14 @@ export function normalizeCoverText(value: string | null | undefined, keepPunctua
 export function useDefaultCover(cover: string | null | undefined, cfg: UiCoverConfig): boolean {
   if (cfg.useDefaultCover) return true;
   return !String(cover ?? '').trim();
+}
+
+/**
+ * 「这张卡片的默认封面**会自己画书名吗**」—— 给**自带信息层**的卡片（书架 / 首页）用：
+ * 它们本来就在封面上叠了标题+作者，若生成封面也画，就会出现两行一样的字
+ * ⇒ 这些卡片用 {@link useDefaultCover} 的 `plain` 模式（只画图），并在**本函数为真时**
+ * 隐藏自己的信息层，让「显示书名 / 作者 / 横排」这几个开关在**每一张卡**上都生效。
+ */
+export function coverGenShowsText(cover: string | null | undefined, cfg: UiCoverConfig, isNight: boolean): boolean {
+  return useDefaultCover(cover, cfg) && coverParamsFor(cfg, isNight).showName;
 }

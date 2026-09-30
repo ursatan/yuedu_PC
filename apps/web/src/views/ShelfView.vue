@@ -18,10 +18,16 @@ import {
   BOOK_SORT_OPTIONS, SHELF_ALL, SHELF_UNGROUPED, bookSortLabel, isInGroup, isUngrouped,
   resolveBookSort, sortBooks, type ShelfGroup,
 } from '../shelf-groups';
+import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出口 */
+import { coverGenShowsText } from '../styles/ui-theme';
 import ShelfGroupManager from '../components/ShelfGroupManager.vue';
 import GroupEditDialog from '../components/GroupEditDialog.vue';
 import AddToShelfDialog from '../components/AddToShelfDialog.vue';
 import { toast } from '../toast';
+
+/** `#163`：生成封面要自己画书名时，卡片的信息层就得让位（否则同一段字出现两次） */
+const genText = (cover: unknown) =>
+  coverGenShowsText(cover as string | null | undefined, reader.prefs.cover, reader.uiIsNight);
 
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
@@ -380,11 +386,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
               @click="manageMode && toggleSelect(r.book)"
             >
               <div class="poster" :class="posterClass(i)">
-                <img
-                  v-if="r.book.cover" class="poster-img" :src="imgSrc(r.book.cover, { sourceId: r.book.sourceId, cover: true })" alt="" loading="lazy" fetchpriority="low"
-                  @error="($event.target as HTMLImageElement).style.display = 'none'"
-                />
-                <div class="ph">
+                <!-- `#163`：plain = 只画图不画字（这卡片自己有信息层）；
+                     `coverShowName` 开着且走生成封面时，信息层整个隐藏 —— 否则同一段字出现两次 -->
+                <CoverImage class="poster-img" plain :cover="r.book.cover" :source-id="r.book.sourceId" :index="i" />
+                <div v-if="!genText(r.book.cover)" class="ph">
                   <div class="t">{{ r.book.title }}</div>
                   <div class="s">{{ r.book.author ?? '' }}</div>
                 </div>

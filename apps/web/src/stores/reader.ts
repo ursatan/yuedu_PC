@@ -41,11 +41,21 @@ import {
   type SyncObjectPlan, type SyncPlan, type SyncSource,
 } from '../utils/server-sync';
 import {
+  // `#163` 界面主题：判槽 / 墨水屏派生 / CSS 变量换算 / 封面参数（纯函数，见 styles/ui-theme.ts）
+  coverParamsFor,
+  effectiveUiTheme,
+  isLightColor,
+  uiNightActive,
+  uiThemeVars as uiThemeVarsOf,
+} from '../styles/ui-theme';
+import {
   emptyGlobalReaderPrefs,
   fillGlobalReaderPrefs,
   isDefaultGlobalReaderPrefs,
   type BookHighlight,
   type GlobalReaderPrefs,
+  type UiCoverConfig,
+  type UiThemeConfig,
   type UnifiedChapter,
 } from '@yuedu/core/contract';
 import {
@@ -362,6 +372,91 @@ export const useReaderStore = defineStore('reader', () => {
     color: readerColors.value.text,
     background: readerColors.value.bg,
   }));
+
+  /* ---------------- 界面主题（`#163`）----------------
+   * ★ 这是**界面**用的（色调 + 壁纸），不是上面那套**正文**的 —— 用户 2026-09-30 纠正过的概念模型。
+   *   上游对应 `ThemeConfig`（`ThemeConfig.kt`），字段与语义见契约 `UiThemeConfig` 的注释。
+   *
+   * ## 日 / 夜是两个独立的槽（照抄上游，别合并成一个）
+   * 上游存的是 `colorPrimary…` 与 `colorPrimaryNight…` **两组偏好**（`ThemeConfig.getDayTheme`/
+   * `getNightTheme`，`ThemeConfig.kt:320-386`），用哪个由 `themeMode` 经 `isNightTheme` 决定。
+   * 「跟随系统」意味着两个槽**都得有值**、运行时按系统偏好挑 —— 这就是为什么不能只存一份。
+   */
+
+  /** 生效的那套界面主题（墨水屏强制黑白，不取槽 —— `ThemeConfig.kt:398-406`） */
+  const uiTheme = computed<UiThemeConfig>(() =>
+    effectiveUiTheme(prefs.value.themeMode, prefersDark.value, prefs.value.uiDayTheme, prefs.value.uiNightTheme),
+  );
+  /** 现在算「夜间」吗（照抄 `AppConfig.isNightTheme` 的 getter —— **由 themeMode 决定**，不是由配色深浅猜） */
+  const uiIsNight = computed(() => uiNightActive(prefs.value.themeMode, prefersDark.value));
+  /** 生效主题的背景是不是亮底（**只给 CSS 用**：文字色 / `html.dark`。配色和标记可能不一致，底色不会骗人） */
+  const uiBgIsLight = computed(() => isLightColor(uiTheme.value.backgroundColor));
+  /** 界面主题 → CSS 变量（`App.vue` 写到 `<html>` 上） */
+  const uiThemeVars = computed<Record<string, string>>(() => uiThemeVarsOf(uiTheme.value));
+  /** 生效的封面参数（日/夜槽各取各的 —— 照抄 `BookCover.upDefaultCover()`，`BookCover.kt:66-83`） */
+  const uiCoverParams = computed(() => coverParamsFor(prefs.value.cover, uiIsNight.value));
+  /** 当前生效的主题名（「跟随系统」下日/夜槽可能各有一个名字；上游也这样 —— `dThemeName`/`dNThemeName`） */
+  const activeUiThemeName = computed(() => {
+    if (prefs.value.themeMode === '3') return ''; // 墨水屏不是一套主题
+    return uiIsNight.value ? prefs.value.uiNightTheme.themeName : prefs.value.uiDayTheme.themeName;
+  });
+
+  /**
+   * 把一套主题**写进对应的槽**（不落命名主题列表 —— 列表另用 {@link saveUiThemeAs}）。
+   * ⚠️ 同时按上游 `AppConfig.isNightTheme` 的 **setter**（`AppConfig.kt:179-185`）回写 `themeMode`：
+   * `isNightTheme=true → "2"`（暗色）/ `false → "1"`（亮色）。
+   * 不这么做的话，把一套亮色主题写进日槽后 `themeMode` 还停在 `"2"`，界面根本不会用日槽 ——
+   * 上游 `ThemeConfig.applyConfig()` 的最后一行正是 `AppConfig.isNightTheme = isNightTheme`。
+   */
+  function writeUiThemeSlot(t: UiThemeConfig): void {
+    const night = t.isNightTheme;
+    patchPrefs({
+      [night ? 'uiNightTheme' : 'uiDayTheme']: { ...t },
+      themeMode: night ? '2' : '1',
+    } as unknown as Partial<GlobalReaderPrefs>);
+  }
+
+  /** 应用一个**已保存**的命名主题（上游 `ThemeConfig.applyConfig()`，按名字在列表里找） */
+  function applyUiTheme(themeName: string): void {
+    const t = prefs.value.uiThemes.find((x) => x.themeName === themeName);
+    if (!t) {
+      console.warn(`[reader] 界面主题「${themeName}」不在保存列表里，忽略`);
+      return;
+    }
+    writeUiThemeSlot(t);
+  }
+
+  /** 改**当前生效**的那套颜色/壁纸（上游的「主题设置」就是直接改槽，不自动存进列表） */
+  function patchUiTheme(patch: Partial<UiThemeConfig>): void {
+    const t: UiThemeConfig = { ...uiTheme.value, ...patch };
+    // 墨水屏模式下没有可编辑的槽（它是派生的黑白）⇒ 落到当前昼夜对应的槽，退出墨水屏后仍保留
+    const night = prefs.value.themeMode === '3' ? false : t.isNightTheme;
+    patchPrefs({
+      [night ? 'uiNightTheme' : 'uiDayTheme']: { ...t, isNightTheme: night },
+    } as unknown as Partial<GlobalReaderPrefs>);
+  }
+
+  /**
+   * 把**当前生效**的那套另存为命名主题（上游「保存主题配置」`saveDayTheme`/`saveNightTheme`）。
+   * 同名即覆盖 —— 照抄 `ThemeConfig.addConfig()`（`ThemeConfig.kt:171-187`）按 `themeName` 找旧项替换。
+   */
+  function saveUiThemeAs(themeName: string): void {
+    const name = themeName.trim();
+    if (!name) return;
+    const t: UiThemeConfig = { ...uiTheme.value, themeName: name };
+    const rest = prefs.value.uiThemes.filter((x) => x.themeName !== name);
+    patchPrefs({ uiThemes: [...rest, t] } as unknown as Partial<GlobalReaderPrefs>);
+  }
+
+  /** 删除一个命名主题（上游 `ThemeConfig.delConfig`；当前正在用的那份**槽**不受影响） */
+  function deleteUiTheme(themeName: string): void {
+    patchPrefs({ uiThemes: prefs.value.uiThemes.filter((x) => x.themeName !== themeName) } as unknown as Partial<GlobalReaderPrefs>);
+  }
+
+  /** 改封面配置（`pref_config_cover.xml` 那组；全局，不分日夜 —— 日夜在 `coverParamsFor` 里取） */
+  function patchCover(patch: Partial<UiCoverConfig>): void {
+    patchPrefs({ cover: { ...prefs.value.cover, ...patch } } as unknown as Partial<GlobalReaderPrefs>);
+  }
 
   /* ---------------- 简繁转换（`#146`）----------------
    * 上游只在**两处**转换：正文（`ContentProcessor.kt:153-163`）与章节显示名
@@ -1884,6 +1979,9 @@ export const useReaderStore = defineStore('reader', () => {
     open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx,
     // 阅读偏好（`#145`：字号 / 主题 / 排版 —— 本地缓存 + 服务端）
     prefs, readerFont, themeMode, readerColors, readerColorSetName, readerStyleVars, prefersDark,
+    // 界面主题 / 封面配置（`#163`）
+    uiTheme, uiIsNight, uiBgIsLight, uiThemeVars, uiCoverParams, activeUiThemeName,
+    applyUiTheme, patchUiTheme, saveUiThemeAs, deleteUiTheme, patchCover,
     // 简繁转换（`#146`）：显示层转换，不动 `chapter`/缓存里的原文
     displayTitle, displayParagraphs, tocTitleAt, convertedChapter, convertedTocTitles,
     it0, switching, switchResults, switchOpen, shelf,

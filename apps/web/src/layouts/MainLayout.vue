@@ -130,7 +130,8 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
         :class="['nav-menu', 'nav-' + navMode]"
         background-color="transparent"
         text-color="var(--text-1)"
-        active-text-color="#ffffff"
+        <!-- 柔色底（brand-soft）上用品牌色而不是品牌柔色（on-brand=白）；白字在亮底主题下看不清 -->
+        active-text-color="var(--brand)"
       >
         <template v-for="g in groups" :key="g.title || 'default'">
           <div v-if="g.title && navMode === 'wide'" class="menu-group">{{ g.title }}</div>
@@ -266,10 +267,10 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 </template>
 
 <style scoped>
-.omni-root { height: 100%; background: var(--bg-0); }
+.omni-root { height: 100%; background: var(--ui-page-bg); } /* `#163`：有壁纸时透明，壁纸才看得见 */
 .omni-nav {
   position: relative;
-  background: var(--bg-1);
+  background: var(--nav-bg); /* `#163`：bottomBackground；沉浸模式下 transparent */
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -303,10 +304,10 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
   line-height: 40px;
   padding: 0 10px !important;
 }
-.nav-menu :deep(.el-menu-item.is-active) { background: var(--brand-soft) !important; color: #fff; }
+.nav-menu :deep(.el-menu-item.is-active) { background: var(--brand-soft) !important; color: var(--brand); } /* 柔色底 ⇒ 品牌色文字（白字在亮底主题下看不见，实测） */
 .mi-icon { display: inline-flex; align-items: center; justify-content: center; width: 20px; font-size: 15px; flex-shrink: 0; }
 .nav-label { color: var(--text-1); }
-.nav-menu :deep(.el-menu-item.is-active) .nav-label { color: #fff; }
+.nav-menu :deep(.el-menu-item.is-active) .nav-label { color: var(--brand); }
 .nav-menu.nav-icon :deep(.el-menu-item) { justify-content: center; padding: 0 !important; height: 44px !important; }
 .nav-menu.nav-narrow :deep(.el-menu-item) {
   flex-direction: column !important;
@@ -346,7 +347,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
   font-size: 10px; font-family: var(--font);
   background: var(--bg-3); color: var(--text-1); border: 1px solid var(--border-strong);
 }
-.sync-retry:hover:not(:disabled) { background: var(--brand-soft); color: #fff; }
+.sync-retry:hover:not(:disabled) { background: var(--brand-soft); color: var(--brand); }
 .sync-retry:disabled { opacity: 0.6; cursor: default; }
 
 /* 切换条（OmniFlow 胶囊） */
@@ -362,7 +363,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 }
 .nav-toggle-strip:hover {
   background: linear-gradient(180deg, rgba(79, 140, 255, 0.25), rgba(160, 112, 255, 0.2));
-  color: #fff; border-color: rgba(79, 140, 255, 0.6);
+  color: var(--brand); border-color: var(--acc-dim); /* 同上：悬停底是 25% 品牌柔色，不是实色 */
 }
 .nt-arrow { position: relative; width: 16px; height: 14px; display: block; }
 .nt-arrow .a-before {
@@ -380,14 +381,14 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
 }
 .hidden-ctx-menu li { padding: 7px 12px; cursor: pointer; font-size: 13px; color: var(--text-1); }
-.hidden-ctx-menu li:hover, .hidden-ctx-menu li.on { background: var(--brand-soft); color: #fff; }
+.hidden-ctx-menu li:hover, .hidden-ctx-menu li.on { background: var(--brand-soft); color: var(--brand); }
 .fade-enter-active, .fade-leave-active { transition: opacity 120ms ease; }
 .fade-enter-from, .fade-leave-to { opacity: 0; }
 
 /* 主区 */
 .omni-main { display: flex; flex-direction: column; min-width: 0; }
 .omni-header {
-  background: var(--bg-1);
+  background: var(--nav-bg); /* `#163`：同侧栏，取 bottomBackground */
   border-bottom: 1px solid var(--border);
   display: flex; align-items: center; gap: 18px;
   padding: 0 20px;
@@ -396,5 +397,5 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 .crumb-text { font-weight: 600; color: var(--text-0); }
 .global-search { flex: 1; max-width: 640px; }
 .header-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
-.omni-content { padding: 20px 24px; background: var(--bg-0); overflow: auto; height: calc(100vh - 52px); }
+.omni-content { padding: 20px 24px; background: var(--ui-page-bg); overflow: auto; height: calc(100vh - 52px); }
 </style>

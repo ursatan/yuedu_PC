@@ -10,10 +10,16 @@ import { useReaderStore, type ShelfBook, type WatchEntry } from '../stores/reade
 import { useVodStore } from '../stores/vod';
 
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
+import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出口 */
+import { coverGenShowsText } from '../styles/ui-theme';
 import { imgSrc } from '../utils/img';
 const router = useRouter();
 const st = useSourcesStore();
 const reader = useReaderStore();
+
+/** `#163`：生成封面要自己画书名时，卡片的信息层就得让位（同书架的做法） */
+const genText = (cover: unknown) =>
+  coverGenShowsText(cover as string | null | undefined, reader.prefs.cover, reader.uiIsNight);
 const vod = useVodStore();
 
 onMounted(() => void st.loadMeta());
@@ -92,7 +98,8 @@ function whenLabel(ts?: number): string {
     <div v-if="recentWatch.length" class="grid cols6">
       <div v-for="(e, i) in recentWatch" :key="e.title" class="poster-wrap">
         <div class="poster" :class="posterClass(i)" @click="openWatch(e)">
-          <img v-if="e.cover" class="poster-img" :src="imgSrc(e.cover, { sourceId: e.sourceId, cover: true })" alt="" loading="lazy" fetchpriority="low" @error="($event.target as HTMLImageElement).style.display = 'none'" />
+          <!-- `#163`：plain（卡片自带标题/进度层，同书架的做法） -->
+          <CoverImage class="poster-img" plain :cover="e.cover" :source-id="e.sourceId" :index="i" />
           <div class="ph">
             <div class="t">{{ e.title }}</div>
             <div class="s">{{ e.lastEpisode?.title ?? '' }}<span class="when">{{ whenLabel(e.updatedAt) }}</span></div>
@@ -118,7 +125,7 @@ function whenLabel(ts?: number): string {
     <div v-if="recentRead.length" class="grid cols6">
       <div v-for="(b, i) in recentRead" :key="b.title">
         <div class="poster" :class="posterClass(i)" @click="openBook(b)">
-          <img v-if="b.cover" class="poster-img" :src="imgSrc(b.cover, { sourceId: b.sourceId, cover: true })" alt="" loading="lazy" fetchpriority="low" @error="($event.target as HTMLImageElement).style.display = 'none'" />
+          <CoverImage class="poster-img" plain :cover="b.cover" :source-id="b.sourceId" :index="i" />
           <div class="ph">
             <div class="t">{{ b.title }}</div>
             <div class="s">{{ b.lastChapter?.title ?? b.author ?? '' }}<span class="when">{{ whenLabel(b.updatedAt) }}</span></div>

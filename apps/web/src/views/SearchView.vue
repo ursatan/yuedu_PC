@@ -7,6 +7,7 @@ import { useReaderStore } from '../stores/reader';
 import { useVodStore } from '../stores/vod';
 
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
+import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出口 */
 import { imgSrc } from '../utils/img';
 const route = useRoute();
 const ss = useSearchStore();
@@ -47,9 +48,6 @@ const scopedPool = computed(() => {
   if (ss.scopeGroup) list = list.filter((s) => String(s.group ?? '').split(/[,，&]/).some((g) => g.trim() === ss.scopeGroup));
   return list.length;
 });
-function posterClass(i: number): string {
-  return 'p' + ((i % 8) + 1);
-}
 function openDetail(it: Record<string, unknown>) {
   if (String(it.kind) === 'video') {
     vod.openDetail({ sourceId: String(it.sourceId ?? ''), payload: it.payload ?? {}, title: String(it.title ?? ''), cover: it.cover ? String(it.cover) : undefined });
@@ -129,12 +127,8 @@ function readFirst(it: Record<string, unknown>) {
     </div>
     <div v-else class="result-list">
       <div v-for="(it, i) in ss.items" :key="i" class="item-card">
-        <img
-          v-if="it.cover" :src="imgSrc(it.cover, { sourceId: String(it.sourceId ?? ''), cover: true })" class="cover" alt="" @click="openDetail(it)"
-          loading="lazy" decoding="async" fetchpriority="low"
-          @error="($event.target as HTMLImageElement).style.display = 'none'"
-        />
-        <div v-else class="cover ph poster" :class="posterClass(i)" @click="openDetail(it)"><span class="t">{{ it.title }}</span></div>
+        <!-- `#163`：封面统一走 CoverImage -->
+        <CoverImage class="cover" :cover="String(it.cover ?? '')" :source-id="String(it.sourceId ?? '')" :title="String(it.title ?? '')" :author="String(it.author ?? '')" :index="i" @click="openDetail(it)" />
         <div class="body">
           <div class="title" @click="openDetail(it)">{{ it.title }}</div>
           <div class="sub" v-if="it.subtitle">{{ it.subtitle }} · <span class="tag">{{ String(it.sourceId ?? '').slice(0, 32) }}</span></div>

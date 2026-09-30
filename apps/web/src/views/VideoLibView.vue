@@ -17,10 +17,16 @@ import { useReaderStore, type ShelfBook, type WatchEntry } from '../stores/reade
 import { useVodStore } from '../stores/vod';
 
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
+import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出口 */
+import { coverGenShowsText } from '../styles/ui-theme';
 import { imgSrc } from '../utils/img';
 
 const router = useRouter();
 const reader = useReaderStore();
+
+/** `#163`：生成封面要自己画书名时，卡片的信息层就得让位（同书架的做法） */
+const genText = (cover: unknown) =>
+  coverGenShowsText(cover as string | null | undefined, reader.prefs.cover, reader.uiIsNight);
 const vod = useVodStore();
 
 type Tab = 'fav' | 'history' | 'resume';
@@ -175,14 +181,10 @@ function removeRow(c: Card): void {
 
     <!-- 卡片网格 -->
     <div v-else class="vl-grid">
-      <div v-for="c in cards" :key="c.key" class="vl-card">
+      <div v-for="(c, i) in cards" :key="c.key" class="vl-card">
         <div class="poster" :class="posterCls(c.title)" @click="openDetail(c)">
-          <img
-            v-if="c.cover" class="poster-img"
-            :src="imgSrc(c.cover, { sourceId: c.sourceId, cover: true })" alt="" loading="lazy" fetchpriority="low"
-            @error="($event.target as HTMLImageElement).style.display = 'none'"
-          />
-          <div class="ph"><div class="t">{{ c.title }}</div></div>
+          <CoverImage class="poster-img" plain :cover="c.cover" :source-id="c.sourceId" :index="i" />
+          <div v-if="!genText(c.cover)" class="ph"><div class="t">{{ c.title }}</div></div>
           <div class="cover-actions">
             <button class="cover-btn ghost" @click.stop="removeRow(c)">
               {{ tab === 'fav' ? '★ 移除收藏' : '✕ 删除记录' }}

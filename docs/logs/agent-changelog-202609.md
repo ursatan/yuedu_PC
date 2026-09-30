@@ -601,3 +601,9 @@ selectJsoup / selectJsoupFrom / matchesAny 三处入口生效）· `packages/cor
 
 > 更早的变更（第 1~23 批，含每批真因与实测数字）见 `../archive/handover-changelog-20260928.md`。
 > 本 changelog 自 2026-09-28 文档重构后开始使用，此前变更记录散落在旧《交接文档》§4 中。
+
+## 2026-09-30（第六轮）：`#163` 界面主题 + 封面配置交付
+- **交付**：契约层（`UiThemeConfig` 9 字段照抄 `ThemeConfig.Config` / `UiCoverConfig` 照抄 `pref_config_cover.xml`）+ 纯函数 `styles/ui-theme.ts`（判槽 / CSS 变量派生 / `normalizeCoverText`）+ 设置页「外观」重做 + `CoverImage.vue` 收口 12 处封面渲染点。
+- **★ 顺手修掉两个 `#145` 埋的雷**：`isDefaultPrefs` 浅比较遇 `#163` 的嵌套结构恒判「非默认」⇒ 一次性搬迁失效；旧落库 prefs 无嵌套键 ⇒ 前端读 `prefs.cover.*` TypeError。两者都收敛到契约的 `fillGlobalReaderPrefs` / `isDefaultGlobalReaderPrefs`。
+- **验收**：core 18/18 · web **84/84** · typecheck 6 包 · `scripts/probe-163-ui-theme.mjs` **36/36**（含 4 组防空转对子 + CDP Fetch 本地补全封面）。
+- **下一步**：`#164`（阅读样式全面化 + 全局默认/每本覆盖）。

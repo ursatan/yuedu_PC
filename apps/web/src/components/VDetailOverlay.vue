@@ -13,6 +13,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { runAction } from '../api';
 import { useVodStore } from '../stores/vod';
 import { usePlayerStore, type PlayItem } from '../stores/player';
+import CoverImage from './CoverImage.vue'; /* `#163` 封面统一出口 */
 import RichIntro from './RichIntro.vue';
 import { useReaderStore, itemKey } from '../stores/reader';
 import { imgSrc } from '../utils/img';
@@ -201,14 +202,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <!-- Hero -->
           <div class="vd-hero">
             <div class="vd-poster" :class="{ ph: !detail?.cover }">
-              <img
-                v-if="detail?.cover" :src="imgSrc(detail.cover, { sourceId: session.sourceId, cover: true })" alt="" loading="lazy"
-                @error="($event.target as HTMLImageElement).style.display = 'none'"
-              />
-              <div v-else class="vd-ph-in">
-                <div class="t">{{ (detail?.title ?? session.title).slice(0, 2) }}</div>
-                <div class="s">影视</div>
-              </div>
+              <!-- `#163`：CoverImage 自带「无封面 / 强制默认 / 加载失败」三种回落，
+                   原来那个 v-else 占位块（片名前两字）由生成的默认封面替代 -->
+              <CoverImage class="poster-img" :cover="detail?.cover" :source-id="session.sourceId" :title="detail?.title ?? session.title" />
             </div>
             <div class="vd-info">
               <h2 class="vd-title">
