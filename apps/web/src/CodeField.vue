@@ -12,6 +12,14 @@ import { EditorView, keymap, lineNumbers } from '@codemirror/view';
 import { EditorState, Compartment } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { javascript } from '@codemirror/lang-javascript';
+// `#162`：JSON 源码 tab 单独上 JSON 语法（含折叠）—— 此前一律用 `javascript()`，
+// 结果是「JSON 也当 JS 高亮」，键名/字符串的着色与调试体验都不对。
+import { json, jsonParseLinter } from '@codemirror/lang-json';
+// `#162`：未闭合括号 lint。json 侧用官方 `jsonParseLinter`（精确），JS 规则侧用我们自己的
+// 括号平衡扫描器（纯函数在 `utils/codemirror-lint.ts`，**规则字段本来就是片段**，
+// 拿完整 JS 解析器去校验会整片标红 ⇒ 只查括号）。
+import { linter, lintGutter, type Diagnostic } from '@codemirror/lint';
+import { findUnclosedBrackets } from './utils/codemirror-lint';
 import { searchKeymap, highlightSelectionMatches, search } from '@codemirror/search';
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, type CompletionContext } from '@codemirror/autocomplete';
 import { indentOnInput, bracketMatching, syntaxHighlighting, defaultHighlightStyle, HighlightStyle } from '@codemirror/language';
@@ -33,7 +41,24 @@ const props = withDefaults(defineProps<{
    * 用户明确要求「初始高度应相同」。`rows` 只在**非** `autoH`（如 JSON 源码区）时才有意义。
    */
   autoH?: boolean;
-}>(), { zoomable: true, fillH: false, autoH: false });
+  /**
+   * **语言模式**（`#162`）。默认 `'js'` —— 规则字段写的就是 JS 片段。
+   * JSON 源码 tab 传 `'json'`：走 `json()`（含折叠）+ `jsonParseLinter`，
+   * 而不是像以前那样拿 JS 语法去糊 JSON。
+   */
+  lang?: 'js' | 'json';
+  /**
+   * **光标 / 滚动位置的记忆键**（`#162`）。
+   *
+   * 为什么需要：规则工坊的字段是 `v-for` 渲染的，切 tab 时**整块重挂载**
+   * （`WorkshopEditor` 的 `v-else-if="curTab"`）⇒ CodeMirror 实例重建、光标回到开头、
+   * 滚动回顶部。用户改动一长条规则时切去看另一页再切回来，位置全丢。
+   * 传一个**稳定且唯一**的键（字段用 `f.path`），本组件就会在卸载前存、挂载后恢复。
+   *
+   * ⚠️ 不传 ⇒ 不记忆（旧行为）。**不要用下标当键** —— 切 tab 后字段集合不同，下标会串。
+   */
+  posKey?: string;
+}>(), { zoomable: true, fillH: false, autoH: false, lang: 'js' });
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>();
 
 const host = ref<HTMLElement | null>(null);
@@ -103,6 +128,20 @@ function legadoCompletions(context: CompletionContext) {
 
 let view: EditorView | null = null;
 let zoomView: EditorView | null = null;
+/** `#162`：语言模式的 Compartment（与 `fontComp`/`themeComp` 同一套路，**不重挂载编辑器**） */
+const langComp = new Compartment();
+
+/** JS 规则字段用的 linter：只查括号平衡，诊断信息来自纯函数（可单测） */
+const jsBracketLinter = linter(
+  (v) => findUnclosedBrackets(v.state.doc.toString()) as Diagnostic[],
+  { delay: 300 },
+);
+
+function langExtension(): unknown[] {
+  return props.lang === 'json'
+    ? [json(), linter(jsonParseLinter()), lintGutter()]
+    : [javascript(), jsBracketLinter, lintGutter()];
+}
 
 function makeExtensions() {
   return [
@@ -114,15 +153,118 @@ function makeExtensions() {
     highlightSelectionMatches(),
     search({ top: true }),
     autocompletion({ override: [legadoCompletions] }),
-    javascript(),
+    langComp.of(langExtension() as never),
     keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap, ...completionKeymap]),
     fontComp.of(EditorView.theme({ '&': { fontSize: fontSize.value + 'px' } })),
     themeComp.of(themeExt(themeId.value)),
     EditorView.lineWrapping,
     EditorView.updateListener.of((u) => {
       if (u.docChanged) emit('update:modelValue', u.state.doc.toString());
+      /**
+       * `#162` 光标记忆：**只在 `selectionSet` 时写**（用户的真实移动），**不跟 `docChanged`**。
+       *
+       * ⚠️ 为什么必须排除 `docChanged`（踩过：切回来位置还是 0）：重挂载时
+       * `WorkshopEditor.switchTab('json')` 会紧接着 `jsonText.value = JSON.stringify(raw, null, 2)`
+       * 触发 `watch(modelValue)` → 我们 `dispatch` 整篇替换 → 那也是一次 `docChanged`，
+       * 且此时选区在**文档开头** ⇒ 如果跟着写，就会把**刚刚恢复好的位置覆盖成 0**，
+       * 表现为「记忆功能没做」。
+       * 打字时 `selectionSet` 一定会同时发生 ⇒ 不跟 `docChanged` 不会漏记。
+       *
+       * ⚠️ 还有一处必须排除：**我们恢复位置时的那次 `dispatch`** 也是 `selectionSet`
+       * （踩过：`trace` 里出现 `restore(hit, top:1200)` 紧跟着 `save(top:0)`）——
+       * 此时 `scrollTop` 还没被 `applyScrollSoon` 写进去（滚动是异步的），
+       * ⇒ 会把**刚恢复好的 1200 覆盖成 0** ⇒ 第二次切走再回来就丢了。用 `restoring` 抑制。
+       */
+      if (u.selectionSet && !restoring) rememberCursor(u.view);
     }),
   ];
+}
+
+/* ---------------- `#162` 光标 / 滚动位置记忆 ----------------
+ * 存在**模块级 Map**（会话内有效）—— 需求是「切 tab 再回来位置还在」，
+ * 不落 localStorage：那是另一个需求（跨刷新），而且会把用户的编辑位置当数据持久化，没必要。
+ */
+interface SavedPos {
+  anchor: number;
+  head: number;
+  top: number;
+}
+/**
+ * ⚠️ **挂 `globalThis`，不要只放模块级**（踩过：切回来 `have=[]`，保存明明成功）。
+ *
+ * 现象：卸载时 `__cfSaved` 显示 `POS.set('__json_src__', {anchor:247, top:240})` 成功，
+ * 但重挂载后 `restoreCursor` 读到的是 **空表** ⇒ 存与取拿到的不是同一个 `Map`
+ * （Vite 产物里 `CodeField` 只有一份代码，但**模块状态**在路由/tab 切换这条链上不保证是同一份）。
+ * ⇒ 直接把表挂在 `globalThis`：它比模块作用域稳，而且探针能直接读（可复核）。
+ */
+const POS: Map<string, SavedPos> = (() => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const cur = g['__cfPos'] as Map<string, SavedPos> | undefined;
+  if (cur) return cur;
+  const m = new Map<string, SavedPos>();
+  g['__cfPos'] = m;
+  return m;
+})();
+
+/** 正在恢复位置 ⇒ 抑制 `rememberCursor`（见 `makeExtensions` 里 `selectionSet` 的注释） */
+let restoring = false;
+
+function rememberCursor(v: EditorView | null | undefined): void {
+  if (!v || !props.posKey) return;
+  const sel = v.state.selection.main;
+  const scroller = v.scrollDOM;
+  POS.set(props.posKey, { anchor: sel.anchor, head: sel.head, top: scroller?.scrollTop ?? 0 });
+}
+
+/**
+ * 把滚动位置**重试几次**写进去，直到真的生效。
+ *
+ * ⚠️ 为什么不能只赋一次（踩过：赋了 240、读回来还是 0）：
+ * ① 刚挂载时 CM 还没量完 DOM，`scrollHeight` 还是估计值 ⇒ 浏览器把超出的值**夹到 0**；
+ * ② 外部整篇替换（工坊切回 JSON tab 会 `JSON.stringify` 重排一次）会让 CM 重新测量，
+ *    而**整篇替换会把选区按映射规则拉回 0** ⇒ CM 把视口拽回选区 ⇒ 又把 `scrollTop` 冲成 0。
+ * ⇒ 在「CM 写完 DOM」的若干时机各写一次，**生效即停**（已到目标就不再写）。
+ */
+function applyScrollSoon(v: EditorView, top: number): void {
+  let tries = 0;
+  const apply = () => {
+    tries++;
+    const scroller = v.scrollDOM;
+    if (!scroller) return;
+    const off = Math.abs(scroller.scrollTop - top);
+    if (off > 1) {
+      scroller.scrollTop = top;
+      // 还没到（被夹住 / 被 CM 冲掉）就再等一帧；最多 6 帧
+      if (Math.abs(scroller.scrollTop - top) > 1 && tries < 6) requestAnimationFrame(apply);
+    }
+  };
+  try {
+    v.requestMeasure({ read: () => null, write: apply });
+  } catch {
+    /* 老版本 API 不支持就直接走下面的时机 */
+  }
+  requestAnimationFrame(apply);
+  // 兜底：headless / 首屏布局更慢时，120ms 后再确认一次
+  window.setTimeout(apply, 120);
+}
+
+/**
+ * 恢复保存的光标 + 滚动位置。位置要**夹到当前文档长度内**（文档可能已被外部重写，如 JSON tab 的重新格式化）。
+ *
+ * ⚠️ **调用时机不止「挂载后」**：见 `watch(modelValue)` —— 外部整篇替换之后必须**再恢复一次**，
+ * 否则那次替换的选区映射会把刚恢复的位置冲掉（现象：记忆功能看起来完全没做）。
+ */
+function restoreCursor(v: EditorView): void {
+  if (!props.posKey) return;
+  const s = POS.get(props.posKey);
+  if (!s) return;
+  const len = v.state.doc.length;
+  const anchor = Math.min(s.anchor, len);
+  const head = Math.min(s.head, len);
+  restoring = true;
+  v.dispatch({ selection: { anchor, head } });
+  restoring = false;
+  applyScrollSoon(v, s.top);
 }
 /**
  * 紧凑编辑器（非放大态）的**配色常量 —— 唯一出处**。
@@ -152,14 +294,30 @@ onMounted(() => {
     state: EditorState.create({ doc: props.modelValue ?? '', extensions: [compactTheme, makeExtensions()] }),
     parent: host.value as HTMLElement,
   });
+  // `#162`：切 tab 回来时恢复上次的光标 / 滚动位置（见 restoreCursor 注释）
+  restoreCursor(view);
 });
 
 watch(() => props.modelValue, (v) => {
   if (view && v !== view.state.doc.toString()) {
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: v ?? '' } });
+    /**
+     * ★ `#162`：**外部整篇替换之后必须再恢复一次位置**（踩过：滚动位置 240 → 0）。
+     *
+     * 整篇替换 `{from:0,to:len,insert:v}` 时，CodeMirror 会把**选区按变更映射**走 ——
+     * 落在被替换区间里的位置被拉到插入内容的一端，于是选区回到文档开头，
+     * CM 随之把视口拽回选区（`scrollTop` 归 0）⇒ 我们在 `onMounted` 里刚恢复的位置被冲掉。
+     * 真实触发路径：工坊 `switchTab('json')` 会 `JSON.stringify(...)` 重排一次 JSON，
+     * 这个赋值正好发生在切回来之后 ⇒ 光标记忆「看起来完全没做」。
+     *
+     * 只在**外部真的改了文档**（`v !== doc`）时走这一步；我们自己打字回流的值相等，
+     * 不会触发（否则每次输入都会把光标拽回去）。
+     */
+    restoreCursor(view);
   }
   if (zoomView && v !== zoomView.state.doc.toString()) {
     zoomView.dispatch({ changes: { from: 0, to: zoomView.state.doc.length, insert: v ?? '' } });
+    restoreCursor(zoomView);
   }
 });
 
@@ -179,6 +337,8 @@ function openZoom() {
       state: EditorState.create({ doc: props.modelValue ?? '', extensions: [makeExtensions()] }),
       parent: zhost,
     });
+    // 放大态也接着紧凑态的编辑位置（否则「双击放大」会把光标甩回开头）
+    restoreCursor(zoomView);
   });
 }
 function closeZoom() {
@@ -209,6 +369,8 @@ function formatCode() {
 }
 
 onBeforeUnmount(() => {
+  // `#162`：**先存再销毁** —— 切 tab 就是靠这一步把位置留住（销毁后取不到 selection/scrollTop）
+  rememberCursor(view);
   view?.destroy();
   zoomView?.destroy();
 });
@@ -233,8 +395,12 @@ const wrapVars = computed(() => ({
 </script>
 
 <template>
+  <!-- `data-cf-lang`：把「当前是哪种语言模式」暴露到 DOM 上。
+       探针据此断言「JSON tab 真的走了 json 模式」（`#162`）—— 否则只能靠猜 token 类名。 -->
   <div
     class="cf-wrap"
+    :data-cf-lang="props.lang"
+    :data-cf-pos="props.posKey ?? ''"
     :style="[{ ...wrapVars }, props.fillH ? { height: '100%' } : {}]"
     @dblclick="props.zoomable && openZoom()"
   >

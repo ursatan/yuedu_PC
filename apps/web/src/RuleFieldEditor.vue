@@ -16,7 +16,17 @@
 import { ref } from 'vue';
 import CodeField from './CodeField.vue';
 
-const props = defineProps<{ modelValue: string; rows?: number; label?: string; placeholder?: string }>();
+const props = defineProps<{
+  modelValue: string;
+  rows?: number;
+  label?: string;
+  placeholder?: string;
+  /**
+   * `#162`：透传给 `CodeField` 的**光标记忆键**（字段用它的 `path`）。
+   * 不传就不记忆 —— 见 `CodeField.posKey` 的注释（为什么不能用下标当键）。
+   */
+  posKey?: string;
+}>();
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>();
 
 const cf = ref<InstanceType<typeof CodeField> | null>(null);
@@ -37,6 +47,7 @@ function openEnhanced() {
         auto-h
         :zoomable="false"
         :zoom-title="label"
+        :pos-key="posKey"
         @update:model-value="emit('update:modelValue', $event)"
       />
     </div>

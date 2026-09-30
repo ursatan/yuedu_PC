@@ -645,3 +645,14 @@ selectJsoup / selectJsoupFrom / matchesAny 三处入口生效）· `packages/cor
   ⇒ 只读开头会得出「上次停在 14:50」的错误结论。已在文件头加**醒目阅读顺序警告**（不改任何已有条目）；
   该文件已 **64KB**（远超「8000 字换月」）⇒ 与 `#157` 一并待归档处理。
 - **下一步**：按 `project-status.md` / `backlog.md` §8 ⇒ **`#164`**（阅读样式全面化 + 全局默认 / 每本覆盖）。
+
+## 2026-09-30（第九轮）：`#164` / `#165` / `#166` / `#162`（用户指定主顺序的四项）
+- **`#164` 阅读样式全面化 + 每本覆盖** ⇒ `4a86c74`。契约新增 25 项（背景 4 / 文字色 6 / 边距 4 / 标题 5 / 下划线 6），逐条照抄 `ReadBookConfig.kt:869-948`（脚本实数 **80 字段**）；`READ_STYLE_KEYS` 可覆盖白名单 **34**。`ShelfBook.readStyle`（本仓扩展字段）→ SQLite 扩展列 + `SCHEMA_VERSION` **2→3**（迁移判据 `version <= 2`，不是 `=== 2`）。设置页与阅读界面共用 `ReadStylePanel.vue`。★ 顺带修掉 `#145` 的真 bug：`.rd-content p` 有两条同权重规则、后一条硬编码 margin/indent ⇒ **段距与缩进设置完全不生效且不报错**。端到端 **24/24**。
+- **`#165` 书架移除无确认的 ✕ 直删按钮** ⇒ `dfeb8be`（功能在「管理」模式里已有且带确认）。
+- **`#166` 源置顶 / 置底** ⇒ `e39aa13`，探针 **17/17**。改上游 `BookSource.customOrder`（**未新增扩展字段**）；取**全局极值**（同 kind 取极值在混合列表里「点了没变化」）。⚠️ 探针副作用已回滚：一度把 `customOrder` 写进仓库内的 `apps/server/sources/cms/sample-cms.json`（`YUEDU_CMS_DIR` 指到真实目录）⇒ 脚本头已注明必须用临时 CMS 目录。
+- **`#162` 源 CodeMirror 编辑器增强**（本轮最后一项）。① JSON 源码 tab → `json()` + `jsonParseLinter()`，JS 字段仍 `javascript()`，用 `langComp` Compartment 切（新增依赖 `@codemirror/lang-json` / `@codemirror/lint`）。② 未闭合括号 lint：JS 侧是本仓括号平衡扫描器（纯函数 `utils/codemirror-lint.ts`，单测 **7/7**；字符串/注释/正则内不报）；★ 坑：`@codemirror/lint` 诊断不带 `severity` 时**默认 info**，探针按 `.cm-lintRange-error` 断言恒红 ⇒ 必须显式 `severity:'error'`。③ 光标 / 滚动位置跨 tab 记忆（按 `posKey`=字段 path，会话内，不落 localStorage）。
+  - ★★ **三个只有真浏览器才暴露的坑（都写进了代码注释）**：(a) **模块级 `Map` 存不住** —— 卸载时 `set` 成功、重挂载读到空表（`POS` 改挂 `globalThis.__cfPos`）；(b) **恢复时的 `dispatch(selection)` 自身也是 `selectionSet`** ⇒ 把刚恢复的 1200 又写成当时的 0 ⇒ 第二次切走必丢（`restoring` 标志抑制）；(c) **外部整篇替换**（工坊切回 JSON 会 `JSON.stringify` 重排）把选区映射回 0 并拽走视口 ⇒ `watch(modelValue)` 里要再恢复一次。
+  - ★ 探针 `scripts/probe-162-cm-editor.mjs` **19/19**。探针自己也踩了坑并修：**直接赋 `scrollTop` 会被 CodeMirror 的测量周期冲掉**（同一份代码两次跑出 240 与 0 ⇒ 结果随时序漂移）⇒ 改**真实滚轮 + 真实点击**；A 段（故意把 JSON 改坏）必须放最后，因为 `switchTab` 在 JSON 有语法错时不允许切走。★ 防空转：同一个 `{a:1}` **JSON 侧必报 / JS 侧必不报**；未闭合括号**报 → 补 `}` 后消失**；位置表里 `top>100` 直接读 `window.__cfPos`。
+- **★ 登记 `#167`（待办）**：跑全量测试时撞见 `apps/server/src/__tests__/login-window.test.ts` 第 14 条失败 —— `pnpm --filter @yuedu/server test` **稳定 25/26**（重开后 2 个标签：`{"href":"?"}` + 登录页），**单独跑该文件 pass 1/0** ⇒ 单跑通过是「读得太早」的**假通过**。疑点指向「关窗后补读」用同一 profile 起无头实例、退出时把新标签页写回 session ⇒ 下次重开多一个空标签（**真实现象，不只是测试问题**）。修法方向写在 `backlog.md` §4 该行备注里（含「改完必须跑全量」）。
+- **全量测试**（本轮）：core **384/384** · web **101/101**（94 + codemirror-lint 7）· engine-legado **217/217** · maccms **40/40** · facade **33/33** · server **25/26**（唯一失败即 `#167`）· typecheck 6 包全绿。
+- **下一步**：按 `backlog.md` §8 ⇒ **`#144`**（用户全局净化规则 `replaceRules` 端点双写 + 阅读时长；★ 已核实引擎侧**只有源自身的 replaceRegex 应用点**，没有用户全局规则的应用点）。

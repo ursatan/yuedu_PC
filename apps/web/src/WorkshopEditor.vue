@@ -479,7 +479,9 @@ defineExpose({ syncJsonToRaw });
         所有字段均支持 JS 规则；双击编辑区进入增强编辑（语法高亮 / 补全 / 字号 / 快捷符号 / 格式化）。
       </div>
       <template v-if="tab === 'json'">
-        <CodeField v-model="jsonText" :rows="26" />
+        <!-- `#162`：JSON 源码 tab 单独走 JSON 语法（含折叠 + `jsonParseLinter`），
+             不再拿 JS 语法去糊 JSON；`pos-key` 让它切 tab 回来时接着上次的光标 -->
+        <CodeField v-model="jsonText" :rows="26" lang="json" pos-key="__json_src__" />
         <div v-if="jsonError" class="err-text" style="margin-top: 6px">{{ jsonError }}</div>
       </template>
       <template v-else-if="curTab">
@@ -487,7 +489,8 @@ defineExpose({ syncJsonToRaw });
         <div v-for="f in curTab.fields" :key="f.path" class="we-field">
           <label>{{ f.label }}</label>
           <!-- ⚠️ 不再传 `:rows`：高度已统一为「初始 2 行 / 最多 9 行」（见 FieldDef 的注释） -->
-          <RuleFieldEditor v-model="field(f.path).value" :label="f.label" />
+          <!-- `#162`：`pos-key` 用字段的 `path`（**不能用下标**：切 tab 后字段集合不同会串） -->
+          <RuleFieldEditor v-model="field(f.path).value" :label="f.label" :pos-key="f.path" />
         </div>
       </template>
     </div>
