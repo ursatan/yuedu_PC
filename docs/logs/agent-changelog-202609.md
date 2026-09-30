@@ -6,6 +6,37 @@
 
 ---
 
+[2026-09-30 10:21] **换账号交接审计 + `#161` 收尾交付（端到端 A/B）· 11 个用户源改动单独提交**｜
+**背景**：上一个账号在 `#161` 的**提交前一刻**被 429 用量限制打断 —— 代码已写完、bundle 已重打（23:35），
+但**端到端未复核、未提交、未归档**；且 `apps/web/dist` 停在 `21:51`，**落后于 `23:30` 的前端改动**。
+**本轮动作**：① 审计时间线（`f0493a8` 22:13 → 代码 23:29 → bundle 23:35 → 429）；② 补建前端产物；
+③ 补 `#161` 的真实端到端复核；④ 提交；⑤ 走归档三步。｜
+**代码**：`packages/core/src/contract/types.ts`（`UnifiedDetail.tocError`）·
+`packages/engine-legado/src/engine.ts`（目录段包成可失败单元 + `warnOnce('toc:detail')`）·
+`apps/web/src/components/ReaderOverlay.vue`（`tocEmptyHint` 空态三分）·
+`apps/web/src/stores/reader.ts`（类型）·
+`packages/engine-legado/src/__tests__/detail-toc-isolation.test.ts`（**4/4**）｜
+**文档**：`docs/live/backlog.md`（§3 移除 `#161` · §8 首位改 `#147` 收尾 · §9 归档 · 附记「`#162` 从未登记」）·
+`docs/live/project-status.md`（摘要 + 已完成登记）｜
+★ **端到端 A/B 做法**（可复用）：用 `git stash push -- <2 个文件>` 把引擎退回 `HEAD` ⇒ `build-server.sh`
+打一份「改动前」bundle ⇒ `stash pop` 恢复 ⇒ 再打「改动后」bundle。**两份 bundle 都要放在
+`apps/desktop/` 下** —— 放 `tmp/` 会因 jsdom 的 `./xhr-sync-worker.js` 相对解析而 `MODULE_NOT_FOUND`
+（我第一版就踩了）。跑完记得删掉 `apps/desktop/server-bundle-before.mjs`。｜
+★ **结果**（真 Linpx 源 + 真站点；同一组 6 本、同一份 KV 种子，**只换 bundle**）：
+**改动前** 5 本系列 = `RULE_PARSE@parse` + 书名/字数**全空**；**改动后** 5 本 = 书名/字数**保住** +
+`tocError` 有值 + `error` 消失；**单篇《游戏》两轮都通**（← 防空转：证明这条路径本来是活的）；
+留痕 after **恰好 1 次**「目录阶段失败」（warnOnce 每源每进程一次）/ before **0 次**。＝判定成立的**充分**证据。｜
+**提交**：`d0247e6`（`#161` 代码）· `75b1833`（11 个 `data/sources/book-482/*.json` 用户源改动，
+**单独一个提交**便于回滚 —— 用户指示「当作我的改动一起提交」）｜
+**验收**：回归锁 4/4 · engine-legado 全量 **214/214** · `pnpm -r typecheck` **6 包全绿** ·
+前端 `pnpm --filter @yuedu/web build` 成功（`CODEBUDDY_SAFE_DELETE_ENABLED=0`）｜
+**探针/证据**：`tmp/probe-161-toc-isolation.mjs`（新）· `tmp/r161/ab-{before2,after}-probe.log` ·
+`tmp/r161/server-bundle-before.mjs`｜
+⚠️ 改了 **core + engine + web** ⇒ 已重打 bundle、已重建 dist ⇒ **用户需关旧窗口重启 `start-server.bat`（3000）**
+（审计时 3000 是 DOWN 状态）。
+⚠️ **待澄清**：用户指令里的 **`#162` 全仓查无此编号**（从未落进 `backlog.md`）—— 已记进 §8，需用户说明内容。
+⚠️ 提醒：`agent-changelog-202609.md` 已 **39KB**，远超本文件自定的 8000 字换月阈值（属既有状况，待一次整理）。
+
 [2026-09-29 22:35] **`#160` L1 同步 HTTP 不再依赖外部 curl（worker + 共享内存）· 源编辑界面四条用户实测 · `#147` 定性完成 ⇒ 新增 `#161`**｜
 **代码**：新增 `packages/core/src/net/sync-fetch-worker.ts`（主线程 `Atomics.wait` + worker 内 `fetch` +
 **`SharedArrayBuffer`** 回传；curl 保留为 `YUEDU_SYNC_FETCH=curl` 的显式选择与本机不支持时的自动兜底）·
