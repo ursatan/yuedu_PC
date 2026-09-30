@@ -28,7 +28,12 @@
   "imageStyle": "FULL",
   "replaceRegex": "##.*base64.*"
  },
- "ruleExplore": {},
+ "ruleExplore": {
+  "bookList": "",
+  "name": "",
+  "bookUrl": "",
+  "coverUrl": ""
+ },
  "ruleSearch": {
   "bookList": ".pb-2",
   "bookUrl": "a.0@href",

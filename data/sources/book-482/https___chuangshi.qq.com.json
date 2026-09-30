@@ -31,7 +31,8 @@
   "intro": ".book-intro@text",
   "kind": ".rect!2@text",
   "name": ".book-title@text",
-  "wordCount": ".rect.2@text"
+  "wordCount": ".rect.2@text",
+  "coverUrl": ".book-head@a@href\n<js>\n  // 从当前页面url提取书籍数字ID\n  const match = result.match(/(\\d+)$/);\n  if(!match) result='';\n  const bid = match[0];\n  const sub = bid.slice(-3); result=`https://wfqqreader-1252317822.image.myqcloud.com/cover/${sub}/${bid}/t7_${bid}.webp`;\n</js>"
  },
  "ruleSearch": {
   "author": ".book-survey@.author@text",
@@ -39,7 +40,8 @@
   "bookUrl": ".book-simple@tag.a.0@href",
   "checkKeyWord": "神墓",
   "intro": ".book-intro@text",
-  "name": ".book-title@text##"
+  "name": ".book-title@text##",
+  "coverUrl": ".book-head@a@href\n<js>\n  // 从当前页面url提取书籍数字ID\n  const match = result.match(/(\\d+)$/);\n  if(!match) result='';\n  const bid = match[0];\n  const sub = bid.slice(-3); result=`https://wfqqreader-1252317822.image.myqcloud.com/cover/${sub}/${bid}/t7_${bid}.webp`;\n</js>"
  },
  "ruleToc": {
   "chapterList": ".catalog-body@class.book-dir.1@tag.li!-1",

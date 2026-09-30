@@ -17,7 +17,7 @@
   "kind": "#detail > div > div.book-name > div > ul.types > li:nth-child(3) > a@text&&\n#detail > div > div.book-name > div > ul.types > li:nth-child(4) > a@text"
  },
  "ruleContent": {
-  "content": "#imgsec@html"
+  "content": "#imgsec@all"
  },
  "ruleExplore": {},
  "ruleSearch": {

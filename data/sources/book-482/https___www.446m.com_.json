@@ -25,7 +25,12 @@
  "ruleContent": {
   "content": "img@data-original@js:\nresult.split(\"\\n\").map(x=>'<img src=\"'+x+'\">').join(\"\\n\")"
  },
- "ruleExplore": {},
+ "ruleExplore": {
+  "bookList": "#masonry div.item",
+  "name": "a@text",
+  "bookUrl": "a@href",
+  "coverUrl": "img@data-original"
+ },
  "ruleSearch": {
   "author": ".item-link-text@text##\\-..*|_.*|\\[|\\].*",
   "bookList": "class.item col-xs-6 col-sm-4 col-md-3 col-lg-2",

@@ -15,13 +15,15 @@
  "respondTime": 334,
  "ruleBookInfo": {},
  "ruleContent": {
-  "content": "@js:\nconst list = java.getStringList(\"@css:.ArticleImageBox img@src\");\n\nconst hh = JSON.stringify({\n  \"headers\": {\n    \"User-Agent\": \"Mozilla/5.0 (iPhone; CPU iPhone OS 17_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Mobile/15E148 Safari/604.1\",\n    \"Referer\": baseUrl\n  }\n})\n\nfor(let i = 0; i < list.size(); i++){\n  list[i] = `<img src=\"${list[i]},${hh}\">`;\n}\n\nlist"
+  "content": "@css:.ArticleImageBox img@src"
  },
- "ruleExplore": {},
+ "ruleExplore": {
+  "coverUrl": "img@src"
+ },
  "ruleSearch": {
   "bookList": ".PictureList li a",
   "bookUrl": "href",
-  "coverUrl": "img@src##$##,{\n  \"headers\": {\n    \"User-Agent\": \"Mozilla/5.0 (iPhone; CPU iPhone OS 17_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Mobile/15E148 Safari/604.1\",\n    \"Referer\": \"{{baseUrl}}\"\n  }\n}",
+  "coverUrl": "img@src",
   "name": "span@text||title##<.*?>"
  },
  "ruleToc": {

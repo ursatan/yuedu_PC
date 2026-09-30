@@ -1,6 +1,6 @@
 {
  "bookSourceComment": "🦊 Linpx 书源（单篇）（更新📆：2026/08/05）\n\n书源版本：283\n使用说明：📌阅读 Sigma 3.26.0129 版本可用\n可用功能：✅搜索✅发现✅添加网址✅订阅源\n搜索小说：✅单篇❌系列✅作者✅标签\n发现小说：✅推荐✅最新✅更新书源\n添加网址：✅小说✅作者\n订阅用法：点击订阅源打开小说，点击【添加到书架】按钮添加小说到书架\n温馨提示：⚠️Linpx 搜索暂时不支持系列小说名称，添加系列小说后，无法再次通过搜索获取并更新目录\n\n书源发布：Pixiv 书源频道 https://t.me/PixivSource\n兽人阅读频道 https://t.me/FurryReading\n项目地址：https://github.com/DowneyRem/PixivSource\n使用教程：https://pixivsource.pages.dev/Linpx\n\n⚙️ 书源设置：\n设置：打开小说 - 菜单 - 登录 - 点击下方按钮\n//error:搜索失效:RULE_PARSE@parse,发现失效",
- "bookSourceGroup": "特殊书源 🔞,校验失败",
+ "bookSourceGroup": "LINPX 特殊书源 🔞,校验失败",
  "bookSourceName": "🔞 Linpx",
  "bookSourceType": 0,
  "bookSourceUrl": "https://furrynovel.ink",
