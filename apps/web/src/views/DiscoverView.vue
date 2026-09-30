@@ -14,6 +14,7 @@ import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 import { matchSourceGroup, sourceGroupOptions } from '../source-groups';
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
+import { coverGenShowsText } from '../styles/ui-theme';
 
 const route = useRoute();
 const router = useRouter();
@@ -39,6 +40,11 @@ const viewMode = computed({
   set: (v: 'grid' | 'list') => { b.value.viewMode = v; },
 });
 const sources = computed(() => disc.sourcesOf(kind.value));
+
+/** 默认封面自己会画书名/作者时，卡片下方就不再重复显示（用户 2026-09-30 Add） */
+function cardTextHidden(cover: string | null | undefined): boolean {
+  return coverGenShowsText(String(cover ?? ''), reader.prefs.cover, reader.uiIsNight);
+}
 
 const kindLabel = computed(() => {
   const map: Record<string, string> = { legado: '书源', maccms: '影视', rss: 'RSS' };
@@ -717,8 +723,8 @@ watch(
           </div>
           <!-- ② 下方信息：①书名 ②作者 ③最新章节+其他信息（影视：①影片名 ②分类 ③最新集）
                `data-tip` 与目录/选集共用同一个全局 Tooltip（HoverTip）—— 只在文字被截断时才弹 -->
-          <div class="pc-title" :data-tip="String(it.title ?? '')" @click="openDetail(it)">{{ it.title }}</div>
-          <div class="pc-line2" :data-tip="cardLine2(it)">{{ cardLine2(it) }}</div>
+          <div v-if="!cardTextHidden(String(it.cover ?? ''))" class="pc-title" :data-tip="String(it.title ?? '')" @click="openDetail(it)">{{ it.title }}</div>
+          <div v-if="!cardTextHidden(String(it.cover ?? ''))" class="pc-line2" :data-tip="cardLine2(it)">{{ cardLine2(it) }}</div>
           <div class="pc-line3" :data-tip="cardLine3(it)">{{ cardLine3(it) }}</div>
         </div>
       </div>

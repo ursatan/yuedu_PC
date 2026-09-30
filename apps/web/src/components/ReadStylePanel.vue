@@ -1,42 +1,35 @@
 <!--
-  阅读样式面板（`#164`）—— **设置页与阅读界面共用同一套控件**。
+  阅读样式浮层（用户 2026-09-30 Add）。
 
-  ## 为什么要共用一个组件（而不是各写一份）
-  这一屏有 **20+ 个控件**（颜色 9 / 边距 4 / 标题 5 / 下划线 5 + 排版），写两遍必然漂移：
-  同一个「段距」在两处的步子、上下限、提示语会慢慢不一样，而用户看到的却是同一个概念。
-  区别只在**写到哪**：
-    · `target="global"` → 设置页：写**全局默认**（`prefs`，服务端 `/api/user/prefs`）；
-    · `target="book"`   → 阅读界面：写**当前这本书**（`ShelfBook.readStyle`，随书架同步）。
-  取值来源也不同：global 读 `prefs`（全局），book 读 `readStyle`（**生效值**，含覆盖）。
+  与上一版「简单堆叠」的区别：
+  · 顶部一排分类入口，把 20+ 个控件收进 7 个 tab；
+  · 数值型用「− / 滑块 / +」三件套，视觉上更紧凑；
+  · 枚举型用按钮组，减少下拉展开；
+  · 颜色/开关直接可见；
+  · 简繁转换也收进来（它是全局偏好，这里只提供入口）。
 
-  ## 单位与默认值
-  一律照抄上游 `ReadBookConfig.Config`（行号写在契约 `GlobalReaderPrefs` 同名字段的注释里）。
-  换算成 CSS 的规则在 `apps/web/src/styles/reader-theme.ts`（**唯一实现**）。
+   still 区分 target：
+    · global → 改 `reader.prefs`（现在只在设置页阅读分区？已移到阅读界面，组件保留能力）；
+    · book   → 改当前书的 `ShelfBook.readStyle` 覆盖。
 -->
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import type { ReadStyleKey, ReadStyleOverride } from '@yuedu/core/contract';
 import { useReaderStore } from '../stores/reader';
 import { UNDERLINE_MODE_OPTIONS } from '../styles/reader-theme';
 import { toRrGgBb } from '../styles/ui-theme';
+import { CHINESE_CONVERT_OPTIONS } from '../utils/chinese-convert';
 
 const props = withDefaults(defineProps<{ target?: 'global' | 'book' }>(), { target: 'global' });
 const reader = useReaderStore();
 
-/**
- * 值的来源。
- * ⚠️ 两个 target **必须**分开取：设置页显示的是「全局默认」，阅读界面显示的是「生效值」
- * （含本书覆盖）。若都取生效值，用户在设置页会看到「我明明改了全局、这里显示的还是本书覆盖的值」。
- * ⚠️ `reader` 是 **Pinia setup store** ⇒ 属性**已经自动解包**，这里**不能**写 `.value`
- * （写了会取到 `undefined`，而界面表现为「控件全是空的」，不报错）。
- */
 const src = computed<Record<string, unknown>>(() =>
   props.target === 'book'
     ? (reader.readStyle as unknown as Record<string, unknown>)
     : (reader.prefs as unknown as Record<string, unknown>),
 );
 
-/** 本书覆盖模式下，书不在书架 ⇒ 没有地方存覆盖，界面如实说明并禁用（不偷偷把书加进书架） */
+/** 本书覆盖模式下，书不在书架 ⇒ 没有地方存覆盖 */
 const blocked = computed(() => props.target === 'book' && !reader.canOverrideReadStyle);
 
 function commit(patch: ReadStyleOverride): void {
@@ -44,16 +37,6 @@ function commit(patch: ReadStyleOverride): void {
   if (props.target === 'book') reader.patchBookReadStyle(patch);
   else reader.patchReadStyle(patch);
 }
-
-const num = (e: Event): number => Number((e.target as HTMLInputElement).value);
-
-/* ---------------- 字段描述表（数据驱动，避免 20 段几乎相同的模板） ---------------- */
-
-type Field =
-  | { kind: 'num'; key: ReadStyleKey; label: string; hint: string; min: number; max: number; step?: number }
-  | { kind: 'sel'; key: ReadStyleKey; label: string; hint: string; options: readonly { value: string; label: string }[] }
-  | { kind: 'bool'; key: ReadStyleKey; label: string; hint: string }
-  | { kind: 'color'; key: ReadStyleKey; label: string; hint: string; nullable?: boolean };
 
 const TEXT_BOLD_OPTIONS = [
   { value: '0', label: '正常' },
@@ -64,7 +47,7 @@ const TEXT_BOLD_OPTIONS = [
 const INDENT_OPTIONS = [
   { value: '', label: '无缩进' },
   { value: '　', label: '1 个全角空格' },
-  { value: '　　', label: '2 个全角空格（默认）' },
+  { value: '　　', label: '2 个全角空格' },
 ] as const;
 
 const TITLE_MODE_OPTIONS = [
@@ -74,146 +57,215 @@ const TITLE_MODE_OPTIONS = [
   { value: '3', label: '居右' },
 ] as const;
 
-/** 下划线档位的下拉项 —— 取值来自 `styles/reader-theme.ts`（照抄上游常量），**不含 6**（CSS 无对应） */
 const UNDERLINE_OPTIONS = UNDERLINE_MODE_OPTIONS.map((o) => ({ value: String(o.value), label: o.label }));
 
-const GROUPS: ReadonlyArray<{ title: string; note: string; fields: readonly Field[] }> = [
+type FieldDef =
+  | { kind: 'num'; key: ReadStyleKey | 'chineseConverterType'; label: string; min: number; max: number; step?: number; unit?: string }
+  | { kind: 'sel'; key: ReadStyleKey | 'chineseConverterType'; label: string; options: readonly { value: string; label: string }[] }
+  | { kind: 'bool'; key: ReadStyleKey | 'chineseConverterType'; label: string }
+  | { kind: 'color'; key: ReadStyleKey | 'chineseConverterType'; label: string; nullable?: boolean };
+
+type Section = { key: string; label: string; fields: FieldDef[] };
+
+const SECTIONS: Section[] = [
   {
-    title: '排版',
-    note: '与上一节重复的项已合并到这里；单位换算见 reader-theme.ts',
+    key: 'layout',
+    label: '排版',
     fields: [
-      { kind: 'num', key: 'textSize', label: '正文字号', hint: '上游 textSize（px），默认 20', min: 8, max: 80 },
-      { kind: 'num', key: 'lineSpacingExtra', label: '行间距', hint: '上游 lineSpacingExtra：**行高之外的增量**', min: 0, max: 200 },
-      { kind: 'num', key: 'paragraphSpacing', label: '段间距', hint: '上游 paragraphSpacing（px）', min: 0, max: 200 },
-      { kind: 'num', key: 'letterSpacing', label: '字间距', hint: '上游 letterSpacing（em）', min: -0.2, max: 2, step: 0.05 },
-      { kind: 'sel', key: 'paragraphIndent', label: '首行缩进', hint: '上游是**字符串**（默认两个全角空格）', options: INDENT_OPTIONS },
-      { kind: 'sel', key: 'textBold', label: '字重', hint: '上游 textBold：0 正常 / 1 粗体 / 2 细体', options: TEXT_BOLD_OPTIONS },
+      { kind: 'num', key: 'textSize', label: '字号', min: 8, max: 80, unit: 'px' },
+      { kind: 'sel', key: 'textBold', label: '字重', options: TEXT_BOLD_OPTIONS },
+      { kind: 'num', key: 'letterSpacing', label: '字距', min: -0.2, max: 2, step: 0.05, unit: 'em' },
+      { kind: 'num', key: 'lineSpacingExtra', label: '行距', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'paragraphSpacing', label: '段距', min: 0, max: 200, unit: 'px' },
+      { kind: 'sel', key: 'paragraphIndent', label: '首行缩进', options: INDENT_OPTIONS },
     ],
   },
   {
-    title: '背景',
-    note: '三套配色各一个背景色（白/夜/墨水屏）；透明度只作用于背景，不影响文字',
+    key: 'bg',
+    label: '背景',
     fields: [
-      { kind: 'color', key: 'bgStr', label: '白天背景', hint: '上游 bgStr，默认 #EEEEEE' },
-      { kind: 'color', key: 'bgStrNight', label: '夜间背景', hint: '上游 bgStrNight，默认 #000000' },
-      { kind: 'color', key: 'bgStrEInk', label: '墨水屏背景', hint: '上游 bgStrEInk，默认 #FFFFFF' },
-      { kind: 'num', key: 'bgAlpha', label: '背景透明度', hint: '上游 bgAlpha，**百分比 0–100**（100 = 不透明）', min: 0, max: 100 },
+      { kind: 'color', key: 'bgStr', label: '白天背景' },
+      { kind: 'color', key: 'bgStrNight', label: '夜间背景' },
+      { kind: 'color', key: 'bgStrEInk', label: '墨水屏背景' },
+      { kind: 'num', key: 'bgAlpha', label: '背景透明度', min: 0, max: 100, unit: '%' },
     ],
   },
   {
-    title: '文字颜色',
-    note: '正文与强调（链接 / 关键词）各三套，按当前主题档位自动取用',
+    key: 'color',
+    label: '文字',
     fields: [
-      { kind: 'color', key: 'textColor', label: '白天正文', hint: '上游 textColor，默认 #3E3D3B' },
-      { kind: 'color', key: 'textColorNight', label: '夜间正文', hint: '上游 textColorNight，默认 #ADADAD' },
-      { kind: 'color', key: 'textColorEInk', label: '墨水屏正文', hint: '上游 textColorEInk，默认 #000000' },
-      { kind: 'color', key: 'textAccentColor', label: '白天强调', hint: '上游 textAccentColor，默认 #E53935' },
-      { kind: 'color', key: 'textAccentColorNight', label: '夜间强调', hint: '上游 textAccentColorNight，默认 #FE4D55' },
-      { kind: 'color', key: 'textAccentColorEInk', label: '墨水屏强调', hint: '上游 textAccentColorEInk，默认 #000000' },
+      { kind: 'color', key: 'textColor', label: '白天正文' },
+      { kind: 'color', key: 'textColorNight', label: '夜间正文' },
+      { kind: 'color', key: 'textColorEInk', label: '墨水屏正文' },
+      { kind: 'color', key: 'textAccentColor', label: '白天强调' },
+      { kind: 'color', key: 'textAccentColorNight', label: '夜间强调' },
+      { kind: 'color', key: 'textAccentColorEInk', label: '墨水屏强调' },
     ],
   },
   {
-    title: '正文边距',
-    note: '正文与外边距之间的距离（px）—— 上游 Config.padding*，默认 上6 / 左16 / 右16 / 下6',
+    key: 'padding',
+    label: '边距',
     fields: [
-      { kind: 'num', key: 'paddingTop', label: '上', hint: '上游 paddingTop，默认 6', min: 0, max: 200 },
-      { kind: 'num', key: 'paddingLeft', label: '左', hint: '上游 paddingLeft，默认 16', min: 0, max: 200 },
-      { kind: 'num', key: 'paddingRight', label: '右', hint: '上游 paddingRight，默认 16', min: 0, max: 200 },
-      { kind: 'num', key: 'paddingBottom', label: '下', hint: '上游 paddingBottom，默认 6', min: 0, max: 200 },
+      { kind: 'num', key: 'paddingTop', label: '上', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'paddingLeft', label: '左', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'paddingRight', label: '右', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'paddingBottom', label: '下', min: 0, max: 200, unit: 'px' },
     ],
   },
   {
-    title: '章节标题',
-    note: '标题是正文之外的独立元素，这一组只影响它',
+    key: 'title',
+    label: '标题',
     fields: [
-      { kind: 'sel', key: 'titleMode', label: '位置', hint: '上游 titleMode：0 居左 / 1 居中 / 2 隐藏 / 3 居右', options: TITLE_MODE_OPTIONS },
-      { kind: 'color', key: 'titleColor', label: '标题颜色', hint: '上游 titleColor；**不勾选「跟随正文色」时**才用这个颜色', nullable: true },
-      { kind: 'num', key: 'titleSize', label: '标题字号', hint: '上游 titleSize，**0 = 跟随正文**（哨兵值）', min: 0, max: 120 },
-      { kind: 'num', key: 'titleTopSpacing', label: '上间距', hint: '上游 titleTopSpacing，默认 0', min: 0, max: 200 },
-      { kind: 'num', key: 'titleBottomSpacing', label: '下间距', hint: '上游 titleBottomSpacing，默认 0', min: 0, max: 200 },
-      { kind: 'num', key: 'titleLineSpacingExtra', label: '行高偏移', hint: '上游 titleLineSpacingExtra：**乘数**，(100+v)/100，v ∈ −20~30', min: -20, max: 30 },
+      { kind: 'sel', key: 'titleMode', label: '位置', options: TITLE_MODE_OPTIONS },
+      { kind: 'num', key: 'titleSize', label: '字号', min: 0, max: 120, unit: 'px' },
+      { kind: 'color', key: 'titleColor', label: '颜色', nullable: true },
+      { kind: 'num', key: 'titleTopSpacing', label: '上间距', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'titleBottomSpacing', label: '下间距', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'titleLineSpacingExtra', label: '行高偏移', min: -20, max: 30 },
     ],
   },
   {
-    title: '下划线',
-    note: '上游是「给正文每一行画线」（TextLine.kt），所以用 text-decoration 而不是 border-bottom',
+    key: 'underline',
+    label: '下划线',
     fields: [
-      { kind: 'sel', key: 'underlineMode', label: '样式', hint: '上游 underlineMode，取值照抄 ReadBookConfig.kt:41-47', options: UNDERLINE_OPTIONS },
-      { kind: 'color', key: 'underlineColor', label: '颜色', hint: '上游是 underlineColor + underlineColorSet 两个字段；这里用「跟随正文色」表达', nullable: true },
-      { kind: 'num', key: 'underlineWidth', label: '粗细', hint: '上游 underlineWidth，默认 1；**≤ 0 表示不画**', min: 0, max: 8, step: 0.5 },
-      { kind: 'num', key: 'underlineDistance', label: '与基线距离', hint: '上游 underlineDistance，默认 4', min: -8, max: 24, step: 0.5 },
-      { kind: 'bool', key: 'underlineBodyEnabled', label: '正文行', hint: '上游 underlineBodyEnabled，默认开' },
-      { kind: 'bool', key: 'underlineTitleEnabled', label: '标题行', hint: '上游 underlineTitleEnabled，默认开' },
+      { kind: 'sel', key: 'underlineMode', label: '样式', options: UNDERLINE_OPTIONS },
+      { kind: 'color', key: 'underlineColor', label: '颜色', nullable: true },
+      { kind: 'num', key: 'underlineWidth', label: '粗细', min: 0, max: 8, step: 0.5, unit: 'px' },
+      { kind: 'num', key: 'underlineDistance', label: '与基线距离', min: -8, max: 24, step: 0.5, unit: 'px' },
+      { kind: 'bool', key: 'underlineBodyEnabled', label: '正文行' },
+      { kind: 'bool', key: 'underlineTitleEnabled', label: '标题行' },
+    ],
+  },
+  {
+    key: 'convert',
+    label: '简繁',
+    fields: [
+      { kind: 'sel', key: 'chineseConverterType', label: '简繁转换', options: CHINESE_CONVERT_OPTIONS.map((o) => ({ value: String(o.value), label: o.label })) },
     ],
   },
 ];
 
-function valueOf(k: ReadStyleKey): unknown {
-  return src.value[k as string];
+const activeSection = ref<string>('layout');
+const activeFields = computed(() => SECTIONS.find((s) => s.key === activeSection.value)?.fields ?? []);
+
+function valueOf(k: string): unknown {
+  if (k === 'chineseConverterType') return reader.prefs.chineseConverterType;
+  return src.value[k];
+}
+
+function applyValue(k: string, v: unknown): void {
+  if (k === 'chineseConverterType') {
+    reader.patchPrefs({ chineseConverterType: Number(v) });
+    return;
+  }
+  if (k === 'textBold' || k === 'titleMode' || k === 'underlineMode') {
+    commit({ [k]: Number(v) } as ReadStyleOverride);
+    return;
+  }
+  commit({ [k]: v } as ReadStyleOverride);
+}
+
+function nudge(k: string, delta: number): void {
+  const f = activeFields.value.find((x) => x.key === k);
+  if (!f || f.kind !== 'num') return;
+  const step = f.step ?? 1;
+  let cur = Number(valueOf(k));
+  if (!Number.isFinite(cur)) cur = 0;
+  let next = Math.round((cur + delta * step) / step) * step;
+  next = Math.max(f.min, Math.min(f.max, next));
+  // 避免浮点显示一长串
+  next = Number(next.toFixed(step < 1 ? 2 : 0));
+  applyValue(k, next);
+}
+
+function onNumInput(k: string, e: Event): void {
+  const f = activeFields.value.find((x) => x.key === k) as Extract<FieldDef, { kind: 'num' }> | undefined;
+  const raw = Number((e.target as HTMLInputElement).value);
+  if (!Number.isFinite(raw)) return;
+  const v = f ? Math.max(f.min, Math.min(f.max, raw)) : raw;
+  applyValue(k, v);
+}
+
+function onColorInput(k: string, e: Event): void {
+  applyValue(k, (e.target as HTMLInputElement).value);
 }
 </script>
 
 <template>
   <div class="rsp" data-read-style-panel :class="{ 'rsp-blocked': blocked }">
     <div v-if="blocked" class="rsp-hint err-text">
-      这本书不在书架里 —— 单独样式存在书架条目上，**加入书架后**才能为它单独设置。
-      （设置页里的改动是**全局默认**，对所有书生效。）
-    </div>
-    <div v-else-if="target === 'book'" class="rsp-hint">
-      这里改的只影响**当前这本书**；想改所有书的默认值，去「设置 → 阅读」。
-      <button v-if="reader.hasBookReadStyle" class="btn mini" @click="reader.clearBookReadStyle()">
-        ↺ 恢复跟随全局
-      </button>
+      这本书不在书架里 —— 单独样式存在书架条目上，<b>加入书架后</b>才能为它单独设置。
+      （设置页里的改动是<b>全局默认</b>，对所有书生效。）
     </div>
 
-    <div v-for="g in GROUPS" :key="g.title" class="rsp-group">
-      <h4 class="rsp-title">{{ g.title }}</h4>
-      <div class="rsp-note">{{ g.note }}</div>
+    <div class="rsp-cats">
+      <button
+        v-for="s in SECTIONS" :key="s.key"
+        class="rsp-cat" :class="{ on: activeSection === s.key }"
+        :disabled="blocked" @click="activeSection = s.key"
+      >{{ s.label }}</button>
+    </div>
 
-      <div v-for="f in g.fields" :key="f.key" class="setting-row">
-        <div class="setting-info">
-          <b>{{ f.label }}</b><span>{{ f.hint }}</span>
-        </div>
-        <div class="setting-input">
-          <!-- 数字 -->
-          <input
-            v-if="f.kind === 'num'"
-            type="number" :min="f.min" :max="f.max" :step="f.step ?? 1"
-            :disabled="blocked" :value="valueOf(f.key) as number"
-            @change="commit({ [f.key]: num($event) } as ReadStyleOverride)"
-          />
-          <!-- 下拉 -->
-          <select
-            v-else-if="f.kind === 'sel'"
-            :disabled="blocked" :value="String(valueOf(f.key))"
-            @change="commit({ [f.key]: f.key === 'textBold' || f.key === 'titleMode' || f.key === 'underlineMode' ? Number(($event.target as HTMLSelectElement).value) : ($event.target as HTMLSelectElement).value } as ReadStyleOverride)"
-          >
-            <option v-for="o in f.options" :key="o.value" :value="o.value">{{ o.label }}</option>
-          </select>
-          <!-- 开关 -->
-          <label v-else-if="f.kind === 'bool'" class="rsp-bool">
+    <div v-if="!blocked" class="rsp-body">
+      <div v-for="f in activeFields" :key="f.key" class="rsp-row">
+        <label class="rsp-label">{{ f.label }}</label>
+
+        <!-- 数值：− 滑块 + -->
+        <template v-if="f.kind === 'num'">
+          <div class="rsp-num">
+            <button class="rsp-nudge" :disabled="Number(valueOf(f.key)) <= f.min" @click="nudge(f.key, -1)">−</button>
             <input
-              type="checkbox" :disabled="blocked" :checked="valueOf(f.key) !== false"
-              @change="commit({ [f.key]: ($event.target as HTMLInputElement).checked } as ReadStyleOverride)"
+              type="range" class="rsp-range" :min="f.min" :max="f.max" :step="f.step ?? 1"
+              :value="valueOf(f.key)" :disabled="blocked"
+              @input="onNumInput(f.key, $event)"
             />
-            <span>{{ valueOf(f.key) !== false ? '开' : '关' }}</span>
-          </label>
-          <!-- 颜色（可选「跟随正文色」） -->
-          <template v-else>
+            <button class="rsp-nudge" :disabled="Number(valueOf(f.key)) >= f.max" @click="nudge(f.key, 1)">+</button>
+            <span class="rsp-value">{{ valueOf(f.key) }}<small v-if="f.unit">{{ f.unit }}</small></span>
+          </div>
+        </template>
+
+        <!-- 下拉 / 按钮组 -->
+        <template v-else-if="f.kind === 'sel'">
+          <div class="rsp-btns">
+            <button
+              v-for="o in f.options" :key="o.value"
+              class="rsp-btn" :class="{ on: String(valueOf(f.key)) === o.value }"
+              :disabled="blocked" @click="applyValue(f.key, o.value)"
+            >{{ o.label }}</button>
+          </div>
+        </template>
+
+        <!-- 开关 -->
+        <template v-else-if="f.kind === 'bool'">
+          <button
+            class="rsp-toggle" :class="{ on: valueOf(f.key) !== false }"
+            :disabled="blocked" @click="applyValue(f.key, valueOf(f.key) === false)"
+          >{{ valueOf(f.key) !== false ? '开' : '关' }}</button>
+        </template>
+
+        <!-- 颜色 -->
+        <template v-else-if="f.kind === 'color'">
+          <div class="rsp-color">
             <input
-              type="color" :disabled="blocked" :value="toRrGgBb(valueOf(f.key) as string | null)"
-              @input="commit({ [f.key]: ($event.target as HTMLInputElement).value } as ReadStyleOverride)"
+              type="color" :value="toRrGgBb(valueOf(f.key) as string | null)"
+              :disabled="blocked || (f.nullable && valueOf(f.key) == null)"
+              @input="onColorInput(f.key, $event)"
             />
             <label v-if="f.nullable" class="rsp-bool">
               <input
-                type="checkbox" :disabled="blocked" :checked="valueOf(f.key) == null"
-                @change="commit({ [f.key]: ($event.target as HTMLInputElement).checked ? null : toRrGgBb(valueOf(f.key) as string | null) } as ReadStyleOverride)"
+                type="checkbox" :checked="valueOf(f.key) == null"
+                :disabled="blocked"
+                @change="applyValue(f.key, ($event.target as HTMLInputElement).checked ? null : toRrGgBb(valueOf(f.key) as string | null))"
               />
-              <span>跟随正文色</span>
+              <span>跟随正文</span>
             </label>
-          </template>
-        </div>
+          </div>
+        </template>
       </div>
+    </div>
+
+    <div class="rsp-note">
+      阅读样式默认存服务端；当前 tab 为「本书覆盖」时只影响当前这本书。
     </div>
   </div>
 </template>
@@ -224,8 +276,68 @@ function valueOf(k: ReadStyleKey): unknown {
   margin: 4px 0 10px; padding: 8px 10px; border-radius: 6px;
   background: var(--bg-2); font-size: 12.5px; line-height: 1.6;
 }
-.rsp-group { margin: 14px 0 6px; }
-.rsp-title { margin: 0 0 2px; font-size: 13px; color: var(--text-0); }
-.rsp-note { font-size: 11.5px; color: var(--faint); margin-bottom: 6px; }
-.rsp-bool { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.rsp-cats {
+  display: flex; gap: 6px; flex-wrap: wrap;
+  padding-bottom: 10px; border-bottom: 1px solid var(--border);
+  margin-bottom: 10px;
+}
+.rsp-cat {
+  border: 1px solid var(--border); background: var(--bg-2); color: var(--text-0);
+  border-radius: 6px; padding: 5px 12px; font-size: 12.5px; cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+.rsp-cat:hover:not(:disabled) { background: var(--bg-3); }
+.rsp-cat.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); font-weight: 700; }
+.rsp-cat:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.rsp-body { display: flex; flex-direction: column; gap: 10px; }
+.rsp-row {
+  display: flex; align-items: center; gap: 10px; justify-content: space-between;
+  min-height: 32px;
+}
+.rsp-label { font-size: 12.5px; color: var(--text-0); min-width: 72px; }
+
+.rsp-num { display: flex; align-items: center; gap: 8px; flex: 1; justify-content: flex-end; }
+.rsp-nudge {
+  width: 26px; height: 26px; border-radius: 4px; border: 1px solid var(--border);
+  background: var(--bg-2); color: var(--text-0); font-size: 15px; line-height: 1;
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+}
+.rsp-nudge:hover:not(:disabled) { background: var(--bg-3); }
+.rsp-nudge:disabled { opacity: 0.35; cursor: not-allowed; }
+.rsp-range {
+  width: 140px; accent-color: var(--brand);
+}
+.rsp-value {
+  min-width: 52px; text-align: right; font-size: 12px; color: var(--text-0); font-variant-numeric: tabular-nums;
+  font-family: var(--mono);
+}
+.rsp-value small { margin-left: 2px; color: var(--muted); font-size: 10px; }
+
+.rsp-btns { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.rsp-btn {
+  border: 1px solid var(--border); background: var(--bg-2); color: var(--text-0);
+  border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+}
+.rsp-btn:hover:not(:disabled) { background: var(--bg-3); }
+.rsp-btn.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); font-weight: 700; }
+.rsp-btn:disabled { opacity: 0.5; }
+
+.rsp-toggle {
+  border: 1px solid var(--border); background: var(--bg-2); color: var(--text-0);
+  border-radius: 6px; padding: 4px 12px; font-size: 12px; cursor: pointer;
+}
+.rsp-toggle.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); font-weight: 700; }
+
+.rsp-color { display: flex; align-items: center; gap: 8px; }
+.rsp-color input[type="color"] {
+  width: 32px; height: 32px; padding: 0; border: 1px solid var(--border); border-radius: 6px;
+  background: none; cursor: pointer;
+}
+.rsp-bool { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); }
+
+.rsp-note {
+  margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
+  font-size: 11px; color: var(--muted); line-height: 1.5;
+}
 </style>

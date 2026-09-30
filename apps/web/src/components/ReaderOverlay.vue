@@ -428,9 +428,10 @@ function onBodyScroll(): void {
   progressRaf = requestAnimationFrame(() => { progressRaf = 0; updateProgress(); });
 }
 
-/** **4-3 目录 / 书签 / 搜索侧滑浮层** */
+/** **4-3 目录 / 书签 / 标注 / 搜索侧滑浮层** */
 const sidePanel = ref(false);
-const sideTab = ref<'toc' | 'bookmarks' | 'search' | 'style'>('toc');
+const sideTab = ref<'toc' | 'bookmarks' | 'highlights' | 'search'>('toc');
+const readStyleOpen = ref(false);
 const sideTocEl = ref<HTMLElement | null>(null);
 /** 侧栏根元素（打开「搜索」tab 后把输入框聚焦用） */
 const sideEl = ref<HTMLElement | null>(null);
@@ -448,7 +449,7 @@ function scrollSideToCurrent(): void {
   const cur = el.querySelector<HTMLElement>('.is-cur');
   if (cur) cur.scrollIntoView({ block: 'center' });
 }
-function openSide(tab: 'toc' | 'bookmarks' | 'style' = 'toc'): void {
+function openSide(tab: 'toc' | 'bookmarks' | 'highlights' | 'search' = 'toc'): void {
   sideTab.value = tab;
   sidePanel.value = true;
   void nextTick(() => {
@@ -848,6 +849,18 @@ async function jumpBookmark(b: { chapterIndex: number; chapterPos: number }): Pr
   await nextTick();
   scrollToChapterPos(b.chapterPos);
 }
+/** 标注跳转：换到那一章并把位置滚进视区 */
+async function jumpHighlight(h: { chapterIndex: number; chapterPos: number; chapterPosEnd: number }): Promise<void> {
+  const ch = r.detail?.chapters?.[h.chapterIndex];
+  if (!ch) return;
+  sidePanel.value = false;
+  await r.openChapter(ch);
+  await nextTick();
+  scrollToChapterPos(h.chapterPos);
+  // 临时闪一下划线区间（与正文内点击高亮一致）
+  flashRange.value = [h.chapterPos, h.chapterPosEnd];
+  window.setTimeout(() => { flashRange.value = null; }, 2600);
+}
 function scrollToChapterPos(pos: number): void {
   const el = bodyEl.value;
   if (!el) return;
@@ -977,7 +990,8 @@ function onKey(e: KeyboardEvent) {
  *  真正的弹出时机在 `mouseup`（见 `onDocMouseUp` / `showSelMenuFromSelection`）。 */
 const onEscClose = (e: KeyboardEvent): void => {
   if (e.key !== 'Escape') return;
-  // Esc 一次只关最上面那层：字典窗 → 选中菜单 → 目录/书签 → 缓存对话框
+  // Esc 一次只关最上面那层：样式浮层 → 字典窗 → 选中菜单 → 目录/书签 → 缓存对话框
+  if (readStyleOpen.value) { readStyleOpen.value = false; return; }
   if (dict.lookupOpen) { dict.lookupOpen = false; return; }
   if (selMenuOpen.value) hideSelMenu();
   if (sidePanel.value) sidePanel.value = false;
@@ -1006,10 +1020,8 @@ onBeforeUnmount(() => {
   <div class="se-mask" v-if="r.open" :class="{ maxed: maximized }" @mousedown="onMaskMouseDown" @click="onMaskClick">
     <div class="se-panel" :class="{ maxed: maximized }">
       <div class="se-head">
-        <template v-if="r.chapter">
-          <strong class="rd-head-chapter" :title="r.displayTitle">{{ r.displayTitle }}</strong>
-        </template>
-        <template v-else>
+        <!-- 顶部左上角：正文视图时**不放章节标题**（用户 2026-09-30 Add），详情视图保留书名/作者 -->
+        <template v-if="!r.chapter">
           <strong>{{ r.detail?.title || (r.detailLoading ? '加载中…' : '详情') }}</strong>
           <span class="se-kind" v-if="r.detail?.subtitle || r.detail?.author">{{ r.detail?.subtitle || r.detail?.author }}</span>
         </template>
@@ -1060,9 +1072,13 @@ onBeforeUnmount(() => {
             <button class="btn mini" :disabled="r.chapterIdx <= 0" @click="r.chOffset(-1)">上一章</button>
             <!-- `#163` 后的调整（用户 2026-09-30）：A-/A+ 与主题档位按钮移除 ——
                  字号在「设置→阅读」、主题模式在「设置→外观」，工具栏不再重复入口 -->
-            <span class="rd-pos">{{ r.chapterIdx + 1 }} / {{ r.detail?.chapters?.length ?? 0 }}</span>
+            <!-- 顶部中央（原 rd-pos）改为书名 + 作者（用户 2026-09-30 Add） -->
+            <span class="rd-pos" :title="[r.detail?.title, r.detail?.author || r.detail?.subtitle].filter(Boolean).join(' · ')">
+              <span class="rd-pos-title">{{ r.detail?.title || '详情' }}</span>
+              <span v-if="r.detail?.author || r.detail?.subtitle" class="rd-pos-sub">{{ r.detail?.author || r.detail?.subtitle }}</span>
+            </span>
             <button class="btn mini" title="书内搜索（只搜已缓存的正文）" @click="openSearchTab()">🔍 搜索</button>
-            <button class="btn mini" title="阅读样式（本书覆盖）" @click="openSide('style')">⚙ 样式</button>
+            <button class="btn mini" title="阅读样式（本书覆盖）" @click="readStyleOpen = true">⚙ 样式</button>
             <button class="btn mini" :disabled="r.chapterIdx >= (r.detail?.chapters?.length ?? 0) - 1" @click="r.chOffset(1)" title="快捷键 →">下一章 →</button>
           </div>
           <!-- `#164`：标题是正文卡片的**兄弟**节点 ⇒ 变量要单独绑一次（用不含 background 的那组） -->
@@ -1140,6 +1156,8 @@ onBeforeUnmount(() => {
                上方工具栏固定不动（sticky），底部这条只报进度、不带按钮 —— 用户要求。
                漫画：章回名 · 图 x/y · 章节 x/y · 总进度%；书籍：章节名 · 章节 x/y · 总进度% -->
           <div class="rd-floatbar">
+            <!-- 底部进度条把**当前章节名**加回来（用户 2026-09-30 Add），漫画也保留章节名 -->
+            <span v-if="r.displayTitle" class="rd-fb-item rd-fb-title" :title="r.displayTitle">{{ r.displayTitle }}</span>
             <span v-if="isComic && comicImgCount" class="rd-fb-item">图 {{ curImg }}/{{ comicImgCount }}</span>
             <span class="rd-fb-item">章节 {{ r.chapterIdx + 1 }}/{{ totalCh }}</span>
             <span class="rd-fb-item rd-fb-pct">总进度 {{ totalPctText }}</span>
@@ -1239,13 +1257,12 @@ onBeforeUnmount(() => {
             <button class="rd-side-tab" :class="{ on: sideTab === 'bookmarks' }" @click="sideTab = 'bookmarks'">
               书签（{{ r.currentBookmarks.length }}）
             </button>
+            <button class="rd-side-tab" :class="{ on: sideTab === 'highlights' }" @click="sideTab = 'highlights'">
+              标注（{{ r.currentHighlights.length }}）
+            </button>
             <!-- `#146` 书内搜索：结果条数即时反映在 tab 上 -->
             <button class="rd-side-tab" :class="{ on: sideTab === 'search' }" @click="sideTab = 'search'">
               搜索{{ r.bookSearchHits.length ? `（${r.bookSearchHits.length}）` : '' }}
-            </button>
-            <!-- `#164` 本书样式：改的是**当前这本书**（设置页改的是全局默认） -->
-            <button class="rd-side-tab" :class="{ on: sideTab === 'style' }" @click="sideTab = 'style'">
-              样式{{ r.hasBookReadStyle ? ' •' : '' }}
             </button>
             <span style="flex: 1"></span>
             <button class="btn mini" :disabled="refreshing || r.detailLoading" title="重新拉取目录（书架里的书会同步更新本地目录信息）" @click="updateToc()">
@@ -1306,12 +1323,21 @@ onBeforeUnmount(() => {
             </div>
           </template>
 
-          <!-- 样式 tab（`#164`）：**当前这本书**的阅读样式覆盖。
-               ⚠️ 与「设置 → 阅读」共用同一个组件（`ReadStylePanel`），只换 `target`：
-               那边写全局默认，这边写 `ShelfBook.readStyle`。 -->
-          <template v-else-if="sideTab === 'style'">
-            <div class="rd-side-scroll">
-              <ReadStylePanel target="book" />
+          <!-- 标注 tab（`#146`）：本书的划线高亮 / 笔记列表 -->
+          <template v-else-if="sideTab === 'highlights'">
+            <div class="rd-bm-list">
+              <div v-for="h in r.currentHighlights" :key="h.time" class="rd-bm">
+                <div class="rd-bm-head">
+                  <span class="rd-bm-ch" :data-tip="h.chapterName">{{ h.chapterName }}</span>
+                  <span class="rd-bm-time">{{ h.note ? '笔记' : '划线' }}</span>
+                  <button class="btn mini" @click="jumpHighlight(h)">跳转</button>
+                  <button class="btn mini" @click="r.removeHighlight(h.time)">删除</button>
+                </div>
+                <div class="rd-bm-text">{{ h.bookText }}{{ h.note ? ` —— ${h.note}` : '' }}</div>
+              </div>
+              <div v-if="!r.currentHighlights.length" class="empty" style="margin-top: 12px">
+                还没有标注。阅读时选中文字即可划线或写笔记。
+              </div>
             </div>
           </template>
 
@@ -1343,6 +1369,19 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+    </div>
+
+    <!-- 阅读样式浮层（用户 2026-09-30 Add）：与目录/书签侧滑**分离**，独立弹出 -->
+    <div v-if="readStyleOpen" class="rd-dlg-mask" @click.self="readStyleOpen = false">
+      <div class="rd-dlg rd-dlg-style">
+        <div class="rd-dlg-head">
+          <strong>阅读样式</strong>
+          <span v-if="r.hasBookReadStyle" class="rd-dlg-sub">当前为本书覆盖</span>
+          <span style="flex: 1"></span>
+          <button class="btn mini" @click="readStyleOpen = false">关闭</button>
+        </div>
+        <ReadStylePanel target="book" />
+      </div>
     </div>
 
     <!-- 加入书架：选分组 / 就地新建分组（①-3） -->
@@ -1489,6 +1528,9 @@ onBeforeUnmount(() => {
 }
 .se-head strong { font-size: 15px; }
 .rd-head-chapter { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+.rd-pos { display: inline-flex; align-items: center; gap: 6px; min-width: 0; margin: 0 auto; font-family: var(--font); }
+.rd-pos-title { font-size: 13px; font-weight: 600; color: var(--text-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
+.rd-pos-sub { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 120px; }
 /* ===== 最大化（用户 2026-09-28）：浮层铺满整个界面 =====
    ★ 只拉 panel 与标题栏；**滚动容器 `.se-body` 保持原宽度并居中** ⇒ 正文、滚动条、
      底部浮动条三者的宽度**都自动与最大化前一致**（用户要求「阅读区域不扩张」）。
@@ -1751,6 +1793,7 @@ onBeforeUnmount(() => {
   font-size: 11.5px; color: var(--muted);
 }
 .rd-fb-item { flex: none; font-family: var(--mono); }
+.rd-fb-title { flex: 0 1 auto; min-width: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font); color: var(--text-0); }
 .rd-fb-pct { color: var(--text-0); font-weight: 600; }
 .rd-fb-track { flex: 1 1 auto; min-width: 40px; height: 3px; border-radius: 2px; background: var(--bg-3); overflow: hidden; }
 .rd-fb-track i { display: block; height: 100%; background: var(--brand); transition: width 0.2s; }
@@ -1803,6 +1846,11 @@ onBeforeUnmount(() => {
 .rd-bm-text { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 .rd-dlg-mask { position: absolute; inset: 0; z-index: 7; background: rgba(0, 0, 0, 0.42); display: flex; align-items: center; justify-content: center; }
 .rd-dlg { width: min(520px, 92vw); background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); padding: 16px; box-shadow: var(--shadow); }
+.rd-dlg-style { width: min(560px, 92vw); max-height: min(680px, 86vh); display: flex; flex-direction: column; padding: 0; }
+.rd-dlg-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.rd-dlg-head strong { font-size: 15px; color: var(--text-0); }
+.rd-dlg-sub { font-size: 11.5px; color: var(--muted); }
+.rd-dlg-style .rsp { padding: 12px 16px 16px; }
 .rd-dlg-tip { font-size: 12px; color: var(--muted); line-height: 1.7; margin: 0 0 12px; }
 .rd-dlg-row { display: flex; align-items: center; gap: 8px; font-size: 13px; flex-wrap: wrap; }
 .rd-dlg-num {
