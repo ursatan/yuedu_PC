@@ -428,7 +428,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
                 {{ r.book.title }}
                 <span v-if="r.tag" class="tag" :class="r.tag.cls">{{ r.tag.text }}</span>
                 <span v-if="r.noUpdate" class="tag gray" title="已设为「禁止更新」：更新按钮会跳过它">禁更</span>
-                <button v-if="!manageMode" class="rm" title="移出书架" @click.stop="reader.removeFromShelf(r.book)">×</button>
+                <!-- `#165`（用户 2026-09-30）：书名右侧的「×」直删按钮**已移除**。
+                     它 `@click` 直接调 `removeFromShelf` —— **点了就删、没有确认**；
+                     而删除功能在「⚙ 管理」模式里已有，且**有确认对话框**（`onDeleteOne` → 确认框）。
+                     两处入口重复时，该删的是这个危险的那个。移出书架仍可在管理模式里完成
+                     （卡片中间的「🗑 删除」→ 确认框），没有功能丢失。 -->
               </div>
               <div class="au">{{ r.book.lastChapter ? `读到：${r.book.lastChapter.title}` : (r.book.author ?? '未开始阅读') }}</div>
               <div v-if="r.when" class="au dim" :title="r.groups.length ? '分组：' + r.groups.join('、') : '未分组'">
@@ -557,11 +561,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   display: flex; align-items: center;
 }
 .book-card .nm .tag { flex: none; margin-left: 5px; }
-.book-card .nm .rm {
-  margin-left: auto; border: none; background: none; color: var(--muted);
-  font-size: 14px; cursor: pointer; padding: 0 2px; line-height: 1;
-}
-.book-card .nm .rm:hover { color: var(--red); }
+/* `.rm`（书名右侧直删按钮）的样式随按钮一起移除 —— `#165`。留着会让人以为入口还在。 */
 .book-card .au { font-size: 11px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .book-card .au.dim { color: var(--faint); font-size: 10.5px; }
 
