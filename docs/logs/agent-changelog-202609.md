@@ -6,6 +6,41 @@
 
 ---
 
+[2026-09-30 11:58] **`#145` Phase 3 主题系统交付（阅读主题 4 档 + 9 项排版 + 字号/主题上服务端 = `#144` 的 prefs）**｜
+**代码**：`packages/core/src/contract/user-data.ts`（`GlobalReaderPrefs` 8 → 17 项：新增 9 个排版字段，
+逐条照抄 `ReadBookConfig.kt:868-917`；**并纠正 `readBodyToLh` 的错误注释**）·
+`packages/core/src/__tests__/user-data.test.ts`（字段数拆成 8+9 两段表达 + 逐项默认值断言）·
+**新增** `apps/web/src/styles/reader-theme.ts`（4 档 → 3 套颜色的纯函数 + 单位换算 + 旧值迁移）·
+**新增** `apps/web/tests/reader-theme.test.ts`（**10/10**）·
+`apps/web/src/utils/server-sync.ts`（**单对象**同步通道 `pullObject`/`pushObject`/`readLocalObject`/`writeLocalObject`）·
+`apps/web/src/stores/reader.ts`（`readerFont`/`readerTheme` → `prefs`；`hydratePrefs()`；重传登记）·
+`apps/web/src/main.ts`（`hydratePrefs()` 进 mount 前的 `allSettled`）·
+`apps/web/src/components/ReaderOverlay.vue`（主题循环按钮 + `--rd-*` 变量下发 + 去掉 `.rd-dark`/`.rd-sepia`）·
+`apps/web/src/views/SettingsView.vue`（9 项排版控件）｜
+**新增探针** `scripts/probe-145-reader-prefs.mjs`（**21/21**，用内置**演示源 `demo`** ⇒ 全程不碰外网、确定性）｜
+**提交**：`84582b6`（契约）· `2279e69`（web+prefs）· `cfaa2b9`（探针）｜
+★★ **这次最值钱的一条是「核实现状」而不是「写代码」**：
+- 「4 档 `themeMode`」我原本以为是「4 套颜色」。**逐行读上游才发现颜色只有 3 套** ——
+  `ThemeConfig.getTheme()`（`ThemeConfig.kt:60-64`）与 `Config.curTextColor()`（`ReadBookConfig.kt:1008-1017`）
+  **是同一个三分支**（`isEInkMode` / `isNightTheme` / else）⇒「跟随系统」由系统日夜间落到亮/暗，
+  **不新增第 4 套**。若按原以为的设计写，就会凭空造出一套上游不存在的颜色。
+- 上游的「阅读样式」其实是**全局命名主题列表**（`assets/defaultData/readConfig.json` 6 条：
+  `微信读书`/`预设1~5`，各 46 键），**每本书再选一条** —— 不是「每本一套 literal 配置」。
+  本仓这一期**只做单套样式**，已在契约里记为**刻意分叉**并说明后续怎么扩。
+- ★ **`readBodyToLh` 的名字骗了我们**：契约注释写「正文行距联动」，实际是「**适配刘海**」
+  （`strings.xml` 的 `read_body_to_lh` = 「扩展到刘海」）。已改注释 + 写明「Web 无对应能力、不消费、不造开关」。
+★ **单对象同步的关键差异**（写进 `server-sync.ts`）：数组端点靠「返回空数组」判空；
+而 `GET /api/user/prefs` 实现是 `jsonOf(…, emptyGlobalReaderPrefs())` —— **永远返回一份补齐默认值的对象**
+⇒ 必须有**显式的** `isDefault` 判据。少了它，「用户从没设置过」与「恰好设成默认值」不可区分，
+「服务端为准」会把刚搬迁上去的本地值立刻抹掉（**静默丢用户设置**）。
+★ **探针两个设计点**（供后来者复用）：① 用内置演示源 ⇒ 阅读链路**完全确定性**（`#147` 那类必须打真站点的才需要联网）；
+② 「跟随系统」这一档用 `Emulation.setEmulatedMedia` 把系统偏好**真的**切到 dark / light 各验一次
+—— 否则这一档等于没测。同时 B/C 两阶段**双向**验证（UI→服务端 + 服务端→UI 整页刷新），单向都是假通过。｜
+**验收**：契约 18/18 · 主题纯函数 10/10 · web 42/42 · core 26/26 · typecheck 6 包全绿 · 端到端 **21/21**｜
+⚠️ 改了 **core 契约**（服务端 bundle 内联它）+ web ⇒ 已重打 bundle 与 dist ⇒ **用户需关旧窗口重启 `start-server.bat`（3000）**。
+★ 理由：旧 bundle 的 `emptyGlobalReaderPrefs()` 只有 8 个字段 ⇒ `GET /prefs` 回来的对象**没有字号** ⇒
+前端 `readerFont` 会是 `undefined`（看起来像前端 bug，实为产物没重打）。
+
 [2026-09-30 10:53] **`#147` 收尾（UI 可见性探针 19/19）· 防 429 落进交接文档 · 登记 `#162` · 下一批顺序落定**｜
 **代码/脚本**：新增 `scripts/probe-147-ui-toc-error.mjs`（真浏览器 CDP，**19/19 通过**）｜
 **文档**：`docs/live/agent-handover.md`（**§2.0 新**「第一步永远是先查残留」+**§4.6 新**「429：规避与
