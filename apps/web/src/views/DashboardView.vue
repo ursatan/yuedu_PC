@@ -147,12 +147,14 @@ function whenLabel(ts?: number): string {
 <style scoped>
 .hero {
   border-radius: 16px; overflow: hidden; position: relative; height: 200px;
-  background: linear-gradient(120deg, #1b2244, #0e1120 70%);
+  /* `#163`：原来写死深色渐变（#1b2244→#0e1120），换亮色主题后主页仍是一片黑。
+     改为主题派生：品牌柔色打底 + 卡片底色，任何主题下都跟主题走 */
+  background: linear-gradient(120deg, var(--brand-soft), transparent 62%), var(--bg-1);
   display: flex; align-items: center; padding: 0 34px; margin-bottom: 22px;
   border: 1px solid var(--line);
 }
-.hero::after { content: ''; position: absolute; right: -60px; top: -60px; width: 300px; height: 300px; border-radius: 50%; background: radial-gradient(circle, rgba(108, 124, 255, 0.28), transparent 65%); }
-.hero::before { content: ''; position: absolute; right: 80px; bottom: -80px; width: 220px; height: 220px; border-radius: 50%; background: radial-gradient(circle, rgba(34, 211, 238, 0.16), transparent 65%); }
+.hero::after { content: ''; position: absolute; right: -60px; top: -60px; width: 300px; height: 300px; border-radius: 50%; background: radial-gradient(circle, var(--acc-glow), transparent 65%); }
+.hero::before { content: ''; position: absolute; right: 80px; bottom: -80px; width: 220px; height: 220px; border-radius: 50%; background: radial-gradient(circle, var(--brand-soft), transparent 65%); }
 .hero .in { position: relative; z-index: 1; }
 .hero h2 { font-size: 24px; font-weight: 800; letter-spacing: 1px; }
 .hero p { color: var(--muted); margin-top: 8px; font-size: 13px; }

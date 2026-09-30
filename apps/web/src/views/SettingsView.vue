@@ -120,20 +120,14 @@ function exportCookies() {
         <div class="setting-row">
           <div class="setting-info">
             <b>界面主题</b>
-            <span>当前：{{ reader.activeUiThemeName || '（墨水屏 / 未命名）' }} —— 点击下面任意一套应用；同名另存会覆盖</span>
+            <span>选择即应用（对应上游「应用主题」：同时把颜色写进对应日夜槽并回写主题模式）；同名另存会覆盖</span>
           </div>
-          <div class="theme-chips">
-            <button
-              v-for="t in reader.prefs.uiThemes" :key="t.themeName"
-              class="theme-chip" :class="{ on: t.themeName === reader.activeUiThemeName }"
-              :title="`${t.backgroundColor} / ${t.primaryColor}`"
-              @click="reader.applyUiTheme(t.themeName)"
-            >
-              <span class="sw" :style="{ background: t.backgroundColor }"></span>
-              <span class="sw" :style="{ background: t.primaryColor }"></span>
-              <span class="sw" :style="{ background: t.accentColor }"></span>
-              <span class="nm">{{ t.themeName }}</span>
-            </button>
+          <div class="setting-input">
+            <select :value="reader.activeUiThemeName" @change="reader.applyUiTheme(($event.target as HTMLSelectElement).value)">
+              <option v-for="t in reader.prefs.uiThemes" :key="t.themeName" :value="t.themeName">
+                {{ t.themeName }}（{{ t.backgroundColor }}）
+              </option>
+            </select>
           </div>
         </div>
 
@@ -485,17 +479,6 @@ function exportCookies() {
 .setting-input input:focus, .setting-input select:focus { border-color: var(--acc-dim); }
 
 /* ---- `#163` 界面主题 ---- */
-.theme-chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 340px; }
-.theme-chip {
-  display: inline-flex; align-items: center; gap: 3px;
-  padding: 4px 8px; border-radius: 8px; cursor: pointer;
-  background: var(--bg-3); border: 1px solid var(--border);
-  color: var(--text-1); font-size: 11px; font-family: var(--font);
-}
-.theme-chip:hover { border-color: var(--acc-dim); }
-.theme-chip.on { border-color: var(--acc-dim); background: var(--brand-soft); color: var(--brand); }
-.theme-chip .sw { width: 10px; height: 10px; border-radius: 3px; border: 1px solid rgba(0, 0, 0, 0.25); }
-.theme-chip .nm { margin-left: 3px; }
 .color-row { display: flex; gap: 10px; }
 .color-item { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; color: var(--muted); }
 .color-item input[type="color"] {

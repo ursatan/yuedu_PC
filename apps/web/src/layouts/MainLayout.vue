@@ -124,13 +124,13 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
         </div>
       </div>
 
+      <!-- 激活项文字用品牌色：激活项底是 brand-soft（柔色），白字在亮底主题下看不清 -->
       <el-menu
         :default-active="route.path"
         router
         :class="['nav-menu', 'nav-' + navMode]"
         background-color="transparent"
         text-color="var(--text-1)"
-        <!-- 柔色底（brand-soft）上用品牌色而不是品牌柔色（on-brand=白）；白字在亮底主题下看不清 -->
         active-text-color="var(--brand)"
       >
         <template v-for="g in groups" :key="g.title || 'default'">

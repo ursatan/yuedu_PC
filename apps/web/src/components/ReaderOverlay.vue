@@ -261,22 +261,10 @@ const tocList = computed(() => {
  * 用户看到的是「详情空 + 目录 0」；现在详情字段留住了，**必须把原因也显示出来**，
  * 否则等于把「炸了」和「本来就没有」混成同一个静默空。
  */
-/* ---------------- 主题档位（`#145`）----------------
- * 4 档来自上游 `arrays.xml:71-76` 的 `theme_mode`；颜色 3 套来自 `Config()` 的 Kotlin 默认值。
- * 取值与换算全部在 `styles/reader-theme.ts`（纯函数、有单测），这里只做「档位 → 按钮文案/图标」。 */
-const THEME_MODES = READER_THEME_MODES;
-const themeLabel = computed(
-  () => THEME_MODES.find((m) => m.value === r.themeMode)?.label ?? '跟随系统',
-);
-const themeIcon = computed(
-  () => ({ '0': '🖥', '1': '☀', '2': '🌙', '3': '📖' })[r.themeMode] ?? '🖥',
-);
-/** 点一下切下一档（4 档循环）—— 与上游「在设置里选四选一」等价，只是省一次点开菜单 */
-function cycleTheme(): void {
-  const i = THEME_MODES.findIndex((m) => m.value === r.themeMode);
-  const next = THEME_MODES[(i + 1) % THEME_MODES.length];
-  if (next) r.setThemeMode(next.value);
-}
+/* ---------------- 主题档位（`#145`→`#163` 后调整）----------------
+ * ★ 工具栏的「A-/A+/主题档位」按钮已按用户 2026-09-30 的要求移除：
+ *   字号入口在「设置→阅读」，主题模式入口在「设置→外观」—— 阅读浮层不再重复这两个入口。
+ *   正文的取色/排版逻辑没动（`styles/reader-theme.ts`），只是不再需要这里的按钮文案与循环切换。 */
 
 const tocEmptyHint = computed(() => {
   if (tocFilter.value.trim()) return `没有匹配「${tocFilter.value}」的章节`;
@@ -1063,12 +1051,8 @@ onBeforeUnmount(() => {
         <template v-if="r.chapter">
           <div class="rd-toolbar">
             <button class="btn mini" :disabled="r.chapterIdx <= 0" @click="r.chOffset(-1)">上一章</button>
-            <button class="btn mini" @click="r.setFont(Math.max(8, r.readerFont - 1))">A-</button>
-            <button class="btn mini" @click="r.setFont(Math.min(80, r.readerFont + 1))">A+</button>
-            <!-- 主题档位（`#145`）：4 档循环，取值与顺序照抄上游 arrays.xml 的 theme_mode -->
-            <button class="btn mini" :title="`主题：${themeLabel}（点击切换，共 ${THEME_MODES.length} 档）`" @click="cycleTheme()">
-              {{ themeIcon }} {{ themeLabel }}
-            </button>
+            <!-- `#163` 后的调整（用户 2026-09-30）：A-/A+ 与主题档位按钮移除 ——
+                 字号在「设置→阅读」、主题模式在「设置→外观」，工具栏不再重复入口 -->
             <span class="rd-pos">{{ r.chapterIdx + 1 }} / {{ r.detail?.chapters?.length ?? 0 }}</span>
             <button class="btn mini" title="书内搜索（只搜已缓存的正文）" @click="openSearchTab()">🔍 搜索</button>
             <button class="btn mini" :disabled="r.chapterIdx >= (r.detail?.chapters?.length ?? 0) - 1" @click="r.chOffset(1)" title="快捷键 →">下一章 →</button>
