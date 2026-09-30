@@ -925,6 +925,52 @@ app.put<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
   }
 });
 
+/**
+ * 源**置顶 / 置底**（`#166`）。
+ *
+ * ## 为什么用 `customOrder`，不新增字段
+ * 上游 `BookSource.customOrder: Int = 0`（`BookSource.kt:46`），且**所有源查询都是
+ * `order by customOrder asc`**（`BookSourceDao.kt:27-101`，含 `book_sources_part` 视图）
+ * ⇒ 「置顶/置底」= 把它改成**同 kind 里的最小值 −1 / 最大值 +1**。
+ * 这是**上游已有的实体**，所以**不需要**往共享契约上加本仓扩展字段
+ * （加扩展字段要区分「上游有/本仓有」，能不加就不加）。
+ *
+ * ## 为什么单开一个端点，而不是让前端 PUT 整个源
+ * `PUT /api/sources/:id` 是**全量替换**（`hub.replaceSource`）—— 前端必须把整份源原样回传，
+ * 少一个字段就把源改坏。而这件事只需要动**一个数字** ⇒ 服务端自己读改写，客户端不参与。
+ *
+ * `position` 缺省 = `top`（置顶是更常用的那个）。
+ */
+app.post<{ Params: { id: string }; Body: { position?: 'top' | 'bottom' } }>(
+  '/api/sources/:id/order',
+  async (req, reply) => {
+    const s = hub.sources.get(req.params.id);
+    if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+    const position = req.body?.position === 'bottom' ? 'bottom' : 'top';
+    /**
+     * 取极值的范围 = **全部源**（不是「同 kind」）。
+     *
+     * 为什么：**源管理**页默认把 legado / maccms 混在一个列表里显示，而该列表就是按
+     * `customOrder` 排的。若只在同 kind 内取极值，对一个「本 kind 只有它一个」的源点「置底」
+     * 会算出和原来一样的量级 ⇒ **列表纹丝不动**（实测：maccms 源置底后仍在中部）。
+     *
+     * 用**全局**极值则两全：
+     *  · 混合列表里，置顶真的到最前、置底真的到最后；
+     *  · 逐 kind 看结果**完全相同** —— 因为 `全局 min − 1 < 任何 kind 的 min`，
+     *    所以它仍是本 kind 的第一个；`全局 max + 1 > 任何 kind 的 max` 同理。
+     */
+    const orders = hub
+      .listSources()
+      .map((x) => Number((x.raw as Record<string, unknown>)['customOrder'] ?? 0))
+      .filter((n) => Number.isFinite(n));
+    const raw = s.raw as Record<string, unknown>;
+    const next = position === 'top' ? Math.min(0, ...orders) - 1 : Math.max(0, ...orders) + 1;
+    raw['customOrder'] = next;
+    persistSource(req.params.id);
+    return { ok: true, id: req.params.id, position, customOrder: next };
+  },
+);
+
 // 删除源（M5 源管理）
 /** 打开交互式登录窗口（人工/安全验证）。同一源重复调用复用同一只浏览器（profile 持久），不会打断正在进行的验证 */
 app.post<{ Params: { id: string }; Body: { url?: string } }>('/api/sources/:id/login/window', async (req, reply) => {

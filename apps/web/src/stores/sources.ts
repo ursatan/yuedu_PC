@@ -6,7 +6,7 @@ import {
 } from '../source-groups';
 import {
   getEngines, getSourcesPayload, setSourceState, deleteSource, validateAll,
-  createSource, verifySource, verifyBatch, restoreRemoved,
+  createSource, verifySource, verifyBatch, restoreRemoved, setSourceOrder,
   type SourceInfo, type EngineInfo, type SrcState, type ValidateSummary,
 } from '../api';
 
@@ -170,6 +170,26 @@ export const useSourcesStore = defineStore('sources', () => {
     await loadMeta(true);
   }
 
+  /**
+   * 源**置顶 / 置底**（`#166`）。
+   *
+   * 服务端只改 `customOrder` 一个数字（上游实体，见 `api.ts` 的同名注释）⇒ 改完**重载一次元数据**
+   * 让新顺序立刻生效。⚠️ **不**用 `updateSource` 回传整份源来实现 —— 那是全量替换。
+   */
+  async function setOrder(id: string, position: 'top' | 'bottom') {
+    await setSourceOrder(id, position);
+    /**
+     * ★ 顺带把「源管理」的排序切成**手动排序值**。
+     *
+     * 为什么必须做：源管理的默认排序是 `'default'`（即服务端给的顺序，**不看 `customOrder`**）
+     * ⇒ 只改 `customOrder` 的话列表**纹丝不动**，用户看到的是「点了置顶没反应」。
+     * 用户刚表达的就是「我要调顺序」这个意图，切到按 `customOrder` 排是**顺着他**的，
+     * 而且下拉框会自己显示成「手动排序值」，能解释为什么顺序变了。
+     */
+    srcSort.value = 'customOrder';
+    await loadMeta(true);
+  }
+
   function exportSources(filter: 'all' | 'ok' | 'failed') {
     const url = `/api/sources/export?filter=${filter}&kind=legado`;
     const a = document.createElement('a');
@@ -194,5 +214,7 @@ export const useSourcesStore = defineStore('sources', () => {
     removedIds,
     loadMeta, toggle, batch, doValidate, doCreate, verifyOne, doBatchVerify, remove, exportSources, kindIcon,
     doRestoreRemoved,
+    // `#166`：源置顶 / 置底（改上游 `customOrder`）
+    setOrder,
   };
 });

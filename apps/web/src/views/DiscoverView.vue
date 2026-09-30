@@ -193,7 +193,15 @@ const filteredSources = computed(() => {
   if (srcGroup.value) list = list.filter((s) => matchSourceGroup(s, srcGroup.value));
   const q = listQuery.value.trim().toLowerCase();
   if (q) list = list.filter((s) => (s.name ?? '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q));
-  return list;
+  /**
+   * `#166`：按**上游语义**排序 —— `BookSourceDao` 的每一条查询都是 `order by customOrder asc`
+   * （`BookSourceDao.kt:27-101`）。「置顶」就是把某一个源的 `customOrder` 调小。
+   *
+   * ⚠️ 此前这里**不排序**（直接用服务端给的顺序）⇒ 置顶改了 `customOrder` 而这个列表纹丝不动，
+   * 表现为「点了置顶没反应」。`Array.prototype.sort` 在现代引擎里是**稳定**的，
+   * 所以同为 `customOrder: 0` 的源之间仍保持服务端给的相对顺序（不会打乱原有观感）。
+   */
+  return list.slice().sort((a, b) => (a.customOrder ?? 0) - (b.customOrder ?? 0));
 });
 const isRss = computed(() => kind.value === 'rss');
 
@@ -593,6 +601,12 @@ watch(
             </div>
             <div class="host">{{ hostOf(s.id) }}</div>
           </div>
+          <!-- `#166`：置顶（改上游 `customOrder`，见 filteredSources 的注释）。
+               `@click.stop` —— 否则会顺带触发整行的 `pickSource`。 -->
+          <button
+            class="pin" title="置顶这个源（只影响本机源的显示顺序）"
+            @click.stop="st.setOrder(s.id, 'top')"
+          >⇧</button>
           <span class="cnt">{{ s.kind === 'maccms' ? 'CMS' : '源' }}</span>
         </div>
         <div v-if="!filteredSources.length" class="empty">
@@ -789,6 +803,15 @@ watch(
 }
 .src-row:hover { background: var(--bg-3); }
 .src-row.on { background: var(--brand-soft); border-color: var(--brand); }
+/* `#166` 置顶按钮：默认**淡显**（`opacity: 0`），鼠标停在行上或该行被选中时才可见 ——
+   左栏只有 300px 上下，常显会挤掉源名。`.on` 也显示：选中态下用户才刚点过它。 */
+.src-row .pin {
+  flex: none; border: none; background: none; color: var(--faint);
+  cursor: pointer; font-size: 13px; line-height: 1; padding: 0 2px;
+  opacity: 0; transition: opacity .12s;
+}
+.src-row:hover .pin, .src-row.on .pin { opacity: 1; }
+.src-row .pin:hover { color: var(--brand); }
 .avatar {
   width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;
   display: flex; align-items: center; justify-content: center;

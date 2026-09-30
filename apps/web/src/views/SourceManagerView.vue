@@ -289,6 +289,10 @@ function startEdit(s: SourceInfo) {
             <td><div class="switch" :class="{ on: s.state.searchEnabled }" @click="st.toggle(s.id, 'searchEnabled', !s.state.searchEnabled)"></div></td>
             <td><div class="switch" :class="{ on: s.state.exploreEnabled }" @click="st.toggle(s.id, 'exploreEnabled', !s.state.exploreEnabled)"></div></td>
             <td style="white-space: nowrap">
+              <!-- `#166` 置顶 / 置底：改上游 `BookSource.customOrder`（`BookSource.kt:46`；
+                   列表顺序 = `order by customOrder asc`）。服务端只改这一个数字并落盘。 -->
+              <button class="btn mini" title="置顶（显示顺序最前）" @click="st.setOrder(s.id, 'top')">⇧</button>
+              <button class="btn mini" title="置底（显示顺序最后）" @click="st.setOrder(s.id, 'bottom')">⇩</button>
               <button class="btn mini" @click="startEdit(s)">编辑</button>
               <button class="btn mini" :disabled="verifyingId === s.id" @click="verifyOne(s)">验</button>
               <button class="btn mini danger" @click="remove(s)">删</button>

@@ -168,6 +168,27 @@ export async function deleteSource(id: string): Promise<void> {
   if (!r.ok) throw new Error('删除失败 ' + r.status);
 }
 
+/**
+ * 源**置顶 / 置底**（`#166`）。
+ *
+ * 服务端只改 `customOrder` 一个数字并落盘（上游 `BookSource.customOrder`，
+ * 见 `BookSource.kt:46` 与 `BookSourceDao.kt` 的 `order by customOrder asc`）。
+ * ★ **不要**改用 `updateSource()` 传整份源来实现这件事 —— 那是全量替换，客户端少回传一个字段就把源改坏。
+ */
+export async function setSourceOrder(
+  id: string,
+  position: 'top' | 'bottom',
+): Promise<{ ok: boolean; customOrder: number }> {
+  const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/order`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ position }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j;
+}
+
 export async function validateAll(): Promise<ValidateSummary> {
   const r = await fetch(`${BASE}/sources/validate-all`, { method: 'POST' });
   return r.json();
