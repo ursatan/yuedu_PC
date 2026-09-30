@@ -4,6 +4,8 @@ import { useSourcesStore } from '../stores/sources';
 import { useReaderStore } from '../stores/reader';
 // `#145`：主题 4 档（取值与文案照抄上游 arrays.xml 的 theme_mode）
 import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
+// `#146`：简繁转换三档（对齐契约 ChineseConvertType）
+import { CHINESE_CONVERT_OPTIONS } from '../utils/chinese-convert';
 
 const st = useSourcesStore();
 const reader = useReaderStore();
@@ -184,6 +186,24 @@ function exportCookies() {
               type="number" min="0" max="120" :value="reader.prefs.titleSize"
               @change="reader.patchPrefs({ titleSize: Number(($event.target as HTMLInputElement).value) })"
             />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>简繁转换</b>
+            <span>
+              对齐上游 `chineseConverterType`；只影响**显示**，不改缓存里的原文。切换即时生效（正文 + 目录）
+            </span>
+          </div>
+          <div class="setting-input">
+            <select
+              :value="String(reader.prefs.chineseConverterType)"
+              @change="reader.patchPrefs({ chineseConverterType: Number(($event.target as HTMLSelectElement).value) })"
+            >
+              <option v-for="o in CHINESE_CONVERT_OPTIONS" :key="o.value" :value="String(o.value)">
+                {{ o.label }}
+              </option>
+            </select>
           </div>
         </div>
         <div class="setting-row">

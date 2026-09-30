@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { runAction, aggregateSearch } from '../api';
 // 离线缓存（IndexedDB）：章节正文的读写 + 详情/目录本地化，见 utils/chapter-cache.ts 的语义说明
 import {
@@ -38,6 +38,11 @@ import {
   type SyncObjectPlan, type SyncPlan, type SyncSource,
 } from '../utils/server-sync';
 import { emptyGlobalReaderPrefs, type GlobalReaderPrefs } from '@yuedu/core/contract';
+import {
+  convertChinese,
+  convertChineseBatch,
+  isChineseConvertOn,
+} from '../utils/chinese-convert';
 import {
   READER_COLORS,
   normalizeThemeMode,
@@ -343,6 +348,77 @@ export const useReaderStore = defineStore('reader', () => {
     color: readerColors.value.text,
     background: readerColors.value.bg,
   }));
+
+  /* ---------------- 简繁转换（`#146`）----------------
+   * 上游只在**两处**转换：正文（`ContentProcessor.kt:153-163`）与章节显示名
+   * （`BookChapter.getDisplayTitle()`，`BookChapter.kt:131-136`）⇒ 我们照做，**不改内存里的原文**。
+   *
+   * ⚠️ 为什么另存一份「转换后」而不是就地改 `chapter`：
+   *  ① 换设置/关设置时能**立刻回到原文**（就地改就得重新拉一次章节）；
+   *  ② 离线缓存（IndexedDB）存的是**原文** —— 转换只影响显示，不污染缓存。
+   * ⚠️ 转换是**异步**的（词典按需 `import()`，见 `utils/chinese-convert.ts`），
+   *   所以写完前要**复核「这期间没换章、设置也没改」**，否则会把旧结果盖到新章上。
+   */
+
+  /** 转换后的当前章（`null` = 没开转换 / 还没转完） */
+  const convertedChapter = ref<{ title: string; paragraphs: string[] } | null>(null);
+  /** 转换后的目录标题（按 `detail.chapters` 的下标对齐；`null` = 没开转换 / 还没转完） */
+  const convertedTocTitles = ref<string[] | null>(null);
+
+  /** 要显示的章节标题（转换优先，回落原文） */
+  const displayTitle = computed(() => convertedChapter.value?.title ?? chapter.value?.title ?? '');
+  /** 要显示的正文段落（转换优先，回落原文） */
+  const displayParagraphs = computed(
+    () => convertedChapter.value?.paragraphs ?? chapter.value?.paragraphs ?? [],
+  );
+  /** 目录第 `i` 项要显示的标题 */
+  function tocTitleAt(i: number): string {
+    return convertedTocTitles.value?.[i] ?? detail.value?.chapters?.[i]?.title ?? '';
+  }
+
+  async function applyChineseConvert(): Promise<void> {
+    const type = prefs.value.chineseConverterType;
+    const ch = chapter.value;
+    if (!isChineseConvertOn(type) || !ch) {
+      convertedChapter.value = null;
+      return;
+    }
+    const [title, paragraphs] = await Promise.all([
+      convertChinese(ch.title ?? '', type),
+      convertChineseBatch(ch.paragraphs ?? [], type),
+    ]);
+    // 复核：这段时间里没换章、也没关掉转换
+    if (chapter.value !== ch || !isChineseConvertOn(prefs.value.chineseConverterType)) return;
+    convertedChapter.value = { title, paragraphs };
+  }
+
+  async function applyChineseConvertToc(): Promise<void> {
+    const type = prefs.value.chineseConverterType;
+    const d = detail.value;
+    const chs = d?.chapters;
+    if (!isChineseConvertOn(type) || !chs?.length) {
+      convertedTocTitles.value = null;
+      return;
+    }
+    const titles = await convertChineseBatch(
+      chs.map((c) => c.title ?? ''),
+      type,
+    );
+    if (detail.value !== d || !isChineseConvertOn(prefs.value.chineseConverterType)) return;
+    convertedTocTitles.value = titles;
+  }
+
+  /**
+   * 三个触发点，用 watcher 统一挂（`chapter`/`detail` 各有 3+ 处赋值点，
+   * 逐个加调用很容易漏 —— 漏一处就表现为「这一条路径下转换不生效」）。
+   * 设置改动后也要重算：用户切一下就得看到效果。
+   */
+  watch(prefs, () => {
+    void applyChineseConvert();
+    void applyChineseConvertToc();
+  }, { deep: true });
+  watch(chapter, () => void applyChineseConvert());
+  watch(detail, () => void applyChineseConvertToc());
 
   const it0 = ref<Record<string, unknown> | null>(null);
 
@@ -1543,6 +1619,8 @@ export const useReaderStore = defineStore('reader', () => {
     open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx,
     // 阅读偏好（`#145`：字号 / 主题 / 排版 —— 本地缓存 + 服务端）
     prefs, readerFont, themeMode, readerColors, readerColorSetName, readerStyleVars, prefersDark,
+    // 简繁转换（`#146`）：显示层转换，不动 `chapter`/缓存里的原文
+    displayTitle, displayParagraphs, tocTitleAt, convertedChapter, convertedTocTitles,
     it0, switching, switchResults, switchOpen, shelf,
     watchHistory, watchSorted, recordWatch, removeWatch, clearHistory, recordProgress, bookShelf, videoShelf,
     saveShelf, currentKey, hasInShelf, inCurrentShelf, toggleShelf, removeFromShelf, addToShelf,

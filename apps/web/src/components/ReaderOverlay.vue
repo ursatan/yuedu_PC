@@ -239,7 +239,9 @@ const tocList = computed(() => {
   const chs = r.detail?.chapters ?? [];
   const kw = tocFilter.value.trim().toLowerCase();
   const idx = chs.map((ch, i) => ({ ch, i }));
-  const filtered = kw ? idx.filter(({ ch }) => String(ch.title ?? '').toLowerCase().includes(kw)) : idx;
+  // 筛选按**显示层**的标题（`#146`：开了简繁转换时，屏幕上看到的是转换后的字，
+  // 用原文去筛会出现「明明看得见却筛不到」）
+  const filtered = kw ? idx.filter(({ i }) => r.tocTitleAt(i).toLowerCase().includes(kw)) : idx;
   return tocDesc.value ? filtered.slice().reverse() : filtered;
 });
 
@@ -830,7 +832,7 @@ onBeforeUnmount(() => {
             <span class="rd-pos">{{ r.chapterIdx + 1 }} / {{ r.detail?.chapters?.length ?? 0 }}</span>
             <button class="btn mini" :disabled="r.chapterIdx >= (r.detail?.chapters?.length ?? 0) - 1" @click="r.chOffset(1)" title="快捷键 →">下一章 →</button>
           </div>
-          <h3 class="rd-chapter">{{ r.chapter.title }}</h3>
+          <h3 class="rd-chapter">{{ r.displayTitle }}</h3>
           <div v-if="isMedia" class="rd-media">
             <!-- 音频源不走这里：`openChapter` 已被改道给全局浮窗播放器（见 script 里的 watch）。
                  这一段是防御性提示 —— 万一有时序让浮层先进了正文，用户也能一键转交。 -->
@@ -858,7 +860,7 @@ onBeforeUnmount(() => {
               <summary>{{ r.detail?.kind === 'video' ? '弹幕' : '歌词 / 附加内容' }}</summary>
               <pre class="rd-sub-body">{{ r.chapter.subContent }}</pre>
             </details>
-            <p class="rd-chapter" style="margin-top: 10px">{{ r.chapter.title }}</p>
+            <p class="rd-chapter" style="margin-top: 10px">{{ r.displayTitle }}</p>
           </div>
           <div v-else-if="isComic" class="rd-content rd-comic" :class="{ single: comicStyle === 'SINGLE' }">
             <template v-if="showImages">
@@ -889,7 +891,7 @@ onBeforeUnmount(() => {
           </div>
           <!-- 正文（`#145`）：颜色与排版全部来自 prefs ⇒ 只绑 vars，不在 CSS 里写死主题色 -->
           <div v-else class="rd-content" :class="'rd-theme-' + r.readerColorSetName" :style="r.readerStyleVars">
-            <p v-for="(p, i) in r.chapter.paragraphs" :key="i">{{ p }}</p>
+            <p v-for="(p, i) in r.displayParagraphs" :key="i">{{ p }}</p>
             <!-- 副内容（ContentRule.subContent）：歌词 / 弹幕 / 附加段落 -->
             <details v-if="r.chapter.subContent" class="rd-sub">
               <summary>附加内容</summary>
@@ -901,7 +903,7 @@ onBeforeUnmount(() => {
                上方工具栏固定不动（sticky），底部这条只报进度、不带按钮 —— 用户要求。
                漫画：章回名 · 图 x/y · 章节 x/y · 总进度%；书籍：章节名 · 章节 x/y · 总进度% -->
           <div class="rd-floatbar">
-            <span class="rd-fb-title" :title="r.chapter.title">{{ r.chapter.title }}</span>
+            <span class="rd-fb-title" :title="r.displayTitle">{{ r.displayTitle }}</span>
             <span v-if="isComic && comicImgCount" class="rd-fb-item">图 {{ curImg }}/{{ comicImgCount }}</span>
             <span class="rd-fb-item">章节 {{ r.chapterIdx + 1 }}/{{ totalCh }}</span>
             <span class="rd-fb-item rd-fb-pct">总进度 {{ totalPctText }}</span>
@@ -958,15 +960,15 @@ onBeforeUnmount(() => {
           <div class="rd-toc">
             <template v-for="({ ch, i }) in tocList" :key="i">
               <!-- 卷标题行（TocRule.isVolume）：分节标题，无正文页 -->
-              <div v-if="ch.isVolume" class="rd-ch rd-vol" :data-tip="ch.title">{{ ch.title }}</div>
+              <div v-if="ch.isVolume" class="rd-ch rd-vol" :data-tip="r.tocTitleAt(i)">{{ r.tocTitleAt(i) }}</div>
               <!-- ② 长章节名会被省略号截断 ⇒ `data-tip` 悬停显示全名（全局 HoverTip，
                    只在真被截断时才弹；见 components/HoverTip.vue） -->
               <button
                 v-else class="rd-ch"
                 :class="{ 'is-cur': isAudio ? (playingThis && audio.index === readableIdxOf(r.detail.chapters ?? [], i)) : r.chapterIdx === i }"
-                :disabled="!isAudio && r.contentLoading" :data-tip="ch.title" @click="onTocClick(ch, i)"
+                :disabled="!isAudio && r.contentLoading" :data-tip="r.tocTitleAt(i)" @click="onTocClick(ch, i)"
               >
-                <span class="t">{{ ch.title }}</span>
+                <span class="t">{{ r.tocTitleAt(i) }}</span>
                 <span v-if="ch.tag" class="tag">{{ ch.tag }}</span>
                 <span v-if="ch.isVip" class="badge vip">VIP</span>
                 <span v-if="ch.isPay" class="badge pay">付费</span>
@@ -1022,14 +1024,14 @@ onBeforeUnmount(() => {
             </div>
             <div class="rd-toc rd-toc-side" ref="sideTocEl">
               <template v-for="({ ch, i }) in tocList" :key="'s' + i">
-                <div v-if="ch.isVolume" class="rd-ch rd-vol" :data-tip="ch.title">{{ ch.title }}</div>
+                <div v-if="ch.isVolume" class="rd-ch rd-vol" :data-tip="r.tocTitleAt(i)">{{ r.tocTitleAt(i) }}</div>
                 <button
                   v-else class="rd-ch"
                   :class="{ 'is-cur': isAudio ? (playingThis && audio.index === readableIdxOf(r.detail?.chapters ?? [], i)) : r.chapterIdx === i }"
-                  :data-tip="ch.title"
+                  :data-tip="r.tocTitleAt(i)"
                   @click="onTocClick(ch, i); sidePanel = false"
                 >
-                  <span class="t">{{ ch.title }}</span>
+                  <span class="t">{{ r.tocTitleAt(i) }}</span>
                   <span v-if="ch.tag" class="tag">{{ ch.tag }}</span>
                   <span v-if="ch.isVip" class="badge vip">VIP</span>
                   <span v-if="ch.isPay" class="badge pay">付费</span>
