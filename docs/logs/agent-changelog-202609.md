@@ -6,6 +6,82 @@
 
 ---
 
+[2026-09-30 13:22] **用户纠错「主题」概念模型（⇒ 新立 `#163`/`#164`，`#145` 改判部分交付）· `#146` 高亮/笔记交付**｜
+**背景（用户原话）**：「跟随系统/亮色/暗色/E-link(墨水屏)是**主题模式**；**主题**才是设置界面的：
+可以设置封面、壁纸、色调等，是用于**界面**的。每本书的**阅读界面**是可以设置字号、字距、字体、
+行距、缩进、简繁、边距、翻页动画、文字颜色和背景等。（legado 的主题有些是针对 Android 设备的，
+不照抄，提取适用我们 Web/PC 的，有必要可增加我们自己的设置字段和功能）」
+
+★ **我把三件事混成了一件** —— `#145` 做的其实是「主题**模式**」+「阅读样式」，却整块叫成了「主题」，
+而**真正的「主题」（界面：封面/壁纸/色调）一行都没做**。逐行核实后的**正确三层**（都有出处）：
+| 层 | 上游 | 内容 |
+|---|---|---|
+| **主题模式** | `AppConfig.themeMode`（`AppConfig.kt:52`）+ `arrays.xml:71` | 0 跟随系统 / 1 亮色 / 2 暗色 / 3 墨水屏 —— `#145` 这块**做对了** |
+| **主题**（界面） | `ThemeConfig.Config`（`ThemeConfig.kt:~460`，**9 字段**）+ `assets/defaultData/themeConfig.json`（默认 **4 套**：默认/典雅蓝/黑白/A屏黑）+ `res/xml/pref_config_theme.xml` | `themeName`/`isNightTheme`/`primaryColor`/`accentColor`/`backgroundColor`/`bottomBackground`/`transparentNavBar`/`backgroundImgPath`/`backgroundImgBlur` —— **`#145` 完全漏了** |
+| **封面**（属主题设置内） | `CoverConfigFragment.kt` + `pref_config_cover.xml` | 默认封面（日/夜两张）/ 显示书名 / 显示作者 / **横排** `coverHorizontal` / 保留标点 `coverKeepPunctuation` / 仅 WiFi 加载封面 —— **没做** |
+| **阅读样式**（阅读界面） | `ReadBookConfig.Config`（`ReadBookConfig.kt:868`，**脚本实数 80 字段**） | 字号/字距/字体/行距/缩进/**边距/翻页动画/文字颜色/背景**/标题/页眉页脚/下划线 —— `#145` 只提取了 **9 项** |
+
+★★ **一个必须写下来的事实（决定重构方案）**：上游的「阅读样式」是**全局的** ——
+`configList`（默认 6 套：微信读书/预设1~5）+ `styleSelect` 是**全局偏好**；
+`ReadBookConfig.kt:434` `val config get() = if (shareLayout) shareConfig else durConfig`，
+**两条都是全局的**；而 `Book.ReadConfig`（`Book.kt:492`，**19 字段**）里**没有**字号/字距/行距。
+⇒ 「每本书独立排版」在上游**没有对应实体**，要做就是**我们自己的扩展字段**
+（用户已授权「有必要可增加」）。
+★ 另纠正我自己一个可能被沿用的说法：`assets/defaultData/readConfig.json` 只有 **46 键**，是**旧快照**，
+**不能当字段表**（真表是主构造器的 80 个）。
+★ 「不照抄」清单（Android 专属，照抄就是「给了个不起作用的设置」）：`launcherIcon` · `welcomeStyle` ·
+`transparentStatusBar`/`immNavigationBar` · `barElevation` · `fontScale` · `bottomBarSkin` ·
+`wallpaperColorFollow`（壁纸取色）。
+★ 翻页动画 `PageAnim`（`PageAnim.kt`）：**0 覆盖 / 1 滑动 / 2 仿真 / 3 滚动 / 4 无动画**（E-Ink 另有 `pageAnimEInk` 默认 4）。
+
+**用户拍板三条**：① 阅读样式 = **全局默认 + 每本书可覆盖**；② 主题要**全面搭**（⇒ 归属 **Phase 3**，
+就是 `#145` 那条线，`#145` 只做了一半）；③ 顺序 = **先推 `#146` 新功能，① 随后**。
+
+**本轮落定（文档）**：`backlog.md` 新立 **`#163`**（主题（界面）+ 封面 + 多套命名主题）与
+**`#164`**（阅读样式全面化 + 全局默认/每本覆盖）· `#145` 改判 **🟡 部分交付** ·
+`#146` 的「更多阅读设置」**移出**到 `#164` · §8 顺序改为
+**`#146` 剩余（全文搜索）→ `#163` → `#164` → `#144` → `#148` → `#150`** ·
+`#144` 标注 `highlights` 已完成。
+
+**代码**：`apps/web/src/utils/chapter-text.ts`（新增，正文偏移坐标系**只此一份**）·
+`apps/web/tests/chapter-text.test.ts`（**9/9**）· `apps/web/src/stores/reader.ts`
+（`HIGHLIGHTS_PLAN` + `hydrateHighlights` + 增删改）· `apps/web/src/main.ts`（mount 前 hydrate）·
+`apps/web/src/components/ReaderOverlay.vue`（选区菜单加「划线/笔记」、分段渲染、点删）·
+`scripts/probe-146-highlight.mjs`（**43/43**）。
+
+★★ **三个实测踩到并修掉的真 bug（都值得记）**：
+1. **区间与文字必须同源**：菜单/落库的文字是 `selection.toString().trim()`，而选区端点常多吃一个空格
+   ⇒ `reanchor()` 判定「这个位置上不是我要的文字」，转而**全文**找那句 ⇒ **高亮被挪到另一处**
+   （实测：`第1章` 被挪走）。修法：新增 `trimRange()`（**先裁区间、再由区间切文字**），
+   并把 `reanchor()` 从「全章 `indexOf`」改成**只在 ±256 字窗口内取最近一次出现** ——
+   ★ 讽刺的是，我原本在注释里批评老代码用 `indexOf` 首个命中，自己却在新代码里犯了同一个错。
+2. **点菜单按钮会清空 DOM 选区** ⇒ `selectionchange` 的兜底把整个面板收掉
+   ⇒ 表现是「点『笔记』，输入框闪一下没了」。划线不受影响（它用**已存下的** `selRange`，不再读 DOM 选区），
+   修法是笔记输入展开时**不收面板**（在别处按下鼠标仍会正常收掉）。
+3. **静默**：选区映射不上时只返回 `null`，控制台一片安静 ⇒ 用户「点了没反应」无从排查。
+   按铁律 3 补 `domRangeToBodyEx()`（**带失败原因**）+ `console.warn` 单行留痕。
+   ★ 这条留痕**当场就起了作用**：探针抓到 `why=… paragraphs=12 raw=null contentParas=12`，直接定位。
+
+★ **探针自身也踩了两个坑**（已写进代码注释）：① 不能假设 `p.firstChild` 是文本节点（该段有高亮时
+内部就是 `<span>`）⇒ 必须 `TreeWalker` 汇总段内文本节点；② 局部 `const ws = []` 与模块级 CDP `ws`
+重名，**局部 `const` 的 TDZ 从函数开头就生效** ⇒ 报 "Cannot access 'ws' before initialization"，
+而报错行指向无关的 `ws = new WebSocket(...)`。
+
+★ **两处防空转断言**（本项目验收纪律）：① 「重载后仍在」必须**先清 localStorage** 再重载 ——
+只断言「还在」是假通过（本地缓存本来就有一份）；② 「有效选区 ⇒ 按钮可用」必须配「空选区 ⇒ 菜单不弹」，
+否则「菜单恒显示」也能通过。
+★ 产出物：探针 **43/43** · 单测 9/9 · web 全量 **58/58** · typecheck 6 包全绿。
+★ 只改前端（+探针/文档）⇒ **刷新页面即可，不用重启 3000**。
+★ 顺带修正：`scrollToChapterPos()` 改用同一坐标系（旧算法与渲染结构对不上，会跳偏一到两段）；
+书签的 `chapterPos` 也从 `indexOf` 首个命中改成**段落寻址**的准确值。
+
+**文档**：`backlog.md`（§1 进度 + §2 `#145` 改判/新立 `#163` `#164`/`#146` 进度 + §8 顺序 + §9 两行归档 +
+本文件）· `project-status.md`（摘要 + 已完成两行）· 本文件。
+★ 记两件既有文档瑕疵（本轮**未动**，避免顺手改大片）：§9 表格里 `|---|---|---|` 出现在**表体中间**
+（表头后缺分隔行）；§1 进度表里 `#156` **重复出现两次**。
+
+---
+
 [2026-09-30 11:58] **`#145` Phase 3 主题系统交付（阅读主题 4 档 + 9 项排版 + 字号/主题上服务端 = `#144` 的 prefs）**｜
 **代码**：`packages/core/src/contract/user-data.ts`（`GlobalReaderPrefs` 8 → 17 项：新增 9 个排版字段，
 逐条照抄 `ReadBookConfig.kt:868-917`；**并纠正 `readBodyToLh` 的错误注释**）·
