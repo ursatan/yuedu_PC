@@ -9,8 +9,9 @@
 
 ```
 读 F:\yuedu_PC\docs\live\agent-handover.md，按「§2 新账号启动清单」逐步做：
-先跑 §2.2 的环境检查命令，再读 docs/README.md 与 docs/live/handover-manual.md，
-然后按 docs/live/project-status.md 的「待办任务列表」继续开发。
+★ 先做 §2.0 —— git status / git stash list / tmp 最新文件，查上一个账号有没有留下未提交的半成品；
+再跑 §2.2 的环境检查命令，然后读 docs/README.md 与 docs/live/handover-manual.md，
+最后按 docs/live/backlog.md §8 的顺序继续开发（编号唯一源就是它）。
 上一个账号的最后状态见 docs/logs/agent-changelog-202609.md。
 ```
 
@@ -19,6 +20,39 @@
 ---
 
 ## 2. 新账号启动清单（每步都有可验证的产出）
+
+### 2.0 ★★ 第一步永远是「先查残留」，不是「先开工」
+
+上一个账号可能是**被 429 用量限制打断**的（2026-09-29 真实发生过：`#161` 代码写完、bundle 也重打了，
+却在「端到端复核 + 提交」之前断了 ⇒ 工作区里躺着**未提交、未验证**的半成品）。
+**照着「上一次提交」继续干活，会把这份半成品当成已完成，或者直接覆盖掉。**
+
+```bash
+export PATH="/usr/bin:/bin:$PATH"; cd /f/yuedu_PC
+git log --oneline -5      # ① 上次提交到哪
+git status --short        # ② ★ 有没有未提交的残留改动（排除 ?? tmp/ 与 ?? .workbuddy/）
+git stash list            # ③ ★ 有没有被 stash 的半成品
+git diff --stat           # ④ 残留动了哪些文件
+```
+
+**判定与处置（照表走）**：
+
+| 看到什么 | 说明 | 怎么做 |
+|---|---|---|
+| 无未提交改动 | 上一个账号收尾干净 | 直接按 `backlog.md` §8 的顺序开工 |
+| 有改动、且**该任务的回归锁/探针能过** | 属「**做完没来得及提交**」（2026-09-30 `#161` 就是这种） | **先补齐验证 → 提交 → 归档三步**，再开新任务 |
+| 有改动、但**测试/探针过不了**、或改动半个文件 | 属「**改到一半**」 | 先 `git diff > tmp/resume-<日期>.patch` 存档，再决定继续改还是 `git checkout -- <路径>` 回退 |
+| `git stash list` 非空 | 上个账号临时收起的改动 | `git stash show -p` 看清内容再 `git stash pop`（**别直接 drop**） |
+
+**还要查「产物新鲜度」**（代码改完了 ≠ 用户跑的是新行为）：
+
+```bash
+# 服务端 bundle 与前端 dist 的 mtime 是否**新于**对应源码
+ls -l apps/desktop/server-bundle.mjs apps/web/dist/index.html
+ls -l packages/engine-legado/src/engine.ts apps/web/src/components/ReaderOverlay.vue
+# ★ 最硬的判据：拿本次改动新加的字符串去 grep 产物（0 ⇒ 产物是旧的）
+grep -c "tocError" apps/desktop/server-bundle.mjs        # 例：#161 的标记
+```
 
 ### 2.1 先确认「东西都在」
 
@@ -161,6 +195,49 @@ F:\yuedu_PC
 - **后台进程会在工具调用结束时被回收** ⇒ 启动 + 探活/探针要放在**同一次调用**里。
 - **探针在 `tmp/`（不入库）**；跨机器先打包 `tmp/probe-*`。
 
+### 4.6 ★ 模型用量 429：规避 + 被打断后如何快速恢复
+
+**429 长什么样**（原样出现过一次，2026-09-29）：
+```
+429 您的使用量已超出频率限制，将在 2026-09-30 18:34:43 UTC+8 重置，您也可以切换其他模型继续使用。
+```
+**它不是代码/环境问题，是模型侧的用量配额**；重置时间写在提示里，且**可以换模型继续**。
+真正的风险不是「不能用」，而是——**它会在任意时刻把一个「改到一半/没提交」的工作区留给你**。
+
+#### 规避（按性价比排序，前两条最重要）
+
+1. ★★ **小步提交，把「未提交」窗口压到最小。** 本仓**无远端**，`git commit` 零成本 ⇒
+   **一个可独立验收的单元做完就提交**（改代码 → 跑回归锁/探针 → `git add <显式路径>` → commit）。
+   2026-09-29 那次损失 = 一个完整实现（代码 + bundle）卡在提交前被吞。
+2. ★★ **文档锚点即时更新，别攒着。** 交付后立刻写 `logs/agent-changelog-YYYYMM.md` 一条 +
+   `backlog.md` 的状态。**文档是唯一跨账号的锚点**；攒着写＝中断后没人知道进度。
+3. **少读、精读**：定位用 `grep -n` / `sed -n 'a,bp'` 取片段，**不要整文件读**；
+   长输出（构建日志、批量探针）**重定向到 `tmp/*.log`**，再 `grep` 取需要的几行 —— 别把整份日志灌进上下文。
+4. **长任务后台 + 落盘**：`run_in_background: true`，证据一律写 `tmp/`。这样即使本轮被打断，
+   产物还在（2026-09-30 的 A/B 证据 `tmp/r161/ab-*.log` 就是这么留下的）。
+5. **换模型**：429 提示里明说了可以换模型继续 —— 换模型能立刻接着干（上下文里已有本次进展）。
+   换账号则走 §2 清单（**注意 §2.0 先查残留**）。
+
+#### 已经被 429 打断了，怎么 5 分钟恢复
+
+```bash
+export PATH="/usr/bin:/bin:$PATH"; cd /f/yuedu_PC
+git log --oneline -5                      # ① 上次提交
+git status --short                        # ② 未提交残留（见 §2.0 的处置表）
+git stash list                            # ③ 有没有被收起的改动
+ls -lt tmp/ | head -15                    # ④ ★ 中断点：tmp/ 里 mtime 最新的文件＝被打断的那一步
+grep -n "^\[2026-" docs/logs/agent-changelog-202609.md | head -5   # ⑤ 文档锚点到哪一条
+```
+
+判「做到哪一步」的两个硬信号：
+- **`git status` 里有源码改动** ⇒ 上一个账号正在改它；对照 `git diff` 与 `backlog.md` 里对应编号的
+  「做法」，能看出是「差提交」还是「差一半」。
+- **`tmp/` 最新文件的时间戳** ⇒ 与 `git log -1 --format=%ci`（上次提交时间）比对，
+  两者之间的时间窗就是**未落盘的那一段工作**（2026-09-29：提交 22:13 → 代码 23:29 → bundle 23:35 → 断）。
+
+> 处置原则与 §2.0 一致：**先补齐验证再提交，不要覆盖别人的半成品**。
+> 若改到一半，`git diff > tmp/resume-<日期>.patch` **先存档**再动。
+
 ---
 
 ## 5. 当前状态与下一步（**待办与编号见 [`backlog.md`](backlog.md)**）
@@ -202,6 +279,8 @@ F:\yuedu_PC
 
 ## 6. 交接自检（新账号做完这几条才算接手成功）
 
+- [ ] ★ **做过 §2.0「查残留」**：`git status --short` / `git stash list` / `ls -lt tmp/ | head` 都跑过，
+      能说出「上一个账号有没有留下未提交 / 未验证的半成品」（**这一条比下面任何一条都重要**）
 - [ ] `git log --oneline -3` 能看到历史；`node -v` ≥ 22
 - [ ] 健康检查返回 `HTTP 200`（否则请用户起 `start-server.bat`）
 - [ ] `pnpm -r typecheck` 无输出
@@ -216,6 +295,9 @@ F:\yuedu_PC
 
 ## 7. 本账号日后接手回来（往返交接）
 
+0. ★ **先查残留**（§2.0）：`git status --short` · `git stash list` · `ls -lt tmp/ | head -15` ·
+   `grep -n "^\[2026-" docs/logs/agent-changelog-202609.md | head -5`
+   —— 先判「新账号是收尾干净，还是被 429 打断在提交前」。**有半成品就先补齐验证再提交，别覆盖。**
 1. `cd /f/yuedu_PC && git log --oneline -20` —— 看新账号做了什么。
 2. 读 `docs/logs/agent-changelog-YYYYMM.md`（**只追加**，倒序）—— 每次改动都有条目。
 3. 读 `docs/live/backlog.md`（**编号唯一源**：`#141`+ 的完成/新增都能对上）+

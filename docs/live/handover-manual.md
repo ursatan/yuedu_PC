@@ -212,12 +212,41 @@ node tmp/diff-stages.mjs A.json B.json                                # 阶段�
   errReset / errTimeout / errOther）/ `blocks`（事件循环阻塞点）。
 - 幂等 GET 在**连接阶段瞬时失败**会自动重试一次（`YUEDU_NET_RETRY`，**不重试** POST / `ENOTFOUND` / 证书错）。
 
+### 5.4 模型用量 429（**会把你打断在任意时刻**）
+
+原样出现过一次（2026-09-29）：
+```
+429 您的使用量已超出频率限制，将在 2026-09-30 18:34:43 UTC+8 重置，您也可以切换其他模型继续使用。
+```
+**这是模型侧配额，不是代码/环境问题**；提示里有**重置时间**，并且**可以换模型继续**。
+真正的风险不是「用不了」，而是**它会在任意时刻留下一个「改到一半 / 没提交」的工作区**。
+
+- ★★ **规避的核心只有一条：小步提交。** 本仓无远端，`git commit` 零成本 ⇒
+  「改代码 → 跑回归锁/探针 → `git add <显式路径>` → commit」**做完一个单元就落盘**。
+  2026-09-29 的损失（`#161` 代码 + bundle 都做完了、卡在提交前）就是没落盘造成的。
+- ★★ **文档锚点即时更新**：changelog 一条 + backlog 状态，**别攒着**。
+- **少读、精读**：`grep -n` / `sed -n 'a,bp'` 取片段；长输出重定向到 `tmp/*.log` 再 grep。
+- **长任务后台 + 证据落 `tmp/`**（`run_in_background: true`），被打断也能拿回产物。
+
+**被打断后的 5 分钟恢复**（详版见 `agent-handover.md` §2.0 与 §4.6）：
+
+```bash
+export PATH="/usr/bin:/bin:$PATH"; cd /f/yuedu_PC
+git log --oneline -5; git status --short; git stash list   # 残留
+ls -lt tmp/ | head -15                                     # 中断点（mtime 最新＝被打断那一步）
+ls -l apps/desktop/server-bundle.mjs apps/web/dist/index.html   # 产物新鲜度
+grep -c "<本次改动新加的字符串>" apps/desktop/server-bundle.mjs   # 0 ⇒ 产物还是旧的
+```
+⇒ 见 §2.0 的**处置表**：有残留且测试能过＝「差提交」⇒ **先补齐验证再提交**，别覆盖。
+
 ---
 
 ## 6. 标准开工动作（SOP）
 
 **修「一批源报错」的 7 步**（照做，别跳步）：
 
+0. ★ **先查残留**（§5.4 / `agent-handover.md` §2.0）：`git status --short` · `git stash list` ·
+   `ls -lt tmp/ | head` —— 上一个账号可能被 429 打断在提交前。**有半成品先补齐验证再提交，别覆盖。**
 1. **复现**：`node tmp/diag-sources.mjs <源...>`，把主观描述变成「数量 + 错误原文」。
 2. **归类**：同一错误形态出现在 **≥2 个源** = 引擎类别缺陷（修引擎，不修源）；未命中历史类别 ⇒ 先取证。
 3. **读上游**：把 Legado 对应实现读出来，语义/字段逐条写进注释来源，**不猜**。
