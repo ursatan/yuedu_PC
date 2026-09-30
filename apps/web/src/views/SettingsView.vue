@@ -3,8 +3,6 @@ import { useSourcesStore } from '../stores/sources';
 import { useReaderStore } from '../stores/reader';
 // `#145`：主题 4 档（取值与文案照抄上游 arrays.xml 的 theme_mode）
 import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
-// `#146`：简繁转换三档（对齐契约 ChineseConvertType）
-import { CHINESE_CONVERT_OPTIONS } from '../utils/chinese-convert';
 // `#163`：界面主题（内置壁纸预设 + 给 <input type=color> 的 6 位归一）
 import { WALLPAPER_PRESETS, toRrGgBb } from '../styles/ui-theme';
 // `#144`：用户全局净化（替换）规则面板
@@ -243,25 +241,7 @@ function exportCookies() {
       <template v-else-if="section === 'reading'">
         <h3>阅读</h3>
         <div class="sh-sub">
-          阅读器行为设置。阅读样式（字号 / 排版 / 颜色 / 边距 / 标题 / 下划线）的入口已移到阅读界面工具栏的「样式」按钮。
-        </div>
-        <div class="setting-row">
-          <div class="setting-info">
-            <b>简繁转换</b>
-            <span>
-              对齐上游 `chineseConverterType`；只影响**显示**，不改缓存里的原文。切换即时生效（正文 + 目录）
-            </span>
-          </div>
-          <div class="setting-input">
-            <select
-              :value="String(reader.prefs.chineseConverterType)"
-              @change="reader.patchPrefs({ chineseConverterType: Number(($event.target as HTMLSelectElement).value) })"
-            >
-              <option v-for="o in CHINESE_CONVERT_OPTIONS" :key="o.value" :value="String(o.value)">
-                {{ o.label }}
-              </option>
-            </select>
-          </div>
+          阅读器行为设置。阅读样式（字号 / 排版 / 颜色 / 边距 / 标题 / 下划线 / 简繁转换）的入口已移到阅读界面工具栏的「样式」按钮。
         </div>
         <div class="setting-row">
           <div class="setting-info"><b>续读记忆</b><span>打开书架卡片自动定位到最后阅读章节</span></div>
