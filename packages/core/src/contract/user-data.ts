@@ -746,7 +746,18 @@ export interface GlobalReaderPrefs {
   bookshelfSort: number;
   /** 正文默认启用净化（`AppConfig.replaceEnableDefault`，`AppConfig.kt:680`）。默认 true */
   replaceEnableDefault: boolean;
-  /** 正文行距联动（`ReadBookConfig.readBodyToLh`，`AppConfig.kt:107`）。默认 true */
+  /** **适配刘海**（把正文扩展到屏幕缺口区域）。`ReadBookConfig.readBodyToLh`
+   *  （声明 `ReadBookConfig.kt:370` · 读取 `AppConfig.kt:107-108`），默认 true。
+   *  界面文案见 `strings.xml` 的 `read_body_to_lh` = **「扩展到刘海」/「Extend to cutout」**。
+   *  唯一消费点：`BaseReadBookActivity.upLayoutInDisplayCutoutMode()`
+   *  （`BaseReadBookActivity.kt:288-295`，在 `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES` 与 `..._NEVER` 间切换）。
+   *
+   *  ⚠️ **2026-09-30 纠正一处我们自己的错误结论**：本字段此前的注释写的是「**正文行距联动**」——
+   *  那是**按字段名猜的，错的**。它与行距毫无关系（行距是 `Config.lineSpacingExtra`）。
+   *  ⇒ **Web 上无对应能力**（浏览器里没有「刘海布局模式」这种东西，CSS 的 `env(safe-area-inset-*)`
+   *  是另一回事）。保留该字段只为契约完整；**移植时不消费、界面也不要为此造一个开关**
+   *  （造了就是「给了个不起作用的设置」）。
+   */
   readBodyToLh: boolean;
   /** 自动朗读速度（`ReadBookConfig.autoReadSpeed`，`AppConfig.kt:371`）。默认 10 */
   autoReadSpeed: number;

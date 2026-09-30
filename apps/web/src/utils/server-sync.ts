@@ -405,3 +405,122 @@ export function writeLocal<T>(localKey: string, items: readonly T[]): void {
     console.warn(`[sync] 本地缓存 ${localKey} 写入失败：`, e);
   }
 }
+
+/* ------------------------------------------------------------------ *
+ * 阶段 3（`#145`/`#144`）：**单对象**实体的同步（阅读偏好 prefs）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 单对象实体的同步方案（`prefs` 这类「整体就是一份 JSON」的东西）。
+ *
+ * ★ 与 {@link SyncPlan} 的**唯一实质差别**：数组端点靠「返回空数组」表达「服务端还没有数据」，
+ * 而单对象端点 `GET /api/user/prefs` **总会把契约默认值补齐返回**（`jsonOf(…, emptyGlobalReaderPrefs())`）
+ * ⇒ 必须有一个**显式的**「服务端还没存过」判据，就是 {@link SyncObjectPlan.isDefault}。
+ * 少了它，「用户从没设置过」与「用户恰好设置成默认值」不可区分，
+ * 「服务端为准」会立刻把本地迁移过来的值抹掉。
+ */
+export interface SyncObjectPlan<T> {
+  /** localStorage 缓存键 */
+  localKey: string;
+  /** 「上次没推上去」标记键 */
+  pendingKey: string;
+  /** 读服务端 */
+  get(): Promise<T>;
+  /** 整体写服务端（幂等） */
+  set(v: T): Promise<unknown>;
+  /** 「服务端那份还是默认值 ⇒ 用户从没存过」。别指望端点返回 null / 404。 */
+  isDefault(v: T): boolean;
+}
+
+/**
+ * 单对象版 {@link pull} —— **判据顺序与语义完全一致**：
+ * ① 先判 `pending`（上次没推成功的以本地为准，否则离线期间的修改会被服务端旧值覆盖）；
+ * ② 再判「服务端是默认值 ⇒ 一次性搬迁」；
+ * ③ 最后才是「服务端为准」。
+ *
+ * `local === null` 表示本地什么都没有（首次运行），此时「服务端是默认值」就保持默认值。
+ */
+export async function pullObject<T>(
+  p: SyncObjectPlan<T>,
+  local: T | null,
+): Promise<{ value: T | null; source: SyncSource }> {
+  // 与数组版同理：成功 / 搬迁 / 离线都放行推送闸门（否则离线启动后的改动永远推不出去）
+  pulled.add(p.localKey);
+  try {
+    const remote = await p.get();
+    if (isPending(p.pendingKey)) {
+      if (local !== null) {
+        await p.set(local);
+        reportServerReachable(true);
+        return { value: local, source: 'resynced' };
+      }
+      reportServerReachable(true);
+      return { value: remote, source: 'server' };
+    }
+    if (p.isDefault(remote) && local !== null) {
+      // 一次性搬迁：本地保留作为缓存
+      await p.set(local);
+      reportServerReachable(true);
+      return { value: local, source: 'migrated' };
+    }
+    reportServerReachable(true);
+    return { value: remote, source: 'server' };
+  } catch (e) {
+    if (isOffline(e)) {
+      reportServerReachable(false);
+      // `value: null` = 保持本地（调用方自己决定用缓存还是默认值）
+      return { value: null, source: 'offline' };
+    }
+    throw e; // 非离线错误照常抛 —— 不静默兜底
+  }
+}
+
+/**
+ * 单对象版推送。整体一次 `PATCH`/`PUT`，天然幂等 ⇒ 放热路径上也没问题
+ * （但仍受 {@link pulled} 闸门约束，理由见那里的注释）。
+ */
+export async function pushObject<T>(p: SyncObjectPlan<T>, value: T): Promise<PushResult> {
+  if (!pulled.has(p.localKey)) {
+    if (!warnedNotPulled.has(p.localKey)) {
+      warnedNotPulled.add(p.localKey);
+      console.warn(`[sync] ${p.localKey} 尚未与服务端对齐（hydrate 未跑）⇒ 本次不推送`);
+    }
+    return { ok: false, offline: false, skipped: true };
+  }
+  try {
+    await p.set(value);
+    clearPending(p.pendingKey);
+    reportServerReachable(true);
+    return { ok: true, offline: false };
+  } catch (e) {
+    if (isOffline(e)) {
+      markPending(p.pendingKey);
+      reportServerReachable(false);
+      return { ok: false, offline: true };
+    }
+    throw e;
+  }
+}
+
+/** 读单对象本地缓存（解析失败 / 不是对象 ⇒ null 并留痕） */
+export function readLocalObject<T>(localKey: string): T | null {
+  try {
+    const raw = localStorage.getItem(localKey);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as unknown;
+    if (v === null || typeof v !== 'object' || Array.isArray(v)) return null;
+    return v as T;
+  } catch (e) {
+    console.warn(`[sync] 本地缓存 ${localKey} 解析失败，按「没有」处理：`, e);
+    return null;
+  }
+}
+
+/** 写单对象本地缓存 */
+export function writeLocalObject<T>(localKey: string, value: T): void {
+  try {
+    localStorage.setItem(localKey, JSON.stringify(value));
+  } catch (e) {
+    console.warn(`[sync] 本地缓存 ${localKey} 写入失败：`, e);
+  }
+}

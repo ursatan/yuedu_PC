@@ -16,6 +16,8 @@ import { useDictStore } from '../stores/dict';
 // 字典结果渲染前处理：相对地址补全 / 图片走代理 / 链接新标签 / 发音按钮接管（用户 2026-09-28）
 // （内含 `sanitizeHtml` 的最小消毒，见该文件顶部注释：**先消毒再 decorate**，白名单不放宽）
 import { decorateDictHtml, dictResultIsPlain, playDictAudio, playDictGif } from '../utils/dict-html';
+// 阅读主题档位表（`#145`：4 档，照抄上游 arrays.xml 的 theme_mode）
+import { READER_THEME_MODES } from '../styles/reader-theme';
 
 const r = useReaderStore();
 const audio = useAudioStore();
@@ -253,6 +255,23 @@ const tocList = computed(() => {
  * 用户看到的是「详情空 + 目录 0」；现在详情字段留住了，**必须把原因也显示出来**，
  * 否则等于把「炸了」和「本来就没有」混成同一个静默空。
  */
+/* ---------------- 主题档位（`#145`）----------------
+ * 4 档来自上游 `arrays.xml:71-76` 的 `theme_mode`；颜色 3 套来自 `Config()` 的 Kotlin 默认值。
+ * 取值与换算全部在 `styles/reader-theme.ts`（纯函数、有单测），这里只做「档位 → 按钮文案/图标」。 */
+const THEME_MODES = READER_THEME_MODES;
+const themeLabel = computed(
+  () => THEME_MODES.find((m) => m.value === r.themeMode)?.label ?? '跟随系统',
+);
+const themeIcon = computed(
+  () => ({ '0': '🖥', '1': '☀', '2': '🌙', '3': '📖' })[r.themeMode] ?? '🖥',
+);
+/** 点一下切下一档（4 档循环）—— 与上游「在设置里选四选一」等价，只是省一次点开菜单 */
+function cycleTheme(): void {
+  const i = THEME_MODES.findIndex((m) => m.value === r.themeMode);
+  const next = THEME_MODES[(i + 1) % THEME_MODES.length];
+  if (next) r.setThemeMode(next.value);
+}
+
 const tocEmptyHint = computed(() => {
   if (tocFilter.value.trim()) return `没有匹配「${tocFilter.value}」的章节`;
   const err = r.detail?.tocError;
@@ -714,11 +733,11 @@ function onKey(e: KeyboardEvent) {
       break;
     case '+':
     case '=':
-      if (r.chapter) { e.preventDefault(); r.setFont(Math.min(26, r.readerFont + 1)); }
+      if (r.chapter) { e.preventDefault(); r.setFont(Math.min(80, r.readerFont + 1)); }
       break;
     case '-':
     case '_':
-      if (r.chapter) { e.preventDefault(); r.setFont(Math.max(12, r.readerFont - 1)); }
+      if (r.chapter) { e.preventDefault(); r.setFont(Math.max(8, r.readerFont - 1)); }
       break;
   }
 }
@@ -802,10 +821,11 @@ onBeforeUnmount(() => {
         <template v-if="r.chapter">
           <div class="rd-toolbar">
             <button class="btn mini" :disabled="r.chapterIdx <= 0" @click="r.chOffset(-1)">上一章</button>
-            <button class="btn mini" @click="r.setFont(Math.max(12, r.readerFont - 1))">A-</button>
-            <button class="btn mini" @click="r.setFont(Math.min(26, r.readerFont + 1))">A+</button>
-            <button class="btn mini" @click="r.setTheme(r.readerTheme === 'dark' ? 'sepia' : 'dark')">
-              {{ r.readerTheme === 'dark' ? '☀ 日间' : '🌙 夜间' }}
+            <button class="btn mini" @click="r.setFont(Math.max(8, r.readerFont - 1))">A-</button>
+            <button class="btn mini" @click="r.setFont(Math.min(80, r.readerFont + 1))">A+</button>
+            <!-- 主题档位（`#145`）：4 档循环，取值与顺序照抄上游 arrays.xml 的 theme_mode -->
+            <button class="btn mini" :title="`主题：${themeLabel}（点击切换，共 ${THEME_MODES.length} 档）`" @click="cycleTheme()">
+              {{ themeIcon }} {{ themeLabel }}
             </button>
             <span class="rd-pos">{{ r.chapterIdx + 1 }} / {{ r.detail?.chapters?.length ?? 0 }}</span>
             <button class="btn mini" :disabled="r.chapterIdx >= (r.detail?.chapters?.length ?? 0) - 1" @click="r.chOffset(1)" title="快捷键 →">下一章 →</button>
@@ -867,7 +887,8 @@ onBeforeUnmount(() => {
             <p v-else v-for="(p, i) in r.chapter.paragraphs" :key="'t' + i" class="rd-imgtext">[图] {{ p }}</p>
             <p v-if="!r.chapter.paragraphs?.length" class="err-text">本话图片加载为空</p>
           </div>
-          <div v-else class="rd-content" :class="'rd-' + r.readerTheme" :style="{ fontSize: r.readerFont + 'px' }">
+          <!-- 正文（`#145`）：颜色与排版全部来自 prefs ⇒ 只绑 vars，不在 CSS 里写死主题色 -->
+          <div v-else class="rd-content" :class="'rd-theme-' + r.readerColorSetName" :style="r.readerStyleVars">
             <p v-for="(p, i) in r.chapter.paragraphs" :key="i">{{ p }}</p>
             <!-- 副内容（ContentRule.subContent）：歌词 / 弹幕 / 附加段落 -->
             <details v-if="r.chapter.subContent" class="rd-sub">
@@ -1202,7 +1223,28 @@ onBeforeUnmount(() => {
 .rd-toolbar { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
 .rd-toolbar-bottom { margin: 16px 0 4px; padding-top: 12px; border-top: 1px solid var(--border); }
 .rd-pos { font-size: 12px; color: var(--faint); margin: 0 auto; font-family: var(--mono); }
-.rd-content { line-height: 1.9; }
+/**
+ * 正文排版（`#145`）：**字号 / 行距 / 字距 / 段距 / 缩进 / 字重** 全部来自 `--rd-*` 自定义属性，
+ * 由 `stores/reader.ts` 的 `readerStyleVars`（→ `styles/reader-theme.ts` 的 `readerContentVars`）
+ * 从服务端 prefs 换算而来。
+ *
+ * ⚠️ 颜色**不在这里** —— 由 `readerStyleVars` 直接给到元素的 `color`/`background`
+ * （取值照抄上游 `Config()`，见 reader-theme.ts）。这样换主题只改四处取值，不必维护 4 套 CSS class。
+ * ⚠️ `--rd-lh` 是 `calc(1em + Npx)` 形式，**不是**一个 `line-height` 数值 —— 上游
+ * `lineSpacingExtra` 是「行高之外的增量」，见 reader-theme.ts 的单位说明。
+ */
+.rd-content {
+  font-size: var(--rd-fs, 20px);
+  line-height: var(--rd-lh, calc(1em + 12px));
+  letter-spacing: var(--rd-ls, 0.1em);
+  font-weight: var(--rd-fw, 400);
+  font-family: var(--rd-font, inherit);
+  border-radius: 8px;
+  padding: 12px 16px;
+}
+/* 章节标题：`titleSize = 0`（上游哨兵）时 `--rd-title-fs` 是 `inherit` ⇒ 跟随正文大小 */
+.rd-chapter { font-family: var(--rd-title-font, inherit); font-size: var(--rd-title-fs, inherit); }
+.rd-content p { margin: 0 0 var(--rd-ps, 2px); text-indent: var(--rd-indent, 2em); }
 .rd-ch.rd-vol { color: var(--muted, #8a8f98); font-weight: 600; text-align: left; cursor: default; background: transparent; border-left: 3px solid var(--line, #2a2d34); padding: 6px 8px; }
 /* flex 行内的省略：`.t` 必须 `min-width:0`，否则 flex 项不会小于内容宽度、ellipsis 失效 */
 .rd-ch .t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1227,8 +1269,7 @@ onBeforeUnmount(() => {
 .rd-comic.single img { min-height: 92vh; object-fit: contain; scroll-snap-align: start; }
 .rd-imgtext { opacity: .7; word-break: break-all; }
 .rd-comic img { width: 100%; height: auto; display: block; background: #111; min-height: 60px; vertical-align: top; }
-.rd-dark { color: var(--text-0); }
-.rd-sepia { color: #5b4636; background: #f4ecd8; border-radius: 8px; padding: 16px; }
+/* 正文区颜色改由内联 `readerStyleVars` 提供（见 `#145` 的 CSS 注释），此处不再有 .rd-dark / .rd-sepia */
 .rd-content p { margin: 0 0 14px; text-indent: 2em; }
 /**
  * 目录网格。

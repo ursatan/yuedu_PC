@@ -2,6 +2,8 @@
 import { onMounted, ref } from 'vue';
 import { useSourcesStore } from '../stores/sources';
 import { useReaderStore } from '../stores/reader';
+// `#145`：主题 4 档（取值与文案照抄上游 arrays.xml 的 theme_mode）
+import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
 
 const st = useSourcesStore();
 const reader = useReaderStore();
@@ -86,18 +88,102 @@ function exportCookies() {
       <!-- 阅读 -->
       <template v-else-if="section === 'reading'">
         <h3>阅读</h3>
-        <div class="sh-sub">阅读器默认参数</div>
-        <div class="setting-row">
-          <div class="setting-info"><b>默认字号</b><span>阅读浮层内可用 A-/A+ 调节，自动记忆</span></div>
-          <div class="setting-input"><input v-model.number="reader.readerFont" type="number" min="12" max="26" @change="reader.setFont(reader.readerFont)" /></div>
+        <div class="sh-sub">
+          阅读器默认参数 —— `#145` 起这些**存在服务端**（`/api/user/prefs`），换设备/换浏览器都能带走；
+          字段与默认值逐条对齐 Legado 的 `ReadBookConfig.Config`。
         </div>
         <div class="setting-row">
-          <div class="setting-info"><b>默认主题</b><span>夜间 / 日间（sepia）</span></div>
+          <div class="setting-info">
+            <b>正文字号</b><span>阅读浮层内可用 A-/A+ 调节；上游 `Config.textSize` 默认 20</span>
+          </div>
           <div class="setting-input">
-            <select :value="reader.readerTheme" @change="reader.setTheme(($event.target as HTMLSelectElement).value as 'dark' | 'sepia')">
-              <option value="dark">夜间</option>
-              <option value="sepia">日间</option>
+            <input
+              type="number" min="8" max="80" :value="reader.readerFont"
+              @change="reader.setFont(Number(($event.target as HTMLInputElement).value))"
+            />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>主题</b><span>4 档照抄上游 `theme_mode`（跟随系统 / 亮色 / 暗色 / 墨水屏）</span>
+          </div>
+          <div class="setting-input">
+            <select
+              :value="reader.themeMode"
+              @change="reader.setThemeMode(($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="m in THEME_MODES" :key="m.value" :value="m.value" :title="m.hint">
+                {{ m.label }}
+              </option>
             </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>行间距</b><span>上游 `lineSpacingExtra` 是**行高之外的增量**（px）</span>
+          </div>
+          <div class="setting-input">
+            <input
+              type="number" min="0" max="200" :value="reader.prefs.lineSpacingExtra"
+              @change="reader.patchPrefs({ lineSpacingExtra: Number(($event.target as HTMLInputElement).value) })"
+            />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info"><b>段间距</b><span>上游 `paragraphSpacing`（px）</span></div>
+          <div class="setting-input">
+            <input
+              type="number" min="0" max="200" :value="reader.prefs.paragraphSpacing"
+              @change="reader.patchPrefs({ paragraphSpacing: Number(($event.target as HTMLInputElement).value) })"
+            />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info"><b>字间距</b><span>上游 `letterSpacing`，单位 em</span></div>
+          <div class="setting-input">
+            <input
+              type="number" min="-0.2" max="2" step="0.05" :value="reader.prefs.letterSpacing"
+              @change="reader.patchPrefs({ letterSpacing: Number(($event.target as HTMLInputElement).value) })"
+            />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>首行缩进</b><span>上游 `paragraphIndent` 是**字符串**（默认两个全角空格）</span>
+          </div>
+          <div class="setting-input">
+            <select
+              :value="reader.prefs.paragraphIndent"
+              @change="reader.patchPrefs({ paragraphIndent: ($event.target as HTMLSelectElement).value })"
+            >
+              <option value="">无缩进</option>
+              <option value="　">1 个全角空格</option>
+              <option value="　　">2 个全角空格（默认）</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info"><b>字重</b><span>上游 `textBold`：0 正常 / 1 粗体 / 2 细体</span></div>
+          <div class="setting-input">
+            <select
+              :value="String(reader.prefs.textBold)"
+              @change="reader.patchPrefs({ textBold: Number(($event.target as HTMLSelectElement).value) })"
+            >
+              <option value="0">正常</option>
+              <option value="1">粗体</option>
+              <option value="2">细体</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>章节标题字号</b><span>上游 `titleSize`，**0 = 跟随正文**（哨兵值，不是「0 号字」）</span>
+          </div>
+          <div class="setting-input">
+            <input
+              type="number" min="0" max="120" :value="reader.prefs.titleSize"
+              @change="reader.patchPrefs({ titleSize: Number(($event.target as HTMLInputElement).value) })"
+            />
           </div>
         </div>
         <div class="setting-row">

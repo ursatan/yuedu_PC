@@ -29,10 +29,22 @@ import {
   contractToBookmark, contractToShelfBook, bookmarkToContract, encodeItemKey, shelfBookToContract,
 } from '../utils/user-map';
 import {
-  createPusher, pull as pullEntity, pushDiff, readLocal, reconcile as reconcileEntity,
-  registerSyncTarget, writeLocal,
-  type SyncPlan, type SyncSource,
+  getPrefs as getPrefsRemote,
+  patchPrefs as patchPrefsRemote,
+} from '../user-data';
+import {
+  createPusher, pull as pullEntity, pullObject, pushDiff, pushObject, readLocal, readLocalObject,
+  reconcile as reconcileEntity, registerSyncTarget, writeLocal, writeLocalObject,
+  type SyncObjectPlan, type SyncPlan, type SyncSource,
 } from '../utils/server-sync';
+import { emptyGlobalReaderPrefs, type GlobalReaderPrefs } from '@yuedu/core/contract';
+import {
+  READER_COLORS,
+  normalizeThemeMode,
+  readerColorSet,
+  readerContentVars,
+  type ReaderThemeMode,
+} from '../styles/reader-theme';
 export type { ShelfGroup };
 
 /**
@@ -199,8 +211,139 @@ export const useReaderStore = defineStore('reader', () => {
    * 不清则打开另一本书时目录仍高亮上一本的章节（实测症状「目录定位到第 3 章」，跨多个源）。
    */
   const chapterIdx = ref(-1);
-  const readerFont = ref(Number(localStorage.getItem('yuedu-reader-font') ?? 15));
-  const readerTheme = ref<'dark' | 'sepia'>((localStorage.getItem('yuedu-reader-theme') as 'dark' | 'sepia') ?? 'dark');
+
+  /* ---------------- 阅读偏好（`#145`）：字号 / 主题 / 排版 —— 本地缓存 + 服务端 ----------------
+   * 策略与书架/分组**同一份**（`utils/server-sync.ts`）：启动读服务端 → 服务端非默认以服务端为准 →
+   * 默认且本地有 ⇒ 一次性搬迁 → 写入「本地缓存 + 推服务端」→ 离线留 `pendingSync`。
+   * ⚠️ 单对象实体用 `pullObject`/`pushObject`（数组端点那套靠「返回空数组」判空，
+   *    而 `GET /api/user/prefs` 总会补默认值 ⇒ 必须显式判「等于默认」）。 */
+
+  /** 本地缓存键（服务端数据的镜像） */
+  const PREFS_LOCAL_KEY = 'yuedu-reader-prefs';
+  const PREFS_PENDING_KEY = 'yuedu-sync-pending-prefs';
+  /** 旧的两个设备项 —— `#145` 起降级为「一次性迁移来源」，不再写 */
+  const LEGACY_FONT_KEY = 'yuedu-reader-font';
+  const LEGACY_THEME_KEY = 'yuedu-reader-theme';
+
+  const prefs = ref<GlobalReaderPrefs>(emptyGlobalReaderPrefs());
+
+  /**
+   * 逐字段与契约默认值比较 —— 作为「服务端还没存过」的判据。
+   * ⚠️ 不能用 `JSON.stringify` 比较：键顺序不保证一致，会把「没存过」误判成「存过了」。
+   * 也不能用「端点返回 null」：`GET /api/user/prefs` 的实现是
+   * `jsonOf(…, emptyGlobalReaderPrefs())` ⇒ **永远返回一份补齐过默认值的对象**。
+   */
+  function isDefaultPrefs(v: GlobalReaderPrefs): boolean {
+    const d = emptyGlobalReaderPrefs() as unknown as Record<string, unknown>;
+    const got = v as unknown as Record<string, unknown>;
+    for (const k of Object.keys(d)) {
+      if (got[k] !== d[k]) return false;
+    }
+    return true;
+  }
+
+  const PREFS_PLAN: SyncObjectPlan<GlobalReaderPrefs> = {
+    localKey: PREFS_LOCAL_KEY,
+    pendingKey: PREFS_PENDING_KEY,
+    get: () => getPrefsRemote(),
+    set: (v) => patchPrefsRemote(v as unknown as Record<string, unknown>),
+    isDefault: isDefaultPrefs,
+  };
+
+  /**
+   * 旧的两个设备项 → prefs（`#145` 一次性迁移）。
+   * **两个键都不在 ⇒ 返回 null**（不要凭空造一个「非默认」的值，否则会把服务端的默认值覆盖掉）。
+   * 映射规则见契约 `user-data.ts` 末尾的映射表：`readerFont → textSize`（本地已有值优先）、
+   * `'dark' → '2'` / `'sepia' → '1'`。
+   */
+  function migrateLegacyDevicePrefs(): GlobalReaderPrefs | null {
+    let font: string | null = null;
+    let theme: string | null = null;
+    try {
+      font = localStorage.getItem(LEGACY_FONT_KEY);
+      theme = localStorage.getItem(LEGACY_THEME_KEY);
+    } catch {
+      return null; // 隐私模式：读不到就当没有
+    }
+    if (font === null && theme === null) return null;
+    const p = emptyGlobalReaderPrefs();
+    const n = Number(font);
+    if (font !== null && Number.isFinite(n)) p.textSize = Math.min(80, Math.max(8, Math.round(n)));
+    if (theme !== null) p.themeMode = normalizeThemeMode(theme);
+    return p;
+  }
+
+  function setPrefsLocal(next: GlobalReaderPrefs): void {
+    prefs.value = next;
+    writeLocalObject(PREFS_LOCAL_KEY, next);
+  }
+
+  /** 写一项偏好：**本地缓存 + 推服务端**（离线留 pendingSync，由阶段 1.5 的重传兜底） */
+  function patchPrefs(patch: Partial<GlobalReaderPrefs>): void {
+    setPrefsLocal({ ...prefs.value, ...patch });
+    void pushObject(PREFS_PLAN, prefs.value).catch((e) =>
+      console.warn('[reader] 阅读偏好推送失败（本地已保存，数据未丢）：', e),
+    );
+  }
+
+  // 服务端恢复后由阶段 1.5 的心跳触发重传（与书架/书签/分组同一套登记表）
+  registerSyncTarget({
+    localKey: PREFS_LOCAL_KEY,
+    pendingKey: PREFS_PENDING_KEY,
+    label: '阅读偏好',
+    resync: () => pushObject(PREFS_PLAN, prefs.value),
+  });
+
+  /**
+   * 启动对齐（`main.ts` 在 **mount 之前** await）。
+   * 顺序与数组版一致：`pending` ⇒ 本地为准重传；服务端非默认 ⇒ 服务端为准；默认且本地有 ⇒ 一次性搬迁。
+   */
+  async function hydratePrefs(): Promise<SyncSource> {
+    const fromCache = readLocalObject<GlobalReaderPrefs>(PREFS_LOCAL_KEY);
+    const legacy = fromCache ? null : migrateLegacyDevicePrefs();
+    const local = fromCache ?? legacy;
+    const r = await pullObject(PREFS_PLAN, local);
+    const next = r.value ?? local; // 离线 ⇒ 保持本地（缓存或迁移值）
+    if (next) {
+      setPrefsLocal(next);
+      if (legacy) {
+        // 迁移完成 ⇒ 旧键退场。留着会让后来者读到一份**过期副本**（改了字号旧键不变）。
+        try {
+          localStorage.removeItem(LEGACY_FONT_KEY);
+          localStorage.removeItem(LEGACY_THEME_KEY);
+        } catch { /* 隐私模式：不影响主流程 */ }
+      }
+    }
+    console.info(`[reader] 阅读偏好对齐来源：${r.source}`);
+    return r.source;
+  }
+
+  /** 正文字号（读自 prefs；写入走 `setFont`） */
+  const readerFont = computed(() => prefs.value.textSize);
+  /** 主题档位（读自 prefs；写入走 `setThemeMode`） */
+  const themeMode = computed(() => prefs.value.themeMode);
+
+  /** 系统是否偏好深色 —— 只在 `themeMode === '0'`（跟随系统）时参与决定 */
+  const prefersDark = ref(false);
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    prefersDark.value = mq.matches;
+    mq.addEventListener('change', (e) => {
+      prefersDark.value = e.matches;
+    });
+  }
+
+  /** 生效的颜色集（`'day' | 'night' | 'eink'`） */
+  const readerColorSetName = computed(() => readerColorSet(themeMode.value, prefersDark.value));
+  /** 生效的三色（上游 `Config()` 默认值，见 `styles/reader-theme.ts`） */
+  const readerColors = computed(() => READER_COLORS[readerColorSetName.value]);
+  /** 正文区的 CSS 自定义属性 + 前景/背景色（供 `ReaderOverlay` 直接绑 `:style`） */
+  const readerStyleVars = computed<Record<string, string>>(() => ({
+    ...readerContentVars(prefs.value),
+    color: readerColors.value.text,
+    background: readerColors.value.bg,
+  }));
+
   const it0 = ref<Record<string, unknown> | null>(null);
 
   // 换源
@@ -1383,19 +1526,24 @@ export const useReaderStore = defineStore('reader', () => {
     }
   }
 
+  /** 改正文字号（`#145`：落进 prefs ⇒ 本地缓存 + 推服务端） */
   function setFont(v: number) {
-    readerFont.value = v;
-    localStorage.setItem('yuedu-reader-font', String(v));
+    const n = Number(v);
+    if (!Number.isFinite(n)) return; // 脏值不写（`Number(null)===0` 会把字号改成 8）
+    patchPrefs({ textSize: Math.min(80, Math.max(8, Math.round(n))) });
   }
-  function setTheme(t: 'dark' | 'sepia') {
-    readerTheme.value = t;
-    localStorage.setItem('yuedu-reader-theme', t);
+
+  /** 改主题档位（4 档，取值见 `styles/reader-theme.ts`） */
+  function setThemeMode(m: ReaderThemeMode | string) {
+    patchPrefs({ themeMode: normalizeThemeMode(m) });
   }
 
   return {
     firstReadableIndex,
     open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx,
-    readerFont, readerTheme, it0, switching, switchResults, switchOpen, shelf,
+    // 阅读偏好（`#145`：字号 / 主题 / 排版 —— 本地缓存 + 服务端）
+    prefs, readerFont, themeMode, readerColors, readerColorSetName, readerStyleVars, prefersDark,
+    it0, switching, switchResults, switchOpen, shelf,
     watchHistory, watchSorted, recordWatch, removeWatch, clearHistory, recordProgress, bookShelf, videoShelf,
     saveShelf, currentKey, hasInShelf, inCurrentShelf, toggleShelf, removeFromShelf, addToShelf,
     // 书架分组（见 shelf-groups.ts）
@@ -1403,6 +1551,8 @@ export const useReaderStore = defineStore('reader', () => {
     createGroup, updateGroup, deleteGroup, moveGroup, setBookGroup, progressPercentOf, noteTocLoaded,
     // Phase 1.4（#66）：启动时与服务端对齐（main.ts 在 mount 前 await；离线则保持本地）
     hydrateGroups, hydrateShelf, hydrateBookmarks,
+    // `#145`：阅读偏好对齐（prefs 端点；策略同上）
+    hydratePrefs,
     // 5-1 进度条 / 未读角标（判据照 Legado，见各函数注释）
     readProgressOf, unreadOf,
     // 5-3 书架维护
@@ -1416,6 +1566,6 @@ export const useReaderStore = defineStore('reader', () => {
     cacheJob, cacheChapters, cancelCache, countCached, clearCached,
     // 书签（4-4）
     bookmarks, currentBookmarks, addBookmark, removeBookmark, hasBookmarkAt,
-    setFont, setTheme,
+    setFont, setThemeMode, patchPrefs,
   };
 });

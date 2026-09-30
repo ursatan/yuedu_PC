@@ -33,6 +33,8 @@ void (async () => {
     reader.hydrateGroups(),
     reader.hydrateShelf(),
     reader.hydrateBookmarks(),
+    // `#145`：阅读偏好（字号/主题/排版）也上服务端 —— 同一套策略、同一个「mount 前完成」的约束
+    reader.hydratePrefs(),
   ]);
   for (const r of results) {
     if (r.status === 'rejected') console.warn('[main] 用户数据对齐失败（保持本地缓存）：', r.reason);
