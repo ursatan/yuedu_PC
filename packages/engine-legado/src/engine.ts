@@ -2838,7 +2838,39 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       //   放在抓取之后 —— 模板形态（`{{$.x}}`）只有到这里才是展开后的真 URL。
       env.bookData = { ...(env.bookData ?? {}), tocUrl: tocBaseUrl || resp.url };
 
-      const chapters = await (async () => {
+      /**
+       * ## 目录阶段（`#161`：**必须与详情字段隔离**）
+       *
+       * 上游依据：`BookInfo.kt`（书籍信息）与 `BookChapterList.kt`（目录）在 Legado 里是
+       * **两次独立调用**（`WebBook.kt:200 getBookInfoAwait` / `WebBook.kt:295 getChapterListAwait`
+       * 各自返回自己的 `Result`）⇒ **目录挂了只影响目录**，`book` 实体上已经写好的
+       * 书名/封面/简介/字数照样可用。
+       *
+       * 我们此前把两段写在同一层 try 里 ⇒ 目录规则一抛错，整条 `detail` 变
+       * `RULE_PARSE@parse`、字段一个都不下发。用户可见症状＝**「详情空 + 目录 0」**，
+       * 完全看不出「字段其实已经取到了」。
+       * 实测（🔞Linpx 系列小说，2026-09-29 `tmp/r161/server.log`）：
+       * ```text
+       * [detail] … field:wordCount: rule=textCount ⇒ out=12102      ← 字段全有值
+       * [detail] … tocUrl: rule=catalogUrl ⇒ out=…/pixiv/series/16165083/cache
+       * [ajax] ← 200 len=14 | {"error":true}                        ← 系列内某篇已被作者删除
+       * ⇒ 接口 error=RULE_PARSE@parse、chapters=0                    ← 上面的 12102 字被一起吞了
+       * ```
+       * 源侧那一步确实是它自己的 TypeError（`#147` 已定性），但那**不该殃及详情字段**。
+       *
+       * 因此这里把**整个目录段**（含 `collect` / `nextTocUrl` / 去重 / `formatJs`）包成
+       * 一个可失败的单元：失败 ⇒ `chapters` 返回**空数组**、书籍信息照常、原因写进
+       * `result.tocError` 并 `warnOnce` 留痕（铁律 4：兜底必须留痕，**不静默**）。
+       *
+       * ⚠️ 与上游的一处**刻意分叉**：Legado 在 `chapterList.isEmpty()` 时抛
+       * `TocEmptyException`（`BookChapterList.kt:121-123`），我们**不**把「0 章」当失败 ——
+       * 语料里 0 章有成因（站点改版、需要登录、长尾缺陷…），把它变成错误会改变全量基线的
+       * 成败口径（那是 `#150` 的工作面）。这里只收「**抛异常**」这一种。
+       *
+       * ⚠️ 段落本身**不保留半截结果**（对齐上游：`analyzeChapterList` 一抛就是整体失败）——
+       * 半截目录看起来像完整目录，比「空 + 明确原因」更危险。
+       */
+      const parseChapters = async (): Promise<UnifiedChapter[] | undefined> => {
         // Legado BookChapterList.kt:53-60：chapterList 前导 `-` = 目录倒序（源站新章在前，需反转）；
         // `+` = 强制正序（虚拟前缀，直接剥掉）
         let listRule = typeof toc.chapterList === 'string' ? toc.chapterList.trim() : '';
@@ -3023,7 +3055,22 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           ch.order = i + 1;
         });
         return out;
-      })();
+      };
+      // ── 目录失败隔离（`#161`，理由见上方注释块）──────────────────────────────
+      let chapters: UnifiedChapter[] | undefined;
+      let tocError = '';
+      try {
+        chapters = await parseChapters();
+      } catch (e) {
+        tocError = errText(e);
+        chapters = [];
+        warnOnce(
+          'toc:detail',
+          ctx.sourceId,
+          `目录阶段失败，已保留书籍信息并返回空目录（Legado 里 BookInfo 与 BookChapterList 是两次独立调用，` +
+            `目录失败不该抹掉详情字段）：${tocError}`,
+        );
+      }
 
       const result: UnifiedDetail = {
         id: bookUrl,
@@ -3043,6 +3090,9 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           ...(wordCountStr ? { 字数: wordCountStr } : {}),
         },
         chapters,
+        // 目录阶段失败原因（`#161`）：**仅失败时出现**。目录为空时 UI 必须展示它，
+        // 否则用户仍分不清「源没配目录规则（静默空）」和「目录解析炸了（有原因）」。
+        ...(tocError ? { tocError } : {}),
         // 封面二次解密（Legado coverDecodeJs）：前端需走服务端代理
         ...(typeof rule.coverDecodeJs === 'string' && rule.coverDecodeJs.trim() && rule.coverDecodeJs.trim() !== 'null'
           ? { coverDecode: true }

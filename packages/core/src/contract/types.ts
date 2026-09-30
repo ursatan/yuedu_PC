@@ -206,6 +206,18 @@ export interface UnifiedDetail {
   meta?: Record<string, string>; // 作者/状态/字数/导演/主演...
   /** 目录（小说章节 / 剧集列表） */
   chapters?: UnifiedChapter[];
+  /**
+   * **目录阶段的失败原因**（`#161`）。
+   *
+   * 上游 Legado 的 `BookInfo.kt`（书籍信息）与 `BookChapterList.kt`（目录）是**两次独立调用**：
+   * 目录挂了只影响目录，已经解析出来的书名/封面/简介/字数照样下发。
+   * 我们此前把两者写在同一个 `detail()` 里共用一个 try ⇒ **目录规则一抛错，整条详情变
+   * `RULE_PARSE`，字段一个都不下发**，用户看到的是「详情空 + 目录 0」，完全看不出「字段其实取到了」。
+   *
+   * 现在目录失败会被隔离：`chapters` 返回空数组、书籍信息照常，失败原因写在本字段（**不静默**）。
+   * UI 应在目录为空时展示它，否则用户仍然分不清「源没配目录规则」和「目录解析炸了」。
+   */
+  tocError?: string;
   /** 封面声明了二次解密规则（Legado coverDecodeJs）→ 前端走服务端代理拉封面 */
   coverDecode?: boolean;
   raw?: unknown;

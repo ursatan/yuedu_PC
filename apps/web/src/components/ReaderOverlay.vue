@@ -241,6 +241,25 @@ const tocList = computed(() => {
   return tocDesc.value ? filtered.slice().reverse() : filtered;
 });
 
+/**
+ * 目录为空时**到底为什么空**（`#161`）。
+ *
+ * 三种情况在界面上必须长得不一样，否则用户只会看到一句「没有匹配「」的章节」：
+ *   ① 有筛选词但没命中 → 提示换个词（原来的行为，保留）；
+ *   ② 引擎报了 `tocError` → **目录解析失败 + 原因**（引擎侧已把详情字段保住并留了痕）；
+ *   ③ 都没有 → 源确实没产出目录（多为源规则不匹配/站点改版）。
+ *
+ * ⚠️ ② 是本轮的价值：修 `#161` 之前，情况②会表现为「整条详情 RULE_PARSE、字段一个都不下发」，
+ * 用户看到的是「详情空 + 目录 0」；现在详情字段留住了，**必须把原因也显示出来**，
+ * 否则等于把「炸了」和「本来就没有」混成同一个静默空。
+ */
+const tocEmptyHint = computed(() => {
+  if (tocFilter.value.trim()) return `没有匹配「${tocFilter.value}」的章节`;
+  const err = r.detail?.tocError;
+  if (err) return `目录解析失败：${err}`;
+  return '未取到目录（源没有产出章节）';
+});
+
 /** 「刷新中」闸门（两个刷新动作共用 —— 同一时刻只允许一个在飞） */
 const refreshing = ref(false);
 
@@ -932,7 +951,10 @@ onBeforeUnmount(() => {
                 <span v-if="ch.isPay" class="badge pay">付费</span>
               </button>
             </template>
-            <div v-if="!tocList.length" class="empty">没有匹配「{{ tocFilter }}」的章节</div>
+            <!-- 空态三分（`#161`）：见 tocEmptyHint 的注释 —— 别把「解析失败」混成「静默空」 -->
+            <div v-if="!tocList.length" class="empty" :class="{ 'err-text': !!r.detail?.tocError && !tocFilter.trim() }">
+              {{ tocEmptyHint }}
+            </div>
           </div>
         </template>
 
@@ -992,7 +1014,10 @@ onBeforeUnmount(() => {
                   <span v-if="ch.isPay" class="badge pay">付费</span>
                 </button>
               </template>
-              <div v-if="!tocList.length" class="empty">没有匹配「{{ tocFilter }}」的章节</div>
+              <!-- 空态三分（`#161`），与详情视图同一份判据（tocEmptyHint） -->
+              <div v-if="!tocList.length" class="empty" :class="{ 'err-text': !!r.detail?.tocError && !tocFilter.trim() }">
+                {{ tocEmptyHint }}
+              </div>
             </div>
           </template>
 

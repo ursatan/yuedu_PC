@@ -170,6 +170,13 @@ export const useReaderStore = defineStore('reader', () => {
       title: string; payload: unknown;
       isVolume?: boolean; isVip?: boolean; isPay?: boolean; tag?: string;
     }>;
+    /**
+     * **目录阶段的失败原因**（`#161`）。引擎侧已把「目录抛错」与「详情字段」隔离 ⇒
+     * 现在目录炸了不再吞掉书名/封面/简介，而是留一个原因在这里。
+     * ⚠️ 目录为空 + 本字段非空 ⇒ 「解析失败」；两者都空 ⇒ 「源没配目录规则」。
+     * 不显示它的话，这两种情况在界面上长得一模一样。
+     */
+    tocError?: string;
     meta?: Record<string, string>; tags?: string[];
   } | null>(null);
   const detailLoading = ref(false);
