@@ -656,3 +656,11 @@ selectJsoup / selectJsoupFrom / matchesAny 三处入口生效）· `packages/cor
 - **★ 登记 `#167`（待办）**：跑全量测试时撞见 `apps/server/src/__tests__/login-window.test.ts` 第 14 条失败 —— `pnpm --filter @yuedu/server test` **稳定 25/26**（重开后 2 个标签：`{"href":"?"}` + 登录页），**单独跑该文件 pass 1/0** ⇒ 单跑通过是「读得太早」的**假通过**。疑点指向「关窗后补读」用同一 profile 起无头实例、退出时把新标签页写回 session ⇒ 下次重开多一个空标签（**真实现象，不只是测试问题**）。修法方向写在 `backlog.md` §4 该行备注里（含「改完必须跑全量」）。
 - **全量测试**（本轮）：core **384/384** · web **101/101**（94 + codemirror-lint 7）· engine-legado **217/217** · maccms **40/40** · facade **33/33** · server **25/26**（唯一失败即 `#167`）· typecheck 6 包全绿。
 - **下一步**：按 `backlog.md` §8 ⇒ **`#144`**（用户全局净化规则 `replaceRules` 端点双写 + 阅读时长；★ 已核实引擎侧**只有源自身的 replaceRegex 应用点**，没有用户全局规则的应用点）。
+
+## 2026-09-30（第九轮续）：`#148` 源变量默认值语义（★ 真因不是 usedIndexes）
+- **`#148`** ⇒ 本轮提交。★ **原登记的前提是错的**：任务原写「先读上游 `usedIndexes` 语义再定」，但全仓**无任何 `usedIndexes` 实现**，且与「发现页 items=0」**无因果关系**。
+- **真因**：`engine.ts` 把「没存过源变量」**预置成 `'{}'`**，而上游 `BaseSource.getVariable()`（`BaseSource.kt:337`）返回**空串** ⇒ 那些**故意靠 `JSON.parse(source.getVariable())` 抛错**来走 `catch { $$$ = original }` 兜底的源，**兜底永不触发** ⇒ `$$$.url` = `undefined` ⇒ 拼出 `undefined/albums?...` ⇒ 发现页 `items=0`（实测源：禁漫天堂 `https___jmcomicui.net`）。
+- **改法三处**：`getVariable` 返回 `''`；`primeSourceVariable` 用 `v ?? ''`；`@put` 建袋时**空串当 `{}`**（★ 不能直接 `JSON.parse('')` —— 会断掉 `#111` 的 `@put`/`@get` 跨请求变量链）。
+- **验收**：回归锁 `packages/engine-legado/src/__tests__/source-getvariable.test.ts` **3/3**（未设置⇒空串 / 持久化后原样返回 / `@put`+`@get` 跨请求）· engine-legado 全量 **217/217** · 端到端 `scripts/probe-148-source-variable.mjs` **4/4**（★ 防空转：① options 里无 `undefined` 字面量 ②**必须**有 ≥1 条完整 URL 的 value —— 否则「没有 undefined」可能是「分类整个空了」的假通过 ③ `header:true` 纯标题行照旧存在）。
+- **改动后实测**：`home` 的 filters options 104 条，value 形如 `https://jmcomicui.net/albums?o=mr&page={{page}}`（**不再有 `undefined/` 前缀**），头部「寿横」等纯标题行仍在。
+- **下一步**：`#144`（用户全局净化规则 `replaceRules` 端点双写 + 阅读时长；★ 已核实引擎侧**只有源自身 replaceRegex 的应用点**，没有用户全局规则的应用点）。

@@ -178,7 +178,39 @@ function makeSourceStub(
      */
     get: (k: unknown) => sourceKvGet(ctx, k),
     put: (k: unknown, v: unknown) => sourceKvPut(ctx, k, v),
-    getVariable: () => (ctx.variables.get('sourceVariable') as string | undefined) ?? '{}',
+    /**
+     * `source.getVariable()` —— 源码里**从未设置过**时返回 **空串**，不是 `'{}'`。
+     *
+     * ★★ 上游：`BaseSource.kt:336-338`
+     * ```kotlin
+     * fun getVariable(): String { return CacheManager.get("sourceVariable_${getKey()}") ?: "" }
+     * ```
+     * 我们此前写的是 `?? '{}'` —— **这一个字符级的差异会造成整源不可用**，因为
+     * 大量源的第一句就是：
+     * ```js
+     * try { $$$ = JSON.parse(source.getVariable()); if ($$$ == null) throw new Error(); …backfill… }
+     * catch (e) { $$$ = original; put($$$); }      // ← 首次运行靠**这里**初始化
+     * ```
+     * 上游返回 `''` ⇒ `JSON.parse('')` **抛错** ⇒ 走 `catch` ⇒ `$$$ = original`（**有 url/name 的完整默认对象**）。
+     * 我们返回 `'{}'` ⇒ 解析**成功** ⇒ `catch` **永不触发** ⇒ 那个 `original` 永远用不上，
+     * 而回填代码只补了 `usedIndexes/weekIndex/tag/shunt/lineType/intlLinkIndex/seaLinkIndex`
+     * （**没有 `url`、没有 `name`**）⇒ `$$$.url === undefined`。
+     *
+     * ★ 实测（`#148`，禁漫天堂（`data/sources/book-482/https___jmcomicui.net.json`）`action:'home'`）：
+     * ```text
+     * {"name":"[▶ undefined ◀]","value":"","header":true}
+     * {"name":"全部","value":"undefined/albums?o=mr&page={{page}}"}   ← ★ `undefined` 被拼进 URL
+     * ```
+     * ⇒ 请求打到 `undefined/albums` 这种地址 ⇒ **发现页 items=0**（原工单记的现象是
+     * `GET https://com18j-hbd.space/albums` 无 query —— 同一成因：URL 由 `undefined` 参与拼接）。
+     *
+     * ⚠️ 顺带纠正原工单里的一个**错误前提**：`#127` 猜「源变量 `usedIndexes` 把标题行也算进候选了」。
+     * `usedIndexes` 是**源自己**在 `loginUrl` 里维护的变量（`getRandomUnusedIndex()` 用来在
+     * `regexList` 里随机挑一条线路提取正则），**与探索页分类下标毫无关系**；
+     * 上游整仓**零处**出现该标识符（已全仓 grep 核实）。
+     */
+    getVariable: () =>
+      (ctx.variables.get('sourceVariable') as string | undefined) ?? '',
     setVariable: (v: unknown) => {
       ctx.variables.set('sourceVariable', String(v));
     },
@@ -1589,7 +1621,14 @@ function putSharedVariable(ctx: EngineContext, key: string, value: string): void
   ctx.variables.set(key, value);
   try {
     const raw = ctx.variables.get('sourceVariable');
-    const obj: Record<string, unknown> = raw && typeof raw === 'string' ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    /**
+     * ⚠️ `raw === ''` 要当成**空袋**（不能直接 `JSON.parse('')` —— 那会抛错 ⇒ 袋建不出来
+     * ⇒ **跨请求的 `@get:{k}` / `java.get(k)` 全断**，也就是 `#111` 咪咕阅读那条老路）。
+     * 之所以现在才有这个分支：过去 `primeSourceVariable` 在「没持久化过」时会预置 `'{}'`，
+     * 掩盖了空串这一支；`#148` 把那个预置去掉之后，这里必须自己认空串。
+     */
+    const obj: Record<string, unknown> =
+      typeof raw === 'string' && raw.trim() ? (JSON.parse(raw) as Record<string, unknown>) : {};
     obj[key] = value;
     ctx.variables.set('sourceVariable', JSON.stringify(obj));
   } catch {
@@ -1597,17 +1636,35 @@ function putSharedVariable(ctx: EngineContext, key: string, value: string): void
   }
 }
 
-/** 把持久化的源变量预置进本次请求的 variables（供同步的 source.getVariable 读取） */
+/**
+ * 把持久化的源变量预置进本次请求的 variables（供同步的 `source.getVariable` 读取）。
+ *
+ * ★★ **`#148`：没持久化过时「不预置」，而不是预置 `'{}'`。**
+ *
+ * 上游 `BaseSource.getVariable()`（`BaseSource.kt:336-338`）在没存过时返回**空串**：
+ * `CacheManager.get("sourceVariable_${getKey()}") ?: ""`。这个差别**不是风格问题** ——
+ * 语料里大量源的第一句就是
+ * ```js
+ * try { $$$ = JSON.parse(source.getVariable()); if ($$$ == null) throw new Error(); …补几个键… }
+ * catch (e) { $$$ = original; put($$$); }     // ← 首次运行靠这里拿到「带 url/name 的完整默认对象」
+ * ```
+ * 预置 `'{}'` 会让 `JSON.parse` **成功**、`catch` **永不触发**，而源自己的补键列表里**没有 `url`**，
+ * 于是 `$$$.url === undefined`，拼出 `undefined/albums?…` 这种 URL ⇒ 发现页 `items=0`、**不报任何错**。
+ * 实测见 `__tests__/source-getvariable.test.ts` 与 `#148` 的复现记录。
+ *
+ * ⚠️ 空串在这里是**有意义的值**（`persistSourceVariable` 只在非空时落盘，见那边的判据）。
+ */
 async function primeSourceVariable(ctx: EngineContext): Promise<void> {
   try {
     const v = await ctx.storage.get(sourceVarKey(ctx.sourceId));
     if (process.env['YUEDU_DEBUG_DETAIL']) {
       // eslint-disable-next-line no-console
-      console.log(`[prime] reqId=${String(ctx.reqId ?? '-')} src=${ctx.sourceId.slice(-22)} sv=${String(v ?? '{}').slice(0, 80)}`);
+      console.log(`[prime] reqId=${String(ctx.reqId ?? '-')} src=${ctx.sourceId.slice(-22)} sv=${String(v ?? '').slice(0, 80)}`);
     }
-    ctx.variables.set('sourceVariable', v ?? '{}');
+    // 只在**真的存过**时预置；没存过就保持「未设置」⇒ `source.getVariable()` 拿到空串（对齐上游）
+    if (typeof v === 'string' && v !== '') ctx.variables.set('sourceVariable', v);
   } catch {
-    ctx.variables.set('sourceVariable', '{}');
+    /* 读不到 ⇒ 同样保持未设置（上游 CacheManager.get 失败也是得到 null → `?: ""`） */
   }
 }
 
