@@ -364,8 +364,41 @@ export function coverTitleDivisor(characterCount: number): 7 | 9 {
 export type CoverColumn = number[];
 
 /**
+ * 上下两个字之间必须留的**净空**（相对字号），本仓扩展（上游没有这个概念）。
+ *
+ * ## 为什么必须偏离上游
+ * 上游是 `Canvas.drawText` **逐字**绘制，**没有行高/字距的概念** —— 两个字的间距就等于
+ * `textSize`。本仓走 CSS：竖排每列是 `display:flex; flex-direction:column`，
+ * 字之间的实际间距 = 行高 − 字号。而本组件为了让字在浅色宣纸底上可见，给每个字描了
+ * **内外双圈** `text-shadow`（合计外扩约 `0.055em + 0.11em ≈ 0.165em`，见 `CoverImage.vue`）。
+ * ⇒ `line-height: 1` 时**净空 = 0**，描边直接互相吃掉 ⇒
+ *   **下方字的描边压在��方字上**（用户 2026-10-01 实测「竖排：下方文字会遮挡一点上方文字」，
+ *   放大截图确认是描边粘连，不是坐标算错）。
+ *
+ * ## 为什么是0.16
+ * 描边外扩 0.165em，加上 0.16em 净空 ⇒ 相邻字的**描边之间**仍有约 0.16em 可见空隙。
+ * 再大就偏离上游观感（列高变大 ⇒ 换列阈值提前触发 ⇒ 列数变多）。
+ *⚠️ 这条只改**渲染行距**；**分列决策仍用上游的 `textSize * 1.2`**（`coverTitleColumns`），
+ *   否则列数就与Legado 不一致了。
+ */
+export const COVER_CHAR_GAP = 0.16;
+
+/**
+ * 列与列之间的**步进系数**（1 = 恰好等于字号，即列距 0），本仓扩展（上游同���）。
+ *
+ * ## 为什么需要
+ * 竖排的字是方形、字宽 = 字号 ⇒ 步进 = 字号 ⇒ **列间净空也是 0**，描边同样互相吃掉
+ * （用户 2026-10-01 实测「字与字上下左右应有适当间距」）。
+ * 取 1.18 ⇒ 列间净空 ≈ 0.18 × 字号。
+ * ⚠️ **顺带是个安全边界**：列 x 起点固定 `0.2*宽`，作者列固定 `0.8*宽` ⇒
+ *   列数上限从「0.6/字号」降到「0.6/(字号×1.18)」≈ 5 列，长书名**不会撞上作者列**
+ *   （上游那个步进能排到 6 列，最后一列的描边会压到作者那一列上）。
+ */
+export const COVER_COLUMN_GAP = 1.18;
+
+/**
  * 竖排书名的分列 —— 逐字照抄上游 `coverTitleColumnOffsets`
- * （`CoverImageView.kt:100-135`）。
+ *（`CoverImageView.kt:100-135`）。
  *
  * @param characterCount 字数（已按`Array.from` 数过，不是 `length`）
  * @param viewHeight封面高（px 或 cqw 换算后的值，与 viewWidth 同一坐标系）
@@ -446,6 +479,16 @@ export interface CoverTitleLayout {
   textSize: number;
   /** 各列底部的最大值（喂给coverTitleColumnStartY 做底部对齐） */
   maxColumnBottom: number;
+  /**
+   * ★ **渲染行高**（px）＝ `textSize × (1.2 + COVER_CHAR_GAP)` —— 组件据此设 `.cv-col` 的
+   * `line-height`，同列内相邻字的 Y 间距就等于它。
+   *
+   * 为什么单独带出来（`#181` 用户实测「下方文字遮挡上方文字」）：
+   * **分列**必须按上游的 `textSize × 1.2` 算（否则列数就变了），
+   * 而**渲染**要按带净空的行高摆（否则描边吃掉间距）。
+   * ⚠️ 别改成「用 renderLineHeight 去分列」—— 那会让列数与Legado 不一致。
+   */
+  renderLineHeight: number;
 }
 
 export function coverTitleLayout(
@@ -459,6 +502,7 @@ export function coverTitleLayout(
   // 行高：上游 `textHeight` 来自 Paint.getTextHeight()，约 = 字号 × 1.17（Android 默认字体含上下伸部）
   // 这里取 1.2：CSS 侧算的是「行盒高度」，比字形包围盒略大一点，视觉上更接近上游截图。
   const textHeight = textSize * 1.2;
+  const renderLineHeight = textSize * (1.2 + COVER_CHAR_GAP);
   const offsets = coverTitleColumns(chars.length, viewHeight, textHeight);
   const bottoms = offsets.map((col) => col[col.length - 1]);
   const maxColumnBottom = bottoms.length ? Math.max(...bottoms) : 0;
@@ -470,7 +514,8 @@ export function coverTitleLayout(
     consumed += col.length;
     return {
       // 上游：首列 0.2*宽，后续列每列 +textSize（`:371`、`:379`）
-      x: viewWidth * 0.2 + textSize * ci,
+      //★ 本仓：步进 × COVER_COLUMN_GAP（列间留净空，见常量注释的「安全边界」那条）
+      x: viewWidth * 0.2 + textSize * COVER_COLUMN_GAP * ci,
       // 上游 `coverTitleColumnStartY(viewHeight*0.2, maxColumnBottom, offsets.last())`
       y: coverTitleColumnStartY(viewHeight * 0.2, maxColumnBottom, col[col.length - 1]),
       chars: slice,
@@ -478,7 +523,7 @@ export function coverTitleLayout(
       fs: textSize,
     };
   });
-  return { textSize, textHeight, maxColumnBottom, columns };
+  return { textSize, textHeight, renderLineHeight, maxColumnBottom, columns };
 }
 
 /**
@@ -490,6 +535,8 @@ export interface CoverAuthorLayout {
   y: number;
   chars: string[];
   textSize: number;
+  /** 渲染行高（px）＝ 字号 × (1.2 + COVER_CHAR_GAP)，与书名列同一口径（见 {@link COVER_CHAR_GAP}） */
+  renderLineHeight: number;
   /** 放不下被截断掉了几个（组件可据此决定要不要提示） */
   truncated: number;
 }
@@ -507,7 +554,14 @@ export function coverAuthorLayout(
   // 上游逐字下移，`startY > viewHeight*0.95` 就 return（`:417-419`）
   const fit = Math.floor((viewHeight * 0.95 - y) / textHeight) + 1;
   const kept = chars.slice(0, Math.max(0, Math.min(chars.length, fit)));
-  return { x: viewWidth * 0.8, y, chars: kept, textSize, truncated: chars.length - kept.length };
+  return {
+    x: viewWidth * 0.8,
+    y,
+    chars: kept,
+    textSize,
+    renderLineHeight: textSize * (1.2 + COVER_CHAR_GAP),
+    truncated: chars.length - kept.length,
+  };
 }
 
 /* ============================================================================

@@ -12,6 +12,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  COVER_CHAR_GAP,
+  COVER_COLUMN_GAP,
   coverAuthorLayout,
   coverTitleColumnStartY,
   coverTitleColumns,
@@ -62,12 +64,46 @@ test('★ coverTitleColumnStartY：各列**底部对齐**（短列往下压）',
   assert.equal(coverTitleColumnStartY(20, 60, 100), 20, '不可能发生，但要防负偏移');
 });
 
-test('★ coverTitleLayout：列 x = 0.2*宽 + 行高*列序（上游 :371/:379）', () => {
+test('★ coverTitleLayout：列 x = 0.2*宽 + 字号*COVER_COLUMN_GAP*列序', () => {
   const l = coverTitleLayout('一二三四五六七八九十十一十二', W, H, 7);
   const ts = W / 7;
   l.columns.forEach((c, i) => {
-    assert.ok(Math.abs(c.x - (W * 0.2 + ts * i)) < 1e-9, `第 ${i} 列 x 应= 0.2*宽 + 字号*${i}`);
+    assert.ok(Math.abs(c.x - (W * 0.2 + ts * COVER_COLUMN_GAP * i)) < 1e-9,
+      `第 ${i} 列 x 应 = 0.2*宽 + 字号*${COVER_COLUMN_GAP}*${i}`);
   });
+  // ★ 步进系数必须 > 1：竖排字是方形、字宽=字号 ⇒ 步进=字号 ⇒ 列间净空为 0，
+  //   描边会互相吃掉（用户 2026-10-01：「字与字上下左右应有适当间距」）。
+  assert.ok(COVER_COLUMN_GAP > 1, '列步进系数必须 > 1，否则列间没有净空');
+});
+
+test('★ coverTitleLayout：渲染行高比分列行高多 COVER_CHAR_GAP（防描边吃字距）', () => {
+  // 回归锁的是**这次缺陷的根因**（用户 2026-10-01 实测「竖排：下方文字遮挡上方文字」）：
+  // 分列按上游 textSize*1.2，渲染必须按 textSize*(1.2+GAP) —— 两者不可混用。
+  const l = coverTitleLayout('一二三四五六七八九十十一十二', W, H, 7);
+  assert.ok(Math.abs(l.renderLineHeight - l.textSize * (1.2 + COVER_CHAR_GAP)) < 1e-9,
+    `渲染行高应 = 字号*(1.2+${COVER_CHAR_GAP})，实际 ${l.renderLineHeight}`);
+  assert.ok(l.renderLineHeight > l.textHeight,
+    '渲染行高必须**大于**分列行高，否则渲染行距会比决策行距紧 ⇒ 描边粘连复发');
+  // ★ 净空必须大于描边外扩（约 0.165em，见 CoverImage.vue 的 text-shadow）
+  assert.ok(COVER_CHAR_GAP >= 0.16, `净空 ${COVER_CHAR_GAP} 偏小，会被 0.165em 的描边吃掉`);
+});
+
+test('★ coverAuthorLayout：作者列也要有渲染行高（与书名列同口径）', () => {
+  const a = coverAuthorLayout('江余舟', W, H);
+  assert.ok(Math.abs(a.renderLineHeight - a.textSize * (1.2 + COVER_CHAR_GAP)) < 1e-9,
+    '作者列的渲染行高与书名列必须同一口径，否则作者那列的字会粘连');
+});
+
+test('★ 竖排：列末不能撞进作者列（x + 半字宽 < 0.8*宽 - 半字宽）', () => {
+  // 步进从 1.0 提到 1.18 的**副作用收益**：长书名列数上限从 6 降到 5，
+  // 最后一列的描边不再压到作者那一列上（上游那个步进会撞）。
+  const l = coverTitleLayout('南风寻秋弃子掉马京圈财闰童命将他宠坏', W, H, 9);
+  const last = l.columns[l.columns.length - 1];
+  assert.ok(last, '本样本应至少有一列');
+  const halfTitle = l.textSize / 2;
+  const halfAuthor = (W / 10) / 2;
+  assert.ok(last.x + halfTitle + halfTitle <= W * 0.8 - halfAuthor,
+    `末列 x=${last.x} 与作者列 x=${W * 0.8} 会相撞`);
 });
 
 test('★ coverTitleLayout：底部对齐 —— 短列的 y 更大（往下）', () => {

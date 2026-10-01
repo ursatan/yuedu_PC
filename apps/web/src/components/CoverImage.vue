@@ -274,14 +274,25 @@ onBeforeUnmount(() => {
           v-for="(col, ci) in titleLayout?.columns ?? []"
           :key="ci"
           class="cv-col cv-col-t"
-          :style="{ left: col.x + 'px', top: col.y + 'px', fontSize: col.fs + 'px' }"
+          :style="{
+            left: col.x + 'px',
+            top: col.y + 'px',
+            fontSize: col.fs + 'px',
+            lineHeight: (titleLayout?.renderLineHeight ?? 0) + 'px',
+          }"
         >
           <span v-for="(ch, k) in col.chars" :key="k" class="cv-ch">{{ ch }}</span>
         </div>
         <div
           v-if="authorLayout"
           class="cv-col cv-col-a"
-          :style="{ left: authorLayout.x + 'px', top: authorLayout.y + 'px', fontSize: authorLayout.textSize + 'px', '--cv-k': 1.2 }"
+          :style="{
+            left: authorLayout.x + 'px',
+            top: authorLayout.y + 'px',
+            fontSize: authorLayout.textSize + 'px',
+            lineHeight: authorLayout.renderLineHeight + 'px',
+            '--cv-k': 1.2,
+          }"
         >
           <span v-for="(ch, k) in authorLayout.chars" :key="k" class="cv-ch">{{ ch }}</span>
         </div>
@@ -377,7 +388,11 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   font-weight: 800;
-  line-height: 1;
+  /* ⚠️ `line-height` 由**模板按 `renderLineHeight` 内联**（`coverTitleLayout` /
+     `coverAuthorLayout` 的返回值），不要在这里写死 `1`——
+     字距为 0 时**描边会把上下两个字吃掉**（用户 2026-10-01 实测「竖排：下方文字遮挡上方文字」，
+     放大截图确认是描边粘连）。见 `styles/ui-theme.ts` 的 `COVER_CHAR_GAP`。
+     另注：`align-items: center` + 逐字行盒 ⇒ 每字水平居中，与上游 `textAlign = CENTER` 一致。 */
   white-space: nowrap;
 }
 .cv-ch {
@@ -388,15 +403,26 @@ onBeforeUnmount(() => {
 
 /* ---- 横排（上游 `drawHorizontalTextCover`，CoverImageView.kt:428-498）----
    书名占 78% 宽居中、起点 viewHeight*0.1，最多 4 行（HORIZONTAL_TITLE_MAX_LINES）；
-   作者右对齐、基线 viewHeight*0.92、宽 65%。 */
+   作者右对齐、基线 viewHeight*0.92、宽 65%。
+
+   ⚠️ `#181` 用户实测两处（横屏宽扁封面）：
+   ① 「字间距太小，字挨着字」⇒ `letter-spacing: 0.14em`（上游 Android 用 Canvas 逐字 drawText，
+      间距天然为 0；本仓走 CSS 必须自己补 —— 与竖排的 `COVER_CHAR_GAP` 同一个道理）。
+   ② 「字上端离装饰线太近」⇒ 首行 top 由 `margin-top: 9%` 抬到 **16%**。
+      上游 0.1 是给 4:3 竖版封面设计的；本仓的横屏卡片**顶部有一圈装饰花纹**
+      （默认封面那张宣纸图），9% 正好压在花纹上。抬到 16% 后第一行落在用户参考图里
+      「第二行字的位置」。⚠️ 别再往上抬：4 行 × (1.2+0.14) 行高在扁封面上会溢出底部。 */
 .cv-text.h { display: flex; flex-direction: column; }
 .cv-text.h .t {
-  margin: 9% auto 0;
+  margin: 16% auto 0;
   width: 78%;
   text-align: center;
   font-size: calc(100cqw / var(--cv-title-div, 7));
   font-weight: 800;
-  line-height: 1.2;
+  line-height: 1.34;
+  letter-spacing: 0.14em;
+  /* 字距会把末字也推出去一点 ⇒ 右侧补偿，否则视觉上偏左 */
+  text-indent: 0.14em;
   display: -webkit-box;
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
@@ -408,6 +434,7 @@ onBeforeUnmount(() => {
   text-align: right;
   font-size: calc(100cqw / 10);
   font-weight: 500;
+  letter-spacing: 0.1em;
   --cv-k: 1.2;
   white-space: nowrap;
   overflow: hidden;
