@@ -65,7 +65,7 @@ grep -c "tocError" apps/desktop/server-bundle.mjs        # 例：#161 的标记
 | **待办与编号** | ★ [`docs/live/backlog.md`](backlog.md)（**编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起） | 已在仓库内 ✓。**「下一步做什么」只看它** |
 | 探针 | `F:\yuedu_PC\tmp\probe-*.mjs` **（不在 git 里！）** | 同机同盘 ⇒ 直接可用；换机器：先把 `F:\yuedu_PC\tmp\probe-*` 打包拷过去（清单见 `docs/ref/probe-inventory-20260928.md`） |
 | 技能（Skill） | `C:\Users\SATAN\.workbuddy\skills\` | 见 §2.3 |
-| 工作区记忆 | `C:\Users\SATAN\WorkBuddy\<日期时间>\.workbuddy\memory\` | 见 §2.4（**新账号的工作区目录名不同，需要复制**） |
+| 工作区记忆 | `F:\yuedu_PC\.workbuddy\memory\` | **已在仓库内 ✓**（2026-09-30 起固定到仓库，随 git 走）。见 §2.4 |
 
 ### 2.2 环境检查（三条命令，逐条跑）
 
@@ -103,10 +103,15 @@ cd /f/yuedu_PC && pnpm --filter web build          # 前端构建（服务端按
 > `C:\Users\<新用户>\.workbuddy\skills\`，或在 WorkBuddy 里重新安装同名技能。
 > 不装技能也能干活 —— 但会丢掉「按类别修 / 探针套路」这些沉淀，建议装上。
 
-### 2.4 工作区记忆（需要主动复制）
+### 2.4 工作区记忆（**已固定到仓库内，不再需要复制**）
+
+> ⚠️ **2026-09-30 起**：本项目的工作区记忆**固定在仓库里** ⇒ **`F:\yuedu_PC\.workbuddy\memory\`**
+> （`MEMORY.md` + 按日 `YYYY-MM-DD.md` + `topics/`），**随 git 走**
+> ⇒ 换账号 / 换机器 `git clone` 之后自然就在，**不需要再手工复制**。
+> 下面的做法是旧做法（记忆还在 WorkBuddy 会话目录里时用的），留着只为看懂历史提交。
 
 `WorkBuddy` 的工作区目录名是**会话时间戳**（如 `2026-09-05-22-36-09`），新账号会新建一个目录
-⇒ **旧记忆不会自动出现**。把这两样复制过去即可（powerShell）：
+⇒ **旧记忆不会自动出现**。当时要把这两样复制过去（powerShell）：
 
 ```powershell
 # 旧工作区记忆 → 新工作区（把 <新工作区目录> 换成新会话的目录名）
