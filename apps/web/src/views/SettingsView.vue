@@ -247,6 +247,25 @@ function exportCookies() {
           <div class="setting-info"><b>续读记忆</b><span>打开书架卡片自动定位到最后阅读章节</span></div>
           <span class="tag green">已启用</span>
         </div>
+        <!-- `#144`：阅读时长记录（`AppConfig.enableReadRecord`，默认开） -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>记录阅读时长</b>
+            <span>
+              对应上游 `AppConfig.enableReadRecord`（默认 **开**）。按**书名**累计阅读时间（同上游
+              `ReadRecord` 主键），存在服务端并在换设备时聚合；翻章/离开阅读/页面隐藏时结算。
+            </span>
+          </div>
+          <div class="setting-input">
+            <label class="rr-global" data-rr-global>
+              <input
+                type="checkbox" :checked="reader.prefs.enableReadRecord"
+                @change="reader.patchPrefs({ enableReadRecord: !reader.prefs.enableReadRecord })"
+              />
+              {{ reader.prefs.enableReadRecord ? '已启用' : '已关闭' }}
+            </label>
+          </div>
+        </div>
         <!-- 5-5：正文预缓存窗口（用户要求：默认保持 20 章未读正文缓存） -->
         <div class="setting-row">
           <div class="setting-info">

@@ -1008,6 +1008,11 @@ export interface GlobalReaderPrefs {
   bookshelfSort: number;
   /** 正文默认启用净化（`AppConfig.replaceEnableDefault`，`AppConfig.kt:680`）。默认 true */
   replaceEnableDefault: boolean;
+  /**
+   * **记录阅读时长**（`#144`，`AppConfig.enableReadRecord`，`AppConfig.kt:556-559`）。默认 true。
+   * 关 = 不累计也不上报 `read-time`（上游 `ReadBook.upReadTime():617` 的第一行就是这个门）。
+   */
+  enableReadRecord: boolean;
   /** **适配刘海**（把正文扩展到屏幕缺口区域）。`ReadBookConfig.readBodyToLh`
    *  （声明 `ReadBookConfig.kt:370` · 读取 `AppConfig.kt:107-108`），默认 true。
    *  界面文案见 `strings.xml` 的 `read_body_to_lh` = **「扩展到刘海」/「Extend to cutout」**。
@@ -1208,6 +1213,7 @@ export function emptyGlobalReaderPrefs(): GlobalReaderPrefs {
     chineseConverterType: ChineseConvertType.none,
     bookshelfSort: 0,
     replaceEnableDefault: true,
+    enableReadRecord: true,
     readBodyToLh: true,
     autoReadSpeed: 10,
     audioSkipOpenCredits: 0,

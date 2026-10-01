@@ -34,7 +34,9 @@ import {
 import {
   getPrefs as getPrefsRemote,
   patchPrefs as patchPrefsRemote,
+  putReadTime as putReadTimeRemote,
 } from '../user-data';
+import { createReadTimeMeter } from '../utils/read-time';
 import {
   createPusher, pull as pullEntity, pullObject, pushDiff, pushObject, readLocal, readLocalObject,
   reconcile as reconcileEntity, registerSyncTarget, writeLocal, writeLocalObject,
@@ -1452,7 +1454,59 @@ export const useReaderStore = defineStore('reader', () => {
     // 照 Legado `ReadBook.saveRead()`：保存阅读进度时清零「有更新」高亮
     b.lastCheckCount = 0;
     saveShelf();
-    if (b.kind === 'video') recordWatch(b.sourceId, b.payload, b.title, b.cover, ch);
+    if (b.kind === 'video') {
+      recordWatch(b.sourceId, b.payload, b.title, b.cover, ch);
+    } else {
+      // ★ `#144`：翻章 = 阅读时长结算点（上游 `upReadTime` 就挂在翻章路径 `ReadBook.kt:925`）。
+      //   影视不计「阅读时长」（它有观看历史自己的进度通道）。
+      readMeter.lap();
+    }
+  }
+
+  // ---- 阅读时长上报（`#144` 主线收尾）----
+  // 语义照抄 `ReadBook.upReadTime()`（ReadBook.kt:616-627）：结算即重启、墙钟、
+  // 门控 `AppConfig.enableReadRecord`（契约 `prefs.enableReadRecord`，默认 true）。
+  // 可注入实现在 `utils/read-time.ts`（单测 6 条锁住累计/失败攒账/门控/换书）。
+  const READTIME_PENDING_KEY = 'yuedu-readtime-pending';
+  let readWarnedOffline = false; // warnOnce 留痕（铁律 3：静默兜底是温床）
+  const readMeter = createReadTimeMeter({
+    now: () => Date.now(),
+    getPendingMs: () => Number(localStorage.getItem(READTIME_PENDING_KEY) ?? '0') || 0,
+    setPendingMs: (ms) => {
+      if (ms > 0) localStorage.setItem(READTIME_PENDING_KEY, String(ms));
+      else localStorage.removeItem(READTIME_PENDING_KEY);
+    },
+    async put(bookName, author, deltaMs) {
+      try {
+        await putReadTimeRemote({ bookName, author, deltaMs });
+        readWarnedOffline = false;
+      } catch (e) {
+        // 失败已由 meter 攒进 pending（下次结算先冲），这里只留痕——不静默
+        if (!readWarnedOffline) {
+          readWarnedOffline = true;
+          console.warn(`[reader] 阅读时长上报失败（已攒账，恢复后自动补发）：${String((e as Error)?.message ?? e)}`);
+        }
+      }
+    },
+    enabled: () => prefs.value.enableReadRecord !== false,
+  });
+  /** 进入阅读界面（`ReaderOverlay` 挂载时调）。书名/作者取当前书（聚合主键按**书名**，D2） */
+  function beginReadSession(): void {
+    const d = detail.value;
+    readMeter.begin({ bookName: d?.title ?? '', author: d?.author });
+  }
+  /** 离开阅读界面（`ReaderOverlay` 卸载时调）：结算并停表 */
+  function endReadSession(): void {
+    readMeter.end();
+  }
+  // 页面隐藏/恢复：结算暂停，可见且还在阅读则继续（观感对齐上游「离开界面就停」）
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) readMeter.pause();
+      else readMeter.resume();
+    });
+    // 关页前的最后一搏（sendBeacon 级别的尽力而为；失败仍走攒账）
+    window.addEventListener('pagehide', () => readMeter.end());
   }
 
   // ---- 观影历史 ----
@@ -2243,6 +2297,7 @@ export const useReaderStore = defineStore('reader', () => {
     displayTitle, displayParagraphs, tocTitleAt, convertedChapter, convertedTocTitles,
     it0, switching, switchResults, switchOpen, shelf,
     watchHistory, watchSorted, recordWatch, removeWatch, clearHistory, recordProgress, bookShelf, videoShelf,
+    beginReadSession, endReadSession,
     saveShelf, currentKey, hasInShelf, inCurrentShelf, toggleShelf, removeFromShelf, addToShelf,
     // 书架分组（见 shelf-groups.ts）
     groups, groupsSorted, groupsVisible, groupBookCount, ungroupedCount, shelfSort, setShelfSort,

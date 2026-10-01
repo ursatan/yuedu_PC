@@ -1084,6 +1084,8 @@ const onEscClose = (e: KeyboardEvent): void => {
   if (cacheOpen.value) cacheOpen.value = false;
 };
 onMounted(() => {
+  // ★ `#144`：进入阅读 = 阅读时长开始计时（离开/关页/翻章各自结算，见 stores/reader.ts）
+  r.beginReadSession();
   window.addEventListener('keydown', onKey);
   window.addEventListener('keydown', onEscClose);
   document.addEventListener('selectionchange', onSelectionChangeThrottled);
@@ -1093,6 +1095,8 @@ onMounted(() => {
   window.addEventListener('scroll', hideSelMenu, true);
 });
 onBeforeUnmount(() => {
+  // ★ `#144`：离开阅读 = 结算时长并停表
+  r.endReadSession();
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('keydown', onEscClose);
   document.removeEventListener('selectionchange', onSelectionChangeThrottled);
