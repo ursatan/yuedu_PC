@@ -58,7 +58,7 @@
 | 编号 | 任务 | 状态 | 阻塞 |
 |---|---|---|---|
 | **`#144`** |**四项端点在前端功能落地时双写**：`prefs` ✅（随 #145）· `highlights` ✅（`b82dee0`）· `replaceRules` ✅（`08266ca`）· **剩 `read-records`（阅读时长上报）＝主线收尾项**。已核实的落地要点：`ReadRecord.kt:8-21` 主键=`(deviceId,bookName)`、`readTime` 累计 ms/`lastRead`；累计点=`ReadBook.upReadTime()`（`ReadBook.kt:616-627`，翻章/进度结算 `:926`），受 `AppConfig.enableReadRecord`（默认 true）控制，**墙钟时间**；契约缺 `enableReadRecord` 需新增；端点 `PUT /api/user/read-time` 与客户端 `putReadTime` 已就绪 ⇒ **只差前端计时与上报**。（全文见 `docs/archive/backlog-full-20261101.md`）| 🟡 **部分交付** | 剩 `read-records`（阅读时长上报）。★ **已核实的落地要点（2026-09-30，别再查一遍）**：`ReadRecord`（`ReadRecord.kt:8-21`）主键 = `(deviceId, bookName)`、字段 `readTime`(累计 ms)/`lastRead`；累计点是 `ReadBook.upReadTime()`（`ReadBook.kt:616-627`）—— 受全局开关 `AppConfig.enableReadRecord`（`AppConfig.kt:556`，默认 **true**）控制、`readTime += now - readStartTime`（**墙钟时间，不是活跃时间**）后重置起点，调用时机是**翻章/进度结算**（`ReadBook.kt:926`）。<br>**本仓现状**：契约 `ReadRecord` ✅（含 `ReadRecordShow`）、端点 `PUT /api/user/read-time`（`deltaMs` 累加，`deviceId` 默认 `'local'`）✅、客户端 `putReadTime` ✅ ⇒ **只差前端计时与上报**；契约**尚缺 `enableReadRecord`**（AppConfig 层，需新增） |
-| **`#141`** | **影视观看记录（watchHistory）上服务端**（↩️ 2026-10-01 晚用户拍板「影视也入库」，D1 由 A 改判）—— ★ 前提：先把 `shelf` 与 `watchHistory` 合并成一个集合（两数组同套主键，硬接会互相删；方案参考 D1-B：按 Legado `books`+`BookType.notShelf` 位）；契约/端点/前端双写，与 `read-records` 同批做最省 | ⬜ **待办（主线下一项）** | 无 |
+| **`#141`** |✅ **已交付 2026-10-01 晚**（`577da04`）：D1-B「books + notShelf 位」—— 契约加 `progressSec`/`durationSec`（秒）· SQLite v3→v4 · 映射位/进度双向往返 · store 侧 recordWatch/recordProgress upsert notShelf 行（复用书架增量推送，零新端点）· hasInShelf/videoShelf 排除历史行 · toggleShelf/addToShelf 对历史行**转正** · hydrate 回填跨设备历史。全量测试 exit=0 + 冒烟位/进度无损往返|✅ 已交付 2026-10-01| 无 |
 
 ### Phase 2 / 3 · 功能
 

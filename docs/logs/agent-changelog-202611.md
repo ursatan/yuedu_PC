@@ -238,3 +238,23 @@ print(len(re.sub(r'\s','', s)))# 阈值按「非空白字符」口径
   （真实形态），并保留防空转成对断言（clean run 不得挂字段）。
 - **验收**：core 394 / facade 34 / web 161 / server 26 全过 · typecheck 6 包 ·
   冒烟：demo search 正常响应**无** netTruncated。⚠️ bundle 已重打 ⇒ **需重启 3000**。
+
+---
+
+## 2026-11-01（晚 4）· `#141` 观影历史上服务端（`577da04`）
+
+- **方案**：D1-B「books + `BookType.notShelf` 位」——**一部剧一行**（收藏行与历史行共用主键，
+  不建第二个集合，否则「同主键两行、两个 plan 互相删」——`#141` 登记时的重启前提照此落地）。
+- **实现**：① 契约 `ShelfBook` 加 `progressSec`/`durationSec`（秒，Legado 没有的本仓扩展）；
+  ② SQLite **v3→v4**（`ALTER TABLE` + `version<=3` 跳版直升防重复加列）；③ `user-map` 位/进度双向往返
+  （`notShelf` = 0b100_0000_0000 实测自 contract）；④ store：`recordWatch`/`recordProgress` upsert
+  notShelf 行 ⇒ **复用书架增量推送，零新端点**；`removeWatch`/`clearHistory` 只删 notShelf 行
+  （收藏行绝不动）；`hasInShelf`/`videoShelf` 排除 notShelf（看过≠收藏）；`toggleShelf`/`addToShelf`
+  对历史行**转正**；`hydrateShelf` 把服务端历史行回填本地（跨设备恢复）。
+- **踩坑**：冒烟第一次 PUT 手算 `type=4196` 漏了 notShelf 位（4196 & 1024 = 0）——
+  正确值 1028（video 4 + notShelf 1024）；另：后台 `(… &)` 起的冒烟实例**跨调用会被回收**，
+  PUT=000 不是服务端问题，起实例+请求+清理必须同一次调用。
+- **验收**：全量 `pnpm -r test` exit=0（core 394 · engine-legado 219 · engine-maccms 40 ·
+  facade 34 · web 162 · server 26）；typecheck 6 包；冒烟：位与 731.5s/2700s/集标题无损往返，NUL 主键完整。
+- **遗留**：工作区有一个用户改的源文件（`303wx` 正文选择器），未混入本提交，待用户自行提交。
+- ⚠️ dist 已重建 ⇒ **需重启 3000**。
