@@ -46,10 +46,19 @@
  * 所以父级给 `.poster` / `.cover` 这类**尺寸 + 圆角 + overflow** 样式仍然生效；
  * 但父级的 `.poster.ph .t` 这类**后代选择器不会**命中本组件内部的 `.t`。
  */
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useReaderStore } from '../stores/reader';
 import { imgSrc } from '../utils/img';
-import { coverParamsFor, coverTextColors, coverTitleDivisor, normalizeCoverText, useDefaultCover, withAlpha } from '../styles/ui-theme';
+import {
+  coverAuthorLayout,
+  coverParamsFor,
+  coverTextColors,
+  coverTitleDivisor,
+  coverTitleLayout,
+  normalizeCoverText,
+  useDefaultCover,
+  withAlpha,
+} from '../styles/ui-theme';
 
 const props = defineProps<{
   /** 源站给的封面地址（可空） */
@@ -92,7 +101,7 @@ const state = ref<LoadState>('idle');
 /** 当前真正在显示的地址（`loading` 时为 '' ⇒ 不显示旧图） */
 const shown = ref('');
 /** 本次请求的 token：防止「后发先至」——旧请求晚回来时不得覆盖新图 */
-let token =0;
+let token = 0;
 
 const params = computed(() => coverParamsFor(reader.prefs.cover, reader.uiIsNight));
 const keepPunct = computed(() => reader.prefs.cover.coverKeepPunctuation);
@@ -170,6 +179,47 @@ const titleDiv = computed(() => coverTitleDivisor(Array.from(name.value).length)
  * `loading` 那一帧不是默认封面（只是等真图的空位），画字会变成「旧书名配新封面」。
  */
 const showText = computed(() => useDefault.value || state.value === 'error');
+
+/* ---- `#177` 竖排布局：按上游逐字算出的坐标摆位（不再交给 `writing-mode`）----
+ * 为什么：上游的换列/压缩是**逐字推进 + 阈值判断**（`coverTitleColumnOffsets`），
+ * CSS 的 `writing-mode` 只会「按容器高度自动换列」，做不出「最后两个字压缩 1/5 行高」
+ * 这类动作 ⇒ 决策搬进 TS（`styles/ui-theme.ts`，有单测），CSS 只负责摆。
+ *
+ * ⚠️ **必须用实测的宽高，不能假设比例**：上游用的就是 `renderWidth/renderHeight`（视图实际尺寸），
+ *   而本仓各页封面比例不同（发现页 `2/3`、影院 `3/4`、书架 `2/3`）⇒ 猜比例会算错列数。
+ *   做法：`ResizeObserver` 量一次，拿到像素宽高后原样喂给 {@link coverTitleLayout}（与上游同构）。
+ *   容器还没布局出来时（size 为 0）返回空 ⇒ 不画字（而不是画一堆NaN 坐标）。 */
+const box = ref<{ w: number; h: number }>({ w: 0, h: 0 });
+const ro = ref<ResizeObserver | null>(null);
+/** 生成封面那层元素（要量的就是它） */
+const genEl = ref<HTMLElement | null>(null);
+
+const titleLayout = computed(() => {
+  const { w, h } = box.value;
+  if (!name.value || w <= 0 || h <= 0) return null;
+  return coverTitleLayout(name.value, w, h, titleDiv.value);
+});
+const authorLayout = computed(() => {
+  const { w, h } = box.value;
+  if (!author.value || w <= 0 || h <= 0) return null;
+  return coverAuthorLayout(author.value, w, h);
+});
+
+onMounted(() => {
+  if (typeof ResizeObserver === 'undefined' || !genEl.value) return;
+  const r = new ResizeObserver((entries) => {
+    const e = entries[0];
+    if (!e) return;
+    // contentRect 是内容盒（不含 border/padding）—— 与上游的「视图内容尺寸」一致
+    box.value = { w: e.contentRect.width, h: e.contentRect.height };
+  });
+  r.observe(genEl.value);
+  ro.value = r;
+});
+onBeforeUnmount(() => {
+  ro.value?.disconnect();
+  ro.value = null;
+});
 </script>
 
 <template>
@@ -186,6 +236,7 @@ const showText = computed(() => useDefault.value || state.value === 'error');
   -->
   <div
     v-else
+    ref="genEl"
     class="cv-gen"
     :class="[grad, { 'cv-loading': state === 'loading' }]"
     :style="{
@@ -196,10 +247,37 @@ const showText = computed(() => useDefault.value || state.value === 'error');
       '--cv-title-div': String(titleDiv),
     }"
   >
-    <div v-if="showText" class="cv-text" :class="{ h: reader.prefs.cover.coverHorizontal }">
-      <span v-if="name" class="t">{{ name }}</span>
-      <span v-if="author" class="a">{{ author }}</span>
-    </div>
+    <!-- `#177` 文字层，两种排版分开渲染：
+         · 横排（coverHorizontal）⇒ 交给 CSS（上游 `drawHorizontalTextCover`
+           是「标题居中 4 行 + 作者右对齐单行」，CSS 原生能做，且不涉及逐字决策）；
+         · 竖排（默认，也是上游的默认）⇒ **按 {@link coverTitleLayout} 算出的坐标逐列摆**。
+    ⚠️ 竖排不用 `writing-mode`：上游换列是逐字推进 + 阈值判断（`coverTitleColumnOffsets`），
+         `writing-mode` 只会「按容器高度自动换列」，做不出「最后两字压缩 1/5 行高」。 -->
+    <template v-if="showText">
+      <!-- 横排 -->
+      <div v-if="reader.prefs.cover.coverHorizontal" class="cv-text h">
+        <span v-if="name" class="t">{{ name }}</span>
+        <span v-if="author" class="a">{{ author }}</span>
+      </div>
+      <!-- 竖排：列 x 是**中心线**（上游 `textAlign = CENTER`）⇒ 配 translateX(-50%) -->
+      <div v-else class="cv-text v">
+        <div
+          v-for="(col, ci) in titleLayout?.columns ?? []"
+          :key="ci"
+          class="cv-col"
+          :style="{ left: col.x + 'px', top: col.y + 'px', fontSize: col.fs + 'px' }"
+        >
+          <span v-for="(ch, k) in col.chars" :key="k" class="cv-ch">{{ ch }}</span>
+        </div>
+        <div
+          v-if="authorLayout"
+          class="cv-col"
+          :style="{ left: authorLayout.x + 'px', top: authorLayout.y + 'px', fontSize: authorLayout.textSize + 'px', '--cv-k': 1.2 }"
+        >
+          <span v-for="(ch, k) in authorLayout.chars" :key="k" class="cv-ch">{{ ch }}</span>
+        </div>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -252,7 +330,8 @@ const showText = computed(() => useDefault.value || state.value === 'error');
    偏移用 8 方位（4 正交 + 4 斜）近似 Android 的 STROKE，比纯 -webkit-text-stroke 更饱满。
    ⚠️ 别删掉任一圈：只留深圈 ⇒ 深色底图上字就没了；只留浅圈 ⇒ 浅色底图上字就没了。 */
 .cv-text .t,
-.cv-text .a {
+.cv-text .a,
+.cv-text .cv-col {          /* `#177` 竖排：描边挂在列上（`.cv-ch` 继承 color/shadow） */
   color: var(--cv-fill);
   font-family: inherit;
   /* 内圈/外圈偏移。作者描边按上游 `strokeWidth = textSize / 5` 比书名的 `/6` 宽 ⇒ 倍率放大 */
@@ -274,28 +353,28 @@ const showText = computed(() => useDefault.value || state.value === 'error');
    书名列从左侧 20% 起（上游 startX = renderWidth * 0.2f；逐列向右 = vertical-lr），
    作者单列靠右 80%（上游 startX = renderWidth * 0.8f），
    两列都**底部对齐**（上游 `coverTitleColumnStartY` / `startY = viewHeight*0.95 - …`）。 */
-.cv-text:not(.h) {
-  writing-mode: vertical-lr;
-  text-orientation: upright;
-}
-.cv-text:not(.h) .t {
+/* ---- 竖排（上游 `generateCoverBitmap` 的默认分支，`CoverImageView.kt:356-425`）----
+   ⚠️ `#177` 起**不再用 `writing-mode`**：上游的换列/压缩是逐字推进 + 阈值判断
+   （`coverTitleColumnOffsets`，`:100-135`），CSS 的自动换列做不出来。
+   现在是：TS 算好每列的 `left`（中心线）/`top`/`font-size` → 这里按绝对定位逐字摆。
+   · `.cv-text` 只做定位上下文 + 裁剪；
+   · `.cv-col` 一列，`left` 是**中心线**（上游 `textAlign = CENTER`，`:361`）⇒ `translateX(-50%)`；
+   · `.cv-ch` 一个字，`line-height: 1` 让行盒等于字号（与上游按 textSize 递进一致）。 */
+.cv-text.v { position: absolute; inset: 0; overflow: hidden; }
+.cv-col {
   position: absolute;
-  left: 18%; bottom: 6%;
-  max-height: 74%;
-  font-size: calc(100cqw / var(--cv-title-div, 7));
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   font-weight: 800;
-  line-height: 1.15;
-  overflow: hidden;
+  line-height: 1;
+  white-space: nowrap;
 }
-.cv-text:not(.h) .a {
-  position: absolute;
-  right: 14%; bottom: 6%;
-  max-height: 60%;
-  font-size: calc(100cqw / 10); /* 上游 authorPaint.textSize = viewWidth / 10 */
-  font-weight: 500;
-  line-height: 1.2;
-  --cv-k: 1.2;
-  overflow: hidden;
+.cv-ch {
+  display: block;
+  /* 颜色与描边都从 `.cv-col` 继承（那里挂了 text-shadow）—— 不要在这里覆盖 color，
+     否则竖排的字会丢掉 `--cv-fill`。 */
 }
 
 /* ---- 横排（上游 `drawHorizontalTextCover`，CoverImageView.kt:428-498）----

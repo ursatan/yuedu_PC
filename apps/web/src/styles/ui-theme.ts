@@ -340,6 +340,182 @@ export function coverTitleDivisor(characterCount: number): 7 | 9 {
   return characterCount >= 10 ? 9 : 7;
 }
 
+/* ============================================================================
+ * `#177` 生成封面的**竖排/横排逐字布局** —— 照抄上游 `CoverImageView.generateCoverBitmap`
+ *
+ * ## 为什么要移植成 TS，而不是继续用 CSS `writing-mode` 顶着
+ * 上游的竖排**不是**「把整段文字交给排版引擎」：
+ * 它**逐字**推进一个 Y 游标，并在两个阈值上决定「换列/压缩/收尾」（`coverTitleColumnOffsets`）。
+ * 这套逻辑用 CSS 表达不了 —— `writing-mode` 只会「按容器高度自动换列」，
+ * 而上游是「按**字数**与**高度的比值**在 0.8/ 0.9 两个点上做不同动作」。
+ * ⇒ 移植成纯函数后：**数值可单测**（见 `tests/cover-layout.test.ts`），
+ *   CSS 只负责按算出的坐标逐字摆位，不参与决策。
+ *
+ * ## 上游出处（逐条核对，不照印象写）
+ * · `coverTitleColumnOffsets`（`:100-135`）：换列算法本体；
+ * · `coverTitleColumnStartY`（`:94-98`）：`top + max(0, maxColumnBottom - columnBottom)`
+ *   ⇒ **各列底部对齐**（短列往下压），不是顶部对齐；
+ * · 竖排书名首列 `startX = viewWidth * 0.2f`，后续列 `+ textSize * columnIndex`（`:379`）；
+ * · 作者 `startX = viewWidth * 0.8f`、`startY = max(viewHeight*0.95 - 字数*行高, viewHeight*0.3f)`，
+ *   且逐字下移时 `startY > viewHeight*0.95` 就**截断**（`:407-420`）。
+ */
+
+/** 一列里的每个字，相对该列顶部的 Y 偏移（上游 `column` 里存的就是相对 offset） */
+export type CoverColumn = number[];
+
+/**
+ * 竖排书名的分列 —— 逐字照抄上游 `coverTitleColumnOffsets`
+ * （`CoverImageView.kt:100-135`）。
+ *
+ * @param characterCount 字数（已按`Array.from` 数过，不是 `length`）
+ * @param viewHeight封面高（px 或 cqw 换算后的值，与 viewWidth 同一坐标系）
+ * @param textHeight 单字行高（= 字号 × 行高系数）
+ * @returns 每列若干个「相对该列顶部的 Y 偏移」
+ *
+ * ⚠️ 上游那个 `remaining == 1` 的「压缩 textHeight/5」是**像素级微调**，
+ * 目的是让最后一两个字不顶到框外。原样保留，不要「优化」掉。
+ */
+export function coverTitleColumns(
+  characterCount: number,
+  viewHeight: number,
+  textHeight: number,
+): CoverColumn[] {
+  if (characterCount <= 0 || viewHeight <= 0 || textHeight <= 0) return [];
+  const columns: CoverColumn[] = [];
+  let column: number[] = [];
+  let columnOffset = 0;
+  let line = 0;
+  let nextY = viewHeight * 0.2;
+  for (let index = 0; index < characterCount; index += 1) {
+    column.push(columnOffset);
+    columnOffset += textHeight;
+    nextY += textHeight;
+    const remaining = characterCount - index - 1;
+    if (nextY > viewHeight * 0.9) {
+      if (remaining === 1) {
+        // 最后两个字：各压缩 1/5 行高（上游 `:117-119`）
+        nextY -= textHeight / 5;
+        columnOffset -= textHeight / 5;
+      } else if (remaining > 0) {
+        columns.push(column);
+        column = [];
+        columnOffset = 0;
+        line += 1;
+        nextY = viewHeight * 0.2 + textHeight * line;
+      }
+    } else if (nextY > viewHeight * 0.8 && remaining > 2) {
+      columns.push(column);
+      column = [];
+      columnOffset = 0;
+      line += 1;
+      nextY = viewHeight * 0.2 + textHeight * line;
+    }
+  }
+  if (column.length) columns.push(column);
+  return columns;
+}
+
+/**
+ * 某一列的起始 Y —— 逐字照抄上游 `coverTitleColumnStartY`（`:94-98`）。
+ * 各列**底部对齐**：`top + max(0, maxColumnBottom - columnBottom)`。
+ */
+export function coverTitleColumnStartY(
+  top: number,
+  maxColumnBottom: number,
+  columnBottom: number,
+): number {
+  return top + Math.max(0, maxColumnBottom - columnBottom);
+}
+
+/**
+ * 竖排书名的完整布局（组件直接按这个摆位）。
+ *
+ * @param text     书名（**已清洗**：去标点等，见 `normalizeCoverText`）
+ * @param viewWidth  封面宽
+ * @param viewHeight 封面高
+ * @param divisor字号除数（`coverTitleDivisor` 的结果：7 或 9）
+ * @returns 每列的 `x`（该列**中心线**位置）、`y`（列顶）、`chars`（逐字），以及全局 `textHeight`
+ *
+ * ⚠️ `x` 是**中心线**：上游 `TextPaint.textAlign = CENTER`（`:361`），
+ *   逐字drawText 时 x 是字的中心 ⇒ CSS 里必须配`translateX(-50%)`。
+ */
+export interface CoverTitleLayout {
+  /** 每列：x = 中心线位置、y = 列顶、chars = 该列的字 */
+  columns: Array<{ x: number; y: number; chars: string[]; fs: number }>;
+  textHeight: number;
+  textSize: number;
+  /** 各列底部的最大值（喂给coverTitleColumnStartY 做底部对齐） */
+  maxColumnBottom: number;
+}
+
+export function coverTitleLayout(
+  text: string,
+  viewWidth: number,
+  viewHeight: number,
+  divisor: 7 | 9,
+): CoverTitleLayout {
+  const chars = Array.from(text);
+  const textSize = viewWidth / divisor;
+  // 行高：上游 `textHeight` 来自 Paint.getTextHeight()，约 = 字号 × 1.17（Android 默认字体含上下伸部）
+  // 这里取 1.2：CSS 侧算的是「行盒高度」，比字形包围盒略大一点，视觉上更接近上游截图。
+  const textHeight = textSize * 1.2;
+  const offsets = coverTitleColumns(chars.length, viewHeight, textHeight);
+  const bottoms = offsets.map((col) => col[col.length - 1]);
+  const maxColumnBottom = bottoms.length ? Math.max(...bottoms) : 0;
+  // ⚠️ 上游是**逐字推进 nameIndex**（`:374-386`）：第 n 列拿到的是「前n 列用掉的字数之后」那些字。
+  //   所以这里是**按各列字数累加切片**，不是按 bottom 值去找列（后者在两列等高时会取错）。
+  let consumed = 0;
+  const columns = offsets.map((col, ci) => {
+    const slice = chars.slice(consumed, consumed + col.length);
+    consumed += col.length;
+    return {
+      // 上游：首列 0.2*宽，后续列每列 +textSize（`:371`、`:379`）
+      x: viewWidth * 0.2 + textSize * ci,
+      // 上游 `coverTitleColumnStartY(viewHeight*0.2, maxColumnBottom, offsets.last())`
+      y: coverTitleColumnStartY(viewHeight * 0.2, maxColumnBottom, col[col.length - 1]),
+      chars: slice,
+      // 每列字号都一样（上游只分 /7 与 /9 两档，逐字不缩放）—— 带出来给组件直接用
+      fs: textSize,
+    };
+  });
+  return { textSize, textHeight, maxColumnBottom, columns };
+}
+
+/**
+ * 竖排作者的布局（上游 `:404-420`）。
+ * `x = 0.8*宽`；`y` 从底部往上留出「字数 × 行高」，但**不低于 0.3*高**；逐字超出 0.95*高即截断。
+ */
+export interface CoverAuthorLayout {
+  x: number;
+  y: number;
+  chars: string[];
+  textSize: number;
+  /** 放不下被截断掉了几个（组件可据此决定要不要提示） */
+  truncated: number;
+}
+
+export function coverAuthorLayout(
+  text: string,
+  viewWidth: number,
+  viewHeight: number,
+): CoverAuthorLayout {
+  const chars = Array.from(text);
+  const textSize = viewWidth / 10;
+  const textHeight = textSize * 1.2;
+  // 上游 `max(viewHeight*0.95 - size*textHeight, viewHeight*0.3)`（`:412-413`）
+  const y = Math.max(viewHeight * 0.95 - chars.length * textHeight, viewHeight * 0.3);
+  // 上游逐字下移，`startY > viewHeight*0.95` 就 return（`:417-419`）
+  const fit = Math.floor((viewHeight * 0.95 - y) / textHeight) + 1;
+  const kept = chars.slice(0, Math.max(0, Math.min(chars.length, fit)));
+  return { x: viewWidth * 0.8, y, chars: kept, textSize, truncated: chars.length - kept.length };
+}
+
+/* ============================================================================
+ * 竖排布局用不到CSS 的 `writing-mode` 了，但**横排**仍然是「交给排版引擎」——
+ * 上游 `drawHorizontalTextCover`（`:428-498`）是「标题居中 4 行 + 作者右对齐单行」，
+ * 这两件事 CSS 原生就能做，且不涉及逐字决策。横排样式留在组件里。
+ * ============================================================================ */
+
 /**
  * 生成封面文字的配色（深浅双圈描边，见 {@link CoverTextStyle} 的说明）。
  *
