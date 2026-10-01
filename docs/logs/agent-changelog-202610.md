@@ -2,6 +2,86 @@
 
 > 按发生时间倒序。每条对应 `backlog.md` 编号任务；详细源码/测试/探针过程见当日 git 提交与 `docs/live/project-status.md`。
 
+> ⚠️ **本文件已接近 `docs/README.md` 的 8000 字轮换阈值**（2026-10-01 时约 11000 字符）。
+> 规则是「到 8000 字即新建下一个月度文件，旧文件保留不动」⇒ **下一次追加前**先确认是否该开
+> `agent-changelog-202611.md`；若仍在 10 月，优先**精简本文件里已被 `backlog.md` §9 覆盖的展开描述**
+> （本文件只追加，故只能通过「不再重复 backlog 已有的细节」来控制增长）。
+
+## 2026-10-01（用户 Add 七项：`#178`~`#181` + 两条环境诊断）
+
+- **`#178` 离线判定加去抖**（用户 2026-10-01：「多次出现：服务离线 · 627 源 ⚠ 离线（本地可用）」）。
+  ★ **先证伪「服务端掉线」**：连续 20 次 `GET /api/engines` **全 200** ⇒ 真因在前端——
+  「**任何一次**请求失败就翻译成『已离线』并立刻显示」。而服务端是**单进程 Node**：跑大搜索 / 封面解密时
+  `/api/engines` 这种轻请求排在后面，旧的 **4s 超时 + 单次失败即翻面** ⇒ 服务端一忙就闪一次。
+  改法（策略仍只此一份，`utils/server-sync.ts`）：`OFFLINE_AFTER_FAILURES = 3`；
+  **恢复只一次成功就立刻翻回**（去抖只挡失败 —— 误报代价全在「显示离线」这一侧：用户看到会以为改动没存上，
+  甚至去检查数据、重做一遍操作）；新增 `reportServerReachableNow`（手动 ⟳ 重试跳过去抖）与
+  `resetReachabilityStreak`（仅供测试）；`stores/sync.ts` 的 `PING_TIMEOUT_MS` 4s→15s，并**删掉它自己
+  那套阈值**（两层阈值互相干扰）。★ 手动探活**无论成败都清零计数**，否则「手动失败 1 次 + 心跳失败 2 次」
+  会凑够阈值而误判。
+- **`#179` 恢复前端热更新**（用户 2026-10-01：「前端的修改不是热更新吗？为什么我修改后刷新页面不能看到反馈」）。
+  ★ 根因不是「改了没生效」，而是**本仓根本没有热更新这回事**：服务端（3000）把 `apps/web/dist` 这个
+  **构建产物**当静态文件发出去，而 vite dev server 早已停止（`apps/web/` 下还留着 5 个 9-28 的
+  `vite.config.ts.timestamp-*` 残留）⇒ 改 `src` 后刷新，拿到的仍是上次 build 的旧 JS。
+  新增 **`start-web-dev.bat`**：只起 vite（5173），`/api` 反代 3000，**完全不碰用户自己起的 3000**
+  （端口占用只判 5173，不按进程名批杀任何东西）。用法：双击它 → 开 `http://127.0.0.1:5173`
+  → 之后改 `src` 存盘即自动更新；3000 那个窗口照旧留着（数据都在那边）。
+  `vite.config.ts` 补三处：`host:true`（★ **不加则 vite 只绑 IPv6 `[::1]`**，浏览器把 localhost
+  解析成 127.0.0.1 就连不上）、`port:5173`、`strictPort:true`（被占就报错，别静默换端口）。
+- **`#180` 切分类时旧封面残留闪现**（用户 2026-10-01：书院/影院发现页切分类，加载图片时看到之前图片残留）。
+  两个根因**各堵一半**：① **组件侧** —— `CoverImage` 加 `loading/success/error` 状态机，
+  `watch(wantReal)` 里封面 url 一变立刻 `state='loading'` 且 **`shown=''`（不挂 src ⇒ 浏览器卸载旧图）**，
+  并用 `token` 防「后发先至」的旧请求覆盖新图；`loading` 帧**不画字**（否则「旧书名配新封面」）。
+  根因是浏览器**换 `src` 不会立即卸载旧图**，要等新图 `decode()` 完成。
+  ② **列表侧** —— `:key` 由数组下标改为**内容身份** `itemIdentity(it)`（`utils/list-item.ts` 新增）：
+  下标在切分类时两批数据**完全相同**（0,1,2…）⇒ Vue 判定「同一批节点」⇒ 只更新属性、不重建 DOM
+  ⇒ 组件实例被复用。已改 `DiscoverView`（网格+列表）与 `SearchView`。
+- **`#181` 生成封面竖排布局对标上游**（用户附参考图：竖排书名多列居左 + 作者单列在右 + 宣纸底装饰边框）。
+  ★ 原CSS 与上游差在**算法层面**，不是几个百分点：`CoverImageView.kt:100-135` 的
+  `coverTitleColumnOffsets` 逐字推进 Y 游标，`nextY > H*0.9` 时末字压缩 `textHeight/5`、否则换列；
+  `nextY > H*0.8 && remaining>2` 也提前换列；换列后 `nextY = H*0.2 + textHeight*line`；
+  各列**底部对齐**（`:94-98`）。作者在**最右一列** `x=W*0.8`、字号 `W/10`、越 `H*0.95` 即截断（`:404-420`）。
+  已把算法移植为 TS 纯函数 `coverTitleColumns` / `coverTitleColumnStartY` / `coverTitleLayout` /
+  `coverAuthorLayout`（`styles/ui-theme.ts`），并用 **`ResizeObserver` 实测像素宽高**喂进去——
+  ★ **不能假设比例**：发现页是 2:3、影院是 3:4，固定比例会算错列数（与上游 `renderWidth/renderHeight` 同构）。
+  逐字绝对定位，列 `left` 是**中心线**（上游 `textAlign=CENTER`，`:361`）⇒ 配 `translateX(-50%)`。
+- **环境诊断两条（都不是代码问题）**：
+  - **「目前还有两个后台服务，你是在用还是没用？」** —— 查明那两个 node 是 **WorkBuddy 自己的插件进程**
+    （sheetagent 表格 MCP、weixinpay MCP），**唯一服务是用户自己起的 3000**（`server-bundle.mjs`）
+    ⇒ **无可关对象**，全程未干扰用户服务。
+  - **「蓝牙键盘没响应 / 鼠标双击变成打开文件夹属性」** —— 取证结论**排除系统设置类原因**：
+    `MouseThreshold`/`MouseSpeed` 均为空（＝默认双击速度）；粘滞键 / 筛选键 / 鼠标键的 `Flags`
+    低位**都是 0（＝关闭）**；`HKCU\...\Directory\shell` 下那三个第三方动词
+    （Trae CN / WorkBuddy / WeTypeFileTransfer）**只是右键菜单项，不影响双击**；
+    蓝牙设备 `HID Keyboard Device status=OK`。用户重连蓝牙后恢复 ⇒ **归因蓝牙 HID 连接掉线**。
+    ⚠️ 取证时的工具限制（本机）：`reg.exe` 被沙箱拉黑、`Add-Type` 被拦、
+    PowerShell 工具直接输出为空 ⇒ 必须 `Out-File` 落盘到 `tmp/` 再 `Read`。
+- **★ 本轮踩到并已写进代码注释的坑**：
+  **(a)** `let n=0` 后 `return { changes: n }` 返回的是**数值副本**，闭包自增的是另一个变量
+  ⇒ 断言永远读到 0，**现象极像「状态机没生效」，实际是测试自己写错了**；
+  **(b)** `node:test` 顶层 `test()` **默认并发执行**，验模块级单例（`serverOffline`/`failStreak`）
+  的状态机测试必须显式 `{concurrency:false}`；
+  **(c)** 探针 `evaluate(`...`)` **模板字符串内的注释里出现反引号会提前结束字符串**，
+  报错指向注释里的类名（`col is not defined`）而不是代码，极难定位；
+  **(d)** 探针断言**必须限定被控对象** —— 跨源搜索 116 张里只有 2 张来自 demo，其余真实源封面走
+  `/api/proxy`（`Fetch` 域没拦）⇒ 统计全页会把「真实源正常显示封面」误判成「状态机没生效」；
+  **(e)** 发现页按 `s.kind==='legado'` 过滤，而 demo 源是 `kind:'demo'` ⇒ **它永远进不了书院列表**
+  ⇒ 封面类探针只能跑搜索页（`#/search?q=demo`）；
+  **(f)** `YUEDU_BOOK_DIR` 要指 `data/sources/book-482`（485 个源），
+  写 `apps/server/sources/book-482`（**不存在**）只会加载 2 个内置源 ⇒ 表现为「发现页一个源都没有」。
+- **验收**：web 全量 **145/145** · typecheck 绿 · 纯函数单测 `cover-layout` **14/14**、
+  `item-identity` **7/7**、`sync-reachability` **7/7** · 真浏览器
+  `scripts/probe-176-177-cover.mjs` **30/30**（跑在临时实例 3422 + 独立 `YUEDU_DATA_DIR` 上，
+  跑完只杀自己记下的 PID，**3000 全程 200**）。★ 核心防空转断言：**在切到 loading 的那一帧**
+  就要求受控卡片的 `.cv-img` 为 0 —— 只断言「切走后新图出现」的话，旧图闪现也会混过去。
+- **改动文件**：`apps/web/src/utils/server-sync.ts`、`apps/web/src/stores/sync.ts`、
+  `apps/web/src/components/CoverImage.vue`、`apps/web/src/styles/ui-theme.ts`、
+  `apps/web/src/utils/list-item.ts`、`apps/web/src/views/{DiscoverView,SearchView}.vue`、
+  `apps/web/vite.config.ts`、`start-web-dev.bat`（新）、
+  `apps/web/tests/{sync-reachability,cover-layout,item-identity}.test.ts`（新）、
+  `scripts/probe-176-177-cover.mjs`（新）
+- **提交**：`cd92e8b`（`#178`）· `8f47281`（`#179`）· `2816f46`（`#180`/`#181` 验收）
+
 ## 2026-10-01（用户纠错：`#172`/`#174` 撤销 + `#175` 封面图片侧重做）
 
 - **⛔ `#172` / `#174` 已撤销**（用户 2026-10-01 亲口纠错）。原条目写的「有真实封面时卡片下方不重复显示书名/作者」是**错的**：

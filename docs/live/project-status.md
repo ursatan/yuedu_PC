@@ -20,6 +20,16 @@
 > 验收：typecheck 7 包全绿 · 测试 **824 全绿** · 端到端探针 **36/36**。
 > ⚠️ 用户的 `data/yuedu.db` 里 `prefs.cover` 四个「显示书名/作者」开关**全为 `false`**（契约默认 `true`）
 > ⇒ **需在「设置 → 封面」手动打开**，否则默认封面上不画字（我没擅自改用户数据库）。
+> **2026-10-01 用户 Add 七项**全部处理完毕：
+> **`#178`**（离线判定去抖，修「服务离线」闪现误报）· **`#179`**（新增 `start-web-dev.bat`，恢复前端热更新）·
+> **`#180`**（切分类时旧封面残留闪现）· **`#181`**（生成封面竖排布局对标上游）**均已交付**。
+> 验收：web 测试 **145/145** · typecheck 6 包全绿 · 端到端探针 `scripts/probe-176-177-cover.mjs` **30/30**。
+> ★ **两条环境结论（不是代码问题，别再当缺陷查）**：
+> ① **3000 端口没有热更新** —— 服务端发的是 `apps/web/dist` **构建产物**，改 `src` 必须 rebuild（改服务端则还要重打 bundle + 重启）；
+> ② 当时看到的「两个后台 node」是 **WorkBuddy 自己的插件进程**（sheetagent / weixinpay 的 MCP），**唯一服务是用户自己起的 3000**，无可关对象。
+> 蓝牙键盘/鼠标双击异常取证后**排除系统设置类原因**（`MouseThreshold`/`MouseSpeed` 为空＝默认；粘滞键/筛选键/鼠标键 `Flags` 低位都是 0＝关闭），
+> 用户重连蓝牙即恢复 ⇒ 归因 **蓝牙 HID 连接掉线**。
+> ⚠️ **封面改动需重启 3000 才可见**（dist 被服务端在启动时读入）；要热更新就用 `start-web-dev.bat` 的 5173。
 > 下一项回到主线 **`#144` 之二 `read-records`** → `#150`。
 > 2026-09-29 交付：**`#143`**（离线可见 + 服务端恢复自动重传，探针 16/16）·
 > **`#158` 收尾**（L1 判定生效已端到端取证：`ajax:L1` 8→1；剩下的 L1 归为**另外两个原因**，
@@ -76,6 +86,55 @@ Phase 2/3 功能 `#145`/`#146`（§2）· **已定性「不做」的**（类BR /
 ---
 
 ## 已完成（近期少量，全量见 archive 快照）
+
+- [x] **2026-10-01 `#178` 离线判定去抖（修「服务离线 · 627 源 ⚠ 离线（本地可用）」反复闪现）**：
+      · **先证伪「服务端真掉线」**：连续 20 次 `GET /api/engines` 全 200 ⇒ 真因在前端，不在服务端。
+      · 根因两条：**① 单次失败即翻面**（任何一次超时都把状态推到离线）**② `PING_TIMEOUT_MS` 只 4s**
+      （服务端是**单进程 Node**，忙时轻请求会排队，4s 足够误杀）。
+      · 实现（策略**唯一真相源**在 `utils/server-sync.ts`）：`OFFLINE_AFTER_FAILURES = 3`，失败累加到 3 才置离线；
+      **一次成功立刻翻回在线**。★ 关键判断：**去抖只挡失败、不挡恢复** —— 误报代价全在「显示离线」一侧
+      （用户会以为改动没存上，甚至重做一遍操作）。
+      · 手动探活 `reportServerReachableNow()` **跳过去抖**，且**无论成败都清零计数**
+      （否则「手动失败 1 次 + 心跳失败 2 次」会凑够阈值误判）。删掉 `stores/sync.ts` 自己那套阈值，避免两层互相干扰。
+      · 超时 4s → **15s**。
+      · 验收：新增 `tests/sync-reachability.test.ts` **7/7**（锁住 7 条性质，含「只通知一次」）· web **145/145** · typecheck 绿。
+      提交 `cd92e8b`。
+      ⚠️ **踩坑（写进测试注释，别改回去）**：`node:test` 顶层 `test()` 默认并发，验模块级单例的状态机
+      **必须显式 `{ concurrency: false }`**；且计数器要用 `const box = { n: 0 }` + `count: () => box.n` ——
+      `let n=0; return { changes: n }` 返回的是**数值副本**，闭包自增的是另一个变量，断言恒读到 0。
+- [x] **2026-10-01 `#179` 恢复前端热更新（用户为何「改完刷新页面看不到」）**：
+      · 根因：**本仓从来没有热更新**。服务端（3000）把 `apps/web/dist`（**构建产物**）当静态文件发出，
+      vite dev server 早已停止 ⇒ 改 `src` 不 rebuild 就永远看不到。目录里还留着 5 个 9-28 的
+      `vite.config.ts.timestamp-*` 残留，是以前试过又停了。
+      · 交付：新增 **`start-web-dev.bat`**（纯 ASCII，cmd.exe 按 ANSI/GBK 读，非 ASCII 会破解析）——
+      **只起 vite 5173、`/api` 反代 3000**，完全不碰用户自己起的 3000；自动挑 node 解释器
+      （WorkBuddy pointer → 版本目录 → PATH）；端口占用就**报错退出**（不静默换端口）；3000 未监听时给提示。
+      `vite.config.ts` 补 `host: true / port: 5173 / strictPort: true`。
+      · ⚠️ **踩坑：不写 `host: true` 时 vite 只绑 IPv6 `[::1]`**，浏览器把 `localhost` 解析成 127.0.0.1 就连不上
+      （`netstat` 只看到 `[::1]:5173`）。⇒ bash 里 curl 本机端口还要 `--noproxy '*'`，否则被本机代理拦成 502。
+      · 冒烟：`/` 200 · `/api/engines` 经代理 200 · `/src/main.ts` 实时编译 200 ⇒ HMR 通路完整；
+      关后 5173 无 LISTENING、**3000 仍 200**。提交 `8f47281`。
+- [x] **2026-10-01 `#180` 修「切换分类时旧封面残留闪现」**：
+      · 根因两条**各堵一半**：**① 浏览器换 `<img src>` 不会立即卸载旧图**，要等新图 `decode()` 完成 ⇒ 旧图一直挂着；
+      **② `:key="i"` 用数组下标**，两批数据 key 相同（0,1,2…）⇒ Vue 判定「同一批节点」⇒ 只更新属性、不重建 DOM ⇒ 组件实例被复用。
+      · 实现：`LoadState = 'idle'|'loading'|'success'|'error'` 状态机；`watch(wantReal)` 里 url 变**立刻** `state='loading'` +
+      `shown=''`（**不挂 src 才真正卸载旧图**，不是换 src）；`token` 防「后发先至」竞态；
+      `showText = useDefault || state==='error'`（**loading 帧不画字**）；新增 `utils/list-item.ts` 的 `itemIdentity(it)` 做 key。
+      · ⚠️ 探针踩坑值得记：**改 DOM 前先 grep 源码看选择器**（`.poster-name`/`.pc-line2` 全是猜的，实际是 `.pcard` + `.pc-title`）；
+      **改组件/换控件前先 grep 探针里用到的选择器** —— 探针选错元素时**照样跑出结果**，断言的却是无关控件，比直接报错更危险。
+      · 验收：纯函数 `tests/item-identity.test.ts` **7/7** · 真浏览器 `scripts/probe-176-177-cover.mjs` **30/30**。提交 `db5b691` `2816f46`。
+- [x] **2026-10-01 `#181` 生成封面的竖排布局对标上游 `CoverImageView.kt`**：
+      · 上游算法逐条移植为 TS 纯函数（`styles/ui-theme.ts`）：`coverTitleColumns`（`:80-92`，
+      `(n-2)*行高 > H*0.7 || (n-3)*行高 > H*0.6` ⇒ `W/9` 否则 `W/7`）· `coverTitleColumnStartY`（`:94-98`，各列底部对齐）·
+      `coverTitleColumnOffsets`（`:100-135`，逐字推进 Y 游标，`nextY > H*0.9` 且 `remaining==1` 压缩 `textHeight/5`、
+      否则换列；`nextY > H*0.8 && remaining > 2` 也换列；换列后 `nextY = H*0.2 + textHeight*line`）·
+      `generateCoverBitmap`（`:333-425`，首列 `startX = W*0.2f`、后续 `+ textSize*columnIndex`、`textAlign=CENTER`、每字先 STROKE 后 FILL 两遍）。
+      · 作者（`:404-420`）：`textSize = W/10`、`startX = W*0.8f`、`startY = max(H*0.95 - 字数*字高, H*0.3f)`，越 `H*0.95` 截断。
+      · **`ResizeObserver` 实测像素宽高**喂布局函数 —— **不能用固定比例**：发现页 2:3、影院 3:4，固定比例会算错列数
+      （与上游 `renderWidth/renderHeight` 同构）。横排走 `drawHorizontalTextCover`（`:428-498`）不涉逐字决策 ⇒ 继续用 CSS。
+      · 验收：纯函数 `tests/cover-layout.test.ts` **14/14**；真浏览器 3 列 `left` 递增 `[288,300,340]`、
+      同列 `top` 逐字递增 `[783,795,807,819,831]`；**5× 放大截图肉眼比对**与用户参考图一致
+      （宣纸底 + 装饰边框 + 竖排书名多列居左 + 作者单列在右）。提交 `dd156d6` `2816f46`。
 
 - [x] **2026-09-30 `#146` 书内全文搜索（第三步，`#146` 就此全部完成）**：
       · 对齐上游 `ui/book/searchContent/`：逐章扫描 + 片段取**关键词左右各 20 字** + 增量出结果 + 可中止；

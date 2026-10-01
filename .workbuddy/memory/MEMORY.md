@@ -19,11 +19,28 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 改代码 → `sh apps/desktop/build-server.sh` 重打 bundle → **冒烟（换端口起实例打接口）** → **明确告知重启 3000**。
 只改前端 ⇒ 重建 `apps/web/dist`，**刷新页面即可**。
 
+★★ **但「刷新页面即可」在 3000 上不成立**（用户 2026-10-01 亲自撞出）：**服务端在启动时读入
+`apps/web/dist`** ⇒ 改前端后即使 rebuild 了也**要重启 3000** 才看得到。
+**本仓从来没有热更新** —— 3000 发的是**构建产物**，vite dev server 早已停止。
+要热更新走 **`start-web-dev.bat`**（纯 ASCII；只起 vite 5173 + `/api` 反代 3000，**不碰用户的 3000**）：
+改 `src` 存盘即自动更新，**3000 那个窗口照旧留着**。
+⚠️ `vite.config.ts` **必须写 `host: true`**，否则 vite 只绑 IPv6 `[::1]`，浏览器把 `localhost`
+解析成 127.0.0.1 就连不上（`netstat` 只会看到 `[::1]:5173`）。
+⚠️ **bash 里 curl 本机端口会被本机代理拦成 502**（`upstream connect failed`）⇒ 必须加 `--noproxy '*'`。
+
 ## ★ 协作约定（用户 2026-09-28 定）
 - **任务编号唯一源 = `docs/live/backlog.md`**：任务 `#141` 起（`#66`~`#140` 冻结不复用）· 待拍板 `D1` 起。
   **要指定做哪一项就报编号**；别在别处维护第二份清单。
 - **不新建分支**（全部工作在 `main`）。用户 Add 的支线（源实测/Web 体验修正）**不建分支**；
   **完成即三步归档**（project-status 留一行 → backlog 移进 §9 → logs 追加），并**写明回到主线的哪一条编号**。
+- ★ **每轮都要小步提交**（用户 2026-10-01 强调：为的是**避免 429 突然截断后回不到正确的开发进程**）——
+  一个需求一次提交，别攒到最后。提交前 `git diff --numstat` 自检行尾未翻转。
+- ★ **收尾必须同步文档**（用户点名 `docs/` 四类 + `.workbuddy/memory/`）：
+  `backlog.md`（§5 + §9 + 附录变更记录）· `agent-changelog-YYYYMM.md`（**倒序插最前**）·
+  `project-status.md`（摘要块 + 已完成段顶部）· `.workbuddy/memory/YYYY-MM-DD.md`（追加）· `MEMORY.md`（只放稳定约束）。
+  ⚠️ `docs/README.md` 的阈值：**live 单文件 >4500 字** ⇒ 快照进 `docs/archive/` 再精简；
+  **logs 单文件 >8000 字** ⇒ 新建下月文件轮换。（`project-status.md` 已 48K、`agent-changelog-202610.md` 已 11K，
+  **都已超阈值**，快照已做，精简待办。）
 
 ## ★ 排查纪律：探针的三个维度（少一个就误判）
 1. **L1 vs worker**：`probe-chain` 默认假桩=强制 L1；`WORKER=1` 才是服务端同路径。两条都要跑。
@@ -39,6 +56,31 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
    （比直接报错更危险）。**改组件/换控件前先 grep 探针里用到的选择器**。
 6. **模拟「服务端不可达」不必杀进程**：CDP `Network.setBlockedURLs(['*api/user*'])` 只挡页面请求，
    服务端照常跑、探针自己仍能读写它 ⇒ 不用管端口占用/启动等待，失败时状态也干净。
+7. ★ **写探针前先 grep 源码拿选择器，别凭印象写**（2026-10-01 又猜错一批：`.poster-name`/`.pc-line2` 全不存在）。
+   实际：发现页 `.pcard` + `.pc-title/.pc-line2/.pc-line3`；搜索页 `.item-card` + `.body > .title/.sub/.summary`。
+   **返回 0 看着像界面坏了，实际常是探针选错元素。**
+8. ★ **断言必须限定被控对象**（2026-10-01）：跨源搜索 116 张卡里只有 2 张来自 demo，其余真实封面走
+   `/api/proxy`（`Fetch` 域只拦 picsum）⇒ 那些卡**本来就该成功**，一视同仁地断言就得到大批「状态机没生效」的假失败。
+   修法：先 `markDemoCards()` 打标记，只对该子集断言；且要补一条「切之前该子集**已有真封面**」的防空转断言。
+9. ★ `evaluate(\`...\`)` 模板字符串内**注释里不许出现反引号**（如 `.cv-col-t`）⇒ 提前结束字符串，
+   报 `ReferenceError: col is not defined` **指向注释行**（极具误导性）。
+10. **测 demo 引擎的封面要走搜索页 `#/search?q=demo`** —— 发现页按 `s.kind==='legado'` 过滤，
+    demo 是 `kind:'demo'` **永远进不去**。
+    ⚠️ `YUEDU_BOOK_DIR` 要指 `data/sources/book-482`（485 个源）；写 `apps/server/sources/book-482`
+    （**不存在**）只加载 2 个内置源 ⇒ 页面显示「服务在线 · 2 源」，看着像坏了。
+11. **CDP `Fetch` 域能确定性测图片三分支**，不依赖外网也不靠肉眼：补 1×1 PNG（success）·
+    挂住不响应（slow→loading）· `Fetch.failRequest`（fail→error）。
+12. ★ **列表 key 绝不能用数组下标**：`:key="i"` 在两批数据间 key 相同 ⇒ Vue 判定「同一批节点」⇒
+    只更新属性不重建 DOM ⇒ **组件实例被复用** ⇒ 旧封面残留闪现。
+    统一用 `utils/list-item.ts` 的 `itemIdentity(it)`。
+    配对的另一半：**浏览器换 `<img src>` 不会立即卸载旧图**（要等新图 `decode()`）⇒
+    清空必须「**不挂 src**」，不是换 src；且 loading 帧**不画字**。
+13. ★★ **用户报「服务离线」先证伪服务端**（2026-10-01，`#178`）：连打 20 次 `GET /api/engines` 全 200
+    ⇒ 是**前端误报**，不是服务端掉线。策略真相源**只在 `utils/server-sync.ts`**：
+    失败累加到 `OFFLINE_AFTER_FAILURES = 3` 才置离线，**去抖只挡失败、不挡恢复**（一次成功立刻翻回在线）；
+    手动探活 `reportServerReachableNow()` 跳过去抖且**无论成败都清零计数**（否则「手动 1 次 + 心跳 2 次」凑够阈值误判）。
+    ⚠️ **去抖只放一处** —— 曾在 `stores/sync.ts` 又放一套阈值，两层互相干扰。
+    `PING_TIMEOUT_MS` 15s（服务端单进程 Node，忙时轻请求排队，4s 足够误杀）。
 
 ## 索引
 `topics/00` 铁律与沟通偏好 · `10` 架构/Phase/git · `20` **RULE_PARSE 第一查证点** · `30` 沙箱/worker/java.* 桥 ·
@@ -48,6 +90,19 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 
 ## 环境硬约束
 - bash 每条命令前置 `export PATH="/usr/bin:/bin:$PATH"`。`.bat` 必须纯 ASCII。
+- ★★ **系统诊断类工具在本机被沙箱拦掉一部分，别浪费时间重试**（2026-10-01 实测）：
+  `reg.exe` 被 **Program Blacklist** 拉黑（**不可绕过、不可换 shell 重试**）⇒ 改用 PowerShell 工具读注册表 ·
+  PowerShell **`Add-Type` 被拦**（编译加载 .NET 代码）⇒ `GetAsyncKeyState` 这类方案不可用 ·
+  `wmic` 不存在 · **bash 里调 `powershell.exe` 被安全策略拦**。
+  ⚠️ **PowerShell 工具直接输出常为空**（`Format-List`/`Out-String` 也空）⇒ 必须 `Out-File` 落盘到 `tmp/` 再 `Read`。
+  ⚠️ **前台起长驻进程的 bash 调用会被 SIGTERM**（连着两次）⇒ 长驻一律 `run_in_background: true` + `TaskStop` 按 task_id 关。
+- ★ **「后台有几个 node 进程」要先分清是谁的**：WorkBuddy 自己会跑插件进程（sheetagent 表格 MCP、
+  weixinpay MCP…）⇒ 用户看到「两个后台服务」很可能**是插件不是我的服务**，别当自己的进程去关。
+  判据：看命令行是不是 `server-bundle.mjs`（那才是 3000）。
+- ★ **用户报「键盘失灵 / 鼠标双击行为变了」先查外部设备，别急着改代码**（2026-10-01）：
+  排查完系统设置类（`MouseThreshold`/`MouseSpeed` 为空＝默认；粘滞键/筛选键/鼠标键 `Flags` 低位 0＝关闭；
+  `Directory\shell` 下的第三方动词**只是右键菜单、不影响双击**）仍无异常，而**用户重连蓝牙就好了**
+  ⇒ 归因**蓝牙 HID 连接掉线**。
 - ★★ **本仓行尾是「混的」，改文件必须保留原样**（2026-09-30 踩过）：474 个被跟踪源码文件里
   **72 个纯 CRLF**（`apps/web/src/stores/reader.ts` 381 行、`apps/web/src/App.vue`、`apps/server/src/*.ts`…）、
   **398 个纯 LF**（`ReaderOverlay.vue`、`SettingsView.vue`、`.workbuddy/memory/*.md`…）、**4 个混用**。
@@ -107,6 +162,15 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
   同理**不要给 `CoverImage` 加 `plain` 之类的「禁止画字」开关** —— 那正是当初为绕开重复而加的。
   统一入口 `apps/web/src/components/CoverImage.vue`（头部注释有规则表 + 上游逐条出处），
   **规则只此一份**，各页面不许自己写 `<img v-if=cover>` / `.poster.ph`。
+- ★ **生成封面的文字排版＝竖排，逐字数值已对标上游 `CoverImageView.kt`（`#181`）**：
+  纯函数在 `apps/web/src/styles/ui-theme.ts`：`coverTitleColumns`（`:80-92`）· `coverTitleColumnStartY`（`:94-98`）
+  · `coverTitleColumnOffsets`（`:100-135`，逐字推进 Y 游标 + 换列判据）· `coverTitleLayout` · `coverAuthorLayout`；
+  作者规则 `:404-420`（`textSize=W/10`、`startX=W*0.8f`、`startY=max(H*0.95-字数*字高, H*0.3f)`）。
+  ★★ **必须用 `ResizeObserver` 实测像素宽高喂进去 —— 不许用固定比例**：发现页 2:3、影院 3:4，
+  固定比例会算错列数（与上游 `renderWidth/renderHeight` 同构）。横排不涉逐字决策 ⇒ 仍走 CSS。
+  验收看 `tests/cover-layout.test.ts`（纯函数 14/14）+ `scripts/probe-176-177-cover.mjs`（真浏览器 30/30）。
+  ⚠️ `CoverImage` 里 `.cv-col-t`（书名列）/ `.cv-col-a`（作者列）**不能合并** ——
+  探针读「封面书名」时会把作者字算进去导致比对永远不相等。
 - ★ **列表项的作者在 `payload.author`，不在顶层 `author`**（用户 2026-10-01 第三次踩）：
   `UnifiedItem`（`packages/core/src/contract/types.ts:92-110`）**没有 author 字段**，
   引擎把作者写在 `payload` ⇒ 传 `it.author` **不报错但恒为空串**，表现为「默认封面永远画不出作者」。
