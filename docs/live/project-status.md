@@ -47,7 +47,7 @@
 
 | 编号 | 一句话结论 | 验收 | 提交 |
 |---|---|---|---|
-| `#188`-`#190` | ① 33文学正文空=`<a/>` 自闭合差值（HTML5 吞正文/jsoup 认空元素）⇒ parseHtml 归一 ② 字典规则上服务端（localStorage 跨 origin 各存各的）·SQLite v5 ③ 双滚动条=body 未禁滚 ⇒ overflow:hidden | 全量 exit=0 · 与 App 一致 | `da6639e` `06e9c73` `9292618` |
+| `#188`-`#190` | ① 33文学正文空=`<a/>` 自闭合差值（HTML5 吞正文/jsoup 认空元素）⇒ parseHtml 归一 ② 字典规则上服务端（跨 origin 各存各的）·SQLite v5 ③ 双滚动条=body 未禁滚 ⇒ overflow:hidden | exit=0 · 与 App 一致 | `da6639e` `06e9c73` `9292618` |
 | `#144` | 收尾：read-records 阅读时长上服务端（四项双写全完成）。可注入计时器（结算即重启/失败攒账先冲旧账/门控 enableReadRecord）· 翻章结算 + Overlay 挂卸 + 页面隐藏 · 设置加开关 | web 168/168 · 冒烟 65+30=95s 累加聚合 ✓ | `e118fc1` |
 | `#141` | 观影历史上服务端（D1-B：books+notShelf 位，一部剧一行）：契约加 progressSec/durationSec · SQLite v4 · 映射双向往返 · recordWatch upsert notShelf 行复用书架推送（零新端点）· 收藏判据/列表排除历史行 · 历史行转正 · hydrate 回填 | 全量 exit=0（875 条）· 冒烟位/进度无损 | `577da04` |
 | `#186` | 默认封面显示缺陷（两轮）：① 列表封面只露左上角＝`background` 简写重置 `background-size` ⇒ 改 `background-color` + 源码护栏 ② 装饰线漂移＝列表封面比例与底图 2:3 不符 ⇒ 84×126 零裁切；作者越线＝行高口径不一 + 底线 0.95→0.92H ③ 横屏强制横排 + 按高度约束字号 ④ 二轮：字距 0.16→0.12/列距 1.18→1.12；7 字书名越线＝分列按渲染步进算容量；装饰线「漂移」＝底图细线亚像素显隐 ⇒ 加固底图 | 纯函数 161/161 · typecheck 6 包 | `c16a62f` `8200ebb` |
