@@ -303,3 +303,23 @@ print(len(re.sub(r'\s','', s)))# 阈值按「非空白字符」口径
   经典滚动条覆盖内容右侧，标准修法是永久预留槽位；若形态不同需截图再调）。
 - **#189 登记**：字典规则只存 localStorage（`stores/dict.ts:19-21` 自述 Phase 1.4 再搬）⇒ 5173/3000
   是不同 origin 互不相通——这就是「3000 有、5173 没有」的原因；修法照 prefs 模式上服务端。
+
+---
+
+## 2026-11-01（深夜）· `#188`（前轮）+ `#189` 字典上服务端（`06e9c73`）+ `#190` 双滚动条（`9292618`）
+
+- **`#189`**：字典规则从 localStorage 搬服务端（真因=5173/3000 两个 origin 各存各的）。
+  契约 `DictRule`（name 主键，本仓自有实体）· SQLite **v4→v5** · 端点 GET/PUT/DELETE ·
+  前端照 replaceRules 模式（reconcile + pendingSync + registerSyncTarget；两端空播种内置并回推）。
+  踩坑：sqlite.ts 的 DDL 是模板字符串 ⇒ SQL 注释里**禁反引号**（`-- \`#189\`` 提前结束字符串，
+  TS1127）——与 WORKER_SRC 同一条铁律，第三轮踩了。
+- **`#190`**：设置→净化「双滚动条 + 界面错位」。**真浏览器探针量出**：main.omni-content 内滚是设计
+  意图（overflow:auto + calc(100vh-52px)），但 body 未禁滚 ⇒ html 被内容撑出第二根滚动条。
+  修 `body{overflow:hidden}`；CDP 量测 `winScrollbarW=0` + main 内滚正常。
+  ★ 探针判据注意：`html.scrollHeight` 大 ≠ 有滚动条（要量 `innerWidth - clientWidth`）。
+- **`#150` 基线作废重跑挂起**：2026-11-01 晚那轮在跑到 250/627 时被我并发跑 core 全量测试污染
+  （成簇 75s TIMEOUT，违反「跑基线期间禁测试/构建」纪律），进程随后中断 ⇒ **样本无效**。
+  教训已入 memory：基线运行期间任何 CPU 重负载都算违规，等通知期间只能做纯文档/编辑。
+  #150 重跑择机（需 30-60 分钟静默窗口，期间不跑测试/构建/探针）。
+- **验收**：全量 exit=0（server 26 · web 168 · core 399 · legado 219 · maccms 40 · facade 34）·
+  dict-rules 冒烟原样往返 · **bundle 已重打 + dist 已重建 ⇒ 需重启 3000**。

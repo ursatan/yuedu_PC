@@ -111,7 +111,7 @@
 | 编号 | 任务 | 状态 |
 |---|---|---|
 | （空） | 目前无进行中的支线 | — |
-| **`#189`** | **字典规则上服务端**（用户 2026-10-01 问「5173 没有字典」）：`stores/dict.ts` 的规则只存 localStorage（`:19-21` 注释明说 Phase 1.4 再搬）⇒ 5173 与 3000 是不同 origin，localStorage 互不相通。修法照 prefs 模式（pullObject/pushObject + 契约实体） | ⬜ 待办 | — |
+| **`#189`** |✅ **已交付 2026-10-02 凌晨**（`06e9c73`）：契约 DictRule（name 主键）· SQLite v4→v5 新表 · GET/PUT/DELETE /api/user/dict-rules · 前端照 replaceRules 模式（本地缓存+推服务端+pendingSync 重传）· hydrate 两端空时播种内置并回推 · main.ts mount 前对齐。全量 exit=0 + 冒烟原样往返|✅ 已交付 2026-10-02| — |
 
 ---
 
