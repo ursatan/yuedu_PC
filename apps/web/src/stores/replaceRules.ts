@@ -106,7 +106,8 @@ export const useReplaceRulesStore = defineStore('replaceRules', () => {
 
   /** 启动时与服务端对齐（阶段 1.4 策略：服务端非空 ⇒ 服务端为准） */
   async function hydrate(): Promise<SyncSource> {
-    const r = await pullEntity(PLAN, rules.value);
+    // `#191`：合并语义 ⇒ 一端新增的净化规则不会被另一端（或另一个 origin）的对齐清掉
+    const r = await pullEntity(PLAN, rules.value, { mergeLocal: true });
     if (r.items) {
       rules.value = r.items;
       writeLocal(RULES_KEY, rules.value);

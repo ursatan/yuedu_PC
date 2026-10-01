@@ -272,3 +272,37 @@ test('⑥ pull 之后闸门放行；离线 pull 也放行（否则离线期间�
   assert.equal(r2.skipped, undefined, '离线 pull 之后也应放行');
   assert.equal(r2.offline, true, '放行后仍会因为离线而失败并留标记');
 });
+
+test('#191 合并语义：服务端非空 + 本地独有 ⇒ 合并（服务端 + 本地独有），本地独有立即补推', async () => {
+  fakeStorage();
+  const { plan, calls } = makePlan([{ id: 1, name: '服务端' }]);
+  const local: Row[] = [
+    { id: 1, name: '服务端' },
+    { id: 9, name: '本地新增（离线加的）' },
+  ];
+  const r = await pull(plan, local, { mergeLocal: true });
+  assert.deepEqual(
+    (r.items ?? []).map((x) => x.id).sort((a, b) => Number(a) - Number(b)),
+    [1, 9],
+    '本地独有的那条必须保住（不能被服务端为准覆盖）',
+  );
+  assert.ok(calls.includes('put:9'), '本地独有的必须立即补推上服务端');
+  assert.equal(r.source, 'migrated');
+});
+
+test('#191 防空转：默认（不传 mergeLocal）仍是「服务端为准」，本地独有被覆盖', async () => {
+  fakeStorage();
+  const { plan } = makePlan([{ id: 1, name: '服务端' }]);
+  const r = await pull(plan, [{ id: 1, name: '服务端' }, { id: 9, name: '本地独有' }]);
+  assert.equal(r.source, 'server');
+  assert.deepEqual((r.items ?? []).map((x) => x.id), [1], '默认语义不得悄悄变成合并');
+});
+
+test('#191 合并是「加法」：已删条目不会因本地还有而复活（删除只走显式动作）', async () => {
+  fakeStorage();
+  // 服务端 1 条；本地 0 条（用户在别处删了）⇒ 合并后仍应只有服务端的
+  const { plan } = makePlan([{ id: 1, name: '服务端' }]);
+  const r = await pull(plan, [], { mergeLocal: true });
+  assert.deepEqual((r.items ?? []).map((x) => x.id), [1]);
+  assert.equal(r.source, 'server', '本地为空时走普通路径（不假装是 migrated）');
+});

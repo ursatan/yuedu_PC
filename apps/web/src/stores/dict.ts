@@ -170,15 +170,13 @@ export const useDictStore = defineStore('dict', () => {
       local.length === BUILTIN_DICT_RULES.length &&
       local.every((r) => BUILTIN_DICT_RULES.some((b) => b.name === r.name));
     const effectiveLocal = isBuiltinOnly ? [] : local;
-    const r = await pullEntity(PLAN, effectiveLocal);
+    // `#191`：合并语义已上收到 `server-sync.pull`（`{ mergeLocal: true }`）⇒ 这里只保留
+    // 「纯内置视作无用户数据」这一条字典特有的口径（内置兜底不能当用户数据污染服务端）
+    const r = await pullEntity(PLAN, effectiveLocal, { mergeLocal: true });
     if (!r.items) return r.source; // 离线：保持本地不动（pull 已清快照防静默丢推）
     if (r.items.length) {
-      const remoteNames = new Set(r.items.map((x) => x.name));
-      const localOnly = effectiveLocal.filter((x) => !remoteNames.has(x.name));
-      rules.value = [...r.items, ...localOnly];
+      rules.value = r.items;
       writeLocal(KEY, rules.value);
-      // 本地有独有条目 ⇒ 立即补推（合并语义的「加法」那一半）
-      if (localOnly.length) save();
     } else {
       // 两端都空 ⇒ 播种内置（并推服务端，否则换设备拿不到）
       rules.value = BUILTIN_DICT_RULES.map((x) => ({ ...x }));

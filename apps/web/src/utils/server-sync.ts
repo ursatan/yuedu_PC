@@ -399,7 +399,11 @@ export function createPusher<T>(
  * 顺序很重要：**先判 pending**（上次没推成功的以本地为准），再判「服务端空 ⇒ 一次性搬迁」，
  * 最后才是「服务端为准」。否则离线期间的修改会被服务端的旧数据覆盖。
  */
-export async function pull<T>(p: SyncPlan<T>, local: readonly T[]): Promise<PullResult<T>> {
+export async function pull<T>(
+  p: SyncPlan<T>,
+  local: readonly T[],
+  opts?: { mergeLocal?: boolean },
+): Promise<PullResult<T>> {
   // 放行推送闸门（成功/搬迁/离线都算「已尝试对齐」—— 见 `pulled` 的注释）。
   // 离线也放行的理由：否则「离线启动 → 用户改动」会被永久跳过，永远同步不出去。
   pulled.add(p.localKey);
@@ -420,6 +424,27 @@ export async function pull<T>(p: SyncPlan<T>, local: readonly T[]): Promise<Pull
     }
     seedSnapshot(p, remote);
     reportServerReachable(true);
+    /**
+     * ★ `#191` **合并语义**（默认关闭，各实体 store 显式开启）：
+     * 服务端非空时不再「二选一」，而是 `服务端 + 本地独有`（按 `idOf` 主键），
+     * 本地独有的**立即补推**。
+     *
+     * 为什么需要：多端/多 origin（如 `127.0.0.1:3000` 与 `localhost:5173` 各一份 localStorage）
+     * 首开时，先上线的端数据会被后上线的端**静默覆盖** —— 用户实测的「导入的字典丢了」就是这条
+     * （`#189` 修补）。书架/书签/高亮/分组/净化规则同理：离线新增或一端新增未同步都被清掉。
+     *
+     * ⚠️ **删除仍走显式流程**：合并只做「加法」。已删条目两端都不在 ⇒ 不会被复活；
+     * 真要删必须走 `removeRule`/`removeFromShelf` 这类显式动作（会删服务端）。
+     */
+    if (opts?.mergeLocal && local.length) {
+      const remoteIds = new Set(remote.map((it) => p.idOf(it)));
+      const localOnly = local.filter((it) => !remoteIds.has(p.idOf(it)));
+      if (localOnly.length) {
+        for (const it of localOnly) await p.put(p.toRemote(it));
+        seedSnapshot(p, [...remote, ...localOnly]);
+        return { items: [...remote, ...localOnly], source: 'migrated' };
+      }
+    }
     return { items: remote, source: 'server' };
   } catch (e) {
     if (isOffline(e)) {

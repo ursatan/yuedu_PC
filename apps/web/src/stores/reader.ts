@@ -703,7 +703,8 @@ export const useReaderStore = defineStore('reader', () => {
    */
   async function hydrateShelf(): Promise<SyncSource> {
     const local = shelf.value.slice();
-    const r = await pullEntity(SHELF_PLAN, shelf.value);
+    // `#191`：合并语义（服务端 + 本地独有）⇒ 离线新增/一端新增未同步都不会被另一端覆盖
+    const r = await pullEntity(SHELF_PLAN, shelf.value, { mergeLocal: true });
     if (r.items) {
       shelf.value = r.items.map((it) => mergeLocalExtras(it, local));
       writeLocal(SHELF_KEY, shelf.value);
@@ -795,7 +796,7 @@ export const useReaderStore = defineStore('reader', () => {
    */
   async function hydrateBookmarks(): Promise<SyncSource> {
     const local = bookmarks.value.slice();
-    const r = await pullEntity(BOOKMARKS_PLAN, bookmarks.value);
+    const r = await pullEntity(BOOKMARKS_PLAN, bookmarks.value, { mergeLocal: true }); // `#191`
     if (r.items) {
       bookmarks.value = r.items.map((it) => {
         if (it.sourceId) return it;
@@ -905,7 +906,7 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   async function hydrateHighlights(): Promise<SyncSource> {
-    const r = await pullEntity(HIGHLIGHTS_PLAN, highlights.value);
+    const r = await pullEntity(HIGHLIGHTS_PLAN, highlights.value, { mergeLocal: true }); // `#191`
     if (r.items) {
       highlights.value = r.items;
       writeLocal(HIGHLIGHT_KEY, highlights.value.slice(0, HIGHLIGHT_CACHE_MAX));
@@ -1274,7 +1275,7 @@ export const useReaderStore = defineStore('reader', () => {
    * 离线时**保持本地不动**（不抛错）—— 服务端没起是常态（用户关窗即停）。
    */
   async function hydrateGroups(): Promise<SyncSource> {
-    const r = await pullEntity(GROUPS_PLAN, groups.value);
+    const r = await pullEntity(GROUPS_PLAN, groups.value, { mergeLocal: true }); // `#191`
     if (r.items) {
       groups.value = r.items;
       localStorage.setItem(GROUPS_KEY, JSON.stringify(groups.value));
