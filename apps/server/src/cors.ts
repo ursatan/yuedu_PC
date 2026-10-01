@@ -22,12 +22,13 @@
  * ⇒ **同源请求根本不带 `Origin`**，与 CORS 无关。
  * （已核对：`apps/web/src` 里没有任何绝对地址去调 3000。）
  *
- * ## 白名单里为什么**必须**留 `'null'`
+ * ## `'null'` 已删除（`#155`，2026-10-01）
  *
- * 桌面端的「启动中」页是 `data:text/html`（`apps/desktop/main.js` 的 `OFFLINE_HTML`）——
- * `data:` URL 是**不透明 origin** ⇒ 它的跨源请求带 `Origin: null`。去掉会让界面卡在启动页。
- * ⚠️ **残余风险（挂账 `#155`）**：`Origin: null` 也能由「父页面里嵌 `data:` iframe」构造出来
- * （不透明 origin 的已知绕过）。想彻底删掉它，需先把那个页面的 fetch 搬到主进程。
+ * 曾经白名单里有 `'null'`：桌面端的「启动中」页是 `data:text/html`（不透明 origin ⇒ 请求带
+ * `Origin: null`）。⚠️ 但不透明 origin 也能由「父页面嵌 `data:` iframe」**伪造** ⇒ 等于给
+ * 本机任意页面开洞。`#155` 把离线页改成**真实文件 + 主进程轮询**（页面零脚本零请求，
+ * `apps/desktop/main.js` 的 `startOfflineWatch`）⇒ 不再需要这个特例，**已删除**。
+ * 若日后要恢复 `data:` 页，必须连着这条白名单一起恢复。
  *
  * ## 为什么保留 `localhost:5173`
  *
@@ -36,7 +37,8 @@
  */
 
 export const CORS_ALLOWED_ORIGINS: readonly string[] = [
-  'null', // 桌面离线页（data: URL，不透明 origin）
+  // ★ `'null'` 已随 `#155` 删除：离线页改为真实文件 + 主进程轮询（不再发任何跨源请求）。
+  //   见上方「'null' 已删除」一节 —— 恢复 data: 离线页时必须连着它一起恢复。
   'http://127.0.0.1:5173', // vite 直连调试
   'http://localhost:5173',
 ];

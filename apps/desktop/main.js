@@ -205,17 +205,52 @@ async function ensureServer() {
   void registerRenderer();
 }
 
-// 离线兜底页：服务未就绪时显示，并自动重试加载
-const OFFLINE_HTML = `data:text/html;charset=utf-8,` + encodeURIComponent(`<!doctype html>
-<html><head><meta charset="utf-8"><title>悦读 · 启动中</title>
+// 离线兜底页：服务未就绪时显示，服务就绪后由**主进程**换回应用。
+// ★ `#155`：从 `data:text/html` 改为**真实文件** —— data: URL 是不透明 origin，
+//   页面里的 fetch 会带 `Origin: null`，逼得服务端 CORS 白名单必须留 'null'
+//   （而不透明 origin 可由「父页面嵌 data: iframe」伪造 ⇒ 安全残余风险）。
+//   现在页面**零脚本零请求**，轮询搬进主进程（startOfflineWatch）⇒ CORS 的 'null' 特例已删除。
+const OFFLINE_FILE = path.join(__dirname, 'offline.html');
+try {
+  fs.writeFileSync(
+    OFFLINE_FILE,
+    `<!doctype html><html><head><meta charset="utf-8"><title>悦读 · 启动中</title>
 <style>body{font-family:system-ui;background:#0f172a;color:#e2e8f0;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
 .box{text-align:center}.bar{width:220px;height:4px;background:#334155;border-radius:2px;margin:16px auto;overflow:hidden}
 .bar i{display:block;width:40%;height:100%;background:#6366f1;border-radius:2px;animation:s 1.2s infinite}@keyframes s{0%{transform:translateX(-100%)}100%{transform:translateX(260%)}}
-small{color:#64748b}</small></style></head>
+small{color:#64748b}</style></head>
 <body><div class="box"><h2>悦读 · 服务启动中…</h2><div class="bar"><i></i></div>
-<small>日志：apps/desktop/server.log</small></div>
-<script>const t=setInterval(()=>{window.yuedu&&window.yuedu.ensureServer&&window.yuedu.ensureServer();fetch('http://127.0.0.1:${PORT}/api/engines').then(r=>{if(r.ok){clearInterval(t);location.replace('${URL_BASE}/')}}).catch(()=>{})},2000);
-setTimeout(()=>clearInterval(t),120000);</script></body></html>`);
+<small>日志：apps/desktop/server.log</small></div></body></html>`,
+    'utf8',
+  );
+} catch (e) {
+  log('离线页写盘失败（offline.html）：', String((e && e.message) || e));
+}
+const OFFLINE_URL = 'file:///' + OFFLINE_FILE.replace(/\\/g, '/');
+
+// 轮询在**主进程**做：服务就绪 ⇒ 主进程主动把窗口换回应用（页面自己不发任何请求）。
+// 与旧页一致：每 2s 一次、120s 后放弃（服务真起不来时别无限打扰）。
+let offlineWatch = null;
+function startOfflineWatch() {
+  if (offlineWatch) return;
+  const t0 = Date.now();
+  offlineWatch = setInterval(async () => {
+    if (await ping()) {
+      clearInterval(offlineWatch);
+      offlineWatch = null;
+      log('服务就绪 ⇒ 从离线页回到应用');
+      mainWindow?.loadURL(URL_BASE).catch(() => {});
+    } else if (Date.now() - t0 > 120000) {
+      clearInterval(offlineWatch);
+      offlineWatch = null;
+      log('离线页轮询超时（120s），停止自动重试（重启应用可再试）');
+    }
+  }, 2000);
+}
+function showOffline() {
+  mainWindow?.loadURL(OFFLINE_URL).catch(() => {});
+  startOfflineWatch();
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -226,18 +261,19 @@ function createWindow() {
     show: false,
     webPreferences: { contextIsolation: true, preload: path.join(__dirname, 'preload.js') },
   });
-  mainWindow.loadURL(URL_BASE).catch(() => mainWindow.loadURL(OFFLINE_HTML));
+  mainWindow.loadURL(URL_BASE).catch(() => showOffline());
   mainWindow.once('ready-to-show', () => mainWindow.show());
   // 加载失败（服务中途挂掉）→ 离线页轮询，服务恢复自动回到应用
   mainWindow.webContents.on('did-fail-load', (_e, code, desc, url, isMain) => {
-    if (isMain) mainWindow.loadURL(OFFLINE_HTML).catch(() => {});
+    // ★ `#155`：file:// 离线页自身的加载失败不得再触发重载（防循环）
+    if (isMain && !String(url).startsWith('file://')) showOffline();
   });
   // 外链走系统浏览器（阅读站广告/跳转不污染桌面窗口）
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (!url.startsWith(URL_BASE)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('closed', () => { mainWindow = null; if (offlineWatch) { clearInterval(offlineWatch); offlineWatch = null; } });
 }
 
 // 登录窗：打开源的 loginUrl，用户手动登录后点「完成」→ 收集该域 Cookie 返回
