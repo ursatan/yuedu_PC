@@ -100,15 +100,69 @@ export function clearPending(pendingKey: string): void {
 let serverOffline = false;
 const stateListeners = new Set<() => void>();
 
+/**
+ * `#178` 连续失败计数（**唯一真相源在这里**，`stores/sync.ts` 的心跳也调它）。
+ *
+ * ## 为什么要有去抖（用户 2026-10-01 实测「多次出现：服务离线 · 627 源 ⚠ 离线（本地可用）」）
+ * 服务端是**单进程 Node**，忙着跑大搜索/ 封面解密时，轻请求（`/api/engines`）
+ * 会排在后面；只要连续几秒没空出响应，浏览器就报超时。
+ * 旧实现「**任何一次**请求失败 ⇒ 立刻显示离线」⇒ 服务端一忙就闪现一次。
+ * （实测服务端连续 20 次 ping 全 200，确实不是服务端掉线。）
+ *
+ * ## 为什么去抖**只挡「失败」不挡「恢复」
+ * 误报的代价全在「显示离线」这一侧 —— 用户看到会以为改动没存上、
+ * 会去检查数据、甚至重做一遍操作。所以：
+ * · 失败要**连续 {@link OFFLINE_AFTER_FAILURES} 次**才对外翻面；
+ * · 恢复**一次成功就立刻**翻回在线（宁可偶尔多显示一次在线）。
+ */
+const OFFLINE_AFTER_FAILURES = 3;
+/** 连续失败计数（任何来源的失败都累加它 —— 心跳与业务请求共享同一个「服务端忙」事实） */
+let failStreak = 0;
+
 export function isServerOffline(): boolean {
   return serverOffline;
 }
 
-/** 记为「服务端可达 / 不可达」（由下面的 push/pull 自动调用；探针与轮询也可显式调） */
+/**
+ * 记为「服务端可达 / 不可达」，**带去抖**（`#178`）。
+ *
+ * ⚠️ 这是给**自动**判定用的（心跳、业务请求）：单次失败不翻面。
+ * 需要「立刻如实反映」的地方（用户手动点「重试」）用 {@link reportServerReachableNow}。
+ */
 export function reportServerReachable(reachable: boolean): void {
+  if (reachable) {
+    // 恢复：一次成功立刻翻回（去抖只挡失败）
+    failStreak = 0;
+    if (serverOffline) {
+      serverOffline = false;
+      notifySyncChange();
+    }
+    return;
+  }
+  failStreak += 1;
+  if (failStreak < OFFLINE_AFTER_FAILURES) return;  // 还没到阈值 ⇒ 不翻面
+  if (serverOffline) return;                        // 已经离线了
+  serverOffline = true;
+  notifySyncChange();
+}
+
+/**
+ * 记为离线/在线，**跳过去抖立刻生效**（`#178`）。
+ *
+ * 只给「用户主动问了」的路径用（手动点「⟳ 重试」）—— 此刻用户要的就是真实答案。
+ * ⚠️ 无论成败都要**清空 failStreak**：手动探活是独立信号，
+ * 不该喂给自动计数（否则「手动失败 1 次 + 心跳失败 2 次」会凑够阈值而误判）。
+ */
+export function reportServerReachableNow(reachable: boolean): void {
+  failStreak = 0;
   if (serverOffline === !reachable) return;
   serverOffline = !reachable;
   notifySyncChange();
+}
+
+/** 仅供测试/探针：把连续失败计数清零（不要在业务代码里用） */
+export function resetReachabilityStreak(): void {
+  failStreak = 0;
 }
 
 /** 订阅状态变化（离线标记 / 待同步标记发生变化时回调）。返回取消订阅。 */

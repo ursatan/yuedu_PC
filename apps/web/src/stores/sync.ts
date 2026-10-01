@@ -28,11 +28,36 @@ import {
   onSyncStateChange,
   pendingTargets,
   reportServerReachable,
+  reportServerReachableNow,
   resyncAll,
 } from '../utils/server-sync';
 
 /** 心跳间隔（沿用侧栏底部原有的 15s，不额外加一路请求） */
 const PING_MS = 15_000;
+/**
+ * ping 自己的超时。
+ *
+ * `#178`（用户 2026-10-01 实测「多次出现：服务离线 · 627 源 ⚠ 离线（本地可用）」）：
+ * 服务端是**单进程 Node**，忙着跑大搜索 / 封面解密时 `/api/engines` 会排在后面；
+ * 旧的 4s 超时会让「服务端只是忙」被判成「已离线」⇒ 界面闪现离线。
+ * 本机 3000 正常响应是毫秒级 ⇒ **15s 远大于最忙的情况**，只在真的听不到时才失败。
+ * ⚠️ 不能设成无限：真离线时要能及时反映。
+ */
+const PING_TIMEOUT_MS = 15_000;
+
+/* ============================================================================
+ * `#178` 离线判定去抖 —— **计数逻辑在 `server-sync.ts`**（`reportServerReachable`，
+ * 那是所有标记离线的地方唯一的入口，5 处业务请求 + 心跳都走它）。
+ * 这里只负责「什么时候去探」。
+ *
+ * ## 服务端**没有**掉线（实测连续 20 次 `/api/engines` 全 200）
+ * 是前端把「一次 ping 失败」当成「已离线」了。切分类/滚动加载封面时最容易触发
+ * —— 那正是服务端最忙的时候。
+ *
+ * ## 恢复为什么必须快（一次成功就翻回在线）
+ * 误报的代价全在「显示离线」这一侧：用户看到会以为改动没存上，
+ * 会去检查数据、甚至重做一遍操作 ⇒ 宁可偶尔多显示在线。
+ * ============================================================================ */
 
 export const useSyncStore = defineStore('sync', () => {
   const online = ref(!isServerOffline());
@@ -56,14 +81,42 @@ export const useSyncStore = defineStore('sync', () => {
     pendingLabels.value = pendingTargets().map((t) => t.label);
   }
 
-  /** 探一次服务端（**唯一**的「可达性」判据） */
+  /**
+   * 探一次服务端（**唯一**的「可达性」判据）。
+   *
+   * ⚠️ 判据是「我们自己发请求」，不是 `navigator.onLine`
+   *   （那是本机网络状态，服务端窗口一关它也还是 true）。
+   * 超时见 {@link PING_TIMEOUT_MS}的说明（`#178`：4s 会在服务端忙时误报）。
+   */
   async function ping(): Promise<boolean> {
     try {
-      const r = await fetch('/api/engines', { signal: AbortSignal.timeout(4000) });
+      const r = await fetch('/api/engines', { signal: AbortSignal.timeout(PING_TIMEOUT_MS) });
       return r.ok;
     } catch {
       return false;
     }
+  }
+
+  /**
+   * 心跳判定：调 {@link reportServerReachable}（它内部已带去抖：连续失败 N 次才置离线）。
+   * ⚠️ 这里**不要自己再做一层计数** —— 计数必须唯一，否则会出现两套阈值互相干扰。
+   * @see {@link reportServerReachable} 里的去抖说明
+   */
+  async function probe(): Promise<boolean> {
+    const ok = await ping();
+    reportServerReachable(ok);   // 去抖与「恢复要立刻」都在那一层实现
+    return ok;
+  }
+
+  /**
+   * 手动探活（用户主动点的「⟳ 重试」）：**立刻如实反映**，跳过去抖。
+   * ⚠️ 用 `reportServerReachableNow` —— 它还会清空 failStreak，
+   *   否则手动的失败会喂给心跳计数（手动 1 次 + 心跳 2 次 = 误判离线）。
+   */
+  async function probeNow(): Promise<boolean> {
+    const ok = await ping();
+    reportServerReachableNow(ok);
+    return ok;
   }
 
   /**
@@ -74,12 +127,11 @@ export const useSyncStore = defineStore('sync', () => {
     if (busy.value) return { ok: false, message: '正在重试…' };
     busy.value = true;
     try {
-      if (!(await ping())) {
-        reportServerReachable(false);
+      // `#178`：走 probeNow（立刻如实反映），不走心跳的去抖 —— 用户是主动来问的
+      if (!(await probeNow())) {
         refresh();
         return { ok: false, message: '服务端仍不可达（本地改动已保存，不会丢）' };
       }
-      reportServerReachable(true);
       const list = pendingTargets();
       if (!list.length) return { ok: true, message: '没有待同步的数据' };
       const results = await resyncAll();
@@ -105,8 +157,7 @@ export const useSyncStore = defineStore('sync', () => {
     refresh();
 
     const tick = async (): Promise<void> => {
-      const ok = await ping();
-      reportServerReachable(ok);
+      const ok = await probe();
       if (!ok) return;
       // 服务端可达：还有待同步的就重推（`resyncAll` 内部只处理打了标记的实体）
       if (pendingTargets().length) {

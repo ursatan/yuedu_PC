@@ -3,7 +3,9 @@
  *
  * 为什么这些用例必须存在：这两件事都**不会报错**，只会「用户以为存上了、其实没同步」
  * 或「服务端回来了却一直不推」。四类各锁：
- *  ① `reportServerReachable` ⇒ `isServerOffline()` 且**只在变化时**通知一次（否则界面每 15s 无谓重渲染）；
+ *  ① `reportServerReachableNow` ⇒ `isServerOffline()` 且**只在变化时**通知一次（否则界面每 15s 无谓重渲染）；
+ *     （自动通道 `reportServerReachable` 自 `#178` 起多了「连续 3 次失败才翻面」的去抖，
+ *      阈值由 `sync-reachability.test.ts` 单独锁 —— 这里只管「通知次数」这一条性质。）
  *  ② `markPending` / `clearPending` ⇒ 通知订阅者（界面角标靠它刷新）；
  *  ③ `registerSyncTarget` + `pendingTargets` ⇒ 只列出**打了标记**的实体；
  *  ④ `resyncAll` ⇒ 每个待同步实体各调一次 `resync`，**离线时提前中断**（别把后面几个都撞一遍）。
@@ -23,7 +25,7 @@ import {
   onSyncStateChange,
   pendingTargets,
   registerSyncTarget,
-  reportServerReachable,
+  reportServerReachableNow,
   resyncAll,
 } from '../src/utils/server-sync';
 
@@ -45,26 +47,33 @@ function fakeStorage() {
 
 const wait = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
+/**
+ * ① 这里验的是**「只在变化时通知」**这个性质，与「几次失败才翻面」无关。
+ *
+ * ⚠️ `#178` 起`reportServerReachable`（自动通道）带**连续 3 次失败才翻面**的去抖，
+ * 所以本用例改用 `reportServerReachableNow`（立即通道，用户主动探活那条路）——
+ * 去抖的阈值另由 `sync-reachability.test.ts` 单独锁，两条性质互不干扰。
+ */
 test('① 可达性只在**变化时**通知一次（避免心跳把界面刷爆）', async () => {
   fakeStorage();
-  reportServerReachable(true); // 复位（模块级状态）
+  reportServerReachableNow(true); // 复位（模块级状态）
   let n = 0;
   const off = onSyncStateChange(() => { n += 1; });
 
   assert.equal(isServerOffline(), false, '复位后应为在线');
-  reportServerReachable(false);
+  reportServerReachableNow(false);
   assert.equal(isServerOffline(), true, '置为不可达');
   assert.equal(n, 1, '变化 ⇒ 通知 1 次');
-  reportServerReachable(false);
+  reportServerReachableNow(false);
   assert.equal(n, 1, '重复置同一个值**不再**通知');
 
-  reportServerReachable(true);
+  reportServerReachableNow(true);
   assert.equal(isServerOffline(), false, '恢复可达');
   assert.equal(n, 2, '再次变化 ⇒ 再通知 1 次');
   off();
-  reportServerReachable(false);
+  reportServerReachableNow(false);
   assert.equal(n, 2, '取消订阅后不再收到');
-  reportServerReachable(true); // 复位
+  reportServerReachableNow(true); // 复位
 });
 
 test('② markPending / clearPending 会通知订阅者（界面角标据此刷新）', async () => {
