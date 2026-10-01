@@ -10,11 +10,14 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
+  COVER_AUTHOR_BOTTOM,
   COVER_CHAR_GAP,
   COVER_COLUMN_GAP,
   coverAuthorLayout,
+  coverHorizontalLayout,
   coverTitleColumnStartY,
   coverTitleColumns,
   coverTitleLayout,
@@ -106,13 +109,37 @@ test('★ 竖排：列末不能撞进作者列（x + 半字宽 < 0.8*宽 - 半�
     `末列 x=${last.x} 与作者列 x=${W * 0.8} 会相撞`);
 });
 
-test('★ coverTitleLayout：底部对齐 —— 短列的 y 更大（往下）', () => {
+test('★ coverTitleLayout：底部对齐（渲染坐标系）—— 各列渲染列底必须相等', () => {
+  // ★ `#186` 修正后的不变量：决策按 textHeight、渲染按 renderLineHeight，
+  //   列顶必须补偿 `字数×(renderLineHeight - textHeight)`，
+  //   否则**字多的列往下多坠**（`#181` 加字距时悄悄破坏了对齐）。
   const l = coverTitleLayout('一二三四五六七八九十十一十二', W, H, 7);
   if (l.columns.length < 2) return; // 字数太少只有一列，本条不适用
-  const bottoms = l.columns.map((c) => c.y + (c.chars.length - 1) * l.textHeight);
-  const maxB = Math.max(...bottoms);
+  const bottoms = l.columns.map((c) => c.y + c.chars.length * l.renderLineHeight);
+  const b0 = bottoms[0];
   for (const [i, b] of bottoms.entries()) {
-    assert.ok(Math.abs(b - maxB) < 1e-6, `第 ${i} 列底部 ${b} 应与最长列底 ${maxB} 对齐`);
+    assert.ok(Math.abs(b - b0) < 1e-6,
+      `第 ${i} 列渲染列底 ${b.toFixed(2)} 应与第 0 列 ${b0.toFixed(2)} 对齐`);
+  }
+  // 渲染列底 = 0.2H + maxColumnBottom + textHeight（决策坐标系的底 + 一个行盒）
+  const expect = H * 0.2 + l.maxColumnBottom + l.textHeight;
+  assert.ok(Math.abs(bottoms[0] - expect) < 1e-6,
+    `渲染列底应为 ${expect.toFixed(2)}（0.2H+maxColumnBottom+textHeight），实得 ${bottoms[0].toFixed(2)}`);
+});
+
+test('★ #186 渲染列底不得压过默认封面下方的装饰横线（2:3 零裁切时线在 0.930H）', () => {
+  // 内置默认封面 600×900 实测：下方三条装饰线在 0.930 / 0.938 / 0.955（距顶）
+  for (const [text, div] of [['一二三四五六七八九十十一十二', 7], ['南风寻秋弃子掉马京圈财闰童命将他宠坏', 9]] as const) {
+    const l = coverTitleLayout(text, W, H, div);
+    for (const [i, c] of l.columns.entries()) {
+      const bottom = c.y + c.chars.length * l.renderLineHeight;
+      assert.ok(bottom <= H * 0.93 + 1e-6,
+        `[${div}] 第 ${i} 列渲染列底 ${bottom.toFixed(1)} 越过 0.930H=${(H * 0.93).toFixed(1)}`);
+    }
+    const a = coverAuthorLayout('废飞凋', W, H);
+    const abottom = a.y + a.chars.length * a.renderLineHeight;
+    assert.ok(abottom <= H * 0.93 + 1e-6,
+      `[${div}] 作者列底 ${abottom.toFixed(1)} 越过 0.930H=${(H * 0.93).toFixed(1)}`);
   }
 });
 
@@ -129,22 +156,53 @@ test('★ coverAuthorLayout：x = 0.8*宽，字号 = 宽/10（上游 :407/:411�
   assert.ok(Math.abs(a.textSize - W / 10) < 1e-9, '作者字号应 = 宽/10');
 });
 
-test('★ coverAuthorLayout：y = max(0.95*高 - 字数*行高, 0.3*高)（上游 :412-413）', () => {
+test('★ coverAuthorLayout：y = max(0.92*高 - 字数*渲染行高, 0.3*高)（#186：0.95 会压过默认封面装饰线）', () => {
   const text = '江余舟';
   const textSize = W / 10;
-  const textHeight = textSize * 1.2;
-  const expect = Math.max(H * 0.95 - 3 * textHeight, H * 0.3);
+  const renderLineHeight = textSize * (1.2 + COVER_CHAR_GAP);
+  const expect = Math.max(H * 0.92 - 3 * renderLineHeight, H * 0.3);
   const a = coverAuthorLayout(text, W, H);
   assert.ok(Math.abs(a.y - expect) < 1e-9, `作者 y 应 = ${expect.toFixed(2)}，实得 ${a.y.toFixed(2)}`);
+  // ★ 底线常量必须 < 0.930（内置默认封面最上一条下方装饰横线的位置）
+  assert.ok(COVER_AUTHOR_BOTTOM < 0.93, `COVER_AUTHOR_BOTTOM=${COVER_AUTHOR_BOTTOM} 必须 < 0.93`);
+  assert.ok(COVER_AUTHOR_BOTTOM > 0.9, '也别收得太高 —— 0.9 以下会压进书名列的换列区');
 });
 
-test('★ coverAuthorLayout：作者过长时被截断，且不越 0.95*高', () => {
+test('★ coverAuthorLayout：作者过长时被截断，列底（整行盒口径）不越 0.92*高', () => {
   const a = coverAuthorLayout('一'.repeat(60), W, H);
   assert.ok(a.chars.length < 60, '超长作者应被截断');
   assert.equal(a.truncated, 60 - a.chars.length, 'truncated 计数要对得上');
-  // 最后一行底不能超过 0.95*H
-  const bottom = a.y + (a.chars.length - 1) * a.textSize * 1.2;
-  assert.ok(bottom <= H * 0.95 + 1e-6, `作者底部 ${bottom.toFixed(1)} 不应超过 ${(H * 0.95).toFixed(1)}`);
+  // ★ #186：渲染列底 = y + 字数×渲染行高，必须 ≤ 0.92H（装饰线 0.930H 之上）
+  const bottom = a.y + a.chars.length * a.renderLineHeight;
+  assert.ok(bottom <= H * 0.92 + 1e-6,
+    `作者列底 ${bottom.toFixed(1)} 不应超过 0.92H=${(H * 0.92).toFixed(1)}`);
+});
+
+test('★ #186 coverHorizontalLayout：竖版容器字号与旧 CSS 口径一致（宽/档位），不受高度约束影响', () => {
+  // 2:3（112×168）：旧实现 font-size = 100cqw/7 = 16 ⇒ 新函数必须给出同值，否则竖版横排观感回退
+  const l = coverHorizontalLayout(112, 168, 5);
+  assert.ok(Math.abs(l.titleSize - 112 / 7) < 1e-9,
+    `2:3 下 titleSize 应 = 宽/7 = ${(112 / 7).toFixed(2)}，实得 ${l.titleSize.toFixed(2)}`);
+  const l9 = coverHorizontalLayout(112, 168, 12);
+  assert.ok(Math.abs(l9.titleSize - 112 / 9) < 1e-9, '长书名（≥10字）应落到 /9 档');
+});
+
+test('★ #186 coverHorizontalLayout：16:10 宽扁容器按高度约束缩字号，4 行必须放得下', () => {
+  const W2 = 260, H2 = 162.5; // minmax(260px,1fr) 的横屏卡片
+  const l = coverHorizontalLayout(W2, H2, 5);
+  // 4 行 × 1.34 行高 + 顶距 ≤ 0.92H（作者基线区之上）
+  const used = l.titleTop + 4 * 1.34 * l.titleSize;
+  assert.ok(used <= H2 * 0.92 + 1e-6,
+    `4 行总高 ${used.toFixed(1)} 超过可用 ${(H2 * 0.92).toFixed(1)}（titleSize=${l.titleSize.toFixed(2)}）`);
+  assert.ok(l.titleSize < W2 / 7, '宽扁下必须比「宽/7」小，否则就是高度约束没生效');
+  // 作者字号同样受高度约束
+  assert.ok(l.authorSize <= H2 * 0.16 / 1.6 + 1e-9, '作者字号不应超过预留行高');
+});
+
+test('★ #186 coverHorizontalLayout：非法输入返回 0（组件据以外退到 CSS 兜底）', () => {
+  const l = coverHorizontalLayout(0, 0, 5);
+  assert.equal(l.titleSize, 0);
+  assert.equal(l.titleTop, 0);
 });
 
 test('★ coverAuthorLayout：极短画布上y 被兜到 0.3*高（不会跑到顶外）', () => {
@@ -169,4 +227,39 @@ test('★ 横排不受影响：本轮只改竖排，横排仍交给 CSS', () => 
     b.columns.map((c) => c.chars.join('')).join(''),
     '两档字号下字符切分必须一致（只有字号变）',
   );
+});
+
+/* ---- `#186` 源码级护栏：封面元素的占位底色禁止 `background` 简写 ----
+ * `background` 简写会把 `background-size`/`background-position` 重置为 `auto`/`0% 0%`。
+ * `CoverImage` 的底图缩放靠 scoped 的 `.cv-gen[data-v-x] { background-size: cover }`（特异性 0,2,0），
+ * 页面侧同类特异性的规则（`.item-card .cover` 等）**谁靠后谁赢** ⇒ 一旦写成简写，
+ * 默认封面就退回原始尺寸绘制（只露左上角）。这类缺陷不报错、截图上一眼难定位 ⇒ 锁源码。 */
+test('★ #186 回归锁：封面占位底色必须用 background-color 长写（简写重置 background-size）', () => {
+  const cases: Array<[string, string]> = [
+    ['../src/styles/theme.css', '.poster {'],
+    ['../src/styles/theme.css', '.item-card .cover {'],
+    ['../src/views/DashboardView.vue', '.poster { position'],
+    ['../src/views/ShelfView.vue', '.book-card .poster {'],
+    ['../src/views/VideoLibView.vue', '.poster { position'],
+  ];
+  for (const [file, sel] of cases) {
+    const css = readFileSync(new URL(file, import.meta.url), 'utf8');
+    const at = css.indexOf(sel);
+    assert.ok(at >= 0, `${file} 里应能找到 \`${sel}\`（选择器被改名就同步改本清单）`);
+    // ⚠️ 用**花括号计数**找规则体结束，不能 indexOf('}')——
+    //   规则内的注释可能嵌 `{ ... }`（本文件就有一处），会被提前截断造成假失败。
+    const open = css.indexOf('{', at);
+    let depth = 1;
+    let end = open;
+    while (depth > 0 && end < css.length) {
+      end += 1;
+      if (css[end] === '{') depth += 1;
+      else if (css[end] === '}') depth -= 1;
+    }
+    const body = css.slice(at, end);
+    assert.ok(!/(^|[^-])background\s*:/.test(body),
+      `${file} 的 \`${sel}\` 里出现了 background 简写 ⇒ 会重置 background-size（默认封面只显示左上角）`);
+    assert.ok(/background-color\s*:/.test(body),
+      `${file} 的 \`${sel}\` 应保留 background-color 长写（占位底色）`);
+  }
 });

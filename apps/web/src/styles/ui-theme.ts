@@ -509,6 +509,13 @@ export function coverTitleLayout(
   // ⚠️ 上游是**逐字推进 nameIndex**（`:374-386`）：第 n 列拿到的是「前n 列用掉的字数之后」那些字。
   //   所以这里是**按各列字数累加切片**，不是按 bottom 值去找列（后者在两列等高时会取错）。
   let consumed = 0;
+  // ★ `#186` 渲染坐标修正量：决策按 textHeight(1.2)、渲染按 renderLineHeight(1.2+GAP)，
+  //   两者每字差 GAP×字号。若不修正，**字多的列会往下多坠 GAP×字号×字数**：
+  //   ① 各列在渲染坐标系里不再底部对齐（`#181` 加字距时悄悄破坏了对齐不变量）；
+  //   ② 最长列的末字会压过内置默认封面下方那条装饰横线（用户 2026-10-01 实测）。
+  //   修正 = 列顶上移 `字数 × (renderLineHeight - textHeight)`，使**渲染出的**列底重新对齐。
+  //   ⚠️ 只修**摆位**；分列决策（`coverTitleColumns`）仍按上游 textHeight，别动。
+  const renderDriftPerChar = renderLineHeight - textHeight;
   const columns = offsets.map((col, ci) => {
     const slice = chars.slice(consumed, consumed + col.length);
     consumed += col.length;
@@ -517,7 +524,8 @@ export function coverTitleLayout(
       //★ 本仓：步进 × COVER_COLUMN_GAP（列间留净空，见常量注释的「安全边界」那条）
       x: viewWidth * 0.2 + textSize * COVER_COLUMN_GAP * ci,
       // 上游 `coverTitleColumnStartY(viewHeight*0.2, maxColumnBottom, offsets.last())`
-      y: coverTitleColumnStartY(viewHeight * 0.2, maxColumnBottom, col[col.length - 1]),
+      y: coverTitleColumnStartY(viewHeight * 0.2, maxColumnBottom, col[col.length - 1])
+        - renderDriftPerChar * col.length,
       chars: slice,
       // 每列字号都一样（上游只分 /7 与 /9 两档，逐字不缩放）—— 带出来给组件直接用
       fs: textSize,
@@ -541,6 +549,20 @@ export interface CoverAuthorLayout {
   truncated: number;
 }
 
+/**
+ * 竖排作者列的**底线**（占高的比例），本仓扩展（上游是 0.95）。
+ *
+ * ## 为什么必须从 0.95 收到 0.92（`#186`，用户 2026-10-01 实测「作者下端超过下方装饰横线」）
+ * 内置默认封面底图 `assets/default-cover.jpg`（600×900，来自上游 `image_cover_default.jpg`）
+ * 下方有**三条装饰横线**，最上面一条在 **0.930H**（实测逐行亮度：y=836..838 / 900 ⇒ 0.930）。
+ * 上游的 0.95 是给 **4:3 容器**定的：`CoverImageView` 的 `onMeasure` 固定 `height = width*4/3`，
+ * `cover` 居中裁切后那条 0.930 的线落在 **(0.930-0.0556)/0.8889 ≈ 0.983H** ⇒ 压不到。
+ * 本仓竖版卡片是 **2:3（零裁切）** ⇒ 那条线就在 0.930H，0.95 必然越线。
+ * 取 0.92 ⇒ 字形底沿 ≈ 0.91H，与 0.930H 的线留约 2% 可见间隙。
+ * ⚠️ 别改回 0.95，也别「顺手」再抬高 —— 再高就压到书名列的换列区（0.9H 阈值）。
+ */
+export const COVER_AUTHOR_BOTTOM = 0.92;
+
 export function coverAuthorLayout(
   text: string,
   viewWidth: number,
@@ -548,18 +570,29 @@ export function coverAuthorLayout(
 ): CoverAuthorLayout {
   const chars = Array.from(text);
   const textSize = viewWidth / 10;
-  const textHeight = textSize * 1.2;
-  // 上游 `max(viewHeight*0.95 - size*textHeight, viewHeight*0.3)`（`:412-413`）
-  const y = Math.max(viewHeight * 0.95 - chars.length * textHeight, viewHeight * 0.3);
-  // 上游逐字下移，`startY > viewHeight*0.95` 就 return（`:417-419`）
-  const fit = Math.floor((viewHeight * 0.95 - y) / textHeight) + 1;
+  // ★ `#186` 占位/截断必须用**渲染行高**（renderLineHeight），不能再用上游的 textHeight：
+  //   旧实现 y 按 textHeight(1.2) 算、渲染却按 renderLineHeight(1.2+GAP) 摆，
+  //   末字底部比预期低 `字数×GAP×字号` —— 4 个字就多坠 0.064×宽 ≈ 0.043×高，
+  //   这正是「作者压过装饰横线」的主因之一（另一个是上面的 0.95 底线）。
+  const renderLineHeight = textSize * (1.2 + COVER_CHAR_GAP);
+  // 上游 `max(viewHeight*0.95 - size*textHeight, viewHeight*0.3)`（`:412-413`）；
+  // 底线换成 {@link COVER_AUTHOR_BOTTOM}（本仓扩展，理由见其注释）。
+  const y = Math.max(
+    viewHeight * COVER_AUTHOR_BOTTOM - chars.length * renderLineHeight,
+    viewHeight * 0.3,
+  );
+  // 上游逐字下移，`startY > viewHeight*0.95` 就 return（`:417-419`）—— 同样换成渲染行高口径。
+  // ⚠️ 这里数的是**整行盒**（不带上游的 `+1`）：上游判的是基线（drawText 的 y），
+  //   字形下伸部还会低于基线；CSS 里行盒底 = 字形底 + 半行距 ⇒ 按「列底 = y + n×行盒高 ≤ 底线」
+  //   计数才能保证**渲染出来的**列底不越线。略严于上游，视觉意图一致。
+  const fit = Math.floor((viewHeight * COVER_AUTHOR_BOTTOM - y) / renderLineHeight);
   const kept = chars.slice(0, Math.max(0, Math.min(chars.length, fit)));
   return {
     x: viewWidth * 0.8,
     y,
     chars: kept,
     textSize,
-    renderLineHeight: textSize * (1.2 + COVER_CHAR_GAP),
+    renderLineHeight,
     truncated: chars.length - kept.length,
   };
 }
@@ -569,6 +602,62 @@ export function coverAuthorLayout(
  * 上游 `drawHorizontalTextCover`（`:428-498`）是「标题居中 4 行 + 作者右对齐单行」，
  * 这两件事 CSS 原生就能做，且不涉及逐字决策。横排样式留在组件里。
  * ============================================================================ */
+
+/** 横排书名的**行数上限**（上游 `HORIZONTAL_TITLE_MAX_LINES`，`drawHorizontalTextCover` 用） */
+export const HORIZONTAL_TITLE_MAX_LINES = 4;
+/** 横排行高系数（上游 StaticLayout 默认行距 ≈ 1.34；与组件 `.cv-text.h .t` 的 line-height 同值） */
+export const HORIZONTAL_LINE_HEIGHT = 1.34;
+
+/**
+ * 横排（宽扁容器）的布局度量 —— 本仓扩展（`#186`），上游没有对应物。
+ *
+ * ## 为什么横排也要搬进 TS 算，而不是留在 CSS `calc(100cqw / …)`
+ * 上游横排字号只看**宽度**（`textSize = viewWidth / 7`），因为上游封面控件
+ * 最扁也是 4:3，`0.1H + 4 行 × 1.34 × viewWidth/7 ≈ 0.9W < 1.227W` 放得下。
+ * 本仓 `#184` 的横屏卡片是 **16:10（高/宽 = 0.625）**：按宽度取字号的话
+ * 4 行要 `0.16W + 0.766W = 0.926W`，而容器只有 `0.625W` 高 ⇒ **必然溢出**
+ * （用户 2026-10-01 实测「横屏布局：书名作者文字错乱」的另一半根因）。
+ * ⇒ 字号必须**同时受高度约束**：`min(宽/档位, 可用高度 / (行数上限 × 行高))`。
+ *
+ * ## 什么时候被调用
+ * 组件按**实测宽高**判定（`w/h > 1.2` 即宽扁，见 `CoverImage.vue` 的 `isWideBox`），
+ * 宽扁时**强制横排**（用户拍板：「横屏时，书名/作者切为横向展示」），
+ * 用户 pref `coverHorizontal` 在竖版容器下仍然生效（上游语义保留）。
+ *
+ * @returns 三个 px 值，组件内联成 CSS 变量（`--cv-ttop/--cv-tfs/--cv-afs`）
+ */
+export interface CoverHorizontalLayout {
+  /** 首行顶部留白（px）—— 对齐上游 `titleY = viewHeight * 0.1f` 的意图；
+   *  `#181` 实测顶部有装饰花纹 ⇒ 抬到 0.16（对齐组件 CSS 的 `margin-top: 16%`），
+   *  但宽扁容器里 16% **宽度**可能超过容器高的小头 ⇒ 用 `min(0.16*宽, 0.18*高)` 兜住 */
+  titleTop: number;
+  /** 书名字号（px） */
+  titleSize: number;
+  /** 作者字号（px）—— 上游 `viewWidth / 10` 起、超宽逐级缩到 `viewWidth / 16`（`:476-481`），
+   *  这里折算成「高度约束」一口算，避免在 CSS 里做循环 */
+  authorSize: number;
+}
+
+export function coverHorizontalLayout(
+  viewWidth: number,
+  viewHeight: number,
+  characterCount: number,
+): CoverHorizontalLayout {
+  if (viewWidth <= 0 || viewHeight <= 0) {
+    return { titleTop: 0, titleSize: 0, authorSize: 0 };
+  }
+  const divisor = coverTitleDivisor(characterCount);
+  // 首行顶部：与组件 CSS 的 `margin-top: 16%` 同值（16% 是相对**宽度**的百分比边距）
+  const titleTop = Math.min(viewWidth * 0.16, viewHeight * 0.18);
+  // 底部作者行预留：上游作者基线 0.92H ⇒ 预留 0.16H（含 8% 的下边距，见组件 CSS）
+  const authorReserve = viewHeight * 0.16;
+  const usable = viewHeight - titleTop - authorReserve;
+  // ★ 高度约束：可用高度必须装下「行数上限 × 行高」，装不下就缩字号
+  const byHeight = usable / (HORIZONTAL_TITLE_MAX_LINES * HORIZONTAL_LINE_HEIGHT);
+  const titleSize = Math.max(6, Math.min(viewWidth / divisor, byHeight));
+  const authorSize = Math.max(6, Math.min(viewWidth / 10, authorReserve / 1.6));
+  return { titleTop, titleSize, authorSize };
+}
 
 /**
  * 生成封面文字的配色（深浅双圈描边，见 {@link CoverTextStyle} 的说明）。

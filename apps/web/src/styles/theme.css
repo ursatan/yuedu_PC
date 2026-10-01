@@ -155,7 +155,14 @@ body::before {
   position: relative; overflow: hidden; cursor: pointer;
   transition: transform 0.2s, box-shadow 0.2s;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-  background: var(--bg3);
+  /* ★ `#186` 必须写 `background-color`长写，**不能写 `background` 简写**。
+     简写会把 `background-size` / `background-position` 重置为 `auto` / `0% 0%`，
+     而生成封面的底图缩放正是靠 `CoverImage` 里 `.cv-gen { background-size: cover }` 做的
+     （那条是scoped 样式，编译后 `.cv-gen[data-v-x]` 特异性(0,2,0)）。
+     `.item-card .cover` 同样是 (0,2,0) ⇒ **谁在样式表里靠后谁赢**，
+     `theme.css` 恰好在后 ⇒ 简写一旦写在这里，底图就退回原始尺寸绘制，
+     表现为「默认封面只显示左上角一小块」（用户 2026-10-01 实测）。 */
+  background-color: var(--bg3);
   object-fit: cover; display: block;
 }
 .poster:hover { transform: translateY(-4px); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5); }
@@ -180,7 +187,17 @@ body::before {
   border-radius: var(--r); padding: 12px;
 }
 .item-card:hover { border-color: var(--acc-dim); }
-.item-card .cover { width: 84px; height: 112px; object-fit: cover; border-radius: 8px; background: var(--bg3); flex: none; cursor: pointer; }
+/* ★ `#186` 两处（用户 2026-10-01 实测「列表模式默认封面只显示左上角」）：
+   ① 必须写 `background-color` 长写 —— `background` 简写会把 `background-size`/`position`
+      重置为 `auto`/`0% 0%`。这条规则与 `CoverImage` 里 scoped 的 `.cv-gen[data-v-x]`
+      **同为 (0,2,0) 特异性，谁在样式表里靠后谁赢**，而 theme.css 恰好在后
+      ⇒ 简写一写在这里，生成封面的底图就退回原始尺寸（600×900）绘制，
+      84px 宽的小卡只露出左上角一小块。`.poster` 同理（见上）。
+   ② 84×112 改 **84×126（2:3）**：内置默认封面底图是 600×900（2:3），
+      `background-size: cover` 在比例不符的容器里会居中裁切，
+      裁切量随容器比例变 ⇒ 底图上的装饰横线「有的高有的低」（同为 #186 实测）。
+      比例对齐后零裁切，装饰线相对位置恒定。 */
+.item-card .cover { width: 84px; height: 126px; object-fit: cover; border-radius: 8px; background-color: var(--bg3); flex: none; cursor: pointer; }
 .item-card .body { min-width: 0; flex: 1; display: flex; flex-direction: column; }
 .item-card .title { font-weight: 700; font-size: 14px; cursor: pointer; }
 .item-card .title:hover { color: #a5b1ff; }

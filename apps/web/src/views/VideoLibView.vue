@@ -226,7 +226,8 @@ function removeRow(c: Card): void {
 
 .vl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
 .vl-card { min-width: 0; }
-.poster { position: relative; overflow: hidden; border-radius: 10px; aspect-ratio: 3 / 4; cursor: pointer; background: var(--bg-3); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); }
+/* ★ `#186` 用 `background-color` 长写（理由同 DashboardView：简写会重置 background-size） */
+.poster { position: relative; overflow: hidden; border-radius: 10px; aspect-ratio: 3 / 4; cursor: pointer; background-color: var(--bg-3); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); }
 .poster-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 /* `#163`：`.ph` / `.ph .t` 已删 —— 覆盖层节点同一轮从模板移除，文字改由封面下方 `.nm/.au/.lc` 常驻承担。 */
 .cover-actions {

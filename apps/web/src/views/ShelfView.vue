@@ -541,7 +541,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .ce-icon { font-size: 40px; margin-bottom: 8px; }
 .book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 16px; }
 .book-card { min-width: 0; }
-.book-card .poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); transition: transform 0.2s; background: var(--bg-3); }
+/* ★ `#186` 用 `background-color` 长写（理由同 DashboardView：简写会重置 background-size） */
+.book-card .poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); transition: transform 0.2s; background-color: var(--bg-3); }
 .book-card .poster:hover { transform: translateY(-4px); }
 .poster-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 /* `#163`：`.book-card .poster .ph` 整组已删 —— 模板里的覆盖层节点同一轮移除，

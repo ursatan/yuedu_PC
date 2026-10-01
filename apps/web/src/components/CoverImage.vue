@@ -51,6 +51,7 @@ import { useReaderStore } from '../stores/reader';
 import { imgSrc } from '../utils/img';
 import {
   coverAuthorLayout,
+  coverHorizontalLayout,
   coverParamsFor,
   coverTextColors,
   coverTitleDivisor,
@@ -180,6 +181,40 @@ const titleDiv = computed(() => coverTitleDivisor(Array.from(name.value).length)
  */
 const showText = computed(() => useDefault.value || state.value === 'error');
 
+/* ---- `#186` 横排 / 竖排的**自动切换**（宽扁容器强制横排）----
+ * ## 为什么不能只看用户 pref
+ * 旧实现横竖排只由 `reader.prefs.cover.coverHorizontal` 决定 —— 但 `#184` 的横屏卡片
+ * 是 **16:10 宽扁容器**，竖排算法（首列 0.2H 起、0.8H/0.9H 换列阈值）是给「高瘦容器」设计的：
+ * 扁容器里只能排 1 列，书名挤成一行、作者列(0.8W)与书名列重叠
+ * ⇒ 用户 2026-10-01 实测「横屏布局：书名作者文字错乱」，并拍板
+ * 「**横屏时，书名/作者切为横向展示**」。
+ * ⇒ 判据用**实测宽高比**（`ResizeObserver` 量出的 `box`，与上游 `renderWidth/renderHeight`
+ *   同一口径）：`w/h > 1.2` 即宽扁 ⇒ 强制横排。竖版容器（2:3 / 3:4）不受影响，
+ *   用户 pref `coverHorizontal` 在竖版下仍照常生效（上游语义保留）。
+ * ⚠️ 阈值 1.2 而不是 1.0：给接近方形的容器留余量，竖排在这种容器里仍排得下。 */
+const isWideBox = computed(() => {
+  const { w, h } = box.value;
+  return w > 0 && h > 0 && w / h > 1.2;
+});
+/** 横排 = 用户显式选择（上游语义）或宽扁容器（`#184` 横屏卡片，本仓扩展） */
+const horizontal = computed(() => reader.prefs.cover.coverHorizontal || isWideBox.value);
+/** 横排字号必须同时受**高度**约束（16:10 下按宽度取字号 4 行必然溢出，见 {@link coverHorizontalLayout}） */
+const horizontalLayout = computed(() => {
+  const { w, h } = box.value;
+  if (w <= 0 || h <= 0) return null;
+  return coverHorizontalLayout(w, h, Array.from(name.value).length);
+});
+/** 量到尺寸之前不注入变量 ⇒ CSS 里的 cqw 兜底值照常生效（避免首帧字号为 0） */
+const horizontalStyle = computed(() => {
+  const l = horizontalLayout.value;
+  if (!l || l.titleSize <= 0) return undefined;
+  return {
+    '--cv-ttop': `${l.titleTop}px`,
+    '--cv-tfs': `${l.titleSize}px`,
+    '--cv-afs': `${l.authorSize}px`,
+  } as Record<string, string>;
+});
+
 /* ---- `#177` 竖排布局：按上游逐字算出的坐标摆位（不再交给 `writing-mode`）----
  * 为什么：上游的换列/压缩是**逐字推进 + 阈值判断**（`coverTitleColumnOffsets`），
  * CSS 的 `writing-mode` 只会「按容器高度自动换列」，做不出「最后两个字压缩 1/5 行高」
@@ -260,8 +295,8 @@ onBeforeUnmount(() => {
     ⚠️ 竖排不用 `writing-mode`：上游换列是逐字推进 + 阈值判断（`coverTitleColumnOffsets`），
          `writing-mode` 只会「按容器高度自动换列」，做不出「最后两字压缩 1/5 行高」。 -->
     <template v-if="showText">
-      <!-- 横排 -->
-      <div v-if="reader.prefs.cover.coverHorizontal" class="cv-text h">
+      <!-- 横排：用户 pref（上游语义）或宽扁容器强制（`#186`，见脚本里 `isWideBox` 的说明） -->
+      <div v-if="horizontal" class="cv-text h" :style="horizontalStyle">
         <span v-if="name" class="t">{{ name }}</span>
         <span v-if="author" class="a">{{ author }}</span>
       </div>
@@ -413,11 +448,14 @@ onBeforeUnmount(() => {
       （默认封面那张宣纸图），9% 正好压在花纹上。抬到 16% 后第一行落在用户参考图里
       「第二行字的位置」。⚠️ 别再往上抬：4 行 × (1.2+0.14) 行高在扁封面上会溢出底部。 */
 .cv-text.h { display: flex; flex-direction: column; }
+/* ⚠️ 字号/顶距的**权威值在 TS**（`coverHorizontalLayout`，组件内联 `--cv-ttop/--cv-tfs/--cv-afs`）：
+   宽扁容器（16:10）下按宽度取字号 4 行必然溢出，必须按高度约束缩字号 —— CSS 算不了这事。
+   这里的 `calc(100cqw / …)` 只是**量到尺寸之前的首帧兜底**（变量未注入时 cqw 值与竖版旧观感一致）。 */
 .cv-text.h .t {
-  margin: 16% auto 0;
+  margin: var(--cv-ttop, 16%) auto 0;
   width: 78%;
   text-align: center;
-  font-size: calc(100cqw / var(--cv-title-div, 7));
+  font-size: var(--cv-tfs, calc(100cqw / var(--cv-title-div, 7)));
   font-weight: 800;
   line-height: 1.34;
   letter-spacing: 0.14em;
@@ -432,7 +470,7 @@ onBeforeUnmount(() => {
   margin: auto 10% 8% auto;
   max-width: 65%;
   text-align: right;
-  font-size: calc(100cqw / 10);
+  font-size: var(--cv-afs, calc(100cqw / 10));
   font-weight: 500;
   letter-spacing: 0.1em;
   --cv-k: 1.2;

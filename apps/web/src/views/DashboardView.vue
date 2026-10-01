@@ -174,7 +174,9 @@ function whenLabel(ts?: number): string {
 
 /* 海报（含悬浮播放） */
 .poster-wrap { min-width: 0; }
-.poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); transition: transform 0.2s; background: var(--bg-3); }
+/* ★ `#186` 用 `background-color` 长写：`background` 简写会重置 `background-size`，
+   盖掉 CoverImage 里 `.cv-gen { background-size: cover }` ⇒ 默认封面只显示左上角 */
+.poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); transition: transform 0.2s; background-color: var(--bg-3); }
 .poster:hover { transform: translateY(-4px); }
 .poster-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 /* 下方信息行（`#163`：`.ph` 覆盖层已撤，信息不再画在封面上，改为封面下方常驻三行。
