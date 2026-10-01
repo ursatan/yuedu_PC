@@ -37,7 +37,9 @@ const listQuery = computed({
 });
 const viewMode = computed({
   get: () => b.value.viewMode,
-  set: (v: 'grid' | 'list') => { b.value.viewMode = v; },
+  // ⚠️ 必须走 store 的 `setViewMode`（它负责写 localStorage）——
+  // 组件里直接 `b.viewMode = v` 的话刷新页面布局就又回去了（用户 2026-10-01 明确要求「持久化」）。
+  set: (v: 'grid' | 'list' | 'wide') => { disc.setViewMode(kind.value, v); },
 });
 const sources = computed(() => disc.sourcesOf(kind.value));
 
@@ -674,11 +676,13 @@ watch(
       <div class="toolbar meta-bar" v-if="b.sourceId">
         <button class="cat-chip on">{{ activeCatLabel }}</button>
         <span class="m-cnt">共 {{ b.items.length }} 项 · 同步于 {{ syncTime() }}</span>
-        <div class="seg">
+        <div class="seg" role="group" aria-label="内容区布局">
           <span :class="{ on: viewMode === 'grid' }" @click="viewMode = 'grid'">▦ 多列</span>
           <span :class="{ on: viewMode === 'list' }" @click="viewMode = 'list'">☰ 列表</span>
-          <span class="seg-disabled" title="待支持">▤ 瀑布</span>
-          <span class="seg-disabled" title="待支持">▣ 横屏</span>
+          <span :class="{ on: viewMode === 'wide' }" @click="viewMode = 'wide'">▣ 横屏</span>
+          <!-- ⚠️ 「瀑布」已按用户 2026-10-01 要求移除（「移除瀑布，保留多列」）。
+               它原来只是个 `seg-disabled` 占位、从没实现过 ⇒ 留着假按钮只会让人以为有这功能。
+               真要做瀑布（高度不等的卡片按需摆放）再往这里加一项，别「顺手放回来」。 -->
         </div>
         <span style="flex: 1"></span>
         <button class="btn sm" :disabled="b.refreshing || b.loading" title="重新加载当前分类的内容卡片（不动分类栏）" @click="disc.refreshContent(kind)">{{ b.refreshing ? "⟳ 刷新中…" : "↻ 刷新" }}</button>
@@ -731,7 +735,13 @@ watch(
         </div>
       </div>
 
-      <!-- 内容区：列表 -->
+      <!-- 内容区：列表（`#184`：**列数自适应 1/2/3**，每列内仍是列表卡片样式）
+           ⚠️ 为什么不用 CSS `columns`（瀑布式分栏）：`columns` 会把元素**先竖着填满一整列**
+             再流到下一列，且**高度很难看齐**（各列底部参差）⇒ 视觉上就是「不均匀的瀑布」，
+             而用户要的是「每列按列表样式」—— 也就是**按行铺满、上到下再换列**的规整网格。
+             `grid-template-columns: repeat(auto-fill, minmax(Xpx, 1fr))` 正是这个语义。
+           ⚠️ `minmax` 的下限是**卡片最小可用宽**（84px 封面 + 文字 + 边距 ≈ 300px）：
+             定得太小 ⇒ 卡片被压扁；定得太大 ⇒ 宽屏也只排得下 1 列（正是用户抱怨的空区域）。 -->
       <div v-else-if="viewMode === 'list' && b.items.length" class="result-list">
         <div v-for="(it, i) in b.items" :key="itemIdentity(it)" class="item-card">
           <!-- `#163`：同上（列表视图）。作者同样取 `payload.author`，不是 `it.author` —— 见上面网格处的注释 -->
@@ -745,6 +755,29 @@ watch(
               <button class="btn sm primary" @click="readFirst(it)">▶ {{ isRss ? '打开' : '阅读' }}</button>
             </div>
           </div>
+        </div>
+      </div>
+
+      <!-- 内容区：横屏卡片（`#184` 用户 Add：「横屏（横屏卡片，多列样式，只是封面位置是横屏样式）」）
+           与 `grid` 的**唯一差别就是封面比例**（16:10 横版 vs 竖版），
+           下方信息区、悬浮操作条、`:key` 口径全部复用 —— 不要复制一份卡片结构出来，
+           两份模板必然漂移（`#172` 的教训：同一规则写多遍就会漏）。 -->
+      <div v-else-if="viewMode === 'wide' && b.items.length" class="poster-grid wide-grid">
+        <div v-for="(it, i) in b.items" :key="itemIdentity(it)" class="pcard">
+          <div class="poster-wrap" @click="openDetail(it)">
+            <!-- 比例由外层 `.wide-grid .poster-wrap .poster` 的 aspect-ratio 给（见样式段），
+                 组件自己只负责「这张封面长什么样」，不关心外层给的形状。 -->
+            <CoverImage class="poster" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="authorOf(it)" :index="i" />
+            <div class="cover-actions">
+              <button class="cover-btn ghost" @click.stop="openDetail(it)">ⓘ 详情</button>
+              <button class="cover-btn primary" @click.stop="readFirst(it)">
+                ▶ {{ isRss ? '打开' : String(it.kind) === 'video' ? '播放' : '阅读' }}
+              </button>
+            </div>
+          </div>
+          <div class="pc-title" :data-tip="String(it.title ?? '')" @click="openDetail(it)">{{ it.title }}</div>
+          <div class="pc-line2" :data-tip="cardLine2(it)">{{ cardLine2(it) }}</div>
+          <div class="pc-line3" :data-tip="cardLine3(it)">{{ cardLine3(it) }}</div>
         </div>
       </div>
 
@@ -856,7 +889,8 @@ watch(
 .rest-cats { margin: 10px 0 0; }
 .meta-bar { margin: 12px 0 14px; }
 .m-cnt { font-size: 12px; color: var(--muted); }
-.seg-disabled { opacity: 0.4; cursor: not-allowed; }
+/* ⚠️ `.seg-disabled` 已随「瀑布」占位按钮一起删除（`#184`）——
+   它在本文件里唯一的用处就是那个「待支持」的灰按钮，现在没有禁用项了。 */
 
 /* 多列海报（影院风：封面大图 + 标题叠加） */
 .cinema-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
@@ -894,9 +928,32 @@ watch(
 .cover-btn.primary { background: var(--brand); border-color: var(--brand); }
 .cover-btn:hover { filter: brightness(1.15); }
 
-/* 列表 */
-/* `#163`：`.cover.ph` / `.cover.ph .t` 已删 —— 覆盖层节点同一轮从模板移除。 */
-.result-list { display: flex; flex-direction: column; gap: 10px; }
+/* 列表（`#184`：列数自适应 1/2/3）
+   ⚠️ **从 flex 列改成了 grid**：原来 `.result-list` 是 `display:flex; flex-direction:column`
+     ⇒ 永远只有 1 列，宽屏下右侧留下大片空白（用户 2026-10-01 实测）。
+     `auto-fill + minmax(300px, 1fr)` 的效果：
+       · 窄（< ~320px 可用宽）⇒ 1 列（与原来一致，不会把卡片压扁）
+       · 中等宽⇒ 2 列
+       · 宽屏 ⇒ 3 列及以上
+     每张卡片内部仍是 `.item-card` 自己的横向 flex（封面 + 文字），**逐卡样式不变**。 */
+.result-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 10px;
+  align-content: start;
+}
+/* ⚠️ grid 里 `.item-card` 不能再靠父级的 flex 撑宽 ⇒ 显式给 `min-width: 0`，
+   否则 grid item 的默认 `min-width: auto` 会让长标题把列撑变形（内容溢出而不是换行）。 */
+.result-list > .item-card { min-width: 0; }
+
+/* 横屏卡片（`#184`：多列网格 + 横版封面） */
+.wide-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+/* ★ 唯一与 `grid` 的差别：封面比例 16:10。
+   `.poster` 的默认比例是 `aspect-ratio: 2/3`（`styles/theme.css:154`），这里覆盖成横版。
+   ⚠️ 比例一变，`.cv-gen` 里的生成封面文字就按**新的实测宽高**重算字号与列数
+   （那是 `CoverImage` 内部 `ResizeObserver` 的事）—— 这正是「不能用固定比例算列数」的原因。
+   `.poster-wrap` 只给高度（`height:0` + `padding-bottom` 那种老写法不用，宽高比交给 .poster 自己）。 */
+.wide-grid .poster-wrap .poster { aspect-ratio: 16 / 10; }
 
 @media (max-width: 1100px) {
   .disc-page { grid-template-columns: 1fr; }

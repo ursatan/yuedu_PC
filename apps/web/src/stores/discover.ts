@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { runAction } from '../api';
+import { loadViewMode, saveViewMode, type DiscoverViewMode } from '../utils/discover-view-mode';
 import { useSourcesStore } from './sources';
 
 /** 单个发现页（按源类型分桶）的状态 */
@@ -63,12 +64,26 @@ interface DiscState {
   srcQuery: string;
   /** 源分组筛选（'' = 全部分组） */
   srcGroup: string;
-  /** 内容区视图：多列 / 列表 */
-  viewMode: 'grid' | 'list';
+  /** 内容区视图：多列 / 列表 / 横屏 */
+  viewMode: DiscoverViewMode;
 }
 
+/**
+ * 内容区视图模式（用户 2026-10-01 定义）。
+ * · `grid`多列网格，封面竖版（2:3 / 3:4）
+ * · `list` 列表卡片，**列数自适应** 1/2/3（宽屏自动多列，避免右侧大片空白）
+ * · `wide`  横屏卡片网格，封面横版
+ *
+ * ⚠️ 「瀑布流」**已按用户要求移除**（原来是个 `seg-disabled` 的占位按钮，从没实现过）。
+ * 用户原话：「移除瀑布，保留多列」—— 留着假按钮只会让人以为有这功能。
+ *
+ * 持久化的读写与白名单校验全在 `utils/discover-view-mode.ts`（**决策只此一份**，
+ * 且 `normalizeViewMode` 可单测 —— localStorage 是外部输入，不能靠类型断言蒙过去）。
+ */
+export type { DiscoverViewMode } from '../utils/discover-view-mode';
+
 function blank(): DiscState {
-  return { sourceId: '', loading: false, err: '', items: [], filters: [], hint: '', active: null, loadedAt: 0, page: 1, hasMore: false, loadingMore: false, refreshing: false, inputs: {}, queued: null, srcQuery: '', srcGroup: '', viewMode: 'grid' };
+  return { sourceId: '', loading: false, err: '', items: [], filters: [], hint: '', active: null, loadedAt: 0, page: 1, hasMore: false, loadingMore: false, refreshing: false, inputs: {}, queued: null, srcQuery: '', srcGroup: '', viewMode: loadViewMode() };
 }
 
 /** 发现页状态：home 拉首页 / category 按筛选组拉分类。按 kind 分桶互不干扰、跨路由保留。 */
@@ -78,6 +93,27 @@ export const useDiscoverStore = defineStore('discover', () => {
   function bucket(kind: string): DiscState {
     if (!buckets.value[kind]) buckets.value[kind] = blank();
     return buckets.value[kind]!;
+  }
+
+  /**
+   * 切内容区视图并**落盘**（用户 2026-10-01：「按钮组，持久化（记忆布局）」）。
+   *
+   * ## 为什么落 localStorage 而不是服务端
+   * 契约里**没有对应实体**（与 `navMode` / 字典规则 / 音量倍速同类）⇒ 硬塞进 24 个 user 端点
+   * 等于造第二份真相源。而它纯粹是「这台机器上我习惯怎么看列表」，跟账号无关。
+   *
+   * ## 为什么写这里而不是组件里 watch
+   * `bucket()` 在**首次进入某个发现页**时才建桶，而 `viewMode` 是**全局一份**的偏好
+   * ⇒ 读时用 `loadViewMode()`播种即可（见 `blank()`）；写时必须集中在一处，
+   * 免得某个组件改完忘了落盘（那正是「刷新页面布局又回去了」的成因）。
+   */
+  function setViewMode(kind: string, mode: DiscoverViewMode) {
+    const b = bucket(kind);
+    if (b.viewMode === mode) return;
+    b.viewMode = mode;
+    // 落盘失败（隐私模式/配额满）时**内存里仍生效**，只是不跨会话。
+    // ⚠️ 不抛：布局切换是次要功能，为它打断交互反而更糟（这段语义在 saveViewMode 的注释里）。
+    saveViewMode(mode);
   }
 
   async function load(kind: string, action?: string, opts: { autoPickFirst?: boolean } = {}) {
@@ -294,5 +330,5 @@ export const useDiscoverStore = defineStore('discover', () => {
     return discoverableSources(kind);
   }
 
-  return { buckets, bucket, load, loadMore, refreshContent, selectExplore, onSourceChange, reloadCategories, ensureLoaded, sourcesOf, discoverableSources, setInput };
+  return { buckets, bucket, load, loadMore, refreshContent, selectExplore, onSourceChange, reloadCategories, ensureLoaded, sourcesOf, discoverableSources, setInput, setViewMode };
 });
