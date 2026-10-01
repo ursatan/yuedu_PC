@@ -398,7 +398,7 @@ function exportCookies() {
 }
 .settings-nav-item:hover { background: var(--bg-3); }
 .settings-nav-item.on { background: rgba(108, 124, 255, 0.15); color: #fff; }
-.settings-content { padding: 20px 22px; min-height: 480px; }
+.settings-content { padding: 20px 22px; min-height: 480px; scrollbar-gutter: stable; }
 .settings-content h3 { font-size: 15px; margin: 0 0 6px; }
 .sh-sub { font-size: 11.5px; color: var(--faint); margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .setting-row {

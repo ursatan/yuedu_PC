@@ -83,6 +83,7 @@ const READ_PREFS_GLOBAL_KEYS = [
   'chineseConverterType',
   'bookshelfSort',
   'replaceEnableDefault',
+  'enableReadRecord', // `#144`（AppConfig.enableReadRecord）
   'readBodyToLh',
   'autoReadSpeed',
   'audioSkipOpenCredits',

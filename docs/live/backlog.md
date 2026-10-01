@@ -60,6 +60,7 @@
 | **`#144`** |**四项端点在前端功能落地时双写** —— ✅ **全部完成 2026-10-01 晚**（`e118fc1`）：`prefs`（#145）·`highlights`（b82dee0）· `replaceRules`（08266ca）· **`read-records`（本轮收尾）**。read-records 落地：契约加 `enableReadRecord`（默认 true）；新增 `utils/read-time.ts` 可注入计时器（结算即重启/失败攒账/门控/换书，单测 6 条）；翻章结算（对齐上游 `ReadBook.kt:925`）+ ReaderOverlay 挂载/卸载 + visibilitychange/pagehide；失败 warnOnce；设置界面加开关。冒烟：65s+30s ⇒ 明细 95000 累加 + 聚合视图 ✓。**⇒ 阶段 1.4 正题全部收尾**|✅ 已交付 2026-10-01| 剩 `read-records`（阅读时长上报）。★ **已核实的落地要点（2026-09-30，别再查一遍）**：`ReadRecord`（`ReadRecord.kt:8-21`）主键 = `(deviceId, bookName)`、字段 `readTime`(累计 ms)/`lastRead`；累计点是 `ReadBook.upReadTime()`（`ReadBook.kt:616-627`）—— 受全局开关 `AppConfig.enableReadRecord`（`AppConfig.kt:556`，默认 **true**）控制、`readTime += now - readStartTime`（**墙钟时间，不是活跃时间**）后重置起点，调用时机是**翻章/进度结算**（`ReadBook.kt:926`）。<br>**本仓现状**：契约 `ReadRecord` ✅（含 `ReadRecordShow`）、端点 `PUT /api/user/read-time`（`deltaMs` 累加，`deviceId` 默认 `'local'`）✅、客户端 `putReadTime` ✅ ⇒ **只差前端计时与上报**；契约**尚缺 `enableReadRecord`**（AppConfig 层，需新增） |
 | **`#141`** |✅ **已交付 2026-10-01 晚**（`577da04`）：D1-B「books + notShelf 位」—— 契约加 `progressSec`/`durationSec`（秒）· SQLite v3→v4 · 映射位/进度双向往返 · store 侧 recordWatch/recordProgress upsert notShelf 行（复用书架增量推送，零新端点）· hasInShelf/videoShelf 排除历史行 · toggleShelf/addToShelf 对历史行**转正** · hydrate 回填跨设备历史。全量测试 exit=0 + 冒烟位/进度无损往返|✅ 已交付 2026-10-01| 无 |
 | **`#187`** | **33文学正文空**（用户 2026-10-01 Add）：探针 L1/worker 两条路径正文均 97 段正常；用户自报「现在又好了」⇒ 定性**站点/网络抖动**，非引擎缺陷。用户改源规则（`.chapter_content@a.1@textNodes`）保留 | ✅ 已结案（自愈） | — |
+| **`#188`** | **33文学正文空（真因=自闭合差值）**：站点正文页有写坏的 `<a/>`，HTML5（jsdom）忽略斜杠 ⇒ 后续正文全被吞进 `<a>` ⇒ `@textNodes`（直接子文本节点）只剩提示行；jsoup（App）尊重 `/>` ⇒ 正常。修：`parseHtml` 单一出口加自闭合同步（`<a/>`→`<a></a>`，script/style/textarea/注释整块跳过、void 元素不动）| ✅ 已交付 2026-10-01 | 见 §9 |
 
 ### Phase 2 / 3 · 功能
 
@@ -110,6 +111,7 @@
 | 编号 | 任务 | 状态 |
 |---|---|---|
 | （空） | 目前无进行中的支线 | — |
+| **`#189`** | **字典规则上服务端**（用户 2026-10-01 问「5173 没有字典」）：`stores/dict.ts` 的规则只存 localStorage（`:19-21` 注释明说 Phase 1.4 再搬）⇒ 5173 与 3000 是不同 origin，localStorage 互不相通。修法照 prefs 模式（pullObject/pushObject + 契约实体） | ⬜ 待办 | — |
 
 ---
 

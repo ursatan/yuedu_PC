@@ -54,7 +54,55 @@ function bucketOf(len: number): keyof typeof parseHtmlStats.buckets {
   return 'large';
 }
 
+/**
+ * ★ `#188`：`<a/>` 形态的**自闭合差值** —— jsdom（HTML5 规范）vs jsoup（上游解析器）。
+ *
+ * 症状：⚡📂33文学正文恒 1 段（App 端正常）—— 站点正文页里有个写坏的 `<a/>`
+ * （`<a href=...>303文学<a/>www.…(第1/2页)<br/>正文…`）。HTML5 规范**忽略**非 void 元素
+ * 的自闭合斜杠 ⇒ `<a/>` 开一个新 `<a>`，**后面全部正文被吞进 `<a>` 元素** ⇒
+ * 容器的「直接子文本节点」只剩提示行（`@textNodes` = 直接子 TextNode，见上游
+ * `AnalyzeByJSoup.kt:239-251`）⇒ 正文空。jsoup 则**尊重** `/>` ⇒ `<a/>` 是空元素，
+ * 正文留在容器里 ⇒ App 正常。
+ *
+ * 修法：parse 前把「非 void 元素的自闭合写法」展开成显式空元素（`<a/>` → `<a></a>`），
+ * 让 jsdom 的解析结果与 jsoup 一致。三条护栏：
+ *  ① `<script>`/`<style>`/`<textarea>` 原文与 HTML 注释**整块跳过**（JS 里 `/>` 是除法/正则）；
+ *  ② **void 元素**（`<br/>`/`<img/>`/`<input/>`…）**不动** —— 展开成 `<br></br>` 会让
+ *     HTML5 的 `</br>` 处理规则**多插一个 `<br>`**（换行翻倍）；
+ *  ③ 快速路径：不含 `/>` 的输入零开销。
+ */
+const VOID_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link',
+  'meta', 'param', 'source', 'track', 'wbr',
+]);
+/** 原样保留的块：脚本/样式/文本域（内容是代码，不是标记）与 HTML 注释 */
+const PASSTHROUGH_RE = /<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<textarea\b[^>]*>[\s\S]*?<\/textarea\s*>|<!--[\s\S]*?-->/gi;
+/** 自闭合开标签：`<tag attrs.../>`（属性里允许带引号串，引号内可以有 `>` 吗——不能，HTML5 同样不允许） */
+const SELF_CLOSING_RE = /<([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^"'>])*)\s*\/>/g;
+
+function expandSelfClosing(html: string): string {
+  if (!html.includes('/>')) return html;
+  let out = '';
+  let last = 0;
+  for (const m of html.matchAll(PASSTHROUGH_RE)) {
+    out += expandSelfClosingIn(html.slice(last, m.index)) + m[0];
+    last = (m.index ?? 0) + m[0].length;
+  }
+  out += expandSelfClosingIn(html.slice(last));
+  return out;
+}
+
+function expandSelfClosingIn(html: string): string {
+  return html.replace(SELF_CLOSING_RE, (whole, tag: string, attrs: string) => {
+    const name = tag.toLowerCase();
+    if (VOID_TAGS.has(name)) return whole; // void：保持原样（护栏 ②）
+    return `<${tag}${attrs}></${tag}>`;
+  });
+}
+
 export function parseHtml(html: string, baseUrl?: string): DomHandle {
+  // `#188`：jsdom 按解析器语义归一（见上方 normalizeSelfClosing 的注释），单一出口 ⇒ 所有源受益
+  const normalized = expandSelfClosing(html);
   // 诊断钩子（YUEDU_TRACE_PARSE_HTML=1）：jsdom 每次 parse 会**常驻约 1MB**（见
   // tmp/probe-leak5.mts 实测：强 GC 后仍留存 959KB/次），因此**谁在热路径里反复 parse**
   // 是内存问题的第一现场。打开它即可打印调用栈（只在显式开启时执行）。
@@ -72,7 +120,7 @@ export function parseHtml(html: string, baseUrl?: string): DomHandle {
   }
   parseHtmlStats.count++;
   const t0 = performance.now();
-  const dom = new JSDOM(html, {
+  const dom = new JSDOM(normalized, {
     url: baseUrl ?? 'about:blank',
     // 不执行任何脚本，避免副作用 / 注入
     pretendToBeVisual: false,
