@@ -267,3 +267,21 @@ print(len(re.sub(r'\s','', s)))# 阈值按「非空白字符」口径
 - 用户自报「现在又好了，正常匹配正文」⇒ 定性**站点/网络抖动**（站点响应 200 且正文解析一直可用），非引擎缺陷，无需改代码。
 - 用户在源编辑器改的规则（`.chapter_content@a.1@textNodes##` + 补 `title`）保留在语料文件，未入库（等用户自行提交或随下批入库）。
 - 回归主线：`#144` read-records。
+
+---
+
+## 2026-11-01（晚 6）· `#144` 收尾（`e118fc1`）：read-records 阅读时长上服务端
+
+- **阶段 1.4 四项端点双写全部完成**（prefs/highlights/replaceRules 已交付，本轮补最后一项）。
+- **上游语义（逐条核实）**：`ReadRecord.kt:8-21` 主键 `(deviceId,bookName)` · `upReadTime()`（`ReadBook.kt:616-627`）
+  = 门控第一行 + `readTime += now-readStartTime` + **结算即重启** + 墙钟；触发点 = 翻章（`:925`）。
+- **实现**：契约 `enableReadRecord`（默认 true）；`utils/read-time.ts` 可注入计时器
+  （now/pending/put/enabled 全注入 ⇒ 单测 6 条：翻章重启/门控连表不走/失败攒账先冲旧账/碎片攒凑/pause-resume/换书）；
+  store：翻章 lap（影视不计）+ Overlay 挂卸 begin/end + visibilitychange/pagehide + 失败 warnOnce；
+  SettingsView「阅读」区加开关。服务端端点/存储本就就绪（POST /api/user/read-time + addReadTime）。
+- **测试坑**：计时器测试首版断言 puts[1] 恒空——失败的请求走 wrapped put **不进 puts 记录**（账在 pending 里）
+  ⇒ 35s 那次其实是 puts[0]。独立复现脚本定案后改断言（教训：先跑独立 repro 再怀疑实现）。
+- **验收**：web 168/168；冒烟 65s+30s ⇒ 明细 readTime=95000 累加 ✓、aggregate=1 聚合 ✓。
+- **#187**（33文学正文空）已结案：探针 L1/worker 双路径 97 段正常 + 用户自报自愈 ⇒ 站点抖动，无需改码。
+- **`#150` 批量归因已启动**：全量基线在 3000 后台跑（--concurrency 3，护栏确认 6/2/3.75MBps），
+  跑完做错误分类统计（`--diff` 对照旧基线，只归已有类别）。
