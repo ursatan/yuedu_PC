@@ -24,11 +24,12 @@
  "ruleContent": {
   "content": ".chapter_content@textNodes##",
   "nextContentUrl": "text.下一页@href",
-  "replaceRegex": "##【请收藏 303文学 303wx.com】|.*www.303wx.com.*|您现在阅读的是##"
+  "replaceRegex": "##【请收藏 303文学 303wx.com】|.*www.303wx.com.*|您现在阅读的是##",
+  "title": ".chapteryfw_name@text"
  },
  "ruleExplore": {
   "author": "tag.a.2@text",
-  "bookList": ".sortyfw_box_list",
+  "bookList": ".newbook_list",
   "bookUrl": "tag.a.1@href",
   "coverUrl": "img@src",
   "intro": ".newbook_intor@text",
