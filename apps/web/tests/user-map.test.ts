@@ -172,3 +172,35 @@ test('书架：契约里没有对应项的字段**不得**被塞进别的字段�
   assert.equal(c.charset, null);
   assert.equal(c.readConfig, null);
 });
+
+test('#141 影视进度与 notShelf 位：契约往返必须双向无损（丢了就在对齐时静默消失）', () => {
+  const v: ShelfBook = {
+    key: 'vid::1',
+    sourceId: 'demo-vod',
+    payload: { vodId: 1 },
+    title: '某剧集',
+    kind: 'video',
+    notShelf: true,                      // 观影历史行（看过但没收藏）
+    lastChapter: { title: '第 3 集', payload: { ep: 3 } },
+    updatedAt: 1700000000000,
+    progressSec: 731.5,
+    durationSec: 2700,
+  };
+  const c = shelfBookToContract(v, v.key!);
+  // notShelf 走 type 位（Legado BookType.notShelf = 0b100_0000_0000），kind 的主类型位不丢
+  assert.equal(c.type & BookType.notShelf, BookType.notShelf, 'notShelf 位必须进 type');
+  assert.equal(c.type & BookType.video, BookType.video, 'video 主类型位保留');
+  assert.equal(c.progressSec, 731.5);
+  assert.equal(c.durationSec, 2700);
+  assert.equal(c.durChapterTitle, '第 3 集');
+  const back = contractToShelfBook(c);
+  assert.equal(back.notShelf, true);
+  assert.equal(back.kind, 'video');
+  assert.equal(back.progressSec, 731.5);
+  assert.equal(back.durationSec, 2700);
+  assert.equal(back.lastChapter?.title, '第 3 集');
+  // 收藏行（无 notShelf）往返后位不误加
+  const shelved = shelfBookToContract({ ...v, notShelf: undefined }, v.key!);
+  assert.equal(shelved.type & BookType.notShelf, 0, '没置 notShelf 就不得误加位');
+  assert.equal(contractToShelfBook(shelved).notShelf, false);
+});

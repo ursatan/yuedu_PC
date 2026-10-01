@@ -133,6 +133,13 @@ export interface ShelfBook {  /**
   progressSec?: number;
   durationSec?: number;
   /**
+   * **未收藏**（`#141`，对齐 Legado `BookType.notShelf` 位）—— 观影历史行：
+   * 看过但没加入书架的剧也进服务端 `books`（同一张表、同一个主键 ⇒ 一部剧一行，
+   * 不会出现「收藏行与历史行互相删」）。书架/影视库的收藏列表**不过滤**它也会被
+   * `kind === 'video'` 之外的分支排除……⚠️ 消费方必须**自行排除 notShelf 行**。
+   */
+  notShelf?: boolean;
+  /**
    * **分组位掩码**（契约 `ShelfBook.group`，见 `shelf-groups.ts` 顶部注释）。
    * 一本书可同时属于多个分组；`0` = 未分组。
    */
@@ -698,6 +705,26 @@ export const useReaderStore = defineStore('reader', () => {
     if (r.items) {
       shelf.value = r.items.map((it) => mergeLocalExtras(it, local));
       writeLocal(SHELF_KEY, shelf.value);
+      // `#141`：服务端的 notShelf 行（别的设备记的观影历史）回填本地历史列表。
+      // 只补本地没有的 key（本地已有的以本地为准——它可能有更细的 lastEpisode）。
+      let wChanged = false;
+      for (const b of shelf.value) {
+        if (b.kind !== 'video' || !b.notShelf) continue;
+        const k = shelfKeyOf(b);
+        if (!watchHistory.value.some((x) => (x.key ?? itemKey(x.sourceId, x.payload)) === k)) {
+          watchHistory.value.unshift({
+            key: k, sourceId: b.sourceId, payload: b.payload, title: b.title, cover: b.cover,
+            lastEpisode: b.lastChapter ? { ...b.lastChapter } : undefined,
+            progressSec: b.progressSec, durationSec: b.durationSec,
+            updatedAt: b.updatedAt,
+          });
+          wChanged = true;
+        }
+      }
+      if (wChanged) {
+        watchHistory.value.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+        saveWatch();
+      }
     }
     if (r.source !== 'server') {
       console.info(`[reader] 书架对齐来源：${r.source}（共 ${shelf.value.length} 本）`);
@@ -1080,8 +1107,12 @@ export const useReaderStore = defineStore('reader', () => {
     bookSearchNote.value = notes.join(' · ');
   }
 
+  /**
+   * 「已收藏」判据。★ `#141`：**必须排除 notShelf 行**——观影历史行也在 `shelf.value`
+   * 里（同一张表），不排除的话「看过没收藏」的剧会误报已收藏（图标亮、再点变取消）。
+   */
   function hasInShelf(key: string): boolean {
-    return !!key && shelf.value.some((b) => b.key === key);
+    return !!key && shelf.value.some((b) => b.key === key && !b.notShelf);
   }
   const inCurrentShelf = computed(() => hasInShelf(currentKey.value));
 
@@ -1111,6 +1142,16 @@ export const useReaderStore = defineStore('reader', () => {
     const key = currentKey.value;
     if (hasInShelf(key)) {
       shelf.value = shelf.value.filter((b) => b.key !== key);
+    } else if (shelf.value.some((b) => b.key === key && b.notShelf)) {
+      // `#141`：已有观影历史行（看过没收藏）⇒ **转正**为收藏行（进度/最后观看的集保留）。
+      // 一部剧一行是 D1-B 的前提，新建第二行会「同主键两行互相删」。
+      const b = shelf.value.find((x) => x.key === key)!;
+      b.notShelf = false;
+      b.author = b.author ?? d.author;
+      b.cover = b.cover ?? d.cover;
+      b.updatedAt = Date.now();
+      saveShelf();
+      localizeNow(d.title);
     } else {
       shelf.value.unshift({
         key,
@@ -1142,19 +1183,29 @@ export const useReaderStore = defineStore('reader', () => {
     const d = detail.value;
     if (!d?.title) return;
     const key = currentKey.value;
-    let b = shelf.value.find((x) => x.key === key);
+    let b = shelf.value.find((x) => x.key === key && !x.notShelf);
     if (!b) {
-      b = {
-        key,
-        sourceId: sourceId.value,
-        payload: (it0.value ?? {}).payload ?? {},
-        title: d.title,
-        author: d.author,
-        cover: d.cover,
-        kind: (it0.value?.kind as string) ?? 'book',
-        updatedAt: Date.now(),
-      };
-      shelf.value.unshift(b);
+      // `#141`：有历史行（看过没收藏）⇒ 转正（一部剧一行）；都没有才新建
+      const hist = shelf.value.find((x) => x.key === key && x.notShelf);
+      if (hist) {
+        b = hist;
+        b.notShelf = false;
+        b.author = b.author ?? d.author;
+        b.cover = b.cover ?? d.cover;
+        b.updatedAt = Date.now();
+      } else {
+        b = {
+          key,
+          sourceId: sourceId.value,
+          payload: (it0.value ?? {}).payload ?? {},
+          title: d.title,
+          author: d.author,
+          cover: d.cover,
+          kind: (it0.value?.kind as string) ?? 'book',
+          updatedAt: Date.now(),
+        };
+        shelf.value.unshift(b);
+      }
     }
     if (groupId !== undefined) setBookGroup(b, groupId);
     saveShelf();
@@ -1409,7 +1460,14 @@ export const useReaderStore = defineStore('reader', () => {
   function saveWatch() {
     localStorage.setItem(WATCH_KEY, JSON.stringify(watchHistory.value));
   }
-  /** 影视：详情打开即记录；播放章节时更新进度 */
+  /**
+   * 影视：详情打开即记录；播放章节时更新进度。
+   *
+   * ★ `#141`：**同时 upsert `shelf` 里的 `notShelf` 行**（D1-B，对齐 Legado
+   * `books` + `BookType.notShelf` 位）—— 观影历史因此**自动上服务端**（复用书架的
+   * 增量推送，无新端点）。一部剧一行：已有**收藏行**就只刷新时间/集数（收藏行的
+   * notShelf 位保持 false，收藏语义不被历史覆盖）；没有才新建 notShelf 行。
+   */
   function recordWatch(sid: string, payload: unknown, title: string, cover?: string, ep?: { title: string; payload: unknown }) {
     const key = itemKey(sid, payload);
     let e = watchHistory.value.find((x) => x.key === key);
@@ -1421,15 +1479,40 @@ export const useReaderStore = defineStore('reader', () => {
     if (ep) e.lastEpisode = { title: ep.title, payload: ep.payload };
     if (cover) e.cover = cover;
     saveWatch();
+    // `#141`：观影历史并入 shelf（notShelf 行）⇒ 随书架增量推上服务端
+    const sb = shelf.value.find((x) => shelfKeyOf(x) === key);
+    if (sb) {
+      sb.updatedAt = Date.now();
+      if (ep) sb.lastChapter = { title: ep.title, payload: ep.payload };
+      if (cover) sb.cover = sb.cover ?? cover;
+      saveShelf();
+    } else {
+      shelf.value.unshift({
+        key, sourceId: sid, payload, title, cover, kind: 'video', notShelf: true,
+        lastChapter: ep ? { title: ep.title, payload: ep.payload } : undefined,
+        updatedAt: Date.now(),
+      });
+      saveShelf();
+    }
   }
   function removeWatch(e: WatchEntry) {
     watchHistory.value = watchHistory.value.filter((x) => x !== e);
     saveWatch();
+    // `#141`：历史行在 shelf 里有对应的 notShelf 行 ⇒ 一并删（服务端也删）。
+    // ⚠️ 收藏行（notShelf 为假）**绝不动**——「删除一条历史」不等于「取消收藏」。
+    const k = e.key ?? itemKey(e.sourceId, e.payload);
+    const before = shelf.value.length;
+    shelf.value = shelf.value.filter((x) => !(shelfKeyOf(x) === k && x.notShelf));
+    if (shelf.value.length !== before) saveShelf();
   }
   /** 清空观影历史（**保留影视收藏** —— 收藏在 shelf 里，见影视库「清空历史」按钮） */
   function clearHistory() {
     watchHistory.value = [];
     saveWatch();
+    // `#141`：notShelf 行是历史的服务端副本 ⇒ 全部删掉（收藏行保留，语义同上）
+    const before = shelf.value.length;
+    shelf.value = shelf.value.filter((x) => !x.notShelf);
+    if (shelf.value.length !== before) saveShelf();
   }
   /**
    * 记录播放进度（秒）。对齐 OmniFlow：`progressSec` / `durationSec` 写入观影历史，
@@ -1449,12 +1532,22 @@ export const useReaderStore = defineStore('reader', () => {
       w.updatedAt = Date.now();
       saveWatch();
     }
-    const b = shelf.value.find((x) => x.key === key);
-    if (b) {
+    let b = shelf.value.find((x) => x.key === key);
+    if (!b) {
+      // `#141`：不在书架（看过没收藏）⇒ upsert 一条 notShelf 行，进度才会上服务端
+      const w = watchHistory.value.find((x) => x.key === key);
+      b = {
+        key, sourceId: sid, payload,
+        title: w?.title ?? '', cover: w?.cover, kind: 'video', notShelf: true,
+        progressSec: sec, durationSec: dur, updatedAt: Date.now(),
+      };
+      shelf.value.unshift(b);
+    } else {
       b.progressSec = sec;
       b.durationSec = dur;
-      saveShelf();
     }
+    b.updatedAt = Date.now();
+    saveShelf();
   }
 
   // ---- 老数据迁移：早期条目没有 key（当时按书名识别）→ 按新规则补算 ----
@@ -1480,7 +1573,8 @@ export const useReaderStore = defineStore('reader', () => {
   const watchSorted = computed(() => watchHistory.value.slice().sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)));
   const shelfSorted = computed(() => shelf.value.slice().sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)));
   const bookShelf = computed(() => shelfSorted.value.filter((b) => b.kind !== 'video'));
-  const videoShelf = computed(() => shelfSorted.value.filter((b) => b.kind === 'video'));
+  // `#141`：notShelf 行是观影历史（服务端副本），不是收藏 ⇒ 必须排除
+  const videoShelf = computed(() => shelfSorted.value.filter((b) => b.kind === 'video' && !b.notShelf));
 
   type ReaderDetail = NonNullable<typeof detail.value>;
 

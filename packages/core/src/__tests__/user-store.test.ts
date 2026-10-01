@@ -104,11 +104,14 @@ async function conformance(store: UserDataStore, opts: ConformanceOpts): Promise
     canUpdate: false,
     group: 1,
     order: 7,
+    // `#141`：影视进度（秒）也是契约字段，两个实现都必须原样往返
+    progressSec: 95.5,
+    durationSec: 2400,
   });
   await store.upsertBook(book);
   const got = await store.getBook(book.bookUrl);
   assert.ok(got, '写入后应能读回');
-  assert.deepEqual(got, book, '34 个字段（含 null、位掩码、JSON 列）必须原样往返');
+  assert.deepEqual(got, book, '36 个字段（含 null、位掩码、JSON 列、影视进度）必须原样往返');
   assert.equal(await store.countBooks(), 1);
 
   /* ---- ⚠️ 关键：同一本书再写一次（模拟"刷新书籍信息"）不得清空目录 ---- */
@@ -407,7 +410,8 @@ test('openUserStore：默认走 SQLite，schema 版本已写入', async () => {
     assert.ok(await hasSqliteSupport(), '本机 Node 应支持 node:sqlite');
     // v2：`books` 增加本仓扩展列 `payload`（Phase 1.4，见 contract/user-data.ts 同名字段）
     // v3：`books` 增加本仓扩展列 `readStyle`（`#164` 每本书的阅读样式覆盖）
-    assert.equal(USER_STORE_SCHEMA_VERSION, 3);
+    // v4：`books` 增加本仓扩展列 `progressSec`/`durationSec`（`#141` 影视播放进度/时长）
+    assert.equal(USER_STORE_SCHEMA_VERSION, 4);
   } finally {
     cleanup(dir);
   }

@@ -56,8 +56,9 @@ import {
 /** 每批写入条数；批间让出事件循环。权衡：太小 → 事务开销大；太大 → 单次卡顿变长 */
 const YIELD_EVERY = 2000;
 /** 当前 schema 版本（写进 `PRAGMA user_version`）
- *  · v2 → v3（`#164`）：`books` 增加扩展列 `readStyle`（每本书的阅读样式覆盖，JSON）。 */
-const SCHEMA_VERSION = 3;
+ *  · v2 → v3（`#164`）：`books` 增加扩展列 `readStyle`（每本书的阅读样式覆盖，JSON）。
+ *  · v3 → v4（`#141`）：`books` 增加扩展列 `progressSec`/`durationSec`（影视播放进度/时长，秒）。 */
+const SCHEMA_VERSION = 4;
 
 /**
  * 让出事件循环。
@@ -143,7 +144,11 @@ CREATE TABLE IF NOT EXISTS books (
   -- 为什么不复用上面的 readConfig：readConfig 的语义是「这本书用**哪一套**命名样式」（引用），
   -- 而这里存的是「样式**本身**」（值）—— 塞进去就是语义撞车 + 第二份真相源。
   -- 详见 contract/user-data.ts 的 ShelfBook.readStyle 注释。
-  readStyle            TEXT
+  readStyle            TEXT,
+  -- ⚠️ 本仓扩展列（Legado 没有）：影视播放进度/时长（秒，#141）。只对 type 含 video 位
+  -- 的行有意义；一部剧一行（观看历史 = type 含 notShelf 位的行，见 contract #141 注释）。
+  progressSec          INTEGER,
+  durationSec          INTEGER
 );
 -- D1：同名同作者视为同一本书（Legado Book.kt:37 的唯一索引 + BookDao REPLACE 语义）。
 -- 实现细则：排除「书名与作者都为空」的占位行 —— Legado 不会插入空书，我们的新建流程可能，
@@ -265,7 +270,7 @@ const BOOK_COLUMNS = [
   'latestChapterTitle', 'latestChapterTime', 'lastCheckTime', 'lastCheckCount', 'totalChapterNum',
   'durChapterTitle', 'durChapterIndex', 'durVolumeIndex', 'chapterInVolumeIndex', 'durChapterPos',
   'durChapterTime', 'wordCount', 'canUpdate', '"order"', 'originOrder', 'variable', 'readConfig',
-  'syncTime', 'persistedCoverUrl', 'payload', 'readStyle',
+  'syncTime', 'persistedCoverUrl', 'payload', 'readStyle', 'progressSec', 'durationSec',
 ] as const;
 
 const BOOK_PARAMS = BOOK_COLUMNS.map((c) => ':' + c.replace(/"/g, '')).join(', ');
@@ -431,6 +436,19 @@ function migrate(db: SqlDatabase): void {
       db.exec('ALTER TABLE books ADD COLUMN readStyle TEXT');
     } catch (e) {
       if (!/duplicate column/i.test(String((e as Error)?.message ?? e))) throw e;
+    }
+  }
+  /**
+   * v1/v2/v3 → v4（`#141`）：`books` 增加扩展列 `progressSec`/`durationSec`（影视播放进度/时长，秒）。
+   * ⚠️ 与 v3 同理用 `version <= 3`：老数据目录可能跳版直升。
+   */
+  if (version <= 3) {
+    for (const col of ['progressSec', 'durationSec']) {
+      try {
+        db.exec(`ALTER TABLE books ADD COLUMN ${col} INTEGER`);
+      } catch (e) {
+        if (!/duplicate column/i.test(String((e as Error)?.message ?? e))) throw e;
+      }
     }
   }
   if (version < SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
@@ -629,6 +647,9 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
     // 同 readConfig：对象列 → JSON 字符串。`null` 表示「不覆盖，跟随全局」（**不要**存 `'{}'`，
     // 那样「没设置过」与「设置成空」不可区分 ⇒ 用户点「恢复默认」会留下一个空对象而不是清掉）。
     readStyle: bk.readStyle ? JSON.stringify(bk.readStyle) : null,
+    // `#141`：影视进度（秒）。缺省存 NULL（与「没看过」可区分，前端按 undefined 处理）。
+    progressSec: bk.progressSec ?? null,
+    durationSec: bk.durationSec ?? null,
   });
 
   const rowToBook = (r: Record<string, unknown>): ShelfBook => ({
@@ -674,6 +695,9 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
     // 本仓扩展列（`#164`）：对象列 → 解析回对象。**`null` 必须原样保留**（= 不覆盖），
     // 不能因为「解析失败就退回 `{}`」把 `null` 吞掉 —— 那会把「跟随全局」变成「覆盖成空」。
     readStyle: r['readStyle'] == null ? null : jsonOf<ReadStyleOverride>(r['readStyle'], {}),
+    // `#141`：影视进度（秒）。NULL ⇒ undefined（与「没看过」可区分）。
+    progressSec: r['progressSec'] == null ? undefined : n(r['progressSec']),
+    durationSec: r['durationSec'] == null ? undefined : n(r['durationSec']),
   });
 
   /** 写一本书：先按 D1 删掉同名同作者的「另一本」，再 upsert（UPSERT 不触发级联） */

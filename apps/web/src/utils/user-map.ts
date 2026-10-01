@@ -175,7 +175,9 @@ export function shelfBookToContract(b: ShelfBook, key: string): ContractShelfBoo
     intro: null,
     customIntro: null,
     charset: null,
-    type: kindToBookType(b.kind),
+    // `#141`：notShelf 位（观影历史行=未收藏）必须随 type 往返，否则「看过没收藏」的剧
+    // 会被服务端对齐当成普通书塞回书架。
+    type: kindToBookType(b.kind) | (b.notShelf ? BookType.notShelf : 0),
     group: b.group ?? 0,
     latestChapterTitle: null,
     latestChapterTime: b.latestChapterTime ?? 0,
@@ -201,6 +203,10 @@ export function shelfBookToContract(b: ShelfBook, key: string): ContractShelfBoo
     // ⚠️ 必须**双向**映射 —— 漏了任何一边，用户改的「本书样式」就会在下次对齐时静默丢掉
     // （服务端对齐是「服务端为准」，丢一边＝覆盖被服务端的旧值抹掉）。回归锁 `read-style.test.ts` 盯着这条。
     readStyle: b.readStyle ?? null,
+    // `#141`：影视进度（秒）——此前「契约 42 字段里没有对应项」的注释已过时（本轮补上契约字段）。
+    // 契约字段是 optional（不是 null）：undefined 在 JSON 序列化时被丢弃 ⇒ 服务端存 NULL
+    progressSec: b.progressSec ?? undefined,
+    durationSec: b.durationSec ?? undefined,
   };
 }
 
@@ -234,6 +240,10 @@ export function contractToShelfBook(c: ContractShelfBook): ShelfBook {
     // 而 `null` 会留下来，两者对「这份数据到底有没有这回事」的可见性不同；
     // 语义上两者都表示「不覆盖」，所以这里保留服务端给的形状即可。
     readStyle: c.readStyle ?? null,
+    // `#141`：notShelf 位（观影历史行）与影视进度（秒）——双向映射，漏一边就会在对齐时静默丢。
+    notShelf: !!(c.type & BookType.notShelf),
+    progressSec: c.progressSec ?? undefined,
+    durationSec: c.durationSec ?? undefined,
   };
 }
 

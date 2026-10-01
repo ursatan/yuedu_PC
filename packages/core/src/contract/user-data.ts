@@ -292,6 +292,21 @@ export interface ShelfBook {
    * `effectiveReadStyle` —— **别在别处再写一份合并**。
    */
   readStyle: ReadStyleOverride | null;
+  /**
+   * ⚠️⚠️ **本仓扩展字段（Legado 没有）** —— 影视**播放进度**（秒）（`#141`）。
+   *
+   * 对齐本地 UI 的 `progressSec`/`durationSec`（OmniFlow 语义，`apps/web/src/stores/reader.ts`）。
+   * 为什么放 `ShelfBook` 而不是独立的「观看历史」实体：**一部剧一行**（D1-B，按 Legado
+   * `books` + `BookType.notShelf` 位）—— 收藏的剧与「看过但没收藏」的剧共用同一个主键
+   * （`bookUrl` = `itemKey`），进度/最后观看的集都写在行内；**两套集合硬接会「同一部剧
+   * 两行同主键、两个 plan 互相删」**（`#141` 登记时记下的重启前提）。
+   *
+   * 只对 `type & BookType.video` 的行有意义；文本书恒为 null/缺省。
+   * 前端由播放器节流上报（`PlayerOverlay` → `recordProgress`）。
+   */
+  progressSec?: number;
+  /** ⚠️⚠️ **本仓扩展字段**（同 {@link ShelfBook.progressSec}）—— 该集的**总时长**（秒）。 */
+  durationSec?: number;
 }
 
 /** `Book.ReadConfig` 的默认值（`Book.get() config` 惰性初始化时用 `ReadConfig(useGlobalAudioSkip = true)`，`Book.kt:198-204`） */
