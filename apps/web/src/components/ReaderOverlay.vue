@@ -291,6 +291,10 @@ const tocEmptyHint = computed(() => {
   if (tocFilter.value.trim()) return `没有匹配「${tocFilter.value}」的章节`;
   const err = r.detail?.tocError;
   if (err) return `目录解析失败：${err}`;
+  // `#152`：详情/目录请求期间有文本响应被体积护栏截断 ⇒ 目录可能「少了一截」甚至整个取不到。
+  //  这与「站点返回空 / 源失效」是两回事（前者调大 YUEDU_NET_MAX_BODY_MB 就能好），必须分开说。
+  const nt = r.detail?.netTruncated;
+  if (nt?.count) return `目录为空，且本次请求有 ${nt.count} 个响应被体积护栏截断（可能不完整）`;
   return '未取到目录（源没有产出章节）';
 });
 

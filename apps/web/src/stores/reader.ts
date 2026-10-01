@@ -245,12 +245,16 @@ export const useReaderStore = defineStore('reader', () => {
      * 不显示它的话，这两种情况在界面上长得一模一样。
      */
     tocError?: string;
+    /** `#152`：本次请求有文本响应被体积护栏截断（内容可能不完整，与「站点返回空」区分） */
+    netTruncated?: { count: number; urls: string[] };
     meta?: Record<string, string>; tags?: string[];
   } | null>(null);
   const detailLoading = ref(false);
   const detailErr = ref('');
   const chapter = ref<{
     title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean;
+    /** `#152`：本次正文请求有文本响应被截断（可能缺后半段） */
+    netTruncated?: { count: number; urls: string[] };
     /**
      * 媒体直链（音频/视频源）。
      * ⚠️ `alternatives` / `format` 是引擎**确实会输出**、`MediaPlayer.vue` **确实在消费**的两个字段

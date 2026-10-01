@@ -176,6 +176,14 @@ export interface FilterGroup {
   options: FilterOption[];
 }
 
+/** `#152`：本次引擎请求期间「文本响应被体积护栏截断」的汇总（没有截断时不出现在响应上） */
+export interface NetTruncatedInfo {
+  /** 截断次数 */
+  count: number;
+  /** 被截断的 URL（去重，最多 3 条，多的用「…」收尾）——排障时对得上是哪个接口 */
+  urls: string[];
+}
+
 /** 统一列表结果 */
 export interface UnifiedListResult {
   items: UnifiedItem[];
@@ -192,6 +200,8 @@ export interface UnifiedListResult {
    * 让用户能区分「源失效/需登录」和「解析规则不匹配」，而不是看一个静默空卡片。
    */
   hint?: string;
+  /** `#152`：本次请求有文本响应被截断（可能列表不完整）⇒ 前端要与「站点返回空」区分显示 */
+  netTruncated?: NetTruncatedInfo;
 }
 
 /** 详情结果 */
@@ -221,6 +231,8 @@ export interface UnifiedDetail {
   /** 封面声明了二次解密规则（Legado coverDecodeJs）→ 前端走服务端代理拉封面 */
   coverDecode?: boolean;
   raw?: unknown;
+  /** `#152`：本次请求有文本响应被截断（详情/目录可能不完整）⇒ 前端要与「站点返回空」区分显示 */
+  netTruncated?: NetTruncatedInfo;
 }
 
 export interface UnifiedChapter {
@@ -258,6 +270,8 @@ export interface UnifiedContent {
    * FULL = 整宽连续（图片类源空白时默认）· SINGLE = 单图逐屏 · TEXT = 用 [图] 占位不加载 · DEFAULT = 跟随用户设置
    */
   imageStyle?: 'DEFAULT' | 'FULL' | 'TEXT' | 'SINGLE';
+  /** `#152`：本次请求有文本响应被截断（正文可能缺后半段）⇒ 前端要与「正文本身就这么短」区分显示 */
+  netTruncated?: NetTruncatedInfo;
   /**
    * 该源的图片声明了二次解密规则（Legado ContentRule.imageDecode）。
    * 浏览器无法执行源 JS → 前端必须走服务端 `/api/proxy?u=…&sid=…` 拉图（服务端解密后再回传）。
@@ -376,4 +390,6 @@ export interface UnifiedPlay {
   format?: 'm3u8' | 'mp4' | 'audio' | 'unknown';
   /** 备选直链（同 `UnifiedContent.media.alternatives`：前端按序尝试，成功即停） */
   alternatives?: string[];
+  /** `#152`：本次请求有文本响应被截断（可能影响已解析出的直链集合） */
+  netTruncated?: NetTruncatedInfo;
 }

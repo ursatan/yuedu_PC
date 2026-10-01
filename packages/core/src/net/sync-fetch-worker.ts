@@ -213,6 +213,8 @@ export function workerSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
     headers: parsed.headers ?? {},
     setCookie: parsed.setCookie ?? [],
     body,
+    // ★ `#152`：worker 侧的截断标记原本到这里就被丢掉（只剩 console.warn）—— 透传给 syncHttp 登记
+    ...(parsed.truncated ? { truncated: true } : {}),
   };
 }
 

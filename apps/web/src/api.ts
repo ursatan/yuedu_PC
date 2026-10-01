@@ -207,7 +207,28 @@ export async function runAction(
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));
   showRunToasts(j);
+  showNetTruncatedNotice(j);
   return j;
+}
+
+/**
+ * `#152`：`/api/run` 响应带 `netTruncated`（本次请求期间有**文本**响应被体积护栏截断）时，
+ * 用 Android 风格 Toast 如实提示 —— 让「目录少一截 / 正文缺后半段 / 列表空」
+ * 与「站点返回空 / 源失效」在用户面前**分得开**（此前只有服务端 console.warn，用户看不到）。
+ *
+ * 为什么放 API 层：`runAction` 是全应用唯一的行动入口（与 {@link showRunToasts} 同理），
+ * 一处覆盖发现/搜索/详情/目录/正文/播放全部入口。
+ *
+ * 为什么用 Toast 而不是常驻横幅：截断是**低频事件**（>20MB 的响应才会触发），
+ * Toast 足以解释「这次为什么怪」；详情/目录的**空态**另有常驻提示（ReaderOverlay 的 tocEmptyHint）。
+ */
+function showNetTruncatedNotice(j: unknown): void {
+  const t = (j as { netTruncated?: { count?: number; urls?: string[] } } | null)?.netTruncated;
+  if (!t || !t.count) return;
+  const hosts = [...new Set((t.urls ?? []).map((u) => {
+    try { return new URL(u).host; } catch { return u; }
+  }))];
+  androidToast(`⚠️ ${t.count} 个响应被体积护栏截断（${hosts.join('、') || '详见服务端日志'}）——内容可能不完整`);
 }
 
 /**

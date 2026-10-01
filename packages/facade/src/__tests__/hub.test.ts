@@ -394,3 +394,33 @@ test('§4.8d 缺口 A：不传引擎键时只清登录类数据（不误删其�
     '登录信息无论如何都要清（它在 hub 的职责范围内）',
   );
 });
+
+// ---- `#152`：运行窗口内的文本截断 ⇒ 结果带 netTruncated（与「站点返回空」在界面分得开） ----
+import { __resetTruncatedLogForTest, recordTruncatedFetch } from '@yuedu/core';
+
+test('hub.run：运行期间登记的截断 ⇒ 结果附 netTruncated（水位取自引擎开跑前）', async () => {
+  __resetTruncatedLogForTest();
+  // 引擎在**运行中**登记截断（真实形态：net 层在引擎的 fetch 期间调 recordTruncatedFetch）
+  const truncating: RuleEngine<unknown, unknown> = {
+    kind: 'echo', version: '0', capabilities: ['search'],
+    detect: (raw) => (raw as Record<string, unknown>)?.['__kind'] === 'echo',
+    compile: (raw) => ({ ok: true, rule: raw, issues: [] }),
+    async search(_rule: unknown, _req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+      recordTruncatedFetch(`https://api.test/big?src=${ctx.sourceId}&chapter=1`, 12345);
+      recordTruncatedFetch(`https://api.test/big?src=${ctx.sourceId}&chapter=2`, 23456);
+      return { items: [], page: { page: 1, pageCount: 0, total: 0, hasMore: false } };
+    },
+  };
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(truncating);
+  hub.importSource(RAW_A, { id: 'A' });
+  // 防空转（成对断言的另一半）：先跑一次不登记的引擎 ⇒ 字段不许无条件出现
+  const cleanHub = makeHub();
+  cleanHub.importSource(RAW_A, { id: 'A' });
+  const clean = await cleanHub.search('A', 'clean') as { netTruncated?: unknown };
+  assert.equal(clean.netTruncated, undefined, '没有截断就不许挂 netTruncated');
+  const r = await hub.search('A', 'with-trunc') as { netTruncated?: { count: number; urls: string[] } };
+  assert.ok(r.netTruncated, '运行窗口内有截断 ⇒ 必须带 netTruncated');
+  assert.equal(r.netTruncated?.count, 2);
+  assert.deepEqual(r.netTruncated?.urls, ['https://api.test/big?src=A&chapter=1', 'https://api.test/big?src=A&chapter=2']);
+});

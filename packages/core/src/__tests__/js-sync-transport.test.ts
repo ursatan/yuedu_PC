@@ -110,3 +110,28 @@ test('worker 池里的 java.ajax 走 HybridEvalOptions.http（注入的宿主 HT
   assert.ok(String(out).includes('host-http'), `脚本应拿到宿主 HTTP 的响应，实际：${String(out)}`);
   await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
 });
+
+// ---- `#152`：同步响应的「被截断」标记必须登记进截断环（随引擎结果回传前端） ----
+import { __resetTruncatedLogForTest, takeTruncatedSince, truncatedMark } from '../net/truncated-log';
+
+test('#152 同步传输的 truncated 标记 ⇒ 登记进截断环（正文缺后半段不再伪装成「站点返回空」）', () => {
+  __resetTruncatedLogForTest();
+  const m = truncatedMark();
+  // 传输实现（worker SAB 路径会透传这个字段）报告：响应被截断
+  const t = fakeTransport({ '/big': { body: '{"partial":' } });
+  const ev = createJsEvaluator({ variables: createVariableStore(), syncFetch: (req) => ({ ...t.fetch(req), truncated: true }) });
+  const r = ev('java.ajax("https://api.test/big")', {});
+  assert.equal(String(r), '{"partial":', '截断的半截 body 仍要交给规则（护栏语义：拿到多少用多少）');
+  const { list } = takeTruncatedSince(m);
+  assert.equal(list.length, 1, `截断必须登记进环，实得 ${list.length}`);
+  assert.equal(list[0]?.url, 'https://api.test/big');
+});
+
+test('#152 未截断的同步响应不得污染截断环', () => {
+  __resetTruncatedLogForTest();
+  const m = truncatedMark();
+  const t = fakeTransport({ '/ok': { body: '{"ok":1}' } });
+  const ev = createJsEvaluator({ variables: createVariableStore(), syncFetch: t.fetch });
+  ev('java.ajax("https://api.test/ok")', {});
+  assert.equal(takeTruncatedSince(m).list.length, 0, '正常响应不许被登记成截断');
+});

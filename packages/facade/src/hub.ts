@@ -48,6 +48,7 @@ import {
   type ImportRow,
 } from './importer';
 import { SourceStore, type HubSource } from './source-store';
+import { takeTruncatedSince, truncatedMark } from '@yuedu/core';
 import { noopSandbox } from './sandbox';
 
 export interface HubOptions {
@@ -1012,6 +1013,8 @@ export class EngineHub {
      */
     const toasts: string[] = [];
     ctx.toastSink = toasts;
+    // ★ `#152` 水位：必须在引擎开跑**之前**取（运行期间的截断才算「本次」的）
+    const runMark = truncatedMark();
     const out = (fn as (rule: unknown, r: UnifiedRequest, c: EngineContext) => Promise<unknown>).call(engine, s.rule, req, ctx) as
       Promise<UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay>;
     /**
@@ -1044,6 +1047,24 @@ export class EngineHub {
     const res = await out;
     // 只在本轮真有脚本原话时附加字段（不给所有响应都挂一个空数组）
     if (toasts.length) (res as { toasts?: string[] }).toasts = toasts;
+    /**
+     * `#152`：本轮期间「文本响应被体积护栏截断」的汇总。
+     *
+     * 为什么用水位而不是直接读全局计数：进程里同时还有图片代理等其它请求在跑，
+     * 全局数会把无关截断也算进来；水位只取**本次运行窗口内**新增的登记（多报不漏报，语义如实）。
+     * 为什么只登记**文本**类：媒体截断有自己的如实通路（/api/proxy 的 Content-Range 改写）。
+     * 前端拿到后要与「站点返回空」区分显示 —— 截断意味着「内容可能不完整」，不是「源坏了」。
+     */
+
+
+    const trunc = takeTruncatedSince(runMark);
+    if (trunc.list.length) {
+      const urls = [...new Set(trunc.list.map((t: { url: string }) => t.url))];
+      (res as { netTruncated?: { count: number; urls: string[] } }).netTruncated = {
+        count: trunc.list.length,
+        urls: urls.slice(0, 3).concat(urls.length > 3 ? ['…'] : []) as string[],
+      };
+    }
     return res;
   }
 

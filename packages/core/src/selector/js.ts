@@ -18,6 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, needsJavaBridgeL1 } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
 // #160：缺省同步 HTTP 改为 worker 版（不依赖子进程），curl 保留为兜底。见 net/sync-fetch-worker.ts
 import { defaultSyncFetch } from '../net/sync-fetch-worker';
+import { recordTruncatedFetch } from '../net/truncated-log';
 import { explainJsError } from './js-error';
 // opencc-js：简繁转换（pnpm hoist 到根 node_modules，运行时 require 即可——装不上时降级为原文）
 let OpenCC: any = null;
@@ -152,6 +153,12 @@ export interface SyncHttpResponse {
   headers: Record<string, string>;
   setCookie: string[];
   body: string;
+  /**
+   * 响应体是否被**体积护栏**截断（`#152`）。
+   * worker SAB 传输会透传；curl 回落拿不到这个信息（缺省 undefined）。
+   * 消费点：`syncHttp` 里登记进截断环，随引擎结果回传前端 ⇒ 「被截断」与「返回空」分得开。
+   */
+  truncated?: boolean;
 }
 
 /**
@@ -344,6 +351,10 @@ function syncHttp(
   });
   syncBudgetUsed += Date.now() - t0;
   extra?.onResponse?.(res, String(url));
+  // ★ `#152`：L1 同步响应被体积护栏截断 ⇒ 登记进截断环（随引擎结果回传前端）。
+  //   这里是 L1 侧所有同步 HTTP 的唯一出口 ⇒ 一处覆盖 java.ajax/post/ajaxAll/getStrResponse。
+  //   截断不留痕的话，规则拿到的是前半段 ⇒ 「目录少一截/正文缺后半段」与「站点返回空」分不开。
+  if (res.truncated) recordTruncatedFetch(String(url), String(res.body ?? '').length);
   /**
    * `YUEDU_DEBUG_DETAIL=1`：L1（curl）路径的**响应**留痕。
    *

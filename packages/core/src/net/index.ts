@@ -49,6 +49,7 @@
  */
 
 import type { HttpClient, HttpRequestOptions, HttpResponse } from '../contract/engine';
+import { recordTruncatedFetch } from './truncated-log';
 
 /**
  * 网络错误 → 可读原因（#85 错误分级）。
@@ -466,6 +467,9 @@ async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSig
   // 体积上限：`arraybuffer`（媒体/二进制）场景给足 4 倍（但要**显式** opt-in），文本类用默认
   const maxBody = opts.maxBodyBytes ?? (opts.responseType === 'arraybuffer' ? cfg.maxBodyBytes * 4 : cfg.maxBodyBytes);
   const { buf, truncated } = await readBodyLimited(res, maxBody, finalUrl);
+  // ★ `#152`：**文本类**截断登记（媒体/arraybuffer 走 /api/proxy 的 Content-Range 通路，不重复报）——
+  //   供一次引擎请求结束后随结果回传前端，让「被截断」与「站点返回空」在界面上分得开。
+  if (truncated && opts.responseType !== 'arraybuffer') recordTruncatedFetch(finalUrl, buf.byteLength);
 
   if (opts.responseType === 'arraybuffer') {
     // `out` 是**恰好 total 字节**的新分配缓冲（无多余容量），可直接取底層 ArrayBuffer
@@ -612,3 +616,5 @@ export { javaFormEncode, isFormEncoded, encodeFormBody, looksJsonOrXml, withForm
 export type { PreparedUrl, PreparedRequest, UrlOptionLike } from './url-prep';
 export { harvestHosts, hostMatches, pickLoginCookies } from './login-hosts';
 export type { HarvestCookie } from './login-hosts';
+export { recordTruncatedFetch, takeTruncatedSince, truncatedMark, __resetTruncatedLogForTest } from './truncated-log';
+export type { TruncatedFetch } from './truncated-log';
