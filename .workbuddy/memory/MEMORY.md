@@ -39,8 +39,15 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
   `backlog.md`（§5 + §9 + 附录变更记录）· `agent-changelog-YYYYMM.md`（**倒序插最前**）·
   `project-status.md`（摘要块 + 已完成段顶部）· `.workbuddy/memory/YYYY-MM-DD.md`（追加）· `MEMORY.md`（只放稳定约束）。
   ⚠️ `docs/README.md` 的阈值：**live 单文件 >4500 字** ⇒ 快照进 `docs/archive/` 再精简；
-  **logs 单文件 >8000 字** ⇒ 新建下月文件轮换。（`project-status.md` 已 48K、`agent-changelog-202610.md` 已 11K，
-  **都已超阈值**，快照已做，精简待办。）
+  **logs 单文件 >8000 字** ⇒ 新建下月文件轮换。
+  ★ **阈值口径＝非空白字符**（文档写「字」，实测按非空白统计）—— 统计脚本要用 `len(re.sub(r'\s','',s))`。
+  ★ **两条铁律有张力**：logs「**只追加、绝不修改删除已有内容**」⇒ 轮换时**不能把旧条目搬走**，
+  只能「新建下月文件 + 旧文件原样保留」⇒ **新文件名是下月但内容含本月条目**，这是有意的，不是笔误。
+  ★ **瘦身只压长度、不删信息**：过程搬到 `logs/`、历史留在 `archive/`；
+  **backlog 例外** —— 它是**任务编号唯一源**，瘦身时**绝不能删条目**（删了等于让历史任务「变成不存在」），
+  挂账 `#185`。
+  （`#157`/`#182` 已于 2026-10-01 完成：`project-status.md` 48.6K → 4496 字符、
+  新建 `agent-changelog-202611.md` 且旧文件条目一条不删。）
 
 ## ★ 排查纪律：探针的三个维度（少一个就误判）
 1. **L1 vs worker**：`probe-chain` 默认假桩=强制 L1；`WORKER=1` 才是服务端同路径。两条都要跑。
@@ -168,9 +175,30 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
   作者规则 `:404-420`（`textSize=W/10`、`startX=W*0.8f`、`startY=max(H*0.95-字数*字高, H*0.3f)`）。
   ★★ **必须用 `ResizeObserver` 实测像素宽高喂进去 —— 不许用固定比例**：发现页 2:3、影院 3:4，
   固定比例会算错列数（与上游 `renderWidth/renderHeight` 同构）。横排不涉逐字决策 ⇒ 仍走 CSS。
-  验收看 `tests/cover-layout.test.ts`（纯函数 14/14）+ `scripts/probe-176-177-cover.mjs`（真浏览器 30/30）。
+  验收看 `tests/cover-layout.test.ts`（纯函数 18/18）+ `scripts/probe-176-177-cover.mjs`（真浏览器 30/30）。
   ⚠️ `CoverImage` 里 `.cv-col-t`（书名列）/ `.cv-col-a`（作者列）**不能合并** ——
   探针读「封面书名」时会把作者字算进去导致比对永远不相等。
+- ★★ **封面的字距是 CSS 独有的问题，上游没有、也不该照抄**（`#184`，用户 2026-10-01 亲口指出的
+  「竖排下方字压上方字」+「横排字挨着字、字上端离装饰线太近」）：
+  上游 `Canvas.drawText` **逐字**绘制、**没有行高/字距概念**（两字间距就等于 `textSize`），
+  本仓竖排用 CSS 就必须自己补 ⇒ `ui-theme.ts` 两个常量：
+  **`COVER_CHAR_GAP = 0.16`**（字与字的净空 em；取值＝浅色宣纸底那圈 `text-shadow` 的外扩 ≈0.165em，
+  再大会提前触发换列阈值导致列数变多）· **`COVER_COLUMN_GAP = 1.18`**（列步进；列间净空 ≈0.18em；
+  副作用＝作者列固定 `0.8W`，步进 1.0→1.18 使列数上限 6→5 ⇒ **长书名末列不再撞作者列**）。
+  ★ **分列决策必须仍用 `textSize×1.2`（`textHeight`）** —— 用带净空的 `renderLineHeight` 会让列数与 Legado 不一致。
+  两个值都由 `coverTitleLayout` 返回，模板内联 `line-height`（`.cv-col` 里**别再写 `line-height: 1`**）。
+  横排同理：`letter-spacing: 0.14em` + **同值 `text-indent` 补偿**（否则末字被推出边界）；
+  首行 `margin-top` 用 **16%**（上游 0.1 是给 4:3 竖版封面设计的，横屏卡片顶部有装饰花纹，9% 正好压在上面）。
+  ⚠️ **调效果只改这四个魔数**（两个常量 + `letter-spacing` + 16%），**别动 `coverTitleColumns`**。
+- ★ **发现页内容区布局三态：`grid` / `list` / `wide`，持久化在 `utils/discover-view-mode.ts`**
+  （`#184`）：`list` 用 `grid-template-columns: repeat(auto-fill, minmax(300px,1fr))` ——
+  ★ **刻意不用 CSS `columns`**（它先填满一整列再流向下一列、各列底部参差＝「不均匀的瀑布」，
+  而用户要的是「每列按列表样式」＝按行铺满的规整网格）；grid item 默认 `min-width:auto`，
+  **必须显式 `.item-card { min-width: 0 }`** 否则长标题把列撑变形；`wide` 只把封面改 `aspect-ratio: 16/10`、
+  **复用同一份卡片结构**（`#172` 教训：不许复制第二套）。
+  ★ 持久化键**不含 `kind`** —— `viewMode` 是浏览偏好不是该源状态，按 kind 分存会「书院选了列表、切影院又变多列」。
+  ★ **必须白名单校验** —— localStorage 是外部输入（控制台手改 / 旧版本残留），
+  一个非法值会让三个 `v-if` 全落空 ⇒ **内容区整块空白且不报错、控制台干净**（铁律 3 的静默兜底典型）。
 - ★ **列表项的作者在 `payload.author`，不在顶层 `author`**（用户 2026-10-01 第三次踩）：
   `UnifiedItem`（`packages/core/src/contract/types.ts:92-110`）**没有 author 字段**，
   引擎把作者写在 `payload` ⇒ 传 `it.author` **不报错但恒为空串**，表现为「默认封面永远画不出作者」。
@@ -212,7 +240,8 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
   ⚠️ **必须 hydrate 完再 mount**；另有闸门「**没 pull 过一律不推送**」。
 - **推送方式分两种，选错就打请求风暴**：`reconcile`（全量）只给**分组**（≤52、低频）；
   **书架**（数百条、翻章就写）必须 `createPusher` → `pushDiff`（只推变化 + 删本地已移除的）。
-- **不硬塞没有对应实体的迁移**：字典规则 / `navMode` / `cm-theme` / 音量倍速 / 字号主题在 24 个 user 端点里
+- **不硬塞没有对应实体的迁移**：字典规则 / `navMode` / `cm-theme` / 音量倍速 / 字号主题 / **发现页布局 `viewMode`**
+  在 24 个 user 端点里
   **没有对应实体**，硬塞＝造第二份真相源。**契约里没有的字段**（`lastChapter.payload` / `progressSec` /
   `durationSec` / 书签 `sourceId`）由本地缓存**回填**，否则「继续阅读」降级、续播归零且**界面上看不出来**。
 - ★ **源分组（`bookSourceGroup`）语义只有一份实现**：`apps/web/src/source-groups.ts` + 共用组件
