@@ -26,15 +26,25 @@
  */
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
+import type { DictRule } from '@yuedu/core/contract';
+import {
+  deleteDictRule as deleteRemote,
+  listDictRules as listRemote,
+  putDictRule as putRemote,
+} from '../user-data';
+import {
+  type SyncPlan,
+  type SyncSource,
+  pull as pullEntity,
+  readLocal,
+  reconcile as reconcileEntity,
+  registerSyncTarget,
+  writeLocal,
+} from '../utils/server-sync';
 import { dictOrigin } from '../utils/dict-html';
 
-export interface DictRule {
-  name: string;
-  urlRule: string;
-  showRule: string;
-  enabled: boolean;
-  sortNumber: number;
-}
+/** 契约里的字典规则（`#189` 起上服务端；类型转出以保持 `DictView` 的既有 import） */
+export type { DictRule };
 
 /**
  * 单条字典的查询状态。
@@ -91,6 +101,7 @@ export const BUILTIN_DICT_RULES: DictRule[] = [
 ];
 
 const KEY = 'yuedu-dict-rules';
+const PENDING_KEY = 'yuedu-dict-rules-pending';
 
 function load(): DictRule[] {
   try {
@@ -105,6 +116,52 @@ function load(): DictRule[] {
 
 export const useDictStore = defineStore('dict', () => {
   const rules = ref<DictRule[]>(load());
+
+  /**
+   * `#189` 同步方案（照 `stores/replaceRules.ts`）：**本地缓存 + 推服务端**。
+   * 为什么必须上服务端：此前只存 localStorage，而 `localhost:5173`（vite dev）与
+   * `127.0.0.1:3000` 是**两个 origin** ⇒ 各存各的，用户看到「一边有一边没有」。
+   * 写盘顺序与别处一致：先本地（服务端没起也能用）再推服务端，失败留 pending 重传。
+   */
+  const PLAN: SyncPlan<DictRule> = {
+    localKey: KEY,
+    pendingKey: PENDING_KEY,
+    list: async () => (await listRemote()) as DictRule[],
+    put: (r) => putRemote(r),
+    remove: (id) => deleteRemote(id),
+    toRemote: (r) => ({ ...r }) as unknown as Record<string, unknown>,
+    idOf: (r) => String(r.name),
+  };
+
+  registerSyncTarget({
+    localKey: KEY,
+    pendingKey: PENDING_KEY,
+    label: '字典规则',
+    resync: () => reconcileEntity(PLAN, rules.value),
+  });
+
+  function save(): void {
+    writeLocal(KEY, rules.value);
+    void reconcileEntity(PLAN, rules.value)
+      .then((r) => {
+        if (r.offline) {
+          console.warn('[dict] 已存本地，服务端不可达 ⇒ 标记 pendingSync，下次启动重传');
+        }
+      })
+      .catch((e) => console.warn('[dict] 推送服务端失败（本地已保存，数据未丢）：', e));
+  }
+
+  /** 启动时与服务端对齐（服务端非空 ⇒ 以服务端为准；两端都空 ⇒ 播种内置字典） */
+  async function hydrate(): Promise<SyncSource> {
+    const r = await pullEntity(PLAN, rules.value);
+    if (r.items) {
+      rules.value = r.items.length ? r.items : BUILTIN_DICT_RULES.map((x) => ({ ...x }));
+      writeLocal(KEY, rules.value);
+      // 播种后也要推一次（否则服务端永远空，换设备拿不到）
+      if (!r.items.length) save();
+    }
+    return r.source;
+  }
   /** 查词词条 */
   const word = ref('');
   /** 查词结果：顺序 = `enabledRules`；每条带自己的 `state`（tab 模式下「点哪个查哪个」） */
@@ -119,9 +176,6 @@ export const useDictStore = defineStore('dict', () => {
   const rulesSorted = computed(() => rules.value.slice().sort((a, b) => a.sortNumber - b.sortNumber));
   const enabledRules = computed(() => rulesSorted.value.filter((r) => r.enabled));
 
-  function save(): void {
-    localStorage.setItem(KEY, JSON.stringify(rules.value));
-  }
   /** 新建 / 覆盖同名规则（`name` 是主键，与 Legado 一致） */
   function upsertRule(rule: DictRule): void {
     const i = rules.value.findIndex((r) => r.name === rule.name);
@@ -277,6 +331,7 @@ export const useDictStore = defineStore('dict', () => {
   }
 
   return {
+    hydrate,
     rules, rulesSorted, enabledRules, word, querying, results, lookupOpen, activeName,
     save, upsertRule, removeRule, toggleRule, moveRule, importRules, exportRules, restoreBuiltin,
     prepareLookup, lookupOne, openTab, lookup,

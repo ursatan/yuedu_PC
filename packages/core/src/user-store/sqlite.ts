@@ -34,6 +34,7 @@ import {
   type Bookmark,
   type BookReadConfig,
   type CacheEntry,
+  type DictRule,
   type GlobalReaderPrefs,
   type ReadRecord,
   type ReadRecordShow,
@@ -57,8 +58,9 @@ import {
 const YIELD_EVERY = 2000;
 /** 当前 schema 版本（写进 `PRAGMA user_version`）
  *  · v2 → v3（`#164`）：`books` 增加扩展列 `readStyle`（每本书的阅读样式覆盖，JSON）。
- *  · v3 → v4（`#141`）：`books` 增加扩展列 `progressSec`/`durationSec`（影视播放进度/时长，秒）。 */
-const SCHEMA_VERSION = 4;
+ *  · v3 → v4（`#141`）：`books` 增加扩展列 `progressSec`/`durationSec`（影视播放进度/时长，秒）。
+ *  · v4 → v5（`#189`）：新增表 `dict_rules`（字典规则，此前只存前端 localStorage ⇒ 跨 origin 不同步）。 */
+const SCHEMA_VERSION = 5;
 
 /**
  * 让出事件循环。
@@ -209,6 +211,15 @@ CREATE TABLE IF NOT EXISTS highlights (
 );
 CREATE INDEX IF NOT EXISTS idx_highlights_book ON highlights(bookUrl);
 
+-- #189 字典规则（主键 = 字典名，与前端 store 的 upsertRule 一致）
+CREATE TABLE IF NOT EXISTS dict_rules (
+  name          TEXT PRIMARY KEY,
+  urlRule       TEXT NOT NULL DEFAULT '',
+  showRule      TEXT NOT NULL DEFAULT '',
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  sortNumber    INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS replace_rules (
   id                 INTEGER PRIMARY KEY,
   name               TEXT NOT NULL DEFAULT '',
@@ -323,6 +334,11 @@ ${BOOK_DO_UPDATE}`,
     VALUES (:id, :name, :group, :pattern, :replacement, :scope, :scopeTitle, :scopeSource,
      :scopeContent, :excludeScope, :isEnabled, :isRegex, :timeoutMillisecond, :order)`,
   deleteReplaceRule: 'DELETE FROM replace_rules WHERE id = ?',
+  listDictRules: 'SELECT * FROM dict_rules ORDER BY sortNumber ASC, name ASC',
+  upsertDictRule: `INSERT OR REPLACE INTO dict_rules
+    (name, urlRule, showRule, enabled, sortNumber)
+    VALUES (@name, @urlRule, @showRule, @enabled, @sortNumber)`,
+  deleteDictRule: 'DELETE FROM dict_rules WHERE name = ?',
 
   upsertBookGroup: `INSERT OR REPLACE INTO book_groups
     (groupId, groupName, cover, "order", enableRefresh, show, bookSort, onlyUpdateRead)
@@ -450,6 +466,19 @@ function migrate(db: SqlDatabase): void {
         if (!/duplicate column/i.test(String((e as Error)?.message ?? e))) throw e;
       }
     }
+  }
+  /**
+   * v4 → v5（`#189`）：新增 `dict_rules` 表。
+   * 与 v4 的 ALTER 不同，这里是**建表** ⇒ 用 `CREATE TABLE IF NOT EXISTS` 天然幂等。
+   */
+  if (version <= 4) {
+    db.exec(`CREATE TABLE IF NOT EXISTS dict_rules (
+      name          TEXT PRIMARY KEY,
+      urlRule       TEXT NOT NULL DEFAULT '',
+      showRule      TEXT NOT NULL DEFAULT '',
+      enabled       INTEGER NOT NULL DEFAULT 1,
+      sortNumber    INTEGER NOT NULL DEFAULT 0
+    )`);
   }
   if (version < SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 }
@@ -949,6 +978,30 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
     },
 
     /* ---- 净化规则 ---- */
+
+    async listDictRules(): Promise<DictRule[]> {
+      return all(SQL.listDictRules).map((r) => ({
+        name: String(r['name'] ?? ''),
+        urlRule: String(r['urlRule'] ?? ''),
+        showRule: String(r['showRule'] ?? ''),
+        enabled: !!n(r['enabled']),
+        sortNumber: n(r['sortNumber']),
+      }));
+    },
+
+    async upsertDictRule(r: DictRule): Promise<void> {
+      stmt(SQL.upsertDictRule).run({
+        name: r.name,
+        urlRule: r.urlRule,
+        showRule: r.showRule,
+        enabled: r.enabled ? 1 : 0,
+        sortNumber: r.sortNumber,
+      });
+    },
+
+    async deleteDictRule(name: string): Promise<boolean> {
+      return n(stmt(SQL.deleteDictRule).run(name).changes) > 0;
+    },
 
     async listReplaceRules(): Promise<ReplaceRule[]> {
       return all('SELECT * FROM replace_rules ORDER BY "order" ASC, id ASC').map((r) => ({

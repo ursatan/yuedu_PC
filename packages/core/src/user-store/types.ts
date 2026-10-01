@@ -27,6 +27,7 @@ import type {
   CacheEntry,
   GlobalReaderPrefs,
   ReadRecord,
+  DictRule,
   ReadRecordShow,
   ReplaceRule,
   ShelfBook,
@@ -153,6 +154,11 @@ export interface UserDataStore {
   listHighlights(bookUrl?: string): Promise<BookHighlight[]>;
   upsertHighlight(h: BookHighlight): Promise<void>;
   deleteHighlight(time: number): Promise<boolean>;
+
+  // ---------------- 字典规则（dict_rules，`#189`） ----------------
+  listDictRules(): Promise<DictRule[]>;
+  upsertDictRule(r: DictRule): Promise<void>;
+  deleteDictRule(name: string): Promise<boolean>;
 
   // ---------------- 净化规则（replace_rules） ----------------
   listReplaceRules(): Promise<ReplaceRule[]>;

@@ -590,6 +590,40 @@ app.delete<{ Querystring: { id?: string } }>('/api/user/replace-rules', async (r
   return { ok: await store.deleteReplaceRule(id), id };
 });
 
+/* ---------------- 字典规则（`#189`：此前只存前端 localStorage ⇒ 5173/3000 两个 origin 互不相通） ---------------- */
+
+app.get('/api/user/dict-rules', async (_req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const list = await store.listDictRules();
+  return { total: list.length, rules: list };
+});
+
+app.put<{ Body: Partial<DictRule> }>('/api/user/dict-rules', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const b = stripUndefined((req.body ?? {}) as Record<string, unknown>);
+  const name = String(b['name'] ?? '').trim();
+  if (!name) return reply.code(400).send({ error: 'NAME_REQUIRED', detail: '字典名是主键' });
+  const rule: DictRule = {
+    name,
+    urlRule: String(b['urlRule'] ?? ''),
+    showRule: String(b['showRule'] ?? ''),
+    enabled: b['enabled'] !== false,
+    sortNumber: typeof b['sortNumber'] === 'number' ? (b['sortNumber'] as number) : 0,
+  };
+  await store.upsertDictRule(rule);
+  return { ok: true, name: rule.name };
+});
+
+app.delete<{ Querystring: { name?: string } }>('/api/user/dict-rules', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const name = String(req.query?.name ?? '').trim();
+  if (!name) return reply.code(400).send({ error: 'NAME_REQUIRED' });
+  return { ok: await store.deleteDictRule(name), name };
+});
+
 /* ---------------- 分组 ---------------- */
 
 app.get('/api/user/groups', async (_req, reply) => {

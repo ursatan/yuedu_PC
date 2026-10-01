@@ -596,6 +596,27 @@ export function highlightBodyPos(layoutPos: number, layoutTitleLength: number, c
  * 作用：正文/标题的文本替换，也用于「字体反爬」之外的通用清洗。
  * `pattern` 与 `replacement` 支持 Legado 规则语法（`{{}}`、`{{$.x}}` 等，求值上下文见 `replaceBook`/章节）。
  */
+/**
+ * **字典规则**（`#189`，本仓自有实体——Legado 的字典是 `DictRule` 表但字段不同，
+ * 这里移植的是**本仓前端已用了一年的形态**，不照抄上游）。
+ *
+ * ⚠️ 为什么现在才上服务端：此前只存 `localStorage`（`apps/web/src/stores/dict.ts`），
+ *   而 `localhost:5173`（vite dev）与 `127.0.0.1:3000` 是**两个 origin** ⇒ localStorage
+ *   互不相通 ⇒ 用户看到「3000 有字典、5173 没有」。上服务端后两处同源同数据。
+ */
+export interface DictRule {
+  /** 主键 = 字典名（与 Legado `ReplaceRule` 不同，本仓沿用 `name` 作主键，见 store 的 upsertRule） */
+  name: string;
+  /** 查词 URL 规则，`{{key}}` 是词条 */
+  urlRule: string;
+  /** 结果规则（在响应体上求值） */
+  showRule: string;
+  /** 是否启用 */
+  enabled: boolean;
+  /** 排序号（小在前；导入的规则常带 0，会与内置的撞号 ⇒ UI 排序另有兜底） */
+  sortNumber: number;
+}
+
 export interface ReplaceRule {
   /** 主键（自增）。默认 = 当前时间（Legado 用时间戳兜底） */
   id: number;

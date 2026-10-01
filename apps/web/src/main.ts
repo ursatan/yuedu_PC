@@ -7,6 +7,7 @@ import App from './App.vue';
 import router from './router';
 import './styles/theme.css';
 import { useReplaceRulesStore } from './stores/replaceRules';
+import { useDictStore } from './stores/dict';
 import { useReaderStore } from './stores/reader';
 import { useSyncStore } from './stores/sync';
 
@@ -40,6 +41,8 @@ void (async () => {
     reader.hydratePrefs(),
     // `#144`：用户全局净化规则 —— 同一个「mount 前完成」的约束（否则阅读首章会先显示未净化的正文）
     useReplaceRulesStore(pinia).hydrate(),
+    // `#189`：字典规则也上服务端（此前只存 localStorage ⇒ 不同 origin 各存各的）
+    useDictStore(pinia).hydrate(),
   ]);
   for (const r of results) {
     if (r.status === 'rejected') console.warn('[main] 用户数据对齐失败（保持本地缓存）：', r.reason);

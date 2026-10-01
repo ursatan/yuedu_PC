@@ -21,6 +21,7 @@ import type {
   BookHighlight,
   Bookmark,
   CacheEntry,
+  DictRule,
   ReadRecord,
   ReplaceRule,
   ShelfBook,
@@ -205,6 +206,20 @@ export function listReadRecords(aggregate?: boolean): Promise<ReadRecord[]> {
 
 export function putReadTime(patch: Record<string, unknown>): Promise<unknown> {
   return req('PUT', '/read-time', patch);
+}
+
+// ---- 字典规则（`#189`：上服务端 ⇒ 5173 与 3000 同源同数据） ----
+
+export function listDictRules(): Promise<DictRule[]> {
+  return reqList<DictRule>('/dict-rules', 'rules');
+}
+
+export function putDictRule(r: Partial<DictRule>): Promise<unknown> {
+  return req('PUT', '/dict-rules', r);
+}
+
+export function deleteDictRule(name: string): Promise<unknown> {
+  return req('DELETE', `/dict-rules${q({ name })}`);
 }
 
 // ---- 偏好 / KV 缓存 ----

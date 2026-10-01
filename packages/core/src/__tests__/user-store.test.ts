@@ -263,6 +263,28 @@ async function conformance(store: UserDataStore, opts: ConformanceOpts): Promise
   assert.equal(rules[0]!.scopeContent, true, '默认值 true 要能往返');
   assert.equal(await store.deleteReplaceRule(1), true);
 
+  /* ---- 字典规则（`#189`）：5 个字段原样往返，主键 = 字典名 ---- */
+  await store.upsertDictRule({
+    name: '汉典', urlRule: 'https://x/{{key}}', showRule: '$.a@text',
+    enabled: true, sortNumber: 3,
+  });
+  await store.upsertDictRule({
+    name: '海词中文', urlRule: '', showRule: '', enabled: false, sortNumber: 0,
+  });
+  const dicts = await store.listDictRules();
+  assert.equal(dicts.length, 2, '字典规则两条都要在（主键不同）');
+  // 按 sortNumber 升序 ⇒ 0 在前
+  assert.equal(dicts[0]!.name, '海词中文');
+  assert.equal(dicts[0]!.enabled, false, 'enabled=false 必须往返（不能默认 true）');
+  assert.equal(dicts[1]!.urlRule, 'https://x/{{key}}');
+  // 同名 upsert = 覆盖（不是新增两条）
+  await store.upsertDictRule({ name: '汉典', urlRule: 'u2', showRule: 's2', enabled: false, sortNumber: 9 });
+  const dicts2 = await store.listDictRules();
+  assert.equal(dicts2.length, 2, '同名覆盖不得新增行');
+  assert.equal(dicts2.find((d) => d.name === '汉典')?.urlRule, 'u2');
+  assert.equal(await store.deleteDictRule('汉典'), true);
+  assert.equal(await store.deleteDictRule('不存在'), false, '删不存在的返回 false');
+
   /* ---- 分组 ---- */
   await store.upsertBookGroup({
     groupId: 1, groupName: '我的分组', cover: null, order: 0,
@@ -411,7 +433,7 @@ test('openUserStore：默认走 SQLite，schema 版本已写入', async () => {
     // v2：`books` 增加本仓扩展列 `payload`（Phase 1.4，见 contract/user-data.ts 同名字段）
     // v3：`books` 增加本仓扩展列 `readStyle`（`#164` 每本书的阅读样式覆盖）
     // v4：`books` 增加本仓扩展列 `progressSec`/`durationSec`（`#141` 影视播放进度/时长）
-    assert.equal(USER_STORE_SCHEMA_VERSION, 4);
+    assert.equal(USER_STORE_SCHEMA_VERSION, 5);
   } finally {
     cleanup(dir);
   }

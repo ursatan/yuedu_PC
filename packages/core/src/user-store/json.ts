@@ -28,6 +28,7 @@ import {
   type BookHighlight,
   type Bookmark,
   type CacheEntry,
+  type DictRule,
   type GlobalReaderPrefs,
   type ReadRecord,
   type ReadRecordShow,
@@ -57,6 +58,8 @@ interface UserDataDoc {
   bookmarks: Bookmark[];
   highlights: BookHighlight[];
   replaceRules: ReplaceRule[];
+  /** `#189` 字典规则 */
+  dictRules: DictRule[];
   bookGroups: BookGroup[];
   readRecords: ReadRecord[];
   caches: CacheEntry[];
@@ -71,6 +74,7 @@ function emptyDoc(): UserDataDoc {
     bookmarks: [],
     highlights: [],
     replaceRules: [],
+    dictRules: [],
     bookGroups: [],
     readRecords: [],
     caches: [],
@@ -281,6 +285,26 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
       doc.highlights = doc.highlights.filter((h) => h.time !== time);
       touch();
       return doc.highlights.length < before;
+    },
+
+    /* ---- 字典规则（`#189`） ---- */
+
+    async listDictRules(): Promise<DictRule[]> {
+      return doc.dictRules.slice().sort((a, b) => a.sortNumber - b.sortNumber).map((r) => ({ ...r }));
+    },
+
+    async upsertDictRule(r: DictRule): Promise<void> {
+      const i = doc.dictRules.findIndex((x) => x.name === r.name);
+      if (i >= 0) doc.dictRules[i] = { ...r };
+      else doc.dictRules.push({ ...r });
+      touch();
+    },
+
+    async deleteDictRule(name: string): Promise<boolean> {
+      const before = doc.dictRules.length;
+      doc.dictRules = doc.dictRules.filter((x) => x.name !== name);
+      if (doc.dictRules.length !== before) touch();
+      return doc.dictRules.length !== before;
     },
 
     /* ---- 净化规则 ---- */
