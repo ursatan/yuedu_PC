@@ -87,8 +87,9 @@ test('★ coverTitleLayout：渲染行高比分列行高多 COVER_CHAR_GAP（防
     `渲染行高应 = 字号*(1.2+${COVER_CHAR_GAP})，实际 ${l.renderLineHeight}`);
   assert.ok(l.renderLineHeight > l.textHeight,
     '渲染行高必须**大于**分列行高，否则渲染行距会比决策行距紧 ⇒ 描边粘连复发');
-  // ★ 净空必须大于描边外扩（约 0.165em，见 CoverImage.vue 的 text-shadow）
-  assert.ok(COVER_CHAR_GAP >= 0.16, `净空 ${COVER_CHAR_GAP} 偏小，会被 0.165em 的描边吃掉`);
+  // ★ 净空下限：外圈描边外扩 ≈0.11em ⇒ 低于 0.10em 内圈也会粘连。
+  //   0.16→0.12 是 `#186` 二轮用户在「描边粘连」与「字距偏松」之间的拍板取舍。
+  assert.ok(COVER_CHAR_GAP >= 0.1, `净空 ${COVER_CHAR_GAP} 过小，描边会粘连（下限 0.10）`);
 });
 
 test('★ coverAuthorLayout：作者列也要有渲染行高（与书名列同口径）', () => {
@@ -121,10 +122,29 @@ test('★ coverTitleLayout：底部对齐（渲染坐标系）—— 各列渲�
     assert.ok(Math.abs(b - b0) < 1e-6,
       `第 ${i} 列渲染列底 ${b.toFixed(2)} 应与第 0 列 ${b0.toFixed(2)} 对齐`);
   }
-  // 渲染列底 = 0.2H + maxColumnBottom + textHeight（决策坐标系的底 + 一个行盒）
-  const expect = H * 0.2 + l.maxColumnBottom + l.textHeight;
+  // 渲染列底 = 0.2H + 最长列字数×渲染步进（y 公式直接保证）
+  const tallest = l.columns[0].chars.length;
+  const expect = H * 0.2 + tallest * l.renderLineHeight;
   assert.ok(Math.abs(bottoms[0] - expect) < 1e-6,
-    `渲染列底应为 ${expect.toFixed(2)}（0.2H+maxColumnBottom+textHeight），实得 ${bottoms[0].toFixed(2)}`);
+    `渲染列底应为 ${expect.toFixed(2)}（0.2H+最长列字数×步进），实得 ${bottoms[0].toFixed(2)}`);
+  // em 底（字形实际下沿的近似）= 列盒底 − 半行距，必须 ≤ 0.9H（分列容量按渲染步进算的结果）
+  const half = (l.renderLineHeight - l.textHeight) / 2;
+  const emBottom = bottoms[0] - half;
+  assert.ok(emBottom <= H * 0.9 + 1e-6,
+    `最长列 em 底 ${emBottom.toFixed(1)} 越过 0.9H=${(H * 0.9).toFixed(1)}`);
+});
+
+test('★ #186 二轮：7 字书名（2:3 卡）必须分两列，末字 em 底不得越过 0.9H', () => {
+  // 用户实测截图：「斗罗之诸天卡牌」「我为人间斩太岁」（7 字）在旧容量下排 1 列，
+  // 渲染列底 ≈0.98H ⇒ 压过默认封面 0.930H 的装饰横线。发现页 grid 卡 ≈146×219。
+  const l = coverTitleLayout('斗罗之诸天卡牌', 146, 219, 7);
+  assert.ok(l.columns.length >= 2,
+    `7 字书名应分成 ≥2 列（渲染感知容量），实得 ${l.columns.length} 列`);
+  for (const [i, c] of l.columns.entries()) {
+    const emBottom = c.y + c.chars.length * l.renderLineHeight - (l.renderLineHeight - l.textHeight) / 2;
+    assert.ok(emBottom <= 219 * 0.9 + 1e-6,
+      `第 ${i} 列 em 底 ${emBottom.toFixed(1)} 越过 0.9H=${(219 * 0.9).toFixed(1)}`);
+  }
 });
 
 test('★ #186 渲染列底不得压过默认封面下方的装饰横线（2:3 零裁切时线在 0.930H）', () => {

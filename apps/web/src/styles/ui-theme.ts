@@ -375,73 +375,93 @@ export type CoverColumn = number[];
  *   **下方字的描边压在��方字上**（用户 2026-10-01 实测「竖排：下方文字会遮挡一点上方文字」，
  *   放大截图确认是描边粘连，不是坐标算错）。
  *
- * ## 为什么是0.16
- * 描边外扩 0.165em，加上 0.16em 净空 ⇒ 相邻字的**描边之间**仍有约 0.16em 可见空隙。
- * 再大就偏离上游观感（列高变大 ⇒ 换列阈值提前触发 ⇒ 列数变多）。
- *⚠️ 这条只改**渲染行距**；**分列决策仍用上游的 `textSize * 1.2`**（`coverTitleColumns`），
- *   否则列数就与Legado 不一致了。
+ * ## 为什么是 0.12（`#186` 二轮 2026-10-01 晚：0.16 → 0.12，用户实测「纵向字与字之间间隔
+ * 稍微大了一点」）
+ * 描边外扩 ≈ 0.165em；0.12em 净空 ⇒ 相邻字的**外圈描边轻微相切**、内圈不粘连 ——
+ * 这是用户在「描边粘连」与「字距偏松」之间拍板的取舍，**别再单方面调回 0.16**。
+ *⚠️ 这条只改**渲染行距**；**分列决策仍用上游的 `textSize * 1.2` 结构**（`coverTitleColumns`），
+ *   但 `#186` 二轮起容量按渲染步进算（见其 `opts.step`）—— 否则长书名末字会越出装饰线。
  */
-export const COVER_CHAR_GAP = 0.16;
+export const COVER_CHAR_GAP = 0.12;
 
 /**
- * 列与列之间的**步进系数**（1 = 恰好等于字号，即列距 0），本仓扩展（上游同���）。
+ * 列与列之间的**步进系数**（1 = 恰好等于字号，即列距 0），本仓扩展（上游没有）。
  *
  * ## 为什么需要
  * 竖排的字是方形、字宽 = 字号 ⇒ 步进 = 字号 ⇒ **列间净空也是 0**，描边同样互相吃掉
  * （用户 2026-10-01 实测「字与字上下左右应有适当间距」）。
- * 取 1.18 ⇒ 列间净空 ≈ 0.18 × 字号。
+ * 取 1.12 ⇒ 列间净空 ≈ 0.12 × 字号（与 {@link COVER_CHAR_GAP} 同一净空口径）。
  * ⚠️ **顺带是个安全边界**：列 x 起点固定 `0.2*宽`，作者列固定 `0.8*宽` ⇒
- *   列数上限从「0.6/字号」降到「0.6/(字号×1.18)」≈ 5 列，长书名**不会撞上作者列**
- *   （上游那个步进能排到 6 列，最后一列的描边会压到作者那一列上）。
+ *   长书名的末列不会压到作者那一列（上游步进 1.0 能排 6 列，末列描边会撞作者列）。
+ * ★ `#186` 二轮（2026-10-01 晚）：1.18 → 1.12 —— 用户实测「行间距适当再减少一点」。
  */
-export const COVER_COLUMN_GAP = 1.18;
+export const COVER_COLUMN_GAP = 1.12;
 
 /**
- * 竖排书名的分列 —— 逐字照抄上游 `coverTitleColumnOffsets`
- *（`CoverImageView.kt:100-135`）。
+ * 竖排书名的分列 —— 结构逐字照抄上游 `coverTitleColumnOffsets`
+ *（`CoverImageView.kt:100-135`：0.8H 提前换列 / 0.9H 强制换列 / 最后两字压缩 1/5 行高）。
  *
  * @param characterCount 字数（已按`Array.from` 数过，不是 `length`）
  * @param viewHeight封面高（px 或 cqw 换算后的值，与 viewWidth 同一坐标系）
  * @param textHeight 单字行高（= 字号 × 行高系数）
- * @returns 每列若干个「相对该列顶部的 Y 偏移」
+ * @param opts **渲染感知的容量**（`#186` 二轮，本仓扩展 —— 上游没有对应物）：
  *
- * ⚠️ 上游那个 `remaining == 1` 的「压缩 textHeight/5」是**像素级微调**，
- * 目的是让最后一两个字不顶到框外。原样保留，不要「优化」掉。
+ * ## 为什么需要 opts.step（长书名末字越线的根治）
+ * 上游按 `textSize×1.2` 推进游标、0.9H 强制换列 —— 它的 y 是**基线**、且没有字距。
+ * 本仓渲染按 `renderLineHeight`（1.2+GAP）摆，**同样的字数列会更长**：
+ * 7 字书名（如「斗罗之诸天卡牌」）在上游容量下排 1 列，渲染列底 ≈ 0.98H，
+ * 直接压过默认封面 0.930H 的装饰横线（用户 2026-10-01 晚实测截图）。
+ * ⇒ 传入 `step = renderLineHeight` 后，0.8/0.9 两个阈值按**渲染步进**推进，
+ *   容量自动收缩（2:3 卡 ÷7 档从 6~7 字/列 收到 5 字/列），列底回到 ≤0.9H 安全区。
+ * ⚠️ **缺省（不传 opts）仍与上游逐字节一致** —— 旧测试与上游对表依赖这一点。
  */
+export interface CoverTitleSplitOpts {
+  /** 字的 em 高（= 字号）。缺省 = textHeight（上游口径） */
+  charSize?: number;
+  /** 渲染步进（相邻两字 em 顶的间距）。缺省 = textHeight ⇒ 上游口径 */
+  step?: number;
+}
+
 export function coverTitleColumns(
   characterCount: number,
   viewHeight: number,
   textHeight: number,
+  opts?: CoverTitleSplitOpts,
 ): CoverColumn[] {
   if (characterCount <= 0 || viewHeight <= 0 || textHeight <= 0) return [];
+  const charSize = opts?.charSize ?? textHeight;
+  const step = opts?.step ?? textHeight;
   const columns: CoverColumn[] = [];
   let column: number[] = [];
   let columnOffset = 0;
   let line = 0;
-  let nextY = viewHeight * 0.2;
+  // cursor = 下一个字的 **em 顶**（本仓按 em 盒推进，与 CSS 行盒模型一致）
+  let cursor = viewHeight * 0.2;
   for (let index = 0; index < characterCount; index += 1) {
     column.push(columnOffset);
-    columnOffset += textHeight;
-    nextY += textHeight;
+    columnOffset += step;
+    cursor += step;
+    // 下一个字的 **em 底**（em 顶 + 半行距 + 字高）：越过安全底就处理换列
+    const nextEmBottom = cursor + (step + charSize) / 2;
     const remaining = characterCount - index - 1;
-    if (nextY > viewHeight * 0.9) {
+    if (nextEmBottom > viewHeight * 0.9) {
       if (remaining === 1) {
         // 最后两个字：各压缩 1/5 行高（上游 `:117-119`）
-        nextY -= textHeight / 5;
-        columnOffset -= textHeight / 5;
+        cursor -= step / 5;
+        columnOffset -= step / 5;
       } else if (remaining > 0) {
         columns.push(column);
         column = [];
         columnOffset = 0;
         line += 1;
-        nextY = viewHeight * 0.2 + textHeight * line;
+        cursor = viewHeight * 0.2 + step * line;
       }
-    } else if (nextY > viewHeight * 0.8 && remaining > 2) {
+    } else if (nextEmBottom > viewHeight * 0.8 && remaining > 2) {
       columns.push(column);
       column = [];
       columnOffset = 0;
       line += 1;
-      nextY = viewHeight * 0.2 + textHeight * line;
+      cursor = viewHeight * 0.2 + step * line;
     }
   }
   if (column.length) columns.push(column);
@@ -503,19 +523,23 @@ export function coverTitleLayout(
   // 这里取 1.2：CSS 侧算的是「行盒高度」，比字形包围盒略大一点，视觉上更接近上游截图。
   const textHeight = textSize * 1.2;
   const renderLineHeight = textSize * (1.2 + COVER_CHAR_GAP);
-  const offsets = coverTitleColumns(chars.length, viewHeight, textHeight);
+  // ★ `#186` 二轮：分列按**渲染步进**算容量（否则 7 字书名排 1 列、末字压过装饰线，
+  //   用户实测截图）—— 结构（0.8/0.9 阈值、/5 压缩）仍是上游的。
+  const offsets = coverTitleColumns(chars.length, viewHeight, textHeight, {
+    charSize: textSize,
+    step: renderLineHeight,
+  });
   const bottoms = offsets.map((col) => col[col.length - 1]);
   const maxColumnBottom = bottoms.length ? Math.max(...bottoms) : 0;
   // ⚠️ 上游是**逐字推进 nameIndex**（`:374-386`）：第 n 列拿到的是「前n 列用掉的字数之后」那些字。
   //   所以这里是**按各列字数累加切片**，不是按 bottom 值去找列（后者在两列等高时会取错）。
   let consumed = 0;
-  // ★ `#186` 渲染坐标修正量：决策按 textHeight(1.2)、渲染按 renderLineHeight(1.2+GAP)，
-  //   两者每字差 GAP×字号。若不修正，**字多的列会往下多坠 GAP×字号×字数**：
-  //   ① 各列在渲染坐标系里不再底部对齐（`#181` 加字距时悄悄破坏了对齐不变量）；
-  //   ② 最长列的末字会压过内置默认封面下方那条装饰横线（用户 2026-10-01 实测）。
-  //   修正 = 列顶上移 `字数 × (renderLineHeight - textHeight)`，使**渲染出的**列底重新对齐。
-  //   ⚠️ 只修**摆位**；分列决策（`coverTitleColumns`）仍按上游 textHeight，别动。
-  const renderDriftPerChar = renderLineHeight - textHeight;
+  // ★ 底部对齐在**渲染坐标系**里直接做：列顶 = 0.2H + (最长列字数 − 本列字数) × 渲染步进。
+  //   ⇒ 各列的渲染列底（y + 字数×渲染行高）恒等于 0.2H + 最长列字数×步进，天然对齐；
+  //     且最长列（从 0.2H 起）的 em 底已被分列阈值压在 ≤0.9H（不越 0.930H 的装饰横线）。
+  //   （旧版的 `字数×(renderLH−textH)` 修正量已被这个公式取代 —— 那是决策/渲染双行高
+  //     不一致时的补丁，现在分列本身就按渲染步进算，不再需要。）
+  const tallest = offsets.length ? offsets[0].length : 0;
   const columns = offsets.map((col, ci) => {
     const slice = chars.slice(consumed, consumed + col.length);
     consumed += col.length;
@@ -523,9 +547,7 @@ export function coverTitleLayout(
       // 上游：首列 0.2*宽，后续列每列 +textSize（`:371`、`:379`）
       //★ 本仓：步进 × COVER_COLUMN_GAP（列间留净空，见常量注释的「安全边界」那条）
       x: viewWidth * 0.2 + textSize * COVER_COLUMN_GAP * ci,
-      // 上游 `coverTitleColumnStartY(viewHeight*0.2, maxColumnBottom, offsets.last())`
-      y: coverTitleColumnStartY(viewHeight * 0.2, maxColumnBottom, col[col.length - 1])
-        - renderDriftPerChar * col.length,
+      y: viewHeight * 0.2 + (tallest - col.length) * renderLineHeight,
       chars: slice,
       // 每列字号都一样（上游只分 /7 与 /9 两档，逐字不缩放）—— 带出来给组件直接用
       fs: textSize,
