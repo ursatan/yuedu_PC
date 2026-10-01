@@ -60,6 +60,13 @@ html, body, #app { height: 100%; margin: 0; padding: 0; }
 body {
   /* `#163`：--ui-page-bg 在有壁纸时是 transparent（壁纸由下面的 ::before 层画） */
   background: var(--ui-page-bg);
+  /*
+   * ★ #190：**文档层禁滚** —— 页面滚动只由 MainLayout.vue 的 el-main.omni-content
+   * （overflow:auto; height:calc(100vh-52px)）负责。没有这行时，内容超高会把 html
+   * 也撑出滚动条 ⇒ 双滚动条（设置→净化规则多时最明显：外条贴边、内条偏右，
+   * 内容宽度还被两条各压一次 ⇒ 界面错位）。fixed 覆盖层（阅读器/播放器）不受影响。
+   */
+  overflow: hidden;
   color: var(--text-0);
   font-family: var(--font);
   font-size: 14px;
