@@ -221,3 +221,20 @@ print(len(re.sub(r'\s','', s)))# 阈值按「非空白字符」口径
 
 **本轮未做**：`#152`（截断/空的界面层区分）——是引擎→服务端→前端的完整链路功能，需要独立一轮做
 （含探针），本会话已很长，不宜仓促；仍排在队列里。主线当前位置：`#152` → **`#141` 影视入库** → `#144` read-records → `#150`。
+
+---
+
+## 2026-11-01（晚 3）· `#152` 交付（`789eaa5`）：截断与「返回空」在界面分得开
+
+- **取证**：`truncated` 有两条断点——① `net/index.ts` fetchOnce 返回它，但 `java.ajax` 到脚本只有
+  **body 字符串** ⇒ 标志丢失；② worker SAB 同步路径 `sync-fetch-worker.ts` 解析出了
+  `parsed.truncated` 却在 `defaultSyncFetch` 返回值里**丢弃**（只剩 console.warn）。
+- **实现**：core 新增 `net/truncated-log.ts`（登记环 200 条 + 单调水位，`takeTruncatedSince(mark)`）；
+  登记出口两个——`fetchOnce`（异步文本；**arraybuffer 排除**，媒体走 /api/proxy 的 Content-Range 通路）
+  与 `js.ts syncHttp`（L1 同步唯一出口）；`hub.run` 开跑前取水位 ⇒ 结果附
+  `netTruncated{count,urls≤3}`（**参照 toasts 的挂载先例**，无截断不挂字段）；契约四个结果接口挂可选字段；
+  前端 `runAction`（唯一行动入口）弹 Toast + `tocEmptyHint` 加「目录为空且有截断」分支。
+- **踩坑**：hub.test 首版把登记放在运行窗口**外** ⇒ take 恒空（假失败）——修成引擎**运行中**登记
+  （真实形态），并保留防空转成对断言（clean run 不得挂字段）。
+- **验收**：core 394 / facade 34 / web 161 / server 26 全过 · typecheck 6 包 ·
+  冒烟：demo search 正常响应**无** netTruncated。⚠️ bundle 已重打 ⇒ **需重启 3000**。
