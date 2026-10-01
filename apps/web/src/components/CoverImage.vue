@@ -224,9 +224,12 @@ onBeforeUnmount(() => {
 
 <template>
   <!-- 真图：只有 `success` 才挂 src。`loading` 时 real 为 '' ⇒ 这里不渲染 img，
-       旧图被浏览器卸载，只剩下面那层占位底色（不会闪旧封面）。 -->
+       旧图被浏览器卸载，只剩下面那层占位底色（不会闪旧封面）。
+       ⚠️ `data-want` 挂在两个分支上：探针要在 **loading 帧**（只有 `.cv-gen`）也能认出
+       「这张卡本该加载哪张图」，否则就没法把断言限定在受控的那批 demo 卡上。 -->
   <img
     v-if="real" class="cv-img" :src="real" alt="" loading="lazy" decoding="async"
+    :data-want="wantReal" :data-title="name" :data-author="author"
     @error="state = 'error'; shown = ''"
   />
   <!--
@@ -239,6 +242,9 @@ onBeforeUnmount(() => {
     ref="genEl"
     class="cv-gen"
     :class="[grad, { 'cv-loading': state === 'loading' }]"
+    :data-want="wantReal"
+    :data-title="name"
+    :data-author="author"
     :style="{
       ...bgStyle,
       '--cv-fill': ink.fill,
@@ -259,19 +265,22 @@ onBeforeUnmount(() => {
         <span v-if="name" class="t">{{ name }}</span>
         <span v-if="author" class="a">{{ author }}</span>
       </div>
-      <!-- 竖排：列 x 是**中心线**（上游 `textAlign = CENTER`）⇒ 配 translateX(-50%) -->
+      <!-- 竖排：列 x是**中心线**（上游 `textAlign = CENTER`，`CoverImageView.kt:361`）⇒ 配 translateX(-50%)。
+           ⚠️ 书名列与作者列**必须用不同的 class 区分**（`.cv-col-t` / `.cv-col-a`）：
+           两者都是 `.cv-col` + `.cv-ch`，探针要读「封面上的书名」时若不区分，
+           就会把作者的字也算进去 ⇒ 比对「封面文字 == 下方书名」永远不相等（假失败）。 -->
       <div v-else class="cv-text v">
         <div
           v-for="(col, ci) in titleLayout?.columns ?? []"
           :key="ci"
-          class="cv-col"
+          class="cv-col cv-col-t"
           :style="{ left: col.x + 'px', top: col.y + 'px', fontSize: col.fs + 'px' }"
         >
           <span v-for="(ch, k) in col.chars" :key="k" class="cv-ch">{{ ch }}</span>
         </div>
         <div
           v-if="authorLayout"
-          class="cv-col"
+          class="cv-col cv-col-a"
           :style="{ left: authorLayout.x + 'px', top: authorLayout.y + 'px', fontSize: authorLayout.textSize + 'px', '--cv-k': 1.2 }"
         >
           <span v-for="(ch, k) in authorLayout.chars" :key="k" class="cv-ch">{{ ch }}</span>
