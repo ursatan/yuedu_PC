@@ -9,7 +9,7 @@ import { useVodStore } from '../stores/vod';
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出口 */
 import { imgSrc } from '../utils/img';
-import { itemAuthor } from '../utils/list-item';
+import { itemAuthor, itemIdentity } from '../utils/list-item';
 const route = useRoute();
 const ss = useSearchStore();
 const st = useSourcesStore();
@@ -127,7 +127,9 @@ function readFirst(it: Record<string, unknown>) {
       输入关键词开始聚合搜索。默认取前 {{ ss.scanLimit }} 个启用源并发 {{ ss.scanConcurrency }} 路。
     </div>
     <div v-else class="result-list">
-      <div v-for="(it, i) in ss.items" :key="i" class="item-card">
+      <div v-for="(it, i) in ss.items" :key="itemIdentity(it)" class="item-card">
+        <!-- `#176`：`:key` 用内容身份而非下标 —— 换关键词/换源时列表整体替换，
+             下标相同的节点会被复用 ⇒ 旧封面残留（另一半由 CoverImage 的 loading 态堵）。 -->
         <!-- `#163`：封面统一走 CoverImage。
              ⚠️ 作者取 `payload.author`（引擎 list 阶段写入），**不是 `it.author`** ——
              `UnifiedItem` 契约里没有 author 字段，传 `it.author` 恒为空串且**不报错**

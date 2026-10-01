@@ -10,10 +10,15 @@
  * ## 本组件的完整规则（对齐上游，就这几条）
  * | 情况 | 封面图片 | 封面上是否画字 |
  * |---|---|---|
+ * | 源站给了封面，**加载中** | 占位底色（微光），**不显示旧图** | 不画 |
  * | 源站给了封面 **且加载成功** | 真图 | **不画** |
+ * | 源站给了封面但**加载失败** | 默认封面（占位） | **画书名 + 作者** |
  * | 源站没给封面地址 | 默认封面（占位） | **画书名 + 作者** |
- * | 给了地址但**加载失败** | 默认封面（占位） | **画书名 + 作者** |
  * | 用户开启「强制使用默认封面」 | 默认封面（占位） | **画书名 + 作者** |
+ *
+ * ⚠️ 「加载中」那一行是 `#176` 补的（用户实测「切分类会看到之前图片残留」）：
+ * **loading 帧不是默认封面**，所以既不能显示旧图、也不能画字 —— 两者都会造成
+ * 「这本书叫 A、封面却是 B」的错觉。状态机见下面 `state` 的注释。
  *
  * 上游出处（逐条核对过，不是照印象写的）：
  * · 「强制 ⇒ 无视真实地址」→ `BookCover.load()`（`BookCover.kt:601-604`）；
@@ -41,7 +46,7 @@
  * 所以父级给 `.poster` / `.cover` 这类**尺寸 + 圆角 + overflow** 样式仍然生效；
  * 但父级的 `.poster.ph .t` 这类**后代选择器不会**命中本组件内部的 `.t`。
  */
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useReaderStore } from '../stores/reader';
 import { imgSrc } from '../utils/img';
 import { coverParamsFor, coverTextColors, coverTitleDivisor, normalizeCoverText, useDefaultCover, withAlpha } from '../styles/ui-theme';
@@ -62,12 +67,32 @@ const reader = useReaderStore();
 
 /** 这一张要不要走生成封面（强制开关优先，其次「源站根本没给」） */
 const useDefault = computed(() => useDefaultCover(props.cover, reader.prefs.cover));
-/** 图片加载失败 ⇒ 也回落到生成封面（上游 load() 的 placeholder/error 就是 defaultDrawable） */
-const failed = ref(false);
-const real = computed(() => {
-  if (useDefault.value || failed.value) return '';
-  return imgSrc(props.cover, { sourceId: props.sourceId ?? '', cover: true });
-});
+/**
+ * ★ `#176` 加载状态机（用户 2026-10-01 实测：「切换分类，加载图片时会看到之前图片残留」）。
+ *
+ * ## 为什么需要三态，而不是一个 `failed` 布尔
+ * 旧实现只有 `failed`（`@error` 时置真）。它有两个漏洞，**都表现为「旧封面残留」**：
+ * ① **url 变更时不重置**：`real` 变成新地址后 `failed` 仍是上一张留下的 `true`
+ *    ⇒ 直接回落生成封面；更糟的是若上一张是成功（`failed=false`），
+ *    `<img>` 的 `src` 在新图解码完成前**仍显示旧图**（浏览器行为：新src 未就绪时旧图不卸载）。
+ * ② **DOM 复用**：列表 `v-for` 用数组下标做 key（见 `DiscoverView` 的 `:key="i"`）⇒
+ *    切分类时 Vue 认为「还是这批节点」，只改属性、不重建 DOM ⇒ 旧 `<img>` 实例被复用。
+ *
+ * ## 三态语义（用户 2026-10-01 明确要求）
+ * · `loading` ⇒ **只显示占位底色，绝不显示旧图**（`:src` 置空 ⇒ 浏览器卸载旧图）；
+ * · `success` ⇒ 展示网络图；
+ * · `error`   ⇒ 展示默认图并**叠加书名作者文字**。
+ *
+ * ## 为什么 `loading` 要置空 `src` 而不是留着
+ * 光靠 `:key` 换 img 节点也能卸载旧图，但那样每次切分类都重建节点、丢失浏览器图片缓存命中。
+ * 置空 `src` 的做法更轻：节点还在，缓存还在，只是**这一帧不显示任何旧内容**。
+ */
+type LoadState = 'idle' | 'loading' | 'success' | 'error';
+const state = ref<LoadState>('idle');
+/** 当前真正在显示的地址（`loading` 时为 '' ⇒ 不显示旧图） */
+const shown = ref('');
+/** 本次请求的 token：防止「后发先至」——旧请求晚回来时不得覆盖新图 */
+let token =0;
 
 const params = computed(() => coverParamsFor(reader.prefs.cover, reader.uiIsNight));
 const keepPunct = computed(() => reader.prefs.cover.coverKeepPunctuation);
@@ -77,6 +102,52 @@ const author = computed(() => (params.value.showAuthor && name.value ? normalize
 /** 用户给默认封面配的底图（没有 = 内置渐变 p1~p8） */
 const bgStyle = computed(() => (params.value.bgImage ? { backgroundImage: `url("${params.value.bgImage}")` } : undefined));
 const grad = computed(() => `p${((props.index ?? 0) % 8) + 1}`);
+
+/** 该显示真图吗（生成封面的两种情况都不显示） */
+const wantReal = computed(() => {
+  if (useDefault.value) return '';
+  return imgSrc(props.cover, { sourceId: props.sourceId ?? '', cover: true });
+});
+/** `state === 'success'` 才挂真图；其余都走生成封面/占位 */
+const real = computed(() => (state.value === 'success' ? shown.value : ''));
+
+/**
+ * 源地址/强制开关任一变化 ⇒ 立刻重置为 `loading` 并**清空旧 src**。
+ * ⚠️ 放`watch` 而不是 `computed`：需求是「**变更那一刻**」清空，
+ *   等渲染再清就晚了一帧，旧图已经闪出来了。
+ */
+watch(wantReal, (u) => {
+  token += 1;
+  if (!u) {
+    // 无封面 / 强制默认 ⇒ 生成封面（带书名作者）
+    state.value = 'idle';
+    shown.value = '';
+    return;
+  }
+  state.value = 'loading';
+  shown.value = '';           // ★ 关键：卸载旧图，这一帧只留占位底色
+  void preload(u, token);
+}, { immediate: true });
+
+/** 预加载一张图，成功后**只有 token 仍是最新**才提交（防旧请求覆盖新图） */
+function preload(url: string, tk: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const im = new Image();
+    im.onload = () => {
+      if (tk !== token) { resolve(); return; }   // 已被更新的请求取代 ⇒ 丢弃
+      state.value = 'success';
+      shown.value = url;
+      resolve();
+    };
+    im.onerror = () => {
+      if (tk !== token) { resolve(); return; }
+      state.value = 'error';                       // ⇒ 回落默认封面 + 画字
+      shown.value = '';
+      resolve();
+    };
+    im.src = url;
+  });
+}
 
 /**
  * 文字配色 —— 描边用主题底色、字面用主题强调色（照抄 `generateCoverBitmap`，
@@ -94,17 +165,29 @@ const ink = computed(() => {
 });
 /** 长书名降一档字号（上游 `coverTitleTextSize`：`viewWidth / 9`） */
 const titleDiv = computed(() => coverTitleDivisor(Array.from(name.value).length));
+/**
+ * 封面上要不要画字 —— **只在真正是「默认封面」时**。
+ * `loading` 那一帧不是默认封面（只是等真图的空位），画字会变成「旧书名配新封面」。
+ */
+const showText = computed(() => useDefault.value || state.value === 'error');
 </script>
 
 <template>
+  <!-- 真图：只有 `success` 才挂 src。`loading` 时 real 为 '' ⇒ 这里不渲染 img，
+       旧图被浏览器卸载，只剩下面那层占位底色（不会闪旧封面）。 -->
   <img
-    v-if="real" class="cv-img" :src="real" alt="" loading="lazy"
-    @error="failed = true"
+    v-if="real" class="cv-img" :src="real" alt="" loading="lazy" decoding="async"
+    @error="state = 'error'; shown = ''"
   />
+  <!--
+    默认封面容器：`useDefault`（无封面/强制）或 `error`（加载失败）两种情况共用。
+    ⚠️ **`loading` 也渲染这一层但不给文字** —— 因为那不是「默认封面」，
+       只是等真图的空位；给字会出现「旧书名配新封面」的错觉。
+  -->
   <div
     v-else
     class="cv-gen"
-    :class="grad"
+    :class="[grad, { 'cv-loading': state === 'loading' }]"
     :style="{
       ...bgStyle,
       '--cv-fill': ink.fill,
@@ -113,7 +196,7 @@ const titleDiv = computed(() => coverTitleDivisor(Array.from(name.value).length)
       '--cv-title-div': String(titleDiv),
     }"
   >
-    <div class="cv-text" :class="{ h: reader.prefs.cover.coverHorizontal }">
+    <div v-if="showText" class="cv-text" :class="{ h: reader.prefs.cover.coverHorizontal }">
       <span v-if="name" class="t">{{ name }}</span>
       <span v-if="author" class="a">{{ author }}</span>
     </div>
@@ -137,6 +220,24 @@ const titleDiv = computed(() => coverTitleDivisor(Array.from(name.value).length)
   /* 字号按**自身宽度**换算（对齐上游 `textSize = viewWidth / 7`，CoverImageView.kt:367/407）。
      cqw = 容器查询宽度单位，1cqw = 1% 容器宽 ⇒ `100cqw / 7` 就是 viewWidth/7。 */
   container-type: inline-size;
+}
+/* `#176` loading 态：占位底色 + 一道微光。
+   ⚠️ **绝不能显示旧图**（用户 2026-10-01 实测「切换分类，加载图片时会看到之前图片残留」）
+   —— 卸载旧图靠脚本里 `shown = ''`（不挂 `src`），这里只负责让「空位」看起来是有意为之，
+   而不是黑屏/白屏那种像坏了的样子。微光是纯 CSS 动画，不发任何请求。 */
+.cv-loading { position: relative; }
+.cv-loading::after {
+  content: '';
+  position: absolute; inset: 0;
+  background: linear-gradient(100deg, transparent 20%, rgba(255, 255, 255, 0.07) 50%, transparent 80%);
+  animation: cv-shimmer 1.15s ease-in-out infinite;
+}
+@keyframes cv-shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cv-loading::after { animation: none; }
 }
 /* 文字：默认竖排（照抄上游默认 coverHorizontal=false），横排是用户显式选择的 */
 .cv-text {

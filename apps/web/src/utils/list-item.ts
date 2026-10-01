@@ -50,3 +50,36 @@ export function itemAuthor(it: Loose | null | undefined): string {
 export function itemLastChapter(it: Loose | null | undefined): string {
   return str(payloadOf(it), 'lastChapter');
 }
+
+/**
+ * 列表项的**身份键**（`v-for` 的 `:key` 用）—— `#176`。
+ *
+ * ## 为什么不能直接用数组下标（用户 2026-10-01 实测的 bug 根因）
+ * 「切换分类，加载图片时会看到之前图片残留」—— 切分类时 `items` **整体替换**，
+ * 但下标 `0,1,2…` 两批数据**完全一样** ⇒ Vue 认为「还是这批节点」，只更新属性、
+ * **不重建 DOM** ⇒ 封面 `<img>` 实例被复用。旧图在新 `src` 解码完成前一直留在屏幕上
+ * （浏览器行为：换 `src` 不会立刻卸载旧图，要等新图 `decode()` 完）。
+ *
+ * 这与「虚拟列表 DOM 复用」是同一类问题的两种表现：只要节点被复用，旧内容就有机会闪出来。
+ * `CoverImage` 里的 `loading` 态从**组件内部**堵住了这一半（不挂 `src` ⇒ 旧图被卸载）；
+ * 这里改 key 从**源头**让换分类时节点真的重建，堵住另一半。
+ *
+ * ## 为什么不用 `it.id` 单字段
+ * `UnifiedItem.id` 由引擎生成，不同源的生成规则不一定一致（有可能撞）；
+ * 而 `payload` 里的 `bookUrl` / `vodId` 才是**内容身份**（对应 Legado 的 `Book.tableId`）。
+ * 优先用这几个稳定字段，退化时再拼上标题 —— 宁可 key 长一点，也不要复用错节点。
+ */
+export function itemIdentity(it: Loose | null | undefined): string {
+  if (!it) return '';
+  const p = payloadOf(it);
+  // 内容身份字段：Legado 的 bookUrl、MacCMS 的 vod_id/url 都落在这里（见 `stores/reader.ts` 的 itemKey）
+  for (const k of ['bookUrl', 'vodId', 'vod_id', 'url', 'link', 'id']) {
+    const v = p[k];
+    if (typeof v === 'string' && v.trim()) return `${String(it.kind ?? '')}|${v.trim()}`;
+  }
+  // 引擎给的 id 兜底（仍带上标题，避免同一 id 覆盖不同内容）
+  const engineId = typeof it.id === 'string' ? it.id.trim() : '';
+  if (engineId) return `${String(it.kind ?? '')}|${engineId}|${String(it.title ?? '')}`;
+  // 什么都没有：只key 标题 + 序号由调用方补，宁可重复也不复用错节点
+  return `${String(it.kind ?? '')}|${String(it.title ?? '')}`;
+}

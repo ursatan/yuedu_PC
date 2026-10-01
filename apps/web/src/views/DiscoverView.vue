@@ -14,7 +14,7 @@ import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 import { matchSourceGroup, sourceGroupOptions } from '../source-groups';
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
-import { itemAuthor, itemLastChapter } from '../utils/list-item';
+import { itemAuthor, itemIdentity, itemLastChapter } from '../utils/list-item';
 
 const route = useRoute();
 const router = useRouter();
@@ -690,7 +690,11 @@ watch(
       <div ref="contentScroll" class="content-scroll">
       <!-- 内容区：多列海报 -->
       <div v-if="viewMode === 'grid' && b.items.length" class="poster-grid cinema-grid">
-        <div v-for="(it, i) in b.items" :key="i" class="pcard">
+        <!-- `#176`：`:key` 必须是**内容身份**而不是数组下标。下标在切分类时两批数据完全相同
+             （0,1,2…），Vue 会认为是「同一批节点」⇒ 只更新属性、不重建 DOM ⇒ 封面 `<img>`
+             实例被复用，旧图在新图解码完成前一直留着（用户实测「看到之前图片残留」）。
+             同款bug 的另一半由 `CoverImage` 的 `loading` 态堵住（不挂 `src` ⇒ 旧图被卸载）。 -->
+        <div v-for="(it, i) in b.items" :key="itemIdentity(it)" class="pcard">
           <div class="poster-wrap" @click="openDetail(it)">
             <!-- 封面：`loading="lazy"` + `decoding="async"` + `fetchpriority="low"`。
                  ⚠️ 别把 lazy 当成「首屏就不打了」的银弹 —— 实测首屏 20 张**全部落在
@@ -729,7 +733,7 @@ watch(
 
       <!-- 内容区：列表 -->
       <div v-else-if="viewMode === 'list' && b.items.length" class="result-list">
-        <div v-for="(it, i) in b.items" :key="i" class="item-card">
+        <div v-for="(it, i) in b.items" :key="itemIdentity(it)" class="item-card">
           <!-- `#163`：同上（列表视图）。作者同样取 `payload.author`，不是 `it.author` —— 见上面网格处的注释 -->
           <CoverImage class="cover" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="authorOf(it)" :index="i" @click="openDetail(it)" />
           <div class="body">
