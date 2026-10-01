@@ -151,14 +151,39 @@ export const useDictStore = defineStore('dict', () => {
       .catch((e) => console.warn('[dict] 推送服务端失败（本地已保存，数据未丢）：', e));
   }
 
-  /** 启动时与服务端对齐（服务端非空 ⇒ 以服务端为准；两端都空 ⇒ 播种内置字典） */
+  /**
+   * 启动时与服务端对齐。★ `#189` 修补（用户实测丢「汉典」）——三条规则：
+   *
+   * ① **「纯内置」不算用户数据**：本地恰好等于内置全集时视作空（`effectiveLocal=[]`）。
+   *    否则另一端首开（本地只有 3 条内置兜底）会把内置当「本地数据」搬迁上服务端，
+   *    把真有数据的端**覆盖掉**（实测：5173 首开推了 3 条内置 ⇒ 3000 的 4 条被服务端为准覆盖 ⇒ 汉典丢）。
+   * ② **合并而不是二选一**：服务端非空时 = 服务端条目 + **本地独有条目**（按主键 `name`），
+   *    本地独有的立即推上去。只看服务端的话，「A 端新增还没同步、B 端先 hydrate」这类
+   *    时间差会把 A 的新数据静默清掉。
+   * ③ 两端都空 ⇒ 播种内置并推服务端（否则新设备永远拿不到内置字典）。
+   *
+   * 删除语义不变：显式 `removeRule` 才删（合并只加不删 ⇒ 已删条目两端都不在 ⇒ 不会复活）。
+   */
   async function hydrate(): Promise<SyncSource> {
-    const r = await pullEntity(PLAN, rules.value);
-    if (r.items) {
-      rules.value = r.items.length ? r.items : BUILTIN_DICT_RULES.map((x) => ({ ...x }));
+    const local = rules.value;
+    const isBuiltinOnly =
+      local.length === BUILTIN_DICT_RULES.length &&
+      local.every((r) => BUILTIN_DICT_RULES.some((b) => b.name === r.name));
+    const effectiveLocal = isBuiltinOnly ? [] : local;
+    const r = await pullEntity(PLAN, effectiveLocal);
+    if (!r.items) return r.source; // 离线：保持本地不动（pull 已清快照防静默丢推）
+    if (r.items.length) {
+      const remoteNames = new Set(r.items.map((x) => x.name));
+      const localOnly = effectiveLocal.filter((x) => !remoteNames.has(x.name));
+      rules.value = [...r.items, ...localOnly];
       writeLocal(KEY, rules.value);
-      // 播种后也要推一次（否则服务端永远空，换设备拿不到）
-      if (!r.items.length) save();
+      // 本地有独有条目 ⇒ 立即补推（合并语义的「加法」那一半）
+      if (localOnly.length) save();
+    } else {
+      // 两端都空 ⇒ 播种内置（并推服务端，否则换设备拿不到）
+      rules.value = BUILTIN_DICT_RULES.map((x) => ({ ...x }));
+      writeLocal(KEY, rules.value);
+      save();
     }
     return r.source;
   }
