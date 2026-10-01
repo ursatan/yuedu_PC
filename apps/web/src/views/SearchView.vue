@@ -9,6 +9,7 @@ import { useVodStore } from '../stores/vod';
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出口 */
 import { imgSrc } from '../utils/img';
+import { itemAuthor } from '../utils/list-item';
 const route = useRoute();
 const ss = useSearchStore();
 const st = useSourcesStore();
@@ -127,8 +128,11 @@ function readFirst(it: Record<string, unknown>) {
     </div>
     <div v-else class="result-list">
       <div v-for="(it, i) in ss.items" :key="i" class="item-card">
-        <!-- `#163`：封面统一走 CoverImage -->
-        <CoverImage class="cover" :cover="String(it.cover ?? '')" :source-id="String(it.sourceId ?? '')" :title="String(it.title ?? '')" :author="String(it.author ?? '')" :index="i" @click="openDetail(it)" />
+        <!-- `#163`：封面统一走 CoverImage。
+             ⚠️ 作者取 `payload.author`（引擎 list 阶段写入），**不是 `it.author`** ——
+             `UnifiedItem` 契约里没有 author 字段，传 `it.author` 恒为空串且**不报错**
+             ⇒ 表现为「默认封面永远画不出作者」。见 `utils/list-item.ts` 的说明。 -->
+        <CoverImage class="cover" :cover="String(it.cover ?? '')" :source-id="String(it.sourceId ?? '')" :title="String(it.title ?? '')" :author="itemAuthor(it)" :index="i" @click="openDetail(it)" />
         <div class="body">
           <div class="title" @click="openDetail(it)">{{ it.title }}</div>
           <div class="sub" v-if="it.subtitle">{{ it.subtitle }} · <span class="tag">{{ String(it.sourceId ?? '').slice(0, 32) }}</span></div>

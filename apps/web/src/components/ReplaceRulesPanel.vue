@@ -21,10 +21,15 @@
 import { computed, onMounted, ref } from 'vue';
 import type { ReplaceRule } from '@yuedu/core';
 import { useReplaceRulesStore } from '../stores/replaceRules';
+import { toast } from '../toast';
 
 const rules = useReplaceRulesStore();
 const editing = ref<ReplaceRule | null>(null);
 const filterGroup = ref('');
+/** 批量选择的规则 id */
+const selectedIds = ref<Set<number>>(new Set());
+/** 拷贝/粘贴用的剪贴板缓冲（同浏览器会话内也可用） */
+let clipboardBuffer: ReplaceRule[] | null = null;
 
 onMounted(() => rules.ensureLoaded());
 
@@ -33,6 +38,127 @@ const shown = computed(() => {
   const list = rules.sorted;
   return g ? list.filter((r) => (r.group ?? '').trim() === g) : list;
 });
+
+const selectedRules = computed(() => rules.sorted.filter((r) => selectedIds.value.has(r.id)));
+
+function toggleSelected(id: number): void {
+  const s = new Set(selectedIds.value);
+  if (s.has(id)) s.delete(id);
+  else s.add(id);
+  selectedIds.value = s;
+}
+function selectAll(): void {
+  selectedIds.value = new Set(shown.value.map((r) => r.id));
+}
+function selectNone(): void {
+  selectedIds.value = new Set();
+}
+function invertSelection(): void {
+  const s = new Set<number>();
+  for (const r of shown.value) if (!selectedIds.value.has(r.id)) s.add(r.id);
+  selectedIds.value = s;
+}
+
+/* ---------------- 拷贝 / 粘贴规则 ---------------- */
+async function copyRules(): Promise<void> {
+  const list = selectedRules.value.length ? selectedRules.value : rules.sorted;
+  if (!list.length) {
+    toast('没有规则可拷贝', 'warn');
+    return;
+  }
+  const payload = JSON.stringify(list, null, 2);
+  clipboardBuffer = list.map((r) => ({ ...r }));
+  try {
+    await navigator.clipboard.writeText(payload);
+    toast(`已拷贝 ${list.length} 条规则`, 'ok');
+  } catch {
+    toast('已复制到内部缓冲（浏览器未授权剪贴板）', 'info');
+  }
+}
+async function pasteRules(): Promise<void> {
+  let list: ReplaceRule[] | null = clipboardBuffer;
+  if (!list) {
+    try {
+      const text = await navigator.clipboard.readText();
+      const parsed = JSON.parse(text) as ReplaceRule | ReplaceRule[];
+      list = Array.isArray(parsed) ? parsed : [parsed];
+    } catch {
+      toast('剪贴板里没有可识别的规则 JSON', 'warn');
+      return;
+    }
+  }
+  if (!list.length) {
+    toast('没有可粘贴的规则', 'warn');
+    return;
+  }
+  // 粘贴时一律给新 id，避免覆盖已有规则
+  const maxOrder = rules.sorted.reduce((m, r) => Math.max(m, r.order), 0);
+  list.forEach((r, i) => {
+    rules.upsert({
+      ...r,
+      id: Date.now() + i,
+      order: maxOrder + 1 + i,
+    });
+  });
+  toast(`已粘贴 ${list.length} 条规则`, 'ok');
+}
+
+/* ---------------- 批量操作 ---------------- */
+function batchSetEnabled(enabled: boolean): void {
+  for (const r of selectedRules.value) rules.upsert({ ...r, isEnabled: enabled });
+  toast(enabled ? '已启用所选规则' : '已禁用所选规则', 'ok');
+}
+function batchAddGroup(): void {
+  const g = window.prompt('要添加到的分组名', '');
+  if (g === null) return;
+  const name = g.trim();
+  if (!name) return;
+  for (const r of selectedRules.value) rules.upsert({ ...r, group: name });
+  toast(`已把 ${selectedRules.value.length} 条规则移入「${name}」`, 'ok');
+}
+function batchRemoveGroup(): void {
+  for (const r of selectedRules.value) rules.upsert({ ...r, group: null });
+  toast('已移除所选规则的分组', 'ok');
+}
+function batchTop(): void {
+  const list = rules.sorted;
+  const selected = selectedRules.value;
+  let order = 1;
+  for (const r of selected) rules.upsert({ ...r, order: order++ });
+  // 其余规则依次排后面
+  const selectedIdsSet = new Set(selected.map((r) => r.id));
+  for (const r of list) {
+    if (selectedIdsSet.has(r.id)) continue;
+    rules.upsert({ ...r, order: order++ });
+  }
+  toast('已置顶所选规则', 'ok');
+}
+function batchBottom(): void {
+  const list = rules.sorted;
+  const selected = selectedRules.value;
+  const selectedIdsSet = new Set(selected.map((r) => r.id));
+  let order = 1;
+  for (const r of list) {
+    if (selectedIdsSet.has(r.id)) continue;
+    rules.upsert({ ...r, order: order++ });
+  }
+  for (const r of selected) rules.upsert({ ...r, order: order++ });
+  toast('已置底所选规则', 'ok');
+}
+async function exportSelected(): Promise<void> {
+  const list = selectedRules.value;
+  if (!list.length) {
+    toast('没有选中的规则', 'warn');
+    return;
+  }
+  const payload = JSON.stringify(list, null, 2);
+  try {
+    await navigator.clipboard.writeText(payload);
+    toast(`已导出 ${list.length} 条规则到剪贴板`, 'ok');
+  } catch {
+    toast('导出失败（浏览器未授权剪贴板）', 'warn');
+  }
+}
 
 function startNew() {
   editing.value = rules.newRule();
@@ -85,19 +211,45 @@ const str = (e: Event): string => (e.target as HTMLInputElement).value;
           <option value="">全部分组</option>
           <option v-for="g in rules.groupNames" :key="g" :value="g">{{ g }}</option>
         </select>
+        <button class="btn sm" @click="copyRules">拷贝</button>
+        <button class="btn sm" @click="pasteRules">粘贴</button>
         <button class="btn sm ok" data-rr-new @click="startNew">＋ 新建规则</button>
       </div>
+    </div>
+
+    <!-- 批量操作条 -->
+    <div v-if="selectedRules.length" class="rr-batch">
+      <span class="rr-batch-info">已选 {{ selectedRules.length }} 条</span>
+      <button class="btn sm" @click="batchSetEnabled(true)">启用所选</button>
+      <button class="btn sm" @click="batchSetEnabled(false)">禁用所选</button>
+      <button class="btn sm" @click="batchAddGroup">添加分组</button>
+      <button class="btn sm" @click="batchRemoveGroup">移除分组</button>
+      <button class="btn sm" @click="batchTop">置顶所选</button>
+      <button class="btn sm" @click="batchBottom">置底所选</button>
+      <button class="btn sm" @click="exportSelected">导出所选</button>
+    </div>
+    <div v-else class="rr-batch">
+      <button class="btn sm" @click="selectAll">全选</button>
+      <button class="btn sm" @click="invertSelection">反选</button>
+      <button class="btn sm" @click="selectNone" :disabled="!selectedIds.size">清空选择</button>
     </div>
 
     <div v-if="!shown.length" class="rr-empty">
       还没有净化规则。常见用法：把正文里的「本章未完，请点击下一页」这类**广告/水印**替换成空。
     </div>
 
-    <div v-for="r in shown" :key="r.id" class="rr-row" :data-rr-row="r.id" :data-rr-on="r.isEnabled ? '1' : '0'">
+    <div
+      v-for="r in shown" :key="r.id" class="rr-row"
+      :class="{ sel: selectedIds.has(r.id) }"
+      :data-rr-row="r.id" :data-rr-on="r.isEnabled ? '1' : '0'"
+      title="双击进入编辑"
+      @dblclick="startEdit(r)"
+    >
       <div class="rr-main">
-        <label class="rr-sw" :title="r.isEnabled ? '停用' : '启用'">
-          <input type="checkbox" :checked="r.isEnabled" data-rr-toggle @change="rules.toggle(r.id)" />
-        </label>
+        <input
+          type="checkbox" class="rr-check" :checked="selectedIds.has(r.id)"
+          @change="toggleSelected(r.id)"
+        />
         <div class="rr-text">
           <b :data-rr-name="r.id">{{ r.name || '(未命名)' }}</b>
           <span v-if="r.group" class="rr-group">{{ r.group }}</span>
@@ -114,6 +266,10 @@ const str = (e: Event): string => (e.target as HTMLInputElement).value;
         </div>
       </div>
       <div class="rr-btns">
+        <label class="rr-sw" :title="r.isEnabled ? '停用' : '启用'">
+          <input type="checkbox" :checked="r.isEnabled" data-rr-toggle @change="rules.toggle(r.id)" />
+          <span class="rr-sw-track"><i class="rr-sw-knob"></i></span>
+        </label>
         <button class="btn sm" title="上移" data-rr-up @click="move(r, -1)">↑</button>
         <button class="btn sm" title="下移" data-rr-down @click="move(r, 1)">↓</button>
         <button class="btn sm" data-rr-edit @click="startEdit(r)">编辑</button>
@@ -190,4 +346,28 @@ const str = (e: Event): string => (e.target as HTMLInputElement).value;
 .rr-checks { flex-direction: row !important; gap: 14px !important; flex-wrap: wrap; align-items: center; }
 .rr-checks span { display: flex; gap: 4px; align-items: center; }
 .rr-edit-btns { display: flex; gap: 6px; margin-top: 10px; }
+
+/* ── 批量操作条 / 选择 ───────────────────────────────────────── */
+.rr-batch {
+  display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
+  padding: 6px 8px; border: 1px dashed var(--bd, #334155); border-radius: 8px;
+  background: var(--bg-2, #1e293b);
+}
+.rr-batch-info { font-size: 12px; color: var(--fg-3, #94a3b8); }
+.rr-row.sel { border-color: var(--brand, #6366f1); box-shadow: 0 0 0 1px var(--brand, #6366f1) inset; }
+.rr-check { accent-color: var(--brand, #6366f1); }
+
+/* ── 启用/禁用滑块（放在「编辑」前）──────────────────────────── */
+.rr-sw { display: inline-flex; align-items: center; cursor: pointer; }
+.rr-sw input { position: absolute; opacity: 0; pointer-events: none; }
+.rr-sw-track {
+  width: 34px; height: 18px; border-radius: 999px; background: var(--bg-3, #334155);
+  position: relative; transition: background 0.15s;
+}
+.rr-sw-knob {
+  position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+  background: #fff; transition: transform 0.15s;
+}
+.rr-sw input:checked + .rr-sw-track { background: var(--ok, #22c55e); }
+.rr-sw input:checked + .rr-sw-track .rr-sw-knob { transform: translateX(16px); }
 </style>

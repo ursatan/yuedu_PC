@@ -1012,6 +1012,13 @@ export interface GlobalReaderPrefs {
   audioSkipOpenCredits: number;
   /** 音频片尾（全局，`AppConfig.audioSkipCloseCredits`，`AppConfig.kt:724`）。默认 0 */
   audioSkipCloseCredits: number;
+  /** 翻页动画（`ReadBookConfig.Config.pageAnim`，`PageAnim.kt:9-17`）。
+   *  取值：0 覆盖 / 1 滑动 / 2 仿真 / **3 滚动** / 4 无动画。
+   *  ⚠️ 本仓 Web 阅读是**滚动式卡片** ⇒ 默认 **3**；其它档位按「章节切换动画」近似实现。 */
+  pageAnim: number;
+  /** 共用布局（Legado `shareLayout`）。在本仓的表达：**开 = 编辑全局默认**（所有书共用），
+   *  关 = 编辑当前书的覆盖。默认 false。 */
+  shareLayout: boolean;
 
   /* ---------------- 排版（`ReadBookConfig.Config`，即 Legado 的「阅读样式」）----------------
    * 字段名 / 默认值 **逐条照抄** `ReadBookConfig.kt:868-917` 的 `Config` 主构造器
@@ -1190,6 +1197,9 @@ export function emptyGlobalReaderPrefs(): GlobalReaderPrefs {
     autoReadSpeed: 10,
     audioSkipOpenCredits: 0,
     audioSkipCloseCredits: 0,
+    // ── 阅读行为
+    pageAnim: 3, // Web 默认就是滚动（上游 `PageAnim.scrollPageAnim`）
+    shareLayout: false,
     // ── 排版：逐条抄 `ReadBookConfig.kt` 的 `Config` 主构造器默认值
     textSize: 20, // :891
     titleSize: 0, // :897（0 = 跟随正文）
@@ -1328,6 +1338,8 @@ export const READ_STYLE_KEYS = [
   'paragraphIndent',
   'textFont',
   'titleFont',
+  // ── 翻页动画（`PageAnim.kt:9-17`）
+  'pageAnim',
   // ── 背景（`#164`）
   'bgStr',
   'bgStrNight',

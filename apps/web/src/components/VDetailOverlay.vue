@@ -203,7 +203,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <div class="vd-hero">
             <div class="vd-poster" :class="{ ph: !detail?.cover }">
               <!-- `#163`：CoverImage 自带「无封面 / 强制默认 / 加载失败」三种回落，
-                   原来那个 v-else 占位块（片名前两字）由生成的默认封面替代 -->
+                   原来那个 v-else 占位块（片名前两字）由生成的默认封面替代。
+                   ⚠️ **刻意不传 `author`**：这里 `detail` 是 `VodDetail`（不是 `UnifiedItem`），
+                   导演/主演在 `detail.meta` 里，且紧挨着的 `metaLine()` 已经把它们列出来了 ——
+                   再画一遍就是同一段字出现两次。别顺手加。 -->
               <CoverImage class="poster-img" :cover="detail?.cover" :source-id="session.sourceId" :title="detail?.title ?? session.title" />
             </div>
             <div class="vd-info">

@@ -11,15 +11,11 @@ import { useVodStore } from '../stores/vod';
 
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出口 */
-import { coverGenShowsText } from '../styles/ui-theme';
 import { imgSrc } from '../utils/img';
 const router = useRouter();
 const st = useSourcesStore();
 const reader = useReaderStore();
 
-/** `#163`：生成封面要自己画书名时，卡片的信息层就得让位（同书架的做法） */
-const genText = (cover: unknown) =>
-  coverGenShowsText(cover as string | null | undefined, reader.prefs.cover, reader.uiIsNight);
 const vod = useVodStore();
 
 onMounted(() => void st.loadMeta());
@@ -98,14 +94,15 @@ function whenLabel(ts?: number): string {
     <div v-if="recentWatch.length" class="grid cols6">
       <div v-for="(e, i) in recentWatch" :key="e.title" class="poster-wrap">
         <div class="poster" :class="posterClass(i)" @click="openWatch(e)">
-          <!-- `#163`：plain（卡片自带标题/进度层，同书架的做法） -->
-          <CoverImage class="poster-img" plain :cover="e.cover" :source-id="e.sourceId" :index="i" />
-          <div class="ph">
-            <div class="t">{{ e.title }}</div>
-            <div class="s">{{ e.lastEpisode?.title ?? '' }}<span class="when">{{ whenLabel(e.updatedAt) }}</span></div>
-          </div>
+          <!-- `#163`：`.ph` 文字层与 `plain` 已撤（用户 2026-10-01 纠错）。
+               ⚠️ 这里原本**没有**下方信息区，`.ph` 一撤，有真封面时片名就彻底没了
+               ⇒ 补一个下方信息区（与书架/影院同口径），而不是把字画回封面上。 -->
+          <CoverImage class="poster-img" :cover="e.cover" :source-id="e.sourceId" :title="e.title" :index="i" />
           <div class="play-overlay"><span class="p-ic">▶</span><span class="p-txt">继续</span></div>
         </div>
+        <div class="p-nm" :title="e.title">{{ e.title }}</div>
+        <div class="p-au">{{ e.lastEpisode?.title || '尚未播放' }}</div>
+        <div v-if="e.updatedAt" class="p-au dim">{{ whenLabel(e.updatedAt) }}</div>
       </div>
     </div>
     <div v-else class="card empty-sec" style="margin-bottom: 24px">
@@ -125,12 +122,11 @@ function whenLabel(ts?: number): string {
     <div v-if="recentRead.length" class="grid cols6">
       <div v-for="(b, i) in recentRead" :key="b.title">
         <div class="poster" :class="posterClass(i)" @click="openBook(b)">
-          <CoverImage class="poster-img" plain :cover="b.cover" :source-id="b.sourceId" :index="i" />
-          <div class="ph">
-            <div class="t">{{ b.title }}</div>
-            <div class="s">{{ b.lastChapter?.title ?? b.author ?? '' }}<span class="when">{{ whenLabel(b.updatedAt) }}</span></div>
-          </div>
+          <CoverImage class="poster-img" :cover="b.cover" :source-id="b.sourceId" :title="b.title" :author="b.author" :index="i" />
         </div>
+        <div class="p-nm" :title="b.title">{{ b.title }}</div>
+        <div class="p-au">{{ b.author || '未知作者' }}</div>
+        <div class="p-au">{{ b.lastChapter ? `读到：${b.lastChapter.title}` : '未开始阅读' }}</div>
       </div>
     </div>
     <div v-else class="card empty-sec">
@@ -181,10 +177,12 @@ function whenLabel(ts?: number): string {
 .poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); transition: transform 0.2s; background: var(--bg-3); }
 .poster:hover { transform: translateY(-4px); }
 .poster-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.poster .ph { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; padding: 10px; }
-.poster .ph .t { font-size: 13px; font-weight: 800; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.6); line-height: 1.25; }
-.poster .ph .s { font-size: 10.5px; opacity: 0.75; margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.poster .ph .when { display: block; font-size: 10px; opacity: 0.8; margin-top: 2px; }
+/* 下方信息行（`#163`：`.ph` 覆盖层已撤，信息不再画在封面上，改为封面下方常驻三行。
+   口径与书架 `.book-card .nm/.au`、影院 `.vl-card .nm/.au/.lc` 一致：
+   第一行标题（超长省略）、第二行副信息、第三行更弱的补充。 */
+.p-nm { font-size: 12.5px; font-weight: 600; margin-top: 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-au { font-size: 11px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-au.dim { color: var(--faint); font-size: 10.5px; }
 .play-overlay {
   position: absolute; inset: 0; display: flex; flex-direction: column; gap: 4px;
   align-items: center; justify-content: center;

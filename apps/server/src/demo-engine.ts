@@ -33,7 +33,13 @@ export class DemoEngine implements RuleEngine<unknown, unknown> {
           summary: `这是「${kw}」的演示简介：主角在末世觉醒异能，一步步成长为顶尖强者。本书用于验证 UnifiedItem 的完整字段渲染（封面 / 简介 / 标签）。`,
           tags: ['demo', '玄幻', '末世'],
           layout: 'grid-card',
-          payload: { url: base + '/1' },
+          // ⚠️ 作者/最新章节必须放进 **payload**（与真实引擎同形），别塞进 `subtitle`：
+          // 真实引擎在 list 阶段按 Legado `BookList.kt` 逐条求值 `author`/`lastChapter`
+          // 并随 payload 带走（`UnifiedItem` 顶层压根没有 author 字段，
+          // 见 `packages/core/src/contract/types.ts:92-110`；读取器见 `apps/web/src/utils/list-item.ts`）。
+          // 这个 fixture 早先把作者只放在 subtitle 里 ⇒ 前端 `itemAuthor()` 读到空
+          // ⇒ **默认封面画不出作者**、② 行也会退化成 subtitle 兜底 —— fixture 与真实源不一致的活样本。
+          payload: { url: base + '/1', author: '演示作者', lastChapter: '第 30 章 演示章节' },
         },
         {
           id: `demo-video-1`,

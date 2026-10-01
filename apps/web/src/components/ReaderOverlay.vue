@@ -24,10 +24,20 @@ import { READER_THEME_MODES } from '../styles/reader-theme';
 import {
   bodyPosToPara, buildChapterText, domRangeToBodyEx, localRangesForPara, reanchor, segmentText, trimRange,
 } from '../utils/chapter-text';
+// `#144` 净化规则：选区菜单「替换」直接新建一条规则（对齐 Legado 的菜单 Replace 项）
+import { useReplaceRulesStore } from '../stores/replaceRules';
+import type { ReplaceRule } from '@yuedu/core/contract';
+// 划线高亮样式（上游 `HighlightStyle.kt` 的 Web 子集）
+import {
+  HIGHLIGHT_STYLE_EMPTY, HIGHLIGHT_UNDERLINE_OPTIONS,
+  highlightClass, highlightStyleVars, parseHighlightStyle, serializeHighlightStyle,
+  type HighlightStyleView,
+} from '../utils/highlight-style';
 
 const r = useReaderStore();
 const audio = useAudioStore();
 const player = usePlayerStore();
+const rr = useReplaceRulesStore();
 import { computed, nextTick, ref, watch } from 'vue';
 
 // 图片/封面统一走服务端代理（防盗链 + 解密 + 动图透传）——见 utils/img.ts
@@ -47,6 +57,15 @@ const showImages = computed(() => comicStyle.value !== 'TEXT');
 // 按下标时换章/换书后旧下标仍命中上一章（甚至另一本漫画）的代理 URL →
 // 「新章节显示旧图片、新图只能追加在后面」的串位 bug。
 const imgOverride = ref<Record<string, string>>({});
+// 翻页动画（`PageAnim.kt:9-17`）：0 覆盖 / 1 滑动 / 2 仿真 / 3 滚动 / 4 无动画
+const pageAnimClass = computed(() => {
+  const v = Number(r.readStyle?.pageAnim ?? 3);
+  if (v === 0) return 'rd-anim-cover';
+  if (v === 1) return 'rd-anim-slide';
+  if (v === 2) return 'rd-anim-sim';
+  if (v === 4) return 'rd-anim-none';
+  return '';
+});
 // 正文图：**主路走服务端代理**（防盗链 Referer + 源图片解密 + 动图原样透传），
 // 代理仍失败才回退直连（例如服务端不可用时至少还能试一下裸连），最后隐藏。
 const srcOf = (p: string) => imgOverride.value[p] ?? imgSrc(p, { sourceId: r.sourceId });
@@ -493,11 +512,20 @@ const selRange = ref<[number, number] | null>(null);
 /** 「笔记」的内联输入（不用 `window.prompt`：它会阻塞整个页面，且样式与阅读界面完全脱节） */
 const noteOpen = ref(false);
 const noteText = ref('');
+/** 选区菜单「替换」：直接新建一条净化规则（对齐 Legado 的菜单 Replace 项） */
+const replaceOpen = ref(false);
+const replaceDraft = ref<ReplaceRule | null>(null);
+/** 划线样式菜单（点已有划线时弹出，而不是直接删除） */
+const hlMenuOpen = ref(false);
+const hlMenuXY = ref({ x: 0, y: 0 });
+const hlMenuTime = ref(0);
+const hlStyleDraft = ref<HighlightStyleView>({ ...HIGHLIGHT_STYLE_EMPTY });
 /** 菜单锚点：`x` = 选区水平中心（已做左右防越界），`y` = 贴的那条边，`below` = 上方放不下改放下方 */
 const selXY = ref({ x: 0, y: 0, below: false });
 function hideSelMenu(): void {
   selMenuOpen.value = false;
   noteOpen.value = false;
+  hlMenuOpen.value = false;
 }
 /** 菜单大致高度与半宽：只用来判「上方放得下吗 / 左右越界吗」，比量 DOM 稳（首帧量不到会抖） */
 const SELMENU_H = 34;
@@ -711,35 +739,28 @@ const hlSegments = computed(() =>
     const flashLocal = flashRange.value
       ? localRangesForPara(hlLayout.value, [flashRange.value], para)[0]
       : undefined;
-    const items = segmentText(text, [...local, ...(flashLocal ? [flashLocal] : [])]).map((s) => ({
-      ...s,
+    const items = segmentText(text, [...local, ...(flashLocal ? [flashLocal] : [])]).map((s) => {
       // 该片段是否落在「本次跳转的命中处」里（用局部区间做一次重叠判定）
-      flash: !!s.hl && !!flashLocal && s.at < flashLocal[1] && s.at + s.text.length > flashLocal[0],
-    }));
+      const flash = !!s.hl && !!flashLocal && s.at < flashLocal[1] && s.at + s.text.length > flashLocal[0];
+      if (!s.hl) return { ...s, h: null, st: null, flash };
+      // 反查是哪条高亮（可能多条重叠，取最新的那条作为样式来源）
+      const global = (hlLayout.value.starts[para] ?? 0) + s.at;
+      const hits = r.currentChapterHighlights.filter((_, i) => {
+        const [a, b] = hlRanges.value[i] ?? [0, 0];
+        return global >= a && global < b;
+      });
+      const h = hits.length ? hits.reduce((x, y) => (y.time > x.time ? y : x)) : null;
+      return { ...s, h, st: h ? parseHighlightStyle(h.style) : null, flash };
+    });
     const plain = items.length === 1 && !items[0].hl ? items[0].text : null;
     return { para, plain, items };
   }),
 );
 
-/** 点在某条高亮上：删掉它（多条重叠时删**最新**的一条，并在提示里说明） */
-function onHighlightClick(para: number, localAt: number): void {
-  const layout = hlLayout.value;
-  const global = (layout.starts[para] ?? 0) + localAt;
-  const hits = r.currentChapterHighlights.filter((_, i) => {
-    const [a, b] = hlRanges.value[i] ?? [0, 0];
-    return global >= a && global < b;
-  });
-  if (hits.length === 0) return;
-  const target = hits.reduce((x, y) => (y.time > x.time ? y : x));
-  r.removeHighlight(target.time);
-  toast(
-    hits.length > 1
-      ? `已删除其中一条划线（此处共 ${hits.length} 条，删的是最新的那条）`
-      : target.note
-        ? '已删除这条划线及其笔记'
-        : '已删除划线',
-    'ok',
-  );
+/** 点在某条高亮上：弹样式菜单（不再直接删除 —— 用户 2026-09-30 Add） */
+function onHighlightClick(h: { time: number } | null | undefined, ev?: MouseEvent): void {
+  if (!h) return;
+  openHighlightMenu(h.time, ev);
 }
 
 /** 从当前选区新建划线（`note` 为空 = 纯划线） */
@@ -772,6 +793,67 @@ function openNoteInput(): void {
   void nextTick(() => {
     bodyEl.value?.querySelector<HTMLInputElement>('.rd-notein-input')?.focus();
   });
+}
+
+/** 选区菜单「替换」：新建一条净化规则，pattern 预填选中文本、scope 预填书名（对齐 Legado） */
+function openReplaceFromSelection(): void {
+  const text = selText.value.trim();
+  if (!text) return;
+  rr.ensureLoaded();
+  const rule = rr.newRule();
+  replaceDraft.value = {
+    ...rule,
+    pattern: text,
+    scope: r.detail?.title ?? '',
+    scopeContent: true,
+    scopeTitle: false,
+    isEnabled: true,
+  };
+  replaceOpen.value = true;
+  hideSelMenu();
+  void nextTick(() => {
+    document.querySelector<HTMLInputElement>('[data-rr-quick-replacement]')?.focus();
+  });
+}
+function saveQuickReplace(): void {
+  const d = replaceDraft.value;
+  if (!d) return;
+  if (!d.pattern.trim()) {
+    toast('「查找内容」不能为空', 'warn');
+    return;
+  }
+  rr.upsert(d);
+  replaceDraft.value = null;
+  replaceOpen.value = false;
+  toast('已新增净化规则（重开本章生效）', 'ok');
+}
+function cancelQuickReplace(): void {
+  replaceDraft.value = null;
+  replaceOpen.value = false;
+}
+
+/** 点已有划线：弹样式菜单（而不是直接删除 —— 用户 2026-09-30 Add） */
+function openHighlightMenu(time: number, ev?: MouseEvent): void {
+  const h = r.currentHighlights.find((x) => x.time === time);
+  if (!h) return;
+  hlMenuTime.value = time;
+  hlStyleDraft.value = parseHighlightStyle(h.style);
+  const x = ev?.clientX ?? 0;
+  const y = ev?.clientY ?? 0;
+  hlMenuXY.value = {
+    x: Math.max(12, Math.min(window.innerWidth - 292, x - 140)),
+    y: Math.max(12, Math.min(window.innerHeight - 220, y + 18)),
+  };
+  hlMenuOpen.value = true;
+}
+function applyHlStyle(patch: Partial<HighlightStyleView>): void {
+  hlStyleDraft.value = { ...hlStyleDraft.value, ...patch };
+  r.setHighlightStyle(hlMenuTime.value, serializeHighlightStyle(hlStyleDraft.value));
+}
+function removeCurrentHighlight(): void {
+  r.removeHighlight(hlMenuTime.value);
+  hlMenuOpen.value = false;
+  toast('已删除划线', 'ok');
 }
 
 /* ---------------- `#146` 书内全文搜索：界面侧 ---------------- */
@@ -1141,10 +1223,10 @@ onBeforeUnmount(() => {
             <p v-if="!r.chapter.paragraphs?.length" class="err-text">本话图片加载为空</p>
           </div>
           <!-- 正文（`#145`）：颜色与排版全部来自 prefs ⇒ 只绑 vars，不在 CSS 里写死主题色 -->
-          <div v-else class="rd-content" :class="'rd-theme-' + r.readerColorSetName" :style="r.readerStyleVars">
+          <div v-else class="rd-content" :class="['rd-theme-' + r.readerColorSetName, pageAnimClass]" :key="'ch-' + r.chapterIdx" :style="r.readerStyleVars">
             <!-- `#146`：正文按「普通/高亮」交替分段渲染（`data-p` 是选区 → 偏移的寻址依据）；
                  该段没有高亮时走 `plain`，输出纯文本、不多包 span -->
-            <p v-for="seg in hlSegments" :key="seg.para" :data-p="seg.para"><template v-if="seg.plain !== null">{{ seg.plain }}</template><template v-else><template v-for="(s, j) in seg.items" :key="j"><span v-if="!s.hl">{{ s.text }}</span><span v-else class="rd-hl" :class="{ 'rd-hl-flash': s.flash }" @click.stop="onHighlightClick(seg.para, s.at)">{{ s.text }}</span></template></template></p>
+            <p v-for="seg in hlSegments" :key="seg.para" :data-p="seg.para"><template v-if="seg.plain !== null">{{ seg.plain }}</template><template v-else><template v-for="(s, j) in seg.items" :key="j"><span v-if="!s.hl">{{ s.text }}</span><span v-else class="rd-hl" :class="[...highlightClass(s.st), { 'rd-hl-flash': s.flash }]" :style="highlightStyleVars(s.st)" @click.stop="onHighlightClick(s.h, $event)">{{ s.text }}</span></template></template></p>
             <!-- 副内容（ContentRule.subContent）：歌词 / 弹幕 / 附加段落 -->
             <details v-if="r.chapter.subContent" class="rd-sub">
               <summary>附加内容</summary>
@@ -1432,6 +1514,7 @@ onBeforeUnmount(() => {
       <!-- `#146`：选区不是可划线正文（标题/图片/跨容器）时禁用，而不是点了没反应 -->
       <button :disabled="!selRange" :title="selRange ? '' : '标题或图片上不支持划线'" @click="addHighlightFromSelection()">划线</button>
       <button :disabled="!selRange" :title="selRange ? '' : '标题或图片上不支持划线'" @click="openNoteInput()">笔记</button>
+      <button @click="openReplaceFromSelection()">替换</button>
       <button @click="searchSelectionInBook()">搜全书</button>
       <button @click="lookupSelection()">字典</button>
       <button @click="lookupLocalDict()">本地字典</button>
@@ -1444,6 +1527,83 @@ onBeforeUnmount(() => {
         <button class="primary" @click="saveNote()">保存</button>
         <button @click="noteOpen = false">取消</button>
       </span>
+    </div>
+
+    <!-- 选区菜单「替换」：直接新建一条净化规则 -->
+    <div v-if="replaceOpen" class="rd-dlg-mask" @click.self="cancelQuickReplace()">
+      <div class="rd-dlg rd-dlg-replace">
+        <div class="rd-dlg-head">
+          <strong>新增净化规则</strong>
+          <span style="flex: 1"></span>
+          <button class="btn mini" @click="cancelQuickReplace()">关闭</button>
+        </div>
+        <div v-if="replaceDraft" class="rr-quick">
+          <label>
+            查找内容
+            <input v-model="replaceDraft.pattern" data-rr-quick-pattern />
+          </label>
+          <label>
+            替换为（留空 = 删除）
+            <input v-model="replaceDraft.replacement" data-rr-quick-replacement />
+          </label>
+          <label>
+            作用范围（书名或来源名，留空 = 所有书）
+            <input v-model="replaceDraft.scope" />
+          </label>
+          <label class="rr-quick-checks">
+            <span><input type="checkbox" v-model="replaceDraft.isRegex" /> 正则</span>
+            <span><input type="checkbox" v-model="replaceDraft.scopeContent" /> 作用于正文</span>
+            <span><input type="checkbox" v-model="replaceDraft.scopeTitle" /> 作用于标题</span>
+          </label>
+          <div class="rr-quick-btns">
+            <button class="btn mini" @click="cancelQuickReplace()">取消</button>
+            <button class="btn mini primary" @click="saveQuickReplace()">保存</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 划线样式菜单（点已有划线时弹出） -->
+    <div
+      v-if="hlMenuOpen" class="rd-hl-menu"
+      :style="{ left: hlMenuXY.x + 'px', top: hlMenuXY.y + 'px' }"
+      @mousedown.stop
+    >
+      <div class="rd-hl-menu-row">
+        <span class="rd-hl-menu-label">底色</span>
+        <span class="rd-hl-menu-swatches">
+          <button
+            v-for="c in ['rgba(0,0,0,0)', 'rgba(255,193,7,.28)', 'rgba(129,199,132,.32)', 'rgba(79,195,247,.32)', 'rgba(240,98,146,.32)', 'rgba(149,117,205,.32)']"
+            :key="c" class="rd-hl-swatch"
+            :class="{ on: hlStyleDraft.fill === c }"
+            :style="{ background: c }"
+            @click="applyHlStyle({ fill: c })"
+          ></button>
+        </span>
+      </div>
+      <div class="rd-hl-menu-row">
+        <span class="rd-hl-menu-label">下划线</span>
+        <span class="rd-hl-menu-btns">
+          <button
+            v-for="o in HIGHLIGHT_UNDERLINE_OPTIONS" :key="String(o.value)"
+            class="rd-hl-btn" :class="{ on: hlStyleDraft.underline === o.value }"
+            @click="applyHlStyle({ underline: o.value })"
+          >{{ o.label }}</button>
+        </span>
+      </div>
+      <div class="rd-hl-menu-row">
+        <span class="rd-hl-menu-label">文字</span>
+        <span class="rd-hl-menu-btns">
+          <button class="rd-hl-btn" :class="{ on: !!hlStyleDraft.bold }" @click="applyHlStyle({ bold: !hlStyleDraft.bold })">粗</button>
+          <button class="rd-hl-btn" :class="{ on: !!hlStyleDraft.italic }" @click="applyHlStyle({ italic: !hlStyleDraft.italic })">斜</button>
+          <button class="rd-hl-btn" :class="{ on: !!hlStyleDraft.strike }" @click="applyHlStyle({ strike: !hlStyleDraft.strike })">删除线</button>
+        </span>
+      </div>
+      <div class="rd-hl-menu-actions">
+        <button class="btn mini danger" @click="removeCurrentHighlight()">删除划线</button>
+        <span style="flex: 1"></span>
+        <button class="btn mini" @click="hlMenuOpen = false">关闭</button>
+      </div>
     </div>
 
     <!-- 4-5 字典查词结果：**多 tab，点一个查一个**（打开时一条请求都不发） -->
@@ -1583,8 +1743,32 @@ onBeforeUnmount(() => {
      `.rd-content p { margin: 0 0 14px; text-indent: 2em }` 写在样式表**后面**，
      把下面这条整个压掉了 ⇒ 用户改的「段距 / 缩进」**完全不生效**（且不报错）。
      删掉那条；**新增正文段样式时只改这一处**。 */
-  /* 站内搜索/高亮的命中词不能被下划线覆盖成看不清 —— 见 `.rd-hl` 的注释 */
+/* 站内搜索/高亮的命中词不能被下划线覆盖成看不清 —— 见 `.rd-hl` 的注释 */
 }
+/* ── 翻页动画（`PageAnim.kt:9-17`）────────────────────────────────
+ * Web 是滚动式阅读，这里用「章节内容进场动画」近似上游的分页动画：
+ *   0 覆盖  = 新章从右侧盖进来（translateX + opacity）
+ *   1 滑动  = 新章从右侧滑入（更平移）
+ *   2 仿真  = 简化的 3D 翻页
+ *   3 滚动  = 无进场动画（默认）
+ *   4 无动画 = 明确不动画
+ */
+.rd-anim-cover { animation: rd-anim-cover 0.28s ease both; }
+@keyframes rd-anim-cover {
+  from { transform: translateX(32px); opacity: 0.25; }
+  to   { transform: none; opacity: 1; }
+}
+.rd-anim-slide { animation: rd-anim-slide 0.3s ease both; }
+@keyframes rd-anim-slide {
+  from { transform: translateX(64px); opacity: 0; }
+  to   { transform: none; opacity: 1; }
+}
+.rd-anim-sim { animation: rd-anim-sim 0.36s ease both; transform-origin: left center; }
+@keyframes rd-anim-sim {
+  from { transform: perspective(1200px) rotateY(12deg) translateX(28px); opacity: 0.2; }
+  to   { transform: none; opacity: 1; }
+}
+.rd-anim-none { animation: none; }
 /* 章节标题：`titleSize = 0`（上游哨兵）时 `--rd-title-fs` 是 `inherit` ⇒ 跟随正文大小 */
 .rd-chapter { font-family: var(--rd-title-font, inherit); font-size: var(--rd-title-fs, inherit); }
 /**
@@ -1895,6 +2079,39 @@ onBeforeUnmount(() => {
   color: var(--text-0); background: var(--bg-1); border: 1px solid var(--border-strong);
 }
 .rd-selmenu button.primary { background: var(--brand-soft); color: #fff; }
+
+/* ── 划线样式菜单（点已有划线时弹出）──────────────────────────── */
+.rd-hl-menu {
+  position: fixed; z-index: 1035; width: min(280px, 86%);
+  background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: 10px;
+  box-shadow: var(--shadow); padding: 10px; user-select: none;
+}
+.rd-hl-menu-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.rd-hl-menu-label { width: 46px; font-size: 11.5px; color: var(--muted); }
+.rd-hl-menu-swatches { display: flex; gap: 4px; flex-wrap: wrap; }
+.rd-hl-swatch {
+  width: 20px; height: 20px; border-radius: 4px; border: 1px solid var(--border-strong); cursor: pointer;
+}
+.rd-hl-swatch.on { outline: 2px solid var(--brand); outline-offset: 1px; }
+.rd-hl-menu-btns { display: flex; gap: 4px; flex-wrap: wrap; }
+.rd-hl-btn {
+  border: 1px solid var(--border); background: var(--bg-2); color: var(--text-0);
+  border-radius: 6px; padding: 3px 8px; font-size: 11.5px; cursor: pointer;
+}
+.rd-hl-btn.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); font-weight: 700; }
+.rd-hl-menu-actions { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+
+/* ── 选区菜单「替换」的快速新建对话框 ─────────────────────────── */
+.rd-dlg-replace { width: min(520px, 92vw); }
+.rr-quick { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px 16px; }
+.rr-quick label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-0); }
+.rr-quick input {
+  background: var(--bg-2); color: var(--text-0); border: 1px solid var(--border-strong);
+  border-radius: 6px; padding: 5px 8px; font-size: 12.5px;
+}
+.rr-quick-checks { flex-direction: row !important; gap: 12px !important; flex-wrap: wrap; }
+.rr-quick-checks span { display: flex; gap: 4px; align-items: center; }
+.rr-quick-btns { display: flex; gap: 8px; justify-content: flex-end; }
 
 /* ============ 4-5 字典结果（用户要求：尺寸取原一半 + 多 tab「点一个查一个」） ============ */
 .rd-dict-mask { position: absolute; inset: 0; z-index: 7; background: rgba(0, 0, 0, 0.42); display: flex; align-items: center; justify-content: center; }

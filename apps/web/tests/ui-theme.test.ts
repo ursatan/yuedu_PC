@@ -18,6 +18,8 @@ import { emptyGlobalReaderPrefs, emptyUiCoverConfig, type UiThemeConfig } from '
 import {
   contrastOn,
   coverParamsFor,
+  coverTextColors,
+  coverTitleDivisor,
   effectiveUiTheme,
   isLightColor,
   normalizeCoverText,
@@ -194,4 +196,51 @@ test('useDefaultCover：强制开关优先；真实封面为空也走默认封�
   assert.equal(useDefaultCover('', off), true, '没封面 → 用默认');
   assert.equal(useDefaultCover('   ', off), true, '纯空白封面地址 → 用默认');
   assert.equal(useDefaultCover('https://a.png', { ...off, useDefaultCover: true }), true, '强制开关优先级最高');
+});
+
+/* ---------------- 生成封面的文字配色（本轮修掉的「浅底白字看不见」） ---------------- */
+
+test('coverTextColors：深浅双圈描边 —— 底图明暗未知时任意一侧都兜得住', () => {
+  // ★ 本轮的真缺陷：旧实现写死 `color: rgba(255,255,255,.94)` 白字 + 黑投影，
+  //   而内置默认封面 assets/default-cover.jpg 是**浅色宣纸底** ⇒ 白字完全看不见。
+  // 修法不是「换成另一个写死的颜色」，而是深浅各一圈（底图明暗判断不出来）。
+  for (const t of D.uiThemes) {
+    const c = coverTextColors(t.accentColor, t.backgroundColor);
+    // ⚠️ `relLuminance` 只看 RGB、不管 alpha ⇒ 这里判「圈的色极性」，
+    //   alpha 必须**单独**断言（否则「透明度 0 = 隐形描边」这种假通过会被放过）
+    assert.ok(relLuminance(parseHex(c.strokeDark)) < 0.1, `主题「${t.themeName}」深圈必须够深（实得 ${c.strokeDark}）`);
+    assert.ok(relLuminance(parseHex(c.strokeLight)) > 0.7, `主题「${t.themeName}」浅圈必须够亮（实得 ${c.strokeLight}）`);
+    assert.ok(c.alpha > 0.5, `描边要有实际可见度（alpha=${c.alpha}，0 = 隐形）`);
+    // ★ 防空转：色极性写死就等于「没接线」——断言两圈确实是一黑一白，不是同一个值
+    assert.notEqual(c.strokeDark, c.strokeLight, '深浅两圈必须是不同色');
+  }
+  // 外圈必须比内圈宽（CSS text-shadow 靠偏移量分层，宽度相同就只剩一圈）
+  const w = coverTextColors(DARK.accentColor, DARK.backgroundColor);
+  const px = (em: string): number => parseFloat(em) * 100;
+  assert.ok(px(w.strokeWidthOuter) > px(w.strokeWidth), `外圈(${w.strokeWidthOuter}) 要宽于内圈(${w.strokeWidth})`);
+  // ★ 防空转：字面不能被「一律退回黑白」吞掉 —— 强调色本身够艳时要保留用户选的颜色
+  assert.equal(w.fill, toRrGgBb(DARK.accentColor), '强调色与主题底色拉得开 ⇒ 原样保留');
+  // 同色系（accent 与底色几乎一样）⇒ 字面必须退回黑/白，否则「描边是描边、字还是糊的」
+  const same = coverTextColors('#20242C', '#0B0D12');
+  assert.equal(same.fill, '#FFFFFF', '字面与主题底色太接近 ⇒ 退回纯白');
+  const sameLight = coverTextColors('#F0F0F2', '#F5F5F5');
+  assert.equal(sameLight.fill, '#0B0D12', '亮底同色系 ⇒ 退回纯黑');
+});
+
+test('coverTitleDivisor：长书名降一档 —— 阈值按本仓 3:4 竖版封面解（上游 4:3 解出的是 9）', () => {
+  assert.equal(coverTitleDivisor(1), 7);
+  assert.equal(coverTitleDivisor(9), 7, '9 字仍是 /7');
+  assert.equal(coverTitleDivisor(10), 9, '10 字起降档（本仓 高/宽=1.5 的解）');
+  assert.equal(coverTitleDivisor(40), 9, '再长也不更小（上游只有 7/9 两档）');
+  // ★ 代数自证：上游条件 (n-2)*h > H*0.7，高/宽=1.5、h=W/7 ⇒ n > 2 + 1.5*0.7*7 = 9.35 ⇒ n≥10
+  const W = 100, ratio = 1.5, largeTextHeight = W / 7;
+  const small = [...Array(30).keys()].map((i) => i + 1).filter(
+    (n) => (n - 2) * largeTextHeight > W * ratio * 0.7 || (n - 3) * largeTextHeight > W * ratio * 0.6,
+  );
+  assert.equal(small[0], 10, '按 3:4 竖版代入，首个触发降档的字数是 10（与函数一致，不是拍脑袋）');
+  // 对照：若按上游 4:3（高/宽=1.3333）代入，首个触发是 9 —— 说明差异来自比例而非抄错
+  const small43 = [...Array(30).keys()].map((i) => i + 1).filter(
+    (n) => (n - 2) * largeTextHeight > W * (4 / 3) * 0.7 || (n - 3) * largeTextHeight > W * (4 / 3) * 0.6,
+  );
+  assert.equal(small43[0], 9, '上游 4:3 比例下是 9 —— 与文档注释里的说明一致');
 });

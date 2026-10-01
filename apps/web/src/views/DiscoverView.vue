@@ -14,7 +14,7 @@ import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 import { matchSourceGroup, sourceGroupOptions } from '../source-groups';
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
-import { coverGenShowsText } from '../styles/ui-theme';
+import { itemAuthor, itemLastChapter } from '../utils/list-item';
 
 const route = useRoute();
 const router = useRouter();
@@ -40,11 +40,6 @@ const viewMode = computed({
   set: (v: 'grid' | 'list') => { b.value.viewMode = v; },
 });
 const sources = computed(() => disc.sourcesOf(kind.value));
-
-/** 默认封面自己会画书名/作者时，卡片下方就不再重复显示（用户 2026-09-30 Add） */
-function cardTextHidden(cover: string | null | undefined): boolean {
-  return coverGenShowsText(String(cover ?? ''), reader.prefs.cover, reader.uiIsNight);
-}
 
 const kindLabel = computed(() => {
   const map: Record<string, string> = { legado: '书源', maccms: '影视', rss: 'RSS' };
@@ -407,14 +402,10 @@ function metaLine(it: Record<string, unknown>): string {
  * 原来的 ③「原名称（书源名）」按用户要求已去掉，不再拿源名凑满行数。
  */
 function latestChapterOf(it: Record<string, unknown>): string {
-  const p = (it.payload ?? {}) as Record<string, unknown>;
-  return typeof p['lastChapter'] === 'string' ? p['lastChapter'].trim() : '';
+  return itemLastChapter(it);
 }
 /** 作者：引擎在列表阶段写入 `payload.author`（取自 `ruleExplore/ruleSearch.author`） */
-function authorOf(it: Record<string, unknown>): string {
-  const p = (it.payload ?? {}) as Record<string, unknown>;
-  return typeof p['author'] === 'string' ? p['author'].trim() : '';
-}
+const authorOf = itemAuthor;
 function cardLine2(it: Record<string, unknown>): string {
   const tags = Array.isArray(it.tags) ? (it.tags as string[]).join(' · ') : '';
   if (String(it.kind) === 'video') return tags;           // 影视 ②：分类
@@ -711,8 +702,11 @@ watch(
                    · 浏览器：`fetchpriority="low"` 让封面在**同源 6 连接队列**里让位给 `/api/run`
                  `decoding="async"` 顺带不阻塞主线程解码。 -->
             <!-- `#163`：封面统一走 CoverImage（判空 / 强制默认封面 / 加载失败回落，三件事只在这一处实现）。
-                 生成封面自己会画书名/作者 ⇒ 这里不再需要原来的 `.poster.ph` 兜底文字（信息块里有） -->
-            <CoverImage class="poster" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="String(it.author ?? '')" :index="i" />
+                 生成封面自己会画书名/作者 ⇒ 这里不再需要原来的 `.poster.ph` 兜底文字（信息块里有）。
+                 ⚠️ 作者**不是** `it.author`：`UnifiedItem`（`packages/core/src/contract/types.ts:92-110`）
+                 压根没有 `author` 字段，作者由引擎写在 `payload.author` —— 与下方 `authorOf()` 同一处。
+                 传 `it.author` 会永远是空串 ⇒ 默认封面永远画不出作者。 -->
+            <CoverImage class="poster" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="authorOf(it)" :index="i" />
             <!-- ② 详情 / 阅读·播放 浮现在封面区域（对齐书架 / 影视库卡片） -->
             <div class="cover-actions">
               <button class="cover-btn ghost" @click.stop="openDetail(it)">ⓘ 详情</button>
@@ -722,9 +716,13 @@ watch(
             </div>
           </div>
           <!-- ② 下方信息：①书名 ②作者 ③最新章节+其他信息（影视：①影片名 ②分类 ③最新集）
+               ⚠️ **无条件显示**（用户 2026-10-01 纠错：「封面」仅指封面图片本身，不含下方信息）。
+               之前这里按 `cardTextHidden()` 隐藏 ①② 两行 ⇒ 「默认封面会画字」时下方就没了信息，
+               而用户在意的书名/作者/最新章节恰恰只看这一处。封面上画不画字是**另一件事**，
+               由 `CoverImage` 自己按上游 `CoverImageView.onDraw()` 的规则决定。
                `data-tip` 与目录/选集共用同一个全局 Tooltip（HoverTip）—— 只在文字被截断时才弹 -->
-          <div v-if="!cardTextHidden(String(it.cover ?? ''))" class="pc-title" :data-tip="String(it.title ?? '')" @click="openDetail(it)">{{ it.title }}</div>
-          <div v-if="!cardTextHidden(String(it.cover ?? ''))" class="pc-line2" :data-tip="cardLine2(it)">{{ cardLine2(it) }}</div>
+          <div class="pc-title" :data-tip="String(it.title ?? '')" @click="openDetail(it)">{{ it.title }}</div>
+          <div class="pc-line2" :data-tip="cardLine2(it)">{{ cardLine2(it) }}</div>
           <div class="pc-line3" :data-tip="cardLine3(it)">{{ cardLine3(it) }}</div>
         </div>
       </div>
@@ -732,8 +730,8 @@ watch(
       <!-- 内容区：列表 -->
       <div v-else-if="viewMode === 'list' && b.items.length" class="result-list">
         <div v-for="(it, i) in b.items" :key="i" class="item-card">
-          <!-- `#163`：同上（列表视图） -->
-          <CoverImage class="cover" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="String(it.author ?? '')" :index="i" @click="openDetail(it)" />
+          <!-- `#163`：同上（列表视图）。作者同样取 `payload.author`，不是 `it.author` —— 见上面网格处的注释 -->
+          <CoverImage class="cover" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="authorOf(it)" :index="i" @click="openDetail(it)" />
           <div class="body">
             <div class="title" @click="openDetail(it)">{{ it.title }}</div>
             <div class="sub">{{ metaLine(it) }}</div>
@@ -858,9 +856,20 @@ watch(
 
 /* 多列海报（影院风：封面大图 + 标题叠加） */
 .cinema-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
-.poster-wrap { position: relative; }
-.pcard .poster.ph .t { font-size: 15px; }
-.pcard .poster.ph .s { font-size: 11px; }
+/* 圆角与书架封面**逐值对齐**（用户 2026-10-01：「发现页封面图片，使用圆角样式（和书架封面图片相同）」）：
+   之前这里是裸的 `position: relative`，封面图直角 ⇒ 和书架不一致。
+   ⚠️ `overflow: hidden` 是必需的：`.cv-gen`/`.cv-img` 用的是 `border-radius: inherit`，
+   少了它圆角会被内部那层（生成封面的字、图片）盖不住。
+   阴影/悬浮/光标也一并对齐 —— 这四项是「看起来像同一套卡片」的整体观感。 */
+.poster-wrap {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  transition: transform 0.2s;
+  cursor: pointer;
+}
+.poster-wrap:hover { transform: translateY(-4px); }
 .pc-title { font-size: 13px; font-weight: 700; margin-top: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .pcard:hover .pc-title { color: #a5b1ff; }
 .pc-line2 { font-size: 11px; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
@@ -882,9 +891,8 @@ watch(
 .cover-btn:hover { filter: brightness(1.15); }
 
 /* 列表 */
+/* `#163`：`.cover.ph` / `.cover.ph .t` 已删 —— 覆盖层节点同一轮从模板移除。 */
 .result-list { display: flex; flex-direction: column; gap: 10px; }
-.cover.ph { display: flex; flex-direction: column; justify-content: flex-end; padding: 8px; }
-.cover.ph .t { font-size: 12px; font-weight: 800; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.6); }
 
 @media (max-width: 1100px) {
   .disc-page { grid-template-columns: 1fr; }

@@ -18,15 +18,11 @@ import { useVodStore } from '../stores/vod';
 
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出口 */
-import { coverGenShowsText } from '../styles/ui-theme';
 import { imgSrc } from '../utils/img';
 
 const router = useRouter();
 const reader = useReaderStore();
 
-/** `#163`：生成封面要自己画书名时，卡片的信息层就得让位（同书架的做法） */
-const genText = (cover: unknown) =>
-  coverGenShowsText(cover as string | null | undefined, reader.prefs.cover, reader.uiIsNight);
 const vod = useVodStore();
 
 type Tab = 'fav' | 'history' | 'resume';
@@ -183,8 +179,9 @@ function removeRow(c: Card): void {
     <div v-else class="vl-grid">
       <div v-for="(c, i) in cards" :key="c.key" class="vl-card">
         <div class="poster" :class="posterCls(c.title)" @click="openDetail(c)">
-          <CoverImage class="poster-img" plain :cover="c.cover" :source-id="c.sourceId" :index="i" />
-          <div v-if="!genText(c.cover)" class="ph"><div class="t">{{ c.title }}</div></div>
+          <!-- 同书架：`.ph` 覆盖层与「下方信息按封面隐藏」整套已撤（用户 2026-10-01 纠错），
+               默认封面由 CoverImage 自己画片名，加载到真图则不画。 -->
+          <CoverImage class="poster-img" :cover="c.cover" :source-id="c.sourceId" :title="c.title" :index="i" />
           <div class="cover-actions">
             <button class="cover-btn ghost" @click.stop="removeRow(c)">
               {{ tab === 'fav' ? '★ 移除收藏' : '✕ 删除记录' }}
@@ -231,8 +228,7 @@ function removeRow(c: Card): void {
 .vl-card { min-width: 0; }
 .poster { position: relative; overflow: hidden; border-radius: 10px; aspect-ratio: 3 / 4; cursor: pointer; background: var(--bg-3); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); }
 .poster-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
-.ph { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; padding: 8px 10px; color: #fff; background: linear-gradient(180deg, transparent 40%, rgba(0, 0, 0, 0.72) 100%); }
-.ph .t { font-weight: 700; font-size: 13px; line-height: 1.25; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.6); }
+/* `#163`：`.ph` / `.ph .t` 已删 —— 覆盖层节点同一轮从模板移除，文字改由封面下方 `.nm/.au/.lc` 常驻承担。 */
 .cover-actions {
   position: absolute; inset: auto 0 0 0; display: flex; gap: 6px;
   padding: 8px; opacity: 0; transform: translateY(4px); transition: all 0.18s ease;

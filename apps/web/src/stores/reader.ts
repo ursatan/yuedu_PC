@@ -946,6 +946,12 @@ export const useReaderStore = defineStore('reader', () => {
     saveHighlights();
   }
 
+  /** 给已有划线改样式（JSON 字符串，`HighlightStyle.kt` 的子集） */
+  function setHighlightStyle(time: number, style: string): void {
+    highlights.value = highlights.value.map((h) => (h.time === time ? { ...h, style } : h));
+    saveHighlights();
+  }
+
   function removeHighlight(time: number): void {
     highlights.value = highlights.value.filter((h) => h.time !== time);
     saveHighlights();
@@ -2162,7 +2168,7 @@ export const useReaderStore = defineStore('reader', () => {
     bookmarks, currentBookmarks, addBookmark, removeBookmark, hasBookmarkAt,
     // 划线高亮/笔记（`#146`；与书签同构：本地缓存 + 服务端，见 HIGHLIGHTS_PLAN）
     highlights, currentHighlights, currentChapterHighlights,
-    addHighlight, setHighlightNote, removeHighlight,
+    addHighlight, setHighlightNote, setHighlightStyle, removeHighlight,
     // 书内全文搜索（`#146` 第三步）
     bookSearchOpen, bookSearchQuery, bookSearchRegex, bookSearchRunning,
     bookSearchHits, bookSearchNote, bookSearchProgress,

@@ -23,18 +23,26 @@ import { CHINESE_CONVERT_OPTIONS } from '../utils/chinese-convert';
 const props = withDefaults(defineProps<{ target?: 'global' | 'book' }>(), { target: 'global' });
 const reader = useReaderStore();
 
+/**
+ * 「共用布局」开 ⇒ 改全局默认（所有书共用）；关 ⇒ 改当前书的覆盖。
+ * 这是本仓对 Legado `shareLayout` 的近似：上游也是一个开关，只是含义更窄。
+ */
+const effectiveTarget = computed<'global' | 'book'>(() =>
+  reader.prefs.shareLayout ? 'global' : props.target,
+);
+
 const src = computed<Record<string, unknown>>(() =>
-  props.target === 'book'
+  effectiveTarget.value === 'book'
     ? (reader.readStyle as unknown as Record<string, unknown>)
     : (reader.prefs as unknown as Record<string, unknown>),
 );
 
 /** 本书覆盖模式下，书不在书架 ⇒ 没有地方存覆盖 */
-const blocked = computed(() => props.target === 'book' && !reader.canOverrideReadStyle);
+const blocked = computed(() => effectiveTarget.value === 'book' && !reader.canOverrideReadStyle);
 
 function commit(patch: ReadStyleOverride): void {
   if (blocked.value) return;
-  if (props.target === 'book') reader.patchBookReadStyle(patch);
+  if (effectiveTarget.value === 'book') reader.patchBookReadStyle(patch);
   else reader.patchReadStyle(patch);
 }
 
@@ -59,6 +67,29 @@ const TITLE_MODE_OPTIONS = [
 
 const UNDERLINE_OPTIONS = UNDERLINE_MODE_OPTIONS.map((o) => ({ value: String(o.value), label: o.label }));
 
+/** 翻页动画（`PageAnim.kt:9-17`） */
+const PAGE_ANIM_OPTIONS = [
+  { value: '0', label: '覆盖' },
+  { value: '1', label: '滑动' },
+  { value: '2', label: '仿真' },
+  { value: '3', label: '滚动' },
+  { value: '4', label: '无动画' },
+] as const;
+
+/** 文字颜色和背景预设（照抄上游 `defaultData/readConfig.json` 的 6 套命名样式） */
+const READ_STYLE_PRESETS = [
+  { key: 'wechat', label: '微信读书', patch: { bgStr: '#c0edc6', textColor: '#0b0b0b', textAccentColor: '#E53935', bgStrNight: '#000000', textColorNight: '#ADADAD', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100 } },
+  { key: 'p1', label: '预设1', patch: { bgStr: '#FFFFFF', textColor: '#000000', textAccentColor: '#E53935', bgStrNight: '#000000', textColorNight: '#FFFFFF', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100 } },
+  { key: 'p2', label: '预设2', patch: { bgStr: '#DDC090', textColor: '#3E3422', textAccentColor: '#834E00', bgStrNight: '#3C3F43', textColorNight: '#DCDFE1', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100 } },
+  { key: 'p3', label: '预设3', patch: { bgStr: '#C2D8AA', textColor: '#596C44', textAccentColor: '#E53935', bgStrNight: '#3C3F43', textColorNight: '#88C16F', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100 } },
+  { key: 'p4', label: '预设4', patch: { bgStr: '#DBB8E2', textColor: '#68516C', textAccentColor: '#801314', bgStrNight: '#3C3F43', textColorNight: '#F6AEAE', textAccentColorNight: '#90BFF5', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100 } },
+  { key: 'p5', label: '预设5', patch: { bgStr: '#ABCEE0', textColor: '#3D4C54', textAccentColor: '#E53935', bgStrNight: '#3C3F43', textColorNight: '#90BFF5', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100 } },
+] as const;
+
+function applyPreset(p: (typeof READ_STYLE_PRESETS)[number]): void {
+  commit(p.patch as ReadStyleOverride);
+}
+
 type FieldDef =
   | { kind: 'num'; key: ReadStyleKey | 'chineseConverterType'; label: string; min: number; max: number; step?: number; unit?: string }
   | { kind: 'sel'; key: ReadStyleKey | 'chineseConverterType'; label: string; options: readonly { value: string; label: string }[] }
@@ -68,6 +99,7 @@ type FieldDef =
 type Section = { key: string; label: string; fields: FieldDef[] };
 
 const SECTIONS: Section[] = [
+  { key: 'preset', label: '预设', fields: [] },
   {
     key: 'layout',
     label: '排版',
@@ -143,6 +175,13 @@ const SECTIONS: Section[] = [
       { kind: 'sel', key: 'chineseConverterType', label: '简繁转换', options: CHINESE_CONVERT_OPTIONS.map((o) => ({ value: String(o.value), label: o.label })) },
     ],
   },
+  {
+    key: 'anim',
+    label: '动画',
+    fields: [
+      { kind: 'sel', key: 'pageAnim', label: '翻页动画', options: PAGE_ANIM_OPTIONS },
+    ],
+  },
 ];
 
 const activeSection = ref<string>('layout');
@@ -158,7 +197,7 @@ function applyValue(k: string, v: unknown): void {
     reader.patchPrefs({ chineseConverterType: Number(v) });
     return;
   }
-  if (k === 'textBold' || k === 'titleMode' || k === 'underlineMode') {
+  if (k === 'textBold' || k === 'titleMode' || k === 'underlineMode' || k === 'pageAnim') {
     commit({ [k]: Number(v) } as ReadStyleOverride);
     return;
   }
@@ -198,6 +237,14 @@ function onColorInput(k: string, e: Event): void {
       （设置页里的改动是<b>全局默认</b>，对所有书生效。）
     </div>
 
+    <label v-if="!blocked && effectiveTarget === 'book'" class="rsp-share">
+      <input
+        type="checkbox" :checked="reader.prefs.shareLayout"
+        @change="reader.patchPrefs({ shareLayout: !reader.prefs.shareLayout })"
+      />
+      <span>共用布局（改全局默认，所有书生效）</span>
+    </label>
+
     <div class="rsp-cats">
       <button
         v-for="s in SECTIONS" :key="s.key"
@@ -207,6 +254,21 @@ function onColorInput(k: string, e: Event): void {
     </div>
 
     <div v-if="!blocked" class="rsp-body">
+      <!-- 预设：文字颜色和背景 -->
+      <div v-if="activeSection === 'preset'" class="rsp-presets">
+        <button
+          v-for="p in READ_STYLE_PRESETS" :key="p.key"
+          class="rsp-preset" :title="p.label"
+          @click="applyPreset(p)"
+        >
+          <span
+            class="rsp-preset-swatch"
+            :style="{ background: p.patch.bgStr, color: p.patch.textColor }"
+          >文</span>
+          <span class="rsp-preset-label">{{ p.label }}</span>
+        </button>
+      </div>
+
       <div v-for="f in activeFields" :key="f.key" class="rsp-row">
         <label class="rsp-label">{{ f.label }}</label>
 
@@ -272,6 +334,24 @@ function onColorInput(k: string, e: Event): void {
 
 <style scoped>
 .rsp-blocked { opacity: 0.55; }
+.rsp-share {
+  display: inline-flex; align-items: center; gap: 6px;
+  margin-bottom: 8px; font-size: 12px; color: var(--text-0); cursor: pointer;
+}
+.rsp-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; }
+.rsp-preset {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  border: 1px solid var(--border); background: var(--bg-2); color: var(--text-0);
+  border-radius: 8px; padding: 8px 6px; cursor: pointer;
+}
+.rsp-preset:hover { background: var(--bg-3); }
+.rsp-preset-swatch {
+  width: 48px; height: 64px; border-radius: 6px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 14px; font-weight: 700;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+.rsp-preset-label { font-size: 11.5px; color: var(--muted); }
 .rsp-hint {
   margin: 4px 0 10px; padding: 8px 10px; border-radius: 6px;
   background: var(--bg-2); font-size: 12.5px; line-height: 1.6;

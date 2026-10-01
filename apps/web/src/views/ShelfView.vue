@@ -19,15 +19,10 @@ import {
   resolveBookSort, sortBooks, type ShelfGroup,
 } from '../shelf-groups';
 import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出口 */
-import { coverGenShowsText } from '../styles/ui-theme';
 import ShelfGroupManager from '../components/ShelfGroupManager.vue';
 import GroupEditDialog from '../components/GroupEditDialog.vue';
 import AddToShelfDialog from '../components/AddToShelfDialog.vue';
 import { toast } from '../toast';
-
-/** `#163`：生成封面要自己画书名时，卡片的信息层就得让位（否则同一段字出现两次） */
-const genText = (cover: unknown) =>
-  coverGenShowsText(cover as string | null | undefined, reader.prefs.cover, reader.uiIsNight);
 
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
@@ -386,13 +381,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
               @click="manageMode && toggleSelect(r.book)"
             >
               <div class="poster" :class="posterClass(i)">
-                <!-- `#163`：plain = 只画图不画字（这卡片自己有信息层）；
-                     `coverShowName` 开着且走生成封面时，信息层整个隐藏 —— 否则同一段字出现两次 -->
-                <CoverImage class="poster-img" plain :cover="r.book.cover" :source-id="r.book.sourceId" :index="i" />
-                <div v-if="!genText(r.book.cover)" class="ph">
-                  <div class="t">{{ r.book.title }}</div>
-                  <div class="s">{{ r.book.author ?? '' }}</div>
-                </div>
+                <!-- `#163`：封面统一走 CoverImage。
+                     ⚠️ 原先这里叠了一层 `.ph`（封面上再画一遍书名作者），且用 `plain` 禁止组件画字 ——
+                     那套是为了「避免同一段字出现两次」，代价是**有真封面时下方信息也一起被隐藏**
+                     （用户 2026-10-01 纠错）。现在规则明确（见 CoverImage 组件头注释）：
+                     默认封面 ⇒ 组件自己画书名作者；有真封面 ⇒ 组件不画。
+                     所以这层 `.ph` 整个删掉 —— 它与组件画字是同一份信息的两个来源。 -->
+                <CoverImage
+                  class="poster-img"
+                  :cover="r.book.cover" :source-id="r.book.sourceId"
+                  :title="r.book.title" :author="r.book.author" :index="i"
+                />
                 <!-- 5-1：封面底部阅读进度条（判据照 Legado readProgress；未开始 ⇒ 空槽，用户要求也画出来） -->
                 <span
                   class="pc-prog" :class="{ zero: r.progress === null }"
@@ -424,6 +423,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
                   <button class="cover-btn primary" @click.stop="openReader(r.book)">▶ {{ r.book.lastChapter ? '继续' : '开始' }}</button>
                 </div>
               </div>
+              <!-- ⚠️ 下方信息**无条件显示**（用户 2026-10-01 纠错：「封面」仅指封面图片本身）。
+                   之前这里是 `v-if="showCardText(r.book.cover)"` ⇒ 书籍有真封面时下方两行整块消失。
+                   封面上画不画字是**另一件事**（`CoverImage` 按上游规则自己决定）。 -->
               <div class="nm" :title="r.book.lastChapter?.title">
                 {{ r.book.title }}
                 <span v-if="r.tag" class="tag" :class="r.tag.cls">{{ r.tag.text }}</span>
@@ -542,9 +544,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .book-card .poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); transition: transform 0.2s; background: var(--bg-3); }
 .book-card .poster:hover { transform: translateY(-4px); }
 .poster-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.book-card .poster .ph { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; padding: 10px; }
-.book-card .poster .ph .t { font-size: 13px; font-weight: 800; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.6); line-height: 1.25; }
-.book-card .poster .ph .s { font-size: 10.5px; opacity: 0.75; margin-top: 3px; }
+/* `#163`：`.book-card .poster .ph` 整组已删 —— 模板里的覆盖层节点同一轮移除，
+   它与 `.nm`/`.au` 是同一份信息的两个来源，留着会在有真封面时重复、在无封面时错位。 */
 .cover-actions {
   position: absolute; left: 0; right: 0; bottom: 0;
   display: flex; gap: 4px; padding: 8px;

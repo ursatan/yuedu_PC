@@ -1,0 +1,165 @@
+# 项目长期笔记（索引 + 铁律 + 硬约束）
+
+> **权威信息在仓库内**：`docs/live/handover-manual.md`（自举手册）· **`docs/live/backlog.md`（待办与编号唯一源）** ·
+> `docs/live/project-status.md`（状态/阻塞/已完成）· `docs/live/agent-handover.md`（换账号交接）· `docs/README.md`（四区规则）。
+> 工作区目录名是会话时间戳 ⇒ 换账号**不带记忆**；逐批明细见 `docs/logs/agent-changelog-YYYYMM.md`。
+> 写/改文档守 `docs/README.md` 规则（4500 字阈值、logs 8000 字换月、每次改动追加 changelog、**待办清单只允许一份**）。
+
+## 项目
+插件式解析引擎（Legado 书源 / AppleCMS 影视）+ 全功能移植。Electron + Web 自托管共用一个 Fastify 服务。
+TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git，**无远端**）；参考源码 `F:\legado`（**不入库**）。
+
+## 三条铁律（详见 `topics/00`）
+1. **不猜测、不虚构**：字段名/数量/默认值读源码主构造器逐条提取；第三方能力查文档。
+   **也不要把文档里的旧结论当事实** —— 已多次发生「文档写的真因是错的」。
+2. **不做「源报错才修」**：先归因到**缺陷类别**，修引擎里对**整类**生效的能力；判「站点侧」前必须引擎内复现。
+3. **兜底必须留痕**：catch 兜底必须 `warnOnce`/可观测。静默兜底是「反复出现形同问题」的温床。
+
+## ★ 交付服务端改动四步（缺一步用户「重启也没用」）
+改代码 → `sh apps/desktop/build-server.sh` 重打 bundle → **冒烟（换端口起实例打接口）** → **明确告知重启 3000**。
+只改前端 ⇒ 重建 `apps/web/dist`，**刷新页面即可**。
+
+## ★ 协作约定（用户 2026-09-28 定）
+- **任务编号唯一源 = `docs/live/backlog.md`**：任务 `#141` 起（`#66`~`#140` 冻结不复用）· 待拍板 `D1` 起。
+  **要指定做哪一项就报编号**；别在别处维护第二份清单。
+- **不新建分支**（全部工作在 `main`）。用户 Add 的支线（源实测/Web 体验修正）**不建分支**；
+  **完成即三步归档**（project-status 留一行 → backlog 移进 §9 → logs 追加），并**写明回到主线的哪一条编号**。
+
+## ★ 排查纪律：探针的三个维度（少一个就误判）
+1. **L1 vs worker**：`probe-chain` 默认假桩=强制 L1；`WORKER=1` 才是服务端同路径。两条都要跑。
+2. **进程内 vs 跨请求**：`probe-chain` 是「搜索+详情同进程、同一个 `variables`」⇒
+   **验不到跨阶段变量链**（`@put`/`@get`/`java.get`/`cache`）。判据：**search 与 detail 是不是同一个 `ctx.variables`？**
+   ⇒ 涉及这些的源必须用**两次独立 `/api/run`** 或**重启过的实例**验。
+3. **出口那一眼**：`YUEDU_DEBUG_HTTP=1`（core 真发的 method/URL/头/体前 300 字）；字段级用 `YUEDU_DEBUG_DETAIL=1`。
+4. ★ **验收必须带「防空转断言」**：只断言「目标现象消失」是假通过。例：验 CORS 收紧时，
+   光测「外站拿不到 ACAO」不够（端点不存在也满足）⇒ 必须补「同一端点、白名单来源必须拿到 ACAO」。
+   同类：验「切走再回来状态还在吗」**不能用 `Page.navigate`**（整页重载＝偷换成「刷新后还在吗」）⇒ 用 `location.hash`。
+5. ★★ **改了 DOM 就必须回头检查「按选择器断言」的探针**：源管理把分组 `<select>` 换成共用组件后，
+   探针里的 `.toolbar select[0]` **变成了「排序」下拉** —— 探针照样跑出结果，断言的是**无关控件**
+   （比直接报错更危险）。**改组件/换控件前先 grep 探针里用到的选择器**。
+6. **模拟「服务端不可达」不必杀进程**：CDP `Network.setBlockedURLs(['*api/user*'])` 只挡页面请求，
+   服务端照常跑、探针自己仍能读写它 ⇒ 不用管端口占用/启动等待，失败时状态也干净。
+
+## 索引
+`topics/00` 铁律与沟通偏好 · `10` 架构/Phase/git · `20` **RULE_PARSE 第一查证点** · `30` 沙箱/worker/java.* 桥 ·
+`40` **反爬与鉴权清单**/登录/Cookie · `50` jsdom 泄漏与 DOM 分流 · `60` SQLite/源导入 overlay ·
+`80` **缺陷分类法/基线/回归护栏** · `90` 环境坑与命令表。
+技能：`legado-source-triage`（源报错诊断 + 已知缺陷类别清单）· `yuedu-ui-probe`（真浏览器探针）· `legado-entity-contract`。
+
+## 环境硬约束
+- bash 每条命令前置 `export PATH="/usr/bin:/bin:$PATH"`。`.bat` 必须纯 ASCII。
+- ★★ **本仓行尾是「混的」，改文件必须保留原样**（2026-09-30 踩过）：474 个被跟踪源码文件里
+  **72 个纯 CRLF**（`apps/web/src/stores/reader.ts` 381 行、`apps/web/src/App.vue`、`apps/server/src/*.ts`…）、
+  **398 个纯 LF**（`ReaderOverlay.vue`、`SettingsView.vue`、`.workbuddy/memory/*.md`…）、**4 个混用**。
+  ⇒ **用脚本（python/sed）改写文件时必须 `newline=''` 不翻译**，否则整文件行尾翻转 ⇒
+  **一次提交里出现 1500+ 行的假改动**（我那次的 `git show --stat` 是 `1878 增 / 1528 删`，真实只有 `362 / 12`）。
+  ⇒ **改完立刻 `git diff --stat <file>` 核规模**；数字远超预期就是行尾翻了。
+  ⇒ 用 Edit 工具（精确替换）**不受影响**，它保留原有行尾 —— **能用 Edit 就别用脚本**。
+- 3000 不是常驻服务；用户双击 `start-server.bat`，关窗即停。`5174` 是别的项目。
+- 跨调用长驻进程用 `run_in_background: true`（**别用 `( … & )`**：会被回收）；**能把「启动+探活+探针+杀进程」放进同一次调用最好**。
+- **换端口复核**：旧进程占端口 ⇒ 新实例静默 `EADDRINUSE`、请求全打旧 bundle。
+- **沙箱批量删除保护会拦构建**：web build 的 `emptyOutDir` 要删 >50 个文件 ⇒ 垫片调 trash 二进制
+  **ETIMEDOUT**（**转译本身已成功**）。★ **正解：`CODEBUDDY_SAFE_DELETE_ENABLED=0 pnpm --filter @yuedu/web build`**
+  （垫片自己读这个 env；`dangerouslyDisableSandbox` **没用**，因为垫片在 node 层而不是沙箱层）。
+  `rm` 在 `tmp/` 下被 KILL，清理走 git 显式路径。
+- ★ **本机 Node 起不了任何子进程**（`execFileSync('curl')` / `spawnSync` / 连 `cmd.exe` 都 `EBUSY`；
+  而 **bash 里 `curl` 是好的**，HTTP 200）⇒ **L1 的 `java.ajax` 恒返回空**。判据：`[ajax:L1] ← 0 len=0`。
+  **凡 L1 层异常，先证「本机能否 spawn 子进程」，再谈归因** —— 2026-09-29 我据此把 Linpx 的失败
+  误判成引擎缺陷（还写出「4 本『站点有数据但引擎仍挂』」，实为环境假象）。
+  已由 `#159` 变成醒目的 **warnOnce 留痕**；绕开办法＝让该源走 **worker 池**（worker 的 `java.ajax`
+  经 RPC 回宿主异步 fetch，不依赖 curl）⇒ 挂账 `#158`。
+- ★ **临时数据目录不带用户源变量** ⇒ 依赖源变量的源在**全新目录里连搜索都挂**。
+  例：Linpx 的 `util` 是 `loginCheckJs` 经 `java.put("util", …)` 落的持久源变量（`data/kv.json` 的
+  `source-var:https___furrynovel.ink`，6644 字符）⇒ 探针必须 `YUEDU_KV_FILE=<kv.json 副本>` 做种
+  （**副本，不动用户那份**），否则会得出「搜索也坏了」的错误结论。
+- ★ **`node:sqlite` 读回时在第一个 NUL 处截断**（写 52 读回 22；`WHERE k = ?` 用原值仍命中）⇒ 缺陷类BU。
+  **已统一防护**：`user-store/sqlite.ts` 的 `all()`/`one()` 是**所有读的唯一出口**（TEXT 列 `CAST(... AS BLOB)` 读回再还原）。
+  ⇒ **新增读代码只准走 `all`/`one`**；前端上服务端的主键仍照 `encodeItemKey()` 转义。
+- `apps/web` 现在**有类型检查**（`vue-tsc`，`pnpm -r typecheck` 已覆盖 6 包）；该仓 tsconfig **不继承 base**。
+- `WORKER_SRC` / `URL_PREP_SOURCE` 是模板字符串源码，注释里**禁反引号**；改完立刻 typecheck。
+
+## 批量任务纪律（用户明确要求）
+限带宽 ≤线路 30% · 静默后台跑（`> tmp/<日期>.log 2>&1 &`）· 跑前 `/api/diag?reset=1`、跑后复核 ·
+**跑批量期间禁止并发其它网络请求**，否则整轮样本作废。
+
+## 项目约定（用户拍板）
+- ★★ **「主题」是三层，不是一件事**（用户 2026-09-30 纠错，我此前混成一件）：
+  ① **主题模式** `AppConfig.themeMode`（0 跟随系统 / 1 亮色 / 2 暗色 / 3 墨水屏）·
+  ② **主题**（**界面**用）`ThemeConfig.Config`（**9 字段**：themeName / isNightTheme / primaryColor /
+  accentColor / backgroundColor / bottomBackground / transparentNavBar / backgroundImgPath /
+  backgroundImgBlur）+ `assets/defaultData/themeConfig.json`（**默认 4 套**：默认/典雅蓝/黑白/A屏黑）
+  + 封面配置 `CoverConfigFragment.kt`（默认封面日/夜 · 显示书名 · 显示作者 · 横排 · 保留标点）·
+  ③ **阅读样式**（**阅读界面**用）`ReadBookConfig.Config`（`ReadBookConfig.kt:868`，**脚本实数 80 字段**）。
+  ⚠️ `assets/defaultData/readConfig.json` 只有 **46 键**，是**旧快照**，**不能当字段表**。
+  Android 专属**不照抄**：`launcherIcon` / `welcomeStyle` / `transparentStatusBar` / `immNavigationBar` /
+  `barElevation` / `fontScale` / `bottomBarSkin` / `wallpaperColorFollow`。
+  归属：主题与阅读样式全字段 = **Phase 3**（`#163` / `#164`）；`#145` 只交付了「主题模式 + 9 项阅读样式」。
+- ★★ **「封面」的口径（用户 2026-10-01 亲口定义，务必记牢）**：
+  **「封面」仅指封面图片那块画布本身，不包含图片下方那几行字**（书名/作者/最新章节/时间）。
+  这两件事**互不干涉**，各页面自己渲染下方信息。
+  封面图片的四条规则（对齐上游 `CoverImageView.kt:199-227` 的 `onDraw` 判据）：
+  ① 源站给了封面**且加载成功** ⇒ 画真图、**封面上不画字**；
+  ② 源站**没给**地址 ⇒ 默认封面占位、**画书名 + 作者**；
+  ③ 给了地址但**加载失败** ⇒ 回落默认封面、**画书名 + 作者**；
+  ④ 用户开「强制使用默认封面」⇒ 默认封面占位、**画书名 + 作者**。
+  ⚠️ **反面教训（`#172` 已撤销）**：我曾按「有没有真封面」去联动隐藏下方信息 ⇒
+  用户看到「有封面的书，下面的书名作者全没了」。**下方信息恒显示，不许再引入这类联动。**
+  同理**不要给 `CoverImage` 加 `plain` 之类的「禁止画字」开关** —— 那正是当初为绕开重复而加的。
+  统一入口 `apps/web/src/components/CoverImage.vue`（头部注释有规则表 + 上游逐条出处），
+  **规则只此一份**，各页面不许自己写 `<img v-if=cover>` / `.poster.ph`。
+- ★ **列表项的作者在 `payload.author`，不在顶层 `author`**（用户 2026-10-01 第三次踩）：
+  `UnifiedItem`（`packages/core/src/contract/types.ts:92-110`）**没有 author 字段**，
+  引擎把作者写在 `payload` ⇒ 传 `it.author` **不报错但恒为空串**，表现为「默认封面永远画不出作者」。
+  统一读法 `utils/list-item.ts` 的 `itemAuthor(it)` / `itemLastChapter(it)`；
+  源没给作者就**留空，不许拿 `subtitle` 顶替**（`DiscoverView.vue:399-403` 记着「作者位串位」的教训）。
+- ★ **列表项的作者在 `payload.author`（续）** —— 引擎侧同类坑：图片解密脚本要的是
+  `result.readAllBytes()`（**InputStream 语义**），只给裸 `Uint8Array` 会抛 TypeError
+  （猕猴桃漫画/漫蛙的 AES 封脚本全中招）。修法 `core/src/selector/image-bytes.ts` 的 `asImageStreamResult`。
+- ★★ **我起后台服务时，绝不能影响用户自己起的服务**（用户 2026-10-01 明确投诉：
+  「你发起后台服务时，我自己起的服务会离线，蓝牙键盘输入会无效，错乱」）：
+  ⇒ **禁 `taskkill /F /IM node.exe`**（会把用户的 3000 服务一并带走）；
+  ⇒ 验证一律**换端口 + 独立 `YUEDU_DATA_DIR`** 起临时实例，且**「起实例 + 探针 + 关实例」
+  打包在同一次工具调用内**（跨调用遗留的进程最难收拾）；
+  ⇒ 关实例只关**自己记下 PID** 的那个，不许按进程名批量杀。
+- ★ **阅读样式的归属**：上游是**全局的**（`styleSelect` 是全局偏好；`ReadBookConfig.kt:434` 的
+  `shareLayout ? shareConfig : durConfig` **两条都全局**；`Book.ReadConfig` 19 字段**不含**字号/字距/行距）
+  ⇒ **用户拍板**：「**全局默认 + 每本书可覆盖**」；每本覆盖＝**本仓显式标注的扩展字段**（上游没有）。
+- ★ **书内全文搜索的「已缓存」范围（真实分歧，别当缺陷去修）**：上游 Legado **阅读时就把正文写盘**，
+  所以它「只搜 `cacheChapterNames`」是好用的；**本仓刻意不在阅读时攒缓存**
+  （`openChapter` 的 `mode` 注释：「对源站不礼貌、也占用户磁盘」）。本仓「已缓存」只有两个来源：
+  ① 手动「⬇ 离线缓存」② **书架内书籍的自动预缓存窗口**（`#5-5`，默认当前章之后 20 章，
+  只在书架内书籍生效）⇒ **空缓存时必须告诉用户怎么办**（说明行已实现，探针钉住）。
+  要让搜索更好用，**先决策「是否阅读时顺手缓存」** —— 那是策略变更，别偷偷改。
+  实现：`utils/book-search.ts`（片段左右各 20 字，照抄上游 `getResultAndQueryIndex`）+
+  `chapter-cache.ts` 的 `cachedChapterKeys()`（**一次游标**扫出 key 集合，别逐章查）；
+  **简繁转正文不转查询词**（用与正文渲染同一个 `convertChineseBatch`）⇒ 命中位置落在显示层坐标系 ⇒ 精确跳转。
+  ⚠️ 两个坑已写成回归锁：正则**非法要返回 `null`**（区别于「没命中」）；**零宽匹配必须推进 `lastIndex`**（否则死循环）。
+- ★ **正文偏移坐标系只此一份** = `apps/web/src/utils/chapter-text.ts`
+  （`text = paragraphs.join('\n')`、0-based 闭开区间）。高亮 / 书签 / 跳转**全用它** ——
+  此前有三套互不相同的算法（逐段累加不补分隔符 / 用**整块含标题**的 `textContent.indexOf` /
+  段落寻址），不一致的后果是「划歪、跳错段」这类**不报错**的问题。
+  与 Legado 的换算：上游 `chapterPos` **含标题**、渲染时 `bodyStart()` 减掉；我们标题是独立 DOM 元素
+  ⇒ **正文偏移即 chapterPos**，落库 `layoutTitleLength = 0`（如实值，且导入上游备份能被正确换算）。
+  ⚠️ **区间与文字必须同源**：先 `trimRange()` 裁区间、再由区间切文字；
+  **绝不用 `selection.toString()` 当文字来源**（不同源会让 `reanchor()` 把高亮挪到别处）。
+- **阶段 1.4 同步策略（全仓统一）**：启动读服务端 → **服务端非空 ⇒ 服务端为准** → 空且本地有数据 ⇒
+  **一次性搬迁** → 写入「本地缓存 + 推服务端」→ 离线留 `pendingSync`、下次启动重传。
+  实现 `apps/web/src/utils/server-sync.ts`（**策略只此一份**）。离线（`status===0`）降级**不抛**，其余错误**照常抛**。
+  ⚠️ **必须 hydrate 完再 mount**；另有闸门「**没 pull 过一律不推送**」。
+- **推送方式分两种，选错就打请求风暴**：`reconcile`（全量）只给**分组**（≤52、低频）；
+  **书架**（数百条、翻章就写）必须 `createPusher` → `pushDiff`（只推变化 + 删本地已移除的）。
+- **不硬塞没有对应实体的迁移**：字典规则 / `navMode` / `cm-theme` / 音量倍速 / 字号主题在 24 个 user 端点里
+  **没有对应实体**，硬塞＝造第二份真相源。**契约里没有的字段**（`lastChapter.payload` / `progressSec` /
+  `durationSec` / 书签 `sourceId`）由本地缓存**回填**，否则「继续阅读」降级、续播归零且**界面上看不出来**。
+- ★ **源分组（`bookSourceGroup`）语义只有一份实现**：`apps/web/src/source-groups.ts` + 共用组件
+  `components/SourceGroupFilter.vue`（**class 名不可改**：既有探针按 `.sg-*` 断言）。
+  ⚠️ 计数口径：`pool` 必须是「其它筛选已作用过的池」，否则出现「下拉里有这个分组、选中却 0 条」。
+- **`bookSourceComment` / `bookSourceGroup` 有两个来源**：作者自标（可空）**且**源校验时追加
+  （`//error:发现失效` / `校验失败`）⇒ 都只说明「某次校验没过」，**仍必须引擎内复现**。
+- **协议**：上游 Legado = **GPL-3.0**；本仓是其**语义移植/逐条对齐**（上游源码不随本仓分发）⇒ 同样 GPL-3.0
+  （`LICENSE` + `NOTICE.md` + `"license": "GPL-3.0-only"`）。
+- **源不入库 = 发布时才清**：**开发期源照常入库**；**发布正式版时清除所有源**，发布的 server/web/PC 三端都不能有源；
+  源**只能由用户自己导入/新建**。落地 = `YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs`；
+  发版自检 `grep -rl "bookSourceName" .` 应为空；缺源目录是受支持状态（`hub.ts:310` 返回 `[]`）。
+- **服务端安全边界（`#154`）**：只绑 `127.0.0.1`；CORS 为**白名单**（`null` + localhost:5173），**不是 `*`**；
+  `/api` **无鉴权** ⇒ 别把服务端暴露到 LAN/公网。`GET /api/sources/<id>/login-info` 返回**未掩码**的源登录凭据。

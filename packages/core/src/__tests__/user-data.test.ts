@@ -75,20 +75,36 @@ const READ_PREFS_TYPOGRAPHY_KEYS = [
 ] as const;
 
 /**
+ * `GlobalReaderPrefs` 里的**全局项**（`AppConfig`/`ReadBookConfig` 顶层）。
+ * `shareLayout` 是 `#173` 新增的「共用布局」开关（上游 `ReadBookConfig.shareLayout`）。
+ */
+const READ_PREFS_GLOBAL_KEYS = [
+  'themeMode',
+  'chineseConverterType',
+  'bookshelfSort',
+  'replaceEnableDefault',
+  'readBodyToLh',
+  'autoReadSpeed',
+  'audioSkipOpenCredits',
+  'audioSkipCloseCredits',
+  'shareLayout',
+] as const;
+
+/**
  * `GlobalReaderPrefs` 里 `#163` 新增的**界面主题 / 封面配置**项。
  * 它们**不属于 Legado 的某个实体**（上游是 `ThemeConfig` + `SharedPreferences` + `themeConfig.json`
- * 三个来源），所以单独列一组：**总数 = 8 全局项 + 9 排版项 + 本名单长度**。
+ * 三个来源），所以单独列一组：**总数 = 全局项 + 9 排版项 + 本名单长度**。
  */
 const READ_PREFS_UI_KEYS = ['uiDayTheme', 'uiNightTheme', 'uiThemes', 'cover'] as const;
 
 /**
- * `GlobalReaderPrefs` 里 `#164` 新增的**阅读样式全面化**项（25 项）。
+ * `GlobalReaderPrefs` 里 `#164` 新增的**阅读样式全面化**项（25 项 + `pageAnim`）。
  *
- * 它们**全部来自 `ReadBookConfig.Config`**（背景 4 / 文字色 6 / 边距 4 / 标题 5 / 下划线 6），
- * 与上一组「排版项」同源，只是分两批落地（`#145` 9 项 + `#164` 25 项）。
+ * 它们**全部来自 `ReadBookConfig.Config`**（背景 4 / 文字色 6 / 边距 4 / 标题 5 / 下划线 6 / 翻页动画 1），
+ * 与上一组「排版项」同源，只是分两批落地（`#145` 9 项 + `#164` 25 项 + `pageAnim`）。
  * ⚠️ 与契约的 `READ_STYLE_KEYS` 是**两个不同的集合**，别混：
- *  · 这里的 25 项 = `#164` **新增**到 prefs 的字段（用于数「GlobalReaderPrefs 一共几个字段」）；
- *  · `READ_STYLE_KEYS`（34 项）= 「**可被每本书覆盖**」的白名单（= 上面的 25 + 排版 9）。
+ *  · 这里的 26 项 = `#164` **新增**到 prefs 的字段（用于数「GlobalReaderPrefs 一共几个字段」）；
+ *  · `READ_STYLE_KEYS`（35 项）= 「**可被每本书覆盖**」的白名单（= 上面的 26 + 排版 9）。
  *  两者混用会让「字段数」与「可覆盖范围」两个断言互相污染。
  */
 const READ_PREFS_STYLE_KEYS = [
@@ -99,11 +115,15 @@ const READ_PREFS_STYLE_KEYS = [
   'titleMode', 'titleColor', 'titleTopSpacing', 'titleBottomSpacing', 'titleLineSpacingExtra',
   'underlineMode', 'underlineColor', 'underlineWidth', 'underlineDistance',
   'underlineBodyEnabled', 'underlineTitleEnabled',
+  'pageAnim',
 ] as const;
 
 /** `GlobalReaderPrefs` 字段总数的**权威表达式**（改契约就必须改这里，改不动说明漏了登记） */
 const READ_PREFS_TOTAL =
-  8 + READ_PREFS_TYPOGRAPHY_KEYS.length + READ_PREFS_UI_KEYS.length + READ_PREFS_STYLE_KEYS.length;
+  READ_PREFS_GLOBAL_KEYS.length
+  + READ_PREFS_TYPOGRAPHY_KEYS.length
+  + READ_PREFS_UI_KEYS.length
+  + READ_PREFS_STYLE_KEYS.length;
 
 test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩展字段）', () => {
   // Book.kt:43-129 —— 34 个持久化字段（不含 @Ignore/@IgnoredOnParcel 的 infoHtml/tocHtml/downloadUrls 等）
@@ -120,13 +140,16 @@ test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩
   assert.equal(Object.keys(emptyBookReadConfig()).length, 19, 'BookReadConfig');
   // BookChapter.kt:43-59 —— 17 个字段
   assert.equal(Object.keys(emptyShelfChapter()).length, 17, 'ShelfChapter');
-  // AppConfig/ReadBookConfig 全局项 8 项 + ReadBookConfig.kt:868-917 的排版 9 项 + `#163` 界面主题 4 项
+  // AppConfig/ReadBookConfig 全局项 + ReadBookConfig.kt:868-917 的排版 9 项 + `#163` 界面主题 4 项
   const prefsKeys = Object.keys(emptyGlobalReaderPrefs());
   assert.equal(
     prefsKeys.length,
     READ_PREFS_TOTAL,
-    'GlobalReaderPrefs = 8 个全局项 + 9 个排版项（#145）+ 4 个界面主题项（#163）+ 25 个阅读样式项（#164）',
+    'GlobalReaderPrefs = 全局项 + 9 个排版项（#145）+ 4 个界面主题项（#163）+ 26 个阅读样式项（#164 + pageAnim）',
   );
+  for (const k of READ_PREFS_GLOBAL_KEYS) {
+    assert.ok(prefsKeys.includes(k), `登记的全局字段「${k}」必须真实存在于契约里`);
+  }
   for (const k of READ_PREFS_TYPOGRAPHY_KEYS) {
     assert.ok(prefsKeys.includes(k), `登记的排版字段「${k}」必须真实存在于契约里`);
   }
@@ -144,7 +167,7 @@ test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩
   assert.deepEqual(
     [...READ_STYLE_KEYS].sort(),
     [...READ_PREFS_TYPOGRAPHY_KEYS, ...READ_PREFS_STYLE_KEYS].sort(),
-    '契约的可覆盖白名单必须恰好等于「排版 9 + 阅读样式 25」',
+    '契约的可覆盖白名单必须恰好等于「排版 9 + 阅读样式 26（#164 + pageAnim）」',
   );
 });
 
@@ -355,7 +378,7 @@ test('默认值工厂：字段数与关键默认值（与接口一一对应）',
     ['emptyBookGroup', emptyBookGroup(1), 8],
     ['emptyReadRecord', emptyReadRecord('d', 'b', 0), 5],
     ['emptyCacheEntry', emptyCacheEntry('k'), 3],
-    // 8 个全局项 + 9 个排版项（`#145`）+ 4 个界面主题项（`#163`）+ 25 个阅读样式项（`#164`）
+    // 全局项（含 `shareLayout`）+ 9 个排版项（`#145`）+ 4 个界面主题项（`#163`）+ 26 个阅读样式项（`#164` + pageAnim）
     // —— 权威表达式见文件上方的 READ_PREFS_TOTAL
     ['emptyGlobalReaderPrefs', emptyGlobalReaderPrefs(), READ_PREFS_TOTAL],
     ['emptyUiThemeConfig', emptyUiThemeConfig('x'), 9], // ThemeConfig.Config 主构造器 = 9 字段（ThemeConfig.kt:492-502）
@@ -395,4 +418,6 @@ test('GlobalReaderPrefs 默认值（AppConfig/ReadBookConfig 出处见契约注�
   assert.equal(p.autoReadSpeed, 10);
   assert.equal(p.audioSkipOpenCredits, 0);
   assert.equal(p.audioSkipCloseCredits, 0);
+  assert.equal(p.pageAnim, 3, 'Web 默认滚动（PageAnim.scrollPageAnim）');
+  assert.equal(p.shareLayout, false);
 });

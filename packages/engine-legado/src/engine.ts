@@ -51,6 +51,7 @@ import {
   looksJsonOrXml,
   parseLoginUiV2Render,
   parseLoginUiV2Action,
+  asImageStreamResult,
 } from '@yuedu/core';
 import { execFileSync } from 'node:child_process';
 import * as iconv from 'iconv-lite';
@@ -3537,11 +3538,17 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     };
   }
 
-  // ---- 图片二次解密（Legado ImageUtils.decode） ----
+  // ---- 图片二次解密（Legado ImageUtils.decode）----
   /**
    * 图片字节解密：ContentRule.imageDecode（正文图，isCover=false）/ coverDecodeJs（封面，isCover=true）。
-   * Legado ImageUtils.kt:21-40：JS 以 `result`（ByteArray）与 `src`（图片 URL）为入参，返回解密后的 ByteArray；
+   * Legado ImageUtils.kt:21-40：JS 以 `result`（字节）与 `src`（图片 URL）为入参，返回解密后的 ByteArray；
    * 规则为空 → 原图；执行/解密失败 → null（调用方回传原图，不让 500 打断阅读）。
+   *
+   * ★ `result` 的类型**按上游分两种**（`OkHttpStreamFetcher.kt:129-146`）：
+   * 封面传 `byteStream()`（**InputStream** ⇒ 源脚本用 `result.readAllBytes()`），
+   * 正文图传 `bytes()`（**ByteArray** ⇒ 源脚本用 `result[0]`）。
+   * 两种形态本仓都用 `asImageStreamResult`（下标 + 流方法全在），
+   * 否则 🥝猕猴桃漫画 / 漫蛙这类封面源会因 `readAllBytes is not a function` 静默解密失败。
    */
   async decodeImage(
     rule: CompiledBookSource,
@@ -3554,7 +3561,8 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
     env.bookData = { bookUrl: rule.bookSourceUrl ?? '', name: '' };
     try {
-      const out = await new AnalyzeRule(env).runJs(js, { result: req.bytes, src: req.url });
+      const resultBytes = asImageStreamResult(req.bytes);
+      const out = await new AnalyzeRule(env).runJs(js, { result: resultBytes, src: req.url });
       const bytes = toBytesOrNull(out);
       // 规则「跑通了但没吐出字节」也是缺陷（例如脚本最后一个表达式是赋值/undefined）——
       // 症状与「站点图片本来就这样」完全一样，必须留痕。

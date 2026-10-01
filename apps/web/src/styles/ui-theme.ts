@@ -277,6 +277,91 @@ export function normalizeCoverText(value: string | null | undefined, keepPunctua
 }
 
 /**
+ * 生成封面上文字的**配色** —— 上游 `CoverImageView.generateCoverBitmap`
+ * （`CoverImageView.kt:391-396` 书名 / `413-418` 作者，两处逐字相同）：
+ * ```kotlin
+ * namePaint.color = backgroundColor;  namePaint.style = Paint.Style.STROKE; canvas.drawText(...)
+ * namePaint.color = accentColor;      namePaint.style = Paint.Style.FILL;   canvas.drawText(...)
+ * ```
+ * 即**先描边一遍、再用强调色填一遍**（同一段文字画两遍）。
+ *
+ * ## 本仓为什么不能原样照抄那一行（本轮修掉的真缺陷，不是审美偏好）
+ * 上游的描边色 = **主题底色**，而它的封面底**也是同一个底色** ⇒ 「同色描边」是刻意的造型手法。
+ * 本仓的底**是一张图片**（`defaultCoverPath`，内置默认封面 `assets/default-cover.jpg`
+ * 就是一张**浅色宣纸**），与主题底色毫无关系：
+ * · 照抄「用主题底色描边」⇒ 浅底主题 + 浅色宣纸底图 = 浅底浅描边，字彻底看不见；
+ * · 旧实现更糟：写死 `rgba(255,255,255,.94)` 白字 + 黑投影 ⇒ **浅底白字同样看不见**（实测截图确认）。
+ *
+ * ## 本仓的做法：深浅**双圈**描边（本仓扩展，上游无对应代码）
+ * 判断不了底图明暗（用户可配任意 `defaultCoverPath`），所以不去猜 ——
+ * 两圈都画：浅底上**深圈**起作用，深底上**浅圈**起作用。字面照旧用用户选的强调色。
+ * 这样对任意底图都有一侧轮廓，代价只是多几行 `text-shadow`。
+ */
+export interface CoverTextStyle {
+  /** 字面色（上游 = `accentColor`，本仓保留 —— 主题强调色是用户自己选的） */
+  fill: string;
+  /** 深色描边（浅底上起作用）。**6 位 hex**，alpha 由 {@link alpha} 给 —— 别写成 `rgba()` 串 */
+  strokeDark: string;
+  /** 浅色描边（深底上起作用）。同上 */
+  strokeLight: string;
+  /**
+   * 两圈描边的 alpha（0~1）。
+   * ⚠️ 为什么单独一个字段而不是直接返回 `rgba()` 串：本仓的 {@link parseHex}
+   * **只认 `#` hex**（这是被回归锁钉住的既有语义，见 `ui-theme.test.ts` 的 ARGB 用例），
+   * 返回 `rgba()` 串会让「这圈到底多深」在测试里无法断言。
+   */
+  alpha: number;
+  /** 内圈描边宽（CSS 长度）。上游 `namePaint.strokeWidth = textSize / 6` ⇒ 折成 em */
+  strokeWidth: string;
+  /** 外圈描边宽（比内圈宽一档） */
+  strokeWidthOuter: string;
+}
+
+/**
+ * 书名字号的**除数**（字号 = 封面宽 / 它）。
+ *
+ * 照抄上游 `coverTitleTextSize`（`CoverImageView.kt:80-92`）：
+ * ```kotlin
+ * internal fun coverTitleTextSize(viewWidth, viewHeight, characterCount, largeTextHeight) =
+ *   if ((characterCount - 2) * largeTextHeight > viewHeight * 0.7f ||
+ *       (characterCount - 3) * largeTextHeight > viewHeight * 0.6f) viewWidth / 9
+ *   else viewWidth / 7
+ * ```
+ * `largeTextHeight` = `viewWidth/7` 那个字号下的字高（中文 ≈ 字号本身）。
+ *
+ * ⚠️ **阈值依赖封面高宽比，两侧比例不同**（别当成抄错了）：
+ * · 上游 `onMeasure` 固定 `params.height = width * 4 / 3` ⇒ 高/宽 = 1.333
+ *   代进去解出「字数 ≥ **9** ⇒ /9」；
+ * · 本仓卡片是竖版（`ShelfView` 用 `aspect-ratio: 2 / 3` ⇒ 高/宽 = **1.5**）
+ *   同式解出「字数 ≥ **10** ⇒ /9」（逐条代数在回归锁里，两档都钉住）。
+ * 差一档只影响长书名的字号观感、不影响功能，故按**本仓真实比例**取值，不硬套 4:3。
+ */
+export function coverTitleDivisor(characterCount: number): 7 | 9 {
+  return characterCount >= 10 ? 9 : 7;
+}
+
+/**
+ * 生成封面文字的配色（深浅双圈描边，见 {@link CoverTextStyle} 的说明）。
+ *
+ * @param accent主题强调色（上游 `accentColor`）
+ * @param bgTheme 主题底色（上游 `backgroundColor`）—— **只用来判断强调色要不要退回黑白**，
+ *   不再当描边色（那正是本轮去掉的做法：底图是图片，跟主题底色没关系）
+ */
+export function coverTextColors(accent: string, bgTheme: string): CoverTextStyle {
+  // 强调色与主题底色几乎同色时（用户把 accent 配成了底色），字面会糊 ⇒ 退回黑/白
+  const gap = Math.abs(relLuminance(parseHex(accent)) - relLuminance(parseHex(bgTheme)));
+  return {
+    fill: gap < 0.25 ? contrastOn(bgTheme) : toRrGgBb(accent),
+    strokeDark: '#000000',
+    strokeLight: '#FFFFFF',
+    // 不是 1：底图是照片/插画时纯黑纯白的实心描边太硬，0.8 观感更接近上游的 STROKE
+    alpha: 0.8,
+    strokeWidth: '0.1em',
+    strokeWidthOuter: '0.2em',
+  };
+}
+
+/**
  * 「这张卡片该不该画默认封面」。
  * 上游 `BookCover.load()`（`BookCover.kt:95-98`）：`useDefaultCover` 为真时**无视**真实封面地址。
  * 这里再补一条 Web 必需的：真实封面**本来就为空**（源站没给）⇒ 也走默认封面。
@@ -286,12 +371,18 @@ export function useDefaultCover(cover: string | null | undefined, cfg: UiCoverCo
   return !String(cover ?? '').trim();
 }
 
-/**
- * 「这张卡片的默认封面**会自己画书名吗**」—— 给**自带信息层**的卡片（书架 / 首页）用：
- * 它们本来就在封面上叠了标题+作者，若生成封面也画，就会出现两行一样的字
- * ⇒ 这些卡片用 {@link useDefaultCover} 的 `plain` 模式（只画图），并在**本函数为真时**
- * 隐藏自己的信息层，让「显示书名 / 作者 / 横排」这几个开关在**每一张卡**上都生效。
+/* ⚠️ 这里曾经有两个函数（`coverGenShowsText` / `cardShowsText`），语义是
+ * 「有真实封面时**隐藏卡片下方的书名/作者**」（`#172`，用户 2026-09-30 Add）。
+ * **已按用户 2026-10-01 纠错删除** —— 理由不是「实现得不好」，而是那条规则本身与需求冲突：
+ *
+ * · 用户口径：**「封面」仅指封面图片本身，不包含图片下方信息**（两者是不同的东西）；
+ * · 那条规则的实际后果 = 「书籍一旦有真封面，卡片下方的书名/作者/最新章节**整块消失**」，
+ *   而这恰恰是用户唯一在看的信息（用户原话：「封面图片下方三行信息展示，应始终存在，退回之前」）；
+ * · 它还带来一个副作用：为了「避免同一段字出现两次」，给 CoverImage 加了 `plain`（禁止画字），
+ *   于是「默认封面 ⇒ 封面上显示书名作者」这条**需求本身**也一并失效了。
+ *
+ * ⇒ 现在规则只有一条，且收口在 `CoverImage.vue` 一个地方：
+ *   **默认封面（无地址 / 加载失败 / 强制）⇒ 封面上画书名作者；有真图 ⇒ 封面上不画。**
+ *   卡片下方的信息**恒显示**，与封面互不干涉。
+ * 新增代码不要再引入「按封面有无决定要不要显示下方信息」这类联动 —— 那就是 #172 犯的错。
  */
-export function coverGenShowsText(cover: string | null | undefined, cfg: UiCoverConfig, isNight: boolean): boolean {
-  return useDefaultCover(cover, cfg) && coverParamsFor(cfg, isNight).showName;
-}

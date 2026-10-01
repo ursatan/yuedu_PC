@@ -158,3 +158,90 @@ test('图片解密⑥: content() 回传 imageDecode / detail() 回传 coverDecod
   assert.equal(c.imageDecode, true, '正文图片解密标记');
   assert.deepEqual(c.paragraphs, [`${BASE}/i/1.jpg`]);
 });
+
+/**
+ * ⑦ 回归锁（用户 2026-10-01 Add）：**封面解密的 `result` 必须带 InputStream 语义**。
+ *
+ * 缺陷现象：🥝猕猴桃漫画 / 漫蛙（两者 `coverDecodeJs` 逐字相同）的首行是
+ * `const view = result.readAllBytes();` —— 本仓只给 `Uint8Array` ⇒
+ * `TypeError: result.readAllBytes is not a function` ⇒ 解密失败回原图
+ * ⇒ 浏览器拿到乱码 ⇒ 发现页 49 张卡片全部显示默认封面。
+ *
+ * 为什么算「整类」而非单源：上游 `OkHttpStreamFetcher.kt:129-146` 对同一个
+ * `ImageUtils.decode` 传**两种类型** —— 封面 `byteStream()`（InputStream）、
+ * 正文图 `bytes()`（ByteArray）。源脚本按拿到的类型写 ⇒ 两种都得能跑。
+ *
+ * 本例逐字照抄猕猴桃漫画的脚本（含 key/iv），只是把 AES 那几行换成可断言的形式，
+ * 保证「`readAllBytes` + 头部魔数判定 + 前 16 字节当 IV」这条链在引擎里真的通。
+ */
+test('图片解密⑦: 封面脚本用 result.readAllBytes()（InputStream 语义）能正常解密', async () => {
+  const key = '0B6666A0-BB59-1381-B746-a0E4C9AC'; // 32 字节 = AES-256
+  const iv = Buffer.alloc(16, 0x5a);
+  // 造「16 字节 IV + AES/CBC/PKCS5 密文」，与该源站点真实响应同构
+  const cipher = createCipheriv('aes-256-cbc', Buffer.from(key, 'utf-8'), iv);
+  const enc = Buffer.concat([cipher.update(PLAIN), cipher.final()]);
+  const payload = Buffer.concat([iv, enc]);
+
+  const js = `(() => {
+    const view = result.readAllBytes();
+    const isImage = (view[0] === 0xFF && view[1] === 0xD8);
+    if (isImage) return result;
+    const ivv = view.slice(0, 16);
+    const ciphertext = view.slice(16);
+    const key = java.strToBytes(${JSON.stringify(key)});
+    const c = java.createSymmetricCrypto("AES/CBC/PKCS5Padding", key, ivv);
+    return c.decrypt(ciphertext);
+})()`;
+
+  const compiled = compileBookSource({
+    bookSourceUrl: BASE,
+    bookSourceName: '封面流语义源',
+    bookSourceType: 2,
+    searchUrl: `${BASE}/s?q={{key}}`,
+    ruleSearch: { bookList: '.item', name: 'a@text', bookUrl: 'a@href' },
+    ruleBookInfo: { name: 'h1@text' },
+    ruleToc: { chapterList: '#list li', chapterName: 'a@text', chapterUrl: 'a@href' },
+    coverDecodeJs: js,
+  });
+  assert.ok(compiled.ok && compiled.rule);
+  const out = await new LegadoEngine().decodeImage(
+    compiled.rule as never,
+    { url: `${BASE}/cover.webp`, bytes: new Uint8Array(payload), isCover: true },
+    makeCtx(),
+  );
+  assert.ok(out, '不应返回 null（返回 null 就意味着回传未解密的乱码）');
+  assert.deepEqual(Buffer.from(out), PLAIN, '解出的字节与原始图片一致');
+});
+
+/**
+ * ⑧ 防空转：同一份源若`result` **没有**流方法，⑦ 的脚本必须失败（返回 null）。
+ * 只断言「⑦ 通过」是假通过 —— 万一哪天引擎把脚本整个吞了也照样绿。
+ */
+test('图片解密⑧（防空转）: 去掉流方法后同一脚本必须失败（证明 ⑦ 绿不是因为脚本被吞）', async () => {
+  const compiled = compileBookSource({
+    bookSourceUrl: BASE,
+    bookSourceName: '防空转',
+    bookSourceType: 2,
+    searchUrl: `${BASE}/s?q={{key}}`,
+    ruleSearch: { bookList: '.item', name: 'a@text', bookUrl: 'a@href' },
+    ruleBookInfo: { name: 'h1@text' },
+    coverDecodeJs: 'result.readAllBytes()',
+  });
+  assert.ok(compiled.ok && compiled.rule);
+  const bytes = Uint8Array.from([1, 2, 3, 4]);
+
+  // 正路：引擎挂了方法 ⇒ 脚本跑通，返回字节
+  const ok = await new LegadoEngine().decodeImage(
+    compiled.rule as never,
+    { url: `${BASE}/c.jpg`, bytes, isCover: true },
+    makeCtx(),
+  );
+  assert.ok(ok, '引擎路径应正常返回');
+  assert.deepEqual([...ok!], [1, 2, 3, 4]);
+
+  // 反证：**裸数组**（没挂方法）执行同一句 ⇒ 必须 TypeError。
+  // 这一条钉住「修复确实来自 asImageStreamResult，而不是脚本被容错吞掉」。
+  const bare = new Uint8Array(bytes);
+  assert.equal(typeof (bare as unknown as { readAllBytes?: unknown }).readAllBytes, 'undefined');
+  assert.throws(() => (bare as unknown as { readAllBytes: () => void }).readAllBytes(), TypeError);
+});
