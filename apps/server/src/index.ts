@@ -1637,6 +1637,29 @@ app.post<{ Body: { word?: string; urlRule?: string; showRule?: string; header?: 
 );
 
 // 单源单动作（search/home/category/detail/content/play）
+/**
+ * `#195`：**源的身份信息**（给错误响应与日志用）。
+ *
+ * 为什么必须带：服务端报错此前只有 `error`，看不出**是哪个源**产生的 ⇒ 排查要靠猜
+ * （尤其是聚合搜索/批量跑的时候）。
+ *
+ * ★ **重名源怎么区分**：唯一键是 **`id`** = `bookSourceUrl` 的规范化形态
+ * （`https://m.weibo.cn` → `https___m.weibo.cn`，即把 `://` 与 `/` 换成 `_`）。
+ * 展示名 `bookSourceName` **可以重复**（语料里就有多个同名源），所以定位一律用 `id`。
+ */
+function sourceIdentity(sourceId: string): { id: string; name: string; url: string } {
+  const src = hub.sources.get(sourceId);
+  const raw = src?.raw as Record<string, unknown> | undefined;
+  return {
+    id: sourceId,
+    name: String(raw?.['bookSourceName'] ?? src?.name ?? ''),
+    url: String(raw?.['bookSourceUrl'] ?? ''),
+  };
+}
+
+/** `#195` 日志去重（每源每动作只打一次，避免批量跑时刷屏） */
+const runErrLogged = new Set<string>();
+
 app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: number; filters?: Record<string, string>; id?: string; extra?: Record<string, unknown> } }>(
   '/api/run',
   async (req, reply) => {
@@ -1650,8 +1673,17 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
     } catch (e) {
       const detail = (e as { detail?: { input?: unknown; rule?: unknown; cause?: unknown } })?.detail;
       const stack = (e as Error)?.stack ?? '';
+      const msg = String(e instanceof Error ? e.message : e);
+      // ★ `#195`：错误响应与日志都带上源身份（定位到「哪个源」靠 id，重名也不怕）
+      const source = sourceIdentity(sourceId);
+      const logKey = `${sourceId}|${act}`;
+      if (!runErrLogged.has(logKey)) {
+        runErrLogged.add(logKey);
+        console.error(`[run] 源 ${source.name || '(无名)'} · id=${source.id}${source.url ? ` · ${source.url}` : ''} · ${act} 失败：${msg}`);
+      }
       return reply.code(502).send({
-        error: String(e instanceof Error ? e.message : e),
+        error: msg,
+        source,
         detail: {
           input: detail?.input,
           rule: detail?.rule,
