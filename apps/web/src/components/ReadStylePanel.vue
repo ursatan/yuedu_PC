@@ -1,24 +1,29 @@
-<!--
-  阅读样式浮层（用户 2026-09-30 Add）。
-
-  与上一版「简单堆叠」的区别：
-  · 顶部一排分类入口，把 20+ 个控件收进 7 个 tab；
-  · 数值型用「− / 滑块 / +」三件套，视觉上更紧凑；
-  · 枚举型用按钮组，减少下拉展开；
-  · 颜色/开关直接可见；
-  · 简繁转换也收进来（它是全局偏好，这里只提供入口）。
-
-   still 区分 target：
-    · global → 改 `reader.prefs`（现在只在设置页阅读分区？已移到阅读界面，组件保留能力）；
-    · book   → 改当前书的 `ShelfBook.readStyle` 覆盖。
--->
 <script setup lang="ts">
+/**
+ * **阅读样式面板**（`#223` 重构）。
+ *
+ * ## 为什么整体重写而不是接着加分类
+ * 用户 2026-10-03 报「部分功能失效、共用布局丢失、预设不生效」。逐条查下来：
+ *  · **预设不生效**的真因在**颜色写死在白天槽**（真修复体是 `utils/read-style-presets.ts`，
+ *    对齐上游 `ReadBookConfig.kt:1075-1094` 的「按当前模式写对应槽」）；
+ *  · 「共用布局丢失」是这个面板的老设计（`shareLayout` 一个开关同时管「改谁的」和「显隐」），
+ *    换新 Tab 架构时一并拆开。
+ * 继续在旧结构上加 Tab，只会把这两处病根留在里面。
+ *
+ * ## 七个 Tab（用户 2026-10-03 指定的划分）
+ * 排版｜字体｜简繁｜边距｜信息｜动画｜样式预设
+ *  · **信息** Tab 是 `#221` 新增页眉/页脚之后的归属地（显隐 + 三段信息位 + 模板 + 字号/颜色/分隔线）。
+ *  · 章节标题与下划线归入**排版**（Legado 也把它们当排版项）。
+ *  · 移动端硬件专属项（电量图标等）保留占位符但不给默认模板，见契约注释。
+ */
 import { computed, ref } from 'vue';
 import type { ReadStyleKey, ReadStyleOverride } from '@yuedu/core/contract';
+import { READ_TIP_OPTIONS, READER_INFO_PLACEHOLDERS } from '@yuedu/core/contract';
 import { useReaderStore } from '../stores/reader';
 import { UNDERLINE_MODE_OPTIONS } from '../styles/reader-theme';
 import { toRrGgBb } from '../styles/ui-theme';
 import { CHINESE_CONVERT_OPTIONS } from '../utils/chinese-convert';
+import { redirectPresetColors } from '../utils/read-style-presets';
 
 const props = withDefaults(defineProps<{ target?: 'global' | 'book' }>(), { target: 'global' });
 const reader = useReaderStore();
@@ -67,14 +72,48 @@ const TITLE_MODE_OPTIONS = [
 
 const UNDERLINE_OPTIONS = UNDERLINE_MODE_OPTIONS.map((o) => ({ value: String(o.value), label: o.label }));
 
-/** 翻页动画（`PageAnim.kt:9-17`） */
+/** 翻页动画（`PageAnim.kt:9-17`）；`3 滚动` = 本仓当前的滚动模式 */
 const PAGE_ANIM_OPTIONS = [
+  { value: '3', label: '滚动（连续滚动，滚动条在窗口最右侧）' },
   { value: '0', label: '覆盖' },
   { value: '1', label: '滑动' },
   { value: '2', label: '仿真' },
-  { value: '3', label: '滚动' },
   { value: '4', label: '无动画' },
 ] as const;
+
+/** 页眉/页脚显示模式（`ReadTipConfig.getHeaderModes` / `getFooterModes`） */
+const HEADER_MODE_OPTIONS = [
+  { value: '0', label: '自动隐藏（向下滚动时收起）' },
+  { value: '1', label: '始终显示' },
+  { value: '2', label: '隐藏' },
+] as const;
+const FOOTER_MODE_OPTIONS = [
+  { value: '0', label: '显示' },
+  { value: '1', label: '隐藏' },
+] as const;
+
+/**
+ * 字体候选（`#223` 字体 Tab）。
+ *
+ * ⚠️ Web 与 Android 的根本差别：Legado 存的是**设备上的字体名**，本仓在浏览器里，
+ * 用户机器上**没有**那些字体 ⇒ 直接照搬上游字体名会得到「设了但看不出变化」。
+ * 所以这里给的是「Windows/Chromium 上基本都有的字体族 + CSS 通用族」，
+ * 并保留**自定义输入**（用户可以粘任何 font-family 串，`cssFontFamily` 会补回退）。
+ */
+const FONT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '', label: '系统默认' },
+  { value: 'system-ui', label: '系统界面字体' },
+  { value: '"Microsoft YaHei"', label: '微软雅黑' },
+  { value: '"SimSun"', label: '宋体' },
+  { value: '"SimHei"', label: '黑体' },
+  { value: '"KaiTi"', label: '楷体' },
+  { value: '"FangSong"', label: '仿宋' },
+  { value: 'serif', label: '衬线（serif）' },
+  { value: 'sans-serif', label: '无衬线（sans-serif）' },
+  { value: 'monospace', label: '等宽（monospace）' },
+  { value: '"Source Han Serif SC"', label: '思源宋体' },
+  { value: '"Noto Serif CJK SC"', label: 'Noto 宋体' },
+];
 
 /** 文字颜色和背景预设（照抄上游 `defaultData/readConfig.json` 的 6 套命名样式） */
 const READ_STYLE_PRESETS = [
@@ -86,20 +125,38 @@ const READ_STYLE_PRESETS = [
   { key: 'p5', label: '预设5', patch: { bgStr: '#ABCEE0', textColor: '#3D4C54', textAccentColor: '#E53935', bgStrNight: '#3C3F43', textColorNight: '#90BFF5', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100 } },
 ] as const;
 
+/**
+ * 应用预设：★ **颜色按当前生效的颜色集重定向**（`#223` 的真修复体）。
+ * 用户在夜间主题点预设，改白天的槽是**看不见效果**的 —— 上游正是按当前模式写槽
+ * （`ReadBookConfig.kt:1075-1094`），这里对齐它。
+ */
 function applyPreset(p: (typeof READ_STYLE_PRESETS)[number]): void {
-  commit(p.patch as ReadStyleOverride);
+  commit(redirectPresetColors(p.patch as ReadStyleOverride, reader.readerColorSetName));
 }
+
+/* ---------------- 字段定义（数据驱动渲染） ---------------- */
 
 type FieldDef =
   | { kind: 'num'; key: ReadStyleKey | 'chineseConverterType'; label: string; min: number; max: number; step?: number; unit?: string }
   | { kind: 'sel'; key: ReadStyleKey | 'chineseConverterType'; label: string; options: readonly { value: string; label: string }[] }
   | { kind: 'bool'; key: ReadStyleKey | 'chineseConverterType'; label: string }
-  | { kind: 'color'; key: ReadStyleKey | 'chineseConverterType'; label: string; nullable?: boolean };
+  | { kind: 'color'; key: ReadStyleKey | 'chineseConverterType'; label: string; nullable?: boolean }
+  | { kind: 'text'; key: ReadStyleKey | 'chineseConverterType'; label: string; placeholder?: string };
 
-type Section = { key: string; label: string; fields: FieldDef[] };
+/** 信息 Tab 的三段（页眉/页脚 × 左中右） */
+function tipFields(zone: 'header' | 'footer'): FieldDef[] {
+  const z = zone === 'header' ? 'Header' : 'Footer';
+  const out: FieldDef[] = [];
+  for (const pos of ['Left', 'Middle', 'Right'] as const) {
+    out.push({ kind: 'sel', key: `tip${z}${pos}` as ReadStyleKey, label: `${pos === 'Left' ? '左' : pos === 'Middle' ? '中' : '右'}侧内容`, options: READ_TIP_OPTIONS.map((o) => ({ value: String(o.value), label: o.label })) });
+    out.push({ kind: 'text', key: `tip${z}${pos}Template` as ReadStyleKey, label: `${pos === 'Left' ? '左' : pos === 'Middle' ? '中' : '右'}侧模板`, placeholder: '留空 = 用上面选的内容的默认模板' });
+  }
+  return out;
+}
+
+type Section = { key: string; label: string; fields: FieldDef[]; note?: string };
 
 const SECTIONS: Section[] = [
-  { key: 'preset', label: '预设', fields: [] },
   {
     key: 'layout',
     label: '排版',
@@ -113,40 +170,62 @@ const SECTIONS: Section[] = [
     ],
   },
   {
-    key: 'bg',
-    label: '背景',
+    key: 'font',
+    label: '字体',
+    note: 'Web 上只能用**本机装了的字体**；不在列表里可以自己粘 font-family 串。',
     fields: [
-      { kind: 'color', key: 'bgStr', label: '白天背景' },
-      { kind: 'color', key: 'bgStrNight', label: '夜间背景' },
-      { kind: 'color', key: 'bgStrEInk', label: '墨水屏背景' },
-      { kind: 'num', key: 'bgAlpha', label: '背景透明度', min: 0, max: 100, unit: '%' },
+      { kind: 'sel', key: 'textFont', label: '正文字体', options: FONT_OPTIONS.map((f) => ({ value: f.value, label: f.label })) },
+      { kind: 'text', key: 'textFont', label: '正文字体（自定义）', placeholder: '例："Noto Serif SC", serif' },
+      { kind: 'sel', key: 'titleFont', label: '标题字体', options: FONT_OPTIONS.map((f) => ({ value: f.value, label: f.label })) },
+      { kind: 'text', key: 'titleFont', label: '标题字体（自定义）', placeholder: '留空 = 跟随正文' },
     ],
   },
-  {
-    key: 'color',
-    label: '文字',
-    fields: [
-      { kind: 'color', key: 'textColor', label: '白天正文' },
-      { kind: 'color', key: 'textColorNight', label: '夜间正文' },
-      { kind: 'color', key: 'textColorEInk', label: '墨水屏正文' },
-      { kind: 'color', key: 'textAccentColor', label: '白天强调' },
-      { kind: 'color', key: 'textAccentColorNight', label: '夜间强调' },
-      { kind: 'color', key: 'textAccentColorEInk', label: '墨水屏强调' },
-    ],
-  },
+  { key: 'convert', label: '简繁', fields: [{ kind: 'sel', key: 'chineseConverterType', label: '简繁转换', options: CHINESE_CONVERT_OPTIONS.map((o) => ({ value: String(o.value), label: o.label })) }] },
   {
     key: 'padding',
     label: '边距',
     fields: [
-      { kind: 'num', key: 'paddingTop', label: '上', min: 0, max: 200, unit: 'px' },
-      { kind: 'num', key: 'paddingLeft', label: '左', min: 0, max: 200, unit: 'px' },
-      { kind: 'num', key: 'paddingRight', label: '右', min: 0, max: 200, unit: 'px' },
-      { kind: 'num', key: 'paddingBottom', label: '下', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'paddingTop', label: '正文上', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'paddingLeft', label: '正文左', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'paddingRight', label: '正文右', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'paddingBottom', label: '正文下', min: 0, max: 200, unit: 'px' },
     ],
   },
   {
+    key: 'info',
+    label: '信息',
+    note: '页眉 / 页脚（`#221`）。模板里可用：{书名} {章节} {时间} {页码} {总页数} {阅读进度} {章节序号} {章节总数} {电量}。',
+    fields: [
+      { kind: 'sel', key: 'headerMode', label: '页眉', options: HEADER_MODE_OPTIONS },
+      ...tipFields('header'),
+      { kind: 'num', key: 'tipTextSize', label: '字号', min: 5, max: 50, unit: 'px' },
+      { kind: 'color', key: 'tipColor', label: '文字颜色', nullable: true },
+      { kind: 'bool', key: 'showHeaderLine', label: '页眉下画线' },
+      { kind: 'num', key: 'headerPaddingTop', label: '页眉上边距', min: 0, max: 60, unit: 'px' },
+      { kind: 'num', key: 'headerPaddingLeft', label: '页眉左边距', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'headerPaddingRight', label: '页眉右边距', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'headerPaddingBottom', label: '页眉下边距', min: 0, max: 60, unit: 'px' },
+      { kind: 'sel', key: 'footerMode', label: '页脚', options: FOOTER_MODE_OPTIONS },
+      ...tipFields('footer'),
+      { kind: 'color', key: 'tipDividerColor', label: '分隔线颜色', nullable: true },
+      { kind: 'bool', key: 'showFooterLine', label: '页脚上画线' },
+      { kind: 'num', key: 'footerPaddingTop', label: '页脚上边距', min: 0, max: 60, unit: 'px' },
+      { kind: 'num', key: 'footerPaddingLeft', label: '页脚左边距', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'footerPaddingRight', label: '页脚右边距', min: 0, max: 200, unit: 'px' },
+      { kind: 'num', key: 'footerPaddingBottom', label: '页脚下边距', min: 0, max: 60, unit: 'px' },
+    ],
+  },
+  {
+    key: 'anim',
+    label: '动画',
+    note: '只有「滚动」是已实现的模式（滚动条在窗口最右侧）；其余档位是分页模式，`#224` 起做，**现在选了不会生效**。',
+    fields: [{ kind: 'sel', key: 'pageAnim', label: '翻页模式', options: PAGE_ANIM_OPTIONS }],
+  },
+  { key: 'preset', label: '样式预设', fields: [] },
+  {
     key: 'title',
     label: '标题',
+    note: '章节标题区（在「信息」页眉之上的那一行标题）。',
     fields: [
       { kind: 'sel', key: 'titleMode', label: '位置', options: TITLE_MODE_OPTIONS },
       { kind: 'num', key: 'titleSize', label: '字号', min: 0, max: 120, unit: 'px' },
@@ -169,23 +248,26 @@ const SECTIONS: Section[] = [
     ],
   },
   {
-    key: 'convert',
-    label: '简繁',
+    key: 'color',
+    label: '背景与颜色',
+    note: '★ 这里是**当前颜色集**（白天 / 夜间 / 墨水屏）对应的那一套；切主题看另一套。',
     fields: [
-      { kind: 'sel', key: 'chineseConverterType', label: '简繁转换', options: CHINESE_CONVERT_OPTIONS.map((o) => ({ value: String(o.value), label: o.label })) },
-    ],
-  },
-  {
-    key: 'anim',
-    label: '动画',
-    fields: [
-      { kind: 'sel', key: 'pageAnim', label: '翻页动画', options: PAGE_ANIM_OPTIONS },
+      { kind: 'color', key: 'bgStr', label: '背景' },
+      { kind: 'color', key: 'textColor', label: '正文' },
+      { kind: 'color', key: 'textAccentColor', label: '强调色' },
+      { kind: 'num', key: 'bgAlpha', label: '背景透明度', min: 0, max: 100, unit: '%' },
     ],
   },
 ];
 
+/** 面板里露出来的 Tab 顺序（用户指定的七个在前面，标题/下划线/背景作为补充在后面） */
+const TAB_ORDER = ['layout', 'font', 'convert', 'padding', 'info', 'anim', 'preset', 'title', 'underline', 'color'];
+const SECTIONS_BY_KEY = new Map(SECTIONS.map((s) => [s.key, s]));
+const TABS = TAB_ORDER.map((k) => SECTIONS_BY_KEY.get(k)).filter((s): s is Section => !!s);
+
 const activeSection = ref<string>('layout');
-const activeFields = computed(() => SECTIONS.find((s) => s.key === activeSection.value)?.fields ?? []);
+const activeDef = computed(() => TABS.find((s) => s.key === activeSection.value) ?? TABS[0]!);
+const activeFields = computed(() => activeDef.value.fields);
 
 function valueOf(k: string): unknown {
   if (k === 'chineseConverterType') return reader.prefs.chineseConverterType;
@@ -197,8 +279,13 @@ function applyValue(k: string, v: unknown): void {
     reader.patchPrefs({ chineseConverterType: Number(v) });
     return;
   }
-  if (k === 'textBold' || k === 'titleMode' || k === 'underlineMode' || k === 'pageAnim') {
-    commit({ [k]: Number(v) } as ReadStyleOverride);
+  if (k === 'textBold' || k === 'titleMode' || k === 'underlineMode' || k === 'pageAnim'
+    || k === 'headerMode' || k === 'footerMode'
+    || k.startsWith('tipHeader') || k.startsWith('tipFooter')) {
+    // ★ 信息位是**枚举**，模板是字符串：两者都以前缀 `tip` 开头，必须分开判，
+    //   否则模板输入会被 Number() 变成 NaN —— 那是「输入模板没反应」的直接原因。
+    if (k.endsWith('Template')) commit({ [k]: String(v) } as ReadStyleOverride);
+    else commit({ [k]: Number(v) } as ReadStyleOverride);
     return;
   }
   commit({ [k]: v } as ReadStyleOverride);
@@ -247,18 +334,21 @@ function onColorInput(k: string, e: Event): void {
 
     <div class="rsp-cats">
       <button
-        v-for="s in SECTIONS" :key="s.key"
+        v-for="s in TABS" :key="s.key"
         class="rsp-cat" :class="{ on: activeSection === s.key }"
+        :data-tab="s.key"
         :disabled="blocked" @click="activeSection = s.key"
       >{{ s.label }}</button>
     </div>
 
+    <div v-if="activeDef.note" class="rsp-note-in">{{ activeDef.note }}</div>
+
     <div v-if="!blocked" class="rsp-body">
-      <!-- 预设：文字颜色和背景 -->
+      <!-- 预设：单击应用（★ 颜色按当前颜色集重定向） -->
       <div v-if="activeSection === 'preset'" class="rsp-presets">
         <button
           v-for="p in READ_STYLE_PRESETS" :key="p.key"
-          class="rsp-preset" :title="p.label"
+          class="rsp-preset" :title="p.label" :data-preset="p.key"
           @click="applyPreset(p)"
         >
           <span
@@ -269,7 +359,7 @@ function onColorInput(k: string, e: Event): void {
         </button>
       </div>
 
-      <div v-for="f in activeFields" :key="f.key" class="rsp-row">
+      <div v-for="f in activeFields" :key="`${activeSection}-${f.kind}-${f.label}`" class="rsp-row">
         <label class="rsp-label">{{ f.label }}</label>
 
         <!-- 数值：− 滑块 + -->
@@ -286,7 +376,7 @@ function onColorInput(k: string, e: Event): void {
           </div>
         </template>
 
-        <!-- 下拉 / 按钮组 -->
+        <!-- 枚举：按钮组 -->
         <template v-else-if="f.kind === 'sel'">
           <div class="rsp-btns">
             <button
@@ -323,6 +413,21 @@ function onColorInput(k: string, e: Event): void {
             </label>
           </div>
         </template>
+
+        <!-- 文本（模板 / 自定义字体） -->
+        <template v-else-if="f.kind === 'text'">
+          <input
+            class="rsp-text" type="text" :value="(valueOf(f.key) as string) ?? ''"
+            :placeholder="f.placeholder" :disabled="blocked"
+            @change="applyValue(f.key, ($event.target as HTMLInputElement).value)"
+          />
+        </template>
+      </div>
+
+      <!-- 模板占位符速查（只在该 Tab 显示，避免到处重复） -->
+      <div v-if="activeSection === 'info'" class="rsp-ph">
+        <span>可用占位符：</span>
+        <code v-for="(v, k) in READER_INFO_PLACEHOLDERS" :key="k">{{ v }}</code>
       </div>
     </div>
 
@@ -337,6 +442,11 @@ function onColorInput(k: string, e: Event): void {
 .rsp-share {
   display: inline-flex; align-items: center; gap: 6px;
   margin-bottom: 8px; font-size: 12px; color: var(--text-0); cursor: pointer;
+}
+.rsp-note-in {
+  margin: 0 0 10px; padding: 7px 10px; border-radius: 6px;
+  background: var(--bg-2); border: 1px solid var(--border);
+  font-size: 12px; line-height: 1.6; color: var(--muted);
 }
 .rsp-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; }
 .rsp-preset {
@@ -375,7 +485,7 @@ function onColorInput(k: string, e: Event): void {
   display: flex; align-items: center; gap: 10px; justify-content: space-between;
   min-height: 32px;
 }
-.rsp-label { font-size: 12.5px; color: var(--text-0); min-width: 72px; }
+.rsp-label { font-size: 12.5px; color: var(--text-0); min-width: 96px; }
 
 .rsp-num { display: flex; align-items: center; gap: 8px; flex: 1; justify-content: flex-end; }
 .rsp-nudge {
@@ -385,9 +495,7 @@ function onColorInput(k: string, e: Event): void {
 }
 .rsp-nudge:hover:not(:disabled) { background: var(--bg-3); }
 .rsp-nudge:disabled { opacity: 0.35; cursor: not-allowed; }
-.rsp-range {
-  width: 140px; accent-color: var(--brand);
-}
+.rsp-range { width: 140px; accent-color: var(--brand); }
 .rsp-value {
   min-width: 52px; text-align: right; font-size: 12px; color: var(--text-0); font-variant-numeric: tabular-nums;
   font-family: var(--mono);
@@ -415,6 +523,23 @@ function onColorInput(k: string, e: Event): void {
   background: none; cursor: pointer;
 }
 .rsp-bool { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); }
+
+.rsp-text {
+  flex: 1; min-width: 0; max-width: 260px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-2); color: var(--text-0);
+  padding: 5px 8px; font-size: 12px; font-family: var(--font);
+}
+.rsp-text:focus { outline: none; border-color: var(--brand); }
+
+.rsp-ph {
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  margin-top: 6px; font-size: 11.5px; color: var(--muted);
+}
+.rsp-ph code {
+  background: var(--bg-2); border: 1px solid var(--border); border-radius: 4px;
+  padding: 1px 5px; font-family: var(--mono); font-size: 11px; color: var(--text-0);
+}
 
 .rsp-note {
   margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
