@@ -1,0 +1,487 @@
+/**
+ * 朗读（TTS）状态机 + Web Speech 引擎适配（`#203`）。
+ *
+ * ## 与上游的对应关系（语义对齐，实现不同 —— 逐条写明）
+ * | 本文件 | 上游 | 说明 |
+ * |---|---|---|
+ * | 逐**句**提交 `speak()` | `TTSReadAloudService.play()` | 上游也是一句一条 utterance（`contentList` 逐条 `speak`） |
+ * | `pause()` = `cancel()` + 记住位置 | `pauseReadAloud()` → `playStop()` | ★ **不是** `speechSynthesis.pause()`：Web Speech 的 pause/resume 在 Chromium 上不可靠（长文本会停、resume 常不生效）⇒ 与上游一样用「停止 + 记住 `nowSpeak`/`paragraphStartPos`」实现可续读的暂停 |
+ * | `onboundary` 记句内偏移 | `TTSUtteranceListener.onRangeStart` | 断点续读精度到「词」；取不到 boundary 事件时从句子开头续读（降级而非报错） |
+ * | 读完本章 ⇒ `nextChapter(auto)` | `nextParagraph()` 末尾 `nextChapter(auto = true)` | 自动续章 |
+ * | 定时 / 章节停 | `timeMinute` / `chapterToStop` | `resetTimer` / `setChapterStop` |
+ *
+ * ## 三条不变量
+ * 1. **只有一个 utterance 在飞**：每次 `speak` 前先 `cancel()`（否则会叠着念）。
+ * 2. **`state` 是唯一真相**：`speaking()` 由引擎自己报，可能与我们的 `state` 短暂不一致 ⇒ 只信 `state`。
+ * 3. **换章/换书必须重置**：不清 `sentences`/`index` 会拿旧章的偏移去新章取文本（静默念错内容）。
+ *
+ * ## 偏好持久化
+ * 上游这些偏好都在 `AppConfig`/`Preference` 里（`ttsSpeechRate` / `ttsFollowSys` / `ttsTimer` / `ttsEngine`），
+ * 而**本仓契约里没有对应实体** ⇒ 按项目约定**留在 localStorage**（不硬塞 user 端点、不造第二份真相源）。
+ */
+import { computed, ref, watch } from 'vue';
+import { defineStore } from 'pinia';
+import { useReaderStore } from './reader';
+import { bodyPosToPara, buildChapterText } from '../utils/chapter-text';
+import {
+  DEFAULT_SPEECH_RATE,
+  SPEECH_RATE_MAX,
+  TIMER_MAX_MIN,
+  chapterStopReached,
+  clampSpeechRate,
+  isNotReadAloud,
+  locateSentence,
+  nextSpeakableIndex,
+  prevSpeakableIndex,
+  speechRateOf,
+  splitSentences,
+  type Sentence,
+} from '../utils/read-aloud-core';
+
+/** 一档可选音色（= 上游 `TextToSpeech.getVoices()` 的一项） */
+export interface SpeechVoice {
+  id: string;
+  name: string;
+  lang: string;
+}
+
+/** 引擎抽象 —— 生产用 `createWebSpeechEngine()`；单测/探针注入替身（`createFakeEngine()`） */
+export interface SpeechEngine {
+  /** 环境有没有这个能力（没有 ⇒ 界面如实说明，别让按钮点了没反应） */
+  available(): boolean;
+  voices(): SpeechVoice[];
+  speak(text: string, opts: {
+    rate: number;
+    voiceId: string | null;
+    onStart: () => void;
+    /** 正在读到的**句内**字符偏移（词级）；引擎不支持时不会回调 */
+    onBoundary: (charIndex: number) => void;
+    onEnd: () => void;
+    onError: (message: string) => void;
+  }): void;
+  cancel(): void;
+}
+
+export type ReadAloudState = 'idle' | 'playing' | 'paused';
+
+const PREF_KEY = 'yuedu-read-aloud';
+
+interface Prefs {
+  rate: number;
+  followSystem: boolean;
+  voiceId: string | null;
+  timerMinutes: number;
+  chapterStop: number;
+  followPosition: boolean;
+}
+
+const DEFAULT_PREFS: Prefs = {
+  rate: DEFAULT_SPEECH_RATE,
+  followSystem: true,
+  voiceId: null,
+  timerMinutes: 0,
+  chapterStop: 0,
+  followPosition: true,
+};
+
+/** localStorage 是**外部输入**（控制台手改 / 旧版本残留）⇒ 逐字段白名单校验，非法就回落默认 */
+function readPrefs(): Prefs {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PREF_KEY) ?? '{}') as Partial<Prefs>;
+    const num = (v: unknown, min: number, max: number, dflt: number): number =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, Math.round(v))) : dflt;
+    return {
+      rate: clampSpeechRate(num(raw.rate, 0, SPEECH_RATE_MAX, DEFAULT_PREFS.rate)),
+      followSystem: typeof raw.followSystem === 'boolean' ? raw.followSystem : DEFAULT_PREFS.followSystem,
+      voiceId: typeof raw.voiceId === 'string' && raw.voiceId ? raw.voiceId : null,
+      timerMinutes: num(raw.timerMinutes, 0, TIMER_MAX_MIN, 0),
+      chapterStop: num(raw.chapterStop, 0, 999, 0),
+      followPosition: typeof raw.followPosition === 'boolean' ? raw.followPosition : DEFAULT_PREFS.followPosition,
+    };
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
+}
+
+/** 生产引擎：`window.speechSynthesis` 的薄包装 */
+export function createWebSpeechEngine(): SpeechEngine {
+  const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
+  return {
+    available: () => !!synth && typeof SpeechSynthesisUtterance !== 'undefined',
+    voices: () => {
+      if (!synth) return [];
+      return synth.getVoices().map((v) => ({ id: v.voiceURI || v.name, name: v.name, lang: v.lang }));
+    },
+    speak(text, o) {
+      if (!synth) {
+        o.onError('当前浏览器没有语音合成能力');
+        return;
+      }
+      // ① 先清干净：否则上一次的 utterance 还在队列里 ⇒ 叠着念
+      synth.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = o.rate;
+      if (o.voiceId) {
+        const hit = synth.getVoices().find((v) => (v.voiceURI || v.name) === o.voiceId);
+        if (hit) u.voice = hit;
+      }
+      u.onstart = o.onStart;
+      u.onend = o.onEnd;
+      u.onerror = (e) => o.onError(String((e as SpeechSynthesisErrorEvent)?.error ?? 'speech error'));
+      // Chromium 支持词级 boundary（其余浏览器可能只给 word/sentence 或不给）⇒ 有就用，没有就降级
+      u.onboundary = (e) => {
+        if (typeof e.charIndex === 'number') o.onBoundary(e.charIndex);
+      };
+      synth.speak(u);
+    },
+    cancel: () => synth?.cancel(),
+  };
+}
+
+/** 替身引擎：单测/探针用（不发声，可手动推进） */
+export function createFakeEngine(): SpeechEngine & { emitEnd(): void; spoken: string[] } {
+  const spoken: string[] = [];
+  let end: (() => void) | null = null;
+  return {
+    spoken,
+    available: () => true,
+    voices: () => [{ id: 'fake', name: '测试音色', lang: 'zh-CN' }],
+    speak(text, o) {
+      spoken.push(text);
+      o.onStart();
+      end = o.onEnd;
+    },
+    cancel: () => {
+      end = null;
+    },
+    emitEnd() {
+      const f = end;
+      end = null;
+      f?.();
+    },
+  };
+}
+
+export const useReadAloudStore = defineStore('readAloud', () => {
+  const reader = useReaderStore();
+
+  const prefs = ref<Prefs>(readPrefs());
+  const state = ref<ReadAloudState>('idle');
+  /** 当前章的句子表（`splitSentences(chapterText)`） */
+  const sentences = ref<Sentence[]>([]);
+  /** 正在朗读的句子下标（= 上游 `nowSpeak`） */
+  const index = ref(0);
+  /** 句内已读到的偏移（= 上游 `paragraphStartPos`；暂停后从这里续读） */
+  const innerPos = ref(0);
+  /** 本次播放已读完的章数（章节停用） */
+  const chaptersDone = ref(0);
+  /** 定时剩余毫秒（0 = 未设） */
+  const timerRemainMs = ref(0);
+  /** 最近的错误（界面要如实显示，不静默） */
+  const error = ref('');
+  /** 引擎（可在测试里替换） */
+  let engine: SpeechEngine = createWebSpeechEngine();
+  let keepAlive: ReturnType<typeof setInterval> | null = null;
+  let ticker: ReturnType<typeof setInterval> | null = null;
+
+  const isPlaying = computed(() => state.value === 'playing');
+  const isPaused = computed(() => state.value === 'paused');
+  const active = computed(() => state.value !== 'idle');
+
+  /** 当前朗读的句子文本（界面显示「正在读：…」） */
+  const currentText = computed(() => sentences.value[index.value]?.text ?? '');
+  /** 当前句的**章内字符偏移**（与正文渲染同一坐标系 ⇒ 可直接给滚动/高亮用） */
+  const currentPos = computed(() => {
+    const s = sentences.value[index.value];
+    return s ? s.start + innerPos.value : 0;
+  });
+  /** 当前句落在第几段（`data-p` 用的下标；跟随滚动靠它） */
+  const currentParagraph = computed(() => {
+    const paras = reader.displayParagraphs ?? [];
+    if (!paras.length) return -1;
+    return bodyPosToPara(buildChapterText(paras), currentPos.value).para;
+  });
+  /** 语速显示值（上游 `upTtsSpeechRateText`） */
+  const rateLabel = computed(() => String(speechRateOf(prefs.value.rate, prefs.value.followSystem)));
+  /** 定时显示（分钟；0 = 未设置） */
+  const timerMinutes = computed(() => (timerRemainMs.value > 0 ? Math.ceil(timerRemainMs.value / 60_000) : 0));
+
+  function savePrefs(): void {
+    try {
+      localStorage.setItem(PREF_KEY, JSON.stringify(prefs.value));
+    } catch {
+      /* 存不下不影响朗读本身（铁律 3：这里不需要打断用户，但偏好会在下次回落默认） */
+    }
+  }
+
+  /** 章内正文（**显示层**：与渲染、划线、搜索同一份文本） */
+  function chapterBody(): string {
+    return buildChapterText(reader.displayParagraphs ?? []).text;
+  }
+
+  /** 重新切句（换章 / 简繁切换 / 首次朗读都要走这里） */
+  function rebuild(): void {
+    sentences.value = splitSentences(chapterBody());
+  }
+
+  function clearTimers(): void {
+    if (keepAlive) { clearInterval(keepAlive); keepAlive = null; }
+    if (ticker) { clearInterval(ticker); ticker = null; }
+  }
+
+  function finish(reason?: string): void {
+    engine.cancel();
+    clearTimers();
+    state.value = 'idle';
+    index.value = 0;
+    innerPos.value = 0;
+    sentences.value = [];
+    timerRemainMs.value = 0;
+    if (reason) error.value = reason;
+  }
+
+  /**
+   * 从 `index`/`innerPos` 处开始念一句，并在结束时推进。
+   * ★ 每次只提交**一句**：这样 `pause` 的「停住 + 记住位置」才是精确的（上游同款做法）。
+   *
+   * ★★ 跳段用 **while 循环**而不是「跳一段就 `advance()` 再进来」的递归：
+   *   一章里「整句都是标点」的连续段（表格线、装饰符号、引文残片）能有几百句，
+   *   递归深度 = 句数 ⇒ 爆栈。这是**静默**故障（只在特定正文上出现），必须避免。
+   */
+  function speakCurrent(): void {
+    if (state.value !== 'playing') return;
+    const list = sentences.value;
+    if (!list.length) {
+      void nextChapter(true);
+      return;
+    }
+    // 向前找第一句「有内容且不是纯标点」的；同时它就是新的 `index`
+    let i = Math.max(0, Math.min(index.value, list.length - 1));
+    let text = sliceFromInnerPos(list[i]!);
+    while (!text.trim() || isNotReadAloud(text)) {
+      i += 1;
+      if (i >= list.length) {
+        void nextChapter(true); // 章尾 ⇒ 自动续下一章
+        return;
+      }
+      // 跳过整句时 `innerPos` 必须归零（它只对**当前句**有意义）
+      innerPos.value = 0;
+      index.value = i;
+      text = sliceFromInnerPos(list[i]!);
+    }
+    index.value = i;
+    engine.speak(text, {
+      rate: speechRateOf(prefs.value.rate, prefs.value.followSystem),
+      voiceId: prefs.value.voiceId,
+      onStart: () => { error.value = ''; },
+      onBoundary: (charIndex) => { innerPos.value = Math.max(0, innerPos.value + charIndex); },
+      onEnd: () => { innerPos.value = 0; advance(1); },
+      onError: (msg) => {
+        // 不静默：「念不出来」必须让用户看见（铁律 3）
+        error.value = `朗读出错：${msg}`;
+        pause();
+      },
+    });
+  }
+
+  /** 当前句从 `innerPos` 起的剩余文本（越界收敛到空串，绝不抛错） */
+  function sliceFromInnerPos(s: Sentence): string {
+    const from = Math.max(0, Math.min(innerPos.value, s.text.length));
+    return s.text.slice(from);
+  }
+
+  /** 推进到下一个可朗读的句子；越过章尾 ⇒ 自动续章 */
+  function advance(from: number): void {
+    if (state.value !== 'playing') return;
+    const next = nextSpeakableIndex(sentences.value, from);
+    if (next < 0) {
+      void nextChapter(true);
+      return;
+    }
+    index.value = next;
+    innerPos.value = 0; // 换句 ⇒ 句内偏移归零（否则会拿上一句的偏移去切下一句）
+    speakCurrent();
+  }
+
+  function startTicker(): void {
+    clearTimers();
+    // 定时（分钟）：到点即停
+    if (timerRemainMs.value > 0) {
+      ticker = setInterval(() => {
+        timerRemainMs.value = Math.max(0, timerRemainMs.value - 1000);
+        if (timerRemainMs.value === 0) finish();
+      }, 1000);
+    }
+    /**
+     * ★ Chromium 的 `speechSynthesis` 有一个长期问题：连续说话时可能「停住不再出声」。
+     * 社区通行做法是周期性 `resume()` 把队列唤醒（对已经是 speaking 的状态是幂等的）。
+     * 这是**平台缺陷的规避**，不是上游语义（Android 的 TextToSpeech 不需要这一步）。
+     */
+    keepAlive = setInterval(() => {
+      if (state.value !== 'playing') return;
+      const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
+      try { synth?.resume(); } catch { /* 引擎不支持就算了，不影响正常路径 */ }
+    }, 5000);
+  }
+
+  /** 开始/继续朗读当前章 */
+  function play(): void {
+    if (!engine.available()) {
+      error.value = '当前浏览器没有语音合成能力（speechSynthesis 不可用）';
+      return;
+    }
+    if (state.value === 'playing') return;
+    if (!reader.chapter?.paragraphs?.length) {
+      error.value = '当前章节没有可朗读的正文';
+      return;
+    }
+    if (!sentences.value.length) {
+      rebuild();
+      // 续读：没有历史位置就从第一句有字的开始
+      const first = nextSpeakableIndex(sentences.value, 0);
+      index.value = first < 0 ? 0 : first;
+    }
+    state.value = 'playing';
+    error.value = '';
+    startTicker();
+    speakCurrent();
+  }
+
+  /** 暂停（记住位置；`resume()` 从这里继续） */
+  function pause(): void {
+    if (state.value !== 'playing') return;
+    engine.cancel();
+    clearTimers();
+    state.value = 'paused';
+  }
+
+  function resume(): void {
+    play();
+  }
+
+  function stop(): void {
+    finish();
+  }
+
+  /** 上一段 / 下一段（段 = 句，对齐上游 `prevParagraph`/`nextParagraph`） */
+  function prevParagraph(): void {
+    if (!sentences.value.length) return;
+    const i = prevSpeakableIndex(sentences.value, index.value - 1);
+    if (i < 0) return;
+    index.value = i;
+    innerPos.value = 0;
+    if (state.value === 'playing') { engine.cancel(); speakCurrent(); }
+  }
+  function nextParagraph(): void {
+    if (!sentences.value.length) return;
+    const i = nextSpeakableIndex(sentences.value, index.value + 1);
+    if (i < 0) { void nextChapter(true); return; }
+    index.value = i;
+    innerPos.value = 0;
+    if (state.value === 'playing') { engine.cancel(); speakCurrent(); }
+  }
+
+  /** 上一章 / 下一章（`auto` = 朗读到章尾自动续；自动续章不计入「章节停」以外的干预） */
+  async function stepChapter(delta: number, auto: boolean): Promise<void> {
+    const chs = reader.detail?.chapters ?? [];
+    const at = reader.chapterIdx;
+    const target = at + delta;
+    if (at < 0 || target < 0 || target >= chs.length) {
+      if (auto) finish('已到最后一章，朗读结束');
+      return;
+    }
+    if (auto) {
+      chaptersDone.value += 1;
+      if (chapterStopReached(chaptersDone.value, prefs.value.chapterStop)) {
+        finish(`已朗读 ${chaptersDone.value} 章（章节停）`);
+        return;
+      }
+    }
+    const wasPlaying = state.value === 'playing';
+    sentences.value = [];
+    index.value = 0;
+    innerPos.value = 0;
+    await reader.openChapter(chs[target]!);
+    rebuild();
+    if (wasPlaying) { state.value = 'playing'; speakCurrent(); }
+  }
+  const nextChapter = (auto = false) => stepChapter(1, auto);
+  const prevChapter = () => stepChapter(-1, false);
+
+  /* ---- 偏好设置（全部落 localStorage） ---- */
+  function setRate(v: number): void {
+    prefs.value.rate = clampSpeechRate(v);
+    savePrefs();
+    if (state.value === 'playing') { engine.cancel(); speakCurrent(); } // 立即生效
+  }
+  function setFollowSystem(v: boolean): void {
+    prefs.value.followSystem = !!v;
+    savePrefs();
+    if (state.value === 'playing') { engine.cancel(); speakCurrent(); }
+  }
+  function setVoice(v: string | null): void {
+    prefs.value.voiceId = v || null;
+    savePrefs();
+  }
+  function setFollowPosition(v: boolean): void {
+    prefs.value.followPosition = !!v;
+    savePrefs();
+  }
+  /** 定时：`minute = 0` ⇒ 关闭 */
+  function setTimer(minute: number): void {
+    const m = Math.max(0, Math.min(TIMER_MAX_MIN, Math.round(minute) || 0));
+    prefs.value.timerMinutes = m;
+    timerRemainMs.value = m * 60_000;
+    savePrefs();
+    if (state.value === 'playing') startTicker();
+  }
+  /** 章节停：`count = 0` ⇒ 关闭 */
+  function setChapterStop(count: number): void {
+    prefs.value.chapterStop = Math.max(0, Math.min(999, Math.round(count) || 0));
+    chaptersDone.value = 0;
+    savePrefs();
+  }
+
+  /** 换书/关浮层时复位（不清偏好） */
+  function reset(): void {
+    engine.cancel();
+    clearTimers();
+    state.value = 'idle';
+    sentences.value = [];
+    index.value = 0;
+    innerPos.value = 0;
+    chaptersDone.value = 0;
+    error.value = '';
+  }
+
+  /** 章内容变化（换章 / 简繁转换 / 净化）⇒ 重新切句；正在朗读则从新章第一句继续 */
+  watch(
+    () => reader.displayParagraphs,
+    () => {
+      if (!active.value) return;
+      const wasPlaying = state.value === 'playing';
+      if (wasPlaying) engine.cancel();
+      rebuild();
+      const first = nextSpeakableIndex(sentences.value, 0);
+      index.value = first < 0 ? 0 : first;
+      innerPos.value = 0;
+      if (wasPlaying) { state.value = 'playing'; speakCurrent(); }
+    },
+  );
+  /** 关阅读浮层 ⇒ 停朗读（否则声音会在关掉界面后继续） */
+  watch(() => reader.open, (v) => { if (!v) reset(); });
+
+  /** 仅测试/探针用：替换引擎 */
+  function __setEngine(e: SpeechEngine): void {
+    engine = e;
+  }
+
+  return {
+    prefs, state, isPlaying, isPaused, active, sentences, index, innerPos, error,
+    currentText, currentPos, currentParagraph, rateLabel, timerMinutes, chaptersDone,
+    play, pause, resume, stop, prevParagraph, nextParagraph, nextChapter, prevChapter,
+    setRate, setFollowSystem, setVoice, setFollowPosition, setTimer, setChapterStop, reset,
+    refreshSentences: rebuild,
+    __setEngine,
+  };
+});

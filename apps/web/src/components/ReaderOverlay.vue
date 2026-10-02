@@ -11,6 +11,9 @@ import MediaPlayer from './MediaPlayer.vue';
 import AddToShelfDialog from './AddToShelfDialog.vue';
 // `#164`：阅读样式面板 —— 与「设置 → 阅读」**同一个组件**（这里 target="book" 改当前书）
 import ReadStylePanel from './ReadStylePanel.vue';
+// `#203`：朗读（TTS）浮条 —— 逻辑在 stores/read-aloud.ts，本组件只显示状态 + 转发动作
+import ReadAloudBar from './ReadAloudBar.vue';
+import { useReadAloudStore } from '../stores/read-aloud';
 // 全局 Toast（操作反馈：已加书签 / 目录已更新 / 缓存进度…）
 import { toast } from '../toast';
 // 字典（4-5）：规则 + 查词（执行在服务端 `/api/dict/query`，见 stores/dict.ts）
@@ -455,6 +458,29 @@ function onBodyScroll(): void {
 const sidePanel = ref(false);
 const sideTab = ref<'toc' | 'bookmarks' | 'highlights' | 'search'>('toc');
 const readStyleOpen = ref(false);
+/**
+ * `#203` 朗读浮条是否展开。
+ *
+ * ★ **默认不展开**：浮条会占掉浮层底部一条，正文可视高度变小；
+ * 而「进入阅读就想被念」不是多数人的诉求（用户是主动点「🔊 朗读」才要）。
+ * 一旦朗读**真的在跑**（`al.active`）就保持展开 —— 暂停/停止由用户点，
+ * 不在用户操作时自动收起（自动收起会让人以为朗读停了）。
+ */
+const alOpen = ref(false);
+const al = useReadAloudStore();
+/**
+ * 工具条入口的三态点击（**每种都有明确结果，不留「点了没反应」的分支**）：
+ * · 未展开且没在念 → 展开浮条
+ * · 已展开且没在念 → 收起浮条
+ * · **正在念 / 已暂停** → 停止（此时收起浮条会让用户失去停止入口，声音还在响 ⇒ 不能这么做）
+ */
+function onReadAloudEntry(): void {
+  if (al.active) {
+    al.stop();
+    return;
+  }
+  alOpen.value = !alOpen.value;
+}
 const sideTocEl = ref<HTMLElement | null>(null);
 /** 侧栏根元素（打开「搜索」tab 后把输入框聚焦用） */
 const sideEl = ref<HTMLElement | null>(null);
@@ -964,6 +990,23 @@ function scrollToChapterPos(pos: number): void {
 }
 
 /**
+ * `#203` 跟随朗读位置：滚到当前朗读句所在段。
+ *
+ * 与 `scrollToChapterPos` 的区别：**不闪**。
+ * 闪一下是给「用户点了一下跳转」用的反馈；朗读是持续行为，每句都闪会一直晃眼。
+ */
+function followReadAloud(pos: number): void {
+  const el = bodyEl.value;
+  if (!el) return;
+  const paras = r.displayParagraphs ?? [];
+  const idx = paras.length ? bodyPosToPara(buildChapterText(paras), pos).para : 0;
+  const target =
+    el.querySelector<HTMLElement>(`.rd-content p[data-p="${idx}"]`) ??
+    el.querySelector<HTMLElement>(`.rd-content p:nth-of-type(${idx + 1})`);
+  target?.scrollIntoView({ block: 'center' });
+}
+
+/**
  * 字典结果的消毒 + 渲染前处理都在 `utils/dict-html.ts` 的 `decorateDictHtml` 里
  * （内部先调 `sanitizeHtml`）—— 这里不再单独引用消毒函数，避免两处规则漂移。
  */
@@ -1169,6 +1212,15 @@ onBeforeUnmount(() => {
             </span>
             <button class="btn mini" title="书内搜索（只搜已缓存的正文）" @click="openSearchTab()">🔍 搜索</button>
             <button class="btn mini" title="阅读样式（本书覆盖）" @click="readStyleOpen = true">⚙ 样式</button>
+            <!-- `#203` 朗读（TTS）：点一次展开底部浮条（不自动开始念 —— 见 `alOpen` 的注释）
+                 ★ 媒体源与漫画源**不给入口**：它们没有文字正文（`displayParagraphs` 为空），
+                   给了就是「点了必然报『没有可朗读的正文』」。 -->
+            <button
+              v-if="!isMedia && !isComic"
+              class="btn mini" :class="{ primary: al.active }" data-al-open
+              :title="al.active ? '停止朗读' : alOpen ? '收起朗读浮条' : '朗读本章（可设语速 / 音色 / 定时 / 章节停）'"
+              @click="onReadAloudEntry()"
+            >{{ al.active ? '🔊 停止朗读' : alOpen ? '🔊 收起朗读' : '🔊 朗读' }}</button>
             <button class="btn mini" :disabled="r.chapterIdx >= (r.detail?.chapters?.length ?? 0) - 1" @click="r.chOffset(1)" title="快捷键 →">下一章 →</button>
           </div>
           <!-- `#164`：标题是正文卡片的**兄弟**节点 ⇒ 变量要单独绑一次（用不含 background 的那组） -->
@@ -1670,6 +1722,14 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <!-- `#203` 朗读浮条：贴在 `.se-panel` 底部（绝对定位）。
+         ★ 只在**正文视图**挂载：详情/目录视图没有正文，念不了；
+           漫画（图片）与音视频源同理（`isMedia` / `isComic` 由浮条入口的 v-if 一起挡掉）。 -->
+    <ReadAloudBar
+      v-if="(alOpen || al.active) && !isMedia && !isComic"
+      @follow="followReadAloud"
+    />
   </div>
 </template>
 
@@ -1709,7 +1769,9 @@ onBeforeUnmount(() => {
 .se-panel.maxed { width: 100%; max-width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
 .se-panel.maxed .se-body { max-width: min(918px, 100%); margin-left: auto; margin-right: auto; }
 .se-kind { font-size: 12px; color: var(--muted); }
-.se-body { padding: 14px 18px; overflow: auto; }
+/* `flex: 1; min-height: 0`：**必须有** `min-height: 0` —— flex 子项默认 `min-height: auto`，
+   正文一长就不肯收缩，底部追加的朗读浮条（`#203`）会被顶出浮层外。 */
+.se-body { padding: 14px 18px; overflow: auto; flex: 1; min-height: 0; }
 .rd-head { display: flex; gap: 14px; margin-bottom: 12px; }
 .rd-title { font-weight: 700; font-size: 17px; }
 .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
