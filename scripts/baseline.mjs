@@ -108,8 +108,12 @@ function checkKeyWordUsable(kw) {
   );
 }
 
-/** 搜索回退词表（第一个是源自带的有效 checkKeyWord；其余是默认词） */
-const DEFAULT_KEYWORDS = ['我的', '剑']; // 上游 CheckSource.keyword = "我的"（CheckSource.kt:17）
+/**
+ * 搜索回退词表（★ 用户 2026-10-02 拍板：**只用 `我的`**，不得再加 `剑`/`剑来` 之类）。
+ * 依据：上游 `CheckSource.keyword = "我的"`（`CheckSource.kt:17`）—— 用同一个词才能横向比较。
+ * 第一个元素仍是源自带的有效 checkKeyWord（按上游 getCheckKeyword 语义过滤后）。
+ */
+const DEFAULT_KEYWORDS = ['我的'];
 
 /** 源 id → checkKeyWord（文件源从语料读；导入源从 overlay 读） */
 function keywordMap() {
@@ -261,7 +265,8 @@ async function probe(src) {
    *
    * 为什么不是「一个词定生死」：搜索 0 条**不等于源坏了** —— 常见是「该站确实没有这本书」。
    * 旧版只用一个词，把这类全部记成故障（用户 2026-10-02 质疑「故障率怎么这么高」）。
-   * 现在按顺序试：① 源自带的 checkKeyWord（已按上游语义过滤）② `我的` ③ `剑`。
+   * 现在按顺序试：① 源自带的 checkKeyWord（已按上游语义过滤）② **`我的`**（上游默认词）。
+   * ★ 用户 2026-10-02 拍板：**只用 `我的`**，不许再加 `剑`/`剑来` —— 统一关键词才能横向比较。
    * 遇到**真错误**（网络/规则类）就不再换词（换词也救不回来，白打请求）。
    */
   const kws = [];
