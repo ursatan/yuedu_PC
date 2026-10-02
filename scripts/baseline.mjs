@@ -11,6 +11,9 @@
  *   node scripts/baseline.mjs --offset 210 --limit 210   只跑第 211~420 个（分段跑全量用）
  *   node scripts/baseline.mjs --only 腾讯漫画      只跑名称匹配的源
  *   node scripts/baseline.mjs --only-file ids.txt  只跑 ids.txt 里列的源 id（每行一个；复跑故障清单用）
+ *   node scripts/baseline.mjs --chain both            跑双链：搜索→正文 **且** 发现→正文
+ *   node scripts/baseline.mjs --heartbeat-sec 30      心跳间隔（默认 30s，日志永不静默）
+ *   node scripts/baseline.mjs --stall-abort-sec 300   停滞多久就抓现场并退出（退出码 3，交外层换新实例）
  *   node scripts/baseline.mjs --tag mytag          给输出文件加标签（data/baseline/<tag>.json）
  *   node scripts/baseline.mjs --concurrency 3     并发（默认 3；站点抖动大时降到 2）
  *   node scripts/baseline.mjs --diff <旧.json> [新.json]   只列「由通过变失败」的源
@@ -171,6 +174,43 @@ const limit = Number(flag('limit', 0));
 const offset = Number(flag('offset', 0));
 if (offset > 0) targets = targets.slice(offset, limit > 0 ? offset + limit : undefined);
 else if (limit > 0) targets = targets.slice(0, limit);
+/**
+ * ★ **跑哪条链**（2026-10-02 用户要求「跑双链：搜索→正文；发现→正文」）。
+ *   `search`（默认，与历史基线可比）· `explore`（只跑发现链）· `both`（两条都跑）。
+ *
+ * 为什么必须两条都跑：`searchUrl` 为空的源只能走发现页，搜索链必然 0 条把它判成故障；
+ * 而「发现页能列书、点进去正文却是空」也是独立失败面。两条链的 `ok` 判定口径完全相同。
+ */
+const CHAIN = (flag('chain', 'search') ?? 'search').toLowerCase();
+if (!['search', 'explore', 'both'].includes(CHAIN)) throw new Error(`--chain 只支持 search|explore|both，实得 ${CHAIN}`);
+
+/** 哪些源声明了 `exploreUrl`（只有它们才值得跑发现链） */
+function exploreMap() {
+  const m = new Set();
+  const dir = 'data/sources/book-482';
+  if (existsSync(dir)) {
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith('.json')) continue;
+      try {
+        const j = JSON.parse(readFileSync(join(dir, f), 'utf8'));
+        if (String(j?.exploreUrl ?? '').trim()) m.add(f.replace(/\.json$/, ''));
+      } catch {
+        /* 跳过坏文件 */
+      }
+    }
+  }
+  try {
+    const ov = JSON.parse(readFileSync('data/imported-sources.json', 'utf8'));
+    for (const s of ov.sources ?? []) {
+      if (s?.id && String(s?.raw?.exploreUrl ?? '').trim()) m.add(s.id);
+    }
+  } catch {
+    /* 无 overlay */
+  }
+  return m;
+}
+const EXPLORE_IDS = exploreMap();
+
 const CONC = Number(flag('concurrency', 3));
 /** 静默模式：后台跑时每 25 个源才打一行，避免刷屏/抢 IO */
 const QUIET = args.includes('--quiet');
@@ -270,30 +310,166 @@ async function probe(src) {
   return rec;
 }
 
-/* ── 并发执行（低并发 + 进度输出） ─────────────────────────────────── */
+/**
+ * ★ **发现链**：`发现(home) → 详情 → 目录 → 正文`（2026-10-02 用户要求「跑双链」）。
+ *
+ * 为什么必须单独跑：**不能假设搜索通过的源发现也通**（反之亦然）。语料里
+ * `searchUrl` 为空的源只能走发现页；而「发现页能列出书、点进去正文却是空」是
+ * 完全独立的失败面（`#150` 的正文空就有这类）。旧基线只跑搜索链 ⇒ 这类源**测不到**。
+ *
+ * 与搜索链共用同一套判定口径（items>0 / title / chapters>0 / paragraphs>0）。
+ * 只有声明了 `exploreUrl` 的源才跑（没声明的跑了也是 UNSUPPORTED，白打请求）。
+ */
+async function probeExplore(src, rec, hasExplore) {
+  if (!hasExplore) return;
+  const t0 = Date.now();
+  const e = { home: null, detail: null, toc: null, content: null };
+  rec.explore = e;
+
+  /**
+   * ★ **必须两步**（对齐前端 `stores/discover.ts` 的真实流程）：
+   *   ① `home` —— 多数源的发现页先返回的是**分类清单**（`filters[].options[]`），`items` 为空；
+   *   ② `category`（`filters: { explore: <选中分类的 value> }`）—— 才是真正的第一页列表。
+   * ⚠️ 只打 `home` 就断言 `items>0` 会把「发现页其实好用的源」判成失败
+   * （`packages/facade/src/hub.ts` 的 `verifySource` 目前就是这么判的 ⇒ 已登记缺陷，见 backlog）。
+   */
+  const h = await api({ sourceId: src.id, action: 'home' }, 75_000);
+  let items = h?.items ?? [];
+  let usedCat = '';
+  let catResp = null;
+  if (!items.length) {
+    const opts = (h?.filters ?? []).flatMap((f) => (Array.isArray(f?.options) ? f.options : []));
+    const pick = opts.find((o) => o && typeof o.value === 'string' && o.value.trim());
+    if (pick) {
+      usedCat = String(pick.name ?? '');
+      catResp = await api(
+        { sourceId: src.id, action: 'category', filters: { explore: String(pick.value) }, page: 1 },
+        75_000,
+      );
+      items = catResp?.items ?? [];
+    }
+  }
+  const resp = items.length ? (catResp ?? h) : h;
+  e.home = { ok: items.length > 0, n: items.length, ms: Date.now() - t0 };
+  if (usedCat) e.home.cat = clip(usedCat, 20);
+  const ech = errClass(resp);
+  if (ech) e.home.err = ech;
+  const hint = resp?.hint ?? h?.hint;
+  if (hint) e.home.hint = clip(hint, 80);
+  if (!items.length) return;
+
+  const t1 = Date.now();
+  const d = await api({ sourceId: src.id, action: 'detail', id: JSON.stringify(items[0].payload ?? {}) }, 75_000);
+  const chs = d?.chapters ?? [];
+  e.detail = { ok: !!d?.title, n: chs.length, ms: Date.now() - t1, title: clip(d?.title, 40) };
+  const ec2 = errClass(d);
+  if (ec2) e.detail.err = ec2;
+  if (!chs.length) return;
+
+  e.toc = { ok: true, n: chs.length };
+  if (!e.detail.ok) e.toc.partial = true;
+
+  const t2 = Date.now();
+  const c = await api({ sourceId: src.id, action: 'content', id: JSON.stringify(chs[0].payload ?? {}) }, 75_000);
+  const paras = c?.paragraphs ?? [];
+  e.content = { ok: paras.length > 0 || !!c?.media, n: paras.length, ms: Date.now() - t2, media: !!c?.media };
+  const ec3 = errClass(c);
+  if (ec3) e.content.err = ec3;
+}
+
+/* ── 并发执行（低并发 + 进度输出 + **停滞看门狗**） ─────────────────── */
 const results = [];
 let done = 0;
 const queue = [...targets];
+const T0 = Date.now();
+let lastProgressAt = Date.now();
+const HB_SEC = Number(flag('heartbeat-sec', 30));
+const STALL_SEC = Number(flag('stall-abort-sec', 300));
+
+function markOf(rec) {
+  if (CHAIN === 'explore') return ['home', 'detail', 'toc', 'content'].map((k) => (rec.explore?.[k]?.ok ? '●' : '○')).join('');
+  if (CHAIN === 'both') {
+    const s1 = ['search', 'detail', 'toc', 'content'].map((k) => (rec[k]?.ok ? '●' : '○')).join('');
+    const s2 = rec.explore ? ['home', 'detail', 'toc', 'content'].map((k) => (rec.explore?.[k]?.ok ? '●' : '○')).join('') : '····';
+    return `S:${s1} E:${s2}`;
+  }
+  return ['search', 'detail', 'toc', 'content'].map((k) => (rec[k]?.ok ? '●' : '○')).join('');
+}
+function progressLine(rec) {
+  const err = rec.search?.err ?? rec.explore?.home?.err ?? '';
+  return `[${String(done).padStart(3)}/${targets.length}] ${markOf(rec)} ${clip(rec.name, 24)} ${rec.totalMs ?? ''}ms${err ? ` ${String(err).slice(0, 50)}` : ''}`;
+}
+
 async function worker() {
   while (queue.length) {
     const src = queue.shift();
     if (!src) break;
     let rec;
     try {
-      rec = await probe(src);
+      rec = CHAIN === 'explore'
+        ? { id: src.id, name: src.name }
+        : await probe(src);
+      if (CHAIN !== 'search') await probeExplore(src, rec, EXPLORE_IDS.has(src.id));
     } catch (e) {
       rec = { id: src.id, name: src.name, search: { ok: false, n: 0, err: `PROBE_THROW:${String(e).slice(0, 60)}` } };
     }
     results.push(rec);
     done++;
-    const mark = ['search', 'detail', 'toc', 'content'].map((k) => (rec[k]?.ok ? '●' : '○')).join('');
-    if (!QUIET || done % 25 === 0 || done === targets.length) {
-      console.log(`[${String(done).padStart(3)}/${targets.length}] ${mark} ${clip(rec.name, 24)} ${rec.totalMs ?? ''}ms${rec.search?.err ? ` ${rec.search.err.slice(0, 50)}` : ''}`);
-    }
+    lastProgressAt = Date.now();
+    if (!QUIET || done % 25 === 0 || done === targets.length) console.log(progressLine(rec));
   }
 }
-const T0 = Date.now();
+
+/**
+ * ★ **停滞看门狗**（2026-10-02 用户明确要求）：
+ * 「长时间不响应…不要出现长时间无进展、无变化，也没有任何处理」。
+ *
+ * 两件事：
+ * ① **心跳**：每 `--heartbeat-sec`（默认 30s）无条件打一行 —— 日志永远不会「静默」，
+ *    哪怕一个源都没跑完，也能看出「还活着 / 卡了多久 / 卡在谁身上」。
+ * ② **停滞升级**：空闲 ≥ `--stall-abort-sec`（默认 300s）时，
+ *    **先抓现场**（`/api/diag` 的 `blocks` / `net` / `mem`，直接回答「是不是被同步阻塞卡住」），
+ *    把已完成结果**落盘**（不丢），然后以退出码 3 结束 —— 外层分段脚本据此**换新实例续跑**，
+ *    而不是无限等下去。（`#194` 实测单次同步阻塞最长 27s，正常不该出现 300s 无进展。）
+ */
+const hbTimer = setInterval(async () => {
+  const idle = Math.round((Date.now() - lastProgressAt) / 1000);
+  console.log(`[hb] ${done}/${targets.length} · 空闲 ${idle}s · 已用 ${Math.round((Date.now() - T0) / 1000)}s · 队列剩 ${queue.length}`);
+  if (idle < HB_SEC * 2) return;
+  let diag = null;
+  try {
+    const r = await fetch(`${BASE}/api/diag`, { signal: AbortSignal.timeout(6000) });
+    diag = await r.json();
+  } catch (e) {
+    diag = { error: String(e) };
+  }
+  const line = `[STALL] 空闲 ${idle}s · diag=${JSON.stringify({
+    mem: diag?.mem ? { heap: diag.mem.heapUsedMB, rss: diag.mem.rssMB, up: diag.mem.uptimeSec } : diag?.error,
+    blocks: diag?.blocks,
+    net: diag?.net,
+  })}`;
+  console.log(line);
+  if (idle >= STALL_SEC) {
+    console.log(`[STALL-ABORT] 空闲 ${idle}s ≥ ${STALL_SEC}s ⇒ 落盘已完成结果并退出（退出码 3，外层换新实例续跑）`);
+    try {
+      mkdirSync('data/baseline', { recursive: true });
+      const tag = flag('tag') ?? `stall-${Date.now()}`;
+      writeFileSync(
+        `data/baseline/${tag}.partial.json`,
+        JSON.stringify({ base: BASE, date: tag, total: results.length, partial: true, sources: results }, null, 1),
+      );
+    } catch {
+      /* 落盘失败也不能卡死 */
+    }
+    console.log(`PARTIAL_DONE=${done}`);
+    clearInterval(hbTimer);
+    process.exit(3);
+  }
+}, Math.max(5, HB_SEC) * 1000);
+if (typeof hbTimer.unref === 'function') hbTimer.unref();
+
 await Promise.all(Array.from({ length: Math.max(1, CONC) }, () => worker()));
+clearInterval(hbTimer);
 
 /* ── 落盘 + 汇总 ──────────────────────────────────────────────────── */
 mkdirSync('data/baseline', { recursive: true });
@@ -321,10 +497,24 @@ for (const st of stages) {
   const ok = pool.filter((r) => r[st].ok).length;
   console.log(`  ${st.padEnd(8)} ${String(ok).padStart(3)}/${String(pool.length).padEnd(3)} ${pool.length ? Math.round((ok / pool.length) * 100) : 0}%`);
 }
+if (CHAIN !== 'search') {
+  console.log('\n===== 发现链通过率（home → detail → toc → content）=====');
+  for (const st of ['home', 'detail', 'toc', 'content']) {
+    const pool = results.filter((r) => r.explore?.[st]);
+    const ok = pool.filter((r) => r.explore[st].ok).length;
+    console.log(`  ${st.padEnd(8)} ${String(ok).padStart(3)}/${String(pool.length).padEnd(3)} ${pool.length ? Math.round((ok / pool.length) * 100) : 0}%`);
+  }
+  const noExplore = results.filter((r) => !r.explore).length;
+  if (noExplore) console.log(`  （${noExplore} 个源未声明 exploreUrl ⇒ 不跑发现链）`);
+}
 const errs = new Map();
 for (const r of results) {
   for (const st of stages) {
     const e = r[st]?.err;
+    if (e) errs.set(e, (errs.get(e) ?? 0) + 1);
+  }
+  for (const st of ['home', 'detail', 'toc', 'content']) {
+    const e = r.explore?.[st]?.err;
     if (e) errs.set(e, (errs.get(e) ?? 0) + 1);
   }
 }
