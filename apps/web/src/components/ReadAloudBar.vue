@@ -234,8 +234,12 @@ onMounted(checkEngine);
       <button class="btn mini" title="收起控制条（不停止朗读）" data-al-collapse @click="expanded = false">⌄ 收起条</button>
     </div>
 
-    <!-- 设置面板：右侧抽屉（浮在正文之上，不挤压正文宽度） -->
+    <!-- 设置面板：浮在浮条上方（同一坐标系；浮在正文之上，不挤压正文） -->
     <div v-if="settingsOpen" class="al-set" data-al-settings>
+      <!-- 用户 2026-10-02：「右上角增加关闭按钮」——
+           之前只能点浮条上的「✕ 收起」或再点「⚙ 设置」才关，而面板浮在正文上方时
+           那两个按钮离它很远 ⇒ 必须自带一个关闭入口。 -->
+      <button class="al-set-x" title="关闭设置" aria-label="关闭设置" data-al-settings-close @click="settingsOpen = false">✕</button>
       <label class="al-set-row">
         <span class="al-set-label">音色</span>
         <select class="al-select" data-al-voice :value="al.prefs.voiceId ?? ''" @change="onVoiceChange">
@@ -393,6 +397,19 @@ onMounted(checkEngine);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
 }
 .al-set-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+/* 面板右上角的关闭按钮（用户 2026-10-02 要求）。
+   `position:absolute` 脱离文档流 ⇒ 不占面板内一行的宽度，也不会把第一行（音色）挤窄。 */
+.al-set-x {
+  position: absolute; top: 6px; right: 6px; z-index: 1;
+  width: 24px; height: 24px; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 6px; cursor: pointer; font-size: 12px; line-height: 1;
+  background: transparent; color: var(--muted);
+  border: 1px solid transparent;
+}
+.al-set-x:hover { background: var(--bg-3); color: var(--text-0); border-color: var(--border-strong); }
+/* 面板首行是「音色」下拉，右侧要给它留出按钮的位置（否则长音色名会被压到按钮下面） */
+.al-set > .al-set-row:first-of-type { padding-right: 30px; }
 .al-set-label { width: 42px; flex: none; color: var(--muted); }
 .al-set-unit { color: var(--faint); }
 .al-set-num { font-family: var(--mono); color: var(--text-0); min-width: 26px; }

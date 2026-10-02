@@ -508,6 +508,8 @@ watch(
     if (wasChapter && !nowChapter) {
       al.stop();
       alOpen.value = false;
+      // ★ 顺手清掉「当前朗读段」高亮：正文都没了，还留一条亮着会显得像坏了
+      clearSpeakingHighlight();
     }
   },
 );
@@ -1025,6 +1027,24 @@ function scrollToChapterPos(pos: number): void {
  * 与 `scrollToChapterPos` 的区别：**不闪**。
  * 闪一下是给「用户点了一下跳转」用的反馈；朗读是持续行为，每句都闪会一直晃眼。
  */
+/**
+ * `#203` 跟随朗读位置：滚到当前朗读句所在段。
+ *
+ * ## ★ 为什么不能直接 `scrollIntoView`（用户 2026-10-02 报「滚动条定位错乱」的真因）
+ * 原写法对**每一句**都无条件 `scrollIntoView({block:'center'})`，实测：
+ * 句 1~5 的目标段**本来就在视口内**（甚至就在视口中央附近）⇒ 浏览器**不滚动**（scrollTop 恒 0），
+ * 但只要目标段落在视口**边缘**，浏览器就会把它拉回中央 ⇒ 句子推进时页面**来回抖**，
+ * 读起来像「一直向下滚、下一句又跳回顶端」。
+ *
+ * ## 现在的做法：先判「是否真的需要滚」，再决定要不要滚
+ * `isInView` 用**带安全边距**的视口判定（上下各留 12%），落在视口里就**完全不动** ——
+ * 这消掉了抖动；真的滚也只滚到「刚够看见」的位置（`block:'nearest'`），
+ * 而不是每次都强制居中（强制居中会让长章节每句都大幅滚动）。
+ *
+ * ## 与 `scrollToChapterPos` 的区别
+ * 那个是「用户点了一下跳转」⇒ 需要明确的视觉反馈（`rd-flash` 闪一下）；
+ * 朗读是持续行为，每句都闪会一直晃眼 ⇒ **这里不闪**，改用「当前句常亮」（`rd-speaking`）。
+ */
 function followReadAloud(pos: number): void {
   const el = bodyEl.value;
   if (!el) return;
@@ -1033,8 +1053,80 @@ function followReadAloud(pos: number): void {
   const target =
     el.querySelector<HTMLElement>(`.rd-content p[data-p="${idx}"]`) ??
     el.querySelector<HTMLElement>(`.rd-content p:nth-of-type(${idx + 1})`);
-  target?.scrollIntoView({ block: 'center' });
+  if (!target) return;
+  // ★ 只在「目标段不在舒适可视区」时才滚（见函数头注释）
+  if (!isComfortablyInView(el, target)) {
+    target.scrollIntoView({ block: 'nearest' });
+  }
+  highlightSpeakingPara(idx);
 }
+
+/**
+ * 目标元素是否已在「舒适可视区」内。
+ * ★ 上下各留 `RATIO` 的安全边距：句子在视口最边缘时读起来已经吃力，
+ *   留边距既避免抖动，又不至于每句都大幅滚动。
+ */
+const COMFORT_RATIO = 0.12;
+function isComfortablyInView(scroller: HTMLElement, el: HTMLElement): boolean {
+  const sr = scroller.getBoundingClientRect();
+  const er = el.getBoundingClientRect();
+  const padY = sr.height * COMFORT_RATIO;
+  return er.top >= sr.top + padY && er.bottom <= sr.bottom - padY;
+}
+
+/** 当前朗读句的段下标（`-1` = 无）；高亮与「下一句」判定都靠它 */
+const speakingPara = ref(-1);
+
+/**
+ * 高亮「当前正在读的段」—— 用户 2026-10-02 要求「当前句子应变色提醒，读完本句色恢复」。
+ *
+ * ## 为什么按**段**高亮而不是按句
+ * 渲染结构的粒度是 `<p data-p="段号">`（见 `hlSegments`），**没有更细的句级节点**；
+ * 而 `speakCurrent` 每次只提交一句，句内偏移靠 `onBoundary` 更新。
+ * 要做句级高亮就得给每个句子再包一层 span（改动渲染结构 + 影响划线/选区/搜索三套逻辑）——
+ * 代价远大于收益。**按段高亮 = 用户看到的正是「这一段正在被读」**，且句级定位
+ * （`currentPos`）仍然精确，用于滚动定位。
+ *
+ * ## 为什么不用 `rd-flash`（那是跳转反馈）
+ * `rd-flash` 是 1.5s 的动画，会自己消失；朗读是持续行为 ⇒ 需要**常亮 + 读完即恢复**。
+ */
+function highlightSpeakingPara(idx: number): void {
+  if (idx === speakingPara.value) return;
+  // 先清旧的（只清朗读高亮，不碰用户的划线高亮）
+  if (speakingPara.value >= 0) {
+    speakingEl()?.classList.remove('rd-speaking');
+  }
+  speakingPara.value = idx;
+  if (idx < 0) return;
+  speakingEl()?.classList.add('rd-speaking');
+}
+function speakingEl(): HTMLElement | null {
+  const el = bodyEl.value;
+  if (!el || speakingPara.value < 0) return null;
+  return (
+    el.querySelector<HTMLElement>(`.rd-content p[data-p="${speakingPara.value}"]`) ??
+    el.querySelector<HTMLElement>(`.rd-content p:nth-of-type(${speakingPara.value + 1})`)
+  );
+}
+
+/** 离开正文 / 停止朗读 ⇒ 清除高亮（否则会留一条亮着却没在读的段） */
+function clearSpeakingHighlight(): void {
+  if (speakingPara.value < 0) return;
+  highlightSpeakingPara(-1);
+}
+
+/**
+ * ★ 停止朗读时也要清高亮 —— 不管是从哪儿点的「■ 停止」。
+ *   判据用 `state`（`idle` = 已停）而不是某个按钮：这样设置面板里的取消、章节停、
+ *   Esc 离开正文…… 全部自动覆盖（**逐路径加必然漏，漏一条就留一条亮着的段**）。
+ *   `playing` 期间不做任何事。
+ */
+watch(
+  () => al.state,
+  (s) => {
+    if (s === 'idle') clearSpeakingHighlight();
+  },
+);
 
 /**
  * 字典结果的消毒 + 渲染前处理都在 `utils/dict-html.ts` 的 `decorateDictHtml` 里
@@ -2095,6 +2187,16 @@ onBeforeUnmount(() => {
 /* 书签高亮闪烁（跳转书签后定位） */
 .rd-flash { animation: rd-flash 1.5s ease; }
 @keyframes rd-flash { 0%, 100% { background: transparent; } 25% { background: var(--brand-soft); } }
+/* ★ `#218` 朗读当前段：常亮（不是闪一下就消失）。
+   用户 2026-10-02：「当前句子应变色提醒，读完本句色恢复」⇒ 必须**常亮**，
+   `rd-flash` 那套 1.5s 自动消失的动画在这里是错的（读完就没了，等于没提醒）。
+   用**左侧竖条 + 淡底色**：不遮文字（朗读时要能看清字），且与「划线高亮」视觉上可区分。 */
+.rd-content p.rd-speaking {
+  background: var(--brand-soft);
+  box-shadow: inset 3px 0 0 var(--brand);
+  border-radius: 2px;
+  transition: background 0.2s, box-shadow 0.2s;
+}
 
 /* ============ 4-3 缓存进度 / 侧滑目录 / 缓存对话框 ============ */
 .rd-cachechip {

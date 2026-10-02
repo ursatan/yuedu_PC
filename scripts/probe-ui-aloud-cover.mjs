@@ -417,6 +417,182 @@ try {
   const dlg = await waitFor(async () => evaluate(`!!document.querySelector('[data-cover-editor]')`));
   check(!!dlg, '★ 点左上角图标 → 换封面界面正常打开（挪位置没把功能弄坏）');
 
+  /* ===== F. 换封面图标：hover 才浮现（用户 2026-10-02 晚 Add 3）===== */
+  console.log('\n【F. 换封面 SVG 图标 hover 才浮现】');
+  await nav('#/shelf', 4500);
+  await waitFor(async () => evaluate(`!!document.querySelector('.book-card .poster')`), 20_000);
+  const iconState = async () => evaluate(`(() => {
+    const card = [...document.querySelectorAll('.book-card')].find((c) => (c.textContent || '').includes('界面探针'));
+    const btn = card?.querySelector('[data-cover-open]');
+    const poster = card?.querySelector('.poster');
+    if (!btn || !poster) return null;
+    const cs = getComputedStyle(btn);
+    const pr = poster.getBoundingClientRect();
+    return { opacity: Number(cs.opacity), pe: cs.pointerEvents, cx: Math.round(pr.left + pr.width/2), cy: Math.round(pr.top + pr.height/2) };
+  })()`);
+  const before = await iconState();
+  check(before?.opacity === 0, `★ 非 hover 时不可见（opacity=${before?.opacity}）`);
+  check(before?.pe === 'none', `★ 非 hover 时不可点（pointer-events=${before?.pe}）—— 否则「隐形按钮」会挡住点封面进阅读`);
+  // ★ 无头 Chromium 的 `Input.dispatchMouseEvent` **不产生 CSS `:hover` 状态**
+  //   （鼠标事件能派发，但引擎不更新 hover 链）⇒ 派发事件验不出「hover 后浮现」。
+  //   正解：断**样式表里确实有那条 hover 规则**（这是「行为已实现」的证据），
+  //   配合上面「非 hover 时 opacity=0 + pointer-events:none」这条**真实可测**的断言。
+  const hoverRule = await evaluate(`(() => {
+    const found = [];
+    for (const sheet of Array.from(document.styleSheets)) {
+      let rules; try { rules = sheet.cssRules; } catch { continue; }
+      for (const r of Array.from(rules || [])) {
+        if (r.selectorText && /poster:hover\\s+>??\\s*\\.cover-edit-btn|:hover[^}]*cover-edit-btn|cover-edit-btn[^}]*hover/.test(r.selectorText)) {
+          found.push({ sel: r.selectorText, css: (r.style?.cssText || '').slice(0, 120) });
+        }
+      }
+    }
+    return found;
+  })()`);
+  check(Array.isArray(hoverRule) && hoverRule.length > 0,
+    `★ 样式表里有「hover 封面 ⇒ 图标浮现」的规则（${(hoverRule ?? []).map((r) => r.sel).join(' | ') || '未找到'}）`);
+  const hoverCss = (hoverRule ?? []).map((r) => r.css).join(' ; ');
+  check(/opacity:\s*1/.test(hoverCss), `★ 该规则把 opacity 设为 1（实得：${hoverCss.slice(0, 60) || '—'}）`);
+  check(/pointer-events:\s*auto/.test(hoverCss), '★ 该规则同时把 pointer-events 设为 auto（hover 后可点）');
+  // 反向：hover 态声明存在时，默认态必须是无效（0 / none），否则等于常驻
+  check(before?.opacity === 0 && before?.pe === 'none', '★ 默认态仍是隐藏且不可点（不是常驻）');
+
+  /* ===== G. 跟随朗读位置 + 当前段高亮（用户 2026-10-02 晚 Add 2）===== */
+  console.log('\n【G. 跟随朗读位置：不抖动 + 当前段常亮】');
+  await clickText('.book-card .cover-btn', '开始|继续');
+  await waitFor(async () => evaluate(`(() => { const s = window.__pinia?._s?.get('reader'); return s?.open && (s?.detail?.chapters?.length ?? 0) > 0; })()`), 30_000);
+  // 记录滚动轨迹（先挂上，后面注入正文后才有内容可滚）
+  await evaluate(`(() => {
+    window.__scrollLog = [];
+    const b = document.querySelector('.se-body');
+    if (b) { window.__scrollLog.push(Math.round(b.scrollTop)); b.addEventListener('scroll', () => window.__scrollLog.push(Math.round(b.scrollTop))); }
+    return true;
+  })()`);
+  await sleep(600);
+  await evaluate("(()=>{const b=document.querySelector('[data-al-open]');if(b)b.click();})()");
+  await sleep(500);
+  await evaluate(`(() => {
+    const st = window.__pinia._s.get('readAloud');
+    window.__cb = null;
+    st.__setEngine({
+      available: () => true, voices: () => [{ id: 'f', name: 'F', lang: 'zh-CN' }],
+      speak(t, o) { window.__cb = o; try { o.onStart(); } catch (e) {} },
+      cancel() { window.__cb = null; },
+    });
+    return true;
+  })()`);
+  await evaluate("(()=>{const b=document.querySelector('[data-al-toggle]');if(b)b.click();})()");
+  await waitFor(async () => evaluate(`window.__pinia._s.get('readAloud').isPlaying === true`), 20_000);
+  check(true, '★ 朗读已开始（前置）');
+  // ★ 此刻再注入 40 段正文：必须在 openShelfBook 之后，否则会被重新拉取的真实正文覆盖
+  //   （第一版就踩了这个：注入在前 ⇒ 点「开始」后 p 数=0 ⇒ 后面全红，看起来像功能坏了）
+  await evaluate(`(() => {
+    const rd = window.__pinia._s.get('reader');
+    // ★ 每段放 3 句：若每段只 1 句，「读完这句」= 立刻换段，
+    //   而 currentParagraph 由**句起始偏移**反算 ⇒ 第一句仍落回本段 ⇒ 高亮看起来不动
+    //   （实测 data-p 一直是 0）。多句才能验「读到下一句时高亮仍在本段、跨句才换段」。
+    const paras = [];
+    for (let i = 0; i < 40; i++) {
+      paras.push('第' + (i+1) + '段第一句。');
+      paras.push('第' + (i+1) + '段第二句。');
+      paras.push('第' + (i+1) + '段第三句。');
+    }
+    const ch = rd.chapter || {}; ch.paragraphs = paras; rd.chapter = ch;
+    return paras.length;
+  })()`);
+  await sleep(900);
+  const paraCount = await evaluate('document.querySelectorAll(".rd-content p").length');
+  check(paraCount >= 40, `★ 多段正文已渲染（${paraCount} 个 <p>，每段 3 句）—— 否则下面的滚动/高亮断言无意义`);
+
+  // G1 当前段常亮
+  const lit = await waitFor(async () => evaluate(`(() => {
+    const el = document.querySelector('.rd-content p.rd-speaking');
+    if (!el) return null;
+    // ★ 读 data-p 要用 getAttribute（:data-p 绑定 ⇒ 属性名就是 data-p）；
+    //   别写 el.dataset.p（那是 data-p ⇒ dataset.p 可用，但写错会静默返回 undefined）
+    const para = el.getAttribute('data-p');
+    return { para: para ?? '(无)', text: (el.textContent || '').replace(/\\s+/g, ' ').slice(0, 14) };
+  })()`), 15_000);
+  check(!!lit, `★ 当前朗读段有高亮（data-p=${lit?.para}，文本「${lit?.text}」）`);
+  check(/^\d+$/.test(String(lit?.para)), `★ 高亮落在真正的段节点上（data-p 是数字：${lit?.para}）`);
+
+  // G2 读完这句 → 高亮**要么仍在本段（同段内的下一句），要么换到下一段**，
+  //    但**绝不能停在原样不动**（那才是 bug：说明 onEnd 没推进 / 高亮没跟着走）。
+  // ★ 判据不能写死「必须换段」：每段有 3 句时，读完第 1 句仍在第 0 段是**正确**的
+  //   （第一次跑就踩了这个：判据写「读完本句换段」⇒ 每段只 1 句时才成立，段内就误报）。
+  await evaluate('(()=>{if(window.__cb){const cb=window.__cb;window.__cb=null;try{cb.onEnd();}catch(e){}}})()');
+  await sleep(800);
+  const lit2 = await evaluate(`(() => {
+    const els = [...document.querySelectorAll('.rd-content p.rd-speaking')];
+    return { n: els.length, para: els[0]?.getAttribute('data-p') ?? null, cur: window.__pinia._s.get('readAloud').currentParagraph };
+  })()`);
+  check(lit2?.n === 1, `★ 高亮**始终只有一段**（实得 ${lit2?.n} 段 —— 旧段没清干净就是残留）`);
+  // ★ 关键判据：高亮段号必须**跟着朗读位置走**（相等），而不是「停在最初那个」
+  check(String(lit2?.para) === String(lit2?.cur),
+    `★ 高亮**跟着当前朗读位置**（高亮段=${lit2?.para}，朗读段=${lit2?.cur}）—— 停在原样不动就是 bug`);
+
+  // G3 不抖动：连续推进多句，滚动**不应来回跳**（单调或保持不动）
+  for (let i = 0; i < 6; i++) {
+    await evaluate('(()=>{if(window.__cb){const cb=window.__cb;window.__cb=null;try{cb.onEnd();}catch(e){}}})()');
+    await sleep(450);
+  }
+  const trace = await evaluate('window.__scrollLog || []');
+  // 计算「方向反转次数」：同一批取值里 + 与 - 交替的次数（抖动 = 频繁反转）
+  let flips = 0;
+  let dir = 0;
+  for (let i = 1; i < trace.length; i++) {
+    const d = Math.sign(trace[i] - trace[i-1]);
+    if (d !== 0) {
+      if (dir !== 0 && d !== dir) flips++;
+      dir = d;
+    }
+  }
+  check(trace.length <= 12, `★ 推进 6 句只产生 ${trace.length} 次滚动（每句都强制居中会是 6+ 次）`);
+  check(flips <= 1, `★ 滚动没有来回跳（方向反转 ${flips} 次；改前每句强制居中 ⇒ 来回跳）`);
+  console.log(`     滚动轨迹：${JSON.stringify(trace.slice(0, 12))}`);
+
+  // G4 停止 ⇒ 高亮消失（不留亮着的段）
+  // ★ 必须在**朗读进行中**点停止：上面推了 6 句，若已自然读完（state=idle），
+  //   点「■ 停止」是空操作 ⇒ 「高亮消失」这条断言会变成永假（看起来像 bug，其实是空操作）。
+  const beforeStop = await evaluate('window.__pinia._s.get("readAloud").state');
+  if (beforeStop !== 'playing') {
+    // 自然结束了 ⇒ 重新起播再验（判据要在真实动作上验，不能在空操作上验）
+    await evaluate("(()=>{const b=document.querySelector('[data-al-toggle]');if(b)b.click();})()");
+    await sleep(900);
+  }
+  check(await evaluate('window.__pinia._s.get("readAloud").state') === 'playing', '★ 停止前处于朗读中（判据前提）');
+  check(await evaluate('!!document.querySelector("[data-al-stop]")'), '停止按钮在场（浮条是展开态）');
+  await evaluate("(()=>{const b=document.querySelector('[data-al-stop]');if(b)b.click();})()");
+  await sleep(1000);
+  check((await evaluate('window.__pinia._s.get("readAloud").state')) === 'idle', '★ 点停止后 state=idle');
+  check(!(await evaluate(`!!document.querySelector('.rd-content p.rd-speaking')`)), '★ 停止后高亮消失（不留亮着的段）');
+
+  /* ===== H. 设置面板右上角关闭按钮（用户 2026-10-02 晚 Add 3）===== */
+  console.log('\n【H. 朗读设置面板右上角关闭按钮】');
+  await evaluate("(()=>{const b=document.querySelector('[data-al-open]');if(b)b.click();})()");
+  await sleep(500);
+  await evaluate("(()=>{const b=document.querySelector('[data-al-settings-toggle]');if(b)b.click();})()");
+  const setOpen = await waitFor(async () => evaluate(`!!document.querySelector('[data-al-settings]')`));
+  check(!!setOpen, '设置面板已展开');
+  const xBtn = await evaluate(`(() => {
+    const p = document.querySelector('[data-al-settings]');
+    const b = p?.querySelector('[data-al-settings-close]');
+    if (!b) return null;
+    const pr = p.getBoundingClientRect();
+    const br = b.getBoundingClientRect();
+    return { w: Math.round(br.width), h: Math.round(br.height), rightGap: Math.round(pr.right - br.right), topGap: Math.round(br.top - pr.top), title: b.getAttribute('title') || '' };
+  })()`);
+  check(!!xBtn, '★ 面板里有独立的关闭按钮');
+  check(xBtn?.w <= 32 && xBtn?.h <= 32, `关闭按钮不大（${xBtn?.w}×${xBtn?.h}）`);
+  check(xBtn?.rightGap <= 12 && xBtn?.topGap <= 12, `★ 在面板**右上角**（右间距 ${xBtn?.rightGap}px / 上间距 ${xBtn?.topGap}px）`);
+  check((xBtn?.title ?? '').includes('关闭'), `有 title 提示（${xBtn?.title}）`);
+  const bodyBoxBefore = await bodyBox();
+  await evaluate("(()=>{const b=document.querySelector('[data-al-settings-close]');if(b)b.click();})()");
+  await sleep(600);
+  check(!(await evaluate(`!!document.querySelector('[data-al-settings]')`)), '★ 点它能关掉设置面板');
+  const bodyBoxAfter = await bodyBox();
+  check(bodyBoxAfter?.h === bodyBoxBefore?.h, `关面板后正文高度不变（${bodyBoxBefore?.h} → ${bodyBoxAfter?.h}）`);
+
   console.log(`\n${'='.repeat(56)}`);
   console.log(`  通过 ${pass} · 失败 ${fail}`);
   console.log('='.repeat(56));

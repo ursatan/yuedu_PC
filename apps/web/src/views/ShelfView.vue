@@ -920,8 +920,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .pc-check { position: absolute; top: 5px; left: 5px; z-index: 2; cursor: pointer; display: flex; line-height: 0; }
 .pc-check input { width: 16px; height: 16px; accent-color: var(--acc); cursor: pointer; }
 /* `#204` 换封面入口（左上角 SVG 图标）。
-   ★ 常驻可见而不是 hover 才现 —— 用户 2026-10-02 明确要求「调整到封面左上角 → SVG 图标」，
-     若仍要 hover 才出现，就等于「藏起来」，等于没做。 */
+   ★ 用户 2026-10-02 二次纠错：应**hover 封面才浮现**，与底部「详情 / 继续」同一行为
+     （我第一版做成「常驻可见」，理由是「hover 才现等于藏起来」—— 但用户要的是**行为一致**，
+      不是我替他们决定的可见性）。改用与 `.cover-actions` 相同的 opacity 过渡。 */
 .cover-edit-btn {
   position: absolute; top: 5px; left: 5px; z-index: 2;
   width: 26px; height: 26px; padding: 0;
@@ -930,10 +931,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   background: rgba(0, 0, 0, 0.58); color: #fff;
   border: 1px solid rgba(255, 255, 255, 0.28);
   backdrop-filter: blur(4px);
-  transition: background 0.15s, border-color 0.15s;
+  /* 与 .cover-actions 同一套「hover 渐现」：默认透明 + 不可点，hover 封面才浮现 */
+  opacity: 0; pointer-events: none;
+  transition: opacity 0.18s;
 }
+.book-card .poster:hover .cover-edit-btn { opacity: 1; pointer-events: auto; }
 .cover-edit-btn:hover { background: var(--brand); border-color: var(--brand); }
-.cover-edit-btn:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+/* 键盘可达：focus 时也要看得见（不能只靠 hover，否则键盘用户永远够不到） */
+.cover-edit-btn:focus-visible { opacity: 1; pointer-events: auto; outline: 2px solid var(--acc); outline-offset: 1px; }
 .pc-manage {
   position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%);
   display: flex; flex-direction: column; gap: 6px; padding: 0 10px;
