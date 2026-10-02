@@ -253,3 +253,33 @@
   发版自检 `grep -rl "bookSourceName" .` 应为空；缺源目录是受支持状态（`hub.ts:310` 返回 `[]`）。
 - **服务端安全边界（`#154`）**：只绑 `127.0.0.1`；CORS 为**白名单**（`null` + localhost:5173），**不是 `*`**；
   `/api` **无鉴权** ⇒ 别把服务端暴露到 LAN/公网。`GET /api/sources/<id>/login-info` 返回**未掩码**的源登录凭据。
+
+---
+
+## ★★ 服务端「假死」与源实测口径（2026-10-02 新增，`#194` / `#197`）
+
+### 服务端看起来「拒绝新连接 / 假死」⇒ 先看 `/api/diag` 的 `blocks`
+- **真因是事件循环被同步长阻塞**，不是端口/连接耗尽、不是内存泄漏。实测两块：
+  · `render-spawnSync` **max 8896ms** —— `syncRenderHtml()` 用 `spawnSync` 起 Chromium `--dump-dom`
+    （`packages/core/src/net/render.ts:157`），同步占用整段 Chromium 生命周期。
+  · `l1-eval` **max 9860ms** —— L1 同步 JS，含同步 HTTP（`Atomics.wait` 阻塞主线程等 worker 取回）。
+- 阻塞窗口内**任何请求都进不来**（连 `curl /api/engines` 探活也超时）⇒ 表现得像服务死了；**结束即恢复**。
+- **排查顺序（省时间）**：① `/api/diag` 看 `blocks` / `blocksText`（进程内计数器，正是为躲开
+  「stdout 重定向 + grep」的坑而设计的）→ ② `CLOSE_WAIT` 数（稳定 = 非连接耗尽）→
+  ③ `mem.heapUsedMB` vs `heapLimitMB`（锯齿 = 非泄漏，上限约 2096MB）→ ④ 换一台/直连外网作对照。
+- **缓解**：批量分段跑（每 ~50 源换一个**全新实例**）+ 低并发（2）。根治 = 把渲染与重 L1 求值移出主线程。
+
+### GBK/GB2312 源「搜索恒 0 条」是引擎缺陷（`#197`，**不是站点问题**）
+- 病根：`url` 先被**无条件** UTF-8 百分号编码 ⇒ 之后按 `charset` 编码的替换正则 `[^\x21-\x7E]`
+  **再也匹配不到非 ASCII** ⇒ charset 分支**是死代码**。症状**静默**（不乱码、不报错，只是 0 条）。
+- 判据（一条 curl 就能定）：同一 URL 只改编码 —— GBK 关键词有结果、UTF-8 关键词 0 条，即病根在此。
+- 语料里声明非 UTF-8 `charset` 的源 **44** 个（34 gbk + 10 gb2312，43 个在 `searchUrl`）。
+
+### 判定「源是不是真坏了」的三条口径（避免误删）
+1. **「搜索 0 条」≠「站点失效」**：更常见是「该站确实没有这个词」或关键词选得不好。
+   本仓基线现在**逐个回退关键词**（源自带 `checkKeyWord` → `我的` → `剑`）。
+2. **`checkKeyWord` 不能拿来直接搜**：上游 `BookSource.getCheckKeyword`（`BookSource.kt:216-224`）会拒绝
+   含 `http` / `::` / `++` / `--` 的值（那是「校验专用」写法，如 `++https://51acgs.com/comic/11778`），
+   回退默认词 `我的`（`CheckSource.kt:17`）。原样搜必然 0 条。
+3. **`searchUrl` 为空的源只能走发现页**（`exploreUrl`），**不是故障** —— 别列进清理清单。
+- 只有 **DNS 失效 / 连接被拒 / 连接重置 / 证书失败 / HTTP 404·410** 才是「可删」的硬证据。
