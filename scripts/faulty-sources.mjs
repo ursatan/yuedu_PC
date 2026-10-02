@@ -30,6 +30,14 @@ const arg = (k) => {
   return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
 };
 const has = (k) => args.includes(k);
+/** ★ 支持**多个 `--file`**（分段基线：`#150` 按 150 源分段跑，结果分散在多个 JSON 里 ⇒ 合并统计） */
+const allFiles = () => {
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--file' && args[i + 1]) out.push(args[i + 1]);
+  }
+  return out;
+};
 
 /** 最新基线文件（按修改时间） */
 function latestBaseline() {
@@ -41,11 +49,24 @@ function latestBaseline() {
   return join(dir, files[0].f);
 }
 
-const file = arg('--file') ?? latestBaseline();
+const files = allFiles();
+const fileList = files.length ? files : [latestBaseline()];
 const onlyNet = has('--only-net');
 
-const d = JSON.parse(readFileSync(file, 'utf8'));
-const sources = d.sources ?? [];
+/** 合并多段：同一源 id 只保留**第一条**（分段不重叠；重复时以先出现者为准并提示） */
+const merged = new Map();
+let metaDate = '';
+let metaTotal = 0;
+for (const f of fileList) {
+  const d = JSON.parse(readFileSync(f, 'utf8'));
+  metaDate = metaDate || String(d.date ?? '');
+  metaTotal += Number(d.total ?? 0);
+  for (const s of d.sources ?? []) {
+    if (!merged.has(s.id)) merged.set(s.id, s);
+  }
+}
+const sources = [...merged.values()];
+const d = { date: metaDate, total: metaTotal };
 
 /** 源目录 → id 就是文件名（去 .json），从中读 bookSourceUrl */
 const SRC_DIR = 'data/sources/book-482';
@@ -126,7 +147,7 @@ for (const r of rows) {
 }
 const total = d.total ?? sources.length;
 let md = `# 网站故障源统计（${d.date ?? ''}）\n\n`;
-md += `- 基线文件：\`${file}\`\n- 参与源：${total} · **故障源：${rows.length}**\n\n`;
+md += `- 基线文件：${fileList.join(' 、 ')}\n- 参与源：${total} · **故障源：${rows.length}**\n\n`;
 md += `| 故障类别 | 数量 |\n|---|---|\n`;
 for (const [cat, list] of [...byCat.entries()].sort((a, b) => b[1].length - a[1].length)) {
   md += `| ${cat} | ${list.length} |\n`;
@@ -139,7 +160,7 @@ for (const [cat, list] of [...byCat.entries()].sort((a, b) => b[1].length - a[1]
 }
 writeFileSync('tmp/faulty-sources.md', md, 'utf8');
 
-console.log(`基线：${file}`);
+console.log(`基线：${fileList.join(' 、 ')}`);
 console.log(`参与源 ${total} · 故障源 ${rows.length}`);
 for (const [cat, list] of [...byCat.entries()].sort((a, b) => b[1].length - a[1].length)) {
   console.log(`  ${cat}: ${list.length}`);
