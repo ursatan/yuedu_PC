@@ -96,16 +96,29 @@ const bodyBox = () => evaluate(`(() => {
  * ⚠️ 本地书正文另有既有缺陷 `#217`（`originName` 落库为空 ⇒ 正文空白）——
  *   **不影响本探针的任何判据**（几何与生命周期都只看浮层结构与 store 状态）。
  */
+/**
+ * 种一本本地书。
+ *
+ * ★★ 必须**带 bookUrl 查询参数**、且形态要与真实前端算出的**逐字一致**
+ *   （`loc_book%00{"fileName":"…"}`，`%00` 是 NUL 的转义，见 `encodeItemKey`）。
+ *   服务端 `if (clientBookUrl) parsed.book.bookUrl = clientBookUrl` 会采纳它；
+ *   不传就走 core 的 `defaultLocalBookUrl`（`loc_book://文件名`）⇒ **另一种形态**
+ *   ⇒ 前端按 `loc_book%00{…}` 算 key 查不到这本书 ⇒ 点「▶ 开始」进不了正文
+ *   ⇒ 后面所有 `[data-al-open]` 断言全红，看起来像「朗读功能坏了」，其实是数据对不上。
+ *   （这正是 `#217` 说的「服务端不校验 bookUrl 与 originName 的一致性」。）
+ */
 async function seedLocalBook() {
   const books = await getJson('/api/user/books');
   for (const b of books) {
     await fetch(`${APP}/api/user/books?bookUrl=${encodeURIComponent(b.bookUrl)}`, { method: 'DELETE' });
   }
-  const res = await fetch(`${APP}/api/local-books/import`, {
+  const fileName = '界面探针.txt';
+  const bookUrl = `loc_book${String.fromCharCode(0)}${JSON.stringify({ fileName })}`;
+  const res = await fetch(`${APP}/api/local-books/import?bookUrl=${encodeURIComponent(bookUrl)}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/octet-stream',
-      'x-file-name': encodeURIComponent('界面探针.txt'),
+      'x-file-name': encodeURIComponent(fileName),
     },
     body: new TextEncoder().encode(
       '第一章 甲\n' + '这是用来验证朗读浮条与设置面板不挤占阅读界面的正文内容。'.repeat(80)

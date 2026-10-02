@@ -272,19 +272,38 @@ async function main() {
   if (wired !== 'ok') { finish(); return; }
 
   /* ---------------- B. 入口三态 ---------------- */
-  console.log('===== B. 入口三态 =====');
+  // ★★ 这里的断言**随需求变过一次**（`#219`，用户 2026-10-02 晚 Add 3：「点朗读按钮就应开始朗读」）。
+  //   **旧原文（已不成立，勿照抄回）**：
+  //     「点入口 → 浮条出现（不自动开始念）」✓
+  //     「再点入口 → 浮条收起」✓   ← 这条现在**反了**：点一次就已开播，
+  //       第二次点走的是「正在念 ⇒ 停止」，浮条因 `alOpen` 仍为 true 而留着，不是收起。
+  //     「收起时状态仍是 idle」✓
+  //   现在按新需求验：未在念时点入口 ⇒ 浮条出现**且立刻开播**；
+  //   正在念时点入口 ⇒ 停止（声音停），再点 ⇒ 重新开播。
+  console.log('===== B. 入口三态（#219 新语义）=====');
   await evaluate(`document.querySelector('[data-al-open]').click()`);
-  await sleep(500);
+  await sleep(600);
   check(await evaluate(`!!document.querySelector('[data-al-bar]')`), '点入口 → 浮条出现');
   check(!(await evaluate(`!!document.querySelector('.al-set')`)), '设置面板默认收起（不该一进来就铺满）');
-  await evaluate(`document.querySelector('[data-al-open]').click()`);
+  check((await snap()).state === 'playing', '★ 点入口 → **立刻开播**（#219：不必再点浮条里的朗读）');
+
+  await evaluate(`document.querySelector('[data-al-open]').click()`); // 正在念 ⇒ 停止
   await sleep(500);
-  check(!(await evaluate(`!!document.querySelector('[data-al-bar]')`)), '再点入口 → 浮条收起');
-  check((await snap()).state === 'idle', '收起时状态仍是 idle（收起≠停止，但没收起时本来也没播）');
-  // ★ 防空转：重新打开后浮条**确实能回来**（否则上面那条「收起」是因为它根本没打开过）
+  check((await snap()).state === 'idle', '正在念时再点入口 → 停止（不是「收起」）');
+
+  // ★ 防空转：停止后再点入口，浮条与朗读都**确实能回来**（否则上面两条可能只是「从没打开过」）
   await evaluate(`document.querySelector('[data-al-open]').click()`);
-  await sleep(500);
-  check(await evaluate(`!!document.querySelector('[data-al-bar]')`), '再点入口 → 浮条能重新打开（防空转）');
+  await sleep(600);
+  check(await evaluate(`!!document.querySelector('[data-al-bar]')`), '★ 再点入口 → 浮条能重新打开（防空转）');
+  check((await snap()).state === 'playing', '★ 再点入口 → 重新开播（防空转）');
+  // C 段要验「从暂停态点『▶ 朗读』开始逐句推进」⇒ 先真正**停止**（清句子表与位置），
+  //   不能只暂停 —— 暂停会保留 `index`，那样就验不到「从头切句」了。
+  // ★ 必须走 **store 层**的 `stop()`，不能点入口按钮：`#220` 起入口的「停止」会**顺带收起整条**
+  //   （`alOpen=false` ⇒ 浮条卸载）⇒ 后面 `[data-al-toggle]` 就找不到了。
+  await evaluate(`window.__pinia._s.get('readAloud').stop()`);
+  await sleep(400);
+  check((await snap()).state === 'idle', '★ C 段前置：已完全停止（位置与句子表已清）');
+  check(await evaluate(`!!document.querySelector('[data-al-toggle]')`), '★ C 段前置：浮条仍在（stop 走 store 层不动 alOpen）');
 
   /* ---------------- C. 播放 → 逐句推进 ---------------- */
   console.log('===== C. 播放 → 逐句推进 =====');

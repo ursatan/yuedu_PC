@@ -237,3 +237,49 @@ maccms 40 · legado 224 · server 26）。⚠️ 顺带确认：上一轮记的 
   看起来像功能坏了）③ 每段只 1 句 ⇒ 「读完本句换段」判据不成立（段内本就不该换）
   ④ 正则写成 `/^\\d+$/`（匹配字面反斜杠+d）⑤ 「停止后高亮消失」在**朗读已自然结束**时点停止
   = 空操作（永假）⇒ 改为「确保在朗读中再点」。
+
+## 2026-10-02（`#220` 高亮跑偏 / 滚动定位 / 点朗读即开播 / 暂停判据）
+
+### a. ★★ 高亮跑到后面（用户「读的是 2 位置文字，高亮已跑到 3 位置；读下一段时高亮会回来，然后自己向下跑」）
+- **根因**：`onBoundary` 原写 `innerPos.value + charIndex`（**累加**）。
+  而 Web Speech 规范原文：`charIndex` 是「the zero-based character index into the
+  **original utterance string**」= 相对**本次 utterance 文本**的**绝对**索引，**不是增量**。
+  第一句 `innerPos=0` 时侥幸对；一旦暂停后恢复（`innerPos>0`）就**成倍放大**。
+- **修**：`innerPos = clamp(base + charIndex, 0, cur.text.length)`（**赋值**），`base` 是本次
+  utterance 的起始句内偏移（`sliceFromInnerPos` 已用它）。收敛到句长内 —— 少数引擎会报句末。
+- ★ **参考用户提供的起点听书脚本**：它是**每个段落一个 utterance**，高亮与朗读按**同一个段号**
+  推进 ⇒ 天然同步、不存在偏移换算问题。本仓按**句**切分（跟随更准）⇒ 必须自己守住这个换算。
+  这条差异已写进代码注释，别照抄脚本。
+
+### b. ★ 入口三态的判据不能用 `active`（用户「点已暂停（点此继续）→ 变回朗读，朗读未恢复」）
+- `active = state !== 'idle'` ⇒ **`paused` 时也为 true** ⇒ 暂停后点「点此继续」**实际执行的是「停止」**：
+  `finish()` 清掉句子表与位置 ⇒ 文案变回「🔊 朗读」、声音停、**位置也丢了** ⇒
+  用户必须再点一次浮条里的「▶ 朗读」（而且从头念）。
+- 「点了没反应」和「点了做错事」同样糟，**判据选错就修不到**。
+- **修**：分别判 `isPlaying`（→ 停止）/ `isPaused`（→ `resume()`）/ 否则（→ 展开 + `play()`）。
+  `resume()` = `play()`，从 `index`/`innerPos` 续读 —— 对齐上游
+  `TTSReadAloudService.resumeReadAloud()` = `super.resumeReadAloud()` + `play()`。
+
+### c. ★★ 修「本地书正文永远空白」（`#217` 的真因）—— 三个缺陷叠在同一条链路上
+1. `it0.value = { payload: b.payload }` —— `b.payload` **本身就是载荷**，这里**又包一层**
+   ⇒ `itemKey(src, {payload:{…}})` 算出错误 bookUrl。正解：`it0.value = { ...b }`。
+2. `getLocalBookContent` 用 `q()`（`URLSearchParams`）⇒ 把 `%00` **再编一层**成 `%2500`
+   ⇒ 服务端解出**字面 `%00`** 而非 NUL ⇒ `store.getBook()` 查不到。正解：`encodeURIComponent` 只编一次
+   （`%00` 本身是合法转义，会原样保留）。⇒ 新增 `qBookUrl()`，本地书相关端点全用它。
+3. ★ **最隐蔽：路径前缀错** —— 它用 `req()`，而 `req` 的 BASE 是 **`/api/user`**
+   ⇒ 打到 `/api/user/local-books/content`，而服务端路由是 **`/api/local-books/content`**
+   ⇒ **404 被兜底成「正文为空」**（**不报错**，最难查的一类）。
+   同一文件的 `importLocalBookFile` 用的是 `fetch('/api/local-books/import')` 绝对路径 ⇒ 两者不一致。
+- ⇒ `#217` 登记的「`originName` 落库为空」**是错的**（库里一直有值）；真因是上面这三条。
+
+### d. 探针自身问题（★ 先怀疑预期，再怀疑代码）
+- `#203` 探针 B 段断言**随需求变过一次**（`#219` 改成「点一次就开播」）：
+  旧断言「再点入口 → 浮条收起」现在**反了**（第二次点走的是「正在念 ⇒ 停止」）。
+  已按新语义改写，**旧原文保留在注释里**（别照抄回）。
+  C 段前置也从「暂停」改成「完全停止」—— 暂停会保留 `index`，那样验不到「从头切句」。
+- `#219` 探针的 `seedLocalBook()` 用 curl 导入**没带 `bookUrl`** ⇒ 走 core 的 `loc_book://` 形态，
+  而前端算的是 `loc_book%00{…}` ⇒ **对不上** ⇒ 点「▶ 开始」进不了正文 ⇒ 25 项全红，
+  看起来像「朗读功能坏了」。已改成与真实前端逐字一致的形态。
+  ⚠️ **这处改动本轮尚未跑探针验证**（临时实例在验证前被中止）—— 下次起实例要补跑。
+- 探针里的空 IIFE 缺 `return`、`window.__cb = null` 与 `emitEnd` 顺序等，都是同一类：
+  **替身引擎不严格按规范回调 ⇒ 探针的时序假设不成立**。
