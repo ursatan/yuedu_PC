@@ -62,10 +62,13 @@ import {
   // `#207`：`LOCAL_TAG` 判据已并入 `utils/book-fetch.ts` 的 `isLocalBookSource()`
   localBookPayload,
   pickReadStyle,
+  renderReaderInfoTemplate,
+  readTipDefaultTemplate,
   type BookHighlight,
   type GlobalReaderPrefs,
   type ReadStyle,
   type ReadStyleOverride,
+  type ReaderInfoValues,
   type UiCoverConfig,
   type UiThemeConfig,
   type UnifiedChapter,
@@ -91,6 +94,7 @@ import {
   readStyleColors,
   readerColorSet,
   readerContentVars,
+  readerTipVars as readerTipVarsOf,
   readerUnderlineVars,
   textColorOf,
   titleColorOf,
@@ -471,6 +475,17 @@ export const useReaderStore = defineStore('reader', () => {
     ...readerUnderlineVars(readStyle.value, readerColorSetName.value),
     color: titleColorOf(readStyle.value, readerColorSetName.value),
   }));
+
+  /**
+   * **页眉 / 页脚**的 CSS 变量（`#221`）。
+   *
+   * 与 {@link readerTitleVars} 同理要**分开**：页眉页脚的字号/颜色是**独立的一套**
+   * （上游 `tipTextSize` / `tipColor`，`ReadBookConfig.kt:944-945`），跟随正文会让「12px 的页脚」
+   * 跟着字号滑块一起变成 40px —— 那不是用户要的。
+   */
+  const readerTipVars = computed<Record<string, string>>(() =>
+    readerTipVarsOf(readStyle.value, readerColorSetName.value),
+  );
 
   /* ---------------- 界面主题（`#163`）----------------
    * ★ 这是**界面**用的（色调 + 壁纸），不是上面那套**正文**的 —— 用户 2026-09-30 纠正过的概念模型。
@@ -2310,7 +2325,7 @@ export const useReaderStore = defineStore('reader', () => {
     firstReadableIndex,
     open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx,
     // 阅读偏好（`#145`：字号 / 主题 / 排版 —— 本地缓存 + 服务端）
-    prefs, readerFont, themeMode, readerColors, readerColorSetName, readerStyleVars, readerTitleVars, prefersDark,
+    prefs, readerFont, themeMode, readerColors, readerColorSetName, readerStyleVars, readerTitleVars, readerTipVars, prefersDark,
     // 阅读样式（`#164`）：生效样式 / 全局默认写入 / 每本覆盖
     readStyle, currentReadStyleOverride, canOverrideReadStyle, hasBookReadStyle,
     patchReadStyle, patchBookReadStyle, clearBookReadStyle,

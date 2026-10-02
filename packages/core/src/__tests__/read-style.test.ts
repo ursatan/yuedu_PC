@@ -28,6 +28,9 @@ import {
   emptyShelfBook,
   mergeReadStyle,
   pickReadStyle,
+  readTipDefaultTemplate,
+  renderReaderInfoTemplate,
+  READ_TIP,
   type ShelfBook,
 } from '../contract/user-data';
 import { createJsonUserStore, createSqliteUserStore, hasSqliteSupport, type UserDataStore } from '../user-store';
@@ -36,7 +39,7 @@ function tempDir(): string {
   return mkdtempSync(join(tmpdir(), 'yuedu-rstyle-'));
 }
 
-/** 阅读样式字段的**期望全集**（35 项）—— 手写一遍，故意的：清单改了这里就必须跟着改，改不动说明漏了。 */
+/** 阅读样式字段的**期望全集**（62 项）—— 手写一遍，故意的：清单改了这里就必须跟着改，改不动说明漏了。 */
 const EXPECTED_KEYS = [
   // 排版 9（`#145`）
   'textSize', 'titleSize', 'textBold', 'letterSpacing', 'lineSpacingExtra',
@@ -55,9 +58,19 @@ const EXPECTED_KEYS = [
   // 下划线 6（`#164`）
   'underlineMode', 'underlineColor', 'underlineWidth', 'underlineDistance',
   'underlineBodyEnabled', 'underlineTitleEnabled',
+  // 页眉 / 页脚 27（`#221`：`ReadBookConfig.kt:922-948`）
+  'headerMode', 'footerMode',
+  'tipHeaderLeft', 'tipHeaderMiddle', 'tipHeaderRight',
+  'tipFooterLeft', 'tipFooterMiddle', 'tipFooterRight',
+  'tipHeaderLeftTemplate', 'tipHeaderMiddleTemplate', 'tipHeaderRightTemplate',
+  'tipFooterLeftTemplate', 'tipFooterMiddleTemplate', 'tipFooterRightTemplate',
+  'tipTextSize', 'tipColor', 'tipDividerColor',
+  'headerPaddingTop', 'headerPaddingLeft', 'headerPaddingRight', 'headerPaddingBottom',
+  'footerPaddingTop', 'footerPaddingLeft', 'footerPaddingRight', 'footerPaddingBottom',
+  'showHeaderLine', 'showFooterLine',
 ].sort();
 
-test('① 防空转：READ_STYLE_KEYS 恰好覆盖期望的 35 项（多一项/少一项都要红）', () => {
+test('① 防空转：READ_STYLE_KEYS 恰好覆盖期望的 62 项（多一项/少一项都要红）', () => {
   assert.deepEqual([...READ_STYLE_KEYS].sort(), EXPECTED_KEYS);
 });
 
@@ -180,4 +193,46 @@ test('⑨ SQLite 实现：readStyle 往返（列漏加 / 映射漏写都会在�
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   }
+});
+
+
+/* ===================== `#221` 页眉 / 页脚：信息位与模板 =====================
+ * 这一段最容易「静默错」：模板写错一个花括号，页眉就**整条空白**，而界面不会报任何错。
+ * 所以下面每条都锁死**具体的输出字符串**，不是「不为空」。
+ */
+test('⑦ 信息位 → 默认模板与上游 fromLegacy 一致（ReaderInfoTemplate.kt:118-129）', () => {
+  assert.equal(readTipDefaultTemplate(READ_TIP.none), '');
+  assert.equal(readTipDefaultTemplate(READ_TIP.bookName), '{书名}');
+  assert.equal(readTipDefaultTemplate(READ_TIP.chapterTitle), '{章节}');
+  assert.equal(readTipDefaultTemplate(READ_TIP.time), '{时间}');
+  assert.equal(readTipDefaultTemplate(READ_TIP.page), '{页码}/{总页数}');
+  assert.equal(readTipDefaultTemplate(READ_TIP.totalProgress), '{阅读进度}');
+  assert.equal(readTipDefaultTemplate(READ_TIP.totalProgress1), '{章节序号}/{章节总数}');
+  // 上游 `pageAndTotal` 两个信息之间是**两个空格**（`ReaderInfoTemplate.kt:124`）
+  assert.equal(readTipDefaultTemplate(READ_TIP.pageAndTotal), '{页码}/{总页数}  {阅读进度}');
+});
+
+test('⑧ 模板渲染：占位符全部替换成真实值', () => {
+  const out = renderReaderInfoTemplate('{书名} · {章节} · {时间} · {阅读进度} · {章节序号}/{章节总数}', {
+    bookName: '三体', chapterTitle: '第 3 章', time: '21:30',
+    readProgress: '12.5%', chapter: '3', totalChapters: '120',
+  });
+  assert.equal(out, '三体 · 第 3 章 · 21:30 · 12.5% · 3/120');
+});
+
+test('⑨ 电量取不到 ⇒ 空串（**不编造 0%**）', () => {
+  assert.equal(renderReaderInfoTemplate('电量 {电量}', { battery: null }), '电量 ');
+  assert.equal(renderReaderInfoTemplate('电量 {电量}', { battery: 0 }), '电量 0%');
+  assert.equal(renderReaderInfoTemplate('{电量图标}', { battery: 88 }), '🔋');
+  // 越界值要夹住（上游 `coerceIn(0, 100)`）
+  assert.equal(renderReaderInfoTemplate('{电量}', { battery: 140 }), '100%');
+  assert.equal(renderReaderInfoTemplate('{电量}', { battery: -5 }), '0%');
+});
+
+test('⑩ 写错的模板**原样显示**，不留空白（用户要能看见自己写错了什么）', () => {
+  assert.equal(renderReaderInfoTemplate('{书名', { bookName: 'A' }), '{书名', '没闭合的 { ⇒ 原样');
+  assert.equal(renderReaderInfoTemplate('{不存在的占位符}', {}), '{不存在的占位符}', '未知占位符 ⇒ 原样');
+  assert.equal(renderReaderInfoTemplate('{{书名}}', { bookName: 'A' }), '{{书名}}', '嵌套花括号 ⇒ 不是占位符');
+  assert.equal(renderReaderInfoTemplate('{书名}{章节}', { bookName: 'A' }), 'A', '缺值 ⇒ 空串，不报错');
+  assert.equal(renderReaderInfoTemplate('', {}), '');
 });

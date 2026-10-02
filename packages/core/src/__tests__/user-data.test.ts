@@ -99,13 +99,15 @@ const READ_PREFS_GLOBAL_KEYS = [
 const READ_PREFS_UI_KEYS = ['uiDayTheme', 'uiNightTheme', 'uiThemes', 'cover'] as const;
 
 /**
- * `GlobalReaderPrefs` 里 `#164` 新增的**阅读样式全面化**项（25 项 + `pageAnim`）。
- *
- * 它们**全部来自 `ReadBookConfig.Config`**（背景 4 / 文字色 6 / 边距 4 / 标题 5 / 下划线 6 / 翻页动画 1），
- * 与上一组「排版项」同源，只是分两批落地（`#145` 9 项 + `#164` 25 项 + `pageAnim`）。
+ * `GlobalReaderPrefs` 里 `#164` 新增的**阅读样式全面化**项（25 项 + `pageAnim`）
+ * 与 `#221` 新增的**页眉 / 页脚**项（27 项）。
+
+ * 它们**全部来自 `ReadBookConfig.Config`**（背景 4 / 文字色 6 / 边距 4 / 标题 5 / 下划线 6 /
+ * 翻页动画 1 / 页眉页脚 27），与上一组「排版项」同源，只是分三批落地
+ * （`#145` 9 项 + `#164` 25 项 + `pageAnim` + `#221` 27 项）。
  * ⚠️ 与契约的 `READ_STYLE_KEYS` 是**两个不同的集合**，别混：
- *  · 这里的 26 项 = `#164` **新增**到 prefs 的字段（用于数「GlobalReaderPrefs 一共几个字段」）；
- *  · `READ_STYLE_KEYS`（35 项）= 「**可被每本书覆盖**」的白名单（= 上面的 26 + 排版 9）。
+ *  · 这里的 53 项 = prefs **新增**的字段（用于数「GlobalReaderPrefs 一共几个字段」）；
+ *  · `READ_STYLE_KEYS`（62 项）= 「**可被每本书覆盖**」的白名单（= 上面的 53 + 排版 9）。
  *  两者混用会让「字段数」与「可覆盖范围」两个断言互相污染。
  */
 const READ_PREFS_STYLE_KEYS = [
@@ -117,6 +119,16 @@ const READ_PREFS_STYLE_KEYS = [
   'underlineMode', 'underlineColor', 'underlineWidth', 'underlineDistance',
   'underlineBodyEnabled', 'underlineTitleEnabled',
   'pageAnim',
+  // ── `#221` 页眉 / 页脚（27 项，`ReadBookConfig.kt:922-948`）
+  'headerMode', 'footerMode',
+  'tipHeaderLeft', 'tipHeaderMiddle', 'tipHeaderRight',
+  'tipFooterLeft', 'tipFooterMiddle', 'tipFooterRight',
+  'tipHeaderLeftTemplate', 'tipHeaderMiddleTemplate', 'tipHeaderRightTemplate',
+  'tipFooterLeftTemplate', 'tipFooterMiddleTemplate', 'tipFooterRightTemplate',
+  'tipTextSize', 'tipColor', 'tipDividerColor',
+  'headerPaddingTop', 'headerPaddingLeft', 'headerPaddingRight', 'headerPaddingBottom',
+  'footerPaddingTop', 'footerPaddingLeft', 'footerPaddingRight', 'footerPaddingBottom',
+  'showHeaderLine', 'showFooterLine',
 ] as const;
 
 /** `GlobalReaderPrefs` 字段总数的**权威表达式**（改契约就必须改这里，改不动说明漏了登记） */
@@ -146,7 +158,7 @@ test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩
   assert.equal(
     prefsKeys.length,
     READ_PREFS_TOTAL,
-    'GlobalReaderPrefs = 全局项 + 9 个排版项（#145）+ 4 个界面主题项（#163）+ 26 个阅读样式项（#164 + pageAnim）',
+    'GlobalReaderPrefs = 全局项 + 9 个排版项（#145）+ 4 个界面主题项（#163）+ 53 个阅读样式项（#164 26 + #221 页眉页脚 27）',
   );
   for (const k of READ_PREFS_GLOBAL_KEYS) {
     assert.ok(prefsKeys.includes(k), `登记的全局字段「${k}」必须真实存在于契约里`);
@@ -379,7 +391,7 @@ test('默认值工厂：字段数与关键默认值（与接口一一对应）',
     ['emptyBookGroup', emptyBookGroup(1), 8],
     ['emptyReadRecord', emptyReadRecord('d', 'b', 0), 5],
     ['emptyCacheEntry', emptyCacheEntry('k'), 3],
-    // 全局项（含 `shareLayout`）+ 9 个排版项（`#145`）+ 4 个界面主题项（`#163`）+ 26 个阅读样式项（`#164` + pageAnim）
+    // 全局项（含 `shareLayout`）+ 9 个排版项（`#145`）+ 4 个界面主题项（`#163`）+ 53 个阅读样式项（`#164` 26 + `#221` 页眉页脚 27）
     // —— 权威表达式见文件上方的 READ_PREFS_TOTAL
     ['emptyGlobalReaderPrefs', emptyGlobalReaderPrefs(), READ_PREFS_TOTAL],
     ['emptyUiThemeConfig', emptyUiThemeConfig('x'), 9], // ThemeConfig.Config 主构造器 = 9 字段（ThemeConfig.kt:492-502）

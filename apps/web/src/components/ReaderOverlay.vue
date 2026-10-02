@@ -33,6 +33,19 @@ import {
 // `#144` 净化规则：选区菜单「替换」直接新建一条规则（对齐 Legado 的菜单 Replace 项）
 import { useReplaceRulesStore } from '../stores/replaceRules';
 import type { ReplaceRule } from '@yuedu/core/contract';
+// `#221`：页眉 / 页脚的模板解析（纯函数在契约层，UI 只负责取值与渲染）
+import {
+  readTipDefaultTemplate,
+  renderReaderInfoTemplate,
+  type ReaderInfoValues,
+} from '@yuedu/core/contract';
+import ReaderTipBar from './ReaderTipBar.vue';
+import {
+  READER_TOOLS,
+  loadToolPins,
+  saveToolPins,
+  type ReaderToolId,
+} from '../utils/reader-toolbar';
 // 划线高亮样式（上游 `HighlightStyle.kt` 的 Web 子集）
 import {
   HIGHLIGHT_STYLE_EMPTY, HIGHLIGHT_UNDERLINE_OPTIONS,
@@ -455,6 +468,9 @@ function updateProgress(): void {
 }
 let progressRaf = 0;
 function onBodyScroll(): void {
+  // `#221`：页眉「自动隐藏」的判据 —— 向下滚过 40px 就算「正在阅读」了。
+  // ⚠️ 阈值取小一点是有意的：章节标题顶到最上面时用户还没开始读，页眉不该先消失。
+  scrolledDown.value = (bodyEl.value?.scrollTop ?? 0) > 40;
   if (progressRaf) return;
   progressRaf = requestAnimationFrame(() => { progressRaf = 0; updateProgress(); });
 }
@@ -1310,9 +1326,125 @@ const onEscClose = (e: KeyboardEvent): void => {
   if (sidePanel.value) sidePanel.value = false;
   if (cacheOpen.value) cacheOpen.value = false;
 };
+/* ---------------- `#221` 页眉 / 页脚 ----------------
+ * 三段信息位（左/中/右）各一个模板，取值靠 `ReaderInfoValues`；
+ * 语义逐条对齐上游 `ReadTipConfig.kt` + `ReaderInfoTemplate.kt`（契约里有出处注释）。
+ */
+
+/**
+ * 顶部工具栏：哪些按钮**直接显示在标题栏**，哪些收进「更多」。
+ * ★ 关掉的按钮**不是消失** —— 它在「更多」菜单里照样能点到（用户 2026-10-03 的原话）。
+ */
+const toolPins = ref<Record<ReaderToolId, boolean>>(loadToolPins());
+const moreOpen = ref(false);
+const toolSettingsOpen = ref(false);
+function toggleToolPin(id: ReaderToolId): void {
+  toolPins.value = { ...toolPins.value, [id]: !toolPins.value[id] };
+  saveToolPins(toolPins.value);
+}
+const pinnedTools = computed(() => READER_TOOLS.filter((t) => toolPins.value[t.id]));
+/**
+ * 按钮文案：只有「刷新」与「朗读」是**动态的**，其余就是「图标 + 名字」。
+ * ⚠️ 朗读的三态文案必须保留（`#220`：暂停态写「已暂停（点此继续）」）——
+ *    按钮从正文区挪到标题栏，**语义不能跟着丢**。
+ */
+function toolLabel(t: { id: ReaderToolId; icon: string; label: string }): string {
+  if (t.id === 'refresh') return refreshLabel.value;
+  if (t.id === 'readAloud') {
+    if (!al.active) return `${t.icon} ${t.label}`;
+    return al.isPlaying ? '⏹ 停止朗读' : '⏸ 已暂停（点此继续）';
+  }
+  return `${t.icon} ${t.label}`;
+}
+function runTool(id: ReaderToolId): void {
+  moreOpen.value = false;
+  if (id === 'back') r.reset();
+  else if (id === 'switch') r.openSwitch();
+  else if (id === 'refresh') void onRefresh();
+  else if (id === 'readAloud') onReadAloudEntry();
+  else if (id === 'search') openSearchTab();
+  else if (id === 'cache') openCacheDialog();
+  else if (id === 'style') readStyleOpen.value = true;
+}
+
+/** `{时间}`：页眉常显时间，不能只在打开时算一次 ⇒ 30s 走一格 */
+const tipClock = ref(new Date());
+let tipClockTimer = 0;
+
+/**
+ * `{电量}`：Web 只有部分浏览器实现了 `navigator.getBattery()`。
+ * ★ 拿不到就是 `null`（渲染成空串）—— 编一个「0%」比留空更糟。
+ */
+const tipBattery = ref<number | null>(null);
+
+/** 正文区是否**已经向下滚过**（页眉 `headerMode = 0` 的「自动隐藏」判据） */
+const scrolledDown = ref(false);
+// 翻章后回到新的一章 ⇒ 页眉重新露出（不翻页的话滚动归零也会触发，这里是双保险：
+// 某些章节内容不足一屏、根本不会触发 scroll 事件）
+watch(() => r.chapterIdx, () => { scrolledDown.value = false; });
+
+const readerInfoValues = computed<ReaderInfoValues>(() => {
+  const d = tipClock.value;
+  return {
+    bookName: r.detail?.title ?? '',
+    chapterTitle: r.displayTitle ?? '',
+    time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+    battery: tipBattery.value,
+    // ⚠️ 滚动模式**没有「页」**这个概念 ⇒ 页码留空；`#222` 起分了页才填。
+    //    默认值因此不用 `pageAndTotal`（那会渲染成「/  12%」），见契约里 `tipFooterRightTemplate` 的注释。
+    page: '',
+    totalPages: '',
+    readProgress: totalPctText.value,
+    chapter: String(r.chapterIdx + 1),
+    totalChapters: String(totalCh.value),
+  };
+});
+
+/** 渲染一段信息位：`自定义模板 ?? 该信息位的默认模板`（上游 `ReadTipConfig.effectiveTemplate`） */
+function tipText(tip: number, tpl: string | null): string {
+  const text = tpl ?? readTipDefaultTemplate(tip);
+  if (!text) return '';
+  return renderReaderInfoTemplate(text, readerInfoValues.value);
+}
+
+const headerTip = computed(() => ({
+  left: tipText(r.readStyle.tipHeaderLeft, r.readStyle.tipHeaderLeftTemplate),
+  middle: tipText(r.readStyle.tipHeaderMiddle, r.readStyle.tipHeaderMiddleTemplate),
+  right: tipText(r.readStyle.tipHeaderRight, r.readStyle.tipHeaderRightTemplate),
+}));
+const footerTip = computed(() => ({
+  left: tipText(r.readStyle.tipFooterLeft, r.readStyle.tipFooterLeftTemplate),
+  middle: tipText(r.readStyle.tipFooterMiddle, r.readStyle.tipFooterMiddleTemplate),
+  right: tipText(r.readStyle.tipFooterRight, r.readStyle.tipFooterRightTemplate),
+}));
+
+/** 页眉可见性：`2` 隐藏 / `1` 始终显示 / `0` 自动（向下滚动阅读时收起） */
+const headerVisible = computed(() => {
+  if (!r.chapter) return false;
+  const m = r.readStyle.headerMode;
+  if (m === 2) return false;
+  if (m === 1) return true;
+  return !scrolledDown.value;
+});
+/** 页脚可见性：`0` 显示 / `1` 隐藏（上游 `getFooterModes`） */
+const footerVisible = computed(() => !!r.chapter && r.readStyle.footerMode !== 1);
+
 onMounted(() => {
   // ★ `#144`：进入阅读 = 阅读时长开始计时（离开/关页/翻章各自结算，见 stores/reader.ts）
   r.beginReadSession();
+  tipClockTimer = window.setInterval(() => {
+    tipClock.value = new Date();
+  }, 30_000);
+  void (async () => {
+    try {
+      const nav = navigator as Navigator & { getBattery?: () => Promise<{ level: number }> };
+      if (typeof nav.getBattery !== 'function') return;
+      const b = await nav.getBattery();
+      tipBattery.value = Math.round((b.level ?? 0) * 100);
+    } catch {
+      tipBattery.value = null;
+    }
+  })();
   window.addEventListener('keydown', onKey);
   window.addEventListener('keydown', onEscClose);
   document.addEventListener('selectionchange', onSelectionChangeThrottled);
@@ -1324,6 +1456,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   // ★ `#144`：离开阅读 = 结算时长并停表
   r.endReadSession();
+  if (tipClockTimer) window.clearInterval(tipClockTimer);
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('keydown', onEscClose);
   document.removeEventListener('selectionchange', onSelectionChangeThrottled);
@@ -1344,69 +1477,90 @@ onBeforeUnmount(() => {
         </template>
         <!-- 5-4：书架里的书优先读**本地化**的详情/目录 ⇒ 明确告诉用户"这是本地数据、点刷新可重拉" -->
         <span v-if="r.detailFromCache" class="se-cachechip" title="详情与目录来自本地缓存；点「↻ 刷新详情」才会重新拉取">💾 本地数据</span>
-        <!-- 加入书架：弹「选分组」对话框（①-3）；已在书架则一键移出 -->
+        <!-- 加入书架：**固定**（不支持显隐）—— 用户 2026-10-03 定的：左侧只留这一枚 -->
         <button v-if="!r.inCurrentShelf" class="btn mini" @click="addShelfOpen = true">加入书架</button>
         <button v-else class="btn mini" @click="r.toggleShelf()">移出书架</button>
-        <button class="btn mini" @click="r.openSwitch()">换源</button>
         <span style="flex: 1"></span>
         <!-- 缓存进度（4-3 → `#207`）：后台跑，不挡阅读；任务统一由**下载中心**承载 -->
         <span v-if="cacheJob && (cacheJob.state === 'running' || cacheJob.state === 'queued')" class="rd-cachechip">
           ⬇ 缓存 {{ cacheJob.done + cacheJob.failed + cacheJob.skipped }}/{{ cacheJob.total }}<template v-if="cacheJob.failed">（失败 {{ cacheJob.failed }}）</template>
           <button class="rd-cachechip-stop" title="停止缓存" @click="dl.cancel(cacheJob.key)">✕</button>
         </span>
-        <!-- 4-3：目录（**从阅读浮层右侧滑入的子浮层**，含 目录/书签 两个 tab）
-             ⚠️ 只在**正文视图**出现（用户 A）：详情视图本身已经铺了目录列表，
-             再给一个「目录」按钮是重复入口。 -->
-        <button class="btn mini" v-if="r.chapter" title="目录 / 书签（从右侧滑入，含正倒序与筛选）" @click="openSide('toc')">
-          ☰ 目录
-        </button>
-        <!-- 4-3：离线缓存（选章节范围后台缓存） -->
-        <button class="btn mini" v-if="r.chapter" title="离线缓存：选择章节范围，后台缓存到本地" @click="openCacheDialog()">
-          ⬇ 缓存
-        </button>
-        <!-- 4-3：返回详情（原来是「返回目录」——目录已独立成侧滑浮层） -->
-        <button class="btn mini" v-if="r.chapter" title="返回详情页" @click="r.reset()">← 返回详情</button>
-        <!-- ① 刷新按钮：**按视图分流** —— 目录视图刷新详情/目录，正文视图只刷新正文
-             （用户 2026-09-27 要求两者隔离；实现见 script 的 onRefresh） -->
+        <!-- 可配置的按钮（哪些常显由「更多 → 按钮显示设置」决定；**没常显的仍在「更多」里**） -->
+        <template v-for="t in pinnedTools" :key="t.id">
+          <button
+            v-if="t.id === 'refresh' || t.id === 'switch' || r.chapter"
+            class="btn mini"
+            :class="{ primary: t.id === 'readAloud' && al.active }"
+            :title="t.id === 'refresh' ? refreshHint : t.label"
+            :data-tool="t.id"
+            :data-al-open="t.id === 'readAloud' ? '' : undefined"
+            :disabled="
+              (t.id === 'refresh' && (refreshing || r.detailLoading)) ||
+              (t.id === 'readAloud' && (isMedia || isComic))
+            "
+            @click="runTool(t.id)"
+          >{{ toolLabel(t) }}</button>
+        </template>
+        <!-- 固定（不支持显隐）：目录 / 最大化 / 更多 / 关闭 -->
         <button
-          class="btn mini" :disabled="refreshing || r.detailLoading"
-          :title="refreshHint"
-          @click="onRefresh()"
-        >{{ refreshLabel }}</button>
+          class="btn mini" v-if="r.chapter"
+          title="目录 / 书签（从右侧滑入，含正倒序与筛选）" @click="openSide('toc')"
+        >☰ 目录</button>
         <!-- 最大化（用户 2026-09-28）：浮层铺满整个界面（不是全屏 API），正文与底部浮动条宽度不变 -->
         <button
           class="btn mini" :title="maximized ? '还原窗口大小' : '最大化：铺满整个界面（正文宽度不变）'"
           @click="toggleMax()"
         >{{ maximized ? '⧉ 还原' : '⛶ 最大化' }}</button>
+        <button class="btn mini" title="更多（没常显的按钮都收在这里）" @click="moreOpen = !moreOpen">⋯ 更多</button>
         <button class="btn mini" @click="r.close()">关闭</button>
       </div>
+      <!-- 「更多」菜单（`#221`） -->
+      <div v-if="moreOpen" class="rd-more" @mouseleave="moreOpen = false">
+        <button
+          v-for="t in READER_TOOLS" :key="t.id" class="rd-more-item" :data-more="t.id"
+          :disabled="(t.id === 'readAloud' && (isMedia || isComic)) || (t.id !== 'refresh' && t.id !== 'switch' && !r.chapter)"
+          @click="runTool(t.id)"
+        >
+          <span class="rd-more-icon">{{ t.icon }}</span>
+          <span>{{ t.label }}</span>
+          <span v-if="toolPins[t.id]" class="rd-more-pin" title="已显示在标题栏">📌</span>
+        </button>
+        <button class="rd-more-item rd-more-setting" @click="moreOpen = false; toolSettingsOpen = true">
+          <span class="rd-more-icon">⚙</span><span>按钮显示设置</span>
+        </button>
+      </div>
+      <!-- 按钮显隐设置（`#221`）：滑块开关；**关掉只是收进「更多」，不是消失** -->
+      <div v-if="toolSettingsOpen" class="rd-toolset-mask" @click.self="toolSettingsOpen = false">
+        <div class="rd-toolset">
+          <div class="rd-toolset-head">
+            <strong>标题栏按钮显示设置</strong>
+            <button class="rd-toolset-x" title="关闭" @click="toolSettingsOpen = false">✕</button>
+          </div>
+          <p class="rd-toolset-hint">关掉的按钮<b>不会消失</b> —— 它们收进「更多」菜单，照样能点到。</p>
+          <label v-for="t in READER_TOOLS" :key="t.id" class="rd-toolset-row">
+            <span>{{ t.icon }} {{ t.label }}</span>
+            <button
+              class="rd-switch" :class="{ on: toolPins[t.id] }" role="switch"
+              :aria-checked="toolPins[t.id]" :data-toolset="t.id"
+              @click="toggleToolPin(t.id)"
+            ><span class="rd-knob"></span></button>
+          </label>
+        </div>
+      </div>
+      <!-- ★ 页眉（`#221`）：**固定悬浮**、不随正文滚动；显隐由 `headerMode` 决定 -->
+      <ReaderTipBar
+        v-if="headerVisible" zone="header"
+        :left="headerTip.left" :middle="headerTip.middle" :right="headerTip.right"
+      />
       <div class="se-body" ref="bodyEl" @scroll="onBodyScroll">
         <div v-if="r.detailErr" class="err-text" style="margin-bottom: 8px">{{ r.detailErr }}</div>
 
         <!-- 正文 -->
         <template v-if="r.chapter">
-          <div class="rd-toolbar">
-            <button class="btn mini" :disabled="r.chapterIdx <= 0" @click="r.chOffset(-1)">上一章</button>
-            <!-- `#163` 后的调整（用户 2026-09-30）：A-/A+ 与主题档位按钮移除 ——
-                 字号在「设置→阅读」、主题模式在「设置→外观」，工具栏不再重复入口 -->
-            <!-- 顶部中央（原 rd-pos）改为书名 + 作者（用户 2026-09-30 Add） -->
-            <span class="rd-pos" :title="[r.detail?.title, r.detail?.author || r.detail?.subtitle].filter(Boolean).join(' · ')">
-              <span class="rd-pos-title">{{ r.detail?.title || '详情' }}</span>
-              <span v-if="r.detail?.author || r.detail?.subtitle" class="rd-pos-sub">{{ r.detail?.author || r.detail?.subtitle }}</span>
-            </span>
-            <button class="btn mini" title="书内搜索（只搜已缓存的正文）" @click="openSearchTab()">🔍 搜索</button>
-            <button class="btn mini" title="阅读样式（本书覆盖）" @click="readStyleOpen = true">⚙ 样式</button>
-            <!-- `#203` 朗读（TTS）：点一次展开底部浮条（不自动开始念 —— 见 `alOpen` 的注释）
-                 ★ 媒体源与漫画源**不给入口**：它们没有文字正文（`displayParagraphs` 为空），
-                   给了就是「点了必然报『没有可朗读的正文』」。 -->
-            <button
-              v-if="!isMedia && !isComic"
-              class="btn mini" :class="{ primary: al.active }" data-al-open
-              :title="al.active ? '停止朗读' : al.isPaused ? '继续朗读' : '开始朗读本章（可设语速 / 音色 / 定时 / 章节停）'"
-              @click="onReadAloudEntry()"
-            >{{ al.active ? (al.isPlaying ? '⏹ 停止朗读' : '⏸ 已暂停（点此继续）') : '🔊 朗读' }}</button>
-            <button class="btn mini" :disabled="r.chapterIdx >= (r.detail?.chapters?.length ?? 0) - 1" @click="r.chOffset(1)" title="快捷键 →">下一章 →</button>
-          </div>
+          <!-- ★ `#221`：**原来这里有一条 `.rd-toolbar`（上一章 / 书名·作者 / 搜索 / 样式 / 朗读 / 下一章）**
+               已按用户 2026-10-03 的要求拆走：· 上一章/下一章 ⇒ 键盘左右箭头（`#222`）
+               · 书名·作者 ⇒ **页眉**（可配模板、可隐藏）· 搜索/样式/朗读 ⇒ **顶端标题栏**（可配常显或收进「更多」） -->
           <!-- `#164`：标题是正文卡片的**兄弟**节点 ⇒ 变量要单独绑一次（用不含 background 的那组） -->
           <h3 class="rd-chapter rd-book-title" :style="r.readerTitleVars">{{ r.displayTitle }}</h3>
           <div v-if="isMedia" class="rd-media">
@@ -1481,7 +1635,7 @@ onBeforeUnmount(() => {
           <!-- 4-2 **半透明浮动进度条**（取代原来的底部翻章栏）：
                上方工具栏固定不动（sticky），底部这条只报进度、不带按钮 —— 用户要求。
                漫画：章回名 · 图 x/y · 章节 x/y · 总进度%；书籍：章节名 · 章节 x/y · 总进度% -->
-          <div class="rd-floatbar">
+          <div v-if="!footerVisible" class="rd-floatbar">
             <!-- 底部进度条把**当前章节名**加回来（用户 2026-09-30 Add），漫画也保留章节名 -->
             <span v-if="r.displayTitle" class="rd-fb-item rd-fb-title" :title="r.displayTitle">{{ r.displayTitle }}</span>
             <span v-if="isComic && comicImgCount" class="rd-fb-item">图 {{ curImg }}/{{ comicImgCount }}</span>
@@ -1573,6 +1727,12 @@ onBeforeUnmount(() => {
           <div v-if="!r.switching && !r.switchResults.length" class="empty">没有其它源的版本</div>
         </div>
       </div>
+      <!-- ★ 页脚（`#221`）：**固定悬浮**、不随正文滚动；显隐由 `footerMode` 决定。
+           ⚠️ 页脚显示时原来的半透明浮动进度条（`rd-floatbar`）让位，避免底下挂两条。 -->
+      <ReaderTipBar
+        v-if="footerVisible" zone="footer"
+        :left="footerTip.left" :middle="footerTip.middle" :right="footerTip.right"
+      />
       <!-- 4-3 **目录 / 书签侧滑浮层**（从右侧滑入） -->
       <div v-if="sidePanel" class="rd-side-mask" @click.self="sidePanel = false">
         <div class="rd-side" ref="sideEl">
@@ -2451,4 +2611,45 @@ onBeforeUnmount(() => {
 }
 /* 站点图标类小图（logo/分享图标）在窄浮窗里很吵 ⇒ 限制高度，避免撑爆 */
 .rd-dict-html :deep(img[src*="logo"]) { max-height: 22px; }
+
+/* ============ `#221` 顶端标题栏：更多菜单 / 按钮显隐设置 ============ */
+/* 「更多」挂在标题栏下方右对齐；`.se-panel` 是 position:relative ⇒ 定位以浮层为界 */
+.rd-more {
+  position: absolute; right: 12px; top: 44px; z-index: 40;
+  min-width: 176px; padding: 6px;
+  background: var(--bg-2); border: 1px solid var(--border-strong); border-radius: 8px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.35);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.rd-more-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px; border-radius: 6px; cursor: pointer;
+  background: none; border: 0; color: var(--text-0); font-size: 13px; text-align: left;
+}
+.rd-more-item:hover:not(:disabled) { background: var(--brand-soft); color: var(--brand); }
+.rd-more-item:disabled { opacity: 0.45; cursor: default; }
+.rd-more-icon { width: 16px; text-align: center; flex: none; }
+.rd-more-pin { margin-left: auto; font-size: 10px; opacity: 0.8; }
+.rd-more-setting { margin-top: 4px; border-top: 1px solid var(--border); padding-top: 8px; }
+
+/* 按钮显隐设置浮层 */
+.rd-toolset-mask {
+  position: absolute; inset: 0; z-index: 60;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex; align-items: center; justify-content: center;
+}
+.rd-toolset {
+  width: min(360px, 92%); max-height: 80%; overflow: auto;
+  background: var(--bg-2); border: 1px solid var(--border-strong);
+  border-radius: 10px; padding: 14px 16px; box-shadow: var(--shadow);
+}
+.rd-toolset-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.rd-toolset-head strong { flex: 1; font-size: 14px; }
+.rd-toolset-x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 14px; }
+.rd-toolset-hint { margin: 0 0 8px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+.rd-toolset-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 0; font-size: 13px; color: var(--text-0);
+  border-top: 1px solid var(--border);
+}
 </style>

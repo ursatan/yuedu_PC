@@ -1146,11 +1146,12 @@ export interface GlobalReaderPrefs {
    * ⚠️ **不收录**（Android 专属，Web 无对应能力）：
    *  · `darkStatusIcon` / `darkStatusIconNight` / `darkStatusIconEInk`（`:877-879`）—— 状态栏图标明暗，浏览器无状态栏；
    *  · `reviewIconColor` / `reviewIconSvg` / `reviewIconSvgTemplates` / `reviewIconScale`（`:914-917`）—— **段评**图标，本仓无段评功能；
-   *  · `tipHeader*` / `tipFooter*`（6 项，`:932-937`）+ `tip*Template`（6 项，`:938-943`）
+   *  · ~~`tipHeader*` / `tipFooter*`（6 项，`:932-937`）+ `tip*Template`（6 项，`:938-943`）
    *    + `tipTextSize` / `tipColor` / `tipDividerColor` / `headerMode` / `footerMode`（`:944-948`）
-   *    —— Android **分页**阅读页的页眉/页脚提示位（时间 / 电量 / 章节名 / 页码）；Web 阅读浮层不分页、无电量。
-   *  · `headerPadding*` / `footerPadding*`（8 项，`:922-929`）—— 同属那两条页眉页脚；绑到本仓浮层的外壳
-   *    （顶栏 + 浮动进度条）会得到「改了看不出变化」的假设置 ⇒ **不收录**，正文边距用 `padding*` 那一组（4 项）。
+   *    + `headerPadding*` / `footerPadding*`（8 项，`:922-929`）~~
+   *    ⇒ **`#221`（2026-10-03）已收录**：阅读界面拆成「顶端标题栏 / 页眉 / 正文 / 页脚」三层后，
+   *    页眉页脚在 Web 上有了真实语义（此前判它「不分页、无电量 ⇒ 不收录」的前提**被需求改变了**）。
+   *    见下面「页眉 / 页脚」那一段，含与上游的**两处有意差异**。
    *  · `underlineColorSet` / `underlineConfigVersion`（`:908` / `:913`）—— 上游的**迁移 / 兼容标志**
    *    （见 `ReadBookConfig.kt:106-127` 的 `underlineConfig()` 与 `TextLine.kt:50-54` 的取色分支），
    *    没有 Web 语义。本仓把「是否设过颜色」直接表达为 `underlineColor === null`（一个字段表达上游两个）。
@@ -1236,6 +1237,83 @@ export interface GlobalReaderPrefs {
   /** 标题行是否画下划线。`:912`，默认 **true**。
    *  ⚠️ 本仓的章节标题是**独立 DOM 元素**（不在正文段落里），所以这一项的实际效果就是「标题要不要下划线」。 */
   underlineTitleEnabled: boolean;
+
+  /* ---------------- 页眉 / 页脚（`#221`，2026-10-03 **翻转**了 `#164` 的决策）----------------
+   * `#164` 曾把这一整组判为「Android 分页阅读页专属 ⇒ 不收录」。用户 2026-10-03 明确要求
+   * **阅读界面拆分成「顶端标题栏 / 页眉 / 正文 / 页脚」三层**，页眉页脚要能显示书名、章节、进度，
+   * 且信息内容用**模板**配置 ⇒ 这一组从此有了 Web 语义，**照抄上游字段**。
+   *
+   * 上游出处：`ReadBookConfig.kt` 的 `Config` 主构造器 `:922-948` +
+   * `ReadTipConfig.kt`（信息位枚举与 `headerMode` / `footerMode` 的取值）+ `ReaderInfoTemplate.kt`（模板语法）。
+   *
+   * ★ **与上游的两处有意差异**（都已写进下面各自的注释，别当 bug 修）：
+   *  ① `headerMode` 的 `0`：上游是「状态栏显示时隐藏」，Web 没有状态栏 ⇒ 映射成**自动隐藏**
+   *     （向下滚动看正文时收起、翻章后露出）—— 这正是用户要的「自动隐藏」；
+   *  ② 默认信息位：上游默认页眉是「时间 / 电量」（手机状态栏信息），Web 端用户要的是
+   *     **书名–作者** ⇒ 默认左=书名、右=章节。**电量**（`{电量}` / `{电量图标}`）在 Web 上
+   *     依赖 `navigator.getBattery()`（Chrome/Edge 有，Safari/Firefox 没有）⇒ 保留占位符，
+   *     取不到就渲染成空串，不给「假数字」。
+   */
+
+  /** 页眉显示模式。`ReadBookConfig.kt:947` + `ReadTipConfig.kt:137-141` 的 `getHeaderModes`：
+   *  `0` = **自动隐藏**（上游是「状态栏显示时隐藏」，Web 映射为「向下滚动阅读时收起、翻章后露出」）/
+   *  `1` = 始终显示 / `2` = 隐藏。默认 **0**。 */
+  headerMode: number;
+  /** 页脚显示模式。`:948` + `ReadTipConfig.kt:143-146` 的 `getFooterModes`：`0` = 显示 / `1` = 隐藏。默认 **0** */
+  footerMode: number;
+  /** 页眉**左**信息位。`:932`，取值 = {@link READ_TIP_VALUES}（`ReadTipConfig.kt:15-27`）。
+   *  上游默认 `time`；本仓默认 **`bookName`**（见上面的差异 ②） */
+  tipHeaderLeft: number;
+  /** 页眉**中**信息位。`:933`，上游默认 `none`；本仓默认 `none` */
+  tipHeaderMiddle: number;
+  /** 页眉**右**信息位。`:934`，上游默认 `battery`；本仓默认 **`chapterTitle`** */
+  tipHeaderRight: number;
+  /** 页脚**左**信息位。`:935`，默认 **`chapterTitle`**（与上游一致） */
+  tipFooterLeft: number;
+  /** 页脚**中**信息位。`:936`，默认 `none`（与上游一致） */
+  tipFooterMiddle: number;
+  /** 页脚**右**信息位。`:937`，默认 **`pageAndTotal`**（与上游一致） */
+  tipFooterRight: number;
+  /** 页眉左**自定义模板**。`:938`，`null` = 用 {@link READ_TIP_VALUES} 里那个信息位的默认模板。
+   *  语法见 `ReaderInfoTemplate.kt:31-40` 的占位符（`{书名}` `{章节}` `{时间}` `{电量}` `{电量图标}`
+   *  `{页码}` `{总页数}` `{阅读进度}` `{章节序号}` `{章节总数}`）。 */
+  tipHeaderLeftTemplate: string | null;
+  /** 页眉中自定义模板。`:939` */
+  tipHeaderMiddleTemplate: string | null;
+  /** 页眉右自定义模板。`:940` */
+  tipHeaderRightTemplate: string | null;
+  /** 页脚左自定义模板。`:941` */
+  tipFooterLeftTemplate: string | null;
+  /** 页脚中自定义模板。`:942` */
+  tipFooterMiddleTemplate: string | null;
+  /** 页脚右自定义模板。`:943` */
+  tipFooterRightTemplate: string | null;
+  /** 页眉页脚字号。`:944`，默认 **12**（`ReadTipConfig.kt:11-12` 夹在 5–50 之间） */
+  tipTextSize: number;
+  /** 页眉页脚文字颜色。`:945`，默认 **0 = 跟随正文色** ⇒ 本仓用 `null` 表达（同 `titleColor` 的口径） */
+  tipColor: string | null;
+  /** 页眉页脚分隔线颜色。`:946`，默认 **-1 = 跟随正文色** ⇒ 本仓用 `null` 表达 */
+  tipDividerColor: string | null;
+  /** 页眉上内边距。`:925`，默认 **0** */
+  headerPaddingTop: number;
+  /** 页眉左内边距。`:923`，默认 **16** */
+  headerPaddingLeft: number;
+  /** 页眉右内边距。`:924`，默认 **16** */
+  headerPaddingRight: number;
+  /** 页眉下内边距。`:922`，默认 **0** */
+  headerPaddingBottom: number;
+  /** 页脚上内边距。`:929`，默认 **6** */
+  footerPaddingTop: number;
+  /** 页脚左内边距。`:927`，默认 **16** */
+  footerPaddingLeft: number;
+  /** 页脚右内边距。`:928`，默认 **16** */
+  footerPaddingRight: number;
+  /** 页脚下内边距。`:926`，默认 **6** */
+  footerPaddingBottom: number;
+  /** 页眉下是否画分隔线。`:930`，默认 **false** */
+  showHeaderLine: boolean;
+  /** 页脚上是否画分隔线。`:931`，默认 **true** */
+  showFooterLine: boolean;
 
   /* ---------------- 暂缓 / 不做（写清理由，防止后人当「漏了」再查一遍）----------------
    * · `bgType` / `bgTypeNight` / `bgTypeEInk`（`:874-876`，0 颜色 / 1 assets 图片 / 2 其它图片）：
@@ -1326,6 +1404,34 @@ export function emptyGlobalReaderPrefs(): GlobalReaderPrefs {
     underlineDistance: 4, // :910 / DEFAULT_UNDERLINE_DISTANCE :51
     underlineBodyEnabled: true, // :911
     underlineTitleEnabled: true, // :912
+    // ── 页眉 / 页脚（`#221`）：逐条抄 `ReadBookConfig.kt:922-948`；★ 标了「本仓」的是有意差异
+    headerMode: 0, // :947（0 = 自动隐藏 —— Web 映射为「向下滚动时收起」，见接口注释）
+    footerMode: 0, // :948（0 = 显示）
+    tipHeaderLeft: READ_TIP.bookName, // :932（上游默认 time；★ 本仓默认「书名」）
+    tipHeaderMiddle: READ_TIP.none, // :933
+    tipHeaderRight: READ_TIP.chapterTitle, // :934（上游默认 battery；★ 本仓默认「章节名」）
+    tipFooterLeft: READ_TIP.chapterTitle, // :935
+    tipFooterMiddle: READ_TIP.none, // :936
+    tipFooterRight: READ_TIP.pageAndTotal, // :937
+    tipHeaderLeftTemplate: null, // :938（null = 用信息位的默认模板）
+    tipHeaderMiddleTemplate: null, // :939
+    tipHeaderRightTemplate: null, // :940
+    tipFooterLeftTemplate: null, // :941
+    tipFooterMiddleTemplate: null, // :942
+    tipFooterRightTemplate: null, // :943
+    tipTextSize: 12, // :944
+    tipColor: null, // :945（0 = 跟随正文色 ⇒ null）
+    tipDividerColor: null, // :946（-1 = 跟随正文色 ⇒ null）
+    headerPaddingTop: 0, // :925
+    headerPaddingLeft: 16, // :923
+    headerPaddingRight: 16, // :924
+    headerPaddingBottom: 0, // :922
+    footerPaddingTop: 6, // :929
+    footerPaddingLeft: 16, // :927
+    footerPaddingRight: 16, // :928
+    footerPaddingBottom: 6, // :926
+    showHeaderLine: false, // :930
+    showFooterLine: true, // :931
     // ── 界面主题 / 封面配置（`#163`）
     // ★ **两个槽的默认值都是「深色（本仓）」而不是上游那套亮色 `默认`** —— 这是**刻意**的：
     //   本仓界面的原生观感就是暗色（`styles/theme.css` 的 OmniFlow token）；
@@ -1460,7 +1566,179 @@ export const READ_STYLE_KEYS = [
   'underlineDistance',
   'underlineBodyEnabled',
   'underlineTitleEnabled',
+  // ── 页眉 / 页脚（`#221`）：`ReadBookConfig.kt:922-948`
+  'headerMode',
+  'footerMode',
+  'tipHeaderLeft',
+  'tipHeaderMiddle',
+  'tipHeaderRight',
+  'tipFooterLeft',
+  'tipFooterMiddle',
+  'tipFooterRight',
+  'tipHeaderLeftTemplate',
+  'tipHeaderMiddleTemplate',
+  'tipHeaderRightTemplate',
+  'tipFooterLeftTemplate',
+  'tipFooterMiddleTemplate',
+  'tipFooterRightTemplate',
+  'tipTextSize',
+  'tipColor',
+  'tipDividerColor',
+  'headerPaddingTop',
+  'headerPaddingLeft',
+  'headerPaddingRight',
+  'headerPaddingBottom',
+  'footerPaddingTop',
+  'footerPaddingLeft',
+  'footerPaddingRight',
+  'footerPaddingBottom',
+  'showHeaderLine',
+  'showFooterLine',
 ] as const;
+
+/**
+ * **页眉 / 页脚信息位**（`ReadTipConfig.kt:15-27` 的常量，取值原样照抄）。
+ *
+ * 上游的 `tipValues`（`:29-32`）里带 `battery` / `batteryPercentage` / `timeBattery` /
+ * `timeBatteryPercentage` 四项 —— 它们依赖**电量**：Web 上只有部分浏览器实现了
+ * `navigator.getBattery()` ⇒ **保留常量**（照抄契约），但**不进默认模板**，取不到电量时渲染成空串
+ * （不给「假数字」比显示一个 0% 更诚实）。
+ */
+export const READ_TIP = {
+  none: 0,
+  chapterTitle: 1,
+  time: 2,
+  battery: 3,
+  page: 4,
+  totalProgress: 5,
+  pageAndTotal: 6,
+  bookName: 7,
+  timeBattery: 8,
+  timeBatteryPercentage: 9,
+  batteryPercentage: 10,
+  totalProgress1: 11,
+} as const;
+export type ReadTipValue = (typeof READ_TIP)[keyof typeof READ_TIP];
+
+/** 信息位的人读名（界面下拉用；顺序照抄上游 `tipValues`） */
+export const READ_TIP_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
+  { value: READ_TIP.none, label: '不显示' },
+  { value: READ_TIP.bookName, label: '书名' },
+  { value: READ_TIP.chapterTitle, label: '章节名' },
+  { value: READ_TIP.time, label: '时间' },
+  { value: READ_TIP.battery, label: '电量图标' },
+  { value: READ_TIP.batteryPercentage, label: '电量百分比' },
+  { value: READ_TIP.page, label: '页码/总页数' },
+  { value: READ_TIP.totalProgress, label: '阅读进度' },
+  { value: READ_TIP.totalProgress1, label: '章节序号/总数' },
+  { value: READ_TIP.pageAndTotal, label: '页码 + 阅读进度' },
+  { value: READ_TIP.timeBattery, label: '时间 + 电量图标' },
+  { value: READ_TIP.timeBatteryPercentage, label: '时间 + 电量' },
+];
+
+/** 模板占位符（`ReaderInfoTemplate.kt:31-40`） */
+export const READER_INFO_PLACEHOLDERS = {
+  bookName: '{书名}',
+  chapterTitle: '{章节}',
+  time: '{时间}',
+  battery: '{电量}',
+  batteryIcon: '{电量图标}',
+  page: '{页码}',
+  totalPages: '{总页数}',
+  readProgress: '{阅读进度}',
+  chapter: '{章节序号}',
+  totalChapters: '{章节总数}',
+} as const;
+
+/** 模板取值 */
+export interface ReaderInfoValues {
+  bookName?: string;
+  chapterTitle?: string;
+  time?: string;
+  /** 0–100；**拿不到就传 `null`**（渲染成空串，不显示假电量） */
+  battery?: number | null;
+  page?: string;
+  totalPages?: string;
+  readProgress?: string;
+  chapter?: string;
+  totalChapters?: string;
+}
+
+/**
+ * 信息位 → **默认模板**（`ReaderInfoTemplate.kt:118-129` 的 `fromLegacy`，逐条照抄）。
+ *
+ * 用途：用户没写自定义模板时（`tip*Template === null`）用它渲染，
+ * 与上游 `ReadTipConfig.effectiveTemplate(template, legacyTip)`（`:106-107`）同一语义。
+ */
+export function readTipDefaultTemplate(tip: number): string {
+  const P = READER_INFO_PLACEHOLDERS;
+  switch (tip) {
+    case READ_TIP.chapterTitle: return P.chapterTitle;
+    case READ_TIP.time: return P.time;
+    case READ_TIP.battery: return P.batteryIcon;
+    case READ_TIP.batteryPercentage: return P.battery;
+    case READ_TIP.page: return `${P.page}/${P.totalPages}`;
+    case READ_TIP.totalProgress: return P.readProgress;
+    case READ_TIP.pageAndTotal: return `${P.page}/${P.totalPages}  ${P.readProgress}`;
+    case READ_TIP.bookName: return P.bookName;
+    case READ_TIP.timeBattery: return `${P.time}  ${P.batteryIcon}`;
+    case READ_TIP.timeBatteryPercentage: return `${P.time} ${P.battery}`;
+    case READ_TIP.totalProgress1: return `${P.chapter}/${P.totalChapters}`;
+    default: return ''; // none
+  }
+}
+
+/**
+ * **渲染页眉/页脚模板**（对齐 `ReaderInfoTemplate.kt:44-116` 的 `parse`）。
+ *
+ * ⚠️ 两处与上游的**有意**差异：
+ *  ① 上游返回 `List<ReaderInfoPart>`（文本片段 + 电量图标对象，要画一个 battery drawable）；
+ *     Web 只返回**一个字符串** —— 电量图标退化成 `🔋` 文本（电池矢量图是 Android 资源，Web 没有）。
+ *  ② 上游 `{电量}` 拿不到时会怎样没定义；本仓 `battery` 传 `null` ⇒ 渲染成**空串**（不编造电量）。
+ *
+ * 未闭合的 `{`、嵌套花括号、未知占位符 ⇒ **原样输出**（与上游 `appendText(token)` 一致），
+ * 这样用户写错了能立刻在界面上看见自己写的原文，而不是看到一片空白。
+ */
+export function renderReaderInfoTemplate(template: string, values: ReaderInfoValues): string {
+  let out = '';
+  let i = 0;
+  const battery = values.battery == null ? null : Math.max(0, Math.min(100, values.battery));
+  while (i < template.length) {
+    const ch = template[i];
+    if (ch !== '{') { out += ch; i += 1; continue; }
+    // 找配对的 `}`（处理嵌套：depth 归零才算闭合）
+    let depth = 0;
+    let close = -1;
+    let nested = false;
+    let cur = i;
+    while (cur < template.length) {
+      const c = template[cur];
+      if (c === '{') { depth += 1; if (depth > 1) nested = true; }
+      else if (c === '}') { depth -= 1; if (depth === 0) { close = cur; break; } }
+      cur += 1;
+    }
+    if (close < 0) { out += '{'; i += 1; continue; } // 没闭合 ⇒ 原样吐出开头的 `{`
+    const token = template.slice(i, close + 1);
+    const touchesOuter =
+      (i > 0 && template[i - 1] === '{') ||
+      (close + 1 < template.length && template[close + 1] === '}');
+    const P = READER_INFO_PLACEHOLDERS;
+    if (nested || touchesOuter) out += token; // `{{...}}` 之类：不是占位符 ⇒ 原样
+    else if (token === P.bookName) out += values.bookName ?? '';
+    else if (token === P.chapterTitle) out += values.chapterTitle ?? '';
+    else if (token === P.time) out += values.time ?? '';
+    else if (token === P.battery) out += battery == null ? '' : `${battery}%`;
+    else if (token === P.batteryIcon) out += battery == null ? '' : '🔋';
+    else if (token === P.page) out += values.page ?? '';
+    else if (token === P.totalPages) out += values.totalPages ?? '';
+    else if (token === P.readProgress) out += values.readProgress ?? '';
+    else if (token === P.chapter) out += values.chapter ?? '';
+    else if (token === P.totalChapters) out += values.totalChapters ?? '';
+    else out += token; // 未知占位符 ⇒ 原样
+    i = close + 1;
+  }
+  return out;
+}
 
 /** 阅读样式字段名 */
 export type ReadStyleKey = (typeof READ_STYLE_KEYS)[number];

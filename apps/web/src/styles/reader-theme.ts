@@ -314,6 +314,24 @@ export function readerUnderlineVars(s: ReadStyle, set: ReaderColorSet): Record<s
   return out;
 }
 
+/**
+ * **页眉 / 页脚的 CSS 变量**（`#221`，对齐 `ReadBookConfig.kt:944-946`）。
+ *
+ * 与 {@link readerContentVars} 分开的理由同下划线那组：它需要**生效配色**
+ * （`tipColor = null` 表示「跟随正文色」，而正文色本身随白天/夜间/墨水屏变）。
+ */
+export function readerTipVars(s: ReadStyle, set: ReaderColorSet): Record<string, string> {
+  const text = textColorOf(s, set);
+  // `tipTextSize` 上游夹在 5–50（`ReadTipConfig.kt:11-12`）
+  const size = clampNum(s.tipTextSize, 5, 50, 12);
+  return {
+    '--rd-tip-fs': `${size}px`,
+    '--rd-tip-color': s.tipColor ? cssHexColor(s.tipColor, text) : text,
+    // `tipDividerColor`：上游默认 -1 = 跟随正文色（`-1` 与 `0` 在这里同义）⇒ 本仓用 null 统一表达
+    '--rd-tip-divider': s.tipDividerColor ? cssHexColor(s.tipDividerColor, text) : text,
+  };
+}
+
 /** `textBold`：0 正常 / 1 粗体 / 2 细体（`ReadBookConfig.kt:890`） */
 export function boldWeight(textBold: unknown): number {
   if (Number(textBold) === 1) return 700;
