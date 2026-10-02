@@ -23,7 +23,14 @@
 | [`live/agent-handover.md`](live/agent-handover.md) | **跨账号交接**：换 WorkBuddy 账号后的启动清单、可复制的交接台词、必需资源位置（文档/探针/技能/记忆）、交接协议、往返交接 | **换账号时第一份读它** |
 | [`live/handover-manual.md`](live/handover-manual.md) | **新 Agent 自举手册**：跑起来、诊断工具箱、环境陷阱、SOP | 开工先读 |
 | [`live/memory.md`](live/memory.md) | 铁律 / 用户偏好 / 术语映射 / 环境常量 / 参考链接 | 判断「该不该这么做」时 |
-| [`live/agent-notes.md`](live/agent-notes.md) | **Agent 经验笔记（`.workbuddy/memory/MEMORY.md` 的详细版）**：协作约定全文 · 排查纪律 13 条 · 环境硬约束全文 · 批量纪律 · 项目约定全文（主题/封面/发现页/列表项/阅读样式/书内搜索/正文偏移/同步策略/源分组/协议/发布） | 踩坑前先查；MEMORY.md 注入被截断时看这里 |
+| [`live/agent-notes.md`](live/agent-notes.md) | **Agent 经验笔记（索引）** = `.workbuddy/memory/MEMORY.md` 的详细版**入口**。`#213` 把它从单文件（实测 1.78 万非空白，超 live 阈值）按主题拆成下面 7 个分册 —— **原文搬运、零信息丢失** | **先看本行**，再去对应分册 |
+| [`live/notes-collab.md`](live/notes-collab.md) | 分册·协作约定：编号唯一源 · 不建分支 · 小步提交 · 收尾必须同步的文档与阈值口径 | 定「怎么交付/归档」时 |
+| [`live/notes-probe.md`](live/notes-probe.md) | 分册·排查纪律：探针的三个维度 + 13 条「看起来对、其实在断言无关物」的教训 | 写探针 / 验收前 |
+| [`live/notes-env.md`](live/notes-env.md) | 分册·环境硬约束 + 批量任务纪律：沙箱拦截清单 · 行尾混用 · 起不了子进程 · 构建保护 | 命令跑不通时 |
+| [`live/notes-conventions-ui.md`](live/notes-conventions-ui.md) | 分册·项目约定（界面）：主题三层 · 封面四条硬规则 · 字距魔数 · 发现页三态 · 列表项作者来源 | 动界面 / 封面 / 列表时 |
+| [`live/notes-conventions-data.md`](live/notes-conventions-data.md) | 分册·项目约定（数据）：阅读样式归属 · 书内搜索 · 正文偏移坐标系 · 同步策略 · 源分组 · 协议与安全边界 | 动数据流 / 同步时 |
+| [`live/notes-ops.md`](live/notes-ops.md) | 分册·服务端与源实测：「假死」真因 · GBK 源恒 0 条 · 判「源真坏」三条口径 · 流量护栏 v2 限额表 | 批量实测 / 改护栏前 |
+| [`live/notes-local-book.md`](live/notes-local-book.md) | 分册·本地书（`#202`）：四条不变量 · 解析判据 · 已知边界（`#212`） | 动本地书导入 / 阅读时 |
 | [`live/backlog.md`](live/backlog.md) | ★ **挂账任务清单 = 编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起 + 工作流约定（不建分支、完成即归档、回归主线） | **决定「做哪一项」或要指定编号时** —— 报编号即可 |
 | [`live/project-status.md`](live/project-status.md) | 当前目标、阻塞与风险、**已完成**、里程碑（**待办清单已移出到 `backlog.md`**） | 想知道「现在到哪一步了」时 |
 | [`live/dev-plan.md`](live/dev-plan.md) | 当前开发计划：范围 / 不在范围 / 任务拆解 / 验收标准 | 规划新功能时 |
