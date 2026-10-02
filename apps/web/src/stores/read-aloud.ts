@@ -279,11 +279,31 @@ export const useReadAloudStore = defineStore('readAloud', () => {
       text = sliceFromInnerPos(list[i]!);
     }
     index.value = i;
+    // ★ 本次 utterance 的起始句内偏移（`sliceFromInnerPos` 用了它）。
+    //   恢复朗读时 `innerPos > 0`，`onBoundary` 换算要用这个基准 —— 见下。
+    const cur = list[i]!;
+    const base = innerPos.value;
     engine.speak(text, {
       rate: speechRateOf(prefs.value.rate, prefs.value.followSystem),
       voiceId: prefs.value.voiceId,
       onStart: () => { error.value = ''; },
-      onBoundary: (charIndex) => { innerPos.value = Math.max(0, innerPos.value + charIndex); },
+      /**
+       * ★★ `charIndex` 是**相对本次 utterance 文本的绝对索引**，不是增量 ——
+       *   Web Speech 规范原文：「the zero-based character index into the **original utterance
+       *   string** that most closely approximates the current speaking position」。
+       *   以前这里写成 `innerPos.value + charIndex`（**累加**）⇒ 位置**成倍放大**：
+       *   恢复朗读时 `innerPos` 已是句内偏移，再累加一个绝对索引就冲到很后面
+       *   ⇒ 表现正是用户报的「读的是第 2 段，高亮却跑到第 3 段，然后自己继续向下跑」。
+       *   正确换算：句内偏移 = 起始基准 `base` + `charIndex`（**赋值，不是累加**）。
+       *
+       * ★ 参考做法（用户提供的起点听书脚本）：它是**每个段落一个 utterance**，
+       *   高亮与朗读都按**同一个段号**推进 ⇒ 天然同步，不存在偏移换算问题。
+       *   本仓按**句**切分（更细，跟随更准），所以必须自己守住这个换算。
+       */
+      onBoundary: (charIndex) => {
+        // 收敛到句长内：charIndex 超界时（少数引擎会报句末）不该把高亮甩到下一段
+        innerPos.value = Math.max(0, Math.min(base + charIndex, cur.text.length));
+      },
       onEnd: () => { innerPos.value = 0; advance(); },
       onError: (msg) => {
         // 不静默：「念不出来」必须让用户看见（铁律 3）

@@ -108,6 +108,36 @@ const q = (o: Record<string, string | number | boolean | undefined>): string => 
 };
 
 /**
+ * ★★ 传「**已编码过**的 `bookUrl`」的查询串 —— 本地书专用，别用 {@link q}。
+ *
+ * ## 背景
+ * 本地书的 `bookUrl` 形态是 `loc_book%00{"fileName":"…"}`，其中 `%00` 是
+ * `encodeItemKey` 把 NUL 编过的结果（JSON 里的中文也已编好）。
+ *
+ * ## 为什么 `q()` 不行
+ * `q()` 走 `URLSearchParams` 的 `set()`，它对值做 form 编码：`%` → `%25`、空格 → `+`。
+ * 本地书里 JSON 后的引号等会变成 `+` / `%22` 混搭，服务端解码后与主键**对不上**。
+ *
+ * ## 为什么必须用 `encodeURIComponent`（而不能原样拼）
+ * Fastify 解析 query 时会对值**再解一层**：原样拼 `%00` 时它只还原成 NUL，
+ * 而 JSON 部分的中文引号仍是 `%22%3A` 没解 ⇒ 查不到书（实测 `BOOK_NOT_FOUND`）。
+ * 用 `encodeURIComponent` 把 `%` 编成 `%25`（变 `%2500`）⇒ Fastify 解完正好是 `%00…` 原文
+ * ⇒ 与主键一致（实测能取到正文）。
+ *
+ * ★ 只在**query** 上是这样；`x-file-name` 头是另一条路（一直用 `encodeURIComponent`）。
+ *
+ * ## 症状（最坑的地方：不报错，只是「内容空」）
+ * 导入正常、目录正常、书也在书架里 ⇒ 但正文一片空白。
+ * 网络书 bookUrl 不含 `%`，用 `q()` 也没事 ⇒ **只有本地书**出问题。
+ */
+const qBookUrl = (bookUrl: string, rest: Record<string, string | number | boolean | undefined> = {}): string => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(rest)) if (v !== undefined) p.set(k, String(v));
+  const tail = p.toString();
+  return `?bookUrl=${encodeURIComponent(bookUrl)}${tail ? `&${tail}` : ''}`;
+};
+
+/**
  * list 端点的**信封剥壳** —— 服务端统一返回 `{ total, <key> }`。
  *
  * ★★ **2026-09-28 实测发现并修（#66 开工的第一件事）**：接线层此前把 7 个 list 端点声明成
@@ -141,7 +171,7 @@ export function listBooks(): Promise<ShelfBook[]> {
  * 调用方用 `e instanceof UserDataError && e.status === 404` 判「没有这本书」。
  */
 export function getBook(bookUrl: string): Promise<ShelfBook> {
-  return req<ShelfBook>('GET', `/books/one${q({ bookUrl })}`);
+  return req<ShelfBook>('GET', `/books/one${qBookUrl(bookUrl)}`);
 }
 
 /** 单条新增/更新（书架「加入书架」「改进度」用） */
@@ -155,7 +185,7 @@ export function putBooksBatch(books: Partial<ShelfBook>[]): Promise<{ count?: nu
 }
 
 export function deleteBook(bookUrl: string): Promise<unknown> {
-  return req('DELETE', `/books${q({ bookUrl })}`);
+  return req('DELETE', `/books${qBookUrl(bookUrl)}`);
 }
 
 /** 只写阅读进度（高频小写，避免整条重写） */
@@ -166,7 +196,7 @@ export function putProgress(bookUrl: string, patch: Record<string, unknown>): Pr
 // ---- 目录缓存（ShelfChapter）----
 
 export function listChapters(bookUrl: string): Promise<ShelfChapter[]> {
-  return reqList<ShelfChapter>(`/chapters${q({ bookUrl })}`, 'chapters');
+  return reqList<ShelfChapter>(`/chapters${qBookUrl(bookUrl)}`, 'chapters');
 }
 
 export function putChapters(bookUrl: string, chapters: Partial<ShelfChapter>[]): Promise<unknown> {
@@ -188,6 +218,8 @@ export function deleteBookmark(time: string | number): Promise<unknown> {
 }
 
 export function listHighlights(bookUrl?: string): Promise<BookHighlight[]> {
+  // ⚠️ 这里刻意用 `q` 而不是 `qBookUrl`：`bookUrl` 是**可选**的（不传 = 查全部），
+  // 而 `qBookUrl` 要求必传。传了 bookUrl 时它也不含 `%`（网络书），用 `q` 没有编码问题。
   return reqList<BookHighlight>(`/highlights${q({ bookUrl })}`, 'highlights');
 }
 
@@ -268,7 +300,7 @@ export async function importLocalBookFile(
     'x-file-name': encodeURIComponent(file.name),
   };
   if (charset) headers['x-book-charset'] = charset;
-  const r = await fetch(`/api/local-books/import${q({ bookUrl })}`, { method: 'POST', headers, body: file });
+  const r = await fetch(`/api/local-books/import${qBookUrl(bookUrl)}`, { method: 'POST', headers, body: file });
   const text = await r.text();
   let j: unknown = null;
   try {
@@ -287,9 +319,31 @@ export async function importLocalBookFile(
   return j as never;
 }
 
-/** 取本地书某一章的正文（服务端从原文件按偏移/章节现取） */
-export function getLocalBookContent(bookUrl: string, index: number): Promise<{ title: string; paragraphs: string[] }> {
-  return req('GET', `/local-books/content${q({ bookUrl, index })}`);
+/**
+ * 取本地书某一章的正文（服务端从原文件按偏移/章节现取）。
+ *
+ * ★★ **不能用 `req()`** —— 它会拼 `BASE = '/api/user'` 前缀，而本端点在
+ * `/api/local-books/content`（**没有 `/user`**，见 `server/index.ts` 的路由注册）
+ * ⇒ 打成 `/api/user/local-books/content` ⇒ 404 ⇒ `isMissingRoute` 命中后抛出
+ * 「服务端没有这个接口，请重启 start-server.bat」——**误导性极强**：明明是路径写错，
+ * 却提示用户去重启服务。同文件的 `importLocalBookFile` 用的是 `fetch` 绝对路径，两处不一致。
+ *
+ * 用 `qBookUrl` 而不是 `q`：本地书的 `bookUrl` 里的 `%00` 是 `encodeItemKey` 已编过的
+ * `q()` 会把它再编一层（`URLSearchParams` 把 `%` → `%25`），Fastify 解出来就对不上主键。
+ * 详见 {@link qBookUrl} 的注释。
+ */
+export async function getLocalBookContent(
+  bookUrl: string,
+  index: number,
+): Promise<{ title: string; paragraphs: string[] }> {
+  const r = await fetch(`/api/local-books/content${qBookUrl(bookUrl, { index })}`);
+  const text = await r.text();
+  if (!r.ok) {
+    let j: { error?: string; detail?: string } | null = null;
+    try { j = text ? JSON.parse(text) : null; } catch { /* 非 JSON（网关错误页等）*/ }
+    throw new UserDataError(String(j?.detail || j?.error || `HTTP ${r.status}`), r.status);
+  }
+  return JSON.parse(text) as { title: string; paragraphs: string[] };
 }
 
 /* ---- `#204` 封面自定义 ---- */
@@ -315,7 +369,7 @@ export async function uploadBookCover(bookUrl: string, file: File): Promise<Cove
   const buf = await file.arrayBuffer();
   let r: Response;
   try {
-    r = await fetch(`${BASE}/books/cover${q({ bookUrl })}`, {
+    r = await fetch(`${BASE}/books/cover${qBookUrl(bookUrl)}`, {
       method: 'PUT',
       headers: { 'content-type': 'application/octet-stream', 'x-cover-type': file.type || 'image/png' },
       body: buf,
@@ -339,7 +393,7 @@ export async function uploadBookCover(bookUrl: string, file: File): Promise<Cove
 
 /** 清除自定义封面 ⇒ 回落显示源封面 */
 export function clearBookCover(bookUrl: string): Promise<{ ok: true; bookUrl: string; customCoverUrl: null }> {
-  return req('DELETE', `/books/cover${q({ bookUrl })}`);
+  return req('DELETE', `/books/cover${qBookUrl(bookUrl)}`);
 }
 
 /**
@@ -347,7 +401,7 @@ export function clearBookCover(bookUrl: string): Promise<{ ok: true; bookUrl: st
  * 好处：跨设备可用、零服务端存储；代价：那个 URL 挂了封面就空（所以清除按钮必须留着）。
  */
 export function setBookCoverUrl(bookUrl: string, customCoverUrl: string): Promise<{ ok: true; bookUrl: string; customCoverUrl: string }> {
-  return req('PUT', `/books/cover-url${q({ bookUrl })}`, { customCoverUrl });
+  return req('PUT', `/books/cover-url${qBookUrl(bookUrl)}`, { customCoverUrl });
 }
 
 // ---- 偏好 / KV 缓存 ----

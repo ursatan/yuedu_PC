@@ -469,17 +469,36 @@ const readStyleOpen = ref(false);
 const alOpen = ref(false);
 const al = useReadAloudStore();
 /**
- * 工具条入口的三态点击（**每种都有明确结果，不留「点了没反应」的分支**）：
- * · 未展开且没在念 → 展开浮条
- * · 已展开且没在念 → 收起浮条
- * · **正在念 / 已暂停** → 停止（此时收起浮条会让用户失去停止入口，声音还在响 ⇒ 不能这么做）
+ * 工具条入口的**三态**点击（每种都有明确结果，不留「点了没反应」的分支）。
+ *
+ * ★★ 判据必须用 `isPlaying` / `isPaused` **分别**判，不能用 `active`（= 非 idle）一把罩住。
+ *   踩过的坑（用户 2026-10-02 报）：暂停后按钮文案是「⏸ 已暂停（点此继续）」，
+ *   但 `active` 在 `paused` 时**也为 true** ⇒ 走进「停止」分支 ⇒
+ *   **点「继续」实际是「停止」**：`finish()` 清掉句子表与位置 ⇒ 文案变回「🔊 朗读」、
+ *   声音停了、位置也丢了；用户必须再点一次浮条里的「▶ 朗读」才重新开始（且从头念）。
+ *   「点了没反应」与「点了做错事」同样糟，判据选错就修不到。
+ *
+ * · 正在念（`isPlaying`）→ **停止**（此时收起浮条会让用户失去停止入口，声音还在响）
+ * · 已暂停（`isPaused`）→ **继续**（`resume()` 从 `index`/`innerPos` 续读，对齐上游
+ *   `TTSReadAloudService.resumeReadAloud()` = `super.resumeReadAloud()` + `play()`）
+ * · 未在念（`idle`）→ 展开浮条**并立刻开播**（用户 2026-10-02 晚 Add 3：一个动作完成两件事）
  */
 function onReadAloudEntry(): void {
-  if (al.active) {
+  if (al.isPlaying) {
     al.stop();
+    // ★ 必须同时**收起整条**：`ReadAloudBar` 的挂载条件是 `(alOpen || al.active)`，
+    //   只 `stop()` 的话 `al.active` 变 false 但 `alOpen` 仍为 true
+    //   ⇒ 浮条（连右下角那枚折叠 FAB）**留在页面上** —— 声音停了，面板却还在。
+    //   与浮条上「■ 停止」（`stopAndCollapse`：stop + 收起）保持**同一语义**。
+    alOpen.value = false;
     return;
   }
-  alOpen.value = !alOpen.value;
+  if (al.isPaused) {
+    al.resume();
+    return;
+  }
+  alOpen.value = true;
+  al.play();
 }
 
 /**
@@ -1129,6 +1148,25 @@ watch(
 );
 
 /**
+ * ★ 开播的**那一瞬**就要点亮当前段（不能等第一次 `follow` 事件）。
+ *
+ * 症状：点「🔊 朗读」后，浮条立刻出现、朗读也开始了，但**正文里没有任何高亮**，
+ * 要等读到下一次 `follow` 才亮 —— 用户会以为「变色功能没生效」。
+ *
+ * 为什么 `follow` 那条路来不及：`ReadAloudBar` 的 watch 条件是
+ * `currentParagraph` **变化**才 emit；而开播时它从 `-1` 变成 `0` 恰好算变化，
+ * 但那条链路还依赖「目标段已渲染完」的首帧时机，实测经常错过。
+ * 这里补一次「进入 playing 立刻按当前段点亮」，不依赖任何时序。
+ */
+watch(
+  () => (al.isPlaying ? al.currentParagraph : -1),
+  (para) => {
+    if (para >= 0) highlightSpeakingPara(para);
+  },
+  { immediate: true },
+);
+
+/**
  * 字典结果的消毒 + 渲染前处理都在 `utils/dict-html.ts` 的 `decorateDictHtml` 里
  * （内部先调 `sanitizeHtml`）—— 这里不再单独引用消毒函数，避免两处规则漂移。
  */
@@ -1340,9 +1378,9 @@ onBeforeUnmount(() => {
             <button
               v-if="!isMedia && !isComic"
               class="btn mini" :class="{ primary: al.active }" data-al-open
-              :title="al.active ? '停止朗读' : alOpen ? '收起朗读浮条' : '朗读本章（可设语速 / 音色 / 定时 / 章节停）'"
+              :title="al.active ? '停止朗读' : al.isPaused ? '继续朗读' : '开始朗读本章（可设语速 / 音色 / 定时 / 章节停）'"
               @click="onReadAloudEntry()"
-            >{{ al.active ? '🔊 停止朗读' : alOpen ? '🔊 收起朗读' : '🔊 朗读' }}</button>
+            >{{ al.active ? (al.isPlaying ? '⏹ 停止朗读' : '⏸ 已暂停（点此继续）') : '🔊 朗读' }}</button>
             <button class="btn mini" :disabled="r.chapterIdx >= (r.detail?.chapters?.length ?? 0) - 1" @click="r.chOffset(1)" title="快捷键 →">下一章 →</button>
           </div>
           <!-- `#164`：标题是正文卡片的**兄弟**节点 ⇒ 变量要单独绑一次（用不含 background 的那组） -->

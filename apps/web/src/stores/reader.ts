@@ -2112,7 +2112,19 @@ export const useReaderStore = defineStore('reader', () => {
     const read = opts.read ?? true;
     open.value = true;
     sourceId.value = b.sourceId;
-    it0.value = { payload: b.payload };
+    /**
+     * ★★★ 修「本地书正文永远取不到」（用户 2026-10-02 实测发现，探针 `probe-220-highlight.mjs` 定位）：
+     * 原来写 `it0.value = { payload: b.payload }` —— 但 **`b.payload` 本身就已经是载荷**
+     * （`ShelfBook.payload`，本地书是 `{ fileName }`），这里**又包了一层** ⇒
+     * `it0.value.payload` 变成 `{ payload: { fileName } }`
+     * ⇒ `itemKey(src, { payload: {...} })`（`fetchContent` / `currentKey` 都用它）算出**错误的 bookUrl**
+     * ⇒ `GET /api/local-books/content` 用这个错 key 查不到章
+     * ⇒ 抛「本地书章节缺少章号」被兜底成「正文为空」⇒ **导入/目录都正常，正文一片空白**。
+     *
+     * 正解：`it0` 就是「书条目」结构本身（`{ key, sourceId, payload, title, kind, ... }`），
+     * **整本铺进去即可**，不要再手工碰 `payload`（它已经是载荷，碰就多包一层）。
+     */
+    it0.value = { ...b };
     reset();
     detail.value = { title: b.title, author: b.author, cover: b.cover };
     detailFromCache.value = false;
