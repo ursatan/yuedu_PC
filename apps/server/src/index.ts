@@ -19,7 +19,7 @@ import { sourceStorageKeys } from '@yuedu/engine-legado';
 import { MacCmsEngine } from '@yuedu/engine-maccms';
 // 取图/媒体代理必须走**同一份网络护栏**（见 proxyHttp）——此前用裸 fetch，一页 60 张封面
 // 就是 60 个无上限的上游请求（用户实测过「同局域网其它设备卡死」的自伤形态）。
-import { createHttpClient } from '@yuedu/core';
+import { createHttpClient, importSnapshot } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 import {
   openLoginWindow,
@@ -760,6 +760,40 @@ app.get<{ Querystring: { includeChapters?: string } }>('/api/user/snapshot', asy
     readRecords: await store.listReadRecords(),
     prefs: await store.getReaderPrefs(),
   };
+});
+
+/**
+ * `#201` 快照**导入**（与上面的导出配对）。
+ *
+ * - 请求体 = 一份快照 JSON（就是导出端点产出的那份）。
+ * - `?overwrite=1` ⇒ 主键冲突时以**快照为准**；缺省为**合并**（只补服务端没有的）。
+ * - ⚠️ **不删除任何数据**（合并策略全在 `core/user-store/import.ts`，那里有逐实体判据表）。
+ * - 体量上限沿用全局 `bodyLimit`（256MB，见 Fastify 构造处）—— 全量快照带目录时可能有几十 MB
+ *   （正文不在快照里，最深只到目录）。
+ */
+app.post<{ Querystring: { overwrite?: string } }>('/api/user/snapshot/import', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const body = req.body as Record<string, unknown> | null | undefined;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return reply.code(400).send({ error: 'BAD_SNAPSHOT', detail: '请求体必须是一份快照对象（导出端点的 JSON）' });
+  }
+  const overwrite = req.query?.overwrite === '1' || req.query?.overwrite === 'true';
+  const t0 = Date.now();
+  try {
+    const result = await importSnapshot(store, body, { overwrite });
+    // 导入是低频重操作，日志留痕便于「导入后数据不对」时对照
+    console.log(
+      `[import] mode=${overwrite ? 'overwrite' : 'merge'} books +${result.books.added}/~${result.books.updated} ` +
+        `bookmarks +${result.bookmarks.added} highlights +${result.highlights.added} readRecords +${result.readRecords.added} ` +
+        `prefs=${result.prefs.policy}(${result.prefs.fields}) ${Date.now() - t0}ms`,
+    );
+    return { ok: true, mode: overwrite ? 'overwrite' : 'merge', elapsedMs: Date.now() - t0, result };
+  } catch (e) {
+    const msg = String(e instanceof Error ? e.message : e);
+    console.error(`[import] 失败：${msg}`);
+    return reply.code(500).send({ error: 'IMPORT_FAILED', detail: msg });
+  }
 });
 
 // 列出已导入源

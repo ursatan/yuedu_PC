@@ -174,6 +174,12 @@ export interface UserDataStore {
   listReadRecords(): Promise<ReadRecord[]>;
   /** 累加阅读时长并刷新 lastRead（不存在则新建）。`author` 用于辅助识别（Legado 会合并多作者） */
   addReadTime(deviceId: string, bookName: string, deltaMs: number, author?: string, now?: number): Promise<void>;
+  /**
+   * **置值**写一条阅读记录（主键 `(deviceId, bookName)` 冲突则整条替换）。
+   * `#201` 导入备份用 —— `addReadTime` 是**累加**语义（导入会让时长翻倍），
+   * 恢复备份必须是置值；合并/取舍由调用方（`import.ts`）决定后再调这里。
+   */
+  upsertReadRecord(r: ReadRecord): Promise<void>;
   /** 跨设备聚合视图（对应 `ReadRecordShow`） */
   listReadRecordShows(): Promise<ReadRecordShow[]>;
 

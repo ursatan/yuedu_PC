@@ -696,6 +696,41 @@ export interface BookGroup {
  * 这是与 {@link ShelfBook} 身份口径不一致的地方，移植时不要"顺手统一"。
  * 作者列被复用来存多作者集合（`ReadRecordAuthors`，前缀 `\u001Eauthors:`，分隔符 `\u001F`）。
  */
+/**
+ * `#201` 用户数据**导入**的逐实体统计（导出见 `GET /api/user/snapshot`）。
+ *
+ * 放在契约层（而不是 `user-store/import.ts`）是为了让**前端**能直接 import 类型 ——
+ * `@yuedu/core/contract` 是纯类型入口，不会把 `node:sqlite` 之类的服务端依赖拖进浏览器包。
+ */
+export interface ImportCounts {
+  /** 新增条数 */
+  added: number;
+  /** 改动条数（覆盖模式的冲突项 / 阅读记录的「取更大者」） */
+  updated: number;
+  /** 因已存在且未开覆盖而**原样保留**的条数 */
+  kept: number;
+  /** 无效条目（缺主键等），未写入 */
+  skipped: number;
+}
+
+/** `#201` 导入结果：逐实体计数 + 偏好的处理方式 */
+export interface ImportResult {
+  books: ImportCounts;
+  chapters: ImportCounts;
+  bookmarks: ImportCounts;
+  highlights: ImportCounts;
+  replaceRules: ImportCounts;
+  dictRules: ImportCounts;
+  bookGroups: ImportCounts;
+  readRecords: ImportCounts;
+  prefs: {
+    applied: boolean;
+    fields: number;
+    /** `overwrite` = 整片覆盖 · `fill-default` = 只填服务端仍是默认值的字段 · `none` = 快照里没有偏好 */
+    policy: 'overwrite' | 'fill-default' | 'none';
+  };
+}
+
 export interface ReadRecord {
   /** 设备 ID。主键之一。默认 `""` */
   deviceId: string;

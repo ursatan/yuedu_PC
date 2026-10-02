@@ -351,6 +351,8 @@ ${BOOK_DO_UPDATE}`,
   updateReadRecord: `UPDATE read_records SET readTime = :readTime, lastRead = :lastRead, author = :author
     WHERE deviceId = :deviceId AND bookName = :bookName`,
   listReadRecords: 'SELECT * FROM read_records ORDER BY lastRead DESC',
+  upsertReadRecord: `INSERT OR REPLACE INTO read_records (deviceId, bookName, author, readTime, lastRead)
+    VALUES (@deviceId, @bookName, @author, @readTime, @lastRead)`,
 
   cacheGet: 'SELECT value, deadline FROM caches WHERE key = ?',
   cacheSet: 'INSERT OR REPLACE INTO caches (key, value, deadline) VALUES (:key, :value, :deadline)',
@@ -1109,6 +1111,16 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
           lastRead: now,
         });
       }
+    },
+
+    async upsertReadRecord(r: ReadRecord): Promise<void> {
+      stmt(SQL.upsertReadRecord).run({
+        deviceId: r.deviceId,
+        bookName: r.bookName,
+        author: r.author,
+        readTime: r.readTime,
+        lastRead: r.lastRead,
+      });
     },
 
     async listReadRecordShows(): Promise<ReadRecordShow[]> {

@@ -371,6 +371,13 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
       touch();
     },
 
+    async upsertReadRecord(r: ReadRecord): Promise<void> {
+      const i = doc.readRecords.findIndex((x) => x.deviceId === r.deviceId && x.bookName === r.bookName);
+      if (i >= 0) doc.readRecords[i] = { ...r };
+      else doc.readRecords.push({ ...r });
+      touch();
+    },
+
     async listReadRecordShows(): Promise<ReadRecordShow[]> {
       const map = new Map<string, { readTime: number; lastRead: number; authors: string[] }>();
       for (const r of doc.readRecords) {

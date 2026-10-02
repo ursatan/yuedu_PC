@@ -7,10 +7,17 @@ import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
 import { WALLPAPER_PRESETS, toRrGgBb } from '../styles/ui-theme';
 // `#144`：用户全局净化（替换）规则面板
 import ReplaceRulesPanel from '../components/ReplaceRulesPanel.vue';
+// `#201`：用户数据导出/导入（导入后要重新对齐这些 store）
+import { useReplaceRulesStore } from '../stores/replaceRules';
+import { useDictStore } from '../stores/dict';
+import { getSnapshot, importSnapshot } from '../user-data';
+import type { ImportResult } from '@yuedu/core/contract';
 import { computed, onMounted, ref } from 'vue';
 
 const st = useSourcesStore();
 const reader = useReaderStore();
+const replaceRules = useReplaceRulesStore();
+const dict = useDictStore();
 const origin = window.location.origin;
 
 /** 当前生效的那套界面主题（响应式：改颜色后这里立刻跟着变） */
@@ -72,6 +79,139 @@ function clearShelf() {
   reader.shelf.length = 0;
   reader.saveShelf();
 }
+/* ---- `#201` 用户数据导出 / 导入 ---- */
+
+/** 导出时是否带目录（体积换便利：目录能省一次「刷新目录」，不带则文件很小） */
+const exportWithChapters = ref(false);
+const fileEl = ref<HTMLInputElement | null>(null);
+const busy = ref<'' | 'export' | 'import'>('');
+/** 已选文件解析出的快照（确认导入前先让用户看清「要导入什么」） */
+const pending = ref<Record<string, unknown> | null>(null);
+const pendingSummary = ref('');
+const overwrite = ref(false);
+const importHint = ref('选择由「导出用户数据」生成的 JSON；默认只补新增 —— 不覆盖、不删除任何现有数据');
+const importResultText = ref('');
+
+const n = (v: unknown): number => (Array.isArray(v) ? v.length : 0);
+
+/** 粗略清点快照内容（**不是**权威统计，只为「导入前让人看清」） */
+function summarize(j: Record<string, unknown>): string {
+  const chs = (j['chapters'] ?? {}) as Record<string, unknown>;
+  const chCount = Object.values(chs).reduce<number>((a, v) => a + n(v), 0);
+  const parts = [
+    `书架 ${n(j['books'])}`,
+    ...(chCount ? [`目录 ${chCount}（${Object.keys(chs).length} 本）`] : []),
+    `书签 ${n(j['bookmarks'])}`,
+    `划线 ${n(j['highlights'])}`,
+    `净化 ${n(j['replaceRules'])}`,
+    `字典 ${n(j['dictRules'])}`,
+    `分组 ${n(j['bookGroups'])}`,
+    `阅读记录 ${n(j['readRecords'])}`,
+    ...(j['prefs'] ? ['含偏好'] : []),
+  ];
+  return parts.join(' · ');
+}
+
+function fmtCounts(label: string, c: { added: number; updated: number; kept: number; skipped: number }): string {
+  const bits = [`新增 ${c.added}`];
+  if (c.updated) bits.push(`改动 ${c.updated}`);
+  if (c.kept) bits.push(`保留 ${c.kept}`);
+  if (c.skipped) bits.push(`跳过 ${c.skipped}`);
+  return `${label} ${bits.join('/')}`;
+}
+
+function fmtResult(r: ImportResult): string {
+  const prefsTxt =
+    r.prefs.policy === 'none'
+      ? '偏好 未提供'
+      : `偏好 ${r.prefs.policy === 'overwrite' ? '已覆盖' : '填充默认项'} ${r.prefs.fields}`;
+  return [
+    fmtCounts('书架', r.books),
+    fmtCounts('目录', r.chapters),
+    fmtCounts('书签', r.bookmarks),
+    fmtCounts('划线', r.highlights),
+    fmtCounts('净化', r.replaceRules),
+    fmtCounts('字典', r.dictRules),
+    fmtCounts('分组', r.bookGroups),
+    fmtCounts('阅读记录', r.readRecords),
+    prefsTxt,
+  ].join(' · ');
+}
+
+async function doExport() {
+  busy.value = 'export';
+  try {
+    const snap = await getSnapshot(exportWithChapters.value);
+    const blob = new Blob([JSON.stringify(snap, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `yuedu-userdata-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    importHint.value = `已导出（${summarize(snap as Record<string, unknown>)}）`;
+  } catch (e) {
+    window.alert('导出失败：' + (e instanceof Error ? e.message : String(e)));
+  } finally {
+    busy.value = '';
+  }
+}
+
+async function onPickFile(e: Event) {
+  const el = e.target as HTMLInputElement;
+  const f = el.files?.[0];
+  el.value = ''; // 允许重复选同一个文件
+  if (!f) return;
+  try {
+    const j = JSON.parse(await f.text()) as unknown;
+    if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('不是快照对象（顶层应为 JSON 对象）');
+    pending.value = j as Record<string, unknown>;
+    pendingSummary.value = `${summarize(pending.value)} · 文件 ${(f.size / 1024).toFixed(0)} KB`;
+    importResultText.value = '';
+  } catch (err) {
+    pending.value = null;
+    pendingSummary.value = '';
+    window.alert('解析失败：' + (err instanceof Error ? err.message : String(err)));
+  }
+}
+
+async function doImport() {
+  const snap = pending.value;
+  if (!snap) return;
+  if (overwrite.value && !window.confirm('「覆盖同名项」会用备份里的内容替换服务端上主键相同的条目（仍不会删除任何数据）。继续？')) return;
+  busy.value = 'import';
+  try {
+    const r = await importSnapshot(snap, overwrite.value);
+    importResultText.value = `${r.mode === 'overwrite' ? '覆盖' : '合并'}完成（${r.elapsedMs}ms）：${fmtResult(r.result)}`;
+    pending.value = null;
+    pendingSummary.value = '';
+    importHint.value = '导入完成 —— 已重新从服务端加载界面数据';
+    await refreshAfterImport();
+  } catch (e) {
+    window.alert('导入失败：' + (e instanceof Error ? e.message : String(e)));
+  } finally {
+    busy.value = '';
+  }
+}
+
+/**
+ * 导入后重新对齐 —— 与 `main.ts` 启动时那份清单**同一组** hydrate。
+ * 不刷新页面：hydrate 本身就是「把服务端数据拉回本地缓存」，够用且不打断操作。
+ */
+async function refreshAfterImport() {
+  const rs = await Promise.allSettled([
+    reader.hydrateGroups(),
+    reader.hydrateShelf(),
+    reader.hydrateBookmarks(),
+    reader.hydrateHighlights(),
+    reader.hydratePrefs(),
+    replaceRules.hydrate(),
+    dict.hydrate(),
+  ]);
+  for (const r of rs) if (r.status === 'rejected') console.warn('[settings] 导入后对齐失败：', r.reason);
+  void st.loadMeta();
+}
+
 function exportCookies() {
   const a = document.createElement('a');
   a.href = '/api/sources/export?filter=all&kind=legado';
@@ -361,7 +501,41 @@ function exportCookies() {
       <!-- 数据备份 -->
       <template v-else-if="section === 'backup'">
         <h3>数据备份</h3>
-        <div class="sh-sub">导出 / 清理</div>
+        <div class="sh-sub">用户数据（书架 / 目录 / 书签 / 划线 / 净化 / 字典 / 分组 / 阅读时长 / 偏好）</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>导出用户数据</b>
+            <span>JSON 快照，可换设备恢复；正文不在快照里，勾「含目录」后文件会大一些</span>
+          </div>
+          <div class="setting-input" style="display: flex; gap: 8px; align-items: center">
+            <label class="rr-global"><input type="checkbox" v-model="exportWithChapters" />含目录</label>
+            <button class="btn sm" :disabled="busy === 'export'" @click="doExport">
+              {{ busy === 'export' ? '导出中…' : '导出' }}
+            </button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>导入用户数据</b>
+            <span>{{ importHint }}</span>
+          </div>
+          <div class="setting-input" style="display: flex; gap: 8px; align-items: center">
+            <input ref="fileEl" type="file" accept="application/json,.json" style="display: none" @change="onPickFile" />
+            <button class="btn sm" :disabled="busy === 'import'" @click="fileEl?.click()">选择文件…</button>
+            <button v-if="pending" class="btn sm primary" :disabled="busy === 'import'" @click="doImport">
+              {{ busy === 'import' ? '导入中…' : '确认导入' }}
+            </button>
+          </div>
+        </div>
+        <div v-if="pending" class="setting-row">
+          <div class="setting-info"><b>待导入内容</b><span>{{ pendingSummary }}</span></div>
+          <div class="setting-input">
+            <label class="rr-global"><input type="checkbox" v-model="overwrite" />覆盖同名项</label>
+          </div>
+        </div>
+        <div v-if="importResultText" class="setting-row">
+          <div class="setting-info"><b>上次导入结果</b><span>{{ importResultText }}</span></div>
+        </div>
         <div class="setting-row">
           <div class="setting-info"><b>源清单导出</b><span>Legado 导入格式 JSON（全部源）</span></div>
           <button class="btn sm" @click="exportCookies">导出</button>

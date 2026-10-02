@@ -22,6 +22,7 @@ import type {
   Bookmark,
   CacheEntry,
   DictRule,
+  ImportResult,
   ReadRecord,
   ReplaceRule,
   ShelfBook,
@@ -244,6 +245,20 @@ export function putCacheValue(key: string, value: string | null, ttlMs?: number)
 /** 全量快照（导出/备份用；`includeChapters` 才带目录） */
 export function getSnapshot(includeChapters = false): Promise<Record<string, unknown>> {
   return req<Record<string, unknown>>('GET', `/snapshot${q({ includeChapters: includeChapters ? 1 : undefined })}`);
+}
+
+/**
+ * `#201` 把一份快照**合并**回服务端（与 `getSnapshot` 配对）。
+ *
+ * `overwrite=false`（默认）= 合并：只补服务端没有的条目，已存在的一律不动，**永不删除**；
+ * `overwrite=true` = 主键冲突时以快照为准（仍是 upsert，不删任何条目）。
+ * 逐实体判据见 `packages/core/src/user-store/import.ts` 文件头表格。
+ */
+export function importSnapshot(
+  snapshot: Record<string, unknown>,
+  overwrite = false,
+): Promise<{ ok: boolean; mode: string; elapsedMs: number; result: ImportResult }> {
+  return req('POST', `/snapshot/import${q({ overwrite: overwrite ? 1 : undefined })}`, snapshot);
 }
 
 /**

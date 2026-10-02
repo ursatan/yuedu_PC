@@ -14,6 +14,7 @@
 export * from './types';
 export { createBlobStore, type BlobMeta, type BlobStore, type BlobSweepPolicy, type BlobSweepResult } from './blobs';
 export { createJsonUserStore, jsonStoreFile } from './json';
+export { importSnapshot, type ImportCounts, type ImportOptions, type ImportResult, type UserSnapshotInput } from './import';
 export { createSqliteUserStore, hasSqliteSupport, USER_STORE_SCHEMA_VERSION } from './sqlite';
 
 import { createJsonUserStore } from './json';
