@@ -1467,8 +1467,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="se-mask" v-if="r.open" :class="{ maxed: maximized }" @mousedown="onMaskMouseDown" @click="onMaskClick">
-    <div class="se-panel" :class="{ maxed: maximized }">
+  <div class="se-mask" v-if="r.open" :class="{ maxed: maximized, 'rd-view': !!r.chapter }" @mousedown="onMaskMouseDown" @click="onMaskClick">
+    <div class="se-panel" :class="{ maxed: maximized, 'rd-reading': !!r.chapter }">
       <div class="se-head">
         <!-- 顶部左上角：正文视图时**不放章节标题**（用户 2026-09-30 Add），详情视图保留书名/作者 -->
         <template v-if="!r.chapter">
@@ -2122,6 +2122,10 @@ onBeforeUnmount(() => {
      `.se-body` 有 **15px 竖向滚动条占宽**（内容 882 → 正文 867），限宽子元素反而让滚动条"消失"
      变成 884。所以限制**容器**而不是它的内容 —— 滚动条仍在原位置，宽度逐像素一致。 */
 .se-mask.maxed { padding: 0; }
+/* `#222`：正文视图下去掉遮罩的**左右**内边距 —— 它是「浮层离窗口边 16px」用的，
+   留着的话滚动容器就永远差 16px 到不了窗口右缘（实测 1440 窗口下容器 1406px）。
+   ★ 只清左右：上下那 4vh 是为了让浮层不顶到窗口最上沿，保留。 */
+.se-mask.rd-view { padding-left: 0; padding-right: 0; }
 .se-panel.maxed { width: 100%; max-width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
 .se-panel.maxed .se-body { max-width: min(918px, 100%); margin-left: auto; margin-right: auto; }
 .se-kind { font-size: 12px; color: var(--muted); }
@@ -2652,4 +2656,31 @@ onBeforeUnmount(() => {
   padding: 7px 0; font-size: 13px; color: var(--text-0);
   border-top: 1px solid var(--border);
 }
+
+/* ============ `#222` 滚动模式：滚动条贴**浏览器窗口右缘** ============
+ * 用户 2026-10-03 的原话：「滚动条放在整个浏览器窗口最右侧，不要内嵌在页面容器内部」。
+ *
+ * ## 做法：滚动容器满宽 + 内容限宽居中
+ * 把 `.se-body` 限宽的话，滚动条就会贴在内容框的右边缘（离窗口右边还有一大段）——
+ * 这不是「窗口滚动条」，只是「一个窄容器里的滚动条」。所以正文视图下：
+ *   · `.se-panel` 满宽、`.se-body` 满宽（**滚动容器必须满宽**）；
+ *   · 标题栏 / 页眉 / 页脚 / 正文内容各自**限宽居中**（可读宽度不跟着窗口拉爆）。
+ *
+ * ## 为什么只在正文视图生效（`rd-reading`）
+ * 详情视图是「卡片式」布局（封面 + 简介 + 目录），本来就该窄；拉满会让目录行
+ * 一行字拉到 2000px 宽，反而更难读。
+ */
+.se-panel.rd-reading { width: 100%; max-width: 100%; }
+/* 三层固定区（标题栏 / 页眉 / 页脚）内容限宽居中 —— 否则按钮会散到窗口两端 */
+.se-panel.rd-reading .se-head,
+.se-panel.rd-reading .rd-tip { width: 100%; max-width: 954px; margin-left: auto; margin-right: auto; }
+/* ★ 滚动容器满宽（`max-width: none` 是为了压掉 `.se-panel.maxed .se-body` 那条限宽） */
+.se-panel.rd-reading .se-body { max-width: none; padding-left: 0; padding-right: 0; }
+/* 正文 / 标题 / 漫画 / 媒体 限宽居中 */
+.se-panel.rd-reading .rd-content,
+.se-panel.rd-reading .rd-book-title,
+.se-panel.rd-reading .rd-comic,
+.se-panel.rd-reading .rd-media { max-width: 918px; margin-left: auto; margin-right: auto; }
+/* 旧浮动进度条（页脚隐藏时顶上来那条）同样限宽居中，别贴着窗口边 */
+.se-panel.rd-reading .rd-floatbar { max-width: 918px; margin-left: auto; margin-right: auto; }
 </style>
