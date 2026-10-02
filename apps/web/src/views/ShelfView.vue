@@ -610,10 +610,32 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
                      ★ 坑：`<label>` 包住 `<input>` 时，点 label 会**转发**一次 click 给 input，
                        input 再触发一次 `change`。原来 label 自己又带了 `@click` ⇒ toggle 走两遍
                        ⇒ 集合「加了又删」＝点了没反应。这里 label 只负责 `@click.stop`（挡卡片冒泡），
-                       切换只由 input 的 `change` 触发一次。 -->
+                       切换只由 input 的 `change` 触发一次。
+                     ★ 位置与「换封面」图标**互斥**：管理模式显示复选框，否则显示换封面图标
+                       （两者都在左上角，同一处但不会同时出现 —— 见下面 `#cover-edit-btn`）。 -->
                 <label v-if="manageMode" class="pc-check" title="选中 / 取消" @click.stop>
                   <input type="checkbox" :checked="!!r.book.key && selected.has(r.book.key)" @change="toggleSelect(r.book)" />
                 </label>
+                <!-- `#204` 用户 2026-10-02 纠错：「🖼 换封面」挤占了「▶ 继续」的位置 ⇒ 挪到**封面左上角**，
+                     改成一枚 SVG 图标（hover 出一条 tips 说明，点它进换封面界面）。
+                     ★ 为什么放左上角：底部浮层是「主操作区」，只留给「详情 / 继续」两个高频动作。
+                       换封面是低频操作，不该占主操作位。
+                     ★ 与 `.pc-check` 同位置但互斥（管理 vs 非管理），不会重叠。 -->
+                <button
+                  v-else class="cover-edit-btn" data-cover-open
+                  title="换封面：可上传本地图片，或填一个图片地址；点「清除」可恢复源封面"
+                  aria-label="换封面"
+                  @click.stop="openCoverEditor(r.book)"
+                >
+                  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                    <path
+                      d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13Z"
+                      fill="none" stroke="currentColor" stroke-width="1.7"
+                    />
+                    <circle cx="12" cy="10" r="2.4" fill="currentColor" />
+                    <path d="M6 18.2c1.4-2.6 3.4-3.9 6-3.9s4.6 1.3 6 3.9H6Z" fill="currentColor" />
+                  </svg>
+                </button>
                 <!-- 5-3 管理模式：中间删除 + 分组切换 -->
                 <div v-if="manageMode" class="pc-manage">
                   <button class="pm-btn danger" @click.stop="onDeleteOne(r.book)">🗑 删除</button>
@@ -621,8 +643,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
                 </div>
                 <div v-else class="cover-actions">
                   <button class="cover-btn ghost" @click.stop="openDetail(r.book)">ⓘ 详情</button>
-                  <!-- `#204`：换自定义封面。放这里而不是设置页，因为「看着这张封面想换」的场景就在书架。 -->
-                  <button class="cover-btn ghost" title="换封面（上传图片 / 用图片地址 / 清除）" data-cover-open @click.stop="openCoverEditor(r.book)">🖼 换封面</button>
                   <button class="cover-btn primary" @click.stop="openReader(r.book)">▶ {{ r.book.lastChapter ? '继续' : '开始' }}</button>
                 </div>
               </div>
@@ -899,6 +919,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .book-card.sel .poster { outline: 2px solid var(--acc); outline-offset: -2px; }
 .pc-check { position: absolute; top: 5px; left: 5px; z-index: 2; cursor: pointer; display: flex; line-height: 0; }
 .pc-check input { width: 16px; height: 16px; accent-color: var(--acc); cursor: pointer; }
+/* `#204` 换封面入口（左上角 SVG 图标）。
+   ★ 常驻可见而不是 hover 才现 —— 用户 2026-10-02 明确要求「调整到封面左上角 → SVG 图标」，
+     若仍要 hover 才出现，就等于「藏起来」，等于没做。 */
+.cover-edit-btn {
+  position: absolute; top: 5px; left: 5px; z-index: 2;
+  width: 26px; height: 26px; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 7px; cursor: pointer;
+  background: rgba(0, 0, 0, 0.58); color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  backdrop-filter: blur(4px);
+  transition: background 0.15s, border-color 0.15s;
+}
+.cover-edit-btn:hover { background: var(--brand); border-color: var(--brand); }
+.cover-edit-btn:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
 .pc-manage {
   position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%);
   display: flex; flex-direction: column; gap: 6px; padding: 0 10px;

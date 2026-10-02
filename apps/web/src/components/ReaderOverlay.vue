@@ -481,6 +481,36 @@ function onReadAloudEntry(): void {
   }
   alOpen.value = !alOpen.value;
 }
+
+/**
+ * ★ 用户 2026-10-02 Add 1b：**离开阅读正文时朗读要自动停止并收起**。
+ *
+ * ## 判据为什么不是「`r.open` 变 false」—— 那会漏掉最常见的一条
+ * 离开正文有**两条**路径（`onKey` 的 Escape 分支写得很清楚）：
+ *   ① `close()`  —— 关掉整个阅读浮层（`r.open` → false）
+ *   ② `reset()`  —— **只退回详情/目录**（`r.open` 仍 true，只把 `chapter` 清空）
+ * 只盯 `r.open` 的话，**在正文里按 Esc 会留下一条还在念、还挂着的浮条** ——
+ * 而这恰恰是用户最常做的动作。⇒ 判据取 `r.chapter`（当前有没有正文），
+ *   两条路径都覆盖（`close()` 也会把 `chapter` 置空）。
+ *
+ * ## 为什么不在各处 close()/reset() 里加一行
+ * 路径不止这两条（换源、目录里选别的书、`r.reset()` 的其他调用点…），
+ * 逐条加必然漏。`chapter` 由有变无是**所有离开正文路径的共同收口** ⇒ 在此拦一次。
+ *
+ * ## 与上游的差别（有意为之，别照抄）
+ * 上游 `ReadAloud.stop()` **只发 Intent**，浮条由 `bottomDialog` 独立管理
+ * ⇒ 上游「停止 ≠ 收起」（`#203` 探针取证过）。本条是 Web 端的产品决定：
+ * 正文都退出了，浮条没有任何意义 ⇒ 停止 + 一起收起。
+ */
+watch(
+  () => r.chapter,
+  (nowChapter, wasChapter) => {
+    if (wasChapter && !nowChapter) {
+      al.stop();
+      alOpen.value = false;
+    }
+  },
+);
 const sideTocEl = ref<HTMLElement | null>(null);
 /** 侧栏根元素（打开「搜索」tab 后把输入框聚焦用） */
 const sideEl = ref<HTMLElement | null>(null);
@@ -1723,11 +1753,21 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- `#203` 朗读浮条：贴在 `.se-panel` 底部（绝对定位）。
+    <!-- `#203` 朗读浮条：绝对定位悬浮在阅读浮层右下角（**不占正文空间** ——
+         用户 2026-10-02 纠错：原来它走正常流，占掉正文上缘一整行，设置面板还把正文压窄）。
+         ★ 放在 `.se-panel` **外面**、`.se-mask` 里面：`.se-mask` 是 `position:fixed` 的整屏容器，
+           浮条以它为定位上下文 ⇒ 落在浮层的右下角，不会因为面板宽度而横向溢出。
+           （曾试过放进 `.se-panel` 内，但那样定位虽对、却让 Vue 在该分支下不渲染 —— 现象先记下，
+             定位问题用 `right/bottom` 相对遮罩解决更稳。）
          ★ 只在**正文视图**挂载：详情/目录视图没有正文，念不了；
-           漫画（图片）与音视频源同理（`isMedia` / `isComic` 由浮条入口的 v-if 一起挡掉）。 -->
+           漫画（图片）与音视频源同理（`isMedia` / `isComic` 由浮条入口的 v-if 一起挡掉）。
+         ★ `:open` + `@update:open` 与工具条那个「🔊 朗读」双向联动：点入口 ⇒ 展开整条控制条。
+             （刻意不用 `v-model` + `defineModel`：它拿到的是解包后的 boolean，父侧改值时子组件
+               内部 ref 不会同步 ⇒ watch 永不 fire，实测「点了入口只出 FAB、整条不展开」。） -->
     <ReadAloudBar
       v-if="(alOpen || al.active) && !isMedia && !isComic"
+      :open="alOpen"
+      @update:open="alOpen = $event"
       @follow="followReadAloud"
     />
   </div>

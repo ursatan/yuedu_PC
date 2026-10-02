@@ -25,10 +25,63 @@ import {
 import { SPEECH_RATE_MAX, TIMER_MAX_MIN, timerLabel, speechRateLabel } from '../utils/read-aloud-core';
 import { toast } from '../toast';
 
-const emit = defineEmits<{ (e: 'follow', bodyPos: number): void }>();
+const emit = defineEmits<{
+  (e: 'follow', bodyPos: number): void;
+  (e: 'update:open', v: boolean): void;
+}>();
 
 const al = useReadAloudStore();
 const settingsOpen = ref(false);
+/**
+ * 整条控制条是否铺开（用户 2026-10-02 纠错：「朗读组件和朗读设置组件挤占了阅读界面」）。
+ *
+ * ## 为什么默认折叠
+ * 原来这条是 `.se-panel` 的 flex 子项（走正常流）⇒ **占掉正文上缘一整行**；
+ * 设置面板 `.al-set` 也在流内 ⇒ 展开时正文被压窄。现在整条改为**绝对定位悬浮层**，
+ * 脱离文档流 ⇒ `.se-body` 不知道它存在 ⇒ **正文宽高一字不变**。
+ * 但即使改成悬浮，一整条横跨的控件仍然视觉上「压着」正文 ⇒ 默认只留一枚
+ * 右下角圆形 FAB（`▶` / `⏸`），点它才铺开。
+ *
+ * ## 为什么朗读中**不**自动展开
+ * 用户要的是「别挡我看书」，不是「一朗读就铺开控制条」。
+ * 需要调语速/音色/定时时点 FAB 即可 ⇒ 主动权在用户。
+ */
+const expanded = ref(false);
+
+/**
+ * 停止朗读**并彻底收起**（用户 2026-10-02：主动停止也该有「收手感」）。
+ *
+ * ★ 这里 emit `update:open=false` 是**对的**（与上面那个 watch 相反）：
+ *   停止 ⇒ 用户明确表示「不听了」⇒ 连那枚「▶ 朗读」圆钮也不该留着占版面。
+ *   折叠（⌄ 收起条）是「暂时不想看这排按钮，但等下还要接着听」⇒ 组件必须留着。
+ *   ★ 这两种「收起」语义不同，别混成一条。
+ */
+function stopAndCollapse(): void {
+  al.stop();
+  settingsOpen.value = false;
+  expanded.value = false;
+  emit('update:open', false);
+}
+
+/* ---- 与外层（ReaderOverlay 工具条入口）的双向联动 ----
+   ★★ **刻意不用 defineModel** —— 它拿到的是**解包后的 boolean**，不是 ref：
+     父组件 alOpen.value = true 时，这个 false→true 的变化**发生在父侧**，
+     子组件内部那个 model ref 并未被同步改写 ⇒ watch 永远不 fire
+     （实测症状：入口点了、按钮文案已变「收起朗读」、FAB 出现了，但整条不展开
+       —— 很像坏了，其实在等一个不会来的 watch）。
+     显式 prop + emit 才可靠。 */
+const props = defineProps<{ open?: boolean }>();
+watch(() => props.open, (v) => { if (v) expanded.value = true; }, { immediate: true });
+/**
+ * ★★ **刻意不做「收起 ⇒ emit update:open false」** —— 那是拆自己的招：
+ * `v-if` 在 ReaderOverlay 里是 `(alOpen || al.active)`，一旦 emit false 就把**整个组件卸载**，
+ * 而折叠态的那枚 FAB **是组件内部的元素** ⇒ 收起 = FAB 也一起消失（实测：点「⌄ 收起条」后
+ * 整条和圆钮都没了，用户失去「再听回去」的入口）。
+ *
+ * 正确语义：**折叠只是「展开态 ↔ 圆钮态」的切换，组件始终挂着**（只要还在正文里）。
+ * 只有「离开正文」才由 ReaderOverlay 那个 watch 把 `alOpen` 置 false —— 那时机是对的。
+ */
+watch(expanded, () => { /* 保持挂载：不改 open */ });
 
 /* ---- 音色列表 ----
    ★ Chromium 的 `getVoices()` **首次调用常返回空数组**，要等 `voiceschanged` 事件
@@ -125,7 +178,23 @@ onMounted(checkEngine);
 </script>
 
 <template>
-  <div class="al-bar" :class="{ active: al.active }" data-al-bar>
+  <!-- ★ 用户 2026-10-02：折叠态只留一枚圆形 FAB（悬浮右下角），点它才铺开整条浮条。
+       不铺开的原因：常驻的一条控制条会横跨正文上缘（用户原话「挤占了阅读界面」）。
+       出现条件：正在朗读（`al.active`）时**自动出现** —— 此时用户最需要那枚「暂停」；
+       空闲时只有主动点工具条那个「🔊 朗读」入口才会挂载（见 ReaderOverlay 的 v-if）。 -->
+  <button
+    v-if="!expanded"
+    class="al-fab" :class="{ playing: al.isPlaying }"
+    data-al-fab
+    :title="al.isPlaying ? '正在朗读 — 点此暂停' : '朗读本章 — 点此展开控制条'"
+    @click="expanded = true"
+  >
+    <span aria-hidden="true">{{ al.isPlaying ? '⏸' : '▶' }}</span>
+    <i v-if="al.active && !al.isPlaying" class="al-fab-dot" aria-label="已暂停"></i>
+    <span class="sr-only">{{ al.isPlaying ? '暂停朗读' : '朗读本章' }}</span>
+  </button>
+
+  <div v-else class="al-bar" :class="{ active: al.active }" data-al-bar>
     <!-- 错误 / 提示：★ 不静默 -->
     <div v-if="al.error || engineHint" class="al-err" data-al-error>
       {{ al.error || engineHint }}
@@ -152,17 +221,20 @@ onMounted(checkEngine);
         语速 <b data-al-rate-label>{{ rateText }}</b>
       </span>
       <span v-if="al.timerMinutes > 0" class="al-chip" data-al-timer>⏲ {{ al.timerMinutes }} 分钟</span>
-      <span v-if="al.chaptersDone > 0" class="al-chip">已读 {{ al.chaptersDone }} 章</span>
+      <span v-if="al.chaptersDone > 0" class="al-chip optional">已读 {{ al.chaptersDone }} 章</span>
 
       <span style="flex: 1"></span>
 
-      <button class="btn mini" data-al-settings-toggle @click="settingsOpen = !settingsOpen">
+      <button class="btn mini" data-al-settings-toggle :title="settingsOpen ? '关闭设置' : '朗读设置（音色 / 语速 / 定时 / 章节停）'" @click="settingsOpen = !settingsOpen">
         {{ settingsOpen ? '✕ 收起' : '⚙ 设置' }}
       </button>
-      <button class="btn mini" title="停止朗读" data-al-stop @click="al.stop()">■ 停止</button>
+      <!-- ★ 「停止」同时**收起整条**：用户 2026-10-02 要求「关闭阅读界面朗读应自动停止、收起」，
+           这里让「主动停止」也有同样的收手感（上游 `stop()` 只停，收起由 `bottomDialog` 独立管）。 -->
+      <button class="btn mini" title="停止朗读并收起" data-al-stop @click="stopAndCollapse()">■ 停止</button>
+      <button class="btn mini" title="收起控制条（不停止朗读）" data-al-collapse @click="expanded = false">⌄ 收起条</button>
     </div>
 
-    <!-- 设置面板 -->
+    <!-- 设置面板：右侧抽屉（浮在正文之上，不挤压正文宽度） -->
     <div v-if="settingsOpen" class="al-set" data-al-settings>
       <label class="al-set-row">
         <span class="al-set-label">音色</span>
@@ -211,19 +283,72 @@ onMounted(checkEngine);
 </template>
 
 <style scoped>
+/* ============================================================================
+ * 布局（用户 2026-10-02 纠错：「朗读组件和朗读设置组件挤占了阅读界面」）
+ *
+ * ## 之前：作为 `.se-panel` 的 flex 子项走正常流
+ * 后果两条（都实测过）：
+ *   ① 浮条本身占正文**上缘一整行**（截图里的那条）—— 竖屏/小窗口时尤其明显；
+ *   ② 设置面板 `.al-set` 也在流内（`max-height: min(46vh, 320px)`）⇒ 展开时正文被压窄。
+ *
+ * ## 现在：整条改为**绝对定位的悬浮层**
+ * ★ 定位上下文 = 挂载点所在的 `.se-mask`（`position:fixed`，覆盖整屏）。
+ *   `right/bottom` 用 `clamp()` **夹在屏幕内** —— 组件挂在遮罩层里，若按面板宽度算，
+ *   窄面板时会横向溢出（实测 505px 宽的条右缘 1426 > 面板右缘 1180）。
+ * ★ 脱离文档流 ⇒ `.se-body` 不知道它存在 ⇒ **正文宽度/高度一字不变**。
+ *   这才是「不挤占阅读界面」的正解（负 margin / 收窄正文只是把挤压转移到别处）。
+ *
+ * ★ 折叠形态：默认只留一枚「▶ 朗读 / ⏸ 暂停」圆形按钮悬浮在右下角，
+ *   展开才铺开整条。理由：单按钮的视觉重心最低，正文几乎不被干扰。
+ * ========================================================================== */
 .al-bar {
-  /* ★ 走**正常流**而不是 `position: absolute`：
-       `.se-panel` 已是 `display:flex; flex-direction:column`，把本条放在 `.se-body` **之后**
-       作为普通 flex 子项 ⇒ 正文滚动区自动收窄（`flex: none` 保证浮条自身不被压扁），
-       不需要「浮层 + 手动给正文加 padding-bottom」那套会漏算高度的写法。 */
-  flex: none;
-  padding: 8px 14px 10px;
+  position: absolute;
+  right: clamp(12px, 3vw, 28px);
+  bottom: clamp(56px, 8vh, 96px);
+  z-index: 20;
+  width: max-content; max-width: calc(100vw - 32px);
+  padding: 8px 12px 9px;
   background: var(--bg-2);
-  border-top: 1px solid var(--border-strong);
-  box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.28);
-  user-select: none;
-  font-size: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.38);
+  user-select: none; font-size: 12px;
 }
+
+/* ★ 控制条本身也要**收窄**（用户 2026-10-02：不能挤占阅读界面）。
+   实测全展开时一行要 505px（面板 920px）—— 虽然绝对定位不挤压正文，
+   但一条半屏宽的控件横在右下角，视觉上仍然「压着书」。
+   ⇒ 把**可省略的信息**在浮条里隐藏：语速数值（有 title 提示）、已读章数（状态 chip）。
+      主控（章/句/播放/句/章）+ 语速标签 + 三个按钮保留。 */
+.al-rate b { display: none; }        /* 语速数值在 title 里，点设置面板可看 */
+.al-chip.optional { display: none; } /* 「已读 N 章」这类可选信息 */
+
+/* 折叠态：只剩一枚圆形播放/暂停钮 —— 悬浮在右下角，不横跨正文 */
+.al-fab {
+  position: absolute;
+  right: clamp(12px, 3vw, 28px);
+  bottom: clamp(56px, 8vh, 96px);
+  z-index: 20;
+  width: 42px; height: 42px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 15px; cursor: pointer;
+  background: var(--bg-2); color: var(--text-0);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+}
+/* 只给读屏软件读的文本（图标按钮没有可见文字，需要它） */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.al-fab:hover { border-color: var(--accent); }
+.al-fab.playing { background: var(--brand-soft); border-color: var(--accent); }
+.al-fab .al-fab-dot {
+  position: absolute; top: -1px; right: -1px;
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--accent); border: 1px solid var(--bg-2);
+}
+
 .al-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .al-sep { width: 1px; height: 18px; background: var(--border-strong); margin: 0 2px; }
 .al-rate { color: var(--muted); white-space: nowrap; }
@@ -238,16 +363,34 @@ onMounted(checkEngine);
 .al-now-text {
   color: var(--text-1); min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: min(46ch, 60vw);
 }
 .al-err {
   margin-bottom: 6px; padding: 5px 8px; border-radius: 6px;
   background: rgba(239, 93, 96, 0.14); color: #ff9a9c;
 }
+
+/* ---------------------------------------------------------------------------
+ * 设置面板：浮在浮条**上方**（锚点是 `.se-mask`，与浮条同一坐标系）
+ *
+ * 为什么不留在浮条里纵向铺开：那样它会**把正文压窄**（用户原话「挤占了阅读界面」）。
+ * 浮在正文之上，正文的宽度与滚动完全不受影响。
+ * ★ 用**媒体查询**而不是 `@container` —— 后者要求祖先显式声明 `container-type`，
+ *   而 `.se-panel` 没有 ⇒ 规则不会生效（静默失效，比不写还坏）。
+ *   触发点对齐上游的 600dp 断点。
+ * ------------------------------------------------------------------------- */
 .al-set {
-  margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border-strong);
+  position: absolute;
+  right: clamp(12px, 3vw, 28px);
+  bottom: calc(clamp(56px, 8vh, 96px) + 56px);
+  z-index: 21;
+  width: min(320px, calc(100vw - 32px)); max-height: min(52vh, 420px); overflow: auto;
+  margin: 0; padding: 10px 12px;
   display: flex; flex-direction: column; gap: 7px;
-  /* 限高可滚：设置项全展开时（音色 + 语速 + 定时 + 章节停）不能把正文挤没 */
-  max-height: min(46vh, 320px); overflow: auto;
+  background: var(--bg-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
 }
 .al-set-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .al-set-label { width: 42px; flex: none; color: var(--muted); }
@@ -261,4 +404,9 @@ onMounted(checkEngine);
 }
 .al-num { width: 78px; }
 .al-range { flex: 1; min-width: 120px; accent-color: var(--brand); }
+
+/* 窄窗口：设置面板改为**占满可用宽度**（320px 在手机上会溢出） */
+@media (max-width: 720px) {
+  .al-set { right: clamp(8px, 3vw, 28px); left: clamp(8px, 3vw, 28px); width: auto; }
+}
 </style>
