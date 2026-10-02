@@ -87,3 +87,51 @@
 - `logs/agent-changelog-202611.md` 已 **26114** 非空白（阈值 8000）⇒ 开 `202612.md`。
   本条即写入新文件的第一条；旧文件**一条不删不改**（logs 铁律「只追加」）。
   ⚠️ 因此**文件名月份 ≠ 内容月份**，查历史要往下翻。
+
+## 2026-10-02（`#204` 封面自定义 UI ＋ 用户 Add「点书架封面无响应」）
+
+### a. 三个提交
+1. **Add 1（点封面无响应）** —— `ShelfView.vue` 的 `.poster` 加 handler + `pointer-events` 修正。
+2. **`#204` 正体** —— `CoverEditorDialog.vue`（新）＋ `apps/server/src/index.ts` 4 个端点
+   ＋ `user-data.ts` 3 个封装 ＋ `user-map.ts` 走 `displayCover` ＋ `stores/reader.ts` 透传两个封面字段。
+3. **探针** —— `scripts/probe-204-shelf-cover.mjs`，**50/50**。
+
+### b. Add 1 的根因（很典型）
+`.poster` 一直有 `cursor:pointer`（说明设计上本就该可点），但**没挂任何 handler**；
+卡片根节点是 `@click="manageMode && toggleSelect(...)"` ⇒ 非管理模式下条件恒为 false ⇒ 点了什么也不做。
+★ 修时差点再踩一次老坑：封面 handler 若不 `.stop`，会冒泡到卡片根节点 ⇒ **管理模式下 `toggleSelect` 走两遍
+= 「加了又删」= 点了没反应**（与 `#214` 那次 checkbox label 冒泡同类）。所以 `@click.stop` 是必须的，不是可选的。
+
+### c. ★ `#204` 的真正堵点：「最后一段没接线」
+契约有 `customCoverUrl` · SQLite 有列 · 映射有读写 · `displayCover()` 有优先级函数 ——
+**全都现成**，但 `contractToShelfBook` 写的是 `cover: c.coverUrl` ⇒ 用户换的封面**存了但永远不显示**。
+这类缺陷最难被测出来：单测全绿、端点全通、字段全在，只有走完整链路才现形。
+
+### d. ★ 两个必须记住的坑（本仓反复出现）
+1. **`PUT /api/user/books` 是「整条 upsert + 缺字段补默认值」** ⇒ 拿它改单个字段会把没传的字段
+   **重置成默认值**（实测丢 `durChapterIndex` 阅读进度）。封面三个端点一律 `getBook → 改一项 → upsertBook`。
+2. **`ShelfBook.key` 是「解码后」的 key**（`decodeItemKey(c.bookUrl)`），而服务端 `bookUrl` 是「编码后」形态
+   ⇒ 直接发 `b.key` 得 **404 `BOOK_NOT_FOUND`**（探针抓到的，界面只显示 `BOOK_NOT_FOUND` 五个字）。
+   凡是把 `b.key` 当 `bookUrl` 用，**必须过 `encodeItemKey`**。
+3. **blob key 不要直接拼 bookUrl**：本地书 bookUrl 形如 `loc_book%00{"fileName":"…"}`（含 `: { } " %`），
+   塞进 URL 要重度编码（`%2500` 表示「key 里有 `%00`」），**任何一层多解码/少解码一次就 404** ⇒ 改用 sha256。
+
+### e. ★ 对话框挂载：`v-if` 要挂在**稳定字符串**上
+用 `v-if="coverEditBook"`（书对象）时，换完封面 `hydrateShelf()` 换掉整个 books 数组 ⇒ 对话框**当场消失**
+（用户刚点「清除」，框就没了、没法接着操作）。改挂 `coverEditKey`（稳定 key 字符串），
+并让 `onCoverDone` **先 hydrate 再让 UI 反映新状态**，否则 `hasCustom` 拿到旧数据、清除按钮亮错。
+
+### f. ★ 探针自己写错四处（先怀疑预期，再怀疑代码 —— 技能第 5.8 条）
+① 标记函数 `MARK()` 定义了却**没写进测试文件** ⇒ 断言永假（比没断言更坏：让人以为验过）；
+② 断言「进的是第几章」而**预设错了章名**（本地书首标题前空内容 ⇒ 首章是「前言」，`#202` 的既有行为）
+⇒ 改成**比对两条路径的状态**（书名 + 章序号 + 章数），而不是「我以为的章号」；
+③ 浮层**先渲染、目录后到**，早抓一次拿到 `chapterIdx=-1` ⇒ 「同一章」断言永真
+⇒ `waitFor` 条件必须含「目录已到」；
+④ 书名从 `.se-head strong` 取 —— 它 `v-if="!r.chapter"` **只在详情视图渲染**，进正文后节点不存在 ⇒ 取到空串。
+★ 顺带查出**独立缺陷 `#217`**（本地书正文 `originName` 落库为空 ⇒ 正文一片空白），已挂账不混进本轮。
+
+### g. 验收
+探针 **50/50**（两次独立跑 + 换 CDP 端口复核；临时实例 :3413，**用户的 3000 全程未碰**）；
+全仓 typecheck **7 包 0 错误**；全量测试 **939/939 全绿**（core 433 · web 182 · facade 34 ·
+maccms 40 · legado 224 · server 26）。⚠️ 顺带确认：上一轮记的 `apps/server` `login-window.test.ts`
+那项失败，本轮**已不复现**（26/26 绿）。

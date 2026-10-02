@@ -1,4 +1,12 @@
 ## 附：本文件的变更记录
+- 2026-10-02（第十轮）：**`#204` 封面自定义 UI ＋ 用户 Add 1「点书架封面无响应」** ⇒ 登记于 §2、归档于 §9。
+  Add 1 根因：`.poster` 有 `cursor:pointer` 却**没挂 handler**，卡片根节点 `manageMode && toggleSelect`
+  在非管理模式恒 false。`#204` 真堵点：`contractToShelfBook` 没走 `displayCover()` ⇒ 封面**存了永不显示**。
+  ★ 三个坑记进纪律：① `PUT /api/user/books` 是整条 upsert，改单字段会**冲掉阅读进度**（封面一律走专用端点）；
+  ② `ShelfBook.key` 是**解码后**的 key，当 `bookUrl` 用**必须过 `encodeItemKey`**（否则 404 `BOOK_NOT_FOUND`）；
+  ③ 对话框 `v-if` 要挂**稳定字符串**（挂书对象时 `hydrateShelf()` 会让它当场消失）。
+  探针 `scripts/probe-204-shelf-cover.mjs` **50/50**；typecheck 7 包 0 错；全仓 **939/939** 绿。
+  ★ 顺带登记新编号 **`#217`**（本地书正文 `originName` 落库为空 ⇒ 点进去正文一片空白，与本轮无关）。
 - 2026-10-02（第九轮）：**`#203` TTS 朗读交付**（core 纯逻辑 + 状态机 + 底部浮条；**不做音调**，上游无此控件；
   偏好落 localStorage 因契约无对应实体）⇒ 登记于 §2、归档于 §9。三个小步提交 `da3b1b0`/`1ed9d26`/`c184f38`。
   ★ 探针 `scripts/probe-203-read-aloud.mjs` **60/60**，抓到两个**静默**真缺陷：
