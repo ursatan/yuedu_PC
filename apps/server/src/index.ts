@@ -68,6 +68,7 @@ import {
   netStats,
   netEnvFacts,
   resetNetStats,
+  trafficSnapshot,
   blockCounters,
   formatBlocks,
 } from '@yuedu/core';
@@ -814,6 +815,12 @@ app.get('/api/diag', async (req) => {
     // post8 归因时正是这里最容易误判（curl 通 ≠ 引擎通），所以显式暴露。
     env: netEnvFacts(),
     net: { ...netStats },
+    /**
+     * `#200` 流量护栏快照（域名/任务/全局三层 + 熔断）：
+     * 看 `global.inFlight`（全局在飞）、`domains[]`（各域名在飞与上限）、`breakers`（熔断数）、
+     * `warnings`（**占用 ≥80% 的告警**，参考设置要求）。
+     */
+    traffic: trafficSnapshot(),
     blocks: blockCounters(),
     blocksText: formatBlocks(),
   };
@@ -1167,19 +1174,108 @@ app.post<{ Params: { id: string }; Body: { keyword?: string; checkDomain?: boole
     }
   },
 );
-// 批量在线校验（单批≤50；limit 控制抽样数量；markOnError=true 失败源自动写 //error 注释+分组标记并落盘）
-app.post<{ Body: { limit?: number; concurrency?: number; keyword?: string; kind?: string; markOnError?: boolean } }>(
-  '/api/sources/verify-batch',
-  async (req) => {
-    const { limit = 20, concurrency = 3, keyword, kind, markOnError } = req.body ?? {};
-    const ids = hub.listSources({ kind, enabled: true }).slice(0, Math.min(50, Math.max(1, limit))).map((s) => s.id);
-    const results = await hub.verifySources(ids, { keyword, concurrency, markOnError });
-    if (markOnError) {
-      for (const r of results) persistSource(r.id); // 打标/清标都落盘
+/**
+ * `#200` 批量校验的**异步任务队列**（参考设置第 5 条：「批量任务必须异步队列，
+ * **不占用前端 HTTP 线程**」）。
+ *
+ * 语义三条：
+ *  ① 所有批量校验**串行**（同一时刻只跑一个）—— 批量本身就是「后台」，
+ *     再并发叠加只会把出口 IP 打得更凶；
+ *  ② `wait=0` ⇒ **立即**返回 `jobId`，前端轮询 `/api/sources/verify-jobs/:id`，
+ *     不再让一个 HTTP 连接挂着等几分钟（旧实现就是挂着的）；
+ *  ③ 不传 `wait` 时保持**旧行为**（同步等结果），避免破坏既有前端调用。
+ */
+interface VerifyJob {
+  id: string;
+  total: number;
+  done: number;
+  state: 'queued' | 'running' | 'done' | 'error';
+  results: unknown[];
+  error?: string;
+  startedAt: number;
+  endedAt?: number;
+}
+const verifyJobs = new Map<string, VerifyJob>();
+/** 串行队列尾（保证同一时刻只有一个批量任务在跑） */
+let verifyQueueTail: Promise<void> = Promise.resolve();
+let verifyJobSeq = 0;
+
+function enqueueVerifyJob(
+  ids: string[],
+  opts: { keyword?: string; concurrency?: number; markOnError?: boolean },
+): VerifyJob {
+  const job: VerifyJob = {
+    id: `v${Date.now().toString(36)}${(verifyJobSeq++).toString(36)}`,
+    total: ids.length,
+    done: 0,
+    state: 'queued',
+    results: [],
+    startedAt: Date.now(),
+  };
+  verifyJobs.set(job.id, job);
+  // 只保留最近 20 个任务，防止内存无限增长
+  if (verifyJobs.size > 20) {
+    for (const k of verifyJobs.keys()) {
+      if (verifyJobs.size <= 20) break;
+      if (k !== job.id) verifyJobs.delete(k);
     }
-    return { total: ids.length, results };
-  },
-);
+  }
+  verifyQueueTail = verifyQueueTail.then(async () => {
+    job.state = 'running';
+    try {
+      const results = await hub.verifySources(ids, {
+        keyword: opts.keyword,
+        concurrency: opts.concurrency,
+        markOnError: opts.markOnError,
+      });
+      job.results = results;
+      job.done = results.length;
+      job.state = 'done';
+      if (opts.markOnError) for (const r of results) persistSource(r.id); // 打标/清标都落盘
+    } catch (e) {
+      job.state = 'error';
+      job.error = String(e instanceof Error ? e.message : e);
+      console.error(`[verify-job] ${job.id} 失败：${job.error}`);
+    } finally {
+      job.endedAt = Date.now();
+    }
+  });
+  return job;
+}
+
+// 批量在线校验（单批≤50；limit 控制抽样数量；markOnError=true 失败源自动写 //error 注释+分组标记并落盘）
+// `wait=0` ⇒ 异步：立即返回 jobId，用 /api/sources/verify-jobs/:id 轮询（不占 HTTP 线程）
+app.post<{
+  Querystring: { wait?: string };
+  Body: { limit?: number; concurrency?: number; keyword?: string; kind?: string; markOnError?: boolean };
+}>('/api/sources/verify-batch', async (req) => {
+  const { limit = 20, concurrency = 3, keyword, kind, markOnError } = req.body ?? {};
+  const ids = hub.listSources({ kind, enabled: true })
+    .slice(0, Math.min(50, Math.max(1, limit)))
+    .map((s) => s.id);
+  if (req.query?.wait === '0') {
+    const job = enqueueVerifyJob(ids, { keyword, concurrency, markOnError });
+    return { total: ids.length, jobId: job.id, async: true };
+  }
+  const job = enqueueVerifyJob(ids, { keyword, concurrency, markOnError });
+  await verifyQueueTail;
+  return { total: ids.length, jobId: job.id, results: job.results, ...(job.error ? { error: job.error } : {}) };
+});
+
+/** 轮询批量校验任务进度（`#200` 异步队列） */
+app.get<{ Params: { id: string } }>('/api/sources/verify-jobs/:id', async (req, reply) => {
+  const job = verifyJobs.get(req.params.id);
+  if (!job) return reply.code(404).send({ error: 'JOB_NOT_FOUND' });
+  return {
+    id: job.id,
+    state: job.state,
+    total: job.total,
+    done: job.done,
+    elapsedMs: (job.endedAt ?? Date.now()) - job.startedAt,
+    ...(job.error ? { error: job.error } : {}),
+    ...(job.state === 'done' ? { results: job.results } : {}),
+  };
+});
 
 // 导出源合集（Legado 导入格式 JSON 数组）：filter=all|ok|failed（以 //error 标记判定）
 app.get<{ Querystring: { filter?: string; kind?: string } }>('/api/sources/export', async (req, reply) => {

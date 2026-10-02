@@ -72,6 +72,10 @@ function resetCounters() {
 }
 
 test('① 全局并发上限：同时在飞不超过 maxConcurrent', async () => {
+  // `#200`：v2 流量护栏上线后，「全局/单主机」两级是 **v1 保留路径** ⇒ 本测试显式关掉 v2
+  // （v2 的域名/任务/全局三层限额由 `traffic-guard.test.ts` 覆盖）。
+  const prevV2 = process.env.YUEDU_GUARD_V2;
+  process.env.YUEDU_GUARD_V2 = '0';
   configureNetGuard({ maxConcurrent: 2, maxPerHost: 10, maxBytesPerSec: 50 * 1024 * 1024, maxBodyBytes: 8 * 1024 * 1024 });
   resetCounters();
   const http = createHttpClient();
@@ -80,14 +84,20 @@ test('① 全局并发上限：同时在飞不超过 maxConcurrent', async () =>
   assert.equal(res.length, 10);
   assert.ok(peakInFlight <= 2, `峰值并发应 ≤2，实际 ${peakInFlight}`);
   assert.ok(netStats.peakInFlight <= 2, `护栏自记峰值应 ≤2，实际 ${netStats.peakInFlight}`);
+  if (prevV2 === undefined) delete process.env.YUEDU_GUARD_V2;
+  else process.env.YUEDU_GUARD_V2 = prevV2;
 });
 
 test('② 单主机并发上限：同一 host 被单独限流', async () => {
+  const prevV2 = process.env.YUEDU_GUARD_V2;
+  process.env.YUEDU_GUARD_V2 = '0'; // 同上：单主机限流是 v1 保留路径
   configureNetGuard({ maxConcurrent: 10, maxPerHost: 2, maxBytesPerSec: 50 * 1024 * 1024, maxBodyBytes: 8 * 1024 * 1024 });
   resetCounters();
   const http = createHttpClient();
   await Promise.all(Array.from({ length: 8 }, () => http.request(`${base}/y?bytes=64`)));
   assert.ok(peakInFlight <= 2, `单主机峰值应 ≤2，实际 ${peakInFlight}`);
+  if (prevV2 === undefined) delete process.env.YUEDU_GUARD_V2;
+  else process.env.YUEDU_GUARD_V2 = prevV2;
 });
 
 test('③ 带宽上限（令牌桶）：实测吞吐不得超过上限（±50% 容差）', async () => {
@@ -117,13 +127,13 @@ test('④ 响应体上限：超限截断 + 标记 truncated（不静默）', asy
   assert.equal(netStats.truncated, 1);
 });
 
-test('⑤ 默认护栏：按「线路 100Mbps 的 30%」推导，且并发/体积都有默认值', () => {
+test('⑤ 默认护栏：按「线路 100Mbps 的 **45%**」推导，且并发/体积都有默认值', () => {
   configureNetGuard(null);
   const cfg = defaultNetGuardConfig();
   assert.equal(cfg.maxConcurrent, 6);
   assert.equal(cfg.maxPerHost, 2);
-  // 100Mbps 的 30% = 30Mbps = 3.75MB/s
-  assert.equal(cfg.maxBytesPerSec, Math.floor((100 * 1_000_000) / 8 * 0.3));
+  // ★ 2026-10-02 用户按参考设置上调：30% → **45%**（100Mbps 的 45% = 5.625MB/s）
+  assert.equal(cfg.maxBytesPerSec, Math.floor((100 * 1_000_000) / 8 * 0.45));
   assert.equal(cfg.maxBodyBytes, 8 * 1024 * 1024);
 });
 

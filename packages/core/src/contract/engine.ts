@@ -72,6 +72,13 @@ export interface HttpRequestOptions {
    * 受控 A/B：封面洪峰中 detail 多等 **+820ms（+23%）**；浏览器侧（同源 6 连接）**+1784ms（+47%）**。
    */
   priority?: 'high' | 'low';
+  /**
+   * `#200` **本次请求属于哪个并发池**（不传则跟随 `createHttpClient` 的默认池，默认 `detail`）。
+   *
+   * 语义：`detail` = 搜索/详情/目录/发现；`content` = 正文。
+   * 两池**独立计数、互不抢占** —— 正文抓取再凶也不该把「用户正盯着的详情/目录」挤掉。
+   */
+  pool?: 'detail' | 'content';
 }
 
 export interface HttpClient {

@@ -49,6 +49,21 @@
  */
 
 import type { HttpClient, HttpRequestOptions, HttpResponse } from '../contract/engine';
+import { Semaphore } from './semaphore';
+import {
+  type PoolKind,
+  type TaskClass,
+  type TaskScope,
+  type TrafficLease,
+  acquireTraffic,
+  createTaskScope,
+  noteGlobalPeak,
+  noteTrafficResult,
+  releaseTraffic,
+  resetTraffic,
+  trafficConfig,
+  trafficFailCooldown,
+} from './traffic';
 import { recordTruncatedFetch } from './truncated-log';
 
 /**
@@ -147,14 +162,17 @@ export interface NetGuardConfig {
 /** 护栏配置（可在运行时被 `configureNetGuard` 覆盖；测试与内嵌实例用它） */
 let guardConfig: NetGuardConfig | null = null;
 
-/** 组装默认护栏：线路 100Mbps 的 **30%**（用户要求），可用环境变量调整 */
+/**
+ * 组装默认护栏：线路 100Mbps 的 **45%**（★ 2026-10-02 用户按参考设置上调：
+ * 「上行/下行带宽占据不超 45%」，原为 30%），可用环境变量 `YUEDU_NET_LINK_MBPS` / `YUEDU_NET_MAX_BPS` 调整。
+ */
 export function defaultNetGuardConfig(): NetGuardConfig {
   const linkMbps = envInt('YUEDU_NET_LINK_MBPS', 100);
-  const thirtyPercentBps = Math.max(16 * 1024, Math.floor(((linkMbps * 1_000_000) / 8) * 0.3));
+  const fortyFivePercentBps = Math.max(16 * 1024, Math.floor(((linkMbps * 1_000_000) / 8) * 0.45));
   return {
     maxConcurrent: envInt('YUEDU_NET_MAX_CONCURRENT', 6),
     maxPerHost: envInt('YUEDU_NET_MAX_PER_HOST', 2),
-    maxBytesPerSec: envInt('YUEDU_NET_MAX_BPS', thirtyPercentBps),
+    maxBytesPerSec: envInt('YUEDU_NET_MAX_BPS', fortyFivePercentBps),
     maxBodyBytes: envInt('YUEDU_NET_MAX_BODY_MB', 8) * 1024 * 1024,
     maxRetries: envInt('YUEDU_NET_RETRY', 1),
   };
@@ -199,43 +217,12 @@ export function netEnvFacts(env: Record<string, string | undefined> = process.en
 }
 
 /**
- * 并发计数器（**两级优先 + 各自 FIFO**）。用于「全局在飞」与「单主机在飞」两级限流。
+ * 并发计数器已抽到 `./semaphore`（`#200` 起被 v1 护栏与 v2 流量护栏共用，避免循环依赖）。
+ * 这里**再导出**以保持既有引用路径 —— `__tests__/net-priority.test.ts` 从本文件 import。
  *
- * 为什么要 FIFO 而不是随便放行：加上限后若乱序放行，先到的请求可能被后来的挤到队尾，
- * 表现为「同一批请求里有的秒回、有的等很久」——FIFO 下耗时更可预期，也更好复现问题。
- *
- * 为什么还要**优先级**（2026-09-26 新增，见 `HttpRequestOptions.priority`）：
- * `globalSem`/`hostSem` 是模块级单例 —— 图片代理 `/api/proxy` 与引擎 `/api/run`
- * **共用同一组槽位**。发现页一屏几十张封面会把槽位占满，用户此时点卡片，
- * detail/toc 就被顶在队尾（实测排队成本：服务端 +820ms / 浏览器侧 +1784ms）。
- * 所以给后台资源（封面图）一个低优先通道：**有空槽照样立刻放行**（不影响吞吐），
- * 只有在需要排队时才让位给交互请求。两个队列各自 FIFO，避免同类请求乱序。
- *
- * （`export` 只为回归测试单点验证 —— 见 `__tests__/net-priority.test.ts`，与
- * `normalizeRhinoSyntax` 同样的做法。）
+ * （原有设计说明见 `./semaphore` 的模块注释：两级优先 + 各自 FIFO，低优先只在排队时让位。）
  */
-export class Semaphore {
-  private active = 0;
-  private readonly hi: Array<() => void> = [];
-  private readonly lo: Array<() => void> = [];
-  constructor(private readonly max: () => number) {}
-
-  async acquire(priority: 'high' | 'low' = 'high'): Promise<void> {
-    if (this.active < this.max()) {
-      this.active++;
-      return;
-    }
-    const q = priority === 'low' ? this.lo : this.hi;
-    await new Promise<void>((resolve) => q.push(resolve));
-    this.active++;
-  }
-
-  release(): void {
-    this.active = Math.max(0, this.active - 1);
-    // 高优先先出队；高优先队列空了才轮到低优先
-    (this.hi.shift() ?? this.lo.shift())?.();
-  }
-}
+export { Semaphore };
 
 /** 全局在飞 */
 const globalSem = new Semaphore(() => netGuardConfig().maxConcurrent);
@@ -328,6 +315,8 @@ export const netStats = {
   errOther: 0,
 };
 export function resetNetStats(): void {
+  // `#200`：诊断计数与流量护栏状态一起重置（`/api/diag?reset=1` 语义要完整）
+  resetTraffic();
   netStats.requests = 0;
   netStats.peakInFlight = 0;
   netStats.inFlight = 0;
@@ -505,11 +494,37 @@ async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSig
   return { status: res.status, headers, body: bodyText, url: finalUrl, ...(truncated ? { truncated: true } : {}) };
 }
 
-export function createHttpClient(_defaultHeaders: Record<string, string> = {}): HttpClient {
+/** `#200` 创建 HTTP 客户端时可选的作用域参数 */
+export interface HttpClientScopeOptions {
+  /** 任务类别：`instant`（默认，交互请求）· `batch`（后台批量校验/抓取） */
+  taskClass?: TaskClass;
+  /** 默认并发池（可用 `opts.pool` 按请求覆盖） */
+  pool?: PoolKind;
+  /** 复用外部任务作用域（**一次 `/api/run` = 一个作用域**，跨多个请求共享任务配额） */
+  scope?: TaskScope;
+}
+
+/** `YUEDU_GUARD_V2=0` 可回退到 v1 护栏（窄改 + 可回退） */
+export function guardV2Enabled(): boolean {
+  return (process.env.YUEDU_GUARD_V2 ?? '1') !== '0';
+}
+
+export function createHttpClient(
+  _defaultHeaders: Record<string, string> = {},
+  scopeOpts: HttpClientScopeOptions = {},
+): HttpClient {
+  const cls: TaskClass = scopeOpts.taskClass ?? 'instant';
+  const defaultPool: PoolKind = scopeOpts.pool ?? 'detail';
+  // 一次任务一个作用域（任务总并发 / 任务 RPS 跨该任务的多个请求累计）
+  const scope: TaskScope = scopeOpts.scope ?? createTaskScope(cls);
   return {
     async request(url: string, opts: HttpRequestOptions = {}): Promise<HttpResponse> {
+      const classLimits = trafficConfig()[cls];
+      // ★ `#200`：超时/重试改用**任务类别**的取值（即时 12s/2 次 · 批量 15s/2 次），
+      //   调用方显式传了 `opts.timeout` 仍以调用方为准（引擎把行动预算压进单个请求时用得上）。
+      const timeoutMs = opts.timeout ?? classLimits.timeoutMs;
       const controller = new AbortController();
-      const timer = opts.timeout ? setTimeout(() => controller.abort(), opts.timeout) : undefined;
+      const timer = timeoutMs ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
       const cfg = netGuardConfig();
       let host = '';
       try {
@@ -517,20 +532,28 @@ export function createHttpClient(_defaultHeaders: Record<string, string> = {}): 
       } catch {
         host = url.slice(0, 40);
       }
-      const hostGate = hostSem(host);
       // 排队优先级：低优先只影响**排队顺序**，有空槽时照样立刻放行（见 Semaphore 注释）
       const prio: 'high' | 'low' = opts.priority === 'low' ? 'low' : 'high';
-      // 两级闸门：先全局（socket 上限），再单主机（不打单站）——顺序固定避免死锁
-      await globalSem.acquire(prio);
+      const pool: PoolKind = opts.pool ?? defaultPool;
+
+      // ── 闸门：v2（域名/任务/全局三层，`#200`）或 v1（全局 + 单主机两层）────────────
+      let lease: TrafficLease | null = null;
+      let hostGate: Semaphore | null = null;
+      if (guardV2Enabled()) {
+        lease = await acquireTraffic(scope, host, pool, { priority: prio, timeoutMs });
+      } else {
+        hostGate = hostSem(host);
+        // 两级闸门：先全局（socket 上限），再单主机（不打单站）——顺序固定避免死锁
+        await globalSem.acquire(prio);
+        try {
+          await hostGate.acquire(prio);
+        } catch (e) {
+          globalSem.release();
+          throw e;
+        }
+      }
       netStats.inFlight++;
       netStats.peakInFlight = Math.max(netStats.peakInFlight, netStats.inFlight);
-      try {
-        await hostGate.acquire(prio);
-      } catch (e) {
-        globalSem.release();
-        netStats.inFlight--;
-        throw e;
-      }
       try {
         // ── 幂等请求的**连接阶段重试**（post8 归因补强）──────────────────────────────
         // 背景：本机连接能力被占满时，undici 会在 10s 后报 `UND_ERR_CONNECT_TIMEOUT`，
@@ -539,17 +562,21 @@ export function createHttpClient(_defaultHeaders: Record<string, string> = {}): 
         // 重试在**同一个闸门槽位内**做（不额外占 socket，重试期间也不放行新请求）。
         const method = (opts.method ?? 'GET').toUpperCase();
         const canRetry = (method === 'GET' || method === 'HEAD') && !opts.body;
-        const maxAttempts = canRetry ? 1 + Math.max(0, cfg.maxRetries) : 1;
+        // ★ `#200`：重试次数取**任务类别**的配置（即时/批量同为 2），v1 回退时用旧 cfg。
+        const retries = guardV2Enabled() ? classLimits.retries : cfg.maxRetries;
+        const maxAttempts = canRetry ? 1 + Math.max(0, retries) : 1;
         let lastWrapped: Error | null = null;
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
           netStats.requests++;
           try {
             const out = await fetchOnce(url, opts, controller.signal);
             if (attempt > 1) netStats.retryRecovered++;
+            // `#200`：成功 ⇒ 清零该域名的连续失败计数（熔断器恢复）
+            noteTrafficResult(host, { ok: true });
             return out;
           } catch (e) {
             // 网络失败必须**带上可读原因**（别让上层只看到 `fetch failed`）——见 describeNetworkError 注释
-            const reason = describeNetworkError(e, opts.timeout);
+            const reason = describeNetworkError(e, timeoutMs);
             const wrapped = new Error(reason) as Error & { cause?: unknown; code?: string };
             wrapped.cause = e;
             wrapped.code = 'NETWORK';
@@ -557,6 +584,8 @@ export function createHttpClient(_defaultHeaders: Record<string, string> = {}): 
 
             const aborted = controller.signal.aborted || /abort/i.test((e as Error)?.name ?? '');
             const code = netErrCode(e);
+            // `#200`：超时计入熔断（连续 6 次 ⇒ 暂停该域名 40s）
+            if (guardV2Enabled()) noteTrafficResult(host, { ok: false, timedOut: aborted || code === 'ETIMEDOUT' });
             const retryable = !aborted && RETRYABLE_NET_CODES.has(code);
             if (retryable && attempt < maxAttempts) {
               netStats.retries++;
@@ -565,14 +594,24 @@ export function createHttpClient(_defaultHeaders: Record<string, string> = {}): 
               continue;
             }
             bumpErrCounter(code, aborted);
+            // `#200`：失败后**强制冷却**（参考设置 200ms），别立刻再打同一台
+            if (guardV2Enabled()) {
+              const cd = trafficFailCooldown(cls);
+              if (cd > 0) await new Promise<void>((resolve) => setTimeout(resolve, cd));
+            }
             throw wrapped;
           }
         }
         throw lastWrapped ?? new Error('请求失败');
       } finally {
         if (timer) clearTimeout(timer);
-        hostGate.release();
-        globalSem.release();
+        if (lease) {
+          releaseTraffic(lease);
+          noteGlobalPeak(netStats.inFlight);
+        } else {
+          hostGate?.release();
+          globalSem.release();
+        }
         netStats.inFlight--;
       }
     },
@@ -610,6 +649,29 @@ export function resolveUrl(base: string | undefined, url: string): string {
 }
 
 export { findChromium, findFullChromium, isHeadlessShell, buildDumpDomArgs, syncRenderHtml, renderLayerInfo } from './render';
+
+// `#200` 流量护栏 v2（域名/任务/全局三层 + 熔断）——对外暴露给 facade/server 与测试
+export {
+  type ClassLimits,
+  type BreakerConfig,
+  type PoolKind,
+  type TaskClass,
+  type TaskScope,
+  type TrafficConfig,
+  type TrafficLease,
+  type TrafficSnapshot,
+  acquireTraffic,
+  configureTraffic,
+  createTaskScope,
+  defaultTrafficConfig,
+  domainBreakerState,
+  noteTrafficResult,
+  releaseTraffic,
+  resetTraffic,
+  trafficConfig,
+  trafficSnapshot,
+} from './traffic';
+export { RateGate } from './semaphore';
 export type { SyncRenderOptions } from './render';
 export { prepareUrl, prepareRequest, splitUrlOptions, URL_PREP_SOURCE } from './url-prep';
 export { javaFormEncode, isFormEncoded, encodeFormBody, looksJsonOrXml, withFormEncodedBody } from './form-body';

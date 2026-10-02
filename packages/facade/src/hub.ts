@@ -15,6 +15,8 @@ import * as net from 'node:net';
 import {
   EngineRegistry,
   createHttpClient,
+  type HttpClientScopeOptions,
+  type TaskClass,
   createTraceSink,
   createVariableStore,
   createMemoryKeyValueStore,
@@ -60,8 +62,9 @@ export interface HubOptions {
   httpHeaders?: Record<string, string>;
   /** 单次请求超时毫秒 */
   timeoutMs?: number;
-  /** http 工厂，默认 createHttpClient。测试可注入 mock。 */
-  httpFactory?: () => HttpClient;
+  /** http 工厂，默认 createHttpClient。测试可注入 mock。
+   *  `#200`：可接收作用域参数（任务类别 + 并发池），用于流量护栏分层限额。 */
+  httpFactory?: (opts?: HttpClientScopeOptions) => HttpClient;
   /** 共享键值存储（跨请求持久）：宿主可注入文件版（core 的 createFileKeyValueStore）；
    *  缺省内存版。源变量 / 发现页输入（infoMap）等都存在这里，**绝不能每请求新建**。 */
   storage?: KeyValueStore;
@@ -116,7 +119,7 @@ export class EngineHub {
   private webRenderer?: (url: string) => Promise<string>;
   private httpHeaders: Record<string, string>;
   private timeoutMs: number;
-  private httpFactory: () => HttpClient;
+  private httpFactory: (opts?: HttpClientScopeOptions) => HttpClient;
   /** 源变量（Legado「设置源变量」）：source.getVariable() 读取，按 sourceId 持久（进程内 + storage 落盘） */
   private sourceVariables = new Map<string, string>();
   /**
@@ -145,7 +148,7 @@ export class EngineHub {
     this.webRenderer = opts.webRenderer;
     this.httpHeaders = opts.httpHeaders ?? {};
     this.timeoutMs = opts.timeoutMs ?? 60_000; // 对齐 Legado callTimeout=60s（HttpHelper.kt:62；30s 曾把慢站判死）
-    this.httpFactory = opts.httpFactory ?? (() => createHttpClient(this.httpHeaders));
+    this.httpFactory = opts.httpFactory ?? ((o) => createHttpClient(this.httpHeaders, o));
     this.storage = opts.storage ?? createMemoryKeyValueStore();
   }
 
@@ -478,7 +481,7 @@ export class EngineHub {
     };
   }
 
-  private makeContext(sourceId: string): EngineContext {
+  private makeContext(sourceId: string, scope?: HttpClientScopeOptions): EngineContext {
     const variables = createVariableStore();
     // 注入源变量（Legado source.getVariable() 读取）
     const sv = this.sourceVariables.get(sourceId);
@@ -492,7 +495,7 @@ export class EngineHub {
       signal: AbortSignal.timeout(this.timeoutMs),
       // 行动预算的**绝对截止时刻**：引擎据此把每个请求的超时压进剩余预算（见 EngineContext.deadlineAt）
       deadlineAt: Date.now() + this.timeoutMs,
-      http: this.httpFactory(),
+      http: this.httpFactory(scope),
       sandbox: this.sandbox,
       webRenderer: this.webRenderer,
       trace: createTraceSink(),
@@ -756,6 +759,8 @@ export class EngineHub {
       checkContent?: boolean;
       /** 校验失败时：源注释追加 //error 信息 + 分组追加「校验失败」标签（用于筛选） */
       markOnError?: boolean;
+      /** `#200` 走哪一档流量限额：单个校验 = instant（默认）；批量校验 = batch */
+      taskClass?: TaskClass;
     } = {},
   ): Promise<VerifyOutcome> {
     const s = this.sources.get(sourceId);
@@ -764,6 +769,7 @@ export class EngineHub {
     const ruleSearch = (rule['ruleSearch'] ?? {}) as Record<string, unknown>;
     const isJsSource = typeof rule['mainJs'] === 'string' && rule['mainJs'] !== '';
 
+    const scope = { taskClass: opts.taskClass ?? 'instant' } as const;
     const start = Date.now();
     const stages: VerifyOutcome['stages'] = {};
     let ok = true;
@@ -807,7 +813,7 @@ export class EngineHub {
           fail('search', '搜索链接规则为空');
         } else {
           try {
-            const r = await this.search(sourceId, checkKeyword, 1);
+            const r = await this.search(sourceId, checkKeyword, 1, scope);
             if (r.items.length === 0) fail('search', '搜索失效');
             else {
               pass('search');
@@ -815,7 +821,7 @@ export class EngineHub {
               if (opts.checkInfo ?? true) {
                 try {
                   const first = r.items[0] as { payload?: unknown };
-                  const d = (await this.detail(sourceId, JSON.stringify(first?.payload ?? {}))) as {
+                  const d = (await this.detail(sourceId, JSON.stringify(first?.payload ?? {}), undefined, scope)) as {
                     chapters?: unknown[];
                   };
                   pass('info');
@@ -828,7 +834,7 @@ export class EngineHub {
                       if (opts.checkContent ?? true) {
                         try {
                           const ch = d.chapters[0] as { payload?: unknown } | undefined;
-                          const c = (await this.content(sourceId, JSON.stringify(ch?.payload ?? {}))) as {
+                          const c = (await this.content(sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope)) as {
                             paragraphs?: unknown[];
                           };
                           if (!c.paragraphs || c.paragraphs.length === 0) fail('content', '搜索正文失效');
@@ -853,7 +859,7 @@ export class EngineHub {
       // 6. 发现（Legado：exploreUrl 非空时校验第一个分类；我们未实现分类解析，用 home 动作近似）
       if ((opts.checkDiscovery ?? true) && typeof rule['exploreUrl'] === 'string' && rule['exploreUrl'] !== '') {
         try {
-          const r = await this.home(sourceId);
+          const r = await this.home(sourceId, 1, scope);
           if (r.items.length === 0) fail('explore', '发现失效');
           else pass('explore');
         } catch (e) {
@@ -909,7 +915,8 @@ export class EngineHub {
       while (idx < queue.length) {
         const id = queue[idx++] as string;
         try {
-          out.push({ id, outcome: await this.verifySource(id, perSource) });
+          // `#200`：批量校验是**后台任务** ⇒ 用 batch 档限额（45 并发 / RPS 8）
+          out.push({ id, outcome: await this.verifySource(id, { ...perSource, taskClass: 'batch' }) });
         } catch (e) {
           out.push({ id, outcome: { ok: false, message: String(e instanceof Error ? e.message : e), respondTime: 0, stages: {} } });
         }
@@ -980,6 +987,11 @@ export class EngineHub {
     action: EngineAction,
     sourceId: string,
     req: UnifiedRequest,
+    /**
+     * `#200` 流量护栏作用域：`taskClass` 决定用哪一档限额（即时 30 并发/RPS 5 ；
+     * 后台批量 45 并发/RPS 8）；并发池由 action 推导（`content` ⇒ 正文池，其余 ⇒ 详情池）。
+     */
+    scope?: { taskClass?: TaskClass },
   ): Promise<UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay> {
     const s = this.sources.get(sourceId);
     if (!s) throw new EngineError('SOURCE_NOT_FOUND', 'validate', { engine: '-', sourceId, trace: [] });
@@ -1002,7 +1014,11 @@ export class EngineHub {
     if (typeof fn !== 'function') {
       throw new EngineError('UNSUPPORTED_ACTION', 'validate', { engine: s.kind, sourceId, rule: action, trace: [] });
     }
-    const ctx = this.makeContext(sourceId);
+    // `#200`：正文走正文池、其余走详情池 —— 两池独立计数，正文洪峰不挤掉交互请求
+    const ctx = this.makeContext(sourceId, {
+      taskClass: scope?.taskClass ?? 'instant',
+      pool: action === 'content' ? 'content' : 'detail',
+    });
     /**
      * `java.toast` / `java.longToast` 的**原话收集槽**。
      *
@@ -1069,20 +1085,30 @@ export class EngineHub {
   }
 
   // ---- 便利方法：自动填好 action + 构造 req ----
-  search(sourceId: string, keyword: string, page = 1): Promise<UnifiedListResult> {
-    return this.run('search', sourceId, { action: 'search', keyword, page }) as Promise<UnifiedListResult>;
+  search(sourceId: string, keyword: string, page = 1, scope?: { taskClass?: TaskClass }): Promise<UnifiedListResult> {
+    return this.run('search', sourceId, { action: 'search', keyword, page }, scope) as Promise<UnifiedListResult>;
   }
-  home(sourceId: string, page = 1): Promise<UnifiedListResult> {
-    return this.run('home', sourceId, { action: 'home', page }) as Promise<UnifiedListResult>;
+  home(sourceId: string, page = 1, scope?: { taskClass?: TaskClass }): Promise<UnifiedListResult> {
+    return this.run('home', sourceId, { action: 'home', page }, scope) as Promise<UnifiedListResult>;
   }
   category(sourceId: string, filters?: Record<string, string>, page = 1): Promise<UnifiedListResult> {
     return this.run('category', sourceId, { action: 'category', page, filters }) as Promise<UnifiedListResult>;
   }
-  detail(sourceId: string, itemId: string, extra?: Record<string, unknown>): Promise<UnifiedDetail> {
-    return this.run('detail', sourceId, { action: 'detail', id: itemId, extra }) as Promise<UnifiedDetail>;
+  detail(
+    sourceId: string,
+    itemId: string,
+    extra?: Record<string, unknown>,
+    scope?: { taskClass?: TaskClass },
+  ): Promise<UnifiedDetail> {
+    return this.run('detail', sourceId, { action: 'detail', id: itemId, extra }, scope) as Promise<UnifiedDetail>;
   }
-  content(sourceId: string, itemId: string, extra?: Record<string, unknown>): Promise<UnifiedContent> {
-    return this.run('content', sourceId, { action: 'content', id: itemId, extra }) as Promise<UnifiedContent>;
+  content(
+    sourceId: string,
+    itemId: string,
+    extra?: Record<string, unknown>,
+    scope?: { taskClass?: TaskClass },
+  ): Promise<UnifiedContent> {
+    return this.run('content', sourceId, { action: 'content', id: itemId, extra }, scope) as Promise<UnifiedContent>;
   }
   play(sourceId: string, extra: Record<string, unknown>): Promise<UnifiedPlay> {
     return this.run('play', sourceId, { action: 'play', extra }) as Promise<UnifiedPlay>;
