@@ -127,6 +127,14 @@ export interface ShelfBook {  /**
    */
   key?: string;
   sourceId: string; payload: unknown; title: string; author?: string; cover?: string; kind?: string;
+  /**
+   * ★ `#204` 契约字段透传：`customCoverUrl`（用户换的自定义封面）+ `persistedCoverUrl`（存到本地的源封面）。
+   * 展示优先级由契约层 `displayCover()` 统一编码（persisted > custom > coverUrl），
+   * `contractToShelfBook` 已在用 —— **这里必须留字段**，否则「换封面」在书架上无从判断
+   * 「现在是自定义封面还是源封面」（清除按钮就没法决定该不该亮）。
+   */
+  customCoverUrl?: string | null;
+  persistedCoverUrl?: string | null;
   lastChapter?: { title: string; payload: unknown }; lastIdx?: number; updatedAt?: number;
   /**
    * `lastIdx` = 已读到第几章（**0 基**）—— 对应 Legado `Book.durChapterIndex`。

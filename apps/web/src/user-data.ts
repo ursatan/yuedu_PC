@@ -292,6 +292,64 @@ export function getLocalBookContent(bookUrl: string, index: number): Promise<{ t
   return req('GET', `/local-books/content${q({ bookUrl, index })}`);
 }
 
+/* ---- `#204` 封面自定义 ---- */
+
+/** 上传自定义封面的结果（服务端把字节存进 blob，`customCoverUrl` 存同源相对 URL） */
+export interface CoverUploadResult {
+  ok: true;
+  bookUrl: string;
+  customCoverUrl: string;
+  bytes: number;
+}
+
+/**
+ * 上传自定义封面。
+ *
+ * ★ 为什么不复用 {@link req}：它固定发 `content-type: application/json` + `JSON.stringify`，
+ *   而封面是**二进制**（`application/octet-stream`，类型另放 `x-cover-type` 头 ——
+ *   浏览器 `File.type` 有时是空串，放体里会被 JSON 序列化毁掉）。
+ * ★ 服务端 `PUT /api/user/books` 是「整条 upsert + 缺字段补默认值」，
+ *   拿它改封面会**把没传的字段重置成默认值**（实测会丢阅读进度）⇒ 必须走专用端点。
+ */
+export async function uploadBookCover(bookUrl: string, file: File): Promise<CoverUploadResult> {
+  const buf = await file.arrayBuffer();
+  let r: Response;
+  try {
+    r = await fetch(`${BASE}/books/cover${q({ bookUrl })}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/octet-stream', 'x-cover-type': file.type || 'image/png' },
+      body: buf,
+    });
+  } catch (e) {
+    throw new UserDataError(String((e as Error)?.message ?? e), 0);
+  }
+  const text = await r.text();
+  let j: unknown = null;
+  if (text) {
+    try { j = JSON.parse(text); } catch { j = text; }
+  }
+  if (!r.ok) {
+    if (isMissingRoute(j, r.status)) throw new UserDataError(ROUTE_MISSING_HINT, r.status);
+    // 服务端的中文 detail 对用户有意义（类型不支持 / 超 8MB），别吞成「HTTP 400」
+    const o = j as { detail?: string; error?: string } | null;
+    throw new UserDataError(String(o?.detail || o?.error || `HTTP ${r.status}`), r.status);
+  }
+  return j as CoverUploadResult;
+}
+
+/** 清除自定义封面 ⇒ 回落显示源封面 */
+export function clearBookCover(bookUrl: string): Promise<{ ok: true; bookUrl: string; customCoverUrl: null }> {
+  return req('DELETE', `/books/cover${q({ bookUrl })}`);
+}
+
+/**
+ * 把 `customCoverUrl` 设成用户给的图片地址（**不下载、不存 blob**，只记一个外链）。
+ * 好处：跨设备可用、零服务端存储；代价：那个 URL 挂了封面就空（所以清除按钮必须留着）。
+ */
+export function setBookCoverUrl(bookUrl: string, customCoverUrl: string): Promise<{ ok: true; bookUrl: string; customCoverUrl: string }> {
+  return req('PUT', `/books/cover-url${q({ bookUrl })}`, { customCoverUrl });
+}
+
 // ---- 偏好 / KV 缓存 ----
 
 export function getPrefs(): Promise<GlobalReaderPrefs> {

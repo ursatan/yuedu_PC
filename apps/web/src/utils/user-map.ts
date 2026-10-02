@@ -16,7 +16,7 @@
  * 所有字段名、默认值都取自 `packages/core/src/contract/user-data.ts`（照 Legado `Book.kt` /
  * `Bookmark.kt` 逐条提取，且被测试锁住字段数）。**别在这里自创字段名。**
  */
-import { BookType } from '@yuedu/core/contract';
+import { BookType, displayCover } from '@yuedu/core/contract';
 import type {
   Bookmark as ContractBookmark,
   ShelfBook as ContractShelfBook,
@@ -225,7 +225,15 @@ export function contractToShelfBook(c: ContractShelfBook): ShelfBook {
     payload: jsonToPayload(c.payload),
     title: c.name,
     author: c.author || undefined,
-    cover: c.coverUrl ?? undefined,
+    // ★ `#204`：走契约层的 `displayCover`，它编码了展示优先级
+    //   **persistedCoverUrl > customCoverUrl > coverUrl**。
+    //   原先这里直接 `c.coverUrl` ⇒ 用户换的自定义封面**存了但永远不显示**
+    //   （字段全链路都通，唯独这一行没接上，属于典型的「最后一段没接线」）。
+    cover: displayCover(c) ?? undefined,
+    // ★ `#204`：这两个也要透传，不能只给 `cover`（合成后的结果）——
+    //   「清除自定义」按钮要知道当前是不是自定义封面，就得有原字段可判。
+    customCoverUrl: c.customCoverUrl,
+    persistedCoverUrl: c.persistedCoverUrl,
     kind: bookTypeToKind(c.type),
     lastChapter: c.durChapterTitle ? { title: c.durChapterTitle, payload: {} } : undefined,
     lastIdx: c.durChapterIndex,
