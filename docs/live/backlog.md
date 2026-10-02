@@ -79,6 +79,7 @@
 | **`#201`** | ✅ **已交付 2026-10-02**：**用户数据导出/导入**（导出端点本就有，本轮补**导入端点** + 前端入口）。见 §9 与 `docs/archive/backlog-archive.md` | ✅ 已交付 | Phase 6 残项 |
 | **`#202`** | ✅ **已交付 2026-10-02**（`dedbbb6`）：**本地书导入 txt/epub**（编码探测 · 26 条 TXT 目录规则整表照搬 · 自研 zip/OPF/nav 解析 · 服务端端点 + 书架入口 + 阅读通道）。见 §9 与 `docs/archive/backlog-archive.md` | ✅ 已交付 | Phase 4 残项 |
 | **`#212`** | **本地书增强（`#202` 的已知边界）**：epub 内嵌图片/封面展示 · umd/pdf/mobi/azw3/azw · 压缩包（zip/rar）批量导入 · epub 每章字数 · 超长章节自动拆分 · txt 目录规则的 `tocUrl` JS 净化（上游有，本仓**刻意不执行外来文件里的脚本**） | ⬜ 待办 | Phase 4 残项 |
+| **`#213`** | **`docs/live/agent-notes.md` 超 live 阈值需拆分**（自查发现）：`docs/README.md` 规定 live 单文件 3000~4500 字、容忍 5000，而它实测约 **1.77 万非空白**（上一轮 MEMORY.md 瘦身时把详细版整体搬进来造成）⇒ 按主题拆成 `live/notes-*.md`（协作约定 / 排查纪律 / 环境硬约束 / 项目约定 / 本地书 等），本文只留索引；拆分时**只搬家不删信息** | ⬜ 待办 | docs |
 | **`#203`** | **TTS 朗读**（`speechSynthesis` 全仓 **0 处**；建议 Web Speech API 起步，对齐上游 `ReadAloudService` 语义） | ⬜ 待办 | Phase 4 残项 |
 | **`#204`** | **封面自定义 UI**（契约 `customCoverUrl` 已有、`CoverConfig` 已实现默认封面规则；缺用户上传/换图入口） | ⬜ 待办 | Phase 4 残项 |
 | **`#205`** | **阅读样式全字段补齐**（对齐上游 `ReadBookConfig.kt` 的 **80 字段**；`#145` 只交付「主题模式 + 9 项」） | ⬜ 待办 | Phase 3 |
