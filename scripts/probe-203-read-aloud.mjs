@@ -501,13 +501,22 @@ async function main() {
   check(s.total === 0, `停止后句子表清空（total=${s.total}）`);
   check(s.chaptersDone === 0, `停止后章节计数归零（${s.chaptersDone}）`);
   check(spStop.length === 0, '停止后不再提交任何句');
-  // ★ 停止**不该**收起浮条：已核对上游 `ReadAloud.stop()` 只发 Intent，浮条由 `bottomDialog`
-  //   独立管理（`ReadAloudDialog.onFragmentCreated` 才 dismiss）⇒ 本仓刻意保持一致，
-  //   否则用户「停止后想换个音色接着念」会先被收起一次。**这条曾经被我写反过。**
-  check(await evaluate(`!!document.querySelector('[data-al-bar]')`),
-    '停止后浮条**仍在**（对齐上游：停止 ≠ 收起，用户可换音色接着念）');
-  const stillPlayBtn = await evaluate(`!!document.querySelector('[data-al-toggle]')`);
-  check(stillPlayBtn, '停止后「▶ 朗读」按钮仍在（能直接重新开始）');
+  // ★ 2026-10-02 **这条断言被用户的新要求推翻**（原文保留在下面，别再照着它改回去）：
+  //   「停止**不该**收起浮条：已核对上游 `ReadAloud.stop()` 只发 Intent，浮条由 `bottomDialog`
+  //     独立管理 ⇒ 本仓刻意保持一致，否则用户「停止后想换个音色接着念」会先被收起一次。」
+  //
+  //   用户 2026-10-02 原话：「若关闭阅读界面，朗读组件应自动停止，收起」。
+  //   ⇒ 本轮把「■ 停止」也定为「停止并收起」（`ReadAloudBar.stopAndCollapse`）：
+  //     停止是「不听了」的明确表态，留一条空控制条在界面上只是占版面。
+  //   ★ 两种「收起」语义不同，探针分别验（见下一条）：
+  //     · 「■ 停止」/ 离开正文 ⇒ 组件卸载（连圆钮都不留）
+  //     · 「⌄ 收起条」      ⇒ 组件保留，只切圆钮态（等下还要接着听）
+  check(!(await evaluate(`!!document.querySelector('[data-al-bar]')`)),
+    '★ 停止后整条控制条已收起（用户 2026-10-02 新要求：停止即收起）');
+  check(!(await evaluate(`!!document.querySelector('[data-al-toggle]')`)),
+    '停止后「▶ 朗读」按钮不在（整条已收起）');
+  check(!(await evaluate(`!!document.querySelector('[data-al-fab]')`)),
+    '★ 停止后连折叠圆钮也不留（停止 = 不听了；圆钮只在「折叠」语义下存在）');
 
   /* ---------------- K. 章节停真的会停（计数已归零后的实证） ---------------- */
   console.log('===== K. 章节停 =====');

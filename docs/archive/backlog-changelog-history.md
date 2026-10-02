@@ -1,4 +1,9 @@
 ## 附：本文件的变更记录
+- 2026-10-02（第十一轮）：**`#218`**（用户 Add 2：朗读浮条/设置面板挤占阅读界面 + 关闭阅读界面自动停止收起 + 换封面入口挪到封面左上角）⇒ 登记于 §5、已交付。
+  ★ 三个坑写进纪律：① `defineModel` 拿到的是**解包后的 boolean**，父侧改值时子组件内部 ref 不会同步 ⇒ watch 永不 fire（本场景必须用显式 prop + emit）；
+  ② **「折叠」≠「卸载」** —— 折叠态的圆钮在组件内，emit false 会把它一起带走（两种收起语义必须分开）；
+  ③ 自动停止的判据**不能只看 `r.open`**（正文里按 Esc 走 `reset()`，open 仍 true）⇒ 取 `r.chapter` 有→无。
+  探针 `scripts/probe-ui-aloud-cover.mjs` **50/50**（连续 5 次稳定）；`#203` 探针 J 段按新需求更新后 **61/61**。
 - 2026-10-02（第十轮）：**`#204` 封面自定义 UI ＋ 用户 Add 1「点书架封面无响应」** ⇒ 登记于 §2、归档于 §9。
   Add 1 根因：`.poster` 有 `cursor:pointer` 却**没挂 handler**，卡片根节点 `manageMode && toggleSelect`
   在非管理模式恒 false。`#204` 真堵点：`contractToShelfBook` 没走 `displayCover()` ⇒ 封面**存了永不显示**。
