@@ -18,6 +18,19 @@ const reader = useReaderStore(pinia);
 const sync = useSyncStore(pinia);
 
 /**
+ * 把 pinia 实例挂到 `window.__pinia` —— **只给端到端探针用**（`scripts/probe-*.mjs`）。
+ *
+ * 为什么需要：`#203` 朗读要验状态机（暂停位置、逐句推进、语速换算），而**无头 Chromium
+ * 没有任何 TTS 音色**（`getVoices()` 空）、真的发声在页面上也**没有任何可观察痕迹**。
+ * 探针因此要注入一个替身引擎（`readAloud.__setEngine`），而 store 实例只有从这里才拿得到。
+ *
+ * ⚠️ 这是**调试口**，不是业务 API：它只暴露 store 容器，不新增任何能力，
+ * 且生产构建里同样存在（要判断构建类型再剔除反而更绕）。若将来要移除，
+ * 需同步改 `scripts/probe-203-read-aloud.mjs`。
+ */
+(window as unknown as { __pinia?: typeof pinia }).__pinia = pinia;
+
+/**
  * Phase 1.4（`#66`）：启动时与**服务端**对齐用户数据（书架分组 / 书架 / 书签）。
  *
  * ⚠️ **必须在 `mount` 之前完成**（所以下面用 async IIFE 而不是「挂载后再后台对齐」）：

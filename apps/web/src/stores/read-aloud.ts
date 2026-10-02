@@ -237,6 +237,15 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     innerPos.value = 0;
     sentences.value = [];
     timerRemainMs.value = 0;
+    /**
+     * ★ 本次播放已读完的章数必须归零。
+     *   上游在 `BaseReadAloudService.onCreate()`（服务启动）与 `onDestroy()` 里都写
+     *   `chapterToStopTimer.clear(); chapterToStop = 0` ⇒ **每次重新开始朗读都从零数**。
+     *   漏了这一步的后果很隐蔽：用户设「读 2 章停」，读了 1 章手动停止，再开始时
+     *   计数是 1 ⇒ **读完第 1 章就停**（用户以为设的是 2 章）。
+     *   由 `scripts/probe-203-read-aloud.mjs` J 段抓到。
+     */
+    chaptersDone.value = 0;
     if (reason) error.value = reason;
   }
 
@@ -275,7 +284,7 @@ export const useReadAloudStore = defineStore('readAloud', () => {
       voiceId: prefs.value.voiceId,
       onStart: () => { error.value = ''; },
       onBoundary: (charIndex) => { innerPos.value = Math.max(0, innerPos.value + charIndex); },
-      onEnd: () => { innerPos.value = 0; advance(1); },
+      onEnd: () => { innerPos.value = 0; advance(); },
       onError: (msg) => {
         // 不静默：「念不出来」必须让用户看见（铁律 3）
         error.value = `朗读出错：${msg}`;
@@ -290,10 +299,18 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     return s.text.slice(from);
   }
 
-  /** 推进到下一个可朗读的句子；越过章尾 ⇒ 自动续章 */
-  function advance(from: number): void {
+  /**
+   * 推进到**当前句之后**第一个可朗读的句子；越过章尾 ⇒ 自动续章。
+   *
+   * ⚠️ `from` 是「**从哪一句开始找（含）**」，调用方必须传 `index + 1` 之类的相对位置。
+   * ★ 第一版这里写的是 `advance(1)`（把「1」当成「往后一步」）⇒ 每次句末都从**第 1 句**重新找，
+   *   于是永远返回同一下标、`index` 卡在 1 不动 —— 表现是「一直重复念同一句」，
+   *   而且**不报任何错**（探针 `probe-203-read-aloud.mjs` C/E 段抓到）。故这里改成**无参**，
+   *   由本函数自己算 `index + 1`，从根上不给「传错成绝对下标」的机会。
+   */
+  function advance(): void {
     if (state.value !== 'playing') return;
-    const next = nextSpeakableIndex(sentences.value, from);
+    const next = nextSpeakableIndex(sentences.value, index.value + 1);
     if (next < 0) {
       void nextChapter(true);
       return;
