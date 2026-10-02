@@ -7,6 +7,9 @@
  *   · 「＋ 新建分组」→ 就地展开：分组名称输入框 + 排序下拉框 + 「新建」按钮，
  *     **新建成功后下拉自动选中它**（用户明确要求）
  *   · 底部：取消 / 确认加入；右上角：关闭
+ *   · `#extra` 具名插槽：调用方在「分组选择」**之上**插入自己的内容（`#214` 用它放
+ *     「选择本地书籍」的文件选择器）—— 组件本身**仍然只管选一个 groupId**，
+ *     不 import 任何本地书相关的类型/函数。
  *
  * 分组数据与语义见 `shelf-groups.ts`；这里只负责「选一个 groupId」，
  * 真正把书放进分组由调用方在 `confirm` 里做（阅读浮层走 `addToShelf`，
@@ -92,6 +95,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       </div>
 
       <div class="ats-body">
+        <!-- 调用方自定义内容（`#214`：导入本地书时放「选择本地书籍」）——放在分组选择之上，
+             因为「先挑文件、再决定归到哪个组」才是自然顺序 -->
+        <slot name="extra" />
+
         <label class="ats-row">
           <span class="ats-label">选择分组</span>
           <select v-model.number="selected" class="ats-input">

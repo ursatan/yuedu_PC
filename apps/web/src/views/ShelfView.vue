@@ -34,10 +34,19 @@ import { imgSrc } from '../utils/img';
 const router = useRouter();
 const reader = useReaderStore();
 
-/* ---- `#202` 导入本地书（txt / epub） ---- */
+/* ---- `#202` / `#214` 导入本地书（txt / epub） ---- */
 
+/** 隐藏的多选文件框（在「导入本地书」对话框里，由「📄 选择本地书籍」触发） */
 const localFileInput = ref<HTMLInputElement | null>(null);
+/** 逐条上传中（对话框此时已关，进度走侧栏 tip 与 toast） */
 const importingLocal = ref(false);
+/**
+ * 导入对话框开关。**复用「加入书架」对话框**（选分组下拉 + 就地新建分组）——
+ * 用户 2026-10-02 要求：导入本地书时也走这个对话框，并在其中挑文件（可多选）。
+ */
+const importOpen = ref(false);
+/** 对话框里已挑好、**尚未导入**的文件（点「导入」才落库） */
+const pendingLocalFiles = ref<File[]>([]);
 /** 逐条结果（成功几条 / 失败几条 + 失败原因）—— 失败**必须说清楚原因**，不吞 */
 const localImportResult = ref<{ ok: string[]; bad: string[] } | null>(null);
 
@@ -49,17 +58,76 @@ function localBookUrlOf(fileName: string): string {
   return encodeItemKey(itemKey(LOCAL_TAG, localBookPayload(fileName)));
 }
 
-async function onLocalBookFiles(e: Event) {
+/** 文件去重键：同名 + 同大小 + 同修改时间视为同一个文件（两次挑到同一文件不该导入两遍） */
+function fileSig(f: File): string {
+  return `${f.name}|${f.size}|${f.lastModified}`;
+}
+
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** 打开导入对话框（**每次从干净状态开始**：上一轮的文件与结果不该混进来） */
+function openLocalImport(): void {
+  pendingLocalFiles.value = [];
+  localImportResult.value = null;
+  importOpen.value = true;
+}
+
+/** 对话框里的「选择本地书籍」→ 系统文件框（可多选） */
+function pickLocalBooks(): void {
+  localFileInput.value?.click();
+}
+
+function onLocalBookPicked(e: Event): void {
   const el = e.target as HTMLInputElement;
   const files = Array.from(el.files ?? []);
   el.value = ''; // 允许重复选同一批文件
   if (!files.length) return;
+  // 追加而不覆盖：分几次挑也能累积（按 fileSig 去重）
+  const seen = new Set(pendingLocalFiles.value.map(fileSig));
+  for (const f of files) {
+    const sig = fileSig(f);
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    pendingLocalFiles.value.push(f);
+  }
+}
+
+function removePendingFile(i: number): void {
+  pendingLocalFiles.value.splice(i, 1);
+}
+
+function clearPendingFiles(): void {
+  pendingLocalFiles.value = [];
+}
+
+/**
+ * 对话框确认：逐个导入 → 对齐服务端书架 → 把这一批**归入所选分组**。
+ *
+ * 归组用的主键与导入时传给服务端的 `bookUrl` 是**同一个式子**（`encodeItemKey(b.key)`），
+ * 所以匹配不会错位；`groupId <= 0`（未分组）时跳过归组。
+ */
+async function onImportConfirm(groupId: number): Promise<void> {
+  const files = pendingLocalFiles.value.slice();
+  if (!files.length) {
+    // 还没挑文件 ⇒ **不关对话框**（关了反而要重开一次）
+    toast('请先点「选择本地书籍」挑要导入的文件', 'warn');
+    return;
+  }
+  importOpen.value = false;
+  pendingLocalFiles.value = [];
   importingLocal.value = true;
   const ok: string[] = [];
   const bad: string[] = [];
+  const urls = new Set<string>();
   for (const f of files) {
     try {
-      const r = await importLocalBookFile(f, localBookUrlOf(f.name));
+      const url = localBookUrlOf(f.name);
+      const r = await importLocalBookFile(f, url);
+      urls.add(url);
       ok.push(`${r.book.name || f.name} · ${r.chapterCount} 章${r.summary?.tocRuleName ? `（${r.summary.tocRuleName}）` : ''}`);
     } catch (err) {
       bad.push(`${f.name}：${err instanceof Error ? err.message : String(err)}`);
@@ -71,10 +139,16 @@ async function onLocalBookFiles(e: Event) {
   } catch (err) {
     console.warn('[shelf] 导入后对齐书架失败：', err);
   }
+  // 归组：上面已经对齐过书架，这里按主键把这一批书找出来移入分组
+  if (urls.size) {
+    const targets = reader.bookShelf.filter((b) => b.key && urls.has(encodeItemKey(b.key)));
+    if (targets.length) reader.moveBooksToGroup(targets, groupId);
+  }
   importingLocal.value = false;
   localImportResult.value = { ok, bad };
-  if (ok.length) toast(`已导入 ${ok.length} 本本地书`);
-  if (bad.length) window.alert(`有 ${bad.length} 个文件没能导入：\n\n${bad.join('\n')}`);
+  if (ok.length) toast(`已导入 ${ok.length} 本本地书${groupId > 0 ? '，并归入所选分组' : ''}`);
+  // 失败**逐条说明原因**；tip 里也留一份（toast 会被下一条顶掉，长原因留不住）
+  if (bad.length) toast(`有 ${bad.length} 个文件没能导入：${bad.join('；')}`, 'warn', 12000);
 }
 
 /** 分组管理浮层 / 新建分组对话框 */
@@ -330,10 +404,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
     <div v-if="!bookCount" class="empty-state card">
       <div class="empty-icon">📚</div>
       <h2>你的书架空空如也</h2>
-      <p>从 <b>书院发现</b> 或 <b>全局搜索</b> 找到书籍后，进入详情页点击「加入书架」即可开始积累你的藏书。</p>
+      <p>从 <b>书院发现</b> 或 <b>全局搜索</b> 找到书籍后，进入详情页点击「加入书架」即可开始积累你的藏书；也可以直接导入本机的 <b>txt / epub</b>。</p>
       <div class="empty-btns">
         <button class="empty-btn primary" @click="router.push('/discovery/books')">前往书院发现 →</button>
         <button class="empty-btn" @click="router.push('/search')">去搜索书籍 →</button>
+        <!-- `#214`：书架为空时也要能导入（此前入口只在「有书」时渲染 ⇒ 清空书架后就再也导不进来） -->
+        <button class="empty-btn" :disabled="importingLocal" @click="openLocalImport()">
+          {{ importingLocal ? '导入中…' : '＋ 导入本地书' }}
+        </button>
       </div>
     </div>
 
@@ -342,18 +420,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       <div class="bs-side card">
         <div class="bs-head">
           <div class="bs-title">我的书架<span>共 {{ bookCount }} 本</span></div>
-          <!-- ①-1：分组管理入口 -->
-          <button class="bs-manage" title="分组管理：新建 / 排序 / 编辑 / 删除" @click="managerOpen = true">⚙ 分组管理</button>
-          <!-- `#202` 导入本地书（txt / epub）：文件存服务端，跨设备可继续读 -->
-          <input
-            ref="localFileInput" type="file" accept=".txt,.epub,text/plain,application/epub+zip" multiple
-            style="display: none" @change="onLocalBookFiles"
-          />
-          <button
-            class="bs-manage" :disabled="importingLocal"
-            title="导入本地书（txt / epub，可多选）"
-            @click="localFileInput?.click()"
-          >{{ importingLocal ? '导入中…' : '＋ 导入本地书' }}</button>
+          <!-- `#214`：两个入口统一放在**标题下方**一行（此前挤在标题右侧 ⇒ 左栏窄时被挤成竖排换行） -->
+          <div class="bs-tools">
+            <!-- ①-1：分组管理入口 -->
+            <button class="bs-manage" title="分组管理：新建 / 排序 / 编辑 / 删除" @click="managerOpen = true">⚙ 分组管理</button>
+            <!-- `#202`/`#214` 导入本地书（txt / epub）：文件存服务端，跨设备可继续读。
+                 点它开「导入本地书」对话框（复用加入书架对话框：选分组 + 就地新建分组 + 挑文件） -->
+            <button
+              class="bs-manage" :disabled="importingLocal"
+              title="导入本地书（txt / epub，可多选）"
+              @click="openLocalImport()"
+            >{{ importingLocal ? '导入中…' : '＋ 导入本地书' }}</button>
+          </div>
         </div>
         <div v-if="localImportResult" class="bs-local-tip">
           <span v-if="localImportResult.ok.length">✅ 本次导入 {{ localImportResult.ok.length }} 本：{{ localImportResult.ok.join('；') }}</span>
@@ -535,6 +613,34 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       @confirm="onGroupPicked" @close="groupTargets = []"
     />
 
+    <!-- `#214`：导入本地书 —— **复用「加入书架」对话框**（选分组下拉 / 就地新建分组），
+         并用 extra 插槽塞进「选择本地书籍」（可多选）。确认时才真正上传，取消零副作用。 -->
+    <AddToShelfDialog
+      v-if="importOpen"
+      title="导入本地书" confirm-text="导入"
+      :book-title="pendingLocalFiles.length ? `已选 ${pendingLocalFiles.length} 个文件` : '支持 txt / epub，可多选'"
+      @confirm="onImportConfirm" @close="importOpen = false"
+    >
+      <template #extra>
+        <input
+          ref="localFileInput" type="file" accept=".txt,.epub,text/plain,application/epub+zip" multiple
+          style="display: none" @change="onLocalBookPicked"
+        />
+        <div class="imp-head">
+          <button class="imp-pick" type="button" @click="pickLocalBooks">📄 选择本地书籍</button>
+          <button v-if="pendingLocalFiles.length" class="imp-clear" type="button" @click="clearPendingFiles">清空</button>
+        </div>
+        <div v-if="pendingLocalFiles.length" class="imp-list">
+          <div v-for="(f, i) in pendingLocalFiles" :key="fileSig(f)" class="imp-item">
+            <span class="imp-name" :title="f.name">{{ f.name }}</span>
+            <span class="imp-size">{{ fmtBytes(f.size) }}</span>
+            <button class="imp-del" type="button" title="移除这个文件" @click="removePendingFile(i)">✕</button>
+          </div>
+        </div>
+        <p class="imp-hint">先挑文件，再选下面的分组；点「导入」后才会真正上传。同名文件重复导入＝更新（阅读进度保留）。</p>
+      </template>
+    </AddToShelfDialog>
+
     <ShelfGroupManager v-if="managerOpen" @close="managerOpen = false" />
     <GroupEditDialog
       v-if="newGroupOpen" title="新建分组"
@@ -558,9 +664,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
 /* 左分组 */
 .bs-side { padding: 14px 10px; }
-.bs-head { padding: 0 6px; display: flex; align-items: flex-start; gap: 8px; }
-.bs-title { font-size: 14px; font-weight: 700; flex: 1; min-width: 0; }
+.bs-head { padding: 0 6px; display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.bs-title { font-size: 14px; font-weight: 700; min-width: 0; }
 .bs-title span { display: block; font-size: 11px; color: var(--muted); font-weight: 400; margin-top: 3px; }
+/* `#214`：入口排在标题**下方**一行，两枚按钮等宽（左栏 230px 下也不再被标题挤成竖排） */
+.bs-tools { display: flex; gap: 8px; }
+.bs-tools .bs-manage { flex: 1; text-align: center; }
 .bs-manage {
   flex: none; padding: 5px 9px; border-radius: 8px; cursor: pointer;
   border: 1px solid var(--line); background: var(--bg-3); color: var(--text-1);
@@ -573,6 +682,33 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   background: var(--bg3); font-size: 12px; color: var(--muted);
 }
 .bs-local-tip .bad { color: #ff8a8a; }
+
+/* `#214`「导入本地书」对话框（AddToShelfDialog 的 extra 插槽内容）里的文件选择器。
+   插槽内容编译在**本组件**的作用域 ⇒ 这些 scoped 样式能命中。 */
+.imp-head { display: flex; align-items: center; gap: 8px; }
+.imp-pick {
+  flex: 1; padding: 8px 12px; border-radius: 8px; cursor: pointer;
+  border: 1px dashed var(--border-strong); background: transparent;
+  color: var(--text-1); font-size: 12.5px; font-family: var(--font);
+}
+.imp-pick:hover { border-color: var(--acc-dim); color: var(--text-0); }
+.imp-clear {
+  flex: none; padding: 6px 10px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--bg-3); color: var(--text-1);
+  font-size: 11.5px; font-family: var(--font);
+}
+.imp-clear:hover { border-color: var(--acc-dim); color: var(--text-0); }
+.imp-list { max-height: 168px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); }
+.imp-item { display: flex; align-items: center; gap: 8px; padding: 5px 8px; font-size: 12px; color: var(--text-1); }
+.imp-item + .imp-item { border-top: 1px solid var(--border); }
+.imp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imp-size { flex: none; font-size: 10.5px; color: var(--faint); }
+.imp-del {
+  flex: none; width: 20px; height: 20px; border-radius: 6px; cursor: pointer; line-height: 1;
+  border: 1px solid var(--line); background: transparent; color: var(--muted); font-size: 11px;
+}
+.imp-del:hover { color: var(--red); border-color: var(--red); }
+.imp-hint { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.6; }
 .bs-sep { height: 1px; background: var(--border); margin: 10px 4px; }
 .bs-body { display: flex; flex-direction: column; gap: 2px; }
 .bs-row {

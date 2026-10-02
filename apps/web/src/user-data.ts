@@ -47,6 +47,31 @@ export class UserDataError extends Error {
   }
 }
 
+/**
+ * 这个 404 是不是「**整条路由不存在**」（`#215` 用户实测踩到）。
+ *
+ * 场景：服务端 bundle 比前端旧（用户只刷新了页面、没重启服务端 ⇒ 新加的端点在旧进程里不存在），
+ * Fastify 的默认 notFound 会回
+ * `{"error":"Not Found","message":"Route POST:/api/local-books/import not found","statusCode":404}`。
+ * 若照常把 `error` 透出去，界面只会显示 **「Not Found」**——用户会以为自己**导入的文件有问题**
+ * （这正是 `#215` 的误判来源：真正没做的是「重启服务端」）。
+ *
+ * 判据为什么安全：本仓自己的业务 404 一律带**自己的错误码**（如 `BOOK_NOT_FOUND` / `CHAPTER_NOT_FOUND`），
+ * 不会恰好是 Fastify 的 `Not Found`。
+ */
+function isMissingRoute(j: unknown, status: number): boolean {
+  if (status !== 404) return false;
+  if (typeof j === 'string') return /^\s*not\s*found\s*$/i.test(j);
+  if (!j || typeof j !== 'object') return false;
+  const o = j as { error?: unknown; message?: unknown; statusCode?: unknown };
+  if (o.error === 'Not Found' && o.statusCode === 404) return true;
+  return typeof o.message === 'string' && /^Route .+ not found$/i.test(o.message);
+}
+
+/** 路由不存在时给用户的提示（可执行：重启服务端）—— 见 `isMissingRoute` */
+const ROUTE_MISSING_HINT =
+  '服务端没有这个接口（HTTP 404）—— 多半是服务端还是旧版本：请关闭并重新运行 start-server.bat，再刷新页面重试';
+
 async function req<T>(method: 'GET' | 'PUT' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
   let r: Response;
   try {
@@ -68,6 +93,7 @@ async function req<T>(method: 'GET' | 'PUT' | 'POST' | 'PATCH' | 'DELETE', path:
     }
   }
   if (!r.ok) {
+    if (isMissingRoute(j, r.status)) throw new UserDataError(ROUTE_MISSING_HINT, r.status);
     const msg = (j as { error?: string } | null)?.error ?? `HTTP ${r.status}`;
     throw new UserDataError(String(msg), r.status);
   }
@@ -251,6 +277,9 @@ export async function importLocalBookFile(
     j = text;
   }
   if (!r.ok) {
+    // ★ `#215`：先判「整条路由不存在」——它**不是**「文件有问题」，必须给出可执行提示，
+    //   否则界面只剩 Fastify 的 `Not Found` 四个字，用户会一直去改自己的 txt（实测即如此）。
+    if (isMissingRoute(j, r.status)) throw new Error(ROUTE_MISSING_HINT);
     const o = j as { error?: string; detail?: string } | null;
     // 把服务端的中文 detail 直接透出来（解析失败的原因对用户有意义，别吞成「HTTP 400」）
     throw new Error(o?.detail || o?.error || `导入失败（HTTP ${r.status}）`);
