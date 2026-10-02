@@ -489,3 +489,37 @@ bundle 已重打 ⇒ **需重启 3000**。
   ⚠️ **一条既有 flake（与本轮无关）**：`apps/server` 的 `login-window` 测试在**全仓并行跑**时偶发失败
   （Chromium 多出一个 `?` 空标签页 ⇒ 「标签应只有 1 个」断言挂），**单跑必过**。本轮已复验两次。
 - ⚠️ bundle 与 dist 均已重打 ⇒ **需重启 3000**。
+
+---
+
+## 2026-11-02（下午）· `#202` 本地书导入（txt / epub）（`dedbbb6`）
+
+- **上游对照**：`model/localBook/`（`LocalBook` / `TextFile.kt` 623 行 / `EpubFile.kt` 481 行）。
+  移植的是**判据**不是逐行照抄（上游为 Android 字节流缓存写得很绕，我们整篇解码后按字符偏移切）。
+- **`core/local-book`（新包，可单测不碰网络）**
+  · `encoding.ts`：BOM（事实）→ **严格 UTF-8**（`fatal:true`；宽松模式会把 GBK 解成乱码还「成功」）
+    → UTF-16 零字节规律 → `gb18030` 兜底。零依赖（Node 自带 full-icu 的 `TextDecoder` 支持 gbk/big5/utf-16）。
+  · `toc-rules.ts`：**26 条规则整表照搬**上游 `defaultData/txtTocRule.json`。唯一改动 = 把 3 条的
+    Java 内联标志 `(?m)`/`(?im)` 剥到 `flags` 字段。生成脚本在 `tmp/gen-toc-rules.py`（避免手抄出错）。
+  · `txt.ts`：取规则口径照抄（`csNum >= numE*3`；须比当前最优**多 2 条**才换；`csNum > 70` 直接采用）。
+    ★ **偏移是字符不是字节**（上游按字节流读才需要字节）；★ **标题之间无内容 ⇒ 卷名**（`isVolume`，
+    阅读器要跳过它取正文）；首标题前内容 ⇒ 前言章 + `intro`（>600 字截断）。
+  · `epub.ts`：**自研 zip**（读**中央目录**而非 local header —— 流式写入的 zip 会把 `compressedSize`
+    写成 0；解压用 `zlib.inflateRawSync`）+ container.xml → OPF → **EPUB3 nav 优先，退回 EPUB2 ncx
+    并递归展开嵌套** → spine；首个目录目标之前的 spine 文件也补成章；正文按 fragment 用 **DOM 遍历**
+    截取（上游对序列化 HTML 做字符串切，会把「同样的标签文本出现两次」切错），沿 spine 拼接跨文件章。
+    ⚠️ DRM（`META-INF/encryption.xml`）**明确报错**，不静默给空正文（铁律 3）。
+- **服务端**：`POST /api/local-books/import?bookUrl=`（新增 `application/octet-stream` 解析器；
+  文件名只取 basename + 滤 Windows 非法字符 + 拼完再校验没跳出目录；写盘 → upsert 书 → 全量替换目录；
+  **重新导入同一本保留阅读进度与排序**）+ `GET /api/local-books/content`（文件缺失 ⇒ 410 报文件名）。
+- **前端**：书架「＋ 导入本地书」（多选，逐条报成功/失败原因）；阅读器新增 `fetchDetail`/`fetchContent`
+  两个**统一取数口** —— 本地书没有 `sourceId`，硬走引擎只会得到「源不存在」；批量更新目录显式跳过本地书。
+- ★★ **两条容易踩的约定**
+  ① `bookUrl`（服务端主键）**由前端算**：`encodeItemKey(itemKey(LOCAL_TAG, {fileName}))`，
+     与 `contractToShelfBook()` 读回时的算法**必须对称** —— 否则「打开本地书认成不在书架、进度不记」。
+  ② **正文不落库**：章表只存定位（txt 的字符偏移 / epub 的 href+fragment），正文每次从原文件现取。
+- **踩坑**：`pickTocRule` 的「距上次标题 <1000 字不计有效章节」会让**小样本**被判成误识别
+  （上游同款行为）⇒ 测试样本必须按真实小说规模造（每章 >1000 字），否则测的是兜底分支而不是分章规则。
+- **验收**：core 13 条（自造最小 zip）· 全仓 typecheck 0 错误 · 测试 **928 绿** ·
+  冒烟（临时实例 3585）7 组 30 项断言全过。⚠️ bundle 与 dist 已重打 ⇒ **需重启 3000**。
+- 挂账 **`#212`**：epub 图片/封面 · umd/pdf/mobi/azw · 压缩包批量导入 · epub 每章字数 · 超长章节拆分。
