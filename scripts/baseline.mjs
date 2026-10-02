@@ -10,6 +10,8 @@
  *   node scripts/baseline.mjs --limit 30          只跑前 30 个（冒烟）
  *   node scripts/baseline.mjs --offset 210 --limit 210   只跑第 211~420 个（分段跑全量用）
  *   node scripts/baseline.mjs --only 腾讯漫画      只跑名称匹配的源
+ *   node scripts/baseline.mjs --only-file ids.txt  只跑 ids.txt 里列的源 id（每行一个；复跑故障清单用）
+ *   node scripts/baseline.mjs --tag mytag          给输出文件加标签（data/baseline/<tag>.json）
  *   node scripts/baseline.mjs --concurrency 3     并发（默认 3；站点抖动大时降到 2）
  *   node scripts/baseline.mjs --diff <旧.json> [新.json]   只列「由通过变失败」的源
  *   node scripts/baseline.mjs --quiet              静默模式：每 25 个源才打一行（后台跑用）
@@ -77,6 +79,35 @@ function newestBaseline() {
 /* ── 取源清单 + 关键词 ─────────────────────────────────────────────── */
 const all = (await (await fetch(`${BASE}/api/sources`)).json()).sources;
 
+/**
+ * ★ 判定「checkKeyWord 能不能当搜索词用」——**逐字对齐上游**
+ * `BookSource.getCheckKeyword(default)`（`BookSource.kt:216-224`）：
+ *
+ * ```kotlin
+ * if (it.isNotBlank() && !it.contains("http") && !it.contains("::")
+ *     && !it.contains("++") && !it.contains("--")) return it
+ * return default
+ * ```
+ *
+ * 为什么必须过滤：`++` / `--` / `::` / `http` 开头的 checkKeyWord 是**源作者给「校验」
+ * 用的特殊写法**（比如 `++https://51acgs.com/comic/11778` = 校验时直接访问该 URL），
+ * **不是搜索词**。旧版基线直接拿它去搜 ⇒ 必然 0 条 ⇒ 把好源判成故障源
+ * （2026-10-02 用户点名「51漫画/飞卢/禁漫天堂都能访问却是故障」的根因之一）。
+ */
+function checkKeyWordUsable(kw) {
+  return (
+    typeof kw === 'string' &&
+    kw.trim() !== '' &&
+    !kw.includes('http') &&
+    !kw.includes('::') &&
+    !kw.includes('++') &&
+    !kw.includes('--')
+  );
+}
+
+/** 搜索回退词表（第一个是源自带的有效 checkKeyWord；其余是默认词） */
+const DEFAULT_KEYWORDS = ['我的', '剑']; // 上游 CheckSource.keyword = "我的"（CheckSource.kt:17）
+
 /** 源 id → checkKeyWord（文件源从语料读；导入源从 overlay 读） */
 function keywordMap() {
   const m = new Map();
@@ -87,7 +118,7 @@ function keywordMap() {
       try {
         const j = JSON.parse(readFileSync(join(dir, f), 'utf8'));
         const kw = j?.ruleSearch?.checkKeyWord;
-        if (typeof kw === 'string' && kw) m.set(f.replace(/\.json$/, ''), kw);
+        if (checkKeyWordUsable(kw)) m.set(f.replace(/\.json$/, ''), kw);
       } catch {
         /* 跳过坏文件 */
       }
@@ -97,7 +128,7 @@ function keywordMap() {
     const ov = JSON.parse(readFileSync('data/imported-sources.json', 'utf8'));
     for (const s of ov.sources ?? []) {
       const kw = s?.raw?.ruleSearch?.checkKeyWord;
-      if (s?.id && typeof kw === 'string' && kw) m.set(s.id, kw);
+      if (s?.id && checkKeyWordUsable(kw)) m.set(s.id, kw);
     }
   } catch {
     /* 无 overlay */
@@ -112,6 +143,20 @@ if (only) {
   // 支持逗号分隔的多片段（复跑一组回归候选时用；单个片段行为不变）
   const frags = only.split(',').map((x) => x.trim()).filter(Boolean);
   targets = targets.filter((s) => frags.some((f) => s.id === f || (s.name ?? '').includes(f)));
+}
+/**
+ * `--only-file <路径>`：只跑文件里列出的源 **id**（每行一个，`#` 开头为注释）。
+ * 为什么需要：复跑「故障源清单」时 id 有 200+ 个，塞进命令行太长且容易被 shell 截断。
+ */
+const onlyFile = flag('only-file');
+if (onlyFile) {
+  const ids = new Set(
+    readFileSync(onlyFile, 'utf8')
+      .split('\n')
+      .map((x) => x.trim())
+      .filter((x) => x && !x.startsWith('#')),
+  );
+  targets = targets.filter((s) => ids.has(s.id));
 }
 const limit = Number(flag('limit', 0));
 /**
@@ -171,10 +216,28 @@ async function api(body, ms = 70_000) {
 async function probe(src) {
   const rec = { id: src.id, name: src.name, search: null, detail: null, toc: null, content: null };
   const t0 = Date.now();
-  const kw = KW.get(src.id) ?? '剑';
-  const s = await api({ sourceId: src.id, action: 'search', keyword: kw }, 75_000);
+  /**
+   * ★ 关键词：**逐个回退**，任一命中即算通过。
+   *
+   * 为什么不是「一个词定生死」：搜索 0 条**不等于源坏了** —— 常见是「该站确实没有这本书」。
+   * 旧版只用一个词，把这类全部记成故障（用户 2026-10-02 质疑「故障率怎么这么高」）。
+   * 现在按顺序试：① 源自带的 checkKeyWord（已按上游语义过滤）② `我的` ③ `剑`。
+   * 遇到**真错误**（网络/规则类）就不再换词（换词也救不回来，白打请求）。
+   */
+  const kws = [];
+  const own = KW.get(src.id);
+  if (own) kws.push(own);
+  for (const dk of DEFAULT_KEYWORDS) if (!kws.includes(dk)) kws.push(dk);
+  let s = null;
+  let usedKw = kws[0];
+  for (const kw of kws) {
+    s = await api({ sourceId: src.id, action: 'search', keyword: kw }, 75_000);
+    usedKw = kw;
+    if ((s?.items ?? []).length) break;
+    if (errClass(s)) break; // 真错误 ⇒ 不换词重试
+  }
   const items = s?.items ?? [];
-  rec.search = { ok: items.length > 0, n: items.length, ms: Date.now() - t0 };
+  rec.search = { ok: items.length > 0, n: items.length, ms: Date.now() - t0, kw: usedKw };
   const ec = errClass(s);
   if (ec) rec.search.err = ec;
   if (s?.hint) rec.search.hint = clip(s.hint, 80);

@@ -2385,13 +2385,28 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
      *   · 用编码名算 snk → `非法身份` ❌
      */
     const scriptUrl = url;
-    // URL 里的非 ASCII 字符自动百分号编码（已编码的 %xx 序列不受影响）
-    url = url.replace(/[^\x21-\x7E]/g, (ch) => encodeURIComponent(ch));
-
+    /**
+     * URL 里的非 ASCII 字符百分号编码。
+     *
+     * ★ `#197` 修复（2026-10-02）：**先判 charset，再决定用哪个编码器**。
+     *
+     * 旧实现是「先无条件按 UTF-8 编码一次，再按 charset 编码一次」——但第一步跑完，
+     * URL 里只剩 ASCII（`我` 已变成 `%E6%88%91`，全是 ASCII 字符）⇒ 第二步的正则
+     * `[^\x21-\x7E]` **匹配不到任何东西** ⇒ charset 分支是**死代码**。
+     *
+     * 后果（本机实测）：GBK 站的关键词被按 UTF-8 发出去 ⇒ 站点解出乱码 ⇒ **搜索恒 0 条**。
+     * 飞卢小说为例（同一 URL，只改编码方式）：
+     *   · `k=%CE%D2%B5%C4`（「我的」的 GBK）  ⇒ HTTP 200，命中搜索结果 **30** 项 ✅
+     *   · `k=%E6%88%91%E7%9A%84`（UTF-8）     ⇒ HTTP 200，命中 **0** 项 ❌
+     * 语料里声明非 UTF-8 charset 的源共 **44** 个（34 gbk + 10 gb2312，其中 43 个在 `searchUrl`）。
+     *
+     * 语义对齐上游 `AnalyzeUrl.encodeParams(params, charset, isQuery = true)`（`:315-327`）：
+     * charset 为空 ⇒ UTF-8；`escape` ⇒ 不编码；其余 ⇒ 用该字符集编码。
+     * （差异如实记：上游只编码 **query 部分**、路径原样；本仓对整串非 ASCII 处理。）
+     */
     const reqCharset = typeof reqOpts?.['charset'] === 'string' ? (reqOpts['charset'] as string).toLowerCase() : '';
-    if (reqCharset && reqCharset !== 'escape' && !/^(utf-?8|ascii)$/i.test(reqCharset)) {
-      url = url.replace(/[^\x21-\x7E]/g, (ch) => percentEncode(ch, reqCharset));
-    }
+    const useCharset = !!reqCharset && reqCharset !== 'escape' && !/^(utf-?8|ascii)$/i.test(reqCharset);
+    url = url.replace(/[^\x21-\x7E]/g, (ch) => (useCharset ? percentEncode(ch, reqCharset) : encodeURIComponent(ch)));
 
     const optMethod = typeof reqOpts?.['method'] === 'string' ? (reqOpts['method'] as string).toUpperCase() : 'GET';
     /**

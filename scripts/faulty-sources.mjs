@@ -1,24 +1,32 @@
 /**
- * **网站故障源统计**（`#193`）—— 给用户「清理无效源」用的清单。
+ * **网站故障源统计**（`#193` / `#193-2`）—— 给用户「清理无效源」用的清单。
  *
  * 用法：
- *   node scripts/faulty-sources.mjs                      读最新基线（data/baseline/*.json 按修改时间）
- *   node scripts/faulty-sources.mjs --file <基线.json>     指定基线
- *   node scripts/faulty-sources.mjs --only-net            只列「网络/站点失效」类（排除规则解析类）
- *   node scripts/faulty-sources.mjs --format md            输出 Markdown（默认同时写 csv + md）
+ *   node scripts/faulty-sources.mjs                              读最新基线（data/baseline/*.json 按修改时间）
+ *   node scripts/faulty-sources.mjs --file <a.json> --file <b.json>  合并多份基线（分段跑的结果）
+ *   node scripts/faulty-sources.mjs --out tmp/faulty-sources-2   指定输出前缀（默认 tmp/faulty-sources）
+ *   node scripts/faulty-sources.mjs --only-net                   只列「网络/站点失效」类（可安全清理的）
  *
- * 输出（写到 `tmp/`）：
- *   tmp/faulty-sources.csv  —— 源名称, sourceUrl, 故障类别, 故障摘要, 失败段
- *   tmp/faulty-sources.md   —— 按类别分组的 Markdown 表（便于贴到群里/看）
+ * 输出：`<out>.csv`（源名称, sourceUrl, 故障类别, 故障摘要, 失败段, 建议）
+ *      `<out>.md` （按类别分组的 Markdown 表 + 分类统计）
  *
- * ## 口径（重要）
- * ① **只看最早失败的那一段**：后续段（`detail`/`toc`/`content`）在搜索失败时是 `null`，
- *    直接按「任意段失败」统计会把一次 DNS 失败记成 4 段失败（虚高）。
- * ② **分类按错误原文**，不猜：`ENOTFOUND/EAI_AGAIN` = DNS，`ECONNREFUSED/RESET` = 连接，
- *    `CERT_*` = 证书，`TIMEOUT` = 超时，`HTTP 4xx/5xx` = 站点响应，`RULE_PARSE` = 规则/引擎，
- *    没有错误原文但结果为 0 = **站点失效或源过期**（拿到页面却取不到内容）。
- * ③ **只列「真故障」**：搜索 0 条也可能是「关键词确实没有这本书」——基线已优先用源自带的
- *    `checkKeyWord`，所以这里按基线判定为准（与护栏同一口径，避免两套标准）。
+ * ## 口径（重要，2026-10-02 修正）
+ *
+ * ① **只看最早失败的那一段**：搜索挂了之后 detail/toc/content 都是 `null`，
+ *    按「任意段失败」统计会把一次 DNS 失败记成 4 段失败（虚高）。
+ *
+ * ② ★ **「搜索 0 条」不等于「站点失效」**（旧版这里判错过，被用户当场质疑）：
+ *    0 条更常见的原因是「该站确实没有这个词」或「关键词选得不好」。基线现在会**逐个回退
+ *    关键词**（源自带 checkKeyWord → `我的` → `剑`，见 `scripts/baseline.mjs`），
+ *    所以能落到这里的 0 条才值得看；但仍然**不自动判死**，一律标「需人工确认」。
+ *
+ * ③ **「不支持搜索」是源本身的形态，不是故障**：`searchUrl` 为空的源只能走发现页
+ *    （Legado 的 `exploreUrl`）。旧版把这些也列进故障清单 —— 错的。
+ *
+ * ④ 分类**按错误原文**，不猜：`ENOTFOUND/EAI_AGAIN` = DNS 失效、`ECONNREFUSED` = 连接被拒、
+ *    `CERT_*` = 证书、`ETIMEDOUT` = 超时、`HTTP 4xx/5xx` = 站点响应、`RULE_PARSE` = 规则/引擎。
+ *
+ * ⑤ **建议列**：`✅ 可删` = 网络层硬证据（DNS/连接/证书）· `⚠️ 先别删` = 规则可修或需确认。
  */
 
 import { readFileSync, readdirSync, writeFileSync, existsSync, statSync } from 'node:fs';
@@ -30,7 +38,7 @@ const arg = (k) => {
   return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
 };
 const has = (k) => args.includes(k);
-/** ★ 支持**多个 `--file`**（分段基线：`#150` 按 150 源分段跑，结果分散在多个 JSON 里 ⇒ 合并统计） */
+/** ★ 支持**多个 `--file`**（分段基线：结果分散在多个 JSON 里 ⇒ 合并统计） */
 const allFiles = () => {
   const out = [];
   for (let i = 0; i < args.length; i += 1) {
@@ -52,117 +60,132 @@ function latestBaseline() {
 const files = allFiles();
 const fileList = files.length ? files : [latestBaseline()];
 const onlyNet = has('--only-net');
+const outPrefix = arg('--out') ?? 'tmp/faulty-sources';
 
-/** 合并多段：同一源 id 只保留**第一条**（分段不重叠；重复时以先出现者为准并提示） */
+/** 合并多段：同一源 id 只保留**第一条**（分段不重叠） */
 const merged = new Map();
 let metaDate = '';
-let metaTotal = 0;
 for (const f of fileList) {
   const d = JSON.parse(readFileSync(f, 'utf8'));
   metaDate = metaDate || String(d.date ?? '');
-  metaTotal += Number(d.total ?? 0);
   for (const s of d.sources ?? []) {
     if (!merged.has(s.id)) merged.set(s.id, s);
   }
 }
 const sources = [...merged.values()];
-const d = { date: metaDate, total: metaTotal };
 
-/** 源目录 → id 就是文件名（去 .json），从中读 bookSourceUrl */
+/* ── 源元信息：sourceUrl / 是否有 searchUrl / 是否有 exploreUrl ─────────── */
 const SRC_DIR = 'data/sources/book-482';
-const urlCache = new Map();
-function sourceUrlOf(id) {
-  if (urlCache.has(id)) return urlCache.get(id);
-  let u = '';
+const metaCache = new Map();
+function sourceMeta(id) {
+  if (metaCache.has(id)) return metaCache.get(id);
+  let raw = null;
   try {
     const p = join(SRC_DIR, `${id}.json`);
-    if (existsSync(p)) {
-      const raw = JSON.parse(readFileSync(p, 'utf8'));
-      u = String(raw.bookSourceUrl ?? '').trim();
-    }
+    if (existsSync(p)) raw = JSON.parse(readFileSync(p, 'utf8'));
   } catch {
-    u = '';
+    raw = null;
   }
-  urlCache.set(id, u);
-  return u;
+  if (!raw) {
+    // 导入源（data/imported-sources.json 的 overlay）
+    try {
+      const ov = JSON.parse(readFileSync('data/imported-sources.json', 'utf8'));
+      raw = (ov.sources ?? []).find((s) => s.id === id)?.raw ?? null;
+    } catch {
+      raw = null;
+    }
+  }
+  const m = {
+    url: String(raw?.bookSourceUrl ?? '').trim(),
+    hasSearch: !!String(raw?.searchUrl ?? '').trim(),
+    hasExplore: !!String(raw?.exploreUrl ?? '').trim(),
+  };
+  metaCache.set(id, m);
+  return m;
 }
 
-/** 故障分类：返回 { cat, detail } */
-function classify(errRaw) {
+/** 故障分类：返回 { cat, verdict } */
+function classify(errRaw, meta) {
   const e = String(errRaw ?? '').trim();
-  if (!e) return { cat: '站点失效/源过期', detail: '拿到响应但取不到内容（0 结果）' };
+  if (!e) {
+    // 无错误原文 ⇒ 链路走通但搜索 0 条。**不是**「站点失效」。
+    if (!meta.hasSearch) return { cat: '不支持搜索（无 searchUrl）', verdict: '⛔ 不是故障' };
+    return { cat: '搜索无结果（需人工确认）', verdict: '⚠️ 先别删' };
+  }
   const s = e.toUpperCase();
-  if (/ENOTFOUND|EAI_AGAIN|GETADDRINFO|DNS/.test(s)) return { cat: 'DNS 失效', detail: e };
-  if (/CERT_|UNABLE_TO_VERIFY|SELF_SIGNED|SSL|TLS/.test(s)) return { cat: '证书/TLS 失败', detail: e };
-  if (/ECONNREFUSED/.test(s)) return { cat: '连接被拒（站点已关）', detail: e };
-  if (/ECONNRESET/.test(s)) return { cat: '连接被重置', detail: e };
-  if (/ETIMEDOUT|TIMEOUT|SOCKET HANG|UND_ERR_CONNECT_TIMEOUT/.test(s)) return { cat: '超时', detail: e };
+  if (/ENOTFOUND|EAI_AGAIN|GETADDRINFO|DNS/.test(s)) return { cat: 'DNS 失效', verdict: '✅ 可删' };
+  if (/CERT_|UNABLE_TO_VERIFY|SELF_SIGNED|SSL|TLS/.test(s)) return { cat: '证书/TLS 失败', verdict: '✅ 可删' };
+  if (/ECONNREFUSED/.test(s)) return { cat: '连接被拒（站点已关）', verdict: '✅ 可删' };
+  if (/ECONNRESET/.test(s)) return { cat: '连接被重置', verdict: '✅ 可删' };
+  if (/ETIMEDOUT|TIMEOUT|SOCKET HANG|UND_ERR_CONNECT_TIMEOUT/.test(s)) return { cat: '超时', verdict: '⚠️ 先别删' };
   if (/RULE_PARSE|NULL_DEREF|SYNTAX|UNEXPECTED TOKEN|IS NOT A FUNCTION|IS NOT DEFINED/.test(s))
-    return { cat: '规则/引擎（可修）', detail: e };
+    return { cat: '规则/引擎（可修）', verdict: '⚠️ 先别删' };
   const http = e.match(/\b([45]\d\d)\b/);
-  if (http) return { cat: `站点响应 HTTP ${http[1]}`, detail: e };
-  if (/FETCH FAILED|NETWORK/.test(s)) return { cat: '网络失败（未细分）', detail: e };
-  return { cat: '其它', detail: e };
+  if (http) {
+    const c = Number(http[1]);
+    // 404/410 = 资源真没了；403/429 = 反爬，源可能还能用
+    return { cat: `站点响应 HTTP ${c}`, verdict: c === 404 || c === 410 ? '✅ 可删' : '⚠️ 先别删' };
+  }
+  if (/FETCH FAILED|NETWORK/.test(s)) return { cat: '网络失败（未细分）', verdict: '⚠️ 先别删' };
+  return { cat: '其它', verdict: '⚠️ 先别删' };
 }
 
-const NET_CATS = new Set([
-  'DNS 失效', '连接被拒（站点已关）', '连接被重置', '证书/TLS 失败', '超时',
-  '站点响应 HTTP 404', '站点响应 HTTP 403', '站点响应 HTTP 500', '站点响应 HTTP 502',
-  '站点响应 HTTP 503', '网络失败（未细分）',
-]);
+const DELETABLE = new Set(['DNS 失效', '证书/TLS 失败', '连接被拒（站点已关）', '连接被重置', '站点响应 HTTP 404', '站点响应 HTTP 410']);
 
 const rows = [];
 for (const s of sources) {
   const segs = ['search', 'detail', 'toc', 'content'];
-  // ① 找最早失败的那一段
   let hit = null;
   for (const seg of segs) {
     const r = s[seg];
-    if (!r) continue; // 前段失败 ⇒ 后面是 null，跳过
+    if (!r) continue;
     if (r.ok) continue;
     hit = { seg, r };
     break;
   }
   if (!hit) continue;
-  const { cat, detail } = classify(hit.r.err);
-  if (onlyNet && !NET_CATS.has(cat) && !/^站点响应 HTTP/.test(cat)) continue;
+  const meta = sourceMeta(s.id);
+  const { cat, verdict } = classify(hit.r.err, meta);
+  if (onlyNet && !DELETABLE.has(cat)) continue;
   rows.push({
+    id: s.id,
     name: String(s.name ?? s.id ?? '').trim(),
-    url: sourceUrlOf(s.id),
+    url: meta.url,
     cat,
-    detail: detail.replace(/\s+/g, ' ').slice(0, 120),
+    verdict,
+    detail: String(hit.r.err ?? '').replace(/\s+/g, ' ').slice(0, 160),
     seg: hit.seg,
   });
 }
 
-const csv = ['源名称,sourceUrl,故障类别,故障摘要,失败段']
-  .concat(rows.map((r) => [r.name, r.url, r.cat, r.detail, r.seg].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')))
+const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
+const csv = ['源名称,sourceUrl,故障类别,故障摘要,失败段,建议']
+  .concat(rows.map((r) => [r.name, r.url, r.cat, r.detail, r.seg, r.verdict].map(q).join(',')))
   .join('\n');
-writeFileSync('tmp/faulty-sources.csv', csv, 'utf8');
+writeFileSync(`${outPrefix}.csv`, csv, 'utf8');
 
 const byCat = new Map();
 for (const r of rows) {
   if (!byCat.has(r.cat)) byCat.set(r.cat, []);
   byCat.get(r.cat).push(r);
 }
-const total = d.total ?? sources.length;
-let md = `# 网站故障源统计（${d.date ?? ''}）\n\n`;
-md += `- 基线文件：${fileList.join(' 、 ')}\n- 参与源：${total} · **故障源：${rows.length}**\n\n`;
-md += `| 故障类别 | 数量 |\n|---|---|\n`;
-for (const [cat, list] of [...byCat.entries()].sort((a, b) => b[1].length - a[1].length)) {
-  md += `| ${cat} | ${list.length} |\n`;
+const sorted = [...byCat.entries()].sort((a, b) => b[1].length - a[1].length);
+const deletableN = rows.filter((r) => r.verdict === '✅ 可删').length;
+
+let md = `# 网站故障源统计${onlyNet ? '（仅网络/站点失效类）' : ''}\n\n`;
+md += `- 基线文件：${fileList.join(' 、 ')}\n`;
+md += `- 参与源：${sources.length} · **列入清单：${rows.length}**（其中 ✅ 可删 ${deletableN} · ⚠️ 先别删 ${rows.length - deletableN}）\n\n`;
+md += `| 故障类别 | 数量 | 建议 |\n|---|---|---|\n`;
+for (const [cat, list] of sorted) {
+  md += `| ${cat} | ${list.length} | ${list[0].verdict} |\n`;
 }
-for (const [cat, list] of [...byCat.entries()].sort((a, b) => b[1].length - a[1].length)) {
+for (const [cat, list] of sorted) {
   md += `\n## ${cat}（${list.length}）\n\n| 源名称 | sourceUrl | 故障摘要 |\n|---|---|---|\n`;
-  for (const r of list) {
-    md += `| ${r.name} | ${r.url || '—'} | ${r.detail} |\n`;
-  }
+  for (const r of list) md += `| ${r.name} | ${r.url || '—'} | ${r.detail || '（无错误原文）'} |\n`;
 }
-writeFileSync('tmp/faulty-sources.md', md, 'utf8');
+writeFileSync(`${outPrefix}.md`, md, 'utf8');
 
 console.log(`基线：${fileList.join(' 、 ')}`);
-console.log(`参与源 ${total} · 故障源 ${rows.length}`);
-for (const [cat, list] of [...byCat.entries()].sort((a, b) => b[1].length - a[1].length)) {
-  console.log(`  ${cat}: ${list.length}`);
-}
-console.log('→ tmp/faulty-sources.csv · tmp/faulty-sources.md');
+console.log(`参与源 ${sources.length} · 列入清单 ${rows.length}（✅ 可删 ${deletableN}）`);
+for (const [cat, list] of sorted) console.log(`  ${cat}: ${list.length}`);
+console.log(`→ ${outPrefix}.csv · ${outPrefix}.md`);
