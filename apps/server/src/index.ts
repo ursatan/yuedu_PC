@@ -47,6 +47,7 @@ import type {
   Bookmark,
   BookHighlight,
   ReplaceRule,
+  DictRule, // #189 字典规则（上服务端时的端点用）
   BookGroup,
   BookshelfSort,
   ProgressPatch,
