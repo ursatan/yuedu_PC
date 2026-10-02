@@ -1,0 +1,58 @@
+/**
+ * **取数统一口**：详情/目录 与 正文。
+ *
+ * ## 为什么必须有这一个文件（`#207`）
+ * 「整本下载」与「打开一章阅读」取的是**同一个东西**，但原先只有阅读器（`stores/reader.ts`）
+ * 里有 `fetchDetail` / `fetchContent` 两份私有实现。下载中心若自己再写一遍，迟早出现
+ * 「阅读能读到、下载下来是空的」这类偏差（本仓已经因为「两条路径各写一份」返工过：
+ * 见 `#217` 的 `/api/user/local-books/content` 前缀坑）。
+ * ⇒ 抽成**唯一实现**，阅读器与下载中心都调它。
+ *
+ * ## 两条通道
+ *  · **本地书**（`origin === LOCAL_TAG`）：没有源，目录已由导入端点落库、正文按章号现取
+ *    （见 `user-data.ts` 的 `getLocalBookContent`）。⚠️ 本地书**不需要下载**（正文本就在本机），
+ *    下载中心会拒绝它 —— 对齐上游 `CacheBook.start()` 的 `if (!book.isLocal)`。
+ *  · **书源 / 影视源**：走引擎 `runAction`（`detail` / `content`）。
+ */
+import { runAction } from '../api';
+import { LOCAL_TAG } from '@yuedu/core/contract';
+import { getLocalBookContent } from '../user-data';
+
+/** 这本书是不是本地书（`origin === LOCAL_TAG`） */
+export function isLocalBookSource(src: string): boolean {
+  return src === LOCAL_TAG;
+}
+
+export interface BookContent {
+  title?: string;
+  paragraphs?: string[];
+  subContent?: string;
+  imageStyle?: string;
+  imageDecode?: boolean;
+  media?: { url: string; format?: string; alternatives?: string[]; headers?: Record<string, string> };
+}
+
+/**
+ * 取**正文**。
+ *
+ * @param ch.payload 目录行里的章节标识（本地书是 `{ index }`）
+ * @param opts.localBookUrl 本地书的 `bookUrl`（**已 `encodeItemKey` 过的**）。
+ *        本地书走这条通道时必填 —— 它没有 payload 里的 chapterUrl，定位靠章号。
+ */
+export async function fetchBookContent(
+  src: string,
+  _bookPayload: unknown,
+  ch: { title?: string; payload: unknown },
+  opts: { localBookUrl?: string } = {},
+): Promise<BookContent> {
+  if (isLocalBookSource(src)) {
+    const idx = Number((ch.payload as { index?: number } | undefined)?.index ?? -1);
+    if (!Number.isFinite(idx) || idx < 0) {
+      throw new Error('本地书章节缺少章号（目录可能已损坏，重新导入一次即可）');
+    }
+    if (!opts.localBookUrl) throw new Error('本地书缺少 bookUrl，无法定位正文');
+    const r = await getLocalBookContent(opts.localBookUrl, idx);
+    return { title: r.title, paragraphs: r.paragraphs };
+  }
+  return (await runAction(src, 'content', { id: JSON.stringify(ch.payload ?? {}) })) as BookContent;
+}

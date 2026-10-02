@@ -63,6 +63,8 @@ const groups: Array<{ title: string; items: NavItem[] }> = [
     title: '我的库',
     items: [
       { path: '/shelf', label: '书架', shortLabel: '书架', icon: '❑' },
+      // `#207` 整本下载任务中心（入口在书架/阅读器，这一页看进度与控制任务）
+      { path: '/downloads', label: '下载管理', shortLabel: '下载', icon: '⬇' },
       { path: '/video', label: '影视', shortLabel: '影视', icon: '▷' },
     ],
   },

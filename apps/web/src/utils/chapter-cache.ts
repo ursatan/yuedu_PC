@@ -19,10 +19,12 @@
  *    不用数组下标（那会在目录更新后串位）。
  */
 const DB_NAME = 'yuedu-offline';
-/** ⚠️ 升版本必须同时在建库回调里建新 store（v2 加 `books`） */
-const DB_VERSION = 2;
+/** ⚠️ 升版本必须同时在建库回调里建新 store（v2 加 `books`；v3 加 `downloads`） */
+const DB_VERSION = 3;
 const STORE = 'chapters';
 const STORE_BOOKS = 'books';
+/** `#207` 整本下载任务（键 = 书键；只存**可序列化**的任务快照，不存目录） */
+const STORE_DOWNLOADS = 'downloads';
 
 export interface CachedChapter {
   title?: string;
@@ -43,6 +45,8 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
       // v2：书籍详情/目录本地化（用户 5-2/5-4）
       if (!db.objectStoreNames.contains(STORE_BOOKS)) db.createObjectStore(STORE_BOOKS);
+      // v3：`#207` 整本下载任务
+      if (!db.objectStoreNames.contains(STORE_DOWNLOADS)) db.createObjectStore(STORE_DOWNLOADS);
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -272,6 +276,60 @@ export async function deleteCachedByKeys(keys: readonly string[]): Promise<numbe
     });
   } catch {
     return 0;
+  }
+}
+
+/* ============================ `#207` 整本下载任务持久化 ============================ */
+
+/**
+ * 下载任务**整表覆盖写**。
+ *
+ * 为什么不是「逐条 put」：任务完成/取消后要从列表里消失，逐条写还得自己维护删除；
+ * 任务条数本来就是个位数（没人会同时下 50 本），整表覆盖更不容易出错。
+ *
+ * ⚠️ 与 `putBookMeta` 同一个坑：调用方给的常是 Vue reactive proxy，而 IndexedDB 的
+ * structuredClone **克隆不了 Proxy** ⇒ 这里先 `JSON` 往返转纯数据，失败则留痕跳过。
+ */
+export async function putDownloadTasks(tasks: ReadonlyArray<Record<string, unknown>>): Promise<void> {
+  let plain: Array<Record<string, unknown>>;
+  try {
+    plain = JSON.parse(JSON.stringify(tasks)) as Array<Record<string, unknown>>;
+  } catch (e) {
+    console.warn('[download-cache] 任务无法序列化为纯数据，跳过落盘', e);
+    return;
+  }
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_DOWNLOADS, 'readwrite');
+      const store = tx.objectStore(STORE_DOWNLOADS);
+      store.clear();
+      for (const t of plain) {
+        const k = String(t?.key ?? '');
+        if (k) store.put(t, k);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+  } catch (e) {
+    console.warn('[download-cache] 任务落盘失败（不影响本次下载）', e);
+  }
+}
+
+/** 读出全部下载任务（顺序不保证 —— UI 自己按 `updatedAt` 排） */
+export async function listDownloadTasks(): Promise<Array<Record<string, unknown>>> {
+  try {
+    const db = await openDb();
+    return await new Promise<Array<Record<string, unknown>>>((resolve) => {
+      const tx = db.transaction(STORE_DOWNLOADS, 'readonly');
+      const req = tx.objectStore(STORE_DOWNLOADS).getAll();
+      req.onsuccess = () => resolve((req.result as Array<Record<string, unknown>>) ?? []);
+      req.onerror = () => resolve([]);
+    });
+  } catch (e) {
+    console.warn('[download-cache] 读取下载任务失败（按「没有任务」处理）', e);
+    return [];
   }
 }
 

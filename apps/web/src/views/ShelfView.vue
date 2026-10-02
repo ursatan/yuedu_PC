@@ -14,6 +14,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useReaderStore, itemKey, type ShelfBook } from '../stores/reader';
+// `#207` 整本下载中心（缓存/离线任务视图）
+import { useDownloadsStore } from '../stores/downloads';
 // `#202` 本地书导入（txt/epub）：文件放服务端，正文按偏移/章节现取
 import { LOCAL_TAG, localBookPayload } from '@yuedu/core/contract';
 import { encodeItemKey } from '../utils/user-map';
@@ -34,6 +36,7 @@ import { imgSrc } from '../utils/img';
 
 const router = useRouter();
 const reader = useReaderStore();
+const downloads = useDownloadsStore();
 
 /* ---- `#202` / `#214` 导入本地书（txt / epub） ---- */
 
@@ -416,6 +419,37 @@ async function batchClearCache() {
   for (const b of list) await reader.clearBookCache(b);
   toast(`已清理 ${list.length} 本的本地缓存（详情/目录 + 预缓存正文）`, 'ok');
 }
+/**
+ * `#207` 批量「⬇ 下载整本」：把选中的书交给**下载中心**（`stores/downloads.ts`）。
+ *
+ * ⚠️ **本地书会被跳过**（正文本就在本机 ⇒ 不需要下载，对齐上游 `CacheBook.start()` 的
+ * `if (!book.isLocal)`）；没有源的书同样跳过。跳过了必须**说清楚跳过了几本**，
+ * 否则用户会以为「点了没反应」。
+ */
+async function batchDownload() {
+  const list = selectedBooks.value;
+  if (!list.length) return;
+  const skipped = list.filter((b) => !downloads.canDownload(b.sourceId));
+  const targets = list.filter((b) => downloads.canDownload(b.sourceId));
+  if (!targets.length) {
+    toast('选中的都是本地书（正文本就在本机，不需要下载）', 'info');
+    return;
+  }
+  let ok = 0;
+  for (const b of targets) {
+    const t = await downloads.enqueue({
+      key: b.key ?? itemKey(b.sourceId, b.payload),
+      sourceId: b.sourceId,
+      payload: b.payload,
+      title: b.title,
+      ...(b.author ? { author: b.author } : {}),
+      ...(b.cover ? { cover: b.cover } : {}),
+    });
+    if (t) ok += 1;
+  }
+  const tail = skipped.length ? `（跳过 ${skipped.length} 本本地书）` : '';
+  toast(`已加入下载队列 ${ok} 本${tail} —— 进度见「下载管理」`, ok ? 'ok' : 'warn');
+}
 async function doBatchDelete() {
   const list = selectedBooks.value;
   confirmDeleteOpen.value = false;
@@ -513,6 +547,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             <button class="bs-bbtn" :disabled="!selectedBooks.length" @click="batchAllowUpdate(false)">⛔ 禁止更新</button>
             <button class="bs-bbtn" :disabled="!selectedBooks.length" @click="openGroupSwitch(selectedBooks)">▣ 移入分组</button>
             <button class="bs-bbtn" :disabled="!selectedBooks.length" @click="batchClearCache()">🧹 清理缓存</button>
+            <button class="bs-bbtn" :disabled="!selectedBooks.length" title="把整本书的正文缓存到本机（后台执行，进度见「下载管理」）" @click="batchDownload()">⬇ 下载整本</button>
             <button class="bs-bbtn" :disabled="!selectedBooks.length" @click="batchUpdate()">↻ 更新详情目录</button>
           </div>
         </div>

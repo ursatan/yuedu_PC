@@ -10,6 +10,8 @@ import SourceManagerView from '../views/SourceManagerView.vue';
 import WorkshopView from '../views/WorkshopView.vue';
 import SettingsView from '../views/SettingsView.vue';
 import DictView from '../views/DictView.vue';
+// `#207`：整本下载任务中心（缓存/离线）
+import DownloadsView from '../views/DownloadsView.vue';
 
 /** 路由表（对齐 OmniFlow，无直播/IPTV）：
  *  01 首页 / 02 跨源搜索 / 03 书架 / 04 影视库
@@ -30,6 +32,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'workshop', name: 'workshop', component: WorkshopView, meta: { title: '规则工坊' } },
       { path: 'source-mgr', name: 'source-mgr', component: SourceManagerView, meta: { title: '源管理' } },
       { path: 'dict', name: 'dict', component: DictView, meta: { title: '字典' } },
+      { path: 'downloads', name: 'downloads', component: DownloadsView, meta: { title: '下载管理' } },
       { path: 'settings', name: 'settings', component: SettingsView, meta: { title: '设置' } },
       // 影视详情 / 播放器已改为**全局浮窗**（components/VDetailOverlay.vue 与
       // PlayerOverlay.vue，见 stores/vod.ts 注释）。旧路径保留重定向，避免历史链接/书签 404。

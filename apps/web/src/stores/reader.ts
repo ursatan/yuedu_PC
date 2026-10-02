@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
 import { runAction, aggregateSearch } from '../api';
+// `#207`：取数统一口（下载中心与阅读器共用同一份，见文件头说明）
+import { fetchBookContent, isLocalBookSource } from '../utils/book-fetch';
 // 离线缓存（IndexedDB）：章节正文的读写 + 详情/目录本地化，见 utils/chapter-cache.ts 的语义说明
 import {
   getCachedChapter, putCachedChapter, countCached, clearCached, cachedChapterKeys,
@@ -24,7 +26,7 @@ import {
   listGroups as listGroupsRemote,
   listHighlights as listHighlightsRemote,
   listChapters as listChaptersRemote,
-  getLocalBookContent,
+  // `#207`：`getLocalBookContent` 已并入 `utils/book-fetch.ts` 的本地书分支（不再在这里直接调）
   putBook as putBookRemote,
   putBookmark as putBookmarkRemote,
   putGroup as putGroupRemote,
@@ -57,7 +59,7 @@ import {
   fillGlobalReaderPrefs,
   isDefaultGlobalReaderPrefs,
   mergeReadStyle,
-  LOCAL_TAG,
+  // `#207`：`LOCAL_TAG` 判据已并入 `utils/book-fetch.ts` 的 `isLocalBookSource()`
   localBookPayload,
   pickReadStyle,
   type BookHighlight,
@@ -1682,16 +1684,6 @@ export const useReaderStore = defineStore('reader', () => {
 
   /* ---- `#202` 本地书：详情/正文都走服务端本地书通道，**不经过引擎**（本地书没有 sourceId） ---- */
 
-  /** 这本书是不是本地书（`origin === LOCAL_TAG`） */
-  function isLocalBook(src: string): boolean {
-    return src === LOCAL_TAG;
-  }
-
-  /** 本地书某一章在前端侧的 payload（取正文要用 `index`） */
-  function localChapterId(index: number): { index: number } {
-    return { index };
-  }
-
   /**
    * 本地书的详情/目录：目录早就由导入端点**落库**了，这里只是读回来。
    *
@@ -1710,29 +1702,32 @@ export const useReaderStore = defineStore('reader', () => {
     } as ReaderDetail;
   }
 
+  /** 本地书某一章在前端侧的 payload（取正文要用 `index`） */
+  function localChapterId(index: number): { index: number } {
+    return { index };
+  }
+
   /** 详情取数统一口：本地书 → 本地通道；其余 → 引擎 */
   async function fetchDetail(src: string, payload: unknown, key?: string): Promise<ReaderDetail> {
-    if (isLocalBook(src)) return fetchLocalBookDetail(src, payload, key);
+    if (isLocalBookSource(src)) return fetchLocalBookDetail(src, payload, key);
     return (await runAction(src, 'detail', { id: JSON.stringify(payload) })) as ReaderDetail;
   }
 
   /**
    * 正文取数统一口（同上）。
    *
-   * ⚠️ 本地书**没有 payload 里的 chapterUrl**，定位靠章号 `index`（目录行里存的）。
+   * `#207`：实现已抽到 `utils/book-fetch.ts` —— **下载中心与阅读器必须走同一份**，
+   * 否则会出现「阅读读得到、下载下来是空的」这类偏差。这里只负责补上本地书的 `bookUrl`。
    */
   async function fetchContent(
     src: string,
     bookPayload: unknown,
     ch: { title?: string; payload: unknown },
   ): Promise<{ title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean; media?: { url: string; format?: string; alternatives?: string[]; headers?: Record<string, string> } }> {
-    if (isLocalBook(src)) {
-      const idx = Number((ch.payload as { index?: number } | undefined)?.index ?? -1);
-      if (!Number.isFinite(idx) || idx < 0) throw new Error('本地书章节缺少章号（目录可能已损坏，重新导入一次即可）');
-      const r = await getLocalBookContent(encodeItemKey(itemKey(src, bookPayload)), idx);
-      return { title: r.title, paragraphs: r.paragraphs };
-    }
-    return (await runAction(src, 'content', { id: JSON.stringify(ch.payload ?? {}) })) as never;
+    return fetchBookContent(
+      src, bookPayload, ch,
+      isLocalBookSource(src) ? { localBookUrl: encodeItemKey(itemKey(src, bookPayload)) } : {},
+    );
   }
 
   /**
@@ -1988,55 +1983,9 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
 
-  /**
-   * **后台批量缓存**（用户 4-3 的「离线缓存」对话框）。
-   *
-   * 语义：把 `[from, to]` 章**逐章真实请求一遍**并写进 IndexedDB。
-   *  · 只跳过卷标题行（没有正文页）；已缓存过的**也重抓一次**（用户点缓存通常就是要最新）；
-   *  · **小并发 3**：既比串行快，又不至于把源站打成爬虫（这里没有走网络护栏 ——
-   *    那是引擎侧 `/api/run` 的槽位，请求本身就是逐条的）；
-   *  · 逐章回报进度（`done/total/failed`），UI 用它显示「缓存中 x/y」；
-   *  · 可取消（`cancelCache()`），关闭浮层不自动停 —— 但用户可以手动停。
-   */
-  const cacheJob = ref<{ running: boolean; from: number; to: number; done: number; total: number; failed: number; err: string }>(
-    { running: false, from: 0, to: 0, done: 0, total: 0, failed: 0, err: '' },
-  );
-  let cacheSeq = 0;
-  async function cacheChapters(from: number, to: number): Promise<void> {
-    const chs = detail.value?.chapters ?? [];
-    if (!chs.length) return;
-    const lo = Math.max(0, Math.min(from, to));
-    const hi = Math.min(chs.length - 1, Math.max(from, to));
-    const targets = chs.slice(lo, hi + 1).map((ch, k) => ({ ch, idx: lo + k })).filter((x) => !x.ch.isVolume);
-    const my = ++cacheSeq;
-    cacheJob.value = { running: true, from: lo + 1, to: hi + 1, done: 0, total: targets.length, failed: 0, err: '' };
-    let next = 0;
-    const worker = async (): Promise<void> => {
-      for (;;) {
-        if (my !== cacheSeq) return; // 被取消 / 被新任务取代
-        const i = next++;
-        const t = targets[i];
-        if (!t) return;
-        try {
-          // ⚠️ 必须用 fetchAndCacheChapter 而不是 openChapter —— 后者会把正文写进 `chapter.value`，
-          //    后台缓到第 25 章时用户界面就跳到第 25 章了（5-5 的自动预缓存会让这个坑必现）
-          await fetchAndCacheChapter(t.ch);
-          if (my === cacheSeq) cacheJob.value.done += 1;
-        } catch {
-          if (my === cacheSeq) cacheJob.value.failed += 1;
-        }
-      }
-    };
-    try {
-      await Promise.all(Array.from({ length: Math.min(3, targets.length) }, worker));
-    } finally {
-      if (my === cacheSeq) cacheJob.value.running = false;
-    }
-  }
-  function cancelCache(): void {
-    cacheSeq += 1;
-    cacheJob.value.running = false;
-  }
+  /** `#207`：批量缓存的实现已迁到 `stores/downloads.ts`（**整本下载中心**）——
+   *  阅读器的「⬇ 缓存」与书架的「⬇ 下载整本」现在是同一个任务，进度在下载管理里可见。
+   *  这里**不再有第二份 `cacheChapters`**：两份实现必然漂移（本仓已因这个返工过）。 */
 
   /** 上下章：跳过卷标题行（卷没有正文页，对齐 Legado 阅读器行为） */
   function chOffset(delta: number) {
@@ -2183,7 +2132,7 @@ export const useReaderStore = defineStore('reader', () => {
    */
   async function updateShelfBooks(books: ShelfBook[]): Promise<void> {
     // 本地书 `canUpdate === false`（导入时按上游语义置的），再显式排一次本地书，语义更清楚
-    const targets = books.filter((b) => b.canUpdate !== false && !isLocalBook(b.sourceId));
+    const targets = books.filter((b) => b.canUpdate !== false && !isLocalBookSource(b.sourceId));
     const my = ++shelfUpdateSeq;
     shelfUpdate.value = { running: true, done: 0, total: targets.length, failed: 0 };
     for (const b of targets) {
@@ -2390,8 +2339,8 @@ export const useReaderStore = defineStore('reader', () => {
     // `loadDetail` 必须导出：详情浮层的「↻ 刷新」按钮（③-2）要重新拉一次详情/目录
     openDetail, readFirst, openFromDiscover, openShelfBook, loadDetail, detailFromCache,
     openChapter, chOffset, openSwitch, switchTo, close, reset,
-    // 离线缓存（4-3 的「离线缓存」按钮）
-    cacheJob, cacheChapters, cancelCache, countCached, clearCached,
+    // `#207`：离线缓存 / 整本下载 → 统一由 `stores/downloads.ts` 承载（见文件内注释）
+    countCached, clearCached,
     // 书签（4-4）
     bookmarks, currentBookmarks, addBookmark, removeBookmark, hasBookmarkAt,
     // 划线高亮/笔记（`#146`；与书签同构：本地缓存 + 服务端，见 HIGHLIGHTS_PLAN）

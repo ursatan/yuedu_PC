@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
 import { useReaderStore, itemKey } from '../stores/reader';
 import { useAudioStore, type AudioChapter } from '../stores/audio';
 // 视频播放浮窗（Legado 视频类源的目录即播放列表 —— 用户要求「点目录项直接切播放页」）
@@ -16,6 +17,8 @@ import ReadAloudBar from './ReadAloudBar.vue';
 import { useReadAloudStore } from '../stores/read-aloud';
 // 全局 Toast（操作反馈：已加书签 / 目录已更新 / 缓存进度…）
 import { toast } from '../toast';
+// `#207` 整本下载中心：阅读器的「⬇ 缓存」与书架的「⬇ 下载整本」是**同一个任务**
+import { useDownloadsStore } from '../stores/downloads';
 // 字典（4-5）：规则 + 查词（执行在服务端 `/api/dict/query`，见 stores/dict.ts）
 import { useDictStore } from '../stores/dict';
 // 字典结果渲染前处理：相对地址补全 / 图片走代理 / 链接新标签 / 发音按钮接管（用户 2026-09-28）
@@ -38,10 +41,12 @@ import {
 } from '../utils/highlight-style';
 
 const r = useReaderStore();
+const dl = useDownloadsStore();
 const audio = useAudioStore();
 const player = usePlayerStore();
 const rr = useReplaceRulesStore();
 import { computed, nextTick, ref, watch } from 'vue';
+const router = useRouter();
 
 // 图片/封面统一走服务端代理（防盗链 + 解密 + 动图透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
@@ -562,21 +567,40 @@ async function updateToc(): Promise<void> {
   toast('目录已更新', 'ok');
 }
 
-/** **4-3 离线缓存对话框** */
+/** **4-3 离线缓存对话框**（`#207`：任务交给**下载中心**，进度在「下载管理」里也能看到） */
 const cacheOpen = ref(false);
 const cacheFrom = ref(1);
 const cacheTo = ref(1);
+/** 当前这本书的下载任务（同一本书只可能有一个 —— 中心按书键去重） */
+const cacheJob = computed(() => (r.currentKey ? dl.jobOf(r.currentKey) : undefined));
 function openCacheDialog(): void {
   cacheFrom.value = Math.max(1, r.chapterIdx + 1);
   cacheTo.value = Math.max(1, totalCh.value);
   cacheOpen.value = true;
 }
-function confirmCache(): void {
+async function confirmCache(): Promise<void> {
   const from = Math.max(1, Number(cacheFrom.value) || 1);
   const to = Math.max(1, Number(cacheTo.value) || 1);
   cacheOpen.value = false;
-  toast(`开始后台缓存：第 ${Math.min(from, to)} ~ ${Math.max(from, to)} 章`, 'info');
-  void r.cacheChapters(from - 1, to - 1);
+  const key = r.currentKey;
+  if (!key || !r.sourceId) { toast('这本书没有源信息，无法缓存', 'warn'); return; }
+  if (!dl.canDownload(r.sourceId)) { toast('本地书的正文就在本机，不需要缓存', 'info'); return; }
+  const t = await dl.enqueue({
+    key,
+    sourceId: r.sourceId,
+    payload: r.it0?.payload,
+    title: r.detail?.title ?? '',
+    ...(r.detail?.author ? { author: r.detail.author } : {}),
+    ...(r.detail?.cover ? { cover: r.detail.cover } : {}),
+    from: Math.min(from, to) - 1,
+    to: Math.max(from, to) - 1,
+  });
+  toast(t ? `已开始后台缓存：第 ${Math.min(from, to)} ~ ${Math.max(from, to)} 章` : '加入下载队列失败', t ? 'info' : 'warn');
+}
+/** 跳到「下载管理」（看全局进度 / 暂停续跑 / 重试失败章） */
+function goDownloads(): void {
+  cacheOpen.value = false;
+  void router.push('/downloads');
 }
 
 /** **4-4 选中文字菜单**（复制 / 全选 / 书签 / 划线 / 笔记 / 字典 / 本地字典） */
@@ -1325,10 +1349,10 @@ onBeforeUnmount(() => {
         <button v-else class="btn mini" @click="r.toggleShelf()">移出书架</button>
         <button class="btn mini" @click="r.openSwitch()">换源</button>
         <span style="flex: 1"></span>
-        <!-- 缓存进度（4-3）：后台跑，不挡阅读；可手动停 -->
-        <span v-if="r.cacheJob.running" class="rd-cachechip">
-          ⬇ 缓存 {{ r.cacheJob.done }}/{{ r.cacheJob.total }}<template v-if="r.cacheJob.failed">（失败 {{ r.cacheJob.failed }}）</template>
-          <button class="rd-cachechip-stop" title="停止缓存" @click="r.cancelCache()">✕</button>
+        <!-- 缓存进度（4-3 → `#207`）：后台跑，不挡阅读；任务统一由**下载中心**承载 -->
+        <span v-if="cacheJob && (cacheJob.state === 'running' || cacheJob.state === 'queued')" class="rd-cachechip">
+          ⬇ 缓存 {{ cacheJob.done + cacheJob.failed + cacheJob.skipped }}/{{ cacheJob.total }}<template v-if="cacheJob.failed">（失败 {{ cacheJob.failed }}）</template>
+          <button class="rd-cachechip-stop" title="停止缓存" @click="dl.cancel(cacheJob.key)">✕</button>
         </span>
         <!-- 4-3：目录（**从阅读浮层右侧滑入的子浮层**，含 目录/书签 两个 tab）
              ⚠️ 只在**正文视图**出现（用户 A）：详情视图本身已经铺了目录列表，
@@ -1710,12 +1734,14 @@ onBeforeUnmount(() => {
           <input v-model.number="cacheTo" type="number" min="1" :max="totalCh" class="rd-dlg-num" />
           <span>章（共 {{ totalCh }} 章）</span>
         </div>
-        <div v-if="r.cacheJob.running" class="rd-dlg-prog">
-          缓存中 {{ r.cacheJob.done }}/{{ r.cacheJob.total }}<template v-if="r.cacheJob.failed"> · 失败 {{ r.cacheJob.failed }}</template>
+        <div v-if="cacheJob && (cacheJob.state === 'running' || cacheJob.state === 'queued')" class="rd-dlg-prog">
+          缓存中 {{ cacheJob.done + cacheJob.failed + cacheJob.skipped }}/{{ cacheJob.total }}<template v-if="cacheJob.failed"> · 失败 {{ cacheJob.failed }}</template>
         </div>
         <div class="rd-dlg-btns">
           <button class="btn mini" @click="cacheOpen = false">取消</button>
-          <button class="btn mini primary" :disabled="r.cacheJob.running" @click="confirmCache()">确定（开始后台缓存）</button>
+          <!-- `#207`：跳到下载管理看全局进度 / 暂停续跑 -->
+          <button class="btn mini" title="打开下载管理（看进度、暂停/继续、重试失败的章节）" @click="goDownloads()">下载管理</button>
+          <button class="btn mini primary" @click="confirmCache()">确定（开始后台缓存）</button>
         </div>
       </div>
     </div>
