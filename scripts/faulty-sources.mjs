@@ -105,12 +105,13 @@ function sourceMeta(id) {
 }
 
 /** 故障分类：返回 { cat, verdict } */
-function classify(errRaw, meta) {
+function classify(errRaw, meta, chain = '搜索链') {
   const e = String(errRaw ?? '').trim();
   if (!e) {
-    // 无错误原文 ⇒ 链路走通但搜索 0 条。**不是**「站点失效」。
-    if (!meta.hasSearch) return { cat: '不支持搜索（无 searchUrl）', verdict: '⛔ 不是故障' };
-    return { cat: '搜索无结果（需人工确认）', verdict: '⚠️ 先别删' };
+    // 无错误原文 ⇒ 链路走通但列表 0 条。**不是**「站点失效」。
+    if (chain === '搜索链' && !meta.hasSearch) return { cat: '不支持搜索（无 searchUrl）', verdict: '⛔ 不是故障' };
+    if (chain === '发现链' && !meta.hasExplore) return { cat: '不支持发现（无 exploreUrl）', verdict: '⛔ 不是故障' };
+    return { cat: `${chain === '发现链' ? '发现' : '搜索'}无结果（需人工确认）`, verdict: '⚠️ 先别删' };
   }
   const s = e.toUpperCase();
   if (/ENOTFOUND|EAI_AGAIN|GETADDRINFO|DNS/.test(s)) return { cat: 'DNS 失效', verdict: '✅ 可删' };
@@ -134,18 +135,29 @@ const DELETABLE = new Set(['DNS 失效', '证书/TLS 失败', '连接被拒（�
 
 const rows = [];
 for (const s of sources) {
-  const segs = ['search', 'detail', 'toc', 'content'];
+  const meta = sourceMeta(s.id);
+  // ① 搜索链：search → detail → toc → content
   let hit = null;
-  for (const seg of segs) {
+  for (const seg of ['search', 'detail', 'toc', 'content']) {
     const r = s[seg];
-    if (!r) continue;
+    if (!r) continue; // 前段失败 ⇒ 后面是 null，跳过
     if (r.ok) continue;
-    hit = { seg, r };
+    hit = { chain: '搜索链', seg, r };
     break;
   }
+  // ② 发现链：发现 → detail → toc → content（`#193-2` 新增：双链都要看，
+  //    「发现页能列书、点进去正文空」是搜索链测不到的独立失败面）
+  if (!hit && s.explore) {
+    for (const seg of ['home', 'detail', 'toc', 'content']) {
+      const r = s.explore[seg];
+      if (!r) continue;
+      if (r.ok) continue;
+      hit = { chain: '发现链', seg, r };
+      break;
+    }
+  }
   if (!hit) continue;
-  const meta = sourceMeta(s.id);
-  const { cat, verdict } = classify(hit.r.err, meta);
+  const { cat, verdict } = classify(hit.r.err, meta, hit.chain);
   if (onlyNet && !DELETABLE.has(cat)) continue;
   rows.push({
     id: s.id,
@@ -154,13 +166,14 @@ for (const s of sources) {
     cat,
     verdict,
     detail: String(hit.r.err ?? '').replace(/\s+/g, ' ').slice(0, 160),
+    chain: hit.chain,
     seg: hit.seg,
   });
 }
 
 const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
-const csv = ['源名称,sourceUrl,故障类别,故障摘要,失败段,建议']
-  .concat(rows.map((r) => [r.name, r.url, r.cat, r.detail, r.seg, r.verdict].map(q).join(',')))
+const csv = ['源名称,sourceUrl,故障类别,故障摘要,链路,失败段,建议']
+  .concat(rows.map((r) => [r.name, r.url, r.cat, r.detail, r.chain, r.seg, r.verdict].map(q).join(',')))
   .join('\n');
 writeFileSync(`${outPrefix}.csv`, csv, 'utf8');
 
@@ -179,9 +192,13 @@ md += `| 故障类别 | 数量 | 建议 |\n|---|---|---|\n`;
 for (const [cat, list] of sorted) {
   md += `| ${cat} | ${list.length} | ${list[0].verdict} |\n`;
 }
+const byChain = new Map();
+for (const r of rows) byChain.set(r.chain, (byChain.get(r.chain) ?? 0) + 1);
+md += `\n> 链路分布：${[...byChain.entries()].map(([c, n]) => `${c} ${n}`).join(' · ')}\n`;
+md += `> ⚠️ 「无结果」只代表**这个词在该站没搜到**，不等于站点失效 —— 删之前请在 App/浏览器里复核。\n`;
 for (const [cat, list] of sorted) {
-  md += `\n## ${cat}（${list.length}）\n\n| 源名称 | sourceUrl | 故障摘要 |\n|---|---|---|\n`;
-  for (const r of list) md += `| ${r.name} | ${r.url || '—'} | ${r.detail || '（无错误原文）'} |\n`;
+  md += `\n## ${cat}（${list.length}）\n\n| 源名称 | sourceUrl | 链路/段 | 故障摘要 |\n|---|---|---|---|\n`;
+  for (const r of list) md += `| ${r.name} | ${r.url || '—'} | ${r.chain}/${r.seg} | ${r.detail || '（无错误原文）'} |\n`;
 }
 writeFileSync(`${outPrefix}.md`, md, 'utf8');
 
