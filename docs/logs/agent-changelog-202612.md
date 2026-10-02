@@ -283,3 +283,33 @@ maccms 40 · legado 224 · server 26）。⚠️ 顺带确认：上一轮记的 
   ⚠️ **这处改动本轮尚未跑探针验证**（临时实例在验证前被中止）—— 下次起实例要补跑。
 - 探针里的空 IIFE 缺 `return`、`window.__cb = null` 与 `emitEnd` 顺序等，都是同一类：
   **替身引擎不严格按规范回调 ⇒ 探针的时序假设不成立**。
+
+## 2026-10-03 · `#207` 缓存/离线「整本下载管理」（主线，已交付 `ab5f167`）
+
+- **缺口**：此前只有「预缓存窗口 20 章」+ 阅读器单本「⬇ 缓存」对话框 ⇒ **没有跨书的可见性与控制力**
+  （下了多少 / 哪几章失败 / 能不能停续，全看不见）。
+- **做法**：先读上游 `CacheBook.kt`（`cacheBookMap` / `waitDownloadSet` / `onEachParallel(threadCount)` /
+  `workingState` / `onPostError` 重试 3 次 / `BookHelp.hasContent` 跳过 / `downloadSummary`），
+  **逐条对齐**写成 `utils/download-manager.ts`（纯逻辑 + 依赖注入 ⇒ 可测、不碰 DOM/IndexedDB），
+  `stores/downloads.ts` 只做接线与落盘。提交：`ab5f167`。
+- **两处「不重复造轮子」**：① **删掉** `reader.ts` 里重复的 `cacheChapters/cacheJob/cancelCache`
+  （阅读器「⬇ 缓存」改走同一个任务）；② 取数抽成 `utils/book-fetch.ts`，**阅读器与下载中心共用同一份**
+  （两条路径各写一份 ⇒ 迟早出现「阅读读得到、下载下来是空的」）。
+- ★★ **探针抓到的真缺陷（静默少章）**：在途章节已从队列 `shift` 出来、但**还没落地**，
+  快照里没有它们 ⇒ 刷新后这几章「既不在队列也不在缓存」—— 不报错、不重试，
+  **10 章只落地 7 章**。修：对外 `pending` = **队列 ∪ 在途**（对齐上游 `onCancel(index)` 把在途的放回待下载集合）。
+  ⇒ 已加单测 ⑪ 锁住。另一个同源坑：合并范围时要跳过**在途**章节，否则同一章下两遍、`done` 超过 `total`。
+- **与上游的**有意**差异**：任务落 IndexedDB，刷新后可续跑；但进行中的一律落成 **已暂停**、
+  **不自动续跑**（浏览器没有 Android 那种前台 Service，自动续跑 = 重启就对源站发起几百次请求）。
+- **验收**：探针 `scripts/probe-207-downloads.mjs` **28/28**（:3419 + 换端口 :3420 复核）。
+  ★ 确定性手段：CDP `Fetch` 域把 `POST /api/run` **就地补全**（detail/content 两种 action）
+  ⇒ 探针**不依赖任何外网源**（与 `#163` 探针补图同一套路）。
+  单测 `apps/web/tests/downloads.test.ts` **11/11**：整本跑完 / 已缓存跳过 / 重试 3 次 + 重试失败 /
+  暂停保留队列 / 并发上限 / 卷不入队 / 刷新恢复成暂停 / 取消 / 合并范围 / 在途不丢。
+  typecheck 6 包 0 错 · 全仓 **950/950**（原 939 + 新增 11）。
+- **踩坑**：① `router/index.ts` 是 **CRLF（头）/ LF（路由表）混用** —— Edit 把它整文件翻成 LF
+  （`git diff --numstat` 57/54 一眼看出）⇒ 回退后用 python 按各段行尾打补丁（3/0）。
+  ② 探针里「两本书」的章节 payload 相同 ⇒ `chapterKey(sourceId, payload)` **撞车** ⇒ 第二本全部
+  「已缓存跳过」，暂停根本验不到 ⇒ 假源的 detail 给章节 payload 带**书键命名空间**。
+  ③ 暂停**不掐断已发出的请求**（在途那几章会照常落地）⇒ 断言要「等它们落地后再看是否停住」，
+  否则 `pending` 在收敛（4→1）会被误判成 bug。
