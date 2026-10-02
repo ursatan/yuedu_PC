@@ -8,6 +8,7 @@
  */
 import path from 'node:path';
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
@@ -1162,6 +1163,103 @@ app.get('/api/diag', async (req) => {
     blocksText: formatBlocks(),
   };
 });
+
+/**
+ * **`#225` 重启服务**（侧栏底部「重启」按钮）。
+ *
+ * ⚠️ 两种运行形态必须分开处理，否则会**起两份服务抢同一个端口**：
+ *  ① **Electron 外壳托管**（`YUEDU_MANAGED_BY_SHELL=1`，由 `apps/desktop/main.js` 注入）：
+ *     外壳有看门狗（server 退出 3s 后自动拉起）⇒ 这里**只退出**，让外壳去拉；
+ *  ② **裸 node**（`start-server.bat` 直跑 bundle）：没有看门狗 ⇒ 自己拉一个新进程再退出。
+ *
+ * 为什么前端要这个：改完前端要 rebuild + 重启才生效（本仓无热更新），
+ * 让用户回到桌面去关 cmd 窗口再双击 bat，是纯体力活。
+ */
+app.post('/api/system/restart', async (_req, reply) => {
+  const managed = process.env.YUEDU_MANAGED_BY_SHELL === '1';
+  if (!managed) {
+    // 把「自己是怎么被启动的」原样复制一份给新进程：
+    // execArgv = node 自己的参数（如 --max-old-space-size=4096，丢了会 OOM），
+    // argv[1] = 脚本，argv.slice(2) = 脚本后面的参数。
+    const script = process.argv[1] ? path.resolve(process.argv[1]) : '';
+    if (!script || !fs.existsSync(script)) {
+      reply.code(500);
+      return { ok: false, mode: 'respawn', message: `找不到启动脚本（argv[1]=${process.argv[1] ?? '空'}）—— 请手动重启服务` };
+    }
+    // 日志落文件：★ detached 进程**没有控制台**（窗口里看不到输出），不落盘的话
+    // 新服务一旦出问题就无从查起 —— 这正是「点了重启，服务没了」最难查的原因。
+    const logFile = path.join(DATA_DIR, 'server-restart.log');
+    let out: number | 'ignore' = 'ignore';
+    try {
+      out = fs.openSync(logFile, 'a');
+      fs.writeSync(out, `\n[restart] ${new Date().toISOString()} 由重启端点拉起新进程（原 pid=${process.pid}）\n`);
+    } catch {
+      out = 'ignore'; // 打不开日志文件也不能让重启失败
+    }
+    try {
+      const child = spawn(process.execPath, [...process.execArgv, script, ...process.argv.slice(2)], {
+        cwd: process.cwd(),
+        env: process.env,
+        // ★★ 必须 detached：**非 detached 的子进程会随父进程一起没**
+        //    （实测：旧进程 exit 后新进程随即消失，服务就此没了 —— 比不重启还糟）。
+        //    detached 的代价是没有控制台 ⇒ 所以上面把 stdio 重定向到日志文件。
+        detached: true,
+        stdio: ['ignore', out, out],
+        windowsHide: true,
+      });
+      // 失败必须留痕：否则「点了重启，服务没了」会变成最难查的一类问题
+      child.on('error', (e) => console.warn('[restart] 拉起新进程失败：', String(e)));
+      // ★ 新进程**立刻退出**也是失败（拉起成功但启动崩了）：只看 error 事件会漏掉这一类
+      child.on('exit', (code, sig) =>
+        console.warn(`[restart] 新进程退出：code=${code ?? '-'} signal=${sig ?? '-'}`),
+      );
+      console.log(`[restart] 已拉起新进程 pid=${child.pid}（${script}）`);
+      console.log(`[restart] 新进程日志：${logFile}`);
+      child.unref();
+    } catch (e) {
+      reply.code(500);
+      return { ok: false, mode: 'respawn', message: `拉起新进程失败：${e instanceof Error ? e.message : String(e)}` };
+    }
+  }
+  // ★ 先回响应再退出 —— 否则前端只收到「连接被重置」，分不清是重启成功还是服务崩了
+  reply.send({ ok: true, mode: managed ? 'shell' : 'respawn' });
+  setTimeout(() => {
+    void (async () => {
+      // 关监听 ⇒ 端口立刻释放（不关的话新进程会 EADDRINUSE，表现为「重启后打不开」）
+      await app.close();
+      if (managed) {
+        // 外壳有看门狗（server 退出 3s 后自动拉起）⇒ 退出即可，别自己再拉一份
+        process.exit(0);
+      }
+      // ★★ 探活后再退：新进程真起来了才 exit。**不能**「spawn 完就 exit」——
+      //    那样一旦拉起失败，用户面对的就是「点了重启，服务没了」，且无从查起。
+      const up = await waitForSelf(20000);
+      if (up) { process.exit(0); return; }
+      // 失败兜底：**把服务恢复回来**，别让「点了一下按钮」变成一次事故
+      console.warn('[restart] 新进程 20s 内没有起来 ⇒ 恢复原进程监听（自动重启失败）');
+      try {
+        await app.listen({ port: PORT, host: '127.0.0.1' });
+      } catch (e) {
+        console.error('[restart] 恢复监听也失败：', String(e));
+      }
+    })();
+  }, 200);
+});
+
+/** 探活「自己这个端口上是不是有新进程在听」：旧进程已 `app.close()`，能响应的只可能是新进程 */
+async function waitForSelf(timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${PORT}/api/diag`, { signal: AbortSignal.timeout(1500) });
+      if (r.ok) return true;
+    } catch {
+      // 还没起来，继续等
+    }
+    await new Promise((res) => setTimeout(res, 400));
+  }
+  return false;
+}
 
 app.get('/api/sources', async (req) => {
   const q = req.query as { kind?: string; enabled?: string };

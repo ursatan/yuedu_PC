@@ -101,6 +101,41 @@ function goSearch() {
  * 「服务端可达吗」与 stores/sync.ts 维护的是**同一个语义**，两份必然会漂移
  * （用户会看到侧栏写「服务在线」而同步提示写「离线」）。现在只读 sync 的状态。
  */
+/* ---- `#225` 重启服务（侧栏底部） ----
+ * 为什么要有：本仓**没有热更新** —— 改完前端要 rebuild、改完服务端要重打 bundle，
+ * 都得重启才生效。让用户回到桌面关掉 cmd 窗口再双击 start-server.bat 是纯体力活。
+ */
+const restarting = ref(false);
+async function doRestart(): Promise<void> {
+  if (restarting.value) return;
+  const ok = window.confirm(
+    '重启服务？\r\n\r\n'
+    + '· 服务会中断几秒，这期间界面不可用；\r\n'
+    + '· 正在跑的下载 / 同步会中断（任务已落盘，重启后可继续）。\r\n\r\n'
+    + '确定要重启吗？',
+  );
+  if (!ok) return;
+  restarting.value = true;
+  try {
+    // ⚠️ 用绝对路径：本文件被多处复用，相对 base 不一定一致
+    const r = await fetch('/api/system/restart', { method: 'POST' })
+      .then((x) => x.json() as Promise<{ ok?: boolean; message?: string } | null>)
+      .catch(() => null);
+    if (!r?.ok) {
+      window.alert(`重启失败：${r?.message ?? '服务没有响应'}`);
+      return;
+    }
+    // 等服务重新起来再刷新（最多 30s）—— 直接刷新会撞上「服务还没起来」的空白页
+    for (let i = 0; i < 60; i += 1) {
+      await new Promise((res) => setTimeout(res, 500));
+      if (await sync.ping()) { window.location.reload(); return; }
+    }
+    window.alert('服务没有在 30 秒内回来 —— 请手动重启（双击 start-server.bat）。');
+  } finally {
+    restarting.value = false;
+  }
+}
+
 onMounted(() => {
   void st.loadMeta();
 });
@@ -174,6 +209,15 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
             {{ sync.busy ? '同步中…' : '重试' }}
           </button>
         </template>
+        <!-- `#225` 重启服务：改完前端/服务端要重启才生效 ⇒ 就地给个入口，不用回桌面关窗口 -->
+        <button
+          class="nav-restart" :disabled="restarting" data-restart-btn
+          :title="restarting ? '正在重启…' : '重启服务（改了前端或服务端后用它生效）'"
+          @click="void doRestart()"
+        >
+          <span class="nr-icon" :class="{ spin: restarting }">⟳</span>
+          <span v-if="navMode === 'wide'" class="nr-text">{{ restarting ? '重启中…' : '重启' }}</span>
+        </button>
       </div>
 
       <!-- 切换条（OmniFlow） -->
@@ -351,6 +395,20 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 }
 .sync-retry:hover:not(:disabled) { background: var(--brand-soft); color: var(--brand); }
 .sync-retry:disabled { opacity: 0.6; cursor: default; }
+
+/* `#225` 重启按钮：与「重试」同款尺寸，靠右、不抢同步指示的位置 */
+.nav-restart {
+  flex-shrink: 0; margin-left: auto;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 7px; border-radius: 6px; cursor: pointer;
+  font-size: 10px; font-family: var(--font);
+  background: var(--bg-3); color: var(--text-1); border: 1px solid var(--border-strong);
+}
+.nav-restart:hover:not(:disabled) { background: var(--brand-soft); color: var(--brand); }
+.nav-restart:disabled { opacity: 0.6; cursor: default; }
+.nr-icon { display: inline-block; font-size: 11px; line-height: 1; }
+.nr-icon.spin { animation: nr-spin 0.9s linear infinite; }
+@keyframes nr-spin { to { transform: rotate(360deg); } }
 
 /* 切换条（OmniFlow 胶囊） */
 .nav-toggle-wrap { position: absolute; top: 50%; right: 2px; transform: translateY(-50%); z-index: 10; }

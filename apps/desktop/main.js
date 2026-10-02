@@ -149,6 +149,9 @@ function startServer() {
   const env = {
     ...process.env,
     PORT: String(PORT),
+    // `#225`: mark the server as shell-managed so /api/system/restart only exits
+    // (the watchdog below respawns it) instead of spawning a second copy.
+    YUEDU_MANAGED_BY_SHELL: '1',
     YUEDU_SERVER_DIR: __dirname,
     // Cookie 持久化：开发态入仓库 data/；打包态入 userData（便携临时目录随删随走，不能放）
     YUEDU_COOKIES_FILE: isPackaged
