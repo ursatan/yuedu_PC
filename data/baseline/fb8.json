@@ -1,0 +1,2370 @@
+{
+ "base": "http://127.0.0.1:3558",
+ "date": "fb8",
+ "total": 60,
+ "concurrency": 2,
+ "elapsedMs": 588245,
+ "sources": [
+  {
+   "id": "http___www.fuxsb.cc",
+   "name": "🔞腐小说",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 986,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 121,
+    "ms": 286,
+    "title": "别抢我的功德点"
+   },
+   "toc": {
+    "ok": true,
+    "n": 121
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 284,
+    "media": false,
+    "err": "RULE_PARSE@parse:Position 57: Unparsed tokens: @ html"
+   },
+   "totalMs": 1556,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 168,
+     "cat": "现代耽美"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "http___www.guoman8.cc",
+   "name": "🎨国漫吧",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 1111,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 9,
+    "ms": 396,
+    "title": "我的英雄学院组队任务"
+   },
+   "toc": {
+    "ok": true,
+    "n": 9
+   },
+   "content": {
+    "ok": true,
+    "n": 201,
+    "ms": 243,
+    "media": false
+   },
+   "totalMs": 1750,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 42,
+     "ms": 434,
+     "cat": "日本"
+    },
+    "detail": {
+     "ok": true,
+     "n": 316,
+     "ms": 740,
+     "title": "东京复仇者"
+    },
+    "toc": {
+     "ok": true,
+     "n": 316
+    },
+    "content": {
+     "ok": true,
+     "n": 21,
+     "ms": 225,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.hongyue8.co_",
+   "name": "📂去读读小说网",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 4003,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 2420,
+    "ms": 13540,
+    "title": "我的年代怎么还有四合院 作者：晴瑶的小白猫 类别：其他类型 状态：连载 更新：2…"
+   },
+   "toc": {
+    "ok": true,
+    "n": 2420
+   },
+   "content": {
+    "ok": true,
+    "n": 24,
+    "ms": 884,
+    "media": false
+   },
+   "totalMs": 18427,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 6,
+     "ms": 2415,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 4109,
+     "ms": 31028,
+     "title": "人族镇守使 作者：白驹易逝 类别：玄幻魔法 状态：连载 更新：2026-10-0…"
+    },
+    "toc": {
+     "ok": true,
+     "n": 4109
+    },
+    "content": {
+     "ok": true,
+     "n": 148,
+     "ms": 1247,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.huarenv5.com",
+   "name": "⚡📂华人论坛（须登陆）存档",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3437,
+    "kw": "我的",
+    "err": "NETWORK@request:连接被拒绝（端口未开放）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3437,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 12679,
+     "cat": "未来幻想"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "http___www.huigre.com",
+   "name": "📂灰色小说网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1477,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 300,
+    "ms": 33259,
+    "title": "我真的不想做人生赢家"
+   },
+   "toc": {
+    "ok": true,
+    "n": 300
+   },
+   "content": {
+    "ok": true,
+    "n": 346,
+    "ms": 9635,
+    "media": false
+   },
+   "totalMs": 44371,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 12,
+     "ms": 436,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 384,
+     "ms": 5192,
+     "title": "都重生了谁谈恋爱啊"
+    },
+    "toc": {
+     "ok": true,
+     "n": 384
+    },
+    "content": {
+     "ok": true,
+     "n": 402,
+     "ms": 8670,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.hunhun.cc",
+   "name": "⚡📂混混小说网",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 839,
+    "kw": "校花别哭了！宝藏女同桌才是我的白月光"
+   },
+   "detail": {
+    "ok": true,
+    "n": 140,
+    "ms": 1557,
+    "title": "校花别哭了！宝藏女同桌才是我的白月光"
+   },
+   "toc": {
+    "ok": true,
+    "n": 140
+   },
+   "content": {
+    "ok": true,
+    "n": 839,
+    "ms": 10670,
+    "media": false
+   },
+   "totalMs": 13066,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 468,
+     "cat": "玄幻"
+    },
+    "detail": {
+     "ok": true,
+     "n": 371,
+     "ms": 1808,
+     "title": "从车迟国开始，布局西游"
+    },
+    "toc": {
+     "ok": true,
+     "n": 371
+    },
+    "content": {
+     "ok": true,
+     "n": 74,
+     "ms": 19335,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.ik258.net",
+   "name": "📂艾克小说网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 15,
+    "kw": "我的",
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 15,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 9,
+     "cat": "首页"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "http___www.itxtbook.net",
+   "name": "📂小说之家",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1235,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 182,
+    "ms": 1333,
+    "title": "我的余额每天自动加零"
+   },
+   "toc": {
+    "ok": true,
+    "n": 182
+   },
+   "content": {
+    "ok": true,
+    "n": 31,
+    "ms": 41266,
+    "media": false
+   },
+   "totalMs": 43834,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 645,
+     "cat": "玄幻"
+    },
+    "detail": {
+     "ok": true,
+     "n": 152,
+     "ms": 2091,
+     "title": "开局互送未亡人：获金刚不坏神功"
+    },
+    "toc": {
+     "ok": true,
+     "n": 152
+    },
+    "content": {
+     "ok": true,
+     "n": 12,
+     "ms": 16265,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.jingzhi5.com",
+   "name": "⚡📂经致文学",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 331,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 2,
+    "ms": 222,
+    "title": "断亲当天，我的老房拆迁了"
+   },
+   "toc": {
+    "ok": true,
+    "n": 2
+   },
+   "content": {
+    "ok": true,
+    "n": 171,
+    "ms": 131,
+    "media": false
+   },
+   "totalMs": 684
+  },
+  {
+   "id": "http___www.kuuai.com",
+   "name": "📂快读网",
+   "search": {
+    "ok": true,
+    "n": 19,
+    "ms": 941,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 129,
+    "ms": 1382,
+    "title": "我的老爹也修仙"
+   },
+   "toc": {
+    "ok": true,
+    "n": 129
+   },
+   "content": {
+    "ok": true,
+    "n": 139,
+    "ms": 8902,
+    "media": false
+   },
+   "totalMs": 11225,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 11,
+     "ms": 462,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 197,
+     "ms": 1340,
+     "title": "末世灾变，我能合成进化剂"
+    },
+    "toc": {
+     "ok": true,
+     "n": 197
+    },
+    "content": {
+     "ok": true,
+     "n": 1379,
+     "ms": 18047,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.kyxsw.info",
+   "name": "⚡📂️快眼小说",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 472,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 283,
+    "title": "末日成神：我的我的我的都是我的异能"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 755,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 30,
+     "ms": 347,
+     "cat": "玄幻魔法"
+    },
+    "detail": {
+     "ok": true,
+     "n": 0,
+     "ms": 310,
+     "title": "苟在仙宗打铁，悄悄修成道祖"
+    },
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "http___www.liudatxt.la_",
+   "name": "⚡📂溜达小说",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 750,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 454,
+    "title": "末日成神：我的我的我的都是我的异能"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 92,
+    "ms": 233,
+    "media": false
+   },
+   "totalMs": 1437
+  },
+  {
+   "id": "http___www.lsds.cn__yc",
+   "name": "📂连尚读书",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 364,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 364,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 405,
+     "cat": "现实"
+    },
+    "detail": {
+     "ok": true,
+     "n": 100,
+     "ms": 800,
+     "title": "河庄梦情"
+    },
+    "toc": {
+     "ok": true,
+     "n": 100
+    },
+    "content": {
+     "ok": true,
+     "n": 9,
+     "ms": 3290,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.lwshuku.org",
+   "name": "📂️乐文小说",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 710,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 1421,
+    "title": "末日成神：我的我的我的都是我的异能"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 884,
+    "ms": 15113,
+    "media": false
+   },
+   "totalMs": 17244
+  },
+  {
+   "id": "http___www.miaobige.cc",
+   "name": "⚡📂笔趣阁",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 874,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 210,
+    "ms": 1490,
+    "title": "我的神级岗位"
+   },
+   "toc": {
+    "ok": true,
+    "n": 210
+   },
+   "content": {
+    "ok": true,
+    "n": 538,
+    "ms": 22638,
+    "media": false
+   },
+   "totalMs": 25002,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 12,
+     "ms": 432,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 68,
+     "ms": 1646,
+     "title": "意外怀了暗恋对象他哥的崽"
+    },
+    "toc": {
+     "ok": true,
+     "n": 68
+    },
+    "content": {
+     "ok": true,
+     "n": 1413,
+     "ms": 17774,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.mxjtedu.com_",
+   "name": "⚡📂梦想文学",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 462,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 1140,
+    "title": "《末日成神：我的我的我的都是我的异能》"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 2676,
+    "ms": 10612,
+    "media": false
+   },
+   "totalMs": 12214
+  },
+  {
+   "id": "http___www.oneceng.com",
+   "name": "⚡📂万层中文",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 462,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 2,
+    "ms": 446,
+    "title": "《我的闺蜜不是人》"
+   },
+   "toc": {
+    "ok": true,
+    "n": 2
+   },
+   "content": {
+    "ok": true,
+    "n": 248,
+    "ms": 497,
+    "media": false
+   },
+   "totalMs": 1405
+  },
+  {
+   "id": "http___www.pingshu365.com",
+   "name": "🔊天天评书",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1193,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 30,
+    "ms": 135,
+    "title": "谁动了我的婚礼"
+   },
+   "toc": {
+    "ok": true,
+    "n": 30
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 2791,
+    "media": false
+   },
+   "totalMs": 4119
+  },
+  {
+   "id": "http___www.pinshulou.com",
+   "name": "📂品书楼小说网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 926,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 307,
+    "ms": 2166,
+    "title": "我的未婚妻是主播"
+   },
+   "toc": {
+    "ok": true,
+    "n": 307
+   },
+   "content": {
+    "ok": true,
+    "n": 725,
+    "ms": 18198,
+    "media": false
+   },
+   "totalMs": 21290,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 10,
+     "ms": 661,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 219,
+     "ms": 2240,
+     "title": "高门小婢"
+    },
+    "toc": {
+     "ok": true,
+     "n": 219
+    },
+    "content": {
+     "ok": true,
+     "n": 1013,
+     "ms": 21117,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.pksge.la",
+   "name": "⚡📂平凡文学",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 510,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 272,
+    "title": "末日成神：我的我的我的都是我的异能"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 92,
+    "ms": 252,
+    "media": false
+   },
+   "totalMs": 1034
+  },
+  {
+   "id": "http___www.powanjuan.cc_",
+   "name": "📂破万卷吧",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 2103,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 157,
+    "ms": 406,
+    "title": "重生泰坦巨神，我的细胞全是玩家"
+   },
+   "toc": {
+    "ok": true,
+    "n": 157
+   },
+   "content": {
+    "ok": true,
+    "n": 99,
+    "ms": 477,
+    "media": false
+   },
+   "totalMs": 2986,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 776,
+     "cat": "都市言情"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "http___www.qiexs.cc",
+   "name": "⚡📂企鹅小说",
+   "search": {
+    "ok": true,
+    "n": 30,
+    "ms": 1372,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 744,
+    "ms": 726,
+    "title": "小师妹用土味情话干翻各路天骄"
+   },
+   "toc": {
+    "ok": true,
+    "n": 744
+   },
+   "content": {
+    "ok": true,
+    "n": 164,
+    "ms": 453,
+    "media": false
+   },
+   "totalMs": 2551
+  },
+  {
+   "id": "http___www.qiushu.info",
+   "name": "⚡📂求书网",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 814,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 265,
+    "title": "末日成神：我的我的我的都是我的异能"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 92,
+    "ms": 203,
+    "media": false
+   },
+   "totalMs": 1282,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 100,
+     "ms": 380,
+     "cat": "总推荐榜"
+    },
+    "detail": {
+     "ok": true,
+     "n": 113,
+     "ms": 265,
+     "title": "侍劫"
+    },
+    "toc": {
+     "ok": true,
+     "n": 113
+    },
+    "content": {
+     "ok": true,
+     "n": 50,
+     "ms": 217,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.qq787.com",
+   "name": "📂亲亲小说",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1156,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 384,
+    "ms": 2091,
+    "title": "我的人偶钢铁侠"
+   },
+   "toc": {
+    "ok": true,
+    "n": 384
+   },
+   "content": {
+    "ok": true,
+    "n": 283,
+    "ms": 5191,
+    "media": false
+   },
+   "totalMs": 8438,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 11,
+     "ms": 770,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 54,
+     "ms": 1017,
+     "title": "城里人真的好奇怪呀"
+    },
+    "toc": {
+     "ok": true,
+     "n": 54
+    },
+    "content": {
+     "ok": true,
+     "n": 1050,
+     "ms": 13478,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.quexs.biz",
+   "name": "⚡📂唔缺小说",
+   "search": {
+    "ok": true,
+    "n": 15,
+    "ms": 1005,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 1086,
+    "title": "红雾末世我组建最强求生小队"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 2091
+  },
+  {
+   "id": "http___www.qunxs.com_",
+   "name": "📂车群小说",
+   "search": {
+    "ok": true,
+    "n": 15,
+    "ms": 1432,
+    "kw": "剑来"
+   },
+   "detail": {
+    "ok": true,
+    "n": 15,
+    "ms": 1265,
+    "title": "末日安全屋囤货求生"
+   },
+   "toc": {
+    "ok": true,
+    "n": 15
+   },
+   "content": {
+    "ok": true,
+    "n": 118,
+    "ms": 2065,
+    "media": false
+   },
+   "totalMs": 4762,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 6,
+     "ms": 460,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 598,
+     "ms": 2676,
+     "title": "放纵人生"
+    },
+    "toc": {
+     "ok": true,
+     "n": 598
+    },
+    "content": {
+     "ok": true,
+     "n": 76,
+     "ms": 863,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.ruoxia.com_",
+   "name": "⚡📂若夏",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 430,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 0,
+    "ms": 733,
+    "title": "我的三个姐姐"
+   },
+   "toc": null,
+   "content": null,
+   "totalMs": 1163
+  },
+  {
+   "id": "http___www.samsbook.com",
+   "name": "📂神马小说",
+   "search": {
+    "ok": true,
+    "n": 19,
+    "ms": 879,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 235,
+    "ms": 2244,
+    "title": "千亿女王包养我，校花女儿破大防"
+   },
+   "toc": {
+    "ok": true,
+    "n": 235
+   },
+   "content": {
+    "ok": true,
+    "n": 898,
+    "ms": 16423,
+    "media": false
+   },
+   "totalMs": 19546,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 12,
+     "ms": 438,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 65,
+     "ms": 825,
+     "title": "我要收了你"
+    },
+    "toc": {
+     "ok": true,
+     "n": 65
+    },
+    "content": {
+     "ok": true,
+     "n": 803,
+     "ms": 19467,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.sdxs.cc",
+   "name": "📂搜读小说",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1163,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 128,
+    "ms": 1342,
+    "title": "木匠皇帝的自我救赎"
+   },
+   "toc": {
+    "ok": true,
+    "n": 128
+   },
+   "content": {
+    "ok": true,
+    "n": 402,
+    "ms": 27004,
+    "media": false
+   },
+   "totalMs": 29509,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 12,
+     "ms": 558,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 109,
+     "ms": 1422,
+     "title": "笨蛋美人失忆后"
+    },
+    "toc": {
+     "ok": true,
+     "n": 109
+    },
+    "content": {
+     "ok": true,
+     "n": 1419,
+     "ms": 19656,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.shfljx.com",
+   "name": "⚡📂笔趣阁",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 617,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 617
+  },
+  {
+   "id": "http___www.shucw.net",
+   "name": "📂书城",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1131,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1131
+  },
+  {
+   "id": "http___www.shuku520.net",
+   "name": "📂5书库",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 1463,
+    "kw": "快穿"
+   },
+   "detail": {
+    "ok": true,
+    "n": 1967,
+    "ms": 1336,
+    "title": "快穿：别怕你还有我"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1967
+   },
+   "content": {
+    "ok": true,
+    "n": 60,
+    "ms": 497,
+    "media": false
+   },
+   "totalMs": 3296,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 46,
+     "ms": 672,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 3121,
+     "ms": 1548,
+     "title": "仙人消失之后"
+    },
+    "toc": {
+     "ok": true,
+     "n": 3121
+    },
+    "content": {
+     "ok": true,
+     "n": 78,
+     "ms": 511,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.shuqusk.net",
+   "name": "⚡📂思路客",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 790,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 355,
+    "title": "末日成神：我的我的我的都是我的异能"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 2676,
+    "ms": 10847,
+    "media": false
+   },
+   "totalMs": 11992
+  },
+  {
+   "id": "http___www.silukezw.com",
+   "name": "⚡📂思路客",
+   "search": {
+    "ok": true,
+    "n": 19,
+    "ms": 1003,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 287,
+    "ms": 1462,
+    "title": "我的力气很大"
+   },
+   "toc": {
+    "ok": true,
+    "n": 287
+   },
+   "content": {
+    "ok": true,
+    "n": 954,
+    "ms": 31700,
+    "media": false
+   },
+   "totalMs": 34165,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 11,
+     "ms": 418,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 344,
+     "ms": 4525,
+     "title": "神佛竟是我自己"
+    },
+    "toc": {
+     "ok": true,
+     "n": 344
+    },
+    "content": {
+     "ok": true,
+     "n": 523,
+     "ms": 10642,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.sjshuku.com",
+   "name": "⚡📂手机小说",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 539,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 775,
+    "title": "末日成神：我的我的我的都是我的异能"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 94,
+    "ms": 258,
+    "media": false
+   },
+   "totalMs": 1572,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 293,
+     "cat": "武侠小说"
+    },
+    "detail": {
+     "ok": true,
+     "n": 1050,
+     "ms": 1336,
+     "title": "苟在留守村修仙真快活"
+    },
+    "toc": {
+     "ok": true,
+     "n": 1050
+    },
+    "content": {
+     "ok": true,
+     "n": 86,
+     "ms": 248,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.swangwx.la",
+   "name": "⚡📂神藏小说",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 1656,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 657,
+    "title": "末日成神：我的我的我的都是我的异能"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 92,
+    "ms": 1643,
+    "media": false
+   },
+   "totalMs": 3956,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 50,
+     "ms": 1468,
+     "cat": "玄幻小说"
+    },
+    "detail": {
+     "ok": true,
+     "n": 55,
+     "ms": 1386,
+     "title": "凡人武圣"
+    },
+    "toc": {
+     "ok": true,
+     "n": 55
+    },
+    "content": {
+     "ok": true,
+     "n": 95,
+     "ms": 1689,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.taozitxt.net____",
+   "name": "📂桃子小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1276,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1276,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 392,
+     "cat": "综合类型"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "http___www.tcmaoxin.org____",
+   "name": "⚡📂茂鑫小说",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 466,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 807,
+    "title": "末日成神：我的我的我的都是我的异能"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 92,
+    "ms": 263,
+    "media": false
+   },
+   "totalMs": 1536
+  },
+  {
+   "id": "http___www.tiandizw.com",
+   "name": "📂天地中文",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 996,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 666,
+    "ms": 674,
+    "title": "刀子：我的抗战从八佰开始"
+   },
+   "toc": {
+    "ok": true,
+    "n": 666
+   },
+   "content": {
+    "ok": true,
+    "n": 103,
+    "ms": 162,
+    "media": false
+   },
+   "totalMs": 1832,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 856,
+     "cat": "全部"
+    },
+    "detail": {
+     "ok": true,
+     "n": 0,
+     "ms": 344,
+     "title": "蒸汽大明：从黄浦江拆到马六甲"
+    },
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "http___www.tshu8.com",
+   "name": "📂天书小说网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1086,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 100,
+    "ms": 60022,
+    "title": "我的爷爷是至尊"
+   },
+   "toc": {
+    "ok": true,
+    "n": 100
+   },
+   "content": {
+    "ok": true,
+    "n": 755,
+    "ms": 12708,
+    "media": false
+   },
+   "totalMs": 73816,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 12,
+     "ms": 383,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 128,
+     "ms": 1565,
+     "title": "网贷买号你要分手，游戏入侵你已急哭"
+    },
+    "toc": {
+     "ok": true,
+     "n": 128
+    },
+    "content": {
+     "ok": true,
+     "n": 758,
+     "ms": 60020,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.tycqzw.info",
+   "name": "⚡📂天域",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 613,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 248,
+    "title": "末日成神：我的我的我的都是我的异能"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 93,
+    "ms": 229,
+    "media": false
+   },
+   "totalMs": 1090,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 50,
+     "ms": 256,
+     "cat": "玄幻"
+    },
+    "detail": {
+     "ok": true,
+     "n": 462,
+     "ms": 326,
+     "title": "我能活化技能"
+    },
+    "toc": {
+     "ok": true,
+     "n": 462
+    },
+    "content": {
+     "ok": true,
+     "n": 78,
+     "ms": 231,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.x81zws.com_",
+   "name": "⚡📂八一中文网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2965,
+    "kw": "我的",
+    "err": "NETWORK@request:连接被拒绝（端口未开放）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2965,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 2959,
+     "cat": "玄幻魔法"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "http___www.xbiqugu.la",
+   "name": "⚡📂香书小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 27,
+    "kw": "我的",
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 27,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 27,
+     "cat": "玄幻小说"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "http___www.xbiquta.info",
+   "name": "📂炫书网",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 289,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 323,
+    "title": "《末日成神：我的我的我的都是我的异能》"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 92,
+    "ms": 130,
+    "media": false
+   },
+   "totalMs": 742
+  },
+  {
+   "id": "http___www.xheiyan.org",
+   "name": "📂️黑岩",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "kw": "我的",
+    "err": "SOURCE_DISABLED@validate: enabled:"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 3
+  },
+  {
+   "id": "http___www.xkushu.org",
+   "name": "⚡📂三五中文",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 537,
+    "kw": "我的",
+    "err": "NETWORK@request:DNS 解析失败（域名可能已失效）（域名解析不出地址（域名失效，或本机 DNS 被污染/被拦截））"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 537,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 30,
+     "ms": 316,
+     "cat": "玄幻奇幻"
+    },
+    "detail": {
+     "ok": true,
+     "n": 424,
+     "ms": 380,
+     "title": "开局自曝系统，家族助我娶妻成仙！"
+    },
+    "toc": {
+     "ok": true,
+     "n": 424
+    },
+    "content": {
+     "ok": true,
+     "n": 110,
+     "ms": 258,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.xqishuta.org_",
+   "name": "⚡📂奇书网",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 258,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 890,
+    "title": "《末日成神：我的我的我的都是我的异能》"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 94,
+    "ms": 129,
+    "media": false
+   },
+   "totalMs": 1277,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 15,
+     "ms": 557,
+     "cat": "玄幻奇幻"
+    },
+    "detail": {
+     "ok": true,
+     "n": 360,
+     "ms": 961,
+     "title": "《万倍返还：我，圣母，逆伐斩杀线》"
+    },
+    "toc": {
+     "ok": true,
+     "n": 360
+    },
+    "content": {
+     "ok": true,
+     "n": 90,
+     "ms": 484,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.xquanben.net",
+   "name": "📂新书本网",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 1593,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 731,
+    "ms": 6235,
+    "title": "重生高中，我的悠哉修仙日常"
+   },
+   "toc": {
+    "ok": true,
+    "n": 731
+   },
+   "content": {
+    "ok": true,
+    "n": 98,
+    "ms": 493,
+    "media": false
+   },
+   "totalMs": 8321,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 6,
+     "ms": 776,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 377,
+     "ms": 3374,
+     "title": "大明：让你死谏，你怎么真死啊？"
+    },
+    "toc": {
+     "ok": true,
+     "n": 377
+    },
+    "content": {
+     "ok": true,
+     "n": 81,
+     "ms": 497,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.xsabc.com",
+   "name": "⚡📂小说ABC",
+   "search": {
+    "ok": true,
+    "n": 19,
+    "ms": 881,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 182,
+    "ms": 1363,
+    "title": "我的余额每天自动加零"
+   },
+   "toc": {
+    "ok": true,
+    "n": 182
+   },
+   "content": {
+    "ok": true,
+    "n": 752,
+    "ms": 15045,
+    "media": false
+   },
+   "totalMs": 17289,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 11,
+     "ms": 415,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 83,
+     "ms": 890,
+     "title": "重生后找到了孩子她爹"
+    },
+    "toc": {
+     "ok": true,
+     "n": 83
+    },
+    "content": {
+     "ok": true,
+     "n": 482,
+     "ms": 7750,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.xwenxuem.com",
+   "name": "📂女生文学",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 647,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 69,
+    "ms": 627,
+    "title": "末日成神：我的我的我的都是我的异能"
+   },
+   "toc": {
+    "ok": true,
+    "n": 69
+   },
+   "content": {
+    "ok": true,
+    "n": 92,
+    "ms": 282,
+    "media": false
+   },
+   "totalMs": 1556,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 30,
+     "ms": 293,
+     "cat": "周榜"
+    },
+    "detail": {
+     "ok": true,
+     "n": 280,
+     "ms": 324,
+     "title": "嫡枝难嫁"
+    },
+    "toc": {
+     "ok": true,
+     "n": 280
+    },
+    "content": {
+     "ok": true,
+     "n": 3,
+     "ms": 262,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.xxtxt.com",
+   "name": "📂星星小说",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 867,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 341,
+    "ms": 3120,
+    "title": "离婚后，我的神豪游戏成真了"
+   },
+   "toc": {
+    "ok": true,
+    "n": 341
+   },
+   "content": {
+    "ok": true,
+    "n": 692,
+    "ms": 10539,
+    "media": false
+   },
+   "totalMs": 14526,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 12,
+     "ms": 431,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 300,
+     "ms": 2582,
+     "title": "被退婚五次，她嫁残王夫君却躺赢"
+    },
+    "toc": {
+     "ok": true,
+     "n": 300
+    },
+    "content": {
+     "ok": true,
+     "n": 548,
+     "ms": 11629,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.ygzww.com___",
+   "name": "📂阳光中文网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 874,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 237,
+    "ms": 1406,
+    "title": "我只想安静地当赘婿"
+   },
+   "toc": {
+    "ok": true,
+    "n": 237
+   },
+   "content": {
+    "ok": true,
+    "n": 933,
+    "ms": 17925,
+    "media": false
+   },
+   "totalMs": 20205,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 12,
+     "ms": 510,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 65,
+     "ms": 989,
+     "title": "我要收了你"
+    },
+    "toc": {
+     "ok": true,
+     "n": 65
+    },
+    "content": {
+     "ok": true,
+     "n": 803,
+     "ms": 15379,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.yjxsw.com",
+   "name": "📂永久小说",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 904,
+    "kw": "凡人"
+   },
+   "detail": {
+    "ok": true,
+    "n": 162,
+    "ms": 1094,
+    "title": "凡人：开局捡个仙鼎最新章节"
+   },
+   "toc": {
+    "ok": true,
+    "n": 162
+   },
+   "content": {
+    "ok": true,
+    "n": 427,
+    "ms": 15247,
+    "media": false
+   },
+   "totalMs": 17245,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 12,
+     "ms": 443,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 359,
+     "ms": 1399,
+     "title": "英灵时代：开局觉醒飞将军最新章节"
+    },
+    "toc": {
+     "ok": true,
+     "n": 359
+    },
+    "content": {
+     "ok": true,
+     "n": 1021,
+     "ms": 19143,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.yunxuange.cc_",
+   "name": "⚡📂云轩阁小说网",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1110,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 326,
+    "ms": 2899,
+    "title": "我有手工系统"
+   },
+   "toc": {
+    "ok": true,
+    "n": 326
+   },
+   "content": {
+    "ok": true,
+    "n": 25,
+    "ms": 61135,
+    "media": false
+   },
+   "totalMs": 65144,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 882,
+     "cat": "玄幻"
+    },
+    "detail": {
+     "ok": true,
+     "n": 126,
+     "ms": 1575,
+     "title": "黄皮子偷鸡，我请二郎神放哮天犬"
+    },
+    "toc": {
+     "ok": true,
+     "n": 126
+    },
+    "content": {
+     "ok": true,
+     "n": 7,
+     "ms": 60017,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.yxgxs.org___",
+   "name": "📂云霄小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 455,
+    "kw": "我的",
+    "err": "RULE_PARSE@parse:URI malformed"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 455
+  },
+  {
+   "id": "http___www.zhkanshu.com_",
+   "name": "📂八一中文网『移动屏蔽』",
+   "search": {
+    "ok": true,
+    "n": 4,
+    "ms": 6124,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 348,
+    "ms": 38392,
+    "title": "娘子，龙袍请穿好,我要读书的！"
+   },
+   "toc": {
+    "ok": true,
+    "n": 348
+   },
+   "content": {
+    "ok": true,
+    "n": 544,
+    "ms": 16122,
+    "media": false
+   },
+   "totalMs": 60638,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 12,
+     "ms": 473,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 84,
+     "ms": 839,
+     "title": "雨悸"
+    },
+    "toc": {
+     "ok": true,
+     "n": 84
+    },
+    "content": {
+     "ok": true,
+     "n": 91,
+     "ms": 1952,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.zzdushu.com___",
+   "name": "📂滋滋读书",
+   "search": {
+    "ok": true,
+    "n": 19,
+    "ms": 1301,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 34,
+    "ms": 1613,
+    "title": "我的阴阳故事录"
+   },
+   "toc": {
+    "ok": true,
+    "n": 34
+   },
+   "content": {
+    "ok": true,
+    "n": 188,
+    "ms": 23651,
+    "media": false
+   },
+   "totalMs": 26565,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 10,
+     "ms": 520,
+     "cat": "首页"
+    },
+    "detail": {
+     "ok": true,
+     "n": 148,
+     "ms": 1490,
+     "title": "鬼东西"
+    },
+    "toc": {
+     "ok": true,
+     "n": 148
+    },
+    "content": {
+     "ok": true,
+     "n": 843,
+     "ms": 23063,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___yz4.chaoxing.com",
+   "name": "🏛古典文学",
+   "search": {
+    "ok": true,
+    "n": 25,
+    "ms": 257,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 33,
+    "ms": 504,
+    "title": "我的汉语教学与国际推广"
+   },
+   "toc": {
+    "ok": true,
+    "n": 33
+   },
+   "content": {
+    "ok": true,
+    "n": 10,
+    "ms": 247,
+    "media": false
+   },
+   "totalMs": 1008,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 17,
+     "ms": 78,
+     "cat": "❀ ❀超星推荐❀ ❀"
+    },
+    "detail": {
+     "ok": true,
+     "n": 20,
+     "ms": 236,
+     "title": "小桔灯"
+    },
+    "toc": {
+     "ok": true,
+     "n": 20
+    },
+    "content": {
+     "ok": true,
+     "n": 1,
+     "ms": 201,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___z.303wx.com_",
+   "name": "⚡📂33文学",
+   "search": {
+    "ok": true,
+    "n": 808,
+    "ms": 2410,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 13,
+    "ms": 875,
+    "title": "我的虫族文怎么这样"
+   },
+   "toc": {
+    "ok": true,
+    "n": 13
+   },
+   "content": {
+    "ok": true,
+    "n": 165,
+    "ms": 1109,
+    "media": false
+   },
+   "totalMs": 4394,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 349,
+     "cat": "青春"
+    },
+    "detail": {
+     "ok": true,
+     "n": 17,
+     "ms": 704,
+     "title": "外挂是人生模拟器"
+    },
+    "toc": {
+     "ok": true,
+     "n": 17
+    },
+    "content": {
+     "ok": true,
+     "n": 115,
+     "ms": 850,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___m.weibo.cn",
+   "name": "📖微博",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 28,
+    "kw": "我的",
+    "err": "NETWORK@request:URL 非法"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 28,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 88,
+     "cat": "罗小黑战记"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  }
+ ]
+}

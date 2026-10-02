@@ -1,0 +1,2125 @@
+{
+ "base": "http://127.0.0.1:3559",
+ "date": "fb9",
+ "total": 60,
+ "concurrency": 2,
+ "elapsedMs": 316767,
+ "sources": [
+  {
+   "id": "APP____",
+   "name": "听小说APP[短剧_官方本地解密]",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 600,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 27,
+    "ms": 165,
+    "title": "我的模特竟是大总裁"
+   },
+   "toc": {
+    "ok": true,
+    "n": 27
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 161,
+    "media": true
+   },
+   "totalMs": 926,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 50,
+     "ms": 421,
+     "cat": "排行榜"
+    },
+    "detail": {
+     "ok": true,
+     "n": 80,
+     "ms": 295,
+     "title": "带着仓库到大明"
+    },
+    "toc": {
+     "ok": true,
+     "n": 80
+    },
+    "content": {
+     "ok": true,
+     "n": 0,
+     "ms": 177,
+     "media": true
+    }
+   }
+  },
+  {
+   "id": "__-____",
+   "name": "添加-目录网址",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "kw": "我的",
+    "err": "SOURCE_INVALID@request: searchUrl:添加-目录网址"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4
+  },
+  {
+   "id": "__Lofter",
+   "name": "📖Lofter",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 178,
+    "kw": "我的",
+    "err": "RULE_PARSE:HTML_AS_JSON"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 178,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 550,
+     "cat": "🐾我的足迹"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "___",
+   "name": "爱发电",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 2,
+    "kw": "沙雕",
+    "err": "SOURCE_DISABLED@validate: enabled:"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 2,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 2,
+     "err": "SOURCE_DISABLED@validate: enabled:"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "____APP",
+   "name": "花花短剧APP[本地解密_自动解锁剧集]",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 138,
+    "kw": "我的",
+    "err": "NETWORK@request:UNABLE_TO_GET_ISSUER_CERT_LOCALLY：unable to get local issuer…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 138,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 103,
+     "cat": "古装剧场"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "____________",
+   "name": "七猫四合一本地版（同人）",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 247,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 8,
+    "ms": 240,
+    "title": "我的"
+   },
+   "toc": {
+    "ok": true,
+    "n": 8
+   },
+   "content": {
+    "ok": true,
+    "n": 39,
+    "ms": 124,
+    "media": false
+   },
+   "totalMs": 611,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 50,
+     "ms": 188,
+     "cat": "推荐榜"
+    },
+    "detail": {
+     "ok": true,
+     "n": 1337,
+     "ms": 887,
+     "title": "镇压诸天"
+    },
+    "toc": {
+     "ok": true,
+     "n": 1337
+    },
+    "content": {
+     "ok": true,
+     "n": 58,
+     "ms": 68,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "____________by_______________",
+   "name": "番茄听书[官方]",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1389,
+    "kw": "十日终焉"
+   },
+   "detail": {
+    "ok": true,
+    "n": 1497,
+    "ms": 10871,
+    "title": "十日终焉"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1497
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 286,
+    "media": false
+   },
+   "totalMs": 12546,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 1077,
+     "cat": "都市"
+    },
+    "detail": {
+     "ok": true,
+     "n": 1600,
+     "ms": 10135,
+     "title": "我不是戏神"
+    },
+    "toc": {
+     "ok": true,
+     "n": 1600
+    },
+    "content": {
+     "ok": false,
+     "n": 0,
+     "ms": 327,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___101.35.133.34_5000",
+   "name": "🍅 番茄小说聚合API",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 1361,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 16,
+    "ms": 6230,
+    "title": "我的！"
+   },
+   "toc": {
+    "ok": true,
+    "n": 16
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "media": false
+   },
+   "totalMs": 7594,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 30,
+     "ms": 1412,
+     "cat": "巅峰榜(男女合频)"
+    },
+    "detail": {
+     "ok": true,
+     "n": 1934,
+     "ms": 13519,
+     "title": "我不是戏神"
+    },
+    "toc": {
+     "ok": true,
+     "n": 1934
+    },
+    "content": {
+     "ok": false,
+     "n": 0,
+     "ms": 2,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___m.fushutxt.cc___",
+   "name": "福书网🎃[分页]",
+   "search": {
+    "ok": true,
+    "n": 3,
+    "ms": 908,
+    "kw": "冒牌货"
+   },
+   "detail": {
+    "ok": true,
+    "n": 76,
+    "ms": 240,
+    "title": "当我折腾完真少爷，发现自己是冒牌货"
+   },
+   "toc": {
+    "ok": true,
+    "n": 76
+   },
+   "content": {
+    "ok": true,
+    "n": 119,
+    "ms": 234,
+    "media": false
+   },
+   "totalMs": 1382,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 30,
+     "ms": 331,
+     "cat": "最近更新"
+    },
+    "detail": {
+     "ok": true,
+     "n": 90,
+     "ms": 238,
+     "title": "老婆老婆老婆！你开开窍啊！"
+    },
+    "toc": {
+     "ok": true,
+     "n": 90
+    },
+    "content": {
+     "ok": true,
+     "n": 134,
+     "ms": 248,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "http___www.h528.com",
+   "name": "風月文學網 h528",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1192,
+    "kw": "我的",
+    "err": "NETWORK@request:连接被重置"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1192,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 1072,
+     "cat": "人妻熟女"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "http___zuidazy.org",
+   "name": "最大资源网-http://zuidazy.org",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 1124,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 357,
+    "title": "我的心愿"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 956,
+    "media": true
+   },
+   "totalMs": 2437,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 407,
+     "cat": "动作片"
+    },
+    "detail": {
+     "ok": true,
+     "n": 2,
+     "ms": 302,
+     "title": "敢死队4：最终章"
+    },
+    "toc": {
+     "ok": true,
+     "n": 2
+    },
+    "content": {
+     "ok": true,
+     "n": 0,
+     "ms": 251,
+     "media": true
+    }
+   }
+  },
+  {
+   "id": "https___38.34.172.127_",
+   "name": "夜伴书屋",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 573,
+    "kw": "我的",
+    "err": "NETWORK@request:TLS 证书域名不匹配（站点证书问题）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 573,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 604,
+     "cat": "奇幻·玄幻"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___app-api.pixiv.net_",
+   "name": "🐱Pixiv小喵",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 6,
+    "kw": "我的",
+    "err": "SOURCE_DISABLED@validate: enabled:"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 6,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 6,
+     "err": "SOURCE_DISABLED@validate: enabled:"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___app-api.pixiv.net___",
+   "name": "🐱Pixiv小喵（自动翻译）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 5,
+    "kw": "我的",
+    "err": "SOURCE_DISABLED@validate: enabled:"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 5,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 6,
+     "err": "SOURCE_DISABLED@validate: enabled:"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___app.unifans.io_feed",
+   "name": "引力圈【只能搜索作者】",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 901,
+    "kw": "我的",
+    "hint": "站点返回：{ \"code\": 410, \"message\": \"There is no authorization in headers.\", \"data\": …"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 901,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 388,
+     "cat": "标签"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___blog.xbookcn.net",
+   "name": "中文成人文学网-短篇(简体)",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 21530,
+    "kw": "我的",
+    "err": "NETWORK@request:连接超时（本机未在 10s 内建立连接（常见成因：本机连接数被占满、DNS 被污染、或该站需走代理而 Node 的 fe…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 21530,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 22132,
+     "cat": "精选作品"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___fq.taijiwang.top",
+   "name": "🍅 番茄小说聚合API",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 1907,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 16,
+    "ms": 8318,
+    "title": "我的！"
+   },
+   "toc": {
+    "ok": true,
+    "n": 16
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 3,
+    "media": false
+   },
+   "totalMs": 10228,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 30,
+     "ms": 3045,
+     "cat": "巅峰榜(男女合频)"
+    },
+    "detail": {
+     "ok": true,
+     "n": 1934,
+     "ms": 8555,
+     "title": "我不是戏神"
+    },
+    "toc": {
+     "ok": true,
+     "n": 1934
+    },
+    "content": {
+     "ok": false,
+     "n": 0,
+     "ms": 2,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___ixdzs8.com",
+   "name": "爱下电子（优）",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 3732,
+    "kw": "洪荒之龙族称霸"
+   },
+   "detail": {
+    "ok": true,
+    "n": 30,
+    "ms": 626,
+    "title": "洪荒之龙族称霸"
+   },
+   "toc": {
+    "ok": true,
+    "n": 30
+   },
+   "content": {
+    "ok": true,
+    "n": 45,
+    "ms": 5707,
+    "media": false
+   },
+   "totalMs": 10065,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 3285,
+     "cat": "玄幻"
+    },
+    "detail": {
+     "ok": true,
+     "n": 1183,
+     "ms": 44256,
+     "title": "择天记"
+    },
+    "toc": {
+     "ok": true,
+     "n": 1183
+    },
+    "content": {
+     "ok": true,
+     "n": 155,
+     "ms": 4818,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___jmcomicqa.cc",
+   "name": "🎨禁漫天堂",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1722,
+    "kw": "我的",
+    "err": "NETWORK@request:TLS 证书已过期（站点证书问题）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1722,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 3436,
+     "cat": "全部"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___kxmanhua.com",
+   "name": "🔞开心看漫画",
+   "search": {
+    "ok": true,
+    "n": 24,
+    "ms": 1171,
+    "kw": "爱"
+   },
+   "detail": {
+    "ok": true,
+    "n": 5,
+    "ms": 462,
+    "title": "最棒的她"
+   },
+   "toc": {
+    "ok": true,
+    "n": 5
+   },
+   "content": {
+    "ok": true,
+    "n": 262,
+    "ms": 556,
+    "media": false
+   },
+   "totalMs": 2189,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 24,
+     "ms": 404,
+     "cat": "全部漫画"
+    },
+    "detail": {
+     "ok": true,
+     "n": 19,
+     "ms": 443,
+     "title": "[3D]奸魔再世"
+    },
+    "toc": {
+     "ok": true,
+     "n": 19
+    },
+    "content": {
+     "ok": false,
+     "n": 0,
+     "ms": 423,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___m.66shuwu.com",
+   "name": "阳光小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 704,
+    "kw": "我的",
+    "hint": "站点返回：{\"code\":1,\"msg\":\"搜索太频繁，请在 3 秒后再重新搜索\",\"data\":\"\"}"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 704
+  },
+  {
+   "id": "https___m.czqiumao.com_",
+   "name": "秋猫小说(待修改)",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 375,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 375,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 103
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___m.lianaiya.com_",
+   "name": "笔趣阁·恋爱呀",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1357,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1357,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 437,
+     "cat": "玄幻小说"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___m.qimanwu.app",
+   "name": "奇漫屋（qimanwu）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1926,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1926,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 732,
+     "cat": "排行榜"
+    },
+    "detail": {
+     "ok": true,
+     "n": 90,
+     "ms": 358,
+     "title": "说谎的小狗会被吃掉的"
+    },
+    "toc": {
+     "ok": true,
+     "n": 90
+    },
+    "content": {
+     "ok": true,
+     "n": 140,
+     "ms": 600,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___m.uaa.com",
+   "name": "UAA小说·言璃版",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 4,
+    "kw": "我的",
+    "err": "SOURCE_INVALID@request: searchUrl:UAA小说·言璃版"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 4,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 5
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___mu-jie.cc_musicBox___",
+   "name": "枫叶音乐盒",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 375,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 1,
+    "ms": 210,
+    "title": "我的 (feat. 李大奔BENZO & GALI)"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1
+   },
+   "content": {
+    "ok": true,
+    "n": 0,
+    "ms": 667,
+    "media": true
+   },
+   "totalMs": 1252,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 30,
+     "ms": 407,
+     "cat": "🎵 推荐歌单"
+    },
+    "detail": {
+     "ok": true,
+     "n": 94,
+     "ms": 369,
+     "title": "夜行城市节拍精选"
+    },
+    "toc": {
+     "ok": true,
+     "n": 94
+    },
+    "content": {
+     "ok": true,
+     "n": 0,
+     "ms": 5826,
+     "media": true
+    }
+   }
+  },
+  {
+   "id": "https___mulides-pyfq.ms.show_",
+   "name": "🍅木里书屋🍅",
+   "search": {
+    "ok": true,
+    "n": 9,
+    "ms": 830,
+    "kw": "我的26岁女房客"
+   },
+   "detail": {
+    "ok": true,
+    "n": 807,
+    "ms": 2909,
+    "title": "我的26岁女房客"
+   },
+   "toc": {
+    "ok": true,
+    "n": 807
+   },
+   "content": {
+    "ok": true,
+    "n": 59,
+    "ms": 441,
+    "media": false
+   },
+   "totalMs": 4180,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 356,
+     "cat": "番茄书架"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___ocean.shuqireader.com",
+   "name": "书旗听书本地源（同人）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 952,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 952,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 149,
+     "cat": "多角色听书"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___pixiv__.luoyacheng.ip-ddns.com",
+   "name": "🌈pixiv小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 287,
+    "kw": "我的",
+    "err": "NETWORK@request:TLS 证书域名不匹配（站点证书问题）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 287,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 339,
+     "cat": "动态"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___pixiv__.luoyacheng.ip-ddns.com_____",
+   "name": "🌈pixiv小说（免梯小说漫画）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 320,
+    "kw": "我的",
+    "err": "NETWORK@request:TLS 证书域名不匹配（站点证书问题）"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 320,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 361,
+     "cat": "动态"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___shuhuangw.com",
+   "name": "书荒网",
+   "search": {
+    "ok": true,
+    "n": 1,
+    "ms": 1825,
+    "kw": "星渊纪元"
+   },
+   "detail": {
+    "ok": true,
+    "n": 100,
+    "ms": 632,
+    "title": "星渊纪元"
+   },
+   "toc": {
+    "ok": true,
+    "n": 100
+   },
+   "content": {
+    "ok": true,
+    "n": 51,
+    "ms": 503,
+    "media": false
+   },
+   "totalMs": 2960,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 30,
+     "ms": 664,
+     "cat": "玄幻"
+    },
+    "detail": {
+     "ok": true,
+     "n": 100,
+     "ms": 587,
+     "title": "道痕：从残缺入道开始长生"
+    },
+    "toc": {
+     "ok": true,
+     "n": 100
+    },
+    "content": {
+     "ok": true,
+     "n": 180,
+     "ms": 523,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___so.html5.qq.com_v2___",
+   "name": "松鹤庭沐·言璃版",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 333,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 991,
+    "ms": 1416,
+    "title": "1987我的年代"
+   },
+   "toc": {
+    "ok": true,
+    "n": 991
+   },
+   "content": {
+    "ok": true,
+    "n": 123,
+    "ms": 158,
+    "media": false
+   },
+   "totalMs": 1907,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 470,
+     "cat": "都市"
+    },
+    "detail": {
+     "ok": true,
+     "n": 13213,
+     "ms": 12962,
+     "title": "校花的贴身高手"
+    },
+    "toc": {
+     "ok": true,
+     "n": 13213
+    },
+    "content": {
+     "ok": true,
+     "n": 83,
+     "ms": 141,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___twkan.com",
+   "name": "台湾小说网 TWKan",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 672,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 672
+  },
+  {
+   "id": "https___www.13txt.net_",
+   "name": "138阅读网🌟",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 26231,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 26231,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 11467,
+     "cat": "玄幻小说"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___www.aijjxs.com",
+   "name": "久久小说网",
+   "search": {
+    "ok": true,
+    "n": 10,
+    "ms": 1336,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 108,
+    "ms": 520,
+    "title": "我的鱼是强制分配的/我的鱼是国家分配的 内容简介 下载与说明 猜您喜欢 热门武侠…"
+   },
+   "toc": {
+    "ok": true,
+    "n": 108
+   },
+   "content": {
+    "ok": true,
+    "n": 16,
+    "ms": 235,
+    "media": false
+   },
+   "totalMs": 2091,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 10,
+     "ms": 286,
+     "cat": "穿越"
+    },
+    "detail": {
+     "ok": true,
+     "n": 94,
+     "ms": 477,
+     "title": "六零年代女大厨 内容简介 下载与说明 猜您喜欢 热门穿越小说下载 上下部翻页"
+    },
+    "toc": {
+     "ok": true,
+     "n": 94
+    },
+    "content": {
+     "ok": true,
+     "n": 27,
+     "ms": 223,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___www.asianfanfics.com",
+   "name": "Aff",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 11751,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 11751,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 4629,
+     "cat": "我的订阅"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___www.banzhu44444444.net___",
+   "name": "第一版主·言璃版",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1858,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1858,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 509,
+     "cat": "全部"
+    },
+    "detail": {
+     "ok": true,
+     "n": 83,
+     "ms": 2520,
+     "title": "蚀梦传说"
+    },
+    "toc": {
+     "ok": true,
+     "n": 83
+    },
+    "content": {
+     "ok": true,
+     "n": 619,
+     "ms": 6112,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___www.boluomao.com",
+   "name": "菠萝猫小说v2.2",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1104,
+    "kw": "我的",
+    "err": "RULE_PARSE@parse:无法从中转页获取到签名令牌(_t)｜运行期 32:19 | throw new Error(\"无法从中转页获取到签名令牌…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1104,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 1332,
+     "cat": "我的书架"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___www.cunshu.la",
+   "name": "存书啦",
+   "search": {
+    "ok": true,
+    "n": 15,
+    "ms": 2054,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 844,
+    "ms": 496,
+    "title": "我的生活能开挂 加料修改"
+   },
+   "toc": {
+    "ok": true,
+    "n": 844
+   },
+   "content": {
+    "ok": true,
+    "n": 3100,
+    "ms": 27616,
+    "media": false
+   },
+   "totalMs": 30166,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 15,
+     "ms": 345,
+     "cat": "最新上传"
+    },
+    "detail": {
+     "ok": true,
+     "n": 262,
+     "ms": 416,
+     "title": "soushu2023.com@综漫群聊：爸爸活被雪乃报警 作者：黑黑发黑[搜书吧…"
+    },
+    "toc": {
+     "ok": true,
+     "n": 262
+    },
+    "content": {
+     "ok": true,
+     "n": 4532,
+     "ms": 14908,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___www.fanren7.com",
+   "name": "凡人小说网🌟",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 20889,
+    "kw": "我的",
+    "err": "NETWORK@request:连接超时（本机未在 10s 内建立连接（常见成因：本机连接数被占满、DNS 被污染、或该站需走代理而 Node 的 fe…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 20889,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 21403,
+     "cat": "奇幻·玄幻"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___www.ihuaben.com",
+   "name": "话本小说",
+   "search": {
+    "ok": true,
+    "n": 30,
+    "ms": 434,
+    "kw": "月莎"
+   },
+   "detail": {
+    "ok": true,
+    "n": 124,
+    "ms": 630,
+    "title": "孙梦梦：小豆包的妹妹"
+   },
+   "toc": {
+    "ok": true,
+    "n": 124
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 366,
+    "media": false,
+    "err": "RULE_PARSE:NOT_A_FUNCTION:doc.createElement is not a function"
+   },
+   "totalMs": 1431,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 100,
+     "ms": 337,
+     "cat": "点击榜"
+    },
+    "detail": {
+     "ok": true,
+     "n": 4060,
+     "ms": 2331,
+     "title": "综影视男神都爱我"
+    },
+    "toc": {
+     "ok": true,
+     "n": 4060
+    },
+    "content": {
+     "ok": false,
+     "n": 0,
+     "ms": 247,
+     "media": false,
+     "err": "RULE_PARSE:NOT_A_FUNCTION:doc.createElement is not a function"
+    }
+   }
+  },
+  {
+   "id": "https___www.kelexs.com",
+   "name": "可乐小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 19,
+    "kw": "我的",
+    "err": "RULE_PARSE@parse:Illegal return statement｜运行期 3:16 | return { | ^｜片段={ let to…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 19
+  },
+  {
+   "id": "https___www.kelexs.com_",
+   "name": "可乐小说（使用webView环境）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1974,
+    "kw": "我的",
+    "hint": "站点返回：签名校验失败"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1974,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 8
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___www.m.libahao2.com",
+   "name": "篱笆好文学",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1124,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1124,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 221,
+     "cat": "首页"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___www.mangacopy.com",
+   "name": "拷贝轻小说[Yolo]",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1191,
+    "kw": "我被告白之后",
+    "err": "NETWORK@request:连接被重置"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1191,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 1401
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___www.manwaye.cc",
+   "name": "漫蛙",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 667,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 50,
+    "ms": 391,
+    "title": "请弄脏我的女朋友30 请弄脏我的女朋友"
+   },
+   "toc": {
+    "ok": true,
+    "n": 50
+   },
+   "content": {
+    "ok": true,
+    "n": 151,
+    "ms": 1560,
+    "media": false
+   },
+   "totalMs": 2618,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 1000,
+     "ms": 1639,
+     "cat": "全部"
+    },
+    "detail": {
+     "ok": true,
+     "n": 106,
+     "ms": 459,
+     "title": "死者之书"
+    },
+    "toc": {
+     "ok": true,
+     "n": 106
+    },
+    "content": {
+     "ok": true,
+     "n": 120,
+     "ms": 1100,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___www.mqzjw.com",
+   "name": "奇漫屋（mqzjw）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 21186,
+    "kw": "我的",
+    "err": "NETWORK@request:连接超时（本机未在 10s 内建立连接（常见成因：本机连接数被占满、DNS 被污染、或该站需走代理而 Node 的 fe…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 21186,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 43203,
+     "err": "NETWORK@request:连接超时（本机未在 10s 内建立连接（常见成因：本机连接数被占满、DNS 被污染、或该站需走代理而 Node 的 fe…"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___www.mwwz.cc",
+   "name": "🥝猕猴桃漫画",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 796,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 50,
+    "ms": 671,
+    "title": "请弄脏我的女朋友30 请弄脏我的女朋友"
+   },
+   "toc": {
+    "ok": true,
+    "n": 50
+   },
+   "content": {
+    "ok": true,
+    "n": 151,
+    "ms": 1638,
+    "media": false
+   },
+   "totalMs": 3105,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 10,
+     "ms": 939,
+     "cat": "全部"
+    },
+    "detail": {
+     "ok": true,
+     "n": 106,
+     "ms": 696,
+     "title": "死者之书"
+    },
+    "toc": {
+     "ok": true,
+     "n": 106
+    },
+    "content": {
+     "ok": true,
+     "n": 120,
+     "ms": 1143,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___www.pinshuzhai.com",
+   "name": "品书斋🌟",
+   "search": {
+    "ok": true,
+    "n": 7,
+    "ms": 2689,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 13,
+    "ms": 744,
+    "title": "夏天、烟火和我的尸体"
+   },
+   "toc": {
+    "ok": true,
+    "n": 13
+   },
+   "content": {
+    "ok": true,
+    "n": 8,
+    "ms": 610,
+    "media": false
+   },
+   "totalMs": 4043,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 10,
+     "ms": 1090,
+     "cat": "书香文库"
+    },
+    "detail": {
+     "ok": true,
+     "n": 20,
+     "ms": 665,
+     "title": "马可瓦尔多"
+    },
+    "toc": {
+     "ok": true,
+     "n": 20
+    },
+    "content": {
+     "ok": true,
+     "n": 23,
+     "ms": 1283,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___www.ppshu.net",
+   "name": "皮皮小说（登录搜索）",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1362,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1362,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 30,
+     "ms": 317,
+     "cat": "玄幻修真"
+    },
+    "detail": {
+     "ok": true,
+     "n": 142,
+     "ms": 623,
+     "title": "人皮裂缝CP，"
+    },
+    "toc": {
+     "ok": true,
+     "n": 142
+    },
+    "content": {
+     "ok": true,
+     "n": 1,
+     "ms": 276,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___www.rrssk.com_",
+   "name": "可乐小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1752,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1752,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 751,
+     "cat": "全部小说"
+    },
+    "detail": {
+     "ok": true,
+     "n": 100,
+     "ms": 652,
+     "title": "大院家属的女当家"
+    },
+    "toc": {
+     "ok": true,
+     "n": 100
+    },
+    "content": {
+     "ok": false,
+     "n": 0,
+     "ms": 241,
+     "media": false,
+     "err": "RULE_PARSE:NOT_A_FUNCTION:doc.selectFirst is not a function"
+    }
+   }
+  },
+  {
+   "id": "https___www.shudugu.org_",
+   "name": "速读谷",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 24962,
+    "kw": "我的",
+    "err": "NETWORK@request:连接超时（本机未在 10s 内建立连接（常见成因：本机连接数被占满、DNS 被污染、或该站需走代理而 Node 的 fe…"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 24962,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 24845,
+     "cat": "最近更新"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___www.snxsw.com",
+   "name": "少年小说网",
+   "search": {
+    "ok": true,
+    "n": 50,
+    "ms": 1429,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 22,
+    "ms": 763,
+    "title": "拒绝我的表白后校草室友后悔了"
+   },
+   "toc": {
+    "ok": true,
+    "n": 22
+   },
+   "content": {
+    "ok": false,
+    "n": 0,
+    "ms": 906,
+    "media": false
+   },
+   "totalMs": 3098,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 30,
+     "ms": 297,
+     "cat": "玄幻修真"
+    },
+    "detail": {
+     "ok": true,
+     "n": 4330,
+     "ms": 22107,
+     "title": "惊鸿"
+    },
+    "toc": {
+     "ok": true,
+     "n": 4330
+    },
+    "content": {
+     "ok": true,
+     "n": 124,
+     "ms": 1282,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___www.uaa.com",
+   "name": "UAA小说·言璃版",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1447,
+    "kw": "我的",
+    "err": "NETWORK@request:连接被重置"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1447,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 1430,
+     "cat": "最新上架"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___www.xiaoxiaoshuo8.com",
+   "name": "千白羽轻小说交流站",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 1370,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 1370,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 38,
+     "ms": 589,
+     "cat": "全部小说"
+    },
+    "detail": {
+     "ok": true,
+     "n": 1231,
+     "ms": 780,
+     "title": "转生为坏女人后，我成了我的仇人?"
+    },
+    "toc": {
+     "ok": true,
+     "n": 1231
+    },
+    "content": {
+     "ok": true,
+     "n": 1,
+     "ms": 216,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___www.yaoluku.com",
+   "name": "要撸小说",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 12744,
+    "kw": "我的"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 12744,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 26289,
+     "cat": "最新"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___www.zongheng.com___zhbyjm7783",
+   "name": "纵横中文网api[搜书专用]",
+   "search": {
+    "ok": true,
+    "n": 20,
+    "ms": 351,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 1411,
+    "ms": 855,
+    "title": "我的江湖往事"
+   },
+   "toc": {
+    "ok": true,
+    "n": 1411
+   },
+   "content": {
+    "ok": true,
+    "n": 84,
+    "ms": 457,
+    "media": false
+   },
+   "totalMs": 1663,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 20,
+     "ms": 194,
+     "cat": "月票榜"
+    },
+    "detail": {
+     "ok": true,
+     "n": 1118,
+     "ms": 768,
+     "title": "齐天"
+    },
+    "toc": {
+     "ok": true,
+     "n": 1118
+    },
+    "content": {
+     "ok": true,
+     "n": 160,
+     "ms": 216,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___xn--pxtr7m.com",
+   "name": "📖废文网",
+   "search": {
+    "ok": false,
+    "n": 0,
+    "ms": 34,
+    "kw": "我的",
+    "err": "SOURCE_DISABLED@validate: enabled:"
+   },
+   "detail": null,
+   "toc": null,
+   "content": null,
+   "totalMs": 34,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 20,
+     "err": "SOURCE_DISABLED@validate: enabled:"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  },
+  {
+   "id": "https___yswhub.cc",
+   "name": "御宅屋🌟",
+   "search": {
+    "ok": true,
+    "n": 100,
+    "ms": 2009,
+    "kw": "我的"
+   },
+   "detail": {
+    "ok": true,
+    "n": 50,
+    "ms": 1964,
+    "title": "我的绝色美女村花"
+   },
+   "toc": {
+    "ok": true,
+    "n": 50
+   },
+   "content": {
+    "ok": true,
+    "n": 60,
+    "ms": 744,
+    "media": false
+   },
+   "totalMs": 4717,
+   "explore": {
+    "home": {
+     "ok": true,
+     "n": 10,
+     "ms": 665,
+     "cat": "耽美"
+    },
+    "detail": {
+     "ok": true,
+     "n": 50,
+     "ms": 1118,
+     "title": "说好的女主全都性转了"
+    },
+    "toc": {
+     "ok": true,
+     "n": 50
+    },
+    "content": {
+     "ok": true,
+     "n": 46,
+     "ms": 639,
+     "media": false
+    }
+   }
+  },
+  {
+   "id": "https___ztopaq7zrz.hq555.icu_1678",
+   "name": "Icu",
+   "search": {
+    "ok": true,
+    "n": 76,
+    "ms": 624,
+    "kw": "绿帽"
+   },
+   "detail": {
+    "ok": true,
+    "n": 15,
+    "ms": 582,
+    "title": "绿帽老公的极品淫妻"
+   },
+   "toc": {
+    "ok": true,
+    "n": 15
+   },
+   "content": {
+    "ok": true,
+    "n": 108,
+    "ms": 392,
+    "media": false
+   },
+   "totalMs": 1598,
+   "explore": {
+    "home": {
+     "ok": false,
+     "n": 0,
+     "ms": 547,
+     "err": "NETWORK@request:unknown scheme"
+    },
+    "detail": null,
+    "toc": null,
+    "content": null
+   }
+  }
+ ]
+}
