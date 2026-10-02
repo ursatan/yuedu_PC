@@ -20,6 +20,63 @@
 
 ---
 
+## 2026-10-02（`#213` 文档拆分 + 用户 Add `#214`/`#215` 本地书导入体验）
+
+### a. 用户 Add 1：导入 txt 报「Not Found」+ 问「txt 有什么要求」
+
+- **先回答**：TXT **没有格式硬性要求** —— 编码自动探测（BOM → 严格 UTF-8 → UTF-16 零字节规律 →
+  `gb18030` 兜底），分章走 26 条内置目录规则（12 条默认启用）挑「分章最多」的那条，一条都不命中就按 10KB 硬切。
+  所以「随便一个 txt」本来就能导入；**任何后缀是 `.txt` 的非空文件都会解析成功**（`core/local-book/txt.ts`）。
+- **真因不在文件上，在服务端版本上**：报错串是 Fastify 默认 notFound 的
+  `{"error":"Not Found","message":"Route POST:/api/local-books/import not found","statusCode":404}`，
+  而接线层把 `o?.error` 原样透出 ⇒ 界面只剩 **「Not Found」** ⇒ 用户会一直去改自己的 txt。
+  ⇒ `apps/web/src/user-data.ts` 新增 `isMissingRoute(j, status)`（`req()` 与导入共用）：
+  判据是「`status===404` 且 body 是 Fastify 的路由不存在形态（`error==='Not Found' && statusCode===404`
+  或 `message` 匹配 `Route … not found`，或纯文本 `Not Found`）」，命中就给
+  「服务端没有这个接口 —— 请关闭并重新运行 start-server.bat」。
+  ★ 为什么判据安全：本仓业务 404 一律带自己的码（`BOOK_NOT_FOUND` / `CHAPTER_NOT_FOUND`），不会是这个形态。
+
+### b. 用户 Add 2：导入本地书的交互（两部分）
+
+1. **入口下移到标题下方**：原来 `.bs-manage` 两枚按钮与 `.bs-title` **同一 flex 行** ⇒ 230px 左栏里
+   被标题挤成竖排换行（用户截图可见）。改 `.bs-head` 为 `flex-direction: column`，新增 `.bs-tools` 一行
+   等宽放两枚按钮。**判据用几何**（标题底边 ≤ 按钮组顶边、两按钮顶边差 ≤2px），不靠肉眼。
+2. **复用「加入书架」对话框**：`AddToShelfDialog` 新增 `#extra` **具名插槽**（放在分组选择**之上**，
+   向后兼容 —— 组件本身仍不 import 任何本地书类型）。ShelfView 在插槽里放
+   「📄 选择本地书籍」（`multiple`、按 `name|size|lastModified` 去重、可逐条删）+ 已选列表。
+   确认流程：逐个 `importLocalBookFile` → `reader.hydrateShelf()` → 按 `encodeItemKey(b.key)` 匹配这批书
+   → `moveBooksToGroup(groupId)`。**未选文件不关框**；**取消零副作用**；**失败改用 toast**（原先 `window.alert`
+   会阻塞且无头里测不了）。
+3. 顺带补一个空洞：导入入口原先只写在 `v-else`（有书才渲染）⇒ **书架清空后再也导不进来**；空态也加了入口。
+
+### c. 验收（临时实例 :3411，**未碰用户 3000**）
+
+`scripts/probe-214-local-import.mjs` —— **46/46**：空态入口 · 标题/按钮几何 · 点开＝同一个 `.ats-panel` ·
+未选文件不关框且不落库 · 多选两文件 · **重复挑同一文件不重复列出** · 就地新建分组后下拉自动选中 ·
+点「导入」后服务端多 2 本且 `origin=loc_book`、`group>0` · 取消后服务端不变 ·
+**⑦ 用 CDP `Fetch` 把导入请求伪造成「路由不存在 404」⇒ 断言提示可执行且不再含 `Not Found`**（防空转＝前一轮同流程成功导入）。
+另有全仓 `pnpm -r typecheck` 0 错误、`apps/web/dist` 重建。
+
+### d. `#213`：拆 `docs/live/agent-notes.md`
+
+- 实测 **17814 非空白**，超 `docs/README.md` 的 live 容忍线（5000）3.5 倍 ⇒ 按主题拆成
+  `live/notes-{collab,probe,env,conventions-ui,conventions-data,ops,local-book}.md`
+  （非空白 1239 / 2404 / 2940 / 4695 / 3275 / 2346 / 1701），**原文搬运、零信息丢失**；
+  `agent-notes.md` 只留索引（分册表 + `topics/` 与技能指针）。
+- ★ **拆分时发现一个丢信息风险**：`MEMORY.md` 里有 4 条**只写在它自己**（不在 `agent-notes.md`）的坑
+  —— `bookSourceUrl` 规范化 / `ShelfBook` 没有 `lastRead` / 累加型 API 不能用于恢复备份 /
+  给前端 import 的类型要放契约层 —— 已**并入 `notes-conventions-data.md` 末节**，再压 MEMORY.md。
+- `docs/README.md` live 表补 7 行；MEMORY.md 3999 → **2996** 非空白（此前超 3000 导致注入被截断）。
+- 自查口径：`len(re.sub(r'\s','',s))`（**非空白**字符）。
+
+### e. 顺手登记 `#216`（docs 阈值维护）
+
+同轮自查发现**三处 live/logs 文件已超阈值**：`project-status.md` ≈5.3K（容忍 5000）·
+`backlog.md` ≈9.9K（编号唯一源，**只许外移不许删条目**）· **本文件 ≈23.7K**（logs 阈值 8000 ⇒ 应轮换）。
+按项目惯例**不静默放过、也不擅自大改** ⇒ 登记 **`#216`**（`backlog.md` §4），下一轮按规则处理。
+
+---
+
 ## 2026-10-01（`#184` 用户 Add：封面字距两处 + 发现页布局四点）
 
 ### a. 封面字距（两张放大截图指出的两处）
