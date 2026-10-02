@@ -26,6 +26,7 @@ import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出
 import ShelfGroupManager from '../components/ShelfGroupManager.vue';
 import GroupEditDialog from '../components/GroupEditDialog.vue';
 import AddToShelfDialog from '../components/AddToShelfDialog.vue';
+import CoverEditorDialog from '../components/CoverEditorDialog.vue'; /* `#204` 换自定义封面 */
 import { toast } from '../toast';
 
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
@@ -293,6 +294,61 @@ function openDetail(b: ShelfBook) {
   void reader.openShelfBook(b, { read: false });
 }
 
+/* ★ 用户 2026-10-02 Add：点封面 = 点「继续」⇒ 直接进阅读。
+   根因：`.poster` 一直有 `cursor:pointer`（说明设计上本就该可点），但**没有挂任何 handler** ——
+   卡片根节点的 `@click="manageMode && toggleSelect(...)"` 在非管理模式下条件为假 ⇒ 点了什么也不做。
+   修法：**封面本体接管点击**，语义与浮层里的「▶ 继续」完全一致（同一个 `openReader`），
+   避免两套逻辑漂移。管理模式仍走「选中」，不冲突（管理模式下浮层本身是删除/分组）。 */
+function onPosterClick(b: ShelfBook): void {
+  if (manageMode.value) {
+    if (b.key) toggleSelect(b);
+    return;
+  }
+  openReader(b);
+}
+
+/** 封面的悬浮提示：把「点封面 = 继续/开始」写进 title，兼作无障碍标签。 */
+function posterTitle(b: ShelfBook): string {
+  const go = b.lastChapter ? '继续阅读' : '开始阅读';
+  return manageMode.value ? `${b.title}（点一下选中）` : `${b.title} —— 点封面${go}`;
+}
+
+/* ---------------- `#204` 换自定义封面 ---------------- */
+
+/**
+ * 正在编辑封面的那本书（`null` = 对话框关闭）。
+ *
+ * ★ 这里**不能**只用 `v-if="coverEditBook"` 挂对话框 —— 换完封面后 `onCoverDone()` 会
+ *   `hydrateShelf()` 换掉整个 books 数组，`coverEditBook` 一变 null，**对话框会当场消失**
+ *   （用户刚点「清除」，框就没了，没法接着操作；实测探针抓到了）。
+ *   所以对话框用 `coverEditKey`（稳定的 key 字符串）控制显示，书对象每次现查。
+ */
+const coverEditKey = ref<string | null>(null);
+const coverEditBook = computed<ShelfBook | null>(
+  () => filteredBooks.value.find((b) => b.key === coverEditKey.value) ?? null,
+);
+
+function openCoverEditor(b: ShelfBook): void {
+  if (!b.key) {
+    toast('这本书缺少主键（key 为空），换封面需要它 —— 试试刷新书架');
+    return;
+  }
+  coverEditKey.value = b.key;
+}
+
+/**
+ * 换完封面：重新 hydrate 拿服务端的新记录。
+ * ★ 必须在 hydrate **之后**才关对话框 —— 否则 `coverEditBook` 先变 null，
+ *   `hasCustom`（清除按钮该不该亮）拿到的是旧数据。
+ */
+async function onCoverDone(): Promise<void> {
+  await reader.hydrateShelf();
+  toast('封面已更新');
+}
+
+function closeCoverEditor(): void {
+  coverEditKey.value = null;
+}
 /** 单本删除：也走「删除确认」（用户 5-3 要求确认后再删） */
 function onDeleteOne(b: ShelfBook) {
   selected.value = new Set(b.key ? [b.key] : []);
@@ -520,7 +576,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
               :class="{ sel: manageMode && r.book.key && selected.has(r.book.key) }"
               @click="manageMode && toggleSelect(r.book)"
             >
-              <div class="poster" :class="posterClass(i)">
+              <div
+                class="poster" :class="posterClass(i)"
+                :title="posterTitle(r.book)"
+                :data-shelf-poster="r.book.key ?? ''"
+                @click.stop="onPosterClick(r.book)"
+              >
                 <!-- `#163`：封面统一走 CoverImage。
                      ⚠️ 原先这里叠了一层 `.ph`（封面上再画一遍书名作者），且用 `plain` 禁止组件画字 ——
                      那套是为了「避免同一段字出现两次」，代价是**有真封面时下方信息也一起被隐藏**
@@ -560,6 +621,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
                 </div>
                 <div v-else class="cover-actions">
                   <button class="cover-btn ghost" @click.stop="openDetail(r.book)">ⓘ 详情</button>
+                  <!-- `#204`：换自定义封面。放这里而不是设置页，因为「看着这张封面想换」的场景就在书架。 -->
+                  <button class="cover-btn ghost" title="换封面（上传图片 / 用图片地址 / 清除）" data-cover-open @click.stop="openCoverEditor(r.book)">🖼 换封面</button>
                   <button class="cover-btn primary" @click.stop="openReader(r.book)">▶ {{ r.book.lastChapter ? '继续' : '开始' }}</button>
                 </div>
               </div>
@@ -645,6 +708,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
     <GroupEditDialog
       v-if="newGroupOpen" title="新建分组"
       @submit="onCreateGroup" @close="newGroupOpen = false"
+    />
+    <!-- `#204` 换自定义封面 -->
+    <CoverEditorDialog
+      v-if="coverEditKey" :book="coverEditBook"
+      @close="closeCoverEditor()" @done="onCoverDone()"
     />
   </div>
 </template>
@@ -775,6 +843,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   .bs-layout { grid-template-columns: 1fr; }
 }
 /* ============================ 5-1 封面进度条 / 未读角标 ============================ */
+/* ★ 用户 2026-10-02：封面本体可点（= 「继续」）。这两个角标是**纯展示**，
+   若吃掉指针事件，点在数字/进度条上会「点了没反应」⇒ 显式穿透。 */
+.pc-prog, .pc-unread { pointer-events: none; }
 .pc-prog {
   position: absolute; left: 0; right: 0; bottom: 0; height: 4px;
   background: rgba(0, 0, 0, 0.45); border-radius: 0 0 8px 8px; overflow: hidden;
