@@ -205,10 +205,33 @@ export async function runAction(
     body: JSON.stringify({ sourceId, action, ...opts }),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(describeRunError(j, r.status));
   showRunToasts(j);
   showNetTruncatedNotice(j);
   return j;
+}
+
+/**
+ * **`#226`：把 `/api/run` 失败的「人话原因」拼进错误文本**（此前整条链路都丢掉了它）。
+ *
+ * 服务端已经给出了可读原因（`detail.input`，如「TLS 证书链无法验证（站点证书问题）」），
+ * 但 `runAction` 只抛 `j.error`（形如 `NETWORK@request`）⇒ 界面上只剩一串标签，
+ * 用户分不清是「域名失效」「超时」还是「证书链不完整」—— 而**后者浏览器能开、引擎打不开**，
+ * 差别全在 `detail.input` 里。这条对**所有错误类别**生效（不是给某一个源打补丁）。
+ */
+/** 导出只为可测（纯函数，无副作用）；调用方仍走 `runAction` */
+export function describeRunError(j: unknown, status: number): string {
+  const obj = (j ?? {}) as Record<string, unknown>;
+  const tag = String(obj.error ?? status);
+  const detail = (obj.detail ?? {}) as Record<string, unknown>;
+  const reason = typeof detail.input === 'string' ? detail.input.trim() : '';
+  if (!reason || tag.includes(reason)) return tag;
+  // 证书类：补一句用户能懂的解释。★ 不做「忽略证书校验」的开关 —— 那是安全妥协
+  // （Legado 上游也没有），站点自己在 nginx 上补中间证书才是正解。
+  const hint = /证书|certificate|TLS|SSL/i.test(reason)
+    ? '（站点证书链不完整：浏览器会自动补全缺失的中间证书，引擎不做补全 ⇒ 浏览器能开、这里打不开。属站点侧问题）'
+    : '';
+  return `${tag} · ${reason}${hint}`;
 }
 
 /**
