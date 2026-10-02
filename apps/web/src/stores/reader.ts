@@ -23,6 +23,8 @@ import {
   listBooks as listBooksRemote,
   listGroups as listGroupsRemote,
   listHighlights as listHighlightsRemote,
+  listChapters as listChaptersRemote,
+  getLocalBookContent,
   putBook as putBookRemote,
   putBookmark as putBookmarkRemote,
   putGroup as putGroupRemote,
@@ -55,6 +57,8 @@ import {
   fillGlobalReaderPrefs,
   isDefaultGlobalReaderPrefs,
   mergeReadStyle,
+  LOCAL_TAG,
+  localBookPayload,
   pickReadStyle,
   type BookHighlight,
   type GlobalReaderPrefs,
@@ -1668,6 +1672,61 @@ export const useReaderStore = defineStore('reader', () => {
   /** 本次详情是否来自**本地缓存**（UI 用它提示「本地数据 · 点刷新重新拉取」，用户 5-4） */
   const detailFromCache = ref(false);
 
+  /* ---- `#202` 本地书：详情/正文都走服务端本地书通道，**不经过引擎**（本地书没有 sourceId） ---- */
+
+  /** 这本书是不是本地书（`origin === LOCAL_TAG`） */
+  function isLocalBook(src: string): boolean {
+    return src === LOCAL_TAG;
+  }
+
+  /** 本地书某一章在前端侧的 payload（取正文要用 `index`） */
+  function localChapterId(index: number): { index: number } {
+    return { index };
+  }
+
+  /**
+   * 本地书的详情/目录：目录早就由导入端点**落库**了，这里只是读回来。
+   *
+   * 为什么必须单独一条口：引擎的 `detail` 要 `sourceId`，而本地书**没有源**；
+   * 硬走引擎只会得到「源不存在」。
+   */
+  async function fetchLocalBookDetail(src: string, payload: unknown, key?: string): Promise<ReaderDetail> {
+    const shelfKey = key ?? itemKey(src, payload);
+    const book = shelf.value.find((x) => x.key === shelfKey);
+    const rows = await listChaptersRemote(encodeItemKey(shelfKey));
+    return {
+      title: book?.title ?? '',
+      ...(book?.author ? { author: book.author } : {}),
+      ...(book?.cover ? { cover: book.cover } : {}),
+      chapters: rows.map((c) => ({ title: c.title, payload: localChapterId(c.index) })),
+    } as ReaderDetail;
+  }
+
+  /** 详情取数统一口：本地书 → 本地通道；其余 → 引擎 */
+  async function fetchDetail(src: string, payload: unknown, key?: string): Promise<ReaderDetail> {
+    if (isLocalBook(src)) return fetchLocalBookDetail(src, payload, key);
+    return (await runAction(src, 'detail', { id: JSON.stringify(payload) })) as ReaderDetail;
+  }
+
+  /**
+   * 正文取数统一口（同上）。
+   *
+   * ⚠️ 本地书**没有 payload 里的 chapterUrl**，定位靠章号 `index`（目录行里存的）。
+   */
+  async function fetchContent(
+    src: string,
+    bookPayload: unknown,
+    ch: { title?: string; payload: unknown },
+  ): Promise<{ title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean; media?: { url: string; format?: string; alternatives?: string[]; headers?: Record<string, string> } }> {
+    if (isLocalBook(src)) {
+      const idx = Number((ch.payload as { index?: number } | undefined)?.index ?? -1);
+      if (!Number.isFinite(idx) || idx < 0) throw new Error('本地书章节缺少章号（目录可能已损坏，重新导入一次即可）');
+      const r = await getLocalBookContent(encodeItemKey(itemKey(src, bookPayload)), idx);
+      return { title: r.title, paragraphs: r.paragraphs };
+    }
+    return (await runAction(src, 'content', { id: JSON.stringify(ch.payload ?? {}) })) as never;
+  }
+
   /**
    * 详情/目录：**已在书架的书优先读本地**（用户 5-2/5-4）。
    *
@@ -1695,7 +1754,7 @@ export const useReaderStore = defineStore('reader', () => {
           return;
         }
       }
-      const r = (await runAction(sourceId.value, 'detail', { id: JSON.stringify(payload) })) as ReaderDetail;
+      const r = await fetchDetail(sourceId.value, payload);
       detail.value = mergeDetail(detail.value, r);
       detailFromCache.value = false;
       // 目录到位 → 记「更新时间」与章节总数（只对已在书架的书生效，见 noteTocLoaded）
@@ -1748,10 +1807,7 @@ export const useReaderStore = defineStore('reader', () => {
     contentLoading.value = true;
     detailErr.value = '';
     try {
-      const r = (await runAction(sourceId.value, 'content', { id: JSON.stringify(ch.payload ?? {}) })) as {
-        title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean;
-        media?: { url: string; format?: string; alternatives?: string[]; headers?: Record<string, string> };
-      };
+      const r = await fetchContent(sourceId.value, it0.value?.payload, ch);
       // 引擎的 ContentRule.title 会修正章节名（有些站点标题只能在正文页取到）
       const p = purify(r.title ?? ch.title, r.paragraphs ?? []);
       chapter.value = { title: p.title, paragraphs: p.paragraphs, subContent: r.subContent, imageStyle: r.imageStyle, imageDecode: r.imageDecode, media: r.media };
@@ -1816,10 +1872,7 @@ export const useReaderStore = defineStore('reader', () => {
    * （`cacheChapters` 调的是 `openChapter`），5-5 的自动预缓存会让它必现，所以这里拆开。
    */
   async function fetchAndCacheChapter(ch: { title: string; payload: unknown }): Promise<void> {
-    const r = (await runAction(sourceId.value, 'content', { id: JSON.stringify(ch.payload ?? {}) })) as {
-      title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean;
-      media?: { url: string; format?: string; alternatives?: string[]; headers?: Record<string, string> };
-    };
+    const r = await fetchContent(sourceId.value, it0.value?.payload, ch);
     await putCachedChapter(sourceId.value, ch.payload, {
       ...(r.title ? { title: r.title } : {}),
       paragraphs: r.paragraphs ?? [],
@@ -2070,7 +2123,7 @@ export const useReaderStore = defineStore('reader', () => {
       }
       // ---- ② 本地没有才请求上游，并回写 ----
       if (!used) {
-        const r = (await runAction(b.sourceId, 'detail', { id: JSON.stringify(b.payload ?? {}) })) as ReaderDetail;
+        const r = await fetchDetail(b.sourceId, b.payload, key);
         if (r) detail.value = mergeDetail(detail.value, r);
         if (detail.value?.chapters?.length) void putBookMeta(key, detail.value);
       }
@@ -2109,14 +2162,15 @@ export const useReaderStore = defineStore('reader', () => {
    *    未读角标据此**高亮**（`BooksAdapterGrid.kt:100`）；读完一次即清零（`saveProgress`）。
    */
   async function updateShelfBooks(books: ShelfBook[]): Promise<void> {
-    const targets = books.filter((b) => b.canUpdate !== false);
+    // 本地书 `canUpdate === false`（导入时按上游语义置的），再显式排一次本地书，语义更清楚
+    const targets = books.filter((b) => b.canUpdate !== false && !isLocalBook(b.sourceId));
     const my = ++shelfUpdateSeq;
     shelfUpdate.value = { running: true, done: 0, total: targets.length, failed: 0 };
     for (const b of targets) {
       if (my !== shelfUpdateSeq) return;
       const key = b.key ?? itemKey(b.sourceId, b.payload);
       try {
-        const r = (await runAction(b.sourceId, 'detail', { id: JSON.stringify(b.payload ?? {}) })) as ReaderDetail;
+        const r = await fetchDetail(b.sourceId, b.payload, key);
         const chapters = r?.chapters ?? [];
         if (chapters.length) {
           const before = b.totalChapterNum ?? 0;
@@ -2199,7 +2253,7 @@ export const useReaderStore = defineStore('reader', () => {
     reset();
     detailLoading.value = true;
     try {
-      const d = (await runAction(r.sourceId, 'detail', { id: JSON.stringify(r.payload ?? {}) })) as ReaderDetail;
+      const d = await fetchDetail(r.sourceId, r.payload);
       if (d) detail.value = mergeDetail(detail.value, d);
       noteTocLoaded(detail.value?.chapters?.length ?? 0);
       // 书架条目迁到新源，保留已读进度（对齐 Legado 换源会更新 Book 记录）

@@ -61,6 +61,19 @@ export const BOOK_TYPE_ALL_LOCAL = BOOK_TYPE_ALL | BookType.local;
 /** 本地书籍的「书源」标志（BookType.kt:71） */
 export const LOCAL_TAG = 'loc_book';
 
+/**
+ * 本地书的 `payload` 约定：`{"fileName":"<原文件名>"}`（`#202`）。
+ *
+ * ★ 为什么要有这个约定：本仓书架的**主键是前端算的**
+ *   （`bookUrl = encodeItemKey(itemKey(origin, payload))`，见 `apps/web/src/utils/user-map.ts`）。
+ *   本地书没有「源给的 payload」，就用文件名当 payload —— 这样
+ *   「服务端存下的 `bookUrl`」与「前端从书回推的 key」**必然一致**，
+ *   续读进度 / 书签 / 高亮才不会因为 key 对不上而串或丢。
+ */
+export function localBookPayload(fileName: string): { fileName: string } {
+  return { fileName };
+}
+
 /** WebDAV 书籍的 origin 前缀（BookType.kt:76）——`origin` 以它开头表示可从 WebDAV 更新 */
 export const WEBDAV_TAG = 'webDav::';
 

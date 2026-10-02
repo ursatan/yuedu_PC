@@ -19,7 +19,7 @@ import { sourceStorageKeys } from '@yuedu/engine-legado';
 import { MacCmsEngine } from '@yuedu/engine-maccms';
 // 取图/媒体代理必须走**同一份网络护栏**（见 proxyHttp）——此前用裸 fetch，一页 60 张封面
 // 就是 60 个无上限的上游请求（用户实测过「同局域网其它设备卡死」的自伤形态）。
-import { createHttpClient, importSnapshot } from '@yuedu/core';
+import { createHttpClient, importSnapshot, importLocalBook, readLocalBookContent } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 import {
   openLoginWindow,
@@ -624,6 +624,178 @@ app.delete<{ Querystring: { name?: string } }>('/api/user/dict-rules', async (re
   const name = String(req.query?.name ?? '').trim();
   if (!name) return reply.code(400).send({ error: 'NAME_REQUIRED' });
   return { ok: await store.deleteDictRule(name), name };
+});
+
+/* ---------------- 本地书（`#202`：txt/epub 导入 + 取正文） ---------------- */
+
+/**
+ * 本地书原始文件目录（`<DATA_DIR>/local-books/`）。
+ *
+ * 为什么文件放服务端而不是浏览器：正文是从**原文件**按偏移/章节取的（见 `core/local-book`），
+ * 放在服务端才能被「换设备后接着读」——本地书进了服务端书架，就不再依赖某一台机器的浏览器存储。
+ */
+const LOCAL_BOOK_DIR = path.join(DATA_DIR, 'local-books');
+
+// Fastify 默认不解析 `application/octet-stream`（前端直接 PUT 文件字节用这个类型）
+app.addContentTypeParser(
+  'application/octet-stream',
+  { parseAs: 'buffer' },
+  (_req, body, done) => done(null, body),
+);
+
+/**
+ * 只保留**文件名**，去掉任何目录成分。
+ *
+ * 两个必须拦的东西：① `../` 穿越（`path.basename` 去掉目录后仍要再判一次）；
+ * ② Windows 非法字符（`:` `*` `?` 等，写文件会直接失败）。
+ */
+function safeLocalBookName(raw: string): string {
+  let base = raw;
+  try {
+    base = decodeURIComponent(raw);
+  } catch {
+    /* 不是合法 URL 编码就按原样用 */
+  }
+  base = path.basename(base).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim();
+  if (!base || base === '.' || base === '..') throw new Error('文件名无效');
+  if (base.length > 180) throw new Error('文件名过长（>180 字符）');
+  return base;
+}
+
+/** 由文件名得到磁盘路径（拼完再校验一次没跳出目录 —— 双保险） */
+function localBookPath(fileName: string): string {
+  const p = path.resolve(LOCAL_BOOK_DIR, fileName);
+  const root = path.resolve(LOCAL_BOOK_DIR) + path.sep;
+  if (!p.startsWith(root)) throw new Error('文件名越界');
+  return p;
+}
+
+/**
+ * 导入一个本地书文件。
+ *
+ * 请求：`POST /api/local-books/import`
+ * 头：`x-file-name`（**URL 编码**的文件名，避免中文/空格在 HTTP 头里出问题）；
+ *     可选 `x-book-charset` 强制指定 txt 编码。
+ * 体：文件原始字节（`application/octet-stream`）。
+ *
+ * 行为：解析 → **写文件**（同名直接覆盖 = 更新）→ upsert 书 → **全量替换该书的目录**。
+ * 抛错一律是「这个文件确实解析不了」，文案直接给用户看。
+ */
+app.post<{ Querystring: { bookUrl?: string } }>('/api/local-books/import', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const rawName = String((req.headers['x-file-name'] ?? '') as string);
+  if (!rawName) {
+    return reply.code(400).send({ error: 'FILE_NAME_REQUIRED', detail: '需要 x-file-name 头（URL 编码的文件名）' });
+  }
+  const body = req.body as Buffer | undefined;
+  if (!body || !body.length) return reply.code(400).send({ error: 'EMPTY_BODY', detail: '文件是空的' });
+
+  let fileName: string;
+  try {
+    fileName = safeLocalBookName(rawName);
+  } catch (e) {
+    return reply.code(400).send({ error: 'BAD_FILE_NAME', detail: String(e instanceof Error ? e.message : e) });
+  }
+
+  const charsetHint = String((req.headers['x-book-charset'] ?? '') as string) || null;
+  let parsed;
+  try {
+    parsed = importLocalBook(new Uint8Array(body), fileName, charsetHint);
+  } catch (e) {
+    const msg = String(e instanceof Error ? e.message : e);
+    console.error(`[local-book] 导入失败 ${fileName}：${msg}`);
+    return reply.code(400).send({ error: 'LOCAL_BOOK_PARSE_FAILED', detail: msg, fileName });
+  }
+
+  /**
+   * `bookUrl`（存储主键）**由前端传**：本仓的主键是前端算出来的
+   * （`encodeItemKey(itemKey(origin, payload))`，见 `apps/web/src/utils/user-map.ts`），
+   * 服务端自己编一个会导致「前端打开这本书时 key 对不上 ⇒ 认成不在书架」。
+   * 不传时（curl / 脚本直连）用 core 给的默认值。
+   */
+  const clientBookUrl = String(req.query?.bookUrl ?? '').trim();
+  if (clientBookUrl) parsed.book.bookUrl = clientBookUrl;
+
+  // 先落盘再入库：解析成功但写盘失败时**不该**在书架里留一条打不开的记录
+  fs.mkdirSync(LOCAL_BOOK_DIR, { recursive: true });
+  const filePath = localBookPath(fileName);
+  fs.writeFileSync(filePath, body);
+
+  // 重新导入同一本书：保留阅读进度与排序（否则用户一更新文件就「从头开始」）
+  const existing = await store.getBook(parsed.book.bookUrl);
+  const books = await store.listBooks();
+  if (existing) {
+    parsed.book.order = existing.order;
+    parsed.book.durChapterIndex = existing.durChapterIndex;
+    parsed.book.durChapterTitle = existing.durChapterTitle;
+    parsed.book.durChapterPos = existing.durChapterPos;
+    parsed.book.durChapterTime = existing.durChapterTime;
+    parsed.book.group = existing.group;
+    parsed.book.customCoverUrl = existing.customCoverUrl;
+    parsed.book.customIntro = existing.customIntro;
+  } else {
+    // 新书排到最前（照上游 `order = minOrder - 1`）
+    parsed.book.order = books.reduce((min, b) => Math.min(min, b.order ?? 0), 0) - 1;
+  }
+
+  await store.upsertBook(parsed.book);
+  const replaced = await store.replaceChapters(parsed.book.bookUrl, parsed.chapters);
+  console.log(
+    `[local-book] 导入 ${fileName} → ${parsed.summary.format} ${parsed.chapters.length} 章` +
+      `（${parsed.summary.tocRuleName || '按长度切'}）· charset=${parsed.charset}`,
+  );
+  return {
+    ok: true,
+    book: parsed.book,
+    chapterCount: parsed.chapters.length,
+    replacedChapters: replaced,
+    summary: parsed.summary,
+    fileBytes: body.length,
+  };
+});
+
+/**
+ * 取某一章的正文（本地书）。
+ *
+ * `bookUrl` 用**服务端的主键**（= 前端 `encodeItemKey(shelfKey)`，见 `utils/user-map.ts`）。
+ * 文件被移走/删掉 ⇒ 410 并说清是哪个文件（不静默给空白，铁律 3）。
+ */
+app.get<{ Querystring: { bookUrl?: string; index?: string } }>('/api/local-books/content', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const bookUrl = req.query?.bookUrl ?? '';
+  const index = qNum(req.query?.index);
+  if (!bookUrl || index === undefined) {
+    return reply.code(400).send({ error: 'BOOK_AND_INDEX_REQUIRED', detail: '需要 bookUrl 与 index' });
+  }
+  const book = await store.getBook(bookUrl);
+  if (!book) return reply.code(404).send({ error: 'BOOK_NOT_FOUND', bookUrl });
+  const chapters = await store.listChapters(bookUrl);
+  const chapter = chapters.find((c) => c.index === index);
+  if (!chapter) return reply.code(404).send({ error: 'CHAPTER_NOT_FOUND', bookUrl, index });
+
+  const filePath = localBookPath(book.originName ?? '');
+  if (!fs.existsSync(filePath)) {
+    return reply.code(410).send({
+      error: 'FILE_MISSING',
+      detail: `本地文件已不在：${book.originName}（把文件放回 ${LOCAL_BOOK_DIR} 后重试，或删除这本书）`,
+      fileName: book.originName,
+    });
+  }
+  try {
+    const buf = new Uint8Array(fs.readFileSync(filePath));
+    const r = readLocalBookContent(buf, book, chapter);
+    return {
+      title: chapter.title,
+      paragraphs: r.paragraphs,
+      source: { id: book.origin, name: book.name, url: bookUrl },
+    };
+  } catch (e) {
+    const msg = String(e instanceof Error ? e.message : e);
+    console.error(`[local-book] 取正文失败 ${book.originName} #${index}：${msg}`);
+    return reply.code(500).send({ error: 'LOCAL_BOOK_CONTENT_FAILED', detail: msg, fileName: book.originName, index });
+  }
 });
 
 /* ---------------- 分组 ---------------- */

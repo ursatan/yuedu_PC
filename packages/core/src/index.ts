@@ -17,6 +17,8 @@ export { EngineRegistry, registry } from './registry';
 export { createVariableStore, createMemoryKeyValueStore, createFileKeyValueStore } from './store';
 export { parseJsonLoose, parseJsonLooseObject } from './json-loose';
 export * from './user-store';
+// `#202` 本地书（txt/epub）解析与取正文
+export * from './local-book';
 export { createWorkerSandboxPool } from './sandbox/worker-pool';
 export type { WorkerSandboxOptions } from './sandbox/worker-pool';
 

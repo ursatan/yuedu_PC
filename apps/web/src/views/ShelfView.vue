@@ -13,7 +13,11 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { useReaderStore, type ShelfBook } from '../stores/reader';
+import { useReaderStore, itemKey, type ShelfBook } from '../stores/reader';
+// `#202` 本地书导入（txt/epub）：文件放服务端，正文按偏移/章节现取
+import { LOCAL_TAG, localBookPayload } from '@yuedu/core/contract';
+import { encodeItemKey } from '../utils/user-map';
+import { importLocalBookFile } from '../user-data';
 import {
   BOOK_SORT_OPTIONS, SHELF_ALL, SHELF_UNGROUPED, bookSortLabel, isInGroup, isUngrouped,
   resolveBookSort, sortBooks, type ShelfGroup,
@@ -29,6 +33,49 @@ import { imgSrc } from '../utils/img';
 
 const router = useRouter();
 const reader = useReaderStore();
+
+/* ---- `#202` 导入本地书（txt / epub） ---- */
+
+const localFileInput = ref<HTMLInputElement | null>(null);
+const importingLocal = ref(false);
+/** 逐条结果（成功几条 / 失败几条 + 失败原因）—— 失败**必须说清楚原因**，不吞 */
+const localImportResult = ref<{ ok: string[]; bad: string[] } | null>(null);
+
+/**
+ * `bookUrl`（服务端主键）由前端算：`encodeItemKey(itemKey(origin, payload))`。
+ * 与 `contractToShelfBook()` 读回时的算法**完全对称** —— 这是「本地书也能记住读到第几章」的前提。
+ */
+function localBookUrlOf(fileName: string): string {
+  return encodeItemKey(itemKey(LOCAL_TAG, localBookPayload(fileName)));
+}
+
+async function onLocalBookFiles(e: Event) {
+  const el = e.target as HTMLInputElement;
+  const files = Array.from(el.files ?? []);
+  el.value = ''; // 允许重复选同一批文件
+  if (!files.length) return;
+  importingLocal.value = true;
+  const ok: string[] = [];
+  const bad: string[] = [];
+  for (const f of files) {
+    try {
+      const r = await importLocalBookFile(f, localBookUrlOf(f.name));
+      ok.push(`${r.book.name || f.name} · ${r.chapterCount} 章${r.summary?.tocRuleName ? `（${r.summary.tocRuleName}）` : ''}`);
+    } catch (err) {
+      bad.push(`${f.name}：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  // 拉回服务端书架（导入是在服务端落库的，本地缓存需要重新对齐）
+  try {
+    await reader.hydrateShelf();
+  } catch (err) {
+    console.warn('[shelf] 导入后对齐书架失败：', err);
+  }
+  importingLocal.value = false;
+  localImportResult.value = { ok, bad };
+  if (ok.length) toast(`已导入 ${ok.length} 本本地书`);
+  if (bad.length) window.alert(`有 ${bad.length} 个文件没能导入：\n\n${bad.join('\n')}`);
+}
 
 /** 分组管理浮层 / 新建分组对话框 */
 const managerOpen = ref(false);
@@ -297,6 +344,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <div class="bs-title">我的书架<span>共 {{ bookCount }} 本</span></div>
           <!-- ①-1：分组管理入口 -->
           <button class="bs-manage" title="分组管理：新建 / 排序 / 编辑 / 删除" @click="managerOpen = true">⚙ 分组管理</button>
+          <!-- `#202` 导入本地书（txt / epub）：文件存服务端，跨设备可继续读 -->
+          <input
+            ref="localFileInput" type="file" accept=".txt,.epub,text/plain,application/epub+zip" multiple
+            style="display: none" @change="onLocalBookFiles"
+          />
+          <button
+            class="bs-manage" :disabled="importingLocal"
+            title="导入本地书（txt / epub，可多选）"
+            @click="localFileInput?.click()"
+          >{{ importingLocal ? '导入中…' : '＋ 导入本地书' }}</button>
+        </div>
+        <div v-if="localImportResult" class="bs-local-tip">
+          <span v-if="localImportResult.ok.length">✅ 本次导入 {{ localImportResult.ok.length }} 本：{{ localImportResult.ok.join('；') }}</span>
+          <span v-if="localImportResult.bad.length" class="bad">⚠️ {{ localImportResult.bad.length }} 个失败：{{ localImportResult.bad.join('；') }}</span>
+          <button class="bs-invert" @click="localImportResult = null">关闭</button>
         </div>
         <!-- 5-3 管理模式：左侧提供「全选 + 批量操作」（用户要求） -->
         <div v-if="manageMode" class="bs-batch">
@@ -505,6 +567,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   font-size: 11.5px; font-family: var(--font);
 }
 .bs-manage:hover { border-color: var(--acc-dim); color: var(--text-0); }
+.bs-local-tip {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 8px 12px; margin: 8px 0; border-radius: 8px;
+  background: var(--bg3); font-size: 12px; color: var(--muted);
+}
+.bs-local-tip .bad { color: #ff8a8a; }
 .bs-sep { height: 1px; background: var(--border); margin: 10px 4px; }
 .bs-body { display: flex; flex-direction: column; gap: 2px; }
 .bs-row {

@@ -1,0 +1,407 @@
+/**
+ * 本地书解析回归测试（`#202`）
+ *
+ * 覆盖 `local-book/`：编码探测 · TXT 分章与取正文 · 文件名→书名作者 · EPUB（zip/OPF/目录/正文）。
+ *
+ * ## 为什么自己造 zip
+ * epub 就是 zip，而**造一个 zip 不需要依赖** —— STORED（不压缩）条目的格式是
+ * 「本地头 + 原文 + 中央目录 + EOCD」，加一个 CRC32 表即可（下面 40 行）。
+ * 自己造的好处：**测试数据完全可控**（能精确构造「fragment 跨文件」「目录在 nav / ncx」
+ * 「spine 前面有封面页」这些分支），且不引入测试期依赖。
+ *
+ * ## 断言口径
+ * 不只断言「没抛错」：每一条都断言**具体值**（章节数、标题、偏移、正文内容），
+ * 并各配一条**防空转**断言（例如「偏移切出来的原文必须真等于期望的那几行」）。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  analyzeFileName,
+  detectCharset,
+  decodeBuffer,
+  htmlToParagraphs,
+  importLocalBook,
+  isSupportedLocalBook,
+  parseEpub,
+  parseTxt,
+  readEpubContent,
+  readLocalBookContent,
+  readTxtContent,
+} from '../local-book';
+
+/* ------------------------------------------------------------------ *
+ * 最小 ZIP 写入器（STORED，只为本测试服务）
+ * ------------------------------------------------------------------ */
+
+let CRC_TABLE: Uint32Array | null = null;
+function crc32(buf: Uint8Array): number {
+  if (!CRC_TABLE) {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      t[i] = c >>> 0;
+    }
+    CRC_TABLE = t;
+  }
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** 把若干「文件」打成一个 STORED zip（不做压缩，解析器同样要支持 method 0） */
+function makeZip(files: Array<[string, string]>): Uint8Array {
+  const chunks: Uint8Array[] = [];
+  const central: Uint8Array[] = [];
+  let offset = 0;
+  const enc = new TextEncoder();
+  for (const [name, content] of files) {
+    const nameB = enc.encode(name);
+    const dataB = enc.encode(content);
+    const crc = crc32(dataB);
+    const local = new Uint8Array(30 + nameB.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(8, 0, true); // method = stored
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, dataB.length, true);
+    lv.setUint32(22, dataB.length, true);
+    lv.setUint16(26, nameB.length, true);
+    local.set(nameB, 30);
+    chunks.push(local, dataB);
+
+    const cen = new Uint8Array(46 + nameB.length);
+    const cv = new DataView(cen.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(10, 0, true); // method
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, dataB.length, true);
+    cv.setUint32(24, dataB.length, true);
+    cv.setUint16(28, nameB.length, true);
+    cv.setUint32(42, offset, true);
+    cen.set(nameB, 46);
+    central.push(cen);
+    offset += local.length + dataB.length;
+  }
+  const cenStart = offset;
+  let cenSize = 0;
+  for (const c of central) cenSize += c.length;
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, central.length, true);
+  ev.setUint16(10, central.length, true);
+  ev.setUint32(12, cenSize, true);
+  ev.setUint32(16, cenStart, true);
+  const all = [...chunks, ...central, eocd];
+  const total = all.reduce((a, b) => a + b.length, 0);
+  const out = new Uint8Array(total);
+  let p = 0;
+  for (const c of all) {
+    out.set(c, p);
+    p += c.length;
+  }
+  return out;
+}
+
+const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+/* ------------------------------------------------------------------ *
+ * 一、编码探测
+ * ------------------------------------------------------------------ */
+
+test('#202 编码探测：BOM 优先，其次按「能否严格解成 UTF-8」判', () => {
+  assert.equal(detectCharset(utf8('第一章 你好')), 'utf-8', '纯 UTF-8 中文应判 utf-8');
+  assert.equal(
+    detectCharset(new Uint8Array([0xef, 0xbb, 0xbf, 0x41])),
+    'utf-8',
+    'UTF-8 BOM 是事实，优先于一切猜测',
+  );
+  assert.equal(detectCharset(new Uint8Array([0xff, 0xfe, 0x41, 0x00])), 'utf-16le', 'UTF-16LE BOM');
+  assert.equal(detectCharset(new Uint8Array([0xfe, 0xff, 0x00, 0x41])), 'utf-16be', 'UTF-16BE BOM');
+  // GBK 的「中」= D6 D0（非法 UTF-8 序列）⇒ 必须判成非 UTF-8
+  const gbk = new Uint8Array([0xd6, 0xd0, 0xb9, 0xfa]);
+  assert.equal(detectCharset(gbk), 'gb18030', 'GBK 字节序列不是合法 UTF-8 ⇒ 判 gb18030');
+  assert.equal(decodeBuffer(gbk, 'gbk'), '中国', '按 gb18030 解出来必须真的是「中国」（防空转）');
+  assert.equal(decodeBuffer(utf8('中国'), 'utf-8'), '中国', 'UTF-8 也要解对');
+});
+
+/* ------------------------------------------------------------------ *
+ * 二、TXT 分章
+ * ------------------------------------------------------------------ */
+
+/**
+ * 造一段**真实长度**的章节正文。
+ *
+ * ⚠️ 为什么必须够长：上游选目录规则的判据里有「距上次标题 < 1000 字 ⇒ 疑是卷、不计有效章节」
+ *   （`TextFile.getTocRule`），并要求「有效章节数 ≥ 卷数×3」。这是**上游原样移植**的启发式，
+ *   对「两三章、每章几十字」的玩具样本会**故意判成误识别** ⇒ 退回按长度硬切。
+ *   所以测试样本按真实小说规模造（每章 > 1000 字），否则测的是兜底分支而不是分章规则。
+ */
+function pad(n: number, tag: string): string {
+  return Array.from({ length: n }, (_, i) => `${tag}第${i}行的内容。`).join('\n');
+}
+
+const TXT = [
+  '这是前言第一行。',
+  '这是前言第二行。',
+  '',
+  '第一章 起点',
+  pad(160, '甲'),         // ≈ 1400 字（必须 > 1000，见上面说明）
+  '',
+  '第二章 归来',
+  pad(160, '乙'),
+  '',
+  '第三章 终局',
+  pad(160, '丙'),
+  '',
+].join('\n');
+
+test('#202 TXT：第 X 章 分章 + 偏移口径（start 在标题后、end 在下个标题前）', () => {
+  const buf = utf8(TXT);
+  const p = parseTxt(buf);
+  assert.equal(p.charset, 'utf-8');
+  assert.ok(p.chapters.length >= 4, `至少分出 前言 + 3 章，实得 ${p.chapters.length}`);
+  assert.deepEqual(
+    p.chapters.map((c) => c.title).slice(0, 4),
+    ['前言', '第一章 起点', '第二章 归来', '第三章 终局'],
+    '标题必须按顺序解析出来（前言来自第一个标题之前的内容）',
+  );
+  // ★ 防空转：偏移切出来的正文必须真是那几行，而不是「恰好位置对」
+  const c1 = p.chapters[1]!;
+  const body = readTxtContent(buf, p.charset, c1.start, c1.end);
+  assert.ok(body.includes('甲第0行的内容。'), `第一章正文应含甲段内容，实得前 80 字：${JSON.stringify(body.slice(0, 80))}`);
+  assert.ok(body.includes('甲第159行的内容。'), '本章最后一行也要在');
+  assert.ok(!body.includes('第一章 起点'), '★ 正文不得包含标题（start 落在标题之后）');
+  assert.ok(!body.includes('乙第0行的内容。'), '★ 正文不得越过下一章（end 落在下个标题之前）');
+  // 前言那一章要含前言内容
+  const pre = p.chapters[0]!;
+  assert.ok(readTxtContent(buf, p.charset, pre.start, pre.end).includes('这是前言第一行。'));
+  assert.equal(p.chapters.at(-1)!.end, TXT.length, '最后一章的 end = 全文长度');
+});
+
+test('#202 TXT：标题之间没有内容 ⇒ 判为卷名（isVolume）', () => {
+  // 1 个卷 + 5 章：上游要求「有效章节数 ≥ 卷数×3」才认这条规则，所以样本要够
+  const text = [
+    // ⚠️ 开头要有一行「前言」：首选的目录规则用 `(?<=[　\s])` 后行断言，**文件第一位**的标题
+    //    前面没有空白 ⇒ 匹配不到（上游同样如此）。真实 txt 几乎都有书名/作者行，这里照此还原。
+    '这是前言。', '',
+    '第一章 起点', pad(160, '甲'), '',
+    '第二卷 风起', '',
+    '第二章 接续', pad(160, '乙'), '',
+    '第三章 再续', pad(160, '丙'), '',
+    '第四章 又续', pad(160, '丁'), '',
+    '第五章 终章', pad(160, '戊'), '',
+  ].join('\n');
+  const p = parseTxt(utf8(text));
+  const vol = p.chapters.find((c) => c.title.includes('第二卷'));
+  assert.ok(vol, `应解析出「第二卷 风起」，实得 ${p.chapters.map((c) => c.title).join(' | ')}`);
+  assert.equal(vol!.isVolume, true, '★ 该章后面没有正文 ⇒ 必须是卷名（阅读器要跳过它取正文）');
+  const first = p.chapters.find((c) => c.title.includes('第一章'));
+  assert.equal(first!.isVolume, false, '有正文的章不能标成卷');
+  assert.ok(vol!.end - vol!.start <= 2, `卷名章的内容只应有换行（实得 ${vol!.end - vol!.start} 个字符）`);
+});
+
+test('#202 TXT：完全没有章节标题 ⇒ 按固定长度硬切（不能返回 0 章）', () => {
+  const text = '这是一段没有任何章节标题的文字。'.repeat(2000); // 约 3.2 万字
+  const p = parseTxt(utf8(text));
+  assert.ok(p.chapters.length >= 2, `无标题也必须切出多节，实得 ${p.chapters.length}`);
+  assert.ok(p.chapters.every((c) => c.end > c.start), '每节的 end 必须大于 start');
+  // 防空转：所有节拼起来应覆盖全文
+  const sum = p.chapters.reduce((a, c) => a + (c.end - c.start), 0);
+  assert.ok(Math.abs(sum - text.length) <= 2, `分节应覆盖全文（${sum} vs ${text.length}）`);
+});
+
+test('#202 TXT：文件名 → 书名/作者（照上游 4 条内置模式）', () => {
+  assert.deepEqual(analyzeFileName('《斗破苍穹》作者：天蚕土豆.txt'), { name: '斗破苍穹', author: '天蚕土豆' });
+  assert.deepEqual(analyzeFileName('某某某 作者：张三.txt'), { name: '某某某', author: '张三' });
+  assert.deepEqual(analyzeFileName('书名 by 作者名.epub'), { name: '书名', author: '作者名' });
+  const plain = analyzeFileName('平凡的世界.txt');
+  assert.equal(plain.name, '平凡的世界', '没有作者信息时书名就是文件名去后缀');
+  assert.equal(plain.author, '', '猜不出作者时必须是空串（不能瞎填）');
+});
+
+/* ------------------------------------------------------------------ *
+ * 三、EPUB
+ * ------------------------------------------------------------------ */
+
+const CONTAINER = `<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`;
+
+const OPF = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>测试之书</dc:title>
+    <dc:creator>测试作者</dc:creator>
+    <dc:description>这是简介。</dc:description>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="cover"/>
+    <itemref idref="c1"/>
+    <itemref idref="c2"/>
+  </spine>
+</package>`;
+
+const NAV = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>目录</title></head>
+<body><nav epub:type="toc"><ol>
+  <li><a href="ch1.xhtml">第一章 开始</a></li>
+  <li><a href="ch2.xhtml">第二章 继续</a></li>
+</ol></nav></body></html>`;
+
+const COVER_PAGE = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>封面页</title></head>
+<body><div><img src="cover.jpg" alt="封面"/></div></body></html>`;
+
+const CH1 = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>第一章</title></head>
+<body><h1>第一章 开始</h1><p>第一段。</p><p>第二段。</p></body></html>`;
+
+const CH2 = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>第二章</title></head>
+<body><p>第二章正文。</p><p>第二章第二段。</p></body></html>`;
+
+function sampleEpub(): Uint8Array {
+  return makeZip([
+    ['mimetype', 'application/epub+zip'],
+    ['META-INF/container.xml', CONTAINER],
+    ['OEBPS/content.opf', OPF],
+    ['OEBPS/nav.xhtml', NAV],
+    ['OEBPS/cover.xhtml', COVER_PAGE],
+    ['OEBPS/ch1.xhtml', CH1],
+    ['OEBPS/ch2.xhtml', CH2],
+  ]);
+}
+
+test('#202 EPUB：zip → container → OPF → nav 目录解析', () => {
+  const e = parseEpub(sampleEpub());
+  assert.equal(e.title, '测试之书', 'dc:title 要取到');
+  assert.equal(e.author, '测试作者', 'dc:creator 要取到');
+  assert.equal(e.intro, '这是简介。', 'dc:description 要取到');
+  assert.deepEqual(e.spine, ['OEBPS/cover.xhtml', 'OEBPS/ch1.xhtml', 'OEBPS/ch2.xhtml'], 'spine 顺序');
+  assert.deepEqual(
+    e.chapters.map((c) => c.title),
+    ['封面页', '第一章 开始', '第二章 继续'],
+    '★ spine 里第一个目录目标之前的 cover.xhtml 要补成第一章（照上游 parseFirstPage）',
+  );
+  assert.deepEqual(e.chapters.map((c) => c.href), [
+    'OEBPS/cover.xhtml',
+    'OEBPS/ch1.xhtml',
+    'OEBPS/ch2.xhtml',
+  ]);
+});
+
+test('#202 EPUB：正文提取（段落切分 + 标题标签不进正文）', () => {
+  const buf = sampleEpub();
+  const e = parseEpub(buf);
+  const ch1 = e.chapters.find((c) => c.href === 'OEBPS/ch1.xhtml')!;
+  const paras = readEpubContent(buf, ch1.url, e.chapters[e.chapters.indexOf(ch1) + 1]!.url, e.spine);
+  assert.deepEqual(paras, ['第一章 开始', '第一段。', '第二段。'], `实得 ${JSON.stringify(paras)}`);
+  assert.ok(!paras.some((p) => p.includes('<')), '段落里不得残留 HTML 标签');
+});
+
+test('#202 EPUB：无 nav 时退回 toc.ncx（EPUB2）', () => {
+  const NCX = `<?xml version="1.0"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><navMap>
+  <navPoint id="n1"><navLabel><text>甲章</text></navLabel><content src="ch1.xhtml"/></navPoint>
+  <navPoint id="n2"><navLabel><text>乙章</text></navLabel><content src="ch2.xhtml#sec2"/>
+    <navPoint id="n2a"><navLabel><text>乙章之一</text></navLabel><content src="ch2.xhtml#sec2a"/></navPoint>
+  </navPoint>
+</navMap></ncx>`;
+  const OPF2 = OPF.replace('<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>', '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>').replace(
+    '</manifest>',
+    '</manifest>',
+  );
+  const buf = makeZip([
+    ['mimetype', 'application/epub+zip'],
+    ['META-INF/container.xml', CONTAINER],
+    ['OEBPS/content.opf', OPF2],
+    ['OEBPS/toc.ncx', NCX],
+    ['OEBPS/cover.xhtml', COVER_PAGE],
+    ['OEBPS/ch1.xhtml', CH1],
+    ['OEBPS/ch2.xhtml', CH2],
+  ]);
+  const e = parseEpub(buf);
+  const titles = e.chapters.map((c) => c.title);
+  assert.ok(titles.includes('甲章') && titles.includes('乙章'), `应解析 ncx 目录，实得 ${titles.join(' | ')}`);
+  assert.ok(titles.includes('乙章之一'), '★ navPoint **嵌套**层级也要展开（上游递归取）');
+  const nested = e.chapters.find((c) => c.title === '乙章之一')!;
+  assert.equal(nested.startFragmentId, 'sec2a', '带 #fragment 的目录项要保留 fragment');
+});
+
+test('#202 EPUB：DRM 加密必须**明确报错**（不静默给空正文）', () => {
+  const buf = makeZip([
+    ['mimetype', 'application/epub+zip'],
+    ['META-INF/container.xml', CONTAINER],
+    ['META-INF/encryption.xml', '<encryption/>'],
+    ['OEBPS/content.opf', OPF],
+    ['OEBPS/nav.xhtml', NAV],
+    ['OEBPS/ch1.xhtml', CH1],
+  ]);
+  assert.throws(() => parseEpub(buf), /DRM/, '带 encryption.xml 要报「不支持解密」，而不是给空章');
+});
+
+test('#202 HTML → 段落：块级断开、script/style/注音剔除', () => {
+  const paras = htmlToParagraphs(
+    '<body><style>p{color:red}</style><script>var a=1</script><p>甲</p><div>乙<span>丙</span></div><p>丁<ruby>漢<rp>(</rp><rt>kan</rt><rp>)</rp></ruby></p></body>',
+  );
+  assert.deepEqual(paras, ['甲', '乙丙', '丁漢'], `实得 ${JSON.stringify(paras)}`);
+});
+
+/* ------------------------------------------------------------------ *
+ * 四、入库装配（importLocalBook）
+ * ------------------------------------------------------------------ */
+
+test('#202 importLocalBook：txt 装配出的书与目录行可用于直接入库', () => {
+  const r = importLocalBook(utf8(TXT), '《测试书》作者：某人.txt');
+  assert.equal(r.book.bookUrl, 'loc_book://《测试书》作者：某人.txt', 'bookUrl 用前缀与网络书隔开');
+  assert.equal(r.book.origin, 'loc_book', 'origin 必须是 LOCAL_TAG');
+  assert.equal(r.book.name, '测试书', '书名从文件名解析');
+  assert.equal(r.book.author, '某人');
+  assert.equal(r.book.charset, 'utf-8', 'charset 落库（取正文时要用）');
+  assert.equal(r.book.totalChapterNum, r.chapters.length, 'totalChapterNum 要等于目录条数');
+  assert.equal(r.chapters.length, r.book.totalChapterNum);
+  // 目录行的关键字段
+  const c1 = r.chapters[1]!;
+  assert.equal(c1.bookUrl, r.book.bookUrl, '目录必须挂在这本书下（外键）');
+  assert.equal(c1.index, 1, 'index 与顺序一致');
+  assert.ok(c1.start !== null && c1.end !== null && c1.end > c1.start, 'txt 章必须有可用的 start/end');
+  assert.ok(r.summary.tocRuleName.length > 0, '应记录命中的目录规则名（便于排查分章不理想）');
+});
+
+test('#202 importLocalBook：epub 装配 + 取正文（端到端，不落库）', () => {
+  const buf = sampleEpub();
+  const r = importLocalBook(buf, '测试之书.epub');
+  assert.equal(r.summary.format, 'epub');
+  assert.equal(r.book.name, '测试之书', 'epub 书名优先用 OPF 元数据');
+  assert.equal(r.book.author, '测试作者');
+  assert.equal(r.chapters.length, 3);
+  const spine = JSON.parse(r.book.variable ?? '{}') as { epubSpine?: string[] };
+  assert.deepEqual(spine.epubSpine, ['OEBPS/cover.xhtml', 'OEBPS/ch1.xhtml', 'OEBPS/ch2.xhtml'], 'spine 必须存进 variable');
+  assert.ok(r.chapters[1]!.variable?.includes('nextUrl'), '每章要存下一章地址（取正文时用来定位结尾）');
+
+  // 端到端：用「落库后的书行 + 章行」取正文
+  const got = readLocalBookContent(buf, r.book, r.chapters[1]!);
+  assert.deepEqual(got.paragraphs, ['第一章 开始', '第一段。', '第二段。'], `实得 ${JSON.stringify(got.paragraphs)}`);
+  const got2 = readLocalBookContent(buf, r.book, r.chapters[2]!);
+  assert.ok(got2.paragraphs.includes('第二章正文。'), '第二章正文要取到');
+});
+
+test('#202 不支持的后缀必须明确报错（不静默当 txt 解析）', () => {
+  assert.equal(isSupportedLocalBook('a.txt'), true);
+  assert.equal(isSupportedLocalBook('a.EPUB'), true, '后缀大小写不敏感');
+  assert.equal(isSupportedLocalBook('a.pdf'), false, 'pdf 尚未支持（#212）');
+  assert.throws(() => importLocalBook(utf8('x'), 'a.pdf'), /暂不支持/, '不支持的类型要说清楚是什么类型');
+  assert.throws(() => importLocalBook(new Uint8Array(0), 'a.txt'), /空/, '空文件要报错');
+});

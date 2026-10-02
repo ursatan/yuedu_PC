@@ -223,6 +223,46 @@ export function deleteDictRule(name: string): Promise<unknown> {
   return req('DELETE', `/dict-rules${q({ name })}`);
 }
 
+// ---- 本地书（`#202`：txt/epub 上传 + 取正文） ----
+
+/**
+ * 上传一个本地书文件。
+ *
+ * `bookUrl` **必须由调用方算好**（`encodeItemKey(itemKey(LOCAL_TAG, localBookPayload(file.name)))`）——
+ * 服务端按它存入书架，前端打开时才能认成「在书架里」。
+ * 文件字节走 `application/octet-stream`，文件名走 `x-file-name`（URL 编码，中文/空格才安全）。
+ */
+export async function importLocalBookFile(
+  file: File,
+  bookUrl: string,
+  charset?: string,
+): Promise<{ ok: boolean; chapterCount: number; book: { name: string; author: string }; summary: { format: string; chapterCount: number; wordCount: number; tocRuleName: string } }> {
+  const headers: Record<string, string> = {
+    'content-type': 'application/octet-stream',
+    'x-file-name': encodeURIComponent(file.name),
+  };
+  if (charset) headers['x-book-charset'] = charset;
+  const r = await fetch(`/api/local-books/import${q({ bookUrl })}`, { method: 'POST', headers, body: file });
+  const text = await r.text();
+  let j: unknown = null;
+  try {
+    j = text ? JSON.parse(text) : null;
+  } catch {
+    j = text;
+  }
+  if (!r.ok) {
+    const o = j as { error?: string; detail?: string } | null;
+    // 把服务端的中文 detail 直接透出来（解析失败的原因对用户有意义，别吞成「HTTP 400」）
+    throw new Error(o?.detail || o?.error || `导入失败（HTTP ${r.status}）`);
+  }
+  return j as never;
+}
+
+/** 取本地书某一章的正文（服务端从原文件按偏移/章节现取） */
+export function getLocalBookContent(bookUrl: string, index: number): Promise<{ title: string; paragraphs: string[] }> {
+  return req('GET', `/local-books/content${q({ bookUrl, index })}`);
+}
+
 // ---- 偏好 / KV 缓存 ----
 
 export function getPrefs(): Promise<GlobalReaderPrefs> {
