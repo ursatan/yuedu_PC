@@ -114,6 +114,13 @@ function classify(errRaw, meta, chain = '搜索链') {
     return { cat: `${chain === '发现链' ? '发现' : '搜索'}无结果（需人工确认）`, verdict: '⚠️ 先别删' };
   }
   const s = e.toUpperCase();
+  // ★ 这几类是**引擎能力边界 / 用户开关**，不是源坏了 —— 必须单列，否则清单被虚高
+  // （2026-10-02 实测：「其它」57 条里 37 条是 `UNSUPPORTED_ACTION: content`（影视源用 play 动作）、
+  //   7 条是 `SOURCE_DISABLED: enabled`（用户自己关的）——它们根本不该出现在清理清单里）
+  if (/UNSUPPORTED_ACTION/.test(s)) return { cat: '不支持该动作（引擎能力边界，非故障）', verdict: '⛔ 不是故障' };
+  if (/SOURCE_DISABLED/.test(s)) return { cat: '源已被禁用（用户开关，非故障）', verdict: '⛔ 不是故障' };
+  if (/SOURCE_INVALID/.test(s)) return { cat: '源配置无效（需手动修）', verdict: '⚠️ 先别删' };
+  if (/ANTI_BOT|CHALLENGE|GATEKEEPER/.test(s)) return { cat: '反爬拦截（需浏览器/挑战）', verdict: '⚠️ 先别删' };
   if (/ENOTFOUND|EAI_AGAIN|GETADDRINFO|DNS/.test(s)) return { cat: 'DNS 失效', verdict: '✅ 可删' };
   if (/CERT_|UNABLE_TO_VERIFY|SELF_SIGNED|SSL|TLS/.test(s)) return { cat: '证书/TLS 失败', verdict: '✅ 可删' };
   if (/ECONNREFUSED/.test(s)) return { cat: '连接被拒（站点已关）', verdict: '✅ 可删' };
