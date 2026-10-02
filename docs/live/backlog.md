@@ -120,6 +120,8 @@
 | **`#195`** | **服务端报错带源身份**（用户 2026-10-02 Add）：`/api/run` 错误响应加 `source{id,name,url}` + 日志（按「源id+动作」去重）。重名源靠 **id** 区分（= `bookSourceUrl` 规范化形态）。顺带修 `#189` 漏的 DictRule import（全仓 typecheck 才暴露）| ✅ 已交付 2026-10-02 | `b47d986` |
 | **`#196`** | **引擎留痕带源身份**（用户 2026-10-02 Add）：`[java-bridge]` 与 `[legado-toast]` 两类日志加「· 源 名(id)」。`java-bridge` 加 `setJavaBridgeSourceLabel`（L1 同步求值 ⇒ 设/复位不会串）；`JsEvalOptions.sourceLabel`；`makeEnv` 注入 L1+hybrid 两条路径。回归锁 3 条（含防空转）。⚠️ worker 池内脚本的 Java 桥是另一实例，暂不带标签（挂账）| ✅ 已交付 2026-10-02 | `10c77b4` |
 | **`#197`** | **URL `charset` 分支是死代码 ⇒ GBK 站搜索恒 0 条**（2026-10-02 由「故障率为何这么高」查出，**非站点问题**）：`url` 先被无条件按 UTF-8 百分号编码 ⇒ 后面按 `charset` 编码的替换正则 `[^\x21-\x7E]` **再也匹配不到非 ASCII** ⇒ charset 从不生效。症状**静默**：不乱码、不报错，只是搜索结果恒 0 条。修：先判 `charset` 再选编码器（对齐上游 `AnalyzeUrl.encodeParams:315-327`）。**引擎内实测**（单并发）：33文学 0→**808** · 51漫画 0→**60** · 飞卢 0→**30**（四段全通）。语料声明非 UTF-8 charset 的源共 **44** 个（34 gbk + 10 gb2312） | ✅ 已交付 2026-10-02 | `6f306dd` |
+| **`#198`** | **`#194` 根治：把长阻塞移出事件循环**（诊断见 `#194`）：① `syncRenderHtml` 用 `spawnSync` 起 Chromium（`net/render.ts:157`，实测单次最长 **25.1s**）⇒ 改异步 + **渲染串行化**（Chromium 本就不宜并发）；② L1 同步求值里的同步 HTTP 走 `Atomics.wait` 阻塞主线程（实测单次最长 **27.1s**）⇒ 让走 L1 的源回落到 worker 池（worker 内的阻塞不伤宿主）。验收：跑 100 源期间 `/api/engines` 探活 **P99 < 1s**（现在会整段 4s+ 超时） | ⬜ 待办（需单独一轮） | — |
+| **`#199`** | **`verifySource` 的发现链判据过窄 ⇒ 好源被标「校验失败」**（2026-10-02 做双链基线时发现）：`packages/facade/src/hub.ts` 的 explore 校验只打 `home` 并断言 `items>0`，但多数源的 `home` **只返回分类清单**（`filters[].options[]`，items 为空）——真正的第一页列表要再打 `category{filters:{explore:<选中分类 value>}}`（前端 `stores/discover.ts` 就是这么做的）。后果：发现页好用的源被 `markOnError` 打上「校验失败」注释与分组标签。修：facade 的 explore 校验改成 两步（home → category → 判 items）| ⬜ 待办 | — |
 
 ---
 
