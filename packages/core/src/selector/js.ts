@@ -15,7 +15,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, needsJavaBridgeL1 } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
+import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, needsJavaBridgeL1, setJavaBridgeSourceLabel } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
 // #160：缺省同步 HTTP 改为 worker 版（不依赖子进程），curl 保留为兜底。见 net/sync-fetch-worker.ts
 import { defaultSyncFetch } from '../net/sync-fetch-worker';
 import { recordTruncatedFetch } from '../net/truncated-log';
@@ -1256,6 +1256,11 @@ export interface JsEvalOptions {
   /** java.toast / java.longToast 回调（宿主收集；见 makeJavaStub 的 onToast 说明） */
   onToast?: (msg: string, long: boolean) => void;
   /**
+   * `#196` 源身份标签（形如 `源名(https___x.com)`）—— 给 java-bridge 的「未实现的 Java 类」
+   * 这类留痕用，便于定位是哪个源触发的静默空值。不传则不显示（测试场景）。
+   */
+  sourceLabel?: string;
+  /**
    * 源级默认请求头提供者（源 `header` 规则 ⊕ 登录头；Cookie 由本模块从 `cookies` 补）。
    *
    * 由引擎注入（`header` 规则可能是 `@js:`，只有引擎知道怎么求值）。惰性调用：
@@ -1729,11 +1734,15 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
   // 记录耗时 + 是否发 HTTP + 脚本片段，用于把「服务假死」精确归因到哪一次求值。
   const HTTP_IN_CODE = /java\.(ajax|ajaxAll|post|get|connect|head|getStrResponse)\s*\(/;
   return (code: string, bindings: Record<string, unknown>): unknown => {
+    // `#196`：给 java-bridge 的「未实现的 Java 类」这类留痕带上**源身份**。
+    // L1 求值是**同步**的 ⇒ 设/复位不会被并发源插队（worker 路径是另一实例，另有挂账）。
+    const resetLabel = setJavaBridgeSourceLabel(opts.sourceLabel ?? '');
     const t0 = Date.now();
     try {
       return l1Eval(code, bindings);
     } finally {
       recordBlock('l1-eval', Date.now() - t0, `${HTTP_IN_CODE.test(code) ? 'HTTP ' : ''}${code.replace(/\s+/g, ' ').slice(0, 90)}`);
+      resetLabel();
     }
   };
 }

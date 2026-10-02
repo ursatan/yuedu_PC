@@ -461,8 +461,10 @@ function makeEnv(
     // sink 优先级：**显式传入**（登录流程 → 随登录结果回传）> `ctx.toastSink`（宿主全局收集）。
     // 两级都缺省时不静默 —— 下面那行 console 是排障现场（服务端无 UI）。
     (toastSink ?? ctx.toastSink)?.push(text);
-    // 同时打日志：服务端无 UI，排障时 console 是唯一现场（长 toast 前缀区分）
-    console.log(`[legado-toast]${long ? '(long)' : ''} ${text}`);
+    // ★ `#196`：同时打日志并带上**源身份**（服务端无 UI，console 是唯一现场）。
+    //   不带源身份时「🖼 图解码失败: TypeError: Packages.android.graphics.Paint is not a constructor」
+    //   这类 toast 看不出是哪个源触发的（用户 2026-10-02 指出）——重名源靠 id 区分。
+    console.log(`[legado-toast]${long ? '(long)' : ''} · 源 ${sourceLabel} ${text}`);
   };
   /**
    * 源级默认请求头 —— `java.ajax/connect/post/get/getStrResponse/ajaxAll` 的基底。
@@ -553,6 +555,13 @@ function makeEnv(
     srcHeadersMemo = out;
     return out;
   };
+  /**
+   * `#196` 源身份标签（给 java-bridge 等留痕用）——格式 `源名(源id)`。
+   *
+   * 为什么必须带 id：**展示名会重名**（语料里就有多例），光有名定位不到具体源；
+   * id = `bookSourceUrl` 的规范化形态（`https://m.weibo.cn` → `https___m.weibo.cn`）。
+   */
+  const sourceLabel = `${String(src?.['bookSourceName'] ?? '') || '(无名)'}(${ctx.sourceId})`;
   const syncEvalOpts = {
     variables: ctx.variables,
     cookies: ctx.cookies,
@@ -562,6 +571,7 @@ function makeEnv(
     onBrowserOpen,
     onToast,
     getSourceHeaders,
+    sourceLabel,
   };
   const srcStub = makeSourceStub(ctx, src, getSourceHeaders);
   const env: AnalyzeEnv = {
@@ -579,6 +589,8 @@ function makeEnv(
       cookies: ctx.cookies,
       lib: resolveLib(lib),
       javaExtra,
+      // `#196`：L1 回落路径也要带源身份（hybrid 的 L1 实例会透传）
+      sourceLabel,
       // java.getString(ruleStr) 桥：完整规则求值（JSONPath 快路径 + CSS/JS/正则走 AnalyzeRule）
       evalRule: evalRuleFull,
       // L4：worker 池（server 注入，带品牌标记才启用；测试桩自动回落 L1 进程内求值）

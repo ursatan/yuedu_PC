@@ -315,6 +315,28 @@ function makeHutoolNs(): Record<string, unknown> {
  * 401 Unauthorized）之所以能潜伏很久，就是因为这里一声不响。每条路径只报一次，量级可控。
  */
 const warnedJavaClasses = new Set<string>();
+
+/**
+ * `#196` **当前求值的源身份**（给下面的留痕用）。
+ *
+ * 为什么需要：类AO 这类缺陷的症状是「静默空值」，唯一的线索就是这行 warn；
+ * 不带源身份时，几百个源里谁触发的根本无从查起（用户 2026-10-02 明确指出：
+ * `[java-bridge] 未实现的 Java 类/成员：Packages.org` 看不出是哪个源）。
+ *
+ * ★ 为什么可以用模块级变量：**L1 求值是同步的** ⇒ 在同步块内「设 → 求值 → 复位」
+ * 不会被并发的其它源插队（worker 路径另有一个实例，也不相干）。
+ * 设置方见 `selector/js.ts` 的 `createJsEvaluator`（每次 eval 前后设置/复位）。
+ */
+let javaBridgeSourceLabel = '';
+
+/** 设置当前源身份（返回复位函数；`label` 建议形如 `源名(https___x.com)`） */
+export function setJavaBridgeSourceLabel(label: string): () => void {
+  const prev = javaBridgeSourceLabel;
+  javaBridgeSourceLabel = label || '';
+  return () => {
+    javaBridgeSourceLabel = prev;
+  };
+}
 /** JS/Proxy 内部协议属性 —— 它们被访问不代表源脚本要用某个 Java 类 */
 const JAVA_NEST_SKIP = new Set<string | symbol>([
   'prototype', 'then', 'toString', 'valueOf', 'constructor', 'inspect',
@@ -326,8 +348,10 @@ function warnMissingJavaClass(path: string): void {
   if (warnedJavaClasses.has(path)) return;
   warnedJavaClasses.add(path);
   // eslint-disable-next-line no-console
+  // `#196`：带上「是哪个源」—— 重名源靠 id 区分（id = bookSourceUrl 的规范化形态）
+  const src = javaBridgeSourceLabel ? ` · 源 ${javaBridgeSourceLabel}` : '';
   console.warn(
-    `[java-bridge] 未实现的 Java 类/成员：Packages.${path} —— 访问被兜底成空串` +
+    `[java-bridge]${src} 未实现的 Java 类/成员：Packages.${path} —— 访问被兜底成空串` +
       `（源脚本若依赖它，症状是**静默空值**，不是报错；需要时在 makeJavaPackages 里补实现）`,
   );
 }
