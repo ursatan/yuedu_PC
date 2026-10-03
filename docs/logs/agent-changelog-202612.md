@@ -386,6 +386,84 @@ maccms 40 · legado 224 · server 26）。⚠️ 顺带确认：上一轮记的 
   `layouts/MainLayout.vue`（停止按钮）、`views/DiscoverView.vue`（影院移除类型筛选 + `discKind`）、
   `views/SourceManagerView.vue`、`start-server.bat`、`scripts/probe-238-242.mjs`（新）。
 
+## 2026-10-03（23:00）· `#249` 背景图片 + 背景作用域扩到整个阅读界面 + 预设补全上游字段
+
+### ★③ 用户问「背景是只给正文还是给整个阅读界面」—— 查上游，**用户的猜测完全正确**
+- `PageView.kt:329-336`：`binding.vwRoot.background = LayerDrawable(bgMeanColor, bg)`
+  —— 背景挂在 **`vwRoot`**；
+- `view_book_page.xml`：`vwRoot` 的子节点是 `vw_status_bar` + **`ll_header`（页眉）**
+  + `content_text_view`（正文）+ **`ll_footer`（页脚）** + `vw_navigation_bar`；
+- ★ `ll_header` / `ll_footer` **自身没有 `android:background`** ⇒ **透明** ⇒ 背景图透上来。
+⇒ **上游就是「一张背景铺满页眉+正文+页脚」**，与用户猜的完全一致。
+
+本仓照此实现：背景从 `.rd-content` 改挂 **`.se-scroll`**（三层），`.rd-content` 透明；
+`.se-head`（工具栏）**不铺图**（上游工具栏不在 PageView 内）；
+`.se-panel` 的底色 = 上游 `bgMeanColor`（均色垫底）的等价物。
+
+★ **顺带修一个探针抓到的真 bug**：页眉/页脚是 `sticky` + `background: var(--bg-1)`
+（**不透明 UI 深色**）⇒ 背景图被它们盖住（探针实测 `headBg=rgb(17,20,27)`）⇒ 改 `transparent`。
+⚠️ 不用 `inherit`（会拿到 `.se-scroll` 的 background **简写**含图 ⇒ 给页眉再铺一遍，滚动时两层错位）。
+
+★ **`bgAlpha` 不能靠 `opacity`**：上游 `PageView.kt:343` 作用在 **Drawable** 上、文字画在其**之上**
+不受影响；CSS 里给祖先加 `opacity` 会连文字一起淡，只给正文加则只淡正文 ⇒ 都不是上游语义。
+⇒ `mixAlpha()` 预先混出等效色。
+
+### ★ 顺带修一个**先于本轮存在**的缺陷：MIME 表缺 jpg
+`apps/server/src/index.ts` 的 `MIME` 只有 html/js/css/json/svg/png/ico ⇒
+任何 `.jpg` 被发成 `application/octet-stream`，**浏览器拒绝渲染**
+（`img.src` 加载成功但不解码、`naturalWidth=0`，控制台只有一句 MIME 警告）。
+探针实测 14 张图全部 `200` 但 ct 不对 ⇒ 补 jpg/jpeg/webp/gif/avif/bmp + 字体 + map/txt/md。
+
+### 契约：加 `bgImgPath` / `bgImgPathNight` / `bgImgPathEInk`（**刻意不用上游的 `bgType` 同槽复用**）
+上游 `bgType`（0 色 / 1 assets 图 / 2 其它图）决定 `bgStr` 装的是**色值还是文件路径**
+（`ReadBookConfig.kt:814-826`）。那个设计在本仓会踩两处：
+① `bgStr` 已进 `READ_STYLE_KEYS` 与取色器等一堆「按颜色用」的地方，塞路径会让
+   `<input type=color>` 拿非法值；② 合并/校验层无法判断它到底是色还是路径。
+⇒ 另开三字段（与 `bgStr` 三套同构），顺带能表达「深色文字配浅色图」这种上游表达不了的组合。
+
+### ★ ① 上游 46 字段：实测**本仓已有 40 个**
+逐字段比对 `readConfig.json` × `READ_STYLE_KEYS`，真缺的只有 6 个：
+- `bgType`/`bgTypeNight`/`bgTypeEInk` ⇒ **已被本轮 `bgImgPath` 三件套替代**（更明确）；
+- `darkStatusIcon` ×3 ⇒ **Android 状态栏图标明暗，浏览器无状态栏**，契约已标注不移植。
+⇒ **不需要新增契约字段**（除背景图片三件套）。
+
+**「微信读书」照抄补全 39 个非颜色字段**（上游实测：**只有它**带完整排版，预设 1~5 只有配色）：
+`textSize:24`/`textBold:0`/`letterSpacing:0`/`lineSpacingExtra:10`/`paragraphIndent:'　　'`/
+`paragraphSpacing:6`/`padding*`(5,4,22,22)/`titleMode:0`/`titleSize:4`/`headerMode:0`/`footerMode:0`/
+`showHeaderLine`/`showFooterLine`/`headerPadding*`(10,19,16,0)/`footerPadding*`(0,13,17,10)/
+`tipColor`/`tipHeader*`(1,0,2)/`tipFooter*`(7,0,6) …
+★ `tipColor` 上游是 Android **ARGB 整数** `-10461088` = `0xFF606060` ⇒ 本仓写 `'#606060'`。
+**用脚本逐字段核对 39 项全部一致**（不靠印象）。
+
+★ **顺带发现并修一个静默 bug**：上游颜色是 **8 位 ARGB**（`bgStr:"#ffc0edc6"`），
+而 `read-style-user-presets.ts` 的白名单**只认 3/6 位** ⇒ 从上游抄来的颜色
+一进「另存为」就被判非法**静默丢弃**（用户看到「存了但颜色没变」）⇒ 放宽到 3/4/6/8 位。
+
+### 内置图
+14 张照抄 `F://legado//app//src//main//assets//bg//`（**文件名一字不改**，1004 KB）。
+⚠️ 放 `public/` 而**不进 bundle**：由浏览器按需加载（选中才请求），不拖首屏。
+★ **不认识的字符串一律当无效返回 null**，不原样塞进 CSS（坏值会让 `url(…)` 变无效声明；
+将来若支持 CSS 注入，`url("); background: red; …")` 这种串就能带进样式）。
+★ **内置图不进内置预设**（上游 6 套的 `bgType` 全是 0 纯色）⇒ 只在编辑器里可选；
+本机图片存 data URL，限额 400KB（同界面壁纸），保存前如实提示体积风险。
+
+### 验证
+- 探针 `probe-249-reader-bg.mjs` **14/14**：14 张图 ct 均为 `image/*`；图挂 `.se-scroll` + `cover`；
+  **正文/页眉/页脚三者 computed background 皆透明**；工具栏不铺图；
+  白天选的图不污染夜间/墨水屏槽；清除后 `background-image` 真的变 `none`。
+- 单测：web **226/226**（新增 3 条背景图重定向/清除语义）。
+- ★ core 的**「防空转：恰好 N 项」断言红了 3 次**（84→87、70→73）—— 那正是它**故意**拦住
+  未登记的新增字段，登记后全绿。这也是「加字段必登记」这条纪律有效的证据。
+- typecheck 全仓 7 包 0 错；全仓测试 0 失败；真源目录零改动。
+
+### 探针坑（本轮）
+
+- ★ **断言写「我以为的」而不是「读代码确认的」，就会假失败**：第一版我断言「工具栏必须有
+  不透明底色」，实际 `.se-head` 本就没有自己的背景（只有 `border-bottom`），
+  透出 `.se-panel` 底色已与上游等价 ⇒ 该断言是我假设错了，改成「工具栏**不铺背景图**」。
+- ★ **静态资源要断言 `Content-Type`，不能只断言 200**：14 张图全部 `200` 但浏览器不渲染
+  （MIME 缺陷）—— 只看状态码会判成「全好」。
+
 ## 2026-10-03（22:00）· `#248` 样式面板重构 + 「只有『病宠成瘾』这本不生效」的真正原因
 
 ### ★ 破案靠一句用户线索：「样式不生效只在『病宠成瘾』出现，其他书籍都即时生效」
