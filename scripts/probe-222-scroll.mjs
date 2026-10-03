@@ -269,6 +269,48 @@ try {
   check(inner.header && inner.header.w <= 960, `页眉限宽 ${inner.header?.w}px（≤ 960）`);
   check(inner.footer && inner.footer.w <= 960, `页脚限宽 ${inner.footer?.w}px（≤ 960）`);
 
+  /* ===== A5. 页眉/页脚宽度 = 正文盒子，且随最大化扩充（`#231`） ===== */
+  console.log('\n【A5. 页眉/页脚与正文同宽，最大化后一起变宽】');
+  const wid = await evaluate(`(() => {
+    const w = (s) => { const el = document.querySelector(s); return el ? Math.round(el.getBoundingClientRect().width) : -1; };
+    return { header: w('[data-tip-zone="header"]'), footer: w('[data-tip-zone="footer"]'), bodyBox: w('.se-body') };
+  })()`);
+  check(wid.header === wid.bodyBox, `★ 页眉盒子宽 = 正文盒子宽（${wid.header} / ${wid.bodyBox}）—— 文字左右边缘对齐`);
+  check(wid.footer === wid.bodyBox, `★ 页脚盒子宽 = 正文盒子宽（${wid.footer} / ${wid.bodyBox}）`);
+  await evaluate(`(() => { const b = [...document.querySelectorAll('.se-head > button')].find((x) => /最大化|还原/.test(x.textContent || '')); if (b) b.click(); return true; })()`);
+  await sleep(900);
+  const widMax = await evaluate(`(() => {
+    const w = (s) => { const el = document.querySelector(s); return el ? Math.round(el.getBoundingClientRect().width) : -1; };
+    return { header: w('[data-tip-zone="header"]'), bodyBox: w('.se-body') };
+  })()`);
+  check(widMax.header > wid.header, `★ 最大化后页眉跟着变宽（${wid.header} → ${widMax.header}）`);
+  check(widMax.header === widMax.bodyBox, `★ 最大化后仍与正文同宽（${widMax.header} / ${widMax.bodyBox}）`);
+  await evaluate(`(() => { const b = [...document.querySelectorAll('.se-head > button')].find((x) => /最大化|还原/.test(x.textContent || '')); if (b) b.click(); return true; })()`);
+  await sleep(700);
+
+  /* ===== A6. 页眉自动隐藏**不抖动**（`#231`）===== */
+  console.log('\n【A6. 页眉自动隐藏不抖动（阈值附近来回滚动）】');
+  await evaluate(`window.__pinia._s.get('reader').patchReadStyle({ headerMode: 0 })`);
+  await sleep(400);
+  await evaluate(`(() => { const sc = document.querySelector('.se-scroll'); sc.scrollTop = 500; sc.dispatchEvent(new Event('scroll')); return true; })()`);
+  await sleep(500);
+  // ★ 判据必须是「**同一个 scrollTop** 反复采样」：0/60 来回本来就会跨过 40px 阈值
+  //   （那种翻转是正确的，不是抖动）。真正的抖动是「位置不变时它自己来回变」。
+  await evaluate(`(() => { const sc = document.querySelector('.se-scroll'); sc.scrollTop = 60; sc.dispatchEvent(new Event('scroll')); return true; })()`);
+  await sleep(400);
+  const samples = [];
+  for (let i = 0; i < 8; i += 1) {
+    await sleep(220);
+    samples.push(await evaluate(`(() => {
+      const el = document.querySelector('[data-tip-zone="header"]');
+      if (!el) return 'absent';
+      return getComputedStyle(el).visibility === 'hidden' ? 'hidden' : 'shown';
+    })()`));
+  }
+  const uniq = [...new Set(samples)];
+  check(uniq.length === 1,
+    `★ 固定 scrollTop=60 连续采样 8 次，可见性恒定（${uniq.join('/')}）—— 不闪`);
+
   /* ===== C. 左右箭头翻章 ===== */
   console.log('\n【C. 左右箭头 = 上一章 / 下一章（滚动模式语义）】');
   // ★ 前置：必须有 ≥3 章，否则「→ 下一章」无处可去 ⇒ 那条断言会因为**数据不足**而恒假，

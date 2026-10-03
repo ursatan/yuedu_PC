@@ -438,6 +438,7 @@ function onColorInput(k: string, e: Event): void {
 </template>
 
 <style scoped>
+.rsp { min-height: 0; }
 .rsp-blocked { opacity: 0.55; }
 .rsp-share {
   display: inline-flex; align-items: center; gap: 6px;
@@ -467,6 +468,7 @@ function onColorInput(k: string, e: Event): void {
   background: var(--bg-2); font-size: 12.5px; line-height: 1.6;
 }
 .rsp-cats {
+  flex: none;
   display: flex; gap: 6px; flex-wrap: wrap;
   padding-bottom: 10px; border-bottom: 1px solid var(--border);
   margin-bottom: 10px;
@@ -480,7 +482,14 @@ function onColorInput(k: string, e: Event): void {
 .rsp-cat.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); font-weight: 700; }
 .rsp-cat:disabled { opacity: 0.5; cursor: not-allowed; }
 
-.rsp-body { display: flex; flex-direction: column; gap: 10px; }
+/* ★ `#231`：内容区自己滚动。`flex:1 + min-height:0` 是关键 ——
+   父级（`.rd-dlg-style`）有 `max-height`，不这样写的话 flex 子项会按内容高度撑开、**溢出浮层**。
+   `padding-right` 给滚动条留位置，免得压住滑块。 */
+.rsp-body {
+  display: flex; flex-direction: column; gap: 10px;
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding-right: 4px;
+}
 .rsp-row {
   display: flex; align-items: center; gap: 10px; justify-content: space-between;
   min-height: 32px;
@@ -542,6 +551,7 @@ function onColorInput(k: string, e: Event): void {
 }
 
 .rsp-note {
+  flex: none;
   margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
   font-size: 11px; color: var(--muted); line-height: 1.5;
 }

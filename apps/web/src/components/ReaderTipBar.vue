@@ -71,7 +71,21 @@ const showLine = computed(() => (isHeader.value ? s.value.showHeaderLine : s.val
 /* ★ 页眉页脚是**固定悬浮**的（不随正文滚动）—— 定位由父容器决定，这里只管内部排版。
    用户 2026-10-03 的原话：「页眉（固定悬浮不随页面滚动）」「页脚（固定悬浮不随页面滚动）」。 */
 .rd-tip {
+  /* ★ `#231` 两处（都是用户 2026-10-03 报的）：
+     ① 这里曾有一条 `max-width: 920px`（初版遗留）⇒ **最大化后页眉/页脚不跟着变宽**
+        （实测窄 903px → 最大化仍 920px，而面板已 1440px）。
+     ② 宽度对齐**正文内容区**：`justify-self: start/end` 会把左段/右段推到容器两端，
+        最大化后信息就散在整屏两边、与居中的正文对不上。
+        ⇒ 盒子宽度 = `100% - 2×16`（16 = `.se-body` 的左右 padding），与正文**逐像素同宽**，
+        再水平居中；里面的三段仍在盒子内左/中/右分布。 */
+  /* ★ `#231`：宽度与 `.se-body`（正文盒子）**用同一套约束** ——
+     窄卡片时两者都 = 容器宽；最大化时两者都 = `min(918px, 100%)` 居中。
+     （之前这里自己写死 `max-width:920px` / `calc(100% - 32px)`，与正文对不上：
+       实测窄卡片 header 871 vs body 903、最大化 1391 vs 918。） */
   flex: 0 0 auto;
+  width: 100%;
+  max-width: min(918px, 100%);
+  margin-left: auto; margin-right: auto;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;

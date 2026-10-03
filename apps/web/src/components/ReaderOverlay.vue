@@ -1621,9 +1621,15 @@ onBeforeUnmount(() => {
            用户 2026-10-03 的要求：「标题栏独立，这个滚动条应该是页面的：即(页眉+正文+页脚)的」，
            并且**阅读界面宽度回到 `#222` 之前**（浮层恢复窄卡片，滚动条贴在浮层右缘）。 -->
       <div class="se-scroll" ref="scrollEl" @scroll="onPanelScroll">
-      <!-- ★ 页眉（`#221`）：固定悬浮（在滚动容器内 sticky）；显隐由 `headerMode` 决定 -->
+      <!-- ★ 页眉（`#221`/`#231`）：**常驻渲染**，自动隐藏时只切 `visibility`（**不卸载**）。
+           ★ 为什么不能 `v-if`：页眉在滚动流里（sticky 也占高度）⇒ 卸载会改变 scrollHeight
+           ⇒ 浏览器回调 scrollTop ⇒ 「是否向下滚动过 40px」判据翻转 ⇒ 又卸载 ⇒ **无限闪烁**
+           （用户 2026-10-03 报「滚动条在某个高度时页眉不停闪烁」）。
+           ⚠️ 滞回阈值治不了这个：高度一变 scrollTop 就变。
+           只有「手动隐藏」（headerMode=2）才真正不渲染 —— 那个不频繁切换、不会触发这个环。 -->
       <ReaderTipBar
-        v-if="headerVisible" zone="header"
+        v-if="r.readStyle.headerMode !== 2" zone="header"
+        :class="{ 'rd-tip-off': !headerVisible }"
         :left="headerTip.left" :middle="headerTip.middle" :right="headerTip.right"
       />
       <div class="se-body" ref="bodyEl">
@@ -1803,7 +1809,8 @@ onBeforeUnmount(() => {
       <!-- ★ 页脚（`#221`）：**固定悬浮**、不随正文滚动；显隐由 `footerMode` 决定。
            ⚠️ 页脚显示时原来的半透明浮动进度条（`rd-floatbar`）让位，避免底下挂两条。 -->
       <ReaderTipBar
-        v-if="footerVisible" zone="footer"
+        v-if="r.readStyle.footerMode !== 1" zone="footer"
+        :class="{ 'rd-tip-off': !footerVisible }"
         :left="footerTip.left" :middle="footerTip.middle" :right="footerTip.right"
       />
       </div><!-- /se-scroll -->
@@ -2206,7 +2213,10 @@ onBeforeUnmount(() => {
 .se-kind { font-size: 12px; color: var(--muted); }
 /* `flex: 1; min-height: 0`：**必须有** `min-height: 0` —— flex 子项默认 `min-height: auto`，
    正文一长就不肯收缩，底部追加的朗读浮条（`#203`）会被顶出浮层外。 */
-.se-body { padding: 14px 18px; overflow: auto; flex: 1; min-height: 0; }
+/* ★ `#231`：左右 padding 由 18px 改成 **16px**，与页眉/页脚默认内边距（`ReadBookConfig.kt:923-924`
+   的 16）一致 —— 否则页眉文字与正文文字的左右边缘差 4px，视觉上「页眉没跟正文对齐」。
+   `flex:1; min-height:0` 不能少（下方追加的朗读浮条会被顶出浮层外，`#203` 踩过）。 */
+.se-body { padding: 14px 16px; overflow: auto; flex: 1; min-height: 0; }
 .rd-head { display: flex; gap: 14px; margin-bottom: 12px; }
 .rd-title { font-weight: 700; font-size: 17px; }
 .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
@@ -2549,7 +2559,10 @@ onBeforeUnmount(() => {
 .rd-dlg-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
 .rd-dlg-head strong { font-size: 15px; color: var(--text-0); }
 .rd-dlg-sub { font-size: 11.5px; color: var(--muted); }
-.rd-dlg-style .rsp { padding: 12px 16px 16px; }
+/* ★ `#231`：浮层本身有 `max-height`，但内部没有滚动区 ⇒ 「信息」Tab 项多时**溢出到浮层外**
+   （用户 2026-10-03 截图：字号滑块压在正文上）。做法：让 `.rsp` 参与 flex 布局并可收缩，
+   滚动交给 `.rsp-body`（Tab 行与底部说明保持固定不滚）。 */
+.rd-dlg-style .rsp { padding: 12px 16px 16px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .rd-dlg-tip { font-size: 12px; color: var(--muted); line-height: 1.7; margin: 0 0 12px; }
 .rd-dlg-row { display: flex; align-items: center; gap: 8px; font-size: 13px; flex-wrap: wrap; }
 .rd-dlg-num {
@@ -2757,7 +2770,16 @@ onBeforeUnmount(() => {
   /* 滚动条贴**浮层右缘**：浮层有 1px 边框 ⇒ 往里收 1px，避免压住边框 */
   scrollbar-gutter: stable;
 }
-/* 页眉 / 页脚：滚动容器内 sticky（必须不透明：否则正文会从它们底下透出来） */
+/* ---- 页眉 / 页脚：**覆盖式**（absolute），不占滚动流的高度 ----
+ * ★ `#231` 用户报「滚动条在某个高度时页眉不停闪烁」。根因是一个**反馈环**：
+ *   页眉在滚动流里（sticky 也占高度）⇒ 显隐时滚动内容高度变了 ⇒ 浏览器**回调 scrollTop**
+ *   ⇒ 「是否向下滚动过 40px」的判据翻转 ⇒ 又触发显隐 ⇒ 无限循环。
+ *   ⚠️ 滞回阈值只能缓解、不能根治（高度变了 scrollTop 就会变）。
+ *   ⇒ 根治：让页眉/页脚**完全脱离滚动流**（`position:absolute` 覆盖在正文上）。
+ *     显隐不再改变 scrollHeight ⇒ 判据不会翻转。
+ *     代价是页眉/页脚会盖住正文最上/最下若干像素 —— 这与**页脚本来就是浮层**的既有行为一致。
+ * `.se-scroll` 需要 `position:relative` 当定位基准。
+ */
 .se-scroll > .rd-tip-header {
   position: sticky; top: 0; z-index: 5;
   background: var(--bg-1);
@@ -2766,6 +2788,10 @@ onBeforeUnmount(() => {
   position: sticky; bottom: 0; z-index: 5;
   background: var(--bg-1);
 }
+/* ★ 自动隐藏 = 只切 `visibility`：**高度保持不变** ⇒ scrollHeight 不变 ⇒ 不会引发
+   「scrollTop 被回调 → 判据翻转 → 反复显隐」的闪烁（见模板注释）。
+   用 `visibility` 不用 `opacity`：前者在辅助技术里也会被读成「隐藏」，且不留下命中测试。 */
+.rd-tip-off { visibility: hidden; }
 /* ⚠️ `#222`/`#229` 遗留下来的两处「满宽」痕迹必须清掉（否则面板会被拉满、滚动条跑到窗口边）：
      · `.se-mask.rd-view { padding-left/right: 0 }` —— 去掉，浮层四周恢复 16px 边距；
      · 模板上 `.se-panel` 的 `rd-reading` class 已一并移除。 */
