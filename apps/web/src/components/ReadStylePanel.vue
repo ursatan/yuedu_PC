@@ -421,6 +421,65 @@ function bgImgLabel(v: string): string {
   return '（无效值）';
 }
 
+/* ---------------- `#250` 常驻背景调节区（写生效值，不进编辑器 draft） ---------------- */
+
+/**
+ * 当前生效的背景图（`null` = 纯色）。
+ *
+ * ★ 读 `reader.readStyle`（**生效值**）而不是 `src`：这一区是直接改当前配色，
+ *   显示的必须是「现在到底用的哪张图」，否则用户会看到「选了这张但显示的是另一张」。
+ */
+function bgImgValue(): string | null {
+  const v = src.value[pfBgImgKey()];
+  return typeof v === 'string' && v ? v : null;
+}
+
+/** 写背景图。`null` = 清除（回到纯色）。 */
+function setBgImg(v: string | null): void {
+  commit({ [pfBgImgKey()]: v } as ReadStyleOverride);
+}
+
+/** 生效的背景图片不透明度（0–100；非法值回落 100，理由同 store 的 `clampBgAlpha`） */
+function bgAlphaValue(): number {
+  const v = src.value.bgAlpha;
+  if (v === null || v === undefined || typeof v === 'boolean') return 100;
+  if (typeof v === 'string' && v.trim() === '') return 100;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 100;
+  return Math.min(100, Math.max(0, n));
+}
+
+function onQuickBgAlpha(e: Event): void {
+  const v = Number((e.target as HTMLInputElement).value);
+  if (!Number.isFinite(v)) return;
+  commit({ bgAlpha: Math.min(100, Math.max(0, v)) } as ReadStyleOverride);
+}
+
+function nudgeBgAlpha(delta: number): void {
+  applyValue('bgAlpha', Math.min(100, Math.max(0, bgAlphaValue() + delta)));
+}
+
+/**
+ * 本机图片 → data URL **直接写到生效值**（常驻区版；编辑器里那份走 draft）。
+ *
+ * ⚠️ 体积上限同口径（`MAX_LOCAL_BG_BYTES` 400KB）：预设走 localStorage，
+ *   base64 约是原体积的 1.37 倍；写失败是**静默**的 ⇒ 必须在这里挡住并如实提示。
+ */
+function onQuickLocalBg(e: Event): void {
+  const el = e.target as HTMLInputElement;
+  const f = el.files?.[0];
+  el.value = ''; // 允许重复选同一个文件
+  if (!f) return;
+  if (f.size > MAX_LOCAL_BG_BYTES) {
+    window.alert(`图片 ${Math.round(f.size / 1024)}KB 超过 ${Math.round(MAX_LOCAL_BG_BYTES / 1024)}KB 上限 —— 请压缩后再选。`);
+    return;
+  }
+  const fr = new FileReader();
+  fr.onload = () => setBgImg(String(fr.result));
+  fr.onerror = () => window.alert('读取图片失败。');
+  fr.readAsDataURL(f);
+}
+
 /**
  * 本机图片 → data URL 写进 draft。
  *
@@ -546,7 +605,9 @@ const SECTIONS: Section[] = [
     key: 'info',
     label: '信息',
     note: '页眉 / 页脚（`#221`）。模板里可用：{书名} {章节} {时间} {页码} {总页数} {阅读进度} {章节序号} {章节总数} {电量}。'
-      + '（`#235`）页眉与页脚的字号 / 文字色 / 分隔线色**各自独立**；某一侧留空 = 跟随末尾的「两侧共用」值。',
+      + '（`#235`）页眉与页脚的字号 / 文字色 / 分隔线色**各自独立**；某一侧留空 = 跟随末尾的「两侧共用」值。'
+      + '（`#250`）末尾的「透明」开关控制标题栏 / 页眉 / 页脚**是否透出背景图**：'
+      + '关掉透明后，「不透明度」才生效（100 = 完全盖住背景图）。',
     fields: [
       // ── 页眉（`#235`：字号 / 文字色 / 分隔线色**各自独立**，不再是三者共用一份）
       { kind: 'sel', key: 'headerMode', label: '页眉', options: HEADER_MODE_OPTIONS },
@@ -578,6 +639,15 @@ const SECTIONS: Section[] = [
       { kind: 'num', key: 'tipTextSize', label: '两侧共用字号（回落）', min: 5, max: 50, unit: 'px' },
       { kind: 'color', key: 'tipColor', label: '两侧共用文字色（回落）', nullable: true },
       { kind: 'color', key: 'tipDividerColor', label: '两侧共用分隔线色（回落）', nullable: true },
+      // ── `#250` 栏位透明（用户 2026-10-04：页眉页脚/标题栏「是否透明应有开关入口，透明度可调」）
+      //    上游 `ll_header`/`ll_footer` 自身无 background ⇒ **恒透明、不可配**（详见契约注释），
+      //    本仓 Web 把三者收在同一浮层里才需要这组开关。默认透明 = 与上游观感一致。
+      { kind: 'bool', key: 'toolbarTransparent', label: '标题栏透明（透背景图）' },
+      { kind: 'num', key: 'toolbarAlpha', label: '标题栏不透明度', min: 0, max: 100, unit: '%' },
+      { kind: 'bool', key: 'headerTransparent', label: '页眉透明（透背景图）' },
+      { kind: 'num', key: 'headerAlpha', label: '页眉不透明度', min: 0, max: 100, unit: '%' },
+      { kind: 'bool', key: 'footerTransparent', label: '页脚透明（透背景图）' },
+      { kind: 'num', key: 'footerAlpha', label: '页脚不透明度', min: 0, max: 100, unit: '%' },
     ],
   },
   {
@@ -603,7 +673,7 @@ const SECTIONS: Section[] = [
     //   ⚠️ 这里**不用 `fields`** —— 预设区是**自定义渲染**的（色块网格 + 双击编辑面板），
     //   字段由 `PRESET_FIELDS` 提供给编辑器用（见下）。
     fields: [],
-    note: '★ 单击＝整套应用（背景 / 正文色 / 强调色 / 下划线全套 / 背景透明度 / 背景图片一次生效）；'
+    note: '★ 单击＝整套应用（背景 / 正文色 / 强调色 / 下划线全套 / 背景图片透明度 / 背景图片一次生效）；'
       + '双击＝展开编辑。**下划线与颜色只在预设里设**，不再单独分 Tab。',
   },
   {
@@ -639,7 +709,10 @@ const PRESET_FIELDS: FieldDef[] = [
   { kind: 'color', key: 'bgStr', label: '背景' },
   { kind: 'color', key: 'textColor', label: '正文' },
   { kind: 'color', key: 'textAccentColor', label: '强调色' },
-  { kind: 'num', key: 'bgAlpha', label: '背景透明度', min: 0, max: 100, unit: '%' },
+  // ★ `#250` 标签改成「背景图片透明度」：上游 `PageView.kt:343` 只给 `bg`（当前背景 Drawable）
+  //   设 alpha ⇒ **有背景图时它淡的是图，底色不动**；无图（纯色）时才等价于底色不透明度。
+  //   旧标签「背景透明度」让用户以为调的是整个背景区（用户 2026-10-04 正是这么报的）。
+  { kind: 'num', key: 'bgAlpha', label: '背景图片透明度', min: 0, max: 100, unit: '%' },
   { kind: 'sel', key: 'underlineMode', label: '下划线样式', options: UNDERLINE_OPTIONS },
   { kind: 'color', key: 'underlineColor', label: '下划线颜色', nullable: true },
   { kind: 'num', key: 'underlineWidth', label: '下划线粗细', min: 0, max: 8, step: 0.5, unit: 'px' },
@@ -870,7 +943,72 @@ function onColorInput(k: string, e: Event): void {
         </button>
       </div>
 
+      <!--
+        ★★ `#250` **背景调节常驻区**（不必双击进编辑器就能调）。
+        ## 为什么要有这个区块
+        `#249` 把背景图与 `bgAlpha` 只放在**预设编辑器**里（要双击才开）⇒ 用户 2026-10-04
+        在「预设」里找「背景透明度」时找不到入口，只能看到一张空的色块列表。
+        ## 为什么图片 + 透明度要放在一起
+        两者是**同一件事的两半**（上游 `PageView.kt:343` 的 alpha 就是给图片的）⇒
+        拆开就会出现「调了透明度但看不到图变化」的困惑（那正是本次修的 bug 的另一面）。
+        ⚠️ 写**当前生效值**（`reader.readStyle`）而不是编辑器 draft —— 这一区是**直接改全局/本书**，
+          与「预设」的双击编辑流程是两条路。
+      -->
+      <div v-if="activeSection === 'preset'" class="rsp-backdrop" data-rsp-backdrop>
+        <div class="rsp-row">
+          <label class="rsp-label">背景图片</label>
+          <div class="rsp-bgimg">
+            <button
+              type="button"
+              class="rsp-bgimg-clear" data-bgimg-quick-clear
+              :disabled="!bgImgValue()"
+              title="清除背景图片（回到纯色背景）"
+              @click="setBgImg(null)"
+            >清除</button>
+            <label class="rsp-bgimg-local" title="从本机选择（≤400KB，转 data URL）">
+              本机图片…
+              <input type="file" accept="image/*" style="display: none" data-bgimg-quick-local @change="onQuickLocalBg" />
+            </label>
+          </div>
+        </div>
+        <div class="rsp-bgimg-grid" data-bgimg-quick-grid>
+          <button
+            v-for="b in READER_BG_IMAGES" :key="b.id"
+            type="button"
+            class="rsp-bgimg-cell"
+            :class="{ on: bgImgValue() === b.id }"
+            :data-bgimg-quick="b.id"
+            :title="b.label"
+            :style="{ backgroundImage: `url('${b.url}')` }"
+            @click="setBgImg(bgImgValue() === b.id ? null : b.id)"
+          ></button>
+        </div>
+        <div v-if="bgImgValue()" class="rsp-hint-inline" data-bgimg-quick-current>
+          当前：{{ bgImgLabel(bgImgValue()!) }}
+        </div>
+        <div class="rsp-row">
+          <label class="rsp-label" title="上游 PageView.kt:343 只给背景图层设 alpha：设了背景图时淡的是图，底色不变。">
+            背景图片透明度
+          </label>
+          <div class="rsp-num">
+            <button class="rsp-nudge" :disabled="bgAlphaValue() <= 0" @click="nudgeBgAlpha(-1)">−</button>
+            <input
+              type="range" class="rsp-range" min="0" max="100" step="1"
+              :value="bgAlphaValue()" :disabled="blocked" data-bgalpha-quick
+              @input="onQuickBgAlpha"
+            />
+            <button class="rsp-nudge" :disabled="bgAlphaValue() >= 100" @click="nudgeBgAlpha(1)">+</button>
+            <span class="rsp-value">{{ bgAlphaValue() }}<small>%</small></span>
+          </div>
+        </div>
+        <div class="rsp-hint">
+          背景图铺满<b>整个阅读界面</b>（标题栏 / 页眉 / 正文 / 页脚）——
+          这几处是否透明、透明度多少，在<b>「信息」Tab</b>末尾设置。
+        </div>
+      </div>
+
       <!-- `#224` 预设编辑器：三个颜色（当前颜色集）+ 名字 + 存 / 取消 -->
+
       <div v-if="activeSection === 'preset' && editorOpen" class="rsp-editor" data-preset-editor>
         <div class="rsp-editor-title">{{ editing ? '编辑预设' : '新建预设' }}</div>
         <div class="rsp-row">
@@ -1156,6 +1294,14 @@ function onColorInput(k: string, e: Event): void {
 }
 .rsp-bgimg-cell:hover { border-color: var(--brand); }
 .rsp-bgimg-cell.on { border-color: var(--brand); box-shadow: 0 0 0 2px var(--brand-soft); }
+/* ★★ `#250` 常驻背景调节区：紧跟在预设色块下方，独立成块以便与编辑器区分。
+   `border-left` 用主色 ⇒ 一眼能看出「这块是直接生效的，不是双击才出现的编辑器」。 */
+.rsp-backdrop {
+  flex: none; margin-top: 10px; padding: 10px 10px 8px;
+  border: 1px solid var(--border-strong); border-left: 3px solid var(--brand);
+  border-radius: 8px; background: var(--bg-2);
+}
+.rsp-backdrop .rsp-row { margin-bottom: 8px; }
 /* `#224` 预设编辑器 */
 .rsp-editor {
   flex: none; margin-top: 10px; padding: 10px;

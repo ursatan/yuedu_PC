@@ -136,6 +136,12 @@ const READ_PREFS_STYLE_KEYS = [
   // ★ `#249` **背景图片三套**（与 bgStr 对称）。上游用 `bgType*` +「同槽复用 bgStr 装路径」
   //   表达（`ReadBookConfig.kt:814-826`），本仓**另开三字段**（理由见契约 `bgImgPath` 注释）。
   'bgImgPath', 'bgImgPathNight', 'bgImgPathEInk',
+  // ★ `#250` **栏位透明**：标题栏 / 页眉 / 页脚各一组「透明开关 + 不透明度」。
+  //   **上游没有这些字段**（`ll_header`/`ll_footer` 自身无 `android:background` ⇒ 恒透明、不可配；
+  //   工具栏在另一个 Activity 层）⇒ 与 `#235`/`#249` 同属「本仓显式登记的扩展字段」。
+  'toolbarTransparent', 'toolbarAlpha',
+  'headerTransparent', 'headerAlpha',
+  'footerTransparent', 'footerAlpha',
 ] as const;
 
 /** `GlobalReaderPrefs` 字段总数的**权威表达式**（改契约就必须改这里，改不动说明漏了登记） */
@@ -165,7 +171,7 @@ test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩
   assert.equal(
     prefsKeys.length,
     READ_PREFS_TOTAL,
-    'GlobalReaderPrefs = 全局项 + 9 个排版项（#145）+ 4 个界面主题项（#163）+ 阅读样式项（#164 26 + #221 页眉页脚 27 + #235 独立样式 8 + #249 背景图片 3）',
+    'GlobalReaderPrefs = 全局项 + 9 个排版项（#145）+ 4 个界面主题项（#163）+ 阅读样式项（#164 26 + #221 页眉页脚 27 + #235 独立样式 8 + #249 背景图片 3 + #250 栏位透明 6）',
   );
   for (const k of READ_PREFS_GLOBAL_KEYS) {
     assert.ok(prefsKeys.includes(k), `登记的全局字段「${k}」必须真实存在于契约里`);

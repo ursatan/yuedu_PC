@@ -1168,7 +1168,19 @@ export interface GlobalReaderPrefs {
   /** 墨水屏背景色。`:872`，默认 **`#FFFFFF`** */
   bgStrEInk: string;
   /** 背景透明度 **百分比 0–100**。`:873`，默认 **100**。
-   *  消费点：`PageView.kt:343` `bg.alpha = (bgAlpha / 100f * 255).toInt()` —— **只作用于背景**，不影响文字。 */
+   *  消费点：`PageView.kt:343` `bg.alpha = (bgAlpha / 100f * 255).toInt()` —— **只作用于背景**，不影响文字。
+   *
+   * ## ★★ `#250` **它调的是「背景图层」的透明度，不是底色、也不是正文**
+   * 上游只在这一处消费，而 `ReadBookConfig.bg` 是**当前背景 Drawable**（`curBgDrawable`，`:1114`）：
+   * · `bgType = 0`（纯色）⇒ `bg` 就是那个 `ColorDrawable` ⇒ alpha 调的是**底色不透明度**；
+   * · `bgType = 1/2`（图）⇒ `bg` 是 `BitmapDrawable` ⇒ alpha **只作用于图片**。
+   * 底色那一层是**独立的**：`upBg()`（`PageView.kt:329-336`）挂的是
+   * `LayerDrawable(bgMeanColor, bg)`，而 `bgMeanColor`（图片均色，`:279`）是**第一层、不参与 alpha**。
+   *
+   * ⇒ **有背景图时：alpha 只淡图片，底色不动** —— 这正是用户 2026-10-04 报的
+   * 「背景透明度应该调整的是背景图片的透明度，不是正文区域的透明度」。
+   * ⇒ 无图（纯色）时它才等价于「底色不透明度」，与上游同义。
+   * ⚠️ 本仓 Web 不做图片均色那一层（`bgMeanColor` 无对应物）⇒ 纯色分支直接调底色。 */
   bgAlpha: number;
 
   /* ---------------- 背景图片（`#249`，上游 `bgType` 那一组）----------------
@@ -1388,6 +1400,33 @@ export interface GlobalReaderPrefs {
   /** 页脚分隔线型（`#235`）。语义同 `headerLineStyle` */
   footerLineStyle: TipLineStyle;
 
+  /* ---------------- `#250` 栏位透明（页眉/页脚/标题栏）----------------
+   * ## 为什么要加（用户 2026-10-04）
+   * 「页眉页脚、标题栏是否透明，在样式界面应有开关入口，并且透明度可调」——
+   * `#249` 把背景图扩到整个阅读界面后，页眉/页脚被硬编码成 `background: transparent`（**无开关**），
+   * 而标题栏 `.se-head` 保持自己的不透明底色 ⇒ 用户看到的是「页眉能透图、标题栏不能」的自相矛盾行为。
+   *
+   * ## 与上游的关系：**纯增量，上游没有这些字段**
+   * 上游 `view_book_page.xml` 里 `ll_header` / `ll_footer` **自身就没有 `android:background`**
+   * ⇒ 它们**恒透明**、不可配置（`PageView.kt:330` 只把背景挂在 `vwRoot` 上）。
+   * 而工具栏在**另一个 Activity 层**（`ReadBookActivity` 的 actionbar），上游管不到。
+   * ⇒ 本仓 Web 把三者收在同一个浮层里，才需要「透明 / 不透明 + 各自不透明度」这组开关。
+   * ⚠️ 别把默认值改成「不透明」：默认透明 = 与上游观感一致（老用户升级后背景图直接铺满）。
+   */
+
+  /** 标题栏（`.se-head`，含返回/目录/更多/关闭）是否透明透背景。默认 **true**（`#250`） */
+  toolbarTransparent: boolean;
+  /** 标题栏**不透明时**的底色不透明度 0–100。默认 **100**。`toolbarTransparent=false` 时才生效 */
+  toolbarAlpha: number;
+  /** 页眉是否透明透背景。默认 **true**（与上游 `ll_header` 无 background 同义） */
+  headerTransparent: boolean;
+  /** 页眉不透明时的底色不透明度 0–100。默认 **100** */
+  headerAlpha: number;
+  /** 页脚是否透明透背景。默认 **true**（与上游 `ll_footer` 无 background 同义） */
+  footerTransparent: boolean;
+  /** 页脚不透明时的底色不透明度 0–100。默认 **100** */
+  footerAlpha: number;
+
   /* ---------------- 暂缓 / 不做（写清理由，防止后人当「漏了」再查一遍）----------------
    * · `bgType` / `bgTypeNight` / `bgTypeEInk`（`:874-876`，0 颜色 / 1 assets 图片 / 2 其它图片）：
    *   `1`（App 内置 assets）在 Web 无对应；`2`（本地图片）需要「选文件 + 持久化大对象」，与阅读样式不是一件事
@@ -1519,6 +1558,13 @@ export function emptyGlobalReaderPrefs(): GlobalReaderPrefs {
     footerDividerColor: null,
     headerLineStyle: TIP_LINE_STYLE.solid, // :235（上游只有实线）
     footerLineStyle: TIP_LINE_STYLE.solid, // :235
+    // ── `#250` 栏位透明：默认全透明 ⇒ 背景图铺满整个阅读界面（与上游观感一致）
+    toolbarTransparent: true,
+    toolbarAlpha: 100,
+    headerTransparent: true,
+    headerAlpha: 100,
+    footerTransparent: true,
+    footerAlpha: 100,
     // ── 界面主题 / 封面配置（`#163`）
     // ★ **两个槽的默认值都是「深色（本仓）」而不是上游那套亮色 `默认`** —— 这是**刻意**的：
     //   本仓界面的原生观感就是暗色（`styles/theme.css` 的 OmniFlow token）；
@@ -1694,6 +1740,13 @@ export const READ_STYLE_KEYS = [
   'footerDividerColor',
   'headerLineStyle',
   'footerLineStyle',
+  // `#250` 栏位透明（标题栏 / 页眉 / 页脚）
+  'toolbarTransparent',
+  'toolbarAlpha',
+  'headerTransparent',
+  'headerAlpha',
+  'footerTransparent',
+  'footerAlpha',
 ] as const;
 
 /**

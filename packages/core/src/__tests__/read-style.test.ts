@@ -77,9 +77,15 @@ const EXPECTED_KEYS = [
   // ★ `#249` 背景图片三套（与 bgStr 对称）。本条断言**故意**拦住未登记的新增字段 ——
   //   本轮它红了 3 次（core 454 项里 3 条失败），正因为如此才确认「加字段必登记」这条纪律有效。
   'bgImgPath', 'bgImgPathNight', 'bgImgPathEInk',
+  // ★ `#250` 栏位透明（标题栏 / 页眉 / 页脚各一组「开关 + 不透明度」）。
+  //   **上游没有这些字段** —— `view_book_page.xml` 里 `ll_header`/`ll_footer` 恒透明（无 background），
+  //   工具栏在另一个 Activity 层。本仓 Web 把三者收进同一浮层，才需要「透明 / 不透明 + 透明度」。
+  'toolbarTransparent', 'toolbarAlpha',
+  'headerTransparent', 'headerAlpha',
+  'footerTransparent', 'footerAlpha',
 ].sort();
 
-test('① 防空转：READ_STYLE_KEYS 恰好覆盖期望的 73 项（多一项/少一项都要红）', () => {
+test('① 防空转：READ_STYLE_KEYS 恰好覆盖期望的 79 项（多一项/少一项都要红）', () => {
   assert.deepEqual([...READ_STYLE_KEYS].sort(), EXPECTED_KEYS);
 });
 

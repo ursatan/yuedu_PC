@@ -104,10 +104,20 @@ const COLOR_KEYS: Record<
   eink: { bg: 'bgStrEInk', text: 'textColorEInk', accent: 'textAccentColorEInk' },
 };
 
-/** 按生效配色取**背景色**（含 `bgAlpha` 透明度，见 {@link readStyleColors} 的说明） */
+/**
+ * 按生效配色取**背景色**（**不含** `bgAlpha`）。
+ *
+ * ★★ `#250` **刻意不再混入 `bgAlpha`** —— 此前它内部调了 `bgWithAlpha(c, s.bgAlpha)`，
+ *   而上游 `PageView.kt:343` 的 alpha 是给**背景图层**（`ReadBookConfig.bg`）的，
+ *   有背景图时**底色不参与**（`LayerDrawable` 的第一层 `bgMeanColor` 恒不透明，`:329-336`）。
+ *   旧实现把 alpha 混进底色 ⇒ 「拖背景透明度，底色在淡、图纹丝不动」。
+ *   ⇒ 现在这里只给**纯底色**；alpha 的落点由 store 的 `readerBackdropVars` 决定
+ *     （有图 → 淡图片层；无图 → 淡底色）。
+ * ⚠️ 保留这个导出而不是删掉：它是「当前槽的底色」这一语义的**唯一**取法，
+ *   栏位底色（`#250` 的 `--rd-bar-bg`）也走它。
+ */
 export function bgColorOf(s: ReadStyle, set: ReaderColorSet): string {
-  const c = readStyleColors(s, set).bg;
-  return bgWithAlpha(c, s.bgAlpha);
+  return readStyleColors(s, set).bg;
 }
 
 /** 按生效配色取**正文色** */
@@ -421,15 +431,17 @@ function cssHexColor(v: unknown, fallback: string): string {
 }
 
 /**
- * 背景色 + 透明度 → `rgba()`。**上游是百分比**（`PageView.kt:343` `bgAlpha / 100f * 255`），
- * 而 `ui-theme.withAlpha` 收 0~1 ⇒ 这里换算，别让调用方自己记两个单位。
- * `alpha >= 100` 时**原样返回 hex**（不进 rgba），这样「没调过透明度」时 CSS 里是干净的主题色。
+ * ★★ `#250` 已删除 `bgWithAlpha`（背景色 + 透明度 → `rgba()`）。
+ *
+ * ## 为什么删而不是留
+ * 它唯一的调用方是同文件的 {@link bgColorOf}，而那个混色**就是本次 bug 的根因**：
+ * `bgAlpha` 在上游只作用于**背景图层**（有图时 = 图片，底色恒不透明），
+ * 混进底色会让「拖透明度 → 底色在淡、图纹丝不动」。
+ * ⇒ 底色现在**恒不透明**，alpha 的落点改由 store 的 `readerBackdropVars` 决定
+ *   （有图 → 淡 `.se-panel::before` 那一层；无图 → 淡底色），与上游同构。
+ * ⚠️ 若将来又要「纯色背景 + 半透明」，请在**调用点**显式调 `ui-theme.withAlpha`，
+ *   不要在取色函数里偷偷混 —— 那样就又分不清「这个色本身淡」还是「背景层淡」。
  */
-function bgWithAlpha(color: string, alphaPercent: unknown): string {
-  const c = cssHexColor(color, String(color));
-  const a = clampNum(alphaPercent, 0, 100, 100) / 100;
-  return a >= 1 ? c : withAlpha01(c, a);
-}
 
 function clampNum(v: unknown, min: number, max: number, fallback: number): number {
   // ★ 必须先把「没给」与「数值 0」分开：`Number(null) === 0`、`Number('') === 0`，

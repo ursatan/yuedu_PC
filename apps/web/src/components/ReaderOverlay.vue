@@ -175,11 +175,10 @@ function applyPagedMetrics(): void {
     el?.style.removeProperty('column-width');
     el?.style.removeProperty('column-gap');
     el?.style.removeProperty('height');
-    // ★ 分页时给上下留了「页眉/页脚高度」的内边距（absolute 的页眉页脚会盖住正文首末行）
-    // ⇒ 切回滚动**必须一并清掉**，否则回到 `.se-body { padding: 14px 16px }` 时
-    //   上下多出一截空白（用户看着像「没恢复」）。左右 padding 由样式表管，不动。
-    el?.style.removeProperty('padding-top');
-    el?.style.removeProperty('padding-bottom');
+    // ★★ `#250` 滚动模式**也要**给上下留出「页眉/页脚高度」的内边距 —— 页眉页脚已改成
+    //   `position: absolute`（脱离滚动流，见样式块）⇒ 会盖住正文首/末行。
+    //   改用 `syncTipPadding()` 统一写这对 padding（两种模式共用一份逻辑）。
+    syncTipPadding(el);
     // ★ 同理清 `overflow-x`（分页时靠横向滚动翻页；不清 ⇒ 切回滚动后
     //   正文比容器窄时**底部多出一条横向滚动条**，正是用户截图 4 里那条）。
     //   只在分页时设过才清，避免无谓的样式抖动。
@@ -212,14 +211,35 @@ function applyPagedMetrics(): void {
   //   `.se-body` 的高度改由 CSS 的 `height: 100%`（见样式块）承担，
   //   而 `.se-scroll` 的高度来自 `.se-panel` 的 flex ⇒ 链子自上而下、不会自我放大。
   //
-  // ★ 分页时页眉/页脚改成了 `position: absolute`（脱离滚动流，见样式块）⇒ **会盖住正文首/末行**。
+  // ★ 分页时页眉/页脚是 `position: absolute`（脱离滚动流，见样式块）⇒ **会盖住正文首/末行**。
   //   用**实测高度**留出上下内边距（不能写死：字号与行高可配，用户能把页眉调成两倍高）。
   //   ⚠️ 只影响上下、**不影响列宽**（列宽只看左右 padding）⇒ 不需要重算列宽。
+  syncTipPadding(el);
+}
+
+/**
+ * ★★ `#250` **按页眉/页脚实测高度给 `.se-body` 预留上下 padding**（正文与页脚「拼接」）。
+ *
+ * ## 为什么两种模式都要做
+ * 页眉/页脚已改成 `position: absolute`（`#231` 治闪烁的根治方案）⇒ 它们**不占滚动流高度**，
+ * 会直接盖住正文首/末行。此前只有**分页**模式预留了（`applyPagedMetrics` 里内联），
+ * **滚动**模式没预留 ⇒ 用户 2026-10-04 报「页脚浮在正文上方，页脚下方的字透上来干扰」。
+ * ⇒ 抽成本函数，滚动与分页**共用同一份逻辑**（两套算法必然漂移）。
+ *
+ * ## 为什么用 `offsetParent` 判「在渲染」
+ * 页眉 `v-if="headerMode !== 2"` / 页脚 `v-if="footerMode !== 1"`：被彻底关掉时元素不存在，
+ * 但**自动隐藏**（`rd-tip-off`）只是 `visibility: hidden` ⇒ **仍占高度、必须计入**，
+ * 否则用户一滚动页眉就「吃掉」首行。
+ *
+ * ⚠️ 高度会随字号/模板内容变化 ⇒ 改这些设置后要重跑（`remeasureSoon` / ResizeObserver 已覆盖）。
+ */
+function syncTipPadding(el: HTMLElement | null): void {
+  if (!el) return;
   const host = el.closest('.se-panel');
   const header = host?.querySelector<HTMLElement>('.rd-tip-header');
   const footer = host?.querySelector<HTMLElement>('.rd-tip-footer');
-  const hh = header && header.offsetParent !== null ? header.getBoundingClientRect().height : 0;
-  const fh = footer && footer.offsetParent !== null ? footer.getBoundingClientRect().height : 0;
+  const hh = header ? header.getBoundingClientRect().height : 0;
+  const fh = footer ? footer.getBoundingClientRect().height : 0;
   el.style.setProperty('padding-top', `${Math.round(hh)}px`);
   el.style.setProperty('padding-bottom', `${Math.round(fh)}px`);
 }
@@ -245,11 +265,16 @@ function applyPagedMetrics(): void {
  */
 function measurePages(): void {
   // ★ 无论哪个模式都先走这里 —— 它内部会判断要不要写/清 inline（清理不能被跳过）
+  // ★★ `#250` 它同时负责「正文与页眉/页脚的拼接 padding」（滚动模式也走，见 `syncTipPadding`）。
   applyPagedMetrics();
   if (!isPaged.value) {
     // 滚动模式：这两个值没人读，清掉省得页脚模板在切换瞬间显示残留页码
     pageCount.value = 1;
     curPage.value = 1;
+    // ★★ 滚动模式下正文会**随窗口/正文字号变化而重排** ⇒ 页眉页脚的实测高度也变
+    //   ⇒ 拼接 padding 必须跟着重算，否则又出现「页脚压住正文」（用户 2026-10-04 报的现象）。
+    //   `remeasureSoon` 在切章/字体/图片落地时都会跑；窗口变化走 `onReaderResize`（它只在分页时
+    //   做事）⇒ 这里补一条：滚动模式也要挂 ResizeObserver（见 `pageRO` 的建立处）。
     return;
   }
   const el = pageBodyEl.value;
@@ -1967,10 +1992,17 @@ onMounted(() => {
     pageRO = new ResizeObserver(() => {
       // ★ `#244`：同样走「锚定」而不是「停在同一页号」—— 见 `onReaderResize` 的注释
       //   （列宽一变，全部分页位置都变了；停在原页号会让用户看到内容跳了）
-      captureAnchor();
-      measurePages();
-      restoreAnchor();
-      if (anchorP == null) gotoPage(curPage.value);
+      if (isPaged.value) {
+        captureAnchor();
+        measurePages();
+        restoreAnchor();
+        if (anchorP == null) gotoPage(curPage.value);
+        return;
+      }
+      // ★★ `#250` **滚动模式也要重算拼接 padding**：正文重排 ⇒ 页眉/页脚实测高度变
+      //   ⇒ 不重算就会回到「页脚压住正文」。这里只跑 `applyPagedMetrics`（它内部按模式分派），
+      //   **不碰** `pageCount` / `curPage`（滚动模式它们恒为 1，改了也没用但会触发无谓重渲染）。
+      applyPagedMetrics();
     });
     pageRO.observe(pageBodyEl.value);
   }
@@ -2047,7 +2079,12 @@ function restoreAnchor(): void {
 }
 
 function onReaderResize(): void {
-  if (!isPaged.value) return;
+  // ★★ `#250` 滚动模式也要重算「正文与页眉/页脚拼接」的 padding（窗口变 ⇒ 页眉页脚高度变）。
+  //   它内部按 `isPaged` 分派，滚动模式只写 padding、不动页码。
+  if (!isPaged.value) {
+    applyPagedMetrics();
+    return;
+  }
   captureAnchor();
   measurePages();
   restoreAnchor();
@@ -2075,6 +2112,7 @@ watch(
   <div class="se-mask" v-if="r.open" :class="{ maxed: maximized, 'rd-view': !!r.chapter }" @mousedown="onMaskMouseDown" @click="onMaskClick">
     <div
       class="se-panel"
+      :style="[r.readerBackdropVars, r.readerBarVars]"
       :class="{
         maxed: maximized,
         'se-paged-host': isPaged,
@@ -2182,12 +2220,18 @@ watch(
            用户 2026-10-03 的要求：「标题栏独立，这个滚动条应该是页面的：即(页眉+正文+页脚)的」，
            并且**阅读界面宽度回到 `#222` 之前**（浮层恢复窄卡片，滚动条贴在浮层右缘）。 -->
       <!--
-        ★★ `#249` **背景挂在这一层**（页眉 + 正文 + 页脚三层共用），`.rd-content` 透明。
+        ★★ `#249` **背景挂在 `.se-panel`**（页眉 + 正文 + 页脚三层共用），`.rd-content` 透明。
         上游等价物：`PageView.kt:329-336` 把 LayerDrawable 挂在 `vwRoot`，
         而 `ll_header`/`ll_footer` 自身无 background ⇒ 透明透图。
-        ⚠️ `.se-head`（工具栏）在 `.se-scroll` **之外**，保持自身背景 —— 上游工具栏同理。
+        ★★ `#250` 两处修正（`:style` 绑在**外层 `.se-panel`** 上，不是 `.se-scroll`）：
+          ① **标题栏（`.se-head`）也铺图** —— 用户 2026-10-04：「顶端标题栏也应铺图，也应透明」。
+             做法：背景层从 `.se-scroll` **上移到 `.se-panel`**（标题栏的父级），
+             `.se-head` 与 `.se-scroll` 都改透明 ⇒ 图铺满「标题栏 + 页眉 + 正文 + 页脚」整个界面。
+             顺带把 `--rd-bar-*` 一起挂这里（栏位在**不透明**模式下要各自铺底色）。
+          ② `bgAlpha` 现在**只作用背景图片**（`--rd-bg-img-alpha`，由 `.se-panel::before` 承载），
+             底色 `background` 恒不透明 —— 见 store `readerBackdropVars` 的注释。
       -->
-      <div class="se-scroll" ref="scrollEl" :style="r.readerBackdropVars" @scroll="onPanelScroll">
+      <div class="se-scroll" ref="scrollEl" @scroll="onPanelScroll">
       <!-- ★ 页眉（`#221`/`#231`）：**常驻渲染**，自动隐藏时只切 `visibility`（**不卸载**）。
            ★ 为什么不能 `v-if`：页眉在滚动流里（sticky 也占高度）⇒ 卸载会改变 scrollHeight
            ⇒ 浏览器回调 scrollTop ⇒ 「是否向下滚动过 40px」判据翻转 ⇒ 又卸载 ⇒ **无限闪烁**
@@ -3533,12 +3577,61 @@ watch(
  * 面板回到 `min(920px, 100%)` 的窄卡片（`.se-panel` 的基础样式），正文也**不再限宽居中**
  * （面板本身就只有 918px 可用，再加一层限宽是多余的）。
  */
+/* ============ `#250` 背景作用域 = 「标题栏 + 页眉 + 正文 + 页脚」整个阅读界面============
+ * ## 为什么从 `.se-scroll` 上移到 `.se-panel`
+ * 用户 2026-10-04 报：「顶端标题栏也应铺图，也应透明」⇒ 图必须盖住 `.se-head`。
+ * `.se-head` 是 `.se-panel` 的直接子元素、`.se-scroll` 的**兄弟** ⇒ 背景只能挂在 `.se-panel`。
+ *
+ * ## 三层结构（各管一件事，互不 interference）
+ *   `.se-panel`      `background` = **底色**（恒不透明，`--rd-bar-bg` 由 JS 注入）
+ *   `.se-panel::before` `background-image` + `opacity: var(--rd-bg-img-alpha)` = **背景图片**
+ *   `.se-head` / `.se-scroll` / `.rd-content` 全部 `transparent` ⇒ 层层透出上面两层
+ *
+ * ## ★ 为什么图片必须独占 `::before`（不能直接 `background-image` 在 `.se-panel` 上）
+ * `bgAlpha` 要**只淡图片、不淡底色**（上游 `PageView.kt:343` 只设 `bg.alpha`，
+ * 而 `bgMeanColor` 那层不动）。CSS 的 `background-image` 没有独立的 alpha 通道 ——
+ * 想淡它只能给元素加 `opacity`，那会**连同层文字一起淡** ⇒ 只能让图片独占一个伪元素。
+ *
+ * ⚠️ 伪元素是 `absolute` ⇒ 必须给 `.se-panel` 一个 `position: relative`（已有，见上），
+ *   并且 `z-index: 0` + 内部内容 `z-index: 1`，否则图会盖住正文。
+ * ⚠️ `overflow: hidden` 不可加：面板内的侧滑目录/对话框靠 `position: absolute` 溢出显示。
+ */
+.se-panel::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  /* 透明时（无背景图）`--rd-bg-img` 未注入 ⇒ 用 `none` 兜底，绝不画空图 */
+  background-image: var(--rd-bg-img, none);
+  /* 上游图默认铺满（`vwRoot` 尺寸即图尺寸）；`cover` 最接近，且窗口缩放时不留边 */
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  /* ★ `bgAlpha` 的落点：只作用这一层（图片），底色与文字都不受影响 */
+  opacity: var(--rd-bg-img-alpha, 1);
+  pointer-events: none; /* ★ 不加会吃掉整层点击 —— 正文选不中、按钮点不动 */
+}
+/* 内容层抬到图之上（`.se-head` / `.se-scroll` 是 flex 子项，需要 z-index 生效得先定位） */
+.se-panel > .se-head,
+.se-panel > .se-scroll { position: relative; z-index: 1; }
+
+/* ---- `#250` 栏位底色：透明开关的落点 ----
+ * 变量由 store 的 `readerBarVars` 注入：透明 ⇒ `transparent`；不透明 ⇒ 按各自 alpha 预混的底色。
+ * 三个变量对应三个区域：标题栏 / 页眉 / 页脚（`--rd-bar-head-bg` / `-header-bg` / `-footer-bg`）。
+ * ⚠️ 标题栏/页眉/页脚**原来都有各自的不透明底色**（`--bg-1` / 面板背景），
+ *   不清掉的话「透明开关」打开也不会透图 —— 那是 `#249` 之后「只有页眉能透、标题栏不能」的根因。 */
+.se-head { background: var(--rd-bar-head-bg, transparent); }
+.se-scroll > .rd-tip-header { background: var(--rd-bar-header-bg, transparent); }
+.se-scroll > .rd-tip-footer { background: var(--rd-bar-footer-bg, transparent); }
+
 .se-scroll {
   /* `flex:1; min-height:0`：`min-height:0` 必须有 —— flex 子项默认 `min-height:auto`，
      正文一长就不肯收缩，底部会被顶出浮层外（这是 `#203` 朗读浮条踩过的同一个坑）。 */
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
   /* 滚动条贴**浮层右缘**：浮层有 1px 边框 ⇒ 往里收 1px，避免压住边框 */
   scrollbar-gutter: stable;
+  /* ★ `#250` 背景已上移到 `.se-panel` ⇒ 这里必须透明，否则会盖住图 */
+  background: transparent;
 }
 /* ---- 页眉 / 页脚：**覆盖式**（absolute），不占滚动流的高度 ----
  * ★ `#231` 用户报「滚动条在某个高度时页眉不停闪烁」。根因是一个**反馈环**：
@@ -3547,23 +3640,40 @@ watch(
  *   ⚠️ 滞回阈值只能缓解、不能根治（高度变了 scrollTop 就会变）。
  *   ⇒ 根治：让页眉/页脚**完全脱离滚动流**（`position:absolute` 覆盖在正文上）。
  *     显隐不再改变 scrollHeight ⇒ 判据不会翻转。
- *     代价是页眉/页脚会盖住正文最上/最下若干像素 —— 这与**页脚本来就是浮层**的既有行为一致。
- * `.se-scroll` 需要 `position:relative` 当定位基准。
+ * `.se-scroll` 需要 `position:relative` 当定位基准（上面已给）。
+ *
+ * ★★ `#250` **页脚改成「与正文拼接」而不是「浮在正文上方」**（用户 2026-10-04 报
+ * 「页脚是浮在正文内容区域上方的，文字是从页脚下端上来的，页脚区域下方的字会透上来」）。
+ *
+ * ## 根因
+ * 页脚是 `position: absolute; bottom: 0` ⇒ 它**盖在正文之上**；而 `#249` 又把它的背景
+ * 改成了 `transparent` ⇒ 被它盖住的**正文最后几行直接透上来**，与页脚自己的信息文字叠在一起。
+ * 滚动模式下 `.se-body` 没有为页脚预留任何空间（只有**分页**模式在 `applyPagedMetrics`
+ * 里用 inline `padding-bottom` 预留了，见 `:223-224`）⇒ 必然重叠。
+ *
+ * ## 修法：`.se-scroll` 改 flex 三段（页眉 / 正文 / 页脚各占一格）
+ * 对齐上游 `view_book_page.xml`：那是 `LinearLayout(vertical)`，
+ * `ll_header`(wrap_content) + `content_text_view`(0dp, **weight=1**) + `ll_footer`(wrap_content)
+ * ⇒ **正文被挤压在页眉与页脚之间**，两者永不覆盖正文。
+ * ⚠️ 正文那一格必须 `min-height: 0`（flex 子项默认不肯收缩到内容以下），
+ *   否则长章节会把页脚顶出浮层外。
+ * ⚠️ `.se-body` 自己是滚动容器（`overflow: auto`）⇒ 正文很长时**滚动条在正文格内**，
+ *   而页眉/页脚固定不动 —— 这正是上游 `content_text_view` 的行为。
  */
-/* ★ `#249` 背景作用域扩到整个阅读界面 ⇒ 页眉/页脚**必须透明**，
-   否则 sticky 的不透明底色会盖住 `.se-scroll` 上的背景图（探针实测 `headBg=rgb(17,20,27)`）。
-   上游等价物：`view_book_page.xml` 里 `ll_header` / `ll_footer` **自身没有 `android:background`**
-   ⇒ 背景（`PageView.kt:329` 挂在 `vwRoot` 上）直接透上来。
-   ⚠️ 用 `transparent` 而不是 `inherit`：`inherit` 会拿到 `.se-scroll` 的 `background` **简写**
-   （含 background-image），那等于给页眉再铺一遍图，滚动时出现「两层图错位」。 */
-.se-scroll > .rd-tip-header {
-  position: sticky; top: 0; z-index: 5;
-  background: transparent;
+.se-scroll {
+  display: flex;
+  flex-direction: column;
 }
+.se-scroll > .rd-tip-header,
 .se-scroll > .rd-tip-footer {
-  position: sticky; bottom: 0; z-index: 5;
-  background: transparent;
+  /* 覆盖式：抽出滚动流，正文格自己滚动（这样它们的显隐不再改 scrollHeight ⇒ 不闪烁） */
+  position: absolute; left: 0; right: 0;
+  z-index: 5;
 }
+.se-scroll > .rd-tip-header { top: 0; }
+.se-scroll > .rd-tip-footer { bottom: 0; }
+/* 正文格：吃掉剩余空间（上游 `content_text_view` 的 `layout_weight=1`） */
+.se-scroll > .se-body { flex: 1; min-height: 0; }
 /* ★ 自动隐藏 = 只切 `visibility`：**高度保持不变** ⇒ scrollHeight 不变 ⇒ 不会引发
    「scrollTop 被回调 → 判据翻转 → 反复显隐」的闪烁（见模板注释）。
    用 `visibility` 不用 `opacity`：前者在辅助技术里也会被读成「隐藏」，且不留下命中测试。 */

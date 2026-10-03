@@ -100,7 +100,6 @@ import {
 } from '../utils/book-search';
 import {
   READER_COLORS,
-  bgColorOf,
   accentColorOf,
   normalizeThemeMode,
   readStyleColors,
@@ -512,6 +511,21 @@ export const useReaderStore = defineStore('reader', () => {
     return withAlpha01(color, Math.max(0, Math.min(1, percent / 100)));
   }
 
+  /**
+   * `#250` 把 `bgAlpha` / 栏位 alpha **夹到 0–100** 再用。
+   *
+   * ★ 为什么要夹而不是直接 `Number(x ?? 100)`：`Number(null) === 0`、`Number('') === 0`
+   *   ⇒ 服务端 merge 后的 `null` 会把「没设过」变成「全透明」，背景整块消失且无任何报错。
+   *   （与 `reader-theme.ts` 的 `clampNum` 同一个坑，那边已有先例。）
+   */
+  function clampBgAlpha(v: unknown): number {
+    if (v === null || v === undefined || typeof v === 'boolean') return 100;
+    if (typeof v === 'string' && v.trim() === '') return 100;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 100;
+    return Math.min(100, Math.max(0, n));
+  }
+
   const readerColors = computed(() => readStyleColors(readStyle.value, readerColorSetName.value));
 
   /** 正文区的 CSS 自定义属性 + 前景色（供 `ReaderOverlay` 直接绑 `:style`）
@@ -534,23 +548,65 @@ export const useReaderStore = defineStore('reader', () => {
   /**
    * `#249` **整个阅读界面的背景**（`.se-scroll` 的 `:style`）：底色 + 可选背景图 + 透明度。
    *
-   * `bgAlpha` 的处理见 {@link mixAlpha} 的注释（只淡背景、不淡文字）。
+   * ## ★★ `#250` `bgAlpha` 改成只淡**图片**，底色不参与
+   * 上游依据（`PageView.kt:329-336` + `:342-344`）：
+   * ```kotlin
+   * binding.vwRoot.background = LayerDrawable(arrayOf(bgMeanColor.toDrawable(), ReadBookConfig.bg))
+   * fun upBgAlpha() { ReadBookConfig.bg?.alpha = (bgAlpha / 100f * 255).toInt() }
+   * ```
+   * ⇒ alpha 只设给**第二层**（`bg` = 当前背景 Drawable）；第一层 `bgMeanColor`（图片均色）**恒不透明**。
+   * ⇒ 有图时 = 「图片变淡、底色不变」；无图时 `bg` 就是那个 ColorDrawable = 底色变淡。
+   *
+   * ## 为什么图片透明度用 `opacity` 而底色用预混色
+   * 图片是 `<img>`/背景图，CSS 里只能整体 `opacity`（会连**同层文字**一起淡）⇒ 所以图片
+   * 必须**独占一层**才能淡：这里用 `::before`（`background-image` + `opacity`）承载图片，
+   * `.se-scroll` 自身的 `background-color` 只放底色。两者分离后各调各的，互不干扰。
+   * ⚠️ 之前把 `bgAlpha` 混进**底色**（`mixAlpha(base, alpha)`）⇒ 有背景图时拖这个滑块
+   *   **底色在淡、图纹丝不动** —— 用户 2026-10-04 报的正是这个。
    */
   const readerBackdropVars = computed<Record<string, string>>(() => {
     const set = readerColorSetName.value;
-    const alpha = Number(readStyle.value.bgAlpha ?? 100);
-    const base = bgColorOf(readStyle.value, set);
+    const alpha = clampBgAlpha(readStyle.value.bgAlpha);
+    const base = readStyleColors(readStyle.value, set).bg;
     const imgKey = set === 'eink' ? 'bgImgPathEInk' : set === 'night' ? 'bgImgPathNight' : 'bgImgPath';
     const url = resolveReaderBgUrl(readStyle.value[imgKey], originOf());
-    const out: Record<string, string> = { background: mixAlpha(base, alpha) };
+    const out: Record<string, string> = { background: base };
     if (url) {
-      // 上游图默认铺满（`vwRoot` 尺寸即图尺寸）；`cover` 最接近，且窗口缩放时不留边
-      out.backgroundImage = `url("${url}")`;
-      out.backgroundSize = 'cover';
-      out.backgroundPosition = 'center';
-      out.backgroundRepeat = 'no-repeat';
+      // ★ 有图：底色**不透明**（对齐上游 `bgMeanColor` 那层），透明度全部交给图片层。
+      //   CSS 侧在 `.se-scroll::before` 上消费 `--rd-bg-img` / `--rd-bg-img-alpha`。
+      out['--rd-bg-img'] = `url("${url}")`;
+      out['--rd-bg-img-alpha'] = String(alpha / 100);
+    } else {
+      // 无图：`bg` 本身就是那个 ColorDrawable ⇒ alpha 调底色（与上游同义）。
+      out.background = mixAlpha(base, alpha);
     }
+    // 栏位底色（页眉 / 页脚 / 标题栏在**不透明**模式下要各自铺一层）——
+    // `#250`：这三处的底色统一取**当前背景色**，与上游「工具栏跟正文同一套配色」一致。
+    out['--rd-bar-bg'] = base;
     return out;
+  });
+
+  /**
+   * `#250` **栏位透明开关 + 各自不透明度** → CSS 变量。
+   *
+   * ## 变量为什么用「回退值」而不是二选一
+   * `toolbarTransparent` 等是 boolean，样式表里判不了「关掉时用多少不透明度」⇒
+   * 这里把三个开关各折成一个**颜色变量**（透明时给 `transparent`，不透明时给预混色），
+   * 样式表只写 `background: var(--rd-bar-head-bg)` 一句，判据全在 JS 这边（可单测）。
+   *
+   * ## 底色用「预混」而不是 `opacity`
+   * 页眉页脚/标题栏里都有文字（章节名、页码、按钮）；给元素加 `opacity` 会**连文字一起淡**
+   * ⇒ 只把它们自己的 `background-color` 调淡（`mixAlpha`），文字保持满不透明。
+   */
+  const readerBarVars = computed<Record<string, string>>(() => {
+    const base = readStyleColors(readStyle.value, readerColorSetName.value).bg;
+    const one = (transparent: unknown, alpha: unknown): string =>
+      transparent === false ? mixAlpha(base, clampBgAlpha(alpha)) : 'transparent';
+    return {
+      '--rd-bar-head-bg': one(readStyle.value.toolbarTransparent, readStyle.value.toolbarAlpha),
+      '--rd-bar-header-bg': one(readStyle.value.headerTransparent, readStyle.value.headerAlpha),
+      '--rd-bar-footer-bg': one(readStyle.value.footerTransparent, readStyle.value.footerAlpha),
+    };
   });
 
   /**
@@ -2502,6 +2558,8 @@ export const useReaderStore = defineStore('reader', () => {
     prefs, readerFont, themeMode, readerColors, readerColorSetName, readerStyleVars, readerTitleVars, readerTipVars, tipVarsOf, prefersDark,
     // `#249` 整个阅读界面的背景（页眉+正文+页脚共用；`.se-scroll` 用）
     readerBackdropVars,
+    // `#250` 栏位透明（标题栏 / 页眉 / 页脚）：透明时给 `transparent`，不透明时给预混底色
+    readerBarVars,
     // 阅读样式（`#164`）：生效样式 / 全局默认写入 / 每本覆盖
     readStyle, currentReadStyleOverride, canOverrideReadStyle, hasBookReadStyle,
     patchReadStyle, patchBookReadStyle, clearBookReadStyle,

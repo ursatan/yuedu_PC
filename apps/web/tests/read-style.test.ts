@@ -99,11 +99,15 @@ test('⑧ 颜色：null 跟随正文色；强调色按槽取；字号/脏值回�
   assert.equal(night.bg, READER_COLORS.night.bg, '夜间背景写坏 ⇒ 回落到**夜间**默认，而不是白天默认');
 });
 
-test('⑨ bgAlpha：100 原样 hex，50 变 rgba（只作用背景）', () => {
+test('⑨ #250 bgAlpha 不再混进底色（只作用背景图层，见 PageView.kt:329-344）', () => {
   const s = style();
+  // ★ 这条断言在 `#250` **被推翻重写**：旧版断言 bgAlpha=50 ⇒ 底色变 rgba(...,0.5)，
+  //   那正是用户 2026-10-04 报的 bug（拖「背景透明度」⇒ 底色在淡、背景图纹丝不动）。
+  //   上游 `LayerDrawable(bgMeanColor, bg)` 的第一层恒不透明，alpha 只给第二层。
+  //   更细的锁（图片层透明度 / 栏位开关）见 `reader-bg-alpha.test.ts`。
   assert.equal(bgColorOf({ ...s, bgStr: '#112233', bgAlpha: 100 }, 'day'), '#112233');
-  assert.equal(bgColorOf({ ...s, bgStr: '#112233', bgAlpha: 50 }, 'day'), 'rgba(17, 34, 51, 0.5)');
-  assert.equal(bgColorOf({ ...s, bgStr: '#112233', bgAlpha: 0 }, 'day'), 'rgba(17, 34, 51, 0)');
+  assert.equal(bgColorOf({ ...s, bgStr: '#112233', bgAlpha: 50 }, 'day'), '#112233', '底色不参与 alpha');
+  assert.equal(bgColorOf({ ...s, bgStr: '#112233', bgAlpha: 0 }, 'day'), '#112233', 'alpha=0 也不淡底色');
 });
 
 test('⑩ 防空转：每本覆盖经 pickReadStyle 后过 readerContentVars，覆盖值必须生效', () => {
