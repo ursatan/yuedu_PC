@@ -49,6 +49,35 @@ const importingLocal = ref(false);
  * 用户 2026-10-02 要求：导入本地书时也走这个对话框，并在其中挑文件（可多选）。
  */
 const importOpen = ref(false);
+
+/**
+ * `#234` **本地 TXT 的文本编码**。
+ *
+ * ## 为什么要给界面选项（先查清缺口再动手）
+ * 底层能力**早就有了**：`core/local-book/encoding.ts` 有 `detectCharset`（BOM/UTF-8 合法性/
+ * GBK 特征字节）与 `decodeBuffer`；服务端 `POST /api/local-books/import` 也已读
+ * `x-book-charset` 头（`charsetHint`）；前端 `importLocalBookFile(file, bookUrl, charset)`
+ * 第三个参数就是它。★ **唯独 `onImportConfirm` 调用时没传** ⇒ 只能靠自动探测。
+ *
+ * 探测在多数情况下够用（BOM / 合法 UTF-8 / GBK 特征字节都能认出），
+ * 但**无 BOM 的 GBK 与 Big5 存在互相误判的可能**（都是双字节高位序列），
+ * 一旦认错就是「整本乱码 + 目录全乱」且没有任何报错 ⇒ 必须让用户能手动指定。
+ *
+ * ## 取值口径
+ * · `''`（自动）⇒ **不传** `x-book-charset`，由服务端 `detectCharset` 决定（默认行为不变）；
+ * · 其余值原样传，服务端 `normaliseCharset` 归一（`gbk`/`gb2312`/`cp936` 都会落到 `gb18030`）。
+ * ★ 列表里**不单独列 ansi** —— Windows 的「ANSI」就是系统默认代码页（简体中文机器 = GBK/GB18030），
+ *   与 `gb18030` 是同一个东西；单列一个「ANSI」反而会让人以为还有第五种编码。
+ */
+const CHARSET_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '', label: '自动识别（推荐）' },
+  { value: 'utf-8', label: 'UTF-8' },
+  { value: 'gb18030', label: 'GBK / GB18030（简体中文 ANSI）' },
+  { value: 'big5', label: 'Big5（繁体中文）' },
+  { value: 'utf-16le', label: 'UTF-16 LE（Windows Unicode）' },
+  { value: 'utf-16be', label: 'UTF-16 BE' },
+];
+const localCharset = ref('');
 /** 对话框里已挑好、**尚未导入**的文件（点「导入」才落库） */
 const pendingLocalFiles = ref<File[]>([]);
 /** 逐条结果（成功几条 / 失败几条 + 失败原因）—— 失败**必须说清楚原因**，不吞 */
@@ -130,7 +159,8 @@ async function onImportConfirm(groupId: number): Promise<void> {
   for (const f of files) {
     try {
       const url = localBookUrlOf(f.name);
-      const r = await importLocalBookFile(f, url);
+      // `#234`：只有用户**显式选了**编码才传；留空 = 自动探测（保持原行为）
+      const r = await importLocalBookFile(f, url, localCharset.value || undefined);
       urls.add(url);
       ok.push(`${r.book.name || f.name} · ${r.chapterCount} 章${r.summary?.tocRuleName ? `（${r.summary.tocRuleName}）` : ''}`);
     } catch (err) {
@@ -755,7 +785,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             <button class="imp-del" type="button" title="移除这个文件" @click="removePendingFile(i)">✕</button>
           </div>
         </div>
-        <p class="imp-hint">先挑文件，再选下面的分组；点「导入」后才会真正上传。同名文件重复导入＝更新（阅读进度保留）。</p>
+        <label class="imp-charset">
+          <span class="imp-charset-label" title="txt 乱码时在这里手动指定编码；epub 内部自带编码声明，不受此项影响">文本编码</span>
+          <select v-model="localCharset" class="imp-charset-sel">
+            <option v-for="o in CHARSET_OPTIONS" :key="o.value || 'auto'" :value="o.value">{{ o.label }}</option>
+          </select>
+        </label>
+        <p class="imp-hint">先挑文件，再选下面的分组；点「导入」后才会真正上传。同名文件重复导入＝更新（阅读进度保留）。<br />
+          导入后若发现**整本乱码**，取消勾选「自动识别」→ 选对应编码 → 重新导入（同名文件会覆盖，阅读进度保留）。</p>
       </template>
     </AddToShelfDialog>
 
@@ -774,6 +811,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
 <style scoped>
 .bs-layout { display: grid; grid-template-columns: 230px 1fr; gap: 16px; align-items: start; }
+
+/* `#234` 文本编码下拉 */
+.imp-charset { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.imp-charset-label { flex: none; }
+.imp-charset-sel {
+  flex: 1; min-width: 0; padding: 5px 8px; font-size: 12px;
+  background: var(--bg-3); color: var(--text);
+  border: 1px solid var(--line2); border-radius: 6px;
+}
 
 /* 空态 */
 .empty-state { text-align: center; padding: 70px 30px; }

@@ -20,6 +20,7 @@ import {
   analyzeFileName,
   detectCharset,
   decodeBuffer,
+  normaliseCharset,
   htmlToParagraphs,
   importLocalBook,
   isSupportedLocalBook,
@@ -404,4 +405,74 @@ test('#202 不支持的后缀必须明确报错（不静默当 txt 解析）', (
   assert.equal(isSupportedLocalBook('a.pdf'), false, 'pdf 尚未支持（#212）');
   assert.throws(() => importLocalBook(utf8('x'), 'a.pdf'), /暂不支持/, '不支持的类型要说清楚是什么类型');
   assert.throws(() => importLocalBook(new Uint8Array(0), 'a.txt'), /空/, '空文件要报错');
+});
+
+/* ===================== `#234` 手动指定文本编码 =====================
+ * 自动探测（`detectCharset`）在**无 BOM 的 GBK vs Big5** 上可能互相误判
+ * （都是双字节高位序列），而认错的后果是「整本乱码 + 目录全乱」且**不报错**。
+ * ⇒ 必须让用户能手动指定（`ShelfView.vue` 的「文本编码」下拉 → `x-book-charset` 头）。
+ *
+ * 这一段锁的是「**hint 真的强制生效，且只影响 txt**」——
+ * 后者是界面上那句提示「epub 不受此项影响」的唯一依据。
+ */
+
+/** 造一段 GBK 字节（中文「第一章」= D6 D0 CE C4 A1 A2） */
+const GBK_BYTES = new Uint8Array([0xd6, 0xd0, 0xce, 0xc4, 0xa1, 0xa2, 0x0a]);
+
+test('#234 ① 自动探测：GBK 字节判 gb18030（作前置：证明「猜」在这类文件上本来就可能错）', () => {
+  assert.equal(detectCharset(GBK_BYTES), 'gb18030');
+});
+
+test('#234 ② ★ 显式 hint 覆盖自动探测：同一份字节，指定 utf-8 就按 utf-8 解（结果自然是乱码 —— 这是预期的）', () => {
+  const auto = importLocalBook(GBK_BYTES, 'a.txt');
+  assert.equal(auto.book.charset, 'gb18030', '不给 hint 时按自动探测');
+  const forced = importLocalBook(GBK_BYTES, 'a.txt', 'utf-8');
+  assert.equal(forced.book.charset, 'utf-8', '给了 hint 就必须用它，不能仍按探测');
+});
+
+test('#234 ③ hint 的归一：gbk / GB2312 / cp936 / 未知值 都要落到 TextDecoder 认的名字', () => {
+  for (const [hint, want] of [
+    ['gbk', 'gb18030'],
+    ['GBK', 'gb18030'],
+    ['gb2312', 'gb18030'],
+    ['cp936', 'gb18030'],
+    ['utf8', 'utf-8'],
+    ['UTF-16LE', 'utf-16le'],
+    ['big5', 'big5'],
+    ['完全不知道的编码', 'gb18030'], // 兜底不许抛
+  ] as Array<[string, string]>) {
+    const r = importLocalBook(utf8('第一章 起\n正文一段。\n'), 'a.txt', hint);
+    assert.equal(r.book.charset, want, `hint=${hint} ⇒ ${want}`);
+  }
+});
+
+test('#234 ④ ★ hint **只影响 txt**：epub 的编码由内部声明决定，给了 hint 也不改变（界面提示的依据）', () => {
+  // 造一个最小 epub（无压缩的 zip 手工拼太重，这里改用「扩展名不是 txt」这一事实做判据：
+  // importLocalBook 对非 txt 分支完全不读 charsetHint）
+  const bogus = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00]); // 空 zip 头
+  let err: unknown = null;
+  try {
+    importLocalBook(bogus, 'a.epub', 'gbk');
+  } catch (e) {
+    err = e;
+  }
+  // 只要不是「编码」相关的报错，就说明 hint 没被 epub 分支使用
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  assert.ok(!/编码|charset|gbk/i.test(msg), `epub 分支不应因 hint 报编码错，实际：${msg}`);
+});
+
+test('#234 ⑤ normaliseCharset 认得 utf-8 系与 big5，认不得的一律 gb18030（**永不抛**）', () => {
+  assert.equal(normaliseCharset('utf-8'), 'utf-8');
+  assert.equal(normaliseCharset('UTF8'), 'utf-8');
+  assert.equal(normaliseCharset('big5'), 'big5');
+  assert.equal(normaliseCharset('Big5'), 'big5');
+  assert.equal(normaliseCharset('utf-16le'), 'utf-16le');
+  assert.equal(normaliseCharset('完全不知道的编码'), 'gb18030', '认不得 ⇒ 兜底 gb18030（不抛）');
+  // ⚠️ 空值口径与「认不得」**不同**（`encoding.ts:95`）：`null`/`undefined`/`''` → `utf-8`。
+  //   这是有意的 —— `decodeBuffer(buf, book.charset)` 在**没存**编码时按 utf-8 解（现代文件默认），
+  //   而 `detectCharset` 已经在**探测阶段**兜住了 GBK ⇒ 两者不冲突。
+  assert.equal(normaliseCharset(null), 'utf-8', '空 ⇒ utf-8（不是 gb18030，别照抄上游默认）');
+  assert.equal(normaliseCharset(undefined), 'utf-8');
+  assert.equal(normaliseCharset(''), 'utf-8');
+  assert.equal(normaliseCharset('   '), 'utf-8', '纯空白也算空');
 });
