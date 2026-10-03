@@ -180,6 +180,30 @@ async function doStop(): Promise<void> {
   }
 }
 
+/**
+ * `#243` 【服务】下拉的命令分发。
+ *
+ * 刻意**不复用** `doRestart`/`doStop` 里的确认弹窗时序：两者都自带二次确认
+ * （重启影响进行中的下载/同步、停止会让网页失去后端）⇒ 菜单项点了仍要确认，
+ * 否则「点一下就重启」是危险动作。
+ */
+function onServiceCommand(cmd: string): void {
+  if (cmd === 'restart') void doRestart();
+  else if (cmd === 'stop') void doStop();
+}
+
+/** 按钮上的文字/提示随状态走（宽导航才显示文字，窄导航只有图标 + tooltip） */
+const serviceLabel = computed(() => {
+  if (restarting.value) return '重启中…';
+  if (stopping.value) return '停止中…';
+  return '服务';
+});
+const serviceTip = computed(() => {
+  if (restarting.value) return '正在重启服务…';
+  if (stopping.value) return '正在停止服务…';
+  return '服务：重启（改了前端/服务端后用它生效）· 停止（真退出，再启动请双击 start-server.bat）';
+});
+
 onMounted(() => {
   void st.loadMeta();
 });
@@ -253,24 +277,64 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
             {{ sync.busy ? '同步中…' : '重试' }}
           </button>
         </template>
-        <!-- `#225` 重启服务：改完前端/服务端要重启才生效 ⇒ 就地给个入口，不用回桌面关窗口 -->
-        <button
-          class="nav-restart" :disabled="restarting" data-restart-btn
-          :title="restarting ? '正在重启…' : '重启服务（改了前端或服务端后用它生效）'"
-          @click="void doRestart()"
-        >
-          <span class="nr-icon" :class="{ spin: restarting }">⟳</span>
-          <span v-if="navMode === 'wide'" class="nr-text">{{ restarting ? '重启中…' : '重启' }}</span>
-        </button>
-        <!-- `#242` 停止服务：「重启」拉起的后台进程没有窗口 ⇒ 必须有个能真正停掉它的入口 -->
-        <button
-          class="nav-restart" :disabled="stopping" data-stop-btn
-          :title="stopping ? '正在停止…' : '停止服务（真退出；再启动请双击 start-server.bat）'"
-          @click="void doStop()"
-        >
-          <span class="nr-icon">⏻</span>
-          <span v-if="navMode === 'wide'" class="nr-text">{{ stopping ? '停止中…' : '停止' }}</span>
-        </button>
+        <!--
+          `#243` **【服务】按钮**：把「重启」「停止」两枚收拢进一个下拉。
+
+          ## 为什么收拢
+          侧栏底部宽度有限（`narrow` 态只有一枚按钮的位置），两枚并排会把切换条挤走；
+          而这两件事**同属一类**（都是「动服务进程」），摊平成两枚并列按钮反而弱化了它们的共性。
+
+          ## 图标为什么自己画 SVG 而不用 emoji / 字符
+          · `⟳`（U+27F3）在不同字体下粗细/位置差异很大，`⏻` 更是要靠符号字体才好看；
+          · 项目已有内联 SVG 先例（`ShelfView.vue` 封面图标、`SourcePinButton.vue` 置顶箭头）；
+          · 内联 SVG 可以精确控制 16×16 视框里的线宽与端点，与旁边 `nt-arrow` 同一套观感。
+          齿轮是「设置/服务」的通用隐喻；下拉的展开方向在 CSS 里与 `nt-arrow` 对齐。
+        -->
+        <el-dropdown trigger="click" placement="top-end" @command="onServiceCommand">
+          <button
+            type="button"
+            class="nav-restart nav-service" data-service-btn
+            :disabled="restarting || stopping"
+            :title="serviceTip"
+            @click.stop
+          >
+            <!-- 齿轮（内联 SVG）：中心圆 + 8 个齿 -->
+            <svg class="nr-icon ns-gear" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.4" fill="none" stroke="currentColor" stroke-width="1.5" />
+              <path
+                d="M8 1.4v1.9M8 12.7v1.9M14.6 8h-1.9M3.3 8H1.4M12.7 3.3l-1.3 1.3M4.6 11.4l-1.3 1.3M12.7 12.7l-1.3-1.3M4.6 4.6L3.3 3.3"
+                fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+              />
+            </svg>
+            <span v-if="navMode === 'wide'" class="nr-text">{{ serviceLabel }}</span>
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="restart" :disabled="restarting || stopping">
+                <span class="ns-item">
+                  <svg class="ns-ic" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                    <path
+                      d="M13 8a5 5 0 1 1-1.6-3.7M13 2.2V5h-2.8"
+                      fill="none" stroke="currentColor" stroke-width="1.5"
+                      stroke-linecap="round" stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span>{{ restarting ? '重启中…' : '重启服务' }}</span>
+                </span>
+              </el-dropdown-item>
+              <el-dropdown-item command="stop" :disabled="restarting || stopping">
+                <span class="ns-item">
+                  <svg class="ns-ic" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                    <path d="M8 1.8v6.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                    <circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" />
+                    <path d="M4.6 4.6l6.8 6.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  <span>{{ stopping ? '停止中…' : '停止服务' }}</span>
+                </span>
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
 
       <!-- 切换条（OmniFlow） -->
@@ -462,6 +526,18 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 .nr-icon { display: inline-block; font-size: 11px; line-height: 1; }
 .nr-icon.spin { animation: nr-spin 0.9s linear infinite; }
 @keyframes nr-spin { to { transform: rotate(360deg); } }
+
+/* `#243` 【服务】按钮：内联 SVG 齿轮。
+ * `.nav-restart` 提供尺寸/配色/边框，这儿只补「图标与文字要对齐」——
+ * SVG 是 inline 元素，默认会留基线下的空隙 ⇒ 用 `vertical-align` + `display:block` 消掉。 */
+.nav-service { gap: 5px; }
+.ns-gear { display: block; flex: none; }
+/* 齿轮的齿要能「转」才表示正在重启 —— 复用 `#225` 的 nr-spin，不另写一条 */
+.nav-service:disabled .ns-gear { animation: nr-spin 0.9s linear infinite; }
+/* 下拉项：图标 + 文字。Element Plus 的 dropdown-item 是 flex 也能居中，
+   这里给内层 span 一层 flex，避免图标与文字基线错位。 */
+.ns-item { display: inline-flex; align-items: center; gap: 7px; }
+.ns-ic { display: block; flex: none; opacity: 0.75; }
 
 /* 切换条（OmniFlow 胶囊） */
 .nav-toggle-wrap { position: absolute; top: 50%; right: 2px; transform: translateY(-50%); z-index: 10; }

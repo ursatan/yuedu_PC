@@ -24,6 +24,13 @@ import { UNDERLINE_MODE_OPTIONS } from '../styles/reader-theme';
 import { toRrGgBb } from '../styles/ui-theme';
 import { CHINESE_CONVERT_OPTIONS } from '../utils/chinese-convert';
 import { redirectPresetColors } from '../utils/read-style-presets';
+// `#224` 用户自定义预设（双击进编辑器；读写与白名单校验都在那个模块里）
+import {
+  addUserPreset, loadUserPresets, removeUserPreset, saveUserPresets, updateUserPreset,
+  type UserPreset,
+} from '../utils/read-style-user-presets';
+// `#224` 视图模式（滚动/分页）+ 翻页动画档位文案（`PageAnim.kt:9-17`）
+import { READER_VIEW_MODES, PAGE_ANIM_OPTIONS } from '../utils/reader-view-mode';
 
 const props = withDefaults(defineProps<{ target?: 'global' | 'book' }>(), { target: 'global' });
 const reader = useReaderStore();
@@ -72,14 +79,20 @@ const TITLE_MODE_OPTIONS = [
 
 const UNDERLINE_OPTIONS = UNDERLINE_MODE_OPTIONS.map((o) => ({ value: String(o.value), label: o.label }));
 
-/** 翻页动画（`PageAnim.kt:9-17`）；`3 滚动` = 本仓当前的滚动模式 */
-const PAGE_ANIM_OPTIONS = [
-  { value: '3', label: '滚动（连续滚动，滚动条在窗口最右侧）' },
-  { value: '0', label: '覆盖' },
-  { value: '1', label: '滑动' },
-  { value: '2', label: '仿真' },
-  { value: '4', label: '无动画' },
-] as const;
+/**
+ * `#224` 翻页动画选项。
+ *
+ * ★ 原先这里有一份**本地** `PAGE_ANIM_OPTIONS`，且第一项写的是
+ *   「滚动（连续滚动，滚动条在窗口最右侧）」—— 那其实是**视图模式**（`#224` 已独立出去），
+ *   混进「翻页动画」里就是**假设置**（滚动模式下另外四档不参与渲染）。
+ * ⇒ 档位表统一搬到 `utils/reader-view-mode.ts`（与 `PageAnim.kt:9-17` 一一对应 + 每档一句说明），
+ *   这里只做「数字 → 字符串」的转换，因为 `FieldDef.options` 要的是字符串值。
+ */
+const PAGE_ANIM_FIELD_OPTIONS = PAGE_ANIM_OPTIONS.map((o) => ({
+  value: String(o.value),
+  label: o.label,
+  hint: o.hint,
+}));
 
 /** 页眉/页脚显示模式（`ReadTipConfig.getHeaderModes` / `getFooterModes`） */
 const HEADER_MODE_OPTIONS = [
@@ -134,11 +147,140 @@ function applyPreset(p: (typeof READ_STYLE_PRESETS)[number]): void {
   commit(redirectPresetColors(p.patch as ReadStyleOverride, reader.readerColorSetName));
 }
 
+/* ---------------- `#224` **样式预设编辑器**（双击预设）----------------
+ * ## 交互约定（用户口径：「双击进入编辑」）
+ * · **单击** = 应用（保持原行为，用户天天在用，不能变）
+ * · **双击** = 打开编辑器（改这套预设的三个颜色 + 改名 + 删除 / 另存）
+ * · 内置 6 套**不可删**（它们照抄上游 `defaultData/readConfig.json`），
+ *   但**可以「另存为」**成一条自定义的（不污染内置常量）。
+ * · 面板顶部提供「＋ 新建」，从**当前生效的颜色**起手 —— 这是最快的路径：
+ *   用户已经调好一套满意的配色，存下来即可，不必再一个个点色盘。
+ */
+const userPresets = ref<UserPreset[]>(loadUserPresets());
+const editorOpen = ref(false);
+/** 正在编辑的预设（`null` = 编辑器关着） */
+const editing = ref<UserPreset | null>(null);
+/** 新建时的草稿（还没有 id/createdAt） */
+const draft = ref<{ name: string; patch: ReadStyleOverride }>({ name: '', patch: {} });
+
+/**
+ * 编辑器里的三个颜色槽，按**当前颜色集**取（与 `redirectPresetColors` 同一条口径）。
+ * 索引 0=白天 / 1=夜间 / 2=墨水屏，**顺序不能变**（与契约里的 `bgStr / bgStrNight / bgStrEInk` 一致）。
+ */
+const EDITOR_COLOR_SET: ReadonlyArray<readonly [string, string, string]> = [
+  ['bgStr', 'textColor', 'textAccentColor'],
+  ['bgStrNight', 'textColorNight', 'textAccentColorNight'],
+  ['bgStrEInk', 'textColorEInk', 'textAccentColorEInk'],
+] as const;
+
+const editorSlot = computed(() => {
+  const set = reader.readerColorSetName === 'eink' ? 2 : reader.readerColorSetName === 'night' ? 1 : 0;
+  return { keys: EDITOR_COLOR_SET[set]!, set };
+});
+
+function currentColor(key: string): string {
+  const v = (src.value as Record<string, unknown>)[key];
+  return typeof v === 'string' && v.trim() ? (v as string) : '#FFFFFF';
+}
+
+/** 打开编辑器：编辑已有的 / 以当前配色新建 */
+function openEditor(p: UserPreset | null): void {
+  if (p) {
+    editing.value = p;
+    draft.value = { name: p.name, patch: { ...p.patch } };
+  } else {
+    editing.value = null;
+    const k = editorSlot.value.keys;
+    draft.value = {
+      name: '',
+      patch: {
+        [k[0]]: currentColor(k[0]),
+        [k[1]]: currentColor(k[1]),
+        [k[2]]: currentColor(k[2]),
+      } as ReadStyleOverride,
+    };
+  }
+  editorOpen.value = true;
+}
+function closeEditor(): void {
+  editorOpen.value = false;
+  editing.value = null;
+}
+
+/**
+ * 保存。
+ *
+ * 三个颜色只写**当前颜色集**那三个槽（与 `redirectPresetColors` 同一纪律）——
+ * 写另外两套等于替用户决定夜间长什么样，他会觉得「我只是存了个白天的」。
+ */
+function savePreset(): void {
+  const k = editorSlot.value.keys;
+  const patch: Record<string, unknown> = {};
+  for (const key of k) {
+    const v = (draft.value.patch as Record<string, unknown>)[key];
+    if (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v)) patch[key] = v;
+  }
+  if (!Object.keys(patch).length) {
+    window.alert('三个颜色都还没选 —— 存一个没有颜色的预设没有意义。');
+    return;
+  }
+  const list = editing.value
+    ? updateUserPreset(userPresets.value, editing.value.id, patch as ReadStyleOverride)
+    : addUserPreset(userPresets.value, draft.value.name, patch as ReadStyleOverride);
+  const saved = saveUserPresets(list);
+  // ★ `saveUserPresets` 写失败时**原样返回旧列表**（不抛）—— 所以要比对内容才知道存上没有。
+  //   否则隐私模式 / 配额满时用户会以为「保存了」，刷新后才发现没了（本地书那条链路踩过同类坑）。
+  const persisted = saved.length === list.length && saved.every((p, k) => p.id === list[k]?.id);
+  userPresets.value = saved;
+  window.alert(persisted ? '预设已保存。' : '⚠️ 没能存到本机（浏览器隐私模式或存储已满）—— 这次改动刷新后会丢。');
+  closeEditor();
+}
+
+/** 内置预设「另存为」：起手色 = 内置那套在**当前颜色集**下的三个值 */
+function forkBuiltin(p: (typeof READ_STYLE_PRESETS)[number]): void {
+  const k = editorSlot.value.keys;
+  const patch: Record<string, unknown> = {};
+  for (const key of k) {
+    const v = (p.patch as Record<string, unknown>)[key];
+    if (typeof v === 'string') patch[key] = v;
+  }
+  editing.value = null;
+  draft.value = { name: `${p.label} 副本`, patch: patch as ReadStyleOverride };
+  editorOpen.value = true;
+}
+
+function deletePreset(id: string): void {
+  const target = userPresets.value.find((p) => p.id === id);
+  if (!target) return;
+  if (!window.confirm(`删除预设「${target.name}」？\n（内置预设不受影响）`)) return;
+  userPresets.value = saveUserPresets(removeUserPreset(userPresets.value, id));
+  if (editing.value?.id === id) closeEditor();
+}
+
+/** 编辑器里改色（`:color` 的 input 事件） */
+function onEditorColor(key: string, e: Event): void {
+  draft.value = { ...draft.value, patch: { ...draft.value.patch, [key]: (e.target as HTMLInputElement).value } as ReadStyleOverride };
+}
+function onEditorName(e: Event): void {
+  draft.value = { ...draft.value, name: (e.target as HTMLInputElement).value };
+}
+
 /* ---------------- 字段定义（数据驱动渲染） ---------------- */
 
 type FieldDef =
   | { kind: 'num'; key: ReadStyleKey | 'chineseConverterType'; label: string; min: number; max: number; step?: number; unit?: string; nullable?: boolean }
-  | { kind: 'sel'; key: ReadStyleKey | 'chineseConverterType'; label: string; options: readonly { value: string; label: string }[] }
+  | {
+      kind: 'sel';
+      key: ReadStyleKey | 'chineseConverterType';
+      label: string;
+      options: readonly { value: string; label: string }[];
+      /**
+       * `#224` **只在分页视图下可用**（如「翻页动画」）。
+       * 滚动模式下置灰 + 给出说明，而不是隐藏 ——
+       * 隐藏的话用户会以为这个设置不存在，下次切到分页又突然出现。
+       */
+      disableInScrollView?: boolean;
+    }
   | { kind: 'bool'; key: ReadStyleKey | 'chineseConverterType'; label: string }
   | { kind: 'color'; key: ReadStyleKey | 'chineseConverterType'; label: string; nullable?: boolean }
   | { kind: 'text'; key: ReadStyleKey | 'chineseConverterType'; label: string; placeholder?: string };
@@ -154,7 +296,21 @@ function tipFields(zone: 'header' | 'footer'): FieldDef[] {
   return out;
 }
 
-type Section = { key: string; label: string; fields: FieldDef[]; note?: string };
+type Section = {
+  key: string;
+  label: string;
+  fields: FieldDef[];
+  note?: string;
+  /**
+   * `#224` 本节要额外渲染「视图模式」下拉（滚动 / 分页）。
+   *
+   * 为什么用标志位而不是塞进 `fields`：视图模式**不在契约里**（上游没这个开关，见
+   * `utils/reader-view-mode.ts` 的注释）⇒ 塞进 `fields` 就得给 `FieldDef` 加一个
+   * 「值不来自 readStyle」的特例，那种特例会在渲染处开分支 ⇒ 后面每加一个
+   * 「本地偏好型字段」都要复制一遍。标志位 + 模板里单独一段，边界更清楚。
+   */
+  viewMode?: boolean;
+};
 
 const SECTIONS: Section[] = [
   {
@@ -232,8 +388,15 @@ const SECTIONS: Section[] = [
   {
     key: 'anim',
     label: '动画',
-    note: '只有「滚动」是已实现的模式（滚动条在窗口最右侧）；其余档位是分页模式，`#224` 起做，**现在选了不会生效**。',
-    fields: [{ kind: 'sel', key: 'pageAnim', label: '翻页模式', options: PAGE_ANIM_OPTIONS }],
+    note: '★ **两个概念分开**：上面「视图模式」决定**要不要分页**（`#224` 新增，本仓 Web 此前只有滚动）；'
+      + '下面「翻页动画」决定**分页时怎么翻**，档位照抄上游 `PageAnim.kt:9-17`'
+      + '（覆盖 / 滑动 / 仿真 / 滚动 / 无动画）。⚠️ 滚动模式下翻页动画不参与，界面会置灰说明。',
+    fields: [
+      { kind: 'sel', key: 'pageAnim', label: '翻页动画', options: PAGE_ANIM_FIELD_OPTIONS, disableInScrollView: true },
+    ],
+    // `#224` 视图模式**不进契约**（上游没这个开关，本仓自有的「这台机器怎么读」）⇒
+    // 走 `utils/reader-view-mode.ts` 的 localStorage，与 navMode / discoverViewMode 同类。
+    viewMode: true,
   },
   { key: 'preset', label: '样式预设', fields: [] },
   {
@@ -282,6 +445,16 @@ const TABS = TAB_ORDER.map((k) => SECTIONS_BY_KEY.get(k)).filter((s): s is Secti
 const activeSection = ref<string>('layout');
 const activeDef = computed(() => TABS.find((s) => s.key === activeSection.value) ?? TABS[0]!);
 const activeFields = computed(() => activeDef.value.fields);
+
+/**
+ * `#224` 这个字段在**当前视图模式下不参与渲染**吗（⇒ 置灰 + tooltip 说明）。
+ *
+ * 为什么要「置灰」而不是「隐藏」：隐藏的话用户会以为这个设置不存在，
+ * 下次切到分页它又突然出现 ⇒ 像是 bug。置灰 + 一句话说明才是「它在，只是现在不生效」。
+ */
+function isFieldDisabled(f: FieldDef): boolean {
+  return f.kind === 'sel' && !!f.disableInScrollView && reader.viewMode !== 'paged';
+}
 
 function valueOf(k: string): unknown {
   if (k === 'chineseConverterType') return reader.prefs.chineseConverterType;
@@ -396,12 +569,45 @@ function onColorInput(k: string, e: Event): void {
     <div v-if="activeDef.note" class="rsp-note-in">{{ activeDef.note }}</div>
 
     <div v-if="!blocked" class="rsp-body">
-      <!-- 预设：单击应用（★ 颜色按当前颜色集重定向） -->
+      <!--
+        `#224` **视图模式**（滚动 / 分页）—— 本仓 Web 此前只有滚动，`pageAnim` 的其它档位
+        是「假设置」。视图模式**不进契约**（上游没这个开关），落 localStorage，
+        读写与白名单校验全在 `utils/reader-view-mode.ts`。
+        ★ 放在字段循环**之前**：它是「要不要分页」的先决条件，翻页动画依赖它。
+      -->
+      <div v-if="activeDef.viewMode" class="rsp-row rsp-viewmode">
+        <span class="rsp-lab" title="滚动 = 整章连续下滑（既有行为）；分页 = 一屏一页，左右翻页">视图模式</span>
+        <div class="rsp-seg" role="radiogroup" data-view-seg>
+          <button
+            v-for="m in READER_VIEW_MODES" :key="m"
+            type="button"
+            class="rsp-seg-btn" :class="{ on: reader.viewMode === m }"
+            :data-view="m" :aria-pressed="reader.viewMode === m"
+            :title="m === 'paged' ? '一屏一页：点正文左右两侧翻页，←/→ 也能翻' : '整章连续下滑（既有行为）'"
+            @click="reader.setViewMode(m)"
+          >{{ m === 'scroll' ? '滚动' : '分页' }}</button>
+        </div>
+      </div>
+      <div v-if="activeDef.viewMode && reader.viewMode === 'paged'" class="rsp-hint">
+        分页模式下：<b>点正文左侧/右侧</b>翻页，<b>← / →</b> 同效，翻到末页自动接下一章。
+        页眉/页脚模板里的 <code>{页码}</code> <code>{总页数}</code> 会显示真实页码。
+      </div>
+
+      <!--
+        `#224` **样式预设**：单击应用 / **双击进编辑器**。
+        内置 6 套（照抄上游 `defaultData/readConfig.json`）不可删，但可「另存为」；
+        用户自建的排在前面（刚做的最可能是当前想用的）。
+      -->
       <div v-if="activeSection === 'preset'" class="rsp-presets">
+        <div class="rsp-presets-bar">
+          <button class="rsp-preset-new" data-preset-new @click="openEditor(null)">＋ 新建（从当前配色起手）</button>
+          <span class="rsp-hint-inline">单击＝应用 · 双击＝编辑</span>
+        </div>
         <button
           v-for="p in READ_STYLE_PRESETS" :key="p.key"
-          class="rsp-preset" :title="p.label" :data-preset="p.key"
+          class="rsp-preset" :title="p.label + '（双击可另存为自定义预设）'" :data-preset="p.key"
           @click="applyPreset(p)"
+          @dblclick.stop="forkBuiltin(p)"
         >
           <span
             class="rsp-preset-swatch"
@@ -409,6 +615,69 @@ function onColorInput(k: string, e: Event): void {
           >文</span>
           <span class="rsp-preset-label">{{ p.label }}</span>
         </button>
+        <button
+          v-for="p in userPresets" :key="p.id"
+          class="rsp-preset rsp-preset-user" :title="p.name + '（双击编辑）'" :data-preset="p.id"
+          @click="commit(redirectPresetColors(p.patch, reader.readerColorSetName))"
+          @dblclick.stop="openEditor(p)"
+        >
+          <span
+            class="rsp-preset-swatch"
+            :style="{
+              background: (p.patch as Record<string, string>)[editorSlot.keys[0]] ?? '#888',
+              color: (p.patch as Record<string, string>)[editorSlot.keys[1]] ?? '#fff',
+            }"
+          >文</span>
+          <span class="rsp-preset-label">{{ p.name }}</span>
+          <span
+            class="rsp-preset-del" title="删除这条自定义预设" data-preset-del
+            @click.stop="deletePreset(p.id)"
+          >✕</span>
+        </button>
+      </div>
+
+      <!-- `#224` 预设编辑器：三个颜色（当前颜色集）+ 名字 + 存 / 取消 -->
+      <div v-if="activeSection === 'preset' && editorOpen" class="rsp-editor" data-preset-editor>
+        <div class="rsp-editor-title">{{ editing ? '编辑预设' : '新建预设' }}</div>
+        <div class="rsp-row">
+          <label class="rsp-label">名字</label>
+          <input
+            class="rsp-text" type="text" :value="draft.name" maxlength="16"
+            placeholder="例：我的护眼" data-preset-name @input="onEditorName"
+          />
+        </div>
+        <div class="rsp-row">
+          <label class="rsp-label">背景</label>
+          <input
+            type="color" class="rsp-color" data-preset-bg
+            :value="toRrGgBb(((draft.patch as Record<string, string>)[editorSlot.keys[0]]) ?? null)"
+            @input="onEditorColor(editorSlot.keys[0], $event)"
+          />
+        </div>
+        <div class="rsp-row">
+          <label class="rsp-label">文字</label>
+          <input
+            type="color" class="rsp-color" data-preset-fg
+            :value="toRrGgBb(((draft.patch as Record<string, string>)[editorSlot.keys[1]]) ?? null)"
+            @input="onEditorColor(editorSlot.keys[1], $event)"
+          />
+        </div>
+        <div class="rsp-row">
+          <label class="rsp-label">强调</label>
+          <input
+            type="color" class="rsp-color" data-preset-accent
+            :value="toRrGgBb(((draft.patch as Record<string, string>)[editorSlot.keys[2]]) ?? null)"
+            @input="onEditorColor(editorSlot.keys[2], $event)"
+          />
+        </div>
+        <div class="rsp-hint">
+          只保存<b>当前颜色集</b>（{{ editorSlot.set === 0 ? '白天' : editorSlot.set === 1 ? '夜间' : '墨水屏' }}）的三个颜色 ——
+          另外两套仍归你原来的设置。
+        </div>
+        <div class="rsp-editor-actions">
+          <button class="btn sm primary" data-preset-save @click="savePreset">保存</button>
+          <button class="btn sm" @click="closeEditor">取消</button>
+        </div>
       </div>
 
       <div v-for="f in activeFields" :key="`${activeSection}-${f.kind}-${f.label}`" class="rsp-row">
@@ -442,7 +711,8 @@ function onColorInput(k: string, e: Event): void {
             <button
               v-for="o in f.options" :key="o.value"
               class="rsp-btn" :class="{ on: String(valueOf(f.key)) === o.value }"
-              :disabled="blocked" @click="applyValue(f.key, o.value)"
+              :disabled="blocked || isFieldDisabled(f)" @click="applyValue(f.key, o.value)"
+              :title="isFieldDisabled(f) ? '滚动模式下不参与渲染 —— 切到「分页」后生效' : undefined"
             >{{ o.label }}</button>
           </div>
         </template>
@@ -513,11 +783,52 @@ function onColorInput(k: string, e: Event): void {
 .rsp-presets {
   flex: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; }
 .rsp-preset {
+  position: relative; /* 自定义预设右上角的删除角标要绝对定位 */
   display: flex; flex-direction: column; align-items: center; gap: 6px;
   border: 1px solid var(--border); background: var(--bg-2); color: var(--text-0);
   border-radius: 8px; padding: 8px 6px; cursor: pointer;
+  /* ★ `#224` 单击=应用、双击=编辑 ⇒ 两个手势共存，浏览器会给「双击」加选中高亮 */
+  user-select: none; -webkit-user-select: none;
 }
 .rsp-preset:hover { background: var(--bg-3); }
+/* `#224` 用户自建的：左侧一道品牌色边，一眼与内置区分 */
+.rsp-preset-user { border-left: 3px solid var(--brand); }
+.rsp-preset-del {
+  position: absolute; top: 2px; right: 2px;
+  width: 18px; height: 18px; border-radius: 999px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px; line-height: 1; color: var(--muted);
+  background: var(--bg-1); border: 1px solid var(--border);
+  opacity: 0; transition: opacity 0.12s;
+}
+.rsp-preset:hover .rsp-preset-del { opacity: 1; }
+.rsp-preset-del:hover { color: var(--danger, #e53935); border-color: var(--danger, #e53935); }
+/* 预设区顶栏：新建按钮 + 手势提示 */
+.rsp-presets-bar {
+  grid-column: 1 / -1; /* 跨满整行，不参与网格排布 */
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 2px;
+}
+.rsp-preset-new {
+  font-family: var(--font); font-size: 12px;
+  padding: 3px 9px; border-radius: 6px; cursor: pointer;
+  background: var(--brand-soft); color: var(--brand);
+  border: 1px solid transparent;
+}
+.rsp-preset-new:hover { border-color: var(--brand); }
+.rsp-hint-inline { font-size: 11.5px; color: var(--muted); }
+/* `#224` 预设编辑器 */
+.rsp-editor {
+  flex: none; margin-top: 10px; padding: 10px;
+  border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg-2);
+}
+.rsp-editor-title { font-size: 12.5px; font-weight: 600; color: var(--text-0); margin-bottom: 6px; }
+.rsp-editor-actions { display: flex; gap: 8px; margin-top: 8px; }
+.rsp-text {
+  flex: 1; min-width: 0; font-family: var(--font); font-size: 12.5px;
+  padding: 4px 7px; border-radius: 5px;
+  border: 1px solid var(--border-strong); background: var(--bg-1); color: var(--text-0);
+}
 .rsp-preset-swatch {
   width: 48px; height: 64px; border-radius: 6px;
   display: flex; align-items: center; justify-content: center;

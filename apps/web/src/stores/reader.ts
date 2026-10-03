@@ -46,6 +46,10 @@ import {
   reconcile as reconcileEntity, registerSyncTarget, writeLocal, writeLocalObject,
   type SyncObjectPlan, type SyncPlan, type SyncSource,
 } from '../utils/server-sync';
+// `#224` 视图模式（滚动 / 分页）：落 localStorage，白名单校验见模块内注释
+import {
+  loadReaderViewMode, normalizeReaderViewMode, saveReaderViewMode, type ReaderViewMode,
+} from '../utils/reader-view-mode';
 import {
   // `#163` 界面主题：判槽 / 墨水屏派生 / CSS 变量换算 / 封面参数（纯函数，见 styles/ui-theme.ts）
   coverParamsFor,
@@ -2281,6 +2285,25 @@ export const useReaderStore = defineStore('reader', () => {
     patchPrefs({ themeMode: normalizeThemeMode(m) });
   }
 
+  /* ---------------- `#224` 视图模式（滚动 / 分页） ----------------
+   * ⚠️ **不进契约**（上游 Legado 根本没有这个开关 —— 它的阅读器本来就是分页 View，
+   * 「滚动」只是 `PageAnim.scrollPageAnim` 那一档）。所以落 localStorage，
+   * 读写 + 白名单校验全在 `utils/reader-view-mode.ts`（与 navMode / discoverViewMode 同类）。
+   *
+   * 为什么放 store 而不是 `ReaderOverlay` 的组件 ref：分页要跨「关浮层 → 重开」保留，
+   * 组件 ref 会被卸载清掉（`discover-view-mode` 当初就是因为这个才放 store 的）。
+   */
+  const viewMode = ref<ReaderViewMode>(loadReaderViewMode());
+
+  function setViewMode(m: ReaderViewMode): void {
+    const next = normalizeReaderViewMode(m);
+    if (viewMode.value === next) return;
+    viewMode.value = next;
+    // 落盘失败（隐私模式/配额满）时**内存里仍生效**，只是不跨会话 ——
+    // 不抛：视图切换是次要功能，为它打断阅读体验更糟（与 saveViewMode 同一判断）。
+    saveReaderViewMode(next);
+  }
+
   /* ---------------- 阅读样式：全局默认 vs 每本覆盖（`#164`） ----------------
    * 两件事**必须分开**（用户 2026-09-30 明确要求）：
    *  · **设置页 → 改全局默认**（`patchReadStyle`）：所有「没单独设过」的书都跟着变；
@@ -2377,5 +2400,7 @@ export const useReaderStore = defineStore('reader', () => {
     bookSearchHits, bookSearchNote, bookSearchProgress,
     runBookSearch, cancelBookSearch, closeBookSearch,
     setFont, setThemeMode, patchPrefs,
+    // `#224`：视图模式（滚动 / 分页）
+    viewMode, setViewMode,
   };
 });
