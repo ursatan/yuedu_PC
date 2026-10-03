@@ -1243,6 +1243,15 @@ app.get('/api/diag', async (req) => {
 });
 
 /**
+ * `#246` **「请重启我」的退出码**。
+ *
+ * `start-server.bat` 在循环里跑 node，并用 `if errorlevel 42` 判断「这次退出是用户点了重启」
+ * ⇒ 于是重启在**同一个控制台窗口**里发生（而不是服务端 detached 拉一个无窗口的孤儿）。
+ * 选 42 而不是 0/1：0 是正常退出、1 是启动失败，都不该触发重启。
+ */
+const RESTART_EXIT_CODE = 42;
+
+/**
  * **`#242` 停止服务**（侧栏底部「停止」按钮，与「重启」成对）。
  *
  * ## 为什么必须有这个端点
@@ -1298,7 +1307,25 @@ app.post('/api/system/shutdown', async (_req, reply) => {
  */
 app.post('/api/system/restart', async (_req, reply) => {
   const managed = process.env.YUEDU_MANAGED_BY_SHELL === '1';
-  if (!managed) {
+  /**
+   * `#246` **`start-server.bat` 托管**（`YUEDU_RESTART_BY_SHELL=1`，由 bat 注入）。
+   *
+   * ## 为什么要有第三档（用户 2026-10-03 19:22 实测报的现象）
+   * 原来只有两档：Electron 托管 / 「裸 node 自己 detached 拉一份」。走 detached 那档时：
+   *   旧进程退出 → bat 的 `pause` 打印「请按任意键继续」→ 用户一按回车**窗口就关了**
+   *   → 而新进程是 `detached + windowsHide` 的**无窗口进程** ⇒ 用户从此**没有任何控制台**。
+   * 更糟的是 bat 顶部那行注释「closing this window stops the server」在重启后**已不成立**
+   *   （关窗口杀的是 bat，server 照样跑），文档与实际相反 ⇒ 下次还会踩。
+   *
+   * ## 这一档的做法：**不自己拉进程，只退出并给一个约定的退出码**
+   * 服务端 `app.close()` 后 `process.exit(42)`；bat 用 `if errorlevel 42` 接住，
+   * 在**同一个窗口里**重新跑一遍 node ⇒
+   *   · 控制台一直在，日志直接看得见（不必去 `data/server-restart.log` 里翻）；
+   *   · 不产生孤儿进程，关窗口**真的**能停服务（与 bat 顶部那句一致了）；
+   *   · 也不需要「detached 拉起 + 探活 + 失败回滚」那一整套（探活仍保留给 detached 档兜底）。
+   */
+  const byBat = process.env.YUEDU_RESTART_BY_SHELL === '1';
+  if (!managed && !byBat) {
     // 把「自己是怎么被启动的」原样复制一份给新进程：
     // execArgv = node 自己的参数（如 --max-old-space-size=4096，丢了会 OOM），
     // argv[1] = 脚本，argv.slice(2) = 脚本后面的参数。
@@ -1343,7 +1370,7 @@ app.post('/api/system/restart', async (_req, reply) => {
     }
   }
   // ★ 先回响应再退出 —— 否则前端只收到「连接被重置」，分不清是重启成功还是服务崩了
-  reply.send({ ok: true, mode: managed ? 'shell' : 'respawn' });
+  reply.send({ ok: true, mode: managed ? 'shell' : byBat ? 'bat' : 'respawn' });
   setTimeout(() => {
     void (async () => {
       // 关监听 ⇒ 端口立刻释放（不关的话新进程会 EADDRINUSE，表现为「重启后打不开」）
@@ -1351,6 +1378,11 @@ app.post('/api/system/restart', async (_req, reply) => {
       if (managed) {
         // 外壳有看门狗（server 退出 3s 后自动拉起）⇒ 退出即可，别自己再拉一份
         process.exit(0);
+      }
+      // ★★ `#246` bat 托管：只退出，**由 bat 在同一窗口重新拉起**（见上面的说明）
+      if (byBat) {
+        console.log('[restart] 退出码 42 ⇒ 由 start-server.bat 在本窗口重新拉起（控制台保留）');
+        process.exit(RESTART_EXIT_CODE);
       }
       // ★★ 探活后再退：新进程真起来了才 exit。**不能**「spawn 完就 exit」——
       //    那样一旦拉起失败，用户面对的就是「点了重启，服务没了」，且无从查起。

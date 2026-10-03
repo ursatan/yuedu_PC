@@ -290,7 +290,18 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
           · 内联 SVG 可以精确控制 16×16 视框里的线宽与端点，与旁边 `nt-arrow` 同一套观感。
           齿轮是「设置/服务」的通用隐喻；下拉的展开方向在 CSS 里与 `nt-arrow` 对齐。
         -->
-        <el-dropdown trigger="click" placement="top-end" @command="onServiceCommand">
+        <!--
+          ★ `#245` `class` 必须挂在 **el-dropdown 自身**（Element Plus 把它渲染成
+            `<div class="el-dropdown">`，而 `.nav-footer` 是 flex 容器 ⇒ **作为 flex 项的是这个 div**，
+            不是它里面的 `<button>`）。之前 `margin-left: auto` 只写在 `.nav-restart`（按钮）上，
+            而按钮不是 flex 项 ⇒ auto margin 完全不参与布局 ⇒ 齿轮按钮紧跟在
+            「服务在线 · N 源」后面，没有靠到右边缘（用户 2026-10-03 19:22 实测）。
+        -->
+        <el-dropdown
+          trigger="click" placement="top-end"
+          class="nav-service-wrap"
+          @command="onServiceCommand"
+        >
           <button
             type="button"
             class="nav-restart nav-service" data-service-btn
@@ -515,7 +526,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 
 /* `#225` 重启按钮：与「重试」同款尺寸，靠右、不抢同步指示的位置 */
 .nav-restart {
-  flex-shrink: 0; margin-left: auto;
+  flex-shrink: 0;
   display: inline-flex; align-items: center; gap: 4px;
   padding: 2px 7px; border-radius: 6px; cursor: pointer;
   font-size: 10px; font-family: var(--font);
@@ -531,6 +542,10 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
  * `.nav-restart` 提供尺寸/配色/边框，这儿只补「图标与文字要对齐」——
  * SVG 是 inline 元素，默认会留基线下的空隙 ⇒ 用 `vertical-align` + `display:block` 消掉。 */
 .nav-service { gap: 5px; }
+/* ★ `#245` 靠右对齐写在 **el-dropdown 的根 div** 上 —— 它才是 `.nav-footer` 的 flex 项
+ *   （`margin-left:auto` 写在里面的 `<button>` 上完全不参与布局，这就是按钮没靠右的原因）。
+ *   另压掉根 div 作为 inline-block 的基线间隙，否则它会低 1~2px。 */
+.nav-service-wrap { margin-left: auto; display: inline-flex; line-height: 0; }
 .ns-gear { display: block; flex: none; }
 /* 齿轮的齿要能「转」才表示正在重启 —— 复用 `#225` 的 nr-spin，不另写一条 */
 .nav-service:disabled .ns-gear { animation: nr-spin 0.9s linear infinite; }

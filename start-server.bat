@@ -105,5 +105,26 @@ echo [YueDu] node    = %NODE%
 echo [YueDu] serving = http://127.0.0.1:%PORT%
 echo [YueDu] (closing this window stops the server)
 echo.
+
+rem ---- #246: run node in a LOOP, so "Restart" happens in THIS window ----------
+rem Why: the server used to spawn a detached, window-less replacement itself. That
+rem left the user with NO console at all -- the old process exited, bat hit its
+rem trailing "pause", the user pressed a key and the window closed, while the new
+rem server kept running invisibly. (And bat's own header line "closing this window
+rem stops the server" stopped being true, which is how the user got stuck before.)
+rem Now the server exits with code 42 when it wants a restart, and we relaunch it
+rem here => console + logs stay visible, no orphan process, and closing this
+rem window really does stop the server.
+set "YUEDU_RESTART_BY_SHELL=1"
+:run
 "%NODE%" --max-old-space-size=4096 apps\desktop\server-bundle.mjs
+set "RC=%ERRORLEVEL%"
+if "%RC%"=="42" (
+  echo.
+  echo [YueDu] server asked for a restart ^(exit 42^) - relaunching in this window...
+  echo.
+  goto :run
+)
+echo.
+echo [YueDu] server exited with code %RC%.
 pause
