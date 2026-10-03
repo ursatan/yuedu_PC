@@ -521,3 +521,51 @@ maccms 40 · legado 224 · server 26）。⚠️ 顺带确认：上一轮记的 
   （同进程 HTTP server 靠事件循环应答，`spawnSync` 期间没人处理 ⇒ 页面加载失败 ⇒ stdout 空
   ⇒ 误判成「同步版坏了」）⇒ 改用 `file://` 本地页隔离。
 - 验收：core **448/448**（新 4 条）· 全仓 **986/986** · typecheck 0 错。
+
+## 2026-10-03 · `#235` 页眉页脚独立样式 + `#236` 置顶按钮 + `#237` 源类型/引擎筛选（用户 Add 三条）
+
+### `#235` 页眉/页脚：字号·文字色·分隔线色各自独立 + 五种线型
+- ★ **先查上游**（不凭印象）：`ReadBookConfig.kt:944-946` 只有**一份** `tipTextSize`/`tipColor`/
+  `tipDividerColor`；`PageView.kt:129-130` 把**同一个** `tipDividerColor` 同时刷给 `vwTopDivider` 与
+  `vwBottomDivider` ⇒ **上游确实共用**。再用 `git show 4a86c74` 核实 `#221` 之前这三个字段
+  **根本没进过面板** ⇒ 用户记忆里的「之前能分开」指的是「UI 行分开、值共用」。
+  ⇒ 本条定性为**超出上游的有意增强**。
+- 写法上保证仍可对齐：新增 8 字段**默认 `null`/`solid` ＝回落到上游共用值** ⇒ 老配置行为一字不变；
+  上游那 3 个字段**刻意不动**（还要导出给 App 端对齐）。回落逻辑放契约纯函数（可单测）。
+- 线型用**字符串枚举**而非数字（加档位不破坏已有配置语义）；渲染分两路：
+  solid/dashed/dotted 走 `border-style`（最省）；double/wave 走 `::after`（**border 只能画一条线**，
+  伪元素 3px 才容得下「线-隙-线」），波浪用 `repeating-linear-gradient` 造锯齿。
+- ★ **不用 `[style*='--rd-tip-line-style: …']` 选择器** —— 那是 Vue 序列化自定义属性的实现细节，
+  空格都可能变；改挂 `data-line` 属性。
+- ★ 面板 `num` 项新增 `nullable`：滑块显示**回落后的真值**。显示 `null` 会走 `Number(null)=0`
+  ⇒ 界面写「0px」而实际是 12 —— **显示不生效的值就是骗人**。
+
+### `#236` 置顶按钮：图标区分 + 再次点击取消
+- 新 `SourcePinButton.vue`（三处共用，规则只写一份）。用**内联 SVG**：`⇧`/`⌃` 没有「顶端带横线」的
+  字符变体，两个字符叠一起在不同字体下会错位。
+- ★ 取消置顶的难点：置顶实现是「`customOrder = 全局 min − 1`」⇒ **原值被覆盖、服务端无法还原**。
+  ⇒ 前端在置顶那一刻记住原值，取消时回传；无记忆（刷新后）⇒ 服务端回落 **0**（上游默认）并
+  **如实标记 `approximated`**。⚠️ 有意接受刷新后丢记忆：为此往源实体塞私有字段会跟着导出/导入到处跑。
+- 判据用「customOrder 严格小于其余所有源」，**不用 `< 0`**（手动排过序也可能是负数）。
+
+### `#237` 发现页/规则工坊筛选
+- ★ 真实缺口在**接口层**：源列表**根本没透出源类型**（`SourceInfo` 只有 `kind`＝引擎）⇒ 补
+  `publicSource` 的 `sourceType`（照抄引擎侧 `mapKind` 口径）。⚠️ `kind` 与 `sourceType` **正交**。
+- 规则工坊：引擎下拉在分组上方；**源类型下拉只在 legado 下出现**（maccms 恒 video）；
+  分组下拉**池子跟随引擎** + 换引擎后清掉消失的分组。
+- ★ 计数与过滤**必须同池** —— 本仓反复出现「下拉里有这个分组、选中却 0 条」。
+- 实测 481 源分布：text 390 / image 58 / video 11 / audio 14 / file 8。
+
+### 验收
+core **448/448**（`#164` 立的字段数防线如期变红，是有效的）· 探针 `probe-235-237.mjs` **30/30**
+（真 481 源 + **真 UI 导入**本地书 + 真 computed CSS 量两侧字号/颜色/线型/伪元素高度）· web 208 · typecheck 0 错。
+
+### ★ 探针自身踩的六个坑（都写进注释了）
+① 忘 `Page.navigate` ⇒ Chrome 停在 about:blank、没有 `window.__pinia` ⇒ **第一条断言就没输出**
+② 直接打 import 端点 ⇒ `bookUrl` 是服务端编的、与前端算的对不上 ⇒ `BAD_BODY` / `n:-1`
+   ⇒ **必须走真实 UI 导入**（点按钮 + `DOM.setFileInputFiles`）
+③ `DOM.setFileInputFiles` 在没 `DOM.enable` 时**静默不生效**
+④ 本文件 `send` 返回整条 CDP 消息 ⇒ objectId 要 `result.result.objectId`
+⑤ ★ **`process.exit()` 在管道下会丢弃未 flush 的 stdout** ⇒ 表现是「exit=0 但只看到最后一行」
+⑥ 忘开 `showHeaderLine/showFooterLine` ⇒ 线型规则挂在 `.rd-tip-line` 上、根本没画线；
+   ⚠️ 而 `border-bottom-style` 在**没设 border 时本来就是 `none`** ⇒ 「border-style 对了」会**假通过**
