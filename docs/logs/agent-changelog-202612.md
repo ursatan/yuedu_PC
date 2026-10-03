@@ -284,6 +284,108 @@ maccms 40 · legado 224 · server 26）。⚠️ 顺带确认：上一轮记的 
 - 探针里的空 IIFE 缺 `return`、`window.__cb = null` 与 `emitEnd` 顺序等，都是同一类：
   **替身引擎不严格按规范回调 ⇒ 探针的时序假设不成立**。
 
+## 2026-10-03 · `#238`~`#242` 用户五条 Add（已交付 `e4efb4d`）
+
+### `#238` 源置顶：允许多源置顶 + 持久化 + 即时响应
+
+- ★ **根因一：前端的置顶判据在数学上只可能有一个成立。** 原判据是「`customOrder`
+  **严格小于其余所有源**」⇒ 无论怎么点，**永远只有一个源**满足 ⇒ 用户看到的正是
+  「点多个源置顶，多个箭头变置顶箭头，刷新后只有最后置顶的源在顶端、箭头加横线，其他还是单箭头」。
+  ⇒ 改为**服务端维护有序名单** `<DATA_DIR>/source-pins.json`（`ids` 索引 0 = 最顶，
+  `saved` 记每个源**置顶前**的 `customOrder`），`publicSource` 逐源给 `pinned`，前端不再猜。
+- **排序沿用 Legado 同一套语义**：`BookSourceViewModel.topSource` 是
+  `minOrder - 1 - index`（`F:/legado/.../BookSourceViewModel.kt:32-40`）；
+  本仓取 `base - n + i`（`base` = **非置顶源**的最小值，`i` = 名单下标）⇒ 最顶那个最小、
+  整组排在所有非置顶源之前、组内顺序 = 用户的置顶先后。最后置顶的排最顶（`unshift`）。
+- ★ **「置顶持久化？」——原来做不到，且「排回原位」在原实现下是原理上不可能的**：
+  置顶把它覆盖成了 `min−1`，那个数字**不含任何原信息**，服务端算不出来；
+  前端虽然记住了原值，但那是**内存 `Map`** ⇒ 刷新即丢。名单落盘后取消置顶**精确**还原
+  （探针验 `customOrder 486 → 486`）。
+- ★★ **名单绝不能挂 `hub.storage`**：`createFileKeyValueStore` 是「内存 Map + **300ms 防抖**写文件」
+  （`packages/core/src/store.ts:62-68`）。探针实测：连续置顶/取消后**直接 kill 进程**，
+  `kv.json` 里**一个键都没有** —— 而**同一时刻 `customOrder` 已经写进源文件落盘了**
+  ⇒ 重启后「顺序还是置顶后的样子，却没有任何源被标记为置顶」，且原值也丢了，
+  用户再点一下会**把它再排到最顶**而不是取消。**这是「数据写了一半」的不可逆损坏。**
+  ⇒ 改独立文件 + **同步写**（临时文件 + `rename` 原子替换）。推广规则见 `MEMORY.md`。
+- ★ **「点击置顶，过了一小会儿才动起来」的根因不在动画**：
+  原实现每次置顶后 `await loadMeta(true)` —— 那是**重新拉全部 570 个源**的元数据（几百 KB JSON + 整表重渲染）。
+  ⇒ 改为服务端回 `pinned` + `customOrder`，前端**就地更新那 1~3 行**，`computed` 排序自然重排。
+- 顺带：源被删时清掉名单里的悬空 id（否则它一直占着一个排序位）；`pinRank()` 从 `customOrder`
+  反推「排第几」供 tooltip 说清「已置顶（第 2 位，最后置顶的排最顶）」。
+
+### `#239` 源类型筛选/统计全落「文本」＋ 影院发现页移除类型筛选
+
+- ★★★ **真因不在代码 —— 3000 上跑的是旧 bundle。** `curl /api/sources` 实测：
+  响应里 **`sourceType` 字段压根不存在** ⇒ 前端 `s.sourceType ?? 'text'` 把 570 个源
+  **全部**算成文本（截图正是「文本 570，其余全空」）。重打 bundle 后实测分布
+  **text 390 / image 58 / audio 14 / video 11 / file 8**；并用磁盘源数据独立核对过
+  （`bookSourceType` 0:394 / 2:58 / 1:14 / 4:10 / 3:8）⇒ 逻辑本身没错，**只是没生效**。
+  ⇒ **推广：判「功能没生效」之前，先量「跑的是哪一份」**（`curl` 看真实响应），别急着改代码。
+- **影院发现页移除类型筛选**：不是偷懒，而是**恒等筛选** —— 服务端 `sourceTypeOf` 对 maccms 引擎
+  **硬返回 `'video'`**（`index.ts`）⇒ 那一栏只可能一个选项有数字，其余恒 0。
+- ★ **隐藏控件时必须清掉已选值**（新增 `discKind` watch）：否则「书院里选了图片 → 切到影院」
+  会带着一个**看不见却仍生效**的条件把影院列表筛成 0 条，而界面上没有任何控件能说明原因。
+  这是本仓反复出现的「下拉里挂着却 0 条」的**隐形版本：控件都不见了**。
+
+### `#240` 页眉/页脚虚线·点线只应画一条边
+
+- **真因**：`ReaderTipBar.vue` 用了 `border-style` **四边简写**，而 `.rd-tip-header` 只声明了
+  `border-bottom: 1px` ⇒ 其余三边的 `border-width` 仍是初始值 `medium`（约 3px），
+  而 `border-style: dashed` 把那三边的 style 也改了 ⇒ **凭空长出 3px 虚线框**。
+  实线没事（走单边 `border-bottom`）、双线/波浪也没事（走 `::after`）—— 只有虚线/点线中招。
+- 修法：按方向的单边属性（页眉 `border-bottom-style` / 页脚 `border-top-style`）。
+
+### `#241` 发现页切分类 / 切源：等待还是中断？
+
+- **原行为是「排队」**：`load()` 里 `if (b.loading) { b.queued = …; return }` ——
+  等当前这次跑完再补跑。慢源（🏷七猫[官方]v3.1 的 `exploreUrl` 有 41 个 URL 项 + 游客登录，
+  单次 home 2~5s）下点新分类要干等。
+- **改为中断**（用户「按更好的体验去优化」）：`AbortController` + **请求序号双闸**。
+  ★ `abort()` 后**旧请求仍有可能已经 resolve**（它刚好在 abort 生效前跑完），
+  而 `await` 无论如何都会拿到那个值 ⇒ 光靠 abort 会出现「慢请求后到、覆盖新分类」这种最难查的竞态。
+  ⇒ `seq` 自增，写 `b.items` 前核对 `seq === b.seq`。
+- `loadMore` 翻页**只读序号不自增**（它是同视图的延续；换分类时由那次 `load` 整体换掉内容）。
+  `runAction` 的 `signal` **只给 fetch、不能进 body**（否则会被 `JSON.stringify` 序列化成 `{}` 发给服务端）。
+- 对齐 Legado `ExploreAdapter.Type.select.onItemSelected`（写完 infoMap **必定**执行 `kind.action`，
+  没有任何「等上一次」的路径）。
+- ⚠️ **不省源站带宽**：abort 只断浏览器侧的等待与响应体传输，服务端已发出的请求仍会跑完。
+  省的是「用户的等」和一份响应体。
+
+### `#242` 端口 3000 占用：重启拉起的后台服务关不掉
+
+- ★ **实测取证**（不猜）：`netstat` 拿到占用者 PID 23304，`Win32_Process` 查得
+  **PPID 12816 已 GONE** ⇒ 典型孤儿 ⇒ 它是 `#225` 重启端点用 `detached: true` 拉起的后台进程，
+  **本来就没有控制台** ⇒ 用户「关掉 cmd 窗口」这个动作**杀不掉它**。
+  这就是用户「关了窗口 → 新窗口报端口占用 → Web 端又显示在线」的全部成因。
+- 用户看到的「⚠ 离线（本地可用），隔一段时间又正常」= **重启窗口期**（前端 ping 失败）
+  + 随后新进程起来，**不是数据丢失**。
+- 三处修：① 启动写 `<DATA_DIR>/server.pid`（pid/port/argv/startedAt），退出时清理；
+  ② 新端点 `POST /api/system/shutdown` + 侧栏「停止」按钮（与「重启」成对）；
+  **Electron 托管形态明确拒停**并说明原因（外壳看门狗会把它拉回来）；
+  ③ `start-server.bat` 端口冲突时读 PID 文件核对：确认是本项目的 ⇒ 提示「关窗口没用」并询问停掉重启；
+  **核对不上（旧 bundle 起的）⇒ 不自动杀**，如实说「无法确认归属」再问。
+- ★ **`app.close()` 要等所有连接关掉，而本端点自己那条 keep-alive 还没断** ⇒ 可能长时间挂着，
+  把排在后面的清理饿死 ⇒ **清理动作必须排在 `app.close()` 之前**（探针第一次就踩到：
+  服务确实退出了但 PID 文件留着）。
+- ★ **bat 陷阱**：`if (…)` 括号块内 `%VAR%` 是**解析期**展开，块内设的值读出来是空
+  ⇒ 这类逻辑写成**平铺 `label` + `goto`**。两个分支都用临时 bat 实测过（匹配 ⇒ OWN=21360 / 不匹配 ⇒ OWN=NONE），
+  且保持**纯 ASCII**（cmd.exe 按 GBK 读 bat，非 ASCII 会导致解析失败）。
+
+### 探针与验收
+
+- 新增 `scripts/probe-238-242.mjs` **31/31**：真 481 源、真重启验持久化、真源目录零改动自检。
+  ★★ **探针会改真数据**：置顶/取消会 `persistSource` 把 `customOrder` **写回源文件**
+  ⇒ 探针**必须用源目录副本**（`fs.cpSync`）。第一版没拷，跑完 git 里就多了 3 个源文件的 diff，
+  跑了三轮才发现。收尾加 `git status --porcelain -- data/sources` 零改动自检（本次手工核验为空）。
+- typecheck **7 包 0 错**；全仓 **986/986** 绿。
+- **改动文件**：`apps/server/src/index.ts`（置顶名单 + `pinned` + shutdown + PID 文件）、
+  `apps/web/src/api.ts`（`setSourceOrder` 简化 + `signal` + `SourceInfo.pinned`）、
+  `stores/sources.ts`（`isPinned` 改读服务端 + `pinRank` + 就地更新）、
+  `stores/discover.ts`（中断 + 序号，删掉 `queued`）、
+  `components/ReaderTipBar.vue`、`components/SourcePinButton.vue`（tooltip 说清第几位）、
+  `layouts/MainLayout.vue`（停止按钮）、`views/DiscoverView.vue`（影院移除类型筛选 + `discKind`）、
+  `views/SourceManagerView.vue`、`start-server.bat`、`scripts/probe-238-242.mjs`（新）。
+
 ## 2026-10-03 · `#207` 缓存/离线「整本下载管理」（主线，已交付 `ab5f167`）
 
 - **缺口**：此前只有「预缓存窗口 20 章」+ 阅读器单本「⬇ 缓存」对话框 ⇒ **没有跨书的可见性与控制力**
