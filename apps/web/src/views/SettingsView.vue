@@ -5,6 +5,8 @@ import { useReaderStore } from '../stores/reader';
 import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
 // `#163`：界面主题（内置壁纸预设 + 给 <input type=color> 的 6 位归一）
 import { WALLPAPER_PRESETS, toRrGgBb } from '../styles/ui-theme';
+// `#206`：主题包的导入/导出（格式与校验见 utils/theme-transfer.ts 的上游依据）
+import { themeBundleFileName } from '../utils/theme-transfer';
 // `#144`：用户全局净化（替换）规则面板
 import ReplaceRulesPanel from '../components/ReplaceRulesPanel.vue';
 // `#201`：用户数据导出/导入（导入后要重新对齐这些 store）
@@ -24,6 +26,78 @@ const origin = window.location.origin;
 const theme = computed(() => reader.uiTheme);
 /** 另存命名主题的输入框内容 */
 const saveName = ref('');
+/** `#206` 主题导入/导出：上一次操作的结果（**如实报告**，不静默） */
+const themeXferMsg = ref('');
+const themeXferBusy = ref(false);
+
+/**
+ * `#206` 导入主题包。
+ *
+ * ## `exists` 判定为什么这么写
+ * `theme-transfer` 的 `probeWallpapers` 要判断「主题里的壁纸路径在本机存不存在」。
+ * **浏览器没有同步 fs** ⇒ 传一个保守判定：只对 `data:image` 与 `http(s)` 返回 true，
+ * 绝对路径一律判「不存在」⇒ 该主题的壁纸被清成 `null` 并在消息里点名。
+ *
+ * 后果要说明白：从**别的机器**导进来的主题，若带的是导出者的本机路径，壁纸本来也用不了；
+ * 而**自己**备份自己再用时会丢掉自定义壁纸 —— 权衡后选择「宁可干净，不留一个必然失效的路径」
+ * （留着的后果是界面背景变空白且没有任何提示）。
+ */
+function onImportThemesFile(e: Event): void {
+  const el = e.target as HTMLInputElement;
+  const f = el.files?.[0];
+  el.value = ''; // 允许重复选同一个文件
+  if (!f) return;
+  themeXferBusy.value = true;
+  void (async () => {
+    try {
+      const r = reader.importUiThemes(await f.text(), 'merge', (p) => /^data:image|^https?:/i.test(p));
+      const parts: string[] = [];
+      if (r.error) {
+        themeXferMsg.value = '导入失败：' + r.error;
+        window.alert(themeXferMsg.value);
+        return;
+      }
+      parts.push(`已导入 ${r.imported} 套`);
+      if (r.rejected.length) {
+        parts.push(`丢弃 ${r.rejected.length} 条（${r.rejected.map((x) => `第 ${x.index + 1} 条：${x.reason}`).join('；')}）`);
+      }
+      if (r.wallpaperDropped.length) {
+        parts.push(`有 ${r.wallpaperDropped.length} 套的壁纸指向本机不存在的文件，已清空（${r.wallpaperDropped.join('、')}）`);
+      }
+      themeXferMsg.value = parts.join('；');
+    } catch (err) {
+      themeXferMsg.value = '导入失败：' + (err instanceof Error ? err.message : String(err));
+      window.alert(themeXferMsg.value);
+    } finally {
+      themeXferBusy.value = false;
+    }
+  })();
+}
+
+/**
+ * `#206` 导出主题包。
+ * @param onlyCurrent 只导当前生效的这一套（否则导全部命名主题）
+ */
+function doExportThemes(onlyCurrent: boolean): void {
+  themeXferBusy.value = true;
+  try {
+    const text = onlyCurrent ? reader.exportCurrentUiThemeText() : reader.exportUiThemesText();
+    const n = onlyCurrent ? 1 : reader.prefs.uiThemes.length;
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = themeBundleFileName();
+    a.click();
+    URL.revokeObjectURL(url);
+    themeXferMsg.value = `已导出 ${n} 套主题`;
+  } catch (e) {
+    themeXferMsg.value = '导出失败：' + (e instanceof Error ? e.message : String(e));
+    window.alert(themeXferMsg.value);
+  } finally {
+    themeXferBusy.value = false;
+  }
+}
 
 /** 本机图片 → data URL。⚠️ 上限 400KB：偏好是一个 JSON 对象（localStorage 5MB + 服务端同步），
  *  塞一张几 MB 的原图进去会把整个 prefs 拖垮 —— 截断是**有意**的，不是偷懒。 */
@@ -338,6 +412,30 @@ function exportCookies() {
               v-if="reader.activeUiThemeName" class="btn sm danger"
               @click="reader.deleteUiTheme(reader.activeUiThemeName)"
             >删除当前</button>
+          </div>
+        </div>
+
+        <!--
+          `#206` **导入 / 导出**。
+          上游 `ThemeConfig` 把命名主题存成一个数组（`themeConfig.json`，备份里以
+          `themeConfig` 键整体进出 —— `BackupConfig.kt:24,76`），所以导出单元是
+          **「全部命名主题」而不是「当前槽」**；另给一枚「只导当前」应付「我只想分享这一套」。
+          ★ 导入默认**同名覆盖**（照抄 `addConfigs`，`ThemeConfig.kt:189-205`），
+            这样「导出 → 改 → 导回」这个往返可用。
+        -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>导入 / 导出主题</b>
+            <span>导出全部命名主题（<code>.json</code>）；导入时同名即覆盖；坏条目会逐条报出来</span>
+          </div>
+          <div class="setting-input" style="display: flex; gap: 6px; flex-wrap: wrap">
+            <button class="btn sm" :disabled="themeXferBusy" @click="doExportThemes(false)">导出全部</button>
+            <button class="btn sm" :disabled="themeXferBusy" @click="doExportThemes(true)">只导当前</button>
+            <label class="btn sm" style="cursor: pointer">
+              导入…
+              <input type="file" accept="application/json,.json" style="display: none" @change="onImportThemesFile" />
+            </label>
+            <span v-if="themeXferMsg" style="align-self: center; font-size: 11px; color: var(--muted)">{{ themeXferMsg }}</span>
           </div>
         </div>
 

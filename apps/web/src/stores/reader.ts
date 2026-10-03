@@ -42,6 +42,10 @@ import {
 } from '../user-data';
 import { createReadTimeMeter } from '../utils/read-time';
 import {
+  mergeThemeList, inspectThemeBundle, serializeThemeBundle,
+  type ThemeImportResult,
+} from '../utils/theme-transfer';
+import {
   createPusher, pull as pullEntity, pullObject, pushDiff, pushObject, readLocal, readLocalObject,
   reconcile as reconcileEntity, registerSyncTarget, writeLocal, writeLocalObject,
   type SyncObjectPlan, type SyncPlan, type SyncSource,
@@ -580,6 +584,61 @@ export const useReaderStore = defineStore('reader', () => {
   /** 删除一个命名主题（上游 `ThemeConfig.delConfig`；当前正在用的那份**槽**不受影响） */
   function deleteUiTheme(themeName: string): void {
     patchPrefs({ uiThemes: prefs.value.uiThemes.filter((x) => x.themeName !== themeName) } as unknown as Partial<GlobalReaderPrefs>);
+  }
+
+  /* ---------------- `#206` 主题导入 / 导出 ----------------
+   * 校验与序列化全在 `utils/theme-transfer.ts`（那儿还写着上游 `ThemeConfig.addConfigs`
+   * 的逐条依据），这里只负责「把结果写进偏好」与「触发下载」——
+   * 与 `#224-b` 的预设编辑器同一套分工：**决策只此一份**。
+   */
+
+  /** 导出**全部命名主题**（上游 `themeConfig.json` 就是这个数组，不是「当前槽」） */
+  function exportUiThemesText(): string {
+    return serializeThemeBundle(prefs.value.uiThemes);
+  }
+
+  /**
+   * 从文件文本导入主题。
+   *
+   * ## 为什么默认 `mode: 'merge'`（同名覆盖）
+   * 照抄上游 `ThemeConfig.addConfigs`（`ThemeConfig.kt:189-205`）：按 `themeName`
+   * 找旧项**替换**、没有则追加。同名覆盖是「导入 = 用对方那份」的直觉，
+   * 也让「导出→改→导回」这个往返可用。
+   *
+   * @param exists 本机文件存在性判定（Web 端无法同步读 fs ⇒ 由调用方注入，
+   *               生产传「只对 data:/http(s) 返回 true」的宽松判定即可，见 SettingsView）
+   */
+  function importUiThemes(
+    text: string,
+    mode: 'merge' | 'keepExisting' = 'merge',
+    exists: (absPath: string) => boolean = () => false,
+  ): ThemeImportResult {
+    const { valid, rejected, error } = inspectThemeBundle(text);
+    if (error) return { ok: false, imported: 0, rejected, wallpaperDropped: [], error };
+    if (!valid.length) {
+      return {
+        ok: false,
+        imported: 0,
+        rejected,
+        wallpaperDropped: [],
+        error: rejected.length ? '文件里没有一套可用的主题（每条都没通过校验）' : '文件里没有主题',
+      };
+    }
+    const merged = mergeThemeList(prefs.value.uiThemes, valid, exists, mode);
+    patchPrefs({ uiThemes: merged.list } as unknown as Partial<GlobalReaderPrefs>);
+    return {
+      ok: true,
+      imported: merged.list.length === prefs.value.uiThemes.length
+        ? merged.added.length
+        : merged.added.length + merged.replaced.length,
+      rejected,
+      wallpaperDropped: merged.wallpaperDropped,
+    };
+  }
+
+  /** 把**当前生效的这一套**追加进命名主题列表（导出「单套」时的入口；名字沿用当前主题名） */
+  function exportCurrentUiThemeText(): string {
+    return serializeThemeBundle([uiTheme.value]);
   }
 
   /** 改封面配置（`pref_config_cover.xml` 那组；全局，不分日夜 —— 日夜在 `coverParamsFor` 里取） */
@@ -2366,6 +2425,7 @@ export const useReaderStore = defineStore('reader', () => {
     // 界面主题 / 封面配置（`#163`）
     uiTheme, uiIsNight, uiBgIsLight, uiThemeVars, uiCoverParams, activeUiThemeName,
     applyUiTheme, patchUiTheme, saveUiThemeAs, deleteUiTheme, patchCover,
+    exportUiThemesText, importUiThemes, exportCurrentUiThemeText,
     // 简繁转换（`#146`）：显示层转换，不动 `chapter`/缓存里的原文
     displayTitle, displayParagraphs, tocTitleAt, convertedChapter, convertedTocTitles,
     it0, switching, switchResults, switchOpen, shelf,
