@@ -41,6 +41,9 @@ test('#221 ② 老用户只存了部分键（老名单没有 cache）⇒ 新按�
   assert.equal(p.readAloud, true);
   assert.equal(typeof p.cache, 'boolean', '没存过的键必须补默认值');
   assert.equal(p.cache, false, 'cache 默认收进「更多」');
+  // `#254`：替换（净化）开关默认收进「更多」—— 用户原话就是「放在更多按钮组里」。
+  // 老用户（存过 pin 但没这个键）也必须补成 false，否则会凭空在标题栏多出一枚按钮。
+  assert.equal(p.replace, false, 'replace 默认收进「更多」（#254）');
 });
 
 test('#221 ③ 坏数据（非法 JSON / 非对象 / 值不是布尔）⇒ 回落默认，不抛', serial, () => {

@@ -1844,6 +1844,22 @@ function toolLabel(t: { id: ReaderToolId; icon: string; label: string }): string
   }
   return `${t.icon} ${t.label}`;
 }
+
+/**
+ * 按钮 `title`（悬停提示）：默认就是按钮名（`t.label`）。
+ *
+ * ★ `#254`：**开关型**按钮（替换净化）必须把**当前状态**写进提示里 ——
+ *   它被钉到标题栏时，按钮上只有「⇆ 替换净化」四个字，光看颜色（`primary`）在
+ *   色弱/深色主题下都不够确定 ⇒ 提示里明说是「已开启」还是「已关闭」。
+ */
+function toolTitle(t: { id: ReaderToolId; icon: string; label: string }): string {
+  if (t.id === 'replace') {
+    return r.prefs.replaceEnableDefault
+      ? `${t.label}（全局）：已开启，点击关闭`
+      : `${t.label}（全局）：已关闭，点击开启`;
+  }
+  return t.label;
+}
 function runTool(id: ReaderToolId): void {
   moreOpen.value = false;
   if (id === 'back') r.reset();
@@ -1853,6 +1869,25 @@ function runTool(id: ReaderToolId): void {
   else if (id === 'search') openSearchTab();
   else if (id === 'cache') openCacheDialog();
   else if (id === 'style') readStyleOpen.value = true;
+  else if (id === 'replace') toggleReplace();
+}
+
+/**
+ * **`#254` 替换（净化）启闭开关**。
+ *
+ * 写的是**全局** `prefs.replaceEnableDefault`（本书级 `useReplaceRule` 本仓尚未落地，见
+ * `utils/reader-toolbar.ts` 里 `replace` 那条注释）。
+ *
+ * ★ 为什么切完要**重开本章**：净化只在展示时做、缓存里存的是**原文** ⇒
+ *   直接改开关，界面上正在看的这一章不会变（用户会以为「点了没反应」）。
+ *   `cache:'read'` 会读回原文再走一遍 `purify` ⇒ 立刻看到效果，且不重新联网。
+ */
+function toggleReplace(): void {
+  const next = !r.prefs.replaceEnableDefault;
+  r.patchPrefs({ replaceEnableDefault: next });
+  toast(next ? '已开启替换净化（全局）' : '已关闭替换净化（全局）', next ? 'ok' : 'info');
+  const ch = (r.detail?.chapters ?? [])[r.chapterIdx];
+  if (ch) void r.openChapter(ch, { cache: 'read' });
 }
 
 /**
@@ -2126,8 +2161,12 @@ watch(
           <button
             v-for="t in pinnedTools" :key="t.id"
             class="btn mini"
-            :class="{ primary: t.id === 'readAloud' && al.active }"
-            :title="t.id === 'refresh' ? refreshContentHint : t.label"
+            :class="{
+              primary:
+                (t.id === 'readAloud' && al.active) ||
+                (t.id === 'replace' && r.prefs.replaceEnableDefault),
+            }"
+            :title="t.id === 'refresh' ? refreshContentHint : toolTitle(t)"
             :data-tool="t.id"
             :data-al-open="t.id === 'readAloud' ? '' : undefined"
             :disabled="
@@ -2162,6 +2201,15 @@ watch(
               <span class="rd-more-icon">{{ t.icon }}</span>
               <span>{{ t.label }}</span>
               <span v-if="toolPins[t.id]" class="rd-more-pin" title="已显示在标题栏">📌</span>
+              <!--
+                `#254`：替换净化是**开关**而非动作 ⇒ 必须显示当前是「开」还是「关」，
+                否则用户点完不知道自己处在哪个状态（这类「看不出状态」的开关最容易误判成没生效）。
+              -->
+              <span
+                v-else-if="t.id === 'replace'" class="rd-more-state"
+                :class="{ on: r.prefs.replaceEnableDefault }"
+                :data-replace-state="r.prefs.replaceEnableDefault ? 'on' : 'off'"
+              >{{ r.prefs.replaceEnableDefault ? '开' : '关' }}</span>
             </button>
             <button class="rd-more-item rd-more-setting" @click="moreOpen = false; toolSettingsOpen = true">
               <span class="rd-more-icon">⚙</span><span>按钮显示设置</span>
@@ -3513,6 +3561,12 @@ watch(
 .rd-more-item:disabled { opacity: 0.45; cursor: default; }
 .rd-more-icon { width: 16px; text-align: center; flex: none; }
 .rd-more-pin { margin-left: auto; font-size: 10px; opacity: 0.8; }
+/* `#254` 开关型菜单项的当前状态（开=品牌色，关=灰） */
+.rd-more-state {
+  margin-left: auto; font-size: 10px; padding: 1px 6px; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--muted);
+}
+.rd-more-state.on { border-color: var(--brand); color: var(--brand); background: var(--brand-soft); }
 .rd-more-setting { margin-top: 4px; border-top: 1px solid var(--border); padding-top: 8px; }
 
 /* 按钮显隐设置浮层 */

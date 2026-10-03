@@ -47,9 +47,6 @@ function toggleSelected(id: number): void {
   else s.add(id);
   selectedIds.value = s;
 }
-function selectAll(): void {
-  selectedIds.value = new Set(shown.value.map((r) => r.id));
-}
 function selectNone(): void {
   selectedIds.value = new Set();
 }
@@ -57,6 +54,27 @@ function invertSelection(): void {
   const s = new Set<number>();
   for (const r of shown.value) if (!selectedIds.value.has(r.id)) s.add(r.id);
   selectedIds.value = s;
+}
+
+/* ---------------- `#253` 【全选】复选框 ----------------
+ * 用户 2026-10-04 的要求：「增加【全选】复选框：第一次点击全选所有规则；再次点击取消全部选中」。
+ *
+ * ★ 为什么必须是**复选框**而不是按钮：复选框能表达**三种状态**（全选 / 半选 / 未选），
+ *   按钮只有「点了」这一个动作 ⇒ 用户看不出「当前是不是已经全选」。
+ *   半选态用 DOM 属性 `indeterminate`（它不是 attribute，是 property）⇒ 模板里要写
+ *   `:indeterminate.prop`，直接写 `:indeterminate` 会被当成 attribute 而不生效。
+ *
+ * ★ 作用域 = **当前筛选后可见的规则**（`shown`）：按分组筛选时「全选」只选这一组，
+ *   符合直觉；而已选集合里可能有被筛掉的旧选择 ⇒ 判「全选」时只看可见的那些。
+ */
+const shownIds = computed(() => shown.value.map((r) => r.id));
+const allShownSelected = computed(
+  () => shownIds.value.length > 0 && shownIds.value.every((id) => selectedIds.value.has(id)),
+);
+const someShownSelected = computed(() => shownIds.value.some((id) => selectedIds.value.has(id)));
+/** 第一次点击 = 全选；已经全选时再点 = 取消全部选中 */
+function toggleAll(): void {
+  selectedIds.value = allShownSelected.value ? new Set() : new Set(shownIds.value);
 }
 
 /* ---------------- 拷贝 / 粘贴规则 ---------------- */
@@ -217,21 +235,35 @@ const str = (e: Event): string => (e.target as HTMLInputElement).value;
       </div>
     </div>
 
-    <!-- 批量操作条 -->
-    <div v-if="selectedRules.length" class="rr-batch">
-      <span class="rr-batch-info">已选 {{ selectedRules.length }} 条</span>
-      <button class="btn sm" @click="batchSetEnabled(true)">启用所选</button>
-      <button class="btn sm" @click="batchSetEnabled(false)">禁用所选</button>
-      <button class="btn sm" @click="batchAddGroup">添加分组</button>
-      <button class="btn sm" @click="batchRemoveGroup">移除分组</button>
-      <button class="btn sm" @click="batchTop">置顶所选</button>
-      <button class="btn sm" @click="batchBottom">置底所选</button>
-      <button class="btn sm" @click="exportSelected">导出所选</button>
-    </div>
-    <div v-else class="rr-batch">
-      <button class="btn sm" @click="selectAll">全选</button>
-      <button class="btn sm" @click="invertSelection">反选</button>
-      <button class="btn sm" @click="selectNone" :disabled="!selectedIds.size">清空选择</button>
+    <!--
+      `#253` 批量操作条：**常驻一条**（原来「有选中」和「没选中」是两个互斥分支
+      ⇒ 一选中就把【全选】【反选】整个藏起来，用户没法继续改选择 —— 这正是用户报的
+      「选中多条后找不到全选/反选」）。现在左半是选择操作（常驻），右半是批量操作
+      （**选中后才展开**，已有的批量实现全部保留）。
+    -->
+    <div class="rr-batch">
+      <label class="rr-all" title="第一次点击＝全选当前列表；再点一次＝全部取消">
+        <input
+          type="checkbox" class="rr-check" data-rr-all
+          :checked="allShownSelected"
+          :indeterminate.prop="someShownSelected && !allShownSelected"
+          @change="toggleAll"
+        />
+        <span>全选</span>
+      </label>
+      <span class="rr-batch-info">已选 {{ selectedRules.length }} / 共 {{ shown.length }} 条</span>
+      <button class="btn sm" data-rr-invert @click="invertSelection">反选</button>
+      <button class="btn sm" data-rr-none @click="selectNone" :disabled="!selectedIds.size">清空选择</button>
+      <template v-if="selectedRules.length">
+        <span class="rr-sep" aria-hidden="true"></span>
+        <button class="btn sm" data-rr-en @click="batchSetEnabled(true)">启用所选</button>
+        <button class="btn sm" data-rr-dis @click="batchSetEnabled(false)">禁用所选</button>
+        <button class="btn sm" @click="batchAddGroup">添加分组</button>
+        <button class="btn sm" @click="batchRemoveGroup">移除分组</button>
+        <button class="btn sm" @click="batchTop">置顶所选</button>
+        <button class="btn sm" @click="batchBottom">置底所选</button>
+        <button class="btn sm" @click="exportSelected">导出所选</button>
+      </template>
     </div>
 
     <div v-if="!shown.length" class="rr-empty">
@@ -354,6 +386,10 @@ const str = (e: Event): string => (e.target as HTMLInputElement).value;
   background: var(--bg-2, #1e293b);
 }
 .rr-batch-info { font-size: 12px; color: var(--fg-3, #94a3b8); }
+/* `#253` 【全选】是**复选框**（三态）：整块可点（不必精准点中方框），且能看出「半选」 */
+.rr-all { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; font-size: 12px; color: var(--fg-2, #cbd5e1); }
+.rr-all input { accent-color: var(--brand, #6366f1); cursor: pointer; }
+.rr-sep { width: 1px; height: 16px; background: var(--bd, #334155); margin: 0 2px; }
 .rr-row.sel { border-color: var(--brand, #6366f1); box-shadow: 0 0 0 1px var(--brand, #6366f1) inset; }
 .rr-check { accent-color: var(--brand, #6366f1); }
 
