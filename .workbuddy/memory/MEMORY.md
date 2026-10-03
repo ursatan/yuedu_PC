@@ -73,6 +73,18 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★ **flex 容器里要让「某个组件」靠右，`margin` 要写在它的根元素上**，不是它内部的子元素
   （`#245` 实测：`el-dropdown` 渲染成 `<div class="el-dropdown">`，按钮上的 `margin-left:auto`
   **完全不参与布局**）。动手前先 `grep dist` 或看 DOM 确认组件根元素是什么。
+- ★★ **把某个 UI 元素用 `v-if` 藏起来之前，先问「出问题时它是不是唯一的出路」** ——
+  `#247` 实测：`shareLayout` 的复选框带 `v-if="!blocked && …"`，
+  而 `blocked` 在「书不在书架」时为真 ⇒ **复选框整个消失**；
+  可那恰恰是唯一需要「勾回共用」的时刻（勾=全局/不勾=本书）。
+  异常态往往正是需要它的时刻，藏起来等于把出路堵死。
+- ★★ **pinia 的 `_s` 是 Map**：没被任何组件引用过的 setup store **不会被实例化**
+  ⇒ `_s.get(id)` 返回 `undefined`；而 `Object.keys(_s)` 只回**空数组**，极易误判成「应用没挂载」。
+  列举用 `[...pinia._s.keys()]`。
+- ★★ **要打开一本书才能验的探针，一律走内置 demo 源**（`search`/`detail`/`content`
+  全在 `apps/server/src/demo-engine.ts` 本地实现，零网络、不依赖 sources store）；
+  走真 legado 源会栽在 store 未实例化 + 网络不稳上。
+  ⚠️ **详情页的标题栏没有「样式」「更多」按钮**（只有正文页有）⇒ 必须真的有 `chapter`。
 - ★★ **判「这是不是我家的文件」要把所有实际存在的形态列全** —— `#206` 单测抓到
   「只判了『无 kind』那一半」：本仓备份 `getSnapshot()` 返回 `{books,prefs,…}` **没有 kind**，
   另一形态却带 `kind` ⇒ 两种都得能认出是备份，否则用户看到「导入成功但什么也没变」。

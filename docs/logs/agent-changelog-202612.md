@@ -386,6 +386,62 @@ maccms 40 · legado 224 · server 26）。⚠️ 顺带确认：上一轮记的 
   `layouts/MainLayout.vue`（停止按钮）、`views/DiscoverView.vue`（影院移除类型筛选 + `discKind`）、
   `views/SourceManagerView.vue`、`start-server.bat`、`scripts/probe-238-242.mjs`（新）。
 
+## 2026-10-03（20:31）· `#247` 共用布局入口（`shareLayout`）
+
+- 用户报「阅读界面→更多→样式，**缺少共用布局入口（复选框）**」，并要求显示「当前为本书覆盖」，
+  说明两种模式：**共用布局 = 所有书籍共用一套样式设置** / **本书覆盖 = 只对本书生效**。
+- ★ **先查上游 —— 机制本来就存在，问题在显示条件**：
+  · `ReadBookConfig.kt:434`：`val config get() = if (shareLayout) shareConfig else durConfig`
+    —— 一个开关决定「读哪一份配置」。
+  · 书籍侧覆盖层 `Book.readConfig: ReadConfig?`（`Book.kt:124`）是**书籍实体上的可选覆盖层**，
+    19 个字段**全部可空**（`pageAnim: Int?` 等），「可空」就是「不覆盖、用全局」
+    （`Book.kt:198-204` 的 `config` getter 只是懒初始化兜底）。
+  · ⚠️ 但上游那个 `ReadConfig` **不含字号/字距/行距/颜色** ⇒「每本书独立排版」在上游**没有对应实体**，
+    本仓 `ShelfBook.readStyle` 是**显式标注的扩展字段**（这条理由早写在契约里，本轮只是把它核实一遍）。
+  · 本仓地基早已铺好：`mergeReadStyle`（逐键覆盖）、`currentReadStyleOverride`、`canOverrideReadStyle`、
+    `hasBookReadStyle`、`prefs.shareLayout` **全都存在且有单测** —— 缺的只是一个能看见的入口。
+- ★★ **真根因：一个 `v-if` 把唯一的出路藏起来了。**
+  `ReadStylePanel.vue` 里那个复选框写的是 `v-if="!blocked && effectiveTarget === 'book'"`，
+  而 `blocked = effectiveTarget === 'book' && !canOverrideReadStyle`
+  ⇒ **书不在书架时 `blocked` 为真 ⇒ 复选框整个消失**。
+  可 `shareLayout` 的语义恰恰是「勾 = 全局 / 不勾 = 本书」，
+  **书不在书架时唯一能做的正是「勾回共用」** ⇒ 越是不该藏的时候越藏了。
+  而且勾上之后面板又完全正常 ⇒ 用户看到的是「平时好好的，一到没进书架就没了」。
+- **改动**：① 复选框**始终渲染**，`blocked` 时额外说明「为什么不能本书、勾上即可继续编辑」；
+  ② 复选框旁加**模式说明行**（原来只有一个孤零零的 checkbox，看不出它在管什么），
+  未勾选时标题用品牌色做视觉区分；③ 浮层标题的作用域**两种状态都显示**
+  （`共用布局（所有书生效）` / `本书覆盖（尚未单独设置）` / `当前为本书覆盖`）——
+  原来只报「当前为本书覆盖」，于是**共用状态下用户反而不知道自己在改全局**；
+  ④ 补样式。
+- ★ **探针顺手抓到并修掉一个真 bug**：说明文字显示成「**本书覆盖：本书覆盖：**当前样式设置…」——
+  `shareHint` computed 自带前缀、模板里 `<b>` 又写了一遍。
+
+### 验证
+
+- 单测 `read-style.test.ts` **17/17**，新增 4 条锁 `shareLayout` 的语义。
+  ★ **为什么合并函数测不出开关接反**：`mergeReadStyle` 只认「有没有传 override」，
+  **它不知道 `shareLayout` 存在** ⇒ 开关读反了它照样返回「看起来正确」的结果。
+  所以必须单独测「共用时本书覆盖**完全不参与**合并（逐键等于全局）」。
+  另含一条**防空转**：切换开关**不得改写任何已有数据**
+  （若有人实现成「切换时把本书覆盖搬进全局 / 搬回本书」，本条会红）。
+- 端到端探针 **19/19**：在 `blocked`（书不在书架）状态下复选框**仍渲染且真的可见**
+  （有面积、未 `display:none`）、说明文字正确、勾上后 `blocked` 解除且改动落到全局
+  （`textSize 20 → 23`）、`/api/user/prefs` 回读证实持久化。
+- typecheck 全仓 7 包 0 错；全仓单测 **1005/1005** 绿；真源目录零改动。
+
+### ★ 探针坑（本轮 3 条）
+
+- ★★ **pinia 的 `_s` 是 Map**：没被任何组件引用过的 setup store **不会被实例化**
+  ⇒ `_s.get('sources')` 返回 `undefined`；而 `Object.keys(_s)` 只会返回**空数组**，
+  很容易误判成「应用没挂载」。要列举用 `[...pinia._s.keys()]`。
+- ★★ **详情页的标题栏没有「样式」「更多」按钮**（实测按钮列表：
+  `[加入书架, ⇄ 换源, ↻ 刷新详情, ⛶ 最大化, 关闭]`）⇒ 想验正文页的浮层
+  **必须真的有 chapter**；只调 `openDetail` 会停在详情页。
+  最稳的路是**内置 demo 源**（`search`/`detail`/`content` 全在 `demo-engine.ts` 本地实现，
+  零网络、不依赖 sources store）。
+- ★ 模板字符串（`evalJs(\`…\`)`）**内部**的注释里不能有反引号 —— 本轮又踩了一次（`loadMeta()` 那行）。
+  已写脚本批量清理这类反引号，别手改。
+
 ## 2026-10-03（19:22）· `#206` 主题导入导出 · `#245` 服务按钮靠右 · `#246` 重启留在同一控制台
 
 - ★ 用户 2026-10-03 19:22 三条：推进 `#206`（动画效果暂停，先做别的）+ 两条 Add。
