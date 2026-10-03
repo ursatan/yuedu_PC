@@ -1,7 +1,14 @@
 /**
  * @yuedu/facade 公共出口
  */
-export { EngineHub, type HubOptions, type AggregateEvent, type VerifyOutcome, type VerifyStage } from './hub';
+export {
+  EngineHub,
+  pickFirstExploreUrl,
+  type HubOptions,
+  type AggregateEvent,
+  type VerifyOutcome,
+  type VerifyStage,
+} from './hub';
 export { SourceStore, type HubSource } from './source-store';
 export {
   deriveId,

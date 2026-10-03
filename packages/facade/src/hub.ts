@@ -112,6 +112,42 @@ export interface VerifyOutcome {
 /** 字典查词用的占位 sourceId（字典不属于任何书源；见 `dictLookup`） */
 const DICT_PSEUDO_SOURCE = '__dict__';
 
+/**
+ * **`#199` 从 `home` 的返回里挑出「第一个可请求的分类」。**
+ *
+ * ## 为什么需要它
+ * 多数源的 `home` **只返回分类清单**（`filters[].options[]`，`items` 为空）——
+ * 前端 `stores/discover.ts` 的发现链正是**两步**（`home` 拿分类 → `category{filters}` 拿第一页列表）。
+ * 旧校验只打 `home` 并断言 `items > 0` ⇒ 这类源被误判「发现失效」。
+ *
+ * ## 口径对齐上游
+ * `CheckSourceService.kt:362-364`：`exploreKinds().firstOrNull { !it.url.isNullOrBlank() }?.url`
+ * ⇒ **只取有 url 的项**。所以必须跳过：
+ *  · `header: true`（`BookSourcePart.url` 为空 / `type:"text"` 的分组标题，如「地区」大标题）；
+ *  · `kind` 非 `url` 的交互控件（`toggle` / `select` / `button`）——它们要靠 `$input` 回传，
+ *    直接把 `value` 当分类请求会拿到空结果。
+ *  · `value` 为空的项（同上：url 为空）。
+ *
+ * 导出为纯函数是为了能单测 —— 这个挑选规则很容易在重构时被改坏，而坏掉时
+ * 症状是「好源突然全被判校验失败」，很难从界面看出来。
+ */
+export function pickFirstExploreUrl(
+  filters: ReadonlyArray<{ key: string; options: ReadonlyArray<{ value?: unknown; header?: boolean; kind?: string }> }> | undefined,
+): { key: string; value: string } | null {
+  for (const g of filters ?? []) {
+    if (!g || typeof g.key !== 'string' || g.key === '') continue;
+    for (const o of g.options ?? []) {
+      if (!o || o.header === true) continue;
+      // ★ `kind` 缺省视为 url：`FilterOption` 只有在是非 url 控件时才会写 kind
+      if (o.kind !== undefined && o.kind !== '' && o.kind !== 'url') continue;
+      const v = typeof o.value === 'string' ? o.value.trim() : '';
+      if (v === '') continue;
+      return { key: g.key, value: v };
+    }
+  }
+  return null;
+}
+
 export class EngineHub {
   readonly registry = new EngineRegistry();
   readonly sources = new SourceStore();
@@ -856,12 +892,30 @@ export class EngineHub {
         }
       }
 
-      // 6. 发现（Legado：exploreUrl 非空时校验第一个分类；我们未实现分类解析，用 home 动作近似）
+      // 6. 发现（`#199`）
+      // ★ 上游 `CheckSourceService.kt:361-370` 是**两步**：
+      //   `exploreKinds().firstOrNull { !it.url.isNullOrBlank() }?.url` → `exploreBookAwait(source, url)`
+      //   —— 也就是「先拿分类清单，再打**第一个有 url 的分类**」。
+      //   旧实现只打 `home` 并断言 `items > 0`，而多数源的 `home` **只返回分类清单**
+      //   （`filters[].options[]`，items 为空）⇒ 发现页好用的源被误判「校验失败」，
+      //   再被 `markOnError` 打上「//error」注释 + 分组标签。
       if ((opts.checkDiscovery ?? true) && typeof rule['exploreUrl'] === 'string' && rule['exploreUrl'] !== '') {
         try {
           const r = await this.home(sourceId, 1, scope);
-          if (r.items.length === 0) fail('explore', '发现失效');
-          else pass('explore');
+          if (r.items.length > 0) {
+            pass('explore');
+          } else {
+            // 挑第一个「url 类」分类（跳过 header 标题项与 toggle/select 控件，
+            // 与上游 `!it.url.isNullOrBlank()` 同一口径）
+            const picked = pickFirstExploreUrl(r.filters);
+            if (!picked) {
+              fail('explore', '发现规则为空（home 没返回任何可请求的分类）');
+            } else {
+              const c = await this.category(sourceId, { [picked.key]: picked.value }, 1, scope);
+              if (c.items.length === 0) fail('explore', '发现失效');
+              else pass('explore');
+            }
+          }
         } catch (e) {
           if (!isSkippable(e)) fail('explore', '发现失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
         }
@@ -1029,8 +1083,8 @@ export class EngineHub {
      */
     const toasts: string[] = [];
     ctx.toastSink = toasts;
-    // ★ `#152` 水位：必须在引擎开跑**之前**取（运行期间的截断才算「本次」的）
-    const runMark = truncatedMark();
+    // ★ `#152` 水位：必须在引擎开跑**之前**取（运行期间的截断才算「本次」的）
+    const runMark = truncatedMark();
     const out = (fn as (rule: unknown, r: UnifiedRequest, c: EngineContext) => Promise<unknown>).call(engine, s.rule, req, ctx) as
       Promise<UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay>;
     /**
@@ -1091,8 +1145,15 @@ export class EngineHub {
   home(sourceId: string, page = 1, scope?: { taskClass?: TaskClass }): Promise<UnifiedListResult> {
     return this.run('home', sourceId, { action: 'home', page }, scope) as Promise<UnifiedListResult>;
   }
-  category(sourceId: string, filters?: Record<string, string>, page = 1): Promise<UnifiedListResult> {
-    return this.run('category', sourceId, { action: 'category', page, filters }) as Promise<UnifiedListResult>;
+  category(
+    sourceId: string,
+    filters?: Record<string, string>,
+    page = 1,
+    // ★ `#199`：scope 必须能传进来 —— 校验走 `taskClass: 'batch'`（限 RPS），
+    //   漏了它就等于让校验请求走 instant 档，批量校验时会把限流绕开。
+    scope?: { taskClass?: TaskClass },
+  ): Promise<UnifiedListResult> {
+    return this.run('category', sourceId, { action: 'category', page, filters }, scope) as Promise<UnifiedListResult>;
   }
   detail(
     sourceId: string,

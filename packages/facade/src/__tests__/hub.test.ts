@@ -8,6 +8,7 @@ import {
   EngineHub,
   SourceStore,
   noopSandbox,
+  pickFirstExploreUrl,
   type HubOptions,
 } from '../index';
 import type {
@@ -423,4 +424,154 @@ test('hub.run：运行期间登记的截断 ⇒ 结果附 netTruncated（水位�
   assert.ok(r.netTruncated, '运行窗口内有截断 ⇒ 必须带 netTruncated');
   assert.equal(r.netTruncated?.count, 2);
   assert.deepEqual(r.netTruncated?.urls, ['https://api.test/big?src=A&chapter=1', 'https://api.test/big?src=A&chapter=2']);
+});
+
+/* ===================== `#199` 发现链判据：home → category 两步 =====================
+ * 旧实现只打 `home` 并断言 `items > 0`。但**多数源的 home 只返回分类清单**
+ * （`filters[].options[]`，items 为空）—— 前端 `stores/discover.ts` 的发现链正是两步。
+ * ⇒ 这类源被误判「发现失效」，再被 `markOnError` 打上「校验失败」标签（好源被误伤）。
+ *
+ * 上游权威口径：`CheckSourceService.kt:361-370`
+ *   `exploreKinds().firstOrNull { !it.url.isNullOrBlank() }?.url` → `exploreBookAwait(source, url)`
+ */
+
+/** mock 引擎：`home` 只回分类清单（items 空），`category` 才给列表 —— 复现真实源的形态 */
+function makeKindsOnlyEngine(): RuleEngine<unknown, unknown> {
+  return {
+    kind: 'kinds-only',
+    version: '0.0.0',
+    capabilities: ['search', 'home', 'category', 'detail', 'content'],
+    detect: (raw: unknown) => (raw as Record<string, unknown>)?.['__kind'] === 'kinds-only',
+    compile: (raw: unknown) => ({ ok: true, rule: raw, issues: [] }),
+    async search(): Promise<UnifiedListResult> {
+      return { items: [], page: { page: 1, pageCount: 1, total: 0, hasMore: false } };
+    },
+    async home(): Promise<UnifiedListResult> {
+      return {
+        items: [],
+        page: { page: 1, pageCount: 1, total: 0, hasMore: false },
+        filters: [
+          {
+            name: '分类',
+            key: '分类',
+            options: [
+              // 分组标题项（url 为空 / type:"text"）——上游口径要**跳过**
+              { name: '热门', value: '', header: true },
+              // 非 url 控件：值要靠 $input 回传，直接当分类请求必然空
+              { name: '地区', value: 'bj', kind: 'select', chars: ['bj', 'sh'] },
+              { name: '玄幻', value: 'https://x.com/class/1.html' },
+            ],
+          },
+        ],
+      };
+    },
+    async category(_rule: unknown, req: UnifiedRequest): Promise<UnifiedListResult> {
+      const f = (req.filters ?? {}) as Record<string, string>;
+      if (!f['分类']) {
+        return { items: [], page: { page: 1, pageCount: 1, total: 0, hasMore: false } };
+      }
+      return {
+        items: [{ id: 'c1', kind: 'book', title: '玄幻-1', layout: 'grid-card', payload: {} }],
+        page: { page: 1, pageCount: 1, total: 1, hasMore: false },
+      };
+    },
+    async detail(): Promise<{ chapters: unknown[] } & Record<string, unknown>> {
+      return { title: '书', author: 'a', chapters: [{ title: '第1章', url: 'u1' }] };
+    },
+    async content(): Promise<{ paragraphs: string[] } & Record<string, unknown>> {
+      return { paragraphs: ['正文'] };
+    },
+  };
+}
+
+test('#199 ① 挑选：跳过 header 与非 url 控件，取第一个有值的 url 项（对齐上游 firstOrNull{url非空}）', () => {
+  const got = pickFirstExploreUrl([
+    {
+      key: '分类',
+      options: [
+        { value: '', header: true },
+        { value: 'bj', kind: 'select' },
+        { value: 'https://x.com/class/1.html' },
+      ],
+    },
+  ]);
+  assert.deepStrictEqual(got, { key: '分类', value: 'https://x.com/class/1.html' });
+});
+
+test('#199 ② kind 缺省视为 url（FilterOption 只在非 url 控件时才写 kind）', () => {
+  assert.deepStrictEqual(pickFirstExploreUrl([{ key: 'k', options: [{ value: 'u1' }] }]), { key: 'k', value: 'u1' });
+  assert.deepStrictEqual(pickFirstExploreUrl([{ key: 'k', options: [{ value: 'u1', kind: 'url' }] }]), { key: 'k', value: 'u1' });
+});
+
+test('#199 ③ 拿不到就返回 null，**不猜也不抛**（空 filters / 全是标题 / value 空白）', () => {
+  assert.equal(pickFirstExploreUrl(undefined), null);
+  assert.equal(pickFirstExploreUrl([]), null);
+  assert.equal(pickFirstExploreUrl([{ key: 'k', options: [] }]), null);
+  assert.equal(pickFirstExploreUrl([{ key: 'k', options: [{ value: '', header: true }] }]), null);
+  assert.equal(pickFirstExploreUrl([{ key: 'k', options: [{ value: '   ' }] }]), null, '纯空白也算没有');
+  assert.equal(pickFirstExploreUrl([{ key: '', options: [{ value: 'u' }] }]), null, '空 key 不可提交');
+  assert.deepStrictEqual(
+    pickFirstExploreUrl([{ key: 'a', options: [{ value: '' }] }, { key: 'b', options: [{ value: 'u2' }] }]),
+    { key: 'b', value: 'u2' },
+    '第一个分组没有可用项时要**继续往后找**，不能一遇空就返回 null',
+  );
+});
+
+test('#199 ④ ★ 端到端：home 只回分类的源，校验**不再**被误判「发现失效」', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeKindsOnlyEngine());
+  hub.importSource(
+    { __kind: 'kinds-only', name: '只回分类的源', exploreUrl: 'https://x.com/class/{{page}}.html' },
+    { id: 'K' },
+  );
+  // 前置：这条源必须真的「home 空 + category 有货」，否则下面的通过是假通过
+  const h = await hub.home('K');
+  assert.equal(h.items.length, 0, '前置：home 确实没给列表');
+  assert.equal(h.filters?.length, 1, '前置：home 确实给了分类清单');
+  const picked = pickFirstExploreUrl(h.filters);
+  assert.ok(picked, '前置：能挑出分类');
+  const c = await hub.category('K', { [picked.key]: picked.value }, 1);
+  assert.equal(c.items.length, 1, '前置：打这个分类能拿到列表');
+
+  const out = await hub.verifySource('K', { checkSearch: false, checkInfo: false, checkContent: false, checkCategory: false });
+  assert.equal(out.stages.explore?.ok, true, `发现链应通过，实际：${out.message}`);
+});
+
+test('#199 ⑤ ★ 防空转：真正「两个动作都空」的源仍要判失败（不能为了修误判而放水）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  const base = makeKindsOnlyEngine();
+  const broken: RuleEngine<unknown, unknown> = {
+    ...base,
+    kind: 'broken-explore',
+    detect: (raw: unknown) => (raw as Record<string, unknown>)?.['__kind'] === 'broken-explore',
+    async category(): Promise<UnifiedListResult> {
+      // 分类请求打到了，但站点返回空 ⇒ 这才是真失效
+      return { items: [], page: { page: 1, pageCount: 1, total: 0, hasMore: false } };
+    },
+  };
+  hub.registerEngine(broken);
+  hub.importSource({ __kind: 'broken-explore', name: '真失效源', exploreUrl: 'https://x.com/e' }, { id: 'B' });
+  const out = await hub.verifySource('B', { checkSearch: false, checkInfo: false, checkContent: false, checkCategory: false });
+  assert.equal(out.stages.explore?.ok, false, '两步都空 ⇒ 必须判失败');
+  assert.equal(out.ok, false);
+});
+
+test('#199 ⑥ ★ home 已经有列表的源走**短路**（不多打一次 category，省一次站点请求）', async () => {
+  let categoryCalls = 0;
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  const base = makeEchoEngine();
+  const counting: RuleEngine<unknown, unknown> = {
+    ...base,
+    kind: 'counting',
+    detect: (raw: unknown) => (raw as Record<string, unknown>)?.['__kind'] === 'counting',
+    async category(): Promise<UnifiedListResult> {
+      categoryCalls += 1;
+      return { items: [], page: { page: 1, pageCount: 1, total: 0, hasMore: false } };
+    },
+  };
+  hub.registerEngine(counting);
+  hub.importSource({ __kind: 'counting', name: '直出源', exploreUrl: 'https://x.com/h' }, { id: 'D' });
+  const out = await hub.verifySource('D', { checkSearch: false, checkInfo: false, checkContent: false, checkCategory: false });
+  assert.equal(out.stages.explore?.ok, true);
+  assert.equal(categoryCalls, 0, 'home 已给列表 ⇒ 不该再打 category');
 });
