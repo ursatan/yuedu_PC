@@ -1315,6 +1315,47 @@ export interface GlobalReaderPrefs {
   /** 页脚上是否画分隔线。`:931`，默认 **true** */
   showFooterLine: boolean;
 
+  /* ---------------- `#235` 页眉 / 页脚**独立**样式（超出上游的有意增强）----------------
+   * ## 为什么要加（用户 2026-10-03：「字号，文字颜色，分隔线颜色应可独立设置；现状：被合并了」）
+   * 上游 `ReadBookConfig.kt:944-946` 只有**一份** `tipTextSize` / `tipColor` / `tipDividerColor`
+   * ⇒ 页眉与页脚被迫共用一套（`PageView.kt:129-130` 把同一个 `tipDividerColor` 同时刷给
+   * `vwTopDivider` 与 `vwBottomDivider`）。本仓 Web 端页眉页脚是**两条独立的信息带**
+   * （各自的模板、内边距、显隐），共用一套颜色/字号在实践中很难看（用户原话「被合并了」）。
+   *
+   * ## 与上游的关系：**纯增量，不改上游字段**
+   * 下面 8 个字段**默认为 `null`**，`null` 的语义是「回落到上游那份共用值」⇒
+   * · 老配置的行为**一字不变**（不会出现「升级后字号变了」）；
+   * · 想要独立设置的用户才显式写值。
+   * ⚠️ 别把上游那 3 个字段改成本仓专属 —— 它们还要导出给 App 端对齐用。
+   */
+
+  /** 页眉字号（`#235`）。`null` = 跟随 `tipTextSize`。上游夹 5–50（`ReadTipConfig.kt:11-12`） */
+  headerTextSize: number | null;
+  /** 页眉文字颜色（`#235`）。`null` = 跟随 `tipColor`（再到正文色） */
+  headerTextColor: string | null;
+  /** 页眉分隔线颜色（`#235`）。`null` = 跟随 `tipDividerColor` */
+  headerDividerColor: string | null;
+  /** 页脚字号（`#235`）。`null` = 跟随 `tipTextSize` */
+  footerTextSize: number | null;
+  /** 页脚文字颜色（`#235`）。`null` = 跟随 `tipColor` */
+  footerTextColor: string | null;
+  /** 页脚分隔线颜色（`#235`）。`null` = 跟随 `tipDividerColor` */
+  footerDividerColor: string | null;
+
+  /**
+   * 分隔线型（`#235`，用户 2026-10-03：「页眉下画线和页脚上画线分别增加线型设置」）。
+   *
+   * ★ **上游没有这个概念** —— `PageView.kt` 的 divider 就是一条 `backgroundColor` 实色条。
+   *   本条是 Web 端增强（CSS 能画虚线/点线/双线/波浪线，Android `View` 要靠 drawable 资源）。
+   *
+   * 取值见 `TIP_LINE_STYLE` 枚举；`solid` = 上游那条实线（默认 ⇒ 不改变既有观感）。
+   * `double` 用两条 1px 线 + 间隙实现（纯 CSS，不用图片）。
+   * `wave` 用 `repeating-linear-gradient` 生成 SVG 风格锯齿。
+   */
+  headerLineStyle: TipLineStyle;
+  /** 页脚分隔线型（`#235`）。语义同 `headerLineStyle` */
+  footerLineStyle: TipLineStyle;
+
   /* ---------------- 暂缓 / 不做（写清理由，防止后人当「漏了」再查一遍）----------------
    * · `bgType` / `bgTypeNight` / `bgTypeEInk`（`:874-876`，0 颜色 / 1 assets 图片 / 2 其它图片）：
    *   `1`（App 内置 assets）在 Web 无对应；`2`（本地图片）需要「选文件 + 持久化大对象」，与阅读样式不是一件事
@@ -1432,6 +1473,16 @@ export function emptyGlobalReaderPrefs(): GlobalReaderPrefs {
     footerPaddingBottom: 6, // :926
     showHeaderLine: false, // :930
     showFooterLine: true, // :931
+    // ── `#235` 页眉/页脚独立样式：默认全 `null`/`solid` ⇒ **行为与上游一字不差**
+    //    （null = 回落到 tipTextSize / tipColor / tipDividerColor）
+    headerTextSize: null,
+    headerTextColor: null,
+    headerDividerColor: null,
+    footerTextSize: null,
+    footerTextColor: null,
+    footerDividerColor: null,
+    headerLineStyle: TIP_LINE_STYLE.solid, // :235（上游只有实线）
+    footerLineStyle: TIP_LINE_STYLE.solid, // :235
     // ── 界面主题 / 封面配置（`#163`）
     // ★ **两个槽的默认值都是「深色（本仓）」而不是上游那套亮色 `默认`** —— 这是**刻意**的：
     //   本仓界面的原生观感就是暗色（`styles/theme.css` 的 OmniFlow token）；
@@ -1594,6 +1645,15 @@ export const READ_STYLE_KEYS = [
   'footerPaddingBottom',
   'showHeaderLine',
   'showFooterLine',
+  // `#235` 页眉/页脚独立样式 + 线型
+  'headerTextSize',
+  'headerTextColor',
+  'headerDividerColor',
+  'footerTextSize',
+  'footerTextColor',
+  'footerDividerColor',
+  'headerLineStyle',
+  'footerLineStyle',
 ] as const;
 
 /**
@@ -1619,6 +1679,75 @@ export const READ_TIP = {
   totalProgress1: 11,
 } as const;
 export type ReadTipValue = (typeof READ_TIP)[keyof typeof READ_TIP];
+
+/**
+ * `#235` 分隔线型（**本仓 Web 端增强，上游没有**）。
+ *
+ * 上游 `PageView.kt:129-130` 的 divider 就是一条 `backgroundColor` 实色条 —— 也就是说
+ * `solid` 才是「与上游一致」的那一档，其余四档是 CSS 能力（虚线/点线/双线/波浪）。
+ * ⚠️ 枚举值用**字符串**而不是数字：以后要加档位不会打乱已有配置的语义。
+ */
+export const TIP_LINE_STYLE = {
+  /** 实线（默认；= 上游那条实色条） */
+  solid: 'solid',
+  /** 虚线 */
+  dashed: 'dashed',
+  /** 点线 */
+  dotted: 'dotted',
+  /** 双线（两条细线 + 一条间隙） */
+  double: 'double',
+  /** 波浪线（`repeating-linear-gradient` 画锯齿；`repeating-radial-gradient` 画连续波） */
+  wave: 'wave',
+} as const;
+export type TipLineStyle = (typeof TIP_LINE_STYLE)[keyof typeof TIP_LINE_STYLE];
+
+export const TIP_LINE_STYLE_OPTIONS: ReadonlyArray<{ value: TipLineStyle; label: string }> = [
+  { value: TIP_LINE_STYLE.solid, label: '实线' },
+  { value: TIP_LINE_STYLE.dashed, label: '虚线' },
+  { value: TIP_LINE_STYLE.dotted, label: '点线' },
+  { value: TIP_LINE_STYLE.double, label: '双线' },
+  { value: TIP_LINE_STYLE.wave, label: '波浪线' },
+];
+
+/** 未知值（老配置/手改 JSON）⇒ 回落到 `solid`，**不抛** —— 样式不该把阅读界面搞崩 */
+export function normaliseTipLineStyle(v: unknown): TipLineStyle {
+  const s = String(v ?? '').trim().toLowerCase();
+  return (TIP_LINE_STYLE_OPTIONS.some((o) => o.value === s) ? s : TIP_LINE_STYLE.solid) as TipLineStyle;
+}
+
+/**
+ * `#235` 读出「某一侧」实际生效的字号（独立值 → 上游共用值 → 12）。
+ *
+ * ★ 为什么要这一层回落而不是直接读字段：`headerTextSize` 默认 `null`，
+ *   绝大多数用户的配置里它就是 `null` ⇒ 界面上显示/改的必须是**真正生效的那个值**，
+ *   否则用户会看到「字号 5」但实际是 12（改一个不生效的字段，最难查）。
+ *   导出为纯函数是为了能单测这层回落。
+ */
+export function tipTextSizeOf(s: Pick<GlobalReaderPrefs, 'tipTextSize' | 'headerTextSize' | 'footerTextSize'>, zone: 'header' | 'footer'): number {
+  const own = zone === 'header' ? s.headerTextSize : s.footerTextSize;
+  if (typeof own === 'number' && Number.isFinite(own)) return Math.min(50, Math.max(5, Math.round(own)));
+  return Math.min(50, Math.max(5, Math.round(Number(s.tipTextSize) || 12)));
+}
+
+/** `#235` 某一侧实际生效的文字色（独立值 → 上游共用值 → `null`＝跟随正文色） */
+export function tipColorOf(
+  s: Pick<GlobalReaderPrefs, 'tipColor' | 'headerTextColor' | 'footerTextColor'>,
+  zone: 'header' | 'footer',
+): string | null {
+  const own = zone === 'header' ? s.headerTextColor : s.footerTextColor;
+  if (typeof own === 'string' && own !== '') return own;
+  return s.tipColor ?? null;
+}
+
+/** `#235` 某一侧实际生效的分隔线色（独立值 → 上游共用值 → `null`＝跟随正文色） */
+export function tipDividerColorOf(
+  s: Pick<GlobalReaderPrefs, 'tipDividerColor' | 'headerDividerColor' | 'footerDividerColor'>,
+  zone: 'header' | 'footer',
+): string | null {
+  const own = zone === 'header' ? s.headerDividerColor : s.footerDividerColor;
+  if (typeof own === 'string' && own !== '') return own;
+  return s.tipDividerColor ?? null;
+}
 
 /** 信息位的人读名（界面下拉用；顺序照抄上游 `tipValues`） */
 export const READ_TIP_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [

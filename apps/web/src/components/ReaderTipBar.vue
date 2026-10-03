@@ -18,6 +18,7 @@
 -->
 <script setup lang="ts">
 import { computed } from 'vue';
+import { normaliseTipLineStyle } from '@yuedu/core/contract';
 import { useReaderStore } from '../stores/reader';
 
 const props = defineProps<{
@@ -50,7 +51,7 @@ const empty = computed(() => !(props.left || props.middle || props.right));
  * · `tipVars`  → 外层 `.rd-tip`：字号 / 文字色 / 分隔线色（作用在整条上）
  * · `tipBox`   → 内层 `.rd-tip-in`：四向内边距（决定「信息显示区域」的边界，必须与正文盒子同宽）
  */
-const tipVars = computed<Record<string, string>>(() => ({ ...r.readerTipVars }));
+const tipVars = computed<Record<string, string>>(() => r.tipVarsOf(props.zone));
 
 const tipBox = computed<Record<string, string>>(() => {
   const rs = s.value;
@@ -66,6 +67,13 @@ const tipBox = computed<Record<string, string>>(() => {
 });
 
 const showLine = computed(() => (isHeader.value ? s.value.showHeaderLine : s.value.showFooterLine));
+
+/**
+ * `#235` 本侧的分隔线型（页眉读 `headerLineStyle` / 页脚读 `footerLineStyle`）。
+ * 归一走契约的 `normaliseTipLineStyle`（未知值回落 `solid`，不抛）——
+ * 模板把它挂成 `data-line`，CSS 按属性选择器画，**不靠 style 字符串匹配**。
+ */
+const lineStyle = computed(() => normaliseTipLineStyle(isHeader.value ? s.value.headerLineStyle : s.value.footerLineStyle));
 </script>
 
 <template>
@@ -74,6 +82,7 @@ const showLine = computed(() => (isHeader.value ? s.value.showHeaderLine : s.val
     class="rd-tip"
     :class="[isHeader ? 'rd-tip-header' : 'rd-tip-footer', { 'rd-tip-line': showLine }]"
     :data-tip-zone="zone"
+    :data-line="lineStyle"
     :style="tipVars"
   >
     <!-- ★ `#232`：外层 `.rd-tip` = **整条**（与标题栏同宽、随页面宽度扩充）；
@@ -98,6 +107,8 @@ const showLine = computed(() => (isHeader.value ? s.value.showHeaderLine : s.val
      ⇒ 限宽从 `.rd-tip` 挪到内层 `.rd-tip-in`，两者用同一套 `min(918px, 100%)` 约束。 */
   flex: 0 0 auto;
   width: 100%;
+  /* `#235`：双线/波浪线用 `::after` 伪元素画（border 只能画一条线）⇒ 必须有定位基准 */
+  position: relative;
   font-size: var(--rd-tip-fs, 12px);
   color: var(--rd-tip-color, inherit);
   line-height: 1.4;
@@ -118,8 +129,55 @@ const showLine = computed(() => (isHeader.value ? s.value.showHeaderLine : s.val
 .rd-tip-m { justify-self: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rd-tip-r { justify-self: end; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* 分隔线：页眉画在**下边**（它是正文的上边界），页脚画在**上边**
-   —— 上游 `showHeaderLine` / `showFooterLine` 就是这两条，方向按「朝向正文」理解。 */
+/* ============ 分隔线（`#221` 位置 + `#235` 线型）============
+ * 位置：页眉画在**下边**（它是正文的上边界），页脚画在**上边**
+ *      —— 上游 `showHeaderLine` / `showFooterLine` 就是这两条，方向按「朝向正文」理解。
+ * 线型：`--rd-tip-line-style` 由 `tipVarsOf` 输出（solid/dashed/dotted/double/wave）。
+ *   · solid / dashed / dotted ⇒ 用 `border-style`，**最省**（不额外占元素）
+ *   · double / wave         ⇒ 用 `background-image` + `border-style: none`
+ *     （双线是两条 1px 线夹 1px 间隙；波浪用 `repeating-linear-gradient` 造锯齿）
+ * ⚠️ 双线/波浪线的线放在 `::after` 伪元素上：**border 只能画一条线**，
+ *   伪元素的 `height: 3px` 才能容下「线-隙-线」三层。
+ */
 .rd-tip-line.rd-tip-header { border-bottom: 1px solid var(--rd-tip-divider, currentColor); }
 .rd-tip-line.rd-tip-footer { border-top: 1px solid var(--rd-tip-divider, currentColor); }
+
+/* 虚线 / 点线：只换 border-style，位置不动。
+   ★ 用 `data-line` 属性而不是 `[style*='--rd-tip-line-style: dashed']` 匹配 style 字符串 ——
+     后者依赖 Vue 把自定义属性序列化成什么格式（`: dashed` 前的空格都可能变），脆得没法维护。 */
+.rd-tip-line[data-line='dashed'] { border-style: dashed; }
+.rd-tip-line[data-line='dotted'] { border-style: dotted; }
+
+/* 双线 / 波浪线：去掉 border，改用伪元素画「线-隙-线」 */
+.rd-tip-line[data-line='double'],
+.rd-tip-line[data-line='wave'] { border-style: none; }
+.rd-tip-line[data-line='double']::after,
+.rd-tip-line[data-line='wave']::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0;
+  height: 3px;
+  background-color: transparent;
+  background-image: var(--rd-tip-line-image);
+  background-repeat: repeat-x;
+  pointer-events: none;
+}
+.rd-tip-line[data-line='double'].rd-tip-header::after { bottom: 0; }
+.rd-tip-line[data-line='double'].rd-tip-footer::after { top: 0; }
+/* 双线：上面那条实线 + 中间 1px 透明 + 下面那条实线（两条 gradient 叠 3px 周期） */
+.rd-tip-line[data-line='double']::after {
+  background-image:
+    linear-gradient(var(--rd-tip-divider, currentColor) 0 0),
+    linear-gradient(var(--rd-tip-divider, currentColor) 0 0);
+  background-size: 100% 1px, 100% 1px;
+  background-position: 0 0, 0 2px;
+  background-repeat: no-repeat;
+}
+/* 波浪线：45° 斜纹周期 4px（2px 线 + 2px 空）⇒ 视觉上接近 SVG 锯齿波 */
+.rd-tip-line[data-line='wave']::after {
+  background-image: repeating-linear-gradient(45deg, var(--rd-tip-divider, currentColor) 0 2px, transparent 2px 4px);
+  height: 2px;
+}
+.rd-tip-line[data-line='wave'].rd-tip-header::after { bottom: 0; }
+.rd-tip-line[data-line='wave'].rd-tip-footer::after { top: 0; }
 </style>

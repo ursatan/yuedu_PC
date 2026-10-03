@@ -30,6 +30,12 @@ export interface SourceInfo {
   hasLoginInfo?: boolean;
   /** 是否具备发现能力（legado：有 exploreUrl/ruleExplore 规则；CMS 恒 true） */
   hasExplore?: boolean;
+  /**
+   * `#237` **源类型**（内容形态，**不是**引擎 kind）：文本 / 音频 / 图片 / 文件 / 视频。
+   * 来自上游 `BookSource.bookSourceType`（服务端已按 `mapKind` 口径映射好）。
+   * ⚠️ 与 `kind` 正交：`kind` = 引擎（legado/maccms/demo），`sourceType` = 内容形态。
+   */
+  sourceType?: 'text' | 'audio' | 'image' | 'file' | 'video';
   lastUpdateTime?: number;
 }
 
@@ -177,12 +183,14 @@ export async function deleteSource(id: string): Promise<void> {
  */
 export async function setSourceOrder(
   id: string,
-  position: 'top' | 'bottom',
-): Promise<{ ok: boolean; customOrder: number }> {
+  position: 'top' | 'bottom' | 'reset',
+  /** `#236` 取消置顶时回传「置顶前的 customOrder」——不传则服务端回落到 0（上游默认值） */
+  restoreOrder?: number,
+): Promise<{ ok: boolean; customOrder: number; approximated?: boolean }> {
   const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/order`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ position }),
+    body: JSON.stringify({ position, ...(typeof restoreOrder === 'number' ? { restoreOrder } : {}) }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));

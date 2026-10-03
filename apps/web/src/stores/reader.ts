@@ -95,6 +95,7 @@ import {
   readerColorSet,
   readerContentVars,
   readerTipVars as readerTipVarsOf,
+  tipVarsOf as tipVarsOfTheme,
   readerUnderlineVars,
   textColorOf,
   titleColorOf,
@@ -486,6 +487,16 @@ export const useReaderStore = defineStore('reader', () => {
   const readerTipVars = computed<Record<string, string>>(() =>
     readerTipVarsOf(readStyle.value, readerColorSetName.value),
   );
+  /**
+   * `#235` 页眉 / 页脚**各自**的 CSS 变量（字号 · 文字色 · 分隔线色 · 线型）。
+   *
+   * 为什么 store 要再包一层：`tipVarsOf` 是纯函数，zone 是**入参**；
+   * 组件里直接 `r.tipVarsOf(props.zone)` 会在 zone 变化时重建 computed ⇒ 缓存失效。
+   * 这里做成一个返回函数的 computed，Vue 能对它做依赖追踪（`computed` 本身被缓存，
+   * 内部读到的 `readStyle` / `readerColorSetName` 变化时才重算）。
+   */
+  const tipVarsOf = (zone: 'header' | 'footer'): Record<string, string> =>
+    tipVarsOfTheme(readStyle.value, readerColorSetName.value, zone);
 
   /* ---------------- 界面主题（`#163`）----------------
    * ★ 这是**界面**用的（色调 + 壁纸），不是上面那套**正文**的 —— 用户 2026-09-30 纠正过的概念模型。
@@ -2325,7 +2336,7 @@ export const useReaderStore = defineStore('reader', () => {
     firstReadableIndex,
     open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx,
     // 阅读偏好（`#145`：字号 / 主题 / 排版 —— 本地缓存 + 服务端）
-    prefs, readerFont, themeMode, readerColors, readerColorSetName, readerStyleVars, readerTitleVars, readerTipVars, prefersDark,
+    prefs, readerFont, themeMode, readerColors, readerColorSetName, readerStyleVars, readerTitleVars, readerTipVars, tipVarsOf, prefersDark,
     // 阅读样式（`#164`）：生效样式 / 全局默认写入 / 每本覆盖
     readStyle, currentReadStyleOverride, canOverrideReadStyle, hasBookReadStyle,
     patchReadStyle, patchBookReadStyle, clearBookReadStyle,

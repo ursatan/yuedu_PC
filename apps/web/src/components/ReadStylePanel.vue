@@ -18,7 +18,7 @@
  */
 import { computed, ref } from 'vue';
 import type { ReadStyleKey, ReadStyleOverride } from '@yuedu/core/contract';
-import { READ_TIP_OPTIONS, READER_INFO_PLACEHOLDERS } from '@yuedu/core/contract';
+import { READ_TIP_OPTIONS, READER_INFO_PLACEHOLDERS, TIP_LINE_STYLE_OPTIONS, tipTextSizeOf } from '@yuedu/core/contract';
 import { useReaderStore } from '../stores/reader';
 import { UNDERLINE_MODE_OPTIONS } from '../styles/reader-theme';
 import { toRrGgBb } from '../styles/ui-theme';
@@ -137,7 +137,7 @@ function applyPreset(p: (typeof READ_STYLE_PRESETS)[number]): void {
 /* ---------------- 字段定义（数据驱动渲染） ---------------- */
 
 type FieldDef =
-  | { kind: 'num'; key: ReadStyleKey | 'chineseConverterType'; label: string; min: number; max: number; step?: number; unit?: string }
+  | { kind: 'num'; key: ReadStyleKey | 'chineseConverterType'; label: string; min: number; max: number; step?: number; unit?: string; nullable?: boolean }
   | { kind: 'sel'; key: ReadStyleKey | 'chineseConverterType'; label: string; options: readonly { value: string; label: string }[] }
   | { kind: 'bool'; key: ReadStyleKey | 'chineseConverterType'; label: string }
   | { kind: 'color'; key: ReadStyleKey | 'chineseConverterType'; label: string; nullable?: boolean }
@@ -194,25 +194,39 @@ const SECTIONS: Section[] = [
   {
     key: 'info',
     label: '信息',
-    note: '页眉 / 页脚（`#221`）。模板里可用：{书名} {章节} {时间} {页码} {总页数} {阅读进度} {章节序号} {章节总数} {电量}。',
+    note: '页眉 / 页脚（`#221`）。模板里可用：{书名} {章节} {时间} {页码} {总页数} {阅读进度} {章节序号} {章节总数} {电量}。'
+      + '（`#235`）页眉与页脚的字号 / 文字色 / 分隔线色**各自独立**；某一侧留空 = 跟随末尾的「两侧共用」值。',
     fields: [
+      // ── 页眉（`#235`：字号 / 文字色 / 分隔线色**各自独立**，不再是三者共用一份）
       { kind: 'sel', key: 'headerMode', label: '页眉', options: HEADER_MODE_OPTIONS },
       ...tipFields('header'),
-      { kind: 'num', key: 'tipTextSize', label: '字号', min: 5, max: 50, unit: 'px' },
-      { kind: 'color', key: 'tipColor', label: '文字颜色', nullable: true },
+      { kind: 'num', key: 'headerTextSize', label: '页眉字号', min: 5, max: 50, unit: 'px', nullable: true },
+      { kind: 'color', key: 'headerTextColor', label: '页眉文字颜色', nullable: true },
       { kind: 'bool', key: 'showHeaderLine', label: '页眉下画线' },
+      { kind: 'sel', key: 'headerLineStyle', label: '页眉线型', options: TIP_LINE_STYLE_OPTIONS },
+      { kind: 'color', key: 'headerDividerColor', label: '页眉分隔线颜色', nullable: true },
       { kind: 'num', key: 'headerPaddingTop', label: '页眉上边距', min: 0, max: 60, unit: 'px' },
       { kind: 'num', key: 'headerPaddingLeft', label: '页眉左边距', min: 0, max: 200, unit: 'px' },
       { kind: 'num', key: 'headerPaddingRight', label: '页眉右边距', min: 0, max: 200, unit: 'px' },
       { kind: 'num', key: 'headerPaddingBottom', label: '页眉下边距', min: 0, max: 60, unit: 'px' },
+      // ── 页脚（同样独立）
       { kind: 'sel', key: 'footerMode', label: '页脚', options: FOOTER_MODE_OPTIONS },
       ...tipFields('footer'),
-      { kind: 'color', key: 'tipDividerColor', label: '分隔线颜色', nullable: true },
+      { kind: 'num', key: 'footerTextSize', label: '页脚字号', min: 5, max: 50, unit: 'px', nullable: true },
+      { kind: 'color', key: 'footerTextColor', label: '页脚文字颜色', nullable: true },
       { kind: 'bool', key: 'showFooterLine', label: '页脚上画线' },
+      { kind: 'sel', key: 'footerLineStyle', label: '页脚线型', options: TIP_LINE_STYLE_OPTIONS },
+      { kind: 'color', key: 'footerDividerColor', label: '页脚分隔线颜色', nullable: true },
       { kind: 'num', key: 'footerPaddingTop', label: '页脚上边距', min: 0, max: 60, unit: 'px' },
       { kind: 'num', key: 'footerPaddingLeft', label: '页脚左边距', min: 0, max: 200, unit: 'px' },
       { kind: 'num', key: 'footerPaddingRight', label: '页脚右边距', min: 0, max: 200, unit: 'px' },
       { kind: 'num', key: 'footerPaddingBottom', label: '页脚下边距', min: 0, max: 60, unit: 'px' },
+      // ── 两侧共用（上游 `ReadBookConfig.kt:944-946` 只有这一份，页眉页脚同值）
+      //    ★ `#235`：这三个是**回落源** —— 上面某一侧的独立项留空时就用它们。
+      //    保留它们是为了兼容老配置与「我只想两侧一起改」的场景。
+      { kind: 'num', key: 'tipTextSize', label: '两侧共用字号（回落）', min: 5, max: 50, unit: 'px' },
+      { kind: 'color', key: 'tipColor', label: '两侧共用文字色（回落）', nullable: true },
+      { kind: 'color', key: 'tipDividerColor', label: '两侧共用分隔线色（回落）', nullable: true },
     ],
   },
   {
@@ -274,6 +288,44 @@ function valueOf(k: string): unknown {
   return src.value[k];
 }
 
+/**
+ * `#235` `nullable` 的数字项（页眉/页脚字号）：**显示真正生效的那个值**。
+ *
+ * ## 为什么不能直接显示 `valueOf`
+ * `headerTextSize` 默认是 `null`（= 跟随「两侧共用字号」），
+ * 而滑块 `:value="valueOf(...)"` 遇到 `null` 会走 `Number(null) = 0` ⇒ 界面显示「0px」，
+ * 用户会以为「字号被改成 0 了」，而实际生效的是共用的 12。**显示不生效的值 = 骗人。**
+ * ⇒ 滑块显示回落后的真值，另给一个「跟随共用」勾选框来写回 `null`。
+ */
+const FOLLOW_KEYS: Record<string, { zone: 'header' | 'footer' }> = {
+  headerTextSize: { zone: 'header' },
+  footerTextSize: { zone: 'footer' },
+};
+
+function isFollowing(k: string): boolean {
+  return FOLLOW_KEYS[k] !== undefined && valueOf(k) === null;
+}
+
+/** 生效值：`nullable` 项走契约的回落函数（独立值 → 共用值 → 12） */
+function effectiveNum(k: string): number {
+  const meta = FOLLOW_KEYS[k];
+  if (meta) {
+    const s = effectiveTarget.value === 'book' ? reader.readStyle : reader.prefs;
+    return tipTextSizeOf(s, meta.zone);
+  }
+  return Number(valueOf(k)) || 0;
+}
+
+/** 勾选「跟随共用」⇒ 写 `null`；取消 ⇒ 写**当前生效值**（把现状固化下来，不是回到 0） */
+function toggleFollow(k: string, on: boolean): void {
+  if (on) {
+    applyValue(k, null);
+    return;
+  }
+  const cur = effectiveNum(k);
+  applyValue(k, cur);
+}
+
 function applyValue(k: string, v: unknown): void {
   if (k === 'chineseConverterType') {
     reader.patchPrefs({ chineseConverterType: Number(v) });
@@ -295,7 +347,7 @@ function nudge(k: string, delta: number): void {
   const f = activeFields.value.find((x) => x.key === k);
   if (!f || f.kind !== 'num') return;
   const step = f.step ?? 1;
-  let cur = Number(valueOf(k));
+  let cur = effectiveNum(k);
   if (!Number.isFinite(cur)) cur = 0;
   let next = Math.round((cur + delta * step) / step) * step;
   next = Math.max(f.min, Math.min(f.max, next));
@@ -365,14 +417,22 @@ function onColorInput(k: string, e: Event): void {
         <!-- 数值：− 滑块 + -->
         <template v-if="f.kind === 'num'">
           <div class="rsp-num">
-            <button class="rsp-nudge" :disabled="Number(valueOf(f.key)) <= f.min" @click="nudge(f.key, -1)">−</button>
+            <button class="rsp-nudge" :disabled="effectiveNum(f.key) <= f.min" @click="nudge(f.key, -1)">−</button>
             <input
               type="range" class="rsp-range" :min="f.min" :max="f.max" :step="f.step ?? 1"
-              :value="valueOf(f.key)" :disabled="blocked"
+              :value="effectiveNum(f.key)" :disabled="blocked || (f.nullable && isFollowing(f.key))"
               @input="onNumInput(f.key, $event)"
             />
-            <button class="rsp-nudge" :disabled="Number(valueOf(f.key)) >= f.max" @click="nudge(f.key, 1)">+</button>
-            <span class="rsp-value">{{ valueOf(f.key) }}<small v-if="f.unit">{{ f.unit }}</small></span>
+            <button class="rsp-nudge" :disabled="effectiveNum(f.key) >= f.max" @click="nudge(f.key, 1)">+</button>
+            <span class="rsp-value">{{ effectiveNum(f.key) }}<small v-if="f.unit">{{ f.unit }}</small></span>
+            <!-- `#235` 「跟随共用」：勾上 = 写回 `null`（跟随两侧共用那份），滑块锁定 -->
+            <label v-if="f.nullable" class="rsp-follow" title="勾上＝跟随末尾的「两侧共用字号」">
+              <input
+                type="checkbox" :checked="isFollowing(f.key)" :disabled="blocked"
+                @change="toggleFollow(f.key, ($event.target as HTMLInputElement).checked)"
+              />
+              <span>跟随共用</span>
+            </label>
           </div>
         </template>
 
@@ -497,6 +557,14 @@ function onColorInput(k: string, e: Event): void {
    而 flex column 的子项默认 `flex-shrink:1` ⇒ 高度不够时**每一行都被压扁**，
    按钮组与输入框挤在一起（用户 2026-10-03 截图红框：按钮/输入框堆叠）。
    ⇒ 行本身不参与收缩，滚动交给容器。 */
+/* `#235` 「跟随共用」勾选 */
+.rsp-follow {
+  flex: none; display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; color: var(--muted); cursor: pointer; user-select: none;
+  white-space: nowrap;
+}
+.rsp-follow input { margin: 0; cursor: pointer; }
+
 .rsp-row {
   flex: none;
   display: flex; align-items: center; gap: 10px; justify-content: space-between;

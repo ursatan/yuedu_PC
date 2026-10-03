@@ -37,6 +37,67 @@ export const useSourcesStore = defineStore('sources', () => {
   const wsQuery = ref('');
   const wsGroup = ref('');
 
+  /* ---------------- `#237` 源类型 / 引擎筛选 ---------------- */
+  /** 引擎显示名（用户口径：legado / CMS） */
+  const ENGINE_LABELS: Record<string, string> = { legado: 'Legado 书源', maccms: 'CMS 影视' };
+
+  /** 源类型选项 —— 文案照抄用户口径（文本 / 音频 / 图片 / 文件 / 视频） */
+  const SOURCE_TYPES = [
+    { value: 'text', label: '文本' },
+    { value: 'audio', label: '音频' },
+    { value: 'image', label: '图片' },
+    { value: 'file', label: '文件' },
+    { value: 'video', label: '视频' },
+  ] as const;
+  type SourceType = (typeof SOURCE_TYPES)[number]['value'];
+
+  /**
+   * 发现页（书院 / 影院）左栏的源类型筛选。
+   * ★ 与 `srcKind`（那是**引擎**分类，给源管理页用）**刻意分开**：
+   *   混用会让「在源管理筛了 maccms」连带影响发现页 —— 两个页面的目的不同。
+   */
+  const discSourceType = ref<'' | SourceType>('');
+
+  /** 规则工坊左栏的引擎筛选 */
+  const wsEngine = ref('');
+  /**
+   * 规则工坊的源类型筛选。
+   * ★ 用户口径：「引擎下分类型的，如 legado 源」—— maccms 源恒为 `video`
+   *   （服务端 `sourceTypeOf` 的硬事实），给个恒定筛选项没意义 ⇒ 界面上**只在 legado 下出现**。
+   */
+  const wsSourceType = ref<'' | SourceType>('');
+
+  /** 引擎选项（从已加载的源里取实际出现过的；`demo` 排除 —— 它是内置演示源，不算真源） */
+  const engineOptions = computed(() => {
+    const seen = new Map<string, number>();
+    for (const x of sources.value) {
+      if (x.kind === 'demo') continue;
+      seen.set(x.kind, (seen.get(x.kind) ?? 0) + 1);
+    }
+    return [...seen.entries()]
+      .map(([value, n]) => ({ value, label: ENGINE_LABELS[value] ?? value, count: n }))
+      .sort((a, b) => a.value.localeCompare(b.value));
+  });
+
+  /**
+   * 某个池子里的各源类型计数（供下拉右侧显示数量）。
+   * ★ 计数与过滤**必须同池** —— 否则又是本仓反复出现的「下拉里有这个分组、选中却 0 条」。
+   */
+  function sourceTypeCounts(pool: ReadonlyArray<{ sourceType?: string }>): Array<{ value: SourceType; label: string; count: number }> {
+    return SOURCE_TYPES.map((t) => ({ ...t, count: pool.filter((s) => (s.sourceType ?? 'text') === t.value).length }));
+  }
+
+  /** 源类型的**唯一判定**（缺省 = text，与服务端 `sourceTypeOf` 的 default 分支一致） */
+  function typeOf(s: { sourceType?: string }): SourceType {
+    const t = String(s.sourceType ?? 'text');
+    return (SOURCE_TYPES.some((x) => x.value === t) ? t : 'text') as SourceType;
+  }
+
+  /** 切引擎后已选源类型不再适用 ⇒ 清掉（否则下拉里挂着却 0 条） */
+  watch(wsEngine, () => {
+    wsSourceType.value = '';
+  });
+
   /**
    * 分组清单的**池子**：源管理页的口径 = 「当前分类下的源」。
    *
@@ -63,10 +124,9 @@ export const useSourcesStore = defineStore('sources', () => {
   const srcGroupOptions = computed<SourceGroupOption[]>(() =>
     sourceGroupOptions(srcGroupPool.value, { includeUngrouped: true }),
   );
-  /** 规则工坊的分组下拉项（池子 = 全量源，工坊左栏本来就列全部） */
-  const wsGroupOptions = computed<SourceGroupOption[]>(() =>
-    sourceGroupOptions(sources.value, { includeUngrouped: true }),
-  );
+  // ★ `#237`：规则工坊的分组下拉已**移到 `WorkshopView` 本地**（池子要跟随引擎筛选，
+  //   放在 store 里就得把「引擎」也传进来 ⇒ 两处池子口径容易漂移）。
+  //   保留两份的代价是「一处改了另一处没改」，已删除 store 这份，只留视图内那份。
 
   /**
    * 分类一变，已选分组可能整个消失 ⇒ **清掉它**。
@@ -176,8 +236,53 @@ export const useSourcesStore = defineStore('sources', () => {
    * 服务端只改 `customOrder` 一个数字（上游实体，见 `api.ts` 的同名注释）⇒ 改完**重载一次元数据**
    * 让新顺序立刻生效。⚠️ **不**用 `updateSource` 回传整份源来实现 —— 那是全量替换。
    */
-  async function setOrder(id: string, position: 'top' | 'bottom') {
-    await setSourceOrder(id, position);
+  /**
+   * `#236` 置顶前记下 `customOrder` 原值（取消置顶时要还回去）。
+   *
+   * ## 为什么必须在前端记
+   * 服务端置顶的实现是「`customOrder = 全局 min − 1`」⇒ **原值被覆盖**，
+   * 那个数字里不含任何原信息，服务端**无法**自己还原。
+   *
+   * ⚠️ 这是**内存态**（`Map`），刷新即丢 ⇒ 刷新后取消置顶会回落到 `0`
+   *   （上游默认值 `BookSource.kt:46`）。有意接受：为此往源实体塞私有字段会跟着导出/导入到处跑。
+   */
+  const orderBeforePin = new Map<string, number>();
+
+  /** 这个源当前是否处于「置顶」态 —— `#236` 用来切换按钮图标 */
+  function isPinned(id: string): boolean {
+    if (orderBeforePin.has(id)) return true;
+    const src = sources.value.find((x) => x.id === id);
+    if (!src || sources.value.length < 2) return false;
+    // 判据 = 它的 customOrder **严格小于其余所有源** ⇒ 就是排在最前那个。
+    // ⚠️ 不能用 `customOrder < 0`：用户手动排过序时也可能出现负数，那样会把「本来就靠前的」误判成置顶。
+    const others = sources.value.filter((x) => x.id !== id).map((x) => Number(x.customOrder ?? 0));
+    if (!others.length) return false;
+    return Number(src.customOrder ?? 0) < Math.min(...others);
+  }
+
+  /**
+   * `#236` **切换置顶**：已置顶 ⇒ 取消置顶（排回原位）；未置顶 ⇒ 置顶。
+   *
+   * 「原位」优先用 `orderBeforePin` 的记忆值；没有记忆（刷新后）⇒ 服务端回落 0。
+   */
+  async function togglePin(id: string): Promise<void> {
+    if (isPinned(id)) {
+      const restore = orderBeforePin.get(id);
+      orderBeforePin.delete(id);
+      await setOrder(id, 'reset', restore);
+      return;
+    }
+    await setOrder(id, 'top');
+  }
+
+  async function setOrder(id: string, position: 'top' | 'bottom' | 'reset', restoreOrder?: number) {
+    if (position === 'reset') orderBeforePin.delete(id);
+    else if (position === 'top' && !orderBeforePin.has(id)) {
+      // 只在「还没记过」时记 —— 连续点两次置顶不该把 min−1 记成原值
+      const src = sources.value.find((x) => x.id === id);
+      orderBeforePin.set(id, Number(src?.customOrder ?? 0));
+    }
+    await setSourceOrder(id, position, restoreOrder);
     /**
      * ★ 顺带把「源管理」的排序切成**手动排序值**。
      *
@@ -210,11 +315,15 @@ export const useSourcesStore = defineStore('sources', () => {
     srcQuery, srcGroup, srcKind, srcSort, srcOnlyEnabled, srcOnlyError,
     srcGroupOptions, srcGroupPool, kindCounts, shownSources, eligible, allActions,
     // 规则工坊左栏（与源管理页的那组刻意分开，见 wsQuery 注释）
-    wsQuery, wsGroup, wsGroupOptions,
+    wsQuery, wsGroup,
+    // `#237` 源类型 / 引擎筛选
+    SOURCE_TYPES, discSourceType, wsEngine, wsSourceType, engineOptions, sourceTypeCounts, typeOf,
     removedIds,
     loadMeta, toggle, batch, doValidate, doCreate, verifyOne, doBatchVerify, remove, exportSources, kindIcon,
     doRestoreRemoved,
-    // `#166`：源置顶 / 置底（改上游 `customOrder`）
+    // `#166`：源置顶 / 置底（改上游 `customOrder`）；`#236` 追加 togglePin / isPinned
     setOrder,
+    togglePin,
+    isPinned,
   };
 });

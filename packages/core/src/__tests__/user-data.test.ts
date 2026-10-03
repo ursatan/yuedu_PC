@@ -129,6 +129,10 @@ const READ_PREFS_STYLE_KEYS = [
   'headerPaddingTop', 'headerPaddingLeft', 'headerPaddingRight', 'headerPaddingBottom',
   'footerPaddingTop', 'footerPaddingLeft', 'footerPaddingRight', 'footerPaddingBottom',
   'showHeaderLine', 'showFooterLine',
+  // `#235` 页眉/页脚**独立**字号·文字色·分隔线色 + 线型（上游只有一份，本仓按侧拆开）
+  'headerTextSize', 'headerTextColor', 'headerDividerColor',
+  'footerTextSize', 'footerTextColor', 'footerDividerColor',
+  'headerLineStyle', 'footerLineStyle',
 ] as const;
 
 /** `GlobalReaderPrefs` 字段总数的**权威表达式**（改契约就必须改这里，改不动说明漏了登记） */
@@ -391,7 +395,7 @@ test('默认值工厂：字段数与关键默认值（与接口一一对应）',
     ['emptyBookGroup', emptyBookGroup(1), 8],
     ['emptyReadRecord', emptyReadRecord('d', 'b', 0), 5],
     ['emptyCacheEntry', emptyCacheEntry('k'), 3],
-    // 全局项（含 `shareLayout`）+ 9 个排版项（`#145`）+ 4 个界面主题项（`#163`）+ 53 个阅读样式项（`#164` 26 + `#221` 页眉页脚 27）
+    // 全局项（含 `shareLayout`）+ 9 个排版项（`#145`）+ 4 个界面主题项（`#163`）+ 61 个阅读样式项（`#164` 26 + `#221` 页眉页脚 27 + `#235` 独立样式 8）
     // —— 权威表达式见文件上方的 READ_PREFS_TOTAL
     ['emptyGlobalReaderPrefs', emptyGlobalReaderPrefs(), READ_PREFS_TOTAL],
     ['emptyUiThemeConfig', emptyUiThemeConfig('x'), 9], // ThemeConfig.Config 主构造器 = 9 字段（ThemeConfig.kt:492-502）

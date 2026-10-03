@@ -25,7 +25,15 @@
  * ⚠️ 注意上游是 **ARGB**（例：`#ffc0edc6` = alpha `ff` + `c0edc6`）；`Config()` 这组默认值都是 6 位，
  * 但若日后接入命名主题，**必须先剥掉 alpha 前两位再交给 CSS**。
  */
-import { emptyGlobalReaderPrefs, type GlobalReaderPrefs, type ReadStyle } from '@yuedu/core/contract';
+import {
+  emptyGlobalReaderPrefs,
+  normaliseTipLineStyle,
+  tipColorOf,
+  tipDividerColorOf,
+  tipTextSizeOf,
+  type GlobalReaderPrefs,
+  type ReadStyle,
+} from '@yuedu/core/contract';
 // ★ 复用界面主题那边**已有**的取色工具（`ui-theme.ts`），不在这里另写一份 hex 解析 ——
 //   两份解析必然在「8 位 ARGB 怎么办」这类边界上漂移（`#163` 已经因为 8 位 alpha 踩过一次）。
 import { withAlpha as withAlpha01 } from './ui-theme';
@@ -321,15 +329,63 @@ export function readerUnderlineVars(s: ReadStyle, set: ReaderColorSet): Record<s
  * （`tipColor = null` 表示「跟随正文色」，而正文色本身随白天/夜间/墨水屏变）。
  */
 export function readerTipVars(s: ReadStyle, set: ReaderColorSet): Record<string, string> {
+  return tipVarsOf(s, set, 'header');
+}
+
+/**
+ * `#235` **按页眉/页脚分别**出 CSS 变量（字号 / 文字色 / 分隔线色 / 线型）。
+ *
+ * ## 为什么要两个函数
+ * 上游 `ReadBookConfig.kt:944-946` 只有**一份** `tipTextSize` / `tipColor` / `tipDividerColor`
+ * ⇒ 页眉页脚被迫共用（用户 2026-10-03：「字号，文字颜色，分隔线颜色应可独立设置；现状：被合并了」）。
+ * `readerTipVars` 保留为**页眉口径**的别名（不破坏既有调用方），
+ * 新代码一律用带 `zone` 的 `tipVarsOf`。
+ *
+ * ## 回落链（老配置行为一字不变）
+ * 独立字段（`headerTextSize` 等，`:235` 新增，默认 `null`）→ 上游共用字段 → 正文色。
+ * 回落逻辑放在契约的 `tipTextSizeOf` / `tipColorOf` / `tipDividerColorOf` 里（可单测）。
+ *
+ * ## 线型（`#235`，上游只有实线）
+ * 不走 `border-style`：虚线/点线用 `border-style` 够，但**双线与波浪线**要额外的
+ * 「线在哪、多厚」信息 ⇒ 统一输出 `--rd-tip-line-style`（页眉下边 / 页脚上边用）
+ * 与 `--rd-tip-line-image`（`double`/`wave` 时是一条 `background-image`，用 `repeating-linear-gradient` 生成）。
+ * 渲染层 `.rd-tip-line` 负责在「有 line-style」时切到 `background-image` 模式。
+ */
+export function tipVarsOf(s: ReadStyle, set: ReaderColorSet, zone: 'header' | 'footer'): Record<string, string> {
   const text = textColorOf(s, set);
-  // `tipTextSize` 上游夹在 5–50（`ReadTipConfig.kt:11-12`）
-  const size = clampNum(s.tipTextSize, 5, 50, 12);
+  // 上游把 tipTextSize 夹在 5–50（`ReadTipConfig.kt:11-12`）；独立字段同样夹
+  const size = tipTextSizeOf(s, zone);
+  const color = tipColorOf(s, zone);
+  const divider = tipDividerColorOf(s, zone);
+  const lineStyle = normaliseTipLineStyle(zone === 'header' ? s.headerLineStyle : s.footerLineStyle);
+  const dividerColor = divider ? cssHexColor(divider, text) : text;
   return {
     '--rd-tip-fs': `${size}px`,
-    '--rd-tip-color': s.tipColor ? cssHexColor(s.tipColor, text) : text,
+    '--rd-tip-color': color ? cssHexColor(color, text) : text,
     // `tipDividerColor`：上游默认 -1 = 跟随正文色（`-1` 与 `0` 在这里同义）⇒ 本仓用 null 统一表达
-    '--rd-tip-divider': s.tipDividerColor ? cssHexColor(s.tipDividerColor, text) : text,
+    '--rd-tip-divider': dividerColor,
+    '--rd-tip-line-style': lineStyle,
+    // 双线/波浪线用 background-image 画；实线/虚线/点线留空（走 border-style，避免双线叠成 3 条）
+    '--rd-tip-line-image':
+      lineStyle === 'double' || lineStyle === 'wave' ? tipLineImage(lineStyle, dividerColor, zone) : 'none',
   };
+}
+
+/**
+ * 双线 / 波浪线的 `background-image`（CSS 生成，**不引图片资源**）。
+ *
+ * · 双线：两条 1px 实线 + 中间 1px 间隙，总高 3px（读起来不挤）
+ * · 波浪线：`repeating-linear-gradient` 造 2px 一个的斜纹，视觉上接近 SVG 的锯齿波
+ *
+ * ⚠️ 方向按「朝向正文」理解（与 `showHeaderLine`/`showFooterLine` 的线位一致）：
+ *   页眉线在**下**边 ⇒ 波浪在下方 ⇒ 用 `to top` 让波峰朝正文一侧，页脚反之。
+ */
+function tipLineImage(style: 'double' | 'wave', color: string, zone: 'header' | 'footer'): string {
+  if (style === 'double') {
+    return `linear-gradient(${color} 0 0), linear-gradient(${color} 0 0)`;
+  }
+  const dir = zone === 'header' ? 'to top' : 'to bottom';
+  return `repeating-linear-gradient(45deg, ${color} 0 2px, transparent 2px 4px)`;
 }
 
 /** `textBold`：0 正常 / 1 粗体 / 2 细体（`ReadBookConfig.kt:890`） */

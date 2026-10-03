@@ -291,7 +291,43 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
     // `enabledExplore = 1 and hasExploreUrl = 1`。ruleExplore 只是解析规则，
     // 没有 exploreUrl 的源在 Legado 发现页里根本不出现。
     hasExplore: s.kind === 'legado' ? Boolean((str('exploreUrl') ?? '').trim()) : true,
+    /**
+     * `#237` **源类型**（文本 / 音频 / 图片 / 文件 / 视频）—— 发现页与规则工坊的筛选下拉要用。
+     *
+     * ## 数据来源：上游 `BookSource.bookSourceType`（`BookSource.kt:41`，默认 0）
+     * ⚠️ **别和 `kind` 搞混**：`kind` 是**引擎**（legado / maccms / demo），
+     *   `sourceType` 才是**源产出的内容形态**。两者正交：maccms 源是 `video` 型，
+     *   legado 源可以是文本也可以是视频（红牛资源 `bookSourceType=2` 是图片型）。
+     *
+     * ## 映射照抄引擎侧 `mapKind`（`engine-legado/src/engine.ts:1217`）
+     * 1=音频 2=图片 3=文件 4=视频，**其余（含 0 / 缺省）= 文本**。
+     * ★ 为什么不直接让前端读 raw：raw 是**引擎私有结构**（maccms/demo 根本没有这个字段），
+     *   前端直接读等于把「上游字段名」泄漏到界面层，两边一漂移就出错。
+     *   CMS 源恒 `video`（AppleCMS 就是影视站）—— 这是**能力层面的事实**，不是配置。
+     */
+    sourceType: sourceTypeOf(s.kind, num('bookSourceType')),
   };
+}
+
+/**
+ * `#237` 引擎 kind + 上游 `bookSourceType` ⇒ 统一的源类型。
+ * 映射与 `engine-legado` 的 `mapKind` 一致（0/缺省=文本、1=音频、2=图片、3=文件、4=视频）。
+ */
+function sourceTypeOf(engineKind: string, bookSourceType: number | undefined): 'text' | 'audio' | 'image' | 'file' | 'video' {
+  // CMS 引擎（maccms）产出的永远是影视内容，不看 bookSourceType（它没这个字段）
+  if (engineKind === 'maccms') return 'video';
+  switch (bookSourceType) {
+    case 1:
+      return 'audio';
+    case 2:
+      return 'image';
+    case 3:
+      return 'file';
+    case 4:
+      return 'video';
+    default:
+      return 'text';
+  }
 }
 
 // 列出已注册引擎
@@ -1452,11 +1488,34 @@ app.put<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
  *
  * `position` 缺省 = `top`（置顶是更常用的那个）。
  */
-app.post<{ Params: { id: string }; Body: { position?: 'top' | 'bottom' } }>(
+app.post<{ Params: { id: string }; Body: { position?: 'top' | 'bottom' | 'reset'; restoreOrder?: number } }>(
   '/api/sources/:id/order',
   async (req, reply) => {
     const s = hub.sources.get(req.params.id);
     if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+    const raw0 = s.raw as Record<string, unknown>;
+    /**
+     * `#236` **取消置顶**（`position: 'reset'`）—— 排回**置顶前**的位置。
+     *
+     * ## 为什么需要它
+     * 置顶的实现是「把 `customOrder` 改成全局 min − 1」⇒ **原值被覆盖了**，
+     * 光看服务端数据**无法**还原（`Math.min(0, ...) - 1` 这个数不含任何原信息）。
+     * ⇒ 由**前端**在置顶那一刻把原值记下来，取消时回传（`restoreOrder`）。
+     *
+     * ## 没有 `restoreOrder` 时怎么办
+     * 回落 `0` —— 上游 `BookSource.customOrder` 的默认值就是 `0`
+     * （`BookSource.kt:46`）⇒ 对绝大多数从没手动排过序的源就是**原位**。
+     * ⚠️ 前端刷新后会丢记忆（Map 在内存里）⇒ 刷新后取消置顶会回到 0 而不是原值。
+     *   这是**有意接受的代价**：为此在源实体里存一个私有字段，会跟着导出/导入到处跑，
+     *   收益（少数情况下的精确还原）远小于代价（污染用户数据）。
+     */
+    if (req.body?.position === 'reset') {
+      const restore = Number(req.body?.restoreOrder);
+      const next = Number.isFinite(restore) ? Math.round(restore) : 0;
+      raw0['customOrder'] = next;
+      persistSource(req.params.id);
+      return { ok: true, id: req.params.id, position: 'reset', customOrder: next, approximated: !Number.isFinite(restore) };
+    }
     const position = req.body?.position === 'bottom' ? 'bottom' : 'top';
     /**
      * 取极值的范围 = **全部源**（不是「同 kind」）。
@@ -1474,11 +1533,10 @@ app.post<{ Params: { id: string }; Body: { position?: 'top' | 'bottom' } }>(
       .listSources()
       .map((x) => Number((x.raw as Record<string, unknown>)['customOrder'] ?? 0))
       .filter((n) => Number.isFinite(n));
-    const raw = s.raw as Record<string, unknown>;
-    const next = position === 'top' ? Math.min(0, ...orders) - 1 : Math.max(0, ...orders) + 1;
-    raw['customOrder'] = next;
+    raw0['customOrder'] =
+      position === 'top' ? Math.min(0, ...orders) - 1 : Math.max(0, ...orders) + 1;
     persistSource(req.params.id);
-    return { ok: true, id: req.params.id, position, customOrder: next };
+    return { ok: true, id: req.params.id, position, customOrder: raw0['customOrder'] };
   },
 );
 

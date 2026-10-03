@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router';
 import { useDiscoverStore } from '../stores/discover';
 import { useSourcesStore } from '../stores/sources';
+import SourcePinButton from '../components/SourcePinButton.vue';
 import { useReaderStore } from '../stores/reader';
 import { useVodStore } from '../stores/vod';
 import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出口 */
@@ -47,6 +48,13 @@ const kindLabel = computed(() => {
   const map: Record<string, string> = { legado: '书源', maccms: '影视', rss: 'RSS' };
   return map[kind.value] ?? kind.value;
 });
+
+/**
+ * `#237` 各源类型在这个 kind 下有多少个源（**计数与过滤同池** = `sources`，不给整个 `st.sources`）。
+ * ★ 池子必须与 `filteredSources` 用的 `sources` 同一个 —— 否则又会出现
+ *   「下拉里写着 12 个、点进去 0 条」（本仓反复出现的那类缺陷）。
+ */
+const discTypeCounts = computed(() => st.sourceTypeCounts(sources.value));
 const pageTitle = computed(() => {
   const map: Record<string, string> = { legado: '书院 · 书源发现', maccms: '影院 · 影视源发现', rss: 'RSS 订阅发现' };
   return map[kind.value] ?? `${kind.value} · 发现`;
@@ -193,6 +201,8 @@ function onSrcGroupChange(): void {
 
 const filteredSources = computed(() => {
   let list = sources.value;
+  // `#237` 源类型筛选（界面在分组筛选**上方**）—— 先类型后分组，顺序与界面一致
+  if (st.discSourceType) list = list.filter((s) => st.typeOf(s) === st.discSourceType);
   if (srcGroup.value) list = list.filter((s) => matchSourceGroup(s, srcGroup.value));
   const q = listQuery.value.trim().toLowerCase();
   if (q) list = list.filter((s) => (s.name ?? '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q));
@@ -565,6 +575,19 @@ watch(
           书院 / 影院 / 书架不受影响。</span>
       </div>
 
+      <!-- `#237` 源类型筛选 —— 放在**分组筛选上方**（用户 2026-10-03 的要求）。
+           计数口径 = 「当前 kind 下的全部源」，与下面分组的 `all-count` 同源，
+           避免出现「下拉里某类型 0 条」的项。 -->
+      <div class="src-type-filter">
+        <label class="stf-label" for="src-type-sel">源类型</label>
+        <select id="src-type-sel" v-model="st.discSourceType" class="stf-sel">
+          <option value="">全部类型（{{ sources.length }}）</option>
+          <option v-for="t in discTypeCounts" :key="t.value" :value="t.value">
+            {{ t.label }}{{ t.count ? `（${t.count}）` : '' }}
+          </option>
+        </select>
+      </div>
+
       <!-- 源分组筛选（原「▣书源 433」单标签 → 下拉式分组筛选；组件与规则工坊共用） -->
       <SourceGroupFilter
         v-model="srcGroup"
@@ -600,12 +623,9 @@ watch(
             </div>
             <div class="host">{{ hostOf(s.id) }}</div>
           </div>
-          <!-- `#166`：置顶（改上游 `customOrder`，见 filteredSources 的注释）。
-               `@click.stop` —— 否则会顺带触发整行的 `pickSource`。 -->
-          <button
-            class="pin" title="置顶这个源（只影响本机源的显示顺序）"
-            @click.stop="st.setOrder(s.id, 'top')"
-          >⇧</button>
+          <!-- `#166` 置顶（改上游 `customOrder`）；`#236` 换成组件：
+               图标随「是否已置顶」变化（顶端加横线），再次点击 = 取消置顶排回原位。 -->
+          <SourcePinButton :id="s.id" @toggle="(id) => st.togglePin(id)" />
           <span class="cnt">{{ s.kind === 'maccms' ? 'CMS' : '源' }}</span>
         </div>
         <div v-if="!filteredSources.length" class="empty">
@@ -828,6 +848,14 @@ watch(
 .rss-note b { color: var(--orange); font-weight: 700; }
 /* 源分组下拉的样式已随组件走（`components/SourceGroupFilter.vue`）—— 三处共用一份 */
 .src-filter { width: 100%; margin-bottom: 8px; }
+/* `#237` 源类型筛选（放在分组筛选上方） */
+.src-type-filter { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.stf-label { flex: none; font-size: 11px; color: var(--muted); }
+.stf-sel {
+  flex: 1; min-width: 0; padding: 4px 6px;
+  font-size: 12px; color: var(--text);
+  background: var(--bg-3); border: 1px solid var(--line2); border-radius: 6px;
+}
 .cat-sync {
   width: 100%; padding: 8px 10px; margin-bottom: 10px;
   background: transparent; border: 1px dashed var(--border-strong); border-radius: 9px;

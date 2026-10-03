@@ -39,7 +39,7 @@ function tempDir(): string {
   return mkdtempSync(join(tmpdir(), 'yuedu-rstyle-'));
 }
 
-/** 阅读样式字段的**期望全集**（62 项）—— 手写一遍，故意的：清单改了这里就必须跟着改，改不动说明漏了。 */
+/** 阅读样式字段的**期望全集**（70 项）—— 手写一遍，故意的：清单改了这里就必须跟着改，改不动说明漏了。 */
 const EXPECTED_KEYS = [
   // 排版 9（`#145`）
   'textSize', 'titleSize', 'textBold', 'letterSpacing', 'lineSpacingExtra',
@@ -68,9 +68,13 @@ const EXPECTED_KEYS = [
   'headerPaddingTop', 'headerPaddingLeft', 'headerPaddingRight', 'headerPaddingBottom',
   'footerPaddingTop', 'footerPaddingLeft', 'footerPaddingRight', 'footerPaddingBottom',
   'showHeaderLine', 'showFooterLine',
+  // `#235` 页眉/页脚**独立**字号·文字色·分隔线色 + 线型（超出上游的有意增强）
+  'headerTextSize', 'headerTextColor', 'headerDividerColor',
+  'footerTextSize', 'footerTextColor', 'footerDividerColor',
+  'headerLineStyle', 'footerLineStyle',
 ].sort();
 
-test('① 防空转：READ_STYLE_KEYS 恰好覆盖期望的 62 项（多一项/少一项都要红）', () => {
+test('① 防空转：READ_STYLE_KEYS 恰好覆盖期望的 70 项（多一项/少一项都要红）', () => {
   assert.deepEqual([...READ_STYLE_KEYS].sort(), EXPECTED_KEYS);
 });
 

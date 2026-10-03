@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useSourcesStore } from '../stores/sources';
 import { useSearchStore } from '../stores/search';
-import { matchSourceGroup } from '../source-groups';
+import { hasSourceGroup, matchSourceGroup, sourceGroupOptions } from '../source-groups';
 import SourceGroupFilter from '../components/SourceGroupFilter.vue';
 import WorkshopEditor from '../WorkshopEditor.vue';
 
@@ -60,9 +60,33 @@ watch([pickedId, sections], () => {
   if (!sections.value.some((s) => s.id === activeSection.value)) activeSection.value = 'json';
 });
 
+/**
+ * 引擎池 —— `#237`：选了引擎后，**分组下拉的池子与计数都必须跟着换**
+ * （否则就是本仓反复出现的「下拉里列着 maccms 的分组、点进去 0 条」）。
+ * ⚠️ 不受搜索词 / 源类型影响：每一项的计数要等于「切过去能看到多少条」。
+ */
+const enginePool = computed(() => (st.wsEngine ? st.sources.filter((s) => s.kind === st.wsEngine) : st.sources));
+
+/** 分组下拉（`#237`）—— 池子**跟随引擎**：选了 maccms 就不该列着 legado 的几十个分组 */
+const wsGroupOptions = computed(() => sourceGroupOptions(enginePool.value, { includeUngrouped: true }));
+
+/** 源类型计数（`#237`）—— 与 `filtered` 同一个池子 `enginePool` */
+const wsTypeCounts = computed(() => st.sourceTypeCounts(enginePool.value));
+
+/**
+ * `#237` 换引擎后已选分组可能整个消失 ⇒ **清回「全部分组」**。
+ * 不清的话下拉里挂着一个不存在的分组名、列表空着，而界面看不出原因。
+ * 判据用 `hasSourceGroup`（与源管理/发现页同一实现，见 source-groups.ts）。
+ */
+watch(enginePool, () => {
+  if (srcGroup.value && !hasSourceGroup(wsGroupOptions.value, srcGroup.value)) st.wsGroup = '';
+});
+
 const filtered = computed(() => {
-  // 先按分组（语义见 source-groups.ts），再按搜索词 —— 与源管理页 / 发现页同一口径
-  let list = st.sources.slice();
+  // 顺序：引擎 → 源类型（仅 legado）→ 分组（语义见 source-groups.ts）→ 搜索词
+  let list = enginePool.value;
+  // ★ 用户口径「引擎下分类型的，如 legado 源」—— maccms 恒 video，筛了没意义
+  if (st.wsEngine === 'legado' && st.wsSourceType) list = list.filter((s) => st.typeOf(s) === st.wsSourceType);
   if (srcGroup.value) list = list.filter((s) => matchSourceGroup(s, srcGroup.value));
   const q = listQuery.value.trim().toLowerCase();
   if (q) list = list.filter((s) => (s.name ?? '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q));
@@ -121,11 +145,29 @@ function onRenamed(newId: string) {
       <!-- 源列表（分组筛选 + 关键词筛选；二者状态都在 store 里，跨路由不丢） -->
       <div class="card src-panel">
         <div style="padding: 10px 10px 0">
+          <!-- `#237` 引擎筛选 + 源类型筛选，都放在**分组筛选上方**（用户 2026-10-03）。
+               源类型**只在选了 legado** 时出现：maccms 源恒为 video（服务端硬事实），筛了没意义。 -->
+          <div class="ws-filters">
+            <select v-model="st.wsEngine" class="ws-fsel" title="按引擎筛选">
+              <option value="">全部引擎（{{ st.sources.length }}）</option>
+              <option v-for="e in st.engineOptions" :key="e.value" :value="e.value">{{ e.label }}（{{ e.count }}）</option>
+            </select>
+            <select
+              v-if="st.wsEngine === 'legado'" v-model="st.wsSourceType"
+              class="ws-fsel" title="按源类型筛选（仅 legado 源区分类型）"
+            >
+              <option value="">全部类型</option>
+              <option v-for="t in wsTypeCounts" :key="t.value" :value="t.value">
+                {{ t.label }}{{ t.count ? `（${t.count}）` : '' }}
+              </option>
+            </select>
+          </div>
+
           <!-- 与发现页左栏**同一个组件**（用户 2026-09-28：「书院发现页左侧源列表上方已有实现」） -->
           <SourceGroupFilter
             v-model="srcGroup"
-            :options="st.wsGroupOptions"
-            :all-count="st.sources.length"
+            :options="wsGroupOptions"
+            :all-count="enginePool.length"
             :shown-count="filtered.length"
             label="源"
           />
@@ -210,6 +252,13 @@ function onRenamed(newId: string) {
 .ws-left { display: flex; flex-direction: column; gap: 12px; }
 .src-panel { display: flex; flex-direction: column; max-height: 340px; }
 .ws-list { flex: 1; overflow: auto; padding: 8px; }
+/* `#237` 引擎 + 源类型筛选（横向并排，宽度不够时换行） */
+.ws-filters { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.ws-fsel {
+  flex: 1 1 120px; min-width: 0; padding: 4px 6px;
+  font-size: 12px; color: var(--text);
+  background: var(--bg-3); border: 1px solid var(--line2); border-radius: 6px;
+}
 .ws-item {
   display: flex; align-items: center; gap: 6px;
   padding: 6px 9px; border-radius: 8px; cursor: pointer;

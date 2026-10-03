@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useSourcesStore } from '../stores/sources';
+import SourcePinButton from '../components/SourcePinButton.vue';
 import SourceGroupFilter from '../components/SourceGroupFilter.vue';
 import { setSourceState, verifySource, type SourceInfo, type ValidateSummary } from '../api';
 import ImportSourcesDialog from '../components/ImportSourcesDialog.vue';
@@ -290,8 +291,9 @@ function startEdit(s: SourceInfo) {
             <td><div class="switch" :class="{ on: s.state.exploreEnabled }" @click="st.toggle(s.id, 'exploreEnabled', !s.state.exploreEnabled)"></div></td>
             <td style="white-space: nowrap">
               <!-- `#166` 置顶 / 置底：改上游 `BookSource.customOrder`（`BookSource.kt:46`；
-                   列表顺序 = `order by customOrder asc`）。服务端只改这一个数字并落盘。 -->
-              <button class="btn mini" title="置顶（显示顺序最前）" @click="st.setOrder(s.id, 'top')">⇧</button>
+                   列表顺序 = `order by customOrder asc`）。服务端只改这一个数字并落盘。
+                   `#236`：置顶改用组件（图标随状态变 + 再次点击取消置顶排回原位）。 -->
+              <SourcePinButton :id="s.id" block @toggle="(id) => st.togglePin(id)" />
               <button class="btn mini" title="置底（显示顺序最后）" @click="st.setOrder(s.id, 'bottom')">⇩</button>
               <button class="btn mini" @click="startEdit(s)">编辑</button>
               <button class="btn mini" :disabled="verifyingId === s.id" @click="verifyOne(s)">验</button>
