@@ -362,12 +362,26 @@ async function reloadChapter(): Promise<void> {
 }
 
 /** 头部「↻」按钮的唯一入口：按当前视图分流（文案与 title 也随之变，避免用户误判） */
-async function onRefresh(): Promise<void> {
-  if (r.chapter) await reloadChapter();
-  else await reloadDetail();
+/**
+ * **刷新：详情与正文彻底隔离**（用户 2026-10-03）。
+ *
+ * 此前是一个 `onRefresh()` 按 `r.chapter` 分流 + 一个按钮（文案动态切）。
+ * 问题：详情页的「换源 / 刷新详情」被收进了**只属于正文页的「更多」**，
+ * 且「更多」里那枚刷新显示的是「刷新正文」⇒ 详情页看到的是错的按钮 + 错的文案。
+ * ⇒ 现在是**两个独立按钮、两个独立函数**：详情页只有 `reloadDetail`，正文页只有 `reloadChapter`。
+ */
+async function onRefreshDetail(): Promise<void> {
+  if (r.chapter) return; // 详情页专属：正文页点了等于什么都没发生
+  await reloadDetail();
 }
-const refreshLabel = computed(() => (refreshing.value ? '⟳ 刷新中…' : r.chapter ? '↻ 刷新正文' : '↻ 刷新详情'));
-const refreshHint = computed(() => (r.chapter ? '重新加载当前章正文（不动目录与阅读位置）' : '重新加载详情与目录（不动阅读位置）'));
+async function onRefreshContent(): Promise<void> {
+  if (!r.chapter) return;
+  await reloadChapter();
+}
+const refreshDetailLabel = computed(() => (refreshing.value ? '⟳ 刷新中…' : '↻ 刷新详情'));
+const refreshDetailHint = computed(() => '重新加载详情与目录（不动阅读位置）');
+const refreshContentLabel = computed(() => (refreshing.value ? '⟳ 刷新中…' : '↻ 刷新正文'));
+const refreshContentHint = computed(() => '重新加载当前章正文（不动目录与阅读位置）');
 
 /* ===================================================================================
  * 4-1 图片加载态 / 4-2 浮动进度条 / 4-3 目录侧滑浮层 + 缓存 / 4-4 书签 / 4-5 字典
@@ -1349,7 +1363,7 @@ const pinnedTools = computed(() => READER_TOOLS.filter((t) => toolPins.value[t.i
  *    按钮从正文区挪到标题栏，**语义不能跟着丢**。
  */
 function toolLabel(t: { id: ReaderToolId; icon: string; label: string }): string {
-  if (t.id === 'refresh') return refreshLabel.value;
+  if (t.id === 'refresh') return refreshContentLabel.value;
   if (t.id === 'readAloud') {
     if (!al.active) return `${t.icon} ${t.label}`;
     return al.isPlaying ? '⏹ 停止朗读' : '⏸ 已暂停（点此继续）';
@@ -1360,12 +1374,35 @@ function runTool(id: ReaderToolId): void {
   moreOpen.value = false;
   if (id === 'back') r.reset();
   else if (id === 'switch') r.openSwitch();
-  else if (id === 'refresh') void onRefresh();
+  else if (id === 'refresh') void onRefreshContent();
   else if (id === 'readAloud') onReadAloudEntry();
   else if (id === 'search') openSearchTab();
   else if (id === 'cache') openCacheDialog();
   else if (id === 'style') readStyleOpen.value = true;
 }
+
+/**
+ * ★ `#227`：离开正文页 / 关掉整个浮层时，把「更多」「按钮显示设置」**一起收掉**。
+ *
+ * ## 根因（不是「浮层没卸载」这么简单）
+ * `ReaderOverlay` 在 `MainLayout` 里是**常驻组件**（`<ReaderOverlay />`），
+ * `.se-mask` 的 `v-if="r.open"` 只卸载了内部 DOM ⇒ **组件的 `ref` 状态跨「关掉→重开」保留**。
+ * 于是用户点浮层外空白（走 `close()`）关掉正文页，再点「继续阅读」重开，
+ * `toolSettingsOpen` 仍是 `true` ⇒ 「标题栏按钮显示设置」**又出现了**。
+ * ⇒ 两个判据都要盯：`r.open`（整个浮层）与 `r.chapter`（详情 ⇄ 正文）。
+ *
+ * 与 `#218` 那次同源的坑：那里是「关浮层走 `reset()`，`r.open` 仍为 true」，这里是反过来的。
+ */
+watch(() => r.open, (v) => {
+  if (v) return;
+  moreOpen.value = false;
+  toolSettingsOpen.value = false;
+});
+watch(() => r.chapter, (ch) => {
+  if (ch) return;
+  moreOpen.value = false;
+  toolSettingsOpen.value = false;
+});
 
 /** `{时间}`：页眉常显时间，不能只在打开时算一次 ⇒ 30s 走一格 */
 const tipClock = ref(new Date());
@@ -1486,13 +1523,22 @@ onBeforeUnmount(() => {
           ⬇ 缓存 {{ cacheJob.done + cacheJob.failed + cacheJob.skipped }}/{{ cacheJob.total }}<template v-if="cacheJob.failed">（失败 {{ cacheJob.failed }}）</template>
           <button class="rd-cachechip-stop" title="停止缓存" @click="dl.cancel(cacheJob.key)">✕</button>
         </span>
-        <!-- 可配置的按钮（哪些常显由「更多 → 按钮显示设置」决定；**没常显的仍在「更多」里**） -->
-        <template v-for="t in pinnedTools" :key="t.id">
+        <!-- ★ `#227` 详情页专属按钮：**不参与**显隐配置、**不收进「更多」**。
+             换源保持两页共用：详情页固定显示，正文页那枚由「按钮显示设置」管（默认收进「更多」）。 -->
+        <template v-if="!r.chapter">
+          <button class="btn mini" data-tool-detail="switch" title="换一个源来看这本书" @click="r.openSwitch()">⇄ 换源</button>
           <button
-            v-if="t.id === 'refresh' || t.id === 'switch' || r.chapter"
+            class="btn mini" data-tool-detail="refreshDetail" :title="refreshDetailHint"
+            :disabled="refreshing || r.detailLoading" @click="onRefreshDetail()"
+          >{{ refreshDetailLabel }}</button>
+        </template>
+        <!-- 可配置的按钮（**仅正文页**；哪些常显由「更多 → 按钮显示设置」决定，没常显的仍在「更多」里） -->
+        <template v-else>
+          <button
+            v-for="t in pinnedTools" :key="t.id"
             class="btn mini"
             :class="{ primary: t.id === 'readAloud' && al.active }"
-            :title="t.id === 'refresh' ? refreshHint : t.label"
+            :title="t.id === 'refresh' ? refreshContentHint : t.label"
             :data-tool="t.id"
             :data-al-open="t.id === 'readAloud' ? '' : undefined"
             :disabled="
@@ -1502,7 +1548,7 @@ onBeforeUnmount(() => {
             @click="runTool(t.id)"
           >{{ toolLabel(t) }}</button>
         </template>
-        <!-- 固定（不支持显隐）：目录 / 最大化 / 更多 / 关闭 -->
+        <!-- 固定（不支持显隐）：目录 / 最大化 / 关闭（**「更多」只属于正文页**） -->
         <button
           class="btn mini" v-if="r.chapter"
           title="目录 / 书签（从右侧滑入，含正倒序与筛选）" @click="openSide('toc')"
@@ -1512,14 +1558,14 @@ onBeforeUnmount(() => {
           class="btn mini" :title="maximized ? '还原窗口大小' : '最大化：铺满整个界面（正文宽度不变）'"
           @click="toggleMax()"
         >{{ maximized ? '⧉ 还原' : '⛶ 最大化' }}</button>
-        <button class="btn mini" title="更多（没常显的按钮都收在这里）" @click="moreOpen = !moreOpen">⋯ 更多</button>
+        <button v-if="r.chapter" class="btn mini" title="更多（没常显的按钮都收在这里）" @click="moreOpen = !moreOpen">⋯ 更多</button>
         <button class="btn mini" @click="r.close()">关闭</button>
       </div>
-      <!-- 「更多」菜单（`#221`） -->
-      <div v-if="moreOpen" class="rd-more" @mouseleave="moreOpen = false">
+      <!-- 「更多」菜单（`#221`）：**只在正文页存在** —— 详情页连这个 DOM 都不生成（`#227`） -->
+      <div v-if="moreOpen && r.chapter" class="rd-more" @mouseleave="moreOpen = false">
         <button
           v-for="t in READER_TOOLS" :key="t.id" class="rd-more-item" :data-more="t.id"
-          :disabled="(t.id === 'readAloud' && (isMedia || isComic)) || (t.id !== 'refresh' && t.id !== 'switch' && !r.chapter)"
+          :disabled="t.id === 'readAloud' && (isMedia || isComic)"
           @click="runTool(t.id)"
         >
           <span class="rd-more-icon">{{ t.icon }}</span>
@@ -1530,8 +1576,11 @@ onBeforeUnmount(() => {
           <span class="rd-more-icon">⚙</span><span>按钮显示设置</span>
         </button>
       </div>
-      <!-- 按钮显隐设置（`#221`）：滑块开关；**关掉只是收进「更多」，不是消失** -->
-      <div v-if="toolSettingsOpen" class="rd-toolset-mask" @click.self="toolSettingsOpen = false">
+      <!-- 按钮显隐设置（`#221`）：**只渲染正文页自己的按钮**（`#227`）——
+           详情页专属的「刷新详情」不参与显隐，它不在这份名单里，也不出现在任何浮层里。
+           ⚠️ 条件里带上 `r.chapter`：用户报过「关掉正文页再回来，设置浮层还挂着」，
+           根因是正文页关闭走 `reset()`（`r.open` 仍为 true）⇒ 浮层不卸载。 -->
+      <div v-if="toolSettingsOpen && r.chapter" class="rd-toolset-mask" @click.self="toolSettingsOpen = false">
         <div class="rd-toolset">
           <div class="rd-toolset-head">
             <strong>标题栏按钮显示设置</strong>
