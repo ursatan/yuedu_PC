@@ -70,6 +70,16 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
   ★★ **`column-width` / `column-gap` 用百分比 = 静默失效**（前者只接受 `<length>`，被丢弃后
   回落 `auto`；后者相对列宽解析）⇒ 分页类布局的数值**只由 JS 量一次写 inline style**，
   多个消费点共用同一份；且**切模式必须 `removeProperty`**（inline 优先级高于样式表）。
+- ★★ **要「确定高度」的容器，先查祖先是不是也只有 `max-height`** ——
+  `max-height` 撑不住时**内容会顶高**、挤压兄弟节点，布局全乱（`#244` 实测：分页给列容器
+  写 `height`（值恰是内容撑开后的几千 px）⇒ 面板顶到 92vh ⇒ **标题栏被 flex 挤没**、
+  **用户无法退出该模式**）。正确关系是**容器定高、内容填满**（foliate-js paginator 的做法）。
+- ★ **inline 样式的清理不能放在调用方的分支里**：写成
+  `if (!isPaged) { 清理; return; }` 会让「另一条路径」永远走不到清理（`#244` 实测：
+  `measurePages` 提前 return ⇒ 切回滚动后 `column-width`/`overflow-x` 残留 ⇒ 底部多条横向滚动条）。
+  ⇒ **让写与清都发生在同一个函数里**（`applyPagedMetrics`），它内部判断。
+- ★ **需要「布局完成后再量」的量**（列数、页数、offsetTop…）⇒ `nextTick` + **双 rAF**；
+  单 rAF 可能仍在首帧布局，`setTimeout(…,50)` 在慢机器上仍不够。
 - ★ **探针会改真数据**：任何会 `persistSource` 的操作（置顶/取消/**校验标记**）都要**先拷源目录副本**
   —— ⚠️ `openDetail` 失败会触发 `markVerifyFailure` 往源 JSON 写 `//error:` 与「校验失败」分组，
   **走真源的探针也躲不掉**（不只是「写 customOrder」那条路径）。

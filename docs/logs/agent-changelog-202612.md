@@ -386,6 +386,55 @@ maccms 40 · legado 224 · server 26）。⚠️ 顺带确认：上一轮记的 
   `layouts/MainLayout.vue`（停止按钮）、`views/DiscoverView.vue`（影院移除类型筛选 + `discKind`）、
   `views/SourceManagerView.vue`、`start-server.bat`、`scripts/probe-238-242.mjs`（新）。
 
+## 2026-10-03（17:50 续）· `#244` 分页模式四个 bug（用户实测 + 四张截图，`680385f`）
+
+### 调研（用户要求「看有没有好的开源仓库参考」）
+- ★ **foliate-js**（`cirrus-oei-lectura/foliate-js`）的 paginator 用的**也是 CSS multi-column**
+  （与本仓同方案 ⇒ **方向被确认**），但有两处本轮缺的机制：① **`#anchor` 锚定** ——
+  它明确把「无论窗口怎么缩放，视图都锚在它上面」列为相对 Epub.js 的优势；
+  ② **scrolled ↔ paginated 无重载切换**（它注明 Epub.js 做不到）。
+  它也**如实列出 multi-column 的局限**（慢、有些 CSS 不如预期）—— 与本仓「翻页动画是近似」的标注一致。
+- 另两家：`pagedjs`、`paged-with-floats` 都是**分页媒体 polyfill、面向打印**，过重，不适合。
+
+### 四个 bug 的根因（都是自己写出来的）
+1. ★★ **标题栏整条消失 ⇒ 无法退出该模式**（**高度依赖反向的自反馈**）：
+   `.se-panel` 原本**只有 `max-height: 92vh`、没有 `height`** ⇒ 面板高度由**内容**决定。
+   而 column 分页要一个确定的列高 ⇒ 我把「分页前量到的 `rect.height`」写回 `.se-body` 的 `height`
+   —— 那恰恰是**正文撑开后的高度**（几千 px）⇒ 等于对浏览器说「这盒子要几千 px 高」
+   ⇒ 面板顶到 92vh ⇒ `.se-scroll` 被压扁 ⇒ **`.se-head`（返回详情/目录/最大化/更多/关闭）
+   被 flex 挤没** ⇒ 用户**没法退出该模式**（那排按钮正是唯一的出口）。
+   ⇒ 修法：**容器定高、内容填满**（foliate-js 的做法）：`.se-panel(92vh)` → `.se-scroll(flex:1)`
+   → `.se-body(height:100% + column-fill:auto)`。**删掉 JS 写 `height` 那行**（事故源头）。
+2. **切回滚动没恢复**：`measurePages()` 的 `!isPaged` 分支**提前 `return`** ⇒ **跳过了**
+   `applyPagedMetrics()` 的清理 ⇒ `column-width` / `overflow-x` / `padding-*` 全留在 inline 上
+   ⇒ 滚动模式继承了分页几何（用户截图 4 底部那条多余横向滚动条）。⇒ 写与清都放进同一个函数。
+3. **每章只有一页**：`column` 的列数**只在布局完成后**存在 ⇒ 正文未渲染时量 ⇒ 页数恒 1
+   且**永不自更新**。⇒ 新增 `remeasureSoon()` = `nextTick` + **双 rAF**（单 rAF 仍在首帧布局）。
+4. **无法向前翻页**：点左侧翻不动只闪一下，**没有像键盘 `←` 那样进上一章** ⇒ 统一
+   `prevChapterToEnd()`：首页往前进**上一章末页**（只 `chOffset(-1)` 会落在上一章**第一页**
+   = 往前跳一整章，因为换章 `watch` 把 curPage 重置为 1）。
+
+### 顺带：resize 改用**锚定**（foliate-js 的 `#anchor`）
+列宽一变，**所有内容的分页位置全变**；停在原页号会让用户看到**内容跳了**。
+取当前页第一个可见段落的 `data-p` 作锚点，重排后按它到列容器左缘的距离反算列号。
+
+### 验证（探针 **36/36**）
+- ★ **上轮「探针打不开书」的真因终于找到**（此前我误判成环境问题）：
+  ① `openDetail(src, it)` 第二参**必须带 `payload`**（首行 `if (!src || !it.payload) return;`
+  ⇒ 传 `{url:...}` 被**静默 return**）；② 它**不是 async**（内部 `void loadDetail(it)`），
+  `await` 它等于 await undefined ⇒ 必须自己轮询 `detail`/`detailLoading`。
+  改用「`/api/run` search 取 `it.payload` → openDetail」后成功打开（69 段 / 1610 章）。
+- 分页几何：`column-width: 871px` / `column-gap: 871px` / `scrollWidth: 14839` ⇒ **8~9 页**；
+  翻页 `scrollLeft 0 → 1742`、页码「2 / 9」、第 2 页 69 段可见、回第 1 页左箭头变灰；
+  **面板 918px**（不再顶到 92vh）、**标题栏可见**。
+- 切回滚动：`inline style` **全空**、`columnWidth: auto`、滚动容器 `6323 > 872` 可滚、`scrollLeft: 0`。
+- typecheck 全仓 **7 包 0 错**。
+
+### ★★ 探针坑（本轮新增，最隐蔽的一条）
+- ★★★ **「静默不跑」比失败更难发现**：段内断言的条件写成 `if (!bodyOpened)`
+  （本意「打不开就跳过」）⇒ 变成「**打不开时才验**」⇒ 正文成功打开时**整段被跳过**，
+  输出停在 12 项且**零个 ❌**。判据：探针跑完若某个大段完全没有输出，**先查条件再查断言**。
+
 ## 2026-10-03（晚）· `#224` 分页模式 + 样式预设编辑器 · `#243`【服务】按钮收拢（`df8d821`）
 
 - ★★ **`#224` 先查上游的结论（决定了整个方案）**：**Legado 没有「滚动/分页」这个开关** ——
