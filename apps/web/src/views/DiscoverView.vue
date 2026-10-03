@@ -27,6 +27,11 @@ const vod = useVodStore();
 const kind = computed(() => ((route.meta.kinds as string[]) ?? ['legado'])[0]!);
 const b = computed(() => disc.bucket(kind.value));
 /**
+ * `#239` 把当前 kind 报给 store —— 影院不显示源类型筛选时，store 据此**清掉**已选的值
+ * （否则会带着一个看不见却仍生效的条件把列表筛成 0 条，见 store 里 `discKind` 的注释）。
+ */
+watch(kind, (k) => { st.discKind = k; }, { immediate: true });
+/**
  * ⚠️ 以下三项**必须从 bucket 取**，不能是组件级 `ref`：
  * 书院(`/discovery/books`) 与影院(`/discovery/video`) 共用同一个路由组件，Vue Router **复用实例**
  * ⇒ 组件 ref 会跨页串值（用户实测：「书源里输入了筛选文字，切到影院还是书源的文字」）。
@@ -577,8 +582,16 @@ watch(
 
       <!-- `#237` 源类型筛选 —— 放在**分组筛选上方**（用户 2026-10-03 的要求）。
            计数口径 = 「当前 kind 下的全部源」，与下面分组的 `all-count` 同源，
-           避免出现「下拉里某类型 0 条」的项。 -->
-      <div class="src-type-filter">
+           避免出现「下拉里某类型 0 条」的项。
+
+           ★ `#239` **只在书院（legado）出现**，影院（maccms）不出现（用户 2026-10-03：
+           「影院发现页移除类型筛选，该发现页默认都是视频」）。
+           理由不是「懒得做」而是**恒等筛选**：服务端 `sourceTypeOf` 对 maccms 引擎
+           **硬返回 `'video'`**（`index.ts` 的 `if (engineKind === 'maccms') return 'video'`）——
+           那一栏只可能有一个选项有数字，其余恒 0 ⇒ 是个纯粹的无效控件。
+           同时切到影院时必须**清掉**已选类型（`watch`），否则会带着书院的「图片」
+           进来，把影院列表筛成 0 条 —— 正是本仓反复出现的那类「换了页面就 0 条」。 -->
+      <div v-if="kind === 'legado'" class="src-type-filter">
         <label class="stf-label" for="src-type-sel">源类型</label>
         <select id="src-type-sel" v-model="st.discSourceType" class="stf-sel">
           <option value="">全部类型（{{ sources.length }}）</option>
@@ -624,7 +637,8 @@ watch(
             <div class="host">{{ hostOf(s.id) }}</div>
           </div>
           <!-- `#166` 置顶（改上游 `customOrder`）；`#236` 换成组件：
-               图标随「是否已置顶」变化（顶端加横线），再次点击 = 取消置顶排回原位。 -->
+               图标随「是否已置顶」变化（顶端加横线），再次点击 = 取消置顶排回原位。
+               `#238`：可同时置顶多个，最后置顶的排最顶。 -->
           <SourcePinButton :id="s.id" @toggle="(id) => st.togglePin(id)" />
           <span class="cnt">{{ s.kind === 'maccms' ? 'CMS' : '源' }}</span>
         </div>

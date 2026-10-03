@@ -99,6 +99,20 @@ export const useSourcesStore = defineStore('sources', () => {
   });
 
   /**
+   * `#239` **发现页当前 kind** —— 视图每切一个发现页写进来。
+   *
+   * 存在的唯一理由：影院（maccms）**不显示**源类型筛选（那一栏对它是恒等筛选，
+   * 见服务端 `sourceTypeOf` 的 maccms 分支），但**已选的值必须清掉** ——
+   * 否则「书院里选了图片 → 切到影院」会带着一个看不见却仍在生效的条件，
+   * 把影院列表筛成 0 条，而界面上没有任何控件能告诉用户为什么空了。
+   * （这正是本仓反复强调的「下拉里挂着却 0 条」的隐形版本：**控件都不见了**。）
+   */
+  const discKind = ref('');
+  watch(discKind, (k) => {
+    if (k === 'maccms' || k === 'rss') discSourceType.value = '';
+  });
+
+  /**
    * 分组清单的**池子**：源管理页的口径 = 「当前分类下的源」。
    *
    * ⚠️ **这里必须按 `srcKind` 先过滤**（2026-09-28 用户实测报的缺陷）：
@@ -231,58 +245,76 @@ export const useSourcesStore = defineStore('sources', () => {
   }
 
   /**
-   * 源**置顶 / 置底**（`#166`）。
+   * 源**置顶 / 置底**（`#166`）+ **多源置顶**（`#238`）。
    *
-   * 服务端只改 `customOrder` 一个数字（上游实体，见 `api.ts` 的同名注释）⇒ 改完**重载一次元数据**
-   * 让新顺序立刻生效。⚠️ **不**用 `updateSource` 回传整份源来实现 —— 那是全量替换。
+   * ## 判定置顶态：读服务端的 `pinned`，不再自己猜
+   * `#236`~`#237` 的做法是「`customOrder` **严格小于其余所有源** ⇒ 它就是置顶的那个」。
+   * 那个判据**只可能有一个源成立** ⇒ 用户 2026-10-03 实测报「点多个源置顶，
+   * 刷新后只有最后置顶的那个在顶端，其他的还是普通向上箭头」，就是这条判据在起作用
+   * （更早的那几个其实也在最前面，只是图标没认出来）。
+   * 现在 `pinned` 由服务端的**有序名单**给出（见服务端 `#238` 的注释），前端只负责显示。
    */
-  /**
-   * `#236` 置顶前记下 `customOrder` 原值（取消置顶时要还回去）。
-   *
-   * ## 为什么必须在前端记
-   * 服务端置顶的实现是「`customOrder = 全局 min − 1`」⇒ **原值被覆盖**，
-   * 那个数字里不含任何原信息，服务端**无法**自己还原。
-   *
-   * ⚠️ 这是**内存态**（`Map`），刷新即丢 ⇒ 刷新后取消置顶会回落到 `0`
-   *   （上游默认值 `BookSource.kt:46`）。有意接受：为此往源实体塞私有字段会跟着导出/导入到处跑。
-   */
-  const orderBeforePin = new Map<string, number>();
-
-  /** 这个源当前是否处于「置顶」态 —— `#236` 用来切换按钮图标 */
   function isPinned(id: string): boolean {
-    if (orderBeforePin.has(id)) return true;
-    const src = sources.value.find((x) => x.id === id);
-    if (!src || sources.value.length < 2) return false;
-    // 判据 = 它的 customOrder **严格小于其余所有源** ⇒ 就是排在最前那个。
-    // ⚠️ 不能用 `customOrder < 0`：用户手动排过序时也可能出现负数，那样会把「本来就靠前的」误判成置顶。
-    const others = sources.value.filter((x) => x.id !== id).map((x) => Number(x.customOrder ?? 0));
-    if (!others.length) return false;
-    return Number(src.customOrder ?? 0) < Math.min(...others);
+    return sources.value.find((x) => x.id === id)?.pinned === true;
   }
 
   /**
-   * `#236` **切换置顶**：已置顶 ⇒ 取消置顶（排回原位）；未置顶 ⇒ 置顶。
+   * `#238` 这个源在置顶名单里排第几（1 = 最顶）；不在名单里返回 0。
    *
-   * 「原位」优先用 `orderBeforePin` 的记忆值；没有记忆（刷新后）⇒ 服务端回落 0。
+   * 数据从哪来：`pinned` 是布尔，**顺序**要靠 `customOrder` 反推
+   * （服务端按 `base - n + i` 分配 ⇒ 越小越靠前），
+   * 这样不必让前端再存一份名单，两边也不会漂移。
+   * 置顶源只有 1~3 个（用户手动点的），排序成本可忽略。
    */
-  async function togglePin(id: string): Promise<void> {
-    if (isPinned(id)) {
-      const restore = orderBeforePin.get(id);
-      orderBeforePin.delete(id);
-      await setOrder(id, 'reset', restore);
-      return;
-    }
-    await setOrder(id, 'top');
+  function pinRank(id: string): number {
+    const pinned = sources.value.filter((s) => s.pinned).sort((a, b) => (a.customOrder ?? 0) - (b.customOrder ?? 0));
+    return pinned.findIndex((s) => s.id === id) + 1;
   }
 
-  async function setOrder(id: string, position: 'top' | 'bottom' | 'reset', restoreOrder?: number) {
-    if (position === 'reset') orderBeforePin.delete(id);
-    else if (position === 'top' && !orderBeforePin.has(id)) {
-      // 只在「还没记过」时记 —— 连续点两次置顶不该把 min−1 记成原值
-      const src = sources.value.find((x) => x.id === id);
-      orderBeforePin.set(id, Number(src?.customOrder ?? 0));
+  /** `#238` 切换置顶：已置顶 ⇒ 取消（排回置顶前的位置，服务端有原值）；未置顶 ⇒ 置顶（排到最顶） */
+  async function togglePin(id: string): Promise<void> {
+    await setOrder(id, isPinned(id) ? 'reset' : 'top');
+  }
+
+  /**
+   * `#238` **就地更新**，不再全量重拉。
+   *
+   * ## 为什么原来慢
+   * 原实现每次置顶后 `await loadMeta(true)` —— 那是重新拉**全部 570 个源**的元数据
+   * （几百 KB 的 JSON + 重新渲染整张表）。用户实测「点置顶，过了一小会儿才动起来」，
+   * 延迟就来自这里。
+   *
+   * ## 现在怎么做
+   * 服务端返回 `customOrder`（受影响源的新值）与 `pinned`（完整名单，索引 0 = 最顶）
+   * ⇒ 前端只改**名单里那几个源**的行数据，列表的 `computed` 排序自然重排。
+   * 570 个源里动 1~3 个，交互是即时的。
+   */
+  async function setOrder(id: string, position: 'top' | 'bottom' | 'reset') {
+    const r = await setSourceOrder(id, position);
+    const pinned = r.pinned ?? null;
+    if (pinned) {
+      const set = new Set(pinned);
+      // 名单里所有源都要按新顺序重排 customOrder：服务端算的是
+      // `base - n + i`（base = 非置顶源的最小值），这里照同样的规则在本地推一遍。
+      const others = sources.value
+        .filter((s) => !set.has(s.id))
+        .map((s) => Number(s.customOrder ?? 0))
+        .filter((n) => Number.isFinite(n));
+      const base = Math.min(0, ...others);
+      for (let i = 0; i < pinned.length; i += 1) {
+        const row = sources.value.find((s) => s.id === pinned[i]);
+        if (row) row.customOrder = base - pinned.length + i;
+      }
+      // 非置顶源的 pinned 要落回 false（取消置顶的那个就是其中之一）
+      for (const s of sources.value) s.pinned = set.has(s.id);
+    } else {
+      // 服务端没回名单（老 bundle）⇒ 至少把点过的那个源更新掉
+      const row = sources.value.find((s) => s.id === id);
+      if (row) {
+        row.customOrder = r.customOrder;
+        if (position === 'reset') row.pinned = false;
+      }
     }
-    await setSourceOrder(id, position, restoreOrder);
     /**
      * ★ 顺带把「源管理」的排序切成**手动排序值**。
      *
@@ -292,7 +324,6 @@ export const useSourcesStore = defineStore('sources', () => {
      * 而且下拉框会自己显示成「手动排序值」，能解释为什么顺序变了。
      */
     srcSort.value = 'customOrder';
-    await loadMeta(true);
   }
 
   function exportSources(filter: 'all' | 'ok' | 'failed') {
@@ -317,13 +348,14 @@ export const useSourcesStore = defineStore('sources', () => {
     // 规则工坊左栏（与源管理页的那组刻意分开，见 wsQuery 注释）
     wsQuery, wsGroup,
     // `#237` 源类型 / 引擎筛选
-    SOURCE_TYPES, discSourceType, wsEngine, wsSourceType, engineOptions, sourceTypeCounts, typeOf,
+    SOURCE_TYPES, discSourceType, discKind, wsEngine, wsSourceType, engineOptions, sourceTypeCounts, typeOf,
     removedIds,
     loadMeta, toggle, batch, doValidate, doCreate, verifyOne, doBatchVerify, remove, exportSources, kindIcon,
     doRestoreRemoved,
-    // `#166`：源置顶 / 置底（改上游 `customOrder`）；`#236` 追加 togglePin / isPinned
+    // `#166`：源置顶 / 置底（改上游 `customOrder`）；`#236` 追加 togglePin / isPinned；`#238` 改读服务端名单
     setOrder,
     togglePin,
     isPinned,
+    pinRank,
   };
 });

@@ -136,6 +136,50 @@ async function doRestart(): Promise<void> {
   }
 }
 
+/**
+ * `#242` **停止服务** —— 「重启」的孪生按钮。
+ *
+ * ## 为什么必须有
+ * `#225` 的重启端点用 `detached: true` 拉起新进程（否则它随父进程一起没），
+ * 代价是**新进程没有控制台窗口** ⇒ 用户「关掉 cmd 窗口」这个动作**杀不掉它**
+ * （2026-10-03 实测：占用 3000 的 PID 23304 的父进程 12816 已 GONE，标准孤儿）。
+ * 于是用户重开 bat 被挡、页面又还在线 ⇒ 只能去任务管理器手工找。
+ * 这个按钮把「停掉它」变成界面上的一下。
+ *
+ * 它是**真的要停**，不是「恢复原状」—— 点了之后网页会失去后端，
+ * 所以必须二次确认，且按钮与「重启」分开（别误点）。
+ */
+const stopping = ref(false);
+async function doStop(): Promise<void> {
+  if (stopping.value) return;
+  const ok = window.confirm(
+    '停止服务？\r\n\r\n'
+    + '· 后端会真的退出，网页将无法继续使用（本地缓存的已下载内容仍可读）；\r\n'
+    + '· 想再起来，双击 start-server.bat 即可。\r\n\r\n'
+    + '确定要停止吗？',
+  );
+  if (!ok) return;
+  stopping.value = true;
+  try {
+    const r = await fetch('/api/system/shutdown', { method: 'POST' })
+      .then((x) => x.json() as Promise<{ ok?: boolean; mode?: string; message?: string } | null>)
+      .catch(() => null);
+    if (!r) {
+      window.alert('停止失败：服务没有响应。');
+      return;
+    }
+    if (!r.ok) {
+      window.alert(r.message ?? '停止失败。');
+      return;
+    }
+    // 服务已收到退出指令：给个明确落点，别让用户对着「仍在线」的界面怀疑人生
+    window.alert('服务已停止。\n\n要再启动：双击 F:\\yuedu_PC\\start-server.bat');
+    sync.online = false;
+  } finally {
+    stopping.value = false;
+  }
+}
+
 onMounted(() => {
   void st.loadMeta();
 });
@@ -217,6 +261,15 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
         >
           <span class="nr-icon" :class="{ spin: restarting }">⟳</span>
           <span v-if="navMode === 'wide'" class="nr-text">{{ restarting ? '重启中…' : '重启' }}</span>
+        </button>
+        <!-- `#242` 停止服务：「重启」拉起的后台进程没有窗口 ⇒ 必须有个能真正停掉它的入口 -->
+        <button
+          class="nav-restart" :disabled="stopping" data-stop-btn
+          :title="stopping ? '正在停止…' : '停止服务（真退出；再启动请双击 start-server.bat）'"
+          @click="void doStop()"
+        >
+          <span class="nr-icon">⏻</span>
+          <span v-if="navMode === 'wide'" class="nr-text">{{ stopping ? '停止中…' : '停止' }}</span>
         </button>
       </div>
 

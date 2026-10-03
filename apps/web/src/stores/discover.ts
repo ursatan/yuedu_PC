@@ -46,10 +46,17 @@ interface DiscState {
   /** 交互输入态（Legado infoMap）：控件名 → 当前值；请求时以 filters.$input 回传 */
   inputs: Record<string, string>;
   /**
-   * **排队中的重算请求**（进行中改值用，只保留最后一次）。
-   * 见 `load()` 里 `b.loading` 分支的长注释：丢弃 = 子分类列表不刷新。
+   * **`#241` 请求序号** —— 每次发起 `load` 自增，用来判断「回来的响应是不是已经过时了」。
+   *
+   * ## 为什么 AbortController 还要配一个序号
+   * `abort()` 之后**旧请求仍有可能已经 resolve**（例如它刚好在 abort 生效前跑完了），
+   * 而 JS 的 `await` 无论如何都会拿到那个值 ⇒ 光靠 abort 会出现
+   * 「慢请求后到，把新分类的内容覆盖掉」这种**最难查**的竞态。
+   * 序号是第二道闸：写 `b.items` 之前先核对 `seq === b.seq`，不是当前这次就直接丢弃。
    */
-  queued: { action?: string; opts: { autoPickFirst?: boolean } } | null;
+  seq: number;
+  /** `#241` 当前在飞请求的中止器（换分类 / 换源 / 改值时先 abort 上一次） */
+  ctrl: AbortController | null;
   /**
    * —— 左侧栏「查看态」（**必须按 kind 分桶**）——
    *
@@ -83,7 +90,7 @@ interface DiscState {
 export type { DiscoverViewMode } from '../utils/discover-view-mode';
 
 function blank(): DiscState {
-  return { sourceId: '', loading: false, err: '', items: [], filters: [], hint: '', active: null, loadedAt: 0, page: 1, hasMore: false, loadingMore: false, refreshing: false, inputs: {}, queued: null, srcQuery: '', srcGroup: '', viewMode: loadViewMode() };
+  return { sourceId: '', loading: false, err: '', items: [], filters: [], hint: '', active: null, loadedAt: 0, page: 1, hasMore: false, loadingMore: false, refreshing: false, inputs: {}, seq: 0, ctrl: null, srcQuery: '', srcGroup: '', viewMode: loadViewMode() };
 }
 
 /** 发现页状态：home 拉首页 / category 按筛选组拉分类。按 kind 分桶互不干扰、跨路由保留。 */
@@ -120,38 +127,45 @@ export const useDiscoverStore = defineStore('discover', () => {
     const b = bucket(kind);
     if (!b.sourceId) return;
     /**
-     * ⚠️ **进行中改值必须排队，绝不能丢弃**（2026-09-23 修）。
+     * `#241` **中断上一次，立刻发这一次**（2026-10-03 用户实测后定的交互）。
      *
-     * 此前这里是 `if (!b.sourceId || b.loading) return;` —— 而 `setInput`（改 select/toggle/text）
-     * 与 `selectExplore`（点分类 chip）都是「清掉旧选择 → 立刻 load」的写法：
-     * 只要上一次 load 还在飞，这次改值就被**静默吞掉**，`exploreUrl` 脚本没重跑，
-     * 子分类列表保持旧的一批 —— 用户可见症状正是
-     * 「子分类有时展开、有时不展开」（取决于上一次请求是否刚好结束）。
+     * ## 之前错在哪（这是本仓第二次在同一处翻车，故完整记录）
+     * ① 最早是 `if (b.loading) return;` —— 飞行中改值被**静默吞掉**，
+     *    `exploreUrl` 没重跑 ⇒ 「子分类有时展开、有时不展开」（2026-09-23 修过一次）。
+     * ② 于是改成**排队**：记下最后一次参数，等当前这次跑完再补跑。
+     *    「不丢弃」是对的，但**等待**的体感是坏的：🏷七猫[官方]v3.1 的 exploreUrl
+     *    有 41 个 URL 项还要跑游客登录，单次 home 要 2~5s ⇒ 用户点了新分类 / 新源，
+     *    界面**干等上一个跑完**才动（用户原话：「感觉点置顶，过了一小会儿才动起来」同类体验）。
      *
-     * 触发条件很容易满足：🏷七猫[官方]v3.1 的 exploreUrl 有 41 个 URL 项、还要跑游客登录，
-     * 单次 home 就要 2~5s；在这期间点「📁 选择分组」「📜 分类」等 select 必然被吞。
+     * ## 现在的做法：abort + 序号
+     * · `b.ctrl?.abort()` —— 浏览器**立刻丢掉**旧响应，新请求马上发出；
+     * · `b.seq` 自增，写 `b.items` 前核对 —— 防「旧请求恰好在 abort 生效前跑完」造成的覆盖。
      *
-     * 对齐 Legado：`ExploreAdapter.Type.select.onItemSelected` 里 `infoMap[title] = …` 之后
-     * **必定执行 `kind.action`**（源的 action 内部会调 `java.refreshExplore()` → `reUiView`
-     * → `clearExploreKindsCache()` + 重跑 `exploreKinds()` → 刷新列表），没有任何「丢弃」路径。
+     * 对齐 Legado：`ExploreAdapter.Type.select.onItemSelected` 写完 infoMap 后
+     * **必定执行 `kind.action`**（内部 `java.refreshExplore()` → `clearExploreKindsCache()`
+     * + 重跑 `exploreKinds()`），没有任何「等上一次」的路径 —— 上游就是**直接重来**。
      *
-     * 做法：记下**最后一次**请求参数，当前请求结束后补跑（连点只保留最后一次，不堆积）。
+     * ⚠️ **不省源站带宽**：abort 只断掉浏览器这一侧的等待与响应体传输，
+     *   服务端已经发出去的 HTTP 请求仍会跑完。省的是「用户的等待」和一份响应体，
+     *   不是源站侧的流量（真要限流得在服务端做，见 `guard` 与批量基线的网络护栏）。
      */
-    if (b.loading) {
-      b.queued = { ...(action !== undefined ? { action } : {}), opts };
-      return;
-    }
+    b.ctrl?.abort();
+    const ctrl = new AbortController();
+    b.ctrl = ctrl;
+    const seq = ++b.seq;
     b.loading = true;
     b.err = '';
     let autoPicked = false;
     try {
       const act = b.active ? 'category' : 'home';
       const f = buildFilters(b, action);
-      const r = (await runAction(b.sourceId, act, { filters: f })) as {
+      const r = (await runAction(b.sourceId, act, { filters: f, signal: ctrl.signal })) as {
         items?: Array<Record<string, unknown>>;
         filters?: DiscState['filters'];
         hint?: string;
       };
+      // 过时响应：一律不写状态（abort 没赶上它已经回来了的情况）
+      if (seq !== b.seq) return;
       b.items = (r.items ?? []).map((it) => ({ ...it, sourceId: b.sourceId }));
       b.hint = r.hint ?? '';
       // 分类本地化：category 动作响应不返回 filters，保留已有分类（点「刷新分类」才重新拉取）
@@ -179,17 +193,15 @@ export const useDiscoverStore = defineStore('discover', () => {
       b.page = pg?.page ?? 1;
       b.hasMore = !!pg?.hasMore;
     } catch (e) {
+      // 被中断的请求不算错误（用户主动改了分类/源，旧响应没价值）
+      if (ctrl.signal.aborted || seq !== b.seq) return;
       b.err = String(e instanceof Error ? e.message : e);
     } finally {
-      b.loading = false;
-    }
-    // 补跑排队中的那次（改值/按钮动作在飞行期间到达）—— 先于 autoPickFirst，
-    // 因为补跑本身就是更「新」的用户意图。
-    const queued = b.queued;
-    b.queued = null;
-    if (queued) {
-      await load(kind, queued.action, queued.opts);
-      return;
+      // 只有「当前这次」能改 loading，否则旧请求的 finally 会把新请求的转圈取消掉
+      if (seq === b.seq) {
+        b.loading = false;
+        b.ctrl = null;
+      }
     }
     if (autoPicked) await load(kind); // 选中后立即拉该分类内容卡片
   }
@@ -217,35 +229,56 @@ export const useDiscoverStore = defineStore('discover', () => {
     void load(kind, action);
   }
 
-  /** 右栏「刷新」：只重拉当前分类（或首页）内容卡片，分类栏保持本地不动 */
+  /**
+   * 右栏「刷新」：只重拉当前分类（或首页）内容卡片，分类栏保持本地不动。
+   *
+   * `#241`：它同样走 `b.ctrl` —— 刷新途中用户改了分类，那次刷新的结果必须作废
+   * （否则会把上一个分类的内容盖回来）。序号也共用 `b.seq`，语义与 `load` 一致。
+   */
   async function refreshContent(kind: string) {
     const b = bucket(kind);
     if (!b.sourceId || b.loading || b.refreshing) return;
+    b.ctrl?.abort();
+    const ctrl = new AbortController();
+    b.ctrl = ctrl;
+    const seq = ++b.seq;
     b.refreshing = true; // 只驱动右栏刷新按钮；左栏「刷新分类」看 b.loading
     b.err = '';
     try {
       const act = b.active ? 'category' : 'home';
       const f = buildFilters(b);
-      const r = (await runAction(b.sourceId, act, { filters: f })) as {
+      const r = (await runAction(b.sourceId, act, { filters: f, signal: ctrl.signal })) as {
         items?: Array<Record<string, unknown>>;
         page?: { page?: number; hasMore?: boolean };
       };
+      if (seq !== b.seq) return;
       b.items = (r.items ?? []).map((it) => ({ ...it, sourceId: b.sourceId }));
       b.loadedAt = Date.now();
       b.page = r.page?.page ?? 1;
       b.hasMore = !!r.page?.hasMore;
       // filters 刻意不更新——分类只在「刷新分类」时重建
     } catch (e) {
+      if (ctrl.signal.aborted || seq !== b.seq) return;
       b.err = String(e instanceof Error ? e.message : e);
     } finally {
-      b.refreshing = false;
+      if (seq === b.seq) {
+        b.refreshing = false;
+        b.ctrl = null;
+      }
     }
   }
 
-  /** 滚动到底追加下一页（仅在有激活分类时；home 无分页） */
+  /**
+   * 滚动到底追加下一页（仅在有激活分类时；home 无分页）。
+   *
+   * `#241`：翻页**不参与** abort —— 它是「同一视图的延续」，中途换分类时
+   * 由那次 `load` 把 `b.items` 整体换掉；这里用序号挡住「翻页结果晚到、拼到新分类上」。
+   * 序号必须共用 `b.seq`：换了分类后这次翻页就是过时的。
+   */
   async function loadMore(kind: string) {
     const b = bucket(kind);
     if (!b.sourceId || b.loading || b.loadingMore || !b.hasMore) return;
+    const seq = b.seq; // 不自增：只「读」当前这一版的身份
     b.loadingMore = true;
     b.err = '';
     try {
@@ -260,6 +293,7 @@ export const useDiscoverStore = defineStore('discover', () => {
         items?: Array<Record<string, unknown>>;
         page?: { page?: number; hasMore?: boolean };
       };
+      if (seq !== b.seq) return; // 期间换了分类/源 ⇒ 这一页属于旧视图，丢弃
       const fresh = (r.items ?? []).filter((n) => !b.items.some((o) => JSON.stringify(o.payload) === JSON.stringify(n.payload)));
       b.items = [...b.items, ...fresh.map((it) => ({ ...it, sourceId: b.sourceId }))];
       b.page = r.page?.page ?? nextPage;
@@ -267,6 +301,7 @@ export const useDiscoverStore = defineStore('discover', () => {
       // 护栏：源对翻页参数无响应（返回重复内容）时视为没有下一页，避免无限追加
       if (!fresh.length) b.hasMore = false;
     } catch (e) {
+      if (seq !== b.seq) return;
       b.err = String(e instanceof Error ? e.message : e);
     } finally {
       b.loadingMore = false;
@@ -279,6 +314,14 @@ export const useDiscoverStore = defineStore('discover', () => {
     void load(kind);
   }
 
+  /**
+   * 换源（点左栏另一个源 / 点「刷新分类」）。
+   *
+   * `#241`：旧源那次请求**直接作废**（`load` 里 abort + 序号），不等它跑完 ——
+   * 用户问的正是这个：「点另一个源，是中断原来那个，还是等它加载完？」
+   * 答：**中断**。理由与 Legado 一致（见 `load()` 的注释）—— 上游换源就是重置后重跑，
+   * 没有「排队等前一个」这条路径；等只会在慢源上白等好几秒。
+   */
   function onSourceChange(kind: string) {
     const b = bucket(kind);
     b.active = null;
@@ -286,7 +329,6 @@ export const useDiscoverStore = defineStore('discover', () => {
     b.items = [];
     b.err = '';
     b.inputs = {}; // 切源/刷新分类：交互输入态重置（Legado 按源独立存 infoMap）
-    b.queued = null; // 换源是「全新意图」，飞行期间排队的旧请求作废
     void load(kind, undefined, { autoPickFirst: true });
   }
 
@@ -295,7 +337,7 @@ export const useDiscoverStore = defineStore('discover', () => {
    * → `SourceLoginJsExtensions.Callback.reUiView` → `clearExploreKindsCache()` + 重跑 `exploreKinds()`）。
    *
    * 与 `onSourceChange` 的区别：那个是「换源/重置」（会清掉交互输入态），这个只重算。
-   * 交互控件改值现在会自动重算（见 `load()` 的排队逻辑），所以这个按钮是手动兜底。
+   * 交互控件改值会自动重算（见 `load()` 的中断逻辑），所以这个按钮是手动兜底。
    */
   async function reloadCategories(kind: string) {
     const b = bucket(kind);

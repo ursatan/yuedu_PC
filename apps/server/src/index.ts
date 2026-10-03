@@ -150,6 +150,7 @@ let renderBridgePort = Number(process.env.YUEDU_RENDER_PORT ?? 0);
 const webRenderer = createLayeredRenderer({ bridgePort: () => renderBridgePort });
 console.log(`[yuedu] 渲染层：${webRenderer.layer()}`);
 
+
 const hub = new EngineHub({
   timeoutMs: 60_000, // Legado callTimeout（HttpHelper.kt:62）
   // M4：worker 池沙箱 —— ctx.sandbox 的 JS 在独立线程执行，硬超时自动 terminate
@@ -306,6 +307,13 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
      *   CMS 源恒 `video`（AppleCMS 就是影视站）—— 这是**能力层面的事实**，不是配置。
      */
     sourceType: sourceTypeOf(s.kind, num('bookSourceType')),
+    /**
+     * `#238` **是否处于置顶态** —— 由服务端的置顶名单决定（不是前端拿 `customOrder` 猜的）。
+     *
+     * 为什么必须服务端给：多源置顶时，好几个源的 `customOrder` 都比别的小
+     * ⇒ 前端「严格小于其余所有源」那种判据**只可能有一个**成立。
+     */
+    pinned: pinState.ids.includes(s.id),
   };
 }
 
@@ -1235,6 +1243,49 @@ app.get('/api/diag', async (req) => {
 });
 
 /**
+ * **`#242` 停止服务**（侧栏底部「停止」按钮，与「重启」成对）。
+ *
+ * ## 为什么必须有这个端点
+ * `#225` 的重启端点用 `detached: true` 拉起新进程（否则它会随父进程一起没）。
+ * 代价是**新进程没有控制台** ⇒ 用户「关掉 cmd 窗口」这个动作**杀不掉它**
+ * （2026-10-03 实测：占用 3000 的 PID 23304 其 PPID 12816 已 GONE，典型的孤儿）。
+ * 于是用户重开 bat 被挡，而页面上又还显示在线 —— 只能去任务管理器手工找。
+ * 这个端点让「停掉它」变成界面上一个按钮。
+ *
+ * ## 兜底：`managed`（Electron 外壳托管）时**不停**
+ * 外壳有看门狗（server 退出 3s 后自动拉起）⇒ 单纯 exit 只会原地复活。
+ * 这种情况下返回 `mode: 'shell'` 并明确告诉用户「桌面外壳会自动拉起，请退出桌面程序」。
+ */
+app.post('/api/system/shutdown', async (_req, reply) => {
+  const managed = process.env.YUEDU_MANAGED_BY_SHELL === '1';
+  if (managed) {
+    reply.send({
+      ok: false,
+      mode: 'shell',
+      message: '服务由桌面外壳托管，退出后会被自动拉起 —— 请直接退出桌面程序（它会一并带走服务）',
+    });
+    return;
+  }
+  // 先回响应再退出，否则浏览器只看到「连接被重置」，分不清是停成功还是崩了
+  reply.send({ ok: true, mode: 'exit', pid: process.pid });
+  setTimeout(() => {
+    // ★ 顺序要紧：**先清 PID 文件，再 `app.close()`**（探针实测踩出来的）。
+    //   `app.close()` 要等所有连接关掉，而**本端点自己那条 keep-alive 连接还没断**
+    //   ⇒ 它可能长时间挂着，于是排在后面的 `clearPidFile()` 永远等不到执行，
+    //   留下一个指向已死进程的 PID 文件（下次 `start-server.bat` 会拿它当「占用者」判断依据）。
+    clearPidFile();
+    void (async () => {
+      try {
+        await app.close();
+      } catch (e) {
+        console.warn('[shutdown] 关闭监听出错（不影响退出）：', e instanceof Error ? e.message : String(e));
+      }
+      process.exit(0);
+    })();
+  }, 150);
+});
+
+/**
  * **`#225` 重启服务**（侧栏底部「重启」按钮）。
  *
  * ⚠️ 两种运行形态必须分开处理，否则会**起两份服务抢同一个端口**：
@@ -1473,7 +1524,7 @@ app.put<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
 });
 
 /**
- * 源**置顶 / 置底**（`#166`）。
+ * 源**置顶 / 置底**（`#166`）+ **多源置顶名单**（`#238`）。
  *
  * ## 为什么用 `customOrder`，不新增字段
  * 上游 `BookSource.customOrder: Int = 0`（`BookSource.kt:46`），且**所有源查询都是
@@ -1482,61 +1533,159 @@ app.put<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
  * 这是**上游已有的实体**，所以**不需要**往共享契约上加本仓扩展字段
  * （加扩展字段要区分「上游有/本仓有」，能不加就不加）。
  *
- * ## 为什么单开一个端点，而不是让前端 PUT 整个源
- * `PUT /api/sources/:id` 是**全量替换**（`hub.replaceSource`）—— 前端必须把整份源原样回传，
- * 少一个字段就把源改坏。而这件事只需要动**一个数字** ⇒ 服务端自己读改写，客户端不参与。
+ * ## `#238` 为什么必须另存一份「置顶名单」
+ * 2026-10-03 用户实测推翻了原实现的两个假设：
+ *  ① **允许多个源同时置顶**。前端原判据是「`customOrder` 严格小于其余所有源」
+ *     ⇒ 数学上**只可能有一个**满足 ⇒ 点第三个时前两个的箭头就掉回未置顶。
+ *  ② **置顶态要跨刷新存活**。原实现的 `orderBeforePin` 是前端内存 `Map`，刷新即丢；
+ *     而且「取消置顶要排回原位」这件事服务端**根本算不出来**
+ *     （置顶把它覆盖成了 `min−1`，那个数字不含任何原信息）。
  *
- * `position` 缺省 = `top`（置顶是更常用的那个）。
+ * ⇒ 落一份**有序名单**到 `<DATA_DIR>/source-pins.json`：数组顺序 = 用户的置顶先后，
+ *   `saved` 记每个源**置顶前**的 `customOrder` ⇒ 取消时能精确还原。
+ *   最后置顶的排在**最顶**（`unshift`），这与用户要求一致，也与 Legado 的
+ *   `BookSourceViewModel.topSource`（`minOrder - 1 - index`，越靠前越小）同一套语义。
+ *
+ * ⚠️ 名单存**独立文件**而**不是**塞进源实体：源实体会跟着导出/导入到处跑（用户的源是共享的），
+ *   私有字段污染用户数据；名单是**本机 UI 偏好**，与源内容无关。
  */
-app.post<{ Params: { id: string }; Body: { position?: 'top' | 'bottom' | 'reset'; restoreOrder?: number } }>(
+interface PinState {
+  /** 置顶名单，**索引 0 = 最顶**（最后置顶的在最前） */
+  ids: string[];
+  /** 置顶前的 `customOrder`，取消置顶时精确还原 */
+  saved: Record<string, number>;
+}
+
+let pinState: PinState = { ids: [], saved: {} };
+/**
+ * `#238` 名单落盘：**独立文件 + 同步写**，不进 `hub.storage`。
+ *
+ * ## 为什么不用 KV（这是实测踩出来的，不是偏好）
+ * `createFileKeyValueStore` 是「内存 Map + **300ms 防抖**写文件」（`core/src/store.ts:62-68`）。
+ * 探针实测：连续置顶/取消后**直接 kill 进程**，`kv.json` 里**一个键都没有** ——
+ * 防抖窗口内的写全丢了，而**同一时刻 `customOrder` 已经写进源文件落盘了**
+ * ⇒ 重启后「顺序还是置顶后的样子，但没有任何源被标记为置顶」，
+ *   按钮图标全回未置顶，而且用户**再点一次会把它排到最顶而不是取消**（原值也没了）。
+ * 这是「数据写了一半」的不可逆损坏，比丢个 UI 偏好严重得多。
+ *
+ * 置顶是**低频**操作（用户手点），同步写几十字节的 JSON 完全不心疼。
+ */
+const PINS_FILE = path.join(DATA_DIR, 'source-pins.json');
+
+function loadPins(): PinState {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(PINS_FILE, 'utf8')) as Partial<PinState>;
+    return {
+      ids: Array.isArray(parsed.ids) ? parsed.ids.filter((x) => typeof x === 'string') : [],
+      saved: parsed.saved && typeof parsed.saved === 'object' ? (parsed.saved as Record<string, number>) : {},
+    };
+  } catch {
+    // 首次运行 / 文件不存在 / 损坏 ⇒ 空名单（置顶是纯 UI 偏好，丢了不该阻断启动）
+    return { ids: [], saved: {} };
+  }
+}
+
+/** 同步落盘（见上：防抖会丢） */
+function savePins(): void {
+  try {
+    fs.mkdirSync(path.dirname(PINS_FILE), { recursive: true });
+    // 先写临时文件再 rename：断电/强杀时不会留下半截 JSON（rename 在同卷上是原子的）
+    const tmp = `${PINS_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(pinState, null, 2), 'utf8');
+    fs.renameSync(tmp, PINS_FILE);
+  } catch (e) {
+    // 落盘失败要让用户看得见：置顶态丢了但顺序已改 = 状态不一致（见上）
+    console.error('[yuedu] 置顶名单落盘失败：', e instanceof Error ? e.message : String(e));
+  }
+}
+
+pinState = loadPins();
+// 源可能已被删 ⇒ 名单里的悬空 id 清掉，否则它会一直占着一个排序位
+pinState.ids = pinState.ids.filter((id) => hub.sources.has(id));
+if (pinState.ids.length) console.log(`[yuedu] 置顶名单：${pinState.ids.length} 个（最顶 = ${pinState.ids[0]}）`);
+
+const isPinned = (id: string): boolean => pinState.ids.includes(id);
+
+/**
+ * 按名单重算所有置顶源的 `customOrder`（落盘 + 记忆）。
+ *
+ * 取值规则（**必须与 `BookSourceDao` 的 `order by customOrder asc` 一致**）：
+ *   设非置顶源的最小 `customOrder` 为 `base`（没有非置顶源时取 0），
+ *   名单里第 i 个（0 = 最顶）拿 `base - ids.length + i`
+ *   ⇒ 最顶那个最小、整组都排在所有非置顶源之前，且组内顺序 = 用户的置顶先后。
+ */
+async function applyPinOrder(): Promise<void> {
+  const orders = hub
+    .listSources()
+    .map((x) => ({ id: x.id, n: Number((x.raw as Record<string, unknown>)['customOrder'] ?? 0) }))
+    .filter((x) => Number.isFinite(x.n));
+  const base = Math.min(0, ...orders.filter((x) => !isPinned(x.id)).map((x) => x.n));
+  const n = pinState.ids.length;
+  for (let i = 0; i < n; i += 1) {
+    const id = pinState.ids[i]!;
+    const s = hub.sources.get(id);
+    if (!s) continue; // 源已删 ⇒ 名单里的它由 cleanupPins 清掉，这里跳过避免复活
+    (s.raw as Record<string, unknown>)['customOrder'] = base - n + i;
+    persistSource(id);
+  }
+}
+
+/** 清掉名单里已不存在的源（源被删后不留悬空 id，否则它会一直占着一个排序位） */
+function cleanupPins(): void {
+  const before = pinState.ids.length;
+  pinState.ids = pinState.ids.filter((id) => hub.sources.has(id));
+  if (pinState.ids.length !== before) savePins();
+}
+
+app.post<{ Params: { id: string }; Body: { position?: 'top' | 'bottom' | 'reset' } }>(
   '/api/sources/:id/order',
   async (req, reply) => {
     const s = hub.sources.get(req.params.id);
     if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
     const raw0 = s.raw as Record<string, unknown>;
-    /**
-     * `#236` **取消置顶**（`position: 'reset'`）—— 排回**置顶前**的位置。
-     *
-     * ## 为什么需要它
-     * 置顶的实现是「把 `customOrder` 改成全局 min − 1」⇒ **原值被覆盖了**，
-     * 光看服务端数据**无法**还原（`Math.min(0, ...) - 1` 这个数不含任何原信息）。
-     * ⇒ 由**前端**在置顶那一刻把原值记下来，取消时回传（`restoreOrder`）。
-     *
-     * ## 没有 `restoreOrder` 时怎么办
-     * 回落 `0` —— 上游 `BookSource.customOrder` 的默认值就是 `0`
-     * （`BookSource.kt:46`）⇒ 对绝大多数从没手动排过序的源就是**原位**。
-     * ⚠️ 前端刷新后会丢记忆（Map 在内存里）⇒ 刷新后取消置顶会回到 0 而不是原值。
-     *   这是**有意接受的代价**：为此在源实体里存一个私有字段，会跟着导出/导入到处跑，
-     *   收益（少数情况下的精确还原）远小于代价（污染用户数据）。
-     */
-    if (req.body?.position === 'reset') {
-      const restore = Number(req.body?.restoreOrder);
-      const next = Number.isFinite(restore) ? Math.round(restore) : 0;
-      raw0['customOrder'] = next;
-      persistSource(req.params.id);
-      return { ok: true, id: req.params.id, position: 'reset', customOrder: next, approximated: !Number.isFinite(restore) };
+    const id = req.params.id;
+    const position = req.body?.position ?? 'top';
+
+    if (position === 'reset') {
+      // 取消置顶 ⇒ 排回**置顶前**的位置（`pinState.saved` 里有精确原值）
+      pinState.ids = pinState.ids.filter((x) => x !== id);
+      const back = pinState.saved[id];
+      delete pinState.saved[id];
+      raw0['customOrder'] = typeof back === 'number' && Number.isFinite(back) ? back : 0;
+      persistSource(id);
+      savePins();
+      // 名单变短 ⇒ 其余置顶源的 customOrder 要重排（否则中间会留一个空档）
+      await applyPinOrder();
+      return { ok: true, id, position: 'reset', customOrder: raw0['customOrder'], pinned: pinState.ids, approximated: typeof back !== 'number' };
     }
-    const position = req.body?.position === 'bottom' ? 'bottom' : 'top';
-    /**
-     * 取极值的范围 = **全部源**（不是「同 kind」）。
-     *
-     * 为什么：**源管理**页默认把 legado / maccms 混在一个列表里显示，而该列表就是按
-     * `customOrder` 排的。若只在同 kind 内取极值，对一个「本 kind 只有它一个」的源点「置底」
-     * 会算出和原来一样的量级 ⇒ **列表纹丝不动**（实测：maccms 源置底后仍在中部）。
-     *
-     * 用**全局**极值则两全：
-     *  · 混合列表里，置顶真的到最前、置底真的到最后；
-     *  · 逐 kind 看结果**完全相同** —— 因为 `全局 min − 1 < 任何 kind 的 min`，
-     *    所以它仍是本 kind 的第一个；`全局 max + 1 > 任何 kind 的 max` 同理。
-     */
-    const orders = hub
-      .listSources()
-      .map((x) => Number((x.raw as Record<string, unknown>)['customOrder'] ?? 0))
-      .filter((n) => Number.isFinite(n));
-    raw0['customOrder'] =
-      position === 'top' ? Math.min(0, ...orders) - 1 : Math.max(0, ...orders) + 1;
-    persistSource(req.params.id);
-    return { ok: true, id: req.params.id, position, customOrder: raw0['customOrder'] };
+
+    if (position === 'bottom') {
+      // 置底 = 退出置顶名单 + 拿到全局 max+1（与 `#166` 原语义一致）
+      pinState.ids = pinState.ids.filter((x) => x !== id);
+      delete pinState.saved[id];
+      const maxOrder = Math.max(
+        0,
+        ...hub
+          .listSources()
+          .map((x) => Number((x.raw as Record<string, unknown>)['customOrder'] ?? 0))
+          .filter((n2) => Number.isFinite(n2)),
+      );
+      raw0['customOrder'] = maxOrder + 1;
+      persistSource(id);
+      savePins();
+      await applyPinOrder();
+      return { ok: true, id, position, customOrder: raw0['customOrder'], pinned: pinState.ids };
+    }
+
+    // ★ 置顶：记住原值（只在第一次置顶时记）→ 提到名单最前 → 重排
+    if (!isPinned(id)) {
+      const cur = Number(raw0['customOrder'] ?? 0);
+      if (Number.isFinite(cur)) pinState.saved[id] = cur;
+    }
+    pinState.ids = [id, ...pinState.ids.filter((x) => x !== id)];
+    savePins();
+    await applyPinOrder();
+    return { ok: true, id, position: 'top', customOrder: Number(raw0['customOrder'] ?? 0), pinned: pinState.ids };
   },
 );
 
@@ -1628,6 +1777,8 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) =>
   const isFile = !!fileForSource(req.params.id); // 要在删除前判断
   const ok = hub.removeSource(req.params.id);
   if (!ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  // `#238` 置顶名单里不能留悬空 id（它会一直占着一个排序位，且 applyPinOrder 会跳过它）
+  cleanupPins();
   // 文件源不删磁盘文件，只记墓碑（可「恢复已删除」一键还原）；用户源直接从覆盖层移除
   overlay.forget(req.params.id);
   overlay.persist();
@@ -2412,7 +2563,53 @@ async function run(){
 
 app.listen({ port: PORT, host: '127.0.0.1' }).then(() => {
   console.log(`[yuedu] server listening on http://127.0.0.1:${PORT}`);
+  writePidFile();
 });
+
+/**
+ * `#242` **PID 文件**（`data/server.pid`）—— 让「端口被占」这件事能被说清楚。
+ *
+ * ## 要解决的真实故障（2026-10-03 用户实测）
+ * 用户「关掉了 cmd 窗口」，再双击 `start-server.bat` 被挡：
+ * `[YueDu] Port 3000 is ALREADY in use.` 让他以为服务已经停了。
+ * 实际占用者是一个**父进程已消失的孤儿**（实测 PID 23304，PPID 12816 已 GONE）——
+ * 它是 `#225` 重启端点用 `detached: true` 拉起来的（见 restart 端点的注释：
+ * 非 detached 的子进程会随父进程一起没，所以必须 detached）。
+ * ⇒ **关 cmd 窗口关不掉它**（它本来就没有控制台），用户陷入「关了又占着」的僵局。
+ *
+ * 落 PID 文件后：`start-server.bat` 能说出「占用者是本项目的服务，PID=xxxx」，
+ * 端点 `/api/system/shutdown` 也能由用户直接把它停掉 —— 不必再去找进程管理器。
+ *
+ * ## 为什么不能只靠端口号
+ * 端口只能证明「有东西在听」，不能证明「那东西是我们自己起的」。
+ * PID 文件里额外记 `port` / `argv` / `startedAt`，供脚本与端点核对，避免误杀别人的进程。
+ */
+const PID_FILE = path.join(DATA_DIR, 'server.pid');
+
+function writePidFile(): void {
+  try {
+    fs.writeFileSync(
+      PID_FILE,
+      JSON.stringify({ pid: process.pid, port: PORT, argv: process.argv.slice(1), startedAt: new Date().toISOString() }, null, 2),
+      'utf8',
+    );
+  } catch (e) {
+    // 写不了不能影响服务（顶多用户仍然只能用老办法停它）
+    console.warn('[yuedu] 写 PID 文件失败：', e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** 清 PID 文件 —— 只在**文件里记的确实是自己**时才删（别把别人的记录抹掉） */
+function clearPidFile(): void {
+  try {
+    if (!fs.existsSync(PID_FILE)) return;
+    const rec = JSON.parse(fs.readFileSync(PID_FILE, 'utf8')) as { pid?: number };
+    if (rec.pid !== process.pid) return;
+    fs.unlinkSync(PID_FILE);
+  } catch {
+    /* 清不掉不影响退出 */
+  }
+}
 
 // 进程级容错：未捕获的异步异常只记日志，不让整个服务退出（桌面/浏览器都会因此黑屏）
 //
@@ -2426,6 +2623,9 @@ for (const sig of ['SIGINT', 'SIGTERM', 'exit'] as const) {
     // 所以在 'exit' 事件里调用也能跑完；JSON 实现同理（flush 索引）。
     if (userStoreRef) void userStoreRef.close();
     blobStore.close();
+    // `#242`：顺手清掉自己的 PID 文件（重启端点 spawn 出来的那个进程退出时，
+    // 不清会让下次 `start-server.bat` 拿到一个已经不存在的 PID，误判「没人占用」）。
+    clearPidFile();
   });
 }
 process.on('unhandledRejection', (r) => console.error('[yuedu] unhandledRejection:', r));

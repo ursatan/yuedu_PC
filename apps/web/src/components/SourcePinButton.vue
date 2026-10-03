@@ -20,11 +20,11 @@
   <button
     class="pin-btn"
     :class="{ on: pinned, block }"
-    :title="pinned ? '取消置顶（排回原来的位置）' : '置顶这个源（只影响本机源的显示顺序）'"
+    :title="tip"
     :aria-pressed="pinned"
     @click.stop="onToggle"
   >
-    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+    <svg viewBox="0 16 16" width="13" height="13" aria-hidden="true">
       <!-- 箭杆 + 箭头 -->
       <path
         d="M8 13V4.5M8 3l-3.2 3.4M8 3l3.2 3.4"
@@ -52,6 +52,20 @@ const st = useSourcesStore();
 
 /** 判定放在组件里 ⇒ 三处调用点只管渲染，规则只有一份 */
 const pinned = computed(() => st.isPinned(props.id));
+
+/**
+ * `#238` 允许多个源同时置顶 ⇒ tooltip 必须说清「我排第几」。
+ *
+ * 用户 2026-10-03 的原话：「点击多个源置顶……最后置顶的在最顶」——
+ * 有了多个置顶源，光说「已置顶」用户会不知道**这一个是第几**，
+ * 也不知道再点一下会发生什么。tooltip 承担这两件事（悬停即可看到，不占界面）。
+ */
+const tip = computed(() => {
+  if (!pinned.value) return '置顶这个源（排到列表最顶；可以置顶多个，越晚置顶越靠上）';
+  const rank = st.pinRank(props.id);
+  const head = rank ? `已置顶（第 ${rank} 位，最后置顶的排最顶）` : '已置顶';
+  return `${head} · 点击取消置顶，排回原来的位置`;
+});
 
 function onToggle(): void {
   emit('toggle', props.id);

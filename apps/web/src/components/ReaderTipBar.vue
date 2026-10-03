@@ -142,11 +142,22 @@ const lineStyle = computed(() => normaliseTipLineStyle(isHeader.value ? s.value.
 .rd-tip-line.rd-tip-header { border-bottom: 1px solid var(--rd-tip-divider, currentColor); }
 .rd-tip-line.rd-tip-footer { border-top: 1px solid var(--rd-tip-divider, currentColor); }
 
-/* 虚线 / 点线：只换 border-style，位置不动。
-   ★ 用 `data-line` 属性而不是 `[style*='--rd-tip-line-style: dashed']` 匹配 style 字符串 ——
-     后者依赖 Vue 把自定义属性序列化成什么格式（`: dashed` 前的空格都可能变），脆得没法维护。 */
-.rd-tip-line[data-line='dashed'] { border-style: dashed; }
-.rd-tip-line[data-line='dotted'] { border-style: dotted; }
+/* ★★ 虚线 / 点线：**必须用单边属性**，不能写 `border-style` 简写（2026-10-03 用户实测修）。
+ *
+ * ## 事故原委
+ * `.rd-tip-header` 只声明了 `border-bottom: 1px solid …`，其余三边的 `border-width`
+ * 仍是初始值 `medium`（约 3px）。而 `border-style: dashed` 是**四边简写** ——
+ * 它把上/左/右三边的 style 也改成 dashed，那三边于是「凭空长出」3px 虚线
+ * ⇒ 用户看到的是「虚线把整个盒子都框起来了」，而他只要一条下边线。
+ * （实线/双线/波浪线没事：实线走的是单边 `border-bottom`，双线/波浪走 `::after`。）
+ *
+ * 修法：按方向写单边属性 —— 页眉只改 `border-bottom-style`，页脚只改 `border-top-style`。
+ * ★ 用 `data-line` 属性而不是 `[style*='--rd-tip-line-style: dashed']` 匹配 style 字符串 ——
+ *   后者依赖 Vue 把自定义属性序列化成什么格式（`: dashed` 前的空格都可能变），脆得没法维护。 */
+.rd-tip-line.rd-tip-header[data-line='dashed'] { border-bottom-style: dashed; }
+.rd-tip-line.rd-tip-header[data-line='dotted'] { border-bottom-style: dotted; }
+.rd-tip-line.rd-tip-footer[data-line='dashed'] { border-top-style: dashed; }
+.rd-tip-line.rd-tip-footer[data-line='dotted'] { border-top-style: dotted; }
 
 /* 双线 / 波浪线：去掉 border，改用伪元素画「线-隙-线」 */
 .rd-tip-line[data-line='double'],

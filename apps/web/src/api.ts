@@ -36,6 +36,13 @@ export interface SourceInfo {
    * ⚠️ 与 `kind` 正交：`kind` = 引擎（legado/maccms/demo），`sourceType` = 内容形态。
    */
   sourceType?: 'text' | 'audio' | 'image' | 'file' | 'video';
+  /**
+   * `#238` **是否处于置顶态** —— 由服务端的置顶名单给出（`/api/sources` 每项都带）。
+   *
+   * ⚠️ **别再用 `customOrder` 猜**：多源置顶时好几个源的值都比别的小，
+   * 「严格小于其余所有源」那种判据数学上只可能有一个成立（这正是 #238 修的缺陷）。
+   */
+  pinned?: boolean;
   lastUpdateTime?: number;
 }
 
@@ -175,22 +182,26 @@ export async function deleteSource(id: string): Promise<void> {
 }
 
 /**
- * 源**置顶 / 置底**（`#166`）。
+ * 源**置顶 / 置底 / 取消置顶**（`#166` / `#238`）。
  *
- * 服务端只改 `customOrder` 一个数字并落盘（上游 `BookSource.customOrder`，
+ * 服务端只改 `customOrder` 并落盘（上游 `BookSource.customOrder`，
  * 见 `BookSource.kt:46` 与 `BookSourceDao.kt` 的 `order by customOrder asc`）。
  * ★ **不要**改用 `updateSource()` 传整份源来实现这件事 —— 那是全量替换，客户端少回传一个字段就把源改坏。
+ *
+ * `#238` 起「置顶态」由**服务端的有序名单**维护 ⇒
+ *  · 支持**多个源同时置顶**，最后置顶的排在最顶；
+ *  · 取消置顶能**精确排回置顶前**的位置（原值存在服务端，不再依赖前端内存 Map）；
+ *  · 返回 `pinned`（当前完整名单，索引 0 = 最顶）与 `customOrder`（受影响源的新值）
+ *    ⇒ 前端**就地更新**那一行即可，不必全量重拉 570 个源（那正是「点一下要等一会儿」的成因）。
  */
 export async function setSourceOrder(
   id: string,
   position: 'top' | 'bottom' | 'reset',
-  /** `#236` 取消置顶时回传「置顶前的 customOrder」——不传则服务端回落到 0（上游默认值） */
-  restoreOrder?: number,
-): Promise<{ ok: boolean; customOrder: number; approximated?: boolean }> {
+): Promise<{ ok: boolean; customOrder: number; pinned?: string[]; approximated?: boolean }> {
   const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/order`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ position, ...(typeof restoreOrder === 'number' ? { restoreOrder } : {}) }),
+    body: JSON.stringify({ position }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));
@@ -205,12 +216,34 @@ export async function validateAll(): Promise<ValidateSummary> {
 export async function runAction(
   sourceId: string,
   action: string,
-  opts: { keyword?: string; page?: number; id?: string; filters?: Record<string, string>; extra?: Record<string, unknown> } = {},
+  opts: {
+    keyword?: string;
+    page?: number;
+    id?: string;
+    filters?: Record<string, string>;
+    extra?: Record<string, unknown>;
+    /**
+     * `#241` **中断上一次请求**。
+     *
+     * 为什么要它：发现页切分类 / 切源时，旧请求还在飞（有的源单次 home 要 2~5s）。
+     * 旧实现是「排队等它跑完」⇒ 用户点了新分类要干等好几秒。
+     * `AbortController` 能让浏览器**立刻丢掉这个响应**（连接一起断掉），
+     * 新请求立即发出。
+     *
+     * ⚠️ 服务端**不会**因此停止手上的活（它已经把请求发给源站了）——
+     *   这里省掉的是「用户等它」和「一份响应体传输」，不是源站侧的请求。
+     *   这一点在 `stores/discover.ts` 的注释里也写明了，避免误以为省了带宽。
+     */
+    signal?: AbortSignal;
+  } = {},
 ): Promise<unknown> {
+  // ★ `signal` 只给 fetch 用，**不能**进 body（JSON.stringify 会把它序列化成 `{}` 发给服务端）
+  const { signal, ...bodyOpts } = opts;
   const r = await fetch(`${BASE}/run`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sourceId, action, ...opts }),
+    body: JSON.stringify({ sourceId, action, ...bodyOpts }),
+    signal,
   });
   const j = await r.json();
   if (!r.ok) throw new Error(describeRunError(j, r.status));

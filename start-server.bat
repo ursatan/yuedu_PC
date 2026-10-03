@@ -25,16 +25,71 @@ for /f "delims=" %%D in ('dir /b /o-n "C:\Users\SATAN\.workbuddy\binaries\node\v
 if not defined NODE set "NODE=node"
 
 rem ---- refuse to start twice (port already taken) --------------------
-set "BUSY="
-for /f "delims=" %%L in ('netstat -ano ^| findstr /r /c:":3000 .*LISTENING" 2^>nul') do set "BUSY=1"
-if defined BUSY (
-  echo [YueDu] Port 3000 is ALREADY in use.
-  echo [YueDu] The server is probably already running - just open http://127.0.0.1:3000
-  echo [YueDu] To restart it: close the old server window first, then run this again.
-  echo.
-  pause
-  exit /b 1
+rem #242: the old "just tell them to close the window" advice was WRONG for
+rem services started by the in-app Restart button (detached, no console):
+rem closing the cmd window does NOT kill them, so the user gets stuck in a
+rem "closed it, still busy" loop. Now we read data\server.pid, and if the
+rem listener really is our own server, offer to stop it and continue.
+rem NOTE: kept FLAT (no parenthesised blocks) on purpose -- inside a block,
+rem %VAR% is expanded at parse time, so a value set inside the block reads
+rem back empty. Labels + goto are the reliable way in a .bat.
+set "BUSY_PID="
+for /f "tokens=5" %%P in ('netstat -ano ^| findstr /r /c:":3000 .*LISTENING" 2^>nul') do set "BUSY_PID=%%P"
+if not defined BUSY_PID goto :portok
+
+echo.
+echo [YueDu] Port 3000 is ALREADY in use. by PID %BUSY_PID%
+
+set "OWN_PID="
+if exist "F:\yuedu_PC\data\server.pid" (
+  for /f "usebackq delims=" %%J in ("F:\yuedu_PC\data\server.pid") do (
+    echo %%J | findstr /r /c:"\"pid\": *%BUSY_PID%[,} ]" >nul && set "OWN_PID=%BUSY_PID%"
+  )
 )
+
+if not defined OWN_PID goto :unknownpid
+echo [YueDu] That listener IS this project's own server, started earlier.
+echo [YueDu] It may have no visible window - e.g. started by the in-app Restart button.
+echo [YueDu] (closing that cmd window would NOT kill it; that is the trap you hit before)
+echo.
+choice /c YN /n /m "[YueDu] Stop pid %BUSY_PID% and start a fresh server now? (Y/N) "
+if errorlevel 2 goto :abandon
+echo [YueDu] Stopping pid %BUSY_PID% ...
+taskkill /PID %BUSY_PID% /F /T >nul 2>&1
+for /l %%I in (1,1,20) do (
+  netstat -ano ^| findstr /r /c:":3000 .*LISTENING" >nul 2>&1 || goto :portfree
+  ping -n 2 127.0.0.1 >nul
+)
+:portfree
+goto :portok
+
+rem ---- #242 fallthrough: port taken but server.pid cannot prove ownership -------
+rem This happens when the listener was started by an OLD build (before server.pid
+rem existed). We must NOT auto-kill: the listener may be someone else's program.
+rem So ask, and state plainly what we could and could not verify.
+:unknownpid
+echo [YueDu] No matching record in data\server.pid, so ownership is UNCONFIRMED.
+echo [YueDu] That is expected if the old server was started before this feature.
+echo.
+choice /c YN /n /m "[YueDu] Kill pid %BUSY_PID% and start anyway? (Y/N) "
+if errorlevel 2 goto :abandon
+echo [YueDu] Stopping pid %BUSY_PID% ...
+taskkill /PID %BUSY_PID% /F /T >nul 2>&1
+for /l %%I in (1,1,20) do (
+  netstat -ano ^| findstr /r /c:":3000 .*LISTENING" >nul 2>&1 || goto :portfree
+  ping -n 2 127.0.0.1 >nul
+)
+goto :portfree
+
+:abandon
+echo.
+echo [YueDu] Aborted. The existing server keeps running.
+echo [YueDu] If it is yours, just open http://127.0.0.1:3000
+echo.
+pause
+exit /b 1
+
+:portok
 
 set PORT=3000
 set YUEDU_SERVER_DIR=F:\yuedu_PC\apps\desktop

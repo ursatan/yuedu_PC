@@ -292,7 +292,8 @@ function startEdit(s: SourceInfo) {
             <td style="white-space: nowrap">
               <!-- `#166` 置顶 / 置底：改上游 `BookSource.customOrder`（`BookSource.kt:46`；
                    列表顺序 = `order by customOrder asc`）。服务端只改这一个数字并落盘。
-                   `#236`：置顶改用组件（图标随状态变 + 再次点击取消置顶排回原位）。 -->
+                   `#236`：置顶改用组件（图标随状态变 + 再次点击取消置顶排回原位）。
+                   `#238`：可同时置顶多个，最后置顶的排最顶；置顶态由服务端名单给出（见 store）。 -->
               <SourcePinButton :id="s.id" block @toggle="(id) => st.togglePin(id)" />
               <button class="btn mini" title="置底（显示顺序最后）" @click="st.setOrder(s.id, 'bottom')">⇩</button>
               <button class="btn mini" @click="startEdit(s)">编辑</button>
