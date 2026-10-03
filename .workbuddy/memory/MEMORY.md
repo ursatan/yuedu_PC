@@ -125,6 +125,16 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
   全在 `apps/server/src/demo-engine.ts` 本地实现，零网络、不依赖 sources store）；
   走真 legado 源会栽在 store 未实例化 + 网络不稳上。
   ⚠️ **详情页的标题栏没有「样式」「更多」按钮**（只有正文页有）⇒ 必须真的有 `chapter`。
+- ★★ **验「能不能点」必须用真实 CDP 鼠标事件**（`Input.dispatchMouseEvent` mouseMoved/Pressed/Released）
+  —— `el.click()` **绕过命中测试**：元素被别的层盖住时照样「点得动」，遮挡类 bug 全是假通过（`#251`）。
+- ★★ **验滚动/溢出行为必须把视口压小**（`Emulation.setDeviceMetricsOverride`，如 900x560）——
+  demo 章节不长，1440x1000 下一屏装下（scrollRatio≈1）⇒ 「文字透上来」根本没机会发生，断言全假通过（`#251`）。
+- ★★ **padding 永远造不出「固定不动的屏幕区域」，只有布局本身可以** ——
+  给滚动容器写 padding 预留固定栏位高度，**padding 会随内容滚走**（`#250`→`#251` 教训）；
+  要「某区域固定、只有内容滚」就用文档流块级布局 + 内容格自己 `overflow:auto` 裁剪。
+- ★★ **同一父级下两个元素同 `z-index` 时，DOM 靠后的画在上层** ——
+  给两个兄弟同时补定位/层级时（`#250` 给 `.se-head`/`.se-scroll` 都设 z-index:1），
+  悬垂出 A 的子菜单会被 B 盖住 ⇒ 命中测试落到 B ⇒ A 的 mouseleave 误触发（`#251`）。
 - ★★ **判「这是不是我家的文件」要把所有实际存在的形态列全** —— `#206` 单测抓到
   「只判了『无 kind』那一半」：本仓备份 `getSnapshot()` 返回 `{books,prefs,…}` **没有 kind**，
   另一形态却带 `kind` ⇒ 两种都得能认出是备份，否则用户看到「导入成功但什么也没变」。
