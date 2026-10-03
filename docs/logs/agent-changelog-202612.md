@@ -467,3 +467,57 @@ maccms 40 · legado 224 · server 26）。⚠️ 顺带确认：上一轮记的 
   style 字符串 —— 「变量算对了但挂错元素」时字符串完全正常，只有 computed 值抓得到。
   含一条防空转：清空颜色后要**回落到正文色**（不是「碰巧等于某个值」）。
 - web 208/208 · typecheck 0 错。
+
+## 2026-10-03 · `#199` 发现链判据 · `#234` 本地 TXT 多编码 · `#198` 事件循环根治
+
+### `#199` `verifySource` 发现链判据过窄 ⇒ 好源被误标「校验失败」
+- 上游 `CheckSourceService.kt:361-370` 是**两步**（`exploreKinds().firstOrNull { !it.url.isNullOrBlank() }?.url`
+  → `exploreBookAwait`）；本仓只打 `home` 并断言 `items>0`，而**多数源的 home 只返回分类清单**。
+  前端 `stores/discover.ts` 走两步、校验走一步 ⇒ 口径漂移。
+- ★ **真实源实测**（479 源库 / 临时实例 :3462）：481 源中 **362 带 `exploreUrl`**，
+  抽样 12 个绝大多数 `home items=0 filters=1` ⇒ 旧口径会把这些**全部**误判；修后同批 **8 个通过**。
+- 修：纯函数 `pickFirstExploreUrl()`（跳过 `header` 与非 url 控件，对齐上游「只取有 url 的项」）+
+  `category{key:value}` 判 items；`home` 已有列表则**走短路**。
+  ★ 顺带修真缺口：`EngineHub.category()` 原本**没有 `scope` 参数** ⇒ 批量校验（batch 限 RPS）
+  第二步会绕过限流。
+- facade **28/28**（含防空转：两步都空**仍判失败** / 短路不重复打）。取证留档：`asmr` 源仍失败是
+  **分类 value 为未替换模板**（`{{ho}}/majax/...`）⇒ 源侧/脚本侧问题，**不猜着改**。
+
+### `#234` 本地 TXT 手动指定文本编码
+- ★ **底层能力早就有**（`detectCharset`/`decodeBuffer` + 服务端 `x-book-charset` + 前端第三参），
+  **唯独 `ShelfView.onImportConfirm` 没传** ⇒ 本条是「接线」不是「加能力」。写清这点免得后人重复实现。
+- 手动出口的必要性：★ **无 BOM 的 GBK 与 Big5 都是双字节高位序列**，可能互相误判且**不报错** ——
+  实测同段字节按 gb18030 解是「第一号气」、按 big5 解是「菴珨瘍」⇒ **满屏合法汉字但读不通**，
+  用户只会以为「书坏了」。
+- ★ **不单列「ANSI」**：Windows 的 ANSI 就是系统默认代码页（简中 = GBK/GB18030），同一个东西。
+- core 定向 18/18 · 探针 **13/13**。
+- ★ 探针修了三处错判：① HTTP 头只接受 ByteString（中文编码名在 fetch 层就抛，是协议限制）
+  ② 「乱码」判据不能写「必须出现 U+FFFD」（错位解出的**合法汉字**才是更坑的）
+  ③ 正文按**书里存的** charset 解 ⇒ 每次读之前必须先按目标编码重新导入（否则是自造的假失败）。
+
+### `#198` `#194` 根治：把长阻塞移出事件循环
+- ★★ **最重要的发现：真元凶是 `rmSync`，不是 `spawnSync`。** `#194` 当年测到
+  `render-spawnSync` max 8896ms 就定性了，本轮隔离实测：
+
+  | 步骤 | estBlockedMs |
+  |---|---|
+  | `mkdtempSync` | 0 |
+  | 渲染本身（不删 profile） | 1080 |
+  | **`rmSync` 删 profile** | **18360** |
+  | 渲染 + `rmSync`（原实现） | 21360 |
+  | 渲染 + 异步清理 | 4800 |
+
+  `rmSync(recursive)` 删刚跑过的 Chromium profile（Windows 上几千文件）**比 spawnSync 还久一倍**，
+  两者**叠加**。★★ **`#194` 的埋点只包住 spawnSync 那一段，没包住 `finally` 里的 `rmSync`**
+  ⇒ 当年完全看不到这 18 秒。**教训：埋点必须覆盖「清理」这类收尾动作。**
+- 改：① 清理走子进程异步（新增埋点 `render-cleanup`）② 新增 `asyncRenderHtml()`（`spawn` + 串行队列上限 4；
+  队列满则留痕 + 返回空串回落静态抓取，**不无限堆积** —— 否则「越慢排队越长 ⇒ 内存越涨」是正反馈）
+  ③ **L1 同步渲染默认关闭**（只有 `YUEDU_SYNC_RENDER=1` 才开）。
+  ★ 渲染能力**没丢**：worker 路径的 `java.webView`/`startBrowserAwait` 走 `hostRpc(..., renderer, ...)`
+  ⇒ 用宿主注入的**异步** `WebRenderer`。取舍有意：宁可「部分源少一层渲染」，也不要「整个服务假死」。
+- ★ 探针自身修了两处错判：① 「事件循环停顿」指标把**真阻塞**与**CPU 被抢占**混为一谈
+  （Chromium 启动吃满一个核 ⇒ 定时器排不上队但循环完好；实测异步版 1520ms 判失败，追下去才发现大头是争用）
+  ⇒ 判据改成「埋点口径检查 + 行为锁」；② 测「同步阻塞」**不能让被测对象与被阻塞体同进程**
+  （同进程 HTTP server 靠事件循环应答，`spawnSync` 期间没人处理 ⇒ 页面加载失败 ⇒ stdout 空
+  ⇒ 误判成「同步版坏了」）⇒ 改用 `file://` 本地页隔离。
+- 验收：core **448/448**（新 4 条）· 全仓 **986/986** · typecheck 0 错。
