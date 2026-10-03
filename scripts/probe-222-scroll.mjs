@@ -162,69 +162,68 @@ try {
     return b && b.scrollHeight > b.clientHeight + 80;
   })()`), 20_000);
 
-  /* ===== A. 滚动容器 = 面板（`#229`）且满宽 ⇒ 滚动条贴窗口右缘 ===== */
-  console.log('\n【A. 滚动容器 = .se-panel（正文区的父容器），满宽贴窗口右缘】');
+  /* ===== A. 滚动容器 = 「页眉+正文+页脚」（`#230`），标题栏独立在外 ===== */
+  console.log('\n【A. 滚动容器 = .se-scroll（页眉+正文+页脚），标题栏独立】');
   const geo = await evaluate(`(() => {
-    const p = document.querySelector('.se-panel');
-    const pr = p.getBoundingClientRect();
-    // 滚动容器应当是**面板**而不是 .se-body —— 否则滚动条只占页眉以下那一段（用户 2026-10-03 报）
-    const bodyScrolls = (() => { const b = document.querySelector('.se-body'); return b.scrollHeight > b.clientHeight + 2; })();
+    const sc = document.querySelector('.se-scroll');
+    const panel = document.querySelector('.se-panel');
+    const head = document.querySelector('.se-head');
+    const body = document.querySelector('.se-body');
+    const r = sc.getBoundingClientRect(); const pr = panel.getBoundingClientRect();
     return {
-      right: Math.round(pr.right), w: Math.round(pr.width), winW: window.innerWidth,
-      scrollable: p.scrollHeight > p.clientHeight + 2,
-      panelOverflowY: getComputedStyle(p).overflowY,
-      bodyScrolls, sh: p.scrollHeight, ch: p.clientHeight,
+      overflowY: getComputedStyle(sc).overflowY,
+      scrolls: sc.scrollHeight > sc.clientHeight + 2, sh: sc.scrollHeight, ch: sc.clientHeight,
+      headInsideScroll: sc.contains(head),
+      bodyScrolls: body.scrollHeight > body.clientHeight + 2,
+      scrollRight: Math.round(r.right), panelRight: Math.round(pr.right), panelW: Math.round(pr.width),
+      winW: window.innerWidth,
     };
   })()`);
-  check(geo.scrollable, `前置：面板可滚动（${geo.sh} > ${geo.ch}）`);
-  check(geo.panelOverflowY === 'auto' || geo.panelOverflowY === 'scroll', `★ 滚动容器是 .se-panel（overflow-y=${geo.panelOverflowY}）`);
-  check(!geo.bodyScrolls, '★ `.se-body` 不再自己滚（否则滚动条会缩回正文那一段）');
-  const gap = Math.abs(geo.winW - geo.right);
-  check(gap <= 2, `★ 滚动容器右缘 = 窗口右缘（差 ${gap}px，容器宽 ${geo.w} / 窗口 ${geo.winW}）`);
-  check(geo.w > 1000, `★ 滚动容器确实是满宽（${geo.w}px > 1000px，不是「窄容器贴边」）`);
+  check(geo.overflowY === 'auto' || geo.overflowY === 'scroll', `★ 滚动容器是 .se-scroll（overflow-y=${geo.overflowY}）`);
+  check(geo.scrolls, `前置：可滚动（${geo.sh} > ${geo.ch}）`);
+  check(!geo.headInsideScroll, '★★ 标题栏**不在**滚动容器内（标题栏独立，不参与滚动）');
+  check(!geo.bodyScrolls, '★ `.se-body` 不再自己滚（滚动条属于整段）');
+  check(Math.abs(geo.scrollRight - geo.panelRight) <= 2,
+    `★ 滚动容器右缘 = 浮层右缘（${geo.scrollRight} / ${geo.panelRight}）—— 滚动条贴在浮层上，不是窗口边`);
+  check(geo.panelW <= 960, `★★ 阅读界面**恢复窄卡片**（浮层 ${geo.panelW}px ≤ 960，已撤回 #222 的满宽）`);
 
-  /* ===== A2. 最大化后行为一致（用户报「最大化时滚动条又回到正文区右侧」） ===== */
-  const beforeMax = await evaluate(`(() => {
-    const p = document.querySelector('.se-panel');
-    const r = p.getBoundingClientRect();
-    return { right: Math.round(r.right), w: Math.round(r.width) };
-  })()`);
+  /* ===== A2. 最大化：容器变宽但仍贴着浮层，行为一致 ===== */
   await evaluate(`(() => { const b = [...document.querySelectorAll('.se-head > button')].find((x) => /最大化|还原/.test(x.textContent || '')); if (b) b.click(); return !!b; })()`);
   await sleep(900);
   const afterMax = await evaluate(`(() => {
-    const p = document.querySelector('.se-panel');
-    const r = p.getBoundingClientRect();
-    return { right: Math.round(r.right), w: Math.round(r.width), winW: window.innerWidth, h: Math.round(r.height) };
+    const sc = document.querySelector('.se-scroll');
+    const panel = document.querySelector('.se-panel');
+    const r = sc.getBoundingClientRect(); const pr = panel.getBoundingClientRect();
+    return { panelW: Math.round(pr.width), gap: Math.round(pr.right - r.right), winW: window.innerWidth };
   })()`);
-  check(Math.abs(afterMax.winW - afterMax.right) <= 2, `★ 最大化后右缘仍贴窗口（差 ${Math.abs(afterMax.winW - afterMax.right)}px）`);
-  check(afterMax.w >= beforeMax.w - 1, `最大化后容器没变窄（${beforeMax.w} → ${afterMax.w}）—— 这就是用户报的前后不一致`);
+  check(afterMax.panelW > 960, `最大化后浮层变宽（${afterMax.panelW}px）`);
+  check(Math.abs(afterMax.gap) <= 2, `★ 最大化后滚动容器仍贴浮层右缘（差 ${Math.abs(afterMax.gap)}px）—— 前后一致`);
   await evaluate(`(() => { const b = [...document.querySelectorAll('.se-head > button')].find((x) => /最大化|还原/.test(x.textContent || '')); if (b) b.click(); return true; })()`);
   await sleep(700);
 
-  /* ===== A3. sticky 三层：滚动后 y 不变 ===== */
-  console.log('\n【A3. 标题栏 / 页眉 / 页脚在面板滚动下仍固定悬浮】');
+  /* ===== A3. 页眉 / 页脚在滚动容器内 sticky，标题栏始终不动 ===== */
+  console.log('\n【A3. 页眉吸顶 / 页脚吸底，且都在滚动容器内】');
   await evaluate(`window.__pinia._s.get('reader').patchReadStyle({ headerMode: 1 })`);
   await sleep(500);
   const tipY = () => evaluate(`(() => {
     const q = (s) => { const el = document.querySelector(s); return el ? Math.round(el.getBoundingClientRect().top) : -1; };
-    return { head: q('.se-head'), header: q('[data-tip-zone="header"]'), footer: q('[data-tip-zone="footer"]'), body: q('.se-body') };
+    const sc = document.querySelector('.se-scroll');
+    return { head: q('.se-head'), header: q('[data-tip-zone="header"]'), footer: q('[data-tip-zone="footer"]'),
+             body: q('.se-body'), scrollTop: Math.round(sc.scrollTop), scrollTop0: Math.round(sc.getBoundingClientRect().top) };
   })()`);
   const y0 = await tipY();
-  await evaluate(`(() => { const p = document.querySelector('.se-panel'); p.scrollTop = 500; p.dispatchEvent(new Event('scroll')); return true; })()`);
+  await evaluate(`(() => { const sc = document.querySelector('.se-scroll'); sc.scrollTop = 500; sc.dispatchEvent(new Event('scroll')); return true; })()`);
   await sleep(700);
   const y1 = await tipY();
-  // ★ 判据用「**两个不同滚动距离**下 y 相同」，而不是「滚动前后 y 相同」：
-  //   sticky 的吸附位与元素在文档流里的初始位**不是同一个**（页眉初始位在标题栏下方一点），
-  //   所以「滚动前后相等」会把「吸附成功」误判成失败（实测差 6px 就是正常的吸附位）。
-  await evaluate(`(() => { const p = document.querySelector('.se-panel'); p.scrollTop = 1200; p.dispatchEvent(new Event('scroll')); return true; })()`);
+  await evaluate(`(() => { const sc = document.querySelector('.se-scroll'); sc.scrollTop = 1200; sc.dispatchEvent(new Event('scroll')); return true; })()`);
   await sleep(700);
   const y2 = await tipY();
-  check(y0.head > 0 && y1.head === y2.head, `★ 标题栏在 500/1200 两处滚动下不动（${y1.head} / ${y2.head}）`);
+  check(y0.head === y1.head && y1.head === y2.head, `★ 标题栏在两个滚动位置下都不动（${y1.head} / ${y2.head}）`);
   check(y1.header === y2.header, `★ 页眉吸住了（${y1.header} / ${y2.header}）`);
   check(y1.footer === y2.footer, `★ 页脚吸住了（${y1.footer} / ${y2.footer}）`);
   check(y1.body < y0.body && y2.body < y1.body, `★ 正文随滚动连续上移（${y0.body} → ${y1.body} → ${y2.body}）`);
-  check(y2.header >= y2.head, `页眉吸附在标题栏下方（head ${y2.head} ≤ header ${y2.header}）—— sticky top 用 --se-head-h，写死会重叠`);
-  await evaluate(`(() => { const p = document.querySelector('.se-panel'); p.scrollTop = 0; p.dispatchEvent(new Event('scroll')); return true; })()`);
+  check(Math.abs(y2.header - y2.scrollTop0) <= 2, `页眉吸附在滚动容器顶部（${y2.header} ≈ 容器顶 ${y2.scrollTop0}）`);
+  await evaluate(`(() => { const sc = document.querySelector('.se-scroll'); sc.scrollTop = 0; sc.dispatchEvent(new Event('scroll')); return true; })()`);
   await sleep(500);
 
   /* ===== A4.「更多」菜单贴在按钮下方 ===== */
@@ -242,11 +241,10 @@ try {
   if (menu) {
     check(Math.abs(menu.menuRight - menu.btnRight) <= 6, `★ 菜单右缘与按钮右缘对齐（菜单 ${menu.menuRight} / 按钮 ${menu.btnRight}）`);
     check(menu.menuTop >= menu.btnBottom - 2, `★ 菜单在按钮下方（按钮底 ${menu.btnBottom} → 菜单顶 ${menu.menuTop}）`);
-    check(Math.abs(menu.winW - menu.menuRight) > 20, `★ 没有贴到窗口右缘（离右边 ${Math.abs(menu.winW - menu.menuRight)}px）—— 这就是用户报的偏移`);
+    check(Math.abs(menu.winW - menu.menuRight) > 20, `★ 没有贴到窗口右缘（离右边 ${Math.abs(menu.winW - menu.menuRight)}px）`);
   }
   await evaluate(`(() => { const b = [...document.querySelectorAll('.se-head button')].find((x) => /更多/.test(x.textContent || '')); if (b) b.click(); return true; })()`);
   await sleep(400);
-
   /* ===== B. 内容限宽居中 ===== */
   console.log('\n【B. 正文 / 页眉 / 页脚 限宽居中（可读宽度不拉爆）】');
   const inner = await evaluate(`(() => {
@@ -261,8 +259,13 @@ try {
   // ⚠️ 左右留白**不可能完全相等**：滚动条占了容器右侧十几像素，
   //   `margin:auto` 是相对「内容盒（不含滚动条）」居中的 ⇒ 视觉上天然左偏半个滚动条宽。
   //   判据按「差值 ≤ 一个滚动条宽」放行，超过就说明居中逻辑真的坏了。
-  const skew = Math.abs(inner.content.l - (inner.winW - inner.content.r));
-  check(skew <= 20, `正文左右留白差 ${skew}px（≤ 20：滚动条占位造成的半个滚动条宽）`);
+  // 窄卡片（`#230` 撤回满宽）⇒ 正文在**浮层内**占满，不再要求相对窗口居中
+  const inPanel = await evaluate(`(() => {
+    const b = document.querySelector('.se-body').getBoundingClientRect();
+    const p = document.querySelector('.se-panel').getBoundingClientRect();
+    return Math.round(p.width - b.width);
+  })()`);
+  check(inPanel <= 40, `正文在浮层内占满（浮层比正文宽 ${inPanel}px，主要是内边距）`);
   check(inner.header && inner.header.w <= 960, `页眉限宽 ${inner.header?.w}px（≤ 960）`);
   check(inner.footer && inner.footer.w <= 960, `页脚限宽 ${inner.footer?.w}px（≤ 960）`);
 

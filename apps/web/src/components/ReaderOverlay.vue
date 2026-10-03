@@ -102,20 +102,21 @@ function onImgError(p: string, ev: Event) {
 // 同时清掉**按下标索引**的图片状态（换章后下标含义全变了）并重算进度
 const bodyEl = ref<HTMLElement | null>(null);
 /**
- * ★ `#229` **滚动容器改成 `.se-panel`（正文区的父容器）**。
+ * ★ `#230` **滚动容器 = `.se-scroll`（「页眉 + 正文 + 页脚」这一段）**。
  *
- * 用户 2026-10-03 的原话：「滚动条是正文父容器的，祖容器的？」「可滚动条观感不好，
- * 像是直接在右侧中间贴上的」—— 之前滚动条属于 `.se-body`，于是它**只占页眉以下那一段**，
- * 浮在正文右边、与内容脱节；最大化后 `.se-panel.maxed .se-body` 那条限宽又赢回来 ⇒ 前后不一致。
+ * 用户 2026-10-03 的原话：「标题栏独立，这个滚动条应该是页面的：即(页眉+正文+页脚)的」，
+ * 并且「阅读界面宽度不应直接最大，回到 `#222` 对宽度的修改之前」。
+ * ⇒ 结构：`.se-panel`（浮层，**窄卡片、不滚**）= 标题栏 + `.se-scroll`；
+ * `.se-scroll` 才是滚动容器，页眉/页脚在它里面做 `sticky`。
  *
- * 改成面板滚动后：滚动条**贯穿整条**（标题栏 → 正文 → 页脚），页眉/页脚/标题栏用 `sticky` 固定
- * （CSS 见 `.se-panel.rd-reading` 那组）⇒ 最大化与否**行为一致**。
+ * ⚠️ `#229` 曾把滚动容器放到 `.se-panel`（那时标题栏也在里面，页眉吸顶要用 `--se-head-h` 偏移）；
+ *  标题栏移出去后**那个变量不再需要** ⇒ 已删（少一处会过期的测量）。
  */
-const panelEl = ref<HTMLElement | null>(null);
+const scrollEl = ref<HTMLElement | null>(null);
 watch(
   () => r.chapter,
   () => {
-    if (panelEl.value) panelEl.value.scrollTop = 0;
+    if (scrollEl.value) scrollEl.value.scrollTop = 0;
     imgState.value = {};
     imgRetry.value = {};
     mediaErr.value = '';
@@ -470,9 +471,9 @@ const totalPctText = computed(() => {
   return `${p.toFixed(2)}%`;
 });
 function updateProgress(): void {
-  // ★ `#229`：几何基准从 `.se-body` 换成**滚动容器 `.se-panel`**（页眉页脚也在滚动内容里，
-  //   用 body 算进度会把标题/页眉的高度算进可视区，读数会偏）。
-  const el = panelEl.value;
+  // ★ `#229`/`#230`：几何基准用**滚动容器 `.se-scroll`**（页眉页脚都在滚动内容里，
+  //   用 `.se-body` 算会把页眉/标题的高度算进可视区，读数会偏）。
+  const el = scrollEl.value;
   if (!el || !r.chapter) return;
   if (isComic.value) {
     const imgs = Array.from(el.querySelectorAll<HTMLImageElement>('.rd-comic img'));
@@ -497,8 +498,8 @@ let progressRaf = 0;
 function onPanelScroll(): void {
   // `#221`：页眉「自动隐藏」的判据 —— 向下滚过 40px 就算「正在阅读」了。
   // ⚠️ 阈值取小一点是有意的：章节标题顶到最上面时用户还没开始读，页眉不该先消失。
-  // ★ `#229`：读的是**滚动容器**（面板）的 scrollTop，不再是 `.se-body` 的。
-  scrolledDown.value = (panelEl.value?.scrollTop ?? 0) > 40;
+  // ★ `#229`/`#230`：读的是**滚动容器 `.se-scroll`** 的 scrollTop，不再是 `.se-body` 的。
+  scrolledDown.value = (scrollEl.value?.scrollTop ?? 0) > 40;
   if (progressRaf) return;
   progressRaf = requestAnimationFrame(() => { progressRaf = 0; updateProgress(); });
 }
@@ -1480,33 +1481,9 @@ const headerVisible = computed(() => {
 /** 页脚可见性：`0` 显示 / `1` 隐藏（上游 `getFooterModes`） */
 const footerVisible = computed(() => !!r.chapter && r.readStyle.footerMode !== 1);
 
-/**
- * ★ `#229`：把**标题栏实际高度**写进 `--se-head-h`（页眉 sticky 的吸顶位置）。
- *
- * 为什么不能写死：标题栏在窗口变窄时会**换行**，高度从 40px 变 60px+；
- * 写死的话页眉就会与标题栏重叠（或中间露一条缝）。
- * 用 `ResizeObserver` 而不是 `window.resize` —— 后者只在窗口变化时触发，
- * 而「按钮多了/少了」（`#221` 的显隐配置）也会改高度，那不是 resize 事件。
- */
-let headResizeObserver: ResizeObserver | null = null;
-function syncHeadHeight(): void {
-  const panel = panelEl.value;
-  const head = panel?.querySelector<HTMLElement>('.se-head');
-  if (!panel || !head) return;
-  panel.style.setProperty('--se-head-h', `${head.offsetHeight}px`);
-}
-
 onMounted(() => {
   // ★ `#144`：进入阅读 = 阅读时长开始计时（离开/关页/翻章各自结算，见 stores/reader.ts）
   r.beginReadSession();
-  syncHeadHeight();
-  if (typeof ResizeObserver === 'function' && panelEl.value) {
-    const head = panelEl.value.querySelector('.se-head');
-    if (head) {
-      headResizeObserver = new ResizeObserver(() => syncHeadHeight());
-      headResizeObserver.observe(head);
-    }
-  }
   tipClockTimer = window.setInterval(() => {
     tipClock.value = new Date();
   }, 30_000);
@@ -1532,8 +1509,6 @@ onBeforeUnmount(() => {
   // ★ `#144`：离开阅读 = 结算时长并停表
   r.endReadSession();
   if (tipClockTimer) window.clearInterval(tipClockTimer);
-  headResizeObserver?.disconnect();
-  headResizeObserver = null;
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('keydown', onEscClose);
   document.removeEventListener('selectionchange', onSelectionChangeThrottled);
@@ -1545,7 +1520,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="se-mask" v-if="r.open" :class="{ maxed: maximized, 'rd-view': !!r.chapter }" @mousedown="onMaskMouseDown" @click="onMaskClick">
-    <div class="se-panel" :class="{ maxed: maximized, 'rd-reading': !!r.chapter }" ref="panelEl" @scroll="onPanelScroll">
+    <div class="se-panel" :class="{ maxed: maximized }">
       <div class="se-head">
         <!-- 顶部左上角：正文视图时**不放章节标题**（用户 2026-09-30 Add），详情视图保留书名/作者 -->
         <template v-if="!r.chapter">
@@ -1642,7 +1617,11 @@ onBeforeUnmount(() => {
           </label>
         </div>
       </div>
-      <!-- ★ 页眉（`#221`）：**固定悬浮**、不随正文滚动；显隐由 `headerMode` 决定 -->
+      <!-- ★ `#230` 滚动容器 = 「页眉 + 正文 + 页脚」这一段（**标题栏在它外面，不参与滚动**）。
+           用户 2026-10-03 的要求：「标题栏独立，这个滚动条应该是页面的：即(页眉+正文+页脚)的」，
+           并且**阅读界面宽度回到 `#222` 之前**（浮层恢复窄卡片，滚动条贴在浮层右缘）。 -->
+      <div class="se-scroll" ref="scrollEl" @scroll="onPanelScroll">
+      <!-- ★ 页眉（`#221`）：固定悬浮（在滚动容器内 sticky）；显隐由 `headerMode` 决定 -->
       <ReaderTipBar
         v-if="headerVisible" zone="header"
         :left="headerTip.left" :middle="headerTip.middle" :right="headerTip.right"
@@ -1827,6 +1806,7 @@ onBeforeUnmount(() => {
         v-if="footerVisible" zone="footer"
         :left="footerTip.left" :middle="footerTip.middle" :right="footerTip.right"
       />
+      </div><!-- /se-scroll -->
       <!-- 4-3 **目录 / 书签侧滑浮层**（从右侧滑入） -->
       <div v-if="sidePanel" class="rd-side-mask" @click.self="sidePanel = false">
         <div class="rd-side" ref="sideEl">
@@ -2219,7 +2199,8 @@ onBeforeUnmount(() => {
 /* `#222`：正文视图下去掉遮罩的**左右**内边距 —— 它是「浮层离窗口边 16px」用的，
    留着的话滚动容器就永远差 16px 到不了窗口右缘（实测 1440 窗口下容器 1406px）。
    ★ 只清左右：上下那 4vh 是为了让浮层不顶到窗口最上沿，保留。 */
-.se-mask.rd-view { padding-left: 0; padding-right: 0; }
+/* ★ `#230`：`#222` 曾加过 `.se-mask.rd-view { padding-left/right: 0 }`（把浮层顶到窗口边好让滚动条贴右缘），
+   按用户 2026-10-03 的要求**已撤回** —— 阅读界面恢复窄卡片 + 四周留白。 */
 .se-panel.maxed { width: 100%; max-width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
 .se-panel.maxed .se-body { max-width: min(918px, 100%); margin-left: auto; margin-right: auto; }
 .se-kind { font-size: 12px; color: var(--muted); }
@@ -2754,49 +2735,38 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--border);
 }
 
-/* ============ `#229` 滚动容器 = 面板（`.se-panel`）============
- * 用户 2026-10-03 的原话：「滚动条是正文父容器的，祖容器的？」「可滚动条观感不好，
- * 像是直接在右侧中间贴上的」，并给了张参照图（整页滚动、滚动条贯通全高）。
+/* ============ `#230` 滚动容器 = 「页眉 + 正文 + 页脚」（`.se-scroll`）============
+ * 用户 2026-10-03 的原话（两件事一起要求）：
+ *   ① 「标题栏独立，这个滚动条应该是页面的：即(页眉+正文+页脚)的」
+ *   ② 「阅读界面宽度不应直接最大，回到 `#222` 对宽度的修改之前」
  *
- * ## 为什么改成「面板滚动」而不是继续让 `.se-body` 滚
- * `.se-body` 滚动时，滚动条**只占页眉以下那一段**，浮在正文右边、与内容脱节（用户说的
- * 「贴在右侧中间」）；而且最大化态下 `.se-panel.maxed .se-body` 的限宽会赢回来 ⇒ 前后不一致。
- * 改成面板滚动后：滚动条**从标题栏一直贯穿到页脚**，观感与参照图一致，且最大化与否行为相同。
+ * ## ① 的结构
+ *   .se-panel（浮层，**不滚**）= .se-head（标题栏，独立）+ .se-scroll（**滚动容器**）
+ *   .se-scroll 里 = 页眉（sticky top:0）+ .se-body + 页脚（sticky bottom:0）
+ *   ⇒ 滚动条从**页眉顶**贯穿到**页脚底**；标题栏完全不参与滚动。
  *
- * ## 三层为什么还能「固定悬浮」
- * 它们是**滚动容器的 sticky 子元素**：标题栏吸顶、页眉吸在标题栏下方、页脚吸底。
- * ⚠️ 页眉的吸顶位置要用 `--se-head-h`（标题栏实际高度，由 `ResizeObserver` 写）——
- * 写死 40px 会在标题栏换行时错位。
+ * ## ② 的宽度
+ * `#222`/`#229` 曾把 `.se-panel` 改成**满宽**（为了把滚动条顶到窗口右缘）—— 现在按用户要求**撤回**：
+ * 面板回到 `min(920px, 100%)` 的窄卡片（`.se-panel` 的基础样式），正文也**不再限宽居中**
+ * （面板本身就只有 918px 可用，再加一层限宽是多余的）。
  */
-.se-panel.rd-reading { width: 100%; max-width: 100%; overflow-y: auto; overflow-x: hidden; }
-/* 滚动容器满了 ⇒ 正文不再自己滚：`flex:1` 会让 `.se-body` 高度被压缩，改成自然高度 */
-.se-panel.rd-reading .se-body { flex: none; min-height: auto; overflow: visible; }
-/* 三层固定区（标题栏 / 页眉 / 页脚）内容限宽居中 —— 否则按钮会散到窗口两端 */
-.se-panel.rd-reading .se-head,
-.se-panel.rd-reading .rd-tip { width: 100%; max-width: 954px; margin-left: auto; margin-right: auto; }
-/* ★ 压掉 `.se-panel.maxed .se-body` 的限宽（两者特异性相同，靠源码顺序取胜太脆弱） */
-.se-panel.rd-reading .se-body,
-.se-panel.rd-reading.maxed .se-body { max-width: none; padding-left: 0; padding-right: 0; }
-/* 正文 / 标题 / 漫画 / 媒体 限宽居中 */
-.se-panel.rd-reading .rd-content,
-.se-panel.rd-reading .rd-book-title,
-.se-panel.rd-reading .rd-comic,
-.se-panel.rd-reading .rd-media { max-width: 918px; margin-left: auto; margin-right: auto; }
-/* 旧浮动进度条（页脚隐藏时顶上来那条）同样限宽居中，别贴着窗口边 */
-.se-panel.rd-reading .rd-floatbar { max-width: 918px; margin-left: auto; margin-right: auto; }
-
-/* ---- sticky 三层（必须不透明：否则正文会从它们底下透出来）---- */
-.se-panel.rd-reading .se-head {
-  position: sticky; top: 0; z-index: 6;
+.se-scroll {
+  /* `flex:1; min-height:0`：`min-height:0` 必须有 —— flex 子项默认 `min-height:auto`，
+     正文一长就不肯收缩，底部会被顶出浮层外（这是 `#203` 朗读浮条踩过的同一个坑）。 */
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  /* 滚动条贴**浮层右缘**：浮层有 1px 边框 ⇒ 往里收 1px，避免压住边框 */
+  scrollbar-gutter: stable;
+}
+/* 页眉 / 页脚：滚动容器内 sticky（必须不透明：否则正文会从它们底下透出来） */
+.se-scroll > .rd-tip-header {
+  position: sticky; top: 0; z-index: 5;
   background: var(--bg-1);
 }
-.se-panel.rd-reading .rd-tip-header {
-  position: sticky; top: var(--se-head-h, 40px); z-index: 5;
-  background: var(--bg-1);
-}
-.se-panel.rd-reading .rd-tip-footer {
+.se-scroll > .rd-tip-footer {
   position: sticky; bottom: 0; z-index: 5;
   background: var(--bg-1);
 }
-/* 最大化时标题栏会变成一整行（高度变化）⇒ 顺便让吸顶位置跟着走 */
+/* ⚠️ `#222`/`#229` 遗留下来的两处「满宽」痕迹必须清掉（否则面板会被拉满、滚动条跑到窗口边）：
+     · `.se-mask.rd-view { padding-left/right: 0 }` —— 去掉，浮层四周恢复 16px 边距；
+     · 模板上 `.se-panel` 的 `rd-reading` class 已一并移除。 */
 </style>
