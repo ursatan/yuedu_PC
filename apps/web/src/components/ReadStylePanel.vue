@@ -37,10 +37,33 @@ const reader = useReaderStore();
 
 /**
  * 「共用布局」开 ⇒ 改全局默认（所有书共用）；关 ⇒ 改当前书的覆盖。
- * 这是本仓对 Legado `shareLayout` 的近似：上游也是一个开关，只是含义更窄。
+ *
+ * ## 上游依据（`ReadBookConfig.kt:434`）
+ * `val config get() = if (shareLayout) shareConfig else durConfig`
+ * —— 上游是**同一个开关**决定「读哪一份配置」：共用时读 `shareConfig`（全局），
+ * 不共用时读 `durConfig`（**这本书**的，即书籍条目上的覆盖层）。
+ * 本仓的表达与之同构：`prefs.shareLayout` = 共用；`ShelfBook.readStyle` = 本书覆盖。
+ *
+ * ★ 顺带说明上游那个覆盖层的形态：`Book.readConfig: ReadConfig?`（`Book.kt:124`）是
+ * **书籍实体上的可选覆盖层**，19 个字段**全部可空**（`pageAnim: Int?` …），
+ * 「可空」就是「不覆盖，用全局」（`Book.kt:198-204` 的 `config` getter 只是懒初始化兜底）。
+ * ⚠️ 上游那个 `ReadConfig` **不含字号/字距/行距/颜色** ⇒ 「每本书独立排版」在上游没有对应实体，
+ * 本仓的 `ShelfBook.readStyle` 是**显式标注的扩展字段**（理由见契约 `readStyle` 的长注释）。
  */
 const effectiveTarget = computed<'global' | 'book'>(() =>
   reader.prefs.shareLayout ? 'global' : props.target,
+);
+
+/**
+ * 当前模式的人话说明（复选框旁边那行；`#247`：原来只有复选框、没有说明 ⇒ 用户看不出它在管什么）。
+ *
+ * ⚠️ **不带「共用布局：」/「本书覆盖：」前缀** —— 模板里已经在 `<b>` 里写了模式名，
+ *   前缀重复会显示成「本书覆盖：本书覆盖：…」（探针实测抓到）。
+ */
+const shareHint = computed(() =>
+  reader.prefs.shareLayout
+    ? '所有书籍共用一套样式设置。取消勾选可只给这一本书单独设置。'
+    : '当前样式设置只在本书生效，其他书不受影响。勾选后所有书共用。',
 );
 
 const src = computed<Record<string, unknown>>(() =>
@@ -544,18 +567,33 @@ function onColorInput(k: string, e: Event): void {
 
 <template>
   <div class="rsp" data-read-style-panel :class="{ 'rsp-blocked': blocked }">
-    <div v-if="blocked" class="rsp-hint err-text">
-      这本书不在书架里 —— 单独样式存在书架条目上，<b>加入书架后</b>才能为它单独设置。
-      （设置页里的改动是<b>全局默认</b>，对所有书生效。）
-    </div>
+    <!--
+      `#247` **共用布局入口**。
 
-    <label v-if="!blocked && effectiveTarget === 'book'" class="rsp-share">
+      ★ 原来这里写的是 `v-if="!blocked && effectiveTarget === 'book'"` ——
+        **书不在书架时（`blocked` 为真）整个复选框消失**，用户看到的就是「缺少共用布局入口」，
+        而实际上一旦勾上（回全局）面板又恢复正常 ⇒ 越是不该藏的时候越藏了。
+        `shareLayout` 的语义是「勾 = 全局 / 不勾 = 本书」，所以它在**任何状态下都是那个出口**：
+        书不在书架时唯一能做的正是「勾回共用」，把它藏起来等于把唯一的出路堵死。
+      ⇒ 现在**始终渲染**；`blocked` 时额外说明「为什么不能本书」。
+    -->
+    <label class="rsp-share" :class="{ 'rsp-share-off': !reader.prefs.shareLayout }">
       <input
-        type="checkbox" :checked="reader.prefs.shareLayout"
+        type="checkbox" data-share-layout
+        :checked="reader.prefs.shareLayout"
         @change="reader.patchPrefs({ shareLayout: !reader.prefs.shareLayout })"
       />
-      <span>共用布局（改全局默认，所有书生效）</span>
+      <span>共用布局</span>
     </label>
+    <div class="rsp-share-hint" data-share-hint>
+      <b>{{ reader.prefs.shareLayout ? '共用布局' : '本书覆盖' }}</b>：{{ shareHint }}
+      <template v-if="blocked">（这本书不在书架里，无法为它单独保存；勾上「共用布局」即可继续编辑。）</template>
+    </div>
+
+    <div v-if="blocked" class="rsp-hint err-text">
+      这本书不在书架里 —— 单独样式存在书架条目上，<b>加入书架后</b>才能为它单独设置。
+      （勾上「共用布局」后改动会保存为全局默认，对所有书生效。）
+    </div>
 
     <div class="rsp-cats">
       <button
@@ -770,10 +808,21 @@ function onColorInput(k: string, e: Event): void {
 <style scoped>
 .rsp { min-height: 0; }
 .rsp-blocked { opacity: 0.55; }
+/* `#247` 共用布局入口：做成「一行开关 + 一行说明」两行，而不是一个孤零零的复选框。 */
 .rsp-share {
-  display: inline-flex; align-items: center; gap: 6px;
-  margin-bottom: 8px; font-size: 12px; color: var(--text-0); cursor: pointer;
+  display: flex; align-items: center; gap: 6px;
+  margin-bottom: 4px; font-size: 12px; color: var(--text-0); cursor: pointer;
+  width: fit-content;
 }
+/* 未勾选 = 本书覆盖：给一点视觉区分（但不做得像「禁用」，它现在是主路径之一） */
+.rsp-share-off span { color: var(--brand); font-weight: 600; }
+.rsp-share-hint {
+  flex: none;
+  margin: 0 0 8px; padding: 6px 10px; border-radius: 6px;
+  background: var(--bg-2); border: 1px solid var(--border);
+  font-size: 11px; line-height: 1.6; color: var(--muted);
+}
+.rsp-share-hint b { color: var(--text-0); }
 .rsp-note-in {
   flex: none;
   margin: 0 0 10px; padding: 7px 10px; border-radius: 6px;

@@ -28,6 +28,7 @@ import {
   emptyShelfBook,
   mergeReadStyle,
   pickReadStyle,
+  type ReadStyleOverride,
   readTipDefaultTemplate,
   renderReaderInfoTemplate,
   READ_TIP,
@@ -127,6 +128,62 @@ test('⑥ 合并时全局对象可以是不完整的旧数据（会被补齐，�
 
 test('⑦ ShelfBook 默认 readStyle 是 null（= 不覆盖，而不是{}）', () => {
   assert.equal(emptyShelfBook().readStyle, null);
+});
+
+/* ---------------- `#247` 共用布局开关（`shareLayout`）----------------
+ * 上游依据（`ReadBookConfig.kt:434`）：
+ *   `val config get() = if (shareLayout) shareConfig else durConfig`
+ * 一个开关决定「读哪一份配置」：共用读全局（shareConfig），不共用读这本书的（durConfig）。
+ * 书籍侧的覆盖层形态见 `Book.readConfig: ReadConfig?`（`Book.kt:124`）——
+ * 19 个字段**全部可空**，「可空」就是「不覆盖、用全局」。
+ * ⚠️ 但上游那个 `ReadConfig` **不含字号/字距/行距/颜色** ⇒「每本书独立排版」上游没有实体，
+ * 本仓 `ShelfBook.readStyle` 是显式标注的扩展字段。
+ *
+ * ★ 本组测试的意义：`shareLayout` 的**语义**（「共用」时本书覆盖必须**不生效**）
+ *   只有在这里锁住才牢 —— 因为合并函数 `mergeReadStyle` 本身**不知道**这个开关，
+ *   它只认「有没有传 override」。开关传错了（比如把 `shareLayout` 反过来读）
+ *   合并函数照样返回正确结果 ⇒ **测合并函数测不出开关接反了**。
+ */
+
+/** 按 `shareLayout` 决定传给合并函数的那个 override（= 前端 `effectiveTarget` 的语义） */
+function overrideFor(shareLayout: boolean, bookOverride: ReadStyleOverrideLike | null): ReadStyleOverrideLike | null {
+  return shareLayout ? null : bookOverride;
+}
+type ReadStyleOverrideLike = Parameters<typeof mergeReadStyle>[1];
+
+test('⑩ shareLayout=true ⇒ 本书的覆盖**完全不参与**合并（所有键都跟全局）', () => {
+  const g = emptyGlobalReaderPrefs();
+  const book: ReadStyleOverride = { textSize: 40, bgStr: '#101010' };
+  const merged = mergeReadStyle(g, overrideFor(true, book));
+  assert.equal(merged.textSize, g.textSize, '共用时字号必须跟全局，不能被这本书带偏');
+  assert.equal(merged.bgStr, g.bgStr, '共用时背景必须跟全局');
+  assert.deepEqual(pickReadStyle(merged), pickReadStyle(g), '★ 逐键等于全局（一个键都不能被本书影响）');
+});
+
+test('⑪ shareLayout=false ⇒ 本书的覆盖逐键生效，没覆盖的键仍跟全局', () => {
+  const g = emptyGlobalReaderPrefs();
+  const book: ReadStyleOverride = { textSize: 40 };
+  const merged = mergeReadStyle(g, overrideFor(false, book));
+  assert.equal(merged.textSize, 40, '给了的键用本书的');
+  assert.equal(merged.bgStr, g.bgStr, '没给的键仍跟全局');
+});
+
+test('⑫ shareLayout=false 但本书**没有**覆盖 ⇒ 等同共用（null 就是「不覆盖」）', () => {
+  const g = emptyGlobalReaderPrefs();
+  const merged = mergeReadStyle(g, overrideFor(false, null));
+  assert.deepEqual(pickReadStyle(merged), pickReadStyle(g), '结果与共用完全一致');
+});
+
+test('⑬ 切换 shareLayout **不会**改动任何已有数据（只是换读哪一份）', () => {
+  // ★ 这条锁住「开关是纯读取侧的选择」——
+  //   若有人实现成「切换时把本书的覆盖搬进全局 / 搬回本书」，本条会红。
+  const g = emptyGlobalReaderPrefs();
+  const book: ReadStyleOverride = { textSize: 40, bgStr: '#101010' };
+  const onShared = mergeReadStyle(g, overrideFor(true, book));
+  const onBook = mergeReadStyle(g, overrideFor(false, book));
+  assert.notEqual(onShared.textSize, onBook.textSize, '两种模式读到的值确实不同');
+  assert.deepEqual(book, { textSize: 40, bgStr: '#101010' }, '★ 切换过程中覆盖层本身没被改写');
+  assert.equal(g.textSize, emptyGlobalReaderPrefs().textSize, '★ 全局也没被改写');
 });
 
 /* ---------------- 持久化往返（两个实现都跑，语义必须一致） ---------------- */

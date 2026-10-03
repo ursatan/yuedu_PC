@@ -2538,7 +2538,11 @@ watch(
       <div class="rd-dlg rd-dlg-style">
         <div class="rd-dlg-head">
           <strong>阅读样式</strong>
-          <span v-if="r.hasBookReadStyle" class="rd-dlg-sub">当前为本书覆盖</span>
+          <!-- `#247`：把「当前作用域」说清 —— 共用时说明是全局默认，本书覆盖时说明这本书已单独设过。
+               ★ 两者都要显示：只报「本书覆盖」的话，共用状态下用户反而不知道自己在改全局。 -->
+          <span class="rd-dlg-sub" data-style-scope>
+            {{ r.prefs.shareLayout ? '共用布局（所有书生效）' : (r.hasBookReadStyle ? '当前为本书覆盖' : '本书覆盖（尚未单独设置）') }}
+          </span>
           <span style="flex: 1"></span>
           <button class="btn mini" @click="readStyleOpen = false">关闭</button>
         </div>
