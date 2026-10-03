@@ -43,6 +43,60 @@ export function defaultLocalBookUrl(fileName: string): string {
   return LOCAL_BOOK_URL_PREFIX + fileName;
 }
 
+/**
+ * **`#228` 从 `bookUrl` 反推本地书文件名**（拿不到时返回空串）。
+ *
+ * ## 为什么需要它（`#217` 的根因，这轮实测坐实）
+ * 本仓的本地书主键是**前端算的** `encodeItemKey(itemKey('loc_book', {fileName}))`
+ * ⇒ 形如 `loc_book\0{"fileName":"a.txt"}`（`encodeItemKey` 把 NUL 写成 `%00`）。
+ * 而 `ShelfBook.originName`（服务端用它拼文件路径）**前端契约里根本没有** ——
+ * 前端每次 `PUT /api/user/books`（同步进度 / 改分组 / 换封面）都会用
+ * `{...emptyShelfBook(), ...body}` 把它**覆盖成空串**。
+ * 一旦为空，`localBookPath('')` 会抛「文件名越界」，而那句 throw 在 try 之外
+ * ⇒ Fastify 兜成 **500 Internal Server Error**（实测：`originName:""` + 打 content = 500）。
+ *
+ * ⇒ 这个函数是**读时兜底**：拿不到 `originName` 就从主键里把文件名捞回来。
+ * ⚠️ 三种形态都要认（都实际存在过）：
+ *  · `loc_book\0{"fileName":"a.txt"}` —— Fastify **已解码**的真实 NUL；
+ *  · `loc_book%00{"fileName":"a.txt"}` —— 未经解码的字面 `%00`；
+ *  · `loc_book://a.txt` —— 服务端 `defaultLocalBookUrl()` 的形态（脚本/curl 直导）。
+ */
+export function fileNameFromLocalBookUrl(bookUrl: string): string {
+  const raw = String(bookUrl ?? '');
+  // ⚠️ 判据用 `loc_book` **不带 `//`**：`LOCAL_BOOK_URL_PREFIX` 是 `loc_book://`（服务端形态），
+  //   而前端算出来的主键是 `loc_book\0{...}`（**没有那两个斜杠**）。
+  //   写成 `startsWith(LOCAL_BOOK_URL_PREFIX)` 会一个都认不出来 —— 这就是「先量再改」的另一个例子。
+  if (!raw.startsWith('loc_book')) return '';
+  // 形态 ③：`loc_book://文件名`（`LOCAL_BOOK_URL_PREFIX` 本身就带 `//`，别再手写一遍）
+  if (raw.startsWith(LOCAL_BOOK_URL_PREFIX)) {
+    return safeDecode(raw.slice(LOCAL_BOOK_URL_PREFIX.length));
+  }
+  // 形态 ①②：NUL 之后是 JSON payload
+  const nul = raw.indexOf('\0');
+  if (nul >= 0) return fileNameFromPayload(raw.slice(nul + 1));
+  const lit = raw.indexOf('%00');
+  // ⚠️ 切片要从 `%00` **之后**开始：带着 `%00` 去 decodeURIComponent 会抛 URIError
+  //   （`%00` 不是合法转义序列），safeDecode 会原样返回 ⇒ payload 仍不以 `{` 开头 ⇒ 解析失败。
+  if (lit >= 0) return fileNameFromPayload(safeDecode(raw.slice(lit + 3)));
+  return '';
+}
+
+function fileNameFromPayload(json: string): string {
+  const t = json.trim();
+  if (!t.startsWith('{')) return '';
+  try {
+    const p = JSON.parse(t) as { fileName?: unknown };
+    return typeof p.fileName === 'string' ? p.fileName : '';
+  } catch {
+    // 解析失败**不抛**：调用方要的是「拿不到就回退」，不是「再制造一个 500」
+    return '';
+  }
+}
+
+function safeDecode(s: string): string {
+  try { return decodeURIComponent(s); } catch { return s; }
+}
+
 export interface LocalBookImport {
   /** 待入库的书（未落库，调用方决定 upsert 与否） */
   book: ShelfBook;

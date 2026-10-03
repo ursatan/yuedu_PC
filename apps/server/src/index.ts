@@ -21,7 +21,7 @@ import { sourceStorageKeys } from '@yuedu/engine-legado';
 import { MacCmsEngine } from '@yuedu/engine-maccms';
 // 取图/媒体代理必须走**同一份网络护栏**（见 proxyHttp）——此前用裸 fetch，一页 60 张封面
 // 就是 60 个无上限的上游请求（用户实测过「同局域网其它设备卡死」的自伤形态）。
-import { createHttpClient, importSnapshot, importLocalBook, readLocalBookContent } from '@yuedu/core';
+import { createHttpClient, importSnapshot, importLocalBook, readLocalBookContent, fileNameFromLocalBookUrl } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 import {
   openLoginWindow,
@@ -422,6 +422,18 @@ app.put<{ Body: Partial<ShelfBook> }>('/api/user/books', async (req, reply) => {
   }
   // 缺字段用契约默认值补齐（`emptyShelfBook` 是默认值的唯一来源）
   const book: ShelfBook = { ...emptyShelfBook(), ...(body as Partial<ShelfBook>) };
+  // ★ `#228`：**别让前端把 `originName` 冲成空**。前端契约里**没有**这个字段（文件名只存在于
+  //   bookUrl 的 payload 里）⇒ 任何一次 PUT（同步进度 / 改分组 / 换封面）都会把它覆盖成 `''`，
+  //   之后 `GET /api/local-books/content` 就会 500（`localBookPath('')` 抛「文件名越界」）。
+  //   这里从主键反推补上；反推不出来就**保留库里已有的值**（宁可留旧的，也别清空）。
+  if (!book.originName) {
+    const fromUrl = fileNameFromLocalBookUrl(book.bookUrl);
+    if (fromUrl) book.originName = fromUrl;
+    else {
+      const prev = await store.getBook(book.bookUrl);
+      if (prev?.originName) book.originName = prev.originName;
+    }
+  }
   await store.upsertBook(book);
   return { ok: true, bookUrl: book.bookUrl };
 });
@@ -907,7 +919,29 @@ app.get<{ Querystring: { bookUrl?: string; index?: string } }>('/api/local-books
   const chapter = chapters.find((c) => c.index === index);
   if (!chapter) return reply.code(404).send({ error: 'CHAPTER_NOT_FOUND', bookUrl, index });
 
-  const filePath = localBookPath(book.originName ?? '');
+  // ★ `#228`：`originName` 可能已被前端 PUT 冲成空（前端契约里没这个字段）。
+  //   旧代码直接 `localBookPath('')` ⇒ 抛「文件名越界」，而这行**在 try 之外**
+  //   ⇒ Fastify 兜成 500 Internal Server Error（实测复现）。现在：从 bookUrl 反推，
+  //   反推不出就回一条**说清原因**的 410，而不是 500。
+  const fileName = book.originName || fileNameFromLocalBookUrl(bookUrl);
+  if (!fileName) {
+    return reply.code(410).send({
+      error: 'LOCAL_FILE_NAME_UNKNOWN',
+      detail: '这本书的记录里既没有文件名、也从 bookUrl 里解析不出来（数据异常）—— 重新导入一次即可',
+      bookUrl,
+    });
+  }
+  let filePath = '';
+  try {
+    filePath = localBookPath(fileName);
+  } catch (e) {
+    // 越界只可能来自「文件名里有 ../」这类脏数据 ⇒ 同样给 410 + 原因，不冒充 500
+    return reply.code(410).send({
+      error: 'LOCAL_FILE_NAME_INVALID',
+      detail: `文件名不合法：${String(e instanceof Error ? e.message : e)}`,
+      fileName,
+    });
+  }
   if (!fs.existsSync(filePath)) {
     return reply.code(410).send({
       error: 'FILE_MISSING',

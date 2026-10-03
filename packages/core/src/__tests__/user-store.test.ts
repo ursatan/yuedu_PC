@@ -13,6 +13,7 @@
  * 4. **批量写入分批让出事件循环**（`DatabaseSync` 是同步 API，否则会假死）
  */
 import test from 'node:test';
+import { fileNameFromLocalBookUrl } from '../local-book';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -558,4 +559,22 @@ test('schema 迁移 v1 → v2：老库自动补 payload 列且不丢数据', asy
   } finally {
     cleanup(dir);
   }
+});
+
+/* ===================== `#228` 本地书文件名反推 =====================
+ * 这条不是「锦上添花」：`originName` 为空时服务端 `localBookPath('')` 会抛「文件名越界」，
+ * 而那句 throw 在 try 之外 ⇒ Fastify 兜成 **500**（实测：`originName:""` 打 content = 500）。
+ */
+test('#228 三种 bookUrl 形态都能反推出文件名', () => {
+  assert.equal(fileNameFromLocalBookUrl('loc_book\0{"fileName":"测试.txt"}'), '测试.txt', '真实 NUL（Fastify 解码后）');
+  assert.equal(fileNameFromLocalBookUrl('loc_book%00{"fileName":"测试.txt"}'), '测试.txt', '字面 %00（未解码）');
+  assert.equal(fileNameFromLocalBookUrl('loc_book://测试.txt'), '测试.txt', '服务端默认形态');
+});
+
+test('#228 拿不到就回空串，**不抛也不猜**（坏数据不许变成新的 500）', () => {
+  assert.equal(fileNameFromLocalBookUrl(''), '');
+  assert.equal(fileNameFromLocalBookUrl('https://example.com/a.txt'), '', '非本地书');
+  assert.equal(fileNameFromLocalBookUrl('loc_book'), '', '只有前缀');
+  assert.equal(fileNameFromLocalBookUrl('loc_book\0{坏 JSON'), '', 'payload 解析失败 ⇒ 空串');
+  assert.equal(fileNameFromLocalBookUrl('loc_book\0{"fileName":123}'), '', 'fileName 不是字符串 ⇒ 空串');
 });
