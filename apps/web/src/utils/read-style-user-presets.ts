@@ -54,9 +54,18 @@ const ALLOWED_COLOR_KEYS = [
   'bgStrEInk', 'textColorEInk', 'textAccentColorEInk',
 ] as const;
 
-/** `#RRGGBB` / `#RGB` —— 与面板的 `<input type=color>` 输出格式一致 */
+/**
+ * `#RRGGBB` / `#RGB` —— 与面板的 `<input type=color>` 输出格式一致。
+ *
+ * ★ `#249` **也接受 `#RRGGBBAA` / `#RGBA`**（8/4 位）：上游 `defaultData/readConfig.json`
+ *   里的颜色就是 **8 位 ARGB**（如 `bgStr: "#ffc0edc6"`、`textColor: "#ff0b0b0b"`）——
+ *   前两位是 alpha（`ff` = 全不透明）。此前这里只认 3/6 位 ⇒ 从上游抄来的颜色
+ *   一进「另存为」就被判非法**静默丢弃**，用户看到的是「存了但颜色没变」。
+ *   ⚠️ 上游 alpha **恒为 ff**（那几套预设没有半透明背景），但格式上仍按 8 位收，
+ *   避免将来遇到带 alpha 的预设再被丢一次。
+ */
 function isHexColor(v: unknown): v is string {
-  return typeof v === 'string' && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(v.trim());
+  return typeof v === 'string' && /^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(v.trim());
 }
 
 /**

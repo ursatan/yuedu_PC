@@ -31,6 +31,8 @@ import {
 } from '../utils/read-style-user-presets';
 // `#224` 视图模式（滚动/分页）+ 翻页动画档位文案（`PageAnim.kt:9-17`）
 import { READER_VIEW_MODES, PAGE_ANIM_OPTIONS } from '../utils/reader-view-mode';
+// `#249` 内置背景图清单（14 张照抄上游 `assets/bg/`）+ 取值解析 + 本机图片体积上限
+import { READER_BG_IMAGES, isBuiltinBgId, MAX_LOCAL_BG_BYTES } from '../utils/reader-bg';
 
 const props = withDefaults(defineProps<{ target?: 'global' | 'book' }>(), { target: 'global' });
 const reader = useReaderStore();
@@ -184,12 +186,12 @@ const FONT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
 
 /** 文字颜色和背景预设（照抄上游 `defaultData/readConfig.json` 的 6 套命名样式） */
 const READ_STYLE_PRESETS = [
-  { key: 'wechat', label: '微信读书', patch: { bgStr: '#c0edc6', textColor: '#0b0b0b', textAccentColor: '#E53935', bgStrNight: '#000000', textColorNight: '#ADADAD', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100, underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
-  { key: 'p1', label: '预设1', patch: { bgStr: '#FFFFFF', textColor: '#000000', textAccentColor: '#E53935', bgStrNight: '#000000', textColorNight: '#FFFFFF', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100, underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
-  { key: 'p2', label: '预设2', patch: { bgStr: '#DDC090', textColor: '#3E3422', textAccentColor: '#834E00', bgStrNight: '#3C3F43', textColorNight: '#DCDFE1', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100, underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
-  { key: 'p3', label: '预设3', patch: { bgStr: '#C2D8AA', textColor: '#596C44', textAccentColor: '#E53935', bgStrNight: '#3C3F43', textColorNight: '#88C16F', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100, underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
-  { key: 'p4', label: '预设4', patch: { bgStr: '#DBB8E2', textColor: '#68516C', textAccentColor: '#801314', bgStrNight: '#3C3F43', textColorNight: '#F6AEAE', textAccentColorNight: '#90BFF5', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100, underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
-  { key: 'p5', label: '预设5', patch: { bgStr: '#ABCEE0', textColor: '#3D4C54', textAccentColor: '#E53935', bgStrNight: '#3C3F43', textColorNight: '#90BFF5', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100, underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
+  { key: 'wechat', label: '微信读书', patch: { bgStr: '#c0edc6', textColor: '#0b0b0b', textAccentColor: '#E53935', bgStrNight: '#000000', textColorNight: '#ADADAD', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100,underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false, textSize: 24, textBold: 0, letterSpacing: 0, lineSpacingExtra: 10, paragraphIndent: '　　', paragraphSpacing: 6, paddingTop: 5, paddingBottom: 4, paddingLeft: 22, paddingRight: 22, titleMode: 0, titleSize: 4, titleTopSpacing: 0, titleBottomSpacing: 0, headerMode: 0, footerMode: 0, showHeaderLine: true, showFooterLine: true, headerPaddingTop: 10, headerPaddingLeft: 19, headerPaddingRight: 16, headerPaddingBottom: 0, footerPaddingTop: 0, footerPaddingLeft: 13, footerPaddingRight: 17, footerPaddingBottom: 10, tipColor: '#606060', tipHeaderLeft: 1, tipHeaderMiddle: 0, tipHeaderRight: 2, tipFooterLeft: 7, tipFooterMiddle: 0, tipFooterRight: 6 } },
+  { key: 'p1', label: '预设1', patch: { bgStr: '#FFFFFF', textColor: '#000000', textAccentColor: '#E53935', bgStrNight: '#000000', textColorNight: '#FFFFFF', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100,underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
+  { key: 'p2', label: '预设2', patch: { bgStr: '#DDC090', textColor: '#3E3422', textAccentColor: '#834E00', bgStrNight: '#3C3F43', textColorNight: '#DCDFE1', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100,underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
+  { key: 'p3', label: '预设3', patch: { bgStr: '#C2D8AA', textColor: '#596C44', textAccentColor: '#E53935', bgStrNight: '#3C3F43', textColorNight: '#88C16F', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100,underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
+  { key: 'p4', label: '预设4', patch: { bgStr: '#DBB8E2', textColor: '#68516C', textAccentColor: '#801314', bgStrNight: '#3C3F43', textColorNight: '#F6AEAE', textAccentColorNight: '#90BFF5', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100,underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
+  { key: 'p5', label: '预设5', patch: { bgStr: '#ABCEE0', textColor: '#3D4C54', textAccentColor: '#E53935', bgStrNight: '#3C3F43', textColorNight: '#90BFF5', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100,underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
 ] as const;
 
 /**
@@ -276,7 +278,9 @@ function savePreset(): void {
     if (raw === undefined) continue; // 没动过的字段不进 patch（合并语义：不覆盖）
     if (f.kind === 'color') {
       // 颜色：只认当前颜色集的槽，且必须是合法 6 位 hex
-      if (typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw)) patch[f.key] = raw;
+      // ★ 放宽到 3/4/6/8 位：上游预设的颜色是 **8 位 ARGB**（`#ffc0edc6`），
+      //   只认 6 位会把它们**静默丢弃**（用户看到「存了但颜色没变」）。
+      if (typeof raw === 'string' && /^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(raw)) patch[f.key] = raw;
       else if (raw === null) patch[f.key] = null; // 「跟随正文色」是合法取值
     } else if (f.kind === 'num') {
       if (Number.isFinite(Number(raw))) patch[f.key] = Number(raw);
@@ -287,6 +291,18 @@ function savePreset(): void {
   if (!Object.keys(patch).length) {
     window.alert('还没有设置任何项 —— 存一个空预设没有意义。');
     return;
+  }
+  // ★★ `#249` **背景图片单独并进来**：它不在 `PRESET_FIELDS` 里（那一组是「颜色+下划线+透明度」），
+  //   但用户要求「预设里能配背景」⇒ 保存时必须带上，否则选了图一保存就没了。
+  //   ⚠️ **体积如实提示**：内置图只存 id（几十字节），但**本机图片是 data URL**（≈原体积 1.37 倍），
+  //   localStorage 约 5MB ⇒ 存 4~5 张大图就会写失败，而 `saveUserPresets` 写失败**只返回旧列表**（不抛）。
+  const bgRaw = (draft.value.patch as Record<string, unknown>)[pfBgImgKey()];
+  if (typeof bgRaw === 'string' && bgRaw) patch[pfBgImgKey()] = bgRaw;
+  else if (bgRaw === null) patch[pfBgImgKey()] = null;
+  const bgHeavy = typeof bgRaw === 'string' && bgRaw.startsWith('data:image');
+  if (bgHeavy) {
+    const kb = Math.round(bgRaw.length / 1024);
+    if (!window.confirm(`这个预设会内嵌一张约 ${kb}KB 的本机图片。\n预设存在浏览器本地存储（上限约 5MB），存太多会写不进去。\n\n仍要保存吗？`)) return;
   }
   const list = editing.value
     ? updateUserPreset(userPresets.value, editing.value.id, patch as ReadStyleOverride)
@@ -378,6 +394,53 @@ function onEditorNum(key: string, e: Event): void {
 }
 function onEditorRaw(key: string, v: unknown): void {
   draft.value = { ...draft.value, patch: { ...draft.value.patch, [key]: v } as ReadStyleOverride };
+}
+
+/* ---------------- `#249` 背景图片 ---------------- */
+
+/**
+ * 背景图字段的**当前颜色集**键（白天 `bgImgPath` / 夜间 `bgImgPathNight` / 墨水屏 `bgImgPathEInk`）。
+ *
+ * ★ 与颜色槽不同：**图片键本身就是三套，没有「白天的键」需要重定向**
+ *   （`pfColorKey` 处理的是 `bgStr` → `bgStrNight` 那一族）。
+ *   保持两套函数分开，别为了「统一」把图片也塞进 `EDITOR_COLOR_SET` ——
+ *   那个表的语义是「同一槽的三套颜色」，图片是三个独立字段。
+ */
+function pfBgImgKey(): ReadStyleKey {
+  const set = editorSlot.value.set;
+  return (set === 2 ? 'bgImgPathEInk' : set === 1 ? 'bgImgPathNight' : 'bgImgPath') as ReadStyleKey;
+}
+
+/** 当前值的显示名（内置图给中文名，data URL 给出体积，http 给域名） */
+function bgImgLabel(v: string): string {
+  if (isBuiltinBgId(v)) return `内置图「${v}」`;
+  if (/^data:image\//i.test(v)) return `本机图片（约 ${Math.round(v.length / 1024)} KB，data URL）`;
+  if (/^https?:\/\//i.test(v)) {
+    try { return `网络图片 ${new URL(v).host}`; } catch { return '网络图片'; }
+  }
+  return '（无效值）';
+}
+
+/**
+ * 本机图片 → data URL 写进 draft。
+ *
+ * ⚠️ 限额 {@link MAX_LOCAL_BG_BYTES}（400KB，与界面壁纸同一口径）：预设走 localStorage，
+ * 一张 base64 约等于原体积的 1.37 倍；不设限会把 localStorage 写爆，**而且失败是静默的**
+ * （`saveUserPresets` 写失败只返回旧列表）⇒ 必须在这里挡住并如实提示。
+ */
+function onLocalBgFile(e: Event): void {
+  const el = e.target as HTMLInputElement;
+  const f = el.files?.[0];
+  el.value = ''; // 允许重复选同一个文件
+  if (!f) return;
+  if (f.size > MAX_LOCAL_BG_BYTES) {
+    window.alert(`图片 ${Math.round(f.size / 1024)}KB 超过 ${Math.round(MAX_LOCAL_BG_BYTES / 1024)}KB 上限 —— 请压缩后再选。`);
+    return;
+  }
+  const fr = new FileReader();
+  fr.onload = () => onEditorRaw(pfBgImgKey(), String(fr.result));
+  fr.onerror = () => window.alert('读取图片失败。');
+  fr.readAsDataURL(f);
 }
 
 /** 编辑器滑块改动 ⇒ **实时预览**（`#248-B`：实时生效是硬要求） */
@@ -873,6 +936,50 @@ function onColorInput(k: string, e: Event): void {
           只保存<b>当前颜色集</b>（{{ editorSlot.set === 0 ? '白天' : editorSlot.set === 1 ? '夜间' : '墨水屏' }}）的三个颜色 ——
           另外两套仍归你原来的设置。
         </div>
+
+        <!--
+          ★ `#249` **背景图片**：内置 14 张（照抄上游 `assets/bg/` 的文件名）+ 本机图片 + 清除。
+          · 背景的作用域是**整个阅读界面**（页眉 + 正文 + 页脚），页眉页脚透明透图 ——
+            对齐上游 `PageView.kt:329-336`（挂在 `vwRoot`，而 `ll_header`/`ll_footer` 自身无 background）。
+          · ★ **内置图不进预设**（上游 6 个预设的 `bgType` 全是 0 纯色），这里只在**编辑器**里可选，
+            选了写进当前预设 —— 代价是一张图 100~320KB，所以面板在**保存时**会提示体积。
+          · 本机图片走 data URL，限额同界面壁纸（400KB）。
+        -->
+        <div class="rsp-row rsp-bgimg-row">
+          <label class="rsp-label">背景图片</label>
+          <div class="rsp-bgimg">
+            <button
+              type="button"
+              class="rsp-bgimg-clear" data-bgimg-clear
+              :disabled="!editorRawOf(pfBgImgKey())"
+              title="清除背景图片（回到纯色背景）"
+              @click="onEditorRaw(pfBgImgKey(), null)"
+            >清除</button>
+            <label class="rsp-bgimg-local" title="从本机选择（≤400KB，转 data URL）">
+              本机图片…
+              <input type="file" accept="image/*" style="display: none" data-bgimg-local @change="onLocalBgFile" />
+            </label>
+          </div>
+        </div>
+        <div class="rsp-bgimg-grid" data-bgimg-grid>
+          <button
+            v-for="b in READER_BG_IMAGES" :key="b.id"
+            type="button"
+            class="rsp-bgimg-cell"
+            :class="{ on: editorRawOf(pfBgImgKey()) === b.id }"
+            :data-bgimg="b.id"
+            :title="b.label"
+            :style="{ backgroundImage: `url('${b.url}')` }"
+            @click="onEditorRaw(pfBgImgKey(), editorRawOf(pfBgImgKey()) === b.id ? null : b.id)"
+          ></button>
+        </div>
+        <div v-if="editorRawOf(pfBgImgKey())" class="rsp-hint-inline" data-bgimg-current>
+          当前：{{ bgImgLabel(String(editorRawOf(pfBgImgKey()))) }}
+          <template v-if="!isBuiltinBgId(String(editorRawOf(pfBgImgKey()))) && !/^data:image|^https?:/i.test(String(editorRawOf(pfBgImgKey())))">
+            ⚠️ 这个值既不是内置图也不是 URL/data URL，**不会渲染出图**。
+          </template>
+        </div>
+
         <div class="rsp-editor-actions">
           <button class="btn sm primary" data-preset-save @click="savePreset">保存</button>
           <button class="btn sm" @click="closeEditor">取消</button>
@@ -1027,6 +1134,28 @@ function onColorInput(k: string, e: Event): void {
 }
 .rsp-preset-new:hover { border-color: var(--brand); }
 .rsp-hint-inline { font-size: 11.5px; color: var(--muted); }
+
+/* `#249` 背景图片选择区：14 张内置图的缩略网格 + 本机图片 / 清除 */
+.rsp-bgimg-row { align-items: center; }
+.rsp-bgimg { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.rsp-bgimg-clear, .rsp-bgimg-local {
+  display: inline-flex; align-items: center; padding: 2px 8px;
+  border-radius: 6px; cursor: pointer; font-size: 11px; font-family: var(--font);
+  background: var(--bg-3); color: var(--text-1); border: 1px solid var(--border-strong);
+}
+.rsp-bgimg-clear:hover:not(:disabled), .rsp-bgimg-local:hover { background: var(--brand-soft); color: var(--brand); }
+.rsp-bgimg-clear:disabled { opacity: 0.5; cursor: default; }
+.rsp-bgimg-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr));
+  gap: 6px; margin: 0 0 8px; max-height: 190px; overflow-y: auto; padding: 2px;
+}
+.rsp-bgimg-cell {
+  aspect-ratio: 3 / 4; border-radius: 5px; cursor: pointer;
+  border: 2px solid var(--border); background-size: cover; background-position: center;
+  background-color: var(--bg-3);
+}
+.rsp-bgimg-cell:hover { border-color: var(--brand); }
+.rsp-bgimg-cell.on { border-color: var(--brand); box-shadow: 0 0 0 2px var(--brand-soft); }
 /* `#224` 预设编辑器 */
 .rsp-editor {
   flex: none; margin-top: 10px; padding: 10px;

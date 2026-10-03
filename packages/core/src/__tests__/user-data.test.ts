@@ -133,6 +133,9 @@ const READ_PREFS_STYLE_KEYS = [
   'headerTextSize', 'headerTextColor', 'headerDividerColor',
   'footerTextSize', 'footerTextColor', 'footerDividerColor',
   'headerLineStyle', 'footerLineStyle',
+  // ★ `#249` **背景图片三套**（与 bgStr 对称）。上游用 `bgType*` +「同槽复用 bgStr 装路径」
+  //   表达（`ReadBookConfig.kt:814-826`），本仓**另开三字段**（理由见契约 `bgImgPath` 注释）。
+  'bgImgPath', 'bgImgPathNight', 'bgImgPathEInk',
 ] as const;
 
 /** `GlobalReaderPrefs` 字段总数的**权威表达式**（改契约就必须改这里，改不动说明漏了登记） */
@@ -162,7 +165,7 @@ test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩
   assert.equal(
     prefsKeys.length,
     READ_PREFS_TOTAL,
-    'GlobalReaderPrefs = 全局项 + 9 个排版项（#145）+ 4 个界面主题项（#163）+ 53 个阅读样式项（#164 26 + #221 页眉页脚 27）',
+    'GlobalReaderPrefs = 全局项 + 9 个排版项（#145）+ 4 个界面主题项（#163）+ 阅读样式项（#164 26 + #221 页眉页脚 27 + #235 独立样式 8 + #249 背景图片 3）',
   );
   for (const k of READ_PREFS_GLOBAL_KEYS) {
     assert.ok(prefsKeys.includes(k), `登记的全局字段「${k}」必须真实存在于契约里`);
@@ -395,7 +398,7 @@ test('默认值工厂：字段数与关键默认值（与接口一一对应）',
     ['emptyBookGroup', emptyBookGroup(1), 8],
     ['emptyReadRecord', emptyReadRecord('d', 'b', 0), 5],
     ['emptyCacheEntry', emptyCacheEntry('k'), 3],
-    // 全局项（含 `shareLayout`）+ 9 个排版项（`#145`）+ 4 个界面主题项（`#163`）+ 61 个阅读样式项（`#164` 26 + `#221` 页眉页脚 27 + `#235` 独立样式 8）
+    // 全局项（含 `shareLayout`）+ 9 个排版项（`#145`）+ 4 个界面主题项（`#163`）+ 阅读样式项（`#164` 26 + `#221` 页眉页脚 27 + `#235` 独立样式 8 + `#249` 背景图片 3）
     // —— 权威表达式见文件上方的 READ_PREFS_TOTAL
     ['emptyGlobalReaderPrefs', emptyGlobalReaderPrefs(), READ_PREFS_TOTAL],
     ['emptyUiThemeConfig', emptyUiThemeConfig('x'), 9], // ThemeConfig.Config 主构造器 = 9 字段（ThemeConfig.kt:492-502）

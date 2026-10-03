@@ -60,3 +60,30 @@ test('#223 ⑤ 不写 undefined / null 的颜色键（否则会「把颜色清�
   assert.equal('textColorNight' in out, false, '没给的颜色不该被写出来');
   assert.equal(out.bgStrNight, '#123456');
 });
+
+/* ---------------- `#249` 背景图片：三套槽 + 「明确无图」 ---------------- */
+
+test('#249 ① 背景图片按颜色集重定向（白天选的图不该跑到夜间槽）', () => {
+  const p = { bgStr: '#FFF', bgImgPath: '护眼漫绿' } as ReadStyleOverride;
+  const night = redirectPresetColors(p, 'night');
+  assert.equal(night.bgImgPathNight, '护眼漫绿', '夜间应取白天的值回填（预设只存一套的常见情形）');
+  assert.equal('bgImgPathEInk' in night, false, '★ 没给墨水屏就不写（缺席≠清空）');
+  assert.equal(redirectPresetColors(p, 'day').bgImgPath, '护眼漫绿', '白天原样');
+});
+
+test('#249 ② 背景图的 null 是「明确无图」，**必须写进去**（与颜色的 null 语义相反）', () => {
+  // ★ 这是本轮最容易写错的一处：颜色组的 null 意思是「不覆盖」，而用户点「清除背景图片」
+  //   产出的是 null，意思是「这槽给我空着」。混为一谈 ⇒ 清除按钮点了没反应。
+  const day = redirectPresetColors({ bgImgPath: null } as ReadStyleOverride, 'day');
+  assert.equal('bgImgPath' in day, true, '★ 白天槽应被写成 null');
+  assert.equal(day.bgImgPath, null);
+  const night = redirectPresetColors({ bgImgPath: null } as ReadStyleOverride, 'night');
+  assert.equal(night.bgImgPathNight, null, '夜间同理（回退到白天的 null）');
+});
+
+test('#249 ③ 背景图不在 patch 里时，一个槽都不写（不凭空造键）', () => {
+  const out = redirectPresetColors({ textSize: 30 } as ReadStyleOverride, 'day');
+  assert.equal('bgImgPath' in out, false);
+  assert.equal('bgImgPathNight' in out, false);
+  assert.equal(out.textSize, 30, '非颜色键照常透传');
+});

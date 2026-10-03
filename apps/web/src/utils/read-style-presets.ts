@@ -24,11 +24,18 @@ import type { ReadStyleOverride } from '@yuedu/core/contract';
 /** 与 `styles/reader-theme.ts` 的 `ReaderColorSet` 同名同义（day / night / eink） */
 export type PresetColorSet = 'day' | 'night' | 'eink';
 
-/** 每组颜色的三个槽，顺序固定为 [白天, 夜间, 墨水屏] */
+/**
+ * 每组颜色的三个槽，顺序固定为 [白天, 夜间, 墨水屏]。
+ *
+ * ★ `#249` **背景图片也成一组**（`bgImgPath` / `bgImgPathNight` / `bgImgPathEInk`）——
+ * 它与背景色**同为「三套颜色集各一份」**，若不登记进 `COLOR_GROUPS`，就会被①「非颜色键原样透传」
+ * 拷到**三套槽**上 ⇒ 「白天选的图出现在夜间」这种脏数据。
+ */
 const COLOR_GROUPS: ReadonlyArray<readonly [string, string, string]> = [
   ['bgStr', 'bgStrNight', 'bgStrEInk'],
   ['textColor', 'textColorNight', 'textColorEInk'],
   ['textAccentColor', 'textAccentColorNight', 'textAccentColorEInk'],
+  ['bgImgPath', 'bgImgPathNight', 'bgImgPathEInk'],
 ];
 
 const SET_INDEX: Record<PresetColorSet, number> = { day: 0, night: 1, eink: 2 };
@@ -54,8 +61,20 @@ export function redirectPresetColors(patch: ReadStyleOverride, set: PresetColorS
   }
   // ② 三个颜色组：只写当前槽
   for (const keys of COLOR_GROUPS) {
-    const v = patch[keys[idx] as keyof ReadStyleOverride]
-      ?? (idx === 0 ? undefined : patch[keys[0] as keyof ReadStyleOverride]);
+    const isBgImg = keys[0] === 'bgImgPath';
+    // ★★ `#249` **图片组必须区分「没给」与「明确无图」**：
+    //   `null` 在颜色组里是「不覆盖」（缺席≠清空，见文件头纪律），
+    //   但在图片组里是用户点了「清除背景图片」—— 那是**明确要求这槽无图**，必须写进去。
+    //   判据用 `'bgImgPath' in patch` 而不是 `!== undefined`：合并语义里 `undefined` 才叫「没给」，
+    //   `null` 是合法取值（与 `underlineColor: null` 同一套约定）。
+    const raw = (patch as Record<string, unknown>)[keys[idx] as string];
+    const has = keys[idx] in (patch as Record<string, unknown>)
+      || (idx !== 0 && keys[0] in (patch as Record<string, unknown>));
+    const v = raw ?? (idx === 0 ? undefined : (patch as Record<string, unknown>)[keys[0] as string]);
+    if (isBgImg) {
+      if (has) out[keys[idx] as string] = v ?? null; // 明确无图 ⇒ 写 null
+      continue;
+    }
     if (v === undefined || v === null) continue;
     out[keys[idx] as string] = v;
   }

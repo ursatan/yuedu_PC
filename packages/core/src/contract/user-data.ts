@@ -1171,6 +1171,38 @@ export interface GlobalReaderPrefs {
    *  消费点：`PageView.kt:343` `bg.alpha = (bgAlpha / 100f * 255).toInt()` —— **只作用于背景**，不影响文字。 */
   bgAlpha: number;
 
+  /* ---------------- 背景图片（`#249`，上游 `bgType` 那一组）----------------
+   * ⚠️ 此前 `bgStr` 的注释写着「Web **本轮只做颜色背景**」—— `#249` 起补上图片那一半，
+   * 但**刻意换了一种表达**：上游是「同一个 `bgStr` 按 `bgType` 装色值或路径」（同槽复用，
+   * 见 `ReadBookConfig.kt:814-826`），本仓**另开三个字段**，理由见下。
+   */
+
+  /**
+   * 白天背景**图片**。默认 `null` = 不用图（用 {@link bgStr} 的颜色）。
+   *
+   * ## 为什么不用上游的 `bgType` + 同槽复用
+   * 上游：`bgType`（0 色 / 1 assets 图 / 2 其它图片）决定 `bgStr` 装的是**色值还是文件路径**。
+   * 那个设计在 Android 上成立（GSON 反正都存字符串），但在本仓会踩两处：
+   * ① `bgStr` 已经进了 `READ_STYLE_KEYS` 与**下拉/取色器**等一堆按「颜色」用的地方，
+   *    塞进路径会让 `<input type=color>` 拿到非法值；
+   * ② 合并/校验层无法判断 `bgStr` 到底是色还是路径。
+   * ⇒ **拆成独立字段**：`bgStr` 永远是颜色，`bgImgPath` 永远是图片，两套可独立设
+   * （「深色文字配浅色图」这种组合上游表达不了）。
+   *
+   * ## 取值
+   * · `null` —— 不用图；
+   * · 内置图 id（如 `护眼漫绿`）—— 解析成 `/reader-bg/<id>.jpg`（见 `utils/reader-bg.ts`）；
+   * · `http(s)://…` —— 网络图；
+   * · `data:image/…` —— 本机图片转的 data URL。
+   */
+  bgImgPath: string | null;
+  /** 夜间背景图片。`:875` 的 `bgTypeNight` 那一半。默认 `null` */
+  bgImgPathNight: string | null;
+  /** 墨水屏背景图片。默认 `null`。
+   *  ⚠️ 上游的墨水屏是**强制黑白**（`EINK_UI_THEME` 那套）—— 墨水屏上放彩色背景图没有意义，
+   *  但**保留字段**是为了与日夜对称、避免出现「有图却被静默忽略却找不到开关」的黑洞。 */
+  bgImgPathEInk: string | null;
+
   /* ---------------- 文字颜色（正文 3 套 + 强调 3 套）---------------- */
 
   /** 白天正文颜色。`:880`，默认 **`#3E3D3B`** */
@@ -1424,6 +1456,10 @@ export function emptyGlobalReaderPrefs(): GlobalReaderPrefs {
     bgStrNight: '#000000', // :871
     bgStrEInk: '#FFFFFF', // :872
     bgAlpha: 100, // :873（百分比）
+    // `#249` 背景图片三套（与 bgStr 对称）。默认 null = 不用图（此前 Web 只有颜色背景）
+    bgImgPath: null,
+    bgImgPathNight: null,
+    bgImgPathEInk: null,
     textColor: '#3E3D3B', // :880
     textColorNight: '#ADADAD', // :881
     textColorEInk: '#000000', // :882
@@ -1592,6 +1628,10 @@ export const READ_STYLE_KEYS = [
   'bgStrNight',
   'bgStrEInk',
   'bgAlpha',
+  // `#249` 背景图片（3 套，与 bgStr 对称）
+  'bgImgPath',
+  'bgImgPathNight',
+  'bgImgPathEInk',
   // ── 文字颜色（`#164`）
   'textColor',
   'textColorNight',

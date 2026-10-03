@@ -74,9 +74,12 @@ const EXPECTED_KEYS = [
   'headerTextSize', 'headerTextColor', 'headerDividerColor',
   'footerTextSize', 'footerTextColor', 'footerDividerColor',
   'headerLineStyle', 'footerLineStyle',
+  // ★ `#249` 背景图片三套（与 bgStr 对称）。本条断言**故意**拦住未登记的新增字段 ——
+  //   本轮它红了 3 次（core 454 项里 3 条失败），正因为如此才确认「加字段必登记」这条纪律有效。
+  'bgImgPath', 'bgImgPathNight', 'bgImgPathEInk',
 ].sort();
 
-test('① 防空转：READ_STYLE_KEYS 恰好覆盖期望的 70 项（多一项/少一项都要红）', () => {
+test('① 防空转：READ_STYLE_KEYS 恰好覆盖期望的 73 项（多一项/少一项都要红）', () => {
   assert.deepEqual([...READ_STYLE_KEYS].sort(), EXPECTED_KEYS);
 });
 

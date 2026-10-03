@@ -41,6 +41,9 @@ import {
   putReadTime as putReadTimeRemote,
 } from '../user-data';
 import { createReadTimeMeter } from '../utils/read-time';
+// `#249` 背景图：内置图清单 + 取值解析（不认识的字符串一律当无效，见模块头注释）
+import { resolveReaderBgUrl } from '../utils/reader-bg';
+import { withAlpha as withAlpha01 } from '../styles/ui-theme';
 import {
   mergeThemeList, inspectThemeBundle, serializeThemeBundle,
   type ThemeImportResult,
@@ -486,16 +489,69 @@ export const useReaderStore = defineStore('reader', () => {
   );
 
   /** 生效的三色（`#164` 起**从偏好取**，不再是从常量表取；见 `styles/reader-theme.ts`） */
+  /**
+   * `#249` 内置背景图的 URL 前缀。
+   * ⚠️ 用 `location.origin` 而不是硬写 `/reader-bg/...`：Electron 打包后页面可能跑在
+   * `file://` 或非根路径下，绝对路径会 404。
+   */
+  function originOf(): string {
+    return typeof window === 'undefined' ? '' : window.location.origin;
+  }
+
+  /**
+   * `#249` 把背景色按 `bgAlpha` **预先混出等效色**，而不是给元素加 `opacity`。
+   *
+   * ## 为什么不能靠 `opacity`
+   * 上游 `PageView.kt:343` 是 `bg.alpha = bgAlpha/100*255` —— 作用在 **Drawable** 上，
+   * 文字画在 Drawable **之上**、不受影响。CSS 里给祖先加 `opacity` 会**连文字一起淡**，
+   * 只给 `.rd-content` 加则只淡正文 ⇒ 两者都不是上游语义。
+   * 混色是唯一能在「单元素」里表达「只淡背景」的办法。
+   */
+  function mixAlpha(color: string, percent: number): string {
+    if (percent >= 100) return color;
+    return withAlpha01(color, Math.max(0, Math.min(1, percent / 100)));
+  }
+
   const readerColors = computed(() => readStyleColors(readStyle.value, readerColorSetName.value));
 
-  /** 正文区的 CSS 自定义属性 + 前景/背景色（供 `ReaderOverlay` 直接绑 `:style`） */
+  /** 正文区的 CSS 自定义属性 + 前景色（供 `ReaderOverlay` 直接绑 `:style`）
+   *
+   * ★★ `#249` **`background` 已从正文移除**，改由 {@link readerBackdropVars} 挂在**滚动容器**上。
+   * 上游依据：`PageView.kt:329-336` 把 `LayerDrawable(均色, 背景图)` 挂在 **`vwRoot`**
+   * （`view_book_page.xml` 里它含 `ll_header` + 正文 + `ll_footer`），
+   * 而 `ll_header` / `ll_footer` **自身没有 background** ⇒ 透明 ⇒ 背景图透上来。
+   * ⇒ 本仓等价物：背景挂 `.se-scroll`（页眉+正文+页脚三层），`.rd-content` **透明**。
+   * ⚠️ `.se-head`（工具栏）**保持自身背景** —— 上游的工具栏不在 PageView 里，
+   * 让它透图会导致白底按钮/图标不可读。
+   */
   const readerStyleVars = computed<Record<string, string>>(() => ({
     ...readerContentVars(readStyle.value),
     ...readerUnderlineVars(readStyle.value, readerColorSetName.value),
     color: textColorOf(readStyle.value, readerColorSetName.value),
-    background: bgColorOf(readStyle.value, readerColorSetName.value),
     '--rd-accent': accentColorOf(readStyle.value, readerColorSetName.value),
   }));
+
+  /**
+   * `#249` **整个阅读界面的背景**（`.se-scroll` 的 `:style`）：底色 + 可选背景图 + 透明度。
+   *
+   * `bgAlpha` 的处理见 {@link mixAlpha} 的注释（只淡背景、不淡文字）。
+   */
+  const readerBackdropVars = computed<Record<string, string>>(() => {
+    const set = readerColorSetName.value;
+    const alpha = Number(readStyle.value.bgAlpha ?? 100);
+    const base = bgColorOf(readStyle.value, set);
+    const imgKey = set === 'eink' ? 'bgImgPathEInk' : set === 'night' ? 'bgImgPathNight' : 'bgImgPath';
+    const url = resolveReaderBgUrl(readStyle.value[imgKey], originOf());
+    const out: Record<string, string> = { background: mixAlpha(base, alpha) };
+    if (url) {
+      // 上游图默认铺满（`vwRoot` 尺寸即图尺寸）；`cover` 最接近，且窗口缩放时不留边
+      out.backgroundImage = `url("${url}")`;
+      out.backgroundSize = 'cover';
+      out.backgroundPosition = 'center';
+      out.backgroundRepeat = 'no-repeat';
+    }
+    return out;
+  });
 
   /**
    * **章节标题**的 CSS 变量（`#164`）。
@@ -2444,6 +2500,8 @@ export const useReaderStore = defineStore('reader', () => {
     open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx,
     // 阅读偏好（`#145`：字号 / 主题 / 排版 —— 本地缓存 + 服务端）
     prefs, readerFont, themeMode, readerColors, readerColorSetName, readerStyleVars, readerTitleVars, readerTipVars, tipVarsOf, prefersDark,
+    // `#249` 整个阅读界面的背景（页眉+正文+页脚共用；`.se-scroll` 用）
+    readerBackdropVars,
     // 阅读样式（`#164`）：生效样式 / 全局默认写入 / 每本覆盖
     readStyle, currentReadStyleOverride, canOverrideReadStyle, hasBookReadStyle,
     patchReadStyle, patchBookReadStyle, clearBookReadStyle,

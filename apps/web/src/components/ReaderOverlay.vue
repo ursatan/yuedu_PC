@@ -2181,7 +2181,13 @@ watch(
       <!-- ★ `#230` 滚动容器 = 「页眉 + 正文 + 页脚」这一段（**标题栏在它外面，不参与滚动**）。
            用户 2026-10-03 的要求：「标题栏独立，这个滚动条应该是页面的：即(页眉+正文+页脚)的」，
            并且**阅读界面宽度回到 `#222` 之前**（浮层恢复窄卡片，滚动条贴在浮层右缘）。 -->
-      <div class="se-scroll" ref="scrollEl" @scroll="onPanelScroll">
+      <!--
+        ★★ `#249` **背景挂在这一层**（页眉 + 正文 + 页脚三层共用），`.rd-content` 透明。
+        上游等价物：`PageView.kt:329-336` 把 LayerDrawable 挂在 `vwRoot`，
+        而 `ll_header`/`ll_footer` 自身无 background ⇒ 透明透图。
+        ⚠️ `.se-head`（工具栏）在 `.se-scroll` **之外**，保持自身背景 —— 上游工具栏同理。
+      -->
+      <div class="se-scroll" ref="scrollEl" :style="r.readerBackdropVars" @scroll="onPanelScroll">
       <!-- ★ 页眉（`#221`/`#231`）：**常驻渲染**，自动隐藏时只切 `visibility`（**不卸载**）。
            ★ 为什么不能 `v-if`：页眉在滚动流里（sticky 也占高度）⇒ 卸载会改变 scrollHeight
            ⇒ 浏览器回调 scrollTop ⇒ 「是否向下滚动过 40px」判据翻转 ⇒ 又卸载 ⇒ **无限闪烁**
@@ -3544,13 +3550,19 @@ watch(
  *     代价是页眉/页脚会盖住正文最上/最下若干像素 —— 这与**页脚本来就是浮层**的既有行为一致。
  * `.se-scroll` 需要 `position:relative` 当定位基准。
  */
+/* ★ `#249` 背景作用域扩到整个阅读界面 ⇒ 页眉/页脚**必须透明**，
+   否则 sticky 的不透明底色会盖住 `.se-scroll` 上的背景图（探针实测 `headBg=rgb(17,20,27)`）。
+   上游等价物：`view_book_page.xml` 里 `ll_header` / `ll_footer` **自身没有 `android:background`**
+   ⇒ 背景（`PageView.kt:329` 挂在 `vwRoot` 上）直接透上来。
+   ⚠️ 用 `transparent` 而不是 `inherit`：`inherit` 会拿到 `.se-scroll` 的 `background` **简写**
+   （含 background-image），那等于给页眉再铺一遍图，滚动时出现「两层图错位」。 */
 .se-scroll > .rd-tip-header {
   position: sticky; top: 0; z-index: 5;
-  background: var(--bg-1);
+  background: transparent;
 }
 .se-scroll > .rd-tip-footer {
   position: sticky; bottom: 0; z-index: 5;
-  background: var(--bg-1);
+  background: transparent;
 }
 /* ★ 自动隐藏 = 只切 `visibility`：**高度保持不变** ⇒ scrollHeight 不变 ⇒ 不会引发
    「scrollTop 被回调 → 判据翻转 → 反复显隐」的闪烁（见模板注释）。
