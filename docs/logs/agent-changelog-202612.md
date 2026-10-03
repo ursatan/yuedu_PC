@@ -386,6 +386,85 @@ maccms 40 · legado 224 · server 26）。⚠️ 顺带确认：上一轮记的 
   `layouts/MainLayout.vue`（停止按钮）、`views/DiscoverView.vue`（影院移除类型筛选 + `discKind`）、
   `views/SourceManagerView.vue`、`start-server.bat`、`scripts/probe-238-242.mjs`（新）。
 
+## 2026-10-03（22:00）· `#248` 样式面板重构 + 「只有『病宠成瘾』这本不生效」的真正原因
+
+### ★ 破案靠一句用户线索：「样式不生效只在『病宠成瘾』出现，其他书籍都即时生效」
+
+这排除了「挂错层级」这类猜测。实测用户真实数据 `GET /api/user/books`：
+
+| 书 | `readStyle` |
+|---|---|
+| 恰似寒光遇骄阳 / 许你万丈光芒好 / 白龙传说 / 妾本草芥 | **null**（跟全局 ⇒ 改什么都生效）|
+| **病宠成瘾** | **9 个键**：`bgStr=#ABCEE0`、`textColorNight=#90BFF5`、`underlineMode`… |
+| 夜无疆 | **9 个键**：`bgStr=#c0edc6`（= 微信读书预设）|
+
+那两套颜色**正好是内置预设 `p5` 与「微信读书」** ⇒ 它们**被点过一次预设，被写成了「本书覆盖」**。
+而用户抱怨的三项（**下划线 / 背景色 / 文字色 / 强调色**）**恰好全在这份覆盖里** ⇒ 完全对得上。
+
+### ★★ 真根因：读取端**无视 `shareLayout`**（`#247` 只修了写侧）
+
+`stores/reader.ts`：
+```ts
+const readStyle = computed(() => mergeReadStyle(prefs.value, currentReadStyleOverride.value));
+```
+**完全不看 `shareLayout`** ⇒ 恒按「全局 ⊕ 覆盖」叠加。
+而上游 `ReadBookConfig.kt:434` 是**二选一**：`if (shareLayout) shareConfig else durConfig`
+—— 共用时**根本不读** `durConfig`，不是「读了再被覆盖」。
+
+⇒ 面板确实把改动写进全局了（**写侧对**），**但这本书自己的 9 个键仍然盖住它**（**读侧漏**）⇒ 改全局对它毫无影响。
+
+★ **这也是 `#247` 的验收缺口**：当时只验了「写侧」（共用模式下改动落进全局），
+**没验「读侧」**（本书有覆盖时勾共用能否让它跟随全局）。
+
+修法：判据抽成契约的 **`effectiveReadStyleOverride(shareLayout, bookOverride)`**，
+store 与单测**共用同一条规则** —— 「写侧改了读侧没改」这种半截实现就该这样钉住。
+⚠️ 它**不是删除覆盖**，只是「这一轮不读它」⇒ 取消共用后覆盖原样回来（探针验过）。
+
+### ★ 用户明确：「共用布局」只管「样式预设」
+
+原文：「共用布局复选框，**针对的是样式预设，不包含其他样式 Tab**（排版/字体/简繁/边距/信息/标题/动画）
+的设置项，其他样式 Tab 的设置是**默认应用全部书籍**」。
+
+⇒ 原来 `effectiveTarget` 是**整个面板共用一个开关** ⇒ 取消勾选后**排版/字体/边距也跟着写成本书覆盖**，
+**这正是「覆盖被写上」的源头**（于是颜色从此不再跟全局）。
+⇒ 现 `scopedByShare(sectionKey)`：**只有 `preset` 为 true**，其余 Tab 恒走 `patchReadStyle`（全局）；
+共用布局那一行也**只在 preset Tab 显示**（在别的 Tab 显示会让人以为那些设置也归它管）。
+
+### Tab 合并与预设增强
+
+- 移除独立的「下划线」「背景与颜色」Tab；`PRESET_FIELDS` 成为**唯一的字段清单**。
+  ★ 为什么编辑器改通用渲染而不是手写控件：手写控件的字段**一定会和被删的 Tab 漂移**（改一处忘另一处）。
+- `savePreset` 从「只存三个颜色」改为**逐字段保存** —— 此前在下划线/透明度里调完保存，**直接被丢弃**。
+- 编辑器 `watch(draft)` ⇒ **实时预览**（用户要求「立刻渲染生效」）。
+- 内置 6 个预设**补上下划线全套** ⇒ 单击预设真的「整套应用」。
+
+### 上游溯源（如实记录差异）
+
+- `readConfig.json` 的 6 个预设**一个 `underline*` 字段都没有** ⇒ 下划线在上游是**独立设置项**。
+  **把下划线纳入预算是本仓按用户要求做的增强**，不是照抄（代码注释已标明）。
+- 上游预设有 **46 个字段**（`padding*` / `letterSpacing` / `lineSpacingExtra` / `paragraphIndent` /
+  `titleMode` / `textSize` / `headerMode` / `tipHeader*` 等），本仓只抄了颜色键 + 本轮补的下划线；
+  本轮**不**把排版/边距并入预设（用户明确要求那 7 个 Tab 的代码与逻辑不动）。
+
+### 验证
+
+- 单测 **19/19**（新增 2 条**读侧**用例，补上 `#247` 缺的半截）。
+- 探针 `probe-248-style-panel.mjs` **15/15**（临时实例，demo 源进正文）：
+  · Tab 列表实测 `["layout","font","convert","padding","info","anim","preset","title"]`
+    —— `underline` / `color` 已消失，其余 8 个都在；
+  · 单击预设3：生效值 `#EEEEEE → #C2D8AA`，且 **DOM 上 `computed background-color` 真的变成
+    `rgb(194, 216, 170)`**（不是只看 store 值）—— 这一条是「实时预览」的唯一硬证据；
+  · 设覆盖 `#123456` → 勾共用 → 生效值**变回全局** → 取消勾选 → 覆盖**原样回来**；
+  · 共用布局行**只在 preset Tab 显示**，其余 6 个 Tab 都不显示。
+- typecheck 全仓 7 包 0 错；全仓单测 **1007/1007** 绿；真源目录零改动。
+
+### 探针坑（本轮 2 条）
+
+- ★ 面板里 preset 区是 `v-if="activeSection === 'preset'"` ⇒ **必须先点 `[data-tab="preset"]`**，
+  否则 `[data-preset]` 查不到（第一版报 `no-p3`，白跑一轮）。
+- ★ **前一段若改了全局开关，下一段开头必须复位** —— 第一版 B 段设了 `shareLayout=true` 没恢复，
+  导致 C 段 `withBook` 读到全局值 ⇒ 4 条里错 1 条，**看着像产品 bug其实不是**。
+
 ## 2026-10-03（20:31）· `#247` 共用布局入口（`shareLayout`）
 
 - 用户报「阅读界面→更多→样式，**缺少共用布局入口（复选框）**」，并要求显示「当前为本书覆盖」，
