@@ -223,44 +223,38 @@ async function main() {
         const r = window.__pinia._s.get('reader');
         const st = window.__pinia._s.get('sources');
         if (!st.loaded) await st.loadMeta();
-        // ★★ 用内置 **demo 源**（kind='demo'）：30 章目录 + 每章 12 段正文，
-        //   **纯本地、不发一个网络请求**（见 apps/server/src/demo-engine.ts:64-103）。
-        //   踩过的坑：① 真源要网络，环境不稳（探针间歇性 no-toc）；
-        //   ② 本地书要「导入 → 同步层 → 本地目录缓存 → content 端点」一整条深链，也会卡住。
-        //   而分页要验的只是「**正文渲染后的列布局**」，与「书从哪来」无关。
-        const src = st.sources.find(s => s.kind === 'demo')
-          || st.sources.find(s => s.kind === 'legado');
+        // ★★ 用**真源 + 真搜索**（探针终于能拿到书了）：
+        //   上轮卡在 openDetail 返回 detail=null，根因有二（都已实测确认）：
+        //   ① openDetail(src, it) 的第二参**必须带 payload 字段**（它第一行就
+        //      if (!src || !it.payload) return;）⇒ 直接传 {url:...} 会被**静默 return**。
+        //   ② 它**不是 async**（内部 void loadDetail(it)）⇒ await 它等于 await 一个 undefined，
+        //      必须自己轮询 detail / detailLoading。
+        //   载荷从 /api/run 的 search 结果里取（it.payload），这是用户真实在走的路径。
+        const src = st.sources.find(s => s.kind === 'legado' && s.state.enabled && s.state.searchEnabled)
+          || st.sources.find(s => s.kind === 'demo');
         if (!src) return 'no-source';
-        // ★★ 必须先 search 拿到**真的书载荷**（demo 的 search 返回
-        //   payload={url:'https://demo.local/<kw>/1'}，见 demo-engine.ts:22-42）。
-        //   传 '{}' 会让 itemKey 算出错误的 key ⇒ detail 永远拿不到（实测 detail=null）。
-        let payload = null;
-        try {
-          const raw = await fetch('/api/run', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sourceId: src.id, action: 'search', keyword: '演示' }),
-          });
-          const j = await raw.json();
-          const it = j && j.items && j.items.find(x => x && x.kind === 'book');
-          if (it) payload = it.payload || it;
-        } catch (e) { /* 下面有兜底 */ }
-        if (!payload) payload = { url: 'https://demo.local/demo/1' };
-        await r.openDetail(src.id, payload);
-        for (let i = 0; i < 80; i += 1) {
+        const resp = await fetch('/api/run', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sourceId: src.id, action: 'search', keyword: '我的' }),
+        });
+        const j = await resp.json();
+        const items = (j && j.items) || [];
+        const hit = items.find(x => x && x.kind === 'book') || items[0];
+        if (!hit) return 'no-search-hit:' + (j && j.error ? j.error : '');
+        r.openDetail(src.id, { title: hit.title, cover: hit.cover, payload: hit.payload || hit });
+        for (let i = 0; i < 100; i += 1) {
           if (!r.detailLoading && r.detail && r.detail.chapters && r.detail.chapters.length) break;
           await new Promise(x => setTimeout(x, 300));
         }
         const toc = (r.detail && r.detail.chapters) || [];
-        if (!toc.length) return 'no-toc err=' + (r.detailErr || '') + ' loading=' + r.detailLoading + ' detail=' + JSON.stringify(r.detail || null).slice(0, 120);
-        // ★ demo 源每章只 12 段（≈840 字），一屏放得下 ⇒ 那样「翻页」是空操作、验不出东西。
-        //   探针把**字号调大**（用户也能这么做）把内容撑到多页 —— 这是**真实设置**，
-        //   不是伪造布局（字号确实会改变每页能装多少字，与分页逻辑无关）。
+        if (!toc.length) return 'no-toc err=' + (r.detailErr || '') + ' loading=' + r.detailLoading;
+        // ★ 调**大字号**撑到多页（demo 每章只 12 段，一屏放得下 ⇒ 那样翻页是空操作）
         r.setFont(34);
-        await new Promise(x => setTimeout(x, 400));
+        await new Promise(x => setTimeout(x, 500));
         await r.openChapter(toc[Math.min(2, toc.length - 1)]);
-        for (let i = 0; i < 80 && r.contentLoading; i += 1) await new Promise(x => setTimeout(x, 300));
-        return 'ok:' + ((r.chapter && r.chapter.paragraphs ? r.chapter.paragraphs.length : 0)) + '段/' + toc.length + '章 src=' + src.kind;
+        for (let i = 0; i < 100 && r.contentLoading; i += 1) await new Promise(x => setTimeout(x, 300));
+        return 'ok:' + ((r.chapter && r.chapter.paragraphs ? r.chapter.paragraphs.length : 0)) + '段/' + toc.length + '章';
       } catch (e) { return 'err:' + String((e && e.message) || e); }
     })()`);
     console.log('     打开正文:', opened);
@@ -281,7 +275,10 @@ async function main() {
     const hasContent = await evalJs('!!document.querySelector(".se-body .rd-content")');
     check(hasContent, '正文 DOM 已渲染（.se-body .rd-content 存在）');
 
-    if (!bodyOpened) {
+    // ★ 段内的断言只在「**真的打开了正文**」时才跑 —— 条件是 bodyOpened（不是 !bodyOpened：
+    //   上一版写成 !bodyOpened 变成「打不开时才验」，于是正文成功打开时**整段被跳过**，
+    //   输出停在 12 项且**没有任何 ❌** —— 这种「静默不跑」比失败更难发现）。
+    if (bodyOpened) {
       const geo = await evalJs(`(() => {
         const body = document.querySelector('.se-body');
         if (!body) return { err: 'no .se-body' };
@@ -298,7 +295,16 @@ async function main() {
           colW, gap,
           scrollWidth: body.scrollWidth,
           // 页数 = scrollWidth / (列宽 + 列间距) —— 与 measurePages() 同一公式
-          pageCount: Math.max(1, Math.round(body.scrollWidth / (colW + gap))),
+        // 页数 = scrollWidth / (列宽 + 列间距) —— 与 measurePages() 同一公式
+        pageCount: Math.max(1, Math.round(body.scrollWidth / (colW + gap))),
+        // ★ 标题栏可见性（用户报「切到分页后标题栏整条消失」）
+        headVisible: (() => {
+          const h = document.querySelector('.se-head');
+          if (!h) return false;
+          const r = h.getBoundingClientRect();
+          return r.height > 10 && r.top >= -1;
+        })(),
+        panelH: (document.querySelector('.se-panel') || {}).clientHeight,
           scrollLeft: body.scrollLeft,
         };
       })()`);
@@ -310,6 +316,11 @@ async function main() {
       check(geo?.overflowY === 'hidden', `纵向不滚（overflow-y = ${geo?.overflowY}）`);
       check(geo?.overflowX === 'auto', `横向可滚（overflow-x = ${geo?.overflowX}）`);
       check((geo?.pageCount ?? 0) > 1, `★ 内容被切成 ${geo?.pageCount} 页（>1 ⇒ 翻页不是空操作）`);
+      // ★★ `#244` 用户截图 1 的主诉：「切到分页后标题栏整条消失」⇒
+      //   `.se-panel` 原本只有 max-height（高度由内容决定），而分页时把「内容撑开后的高度」
+      //   写回 column 容器 height ⇒ 面板顶到 92vh ⇒ .se-head 被 flex 挤没 ⇒ 无法退出该模式。
+      check(geo?.headVisible === true, '分页态标题栏仍在（高度 > 10px 且没被顶出浮层）—— 这是「能否退出分页模式」的出口');
+      check(geo?.panelH > 200, `面板高度合理（${geo?.panelH}px，没有被内容顶到 92vh 上限）`);
 
       /* ---- 翻页：真的挪动了，且内容仍在视口内 ---- */
       console.log('\n【#224-D 翻页行为】');
@@ -365,6 +376,9 @@ async function main() {
       const back = await evalJs(`(() => {
         const body = document.querySelector('.se-body');
         const host = document.querySelector('.se-panel');
+        // ★ 滚动容器是 **.se-scroll**（#230 起），不是 .se-body ——
+        //   量错对象会得出「切回后不能滚」这种**假失败**（我第一版就量了 body）。
+        const sc = document.querySelector('.se-scroll');
         const cs = getComputedStyle(body);
         return {
           hasPaged: body.classList.contains('se-paged'),
@@ -372,7 +386,19 @@ async function main() {
           columnWidth: cs.columnWidth,
           overflowY: cs.overflowY,
           scrollLeft: body.scrollLeft,
-          scrollable: body.scrollHeight > body.clientHeight + 4,
+          // 「能不能滚」看滚动容器：它的 scrollHeight 是否超过可视高度
+          canScroll: !!sc && sc.scrollHeight > sc.clientHeight + 4,
+          scScrollH: sc ? sc.scrollHeight : -1,
+          scClientH: sc ? sc.clientHeight : -1,
+          // ★ 同时确认分页的 inline 样式**全清干净**（用户截图 4 的横向滚动条就是这么来的）
+          inlineLeft: (body.getAttribute('style') || '').replace(/\\s+/g, ' ').trim(),
+          // 标题栏必须在（用户报「切到分页后标题栏整条消失」⇒ 退不出该模式）
+          headVisible: (() => {
+            const h = document.querySelector('.se-head');
+            if (!h) return false;
+            const r = h.getBoundingClientRect();
+            return r.height > 10 && r.top >= -1;
+          })(),
         };
       })()`);
       console.log('     切回后:', JSON.stringify(back));
@@ -380,10 +406,12 @@ async function main() {
       check(back?.hostPaged === false, '`.se-panel` 的 `se-paged-host` 已摘掉');
       check(back?.columnWidth === 'auto', `column-width 回落 auto（${back?.columnWidth}）—— 不再是分页布局`);
       check(back?.scrollLeft === 0, '横向滚动位置已清零（切回来不会停在上次的列）');
-      check(back?.scrollable === true, '纵向又能滚了（滚动模式的行为没被分页改坏）');
+      check(back?.canScroll === true, `滚动容器又能纵向滚了（scroll ${back?.scScrollH} > client ${back?.scClientH}）—— 分页没把滚动模式改坏`);
 
-      /* ---- 正文纵向可滚 = 滚动模式仍完好（防空转） ---- */
-      check(back?.scrollable === true, '★ 滚动模式正文**确实比容器高**（证明上面「又能滚」不是恒真）');
+      // ★★ `#244` 用户截图 3/4 的两条主诉，各对应一个断言：
+      check(!/column-width/.test(back?.inlineLeft || ''), '切回后 inline 里没有 column-width 残留：' + String(back?.inlineLeft).slice(0, 120));
+      check(!/overflow-x/.test(back?.inlineLeft || ''), '切回后 inline 里没有 overflow-x 残留（否则底部多一条横向滚动条）');
+      check(!/padding-top/.test(back?.inlineLeft || ''), '切回后 inline 里没有分页用的上下 padding 残留');
     }
   } catch (e) {
     fail += 1;
