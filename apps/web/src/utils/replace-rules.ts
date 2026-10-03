@@ -19,13 +19,22 @@
  * ⑥ 上游还会**逐行 trim** 正文（`ContentProcessor.kt:175`），但**只在启用替换时**做 —— 照抄。
  *
  * ## 本仓的**已知差异**（刻意，不是漏项，都留痕）
- * - **`@js:` 替换未实现**：上游 `replacement` 以 `@js:` 开头时用 JS 求值（`RegexExtensions.kt:38-60`）。
- *   本仓没有可直接复用的「按匹配片段求值」入口 ⇒ **命中时跳过该规则并 `warnOnce`**，
- *   绝不把它当普通字符串插进正文（那样正文里会出现 `@js:` 字面量）。
+ * - ★ `#252` 起**正则走 `utils/regex-android.ts` 折算**（这是修「正文被截断」的关键）：
+ *   Android/ICU 的 `\w`/`\d`/`\s` 是 **Unicode 感知**的（`\w` 含中文！），JS 恒为 ASCII
+ *   ⇒ 直接用 `new RegExp(pattern)` 会让 `[^\w…]+` 这类「吃标点」的规则**反向命中**、吞掉整章正文
+ *   （用户实测《病宠成瘾》第 9 章 1089 字只剩 120 字）。折算后 44 条规则全部可用。
+ * - **`@js:` 替换未实现**（`#144` 遗留，后期迭代）：上游 `replacement` 以 `@js:` 开头时
+ *   用 JS 求值（`RegexExtensions.kt:38-60`）。本仓没有可直接复用的「按匹配片段求值」入口
+ *   ⇒ **命中时跳过该规则并 `warnOnce`**，绝不把它当普通字符串插进正文（那样正文里会出现 `@js:` 字面量）。
+ *   ⚠️ 影响面：用户库里 17 条规则是 `@js:`，这些规则**目前不生效**（已留痕）。
+ * - **`\b` / `\B` 仍是 ASCII 词边界**（后期迭代）：ICU 的是 Unicode 边界。
+ *   影响是「该匹配的没匹配到」（**不会吞字**），属于可接受的降级。
  * - **超时中断未实现**：上游用协程 `select/onTimeout` 中断灾难性正则（`RegexTimeoutException`）
  *   并在超时后**自动禁用该规则**（`ContentProcessor.kt:197-200`）。JS 是单线程、
- *   正则执行无法中断 ⇒ 本仓**做不到**。折中：替换**完成后**测耗时，超过规则自己的
- *   `timeoutMillisecond` 就 `warnOnce` 留痕（**不自动禁用** —— 没有中断能力却偷偷改用户设置更糟）。
+ *   正则执行无法中断 ⇒ 本仓**做不到**。折中两层：① 替换**完成后**测耗时，超过规则自己的
+ *   `timeoutMillisecond` 就 `warnOnce` 留痕（**不自动禁用**）；
+ *   ② `#252` 加了**灾难性删除护栏** —— 单条规则删掉 >50% 且 >200 字时本次不采用并留痕
+ *   （上游靠超时兜底，本仓没有中断能力 ⇒ 只能按「后果」兜底，且必须留痕）。
  */
 /**
  * ⚠️ **必须走 `@yuedu/core/contract`（契约子路径），不能用根出口 `@yuedu/core`**（踩过：2026-09-30
@@ -35,6 +44,7 @@
  */
 import type { ReplaceRule } from '@yuedu/core/contract';
 import { replaceRuleTimeout } from '@yuedu/core/contract';
+import { compileRuleRegex } from './regex-android';
 import { warnOnce } from './warn-once';
 
 /** 规则作用的**目标书**（上游 `findEnabledByContentScope(name, origin)` 的两个参数） */
@@ -129,12 +139,19 @@ export function applyReplaceRules(
     const t0 = Date.now();
     let next: string;
     try {
+      /**
+       * ★★ `#252`：**必须走 `compileRuleRegex`（Android/ICU → JS 的折算），不能 `new RegExp(pattern,'g')`**。
+       * 直接编译有两个致命后果（用户实测「第 9 章 1089 字只剩 120 字」）：
+       *   ① Java 内联标志 `(?i)/(?m)` 在 JS 里是**非法分组** ⇒ 整条规则静默失效（46 条启用规则里 18 条）；
+       *   ② **`\w` 语义不同**：Android/ICU 的 `\w` 含中文，JS 的 `\w` 只含 ASCII
+       *      ⇒ `[^\w…]+` 这类「吃标点」的表达式会把**整段中文**当垃圾吃掉。
+       * 详见 `utils/regex-android.ts` 文件头。
+       */
+      const re = r.isRegex ? compileRuleRegex(r) : null;
       next = r.isRegex
-        /**
-         * ★ 必须带 `g`：上游走 `Matcher.find()` 循环 ⇒ **替换全部**匹配；
-         * 而 JS 的 `String.replace(re, …)` 不带 `g` **只换第一处**（最经典的照抄错误）。
-         */
-        ? out.replace(new RegExp(r.pattern, 'g'), r.replacement)
+        ? re
+          ? out.replace(re, r.replacement)
+          : out /* 编译失败 ⇒ compileRuleRegex 已 warnOnce，本条按「不改动」处理 */
         : replaceAllLiteral(out, r.pattern, r.replacement);
     } catch (e) {
       warnOnce(
@@ -161,6 +178,30 @@ export function applyReplaceRules(
      * 正文**不**开这个保护：正文被清空是用户的正当意图（例如整段广告）。
      */
     if (next !== out && !(opts.keepNonEmpty && next.trim() === '')) {
+      /**
+       * ★★ `#252` **灾难性删除护栏**（本仓特有，上游没有 —— 因为上游有超时中断兜底）。
+       *
+       * ## 为什么必须有
+       * 上游出问题会抛 `RegexTimeoutException` 并**自动禁用该规则**（`ContentProcessor.kt:197-200`）；
+       * 而 JS 是单线程、正则**中断不了**。更要命的是：本仓的正则语义与 Android/ICU 有差距
+       * （见 `utils/regex-android.ts`）⇒ 一条在 Legado 里只删「行尾垃圾」的规则，
+       * 在本仓可能把**整章正文**吞掉（用户实测：第 9 章 1089 字 → 120 字）。
+       *
+       * ## 判据
+       * 单条规则**删掉的字数**同时超过「剩余正文的 50%」和「200 字」⇒ 判定为异常
+       * ⇒ **本次不采用这条规则**（保留替换前的文本）+ `warnOnce` 点名。
+       * ⚠️ 只跳过**这一条**、不连带其它规则；也不改用户设置（没有中断能力却偷偷禁用更糟）。
+       */
+      const removed = out.length - next.length;
+      if (removed > 0 && removed > 200 && removed > out.length * 0.5) {
+        warnOnce(
+          `replace-rule:devour:${r.id}`,
+          `净化规则「${r.name}」本次要删掉 ${removed} 字（占正文 ${((removed / Math.max(1, out.length)) * 100).toFixed(0)}%）`
+            + ' ⇒ 判定为灾难性删除，**该条本次不生效**（正文保持原样）。'
+            + '若这是你想要的，请到净化设置里检查这条规则的正则（多半是 \\w 在本仓按 ASCII 解释导致的误命中）',
+        );
+        continue;
+      }
       used.push(r.id);
       out = next;
     }
