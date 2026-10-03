@@ -27,6 +27,7 @@ import {
   emptyGlobalReaderPrefs,
   emptyShelfBook,
   mergeReadStyle,
+  effectiveReadStyleOverride,
   pickReadStyle,
   type ReadStyleOverride,
   readTipDefaultTemplate,
@@ -296,4 +297,35 @@ test('⑩ 写错的模板**原样显示**，不留空白（用户要能看见自
   assert.equal(renderReaderInfoTemplate('{{书名}}', { bookName: 'A' }), '{{书名}}', '嵌套花括号 ⇒ 不是占位符');
   assert.equal(renderReaderInfoTemplate('{书名}{章节}', { bookName: 'A' }), 'A', '缺值 ⇒ 空串，不报错');
   assert.equal(renderReaderInfoTemplate('', {}), '');
+});
+
+/* ---------------- `#248` 读取侧：`shareLayout` 必须真的「二选一」----------------
+ * ★★ `#247` 那 4 条测的是**写侧**（改动落到哪），缺**读侧**（生效值读哪一份）
+ *   —— 而用户 2026-10-03 22:00 报的「只有『病宠成瘾』这一本样式不生效」正是**读侧**的锅：
+ *   `readStyle = mergeReadStyle(prefs, bookOverride)` **完全不看 `shareLayout`**，
+ *   恒按「全局 ⊕ 覆盖」叠加 ⇒ 那本书一旦有过覆盖，改全局对它毫无影响。
+ *
+ * 本组把这个判据做成**可复用的纯函数**，让 store 与单测共用同一条规则 ——
+ * 否则「store 里写了 if、测试里另写一遍」必然漂移（这正是本轮 bug 的形态）。
+ */
+
+test('⑭ 勾了共用布局 ⇒ 本书覆盖**完全不参与**（上游的 durConfig 分支被短路）', () => {
+  const g = emptyGlobalReaderPrefs();
+  const book: ReadStyleOverride = { bgStr: '#123456', textColor: '#654321' };
+  // 覆盖模式：覆盖生效
+  const off = mergeReadStyle(g, effectiveReadStyleOverride(false, book));
+  assert.equal(off.bgStr, '#123456', '不勾时读本书覆盖');
+  // 共用模式：**同一个覆盖**必须被忽略
+  const on = mergeReadStyle(g, effectiveReadStyleOverride(true, book));
+  assert.equal(on.bgStr, g.bgStr, '★ 勾了共用就完全不读 durConfig（不是叠加）');
+  assert.deepEqual(pickReadStyle(on), pickReadStyle(g), '★ 逐键等于全局');
+});
+
+test('⑮ 共享是「暂时不读」而不是「删除覆盖」—— 反复切换后覆盖仍在', () => {
+  const g = emptyGlobalReaderPrefs();
+  const book: ReadStyleOverride = { bgStr: '#123456' };
+  // 模拟：设覆盖 → 勾共用 → 取消共用（组件里就是这个顺序）
+  effectiveReadStyleOverride(true, book);
+  const back = mergeReadStyle(g, effectiveReadStyleOverride(false, book));
+  assert.equal(back.bgStr, '#123456', '取消共用后覆盖重新生效 ⇒ 数据没被破坏');
 });

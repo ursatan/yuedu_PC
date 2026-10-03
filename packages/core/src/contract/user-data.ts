@@ -1914,6 +1914,33 @@ export function pickReadStyle(v: unknown): ReadStyleOverride {
  * ⚠️ 别在组件或 store 里再写一份 `{ ...global, ...override }`：**那是 `undefined` 也会覆盖的版本**
  * （`{...a, b: undefined}` 会把 `a.b` 抹成 `undefined`），于是「只覆盖了字号」会顺手把颜色清空。
  */
+/**
+ * ★★ `#248` **读取侧的唯一判据**：勾了「共用布局」就**不读**本书覆盖，否则读。
+ *
+ * ## 为什么必须是函数、而不是各调用点自己写 `if`
+ * `#247` 只修了**写侧**（面板提交时看开关），**读取侧漏了** ——
+ * `readStyle = mergeReadStyle(prefs, bookOverride)` 恒按「全局 ⊕ 覆盖」叠加、
+ * **完全不看 `shareLayout`** ⇒ 用户实测「**只有『病宠成瘾』这一本样式不生效**」：
+ * 那本书被点过一次预设、写下了 9 个键的覆盖，之后改全局对它毫无影响；
+ * 而其余书 `readStyle` 为 `null` ⇒ 全部跟全局 ⇒ 全部生效。
+ * 「写侧改了、读侧没改」这种半截实现，用**一个共用函数**钉住才不会再次漂移。
+ *
+ * ## 上游依据（`ReadBookConfig.kt:434`）
+ * `val config get() = if (shareLayout) shareConfig else durConfig`
+ * —— 上游是**二选一**：共用时**根本不读** `durConfig`，不是「读了再被覆盖」。
+ *
+ * @param shareLayout  `prefs.shareLayout`
+ * @param bookOverride 这本书的覆盖（`ShelfBook.readStyle`；`null`/未给 = 没有）
+ * @returns 传给 {@link mergeReadStyle} 的那个 override（`null` = 纯全局）
+ */
+export function effectiveReadStyleOverride(
+  shareLayout: boolean,
+  bookOverride?: ReadStyleOverride | null,
+): ReadStyleOverride | null {
+  // ★ 不是「删除覆盖」，只是「这一轮不读它」—— 用户取消共用后覆盖应当原样回来
+  return shareLayout ? null : (bookOverride ?? null);
+}
+
 export function mergeReadStyle(global: unknown, override?: ReadStyleOverride | null): ReadStyle {
   const g = pickReadStyle(fillGlobalReaderPrefs(global)) as Record<string, unknown>;
   const o = override && typeof override === 'object' ? override : {};

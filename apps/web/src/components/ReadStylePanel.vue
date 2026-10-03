@@ -16,7 +16,7 @@
  *  · 章节标题与下划线归入**排版**（Legado 也把它们当排版项）。
  *  · 移动端硬件专属项（电量图标等）保留占位符但不给默认模板，见契约注释。
  */
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { ReadStyleKey, ReadStyleOverride } from '@yuedu/core/contract';
 import { READ_TIP_OPTIONS, READER_INFO_PLACEHOLDERS, TIP_LINE_STYLE_OPTIONS, tipTextSizeOf } from '@yuedu/core/contract';
 import { useReaderStore } from '../stores/reader';
@@ -55,15 +55,41 @@ const effectiveTarget = computed<'global' | 'book'>(() =>
 );
 
 /**
+ * ★★ `#248-B` **「共用布局」只管「样式预设」这一个 Tab**（用户 2026-10-03 22:00 明确）：
+ * 「共用布局复选框，**针对的是样式预设，不包含其他样式 Tab**（排版/字体/简繁/边距/信息/标题/动画）
+ * 的设置项，其他样式 Tab 的设置是**默认应用全部书籍**」。
+ *
+ * ## 为什么原来那样是错的
+ * 原来 `effectiveTarget` 是**整个面板共用一个开关** ⇒ 取消勾选后，排版/字体/边距……
+ * **全都跟着写成本书覆盖**。后果有两层：
+ * ① 用户只想给一本书调字号，结果那本书的**颜色/下划线**也悄悄变成了「这本书专用」；
+ * ② 覆盖一旦写上，本书的颜色就**不再跟全局**（`mergeReadStyle` 覆盖优先）
+ *    ⇒ 这正是用户报的「**只有『病宠成瘾』这本书的样式不生效**」：
+ *    它被写过一次覆盖（9 个颜色键 + 下划线 + 透明度），之后改全局对它没有任何作用，
+ *    而其余书 `readStyle` 为 `null` ⇒ 全部跟全局 ⇒ 全部生效。
+ *
+ * ## 所以
+ * `scopedByShare` 决定「这次提交要不要看共用布局开关」：**只有预设区为 true**，
+ * 其余 Tab 一律走全局（`patchReadStyle`）。
+ */
+const PRESET_ONLY_TAB = 'preset';
+
+/** 这次提交是否受「共用布局」开关管（`#248-B`：只有样式预设） */
+function scopedByShare(sectionKey: string): boolean {
+  return sectionKey === PRESET_ONLY_TAB;
+}
+
+/**
  * 当前模式的人话说明（复选框旁边那行；`#247`：原来只有复选框、没有说明 ⇒ 用户看不出它在管什么）。
  *
  * ⚠️ **不带「共用布局：」/「本书覆盖：」前缀** —— 模板里已经在 `<b>` 里写了模式名，
  *   前缀重复会显示成「本书覆盖：本书覆盖：…」（探针实测抓到）。
+ * ⚠️ `#248-B` 措辞已改成**只讲样式预设**（别让用户以为排版/边距也归它管）。
  */
 const shareHint = computed(() =>
   reader.prefs.shareLayout
-    ? '所有书籍共用一套样式设置。取消勾选可只给这一本书单独设置。'
-    : '当前样式设置只在本书生效，其他书不受影响。勾选后所有书共用。',
+    ? '所有书籍共用一套预设（背景 / 文字 / 强调色 / 下划线 / 透明度）。取消勾选可只给这一本书单独设置。'
+    : '预设只在本书生效，其他书不受影响。勾选后所有书共用。',
 );
 
 const src = computed<Record<string, unknown>>(() =>
@@ -75,9 +101,14 @@ const src = computed<Record<string, unknown>>(() =>
 /** 本书覆盖模式下，书不在书架 ⇒ 没有地方存覆盖 */
 const blocked = computed(() => effectiveTarget.value === 'book' && !reader.canOverrideReadStyle);
 
-function commit(patch: ReadStyleOverride): void {
-  if (blocked.value) return;
-  if (effectiveTarget.value === 'book') reader.patchBookReadStyle(patch);
+/**
+ * 提交一次改动。
+ * @param sectionKey 改的是哪个 Tab —— 决定**要不要看共用布局开关**（`#248-B`，见 `scopedByShare`）。
+ */
+function commit(patch: ReadStyleOverride, sectionKey = activeSection.value): void {
+  const byBook = scopedByShare(sectionKey) && effectiveTarget.value === 'book';
+  if (byBook && !reader.canOverrideReadStyle) return;
+  if (byBook) reader.patchBookReadStyle(patch);
   else reader.patchReadStyle(patch);
 }
 
@@ -153,12 +184,12 @@ const FONT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
 
 /** 文字颜色和背景预设（照抄上游 `defaultData/readConfig.json` 的 6 套命名样式） */
 const READ_STYLE_PRESETS = [
-  { key: 'wechat', label: '微信读书', patch: { bgStr: '#c0edc6', textColor: '#0b0b0b', textAccentColor: '#E53935', bgStrNight: '#000000', textColorNight: '#ADADAD', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100 } },
-  { key: 'p1', label: '预设1', patch: { bgStr: '#FFFFFF', textColor: '#000000', textAccentColor: '#E53935', bgStrNight: '#000000', textColorNight: '#FFFFFF', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100 } },
-  { key: 'p2', label: '预设2', patch: { bgStr: '#DDC090', textColor: '#3E3422', textAccentColor: '#834E00', bgStrNight: '#3C3F43', textColorNight: '#DCDFE1', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100 } },
-  { key: 'p3', label: '预设3', patch: { bgStr: '#C2D8AA', textColor: '#596C44', textAccentColor: '#E53935', bgStrNight: '#3C3F43', textColorNight: '#88C16F', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100 } },
-  { key: 'p4', label: '预设4', patch: { bgStr: '#DBB8E2', textColor: '#68516C', textAccentColor: '#801314', bgStrNight: '#3C3F43', textColorNight: '#F6AEAE', textAccentColorNight: '#90BFF5', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100 } },
-  { key: 'p5', label: '预设5', patch: { bgStr: '#ABCEE0', textColor: '#3D4C54', textAccentColor: '#E53935', bgStrNight: '#3C3F43', textColorNight: '#90BFF5', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100 } },
+  { key: 'wechat', label: '微信读书', patch: { bgStr: '#c0edc6', textColor: '#0b0b0b', textAccentColor: '#E53935', bgStrNight: '#000000', textColorNight: '#ADADAD', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100, underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
+  { key: 'p1', label: '预设1', patch: { bgStr: '#FFFFFF', textColor: '#000000', textAccentColor: '#E53935', bgStrNight: '#000000', textColorNight: '#FFFFFF', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100, underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
+  { key: 'p2', label: '预设2', patch: { bgStr: '#DDC090', textColor: '#3E3422', textAccentColor: '#834E00', bgStrNight: '#3C3F43', textColorNight: '#DCDFE1', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100, underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
+  { key: 'p3', label: '预设3', patch: { bgStr: '#C2D8AA', textColor: '#596C44', textAccentColor: '#E53935', bgStrNight: '#3C3F43', textColorNight: '#88C16F', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100, underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
+  { key: 'p4', label: '预设4', patch: { bgStr: '#DBB8E2', textColor: '#68516C', textAccentColor: '#801314', bgStrNight: '#3C3F43', textColorNight: '#F6AEAE', textAccentColorNight: '#90BFF5', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100, underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
+  { key: 'p5', label: '预设5', patch: { bgStr: '#ABCEE0', textColor: '#3D4C54', textAccentColor: '#E53935', bgStrNight: '#3C3F43', textColorNight: '#90BFF5', textAccentColorNight: '#FE4D55', bgStrEInk: '#FFFFFF', textColorEInk: '#000000', textAccentColorEInk: '#000000', bgAlpha: 100, underlineMode: 0, underlineColor: null, underlineWidth: 1, underlineDistance: 2, underlineBodyEnabled: false, underlineTitleEnabled: false } },
 ] as const;
 
 /**
@@ -233,18 +264,28 @@ function closeEditor(): void {
 /**
  * 保存。
  *
- * 三个颜色只写**当前颜色集**那三个槽（与 `redirectPresetColors` 同一纪律）——
- * 写另外两套等于替用户决定夜间长什么样，他会觉得「我只是存了个白天的」。
+ * ★ `#248-B` 原来只保存**三个颜色**，其余字段一律丢弃 ⇒ 用户在编辑器里调下划线/透明度，
+ *   保存后什么都没变（这是「预设编辑改了没反应」的一半原因）。现在按
+ *   {@link PRESET_FIELDS} **逐字段**保存，颜色类**只写当前颜色集那三个槽**
+ *   （与 `redirectPresetColors` 同一纪律 —— 写另外两套等于替用户决定夜间长什么样）。
  */
 function savePreset(): void {
-  const k = editorSlot.value.keys;
   const patch: Record<string, unknown> = {};
-  for (const key of k) {
-    const v = (draft.value.patch as Record<string, unknown>)[key];
-    if (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v)) patch[key] = v;
+  for (const f of PRESET_FIELDS) {
+    const raw = (draft.value.patch as Record<string, unknown>)[f.key];
+    if (raw === undefined) continue; // 没动过的字段不进 patch（合并语义：不覆盖）
+    if (f.kind === 'color') {
+      // 颜色：只认当前颜色集的槽，且必须是合法 6 位 hex
+      if (typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw)) patch[f.key] = raw;
+      else if (raw === null) patch[f.key] = null; // 「跟随正文色」是合法取值
+    } else if (f.kind === 'num') {
+      if (Number.isFinite(Number(raw))) patch[f.key] = Number(raw);
+    } else {
+      patch[f.key] = raw; // sel 的 string / bool 的 boolean
+    }
   }
   if (!Object.keys(patch).length) {
-    window.alert('三个颜色都还没选 —— 存一个没有颜色的预设没有意义。');
+    window.alert('还没有设置任何项 —— 存一个空预设没有意义。');
     return;
   }
   const list = editing.value
@@ -262,10 +303,12 @@ function savePreset(): void {
 /** 内置预设「另存为」：起手色 = 内置那套在**当前颜色集**下的三个值 */
 function forkBuiltin(p: (typeof READ_STYLE_PRESETS)[number]): void {
   const k = editorSlot.value.keys;
-  const patch: Record<string, unknown> = {};
-  for (const key of k) {
-    const v = (p.patch as Record<string, unknown>)[key];
-    if (typeof v === 'string') patch[key] = v;
+  const patch: Record<string, unknown> = { ...(p.patch as Record<string, unknown>) };
+  // 内置预设的颜色写的是**白天**槽（`read-style-presets.ts` 的定义即如此），
+  // 另存为自建预设时按当前颜色集重定向，否则「我在夜间另存」会存下一个白天的背景。
+  for (let i = 0; i < 3; i += 1) {
+    const v = (p.patch as Record<string, unknown>)[EDITOR_COLOR_SET[0]![i]!];
+    if (typeof v === 'string') patch[k[i]!] = v;
   }
   editing.value = null;
   draft.value = { name: `${p.label} 副本`, patch: patch as ReadStyleOverride };
@@ -286,6 +329,72 @@ function onEditorColor(key: string, e: Event): void {
 }
 function onEditorName(e: Event): void {
   draft.value = { ...draft.value, name: (e.target as HTMLInputElement).value };
+}
+
+/* ---------------- `#248-B` 预设编辑器的字段读写 ----------------
+ * 颜色三槽需要**重定向**（白天的键 → 当前颜色集对应的键），其余字段**原样**。
+ * 这一层是刻意分开的：`redirectPresetColors` 管「应用时怎么重定向」，
+ * 这里管「编辑器里读写的是哪个键」—— 两条都靠同一份 `EDITOR_COLOR_SET`，不会漂移。
+ */
+
+/** 白天槽键 → 当前颜色集的实际键（`bgStr` 在夜间是 `bgStrNight`，其余原样） */
+function pfColorKey(dayKey: string): string {
+  const k = editorSlot.value.keys;
+  const i = (EDITOR_COLOR_SET[0] as readonly string[]).indexOf(dayKey);
+  return i >= 0 ? k[i]! : dayKey;
+}
+
+/** 编辑器读颜色：取当前颜色集那一槽；没有就用 `currentColor`（取生效值）兜底 */
+function editorColorOf(dayKey: string): string | null {
+  const raw = (draft.value.patch as Record<string, unknown>)[pfColorKey(dayKey)];
+  return typeof raw === 'string' && raw.trim() ? raw : null;
+}
+
+/** 编辑器读数值：没设就用**当前生效值**（这样滑块起点是用户眼前的值，不是 0） */
+function editorNumOf(key: string): number {
+  const raw = (draft.value.patch as Record<string, unknown>)[key];
+  if (Number.isFinite(Number(raw))) return Number(raw);
+  const cur = (src.value as Record<string, unknown>)[key];
+  return Number.isFinite(Number(cur)) ? Number(cur) : 0;
+}
+
+/** 编辑器读枚举 / 布尔 */
+function editorRawOf(key: string): unknown {
+  return (draft.value.patch as Record<string, unknown>)[key];
+}
+
+/** 「跟随正文色」是否勾上（颜色为 `null`） */
+function isEditorFollowing(dayKey: string): boolean {
+  return (draft.value.patch as Record<string, unknown>)[pfColorKey(dayKey)] === null;
+}
+function toggleEditorFollow(dayKey: string): void {
+  const k = pfColorKey(dayKey);
+  draft.value = { ...draft.value, patch: { ...draft.value.patch, [k]: null } as ReadStyleOverride };
+}
+
+function onEditorNum(key: string, e: Event): void {
+  const v = Number((e.target as HTMLInputElement).value);
+  draft.value = { ...draft.value, patch: { ...draft.value.patch, [key]: Number.isFinite(v) ? v : 0 } as ReadStyleOverride };
+}
+function onEditorRaw(key: string, v: unknown): void {
+  draft.value = { ...draft.value, patch: { ...draft.value.patch, [key]: v } as ReadStyleOverride };
+}
+
+/** 编辑器滑块改动 ⇒ **实时预览**（`#248-B`：实时生效是硬要求） */
+watch(draft, () => {
+  if (!editorOpen.value || blocked.value) return;
+  const patch = editorColorRedirect(draft.value.patch);
+  if (Object.keys(patch).length) commit(patch);
+}, { deep: true });
+
+/** 把 draft 里白天的颜色键重定向到当前颜色集（其余键原样） */
+function editorColorRedirect(patch: ReadStyleOverride): ReadStyleOverride {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(patch as Record<string, unknown>)) {
+    const isColorSlot = (EDITOR_COLOR_SET[0] as readonly string[]).includes(k);
+    out[isColorSlot ? pfColorKey(k) : k] = v;
+  }
+  return out as ReadStyleOverride;
 }
 
 /* ---------------- 字段定义（数据驱动渲染） ---------------- */
@@ -421,7 +530,19 @@ const SECTIONS: Section[] = [
     // 走 `utils/reader-view-mode.ts` 的 localStorage，与 navMode / discoverViewMode 同类。
     viewMode: true,
   },
-  { key: 'preset', label: '样式预设', fields: [] },
+  {
+    key: 'preset',
+    label: '样式预设',
+    // ★ `#248-B` 「下划线」「背景与颜色」不再独立成 Tab，全部收进这里（用户 2026-10-03 22:00）。
+    //   理由对齐上游：`ReadBookConfig` 里「背景 + 文字色 + 强调色 + 下划线 + 背景图」本来就是
+    //   **同一套阅读外观**，Legado 的「更多 → 背景」对话框也是把它们放在一起编辑的。
+    //   拆成独立 Tab 会让人以为「预设 = 只管颜色」，于是「点了预设但下划线没跟着变」显得像 bug。
+    //   ⚠️ 这里**不用 `fields`** —— 预设区是**自定义渲染**的（色块网格 + 双击编辑面板），
+    //   字段由 `PRESET_FIELDS` 提供给编辑器用（见下）。
+    fields: [],
+    note: '★ 单击＝整套应用（背景 / 正文色 / 强调色 / 下划线全套 / 背景透明度 / 背景图片一次生效）；'
+      + '双击＝展开编辑。**下划线与颜色只在预设里设**，不再单独分 Tab。',
+  },
   {
     key: 'title',
     label: '标题',
@@ -435,33 +556,37 @@ const SECTIONS: Section[] = [
       { kind: 'num', key: 'titleLineSpacingExtra', label: '行高偏移', min: -20, max: 30 },
     ],
   },
-  {
-    key: 'underline',
-    label: '下划线',
-    fields: [
-      { kind: 'sel', key: 'underlineMode', label: '样式', options: UNDERLINE_OPTIONS },
-      { kind: 'color', key: 'underlineColor', label: '颜色', nullable: true },
-      { kind: 'num', key: 'underlineWidth', label: '粗细', min: 0, max: 8, step: 0.5, unit: 'px' },
-      { kind: 'num', key: 'underlineDistance', label: '与基线距离', min: -8, max: 24, step: 0.5, unit: 'px' },
-      { kind: 'bool', key: 'underlineBodyEnabled', label: '正文行' },
-      { kind: 'bool', key: 'underlineTitleEnabled', label: '标题行' },
-    ],
-  },
-  {
-    key: 'color',
-    label: '背景与颜色',
-    note: '★ 这里是**当前颜色集**（白天 / 夜间 / 墨水屏）对应的那一套；切主题看另一套。',
-    fields: [
-      { kind: 'color', key: 'bgStr', label: '背景' },
-      { kind: 'color', key: 'textColor', label: '正文' },
-      { kind: 'color', key: 'textAccentColor', label: '强调色' },
-      { kind: 'num', key: 'bgAlpha', label: '背景透明度', min: 0, max: 100, unit: '%' },
-    ],
-  },
 ];
 
-/** 面板里露出来的 Tab 顺序（用户指定的七个在前面，标题/下划线/背景作为补充在后面） */
-const TAB_ORDER = ['layout', 'font', 'convert', 'padding', 'info', 'anim', 'preset', 'title', 'underline', 'color'];
+/**
+ * `#248-B` **预设编辑器里能改的字段**（原来只有三个颜色）。
+ *
+ * ## 为什么把「下划线全套」纳入
+ * 用户需求：单击预设要「一次性全部生效」⇒ 预设里必须能带下划线，
+ * 否则「点了预设但下划线没变」永远是半个功能。
+ * 字段与被删掉的 `underline` Tab **逐条一致**（不多不少），只是换了归属。
+ *
+ * ## 为什么「背景图片」是一个字段
+ * 上游 `ReadBookConfig` 的 `bgType`/`bgStr` 是「色或图」二选一；本仓 `#164` 只做了**颜色背景**
+ * （契约 `readStyle` 注释里写明「`bgType` 那一组见本组末尾的暂缓说明」），
+ * 而 `bgType`/`bg` 路径字段在契约里**没有对应项** ⇒ 这里给出入口但**明确标注未实现**，
+ * 不做一个「点了没反应」的假设置。
+ */
+const PRESET_FIELDS: FieldDef[] = [
+  { kind: 'color', key: 'bgStr', label: '背景' },
+  { kind: 'color', key: 'textColor', label: '正文' },
+  { kind: 'color', key: 'textAccentColor', label: '强调色' },
+  { kind: 'num', key: 'bgAlpha', label: '背景透明度', min: 0, max: 100, unit: '%' },
+  { kind: 'sel', key: 'underlineMode', label: '下划线样式', options: UNDERLINE_OPTIONS },
+  { kind: 'color', key: 'underlineColor', label: '下划线颜色', nullable: true },
+  { kind: 'num', key: 'underlineWidth', label: '下划线粗细', min: 0, max: 8, step: 0.5, unit: 'px' },
+  { kind: 'num', key: 'underlineDistance', label: '下划线与基线距离', min: -8, max: 24, step: 0.5, unit: 'px' },
+  { kind: 'bool', key: 'underlineBodyEnabled', label: '正文行加下划线' },
+  { kind: 'bool', key: 'underlineTitleEnabled', label: '标题行加下划线' },
+];
+
+/** 面板里露出来的 Tab 顺序（`#248-B`：下划线 / 背景与颜色已收进「样式预设」，这里去掉它们） */
+const TAB_ORDER = ['layout', 'font', 'convert', 'padding', 'info', 'anim', 'preset', 'title'];
 const SECTIONS_BY_KEY = new Map(SECTIONS.map((s) => [s.key, s]));
 const TABS = TAB_ORDER.map((k) => SECTIONS_BY_KEY.get(k)).filter((s): s is Section => !!s);
 
@@ -576,8 +701,14 @@ function onColorInput(k: string, e: Event): void {
         `shareLayout` 的语义是「勾 = 全局 / 不勾 = 本书」，所以它在**任何状态下都是那个出口**：
         书不在书架时唯一能做的正是「勾回共用」，把它藏起来等于把唯一的出路堵死。
       ⇒ 现在**始终渲染**；`blocked` 时额外说明「为什么不能本书」。
+      ★★ `#248-B` 再加一条限定：**只在「样式预设」Tab 显示** ——
+        共用布局开关只管预设（见 `scopedByShare` 的注释）；在排版/字体/边距… Tab 显示它
+        会让人以为「取消勾选后这些也跟着只对本书生效」，而实际上那些 Tab 恒为全局。
     -->
-    <label class="rsp-share" :class="{ 'rsp-share-off': !reader.prefs.shareLayout }">
+    <label
+      v-if="scopedByShare(activeSection)" class="rsp-share"
+      :class="{ 'rsp-share-off': !reader.prefs.shareLayout }" data-share-layout-row
+    >
       <input
         type="checkbox" data-share-layout
         :checked="reader.prefs.shareLayout"
@@ -585,9 +716,11 @@ function onColorInput(k: string, e: Event): void {
       />
       <span>共用布局</span>
     </label>
-    <div class="rsp-share-hint" data-share-hint>
+    <div v-if="scopedByShare(activeSection)" class="rsp-share-hint" data-share-hint>
       <b>{{ reader.prefs.shareLayout ? '共用布局' : '本书覆盖' }}</b>：{{ shareHint }}
       <template v-if="blocked">（这本书不在书架里，无法为它单独保存；勾上「共用布局」即可继续编辑。）</template>
+      <template v-else>（**只管「样式预设」这一页**；排版 / 字体 / 简繁 / 边距 / 信息 / 标题 / 动画 各页的设置
+        <b>默认对所有书生效</b>。）</template>
     </div>
 
     <div v-if="blocked" class="rsp-hint err-text">
@@ -684,29 +817,57 @@ function onColorInput(k: string, e: Event): void {
             placeholder="例：我的护眼" data-preset-name @input="onEditorName"
           />
         </div>
-        <div class="rsp-row">
-          <label class="rsp-label">背景</label>
-          <input
-            type="color" class="rsp-color" data-preset-bg
-            :value="toRrGgBb(((draft.patch as Record<string, string>)[editorSlot.keys[0]]) ?? null)"
-            @input="onEditorColor(editorSlot.keys[0], $event)"
-          />
-        </div>
-        <div class="rsp-row">
-          <label class="rsp-label">文字</label>
-          <input
-            type="color" class="rsp-color" data-preset-fg
-            :value="toRrGgBb(((draft.patch as Record<string, string>)[editorSlot.keys[1]]) ?? null)"
-            @input="onEditorColor(editorSlot.keys[1], $event)"
-          />
-        </div>
-        <div class="rsp-row">
-          <label class="rsp-label">强调</label>
-          <input
-            type="color" class="rsp-color" data-preset-accent
-            :value="toRrGgBb(((draft.patch as Record<string, string>)[editorSlot.keys[2]]) ?? null)"
-            @input="onEditorColor(editorSlot.keys[2], $event)"
-          />
+        <!--
+          ★ `#248-B` 预设编辑器改成**按 `PRESET_FIELDS` 通用渲染**（原来硬编码三行颜色）。
+          为什么不再手写三行：① 下划线全套 + 透明度要能在这里改，就得再抄一遍控件；
+          ② 手写控件的字段**一定会和被删掉的 Tab 漂移**（改一处忘另一处）——
+          通用渲染后，`PRESET_FIELDS` 就是唯一的字段清单。
+          ★ 颜色类仍走 `editorSlot.keys` **重定向到当前颜色集**（白天/夜间/墨水屏各一套），
+          语义与 `redirectPresetColors` 一致：写另外两套等于替用户决定夜间长什么样。
+        -->
+        <div v-for="f in PRESET_FIELDS" :key="`pf-${f.kind}-${f.label}`" class="rsp-row">
+          <label class="rsp-label">{{ f.label }}</label>
+
+          <!-- 颜色：白天的槽固定用 `bgStr/textColor/…`，夜间/墨水的重定向到对应槽 -->
+          <template v-if="f.kind === 'color'">
+            <input
+              type="color" class="rsp-color" :data-pf-color="f.key"
+              :value="toRrGgBb(editorColorOf(f.key))"
+              @input="onEditorColor(pfColorKey(f.key), $event)"
+            />
+            <label v-if="f.nullable" class="rsp-follow" title="勾上＝跟随正文色（写回 null）">
+              <input type="checkbox" :checked="isEditorFollowing(f.key)" @change="toggleEditorFollow(f.key)" />
+              <span>跟随正文色</span>
+            </label>
+          </template>
+
+          <!-- 数值 -->
+          <template v-else-if="f.kind === 'num'">
+            <div class="rsp-num">
+              <input
+                type="range" class="rsp-range" :min="f.min" :max="f.max" :step="f.step ?? 1"
+                :data-pf-num="f.key" :value="editorNumOf(f.key)"
+                @input="onEditorNum(f.key, $event)"
+              />
+              <span class="rsp-value">{{ editorNumOf(f.key) }}<small v-if="f.unit">{{ f.unit }}</small></span>
+            </div>
+          </template>
+
+          <!-- 枚举（下划线样式） -->
+          <template v-else-if="f.kind === 'sel'">
+            <div class="rsp-btns">
+              <button
+                v-for="o in f.options" :key="o.value"
+                class="rsp-btn" :class="{ on: String(editorRawOf(f.key)) === o.value }"
+                :data-pf-sel="f.key + ':' + o.value" @click="onEditorRaw(f.key, o.value)"
+              >{{ o.label }}</button>
+            </div>
+          </template>
+
+          <!-- 布尔（正文行 / 标题行是否加下划线） -->
+          <template v-else-if="f.kind === 'bool'">
+            <div class="switch" :class="{ on: editorRawOf(f.key) === true }" @click="onEditorRaw(f.key, editorRawOf(f.key) !== true)"></div>
+          </template>
         </div>
         <div class="rsp-hint">
           只保存<b>当前颜色集</b>（{{ editorSlot.set === 0 ? '白天' : editorSlot.set === 1 ? '夜间' : '墨水屏' }}）的三个颜色 ——

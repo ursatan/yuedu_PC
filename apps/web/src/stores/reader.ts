@@ -67,6 +67,7 @@ import {
   fillGlobalReaderPrefs,
   isDefaultGlobalReaderPrefs,
   mergeReadStyle,
+  effectiveReadStyleOverride,
   // `#207`：`LOCAL_TAG` 判据已并入 `utils/book-fetch.ts` 的 `isLocalBookSource()`
   localBookPayload,
   pickReadStyle,
@@ -457,8 +458,32 @@ export const useReaderStore = defineStore('reader', () => {
    * **生效的阅读样式**（渲染正文只认它；不要直接读 `prefs`）。
    * ⚠️ 不需要自己加记忆化 —— `computed` 本身就是**依赖不变就不重算**的缓存；
    * 手写一层 Map 缓存会引入「缓存键怎么算」这个新问题（键算错就会串样式）。
+   *
+   * ★★ `#248-A` **`shareLayout` 必须参与「读哪一份」的判断**（用户 2026-10-03 22:00 实测）。
+   *
+   * ## 现象
+   * 书架里绝大多数书的 `readStyle` 是 `null` ⇒ 改全局预设**都即时生效**；
+   * 但「病宠成瘾」「夜无疆」两本**有覆盖**（点过预设，被写成了本书覆盖），
+   * 于是**改全局对它们毫无影响** —— 用户看到的正是「只有这一本不生效」。
+   *
+   * ## 根因
+   * 原来这里恒用「全局 ⊕ 本书覆盖」，**完全不看 `shareLayout`**。
+   * 而上游 Legado 是**二选一**（`ReadBookConfig.kt:434`）：
+   * `val config get() = if (shareLayout) shareConfig else durConfig`
+   * ⇒ 勾了共用布局就**根本不读** `durConfig`（本书覆盖），不是「读了再被覆盖」。
+   * 本仓上半圈（面板的 `effectiveTarget`）已经按二选一处理了，**读取端却没跟上** ——
+   * 结果「写进全局了，但本书的旧覆盖还盖在上面」，用户勾了共用布局却看不到任何变化。
+   *
+   * ## 为什么不能靠「删掉本书覆盖」解决
+   * 那是**破坏性**的：用户可能是有意给某本书单独配的。共享布局的语义是
+   * 「**暂时**不读这本书的覆盖」，而不是「把覆盖扔了」。
    */
-  const readStyle = computed<ReadStyle>(() => mergeReadStyle(prefs.value, currentReadStyleOverride.value));
+  const readStyle = computed<ReadStyle>(() =>
+    // ★ 判据在契约的 `effectiveReadStyleOverride` 里（与单测共用同一条规则 —— `#248` 的
+    //   「写侧改了读侧没改」正是这种半截实现的产物）。对齐上游
+    //   `ReadBookConfig.kt:434`：`if (shareLayout) shareConfig else durConfig`，**二选一不是叠加**。
+    mergeReadStyle(prefs.value, effectiveReadStyleOverride(prefs.value.shareLayout, currentReadStyleOverride.value)),
+  );
 
   /** 生效的三色（`#164` 起**从偏好取**，不再是从常量表取；见 `styles/reader-theme.ts`） */
   const readerColors = computed(() => readStyleColors(readStyle.value, readerColorSetName.value));
