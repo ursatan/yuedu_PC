@@ -386,6 +386,50 @@ maccms 40 · legado 224 · server 26）。⚠️ 顺带确认：上一轮记的 
   `layouts/MainLayout.vue`（停止按钮）、`views/DiscoverView.vue`（影院移除类型筛选 + `discKind`）、
   `views/SourceManagerView.vue`、`start-server.bat`、`scripts/probe-238-242.mjs`（新）。
 
+## 2026-10-03（19:22）· `#206` 主题导入导出 · `#245` 服务按钮靠右 · `#246` 重启留在同一控制台
+
+- ★ 用户 2026-10-03 19:22 三条：推进 `#206`（动画效果暂停，先做别的）+ 两条 Add。
+- **`#206` 先查上游**（`F://legado//...//help//config//ThemeConfig.kt`）：`addConfigs(list)`（`:189-205`）
+  按 `themeName` **替换旧项/追加**；`validateConfig`（`:207-217`）**只校验 4 个颜色能否 `toColorInt()`**、
+  不合格**整条丢弃**（不"尽力修复"）；存储是 `themeConfig.json`（**数组**），备份里以 `themeConfig` 键整体进出
+  ⇒ **导出单元 = 命名主题数组**，不是「当前槽」。另给「只导当前」。
+- ★ **文件必须带 `kind:'yuedu-themes'`**：本仓已有 `yuedu-userdata-*.json` 备份，两者顶层都是对象
+  ⇒ 不区分的话用户看到的是「导入成功但什么也没变」（最难查的静默失败）。
+  **单测抓到我只判了「无 kind」那一半**：实测 `getSnapshot()` 的返回是 `{books, prefs, …}`、**没有 kind**；
+  而带 `kind:'yuedu-userdata'` 又是另一种 ⇒ 两种形态都得能认出是备份。
+- ★ **壁纸两种形态分开对待**：`data:image` / `http(s)` 保留；**本机绝对路径**若不存在 ⇒ 清成 `null`
+  并**点名报告**。代价是"自己备份自己再用"会丢自定义壁纸；取舍理由：留着一个必然失效的路径，
+  后果是界面背景变空白且**没有任何提示**。
+- **`#245` 根因是 `margin-left:auto` 加错了元素**：它在 `.nav-restart`（按钮）上，而按钮被 `<el-dropdown>` 包着；
+  Element Plus 把它渲染成 `<div class="el-dropdown">`，`.nav-footer` 是 flex 容器
+  ⇒ **作为 flex 项的是那个 div**。⇒ 移到 `el-dropdown` 的 class 上（探针实测右边缘差 0px）。
+- **`#246` 用户问「按 enter 键后窗口关闭？」—— 是的，而且那是 bug**：旧进程退出 → bat 走到末尾 `pause`
+  → 一按 enter 窗口关闭，而新进程是 `detached + windowsHide` 的**无窗口进程** ⇒ 用户从此没有任何控制台；
+  更糟的是 bat 顶部「closing this window stops the server」在重启后**已不成立**。
+  ⇒ 新增第三档托管 `YUEDU_RESTART_BY_SHELL=1`：服务端只 `process.exit(42)`（约定码，0/1 都不触发重启），
+  bat 用 `if "%RC%"=="42" goto :run` **在同一窗口**重跑。Electron 托管与「裸 node」两档行为完全不变。
+- **验证**：探针 `probe-245-246.mjs` **16/16**、探针 `probe-206-themes.mjs` **21/21**；
+  单测 web 223/223；typecheck 全仓 7 包 0 错；全仓单测 **1001/1001** 绿。
+
+### ★ 探针坑（本轮新增 4 条）
+
+- ★★ **同一个页面上有多个同类控件时，选择器要限定到具体那一个**：
+  设置页里有两个 `file input`（壁纸「本机图片」也有一个），
+  `.setting-row input[type=file]` 命中的是**文档顺序第一个 = 壁纸那个**
+  ⇒ 主题文件被塞进壁纸 input，第一版表现为「导入完全没反应」。要用 `[accept*="json"]` 限定。
+- ★★ **`DOM.setFileInputFiles` 的 nodeId 在页面重渲染后失效**：第二次
+  `DOM.getDocument/querySelector` + `setFileInputFiles` 报 `Invalid parameters`
+  （CDP 已知脾气，**不是产品缺陷** —— 第一次能过就说明它本身能用）。
+  要验多个文件就在**同一个 nodeId** 上换，或第二段改走 store 层调用。
+  ⚠️ 忘了 `DOM.enable` 时首次也可能过、第二次才炸 ⇒ **更容易误判成产品问题**。
+- ★ **给探针的失败补一句「是什么调用失败」**：`stdio` 丢到 `ignore` 时，
+  「临时实例没起来」是个没有信息量的结论（数据库建了但端口没监听，只看现象猜不出原因）
+  ⇒ 落盘服务端日志并在异常里带上（`#206` 第一轮就这么白跑了一次）。
+- ★ **模板字符串里的正则有两处坑**：① `\/` 会被解析成 `/`，把正则字面量**拆散**
+  （报 `SyntaxError: Unexpected identifier`）；② 匹配中文标题里的 `/ ` 时，
+  `.` 只吃一个字符而斜杠前后**各有空格** ⇒ 匹配不上。
+  ⇒ 页面文本匹配一律用 `String.includes()`，别写正则。
+
 ## 2026-10-03（17:50 续）· `#244` 分页模式四个 bug（用户实测 + 四张截图，`680385f`）
 
 ### 调研（用户要求「看有没有好的开源仓库参考」）
