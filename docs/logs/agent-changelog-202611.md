@@ -580,3 +580,48 @@ bundle 已重打 ⇒ **需重启 3000**。
 - **验收**：core 13 条（自造最小 zip）· 全仓 typecheck 0 错误 · 测试 **928 绿** ·
   冒烟（临时实例 3585）7 组 30 项断言全过。⚠️ bundle 与 dist 已重打 ⇒ **需重启 3000**。
 - 挂账 **`#212`**：epub 图片/封面 · umd/pdf/mobi/azw · 压缩包批量导入 · epub 每章字数 · 超长章节拆分。
+
+## 2026-11-04（凌晨）· `#250` 阅读界面三处修正（页脚拼接 / 背景图片透明度 / 栏位透明开关）
+
+用户 2026-10-04 00:32 实测三条，全部**先读上游源码**再动手。
+
+### ① 页脚浮在正文上方、正文文字从页脚下端透上来
+
+- **根因不是「页脚定位错了」，而是 `#231` 的根治方案只做了一半**：
+  页眉/页脚早已是 `position:absolute`（脱离滚动流治 `#231` 的闪烁反馈环），
+  `#249` 又把它们的背景改成 `transparent` ⇒ **被盖住的正文最后几行直接透上来**。
+  而**预留 padding 只写在分页模式**（`applyPagedMetrics` 内联），**滚动模式从来没预留**。
+- 修法：`.se-scroll` 改 **flex 三段**，对齐上游 `view_book_page.xml` ——
+  `ll_header`(wrap_content) + `content_text_view`(**layout_weight=1**) + `ll_footer`(wrap_content)
+  ⇒ 正文被**挤压**在两者之间。padding 抽成 **`syncTipPadding()` 两模式共用**。
+- `onReaderResize` / `ResizeObserver` 原先都是 `if (!isPaged) return` ⇒ 滚动模式永不重算，已改。
+
+### ② 背景透明度调错了对象
+
+- 上游 `PageView.kt:329-336` `upBg()` 挂 **`LayerDrawable(bgMeanColor, bg)` 两层**；
+  `:342-344` `upBgAlpha()` **只给 `bg`（当前背景 Drawable）设 alpha**，第一层恒不透明
+  ⇒ **有图时该淡的是「图」，底色不动**。
+- 本仓旧实现（**先于本轮存在**）：`bgColorOf()` 内部 `bgWithAlpha(c, s.bgAlpha)` **把 alpha 混进底色**
+  ⇒ 「底色在淡、图纹丝不动」。改为返回**纯底色**并**删掉已无调用方的 `bgWithAlpha`**。
+- ★ 图片**独占 `.se-panel::before`**：CSS 的 `background-image` **没有独立 alpha 通道**，
+  只能给元素加 `opacity`，而那会**连同层文字一起淡**。
+- ★ 旧单测 `read-style.test.ts` ⑨ 断言的正是这个 bug（`bgAlpha=50 ⇒ rgba(...,0.5)`），已按新语义重写。
+
+### ③ 标题栏铺图 + 栏位透明开关
+
+- 背景层从 `.se-scroll` **上移到 `.se-panel`** —— `.se-head` 是前者的**兄弟**（在它之外）⇒ 永远铺不到。
+- 契约加 **6 个本仓扩展字段**（三处「透明开关 + 不透明度」，**默认全透明**
+  ⇒ 与上游 `ll_header`/`ll_footer` **恒透明**同观感）；store 折成 3 个 `--rd-bar-*-bg` 颜色变量
+  （**预混色**而非 `opacity`，否则栏内文字一起淡）。
+- 顺带把背景图与透明度做成**常驻区块**（原先只在双击编辑器里 ⇒ 用户在「预设」找不到入口）。
+
+### 验收
+
+- 探针 `scripts/probe-250-reader-bg-bars.mjs` **28/28**（临时实例 :3497）：正文下沿 929 ≤ 页脚上沿 929、
+  预留 30px ≈ 页脚高 29.8px；图片层 opacity 1/0.4/0 而底色三档全等 `rgb(238,238,238)`；
+  `head.top=41` vs `panel.top=40`；分页仍 2 页无回归。
+- web 单测新增 `tests/reader-bg-alpha.test.ts` **8/8**；
+  core 3 处「防空转：恰好 N 项」**如期变红**（87→93、73→79）后已登记。
+- typecheck 7 包 0 错。⚠️ bundle 与 dist 已重打 ⇒ **需重启 3000**。
+- 探针新踩的坑：模板字符串内（含注释）不能有反引号；判 inline 残留要读 `el.style.x` 而非 computed；
+  `columnWidth` 是带单位字符串要用 `parseFloat`；就绪门限要按冷启动实测放宽（加载 479 源 >32s）。
