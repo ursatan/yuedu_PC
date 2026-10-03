@@ -386,6 +386,78 @@ maccms 40 · legado 224 · server 26）。⚠️ 顺带确认：上一轮记的 
   `layouts/MainLayout.vue`（停止按钮）、`views/DiscoverView.vue`（影院移除类型筛选 + `discKind`）、
   `views/SourceManagerView.vue`、`start-server.bat`、`scripts/probe-238-242.mjs`（新）。
 
+## 2026-10-03（晚）· `#224` 分页模式 + 样式预设编辑器 · `#243`【服务】按钮收拢（`df8d821`）
+
+- ★★ **`#224` 先查上游的结论（决定了整个方案）**：**Legado 没有「滚动/分页」这个开关** ——
+  `ReadView.kt:898 isScroll = pageAnim() == 3`，它的阅读器本来就是**分页的自定义 View**，
+  「滚动」只是 `PageAnim` 五档（`PageAnim.kt:9-17`：0 覆盖/1 滑动/2 仿真/3 滚动/4 无动画）里的一档。
+  本仓 Web 阅读浮层从头到尾是滚动式 ⇒ 契约 `user-data.ts` 里「`pageAnim` 暂缓 / 不做」那段注释
+  说「真要翻页动画 = 把阅读器重做成分页视图，属独立需求」—— **本条就是那个独立需求**。
+  ⇒ 自己引入「**视图模式**」层（`utils/reader-view-mode.ts`：滚动 / 分页，落 localStorage + 白名单校验），
+  与 `pageAnim`（翻页动画）**明确分成两个概念**（面板「动画」Tab 现在两段各说各的）。
+- **方案 = CSS multi-column**（不是把正文切成 N 段 DOM）：用户明确要求保留图文混排与架构，
+  切段意味着图片要判断落在哪一段、跨段段落被截断、排版（缩进/段距/行距）要在段边界重新对齐。
+  `column` 是**浏览器自己的分页引擎**，段落/`<img>`/`<h3>` 都当普通内容流排。
+- ★★ **两个「不报错、只是静默失效」的 CSS 坑（探针实测，两轮才发现）**：
+  ① `column-width: 100%` —— **`column-width` 不接受百分比**（规范里是 `<length>`），
+     浏览器**静默丢弃**该声明并回落 `auto` ⇒ 全部挤成 1 列、`scrollWidth` 恒等于容器宽、
+     `pageCount` 恒为 1，而 computed style 显示 `columnWidth: "auto"`（**看不出是声明被丢了**）。
+  ② `column-gap: 100%` —— 百分比相对**列宽**解析，列宽是 auto 时实测得到 **100px**（≈默认 `normal`），
+     不是「一屏宽」⇒ 步进算错 ⇒ 翻页会跳到错的位置甚至翻不动。
+  ⇒ 修法：**列几何只由 JS 量一次**（`applyPagedMetrics()`，用
+  `getBoundingClientRect().width - paddingLeft - paddingRight` 得内容盒像素写进 inline style），
+  `CSS / measurePages() / gotoPage() / pageOfElement() / onPageScroll()` **共用同一份 `pagedMetrics`** ——
+  三个地方各算一次是分页出错最常见的来源。
+- ★ **inline style 去不掉**：切回滚动模式必须 `removeProperty('column-width'/'column-gap'/'height')`
+  —— inline 优先级高于样式表，**光把 `se-paged` class 摘掉不够**（探针抓到「切回来仍停在 871px」）。
+- **交互**：点正文**左右两侧**翻页（正中间留 24% 误触区给划线选字；有选区不翻；段落内
+  `a/button/input/img` 等交互元素不触发）· `←/→` 改**页内翻页**（上下章让给
+  `PageUp/PageDown/Space/↑/↓`，末页往后自动接下一章）· 底部胶囊控件（左右箭头 + 「N / M」，
+  首页时左箭头变灰）· 分页下阅读进度改用「当前页/总页数」（整列都在视口内 ⇒ 滚动几何恒为 1）、
+  页眉自动隐藏判据从 `scrollTop > 40` 换成「页码 > 1」。
+- ★ 翻页动画**是近似**：`scroll-behavior: smooth` + 仿真/覆盖两档的一次性补光动画，
+  **不是**上游 `PageView` 自绘翻页的逐像素还原（那需要 Canvas/Skia 或每页位图）。
+  已在代码注释与面板说明里**如实标注**，不假装是完整还原。档位值仍照抄 `PageAnim.kt`（将来导出给 App 要对得上）。
+- **`#224-b` 样式预设双击编辑器**：新 `utils/read-style-user-presets.ts`
+  （localStorage + **逐字段** normalize —— localStorage 是外部输入，脏颜色会让色块变空白、
+  脏名字渲染出 `undefined`）。单击=应用（保持原行为）、**双击=进编辑器**；
+  「＋新建」从**当前生效的配色**起手（用户已调好一套，存下来即可）；内置 6 套不可删但可**另存为**；
+  编辑器**只存当前颜色集**那三个颜色（与 `redirectPresetColors` 同纪律 —— 写另外两套
+  等于替用户决定夜间长什么样）；写盘失败（隐私模式/配额满）**如实提示**，不假装存了。
+- **`#243` 侧栏【服务】按钮**：原来**并列两枚**「重启」「停止」⇒ 收拢成一个 `el-dropdown`
+  （本仓导航切换条已在用同一个组件），图标是**内联 SVG 齿轮**（中心圆 + 8 齿，`stroke-width:1.5`，
+  与旁边 `nt-arrow` 同一套观感）—— 不用 `⟳`/`⏻` 字符：不同字体下粗细/位置差异大，`⏻` 还要靠符号字体。
+  tooltip 说清两项后果；菜单项**仍各自二次确认**（重启会中断下载/同步、停止会让网页失去后端）。
+
+### 探针与验证
+
+- `scripts/probe-224-paged.mjs`：**#243 13/13 全绿**（内联 SVG 存在、circle 齿、tooltip 文案、
+  点开后菜单两项、原来两枚并列按钮已消失）+ 分页的 store 层 / localStorage 落盘 /
+  **真实 column 几何实测**（`column-width: 871px`、`column-gap: 871px` 写进 inline、
+  `se-paged` 挂载正确、切回滚动时 inline 与 class 都清干净）。
+- ⚠️ **未覆盖**：翻页 / 页码 / 首末页边界 —— 前提是「先打开一本书」，探针在 demo 源上
+  `openDetail` 返回 `detail=null` 卡住（**与分页实现无关**）。已在探针里**显式 skip 并写明原因**，
+  而不是让它输出 19 个 ❌（那会让人误以为分页全坏）。⇒ **需在真机上人工验**。
+- typecheck 全仓 **7 包 0 错**。
+
+### ★★ 探针坑（本轮新增 7 条 —— 每一条都让我白跑过几轮）
+
+- ★★★ **改了前端必须重打 server bundle**：`build-server.sh` 把 web dist **内联**进
+  `server-bundle.mjs` ⇒ **只 `pnpm build` dist 不重打 bundle，页面跑的还是旧代码**。
+  本轮为此白跑 4 轮：接口返回的 JS 明明是新的（`grep` 得到 `data-service-btn`），
+  页面 DOM 里却没有 ⇒ **判据：`ls -la apps/desktop/server-bundle.mjs` 看时间戳**。
+- ★ **走真源的探针会改真源文件**：`openDetail` 失败会触发 `markVerifyFailure`
+  往源 JSON 追加 `//error:` 注释与「校验失败」分组（实测改了 `bookSourceComment` +
+  `bookSourceGroup`）⇒ **真源路径的探针也必须用源目录副本**（不能只对「写 customOrder」那条）。
+- ★ `Runtime.evaluate(returnByValue)` **不能直接返回对象**（得到 `"[object Object]"`），
+  必须 `JSON.stringify` 一次。
+- ★ 模板字符串（`evalJs(\`…\`)`）**内部**的注释里不能有反引号 —— 会提前闭合模板，
+  报 `SyntaxError: missing ) after argument list`（本轮踩了两次）。
+- ★ `fs.rmSync` 清「拷贝来的 481 个源文件」会撞上 WorkBuddy 的 **safe-delete 拦截**（>50 个），
+  脚本第一步就抛错退出 ⇒ 探针目录名带随机后缀、**别 rmSync**。
+- ★ 断言前要**等 DOM**：`window.__pinia` 出现 ≠ 子组件已渲染（本轮因此两次假失败）。
+- ★ `createWebHashHistory` 下**直接改 `location.hash` 不触发路由重算**，必须派发 `hashchange`。
+
 ## 2026-10-03 · `#207` 缓存/离线「整本下载管理」（主线，已交付 `ab5f167`）
 
 - **缺口**：此前只有「预缓存窗口 20 章」+ 阅读器单本「⬇ 缓存」对话框 ⇒ **没有跨书的可见性与控制力**

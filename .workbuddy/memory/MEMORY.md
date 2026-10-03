@@ -60,10 +60,19 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★ **判「源真坏了/功能没生效」前先量「跑的是哪一份」**：改完没重启 ⇒ 旧 bundle 里
   **新字段压根不存在**，前端 `?? 默认值` 会把**全部**数据伪装成同一个值
   （`#239` 的「类型全落文本」就是这样查出来的：接口响应里连字段都没有）。判据：`curl` 看真实响应。
+- ★★★ **改前端后必须 `sh apps/desktop/build-server.sh` 重打 bundle**：`build-server.sh` 把
+  web dist **内联**进 `server-bundle.mjs` ⇒ **只 build dist 页面跑的还是旧代码**。
+  判据：`ls -la apps/desktop/server-bundle.mjs` 看时间戳（探针里表现为「接口返回的 JS 是新的、
+  页面 DOM 里却没有新节点」⇒ 极易误判成「我的代码没生效」）。
 - ★ **`.bat` 里 `if (...)` 括号块内 `%VAR%` 是解析期展开** ⇒ 块内设的值读出来是空；
   这类逻辑写成**平铺 `label` + `goto`**。同理 **CSS `border-style` 是四边简写**，
   只声明了一条边的 `*-width` 时用它会让其余三边（`medium` 约 3px）一起显形。
-- ★ **探针会改真数据**：任何会 `persistSource` 的操作（置顶/取消/校验标记）都要**先拷源目录副本**，
+  ★★ **`column-width` / `column-gap` 用百分比 = 静默失效**（前者只接受 `<length>`，被丢弃后
+  回落 `auto`；后者相对列宽解析）⇒ 分页类布局的数值**只由 JS 量一次写 inline style**，
+  多个消费点共用同一份；且**切模式必须 `removeProperty`**（inline 优先级高于样式表）。
+- ★ **探针会改真数据**：任何会 `persistSource` 的操作（置顶/取消/**校验标记**）都要**先拷源目录副本**
+  —— ⚠️ `openDetail` 失败会触发 `markVerifyFailure` 往源 JSON 写 `//error:` 与「校验失败」分组，
+  **走真源的探针也躲不掉**（不只是「写 customOrder」那条路径）。
   收尾加 `git status --porcelain -- data/sources` 零改动自检。
 
 ## 索引
