@@ -36,16 +36,28 @@ const s = computed(() => r.readStyle);
 /** 三段全空 ⇒ 整条不渲染（见文件头「空三段怎么办」） */
 const empty = computed(() => !(props.left || props.middle || props.right));
 
-/** ★ `#232`：内边距绑在 **`.rd-tip-in`（信息区）**上，而不是外层 `.rd-tip` ——
- *  这样「信息区」与「正文盒子 `.se-body`」用的是**同一个 918px 边界**（都含自己的内边距），
- *  最大化时才能真正左右对齐（之前 padding 在外层 ⇒ 内层量到 918 而正文内容区只有 886）。 */
-const style = computed<Record<string, string>>(() => {
+/**
+ * ★ `#233` **CSS 变量必须绑在**外层** `.rd-tip`（整条），内边距绑在**内层** `.rd-tip-in`（信息区）。
+ *
+ * ## 为什么必须拆成两个绑定（`#232` 把 `:style` 整块挪到内层留下的坑）
+ * `readerTipVars` 给的是**自定义属性**（`--rd-tip-fs` / `--rd-tip-color` / `--rd-tip-divider`），
+ * 而**消费**它们的三条规则全在**外层** `.rd-tip`（`font-size` / `color` / `.rd-tip-line` 的
+ * `border-color`）。CSS 自定义属性**只向下继承**（子元素能读到父元素定义的，父元素读不到子元素的）
+ * ⇒ 整块绑到内层后，外层三条规则全部拿到**回退值**：字号恒 12px、颜色恒 `inherit`、
+ * 分隔线色也跟着丢。症状正是「字号/颜色设置失效」，但**没有任何报错**。
+ *
+ * ## 正确分工
+ * · `tipVars`  → 外层 `.rd-tip`：字号 / 文字色 / 分隔线色（作用在整条上）
+ * · `tipBox`   → 内层 `.rd-tip-in`：四向内边距（决定「信息显示区域」的边界，必须与正文盒子同宽）
+ */
+const tipVars = computed<Record<string, string>>(() => ({ ...r.readerTipVars }));
+
+const tipBox = computed<Record<string, string>>(() => {
   const rs = s.value;
   const p = isHeader.value
     ? { t: rs.headerPaddingTop, r: rs.headerPaddingRight, b: rs.headerPaddingBottom, l: rs.headerPaddingLeft }
     : { t: rs.footerPaddingTop, r: rs.footerPaddingRight, b: rs.footerPaddingBottom, l: rs.footerPaddingLeft };
   return {
-    ...r.readerTipVars,
     paddingTop: `${Math.max(0, p.t ?? 0)}px`,
     paddingRight: `${Math.max(0, p.r ?? 16)}px`,
     paddingBottom: `${Math.max(0, p.b ?? 0)}px`,
@@ -62,10 +74,12 @@ const showLine = computed(() => (isHeader.value ? s.value.showHeaderLine : s.val
     class="rd-tip"
     :class="[isHeader ? 'rd-tip-header' : 'rd-tip-footer', { 'rd-tip-line': showLine }]"
     :data-tip-zone="zone"
+    :style="tipVars"
   >
     <!-- ★ `#232`：外层 `.rd-tip` = **整条**（与标题栏同宽、随页面宽度扩充）；
-         内层 `.rd-tip-in` = 「信息显示区域」，限宽到与正文一致并居中、左右对齐。 -->
-    <div class="rd-tip-in" :style="style">
+         内层 `.rd-tip-in` = 「信息显示区域」，限宽到与正文一致并居中、左右对齐。
+         ★ `#233`：两个绑定不能合成一个 —— CSS 变量要挂外层（见 `tipVars` 注释）。 -->
+    <div class="rd-tip-in" :style="tipBox">
       <span class="rd-tip-l" :title="left">{{ left }}</span>
       <span class="rd-tip-m" :title="middle">{{ middle }}</span>
       <span class="rd-tip-r" :title="right">{{ right }}</span>

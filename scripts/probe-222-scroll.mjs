@@ -322,6 +322,54 @@ try {
   check(uniq.length === 1,
     `★ 固定 scrollTop=60 连续采样 8 次，可见性恒定（${uniq.join('/')}）—— 不闪`);
 
+  /* ===== A7. 页眉/页脚的字号与颜色**真的生效**（`#233`）===== */
+  console.log('\n【A7. 页眉/页脚字号 / 颜色 / 分隔线（CSS 变量必须挂在消费它的元素上）】');
+  // ★ 判据直接量**计算后的 CSS 值**：变量定义对了、但绑错元素（如挂在内层）时，
+  //   外层的 font-size 会拿到回退值 ⇒ 这里能抓到。单纯查 style 字符串会假通过。
+  const tipOf = `(() => {
+    const el = document.querySelector('[data-tip-zone="header"]');
+    if (!el) return null;
+    const cs = getComputedStyle(el);
+    const l = el.querySelector('.rd-tip-l');
+    return {
+      fs: cs.fontSize, color: cs.color,
+      lineColor: getComputedStyle(el).borderBottomColor,
+      lFs: l ? getComputedStyle(l).fontSize : '-1',
+      varFs: cs.getPropertyValue('--rd-tip-fs').trim(),
+      varColor: cs.getPropertyValue('--rd-tip-color').trim(),
+    };
+  })()`;
+  const before = await evaluate(tipOf);
+  check(!!before, '前置：页眉在 DOM 里');
+  await evaluate(`window.__pinia._s.get('reader').patchReadStyle({ tipTextSize: 22 })`);
+  await sleep(400);
+  const bigFs = await evaluate(tipOf);
+  check(bigFs.fs === '22px' && bigFs.lFs === '22px',
+    `★ 字号设置生效（${before?.fs} → ${bigFs.fs}，左段 ${bigFs.lFs}）`);
+  await evaluate(`window.__pinia._s.get('reader').patchReadStyle({ tipTextSize: 12, tipColor: '#ff0000' })`);
+  await sleep(400);
+  const red = await evaluate(tipOf);
+  check(red.color === 'rgb(255, 0, 0)', `★ 文字颜色设置生效（${red.color}）`);
+  check(red.lineColor === 'rgb(255, 0, 0)', `★ 分隔线颜色跟随（${red.lineColor}）—— 同源于 tipColor`);
+  await evaluate(`window.__pinia._s.get('reader').patchReadStyle({ tipColor: null })`);
+  await sleep(300);
+  // 防「颜色永远等于某个值」的假通过：验证回落跟着主题走
+  const back = await evaluate(tipOf);
+  check(back.color !== 'rgb(255, 0, 0)', `★ 清空颜色后回落到正文色（${back.color}）`);
+  // 内边距仍要绑在**内层**（`#232` 的宽度对齐不能被这次拆分破坏）
+  const pad = await evaluate(`(() => {
+    const el = document.querySelector('[data-tip-zone="header"]');
+    const inner = el.querySelector('.rd-tip-in');
+    const body = document.querySelector('.se-body');
+    return {
+      outerPad: getComputedStyle(el).paddingLeft, innerPad: getComputedStyle(inner).paddingLeft,
+      inW: Math.round(inner.getBoundingClientRect().width), bodyW: Math.round(body.getBoundingClientRect().width),
+    };
+  })()`);
+  check(pad.innerPad !== '' && pad.innerPad !== '0px',
+    `★ 内边距仍绑在**内层** .rd-tip-in（外层 ${pad.outerPad} / 内层 ${pad.innerPad}）`);
+  check(pad.inW === pad.bodyW, `★ 信息区仍与正文盒子同宽（${pad.inW} / ${pad.bodyW}）—— #232 的对齐没被破坏`);
+
   /* ===== C. 左右箭头翻章 ===== */
   console.log('\n【C. 左右箭头 = 上一章 / 下一章（滚动模式语义）】');
   // ★ 前置：必须有 ≥3 章，否则「→ 下一章」无处可去 ⇒ 那条断言会因为**数据不足**而恒假，
