@@ -648,7 +648,7 @@ export function resolveUrl(base: string | undefined, url: string): string {
   }
 }
 
-export { findChromium, findFullChromium, isHeadlessShell, buildDumpDomArgs, syncRenderHtml, renderLayerInfo } from './render';
+export { findChromium, findFullChromium, isHeadlessShell, buildDumpDomArgs, syncRenderHtml, asyncRenderHtml, renderLayerInfo } from './render';
 
 // `#200` 流量护栏 v2（域名/任务/全局三层 + 熔断）——对外暴露给 facade/server 与测试
 export {

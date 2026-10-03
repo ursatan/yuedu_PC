@@ -16,6 +16,8 @@ import type {
   EngineContext,
   UnifiedRequest,
   UnifiedListResult,
+  UnifiedDetail,
+  UnifiedContent,
   EngineAction,
   UnifiedItem,
 } from '@yuedu/core';
@@ -475,11 +477,13 @@ function makeKindsOnlyEngine(): RuleEngine<unknown, unknown> {
         page: { page: 1, pageCount: 1, total: 1, hasMore: false },
       };
     },
-    async detail(): Promise<{ chapters: unknown[] } & Record<string, unknown>> {
-      return { title: '书', author: 'a', chapters: [{ title: '第1章', url: 'u1' }] };
+    // ★ 返回类型必须匹配 `RuleEngine` 的签名（`UnifiedDetail` / `UnifiedContent`），
+    //   写成自定义交叉类型会报 TS2322 —— 引擎接口不是 `any`。
+    async detail(): Promise<UnifiedDetail> {
+      return { title: '书', author: 'a', chapters: [{ title: '第1章', url: 'u1' }] } as unknown as UnifiedDetail;
     },
-    async content(): Promise<{ paragraphs: string[] } & Record<string, unknown>> {
-      return { paragraphs: ['正文'] };
+    async content(): Promise<UnifiedContent> {
+      return { paragraphs: ['正文'] } as unknown as UnifiedContent;
     },
   };
 }

@@ -517,20 +517,39 @@ export function readStrResponse(v: unknown): StrResponseParts | null {
 }
 
 /**
- * L1 同步渲染是否可用：
- *  - 宿主注入了同步渲染钩子（hooks.renderHtml）→ 由钩子决定；
- *  - 否则默认启用（本机 Chromium `--dump-dom`）；
- *  - **测试环境默认关闭**（NODE_TEST_CONTEXT）：拉起浏览器会让单测变慢且不确定
- *    （需要时用 YUEDU_SYNC_RENDER=1 显式开启）；YUEDU_SYNC_RENDER=0 可全局关闭。
+ * L1 同步渲染是否可用（`#198`：**默认关闭**）。
+ *
+ * ## 为什么默认关掉（这是 `#194` 诊断的 `render-spawnSync` 元凶）
+ * `syncRenderHtml` 用 **`spawnSync`** 起 Chromium `--dump-dom`，整段生命周期
+ * （实测单次 **8896ms**，`net/render.ts:157`）**完全阻塞事件循环** ⇒ 阻塞窗口内
+ * **任何** HTTP 请求都进不来（连 `/api/diag` 探活也一样）⇒ 表现为「服务端假死 /
+ * 拒绝新连接」。批量跑源时这一条足以让整批超时。
+ *
+ * ## 为什么关掉是**安全**的（能力没丢，只是换了条不阻塞的路）
+ * · worker 路径的 `java.webView` / `startBrowserAwait` 走 `hostRpc(..., opts.renderer, ...)`
+ *   ⇒ 用宿主注入的**异步** `WebRenderer`（`apps/server/src/renderer.ts` 的分层渲染器，
+ *   `execFile` 而非 `spawnSync`），**不阻塞事件循环**；
+ * · worker 池不可用时（无 `worker_threads` 的极端环境），这里回落的是**静态抓取** ——
+ *   拿不到 JS 渲染后的 DOM，但**不会把整个服务卡死**。
+ *   ★ 这个取舍是有意的：宁可「部分源少一层渲染」，也不要「整个服务假死」。
+ *
+ * ## 怎么临时拿回旧行为
+ * `YUEDU_SYNC_RENDER=1` 显式开启（旧行为，会阻塞）；`=0` 强制关闭（默认）。
+ * 单测里**必须显式 `=1`** —— 拉浏览器会让单测变慢且不确定。
  */
-function syncRenderEnabled(): boolean {
+export function syncRenderEnabled(): boolean {
   const flag = process.env.YUEDU_SYNC_RENDER;
-  if (flag === '0') return false;
-  if (process.env.NODE_TEST_CONTEXT) return flag === '1';
-  return true;
+  // `#198`：由「默认启用」改为「默认关闭」。理由见上面注释（spawnSync 阻塞事件循环）。
+  return flag === '1';
 }
 
-/** webView 系列统一入口：同步钩子 → 同步渲染（可门控）→ 静态抓取兜底 */
+/**
+ * webView 系列统一入口：**同步钩子 → 静态抓取兜底**。
+ *
+ * ★ `#198`：原来这里还有一条「同步渲染」（`spawnSync` 起 Chromium），已按
+ *   `syncRenderEnabled()` 的新默认值关闭。渲染能力**没有丢** —— worker 路径走
+ *   宿主的异步 `WebRenderer`（见 `hostRpc` 的 `method === 'render'` 分支）。
+ */
 function renderOrFetch(
   url: string,
   hooks: {

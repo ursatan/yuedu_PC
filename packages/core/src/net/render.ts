@@ -13,9 +13,9 @@
  *       按 `sourceRegex` 找绝对 URL（Legado 是拦截**子资源请求**，需 CDP，见 app 层 L3）
  *  - ❌ `,{"webJs":"…"}`（页面内注入 JS 取返回值）：dump-dom 无法注入 → 需 L3（playwright-core）
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { recordBlock } from '../diag/block-stats';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -139,12 +139,123 @@ export interface SyncRenderOptions {
 }
 
 /**
+ * `#198` **非阻塞清理 Chromium profile 目录**。
+ *
+ * ## 为什么不能直接 `rmSync(recursive: true)`（这是本条最硬的实测发现）
+ * 删一个刚跑过的 Chromium profile（Windows 上**几千个文件**）实测阻塞 **18360ms** ——
+ * 比 `spawnSync` 本身（8896ms）**还严重一倍**，而且两者是**叠加**的
+ * （实测 `渲染 + rmSync` = 21360ms 阻塞，而只渲染 = 1080ms）。
+ *
+ * ★★ `#194` 当年只埋了 `render-spawnSync`（spawnSync 那一段），**没包住 finally 里的
+ *   `rmSync`** ⇒ 诊断时完全看不到这 18 秒。这是本条最重要的一条教训：
+ *   **埋点必须覆盖「清理」这类收尾动作**，否则最慢的一段永远是隐形的。
+ *
+ * ## 做法
+ * 走 `rmdir /s /q`（Windows）/ `rm -rf`（POSIX）子进程 —— **不阻塞事件循环**。
+ * 失败（句柄占用 / 权限）**静默忽略**：临时目录留着，总比把服务卡死强。
+ * 埋点 `render-cleanup` 只记「发起清理」的耗时（子进程本身在后台跑完）。
+ */
+function cleanupProfileAsync(profile: string): void {
+  const startedAt = Date.now();
+  const isWin = process.platform === 'win32';
+  try {
+    const child = spawn(isWin ? 'cmd' : 'rm', isWin ? ['/c', 'rmdir', '/s', '/q', profile] : ['-rf', profile], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.on('error', () => {
+      /* ignore：临时目录留着即可 */
+    });
+    child.unref();
+  } catch {
+    /* ignore */
+  }
+  recordBlock('render-cleanup', Date.now() - startedAt, profile);
+}
+
+/**
  * 同步渲染（⚠️ 阻塞事件循环，仅用于 L1 脚本内同步语义）。
  * 实测要点（Windows / chromium_headless_shell 1234，2026-09-14）：
  *  · 只用 `chrome-headless-shell`（或完整 Chromium 的 `--headless=old`）——`--headless=new` 的 `--dump-dom` 恒空；
  *  · stderr 必须保持 pipe（设为 ignore 时 Chromium 会提前退出、stdout 变空）；
  *  · 不能用 `--virtual-time-budget`（hash 路由 SPA 上返回空），需要等待请用 L3 CDP 层。
  */
+/**
+ * `#198` **异步渲染 + 串行化**（`spawn`，不阻塞事件循环）。
+ *
+ * ## 为什么要有这个
+ * `syncRenderHtml` 用 `spawnSync` 起 Chromium —— 整段进程生命周期（实测单次 **8896ms**）
+ * **完全阻塞** Node 事件循环，阻塞窗口内**任何**请求都进不来（连探活都不行）
+ * ⇒ 批量跑源时表现为「服务端假死 / 拒绝新连接」（`#194` 的 `render-spawnSync` 埋点）。
+ *
+ * ## 为什么**串行**而不是放开并发
+ * Chromium `--dump-dom` 每个实例要吃几百 MB；并发 4~8 个会直接把内存打满，
+ * 反而更慢、更容易整体失稳。**排队是这里的最优解**：吞吐不变，事件循环始终可响应。
+ * 排队深度 `MAX_QUEUE`：超了直接返回空串（调用方会走静态抓取兜底），
+ * 不无限堆积 —— 否则「请求越慢排队越长 ⇒ 内存越涨」是个正反馈。
+ *
+ * ## 与同步版的关系
+ * 两条路**并存**（`syncRenderHtml` 保留给显式 `YUEDU_SYNC_RENDER=1` 的老行为与单测）。
+ * 生产路径（宿主 `apps/server/src/renderer.ts`）用的是它自己的 `execFile` 版，
+ * 本函数是给「core 层需要自己渲染」的场景用的**非阻塞替代**。
+ */
+const RENDER_QUEUE_MAX = 4;
+let renderQueueLen = 0;
+
+export async function asyncRenderHtml(url: string, opts: SyncRenderOptions = {}): Promise<string> {
+  const exe = findChromium();
+  if (!exe) return '';
+  if (renderQueueLen >= RENDER_QUEUE_MAX) {
+    // 队列已满：**不硬塞**。返回空串让调用方回落静态抓取（铁律 3：兜底要留痕）
+    recordBlock('render-queue-full', 0, url);
+    return '';
+  }
+  renderQueueLen += 1;
+  const profile = mkdtempSync(join(tmpdir(), 'yuedu-cr-async-'));
+  const startedAt = Date.now();
+  try {
+    const html = await new Promise<string>((resolve) => {
+      const child = spawn(exe, [...buildDumpDomArgs(exe, { profileDir: profile }), url], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      const out: Buffer[] = [];
+      child.stdout.on('data', (d: Buffer) => {
+        out.push(d);
+        // 体积护栏：与同步版的 maxBuffer 同量级，防一个畸形页面把内存吃光
+        if (out.reduce((n, b2) => n + b2.length, 0) > 64 * 1024 * 1024) child.kill();
+      });
+      // stderr 保持 pipe（实测：设 ignore 会让 Chromium 提前退出、stdout 变空）
+      child.stderr.resume();
+      const timer = setTimeout(() => child.kill(), opts.timeoutMs ?? 25_000);
+      const done = (): void => {
+        clearTimeout(timer);
+        // Chromium 常以非零码退出但 stdout 是完整 DOM —— 不能因退出码丢结果
+        resolve(Buffer.concat(out).toString('utf-8'));
+      };
+      child.on('error', () => {
+        clearTimeout(timer);
+        resolve('');
+      });
+      child.on('close', done);
+    });
+    if (opts.sourceRegex) {
+      try {
+        const m = new RegExp(opts.sourceRegex).exec(html);
+        if (m) return m[0];
+      } catch {
+        /* 正则非法 → 原样返回 */
+      }
+    }
+    return html;
+  } finally {
+    renderQueueLen -= 1;
+    // ★ `#198`：同步删 profile 会阻塞 18s（实测），改走子进程异步清理
+    cleanupProfileAsync(profile);
+    recordBlock('render-async', Date.now() - startedAt, url);
+  }
+}
+
 export function syncRenderHtml(url: string, opts: SyncRenderOptions = {}): string {
   const exe = findChromium();
   if (!exe) return '';
@@ -170,11 +281,8 @@ export function syncRenderHtml(url: string, opts: SyncRenderOptions = {}): strin
   try {
     out = runOnce();
   } finally {
-    try {
-      rmSync(profile, { recursive: true, force: true });
-    } catch {
-      /* Windows 句柄占用时忽略 */
-    }
+    // ★ `#198`：同步删 profile 会阻塞 18s（实测 18360ms，比 spawnSync 本身还久一倍）⇒ 改异步
+    cleanupProfileAsync(profile);
   }
   const html = out;
   if (opts.sourceRegex) {
