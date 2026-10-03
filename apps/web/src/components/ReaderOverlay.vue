@@ -101,10 +101,21 @@ function onImgError(p: string, ev: Event) {
 // 换章后滚动容器回到顶部（否则新章内容从上次的滚动位置开始 → 看起来像「新图接在旧图后面」）
 // 同时清掉**按下标索引**的图片状态（换章后下标含义全变了）并重算进度
 const bodyEl = ref<HTMLElement | null>(null);
+/**
+ * ★ `#229` **滚动容器改成 `.se-panel`（正文区的父容器）**。
+ *
+ * 用户 2026-10-03 的原话：「滚动条是正文父容器的，祖容器的？」「可滚动条观感不好，
+ * 像是直接在右侧中间贴上的」—— 之前滚动条属于 `.se-body`，于是它**只占页眉以下那一段**，
+ * 浮在正文右边、与内容脱节；最大化后 `.se-panel.maxed .se-body` 那条限宽又赢回来 ⇒ 前后不一致。
+ *
+ * 改成面板滚动后：滚动条**贯穿整条**（标题栏 → 正文 → 页脚），页眉/页脚/标题栏用 `sticky` 固定
+ * （CSS 见 `.se-panel.rd-reading` 那组）⇒ 最大化与否**行为一致**。
+ */
+const panelEl = ref<HTMLElement | null>(null);
 watch(
   () => r.chapter,
   () => {
-    if (bodyEl.value) bodyEl.value.scrollTop = 0;
+    if (panelEl.value) panelEl.value.scrollTop = 0;
     imgState.value = {};
     imgRetry.value = {};
     mediaErr.value = '';
@@ -459,7 +470,9 @@ const totalPctText = computed(() => {
   return `${p.toFixed(2)}%`;
 });
 function updateProgress(): void {
-  const el = bodyEl.value;
+  // ★ `#229`：几何基准从 `.se-body` 换成**滚动容器 `.se-panel`**（页眉页脚也在滚动内容里，
+  //   用 body 算进度会把标题/页眉的高度算进可视区，读数会偏）。
+  const el = panelEl.value;
   if (!el || !r.chapter) return;
   if (isComic.value) {
     const imgs = Array.from(el.querySelectorAll<HTMLImageElement>('.rd-comic img'));
@@ -481,10 +494,11 @@ function updateProgress(): void {
   readRatio.value = Math.min(1, Math.max(0, (bodyRect.bottom - cRect.top) / h));
 }
 let progressRaf = 0;
-function onBodyScroll(): void {
+function onPanelScroll(): void {
   // `#221`：页眉「自动隐藏」的判据 —— 向下滚过 40px 就算「正在阅读」了。
   // ⚠️ 阈值取小一点是有意的：章节标题顶到最上面时用户还没开始读，页眉不该先消失。
-  scrolledDown.value = (bodyEl.value?.scrollTop ?? 0) > 40;
+  // ★ `#229`：读的是**滚动容器**（面板）的 scrollTop，不再是 `.se-body` 的。
+  scrolledDown.value = (panelEl.value?.scrollTop ?? 0) > 40;
   if (progressRaf) return;
   progressRaf = requestAnimationFrame(() => { progressRaf = 0; updateProgress(); });
 }
@@ -1466,9 +1480,33 @@ const headerVisible = computed(() => {
 /** 页脚可见性：`0` 显示 / `1` 隐藏（上游 `getFooterModes`） */
 const footerVisible = computed(() => !!r.chapter && r.readStyle.footerMode !== 1);
 
+/**
+ * ★ `#229`：把**标题栏实际高度**写进 `--se-head-h`（页眉 sticky 的吸顶位置）。
+ *
+ * 为什么不能写死：标题栏在窗口变窄时会**换行**，高度从 40px 变 60px+；
+ * 写死的话页眉就会与标题栏重叠（或中间露一条缝）。
+ * 用 `ResizeObserver` 而不是 `window.resize` —— 后者只在窗口变化时触发，
+ * 而「按钮多了/少了」（`#221` 的显隐配置）也会改高度，那不是 resize 事件。
+ */
+let headResizeObserver: ResizeObserver | null = null;
+function syncHeadHeight(): void {
+  const panel = panelEl.value;
+  const head = panel?.querySelector<HTMLElement>('.se-head');
+  if (!panel || !head) return;
+  panel.style.setProperty('--se-head-h', `${head.offsetHeight}px`);
+}
+
 onMounted(() => {
   // ★ `#144`：进入阅读 = 阅读时长开始计时（离开/关页/翻章各自结算，见 stores/reader.ts）
   r.beginReadSession();
+  syncHeadHeight();
+  if (typeof ResizeObserver === 'function' && panelEl.value) {
+    const head = panelEl.value.querySelector('.se-head');
+    if (head) {
+      headResizeObserver = new ResizeObserver(() => syncHeadHeight());
+      headResizeObserver.observe(head);
+    }
+  }
   tipClockTimer = window.setInterval(() => {
     tipClock.value = new Date();
   }, 30_000);
@@ -1494,6 +1532,8 @@ onBeforeUnmount(() => {
   // ★ `#144`：离开阅读 = 结算时长并停表
   r.endReadSession();
   if (tipClockTimer) window.clearInterval(tipClockTimer);
+  headResizeObserver?.disconnect();
+  headResizeObserver = null;
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('keydown', onEscClose);
   document.removeEventListener('selectionchange', onSelectionChangeThrottled);
@@ -1505,7 +1545,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="se-mask" v-if="r.open" :class="{ maxed: maximized, 'rd-view': !!r.chapter }" @mousedown="onMaskMouseDown" @click="onMaskClick">
-    <div class="se-panel" :class="{ maxed: maximized, 'rd-reading': !!r.chapter }">
+    <div class="se-panel" :class="{ maxed: maximized, 'rd-reading': !!r.chapter }" ref="panelEl" @scroll="onPanelScroll">
       <div class="se-head">
         <!-- 顶部左上角：正文视图时**不放章节标题**（用户 2026-09-30 Add），详情视图保留书名/作者 -->
         <template v-if="!r.chapter">
@@ -1558,23 +1598,28 @@ onBeforeUnmount(() => {
           class="btn mini" :title="maximized ? '还原窗口大小' : '最大化：铺满整个界面（正文宽度不变）'"
           @click="toggleMax()"
         >{{ maximized ? '⧉ 还原' : '⛶ 最大化' }}</button>
-        <button v-if="r.chapter" class="btn mini" title="更多（没常显的按钮都收在这里）" @click="moreOpen = !moreOpen">⋯ 更多</button>
+        <!-- ★ `#229`：按钮与菜单包在 `position:relative` 的容器里 ——
+             菜单 `right:0` 的基准就是**这枚按钮** ⇒ 右缘精确对齐。
+             （挂在面板下时基准是**满宽面板**，`right:12px` 会贴到窗口最右边 —— 用户 2026-10-03 报的偏移） -->
+        <span class="rd-more-wrap">
+          <button v-if="r.chapter" class="btn mini" title="更多（没常显的按钮都收在这里）" @click="moreOpen = !moreOpen">⋯ 更多</button>
+          <!-- 「更多」菜单（`#221`）：**只在正文页存在** —— 详情页连这个 DOM 都不生成（`#227`） -->
+          <div v-if="moreOpen && r.chapter" class="rd-more" @mouseleave="moreOpen = false">
+            <button
+              v-for="t in READER_TOOLS" :key="t.id" class="rd-more-item" :data-more="t.id"
+              :disabled="t.id === 'readAloud' && (isMedia || isComic)"
+              @click="runTool(t.id)"
+            >
+              <span class="rd-more-icon">{{ t.icon }}</span>
+              <span>{{ t.label }}</span>
+              <span v-if="toolPins[t.id]" class="rd-more-pin" title="已显示在标题栏">📌</span>
+            </button>
+            <button class="rd-more-item rd-more-setting" @click="moreOpen = false; toolSettingsOpen = true">
+              <span class="rd-more-icon">⚙</span><span>按钮显示设置</span>
+            </button>
+          </div>
+        </span>
         <button class="btn mini" @click="r.close()">关闭</button>
-      </div>
-      <!-- 「更多」菜单（`#221`）：**只在正文页存在** —— 详情页连这个 DOM 都不生成（`#227`） -->
-      <div v-if="moreOpen && r.chapter" class="rd-more" @mouseleave="moreOpen = false">
-        <button
-          v-for="t in READER_TOOLS" :key="t.id" class="rd-more-item" :data-more="t.id"
-          :disabled="t.id === 'readAloud' && (isMedia || isComic)"
-          @click="runTool(t.id)"
-        >
-          <span class="rd-more-icon">{{ t.icon }}</span>
-          <span>{{ t.label }}</span>
-          <span v-if="toolPins[t.id]" class="rd-more-pin" title="已显示在标题栏">📌</span>
-        </button>
-        <button class="rd-more-item rd-more-setting" @click="moreOpen = false; toolSettingsOpen = true">
-          <span class="rd-more-icon">⚙</span><span>按钮显示设置</span>
-        </button>
       </div>
       <!-- 按钮显隐设置（`#221`）：**只渲染正文页自己的按钮**（`#227`）——
            详情页专属的「刷新详情」不参与显隐，它不在这份名单里，也不出现在任何浮层里。
@@ -1602,7 +1647,7 @@ onBeforeUnmount(() => {
         v-if="headerVisible" zone="header"
         :left="headerTip.left" :middle="headerTip.middle" :right="headerTip.right"
       />
-      <div class="se-body" ref="bodyEl" @scroll="onBodyScroll">
+      <div class="se-body" ref="bodyEl">
         <div v-if="r.detailErr" class="err-text" style="margin-bottom: 8px">{{ r.detailErr }}</div>
 
         <!-- 正文 -->
@@ -2667,8 +2712,11 @@ onBeforeUnmount(() => {
 
 /* ============ `#221` 顶端标题栏：更多菜单 / 按钮显隐设置 ============ */
 /* 「更多」挂在标题栏下方右对齐；`.se-panel` 是 position:relative ⇒ 定位以浮层为界 */
+/* ★ `#229`：菜单的定位基准是**「⋯ 更多」按钮**（下面这个容器），不是标题栏、更不是满宽面板 ——
+   之前挂在面板下时 `right:12px` 会贴到**窗口最右边**（用户 2026-10-03 报的偏移）。 */
+.rd-more-wrap { position: relative; display: inline-flex; }
 .rd-more {
-  position: absolute; right: 12px; top: 44px; z-index: 40;
+  position: absolute; right: 0; top: 100%; z-index: 40;
   min-width: 176px; padding: 6px;
   background: var(--bg-2); border: 1px solid var(--border-strong); border-radius: 8px;
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.35);
@@ -2706,25 +2754,29 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--border);
 }
 
-/* ============ `#222` 滚动模式：滚动条贴**浏览器窗口右缘** ============
- * 用户 2026-10-03 的原话：「滚动条放在整个浏览器窗口最右侧，不要内嵌在页面容器内部」。
+/* ============ `#229` 滚动容器 = 面板（`.se-panel`）============
+ * 用户 2026-10-03 的原话：「滚动条是正文父容器的，祖容器的？」「可滚动条观感不好，
+ * 像是直接在右侧中间贴上的」，并给了张参照图（整页滚动、滚动条贯通全高）。
  *
- * ## 做法：滚动容器满宽 + 内容限宽居中
- * 把 `.se-body` 限宽的话，滚动条就会贴在内容框的右边缘（离窗口右边还有一大段）——
- * 这不是「窗口滚动条」，只是「一个窄容器里的滚动条」。所以正文视图下：
- *   · `.se-panel` 满宽、`.se-body` 满宽（**滚动容器必须满宽**）；
- *   · 标题栏 / 页眉 / 页脚 / 正文内容各自**限宽居中**（可读宽度不跟着窗口拉爆）。
+ * ## 为什么改成「面板滚动」而不是继续让 `.se-body` 滚
+ * `.se-body` 滚动时，滚动条**只占页眉以下那一段**，浮在正文右边、与内容脱节（用户说的
+ * 「贴在右侧中间」）；而且最大化态下 `.se-panel.maxed .se-body` 的限宽会赢回来 ⇒ 前后不一致。
+ * 改成面板滚动后：滚动条**从标题栏一直贯穿到页脚**，观感与参照图一致，且最大化与否行为相同。
  *
- * ## 为什么只在正文视图生效（`rd-reading`）
- * 详情视图是「卡片式」布局（封面 + 简介 + 目录），本来就该窄；拉满会让目录行
- * 一行字拉到 2000px 宽，反而更难读。
+ * ## 三层为什么还能「固定悬浮」
+ * 它们是**滚动容器的 sticky 子元素**：标题栏吸顶、页眉吸在标题栏下方、页脚吸底。
+ * ⚠️ 页眉的吸顶位置要用 `--se-head-h`（标题栏实际高度，由 `ResizeObserver` 写）——
+ * 写死 40px 会在标题栏换行时错位。
  */
-.se-panel.rd-reading { width: 100%; max-width: 100%; }
+.se-panel.rd-reading { width: 100%; max-width: 100%; overflow-y: auto; overflow-x: hidden; }
+/* 滚动容器满了 ⇒ 正文不再自己滚：`flex:1` 会让 `.se-body` 高度被压缩，改成自然高度 */
+.se-panel.rd-reading .se-body { flex: none; min-height: auto; overflow: visible; }
 /* 三层固定区（标题栏 / 页眉 / 页脚）内容限宽居中 —— 否则按钮会散到窗口两端 */
 .se-panel.rd-reading .se-head,
 .se-panel.rd-reading .rd-tip { width: 100%; max-width: 954px; margin-left: auto; margin-right: auto; }
-/* ★ 滚动容器满宽（`max-width: none` 是为了压掉 `.se-panel.maxed .se-body` 那条限宽） */
-.se-panel.rd-reading .se-body { max-width: none; padding-left: 0; padding-right: 0; }
+/* ★ 压掉 `.se-panel.maxed .se-body` 的限宽（两者特异性相同，靠源码顺序取胜太脆弱） */
+.se-panel.rd-reading .se-body,
+.se-panel.rd-reading.maxed .se-body { max-width: none; padding-left: 0; padding-right: 0; }
 /* 正文 / 标题 / 漫画 / 媒体 限宽居中 */
 .se-panel.rd-reading .rd-content,
 .se-panel.rd-reading .rd-book-title,
@@ -2732,4 +2784,19 @@ onBeforeUnmount(() => {
 .se-panel.rd-reading .rd-media { max-width: 918px; margin-left: auto; margin-right: auto; }
 /* 旧浮动进度条（页脚隐藏时顶上来那条）同样限宽居中，别贴着窗口边 */
 .se-panel.rd-reading .rd-floatbar { max-width: 918px; margin-left: auto; margin-right: auto; }
+
+/* ---- sticky 三层（必须不透明：否则正文会从它们底下透出来）---- */
+.se-panel.rd-reading .se-head {
+  position: sticky; top: 0; z-index: 6;
+  background: var(--bg-1);
+}
+.se-panel.rd-reading .rd-tip-header {
+  position: sticky; top: var(--se-head-h, 40px); z-index: 5;
+  background: var(--bg-1);
+}
+.se-panel.rd-reading .rd-tip-footer {
+  position: sticky; bottom: 0; z-index: 5;
+  background: var(--bg-1);
+}
+/* 最大化时标题栏会变成一整行（高度变化）⇒ 顺便让吸顶位置跟着走 */
 </style>
