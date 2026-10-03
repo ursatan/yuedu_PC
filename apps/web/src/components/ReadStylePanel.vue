@@ -445,11 +445,13 @@ function onColorInput(k: string, e: Event): void {
   margin-bottom: 8px; font-size: 12px; color: var(--text-0); cursor: pointer;
 }
 .rsp-note-in {
+  flex: none;
   margin: 0 0 10px; padding: 7px 10px; border-radius: 6px;
   background: var(--bg-2); border: 1px solid var(--border);
   font-size: 12px; line-height: 1.6; color: var(--muted);
 }
-.rsp-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; }
+.rsp-presets {
+  flex: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; }
 .rsp-preset {
   display: flex; flex-direction: column; align-items: center; gap: 6px;
   border: 1px solid var(--border); background: var(--bg-2); color: var(--text-0);
@@ -464,6 +466,7 @@ function onColorInput(k: string, e: Event): void {
 }
 .rsp-preset-label { font-size: 11.5px; color: var(--muted); }
 .rsp-hint {
+  flex: none;
   margin: 4px 0 10px; padding: 8px 10px; border-radius: 6px;
   background: var(--bg-2); font-size: 12.5px; line-height: 1.6;
 }
@@ -490,7 +493,12 @@ function onColorInput(k: string, e: Event): void {
   flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   padding-right: 4px;
 }
+/* ★ `#232`：`flex: none` 不能少 —— `#231` 给 `.rsp-body` 加了 `flex:1 + overflow-y:auto`，
+   而 flex column 的子项默认 `flex-shrink:1` ⇒ 高度不够时**每一行都被压扁**，
+   按钮组与输入框挤在一起（用户 2026-10-03 截图红框：按钮/输入框堆叠）。
+   ⇒ 行本身不参与收缩，滚动交给容器。 */
 .rsp-row {
+  flex: none;
   display: flex; align-items: center; gap: 10px; justify-content: space-between;
   min-height: 32px;
 }
@@ -542,6 +550,7 @@ function onColorInput(k: string, e: Event): void {
 .rsp-text:focus { outline: none; border-color: var(--brand); }
 
 .rsp-ph {
+  flex: none;
   display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
   margin-top: 6px; font-size: 11.5px; color: var(--muted);
 }

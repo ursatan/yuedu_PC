@@ -36,6 +36,9 @@ const s = computed(() => r.readStyle);
 /** 三段全空 ⇒ 整条不渲染（见文件头「空三段怎么办」） */
 const empty = computed(() => !(props.left || props.middle || props.right));
 
+/** ★ `#232`：内边距绑在 **`.rd-tip-in`（信息区）**上，而不是外层 `.rd-tip` ——
+ *  这样「信息区」与「正文盒子 `.se-body`」用的是**同一个 918px 边界**（都含自己的内边距），
+ *  最大化时才能真正左右对齐（之前 padding 在外层 ⇒ 内层量到 918 而正文内容区只有 886）。 */
 const style = computed<Record<string, string>>(() => {
   const rs = s.value;
   const p = isHeader.value
@@ -58,12 +61,15 @@ const showLine = computed(() => (isHeader.value ? s.value.showHeaderLine : s.val
     v-if="!empty"
     class="rd-tip"
     :class="[isHeader ? 'rd-tip-header' : 'rd-tip-footer', { 'rd-tip-line': showLine }]"
-    :style="style"
     :data-tip-zone="zone"
   >
-    <span class="rd-tip-l" :title="left">{{ left }}</span>
-    <span class="rd-tip-m" :title="middle">{{ middle }}</span>
-    <span class="rd-tip-r" :title="right">{{ right }}</span>
+    <!-- ★ `#232`：外层 `.rd-tip` = **整条**（与标题栏同宽、随页面宽度扩充）；
+         内层 `.rd-tip-in` = 「信息显示区域」，限宽到与正文一致并居中、左右对齐。 -->
+    <div class="rd-tip-in" :style="style">
+      <span class="rd-tip-l" :title="left">{{ left }}</span>
+      <span class="rd-tip-m" :title="middle">{{ middle }}</span>
+      <span class="rd-tip-r" :title="right">{{ right }}</span>
+    </div>
   </div>
 </template>
 
@@ -71,18 +77,20 @@ const showLine = computed(() => (isHeader.value ? s.value.showHeaderLine : s.val
 /* ★ 页眉页脚是**固定悬浮**的（不随正文滚动）—— 定位由父容器决定，这里只管内部排版。
    用户 2026-10-03 的原话：「页眉（固定悬浮不随页面滚动）」「页脚（固定悬浮不随页面滚动）」。 */
 .rd-tip {
-  /* ★ `#231` 两处（都是用户 2026-10-03 报的）：
-     ① 这里曾有一条 `max-width: 920px`（初版遗留）⇒ **最大化后页眉/页脚不跟着变宽**
-        （实测窄 903px → 最大化仍 920px，而面板已 1440px）。
-     ② 宽度对齐**正文内容区**：`justify-self: start/end` 会把左段/右段推到容器两端，
-        最大化后信息就散在整屏两边、与居中的正文对不上。
-        ⇒ 盒子宽度 = `100% - 2×16`（16 = `.se-body` 的左右 padding），与正文**逐像素同宽**，
-        再水平居中；里面的三段仍在盒子内左/中/右分布。 */
-  /* ★ `#231`：宽度与 `.se-body`（正文盒子）**用同一套约束** ——
-     窄卡片时两者都 = 容器宽；最大化时两者都 = `min(918px, 100%)` 居中。
-     （之前这里自己写死 `max-width:920px` / `calc(100% - 32px)`，与正文对不上：
-       实测窄卡片 header 871 vs body 903、最大化 1391 vs 918。） */
+  /* ★ `#231`/`#232`（用户两次纠正同一件事）：
+     ① 初版遗留的 `max-width: 920px` 让**最大化后页眉/页脚不跟着变宽**（实测 903 → 920，而面板已 1440）；
+     ② `#232` 更正：「页眉宽度」指的是**整条**（要与标题栏同宽、随窗口扩充），
+        而**里面显示信息的那部分**才要与正文同宽、左右对齐。
+     ⇒ 限宽从 `.rd-tip` 挪到内层 `.rd-tip-in`，两者用同一套 `min(918px, 100%)` 约束。 */
   flex: 0 0 auto;
+  width: 100%;
+  font-size: var(--rd-tip-fs, 12px);
+  color: var(--rd-tip-color, inherit);
+  line-height: 1.4;
+  user-select: none;
+}
+/* 信息显示区域：与正文盒子（`.se-body`）**同一套约束** */
+.rd-tip-in {
   width: 100%;
   max-width: min(918px, 100%);
   margin-left: auto; margin-right: auto;
@@ -90,11 +98,8 @@ const showLine = computed(() => (isHeader.value ? s.value.showHeaderLine : s.val
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 8px;
-  font-size: var(--rd-tip-fs, 12px);
-  color: var(--rd-tip-color, inherit);
-  line-height: 1.4;
-  user-select: none;
 }
+
 .rd-tip-l { justify-self: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rd-tip-m { justify-self: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rd-tip-r { justify-self: end; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

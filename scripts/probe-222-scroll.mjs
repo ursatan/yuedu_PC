@@ -271,20 +271,31 @@ try {
 
   /* ===== A5. 页眉/页脚宽度 = 正文盒子，且随最大化扩充（`#231`） ===== */
   console.log('\n【A5. 页眉/页脚与正文同宽，最大化后一起变宽】');
+  // ★ `#232`：分两层量 —— 页眉**盒子**（整条，应与滚动容器同宽、随窗口扩充）
+  //   与**信息显示区域** `.rd-tip-in`（应与正文盒子同宽、左右对齐）。
   const wid = await evaluate(`(() => {
     const w = (s) => { const el = document.querySelector(s); return el ? Math.round(el.getBoundingClientRect().width) : -1; };
-    return { header: w('[data-tip-zone="header"]'), footer: w('[data-tip-zone="footer"]'), bodyBox: w('.se-body') };
+    return { header: w('[data-tip-zone="header"]'), headIn: w('[data-tip-zone="header"] .rd-tip-in'),
+             footer: w('[data-tip-zone="footer"]'), footIn: w('[data-tip-zone="footer"] .rd-tip-in'),
+             scroll: w('.se-scroll'), bodyBox: w('.se-body'), head: w('.se-head') };
   })()`);
-  check(wid.header === wid.bodyBox, `★ 页眉盒子宽 = 正文盒子宽（${wid.header} / ${wid.bodyBox}）—— 文字左右边缘对齐`);
-  check(wid.footer === wid.bodyBox, `★ 页脚盒子宽 = 正文盒子宽（${wid.footer} / ${wid.bodyBox}）`);
+  // ⚠️ 判据要分清「盒子」与「内容区」，还要算上滚动条：
+  //   `.se-scroll` 的 border-box 含 `scrollbar-gutter` 预留的 ~15px ⇒ 它的**内容盒**才是 903。
+  //   页眉是滚动容器的子项 ⇒ 拿它跟 `.se-scroll`（918）比会**永远差一个滚动条**。
+  check(wid.header === wid.bodyBox, `★ 页眉**整条**与正文盒子同宽（${wid.header} / ${wid.bodyBox}）`);
+  check(wid.headIn === wid.bodyBox, `★ 页眉**信息区**与正文盒子同宽（${wid.headIn} / ${wid.bodyBox}，内边距都在里面）`);
+  check(wid.footIn === wid.bodyBox, `★ 页脚信息区与正文盒子同宽（${wid.footIn} / ${wid.bodyBox}）`);
+  // 标题栏在滚动容器**外面** ⇒ 比页眉宽一个滚动条宽，这是 sticky 容器的物理必然，不是 bug
+  check(wid.head - wid.header > 0 && wid.head - wid.header < 30,
+    `标题栏比页眉宽 ${wid.head - wid.header}px（= 滚动条宽，页眉在滚动容器内 ⇒ 必然少这么多）`);
   await evaluate(`(() => { const b = [...document.querySelectorAll('.se-head > button')].find((x) => /最大化|还原/.test(x.textContent || '')); if (b) b.click(); return true; })()`);
   await sleep(900);
   const widMax = await evaluate(`(() => {
     const w = (s) => { const el = document.querySelector(s); return el ? Math.round(el.getBoundingClientRect().width) : -1; };
-    return { header: w('[data-tip-zone="header"]'), bodyBox: w('.se-body') };
+    return { header: w('[data-tip-zone="header"]'), headIn: w('[data-tip-zone="header"] .rd-tip-in'), bodyBox: w('.se-body') };
   })()`);
-  check(widMax.header > wid.header, `★ 最大化后页眉跟着变宽（${wid.header} → ${widMax.header}）`);
-  check(widMax.header === widMax.bodyBox, `★ 最大化后仍与正文同宽（${widMax.header} / ${widMax.bodyBox}）`);
+  check(widMax.header > wid.header + 50, `★ 最大化后页眉整条跟着变宽（${wid.header} → ${widMax.header}）`);
+  check(widMax.headIn === widMax.bodyBox, `★ 最大化后信息区仍与正文盒子同宽（${widMax.headIn} / ${widMax.bodyBox}）`);
   await evaluate(`(() => { const b = [...document.querySelectorAll('.se-head > button')].find((x) => /最大化|还原/.test(x.textContent || '')); if (b) b.click(); return true; })()`);
   await sleep(700);
 

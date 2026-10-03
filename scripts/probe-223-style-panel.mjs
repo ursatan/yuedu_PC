@@ -192,6 +192,35 @@ try {
   const hl = await evaluate(`(document.querySelector('[data-tip-zone="header"] .rd-tip-l')?.textContent || '').trim()`);
   check(hl.includes('书名是') && hl.includes('样式面板验证'), `★ 模板生效（页眉左 = 「${hl}」）`);
 
+  /* ===== C2. 「信息」Tab 排版不被压扁 + 面板可滚动（`#231`/`#232`） ===== */
+  console.log('\n【C2. 信息 Tab 排版（不被压扁 / 面板可滚动）】');
+  const layout = await evaluate(`(() => {
+    const body = document.querySelector('.rsp-body');
+    const rows = [...document.querySelectorAll('.rsp-body .rsp-row')];
+    const btns = [...document.querySelectorAll('.rsp-body .rsp-btn')];
+    const inputs = [...document.querySelectorAll('.rsp-body .rsp-text')];
+    const dlg = document.querySelector('.rd-dlg-style');
+    return {
+      rows: rows.length,
+      minRowH: rows.length ? Math.min(...rows.map((r) => Math.round(r.getBoundingClientRect().height))) : -1,
+      minBtnH: btns.length ? Math.min(...btns.map((r) => Math.round(r.getBoundingClientRect().height))) : -1,
+      minInputH: inputs.length ? Math.min(...inputs.map((r) => Math.round(r.getBoundingClientRect().height))) : -1,
+      scrollable: body ? body.scrollHeight > body.clientHeight + 2 : false,
+      bodyOverflowY: body ? getComputedStyle(body).overflowY : '',
+      // 溢出浮层 = 面板内容底部超过浮层底部
+      overflowDlg: (() => {
+        if (!dlg || !body) return false;
+        return body.getBoundingClientRect().bottom > dlg.getBoundingClientRect().bottom + 1;
+      })(),
+    };
+  })()`);
+  check(layout.rows > 20, `信息 Tab 有 ${layout.rows} 行设置`);
+  check(layout.minRowH >= 28, `★ 每行高度 ≥ 28px（实测最小 ${layout.minRowH}px）—— 没被 flex 压扁`);
+  check(layout.minBtnH >= 20, `★ 按钮高度 ≥ 20px（实测最小 ${layout.minBtnH}px）`);
+  check(layout.minInputH >= 20, `★ 输入框高度 ≥ 20px（实测最小 ${layout.minInputH}px）`);
+  check(layout.scrollable && layout.bodyOverflowY === 'auto', `★ 内容区可滚动（overflow-y=${layout.bodyOverflowY}）`);
+  check(!layout.overflowDlg, '★ 内容**没有溢出到浮层外**（`#231` 的现象已消失）');
+
   /* ===== D. 预设：夜间主题下点预设要真的变色（核心） ===== */
   console.log('\n【D. 预设「按当前颜色集重定向」（本次真修）】');
   const bgOf = () => evaluate(`getComputedStyle(document.querySelector('.rd-content')).backgroundColor`);
