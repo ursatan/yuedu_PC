@@ -6,8 +6,15 @@
 > 摘要：引擎主干可用（目录 100%、正文 87%、书源搜索 59%，其余失败绝大多数是站点侧）。
 > 阶段 1.4（用户数据上服务端）已收尾、1.5（断网可用）已交付（`#143`）；
 > 其后 `#145`~`#184` 与用户 Add `#214`/`#215` 均已交付 ⇒ 逐条见 `backlog.md` §9。
-> ⚠️ **最容易再踩的一条**：**3000 没有热更新** —— 它发的是 `apps/web/dist` **构建产物**，
-> 改前端须 rebuild **且重启 3000**；要热更新用 `start-web-dev.bat`（5173，改 `src` 存盘即生效、**不碰 3000**）。
+> ⚠️ **最容易再踩的一条**：**3000 没有热更新** —— 它发的是 `apps/web/dist` **构建产物**。
+> ★ **改前端只需 `pnpm --filter web build` 重建 dist，不用重启 3000**：`app.get('/*')` 是**每请求**
+> `resolveWebDist()` + `readFileSync`（`apps/server/src/web-dist.ts:10-11`、`apps/server/src/index.ts:2572`，
+> 设计意图就是「兑现回退页『构建后自动替换』那句话」）。**重启只为服务端改动**（`core`/`engine-*`/
+> `apps/server` 重打 bundle）。唯一例外：**Electron 打包态**的 `YUEDU_WEB_DIST` 指向 `resources/web-dist`
+> **副本** ⇒ 要重跑 `node apps/desktop/prepare-dist.mjs`（开发态直接指仓库 `apps/web/dist`）。
+> ⚠️ 本行**原先写的是「改前端须 rebuild 且重启 3000／服务端启动时才读入 dist」——那是 `c991256` 之前
+> 的事实，早已不成立**（2026-10-04 订正；`docs/live/memory.md` §交付纪律一直是正确版本）。
+> 要热更新用 `start-web-dev.bat`（5173，改 `src` 存盘即生效、**不碰 3000**）。
 >
 > ⚠️ **本文件 2026-10-01 曾精简至 48.6KB→4500 内**（超 4500 字阈值）⇒ **交付完只往「已完成」表加一行结论**，
 > 过程与踩坑去 `../logs/agent-changelog-YYYYMM.md`，历史快照在 `../archive/`。

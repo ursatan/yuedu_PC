@@ -1268,3 +1268,23 @@ web 单测 **244/244**（+2）。
 - `probe-146-highlight` **46/46**（同步动作栏契约：「删除高亮」→「删除」，F 段注释一并更正）。
 - `probe-253-254` **58/58** 无回归（改动触及选区菜单的收起路径）。
 - typecheck 6 包 0 错 · core **454/454** · web **257/257**（新增 13 条 `highlight-style.test.ts`）。
+
+### ★ 顺手订正一条错文档：「改前端也要重启 3000」早就不成立
+`#256` 收尾时按老规矩准备让用户重启 3000，**实测发现根本不用**：
+- 3000 那台实例 `uptimeSec=9357`（≈2.6h，**早于** 12:51 的 dist 构建），`curl` 首页却已经拿到
+  **新构建的** `assets/index-YcbcpSNk.js`，且该 JS 里含 `data-hl-action` ⇒ 它发的是新代码。
+- 读实现确认：`app.get('/*')`（`apps/server/src/index.ts:2572`）**每请求**调 `resolveWebDist()` 并
+  `fs.readFileSync()`；`apps/server/src/web-dist.ts:10-11` 写明这是**故意**的
+  （「回退页的文案承诺『apps/web 构建后自动替换』——只有重新探测才兑现这句话（不必重启服务）」）。
+  运行中的 `apps/desktop/server-bundle.mjs`（`382102`）同款逻辑。
+- ★ **`docs/live/memory.md` §交付纪律一直是正确版本**（「只改前端……服务端按请求读 dist，**不用重启**」）；
+  错的是 `docs/live/project-status.md` 头部的「最容易再踩的一条」与 `.workbuddy/memory/MEMORY.md`
+  的「交付四步」——那里还写着「也要重启 3000／服务端**启动时**才读入 dist」。
+  用 `git log -S` 定位：每请求探测由 **`c991256`**（「修『最小演示页』回退」）引入 ⇒ 那两处是**该提交之前**的事实。
+- ⇒ **教训**：这正是本仓铁律「**别把文档里的旧结论当事实**」的又一例（此前已发生过多次，
+  如「文档说 `readConfig` 恒 null」）。**文档里的因果结论也要标时间/提交号**，否则会被当成永久约束。
+- ⇒ 已订正：`project-status.md` 头部（含「原先是错的、哪个提交之后不成立」）、`MEMORY.md` 交付四步
+  （并把「详版」指针从 `notes-collab.md` 改到真正承载它的 `docs/live/memory.md`）。
+- ★ **准确表述**（写进上面两份）：**改前端只需 `pnpm --filter web build`，不用重启 3000；重启只为服务端改动。**
+  唯一例外：**Electron 打包态** `YUEDU_WEB_DIST` 指向 `resources/web-dist` **副本**
+  ⇒ 要重跑 `node apps/desktop/prepare-dist.mjs`（开发态 `main.js:146-148` 直接指仓库 `apps/web/dist`，不受影响）。

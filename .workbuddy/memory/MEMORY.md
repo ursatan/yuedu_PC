@@ -16,10 +16,16 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 2. **不做「源报错才修」**：先归因到**缺陷类别**、修对**整类**生效的能力；判「站点侧」前必须引擎内复现。
 3. **兜底必须留痕**：catch 兜底必须 `warnOnce`/可观测；静默兜底是「反复出现形同问题」的温床。
 
-## ★ 交付服务端改动四步（详版 `notes-collab.md`）
+## ★ 交付服务端改动四步（详版 = `docs/live/memory.md` §交付纪律）
 改代码 → `sh apps/desktop/build-server.sh` 重打 bundle → **冒烟（临时实例：换端口 + 独立 `YUEDU_DATA_DIR`）** →
-**明确告知重启 3000**。只改前端 ⇒ 重建 `apps/web/dist`（`CODEBUDDY_SAFE_DELETE_ENABLED=0`）⇒ **也要重启 3000**
-（服务端**启动时**才读入 dist）。**本仓无热更新**；热更新走 `start-web-dev.bat`（**不碰 3000**）。
+**明确告知重启 3000**。**本仓无热更新**；热更新走 `start-web-dev.bat`（**不碰 3000**）。
+★ **只改前端（`apps/web`）⇒ 重建 `apps/web/dist`（`CODEBUDDY_SAFE_DELETE_ENABLED=0`）即可，不用重启 3000**
+—— `app.get('/*')` 是**每请求** `resolveWebDist()` + `readFileSync`（`apps/server/src/web-dist.ts:10-11`、
+`index.ts:2572`；`docs/live/memory.md` §交付纪律）。**重启只为服务端改动**。
+⚠️ **两处旧文档曾写错（已于 2026-10-04 订正）**：「改前端也要重启 3000／服务端启动时才读 dist」是
+`c991256` **之前**的事实，`c991256` 改成每请求探测后就不成立了 ⇒ **别再把旧结论当事实**。
+唯一例外：**Electron 打包态** `YUEDU_WEB_DIST` 指向 `resources/web-dist` **副本** ⇒ 要重跑
+`node apps/desktop/prepare-dist.mjs`（开发态直接指仓库 `apps/web/dist`，不受影响）。
 ⚠️ `vite.config.ts` 要 `host: true` · bash curl 本机端口要 `--noproxy '*'` · 改完 `.vue` **模板**必须 build 一次。
 
 ## ★ 协作要点（全文 `notes-collab.md`）
