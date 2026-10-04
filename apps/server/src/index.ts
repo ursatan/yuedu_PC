@@ -2524,10 +2524,10 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
 );
 
 // 多源聚合搜索（SSE 逐源流式返回）
-app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?: number; concurrency?: number } }>(
+app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?: number; concurrency?: number; sourceIds?: string[] } }>(
   '/api/aggregate/search',
   async (req, reply) => {
-    const { keyword, kinds, groups, limit, concurrency } = req.body;
+    const { keyword, kinds, groups, limit, concurrency, sourceIds } = req.body;
     if (!keyword) return reply.code(400).send({ error: 'KEYWORD_REQUIRED' });
 
     const res = reply.raw;
@@ -2546,7 +2546,7 @@ app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?:
     };
 
     try {
-      for await (const ev of hub.aggregateSearch(keyword, { kinds, groups, limit, concurrency })) {
+      for await (const ev of hub.aggregateSearch(keyword, { kinds, groups, limit, concurrency, sourceIds })) {
         if (closed) break;
         send(ev);
       }

@@ -1,0 +1,116 @@
+/**
+ * `#273` 跨源搜索 · 结果归并 —— **纯函数层**（参考 `F:\OmniFlow` `aggregate-search.ts`，
+ * 语义对齐但结构贴合本仓：本仓引擎在服务端，归并发生在**前端 store** 消费 SSE 事件之后）。
+ *
+ * ## 两层归并（与 OmniFlow 同构）
+ * ① **per-src 隔离**：每个源的结果存在自己的 `pages` 里（原始 items，**不跨源合并**）——
+ *    单源视图平铺展示，卡片数永远和该源返回数一致；
+ * ② **聚合视图**：各源各页 flat 后按 `dedupId` 合并（同作品补封面/简介、`sources` 追加），
+ *    排序 = sources 数降序（被越多源收录越靠前）→ updatedAt 降序，再截断 maxHits。
+ *
+ * ## dedup key 为什么不是 md5
+ * OmniFlow 用 `md5(kind|norm)` 只是为了 URL 紧凑；本仓 dedupId 只当 Map key +
+ * 本地反查用，不需要进 URL ⇒ 直接用字符串 `` `${kind}\u0001${norm}` ``（NUL 分隔防拼撞），
+ * 少一个哈希依赖、调试时肉眼可读。
+ */
+
+/** 归并卡里「某源上的一个条目」引用 —— 本仓详情调用的主键是 **payload**（不是字符串 itemId） */
+export interface SourceHitRef {
+  sourceId: string;
+  /** 该源上的原始标题（同一作品在不同源可能带前后缀，详情页跳转用原始 payload 不受影响） */
+  title: string;
+  /** 引擎 list 阶段产物 —— `reader.openDetail` / `vod.openDetail` 的第二参就吃它 */
+  payload: unknown;
+  cover?: string;
+}
+
+/** 聚合视图的一张卡（同作品跨源合并） */
+export interface MergedHit {
+  dedupId: string;
+  /** 首个命中的原始标题（各源标题可能不同，展示取第一个） */
+  title: string;
+  kind: string;
+  cover?: string;
+  summary?: string;
+  /** 各源 tags 的去重并集（保序） */
+  tags: string[];
+  sources: SourceHitRef[];
+  updatedAt: number;
+}
+
+/** 单源原始条目 = 引擎 `UnifiedItem`（这里只声明用到的字段，其余原样保留在 payload 引用里） */
+export type RawSearchItem = Record<string, unknown>;
+
+const strim = (s: unknown): string => (s === null || s === undefined ? '' : String(s).trim());
+
+/**
+ * 规范化标题（照抄 OmniFlow `aggregate-search.ts:99-107`，注释同源）：
+ * 去空格/括号/标点/「第N集·话·期·章·节 / EPn / En」这类**集号**——它们会把同一作品误拆成多条；
+ * 保留「第一季 / 动画版」这类真正区分作品的词缀。统一小写。
+ */
+export function normalizeTitleForDedup(title: string): string {
+  return strim(title)
+    .replace(/[\s\u3000_—…·\-—]+/g, '')
+    .replace(/[《》【】[\]()（）"'「」『』<>〈〉]/g, '')
+    .replace(/[：:，,。.！!？?；;、/\\|]+/g, '')
+    .replace(/(第[一二三四五六七八九十百千万0-9]+[集话期章节])|([Ee][Pp][0-9]+)|([Ee][0-9]+)/g, '')
+    .toLowerCase();
+}
+
+/** dedup key：`(kind, 规范化标题)`。规范化后为空时回落 trim 原文（标题本身是标点的极端情况） */
+export function dedupIdOf(kind: string, rawTitle: string): string {
+  const norm = normalizeTitleForDedup(rawTitle) || strim(rawTitle);
+  return `${strim(kind) || 'book'}\u0001${norm}`;
+}
+
+/** 从原始 item 取必要字段（本仓 items 事件的条目形状见引擎 `UnifiedItem`） */
+function refOf(sourceId: string, it: RawSearchItem): SourceHitRef {
+  return {
+    sourceId,
+    title: strim(it['title']),
+    payload: it['payload'] ?? {},
+    cover: it['cover'] ? String(it['cover']) : undefined,
+  };
+}
+
+/** 聚合视图：per-src 各页 flat → dedupId 合并 → 排序（sources 数 ↓，updatedAt ↓）→ 截断 */
+export function aggregatePerSrc(
+  perSrc: Record<string, { pages?: RawSearchItem[][] }>,
+  maxHits = 200,
+): MergedHit[] {
+  const merges = new Map<string, MergedHit>();
+  for (const [sourceId, scope] of Object.entries(perSrc)) {
+    for (const page of scope?.pages ?? []) {
+      for (const it of page) {
+        const title = strim(it['title']);
+        if (!title) continue;
+        const kind = strim(it['kind']) || 'book';
+        const id = dedupIdOf(kind, title);
+        const ref = refOf(sourceId, it);
+        const hit = merges.get(id);
+        if (!hit) {
+          merges.set(id, {
+            dedupId: id,
+            title,
+            kind,
+            cover: ref.cover,
+            summary: it['summary'] ? String(it['summary']) : undefined,
+            tags: Array.isArray(it['tags']) ? [...new Set((it['tags'] as unknown[]).map((t) => String(t)))] : [],
+            sources: [ref],
+            updatedAt: Date.now(),
+          });
+        } else {
+          if (!hit.cover && ref.cover) hit.cover = ref.cover;
+          if (!hit.summary && it['summary']) hit.summary = String(it['summary']);
+          // 去重键 = sourceId + 原始标题（同源同标题的两条 = 引擎翻页重叠，不重复列）
+          if (!hit.sources.some((s) => s.sourceId === sourceId && s.title === ref.title)) hit.sources.push(ref);
+          hit.updatedAt = Date.now();
+        }
+      }
+    }
+  }
+  const hits = [...merges.values()].sort(
+    (a, b) => b.sources.length - a.sources.length || b.updatedAt - a.updatedAt,
+  );
+  return hits.length > maxHits ? hits.slice(0, maxHits) : hits;
+}

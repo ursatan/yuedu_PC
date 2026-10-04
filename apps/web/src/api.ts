@@ -104,7 +104,9 @@ export async function setSourceState(
  */
 export async function aggregateSearch(
   keyword: string,
-  opts: { kinds?: string[]; groups?: string[]; limit?: number; concurrency?: number } = {},
+  opts: { kinds?: string[]; groups?: string[]; limit?: number; concurrency?: number;
+          /** `#273` 源白名单：只搜这几个（idle 懒加载 / 单源翻页） */
+          sourceIds?: string[]; page?: number } = {},
   onEvent: (ev: EngineEvent) => void,
 ): Promise<void> {
   const r = await fetch(`${BASE}/aggregate/search`, {

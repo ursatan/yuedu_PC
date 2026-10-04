@@ -1181,7 +1181,10 @@ export class EngineHub {
    */
   async *aggregateSearch(
     keyword: string,
-    opts: { kinds?: string[]; groups?: string[]; concurrency?: number; page?: number; limit?: number; onEvent?: (e: EngineEvent) => void } = {},
+    opts: { kinds?: string[]; groups?: string[]; concurrency?: number; page?: number; limit?: number;
+            /** `#273` 源白名单：给了就**只搜这几个**（idle 懒加载 / 单源翻页用 —— 点哪个源搜哪个，不惊动整池） */
+            sourceIds?: string[];
+            onEvent?: (e: EngineEvent) => void } = {},
   ): AsyncGenerator<EngineEvent> {
     const page = opts.page ?? 1;
     const limit = Math.max(1, opts.concurrency ?? 4);
@@ -1197,9 +1200,12 @@ export class EngineHub {
     let pool = this.sources
       .list({ enabled: true })
       .filter((s) => s.state.searchEnabled && (!opts.kinds || opts.kinds.includes(s.kind)))
-      .filter((s) => !opts.groups || opts.groups.length === 0 || opts.groups.some((x) => srcGroups(s).includes(x)));
+      .filter((s) => !opts.groups || opts.groups.length === 0 || opts.groups.some((x) => srcGroups(s).includes(x)))
+      // `#273` 白名单在 kinds/groups 之后过滤（白名单是调用方从候选里挑出来的，交集必须保留）
+      .filter((s) => !opts.sourceIds || opts.sourceIds.includes(s.id));
     // 演示/生产都能用的熔断：限制单次聚合扫描的源数量，避免成百上千个死源拖垮首屏
-    if (opts.limit && opts.limit > 0) pool = pool.slice(0, opts.limit);
+    // ⚠️ `#273` 白名单模式跳过 limit：调用方明确点名了源（通常 1 个），再截断反直觉
+    if (!opts.sourceIds?.length && opts.limit && opts.limit > 0) pool = pool.slice(0, opts.limit);
 
     const queue = pool.slice();
     const ch = new Channel<EngineEvent>();
