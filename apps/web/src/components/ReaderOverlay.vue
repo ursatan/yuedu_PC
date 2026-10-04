@@ -1079,14 +1079,38 @@ function goDownloads(): void {
   void router.push('/downloads');
 }
 
-/** **4-4 选中文字菜单**（复制 / 全选 / 书签 / 划线 / 笔记 / 字典 / 本地字典） */
+/**
+ * **4-4 选中文字菜单**。
+ *
+ * ★★ `#255`（用户 2026-10-04）把菜单分成**一级 / 二级**：
+ *   一级 = 复制 / 书签 / 字典 / 高亮 / 笔记 / 更多（最常用的六枚）
+ *   二级（「更多」下拉）= 全选 / 替换 / 搜全书 / 本地字典
+ *
+ * 为什么必须分：Web 端横排 9 枚会撑到 **比正文还宽**（`SELMENU_HALF_W` 的左右防越界就是被它逼出来的），
+ * 且越靠右的按钮越要「顺着菜单往右瞄」才找得到。
+ *
+ * ★ 上游对照：`res/menu/content_select_action.xml` 里带 `app:showAsAction="never"` 的条目
+ *   （高亮 / 搜索正文 / 浏览器 / 分享）就是 Android 的「收进溢出菜单」语义
+ *   ⇒ **上游本来就有这条分界**，本条是按用户要求重排，不是凭空发明。
+ *   （上游一级是 替换/复制/书签/朗读/字典，本仓按用户口径改，理由记在此处便于日后对照。）
+ *
+ * ⚠️ 标签也从「划线」改成 **`高亮`** —— 内部实现本来就叫 highlight（`addHighlightFromSelection`
+ *   / `HIGHLIGHT_STYLE_*`），只有按钮文案是「划线」，属历史遗留；`#256` 才做「独立配置的高亮标记」。
+ */
 const selMenuOpen = ref(false);
+/**
+ * `#255`：二级菜单（「更多」）是否展开。
+ * ★ 必须跟着一级一起收（见 `hideSelMenu`），否则下次选中会**自带一个开着的下拉**。
+ */
+const selMoreOpen = ref(false);
+/** `#255`：下拉朝向 —— `true` = 朝下（默认朝上，理由见 `toggleSelMore()`） */
+const selMoreDown = ref(false);
 const selText = ref('');
 /** 选区起点（书签跳转用）。**现在是准确值** —— 由 `domRangeToBody()` 算出，不再是 `indexOf` 的首个命中 */
 const selPos = ref(0);
 /**
  * 选区的 `[起点, 终点)`（正文偏移）。
- * `null` = 选区**不是一段可划线的正文**（落在标题上 / 漫画图 / 跨出正文容器）⇒ 划线按钮要禁用。
+ * `null` = 选区**不是一段可高亮的正文**（落在标题上 / 漫画图 / 跨出正文容器）⇒ 「高亮」按钮要禁用。
  * 对齐上游：`ContentTextView.createHighlight()` 里 `if (startLine.isTitle || endLine.isTitle) return null`。
  */
 const selRange = ref<[number, number] | null>(null);
@@ -1108,9 +1132,13 @@ const hlMenuTime = ref(0);
 const hlStyleDraft = ref<HighlightStyleView>({ ...HIGHLIGHT_STYLE_EMPTY });
 /** 菜单锚点：`x` = 选区水平中心（已做左右防越界），`y` = 贴的那条边，`below` = 上方放不下改放下方 */
 const selXY = ref({ x: 0, y: 0, below: false });
+/** `#255`：菜单根节点（量「更多」下拉的几何用；`.rd-selmenu` 带 transform ⇒ 也是下拉的定位容器） */
+const selMenuEl = ref<HTMLElement | null>(null);
 function hideSelMenu(): void {
   selMenuOpen.value = false;
   noteOpen.value = false;
+  selMoreOpen.value = false; // `#255`：二级下拉必须跟着一级一起收
+  selMoreDown.value = false; // 朝向复位，否则下次开菜单会先以「上次的朝向」画一帧
   hlMenuOpen.value = false;
 }
 /** 菜单大致高度与半宽：只用来判「上方放得下吗 / 左右越界吗」，比量 DOM 稳（首帧量不到会抖） */
@@ -1256,6 +1284,76 @@ async function copySelection(): Promise<void> {
   }
   hideSelMenu();
 }
+/** 当前选区的视口矩形（`null` = 选区已经没了） */
+function selectionRect(): DOMRect | null {
+  const sel = window.getSelection();
+  if (!sel || !sel.rangeCount) return null;
+  const b = sel.getRangeAt(0).getBoundingClientRect();
+  return b.width || b.height ? b : null;
+}
+
+/**
+ * `#255`：开关「更多」二级下拉。
+ *
+ * ## 为什么朝向 / 位置必须**量过再定**（第一版在这里连着翻两次车）
+ *
+ * **第一次翻车**：写死「菜单挂在选区上方 ⇒ 下拉也向上」（理由是「向下会盖住刚选中的字」）。
+ * 探针实测下拉顶边 = **-15px**（最上面一行被视口裁掉）。根因：菜单自身「在上/在下」用的判据是
+ * `rect.top < SELMENU_H + 12` —— 那是个**估计值**（46px），于是 `selTop ∈ [46, ~160]` 这一带里
+ * **菜单在上、可上方只够放菜单（34px）、放不下下拉（~112px）**。
+ *
+ * **第二次翻车**：改成「放不下就往下翻」之后，视口不裁了，但下拉**正好压住刚选中的那句字**
+ * （探针量到 下拉 143~259 覆盖 选区 154~179）。
+ *
+ * ⇒ 正解是**把整个浮动组挪到选区另一侧**，而不是只翻下拉：
+ *   ① 先按「下拉背离选区」渲染（菜单在上 ⇒ 下拉朝上，反之朝下）；
+ *   ② 量下拉实际高度；上方连「菜单 + 下拉」都放不下、而选区**下方**还有地方 ⇒
+ *      把菜单本体一起改挂到选区下方（`selXY.below = true`），下拉自然朝下
+ *      ⇒ 覆盖的是选区**下面的**正文（与 Android 溢出菜单同观感），选中那句字始终露着；
+ *   ③ 反向对称处理「菜单在下但下方放不下」。
+ *
+ * ★ 本仓一贯的取舍：**几何结论要量，不要用估计值推断**（`#224`/`#244` 的 CSS 坑同源）。
+ */
+async function toggleSelMore(): Promise<void> {
+  if (selMoreOpen.value) { selMoreOpen.value = false; return; }
+  const EDGE = 8; // 与视口留 8px，别贴着边
+  /**
+   * 浮动组与选区之间的**固有间隙**：菜单本体 16px（`showSelMenuFromSelection` 给的 `-8px`
+   * 加上 CSS `translate(… -8px)`）+ 下拉与菜单之间的 6px。写死是因为它由两处 CSS/JS 决定，
+   * 量不出来；但它与「放不放得下」相关的是**菜单与下拉的实际尺寸**，那两个还是要量。
+   */
+  const GAP = 16 + 6;
+  selMoreDown.value = selXY.value.below; // 先按「背离选区」渲染
+  selMoreOpen.value = true;
+  await nextTick();
+  const menuBox = selMenuEl.value?.getBoundingClientRect();
+  const selRect = selectionRect();
+  const dropH = selMenuEl.value?.querySelector<HTMLElement>('.rd-sel-more')?.getBoundingClientRect().height ?? 0;
+  if (!menuBox || !selRect || !dropH) return;
+  /** 整组（菜单 + 下拉 + 间隙）的高度 —— 判断的是它，不是下拉自己 */
+  const block = GAP + menuBox.height + dropH;
+  const fitsUp = selRect.top - block >= EDGE;                       // 整组都在选区上方
+  const fitsDown = window.innerHeight - selRect.bottom - block >= EDGE; // 整组都在选区下方
+  /**
+   * ① 保持菜单原本在哪一侧；那一侧放不下、而**另一侧放得下**时才整组翻过去。
+   * 两侧都放不下（窗口矮到装不下整条菜单）⇒ 保持不动 + 留痕（铁律 3），
+   * 宁可压住一点正文，也不要把菜单裁到视口外 —— 裁掉的那部分**点都点不到**。
+   */
+  const flip = selXY.value.below ? (!fitsDown && fitsUp) : (!fitsUp && fitsDown);
+  if (flip) {
+    selXY.value = selXY.value.below
+      ? { x: selXY.value.x, y: Math.round(selRect.top - 8), below: false }   // 整组挪到选区上方
+      : { x: selXY.value.x, y: Math.round(selRect.bottom + 8), below: true }; // 整组挪到选区下方
+    selMoreDown.value = selXY.value.below;
+    await nextTick();
+  } else if (!fitsUp && !fitsDown) {
+    console.warn(
+      '[reader] 「更多」下拉两侧都放不下（窗口太矮）：'
+      + `block=${Math.round(block)} selTop=${Math.round(selRect.top)} selBottom=${Math.round(selRect.bottom)}`
+      + ` vh=${window.innerHeight}`,
+    );
+  }
+}
 function selectAllText(): void {
   const content = bodyEl.value?.querySelector('.rd-content');
   if (!content) return;
@@ -1266,6 +1364,9 @@ function selectAllText(): void {
   sel?.addRange(range);
   suppressMenu = true;
   window.setTimeout(() => { suppressMenu = false; }, 400);
+  // `#255`：全选后一级菜单**留在原地**（它现在盖在全文包围盒上、位置已无意义，
+  // 但它是用户下一步操作的入口，收掉反而要多选一次）—— 只收起二级下拉，别让它悬在半空。
+  selMoreOpen.value = false;
 }
 function addBookmarkFromSelection(): void {
   if (!r.chapter) return;
@@ -1353,7 +1454,7 @@ function onHighlightClick(h: { time: number } | null | undefined, ev?: MouseEven
 function addHighlightFromSelection(note?: string): void {
   const range = selRange.value;
   if (!range || !r.chapter) {
-    toast('这里不能划线（标题或图片上不支持）', 'warn');
+    toast('这里不能高亮（标题或图片上不支持）', 'warn');
     return;
   }
   const h = r.addHighlight({
@@ -1367,7 +1468,7 @@ function addHighlightFromSelection(note?: string): void {
     toast('选区太短，没划上', 'warn');
     return;
   }
-  toast(note ? '已划线并记下笔记' : '已划线', 'ok');
+  toast(note ? '已高亮并记下笔记' : '已高亮', 'ok');
   hideSelMenu();
 }
 
@@ -1435,7 +1536,7 @@ function applyHlStyle(patch: Partial<HighlightStyleView>): void {
 function removeCurrentHighlight(): void {
   r.removeHighlight(hlMenuTime.value);
   hlMenuOpen.value = false;
-  toast('已删除划线', 'ok');
+  toast('已删除高亮', 'ok');
 }
 
 /* ---------------- `#146` 书内全文搜索：界面侧 ---------------- */
@@ -1493,7 +1594,7 @@ async function jumpToHit(hit: { chapterIndex: number; chapterPos: number; query:
 function saveNote(): void {
   const note = noteText.value.trim();
   if (!note) {
-    toast('笔记是空的，只划线的话请点「划线」', 'warn');
+    toast('笔记是空的，只高亮的话请点「高亮」', 'warn');
     return;
   }
   addHighlightFromSelection(note);
@@ -2587,14 +2688,14 @@ watch(
               <div v-for="h in r.currentHighlights" :key="h.time" class="rd-bm">
                 <div class="rd-bm-head">
                   <span class="rd-bm-ch" :data-tip="h.chapterName">{{ h.chapterName }}</span>
-                  <span class="rd-bm-time">{{ h.note ? '笔记' : '划线' }}</span>
+                  <span class="rd-bm-time">{{ h.note ? '笔记' : '高亮' }}</span>
                   <button class="btn mini" @click="jumpHighlight(h)">跳转</button>
                   <button class="btn mini" @click="r.removeHighlight(h.time)">删除</button>
                 </div>
                 <div class="rd-bm-text">{{ h.bookText }}{{ h.note ? ` —— ${h.note}` : '' }}</div>
               </div>
               <div v-if="!r.currentHighlights.length" class="empty" style="margin-top: 12px">
-                还没有标注。阅读时选中文字即可划线或写笔记。
+                还没有标注。阅读时选中文字即可高亮或写笔记。
               </div>
             </div>
           </template>
@@ -2686,20 +2787,42 @@ watch(
          ★ `@mousedown.prevent`：点按钮时**不要清掉选区**（否则 selectionchange 先触发、菜单先消失，click 就丢了）
          ★ `user-select:none`（见样式）：鼠标拖过菜单时，菜单文字不会被选进选区 -->
     <div
-      v-if="selMenuOpen" class="rd-selmenu" :class="{ below: selXY.below }"
+      v-if="selMenuOpen" ref="selMenuEl" class="rd-selmenu" :class="{ below: selXY.below }"
       :style="{ left: selXY.x + 'px', top: selXY.y + 'px' }"
       @mousedown.prevent
     >
+      <!-- ★★ `#255`：**一级只留六枚**（复制 / 书签 / 字典 / 高亮 / 笔记 / 更多），
+           其余收进「更多」二级菜单。★ 与标题栏「更多」(#221) 同一条纪律：**收进去 ≠ 没有**，
+           功能一个不少，只是不再平铺（平铺 9 枚会把菜单撑到比正文还宽）。 -->
       <button @click="copySelection()">复制</button>
-      <button @click="selectAllText()">全选</button>
       <button @click="addBookmarkFromSelection()">书签</button>
-      <!-- `#146`：选区不是可划线正文（标题/图片/跨容器）时禁用，而不是点了没反应 -->
-      <button :disabled="!selRange" :title="selRange ? '' : '标题或图片上不支持划线'" @click="addHighlightFromSelection()">划线</button>
-      <button :disabled="!selRange" :title="selRange ? '' : '标题或图片上不支持划线'" @click="openNoteInput()">笔记</button>
-      <button @click="openReplaceFromSelection()">替换</button>
-      <button @click="searchSelectionInBook()">搜全书</button>
       <button @click="lookupSelection()">字典</button>
-      <button @click="lookupLocalDict()">本地字典</button>
+      <!-- `#146`：选区不是可划线正文（标题/图片/跨容器）时禁用，而不是点了没反应 -->
+      <button :disabled="!selRange" :title="selRange ? '' : '标题或图片上不支持高亮'" @click="addHighlightFromSelection()">高亮</button>
+      <button :disabled="!selRange" :title="selRange ? '' : '标题或图片上不支持高亮'" @click="openNoteInput()">笔记</button>
+      <!--
+        「更多」二级菜单。
+        ★ 「更多」这枚按钮**必须是一级的直接子级** —— 第一版把它包进 `<span>`（为了给它做定位基准），
+          结果「一级 = 菜单的直接 button 子级」这条判据就不认它了（探针当场抓到），
+          而且 DOM 层级与实际语义（同级的第六枚）对不上。
+        ★ 定位基准改用**菜单本身**（`.rd-selmenu` 有 `transform` ⇒ 天然是定位容器）：
+          下拉 `right:4px` = 菜单 padding（4px）内侧 = 最后一枚按钮的右缘。
+      -->
+      <button
+        :class="{ on: selMoreOpen }" data-sel-more
+        :aria-expanded="selMoreOpen" title="更多：全选 / 替换 / 搜全书 / 本地字典"
+        @click="toggleSelMore()"
+      >更多 ▾</button>
+      <!-- 下拉的朝向（朝上/朝下）**量过再定**，见 `toggleSelMore()` 的注释 -->
+      <div
+        v-if="selMoreOpen" class="rd-sel-more" :class="{ down: selMoreDown }"
+        data-sel-more-menu :data-sel-more-dir="selMoreDown ? 'down' : 'up'"
+      >
+        <button @click="selectAllText()">全选</button>
+        <button @click="openReplaceFromSelection()">替换</button>
+        <button @click="searchSelectionInBook()">搜全书</button>
+        <button @click="lookupLocalDict()">本地字典</button>
+      </div>
       <!-- 笔记内联输入（展开后替代按钮行） -->
       <span v-if="noteOpen" class="rd-notein">
         <input
@@ -2763,7 +2886,7 @@ watch(
         </span>
       </div>
       <div class="rd-hl-menu-actions">
-        <button class="btn mini danger" @click="removeCurrentHighlight()">删除划线</button>
+        <button class="btn mini danger" @click="removeCurrentHighlight()">删除高亮</button>
         <span style="flex: 1"></span>
         <button class="btn mini" @click="hlMenuOpen = false">关闭</button>
       </div>
@@ -3438,8 +3561,26 @@ watch(
   font-size: 12px; padding: 5px 9px; border-radius: 6px; font-family: var(--font);
 }
 .rd-selmenu button:hover:not(:disabled) { background: var(--brand-soft); color: #fff; }
-/* 划线/笔记在「标题、图片、选区跨出正文」时禁用 —— 要给用户看得出的理由，而不是点了没反应 */
+/* 高亮/笔记在「标题、图片、选区跨出正文」时禁用 —— 要给用户看得出的理由，而不是点了没反应 */
 .rd-selmenu button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* ── `#255` 选区菜单的「更多」二级下拉 ────────────────────────── */
+/* 「更多」按钮展开时保持高亮，否则用户看不出下拉是从哪儿冒出来的 */
+.rd-selmenu button.on { background: var(--brand-soft); color: #fff; }
+/**
+ * 下拉定位基准 = **菜单自己**（`.rd-selmenu` 带 `transform` ⇒ 它是定位容器）。
+ * `right:4px` 正好落在菜单 padding（4px）内侧 = 最后一枚按钮的右缘 —— 不用额外的包裹元素。
+ * 默认**向上**（菜单挂在选区上方时，朝上才不会盖住刚选中的字）；
+ * 实际朝向由 `toggleSelMore()` 量完视口空间后决定（`.down` = 朝下）。
+ */
+.rd-sel-more {
+  position: absolute; right: 4px; bottom: calc(100% + 6px); z-index: 1;
+  display: flex; flex-direction: column; gap: 2px; padding: 4px; min-width: 104px;
+  border-radius: 8px; background: var(--bg-3); border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow);
+}
+.rd-sel-more.down { bottom: auto; top: calc(100% + 6px); }
+.rd-sel-more button { text-align: left; white-space: nowrap; }
 /* 「笔记」的内联输入（替代 `window.prompt`：那个会阻塞页面、样式也与阅读界面脱节） */
 .rd-notein { display: flex; align-items: center; gap: 4px; padding-left: 4px; }
 .rd-notein-input {

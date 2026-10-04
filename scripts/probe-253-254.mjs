@@ -1,5 +1,5 @@
 /**
- * `#253` + `#254` 探针（真浏览器 + **真实鼠标事件**，不是 `el.click()`）。
+ * `#253` + `#254` + `#255` + `#260` 探针（真浏览器 + **真实鼠标事件**，不是 `el.click()`）。
  *
  * ## `#253` 净化设置页
  * A. 【全选】是**复选框**：第一次点全选、再点取消全部选中（用户原话）；半选态 `indeterminate` 生效。
@@ -18,6 +18,13 @@
  *    列表里出现；点条目开**共用**编辑对话框（含全部字段）；点 ✕ ⇒ 服务端该规则被停用 + 该行消失。
  * E. 选区工具条「替换」⇒ 打开**同一个**对话框（不是原来那个只有 4 个字段的简化弹窗）。
  * F. 设置 → 净化：点「编辑」⇒ 弹对话框，且**旧的就地展开编辑区（`.rr-edit`）已不存在**。
+ *
+ * ## `#255` 选区工具条一级 / 二级（用户 2026-10-04 第 2 项）
+ * G. 一级**恰好**是 复制/书签/字典/高亮/笔记/更多（顺序也钉住）；
+ *    ★ 防空转①：全选/替换/搜全书/本地字典**已不在**一级（只证明「一级有六枚」证明不了它们搬走了）；
+ *    ★ 防空转②：二级下拉**默认收起**；
+ *    H. 点「更多」（**真实鼠标**）⇒ 二级 = 全选/替换/搜全书/本地字典；下拉四边都在视口内，
+ *    且**不盖住刚选中的文字**（方向跟随菜单本体 —— 菜单在上则下拉向上，在下则向下）。
  *
  * 纪律：临时实例 + 独立数据目录（不碰 3000）；模板字符串内部注释不能有反引号；
  * 原生 `confirm()` 必须自动确认（否则 CDP 下弹窗挂住、`Runtime.evaluate` 永不返回）。
@@ -529,8 +536,8 @@ async function main() {
     await evalJs(`(() => { document.querySelector('[data-eff-close-btn]')?.click(); return true; })()`, sessionId);
     await sleep(400);
 
-    /* ============ #260 选区工具条「替换」⇒ 同一个对话框 ============ */
-    console.log('\n【#260 选中文字 → 工具条「替换」⇒ 共用对话框】');
+    /* ============ #255 选区工具条一级 / 二级 + #260 选区「替换」 ============ */
+    console.log('\n【#255 / #260 选中文字 → 工具条（一级 / 二级）】');
     const selMenu = await evalJs(`(() => {
       const content = document.querySelector('.rd-content');
       if (!content) return { err: 'no-content' };
@@ -552,21 +559,103 @@ async function main() {
       return { text: sel.toString() };
     })()`, sessionId);
     await sleep(500);
+    // 一级 = **直接子级** 的 button（二级下拉在 span 里，不会被这里算进来）
     const menuState = await evalJs(`(() => {
       const m = document.querySelector('.rd-selmenu');
       if (!m) return { has: false };
-      const btn = Array.from(m.querySelectorAll('button')).find(b => (b.textContent || '').trim() === '替换');
-      return { has: true, hasReplace: !!btn, items: Array.from(m.querySelectorAll('button')).map(b => (b.textContent || '').trim()) };
+      const direct = (el) => Array.from(el.querySelectorAll(':scope > button')).map(b => (b.textContent || '').trim());
+      return {
+        has: true,
+        primary: direct(m),
+        subOpen: !!document.querySelector('[data-sel-more-menu]'),
+      };
     })()`, sessionId);
     console.log('     ' + JSON.stringify(menuState).slice(0, 300));
     check(menuState?.has === true, `★ 选中正文后工具条弹出（选中「${selMenu?.text}」）`);
-    check(menuState?.hasReplace === true, '★ 工具条里有「替换」');
-    await evalJs(`(() => {
-      const m = document.querySelector('.rd-selmenu');
-      const btn = m && Array.from(m.querySelectorAll('button')).find(b => (b.textContent || '').trim() === '替换');
-      if (btn) btn.click();
-      return true;
+    // ★★ `#255` 一级只留六枚（用户 2026-10-04 原话）—— 顺序也一起钉住
+    const WANT_PRIMARY = ['复制', '书签', '字典', '高亮', '笔记', '更多 ▾'];
+    check(JSON.stringify(menuState?.primary) === JSON.stringify(WANT_PRIMARY),
+      `★ 一级恰好是 ${JSON.stringify(WANT_PRIMARY)}（实得 ${JSON.stringify(menuState?.primary)}）`);
+    // 防空转：那几个必须**已经搬走**（只证明「一级有六枚」不足以证明「它们没留在一级」）
+    const leaked = ['全选', '替换', '搜全书', '本地字典'].filter((t) => (menuState?.primary || []).includes(t));
+    check(leaked.length === 0, `★ 防空转：${JSON.stringify(leaked)} 已不在平铺的一级里`);
+    // 防空转：二级**默认收起**（一打开就挂着下拉 = 没做到「收进更多」）
+    check(menuState?.subOpen === false, '★ 防空转：二级下拉默认是收起的');
+
+    /* --- 点「更多」⇒ 二级下拉（**真实鼠标**：下拉有可能被别的东西盖住，或方向算错跑到视口外） --- */
+    const morePos = await evalJs(`(() => {
+      const b = document.querySelector('[data-sel-more]');
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     })()`, sessionId);
+    check(!!morePos, '「更多」按钮存在（data-sel-more）');
+    if (morePos) await clickAt(morePos.x, morePos.y, sessionId);
+    await sleep(400);
+    /**
+     * ★ 几何断言（不只是「DOM 里有」）。三件事，**都要量**：
+     *   ① 四边都在视口内（**硬要求** —— 第一版写死「菜单在上 ⇒ 下拉也向上」就在这里翻车，
+     *      下拉顶边实测 **-15px**：菜单自身「在上/在下」用的是估计值 46px，于是
+     *      `selTop ∈ [46, ~160]` 这一带里菜单在上、可上方只够放菜单、放不下下拉）；
+     *   ② 朝向**优先背离选区**（不盖住刚选中的字）；
+     *   ③ 真朝了选区那一侧时，**必须是因为背离方向放不下**（否则就是「没量就翻」）。
+     */
+    const subGeom = await evalJs(`(() => {
+      const box = document.querySelector('[data-sel-more-menu]');
+      const sel = window.getSelection();
+      const menu = document.querySelector('.rd-selmenu');
+      if (!box) return { has: false };
+      const b = box.getBoundingClientRect();
+      const s = (sel && sel.rangeCount) ? sel.getRangeAt(0).getBoundingClientRect() : null;
+      const m = menu ? menu.getBoundingClientRect() : null;
+      return {
+        has: true,
+        items: Array.from(box.querySelectorAll('button')).map(x => (x.textContent || '').trim()),
+        dir: box.getAttribute('data-sel-more-dir'),
+        box: { t: Math.round(b.top), b: Math.round(b.bottom), h: Math.round(b.height), l: Math.round(b.left), r: Math.round(b.right) },
+        menu: m ? { t: Math.round(m.top), b: Math.round(m.bottom) } : null,
+        selTop: s ? Math.round(s.top) : null,
+        selBottom: s ? Math.round(s.bottom) : null,
+        menuBelow: menu ? menu.classList.contains('below') : null,
+        vh: window.innerHeight,
+        inView: b.left >= 0 && b.top >= 0 && b.right <= window.innerWidth && b.bottom <= window.innerHeight,
+      };
+    })()`, sessionId);
+    console.log('     ' + JSON.stringify(subGeom));
+    const WANT_SUB = ['全选', '替换', '搜全书', '本地字典'];
+    check(JSON.stringify(subGeom?.items) === JSON.stringify(WANT_SUB),
+      `★ 二级（更多）= ${JSON.stringify(WANT_SUB)}（实得 ${JSON.stringify(subGeom?.items)}）`);
+    check(subGeom?.inView === true, `★ 二级下拉四边都在视口内（盒 ${JSON.stringify(subGeom?.box)}）`);
+    // ② 背离选区（菜单在上 ⇒ 下拉朝上；菜单在下 ⇒ 下拉朝下）；③ 若没背离，则背离方向确实放不下
+    const away = (subGeom?.menuBelow === false && subGeom?.dir === 'up')
+      || (subGeom?.menuBelow === true && subGeom?.dir === 'down');
+    const justified = subGeom?.menuBelow === false
+      // 「菜单在选区上方」却没朝上 ⇒ 上方确实放不下：菜单顶边 - 6 - 下拉高 < 8
+      ? (subGeom?.menu?.t - 6 - subGeom?.box?.h < 8)
+      // 「菜单在选区下方」却没朝下 ⇒ 下方确实放不下
+      : (subGeom?.menu?.b + 6 + subGeom?.box?.h > subGeom?.vh - 8);
+    // ★ 防空转：允许「翻转」，但**必须翻转有据**（否则就是"没量就翻"，等于没做这一步）
+    check(away === true || justified === true,
+      `★ 下拉朝向合理（dir=${subGeom?.dir} / menuBelow=${subGeom?.menuBelow} / 背离选区=${away} / 翻转有据=${justified}）`);
+    // 朝背离方向 ⇒ 不盖住选区（这条只在 away 成立时要求，理由同上）
+    if (away) {
+      const clear = subGeom?.menuBelow === false
+        ? (subGeom?.box?.b <= subGeom?.selTop)
+        : (subGeom?.box?.t >= subGeom?.selBottom);
+      check(clear === true,
+        `★ 下拉不盖住刚选中的文字（下拉 ${subGeom?.box?.t}~${subGeom?.box?.b} · 选区 ${subGeom?.selTop}~${subGeom?.selBottom}）`);
+    }
+
+    /* --- 点二级里的「替换」⇒ 共用对话框（`#260`） --- */
+    const repPos = await evalJs(`(() => {
+      const b = Array.from(document.querySelectorAll('[data-sel-more-menu] button'))
+        .find(x => (x.textContent || '').trim() === '替换');
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`, sessionId);
+    check(!!repPos, '二级里有「替换」');
+    if (repPos) await clickAt(repPos.x, repPos.y, sessionId);
     await sleep(500);
     const fromSel = await evalJs(`(() => {
       const d = document.querySelector('[data-rr-dlg]');

@@ -1,6 +1,11 @@
 /**
  * `#146` 划线高亮/笔记 —— 真浏览器端到端验收。
  *
+ * ⚠️ **`#255` 起按钮文案是「高亮」（不是「划线」）**，且选区菜单分成一级/二级
+ * （一级 = 复制/书签/字典/高亮/笔记/更多；二级 = 全选/替换/搜全书/本地字典）。
+ * 探针的 `menuBtn` / `clickMenuBtn` 已改成「一级找不到就点开『更多』再找」——
+ * 见下面 `SEL_FIND` 的注释（写死位置会让探针在「功能没坏、只是换了位置」时误报失败）。
+ *
  * ## 跑法（必须指临时实例，探针会写用户数据）
  * ```bash
  * APP=http://127.0.0.1:3407 node scripts/probe-146-highlight.mjs
@@ -12,16 +17,17 @@
  *
  * ## 六个阶段（各自能独立失败）
  *  A. **基线**：正文渲染出来，且 `.rd-hl` 数量为 0（没有高亮时也不该有）。
- *  B. **防空转（最关键）**：选区落在**章节标题**上时，「划线」按钮**必须禁用** ——
+ *  B. **防空转（最关键）**：选区落在**章节标题**上时，「高亮」按钮**必须禁用** ——
  *     对齐上游 `ContentTextView.createHighlight()` 的 `if (startLine.isTitle) return null`。
  *     没有这一条，「按钮永远可点」也能让后面的用例通过，等于没测「选区校验」。
- *  C. **划线**：在正文里造一个**确定的选区** ⇒ 点「划线」⇒ 断言
+ *  C. **划线**：在正文里造一个**确定的选区** ⇒ 点「高亮」⇒ 断言
  *     ① DOM 出现 `.rd-hl` 且文字**逐字等于**选中文字；② **服务端** `GET /api/user/highlights`
  *     里真的有这条（`bookText` / `chapterPos` / `chapterPosEnd` 都对）。
  *     只断言 DOM 是假通过：刷新就没了也能「通过」。
  *  D. **刷新后仍在**：整页重载 ⇒ 高亮还在（证明它真的从服务端/本地缓存读了回来，而不只是内存态）。
  *  E. **笔记**：再划一段并写笔记 ⇒ 服务端那条 `note` 非空、且是**同一条**（不是又建一条）。
- *  F. **点删除**：点高亮文字 ⇒ DOM 与**服务端**同时消失（证明删除也双写）。
+ *  F. **点删除**：点高亮文字 ⇒ 弹**样式菜单**（不直接删，`#132` 起的语义）⇒ 点「删除高亮」
+ *     ⇒ DOM 与**服务端**同时消失（证明删除也双写）。
  *
  * ## 与「坐标系」的关系
  * 本探针**独立重算**期望偏移（自己按「段落用 `\n` 连接」拼一遍），不引用被测代码的常量 ——
@@ -169,14 +175,33 @@ const collapseSelection = () => evaluate(`(() => {
   return 'ok';
 })()`);
 
+/**
+ * 在选区菜单里按标签找按钮（**一级找不到就展开「更多」再找**）。
+ *
+ * ★ `#255` 起菜单分一级 / 二级：一级只有 复制/书签/字典/高亮/笔记/更多，
+ *   其余（全选/替换/搜全书/本地字典）在「更多」下拉里。
+ *   这里**不写死位置**，找不到就点开二级 —— 否则用户以后继续调整分组，
+ *   探针会在「功能没坏、只是换了位置」时误报失败（那种假失败最浪费排查时间）。
+ * ★ 标签也从「高亮」改成 **`高亮`**（实现本来就叫 highlight，只有文案是历史遗留的「高亮」）。
+ */
+const SEL_FIND = `(label) => {
+  const hit = [...document.querySelectorAll('.rd-selmenu button')]
+    .find((x) => (x.textContent || '').trim() === label);
+  if (hit) return hit;
+  const more = document.querySelector('[data-sel-more]');
+  if (!more) return null;
+  more.click();
+  return [...document.querySelectorAll('.rd-selmenu button')]
+    .find((x) => (x.textContent || '').trim() === label) ?? null;
+}`;
 /** 选区菜单里某个按钮的状态 */
 const menuBtn = (label) => evaluate(`(() => {
-  const b = [...document.querySelectorAll('.rd-selmenu button')].find((x) => (x.textContent || '').trim() === ${JSON.stringify(label)});
+  const b = (${SEL_FIND})(${JSON.stringify(label)});
   if (!b) return null;
   return { disabled: !!b.disabled, shown: !!document.querySelector('.rd-selmenu') };
 })()`);
 const clickMenuBtn = (label) => evaluate(`(() => {
-  const b = [...document.querySelectorAll('.rd-selmenu button')].find((x) => (x.textContent || '').trim() === ${JSON.stringify(label)});
+  const b = (${SEL_FIND})(${JSON.stringify(label)});
   if (!b) return 'no-btn';
   if (b.disabled) return 'disabled';
   b.click(); return 'ok';
@@ -249,7 +274,7 @@ async function main() {
   console.log('\n===== B. 防空转：正文 DOM 契约 + 菜单不是恒显示 =====');
   /**
    * B1：每个 `.rd-content p` 都要有**连续且从 0 开始**的 `data-p`。
-   * 这是 `domRangeToBody()` 的唯一寻址依据 —— 它一旦缺失，「划线」会**静默失效**
+   * 这是 `domRangeToBody()` 的唯一寻址依据 —— 它一旦缺失，「高亮」会**静默失效**
    * （按钮看起来可用、点了没反应），是典型的「不报错但坏掉」。
    */
   const dp = await evaluate(`(() => {
@@ -258,7 +283,7 @@ async function main() {
   })()`);
   check(dp.n > 0 && dp.ok, `每个 <p> 都有连续 data-p（共 ${dp.n} 个段落，ok=${dp.ok}）`);
 
-  /** B2（正向）：有效选区 ⇒ 菜单弹出且「划线」可用 */
+  /** B2（正向）：有效选区 ⇒ 菜单弹出且「高亮」可用 */
   const lastPara = paras[paras.length - 1];
   const text = lastPara.t ?? '';
   check(text.length >= 6, `末段长度 ${text.length} 够选区`);
@@ -268,9 +293,9 @@ async function main() {
   const selOk = await selectInPara(lastPara.p, from, to);
   check(selOk === 'ok', `在段 ${lastPara.p} 造选区 [${from},${to}) = 「${want}」（${selOk}）`);
   await sleep(500);
-  const btn = await menuBtn('划线');
+  const btn = await menuBtn('高亮');
   check(!!btn && btn.shown, '有效选区 ⇒ 菜单弹出（否则下面「空选区不弹」是空转）');
-  check(!!btn && btn.disabled === false, `正文选区 ⇒ 「划线」可用（实得 disabled=${btn?.disabled}）`);
+  check(!!btn && btn.disabled === false, `正文选区 ⇒ 「高亮」可用（实得 disabled=${btn?.disabled}）`);
 
   /** B3（反向）：折叠成空选区 ⇒ 菜单收起 */
   const col = await collapseSelection();
@@ -283,8 +308,8 @@ async function main() {
   const selAgain = await selectInPara(lastPara.p, from, to);
   check(selAgain === 'ok', `重新选区（${selAgain}）`);
   await sleep(500);
-  const clicked = await clickMenuBtn('划线');
-  check(clicked === 'ok', `点「划线」（${clicked}）`);
+  const clicked = await clickMenuBtn('高亮');
+  check(clicked === 'ok', `点「高亮」（${clicked}）`);
   await sleep(900);
 
   const hl = await readHl();
@@ -395,8 +420,13 @@ async function main() {
   check(withNote?.bookText === noteText, `笔记那条挡的是新选区的文字（实得「${withNote?.bookText}」期望「${noteText}」）`);
   check(srv2.total === 2, `服务端共 2 条（1 划线 + 1 笔记；实得 ${srv2.total}）`);
 
-  /* ---------------- F. 点删除 → 双写 ---------------- */
-  console.log('\n===== F. 点高亮删除 =====');
+  /* ---------------- F. 点高亮 → 样式菜单 → 删除（双写） ---------------- */
+  console.log('\n===== F. 点高亮 → 样式菜单 → 删除（双写） =====');
+  /**
+   * ★ 本段原先写的是「点一下高亮 ⇒ 立刻少一条」。那是 **`#132` 之前**的契约：
+   *   用户 2026-09-30 报「想改个底色却把划线删掉了」⇒ 改成**先弹样式菜单、由菜单里的删除确认**。
+   *   旧断言与新契约直接冲突，是一处**早就失效**的用例（与 `#255` 无关，本轮顺手更正）。
+   */
   // 不假设上一步加了几条：只断言「点掉一条 ⇒ 少一条」，这样 F 不被 E 的结果绑架
   const beforeF = await readHl();
   const srvBeforeF = await getHighlights();
@@ -406,6 +436,19 @@ async function main() {
     if (!el) return 'no-el';
     el.click(); return 'ok';
   })()`);
+  await sleep(600);
+  const hlMenu = await evaluate(`(() => {
+    const m = document.querySelector('.rd-hl-menu');
+    return { open: !!m, btns: m ? [...m.querySelectorAll('button')].map((b) => (b.textContent || '').trim()) : [] };
+  })()`);
+  check(hlMenu?.open === true, '★ 点高亮 ⇒ 弹出**样式菜单**（不直接删 —— 用户 2026-09-30 改的语义）');
+  check((hlMenu?.btns ?? []).includes('删除高亮'), `★ 样式菜单里有「删除高亮」（实得 ${JSON.stringify(hlMenu?.btns)}）`);
+  const del = await evaluate(`(() => {
+    const b = [...document.querySelectorAll('.rd-hl-menu button')].find((x) => (x.textContent || '').trim() === '删除高亮');
+    if (!b) return 'no-btn';
+    b.click(); return 'ok';
+  })()`);
+  check(del === 'ok', `点「删除高亮」（${del}）`);
   await sleep(900);
   const hl3 = await readHl();
   check(hl3.count === beforeF.count - 1, `DOM 少 1 条（${beforeF.count} → ${hl3.count}）`);
@@ -432,8 +475,8 @@ async function main() {
     const selG = await selectInPara(lastPara.p, a, b + 1);
     check(selG === 'ok', `造带空白的选区（${selG}）`);
     await sleep(500);
-    const okG = await clickMenuBtn('划线');
-    check(okG === 'ok', `点「划线」（${okG}）`);
+    const okG = await clickMenuBtn('高亮');
+    check(okG === 'ok', `点「高亮」（${okG}）`);
     await sleep(900);
     const srvG = await getHighlights();
     const g = (srvG.highlights ?? []).find((h) => h.bookText === wantG);
