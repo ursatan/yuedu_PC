@@ -59,6 +59,7 @@
 
 | 编号 | 一句话结论 | 验收 | 提交 |
 |---|---|---|---|
+| `#268` | **新建源：三处入口 + 下拉选引擎 + 占位 + 保存校验**。占位**不落服务端**（store draft；保存那一刻才 POST）；保存校验**对齐上游** `non_null_name_url`（名称/URL 空弹错）；占位模板带 `ruleSearch:{}`（`detectBookSource` 否则整条拒收）。三入口：导航「+」/ 工坊展示区上方 / 源管理「导入源」后 | typecheck 0 错 · web 294/294 · `probe-268` **19/19**（两次换端口） | `9814fea` |
 | `#272` | **主题导入对话框化 + 裸单/多主题数据 + chip 选中态**（用户 2026-10-04 晚）。对话框化（粘贴+文件同一条预览）；`parseThemeInput` 宽容解析（主题包/裸单/裸数组；备份文件仍拦）；`importThemeRules(valid,mode)` 让预览=导入；★ chip 选中态样式此前不存在 = 「点击无变化」根因 | web **294/294**（+5）· typecheck 0 错 · 端到端 **34/34**（含 chip on 态与裸单主题落库） | `bc860e8` |
 | `#271` | **净化批量删除所选 + 主题下拉删除**：批量条「删除所选」（confirm + `removeMany` 一次落盘）；主题下拉旁「删除该主题」（只动命名列表，生效槽不受影响） | 端到端 R/T 段真值断言 | `bc860e8` |
 | `#267` | **主题 / 字典导入交互化**（先预览确认再导入，对齐 `#266` 交互）。字典 = 纯解析 `dict-transfer.ts`（key=name；sortNumber 丢弃防撞号）+ 预览对话框 + `importRules(json, dedupe)`；主题 = 选文件先弹预览（复用 `inspectThemeBundle` 同一纯函数），跳过/覆盖 = `keepExisting`/`merge` 原生模式，确认才导入 | web **304/304**（+3）· typecheck 0 错 · `probe-267` **20/20**（两次换端口；主题真文件走 CDP setFileInputFiles） | `16a287c` |
