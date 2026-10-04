@@ -2175,8 +2175,36 @@ export const useReaderStore = defineStore('reader', () => {
       isImage: detail.value?.kind === 'image',
     };
     const g = prefs.value.replaceEnableDefault;
-    const t = replaceRules.applyTitle(title, book, g);
-    const c = replaceRules.applyContent(paragraphs, book, g);
+    /**
+     * `#257`：`@js:` 脚本的 `chapter` / `book` 绑定。
+     *
+     * ⚠️ **这是「最小对象」，不是字段对齐** —— 只填本仓**确实拿得到**的字段，
+     * 键名尽量与上游一致（`BookChapter` / `ReplaceBook`）。上游传的是完整实体；
+     * 本仓不给的键读出来是 `undefined`（脚本会抛错 ⇒ 该规则被跳过并留痕，**不会静默出错**）。
+     * 实测用户库 21 条 `@js:` 规则**没有一条**读 `chapter` / `book`，故先做到这一步。
+     */
+    const ci = chapterIdx.value;
+    const rec = ci >= 0 ? detail.value?.chapters?.[ci] : undefined;
+    const jsCtx = {
+      chapter: {
+        title: rec?.title ?? chapter.value?.title ?? title,
+        index: ci,
+        isVolume: rec?.isVolume ?? false,
+        isVip: rec?.isVip ?? false,
+        isPay: rec?.isPay ?? false,
+        tag: rec?.tag ?? '',
+      },
+      book: {
+        name: book.name,
+        origin: book.origin,
+        author: detail.value?.author ?? '',
+        kind: detail.value?.kind ?? '',
+        intro: detail.value?.intro ?? '',
+        coverUrl: detail.value?.cover ?? '',
+      },
+    };
+    const t = replaceRules.applyTitle(title, book, g, jsCtx);
+    const c = replaceRules.applyContent(paragraphs, book, g, jsCtx);
     // 「起效的替换规则」列表的数据源（上游 `TextChapter.effectiveReplaceRules`）：只收正文。
     effectiveReplaceIds.value = c.used;
     return { title: t.title, paragraphs: c.paragraphs };

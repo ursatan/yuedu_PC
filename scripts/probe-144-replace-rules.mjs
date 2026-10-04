@@ -195,8 +195,14 @@ async function main() {
     b.click();
     return 'ok';
   })()`);
-  check(opened === 'ok', `点「＋ 新建规则」打开了编辑区（${opened}）`);
-  await sleep(400);
+  check(opened === 'ok', `点「＋ 新建规则」打开了编辑对话框（${opened}）`);
+  // ⚠️ `#260` 起规则编辑是**对话框**（`ReplaceRuleDialog.vue`）：老的 `[data-rr-e-*]` 已不存在
+  //    ⇒ 本探针当时随之失效（2026-10-04 修好）。填完必须点 `[data-rr-dlg-save]` 才落库。
+  if (!(await waitFor(`!!document.querySelector('[data-rr-dlg]')`, 6000))) {
+    check(false, '对话框没弹出来（`[data-rr-dlg]` 不存在）');
+    finish();
+    return;
+  }
 
   /**
    * 填表单。**用原生 input 事件**（不是直接改 value）：Vue 的 v-bind 只在事件里同步，
@@ -209,12 +215,18 @@ async function main() {
     el.dispatchEvent(new Event('input', { bubbles: true }));
     return 'ok';
   })()`);
-  const f1 = await fill('[data-rr-e-name]', '探针规则');
-  const f2 = await fill('[data-rr-e-pattern]', FIND);
-  const f3 = await fill('[data-rr-e-replacement]', REP);
+  const f1 = await fill('[data-rr-dlg-name]', '探针规则');
+  const f2 = await fill('[data-rr-dlg-pattern]', FIND);
+  const f3 = await fill('[data-rr-dlg-replacement]', REP);
   check(f1 === 'ok' && f2 === 'ok' && f3 === 'ok', `填好名称 / 查找 / 替换为（${f1},${f2},${f3}）`);
   await sleep(300);
-  await evaluate(`(() => { document.querySelector('[data-rr-save]').click(); return 1; })()`);
+  const saved = await evaluate(`(() => {
+    const b = document.querySelector('[data-rr-dlg-save]');
+    if (!b || b.disabled) return 'no-btn-or-disabled';
+    b.click();
+    return 'ok';
+  })()`);
+  check(saved === 'ok', `点对话框「保存」（${saved}）`);
   await sleep(900);
 
   const row = await evaluate(`(() => {
@@ -265,7 +277,7 @@ async function main() {
     })()`);
     await sleep(600);
     await evaluate(`(() => { document.querySelector('[data-rr-new]').click(); return 1; })()`);
-    await sleep(400);
+    if (!(await waitFor(`!!document.querySelector('[data-rr-dlg]')`, 6000))) return null;
     const fill = (sel, val) => evaluate(`(() => {
       const el = document.querySelector(${JSON.stringify(sel)});
       if (!el) return 'no-el';
@@ -273,11 +285,12 @@ async function main() {
       el.dispatchEvent(new Event('input', { bubbles: true }));
       return 'ok';
     })()`);
-    await fill('[data-rr-e-name]', '探针·净化');
-    await fill('[data-rr-e-pattern]', FIND);
-    await fill('[data-rr-e-replacement]', REP);
+    const fs = [await fill('[data-rr-dlg-name]', '探针·净化'),
+      await fill('[data-rr-dlg-pattern]', FIND),
+      await fill('[data-rr-dlg-replacement]', REP)];
+    if (fs.some((x) => x !== 'ok')) return null;
     await sleep(300);
-    await evaluate(`(() => { document.querySelector('[data-rr-save]').click(); return 1; })()`);
+    await evaluate(`(() => { document.querySelector('[data-rr-dlg-save]').click(); return 1; })()`);
     await sleep(900);
     return (await serverRules()).find((r) => r.pattern === FIND)?.id ?? null;
   }

@@ -109,6 +109,19 @@ async function getConverter(type: ChineseConvertType): Promise<ConvertFn | null>
 }
 
 /**
+ * ★ `#257`：**同步**窥视某个方向的转换器 —— 只在**已经加载过**时返回函数，否则 `null`。
+ *
+ * 给 `@js:` 净化脚本里的 `java.t2s` / `java.s2t` 用（上游那两个方法是**同步**的）。
+ * 本仓词典是按需异步加载（见文件头：静态引会 +1.4MB）⇒ 同步上下文里拿不到就只能报错留痕，
+ * **不能**临时去 `await`（`applyReplaceRules` 是同步管线），也**不能**假装转换成功。
+ *
+ * @param type 1 = 繁→简（`t2s`）、2 = 简→繁（`s2t`）
+ */
+export function peekChineseConverter(type: ChineseConvertType): ConvertFn | null {
+  return cache.get(type) ?? null;
+}
+
+/**
  * 转换一段文本。`type` 为 0 / 脏值 / 空串 / 加载失败 ⇒ **原样返回**（永不抛）。
  */
 export async function convertChinese(text: string, type: unknown): Promise<string> {

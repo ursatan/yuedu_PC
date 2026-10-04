@@ -15,7 +15,8 @@
  *    `scope` 为空/null ⇒ **匹配所有书**；否则 `scope` 里**包含**书名 **或** 包含来源（origin）即命中；
  *    `excludeScope` 命中书名/来源 ⇒ **排除**（null 与空串都不排除）。
  * ⑤ **替换**：`isRegex` ⇒ 正则（**替换全部匹配**）；否则**字面**全替换。
- *    `replacement` 支持 `$1` 这类分组引用（上游走 `Matcher.appendReplacement`）。
+ *    ★★ **替换串的组引用语义走 `js-replace.ts` 的 `expandJavaReplacement`（= Java `Matcher.appendReplacement`）**，
+ *    **不能**直接把它交给 JS 的 `String.replace`（两套语法不一样，见下面「已知差异」）。
  * ⑥ 上游还会**逐行 trim** 正文（`ContentProcessor.kt:175`），但**只在启用替换时**做 —— 照抄。
  *
  * ## 本仓的**已知差异**（刻意，不是漏项，都留痕）
@@ -23,11 +24,19 @@
  *   Android/ICU 的 `\w`/`\d`/`\s` 是 **Unicode 感知**的（`\w` 含中文！），JS 恒为 ASCII
  *   ⇒ 直接用 `new RegExp(pattern)` 会让 `[^\w…]+` 这类「吃标点」的规则**反向命中**、吞掉整章正文
  *   （用户实测《病宠成瘾》第 9 章 1089 字只剩 120 字）。折算后 44 条规则全部可用。
- * - **`@js:` 替换未实现**（`#144` 遗留，后期迭代）：上游 `replacement` 以 `@js:` 开头时
- *   用 JS 求值（`RegexExtensions.kt:38-60`）。本仓没有可直接复用的「按匹配片段求值」入口
- *   ⇒ **命中时跳过该规则并 `warnOnce`**，绝不把它当普通字符串插进正文（那样正文里会出现 `@js:` 字面量）。
- *   ⚠️ 影响面：用户库里 17 条规则是 `@js:`，这些规则**目前不生效**（已留痕）。
- * - **`\b` / `\B` 仍是 ASCII 词边界**（后期迭代）：ICU 的是 Unicode 边界。
+ * - ★★ `#257` 起 **`@js:` 替换已实现**（`utils/js-replace.ts`）；`isRegex=false` 的规则**不求值 JS**
+ *   （上游 `ContentProcessor.kt:190` 走的是字面 `String.replace`，`@js:...` 会被**原样插进正文** ——
+ *   照抄，另加 `warnOnce` 提醒；用户库里没有这种规则）。
+ * - ★★ **替换串的组引用改成「Java/Android 语义」**（`#257`，此前用 JS 的 `String.replace`）：
+ *   · `$0` = **整个匹配** —— **JS 不认 `$0`**（会原样输出 `$0`）。用户库里 `'#26 拆分🔻段落'`（**启用中**）
+ *     就是 `replacement = '$0\n'` ⇒ 此前会把匹配到的原文换成字面量 `$0`，**这是一条真缺陷**；
+ *   · `${name}` = 命名分组（JS 的写法是 `$<name>`，两套不通用）；
+ *   · `$$` / `$&` ⇒ **报错**（Java 抛 `Illegal group reference`）⇒ 该规则本次跳过并留痕
+ *     （JS 里 `$$` 是转义、`$&` 是整段匹配 ⇒ 两者行为在源里根本不存在，**不能**沿用）；
+ *   · **分组未参与匹配 ⇒ 插字面量 `null`**：Android 的 `appendReplacement` 直接 `append(group())`，
+ *     而 `group()` 未参与时是 `null`；OpenJDK 有 `start()!=-1` 保护，什么都不加。
+ *     **Legado 跑在 Android 上 ⇒ 对齐 Android**（依据与影响面实测见 `js-replace.ts` 的 `NULL_GROUP`）。
+ * - **`\b` / `\B` 仍是 ASCII 词边界**（`#259` 处理）：ICU 的是 Unicode 边界。
  *   影响是「该匹配的没匹配到」（**不会吞字**），属于可接受的降级。
  * - **超时中断未实现**：上游用协程 `select/onTimeout` 中断灾难性正则（`RegexTimeoutException`）
  *   并在超时后**自动禁用该规则**（`ContentProcessor.kt:197-200`）。JS 是单线程、
@@ -35,6 +44,7 @@
  *   `timeoutMillisecond` 就 `warnOnce` 留痕（**不自动禁用**）；
  *   ② `#252` 加了**灾难性删除护栏** —— 单条规则删掉 >50% 且 >200 字时本次不采用并留痕
  *   （上游靠超时兜底，本仓没有中断能力 ⇒ 只能按「后果」兜底，且必须留痕）。
+ *   ⚠️ `#257` 的 `@js:` 脚本同理**中断不了**（用户脚本里若有死循环，页面会卡住）。
  */
 /**
  * ⚠️ **必须走 `@yuedu/core/contract`（契约子路径），不能用根出口 `@yuedu/core`**（踩过：2026-09-30
@@ -45,6 +55,13 @@
 import type { ReplaceRule } from '@yuedu/core/contract';
 import { replaceRuleTimeout } from '@yuedu/core/contract';
 import { compileRuleRegex } from './regex-android';
+import {
+  createJsEvaluator,
+  expandJavaReplacement,
+  isJsReplacement,
+  jsScriptOf,
+  parseReplaceCallbackArgs,
+} from './js-replace';
 import { warnOnce } from './warn-once';
 
 /** 规则作用的**目标书**（上游 `findEnabledByContentScope(name, origin)` 的两个参数） */
@@ -110,11 +127,14 @@ function replaceAllLiteral(text: string, find: string, rep: string): string {
  * （`ContentProcessor.kt:175`）。关掉净化就不会 trim ⇒ 别把它挪到别处去做。
  *
  * ⚠️ `keepNonEmpty`：参见下面循环里的注释（只给标题用）。
+ *
+ * ⚠️ `chapter` / `book`（`#257`）：只给 `@js:` 脚本当绑定用
+ * （上游 `RegexExtensions.replace(…, chapter, replaceBook)`）。标题/正文都是**同一章**的对象。
  */
 export function applyReplaceRules(
   text: string,
   rules: ReplaceRule[],
-  opts: { trimLines?: boolean; keepNonEmpty?: boolean } = {},
+  opts: { trimLines?: boolean; keepNonEmpty?: boolean; chapter?: unknown; book?: unknown } = {},
 ): ReplaceOutcome {
   let out = opts.trimLines
     ? text
@@ -125,17 +145,6 @@ export function applyReplaceRules(
   const used: number[] = [];
   for (const r of rules) {
     if (!r.pattern) continue;
-    /**
-     * `@js:` 替换**未实现**（见文件头「已知差异」）：跳过并留痕。
-     * ⚠️ 不能静默 —— 静默会让用户以为规则生效了，正文却是原文。
-     */
-    if (r.replacement.startsWith('@js:')) {
-      warnOnce(
-        `replace-rule:js:${r.id}`,
-        `净化规则「${r.name}」用了 @js: 替换，本仓暂不支持 ⇒ 该规则被跳过（正文保持原样）`,
-      );
-      continue;
-    }
     const t0 = Date.now();
     let next: string;
     try {
@@ -148,15 +157,55 @@ export function applyReplaceRules(
        * 详见 `utils/regex-android.ts` 文件头。
        */
       const re = r.isRegex ? compileRuleRegex(r) : null;
-      next = r.isRegex
-        ? re
-          ? out.replace(re, r.replacement)
-          : out /* 编译失败 ⇒ compileRuleRegex 已 warnOnce，本条按「不改动」处理 */
-        : replaceAllLiteral(out, r.pattern, r.replacement);
+      if (!r.isRegex) {
+        /**
+         * ★ `#257`：`isRegex=false` 时**上游不求值 JS**（`ContentProcessor.kt:190` 走字面 `String.replace`）
+         * ⇒ `@js:...` 会被**原样插进正文**。照抄（保真优先），但必须留痕 ——
+         * 写这种规则的作者多半是想写正则模式，看到 `@js:` 出现在正文里才知道错了。
+         */
+        if (isJsReplacement(r.replacement)) {
+          warnOnce(
+            `replace-rule:js-nonregex:${r.id}`,
+            `净化规则「${r.name}」用了 @js: 但没勾「正则」⇒ 上游此时不会求值 JS，`
+              + '@js:… 会被原样插入正文（本仓照抄上游行为）；请把这条规则改成正则模式',
+          );
+        }
+        next = replaceAllLiteral(out, r.pattern, r.replacement);
+      } else if (!re) {
+        next = out; /* 编译失败 ⇒ compileRuleRegex 已 warnOnce，本条按「不改动」处理 */
+      } else {
+        const jsScript = isJsReplacement(r.replacement) ? jsScriptOf(r.replacement) : null;
+        const evalJs =
+          jsScript === null
+            ? null
+            : createJsEvaluator({
+                ruleId: r.id,
+                ruleName: r.name,
+                chapter: opts.chapter,
+                book: opts.book,
+              });
+        /**
+         * ★★ `#257`：**必须用函数型回调**（而不是把替换串直接交给 JS 的 `String.replace`）——
+         * JS 与 Java 的替换串语法**不一样**（`$0` / `${name}` / `$$` / `$&` / 未参与分组），
+         * 详见 `js-replace.ts` 的 `expandJavaReplacement`。`@js:` 则先求值、再把结果按同一套语义展开。
+         */
+        const literal = jsScript === null ? r.replacement : '';
+        next = out.replace(re, (...args: unknown[]) => {
+          const m = parseReplaceCallbackArgs(args);
+          return evalJs ? evalJs(jsScript as string, m) : expandJavaReplacement(literal, m.groups, m.named);
+        });
+      }
     } catch (e) {
+      /**
+       * ⚠️ 这里的措辞**不能写成「正则无法编译」**：这条 catch 还兜着
+       * `@js:` 求值失败、替换串引用了不存在的分组（`$9`）等 —— Java 那边同样是抛
+       * `IndexOutOfBoundsException` 后按「该条不生效」处理。报错原因说错了会把排查方向带偏。
+       */
       warnOnce(
-        `replace-rule:bad:${r.id}`,
-        `净化规则「${r.name}」的正则无法编译 ⇒ 跳过：${String(e instanceof Error ? e.message : e).slice(0, 120)}`,
+        `replace-rule:apply-fail:${r.id}`,
+        `净化规则「${r.name}」本次替换失败 ⇒ 跳过（正文保持原样）：${String(
+          e instanceof Error ? e.message : e,
+        ).slice(0, 160)}`,
       );
       continue;
     }

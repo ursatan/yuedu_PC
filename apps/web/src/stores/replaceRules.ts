@@ -55,6 +55,12 @@ export interface ReplaceBookCtx {
   isImage?: boolean;
 }
 
+/** `#257`：`@js:` 脚本的 `chapter` / `book` 绑定（上游 `RegexExtensions.replace(…, chapter, replaceBook)`） */
+export interface ReplaceJsContext {
+  chapter?: unknown;
+  book?: unknown;
+}
+
 const emptyRule = (): ReplaceRule => ({
   id: Date.now(),
   name: '',
@@ -180,12 +186,17 @@ export const useReplaceRulesStore = defineStore('replaceRules', () => {
     paragraphs: string[],
     book: ReplaceBookCtx,
     globalDefault: boolean,
+    js?: ReplaceJsContext,
   ): { paragraphs: string[]; used: number[] } {
     if (!enabledFor(book, globalDefault)) return { paragraphs, used: [] };
     const rs = effectiveRules(rules.value, 'content', { name: book.name, origin: book.origin });
     if (!rs.length) return { paragraphs, used: [] };
     const joined = paragraphs.join('\n');
-    const { text, used } = applyReplaceRules(joined, rs, { trimLines: true });
+    const { text, used } = applyReplaceRules(joined, rs, {
+      trimLines: true,
+      chapter: js?.chapter,
+      book: js?.book,
+    });
     return { paragraphs: text.split('\n'), used };
   }
 
@@ -194,11 +205,16 @@ export const useReplaceRulesStore = defineStore('replaceRules', () => {
     title: string,
     book: ReplaceBookCtx,
     globalDefault: boolean,
+    js?: ReplaceJsContext,
   ): { title: string; used: number[] } {
     if (!enabledFor(book, globalDefault)) return { title, used: [] };
     const rs = effectiveRules(rules.value, 'title', { name: book.name, origin: book.origin });
     if (!rs.length) return { title, used: [] };
-    const r = applyReplaceRules(title, rs, { keepNonEmpty: true });
+    const r = applyReplaceRules(title, rs, {
+      keepNonEmpty: true,
+      chapter: js?.chapter,
+      book: js?.book,
+    });
     return { title: r.text, used: r.used };
   }
 

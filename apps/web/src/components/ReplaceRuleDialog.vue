@@ -91,7 +91,7 @@ const num = (e: Event, fallback: number): number => {
             <input :value="draft.pattern" data-rr-dlg-pattern @input="draft.pattern = str($event)" />
           </label>
           <label class="span2">
-            替换为（留空 = 删除；不支持 <code>@js:</code>）
+            替换为（留空 = 删除；<code>@js:</code> 开头 = JS 表达式，<code>result</code> 是命中文本）
             <input
               :value="draft.replacement" data-rr-dlg-replacement
               @input="draft.replacement = str($event)"

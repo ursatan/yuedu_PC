@@ -5,7 +5,7 @@
  *   ② 正则必须**全替换**（JS 不带 `g` 只换第一处，最经典的照抄错误）；
  *   ③ 非正则是**字面**替换（`$1` 不能被当分组引用）；
  *   ④ 作用域口径（空 scope = 匹配所有；excludeScope 优先）；
- *   ⑤ `@js:` 跳过并留痕（**不能**静默、也不能当字面插入）；
+ *   ⑤ `@js:` 替换**求值**（`#257`；此前是「跳过并留痕」）；组引用走 Java 语义（`$0` = 整个匹配）；
  *   ⑥ 「本书设置 vs 全局默认」的三分支（照抄 `Book.getUseReplaceRule()`）。
  */
 import test from 'node:test';
@@ -102,20 +102,28 @@ test('④-b pattern 为空的规则不参与；isEnabled 由 effectiveRules 过�
   assert.deepEqual(effectiveRules([rule({ id: 3, pattern: 'a', isEnabled: false })], 'content', T), []);
 });
 
-test('⑤ ★ `@js:` 替换：跳过该规则 + 留痕（既不生效也不污染正文）', () => {
+test('⑤ ★ `@js:` 替换：求值（`#257` 起实现）+ 计入 used；脚本报错时才跳过并留痕', () => {
+  // ① 正常求值：`@js:result+"!"` ⇒ `abc!`
+  const ok = applyReplaceRules('正文abc', [
+    rule({ id: 99, name: 'js好', pattern: 'abc', replacement: '@js:result+"!"' }),
+  ]);
+  assert.equal(ok.text, '正文abc!');
+  assert.deepEqual(ok.used, [99], '真正改动了正文 ⇒ 必须计入 used（「起效替换」列表读它）');
+
+  // ② 脚本报错 ⇒ 该规则本次不生效 + 留痕（**不能不响**）
   const warns: string[] = [];
   const orig = console.warn;
   console.warn = (m: unknown) => warns.push(String(m));
   try {
-    const out = applyReplaceRules('正文abc', [
-      rule({ id: 99, pattern: 'abc', replacement: '@js:result+"!"' }),
+    const bad = applyReplaceRules('正文abc', [
+      rule({ id: 98, name: 'js坏', pattern: 'abc', replacement: '@js:zzz.nope()' }),
     ]);
-    assert.equal(out.text, '正文abc', '不得把 @js: 当字面插进正文');
-    assert.deepEqual(out.used, []);
+    assert.equal(bad.text, '正文abc', '报错 ⇒ 正文保持原样（照抄上游 catch 后的行为）');
+    assert.deepEqual(bad.used, []);
   } finally {
     console.warn = orig;
   }
-  assert.ok(warns.some((w) => w.includes('@js:')), `必须留痕，实际：${JSON.stringify(warns)}`);
+  assert.ok(warns.some((w) => w.includes('@js:') && w.includes('js坏')), `必须留痕，实际：${JSON.stringify(warns)}`);
 });
 
 test('⑤-b 正则编译失败：跳过 + 留痕，不把整个正文弄丢', () => {
