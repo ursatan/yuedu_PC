@@ -6,7 +6,7 @@ import {
 } from '../source-groups';
 import {
   getEngines, getSourcesPayload, setSourceState, deleteSource, validateAll,
-  createSource, verifySource, verifyBatch, restoreRemoved, setSourceOrder,
+  createSource, verifySource, verifyBatch, restoreRemoved, clearRemoved, setSourceOrder,
   type SourceInfo, type EngineInfo, type SrcState, type ValidateSummary,
 } from '../api';
 
@@ -238,9 +238,16 @@ export const useSourcesStore = defineStore('sources', () => {
     loaded.value = true;
   }
 
-  /** 恢复已删除：清空删除墓碑 + 重扫源目录（删掉的文件源全部回来） */
-  async function doRestoreRemoved(): Promise<number> {
-    const r = await restoreRemoved();
+  /** 恢复已删除：`ids` 给定 ⇒ 只恢复所选（`#269`）；不给 ⇒ 清空墓碑（全部恢复） */
+  async function doRestoreRemoved(ids?: string[]): Promise<number> {
+    const r = await restoreRemoved(ids);
+    await loadMeta(true);
+    return r.cleared;
+  }
+
+  /** `#269` 清空已删除列表（全部文件源会被重新扫描回来） */
+  async function doClearRemoved(): Promise<number> {
+    const r = await clearRemoved();
     await loadMeta(true);
     return r.cleared;
   }
@@ -394,6 +401,7 @@ export const useSourcesStore = defineStore('sources', () => {
     removedIds,
     loadMeta, toggle, batch, doValidate, doCreate, verifyOne, doBatchVerify, remove, exportSources, kindIcon,
     doRestoreRemoved,
+    doClearRemoved,
     // `#166`：源置顶 / 置底（改上游 `customOrder`）；`#236` 追加 togglePin / isPinned；`#238` 改读服务端名单
     setOrder,
     togglePin,

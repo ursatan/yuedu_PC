@@ -70,9 +70,19 @@ export async function getSources(kind?: string): Promise<SourceInfo[]> {
   return (await getSourcesPayload(kind)).sources;
 }
 
-/** 恢复已删除（清空删除墓碑 + 重扫源目录） */
-export async function restoreRemoved(): Promise<{ cleared: number; total: number }> {
-  const r = await fetch(`${BASE}/sources/restore-removed`, { method: 'POST' });
+/** 恢复已删除（`#269` 选择式）：给 `ids` 只恢复所选；不给 = 清空墓碑（全部恢复） */
+export async function restoreRemoved(ids?: string[]): Promise<{ cleared: number; total: number }> {
+  const r = await fetch(`${BASE}/sources/restore-removed`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(ids?.length ? { ids } : {}),
+  });
+  return r.json();
+}
+
+/** `#269` 清空已删除列表（全部文件源都会被重新扫描回来） */
+export async function clearRemoved(): Promise<{ cleared: number }> {
+  const r = await fetch(`${BASE}/sources/clear-removed`, { method: 'POST' });
   return r.json();
 }
 

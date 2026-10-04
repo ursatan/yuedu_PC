@@ -156,6 +156,19 @@ export class SourceOverlay {
     return n;
   }
 
+  /**
+   * `#269` **按选择恢复**：只从墓碑里移除指定 id（清完由调用方 loadDir 把它们拉回来），
+   * 其余墓碑保留 ⇒ 未被勾选的已删除源仍是「可恢复」状态。
+   * @returns 实际移除的墓碑数（不存在的 id 忽略）
+   */
+  restoreSome(ids: readonly string[]): number {
+    let n = 0;
+    for (const id of ids) {
+      if (typeof id === 'string' && id && this.removed.delete(id)) n++;
+    }
+    return n;
+  }
+
   removedIds(): string[] {
     return [...this.removed];
   }

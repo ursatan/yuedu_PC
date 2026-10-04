@@ -1854,13 +1854,22 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) =>
   return { removed: req.params.id, softDeleted: isFile, clearedKeys: cleared };
 });
 
-/** 恢复已删除：清空墓碑 + 重新扫描源目录（删掉的文件源全部回来） */
-app.post('/api/sources/restore-removed', async () => {
-  const cleared = overlay.clearRemoved();
+/** 恢复已删除（`#269` 改选择式）：body 给 `ids` ⇒ 只恢复所选；不给 ⇒ 清空墓碑（全部恢复）。
+ *  恢复 = 从墓碑移除 + 重新扫描源目录（删掉的文件源回来）。 */
+app.post<{ Body: { ids?: string[] } }>('/api/sources/restore-removed', async (req) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter((x) => typeof x === 'string') : undefined;
+  const cleared = ids && ids.length ? overlay.restoreSome(ids) : overlay.clearRemoved();
   overlay.persist();
   const book = hub.loadDir(BOOK_DIR);
   const cms = hub.loadDir(CMS_DIR);
   return { cleared, total: book.length + cms.length };
+});
+
+/** `#269` 清空已删除列表：清空墓碑（**全部文件源都会被重新扫描回来** —— 与全恢复等效，对话框文案写明） */
+app.post('/api/sources/clear-removed', async () => {
+  const cleared = overlay.clearRemoved();
+  overlay.persist();
+  return { cleared };
 });
 
 // 批量静态校验（M5）
