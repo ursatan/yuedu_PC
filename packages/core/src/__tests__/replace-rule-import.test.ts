@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  dedupeReplaceRules,
   emptyReplaceRule,
   parseReplaceRuleImport,
   replaceRuleDedupeKey,
@@ -111,4 +112,25 @@ test('⑸ 单对象导入（非数组）也接受；多余字段（如上游 pre
   assert.equal(r.rules[0]!.name, '单条');
   const keys = Object.keys(r.rules[0]!);
   assert.ok(!keys.includes('extra') && !keys.includes('previewText'), '输出是干净的 ReplaceRule（多余字段不带入库）');
+});
+
+test('⑹ `dedupeReplaceRules`：同名同查找 ⇒ 保留界面顺序最前的那条（不意外换内容）', () => {
+  // 模拟用户库的真实形态：两批同内容、id 不同（`#259` 实测的 51 组重复）
+  const orig: ReplaceRule = { ...emptyReplaceRule(100), name: 'A', pattern: 'p', replacement: 'r1', order: 1 };
+  const dupLate: ReplaceRule = { ...emptyReplaceRule(900), name: 'A', pattern: 'p', replacement: 'r1', order: 9 };
+  const other: ReplaceRule = { ...emptyReplaceRule(800), name: 'B', pattern: 'q', replacement: '', order: 5 };
+  const d = dedupeReplaceRules([dupLate, other, orig]);
+  assert.equal(d.rules.length, 2);
+  // ★ 保序：输出保持**输入的相对顺序**（去重不重排；展示层自会按 order 排）
+  assert.deepEqual(d.rules.map((x) => x.id), [800, 100], '保留原件（100），删后导入的重复（900）');
+  assert.deepEqual(d.removed.map((x) => x.id), [900]);
+  // 内容不同的「同名同查找」同样算重复 —— 保留界面最前那条（replacement 不会悄悄换）
+  const fixed: ReplaceRule = { ...emptyReplaceRule(950), name: 'A', pattern: 'p', replacement: 'r2-fixed', order: 10 };
+  const d2 = dedupeReplaceRules([orig, fixed]);
+  assert.equal(d2.rules.length, 1);
+  assert.equal(d2.rules[0]!.replacement, 'r1', '保留的是 order=1 的那条（不是修正版 —— 修正版该走导入的「覆盖」）');
+  assert.deepEqual(d2.removed.map((x) => x.id), [950]);
+  // 顺序稳定性：去重不改变保留条目的相对顺序
+  const d3 = dedupeReplaceRules([other, orig, dupLate]);
+  assert.deepEqual(d3.rules.map((x) => x.id), [800, 100]);
 });

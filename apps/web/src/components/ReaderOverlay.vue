@@ -2362,9 +2362,16 @@ watch(
 
 <template>
   <div class="se-mask" v-if="r.open" :class="{ maxed: maximized, 'rd-view': !!r.chapter }" @mousedown="onMaskMouseDown" @click="onMaskClick">
+    <!-- ★ `#270` 样式作用域隔离（用户 2026-10-04）：详情态与阅读态共用这个浮层面板，
+         而阅读底色/背景图/栏位色是**内联**铺在 .se-panel 上 ⇒ 改阅读样式详情页跟着变。
+         现在只在**阅读态**（r.chapter 非空）挂载；详情态回落到 CSS 的 background: var(--bg-1)
+         —— 对齐上游「详情是 BookInfoActivity、不吃阅读配色」的语义。
+         ★ 为什么不动 DOM 结构（把详情页剥离成独立浮层）：详情/目录/缓存/媒体分流全在本组件
+         （约 3500 行），剥离是大重构且全部阅读探针要回归；条件化绑定不改结构，将来真要剥离
+         这层隔离照样成立。 -->
     <div
       class="se-panel"
-      :style="[r.readerBackdropVars, r.readerBarVars]"
+      :style="r.chapter ? [r.readerBackdropVars, r.readerBarVars] : undefined"
       :class="{
         maxed: maximized,
         'se-paged-host': isPaged,

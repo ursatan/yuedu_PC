@@ -2195,6 +2195,39 @@ export function replaceRuleDedupeKey(r: Pick<ReplaceRule, 'name' | 'pattern'>): 
   return `${r.name}\u0000${r.pattern}`;
 }
 
+/** {@link dedupeReplaceRules} 的结果 */
+export interface DedupeReplaceRulesResult {
+  /** 去重后的列表（保持原有相对顺序） */
+  rules: ReplaceRule[];
+  /** 被删掉的重复条目（含其 id，供调用方留痕/上报） */
+  removed: ReplaceRule[];
+}
+
+/**
+ * 按 {@link replaceRuleDedupeKey} 去重净化规则（用户 2026-10-04：先把现有库去重）。
+ *
+ * ★ **保留哪条 = 用户在界面上看到的顺序**（`order` 升序、`order` 相同比 `id`）——
+ * 重复条目通常是后导入的（排在后面），保留最前面那条最不意外。
+ * `#191` 的合并按**数字 id** 判「本地独有」⇒ 只删服务端一份会被 localStorage 里另一份 id
+ * 复活 ⇒ 去重必须做在前端 store（写权威），去重后的全量再 reconcile 推回去。
+ */
+export function dedupeReplaceRules(list: readonly ReplaceRule[]): DedupeReplaceRulesResult {
+  const sorted = list.slice().sort((a, b) => a.order - b.order || a.id - b.id);
+  const seen = new Set<string>();
+  const keepIds = new Set<number>();
+  const removed: ReplaceRule[] = [];
+  for (const r of sorted) {
+    const k = replaceRuleDedupeKey(r);
+    if (seen.has(k)) {
+      removed.push(r);
+    } else {
+      seen.add(k);
+      keepIds.add(r.id);
+    }
+  }
+  return { rules: list.filter((r) => keepIds.has(r.id)), removed };
+}
+
 /** 导入解析结果（不含判重 —— 判重要对照「现有库」，由调用方拿 {@link replaceRuleDedupeKey} 做） */
 export interface ReplaceRuleImportParse {
   /** 解析出的候选条目总数（含错误条） */
