@@ -224,3 +224,84 @@ backlog 原写「用户库 **17 条**规则依赖」。拿库的**副本**（`tm
 - ★ **纪律**：探针**不要并行跑**（本轮同时跑 `probe-258` 与 `probe-256`，后者输出为空/失败；
   单独重跑 36/36）—— 它们各自起「临时实例 + headless Chromium」，会互抢资源。
 
+---
+
+## `#259` + `#264` + `#263`（名称修正）—— 2026-10-04 晚
+
+> 用户这一轮的指令（原话）：「阅Ask：1，读界面->选中部分正文文本->弹出菜单项->替换->新增净化规则：
+> 这条规则作用范围设置了本书书名，只在本 书及生效，该书籍删除时，这条规则是怎么处理的？保留了，
+> 还是随书删除了？上游 legado 是怎么处理的？ // 2，我在 notes-replace.md 看到 `manualReplaceRuleIds`
+> / `scopeSource`：我们是否需要做，做与不做造成的影响是什么？ // Add：读界面-更多->样式->信息：
+> 可用占位符：增加一个：`{正文字数}`，并在上方默认模板区域增加「正文字数」模板，供点击应用 //
+> then：#259」
+
+### 1. Ask-1「本书范围的净化规则，删书时怎么办」→ 查证结论
+**保留，不随书删除**。本仓与上游**同构**，都**没有**「规则随书删」这条路径：
+- 本仓 `replace_rules` 表**只有 13 列、没有 `bookUrl` 列、没有任何外键**（`user-store/sqlite.ts:223-238`）；
+  「本书」是靠 **`scope` 这个文本字段**去匹配**书名或来源名**（`replace-rules.ts` 的 `findRuleTargets`，
+  照抄上游 DAO 的 `LIKE '%name%' OR LIKE '%origin%'`）—— **是字符串匹配，不是外键关系**。
+- `deleteBook` 只做两件事：`DELETE FROM books WHERE bookUrl=?`（`:302`）+ 靠 `chapters` 的外键级联
+  删目录（`PRAGMA foreign_keys = ON`，`:510`）。**规则表完全不在删除链上**。
+- 上游同理：`replace_rules` 是**独立表**（`ReplaceRule.kt` 的 `@Entity(tableName="replace_rules")`，
+  **无 bookUrl 字段**）；删书走 `Book.delete()` → `appDb.bookDao.delete(this)`（`Book.kt:475-480`），
+  全仓 `replaceRuleDao.delete` **只在替换规则管理界面与 API controller 里出现**（3 处），
+  删书路径一处都没碰。
+- ⚠️ 有意思的对照：**`bookmarks` / `highlights` 两张表（本仓与上游都）没有外键** ⇒ 删书后
+  它们的内容**残留**（本仓 `chapters` 有 `ON DELETE CASCADE`、这两张没有）。**上游也一样**。
+  ⇒ 「删书只清 `books` + `chapters`」是上游的既定行为，本仓照抄，**不是漏做**。
+
+### 2. Ask-2「`manualReplaceRuleIds` / `scopeSource` 做不做」→ 查证结论
+读上游四处实现（`ReadBook.kt:212-224,1270-1290,1404-1418` · `ManualReplaceRulesDialog.kt` ·
+`AppConfig.kt:682-684` · `ReplaceRuleDao.kt`）后确认**两者不是同一档的东西**：
+- **`manualReplaceRuleIds`（手动规则集）**：字段在 **`Book.ReadConfig`** 上（`Book.kt:513`），
+  全局开关 `AppConfig.manualReplaceRule` **默认 false**。开启后 ① 阅读器菜单里「启用替换」**消失**、
+  换成「手动规则集」（`ReadBookActivity.kt:537-539`）—— **全局互斥**，一开影响**所有书**；
+  ② `replaceEnabled = manualRules?.enabled ?: book.getUseReplaceRule()` ⇒ 手动集非空时**完全接管**，
+  每本书自己的 `useReplaceRule` **失效**；③ 规则来源 `findByIds(*ids)` **只按 id 查** ⇒
+  **无视 `isEnabled`、无视 `scope`/`excludeScope`**；④ 但仍按 `scopeTitle`/`scopeContent` 分流到
+  标题/正文；⑤ 候选列表 `findManualCandidates()` = 全部规则里**只排除「纯书源规则」**
+  （`NOT (scopeSource=1 AND scopeTitle=0 AND scopeContent=0)`），**不排除 `isEnabled=0`**
+  ⇒ 能选中「已停用」的规则并用它。
+- **`scopeSource`（校正书源内容）**：只在 **导入书源/导入 RSS 时**用（`ImportBookSourceViewModel`
+  / `ImportRssSourceViewModel` 各 3 处）—— 把规则跑在**书源 JSON 文本**上，且配一个
+  `useSourceReplacement` 开关让用户选「原样 / 校正后」。本仓**没有源内容编辑/导入替换这条链路**
+  ⇒ 无从落地（前端也不产生 `scopeSource=true` 的规则：规则对话框**没有这个勾选框**）。
+- ⇒ **登记为「不做」**（写进 `notes-replace.md` 的「未做字段」表 + 理由），不是待办。
+
+### 3. `#263` 名称修正（用户拍板）
+`agent-changelog-202701.md` → **`agent-changelog-2026-10-04.md`**（`git mv`）；`docs/README.md`
+规则行 + `202612.md` 末尾前向指针 + `backlog.md` 的 `#263` 条目同步改。★ 我原先取 `202701` 是
+**推断**（目录里 `202609`→`202612` 四天递增四次 ⇒ 判定是序号不是月份）并已标注「待用户订正」——
+用户直接给了规则 ⇒ 推断被否，按日期制落地。
+
+### 4. `#264` 信息位「正文字数」（用户 Add）
+★ **先澄清再动手**：我按源码 + 真实 DOM（起临时实例 dump 信息 Tab）都找不到用户说的「默认模板区域」
+⇒ 停下来问（铁律：不猜测）。答复 = **「XX侧内容」那个下拉** ⇒ 交付物是**新信息位** `READ_TIP.textLength=12`
+（上游 `0..11` 全占满 ⇒ 12 是第一个空号）。三处同步 + **一律追加末尾不插队**（前 12 项仍是上游
+`tipValues` 顺序，单测锁死）。口径 = 本章、去空白、含标点、只算正文段落、走 `displayParagraphs`。
+★ 兼容性：导出给上游时上游 `fromLegacy` 兜底 `else -> ""` ⇒ 渲染成空串（不崩不报错）。
+- 单测 `read-style.test.ts` 18→**22** · core **457/457** · web **293/293** · typecheck 0 错
+- 端到端 `probe-264-text-length.mjs` **26/26**（`:3561`/`:3562`）。★ B 段用**另一条独立口径**
+  （直接读 DOM 渲染出的 `textContent`）算出的字数与页眉显示一致；D 段改回「不显示」后那段**真的变空**。
+- 提交 `40f2b7f`；**长结论见 [`../archive/backlog-archive.md`](../archive/backlog-archive.md) `#264`**。
+
+### 5. `#259` `\b`/`\B` 折算（用户指定顺序第 3 项）
+★ **语义先钉死再动手**（三条独立证据）⇒ **Android 的 `\b` 是 Unicode 词边界，JS 的恒为 ASCII**。
+影响面（库共 102 条）：**46 条**含 `\b`/`\B`，偏差是**行为相反**而非「轻微」—— `，\b`（`#19`/`#25`
+各含 60~70 处，「拆分长句」的核心）在 ASCII 下**一处都匹配不到**。修法 = 展开成零宽断言；
+**类内 `\b` 不折算**（那是退格字符）、**`\b{...}` 不折算 + 留痕**。代价 = 耗时约 2~5 倍。
+- 单测 `regex-android.test.ts` 8→**15**（★ 每条都配「原生 JS ASCII」对照）· web **302/302** · typecheck 0 错
+- 真数据 A/B `probe-259-word-boundary.mts`：46 条真规则 × 46727 字 ⇒ **14 条命中变多 / 0 条变少 / 0 条编译失败**
+- 端到端 `probe-259-word-boundary.mjs` **20/20**（`:3571`/`:3572`）。★★ 核心是**对偶判据**：
+  `，\b` 命中 36 处「｜汉字」；`。\B` 在「。汉字」处命中 **0** 处、同时在**段末**命中 11 处
+  ⇒ 后者证明规则确实活着（排除「整条没生效」这个替代解释）。
+  ⚠️ 第一版两条对偶规则都写 `，` ⇒ **互相抢位置**（前一条先把逗号换掉，后一条的「不命中」就有了
+  替代解释）⇒ 改成落在**不同标点**上。⚠️ 第一版 A3 断言写成「`。\B` 不该命中」⇒ **红的是断言自己**：
+  同一个 `。` 有「`。汉字`」（是边界）与「`。\n`」（不是边界）两种上下文。
+- 提交 `e326c57`；**长结论见 archive `#259`**。
+
+### 6. ★ 顺带发现（不是缺陷，但要报给用户）
+用户库里 **51 组规则同名 + 同长度**（= 全部 **102 条**各有一份重复，两批 `id` 相差约 **3.4 天**）
+⇒ **同一批规则被导入过两次**。重复项会**各跑一遍**，净化结果通常幂等（无害），**代价是耗时翻倍**。
+（`#259` 的性能数字里含这一份账。）
+

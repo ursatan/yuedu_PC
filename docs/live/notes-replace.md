@@ -173,14 +173,69 @@ return AppConfig.replaceEnableDefault           // ③ 否则跟全局默认
 | `effectiveReplaceRules`（起效列表） | ✅ **`#260` 补上** | `reader.effectiveReplaceIds`；`applyReplaceRules()` 的 `used` 回填；`EffectiveReplacesDialog.vue` |
 | 繁简转换伪规则 | ✅ 已列入 | 起效列表里列出 `chineseConverterType > 0` 的那条，✕ 置 0（与上游同语义） |
 | 选中文字「替换」→ 新建规则 | ✅ 已有，`#260` 改共用弹窗 | 预填 `pattern` + `scope = 书名` |
-| `manualReplaceRuleIds`（手动规则集） | ❌ **未做** | 依赖「源内容编辑」那一块界面；且它对 `isEnabled`/`scope` 的**无视**语义反直觉，要做需先与用户确认 |
-| `scopeSource`（校正书源内容） | ❌ 未做 | 同上 |
+| `manualReplaceRuleIds`（手动规则集） | ❌ **本仓决定不做**（2026-10-04 用户问「要不要做」时查证后定） | 详见下面 §10 |
+| `scopeSource`（校正书源内容） | ❌ **本仓决定不做** | 详见下面 §10 |
 
 ⚠️ 本仓的**有意差异**（已在 `utils/replace-rules.ts` 文件头登记）：
 超时**不自动禁用**规则（JS 单线程中断不了）⇒ 改用「灾难性删除护栏」
 （单条删 >50% 且 >200 字时本次不采用 + 留痕）；`@js:` 脚本同理**中断不了**（写死循环会卡页面）。
 
 > `@js:` 替换在 `#257` 已实现（原先进「未做」清单，现已移出）⇒ 语义见下面 §9。
+> `\b`/`\B` 在 `#259` 已按 ICU 折算成 Unicode 词边界 ⇒ 见下面 §11。
+
+---
+
+## 10. `manualReplaceRuleIds` / `scopeSource` —— **为什么不做**（2026-10-04 查证）
+
+用户问「我们是否需要做，做与不做造成的影响是什么」。**结论：都不做**，理由分别是：
+
+### `manualReplaceRuleIds`（手动规则集）—— 上游的「全局互斥第二模式」
+字段在 **`Book.ReadConfig`**（`Book.kt:513`，**跟着书走**），开关是 **全局** 的
+`AppConfig.manualReplaceRule`（`AppConfig.kt:682-684`，**默认 false**）。开启后：
+
+| # | 上游行为 | 出处 |
+|---|---|---|
+| ① | 阅读器菜单里「启用替换」**消失**、换成「手动规则集」 | `ReadBookActivity.kt:537-539` |
+| ② | **全局互斥** —— 一开影响**所有书**，不是每本书自己的选择 | 同上 |
+| ③ | `replaceEnabled = manualRules?.enabled ?: book.getUseReplaceRule()` ⇒ 手动集非空时**完全接管**，每本书自己的 `useReplaceRule` **失效** | `ReadBook.kt:1273-1275` |
+| ④ | 规则来源 `findByIds(*ids)` ⇒ **只按 id 查**：**无视 `isEnabled`、无视 `scope`/`excludeScope`** | `ReplaceRuleDao.kt` |
+| ⑤ | 但仍按 `scopeTitle` / `scopeContent` 分流到标题 / 正文 | `ReadBook.kt:220-223` |
+| ⑥ | 候选列表 = 全部规则**只排除「纯书源规则」**（`NOT (scopeSource=1 AND scopeTitle=0 AND scopeContent=0)`）；**不排除 `isEnabled=0`** ⇒ 能选中「已停用」的规则并用它 | `findManualCandidates()` |
+
+**不做的影响**：用户可用「全局规则 + `scope` 过滤 + 每本书的 `useReplaceRule`」达到**绝大多数**效果；
+少的是「为某本书临时挑几条规则、且**故意无视它们的启用状态与作用范围**」这个能力。
+⚠️ **代价不对称**：这个功能的语义是**反直觉**的（③④⑥ 三条都会让用户以为出 bug），
+做出来还要额外解释「为什么停用的规则也会生效」；而上游把它**藏在全局开关后面**（默认关闭）。
+⇒ 本仓**不做**；若将来真要做，**先确认 ③④⑥ 三条是否照抄**（用户拍板），别默默按上游实现。
+
+### `scopeSource`（校正书源内容）—— 上游只用在**导入书源**那一刻
+- 出处只有两处：`ImportBookSourceViewModel`（3 处）与 `ImportRssSourceViewModel`（2 处）——
+  把规则跑在**书源 JSON 文本**上，并配一个 `useSourceReplacement` 开关让用户选「原样 / 校正后」。
+- `findEnabledBySourceScope()` 的 SQL 是 `WHERE isEnabled = 1 and scopeSource = 1`
+  —— **不看 `scope` / `excludeScope`**（那个时刻还没有「书名」上下文）。
+
+**不做的影响**：本仓**没有源内容编辑/导入替换这条链路**（也没有那个「用不用校正版」的选择界面）
+⇒ 无从落地。本仓前端规则对话框**根本没有 `scopeSource` 勾选框**（只有「作用于正文 / 作用于标题 / 启用」）
+⇒ **不会产生**这类规则，也就**不会出现「勾了但没效果」的静默失效**。
+⇒ 本仓 `effectiveRules()` 里那个 `kind === 'source'` 分支是**预置但无调用方**（`findRuleTargets` 的
+`'source'` 目前没人调）—— 留着是为了将来接这条链路时不用改数据结构。
+
+---
+
+## 11. `\b` / `\B`（`#259` 已按 ICU 折算）
+
+**唯一权威版在代码文件头**：[`../../apps/web/src/utils/regex-android.ts`](../../apps/web/src/utils/regex-android.ts)
+（含三条独立证据 + 展开式 + 为什么必须用负向断言）。这里只留结论：
+
+| 要点 | 结论 |
+|---|---|
+| 语义 | **Android 的 `\b` 是 Unicode 词边界**（`\b` 的定义**基于 `\w`**，而 ICU 的 `\w` 含中文）；**JS 的 `\b` 恒为 ASCII** |
+| ⚠️ 易错点 | **Java SE 的默认** `\w` 是 ASCII ⇒ 照那个印象会得出「`\b` 也是 ASCII」的**错结论**。Legado 跑在 **Android** 上 |
+| 偏差方向 | 「**该匹配的没匹配到**」（规则不生效），**不会吞字** —— 吞字是 `\w` 的问题（`#252`，已修） |
+| 实测规模 | 库共 102 条规则，**46 条**含 `\b`/`\B`；`，\b` 在 `#19`/`#25` 各出现 60~70 处 |
+| 折算后 | 真数据 A/B：**14 条命中变多、0 条变少**（`#19` 0→4、`#25` 0→6、`#26` 1→21） |
+| 不折算的部分 | **类内 `\b`**（那是退格字符 U+0008，不是边界）；**`\b{...}`**（Java 9+ 字素簇边界，JS 无等价物）⇒ 两者都原样保留 + 留痕 |
+| 代价 | 折算把 `\b` 展开成零宽断言 ⇒ 规则耗时约 **2~5 倍**（每 3000 字一章约 +120ms） |
 
 ---
 

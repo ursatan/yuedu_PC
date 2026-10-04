@@ -13,7 +13,13 @@
  *  A ★ 语料里真的有中文（否则「命中数」毫无意义）
  *  C ★ 0 条规则编译失败
  *  D ★ 至少有一条规则 **折算版命中数 > ASCII 版**（证明这次改动真的起了作用）
- *  E ★ 性能：无规则超阈值（折算版单条 > 800ms ⇒ 红；并打印 A/B 耗时比）
+ *  D-b ★ **没有任何**规则「折算后命中反而更少」（若出现 ⇒ 折算写反了）
+ *  E ★ 性能：**折算带来的额外开销可控** —— 逐条比，折算耗时 ≤ ASCII 耗时 ×4 + 50ms。
+ *      ⚠️ 为什么用**相对**阈值而不是绝对毫秒（`#259` 实测踩到）：绝对阈值量的是「这条规则本身有多重」，
+ *      与本次改动无关。实测 `#06 标点……` 折算 **854ms**，但它的 **ASCII 版也要 651ms**（比值 1.1）
+ *      ⇒ 那是一条本来就重的规则（在用户库里还是 `isEnabled=n`），用它把 `#259` 判红是**误判**
+ *      （同一份数据另一次跑是 748ms ⇒ 绝对阈值在临界点上会**来回翻**，本身不可靠）。
+ *      ⇒ 绝对耗时只作**信息**打印；另设「硬天花板」（> 3000ms）专兜真·灾难性正则。
  *  F 逐条打印：命中数 A/B、输出长度、耗时
  *
  * ## 跑法
@@ -228,7 +234,13 @@ function runRe(re: RegExp, text: string, rounds = 3): { hits: number; ms: number
 
 console.log('\n===== F 逐条 A/B（折算版 vs JS 原生 ASCII 版）=====');
 let compileFail = 0;
-const tooSlow: string[] = [];
+/** 折算相对 ASCII 的额外开销超标（E 判据） */
+const deltaSlow: string[] = [];
+/** 绝对耗时硬天花板：专兜真·灾难性正则（与 `#259` 无关的信息性兜底） */
+const hardSlow: string[] = [];
+/** 逐条耗时比里最大的那个（信息打印用） */
+let worstRatio = 0;
+let worstRatioWho = '';
 let improved = 0;
 let worsened = 0;
 let enabledMs = 0;
@@ -256,16 +268,24 @@ for (const r of wbRules) {
   if (rb && ra.hits > rb.hits) improved += 1;
   if (rb && ra.hits < rb.hits) worsened += 1;
 
-  const ratio = rb && rb.ms > 5 ? (ra.ms / rb.ms).toFixed(1) : '—';
+  const ratio = rb && rb.ms > 5 ? ra.ms / rb.ms : 0;
+  if (ratio > worstRatio) {
+    worstRatio = ratio;
+    worstRatioWho = `${r.name}（折算 ${ra.ms.toFixed(0)}ms / ASCII ${rb ? rb.ms.toFixed(0) : '—'}ms，\\b×${cnt.b} \\B×${cnt.B}）`;
+  }
   console.log(
     `  ${String(r.name).slice(0, 22).padEnd(24)} `
       + `enabled=${r.isEnabled ? 'Y' : 'n'} \\b×${cnt.b}\\B×${cnt.B} `
       + `| 折算 命中${String(ra.hits).padStart(4)} ${ra.ms.toFixed(1).padStart(7)}ms `
       + `| ASCII 命中${String(rb ? rb.hits : '×').padStart(4)} ${rb ? rb.ms.toFixed(1).padStart(7) + 'ms' : '       ×'} `
-      + `| 耗时比 ${String(ratio).padStart(5)}`,
+      + `| 耗时比 ${String(ratio ? ratio.toFixed(1) : '—').padStart(5)}`,
   );
 
-  if (ra.ms > 800) tooSlow.push(`${r.name}：${ra.ms.toFixed(0)}ms（\\b×${cnt.b} \\B×${cnt.B}）`);
+  // E：**相对**开销（本次改动真正控制的东西）。ASCII 版太快的（<5ms）信噪比不足 ⇒ 跳过比值，只看硬天花板。
+  if (rb && rb.ms >= 5 && ra.ms > rb.ms * 4 + 50) {
+    deltaSlow.push(`${r.name}：折算 ${ra.ms.toFixed(0)}ms / ASCII ${rb.ms.toFixed(0)}ms（${(ra.ms / rb.ms).toFixed(1)}×，\\b×${cnt.b}）`);
+  }
+  if (ra.ms > 3000) hardSlow.push(`${r.name}：${ra.ms.toFixed(0)}ms（\\b×${cnt.b} \\B×${cnt.B}）`);
   if (r.isEnabled && r.scopeContent) {
     enabledMs += ra.ms;
     enabledCount += 1;
@@ -284,7 +304,12 @@ console.log('\n===== C/D/E 结论 =====');
 check(compileFail === 0, `C ★ 折算版 0 条编译失败（失败 ${compileFail} 条）`);
 check(improved > 0, `D ★ 至少有一条规则「折算后命中**更多**」（命中增加的条数 ${improved}）—— 这正是本次改动的目的`);
 check(worsened === 0, `D-b ★ 没有规则「折算后命中**更少**」（更少的条数 ${worsened}）—— 若不为 0 说明折算写反了`);
-check(tooSlow.length === 0, `E ★ 性能：没有规则超过 800ms 阈值${tooSlow.length ? '：' + tooSlow.join(' | ') : ''}`);
+check(
+  deltaSlow.length === 0,
+  `E ★ 性能：折算相对 ASCII 的额外开销可接受（逐条 ≤ ASCII×4+50ms）`
+    + `${deltaSlow.length ? '：' + deltaSlow.join(' | ') : `；最差比值 ${worstRatio.toFixed(1)}× —— ${worstRatioWho || '（无可用对照）'}`}`,
+);
+check(hardSlow.length === 0, `E-b ★ 无规则超过 3000ms 硬天花板${hardSlow.length ? '：' + hardSlow.join(' | ') : ''}`);
 if (improved === 0 && wbRules.length > 0) {
   console.log('  ⚠️ 一条都没变多 ⇒ 这份语料没有覆盖到 `\b` 的差异点（或规则本身与该语料无关）⇒ 如实报告，别当成通过。');
 }
