@@ -268,18 +268,29 @@ export function contractToShelfBook(c: ContractShelfBook): ShelfBook {
      * 否则会在界面上显示成「本书显式设为…」而其实用户从没设过。
      */
     useReplaceRule: c.readConfig?.useReplaceRule ?? null,
+    /**
+     * ★ `#261` 手动规则集（上游 `Book.ReadConfig.manualReplaceRuleIds`）。**双向**映射 ——
+     *   第一版只映射了 `useReplaceRule` ⇒ 界面勾了能生效、重启就丢（探针 M3 抓到）。
+     * ⚠️ 空数组归一成 `null`（与「没设过」同义），避免每次对齐都写一堆 `[]` 噪音。
+     */
+    manualReplaceRuleIds: c.readConfig?.manualReplaceRuleIds?.length ? c.readConfig.manualReplaceRuleIds : null,
   };
 }
 
 /**
- * 本仓 `ShelfBook` → 契约 `readConfig` 列（`#260`）。
+ * 本仓 `ShelfBook` → 契约 `readConfig` 列（`#260` / `#261`）。
  *
- * 只有 `useReplaceRule != null` 时才写列（整列 JSON），否则写 `null`（= 不设置）。
- * 其余 18 个字段用契约默认值占位 —— 它们**没有数据源**，写进去也不会被读回（读回时只看 `useReplaceRule`）。
+ * 只有 `useReplaceRule != null` **或** 勾了手动规则集时才写列（整列 JSON），否则写 `null`。
+ * 其余字段用契约默认值占位 —— 它们**没有数据源**，写进去也不会被读回（读回时只看这两个键）。
  */
 function readConfigFromBook(b: ShelfBook): BookReadConfig | null {
-  if (b.useReplaceRule == null) return null;
-  return { ...emptyBookReadConfig(), useReplaceRule: b.useReplaceRule };
+  const manual = b.manualReplaceRuleIds?.length ? b.manualReplaceRuleIds : null;
+  if (b.useReplaceRule == null && !manual) return null;
+  return {
+    ...emptyBookReadConfig(),
+    useReplaceRule: b.useReplaceRule ?? null,
+    manualReplaceRuleIds: manual ?? [],
+  };
 }
 
 /** 引擎 payload（任意 JSON）→ 契约的 `payload`（**JSON 字符串**或 `null`） */

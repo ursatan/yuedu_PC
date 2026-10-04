@@ -38,7 +38,10 @@ import {
   registerSyncTarget,
   writeLocal,
 } from '../utils/server-sync';
-import { applyReplaceRules, effectiveRules, useReplaceRuleFor } from '../utils/replace-rules';
+import {
+  applyReplaceRules, effectiveRules, useReplaceRuleFor,
+  manualReplaceSets, manualCandidates, type ManualReplaceSets,
+} from '../utils/replace-rules';
 
 const RULES_KEY = 'yuedu-replace-rules';
 const RULES_PENDING_KEY = 'yuedu-replace-rules-pending';
@@ -53,6 +56,13 @@ export interface ReplaceBookCtx {
   useReplaceRule?: boolean | null;
   /** 图片书源默认关闭净化（上游 `Book.getUseReplaceRule()`） */
   isImage?: boolean;
+  /**
+   * `#261` **手动规则集**：本书勾中的规则 id（`BookReadConfig.manualReplaceRuleIds`）。
+   * 只在**全局手动模式**打开时才起作用（见 `manualMode`）；非空即接管 ⇒ 全局规则一条都不跑。
+   */
+  manualRuleIds?: number[] | null;
+  /** `#261` 全局手动模式开关（`GlobalReaderPrefs.manualReplaceRuleEnabled`）。 */
+  manualMode?: boolean;
 }
 
 /** `#257`：`@js:` 脚本的 `chapter` / `book` 绑定（上游 `RegexExtensions.replace(…, chapter, replaceBook)`） */
@@ -211,8 +221,29 @@ export const useReplaceRulesStore = defineStore('replaceRules', () => {
    *                      上游 `AppConfig.kt:680`，默认 **true**）—— 由调用方从 prefs 传入，
    *                      **不要**在这里再去读一次（避免两处来源不一致）。
    */
+  /**
+   * `#261` 这本书**本次**用哪套规则 + 到底跑不跑。
+   *
+   * ★ 优先级（照抄上游 `ReadBook.kt:1270-1289`）：
+   *   全局手动模式 **且** 本书勾了规则 ⇒ **手动集接管**：
+   *   · 跑不跑 = 手动集非空（书的 `useReplaceRule` 与全局 `replaceEnableDefault` **都失效**）；
+   *   · 用哪些 = 手动集（**按 id** 取 ⇒ 无视 `isEnabled` / `scope`，只按 scopeTitle/scopeContent 分流）；
+   *   否则 ⇒ 老路径（全局规则 + scope 匹配 + 本书开关/全局默认三分支）。
+   */
+  function planFor(book: ReplaceBookCtx, globalDefault: boolean): {
+    enabled: boolean;
+    manual: ManualReplaceSets | null;
+  } {
+    const ids = book.manualRuleIds ?? null;
+    if (book.manualMode && ids && ids.length) {
+      const manual = manualReplaceSets(rules.value, ids);
+      return { enabled: manual.enabled, manual };
+    }
+    return { enabled: useReplaceRuleFor(book, globalDefault), manual: null };
+  }
+
   function enabledFor(book: ReplaceBookCtx, globalDefault: boolean): boolean {
-    return useReplaceRuleFor(book, globalDefault);
+    return planFor(book, globalDefault).enabled;
   }
 
   /**
@@ -232,8 +263,10 @@ export const useReplaceRulesStore = defineStore('replaceRules', () => {
     globalDefault: boolean,
     js?: ReplaceJsContext,
   ): { paragraphs: string[]; used: number[] } {
-    if (!enabledFor(book, globalDefault)) return { paragraphs, used: [] };
-    const rs = effectiveRules(rules.value, 'content', { name: book.name, origin: book.origin });
+    const plan = planFor(book, globalDefault);
+    if (!plan.enabled) return { paragraphs, used: [] };
+    // ★ `#261`：手动集非空 ⇒ **只跑手动集**（全局规则一条都不跑）
+    const rs = plan.manual ? plan.manual.content : effectiveRules(rules.value, 'content', { name: book.name, origin: book.origin });
     if (!rs.length) return { paragraphs, used: [] };
     const joined = paragraphs.join('\n');
     const { text, used } = applyReplaceRules(joined, rs, {
@@ -251,8 +284,9 @@ export const useReplaceRulesStore = defineStore('replaceRules', () => {
     globalDefault: boolean,
     js?: ReplaceJsContext,
   ): { title: string; used: number[] } {
-    if (!enabledFor(book, globalDefault)) return { title, used: [] };
-    const rs = effectiveRules(rules.value, 'title', { name: book.name, origin: book.origin });
+    const plan = planFor(book, globalDefault);
+    if (!plan.enabled) return { title, used: [] };
+    const rs = plan.manual ? plan.manual.title : effectiveRules(rules.value, 'title', { name: book.name, origin: book.origin });
     if (!rs.length) return { title, used: [] };
     const r = applyReplaceRules(title, rs, {
       keepNonEmpty: true,
@@ -274,6 +308,9 @@ export const useReplaceRulesStore = defineStore('replaceRules', () => {
     remove,
     removeMany,
     toggle,
+    // `#261` 手动规则集：候选列表（排除纯源规则，不排除已停用）—— 对**当前库**求值
+    manualCandidates: () => manualCandidates(rules.value),
+    manualSets: (ids: readonly number[]) => manualReplaceSets(rules.value, ids),
     enabledFor,
     applyContent,
     applyTitle,

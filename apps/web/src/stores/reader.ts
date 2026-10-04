@@ -230,6 +230,17 @@ export interface ShelfBook {  /**
    * 原先映射层把它写成恒 `null`（`user-map.ts:146`），于是「本书级」永远退化成「跟全局」。
    */
   useReplaceRule?: boolean | null;
+
+  /**
+   * `#261` **手动规则集**：这本书勾中的净化规则 id —— 对齐上游
+   * `Book.ReadConfig.manualReplaceRuleIds`（`Book.kt:513`，默认空数组）。
+   *
+   * ⚠️ 只在**全局手动模式**打开（`GlobalReaderPrefs.manualReplaceRuleEnabled`）时才起作用；
+   * 一旦非空就**接管**：全局规则一条都不跑，且跑不跑由它决定（书的开关与全局默认失效），
+   * 取规则只按 id（**无视 `isEnabled` 与 `scope`**）。详见 `utils/replace-rules.ts` 的
+   * `manualReplaceSets`（纯函数 + 单测）。
+   */
+  manualReplaceRuleIds?: number[] | null;
 }
 
 /** 观影历史（影视详情/播放时记录） */
@@ -490,6 +501,11 @@ export const useReaderStore = defineStore('reader', () => {
    */
   const currentBookUseReplaceRule = computed<boolean | null>(
     () => currentShelfBook.value?.useReplaceRule ?? null,
+  );
+
+  /** `#261` 当前这本书勾中的手动规则 id（空/null = 不启用手动集） */
+  const currentBookManualRuleIds = computed<number[] | null>(
+    () => currentShelfBook.value?.manualReplaceRuleIds ?? null,
   );
 
   /** 当前这本书**生效的**净化开关（界面显示「开/关」读它，别直接读 `prefs`） */
@@ -2189,6 +2205,9 @@ export const useReaderStore = defineStore('reader', () => {
       origin: sourceId.value,
       useReplaceRule: currentBookUseReplaceRule.value,
       isImage: detail.value?.kind === 'image',
+      // `#261` 手动规则集：本书勾选的 ids + 全局开关（非空即接管 ⇒ 全局规则一条不跑）
+      manualRuleIds: currentBookManualRuleIds.value,
+      manualMode: prefs.value.manualReplaceRuleEnabled,
     };
     const g = prefs.value.replaceEnableDefault;
     /**
@@ -2704,6 +2723,19 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   /**
+   * `#261` 写本书的手动规则集。
+   * @returns 是否写入成功 —— 书**不在书架**时返回 `false`（与 `setBookUseReplaceRule` 同约定：
+   *          不偷偷把书加进书架）。调用方据此如实提示。
+   */
+  function setBookManualRuleIds(ids: number[] | null): boolean {
+    const b = currentShelfBook.value;
+    if (!b) return false;
+    b.manualReplaceRuleIds = ids && ids.length ? [...ids] : null;
+    saveShelf();
+    return true;
+  }
+
+  /**
    * 用**离线缓存里的原文**重新跑一遍当前章 —— **不联网**（`cache:'read'`）。
    *
    * ★ 为什么必须有这一步：净化只在**展示时**做、缓存里存的是**原文**
@@ -2729,6 +2761,8 @@ export const useReaderStore = defineStore('reader', () => {
     patchReadStyle, patchBookReadStyle, clearBookReadStyle,
     // `#260` 本书级净化开关 + 「起效的替换规则」+ 改完不联网重跑本章
     replaceEnabled, currentBookUseReplaceRule, setBookUseReplaceRule,
+    // `#261` 手动规则集
+    currentBookManualRuleIds, setBookManualRuleIds,
     effectiveReplaceIds, reloadCurrentChapter,
     // 界面主题 / 封面配置（`#163`）
     uiTheme, uiIsNight, uiBgIsLight, uiThemeVars, uiCoverParams, activeUiThemeName,

@@ -37,6 +37,7 @@ import type { ReplaceRule } from '@yuedu/core/contract';
 import ReplaceRuleDialog from './ReplaceRuleDialog.vue';
 // `#260`：起效的替换规则列表（对齐上游 `EffectiveReplacesDialog`）
 import EffectiveReplacesDialog from './EffectiveReplacesDialog.vue';
+import ManualReplaceRulesDialog from './ManualReplaceRulesDialog.vue';
 // `#256` 高亮样式对话框（点已有高亮 → 动作栏「样式」）
 import HighlightStyleDialog from './HighlightStyleDialog.vue';
 // `#221`：页眉 / 页脚的模板解析（纯函数在契约层，UI 只负责取值与渲染）
@@ -1129,6 +1130,8 @@ const noteText = ref('');
 const replaceDraft = ref<ReplaceRule | null>(null);
 /** `#260`：起效的替换规则列表（对齐上游 `EffectiveReplacesDialog`） */
 const effReplacesOpen = ref(false);
+/** `#261` 手动规则集对话框 */
+const manualRulesOpen = ref(false);
 /**
  * `#256` 点已有高亮弹出的**动作栏**（对齐上游 `showHighlightActionMenu`，
  * `ReadBookActivity.kt:1148-1183`：样式 / 备注 / 创建规则 / 复制 / 删除）。
@@ -2078,6 +2081,7 @@ function runTool(id: ReaderToolId): void {
   else if (id === 'style') readStyleOpen.value = true;
   else if (id === 'replace') toggleReplace();
   else if (id === 'effectiveReplaces') effReplacesOpen.value = true;
+  else if (id === 'manualRules') manualRulesOpen.value = true;
 }
 
 /**
@@ -2977,6 +2981,8 @@ watch(
 
     <!-- `#260` 起效的替换规则（对齐上游 `EffectiveReplacesDialog`） -->
     <EffectiveReplacesDialog v-if="effReplacesOpen" @close="effReplacesOpen = false" />
+    <!-- `#261` 手动规则集 -->
+    <ManualReplaceRulesDialog v-if="manualRulesOpen" @close="manualRulesOpen = false" />
 
     <!--
       `#256` 点已有高亮弹出的**动作栏**（对齐上游 `showHighlightActionMenu`：

@@ -13,7 +13,9 @@
  */
 export type ReaderToolId =
   | 'back' | 'switch' | 'refresh' | 'readAloud' | 'search' | 'cache' | 'style'
-  | 'replace' | 'effectiveReplaces';
+  | 'replace' | 'effectiveReplaces'
+  // `#261` 手动规则集（上游 `menu_manual_replace_rule`）
+  | 'manualRules';
 
 export interface ReaderToolDef {
   id: ReaderToolId;
@@ -57,6 +59,14 @@ export const READER_TOOLS: ReadonlyArray<ReaderToolDef> = [
    * ⚠️ 上游的 ✕ 是把该条**全局规则**置为 `isEnabled = false`（不是「本书不用」），照抄。
    */
   { id: 'effectiveReplaces', label: '起效替换', icon: '≡' },
+  /**
+   * `#261` **手动规则集**（上游 `menu_manual_replace_rule`）。
+   *
+   * ⚠️ 上游它是与「启用替换」**互斥**的第二个模式（全局开关 `AppConfig.manualReplaceRule`
+   * 控制显隐）；本仓菜单空间有限且要「按钮藏了也能找到」⇒ **两项都收在「更多」里**，
+   * 模式开关放到对话框顶部（同一处能开能勾选，比藏在别处更好找）。
+   */
+  { id: 'manualRules', label: '手动规则集', icon: '☰' },
 ];
 
 const STORE_KEY = 'yuedu.reader.toolbar.pins';
@@ -74,6 +84,7 @@ const DEFAULT_PINS: Record<ReaderToolId, boolean> = {
   replace: false,
   // `#260`：起效替换同理，默认收进「更多」（它是一个「查看当前状态」的入口，不必常驻标题栏）
   effectiveReplaces: false,
+  manualRules: false, // `#261`：默认收进「更多」
 };
 
 /**
