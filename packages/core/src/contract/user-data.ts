@@ -2173,6 +2173,121 @@ export function emptyReplaceRule(id: number = Date.now()): ReplaceRule {
   };
 }
 
+/* ---------------- `#266` 净化规则导入：解析与判重（预览 = 入库同一份实现） ----------------
+ * 为什么放契约层而不是服务端：规则的**写权威在前端 store**（`useReplaceRulesStore.upsert`
+ * → reconcile 全量对齐服务端）⇒ 导入提交走前端既有写路径；解析/判重做成纯函数，
+ * 前端预览、服务端 URL 抓取预览、单测三方共用同一份实现，不会出现
+ * 「预览说 29 条新增、导入却 0 条」那种两边各写一套的漂移。
+ */
+
+/**
+ * 判重 key：**同名 + 同查找内容** ⇒ 视为同一条规则。
+ *
+ * ★ `replacement` **不参与判重**（`#266` 探针 C 段抓到的真缺陷）：判重若把「替换为」也算进
+ *   身份，用户导入「同一条规则的修正版」（改了替换内容）会被判成**新增**，「重复 → 覆盖」
+ *   永远轮不到 —— 而覆盖要改的**恰恰就是** replacement 这类内容字段。
+ *   ⇒ 身份 = 「找什么」（name + pattern）；「换成什么」（replacement / scope / 开关 / 分组）
+ *   都是内容，由「跳过 / 覆盖」决定去留。
+ * ★ **不做 trim**：pattern 的首尾空白是有语义的（正则里 `\s`、字面量空格），trim 会把
+ * 本不相同的两条误判成重复。
+ */
+export function replaceRuleDedupeKey(r: Pick<ReplaceRule, 'name' | 'pattern'>): string {
+  return `${r.name}\u0000${r.pattern}`;
+}
+
+/** 导入解析结果（不含判重 —— 判重要对照「现有库」，由调用方拿 {@link replaceRuleDedupeKey} 做） */
+export interface ReplaceRuleImportParse {
+  /** 解析出的候选条目总数（含错误条） */
+  parsedTotal: number;
+  /** 规范化后的规则（`id` 恒为 0 占位 —— 真实 id 由提交方在入库那一刻分配） */
+  rules: ReplaceRule[];
+  errors: Array<{ index: number; reason: string }>;
+  /** 原文前 140 字符（UI 预览） */
+  preview: string;
+}
+
+/** 布尔字段宽容化：接受 true/false、1/0、"true"/"false"、"1"/"0"（Legado 导出常是布尔，手写清单常是数字） */
+function importBool(v: unknown, dflt: boolean): boolean {
+  if (v === true || v === 1) return true;
+  if (v === false || v === 0) return false;
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
+    if (s === 'true' || s === '1') return true;
+    if (s === 'false' || s === '0') return false;
+  }
+  return dflt;
+}
+
+/**
+ * 解析净化规则导入文本（用户 2026-10-04 `#266`）。
+ *
+ * 接受：规则对象 / 规则对象数组（字段名 = 本仓契约 = 上游 `ReplaceRule.kt` 的 Kotlin 字段名
+ * —— 上游实体没有 `@SerializedName`，序列化键就是字段名，两边天然同名）。
+ * 缺省字段取 {@link emptyReplaceRule} 的默认值；`pattern` 为空 ⇒ 该条记为**错误**
+ * （空规则永不生效，本仓编辑对话框也禁止保存空 pattern —— 同一条纪律）。
+ * ⚠️ **不信任输入里的 `id` / `order`**：id 撞上现有库会把无关规则整条覆盖；
+ * order 是库内全量排序的槽位，导入件里的值没有意义 ⇒ 两者一律丢弃，入库时重新分配。
+ */
+export function parseReplaceRuleImport(input: string | unknown): ReplaceRuleImportParse {
+  const preview = typeof input === 'string' ? input.trim().slice(0, 140) : JSON.stringify(input ?? '').slice(0, 140);
+  let parsed: unknown = input;
+  if (typeof input === 'string') {
+    const t = input.trim();
+    if (!t) {
+      return { parsedTotal: 0, rules: [], errors: [{ index: 0, reason: '内容为空' }], preview };
+    }
+    try {
+      parsed = JSON.parse(t);
+    } catch {
+      return {
+        parsedTotal: 0,
+        rules: [],
+        errors: [{ index: 0, reason: '不是合法的规则 JSON（应为净化规则对象或其数组）' }],
+        preview,
+      };
+    }
+  }
+  const list: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+  const rules: ReplaceRule[] = [];
+  const errors: Array<{ index: number; reason: string }> = [];
+  const base = emptyReplaceRule(0);
+  list.forEach((it, i) => {
+    if (!it || typeof it !== 'object' || Array.isArray(it)) {
+      errors.push({ index: i + 1, reason: `第 ${i + 1} 条不是 JSON 对象` });
+      return;
+    }
+    const o = it as Record<string, unknown>;
+    const pattern = typeof o['pattern'] === 'string' ? o['pattern'] : o['pattern'] == null ? '' : String(o['pattern']);
+    if (!pattern) {
+      errors.push({ index: i + 1, reason: `第 ${i + 1} 条缺少 pattern（查找内容）—— 空规则永不生效` });
+      return;
+    }
+    const strOf = (k: string): string => (typeof o[k] === 'string' ? (o[k] as string) : '');
+    const nulOrStr = (k: string): string | null => {
+      const s = strOf(k).trim();
+      return s ? s : null;
+    };
+    const t = Number(o['timeoutMillisecond']);
+    rules.push({
+      ...base,
+      name: strOf('name'),
+      group: nulOrStr('group'),
+      pattern,
+      replacement: strOf('replacement'),
+      scope: nulOrStr('scope'),
+      scopeTitle: importBool(o['scopeTitle'], base.scopeTitle),
+      scopeSource: importBool(o['scopeSource'], base.scopeSource),
+      scopeContent: importBool(o['scopeContent'], base.scopeContent),
+      excludeScope: nulOrStr('excludeScope'),
+      isEnabled: importBool(o['isEnabled'], base.isEnabled),
+      isRegex: importBool(o['isRegex'], base.isRegex),
+      timeoutMillisecond: Number.isFinite(t) && t >= 0 ? Math.round(t) : base.timeoutMillisecond,
+      order: REPLACE_RULE_ORDER_DEFAULT,
+    });
+  });
+  return { parsedTotal: list.length, rules, errors, preview };
+}
+
 /** {@link BookGroup} 默认值（`BookGroup.kt:15-30`；`bookSort = -1` 表示跟随全局） */
 export function emptyBookGroup(groupId: number = 1, groupName = ''): BookGroup {
   return {

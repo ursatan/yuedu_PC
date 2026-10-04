@@ -65,6 +65,7 @@ import {
   emptyBookmark,
   emptyBookHighlight,
   emptyReplaceRule,
+  parseReplaceRuleImport,
   emptyBookGroup,
   netGuardConfig,
   netStats,
@@ -778,6 +779,16 @@ app.delete<{ Querystring: { id?: string } }>('/api/user/replace-rules', async (r
   const id = qNum(req.query.id);
   if (id === undefined) return reply.code(400).send({ error: 'ID_REQUIRED' });
   return { ok: await store.deleteReplaceRule(id), id };
+});
+
+// `#266` 导入预览（**不写任何状态**）：text 直传；URL 由服务端抓取（绕开浏览器 CORS）。
+// 解析与规范化在 @yuedu/core 的 parseReplaceRuleImport（与前端预览、提交共用同一份实现）。
+// ★ 判重不在这里做：规则的写权威在前端 store（upsert → reconcile），
+//   「新增/重复」分类由前端对照现有库 + 批内去重完成，提交也由前端走既有 upsert 路径。
+app.post<{ Body: { text?: string; url?: string } }>('/api/user/replace-rules/import-preview', async (req, reply) => {
+  const got = await resolveImportInput(req.body);
+  if (!got.ok) return reply.code(400).send({ error: got.error });
+  return { ...parseReplaceRuleImport(got.text), bytes: Buffer.byteLength(got.text, 'utf-8') };
 });
 
 /* ---------------- 字典规则（`#189`：此前只存前端 localStorage ⇒ 5173/3000 两个 origin 互不相通） ---------------- */

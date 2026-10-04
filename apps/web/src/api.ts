@@ -447,3 +447,23 @@ export async function importCommit(body: ImportInput & { dedupe?: 'skip' | 'over
   if (!r.ok) throw new Error(String(j.error ?? r.status));
   return j as ImportResult;
 }
+
+/** `#266` 净化规则导入预览（服务端只负责「text 直传 / URL 抓取」+ 调 core 的解析纯函数） */
+export interface ReplaceRuleImportPreview {
+  parsedTotal: number;
+  rules: Array<Record<string, unknown>>;
+  errors: Array<{ index: number; reason: string }>;
+  preview: string;
+  bytes: number;
+}
+
+export async function replaceRuleImportPreview(body: { text?: string; url?: string }): Promise<ReplaceRuleImportPreview> {
+  const r = await fetchOrExplain(`${BASE}/user/replace-rules/import-preview`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as ReplaceRuleImportPreview;
+}

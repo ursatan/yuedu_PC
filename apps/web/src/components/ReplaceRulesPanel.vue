@@ -25,6 +25,7 @@ import type { ReplaceRule } from '@yuedu/core';
 import { useReplaceRulesStore } from '../stores/replaceRules';
 import { toast } from '../toast';
 import ReplaceRuleDialog from './ReplaceRuleDialog.vue';
+import ImportReplaceRulesDialog from './ImportReplaceRulesDialog.vue';
 
 const rules = useReplaceRulesStore();
 const editing = ref<ReplaceRule | null>(null);
@@ -35,6 +36,9 @@ const filterGroup = ref('');
 const selectedIds = ref<Set<number>>(new Set());
 /** 拷贝/粘贴用的剪贴板缓冲（同浏览器会话内也可用） */
 let clipboardBuffer: ReplaceRule[] | null = null;
+/** `#266` 导入对话框：`showImport` 开关；`importInitialText` = 「粘贴」按钮带进来的剪贴板原文 */
+const showImport = ref(false);
+const importInitialText = ref('');
 
 onMounted(() => rules.ensureLoaded());
 
@@ -82,7 +86,7 @@ function toggleAll(): void {
   selectedIds.value = allShownSelected.value ? new Set() : new Set(shownIds.value);
 }
 
-/* ---------------- 拷贝 / 粘贴规则 ---------------- */
+/* ---------------- 拷贝 / 粘贴 / 导入（`#266`） ---------------- */
 async function copyRules(): Promise<void> {
   const list = selectedRules.value.length ? selectedRules.value : rules.sorted;
   if (!list.length) {
@@ -98,32 +102,45 @@ async function copyRules(): Promise<void> {
     toast('已复制到内部缓冲（浏览器未授权剪贴板）', 'info');
   }
 }
+
+/**
+ * `#266`（用户 2026-10-04）：旧「粘贴」把剪贴板规则**直接增量灌进列表**（一律给新 id、
+ * 无重复/错误判断）⇒ 同一批导入两次就是两份（`#259` 实测库里 51 组同名同长度重复）。
+ * 现在：读剪贴板 ⇒ 弹**预览对话框**（解析条数、新增/重复/错误），确认后才导入。
+ */
 async function pasteRules(): Promise<void> {
-  let list: ReplaceRule[] | null = clipboardBuffer;
-  if (!list) {
+  let text = '';
+  if (clipboardBuffer) {
+    text = JSON.stringify(clipboardBuffer, null, 2);
+  } else {
     try {
-      const text = await navigator.clipboard.readText();
-      const parsed = JSON.parse(text) as ReplaceRule | ReplaceRule[];
-      list = Array.isArray(parsed) ? parsed : [parsed];
+      text = await navigator.clipboard.readText();
     } catch {
-      toast('剪贴板里没有可识别的规则 JSON', 'warn');
+      toast('浏览器未授权读取剪贴板 —— 可用「导入」粘贴文本', 'warn');
       return;
     }
   }
-  if (!list.length) {
-    toast('没有可粘贴的规则', 'warn');
+  if (!text.trim()) {
+    toast('剪贴板是空的', 'warn');
     return;
   }
-  // 粘贴时一律给新 id，避免覆盖已有规则
-  const maxOrder = rules.sorted.reduce((m, r) => Math.max(m, r.order), 0);
-  list.forEach((r, i) => {
-    rules.upsert({
-      ...r,
-      id: Date.now() + i,
-      order: maxOrder + 1 + i,
-    });
-  });
-  toast(`已粘贴 ${list.length} 条规则`, 'ok');
+  importInitialText.value = text;
+  showImport.value = true;
+}
+
+/** 「导入」入口（拷贝按钮前）：粘贴文本 / 上传文件 / 粘贴 URL 三通道，同一套预览确认 */
+function openImport(): void {
+  importInitialText.value = '';
+  showImport.value = true;
+}
+function onImported(r: { inserted: number; updated: number; skipped: number; failed: number }): void {
+  showImport.value = false;
+  const parts: string[] = [];
+  if (r.inserted) parts.push(`新增 ${r.inserted}`);
+  if (r.updated) parts.push(`覆盖 ${r.updated}`);
+  if (r.skipped) parts.push(`跳过重复 ${r.skipped}`);
+  if (r.failed) parts.push(`错误 ${r.failed}（未导入）`);
+  toast(parts.length ? `导入完成：${parts.join(' · ')}` : '没有可导入的规则', r.inserted || r.updated ? 'ok' : 'warn');
 }
 
 /* ---------------- 批量操作 ---------------- */
@@ -236,8 +253,9 @@ function move(r: ReplaceRule, dir: -1 | 1) {
           <option value="">全部分组</option>
           <option v-for="g in rules.groupNames" :key="g" :value="g">{{ g }}</option>
         </select>
+        <button class="btn sm" data-rr-import @click="openImport">导入</button>
         <button class="btn sm" @click="copyRules">拷贝</button>
-        <button class="btn sm" @click="pasteRules">粘贴</button>
+        <button class="btn sm" data-rr-paste @click="pasteRules">粘贴</button>
         <button class="btn sm ok" data-rr-new @click="startNew">＋ 新建规则</button>
       </div>
     </div>
@@ -325,6 +343,12 @@ function move(r: ReplaceRule, dir: -1 | 1) {
     <ReplaceRuleDialog
       v-if="editing" :rule="editing" :creating="editingIsNew"
       @close="cancel()" @save="onDialogSave"
+    />
+
+    <!-- `#266` 导入预览：粘贴按钮把剪贴板原文经 `importInitialText` 带进来直接预览 -->
+    <ImportReplaceRulesDialog
+      v-if="showImport" :initial-text="importInitialText"
+      @close="showImport = false" @imported="onImported"
     />
   </div>
 </template>

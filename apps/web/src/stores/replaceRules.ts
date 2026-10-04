@@ -141,6 +141,19 @@ export const useReplaceRulesStore = defineStore('replaceRules', () => {
     save();
   }
 
+  /**
+   * `#266` 批量 upsert：**只落一次盘**（逐条 `upsert` 会触发 N 次 reconcile 全量对齐 ——
+   * 导入 50 条就是 50 次网络推送）。内存语义与逐条 upsert 完全一致。
+   */
+  function upsertMany(list: ReplaceRule[]): void {
+    for (const r of list) {
+      const i = rules.value.findIndex((x) => x.id === r.id);
+      if (i >= 0) rules.value[i] = { ...r };
+      else rules.value.push({ ...r });
+    }
+    if (list.length) save();
+  }
+
   function newRule(): ReplaceRule {
     /** 新规则排最后（`order` 取当前最大值 + 1；上游默认 `Int.MIN_VALUE`，那条会被排到最前） */
     const maxOrder = rules.value.reduce((m, r) => Math.max(m, r.order), 0);
@@ -225,6 +238,7 @@ export const useReplaceRulesStore = defineStore('replaceRules', () => {
     hydrate,
     ensureLoaded,
     upsert,
+    upsertMany,
     newRule,
     remove,
     toggle,
