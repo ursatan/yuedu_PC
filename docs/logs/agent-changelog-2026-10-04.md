@@ -401,3 +401,23 @@ backlog 原写「用户库 **17 条**规则依赖」。拿库的**副本**（`tm
   （等待信号从 AA 改成 BB —— AA 基线就有，重跑未完成会抓到旧文本）。
 - probe-261 16/16 ×2（:3577/:3588 换端口）· web 297/297 · typecheck 7 包 0 错。
 - 剩：#262（高亮规则全链路）→ 回主线 #208（WebDAV 同步 + 源分享口令）。
+
+---
+
+## #273/#274 —— 2026-10-05 跨源搜索归并 + 换源（801407b + f3b575b）
+
+- 参考 F:/OmniFlow（aggregate-search.ts / searchSession.ts / bookSession.ts / SourceSwitchDialog.vue），
+  用 Explore 代理全量精读四个文件后按行号移植语义；架构映射：OmniFlow 前端直连 ⇒ 本仓服务端 SSE
+  ⇒ 归并/分页/懒加载落前端 store，服务端只加 sourceIds 白名单（白名单模式跳过 limit 截断）。
+- #273：utils/search-merge.ts 纯函数（normalizeTitleForDedup 照抄 + aggregatePerSrc，dedup key 不用 md5）
+  · store 重写（per-src 隔离 / 聚合 computed / 前N池+idle懒加载 / 连续3次失败才noMore / 失败源放回idle）
+  · SearchView 源chips着色 + 聚合卡「N源」+ 每源直达 + 单源按页平铺。
+- #274：SourceSwitchDialog（同类限定 + limit 30 + 渐进渲染 + 当前源禁用 + 会话隔离）
+  · switchBookSource 双写（旧条目保留）+ 按章节名定位续读（找不到回落第一章）。
+- ★ 坑（两次都是「源 kind」）：**源的 kind = 引擎名**（demo/legado/maccms），不是 item 的 book/video ——
+  换源对话框直接传 kinds:['book'] 会过滤成空池；修法 = item kind→引擎 kind 映射表。
+  另一坑：换源搜索不隔离静态源目录时候选 491 源，沙箱无网全卡 ⇒ 探针实例必须 YUEDU_BOOK_DIR=空目录。
+- 探针坑：SourceSwitchDialog 的 S1 waitFor 第一版在 loading 阶段就拿到 truthy 返回（同 #261 M3 自伤款）——
+  waitFor 的判据必须等「终态」而不是「元素出现」。
+- probe-273 16/16 ×2 · probe-274 12/12 ×2 · web 305/305（+8）· typecheck 0 错。
+- 服务端改动（hub.ts + 路由）⇒ **需重打 bundle 并重启 3000**。
