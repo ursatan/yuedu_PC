@@ -6,7 +6,7 @@ import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
 // `#163`：界面主题（内置壁纸预设 + 给 <input type=color> 的 6 位归一）
 import { WALLPAPER_PRESETS, toRrGgBb } from '../styles/ui-theme';
 // `#206`：主题包的导入/导出（格式与校验见 utils/theme-transfer.ts 的上游依据）
-import { themeBundleFileName } from '../utils/theme-transfer';
+import { themeBundleFileName, inspectThemeBundle } from '../utils/theme-transfer';
 // `#144`：用户全局净化（替换）规则面板
 import ReplaceRulesPanel from '../components/ReplaceRulesPanel.vue';
 // `#201`：用户数据导出/导入（导入后要重新对齐这些 store）
@@ -47,10 +47,42 @@ function onImportThemesFile(e: Event): void {
   const f = el.files?.[0];
   el.value = ''; // 允许重复选同一个文件
   if (!f) return;
+  void (async () => {
+    const text = await f.text();
+    // ★ `#267`：先**预览**再确认（原来是选完文件直接 merge 进库）。
+    //   解析/校验用 `inspectThemeBundle`（与正式导入 `importUiThemes` 内部同一个纯函数
+    //   ⇒ 预览说几套就是几套，不会「预览 3 套导入 0 套」）。
+    const insp = inspectThemeBundle(text);
+    if (insp.error) {
+      themeXferMsg.value = '导入失败：' + insp.error;
+      window.alert(themeXferMsg.value);
+      return;
+    }
+    themePreviewText.value = text;
+    themePreview.value = insp;
+  })();
+}
+
+/** `#267` 主题导入预览对话框的状态 */
+const themePreviewText = ref('');
+const themePreview = ref<ReturnType<typeof inspectThemeBundle> | null>(null);
+/** 重复处理：merge = 同名覆盖；keepExisting = 同名跳过（`importUiThemes` 原生两种模式） */
+const themePreviewMode = ref<'merge' | 'keepExisting'>('merge');
+/** 与现有命名主题同名 ⇒ 预览里标「重复」 */
+const themePreviewDupNames = computed(() => {
+  if (!themePreview.value) return new Set<string>();
+  const names = new Set(reader.prefs.uiThemes.map((t) => t.themeName));
+  return new Set(themePreview.value.valid.filter((t) => names.has(t.themeName)).map((t) => t.themeName));
+});
+function cancelThemePreview(): void {
+  themePreview.value = null;
+  themePreviewText.value = '';
+}
+function confirmThemeImport(): void {
   themeXferBusy.value = true;
   void (async () => {
     try {
-      const r = reader.importUiThemes(await f.text(), 'merge', (p) => /^data:image|^https?:/i.test(p));
+      const r = reader.importUiThemes(themePreviewText.value, themePreviewMode.value, (p) => /^data:image|^https?:/i.test(p));
       const parts: string[] = [];
       if (r.error) {
         themeXferMsg.value = '导入失败：' + r.error;
@@ -65,6 +97,7 @@ function onImportThemesFile(e: Event): void {
         parts.push(`有 ${r.wallpaperDropped.length} 套的壁纸指向本机不存在的文件，已清空（${r.wallpaperDropped.join('、')}）`);
       }
       themeXferMsg.value = parts.join('；');
+      cancelThemePreview();
     } catch (err) {
       themeXferMsg.value = '导入失败：' + (err instanceof Error ? err.message : String(err));
       window.alert(themeXferMsg.value);
@@ -436,6 +469,47 @@ function exportCookies() {
               <input type="file" accept="application/json,.json" style="display: none" @change="onImportThemesFile" />
             </label>
             <span v-if="themeXferMsg" style="align-self: center; font-size: 11px; color: var(--muted)">{{ themeXferMsg }}</span>
+          </div>
+
+          <!-- `#267` 主题导入预览：选完文件先看清单，确认再导入 -->
+          <div v-if="themePreview" class="mask" style="z-index: 1300" @click.self="cancelThemePreview()">
+            <div style="width: min(560px, 94vw); background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); padding: 16px; box-shadow: var(--shadow)">
+              <h3 style="margin: 0 0 8px">导入主题包</h3>
+              <div style="display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted)">
+                <span>共解析 <b style="font-size: 14px">{{ themePreview.valid.length + themePreview.rejected.length }}</b> 套</span>
+                <span class="green">新增 <b style="font-size: 14px">{{ themePreview.valid.length - themePreviewDupNames.size }}</b></span>
+                <span style="color: var(--orange, #d08700)">重复 <b style="font-size: 14px">{{ themePreviewDupNames.size }}</b></span>
+                <span style="color: var(--red, #ef4444)">错误 <b style="font-size: 14px">{{ themePreview.rejected.length }}</b></span>
+              </div>
+              <div v-if="themePreview.valid.length" style="margin-top: 8px; max-height: 200px; overflow: auto; border: 1px solid var(--border); border-radius: 6px">
+                <table style="width: 100%; border-collapse: collapse; font-size: 12px">
+                  <tbody>
+                    <tr v-for="t in themePreview.valid" :key="t.themeName" style="border-bottom: 1px solid var(--border)">
+                      <td style="padding: 4px 8px">{{ t.themeName }}</td>
+                      <td style="padding: 4px 8px; width: 70px">
+                        <span :style="{ color: themePreviewDupNames.has(t.themeName) ? 'var(--orange, #d08700)' : 'var(--green, #22c55e)' }">
+                          {{ themePreviewDupNames.has(t.themeName) ? '重复' : '新增' }}
+                        </span>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <ul v-if="themePreview.rejected.length" style="margin: 8px 0 0; padding-left: 18px; font-size: 11.5px; color: var(--orange, #d08700); max-height: 90px; overflow: auto">
+                <li v-for="(x, i) in themePreview.rejected.slice(0, 8)" :key="i">第 {{ x.index + 1 }} 套：{{ x.reason }}</li>
+              </ul>
+              <div style="margin-top: 8px; display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted)">
+                <span>重复处理：</span>
+                <button class="chip" :class="{ on: themePreviewMode === 'keepExisting' }" @click="themePreviewMode = 'keepExisting'">重复 → 跳过</button>
+                <button class="chip" :class="{ on: themePreviewMode === 'merge' }" @click="themePreviewMode = 'merge'">重复 → 覆盖</button>
+              </div>
+              <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px">
+                <button class="btn sm" @click="cancelThemePreview()">取消</button>
+                <button class="btn sm primary" :disabled="themeXferBusy || themePreview.valid.length === 0" @click="confirmThemeImport()">
+                  导入 {{ themePreviewMode === 'keepExisting' ? themePreview.valid.length - themePreviewDupNames.size : themePreview.valid.length }} 套
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 

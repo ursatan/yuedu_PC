@@ -42,6 +42,7 @@ import {
   writeLocal,
 } from '../utils/server-sync';
 import { dictOrigin } from '../utils/dict-html';
+import { parseDictRulesJson } from '../utils/dict-transfer';
 
 /** 契约里的字典规则（`#189` 起上服务端；类型转出以保持 `DictView` 的既有 import） */
 export type { DictRule };
@@ -244,31 +245,30 @@ export const useDictStore = defineStore('dict', () => {
     return rules.value.reduce((m, r) => Math.max(m, r.sortNumber), -1) + 1;
   }
   /** 导入：接受 `[{name,urlRule,showRule,enabled,sortNumber}, …]`（Legado 导出的字典规则就是这个形状） */
-  function importRules(json: string): { added: number; err: string } {
-    let arr: unknown;
-    try {
-      arr = JSON.parse(json);
-    } catch (e) {
-      return { added: 0, err: 'JSON 解析失败：' + String(e instanceof Error ? e.message : e) };
+  function importRules(json: string, dedupe: 'skip' | 'overwrite' = 'overwrite'): { added: number; skipped: number; err: string } {
+    // ★ `#267`：解析/判重走 `utils/dict-transfer.ts` 的纯函数（与导入预览同一份实现）。
+    //   默认 dedupe='overwrite' = 旧行为（同名覆盖）。
+    const p = parseDictRulesJson(json);
+    if (p.errors.length && !p.rules.length) {
+      return { added: 0, skipped: 0, err: p.errors.map((x) => x.reason).join('；') };
     }
-    const list = Array.isArray(arr) ? arr : [arr];
+    const seen = new Set<string>();
     let added = 0;
-    for (const it of list) {
-      const o = it as Partial<DictRule>;
-      if (!o || typeof o.name !== 'string' || typeof o.urlRule !== 'string') continue;
-      const exist = rules.value.find((r) => r.name === o.name);
+    let skipped = 0;
+    for (const r of p.rules) {
+      const exist = rules.value.find((x) => x.name === r.name);
+      if (exist && dedupe === 'skip') { skipped += 1; continue; }
+      if (seen.has(r.name)) { skipped += 1; continue; } // 批内同名：第一份已落，其余跳过
+      seen.add(r.name);
       upsertRule({
-        name: o.name,
-        urlRule: o.urlRule,
-        showRule: String(o.showRule ?? ''),
-        enabled: o.enabled !== false,
+        ...r,
         // ★ 不沿用导入 JSON 里的 sortNumber：Legado 导出的常是 0/1/2，会和内置三条撞号 ⇒ 顺序乱、↑↓ 失效。
         //   新来的追加到末尾；覆盖同名规则时**保留它现在的位置**（别把用户排好的顺序打乱）。
         sortNumber: exist ? exist.sortNumber : nextSort(),
       });
       added += 1;
     }
-    return { added, err: added ? '' : '没有可导入的规则（需要 name + urlRule）' };
+    return { added, skipped, err: added ? '' : '没有可导入的规则（需要 name + urlRule）' };
   }
   function exportRules(): string {
     return JSON.stringify(rules.value, null, 2);

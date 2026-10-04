@@ -12,6 +12,7 @@ import { computed, ref } from 'vue';
 import { useDictStore, BUILTIN_DICT_RULES, type DictRule } from '../stores/dict';
 import { toast } from '../toast';
 import { decorateDictHtml, dictResultIsPlain, playDictAudio, playDictGif } from '../utils/dict-html';
+import { parseDictRulesJson, dictDedupeKey } from '../utils/dict-transfer';
 
 const dict = useDictStore();
 const editing = ref<DictRule | null>(null);
@@ -19,6 +20,34 @@ const creating = ref(false);
 const importOpen = ref(false);
 const importText = ref('');
 const testWord = ref('');
+/** `#267` 重复处理：跳过（保现有）/ 覆盖（同名规则用导入的替换） */
+const importDedupe = ref<'skip' | 'overwrite'>('overwrite');
+
+/**
+ * `#267` 导入预览：输入边打边解析（与入库同一份实现 ⇒ 「预览说 3 条新增、导入 3 条」），
+ * 分类 = 新增（库内与批内都没见过）/ 重复（与现有同名或批内同名，主键 = name）/ 错误。
+ */
+const importParse = computed(() => (importText.value.trim() ? parseDictRulesJson(importText.value) : null));
+const importClassified = computed(() => {
+  const p = importParse.value;
+  if (!p) return null;
+  const existing = new Set(dict.rules.map(dictDedupeKey));
+  const batch = new Set<string>();
+  const fresh: typeof p.rules = [];
+  const dup: typeof p.rules = [];
+  for (const r of p.rules) {
+    const k = dictDedupeKey(r);
+    if (existing.has(k) || batch.has(k)) dup.push(r);
+    else { fresh.push(r); batch.add(k); }
+  }
+  return { fresh, dup };
+});
+/** 可导入条数 = 新增 + 重复（重复是否真进取决于 dedupe） */
+const importableCount = computed(() => {
+  const c = importClassified.value;
+  if (!c) return 0;
+  return c.fresh.length + (importDedupe.value === 'overwrite' ? c.dup.length : 0);
+});
 
 /** `{{key}}` 这类字面量在模板里会被当成插值 ⇒ 一律走常量绑定（`{{ '{{' }}` 那种写法太脏） */
 const KEY_TOKEN = '{{key}}';
@@ -68,8 +97,13 @@ function submitDraft(): void {
   creating.value = false;
 }
 function doImport(): void {
-  const r = dict.importRules(importText.value);
-  toast(r.err || `已导入 ${r.added} 条字典规则`, r.err ? 'warn' : 'ok');
+  const c = importClassified.value;
+  if (!c) return;
+  const r = dict.importRules(importText.value, importDedupe.value);
+  const parts: string[] = [];
+  if (r.added) parts.push(`导入 ${r.added} 条`);
+  if (r.skipped) parts.push(`跳过 ${r.skipped} 条`);
+  toast(r.err || `完成：${parts.join(' · ') || '没有可导入的规则'}`, r.err ? 'warn' : 'ok');
   if (!r.err) { importOpen.value = false; importText.value = ''; }
 }
 async function testLookup(): Promise<void> {
@@ -184,7 +218,7 @@ function onResultClick(e: MouseEvent): void {
       </div>
     </div>
 
-    <!-- 导入 -->
+    <!-- 导入（`#267`：先预览「解析条数 / 新增·重复·错误」，确认后再点「导入 N 条」） -->
     <div v-if="importOpen" class="mask" @click.self="importOpen = false">
       <div class="dlg">
         <h3 style="margin: 0 0 8px">导入字典规则</h3>
@@ -193,9 +227,37 @@ function onResultClick(e: MouseEvent): void {
           <code>name / urlRule / showRule / enabled / sortNumber</code>）。
         </p>
         <textarea v-model="importText" rows="8" placeholder='[{"name":"海词英文","urlRule":"…","showRule":"…","enabled":true,"sortNumber":1}]'></textarea>
+
+        <!-- 预览：确认无误再导入 -->
+        <div v-if="importParse" class="pv">
+          <div class="pv-stats">
+            <span>共解析 <b>{{ importParse.parsedTotal }}</b> 条</span>
+            <span class="pv-n green">新增 <b>{{ importClassified?.fresh.length ?? 0 }}</b></span>
+            <span class="pv-n orange">重复 <b>{{ importClassified?.dup.length ?? 0 }}</b></span>
+            <span class="pv-n red">错误 <b>{{ importParse.errors.length }}</b></span>
+          </div>
+          <div v-if="importClassified && (importClassified.fresh.length || importClassified.dup.length)" class="tbl-wrap">
+            <table class="tbl">
+              <thead><tr><th style="width:36px">#</th><th>名称</th><th>URL 规则</th><th style="width:70px">判定</th></tr></thead>
+              <tbody>
+                <tr v-for="r in importClassified!.fresh" :key="'f' + r.name"><td></td><td>{{ r.name }}</td><td class="mono">{{ r.urlRule }}</td><td><span class="tag green">新增</span></td></tr>
+                <tr v-for="r in importClassified!.dup" :key="'d' + r.name"><td></td><td>{{ r.name }}</td><td class="mono">{{ r.urlRule }}</td><td><span class="tag orange">重复</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <ul v-if="importParse.errors.length" class="errs">
+            <li v-for="(e, i) in importParse.errors.slice(0, 8)" :key="i">{{ e.reason }}</li>
+          </ul>
+          <div class="pv-dedupe">
+            <span>重复处理：</span>
+            <button class="chip" :class="{ on: importDedupe === 'skip' }" @click="importDedupe = 'skip'">重复 → 跳过</button>
+            <button class="chip" :class="{ on: importDedupe === 'overwrite' }" @click="importDedupe = 'overwrite'">重复 → 覆盖</button>
+          </div>
+        </div>
+
         <div class="dlg-btns">
           <button class="btn sm" @click="importOpen = false">取消</button>
-          <button class="btn sm primary" @click="doImport()">导入</button>
+          <button class="btn sm primary" :disabled="importableCount === 0" @click="doImport()">导入 {{ importableCount }} 条</button>
         </div>
       </div>
     </div>
@@ -257,4 +319,24 @@ function onResultClick(e: MouseEvent): void {
 .dlg-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .foot { font-size: 11.5px; color: var(--faint); }
 .chip { display: inline-block; margin: 0 4px; padding: 1px 7px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--border); }
+
+/* ── #267 导入预览 ─────────────────────────────── */
+.pv { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--bg-2, rgba(127,127,127,0.06)); }
+.pv-stats { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.pv-stats b { font-size: 14px; margin-left: 2px; }
+.pv-n.green b { color: var(--green, #22c55e); }
+.pv-n.orange b { color: var(--orange, #d08700); }
+.pv-n.red b { color: var(--red, #ef4444); }
+.tbl-wrap { margin-top: 8px; max-height: 180px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+.tbl th, .tbl td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.tbl th { position: sticky; top: 0; background: var(--bg-2, var(--bg-1)); }
+.tbl .mono { font-family: var(--mono); font-size: 11px; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag { display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); }
+.tag.green { color: var(--green, #22c55e); border-color: var(--green, #22c55e); }
+.tag.orange { color: var(--orange, #d08700); border-color: var(--orange, #d08700); }
+.errs { margin: 8px 0 0; padding-left: 18px; font-size: 11.5px; line-height: 1.7; color: var(--orange, #d08700); max-height: 90px; overflow: auto; }
+.pv-dedupe { margin-top: 8px; display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+.pv-dedupe .chip { cursor: pointer; }
+.pv-dedupe .chip.on { color: var(--text-0); border-color: var(--brand, #6366f1); box-shadow: 0 0 0 1px var(--brand, #6366f1) inset; }
 </style>
