@@ -385,3 +385,19 @@ backlog 原写「用户库 **17 条**规则依赖」。拿库的**副本**（`tm
   前端 store 不知道 ⇒ 必须 reload 再点按钮（removedIds 是加载时快照）。
 - probe-269 16/16 ×2 · web 294/294 · typecheck 0 错。
 - 剩：#261（手动规则集，用户拍板要做）。
+
+---
+
+## #261 —— 2026-10-05 收口（9e2f502 语义层 + aaa3c28 UI 层）
+
+- 手动规则集全链路：契约 GlobalReaderPrefs.manualReplaceRuleEnabled（默认 false，仿 AppConfig.kt:682）
+  + 纯函数 manualReplaceSets（只按 id、无视 isEnabled/scope；enabled=非空）/ manualCandidates（不排除已停用）。
+- store 接管：applyContent/applyTitle 手动集非空 ⇒ 全局规则一条不跑；关掉 ⇒ 回「全局规则 + 本书开关」。
+- UI：ManualReplaceRulesDialog（全局开关 + 候选含已停用 + 全选/反选 + 保存到本书；不在书架如实拒绝）
+  + 「更多」菜单项（全局开关关时不显示）+ user-map 双向映射（readConfig.manualReplaceRuleIds ↔ 本仓字段，空数组归一 null）。
+- ★★ 排查插曲（教训级）：M3「落库验证」连红三轮 —— 真因是**探针自伤**：GET /api/user/books 返回**数组**，
+  探针写 `j.books ?? []` 恒得空列表；由此还误判出「服务端裁剪 readConfig」的错误结论（上一轮被它带偏去查 DB 路径）。
+  DB 硬证据（node:sqlite 直读 books.readConfig 列）证明落库/回显完整 ⇒ 修判据 + 顺带修 M4 时序假红
+  （等待信号从 AA 改成 BB —— AA 基线就有，重跑未完成会抓到旧文本）。
+- probe-261 16/16 ×2（:3577/:3588 换端口）· web 297/297 · typecheck 7 包 0 错。
+- 剩：#262（高亮规则全链路）→ 回主线 #208（WebDAV 同步 + 源分享口令）。
