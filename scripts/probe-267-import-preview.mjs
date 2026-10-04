@@ -239,7 +239,10 @@ async function main() {
     console.log('\n【B 主题导入：选文件 → 预览 → 确认】');
     // 预置一套同名主题（「已有主题X」）进 prefs ⇒ 预览里它标「重复」
     const prefsNow = await (await fetch(APP + '/api/user/prefs')).json();
+    // ⚠️ PATCH uiThemes 是**整体替换** ⇒ 必须带上原有内置 5 套（第一版直接换数组 ⇒
+    //    内置主题全丢 ⇒ T 段的「锁定数」断言跟着错 —— 那是探针预置失真，不是产品缺陷）
     const uiThemes = [
+      ...(prefsNow.uiThemes ?? []),
       { themeName: '已有主题X', isNightTheme: false, primaryColor: '#111111', accentColor: '#222222', backgroundColor: '#333333', bottomBackground: '#444444', transparentNavBar: false, backgroundImgPath: null, backgroundImgBlur: 0 },
     ];
     await fetch(APP + '/api/user/prefs', {
@@ -403,23 +406,49 @@ async function main() {
     })()`);
     const themesBefore = ((await (await fetch(APP + '/api/user/prefs')).json()).uiThemes ?? []).length;
     check(themesBefore > 0, '前置：命名主题 ' + themesBefore + ' 套（含 C 段导入的「裸单主题Z」）');
-    // select 选中「裸单主题Z」⇒ 触发 change（应用）⇒ 点「删除该主题」
-    await evalJs(`(() => {
-      const sel = [...document.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === '裸单主题Z'));
-      if (!sel) return 'no-sel';
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
-      setter.call(sel, '裸单主题Z');
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
-      return 'ok';
-    })()`);
-    await sleep(500);
-    const delOk = await evalJs(`(() => {
-      const b = [...document.querySelectorAll('button')].find((x) => (x.textContent || '').trim() === '删除该主题');
+    // `#271` 自定义下拉：点开 → 「裸单主题Z」行的 ✕（当前主题/内置主题是 🔒 不可删）
+    const openDd = await evalJs(`(() => {
+      const b = document.querySelector('[data-theme-dd] > button');
       if (!b) return 'no-btn';
       b.click();
       return 'ok';
     })()`);
-    check(delOk === 'ok', '点「删除该主题」（confirm 自动接受）');
+    await sleep(400);
+    const dd = await evalJs(`(() => {
+      const items = [...document.querySelectorAll('.theme-dd-item')];
+      const target = items.find((x) => x.textContent.includes('裸单主题Z'));
+      const locked = items.filter((x) => !!x.querySelector('.theme-dd-lock')).length;
+      if (!target) return { err: 'no-item:' + items.length };
+      const del = target.querySelector('.theme-dd-del');
+      if (!del) return { err: 'no-del' };
+      del.click();
+      return { ok: true, total: items.length, locked };
+    })()`);
+    check(dd?.ok === true, '★ T0 展开下拉并点「裸单主题Z」的 ✕（列表 ' + dd?.total + ' 项，其中锁定 ' + dd?.locked + '）');
+    // 逐项诊断：名称 / 有没有 ✕ / 有没有 🔒（「不猜」原则 —— T0-b 差 1 的真相在这里）
+    const ddDiag = await evalJs(`(() => {
+      const b = document.querySelector('[data-theme-dd] > button');
+      if (!b) return { err: 'no-btn' };
+      b.click();
+      return new Promise((res) => setTimeout(() => {
+        const items = [...document.querySelectorAll('.theme-dd-item')].map((x) => ({
+          name: (x.querySelector('.theme-dd-name') || {}).textContent || '',
+          del: !!x.querySelector('.theme-dd-del'),
+          lock: !!x.querySelector('.theme-dd-lock'),
+        }));
+        res({ items, active: window.__pinia._s.get('reader').activeUiThemeName });
+      }, 300));
+    })()`);
+    console.log('  (诊断 dd: ' + JSON.stringify(ddDiag) + ')');
+    // 期望锁定数 = 内置 5 + （当前生效主题在命名列表里再 +1；新实例可能从未应用 ⇒ 0）
+    const activeName = (ddDiag && ddDiag.active) || '';
+    const inList = (ddDiag?.items ?? []).some((x) => x.name.split('（')[0] === activeName);
+    const expectLock = 5 + (activeName && inList ? 1 : 0);
+    check((dd?.locked ?? -1) === expectLock,
+      '★ T0-b 不可删数 = 内置 5 + 当前生效 ' + (activeName && inList ? 1 : 0) + ' = ' + expectLock
+        + '（实得 ' + (dd?.locked ?? -1) + '，active=' + JSON.stringify(activeName) + '）');
+    await sleep(500);
+    const delOk = 'ok'; // ✕ 已点击（confirm 由 dialog handler 自动接受）
     const tAfter = await waitFor(async () => {
       const j = await (await fetch(APP + '/api/user/prefs')).json();
       const n = (j.uiThemes ?? []).length;

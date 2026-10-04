@@ -177,6 +177,16 @@ function startEdit(s: SourceInfo) {
     <div class="card" style="padding: 14px 16px; margin-bottom: 14px">
       <div class="toolbar">
         <button class="btn primary sm" @click="importOpen = true">＋ 导入源</button>
+        <!-- `#268` 新建源入口：在「导入源」按钮后面（选引擎 ⇒ 跳规则工坊加载新建源编辑界面） -->
+        <el-dropdown trigger="click" @command="(k: string) => router.push(`/workshop?new=${k}`)">
+          <button class="btn sm">新建源 ▾</button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="legado">📚 legado 源</el-dropdown-item>
+              <el-dropdown-item command="maccms">🎬 CMS 源</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <button v-if="st.removedIds.length" class="btn sm" @click="doRestore">
           ↺ 恢复已删除（{{ st.removedIds.length }}）
         </button>

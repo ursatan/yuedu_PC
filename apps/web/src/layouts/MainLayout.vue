@@ -417,9 +417,18 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
         <div class="header-actions">
-          <el-tooltip content="新建源（跳转规则工坊）" placement="bottom">
-            <el-button type="primary" :icon="Plus" circle @click="router.push('/workshop')" />
-          </el-tooltip>
+          <!-- `#268`：新建源改为**选引擎**（legado / CMS），跳工坊并加载对应新建源编辑界面 -->
+          <el-dropdown trigger="click" @command="(k: string) => router.push(`/workshop?new=${k}`)">
+            <el-tooltip content="新建源（选择引擎）" placement="bottom">
+              <el-button type="primary" :icon="Plus" circle />
+            </el-tooltip>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="legado">📚 legado 源</el-dropdown-item>
+                <el-dropdown-item command="maccms">🎬 CMS 源</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-tooltip content="设置" placement="bottom">
             <el-button :icon="SettingIcon" circle text @click="router.push('/settings')" />
           </el-tooltip>

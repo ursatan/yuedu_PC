@@ -14,7 +14,7 @@ import CodeField from './CodeField.vue';
 import RuleFieldEditor from './RuleFieldEditor.vue';
 import SourceLoginDialog from './components/SourceLoginDialog.vue';
 
-const props = defineProps<{ source: SourceInfo }>();
+const props = defineProps<{ source: SourceInfo; initialRaw?: Record<string, unknown> }>();
 const emit = defineEmits<{ (e: 'saved'): void; (e: 'debug'): void; (e: 'renamed', id: string): void }>();
 
 const raw = ref<Record<string, unknown>>({});
@@ -25,13 +25,21 @@ const jsonError = ref('');
 const saving = ref(false);
 const saveMsg = ref('');
 
+/** `#268`：占位源（`draft:` 前缀）—— 新建源还没入库，没有可 GET 的 id */
+const isDraft = computed(() => props.source.id.startsWith('draft:'));
+
 onMounted(async () => {
-  try {
-    const r = await fetch(`/api/sources/${encodeURIComponent(props.source.id)}`);
-    const j = await r.json();
-    raw.value = (j.raw ?? {}) as Record<string, unknown>;
-  } catch {
-    raw.value = {};
+  if (isDraft.value) {
+    // 新建：用占位模板起步（不含任何服务端交互）
+    raw.value = { ...(props.initialRaw ?? {}) };
+  } else {
+    try {
+      const r = await fetch(`/api/sources/${encodeURIComponent(props.source.id)}`);
+      const j = await r.json();
+      raw.value = (j.raw ?? {}) as Record<string, unknown>;
+    } catch {
+      raw.value = {};
+    }
   }
   snapshot.value = JSON.stringify(raw.value, null, 2);
   jsonText.value = snapshot.value;
@@ -228,6 +236,34 @@ async function save() {
   if (tab.value === 'json') syncJsonToRaw();
   if (jsonError.value) { saving.value = false; return; }
   try {
+    if (isDraft.value) {
+      // `#268` 新建源：此刻才真正入库（POST）。
+      // ★ 前端先校验必填项 —— 对齐上游 `BookSourceEditViewModel.save`（:52-55）：
+      //   「bookSourceUrl / bookSourceName 为空 ⇒ NoStackTraceException(non_null_name_url)」；
+      //   maccms 同理（name / apiUrl）。不满足 ⇒ **弹错误提示**，不发请求。
+      const nameKey = props.source.kind === 'maccms' ? 'name' : 'bookSourceName';
+      const urlKey = props.source.kind === 'maccms' ? 'apiUrl' : 'bookSourceUrl';
+      const name = String(raw.value[nameKey] ?? '').trim();
+      const url = String(raw.value[urlKey] ?? '').trim();
+      if (!name || !url) {
+        const msg = '创建失败：名称与 URL 不能为空（' + nameKey + ' / ' + urlKey + '）—— 对齐上游 non_null_name_url';
+        saveMsg.value = msg;
+        window.alert(msg);
+        saving.value = false;
+        return;
+      }
+      try {
+        const r = await createSource(raw.value, props.source.kind);
+        saveMsg.value = `已创建源：${r.name || r.id}`;
+        emit('renamed', r.id);
+        emit('saved');
+      } catch (e) {
+        const msg = '创建失败：' + String(e instanceof Error ? e.message : e);
+        saveMsg.value = msg;
+        window.alert(msg);
+      }
+      return;
+    }
     await updateSource(props.source.id, raw.value);
     snapshot.value = JSON.stringify(raw.value, null, 2);
     saveMsg.value = '已保存并重新编译';
@@ -497,8 +533,8 @@ defineExpose({ syncJsonToRaw });
 
     <!-- 动作条 -->
     <div class="we-actions">
-      <button class="btn sm primary" :disabled="saving" @click="save">{{ saving ? '保存中…' : '💾 保存' }}</button>
-      <button class="btn sm" @click="saveAsNew">另存为新源</button>
+      <button class="btn sm primary" :disabled="saving" @click="save">{{ saving ? (isDraft ? '创建中…' : '保存中…') : (isDraft ? '💾 创建源' : '💾 保存') }}</button>
+      <button v-if="!isDraft" class="btn sm" @click="saveAsNew">另存为新源</button>
       <button class="btn sm" @click="exportSource">导出</button>
       <button class="btn sm" @click="doDebug">▶ 调试</button>
       <button class="btn sm" @click="rollback">↩ 回滚</button>

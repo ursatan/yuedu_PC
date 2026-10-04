@@ -7,6 +7,7 @@ import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
 import { WALLPAPER_PRESETS, toRrGgBb } from '../styles/ui-theme';
 // `#206`：主题包的导入/导出（格式与校验见 utils/theme-transfer.ts 的上游依据）
 import { themeBundleFileName, parseThemeInput } from '../utils/theme-transfer';
+import { UI_THEME_PRESETS } from '@yuedu/core/contract';
 // `#144`：用户全局净化（替换）规则面板
 import ReplaceRulesPanel from '../components/ReplaceRulesPanel.vue';
 // `#201`：用户数据导出/导入（导入后要重新对齐这些 store）
@@ -14,7 +15,7 @@ import { useReplaceRulesStore } from '../stores/replaceRules';
 import { useDictStore } from '../stores/dict';
 import { getSnapshot, importSnapshot } from '../user-data';
 import type { ImportResult } from '@yuedu/core/contract';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
 const st = useSourcesStore();
 const reader = useReaderStore();
@@ -126,20 +127,23 @@ function confirmThemeImport(): void {
 /** `#272` 重复处理：merge = 同名覆盖；keepExisting = 同名跳过（`importThemeRules` 原生两种模式） */
 const themePreviewMode = ref<'merge' | 'keepExisting'>('merge');
 
-/** `#271`：下拉当前选中值（`applyUiTheme` 应用成功后与 `activeUiThemeName` 一致） */
-const pickedThemeName = ref(reader.activeUiThemeName);
+/** `#271`：主题下拉（自定义，每项带 ✕）—— 当前生效主题与内置 5 套不可删 */
+const themeDdOpen = ref(false);
+const builtinThemeNames = computed(() => new Set(UI_THEME_PRESETS.map((t) => t.themeName)));
 function onPickUiTheme(name: string): void {
-  pickedThemeName.value = name;
   reader.applyUiTheme(name);
 }
-function deletePickedUiTheme(): void {
-  const name = pickedThemeName.value || reader.activeUiThemeName;
-  if (!name) { window.alert('当前没有选中的命名主题'); return; }
-  if (!confirm(`删除命名主题「${name}」？（当前生效的样式不受影响；同名的界面临时改动也不动）`)) return;
+function removeThemeItem(name: string): void {
+  if (!confirm(`删除命名主题「${name}」？（当前生效的样式不受影响）`)) return;
   reader.deleteUiTheme(name);
-  pickedThemeName.value = reader.activeUiThemeName;
   themeXferMsg.value = `已删除主题「${name}」`;
 }
+/** 点击面板其它位置收起主题下拉 */
+function onDocClickCloseThemeDd(): void {
+  themeDdOpen.value = false;
+}
+onMounted(() => document.addEventListener('click', onDocClickCloseThemeDd));
+onBeforeUnmount(() => document.removeEventListener('click', onDocClickCloseThemeDd));
 
 /**
  * `#206` 导出主题包。
@@ -406,17 +410,38 @@ function exportCookies() {
             <span>选择即应用（对应上游「应用主题」：同时把颜色写进对应日夜槽并回写主题模式）；同名另存会覆盖</span>
           </div>
           <div class="setting-input">
-            <select :value="reader.activeUiThemeName" @change="onPickUiTheme(($event.target as HTMLSelectElement).value)">
-              <option v-for="t in reader.prefs.uiThemes" :key="t.themeName" :value="t.themeName">
-                {{ t.themeName }}（{{ t.backgroundColor }}）
-              </option>
-            </select>
-            <!-- `#271`（用户 2026-10-04 晚 Add）：下拉里各主题可删 —— 删的是**当前选中的那套命名主题**；
-                 当前生效样式的「槽」不受影响（store.deleteUiTheme 只从命名列表移除，对齐上游 ThemeConfig.delConfig） -->
-            <button
-              v-if="reader.prefs.uiThemes.length" class="btn mini danger" style="margin-left: 6px"
-              @click="deletePickedUiTheme()"
-            >删除该主题</button>
+            <!--
+              `#271`（用户 2026-10-04 晚）：「下拉列表里各主题增加删除功能」。
+              原生 `<select>` 的 option 里放不了按钮 ⇒ 换成**自定义下拉**：点击展开主题列表，
+              每项「主题名（底色）+ ✕」。规则：
+              · 点击主题名 = 选择并应用（原 select 的行为不变）；
+              · **当前生效的主题不可删**（正在用）；**内置 5 套不可删**（`UI_THEME_PRESETS`，删除后无法找回）；
+              · ✕ 带 confirm 确认。
+            -->
+            <div class="theme-dd" style="position: relative" data-theme-dd>
+              <button class="btn sm" style="min-width: 200px; text-align: left" @click.stop="themeDdOpen = !themeDdOpen">
+                {{ reader.activeUiThemeName || '选择主题…' }} ▾
+              </button>
+              <div v-if="themeDdOpen" class="theme-dd-list" @click.stop>
+                <div
+                  v-for="t in reader.prefs.uiThemes" :key="t.themeName"
+                  class="theme-dd-item"
+                  :class="{ on: t.themeName === reader.activeUiThemeName }"
+                  @click="onPickUiTheme(t.themeName); themeDdOpen = false"
+                >
+                  <span class="theme-dd-name">{{ t.themeName }}（{{ t.backgroundColor }}）</span>
+                  <button
+                    v-if="t.themeName !== reader.activeUiThemeName && !builtinThemeNames.has(t.themeName)"
+                    class="theme-dd-del" title="删除该主题"
+                    @click.stop="removeThemeItem(t.themeName)"
+                  >✕</button>
+                  <span
+                    v-else class="theme-dd-lock"
+                    :title="t.themeName === reader.activeUiThemeName ? '当前生效的主题不可删除' : '内置主题不可删除'"
+                  >🔒</span>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -860,4 +885,18 @@ function exportCookies() {
 .chip:hover { color: var(--text-0); }
 .chip.on { background: rgba(108, 124, 255, 0.16); border-color: var(--brand, #6366f1); color: var(--text-0); box-shadow: 0 0 0 1px var(--brand, #6366f1) inset; }
 .green { color: var(--green, #22c55e); }
+
+/* ── #271 主题下拉（自定义：每项带 ✕；当前/内置不可删） ── */
+.theme-dd-list {
+  position: absolute; top: calc(100% + 4px); left: 0; min-width: 240px; max-height: 260px; overflow: auto; z-index: 40;
+  background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow); padding: 4px;
+}
+.theme-dd-item { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 12.5px; color: var(--text-1); }
+.theme-dd-item:hover { background: var(--bg-3); }
+.theme-dd-item.on { background: rgba(108, 124, 255, 0.16); color: #fff; }
+.theme-dd-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.theme-dd-del { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; padding: 2px 5px; border-radius: 4px; }
+.theme-dd-del:hover { color: var(--red, #ef4444); background: rgba(239, 68, 68, 0.12); }
+.theme-dd-lock { opacity: 0.45; font-size: 11px; cursor: not-allowed; }
 </style>
+

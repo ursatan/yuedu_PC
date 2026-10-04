@@ -60,6 +60,46 @@ export const useSourcesStore = defineStore('sources', () => {
 
   /** 规则工坊左栏的引擎筛选 */
   const wsEngine = ref('');
+
+  /* ---------------- `#268` 新建源（占位草稿） ----------------
+   * 三处入口（导航栏「+」/ 工坊左栏展示区上方 / 源管理「导入源」后）都只做一件事：
+   * `startDraft(kind)` 或带 `?new=kind` 跳工坊 ⇒ 工坊 `onMounted` 起草。
+   * 占位**不落服务端**：编辑器里改的是前端草稿，「保存」那一刻才 POST /api/sources 真正入库；
+   * 不满足保存条件（如缺 bookSourceUrl / apiUrl）由服务端报错 ⇒ 编辑器弹错误提示。
+   */
+  type NewSourceKind = 'legado' | 'maccms';  const DRAFT_PREFIX = 'draft:';
+  const draft = ref<{ kind: NewSourceKind; raw: Record<string, unknown> } | null>(null);
+  function startDraft(kind: NewSourceKind): void {
+    draft.value = kind === 'maccms'
+      ? { kind, raw: { name: '·maccms 新建源', apiUrl: '', api: '' } }
+      : {
+          kind,
+          raw: {
+            bookSourceName: '·legado 新建源', bookSourceUrl: '', bookSourceGroup: '',
+            // ★ 必须带一个规则对象：`detectBookSource` 要求 bookSourceUrl 之外还有
+            //   searchUrl / ruleSearch / ruleBookInfo / ruleToc 之一，否则整条判
+            //   「不是 Legado 书源」⇒ 保存被 RULE_PARSE 拦下（`#268` 探针 N4 实测）。
+            //   空 `ruleSearch` 只是 warn「缺少搜索入口」，不挡保存。
+            ruleSearch: {},
+          },
+        };
+  }
+  function clearDraft(): void {
+    draft.value = null;
+  }
+  const isDraftId = (id: string): boolean => id.startsWith(DRAFT_PREFIX);
+  /** 占位源的列表/编辑器视图（`SourceInfo` 形状；`raw` 由编辑器经 `initialRaw` 取） */
+  const draftInfo = computed<SourceInfo | null>(() => {
+    if (!draft.value) return null;
+    const nameKey = draft.value.kind === 'maccms' ? 'name' : 'bookSourceName';
+    return {
+      id: DRAFT_PREFIX + draft.value.kind,
+      kind: draft.value.kind,
+      name: String(draft.value.raw[nameKey] ?? ''),
+      state: { enabled: true, searchEnabled: true, exploreEnabled: true },
+      addedAt: 0,
+    };
+  });
   /**
    * 规则工坊的源类型筛选。
    * ★ 用户口径：「引擎下分类型的，如 legado 源」—— maccms 源恒为 `video`
@@ -347,6 +387,8 @@ export const useSourcesStore = defineStore('sources', () => {
     srcGroupOptions, srcGroupPool, kindCounts, shownSources, eligible, allActions,
     // 规则工坊左栏（与源管理页的那组刻意分开，见 wsQuery 注释）
     wsQuery, wsGroup,
+    // `#268` 新建源占位草稿
+    draft, draftInfo, startDraft, clearDraft, isDraftId,
     // `#237` 源类型 / 引擎筛选
     SOURCE_TYPES, discSourceType, discKind, wsEngine, wsSourceType, engineOptions, sourceTypeCounts, typeOf,
     removedIds,

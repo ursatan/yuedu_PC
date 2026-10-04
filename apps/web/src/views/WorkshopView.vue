@@ -13,7 +13,23 @@ const st = useSourcesStore();
 const ss = useSearchStore();
 
 const pickedId = computed(() => (route.query.id as string) || '');
-const picked = computed(() => st.sources.find((s) => s.id === pickedId.value) ?? null);
+const picked = computed(() => st.sources.find((s) => s.id === pickedId.value) ?? st.draftInfo);
+
+/** `#268`：占位源（编辑中未保存的新源）—— 源列表最前 */
+const draftPicked = computed(() => !!st.draft && pickedId.value === st.draftInfo?.id);
+
+/** `#268` 新建源下拉（左栏展示区上方；点选项 ⇒ 起草 + 占位进列表 + 编辑器加载空模板） */
+const newOpen = ref(false);
+const NEW_ENGINES = [
+  { kind: 'legado' as const, label: 'legado 源', icon: '📚' },
+  { kind: 'maccms' as const, label: 'CMS 源', icon: '🎬' },
+];
+function startNew(kind: 'legado' | 'maccms'): void {
+  newOpen.value = false;
+  st.startDraft(kind);
+  activeSection.value = 'json';
+  void router.replace({ query: { ...route.query, id: 'draft:' + kind } });
+}
 
 /**
  * 左栏筛选（筛选框 + 分组）—— **状态放在 store 里**（`st.wsQuery` / `st.wsGroup`）。
@@ -101,7 +117,12 @@ const debugSourceId = computed({
 
 onMounted(async () => {
   await st.loadMeta();
-  if (!pickedId.value && st.sources.length) {
+  // `#268`：导航栏「+」/ 源管理「新建源」带着 `?new=kind` 跳进来 ⇒ 起占位草稿
+  const nk = route.query.new as string | undefined;
+  if (nk === 'legado' || nk === 'maccms') {
+    if (!st.draft) st.startDraft(nk);
+    void router.replace({ query: { ...route.query, new: undefined, id: 'draft:' + nk } });
+  } else if (!pickedId.value && st.sources.length) {
     void router.replace({ query: { ...route.query, id: st.sources[0]!.id } });
   }
   if (!ss.dbgKeyword) ss.dbgKeyword = '剑来';
@@ -120,6 +141,8 @@ function onDebug() {
   void ss.doRun();
 }
 function onRenamed(newId: string) {
+  // `#268`：占位源保存成功 ⇒ 真源已入库（保存时取的名字），清掉草稿
+  st.clearDraft();
   void router.replace({ query: { ...route.query, id: newId } });
   void st.loadMeta(true);
 }
@@ -127,8 +150,19 @@ function onRenamed(newId: string) {
 
 <template>
   <div class="workshop">
-    <!-- 左：源信息卡 + 源列表 + 分区 tab -->
+    <!-- 左：新建源 + 源信息卡 + 源列表 + 分区 tab -->
     <div class="ws-left">
+      <!-- `#268` 新建源入口：在左侧展示区上方（宽度与左栏一致、略窄） -->
+      <div class="ws-newbar" style="position: relative">
+        <button class="btn sm primary" style="width: 100%" @click="newOpen = !newOpen">＋ 新建源</button>
+        <div v-if="newOpen" class="ws-newmenu">
+          <button
+            v-for="e in NEW_ENGINES" :key="e.kind"
+            class="ws-newitem" @click="startNew(e.kind)"
+          >{{ e.icon }} {{ e.label }}</button>
+        </div>
+      </div>
+
       <!-- 当前源信息卡 -->
       <div class="card" style="padding: 12px 14px">
         <template v-if="picked">
@@ -137,7 +171,8 @@ function onRenamed(newId: string) {
             <b :title="picked.id">{{ picked.name || picked.id }}</b>
           </div>
           <div class="ws-meta" v-if="picked.group">{{ picked.group }}</div>
-          <div class="ws-meta mono" style="font-size: 11px">{{ picked.id.slice(0, 44) }}</div>
+          <div class="ws-meta mono" v-if="!draftPicked" style="font-size: 11px">{{ picked.id.slice(0, 44) }}</div>
+          <div class="ws-meta" v-else style="color: var(--orange, #d08700)">未保存的新源 —— 填好后点「保存」入库</div>
         </template>
         <div v-else class="empty">左侧选择一个源开始。</div>
       </div>
@@ -174,6 +209,15 @@ function onRenamed(newId: string) {
           <input v-model="listQuery" class="disc-search" style="width: 100%" placeholder="筛选源…" />
         </div>
         <div class="ws-list">
+          <!-- `#268` 占位源置顶（用户要求「源列表增加 ·legado/·maccms 新建源 占位」） -->
+          <div
+            v-if="st.draft" class="ws-item on"
+            @click="pick('draft:' + st.draft.kind)"
+          >
+            <span class="tag">{{ st.kindIcon(st.draft.kind) }} {{ st.draft.kind }}</span>
+            <span class="ws-name">{{ st.draftInfo?.name }}</span>
+            <span class="tag orange">新</span>
+          </div>
           <div
             v-for="s in filtered" :key="s.id"
             class="ws-item" :class="{ on: s.id === pickedId }"
@@ -206,6 +250,7 @@ function onRenamed(newId: string) {
         v-if="picked"
         :key="pickedId"
         :source="picked"
+        :initial-raw="st.draft?.raw"
         @saved="st.loadMeta(true)"
         @debug="onDebug"
         @renamed="onRenamed"
@@ -250,6 +295,19 @@ function onRenamed(newId: string) {
   align-items: start;
 }
 .ws-left { display: flex; flex-direction: column; gap: 12px; }
+/* `#268` 新建源按钮条（展示区上方；比左栏略窄） */
+.ws-newbar { margin: 0 6px; }
+.ws-newmenu {
+  position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 30;
+  background: var(--bg-1); border: 1px solid var(--line2); border-radius: 8px;
+  box-shadow: var(--shadow); padding: 4px; display: flex; flex-direction: column; gap: 2px;
+}
+.ws-newitem {
+  text-align: left; padding: 7px 10px; border: none; border-radius: 6px;
+  background: transparent; color: var(--text-1); font-size: 12.5px; cursor: pointer;
+  font-family: var(--font);
+}
+.ws-newitem:hover { background: var(--bg-3); color: var(--text-0); }
 .src-panel { display: flex; flex-direction: column; max-height: 340px; }
 .ws-list { flex: 1; overflow: auto; padding: 8px; }
 /* `#237` 引擎 + 源类型筛选（横向并排，宽度不够时换行） */
