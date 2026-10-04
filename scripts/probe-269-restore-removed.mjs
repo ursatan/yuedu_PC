@@ -172,14 +172,16 @@ async function main() {
       return 'ok';
     })()`));
     check(openBtn === 'ok', '★ V2 点「恢复已删除」⇒ 对话框弹出（不是一键全恢复）');
-    const dlg = await waitFor(() => evalJs(`(() => {
-      const box = [...document.querySelectorAll('h3')].find((x) => (x.textContent || '').includes('恢复已删除'));
-      if (!box) return null;
-      const rows = document.querySelectorAll('.restore-check').length;
-      const checked = document.querySelectorAll('.restore-check:checked').length;
-      const commit = (document.querySelector('[data-restore-commit]') || {}).textContent || '';
-      return { rows, checked, commit: commit.trim() };
-    })()`));
+    const dlg = await waitFor(() =>
+      evalJs(`(() => {
+        const box = [...document.querySelectorAll('.dlg-head b')].find((x) => (x.textContent || '').includes('恢复已删除'));
+        if (!box) return null;
+        const rows = document.querySelectorAll('.restore-check').length;
+        const checked = document.querySelectorAll('.restore-check:checked').length;
+        const commit = (document.querySelector('[data-restore-commit]') || {}).textContent || '';
+        return { rows, checked, commit: commit.trim() };
+      })()`),
+    );
     check(!!dlg, '★ V2-b 对话框内容就绪（列表 + 提交按钮）');
     check(dlg?.rows === 2 && dlg?.checked === 2, '★ V2-b 列表 2 项、默认全选（实得 ' + JSON.stringify(dlg) + '）');
     check((dlg?.commit ?? '').includes('恢复所选 2 个'), '按钮 = 恢复所选 2 个（实得 ' + JSON.stringify(dlg?.commit) + '）');

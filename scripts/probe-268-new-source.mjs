@@ -264,6 +264,30 @@ async function main() {
       return wsNew && navBtn ? { wsNew, navBtn } : null;
     })()`));
     check(!!entries, '入口① 工坊左栏「＋ 新建源」+ 入口② 导航栏「+」都存在');
+    // ★★ `#268` 回归（用户 2026-10-04 实测报「点 + 没弹出引擎选择」）：
+    //    根因是 el-dropdown 的直接子级被 el-tooltip 夹了一层 ⇒ 现在必须真的弹出菜单。
+    const ddOpen = await evalJs(`(() => {
+      const btns = [...document.querySelectorAll('.header-actions button')];
+      if (!btns.length) return 'no-btn';
+      btns[0].click();
+      return 'ok';
+    })()`);
+    await sleep(600);
+    const menu = await waitFor(() => evalJs(`(() => {
+      const items = [...document.querySelectorAll('.el-dropdown-menu__item')].map((x) => (x.textContent || '').trim());
+      return items.length >= 2 ? items : null;
+    })()`), 8000);
+    check(ddOpen === 'ok' && !!menu, '★ N6-b 点导航栏「+」⇒ **真的弹出**引擎选择菜单（' + JSON.stringify(menu) + '）');
+    check((menu ?? []).some((t) => t.includes('legado')) && (menu ?? []).some((t) => t.includes('CMS')),
+      '★ N6-c 菜单含 legado 源 / CMS 源两项');
+    // 点 legado ⇒ 应跳工坊并带 ?new=legado
+    await evalJs(`(() => {
+      const it = [...document.querySelectorAll('.el-dropdown-menu__item')].find((x) => (x.textContent || '').includes('legado'));
+      if (it) it.click();
+      return 'ok';
+    })()`);
+    const jumped = await waitFor(() => evalJs(`location.hash.includes('workshop') && location.hash.includes('new=legado') ? location.hash : null`), 10000);
+    check(!!jumped, '★ N6-d 点「legado 源」⇒ 跳转 /workshop?new=legado（实得 ' + JSON.stringify(jumped) + '）');
     await nav('/source-mgr');
     const mgrBtn = await waitFor(() => evalJs(`(() => {
       const b = [...document.querySelectorAll('button')].find((x) => (x.textContent || '').includes('新建源'));

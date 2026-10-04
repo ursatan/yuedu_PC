@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router';
 import { useSourcesStore } from '../stores/sources';
 import SourcePinButton from '../components/SourcePinButton.vue';
 import SourceGroupFilter from '../components/SourceGroupFilter.vue';
+import RestoreRemovedDialog from '../components/RestoreRemovedDialog.vue';
 import { setSourceState, verifySource, type SourceInfo, type ValidateSummary } from '../api';
 import ImportSourcesDialog from '../components/ImportSourcesDialog.vue';
 
@@ -125,55 +126,16 @@ async function onImported(r: { inserted: number; updated: number; skipped: numbe
 /** 恢复已删除（清空删除墓碑 + 重扫目录） */
 /*
  * `#269` 恢复已删除：改为**选择式对话框**（用户 2026-10-04：不再点一下就全部恢复）。
- * 已删除源只有 id（墓碑不存名字/内容）⇒ 列表显示 id；
- * 「恢复所选」= 只清这些墓碑 + 重扫目录；「清空已删除」= 清空整个墓碑
- * （⚠️ 对文件源两者都意味着源会回来 —— 清空不是「永久删除」，对话框里写明）。
+ * 对话框本体抽成独立组件 `RestoreRemovedDialog.vue`（与「导入源」同一套浮层样式 ——
+ * 用户随后要求：不要内嵌式的临时浮层）；这里只管「开关 + 结果提示」。
  */
 const restoreOpen = ref(false);
-const restoreChecked = ref<Set<string>>(new Set());
-const restoreBusy = ref(false);
-const restoreAllChecked = computed(
-  () => st.removedIds.length > 0 && st.removedIds.every((id) => restoreChecked.value.has(id)),
-);
-const restoreSomeChecked = computed(() => st.removedIds.some((id) => restoreChecked.value.has(id)));
-function toggleRestoreAll(): void {
-  restoreChecked.value = restoreAllChecked.value ? new Set() : new Set(st.removedIds);
-}
-function invertRestore(): void {
-  const s = new Set<string>();
-  for (const id of st.removedIds) if (!restoreChecked.value.has(id)) s.add(id);
-  restoreChecked.value = s;
-}
 function openRestore(): void {
-  restoreChecked.value = new Set(st.removedIds); // 默认全选（多数场景是全恢复）
   restoreOpen.value = true;
 }
-async function restoreSelected(): Promise<void> {
-  const ids = [...restoreChecked.value];
-  if (!ids.length) return;
-  restoreBusy.value = true;
-  try {
-    const n = await st.doRestoreRemoved(ids);
-    importMsg.value = `已恢复 ${n} 个源`;
-    restoreOpen.value = false;
-  } catch (e) {
-    window.alert('恢复失败：' + String(e));
-  } finally {
-    restoreBusy.value = false;
-  }
-}
-async function clearRemovedList(): Promise<void> {
-  if (!confirm(`清空已删除列表（${st.removedIds.length} 个）？这些源都会被重新扫描回来（文件还在磁盘上）。`)) return;
-  restoreBusy.value = true;
-  try {
-    const n = await st.doClearRemoved();
-    importMsg.value = `已清空列表（${n} 个源恢复）`;
-    restoreOpen.value = false;
-  } catch (e) {
-    window.alert('清空失败：' + String(e));
-  } finally {
-    restoreBusy.value = false;
-  }
+function onRestored(n: number): void {
+  importMsg.value = `已恢复 / 清空 ${n} 个源`;
+  restoreOpen.value = false;
 }
 
 async function doValidate() {
@@ -323,50 +285,8 @@ function startEdit(s: SourceInfo) {
     <!-- 源表格：复选框 + 开关 + 操作（无 全/无 列头按钮） -->
     <ImportSourcesDialog v-if="importOpen" @close="importOpen = false" @imported="onImported" />
 
-    <!-- `#269` 恢复已删除：选择式（复选框 + 全选/反选 + 按选择恢复 + 清空列表） -->
-    <div v-if="restoreOpen" class="mask" style="z-index: 1250" @click.self="restoreOpen = false">
-      <div style="width: min(560px, 94vw); background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); padding: 16px; box-shadow: var(--shadow)">
-        <h3 style="margin: 0 0 8px">恢复已删除的源</h3>
-        <p style="margin: 0 0 8px; font-size: 12px; color: var(--muted)">
-          这些源删除时文件仍保留在磁盘上；勾选要恢复的源，确认后重新扫描回来。
-        </p>
-        <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px">
-          <label style="display: inline-flex; gap: 5px; align-items: center; cursor: pointer; font-size: 12px">
-            <input
-              type="checkbox" data-restore-all
-              :checked="restoreAllChecked"
-              :indeterminate.prop="restoreSomeChecked && !restoreAllChecked"
-              @change="toggleRestoreAll"
-            />
-            <span>全选</span>
-          </label>
-          <button class="btn mini" data-restore-invert @click="invertRestore">反选</button>
-          <span style="font-size: 12px; color: var(--muted)">已选 {{ restoreChecked.size }} / 共 {{ st.removedIds.length }}</span>
-        </div>
-        <div style="max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 6px">
-          <label
-            v-for="id in st.removedIds" :key="id"
-            style="display: flex; gap: 8px; align-items: center; padding: 5px 10px; border-bottom: 1px solid var(--border); font-size: 12px; cursor: pointer"
-          >
-            <input
-              type="checkbox" class="restore-check" :value="id"
-              :checked="restoreChecked.has(id)"
-              @change="restoreChecked.has(id) ? restoreChecked.delete(id) : restoreChecked.add(id)"
-            />
-            <span style="font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ id }}</span>
-          </label>
-        </div>
-        <div style="display: flex; justify-content: space-between; gap: 8px; margin-top: 14px">
-          <button class="btn sm danger" :disabled="restoreBusy" @click="clearRemovedList">清空已删除</button>
-          <span style="flex: 1"></span>
-          <button class="btn sm" @click="restoreOpen = false">取消</button>
-          <button
-            class="btn sm primary" data-restore-commit
-            :disabled="restoreBusy || restoreChecked.size === 0" @click="restoreSelected"
-          >恢复所选 {{ restoreChecked.size }} 个</button>
-        </div>
-      </div>
-    </div>
+    <!-- `#269` 恢复已删除：独立浮层对话框（与「导入源」同一套样式，不是内嵌式） -->
+    <RestoreRemovedDialog v-if="restoreOpen" @close="restoreOpen = false" @restored="onRestored" />
 
     <div class="card" style="padding: 4px 12px 10px">
       <table class="tbl">

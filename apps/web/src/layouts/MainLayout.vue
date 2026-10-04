@@ -417,18 +417,21 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
         <div class="header-actions">
-          <!-- `#268`：新建源改为**选引擎**（legado / CMS），跳工坊并加载对应新建源编辑界面 -->
-          <el-dropdown trigger="click" @command="(k: string) => router.push(`/workshop?new=${k}`)">
-            <el-tooltip content="新建源（选择引擎）" placement="bottom">
+          <!-- `#268` 新建源：选引擎（legado / CMS）后跳工坊。
+               ⚠️ ★ `el-dropdown` 的**直接子级**必须是触发按钮 —— 第一版把 `el-tooltip`
+               夹在中间（多一层包裹）⇒ 点击「+」根本不弹菜单（用户 2026-10-04 实测报的）。
+               现在 tooltip 放外层、dropdown 直接包 button（与下方「服务」下拉同款写法）。 -->
+          <el-tooltip content="新建源（选择引擎）" placement="bottom">
+            <el-dropdown trigger="click" @command="(k: string) => router.push(`/workshop?new=${k}`)">
               <el-button type="primary" :icon="Plus" circle />
-            </el-tooltip>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="legado">📚 legado 源</el-dropdown-item>
-                <el-dropdown-item command="maccms">🎬 CMS 源</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="legado">📚 legado 源</el-dropdown-item>
+                  <el-dropdown-item command="maccms">🎬 CMS 源</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </el-tooltip>
           <el-tooltip content="设置" placement="bottom">
             <el-button :icon="SettingIcon" circle text @click="router.push('/settings')" />
           </el-tooltip>
