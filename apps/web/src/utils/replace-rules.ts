@@ -114,6 +114,53 @@ export function effectiveRules(rules: ReplaceRule[], kind: ReplaceScope, t: Repl
     .sort((a, b) => a.order - b.order || a.id - b.id);
 }
 
+/**
+ * `#261` **手动规则集**（上游 `ReadBook.manualReplaceRules` / `ReplaceRuleDao.findByIds`）。
+ *
+ * ★ 语义与「全局规则 + scope 匹配」**完全不同**，逐条照抄上游（不是本仓发明）：
+ * ① **只按 id 取** ⇒ **无视 `isEnabled`**（停用的规则照样跑）、**无视 `scope`/`excludeScope`**
+ *    （不再按书名/来源筛选）；
+ * ② 仍按 `scopeTitle` / `scopeContent` 分流到标题 / 正文 —— 这是**唯一**还生效的两个开关；
+ * ③ `enabled = title.length || content.length` ⇒ 勾了至少一条，替换就**强制开启**
+ *    （书的 `useReplaceRule` 与全局 `replaceEnableDefault` **都失效**）；
+ * ④ 手动集非空 ⇒ **全局规则一条都不跑**（上游 `ReadBook.kt:1270-1289`）。
+ *
+ * ⚠️ 为什么 ①② 这么反直觉还要照抄：这是上游现状，用户从 Legado 带过来的配置就是这么用的；
+ *   本仓不发明新语义，但**界面上必须写清**（否则用户会觉得「停用/作用范围怎么不生效」）。
+ */
+export interface ManualReplaceSets {
+  title: ReplaceRule[];
+  content: ReplaceRule[];
+  /** 该不该跑替换（≠ 书的开关、≠ 全局默认 —— 手动集一旦非空就恒为 true） */
+  enabled: boolean;
+}
+
+export function manualReplaceSets(rules: readonly ReplaceRule[], ids: readonly number[]): ManualReplaceSets {
+  const want = new Set(ids);
+  const title: ReplaceRule[] = [];
+  const content: ReplaceRule[] = [];
+  for (const r of rules) {
+    if (!want.has(r.id)) continue;
+    if (r.scopeTitle) title.push(r);
+    if (r.scopeContent) content.push(r);
+  }
+  const byOrder = (a: ReplaceRule, b: ReplaceRule) => a.order - b.order || a.id - b.id;
+  title.sort(byOrder);
+  content.sort(byOrder);
+  return { title, content, enabled: title.length > 0 || content.length > 0 };
+}
+
+/**
+ * 手动规则集对话框的**候选列表**（上游 `ReplaceRuleDao.findManualCandidates`）：
+ * 全部规则里**只排除「纯书源规则」**（`scopeSource=1 且 scopeTitle=0 且 scopeContent=0`）。
+ * ⚠️ **不排除 `isEnabled=0`** ⇒ 用户能选中「已停用」的规则并用它（上游现状，界面写明）。
+ */
+export function manualCandidates(rules: readonly ReplaceRule[]): ReplaceRule[] {
+  return rules
+    .filter((r) => !(r.scopeSource && !r.scopeTitle && !r.scopeContent))
+    .sort((a, b) => a.order - b.order || a.id - b.id);
+}
+
 /** 一条规则的替换结果 */
 export interface ReplaceOutcome {
   text: string;

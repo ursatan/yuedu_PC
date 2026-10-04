@@ -1078,6 +1078,21 @@ export interface GlobalReaderPrefs {
   /** 正文默认启用净化（`AppConfig.replaceEnableDefault`，`AppConfig.kt:680`）。默认 true */
   replaceEnableDefault: boolean;
   /**
+   * `#261` **手动规则集模式**（上游 `AppConfig.manualReplaceRule`，`AppConfig.kt:682`，默认 **false**）。
+   *
+   * 打开后（上游语义，逐条照抄）：
+   * ① 阅读器菜单里「启用替换」**消失**、换成「手动规则集」（`ReadBookActivity.kt:537-539`）
+   *    —— 全局互斥，一开影响**所有书**；
+   * ② 每本书 `BookReadConfig.manualReplaceRuleIds` 非空 ⇒ **完全接管**：
+   *    `replaceEnabled = manualRules.enabled`（不再是书的 `useReplaceRule` 或全局默认），
+   *    且两路规则换成手动集 ⇒ **全局规则一条都不跑**（`ReadBook.kt:1270-1289`）；
+   * ③ 取规则只按 id（`ReplaceRuleDao.findByIds`）⇒ **无视 `isEnabled`、无视 `scope`/`excludeScope`**；
+   * ④ 但仍按 `scopeTitle`/`scopeContent` 分流到标题 / 正文。
+   *
+   * ⚠️ 这些「无视」是上游现状（不是本仓发明）⇒ 界面上必须说清，否则用户会觉得规则莫名失效。
+   */
+  manualReplaceRuleEnabled: boolean;
+  /**
    * **高亮「上次使用的样式」**（`#256`）。JSON 字符串，形如
    * `{"fill":"rgba(255,193,7,.28)","fillShape":"rounded","underline":{"kind":"solid",…}}`。默认 `""` = 从没调过样式。
    *
@@ -1487,6 +1502,7 @@ export function emptyGlobalReaderPrefs(): GlobalReaderPrefs {
     chineseConverterType: ChineseConvertType.none,
     bookshelfSort: 0,
     replaceEnableDefault: true,
+    manualReplaceRuleEnabled: false, // `#261`：默认关闭（照抄上游 AppConfig.kt:682）
     highlightLastStyle: '', // `#256`：空 = 从没调过样式 ⇒ 新建高亮用 HighlightStyles 的第一套预设
     enableReadRecord: true,
     readBodyToLh: true,

@@ -11,8 +11,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { applyReplaceRules, effectiveRules, useReplaceRuleFor } from '../src/utils/replace-rules';
-import type { ReplaceRule } from '@yuedu/core/contract';
+import {
+  applyReplaceRules, effectiveRules, useReplaceRuleFor,
+  // `#261`
+  manualReplaceSets, manualCandidates,
+} from '../src/utils/replace-rules';
+import { emptyReplaceRule, type ReplaceRule } from '@yuedu/core/contract';
 
 function rule(p: Partial<ReplaceRule> & { id: number }): ReplaceRule {
   return {
@@ -151,4 +155,44 @@ test('⑦ ★ 本书开关 vs 全局默认（照抄 Book.getUseReplaceRule）', 
   assert.equal(useReplaceRuleFor({ useReplaceRule: null }, true), true, 'null ⇒ 走全局');
   assert.equal(useReplaceRuleFor({ useReplaceRule: null }, false), false);
   assert.equal(useReplaceRuleFor({ isImage: true }, true), false, '图片书源默认关闭净化');
+});
+
+/* --------- `#261` 手动规则集（上游 ReadBook.manualReplaceRules） --------- */
+const mkRule = (id: number, patch: Partial<ReplaceRule>): ReplaceRule => ({
+  ...emptyReplaceRule(id),
+  id, name: 'R' + id, pattern: 'p' + id, replacement: '',
+  ...patch,
+});
+
+test('#261 手动集：只按 id 取 ⇒ 无视 isEnabled / scope（上游现状，不是本仓发明）', () => {
+  const all = [
+    mkRule(1, { isEnabled: false, scopeContent: true }),          // 停用 ⇒ 全局会被跳过，手动集照样跑
+    mkRule(2, { scope: '别的书名', scopeContent: true }),          // scope 不匹配 ⇒ 全局会跳过，手动集照样跑
+    mkRule(3, { scopeTitle: true, scopeContent: false }),
+    mkRule(4, { scopeContent: true }),
+  ];
+  const s = manualReplaceSets(all, [1, 2, 3, 4]);
+  assert.equal(s.enabled, true);
+  assert.deepEqual(s.content.map((r) => r.id), [1, 2, 4], '停用 + scope 不匹配的规则仍然进了正文集');
+  assert.deepEqual(s.title.map((r) => r.id), [3], '按 scopeTitle 分流（唯一还生效的开关）');
+  // 防空转：同一批在「全局规则」口径下会少两条
+  const globalContent = effectiveRules(all, 'content', { name: '当前书', origin: 'origin' });
+  assert.ok(globalContent.length < s.content.length, '★ 手动集与全局规则的差异不是巧合');
+});
+
+test('#261 手动集为空 ⇒ enabled=false（书的开关/全局默认此时照常生效）', () => {
+  assert.equal(manualReplaceSets([mkRule(1, { scopeContent: true })], []).enabled, false);
+  // id 全都不存在 ⇒ 也是空集
+  assert.equal(manualReplaceSets([mkRule(1, { scopeContent: true })], [999]).enabled, false);
+});
+
+test('#261 候选列表：排除「纯书源规则」，但**不**排除已停用的', () => {
+  const all = [
+    mkRule(1, { scopeContent: true }),
+    mkRule(2, { isEnabled: false, scopeContent: true }),
+    // ⚠️ emptyReplaceRule 默认 scopeContent: true ⇒ 造「纯源规则」必须显式关掉
+    mkRule(3, { scopeSource: true, scopeContent: false, scopeTitle: false }), // 纯源规则 ⇒ 排除
+    mkRule(4, { scopeSource: true, scopeContent: true }),          // 同时作用正文 ⇒ 保留
+  ];
+  assert.deepEqual(manualCandidates(all).map((r) => r.id), [1, 2, 4]);
 });
