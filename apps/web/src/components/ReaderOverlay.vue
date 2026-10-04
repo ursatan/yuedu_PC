@@ -464,6 +464,7 @@ watch(
     imgRetry.value = {};
     mediaErr.value = '';
     hideSelMenu();
+    hideHlMenu(); // `#256`：换章 ⇒ 动作栏指的那条高亮可能已经不在本章了
     selText.value = '';
     void nextTick(updateProgress);
   },
@@ -1157,6 +1158,20 @@ function hideSelMenu(): void {
   noteOpen.value = false;
   selMoreOpen.value = false; // `#255`：二级下拉必须跟着一级一起收
   selMoreDown.value = false; // 朝向复位，否则下次开菜单会先以「上次的朝向」画一帧
+}
+/**
+ * `#256`：收起**高亮动作栏**。
+ *
+ * ★★ 为什么必须与 `hideSelMenu()` **分开**（本轮探针抓到的真缺陷）：
+ *   `onDocMouseUp` 在选区为空时会调 `showSelMenuFromSelection()` ⇒ 里面走「选区空了就收面板」
+ *   那条分支调 `hideSelMenu()`。而**点一下高亮**这个动作本身就会把选区清空
+ *   ⇒ 顺序是 `mousedown`(收) → `click`(开动作栏) → `mouseup` 排的 0ms 定时器（**又收掉**）
+ *   ⇒ 用户看到的是「动作栏闪一下就没了」。
+ *   旧探针用 `el.click()`（只派发 click、不派发 mousedown/mouseup）**绕过**了这条路径，
+ *   所以 `#146` 起一直没被发现 —— 这也是本仓那条纪律的又一次验证：
+ *   **浮层一律用真实鼠标事件验，`el.click()` 会把「被盖住 / 被下一次事件收掉」这类问题全绕过去。**
+ */
+function hideHlMenu(): void {
   hlMenuOpen.value = false;
 }
 /** 菜单大致高度与半宽：只用来判「上方放得下吗 / 左右越界吗」，比量 DOM 稳（首帧量不到会抖） */
@@ -1252,8 +1267,15 @@ let pointerDown = false;
 function onDocMouseDown(e: MouseEvent): void {
   const t = e.target as HTMLElement | null;
   if (t?.closest?.('.rd-selmenu')) return; // 点菜单本身：不动（否则会先把自己收掉）
+  /**
+   * `#256`：同理，点**高亮动作栏**自身也不能先把它收掉 ——
+   * 元素在 `mousedown` 与 `mouseup` 之间被移除时，浏览器**不再派发 `click`**
+   * ⇒ 五个动作全都会「点了没反应」。
+   */
+  if (t?.closest?.('[data-hl-menu]')) return;
   pointerDown = true;
   hideSelMenu(); // 开始新的选择：先收起上一轮的菜单
+  hideHlMenu(); // `#256`：动作栏的关闭时机与选区菜单**不同源**（理由见 hideHlMenu）
 }
 function onDocMouseUp(e: MouseEvent): void {
   const t = e.target as HTMLElement | null;
@@ -2099,11 +2121,18 @@ watch(() => r.open, (v) => {
   if (v) return;
   moreOpen.value = false;
   toolSettingsOpen.value = false;
+  // `#256`：高亮那三个浮层同属「跨关开保留」的 ref 状态 ⇒ 一起收（否则重开时凭空冒出来）
+  hideHlMenu();
+  hlStyleOpen.value = false;
+  hlNoteOpen.value = false;
 });
 watch(() => r.chapter, (ch) => {
   if (ch) return;
   moreOpen.value = false;
   toolSettingsOpen.value = false;
+  hideHlMenu();
+  hlStyleOpen.value = false;
+  hlNoteOpen.value = false;
 });
 
 /** `{时间}`：页眉常显时间，不能只在打开时算一次 ⇒ 30s 走一格 */

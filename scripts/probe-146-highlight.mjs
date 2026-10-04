@@ -26,7 +26,8 @@
  *     只断言 DOM 是假通过：刷新就没了也能「通过」。
  *  D. **刷新后仍在**：整页重载 ⇒ 高亮还在（证明它真的从服务端/本地缓存读了回来，而不只是内存态）。
  *  E. **笔记**：再划一段并写笔记 ⇒ 服务端那条 `note` 非空、且是**同一条**（不是又建一条）。
- *  F. **点删除**：点高亮文字 ⇒ 弹**样式菜单**（不直接删，`#132` 起的语义）⇒ 点「删除高亮」
+ *  F. **点删除**：点高亮文字 ⇒ 弹**动作栏**（不直接删，`#132` 起的语义；`#256` 起改叫「动作栏」，
+ *     五项 = 样式/备注/创建规则/复制/删除）⇒ 点「删除」
  *     ⇒ DOM 与**服务端**同时消失（证明删除也双写）。
  *
  * ## 与「坐标系」的关系
@@ -421,11 +422,14 @@ async function main() {
   check(srv2.total === 2, `服务端共 2 条（1 划线 + 1 笔记；实得 ${srv2.total}）`);
 
   /* ---------------- F. 点高亮 → 样式菜单 → 删除（双写） ---------------- */
-  console.log('\n===== F. 点高亮 → 样式菜单 → 删除（双写） =====');
+  console.log('\n===== F. 点高亮 → 动作栏 → 删除（双写） =====');
   /**
    * ★ 本段原先写的是「点一下高亮 ⇒ 立刻少一条」。那是 **`#132` 之前**的契约：
-   *   用户 2026-09-30 报「想改个底色却把划线删掉了」⇒ 改成**先弹样式菜单、由菜单里的删除确认**。
-   *   旧断言与新契约直接冲突，是一处**早就失效**的用例（与 `#255` 无关，本轮顺手更正）。
+   *   用户 2026-09-30 报「想改个底色却把划线删掉了」⇒ 改成**先弹菜单、由菜单里的删除确认**。
+   * ★ `#256` 起那个菜单从「就地改样式的面板」改成**动作栏**
+   *   （对齐上游 `showHighlightActionMenu`：样式 / 备注 / 创建规则 / 复制 / **删除**）。
+   *   ⇒ 本段的查找与文案一并更新（「删除高亮」→「删除」）。
+   *   ⚠️ 又一次印证那条纪律：**改文案 / 换分组也算改 DOM，改完必须回头 grep 探针**。
    */
   // 不假设上一步加了几条：只断言「点掉一条 ⇒ 少一条」，这样 F 不被 E 的结果绑架
   const beforeF = await readHl();
@@ -438,17 +442,17 @@ async function main() {
   })()`);
   await sleep(600);
   const hlMenu = await evaluate(`(() => {
-    const m = document.querySelector('.rd-hl-menu');
+    const m = document.querySelector('[data-hl-menu]');
     return { open: !!m, btns: m ? [...m.querySelectorAll('button')].map((b) => (b.textContent || '').trim()) : [] };
   })()`);
-  check(hlMenu?.open === true, '★ 点高亮 ⇒ 弹出**样式菜单**（不直接删 —— 用户 2026-09-30 改的语义）');
-  check((hlMenu?.btns ?? []).includes('删除高亮'), `★ 样式菜单里有「删除高亮」（实得 ${JSON.stringify(hlMenu?.btns)}）`);
+  check(hlMenu?.open === true, '★ 点高亮 ⇒ 弹出**动作栏**（不直接删 —— 用户 2026-09-30 改的语义）');
+  check((hlMenu?.btns ?? []).includes('删除'), `★ 动作栏里有「删除」（实得 ${JSON.stringify(hlMenu?.btns)}）`);
   const del = await evaluate(`(() => {
-    const b = [...document.querySelectorAll('.rd-hl-menu button')].find((x) => (x.textContent || '').trim() === '删除高亮');
+    const b = document.querySelector('[data-hl-action="delete"]');
     if (!b) return 'no-btn';
     b.click(); return 'ok';
   })()`);
-  check(del === 'ok', `点「删除高亮」（${del}）`);
+  check(del === 'ok', `点「删除」（${del}）`);
   await sleep(900);
   const hl3 = await readHl();
   check(hl3.count === beforeF.count - 1, `DOM 少 1 条（${beforeF.count} → ${hl3.count}）`);
