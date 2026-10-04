@@ -77,6 +77,8 @@ const READ_PREFS_TYPOGRAPHY_KEYS = [
 /**
  * `GlobalReaderPrefs` 里的**全局项**（`AppConfig`/`ReadBookConfig` 顶层）。
  * `shareLayout` 是 `#173` 新增的「共用布局」开关（上游 `ReadBookConfig.shareLayout`）。
+ * `highlightLastStyle` 是 `#256` 新增的「上次高亮样式」（上游 `PreferKey.highlightLastStyle`，
+ *   在 `AppConfig` 的 prefer 集合里 ⇒ 归这一组）。
  */
 const READ_PREFS_GLOBAL_KEYS = [
   'themeMode',
@@ -89,6 +91,7 @@ const READ_PREFS_GLOBAL_KEYS = [
   'audioSkipOpenCredits',
   'audioSkipCloseCredits',
   'shareLayout',
+  'highlightLastStyle', // `#256`（PreferKey.highlightLastStyle）
 ] as const;
 
 /**
@@ -171,7 +174,7 @@ test('契约字段数：与 Legado 实体逐条一致（另有显式登记的扩
   assert.equal(
     prefsKeys.length,
     READ_PREFS_TOTAL,
-    'GlobalReaderPrefs = 全局项 + 9 个排版项（#145）+ 4 个界面主题项（#163）+ 阅读样式项（#164 26 + #221 页眉页脚 27 + #235 独立样式 8 + #249 背景图片 3 + #250 栏位透明 6）',
+    'GlobalReaderPrefs = 全局项（含 #256 的 highlightLastStyle）+ 9 个排版项（#145）+ 4 个界面主题项（#163）+ 阅读样式项（#164 26 + #221 页眉页脚 27 + #235 独立样式 8 + #249 背景图片 3 + #250 栏位透明 6）',
   );
   for (const k of READ_PREFS_GLOBAL_KEYS) {
     assert.ok(prefsKeys.includes(k), `登记的全局字段「${k}」必须真实存在于契约里`);

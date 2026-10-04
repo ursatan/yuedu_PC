@@ -1078,6 +1078,21 @@ export interface GlobalReaderPrefs {
   /** 正文默认启用净化（`AppConfig.replaceEnableDefault`，`AppConfig.kt:680`）。默认 true */
   replaceEnableDefault: boolean;
   /**
+   * **高亮「上次使用的样式」**（`#256`）。JSON 字符串，形如
+   * `{"fill":"rgba(255,193,7,.28)","fillShape":"rounded","underline":{"kind":"solid",…}}`。默认 `""` = 从没调过样式。
+   *
+   * ## 出处与语义
+   * 上游 `PreferKey.highlightLastStyle`（`PreferKey.kt`）+ `ReadBookActivity.kt:1272-1277`：
+   * 点「高亮」新建时取**上次用过的那套样式**，空了才回落到 `HighlightStyles.presets.first()`
+   * （`visibleHighlightStyle()`，`:3017-3019`）。
+   *
+   * ★ 这条正是用户 `#256` 说的「**独立一套配置**」的落地机制：高亮的默认样式来自**它自己**的
+   *   上次选择，而不是阅读样式的全局下划线（`underlineMode*`）—— 两者互不读写。
+   * ★ 它**不在** {@link READ_STYLE_KEYS} 里：那是「每本书可覆盖」的白名单，而「上次高亮样式」
+   *   是**应用级**偏好（跟书走毫无意义，上游也在 `PreferKey` 而非 `ReadBookConfig` 里）。
+   */
+  highlightLastStyle: string;
+  /**
    * **记录阅读时长**（`#144`，`AppConfig.enableReadRecord`，`AppConfig.kt:556-559`）。默认 true。
    * 关 = 不累计也不上报 `read-time`（上游 `ReadBook.upReadTime():617` 的第一行就是这个门）。
    */
@@ -1472,6 +1487,7 @@ export function emptyGlobalReaderPrefs(): GlobalReaderPrefs {
     chineseConverterType: ChineseConvertType.none,
     bookshelfSort: 0,
     replaceEnableDefault: true,
+    highlightLastStyle: '', // `#256`：空 = 从没调过样式 ⇒ 新建高亮用 HighlightStyles 的第一套预设
     enableReadRecord: true,
     readBodyToLh: true,
     autoReadSpeed: 10,

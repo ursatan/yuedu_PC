@@ -37,6 +37,8 @@ import type { ReplaceRule } from '@yuedu/core/contract';
 import ReplaceRuleDialog from './ReplaceRuleDialog.vue';
 // `#260`：起效的替换规则列表（对齐上游 `EffectiveReplacesDialog`）
 import EffectiveReplacesDialog from './EffectiveReplacesDialog.vue';
+// `#256` 高亮样式对话框（点已有高亮 → 动作栏「样式」）
+import HighlightStyleDialog from './HighlightStyleDialog.vue';
 // `#221`：页眉 / 页脚的模板解析（纯函数在契约层，UI 只负责取值与渲染）
 import {
   readTipDefaultTemplate,
@@ -50,10 +52,11 @@ import {
   saveToolPins,
   type ReaderToolId,
 } from '../utils/reader-toolbar';
-// 划线高亮样式（上游 `HighlightStyle.kt` 的 Web 子集）
+// 高亮样式（上游 `HighlightStyle.kt`；`#256` 起是「独立一套配置」——与阅读样式的全局下划线无关）
 import {
-  HIGHLIGHT_STYLE_EMPTY, HIGHLIGHT_UNDERLINE_OPTIONS,
+  HIGHLIGHT_STYLE_EMPTY,
   highlightClass, highlightStyleVars, parseHighlightStyle, serializeHighlightStyle,
+  visibleHighlightStyle,
   type HighlightStyleView,
 } from '../utils/highlight-style';
 
@@ -1125,11 +1128,26 @@ const noteText = ref('');
 const replaceDraft = ref<ReplaceRule | null>(null);
 /** `#260`：起效的替换规则列表（对齐上游 `EffectiveReplacesDialog`） */
 const effReplacesOpen = ref(false);
-/** 划线样式菜单（点已有划线时弹出，而不是直接删除） */
+/**
+ * `#256` 点已有高亮弹出的**动作栏**（对齐上游 `showHighlightActionMenu`，
+ * `ReadBookActivity.kt:1148-1183`：样式 / 备注 / 创建规则 / 复制 / 删除）。
+ *
+ * ★ 与 `#146`~`#255` 的旧实现差别：旧的是一个「就地改样式」的面板（底色/下划线/文字 + 删除），
+ *   现在改成**先选动作、再进各自的界面** —— 与上游一致，也才装得下「备注 / 创建规则 / 复制」。
+ */
 const hlMenuOpen = ref(false);
 const hlMenuXY = ref({ x: 0, y: 0 });
+/** 当前操作的那条高亮的 `time`（主键）。动作栏 / 样式对话框 / 备注框三处共用 */
 const hlMenuTime = ref(0);
+/** 当前那条高亮**文字**（样式对话框的预览条要拿它当样本） */
+const hlMenuText = ref('');
+/** 样式对话框是否打开（`#256`） */
+const hlStyleOpen = ref(false);
+/** 样式对话框的初值：当前那条高亮**解析后**的样式 */
 const hlStyleDraft = ref<HighlightStyleView>({ ...HIGHLIGHT_STYLE_EMPTY });
+/** 备注框是否打开（`#256`）+ 草稿（改的是副本，「保存」才落库） */
+const hlNoteOpen = ref(false);
+const hlNoteText = ref('');
 /** 菜单锚点：`x` = 选区水平中心（已做左右防越界），`y` = 贴的那条边，`below` = 上方放不下改放下方 */
 const selXY = ref({ x: 0, y: 0, below: false });
 /** `#255`：菜单根节点（量「更多」下拉的几何用；`.rd-selmenu` 带 transform ⇒ 也是下拉的定位容器） */
@@ -1437,7 +1455,9 @@ const hlSegments = computed(() =>
         return global >= a && global < b;
       });
       const h = hits.length ? hits.reduce((x, y) => (y.time > x.time ? y : x)) : null;
-      return { ...s, h, st: h ? parseHighlightStyle(h.style) : null, flash };
+      // ★ `#256`：空样式（`#146`~`#255` 落库的老数据写的都是 `''`）**按默认样式渲染**，
+      //   否则老高亮会变成「什么都没有」（上游同样有 `visibleHighlightStyle()` 这一层）。
+      return { ...s, h, st: h ? visibleHighlightStyle(parseHighlightStyle(h.style)) : null, flash };
     });
     const plain = items.length === 1 && !items[0].hl ? items[0].text : null;
     return { para, plain, items };
@@ -1515,24 +1535,77 @@ function cancelQuickReplace(): void {
   replaceDraft.value = null;
 }
 
-/** 点已有划线：弹样式菜单（而不是直接删除 —— 用户 2026-09-30 Add） */
+/**
+ * 点已有高亮：弹**动作栏**（`#256`，对齐上游 `showHighlightActionMenu`）。
+ *
+ * 锚点：以点击处为中心、右移 60px（动作栏宽约 132px），并做四边防越界。
+ * ★ 与选区菜单同理 —— 位置只做「不出视口」的粗保护，没有量 DOM（动作栏很小，不值得再走一轮 `nextTick`）。
+ */
 function openHighlightMenu(time: number, ev?: MouseEvent): void {
   const h = r.currentHighlights.find((x) => x.time === time);
   if (!h) return;
   hlMenuTime.value = time;
+  hlMenuText.value = h.bookText;
   hlStyleDraft.value = parseHighlightStyle(h.style);
   const x = ev?.clientX ?? 0;
   const y = ev?.clientY ?? 0;
   hlMenuXY.value = {
-    x: Math.max(12, Math.min(window.innerWidth - 292, x - 140)),
-    y: Math.max(12, Math.min(window.innerHeight - 220, y + 18)),
+    x: Math.max(12, Math.min(window.innerWidth - 168, x - 60)),
+    y: Math.max(12, Math.min(window.innerHeight - 200, y + 12)),
   };
   hlMenuOpen.value = true;
 }
-function applyHlStyle(patch: Partial<HighlightStyleView>): void {
-  hlStyleDraft.value = { ...hlStyleDraft.value, ...patch };
-  r.setHighlightStyle(hlMenuTime.value, serializeHighlightStyle(hlStyleDraft.value));
+
+/* ---------------- `#256` 动作栏的五个出口 ---------------- */
+
+/** 动作栏 →「样式」：弹共用的 `HighlightStyleDialog`（关掉动作栏，别让两层浮层叠着） */
+function openHlStyle(): void {
+  hlMenuOpen.value = false;
+  hlStyleOpen.value = true;
 }
+
+/**
+ * 样式对话框「改一下发一次」⇒ 直接写库（实时预览）。
+ * ★ 写库即记成「上次样式」（`setHighlightStyle` 内），下一条新划的沿用。
+ */
+function onHlStyleChange(s: HighlightStyleView): void {
+  hlStyleDraft.value = s;
+  r.setHighlightStyle(hlMenuTime.value, serializeHighlightStyle(s));
+}
+
+/** 动作栏 →「备注」：打开备注框（草稿 = 当前那条的备注） */
+function openHlNote(): void {
+  const h = r.currentHighlights.find((x) => x.time === hlMenuTime.value);
+  hlNoteText.value = h?.note ?? '';
+  hlMenuOpen.value = false;
+  hlNoteOpen.value = true;
+}
+function saveHlNote(): void {
+  r.setHighlightNote(hlMenuTime.value, hlNoteText.value.trim());
+  hlNoteOpen.value = false;
+  toast(hlNoteText.value.trim() ? '已保存备注' : '已清除备注', 'ok');
+}
+
+/** 动作栏 →「复制」：复制这条高亮的正文（上游 `ACTION_HIGHLIGHT_COPY` → `sendToClip`） */
+async function copyHighlightText(): Promise<void> {
+  const text = hlMenuText.value;
+  hlMenuOpen.value = false;
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制高亮文字', 'ok');
+  } catch {
+    // 非安全上下文（http + 非 localhost）或用户拒绝授权 ⇒ 如实说，不假装成功
+    toast('复制失败：浏览器不允许（需要 https 或手动复制）', 'warn');
+  }
+}
+
+/** 动作栏 →「创建规则」：`#262` 才做（上游 `HighlightRule` 全链路），这里**如实说明**而不是静默无反应 */
+function todoHighlightRule(): void {
+  hlMenuOpen.value = false;
+  toast('「按规则自动高亮」排期在 #262（需要新建规则实体与匹配引擎）', 'warn');
+}
+
 function removeCurrentHighlight(): void {
   r.removeHighlight(hlMenuTime.value);
   hlMenuOpen.value = false;
@@ -2849,46 +2922,49 @@ watch(
     <!-- `#260` 起效的替换规则（对齐上游 `EffectiveReplacesDialog`） -->
     <EffectiveReplacesDialog v-if="effReplacesOpen" @close="effReplacesOpen = false" />
 
-    <!-- 划线样式菜单（点已有划线时弹出） -->
+    <!--
+      `#256` 点已有高亮弹出的**动作栏**（对齐上游 `showHighlightActionMenu`：
+      样式 / 备注 / 创建规则 / 复制 / 删除）。
+      ⚠️ 旧实现是「就地改样式」的面板 —— 换掉它的理由：装不下「备注 / 创建规则 / 复制」，
+      且与上游的两级结构（先选动作 → 再进各自界面）不一致。
+    -->
     <div
       v-if="hlMenuOpen" class="rd-hl-menu"
       :style="{ left: hlMenuXY.x + 'px', top: hlMenuXY.y + 'px' }"
-      @mousedown.stop
+      data-hl-menu @mousedown.stop
     >
-      <div class="rd-hl-menu-row">
-        <span class="rd-hl-menu-label">底色</span>
-        <span class="rd-hl-menu-swatches">
-          <button
-            v-for="c in ['rgba(0,0,0,0)', 'rgba(255,193,7,.28)', 'rgba(129,199,132,.32)', 'rgba(79,195,247,.32)', 'rgba(240,98,146,.32)', 'rgba(149,117,205,.32)']"
-            :key="c" class="rd-hl-swatch"
-            :class="{ on: hlStyleDraft.fill === c }"
-            :style="{ background: c }"
-            @click="applyHlStyle({ fill: c })"
-          ></button>
-        </span>
-      </div>
-      <div class="rd-hl-menu-row">
-        <span class="rd-hl-menu-label">下划线</span>
-        <span class="rd-hl-menu-btns">
-          <button
-            v-for="o in HIGHLIGHT_UNDERLINE_OPTIONS" :key="String(o.value)"
-            class="rd-hl-btn" :class="{ on: hlStyleDraft.underline === o.value }"
-            @click="applyHlStyle({ underline: o.value })"
-          >{{ o.label }}</button>
-        </span>
-      </div>
-      <div class="rd-hl-menu-row">
-        <span class="rd-hl-menu-label">文字</span>
-        <span class="rd-hl-menu-btns">
-          <button class="rd-hl-btn" :class="{ on: !!hlStyleDraft.bold }" @click="applyHlStyle({ bold: !hlStyleDraft.bold })">粗</button>
-          <button class="rd-hl-btn" :class="{ on: !!hlStyleDraft.italic }" @click="applyHlStyle({ italic: !hlStyleDraft.italic })">斜</button>
-          <button class="rd-hl-btn" :class="{ on: !!hlStyleDraft.strike }" @click="applyHlStyle({ strike: !hlStyleDraft.strike })">删除线</button>
-        </span>
-      </div>
-      <div class="rd-hl-menu-actions">
-        <button class="btn mini danger" @click="removeCurrentHighlight()">删除高亮</button>
-        <span style="flex: 1"></span>
-        <button class="btn mini" @click="hlMenuOpen = false">关闭</button>
+      <button class="rd-hl-mi" data-hl-action="style" @click="openHlStyle()">样式</button>
+      <button class="rd-hl-mi" data-hl-action="note" @click="openHlNote()">备注</button>
+      <!-- `#262` 才做（上游 HighlightRule 全链路）；这里保留按钮位并如实说明，不做假实现 -->
+      <button class="rd-hl-mi" data-hl-action="rule" title="排期在 #262" @click="todoHighlightRule()">创建规则</button>
+      <button class="rd-hl-mi" data-hl-action="copy" @click="copyHighlightText()">复制</button>
+      <button class="rd-hl-mi danger" data-hl-action="delete" @click="removeCurrentHighlight()">删除</button>
+    </div>
+
+    <!-- `#256` 样式对话框（改一下就写一次库 = 实时预览，没有「确定/取消」） -->
+    <HighlightStyleDialog
+      v-if="hlStyleOpen"
+      :style="hlStyleDraft" :text="hlMenuText"
+      @change="onHlStyleChange" @close="hlStyleOpen = false"
+    />
+
+    <!-- `#256` 备注框：改的是副本，「保存」才落库；清空 = 去掉备注（高亮还在） -->
+    <div v-if="hlNoteOpen" class="rd-hl-note-mask" data-hl-note @mousedown.stop @click.self="hlNoteOpen = false">
+      <div class="rd-hl-note">
+        <div class="rd-hl-note-head">
+          <strong>备注</strong>
+          <span style="flex: 1"></span>
+          <button class="btn mini" data-hl-note-close @click="hlNoteOpen = false">关闭</button>
+        </div>
+        <p class="rd-hl-note-quote">{{ hlMenuText }}</p>
+        <textarea
+          v-model="hlNoteText" class="rd-hl-note-input" data-hl-note-input
+          rows="4" placeholder="写给自己的备注…（清空保存 = 去掉备注，高亮保留）"
+        ></textarea>
+        <div class="rd-hl-note-btns">
+          <button class="btn mini" @click="hlNoteOpen = false">取消</button>
+          <button class="btn mini primary" data-hl-note-save @click="saveHlNote()">保存</button>
+        </div>
       </div>
     </div>
 
@@ -3284,23 +3360,36 @@ watch(
   text-underline-offset: var(--rd-ul-title-offset, 0px);
 }
 /**
- * `#146` 划线高亮的底色。
+ * 高亮的**底色 / 下划线 / 文字色**由 `#256` 起全部来自「这一条自己的样式」
+ * （`highlightStyleVars()` 写 inline style），这里只剩**结构**:指针、形状、悬停反馈。
  *
- * ★ 用**半透明**色，不用固定色：正文背景有「亮 / 暗 / 墨水屏」三套（`#145`），
- * 任何一个不透明色都会在其中一套上糊成一片。半透明叠加在三套底色上都能看清。
- * ★ 同时给一条下边框：光靠底色在墨水屏（白底）上对比度不足，用户会以为没划上。
+ * ⚠️ `#146`~`#255` 那份实现把底色（`rgba(255,193,7,.28)`）与一条 `border-bottom` **硬编码**在这里
+ *   ⇒ 用户在样式里怎么改都盖不住它，且「底色」与「下划线」两条通道必然打架。
+ *   现在默认样式改由 `HIGHLIGHT_STYLE_DEFAULT`（`utils/highlight-style.ts`）提供，
+ *   老的 `style: ''` 数据由 `visibleHighlightStyle()` 兜到默认样式 ⇒ **升级后观感不变**。
  */
-.rd-hl {
-  background: rgba(255, 193, 7, 0.28);
-  border-bottom: 1px solid rgba(255, 152, 0, 0.8);
-  border-radius: 2px;
-  cursor: pointer;
+.rd-hl { cursor: pointer; }
+/* 悬停反馈不写死颜色（底色已被用户改过 ⇒ 写死色会跟当前样式打架）：整体压暗一点即可 */
+.rd-hl:hover { filter: brightness(0.94); }
+/**
+ * 底色形状（对应上游 `HighlightStyle.FillShape`，一期 4 种）。
+ * ⚠️ 这份数值与 `HighlightStyleDialog.vue` 里预览条的 `.hls-preview-box :deep(.rd-hl-shape-*)`
+ *   **必须同步**（`scoped` 样式不能跨组件继承）—— 改形状要改两处。
+ */
+.rd-hl-shape-rectangle { border-radius: 0; }
+.rd-hl-shape-rounded { border-radius: 3px; }
+/* 胶囊：`999px` 会被浏览器**自动收窄**到「短边的一半」⇒ 细长盒子自然成胶囊，不需要 padding */
+.rd-hl-shape-pill { border-radius: 999px; }
+/* 马克笔：四角**不等**的圆角 + 竖直方向多出 1px（模拟笔尖扫过的痕迹，不是上游的路径绘制） */
+.rd-hl-shape-marker {
+  border-radius: 6px 10px 4px 12px / 10px 5px 12px 6px;
+  padding: 1px 2px;
 }
-.rd-hl:hover { background: rgba(255, 152, 0, 0.42); }
 /**
  * 「本次跳转的命中处」临时标记（`#146` 书内搜索）。
  * 与高亮**同色系但更醒目**（左边框 + 更实的底），2.6 秒后由 `flashRange` 自动清掉。
  * 它不是用户数据：不落库、不可点删（点在它上面仍走「删划线」逻辑，只是那时它已经消失了）。
+ * ⚠️ 它排在 `.rd-hl` 之后且权重相同 ⇒ 同名属性以它为准（inline 的 `--hl-*` 样式仍是 inline 更高）。
  */
 .rd-hl-flash {
   background: rgba(255, 152, 0, 0.55);
@@ -3589,26 +3678,46 @@ watch(
 }
 .rd-selmenu button.primary { background: var(--brand-soft); color: #fff; }
 
-/* ── 划线样式菜单（点已有划线时弹出）──────────────────────────── */
+/* ── `#256` 高亮的动作栏（点已有高亮弹出）────────────────────────
+   对齐上游 `showHighlightActionMenu`：纵向 5 项（样式 / 备注 / 创建规则 / 复制 / 删除）。
+   上游是 `popupActionMenu`（纵向列表 + 危险项标红），这里保持同一形态。 */
 .rd-hl-menu {
-  position: fixed; z-index: 1035; width: min(280px, 86%);
+  position: fixed; z-index: 1035; min-width: 132px;
+  display: flex; flex-direction: column; padding: 4px;
   background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: 10px;
-  box-shadow: var(--shadow); padding: 10px; user-select: none;
+  box-shadow: var(--shadow); user-select: none;
 }
-.rd-hl-menu-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.rd-hl-menu-label { width: 46px; font-size: 11.5px; color: var(--muted); }
-.rd-hl-menu-swatches { display: flex; gap: 4px; flex-wrap: wrap; }
-.rd-hl-swatch {
-  width: 20px; height: 20px; border-radius: 4px; border: 1px solid var(--border-strong); cursor: pointer;
+.rd-hl-mi {
+  text-align: left; white-space: nowrap; border: none; background: none; cursor: pointer;
+  color: var(--text-0); font-family: var(--font); font-size: 13px;
+  padding: 7px 12px; border-radius: 6px;
 }
-.rd-hl-swatch.on { outline: 2px solid var(--brand); outline-offset: 1px; }
-.rd-hl-menu-btns { display: flex; gap: 4px; flex-wrap: wrap; }
-.rd-hl-btn {
-  border: 1px solid var(--border); background: var(--bg-2); color: var(--text-0);
-  border-radius: 6px; padding: 3px 8px; font-size: 11.5px; cursor: pointer;
+.rd-hl-mi:hover { background: var(--brand-soft); }
+.rd-hl-mi.danger { color: var(--danger, #e5534b); }
+
+/* ── `#256` 备注框（动作栏「备注」）───────────────────────────── */
+.rd-hl-note-mask {
+  position: fixed; inset: 0; z-index: 1300; background: rgba(0, 0, 0, 0.5);
+  display: flex; align-items: flex-start; justify-content: center; padding: 8vh 16px;
 }
-.rd-hl-btn.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); font-weight: 700; }
-.rd-hl-menu-actions { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.rd-hl-note {
+  width: min(420px, 94vw); background: var(--bg-1); border: 1px solid var(--border-strong);
+  border-radius: var(--r); box-shadow: var(--shadow); padding: 12px 14px 14px;
+}
+.rd-hl-note-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.rd-hl-note-head strong { font-size: 15px; color: var(--text-0); }
+/* 引用这条高亮的原文 —— 让用户确认「改的是哪一条」（同一章可能有好几条） */
+.rd-hl-note-quote {
+  margin: 0 0 8px; padding: 6px 8px; border-left: 3px solid var(--border-strong);
+  background: var(--bg-2); border-radius: 4px; font-size: 12.5px; color: var(--text-1);
+  max-height: 66px; overflow: auto;
+}
+.rd-hl-note-input {
+  width: 100%; box-sizing: border-box; resize: vertical; font-family: var(--font); font-size: 13px;
+  background: var(--bg-2); color: var(--text-0); border: 1px solid var(--border-strong);
+  border-radius: 6px; padding: 7px 9px;
+}
+.rd-hl-note-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 
 /* ── 选区菜单「替换」的快速新建对话框 ─────────────────────────── */
 /* `#260`：选区「替换」的弹窗已换成共用组件 `ReplaceRuleDialog.vue`

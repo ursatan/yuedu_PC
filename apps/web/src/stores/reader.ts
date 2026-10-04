@@ -98,6 +98,13 @@ import {
   sortHits,
   type SearchHit,
 } from '../utils/book-search';
+// `#256` 高亮样式（与阅读样式的「全局下划线」**互不读写**，理由见该模块头注释）
+import {
+  parseHighlightStyle,
+  serializeHighlightStyle,
+  visibleHighlightStyle,
+  type HighlightStyleView,
+} from '../utils/highlight-style';
 import {
   READER_COLORS,
   accentColorOf,
@@ -1235,6 +1242,11 @@ export const useReaderStore = defineStore('reader', () => {
    *
    * `chapterPos/chapterPosEnd` 是 `utils/chapter-text.ts` 坐标系里的**正文偏移**，
    * 落库时写 `layoutTitleLength = 0`（原因为何如实，见该文件顶部的换算说明）。
+   *
+   * ★ `#256`：样式不再恒写 `''` —— 取**上次用过的那套**（`prefs.highlightLastStyle`），
+   *   没调过才回落到 `HIGHLIGHT_STYLE_DEFAULT`。上游同一机制：
+   *   `ReadBookActivity.kt:1272-1277` + `visibleHighlightStyle()`（`:3017-3019`）。
+   *   ⇒ 用户调过一次「蓝底胶囊」之后，后面新划的都是蓝底胶囊，不必每条重调。
    */
   function addHighlight(p: {
     chapterIndex: number;
@@ -1258,12 +1270,23 @@ export const useReaderStore = defineStore('reader', () => {
       layoutTitleLength: 0,
       chapterName: ch?.title ?? chapter.value?.title ?? '',
       bookText: p.text,
-      style: '',
+      style: serializeHighlightStyle(lastHighlightStyle()),
       note: p.note ?? '',
     };
     highlights.value = [h, ...highlights.value];
     saveHighlights();
     return h;
+  }
+
+  /**
+   * 「上次使用的高亮样式」（`#256`）。
+   *
+   * ★ 判据链与上游 `visibleHighlightStyle()` 一致：`prefs.highlightLastStyle` 解析出来**有东西**就用它，
+   *   否则用默认样式。**注意**：`parseHighlightStyle` 对坏 JSON 会回落成「空样式」，
+   *   所以这里必须再过一道 `visibleHighlightStyle`，否则一条坏 JSON 会让新建的高亮**完全看不见**。
+   */
+  function lastHighlightStyle(): HighlightStyleView {
+    return visibleHighlightStyle(parseHighlightStyle(prefs.value.highlightLastStyle));
   }
 
   /** 给已有划线补/改笔记（`time` 是主键，改完仍是同一条） */
@@ -1272,10 +1295,17 @@ export const useReaderStore = defineStore('reader', () => {
     saveHighlights();
   }
 
-  /** 给已有划线改样式（JSON 字符串，`HighlightStyle.kt` 的子集） */
+  /**
+   * 给已有划线改样式（JSON 字符串，`HighlightStyle.kt` 的子集）。
+   *
+   * ★ `#256`：同时把它记成「上次样式」⇒ 下一条新划的沿用（上游 `PreferKey.highlightLastStyle`）。
+   *   样式编辑是**实时预览**（改一下写一下）⇒ 这里会被频繁调用；`patchPrefs` 走的是防抖落盘，
+   *   高频调用不会打爆请求（见 `utils/server-sync.ts` 的 `pushObject`）。
+   */
   function setHighlightStyle(time: number, style: string): void {
     highlights.value = highlights.value.map((h) => (h.time === time ? { ...h, style } : h));
     saveHighlights();
+    patchPrefs({ highlightLastStyle: style });
   }
 
   function removeHighlight(time: number): void {
@@ -2689,6 +2719,7 @@ export const useReaderStore = defineStore('reader', () => {
     // 划线高亮/笔记（`#146`；与书签同构：本地缓存 + 服务端，见 HIGHLIGHTS_PLAN）
     highlights, currentHighlights, currentChapterHighlights,
     addHighlight, setHighlightNote, setHighlightStyle, removeHighlight,
+    lastHighlightStyle,
     // 书内全文搜索（`#146` 第三步）
     bookSearchOpen, bookSearchQuery, bookSearchRegex, bookSearchRunning,
     bookSearchHits, bookSearchNote, bookSearchProgress,
