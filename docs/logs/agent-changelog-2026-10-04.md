@@ -360,3 +360,16 @@ backlog 原写「用户库 **17 条**规则依赖」。拿库的**副本**（`tm
 - 端到端 **34/34**（探针扩 R 段批量删除 + T 段主题删除 + C 段裸单主题；两次换端口）。
 - ⚠️ web 单测总数口径：`# tests` 294 = 各文件 `test(` 静态计数之和（此前 304 含子测试计数差异，非丢文件）。
 - **剩**：`#268`（新建源三处入口）· `#269`（恢复已删除改造）· `#261`（手动规则集）。
+
+---
+
+## #268 —— 2026-10-04 深夜四批（9814fea）
+
+- 三处入口（导航「+」el-dropdown 选引擎 / 工坊展示区上方 / 源管理「导入源」后）⇒ ?new=kind 跳工坊。
+- 占位不落服务端（store draft；保存才 POST）；保存校验对齐上游 BookSourceEditViewModel.save:52-55
+  （non_null_name_url：名称/URL 空弹「不能为空」）；占位模板带 ruleSearch:{}（detectBookSource 硬要求）。
+- #271 主题下拉改造：自定义下拉每项带 ✕（当前生效 + 内置 5 套锁不可删）；撤「删除该主题」按钮。
+- 坑：探针喂 CodeMirror 6 用 CDP Input.insertText（CM6 无裸 textarea）；onMounted 里 startDraft 在
+  loadMeta 后 ⇒ 断言必须轮询；探针 PATCH prefs.uiThemes 是整体替换 ⇒ 会丢内置主题（预置要 spread 保留）。
+- probe-268 19/19 ×2 · probe-267 35/35 · web 294/294 · typecheck 0 错。
+- 剩：#269（恢复已删除改造）· #261（手动规则集）。
