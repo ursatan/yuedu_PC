@@ -33,6 +33,8 @@ import {
   readTipDefaultTemplate,
   renderReaderInfoTemplate,
   READ_TIP,
+  READ_TIP_OPTIONS,
+  READER_INFO_PLACEHOLDERS,
   type ShelfBook,
 } from '../contract/user-data';
 import { createJsonUserStore, createSqliteUserStore, hasSqliteSupport, type UserDataStore } from '../user-store';
@@ -289,6 +291,51 @@ test('⑧ 模板渲染：占位符全部替换成真实值', () => {
     readProgress: '12.5%', chapter: '3', totalChapters: '120',
   });
   assert.equal(out, '三体 · 第 3 章 · 21:30 · 12.5% · 3/120');
+});
+
+/* ===================== `#264`（用户 2026-10-04 Add）`{正文字数}` =====================
+ * 用户要的是「信息位下拉里多一个『正文字数』」⇒ 它是一个**新信息位**（不只是占位符），
+ * 所以三处都要动：`READ_TIP` / `READ_TIP_OPTIONS`（下拉）/ `READER_INFO_PLACEHOLDERS`（模板）。
+ * ★ 这一组最该防的是**取值撞车**：上游 `0..11` 全占用（`ReadTipConfig.kt:12-23`），
+ *   若顺手用了 `3` 就会让老配置里「电量图标」一夜之间变成字数 —— 而且不报错。
+ */
+test('⑦-b `{正文字数}` 是本仓扩展的信息位：取值 12（上游 0..11 全占用）', () => {
+  assert.equal(READ_TIP.textLength, 12, '12 是第一个空号（上游 tipValues 用了 0..11）');
+  const used = Object.entries(READ_TIP)
+    .filter(([k]) => k !== 'textLength')
+    .map(([, v]) => v as number);
+  assert.deepEqual([...used].sort((a, b) => a - b), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    '上游那 12 个值必须一个不少——少一个就说明我们挪用了它的号');
+  assert.ok(!used.includes(12), '12 必须没被上游占用');
+});
+
+test('⑦-c `{正文字数}` 的默认模板与渲染', () => {
+  assert.equal(readTipDefaultTemplate(READ_TIP.textLength), '{正文字数}');
+  assert.equal(READER_INFO_PLACEHOLDERS.textLength, '{正文字数}');
+  assert.equal(renderReaderInfoTemplate('{正文字数} 字', { textLength: '1234' }), '1234 字');
+  // ★ 防空转之一：没传 ⇒ **空串**（不能是 `'undefined'`，也不能编一个 `'0'`）
+  assert.equal(renderReaderInfoTemplate('{正文字数} 字', {}), ' 字');
+  // ★ 防空转之二：它是**已知占位符**，不能落到「未知 ⇒ 原样输出」那条兜底路径上去
+  assert.equal(renderReaderInfoTemplate('{正文字数}', { textLength: '' }), '', '空值 ⇒ 渲染成空串，而不是把 {正文字数} 吐回来');
+  // 与其它占位符混排（页脚最常见的写法）
+  assert.equal(
+    renderReaderInfoTemplate('{章节} · {正文字数}字 · {阅读进度}', { chapterTitle: '第1章', textLength: '3210', readProgress: '3%' }),
+    '第1章 · 3210字 · 3%',
+  );
+});
+
+test('⑦-d 下拉选项：上游 12 项原样在前，本仓「正文字数」追加在末尾', () => {
+  assert.equal(READ_TIP_OPTIONS.length, 13, '上游 12 项 + 本仓 1 项');
+  const last = READ_TIP_OPTIONS[READ_TIP_OPTIONS.length - 1];
+  assert.equal(last.value, READ_TIP.textLength);
+  assert.equal(last.label, '正文字数');
+  // ★ 前面 12 项必须**仍是上游 tipValues 的顺序**（插队会让以后照上游截图核对界面对不上）
+  assert.deepEqual(
+    READ_TIP_OPTIONS.slice(0, 12).map((o) => o.value),
+    [0, 7, 1, 2, 3, 10, 4, 5, 11, 6, 8, 9],
+    '前 12 项 = 上游 ReadTipConfig.tipValues（:25-28）',
+  );
+  assert.equal(new Set(READ_TIP_OPTIONS.map((o) => o.value)).size, 13, '不能有重复 value（重复 ⇒ 下拉里出现两个「正文字数」且互相抢）');
 });
 
 test('⑨ 电量取不到 ⇒ 空串（**不编造 0%**）', () => {

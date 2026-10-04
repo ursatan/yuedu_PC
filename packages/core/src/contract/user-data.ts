@@ -1766,12 +1766,23 @@ export const READ_STYLE_KEYS = [
 ] as const;
 
 /**
- * **页眉 / 页脚信息位**（`ReadTipConfig.kt:15-27` 的常量，取值原样照抄）。
+ * **页眉 / 页脚信息位**（`ReadTipConfig.kt:12-23` 的常量，取值原样照抄）。
  *
- * 上游的 `tipValues`（`:29-32`）里带 `battery` / `batteryPercentage` / `timeBattery` /
+ * 上游的 `tipValues`（`:25-28`）里带 `battery` / `batteryPercentage` / `timeBattery` /
  * `timeBatteryPercentage` 四项 —— 它们依赖**电量**：Web 上只有部分浏览器实现了
  * `navigator.getBattery()` ⇒ **保留常量**（照抄契约），但**不进默认模板**，取不到电量时渲染成空串
  * （不给「假数字」比显示一个 0% 更诚实）。
+ *
+ * ## `textLength`（本仓扩展，用户 2026-10-04 Add）
+ *
+ * 用户要的是「页眉/页脚的信息位下拉里多一个『正文字数』」⇒ 它是一个**新信息位**，
+ * 不只是多一个占位符。取值规则（★ 不猜，读上游定）：
+ *  · 上游 `0..11` **已经全占满**（`none`0 / `chapterTitle`1 / `time`2 / `battery`3 / `page`4 /
+ *    `totalProgress`5 / `pageAndTotal`6 / `bookName`7 / `timeBattery`8 / `timeBatteryPercentage`9 /
+ *    `batteryPercentage`10 / `totalProgress1`11）⇒ `12` 是第一个空号，取它。
+ *  · **不插空号**（比如挪用 `3`）：`battery=3` 是上游在用的，撞上会让老配置的语义当场改变。
+ * ⚠️ **兼容性**（导出配置给上游）：上游 `ReaderInfoTemplate.fromLegacy` 的兜底是 `else -> ""`
+ *   ⇒ 上游看到 `12` 只是**渲染成空串**，不崩、不报错。反向（上游将来也用 12）要以导入导出为准再对齐。
  */
 export const READ_TIP = {
   none: 0,
@@ -1786,6 +1797,8 @@ export const READ_TIP = {
   timeBatteryPercentage: 9,
   batteryPercentage: 10,
   totalProgress1: 11,
+  /** 本章正文字数（本仓扩展，上游无此位；见上方 `textLength` 段） */
+  textLength: 12,
 } as const;
 export type ReadTipValue = (typeof READ_TIP)[keyof typeof READ_TIP];
 
@@ -1858,7 +1871,14 @@ export function tipDividerColorOf(
   return s.tipDividerColor ?? null;
 }
 
-/** 信息位的人读名（界面下拉用；顺序照抄上游 `tipValues`） */
+/**
+ * 信息位的人读名（界面下拉用；**前 12 项的顺序照抄上游 `tipValues`**，最后一项是本仓扩展）。
+ *
+ * ★ 位置：前 12 项与上游 `ReadTipConfig.tipValues`（`:25-28`）+ `R.array.read_tip` **一一对应**
+ *   ⇒ 界面上看到的下拉顺序与上游一致。`{正文字数}` 是**本仓新增的信息位**，
+ *   追加在**末尾**（不插队）—— 插在中间会让「上游第 N 项」与「本仓第 N 项」错位，
+ *   以后照着上游截图核对界面就会对不上。
+ */
 export const READ_TIP_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
   { value: READ_TIP.none, label: '不显示' },
   { value: READ_TIP.bookName, label: '书名' },
@@ -1872,9 +1892,16 @@ export const READ_TIP_OPTIONS: ReadonlyArray<{ value: number; label: string }> =
   { value: READ_TIP.pageAndTotal, label: '页码 + 阅读进度' },
   { value: READ_TIP.timeBattery, label: '时间 + 电量图标' },
   { value: READ_TIP.timeBatteryPercentage, label: '时间 + 电量' },
+  // ↓ 本仓扩展（上游没有；取值为 12，见 `READ_TIP` 的注释）
+  { value: READ_TIP.textLength, label: '正文字数' },
 ];
 
-/** 模板占位符（`ReaderInfoTemplate.kt:31-40`） */
+/**
+ * 模板占位符（上游 `ReaderInfoTemplate.kt:31-40` 的 10 个 + **本仓追加 `{正文字数}`**）。
+ *
+ * ★ 顺序 = 上游 `ReaderInfoTemplate.placeholders` 的顺序，本仓新增的**追加在末尾**
+ *   ⇒ 界面上「可用占位符：…」那一行的排列与上游一致，新增项一眼能看出是本仓的。
+ */
 export const READER_INFO_PLACEHOLDERS = {
   bookName: '{书名}',
   chapterTitle: '{章节}',
@@ -1886,6 +1913,8 @@ export const READER_INFO_PLACEHOLDERS = {
   readProgress: '{阅读进度}',
   chapter: '{章节序号}',
   totalChapters: '{章节总数}',
+  /** 本仓扩展（上游无此占位符；与信息位 `READ_TIP.textLength` 配对） */
+  textLength: '{正文字数}',
 } as const;
 
 /** 模板取值 */
@@ -1900,13 +1929,26 @@ export interface ReaderInfoValues {
   readProgress?: string;
   chapter?: string;
   totalChapters?: string;
+  /**
+   * 本章正文字数（本仓扩展）。
+   *
+   * ★ **传字符串而不是数字**：占位符替换是纯文本拼接，上游 `ReaderInfoValues` 里
+   *   `page` / `totalPages` / `chapter` 这些也全是 `String` —— 沿用同一形状，
+   *   不要在渲染里做 `String(n)`（那会把「拿不到」和「0 字」混成同一个 `'0'`）。
+   *   拿不到就**不传**（`undefined`）⇒ 渲染成空串。
+   */
+  textLength?: string;
 }
 
 /**
- * 信息位 → **默认模板**（`ReaderInfoTemplate.kt:118-129` 的 `fromLegacy`，逐条照抄）。
+ * 信息位 → **默认模板**（上游 `ReaderInfoTemplate.kt:118-129` 的 `fromLegacy`，逐条照抄）。
  *
  * 用途：用户没写自定义模板时（`tip*Template === null`）用它渲染，
- * 与上游 `ReadTipConfig.effectiveTemplate(template, legacyTip)`（`:106-107`）同一语义。
+ * 与上游 `ReadTipConfig.effectiveTemplate(template, legacyTip)`（`:107-108`）同一语义。
+ *
+ * ★ 本仓扩展：`READ_TIP.textLength` ⇒ `{正文字数}`。
+ *   上游 `fromLegacy` 对未知值的兜底是 `else -> ""`（**不是报错**）⇒ 我们的默认分支
+ *   与上游语义一致：`none` 和「任何认不出的值」都返回空串。
  */
 export function readTipDefaultTemplate(tip: number): string {
   const P = READER_INFO_PLACEHOLDERS;
@@ -1922,17 +1964,20 @@ export function readTipDefaultTemplate(tip: number): string {
     case READ_TIP.timeBattery: return `${P.time}  ${P.batteryIcon}`;
     case READ_TIP.timeBatteryPercentage: return `${P.time} ${P.battery}`;
     case READ_TIP.totalProgress1: return `${P.chapter}/${P.totalChapters}`;
-    default: return ''; // none
+    case READ_TIP.textLength: return P.textLength; // 本仓扩展
+    default: return ''; // none（以及任何认不出的值 —— 与上游 `else -> ""` 同语义）
   }
 }
 
 /**
  * **渲染页眉/页脚模板**（对齐 `ReaderInfoTemplate.kt:44-116` 的 `parse`）。
  *
- * ⚠️ 两处与上游的**有意**差异：
+ * ⚠️ 三处与上游的**有意**差异：
  *  ① 上游返回 `List<ReaderInfoPart>`（文本片段 + 电量图标对象，要画一个 battery drawable）；
  *     Web 只返回**一个字符串** —— 电量图标退化成 `🔋` 文本（电池矢量图是 Android 资源，Web 没有）。
  *  ② 上游 `{电量}` 拿不到时会怎样没定义；本仓 `battery` 传 `null` ⇒ 渲染成**空串**（不编造电量）。
+ *  ③ **本仓扩展 `{正文字数}`**（上游没有这个占位符）⇒ `values.textLength`；
+ *     没传就是空串。★ 它**不会**和「未知占位符」混淆：未知的仍然原样吐回去。
  *
  * 未闭合的 `{`、嵌套花括号、未知占位符 ⇒ **原样输出**（与上游 `appendText(token)` 一致），
  * 这样用户写错了能立刻在界面上看见自己写的原文，而不是看到一片空白。
@@ -1972,6 +2017,7 @@ export function renderReaderInfoTemplate(template: string, values: ReaderInfoVal
     else if (token === P.readProgress) out += values.readProgress ?? '';
     else if (token === P.chapter) out += values.chapter ?? '';
     else if (token === P.totalChapters) out += values.totalChapters ?? '';
+    else if (token === P.textLength) out += values.textLength ?? ''; // 本仓扩展
     else out += token; // 未知占位符 ⇒ 原样
     i = close + 1;
   }

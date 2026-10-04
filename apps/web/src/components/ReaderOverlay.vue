@@ -2151,6 +2151,25 @@ const scrolledDown = ref(false);
 // 某些章节内容不足一屏、根本不会触发 scroll 事件）
 watch(() => r.chapterIdx, () => { scrolledDown.value = false; });
 
+/**
+ * `{正文字数}`（**本仓扩展**，上游没有这个占位符/信息位）：**本章**正文字数。
+ *
+ * ## 口径（用户 2026-10-04 拍板：「本章正文字数」）
+ *  = 去掉所有空白字符后的长度（**含标点**）—— 与常见「字数统计」一致。
+ *  · **只算正文段落**，不含章节标题（否则同一章会因为标题长短而飘）；
+ *  · 用 `displayParagraphs`（显示层，与正文渲染、高亮坐标**同一份**，见 `hlLayout` 的注释）
+ *    ⇒ 开了简繁转换后数字跟着变，与用户眼睛看到的一致。
+ *  · `\s` 本身已包含全角空格 U+3000（中文缩进常用）⇒ 不用额外补字符类。
+ *
+ * ⚠️ 媒体类章节（视频 / m3u8 / 文件）的 `paragraphs` **本来就是空的**（正文在 `media` 里）
+ *   ⇒ 显示「0」是**对的**，不是算错。见 `stores/reader.ts` 里 `detailErr` 那段注释。
+ */
+const chapterTextLength = computed(() => {
+  let n = 0;
+  for (const p of r.displayParagraphs ?? []) n += p.replace(/\s+/gu, '').length;
+  return String(n);
+});
+
 const readerInfoValues = computed<ReaderInfoValues>(() => {
   const d = tipClock.value;
   return {
@@ -2165,6 +2184,7 @@ const readerInfoValues = computed<ReaderInfoValues>(() => {
     readProgress: totalPctText.value,
     chapter: String(r.chapterIdx + 1),
     totalChapters: String(totalCh.value),
+    textLength: chapterTextLength.value,
   };
 });
 
