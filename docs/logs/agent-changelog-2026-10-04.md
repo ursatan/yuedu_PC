@@ -373,3 +373,15 @@ backlog 原写「用户库 **17 条**规则依赖」。拿库的**副本**（`tm
   loadMeta 后 ⇒ 断言必须轮询；探针 PATCH prefs.uiThemes 是整体替换 ⇒ 会丢内置主题（预置要 spread 保留）。
 - probe-268 19/19 ×2 · probe-267 35/35 · web 294/294 · typecheck 0 错。
 - 剩：#269（恢复已删除改造）· #261（手动规则集）。
+
+---
+
+## #269 —— 2026-10-04 深夜五批（77b4cbc）
+
+- 恢复已删除：一键全恢复 → 选择式对话框（复选框三态全选/反选、恢复所选 N 个、清空已删除）。
+- 服务端 overlay.restoreSome(ids) + restore-removed 接受 {ids} + 新增 clear-removed 端点。
+- 清空语义：清墓碑后重扫 ⇒ 文件源全部回来（非永久删除），对话框文案写明。
+- 坑：loadDir 文件源 id = 文件名去 .json（不是 bookSourceUrl）；探针在页面加载后删源 ⇒
+  前端 store 不知道 ⇒ 必须 reload 再点按钮（removedIds 是加载时快照）。
+- probe-269 16/16 ×2 · web 294/294 · typecheck 0 错。
+- 剩：#261（手动规则集，用户拍板要做）。
