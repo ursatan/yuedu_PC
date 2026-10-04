@@ -820,13 +820,29 @@ export const useReaderStore = defineStore('reader', () => {
         error: rejected.length ? '文件里没有一套可用的主题（每条都没通过校验）' : '文件里没有主题',
       };
     }
+    return importThemeRules(valid, mode, exists, rejected);
+  }
+
+  /**
+   * `#272`：按**已解析**的主题列表导入（预览对话框在 `parseThemeInput` 之后调用这里，
+   * 保证「预览说什么，导入就进什么」）。`rejected` 原样带回（报告文案里要如实列出）。
+   */
+  function importThemeRules(
+    valid: UiThemeConfig[],
+    mode: 'merge' | 'keepExisting' = 'merge',
+    exists: (absPath: string) => boolean = () => false,
+    rejected: { index: number; reason: string }[] = [],
+  ): ThemeImportResult {
+    if (!valid.length) {
+      return { ok: false, imported: 0, rejected, wallpaperDropped: [], error: '没有可导入的主题' };
+    }
     const merged = mergeThemeList(prefs.value.uiThemes, valid, exists, mode);
+    const before = prefs.value.uiThemes.length;
     patchPrefs({ uiThemes: merged.list } as unknown as Partial<GlobalReaderPrefs>);
     return {
       ok: true,
-      imported: merged.list.length === prefs.value.uiThemes.length
-        ? merged.added.length
-        : merged.added.length + merged.replaced.length,
+      imported:
+        merged.list.length === before ? merged.added.length : merged.added.length + merged.replaced.length,
       rejected,
       wallpaperDropped: merged.wallpaperDropped,
     };
@@ -2717,7 +2733,7 @@ export const useReaderStore = defineStore('reader', () => {
     // 界面主题 / 封面配置（`#163`）
     uiTheme, uiIsNight, uiBgIsLight, uiThemeVars, uiCoverParams, activeUiThemeName,
     applyUiTheme, patchUiTheme, saveUiThemeAs, deleteUiTheme, patchCover,
-    exportUiThemesText, importUiThemes, exportCurrentUiThemeText,
+    exportUiThemesText, importUiThemes, importThemeRules, exportCurrentUiThemeText,
     // 简繁转换（`#146`）：显示层转换，不动 `chapter`/缓存里的原文
     displayTitle, displayParagraphs, tocTitleAt, convertedChapter, convertedTocTitles,
     it0, switching, switchResults, switchOpen, shelf,

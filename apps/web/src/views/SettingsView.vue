@@ -6,7 +6,7 @@ import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
 // `#163`：界面主题（内置壁纸预设 + 给 <input type=color> 的 6 位归一）
 import { WALLPAPER_PRESETS, toRrGgBb } from '../styles/ui-theme';
 // `#206`：主题包的导入/导出（格式与校验见 utils/theme-transfer.ts 的上游依据）
-import { themeBundleFileName, inspectThemeBundle } from '../utils/theme-transfer';
+import { themeBundleFileName, parseThemeInput } from '../utils/theme-transfer';
 // `#144`：用户全局净化（替换）规则面板
 import ReplaceRulesPanel from '../components/ReplaceRulesPanel.vue';
 // `#201`：用户数据导出/导入（导入后要重新对齐这些 store）
@@ -48,41 +48,57 @@ function onImportThemesFile(e: Event): void {
   el.value = ''; // 允许重复选同一个文件
   if (!f) return;
   void (async () => {
-    const text = await f.text();
-    // ★ `#267`：先**预览**再确认（原来是选完文件直接 merge 进库）。
-    //   解析/校验用 `inspectThemeBundle`（与正式导入 `importUiThemes` 内部同一个纯函数
-    //   ⇒ 预览说几套就是几套，不会「预览 3 套导入 0 套」）。
-    const insp = inspectThemeBundle(text);
-    if (insp.error) {
-      themeXferMsg.value = '导入失败：' + insp.error;
-      window.alert(themeXferMsg.value);
-      return;
-    }
-    themePreviewText.value = text;
-    themePreview.value = insp;
+    // ★ `#272`：文件内容进对话框的 textarea ⇒ 与「粘贴」走**同一条**预览路径
+    //   （宽容解析 parseThemeInput：主题包 / 裸单主题 / 裸数组都认）。
+    themeImportText.value = await f.text();
+    themeImportOpen.value = true;
   })();
 }
 
-/** `#267` 主题导入预览对话框的状态 */
-const themePreviewText = ref('');
-const themePreview = ref<ReturnType<typeof inspectThemeBundle> | null>(null);
-/** 重复处理：merge = 同名覆盖；keepExisting = 同名跳过（`importUiThemes` 原生两种模式） */
-const themePreviewMode = ref<'merge' | 'keepExisting'>('merge');
-/** 与现有命名主题同名 ⇒ 预览里标「重复」 */
-const themePreviewDupNames = computed(() => {
-  if (!themePreview.value) return new Set<string>();
+/**
+ * `#272`（用户 2026-10-04 晚）：主题导入改**对话框**形式（对齐字典导入）——
+ * 可粘贴、可选文件，两种来源都进同一条预览（解析条数、新增/重复/错误），确认才导入。
+ * 解析 = `parseThemeInput`（宽容：主题包外壳 / 裸单主题 / 裸数组；备份文件仍明确拦下），
+ * 与确认导入用的 `importThemeRules` 共享解析结果 ⇒ 「预览说几套，导入就进几套」。
+ */
+const themeImportOpen = ref(false);
+const themeImportText = ref('');
+const themeImportParsed = computed(() =>
+  themeImportText.value.trim() ? parseThemeInput(themeImportText.value) : null,
+);
+/** 重复 = 与现有命名主题同名（与「覆盖后同名归一」同一判定） */
+const themeImportDupNames = computed(() => {
+  if (!themeImportParsed.value) return new Set<string>();
   const names = new Set(reader.prefs.uiThemes.map((t) => t.themeName));
-  return new Set(themePreview.value.valid.filter((t) => names.has(t.themeName)).map((t) => t.themeName));
+  return new Set(themeImportParsed.value.valid.filter((t) => names.has(t.themeName)).map((t) => t.themeName));
 });
-function cancelThemePreview(): void {
-  themePreview.value = null;
-  themePreviewText.value = '';
+const themeImportable = computed(() => {
+  const p = themeImportParsed.value;
+  if (!p) return 0;
+  return themePreviewMode.value === 'keepExisting'
+    ? p.valid.length - themeImportDupNames.value.size
+    : p.valid.length;
+});
+function openThemeImport(): void {
+  themeImportText.value = '';
+  themeImportOpen.value = true;
+}
+function cancelThemeImport(): void {
+  themeImportOpen.value = false;
+  themeImportText.value = '';
 }
 function confirmThemeImport(): void {
+  const p = themeImportParsed.value;
+  if (!p || !p.valid.length) return;
   themeXferBusy.value = true;
   void (async () => {
     try {
-      const r = reader.importUiThemes(themePreviewText.value, themePreviewMode.value, (p) => /^data:image|^https?:/i.test(p));
+      const r = reader.importThemeRules(
+        p.valid,
+        themePreviewMode.value,
+        (path) => /^data:image|^https?:/i.test(path),
+        p.rejected,
+      );
       const parts: string[] = [];
       if (r.error) {
         themeXferMsg.value = '导入失败：' + r.error;
@@ -97,7 +113,7 @@ function confirmThemeImport(): void {
         parts.push(`有 ${r.wallpaperDropped.length} 套的壁纸指向本机不存在的文件，已清空（${r.wallpaperDropped.join('、')}）`);
       }
       themeXferMsg.value = parts.join('；');
-      cancelThemePreview();
+      cancelThemeImport();
     } catch (err) {
       themeXferMsg.value = '导入失败：' + (err instanceof Error ? err.message : String(err));
       window.alert(themeXferMsg.value);
@@ -105,6 +121,24 @@ function confirmThemeImport(): void {
       themeXferBusy.value = false;
     }
   })();
+}
+
+/** `#272` 重复处理：merge = 同名覆盖；keepExisting = 同名跳过（`importThemeRules` 原生两种模式） */
+const themePreviewMode = ref<'merge' | 'keepExisting'>('merge');
+
+/** `#271`：下拉当前选中值（`applyUiTheme` 应用成功后与 `activeUiThemeName` 一致） */
+const pickedThemeName = ref(reader.activeUiThemeName);
+function onPickUiTheme(name: string): void {
+  pickedThemeName.value = name;
+  reader.applyUiTheme(name);
+}
+function deletePickedUiTheme(): void {
+  const name = pickedThemeName.value || reader.activeUiThemeName;
+  if (!name) { window.alert('当前没有选中的命名主题'); return; }
+  if (!confirm(`删除命名主题「${name}」？（当前生效的样式不受影响；同名的界面临时改动也不动）`)) return;
+  reader.deleteUiTheme(name);
+  pickedThemeName.value = reader.activeUiThemeName;
+  themeXferMsg.value = `已删除主题「${name}」`;
 }
 
 /**
@@ -372,11 +406,17 @@ function exportCookies() {
             <span>选择即应用（对应上游「应用主题」：同时把颜色写进对应日夜槽并回写主题模式）；同名另存会覆盖</span>
           </div>
           <div class="setting-input">
-            <select :value="reader.activeUiThemeName" @change="reader.applyUiTheme(($event.target as HTMLSelectElement).value)">
+            <select :value="reader.activeUiThemeName" @change="onPickUiTheme(($event.target as HTMLSelectElement).value)">
               <option v-for="t in reader.prefs.uiThemes" :key="t.themeName" :value="t.themeName">
                 {{ t.themeName }}（{{ t.backgroundColor }}）
               </option>
             </select>
+            <!-- `#271`（用户 2026-10-04 晚 Add）：下拉里各主题可删 —— 删的是**当前选中的那套命名主题**；
+                 当前生效样式的「槽」不受影响（store.deleteUiTheme 只从命名列表移除，对齐上游 ThemeConfig.delConfig） -->
+            <button
+              v-if="reader.prefs.uiThemes.length" class="btn mini danger" style="margin-left: 6px"
+              @click="deletePickedUiTheme()"
+            >删除该主题</button>
           </div>
         </div>
 
@@ -459,55 +499,84 @@ function exportCookies() {
         <div class="setting-row">
           <div class="setting-info">
             <b>导入 / 导出主题</b>
-            <span>导出全部命名主题（<code>.json</code>）；导入时同名即覆盖；坏条目会逐条报出来</span>
+            <span>导出全部命名主题（<code>.json</code>）；导入走对话框：**粘贴或选文件** → 预览（新增/重复/错误）→ 确认才导入；支持主题包与裸的单 / 多主题数据</span>
           </div>
           <div class="setting-input" style="display: flex; gap: 6px; flex-wrap: wrap">
             <button class="btn sm" :disabled="themeXferBusy" @click="doExportThemes(false)">导出全部</button>
             <button class="btn sm" :disabled="themeXferBusy" @click="doExportThemes(true)">只导当前</button>
-            <label class="btn sm" style="cursor: pointer">
-              导入…
-              <input type="file" accept="application/json,.json" style="display: none" @change="onImportThemesFile" />
-            </label>
+            <button class="btn sm" data-theme-import @click="openThemeImport()">导入…</button>
             <span v-if="themeXferMsg" style="align-self: center; font-size: 11px; color: var(--muted)">{{ themeXferMsg }}</span>
           </div>
 
-          <!-- `#267` 主题导入预览：选完文件先看清单，确认再导入 -->
-          <div v-if="themePreview" class="mask" style="z-index: 1300" @click.self="cancelThemePreview()">
-            <div style="width: min(560px, 94vw); background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); padding: 16px; box-shadow: var(--shadow)">
-              <h3 style="margin: 0 0 8px">导入主题包</h3>
-              <div style="display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted)">
-                <span>共解析 <b style="font-size: 14px">{{ themePreview.valid.length + themePreview.rejected.length }}</b> 套</span>
-                <span class="green">新增 <b style="font-size: 14px">{{ themePreview.valid.length - themePreviewDupNames.size }}</b></span>
-                <span style="color: var(--orange, #d08700)">重复 <b style="font-size: 14px">{{ themePreviewDupNames.size }}</b></span>
-                <span style="color: var(--red, #ef4444)">错误 <b style="font-size: 14px">{{ themePreview.rejected.length }}</b></span>
+          <!--
+            `#272` 主题导入对话框（用户 2026-10-04 晚：改成**类似字典导入的对话框形式**，
+            不是内嵌展开）：可**粘贴**主题数据，也可点「选择文件」；两种来源都走同一条
+            预览（解析条数、新增/重复/错误，逐条判定），确认后点「导入 N 套」。
+            解析 = `parseThemeInput`（宽容：主题包外壳 / 裸单主题 / 裸多主题数组都认）；
+            「重复→跳过 / 覆盖」= `importThemeRules` 的 keepExisting / merge。
+          -->
+          <div v-if="themeImportOpen" class="mask" style="z-index: 1300" @click.self="cancelThemeImport()">
+            <div style="width: min(600px, 94vw); background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); padding: 16px; box-shadow: var(--shadow)">
+              <h3 style="margin: 0 0 8px">导入主题</h3>
+              <p style="margin: 0 0 8px; font-size: 12px; color: var(--muted)">
+                粘贴主题数据（单个主题对象、主题数组，或 <code>kind: "yuedu-themes"</code> 的主题包），
+                或点「选择文件」—— 两种方式都会先出预览，确认无误再导入。
+              </p>
+              <textarea
+                v-model="themeImportText" rows="8" spellcheck="false"
+                style="width: 100%; box-sizing: border-box; padding: 8px; border-radius: 8px; background: var(--bg-3); border: 1px solid var(--line); color: var(--text-0); font-family: var(--mono); font-size: 12px"
+                placeholder='[{"themeName":"…","isNightTheme":false,"primaryColor":"#…","accentColor":"#…","backgroundColor":"#…","bottomBackground":"#…","transparentNavBar":false,"backgroundImgPath":null,"backgroundImgBlur":0}]'
+              ></textarea>
+              <div style="margin-top: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
+                <label class="btn sm" style="cursor: pointer">
+                  选择文件…
+                  <input type="file" accept="application/json,.json" style="display: none" @change="onImportThemesFile" />
+                </label>
+                <span style="font-size: 11px; color: var(--muted)">文件内容会填进上面的输入框，走同一条预览</span>
               </div>
-              <div v-if="themePreview.valid.length" style="margin-top: 8px; max-height: 200px; overflow: auto; border: 1px solid var(--border); border-radius: 6px">
-                <table style="width: 100%; border-collapse: collapse; font-size: 12px">
-                  <tbody>
-                    <tr v-for="t in themePreview.valid" :key="t.themeName" style="border-bottom: 1px solid var(--border)">
-                      <td style="padding: 4px 8px">{{ t.themeName }}</td>
-                      <td style="padding: 4px 8px; width: 70px">
-                        <span :style="{ color: themePreviewDupNames.has(t.themeName) ? 'var(--orange, #d08700)' : 'var(--green, #22c55e)' }">
-                          {{ themePreviewDupNames.has(t.themeName) ? '重复' : '新增' }}
-                        </span>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+
+              <!-- 预览：解析条数 / 新增·重复·错误 / 逐条判定 -->
+              <div v-if="themeImportParsed && (themeImportText.trim())" class="pv">
+                <div v-if="themeImportParsed.error" class="err" style="font-size: 12px; color: var(--red, #ef4444)">{{ themeImportParsed.error }}</div>
+                <template v-else>
+                  <div style="display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted)">
+                    <span>共解析 <b style="font-size: 14px">{{ themeImportParsed.valid.length + themeImportParsed.rejected.length }}</b> 套</span>
+                    <span class="green">新增 <b style="font-size: 14px">{{ themeImportParsed.valid.length - themeImportDupNames.size }}</b></span>
+                    <span style="color: var(--orange, #d08700)">重复 <b style="font-size: 14px">{{ themeImportDupNames.size }}</b></span>
+                    <span style="color: var(--red, #ef4444)">错误 <b style="font-size: 14px">{{ themeImportParsed.rejected.length }}</b></span>
+                  </div>
+                  <div v-if="themeImportParsed.valid.length" style="margin-top: 8px; max-height: 200px; overflow: auto; border: 1px solid var(--border); border-radius: 6px">
+                    <table style="width: 100%; border-collapse: collapse; font-size: 12px">
+                      <tbody>
+                        <tr v-for="t in themeImportParsed.valid" :key="t.themeName" style="border-bottom: 1px solid var(--border)">
+                          <td style="padding: 4px 8px">{{ t.themeName }}</td>
+                          <td style="padding: 4px 8px; width: 70px">
+                            <span :style="{ color: themeImportDupNames.has(t.themeName) ? 'var(--orange, #d08700)' : 'var(--green, #22c55e)' }">
+                              {{ themeImportDupNames.has(t.themeName) ? '重复' : '新增' }}
+                            </span>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <ul v-if="themeImportParsed.rejected.length" style="margin: 8px 0 0; padding-left: 18px; font-size: 11.5px; color: var(--orange, #d08700); max-height: 90px; overflow: auto">
+                    <li v-for="(x, i) in themeImportParsed.rejected.slice(0, 8)" :key="i">第 {{ x.index + 1 }} 套：{{ x.reason }}</li>
+                  </ul>
+                  <div style="margin-top: 8px; display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted)">
+                    <span>重复处理：</span>
+                    <button class="chip" :class="{ on: themePreviewMode === 'keepExisting' }" @click="themePreviewMode = 'keepExisting'">重复 → 跳过</button>
+                    <button class="chip" :class="{ on: themePreviewMode === 'merge' }" @click="themePreviewMode = 'merge'">重复 → 覆盖</button>
+                  </div>
+                </template>
               </div>
-              <ul v-if="themePreview.rejected.length" style="margin: 8px 0 0; padding-left: 18px; font-size: 11.5px; color: var(--orange, #d08700); max-height: 90px; overflow: auto">
-                <li v-for="(x, i) in themePreview.rejected.slice(0, 8)" :key="i">第 {{ x.index + 1 }} 套：{{ x.reason }}</li>
-              </ul>
-              <div style="margin-top: 8px; display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted)">
-                <span>重复处理：</span>
-                <button class="chip" :class="{ on: themePreviewMode === 'keepExisting' }" @click="themePreviewMode = 'keepExisting'">重复 → 跳过</button>
-                <button class="chip" :class="{ on: themePreviewMode === 'merge' }" @click="themePreviewMode = 'merge'">重复 → 覆盖</button>
-              </div>
+
               <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px">
-                <button class="btn sm" @click="cancelThemePreview()">取消</button>
-                <button class="btn sm primary" :disabled="themeXferBusy || themePreview.valid.length === 0" @click="confirmThemeImport()">
-                  导入 {{ themePreviewMode === 'keepExisting' ? themePreview.valid.length - themePreviewDupNames.size : themePreview.valid.length }} 套
-                </button>
+                <button class="btn sm" @click="cancelThemeImport()">取消</button>
+                <button
+                  class="btn sm primary" data-theme-import-commit
+                  :disabled="themeXferBusy || !themeImportParsed || themeImportParsed.error !== undefined || themeImportable === 0"
+                  @click="confirmThemeImport()"
+                >导入 {{ themeImportable }} 套</button>
               </div>
             </div>
           </div>
@@ -782,4 +851,13 @@ function exportCookies() {
 @media (max-width: 900px) {
   .settings-layout { grid-template-columns: 1fr; }
 }
+
+/* ── #272 主题导入对话框 ─────────────────────────────── */
+/* ★ chip 的「选中态」此前没有样式 ⇒ 点「重复→跳过/覆盖」看起来没反应（用户原话「点击无变化」）。
+   全局只有静态展示的 chip 样式；这里是可点的开关 chip，必须有自己的 on 态。 */
+.mask { position: fixed; inset: 0; z-index: 1300; background: rgba(0, 0, 0, 0.45); display: flex; align-items: flex-start; justify-content: center; padding: 6vh 16px; overflow: auto; }
+.chip { padding: 3px 10px; font-size: 12px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
+.chip:hover { color: var(--text-0); }
+.chip.on { background: rgba(108, 124, 255, 0.16); border-color: var(--brand, #6366f1); color: var(--text-0); box-shadow: 0 0 0 1px var(--brand, #6366f1) inset; }
+.green { color: var(--green, #22c55e); }
 </style>

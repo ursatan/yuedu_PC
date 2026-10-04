@@ -185,6 +185,17 @@ export const useReplaceRulesStore = defineStore('replaceRules', () => {
     save();
   }
 
+  /**
+   * `#271` 批量删除所选：**只落一次盘**（逐条 `remove` 会触发 N 次 reconcile 全量对齐）。
+   * 内存语义与逐条 remove 完全一致。
+   */
+  function removeMany(ids: readonly number[]): void {
+    if (!ids.length) return;
+    const s = new Set(ids);
+    rules.value = rules.value.filter((r) => !s.has(r.id));
+    save();
+  }
+
   function toggle(id: number): void {
     const r = rules.value.find((x) => x.id === id);
     if (!r) return;
@@ -261,6 +272,7 @@ export const useReplaceRulesStore = defineStore('replaceRules', () => {
     upsertMany,
     newRule,
     remove,
+    removeMany,
     toggle,
     enabledFor,
     applyContent,

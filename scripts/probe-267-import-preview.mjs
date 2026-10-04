@@ -258,42 +258,57 @@ async function main() {
     })()`);
     check(secOk === 'ok', '设置 → 外观已打开（' + secOk + '）');
 
-    // 真文件喂 file input（CDP DOM.setFileInputFiles）
+    // `#272`：点「导入…」打开**对话框**（不再是内嵌展开），file input 在对话框里
+    const openImp = await evalJs(`(() => {
+      const b = document.querySelector('[data-theme-import]');
+      if (!b) return 'no-btn';
+      b.click();
+      return 'ok';
+    })()`);
+    check(openImp === 'ok', '点「导入…」⇒ 对话框弹出（' + openImp + '）');
+    await sleep(500);
     await send('DOM.enable', {}, SID);
     const doc = await send('DOM.getDocument', {}, SID);
     const q = await send('DOM.querySelectorAll', {
-      nodeId: doc.root.nodeId, selector: 'input[accept="application/json,.json"]',
+      nodeId: doc.root.nodeId, selector: '.mask input[accept="application/json,.json"]',
     }, SID);
-    check(q.nodeIds.length >= 1, '找到主题包 file input（' + q.nodeIds.length + ' 个候选）');
+    check(q.nodeIds.length >= 1, '找到对话框里的 file input（' + q.nodeIds.length + ' 个候选）');
     await send('DOM.setFileInputFiles', { files: [THEME_FILE], nodeId: q.nodeIds[0] }, SID);
     await sleep(900);
 
     const pv = await waitFor(() => evalJs(`(() => {
-      const el = [...document.querySelectorAll('h3')].find((x) => (x.textContent || '').includes('导入主题包'));
+      const el = [...document.querySelectorAll('h3')].find((x) => (x.textContent || '').includes('导入主题'));
       if (!el) return null;
-      const txt = el.closest('div')?.parentElement?.textContent || '';
+      const txt = el.closest('div')?.textContent || '';
       const num = (label) => {
         const m = txt.match(new RegExp(label + '\\\\s*(\\\\d+)'));
         return m ? Number(m[1]) : -1;
       };
       return { total: num('共解析'), fresh: num('新增'), dup: num('重复'), err: num('错误') };
     })()`));
-    check(!!pv, '★ B1 选文件后弹出**预览**（不再直接 merge）');
+    check(!!pv, '★ B1 选文件后出**预览**（对话框内，与粘贴同一条路径）');
     check(pv?.total === 3 && pv?.fresh === 1 && pv?.dup === 1 && pv?.err === 1,
       '★ B1-b 统计 = 共 3 套 / 新 1 / 重复 1 / 错误 1（实得 ' + JSON.stringify(pv) + '）');
 
-    // 选「重复 → 覆盖」并确认
+    // 选「重复 → 覆盖」并确认；★ `#272` 选中态：点的那个按钮必须真的有 on（用户报「点击无变化」）
     const pickOverwrite = await evalJs(`(() => {
-      const b = [...document.querySelectorAll('.mask button.chip, button.chip')].find((x) => (x.textContent || '').includes('重复 → 覆盖'));
+      const b = [...document.querySelectorAll('.mask button.chip')].find((x) => (x.textContent || '').includes('重复 → 覆盖'));
       if (!b) return 'no-btn';
       b.click();
       return 'ok';
     })()`);
-    check(pickOverwrite === 'ok', '选「重复 → 覆盖」');
+    check(pickOverwrite === 'ok', '点「重复 → 覆盖」');
     await sleep(300);
+    const chipState = await evalJs(`(() => {
+      const on = [...document.querySelectorAll('.mask button.chip')].map((b) => ({ t: (b.textContent || '').trim(), on: b.className.includes('on') }));
+      return on;
+    })()`);
+    const onBtn = (chipState ?? []).find((x) => x.on);
+    check(!!onBtn && onBtn.t.includes('覆盖'),
+      '★ B1-c ★ 选中态可见：恰好一个 chip 带 on 且是「覆盖」（实得 ' + JSON.stringify(chipState) + '）');
     const confirm = await evalJs(`(() => {
-      const b = [...document.querySelectorAll('button')].find((x) => /^导入 \\d+ 套$/.test((x.textContent || '').trim()));
-      if (!b) return 'no-btn:' + [...document.querySelectorAll('button')].map((x) => (x.textContent || '').trim()).filter((s) => s.startsWith('导入')).join('/');
+      const b = document.querySelector('[data-theme-import-commit]');
+      if (!b) return 'no-btn';
       window.__probeImportCount = (b.textContent || '').trim();
       b.click();
       return 'ok';
@@ -305,6 +320,112 @@ async function main() {
     }, 15000);
     check(!!themeIn, '★ B2 服务端 prefs 真值：uiThemes 里出现「预览主题A」（轮询等落盘）');
     check(!(themeIn ?? []).some((t) => t.noName), '★ B3 防空转的另一面：缺名字那套没有进库');
+
+    /* ================= C. `#272` 裸单主题数据（无 kind 外壳）也能导 ================= */
+    console.log('\n【C 裸单主题 / 裸数组（用户给的正是不带 kind 的数据）】');
+    await evalJs(`document.querySelector('[data-theme-import]').click()`);
+    await sleep(500);
+    await evalJs(`(() => {
+      const ta = document.querySelector('.mask textarea');
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(ta, ${JSON.stringify(JSON.stringify({ themeName: '裸单主题Z', isNightTheme: false, primaryColor: '#4F8CFF', accentColor: '#A070FF', backgroundColor: '#0B0D12', bottomBackground: '#11141B', transparentNavBar: false, backgroundImgPath: null, backgroundImgBlur: 0 }))});
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      return 'ok';
+    })()`);
+    await sleep(400);
+    const pvC = await evalJs(`(() => {
+      const el = [...document.querySelectorAll('h3')].find((x) => (x.textContent || '').includes('导入主题'));
+      const txt = el ? (el.closest('div')?.textContent || '') : '';
+      const m = txt.match(/共解析\\s*(\\d+)/);
+      return m ? Number(m[1]) : -1;
+    })()`);
+    check(pvC === 1, '★ C1 裸单主题对象 ⇒ 预览出 1 套（不再「导入失败」；实得 ' + pvC + '）');
+    const commitC = await evalJs(`(() => {
+      const b = document.querySelector('[data-theme-import-commit]');
+      if (!b || b.disabled) return 'disabled';
+      b.click();
+      return 'ok';
+    })()`);
+    check(commitC === 'ok', '点导入');
+    const zIn = await waitFor(async () => {
+      const j = await (await fetch(APP + '/api/user/prefs')).json();
+      return (j.uiThemes ?? []).some((t) => t.themeName === '裸单主题Z') ? true : null;
+    }, 15000);
+    check(!!zIn, '★ C2 服务端真值：裸单主题「裸单主题Z」落库');
+
+    /* ================= R. `#271` 净化批量删除所选 ================= */
+    console.log('\n【R 净化：批量删除所选】');
+    for (const nm of ['探针R1', '探针R2', '探针R3']) {
+      await fetch(APP + '/api/user/replace-rules', {
+        method: 'PUT', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: nm, pattern: 'PAT-' + nm }),
+      });
+    }
+    await send('Page.navigate', { url: APP + `/?t=${Date.now()}#/settings` }, SID);
+    await sleep(2500);
+    // 去 hydrate 后规则应在 store；打开净化面板
+    const navOk = await evalJs(`(async () => {
+      const b = [...document.querySelectorAll('.settings-nav-item')].find((x) => (x.textContent || '').trim() === '净化');
+      if (!b) return 'no-nav';
+      b.click();
+      await new Promise((x) => setTimeout(x, 800));
+      return !!document.querySelector('[data-rr-new]') ? 'ok' : 'no-panel';
+    })()`);
+    check(navOk === 'ok', '净化面板已打开（' + navOk + '）');
+    // 勾选探针R1 / 探针R2 两行（真实点击行的复选框）
+    const pick2 = await evalJs(`(() => {
+      const rows = [...document.querySelectorAll('.rr-row')].filter((r) => /探针R1|探针R2/.test(r.textContent || ''));
+      if (rows.length < 2) return 'rows=' + rows.length;
+      for (const r of rows) r.querySelector('.rr-check').click();
+      return 'ok';
+    })()`);
+    check(pick2 === 'ok', '勾选 探针R1 / 探针R2 两行（' + pick2 + '）');
+    check((await evalJs(`document.querySelector('[data-rr-batch-del]') ? 'ok' : 'no-btn'`)) === 'ok',
+      '★ 批量条出现「删除所选」按钮');
+    const beforeR = (await (await fetch(APP + '/api/user/replace-rules')).json()).rules.length;
+    check((await evalJs(`document.querySelector('[data-rr-batch-del]').click(); 'ok'`)) === 'ok', '点「删除所选」（confirm 自动接受）');
+    const afterR = await waitFor(async () => {
+      const list = (await (await fetch(APP + '/api/user/replace-rules')).json()).rules;
+      return list.length === beforeR - 2 ? list : null;
+    }, 15000);
+    check(!!afterR, '★ R1 服务端真值：删了 2 条（' + beforeR + ' → ' + (beforeR - 2) + '）');
+    check(!(afterR ?? []).some((r) => r.name === '探针R1' || r.name === '探针R2') && (afterR ?? []).some((r) => r.name === '探针R3'),
+      '★ R2 删的正是所选那两条，探针R3 仍在');
+
+    /* ================= T. `#271` 主题下拉删除 ================= */
+    console.log('\n【T 外观：删除命名主题】');
+    await send('Page.navigate', { url: APP + `/?t=${Date.now()}#/settings` }, SID);
+    await sleep(2500);
+    await evalJs(`(async () => {
+      const b = [...document.querySelectorAll('.settings-nav-item')].find((x) => (x.textContent || '').trim() === '外观');
+      if (b) { b.click(); await new Promise((x) => setTimeout(x, 800)); }
+      return 'ok';
+    })()`);
+    const themesBefore = ((await (await fetch(APP + '/api/user/prefs')).json()).uiThemes ?? []).length;
+    check(themesBefore > 0, '前置：命名主题 ' + themesBefore + ' 套（含 C 段导入的「裸单主题Z」）');
+    // select 选中「裸单主题Z」⇒ 触发 change（应用）⇒ 点「删除该主题」
+    await evalJs(`(() => {
+      const sel = [...document.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === '裸单主题Z'));
+      if (!sel) return 'no-sel';
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+      setter.call(sel, '裸单主题Z');
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      return 'ok';
+    })()`);
+    await sleep(500);
+    const delOk = await evalJs(`(() => {
+      const b = [...document.querySelectorAll('button')].find((x) => (x.textContent || '').trim() === '删除该主题');
+      if (!b) return 'no-btn';
+      b.click();
+      return 'ok';
+    })()`);
+    check(delOk === 'ok', '点「删除该主题」（confirm 自动接受）');
+    const tAfter = await waitFor(async () => {
+      const j = await (await fetch(APP + '/api/user/prefs')).json();
+      const n = (j.uiThemes ?? []).length;
+      return n === themesBefore - 1 && !(j.uiThemes ?? []).some((t) => t.themeName === '裸单主题Z') ? n : null;
+    }, 15000);
+    check(!!tAfter, '★ T1 服务端真值：uiThemes 从 ' + themesBefore + ' 变 ' + themesBefore + -1 + '，且「裸单主题Z」没了');
 
     console.log('\n===== 结果：通过 ' + pass + ' / 失败 ' + fail + ' =====');
   } finally {

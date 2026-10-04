@@ -233,6 +233,62 @@ function describeReject(t: unknown): string {
   return '字段不完整';
 }
 
+/**
+ * `#272`（用户 2026-10-04 晚）：**宽容**的导入解析 —— 在 `inspectThemeBundle`（只认
+ * `kind: "yuedu-themes"` 包裹）之上，额外接受**裸**的单主题对象 / 多主题数组
+ * （用户从别处抄来的主题数据往往没有导出器的外壳 ⇒ 不能因为缺 `kind` 就「导入失败」）。
+ *
+ * ⚠️ 两条保守线**保留**：
+ * ① 顶层像**用户数据备份**（`books`/`prefs`/`bookGroups`… 特征键，或带别的 `kind`）
+ *    ⇒ 仍然明确报错（最难查的一类静默失败，见 parseThemeBundle 的注释）；
+ * ② 裸形态同样走 `normalizeImportedTheme` 逐条校验（4 个颜色 + themeName），
+ *    rejected 的序号对齐原始输入，逐条能定位。
+ */
+export function parseThemeInput(text: string): {
+  valid: UiThemeConfig[];
+  rejected: { index: number; reason: string }[];
+  error?: string;
+} {
+  let j: unknown;
+  try {
+    j = JSON.parse(text);
+  } catch (e) {
+    return { valid: [], rejected: [], error: '不是合法的 JSON：' + (e instanceof Error ? e.message : String(e)) };
+  }
+  // ① 带 kind ⇒ 主题包外壳，走原路径（内含「备份文件」的区分提示）
+  if (j && typeof j === 'object' && !Array.isArray(j) && (j as Record<string, unknown>)['kind'] !== undefined) {
+    return inspectThemeBundle(text);
+  }
+  const list: unknown[] = Array.isArray(j) ? j : [];
+  // ② 裸对象：备份文件要拦；有 themeName ⇒ 单主题；否则报「不是主题数据」
+  if (!Array.isArray(j) && j && typeof j === 'object') {
+    const o = j as Record<string, unknown>;
+    const looksLikeBackup =
+      'books' in o || 'prefs' in o || 'bookGroups' in o || 'readRecords' in o || 'bookmarks' in o;
+    if (looksLikeBackup) {
+      return { valid: [], rejected: [], error: '这看起来是**用户数据备份**文件（不是主题数据）—— 备份导入请用设置页那个入口' };
+    }
+    if (o['themeName'] === undefined) {
+      return { valid: [], rejected: [], error: '不是主题数据 —— 应为单个主题对象、主题数组，或 kind 为 "yuedu-themes" 的主题包' };
+    }
+    list.push(j);
+  }
+  const valid: UiThemeConfig[] = [];
+  const rejected: { index: number; reason: string }[] = [];
+  list.slice(0, MAX_IMPORT_THEMES).forEach((raw, i) => {
+    const n = normalizeImportedTheme(raw);
+    if (n) valid.push(n);
+    else rejected.push({ index: i, reason: describeReject(raw) });
+  });
+  if (list.length > MAX_IMPORT_THEMES) {
+    rejected.push({ index: MAX_IMPORT_THEMES, reason: `超过上限 ${MAX_IMPORT_THEMES} 套，多余的已忽略` });
+  }
+  if (!valid.length && !rejected.length) {
+    return { valid: [], rejected: [], error: '没有解析出任何主题' };
+  }
+  return { valid, rejected };
+}
+
 /** 壁纸检查结果（供调用方在**自己机器上**决定清不清） */
 export interface WallpaperProbe {
   /** 主题名 → 该不该清掉它的壁纸 */

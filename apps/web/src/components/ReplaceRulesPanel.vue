@@ -230,6 +230,16 @@ function remove(r: ReplaceRule) {
   if (!confirm(`删除规则「${r.name || r.pattern}」？`)) return;
   rules.remove(r.id);
 }
+
+/** `#271` 批量删除所选（用户 2026-10-04 晚 Add）：一次落盘；确认弹窗点名条数 */
+function batchRemoveSelected(): void {
+  const n = selectedRules.value.length;
+  if (!n) return;
+  if (!confirm(`删除所选的 ${n} 条规则？此操作不可撤销。`)) return;
+  rules.removeMany([...selectedIds.value]);
+  selectedIds.value = new Set();
+  toast(`已删除 ${n} 条规则`, 'ok');
+}
 /** 上移 / 下移：与相邻规则**交换 `order**（上游的排序就是这个字段，SQL `order by sortOrder`） */
 function move(r: ReplaceRule, dir: -1 | 1) {
   const list = rules.sorted;
@@ -287,6 +297,7 @@ function move(r: ReplaceRule, dir: -1 | 1) {
         <button class="btn sm" @click="batchRemoveGroup">移除分组</button>
         <button class="btn sm" @click="batchTop">置顶所选</button>
         <button class="btn sm" @click="batchBottom">置底所选</button>
+        <button class="btn sm" data-rr-batch-del @click="batchRemoveSelected">删除所选</button>
         <button class="btn sm" @click="exportSelected">导出所选</button>
       </template>
     </div>
