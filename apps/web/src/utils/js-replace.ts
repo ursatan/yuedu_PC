@@ -304,7 +304,7 @@ function createJavaExtensions(ruleName: string): JavaExtensions {
  *    **变量环境**（VariableEnvironment）= 外层那个 `new Function` 的函数环境 —— 比 `with` **更靠外**。
  *    于是名字解析先撞上 `has` 恒真的 Proxy ⇒ **脚本自己声明的函数/变量全被 shadow 成 `undefined`**。
  *    真实症状：用户库里启用中的 `'#04 星号修复#JS'` 脚本自己写了 `function M(x){...}`，
- *    求值时报 `M is not a function` ⇒ 整条规则被跳过（见 `tmp/257/shadow-probe.mjs`）。
+ *    求值时报 `M is not a function` ⇒ 整条规则被跳过（回归脚本 `scripts/probe-257-shadow-scope.mts` 的 A 组）。
  *    套一层 IIFE 后，脚本的变量环境变成 IIFE 的函数环境（**比 `with` 更内层**）
  *    ⇒ 解析顺序变成「IIFE 的声明 → Proxy → 全局」：
  *      · 脚本自己声明的 `function M` / `var v` / `const c` ⇒ 在 IIFE 里找到 ⇒ **可见、可调用**；
@@ -361,7 +361,7 @@ function makeScope(bindings: Record<string, unknown>): object {
      * ⚠️ 这正是为什么**外面必须再套一层 IIFE**（见 `getRunner` 的 ④）——
      * 对**脚本自己声明**的名字，`with` 这一层必须「让路」给更内层的 IIFE 变量环境。
      * 让路的方式不是改 `has`（改成「只认自有属性」会让「未声明就赋值」漏到 `globalThis`，
-     * 实测见 `tmp/257/shadow-probe2.mjs` 的 D 组），而是**把声明放得比 `with` 更内层**。
+     * 实测见 `scripts/probe-257-shadow-scope.mts` 的 A 组），而是**把声明放得比 `with` 更内层**。
      *
      * ★★ **`eval` 必须放行（返回 false）** —— 这是踩过的坑：
      * 若 `eval` 也从这个 Proxy 解析，那么 `eval(src)` 就**不再是直接 eval**（规范：直接 eval 要求

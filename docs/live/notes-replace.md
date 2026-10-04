@@ -230,7 +230,8 @@ return AppConfig.replaceEnableDefault           // ③ 否则跟全局默认
 **修法**：在 `with` 内再套一层 IIFE，让脚本的变量环境变成 IIFE 的函数环境（**比 `with` 更内层**）
 ⇒ 解析顺序变成「IIFE 的声明 → Proxy → 全局」，声明可见、隐式赋值仍落 Proxy、且**天然不跨匹配残留**。
 ⚠️ 别用「把 `has` 改成只认自有属性」来修 —— 那样「不声明就赋值」会**漏到 `globalThis`**（上游 ④ 的 per-match 隔离就没了）。
-取证：`tmp/257/shadow-probe.mjs`（旧 vs 新对照）、`tmp/257/shadow-probe2.mjs`（A/B/C/D 四组）。
+取证 / 回归：`scripts/probe-257-shadow-scope.mts`（**已成脚本，14 条断言** ——
+A 组 = 旧 vs 新 vs「`has` 只认自有属性」三写法对照，B/C/D = 钉死真实现）。
 
 
 ---

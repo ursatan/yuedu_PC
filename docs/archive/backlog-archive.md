@@ -421,7 +421,7 @@ backlog 原写「用户库 **17 条**规则依赖」—— 拿库的**副本**�
 库内**启用中**的 `'#04 星号修复#JS'` 报 **`M is not a function`**。
 
 那条脚本**自己声明了** `function M(x){…}` / `function N(x,y){…}` —— 报错说它「不是函数」。
-最小复现（`tmp/257/shadow-probe.mjs`）给出决定性对照：
+最小复现（现已是回归脚本 `scripts/probe-257-shadow-scope.mts` 的 A 组，14 条断言）给出决定性对照：
 
 | 写法 | 脚本自己声明的 `function M(){}` | 「不声明就赋值」漏到 `globalThis`？ |
 |---|---|---|
@@ -436,7 +436,7 @@ backlog 原写「用户库 **17 条**规则依赖」—— 拿库的**副本**�
 ⇒ 解析顺序变成「IIFE 的声明 → Proxy → 全局」：声明可见、隐式赋值仍落 Proxy、`result`/`java` 拿绑定、
 `Math`/`JSON` 回落全局；**附带好处**是 IIFE 的函数环境每次调用都是新的 ⇒ `var`/`function` 天然不跨匹配残留。
 ⚠️ **不能**改成「把 `has` 改成只认自有属性」—— 那会让「不声明就赋值」**漏到 `globalThis`**
-（上游 ④ 的 per-match 隔离就没了）。取证：`tmp/257/shadow-probe2.mjs`（A/B/C/D 四组）。
+（上游 ④ 的 per-match 隔离就没了）。取证：`scripts/probe-257-shadow-scope.mts`（A/B/C/D 四组）。
 
 ★ 为什么单测没抓到：用例覆盖了「**不声明就赋值**」那一半（④），**没覆盖「自己声明」那一半**。
 ⇒ 纪律已登记进 [`../live/notes-probe.md`](../live/notes-probe.md) 第 20 条：

@@ -107,12 +107,17 @@ const corpusFiles = [
   'data/sudugu-book.html', // 书籍页（目录标题）
   'data/b4-dir-resp.txt', // 目录响应原文
 ];
-const corpus = corpusFiles
-  .filter((f) => existsSync(join(ROOT, f)))
-  .map((f) => textOf(join(ROOT, f)))
-  .join('\n');
+const present = corpusFiles.filter((f) => existsSync(join(ROOT, f)));
+const corpus = present.map((f) => textOf(join(ROOT, f))).join('\n');
 const han = (corpus.match(/[\u4e00-\u9fff]/g) ?? []).length;
-console.log(`语料 ${corpus.length} 字，其中汉字 ${han} 个（来自 ${corpusFiles.length} 个已抓页面）`);
+console.log(`语料 ${corpus.length} 字，其中汉字 ${han} 个（来自 ${present.length}/${corpusFiles.length} 个已抓页面）`);
+if (present.length < corpusFiles.length) {
+  console.log(
+    `  ⚠️ 缺 ${corpusFiles.filter((f) => !present.includes(f)).join(' / ')}`
+      + '（`data/*.html`、`data/*.txt` 是**未入库**的抓取产物 ⇒ 换一台机器要先抓回来，'
+      + '否则下面 A 会如实红 —— 不是实现出了问题）',
+  );
+}
 
 console.log('\n===== A/B 语料与规则的基本有效性 =====');
 check(han > 1000, `A ★ 语料里真的有中文正文（汉字 ${han} 个）`);
