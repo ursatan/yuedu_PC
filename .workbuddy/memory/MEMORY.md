@@ -80,9 +80,9 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
   （「0 条报错」这句话逐条打印过才可信）。同轮另有两条探针纪律见 `notes-probe.md` 18~20 条
   （真值要**轮询等落盘**；「什么都没发生」的断言必须配**同时刻的阳性对照**）。
 - ★ **docs 阈值已严重超**（`#257` 收尾实测**非空白字符**）：`project-status.md` **19762**（「已完成」表
-  31 行就占 15928）· `backlog.md` **39177** · logs **54504**（阈值 8000）⇒ 已登记 **`#263`**；
-  收尾时已按规则开 `agent-changelog-202701.md`（⚠️ 文件名是**序号**不是真实月份，
-  `202609`→`202612` 四天递增四次；下一个具体取什么名**是我的推断**，待用户订正）。
+  31 行就占 15928）· `backlog.md` **39177** · logs **54504**（阈值 8000）⇒ 已登记 **`#263`**。
+  **logs 命名规则 = `agent-changelog-<日期>.md`**（用户 2026-10-04 拍板，例 `agent-changelog-2026-10-04.md`；
+  **不是**月序号 `YYYYMM`）；旧文件 `202609`~`202612` 是历史序号、**一律保留不动**，同日第二次轮换加 `-2`。
 - **本地书（`#202`）**：`bookUrl` 由前端算（`encodeItemKey(itemKey(LOCAL_TAG,{fileName}))`）；
   **正文不落库**，章表只存定位（txt 字符偏移 / epub href+fragment）。
 - **临时数据目录不带源变量** ⇒ 依赖源变量的源要 `YUEDU_KV_FILE` **副本**做种。
@@ -207,6 +207,17 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
   —— ⚠️ `openDetail` 失败会触发 `markVerifyFailure` 往源 JSON 写 `//error:` 与「校验失败」分组，
   **走真源的探针也躲不掉**（不只是「写 customOrder」那条路径）。
   收尾加 `git status --porcelain -- data/sources` 零改动自检。
+- ★★ **别拿「我拼进去的字符串」当 `expected`**（`#258`）：`getComputedStyle` 会**规范化**
+  —— `linear-gradient(to bottom, …)` 被展开成显式停靠点、`82% 96%` 拆成两个、
+  `transparent` → `rgba(0, 0, 0, 0)`、`1.5px` 边框在 DPR=1 下 computed 变 `1px`。
+  断言写**语义**（「第一个停靠点透明 + N% 处出现不透明色」），宽度类断言用 **inline** 值兜底。
+  ★ **探针不要并行跑**（各自起「临时实例 + headless Chromium」，端口不同也互抢 ⇒ 另一个输出为空）。
+- ★ **高亮样式（`#258`）三条实现铁律**：① **删除线走 `background-image`、不走 `text-decoration`**
+  （CSS 的 `text-decoration-color/style/thickness` 整条线共用 ⇒ 灰删除线 + 红波浪下划线会被串成一样；
+  上游各画各的）⇒ 多层 image 的**层序 + size/position/repeat 必须一一对应**；
+  ② 带子类形状（`half`/`baseline`）只能用 `linear-gradient`、**必须把 `background-color` 留空**；
+  ③ `emphasis` 与下划线**互斥**，判据照抄上游 `underline == null`（不是「会不会真画出来」）；
+  另 `box` 必须 `box-decoration-break: clone`、`shadow` 缺字段回落默认值 3/2/2 而非 0。
 
 ## 索引
 `docs/live/agent-notes.md` → 8 个 `notes-*.md`（`#213` 拆 · `#260` 新增 `notes-replace.md`）·

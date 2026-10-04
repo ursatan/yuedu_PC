@@ -499,3 +499,113 @@ backlog 原写「用户库 **17 条**规则依赖」—— 拿库的**副本**�
   但它用 `containsContextReference()` **显式拒绝**并给明确提示；本仓此时会抛 `TypeError`
   ⇒ 该规则在预览里被跳过（留痕），预览显示原文。差别只在「提示得清楚与否」，不影响正文。
 
+---
+
+## `#258` 高亮标记高级样式（提交 `0fb822c`，2026-10-04）
+
+> 长结论（`backlog.md` 表内只留一句话 + 探针数字）。上游 6 个文件逐个读过后才动手。
+
+### 上游 11 个字段 → 本仓（`HighlightStyle.kt:6-18`）
+
+| 上游 | 本仓 | Web 等价物 / 关键差异 |
+|---|---|---|
+| `fill: Int` | `fill: string` | ARGB 整数 → CSS 颜色串（本仓一期沿用） |
+| `fillShape: FillShape?`（6 种） | `fillShape`（**6 种齐**） | 见下「六种形状」 |
+| `textColor: Int` | `textColor: string\|null` | `null` = 不改（上游 `0`） |
+| `bold` / `italic` | 同名 | 只做「开」（上游 `merge` 一旦置上不覆盖） |
+| `underline: Underline?` | `{kind,color,width,distance}` | `text-decoration-*` + `text-underline-offset` |
+| `strike: Deco?` | **`Deco \| null`**（`#258` 起带色） | ★ 改走 `background-image`，**不走 `text-decoration`** |
+| `box: Deco?` | 同左 | `border` + `box-decoration-break: clone` |
+| `emphasis: Deco?` | 同左 | `text-emphasis`（**与下划线互斥**） |
+| `shadow: Shadow?` | `{radius,dx,dy,color}` | `text-shadow` |
+| `fontPath: String` | **`fontFamily: string\|null`** | ★★ **不同名**（上游是本地字体文件；见下） |
+
+### 六种形状：`fillShape` 在绘制端只有「铺法」和「圆角」两类
+
+上游 `HighlightGeometry.fillBand()` 给出的是**相对行顶的像素带** `(top, bottom)`：
+
+| 形状 | 上游 band | `drawFillRun` 画法 | 本仓 |
+|---|---|---|---|
+| `RECTANGLE` | `0 .. height` | `drawRect` | `background-color` 铺满 |
+| `HALF` | `baseline - textSize*0.5 .. baseline + 2dp` | **`drawRect`**（无圆角） | `linear-gradient` 30%→100% |
+| `BASELINE` | `baseline + dp .. baseline + 5dp` | **`drawRect`**（无圆角） | `linear-gradient` 82%→96% |
+| `ROUNDED` / `MARKER` / `PILL` | `baseline - textSize*0.9 - 2dp .. baseline + textSize*0.16 + 2dp` | 圆角矩形 / 渐变+路径 / 圆角+描边 | `border-radius`（+ `padding`）近似 |
+
+★★ **关键实现约束**：带子类形状（`half`/`baseline`）**只能**用 `background-image` 的
+`linear-gradient` —— `background-color` 永远铺满整个盒子。**且必须把 `background-color` 留空**，
+否则整块底色会把带子盖住。带子边界按 content-area 的比例近似（上游是按 `baseline ± textSize/dp`
+精算再 clamp 到行高）；探针断言的是「第一个停靠点全透明 + N% 处出现不透明色」这一**语义**，
+不是像素位置（`background-image` 的 computed 值会被浏览器规范化：`to bottom` 展开成显式停靠点、
+`transparent` → `rgba(0,0,0,0)`、双位置语法被拆成两个停靠点）。
+
+### `#258` 的核心设计：删除线改走 `background-image`
+
+上游 `HighlightDraw.drawRun()` 里**下划线与删除线是各画各的**（`underline.color` / `strike.color`），
+而 CSS 的 `text-decoration-color` / `-style` / `-thickness` 是**整条装饰线共用**的
+⇒「灰删除线 + 红波浪下划线」在 CSS 下会被串成同色同型（一期的如实登记项）。
+
+`#258` 的规避：删除线用一层 `background-image`
+（`linear-gradient(c,c)` + `background-size: 100% 1.5px` + `background-position: 0 50%`，
+1.5px = 上游 `defaultStrokeWidth`）⇒ **两条线彻底解耦**。
+多层 `background-image` 的规则：**先写的在上层**（删除线排在底色带之前）、
+且 `background-size` / `-position` / `-repeat` 必须与 image 层**一一对应**（缺一个整条 CSS 失效）。
+
+### 三个「反直觉、照抄上游」的判据（单测里都上了锁）
+
+1. **`emphasis` 与下划线互斥**：上游 `TextColumn.kt:95` / `TextHtmlColumn.kt:101` 是
+   `style?.takeIf { it.underline == null }?.emphasis` ⇒ 判据是 **`underline == null`**，
+   **不是**「下划线会不会真画出来（`width > 0`）」。所以「下划线宽度设 0 ⇒ 不画下划线」时，
+   着重号**同样不画**（上游如此）。对话框里在下划线开启时把它**禁用并说明原因**，而不是让用户白点。
+2. **`shadow` 字段缺失 ⇒ 用默认值 3/2/2，不是 0**：`{color:'red'}` 这样一个只给颜色的阴影，
+   若把缺失的 `radius`/`dx`/`dy` 当 0，在 Android 侧 `setShadowLayer` **根本不画**
+   ⇒ 用户「开了阴影没反应」且从 JSON 看不出问题。
+3. **`box` 必须 `box-decoration-break: clone`**：默认 `slice` 在**跨行**时只画首尾两侧，
+   而上游是按**行内 run** 每行各画一个完整框（`HighlightDraw.kt:243-261` 每行调用一次）。
+
+### 字体：`fontPath` → `fontFamily`（**刻意不同名**）
+
+- 上游 `fontPath` 装的是**本机字体文件路径**（`ChapterProvider.getHighlightTypeface` →
+  `Typeface.createFromFile`），且换字体后用 `preserveTextAdvance()`
+  （按 `targetWidth / fontWidth` 缩放 `textScaleX`）**保持整行宽度不变** —— 因为 Android 是
+  「预排好页再画」，换字体会**改变分页**。浏览器没有这个约束（CSS 换字体自动重排），
+  也**没有**「保持原宽度」的等价手段。
+- ⇒ Web 端对应物只能是**字体族名**。用**不同的字段名**（不复用 `fontPath`）是为了避免
+  「同名不同义」的静默错误（与 `#249` 的 `bgImgPath` 同一决策）：一个装着 `fonts/楷体.ttf` 的
+  `fontPath` 若被当成 `font-family` 值直接写进 CSS，会静默失效。
+- 值是**白名单**（`HIGHLIGHT_FONT_OPTIONS`）：该样式来自「每条高亮的 JSON」，
+  任意字符串直接拼进 `font-family` 就是一条**用户数据 → CSS 注入**通道。
+  ★ 而且 **`highlightStyleVars()` 自己也过滤一遍**（不假设调用方已归一化）——
+  它的入参在真实路径上确实有未归一化的（对话框 draft、`visibleHighlightStyle` 的回退值）。
+
+### 预设：与上游逐条对照（7 条）
+
+| # | 上游 `HighlightStyles.presets` | 本仓 | 说明 |
+|---|---|---|---|
+| 1 | `fill=0x80FFF176`（无 shape） | 黄底 + `rounded` | ⚠️ 本仓用圆角（上游是 RECTANGLE）——本仓默认样式即圆角，一期沿用 |
+| 2 | `fill=0x804FC3F7` + `ROUNDED` | 蓝底 + 圆角 | 一致 |
+| 3 | `fill=0x8069F0AE` + **`HALF`** | 绿底 + **`half`** | ★ `#258` 起**归位**（`#256` 因没实现 HALF 临时用 `marker`） |
+| 4 | `Underline(WAVY, 0xFFE53935)` | 红波浪 | 本仓多给了 `width`/`distance`（上游只用默认值） |
+| 5 | `Underline(SOLID, 0xFF1E88E5)` + `bold` | 蓝线加粗（width 2） | 本仓把线加粗到 2 —— label「加粗」才说得通 |
+| 6 | `strike = Deco(0xFF9E9E9E)` | 灰删除线（**带色**） | `#258` 起真的带色 |
+| 7 | `emphasis = Deco(0xFFE53935)` | 红着重号 | `#258` 起可用 |
+
+上游**没有**「预设名」（界面上是 7 个圆点），label 是本仓为 Web 按钮加的可读文字。
+
+### 验收
+
+- 单测 `apps/web/tests/highlight-style.test.ts` **13 → 25**（+12）：六形状 class ·
+  两层 image 的**层序** · 删除线与下划线**两色不串** · `emphasis` 互斥（含 `width=0` 的反例）·
+  阴影 clamp（`radius 0..10` / `dx,dy -10..10`）与默认值 · `box-decoration-break` ·
+  `fontFamily` 白名单与注入 · 新字段往返 · `strike: true` 布尔兼容。
+- web 全量 **293/293**；`vue-tsc` 0 错。
+- 探针 `scripts/probe-258-highlight-advanced.mjs` **71/71**（`:3547`/`:3548` 两次不同端口）：
+  ★ 逐项防空转 —— 形状 `half` ⇒ 有 gradient **且** `background-color` 为空 ⟷ 切回矩形 ⇒
+  `background-image: none` 且 `background-color` 有值；「外发光」⇒ `0px 0px` ⟷ 关阴影 ⇒ `none`；
+  字体选楷体 ⇒ `font-family` 含 Kaiti ⟷ 选「跟随正文」⇒ 不再含；预设第 3 条 ⇒ class 与
+  gradient 同时变（证明预设里的 `fillShape` 真的生效）。
+  所有断言都从 **`getComputedStyle`** 读（不是读 store 字符串）—— 因为「声明有没有被 CSS 消费」
+  只有浏览器能回答（`#145` 的教训）。
+- 回归 `probe-256-highlight.mjs` **36/36**：核对过它**没有**「删除线 ⇒ `text-decoration-line`
+  含 `line-through`」的断言 ⇒ 绿得诚实，不是假通过。
+
+

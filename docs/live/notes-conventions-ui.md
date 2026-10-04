@@ -114,9 +114,30 @@
   ★ 另一半同样重要：`onDocMouseDown` 里要**跳过浮层自身**（`.rd-selmenu` / `[data-hl-menu]`）——
   元素若在 `mousedown` 与 `mouseup` **之间**被移除，浏览器**不再派发 `click`**
   ⇒ 浮层里所有按钮都会变成「点了没反应」。
-- ★ **高亮形状靠 `border-radius` 近似，不是路径绘制**（`#256`）：
-  `rectangle` = `0`；`rounded` = `3px`；`pill` = `999px`（浏览器会自动收窄到短边一半 ⇒ 细长盒子自然成胶囊，
-  **不需要 padding**）；`marker` = 四角**不等**圆角 + 1px 纵向 padding（模拟笔尖扫过的痕迹）。
+- ★ **高亮形状靠 `border-radius` / `linear-gradient` 近似，不是路径绘制**（`#256` 起，`#258` 补齐 6 种）：
+  · **铺法类**：`rectangle` = 铺满；`half` / `baseline` = **只铺一条带** ⇒ 只能用 `background-image` 的
+    `linear-gradient(to bottom, …)`（`background-color` 永远铺满整个盒子）⇒ 这两条形状**必须把
+    `background-color` 留空**，否则整块盖住带子。带子边界按 content-area 比例近似（30% / 82%~96%），
+    上游是按 `baseline ± textSize/dp` 精算的（`HighlightGeometry.fillBand`）。
+  · **圆角类**：`rounded` = `3px`；`pill` = `999px`（浏览器会自动收窄到短边一半 ⇒ 细长盒子自然成胶囊，
+    **不需要 padding**）；`marker` = 四角**不等**圆角 + 1px 纵向 padding（模拟笔尖扫过的痕迹）。
   ⚠️ 上游 `HighlightGeometry` 是自绘路径，Web 端没有等价物 —— 如实注明，别当成 bug。
   ⚠️ 形状数值在 `ReaderOverlay.vue` 与 `HighlightStyleDialog.vue`（预览条）里**各有一份**
   （`scoped` 样式不能跨组件继承）⇒ **改形状要改两处**，已在两边都写明。
+- ★★ **删除线不走 `text-decoration`，走 `background-image`**（`#258`，2026-10-04）：
+  CSS 的 `text-decoration-color` / `-style` / `-thickness` 是**整条装饰线共用**的 ⇒「灰删除线 +
+  红波浪下划线」会被串成同色同型；而上游**各画各的**（`HighlightDraw.kt:189-241` 分别取
+  `underline.color` / `strike.color`）⇒ 删除线改用 `linear-gradient(c,c)` +
+  `background-size: 100% 1.5px` + `background-position: 0 50%`（1.5px = 上游 `defaultStrokeWidth`）。
+  ★ 多层 `background-image` 时**层序与 `size`/`position`/`repeat` 必须一一对应**，且**先写的在上层**
+  ⇒ 删除线排在底色带之前。
+- ★★ **着重号与下划线互斥，判据严格照抄上游 `TextColumn.kt:95` 的 `underline == null`**
+  —— **不是**「下划线会不会真画出来（`width > 0`）」。对话框在下划线开启时**禁用该开关并说明原因**
+  （不是「点了没反应」）。渲染用 CSS 原生 `text-emphasis`（`dot` / `under`）。
+- ★ **`box` 必须带 `box-decoration-break: clone`**：默认 `slice` 在跨行时只画首尾两侧，
+  而上游是**每行各画一个完整框**（按行内 run 画）。
+- ★ **`shadow` 字段缺失回落「默认值 3/2/2」而不是 0**（0 在 Android 侧 `setShadowLayer` 根本不画
+  ⇒ 用户「开了没反应」）；**外发光 = 偏移归 0**（上游同一个通道，没有单独的 glow 字段）。
+- ★ **字体：本仓字段叫 `fontFamily`（字体族），刻意与上游 `fontPath` 不同名** —— 上游装的是
+  **本机字体文件**且换字体后用 `preserveTextAdvance` 保持整行宽度（浏览器没有对应物）；
+  同名不同义会静默失效。值是**白名单**（`font-family` 正是「用户数据 → CSS」的注入面）。
