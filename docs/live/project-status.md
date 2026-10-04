@@ -59,6 +59,7 @@
 
 | 编号 | 一句话结论 | 验收 | 提交 |
 |---|---|---|---|
+| `#267` | **主题 / 字典导入交互化**（先预览确认再导入，对齐 `#266` 交互）。字典 = 纯解析 `dict-transfer.ts`（key=name；sortNumber 丢弃防撞号）+ 预览对话框 + `importRules(json, dedupe)`；主题 = 选文件先弹预览（复用 `inspectThemeBundle` 同一纯函数），跳过/覆盖 = `keepExisting`/`merge` 原生模式，确认才导入 | web **304/304**（+3）· typecheck 0 错 · `probe-267` **20/20**（两次换端口；主题真文件走 CDP setFileInputFiles） | `16a287c` |
 | `#270` | **阅读样式与详情页隔离 + 现有净化规则启动去重**（用户 bug：改阅读样式详情页跟着变）。根因 = 详情态与阅读态**共用 `.se-panel`**，阅读底色/背景/栏位色内联铺在面板上 ⇒ 修 = `:style` 条件化（只在阅读态挂）。★ 去重做在前端 store（hydrate 去重 → reconcile 推回；只删服务端会被 localStorage 复活）；core 加 `dedupeReplaceRules`。★ Ask 答复：有意**不**剥离成独立浮层（3500 行大重构；条件化隔离将来剥离时照样成立） | core 6/6 · web 301/301 · typecheck 0 错 · `probe-270` **15/15**（两次换端口） | `45e0989` |
 | `#266` | **净化规则导入：预览对话框 + 去重**（用户 2026-10-04；`#259` 发现的「51 组规则同名同长度」根因 = 旧「粘贴」直接增量插入、无判重）。★ **判重 = `name + pattern` 定身份**，replacement/开关/分组是内容交「覆盖」处理（第一版把 replacement 算进身份 ⇒ 修正版永远判成新增、覆盖轮不到 —— 探针 C 段抓到后改）；批内同 key 第一份新增、第二份重复；解析**不信任输入 id/order**、布尔宽容化。★ 解析/判重是 **core 纯函数**（预览/URL 端点/单测同一份实现）；★ 提交走**前端 store**（`upsertMany` 一次落盘）—— 写权威在前端（upsert→reconcile），服务端直插会造出第二写权威 | core **462/462**（+5）· web **301/301** · typecheck 0 错 · `probe-266` **28/28**（`:3565`/`:3566`；预览统计逐项核对 · 服务端真值轮询 · 覆盖保留原 id+order · 跳过总数不变 · 非法 JSON 按钮禁用 · URL 通道全链路） | `bb2b2fa` |
 | `#265` | **「正文字数」默认展示带前缀**：`readTipDefaultTemplate(12)` ⇒ `正文字数：{正文字数}`（占位符本身仍是裸值 ⇒ 自定义模板不受影响）。顺带修 `#264` 漏跑 core typecheck 暴露的 `noUncheckedIndexedAccess` 错 | core 22/22 · 全仓 typecheck 0 错 · `probe-264` **26/26**（B 段改验「正文字数：819」） | `da4a1fa` |
