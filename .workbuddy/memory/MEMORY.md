@@ -47,9 +47,12 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - **保留原行尾**（本仓 CRLF/LF **混用**）：能用 Edit 就别用脚本；脚本读写传 `newline=''`；
   改完 `git diff --stat` 核规模（爆表＝行尾翻转）。模板字符串源码（`WORKER_SRC`/`URL_PREP_SOURCE`/
   `sqlite.ts` DDL）**注释禁反引号**。
-- 前端要用的类型放**契约层** `@yuedu/core/contract`；**源唯一键 = `id` = `bookSourceUrl` 规范化**；
-  `ShelfBook` **没有** `lastRead`（是 `durChapterTime`）；**累加型 API 不能用于「恢复备份」** ⇒ 详见
-  `notes-conventions-data.md` 末节。
+- 前端要用的类型放**契约层** `@yuedu/core/contract`（★ **运行时值也走 contract 入口**：
+  组件里 `from '@yuedu/core'` 根入口会带进 node 模块 ⇒ vite build 失败，`#266`）；**源唯一键 =
+  `id` = `bookSourceUrl` 规范化**；`ShelfBook` **没有** `lastRead`（是 `durChapterTime`）；
+  **累加型 API 不能用于「恢复备份」** ⇒ 详见 `notes-conventions-data.md` 末节。
+- ★ **「typecheck 0 错」要写明跑了哪几包**（`#264` 漏跑 core typecheck ⇒
+  `noUncheckedIndexedAccess` 错漏网，`#265` 才暴露）；测试文件也在 `pnpm -r typecheck` 覆盖内。
 - 列表项作者在 **`payload.author`**（顶层 `author` 恒空）⇒ 统一读 `utils/list-item.ts`。
 - ★ **浮层（选区菜单 / 标题栏「更多」）的朝向与位置必须「量」，不能用估计值推断**（`#255`）：
   「菜单在上/在下」是常量估计判据 ⇒ 会出现「菜单在上、上方却放不下子下拉」这条带 ⇒
