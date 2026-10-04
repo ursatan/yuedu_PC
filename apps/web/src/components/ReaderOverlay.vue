@@ -3401,9 +3401,14 @@ watch(
 /* 悬停反馈不写死颜色（底色已被用户改过 ⇒ 写死色会跟当前样式打架）：整体压暗一点即可 */
 .rd-hl:hover { filter: brightness(0.94); }
 /**
- * 底色形状（对应上游 `HighlightStyle.FillShape`，一期 4 种）。
+ * 底色形状（对应上游 `HighlightStyle.FillShape`，`#258` 起 **6 种齐**）。
  * ⚠️ 这份数值与 `HighlightStyleDialog.vue` 里预览条的 `.hls-preview-box :deep(.rd-hl-shape-*)`
  *   **必须同步**（`scoped` 样式不能跨组件继承）—— 改形状要改两处。
+ *
+ * ★ 只有 `rounded` / `pill` / `marker` 靠 `border-radius` 表意；另外三种是「铺法」不同：
+ *   `rectangle` = 铺满、`half` / `baseline` = 用 `background-image` 的 `linear-gradient`
+ *   只铺一条带（`background-color` 做不到），所以它们在 CSS 里只需**取消圆角**
+ *   （上游 `drawFillRun` 对 HALF/BASELINE 走的就是 `drawRect`，无圆角）。
  */
 .rd-hl-shape-rectangle { border-radius: 0; }
 .rd-hl-shape-rounded { border-radius: 3px; }
@@ -3414,6 +3419,9 @@ watch(
   border-radius: 6px 10px 4px 12px / 10px 5px 12px 6px;
   padding: 1px 2px;
 }
+/* 下半 / 基线带（`#258`）：带子的位置由 inline 的 `background-image` 决定，这里只管「不要圆角」 */
+.rd-hl-shape-half,
+.rd-hl-shape-baseline { border-radius: 0; }
 /**
  * 「本次跳转的命中处」临时标记（`#146` 书内搜索）。
  * 与高亮**同色系但更醒目**（左边框 + 更实的底），2.6 秒后由 `flashRange` 自动清掉。

@@ -1,14 +1,18 @@
 <script setup lang="ts">
 /**
- * **高亮样式对话框**（`#256` 一期）—— 点已有高亮 → 动作栏「样式」弹出。
+ * **高亮样式对话框**（`#256` 一期，`#258` 补齐高级通道）—— 点已有高亮 → 动作栏「样式」弹出。
  *
  * ## 上游对照
  * 上游是 `HighlightStyleDialog`（BottomSheet，`HighlightStyleDialog.kt`）+ 布局
  * `dialog_highlight_style.xml`（预设行 `fl_presets` + 通道列表 `ll_channels` + 字体行）。
  * 结构一一对应：
- *   · `fl_presets`   → 本组件顶部的预设行（`HIGHLIGHT_PRESETS`，6 条）
- *   · `ll_channels`  → 「底色（含形状）/ 文字色 / 粗 / 斜 / 下划线（线型+颜色+粗细+距离）/ 删除线」
- *   · 字体行          → **不做**（归 `#258`，与 `box`/`emphasis`/`shadow` 同批）
+ *   · `fl_presets`   → 本组件顶部的预设行（`HIGHLIGHT_PRESETS`，`#258` 起 **7 条**）
+ *   · `ll_channels`  → 上游 9 个通道**全部**：
+ *       底色（含形状 6 种）/ 文字色 / 粗 / 斜 / 下划线（线型+颜色+粗细+距离）/
+ *       删除线（含色）/ 方框 / 着重号 / 文字阴影（含编辑）
+ *   · 字体行          → **本仓是字体族下拉**（`#258`）
+ *     上游是「本机字体文件」（`fontPath` + `Typeface.createFromFile` + `preserveTextAdvance`
+ *     保持整行宽度），浏览器没有对应物 ⇒ 用 `fontFamily` 白名单（见 `utils/highlight-style.ts` 头部）
  * 上游点是「改一下就 `apply()` 一次」（实时生效），本组件同样是**改即发 `change`**
  * （没有「确定/取消」——用户看着正文里的那条高亮变，比看对话框里的预览更直观）。
  *
@@ -23,14 +27,20 @@
 import { computed, ref, watch } from 'vue';
 import {
   HIGHLIGHT_BG_SWATCHES,
+  HIGHLIGHT_DECO_SWATCHES,
   HIGHLIGHT_FILL_SHAPES,
+  HIGHLIGHT_FONT_OPTIONS,
   HIGHLIGHT_LINE_SWATCHES,
   HIGHLIGHT_PRESETS,
+  HIGHLIGHT_SHADOW_SWATCHES,
   HIGHLIGHT_TEXT_SWATCHES,
   HIGHLIGHT_UNDERLINE_OPTIONS,
   highlightClass,
   highlightStyleVars,
+  isHighlightStyleEmpty,
   normalizeHighlightStyle,
+  shadowValue,
+  type HighlightDeco,
   type HighlightStyleView,
   type HighlightUnderlineKind,
 } from '../utils/highlight-style';
@@ -105,13 +115,86 @@ function hexToRgb(hex: string): [number, number, number] {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
+/* ---------------- 单色装饰：删除线 / 方框 / 着重号 ----------------
+ * 上游这三个通道**共用同一个形状** `Deco(val color: Int)`（`HighlightStyle.kt:59`）
+ * ⇒ 这里也用同一套读写函数（三份手写代码必然漂移）。
+ */
+type DecoKey = 'strike' | 'box' | 'emphasis';
+
+/** 取某通道的 `Deco`。★ `strike` 在 `#256` 的老形态是**布尔** ⇒ 统一过一遍归一化再读 */
+function decoOf(key: DecoKey): HighlightDeco | null {
+  const v = (normalizeHighlightStyle(draft.value) as unknown as Record<DecoKey, unknown>)[key];
+  return v && typeof v === 'object' ? (v as HighlightDeco) : null;
+}
+function decoOn(key: DecoKey): boolean {
+  return !!draft.value[key];
+}
+function toggleDeco(key: DecoKey): void {
+  // 开 = 给一个空 `Deco`（color 缺省 ⇒ 跟随文字色，上游 `Deco(color = 0)`）
+  apply({ [key]: decoOn(key) ? null : {} } as Partial<HighlightStyleView>);
+}
+function setDecoColor(key: DecoKey, color: string | null): void {
+  apply({ [key]: { color } } as Partial<HighlightStyleView>);
+}
+
+/**
+ * ★★ 着重号是否被下划线挡住 —— 上游 `TextColumn.kt:95` / `TextHtmlColumn.kt:101`：
+ * `style?.takeIf { it.underline == null }?.emphasis` ⇒ **只要有下划线通道，着重号就不画**
+ * （两者都落在字下方，会重叠）。这里把开关**禁掉并说明原因**，
+ * 而不是「让用户点半天没反应」（那正是 `#256` 反复强调的「别静默」）。
+ * ⚠️ 判据是 `underline != null`，与「下划线会不会真的画出来（width > 0）」**无关**。
+ */
+const emphasisBlocked = computed(() => !!ul.value);
+
+/**
+ * 三个「单色装饰」通道在界面上的排列（上游 `HighlightStyleDialog.channels` 里也是三行同构的）。
+ * 用数据驱动而不是**手抄三遍模板**：手抄必然漂移（`#248` 的教训：手写控件与被删 Tab 漂移）。
+ */
+const DECO_CHANNELS: ReadonlyArray<{ key: DecoKey; label: string; hint: string }> = [
+  { key: 'strike', label: '删除线', hint: '一条直线划过文字' },
+  { key: 'box', label: '方框', hint: '围住文字的矩形框（上游 box）' },
+  { key: 'emphasis', label: '着重号', hint: '每个字下方一个圆点（上游 emphasis）' },
+];
+
+/** 三个通道的当前 `Deco`（只算一次；模板里直接用 `decos[key]?.color`） */
+const decos = computed(() => ({
+  strike: decoOf('strike'),
+  box: decoOf('box'),
+  emphasis: decoOf('emphasis'),
+}));
+
+/* ---------------- 文字阴影 / 外发光 ---------------- */
+const shadowOn = computed(() => !!draft.value.shadow);
+function toggleShadow(): void {
+  apply({ shadow: shadowOn.value ? null : {} });
+}
+/** 三个数值字段：非法输入回落该字段的**默认值**（不是 0 —— 0 在 Android 侧根本不画阴影） */
+function setShadowNum(key: 'radius' | 'dx' | 'dy', e: Event): void {
+  const n = Number((e.target as HTMLInputElement).value);
+  const cur = draft.value.shadow ?? {};
+  apply({ shadow: { ...cur, [key]: Number.isFinite(n) ? n : shadowValue(cur, key) } });
+}
+function setShadowColor(color: string): void {
+  apply({ shadow: { ...(draft.value.shadow ?? {}), color } });
+}
+/** 「外发光」= 偏移归 0（上游同一个 `setShadowLayer(radius, dx, dy, color)`，没有单独的 glow 通道） */
+function makeGlow(): void {
+  apply({ shadow: { ...(draft.value.shadow ?? {}), dx: 0, dy: 0 } });
+}
+
+/* ---------------- 字体 ---------------- */
+function setFont(v: string): void {
+  apply({ fontFamily: v || null });
+}
+
 /** 预览条上的文字：这条高亮的原文（截断，避免长段把对话框撑爆） */
 const previewText = computed(() => (props.text && props.text.trim() ? props.text.trim().slice(0, 60) : '这段文字就是高亮效果预览'));
 const previewVars = computed(() => highlightStyleVars(draft.value));
 const previewClass = computed(() => ['rd-hl', ...highlightClass(draft.value)]);
 /** 当前是无样式的空样式时提示一句（否则用户会以为「改了没反应」） */
-const isEmpty = computed(() => !draft.value.fill && !draft.value.textColor && !draft.value.underline
-  && !draft.value.strike && !draft.value.bold && !draft.value.italic);
+// ★ 用 `isHighlightStyleEmpty`（与渲染**同一条判据**）而不是手抄一串 `!x &&`：
+//   `#258` 加了 4 个通道，手抄版本必然漏（漏了的表现是「改了但提示还在」/「没改却提示」）
+const isEmpty = computed(() => isHighlightStyleEmpty(draft.value));
 </script>
 
 <template>
@@ -239,14 +322,92 @@ const isEmpty = computed(() => !draft.value.fill && !draft.value.textColor && !d
           </div>
         </div>
 
-        <!-- 删除线 -->
-        <div class="hls-sec">
-          <span class="hls-sec-label">删除线</span>
+        <!-- 单色装饰：删除线 / 方框 / 着重号（上游共用 `Deco(color)`，界面结构同构 ⇒ 数据驱动） -->
+        <div v-for="d in DECO_CHANNELS" :key="d.key" class="hls-sec">
+          <label class="hls-sec-label">
+            <input
+              type="checkbox" :checked="decoOn(d.key)" :data-hls-deco="d.key"
+              :disabled="d.key === 'emphasis' && emphasisBlocked"
+              @change="toggleDeco(d.key)"
+            /> {{ d.label }}
+          </label>
           <div class="hls-controls">
-            <button class="hls-chip" :class="{ on: !!draft.strike }" data-hls-strike @click="apply({ strike: !draft.strike })">
-              {{ draft.strike ? '开' : '关' }}
+            <button
+              v-for="c in HIGHLIGHT_DECO_SWATCHES" :key="c"
+              class="hls-swatch" :class="{ on: decos[d.key]?.color === c }" :style="{ background: c }"
+              :data-hls-deco-swatch="d.key + ':' + c" :title="c"
+              @click="setDecoColor(d.key, c)"
+            ></button>
+            <button
+              class="hls-chip" :class="{ on: decoOn(d.key) && decos[d.key]?.color == null }"
+              :data-hls-deco-follow="d.key" title="用这段文字自己的颜色"
+              @click="setDecoColor(d.key, null)"
+            >跟随文字</button>
+            <input
+              type="color" class="hls-color" :data-hls-deco-custom="d.key"
+              :value="decos[d.key]?.color && decos[d.key]!.color!.startsWith('#') ? decos[d.key]!.color! : '#9e9e9e'"
+              title="自定义颜色"
+              @input="setDecoColor(d.key, (($event.target as HTMLInputElement).value))"
+            />
+            <span v-if="d.key === 'emphasis' && emphasisBlocked" class="hls-hint" data-hls-emphasis-blocked>
+              已有下划线 ⇒ 着重号不显示（上游两者互斥：都落在字下方）
+            </span>
+            <span v-else class="hls-hint">{{ d.hint }}</span>
+          </div>
+        </div>
+
+        <!-- 文字阴影 / 外发光 -->
+        <div class="hls-sec">
+          <label class="hls-sec-label">
+            <input type="checkbox" :checked="shadowOn" data-hls-shadow @change="toggleShadow()" /> 文字阴影
+          </label>
+          <div v-if="draft.shadow" class="hls-controls">
+            <button
+              v-for="c in HIGHLIGHT_SHADOW_SWATCHES" :key="c"
+              class="hls-swatch" :class="{ on: draft.shadow?.color === c }" :style="{ background: c }"
+              :data-hls-shadow-swatch="c" :title="c" @click="setShadowColor(c)"
+            ></button>
+            <button class="hls-chip" data-hls-shadow-glow title="水平/垂直偏移归 0 ⇒ 四面发散（外发光）" @click="makeGlow()">
+              外发光
             </button>
-            <span class="hls-hint">颜色归 `#258`（上游 `Deco(color)`）</span>
+            <span class="hls-sep"></span>
+            <label class="hls-num">
+              模糊
+              <input
+                type="number" min="0" max="10" step="0.5" :value="shadowValue(draft.shadow, 'radius')"
+                data-hls-shadow-radius @change="setShadowNum('radius', $event)"
+              />
+            </label>
+            <label class="hls-num">
+              右移
+              <input
+                type="number" min="-10" max="10" step="0.5" :value="shadowValue(draft.shadow, 'dx')"
+                data-hls-shadow-dx @change="setShadowNum('dx', $event)"
+              />
+            </label>
+            <label class="hls-num">
+              下移
+              <input
+                type="number" min="-10" max="10" step="0.5" :value="shadowValue(draft.shadow, 'dy')"
+                data-hls-shadow-dy @change="setShadowNum('dy', $event)"
+              />
+            </label>
+          </div>
+          <p v-else class="hls-hint">开启后可调模糊半径与偏移；点「外发光」把偏移归 0 就是四面发散。</p>
+        </div>
+
+        <!-- 字体（★ 本仓是**字体族**，上游是**本机字体文件**，见 utils/highlight-style.ts 头部） -->
+        <div class="hls-sec">
+          <span class="hls-sec-label">字体</span>
+          <div class="hls-controls">
+            <select
+              class="hls-select" data-hls-font :value="draft.fontFamily ?? ''"
+              @change="setFont((($event.target as HTMLSelectElement).value))"
+            >
+              <option value="">跟随正文</option>
+              <option v-for="f in HIGHLIGHT_FONT_OPTIONS" :key="f.value" :value="f.value">{{ f.label }}</option>
+            </select>
+            <span class="hls-hint">上游是字体文件（Android 本地字体），浏览器改用系统字体族</span>
           </div>
         </div>
 
@@ -304,6 +465,11 @@ const isEmpty = computed(() => !draft.value.fill && !draft.value.textColor && !d
   width: 58px; background: var(--bg-2); color: var(--text-0); border: 1px solid var(--border-strong);
   border-radius: 6px; padding: 3px 6px; font-size: 12px;
 }
+/* 字体下拉（`#258`） */
+.hls-select {
+  background: var(--bg-2); color: var(--text-0); border: 1px solid var(--border-strong);
+  border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer;
+}
 .hls-hint { font-size: 11px; color: var(--faint); }
 .hls-foot { margin-top: 16px; display: flex; justify-content: flex-end; }
 
@@ -318,4 +484,7 @@ const isEmpty = computed(() => !draft.value.fill && !draft.value.textColor && !d
   border-radius: 6px 10px 4px 12px / 10px 5px 12px 6px;
   padding: 1px 2px;
 }
+/* 下半 / 基线带（`#258`）：位置靠 inline 的 `background-image`，这里只管取消圆角 */
+.hls-preview-box :deep(.rd-hl-shape-half),
+.hls-preview-box :deep(.rd-hl-shape-baseline) { border-radius: 0; }
 </style>
