@@ -25,7 +25,7 @@
 | [`live/memory.md`](live/memory.md) | 铁律 / 用户偏好 / 术语映射 / 环境常量 / 参考链接 | 判断「该不该这么做」时 |
 | [`live/agent-notes.md`](live/agent-notes.md) | **Agent 经验笔记（索引）** = `.workbuddy/memory/MEMORY.md` 的详细版**入口**。`#213` 把它从单文件（实测 1.78 万非空白，超 live 阈值）按主题拆成下面 7 个分册 —— **原文搬运、零信息丢失** | **先看本行**，再去对应分册 |
 | [`live/notes-collab.md`](live/notes-collab.md) | 分册·协作约定：编号唯一源 · 不建分支 · 小步提交 · 收尾必须同步的文档与阈值口径 | 定「怎么交付/归档」时 |
-| [`live/notes-probe.md`](live/notes-probe.md) | 分册·排查纪律：探针的三个维度 + 13 条「看起来对、其实在断言无关物」的教训 | 写探针 / 验收前 |
+| [`live/notes-probe.md`](live/notes-probe.md) | 分册·排查纪律：探针的三个维度 + 15 条「看起来对、其实在断言无关物」的教训 | 写探针 / 验收前 |
 | [`live/notes-env.md`](live/notes-env.md) | 分册·环境硬约束 + 批量任务纪律：沙箱拦截清单 · 行尾混用 · 起不了子进程 · 构建保护 | 命令跑不通时 |
 | [`live/notes-conventions-ui.md`](live/notes-conventions-ui.md) | 分册·项目约定（界面）：主题三层 · 封面四条硬规则 · 字距魔数 · 发现页三态 · 列表项作者来源 | 动界面 / 封面 / 列表时 |
 | [`live/notes-conventions-data.md`](live/notes-conventions-data.md) | 分册·项目约定（数据）：阅读样式归属 · 书内搜索 · 正文偏移坐标系 · 同步策略 · 源分组 · 协议与安全边界 | 动数据流 / 同步时 |

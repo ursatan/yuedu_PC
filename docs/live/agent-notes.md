@@ -11,7 +11,7 @@
 | 主题 | 文件 | 管什么 |
 |---|---|---|
 | 协作约定 | [`notes-collab.md`](notes-collab.md) | 任务编号唯一源 / 不建分支 / 小步提交 / 收尾必须同步的文档清单与阈值口径 |
-| 排查纪律 | [`notes-probe.md`](notes-probe.md) | 探针的三个维度 + 13 条「看起来对、其实在断言无关物」的教训 |
+| 排查纪律 | [`notes-probe.md`](notes-probe.md) | 探针的三个维度 + 15 条「看起来对、其实在断言无关物」的教训 |
 | 环境硬约束 | [`notes-env.md`](notes-env.md) | 沙箱拦截清单 / 行尾混用 / 起不了子进程 / 构建保护 / 长驻进程 + **批量任务纪律** |
 | 项目约定·界面 | [`notes-conventions-ui.md`](notes-conventions-ui.md) | 主题三层 / 封面四条硬规则 / 字距魔数 / 发现页三态布局 / 列表项作者来源 |
 | 项目约定·数据 | [`notes-conventions-data.md`](notes-conventions-data.md) | 阅读样式归属 / 书内搜索缓存口径 / 正文偏移坐标系 / 同步策略 / 源分组 / 协议与安全边界 |

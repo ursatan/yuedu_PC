@@ -43,6 +43,10 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
   `ShelfBook` **没有** `lastRead`（是 `durChapterTime`）；**累加型 API 不能用于「恢复备份」** ⇒ 详见
   `notes-conventions-data.md` 末节。
 - 列表项作者在 **`payload.author`**（顶层 `author` 恒空）⇒ 统一读 `utils/list-item.ts`。
+- ★ **浮层（选区菜单 / 标题栏「更多」）的朝向与位置必须「量」，不能用估计值推断**（`#255`）：
+  「菜单在上/在下」是常量估计判据 ⇒ 会出现「菜单在上、上方却放不下子下拉」这条带 ⇒
+  写死朝向会被视口裁、只翻子下拉又会压住选区。正解＝渲染后量实际矩形，放不下就把**整组**挪到另一侧。
+  一级按钮必须是浮层容器的**直接 button 子级**（别为定位包 `<span>`）。详见 `notes-conventions-ui.md`。
 - **本地书（`#202`）**：`bookUrl` 由前端算（`encodeItemKey(itemKey(LOCAL_TAG,{fileName}))`）；
   **正文不落库**，章表只存定位（txt 字符偏移 / epub href+fragment）。
 - **临时数据目录不带源变量** ⇒ 依赖源变量的源要 `YUEDU_KV_FILE` **副本**做种。
