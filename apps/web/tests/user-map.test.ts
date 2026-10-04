@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BookType } from '@yuedu/core/contract';
+import { BookType, emptyBookReadConfig } from '@yuedu/core/contract';
 import {
   bookTypeToKind, contractToBookmark, contractToShelfBook, decodeItemKey, encodeItemKey,
   jsonToPayload, kindToBookType, payloadToJson, bookmarkToContract, shelfBookToContract,
@@ -203,4 +203,36 @@ test('#141 影视进度与 notShelf 位：契约往返必须双向无损（丢�
   const shelved = shelfBookToContract({ ...v, notShelf: undefined }, v.key!);
   assert.equal(shelved.type & BookType.notShelf, 0, '没置 notShelf 就不得误加位');
   assert.equal(contractToShelfBook(shelved).notShelf, false);
+});
+
+/**
+ * `#260`：**本书级净化开关**走 `readConfig` 列（上游 `Book.ReadConfig.useReplaceRule`）。
+ *
+ * 这条锁住两件容易做错的事：
+ *  ① **三态不能塌成两态** —— `null`（跟随全局）与 `false`（本书显式关闭）行为完全不同，
+ *     往返时把 `null` 读成 `false` 会让「我没设过」变成「我关了」，用户查不出原因；
+ *  ② 服务端空列读回的是 `emptyBookReadConfig()`（**契约默认值对象**，不是字面 `null`）
+ *     ⇒ 映射层必须归一成 `null`，否则界面会显示成「本书显式设为…」而其实用户从没设过。
+ */
+test('#260 本书级净化开关：readConfig 列往返保持三态，且契约默认值要归一成「跟随全局」', () => {
+  const base = { key: 'k1', sourceId: 'src-a', payload: { id: 1 }, title: '测试书' } as ShelfBook;
+
+  // ① 从没设过 ⇒ 整列为 null（不是 `{}`，也不是 `{useReplaceRule:null}`）
+  const none = shelfBookToContract(base, 'k1');
+  assert.equal(none.readConfig, null, '没设过 ⇒ 列 null');
+  assert.equal(contractToShelfBook(none).useReplaceRule, null, '读回是 null = 跟随全局');
+
+  // ② 显式 false ⇒ 三态里的第三态，必须原样回来
+  const off = shelfBookToContract({ ...base, key: 'k2', useReplaceRule: false }, 'k2');
+  assert.equal(off.readConfig?.useReplaceRule, false);
+  assert.equal(off.readConfig?.reverseToc, false, '其余 18 个字段用契约默认值占位（本仓没有数据源）');
+  assert.equal(contractToShelfBook(off).useReplaceRule, false, 'false 必须保住，不能塌成 null');
+
+  // ③ 显式 true
+  const on = shelfBookToContract({ ...base, key: 'k3', useReplaceRule: true }, 'k3');
+  assert.equal(contractToShelfBook(on).useReplaceRule, true);
+
+  // ④ ★ 防空转：服务端空列的形状是 `emptyBookReadConfig()`（useReplaceRule 默认就是 null）
+  const fromEmptyColumn = contractToShelfBook({ ...none, readConfig: emptyBookReadConfig() });
+  assert.equal(fromEmptyColumn.useReplaceRule, null, '契约默认值 null 要归一成「跟随全局」');
 });

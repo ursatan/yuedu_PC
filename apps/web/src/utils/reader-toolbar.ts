@@ -11,7 +11,9 @@
  * ⇒ **不是「消失」**：关掉只是从标题栏挪进「更多」菜单，功能一个不少。
  * 这样用户永远不会遇到「我把按钮藏了，现在找不到它了」。
  */
-export type ReaderToolId = 'back' | 'switch' | 'refresh' | 'readAloud' | 'search' | 'cache' | 'style' | 'replace';
+export type ReaderToolId =
+  | 'back' | 'switch' | 'refresh' | 'readAloud' | 'search' | 'cache' | 'style'
+  | 'replace' | 'effectiveReplaces';
 
 export interface ReaderToolDef {
   id: ReaderToolId;
@@ -40,13 +42,21 @@ export const READER_TOOLS: ReadonlyArray<ReaderToolDef> = [
    * ★ 这一枚与其它按钮**性质不同**：它是**开关**（有开/关状态），不是「点了执行一次」的动作
    * ⇒ 菜单里要显示当前是「开」还是「关」（见 `ReaderOverlay` 的 `.rd-more-state`）。
    *
-   * ⚠️ 写的是**全局默认** `GlobalReaderPrefs.replaceEnableDefault`
-   * （上游 `AppConfig.kt:680`，默认开）⇒ **对所有书生效**。
-   * 为什么不做「本书级」：上游的本书级开关是 `BookReadConfig.useReplaceRule`
-   * （`Book.kt:226-236`），而本仓 `ShelfBook.readConfig` 恒为 `null`（见 `user-map.ts:146`）
-   * ⇒ 做本书级要动契约 + 加列 + 迁移，代价不在这一期（已登记 `#260`）。
+   * ★ `#260` 起它写的是**本书级**开关（上游 `Book.ReadConfig.useReplaceRule`，`Book.kt:499`）
+   * —— 用户 2026-10-04 明确「阅读界面→更多→替换净化开关：就应该是本书级替换净化开关」。
+   * 全局默认仍在 设置 → 净化（`GlobalReaderPrefs.replaceEnableDefault`）；
+   * 本书值 `null` = 跟随全局。判据只有一份：`utils/replace-rules.ts` 的 `useReplaceRuleFor()`。
    */
   { id: 'replace', label: '替换净化', icon: '⇆' },
+  /**
+   * `#260`：**起效替换**（用户 2026-10-04：「增加：起效替换按钮，点击弹出本书起效的替换列表，
+   * 可关闭起效，可点击弹出替换规则编辑对话框」）。
+   *
+   * 对齐上游 `EffectiveReplacesDialog`（阅读菜单 `menu_effective_replaces`）：列出**当前章
+   * 真正改动了正文的**规则（`TextChapter.effectiveReplaceRules`），点条目去编辑、点 ✕ 关闭起效。
+   * ⚠️ 上游的 ✕ 是把该条**全局规则**置为 `isEnabled = false`（不是「本书不用」），照抄。
+   */
+  { id: 'effectiveReplaces', label: '起效替换', icon: '≡' },
 ];
 
 const STORE_KEY = 'yuedu.reader.toolbar.pins';
@@ -62,6 +72,8 @@ const DEFAULT_PINS: Record<ReaderToolId, boolean> = {
   style: true,
   // `#254`：默认**收进「更多」**（用户要的就是「放在更多按钮组里」），需要常显可自己去设置里置顶
   replace: false,
+  // `#260`：起效替换同理，默认收进「更多」（它是一个「查看当前状态」的入口，不必常驻标题栏）
+  effectiveReplaces: false,
 };
 
 /**

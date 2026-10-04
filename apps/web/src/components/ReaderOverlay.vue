@@ -33,6 +33,10 @@ import {
 // `#144` 净化规则：选区菜单「替换」直接新建一条规则（对齐 Legado 的菜单 Replace 项）
 import { useReplaceRulesStore } from '../stores/replaceRules';
 import type { ReplaceRule } from '@yuedu/core/contract';
+// `#260`：**三处共用的**替换规则编辑对话框（设置页 / 选区「替换」/ 起效列表点击，唯一一份字段表）
+import ReplaceRuleDialog from './ReplaceRuleDialog.vue';
+// `#260`：起效的替换规则列表（对齐上游 `EffectiveReplacesDialog`）
+import EffectiveReplacesDialog from './EffectiveReplacesDialog.vue';
 // `#221`：页眉 / 页脚的模板解析（纯函数在契约层，UI 只负责取值与渲染）
 import {
   readTipDefaultTemplate,
@@ -1089,9 +1093,14 @@ const selRange = ref<[number, number] | null>(null);
 /** 「笔记」的内联输入（不用 `window.prompt`：它会阻塞整个页面，且样式与阅读界面完全脱节） */
 const noteOpen = ref(false);
 const noteText = ref('');
-/** 选区菜单「替换」：直接新建一条净化规则（对齐 Legado 的菜单 Replace 项） */
-const replaceOpen = ref(false);
+/**
+ * 选区菜单「替换」：新建一条净化规则（对齐 Legado 的菜单 Replace 项）。
+ * `#260` 起**不再是本组件里的简化弹窗** —— 改用三处共用的 `ReplaceRuleDialog`
+ * ⇒ `replaceDraft != null` 就是「弹窗开着」（不再需要单独的 `replaceOpen` 布尔）。
+ */
 const replaceDraft = ref<ReplaceRule | null>(null);
+/** `#260`：起效的替换规则列表（对齐上游 `EffectiveReplacesDialog`） */
+const effReplacesOpen = ref(false);
 /** 划线样式菜单（点已有划线时弹出，而不是直接删除） */
 const hlMenuOpen = ref(false);
 const hlMenuXY = ref({ x: 0, y: 0 });
@@ -1372,7 +1381,13 @@ function openNoteInput(): void {
   });
 }
 
-/** 选区菜单「替换」：新建一条净化规则，pattern 预填选中文本、scope 预填书名（对齐 Legado） */
+/**
+ * 选区菜单「替换」：新建一条净化规则，pattern 预填选中文本、scope 预填书名（对齐 Legado
+ * `ReadBookActivity.kt:1293-1309`：`scope` = 书名 + 书源 URL 用 `;` 连起来）。
+ *
+ * ★ `#260`：改走**共用**的 `ReplaceRuleDialog`（原先这里是个只有 4 个字段的简化弹窗，
+ *   连「排除范围 / 启用 / 超时 / 分组」都没有 ⇒ 从阅读界面建的规则缺字段、还得回设置页补）。
+ */
 function openReplaceFromSelection(): void {
   const text = selText.value.trim();
   if (!text) return;
@@ -1386,27 +1401,17 @@ function openReplaceFromSelection(): void {
     scopeTitle: false,
     isEnabled: true,
   };
-  replaceOpen.value = true;
   hideSelMenu();
-  void nextTick(() => {
-    document.querySelector<HTMLInputElement>('[data-rr-quick-replacement]')?.focus();
-  });
 }
-function saveQuickReplace(): void {
-  const d = replaceDraft.value;
-  if (!d) return;
-  if (!d.pattern.trim()) {
-    toast('「查找内容」不能为空', 'warn');
-    return;
-  }
-  rr.upsert(d);
+/** 共用弹窗「保存」：落库 + 重跑本章（净化只在展示时做，缓存存原文） */
+function onSelectionReplaceSave(x: ReplaceRule): void {
+  rr.upsert(x);
   replaceDraft.value = null;
-  replaceOpen.value = false;
-  toast('已新增净化规则（重开本章生效）', 'ok');
+  r.reloadCurrentChapter();
+  toast('已新增净化规则（本章已重跑）', 'ok');
 }
 function cancelQuickReplace(): void {
   replaceDraft.value = null;
-  replaceOpen.value = false;
 }
 
 /** 点已有划线：弹样式菜单（而不是直接删除 —— 用户 2026-09-30 Add） */
@@ -1854,10 +1859,16 @@ function toolLabel(t: { id: ReaderToolId; icon: string; label: string }): string
  */
 function toolTitle(t: { id: ReaderToolId; icon: string; label: string }): string {
   if (t.id === 'replace') {
-    return r.prefs.replaceEnableDefault
-      ? `${t.label}（全局）：已开启，点击关闭`
-      : `${t.label}（全局）：已关闭，点击开启`;
+    /**
+     * `#260`：开关是**本书级**的（上游 `Book.ReadConfig.useReplaceRule`）⇒ 提示里必须写「本书」，
+     * 否则用户会按 `#254` 的老印象以为这是全局开关，关了一次却发现别的书也没净化。
+     */
+    const scope = r.currentBookUseReplaceRule == null ? '本书 · 跟随全局' : '本书';
+    return r.replaceEnabled
+      ? `${t.label}（${scope}）：已开启，点击关闭`
+      : `${t.label}（${scope}）：已关闭，点击开启`;
   }
+  if (t.id === 'effectiveReplaces') return '看本章真正起效的替换规则（可关闭起效 / 点开编辑）';
   return t.label;
 }
 function runTool(id: ReaderToolId): void {
@@ -1870,24 +1881,32 @@ function runTool(id: ReaderToolId): void {
   else if (id === 'cache') openCacheDialog();
   else if (id === 'style') readStyleOpen.value = true;
   else if (id === 'replace') toggleReplace();
+  else if (id === 'effectiveReplaces') effReplacesOpen.value = true;
 }
 
 /**
- * **`#254` 替换（净化）启闭开关**。
+ * **`#260` 本书级替换净化开关**（上游 `Book.ReadConfig.useReplaceRule`）。
  *
- * 写的是**全局** `prefs.replaceEnableDefault`（本书级 `useReplaceRule` 本仓尚未落地，见
- * `utils/reader-toolbar.ts` 里 `replace` 那条注释）。
+ * ## 语义（三级回落，判据只有一份：`utils/replace-rules.ts` 的 `useReplaceRuleFor()`）
+ * ① 本书设过 ⇒ 用它；② 图片/媒体书 ⇒ 默认关；③ 否则跟全局 `prefs.replaceEnableDefault`。
+ * 这里点的动作 = 把**本书**设成 `!当前生效值`（写 `ShelfBook.useReplaceRule`）。
  *
- * ★ 为什么切完要**重开本章**：净化只在展示时做、缓存里存的是**原文** ⇒
- *   直接改开关，界面上正在看的这一章不会变（用户会以为「点了没反应」）。
- *   `cache:'read'` 会读回原文再走一遍 `purify` ⇒ 立刻看到效果，且不重新联网。
+ * ## 为什么书不在书架时**拒绝**而不是偷偷改全局
+ * 覆盖值存在**书架条目**上（同 `readStyle`），没有条目就没有地方存。
+ * 退回写全局会变成「只想对这本书关掉，结果所有书都被关了」—— 比拒绝更糟。
+ * 所以如实提示（并指出全局入口在 设置 → 净化），与 `patchBookReadStyle` 的约定一致。
+ *
+ * ★ 写完必须 `reloadCurrentChapter()`：净化只在**展示时**做、缓存里存的是**原文**
+ * ⇒ 不重跑的话界面上这一章不会变（用户会以为「点了没反应」）；`cache:'read'` 读回原文，不联网。
  */
 function toggleReplace(): void {
-  const next = !r.prefs.replaceEnableDefault;
-  r.patchPrefs({ replaceEnableDefault: next });
-  toast(next ? '已开启替换净化（全局）' : '已关闭替换净化（全局）', next ? 'ok' : 'info');
-  const ch = (r.detail?.chapters ?? [])[r.chapterIdx];
-  if (ch) void r.openChapter(ch, { cache: 'read' });
+  const next = !r.replaceEnabled;
+  if (!r.setBookUseReplaceRule(next)) {
+    toast('这本书不在书架，没法单独设置净化开关 —— 先「加入书架」，或改「设置 → 净化」里的全局默认', 'warn');
+    return;
+  }
+  toast(next ? '已开启本书的替换净化' : '已关闭本书的替换净化', next ? 'ok' : 'info');
+  r.reloadCurrentChapter();
 }
 
 /**
@@ -2164,7 +2183,7 @@ watch(
             :class="{
               primary:
                 (t.id === 'readAloud' && al.active) ||
-                (t.id === 'replace' && r.prefs.replaceEnableDefault),
+                (t.id === 'replace' && r.replaceEnabled),
             }"
             :title="t.id === 'refresh' ? refreshContentHint : toolTitle(t)"
             :data-tool="t.id"
@@ -2195,6 +2214,7 @@ watch(
           <div v-if="moreOpen && r.chapter" class="rd-more" @mouseleave="moreOpen = false">
             <button
               v-for="t in READER_TOOLS" :key="t.id" class="rd-more-item" :data-more="t.id"
+              :title="toolTitle(t)"
               :disabled="t.id === 'readAloud' && (isMedia || isComic)"
               @click="runTool(t.id)"
             >
@@ -2202,14 +2222,17 @@ watch(
               <span>{{ t.label }}</span>
               <span v-if="toolPins[t.id]" class="rd-more-pin" title="已显示在标题栏">📌</span>
               <!--
-                `#254`：替换净化是**开关**而非动作 ⇒ 必须显示当前是「开」还是「关」，
+                `#254` / `#260`：替换净化是**开关**而非动作 ⇒ 必须显示当前是「开」还是「关」，
                 否则用户点完不知道自己处在哪个状态（这类「看不出状态」的开关最容易误判成没生效）。
+                ★ `#260` 起它是**本书级**的 ⇒ 状态写「本书 · 开 / 跟随全局」，
+                  不写清就会被当成全局开关（用户关一次发现别的书也变了，或反之）。
               -->
               <span
                 v-else-if="t.id === 'replace'" class="rd-more-state"
-                :class="{ on: r.prefs.replaceEnableDefault }"
-                :data-replace-state="r.prefs.replaceEnableDefault ? 'on' : 'off'"
-              >{{ r.prefs.replaceEnableDefault ? '开' : '关' }}</span>
+                :class="{ on: r.replaceEnabled }"
+                :data-replace-state="r.replaceEnabled ? 'on' : 'off'"
+                :data-replace-scope="r.currentBookUseReplaceRule == null ? 'global' : 'book'"
+              >{{ r.currentBookUseReplaceRule == null ? '跟随全局' : (r.replaceEnabled ? '本书 · 开' : '本书 · 关') }}</span>
             </button>
             <button class="rd-more-item rd-more-setting" @click="moreOpen = false; toolSettingsOpen = true">
               <span class="rd-more-icon">⚙</span><span>按钮显示设置</span>
@@ -2688,39 +2711,20 @@ watch(
       </span>
     </div>
 
-    <!-- 选区菜单「替换」：直接新建一条净化规则 -->
-    <div v-if="replaceOpen" class="rd-dlg-mask" @click.self="cancelQuickReplace()">
-      <div class="rd-dlg rd-dlg-replace">
-        <div class="rd-dlg-head">
-          <strong>新增净化规则</strong>
-          <span style="flex: 1"></span>
-          <button class="btn mini" @click="cancelQuickReplace()">关闭</button>
-        </div>
-        <div v-if="replaceDraft" class="rr-quick">
-          <label>
-            查找内容
-            <input v-model="replaceDraft.pattern" data-rr-quick-pattern />
-          </label>
-          <label>
-            替换为（留空 = 删除）
-            <input v-model="replaceDraft.replacement" data-rr-quick-replacement />
-          </label>
-          <label>
-            作用范围（书名或来源名，留空 = 所有书）
-            <input v-model="replaceDraft.scope" />
-          </label>
-          <label class="rr-quick-checks">
-            <span><input type="checkbox" v-model="replaceDraft.isRegex" /> 正则</span>
-            <span><input type="checkbox" v-model="replaceDraft.scopeContent" /> 作用于正文</span>
-            <span><input type="checkbox" v-model="replaceDraft.scopeTitle" /> 作用于标题</span>
-          </label>
-          <div class="rr-quick-btns">
-            <button class="btn mini" @click="cancelQuickReplace()">取消</button>
-            <button class="btn mini primary" @click="saveQuickReplace()">保存</button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <!--
+      选区菜单「替换」：`#260` 起改用**共用的**替换规则编辑对话框
+      （原先这里是本组件自带的简化弹窗：只有 查找/替换为/作用范围/3 个勾选，
+       连「分组 / 排除范围 / 启用 / 超时」都没有 ⇒ 与设置页那份**字段不一致**，
+       用户从阅读界面建的规则还得回设置页补字段）。
+      触发：`replaceDraft != null`。
+    -->
+    <ReplaceRuleDialog
+      v-if="replaceDraft" :rule="replaceDraft" creating
+      @close="cancelQuickReplace()" @save="onSelectionReplaceSave"
+    />
+
+    <!-- `#260` 起效的替换规则（对齐上游 `EffectiveReplacesDialog`） -->
+    <EffectiveReplacesDialog v-if="effReplacesOpen" @close="effReplacesOpen = false" />
 
     <!-- 划线样式菜单（点已有划线时弹出） -->
     <div
@@ -3466,16 +3470,9 @@ watch(
 .rd-hl-menu-actions { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 
 /* ── 选区菜单「替换」的快速新建对话框 ─────────────────────────── */
-.rd-dlg-replace { width: min(520px, 92vw); }
-.rr-quick { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px 16px; }
-.rr-quick label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-0); }
-.rr-quick input {
-  background: var(--bg-2); color: var(--text-0); border: 1px solid var(--border-strong);
-  border-radius: 6px; padding: 5px 8px; font-size: 12.5px;
-}
-.rr-quick-checks { flex-direction: row !important; gap: 12px !important; flex-wrap: wrap; }
-.rr-quick-checks span { display: flex; gap: 4px; align-items: center; }
-.rr-quick-btns { display: flex; gap: 8px; justify-content: flex-end; }
+/* `#260`：选区「替换」的弹窗已换成共用组件 `ReplaceRuleDialog.vue`
+   （原先这里有一组 `.rd-dlg-replace` / `.rr-quick*` 样式 —— 那正是「第二份字段表」的证据，
+   一并删掉，避免以后有人照着它再写一个简化弹窗）。 */
 
 /* ============ 4-5 字典结果（用户要求：尺寸取原一半 + 多 tab「点一个查一个」） ============ */
 .rd-dict-mask { position: absolute; inset: 0; z-index: 7; background: rgba(0, 0, 0, 0.42); display: flex; align-items: center; justify-content: center; }

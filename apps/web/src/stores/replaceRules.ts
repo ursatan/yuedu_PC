@@ -171,22 +171,35 @@ export const useReplaceRulesStore = defineStore('replaceRules', () => {
    * ⚠️ 为什么在这里把段落拼回一整段再替换：上游替换是**在整章文本上**跑的
    * （`ContentProcessor.kt:172-207`），跨段落的正则（比如「广告段 + 空行」）才有意义；
    * 逐段跑会把这类规则切成两半 ⇒ 命中不了。
+   *
+   * ★ `#260`：返回值带上 `used`（**真正改动了正文的**规则 id）——
+   * 上游 `BookContent.effectiveReplaceRules` 就是它，「起效的替换规则」列表读这个，
+   * 而**不是**读「被选中的规则」（两者差别很大：一条选中的规则可以一点都没匹配上）。
    */
-  function applyContent(paragraphs: string[], book: ReplaceBookCtx, globalDefault: boolean): string[] {
-    if (!enabledFor(book, globalDefault)) return paragraphs;
+  function applyContent(
+    paragraphs: string[],
+    book: ReplaceBookCtx,
+    globalDefault: boolean,
+  ): { paragraphs: string[]; used: number[] } {
+    if (!enabledFor(book, globalDefault)) return { paragraphs, used: [] };
     const rs = effectiveRules(rules.value, 'content', { name: book.name, origin: book.origin });
-    if (!rs.length) return paragraphs;
+    if (!rs.length) return { paragraphs, used: [] };
     const joined = paragraphs.join('\n');
-    const { text } = applyReplaceRules(joined, rs, { trimLines: true });
-    return text.split('\n');
+    const { text, used } = applyReplaceRules(joined, rs, { trimLines: true });
+    return { paragraphs: text.split('\n'), used };
   }
 
   /** 净化**章节标题**（`keepNonEmpty`：被整条规则清空时保留原标题，照抄上游） */
-  function applyTitle(title: string, book: ReplaceBookCtx, globalDefault: boolean): string {
-    if (!enabledFor(book, globalDefault)) return title;
+  function applyTitle(
+    title: string,
+    book: ReplaceBookCtx,
+    globalDefault: boolean,
+  ): { title: string; used: number[] } {
+    if (!enabledFor(book, globalDefault)) return { title, used: [] };
     const rs = effectiveRules(rules.value, 'title', { name: book.name, origin: book.origin });
-    if (!rs.length) return title;
-    return applyReplaceRules(title, rs, { keepNonEmpty: true }).text;
+    if (!rs.length) return { title, used: [] };
+    const r = applyReplaceRules(title, rs, { keepNonEmpty: true });
+    return { title: r.text, used: r.used };
   }
 
   return {

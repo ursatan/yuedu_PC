@@ -7,12 +7,20 @@
  *    且批量操作按钮此时展开。
  * ★ 防空转：先证明「确实选中了 N 条」（否则「按钮在」没意义），再证明「再点一次全变未选」。
  *
- * ## `#254` 标题栏「更多」里的替换开关
- * C. 菜单里有「替换净化」且显示当前状态（开/关）；点一次状态**翻转**；
- * ★ 防空转：翻转后**服务端 prefs 真的落盘**（`/api/user/prefs` 回读），
- *   而不是只改了界面上的字 —— 不然刷新就没了。
+ * ## `#254` → `#260` 阅读界面「更多」里的替换净化开关（**`#260` 起改为本书级**）
+ * C. 菜单里有「替换净化」且显示当前状态（开/关）+ **作用域**（跟随全局 / 本书）；
+ * ★ 防空转①：翻转后**全局默认 `replaceEnableDefault` 没被动过** —— 证明它真是**本书级**，
+ *   而不是 `#254` 那版写全局的实现（那条断言是本轮最要紧的一条）；
+ * ★ 防空转②：本书覆盖真的落库（`GET /api/user/books` 的 `readConfig.useReplaceRule`，**轮询**等防抖）。
  *
- * 纪律：临时实例 + 独立数据目录（不碰 3000）；模板字符串内部注释不能有反引号。
+ * ## `#260` 起效替换 + 三处共用编辑对话框
+ * D. 起效替换列表：用**真实正文**造一条必然命中的规则 ⇒ 它进入 `effectiveReplaceIds` ⇒
+ *    列表里出现；点条目开**共用**编辑对话框（含全部字段）；点 ✕ ⇒ 服务端该规则被停用 + 该行消失。
+ * E. 选区工具条「替换」⇒ 打开**同一个**对话框（不是原来那个只有 4 个字段的简化弹窗）。
+ * F. 设置 → 净化：点「编辑」⇒ 弹对话框，且**旧的就地展开编辑区（`.rr-edit`）已不存在**。
+ *
+ * 纪律：临时实例 + 独立数据目录（不碰 3000）；模板字符串内部注释不能有反引号；
+ * 原生 `confirm()` 必须自动确认（否则 CDP 下弹窗挂住、`Runtime.evaluate` 永不返回）。
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -29,6 +37,21 @@ function check(ok, msg) {
   else { fail += 1; console.log('  FAIL ' + msg); }
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 轮询直到 `fn()` 返回真值（或超时）。
+ * ★ 为什么需要：书架写服务端走的是 `pushDiff`（**防抖**），刚点完立刻读服务端会读到旧值 ——
+ *   那样的失败是**探针自己的时序问题**，不是被测代码的问题（会浪费一整轮去查错方向）。
+ */
+async function waitFor(fn, ms = 8000, step = 300) {
+  const t0 = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - t0 > ms) return null;
+    await sleep(step);
+  }
+}
 
 let ws, msgId = 0;
 const pending = new Map();
@@ -49,6 +72,30 @@ async function clickAt(x, y, sessionId) {
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(x), y: Math.round(y) }, sessionId);
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1 }, sessionId);
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1 }, sessionId);
+}
+
+/**
+ * 打开「更多」菜单并**真实点击**其中某一项（按文案正则匹配）。
+ * 用真实鼠标而不是 `el.click()`：菜单可能被别的层盖住（`#251` 那个 bug 就是这么发现的）。
+ */
+async function clickMoreItem(labelRe, sessionId) {
+  await evalJs(`(async () => {
+    const btn = document.querySelector('.rd-more-wrap > button');
+    if (btn && !document.querySelector('.rd-more')) btn.click();
+    await new Promise(x => requestAnimationFrame(() => x()));
+    return !!document.querySelector('.rd-more');
+  })()`, sessionId);
+  const pos = await evalJs(`(() => {
+    const re = new RegExp(${JSON.stringify(labelRe)});
+    const it = Array.from(document.querySelectorAll('.rd-more-item')).find(el => re.test(el.textContent || ''));
+    if (!it) return null;
+    const r = it.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`, sessionId);
+  if (!pos) return false;
+  await clickAt(pos.x, pos.y, sessionId);
+  await sleep(800);
+  return true;
 }
 
 /**
@@ -139,6 +186,12 @@ async function main() {
       if (m.id && pending.has(m.id)) {
         const p = pending.get(m.id); pending.delete(m.id);
         if (m.error) p.reject(new Error(m.error.message)); else p.resolve(m.result);
+      } else if (m.method === 'Page.javascriptDialogOpening') {
+        /**
+         * ★ 必须**自动确认**原生 `confirm()`：CDP 下没有处理器时对话框会**一直挂着**
+         *   ⇒ `Runtime.evaluate` 永不返回 ⇒ 探针卡死（「关闭起效」那步就用了 `confirm`）。
+         */
+        send('Page.handleJavaScriptDialog', { accept: true }, sessionId).catch(() => {});
       }
     });
     const { targetInfos } = await send('Target.getTargets');
@@ -273,10 +326,15 @@ async function main() {
     })()`, sessionId);
     check(st3?.indeterminate === true && st3?.checked === false, `★ 只勾一条时【全选】呈半选态（indeterminate=${st3?.indeterminate}）`);
 
-    /* ============ #254 标题栏更多菜单里的替换开关 ============ */
-    console.log('\n【#254 更多菜单：替换净化开关】');
+    /* ============ #254 → #260 更多菜单：替换净化（**本书级**开关） ============ */
+    console.log('\n【#254 → #260 更多菜单：替换净化（本书级开关）】');
     const openedBook = await evalJs(OPEN_DEMO_BOOK, sessionId);
     check(openedBook?.hasChapter === true, 'demo 源进正文成功（替换开关只在正文页）');
+
+    /** 点之前：**全局默认**（#260 起不该被这个开关改动）与**本书生效值** */
+    const prefsBefore = await evalJs('window.__pinia._s.get("reader").prefs.replaceEnableDefault', sessionId);
+    const effBefore = await evalJs('window.__pinia._s.get("reader").replaceEnabled', sessionId);
+    const titleNow = await evalJs('(window.__pinia._s.get("reader").detail || {}).title || ""', sessionId);
 
     const menuOpen = await evalJs(`(async () => {
       const btn = document.querySelector('.rd-more-wrap > button');
@@ -285,55 +343,49 @@ async function main() {
       await new Promise(x => requestAnimationFrame(() => x()));
       const items = Array.from(document.querySelectorAll('.rd-more-item'));
       const rep = items.find(el => /替换净化/.test(el.textContent || ''));
+      const st = rep ? rep.querySelector('[data-replace-state]') : null;
       return {
         count: items.length,
         hasReplace: !!rep,
-        state: rep ? (rep.querySelector('[data-replace-state]')?.textContent || '').trim() : null,
-        attr: rep ? rep.querySelector('[data-replace-state]')?.getAttribute('data-replace-state') : null,
+        hasEffective: items.some(el => /起效替换/.test(el.textContent || '')),
+        state: st ? (st.textContent || '').trim() : null,
+        attr: st ? st.getAttribute('data-replace-state') : null,
+        scope: st ? st.getAttribute('data-replace-scope') : null,
       };
     })()`, sessionId);
     console.log('     ' + JSON.stringify(menuOpen));
     check(menuOpen?.hasReplace === true, '★ 「更多」菜单里出现了「替换净化」');
+    check(menuOpen?.hasEffective === true, '★ 「更多」菜单里出现了「起效替换」（#260 新增入口）');
     check(menuOpen?.attr === 'on' || menuOpen?.attr === 'off', `★ 菜单里显示了当前状态（${menuOpen?.state}）`);
+    check(menuOpen?.scope === 'global' || menuOpen?.scope === 'book',
+      `★ 状态明确标注作用域（data-replace-scope=${menuOpen?.scope}）`);
 
-    const before = await evalJs('window.__pinia._s.get("reader").prefs.replaceEnableDefault', sessionId);
-    // 真实鼠标点菜单里的「替换净化」
-    const pos = await evalJs(`(() => {
-      const items = Array.from(document.querySelectorAll('.rd-more-item'));
-      const rep = items.find(el => /替换净化/.test(el.textContent || ''));
-      const r = rep.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    })()`, sessionId);
-    await clickAt(pos.x, pos.y, sessionId);
-    await sleep(800);
+    await clickMoreItem('替换净化', sessionId);
 
-    const after = await evalJs('window.__pinia._s.get("reader").prefs.replaceEnableDefault', sessionId);
-    check(after === !before, `★ 点一次状态翻转（${String(before)} → ${String(after)}）`);
+    const effAfter = await evalJs('window.__pinia._s.get("reader").replaceEnabled', sessionId);
+    check(effAfter === !effBefore, `★ 点一次生效值翻转（${String(effBefore)} → ${String(effAfter)}）`);
 
-    // ★ 防空转：不能只看界面上的字 ⇒ 回到**服务端**读一次，证明真的落盘了
-    const remote = await fetch(APP + '/api/user/prefs');
-    const remoteJson = await remote.json();
-    const remoteVal = remoteJson?.prefs?.replaceEnableDefault ?? remoteJson?.replaceEnableDefault;
-    check(remoteVal === after,
-      `★ 防空转：服务端 prefs 已落盘（replaceEnableDefault=${String(remoteVal)}）⇒ 刷新后不会丢`);
+    // ★ 防空转①：**全局默认不得被改** —— 证明它真是「本书级」，不是 #254 那个写全局的实现
+    const prefsRemote = await (await fetch(APP + '/api/user/prefs')).json();
+    const remoteGlobal = prefsRemote?.prefs?.replaceEnableDefault ?? prefsRemote?.replaceEnableDefault;
+    check(remoteGlobal === prefsBefore,
+      `★ 防空转：全局默认没被动过（replaceEnableDefault 仍是 ${String(remoteGlobal)}）⇒ 确实是本书级`);
+
+    // ★ 防空转②：本书覆盖**真的落库**（服务端 books 表的 readConfig.useReplaceRule）
+    // ⚠️ 书架写服务端走防抖 `pushDiff` ⇒ 必须**轮询**（立刻读会读到旧值，那是探针自己的时序问题）
+    const booksRow = await waitFor(async () => {
+      const j = await (await fetch(APP + '/api/user/books')).json();
+      const list = j?.books ?? j ?? [];
+      const found = (Array.isArray(list) ? list : []).find((b) => b && b.name === titleNow);
+      return found && found.readConfig?.useReplaceRule === effAfter ? found : null;
+    });
+    check(booksRow?.readConfig?.useReplaceRule === effAfter,
+      `★ 防空转：本书覆盖已落库（readConfig.useReplaceRule=${String(booksRow?.readConfig?.useReplaceRule)}，应为 ${String(effAfter)}）`);
 
     // 再点一次能切回去（不是单向开关）
-    await evalJs(`(async () => {
-      const btn = document.querySelector('.rd-more-wrap > button');
-      if (btn) btn.click();
-      await new Promise(x => requestAnimationFrame(() => x()));
-      return true;
-    })()`, sessionId);
-    const pos2 = await evalJs(`(() => {
-      const items = Array.from(document.querySelectorAll('.rd-more-item'));
-      const rep = items.find(el => /替换净化/.test(el.textContent || ''));
-      const r = rep.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    })()`, sessionId);
-    await clickAt(pos2.x, pos2.y, sessionId);
-    await sleep(800);
-    const back = await evalJs('window.__pinia._s.get("reader").prefs.replaceEnableDefault', sessionId);
-    check(back === before, `★ 再点一次切回原状态（${String(after)} → ${String(back)}）—— 不是单向开关`);
+    await clickMoreItem('替换净化', sessionId);
+    const effBack = await evalJs('window.__pinia._s.get("reader").replaceEnabled', sessionId);
+    check(effBack === effBefore, `★ 再点一次切回原状态（${String(effAfter)} → ${String(effBack)}）—— 不是单向开关`);
 
     // ── 增强项：把「替换净化」**钉到标题栏**后，按钮本身也要能看出开/关 ──
     // 默认是收进「更多」，但用户可以在「按钮显示设置」里把它钉出来；钉出来后若没有状态标识，
@@ -358,7 +410,7 @@ async function main() {
         text: (b.textContent || '').trim(),
         on: b.classList.contains('primary'),
         title: b.getAttribute('title') || '',
-        state: window.__pinia._s.get('reader').prefs.replaceEnableDefault,
+        state: window.__pinia._s.get('reader').replaceEnabled,
       };
     })()`, sessionId);
     console.log('     ' + JSON.stringify(pinned));
@@ -367,6 +419,200 @@ async function main() {
       `★ 钉到标题栏的按钮高亮与实际开关一致（primary=${pinned?.on} / 开关=${pinned?.state}）`);
     check(pinned?.err === undefined && /已开启|已关闭/.test(pinned?.title || ''),
       `★ 按钮悬停提示写明当前状态（「${pinned?.title}」）`);
+    check(pinned?.err === undefined && /本书/.test(pinned?.title || ''),
+      `★ 悬停提示写明这是**本书级**开关（「${pinned?.title}」）—— 否则用户会以为改了全局`);
+
+    /* ============ #260 起效替换列表（对齐上游 EffectiveReplacesDialog） ============ */
+    console.log('\n【#260 起效替换：本书起效的规则列表】');
+    // ① 用**真实正文**造一条必然命中的规则（不能凭猜：demo 源的内容我们不知道）
+    const pat = await evalJs(`(() => {
+      const r = window.__pinia._s.get('reader');
+      const ps = r.displayParagraphs || (r.chapter && r.chapter.paragraphs) || [];
+      for (const p of ps) {
+        const t = String(p || '').trim();
+        if (t.length >= 4) return t.slice(0, 2);
+      }
+      return '';
+    })()`, sessionId);
+    check(typeof pat === 'string' && pat.length >= 2, `★ 从真实正文取到 2 字样本「${pat}」`);
+
+    const RID = 95001;
+    const putRes = await fetch(APP + '/api/user/replace-rules', {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: RID, name: '探针起效规则', group: null, pattern: pat, replacement: '【探针】',
+        scope: null, scopeTitle: false, scopeSource: false, scopeContent: true, excludeScope: null,
+        isEnabled: true, isRegex: false, timeoutMillisecond: 3000, order: 500,
+      }),
+    });
+    check(putRes.ok, '已铺一条必然命中的规则（服务端）');
+    // ★ 防空转：回读服务端（`res.ok` 不等于真存进去）
+    const rulesBack = await (await fetch(APP + '/api/user/replace-rules')).json();
+    check(!!((rulesBack?.rules ?? []).find((x) => x.id === RID)), '★ 防空转：服务端回读确认规则已存');
+
+    // ② 让**页面里的 store** 拿到它（否则「起效」列表天然是空的，后面全在空转）
+    const storeSync = await evalJs(`(async () => {
+      const s = window.__pinia._s.get('replaceRules');
+      if (!s) return { err: 'no-store' };
+      if (typeof s.hydrate === 'function') await s.hydrate();
+      return { count: s.rules.length, has: s.rules.some(x => x.id === ${RID}) };
+    })()`, sessionId);
+    check(storeSync?.has === true,
+      `★ 脚手架自检：页面 store 已对齐到该规则（共 ${storeSync?.count} 条）—— 否则后面在「0 条」上虚假通过`);
+
+    // ③ 重跑本章 ⇒ 「起效」列表应有它
+    // ⚠️ 成员判断**必须在页面内做**：`effectiveReplaceIds` 是 Vue 的 reactive 数组（Proxy），
+    //    经 CDP `returnByValue` 序列化回来会变成 `{"0":95001}`（不是数组）——
+    //    拿回来的形状去 `Array.isArray` / `.includes` 会**误判**（第一版就这么红的）。
+    const effIds = await evalJs(`(async () => {
+      const r = window.__pinia._s.get('reader');
+      r.reloadCurrentChapter();
+      for (let i = 0; i < 60 && r.contentLoading; i += 1) await new Promise(x => setTimeout(x, 200));
+      await new Promise(x => setTimeout(x, 400));
+      return {
+        has: Array.from(r.effectiveReplaceIds || []).includes(${RID}),
+        count: (r.effectiveReplaceIds || []).length,
+        first: (r.displayParagraphs || [])[0] || '',
+      };
+    })()`, sessionId);
+    console.log('     ' + JSON.stringify(effIds).slice(0, 200));
+    check(effIds?.has === true,
+      `★ 重跑本章后该规则进入「起效」集合（共 ${effIds?.count} 条起效）`);
+    check(typeof effIds?.first === 'string' && effIds.first.includes('【探针】'),
+      `★ 防空转：正文里真的出现了替换结果（首段含【探针】）—— 不是「记录说生效了、正文却没变」`);
+
+    // ④ 打开「起效替换」列表（走「更多」菜单的真实鼠标）
+    await clickMoreItem('起效替换', sessionId);
+    const effDlg = await evalJs(`(() => {
+      const dlg = document.querySelector('[data-eff-dlg]');
+      const rowEl = document.querySelector('[data-eff-row="${RID}"]');
+      return {
+        hasDlg: !!dlg,
+        hasRow: !!rowEl,
+        name: rowEl ? (rowEl.querySelector('[data-eff-name]')?.textContent || '').trim() : null,
+        rowCount: document.querySelectorAll('[data-eff-row]').length,
+      };
+    })()`, sessionId);
+    console.log('     ' + JSON.stringify(effDlg));
+    check(effDlg?.hasDlg === true, '★ 「起效替换」弹出了列表');
+    check(effDlg?.hasRow === true, `★ 列表里有那条真正起效的规则（${effDlg?.name}）`);
+
+    // ⑤ 点条目 ⇒ 打开**共用**的编辑对话框（第三处接入），且 pattern 已预填
+    await evalJs(`(() => {
+      const el = document.querySelector('[data-eff-row="${RID}"]');
+      if (el) el.click();
+      return true;
+    })()`, sessionId);
+    await sleep(500);
+    const fromEff = await evalJs(`(() => {
+      const d = document.querySelector('[data-rr-dlg]');
+      const p = document.querySelector('[data-rr-dlg-pattern]');
+      const hasAll = ['name', 'group', 'pattern', 'replacement', 'scope', 'exclude', 'regex', 'enabled', 'timeout']
+        .every((k) => !!document.querySelector('[data-rr-dlg-' + k + ']'));
+      return { hasDlg: !!d, pattern: p ? p.value : null, hasAll };
+    })()`, sessionId);
+    check(fromEff?.hasDlg === true, '★ 点起效列表里的条目 ⇒ 打开**共用**编辑对话框');
+    check(fromEff?.hasAll === true, '★ 共用对话框含**全部字段**（名称/分组/查找/替换/范围/排除/正则/启用/超时）');
+    check(fromEff?.pattern === pat, `★ pattern 已预填被点的那条规则（${fromEff?.pattern}）`);
+    await evalJs(`(() => { document.querySelector('[data-rr-dlg-cancel]')?.click(); return true; })()`, sessionId);
+    await sleep(400);
+
+    // ⑥ 点 ✕ 关闭起效 ⇒ 该规则被**停用**并落库（上游语义：停用那条全局规则）
+    await evalJs(`(() => { document.querySelector('[data-eff-off="${RID}"]')?.click(); return true; })()`, sessionId);
+    await sleep(900); // confirm() 是原生对话框，headless 下默认确认
+    const afterOff = await (await fetch(APP + '/api/user/replace-rules')).json();
+    const offRule = (afterOff?.rules ?? []).find((x) => x.id === RID);
+    check(offRule?.isEnabled === false,
+      `★ 点「关闭起效」⇒ 该规则在服务端被停用（isEnabled=${String(offRule?.isEnabled)}）`);
+    const effRowGone = await evalJs(`!document.querySelector('[data-eff-row="${RID}"]')`, sessionId);
+    check(effRowGone === true, '★ 关闭起效后该行从列表消失（不是留在那里但暗着）');
+    await evalJs(`(() => { document.querySelector('[data-eff-close-btn]')?.click(); return true; })()`, sessionId);
+    await sleep(400);
+
+    /* ============ #260 选区工具条「替换」⇒ 同一个对话框 ============ */
+    console.log('\n【#260 选中文字 → 工具条「替换」⇒ 共用对话框】');
+    const selMenu = await evalJs(`(() => {
+      const content = document.querySelector('.rd-content');
+      if (!content) return { err: 'no-content' };
+      const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+      let node = null;
+      while (walker.nextNode()) {
+        const t = walker.currentNode.nodeValue || '';
+        if (t.trim().length >= 4) { node = walker.currentNode; break; }
+      }
+      if (!node) return { err: 'no-text' };
+      const range = document.createRange();
+      range.setStart(node, 0);
+      range.setEnd(node, Math.min(3, node.nodeValue.length));
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      // 菜单在 **mouseup** 后才弹（拖选过程中不弹）⇒ 必须真的派发一次
+      node.parentElement.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      return { text: sel.toString() };
+    })()`, sessionId);
+    await sleep(500);
+    const menuState = await evalJs(`(() => {
+      const m = document.querySelector('.rd-selmenu');
+      if (!m) return { has: false };
+      const btn = Array.from(m.querySelectorAll('button')).find(b => (b.textContent || '').trim() === '替换');
+      return { has: true, hasReplace: !!btn, items: Array.from(m.querySelectorAll('button')).map(b => (b.textContent || '').trim()) };
+    })()`, sessionId);
+    console.log('     ' + JSON.stringify(menuState).slice(0, 300));
+    check(menuState?.has === true, `★ 选中正文后工具条弹出（选中「${selMenu?.text}」）`);
+    check(menuState?.hasReplace === true, '★ 工具条里有「替换」');
+    await evalJs(`(() => {
+      const m = document.querySelector('.rd-selmenu');
+      const btn = m && Array.from(m.querySelectorAll('button')).find(b => (b.textContent || '').trim() === '替换');
+      if (btn) btn.click();
+      return true;
+    })()`, sessionId);
+    await sleep(500);
+    const fromSel = await evalJs(`(() => {
+      const d = document.querySelector('[data-rr-dlg]');
+      const p = document.querySelector('[data-rr-dlg-pattern]');
+      const s = document.querySelector('[data-rr-dlg-scope]');
+      return { hasDlg: !!d, pattern: p ? p.value : null, scope: s ? s.value : null };
+    })()`, sessionId);
+    console.log('     ' + JSON.stringify(fromSel));
+    check(fromSel?.hasDlg === true, '★ 选区「替换」⇒ 打开**同一个**共用对话框（不是简化弹窗）');
+    check(!!fromSel?.pattern && fromSel.pattern.length >= 2, `★ pattern 预填选中文字（${fromSel?.pattern}）`);
+    check(!!fromSel?.scope, `★ 作用范围预填书名（${fromSel?.scope}）`);
+    await evalJs(`(() => {
+      const d = document.querySelector('[data-rr-dlg]');
+      const c = d && d.querySelector('.rr-dlg-head button');
+      if (c) c.click();
+      return true;
+    })()`, sessionId);
+    await sleep(400);
+
+    /* ============ #260 设置页「编辑」⇒ 对话框（不再是列表下方就地展开） ============ */
+    console.log('\n【#260 设置 → 净化：点「编辑」弹对话框】');
+    await evalJs(`(async () => {
+      location.hash = '#/settings';
+      await new Promise(x => setTimeout(x, 1500));
+      const btn = Array.from(document.querySelectorAll('.settings-nav-item'))
+        .find(e => (e.textContent || '').trim() === '净化');
+      if (btn) btn.click();
+      await new Promise(x => setTimeout(x, 900));
+      return true;
+    })()`, sessionId);
+    const panelReady = await evalJs(`!!document.querySelector('.rr-panel')`, sessionId);
+    check(panelReady === true, '净化面板已打开');
+    await evalJs(`(() => {
+      const b = document.querySelector('[data-rr-edit]');
+      if (b) b.click();
+      return true;
+    })()`, sessionId);
+    await sleep(500);
+    const fromSettings = await evalJs(`(() => ({
+      hasDlg: !!document.querySelector('[data-rr-dlg]'),
+      hasInline: !!document.querySelector('.rr-edit'),
+    }))()`, sessionId);
+    check(fromSettings?.hasDlg === true, '★ 设置页点「编辑」⇒ 弹出共用对话框');
+    check(fromSettings?.hasInline === false, '★ 旧的「列表下方就地展开编辑区」已移除（.rr-edit 不存在）');
+    await evalJs(`(() => { document.querySelector('[data-rr-dlg-cancel]')?.click(); return true; })()`, sessionId);
+    await sleep(300);
   } catch (e) {
     console.log('\n  探针自身异常：' + (e instanceof Error ? e.message : String(e)));
     fail += 1;

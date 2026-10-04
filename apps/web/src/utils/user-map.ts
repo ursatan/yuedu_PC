@@ -16,9 +16,10 @@
  * 所有字段名、默认值都取自 `packages/core/src/contract/user-data.ts`（照 Legado `Book.kt` /
  * `Bookmark.kt` 逐条提取，且被测试锁住字段数）。**别在这里自创字段名。**
  */
-import { BookType, displayCover } from '@yuedu/core/contract';
+import { BookType, displayCover, emptyBookReadConfig } from '@yuedu/core/contract';
 import type {
   Bookmark as ContractBookmark,
+  BookReadConfig,
   ShelfBook as ContractShelfBook,
 } from '@yuedu/core/contract';
 import type { Bookmark, ShelfBook } from '../stores/reader';
@@ -143,7 +144,7 @@ export function bookTypeToKind(type: number | undefined): string {
  * | `canUpdate` | `canUpdate` | `?? true`（契约默认 true） |
  * | `order` / `originOrder` | — | `0`（本仓无手动排序，见 `shelf-groups.ts` 的 `bookSort` 说明） |
  * | `variable` | — | `null`：那是**给源规则**的命名空间，不能借用（语料 10 个源在用 `book.getVariable()`） |
- * | `readConfig` | — | `null`（每本书的阅读设置未做） |
+ * | `readConfig` | `useReplaceRule` | ★ `#260`：**只用来装「这本书要不要净化」**（上游 `Book.ReadConfig.useReplaceRule`）。其余 18 个字段本仓仍未做 ⇒ 写回时只有这一个键，不会伪装成「整套阅读设置都支持了」 |
  * | `syncTime` | — | `0`（WebDAV 同步时间，本仓未做） |
  * | `persistedCoverUrl` | — | `null`（「把封面存到本地」未做） |
  * | `payload` | `payload` | `JSON.stringify` —— 契约里**显式标注的本仓扩展字段** |
@@ -195,7 +196,15 @@ export function shelfBookToContract(b: ShelfBook, key: string): ContractShelfBoo
     order: 0,
     originOrder: 0,
     variable: null,
-    readConfig: null,
+    /**
+     * ★ `#260`：**只写 `useReplaceRule` 这一个键**（上游 `Book.ReadConfig.useReplaceRule`）。
+     *
+     * ⚠️ 为什么不用 `b.readConfig` 整份透传：本仓没有「每本书阅读设置」界面，
+     * 其余 18 个字段本来就没数据源；整份透传会把契约默认值（`emptyBookReadConfig()`）
+     * 当成「用户设置」写进库里 —— 看起来像功能已支持，实际是无中生有。
+     * `b.useReplaceRule == null` ⇒ **整列为 null**（= 跟随全局），与「设置成 false」可区分。
+     */
+    readConfig: readConfigFromBook(b),
     syncTime: 0,
     persistedCoverUrl: null,
     payload: payloadToJson(b.payload),
@@ -252,7 +261,25 @@ export function contractToShelfBook(c: ContractShelfBook): ShelfBook {
     notShelf: !!(c.type & BookType.notShelf),
     progressSec: c.progressSec ?? undefined,
     durationSec: c.durationSec ?? undefined,
+    /**
+     * ★ `#260`：本书级净化开关（上游 `Book.ReadConfig.useReplaceRule`）。**双向**映射。
+     * ⚠️ 服务端空列读回的是 `emptyBookReadConfig()`（不是 `null`，见 `sqlite.ts:719`）
+     * ⇒ 这里必须 `?? null` 把「契约默认值 null」归一成「跟随全局」，
+     * 否则会在界面上显示成「本书显式设为…」而其实用户从没设过。
+     */
+    useReplaceRule: c.readConfig?.useReplaceRule ?? null,
   };
+}
+
+/**
+ * 本仓 `ShelfBook` → 契约 `readConfig` 列（`#260`）。
+ *
+ * 只有 `useReplaceRule != null` 时才写列（整列 JSON），否则写 `null`（= 不设置）。
+ * 其余 18 个字段用契约默认值占位 —— 它们**没有数据源**，写进去也不会被读回（读回时只看 `useReplaceRule`）。
+ */
+function readConfigFromBook(b: ShelfBook): BookReadConfig | null {
+  if (b.useReplaceRule == null) return null;
+  return { ...emptyBookReadConfig(), useReplaceRule: b.useReplaceRule };
 }
 
 /** 引擎 payload（任意 JSON）→ 契约的 `payload`（**JSON 字符串**或 `null`） */

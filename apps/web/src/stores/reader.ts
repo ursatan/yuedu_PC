@@ -114,6 +114,7 @@ import {
 } from '../styles/reader-theme';
 /** `#144`：用户全局净化（替换）规则 —— 正文 / 标题的唯一应用入口见下面的 `purify()` */
 import { useReplaceRulesStore } from './replaceRules';
+import { useReplaceRuleFor } from '../utils/replace-rules';
 export type { ShelfGroup };
 
 /**
@@ -207,6 +208,21 @@ export interface ShelfBook {  /**
    * 那个版本连 `undefined` 一起覆盖，于是「只改了字号」会顺手把颜色抹空。
    */
   readStyle?: ReadStyleOverride | null;
+  /**
+   * **这本书要不要用净化（替换）规则** —— 对齐上游 `Book.ReadConfig.useReplaceRule`
+   * （`Book.kt:499`，可空，见 `Book.getUseReplaceRule()` `Book.kt:226-236`）。
+   *
+   * - `null` / `undefined` = **跟随全局** `GlobalReaderPrefs.replaceEnableDefault`（设置 → 净化）；
+   * - `true` / `false` = 本书显式覆盖（阅读界面「更多 → 替换净化」写的就是这里）。
+   *
+   * ## 为什么能直接落地（`#260`）
+   * 上游这个字段就在 `books.readConfig` 那一列里（JSON），而本仓的 `readConfig` 列
+   * **早就在 DDL 里**（`sqlite.ts:137`）、契约 `BookReadConfig.useReplaceRule` 也**早就定义**
+   * （`contract/user-data.ts:144-145`）、持久层也已往返（`sqlite.ts:674` / `:719`）
+   * ⇒ **不需要加列、不需要迁移**，缺的只是前端映射（`utils/user-map.ts`）与消费点。
+   * 原先映射层把它写成恒 `null`（`user-map.ts:146`），于是「本书级」永远退化成「跟全局」。
+   */
+  useReplaceRule?: boolean | null;
 }
 
 /** 观影历史（影视详情/播放时记录） */
@@ -455,6 +471,42 @@ export const useReaderStore = defineStore('reader', () => {
 
   /** 当前这本书**是否已经**设过覆盖（界面用它决定显示「恢复跟随全局」按钮） */
   const hasBookReadStyle = computed(() => Object.keys(currentReadStyleOverride.value ?? {}).length > 0);
+
+  /* ---------------- `#260` 本书级净化开关（上游 `Book.ReadConfig.useReplaceRule`） ----------------
+   * 上游语义（`Book.kt:226-236` `getUseReplaceRule()`），三级回落：
+   *   ① 本书设过（非 null）⇒ 用它；
+   *   ② 图片书源（本仓另外把「没正文的媒体书」也算进来）⇒ **默认关**；
+   *   ③ 否则跟全局 `AppConfig.replaceEnableDefault`（设置 → 净化那个复选框）。
+   *
+   * ⚠️ 判据**只此一处**，实际算值的是 `utils/replace-rules.ts` 的 `useReplaceRuleFor()`
+   * （纯函数 + 单测）。别在这里再写一份 —— 两份判据必然漂移（本仓已因「写侧改了读侧没改」返工过）。
+   */
+  const currentBookUseReplaceRule = computed<boolean | null>(
+    () => currentShelfBook.value?.useReplaceRule ?? null,
+  );
+
+  /** 当前这本书**生效的**净化开关（界面显示「开/关」读它，别直接读 `prefs`） */
+  const replaceEnabled = computed(() =>
+    useReplaceRuleFor(
+      {
+        useReplaceRule: currentBookUseReplaceRule.value,
+        isImage: detail.value?.kind === 'image',
+      },
+      prefs.value.replaceEnableDefault,
+    ),
+  );
+
+  /**
+   * 当前章**真正起效**的净化规则 id（上游 `TextChapter.effectiveReplaceRules`）。
+   *
+   * 语义要对准上游：「起效」= **实际改动了正文的**规则（`ContentProcessor.kt:193`
+   * `if (mContent != tmp) effectiveReplaceRules.add(item)`）—— 不是「被选中的」，
+   * 更不是「库里启用的」。所以这个值只能由 `purify()` 在跑完替换后**回填**，别处不许猜。
+   *
+   * ⚠️ 只收**正文**规则（上游那个 List 也只来自 `getContent` 的正文替换，不含标题）——
+   * 见 `EffectiveReplacesDialog`（只读 `curTextChapter.effectiveReplaceRules`）。
+   */
+  const effectiveReplaceIds = ref<number[]>([]);
 
   /**
    * **生效的阅读样式**（渲染正文只认它；不要直接读 `prefs`）。
@@ -2013,6 +2065,9 @@ export const useReaderStore = defineStore('reader', () => {
   async function openChapter(ch: { title: string; payload: unknown }, opts: { cache?: 'read' | 'refresh' | 'write' } = {}) {
     const chs = detail.value?.chapters ?? [];
     chapterIdx.value = chs.findIndex((c) => c.payload === ch.payload || JSON.stringify(c.payload) === JSON.stringify(ch.payload));
+    // `#260`：「起效的替换规则」是**每章**的结论 ⇒ 换章先清空，
+    // 否则抓取失败（`purify()` 没跑到）时会留着上一章的结论，界面显示成「这些规则在起效」。
+    effectiveReplaceIds.value = [];
     const mode = opts.cache ?? 'read';
     if (mode === 'read') {
       const hit = await getCachedChapter(sourceId.value, ch.payload);
@@ -2079,17 +2134,22 @@ export const useReaderStore = defineStore('reader', () => {
    * 上游 `BookHelp` 存的也是原文、`ContentProcessor` 在展示时处理 ——
    * 反过来做的话，用户关掉规则后缓存里仍是净化过的正文，而且**没有任何提示**。
    *
-   * ⚠️ 本书级开关（`BookReadConfig.useReplaceRule`）本仓**还没有 UI 来源**
-   * （`ShelfBook.readConfig` 恒 `null`，见 `utils/user-map.ts:146`）⇒ 这里不传（= 跟随全局
-   * `prefs.replaceEnableDefault`）；等每本书阅读设置落地时，把值传进来即可，语义不用改。
+   * ⚠️ 本书级开关（`BookReadConfig.useReplaceRule`）**`#260` 起已接上** ——
+   * 值来自 `ShelfBook.useReplaceRule`（`null` = 跟随全局），判据走 `useReplaceRuleFor()`。
    */
   function purify(title: string, paragraphs: string[]): { title: string; paragraphs: string[] } {
-    const book = { name: detail.value?.title ?? '', origin: sourceId.value };
-    const g = prefs.value.replaceEnableDefault;
-    return {
-      title: replaceRules.applyTitle(title, book, g),
-      paragraphs: replaceRules.applyContent(paragraphs, book, g),
+    const book = {
+      name: detail.value?.title ?? '',
+      origin: sourceId.value,
+      useReplaceRule: currentBookUseReplaceRule.value,
+      isImage: detail.value?.kind === 'image',
     };
+    const g = prefs.value.replaceEnableDefault;
+    const t = replaceRules.applyTitle(title, book, g);
+    const c = replaceRules.applyContent(paragraphs, book, g);
+    // 「起效的替换规则」列表的数据源（上游 `TextChapter.effectiveReplaceRules`）：只收正文。
+    effectiveReplaceIds.value = c.used;
+    return { title: t.title, paragraphs: c.paragraphs };
   }
 
   /**
@@ -2551,6 +2611,36 @@ export const useReaderStore = defineStore('reader', () => {
     return true;
   }
 
+  /* ---------------- `#260` 本书级净化开关：写 + 立即重跑本章 ---------------- */
+
+  /**
+   * 设**当前这本书**的净化开关（阅读界面「更多 → 替换净化」用）。
+   *
+   * @param v `true`/`false` = 本书显式覆盖；`null` = 清掉覆盖、回到跟随全局。
+   * @returns 是否写入成功 —— 书**不在书架**时返回 `false`（覆盖只能存在书架条目上）。
+   *          调用方必须据此如实提示，**不要**偷偷把书加进书架（那是用户没要求的副作用，
+   *          同 `patchBookReadStyle` 的约定）。
+   */
+  function setBookUseReplaceRule(v: boolean | null): boolean {
+    const b = currentShelfBook.value;
+    if (!b) return false;
+    b.useReplaceRule = v;
+    saveShelf();
+    return true;
+  }
+
+  /**
+   * 用**离线缓存里的原文**重新跑一遍当前章 —— **不联网**（`cache:'read'`）。
+   *
+   * ★ 为什么必须有这一步：净化只在**展示时**做、缓存里存的是**原文**
+   * （见 `utils/replace-rules.ts` 文件头）⇒ 改了开关或规则后，正在看的这一章
+   * **不会自己变**。不重跑就等于「点了没反应」，用户只会以为功能坏了。
+   */
+  function reloadCurrentChapter(): void {
+    const ch = (detail.value?.chapters ?? [])[chapterIdx.value];
+    if (ch) void openChapter(ch, { cache: 'read' });
+  }
+
   return {
     firstReadableIndex,
     open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx,
@@ -2563,6 +2653,9 @@ export const useReaderStore = defineStore('reader', () => {
     // 阅读样式（`#164`）：生效样式 / 全局默认写入 / 每本覆盖
     readStyle, currentReadStyleOverride, canOverrideReadStyle, hasBookReadStyle,
     patchReadStyle, patchBookReadStyle, clearBookReadStyle,
+    // `#260` 本书级净化开关 + 「起效的替换规则」+ 改完不联网重跑本章
+    replaceEnabled, currentBookUseReplaceRule, setBookUseReplaceRule,
+    effectiveReplaceIds, reloadCurrentChapter,
     // 界面主题 / 封面配置（`#163`）
     uiTheme, uiIsNight, uiBgIsLight, uiThemeVars, uiCoverParams, activeUiThemeName,
     applyUiTheme, patchUiTheme, saveUiThemeAs, deleteUiTheme, patchCover,

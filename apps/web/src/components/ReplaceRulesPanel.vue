@@ -22,9 +22,12 @@ import { computed, onMounted, ref } from 'vue';
 import type { ReplaceRule } from '@yuedu/core';
 import { useReplaceRulesStore } from '../stores/replaceRules';
 import { toast } from '../toast';
+import ReplaceRuleDialog from './ReplaceRuleDialog.vue';
 
 const rules = useReplaceRulesStore();
 const editing = ref<ReplaceRule | null>(null);
+/** 是否「新建」（只影响弹窗标题；`editing` 为 null 时弹窗不渲染 ⇒ 不需要单独的 open 标志） */
+const editingIsNew = ref(false);
 const filterGroup = ref('');
 /** 批量选择的规则 id */
 const selectedIds = ref<Set<number>>(new Set());
@@ -180,9 +183,11 @@ async function exportSelected(): Promise<void> {
 
 function startNew() {
   editing.value = rules.newRule();
+  editingIsNew.value = true;
 }
 function startEdit(r: ReplaceRule) {
   editing.value = { ...r };
+  editingIsNew.value = false;
 }
 function save() {
   if (!editing.value) return;
@@ -196,6 +201,11 @@ function save() {
 }
 function cancel() {
   editing.value = null;
+}
+/** 对话框「保存」：它交回的是**副本**，先落到 `editing` 再走同一个 `save()`（校验只此一份） */
+function onDialogSave(r: ReplaceRule) {
+  editing.value = r;
+  save();
 }
 function remove(r: ReplaceRule) {
   if (!confirm(`删除规则「${r.name || r.pattern}」？`)) return;
@@ -211,11 +221,6 @@ function move(r: ReplaceRule, dir: -1 | 1) {
   rules.upsert({ ...r, order: other.order });
   rules.upsert({ ...other, order: r.order });
 }
-const num = (e: Event, fallback: number): number => {
-  const n = Number((e.target as HTMLInputElement).value);
-  return Number.isFinite(n) ? n : fallback;
-};
-const str = (e: Event): string => (e.target as HTMLInputElement).value;
 </script>
 
 <template>
@@ -309,46 +314,16 @@ const str = (e: Event): string => (e.target as HTMLInputElement).value;
       </div>
     </div>
 
-    <!-- 编辑区 -->
-    <div v-if="editing" class="rr-edit" data-rr-editor>
-      <div class="rr-grid">
-        <label>名称<input :value="editing.name" @input="editing.name = str($event)" data-rr-e-name /></label>
-        <label>分组<input :value="editing.group ?? ''" @input="editing.group = str($event)" /></label>
-        <label class="span2">
-          查找内容（pattern）
-          <input :value="editing.pattern" @input="editing.pattern = str($event)" data-rr-e-pattern />
-        </label>
-        <label class="span2">
-          替换为（留空 = 删除；不支持 @js:）
-          <input :value="editing.replacement" @input="editing.replacement = str($event)" data-rr-e-replacement />
-        </label>
-        <label>
-          作用范围（书名或来源名，留空 = 所有书）
-          <input :value="editing.scope ?? ''" @input="editing.scope = str($event)" data-rr-e-scope />
-        </label>
-        <label>
-          排除范围（留空 = 不排除）
-          <input :value="editing.excludeScope ?? ''" @input="editing.excludeScope = str($event)" />
-        </label>
-        <label class="rr-checks span2">
-          <span><input type="checkbox" :checked="editing.isRegex" @change="editing.isRegex = !editing.isRegex" /> 正则</span>
-          <span><input type="checkbox" :checked="editing.scopeContent" @change="editing.scopeContent = !editing.scopeContent" /> 作用于正文</span>
-          <span><input type="checkbox" :checked="editing.scopeTitle" @change="editing.scopeTitle = !editing.scopeTitle" /> 作用于标题</span>
-          <span><input type="checkbox" :checked="editing.isEnabled" @change="editing.isEnabled = !editing.isEnabled" /> 启用</span>
-        </label>
-        <label>
-          超时（毫秒）
-          <input
-            type="number" min="0" :value="editing.timeoutMillisecond"
-            @change="editing.timeoutMillisecond = num($event, 3000)"
-          />
-        </label>
-      </div>
-      <div class="rr-edit-btns">
-        <button class="btn sm ok" data-rr-save @click="save">保存</button>
-        <button class="btn sm" data-rr-cancel @click="cancel">取消</button>
-      </div>
-    </div>
+    <!--
+      `#260`：编辑改成**共用对话框**（用户 2026-10-04：「设置-净化界面的规则列表，点击编辑，
+      是在列表下方展开编辑区域，修正为替换规则编辑对话框；三处替换规则编辑对话框共用」）。
+      原先就地展开有两个实际问题：① 规则多时编辑区在列表**最下方**，点「编辑」后要自己滚下去找；
+      ② 与阅读界面那套简化弹窗**字段不一致**（少分组/排除范围/启用/超时）。
+    -->
+    <ReplaceRuleDialog
+      v-if="editing" :rule="editing" :creating="editingIsNew"
+      @close="cancel()" @save="onDialogSave"
+    />
   </div>
 </template>
 
@@ -370,14 +345,6 @@ const str = (e: Event): string => (e.target as HTMLInputElement).value;
 .rr-arrow { color: var(--fg-3, #94a3b8); }
 .rr-scopes { display: flex; gap: 4px; flex-wrap: wrap; }
 .rr-btns { display: flex; gap: 4px; flex-shrink: 0; }
-.rr-edit { border: 1px solid var(--bd, #334155); border-radius: 8px; padding: 10px; background: var(--bg-2, #1e293b); }
-.rr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.rr-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--fg-2, #cbd5e1); }
-.rr-grid .span2 { grid-column: span 2; }
-.rr-grid input[type='text'], .rr-grid input:not([type]) { background: var(--bg-1, #0f172a); color: var(--fg-0, #e2e8f0); border: 1px solid var(--bd, #334155); border-radius: 6px; padding: 4px 8px; font-size: 12px; }
-.rr-checks { flex-direction: row !important; gap: 14px !important; flex-wrap: wrap; align-items: center; }
-.rr-checks span { display: flex; gap: 4px; align-items: center; }
-.rr-edit-btns { display: flex; gap: 6px; margin-top: 10px; }
 
 /* ── 批量操作条 / 选择 ───────────────────────────────────────── */
 .rr-batch {

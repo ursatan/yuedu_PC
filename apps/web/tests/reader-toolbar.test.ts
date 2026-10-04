@@ -74,3 +74,20 @@ test('#221 ⑤ localStorage 整个不可用（隐私模式）⇒ 读回落默认
   assert.equal(loadToolPins().refresh, true, '读不到 ⇒ 默认值，不抛');
   assert.doesNotThrow(() => saveToolPins({ refresh: false }));
 });
+
+/**
+ * `#260`：新增的「起效替换」默认**收进「更多」**，且**老用户存的旧名单里没有这个键**时
+ * 必须按默认补齐 —— 与 `#221` ② 同一个坑（新按钮静默消失 / 凭空多一枚）。
+ */
+test('#260 新增「起效替换」：默认收进「更多」，老名单缺键也补齐', serial, () => {
+  stubStorage();
+  assert.equal(loadToolPins().effectiveReplaces, false, '默认不常显');
+
+  // 老用户（存过 pin，但那时还没有 effectiveReplaces 这个键）
+  stubStorage({ [KEY]: JSON.stringify({ refresh: false, replace: true }) });
+  const p = loadToolPins();
+  assert.equal(p.replace, true, '存过的要照读');
+  assert.equal(p.refresh, false);
+  assert.equal(p.effectiveReplaces, false, '缺键必须补默认，不能是 undefined');
+  assert.equal(typeof p.effectiveReplaces, 'boolean');
+});

@@ -541,8 +541,9 @@ function exportCookies() {
           <div class="setting-info">
             <b>正文默认启用净化</b>
             <span>
-              对应上游 `AppConfig.replaceEnableDefault`（默认 **开**）。每本书还可以在阅读界面里单独关
-              —— 本书开关本仓尚未提供入口（跟随这个全局值）。
+              对应上游 `AppConfig.replaceEnableDefault`（默认 **开**）—— 这是**全局默认**。
+              每本书还能在**阅读界面 →「更多 → 替换净化」**里单独覆盖它（上游
+              `Book.ReadConfig.useReplaceRule`，`null` = 跟随这里）。
             </span>
           </div>
           <div class="setting-input">
