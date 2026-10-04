@@ -368,3 +368,134 @@
 否则「每档 class 本来就不同」会让断言**恒真**）/ 下划线四参数逐项 / 上次样式沿用 + `prefs` 落库 /
 备注落库 / 复制（**剪贴板真读回**，权限拿不到时如实 SKIP）/ 删除双写 / 旧数据兼容。
 `probe-146-highlight` **46/46**（同步动作栏契约），`probe-253-254` **58/58** 无回归。
+
+---
+
+## 来自 backlog §5「用户 Add 支线」的已交付长结论（2026-10-04 交付 `#257`）
+
+`#257` **`@js:` 替换实现** · 提交 `50b1f9a`。用户在 2026-10-04 指定顺序里的**第 1 项**。
+
+### 开工前先纠正了登记里的数字
+
+backlog 原写「用户库 **17 条**规则依赖」—— 拿库的**副本**（`tmp/257/yuedu-copy.db`）实测：
+`replacement` 含 `@js:` 的共 **21 条**（**19 条启用**；作用**正文** 17 / **标题** 6）。
+★ 另有一条关键事实决定了能力面的优先级：**21 条里一条都没用 `java.`，也没有一条引用 `chapter`/`book`**
+⇒ 「`java` 加解密族」与「`chapter`/`book` 绑定」都不该挡在交付路上（前者登记为已知差异，后者给最小对象即可）。
+
+### 上游语义：八个要点（**逐条读 6 个文件核出来的，不是凭印象**）
+
+读了 `RegexExtensions.kt:32-96`、`RegexJsExtensions.kt`、`StringExtensions.kt:177-190`、
+`ContentProcessor.kt:150-240`、`ReplacePreview.kt:85-96`、`RhinoScriptEngine.kt:237-244`。
+完整版在代码文件头 [`apps/web/src/utils/js-replace.ts`](../../apps/web/src/utils/js-replace.ts)，
+可复用的表格版在 [`../live/notes-replace.md`](../live/notes-replace.md) §9。这里只留**最反直觉的四条**：
+
+1. ★★ **「返回 `undefined` ⇒ 插入 `"null"`」**：`unwrapReturnValue():237-244` 把 Rhino 的 `Undefined`
+   归一成 Kotlin `null`，紧接着 `RegexExtensions.kt:59` 调的是 **Kotlin 的** `Any?.toString()`
+   ⇒ 得到字面量 **`"null"`**（**不是** `"undefined"`、**不是**空串）。照抄 + `warnOnce` 点名。
+2. ★★ **返回值要「再走一次」组引用展开**：`jsResult.quoteReplacementJs()` 再交给 `appendReplacement`；
+   而 `quoteReplacementJs` **只把 `\` 双写、故意不动 `$`** ⇒ 净效果是「JS 结果里的 `\` 是字面量、
+   `$N` 是**当前匹配的分组**」。用户库规则 `'一个目录'` 的结尾是 `result = "第".concat("$1","章 ")`
+   —— 那个 `$1` 是**给 Java 展开的**。只当普通字符串塞回去 ⇒ 正文里出现字面量 `第$1章 `
+   （**「看起来差不多对」的静默错误**，最难发现）。
+3. ★★ **`ScriptBindings()` 建在 `while` 循环体内** ⇒ **每个匹配一份全新作用域**。
+   规则里那种「不声明就直接赋值」的写法（`zk = {...}`、`R = result`、`xx = !/^o/.test(result)`）
+   是 **per-match** 的，不跨匹配、不污染全局。
+4. ★ **`java` 实例是「每条规则一次」**：`val reJsExtensions by lazy { … }` 写在 `replace()` 函数体内、
+   `while` **之外** ⇒ 同一规则的所有匹配**共享**它 ⇒ `java.put('k',v)` 下一个匹配能用 `java.get` 读到。
+   （「`by lazy`」容易被误读成「每个匹配一次」，实测区分开了。）
+
+### ★ 顺手统一了一台机器，修掉一个**正在发生**的真 bug
+
+`isRegex=false` 时上游走字面 `String.replace`（**不求值 JS**）；`isRegex=true` 且 `replacement`
+不以 `@js:` 开头时，替换串里的组引用本仓原先直接交给 **JS 的** `String.replace` ——
+而 **JS 不认 `$0`**（只认 `$1`…）⇒ 库里**启用中**的 `'#26 拆分🔻段落'`（`replacement = "$0\n"`）
+此前会把**字面量 `$0`** 写进正文。
+⇒ 现在两条路径**共用** `expandJavaReplacement()`：`$0` = 整个匹配、
+`$N` **贪心但只吃到仍是合法组号为止**（2 个分组时 `$10` = 第 1 组 + 字面量 `0`）、
+`$` 后既非数字也非 `{` ⇒ 抛错（Java 抛 `Illegal group reference`）。
+
+### ★★ 最值钱的教训：「真数据 × 真语料」抓到单测抓不到的真缺陷
+
+**单测 24/24、web 全量 281/281、typecheck 全绿**之后，把库里**真实的 21 条 `@js:` 规则**
+拉到 13418 字真实章节语料上跑（`scripts/probe-257-js-replace-corpus.mts`），
+库内**启用中**的 `'#04 星号修复#JS'` 报 **`M is not a function`**。
+
+那条脚本**自己声明了** `function M(x){…}` / `function N(x,y){…}` —— 报错说它「不是函数」。
+最小复现（`tmp/257/shadow-probe.mjs`）给出决定性对照：
+
+| 写法 | 脚本自己声明的 `function M(){}` | 「不声明就赋值」漏到 `globalThis`？ |
+|---|---|---|
+| `with (s) { return eval(src) }` | ❌ shadow 成 `undefined` | ✅ 不漏 |
+| `with (s) { return (function(){ return eval(src) })() }` | ✅ 可见可调用 | ✅ 不漏 |
+| 不用 `with`，绑定走函数参数 | ✅ 可见可调用 | ❌ **漏到 `globalThis`** |
+
+**真因**：`with` 的对象环境被插在**最内层**，而脚本的 `var`/`function` 声明进的是**变量环境**
+（= 外层 `new Function` 的函数环境，**比 `with` 更靠外**）⇒ `has` 恒真的 Proxy 把
+**脚本自己声明的每一个名字**都解析走了。
+**修法**：在 `with` 内**再套一层 IIFE** ⇒ 脚本的变量环境变成 IIFE 的函数环境（**比 `with` 更内层**）
+⇒ 解析顺序变成「IIFE 的声明 → Proxy → 全局」：声明可见、隐式赋值仍落 Proxy、`result`/`java` 拿绑定、
+`Math`/`JSON` 回落全局；**附带好处**是 IIFE 的函数环境每次调用都是新的 ⇒ `var`/`function` 天然不跨匹配残留。
+⚠️ **不能**改成「把 `has` 改成只认自有属性」—— 那会让「不声明就赋值」**漏到 `globalThis`**
+（上游 ④ 的 per-match 隔离就没了）。取证：`tmp/257/shadow-probe2.mjs`（A/B/C/D 四组）。
+
+★ 为什么单测没抓到：用例覆盖了「**不声明就赋值**」那一半（④），**没覆盖「自己声明」那一半**。
+⇒ 纪律已登记进 [`../live/notes-probe.md`](../live/notes-probe.md) 第 20 条：
+**功能面交付必须有一步「真数据 × 真语料」**，且脚本要**逐条打印**命中/未命中/报错
+（「0 条报错」这句话只有逐条打印过之后才可信）。
+
+### 平台差异：**先量影响面再改行为**
+
+- **分组「存在但未参与匹配」**：JDK 的 `appendReplacement` 有 `start(refNum) != -1 && end(refNum) != -1`
+  保护 ⇒ 加**空串**；而 **GNU Classpath / Android 直接 `buffer.append(group(c - '0'))`** ⇒ `group()`
+  返回 `null` ⇒ 拼出字面量 **`null`**（两个独立来源：JDK 源码注释 + *"In JDK, if a group has not been
+  captured, it is replaced with `""`; In android, it is replaced with the string 'null'"*）。
+  Legado 是 **Android** 应用 ⇒ 本仓对齐 `null`。
+  ★ **影响面已实测**：27 条启用的非 `@js:` 规则 × 真实章节语料 = **274 次匹配 ⇒ 出现 0 次**
+  （脚本 `tmp/257/diff.mts`）。
+- **数字**：Rhino 的数字是 `Double` ⇒ `1+2` 走到 `Any.toString()` 会是 `"3.0"`，本仓 `String(3)` 是 `"3"`。
+  本机**没有 JVM** ⇒ 无法核实 ⇒ **如实登记为「未对齐」**，不去猜（实测 21 条规则没有一条返回数字）。
+
+### 顺带订正的三处「与实现冲突」的文案 + 一条坏掉的旧探针
+
+| 位置 | 原文（错） | 改成 |
+|---|---|---|
+| `ReplaceRuleDialog.vue:94` | 替换为（留空 = 删除；**不支持 `@js:`**） | 替换为（留空 = 删除；`@js:` 开头 = JS 表达式，`result` 是命中文本） |
+| `ReplaceRulesPanel.vue:19` | `@js:` 替换**本仓暂不支持** ⇒ 命中时跳过 | `#257` 起实现，并写清 `result`/`chapter`/`book`/`java` 与组引用语义 |
+| `regex-android.ts:24` | 「已知未覆盖 ……、**`@js:` 替换**」 | 移出该清单（它不属于「正则折算」，由 `js-replace.ts` 单独实现） |
+
+★ 另：`#260` 把净化规则的编辑从**就地展开**换成**共用对话框**（`ReplaceRuleDialog.vue`），
+而 **`probe-144-replace-rules.mjs` 没跟着改**（仍在用已不存在的 `[data-rr-e-*]` / `[data-rr-save]`）
+⇒ 本轮顺手按对话框结构修好（**17/17 绿**）。`probe-ui-fixes4-20261001.mjs` 早在 `#260` 就废了，
+本轮把「C 段还用 `[data-rr-e-*]` + 断言 `.rr-sw-track`（已改成复选框 `[data-rr-toggle]`）」
+补进它的失效清单，并把现役替代指向 `probe-253-254` / `probe-144` / `probe-257`。
+
+### 探针（本轮新增）
+
+`scripts/probe-257-js-replace.mjs` **32/32**（`:3458` 两次稳定）。★ 判据设计是**同一次页面加载内
+三条规则并存**：A `@js:` 会成功 / B `@js:` **必报错** / C **纯文本对照**：
+
+- A：正文出现 **`[JS6]`**（脚本是 `'[JS' + result.length + ']'`，`演示正文段落` 恰好 6 字）——
+  ★ **`[JS6]` 只可能由 JS 算出来**，一条断言同时证明「JS 真的跑了」+「`result` 绑定正确」+「回填正文」；
+  且原标记 **12 处全被替换**（逐匹配，不是只换第一处）。
+- C 生效（`PLAIN_OK`）⇒ **净化管线此刻是活的** —— 没有这条，B 的「没变」也可能是「管线压根没跑」。
+- B：正文**仍含**原标记（该条被跳过、保持原样，上游 `catch (e: Exception)` 就是这个语义）。
+- B 在 console 里留下**点名该规则**的 `@js: 脚本求值失败` ⇒ 证明 B 的「没变」是「**试过并失败**」。
+- C5 成对收尾：**停用 A** ⇒ `[JS6]` 消失、回到原文，**而 C 仍在生效** ⇒ 证明 A 的变化确实由它的启停决定。
+
+`scripts/probe-257-js-replace-corpus.mts` **3 通过 / 0 失败**：21 条真实 `@js:` 规则 ×
+5 个已抓页面的可见文本（46600 字，其中汉字 13418）⇒ **0 条报错、10 条真命中**，
+且 `'#04 星号修复#JS'` 从「报错」变成 ✅命中。
+
+### 已知差异（**刻意不做，已写进 `js-replace.ts` 文件头**）
+
+- **不能中断**：上游用协程 `select/onTimeout` 3 秒掐断，JS 单线程中断不了（与正则超时同类限制）。
+- **`java` 只实现同步子集**：`log`/`logType`/`get`/`put`/`t2s`/`s2t` 是真的；
+  `JsEncodeUtils` 的加解密族（`md5Encode`/`createSymmetricCrypto`/`digestHex`/`HMac*`… 共 27 个）
+  需要**同步**密码学（浏览器只有异步 `crypto.subtle`）⇒ 调用时**抛带说明的错误**、该规则跳过并留痕。
+  **不做假实现**。（实测 21 条规则**一条都没用 `java`**。）
+- **`t2s`/`s2t` 依赖已加载的简繁词典**：本仓词典按需异步加载（静态引 +1.4MB）⇒ 只在已加载时可用，
+  否则抛带说明的错误（不静默返回原文）。
+- **预览页里 `chapter`/`book` 是 `null`**：上游 `ReplacePreview.kt:85-96` 也传 `null`，
+  但它用 `containsContextReference()` **显式拒绝**并给明确提示；本仓此时会抛 `TypeError`
+  ⇒ 该规则在预览里被跳过（留痕），预览显示原文。差别只在「提示得清楚与否」，不影响正文。
+

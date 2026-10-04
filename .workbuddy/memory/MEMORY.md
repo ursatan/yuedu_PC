@@ -22,6 +22,8 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 ★ **只改前端（`apps/web`）⇒ 重建 `apps/web/dist`（`CODEBUDDY_SAFE_DELETE_ENABLED=0`）即可，不用重启 3000**
 —— `app.get('/*')` 是**每请求** `resolveWebDist()` + `readFileSync`（`apps/server/src/web-dist.ts:10-11`、
 `index.ts:2572`；`docs/live/memory.md` §交付纪律）。**重启只为服务端改动**。
+★ **`build-server.sh` 不碰 web dist**（它只打 `apps/server/src/index.ts`；注释里的「内联」指 **jsdom**）
+⇒ 前端改动**不需要**重打 bundle。
 ⚠️ **两处旧文档曾写错（已于 2026-10-04 订正）**：「改前端也要重启 3000／服务端启动时才读 dist」是
 `c991256` **之前**的事实，`c991256` 改成每请求探测后就不成立了 ⇒ **别再把旧结论当事实**。
 唯一例外：**Electron 打包态** `YUEDU_WEB_DIST` 指向 `resources/web-dist` **副本** ⇒ 要重跑
@@ -62,6 +64,25 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
   全局下划线是 `GlobalReaderPrefs.underlineMode/*`（`#164`，作用整行）。两者**互不读写**，
   单测用「只有底色时不许产出任何 `text-decoration*`」钉死。旧的**字符串线型**（`underline:'solid'`）
   必须兼容解析，否则老数据**静默消失**。
+- ★★ **`@js:` 净化脚本的沙箱：`with(Proxy)` 必须再套一层 IIFE**（`#257`）：`with` 的对象环境在
+  **最内层**，而脚本的 `var`/`function` 声明进的是**更靠外**的变量环境 ⇒ `has` 恒真的 Proxy 会把
+  **脚本自己声明的名字**全 shadow 成 `undefined`（库内**启用中**的 `'#04 星号修复#JS'` 自带
+  `function M()` ⇒ 报 `M is not a function`、整条被跳过）。修法 = `with (s) { return (function(){ return eval(src) })() }`。
+  ⚠️ **别**改成「`has` 只认自有属性」—— 那样「不声明就赋值」会漏到 `globalThis`（per-match 隔离就没了）。
+  详见 `notes-replace.md` §9.3。
+- ★★ **替换串里的 `$N` 是 Java（`Matcher.appendReplacement`）语义，不是 JS 语义**（`#257`）：
+  `$0` = 整个匹配（**JS 的 `String.replace` 不认 `$0`** ⇒ 会把字面量 `$0` 写进正文，库内启用中的
+  `'#26 拆分🔻段落'` 就这样中招）· 分组**存在但未参与** ⇒ Android 拼 `null`（JDK 是空串）· `\` 是字面量。
+  ⇒ 凡「替换串来自用户/上游」的地方一律走 `utils/js-replace.ts` 的 `expandJavaReplacement`。
+- ★★ **功能面交付必须有一跑「真数据 × 真语料」**（`#257`）：单测 **24/24** + 全量 **281/281** +
+  typecheck 全绿**都没抓到**上面那个 shadow 缺陷；拿**用户库真实的 21 条 `@js:` 规则** ×
+  真实章节语料（已抓页面、不构造）一跑才暴露。⇒ 脚本要**逐条打印**命中/未命中/报错
+  （「0 条报错」这句话逐条打印过才可信）。同轮另有两条探针纪律见 `notes-probe.md` 18~20 条
+  （真值要**轮询等落盘**；「什么都没发生」的断言必须配**同时刻的阳性对照**）。
+- ★ **docs 阈值已严重超**（`#257` 收尾实测**非空白字符**）：`project-status.md` **19762**（「已完成」表
+  31 行就占 15928）· `backlog.md` **39177** · logs **54504**（阈值 8000）⇒ 已登记 **`#263`**；
+  收尾时已按规则开 `agent-changelog-202701.md`（⚠️ 文件名是**序号**不是真实月份，
+  `202609`→`202612` 四天递增四次；下一个具体取什么名**是我的推断**，待用户订正）。
 - **本地书（`#202`）**：`bookUrl` 由前端算（`encodeItemKey(itemKey(LOCAL_TAG,{fileName}))`）；
   **正文不落库**，章表只存定位（txt 字符偏移 / epub href+fragment）。
 - **临时数据目录不带源变量** ⇒ 依赖源变量的源要 `YUEDU_KV_FILE` **副本**做种。
@@ -79,10 +100,14 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★ **判「源真坏了/功能没生效」前先量「跑的是哪一份」**：改完没重启 ⇒ 旧 bundle 里
   **新字段压根不存在**，前端 `?? 默认值` 会把**全部**数据伪装成同一个值
   （`#239` 的「类型全落文本」就是这样查出来的：接口响应里连字段都没有）。判据：`curl` 看真实响应。
-- ★★★ **改前端后必须 `sh apps/desktop/build-server.sh` 重打 bundle**：`build-server.sh` 把
-  web dist **内联**进 `server-bundle.mjs` ⇒ **只 build dist 页面跑的还是旧代码**。
-  判据：`ls -la apps/desktop/server-bundle.mjs` 看时间戳（探针里表现为「接口返回的 JS 是新的、
-  页面 DOM 里却没有新节点」⇒ 极易误判成「我的代码没生效」）。
+- ★★ **「改前端要重打 `server-bundle.mjs`」是错的**（2026-10-04 第二次订正，`#257` 实测）：
+  `build-server.sh` 只把 **`apps/server/src/index.ts`** 打成单文件（第 3 行注释说的是「**jsdom** 完全内联」，
+  与 web dist 无关）⇒ **它一行都没碰 `apps/web/dist`**；运行期 `app.get('/*')` 是**每请求**
+  `resolveWebDist()` + `readFileSync`（`web-dist.ts:39-56` 只返回目录路径、不内联内容）。
+  ⇒ 判据：`ls -la apps/desktop/server-bundle.mjs` 的时间戳**不说明任何前端的事**。
+  ★ 本节曾被写成「只 build dist 页面跑的还是旧代码」——那是**凭空推的**（同源错结论第二处，另两处已于
+  `dc5e03b` 订正）。**实证**：`#257` 的端到端探针用的 `server-bundle.mjs` 早于本次 `pnpm --filter web build`，
+  而页面里 `@js:` 求值**真的生效** ⇒ 服务的就是新 dist。
 - ★ **`.bat` 里 `if (...)` 括号块内 `%VAR%` 是解析期展开** ⇒ 块内设的值读出来是空；
   这类逻辑写成**平铺 `label` + `goto`**。同理 **CSS `border-style` 是四边简写**，
   只声明了一条边的 `*-width` 时用它会让其余三边（`medium` 约 3px）一起显形。

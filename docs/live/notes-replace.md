@@ -176,9 +176,62 @@ return AppConfig.replaceEnableDefault           // ③ 否则跟全局默认
 | `manualReplaceRuleIds`（手动规则集） | ❌ **未做** | 依赖「源内容编辑」那一块界面；且它对 `isEnabled`/`scope` 的**无视**语义反直觉，要做需先与用户确认 |
 | `scopeSource`（校正书源内容） | ❌ 未做 | 同上 |
 
-⚠️ 本仓的两处**有意差异**（已在 `utils/replace-rules.ts` 文件头登记）：
-`@js:` 替换未实现（命中时跳过 + 留痕）；超时**不自动禁用**规则（JS 单线程中断不了），
-改用「灾难性删除护栏」（单条删 >50% 且 >200 字时本次不采用 + 留痕）。
+⚠️ 本仓的**有意差异**（已在 `utils/replace-rules.ts` 文件头登记）：
+超时**不自动禁用**规则（JS 单线程中断不了）⇒ 改用「灾难性删除护栏」
+（单条删 >50% 且 >200 字时本次不采用 + 留痕）；`@js:` 脚本同理**中断不了**（写死循环会卡页面）。
+
+> `@js:` 替换在 `#257` 已实现（原先进「未做」清单，现已移出）⇒ 语义见下面 §9。
+
+---
+
+## 9. `@js:` 替换（`#257` 已实现）—— 八个语义要点
+
+**唯一权威版在代码文件头**：[`../../apps/web/src/utils/js-replace.ts`](../../apps/web/src/utils/js-replace.ts)
+（逐条带上游行号）。这里只留「做别的替换相关改动时最容易踩」的骨架。
+
+| # | 语义 | 上游出处 | 不照抄会怎样 |
+|---|---|---|---|
+| ① | **只在 `isRegex=true` 时求值** | `ContentProcessor.kt:190` | `isRegex=false` 走 `String.replace` 字面替换 ⇒ `@js:...` 会**原样插进正文**（上游就是这样，本仓照抄 + 留痕） |
+| ② | **逐匹配求值**（不是整段求值一次） | `RegexExtensions.kt:32-60` 的 `while (matcher.find())` | 整段求值 ⇒ `result` 只等于第一处匹配 |
+| ③ | 绑定四个名字：`result`（**整个匹配**，不是某分组）/ `chapter` / `book` / `java` | `RegexExtensions.kt:43-49` | 少了 `result` ⇒ 用户脚本第一行就报错 |
+| ④ | ★★ **`ScriptBindings()` 建在循环体内** ⇒ **每个匹配一份全新作用域** | `RegexExtensions.kt:45` | 规则里满是 `zk = {...}` / `R = result` 这种**不声明就赋值**的写法；共用一份 ⇒ 跨匹配串味（同一规则的第二个匹配读到上一次的 `zk`） |
+| ⑤ | ★★ **`java` 实例是「每条规则一次」**（`by lazy` 在 `replace()` 函数体内、`while` 之外） | `RegexExtensions.kt:43` | 以为「每个匹配一次」⇒ `java.get` 读不到上一个匹配 `put` 的值 |
+| ⑥ | ★★ **返回值要再走一次 Java 的组引用展开** | `RegexExtensions.kt:57-60` + `StringExtensions.kt:177-190` | `quoteReplacementJs` **只把 `\` 双写、故意不动 `$`** ⇒ 净效果是「JS 结果里 `\` 是字面量、`$N` 是**分组引用**」。用户库规则 `'一个目录'` 的结尾是 `"第".concat("$1","章 ")` —— 那个 `$1` 是**给 Java 展开的**。只当普通字符串塞回去 ⇒ 正文里出现字面量 `第$1章 `（**「看起来差不多对」的静默错误**） |
+| ⑦ | 返回 `undefined`/`null` ⇒ 插入字面量 **`"null"`** | `RhinoScriptEngine.unwrapReturnValue():237-244` + `RegexExtensions.kt:59`（Kotlin `Any?.toString()`） | 写 `"undefined"` 或空串都不对 |
+| ⑧ | 出错 ⇒ **该条规则本次不生效**（正文保持替换前） | `ContentProcessor.kt:196-203` 的 `catch (e: Exception)` | 静默改成原文 = 铁律 3 禁止的静默兜底 |
+
+### 9.1 顺手统一的一台机器：非 `@js:` 的字面替换也要展开组引用
+
+`#257` 之前本仓把字面替换串直接交给 JS 的 `String.replace` ⇒ **`$0` 会被当字面量留在正文里**
+（JS 不认 `$0`，只认 `$1`…）。库内**启用中**的 `'#26 拆分🔻段落'` 正是 `replacement = '$0\n'`
+⇒ 这是一个**正在发生、只影响观感**的真 bug。⇒ 现在两条路径**共用** `expandJavaReplacement()`：
+`$0` = 整个匹配、`$N` 贪心但**只吃到仍是合法组号为止**（2 个分组时 `$10` = 第 1 组 + 字面量 `0`）。
+
+### 9.2 ★ 两处平台差异（**已量过影响面再定**）
+
+- **分组「存在但未参与匹配」**：JDK 的 `appendReplacement` 有 `start/end != -1` 保护 ⇒ 加**空串**；
+  **Android/GNU Classpath 直接 `append(group(n))`** ⇒ `group()` 返回 `null` ⇒ 拼出字面量 **`null`**。
+  Legado 是 Android 应用 ⇒ 本仓对齐 `null`。影响面实测：27 条启用非 `@js:` 规则 × 真实章节语料
+  = 274 次匹配 ⇒ **出现 0 次**（脚本 `tmp/257/diff.mts`）。
+- **数字**：Rhino 的数字是 `Double` ⇒ `1+2` 走到 `Any.toString()` 是 `"3.0"`，本仓 `String(3)` 是 `"3"`。
+  本机**没有 JVM** ⇒ 无法核实，**如实登记为未对齐**（不猜）。实测库内 21 条 `@js:` 规则**没有一条**返回数字。
+
+### 9.3 沙箱：`with(Proxy)` **必须再套一层 IIFE**（`#257` 实测踩到）
+
+| 写法 | 脚本自己声明的 `function M(){}` | 「不声明就赋值」漏到 `globalThis`？ |
+|---|---|---|
+| `with (s) { return eval(src) }` | ❌ 被 shadow 成 `undefined` | ✅ 不漏 |
+| `with (s) { return (function(){ return eval(src) })() }` | ✅ 可见可调用 | ✅ 不漏 |
+
+**真因**：`with` 的对象环境插在**最内层**，而脚本的 `var`/`function` 声明进的是**变量环境**
+（= 外层 `new Function` 的函数环境，比 `with` **更靠外**）⇒ `has` 恒真的 Proxy 把**脚本自己声明的每一个名字**都解析走了。
+**症状**：库内**启用中**的 `'#04 星号修复#JS'` 脚本自带 `function M(x)` ⇒ 求值报 `M is not a function`
+⇒ 整条规则被跳过（**单测与语料校验都没抓到，是最后一步真数据校验暴露的**）。
+**修法**：在 `with` 内再套一层 IIFE，让脚本的变量环境变成 IIFE 的函数环境（**比 `with` 更内层**）
+⇒ 解析顺序变成「IIFE 的声明 → Proxy → 全局」，声明可见、隐式赋值仍落 Proxy、且**天然不跨匹配残留**。
+⚠️ 别用「把 `has` 改成只认自有属性」来修 —— 那样「不声明就赋值」会**漏到 `globalThis`**（上游 ④ 的 per-match 隔离就没了）。
+取证：`tmp/257/shadow-probe.mjs`（旧 vs 新对照）、`tmp/257/shadow-probe2.mjs`（A/B/C/D 四组）。
+
 
 ---
 

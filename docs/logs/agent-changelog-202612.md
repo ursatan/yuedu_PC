@@ -1288,3 +1288,9 @@ web 单测 **244/244**（+2）。
 - ★ **准确表述**（写进上面两份）：**改前端只需 `pnpm --filter web build`，不用重启 3000；重启只为服务端改动。**
   唯一例外：**Electron 打包态** `YUEDU_WEB_DIST` 指向 `resources/web-dist` **副本**
   ⇒ 要重跑 `node apps/desktop/prepare-dist.mjs`（开发态 `main.js:146-148` 直接指仓库 `apps/web/dist`，不受影响）。
+
+---
+
+> ⏭ **本文件于 2026-10-04 达 54504 非空白（阈值 8000）⇒ 按 `docs/README.md` 规则已轮换**：
+> `#257` 起的条目写在 [`agent-changelog-202701.md`](agent-changelog-202701.md)。
+> 本文件**保持不动**（logs 铁律：只追加、绝不修改删除已有内容）。
