@@ -198,3 +198,41 @@
 
 > 顺带补了两条「防空转」：① 铺规则后**回读**服务端（`res.ok` 不等于真存进去）；
 > ② `#254` 翻转后回读 `/api/user/prefs` 证明**真落盘**（不是只改了界面上的字）。
+
+## 来自 backlog §5「用户 Add 支线」的已交付长结论（2026-10-04 交付 `#260`）
+
+> 交付提交 `e992ba9`。验收：探针 `scripts/probe-253-254.mjs` **50/50**（两次不同端口 :3522 / :3523）·
+> typecheck 7 包 0 错 · web 单测 **244/244**。**上游语义全文见 [`../live/notes-replace.md`](../live/notes-replace.md)。**
+
+### 用户原话（2026-10-04 第 1 项）
+> ① 设置→净化→「正文默认启用净化」复选框就是全局净化开关；阅读界面→更多→「替换净化」开关应该是
+> **本书级**替换净化开关；② 同时增加：**起效替换**按钮，点击弹出本书起效的替换列表，可关闭起效，
+> 可点击弹出替换规则编辑对话框；③ 参考上游 legado：梳理设置→净化，全局起效和阅读界面本书起效规则
+> 是怎么区别生效的；④ 选中文字弹出的工具条，点击「替换」，弹出替换规则编辑对话框；
+> ⑤ 设置→净化界面的规则列表，点击编辑是在列表下方展开编辑区域，**修正为替换规则编辑对话框**；
+> ⑥ **三处替换规则编辑对话框共用**。
+
+### 上游结论（要点，全文见 notes-replace.md）
+- 只有一张全局表 `replace_rules`；「本书级」= ① `scope`/`excludeScope` 筛 + ② 本书开关 +
+  ③ `manualReplaceRuleIds`（**替代**语义，且无视 `isEnabled`/`scope`）；
+- `Book.getUseReplaceRule()`（`Book.kt:226-236`）三级回落：本书设过 ⇒ 用它 / 图片·epub ⇒ 关 /
+  否则 `AppConfig.replaceEnableDefault`；
+- 「起效」= 真的改动了正文（`ContentProcessor.kt:193`），只收正文、只算当前章
+  （`EffectiveReplacesDialog.kt:59`）；✕ = 停用那条全局规则（`:110-111`）；
+- 简繁转换在上游是**一条伪规则**放进起效列表（`:36` + `:60-64`），✕ 把 `chineseConverterType` 置 0。
+
+### 本仓落地
+1. **本书级开关**：`user-map` 双向映射 `readConfig.useReplaceRule`（**复用已有列，无迁移**；
+   只写这一个键）；`reader` 加 `replaceEnabled` / `currentBookUseReplaceRule` /
+   `setBookUseReplaceRule`（**不在书架 ⇒ 如实拒绝，不偷偷写全局**）/ `reloadCurrentChapter`。
+2. **起效替换**：`reader.effectiveReplaceIds`（由 `applyReplaceRules` 的 `used` 回填）+
+   `EffectiveReplacesDialog.vue`（含繁简转换伪规则；✕ 的确认文案明写「别的书也不再用它」）。
+3. **三处共用对话框** `ReplaceRuleDialog.vue`：设置页「编辑」、选区工具条「替换」、起效列表点条目
+   —— 全部指向它；删掉了设置页的就地编辑区（`.rr-edit`）与选区的简化弹窗（`.rd-dlg-replace`/`.rr-quick*`）。
+4. **未做（登记为 `#261`）**：`manualReplaceRuleIds` 手动规则集 —— 语义反直觉（无视 `isEnabled`/`scope`）
+   且依赖「源内容编辑」界面，用户本轮也没要求。
+
+### 探针两个新坑
+- Vue reactive 数组经 CDP `returnByValue` 回来是 `{"0":…}` 不是数组 ⇒ 成员判断要在页面内做；
+- CDP 下没有 dialog 处理器时原生 `confirm()` **会一直挂着**把探针卡死 ⇒ 要监听
+  `Page.javascriptDialogOpening` 并自动 accept。

@@ -1096,3 +1096,58 @@ core **448/448**（`#164` 立的字段数防线如期变红，是有效的）· 
 
 > 顺带补了两条「防空转」：① 铺规则后**回读**服务端（`res.ok` 不等于真存进去）；
 > ② `#254` 翻转后回读 `/api/user/prefs` 证明**真落盘**（不是只改了界面上的字）。
+
+---
+
+## 2026-10-04（`#260` · 净化「全局 / 本书」体系 + 起效替换 + 三处共用编辑对话框）
+
+提交 `e992ba9`（代码）+ 本次文档提交。用户 2026-10-04 第 1 项，**先读上游定语义再动手**，
+结论落在新分册 [`docs/live/notes-replace.md`](../live/notes-replace.md)。
+
+### ★★ 上游梳理（用户点名要的那一条）
+上游**根本没有「全局规则表 / 本书规则表」两张表** —— 只有一张全局 `replace_rules` 表，
+「本书级」是**三层机制叠出来的**：
+
+| 层 | 载体 | 作用 |
+|---|---|---|
+| ① 规则的**作用范围** | `ReplaceRule.scope` / `excludeScope` | 这条规则对**哪些书**生效（按**书名/源名子串**筛，`ReplaceRuleDao.kt:100-114`） |
+| ② 本书的**开关** | `Book.ReadConfig.useReplaceRule: Boolean?`（`Book.kt:499`） | 这本书要不要跑（`null` = 跟全局 `AppConfig.replaceEnableDefault`） |
+| ③ 本书的**手动规则集** | `Book.ReadConfig.manualReplaceRuleIds`（`Book.kt:513`） | **只用手动勾的那几条** —— 注意是**替代**，且 `findByIds` 无过滤 ⇒ **无视 `isEnabled`/`scope`** |
+
+「这本书跑不跑」的判据只有一处：`Book.getUseReplaceRule()`（`Book.kt:226-236`）三级回落
+（本书设过 ⇒ 用它 / 图片·epub ⇒ 默认关 / 否则全局默认）。
+「起效」的判据在写入侧：`ContentProcessor.kt:193` `if (mContent != tmp) effectiveReplaceRules.add(item)`
+—— **真的改动了正文**才算起效，且只收**正文**、只算**当前章**。
+
+⇒ 「设置页」改的是**规则内容**（全局共用）；「阅读界面开关」改的是**这本书要不要跑**；
+「起效列表」看的是**这一章真的改了什么**，且它的 ✕ 会去**停用那条全局规则**（`EffectiveReplacesDialog.kt:110-111`）。
+
+### 落地三件事
+1. **阅读界面「更多 → 替换净化」改为本书级**。`#254` 写成全局是错的（上游本来就是本书级）。
+   ★★ **不需要加列、不需要迁移** —— `books.readConfig` 列**早就在 DDL 里**（`sqlite.ts:137`）、
+   契约 `BookReadConfig.useReplaceRule` **早就定义**（`user-data.ts:144`）、持久层也已往返
+   （`sqlite.ts:674/719`），缺的只是前端映射（`user-map.ts:146` 原先恒写 `null`）与消费点。
+   ⇒ 只写 `useReplaceRule` 一个键（其余 18 个字段没有数据源，整份透传＝把契约默认值伪装成用户设置）。
+   三态必须保住：`null`（跟随全局）与 `false`（显式关闭）不可塌成两态；服务端空列读回的是
+   `emptyBookReadConfig()`（**不是字面 null**）⇒ 映射层必须归一成 `null`（单测锁住）。
+2. **起效替换**（新增入口）→ 本书起效列表；✕ 关闭起效；点条目开编辑弹窗。
+3. **三处共用编辑对话框** `ReplaceRuleDialog.vue`。此前本仓有**两份**：设置页是「列表下方就地展开」，
+   选区「替换」是**只有 4 个字段**的简化弹窗（少 分组 / 排除范围 / 启用 / 超时）⇒ 必然漂移
+   （用户从阅读界面建的规则还得回设置页补字段）。预览走与本仓**真正生效路径同一条**纯函数。
+
+### 验收
+探针 `scripts/probe-253-254.mjs` **50/50**（两次不同端口 :3522 / :3523）· typecheck 7 包 0 错 ·
+web 单测 **244/244**（+2）。
+★ 两条防空转是本轮最要紧的：
+- 点开关后**全局默认 `replaceEnableDefault` 没被动过** ⇒ 证明它真是**本书级**（否则「看起来生效了」
+  其实是写了全局 —— 那种假通过会掩盖最核心的语义错误）；
+- 本书覆盖真的落库（`GET /api/user/books` 的 `readConfig.useReplaceRule`，**轮询**等书架防抖 `pushDiff`；
+  立刻读会读到旧值，那是探针自己的时序问题，会浪费一整轮去查错方向）。
+
+### ★★ 探针两个新坑（已写进脚本注释）
+1. **Vue 的 reactive 数组经 CDP `returnByValue` 回来是 `{"0":95001}` 而**不是数组**
+   ⇒ 拿回形状再 `Array.isArray` / `.includes` 会**误判**（第一版就这么红的，且看起来像功能坏了）。
+   成员判断必须在**页面内**做。
+2. **CDP 下没有 dialog 处理器时原生 `confirm()` 会一直挂着** ⇒ `Runtime.evaluate` 永不返回 ⇒ 探针**卡死**。
+   必须监听 `Page.javascriptDialogOpening` 并 `handleJavaScriptDialog({accept:true})`。
+   （「关闭起效」就用 `confirm` 做二次确认。）

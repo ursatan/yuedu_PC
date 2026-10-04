@@ -165,6 +165,7 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
   收尾加 `git status --porcelain -- data/sources` 零改动自检。
 
 ## 索引
-`docs/live/agent-notes.md` → 7 个 `notes-*.md`（`#213` 拆）· `.workbuddy/memory/topics/` = 主题长文
+`docs/live/agent-notes.md` → 8 个 `notes-*.md`（`#213` 拆 · `#260` 新增 `notes-replace.md`）·
+`.workbuddy/memory/topics/` = 主题长文
 （`00` 铁律 / `10` 架构 / `20` RULE_PARSE / `30` 沙箱 / `40` 反爬 / `50` DOM / `60` 存储 / `80` 基线 / `90` 环境）。
 技能：`legado-source-triage` · `yuedu-ui-probe` · `yuedu-batch-baseline` · `legado-entity-contract`。

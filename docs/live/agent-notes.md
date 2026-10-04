@@ -17,6 +17,7 @@
 | 项目约定·数据 | [`notes-conventions-data.md`](notes-conventions-data.md) | 阅读样式归属 / 书内搜索缓存口径 / 正文偏移坐标系 / 同步策略 / 源分组 / 协议与安全边界 |
 | 服务端与源实测 | [`notes-ops.md`](notes-ops.md) | 「假死」真因（同步阻塞）/ GBK 源恒 0 条 / 判「源真坏」三条口径 / 流量护栏 v2 限额表 |
 | 本地书 | [`notes-local-book.md`](notes-local-book.md) | `#202` txt/epub：四条不变量 / 解析判据 / 已知边界（`#212`） |
+| 净化（替换） | [`notes-replace.md`](notes-replace.md) | **上游「全局 / 本书」三层生效模型**（`scope` 筛选 / 本书开关 / 手动规则集）· 「起效」的定义 · 设置页与阅读界面的分工 · 本仓落地对照（`#260`） |
 
 ## 长期记忆分册（`.workbuddy/memory/topics/`）
 
