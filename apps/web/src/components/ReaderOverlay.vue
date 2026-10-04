@@ -38,6 +38,7 @@ import ReplaceRuleDialog from './ReplaceRuleDialog.vue';
 // `#260`：起效的替换规则列表（对齐上游 `EffectiveReplacesDialog`）
 import EffectiveReplacesDialog from './EffectiveReplacesDialog.vue';
 import ManualReplaceRulesDialog from './ManualReplaceRulesDialog.vue';
+import SourceSwitchDialog from './SourceSwitchDialog.vue';
 // `#256` 高亮样式对话框（点已有高亮 → 动作栏「样式」）
 import HighlightStyleDialog from './HighlightStyleDialog.vue';
 // `#221`：页眉 / 页脚的模板解析（纯函数在契约层，UI 只负责取值与渲染）
@@ -942,6 +943,8 @@ const edgeFlash = ref<-1 | 0 | 1>(0);
 
 /** **4-3 目录 / 书签 / 标注 / 搜索侧滑浮层** */
 const sidePanel = ref(false);
+/** `#274` 换源对话框（原内嵌 switch-panel 已抽独立组件） */
+const switchDlgOpen = ref(false);
 const sideTab = ref<'toc' | 'bookmarks' | 'highlights' | 'search'>('toc');
 const readStyleOpen = ref(false);
 /**
@@ -2073,7 +2076,7 @@ function toolTitle(t: { id: ReaderToolId; icon: string; label: string }): string
 function runTool(id: ReaderToolId): void {
   moreOpen.value = false;
   if (id === 'back') r.reset();
-  else if (id === 'switch') r.openSwitch();
+  else if (id === 'switch') switchDlgOpen.value = true;
   else if (id === 'refresh') void onRefreshContent();
   else if (id === 'readAloud') onReadAloudEntry();
   else if (id === 'search') openSearchTab();
@@ -2403,7 +2406,7 @@ watch(
         <!-- ★ `#227` 详情页专属按钮：**不参与**显隐配置、**不收进「更多」**。
              换源保持两页共用：详情页固定显示，正文页那枚由「按钮显示设置」管（默认收进「更多」）。 -->
         <template v-if="!r.chapter">
-          <button class="btn mini" data-tool-detail="switch" title="换一个源来看这本书" @click="r.openSwitch()">⇄ 换源</button>
+          <button class="btn mini" data-tool-detail="switch" title="换一个源来看这本书" @click="switchDlgOpen = true">⇄ 换源</button>
           <button
             class="btn mini" data-tool-detail="refreshDetail" :title="refreshDetailHint"
             :disabled="refreshing || r.detailLoading" @click="onRefreshDetail()"
@@ -2721,15 +2724,15 @@ watch(
 
         <div v-if="r.contentLoading || r.detailLoading" class="empty">加载中…</div>
 
-        <!-- 换源面板 -->
-        <div v-if="r.switchOpen" class="switch-panel">
-          <h3 class="rd-chapter">换源（{{ r.switchResults.length }} 个结果）</h3>
-          <div v-if="r.switching" class="empty">搜索中…</div>
-          <div v-for="(s, i) in r.switchResults" :key="i" class="sw-item" @click="r.switchTo(s)">
-            {{ s.title }} <span class="sw-src">{{ s.sourceId.slice(0, 40) }}</span>
-          </div>
-          <div v-if="!r.switching && !r.switchResults.length" class="empty">没有其它源的版本</div>
-        </div>
+        <!-- `#274` 换源改独立对话框（同类限定 + 归并 + 当前源禁用） -->
+        <SourceSwitchDialog
+          :open="switchDlgOpen"
+          :kind="String(r.detail?.kind ?? 'book') === 'video' ? 'video' : 'book'"
+          :current-source-id="r.sourceId"
+          :keyword="r.detail?.title ?? ''"
+          @close="switchDlgOpen = false"
+          @pick="(p) => { switchDlgOpen = false; void r.switchBookSource(p); }"
+        />
       </div>
       <!-- ★ 页脚（`#221`）：**固定悬浮**、不随正文滚动；显隐由 `footerMode` 决定。
            ⚠️ 页脚显示时原来的半透明浮动进度条（`rd-floatbar`）让位，避免底下挂两条。 -->

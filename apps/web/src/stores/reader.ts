@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
-import { runAction, aggregateSearch } from '../api';
+import { runAction } from '../api';
 // `#207`：取数统一口（下载中心与阅读器共用同一份，见文件头说明）
 import { fetchBookContent, isLocalBookSource } from '../utils/book-fetch';
 // 离线缓存（IndexedDB）：章节正文的读写 + 详情/目录本地化，见 utils/chapter-cache.ts 的语义说明
@@ -946,11 +946,6 @@ export const useReaderStore = defineStore('reader', () => {
   watch(detail, () => void applyChineseConvertToc());
 
   const it0 = ref<Record<string, unknown> | null>(null);
-
-  // 换源
-  const switching = ref(false);
-  const switchResults = ref<Array<{ sourceId: string; title: string; payload: unknown }>>([]);
-  const switchOpen = ref(false);
 
   /**
    * 书架。**存储 = 本地缓存（localStorage）+ 服务端**（Phase 1.4 / `#66`，策略见 `utils/server-sync.ts`）。
@@ -2394,7 +2389,6 @@ export const useReaderStore = defineStore('reader', () => {
     open.value = false;
     chapter.value = null;
     detail.value = null;
-    switchOpen.value = false;
     chapterIdx.value = -1;
   }
 
@@ -2568,34 +2562,22 @@ export const useReaderStore = defineStore('reader', () => {
     for (const b of books) setBookGroup(b, groupId);
   }
 
-  /** 换源：按书名跨源搜索 */
-  async function openSwitch() {
-    const d = detail.value;
-    if (!d?.title) return;
-    switchOpen.value = true;
-    switching.value = true;
-    switchResults.value = [];
-    try {
-      await aggregateSearch(d.title, { limit: 20, concurrency: 4 }, (ev) => {
-        if (ev.type === 'items' && Array.isArray(ev.items)) {
-          for (const it of ev.items as Array<Record<string, unknown>>) {
-            if (String(ev.sourceId) === sourceId.value) continue;
-            switchResults.value.push({ sourceId: String(ev.sourceId), title: String(it.title ?? ''), payload: it.payload ?? {} });
-          }
-        }
-      });
-    } catch (e) {
-      detailErr.value = '换源搜索失败：' + String(e instanceof Error ? e.message : e);
-    } finally {
-      switching.value = false;
-    }
-  }
+  /* ---------------- `#274` 换源：执行器（搜索/归并在 SourceSwitchDialog 组件内） ---------------- */
 
-  async function switchTo(r: { sourceId: string; payload: unknown }) {
-    // 换源前先记住书架条目（换源后键会变），否则续读进度会"凭空消失"
+  /**
+   * 切到另一源的同一本书（对齐 OmniFlow `bookSession.switchBookSource` L450-542 的本仓语义）。
+   *
+   * ★ 与旧版（迁移式：把书架条目的 key **改写**成新源）的行为差异 —— **双写**：
+   *   旧源条目**原样保留**（同书不同源都留在书架、都可续读），另建新源条目并复制
+   *   分组 / 更新标记；两个条目各自记各自的进度。
+   *
+   * ★ 续读定位：记住切换前的**章节名**，新源目录加载后按名匹配 —— 命中跳同一章，
+   *   找不到（两源目录命名不同/章节更少）回落第一章（OmniFlow L509-520 同规则）。
+   */
+  async function switchBookSource(r: { sourceId: string; payload: unknown; title?: string }): Promise<void> {
     const fromKey = currentKey.value;
     const entry = shelf.value.find((x) => x.key === fromKey);
-    switchOpen.value = false;
+    const keepChapterName = chapter.value?.title ?? null;
     sourceId.value = r.sourceId;
     it0.value = { payload: r.payload };
     reset();
@@ -2604,17 +2586,29 @@ export const useReaderStore = defineStore('reader', () => {
       const d = await fetchDetail(r.sourceId, r.payload);
       if (d) detail.value = mergeDetail(detail.value, d);
       noteTocLoaded(detail.value?.chapters?.length ?? 0);
-      // 书架条目迁到新源，保留已读进度（对齐 Legado 换源会更新 Book 记录）
+      // ★ 双写：旧条目不动；新条目 = 旧条目拷贝 + 换键/换源（分组、可更新标记、阅读进度初值随行）
       if (entry) {
         const toKey = itemKey(r.sourceId, r.payload);
-        if (toKey !== fromKey) {
-          entry.key = toKey;
-          entry.sourceId = r.sourceId;
-          entry.payload = r.payload;
-          entry.updatedAt = Date.now();
+        if (toKey !== fromKey && !shelf.value.some((x) => x.key === toKey)) {
+          shelf.value.push({
+            ...entry,
+            key: toKey,
+            sourceId: r.sourceId,
+            payload: r.payload,
+            title: r.title || entry.title,
+            updatedAt: Date.now(),
+          });
           saveShelf();
         }
       }
+      // ★ 按章节名在新目录定位续读；找不到回落第一章
+      const toc = detail.value?.chapters ?? [];
+      let target = toc[0];
+      if (keepChapterName) {
+        const hit = toc.find((c) => c.title === keepChapterName);
+        if (hit) target = hit;
+      }
+      if (target) await openChapter(target);
     } catch (e) {
       detailErr.value = '换源失败：' + String(e instanceof Error ? e.message : e);
     } finally {
@@ -2770,7 +2764,7 @@ export const useReaderStore = defineStore('reader', () => {
     exportUiThemesText, importUiThemes, importThemeRules, exportCurrentUiThemeText,
     // 简繁转换（`#146`）：显示层转换，不动 `chapter`/缓存里的原文
     displayTitle, displayParagraphs, tocTitleAt, convertedChapter, convertedTocTitles,
-    it0, switching, switchResults, switchOpen, shelf,
+    it0, shelf,
     watchHistory, watchSorted, recordWatch, removeWatch, clearHistory, recordProgress, bookShelf, videoShelf,
     beginReadSession, endReadSession,
     saveShelf, currentKey, hasInShelf, inCurrentShelf, toggleShelf, removeFromShelf, addToShelf,
@@ -2789,7 +2783,7 @@ export const useReaderStore = defineStore('reader', () => {
     precacheCount, setPrecacheCount, precacheState, prefetchWindow,
     // `loadDetail` 必须导出：详情浮层的「↻ 刷新」按钮（③-2）要重新拉一次详情/目录
     openDetail, readFirst, openFromDiscover, openShelfBook, loadDetail, detailFromCache,
-    openChapter, chOffset, openSwitch, switchTo, close, reset,
+    openChapter, chOffset, switchBookSource, close, reset,
     // `#207`：离线缓存 / 整本下载 → 统一由 `stores/downloads.ts` 承载（见文件内注释）
     countCached, clearCached,
     // 书签（4-4）
