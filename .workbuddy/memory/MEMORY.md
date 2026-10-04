@@ -47,6 +47,15 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
   「菜单在上/在下」是常量估计判据 ⇒ 会出现「菜单在上、上方却放不下子下拉」这条带 ⇒
   写死朝向会被视口裁、只翻子下拉又会压住选区。正解＝渲染后量实际矩形，放不下就把**整组**挪到另一侧。
   一级按钮必须是浮层容器的**直接 button 子级**（别为定位包 `<span>`）。详见 `notes-conventions-ui.md`。
+- ★★ **浮层一律用真实鼠标验（`Input.dispatchMouseEvent`）**（`#256`）：`el.click()` **只派发 click**，
+  绕过 mousedown/mouseup ⇒ 会漏掉「被下一次事件收掉」「点击前元素被移除 ⇒ 浏览器不再派发 click」
+  这类**真缺陷**（`#146`~`#255` 的「点高亮动作栏闪一下就没」就是这样一直绿的）。
+  ★ 另：**两套浮层必须各自一套收起函数**（`hideSelMenu()` / `hideHlMenu()`）—— 一个函数顺手收全部，
+  必然出现「收 A 把 B 也收了」。
+- **高亮样式 ≠ 全局下划线**（`#256`）：高亮样式存 `BookHighlight.style`（**自由 JSON 串**，改字段**零加列零迁移**）；
+  全局下划线是 `GlobalReaderPrefs.underlineMode/*`（`#164`，作用整行）。两者**互不读写**，
+  单测用「只有底色时不许产出任何 `text-decoration*`」钉死。旧的**字符串线型**（`underline:'solid'`）
+  必须兼容解析，否则老数据**静默消失**。
 - **本地书（`#202`）**：`bookUrl` 由前端算（`encodeItemKey(itemKey(LOCAL_TAG,{fileName}))`）；
   **正文不落库**，章表只存定位（txt 字符偏移 / epub href+fragment）。
 - **临时数据目录不带源变量** ⇒ 依赖源变量的源要 `YUEDU_KV_FILE` **副本**做种。

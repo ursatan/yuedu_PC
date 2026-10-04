@@ -95,3 +95,28 @@
   匹配的探针断言：四边都在视口内 + 背离选区 + （没背离时）**翻转有据**。
   同类浮层：标题栏「更多」(`#221`/`#229`) 的定位基准同样是**按钮自己**（`rd-more-wrap`），
   规律一致 —— **基准选「元素自身」比选「整个容器」稳**。
+- ★ **「高亮的样式」与「阅读样式的全局下划线」是两套东西，互不读写**（`#256`，2026-10-04）：
+  · **全局下划线** = `GlobalReaderPrefs.underlineMode/underlineColor/underlineWidth/underlineDistance`
+    （`#164` 移植），作用在**整行正文 / 标题**上，画在 `.rd-content p` 上；
+  · **高亮样式** = **每条高亮自己的** `BookHighlight.style`（自由 JSON 串），画在那个 `.rd-hl` span 上。
+  ⇒ 高亮的下划线**只读自己的样式**；反之改高亮也**不动**全局。用户 `#256` 原话就是
+  「独立一套配置（不与全局下划线混用）」。
+  ★ 与此配套的新机制：**`GlobalReaderPrefs.highlightLastStyle`**（上游 `PreferKey.highlightLastStyle`）
+  = 新建高亮**沿用上次那套**；空则回落 `HIGHLIGHT_STYLE_DEFAULT`（上游 `visibleHighlightStyle()`）。
+  它**故意不进** `READ_STYLE_KEYS` —— 那是「每本书可覆盖」的白名单，而「上次样式」是**应用级**偏好。
+  ★ 单测锁法：**只有底色时不许产出任何 `text-decoration*`**（一旦有人把全局下划线接进来当默认值就会红）。
+- ★★ **两套浮层必须有各自的关闭时机，不能共用一个 `hideXxx()`**（`#256`）：
+  本仓的「选区菜单」与「高亮动作栏」曾共用 `hideSelMenu()`。而 `onDocMouseUp` 的
+  「选区空了就收面板」会在**点一下高亮**之后触发（点击本身就会清空选区）
+  ⇒ 把**刚弹出来的动作栏**又收掉（用户观感＝闪一下就没）。
+  ⇒ 规矩：**一个浮层一套收起函数**（`hideSelMenu()` / `hideHlMenu()`），
+  再在「新的一次 mousedown / 换章 / 关浮层」这几处**显式**一起收。
+  ★ 另一半同样重要：`onDocMouseDown` 里要**跳过浮层自身**（`.rd-selmenu` / `[data-hl-menu]`）——
+  元素若在 `mousedown` 与 `mouseup` **之间**被移除，浏览器**不再派发 `click`**
+  ⇒ 浮层里所有按钮都会变成「点了没反应」。
+- ★ **高亮形状靠 `border-radius` 近似，不是路径绘制**（`#256`）：
+  `rectangle` = `0`；`rounded` = `3px`；`pill` = `999px`（浏览器会自动收窄到短边一半 ⇒ 细长盒子自然成胶囊，
+  **不需要 padding**）；`marker` = 四角**不等**圆角 + 1px 纵向 padding（模拟笔尖扫过的痕迹）。
+  ⚠️ 上游 `HighlightGeometry` 是自绘路径，Web 端没有等价物 —— 如实注明，别当成 bug。
+  ⚠️ 形状数值在 `ReaderOverlay.vue` 与 `HighlightStyleDialog.vue`（预览条）里**各有一份**
+  （`scoped` 样式不能跨组件继承）⇒ **改形状要改两处**，已在两边都写明。

@@ -1211,3 +1211,60 @@ web 单测 **244/244**（+2）。
   最明显的是它仍引用 `#260` 已删除的 `.rd-dlg-replace` / `[data-rr-quick-pattern]`），
   现役替代 = `probe-253-254.mjs`；**保留文件只为给「当时验收了什么」留档**。
 - typecheck 7 包 0 错 · web 单测 **244/244**。
+
+---
+
+## 2026-10-04 · `#256` 选中文本高亮标记（一期）（提交 `e76b192` 代码 + `e5f55be` 修缺陷与探针）
+
+**用户原话**：「`#256`（高亮标记一期）」；定义 = 独立一套配置（不与全局下划线混用）/
+点高亮弹工具栏（样式·备注·创建规则·复制·删除）/ 多条样式预设 / 单条可配
+（矩形·圆角·胶囊·马克笔 + 底色 + 文字色 + 粗斜 + 下划线四参数 + 删除线）。
+
+### 开工前先找用户拍了一次板（范围差近一倍）
+动作栏的「创建规则」在上游是 `HighlightRule`：**12 字段实体 + 独立表 + 规则引擎**，
+本仓一行都没有，要补 ≈ 15 个文件 ⇒ 与剩下的界面部分**规模相当**。
+⇒ 用户拍板：**拆成 `#262`**，本轮**保留按钮位 + 点击如实提示**（不做假实现）。
+
+### 落地
+1. **零加列零迁移**：`BookHighlight.style` 本来就是自由 JSON 串（照抄上游 `BookHighlight.kt:36`）
+   ⇒ 样式怎么扩都不动表结构、不动同步协议。
+2. `utils/highlight-style.ts` 扩成：`fillShape`（上游 6 种取 4 种）+ `underline{kind,color,width,distance}`
+   + `textColor` / `bold` / `italic` / `strike`；新增 `visibleHighlightStyle()`（空样式渲染时回落默认，
+   上游同名函数，`ReadBookActivity.kt:3017-3019`）。
+3. **旧数据兼容**（必须做）：`#146`~`#255` 落库的 `underline` 是**字符串**（`"wavy"`）⇒
+   新模型是对象。不兼容 ⇒ 老用户下划线**静默消失**（判成 null、不报错）。已按「字符串即线型」兼容。
+4. `.rd-hl` 不再硬编码底色与 `border-bottom` —— 那正是「改了样式盖不住」的根因，
+   且「底色」与「下划线」两条通道必然打架。默认样式改由 `HIGHLIGHT_STYLE_DEFAULT` 提供
+   （带一条实线下划线：`#146` 就记下的**墨水屏白底对比度**理由，现在它可被用户改掉）。
+5. **「独立一套配置」**：契约新增 `highlightLastStyle`（`PreferKey.highlightLastStyle`）
+   ⇒ 新建高亮沿用上次那套；高亮的下划线**只读自己的样式**，绝不读写
+   `GlobalReaderPrefs.underline*`（**单测锁死**）。刻意**不进** `READ_STYLE_KEYS`（应用级偏好）。
+   → `user-data.test.ts` 的字段数守卫按组登记（`READ_PREFS_GLOBAL_KEYS`）。
+6. 新增 `HighlightStyleDialog.vue`（6 条预设 + 各通道 + 预览条；预览与正文走**同一套** vars/class）。
+   动作栏改纵向 5 项（对齐上游 `showHighlightActionMenu`）。备注框独立成一个小浮层。
+
+### ★★ 探针用真鼠标抓到一个自 `#146` 起就存在的真缺陷
+**症状**：点一下高亮 ⇒ 菜单**闪一下就没**。
+**根因链**：① 点高亮会**清空 DOM 选区**；② `onDocMouseUp` 在选区空时 `setTimeout(showSelMenuFromSelection, 0)`；
+③ 那里「选区空了就收面板」分支调 `hideSelMenu()`；④ 而当时 `hideSelMenu()` **顺手也把 `hlMenuOpen` 收了**。
+⇒ `mousedown`(收) → `click`(开) → **0ms 定时器(又收掉)**。
+
+**为什么旧探针 46/46 全绿**：`probe-146` 用 `el.click()` —— **只派发 `click`**，
+不派发 `mousedown`/`mouseup` ⇒ 那条清理路径整个被绕过。
+本轮 `probe-256` 一律**真实鼠标事件**，第一步就抓到。
+⇒ 再次验证本仓那条纪律：**浮层一律用真鼠标验，`el.click()` 会把「被盖住 / 被下一次事件收掉」全绕过去。**
+
+**修法**：`hideSelMenu()` 只管选区菜单，新增 `hideHlMenu()` 管动作栏；
+`onDocMouseDown` 补 `[data-hl-menu]` 守卫（★ 元素在 `mousedown` 与 `mouseup` **之间**被移除时，
+浏览器**不再派发 `click`** ⇒ 五个动作会全变「点了没反应」）；
+换章 watcher 与 `#227` 的「跨关开保留」复位处一并补（`ReaderOverlay` 是常驻组件）。
+
+### 验收
+- `scripts/probe-256-highlight.mjs`（新）**36/36**，`:3533`/`:3535` **两次换端口**。
+  全真鼠标 + 剪贴板**真读回**（权限拿不到时如实 SKIP）。覆盖：默认样式 / 动作栏**恰好五项（含顺序）** /
+  样式对话框 / 预设改了**正文 computed 且服务端同改**（轮询）/ 四种形状 **computed 半径互不相同**
+  （★ 只比半径数值 —— 把 class 名比进去会让断言**恒真**）/ 下划线四参数逐项（含「无 ⇒ 不含 underline」防空转）/
+  上次样式沿用 + `prefs` 落库 / 备注落库 / 复制 / 删除双写 / **旧数据 `underline` 字符串兼容**。
+- `probe-146-highlight` **46/46**（同步动作栏契约：「删除高亮」→「删除」，F 段注释一并更正）。
+- `probe-253-254` **58/58** 无回归（改动触及选区菜单的收起路径）。
+- typecheck 6 包 0 错 · core **454/454** · web **257/257**（新增 13 条 `highlight-style.test.ts`）。
