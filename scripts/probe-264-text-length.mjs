@@ -294,10 +294,12 @@ async function main() {
     check(clicked === 'ok', '真实鼠标点第一组（页眉左侧内容）的「正文字数」（' + clicked + '）');
     await sleep(700);
     const bBar = await readBar('header');
-    check(bBar?.l === expectLen, '★★ 页眉左段 = 本章正文字数（期望 ' + expectLen + '，实得 ' + JSON.stringify(bBar?.l) + '）');
+    // ★ `#265`（用户 2026-10-04）：默认模板带「正文字数：」前缀 —— 光一个裸数字看不出是什么
+    check(bBar?.l === '正文字数：' + expectLen,
+      '★★ 页眉左段 = 「正文字数：」+ 本章字数（期望 正文字数：' + expectLen + '，实得 ' + JSON.stringify(bBar?.l) + '）');
     // ★ 防空转：必须与「起点那段文本」不同 —— 否则「显示出来了」可能只是原来就有的
     check(bBar?.l !== startBar?.l, '★ 防空转：页眉左段**确实换掉了**（原来 ' + JSON.stringify(startBar?.l) + '）');
-    check(/^\d+$/.test(String(bBar?.l || '')), '★ 它就是纯数字（不是模板原文、不是空串）');
+    check(/^正文字数：\d+$/.test(String(bBar?.l || '')), '★ 形如「正文字数：1234」（不是模板原文、不是空串、前缀不能少）');
 
     const prefs1 = await waitFor(async () => {
       const j = await (await fetch(APP + '/api/user/prefs')).json();
@@ -342,7 +344,9 @@ async function main() {
     check(e1 === 'ok', '点第四组（页脚左侧内容）的「正文字数」（' + e1 + '）');
     await sleep(700);
     const eBar = await readBar('footer');
-    check(eBar?.l === expectLen, '★ 页脚左段 = ' + expectLen + '（实得 ' + JSON.stringify(eBar?.l) + '）');
+    // ★ `#265`：默认模板带前缀 ⇒ 页脚与页眉同形（「正文字数：819」）
+    check(eBar?.l === '正文字数：' + expectLen,
+      '★ 页脚左段 = 「正文字数：」+ ' + expectLen + '（实得 ' + JSON.stringify(eBar?.l) + '）');
   } finally {
     try { chrome.kill(); } catch {}
     try { server.kill(); } catch {}

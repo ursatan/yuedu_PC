@@ -1964,7 +1964,9 @@ export function readTipDefaultTemplate(tip: number): string {
     case READ_TIP.timeBattery: return `${P.time}  ${P.batteryIcon}`;
     case READ_TIP.timeBatteryPercentage: return `${P.time} ${P.battery}`;
     case READ_TIP.totalProgress1: return `${P.chapter}/${P.totalChapters}`;
-    case READ_TIP.textLength: return P.textLength; // 本仓扩展
+    // ★ `#265`（用户 2026-10-04）：默认展示要带「正文字数：」前缀 —— 光一个裸数字（如「819」）
+    //   看不出是什么；上游同类信息位也都自带语境（如 `{页}/{总页}`）。自定义模板不受影响（仍是裸占位符）。
+    case READ_TIP.textLength: return `正文字数：${P.textLength}`; // 本仓扩展
     default: return ''; // none（以及任何认不出的值 —— 与上游 `else -> ""` 同语义）
   }
 }

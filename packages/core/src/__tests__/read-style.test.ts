@@ -310,7 +310,9 @@ test('⑦-b `{正文字数}` 是本仓扩展的信息位：取值 12（上游 0.
 });
 
 test('⑦-c `{正文字数}` 的默认模板与渲染', () => {
-  assert.equal(readTipDefaultTemplate(READ_TIP.textLength), '{正文字数}');
+  // ★ `#265`（用户 2026-10-04）：默认展示带「正文字数：」前缀 —— 光一个裸数字看不出是什么
+  assert.equal(readTipDefaultTemplate(READ_TIP.textLength), '正文字数：{正文字数}');
+  // ★ 占位符本身仍是裸值 ⇒ 自定义模板（如 `共{正文字数}字`）不受前缀影响
   assert.equal(READER_INFO_PLACEHOLDERS.textLength, '{正文字数}');
   assert.equal(renderReaderInfoTemplate('{正文字数} 字', { textLength: '1234' }), '1234 字');
   // ★ 防空转之一：没传 ⇒ **空串**（不能是 `'undefined'`，也不能编一个 `'0'`）
@@ -326,7 +328,7 @@ test('⑦-c `{正文字数}` 的默认模板与渲染', () => {
 
 test('⑦-d 下拉选项：上游 12 项原样在前，本仓「正文字数」追加在末尾', () => {
   assert.equal(READ_TIP_OPTIONS.length, 13, '上游 12 项 + 本仓 1 项');
-  const last = READ_TIP_OPTIONS[READ_TIP_OPTIONS.length - 1];
+  const last = READ_TIP_OPTIONS.at(-1)!; // noUncheckedIndexedAccess ⇒ 断言前显式取末元素
   assert.equal(last.value, READ_TIP.textLength);
   assert.equal(last.label, '正文字数');
   // ★ 前面 12 项必须**仍是上游 tipValues 的顺序**（插队会让以后照上游截图核对界面对不上）
