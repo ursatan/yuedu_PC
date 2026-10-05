@@ -23,6 +23,7 @@ import type {
   CacheEntry,
   DictRule,
   ImportResult,
+  HighlightRule,
   ReadRecord,
   ReplaceRule,
   ShelfBook,
@@ -243,6 +244,20 @@ export function putReplaceRule(r: Partial<ReplaceRule>): Promise<unknown> {
 
 export function deleteReplaceRule(id: string): Promise<unknown> {
   return req('DELETE', `/replace-rules${q({ id })}`);
+}
+
+// ---- 高亮规则（`#262`：上游 HighlightRule 全链路） ----
+
+export function listHighlightRules(): Promise<HighlightRule[]> {
+  return reqList<HighlightRule>('/highlight-rules', 'rules');
+}
+
+export function putHighlightRule(r: Partial<HighlightRule>): Promise<unknown> {
+  return req('PUT', '/highlight-rules', r);
+}
+
+export function deleteHighlightRule(id: string | number): Promise<unknown> {
+  return req('DELETE', `/highlight-rules${q({ id })}`);
 }
 
 export function listGroups(): Promise<BookGroup[]> {

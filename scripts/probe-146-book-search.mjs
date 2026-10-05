@@ -101,7 +101,18 @@ const cachedKeys = () => evaluate(`(async () => {
 /** 走「搜索页 → demo 源 → 打开第一本书 → 点第一章 → 正文出现」 */
 async function openDemoChapter() {
   await nav('#/search', 4500);
-  const chip = await clickByText('.cat-chip', 'demo');
+  // `#280` 起引擎筛选从 .cat-chip 换成统一 FilterDropdown（.fd-btn + .fd-menu）—— 探针跟着换
+  const chip = await evaluate(`(async () => {
+    const btn = document.querySelector('.toolbar.searchbar .fd-btn');
+    if (!btn) return 'no-fd-btn';
+    btn.click();
+    await new Promise((x) => setTimeout(x, 350));
+    const li = [...document.querySelectorAll('.fd-menu li')]
+      .find((x) => /演示源|demo/i.test(x.querySelector('.nm')?.textContent || ''));
+    if (!li) return 'no-demo-opt';
+    li.click();
+    return 'ok';
+  })()`);
   if (chip !== 'ok') return `no-demo-chip(${chip})`;
   await sleep(700);
   await evaluate(`(() => {
@@ -125,9 +136,18 @@ async function openDemoChapter() {
   return 'ok';
 }
 
-/** 打开侧栏「搜索」tab */
+/** 打开侧栏「搜索」tab —— `#258` 起工具按钮收进「⋯ 更多」下拉（READER_TOOLS），不再常显 */
 async function openSearchTab() {
-  const clicked = await clickByText('.rd-toolbar button', '搜索');
+  const clicked = await evaluate(`(async () => {
+    const more = document.querySelector('.rd-more-wrap button');
+    if (!more) return 'no-more-btn';
+    more.click();
+    await new Promise((x) => setTimeout(x, 350));
+    const item = document.querySelector('[data-more="search"]');
+    if (!item) return 'no-search-item';
+    item.click();
+    return 'ok';
+  })()`);
   if (clicked !== 'ok') return `no-toolbar-btn(${clicked})`;
   await sleep(500);
   if (!(await evaluate(`!!document.querySelector('.rd-search-input')`))) return 'no-input';
@@ -211,10 +231,16 @@ async function main() {
   check(/加入书架|离线缓存/.test(before.note), '说明行给出两条可行办法（加入书架 / 手动离线缓存）');
 
   // 用「离线缓存」把 1~3 章缓存下来（确定性，不联网 —— demo 源是内置的）
-  const dlg = await evaluate(`(() => {
-    const b = [...document.querySelectorAll('button')].find((x) => (x.getAttribute('title') || '').includes('离线缓存'));
-    if (!b) return 'no-btn';
-    b.click(); return 'ok';
+  // `#258` 起工具按钮收进「⋯ 更多」下拉 —— 先开下拉再点 cache 项
+  const dlg = await evaluate(`(async () => {
+    const more = document.querySelector('.rd-more-wrap button');
+    if (!more) return 'no-more-btn';
+    more.click();
+    await new Promise((x) => setTimeout(x, 350));
+    const item = document.querySelector('[data-more="cache"]');
+    if (!item) return 'no-cache-item';
+    item.click();
+    return 'ok';
   })()`);
   check(dlg === 'ok', `打开离线缓存对话框（${dlg}）`);
   await sleep(400);
@@ -252,10 +278,11 @@ async function main() {
 
   /* ---------------- D. 点结果跳转 ---------------- */
   console.log('\n===== D. 点结果 ⇒ 跳到该章 + 命中处标记 =====');
-  const posBefore = await evaluate(`document.querySelector('.rd-pos')?.textContent?.trim() ?? ''`);
+  // `.rd-pos` 位置指示已随工具栏改版移除 ⇒ 改用 store 的 chapterIdx（第 2 章 = 索引 1）
+  const idxBefore = await evaluate(`window.__pinia._s.get('reader').chapterIdx ?? -1`);
   await evaluate(`(() => { const h = document.querySelector('.rd-search-hit'); if (!h) return 'no-hit'; h.click(); return 'ok'; })()`);
-  const jumped = await waitFor(`(document.querySelector('.rd-pos')?.textContent || '').trim().startsWith('2 /')`, 60000, 400);
-  check(jumped, `跳到第 2 章（打开前「${posBefore}」→ 现在「${await evaluate(`document.querySelector('.rd-pos')?.textContent?.trim() ?? ''`)}」）`);
+  const jumped = await waitFor(`window.__pinia._s.get('reader').chapterIdx === 1`, 60000, 400);
+  check(jumped, `跳到第 2 章（chapterIdx ${idxBefore} → ${await evaluate(`window.__pinia._s.get('reader').chapterIdx`)}）`);
   const flash = await waitFor(`!!document.querySelector('.rd-hl-flash')`, 15000, 300);
   check(flash, '命中处出现临时标记 `.rd-hl-flash`（否则用户只看到「滚到某段」）');
   const flashText = await evaluate(`document.querySelector('.rd-hl-flash')?.textContent ?? ''`);

@@ -25,6 +25,7 @@
  * | bookmarks | `time` | 只补新增 | 以快照为准 |
  * | highlights | `time` | 只补新增 | 以快照为准 |
  * | replaceRules | `id` | 只补新增 | 以快照为准 |
+ * | highlightRules | `uuid` | 只补新增（覆盖时沿用本地 id） | 以快照为准 |
  * | dictRules | `name` | 只补新增 | 以快照为准 |
  * | bookGroups | `groupId` | 只补新增 | 以快照为准 |
  * | readRecords | `(deviceId, bookName)` | **取阅读时长更大者**（相等则取更晚 lastRead） | 以快照为准 |
@@ -39,6 +40,7 @@ import {
   emptyBookHighlight,
   emptyBookmark,
   emptyGlobalReaderPrefs,
+  emptyHighlightRule,
   emptyReplaceRule,
   emptyShelfBook,
   emptyShelfChapter,
@@ -65,6 +67,7 @@ export interface UserSnapshotInput {
   bookmarks?: unknown[];
   highlights?: unknown[];
   replaceRules?: unknown[];
+  highlightRules?: unknown[];
   dictRules?: unknown[];
   bookGroups?: unknown[];
   readRecords?: unknown[];
@@ -120,6 +123,7 @@ export async function importSnapshot(
     bookmarks: zero(),
     highlights: zero(),
     replaceRules: zero(),
+    highlightRules: zero(),
     dictRules: zero(),
     bookGroups: zero(),
     readRecords: zero(),
@@ -250,6 +254,31 @@ export async function importSnapshot(
         await store.upsertDictRule(d);
         res.dictRules.updated++;
       } else res.dictRules.kept++;
+    }
+  }
+
+  /* ---- 高亮规则（主键 uuid，`#262`）----
+   * ⚠️ 与其它实体不同：uuid 命中（不分大小写）时**只有 overwrite 才覆盖**，
+   * 且走 store 的 upsertHighlightRule（按 uuid 冲突更新、沿用本地 id）。 */
+  {
+    const cur = new Map((await store.listHighlightRules()).map((r) => [r.uuid.toLowerCase(), r]));
+    for (const raw of snap.highlightRules ?? []) {
+      const r = fill(emptyHighlightRule(), raw);
+      if (!r.uuid || !r.pattern) {
+        res.highlightRules.skipped++;
+        continue;
+      }
+      const key = r.uuid.toLowerCase();
+      const prev = cur.get(key);
+      if (!prev) {
+        await store.upsertHighlightRule(r);
+        cur.set(key, r);
+        res.highlightRules.added++;
+      } else if (overwrite) {
+        // 沿用本地 id（与上游 mergeImportedHighlightRules 一致）
+        await store.upsertHighlightRule({ ...r, id: prev.id });
+        res.highlightRules.updated++;
+      } else res.highlightRules.kept++;
     }
   }
 

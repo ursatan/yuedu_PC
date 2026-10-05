@@ -26,6 +26,7 @@ import type {
   Bookmark,
   CacheEntry,
   GlobalReaderPrefs,
+  HighlightRule,
   ReadRecord,
   DictRule,
   ReadRecordShow,
@@ -154,6 +155,13 @@ export interface UserDataStore {
   listHighlights(bookUrl?: string): Promise<BookHighlight[]>;
   upsertHighlight(h: BookHighlight): Promise<void>;
   deleteHighlight(time: number): Promise<boolean>;
+
+  // ---------------- 高亮规则（highlightRules，`#262`） ----------------
+  /** 全部规则（`order` 升序，同 id 升序 —— 对齐上游 DAO `all` 的 `ORDER BY sortOrder ASC, id ASC`） */
+  listHighlightRules(): Promise<HighlightRule[]>;
+  /** 主键 id 冲突则整条替换（上游 `@Insert(REPLACE)` 语义） */
+  upsertHighlightRule(r: HighlightRule): Promise<void>;
+  deleteHighlightRule(id: number): Promise<boolean>;
 
   // ---------------- 字典规则（dict_rules，`#189`） ----------------
   listDictRules(): Promise<DictRule[]>;

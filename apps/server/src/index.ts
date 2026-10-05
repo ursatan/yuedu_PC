@@ -49,6 +49,7 @@ import type {
   Bookmark,
   BookHighlight,
   ReplaceRule,
+  HighlightRule, // `#262` 高亮规则
   DictRule, // #189 字典规则（上服务端时的端点用）
   BookGroup,
   BookshelfSort,
@@ -65,6 +66,9 @@ import {
   emptyBookmark,
   emptyBookHighlight,
   emptyReplaceRule,
+  emptyHighlightRule, // `#262`
+  highlightRuleIsValid, // `#262`
+  newHighlightRuleUuid, // `#262`
   parseReplaceRuleImport,
   emptyBookGroup,
   netGuardConfig,
@@ -791,6 +795,42 @@ app.post<{ Body: { text?: string; url?: string } }>('/api/user/replace-rules/imp
   return { ...parseReplaceRuleImport(got.text), bytes: Buffer.byteLength(got.text, 'utf-8') };
 });
 
+/* ---------------- 高亮规则（`#262`：上游 HighlightRule 全链路） ---------------- */
+
+app.get('/api/user/highlight-rules', async (_req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const list = await store.listHighlightRules();
+  return { total: list.length, rules: list };
+});
+
+app.put<{ Body: Partial<HighlightRule> }>('/api/user/highlight-rules', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const b = stripUndefined((req.body ?? {}) as Record<string, unknown>);
+  const base = emptyHighlightRule(typeof b['id'] === 'number' && b['id'] > 0 ? b['id'] : Date.now());
+  const rule: HighlightRule = { ...base, ...(b as Partial<HighlightRule>) };
+  // ★ uuid 是导入合并的判据（上游按 uuid.lowercase() 对齐）—— 缺失/非法就地补一个
+  rule.uuid = /^[0-9a-fA-F-]{36}$/.test(String(rule.uuid ?? '')) ? String(rule.uuid) : newHighlightRuleUuid();
+  if (!highlightRuleIsValid(rule)) {
+    return reply.code(400).send({ error: 'INVALID_RULE', detail: 'pattern 为空，或正则无法编译' });
+  }
+  await store.upsertHighlightRule(rule);
+  // ★ 响应必须回**实际入库**的 id，不能回请求里的：body id<=0 时走存储层 AUTOINCREMENT、
+  //   uuid 冲突更新时本地 id 沿用（请求里的 id 会被忽略）—— 探针 #262 A1/A3 抓的正是这两处回显错。
+  const saved = (await store.listHighlightRules())
+    .find((x) => x.uuid.toLowerCase() === rule.uuid.toLowerCase());
+  return { ok: true, id: saved ? saved.id : rule.id, uuid: rule.uuid };
+});
+
+app.delete<{ Querystring: { id?: string } }>('/api/user/highlight-rules', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const id = qNum(req.query.id);
+  if (id === undefined) return reply.code(400).send({ error: 'ID_REQUIRED' });
+  return { ok: await store.deleteHighlightRule(id), id };
+});
+
 /* ---------------- 字典规则（`#189`：此前只存前端 localStorage ⇒ 5173/3000 两个 origin 互不相通） ---------------- */
 
 app.get('/api/user/dict-rules', async (_req, reply) => {
@@ -1149,6 +1189,7 @@ app.get<{ Querystring: { includeChapters?: string } }>('/api/user/snapshot', asy
     bookmarks: await store.listBookmarks(),
     highlights: await store.listHighlights(),
     replaceRules: await store.listReplaceRules(),
+    highlightRules: await store.listHighlightRules(),
     bookGroups: await store.listBookGroups(),
     readRecords: await store.listReadRecords(),
     prefs: await store.getReaderPrefs(),

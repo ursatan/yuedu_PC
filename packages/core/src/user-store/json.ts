@@ -30,6 +30,7 @@ import {
   type CacheEntry,
   type DictRule,
   type GlobalReaderPrefs,
+  type HighlightRule,
   type ReadRecord,
   type ReadRecordShow,
   type ReplaceRule,
@@ -58,6 +59,8 @@ interface UserDataDoc {
   bookmarks: Bookmark[];
   highlights: BookHighlight[];
   replaceRules: ReplaceRule[];
+  /** `#262` 高亮规则 */
+  highlightRules: HighlightRule[];
   /** `#189` 字典规则 */
   dictRules: DictRule[];
   bookGroups: BookGroup[];
@@ -74,6 +77,7 @@ function emptyDoc(): UserDataDoc {
     bookmarks: [],
     highlights: [],
     replaceRules: [],
+    highlightRules: [],
     dictRules: [],
     bookGroups: [],
     readRecords: [],
@@ -325,6 +329,33 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
       doc.replaceRules = doc.replaceRules.filter((r) => r.id !== id);
       touch();
       return doc.replaceRules.length < before;
+    },
+
+    /* ---- 高亮规则（`#262`） ---- */
+
+    async listHighlightRules(): Promise<HighlightRule[]> {
+      // 排序口径与 sqlite 一致：order（=sortOrder）升序，同 id 升序
+      return doc.highlightRules.slice().sort((a, b) => a.order - b.order || a.id - b.id).map((r) => ({ ...r }));
+    },
+
+    async upsertHighlightRule(r: HighlightRule): Promise<void> {
+      // 与 sqlite 同口径：uuid 命中（不分大小写）⇒ 覆盖更新（沿用本地 id）；否则按 id 插入
+      const key = r.uuid.toLowerCase();
+      const existing = doc.highlightRules.find((x) => x.uuid.toLowerCase() === key);
+      if (existing) {
+        const merged = { ...r, id: existing.id || r.id };
+        doc.highlightRules = doc.highlightRules.map((x) => (x.uuid.toLowerCase() === key ? merged : x));
+      } else {
+        doc.highlightRules.push({ ...r });
+      }
+      touch();
+    },
+
+    async deleteHighlightRule(id: number): Promise<boolean> {
+      const before = doc.highlightRules.length;
+      doc.highlightRules = doc.highlightRules.filter((r) => r.id !== id);
+      touch();
+      return doc.highlightRules.length < before;
     },
 
     /* ---- 分组 ---- */

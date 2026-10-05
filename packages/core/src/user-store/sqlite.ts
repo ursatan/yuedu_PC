@@ -36,6 +36,7 @@ import {
   type CacheEntry,
   type DictRule,
   type GlobalReaderPrefs,
+  type HighlightRule,
   type ReadRecord,
   type ReadRecordShow,
   type ReadStyleOverride,
@@ -60,7 +61,7 @@ const YIELD_EVERY = 2000;
  *  · v2 → v3（`#164`）：`books` 增加扩展列 `readStyle`（每本书的阅读样式覆盖，JSON）。
  *  · v3 → v4（`#141`）：`books` 增加扩展列 `progressSec`/`durationSec`（影视播放进度/时长，秒）。
  *  · v4 → v5（`#189`）：新增表 `dict_rules`（字典规则，此前只存前端 localStorage ⇒ 跨 origin 不同步）。 */
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 /**
  * 让出事件循环。
@@ -236,6 +237,25 @@ CREATE TABLE IF NOT EXISTS replace_rules (
   timeoutMillisecond INTEGER NOT NULL DEFAULT 3000,
   "order"            INTEGER NOT NULL DEFAULT -2147483648
 );
+
+-- #262 高亮规则（契约：HighlightRule，12 字段）。
+-- 列名对齐上游 Room 实体（HighlightRule.kt）：字段 order 在列名上叫 sortOrder
+-- （@ColumnInfo(name = "sortOrder")）—— 直接导入 Legado 的 JSON 时字段名能对上。
+CREATE TABLE IF NOT EXISTS highlightRules (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  uuid               TEXT NOT NULL DEFAULT '',
+  name               TEXT NOT NULL DEFAULT '',
+  pattern            TEXT NOT NULL DEFAULT '',
+  isRegex            INTEGER NOT NULL DEFAULT 0,
+  scope              TEXT,
+  isEnabled          INTEGER NOT NULL DEFAULT 1,
+  style              TEXT NOT NULL DEFAULT '',
+  sortOrder          INTEGER NOT NULL DEFAULT -2147483648,
+  timeoutMillisecond INTEGER NOT NULL DEFAULT 3000,
+  applyToTitle       INTEGER NOT NULL DEFAULT 0,
+  applyToBody        INTEGER NOT NULL DEFAULT 1
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_highlightRules_uuid ON highlightRules(uuid);
 
 CREATE TABLE IF NOT EXISTS book_groups (
   groupId        INTEGER PRIMARY KEY,
@@ -481,6 +501,27 @@ function migrate(db: SqlDatabase): void {
       enabled       INTEGER NOT NULL DEFAULT 1,
       sortNumber    INTEGER NOT NULL DEFAULT 0
     )`);
+  }
+  /**
+   * v5 → v6（`#262`）：新增 `highlightRules` 表（高亮规则）。
+   * 与 dict_rules 同理是**建表** ⇒ `CREATE TABLE IF NOT EXISTS` 幂等。
+   */
+  if (version <= 5) {
+    db.exec(`CREATE TABLE IF NOT EXISTS highlightRules (
+      id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+      uuid               TEXT NOT NULL DEFAULT '',
+      name               TEXT NOT NULL DEFAULT '',
+      pattern            TEXT NOT NULL DEFAULT '',
+      isRegex            INTEGER NOT NULL DEFAULT 0,
+      scope              TEXT,
+      isEnabled          INTEGER NOT NULL DEFAULT 1,
+      style              TEXT NOT NULL DEFAULT '',
+      sortOrder          INTEGER NOT NULL DEFAULT -2147483648,
+      timeoutMillisecond INTEGER NOT NULL DEFAULT 3000,
+      applyToTitle       INTEGER NOT NULL DEFAULT 0,
+      applyToBody        INTEGER NOT NULL DEFAULT 1
+    )`);
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_highlightRules_uuid ON highlightRules(uuid)');
   }
   if (version < SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 }
@@ -1045,6 +1086,57 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
 
     async deleteReplaceRule(id: number): Promise<boolean> {
       return n(stmt(SQL.deleteReplaceRule).run(id).changes) > 0;
+    },
+
+    /* ---- 高亮规则（`#262`） ---- */
+
+    async listHighlightRules(): Promise<HighlightRule[]> {
+      // 对齐上游 DAO `all`：ORDER BY sortOrder ASC, id ASC
+      return all('SELECT * FROM highlightRules ORDER BY sortOrder ASC, id ASC').map((r) => ({
+        id: n(r['id']),
+        uuid: s(r['uuid']),
+        name: s(r['name']),
+        pattern: s(r['pattern']),
+        isRegex: b(r['isRegex']),
+        scope: ns(r['scope']),
+        isEnabled: b(r['isEnabled']),
+        style: s(r['style']),
+        order: n(r['sortOrder']),
+        timeoutMillisecond: n(r['timeoutMillisecond']),
+        applyToTitle: b(r['applyToTitle']),
+        applyToBody: b(r['applyToBody']),
+      }));
+    },
+
+    async upsertHighlightRule(r: HighlightRule): Promise<void> {
+      // uuid 有唯一索引 ⇒ ON CONFLICT(uuid) 更新（保留本地 id 不被覆盖 —— 与上游
+      // `mergeImportedHighlightRules`「沿用本地 id」一致）。id 由调用方生成
+      // （前端用 Date.now()，同 replace-rules 模式）；<=0 传 NULL 走 AUTOINCREMENT 兜底。
+      stmt(`INSERT INTO highlightRules
+        (id, uuid, name, pattern, isRegex, scope, isEnabled, style, sortOrder, timeoutMillisecond, applyToTitle, applyToBody)
+        VALUES (:id, :uuid, :name, :pattern, :isRegex, :scope, :isEnabled, :style, :sortOrder, :timeoutMillisecond, :applyToTitle, :applyToBody)
+      ON CONFLICT(uuid) DO UPDATE SET
+        name = excluded.name, pattern = excluded.pattern, isRegex = excluded.isRegex,
+        scope = excluded.scope, isEnabled = excluded.isEnabled, style = excluded.style,
+        sortOrder = excluded.sortOrder, timeoutMillisecond = excluded.timeoutMillisecond,
+        applyToTitle = excluded.applyToTitle, applyToBody = excluded.applyToBody`).run({
+        id: r.id > 0 ? r.id : null,
+        uuid: r.uuid,
+        name: r.name,
+        pattern: r.pattern,
+        isRegex: bv(r.isRegex),
+        scope: r.scope,
+        isEnabled: bv(r.isEnabled),
+        style: r.style,
+        sortOrder: r.order,
+        timeoutMillisecond: r.timeoutMillisecond,
+        applyToTitle: bv(r.applyToTitle),
+        applyToBody: bv(r.applyToBody),
+      });
+    },
+
+    async deleteHighlightRule(id: number): Promise<boolean> {
+      return n(stmt('DELETE FROM highlightRules WHERE id = ?').run(id).changes) > 0;
     },
 
     /* ---- 分组 ---- */

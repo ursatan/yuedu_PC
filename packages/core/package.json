@@ -7,7 +7,8 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./contract": "./src/contract/index.ts"
+    "./contract": "./src/contract/index.ts",
+    "./highlight-rule-matcher": "./src/highlight-rule-matcher.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

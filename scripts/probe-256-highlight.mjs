@@ -340,21 +340,24 @@ async function main() {
     check(JSON.stringify(menu?.items) === JSON.stringify(WANT_ITEMS),
       '★ 动作栏 = ' + JSON.stringify(WANT_ITEMS) + '（实得 ' + JSON.stringify(menu?.items) + '）');
 
-    /* ---- C 创建规则：如实提示 #262，不做假实现 ---- */
+    /* ---- C 创建规则：`#262` 已接真 ⇒ 弹编辑对话框并预填（不再 toast 排期） ---- */
     const ruleClick = await clickSel('[data-hl-action="rule"]');
     await sleep(600);
-    /**
-     * ★ 读**全部** toast，不能只读 `querySelector('.toast')`（= 最早那条）：
-     *   上一步「已高亮」的 toast 有 4.2s 存活期，落在同一个位置 ⇒ 只读第一条会拿到**别人的话**，
-     *   于是断言「toast 里有 #262」永远失败（探针自己的取样错，不是功能坏）。
-     */
-    const ruleState = await evalJs(`(() => ({
-      menuGone: !document.querySelector('[data-hl-menu]'),
-      toasts: [...document.querySelectorAll('.toast')].map((e) => (e.textContent || '').trim()),
-    }))()`);
-    check(ruleClick === 'ok' && ruleState.menuGone === true, '「创建规则」点了动作栏收起（' + ruleClick + '）');
-    check((ruleState.toasts || []).some((t) => /#262/.test(t)),
-      '★「创建规则」如实说明排期在 #262（toasts = ' + JSON.stringify(ruleState.toasts) + '）');
+    const ruleDlg = await evalJs(`(() => {
+      const dlg = document.querySelector('[data-hr-dlg]');
+      if (!dlg) return { open: false };
+      return {
+        open: true,
+        pattern: document.querySelector('[data-hr-dlg-pattern]')?.value ?? null,
+      };
+    })()`);
+    check(ruleClick === 'ok' && ruleDlg.open === true,
+      '「创建规则」⇒ 弹出规则编辑对话框（#262 接真；' + ruleClick + '）');
+    check(ruleDlg.open && !!ruleDlg.pattern && ruleDlg.pattern === (hl0?.text || ''),
+      '★ 编辑框 pattern 预填 = 这条高亮的文字（' + JSON.stringify(ruleDlg.pattern) + '）');
+    await clickSel('[data-hr-dlg-cancel]');
+    await sleep(400);
+    check(!(await evalJs(`!!document.querySelector('[data-hr-dlg]')`)), '取消 ⇒ 规则编辑框收起（不落库）');
 
     /* ================= D. 样式对话框：预设生效 ================= */
     console.log('\n【D 「样式」⇒ 对话框；预设改了正文与服务端】');

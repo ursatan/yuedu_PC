@@ -32,7 +32,7 @@ import {
 } from '../utils/chapter-text';
 // `#144` 净化规则：选区菜单「替换」直接新建一条规则（对齐 Legado 的菜单 Replace 项）
 import { useReplaceRulesStore } from '../stores/replaceRules';
-import type { ReplaceRule } from '@yuedu/core/contract';
+import type { ReplaceRule, HighlightRule } from '@yuedu/core/contract';
 // `#260`：**三处共用的**替换规则编辑对话框（设置页 / 选区「替换」/ 起效列表点击，唯一一份字段表）
 import ReplaceRuleDialog from './ReplaceRuleDialog.vue';
 // `#260`：起效的替换规则列表（对齐上游 `EffectiveReplacesDialog`）
@@ -41,6 +41,13 @@ import ManualReplaceRulesDialog from './ManualReplaceRulesDialog.vue';
 import SourceSwitchDialog from './SourceSwitchDialog.vue';
 // `#256` 高亮样式对话框（点已有高亮 → 动作栏「样式」）
 import HighlightStyleDialog from './HighlightStyleDialog.vue';
+// `#262` 高亮规则：管理列表 + 编辑器（上游 HighlightRuleActivity / HighlightRuleEditDialog）
+import HighlightRulesDialog from './HighlightRulesDialog.vue';
+import HighlightRuleEditDialog from './HighlightRuleEditDialog.vue';
+import { useHighlightRulesStore } from '../stores/highlight-rules';
+// ⚠️ 匹配器必须走深路径：@yuedu/core 根出口连着 user-store（node:sqlite），进浏览器 bundle 会炸 build
+import { matchHighlightRules } from '@yuedu/core/highlight-rule-matcher';
+import { emptyHighlightRule } from '@yuedu/core/contract';
 // `#221`：页眉 / 页脚的模板解析（纯函数在契约层，UI 只负责取值与渲染）
 import {
   readTipDefaultTemplate,
@@ -67,8 +74,13 @@ const dl = useDownloadsStore();
 const audio = useAudioStore();
 const player = usePlayerStore();
 const rr = useReplaceRulesStore();
+// `#262` 高亮规则：渲染期匹配（按 pattern 自动高亮）+ 管理对话框
+const hr = useHighlightRulesStore();
 import { computed, nextTick, ref, watch } from 'vue';
 const router = useRouter();
+
+// `#262`：进阅读页拉一次规则（loaded 守卫不重拉；导入/保存后 store 内部已更新）
+void hr.refresh();
 
 // 图片/封面统一走服务端代理（防盗链 + 解密 + 动图透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
@@ -1135,6 +1147,16 @@ const replaceDraft = ref<ReplaceRule | null>(null);
 const effReplacesOpen = ref(false);
 /** `#261` 手动规则集对话框 */
 const manualRulesOpen = ref(false);
+/** `#262` 高亮规则：管理列表 / 编辑器对话框 + 保存回调 */
+const hrRulesOpen = ref(false);
+const ruleEditDraft = ref<HighlightRule | null>(null);
+const ruleEditCreating = ref(false);
+async function saveRuleEdit(rule: HighlightRule): Promise<void> {
+  const err = await hr.save(rule);
+  if (err) { toast(err, 'warn'); return; }
+  ruleEditDraft.value = null;
+  toast('已保存高亮规则');
+}
 /**
  * `#256` 点已有高亮弹出的**动作栏**（对齐上游 `showHighlightActionMenu`，
  * `ReadBookActivity.kt:1148-1183`：样式 / 备注 / 创建规则 / 复制 / 删除）。
@@ -1455,6 +1477,69 @@ const hlRanges = computed<Array<[number, number]>>(() => {
   );
 });
 
+/* ---------------- `#262` 高亮规则：渲染期匹配 ---------------- */
+
+/** 当前这本书生效的规则（isEnabled + scope 子串筛选；空 = 无规则，全链零开销） */
+const hrRulesForBook = computed(() =>
+  hr.enabledFor(r.detail?.title ?? '', r.sourceId ?? ''),
+);
+
+/**
+ * 规则在本章正文的命中区间（整章坐标）。
+ *
+ * ★ 上游语义（`ReadBook.kt:292-296`）：匹配**未完成**（超时/超量）时**整批丢弃**，
+ *   不采用半截结果 —— 那会造成「每次翻页命中数不一样」的闪烁。
+ * 本仓正文不含标题（标题是独立 DOM）⇒ titleEnd=0；`applyToTitle` 的规则单独匹配标题
+ * （见 `titleRuleStyle`），`applyToBody` 走这里。
+ */
+const ruleMatches = computed(() => {
+  const layout = hlLayout.value;
+  const rules = hrRulesForBook.value.filter((x) => x.applyToBody);
+  if (!rules.length || !layout.text) return [];
+  const res = matchHighlightRules(
+    layout.text,
+    rules.map((x) => ({
+      id: x.id,
+      pattern: x.pattern,
+      isRegex: x.isRegex,
+      timeoutMillisecond: x.timeoutMillisecond,
+      applyToTitle: x.applyToTitle,
+      applyToBody: x.applyToBody,
+    })),
+    0,
+  );
+  if (!res.completed) return [];
+  return res.matches.map((m) => ({ range: [m.start, m.end] as [number, number], ruleId: m.ruleId }));
+});
+
+/** 规则 id → 渲染样式（空 style JSON 按默认样式渲染，与手工高亮同口径） */
+const ruleStyleById = computed(() => {
+  const m = new Map<number, HighlightStyleView>();
+  for (const x of hrRulesForBook.value) m.set(x.id, visibleHighlightStyle(parseHighlightStyle(x.style)));
+  return m;
+});
+
+/** 标题的规则样式（`applyToTitle`；多规则命中取第一条 —— 标题只有一个元素，叠样式没有意义） */
+const titleRuleStyle = computed<HighlightStyleView | null>(() => {
+  const t = r.displayTitle;
+  const rules = hrRulesForBook.value.filter((x) => x.applyToTitle);
+  if (!t || !rules.length) return null;
+  const res = matchHighlightRules(
+    t,
+    rules.map((x) => ({
+      id: x.id,
+      pattern: x.pattern,
+      isRegex: x.isRegex,
+      timeoutMillisecond: x.timeoutMillisecond,
+      applyToTitle: x.applyToTitle,
+      applyToBody: x.applyToBody,
+    })),
+    t.length,
+  );
+  if (!res.completed || !res.matches.length) return null;
+  return ruleStyleById.value.get(res.matches[0].ruleId) ?? null;
+});
+
 /**
  * 渲染用的分段：每段切成 `普通 / 高亮` 交替的片段。
  *
@@ -1469,10 +1554,16 @@ const hlSegments = computed(() =>
   (r.displayParagraphs ?? []).map((text, para) => {
     // 搜索命中处的临时标记与高亮走**同一套分段**（两套区间分别渲染会互相嵌套、重复文本）
     const local = localRangesForPara(hlLayout.value, hlRanges.value, para);
+    // `#262` 规则命中并入同一套分段（否则两套区间互相嵌套、重复文本）
+    const ruleLocal = localRangesForPara(
+      hlLayout.value,
+      ruleMatches.value.map((m) => m.range),
+      para,
+    );
     const flashLocal = flashRange.value
       ? localRangesForPara(hlLayout.value, [flashRange.value], para)[0]
       : undefined;
-    const items = segmentText(text, [...local, ...(flashLocal ? [flashLocal] : [])]).map((s) => {
+    const items = segmentText(text, [...local, ...ruleLocal, ...(flashLocal ? [flashLocal] : [])]).map((s) => {
       // 该片段是否落在「本次跳转的命中处」里（用局部区间做一次重叠判定）
       const flash = !!s.hl && !!flashLocal && s.at < flashLocal[1] && s.at + s.text.length > flashLocal[0];
       if (!s.hl) return { ...s, h: null, st: null, flash };
@@ -1485,7 +1576,11 @@ const hlSegments = computed(() =>
       const h = hits.length ? hits.reduce((x, y) => (y.time > x.time ? y : x)) : null;
       // ★ `#256`：空样式（`#146`~`#255` 落库的老数据写的都是 `''`）**按默认样式渲染**，
       //   否则老高亮会变成「什么都没有」（上游同样有 `visibleHighlightStyle()` 这一层）。
-      return { ...s, h, st: h ? visibleHighlightStyle(parseHighlightStyle(h.style)) : null, flash };
+      if (h) return { ...s, h, st: visibleHighlightStyle(parseHighlightStyle(h.style)), flash };
+      // `#262`：不是手工高亮 ⇒ 反查规则命中（规则段 `h` 恒 null ⇒ 不可点动作栏，
+      // 管理在「高亮规则」对话框里 —— 与上游一致：规则命中不建 BookHighlight）
+      const rm = ruleMatches.value.find((m) => global >= m.range[0] && global < m.range[1]);
+      return { ...s, h: null, st: rm ? ruleStyleById.value.get(rm.ruleId) ?? null : null, flash };
     });
     const plain = items.length === 1 && !items[0].hl ? items[0].text : null;
     return { para, plain, items };
@@ -1628,10 +1723,26 @@ async function copyHighlightText(): Promise<void> {
   }
 }
 
-/** 动作栏 →「创建规则」：`#262` 才做（上游 `HighlightRule` 全链路），这里**如实说明**而不是静默无反应 */
-function todoHighlightRule(): void {
+/**
+ * 动作栏 →「创建规则」：`#262` 真实现（上游 `ACTION_HIGHLIGHT_RULE` 打开
+ * `HighlightRuleEditDialog.create(pattern…)`）。
+ * 预填：pattern = 这条高亮的文字（字面量匹配）、样式 = 这条高亮当前的样式、
+ * scope = 当前书名（默认只对本书生效 —— 手工划线的语义就是「这本书的这句话」）。
+ */
+function createRuleFromHighlight(): void {
+  const h = r.currentHighlights.find((x) => x.time === hlMenuTime.value);
+  const text = hlMenuText.value;
   hlMenuOpen.value = false;
-  toast('「按规则自动高亮」排期在 #262（需要新建规则实体与匹配引擎）', 'warn');
+  if (!text) { toast('这条高亮没有文字，没法转规则', 'warn'); return; }
+  ruleEditDraft.value = {
+    ...emptyHighlightRule(Date.now()),
+    name: text.slice(0, 20),
+    pattern: text,
+    isRegex: false,
+    scope: r.detail?.title ?? null,
+    style: h ? serializeHighlightStyle(visibleHighlightStyle(parseHighlightStyle(h.style))) : '',
+  };
+  ruleEditCreating.value = true;
 }
 
 function removeCurrentHighlight(): void {
@@ -2085,6 +2196,7 @@ function runTool(id: ReaderToolId): void {
   else if (id === 'replace') toggleReplace();
   else if (id === 'effectiveReplaces') effReplacesOpen.value = true;
   else if (id === 'manualRules') manualRulesOpen.value = true;
+  else if (id === 'highlightRules') hrRulesOpen.value = true;
 }
 
 /**
@@ -2545,7 +2657,7 @@ watch(
                已按用户 2026-10-03 的要求拆走：· 上一章/下一章 ⇒ 键盘左右箭头（`#222`）
                · 书名·作者 ⇒ **页眉**（可配模板、可隐藏）· 搜索/样式/朗读 ⇒ **顶端标题栏**（可配常显或收进「更多」） -->
           <!-- `#164`：标题是正文卡片的**兄弟**节点 ⇒ 变量要单独绑一次（用不含 background 的那组） -->
-          <h3 class="rd-chapter rd-book-title" :style="r.readerTitleVars">{{ r.displayTitle }}</h3>
+          <h3 class="rd-chapter rd-book-title" :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)">{{ r.displayTitle }}</h3>
           <div v-if="isMedia" class="rd-media">
             <!-- 音频源不走这里：`openChapter` 已被改道给全局浮窗播放器（见 script 里的 watch）。
                  这一段是防御性提示 —— 万一有时序让浮层先进了正文，用户也能一键转交。 -->
@@ -2574,7 +2686,7 @@ watch(
               <pre class="rd-sub-body">{{ r.chapter.subContent }}</pre>
             </details>
             <!-- 媒体分支的标题同样是「当前章节名」，`#164` 起也吃标题样式（`marginTop` 交给 `--rd-title-mt`） -->
-            <p class="rd-chapter rd-book-title" :style="r.readerTitleVars">{{ r.displayTitle }}</p>
+            <p class="rd-chapter rd-book-title" :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)">{{ r.displayTitle }}</p>
           </div>
           <div v-else-if="isComic" class="rd-content rd-comic" :class="{ single: comicStyle === 'SINGLE' }">
             <template v-if="showImages">
@@ -2986,6 +3098,15 @@ watch(
     <EffectiveReplacesDialog v-if="effReplacesOpen" @close="effReplacesOpen = false" />
     <!-- `#261` 手动规则集 -->
     <ManualReplaceRulesDialog v-if="manualRulesOpen" @close="manualRulesOpen = false" />
+    <!-- `#262` 高亮规则：管理列表 + 编辑器（选区动作栏「创建规则」也进编辑器） -->
+    <HighlightRulesDialog v-if="hrRulesOpen" @close="hrRulesOpen = false" />
+    <HighlightRuleEditDialog
+      v-if="ruleEditDraft"
+      :rule="ruleEditDraft" :creating="ruleEditCreating"
+      data-hr-edit-dlg
+      @close="ruleEditDraft = null"
+      @save="saveRuleEdit"
+    />
 
     <!--
       `#256` 点已有高亮弹出的**动作栏**（对齐上游 `showHighlightActionMenu`：
@@ -3001,7 +3122,7 @@ watch(
       <button class="rd-hl-mi" data-hl-action="style" @click="openHlStyle()">样式</button>
       <button class="rd-hl-mi" data-hl-action="note" @click="openHlNote()">备注</button>
       <!-- `#262` 才做（上游 HighlightRule 全链路）；这里保留按钮位并如实说明，不做假实现 -->
-      <button class="rd-hl-mi" data-hl-action="rule" title="排期在 #262" @click="todoHighlightRule()">创建规则</button>
+      <button class="rd-hl-mi" data-hl-action="rule" title="把这条高亮转成自动高亮规则" @click="createRuleFromHighlight()">创建规则</button>
       <button class="rd-hl-mi" data-hl-action="copy" @click="copyHighlightText()">复制</button>
       <button class="rd-hl-mi danger" data-hl-action="delete" @click="removeCurrentHighlight()">删除</button>
     </div>

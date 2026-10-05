@@ -17,6 +17,9 @@ export { EngineRegistry, registry } from './registry';
 export { createVariableStore, createMemoryKeyValueStore, createFileKeyValueStore } from './store';
 export { parseJsonLoose, parseJsonLooseObject } from './json-loose';
 export * from './user-store';
+// `#262` 高亮规则匹配器（浏览器侧走 package.json 深路径 `./highlight-rule-matcher` 导入 ——
+// 根出口连着 user-store 的 node:*，进浏览器 bundle 会炸 vite build）
+export * from './highlight-rule-matcher';
 // `#202` 本地书（txt/epub）解析与取正文
 export * from './local-book';
 export { createWorkerSandboxPool } from './sandbox/worker-pool';

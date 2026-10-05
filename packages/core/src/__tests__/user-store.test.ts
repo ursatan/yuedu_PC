@@ -434,7 +434,8 @@ test('openUserStore：默认走 SQLite，schema 版本已写入', async () => {
     // v2：`books` 增加本仓扩展列 `payload`（Phase 1.4，见 contract/user-data.ts 同名字段）
     // v3：`books` 增加本仓扩展列 `readStyle`（`#164` 每本书的阅读样式覆盖）
     // v4：`books` 增加本仓扩展列 `progressSec`/`durationSec`（`#141` 影视播放进度/时长）
-    assert.equal(USER_STORE_SCHEMA_VERSION, 5);
+    // v5：`dict_rules` 表（`#189`）；v6：`highlightRules` 表（`#262` 高亮规则）
+    assert.equal(USER_STORE_SCHEMA_VERSION, 6);
   } finally {
     cleanup(dir);
   }

@@ -15,7 +15,9 @@ export type ReaderToolId =
   | 'back' | 'switch' | 'refresh' | 'readAloud' | 'search' | 'cache' | 'style'
   | 'replace' | 'effectiveReplaces'
   // `#261` 手动规则集（上游 `menu_manual_replace_rule`）
-  | 'manualRules';
+  | 'manualRules'
+  // `#262` 高亮规则（上游 `ReaderMenuItem.menu_highlight_rule`，`ReaderMenuItem.kt:19`）
+  | 'highlightRules';
 
 export interface ReaderToolDef {
   id: ReaderToolId;
@@ -67,6 +69,11 @@ export const READER_TOOLS: ReadonlyArray<ReaderToolDef> = [
    * 模式开关放到对话框顶部（同一处能开能勾选，比藏在别处更好找）。
    */
   { id: 'manualRules', label: '手动规则集', icon: '☰' },
+  /**
+   * `#262` **高亮规则**（上游 `menu_highlight_rule`，`ReaderMenuItem.kt:19`）。
+   * 按规则自动高亮命中的文字 —— 管理列表 + 导入/导出，编辑器对齐上游 HighlightRuleEditDialog。
+   */
+  { id: 'highlightRules', label: '高亮规则', icon: '✎' },
 ];
 
 const STORE_KEY = 'yuedu.reader.toolbar.pins';
@@ -85,6 +92,7 @@ const DEFAULT_PINS: Record<ReaderToolId, boolean> = {
   // `#260`：起效替换同理，默认收进「更多」（它是一个「查看当前状态」的入口，不必常驻标题栏）
   effectiveReplaces: false,
   manualRules: false, // `#261`：默认收进「更多」
+  highlightRules: false, // `#262`：默认收进「更多」
 };
 
 /**

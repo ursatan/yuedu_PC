@@ -600,6 +600,294 @@ export function highlightBodyPos(layoutPos: number, layoutTitleLength: number, c
 }
 
 /* ------------------------------------------------------------------ *
+ * 五-B、高亮规则（对应 `HighlightRule`，表 highlightRules）  [`#262`]
+ * ------------------------------------------------------------------ */
+
+/**
+ * 高亮规则：**按 `pattern` 自动高亮**命中的文字（不需要用户划选）。
+ *
+ * `HighlightRule.kt:23-41`，**12 个字段**，逐条对齐上游（含默认值）。
+ * 渲染期匹配语义见 `HighlightRuleMatcher.kt`（本仓移植实现在本仓 core 的
+ * `highlight-rule-matcher.ts`，差异已在该文件头注释说明）。
+ *
+ * ★ 与手工高亮（{@link BookHighlight}）的关系：规则命中**不落 highlights 表**、
+ *   不可点动作栏 —— 它是「书一打开就自动亮」的展示层，管理在规则列表里。
+ */
+export interface HighlightRule {
+  /** 主键（自增）。默认 0 = 新建（服务端/存储分配） */
+  id: number;
+  /**
+   * 稳定标识（UUID）。**导入合并的判据**（上游 DAO `mergeImportedHighlightRules` 按
+   * `uuid.lowercase()` 对齐，`id` 不参与）。默认 = 随机 UUID。
+   */
+  uuid: string;
+  /** 规则名（展示用，可空 —— 空时列表显示 pattern，`getDisplayName()`）。默认 `""` */
+  name: string;
+  /** 匹配内容：`isRegex=false` 是字面量（`indexOf`），`true` 是正则。默认 `""` */
+  pattern: string;
+  /** pattern 是否按正则解释。默认 false */
+  isRegex: boolean;
+  /**
+   * 生效范围：**字符串包含筛选** —— 空（或 null）= 全书全局；
+   * 非空时仅当 `scope` 包含书名**或**源 URL（`origin`）才对这本书生效
+   * （上游 DAO `findEnabledByBook`：`instr(scope, :name) > 0 OR instr(scope, :origin) > 0`）。
+   * 默认 null。
+   */
+  scope: string | null;
+  /** 是否启用。默认 true */
+  isEnabled: boolean;
+  /** 样式（**JSON 字符串**，`HighlightStyle`）。默认 `""`（= 按默认样式渲染） */
+  style: string;
+  /**
+   * 排序号（小在前）。上游列名 `sortOrder`（`@ColumnInfo(name = "sortOrder")`）、字段名 `order`，
+   * **默认 `Int.MIN_VALUE` = -2147483648**（保存时若有此哨兵值则取 `maxOrder + 1`，见编辑对话框 `save()`）。
+   */
+  order: number;
+  /** 正则匹配超时（毫秒）。默认 3000（`DEFAULT_TIMEOUT_MILLISECONDS`） */
+  timeoutMillisecond: number;
+  /** 是否作用于章节标题。默认 false */
+  applyToTitle: boolean;
+  /** 是否作用于正文。默认 true */
+  applyToBody: boolean;
+}
+
+/** 上游 `HighlightRule.DEFAULT_TIMEOUT_MILLISECONDS`（`HighlightRule.kt:98`） */
+export const HIGHLIGHT_RULE_DEFAULT_TIMEOUT = 3000;
+
+/** 上游 `HighlightRule` 的 `order` 哨兵（`Int.MIN_VALUE`）：保存时换成 `maxOrder + 1` */
+export const HIGHLIGHT_RULE_ORDER_NEW = -2147483648;
+
+/** 生成一个 UUID v4（合并/导入兜底用；Node 22 与浏览器都有 `crypto.randomUUID`） */
+export function newHighlightRuleUuid(): string {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+  // 极老环境兜底：凑一个 v4 形状的随机串（只要求唯一性，不要求密码学强度）
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+    const r = (Math.random() * 16) | 0;
+    const v = ch === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+/** 新建一条规则的默认值（对齐上游各字段默认 + 空样式） */
+export function emptyHighlightRule(id = 0): HighlightRule {
+  return {
+    id,
+    uuid: newHighlightRuleUuid(),
+    name: '',
+    pattern: '',
+    isRegex: false,
+    scope: null,
+    isEnabled: true,
+    style: '',
+    order: HIGHLIGHT_RULE_ORDER_NEW,
+    timeoutMillisecond: HIGHLIGHT_RULE_DEFAULT_TIMEOUT,
+    applyToTitle: false,
+    applyToBody: true,
+  };
+}
+
+/**
+ * 规则是否可用（`HighlightRule.isValid()`，`HighlightRule.kt:69-78`）：
+ * pattern 非空；正则时必须能编译。
+ *
+ * ⚠️ 本仓用 **JS `RegExp`** 编译校验（上游是 Java `Pattern`），两者语法有差异
+ * （如命名组 `(?<name>…)`、`\\p{…}` 的可用性随 flag 而定）；这里只做「能不能编译」的
+ * 同构校验，不做逐语法翻译。
+ */
+export function highlightRuleIsValid(r: Pick<HighlightRule, 'pattern' | 'isRegex'>): boolean {
+  if (!r.pattern) return false;
+  if (!r.isRegex) return true;
+  try {
+    new RegExp(r.pattern);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 恢复/导入前的规范化（`normalizeForRestore()`，`HighlightRule.kt:81-95`）：
+ * uuid 非法则重生成；style 空则补默认（空 JSON —— 渲染层按默认样式画）；
+ * 超时 <=0 回默认。
+ */
+export function normalizeHighlightRuleForRestore(r: HighlightRule): HighlightRule {
+  const uuid = typeof r.uuid === 'string' ? r.uuid.trim() : '';
+  r.uuid = /^[0-9a-fA-F-]{36}$/.test(uuid) ? uuid.toLowerCase() : newHighlightRuleUuid();
+  r.name = typeof r.name === 'string' ? r.name : '';
+  r.pattern = typeof r.pattern === 'string' ? r.pattern : '';
+  r.style = typeof r.style === 'string' ? r.style : '';
+  if (!r.style.trim()) r.style = '';
+  if (!(r.timeoutMillisecond > 0)) r.timeoutMillisecond = HIGHLIGHT_RULE_DEFAULT_TIMEOUT;
+  return r;
+}
+
+/**
+ * 规则对某本书是否生效（上游 DAO `findEnabledByBook` 的 WHERE 子句，`HighlightRuleDao.kt:26-33`）：
+ * `isEnabled` 且（scope 空，或 scope 包含书名，或 scope 包含源 URL —— **子串包含**）。
+ * ★ 上游在 SQL 里做，本仓规则量小（几十条）⇒ 渲染侧拿全量后用本函数过滤。
+ */
+export function highlightRuleAppliesToBook(
+  r: Pick<HighlightRule, 'isEnabled' | 'scope'>,
+  bookName: string,
+  origin: string,
+): boolean {
+  if (!r.isEnabled) return false;
+  const scope = (r.scope ?? '').trim();
+  if (!scope) return true;
+  return (!!bookName && scope.includes(bookName)) || (!!origin && scope.includes(origin));
+}
+
+/** 上游 `HighlightRuleFile.TYPE`（`HighlightRule.kt:107`）：导入文件的 `type` 字段必须等于它 */
+export const HIGHLIGHT_RULE_FILE_TYPE = 'highlightRule';
+
+/** 导入文件形状（`HighlightRuleFile`，`HighlightRule.kt:102-109`） */
+export interface HighlightRuleFile {
+  type: string | null;
+  rules: Array<HighlightRule | null> | null;
+}
+
+/** 一条导入项的判定（对齐上游 `HighlightRuleImportStatus`） */
+export type HighlightRuleImportStatus = 'new' | 'update' | 'existing';
+
+/** 导入预览的一行：解析后的规则 + 与本地库比对的判定 */
+export interface HighlightRuleImportItem {
+  rule: HighlightRule;
+  status: HighlightRuleImportStatus;
+}
+
+/** `parseHighlightRuleImport` 的结果：成功带 items，失败带 error（不抛异常，调用方直接展示） */
+export interface HighlightRuleImportParse {
+  ok: boolean;
+  items: HighlightRuleImportItem[];
+  error?: string;
+}
+
+/**
+ * 解析高亮规则导入文件并给出**导入预览统计**（对齐 `ImportHighlightRuleViewModel`：
+ * `parseHighlightRuleFile` 严格校验 + `compareImportedHighlightRules` 三态判定）。
+ *
+ * ## 严格校验（照抄上游 `:25-57`，逐字段类型检查）
+ * - 根对象 `type === 'highlightRule'` 且 `rules` 是数组；
+ * - 每条 `uuid` 必须是合法 UUID（大小写不敏感，批内不得重复）；
+ * - `name`/`pattern`/`style` 若出现必须是字符串；`scope` 可为 null/字符串；
+ * - `isRegex`/`isEnabled`/`applyToTitle`/`applyToBody` 若出现必须是布尔；
+ * - `id`/`timeoutMillisecond` 若出现必须是整数；`order` 若出现必须是整数；
+ * - 规范化后 `isValid()` 必须为真（pattern 非空、正则可编译）。
+ *
+ * ## 三态判定（`compareImportedHighlightRules`，`:82-99`）
+ * 按本地库 `uuid.lowercase()` 对齐：本地没有 = `new`；有且**内容完全一致**（忽略 id/order）=
+ * `existing`；有但内容不同 = `update`。
+ */
+export function parseHighlightRuleImport(
+  input: string | unknown,
+  local: readonly HighlightRule[] = [],
+): HighlightRuleImportParse {
+  const fail = (error: string): HighlightRuleImportParse => ({ ok: false, items: [], error });
+  let root: unknown;
+  if (typeof input === 'string') {
+    try {
+      root = JSON.parse(input);
+    } catch {
+      return fail('不是合法的 JSON');
+    }
+  } else {
+    root = input;
+  }
+  if (!root || typeof root !== 'object' || Array.isArray(root)) return fail('根节点不是 JSON 对象');
+  const obj = root as Record<string, unknown>;
+  if (obj['type'] !== HIGHLIGHT_RULE_FILE_TYPE) {
+    return fail(`type 必须是 "${HIGHLIGHT_RULE_FILE_TYPE}"（收到：${JSON.stringify(obj['type']) ?? '无'}）`);
+  }
+  const rawRules = obj['rules'];
+  if (!Array.isArray(rawRules)) return fail('缺少 rules 数组');
+  const seenUuids = new Set<string>();
+  const rules: HighlightRule[] = [];
+  for (let i = 0; i < rawRules.length; i += 1) {
+    const el = rawRules[i];
+    if (!el || typeof el !== 'object' || Array.isArray(el)) return fail(`第 ${i + 1} 条不是对象`);
+    const o = el as Record<string, unknown>;
+    const rawUuid = typeof o['uuid'] === 'string' ? o['uuid'] : '';
+    if (!/^[0-9a-fA-F-]{36}$/.test(rawUuid)) return fail(`第 ${i + 1} 条 uuid 缺失或不是合法 UUID`);
+    const uuid = rawUuid.toLowerCase();
+    if (seenUuids.has(uuid)) return fail(`第 ${i + 1} 条 uuid 重复：${rawUuid}`);
+    seenUuids.add(uuid);
+    for (const f of ['name', 'pattern', 'style'] as const) {
+      const v = o[f];
+      if (v !== undefined && v !== null && typeof v !== 'string') return fail(`第 ${i + 1} 条 ${f} 必须是字符串`);
+    }
+    const scope = o['scope'];
+    if (scope !== undefined && scope !== null && typeof scope !== 'string') {
+      return fail(`第 ${i + 1} 条 scope 必须是字符串或 null`);
+    }
+    for (const f of ['isRegex', 'isEnabled', 'applyToTitle', 'applyToBody'] as const) {
+      const v = o[f];
+      if (v !== undefined && v !== null && typeof v !== 'boolean') return fail(`第 ${i + 1} 条 ${f} 必须是布尔`);
+    }
+    for (const f of ['id', 'timeoutMillisecond', 'order'] as const) {
+      const v = o[f];
+      if (v !== undefined && v !== null && (typeof v !== 'number' || !Number.isInteger(v))) {
+        return fail(`第 ${i + 1} 条 ${f} 必须是整数`);
+      }
+    }
+    const rule = normalizeHighlightRuleForRestore({
+      ...emptyHighlightRule(typeof o['id'] === 'number' ? o['id'] : 0),
+      uuid: rawUuid,
+      name: typeof o['name'] === 'string' ? o['name'] : '',
+      pattern: typeof o['pattern'] === 'string' ? o['pattern'] : '',
+      isRegex: o['isRegex'] === true,
+      scope: typeof o['scope'] === 'string' && o['scope'].trim() ? o['scope'] : null,
+      isEnabled: o['isEnabled'] !== false,
+      style: typeof o['style'] === 'string' ? o['style'] : '',
+      order: typeof o['order'] === 'number' ? o['order'] : HIGHLIGHT_RULE_ORDER_NEW,
+      timeoutMillisecond: typeof o['timeoutMillisecond'] === 'number' ? o['timeoutMillisecond'] : HIGHLIGHT_RULE_DEFAULT_TIMEOUT,
+      applyToTitle: o['applyToTitle'] === true,
+      applyToBody: o['applyToBody'] !== false,
+    });
+    if (!highlightRuleIsValid(rule)) return fail(`第 ${i + 1} 条不可用（pattern 为空或正则无法编译）`);
+    rules.push(rule);
+  }
+  const localByUuid = new Map(local.map((r) => [r.uuid.toLowerCase(), r]));
+  const items = rules.map((rule): HighlightRuleImportItem => {
+    const existing = localByUuid.get(rule.uuid.toLowerCase());
+    const status: HighlightRuleImportStatus =
+      existing == null
+        ? 'new'
+        : highlightRuleContentEquals(existing, rule)
+          ? 'existing'
+          : 'update';
+    return { rule, status };
+  });
+  return { ok: true, items };
+}
+
+/** 导入比对用的内容相等（对齐上游：去掉 id 与 order 后逐字段比对） */
+export function highlightRuleContentEquals(a: HighlightRule, b: HighlightRule): boolean {
+  const strip = (r: HighlightRule) =>
+    JSON.stringify({ ...r, id: 0, order: 0, uuid: r.uuid.toLowerCase() });
+  return strip(a) === strip(b);
+}
+
+/**
+ * 把导入的规则合并进现有库（对齐 DAO `mergeImportedHighlightRules`，`HighlightRuleDao.kt:90-105`）：
+ * 按 `uuid.lowercase()` 对齐 —— 本地有的**覆盖更新**（沿用本地 id），没有的新增；
+ * 合并结果 **order 重新编号 0..n-1**（全量重排，导入顺序在前的新）。
+ */
+export function mergeImportedHighlightRules(
+  current: readonly HighlightRule[],
+  imported: readonly HighlightRule[],
+): HighlightRule[] {
+  const importedByUuid = new Map(imported.map((r) => [r.uuid.toLowerCase(), r]));
+  const currentUuids = new Set(current.map((r) => r.uuid.toLowerCase()));
+  const existing = current.map((local) => {
+    const inc = importedByUuid.get(local.uuid.toLowerCase());
+    return inc ? { ...inc, id: local.id } : { ...local };
+  });
+  const added = imported.filter((r) => !currentUuids.has(r.uuid.toLowerCase())).map((r) => ({ ...r, id: 0 }));
+  return [...existing, ...added].map((r, index) => ({ ...r, order: index }));
+}
+
+/* ------------------------------------------------------------------ *
  * 六、净化/替换规则（对应 `ReplaceRule`，表 replace_rules）  [P2]
  * ------------------------------------------------------------------ */
 
@@ -733,6 +1021,7 @@ export interface ImportResult {
   bookmarks: ImportCounts;
   highlights: ImportCounts;
   replaceRules: ImportCounts;
+  highlightRules: ImportCounts;
   dictRules: ImportCounts;
   bookGroups: ImportCounts;
   readRecords: ImportCounts;

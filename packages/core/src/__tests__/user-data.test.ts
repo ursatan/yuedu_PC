@@ -92,6 +92,7 @@ const READ_PREFS_GLOBAL_KEYS = [
   'audioSkipCloseCredits',
   'shareLayout',
   'highlightLastStyle', // `#256`（PreferKey.highlightLastStyle）
+  'manualReplaceRuleEnabled', // `#261`（AppConfig.manualReplaceRule，默认 false）
 ] as const;
 
 /**
