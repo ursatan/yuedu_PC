@@ -1,0 +1,60 @@
+# 变更日志（2026-10-05 起）
+
+> 前一本 `agent-changelog-2026-10-04.md` 已 48.6KB（超 8000 阈值）⇒ 按命名规则 `agent-changelog-<日期>.md`
+> 换新文件（属 `#263` 挂账的 logs 轮换，旧文件保留不动）。
+
+## #262 —— 2026-10-05 高亮规则 HighlightRule 全链路（961426a）
+
+- 用户指定顺序 `#261` → `#262` → 回主线 `#208` 的 `#262`，本条收口。
+- **契约**（`contract/user-data.ts` +~290 行）：`HighlightRule` 12 字段逐条对齐上游
+  `HighlightRule.kt:23-41`（order 列名 sortOrder、默认 `Int.MIN_VALUE`；timeout 默认 3000）；
+  `newHighlightRuleUuid`（crypto.randomUUID+兜底）/`emptyHighlightRule`/`highlightRuleIsValid`
+  （JS RegExp 编译校验）/`normalizeHighlightRuleForRestore`/`highlightRuleAppliesToBook`
+  （**scope 子串语义** = 上游 DAO `instr(scope,书名)>0 OR instr(scope,源URL)>0`，空=全局）/
+  `parseHighlightRuleImport`（严格逐字段校验 + NEW/UPDATE/EXISTING 三态）/
+  `mergeImportedHighlightRules`（uuid.lowercase 对齐、冲突沿用本地 id、order 全量重编 0..n-1）。
+- **匹配器** `highlight-rule-matcher.ts`：literal indexOf 循环 + regex 全局 exec 循环；
+  超时只在 exec 间检查（上游 DeadlineCharSequence 逐字符，JS 固有限制，注释如实说明）；
+  maxMatches=10000；**未完成整批丢弃**（上游 `ReadBook.kt:292-296`，防翻页闪烁）。
+  ★ **必须走 package.json 深路径 `./highlight-rule-matcher` 导入** —— 根出口连着 user-store 的
+  node:sqlite，进浏览器 bundle 炸 vite build（实测）。
+- **存储**：sqlite `SCHEMA_VERSION 6` 加 `highlightRules` 表（列名对齐 Room：
+  `sortOrder` 存 order；唯一索引 uuid；`ON CONFLICT(uuid) DO UPDATE` **不更新 id**）；
+  json store / import 快照同步；`user-data.test.ts` GLOBAL_KEYS 守卫补 `manualReplaceRuleEnabled`
+  （**#261 遗留缺口**：字段加了没登记守卫测试，95!==94 才发现）。
+- **服务端**：GET/PUT/DELETE `/api/user/highlight-rules`（PUT 缺 uuid 就地补、非法 400
+  `INVALID_RULE`）。
+- **前端**：`user-data.ts` 封装 + `stores/highlight-rules.ts`（enabledFor=isEnabled+scope 筛）+
+  `HighlightRulesDialog`（列表/启停/上移下移交换 sortOrder/导入三态预览/导出剪贴板+下载）+
+  `HighlightRuleEditDialog`（7 预设 + 试匹配预览**与生效同一匹配器**，命中 mark 渲染）+
+  `ReaderOverlay`：`ruleMatches`（正文 titleEnd=0，本仓正文偏移不含标题）+ `titleRuleStyle`
+  （applyToTitle 单独匹配 displayTitle）+ hlSegments 并入规则区间（**规则段 h=null 不可点、
+  不写 highlights 表**，与上游一致）+「创建规则」接真（预填 pattern=高亮文字/scope=书名/样式沿用）
+  + 阅读器「更多 → 高亮规则」（上游 `menu_highlight_rule`）。
+- ★★ **探针（probe-262 29/29）抓到两个真缺陷**：
+  ① **管理对话框模板漏挂 `<HighlightRuleEditDialog>`** —— import 了组件、维护了 editOpen/editDraft
+  状态，模板里没有渲染 ⇒「＋新建/编辑」是死按钮（B2 dlg=false 抓到）；
+  ② **服务端 PUT 响应回显请求里的 id** 而非实际入库 id —— body id=0（走 AUTOINCREMENT）响应回 0、
+  uuid 冲突更新（库内 id 沿用）响应回请求带的 999999 ⇒ 改为 upsert 后**回读库**返回实际 id。
+- 探针维护（UI 改版导致旧选择器过时，非功能回归）：
+  - probe-256 C 段：「创建规则」从「toast 含 #262」改为「编辑框打开 + pattern 预填」（#262 接真）；
+  - probe-146-book-search：① `#/search` 引擎筛选 `.cat-chip` 已换 FilterDropdown（#280）⇒ 改点
+    fd-btn → fd-menu 里「演示源」项（★ 引擎 label 是「演示源」不是 'demo'，ENGINE_LABELS）；
+    ② 工具栏「搜索」「离线缓存」已收进「⋯ 更多」下拉（#258 READER_TOOLS）⇒ 改点
+    `[data-more="search"]`/`[data-more="cache"]`；③ `.rd-pos` 位置指示已移除 ⇒ 跳章判据改 store
+    `chapterIdx===1`。
+- 验证：probe-262 **29/29** · probe-256 **37/0** · probe-146-book **22/0** · probe-273 17/17 ·
+  probe-275 20/20 · probe-278 11/11 · probe-279 18/18 · probe-280 18/18 · core **473/473**（+10）·
+  web **311/311** · typecheck 0 错。
+- **改了服务端 ⇒ bundle 已重打（17.2MB）+ dist 已重建，需重启 3000**。下一号 #282，主线 **#208**。
+
+## 流程坑（本轮再犯/新知）
+
+- **Edit 工具会把整文件行尾统一成 LF**：`packages/core/src/index.ts` 原是 CRLF，Edit 后
+  `git diff --numstat` 变整文件规模（29/26 起步）⇒ git checkout 还原后用 python
+  `io.open(newline='')` 读写转回 CRLF 才落到 5/2。**改完必须 `git diff --numstat` 自检规模**（铁律照旧）。
+- 服务端 sqlite `INSERT ... ON CONFLICT DO UPDATE` 与 AUTOINCREMENT：冲突更新的 insert 尝试
+  也会推 `sqlite_sequence`（A3 带 id=999999 的冲突 PUT 后，A4 的 NULL id 分到 1000000）——
+  id 只需唯一正数，无碍语义，但断言别写死连续值。
+- 外部实例型探针（probe-146-book-search 用 `APP` env 连已跑实例）：按纪律临时实例 =
+  换端口 3534 + 独立 YUEDU_DATA_DIR + book-482 副本 + YUEDU_KV_FILE，跑完 kill 记下的 PID。
