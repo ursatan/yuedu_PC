@@ -49,6 +49,18 @@ const listQuery = computed({
 });
 /** `#287` 搜索浮层开关（范围 = 当前选中的源） */
 const searchOpen = ref(false);
+/**
+ * `#293` 当前选中源**能不能搜** —— 发现页右栏的「⌕ 搜索」按钮以此为准
+ * （用户 2026-10-05：「发现页的搜索按钮也应该是有搜索规则的源才显示，同登录按钮」）。
+ * `hasSearch` 缺失（老 bundle）按能搜处理，避免入口整体消失。
+ */
+const curHasSearch = computed(() => {
+  const id = b.value.sourceId;
+  if (!id) return false;
+  return st.sources.find((s) => s.id === id)?.hasSearch !== false;
+});
+/** 切到「不能搜」的源时把已打开的浮层收掉（否则会停在一个搜不出东西的会话上） */
+watch(curHasSearch, (v) => { if (!v) searchOpen.value = false; });
 const viewMode = computed({
   get: () => b.value.viewMode,
   // ⚠️ 必须走 store 的 `setViewMode`（它负责写 localStorage）——
@@ -691,9 +703,12 @@ watch(
         >
           {{ loginBadge === '已登录' ? '已登录' : '登录' }}
         </button>
-        <!-- `#287` 搜索按钮：弹起搜索浮层（范围 = 当前选中的源；卡片与发现页同款） -->
+        <!-- `#287` 搜索按钮：弹起搜索浮层（范围 = 当前选中的源；卡片与发现页同款）。
+             `#293`（用户 2026-10-05）：**只有具备搜索规则的源**才显示 —— 与左边「登录」按钮
+             同一套门控逻辑（有登录规则才有登录按钮）。没有搜索规则的源点了也没结果，入口不该出现。 -->
         <button
-          class="btn sm" :disabled="!b.sourceId"
+          v-if="b.sourceId && curHasSearch"
+          class="btn sm"
           title="搜索这个源（弹层，结果为发现页同款封面卡片）"
           @click="searchOpen = true"
         >⌕ 搜索</button>

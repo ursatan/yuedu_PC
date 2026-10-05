@@ -30,6 +30,16 @@ const searchFor = ref<SourceInfo | null>(null);
 function hasLogin(s: SourceInfo): boolean {
   return !!s.hasLoginInfo || (!!s.loginKind && s.loginKind !== 'none');
 }
+/**
+ * `#293` 该源**能不能搜**（有没有搜索规则）—— 服务端 `hasSearch` 给的**能力事实**。
+ *
+ * 与 `state.searchEnabled`（用户开关）是两层：能搜的源才有「搜索」滑块与 🔍 入口；
+ * 不能搜的源滑块显示为关闭且点不动（用户 2026-10-05：「有搜索规则的源，滑块才处于启用状态，
+ * 可主动禁用」）。`hasSearch` 缺失（老 bundle）时按「能搜」处理，避免入口整体消失。
+ */
+function canSearch(s: SourceInfo): boolean {
+  return s.hasSearch !== false;
+}
 function onDocClickForOps(): void {
   opsMenuFor.value = '';
 }
@@ -365,7 +375,17 @@ function startEdit(s: SourceInfo) {
             <td class="src-group" :title="s.group">{{ s.group || '—' }}</td>
             <td><span class="tag">{{ st.kindIcon(s.kind) }} {{ s.kind }}</span></td>
             <td><div class="switch" :class="{ on: s.state.enabled }" @click="st.toggle(s.id, 'enabled', !s.state.enabled)"></div></td>
-            <td><div class="switch" :class="{ on: s.state.searchEnabled }" @click="st.toggle(s.id, 'searchEnabled', !s.state.searchEnabled)"></div></td>
+            <!-- `#293` 搜索开关：**只有具备搜索规则的源才处于启用态且可切换**；
+                 没有搜索规则的源显示为关闭（灰）且不可点（title 说明原因）。 -->
+            <td>
+              <div
+                class="switch" :class="{ on: s.state.searchEnabled && canSearch(s), off: !canSearch(s) }"
+                :title="canSearch(s)
+                  ? (s.state.searchEnabled ? '点击禁用搜索' : '点击启用搜索')
+                  : '该源未配置搜索规则（searchUrl），无法搜索'"
+                @click="canSearch(s) && st.toggle(s.id, 'searchEnabled', !s.state.searchEnabled)"
+              ></div>
+            </td>
             <td><div class="switch" :class="{ on: s.state.exploreEnabled }" @click="st.toggle(s.id, 'exploreEnabled', !s.state.exploreEnabled)"></div></td>
             <td style="white-space: nowrap" class="src-ops">
               <!-- `#166` 置顶 / 置底：改上游 `BookSource.customOrder`（`BookSource.kt:46`；
@@ -374,9 +394,10 @@ function startEdit(s: SourceInfo) {
                    `#238`：可同时置顶多个，最后置顶的排最顶；置顶态由服务端名单给出（见 store）。
                    `#282`：置顶的顺序效果在所有页生效（facade listSources 按 customOrder 排）。
                    `#283`：登录/置底/检验/删除收拢进 ⋯更多（删除带确认）。
-                   `#287`：按钮顺序 = 编辑 / 搜索 / 置顶 / ⋯更多；搜索 = 弹层搜本源
-                   （复用发现页封面卡片形态）；置底图标改内联 SVG（与置顶组件同风格）。 -->
-              <button class="btn mini" title="搜索这个源（弹层，结果为发现页同款封面卡片）" @click="searchFor = s">🔍</button>
+                   `#287`：按钮顺序 = 编辑 / 搜索 / 置顶 / ⋯更多；搜索 = 弹层搜本源。
+                   `#293`（用户 2026-10-05）：行内 🔍 **收进 ⋯ 菜单**，且**只有能搜的源**才给这一项
+                   —— 与「登录」（`hasLogin`）完全同一套门控逻辑：能力不具备就不出现入口。
+                   常驻按钮回到 编辑 / 置顶 / ⋯ 三个。 -->
               <button class="btn mini" @click="startEdit(s)">编辑</button>
               <SourcePinButton :id="s.id" block @toggle="(id) => st.togglePin(id)" />
               <button
@@ -384,6 +405,11 @@ function startEdit(s: SourceInfo) {
                 @click.stop="opsMenuFor = opsMenuFor === s.id ? '' : s.id"
               >⋯</button>
               <div v-if="opsMenuFor === s.id" class="src-ops-menu" @click.stop>
+                <button
+                  v-if="canSearch(s)" class="src-ops-mi"
+                  title="搜索这个源（弹层，结果为发现页同款封面卡片）"
+                  @click="searchFor = s; opsMenuFor = ''"
+                >🔍 搜索…</button>
                 <button
                   v-if="hasLogin(s)" class="src-ops-mi"
                   @click="loginFor = { id: s.id, name: s.name || s.id }; opsMenuFor = ''"
@@ -414,6 +440,8 @@ function startEdit(s: SourceInfo) {
 
 <style scoped>
 .src-count { margin-left: auto; font-size: 12px; color: var(--muted); }
+/* `#293` 无搜索规则的源：搜索滑块显示为「不可用」（半透明 + 禁止光标），不参与切换 */
+.switch.off { opacity: 0.35; cursor: not-allowed; }
 /* `#279`/`#280` 引擎/类型下拉已换 FilterDropdown（样式随组件走，高度 32px 与其余控件一致） */
 .src-group-filter :deep(.sg-wrap) { margin-bottom: 0; }
 .v-sep { width: 1px; height: 18px; background: var(--border-strong); }

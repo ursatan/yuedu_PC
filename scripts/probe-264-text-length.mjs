@@ -30,7 +30,9 @@ const PORT = Number(process.env.SMOKE_PORT ?? 3561);
 const APP = `http://127.0.0.1:${PORT}`;
 const CDP = Number(process.env.SMOKE_CDP ?? 9471);
 const REPO = path.resolve('.');
-const TMP = path.resolve('tmp/probe-264-' + String(Date.now() % 100000));
+// 数据目录默认放系统临时目录：本机在仓库 tmp/ 下新建 SQLite 库会卡死在 migrate（见 _probe-env.mjs）
+import { probeTmp } from './_probe-env.mjs';
+const TMP = probeTmp('probe-264');
 let pass = 0, fail = 0;
 function check(ok, msg) {
   if (ok) { pass += 1; console.log('  OK   ' + msg); }

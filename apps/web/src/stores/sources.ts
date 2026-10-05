@@ -241,7 +241,12 @@ export const useSourcesStore = defineStore('sources', () => {
     return list;
   });
 
-  const eligible = computed(() => sources.value.filter((s) => s.state.enabled && s.state.searchEnabled).length);
+  /**
+   * 可搜索源计数（顶栏「可搜索 N」）。
+   * `#293` 加上 `hasSearch` 判据：源**没有搜索规则**时，`searchEnabled` 是默认值 true 并不代表
+   * 它真能搜 —— 只按开关统计会让这个数字虚高（用户点进去发现一堆源搜不出东西）。
+   */
+  const eligible = computed(() => sources.value.filter((s) => s.state.enabled && s.state.searchEnabled && s.hasSearch !== false).length);
   const allActions = computed(() => {
     const set = new Set<string>();
     for (const e of engines.value) for (const c of e.capabilities) set.add(c);

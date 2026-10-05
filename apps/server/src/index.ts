@@ -298,6 +298,21 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
     // 没有 exploreUrl 的源在 Legado 发现页里根本不出现。
     hasExplore: s.kind === 'legado' ? Boolean((str('exploreUrl') ?? '').trim()) : true,
     /**
+     * `#293` **是否具备搜索能力**（源列表的「搜索」滑块 / 🔍 按钮、发现页的 ⌕ 搜索按钮
+     * 全部以它为准 —— 没有搜索规则的源点了也没结果，入口不该出现）。
+     *
+     * ## 判据逐字对齐引擎（`engine-legado/src/engine.ts:1986`）
+     * `tpl = rule.searchUrl || rule.ruleSearch?.searchUrl || ''` —— 引擎就是这么取搜索
+     * 请求模板的，空模板 ⇒ 搜不出任何东西。所以这里用**同一个表达式**判，不另立标准。
+     * CMS（AppleCMS）与内置演示源恒可搜（它们的搜索请求是引擎按站点形态拼的，不依赖源里的 url）。
+     */
+    hasSearch: s.kind === 'legado'
+      ? Boolean(
+        (str('searchUrl') ?? '').trim()
+        || String(((raw['ruleSearch'] ?? {}) as Record<string, unknown>)['searchUrl'] ?? '').trim(),
+      )
+      : true,
+    /**
      * `#237` **源类型**（文本 / 音频 / 图片 / 文件 / 视频）—— 发现页与规则工坊的筛选下拉要用。
      *
      * ## 数据来源：上游 `BookSource.bookSourceType`（`BookSource.kt:41`，默认 0）
@@ -2582,15 +2597,25 @@ app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?:
       Connection: 'keep-alive',
     });
     let closed = false;
+    /**
+     * `#292` **中止信号**：客户端断开（关弹窗 / 切页 / 网络重置）时 abort，
+     * 让 `hub.aggregateSearch` **未开始**的源立刻不搜。
+     *
+     * 为什么只靠 `closed` 不够：`closed` 只挡住「往响应里写」，`for await` 里 `break`
+     * 只是不再消费事件 —— worker 是 `void Promise.all(workers)` 独立起的循环，照旧把队列里
+     * 剩下的源全跑完（用户实测：关掉浮层再点另一个源搜索会很卡，就是前一波还在占带宽）。
+     */
+    const ac = new AbortController();
     res.on('close', () => {
       closed = true;
+      ac.abort();
     });
     const send = (ev: EngineEvent) => {
       if (!closed) res.write(`data: ${JSON.stringify(ev)}\n\n`);
     };
 
     try {
-      for await (const ev of hub.aggregateSearch(keyword, { kinds, groups, limit, concurrency, sourceIds, page })) {
+      for await (const ev of hub.aggregateSearch(keyword, { kinds, groups, limit, concurrency, sourceIds, page, signal: ac.signal })) {
         if (closed) break;
         send(ev);
       }

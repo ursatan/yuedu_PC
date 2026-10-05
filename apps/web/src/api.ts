@@ -31,6 +31,16 @@ export interface SourceInfo {
   /** 是否具备发现能力（legado：有 exploreUrl/ruleExplore 规则；CMS 恒 true） */
   hasExplore?: boolean;
   /**
+   * `#293` **是否具备搜索能力**（legado：`searchUrl` 或 `ruleSearch.searchUrl` 非空；
+   * CMS/演示源恒 true）。判据与引擎取搜索模板的表达式逐字一致（服务端 `publicSource`）。
+   *
+   * ⚠️ 与 `state.searchEnabled` **正交**：`hasSearch` 是「**能不能**搜」（能力事实，
+   * 源里没写搜索规则就是不能），`searchEnabled` 是「**要不要**搜」（用户开关）。
+   * 源列表的「搜索」滑块以 `hasSearch` 为准（不能搜的源显示关闭且不可点），
+   * 它与「启用」滑块（`enabled`）的口径一致：能力门 + 用户开关两层。
+   */
+  hasSearch?: boolean;
+  /**
    * `#237` **源类型**（内容形态，**不是**引擎 kind）：文本 / 音频 / 图片 / 文件 / 视频。
    * 来自上游 `BookSource.bookSourceType`（服务端已按 `mapKind` 口径映射好）。
    * ⚠️ 与 `kind` 正交：`kind` = 引擎（legado/maccms/demo），`sourceType` = 内容形态。
@@ -106,13 +116,22 @@ export async function aggregateSearch(
   keyword: string,
   opts: { kinds?: string[]; groups?: string[]; limit?: number; concurrency?: number;
           /** `#273` 源白名单：只搜这几个（idle 懒加载 / 单源翻页） */
-          sourceIds?: string[]; page?: number } = {},
+          sourceIds?: string[]; page?: number;
+          /**
+           * `#292` 中止信号：弹层/对话框关闭 ⇒ abort。
+           *
+           * ⚠️ 不能进 body（`JSON.stringify` 会把 `AbortSignal` 序列化成 `{}`）——
+           * 所以这里显式解构出来只给 fetch 用（与 `runAction` 同一处理）。
+           */
+          signal?: AbortSignal } = {},
   onEvent: (ev: EngineEvent) => void,
 ): Promise<void> {
+  const { signal, ...rest } = opts;
   const r = await fetch(`${BASE}/aggregate/search`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ keyword, ...opts }),
+    body: JSON.stringify({ keyword, ...rest }),
+    signal,
   });
   if (!r.body) return;
   const reader = r.body.getReader();

@@ -344,6 +344,20 @@ export const useReaderStore = defineStore('reader', () => {
    * 不清则打开另一本书时目录仍高亮上一本的章节（实测症状「目录定位到第 3 章」，跨多个源）。
    */
   const chapterIdx = ref(-1);
+  /**
+   * `#294` **上次读到第几章**（0 基；-1 = 无进度）—— 与 {@link chapterIdx} 分开存。
+   *
+   * ## 为什么不能直接用 `chapterIdx`
+   * `chapterIdx` 是「**当前打开的正文**是哪一章」，没打开正文时恒 -1。而「详情页」正是
+   * 这种情况：从书架点进详情（`openShelfBook(b, { read: false })`）不会打开任何章节，
+   * `chapterIdx` 保持 -1 ⇒ 目录里**没有一章是选中态**、也不会滚到进度处
+   * （用户 2026-10-05 实测：「书架书籍打开详情页，目录列表：当前阅读章节应该在可视区域，
+   * 且处于选中态」）。
+   *
+   * `lastReadIdx` 由书架记录（`lastChapter.payload.chapterUrl` 优先，回落 `lastIdx`）算出来，
+   * **不打开正文、不写任何阅读状态**；目录高亮在「未打开正文」时用它、打开正文后用 `chapterIdx`。
+   */
+  const lastReadIdx = ref(-1);
 
   /* ---------------- 阅读偏好（`#145`）：字号 / 主题 / 排版 —— 本地缓存 + 服务端 ----------------
    * 策略与书架/分组**同一份**（`utils/server-sync.ts`）：启动读服务端 → 服务端非默认以服务端为准 →
@@ -2107,6 +2121,8 @@ export const useReaderStore = defineStore('reader', () => {
       detailErr.value = '详情加载失败：' + String(e instanceof Error ? e.message : e);
     } finally {
       detailLoading.value = false;
+      // `#294` 目录到位 ⇒ 同步「上次读到哪」，详情页的目录据此高亮 + 滚到该章
+      syncLastReadIdx();
     }
   }
 
@@ -2384,12 +2400,42 @@ export const useReaderStore = defineStore('reader', () => {
     chapter.value = null;
     detailErr.value = '';
     chapterIdx.value = -1;
+    lastReadIdx.value = -1; // `#294` 换书必须一并清（否则目录高亮串到上一本的进度章）
   }
   function close() {
     open.value = false;
     chapter.value = null;
     detail.value = null;
     chapterIdx.value = -1;
+    lastReadIdx.value = -1;
+  }
+
+  /**
+   * `#294` 从书架记录里算出「上次读到第几章」（-1 = 算不出）。
+   * 口径与「继续阅读」的定位**同一套**：`lastChapter.payload.chapterUrl` 优先
+   * （标题会变、下标会因目录更新漂移，URL 最稳），再回落 payload 深比较，最后回落 `lastIdx`。
+   */
+  function resolveProgressIdx(
+    b: { lastChapter?: { payload: unknown }; lastIdx?: number },
+    chs: Array<{ payload: unknown }>,
+  ): number {
+    if (!chs.length) return -1;
+    const want = (b.lastChapter?.payload ?? {}) as { chapterUrl?: string };
+    let idx = want.chapterUrl
+      ? chs.findIndex((c) => (c.payload as { chapterUrl?: string } | undefined)?.chapterUrl === want.chapterUrl)
+      : -1;
+    if (idx < 0 && b.lastChapter) {
+      idx = chs.findIndex((c) => JSON.stringify(c.payload) === JSON.stringify(b.lastChapter!.payload));
+    }
+    if (idx < 0 && b.lastIdx !== undefined && b.lastIdx < chs.length) idx = b.lastIdx;
+    return idx;
+  }
+
+  /** `#294` 详情/目录就绪后同步「上次读到哪」—— 详情页据此高亮该章并滚进可视区（**不打开正文**） */
+  function syncLastReadIdx(): void {
+    const chs = detail.value?.chapters ?? [];
+    const b = shelf.value.find((x) => x.key === currentKey.value);
+    lastReadIdx.value = b && chs.length ? resolveProgressIdx(b, chs) : -1;
   }
 
   /** 打开详情（搜索/发现卡片「详情」按钮） */
@@ -2471,19 +2517,21 @@ export const useReaderStore = defineStore('reader', () => {
       }
       noteTocLoaded(detail.value?.chapters?.length ?? 0);
       const chs = detail.value?.chapters ?? [];
-      if (read && b.lastChapter && chs.length) {
-        // 优先按**章节 URL** 定位（标题会变、索引会因目录更新而漂移，URL 最稳）
-        const want = (b.lastChapter.payload ?? {}) as { chapterUrl?: string };
-        let idx = want.chapterUrl ? chs.findIndex((c) => (c.payload as { chapterUrl?: string } | undefined)?.chapterUrl === want.chapterUrl) : -1;
-        if (idx < 0) idx = chs.findIndex((c) => JSON.stringify(c.payload) === JSON.stringify(b.lastChapter!.payload));
-        if (idx < 0 && b.lastIdx !== undefined && b.lastIdx < chs.length) idx = b.lastIdx;
-        if (idx >= 0) void openChapter(chs[idx]!);
-      }
+      /**
+       * `#294` 「上次读到哪」**两条路径都要算**（原先只在 `read` 分支里算）——
+       * 详情页（`read: false`）同样要把它高亮出来并滚进可视区，用户 2026-10-05 明确要求。
+       * 定位口径见 {@link resolveProgressIdx}；这里不打开正文，也不写任何阅读状态。
+       */
+      const lastIdx0 = chs.length ? resolveProgressIdx(b, chs) : -1;
+      lastReadIdx.value = lastIdx0;
+      if (read && lastIdx0 >= 0) void openChapter(chs[lastIdx0]!);
     } catch (e) {
       // 本地有数据时网络失败不该把已有目录抹掉（离线也能继续读）
       detailErr.value = detailFromCache.value ? '' : '详情加载失败：' + String(e instanceof Error ? e.message : e);
     } finally {
       detailLoading.value = false;
+      // `#294` 异常路径也同步一次（本地有缓存时 detail 仍可用）
+      syncLastReadIdx();
     }
   }
 
@@ -2743,7 +2791,7 @@ export const useReaderStore = defineStore('reader', () => {
 
   return {
     firstReadableIndex,
-    open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx,
+    open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx, lastReadIdx,
     // 阅读偏好（`#145`：字号 / 主题 / 排版 —— 本地缓存 + 服务端）
     prefs, readerFont, themeMode, readerColors, readerColorSetName, readerStyleVars, readerTitleVars, readerTipVars, tipVarsOf, prefersDark,
     // `#249` 整个阅读界面的背景（页眉+正文+页脚共用；`.se-scroll` 用）

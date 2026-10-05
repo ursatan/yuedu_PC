@@ -96,7 +96,13 @@ function onDocClick(e: MouseEvent): void {
   histOpen.value = false;
 }
 onMounted(() => document.addEventListener('click', onDocClick));
-onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
+onBeforeUnmount(() => {
+  document.removeEventListener('click', onDocClick);
+  // `#292` 组件被整个卸载（如从源管理切走路由）⇒ 同样中止搜索会话
+  ac?.abort();
+  ac = null;
+  dropPending();
+});
 
 /* ---------------- `#288` 滚动到底自动加载下一页（发现页同款：IO 哨兵 + scroll 兜底 + 不足一屏自动续载） ---------------- */
 /** 已拉到的页码（doSearch 归 1；loadNext 递增） */
@@ -117,6 +123,61 @@ function itemKey(it: RawSearchItem): string {
   return String(it['title'] ?? '') + '\u0000' + String((it['payload'] as Record<string, unknown> | undefined)?.['bookUrl'] ?? '');
 }
 
+/* ---------------- `#292` 渲染合批（修「搜索很卡」） ---------------- */
+/**
+ * items 事件**不逐条写响应式状态**，先攒进普通对象，120ms 提交一次（本轮收尾时再强刷一次）。
+ *
+ * 为什么必须合批：`bySrc` 是响应式的，`hits` 是从它算出来的 computed —— `aggregatePerSrc`
+ * 要遍历**全部**已到条目。旧实现每收到一条 items 就 `bySrc.value[sid] = [...]`（整体换新对象），
+ * 一次 30 源搜索会重算 + 重渲染**几十次**，条目越多单次越贵 ⇒ 事件数 × 条目数 的二次方开销，
+ * 表现就是「搜索时界面一顿一顿」。
+ *
+ * ⚠️ `srcMs`（响应时间排序用的每源耗时）仍按**事件到达那一刻**记，不受合批影响 ——
+ * 否则排序信号会被加上最多 `FLUSH_MS` 的假延迟，把「哪个源快」判错。
+ */
+let pending: Record<string, RawSearchItem[]> = {};
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+const FLUSH_MS = 120;
+/** 立即把缓冲提交到响应式状态（本轮结束/关闭会话时必须调，否则最后一批结果看不到） */
+function flushNow(): void {
+  if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
+  const p = pending;
+  pending = {};
+  const keys = Object.keys(p);
+  if (!keys.length) return;
+  const next = { ...bySrc.value };
+  for (const sid of keys) next[sid] = [...(next[sid] ?? []), ...(p[sid] ?? [])];
+  bySrc.value = next;
+}
+function dropPending(): void {
+  pending = {};
+  if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
+}
+function pushItems(sid: string, arr: RawSearchItem[]): void {
+  if (!arr.length) return;
+  (pending[sid] ??= []).push(...arr);
+  if (flushTimer === null) flushTimer = setTimeout(flushNow, FLUSH_MS);
+}
+
+/**
+ * `#292` 当前搜索会话的中止句柄。
+ * · 关闭浮层 / 发起新搜索 ⇒ `abort()`：本会话**未开始**的源不再搜（服务端 `res.close → abort`
+ *   后，facade 的 worker 循环会在下一个源之前退出）。
+ * · 这也回答「关掉浮层再点另一个源搜索，前一个会干扰吗」：会 —— 旧代码里前一发**照跑到底**，
+ *   两波一起抢带宽。现在关掉即中止（已在途的那 ≤ concurrency 个源会跑完，见 facade 注释）。
+ */
+let ac: AbortController | null = null;
+/**
+ * `#292` 搜索会话序号。
+ *
+ * ⚠️ 为什么需要它（探针实测抓到的缺陷）：中止后 `doSearch` 的 `finally` 里
+ * `if (ac === myAc) loading = false` **不成立**（关闭时已把 `ac` 置空）⇒ `loading` 卡在
+ * `true` 不放。后果有两个，都很隐蔽：① 重开浮层一直显示「⏳ 正在搜索…」；
+ * ② **搜索按钮 `:disabled="loading"` ⇒ 之后点搜索根本没反应**（用户会以为界面卡死）。
+ * 用序号判定「我是不是最新那一次」才能安全收尾。
+ */
+let seq = 0;
+
 async function loadNext(): Promise<void> {
   const k = searchedKw.value.trim();
   if (loadingNext || loading.value || !hasMore.value || !k || !ids.value.length) return;
@@ -127,16 +188,16 @@ async function loadNext(): Promise<void> {
     let got = 0;
     await aggregateSearch(
       k,
-      { sourceIds: ids.value, concurrency: 8, page: nextPage },
+      { sourceIds: ids.value, concurrency: 8, page: nextPage, signal: ac?.signal },
       (ev) => {
         if (ev.type === 'items') {
           const sid = String(ev.sourceId);
-          const prev = bySrc.value[sid] ?? [];
-          // `#291` 只收「本源此前没见过的」条目；全是重复 ⇒ got=0 ⇒ 判到底
-          const seen = new Set(prev.map(itemKey));
+          // `#291` 只收「本源此前没见过的」条目；全是重复 ⇒ got=0 ⇒ 判到底。
+          // ⚠️ 去重池必须把**还没提交的缓冲**也算上（`#292` 合批后 pending 里可能有上一批）
+          const seen = new Set([...(bySrc.value[sid] ?? []), ...(pending[sid] ?? [])].map(itemKey));
           const fresh = ((ev.items ?? []) as RawSearchItem[]).filter((it) => !seen.has(itemKey(it)));
           got += fresh.length;
-          if (fresh.length) bySrc.value[sid] = [...prev, ...fresh];
+          pushItems(sid, fresh);
         }
       },
     );
@@ -145,8 +206,10 @@ async function loadNext(): Promise<void> {
     if (got > 0) page.value = nextPage;
     else hasMore.value = false;
   } catch (e) {
+    if (ac?.signal.aborted) return; // `#292` 主动中止不是错误
     status.value = '翻页出错：' + String(e instanceof Error ? e.message : e);
   } finally {
+    flushNow();
     loadingMore.value = false;
     loadingNext = false;
   }
@@ -190,12 +253,26 @@ function onBodyScroll(): void {
 }
 
 watch(() => props.open, (open) => {
-  if (!open) { histOpen.value = false; return; }
+  // `#292` 会话收尾统一在这里：中止 + 序号自增（让在途 doSearch 的 finally 失效）+
+  // 清掉三个「进行中」标志（否则 `loading` 卡住会把搜索按钮一直禁掉，见 `seq` 的注释）
+  seq += 1;
+  loading.value = false;
+  loadingMore.value = false;
+  loadingNext = false;
+  if (!open) {
+    histOpen.value = false;
+    // `#292` 关闭 = 会话结束：中止未完成的搜索（否则它会一直跑下去，和下一次搜索抢带宽）
+    ac?.abort();
+    ac = null;
+    dropPending();
+    return;
+  }
   // `#291`（用户 2026-10-05）：打开 = **全新会话** —— 输入框 / 结果 / 页码全部清空，
   // **绝不自动搜索**。此前「范围变了 ⇒ 用 searchedKw 自动重搜」是换源弹窗的语义
   //（换源是「打开即搜」），浮层不是换源：必须用户输入关键词、点搜索才发起。
   // 这同时修掉「换源后重开 ⇒ 自动对上一次的关键词发起搜索」的 bug。
   kw.value = '';
+  dropPending();
   bySrc.value = {};
   page.value = 0;
   hasMore.value = false;
@@ -209,6 +286,12 @@ async function doSearch(): Promise<void> {
   // `#288` 输入框随开随清 ⇒ 「⟳ 刷新」在框空时回落到上次搜索的关键词（= 重新拉取本轮结果）
   const k = (kw.value.trim() || searchedKw.value).trim();
   if (!k || !ids.value.length) return;
+  // `#292` 新搜索先中止上一次 + 丢弃上一轮未提交的缓冲（防串台）
+  ac?.abort();
+  const myAc = new AbortController();
+  ac = myAc;
+  const mySeq = ++seq;
+  dropPending();
   loading.value = true;
   status.value = '搜索中…';
   searched.value = true;
@@ -222,26 +305,30 @@ async function doSearch(): Promise<void> {
   try {
     await aggregateSearch(
       k,
-      { sourceIds: ids.value, concurrency: 8 },
+      { sourceIds: ids.value, concurrency: 8, signal: myAc.signal },
       (ev) => {
+        if (myAc.signal.aborted) return; // 已被新一轮/关闭取代 ⇒ 丢弃在途事件
         if (ev.type === 'items') {
           const sid = String(ev.sourceId);
           const arr = (ev.items ?? []) as RawSearchItem[];
           got += arr.length;
-          bySrc.value[sid] = [...(bySrc.value[sid] ?? []), ...arr];
+          pushItems(sid, arr);
         } else if (ev.type === 'scan') {
           loading.value = false; // scan = 终态事件
           status.value = '';
         }
       },
     );
+    flushNow();
     // `#288` 有收成 ⇒ 可能还有下一页；收尾后做一次「不足一屏自动续载」
     hasMore.value = got > 0;
     void fillViewport();
   } catch (e) {
+    flushNow();
+    if (myAc.signal.aborted) return; // `#292` 主动中止（关窗/换关键词）不是错误
     status.value = '搜索出错：' + String(e instanceof Error ? e.message : e);
   } finally {
-    loading.value = false;
+    if (seq === mySeq) loading.value = false; // `#292` 序号判「我还是不是最新那一次」
   }
 }
 
@@ -325,8 +412,18 @@ function readMergedFirst(hit: MergedHit): void {
             </div>
           </div>
         </div>
-        <button class="btn primary" :disabled="loading" @click="doSearch">{{ loading ? '⏳ 搜索中…' : '⌕ 搜索' }}</button>
-        <button class="btn" :disabled="loading || !searched" title="用当前输入的关键词重新搜索" @click="doSearch">⟳ 刷新</button>
+        <!-- `#292` 搜索中**不禁用**搜索按钮（`#295` 修正）。
+             点它 = 中止当前搜索并立刻重开一发（`doSearch` 里 `ac?.abort()` + `seq` 自增已实现
+             「后发取代先发」）。为什么不禁用：搜索挂在某个慢源上时可能几十秒不出结果，
+             按钮一灰用户就**没有任何中止手段**，只能关掉浮层重开；而「按钮点不动」这个
+             **症状**与 `#292` 修掉的「`loading` 卡死 ⇒ 按钮永久禁掉」**完全一样**，
+             用户分不出是「忙」还是「坏了」。禁用只换来「防连点」，代价是丢掉中止能力。 -->
+        <button
+          class="btn primary"
+          :title="loading ? '正在搜索：点击可中止当前搜索并重新搜索' : '搜索'"
+          @click="doSearch"
+        >{{ loading ? '⏳ 搜索中…' : '⌕ 搜索' }}</button>
+        <button class="btn" :disabled="!searched" title="用当前输入的关键词重新搜索" @click="doSearch">⟳ 刷新</button>
       </div>
 
       <div ref="bodyEl" class="dlg-body" @scroll.passive="onBodyScroll">
@@ -426,7 +523,18 @@ function readMergedFirst(hit: MergedHit): void {
 .poster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 14px 12px; }
 .pcard { min-width: 0; }
 .poster-wrap { position: relative; cursor: pointer; }
-.poster { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 8px; display: block; background: var(--bg-2); }
+.poster {
+  width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 8px; display: block;
+  /* ★ `#292` 必须写 `background-color` **长写**，不能写 `background` 简写。
+     简写会把 `background-size`/`background-position` 重置成 `auto`/`0% 0%`，
+     而生成封面的底图缩放正是靠 `CoverImage` 里 `.cv-gen { background-size: cover }` 做的
+     （那条是 scoped 样式，编译后与这里同为 (0,2,0) 特异性 ⇒ **谁在样式表里靠后谁赢**）。
+     一旦简写写在这里，底图就退回**原始尺寸**（内置默认封面 600×900）绘制，
+     表现就是用户实测的「默认占位封面只显示了图片的左上角一小块」。
+     ⚠️ `styles/theme.css` 的 `.poster`/`.item-card .cover` 早有同一条血泪注释（`#186`），
+        这里是第三次踩同一个坑 —— 新写封面容器样式时**一律用长写**。 */
+  background-color: var(--bg-2);
+}
 .pc-title {
   margin-top: 6px; font-size: 12.5px; font-weight: 600; color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;

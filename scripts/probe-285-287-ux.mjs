@@ -15,14 +15,15 @@
  *    ★ B 段用 fetch 桩拦 `/api/aggregate/search` 注入合成 SSE（双源、作者不同）——
  *      沙箱里只有一个离线可出数的源（内置演示源），不桩就没有「其它源」可验；
  *      桩只拦这一条 URL，进 dialog 的真实代码路径（事件解析 / 归并 / 渲染）原样跑。
- * C. **搜索浮层 + 操作列**（`#287`）：
- *    C1 源管理行内按钮顺序 = 🔍搜索 / 编辑 / 置顶(SVG) / ⋯更多；
+ * C. **搜索浮层 + 操作列**（`#287`，`#293` 起 🔍 收进 ⋯）：
+ *    C1 源管理行内常驻按钮 = 编辑 / 置顶(SVG) / ⋯更多 共 3 个；
  *    C2 ⋯ 菜单「置底」是内联 SVG（与置顶组件同风格）；
- *    C3 点行内 🔍 ⇒ 搜索浮层打开（范围 = 源：演示源）；
+ *    C3 点 ⋯ 菜单里的「🔍 搜索…」⇒ 搜索浮层打开（范围 = 源：演示源）；
  *    C4 输入关键词搜索 ⇒ 发现页同款封面卡片（.pcard）出现；⟳ 刷新按钮在且可点；
  *    C5 发现页右栏标题行有「⌕ 搜索」按钮，点开同一浮层。
  *
- * 纪律：临时实例 + 独立数据目录（不碰 3000）；模板字符串内注释不能有反引号。
+ * 纪律：临时实例 + 独立数据目录（不碰 3000）；模板字符串内注释不能有反引号
+ *      （改完先跑 `pnpm check:probes`，50ms 就能发现这个错，别等跑两分钟）。
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -32,7 +33,9 @@ const PORT = Number(process.env.SMOKE_PORT ?? 3537);
 const APP = 'http://127.0.0.1:' + PORT;
 const CDP = Number(process.env.SMOKE_CDP ?? 9451);
 const REPO = path.resolve('.');
-const TMP = path.resolve('tmp/probe-285-' + String(Date.now() % 100000));
+// 数据目录默认放系统临时目录：本机在仓库 tmp/ 下新建 SQLite 库会卡死在 migrate（见 _probe-env.mjs）
+import { probeTmp } from './_probe-env.mjs';
+const TMP = probeTmp('probe-285');
 let pass = 0, fail = 0;
 function check(ok, msg) {
   if (ok) { pass += 1; console.log('  OK   ' + msg); }
@@ -388,10 +391,10 @@ async function main() {
       }));
     })()`;
     const c1 = await evalJs(rowSel);
-    check(Array.isArray(c1) && c1.length === 4
-      && c1[0].title.includes('搜索这个源') && c1[1].t === '编辑'
-      && c1[2].svg === true && c1[3].t === '⋯',
-      '★ 行内按钮顺序 = 🔍搜索 / 编辑 / 置顶(SVG) / ⋯更多（' + JSON.stringify(c1) + '）');
+    // `#293` 起行内不再直露 🔍（收进 ⋯ 菜单）⇒ 常驻 = 编辑 / 置顶(SVG) / ⋯ 共 3 个
+    check(Array.isArray(c1) && c1.length === 3
+      && c1[0].t === '编辑' && c1[1].svg === true && c1[2].t === '⋯',
+      '★ 行内常驻按钮 = 编辑 / 置顶(SVG) / ⋯更多 共 3 个（`#293` 起 🔍 收进 ⋯）（' + JSON.stringify(c1) + '）');
 
     // C2 ⋯ 菜单「置底」是内联 SVG
     await evalJs(`(() => {
@@ -409,11 +412,19 @@ async function main() {
     await evalJs(`document.body.click(); 'ok'`); // 收菜单
     await sleep(300);
 
-    // C3 行内 🔍 ⇒ 搜索浮层（范围 = 该源）
+    // C3 ⋯ 菜单里的「🔍 搜索…」⇒ 搜索浮层（范围 = 该源）
+    // ⚠️ `#293` 起行内不再有 🔍 按钮（收进 ⋯）——旧版这里直接 `td.src-ops > button[title*="搜索这个源"]`
+    //    点不到任何东西（`btn` 为 null 却不报错），下一段的断言就只会看到「浮层没开」。
     await evalJs(`(() => {
       const row = [...document.querySelectorAll('tbody tr')].find((r) => (r.textContent || '').includes('演示源'));
-      const btn = row && row.querySelector('td.src-ops > button[title*="搜索这个源"]');
-      if (btn) btn.click();
+      const more = row && [...row.querySelectorAll('td.src-ops > button')].find((b) => (b.textContent || '').trim() === '⋯');
+      if (more) more.click();
+      return 'ok';
+    })()`);
+    await sleep(350);
+    await evalJs(`(() => {
+      const item = [...document.querySelectorAll('.src-ops-menu .src-ops-mi')].find((b) => (b.textContent || '').includes('搜索'));
+      if (item) item.click();
       return 'ok';
     })()`);
     await sleep(600);
@@ -423,7 +434,7 @@ async function main() {
       if (!h) return null;
       return { sub: (h.querySelector('.sub') && h.querySelector('.sub').textContent.trim()) || '' };
     })()`);
-    check(!!c3 && c3.sub.includes('源：演示源'), '★ 行内 🔍 ⇒ 浮层打开，范围标注 = ' + JSON.stringify(c3 && c3.sub));
+    check(!!c3 && c3.sub.includes('源：演示源'), '★ ⋯ 菜单「🔍 搜索…」⇒ 浮层打开，范围标注 = ' + JSON.stringify(c3 && c3.sub));
 
     // C4 搜索出发现页同款封面卡片 + 刷新可点
     await evalJs(`(() => {

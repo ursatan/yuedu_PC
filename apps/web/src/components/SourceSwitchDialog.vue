@@ -19,7 +19,7 @@
  * ## 限定同类源
  * 只搜当前类型（book/video 互不串源）—— 换源必须换到「能打开同一种详情」的源。
  */
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { aggregateSearch } from '../api';
 import { aggregatePerSrc, itemAuthorKey, type MergedHit, type RawSearchItem } from '../utils/search-merge';
 import { useSourcesStore } from '../stores/sources';
@@ -95,16 +95,58 @@ const sortedHits = computed<MergedHit[]>(() => {
 const switchable = computed(() => sortedHits.value.filter((h) => h.sources.some((s) => s.sourceId !== props.currentSourceId)));
 
 watch(() => props.open, (open) => {
+  // `#292` 会话收尾：序号自增让在途请求的 finally 失效 + 清掉 loading
+  //（否则关闭时中止后 `loading` 会卡在 true，重开一直转圈；同 SourceSearchDialog 的注释）
+  seq += 1;
+  loading.value = false;
   // `#286` 换了书（keyword 变）⇒ 旧结果是别的书的，必须重搜；同书重开沿用会话
   if (open && (!searched.value || searchedKw.value !== props.keyword)) void doSearch();
+  // `#292` 关闭 = 会话结束：中止未完成的搜索（旧代码里它会**照跑到底**，与下一次搜索抢带宽，
+  // 用户实测「换源搜索很卡」有一部分就是它）。换源弹窗与搜索浮层同属一类，一并修。
+  if (!open) { ac?.abort(); ac = null; dropPending(); }
 });
 /** 换分组 = 对该分组内的源重新发起搜索（用户 2026-10-05 明确要求） */
 watch(groupSel, () => { if (props.open) void doSearch(); });
 /** `#289` 改搜索源数 = 范围变了 ⇒ 已搜过就重搜（同换分组的语义） */
 watch(maxSrcs, () => { if (props.open && searched.value) void doSearch(); });
 
+/* ---------------- `#292` 渲染合批 + 可中止（与 SourceSearchDialog 同一套，理由见那边注释） ----------------
+ * 换源是 30 源 × 每条源多个 items 的搜索，逐条写响应式状态会让归并 computed 反复全量重算。 */
+let pending: Record<string, RawSearchItem[]> = {};
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+const FLUSH_MS = 120;
+function flushNow(): void {
+  if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
+  const p = pending;
+  pending = {};
+  const keys = Object.keys(p);
+  if (!keys.length) return;
+  const next = { ...bySrc.value };
+  for (const sid of keys) next[sid] = [...(next[sid] ?? []), ...(p[sid] ?? [])];
+  bySrc.value = next;
+}
+function dropPending(): void {
+  pending = {};
+  if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
+}
+function pushItems(sid: string, arr: RawSearchItem[]): void {
+  if (!arr.length) return;
+  (pending[sid] ??= []).push(...arr);
+  if (flushTimer === null) flushTimer = setTimeout(flushNow, FLUSH_MS);
+}
+/** `#292` 当前搜索会话的中止句柄 + 序号（见 SourceSearchDialog 里 `seq` 的注释） */
+let ac: AbortController | null = null;
+let seq = 0;
+onBeforeUnmount(() => { seq += 1; ac?.abort(); ac = null; dropPending(); });
+
 async function doSearch(): Promise<void> {
   if (!props.keyword.trim() || !targetIds.value.length) return;
+  // `#292` 新搜索先中止上一次 + 丢弃上一轮缓冲（换分组/改源数会连续触发，不能串台）
+  ac?.abort();
+  const myAc = new AbortController();
+  ac = myAc;
+  const mySeq = ++seq;
+  dropPending();
   loading.value = true;
   searched.value = true;
   searchedKw.value = props.keyword;
@@ -115,19 +157,26 @@ async function doSearch(): Promise<void> {
     await aggregateSearch(
       props.keyword.trim(),
       // ★ 源白名单 = 分组筛过后的同类源（前 30）。白名单模式服务端跳过 limit 截断（`#273`）。
-      { kinds: ENGINE_KINDS_BY_ITEM[props.kind] ?? [props.kind], sourceIds: targetIds.value, concurrency: 8 },
+      // ★ `#292` 并发 8→4：这是本仓唯一的「网络护栏」（facade 侧 `limit = concurrency`）。
+      //   30 个源 × 8 并发会把上行带宽和连接数打满、连浏览其它页面都变卡；
+      //   降到 4 后总耗时变化不大（瓶颈是慢源），但界面明显更顺。
+      { kinds: ENGINE_KINDS_BY_ITEM[props.kind] ?? [props.kind], sourceIds: targetIds.value, concurrency: 4, signal: myAc.signal },
       (ev) => {
+        if (myAc.signal.aborted) return; // 已被新一轮/关闭取代 ⇒ 丢弃在途事件
         if (ev.type === 'items') {
           const sid = String(ev.sourceId);
           if (srcMs.value[sid] === undefined) srcMs.value[sid] = Date.now() - t0;
-          bySrc.value[sid] = [...(bySrc.value[sid] ?? []), ...((ev.items ?? []) as RawSearchItem[])];
+          pushItems(sid, (ev.items ?? []) as RawSearchItem[]);
         } else if (ev.type === 'scan') {
           loading.value = false; // scan = 终态事件
         }
       },
     );
+  } catch {
+    /* `#292` 中止（关闭/重搜）或出错 ⇒ 静默；loading 由 finally 收 */
   } finally {
-    loading.value = false;
+    flushNow();
+    if (seq === mySeq) loading.value = false; // `#292` 序号判「我还是不是最新那一次」
   }
 }
 
@@ -190,7 +239,14 @@ function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
           <option :value="9999">全部（{{ pool.length }}）</option>
         </select>
         <span class="sw-scope">对 {{ targetIds.length }} 个源搜索</span>
-        <button class="btn sm" :disabled="loading" title="对当前分组内的源重新搜索" @click="doSearch">⟳ 重新搜索</button>
+        <!-- `#295` 同 `SourceSearchDialog`：搜索中**不禁用**重新搜索按钮（点它 = 中止当前这一发
+             并立刻重开）。禁用会让「慢源挂住」时的用户没有中止手段，且症状与
+             `#292` 修掉的「`loading` 卡死 ⇒ 按钮永久禁掉」无法区分。 -->
+        <button
+          class="btn sm"
+          :title="loading ? '正在搜索：点击可中止当前搜索并重新搜索' : '对当前分组内的源重新搜索'"
+          @click="doSearch"
+        >⟳ 重新搜索</button>
       </div>
 
       <div class="dlg-body">

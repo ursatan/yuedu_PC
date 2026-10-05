@@ -32,7 +32,9 @@ const PORT = Number(process.env.SMOKE_PORT ?? 3539);
 const APP = 'http://127.0.0.1:' + PORT;
 const CDP = Number(process.env.SMOKE_CDP ?? 9453);
 const REPO = path.resolve('.');
-const TMP = path.resolve('tmp/probe-288-' + String(Date.now() % 100000));
+// 数据目录默认放系统临时目录：本机在仓库 tmp/ 下新建 SQLite 库会卡死在 migrate（见 _probe-env.mjs）
+import { probeTmp } from './_probe-env.mjs';
+const TMP = probeTmp('probe-288');
 let pass = 0, fail = 0;
 function check(ok, msg) {
   if (ok) { pass += 1; console.log('  OK   ' + msg); }
@@ -81,6 +83,36 @@ async function clickSel(sel) {
 async function nav(hash, ms = 3500) {
   await evalJs('location.hash = ' + JSON.stringify(hash) + '; true');
   await sleep(ms);
+}
+
+/**
+ * 从源管理某一行打开搜索浮层。
+ *
+ * ⚠️ `#293` 起行内不再直露 🔍（收进 ⋯ 菜单）⇒ 老写法
+ * `td.src-ops > button[title*="搜索这个源"]` **再也点不到东西**：`btn` 为 null 但代码写了
+ * `if (btn)` ⇒ **静默不点、不报错**，紧接着 `.ss-bar .kw` 取到 null ⇒ 页面抛 TypeError
+ * ⇒ 整个 D 段崩掉（本轮就这么白跑一轮）。所以这里先点 ⋯、再点菜单里的「搜索」，
+ * 并且**点不到就抛**（不再 `if (btn)` 静默吞掉）。
+ */
+async function openSrcSearch(rowText) {
+  const opened = await evalJs(`(() => {
+    const row = [...document.querySelectorAll('tbody tr')].find((r) => (r.textContent || '').includes(${JSON.stringify(rowText)}));
+    if (!row) return 'no-row';
+    const more = [...row.querySelectorAll('td.src-ops > button')].find((b) => (b.textContent || '').trim() === '⋯');
+    if (!more) return 'no-dots';
+    more.click();
+    return 'ok';
+  })()`);
+  if (opened !== 'ok') throw new Error('打开 ⋯ 失败：' + opened);
+  await sleep(350);
+  const clicked = await evalJs(`(() => {
+    const item = [...document.querySelectorAll('.src-ops-menu .src-ops-mi')].find((b) => (b.textContent || '').includes('搜索'));
+    if (!item) return 'no-item';
+    item.click();
+    return 'ok';
+  })()`);
+  if (clicked !== 'ok') throw new Error('⋯ 菜单里点「搜索」失败：' + clicked);
+  await sleep(600);
 }
 
 function findChromium() {
@@ -380,13 +412,7 @@ async function main() {
     await sleep(1500);
     await nav('#/source-mgr', 2500);
     await evalJs(`localStorage.removeItem('yuedu.srcSearchHistory'); 'ok'`); // 干净起点
-    await evalJs(`(() => {
-      const row = [...document.querySelectorAll('tbody tr')].find((r) => (r.textContent || '').includes('演示源'));
-      const btn = row && row.querySelector('td.src-ops > button[title*="搜索这个源"]');
-      if (btn) btn.click();
-      return 'ok';
-    })()`);
-    await sleep(600);
+    await openSrcSearch('演示源');
     // D1 第一次搜索（桩按 page）
     await evalJs(STUB_PAGES);
     await evalJs(`(() => {
@@ -401,13 +427,7 @@ async function main() {
     // 关 → 重开 ⇒ 输入框已清空（结果会话保留）
     await evalJs(`(() => { const m = [...document.querySelectorAll('.mask')].find((x) => (x.textContent || '').includes('⌕ 搜索')); const x = m && m.querySelector('.dlg-head .btn.ghost'); if (x) x.click(); return 'ok'; })()`);
     await sleep(400);
-    await evalJs(`(() => {
-      const row = [...document.querySelectorAll('tbody tr')].find((r) => (r.textContent || '').includes('演示源'));
-      const btn = row && row.querySelector('td.src-ops > button[title*="搜索这个源"]');
-      if (btn) btn.click();
-      return 'ok';
-    })()`);
-    await sleep(600);
+    await openSrcSearch('演示源');
     const d1 = await evalJs(`({
       kw: (document.querySelector('.ss-bar .kw') && document.querySelector('.ss-bar .kw').value) || '',
       cards: document.querySelectorAll('.mask .pcard').length,

@@ -31,7 +31,9 @@ const PORT = Number(process.env.SMOKE_PORT ?? 3571);
 const APP = `http://127.0.0.1:${PORT}`;
 const CDP = Number(process.env.SMOKE_CDP ?? 9481);
 const REPO = path.resolve('.');
-const TMP = path.resolve('tmp/probe-259-' + String(Date.now() % 100000));
+// 数据目录默认放系统临时目录：本机在仓库 tmp/ 下新建 SQLite 库会卡死在 migrate（见 _probe-env.mjs）
+import { probeTmp } from './_probe-env.mjs';
+const TMP = probeTmp('probe-259');
 let pass = 0;
 let fail = 0;
 const check = (ok, msg) => {

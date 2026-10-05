@@ -1050,6 +1050,50 @@ function scrollSideToCurrent(): void {
   const cur = el.querySelector<HTMLElement>('.is-cur');
   if (cur) cur.scrollIntoView({ block: 'center' });
 }
+
+/**
+ * `#294` 目录项是不是「当前章」（内联目录 + 侧栏目录**共用这一个判据**，不许各写一份）。
+ *
+ * · 音频书：看「正在播放的那一条」（原有语义，未改动）；
+ * · 已打开正文（`r.chapter` 非空）⇒ `r.chapterIdx`（当前正文的章号）；
+ * · **详情页**（从书架点「详情」进来，没打开正文）⇒ `r.lastReadIdx`（书架记录里的进度章）。
+ *   ⚠️ 用户 2026-10-05 实测：「书架书籍打开详情页，目录列表：当前阅读章节应该在可视区域，
+ *      且处于选中态」—— 此前只认 `chapterIdx`，而详情页恒为 -1 ⇒ 一章都不高亮、也不滚动。
+ */
+function isCurChapter(i: number): boolean {
+  // ⚠️ 必须写 `.value`：这段判据原来直接写在 `:class` 表达式里，模板中 ref **会自动解包**；
+  //   搬进 `<script setup>` 的函数后就**不会**了 —— `isAudio` / `playingThis` 是 ComputedRef
+  //   **对象**，永远为真 ⇒ 所有章节都落进音频分支 ⇒ `audio.index === …` 对谁都不成立 ⇒
+  //   **一章都不高亮**（连原本正常的音频模式也一起坏掉）。上一轮就是这么把 `#294` 做成了哑弹：
+  //   `vue-tsc` 不会报（条件恒真是合法 TS），只有真浏览器探针能抓到。
+  if (isAudio.value) return playingThis.value && audio.index === readableIdxOf(r.detail?.chapters ?? [], i);
+  return (r.chapter ? r.chapterIdx : r.lastReadIdx) === i;
+}
+
+/** `#294` 详情页**内联目录**容器（要滚动的是它自己，不是整个详情页） */
+const detailTocEl = ref<HTMLElement | null>(null);
+/**
+ * `#294` 把详情页内联目录里的当前章滚进可视区。
+ *
+ * ⚠️ **不能用 `scrollIntoView`**：那会把**所有**可滚动祖先一起滚（`.se-scroll` 也跟着动）
+ * ⇒ 详情页一打开就自己往下跳一段，观感像「页面自己跑了」。这里只改列表自己的 `scrollTop`
+ * （用 getBoundingClientRect 差值算目标偏移，避开 offsetParent 不确定的问题）。
+ */
+function scrollDetailTocToCurrent(): void {
+  const el = detailTocEl.value;
+  if (!el) return;
+  const cur = el.querySelector<HTMLElement>('.is-cur');
+  if (!cur) return;
+  const cr = cur.getBoundingClientRect();
+  const lr = el.getBoundingClientRect();
+  const delta = cr.top - lr.top - (el.clientHeight - cr.height) / 2;
+  el.scrollTop = Math.max(0, el.scrollTop + delta);
+}
+/** 目录/进度变化 ⇒ 重新把当前章滚进视野（`r.detail` 到位那一拍 DOM 还没渲染，故等 nextTick） */
+watch(
+  [() => r.detail?.chapters?.length, () => r.chapter, () => r.lastReadIdx, () => r.chapterIdx],
+  () => { void nextTick(scrollDetailTocToCurrent); },
+);
 function openSide(tab: 'toc' | 'bookmarks' | 'highlights' | 'search' = 'toc'): void {
   sideTab.value = tab;
   sidePanel.value = true;
@@ -2810,7 +2854,7 @@ watch(
               <span class="rd-order-label" :class="{ on: tocDesc }">倒序</span>
             </div>
           </div>
-          <div class="rd-toc">
+          <div class="rd-toc" ref="detailTocEl">
             <template v-for="({ ch, i }) in tocList" :key="i">
               <!-- 卷标题行（TocRule.isVolume）：分节标题，无正文页 -->
               <div v-if="ch.isVolume" class="rd-ch rd-vol" :data-tip="r.tocTitleAt(i)">{{ r.tocTitleAt(i) }}</div>
@@ -2818,7 +2862,7 @@ watch(
                    只在真被截断时才弹；见 components/HoverTip.vue） -->
               <button
                 v-else class="rd-ch"
-                :class="{ 'is-cur': isAudio ? (playingThis && audio.index === readableIdxOf(r.detail.chapters ?? [], i)) : r.chapterIdx === i }"
+                :class="{ 'is-cur': isCurChapter(i) }"
                 :disabled="!isAudio && r.contentLoading" :data-tip="r.tocTitleAt(i)" @click="onTocClick(ch, i)"
               >
                 <span class="t">{{ r.tocTitleAt(i) }}</span>
@@ -2885,7 +2929,7 @@ watch(
                 <div v-if="ch.isVolume" class="rd-ch rd-vol" :data-tip="r.tocTitleAt(i)">{{ r.tocTitleAt(i) }}</div>
                 <button
                   v-else class="rd-ch"
-                  :class="{ 'is-cur': isAudio ? (playingThis && audio.index === readableIdxOf(r.detail?.chapters ?? [], i)) : r.chapterIdx === i }"
+                  :class="{ 'is-cur': isCurChapter(i) }"
                   :data-tip="r.tocTitleAt(i)"
                   @click="onTocClick(ch, i); sidePanel = false"
                 >
@@ -3620,7 +3664,15 @@ watch(
 .rd-ch .badge { flex: none; font-size: 10px; padding: 0 4px; border-radius: 3px; margin-left: 4px; }
 .rd-ch .badge.vip { background: #b8860b; color: #fff; }
 .rd-ch .badge.pay { background: #a33; color: #fff; }
-.rd-ch.is-cur { outline: 1px solid var(--accent, #4c8bf5); }
+/* `#294` 「当前章」的选中态：只描个边在密集目录里根本认不出来（用户 2026-10-05 实测
+   「应该处于选中态」）⇒ 补成「品牌色底 + 加粗 + 左侧竖条」，与源管理/发现页的选中样式同一观感。 */
+.rd-ch.is-cur {
+  outline: 1px solid var(--accent, #4c8bf5);
+  background: var(--brand-soft, rgba(76, 139, 245, 0.14));
+  color: var(--brand, #4c8bf5);
+  font-weight: 700;
+  box-shadow: inset 3px 0 0 0 var(--accent, #4c8bf5);
+}
 .rd-sub { margin-top: 14px; opacity: .85; }
 .rd-sub summary { cursor: pointer; font-size: 12px; }
 .rd-sub-body { white-space: pre-wrap; font-size: .9em; line-height: 1.7; }

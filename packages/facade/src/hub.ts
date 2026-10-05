@@ -1184,6 +1184,19 @@ export class EngineHub {
     opts: { kinds?: string[]; groups?: string[]; concurrency?: number; page?: number; limit?: number;
             /** `#273` 源白名单：给了就**只搜这几个**（idle 懒加载 / 单源翻页用 —— 点哪个源搜哪个，不惊动整池） */
             sourceIds?: string[];
+            /**
+             * `#292` **中止信号** —— 调用方（服务端 SSE 路由）在客户端断开时 abort。
+             *
+             * ## 为什么必须有（不是可选优化）
+             * 此前「客户端关掉弹窗 ⇒ 服务端继续把 30 个源全跑完」。原因：消费者 `break` 出
+             * `for await` 只是**不再取事件**，而 worker 是 `void Promise.all(workers)` 起出去的
+             * 独立异步循环，`break` 根本碰不到它们 ⇒ 队列里剩下的源照跑不误（继续占带宽、
+             * 占引擎 CPU，并且**干扰紧接着发起的下一次搜索**——用户实测「关掉再点另一个源搜索、
+             * 感觉很卡」）。有了 `signal` 后：**未开始**的源立刻不搜，正在跑的那一批（≤ concurrency）
+             * 跑完即停。想连「正在跑的那一批」也立刻断，需要把 signal 一路透传到引擎的 HTTP 层，
+             * 那是引擎契约的改动，本期不做（如实说明，不假装已彻底取消）。
+             */
+            signal?: AbortSignal;
             onEvent?: (e: EngineEvent) => void } = {},
   ): AsyncGenerator<EngineEvent> {
     const page = opts.page ?? 1;
@@ -1232,6 +1245,8 @@ export class EngineHub {
 
     const worker = async (): Promise<void> => {
       while (queue.length) {
+        // `#292` 中止信号：客户端断开 ⇒ 未开始的源立刻不再搜（已发出的那一批仍会跑完）
+        if (opts.signal?.aborted) break;
         const s = queue.shift()!;
         let ok = false;
         try {

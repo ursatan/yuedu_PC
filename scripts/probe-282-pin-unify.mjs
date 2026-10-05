@@ -7,11 +7,13 @@
  *    A1 导入 3 个 mock demo 源；A2 POST order 置顶 M1 ⇒ GET 列表 M1 排 M2/M3 之前；
  *    A3 防空转：GET ?kind=demo（搜索页候选池口径）同样 M1 在 M2/M3 前；
  *    A4 UI：发现页左栏源列表第一 = M1；A5 UI：搜索页 store 聚合候选第一 = M1。
- * B. **源管理操作列收拢**（`#283`）：
- *    B1 常驻按钮恰好 = 置顶图标 + 编辑 + ⋯（置底/验/删不再直露）；
- *    B2 无登录源（M1）的 ⋯ 菜单 = 置底/检验/删除（**无**「登录」）；
+ * B. **源管理操作列收拢**（`#283`，`#293` 起 🔍 也进了 ⋯）：
+ *    B1 常驻按钮恰好 = 编辑 + 置顶图标 + ⋯（🔍/置底/检验/删除都不直露）；
+ *    B2 无登录源（M1）的 ⋯ 菜单 = 🔍搜索/置底/检验/删除（**无**「登录」）；
  *    B3 配了 loginUrl 的源（M2）菜单**多出**「登录」；
  *    B4 点「删除」⇒ 原生 confirm 文案含源名（CDP 自动接受）⇒ 服务端真少一条。
+ *    ⚠️ B1 的数量随 UI 收拢变过两次（`#287` 3→4、`#293` 4→3）—— 改操作列时**必须**同步这里，
+ *       否则会拿「探针陈旧」去怀疑一个正常改动（本轮就白跑了一轮回归）。
  * C. **下拉数字/箭头居右**（`#284`）：
  *    C1 源管理引擎/类型 fd-btn 的 ▾ 贴右（与分组组件 sg-btn 同布局）；
  *    C2 设置→外观→界面主题下拉的 ▾ 贴右。
@@ -26,7 +28,9 @@ const PORT = Number(process.env.SMOKE_PORT ?? 3536);
 const APP = `http://127.0.0.1:${PORT}`;
 const CDP = Number(process.env.SMOKE_CDP ?? 9450);
 const REPO = path.resolve('.');
-const TMP = path.resolve('tmp/probe-282-' + String(Date.now() % 100000));
+// 数据目录默认放系统临时目录：本机在仓库 tmp/ 下新建 SQLite 库会卡死在 migrate（见 _probe-env.mjs）
+import { probeTmp } from './_probe-env.mjs';
+const TMP = probeTmp('probe-282');
 let pass = 0, fail = 0, skipped = 0;
 function check(ok, msg) {
   if (ok) { pass += 1; console.log('  OK   ' + msg); }
@@ -263,9 +267,14 @@ async function main() {
       };
     })()`);
     check(btnInfo.found === true, '找到 M1 行');
-    // `#287` 起常驻按钮 = 🔍搜索 / 编辑 / 置顶(SVG，textContent 空) / ⋯更多 共 4 个
-    check(btnInfo.found && btnInfo.labels.length === 4 && !/置底|删|验/.test(btnInfo.labels.join(',')),
-      '★ 常驻按钮恰好 4 个（#287 加 🔍：' + JSON.stringify(btnInfo.labels) + '），置底/验/删不再直露');
+    /**
+     * `#287` 起常驻按钮 = 🔍搜索 / 编辑 / 置顶(SVG，textContent 空) / ⋯更多 共 4 个；
+     * **`#293` 起 🔍 收进 ⋯ 菜单**（判据：源有搜索规则才给这一项）⇒ 常驻回 3 个。
+     * 下面紧接的两条断言正好从正面证明「🔍 到了 ⋯ 里、且只在有搜索规则的源上出现」，
+     * 所以这里只钉「不再直露置底/检验/删除」，不重复数 🔍。
+     */
+    check(btnInfo.found && btnInfo.labels.length === 3 && !/置底|删|验|搜索/.test(btnInfo.labels.join(',')),
+      '★ 常驻按钮恰好 3 个（编辑 / 置顶 / ⋯；#293 起 🔍 收进 ⋯：' + JSON.stringify(btnInfo.labels) + '），置底/验/删不再直露');
     // 开 M1 的 ⋯ 菜单（真实鼠标点行内最后一个按钮）
     const moreClick = await evalJs(`(() => {
       const rows = [...document.querySelectorAll('tbody tr')];
