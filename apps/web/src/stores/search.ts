@@ -40,6 +40,12 @@ const newScope = (): PerSrcScope => ({ pages: [], totalCount: 0, noMore: false, 
 /** 聚合搜索状态：切页 / 进详情后返回，保留上次结果（对齐 OmniFlow S7 会话保持）。 */
 export const useSearchStore = defineStore('search', () => {
   const keyword = ref('');
+  /**
+   * `#279` a4：最近一次**实际发起**的搜索词（doSearch 真正跑起来才写）。
+   * 与 `keyword`（输入框双向绑定，边打字边变）分开 —— 空态/统计文案用它，
+   * 否则「刚输入还没点搜索」就会显示「没有命中「kw」（成功 0/0）」，提示失真。
+   */
+  const searchedKeyword = ref('');
   const searching = ref(false);
   const status = ref('');
   const elapsedMs = ref(0);
@@ -205,6 +211,7 @@ export const useSearchStore = defineStore('search', () => {
   async function doSearch(kw?: string) {
     if (kw !== undefined) keyword.value = kw;
     if (!keyword.value.trim()) return;
+    searchedKeyword.value = keyword.value.trim(); // `#279` a4：从这一刻起才算「搜过」
     // ★ 同词重搜 = 全新请求：清掉上次全部 scope/状态/游标（OmniFlow `reset()` 同语义）
     perSrc.value = {};
     sourceStatus.value = {};
@@ -349,7 +356,7 @@ export const useSearchStore = defineStore('search', () => {
   }
 
   return {
-    keyword, searching, status, elapsedMs, scan, failedOpen,
+    keyword, searchedKeyword, searching, status, elapsedMs, scan, failedOpen,
     // `#275` 三级筛选
     scopeEngine, scopeType, scopeGroup,
     // `#277` 源列表单源定搜

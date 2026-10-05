@@ -86,13 +86,12 @@ const srcChips = computed<CatOption[]>(() => {
     const s = scopedSources.value.find((x) => x.id === ss.pickedSourceId);
     return s ? [{ label: s.name, rawLabel: s.name, value: s.id }] : [];
   }
-  return [
-    { label: '全部', value: '' },
-    ...scopedSources.value.map((s) => {
-      const n = ss.sourceStatus[s.id]?.count ?? 0;
-      return { label: n > 0 ? `${s.name} ${n}` : s.name, rawLabel: s.name, value: s.id };
-    }),
-  ];
+  // `#279` a2：移除「全部」chip —— 它绑定的「回聚合视图」已由结果区类型 tab +
+  // 单源工具条「返回聚合结果」按钮覆盖，留着只会让人疑惑它指向哪个页面
+  return scopedSources.value.map((s) => {
+    const n = ss.sourceStatus[s.id]?.count ?? 0;
+    return { label: n > 0 ? `${s.name} ${n}` : s.name, rawLabel: s.name, value: s.id };
+  });
 });
 const curChip = computed<CatOption | null>(() => {
   const id = ss.viewSourceId;
@@ -110,7 +109,9 @@ const stOk = computed(() => Object.values(ss.sourceStatus).filter((s) => s.statu
 const stPending = computed(() => Object.values(ss.sourceStatus).filter((s) => s.status === 'pending').length);
 const stDead = computed(() => Object.values(ss.sourceStatus).filter((s) => s.status === 'dead').length);
 const stIdle = computed(() => ss.idleSourceIds.length);
-const searchStarted = computed(() => ss.candidates.length > 0 || !!ss.keyword);
+// `#279` a4：判据 = 是否**真的发起过**搜索（searchedKeyword 只在 doSearch 落地时写）；
+// 旧判据 `!!ss.keyword` 会把「正在输入」当「搜过」⇒ 空态误报「没有命中「kw」（成功 0/0）」
+const searchStarted = computed(() => !!ss.searchedKeyword);
 const hitsCapped = computed(() => ss.filteredHits.length >= 200); // aggregatePerSrc maxHits=200 截断上限
 
 /** 从归并引用组装「原始 item 形状」—— 详情/阅读入口复用同一份打开逻辑 */
@@ -161,6 +162,17 @@ const kindGroups = computed(() => {
     }))
     .sort((a, b) => b.hits.length - a.hits.length);
 });
+
+/* ---------------- `#279` a1：结果分 tab（书籍/漫画/影视…） ----------------
+ * kindGroups 天然只含**有结果**的类型 ⇒ 「没有结果的不显示 tab」自动成立；
+ * 默认选中组数最多的一类（排在第一位），点击 tab 切换 —— 不再一次性平铺所有类型。
+ */
+const activeKind = ref('');
+watch(kindGroups, (gs) => {
+  // 当前选中的类型在新结果里消失（重新搜索/筛选变化）⇒ 回落到组数最多的那类
+  if (!gs.some((g) => g.kind === activeKind.value)) activeKind.value = gs[0]?.kind ?? '';
+}, { immediate: true });
+const activeGroup = computed(() => kindGroups.value.find((g) => g.kind === activeKind.value) ?? null);
 
 /** 来源 chip 文案 = **源名**（不是书名 —— `#275` 用户实测纠偏）+ 出结果耗时 */
 function srcName(id: string): string {
@@ -306,7 +318,7 @@ onBeforeUnmount(() => io?.disconnect());
         <!-- `#277` 实时统计行（OmniFlow 口径）；`#278` 补**全量原始条数**：
              组数是 dedup 后的，漫画源分话/重复数据 135 条只涨极少组 —— 条数并排才看得见「全量」 -->
         <span v-if="searchStarted && !ss.status.startsWith('搜索出错')" class="status live-stats">
-          命中 {{ ss.filteredHits.length }}{{ hitsCapped ? '+' : '' }} 组 · {{ ss.rawHitCount }} 条<template v-if="ss.keyword">「{{ ss.keyword }}」</template> · {{ ss.searching ? '搜索中…' : '完成' }}
+          命中 {{ ss.filteredHits.length }}{{ hitsCapped ? '+' : '' }} 组 · {{ ss.rawHitCount }} 条<template v-if="ss.searchedKeyword">「{{ ss.searchedKeyword }}」</template> · {{ ss.searching ? '搜索中…' : '完成' }}
           ｜成功完成：{{ stOk }}/{{ ss.candidates.length }}
           ｜搜索中：{{ stPending }}
           ｜待手动点击：{{ stIdle }}<template v-if="stDead">｜失败：{{ stDead }}</template>
@@ -329,7 +341,7 @@ onBeforeUnmount(() => io?.disconnect());
            否则 0 条的源（死源/搜索中）会命中下面全局空态，内容区「不更新」（#275 用户实测） -->
       <div v-if="!ss.viewSourceId && !ss.viewHitCount && !ss.searching" class="card empty">
         <template v-if="searchStarted">
-          没有命中「{{ ss.keyword }}」<template v-if="stDead">（成功 {{ stOk }}/{{ ss.candidates.length }} · 失败 {{ stDead }}）</template><template v-else>（成功 {{ stOk }}/{{ ss.candidates.length }}）</template>
+          没有命中「{{ ss.searchedKeyword }}」<template v-if="stDead">（成功 {{ stOk }}/{{ ss.candidates.length }} · 失败 {{ stDead }}）</template><template v-else>（成功 {{ stOk }}/{{ ss.candidates.length }}）</template>
           <div class="empty-sub">调整三级筛选或关键词后重新聚合搜索；也可在「源列表」选中单源单独搜。</div>
         </template>
         <template v-else>
@@ -337,14 +349,24 @@ onBeforeUnmount(() => io?.disconnect());
         </template>
       </div>
 
-      <!-- 聚合视图：按类型分组（书籍 共N组「kw」），同作品跨源合并为一张卡 -->
+      <!-- 聚合视图：`#279` a1 结果分 tab —— 每个有结果的类型一个 tab（无结果的不出现），
+           tab 上带 组数·条数；选中 tab 内保留分组头（`#278` 的全量条数口径不变） -->
       <template v-else-if="!ss.viewSourceId">
-        <template v-for="g in kindGroups" :key="g.kind">
+        <div v-if="kindGroups.length" class="kind-tabs">
+          <button
+            v-for="g in kindGroups" :key="g.kind"
+            class="ktab" :class="{ on: g.kind === activeKind }"
+            @click="activeKind = g.kind"
+          >
+            {{ g.label }}<span class="kt-n">{{ g.hits.length }}{{ hitsCapped ? '+' : '' }} 组 · {{ g.raw }} 条</span>
+          </button>
+        </div>
+        <template v-if="activeGroup">
           <div class="grp-head" :title="hitsCapped ? '已达聚合显示上限 200 组，仅展示可信度最高的前 200 组' : ''">
-            <b>{{ g.label }}</b>
-            <span class="gh-n">共 {{ g.hits.length }}{{ hitsCapped ? '+' : '' }} 组 · {{ g.raw }} 条「{{ ss.keyword }}」</span>
+            <b>{{ activeGroup.label }}</b>
+            <span class="gh-n">共 {{ activeGroup.hits.length }}{{ hitsCapped ? '+' : '' }} 组 · {{ activeGroup.raw }} 条「{{ ss.searchedKeyword }}」</span>
           </div>
-          <div v-for="hit in g.hits" :key="hit.dedupId" class="item-card">
+          <div v-for="hit in activeGroup.hits" :key="hit.dedupId" class="item-card">
             <div class="cover-wrap">
               <CoverImage class="cover" :cover="String(hit.cover ?? '')" :source-id="String(hit.sources[0]?.sourceId ?? '')" :title="hit.title" :index="0" @click="openMerged(hit)" />
               <!-- 悬浮操作条（`#276`：与发现页内容卡片**同款** —— 底部渐变条 + ghost/primary 双按钮横排）：
@@ -383,7 +405,7 @@ onBeforeUnmount(() => io?.disconnect());
       <!-- 单源视图：该源结果 1→3 列自适应 + 滚动到底自动翻页 -->
       <template v-else>
         <div class="single-head">
-          <span class="sh-q">🔍 当前查询: <b>「{{ ss.keyword }}」</b></span>
+          <span class="sh-q">🔍 当前查询: <b>「{{ ss.searchedKeyword }}」</b></span>
           <span class="sh-meta">
             （{{ singleScope?.totalCount ?? 0 }} 条命中 · 已拉 {{ singleScope?.cursor ?? 0 }} 页{{ singleScope?.noMore ? ' · 已到底' : '' }}）
           </span>
@@ -479,6 +501,18 @@ onBeforeUnmount(() => io?.disconnect());
 .grp-head b { font-size: 14px; }
 .gh-n { font-size: 12px; color: var(--muted); }
 
+/* `#279` a1：结果类型 tab（书籍/漫画/影视…），只渲染有结果的类型 */
+.kind-tabs { display: flex; gap: 8px; margin: 2px 2px 10px; overflow-x: auto; }
+.ktab {
+  flex: none; display: inline-flex; align-items: center; gap: 7px;
+  padding: 7px 14px; border-radius: 9px; cursor: pointer; font-size: 13px;
+  background: var(--bg-2); border: 1px solid var(--border); color: var(--muted);
+  white-space: nowrap;
+}
+.ktab:hover { color: var(--text); }
+.ktab.on { background: var(--brand-soft); border-color: var(--acc-dim); color: var(--brand); }
+.kt-n { font-size: 11px; font-family: var(--mono); opacity: 0.78; }
+
 /* 卡片封面悬浮操作条（`#276` 照抄发现页；`#277` 结果卡较小 ⇒ 双按钮**竖排**一上一下，
    靠右对齐不遮书名区） */
 .cover-wrap { position: relative; flex: none; border-radius: 10px; overflow: hidden; }
@@ -520,6 +554,8 @@ onBeforeUnmount(() => io?.disconnect());
   margin: 0 2px 10px; padding: 9px 12px;
   background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px;
   font-size: 12.5px;
+  /* `#279` a3：工具条固定在滚动容器顶部，不随内容滚走（sticky 于最近滚动祖先 .result-scroll） */
+  position: sticky; top: 0; z-index: 6;
 }
 .sh-q b { color: var(--text); }
 .sh-meta { color: var(--muted); }

@@ -107,6 +107,12 @@ export const useSourcesStore = defineStore('sources', () => {
    */
   const wsSourceType = ref<'' | SourceType>('');
 
+  /**
+   * `#279` 源管理页的源类型筛选（引擎下拉之后那一级；口径同工坊 `wsSourceType`）：
+   * maccms 源恒为 `video`（服务端 `sourceTypeOf` 硬事实），筛了没意义 ⇒ 只在 legado 下生效。
+   */
+  const srcSourceType = ref<'' | SourceType>('');
+
   /** 引擎选项（从已加载的源里取实际出现过的；`demo` 排除 —— 它是内置演示源，不算真源） */
   const engineOptions = computed(() => {
     const seen = new Map<string, number>();
@@ -192,6 +198,8 @@ export const useSourcesStore = defineStore('sources', () => {
    *   这与上一条规则是同一个道理（否则又是「选中却 0 条」）。
    */
   watch(srcKind, () => {
+    // `#279`：引擎一变，已选源类型多半失效 ⇒ 清掉（否则下拉里挂着却 0 条）
+    srcSourceType.value = '';
     if (!hasSourceGroup(srcGroupOptions.value, srcGroup.value)) srcGroup.value = '';
   });
 
@@ -209,6 +217,8 @@ export const useSourcesStore = defineStore('sources', () => {
         (s.name ?? '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q) || (s.comment ?? '').toLowerCase().includes(q));
     }
     if (srcKind.value !== 'all') list = list.filter((s) => s.kind === srcKind.value);
+    // `#279` 源类型（同工坊口径：maccms 恒 video ⇒ 只在 legado 引擎下生效）
+    if (srcKind.value === 'legado' && srcSourceType.value) list = list.filter((s) => typeOf(s) === srcSourceType.value);
     // 分组匹配走唯一实现（多组分隔符 / 「未分组」哨兵的语义只写一遍，见 source-groups.ts）
     if (srcGroup.value) list = list.filter((s) => matchSourceGroup(s, srcGroup.value));
     if (srcOnlyEnabled.value) list = list.filter((s) => s.state.enabled);
@@ -391,6 +401,7 @@ export const useSourcesStore = defineStore('sources', () => {
   return {
     sources, engines, loaded,
     srcQuery, srcGroup, srcKind, srcSort, srcOnlyEnabled, srcOnlyError,
+    srcSourceType, // `#279` 源管理页源类型筛选
     srcGroupOptions, srcGroupPool, kindCounts, shownSources, eligible, allActions,
     // 规则工坊左栏（与源管理页的那组刻意分开，见 wsQuery 注释）
     wsQuery, wsGroup,

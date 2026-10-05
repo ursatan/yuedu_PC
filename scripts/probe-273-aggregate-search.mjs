@@ -217,15 +217,15 @@ async function main() {
     check(!!c2 && c2.cursor >= 2, '★ C2 滚动到底自动翻页：cursor 推进到 ' + c2?.cursor + '（无需点按钮）');
     check(!!c2 && c2.cards >= 4, '★ C2-b 页内原始条目不合并：第 2 页已渲染（' + c2?.cards + ' 张卡）');
 
-    /* ===== C3：回聚合视图（`#276`：分类条「全部」chip） ===== */
+    /* ===== C3：回聚合视图（`#279` a2：分类条「全部」chip 已移除 ⇒ 走单源工具条「返回聚合结果」按钮） ===== */
     await evalJs(`(() => {
-      const b = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')].find((x) => (x.textContent || '').trim() === '全部');
-      if (!b) return 'no-chip';
+      const b = [...document.querySelectorAll('.single-head button')].find((x) => (x.textContent || '').includes('返回聚合'));
+      if (!b) return 'no-btn';
       b.click();
       return 'ok';
     })()`);
     const c3 = await evalJs(`window.__pinia._s.get('search').viewSourceId`);
-    check(c3 === null, '★ C3 回聚合视图（点「全部」chip ⇒ viewSourceId=null）');
+    check(c3 === null, '★ C3 回聚合视图（单源工具条「返回聚合结果」⇒ viewSourceId=null）');
 
     /* ===== A2/A3：kind 语义 ===== */
     const a2 = await evalJs(`(() => {

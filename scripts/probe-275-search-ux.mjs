@@ -277,8 +277,8 @@ async function main() {
       const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
       return { chips: chips.length, hasAll: chips.some((x) => (x.textContent || '').trim() === '全部') };
     })()`);
-    check(!t4clear.picked && !!t4chips && t4chips.hasAll && t4chips.chips >= 3,
-      '★ T4-d 清选回分组口径：分类条恢复 全部+各源（' + JSON.stringify(t4chips) + '）');
+    check(!t4clear.picked && !!t4chips && !t4chips.hasAll && t4chips.chips >= 2,
+      '★ T4-d 清选回分组口径：分类条恢复各源 chips（`#279` a2 起**无「全部」chip**）（' + JSON.stringify(t4chips) + '）');
 
     /* ===== T4-e：点死源 chip ⇒ 单源视图空态文案（保留 #275 覆盖） ===== */
     await evalJs(`(() => {
@@ -371,7 +371,7 @@ async function main() {
     })()`);
     check(!!t6b && t6b.noLegadoGroup, '★ T6 maccms 引擎下分组下拉无 legado 分组（' + JSON.stringify(t6b?.opts) + '）');
 
-    /* ===== T7：`#276` 候选源分类条（发现页样式）：全部 chip + 源 chips，点全部回聚合 ===== */
+    /* ===== T7：`#276` 候选源分类条（发现页样式）：源 chips（`#279` a2 起**无「全部」chip**） ===== */
     // ⚠️ 本仓「全部引擎」的值是 'all'（'' 会被 filterCandidates 过滤成 0 源 —— 探针第一版踩过）
     await evalJs(`(() => {
       const ss = window.__pinia._s.get('search');
@@ -390,22 +390,21 @@ async function main() {
         hasDemo: chips.some((x) => (x.textContent || '').includes('演示源')),
       };
     })()`);
-    check(!!t7 && t7.hasAll && t7.hasDemo && t7.chips >= 3,
-      '★ T7 候选源分类条：全部 chip + 源 chips（' + JSON.stringify(t7) + '）');
-    // 点「全部」chip ⇒ 回聚合视图（viewSourceId 清空）
+    check(!!t7 && !t7.hasAll && t7.hasDemo && t7.chips >= 2,
+      '★ T7 候选源分类条：源 chips、无「全部」chip（' + JSON.stringify(t7) + '）');
+    // 回聚合视图：`#279` a2 起「全部」chip 已移除 ⇒ 走单源工具条「返回聚合结果」按钮
     await evalJs(`(() => {
       const ss = window.__pinia._s.get('search');
       ss.viewSourceId = 'x-dummy';
       return 'set';
     })()`);
     await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
-      const all = chips.find((x) => (x.textContent || '').trim() === '全部');
-      if (all) all.click();
+      const b = [...document.querySelectorAll('.single-head button')].find((x) => (x.textContent || '').includes('返回聚合'));
+      if (b) b.click();
       return 'ok';
     })()`);
     const t7b = await evalJs(`(() => window.__pinia._s.get('search').viewSourceId)()`);
-    check(t7b === null, '★ T7-b 点「全部」chip ⇒ viewSourceId 清空回聚合视图');
+    check(t7b === null, '★ T7-b 单源工具条「返回聚合结果」⇒ viewSourceId 清空回聚合视图');
     await sleep(400); // 等 Vue flush：聚合视图重渲染后再查 cover-actions（T8 第一版紧贴着查到 null）
 
     /* ===== T8：`#276` 悬浮操作条 = 发现页同款（cover-actions/cover-btn，文案「阅读」） ===== */
