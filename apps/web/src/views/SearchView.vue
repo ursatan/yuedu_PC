@@ -9,6 +9,8 @@ import type { MergedHit, RawSearchItem, SourceHitRef } from '../utils/search-mer
 import {
   engineOptionsOf, typeOptionsOf, groupOptionsOf, filterCandidates, searchableSources, itemKindLabel,
 } from '../utils/search-scope';
+// `#276`：候选源条直接复用发现页分类条组件（横向 chips + 右端▾全量下拉带筛选框）—— 同一套观感
+import CategoryScroller, { type CatOption } from '../components/CategoryScroller.vue';
 
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出口 */
@@ -39,19 +41,40 @@ const candidateCount = computed(() =>
   filterCandidates(poolAll.value, { engine: ss.scopeEngine, type: ss.scopeType, group: ss.scopeGroup }).length,
 );
 
-/* ---------------- `#275` 候选源下拉面板（发现页分类条样式，不再平铺撑页） ---------------- */
-const panelOpen = ref(false);
-/** 筛选框（工具栏与面板共用一份词）：定位到单一源 */
+/* ---------------- `#276` 源列表下拉（工具栏）+ 候选源分类条（发现页样式） ---------------- */
+const srcListOpen = ref(false);
+/** 筛选框（源列表下拉内用）：定位到单一源 */
 const srcFilter = ref('');
+/** 经三级筛选后的候选源（分类条与下拉共用同一池；下拉里再叠加 srcFilter 文本筛选） */
+const scopedSources = computed(() =>
+  filterCandidates(poolAll.value, { engine: ss.scopeEngine, type: ss.scopeType, group: ss.scopeGroup })
+    .map((s) => ({ id: s.id, name: s.name || s.id, kind: s.kind })),
+);
 const panelSources = computed(() => {
   const kw = srcFilter.value.trim().toLowerCase();
-  let list = filterCandidates(poolAll.value, { engine: ss.scopeEngine, type: ss.scopeType, group: ss.scopeGroup })
-    .map((s) => ({ id: s.id, name: s.name || s.id, kind: s.kind }));
-  if (kw) list = list.filter((s) => s.name.toLowerCase().includes(kw) || s.id.toLowerCase().includes(kw));
-  return list;
+  if (!kw) return scopedSources.value;
+  return scopedSources.value.filter((s) => s.name.toLowerCase().includes(kw) || s.id.toLowerCase().includes(kw));
 });
 function panelStatus(id: string): string {
   return ss.sourceStatus[id]?.status ?? 'idle';
+}
+/** 分类条 chips：全部 + 各源（label 追加命中数 —— 只显示**命中**数，没搜过不带数字） */
+const srcChips = computed<CatOption[]>(() => [
+  { label: '全部', value: '' },
+  ...scopedSources.value.map((s) => {
+    const n = ss.sourceStatus[s.id]?.count ?? 0;
+    return { label: n > 0 ? `${s.name} ${n}` : s.name, rawLabel: s.name, value: s.id };
+  }),
+]);
+const curChip = computed<CatOption | null>(() => {
+  const id = ss.viewSourceId;
+  if (!id) return null;
+  const hit = srcChips.value.find((c) => c.value === id);
+  return hit ? { ...hit } : null;
+});
+function onChipPick(c: CatOption) {
+  if (!c.value) { ss.viewSourceId = null; return; }
+  openSourceView(c.value);
 }
 
 /** 从归并引用组装「原始 item 形状」—— 详情/阅读入口复用同一份打开逻辑 */
@@ -112,7 +135,7 @@ const singleScope = computed(() => (ss.viewSourceId ? ss.perSrc[ss.viewSourceId]
 const flatPages = computed(() => singleScope.value?.pages.flat() ?? []);
 /** 点源：切到该源视图；未搜过的**自动发起搜索**（`#275` 修「要点两次」） */
 function openSourceView(id: string) {
-  panelOpen.value = false;
+  srcListOpen.value = false;
   ss.viewSourceId = id;
   if (ss.idleSourceIds.includes(id)) void ss.ensureSourceSearched(id);
   else if (!ss.perSrc[id]) void ss.refreshSource(id); // 不在 idle 又没数据（异常兜底）⇒ 直接重搜
@@ -160,31 +183,18 @@ onBeforeUnmount(() => io?.disconnect());
         <select v-model="ss.scopeGroup" class="tb-sel" title="该类型下的源分组（计数 = 命中源数）">
           <option v-for="o in grpOpts" :key="o.name" :value="o.name">{{ o.label }}（{{ o.count }}）</option>
         </select>
-        <input v-model="srcFilter" class="tb-filter" placeholder="筛选源…" title="在候选源里定位（支持源名 / id 片段）" />
-        <input
-          v-model="ss.keyword"
-          class="kw"
-          :placeholder="ss.keyword ? `上次搜索：${ss.keyword}` : '输入书名 / 片名，Enter 发起跨源聚合搜索'"
-          @keyup.enter="ss.doSearch()"
-        />
-        <button class="btn primary" :disabled="ss.searching" @click="ss.doSearch()">
-          {{ ss.searching ? '⏳ 搜索中…' : '⌕ 聚合搜索' }}
-        </button>
-      </div>
-
-      <!-- 候选源面板入口 + 单源视图切换（不再平铺全部源 chips） -->
-      <div class="sr-meta" style="margin-top: 10px">
-        <span class="src-panel">
-          <button class="btn mini" :class="{ on: panelOpen }" @click="panelOpen = !panelOpen">
-            ▤ 候选源 {{ candidateCount }} ▾
+        <!-- `#276` 位置1：源列表下拉 —— 点击展开（带筛选框），选中即对该单源发起搜索 -->
+        <span class="src-panel tb-src">
+          <button class="btn mini tb-src-btn" :class="{ on: srcListOpen }" title="源列表：筛选并选择一个源单独搜索" @click="srcListOpen = !srcListOpen">
+            ▤ 源列表（{{ candidateCount }}）▾
           </button>
           <transition name="fade">
-            <div v-if="panelOpen" class="src-popup" @mouseleave="panelOpen = false">
+            <div v-if="srcListOpen" class="src-popup" @mouseleave="srcListOpen = false">
               <div class="sp-head">
-                <b>候选源 · {{ panelSources.length }} 项</b>
-                <span class="sp-close" @click="panelOpen = false">×</span>
+                <b>源列表 · {{ panelSources.length }} 项</b>
+                <span class="sp-close" @click="srcListOpen = false">×</span>
               </div>
-              <div class="sp-search"><input v-model="srcFilter" placeholder="筛选…" /></div>
+              <div class="sp-search"><input v-model="srcFilter" placeholder="筛选源…" /></div>
               <div class="sp-list">
                 <div
                   v-for="(s, i) in panelSources" :key="s.id"
@@ -204,7 +214,28 @@ onBeforeUnmount(() => io?.disconnect());
             </div>
           </transition>
         </span>
-        <span v-if="ss.viewSourceId" class="cat-chip on" @click="ss.viewSourceId = null">⧉ 回聚合视图</span>
+        <input
+          v-model="ss.keyword"
+          class="kw"
+          :placeholder="ss.keyword ? `上次搜索：${ss.keyword}` : '输入书名 / 片名，Enter 发起跨源聚合搜索'"
+          @keyup.enter="ss.doSearch()"
+        />
+        <button class="btn primary" :disabled="ss.searching" @click="ss.doSearch()">
+          {{ ss.searching ? '⏳ 搜索中…' : '⌕ 聚合搜索' }}
+        </button>
+      </div>
+
+      <!-- `#276` 位置2：经筛选后的源 —— 发现页分类条样式（横向 chips + 右端▾全量下拉带筛选框），
+           点「全部」回聚合视图，点源 chip 对该单源发起搜索 -->
+      <div class="sr-meta" style="margin-top: 10px">
+        <CategoryScroller
+          class="src-bar"
+          :categories="srcChips"
+          :model-value="curChip"
+          pop-title="候选源"
+          empty-hint="无候选源（调整筛选）"
+          @change="onChipPick"
+        />
         <span class="tag acc">候选 {{ candidateCount }} 源（首批 {{ Math.min(ss.initialPoolSize, candidateCount) }} · 其余点源名懒加载）</span>
         <label class="lim">首批
           <select v-model.number="ss.initialPoolSize">
@@ -250,10 +281,11 @@ onBeforeUnmount(() => io?.disconnect());
           <div v-for="hit in g.hits" :key="hit.dedupId" class="item-card">
             <div class="cover-wrap">
               <CoverImage class="cover" :cover="String(hit.cover ?? '')" :source-id="String(hit.sources[0]?.sourceId ?? '')" :title="hit.title" :index="0" @click="openMerged(hit)" />
-              <!-- 悬浮按钮：详情 / 开始阅读（进第一个来源） -->
-              <div class="cover-hover">
-                <button class="chv-btn" @click.stop="openMerged(hit)">ⓘ 详情</button>
-                <button class="chv-btn play" @click.stop="readMergedFirst(hit)">▶ {{ hit.kind === 'video' ? '开始播放' : '开始阅读' }}</button>
+              <!-- 悬浮操作条（`#276`：与发现页内容卡片**同款** —— 底部渐变条 + ghost/primary 双按钮横排）：
+                   详情 / 阅读·播放（进第一个来源） -->
+              <div class="cover-actions">
+                <button class="cover-btn" @click.stop="openMerged(hit)">ⓘ 详情</button>
+                <button class="cover-btn primary" @click.stop="readMergedFirst(hit)">▶ {{ hit.kind === 'video' ? '播放' : '阅读' }}</button>
               </div>
             </div>
             <div class="body">
@@ -304,7 +336,14 @@ onBeforeUnmount(() => io?.disconnect());
         </div>
         <div v-else class="single-grid">
           <div v-for="(it, ix) in flatPages" :key="ss.viewSourceId + '|' + ix" class="item-card sg-card">
-            <CoverImage class="cover" :cover="String(it.cover ?? '')" :source-id="String(it.sourceId ?? '')" :title="String(it.title ?? '')" :author="itemAuthor(it)" :index="ix" @click="openRaw(it)" />
+            <div class="cover-wrap">
+              <CoverImage class="cover" :cover="String(it.cover ?? '')" :source-id="String(it.sourceId ?? '')" :title="String(it.title ?? '')" :author="itemAuthor(it)" :index="ix" @click="openRaw(it)" />
+              <!-- `#276`：详情/阅读 hover 浮现在封面上（与发现页卡片同款），不再单独占一行 -->
+              <div class="cover-actions">
+                <button class="cover-btn" @click.stop="openRaw(it)">ⓘ 详情</button>
+                <button class="cover-btn primary" @click.stop="readFirst(it)">▶ {{ String(it.kind) === 'video' ? '播放' : '阅读' }}</button>
+              </div>
+            </div>
             <div class="body">
               <div class="title" @click="openRaw(it)">
                 {{ it.title }}
@@ -320,10 +359,6 @@ onBeforeUnmount(() => io?.disconnect());
                   <span class="dot ok"></span>{{ srcName(String(it.sourceId ?? '')) }}
                   <em v-if="srcMs(String(it.sourceId ?? '')) != null">{{ srcMs(String(it.sourceId ?? '')) }}ms</em>
                 </span>
-              </div>
-              <div class="foot">
-                <button class="btn sm" @click="openRaw(it)">详情</button>
-                <button class="btn sm primary" @click="readFirst(it)">▶ {{ String(it.kind) === 'video' ? '播放' : '阅读' }}</button>
               </div>
             </div>
           </div>
@@ -348,7 +383,8 @@ onBeforeUnmount(() => io?.disconnect());
   border: 1px solid var(--border); border-radius: 8px;
   padding: 7px 8px; font-size: 12px; outline: none; max-width: 190px; flex: none;
 }
-.tb-filter { width: 110px; padding: 8px 10px; font-size: 12px; flex: none; }
+/* `#276` 工具栏「源列表」下拉（旧 tb-filter 输入框已移入下拉内） */
+.tb-src { flex: none; }
 .lim { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; flex: none; }
 .sr-meta { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
 .flex1 { flex: 1; }
@@ -368,22 +404,23 @@ onBeforeUnmount(() => io?.disconnect());
 .grp-head b { font-size: 14px; }
 .gh-n { font-size: 12px; color: var(--muted); }
 
-/* 卡片封面悬浮按钮（详情 / 开始阅读） */
-.cover-wrap { position: relative; flex: none; }
-.cover-hover {
+/* 卡片封面悬浮操作条（`#276`：**照抄发现页** `.cover-actions`/`.cover-btn` ——
+   底部渐变条 + 双按钮横排 + 半透明毛玻璃，观感与发现页内容卡片完全一致） */
+.cover-wrap { position: relative; flex: none; border-radius: 10px; overflow: hidden; }
+.cover-actions {
   position: absolute; left: 0; right: 0; bottom: 0;
-  display: flex; flex-direction: column; gap: 6px; padding: 10px;
-  opacity: 0; pointer-events: none; transition: opacity 140ms ease;
+  display: flex; gap: 6px; padding: 8px;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.72), transparent);
+  opacity: 0; transition: opacity 0.18s;
 }
-.cover-wrap:hover .cover-hover { opacity: 1; pointer-events: auto; }
-.chv-btn {
-  border: none; cursor: pointer; border-radius: 8px; padding: 7px 10px;
-  font-size: 12px; color: var(--text);
-  background: rgba(30, 34, 50, 0.78); backdrop-filter: blur(3px);
-  border: 1px solid var(--border-strong);
+.item-card:hover .cover-actions { opacity: 1; }
+.cover-btn {
+  flex: 1; padding: 5px 0; border-radius: 7px; white-space: nowrap;
+  border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(255, 255, 255, 0.12);
+  color: #fff; font-size: 11px; cursor: pointer; backdrop-filter: blur(4px);
 }
-.chv-btn.play { background: var(--acc, #4f8cff); color: #fff; border-color: transparent; font-weight: 600; }
-.chv-btn:hover { filter: brightness(1.12); }
+.cover-btn.primary { background: var(--brand); border-color: var(--brand); }
+.cover-btn:hover { filter: brightness(1.15); }
 
 /* 类型标签（书名后附加「书」） */
 .kind-tag {

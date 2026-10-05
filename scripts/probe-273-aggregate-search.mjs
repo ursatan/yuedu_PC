@@ -168,7 +168,7 @@ async function main() {
     /* ===== B2：候选源面板点 idle 源 ⇒ 自动搜索 + 切单源视图（#275 点一次即搜） ===== */
     // ⚠️ 定点点「演示源B」（demo 源不依赖外网）—— 候选里其余是真实网络源，沙箱无网必死
     await evalJs(`(() => {
-      const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('候选源'));
+      const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('源列表'));
       if (!btn) return 'no-btn';
       btn.click();
       return 'ok';
@@ -195,7 +195,7 @@ async function main() {
 
     /* ===== C1：单源视图（面板点初始池里的 ok 源 —— 预设 demo 源名不固定，按状态点） ===== */
     await evalJs(`(() => {
-      const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('候选源'));
+      const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('源列表'));
       if (btn) btn.click();
       return 'ok';
     })()`);
@@ -224,14 +224,15 @@ async function main() {
     check(!!c2 && c2.cursor >= 2, '★ C2 滚动到底自动翻页：cursor 推进到 ' + c2?.cursor + '（无需点按钮）');
     check(!!c2 && c2.cards >= 4, '★ C2-b 页内原始条目不合并：第 2 页已渲染（' + c2?.cards + ' 张卡）');
 
-    /* ===== C3：回聚合视图 ===== */
+    /* ===== C3：回聚合视图（`#276`：分类条「全部」chip） ===== */
     await evalJs(`(() => {
-      const b = [...document.querySelectorAll('.cat-chip')].find((x) => (x.textContent || '').includes('回聚合视图'));
-      if (b) b.click();
+      const b = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')].find((x) => (x.textContent || '').trim() === '全部');
+      if (!b) return 'no-chip';
+      b.click();
       return 'ok';
     })()`);
     const c3 = await evalJs(`window.__pinia._s.get('search').viewSourceId`);
-    check(c3 === null, '★ C3 回聚合视图（viewSourceId=null）');
+    check(c3 === null, '★ C3 回聚合视图（点「全部」chip ⇒ viewSourceId=null）');
 
     /* ===== A2/A3：kind 语义 ===== */
     const a2 = await evalJs(`(() => {

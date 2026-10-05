@@ -138,7 +138,7 @@ async function main() {
     if (!(await evalJs('!!window.__pinia', SID))) throw new Error('应用没挂载');
     await sleep(1200);
 
-    /* ===== T1：工具栏一行（3 下拉 + 筛选框 + 关键词 + 按钮） ===== */
+    /* ===== T1：工具栏一行（3 下拉 + 源列表下拉 + 关键词 + 按钮） ===== */
     await evalJs(`(() => {
       const ss = window.__pinia._s.get('search');
       ss.initialPoolSize = 1;
@@ -150,14 +150,14 @@ async function main() {
       if (!bar) return null;
       return {
         selects: bar.querySelectorAll('select').length,
-        filter: !!bar.querySelector('.tb-filter'),
+        srcList: !!bar.querySelector('.src-panel .tb-src-btn'),
         kw: !!bar.querySelector('.kw'),
         btn: !!(bar.querySelector('.btn.primary')),
         oneRow: bar.querySelectorAll('.toolbar').length === 1,
       };
     })()`);
-    check(!!t1 && t1.selects === 3 && t1.filter && t1.kw && t1.btn,
-      '★ T1 工具栏一行：3 下拉 + 筛选源框 + 搜索框 + 聚合按钮（' + JSON.stringify(t1) + '）');
+    check(!!t1 && t1.selects === 3 && t1.srcList && t1.kw && t1.btn,
+      '★ T1 工具栏一行：3 下拉 + 源列表下拉 + 搜索框 + 聚合按钮（' + JSON.stringify(t1) + '）');
 
     /* ===== 发起搜索 ===== */
     await evalJs(`(() => { const ss = window.__pinia._s.get('search'); return ss.doSearch(); })()`);
@@ -192,7 +192,7 @@ async function main() {
 
     /* ===== T4：候选源面板 + 点 idle 死源 ⇒ 空态文案 ===== */
     await evalJs(`(() => {
-      const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('候选源'));
+      const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('源列表'));
       btn.click();
       return 'ok';
     })()`);
@@ -237,7 +237,7 @@ async function main() {
       return 'ok';
     })()`);
     await evalJs(`(() => {
-      const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('候选源'));
+      const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('源列表'));
       if (btn && !btn.classList.contains('on')) btn.click();
       return 'ok';
     })()`);
@@ -254,19 +254,28 @@ async function main() {
       return scope && scope.totalCount >= 2 ? { total: scope.totalCount, cursor: scope.cursor } : null;
     })()`), 15000);
     check(!!t5a, 'T5 前置：demo 源单源视图有数据（' + JSON.stringify(t5a) + '）');
-    // 移除 sentinel，防止刷新完成后滚动自动翻页立刻把 cursor 顶过 1（判定窗口竞态）
-    await evalJs(`(() => { document.querySelector('.load-sentinel')?.remove(); return 'ok'; })()`);
-    await evalJs(`(() => {
-      const b = [...document.querySelectorAll('.single-head button')].find((x) => (x.textContent || '').includes('刷新本源'));
-      b.click();
-      return 'ok';
-    })()`);
-    const t5 = await waitFor(() => evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      const scope = ss.viewSourceId ? ss.perSrc[ss.viewSourceId] : null;
-      return scope && !ss.busySourceIds.has(ss.viewSourceId) && scope.totalCount >= 2 && scope.cursor === 1
-        ? { total: scope.totalCount, cursor: scope.cursor } : null;
-    })()`), 15000);
+    // 在旧 scope 对象上打标记 —— refreshSource 会 `newScope()` 整体替换 ⇒ 标记消失 = 确凿发生了重搜
+    // （不判 cursor===1：刷新完成后 sentinel 重新可见会立刻自动翻页，cursor 可能已推进 —— 那是产品正确行为）
+    // ⚠️ 必须「轮询重试」：busy 清空到点击之间自动翻页可能又把源置 busy ⇒ refreshSource 守卫静默拒绝
+    //    （探针第二/三版都是这个竞态）。busy 时不点、标记消失才算成功。
+    const t5 = await waitFor(async () => {
+      const r = await evalJs(`(() => {
+        const ss = window.__pinia._s.get('search');
+        const sid = ss.viewSourceId;
+        if (!sid) return null;
+        const scope = ss.perSrc[sid];
+        if (scope.__probeTag !== 'old') {
+          return !ss.busySourceIds.has(sid) && scope.totalCount >= 2 ? 'done' : null;
+        }
+        if (ss.busySourceIds.has(sid)) return null; // busy 中守卫会拒绝 ⇒ 不点，下轮再试
+        scope.__probeTag = 'old';
+        const b = [...document.querySelectorAll('.single-head button')].find((x) => (x.textContent || '').includes('刷新本源'));
+        if (b) b.click();
+        return null;
+      })()`);
+      return r === 'done' ? { fresh: true } : null;
+    }, 20000, 200);
+    check(!!t5, '★ T5 刷新本源：scope 整体重建（旧标记消失）+ 重搜出数（' + JSON.stringify(t5) + '）');
     if (!t5) {
       const dg = await evalJs(`(() => {
         const ss = window.__pinia._s.get('search');
@@ -282,7 +291,6 @@ async function main() {
       })()`);
       console.log('  [diag T5] ' + JSON.stringify(dg));
     }
-    check(!!t5, '★ T5 刷新本源：cursor 归 1 重搜完成、totalCount 恢复（' + JSON.stringify(t5) + '）');
 
     /* ===== T6：maccms 引擎下分组不含 legado 分组（池子口径） ===== */
     const t6 = await evalJs(`(() => {
@@ -297,6 +305,56 @@ async function main() {
       return { opts, noLegadoGroup: !opts.some((x) => x.includes('起点')) };
     })()`);
     check(!!t6b && t6b.noLegadoGroup, '★ T6 maccms 引擎下分组下拉无 legado 分组（' + JSON.stringify(t6b?.opts) + '）');
+
+    /* ===== T7：`#276` 候选源分类条（发现页样式）：全部 chip + 源 chips，点全部回聚合 ===== */
+    // ⚠️ 本仓「全部引擎」的值是 'all'（'' 会被 filterCandidates 过滤成 0 源 —— 探针第一版踩过）
+    await evalJs(`(() => {
+      const ss = window.__pinia._s.get('search');
+      ss.scopeEngine = 'all';
+      ss.viewSourceId = null;
+      return 'ok';
+    })()`);
+    await sleep(400);
+    const t7 = await evalJs(`(() => {
+      const bar = document.querySelector('.sr-meta .cat-scroller');
+      if (!bar) return null;
+      const chips = [...bar.querySelectorAll('.cs-chip')];
+      return {
+        chips: chips.length,
+        hasAll: chips.some((x) => (x.textContent || '').trim() === '全部'),
+        hasDemo: chips.some((x) => (x.textContent || '').includes('演示源')),
+      };
+    })()`);
+    check(!!t7 && t7.hasAll && t7.hasDemo && t7.chips >= 3,
+      '★ T7 候选源分类条：全部 chip + 源 chips（' + JSON.stringify(t7) + '）');
+    // 点「全部」chip ⇒ 回聚合视图（viewSourceId 清空）
+    await evalJs(`(() => {
+      const ss = window.__pinia._s.get('search');
+      ss.viewSourceId = 'x-dummy';
+      return 'set';
+    })()`);
+    await evalJs(`(() => {
+      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      const all = chips.find((x) => (x.textContent || '').trim() === '全部');
+      if (all) all.click();
+      return 'ok';
+    })()`);
+    const t7b = await evalJs(`(() => window.__pinia._s.get('search').viewSourceId)()`);
+    check(t7b === null, '★ T7-b 点「全部」chip ⇒ viewSourceId 清空回聚合视图');
+
+    /* ===== T8：`#276` 悬浮操作条 = 发现页同款（cover-actions/cover-btn，文案「阅读」） ===== */
+    const t8 = await evalJs(`(() => {
+      const ca = document.querySelector('.item-card .cover-actions');
+      if (!ca) return null;
+      const primary = ca.querySelector('.cover-btn.primary');
+      return {
+        cls: !!ca && ca.classList.contains('cover-actions'),
+        primaryCls: !!primary && primary.classList.contains('cover-btn'),
+        text: (primary?.textContent || '').replace(/\\s+/g, '').slice(0, 8),
+      };
+    })()`);
+    check(!!t8 && t8.cls && t8.primaryCls && t8.text === '▶阅读',
+      '★ T8 悬浮操作条：发现页同款 cover-btn +「▶ 阅读」文案（' + JSON.stringify(t8) + '）');
 
     console.log('\n===== 结果：通过 ' + pass + ' / 失败 ' + fail + ' =====');
   } finally {
