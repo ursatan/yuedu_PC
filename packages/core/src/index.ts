@@ -16,6 +16,8 @@ export type { TraceEntry, TraceSink, TraceTimer } from './trace';
 export { EngineRegistry, registry } from './registry';
 export { createVariableStore, createMemoryKeyValueStore, createFileKeyValueStore } from './store';
 export { parseJsonLoose, parseJsonLooseObject } from './json-loose';
+// `#208` 源分享口令（encode/decode 纯函数，零 import —— Web/服务端两端共用）
+export * from './source-share-passphrase';
 export * from './user-store';
 // `#262` 高亮规则匹配器（浏览器侧走 package.json 深路径 `./highlight-rule-matcher` 导入 ——
 // 根出口连着 user-store 的 node:*，进浏览器 bundle 会炸 vite build）
