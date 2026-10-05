@@ -20,6 +20,61 @@
 
 ---
 
+## 2026-10-06 早（`#208` 第二批：直链上传 —— core 规则模型 + facade 执行层 + 服务端端点，`8fe474d`）
+
+`#208`（WebDAV 同步 + 源分享口令）第二批。第一批 `fa6b920` 只做出「把公网 url 编成口令 / 解回 url」的纯函数；
+**url 从哪来**由本批回答：把源 json **上传到一个「直链网盘」**，再用一条规则从响应里抠出下载地址。
+（`D5` = B 对齐上游直链上传 · `D7` = A 手动读剪贴板。）
+
+### 语义（读上游源码钉死，非推断）
+- `DirectLinkUpload.kt` 的 `Rule` **恰 5 字段**：`uploadUrl` / `downloadUrlRule` / `summary` / `compress=false` / `expiryDate=0`；
+  内置 3 条在 `assets/defaultData/directLinkUpload.json`（喵公子网盘①②、橘涂）——**原文照抄、顺序不变**。
+- `uploadUrl` 用 Legado 的 `url,{json}` 选项语法 ⇒ 复用本仓 `splitUrlOptions`。
+- **`body` 里值等于字面量 `fileRequest` 的那一项才是文件部件**，其余按字符串部件（对齐 `OkHttpUtils.postMultipart`）。
+- ★ **方法恒为 POST**，不看 `method` 选项；且 `AnalyzeUrl.kt:283` 只在**非 POST** 时才截 query
+  ⇒ 别以为「上传会去掉 query」（POST 分支 `urlNoQuery = url`）。
+- `expiryDate` 的校验范围 = `0..SOURCE_SHARE_MAX_EXPIRY_DAYS`（0..36500）。
+
+### 本批交付
+- **core `direct-link-upload.ts`**（纯函数）：规则模型 + 字段级校验（四道 toast，逐条对齐上游）
+  + 内置规则表 + **粘贴解析**（单个对象/数组；先严格 JSON 再走 `parseJsonLoose` 容忍 `//` 注释与尾逗号；
+  任一条不合法 ⇒ 整体失败并**指明第几条**，不静默丢弃）。深路径导出 `@yuedu/core/direct-link-upload`。
+- **core `source-share-passphrase.ts`**：抽出 `sourceShareExpiresAt()` —— 口令里的过期戳是
+  `String(expiresAt).slice(0,7)`（**只精确到 1e6 ms ≈ 16.7 分钟**）；界面若自己算 `now + days*86400000`
+  就会和口令里实际携带的时间差最多 1e6 ms ⇒ 抽成**唯一实现**，两端共用（本仓最忌讳的「两个地方各算一遍」）。
+- **facade `zip-writer.ts`**：最小 zip 写入器（`createZip`/`zipSingleFile`/`crc32`）。
+  ★ deflate 之后**更大**就退回 **STORED** —— 不为了「压缩」把体积做大（已用不可压缩字节钉死断言）。
+- **facade `direct-link-upload.ts`**：multipart 组装（**纯组装、不发网络 ⇒ 可单测**）+ `downloadUrlRule` 求值。
+  ★ 与上游唯一有意差异：`type` 不再原样写死 —— multipart 的 boundary 必须由发送方生成，
+  本仓走 `fetch` + `FormData`（由 fetch 自己写 `multipart/form-data; boundary=…`）；
+  规则里的 `type` **不是** `multipart/*` 时**明确报错**，不静默按 multipart 发（否则会得到「上传成功但内容是垃圾」的假象）。
+- **server `share-direct-link.ts`**：①配置落盘（**临时文件 + rename 原子写** —— 写一半掉电不会留半截 json，
+  否则下次启动解析失败会**静默回落默认规则**，用户会以为「配置自己没了」）②测试上传 ③**源 json → 上传 → 口令**一步到位。
+  ★ 顺序有讲究：**先上传、后判 `canEncode`** —— 下载地址上传后才知道，有些网盘返回的地址带口令保留字符
+  （域名里出现「店」「杠」这类替身字面量）；**不能把上传白费掉** ⇒ `unshareable` 错误里带 `downloadUrl`，
+  用户至少还能手动把链接发出去。
+- **端点**：`GET/PUT/DELETE /api/share/direct-link` · `POST /api/share/direct-link/test` ·
+  `POST /api/sources/:id/share-passphrase`（404 源不存在 / 400 内容空 / **409 编不成口令但带 downloadUrl** / 502 上传失败）。
+  ⚠️ `/api` 全程无鉴权是本仓已知事实 ⇒ 本端点**刻意只收 `application/json`**（外站网页发 JSON 必然触发预检、
+  `corsOriginFor` 对外站一律 `null` ⇒ 预检不过）；**不要**把 body 放宽成也接受 `text/plain`
+  （那会变「简单请求」⇒ 预检被跳过 ⇒ 网页能偷偷改配置并诱导上传）。
+
+### 验收
+core **492/492**（+9）· facade **53/53**（+13）· server **37/37**（+11）· 全仓 typecheck **0 错**。
+★ **端到端冒烟（临时实例 :3542 + 独立 `YUEDU_DATA_DIR`，不碰用户 3000）**：起一个本地回显上传服务，走
+`PUT 规则 → 导入源 → POST /api/sources/:id/share-passphrase ⇒ 200`，得到
+`downloadUrl` + `passphrase`，**用 core 的 decode 解回来 url/类型/过期时间三项全对**；
+`compress:true` ⇒ `冒烟源.json.zip` + `application/zip` + `expiresAt=0`（永久）也对。
+负向：非法规则 400（有效期 99999）· 上传失败 502 且**错误里带响应体** · 空 raw 400。
+`bundle 补丁完成：3/3 处，17.2MB`（含 `share-passphrase` 与直链上传代码，已 grep 验证）⇒ **需重启 3000**（前端未动，dist 不必重建）。
+
+### `#208` 剩余
+③ WebDAV 客户端 + 进度同步（`D6`=A：进度 6 字段 / 只前进不后退 / syncTime 哨兵）
+④ 整库备份 / 恢复（**恢复走非累加管线**）
+⑤ UI 集成（设置页 WebDAV + 源管理分享入口 + 口令导入按钮）
+
+---
+
 ## 2026-10-05/06（`#292`~`#295` 搜索浮层三修 + 能力门控 + 详情页目录定位 + 探针护栏，`d42ef5b`）
 
 用户 2026-10-05 晚四条 Add + 两个 Ask。**一条 Ask 直接改出代码**：「未完成就关闭，前一个搜索 kill 了么？」
