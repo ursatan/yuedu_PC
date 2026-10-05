@@ -9,6 +9,8 @@ import {
   createSource, verifySource, verifyBatch, restoreRemoved, clearRemoved, setSourceOrder,
   type SourceInfo, type EngineInfo, type SrcState, type ValidateSummary,
 } from '../api';
+// `#280` 筛选框字段口径（名称/URL/注释/分组）唯一实现
+import { matchSourceQuery } from '../utils/source-query';
 
 /** 源/引擎全局状态：源管理、规则工坊、首页共用一份，跨路由不丢。 */
 export const useSourcesStore = defineStore('sources', () => {
@@ -159,7 +161,7 @@ export const useSourcesStore = defineStore('sources', () => {
   });
 
   /**
-   * 分组清单的**池子**：源管理页的口径 = 「当前分类下的源」。
+   * 分组清单的**池子**：源管理页的口径 = 「当前引擎（+ 已选源类型）下的源」。
    *
    * ⚠️ **这里必须按 `srcKind` 先过滤**（2026-09-28 用户实测报的缺陷）：
    * 分组清单最初遍历的是**全部源** ⇒ 点了「maccms 51」之后，右侧下拉里
@@ -167,10 +169,16 @@ export const useSourcesStore = defineStore('sources', () => {
    * （正是本仓反复强调的「下拉里有这个分组、选中却 0 条」）。
    * 口径与发现页左栏一致：**按分类过滤，但不受搜索词 / 仅启用 / 仅报错影响** ——
    * 这样每一项的计数就是「切过去能看到多少条」。
+   *
+   * `#280` **再按源类型下钻**：选了类型（仅 legado 生效）⇒ 分组计数 = 「该类型下该分组的命中」，
+   * 没有该类型源的分组自然不进 options（池子里没有就列不出来）—— 用户原话：
+   * 「若类型筛选有选择，则计数应为该类型下，该分组的命中；无此类型源的分组不显示」。
    */
-  const srcGroupPool = computed(() =>
-    srcKind.value === 'all' ? sources.value : sources.value.filter((s) => s.kind === srcKind.value),
-  );
+  const srcGroupPool = computed(() => {
+    let pool = srcKind.value === 'all' ? sources.value : sources.value.filter((s) => s.kind === srcKind.value);
+    if (srcKind.value === 'legado' && srcSourceType.value) pool = pool.filter((s) => typeOf(s) === srcSourceType.value);
+    return pool;
+  });
   /**
    * 源管理页的分组下拉项 —— **与书院/影院/规则工坊同源**（`source-groups.ts`）。
    *
@@ -202,6 +210,10 @@ export const useSourcesStore = defineStore('sources', () => {
     srcSourceType.value = '';
     if (!hasSourceGroup(srcGroupOptions.value, srcGroup.value)) srcGroup.value = '';
   });
+  // `#280`：类型一变，分组池随之下钻 ⇒ 已选分组可能整个消失 ⇒ 清回「全部分组」
+  watch(srcSourceType, () => {
+    if (!hasSourceGroup(srcGroupOptions.value, srcGroup.value)) srcGroup.value = '';
+  });
 
   const kindCounts = computed(() => {
     const m = new Map<string, number>();
@@ -211,11 +223,8 @@ export const useSourcesStore = defineStore('sources', () => {
 
   const shownSources = computed(() => {
     let list = sources.value.slice();
-    const q = srcQuery.value.trim().toLowerCase();
-    if (q) {
-      list = list.filter((s) =>
-        (s.name ?? '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q) || (s.comment ?? '').toLowerCase().includes(q));
-    }
+    // `#280` 筛选框字段口径 = 名称/URL/注释/分组（唯一实现见 utils/source-query.ts）
+    list = list.filter((s) => matchSourceQuery(s, srcQuery.value));
     if (srcKind.value !== 'all') list = list.filter((s) => s.kind === srcKind.value);
     // `#279` 源类型（同工坊口径：maccms 恒 video ⇒ 只在 legado 引擎下生效）
     if (srcKind.value === 'legado' && srcSourceType.value) list = list.filter((s) => typeOf(s) === srcSourceType.value);

@@ -103,8 +103,10 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
 <style scoped>
 .sg-wrap { position: relative; margin-bottom: 10px; }
 .sg-btn {
-  width: 100%; display: flex; align-items: center; gap: 6px;
-  padding: 8px 10px; border-radius: 9px; font-size: 13px;
+  /* `#280` 统一组件高度：32px（与 FilterDropdown .fd-btn / 各页筛选输入框一致）；
+     左栏场景的 margin-bottom 由本组件兜底，工具栏场景由调用方覆盖为 0 */
+  width: 100%; height: 32px; display: flex; align-items: center; gap: 6px;
+  padding: 0 10px; border-radius: 8px; font-size: 12.5px;
   background: var(--brand-soft); border: 1px solid var(--brand); color: #fff;
   cursor: pointer; font-family: var(--font); text-align: left;
 }

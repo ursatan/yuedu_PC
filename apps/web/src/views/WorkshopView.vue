@@ -5,6 +5,10 @@ import { useSourcesStore } from '../stores/sources';
 import { useSearchStore } from '../stores/search';
 import { hasSourceGroup, matchSourceGroup, sourceGroupOptions } from '../source-groups';
 import SourceGroupFilter from '../components/SourceGroupFilter.vue';
+// `#280` 引擎/类型筛选统一组件（弹层样式与 SourceGroupFilter 一致）
+import FilterDropdown from '../components/FilterDropdown.vue';
+// `#280` 筛选框字段口径（名称/URL/注释/分组）唯一实现
+import { matchSourceQuery, SOURCE_QUERY_PLACEHOLDER } from '../utils/source-query';
 import WorkshopEditor from '../WorkshopEditor.vue';
 
 const route = useRoute();
@@ -83,18 +87,41 @@ watch([pickedId, sections], () => {
  */
 const enginePool = computed(() => (st.wsEngine ? st.sources.filter((s) => s.kind === st.wsEngine) : st.sources));
 
-/** 分组下拉（`#237`）—— 池子**跟随引擎**：选了 maccms 就不该列着 legado 的几十个分组 */
-const wsGroupOptions = computed(() => sourceGroupOptions(enginePool.value, { includeUngrouped: true }));
+/** `#280` 类型下拉选项：全部行 + 计数 > 0 的类型（FilterDropdown 的 options 形状） */
+const wsTypeOpts = computed(() => [
+  { value: '', label: '全部类型', count: enginePool.value.length },
+  ...wsTypeCounts.value.filter((t) => t.count > 0).map((t) => ({ value: t.value, label: t.label, count: t.count })),
+]);
+/** `#280` 引擎下拉选项：全部引擎行 + st.engineOptions（不含 demo，工坊口径不变） */
+const wsEngineOpts = computed(() => [
+  { value: '', label: '全部引擎', count: st.sources.length },
+  ...st.engineOptions,
+]);
+
+/**
+ * `#280` **分组计数按类型下钻**：legado 下选了类型 ⇒ 池子先按类型过滤 ⇒
+ * 每组计数 = 「该类型下该分组的命中」，无该类型源的分组不进 options。
+ * （与源管理/发现页同一口径；maccms 恒 video 不受影响。）
+ */
+const wsGroupPool = computed(() =>
+  st.wsEngine === 'legado' && st.wsSourceType
+    ? enginePool.value.filter((s) => st.typeOf(s) === st.wsSourceType)
+    : enginePool.value,
+);
+
+/** 分组下拉 —— 池子**跟随引擎 + 类型**（`#237` + `#280` 类型下钻） */
+const wsGroupOptions = computed(() => sourceGroupOptions(wsGroupPool.value, { includeUngrouped: true }));
 
 /** 源类型计数（`#237`）—— 与 `filtered` 同一个池子 `enginePool` */
 const wsTypeCounts = computed(() => st.sourceTypeCounts(enginePool.value));
 
 /**
  * `#237` 换引擎后已选分组可能整个消失 ⇒ **清回「全部分组」**。
+ * `#280` 换**类型**同样会让分组池下钻 ⇒ 已选分组可能消失 ⇒ 一并清。
  * 不清的话下拉里挂着一个不存在的分组名、列表空着，而界面看不出原因。
  * 判据用 `hasSourceGroup`（与源管理/发现页同一实现，见 source-groups.ts）。
  */
-watch(enginePool, () => {
+watch(wsGroupOptions, () => {
   if (srcGroup.value && !hasSourceGroup(wsGroupOptions.value, srcGroup.value)) st.wsGroup = '';
 });
 
@@ -104,8 +131,8 @@ const filtered = computed(() => {
   // ★ 用户口径「引擎下分类型的，如 legado 源」—— maccms 恒 video，筛了没意义
   if (st.wsEngine === 'legado' && st.wsSourceType) list = list.filter((s) => st.typeOf(s) === st.wsSourceType);
   if (srcGroup.value) list = list.filter((s) => matchSourceGroup(s, srcGroup.value));
-  const q = listQuery.value.trim().toLowerCase();
-  if (q) list = list.filter((s) => (s.name ?? '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q));
+  // `#280` 筛选框字段口径 = 名称/URL/注释/分组（唯一实现见 utils/source-query.ts）
+  list = list.filter((s) => matchSourceQuery(s, listQuery.value));
   return list;
 });
 
@@ -180,33 +207,33 @@ function onRenamed(newId: string) {
       <!-- 源列表（分组筛选 + 关键词筛选；二者状态都在 store 里，跨路由不丢） -->
       <div class="card src-panel">
         <div style="padding: 10px 10px 0">
-          <!-- `#237` 引擎筛选 + 源类型筛选，都放在**分组筛选上方**（用户 2026-10-03）。
+          <!-- `#280` 引擎/类型筛选改统一组件 FilterDropdown（原原生 select 弹层是系统样式）。
                源类型**只在选了 legado** 时出现：maccms 源恒为 video（服务端硬事实），筛了没意义。 -->
           <div class="ws-filters">
-            <select v-model="st.wsEngine" class="ws-fsel" title="按引擎筛选">
-              <option value="">全部引擎（{{ st.sources.length }}）</option>
-              <option v-for="e in st.engineOptions" :key="e.value" :value="e.value">{{ e.label }}（{{ e.count }}）</option>
-            </select>
-            <select
-              v-if="st.wsEngine === 'legado'" v-model="st.wsSourceType"
-              class="ws-fsel" title="按源类型筛选（仅 legado 源区分类型）"
-            >
-              <option value="">全部类型</option>
-              <option v-for="t in wsTypeCounts" :key="t.value" :value="t.value">
-                {{ t.label }}{{ t.count ? `（${t.count}）` : '' }}
-              </option>
-            </select>
+            <FilterDropdown
+              v-model="st.wsEngine"
+              :options="wsEngineOpts"
+              label="引擎"
+              empty-text="暂无引擎"
+            />
+            <FilterDropdown
+              v-if="st.wsEngine === 'legado'"
+              v-model="st.wsSourceType"
+              :options="wsTypeOpts"
+              label="类型"
+              empty-text="该引擎下暂无类型"
+            />
           </div>
 
-          <!-- 与发现页左栏**同一个组件**（用户 2026-09-28：「书院发现页左侧源列表上方已有实现」） -->
+          <!-- 与发现页左栏**同一个组件**（用户 2026-09-28）；`#280` all-count 随类型下钻的池子 -->
           <SourceGroupFilter
             v-model="srcGroup"
             :options="wsGroupOptions"
-            :all-count="enginePool.length"
+            :all-count="wsGroupPool.length"
             :shown-count="filtered.length"
             label="源"
           />
-          <input v-model="listQuery" class="disc-search" style="width: 100%" placeholder="筛选源…" />
+          <input v-model="listQuery" class="disc-search" style="width: 100%" :placeholder="SOURCE_QUERY_PLACEHOLDER" />
         </div>
         <div class="ws-list">
           <!-- `#268` 占位源置顶（用户要求「源列表增加 ·legado/·maccms 新建源 占位」） -->
@@ -310,13 +337,10 @@ function onRenamed(newId: string) {
 .ws-newitem:hover { background: var(--bg-3); color: var(--text-0); }
 .src-panel { display: flex; flex-direction: column; max-height: 340px; }
 .ws-list { flex: 1; overflow: auto; padding: 8px; }
-/* `#237` 引擎 + 源类型筛选（横向并排，宽度不够时换行） */
+/* `#237` 引擎 + 源类型筛选（横向并排，宽度不够时换行）；`#280` 控件本体已换 FilterDropdown */
 .ws-filters { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
-.ws-fsel {
-  flex: 1 1 120px; min-width: 0; padding: 4px 6px;
-  font-size: 12px; color: var(--text);
-  background: var(--bg-3); border: 1px solid var(--line2); border-radius: 6px;
-}
+.ws-filters :deep(.fd-wrap) { flex: 1 1 120px; }
+.ws-filters :deep(.fd-btn) { width: 100%; }
 .ws-item {
   display: flex; align-items: center; gap: 6px;
   padding: 6px 9px; border-radius: 8px; cursor: pointer;

@@ -95,7 +95,8 @@ export function engineOptionsOf(pool: readonly ScopePoolSource[]): ScopeOption[]
   const list = [...m.entries()]
     .map(([value, count]) => ({ value, label: engineLabel(value), count }))
     .sort((a, z) => z.count - a.count || a.value.localeCompare(z.value));
-  return [{ value: 'all', label: '全部类型', count: pool.length }, ...list];
+  // `#280`：文案修正 —— 这一行是「全部**引擎**」（原写成「全部类型」，复制粘贴残留）
+  return [{ value: 'all', label: '全部引擎', count: pool.length }, ...list];
 }
 
 /** 类型下拉：必须传**引擎已过滤**的池子；只列该引擎下真实存在的类型（count>0） */
@@ -109,7 +110,7 @@ export function typeOptionsOf(pool: readonly ScopePoolSource[], engine: string):
   const list = [...m.entries()]
     .map(([value, count]) => ({ value, label: typeLabel(value), count }))
     .sort((a, z) => z.count - a.count || a.value.localeCompare(z.value));
-  return [{ value: '', label: '全部', count: sub.length }, ...list];
+  return [{ value: '', label: '全部类型', count: sub.length }, ...list];
 }
 
 /**

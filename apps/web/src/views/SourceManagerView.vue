@@ -4,15 +4,29 @@ import { useRouter } from 'vue-router';
 import { useSourcesStore } from '../stores/sources';
 import SourcePinButton from '../components/SourcePinButton.vue';
 import SourceGroupFilter from '../components/SourceGroupFilter.vue';
+// `#280` 引擎/类型筛选统一组件（弹层样式与 SourceGroupFilter 一致）
+import FilterDropdown from '../components/FilterDropdown.vue';
 import RestoreRemovedDialog from '../components/RestoreRemovedDialog.vue';
 import { setSourceState, verifySource, type SourceInfo, type ValidateSummary } from '../api';
 import ImportSourcesDialog from '../components/ImportSourcesDialog.vue';
+// `#280` 筛选框占位文案（名称/URL/注释/分组，四处同一句）
+import { SOURCE_QUERY_PLACEHOLDER } from '../utils/source-query';
 
 const router = useRouter();
 const st = useSourcesStore();
 
 /** `#279` 源类型计数（同工坊规则：池子 = 该引擎下的源 `srcGroupPool`，不受其它筛选影响 —— 计数与过滤必须同池） */
 const srcTypeCounts = computed(() => st.sourceTypeCounts(st.srcGroupPool));
+/** `#280` 引擎下拉选项：全部引擎行 + engineOptions（不含 demo —— 演示源仍列在「全部引擎」下） */
+const smEngineOpts = computed(() => [
+  { value: 'all', label: '全部引擎', count: st.sources.length },
+  ...st.engineOptions,
+]);
+/** `#280` 类型下拉选项：全部行 + 计数 > 0 的类型（FilterDropdown 的 options 形状） */
+const smTypeOpts = computed(() => [
+  { value: '', label: '全部类型', count: st.srcGroupPool.length },
+  ...srcTypeCounts.value.filter((t) => t.count > 0).map((t) => ({ value: t.value, label: t.label, count: t.count })),
+]);
 
 const validating = ref(false);
 const validateResult = ref<ValidateSummary | null>(null);
@@ -223,25 +237,25 @@ function startEdit(s: SourceInfo) {
       </div>
 
       <!--
-        `#279` 筛选一行化（用户 2026-10-05）：原「源分类」chips（全部/legado/maccms/demo）改**引擎下拉**
-        （同规则工坊源列表区域：全部引擎 / Legado 书源 / CMS 影视 —— engineOptions 不含 demo 演示源，
-        demo 源仍在「全部引擎」下列出）；后面跟 该引擎下的**源类型**下拉（同工坊：仅 legado 区分类型）→
-        源分组（组件原有，池子本就跟随 srcKind）→ 筛选框（原有）→ 排序 → 仅启用 → 仅失败标记，共一行。
+        `#279` 筛选一行化；`#280` 引擎/类型下拉改统一组件 FilterDropdown
+        （原生 select 的系统弹层与分组弹层两副面孔；组件高度统一 32px）。
+        行内顺序：引擎 → 源类型（仅 legado）→ 源分组（组件共用，池子随引擎+类型下钻）→
+        筛选框（名称/URL/注释/分组）→ 排序 → 仅启用 → 仅失败标记。
       -->
       <div class="toolbar" style="margin: 12px 0 0">
-        <select v-model="st.srcKind" class="sm-fsel" title="按引擎筛选（同规则工坊）">
-          <option value="all">全部引擎（{{ st.sources.length }}）</option>
-          <option v-for="e in st.engineOptions" :key="e.value" :value="e.value">{{ e.label }}（{{ e.count }}）</option>
-        </select>
-        <select
-          v-if="st.srcKind === 'legado'" v-model="st.srcSourceType"
-          class="sm-fsel" title="按源类型筛选（仅 legado 源区分类型）"
-        >
-          <option value="">全部类型</option>
-          <option v-for="t in srcTypeCounts" :key="t.value" :value="t.value">
-            {{ t.label }}{{ t.count ? `（${t.count}）` : '' }}
-          </option>
-        </select>
+        <FilterDropdown
+          v-model="st.srcKind"
+          :options="smEngineOpts"
+          label="引擎"
+          empty-text="暂无引擎"
+        />
+        <FilterDropdown
+          v-if="st.srcKind === 'legado'"
+          v-model="st.srcSourceType"
+          :options="smTypeOpts"
+          label="类型"
+          empty-text="该引擎下暂无类型"
+        />
         <!--
           源分组筛选：**与书院/影院/规则工坊共用同一个组件**（2026-09-29 用户实测 ①）。
           此前这里是一个原生 `<select>`，内容只有「全部分组（N）+ 分组名」——
@@ -258,7 +272,7 @@ function startEdit(s: SourceInfo) {
             empty-text="该分类下暂无分组"
           />
         </div>
-        <input v-model="st.srcQuery" placeholder="搜索 名称 / URL / 注释…" style="flex: 1; min-width: 180px" />
+        <input v-model="st.srcQuery" :placeholder="SOURCE_QUERY_PLACEHOLDER" style="flex: 1; min-width: 180px" />
         <select v-model="st.srcSort" style="max-width: 160px">
           <option value="default">默认排序</option>
           <option value="customOrder">手动排序值</option>
@@ -338,8 +352,8 @@ function startEdit(s: SourceInfo) {
 
 <style scoped>
 .src-count { margin-left: auto; font-size: 12px; color: var(--muted); }
-/* `#279` 引擎/类型下拉（同工坊 .ws-fsel 的观感：小号、不挤压） */
-.sm-fsel { max-width: 170px; flex: none; }
+/* `#279`/`#280` 引擎/类型下拉已换 FilterDropdown（样式随组件走，高度 32px 与其余控件一致） */
+.src-group-filter :deep(.sg-wrap) { margin-bottom: 0; }
 .v-sep { width: 1px; height: 18px; background: var(--border-strong); }
 .chk { font-size: 12px; color: var(--muted); display: flex; gap: 4px; align-items: center; cursor: pointer; }
 .src-err { color: var(--gold); margin-left: 4px; cursor: help; }

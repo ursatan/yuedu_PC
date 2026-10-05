@@ -323,65 +323,81 @@ async function main() {
       console.log('  [diag B0] ' + JSON.stringify(dg));
     }
     check(srcPage === 'sources', '★ B0 已切到源管理页（.src-count 就绪门）');
+    // `#280` 起引擎/类型下拉是 FilterDropdown（.fd-btn 按钮 + .fd-menu 弹层），不再是原生 select
     const b1 = await evalJs(`(() => {
       const catbar = document.querySelector('.catbar');
-      const sels = [...document.querySelectorAll('.toolbar select')];
-      const eng = sels.find((x) => [...x.options].some((o) => o.textContent.includes('全部引擎')));
+      const btns = [...document.querySelectorAll('.toolbar .fd-btn')];
+      const eng = btns[0];
       return {
         catbarGone: !catbar,
         engFound: !!eng,
-        opts: eng ? [...eng.options].map((o) => o.textContent.trim()) : [],
+        text: eng ? eng.textContent.replace(/\\s+/g, ' ').trim() : '',
       };
     })()`);
-    check(!!b1 && b1.catbarGone && b1.engFound && b1.opts.some((o) => o.includes('Legado')) && b1.opts.some((o) => o.includes('CMS')),
-      '★ B1 源分类 chips 已改引擎下拉（' + JSON.stringify(b1) + '）');
-
-    const b2a = await evalJs(`(() => {
-      const sels = [...document.querySelectorAll('.toolbar select')];
-      const typeSel = sels.find((x) => [...x.options].some((o) => o.textContent.trim() === '全部类型'));
-      return { typeVisible: !!typeSel };
+    check(!!b1 && b1.catbarGone && b1.engFound && b1.text.includes('全部引擎'),
+      '★ B1 源分类 chips 已改引擎下拉（FilterDropdown，' + JSON.stringify(b1) + '）');
+    // 点开引擎下拉看选项（弹层统一断言：Legado / CMS 都在）
+    await evalJs(`(() => { document.querySelector('.toolbar .fd-btn').click(); return 'ok'; })()`);
+    await sleep(300);
+    const b1b = await evalJs(`(() => {
+      const lis = [...document.querySelectorAll('.fd-menu li')].map((x) => (x.textContent || '').replace(/\\s+/g, ' ').trim());
+      return { opts: lis.slice(0, 4) };
     })()`);
-    check(!!b2a && !b2a.typeVisible, '★ B2-a 全部引擎下不显示类型下拉');
+    check(!!b1b && b1b.opts.some((o) => o.includes('Legado')) && b1b.opts.some((o) => o.includes('CMS')),
+      '★ B1-b 引擎下拉弹层含 Legado/CMS（' + JSON.stringify(b1b) + '）');
+    await evalJs(`(() => { document.body.click(); return 'ok'; })()`);
+    await sleep(200);
+
+    const b2a = await evalJs(`(() => ({ fdCount: document.querySelectorAll('.toolbar .fd-btn').length }))()`);
+    check(!!b2a && b2a.fdCount === 1, '★ B2-a 全部引擎下不显示类型下拉（fd-btn 只有引擎 1 个）');
     await evalJs(`(() => { window.__pinia._s.get('sources').srcKind = 'legado'; return 'ok'; })()`);
     await sleep(500);
     const b2b = await evalJs(`(() => {
-      const sels = [...document.querySelectorAll('.toolbar select')];
-      const typeSel = sels.find((x) => [...x.options].some((o) => o.textContent.trim() === '全部类型'));
-      return { typeVisible: !!typeSel, opts: typeSel ? [...typeSel.options].map((o) => o.textContent.trim()).slice(0, 3) : [] };
+      const btns = [...document.querySelectorAll('.toolbar .fd-btn')];
+      const typeBtn = btns.find((x) => (x.textContent || '').includes('类型'));
+      if (!typeBtn) return { typeVisible: false };
+      typeBtn.click();
+      return { typeVisible: true, pending: true };
     })()`);
-    check(!!b2b && b2b.typeVisible && b2b.opts.length >= 2,
-      '★ B2-b 选 legado ⇒ 类型下拉出现（含「全部类型」）（' + JSON.stringify(b2b) + '）');
+    await sleep(300);
+    const b2bOpts = await evalJs(`(() => ({
+      opts: [...document.querySelectorAll('.fd-menu li')].map((x) => (x.textContent || '').replace(/\\s+/g, ' ').trim()).slice(0, 3),
+    }))()`);
+    check(!!b2b && b2b.typeVisible && b2bOpts.opts.some((o) => o.includes('全部类型')),
+      '★ B2-b 选 legado ⇒ 类型下拉出现（含「全部类型」）（' + JSON.stringify(b2bOpts) + '）');
+    await evalJs(`(() => { document.body.click(); return 'ok'; })()`);
+    await sleep(200);
 
     /* ===== B4：选 maccms ⇒ 列表只剩 maccms 源 + 类型下拉隐藏 ===== */
     await evalJs(`(() => { window.__pinia._s.get('sources').srcKind = 'maccms'; return 'ok'; })()`);
     await sleep(500);
     const b4 = await evalJs(`(() => {
       const st = window.__pinia._s.get('sources');
-      const sels = [...document.querySelectorAll('.toolbar select')];
-      const typeSel = sels.find((x) => [...x.options].some((o) => o.textContent.trim() === '全部类型'));
       return {
-        typeVisible: !!typeSel,
+        fdCount: document.querySelectorAll('.toolbar .fd-btn').length,
         shown: st.shownSources.length,
         allMaccms: st.shownSources.every((s) => s.kind === 'maccms'),
       };
     })()`);
-    check(!!b4 && !b4.typeVisible && b4.shown >= 1 && b4.allMaccms,
+    check(!!b4 && b4.fdCount === 1 && b4.shown >= 1 && b4.allMaccms,
       '★ B4 选 maccms ⇒ 类型下拉隐藏、列表只剩 maccms 源（' + JSON.stringify(b4) + '）');
     await evalJs(`(() => { window.__pinia._s.get('sources').srcKind = 'all'; return 'ok'; })()`);
     await sleep(400);
 
-    /* ===== B3：引擎/分组/筛选框/排序/复选 同一行（y 偏差 < 12px） ===== */
+    /* ===== B3：引擎/分组/筛选框/排序/复选 同一行（y 偏差 < 12px；`#280` 高度统一 32px） ===== */
     const b3 = await evalJs(`(() => {
       // 页面有两个 .toolbar（顶部按钮行 + 筛选行）⇒ 取含筛选框的那个
       const row = [...document.querySelectorAll('.toolbar')].find((r) => r.querySelector('input[placeholder*="搜索"]'));
       if (!row) return null;
-      const eng = row.querySelector('select');
+      const eng = row.querySelector('.fd-btn');
       const input = row.querySelector('input[placeholder*="搜索"]');
       const group = row.querySelector('.src-group-filter');
       const chks = [...row.querySelectorAll('.chk')];
-      const ys = [eng, input, group, ...chks].filter(Boolean).map((x) => Math.round(x.getBoundingClientRect().top));
+      const els = [eng, input, group, ...chks].filter(Boolean);
+      const ys = els.map((x) => Math.round(x.getBoundingClientRect().top));
+      const hs = els.map((x) => Math.round(x.getBoundingClientRect().height));
       if (ys.length < 5) return { ys, n: ys.length };
-      return { n: ys.length, spread: Math.max(...ys) - Math.min(...ys) };
+      return { n: ys.length, spread: Math.max(...ys) - Math.min(...ys), heights: [...new Set(hs)] };
     })()`);
     check(!!b3 && b3.n >= 5 && b3.spread < 12,
       '★ B3 引擎/分组/筛选框/仅启用/仅失败标记 同一行（' + JSON.stringify(b3) + '）');

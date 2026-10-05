@@ -10,9 +10,13 @@ import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出
 import CategoryScroller, { type CatOption } from '../components/CategoryScroller.vue';
 import CatToolbar, { type ToolbarOption, type ToolbarGroup } from '../components/CatToolbar.vue';
 import SourceGroupFilter from '../components/SourceGroupFilter.vue';
+// `#280` 引擎/类型筛选统一组件（弹层样式与 SourceGroupFilter 一致）
+import FilterDropdown from '../components/FilterDropdown.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 // 源分组语义的唯一实现（与 stores/sources.ts、views/WorkshopView.vue 共用一份）
 import { matchSourceGroup, sourceGroupOptions } from '../source-groups';
+// `#280` 筛选框字段口径（名称/URL/注释/分组）唯一实现
+import { matchSourceQuery, SOURCE_QUERY_PLACEHOLDER } from '../utils/source-query';
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
 import { itemAuthor, itemIdentity, itemLastChapter } from '../utils/list-item';
@@ -60,6 +64,14 @@ const kindLabel = computed(() => {
  *   「下拉里写着 12 个、点进去 0 条」（本仓反复出现的那类缺陷）。
  */
 const discTypeCounts = computed(() => st.sourceTypeCounts(sources.value));
+/**
+ * `#280` 类型下拉选项：全部行 + 计数 > 0 的类型（FilterDropdown 的 options 形状）。
+ * 「全部」行计数 = 池子大小（与选中后列表条数一致）。
+ */
+const discTypeOpts = computed(() => [
+  { value: '', label: '全部类型', count: sources.value.length },
+  ...discTypeCounts.value.filter((t) => t.count > 0).map((t) => ({ value: t.value, label: t.label, count: t.count })),
+]);
 const pageTitle = computed(() => {
   const map: Record<string, string> = { legado: '书院 · 书源发现', maccms: '影院 · 影视源发现', rss: 'RSS 订阅发现' };
   return map[kind.value] ?? `${kind.value} · 发现`;
@@ -194,7 +206,16 @@ const isLegado = computed(() => kind.value === 'legado');
  * 计数池 = **该发现页的可选源**（`sources` = 已按 kind/启用/发现能力过滤后的池），
  * 否则会出现「下拉里有这个分组、选中却 0 条」。
  */
-const groupOptions = computed(() => sourceGroupOptions(sources.value, { includeUngrouped: true }));
+/**
+ * `#280` **分组计数按类型下钻**：选了类型 ⇒ 池子先按类型过滤 ⇒
+ * 每组计数 = 「该类型下该分组的命中」，无该类型源的分组自然不进 options。
+ * （用户原话：「若类型筛选有选择，则计数应为该类型下，该分组的命中；
+ * 如果该分组无此类型源，则过滤该分组，不显示」。）
+ */
+const groupPool = computed(() =>
+  st.discSourceType ? sources.value.filter((s) => st.typeOf(s) === st.discSourceType) : sources.value,
+);
+const groupOptions = computed(() => sourceGroupOptions(groupPool.value, { includeUngrouped: true }));
 const srcGroup = computed({
   get: () => b.value.srcGroup,
   set: (v: string) => { b.value.srcGroup = v; },
@@ -209,8 +230,8 @@ const filteredSources = computed(() => {
   // `#237` 源类型筛选（界面在分组筛选**上方**）—— 先类型后分组，顺序与界面一致
   if (st.discSourceType) list = list.filter((s) => st.typeOf(s) === st.discSourceType);
   if (srcGroup.value) list = list.filter((s) => matchSourceGroup(s, srcGroup.value));
-  const q = listQuery.value.trim().toLowerCase();
-  if (q) list = list.filter((s) => (s.name ?? '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q));
+  // `#280` 筛选框字段口径 = 名称/URL/注释/分组（唯一实现见 utils/source-query.ts）
+  list = list.filter((s) => matchSourceQuery(s, listQuery.value));
   /**
    * `#166`：按**上游语义**排序 —— `BookSourceDao` 的每一条查询都是 `order by customOrder asc`
    * （`BookSourceDao.kt:27-101`）。「置顶」就是把某一个源的 `customOrder` 调小。
@@ -591,28 +612,31 @@ watch(
            那一栏只可能有一个选项有数字，其余恒 0 ⇒ 是个纯粹的无效控件。
            同时切到影院时必须**清掉**已选类型（`watch`），否则会带着书院的「图片」
            进来，把影院列表筛成 0 条 —— 正是本仓反复出现的那类「换了页面就 0 条」。 -->
+      <!-- `#280` 源类型筛选改统一组件 FilterDropdown（原原生 select 的系统弹层与其他下拉两副面孔）。
+           ★ 只在书院（legado）出现，影院（maccms）不出现（服务端 `sourceTypeOf` 对 maccms 恒返回
+           'video'，那一栏是恒等筛选；切到影院时 store 会清掉已选类型，见 `discKind` watch）。 -->
       <div v-if="kind === 'legado'" class="src-type-filter">
-        <label class="stf-label" for="src-type-sel">源类型</label>
-        <select id="src-type-sel" v-model="st.discSourceType" class="stf-sel">
-          <option value="">全部类型（{{ sources.length }}）</option>
-          <option v-for="t in discTypeCounts" :key="t.value" :value="t.value">
-            {{ t.label }}{{ t.count ? `（${t.count}）` : '' }}
-          </option>
-        </select>
+        <FilterDropdown
+          v-model="st.discSourceType"
+          :options="discTypeOpts"
+          label="类型"
+          empty-text="该引擎下暂无类型"
+        />
       </div>
 
-      <!-- 源分组筛选（原「▣书源 433」单标签 → 下拉式分组筛选；组件与规则工坊共用） -->
+      <!-- 源分组筛选（下拉式分组筛选；组件与规则工坊/源管理/搜索页共用）。
+           `#280` all-count 用 groupPool（类型下钻后的池子），「全部分组」计数与实际列表一致 -->
       <SourceGroupFilter
         v-model="srcGroup"
         :options="groupOptions"
-        :all-count="sources.length"
+        :all-count="groupPool.length"
         :shown-count="filteredSources.length"
         :label="kindLabel"
         empty-text="该类型暂无分组"
         @change="onSrcGroupChange"
       />
 
-      <input v-model="listQuery" class="disc-search src-filter" :placeholder="`筛选${kindLabel}源…`" />
+      <input v-model="listQuery" class="disc-search src-filter" :placeholder="SOURCE_QUERY_PLACEHOLDER" />
 
       <!-- 分类同步按钮 -->
       <button class="cat-sync" :disabled="b.loading || !b.sourceId" title="重新拉取分类（含 JS 动态分类），并清除当前分类筛选" @click="disc.onSourceChange(kind)">
@@ -862,14 +886,10 @@ watch(
 .rss-note b { color: var(--orange); font-weight: 700; }
 /* 源分组下拉的样式已随组件走（`components/SourceGroupFilter.vue`）—— 三处共用一份 */
 .src-filter { width: 100%; margin-bottom: 8px; }
-/* `#237` 源类型筛选（放在分组筛选上方） */
-.src-type-filter { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
-.stf-label { flex: none; font-size: 11px; color: var(--muted); }
-.stf-sel {
-  flex: 1; min-width: 0; padding: 4px 6px;
-  font-size: 12px; color: var(--text);
-  background: var(--bg-3); border: 1px solid var(--line2); border-radius: 6px;
-}
+/* `#237` 源类型筛选（放在分组筛选上方）；`#280` 控件本体已换 FilterDropdown（样式随组件走） */
+.src-type-filter { margin-bottom: 6px; }
+/* `#280` 左栏下拉/输入框统一高度 32px（FilterDropdown / SourceGroupFilter 按钮同值） */
+.src-type-filter :deep(.fd-btn) { width: 100%; }
 .cat-sync {
   width: 100%; padding: 8px 10px; margin-bottom: 10px;
   background: transparent; border: 1px dashed var(--border-strong); border-radius: 9px;

@@ -251,8 +251,9 @@ async function main() {
       const b = document.querySelector('.tb-src-btn');
       return { text: b ? b.textContent.trim() : '', h: b ? b.offsetHeight : 0 };
     })()`);
+    // `#280` 起两侧下拉是 FilterDropdown（.fd-btn），不再是原生 select
     const u2sel = await evalJs(`(() => {
-      const s = document.querySelector('.searchbar select');
+      const s = document.querySelector('.searchbar .fd-btn');
       return { h: s ? s.offsetHeight : 0 };
     })()`);
     check(!!u1pick && u1pick.found && (u1btn.text || '').includes('甲书源') && !(u1btn.text || '').includes('http'),

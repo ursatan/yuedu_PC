@@ -232,6 +232,8 @@ body::before {
   background: var(--bg3); color: var(--text);
   border: 1px solid var(--line); border-radius: 8px;
   padding: 7px 12px; font-size: 12px; outline: none; font-family: var(--font);
+  /* `#280` 统一筛选控件高度：32px（FilterDropdown / SourceGroupFilter 按钮同值） */
+  height: 32px; box-sizing: border-box;
 }
 .toolbar input:focus, .toolbar select:focus, .disc-search:focus { border-color: var(--acc-dim); }
 

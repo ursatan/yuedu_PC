@@ -151,16 +151,16 @@ async function main() {
     const t1 = await evalJs(`(() => {
       const bar = document.querySelector('.searchbar');
       if (!bar) return null;
+      // #280 起 3 下拉 = FilterDropdown x2（引擎/类型）+ SourceGroupFilter（分组）
       return {
-        selects: bar.querySelectorAll('select').length,
+        drops: bar.querySelectorAll('.fd-btn').length + bar.querySelectorAll('.sg-btn').length,
         srcList: !!bar.querySelector('.src-panel .tb-src-btn'),
         kw: !!bar.querySelector('.kw'),
         btn: !!(bar.querySelector('.btn.primary')),
-        oneRow: bar.querySelectorAll('.toolbar').length === 1,
       };
     })()`);
-    check(!!t1 && t1.selects === 3 && t1.srcList && t1.kw && t1.btn,
-      '★ T1 工具栏一行：3 下拉 + 源列表下拉 + 搜索框 + 聚合按钮（' + JSON.stringify(t1) + '）');
+    check(!!t1 && t1.drops === 3 && t1.srcList && t1.kw && t1.btn,
+      '★ T1 工具栏一行：3 下拉（fd×2+sg×1）+ 源列表下拉 + 搜索框 + 聚合按钮（' + JSON.stringify(t1) + '）');
 
     /* ===== 发起搜索 ===== */
     await evalJs(`(() => { const ss = window.__pinia._s.get('search'); return ss.doSearch(); })()`);
@@ -364,12 +364,19 @@ async function main() {
       return 'ok';
     })()`);
     await sleep(300);
+    // `#280` 起分组筛选是 SourceGroupFilter（sg-btn 弹层），不再是原生 select
+    await evalJs(`(() => {
+      document.querySelector('.searchbar .sg-btn').click();
+      return 'ok';
+    })()`);
+    await sleep(300);
     const t6b = await evalJs(`(() => {
-      const sel = document.querySelectorAll('.searchbar select')[2];
-      const opts = [...sel.querySelectorAll('option')].map((o) => o.textContent);
+      const menu = document.querySelector('.searchbar .sg-menu');
+      const opts = menu ? [...menu.querySelectorAll('li')].map((o) => (o.textContent || '').replace(/\\s+/g, ' ').trim()) : [];
+      document.body.click();
       return { opts, noLegadoGroup: !opts.some((x) => x.includes('起点')) };
     })()`);
-    check(!!t6b && t6b.noLegadoGroup, '★ T6 maccms 引擎下分组下拉无 legado 分组（' + JSON.stringify(t6b?.opts) + '）');
+    check(!!t6b && t6b.noLegadoGroup, '★ T6 maccms 引擎下分组弹层无 legado 分组（' + JSON.stringify(t6b?.opts) + '）');
 
     /* ===== T7：`#276` 候选源分类条（发现页样式）：源 chips（`#279` a2 起**无「全部」chip**） ===== */
     // ⚠️ 本仓「全部引擎」的值是 'all'（'' 会被 filterCandidates 过滤成 0 源 —— 探针第一版踩过）

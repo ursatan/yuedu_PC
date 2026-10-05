@@ -11,6 +11,11 @@ import {
 } from '../utils/search-scope';
 // `#276`：候选源条直接复用发现页分类条组件（横向 chips + 右端▾全量下拉带筛选框）—— 同一套观感
 import CategoryScroller, { type CatOption } from '../components/CategoryScroller.vue';
+// `#280` 引擎/类型/分组筛选统一组件（弹层样式与 SourceGroupFilter 一致）
+import FilterDropdown from '../components/FilterDropdown.vue';
+import SourceGroupFilter from '../components/SourceGroupFilter.vue';
+// `#280` 筛选框字段口径（名称/URL/注释/分组）唯一实现
+import { matchSourceQuery } from '../utils/source-query';
 
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import CoverImage from '../components/CoverImage.vue'; /* `#163` 封面统一出口 */
@@ -36,6 +41,10 @@ const poolAll = computed(() => searchableSources(st.sources));
 const engOpts = computed(() => engineOptionsOf(poolAll.value));
 const typeOpts = computed(() => typeOptionsOf(poolAll.value, ss.scopeEngine));
 const grpOpts = computed(() => groupOptionsOf(poolAll.value, ss.scopeEngine, ss.scopeType));
+/** `#280` 「全部分组」行计数 = 引擎+类型下钻后的池子（与选中后能看到的候选数一致） */
+const grpAllCount = computed(() =>
+  filterCandidates(poolAll.value, { engine: ss.scopeEngine, type: ss.scopeType, group: '' }).length,
+);
 /** 筛选后的候选数（工具栏提示 + 空态文案共用） */
 const candidateCount = computed(() =>
   filterCandidates(poolAll.value, { engine: ss.scopeEngine, type: ss.scopeType, group: ss.scopeGroup }).length,
@@ -45,16 +54,13 @@ const candidateCount = computed(() =>
 const srcListOpen = ref(false);
 /** 筛选框（源列表下拉内用）：定位到单一源 */
 const srcFilter = ref('');
-/** 经三级筛选后的候选源（分类条与下拉共用同一池；下拉里再叠加 srcFilter 文本筛选） */
+/** 经三级筛选后的候选源（分类条与下拉共用同一池；下拉里再叠加 srcFilter 文本筛选）。
+ *  `#280` 带上 comment/group —— 筛选框字段口径 = 名称/URL/注释/分组（与其它四页一致） */
 const scopedSources = computed(() =>
   filterCandidates(poolAll.value, { engine: ss.scopeEngine, type: ss.scopeType, group: ss.scopeGroup })
-    .map((s) => ({ id: s.id, name: s.name || s.id, kind: s.kind })),
+    .map((s) => ({ id: s.id, name: s.name || s.id, kind: s.kind, comment: s.comment, group: s.group })),
 );
-const panelSources = computed(() => {
-  const kw = srcFilter.value.trim().toLowerCase();
-  if (!kw) return scopedSources.value;
-  return scopedSources.value.filter((s) => s.name.toLowerCase().includes(kw) || s.id.toLowerCase().includes(kw));
-});
+const panelSources = computed(() => scopedSources.value.filter((s) => matchSourceQuery(s, srcFilter.value)));
 function panelStatus(id: string): string {
   return ss.sourceStatus[id]?.status ?? 'idle';
 }
@@ -230,15 +236,30 @@ onBeforeUnmount(() => io?.disconnect());
     <div class="card main-card">
       <!-- `#275` 工具栏：引擎筛选 / 类型筛选 / 分组筛选 / 源筛选框 / 搜索框 / 聚合搜索 —— 同一行 -->
       <div class="toolbar searchbar">
-        <select v-model="ss.scopeEngine" class="tb-sel" title="按引擎筛选候选源">
-          <option v-for="o in engOpts" :key="o.value" :value="o.value">{{ o.label }}（{{ o.count }}）</option>
-        </select>
-        <select v-model="ss.scopeType" class="tb-sel" title="该引擎下的源类型">
-          <option v-for="o in typeOpts" :key="o.value || '__all'" :value="o.value">{{ o.label }}（{{ o.count }}）</option>
-        </select>
-        <select v-model="ss.scopeGroup" class="tb-sel" title="该类型下的源分组（计数 = 命中源数）">
-          <option v-for="o in grpOpts" :key="o.name" :value="o.name">{{ o.label }}（{{ o.count }}）</option>
-        </select>
+        <!-- `#280` 引擎/类型/分组筛选统一组件：FilterDropdown（引擎/类型）+ SourceGroupFilter（分组，
+             与书院/影院/工坊/源管理**同一份组件**），弹层样式一致、高度统一 32px -->
+        <FilterDropdown
+          v-model="ss.scopeEngine"
+          :options="engOpts"
+          label="引擎"
+          empty-text="暂无引擎"
+        />
+        <FilterDropdown
+          v-model="ss.scopeType"
+          :options="typeOpts"
+          label="类型"
+          empty-text="该引擎下暂无类型"
+        />
+        <span class="tb-grp" :title="`该类型下的源分组（计数 = 命中源数；未选类型 = 全部候选）`">
+          <SourceGroupFilter
+            v-model="ss.scopeGroup"
+            :options="grpOpts"
+            :all-count="grpAllCount"
+            :shown-count="candidateCount"
+            label="分组"
+            empty-text="该类型下暂无分组"
+          />
+        </span>
         <!-- `#277` 位置1：源列表下拉 = 最后一层筛选 —— 点行选中/取消单源（不直接搜）；
              选中 ⇒ 按钮显示源名、分类条只加载该源、「聚合搜索」只对该源发起 -->
         <span class="src-panel tb-src">
@@ -251,7 +272,7 @@ onBeforeUnmount(() => io?.disconnect());
                 <b>源列表 · {{ panelSources.length }} 项</b>
                 <span class="sp-close" @click="srcListOpen = false">×</span>
               </div>
-              <div class="sp-search"><input v-model="srcFilter" placeholder="筛选源…" /></div>
+              <div class="sp-search"><input v-model="srcFilter" placeholder="搜索 名称 / URL / 注释 / 分组…" /></div>
               <div class="sp-list">
                 <div class="sp-row sp-all" :class="{ on: !ss.pickedSourceId }" @click="ss.pickedSourceId = null; srcFilter = ''">
                   <span class="r-idx">⊗</span>
@@ -473,6 +494,9 @@ onBeforeUnmount(() => io?.disconnect());
   border: 1px solid var(--border); border-radius: 8px;
   padding: 7px 8px; font-size: 12px; outline: none; max-width: 190px; flex: none;
 }
+/* `#280` 工具栏里的分组筛选（SourceGroupFilter）：去掉左栏兜底的 margin-bottom；弹层与其它页同款 */
+.tb-grp { flex: none; }
+.tb-grp :deep(.sg-wrap) { margin-bottom: 0; }
 /* `#276` 工具栏「源列表」下拉（旧 tb-filter 输入框已移入下拉内） */
 .tb-src { flex: none; }
 /* `#278` 位置1：按钮高度与两侧 select 一致（.btn.mini 的 2px padding 比下拉矮一截；
@@ -579,7 +603,7 @@ onBeforeUnmount(() => io?.disconnect());
 .sp-close { cursor: pointer; font-size: 19px; color: var(--muted); padding: 0 4px; line-height: 1; }
 .sp-close:hover { color: var(--text); }
 .sp-search { padding: 8px 13px; border-bottom: 1px solid var(--border); }
-.sp-search input { width: 100%; border: 1px solid var(--border-strong); background: var(--bg-2); color: var(--text); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; outline: none; }
+.sp-search input { width: 100%; height: 32px; border: 1px solid var(--border-strong); background: var(--bg-2); color: var(--text); border-radius: 8px; padding: 0 10px; font-size: 12.5px; outline: none; }
 .sp-list { max-height: 46vh; overflow: auto; padding: 5px 4px; }
 .sp-row {
   display: grid; grid-template-columns: 30px 12px 1fr auto auto auto;
