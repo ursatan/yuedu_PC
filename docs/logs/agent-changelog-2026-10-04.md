@@ -513,3 +513,23 @@ backlog 原写「用户库 **17 条**规则依赖」。拿库的**副本**（`tm
 - probe-279 **17/17**（mock 书源 ×2 + 注入 video 条目验双 tab）· probe-273 17/17（C3 改走返回按钮）·
   probe-275 20/0 ×2（T4-d/T7 更新为无「全部」chip；首轮 1 个偶发 FAIL 重跑两轮全绿）·
   probe-278 11/11 · web 单测 fail 0 · typecheck 0 错。**只改前端 ⇒ dist 已重建，需重启 3000**。下一号 #280。
+
+## #280 —— 2026-10-05 深夜 统一五页筛选组件（a269faf）
+
+- 用户：统一 跨源搜索/书院发现/影院发现/规则工坊/源管理 的引擎/类型/分组/筛选框四类组件；
+  分组计数按类型下钻（无该类型源的分组不显示）；分组选项 = 全部分组/各分组/未分组；
+  筛选框搜 名称/URL/注释/分组；统一组件高度与弹出列表样式。
+- 实施：① 新组件 `FilterDropdown.vue`（按钮+弹层，弹层样式与 SourceGroupFilter sg-menu 逐值一致、
+  高 32px）替换各页原生 select；② 新 util `source-query.ts`：筛选框字段口径唯一实现
+  （原来四处各写各的：发现页/工坊只搜 name+URL、源管理漏分组、搜索页源列表只搜 name+URL）；
+  ③ 分组下钻 = 各页分组池加类型过滤（发现页 groupPool / 工坊 wsGroupPool / 源管理 srcGroupPool；
+  搜索页 groupOptionsOf 本就如此）+ 类型变化自动清失效分组；④ 搜索页分组换 SourceGroupFilter 本体
+  （四处同一份组件）；⑤ 高度统一 32px（sg-btn/fd-btn/toolbar input/sp-search input）。
+- 附带修：搜索页引擎下拉「全部类型」文案纠错为「全部引擎」（engineOptionsOf 复制粘贴残留）。
+- 探针坑：① D2 的 `.sp-search input` 只在源列表下拉打开时渲染（v-if）⇒ 先点开再读；
+  ② store 的分组 name 是「未分组」哨兵 `\u0000__ungrouped__`，文案是渲染层译的 ⇒ store 级断言按哨兵匹配；
+  ③ **evalJs 模板字符串内注释带反引号 ⇒ SyntaxError（老坑第三次！）** —— probe-275 T1 注释写成
+  `#280` 直接炸掉整段 eval；④ probe-278 U2 / probe-275 T1/T6 / probe-279 B1-B4 的原生 select
+  选择器全部随统一组件过时 ⇒ 逐一更新（fd-btn / 开 sg-menu 读 li）。
+- probe-280 **14/14**（新）· probe-273 17/17 · probe-275 20/20 · probe-278 11/11 · probe-279 18/18 ·
+  web 单测 fail 0 · typecheck 0 错。**只改前端 ⇒ dist 已重建，需重启 3000**。下一号 #281。
