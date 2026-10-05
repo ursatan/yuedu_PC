@@ -137,3 +137,18 @@
 **验证**：probe-288 **22/22**（D1 反转为全新会话三断言：输入框空/卡片 0/空态提示在）· probe-285 29/29 · probe-280 18/18 · probe-282 **20/20** · web typecheck 0 错 · dist 已重建。**只改前端 ⇒ 重启 3000 生效**。
 
 **下一号 `#292`**，主线 **`#208`**（WebDAV 同步 + 源分享口令）——下一步：读上游 WebDAV 实现钉死语义再出方案。
+
+## #208 第一批 —— 2026-10-05 深夜 源分享口令 encode/decode 纯函数（fa6b920）
+
+**上游语义钉死（读源码，非猜测）**：
+- `SourceSharePassphrase.kt`：口令 = 把公网 url 混淆成中文（17 组映射，替身随机种子=时间戳）；格式 `复制口令到阅读导入{混淆url}！sy©{过期戳}¥Legado^`；过期戳=毫秒÷1e6 取前 7 位、0=永久、decode 兼容 1/7/10/13 位；类型码 7 种；canEncode 拒含替身/切分符的 url。
+- `DirectLinkUpload.kt`：Rule 5 字段（uploadUrl / downloadUrlRule / summary / compress=false / expiryDate=0）；上传走 AnalyzeUrl（本仓引擎已有同套能力）、下载链接从响应按规则提取；内置预设 3 条（喵公子网盘①②/橘涂）。
+- `AppWebDav.kt`：见每日记忆（进度 6 字段/只前进不后退/syncTime 哨兵/backup zip）。
+
+**拍板（D5~D7）**：D5=B 对齐上游直链上传 · D6=A 进度+备份恢复 · D7=A 手动读剪贴板。
+
+**本批交付**：`packages/core/src/source-share-passphrase.ts`（零 import 纯函数，根层先例 json-loose；深路径导出）+ 单测 **9/9**（往返/映射可逆/手工替身口令互认/过期边界/invalid 对照防空转/类型码表/可复现/历史长度）。
+- ★ 测试两处用例自错修正：手工口令漏写 `.`；`https://a.com` 断言写反（上游 isSupportedUrl 只查 host）。
+- core 全量 **482/482** · 全仓 typecheck 0 错。
+
+**#208 剩余批次**：②直链上传（DirectLinkUpload 对齐）③WebDAV 客户端+进度同步 ④备份/恢复 ⑤UI 集成（设置页 WebDAV + 分享口令生成 + 口令导入按钮）。
