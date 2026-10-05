@@ -496,3 +496,20 @@ backlog 原写「用户库 **17 条**规则依赖」。拿库的**副本**（`tm
 - probe-278 **11/11**（mock HTTP 书源：真翻页 15 条 / 每页重复 20 页护栏 100 条 / 双口径断言）·
   probe-273 17/17（选择器更新 .src-bar-row）· probe-275 20/20（T2 判据更新「共N组 · M条」）·
   web 311/311 · typecheck 0 错。**改了服务端 ⇒ 已重打 bundle，需重启 3000**。下一号 #279。
+
+## #279 —— 2026-10-05 深夜 聚合结果分 tab + 源管理筛选行改造（fa7595d）
+
+- a1 结果按类型分 tab（kindGroups 之上加 activeKind/activeGroup；watch 选中类型消失自动回落组数最多类）；
+  tab 带「N 组 · M 条」，类内保留 #278 分组头双口径；无结果的类型天然不出现（kindGroups 只含有结果的）。
+- a2 移除分类条「全部」chip：它绑的是「回聚合视图」，职责已被 tab + 单源工具条「返回聚合结果」覆盖。
+- a3 `.single-head` sticky（top:0 于 .result-scroll）—— 滚动内容工具条钉在容器顶。
+- a4 修「输入未搜就报没有命中」：store 加 `searchedKeyword`（doSearch 落地才写），
+  searchStarted/空态/统计行/单源「当前查询」全改用它 —— 旧判据 `!!ss.keyword` 把「正在输入」当「搜过」。
+- b 源管理页：catbar chips 改引擎下拉（同工坊 engineOptions，不含 demo）+ 源类型下拉（store 加
+  `srcSourceType`，切引擎自动清；shownSources 过滤仅 legado 生效）+ 分组/筛选框/排序/仅启用/仅失败标记合一行。
+- 探针坑（新）：**Page.navigate 对同文档 hash 变更不触发路由**（B 段第一版查的还是搜索页 DOM）⇒
+  用 `location.hash = ...`；**路由路径是 `/source-mgr` 不是 `/sources`**（写错被 catch-all 重定向回首页，
+  诊断靠 dump `location.hash` + body.innerText 秒定位）。
+- probe-279 **17/17**（mock 书源 ×2 + 注入 video 条目验双 tab）· probe-273 17/17（C3 改走返回按钮）·
+  probe-275 20/0 ×2（T4-d/T7 更新为无「全部」chip；首轮 1 个偶发 FAIL 重跑两轮全绿）·
+  probe-278 11/11 · web 单测 fail 0 · typecheck 0 错。**只改前端 ⇒ dist 已重建，需重启 3000**。下一号 #280。
