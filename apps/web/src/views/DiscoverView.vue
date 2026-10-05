@@ -13,6 +13,8 @@ import SourceGroupFilter from '../components/SourceGroupFilter.vue';
 // `#280` 引擎/类型筛选统一组件（弹层样式与 SourceGroupFilter 一致）
 import FilterDropdown from '../components/FilterDropdown.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
+// `#287` 搜索浮层（与源管理共用同一组件；范围 = 当前选中的源）
+import SourceSearchDialog from '../components/SourceSearchDialog.vue';
 // 源分组语义的唯一实现（与 stores/sources.ts、views/WorkshopView.vue 共用一份）
 import { matchSourceGroup, sourceGroupOptions } from '../source-groups';
 // `#280` 筛选框字段口径（名称/URL/注释/分组）唯一实现
@@ -45,6 +47,8 @@ const listQuery = computed({
   get: () => b.value.srcQuery,
   set: (v: string) => { b.value.srcQuery = v; },
 });
+/** `#287` 搜索浮层开关（范围 = 当前选中的源） */
+const searchOpen = ref(false);
 const viewMode = computed({
   get: () => b.value.viewMode,
   // ⚠️ 必须走 store 的 `setViewMode`（它负责写 localStorage）——
@@ -687,6 +691,18 @@ watch(
         >
           {{ loginBadge === '已登录' ? '已登录' : '登录' }}
         </button>
+        <!-- `#287` 搜索按钮：弹起搜索浮层（范围 = 当前选中的源；卡片与发现页同款） -->
+        <button
+          class="btn sm" :disabled="!b.sourceId"
+          title="搜索这个源（弹层，结果为发现页同款封面卡片）"
+          @click="searchOpen = true"
+        >⌕ 搜索</button>
+        <SourceSearchDialog
+          :open="searchOpen"
+          :scope-ids="b.sourceId ? [b.sourceId] : []"
+          :scope-label="b.sourceId ? '源：' + ((st.sources.find((s) => s.id === b.sourceId)?.name) || b.sourceId) : ''"
+          @close="searchOpen = false"
+        />
       </div>
 
       <!-- ① 功能组件区：交互控件（select/toggle/text/button）+ 纯标题型分组标题提升成的分组选择器。

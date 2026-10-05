@@ -7,6 +7,7 @@ import SourceGroupFilter from '../components/SourceGroupFilter.vue';
 // `#280` 引擎/类型筛选统一组件（弹层样式与 SourceGroupFilter 一致）
 import FilterDropdown from '../components/FilterDropdown.vue';
 import RestoreRemovedDialog from '../components/RestoreRemovedDialog.vue';
+import SourceSearchDialog from '../components/SourceSearchDialog.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 import { setSourceState, verifySource, type SourceInfo, type ValidateSummary } from '../api';
 import ImportSourcesDialog from '../components/ImportSourcesDialog.vue';
@@ -23,6 +24,8 @@ const st = useSourcesStore();
 const opsMenuFor = ref('');
 /** `#283` 登录对话框：值非空 = 打开该源的登录 */
 const loginFor = ref<{ id: string; name: string } | null>(null);
+/** `#287` 行内搜索按钮 → 搜索浮层（范围 = 该源）；null = 关闭 */
+const searchFor = ref<SourceInfo | null>(null);
 /** 该源是否显示「登录」项（与发现页同判据：源配了 loginUrl/loginUi ⇒ 服务端 loginKind ≠ none） */
 function hasLogin(s: SourceInfo): boolean {
   return !!s.hasLoginInfo || (!!s.loginKind && s.loginKind !== 'none');
@@ -330,6 +333,14 @@ function startEdit(s: SourceInfo) {
     <!-- `#269` 恢复已删除：独立浮层对话框（与「导入源」同一套样式，不是内嵌式） -->
     <RestoreRemovedDialog v-if="restoreOpen" @close="restoreOpen = false" @restored="onRestored" />
 
+    <!-- `#287` 行内「🔍」打开的搜索浮层（范围 = 该源；卡片与发现页同款） -->
+    <SourceSearchDialog
+      :open="!!searchFor"
+      :scope-ids="searchFor ? [searchFor.id] : []"
+      :scope-label="searchFor ? '源：' + (searchFor.name || searchFor.id) : ''"
+      @close="searchFor = null"
+    />
+
     <!-- `#283` 行内「更多 → 登录…」打开的登录对话框（与发现页同一组件） -->
     <SourceLoginDialog
       v-if="loginFor"
@@ -362,9 +373,12 @@ function startEdit(s: SourceInfo) {
                    `#236`：置顶改用组件（图标随状态变 + 再次点击取消置顶排回原位）。
                    `#238`：可同时置顶多个，最后置顶的排最顶；置顶态由服务端名单给出（见 store）。
                    `#282`：置顶的顺序效果在所有页生效（facade listSources 按 customOrder 排）。
-                   `#283`：操作列 = 置顶 / 编辑 / ⋯更多（登录(按需)/置底/检验/删除收拢；删除带确认）。 -->
-              <SourcePinButton :id="s.id" block @toggle="(id) => st.togglePin(id)" />
+                   `#283`：登录/置底/检验/删除收拢进 ⋯更多（删除带确认）。
+                   `#287`：按钮顺序 = 编辑 / 搜索 / 置顶 / ⋯更多；搜索 = 弹层搜本源
+                   （复用发现页封面卡片形态）；置底图标改内联 SVG（与置顶组件同风格）。 -->
+              <button class="btn mini" title="搜索这个源（弹层，结果为发现页同款封面卡片）" @click="searchFor = s">🔍</button>
               <button class="btn mini" @click="startEdit(s)">编辑</button>
+              <SourcePinButton :id="s.id" block @toggle="(id) => st.togglePin(id)" />
               <button
                 class="btn mini" :class="{ on: opsMenuFor === s.id }" title="更多操作"
                 @click.stop="opsMenuFor = opsMenuFor === s.id ? '' : s.id"
@@ -374,7 +388,15 @@ function startEdit(s: SourceInfo) {
                   v-if="hasLogin(s)" class="src-ops-mi"
                   @click="loginFor = { id: s.id, name: s.name || s.id }; opsMenuFor = ''"
                 >🔐 登录…</button>
-                <button class="src-ops-mi" @click="st.setOrder(s.id, 'bottom'); opsMenuFor = ''">⇩ 置底</button>
+                <button class="src-ops-mi" @click="st.setOrder(s.id, 'bottom'); opsMenuFor = ''">
+                  <!-- 与置顶按钮（SourcePinButton）同风格的内联 SVG：向下箭头 + 底端横线
+                       =「顶到底了」，和「已置顶 = 顶端横线」互为镜像 -->
+                  <svg viewBox="0 16 16" width="13" height="13" aria-hidden="true" style="vertical-align: -2px">
+                    <path d="M8 3v8.5M8 13l-3.2-3.4M8 13l3.2-3.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M4.5 14.8h7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                  </svg>
+                  置底
+                </button>
                 <button
                   class="src-ops-mi" :disabled="verifyingId === s.id"
                   @click="verifyOne(s); opsMenuFor = ''"

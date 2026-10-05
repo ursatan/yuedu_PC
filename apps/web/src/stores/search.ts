@@ -240,6 +240,10 @@ export const useSearchStore = defineStore('search', () => {
       }
       const initIds = candidates.value.slice(0, pickedSourceId.value ? 1 : initialPoolSize.value).map((c) => c.id);
       idleSourceIds.value = candidates.value.slice(pickedSourceId.value ? 1 : initialPoolSize.value).map((c) => c.id);
+      // `#285` 单源定搜 = 结果**只有这一个源**，没有「聚合」可言 ⇒ 直接进单源视图
+      //（列表 1→3 列，与多源聚合点单源后的展示同款）；候选收窄失败（源不在池）时
+      // pickedSourceId 已回落 null ⇒ 走聚合视图。
+      if (pickedSourceId.value) viewSourceId.value = pickedSourceId.value;
       for (const c of candidates.value) {
         sourceStatus.value[c.id] = {
           name: c.name, kind: c.kind,

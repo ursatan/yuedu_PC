@@ -431,7 +431,9 @@ onBeforeUnmount(() => io?.disconnect());
             （{{ singleScope?.totalCount ?? 0 }} 条命中 · 已拉 {{ singleScope?.cursor ?? 0 }} 页{{ singleScope?.noMore ? ' · 已到底' : '' }}）
           </span>
           <span class="flex1"></span>
-          <button class="btn mini" @click="ss.viewSourceId = null">⧉ 返回聚合结果（合并所有已拉取数据）</button>
+          <!-- `#285`：单源定搜（源列表选中后点搜索）时结果只有这一个源，没有聚合可回 ⇒ 藏掉本按钮；
+               多源聚合里点源名进来的（viewSourceId 有聚合背景）才显示 -->
+          <button v-if="!ss.pickedSourceId" class="btn mini" @click="ss.viewSourceId = null">⧉ 返回聚合结果（合并所有已拉取数据）</button>
           <button class="btn mini" :disabled="ss.busySourceIds.has(ss.viewSourceId)" @click="ss.refreshSource(ss.viewSourceId)">
             ⟳ 刷新本源
           </button>
@@ -441,7 +443,8 @@ onBeforeUnmount(() => io?.disconnect());
         </div>
         <div v-else-if="!flatPages.length" class="card empty">
           🔍 单源「{{ srcName(ss.viewSourceId) }}」没有更多的「{{ ss.keyword }}」
-          <div class="empty-sub">换个关键词？或 <a class="lnk" @click="ss.viewSourceId = null">返回聚合视图</a></div>
+          <div v-if="!ss.pickedSourceId" class="empty-sub">换个关键词？或 <a class="lnk" @click="ss.viewSourceId = null">返回聚合视图</a></div>
+          <div v-else class="empty-sub">换个关键词试试。</div>
         </div>
         <div v-else class="single-grid">
           <div v-for="(it, ix) in flatPages" :key="ss.viewSourceId + '|' + ix" class="item-card sg-card">

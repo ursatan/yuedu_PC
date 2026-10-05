@@ -86,3 +86,32 @@ test('空安全：空对象 / 缺 title 条目跳过', () => {
   assert.deepEqual(aggregatePerSrc({}), []);
   assert.deepEqual(aggregatePerSrc({ 'src-a': { pages: [[{ kind: 'book', payload: {} }]] } }), []);
 });
+
+/* ---- `#286` 校验作者：作者并进 dedup key（换源对话框用） ---- */
+
+test('authorAware：同名书不同作者拆成不同卡；默认（关）仍合并', () => {
+  const perSrc = {
+    'src-a': { pages: [[item({ title: '夜无疆', payload: { author: '甲' } })]] },
+    'src-b': { pages: [[item({ title: '夜无疆', payload: { author: '乙' } })]] },
+    'src-c': { pages: [[item({ title: '夜无疆', payload: { author: '甲' } })]] },
+  };
+  // 默认：同名即同作品（旧行为不变）
+  assert.equal(aggregatePerSrc(perSrc).length, 1);
+  // 开校验：作者参与判据 —— 甲/乙分两张卡，甲的两个源并一张
+  const aware = aggregatePerSrc(perSrc, 200, { authorAware: true });
+  assert.equal(aware.length, 2);
+  const bySources = aware.map((h) => h.sources.length).sort((a, b) => b - a);
+  assert.deepEqual(bySources, [2, 1]);
+});
+
+test('authorAware：缺作者的条目不与有作者的合并（各成卡）', () => {
+  const hits = aggregatePerSrc({
+    'src-a': { pages: [[item({ title: '书Q', payload: { author: '甲' } })]] },
+    'src-b': { pages: [[item({ title: '书Q', payload: {} })]] },
+  }, 200, { authorAware: true });
+  assert.equal(hits.length, 2);
+  assert.equal(aggregatePerSrc({
+    'src-a': { pages: [[item({ title: '书Q', payload: { author: '甲' } })]] },
+    'src-b': { pages: [[item({ title: '书Q', payload: {} })]] },
+  }).length, 1, '默认关：仍然合并');
+});

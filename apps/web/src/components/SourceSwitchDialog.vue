@@ -1,22 +1,30 @@
 <script setup lang="ts">
 /**
  * `#274` **换源对话框**（参考 OmniFlow `SourceSwitchDialog.vue`，结构适配本仓）。
+ * `#286` **界面重构**（用户 2026-10-05）：
+ * · **分组筛选**：换分组 = 对该分组内的源重新发起搜索（默认搜索在弹窗打开时已发起）；
+ * · **☑ 校验作者**：聚合时把作者并进 dedup key —— 「同名书但作者不是一个人」拆成不同卡，
+ *   各源 chip 上直接显示作者，同名不同作者一眼可辨；
+ * · **☑ 按响应时间排序**：卡片按「源出结果耗时」升序（快的在前）——
+ *   搜索阶段引擎**不返回更新时间戳**（legado/maccms 列表项都没有时间字段），响应速度是
+ *   换源场景下最接近「哪个源更好用」的可排序信号；卡内 chip 显示最新章节文本可肉眼比对更新；
+ * · **⟳ 重新搜索**：对当前分组内的源重新搜索；
+ * · **结果卡**：聚合卡内每源一枚 chip =「源名称 · 作者 · 最新章节」；点 chip 走既有
+ *   `reader.switchBookSource`（进同名章节，找不到回落第一章 —— 复用 #274 逻辑）。
  *
  * ## 与全局搜索的关系 —— **会话隔离**
  * 自己收 SSE 事件、本地 `bySrc` 归并，**不碰** search store 的任何状态
  * （OmniFlow `runSearchScoped` 同语义：弹窗搜索不污染全局搜索会话）。
  *
  * ## 限定同类源
- * `kinds: [kind]` 只搜当前类型（book/video 互不串源）—— 换源必须换到「能打开同一种详情」的源。
- *
- * ## 结果卡
- * 按 dedupId 归并（`utils/search-merge.ts`，与搜索页同一份实现）；每卡列出
- * `hit.sources`（同作品在不同源的条目），**当前源禁用并标「（当前）」**。
- * 选中只 emit —— 换源执行（书架双写 + 章节名定位续读）在 `reader.switchBookSource`。
+ * 只搜当前类型（book/video 互不串源）—— 换源必须换到「能打开同一种详情」的源。
  */
 import { computed, ref, watch } from 'vue';
 import { aggregateSearch } from '../api';
-import { aggregatePerSrc, type MergedHit, type RawSearchItem } from '../utils/search-merge';
+import { aggregatePerSrc, itemAuthorKey, type MergedHit, type RawSearchItem } from '../utils/search-merge';
+import { useSourcesStore } from '../stores/sources';
+import { matchSourceGroup, sourceGroupOptions } from '../source-groups';
+import SourceGroupFilter from './SourceGroupFilter.vue';
 
 const props = defineProps<{
   open: boolean;
@@ -31,10 +39,14 @@ const emit = defineEmits<{
   (e: 'pick', payload: { sourceId: string; payload: unknown; title: string }): void;
 }>();
 
+const st = useSourcesStore();
 const loading = ref(false);
 const bySrc = ref<Record<string, RawSearchItem[]>>({});
-/** 首次打开才开始搜（会话内保留结果，重开不重搜） */
+/** 每源「出结果耗时」ms（该源首个 items 事件落地时刻 - 请求起点）；`#286` 响应时间排序用 */
+const srcMs = ref<Record<string, number>>({});
+/** 首次打开才开始搜（会话内保留结果，重开不重搜；换书/换分组/重新搜索才重搜） */
 const searched = ref(false);
+const searchedKw = ref('');
 
 /**
  * ★ **item kind → 引擎 kind 映射**：服务端聚合搜索按**源**过滤，而源的 kind 是**引擎名**
@@ -46,28 +58,61 @@ const ENGINE_KINDS_BY_ITEM: Record<string, string[]> = {
   video: ['maccms', 'demo'],
 };
 
-const hits = computed<MergedHit[]>(() => aggregatePerSrc(bySrc.value));
-/** 排除「只有当前源」的卡 —— 换不出别的源，列表里没意义 */
-const switchable = computed(() => hits.value.filter((h) => h.sources.some((s) => s.sourceId !== props.currentSourceId)));
-
-watch(() => props.open, (open) => {
-  if (open && !searched.value) void doSearch();
+/* ---------------- `#286` 分组筛选 ---------------- */
+/** 同类源池（引擎过滤在服务端做；这里只取同类、启用、开搜索的源供分组下拉计数） */
+const pool = computed(() =>
+  st.sources.filter((s) => (ENGINE_KINDS_BY_ITEM[props.kind] ?? [props.kind]).includes(s.kind)
+    && s.state.enabled && s.state.searchEnabled),
+);
+const groupOpts = computed(() => sourceGroupOptions(pool.value, { includeUngrouped: true }));
+/** `''` = 全部分组；换分组 ⇒ 对该分组内的源重新搜索（watch） */
+const groupSel = ref('');
+/** 本次要搜的源：分组筛过后的前 30 个（原 openSwitch 实现就是 limit 30，全量跑要等几分钟） */
+const targetIds = computed(() => {
+  const ids = pool.value.filter((s) => matchSourceGroup(s, groupSel.value)).map((s) => s.id);
+  return ids.slice(0, 30);
 });
 
+const authorAware = ref(false); // ☑ 校验作者：作者并进 dedup key
+const byMs = ref(false); // ☑ 按响应时间排序（快的在前）
+
+const hits = computed<MergedHit[]>(() => aggregatePerSrc(bySrc.value, 200, { authorAware: authorAware.value }));
+/** `#286` 按响应时间排序：卡片取其各源里最快的 ms 升序（没量到的排最后，保持原序兜底） */
+const sortedHits = computed<MergedHit[]>(() => {
+  if (!byMs.value) return hits.value;
+  const fastest = (h: MergedHit): number => {
+    const ms = h.sources.map((s) => srcMs.value[s.sourceId]).filter((x): x is number => x !== undefined);
+    return ms.length ? Math.min(...ms) : Number.POSITIVE_INFINITY;
+  };
+  return [...hits.value].sort((a, b) => fastest(a) - fastest(b));
+});
+/** 排除「只有当前源」的卡 —— 换不出别的源，列表里没意义 */
+const switchable = computed(() => sortedHits.value.filter((h) => h.sources.some((s) => s.sourceId !== props.currentSourceId)));
+
+watch(() => props.open, (open) => {
+  // `#286` 换了书（keyword 变）⇒ 旧结果是别的书的，必须重搜；同书重开沿用会话
+  if (open && (!searched.value || searchedKw.value !== props.keyword)) void doSearch();
+});
+/** 换分组 = 对该分组内的源重新发起搜索（用户 2026-10-05 明确要求） */
+watch(groupSel, () => { if (props.open) void doSearch(); });
+
 async function doSearch(): Promise<void> {
-  if (!props.keyword.trim()) return;
+  if (!props.keyword.trim() || !targetIds.value.length) return;
   loading.value = true;
   searched.value = true;
+  searchedKw.value = props.keyword;
   bySrc.value = {};
+  srcMs.value = {};
+  const t0 = Date.now();
   try {
     await aggregateSearch(
       props.keyword.trim(),
-      // ★ limit：只搜同类**前 30 个**启用源 —— 用户库可能几百个源，全量跑要等几分钟；
-      //   原 `openSwitch` 实现就是 limit 20，这里取 30 并在 UI 写明范围（渐进渲染，坏源不阻塞已到的结果）
-      { kinds: ENGINE_KINDS_BY_ITEM[props.kind] ?? [props.kind], limit: 30, concurrency: 8 },
+      // ★ 源白名单 = 分组筛过后的同类源（前 30）。白名单模式服务端跳过 limit 截断（`#273`）。
+      { kinds: ENGINE_KINDS_BY_ITEM[props.kind] ?? [props.kind], sourceIds: targetIds.value, concurrency: 8 },
       (ev) => {
         if (ev.type === 'items') {
           const sid = String(ev.sourceId);
+          if (srcMs.value[sid] === undefined) srcMs.value[sid] = Date.now() - t0;
           bySrc.value[sid] = [...(bySrc.value[sid] ?? []), ...((ev.items ?? []) as RawSearchItem[])];
         } else if (ev.type === 'scan') {
           loading.value = false; // scan = 终态事件
@@ -77,6 +122,23 @@ async function doSearch(): Promise<void> {
   } finally {
     loading.value = false;
   }
+}
+
+/** 源显示名（源列表维护的唯一名字；chip 上第一行就是它 —— 用户 2026-10-05 要求） */
+function srcName(id: string): string {
+  return st.sources.find((s) => s.id === id)?.name || id;
+}
+/** chip 上该源的作者 / 最新章节（搜索阶段引擎写在 payload：legado `engine.ts` 列表阶段两字段都带） */
+function refAuthor(r: MergedHit['sources'][number]): string {
+  const p = r.payload;
+  return p && typeof p === 'object' ? String((p as Record<string, unknown>)['author'] ?? '').trim() : '';
+}
+function refLast(r: MergedHit['sources'][number]): string {
+  const p = r.payload;
+  return p && typeof p === 'object' ? String((p as Record<string, unknown>)['lastChapter'] ?? '').trim() : '';
+}
+function refMs(r: MergedHit['sources'][number]): number | undefined {
+  return srcMs.value[r.sourceId];
 }
 
 function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
@@ -93,8 +155,29 @@ function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
         <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
       </div>
 
+      <!-- `#286` 控制行：分组筛选（换组重搜）+ 两个复选框 + 刷新 -->
+      <div class="sw-ctrl">
+        <SourceGroupFilter
+          v-model="groupSel"
+          :options="groupOpts"
+          :all-count="pool.length"
+          :shown-count="targetIds.length"
+          label="分组"
+          pop-title="换源分组"
+        />
+        <label class="sw-ck" title="同名书但作者不是一个人的，拆成不同卡（并进归并判据）">
+          <input v-model="authorAware" type="checkbox" /> 校验作者
+        </label>
+        <label class="sw-ck" title="按各源出结果的耗时的升序排卡（快的在前）">
+          <input v-model="byMs" type="checkbox" /> 按响应时间
+        </label>
+        <span style="flex: 1"></span>
+        <span class="sw-scope">对 {{ targetIds.length }} 个源搜索</span>
+        <button class="btn sm" :disabled="loading" title="对当前分组内的源重新搜索" @click="doSearch">⟳ 刷新</button>
+      </div>
+
       <div class="dlg-body">
-        <div v-if="loading" class="hint">⏳ 正在跨源搜索同类源…</div>
+        <div v-if="loading && !switchable.length" class="hint">⏳ 正在跨源搜索同类源…</div>
         <div v-else-if="!switchable.length" class="hint">没有其它源的版本（当前源可能已是唯一命中）</div>
 
         <div v-for="hit in switchable" :key="hit.dedupId" class="sw-card">
@@ -102,20 +185,26 @@ function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
             {{ hit.title }}
             <span class="tag acc">{{ hit.sources.length }} 源</span>
           </div>
+          <!-- `#286` 每源一枚 chip = 源名称 · 作者 · 最新章节（+响应 ms）；点 chip 切到该源 -->
           <div class="sw-refs">
             <button
               v-for="(r, i) in hit.sources" :key="r.sourceId + '|' + i"
-              class="btn mini" :class="r.sourceId === currentSourceId ? '' : 'primary'"
+              class="sw-chip" :class="{ cur: r.sourceId === currentSourceId }"
               :disabled="r.sourceId === currentSourceId"
               :title="r.sourceId"
               @click="pick(hit, r)"
-            >{{ (r.title || r.sourceId).slice(0, 18) }}{{ r.sourceId === currentSourceId ? '（当前）' : '' }}</button>
+            >
+              <b class="sw-nm">{{ srcName(r.sourceId) }}<template v-if="r.sourceId === currentSourceId">（当前）</template></b>
+              <span v-if="refAuthor(r)" class="sw-ln">{{ refAuthor(r) }}</span>
+              <span v-if="refLast(r)" class="sw-ln">最新：{{ refLast(r) }}</span>
+              <em v-if="refMs(r) !== undefined" class="sw-ms">{{ refMs(r) }}ms</em>
+            </button>
           </div>
         </div>
       </div>
 
       <div class="dlg-foot">
-        <button class="btn sm" :disabled="loading" @click="doSearch">重新搜索</button>
+        <!-- `#286` 复选框行已有 ⟳ 刷新（= 原来的「重新搜索」，用户指出功能重叠）⇒ 底部只留关闭 -->
         <button class="btn sm ghost" @click="emit('close')">关闭</button>
       </div>
     </div>
@@ -129,16 +218,35 @@ function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
   display: flex; align-items: flex-start; justify-content: center;
   padding: 6vh 16px; overflow: auto;
 }
-.dlg { width: min(640px, 96vw); display: flex; flex-direction: column; box-shadow: var(--shadow); }
+.dlg { width: min(760px, 96vw); display: flex; flex-direction: column; box-shadow: var(--shadow); }
 .dlg-head {
   display: flex; align-items: center; gap: 10px;
   padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 14px;
 }
 .dlg-head .sub { color: var(--muted); font-size: 12px; }
+/* `#286` 控制行：分组筛选 + 复选框 + 重新搜索（与对话框头分开，body 只放结果） */
+.sw-ctrl {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 10px 16px; border-bottom: 1px solid var(--border);
+}
+.sw-ck { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--text); cursor: pointer; white-space: nowrap; }
+.sw-scope { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .dlg-body { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow: auto; }
 .dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
 .hint { font-size: 12px; color: var(--muted); }
 .sw-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
 .sw-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
 .sw-refs { display: flex; gap: 6px; flex-wrap: wrap; }
+/* `#286` 源 chip：两行（源名 / 作者·最新章节）+ 右下角响应 ms */
+.sw-chip {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  max-width: 220px; padding: 5px 9px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg-2); cursor: pointer;
+  text-align: left; font-size: 12px; color: var(--text);
+}
+.sw-chip:hover:not(:disabled) { border-color: var(--brand); }
+.sw-chip.cur { opacity: 0.55; cursor: default; }
+.sw-nm { font-weight: 600; }
+.sw-ln { font-size: 11.5px; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sw-ms { font-size: 10.5px; color: var(--muted); font-style: normal; }
 </style>

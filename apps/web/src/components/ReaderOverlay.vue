@@ -2835,16 +2835,6 @@ watch(
         </template>
 
         <div v-if="r.contentLoading || r.detailLoading" class="empty">加载中…</div>
-
-        <!-- `#274` 换源改独立对话框（同类限定 + 归并 + 当前源禁用） -->
-        <SourceSwitchDialog
-          :open="switchDlgOpen"
-          :kind="String(r.detail?.kind ?? 'book') === 'video' ? 'video' : 'book'"
-          :current-source-id="r.sourceId"
-          :keyword="r.detail?.title ?? ''"
-          @close="switchDlgOpen = false"
-          @pick="(p) => { switchDlgOpen = false; void r.switchBookSource(p); }"
-        />
       </div>
       <!-- ★ 页脚（`#221`）：**固定悬浮**、不随正文滚动；显隐由 `footerMode` 决定。
            ⚠️ 页脚显示时原来的半透明浮动进度条（`rd-floatbar`）让位，避免底下挂两条。 -->
@@ -3210,6 +3200,20 @@ watch(
         </div>
       </div>
     </div>
+
+    <!-- `#274` 换源改独立对话框（同类限定 + 归并 + 当前源禁用）。
+         ★ `#286` 修「顶端标题栏与详情页标题栏重叠」：原来挂在本注释下方的滚动容器里，
+           那层是 `position:relative; z-index:1` 的**独立层叠上下文** ⇒ 弹窗遮罩（fixed z-90）
+           被关在 z-1 里，而标题栏 `.se-head` 是 z-2 的兄弟层 —— 永远画在弹窗上面。
+           挪到 `.se-mask` 根层（与朗读浮条同层）后，遮罩 z-90 > 面板内所有层，正常全覆盖。 -->
+    <SourceSwitchDialog
+      :open="switchDlgOpen"
+      :kind="String(r.detail?.kind ?? 'book') === 'video' ? 'video' : 'book'"
+      :current-source-id="r.sourceId"
+      :keyword="r.detail?.title ?? ''"
+      @close="switchDlgOpen = false"
+      @pick="(p) => { switchDlgOpen = false; void r.switchBookSource(p); }"
+    />
 
     <!-- `#203` 朗读浮条：绝对定位悬浮在阅读浮层右下角（**不占正文空间** ——
          用户 2026-10-02 纠错：原来它走正常流，占掉正文上缘一整行，设置面板还把正文压窄）。

@@ -74,6 +74,18 @@ function refOf(sourceId: string, it: RawSearchItem): SourceHitRef {
 }
 
 /**
+ * `#286`（换源对话框「校验作者」）：条目上的作者 —— 引擎在列表阶段写进
+ * `payload.author`（legado `engine.ts` 搜索/发现两处都带；maccms 无作者字段 ⇒ 空串）。
+ * 与 `utils/list-item.ts` 的 `itemAuthor` 同一出处，但这里只依赖 RawSearchItem 形状，
+ * 不把视图工具拖进纯函数层。
+ */
+export function itemAuthorKey(it: RawSearchItem): string {
+  const p = it['payload'];
+  const a = p && typeof p === 'object' ? (p as Record<string, unknown>)['author'] : undefined;
+  return strim(a);
+}
+
+/**
  * `#278` 全量原始条数按 kind 统计：Σ 所有源所有页的原始 items（**不 dedup**）。
  *
  * 为什么要有它：聚合「组数」是 dedup 后的口径 —— 漫画源搜「我的」返回 135 条**分话/重复**
@@ -101,10 +113,14 @@ export function rawCountByKind(
 /**
  * 聚合视图：per-src 各页 flat → dedupId 合并 → 排序（sources 数 ↓，updatedAt ↓）→ 截断。
  * 入参兼容两种 scope 形状：`{ pages: RawItem[][] }`（搜索 store）或裸 `RawItem[]`（换源对话框单页）。
+ *
+ * `#286` `opts.authorAware`：dedup key 追加作者段 —— 「同名书但作者不是一个人」不再被并进
+ * 同一张卡（换源场景的关键判据）。作者取 `payload.author`；缺作者的条目各自成卡（不与有作者的合并）。
  */
 export function aggregatePerSrc(
   perSrc: Record<string, { pages?: RawSearchItem[][] } | RawSearchItem[]>,
   maxHits = 200,
+  opts: { authorAware?: boolean } = {},
 ): MergedHit[] {
   const merges = new Map<string, MergedHit>();
   for (const [sourceId, scope] of Object.entries(perSrc)) {
@@ -114,7 +130,8 @@ export function aggregatePerSrc(
         const title = strim(it['title']);
         if (!title) continue;
         const kind = strim(it['kind']) || 'book';
-        const id = dedupIdOf(kind, title);
+        const authorSeg = opts.authorAware ? `\u0002${itemAuthorKey(it).toLowerCase()}` : '';
+        const id = dedupIdOf(kind, title) + authorSeg;
         const ref = refOf(sourceId, it);
         const hit = merges.get(id);
         if (!hit) {
