@@ -455,3 +455,22 @@ backlog 原写「用户库 **17 条**规则依赖」。拿库的**副本**（`tm
   （busy 不点，旧 scope 打标记、标记消失才算刷过）；③ 刷新完成后 sentinel 立刻可见 ⇒ cursor 马上被自动翻页推进，
   判 cursor===1 必假红（标记法替代）。
 - probe-275 14/14 ×2 · probe-273 17/17 ×2 · web 311/311 · typecheck 0 错。只改前端 ⇒ 重启 3000 生效。下一号 #277。
+
+---
+
+## #277 —— 2026-10-05 跨源搜索三轮修正（02ebf6a）
+
+- 用户两处纠偏（对 #276）：① 源列表下拉被遮挡 + 语义改为「最后一层筛选」；② 悬浮按钮竖排 + 实时统计行。
+- ★ 下拉被遮挡根因：`.searchbar { overflow-x: auto }` 把绝对定位 `.src-popup` **整块裁掉**
+  （overflow 非 visible 的祖先就是裁剪上下文，z-index 再高也没用）⇒ 去 overflow 改 flex-wrap:wrap。
+- 源列表=最后一层筛选：store `pickedSourceId`（scope* 任一变化自动清）；选中 ⇒ 按钮显示源名、
+  分类条只加载该源、聚合搜索只对该源发起（候选收窄 ⇒ 统计分母同源）；不选 ⇒ 分组全量。
+  下拉点行=选中（不直接搜）；分类条 chip 保留即点即搜。
+- ★ 实时统计行（OmniFlow 口径：命中N组·搜索中…｜成功完成：x/y｜搜索中：n｜待手动点击：m）：
+  根因 = 旧 ss.status 只在 doSearch finally 写一次 ⇒ 懒加载/单源刷新后统计不动；改响应式 computed。
+  分组头加 200+ 上限标示（aggregatePerSrc maxHits=200）；0 命中空态带「成功 x/y · 失败 z」。
+- 附带修：picked 定搜重置 sourceStatus 后懒加载源不在状态表 ⇒ fetchPages 开头补注册（否则 chip 无命中数、统计漏计）。
+- ★ 探针坑（本轮三条，全是 CDP 时序）：① 同一 eval 里 click 后立刻读 DOM/文案 = 读到 flush 前的旧值
+  ⇒ 分两次 eval + sleep；② popup 开着时点按钮 = 把它关了 ⇒ 点行前先查 sp-all 存不存在、不存在才开；
+  ③ T9 正则在 strip 空格后的文本上跑就别带空格。
+- probe-275 20/20 ×2 · probe-273 17/17 ×2 · web 311/311 · typecheck 0 错。只改前端 ⇒ 重启 3000 生效。下一号 #278。
