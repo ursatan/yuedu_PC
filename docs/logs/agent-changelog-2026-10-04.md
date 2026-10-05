@@ -421,3 +421,22 @@ backlog 原写「用户库 **17 条**规则依赖」。拿库的**副本**（`tm
   waitFor 的判据必须等「终态」而不是「元素出现」。
 - probe-273 16/16 ×2 · probe-274 12/12 ×2 · web 305/305（+8）· typecheck 0 错。
 - 服务端改动（hub.ts + 路由）⇒ **需重打 bundle 并重启 3000**。
+
+---
+
+## #275 —— 2026-10-05 跨源搜索体验改造（284454e）
+
+- 用户五条实测反馈：工具栏一行化（引擎/类型/分组三级筛选带命中计数 + 源筛选框 + 搜索框 + 按钮）；
+  候选源从平铺 chips 改 CategoryScroller 风格下拉面板；聚合结果按 kind 分组（「书籍 共N组「kw」」）
+  + 固定高滚动容器 + 封面悬浮详情/阅读按钮；来源 chip 显示**源名+耗时**（原误显书名）+ 书名类型标签；
+  单源视图点一次即自动搜索 / 刷新本源 / 空态文案 / 1→3 列自适应 / 滚动到底自动翻页 / 新页并入聚合。
+- 纯函数 utils/search-scope.ts：engine→type→group 筛选链，options 计数与过滤同池
+  （防「下拉里有、选中 0 条」；分组计数 = 命中源数）。store scopeKind 拆 scopeEngine/scopeType/scopeGroup。
+- ★ 根因修复（用户报「点单源内容区不更新」）：结果区 v-if `viewHitCount===0` 时单源模板被全局空态
+  顶掉 ⇒ `viewSourceId` 非空恒走单源分支。
+- ★ 新护栏 MAX_PAGES_PER_SRC=20：demo 类源每页恒有内容，sentinel 常驻视口会无限自动翻页。
+- ★ 探针坑两条：① CDP returnByValue 序列化 Vue reactive Proxy 得 `{}`（假象）—— diag 必须
+  在页面内先拼**纯字面量**再返回；② 真实网络源在沙箱死法不一（代理/超时 30s+）——
+  造「秒拒死源」（bookSourceUrl=http://127.0.0.1:9，ECONNREFUSED 即时失败）测空态最稳。
+- probe-273 回归更新 17/17 ×2 · probe-275 新增 11/11 ×2 · web 311/311（+6）· typecheck 0 错。
+- 本轮只改前端 ⇒ dist 已重建；**重启 3000 生效**。下一号 #276。
