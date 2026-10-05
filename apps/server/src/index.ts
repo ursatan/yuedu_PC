@@ -78,8 +78,13 @@ import {
   trafficSnapshot,
   blockCounters,
   formatBlocks,
+  // `#208` 源分享：直链上传规则的字段级校验 + 解析粘贴配置（内置规则表由 getState() 带出）
+  validateDirectLinkUploadRule,
+  parseDirectLinkUploadRules,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
+// `#208` 源分享：配置持久化 + 上传 + 编口令（独立文件，见其文件头注释）
+import { DirectLinkUploadConfig, shareSource, testDirectLinkRule } from './share-direct-link';
 
 // 桌面 bundle 中 import.meta.url 会被 esbuild 替换为 __filename（裸路径，非 file URL）→ 双形态兼容；
 // 桌面端也可通过 YUEDU_SERVER_DIR 直接指定目录
@@ -2077,6 +2082,90 @@ app.get<{ Querystring: { filter?: string; kind?: string } }>('/api/sources/expor
   reply.header('content-type', 'application/json; charset=utf-8');
   reply.header('content-disposition', `attachment; filename="yuedu-sources-${filter}-${list.length}.json"`);
   return list.map((s) => s.raw);
+});
+
+/* ---------------- `#208` 源分享（直链上传 + 分享口令） ---------------- */
+
+/**
+ * 直链上传规则的落盘文件。
+ * 可用 `YUEDU_SHARE_DL_FILE` 覆盖 —— 临时实例做冒烟时不该动用户那份配置（见协作要点里的
+ * 「3000 归用户实际使用」）。
+ */
+const SHARE_DL_FILE = process.env.YUEDU_SHARE_DL_FILE ?? path.join(DATA_DIR, 'direct-link-upload.json');
+const shareDlConfig = new DirectLinkUploadConfig(SHARE_DL_FILE);
+
+/** 当前生效规则 + 是否自定义 + 内置 3 条 */
+app.get('/api/share/direct-link', async () => shareDlConfig.getState());
+
+/**
+ * 保存自定义规则。body 三选一（都指向「一条规则」）：
+ *  - 规则本体 `{ uploadUrl, downloadUrlRule, summary, compress, expiryDate }`
+ *  - `{ rule: {...} }`
+ *  - `{ paste: "<json 文本>" }`（界面「粘贴规则」入口；容忍 `//` 注释与尾逗号）
+ */
+app.put<{ Body: unknown }>('/api/share/direct-link', async (req, reply) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  let candidate: unknown = body;
+  if (typeof body['paste'] === 'string') {
+    const parsed = parseDirectLinkUploadRules(body['paste']);
+    if (!parsed.ok) return reply.code(400).send({ error: 'RULE_INVALID', message: parsed.error });
+    if (parsed.rules.length !== 1) {
+      return reply.code(400).send({ error: 'RULE_INVALID', message: `粘贴内容里有 ${parsed.rules.length} 条规则，请只留一条` });
+    }
+    candidate = parsed.rules[0];
+  } else if (body['rule'] !== undefined) {
+    candidate = body['rule'];
+  }
+  const v = validateDirectLinkUploadRule(candidate);
+  if (!v.ok) return reply.code(400).send({ error: 'RULE_INVALID', message: v.error });
+  shareDlConfig.putConfig(v.rule);
+  return shareDlConfig.getState();
+});
+
+/** 删除自定义规则 ⇒ 回落内置第 1 条 */
+app.delete('/api/share/direct-link', async () => {
+  shareDlConfig.delConfig();
+  return shareDlConfig.getState();
+});
+
+/**
+ * 「测试」上传（对齐上游配置对话框左下角）：用 `test.json` + `{}` 发一次。
+ * body 可带 `rule` 试一条尚未保存的规则；不带则试当前生效规则。
+ * ⚠️ 与上游一致：**失败也回 200**（`{ok:false,error}`）——「测试」的语义是「报告结果」，
+ * 不是「提交失败」；回 4xx/5xx 会让前端把它当网络错误。
+ */
+app.post<{ Body: { rule?: unknown } }>('/api/share/direct-link/test', async (req, reply) => {
+  const body = (req.body ?? {}) as { rule?: unknown };
+  let rule = shareDlConfig.getRule();
+  if (body.rule !== undefined) {
+    const v = validateDirectLinkUploadRule(body.rule);
+    if (!v.ok) return reply.code(400).send({ error: 'RULE_INVALID', message: v.error });
+    rule = v.rule;
+  }
+  try {
+    return { ok: true, result: await testDirectLinkRule(rule) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
+
+/**
+ * 把一个**已存在的源**分享出去：源 json → 直链上传 → 分享口令。
+ *
+ * 状态码分工（界面据此给不同文案）：
+ *  - 404 源不存在 · 400 源内容为空 · 409 网盘地址编不成口令（**响应里带 downloadUrl**，
+ *    「白上传了也要把链接交给用户」）· 502 上传本身失败（错误详情在 message 里）。
+ */
+app.post<{ Params: { id: string } }>('/api/sources/:id/share-passphrase', async (req, reply) => {
+  const s = hub.sources.get(req.params.id);
+  if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  const out = await shareSource({ raw: s.raw, name: s.name ?? '' }, shareDlConfig);
+  if (!out.ok) {
+    const e = out.error;
+    const code = e.kind === 'empty' ? 400 : e.kind === 'unshareable' ? 409 : 502;
+    return reply.code(code).send({ error: e.kind.toUpperCase(), ...e });
+  }
+  return out.value;
 });
 
 /** 按魔数识别图片类型（解密后的图片上游常给 application/octet-stream） */

@@ -14,6 +14,8 @@ import {
   encodeSourceSharePassphrase,
   decodeSourceSharePassphrase,
   SOURCE_SHARE_TYPES,
+  sourceShareExpiresAt,
+  SOURCE_SHARE_MAX_EXPIRY_DAYS,
 } from '../source-share-passphrase';
 
 const T0 = 1_790_000_000_000; // 固定「当前时间」，避免用例依赖真实时钟
@@ -127,4 +129,25 @@ test('#208 过期戳历史长度兼容：10 位（秒）与 13 位（毫秒）to
   // 对照：7 位也过（encode 主路径产物）
   const p7 = encodeSourceSharePassphrase('https://a.com/1.json', 'sy', 1, T0);
   assert.equal(decodeSourceSharePassphrase(p7, T0).kind, 'success');
+});
+
+test('#208 sourceShareExpiresAt：与口令内实际携带的时间**逐毫秒一致**（不各算一遍）', () => {
+  // 0 = 永久
+  assert.equal(sourceShareExpiresAt(0, T0), 0);
+  // 与 encode 里写进 token 的值同源：decode 还原出来必须等于它（精度 1e6）
+  for (const days of [1, 7, 30, 365]) {
+    const at = sourceShareExpiresAt(days, T0);
+    const pass = encodeSourceSharePassphrase('https://a.com/1.json', 'sy', days, T0);
+    const r = decodeSourceSharePassphrase(pass, T0);
+    assert.equal(r.kind, 'success');
+    if (r.kind !== 'success') continue;
+    assert.equal(r.value.expiresAt, at, `${days} 天：界面显示的时间必须与口令里的一致`);
+  }
+  // 超上限按上限收（对齐 encode 的 clamp）
+  assert.equal(
+    sourceShareExpiresAt(SOURCE_SHARE_MAX_EXPIRY_DAYS + 999, T0),
+    sourceShareExpiresAt(SOURCE_SHARE_MAX_EXPIRY_DAYS, T0),
+  );
+  // 负数按 0（永久）
+  assert.equal(sourceShareExpiresAt(-5, T0), 0);
 });

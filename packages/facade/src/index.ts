@@ -23,3 +23,15 @@ export {
   type ImportPreviewItem,
 } from './importer';
 export { noopSandbox } from './sandbox';
+// `#208` 直链上传（规则模型在 @yuedu/core；这里是执行层：multipart 组装 + 规则求值）
+export {
+  uploadDirectLink,
+  uploadSourceJson,
+  buildDirectLinkForm,
+  applyDirectLinkDownloadRule,
+  type UploadFile,
+  type DirectLinkUploadOptions,
+  type DirectLinkUploadResult,
+} from './direct-link-upload';
+// `#208` 最小 zip 写入器（直链上传的 compress 选项用；备份/恢复也会用）
+export { createZip, zipSingleFile, crc32, type ZipEntryInput, type ZipWriteOptions } from './zip-writer';

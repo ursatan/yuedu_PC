@@ -116,6 +116,22 @@ export function canEncodeSourceShareUrl(url: string): boolean {
 }
 
 /**
+ * 「有效期天数 → 过期毫秒时间戳」的**唯一实现**（`0` = 永久）。
+ *
+ * 为什么要抽出来：口令里的过期戳是 `String(expiresAt).slice(0, 7)`，
+ * 也就是**只精确到 1e6 毫秒（≈16.7 分钟）**。界面要显示「有效期至 X」时若自己算一遍
+ * `now + days*86400000`，就会和口令里实际携带的时间**差最多 1e6 毫秒**
+ * ⇒ 用户看到的时间与对方 decode 出来的时间不一致（本仓最忌讳的「两个地方各算一遍」）。
+ */
+export function sourceShareExpiresAt(expiryDays: number, time: number = Date.now()): number {
+  const safeDays = Math.max(0, Math.min(expiryDays, SOURCE_SHARE_MAX_EXPIRY_DAYS));
+  if (safeDays === 0) return 0;
+  const expiresAt = time + safeDays * 24 * 60 * 60 * 1000;
+  // 与口令 token 同一精度：先截成 7 位再 ×1e6 还原
+  return Number(String(expiresAt).slice(0, 7)) * 1_000_000;
+}
+
+/**
  * 生成口令（上游 `encode`）。
  * @param url      可公网下载的源文件地址（http/https）
  * @param type     内容类型（一期生成只传 `'sy'`）
@@ -132,8 +148,7 @@ export function encodeSourceSharePassphrase(
     throw new Error('该链接无法安全生成口令（含口令保留字符或非 http/https）');
   }
   const encodedUrl = encodeUrl(url, time);
-  const safeDays = Math.max(0, Math.min(expiryDays, SOURCE_SHARE_MAX_EXPIRY_DAYS));
-  const expiresAt = safeDays === 0 ? 0 : time + safeDays * 24 * 60 * 60 * 1000;
+  const expiresAt = sourceShareExpiresAt(expiryDays, time);
   const expiryToken = String(expiresAt).slice(0, 7); // 上游 take(7)
   return `${SOURCE_SHARE_PREFIX}${encodedUrl}！${type}©${expiryToken}¥${SOURCE_SHARE_CUSTOM_WORD}^`;
 }

@@ -9,7 +9,8 @@
     ".": "./src/index.ts",
     "./contract": "./src/contract/index.ts",
     "./highlight-rule-matcher": "./src/highlight-rule-matcher.ts",
-    "./source-share-passphrase": "./src/source-share-passphrase.ts"
+    "./source-share-passphrase": "./src/source-share-passphrase.ts",
+    "./direct-link-upload": "./src/direct-link-upload.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
