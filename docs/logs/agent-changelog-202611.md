@@ -20,6 +20,77 @@
 
 ---
 
+## 2026-10-05/06（`#292`~`#295` 搜索浮层三修 + 能力门控 + 详情页目录定位 + 探针护栏，`d42ef5b`）
+
+用户 2026-10-05 晚四条 Add + 两个 Ask。**一条 Ask 直接改出代码**：「未完成就关闭，前一个搜索 kill 了么？」
+
+### `#292` 搜索浮层（换源/源管理/发现页共用 `SourceSearchDialog`）
+- **可中止全链路**（回答 Ask）：客户端 `fetch({signal})` → 服务端 SSE 路由 `res.on('close') → ac.abort()`
+  → facade `aggregateSearch` worker 循环 `if (opts.signal?.aborted) break`。
+  ★ 如实边界：只能中止**尚未开始**的源，在途 ≤ `concurrency` 个会跑完（引擎 HTTP 层未透传 signal，
+  注释里写清「做不到就是做不到」）。
+- **会话隔离**：关闭浮层 = 会话结束（abort + 丢缓冲）；重开 = 全新会话（`#291` 语义不变）。
+- **卡顿根因**：`items` 事件逐条写响应式 `bySrc` ⇒ `hits` computed 每来一条重算**全部**已到条目
+  ⇒ 事件数 × 条目数 的**二次方**开销。改为攒进普通对象、120ms 合批提交一次（`flushNow`/`dropPending`/`pushItems`）；
+  ★ `srcMs`（按响应时间排序的信号）仍按事件**到达那一刻**记，不被合批加上假延迟。
+- **封面只露左上角**：`.poster` 写了 `background` **简写**，把 `CoverImage` 里 `.cv-gen{background-size:cover}`
+  重置成 `auto` ⇒ 底图按原始尺寸（600×900）绘制。改 `background-color` **长写**（本仓第 3 次踩同一个坑）。
+- `seq` 序号收尾：原 `if (ac === myAc) loading = false` 在「关闭时把 ac 置空」后**不成立** ⇒ `loading` 卡 `true`
+  ⇒ 搜索按钮 `:disabled="loading"` 永久禁掉 ⇒ 重开一直转圈、点搜索无反应。
+
+### `#293` 搜索能力门控（**能力** vs **意愿**正交）
+- 服务端 `publicSource` 加 `hasSearch`，判据**逐字对齐引擎**（`engine.ts:1986` `rule.searchUrl || rule.ruleSearch?.searchUrl`）；
+  CMS/demo 恒 `true`（它们的搜索请求由引擎按站点形态拼，不依赖源里的 url）。
+- 源管理：「搜索」滑块在无能力时是禁用态（点了**不改**服务端状态）；操作列 🔍 收进 ⋯ 菜单
+  （有搜索规则才给这一项，与「登录」需 `loginKind !== 'none'` 同理）；发现页右栏「⌕ 搜索」同判据。
+- 顶栏「可搜索 N」加 `hasSearch` 判据（原先只按用户开关统计 ⇒ 虚高）。
+- ★ 实测：语料 479 条 legado **全都有 searchUrl** ⇒ 「无搜索能力的源」在真实语料里是 0 条，
+  探针必须自己造一个（造法见下 `#295`）。
+
+### `#294` 详情页目录定位
+- 新增 `lastReadIdx`（**与 `chapterIdx` 分开**：详情模式 `chapterIdx` 恒 −1）＝ 书架记录
+  `lastChapter.payload.chapterUrl` → payload 深比较 → `lastIdx` 回落；**不打开正文、不写阅读状态**。
+- 目录选中态与自动滚动共用 `isCurChapter()`；滚动**只改列表自己的 `scrollTop`**
+  （用 `scrollIntoView` 会把 `.se-scroll` 一起滚 ⇒ 详情页一打开自己往下跳）。
+- 选中态样式加强（品牌色底 + 加粗 + 左侧竖条）：只描个边在密集目录里认不出来。
+
+### `#295` 本轮修正 + 两条工具护栏（探针抓出来的）
+- ★★ **`isCurChapter` 漏 `.value`**：把模板里的 `:class` 表达式搬进 `<script setup>` 的函数，
+  而模板里 ref **自动解包**、脚本里**不会** ⇒ `isAudio`/`playingThis` 是 ComputedRef 对象、恒真
+  ⇒ 所有章节都落进音频分支 ⇒ **一章都不高亮**（连原本正常的音频模式也一起坏）。
+  为什么隐蔽：`vue-tsc` 不报（条件恒真是合法 TS），而「`lastReadIdx === 25`」这条**数字断言全绿** ——
+  数据层完全正确、坏的只有渲染。⇒ 探针补一条**活性断言**（把 `lastReadIdx` 改 28 ⇒ 高亮必须跳到第 29 章、
+  还原必须跳回第 26 章）才抓到。
+- **搜索中不再禁用搜索按钮**（浮层 + 换源两处）：慢源挂住时按钮一灰，用户**没有任何中止手段**，
+  而症状与 `#292` 修掉的「`loading` 卡死 ⇒ 按钮永久禁掉」**无法区分**。
+- **新增 `pnpm check:probes`**（`scripts/check-script-syntax.mjs`）：探针里大量「JS 里嵌 JS」，
+  内层注释写一个反引号就把外层模板字符串提前终止 ⇒ 文件 SyntaxError，且报错**指向模板串开头那行**
+  （不是真凶那行）⇒ 白怀疑一整段逻辑。本仓累计 7 次（本轮同一文件 3 次）。
+  ★ 该脚本**不能用 `execFileSync`**：本机同步 spawn 子进程直接 `EBUSY`（stdout/stderr 全空，
+  看起来像「111 个文件全有语法错」）⇒ 用异步 `spawn`。
+- **新增 `scripts/_probe-env.mjs` `probeTmp()`**：本机在**仓库 `tmp/` 下新建 SQLite 库**会永久卡死在
+  `core/src/user-store/sqlite.ts` 的 `migrate()` 第一句（V8 inspector 抓到栈；事件循环同步阻塞 ⇒
+  `app.listen` 都不返回、日志停在「已加载源」、**无任何报错**）。28 个老探针都是这个写法 ⇒
+  一次回归里 **4 个全报「实例没起来」**，看起来像探针逻辑坏了、其实一行代码都没跑到。
+  统一改走系统临时目录（`PROBE_TMP_ROOT` 可覆盖）。
+- **同步 `#293` 引起的陈旧断言**：`probe-282`（常驻按钮 4→3）· `probe-285`（🔍 已进 ⋯）·
+  `probe-288`（旧选择器 `td.src-ops > button[title*="搜索这个源"]` 找不到按钮，但代码写了 `if (btn)`
+  ⇒ **静默不点、不报错** ⇒ 下一句 `.ss-bar .kw` 取到 null 抛错、整个 D 段崩掉）⇒ 补 `openSrcSearch()` 助手，
+  **点不到就抛**，不再静默吞。
+
+### 验收
+- `probe-292-294-ux` **35/0**（A 封面填充 4 · B 可中止/会话隔离 6 · C 能力门控 8 · D 目录定位 8，含 3 条防空转）
+- 回归：`probe-285` **29/0** · `probe-282` **20/0** · `probe-280` **18/0** · `probe-288` **22/0**
+- 全仓 typecheck **0 错** · 单测 **1125/1125**（core 482 · web 313 · legado 224 · facade 40 · maccms 40 · server 26）
+- 交付动作：`build-server.sh` 重打 bundle（17.2MB、3/3 补丁）· 前端 dist 重建 · 冒烟走临时实例（3541 + 独立数据目录）
+
+### 用户需知
+- **本轮含服务端改动（`hasSearch` + 可中止）⇒ 需要重启 3000**（前端 dist 本身不必重启，见 `project-status.md` 顶部）。
+- 语料里没有「无搜索规则」的源 ⇒ 源管理上「搜索」滑块被禁用、⋯ 里没有「🔍 搜索…」的源，
+  只在你**新导入**这类源时才会看到。
+
+---
+
 ## 2026-10-02（`#213` 文档拆分 + 用户 Add `#214`/`#215` 本地书导入体验）
 
 ### a. 用户 Add 1：导入 txt 报「Not Found」+ 问「txt 有什么要求」
