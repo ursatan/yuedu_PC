@@ -52,6 +52,21 @@ const candidateCount = computed(() =>
 
 /* ---------------- `#276` 源列表下拉（工具栏）+ 候选源分类条（发现页样式） ---------------- */
 const srcListOpen = ref(false);
+/**
+ * `#290` bug1（用户 2026-10-05：输入中文时弹窗突然失焦关闭，英文正常）：
+ * 原来靠 `@mouseleave` 收起 —— IME 候选窗是**原生窗口**（非 DOM 子孙），它一出现在鼠标
+ * 位置下，浏览器就判鼠标已离开 popup ⇒ 弹窗连输入框一起被拆掉。改成 document 级
+ * 「点击外部关闭」（与 FilterDropdown / SourceGroupFilter 同模式），不再依赖鼠标悬停位置。
+ */
+const srcPanelEl = ref<HTMLElement | null>(null);
+function onSrcDocClick(e: MouseEvent): void {
+  if (!srcListOpen.value) return;
+  const t = e.target;
+  if (t instanceof Node && srcPanelEl.value?.contains(t)) return;
+  srcListOpen.value = false;
+}
+onMounted(() => document.addEventListener('click', onSrcDocClick));
+onBeforeUnmount(() => document.removeEventListener('click', onSrcDocClick));
 /** 筛选框（源列表下拉内用）：定位到单一源 */
 const srcFilter = ref('');
 /** 经三级筛选后的候选源（分类条与下拉共用同一池；下拉里再叠加 srcFilter 文本筛选）。
@@ -262,12 +277,14 @@ onBeforeUnmount(() => io?.disconnect());
         </span>
         <!-- `#277` 位置1：源列表下拉 = 最后一层筛选 —— 点行选中/取消单源（不直接搜）；
              选中 ⇒ 按钮显示源名、分类条只加载该源、「聚合搜索」只对该源发起 -->
-        <span class="src-panel tb-src">
+        <span ref="srcPanelEl" class="src-panel tb-src">
           <button class="btn mini tb-src-btn" :class="{ on: srcListOpen || ss.pickedSourceId }" title="源列表：最后一层筛选，选中单源后点「聚合搜索」只搜该源" @click="srcListOpen = !srcListOpen">
             {{ ss.pickedSourceId ? '◉ ' + pickedName : `▤ 源列表（${candidateCount}）▾` }}
           </button>
           <transition name="fade">
-            <div v-if="srcListOpen" class="src-popup" @mouseleave="srcListOpen = false">
+            <!-- `#290` bug1：收起不再用 @mouseleave（IME 候选窗会误触发，见 script）——
+                 document 点击外部关闭 + 右上 × -->
+            <div v-if="srcListOpen" class="src-popup">
               <div class="sp-head">
                 <b>源列表 · {{ panelSources.length }} 项</b>
                 <span class="sp-close" @click="srcListOpen = false">×</span>
@@ -542,7 +559,11 @@ onBeforeUnmount(() => io?.disconnect());
 
 /* 卡片封面悬浮操作条（`#276` 照抄发现页；`#277` 结果卡较小 ⇒ 双按钮**竖排**一上一下，
    靠右对齐不遮书名区） */
-.cover-wrap { position: relative; flex: none; border-radius: 10px; overflow: hidden; }
+/* `#290` bug2（用户：信息较多时悬浮按钮脱离封面位置）：`.item-card`（theme.css:191）是
+   display:flex 且默认 align-items:stretch ⇒ `.cover-wrap` 被拉伸到**卡片全高**（正文
+   summary/来源行越多越高），`bottom:0` 的悬浮条便落在卡片底而不是封面底。`align-self`
+   让 wrap 缩回封面内容自身的高度。聚合视图与单源视图共用本类，一并修。 */
+.cover-wrap { position: relative; flex: none; border-radius: 10px; overflow: hidden; align-self: flex-start; }
 .cover-actions {
   position: absolute; right: 0; bottom: 0;
   display: flex; flex-direction: column; gap: 5px; padding: 8px;

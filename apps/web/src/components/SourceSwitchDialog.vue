@@ -67,10 +67,15 @@ const pool = computed(() =>
 const groupOpts = computed(() => sourceGroupOptions(pool.value, { includeUngrouped: true }));
 /** `''` = 全部分组；换分组 ⇒ 对该分组内的源重新搜索（watch） */
 const groupSel = ref('');
-/** 本次要搜的源：分组筛过后的前 30 个（原 openSwitch 实现就是 limit 30，全量跑要等几分钟） */
+/**
+ * ★ 本次要搜的源：分组筛过后的**前 N 个**（原 openSwitch 实现就是 limit 30，全量跑要等几分钟）。
+ * `#289`（用户 2026-10-05 问「这个 30 的修改接口在哪里」）⇒ 提为控制行下拉：
+ * 10/20/30/50/100/全部，改了即对当前分组重搜。
+ */
+const maxSrcs = ref(30);
 const targetIds = computed(() => {
   const ids = pool.value.filter((s) => matchSourceGroup(s, groupSel.value)).map((s) => s.id);
-  return ids.slice(0, 30);
+  return maxSrcs.value >= 9999 ? ids : ids.slice(0, maxSrcs.value);
 });
 
 const authorAware = ref(false); // ☑ 校验作者：作者并进 dedup key
@@ -95,6 +100,8 @@ watch(() => props.open, (open) => {
 });
 /** 换分组 = 对该分组内的源重新发起搜索（用户 2026-10-05 明确要求） */
 watch(groupSel, () => { if (props.open) void doSearch(); });
+/** `#289` 改搜索源数 = 范围变了 ⇒ 已搜过就重搜（同换分组的语义） */
+watch(maxSrcs, () => { if (props.open && searched.value) void doSearch(); });
 
 async function doSearch(): Promise<void> {
   if (!props.keyword.trim() || !targetIds.value.length) return;
@@ -155,7 +162,8 @@ function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
         <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
       </div>
 
-      <!-- `#286` 控制行：分组筛选（换组重搜）+ 两个复选框 + 刷新 -->
+      <!-- `#286` 控制行：分组筛选（换组重搜）+ 两个复选框 + 源数（#289 可调）+ 重新搜索
+          （`#289`：按钮文案从「⟳ 刷新」改回「⟳ 重新搜索」——更符合交互逻辑，用户 2026-10-05） -->
       <div class="sw-ctrl">
         <SourceGroupFilter
           v-model="groupSel"
@@ -172,8 +180,17 @@ function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
           <input v-model="byMs" type="checkbox" /> 按响应时间
         </label>
         <span style="flex: 1"></span>
+        <!-- `#289` 搜索源数可调（原硬编码 30；9999 = 不截断） -->
+        <select v-model.number="maxSrcs" class="btn sm sw-n" title="对分组内前 N 个源发起搜索（全量跑要等几分钟）">
+          <option :value="10">前 10 源</option>
+          <option :value="20">前 20 源</option>
+          <option :value="30">前 30 源</option>
+          <option :value="50">前 50 源</option>
+          <option :value="100">前 100 源</option>
+          <option :value="9999">全部（{{ pool.length }}）</option>
+        </select>
         <span class="sw-scope">对 {{ targetIds.length }} 个源搜索</span>
-        <button class="btn sm" :disabled="loading" title="对当前分组内的源重新搜索" @click="doSearch">⟳ 刷新</button>
+        <button class="btn sm" :disabled="loading" title="对当前分组内的源重新搜索" @click="doSearch">⟳ 重新搜索</button>
       </div>
 
       <div class="dlg-body">

@@ -307,7 +307,7 @@ async function main() {
       return {
         cks: [...dlg.querySelectorAll('.sw-ck')].map((x) => x.textContent.trim()),
         hasGroup: !!dlg.querySelector('.sg-btn'),
-        refresh: [...dlg.querySelectorAll('button')].some((b) => (b.textContent || '').includes('刷新')),
+        refresh: [...dlg.querySelectorAll('button')].some((b) => (b.textContent || '').includes('重新搜索')),
         foot: [...dlg.querySelectorAll('.dlg-foot button')].map((b) => (b.textContent || '').trim()),
         // 实证用：控制行里到底有哪些按钮（探针自检，不进断言）
         ctrlBtns: [...dlg.querySelectorAll('.sw-ctrl button')].map((b) => (b.textContent || '').trim()),
@@ -317,7 +317,7 @@ async function main() {
     check(!!b4 && b4.cks.some((t) => t.includes('校验作者')) && b4.cks.some((t) => t.includes('按响应时间')),
       '★ ☑校验作者 / ☑按响应时间 复选框在（' + JSON.stringify(b4 && b4.cks) + '）');
     check(!!b4 && b4.refresh === true && b4.foot.length === 1 && b4.foot[0] === '关闭',
-      '★ ⟳刷新在；底部「重新搜索」已去重（ctrlBtns = ' + JSON.stringify(b4 && b4.ctrlBtns) + '，foot = ' + JSON.stringify(b4 && b4.foot) + '）');
+      '★ 控制行「⟳ 重新搜索」在（#289 改名：刷新 → 重新搜索）；底部「重新搜索」去重只留一处（ctrlBtns = ' + JSON.stringify(b4 && b4.ctrlBtns) + '，foot = ' + JSON.stringify(b4 && b4.foot) + '）');
 
     // B5 勾「校验作者」⇒ 同名不同作者拆卡。
     // ★ 判据说明：拆卡后「只含当前源(demo)」的那张会被 switchable 过滤掉（正确行为）——

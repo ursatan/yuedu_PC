@@ -22,7 +22,7 @@
  * ## 会话隔离
  * 自己收 SSE 事件、本地归并，不碰 search store（与换源对话框同语义）。
  */
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { aggregateSearch } from '../api';
 import { aggregatePerSrc, type MergedHit, type RawSearchItem } from '../utils/search-merge';
 import { itemAuthor, itemLastChapter } from '../utils/list-item';
@@ -50,26 +50,157 @@ const status = ref('');
 /** 会话内记住范围：重开弹窗不丢上次结果与关键词（换范围才重搜） */
 const searched = ref(false);
 const searchedIds = ref('');
+/** `#288` 发起搜索时的关键词（输入框随开随清，但空态/无结果文案还要引用它） */
+const searchedKw = ref('');
 
 const ids = computed(() => props.scopeIds.slice(0, MAX_SRCS));
 
 const hits = computed<MergedHit[]>(() => aggregatePerSrc(bySrc.value));
 
+/* ---------------- `#288` 搜索历史（localStorage；平铺 chips + 单删 + 清空，参考上游 legado） ---------------- */
+const HISTORY_KEY = 'yuedu.srcSearchHistory';
+const HISTORY_MAX = 20;
+function loadHistory(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]') as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, HISTORY_MAX) : [];
+  } catch { return []; }
+}
+const history = ref<string[]>(loadHistory());
+const histOpen = ref(false);
+function saveHistory(k: string): void {
+  history.value = [k, ...history.value.filter((x) => x !== k)].slice(0, HISTORY_MAX);
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history.value)); } catch { /* 隐私模式等写失败忽略 */ }
+}
+function delHistory(k: string): void {
+  history.value = history.value.filter((x) => x !== k);
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history.value)); } catch { /* ignore */ }
+}
+function clearHistory(): void {
+  history.value = [];
+  try { localStorage.removeItem(HISTORY_KEY); } catch { /* ignore */ }
+}
+function pickHistory(k: string): void {
+  histOpen.value = false;
+  kw.value = k;
+  void doSearch();
+}
+/** 点击外部收起历史面板（与 FilterDropdown 同模式；不在 input blur 上做，避开 IME 时序） */
+const barEl = ref<HTMLElement | null>(null);
+function onDocClick(e: MouseEvent): void {
+  if (!histOpen.value) return;
+  const t = e.target;
+  if (t instanceof Node && barEl.value?.contains(t)) return;
+  histOpen.value = false;
+}
+onMounted(() => document.addEventListener('click', onDocClick));
+onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
+
+/* ---------------- `#288` 滚动到底自动加载下一页（发现页同款：IO 哨兵 + scroll 兜底 + 不足一屏自动续载） ---------------- */
+/** 已拉到的页码（doSearch 归 1；loadNext 递增） */
+const page = ref(0);
+/** 还有下一页吗：本轮（page 请求）有 items 到达就认为可能有下一页；空轮 ⇒ false */
+const hasMore = ref(false);
+const loadingMore = ref(false);
+/** 内容滚动容器（弹窗主体；IO root 指向它 —— 发现页踩过「root 必须是滚动容器本身」的坑） */
+const bodyEl = ref<HTMLElement | null>(null);
+const sentinelEl = ref<HTMLElement | null>(null);
+let observer: IntersectionObserver | null = null;
+let loadingNext = false;
+
+async function loadNext(): Promise<void> {
+  const k = searchedKw.value.trim();
+  if (loadingNext || loading.value || !hasMore.value || !k || !ids.value.length) return;
+  loadingNext = true;
+  loadingMore.value = true;
+  try {
+    const nextPage = page.value + 1;
+    let got = 0;
+    await aggregateSearch(
+      k,
+      { sourceIds: ids.value, concurrency: 8, page: nextPage },
+      (ev) => {
+        if (ev.type === 'items') {
+          const sid = String(ev.sourceId);
+          const arr = (ev.items ?? []) as RawSearchItem[];
+          got += arr.length;
+          bySrc.value[sid] = [...(bySrc.value[sid] ?? []), ...arr];
+        }
+      },
+    );
+    page.value = nextPage;
+    if (got === 0) hasMore.value = false; // 空轮 ⇒ 到底
+    // 新页可能有新作品 ⇒ 重新归并（hits 是 computed，自动）
+  } catch (e) {
+    status.value = '翻页出错：' + String(e instanceof Error ? e.message : e);
+  } finally {
+    loadingMore.value = false;
+    loadingNext = false;
+  }
+}
+
+/** 内容不足一屏时自动续载（否则没有滚动条 ⇒ 哨兵永不触发）；上限 4 页防失控 */
+let filling = false;
+async function fillViewport(): Promise<void> {
+  if (filling) return;
+  filling = true;
+  try {
+    await nextTick();
+    for (let guard = 0; guard < 4; guard++) {
+      const el = bodyEl.value;
+      if (!el || !hasMore.value || loadingMore.value) break;
+      if (el.scrollHeight > el.clientHeight + 50) break; // 已有滚动条，交给用户滚动
+      const before = Object.values(bySrc.value).reduce((n, a) => n + a.length, 0);
+      await loadNext();
+      const after = Object.values(bySrc.value).reduce((n, a) => n + a.length, 0);
+      if (after === before) break;
+    }
+  } finally {
+    filling = false;
+  }
+}
+function bindObserver(): void {
+  observer?.disconnect();
+  if (!observer) {
+    observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting && e.intersectionRatio > 0.05)) void loadNext();
+    }, { root: bodyEl.value ?? null, rootMargin: '400px 0px', threshold: [0.05, 0.2] });
+  }
+  if (sentinelEl.value) observer.observe(sentinelEl.value);
+}
+watch(sentinelEl, () => bindObserver(), { flush: 'post' });
+/** scroll 事件兜底（发现页同款「scroll + IO 双保险」——headless / IO 未渲染帧时仍能翻页） */
+function onBodyScroll(): void {
+  const el = bodyEl.value;
+  if (!el) return;
+  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 120) void loadNext();
+}
+
 watch(() => props.open, (open) => {
-  if (open && searched.value && searchedIds.value !== ids.value.join(',')) {
+  if (!open) { histOpen.value = false; return; }
+  // `#288`（用户 2026-10-05）：打开时输入框**清空**（上次关键词不该赖在框里；结果会话仍保留）
+  kw.value = '';
+  if (searched.value && searchedIds.value !== ids.value.join(',')) {
     // 范围变了 ⇒ 旧结果口径不对，自动重搜
     void doSearch();
   }
 });
 
 async function doSearch(): Promise<void> {
-  const k = kw.value.trim();
+  // `#288` 输入框随开随清 ⇒ 「⟳ 刷新」在框空时回落到上次搜索的关键词（= 重新拉取本轮结果）
+  const k = (kw.value.trim() || searchedKw.value).trim();
   if (!k || !ids.value.length) return;
   loading.value = true;
   status.value = '搜索中…';
   searched.value = true;
   searchedIds.value = ids.value.join(',');
+  searchedKw.value = k;
+  saveHistory(k); // `#288` 搜索历史
+  histOpen.value = false;
   bySrc.value = {};
+  page.value = 1;
+  hasMore.value = false; // scan 终态后再按本轮收成判定
+  let got = 0;
   try {
     await aggregateSearch(
       k,
@@ -77,13 +208,18 @@ async function doSearch(): Promise<void> {
       (ev) => {
         if (ev.type === 'items') {
           const sid = String(ev.sourceId);
-          bySrc.value[sid] = [...(bySrc.value[sid] ?? []), ...((ev.items ?? []) as RawSearchItem[])];
+          const arr = (ev.items ?? []) as RawSearchItem[];
+          got += arr.length;
+          bySrc.value[sid] = [...(bySrc.value[sid] ?? []), ...arr];
         } else if (ev.type === 'scan') {
           loading.value = false; // scan = 终态事件
           status.value = '';
         }
       },
     );
+    // `#288` 有收成 ⇒ 可能还有下一页；收尾后做一次「不足一屏自动续载」
+    hasMore.value = got > 0;
+    void fillViewport();
   } catch (e) {
     status.value = '搜索出错：' + String(e instanceof Error ? e.message : e);
   } finally {
@@ -147,21 +283,38 @@ function readMergedFirst(hit: MergedHit): void {
         <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
       </div>
 
-      <div class="ss-bar">
-        <input
-          v-model="kw"
-          class="kw"
-          placeholder="输入书名 / 片名，Enter 发起搜索"
-          @keyup.enter="doSearch"
-        />
+      <!-- `#288` 搜索栏：历史面板（点输入框弹出，平铺 chips + 单删 + 清空） -->
+      <div ref="barEl" class="ss-bar">
+        <div class="kw-wrap">
+          <input
+            v-model="kw"
+            class="kw"
+            placeholder="输入书名 / 片名，Enter 发起搜索"
+            @keyup.enter="doSearch"
+            @focus="histOpen = true"
+            @click="histOpen = true"
+          />
+          <div v-if="histOpen && history.length" class="hist-panel">
+            <div class="hist-head">
+              <b>搜索历史</b>
+              <button class="hist-clear" @click="clearHistory">清空历史</button>
+            </div>
+            <div class="hist-chips">
+              <span v-for="k in history" :key="k" class="hist-chip" :title="'搜索「' + k + '」'" @click="pickHistory(k)">
+                {{ k }}
+                <i class="hist-x" title="删除该条" @click.stop="delHistory(k)">×</i>
+              </span>
+            </div>
+          </div>
+        </div>
         <button class="btn primary" :disabled="loading" @click="doSearch">{{ loading ? '⏳ 搜索中…' : '⌕ 搜索' }}</button>
-        <button class="btn" :disabled="loading || !searched" title="重新拉取搜索结果" @click="doSearch">⟳ 刷新</button>
+        <button class="btn" :disabled="loading || !searched" title="用当前输入的关键词重新搜索" @click="doSearch">⟳ 刷新</button>
       </div>
 
-      <div class="dlg-body">
-        <div v-if="status" class="hint" :class="{ err: status.startsWith('搜索出错') }">{{ status }}</div>
+      <div ref="bodyEl" class="dlg-body" @scroll.passive="onBodyScroll">
+        <div v-if="status" class="hint" :class="{ err: status.startsWith('搜索出错') || status.startsWith('翻页出错') }">{{ status }}</div>
         <div v-if="loading && !hits.length" class="hint">⏳ 正在搜索…</div>
-        <div v-else-if="searched && !hits.length" class="hint">没有命中「{{ kw }}」。</div>
+        <div v-else-if="searched && !hits.length" class="hint">没有命中「{{ searchedKw }}」。</div>
         <div v-else-if="!searched" class="hint">输入关键词开始搜索（范围：{{ scopeLabel || `${ids.length} 个源` }}）。</div>
 
         <!-- 结果网格：发现页同款封面卡片（悬浮 详情/阅读 + 三行信息） -->
@@ -191,6 +344,14 @@ function readMergedFirst(hit: MergedHit): void {
             <div class="pc-line3" :data-tip="line3(firstRaw(hit))">{{ line3(firstRaw(hit)) }}</div>
           </div>
         </div>
+
+        <!-- `#288` 触底：加载中提示 / 兜底按钮 / 哨兵（IO root = .dlg-body，发现页同款双保险） -->
+        <div v-if="hits.length && hasMore" class="load-more">
+          <span v-if="loadingMore" class="hint">⏳ 正在加载下一页…</span>
+          <button v-else class="btn sm" @click="loadNext">↓ 加载下一页（第 {{ page + 1 }} 页）</button>
+        </div>
+        <div v-if="hits.length && !hasMore && page > 1" class="hint" style="text-align: center">已到底（共 {{ page }} 页）</div>
+        <div v-if="hits.length && hasMore" ref="sentinelEl" class="load-sentinel"></div>
       </div>
     </div>
   </div>
@@ -211,6 +372,33 @@ function readMergedFirst(hit: MergedHit): void {
 .dlg-head .sub { color: var(--muted); font-size: 12px; }
 .ss-bar { display: flex; gap: 8px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--border); }
 .ss-bar .kw { flex: 1; padding: 8px 12px; font-size: 13px; }
+/* `#288` 历史面板（点输入框弹出；上游 legado 同思路：平铺 chips + 单删 + 清空） */
+.kw-wrap { flex: 1; position: relative; min-width: 0; }
+.kw-wrap .kw { width: 100%; }
+.hist-panel {
+  position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 5;
+  background: var(--bg-1); border: 1px solid var(--border); border-radius: 10px;
+  padding: 10px 12px; box-shadow: var(--shadow);
+}
+.hist-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 12.5px; }
+.hist-clear { border: none; background: none; color: var(--muted); font-size: 12px; cursor: pointer; }
+.hist-clear:hover { color: var(--danger, #ef4444); }
+.hist-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.hist-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  max-width: 220px; padding: 4px 6px 4px 10px; border-radius: 8px;
+  background: var(--bg-2); border: 1px solid var(--border);
+  font-size: 12.5px; cursor: pointer; overflow: hidden; white-space: nowrap;
+}
+.hist-chip:hover { border-color: var(--acc-dim); }
+.hist-x {
+  font-style: normal; width: 16px; height: 16px; line-height: 14px; text-align: center;
+  border-radius: 50%; background: var(--bg-3); color: var(--muted); font-size: 12px; flex: none;
+}
+.hist-x:hover { background: var(--danger, #ef4444); color: #fff; }
+/* `#288` 触底加载区 */
+.load-more { text-align: center; padding: 12px 0 4px; }
+.load-sentinel { height: 1px; }
 .dlg-body { padding: 12px 16px; max-height: 68vh; overflow: auto; }
 .hint { font-size: 12.5px; color: var(--muted); padding: 6px 0; }
 .hint.err { color: var(--danger, #ef4444); }
