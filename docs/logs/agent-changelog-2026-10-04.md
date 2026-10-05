@@ -533,3 +533,17 @@ backlog 原写「用户库 **17 条**规则依赖」。拿库的**副本**（`tm
   选择器全部随统一组件过时 ⇒ 逐一更新（fd-btn / 开 sg-menu 读 li）。
 - probe-280 **14/14**（新）· probe-273 17/17 · probe-275 20/20 · probe-278 11/11 · probe-279 18/18 ·
   web 单测 fail 0 · typecheck 0 错。**只改前端 ⇒ dist 已重建，需重启 3000**。下一号 #281。
+
+## #281 —— 2026-10-05 下午 纵向筛选组件宽度统一（2fb0345）
+
+- 用户 Add：引擎/类型/分组筛选组件在书院发现页、规则工坊页纵向排列，宽度应统一 = 分组组件（满宽）。
+- 实施：FilterDropdown 加 `full` prop（`.fd-wrap.full` 满宽 + 去 `max-width:200px` ——
+  发现页 #280 时的 `:deep(.fd-btn){width:100%}` 其实一直被组件内 max-width 压住）；工坊 `.ws-filters`
+  横向 wrap 改纵向 column；两页下拉加 full。
+- ★★ 探针竞态（踩两轮定位）：probe-280 注入 4 个 mock 源到 store，但 MainLayout 与 SearchView
+  两处 onMounted **并发**调 loadMeta() —— loaded 守卫拦不住 in-flight 的第二个，它的 fetch 早已发出、
+  返回时**从 setup 闭包直写 sources.value**，连把 store 实例的 loadMeta 换成 no-op 都拦不住。
+  修法 = 注入后开 900ms 静默窗确认 mock 未被覆盖（被覆盖就重注，最多 8 轮），确认后断言才可信。
+  另：waitFor 的 fn 抛异常（页面未挂载 TypeError）要按未就绪处理。
+- probe-280 **18/18** ×2（+D5-a 工坊纵向 fdW=sgW=218px / +D5-b 书院 fdW=sgW=219px）·
+  typecheck 0 错 · web 单测 0 fail。只改前端。下一号 #282，接着做 #262 → #208。
