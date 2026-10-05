@@ -225,7 +225,9 @@ async function main() {
     const uiPin = await evalJs(`(() => {
       const rows = [...document.querySelectorAll('tbody tr')];
       const row = rows.find((r) => (r.textContent || '').includes('普通源丙'));
-      const btn = row && row.querySelector('td:last-child button');
+      // #287 起 ops 第一个按钮是 🔍 搜索（其后才是置顶/⋯）⇒ 不能再取第一个按钮，
+      // 改用 SourcePinButton 根类名 .pin-btn 定位（此前点到 🔍 会打开搜索浮层，置顶没发生）
+      const btn = row && row.querySelector('td:last-child .pin-btn');
       if (!btn) return 'no-btn';
       const r = btn.getBoundingClientRect();
       window.__m3xy = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
@@ -261,8 +263,9 @@ async function main() {
       };
     })()`);
     check(btnInfo.found === true, '找到 M1 行');
-    check(btnInfo.found && btnInfo.labels.length === 3 && !/置底|删|验/.test(btnInfo.labels.join(',')),
-      '★ 常驻按钮恰好 3 个（' + JSON.stringify(btnInfo.labels) + '），置底/验/删不再直露');
+    // `#287` 起常驻按钮 = 🔍搜索 / 编辑 / 置顶(SVG，textContent 空) / ⋯更多 共 4 个
+    check(btnInfo.found && btnInfo.labels.length === 4 && !/置底|删|验/.test(btnInfo.labels.join(',')),
+      '★ 常驻按钮恰好 4 个（#287 加 🔍：' + JSON.stringify(btnInfo.labels) + '），置底/验/删不再直露');
     // 开 M1 的 ⋯ 菜单（真实鼠标点行内最后一个按钮）
     const moreClick = await evalJs(`(() => {
       const rows = [...document.querySelectorAll('tbody tr')];

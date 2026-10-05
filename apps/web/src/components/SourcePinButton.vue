@@ -90,5 +90,7 @@ function onToggle(): void {
 }
 .pin-btn:hover { background: var(--brand-soft); color: var(--brand); }
 .pin-btn.on { color: var(--brand); background: var(--brand-soft); }
-.pin-btn.block { width: 24px; height: 24px; border-color: var(--line2); }
+/* `#284` 回归修正（用户 2026-10-05）：block 原来 24×24，比同行 btn mini（实高约 22px）
+   高一截；调到 22×22 与搜索/编辑/更多同高。图标 13px + 边框 2px 远放得下，无裁切。 */
+.pin-btn.block { width: 22px; height: 22px; border-color: var(--line2); }
 </style>

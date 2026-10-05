@@ -108,6 +108,10 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
   background: var(--bg3, var(--bg-3)); color: var(--text);
   border: 1px solid var(--line, var(--border));
   cursor: pointer; font-family: var(--font); max-width: 200px;
+  /* `#284` 回归修正（用户 2026-10-05）：fd-text 加 flex:1 撑满后，继承了祖先的
+     text-align:center 就显形了（引擎/类型名居中）。与 SourceGroupFilter 的 .sg-btn
+     同一道保险：显式 text-align:left（sg-btn 一直有，所以分组组件没这毛病）。 */
+  text-align: left;
 }
 .fd-btn.open { border-color: var(--acc-dim); filter: brightness(1.08); }
 .fd-tag { color: var(--muted); flex-shrink: 0; }

@@ -14,12 +14,12 @@
  *    C1 范围下拉（.sw-n）存在且默认 30；
  *    C2 改成 10 ⇒ 「对 10 个源搜索」且**自动重搜**（fetch 桩计数 +1）；
  *    C3 按钮文案 = 「⟳ 重新搜索」。
- * D. **搜索浮层：清空/历史/滚动翻页**（`#288`）：
- *    D1 搜一次 → 关 → 重开 ⇒ 输入框已清空（结果会话仍保留）；
+ * D. **搜索浮层：清空/历史/滚动翻页**（`#288`；D1/D5 随 `#291` 修正更新）：
+ *    D1 搜一次 → 关 → 重开 ⇒ 输入框已清空、结果也清空、**不自动搜索**（`#291` 全新会话）；
  *    D2 点输入框 ⇒ 历史面板出现含上次关键词的 chip；chip 的 × 可单删；
  *    D3 「清空历史」⇒ 面板与 localStorage 一起空；
  *    D4 fetch 桩按 page 返回递增内容 ⇒ 搜一次 12 卡 → 滚到底自动翻页 ⇒ 卡变多；
- *    D5 再滚 ⇒ 空轮 ⇒ 「已到底」提示、兜底按钮消失。
+ *    D5 再滚 ⇒ 空轮 ⇒ 「已到底」提示（`#291` 起浮层本就无兜底按钮）；
  *    ★ D4 桩与 B 段（#286 的桩）不同：这个按请求 body 的 page 字段分支。
  *
  * 纪律：临时实例 + 独立数据目录（不碰 3000）；模板字符串内注释不能有反引号。
@@ -408,9 +408,15 @@ async function main() {
       return 'ok';
     })()`);
     await sleep(600);
-    const d1 = await evalJs(`({ kw: (document.querySelector('.ss-bar .kw') && document.querySelector('.ss-bar .kw').value) || '', cards: document.querySelectorAll('.mask .pcard').length })`);
+    const d1 = await evalJs(`({
+      kw: (document.querySelector('.ss-bar .kw') && document.querySelector('.ss-bar .kw').value) || '',
+      cards: document.querySelectorAll('.mask .pcard').length,
+      idle: [...document.querySelectorAll('.mask .dlg-body .hint')].map((h) => h.textContent.trim()).join('|')
+    })`);
+    // `#291` 打开 = 全新会话：输入框/结果/页码全清，且不自动搜索（空态提示出现）
     check(d1.kw === '', '★ 重开浮层 ⇒ 输入框已清空（残留值 = ' + JSON.stringify(d1.kw) + '）');
-    check(d1.cards >= 20, '  结果会话保留（重开仍见 ' + d1.cards + ' 卡，不重搜）');
+    check(d1.cards === 0, '  重开 ⇒ 上次结果不残留（卡片数 = ' + d1.cards + '）');
+    check(/输入关键词开始搜索/.test(d1.idle || ''), '  重开 ⇒ 不自动搜索，空态提示出现（' + JSON.stringify(d1.idle) + '）');
 
     // D2 点输入框 ⇒ 历史面板：含「桩词」chip；× 单删
     await evalJs(`(() => { const i = document.querySelector('.ss-bar .kw'); i.focus(); i.click(); return 'ok'; })()`);
@@ -469,8 +475,7 @@ async function main() {
     })()`);
     const d5 = await waitFor(() => evalJs(`(() => {
       const txt = [...document.querySelectorAll('.mask .dlg-body .hint')].map((h) => h.textContent.trim()).join('|');
-      const btn = [...document.querySelectorAll('.mask .load-more button')].length;
-      return /已到底/.test(txt) && btn === 0 ? txt : null;
+        return /已到底/.test(txt) ? txt : null;
     })()`), 12000);
     check(!!d5, '★ 空轮 ⇒ 「已到底」提示出现、加载按钮消失（' + JSON.stringify(d5) + '）');
 

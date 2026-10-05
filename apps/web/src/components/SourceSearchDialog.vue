@@ -21,6 +21,9 @@
  *
  * ## 会话隔离
  * 自己收 SSE 事件、本地归并，不碰 search store（与换源对话框同语义）。
+ * ⚠️ 与换源弹窗的差别（用户 2026-10-05）：换源是「打开即搜」；本浮层**打开 = 全新会话**
+ * （输入框/结果/页码全清），必须用户输入关键词、点搜索才发起 —— `#291`。
+ * 翻页按「title+bookUrl」去重，全是重复条目 ⇒ 判到底（很多源不支持翻页，第 2 页原样回第 1 页）。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { aggregateSearch } from '../api';
@@ -47,9 +50,8 @@ const kw = ref('');
 const loading = ref(false);
 const bySrc = ref<Record<string, RawSearchItem[]>>({});
 const status = ref('');
-/** 会话内记住范围：重开弹窗不丢上次结果与关键词（换范围才重搜） */
+/** 本轮是否已搜索过（控制空态/刷新按钮；打开浮层即重置 —— `#291` 全新会话） */
 const searched = ref(false);
-const searchedIds = ref('');
 /** `#288` 发起搜索时的关键词（输入框随开随清，但空态/无结果文案还要引用它） */
 const searchedKw = ref('');
 
@@ -108,6 +110,13 @@ const sentinelEl = ref<HTMLElement | null>(null);
 let observer: IntersectionObserver | null = null;
 let loadingNext = false;
 
+/** 条目身份 = title + payload.bookUrl（与 firstRaw 的匹配口径一致）。
+ *  `#291`：很多书源的搜索规则不支持翻页，请求第 2 页会**原样回第 1 页的内容**——
+ *  不去重的话「重复条目」也算有收获（got>0）⇒ 自动续载连拉数页、页码飙升而内容一行不涨。 */
+function itemKey(it: RawSearchItem): string {
+  return String(it['title'] ?? '') + '\u0000' + String((it['payload'] as Record<string, unknown> | undefined)?.['bookUrl'] ?? '');
+}
+
 async function loadNext(): Promise<void> {
   const k = searchedKw.value.trim();
   if (loadingNext || loading.value || !hasMore.value || !k || !ids.value.length) return;
@@ -122,15 +131,19 @@ async function loadNext(): Promise<void> {
       (ev) => {
         if (ev.type === 'items') {
           const sid = String(ev.sourceId);
-          const arr = (ev.items ?? []) as RawSearchItem[];
-          got += arr.length;
-          bySrc.value[sid] = [...(bySrc.value[sid] ?? []), ...arr];
+          const prev = bySrc.value[sid] ?? [];
+          // `#291` 只收「本源此前没见过的」条目；全是重复 ⇒ got=0 ⇒ 判到底
+          const seen = new Set(prev.map(itemKey));
+          const fresh = ((ev.items ?? []) as RawSearchItem[]).filter((it) => !seen.has(itemKey(it)));
+          got += fresh.length;
+          if (fresh.length) bySrc.value[sid] = [...prev, ...fresh];
         }
       },
     );
-    page.value = nextPage;
-    if (got === 0) hasMore.value = false; // 空轮 ⇒ 到底
-    // 新页可能有新作品 ⇒ 重新归并（hits 是 computed，自动）
+    // `#291` 空轮（0 条新内容）⇒ 判到底且**页码不前进**（此前页码照加，
+    // 出现「第 7 页却什么都没加载」的假页码）
+    if (got > 0) page.value = nextPage;
+    else hasMore.value = false;
   } catch (e) {
     status.value = '翻页出错：' + String(e instanceof Error ? e.message : e);
   } finally {
@@ -178,12 +191,18 @@ function onBodyScroll(): void {
 
 watch(() => props.open, (open) => {
   if (!open) { histOpen.value = false; return; }
-  // `#288`（用户 2026-10-05）：打开时输入框**清空**（上次关键词不该赖在框里；结果会话仍保留）
+  // `#291`（用户 2026-10-05）：打开 = **全新会话** —— 输入框 / 结果 / 页码全部清空，
+  // **绝不自动搜索**。此前「范围变了 ⇒ 用 searchedKw 自动重搜」是换源弹窗的语义
+  //（换源是「打开即搜」），浮层不是换源：必须用户输入关键词、点搜索才发起。
+  // 这同时修掉「换源后重开 ⇒ 自动对上一次的关键词发起搜索」的 bug。
   kw.value = '';
-  if (searched.value && searchedIds.value !== ids.value.join(',')) {
-    // 范围变了 ⇒ 旧结果口径不对，自动重搜
-    void doSearch();
-  }
+  bySrc.value = {};
+  page.value = 0;
+  hasMore.value = false;
+  searched.value = false;
+  searchedKw.value = '';
+  status.value = '';
+  histOpen.value = false;
 });
 
 async function doSearch(): Promise<void> {
@@ -193,7 +212,6 @@ async function doSearch(): Promise<void> {
   loading.value = true;
   status.value = '搜索中…';
   searched.value = true;
-  searchedIds.value = ids.value.join(',');
   searchedKw.value = k;
   saveHistory(k); // `#288` 搜索历史
   histOpen.value = false;
@@ -345,10 +363,11 @@ function readMergedFirst(hit: MergedHit): void {
           </div>
         </div>
 
-        <!-- `#288` 触底：加载中提示 / 兜底按钮 / 哨兵（IO root = .dlg-body，发现页同款双保险） -->
-        <div v-if="hits.length && hasMore" class="load-more">
-          <span v-if="loadingMore" class="hint">⏳ 正在加载下一页…</span>
-          <button v-else class="btn sm" @click="loadNext">↓ 加载下一页（第 {{ page + 1 }} 页）</button>
+        <!-- `#291`（用户 2026-10-05）：对齐发现页——**没有「加载下一页」按钮**，全自动：
+             不足一屏 fillViewport 主动续载填满可视区，之后滚动/IO 触底续载（去重后空轮判到底）。
+             这里只留「加载中」提示；到底后显示「已到底（共 N 页）」。 -->
+        <div v-if="hits.length && hasMore && loadingMore" class="load-more">
+          <span class="hint">⏳ 正在加载下一页…</span>
         </div>
         <div v-if="hits.length && !hasMore && page > 1" class="hint" style="text-align: center">已到底（共 {{ page }} 页）</div>
         <div v-if="hits.length && hasMore" ref="sentinelEl" class="load-sentinel"></div>
