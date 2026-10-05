@@ -9,11 +9,11 @@
  * ## 判据（★ = 防空转）
  *  A1 ★ 首层归并：多个 demo 源同名结果合并为一张「N 源」卡（sources 数 = 命中源数）；
  *  A2 不同 kind 不合并（book 卡与 video 卡分开）；
- *  A3 scopeKind=book 过滤后只剩 book 卡；
+ *  A3 scopeEngine=demo 过滤后候选全为 demo 源（`#275` 三级筛选）；
  *  B1 ★ 初始池：initialPoolSize=1 时其余源置 idle（count=0、状态 idle）；
- *  B2 ★ idle 懒加载：点 idle 源 chip ⇒ 该源被搜、聚合卡 sources 数增加；
- *  C1 单源视图：点 ok 源 chip 平铺该源原始条目（含页徽标）；
- *  C2 ★ 单源翻页：loadMore ⇒ cursor 推进、出现第 2 页、聚合数联动增加；
+ *  B2 ★ idle 懒加载：候选源面板点 idle 源 ⇒ 自动搜索 + 切单源视图（`#275` 点一次即搜）；
+ *  C1 单源视图：面板点 ok 源平铺该源原始条目；
+ *  C2 ★ 滚动到底自动翻页：sentinel 触发 loadMore ⇒ cursor 推进、页数增加（`#275`）；
  *  C3 回聚合视图按钮。
  */
 import { spawn } from 'node:child_process';
@@ -165,55 +165,64 @@ async function main() {
     })()`);
     check(!!cardBook && cardBook.sources === 1, 'A1 前置：初始池 1 源 ⇒ book 卡 sources=1（' + JSON.stringify(cardBook) + '）');
 
-    /* ===== B2：点 idle 源 chip ⇒ 懒加载 ⇒ sources 数增加 ===== */
-    // ⚠️ 定点点「演示源B」（demo 源不依赖外网）—— 候选里其余 490 个是真实网络源，沙箱无网必死
+    /* ===== B2：候选源面板点 idle 源 ⇒ 自动搜索 + 切单源视图（#275 点一次即搜） ===== */
+    // ⚠️ 定点点「演示源B」（demo 源不依赖外网）—— 候选里其余是真实网络源，沙箱无网必死
     await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.src-chip.st-idle')];
-      const target = chips.find((x) => (x.textContent || '').includes('演示源B'));
-      if (!target) return 'no-chip:' + chips.slice(0, 3).map((x) => x.textContent.trim()).join('/');
+      const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('候选源'));
+      if (!btn) return 'no-btn';
+      btn.click();
+      return 'ok';
+    })()`);
+    await sleep(400);
+    const b2click = await evalJs(`(() => {
+      const rows = [...document.querySelectorAll('.sp-row')];
+      const target = rows.find((x) => (x.textContent || '').includes('演示源B'));
+      if (!target) return 'no-row:' + rows.length;
       target.click();
       return 'ok';
     })()`);
+    check(b2click === 'ok', 'B2 前置：面板点「演示源B」（' + b2click + '）');
     const b2 = await waitFor(async () => {
       const j = await evalJs(`(() => {
         const ss = window.__pinia._s.get('search');
         const hit = ss.mergedHits.find((h) => h.kind === 'book' && h.title.includes('测试'));
-        return { idle: ss.idleSourceIds.length, sources: hit ? hit.sources.length : 0 };
+        return { idle: ss.idleSourceIds.length, sources: hit ? hit.sources.length : 0, view: !!ss.viewSourceId };
       })()`);
-      return j && j.sources >= 2 ? j : null;
+      return j && j.sources >= 2 && j.view ? j : null;
     }, 20000);
-    check(!!b2, '★ B2 idle 懒加载：点 idle chip 后 book 卡 sources=2（' + JSON.stringify(b2) + '）');
+    check(!!b2, '★ B2 idle 懒加载：点一次即自动搜索并切到该源视图（book 卡 sources=2，' + JSON.stringify(b2) + '）');
     check(b2?.idle === st1.idle - 1, '★ B2-b 该源移出 idle（剩 ' + b2?.idle + ' 个）');
 
-    /* ===== C1：单源视图 ===== */
+    /* ===== C1：单源视图（面板点初始池里的 ok 源 —— 预设 demo 源名不固定，按状态点） ===== */
     await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.src-chip')].filter((x) => x.classList.contains('st-ok'));
-      chips[0].click();
-      return chips.length;
+      const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('候选源'));
+      if (btn) btn.click();
+      return 'ok';
     })()`);
+    await sleep(400);
+    const c1click = await evalJs(`(() => {
+      const rows = [...document.querySelectorAll('.sp-row')];
+      const target = rows.find((x) => !(x.textContent || '').includes('演示源B') && x.querySelector('.dot.st-ok'));
+      if (!target) return 'no-row:' + rows.length;
+      target.click();
+      return 'ok';
+    })()`);
+    check(c1click === 'ok', 'C1 前置：面板点 ok 状态源（' + c1click + '）');
     const c1 = await waitFor(() => evalJs(`(() => {
       const ss = window.__pinia._s.get('search');
       if (!ss.viewSourceId) return null;
-      const pageTags = [...document.querySelectorAll('.item-card .tag')].filter((x) => (x.textContent || '').includes('第 1 页')).length;
-      return { sid: ss.viewSourceId.slice(0, 12), pageTags, cards: document.querySelectorAll('.item-card').length };
+      return { cards: document.querySelectorAll('.single-grid .item-card').length };
     })()`), 10000);
     check(!!c1 && c1.cards >= 2, '★ C1 单源视图平铺该源原始条目（' + JSON.stringify(c1) + '）');
-    check(!!c1 && c1.cards === 2, 'C1-b demo 源恰好 2 条（book+video），卡片数与源返回一致 ⇒ 不跨源合并');
 
-    /* ===== C2：单源翻页（demo 源 page=2 也返回 2 条 ⇒ cursor 推进 + 出现第 2 页） ===== */
-    await evalJs(`(() => {
-      const b = [...document.querySelectorAll('button')].find((x) => (x.textContent || '').includes('加载下一页'));
-      if (b) b.click();
-      return 'ok';
-    })()`);
+    /* ===== C2：滚动到底自动翻页（#275 sentinel ⇒ loadMore；demo 每页恒 2 条） ===== */
     const c2 = await waitFor(() => evalJs(`(() => {
       const ss = window.__pinia._s.get('search');
       const scope = ss.perSrc[ss.viewSourceId];
-      const page2 = [...document.querySelectorAll('.item-card .tag')].filter((x) => (x.textContent || '').includes('第 2 页')).length;
-      return scope && scope.cursor >= 2 ? { cursor: scope.cursor, page2 } : null;
+      return scope && scope.cursor >= 2 ? { cursor: scope.cursor, cards: document.querySelectorAll('.single-grid .item-card').length } : null;
     })()`), 20000);
-    check(!!c2 && c2.cursor >= 2, '★ C2 单源翻页：cursor 推进到 ' + c2?.cursor + '（demo 每页恒 2 条，验证翻页链路通）');
-    check(!!c2 && c2.page2 >= 2, '★ C2-b 页内原始条目不合并：出现第 2 页徽标（' + c2?.page2 + ' 张卡）');
+    check(!!c2 && c2.cursor >= 2, '★ C2 滚动到底自动翻页：cursor 推进到 ' + c2?.cursor + '（无需点按钮）');
+    check(!!c2 && c2.cards >= 4, '★ C2-b 页内原始条目不合并：第 2 页已渲染（' + c2?.cards + ' 张卡）');
 
     /* ===== C3：回聚合视图 ===== */
     await evalJs(`(() => {
@@ -233,12 +242,22 @@ async function main() {
     })()`);
     check(a2.book >= 1 && a2.video >= 1, '★ A2 book 与 video 各自成卡（book ' + a2.book + ' / video ' + a2.video + '）');
 
-    await evalJs(`(() => { const ss = window.__pinia._s.get('search'); ss.scopeKind = 'book'; return 'ok'; })()`);
-    const a3 = await evalJs(`(() => {
+    /* ===== A3：scopeEngine 引擎筛选（#275 三级筛选） ===== */
+    await evalJs(`(() => {
       const ss = window.__pinia._s.get('search');
-      return { shown: ss.filteredHits.length, allBook: ss.filteredHits.every((h) => h.kind === 'book') };
+      ss.scopeEngine = 'demo';
+      ss.initialPoolSize = 9;
+      return 'ok';
     })()`);
-    check(!!a3 && a3.allBook && a3.shown === a2.book, '★ A3 scopeKind=book ⇒ 只剩 book 卡（' + JSON.stringify(a3) + '）');
+    await evalJs(`(() => { const ss = window.__pinia._s.get('search'); return ss.doSearch(); })()`);
+    const a3 = await waitFor(async () => {
+      const j = await evalJs(`(() => {
+        const ss = window.__pinia._s.get('search');
+        return { searching: ss.searching, cand: ss.candidates.length, allDemo: ss.candidates.every((c) => c.kind === 'demo') };
+      })()`);
+      return j && !j.searching ? j : null;
+    }, 20000);
+    check(!!a3 && a3.allDemo && a3.cand >= 3, '★ A3 scopeEngine=demo ⇒ 候选全为 demo 源（' + JSON.stringify(a3) + '）');
 
     console.log('\n===== 结果：通过 ' + pass + ' / 失败 ' + fail + ' =====');
   } finally {

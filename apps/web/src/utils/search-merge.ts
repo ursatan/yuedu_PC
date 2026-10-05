@@ -73,14 +73,18 @@ function refOf(sourceId: string, it: RawSearchItem): SourceHitRef {
   };
 }
 
-/** 聚合视图：per-src 各页 flat → dedupId 合并 → 排序（sources 数 ↓，updatedAt ↓）→ 截断 */
+/**
+ * 聚合视图：per-src 各页 flat → dedupId 合并 → 排序（sources 数 ↓，updatedAt ↓）→ 截断。
+ * 入参兼容两种 scope 形状：`{ pages: RawItem[][] }`（搜索 store）或裸 `RawItem[]`（换源对话框单页）。
+ */
 export function aggregatePerSrc(
-  perSrc: Record<string, { pages?: RawSearchItem[][] }>,
+  perSrc: Record<string, { pages?: RawSearchItem[][] } | RawSearchItem[]>,
   maxHits = 200,
 ): MergedHit[] {
   const merges = new Map<string, MergedHit>();
   for (const [sourceId, scope] of Object.entries(perSrc)) {
-    for (const page of scope?.pages ?? []) {
+    const pages = Array.isArray(scope) ? [scope] : scope?.pages ?? [];
+    for (const page of pages) {
       for (const it of page) {
         const title = strim(it['title']);
         if (!title) continue;

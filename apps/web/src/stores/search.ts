@@ -1,20 +1,26 @@
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { aggregateSearch, runAction, type EngineEvent, type ScanSummary } from '../api';
 import { aggregatePerSrc, type MergedHit, type RawSearchItem } from '../utils/search-merge';
+import { filterCandidates, searchableSources } from '../utils/search-scope';
 
 /**
- * 聚合搜索状态（`#273` 重构：参考 `F:\OmniFlow` `searchSession.ts`，适配本仓「服务端 SSE 驱动」架构）。
+ * 聚合搜索状态（`#273` 重构 · `#275` 三级筛选 + 单源交互修复）。
  *
  * ## 数据模型（两层归并，见 `utils/search-merge.ts` 头注释）
  * - **per-src 隔离**：`perSrc[srcId].pages[n-1]` = 第 n 页**原始** items（不跨源合并）
  *   ⇒ 单源视图平铺，卡片数与该源返回数一致；
- * - **聚合视图**：computed 实时 `aggregatePerSrc(perSrc)` 按 dedupId 合并 ⇒ `mergedHits`。
+ * - **聚合视图**：computed 实时 `aggregatePerSrc(perSrc)` 按 dedupId 合并 ⇒ `mergedHits`
+ *   （单源翻页 / 懒加载的新页**自动并入**聚合结果 —— computed 链，无需手动同步）。
+ *
+ * ## `#275` 三级筛选（`utils/search-scope.ts` 纯函数）
+ * 引擎（scopeEngine）→ 源类型（scopeType）→ 分组（scopeGroup）；候选 = 三级筛选后的
+ * 「启用且开搜索」源。切换上一级 ⇒ 清空下级已选值（防「挂着却 0 条」）。
  *
  * ## 并发池 + idle 懒加载
- * 候选 = scope 过滤后的全部启用源；前 `initialPoolSize`（默认 9）个随 `doSearch` 进初始池，
- * 其余置 idle —— 点 chip 才单源搜索（服务端 `sourceIds` 白名单，`#273` 新增）。
- * **翻页失败 ≠ 到底**：连续 `LOAD_FAIL_GIVEUP`(3) 次没拿到新数据才 noMore 放弃（瞬态 5xx/超时可重试）。
+ * 前 `initialPoolSize`（默认 9）个随 `doSearch` 进初始池，其余 idle —— 点源名才单源搜索
+ * （服务端 `sourceIds` 白名单，`#273` 新增；`#275` 起**始终传 sourceIds**，三级筛选在前端定池）。
+ * **翻页失败 ≠ 到底**：连续 `LOAD_FAIL_GIVEUP`(3) 次没拿到新数据才 noMore 放弃。
  */
 
 /** 单源一个 scope（OmniFlow `PerSrcScope` 的本仓精简版） */
@@ -40,41 +46,53 @@ export const useSearchStore = defineStore('search', () => {
   const scan = ref<ScanSummary | null>(null);
   const failedOpen = ref(false);
 
-  // 搜索范围：源类型（'all' = 全部）+ 该类型下的源分组（'' = 不限分组）
-  const scopeKind = ref('all');
+  // —— `#275` 三级筛选：引擎 → 源类型 → 分组（上一级变化 ⇒ 清下级已选） ——
+  const scopeEngine = ref('all');
+  const scopeType = ref('');
   const scopeGroup = ref('');
+  watch(scopeEngine, () => {
+    scopeType.value = '';
+    scopeGroup.value = '';
+  });
+  watch(scopeType, () => {
+    scopeGroup.value = '';
+  });
 
   // —— `#273` 并发池 + per-src 隔离 ——
   /** 初始并发池大小（OmniFlow `SEARCH_MAX_CONCURRENT` 默认 9）；其余候选进 idle 懒加载 */
   const initialPoolSize = ref(9);
-  /** 服务端并发 worker 数（原 scanConcurrency 语义不变） */
+  /** 服务端并发 worker 数 */
   const concurrency = ref(4);
-  /** 本次搜索的候选源（scope 过滤后全量，不再用 limit 截断丢源） */
+  /** 本次搜索的候选源（三级筛选后全量，不再用 limit 截断丢源） */
   const candidates = ref<Array<{ id: string; name: string; kind: string }>>([]);
-  /** 还没搜过的源（点 chip 才搜） */
+  /** 还没搜过的源（点源名才搜） */
   const idleSourceIds = ref<string[]>([]);
   const perSrc = ref<Record<string, PerSrcScope>>({});
-  const sourceStatus = ref<Record<string, { name: string; kind: string; status: SrcStatus; count: number; error?: string }>>({});
+  const sourceStatus = ref<Record<string, { name: string; kind: string; status: SrcStatus; count: number; ms?: number; error?: string }>>({});
   /** null = 聚合视图；否则单源视图 */
   const viewSourceId = ref<string | null>(null);
   /** 单源请求进行中（防重入；与全局 searching 互不阻塞） */
   const busySourceIds = ref<Set<string>>(new Set());
 
   const LOAD_FAIL_GIVEUP = 3;
+  /**
+   * 单源最大自动翻页数（`#275` 滚动到底自动加载的护栏）：
+   * 有的源/演示源**每页都恒有内容**（永不到底）⇒ 没有上限的话 sentinel 常驻视口会无限请求。
+   * 20 页 × 每页若干条已远超单源聚合需要；真到底的源不受影响（空桶/无下一页自然停）。
+   */
+  const MAX_PAGES_PER_SRC = 20;
 
   // —— getters ——
   /** 聚合视图 hits：各源各页 flat → dedupId 合并 → 排序 → 截断（`utils/search-merge.ts`） */
   const mergedHits = computed<MergedHit[]>(() => aggregatePerSrc(perSrc.value));
-  /** 按 scopeKind 过滤（'all' = 全部） */
-  const filteredHits = computed(() =>
-    scopeKind.value === 'all' ? mergedHits.value : mergedHits.value.filter((h) => h.kind === scopeKind.value),
-  );
+  /**
+   * `#275`：聚合结果**按 kind 分组展示在视图层**（「书籍 共N组「kw」」），
+   * store 不再做 kind 过滤 —— 旧的 scopeKind 过滤已由三级筛选（引擎维度）取代。
+   */
+  const filteredHits = computed(() => mergedHits.value);
   /** 当前视图应显示的条数（聚合 / 单源） */
   const viewHitCount = computed(() =>
     viewSourceId.value ? perSrc.value[viewSourceId.value]?.totalCount ?? 0 : filteredHits.value.length,
-  );
-  const sourceChips = computed(() =>
-    candidates.value.map((c) => ({ ...c, status: sourceStatus.value[c.id]?.status ?? 'idle' as SrcStatus })),
   );
 
   // —— 内部：写页 + 终态 ——
@@ -100,6 +118,7 @@ export const useSearchStore = defineStore('search', () => {
       if (scope.failCount >= LOAD_FAIL_GIVEUP) scope.noMore = true;
     }
     scope.totalCount = sumPages(scope);
+    if (scope.cursor >= MAX_PAGES_PER_SRC) scope.noMore = true;
     const st = sourceStatus.value[sid];
     if (st) st.count = scope.totalCount;
   }
@@ -128,17 +147,21 @@ export const useSearchStore = defineStore('search', () => {
   /**
    * 公共请求链（OmniFlow `_fetchSingleSourcePage` 的本仓版）：
    * 发一次聚合搜索（白名单 `srcIds` + 指定 `page`），事件写回各源自己的 scope。
+   * `#275`：始终传 `sourceIds`（三级筛选在前端定池，服务端不再重复过滤）；
+   * 每源 `ms` = 该请求发起到**该源首批结果落地**的耗时（出结果用时）。
    */
   async function fetchPages(srcIds: string[], page: number): Promise<void> {
     if (!keyword.value.trim()) return;
-    const kinds = scopeKind.value === 'all' ? undefined : [scopeKind.value];
-    const groups = scopeGroup.value ? [scopeGroup.value] : undefined;
+    const t0 = Date.now();
     await aggregateSearch(
       keyword.value,
-      { kinds, groups, concurrency: concurrency.value, sourceIds: srcIds, page },
+      { concurrency: concurrency.value, sourceIds: srcIds, page },
       (ev: EngineEvent) => {
         if (ev.type === 'items') {
-          writePage(String(ev.sourceId), page, (ev.items ?? []) as RawSearchItem[]);
+          const sid = String(ev.sourceId);
+          const st = sourceStatus.value[sid];
+          if (st && st.ms === undefined) st.ms = Date.now() - t0;
+          writePage(sid, page, (ev.items ?? []) as RawSearchItem[]);
         } else if (ev.type === 'done') {
           markDone(String(ev.sourceId), ev.ok === true, page);
         } else if (ev.type === 'scan') {
@@ -148,7 +171,7 @@ export const useSearchStore = defineStore('search', () => {
     );
   }
 
-  /** 主搜索：reset → 划分初始池 / idle → 前 N 个进池并发 */
+  /** 主搜索：reset → 三级筛选定候选 → 划分初始池 / idle → 前 N 个进池并发 */
   async function doSearch(kw?: string) {
     if (kw !== undefined) keyword.value = kw;
     if (!keyword.value.trim()) return;
@@ -164,18 +187,15 @@ export const useSearchStore = defineStore('search', () => {
     status.value = '搜索中…';
     const t0 = Date.now();
     try {
-      // 候选 = 启用 + 开搜索 + scope 过滤（动态 import 防循环依赖：sources store 也引 api）
+      // 候选 = 启用 + 开搜索 + 三级筛选（纯函数 `utils/search-scope.ts`，与视图面板同链）
       const { useSourcesStore } = await import('./sources');
       const st = useSourcesStore();
       await st.loadMeta();
-      let pool = st.sources.filter((s) => s.state.enabled && s.state.searchEnabled);
-      if (scopeKind.value !== 'all') pool = pool.filter((s) => s.kind === scopeKind.value);
-      if (scopeGroup.value) {
-        pool = pool.filter((s) =>
-          String(s.group ?? '').split(/[,，&]/).some((g) => g.trim() === scopeGroup.value),
-        );
-      }
-      candidates.value = pool.map((s) => ({ id: s.id, name: s.name || s.id, kind: s.kind }));
+      const pool = searchableSources(st.sources);
+      const picked = filterCandidates(pool, {
+        engine: scopeEngine.value, type: scopeType.value, group: scopeGroup.value,
+      });
+      candidates.value = picked.map((s) => ({ id: s.id, name: s.name || s.id, kind: s.kind }));
       const initIds = candidates.value.slice(0, initialPoolSize.value).map((c) => c.id);
       idleSourceIds.value = candidates.value.slice(initialPoolSize.value).map((c) => c.id);
       for (const c of candidates.value) {
@@ -205,7 +225,7 @@ export const useSearchStore = defineStore('search', () => {
     }
   }
 
-  /** 点 idle chip：只对该源发一次第 1 页（不惊动其它源） */
+  /** 点 idle 源：只对该源发一次第 1 页（不惊动其它源） */
   async function ensureSourceSearched(srcId: string): Promise<void> {
     if (!keyword.value.trim() || busySourceIds.value.has(srcId)) return;
     if (!idleSourceIds.value.includes(srcId)) return;
@@ -224,10 +244,14 @@ export const useSearchStore = defineStore('search', () => {
     }
   }
 
-  /** 单源翻下一页（该源 cursor+1）；失败连续 3 次才 noMore（writePage 内） */
+  /** 单源翻下一页（该源 cursor+1）；失败连续 3 次才 noMore（writePage 内）；到 MAX_PAGES 封顶 */
   async function loadMoreForSource(srcId: string): Promise<void> {
     const scope = perSrc.value[srcId];
     if (!scope || scope.noMore || scope.cursor < 1) return;
+    if (scope.cursor >= MAX_PAGES_PER_SRC) {
+      scope.noMore = true;
+      return;
+    }
     if (busySourceIds.value.has(srcId)) return;
     busySourceIds.value.add(srcId);
     const st = sourceStatus.value[srcId];
@@ -238,6 +262,32 @@ export const useSearchStore = defineStore('search', () => {
       busySourceIds.value.delete(srcId);
       const s = sourceStatus.value[srcId];
       if (s?.status === 'pending') s.status = 'ok';
+    }
+  }
+
+  /**
+   * `#275` 刷新本源：清掉该源已拉数据后重发第 1 页（其它源不受影响；
+   * 新页照常并入聚合视图 —— 同一条 computed 链）。
+   */
+  async function refreshSource(srcId: string): Promise<void> {
+    if (!keyword.value.trim() || busySourceIds.value.has(srcId)) return;
+    perSrc.value[srcId] = newScope();
+    idleSourceIds.value = idleSourceIds.value.filter((x) => x !== srcId);
+    const st = sourceStatus.value[srcId];
+    if (st) {
+      st.status = 'pending';
+      st.count = 0;
+      st.ms = undefined;
+    }
+    busySourceIds.value.add(srcId);
+    try {
+      await fetchPages([srcId], 1);
+      const s = sourceStatus.value[srcId];
+      if (s?.status === 'pending') s.status = 'ok';
+    } finally {
+      busySourceIds.value.delete(srcId);
+      const s = sourceStatus.value[srcId];
+      if (s?.status === 'pending') s.status = 'dead';
     }
   }
 
@@ -264,11 +314,16 @@ export const useSearchStore = defineStore('search', () => {
   }
 
   return {
-    keyword, searching, status, elapsedMs, scan, failedOpen, scopeKind, scopeGroup, doSearch,
+    keyword, searching, status, elapsedMs, scan, failedOpen,
+    // `#275` 三级筛选
+    scopeEngine, scopeType, scopeGroup,
+    doSearch,
     // `#273`
     initialPoolSize, concurrency, candidates, idleSourceIds, perSrc, sourceStatus, viewSourceId,
-    busySourceIds, mergedHits, filteredHits, viewHitCount, sourceChips,
+    busySourceIds, mergedHits, filteredHits, viewHitCount,
     ensureSourceSearched, loadMoreForSource,
+    // `#275`
+    refreshSource,
     dbgSourceId, dbgAction, dbgKeyword, dbgRunning, dbgOutput, dbgError, doRun,
   };
 });
