@@ -79,3 +79,23 @@
   id 只需唯一正数，无碍语义，但断言别写死连续值。
 - 外部实例型探针（probe-146-book-search 用 `APP` env 连已跑实例）：按纪律临时实例 =
   换端口 3534 + 独立 YUEDU_DATA_DIR + book-482 副本 + YUEDU_KV_FILE，跑完 kill 记下的 PID。
+
+## #285/#286/#287 —— 2026-10-05 晚 单源定搜统一 / 换源弹窗重构 / 源搜索浮层（da63d24）
+
+**#285 单源定搜展示统一**：store `doSearch` 候选收窄存活 `pickedSourceId` ⇒ `viewSourceId` 直设该源 ⇒ 直接进单源视图（列表 1→3 列，与多源聚合点单源同款）；「返回聚合结果」按钮/空态链接按 `pickedSourceId` 隐藏（多源聚合点源名进来仍显示）。
+
+**#286 换源弹窗重构**：
+- ★ 重叠根因：弹窗原挂在 `.se-scroll` 内——它是 `position:relative; z-index:1` 的**层叠上下文**，弹窗遮罩 `fixed z-90` 被关在里面，而标题栏 `.se-head` 是 z-2 的兄弟层 ⇒ 永远画在弹窗上。挪到 `.se-mask` 根层（与朗读浮条同层）解决。
+- chip = 源名称 + 作者 + 最新章节（`payload.author`/`payload.lastChapter`）——原来显示的是各源书名。
+- 分组筛选（watch groupSel 重搜）；☑校验作者 = `aggregatePerSrc` 新增 `authorAware` 第三参（作者并进 dedup key，`\u0002作者` 段；缺作者条目不与有作者合并）；☑按响应时间 = 卡片按各源出结果耗时升序（★ 搜索阶段引擎不返回更新时间戳，响应耗时为可排序信号，回复中已向用户说明）；⟳刷新；打开即搜（`searchedKw` 与 `keyword` 不一致自动重搜）；底部「重新搜索」去重（用户指出与刷新重叠，foot 只留关闭）。
+- 点 chip 换源复用 `#274` `switchBookSource`（同名章节定位回落第一章）。
+
+**#287 源搜索浮层**：新组件 `SourceSearchDialog`（输入框+搜索+⟳刷新；结果 = 发现页同款封面卡片 CoverImage+悬浮详情/阅读+`list-item` 三行；跨源 dedupId 归并复用 search-merge；范围 = 调用方源白名单截前 30 且标题行写明）。源管理行内 🔍 范围=该源、按钮顺序 = 🔍/编辑/置顶/⋯；发现页右栏标题行 🔍 范围=当前源（★ 路由 `/discovery/books`、左栏池 = `discoverableSources('legado')` 不含 demo 源）。置底菜单项改内联 SVG（下箭头+底端横线，与置顶组件互为镜像）。
+
+**探针** `probe-285-287-ux.mjs` **29/29 ×2**：
+- A 段 6 条（单源定搜）· B 段 9 条（换源）· C 段 9 条（浮层）+ 前置。
+- ★ B 段技巧：沙箱只有一个离线可出数的源（内置 demo）⇒ **fetch 桩拦 `/api/aggregate/search` 注入合成 SSE**（双源、作者不同），dialog 真实代码路径原样跑。
+- 探针踩坑三个：① `scopeEngine` 的 watch 会清 `pickedSourceId`（flush 在 microtask）——同 tick 连写两属性，watch 在 doSearch 的 await 点执行清掉选中 ⇒ 探针分两拍写（对齐真实用户操作节奏）；② B5 断言数错对象：`.sw-ln` 是 chip 内的**行**不是 chip ⇒ 拆卡判据用 chipCounts；③ 发现页左栏无 demo 源（kind 过滤）⇒ C5 断言改「scope = 当前选中源」。
+- 回归：probe-273 17/0 · 275 20/0 · 278 11/0 · 279 18/0 · 280 18/0 · web 单测 313/313（+2 authorAware）· typecheck 0 错。
+
+**下一号 `#288`**，主线 **`#208`**（WebDAV 同步 + 源分享口令）。
