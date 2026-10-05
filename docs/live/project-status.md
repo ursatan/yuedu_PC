@@ -63,6 +63,9 @@
 
 | 编号 | 一句话结论 | 验收 | 提交 |
 |---|---|---|---|
+| `#282` | **源置顶跨页统一**：facade `listSources()` 原来按 Map 插入序、不看 `customOrder` ⇒ 置顶只在源管理可见。改为对齐上游 `order by customOrder asc`（`BookSourceDao.kt`）全局稳定排序；前端 `setOrder` 补 `sources` 数组同口径重排 ⇒ 置顶/置底/取消**全页即时生效**不刷新 | probe-282 A 段（API/`?kind=demo` 相对序 + 源管理表第一行 + 工坊第一 option + UI 置顶切页即时）· probe-273 **17/17**（T1 补 demo scope）· probe-275 **20/20** ×2 | `2681c1b` |
+| `#283` | **源管理操作列收拢**：常驻 = 置顶/编辑/⋯；登录（仅配了 loginUrl/loginUi 的源）/置底/检验/删除收进 ⋯ 菜单；删除 confirm；「登录」复用 `SourceLoginDialog` | probe-282 B 段（常驻恰 3 / 登录项按需出现 / confirm 文案 + 真删） | `2681c1b` |
+| `#284` | **下拉计数/箭头居右**：FilterDropdown `.fd-text` flex:1（与分组组件同布局）；设置→界面主题下拉按钮 flex 化（▾ 贴右） | probe-282 C 段（源管理/工坊/主题下拉 ▾ 贴右 gapRight=11） | `2681c1b` |
 | `#262` | **高亮规则 `HighlightRule` 全链路**：契约 12 字段（对齐上游 `HighlightRule.kt`）+ `highlightRules` 表（schema 6，`ON CONFLICT(uuid)` 沿用本地 id）+ 匹配器（超时/maxMatches/未完成整批丢弃，深路径导出进浏览器）+ 管理/编辑对话框（导入三态预览、试匹配=生效同一匹配器）+ 渲染期自动高亮（不写 highlights 表、规则段不可点；scope 子串语义；applyToTitle）+ `#256`「创建规则」接真预填。★ 探针抓两个真缺陷：管理对话框模板漏挂编辑器（死按钮）+ 服务端 PUT 回显请求 id 而非实际入库 id | probe-262 **29/29**（API 段 + 真浏览器段 scope 正反防空转）· probe-256 **37/0** · probe-146-book **22/0** · probe-273/275/278/279/280 全绿 · core **473/473** · web **311/311** · typecheck 0 错。**改服务端 ⇒ bundle 已重打，需重启 3000** | `961426a` |
 | `#269` | **恢复已删除源：选择式对话框 + 清空**（替换原「一键全恢复」）。服务端 restoreSome(ids) + clear-removed 端点；前端对话框（复选框三态全选/反选、恢复所选 N 个）。清空语义 = 清墓碑重扫（文件源全回来，非永久删除），文案写明 | typecheck 0 错 · web 294/294 · probe-269 **16/16** ×2 | `77b4cbc` |
 | `#268` | **新建源：三处入口 + 下拉选引擎 + 占位 + 保存校验**。占位**不落服务端**（store draft；保存那一刻才 POST）；保存校验**对齐上游** `non_null_name_url`（名称/URL 空弹错）；占位模板带 `ruleSearch:{}`（`detectBookSource` 否则整条拒收）。三入口：导航「+」/ 工坊展示区上方 / 源管理「导入源」后 | typecheck 0 错 · web 294/294 · `probe-268` **19/19**（两次换端口） | `9814fea` |

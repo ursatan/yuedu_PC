@@ -3,6 +3,27 @@
 > 前一本 `agent-changelog-2026-10-04.md` 已 48.6KB（超 8000 阈值）⇒ 按命名规则 `agent-changelog-<日期>.md`
 > 换新文件（属 `#263` 挂账的 logs 轮换，旧文件保留不动）。
 
+## #282/#283/#284 —— 2026-10-05 下午 三条用户 Add（2681c1b）
+
+- **#282 源置顶跨页统一**：根因两半 —— ① facade `SourceStore.list()` 返回 Map 插入序不看
+  `customOrder`；② 前端 `setOrder` 只改行数据字段不重排 `sources` 数组。修法对齐上游
+  （所有源查询 `order by customOrder asc`）：facade `list()` 全局稳定排序 + store `setOrder`
+  末尾数组同口径重排 ⇒ 置顶/置底/取消全页即时生效不刷新。
+- **#283 源管理操作列收拢**：常驻 = 置顶/编辑/⋯；登录（loginKind!==none 才显示）/置底/
+  检验/删除进 ⋯ 菜单（opsMenuFor 一次一个 + document click 关闭）；删除沿用 confirm；
+  「登录」复用 `SourceLoginDialog`。
+- **#284 下拉计数/箭头居右**：FilterDropdown `.fd-text` flex:1（与 sg-text 同布局）；
+  设置页主题下拉按钮 flex 化。
+- **回归连环（排序改动的涟漪）**：probe-273 12/5、probe-275 19/1 —— `#282` 排序后候选池
+  第一不再恒为内置 demo 源（可能是无网真实源，沙箱必失败）⇒ 两探针 T1 段补
+  `ss.scopeEngine='demo'`（候选恒为可离线出数的 demo 源）；275 T4 开头恢复 all
+  （死源定搜是全量池语境）。修后 273 **17/17**、275 **20/20** ×2。
+- 探针坑：mock 源导入后 **id 是规范化形态**（`https://x` → `https___x`）⇒ 必须从导入响应
+  `results[].id` 取回，别自己拼；工坊/源管理的类型下拉 `v-if="wsEngine==='legado'"` ⇒
+  数 fd-btn 前先把引擎切到 legado。
+- **改了 facade ⇒ bundle 已重打（17.2MB）+ dist 已重建，需重启 3000**。下一号 **#285**，
+  主线 **#208**（WebDAV 同步 + 源分享口令）。
+
 ## #262 —— 2026-10-05 高亮规则 HighlightRule 全链路（961426a）
 
 - 用户指定顺序 `#261` → `#262` → 回主线 `#208` 的 `#262`，本条收口。
