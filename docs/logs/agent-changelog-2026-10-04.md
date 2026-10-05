@@ -474,3 +474,25 @@ backlog 原写「用户库 **17 条**规则依赖」。拿库的**副本**（`tm
   ⇒ 分两次 eval + sleep；② popup 开着时点按钮 = 把它关了 ⇒ 点行前先查 sp-all 存不存在、不存在才开；
   ③ T9 正则在 strip 空格后的文本上跑就别带空格。
 - probe-275 20/20 ×2 · probe-273 17/17 ×2 · web 311/311 · typecheck 0 错。只改前端 ⇒ 重启 3000 生效。下一号 #278。
+
+## #278 —— 2026-10-05 深夜 统计口径 + 工具栏纠偏（aa6d995）
+
+- 用户两图三处：① 位置1 选中单源按钮显示原始 id（URL）应显原名称 + 高度与两侧下拉一致；
+  ② 位置2 分类条独占一行（1 个源也占整行）；③ 腾讯漫画单源 135 条，聚合「漫画 26 组」「命中 176 组」纹丝不动。
+- ★★ **主根因 = 服务端 `/api/aggregate/search` 路由把 `page` 丢了**（Body 类型/解构都没这字段，
+  #273 加 sourceIds 时漏了 page）⇒ 单源自动翻页发的 page:cursor+1 全被当第 1 页重搜 ⇒
+  单源 20 页全是首页重复数据 ⇒ dedup 后组数当然不动。**#273 起就带着，demo 源每页同数据所以没暴露**。
+- 复现探针先证伪「归并链路坏了」：computed 链是好的（点单源动态加载即时并入）。
+  剩余口径差 = 单源视图显**原始条数**、聚合统计 **dedup 后组数**（分话数据 `第N话` 被 normalize 剥掉 ⇒ 135 条塌缩极少组）
+  ⇒ 统计行「命中 N 组 · M 条」、分组头「共 N 组 · M 条」（`rawCountByKind` + store rawHitCount/rawKindCounts，全量不 dedup）。
+- 位置1 = `pickedName` 查源元数据（原实现查 sourceStatus —— doSearch 清空后退化显示 id）+
+  `.searchbar .btn.tb-src-btn` 提特异性对齐 select 高度（`.btn.mini` 2px padding 压过 scoped 单类）。
+- 位置2 = 分类条移入独立 `.src-bar-row`（cs-track flex:1，容器满宽即撑满）。
+- 附带修：**单源空桶重试卡死** —— 空页不推进 cursor ⇒ cursor watcher 不触发 ⇒ observer 不重挂 ⇒
+  连续 3 次空桶重试永不发生（sentinel 在视口内且无滚动时）；补 failCount watcher。
+- 探针坑：① 三个 mock 源同 bookSourceUrl ⇒ id 撞车只剩 1 源（唯一键=bookSourceUrl 规范化）⇒ 每源独立端口；
+  ② 内容多时 sentinel 在视口外 ⇒ 等待循环里手动 scrollTop 到底触发自动翻页；
+  ③ evalJs 模板字符串里的注释**不能带反引号**（老坑再犯一次，SyntaxError）。
+- probe-278 **11/11**（mock HTTP 书源：真翻页 15 条 / 每页重复 20 页护栏 100 条 / 双口径断言）·
+  probe-273 17/17（选择器更新 .src-bar-row）· probe-275 20/20（T2 判据更新「共N组 · M条」）·
+  web 311/311 · typecheck 0 错。**改了服务端 ⇒ 已重打 bundle，需重启 3000**。下一号 #279。
