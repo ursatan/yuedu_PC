@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
 import { aggregateSearch, runAction, type EngineEvent, type ScanSummary } from '../api';
-import { aggregatePerSrc, type MergedHit, type RawSearchItem } from '../utils/search-merge';
+import { aggregatePerSrc, rawCountByKind, type MergedHit, type RawSearchItem } from '../utils/search-merge';
 import { filterCandidates, searchableSources } from '../utils/search-scope';
 
 /**
@@ -101,6 +101,13 @@ export const useSearchStore = defineStore('search', () => {
    * store 不再做 kind 过滤 —— 旧的 scopeKind 过滤已由三级筛选（引擎维度）取代。
    */
   const filteredHits = computed(() => mergedHits.value);
+  /**
+   * `#278` 全量口径：所有源所有页的**原始**条数（不 dedup，含初始池 + 点击单源懒加载 +
+   * 单源自动翻页的全部数据）。聚合「组数」是 dedup 后的 —— 漫画源分话/重复数据 135 条
+   * 只涨极少组，用户会以为「动态加载没并入统计」；组数 + 条数并排才看得见全量。
+   */
+  const rawKindCounts = computed<Record<string, number>>(() => rawCountByKind(perSrc.value));
+  const rawHitCount = computed(() => Object.values(rawKindCounts.value).reduce((a, b) => a + b, 0));
   /** 当前视图应显示的条数（聚合 / 单源） */
   const viewHitCount = computed(() =>
     viewSourceId.value ? perSrc.value[viewSourceId.value]?.totalCount ?? 0 : filteredHits.value.length,
@@ -351,6 +358,8 @@ export const useSearchStore = defineStore('search', () => {
     // `#273`
     initialPoolSize, concurrency, candidates, idleSourceIds, perSrc, sourceStatus, viewSourceId,
     busySourceIds, mergedHits, filteredHits, viewHitCount,
+    // `#278` 全量口径
+    rawKindCounts, rawHitCount,
     ensureSourceSearched, loadMoreForSource,
     // `#275`
     refreshSource,

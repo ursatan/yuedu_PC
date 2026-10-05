@@ -74,6 +74,31 @@ function refOf(sourceId: string, it: RawSearchItem): SourceHitRef {
 }
 
 /**
+ * `#278` 全量原始条数按 kind 统计：Σ 所有源所有页的原始 items（**不 dedup**）。
+ *
+ * 为什么要有它：聚合「组数」是 dedup 后的口径 —— 漫画源搜「我的」返回 135 条**分话/重复**
+ * 条目时，`第N话` 等集号被 `normalizeTitleForDedup` 剥掉 ⇒ 135 条塌缩成极少新组
+ * （用户实测 #278：「腾讯漫画单源命中 135 条，聚合漫画还是 26 组」——归并链路本身没丢数据，
+ * 是两个口径没同时展示）。组数 + 原始条数并排展示，「点击单源动态加载的数据计入全量」才看得见。
+ */
+export function rawCountByKind(
+  perSrc: Record<string, { pages?: RawSearchItem[][] } | RawSearchItem[]>,
+): Record<string, number> {
+  const m: Record<string, number> = {};
+  for (const scope of Object.values(perSrc)) {
+    const pages = Array.isArray(scope) ? [scope] : scope?.pages ?? [];
+    for (const page of pages) {
+      for (const it of page) {
+        // 与 aggregatePerSrc 同一 kind 缺省规则，保证分组头两组数字口径对得上
+        const kind = strim(it['kind']) || 'book';
+        m[kind] = (m[kind] ?? 0) + 1;
+      }
+    }
+  }
+  return m;
+}
+
+/**
  * 聚合视图：per-src 各页 flat → dedupId 合并 → 排序（sources 数 ↓，updatedAt ↓）→ 截断。
  * 入参兼容两种 scope 形状：`{ pages: RawItem[][] }`（搜索 store）或裸 `RawItem[]`（换源对话框单页）。
  */

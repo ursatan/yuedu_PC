@@ -2524,10 +2524,13 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
 );
 
 // 多源聚合搜索（SSE 逐源流式返回）
-app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?: number; concurrency?: number; sourceIds?: string[] } }>(
+app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?: number; concurrency?: number; sourceIds?: string[]; page?: number } }>(
   '/api/aggregate/search',
   async (req, reply) => {
-    const { keyword, kinds, groups, limit, concurrency, sourceIds } = req.body;
+    // `#278` 补传 page：单源自动翻页（loadMoreForSource → fetchPages([sid], cursor+1)）
+    // 一直在发 page，但本路由此前没透传 ⇒ 引擎恒搜第 1 页 ⇒ 单源「翻页」拉到的全是
+    // 第 1 页的重复数据（135 条 ≈ 20 页 × 第 1 页），dedup 后聚合组数纹丝不动 —— 用户实测主根因
+    const { keyword, kinds, groups, limit, concurrency, sourceIds, page } = req.body;
     if (!keyword) return reply.code(400).send({ error: 'KEYWORD_REQUIRED' });
 
     const res = reply.raw;
@@ -2546,7 +2549,7 @@ app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?:
     };
 
     try {
-      for await (const ev of hub.aggregateSearch(keyword, { kinds, groups, limit, concurrency, sourceIds })) {
+      for await (const ev of hub.aggregateSearch(keyword, { kinds, groups, limit, concurrency, sourceIds, page })) {
         if (closed) break;
         send(ev);
       }

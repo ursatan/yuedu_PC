@@ -177,9 +177,10 @@ async function main() {
     const t2 = await waitFor(() => evalJs(`(() => {
       const heads = [...document.querySelectorAll('.grp-head')];
       const book = heads.find((x) => (x.textContent || '').includes('书籍'));
-      return book && book.textContent.includes('组「测试」') ? { head: book.textContent.replace(/\\s+/g, ' ').slice(0, 60) } : null;
+      // #278 起分组头带全量条数：「书籍 共N组 · M条「测试」」
+      return book && /共\\s*\\d+\\s*组\\s*·\\s*\\d+\\s*条\\s*「测试」/.test(book.textContent) ? { head: book.textContent.replace(/\\s+/g, ' ').slice(0, 60) } : null;
     })()`), 10000);
-    check(!!t2, '★ T2 类型分组头：「书籍 共N组「测试」」（' + JSON.stringify(t2) + '）');
+    check(!!t2, '★ T2 类型分组头：「书籍 共N组 · M条「测试」」（' + JSON.stringify(t2) + '）');
 
     /* ===== T3：来源 chip = 源名 + 耗时 ===== */
     const t3 = await waitFor(() => evalJs(`(() => {
@@ -247,7 +248,7 @@ async function main() {
     check(!!t4pick && t4pick.picked && (t4btn || '').includes('死源测试'),
       '★ T4-a 选中单源：按钮显示源名「死源测试」、pickedSourceId 生效（' + JSON.stringify(t4pick) + ' / btn=' + t4btn + '）');
     const t4bar = await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
       return { chips: chips.length, onlyDead: chips.length === 1 && (chips[0].textContent || '').includes('死源测试') };
     })()`);
     check(!!t4bar && t4bar.onlyDead, '★ T4-b 分类条只加载该源（chips=1 且为死源测试）（' + JSON.stringify(t4bar) + '）');
@@ -273,7 +274,7 @@ async function main() {
     await sleep(300);
     const t4clear = await evalJs(`(() => ({ picked: window.__pinia._s.get('search').pickedSourceId }))()`);
     const t4chips = await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
       return { chips: chips.length, hasAll: chips.some((x) => (x.textContent || '').trim() === '全部') };
     })()`);
     check(!t4clear.picked && !!t4chips && t4chips.hasAll && t4chips.chips >= 3,
@@ -281,7 +282,7 @@ async function main() {
 
     /* ===== T4-e：点死源 chip ⇒ 单源视图空态文案（保留 #275 覆盖） ===== */
     await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
       const target = chips.find((x) => (x.textContent || '').includes('死源测试'));
       if (target) target.click();
       return 'ok';
@@ -307,7 +308,7 @@ async function main() {
     })()`);
     await sleep(300);
     await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
       const target = chips.find((x) => (x.textContent || '').includes('演示'));
       if (target) target.click();
       return 'ok';
@@ -380,7 +381,7 @@ async function main() {
     })()`);
     await sleep(400);
     const t7 = await evalJs(`(() => {
-      const bar = document.querySelector('.sr-meta .cat-scroller');
+      const bar = document.querySelector('.src-bar-row .cat-scroller');
       if (!bar) return null;
       const chips = [...bar.querySelectorAll('.cs-chip')];
       return {
@@ -398,7 +399,7 @@ async function main() {
       return 'set';
     })()`);
     await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
       const all = chips.find((x) => (x.textContent || '').trim() === '全部');
       if (all) all.click();
       return 'ok';

@@ -59,6 +59,19 @@ function panelStatus(id: string): string {
   return ss.sourceStatus[id]?.status ?? 'idle';
 }
 /**
+ * `#278` 位置1：选中单源后按钮显示**原名称**（如「🎨51漫画」）。
+ * 不能只查 `sourceStatus[id].name` —— 它在 doSearch 时整体清空、选中后未搜索前是空的，
+ * 会退化显示原始 id（= bookSourceUrl 规范化，用户看到的就是一串 URL）。
+ */
+const pickedName = computed(() => {
+  const id = ss.pickedSourceId;
+  if (!id) return '';
+  return scopedSources.value.find((x) => x.id === id)?.name
+    ?? poolAll.value.find((x) => x.id === id)?.name
+    ?? ss.sourceStatus[id]?.name
+    ?? id;
+});
+/**
  * `#277` 源列表下拉 = **最后一层筛选**：点行 = 选中/取消该单源（不直接搜）——
  * 选中后按钮显示源名、分类条只加载该源，「聚合搜索」只对该源发起；
  * 不选 ⇒ 分类条加载整个筛选后分组，搜索对该分组发起。
@@ -132,7 +145,7 @@ function readMergedFirst(hit: MergedHit) {
   void reader.readFirst(r.sourceId, { sourceId: r.sourceId, payload: r.payload, title: r.title, cover: r.cover, kind: hit.kind });
 }
 
-/* ---------------- 聚合视图：按 kind 分组（「书籍 共N组「kw」」） ---------------- */
+/* ---------------- 聚合视图：按 kind 分组（「书籍 共N组 · M条「kw」」） ---------------- */
 const kindGroups = computed(() => {
   const m = new Map<string, MergedHit[]>();
   for (const h of ss.filteredHits) {
@@ -141,7 +154,11 @@ const kindGroups = computed(() => {
     else m.set(h.kind, [h]);
   }
   return [...m.entries()]
-    .map(([kind, hits]) => ({ kind, label: itemKindLabel(kind), hits }))
+    .map(([kind, hits]) => ({
+      kind, label: itemKindLabel(kind), hits,
+      // `#278` 全量口径：该类型**原始**条数（不 dedup，含单源动态加载的分话/重复数据）
+      raw: ss.rawKindCounts[kind] ?? 0,
+    }))
     .sort((a, b) => b.hits.length - a.hits.length);
 });
 
@@ -189,6 +206,10 @@ function setupObserver() {
 watch(() => ss.viewSourceId, () => nextTick(setupObserver));
 // 翻页后 sentinel 可能仍停在视口内 ⇒ 重新挂观察（下一页自动续载）
 watch(() => (ss.viewSourceId ? ss.perSrc[ss.viewSourceId]?.cursor : 0), () => nextTick(setupObserver));
+// `#278`：翻页空桶不推进 cursor（只涨 failCount）⇒ 上面两条 watcher 都不触发、
+// observer 不重挂 —— 若 sentinel 仍在视口内且无滚动，连续 3 次空桶重试永远不发生（单源假性卡住）。
+// 盯 failCount：空桶后重挂 observer，sentinel 还在视口里就立刻重试。
+watch(() => (ss.viewSourceId ? ss.perSrc[ss.viewSourceId]?.failCount : 0), () => nextTick(setupObserver));
 onBeforeUnmount(() => io?.disconnect());
 </script>
 
@@ -210,9 +231,7 @@ onBeforeUnmount(() => io?.disconnect());
              选中 ⇒ 按钮显示源名、分类条只加载该源、「聚合搜索」只对该源发起 -->
         <span class="src-panel tb-src">
           <button class="btn mini tb-src-btn" :class="{ on: srcListOpen || ss.pickedSourceId }" title="源列表：最后一层筛选，选中单源后点「聚合搜索」只搜该源" @click="srcListOpen = !srcListOpen">
-            {{ ss.pickedSourceId
-              ? '◉ ' + (ss.sourceStatus[ss.pickedSourceId]?.name ?? ss.pickedSourceId)
-              : `▤ 源列表（${candidateCount}）▾` }}
+            {{ ss.pickedSourceId ? '◉ ' + pickedName : `▤ 源列表（${candidateCount}）▾` }}
           </button>
           <transition name="fade">
             <div v-if="srcListOpen" class="src-popup" @mouseleave="srcListOpen = false">
@@ -258,7 +277,8 @@ onBeforeUnmount(() => io?.disconnect());
 
       <!-- `#276` 位置2：经筛选后的源 —— 发现页分类条样式（横向 chips + 右端▾全量下拉带筛选框），
            点「全部」回聚合视图，点源 chip 对该单源发起搜索 -->
-      <div class="sr-meta" style="margin-top: 10px">
+      <!-- `#278` 位置2：分类条**独占一行**（1 个源也扩充占整行）—— 不再与候选数/首批/并发/统计挤同一行 -->
+      <div class="src-bar-row">
         <CategoryScroller
           class="src-bar"
           :categories="srcChips"
@@ -267,6 +287,8 @@ onBeforeUnmount(() => io?.disconnect());
           empty-hint="无候选源（调整筛选）"
           @change="onChipPick"
         />
+      </div>
+      <div class="sr-meta" style="margin-top: 8px">
         <span class="tag acc">{{ ss.pickedSourceId ? '单源定搜：只对选中源发起' : `候选 ${candidateCount} 源（首批 ${Math.min(ss.initialPoolSize, candidateCount)} · 其余点源名懒加载）` }}</span>
         <label v-if="!ss.pickedSourceId" class="lim">首批
           <select v-model.number="ss.initialPoolSize">
@@ -281,9 +303,10 @@ onBeforeUnmount(() => io?.disconnect());
           </select>
         </label>
         <span class="flex1"></span>
-        <!-- `#277` 实时统计行（OmniFlow 口径）：响应式 computed，懒加载/单源刷新后**即时**更新 -->
+        <!-- `#277` 实时统计行（OmniFlow 口径）；`#278` 补**全量原始条数**：
+             组数是 dedup 后的，漫画源分话/重复数据 135 条只涨极少组 —— 条数并排才看得见「全量」 -->
         <span v-if="searchStarted && !ss.status.startsWith('搜索出错')" class="status live-stats">
-          命中 {{ ss.filteredHits.length }}{{ hitsCapped ? '+' : '' }} 组<template v-if="ss.keyword">「{{ ss.keyword }}」</template> · {{ ss.searching ? '搜索中…' : '完成' }}
+          命中 {{ ss.filteredHits.length }}{{ hitsCapped ? '+' : '' }} 组 · {{ ss.rawHitCount }} 条<template v-if="ss.keyword">「{{ ss.keyword }}」</template> · {{ ss.searching ? '搜索中…' : '完成' }}
           ｜成功完成：{{ stOk }}/{{ ss.candidates.length }}
           ｜搜索中：{{ stPending }}
           ｜待手动点击：{{ stIdle }}<template v-if="stDead">｜失败：{{ stDead }}</template>
@@ -319,7 +342,7 @@ onBeforeUnmount(() => io?.disconnect());
         <template v-for="g in kindGroups" :key="g.kind">
           <div class="grp-head" :title="hitsCapped ? '已达聚合显示上限 200 组，仅展示可信度最高的前 200 组' : ''">
             <b>{{ g.label }}</b>
-            <span class="gh-n">共 {{ g.hits.length }}{{ hitsCapped ? '+' : '' }} 组「{{ ss.keyword }}」</span>
+            <span class="gh-n">共 {{ g.hits.length }}{{ hitsCapped ? '+' : '' }} 组 · {{ g.raw }} 条「{{ ss.keyword }}」</span>
           </div>
           <div v-for="hit in g.hits" :key="hit.dedupId" class="item-card">
             <div class="cover-wrap">
@@ -430,6 +453,12 @@ onBeforeUnmount(() => io?.disconnect());
 }
 /* `#276` 工具栏「源列表」下拉（旧 tb-filter 输入框已移入下拉内） */
 .tb-src { flex: none; }
+/* `#278` 位置1：按钮高度与两侧 select 一致（.btn.mini 的 2px padding 比下拉矮一截；
+   提一级特异性压过 theme.css 的 .btn.mini） */
+.searchbar .btn.tb-src-btn { padding: 7px 10px; font-size: 12px; border-radius: 8px; }
+/* `#278` 位置2：分类条独占一行 —— 1 个源也扩充占整行（cs-track 是 flex:1，容器给满宽即撑满） */
+.src-bar-row { margin-top: 10px; width: 100%; }
+.src-bar { width: 100%; }
 .lim { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; flex: none; }
 .sr-meta { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
 .flex1 { flex: 1; }

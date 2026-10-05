@@ -169,7 +169,7 @@ async function main() {
     // ⚠️ 定点点「演示源B」（demo 源不依赖外网）—— 候选里其余是真实网络源，沙箱无网必死
     // `#277` 起「源列表」下拉点行=选中定搜（不直接搜）⇒ 即点即搜的入口在分类条 chip
     const b2click = await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
       const target = chips.find((x) => (x.textContent || '').includes('演示源B'));
       if (!target) return 'no-chip:' + chips.length;
       target.click();
@@ -191,7 +191,7 @@ async function main() {
     const c1click = await evalJs(`(() => {
       const ss = window.__pinia._s.get('search');
       const okNames = Object.values(ss.sourceStatus).filter((s) => s.status === 'ok').map((s) => s.name);
-      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
       const target = chips.find((x) => {
         const t = (x.textContent || '').trim();
         return !(t.includes('演示源B')) && okNames.some((n) => t.startsWith(n));
@@ -219,7 +219,7 @@ async function main() {
 
     /* ===== C3：回聚合视图（`#276`：分类条「全部」chip） ===== */
     await evalJs(`(() => {
-      const b = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')].find((x) => (x.textContent || '').trim() === '全部');
+      const b = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')].find((x) => (x.textContent || '').trim() === '全部');
       if (!b) return 'no-chip';
       b.click();
       return 'ok';
