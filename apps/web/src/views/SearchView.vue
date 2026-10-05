@@ -58,14 +58,29 @@ const panelSources = computed(() => {
 function panelStatus(id: string): string {
   return ss.sourceStatus[id]?.status ?? 'idle';
 }
-/** 分类条 chips：全部 + 各源（label 追加命中数 —— 只显示**命中**数，没搜过不带数字） */
-const srcChips = computed<CatOption[]>(() => [
-  { label: '全部', value: '' },
-  ...scopedSources.value.map((s) => {
-    const n = ss.sourceStatus[s.id]?.count ?? 0;
-    return { label: n > 0 ? `${s.name} ${n}` : s.name, rawLabel: s.name, value: s.id };
-  }),
-]);
+/**
+ * `#277` 源列表下拉 = **最后一层筛选**：点行 = 选中/取消该单源（不直接搜）——
+ * 选中后按钮显示源名、分类条只加载该源，「聚合搜索」只对该源发起；
+ * 不选 ⇒ 分类条加载整个筛选后分组，搜索对该分组发起。
+ */
+function pickSource(id: string) {
+  ss.pickedSourceId = ss.pickedSourceId === id ? null : id;
+  if (!ss.pickedSourceId) srcFilter.value = '';
+}
+/** 分类条 chips：选中单源 ⇒ 只加载该源；否则 全部 + 筛选后分组内各源（label 追加命中数） */
+const srcChips = computed<CatOption[]>(() => {
+  if (ss.pickedSourceId) {
+    const s = scopedSources.value.find((x) => x.id === ss.pickedSourceId);
+    return s ? [{ label: s.name, rawLabel: s.name, value: s.id }] : [];
+  }
+  return [
+    { label: '全部', value: '' },
+    ...scopedSources.value.map((s) => {
+      const n = ss.sourceStatus[s.id]?.count ?? 0;
+      return { label: n > 0 ? `${s.name} ${n}` : s.name, rawLabel: s.name, value: s.id };
+    }),
+  ];
+});
 const curChip = computed<CatOption | null>(() => {
   const id = ss.viewSourceId;
   if (!id) return null;
@@ -76,6 +91,14 @@ function onChipPick(c: CatOption) {
   if (!c.value) { ss.viewSourceId = null; return; }
   openSourceView(c.value);
 }
+
+/* ---------------- `#277` 实时统计行（OmniFlow 口径）：命中组数 / 成功完成 / 搜索中 / 待手动点击 ---------------- */
+const stOk = computed(() => Object.values(ss.sourceStatus).filter((s) => s.status === 'ok').length);
+const stPending = computed(() => Object.values(ss.sourceStatus).filter((s) => s.status === 'pending').length);
+const stDead = computed(() => Object.values(ss.sourceStatus).filter((s) => s.status === 'dead').length);
+const stIdle = computed(() => ss.idleSourceIds.length);
+const searchStarted = computed(() => ss.candidates.length > 0 || !!ss.keyword);
+const hitsCapped = computed(() => ss.filteredHits.length >= 200); // aggregatePerSrc maxHits=200 截断上限
 
 /** 从归并引用组装「原始 item 形状」—— 详情/阅读入口复用同一份打开逻辑 */
 function openRef(ref0: SourceHitRef, kind: string) {
@@ -183,10 +206,13 @@ onBeforeUnmount(() => io?.disconnect());
         <select v-model="ss.scopeGroup" class="tb-sel" title="该类型下的源分组（计数 = 命中源数）">
           <option v-for="o in grpOpts" :key="o.name" :value="o.name">{{ o.label }}（{{ o.count }}）</option>
         </select>
-        <!-- `#276` 位置1：源列表下拉 —— 点击展开（带筛选框），选中即对该单源发起搜索 -->
+        <!-- `#277` 位置1：源列表下拉 = 最后一层筛选 —— 点行选中/取消单源（不直接搜）；
+             选中 ⇒ 按钮显示源名、分类条只加载该源、「聚合搜索」只对该源发起 -->
         <span class="src-panel tb-src">
-          <button class="btn mini tb-src-btn" :class="{ on: srcListOpen }" title="源列表：筛选并选择一个源单独搜索" @click="srcListOpen = !srcListOpen">
-            ▤ 源列表（{{ candidateCount }}）▾
+          <button class="btn mini tb-src-btn" :class="{ on: srcListOpen || ss.pickedSourceId }" title="源列表：最后一层筛选，选中单源后点「聚合搜索」只搜该源" @click="srcListOpen = !srcListOpen">
+            {{ ss.pickedSourceId
+              ? '◉ ' + (ss.sourceStatus[ss.pickedSourceId]?.name ?? ss.pickedSourceId)
+              : `▤ 源列表（${candidateCount}）▾` }}
           </button>
           <transition name="fade">
             <div v-if="srcListOpen" class="src-popup" @mouseleave="srcListOpen = false">
@@ -196,18 +222,23 @@ onBeforeUnmount(() => io?.disconnect());
               </div>
               <div class="sp-search"><input v-model="srcFilter" placeholder="筛选源…" /></div>
               <div class="sp-list">
+                <div class="sp-row sp-all" :class="{ on: !ss.pickedSourceId }" @click="ss.pickedSourceId = null; srcFilter = ''">
+                  <span class="r-idx">⊗</span>
+                  <span class="r-label">全部候选（{{ candidateCount }}，按分组搜）</span>
+                  <span v-if="!ss.pickedSourceId" class="r-on">● 当前</span>
+                </div>
                 <div
                   v-for="(s, i) in panelSources" :key="s.id"
-                  class="sp-row" :class="{ on: ss.viewSourceId === s.id }"
+                  class="sp-row" :class="{ on: ss.pickedSourceId === s.id }"
                   :title="s.name + '（' + panelStatus(s.id) + '）'"
-                  @click="openSourceView(s.id)"
+                  @click="pickSource(s.id)"
                 >
                   <span class="r-idx">{{ i + 1 }}</span>
                   <span class="dot" :class="'st-' + panelStatus(s.id)"></span>
                   <span class="r-label">{{ s.name }}</span>
                   <span v-if="ss.sourceStatus[s.id]?.count" class="r-n">{{ ss.sourceStatus[s.id].count }}</span>
                   <span v-if="ss.sourceStatus[s.id]?.ms != null" class="r-ms">{{ ss.sourceStatus[s.id].ms }}ms</span>
-                  <span v-if="ss.viewSourceId === s.id" class="r-on">● 已选</span>
+                  <span v-if="ss.pickedSourceId === s.id" class="r-on">● 已选</span>
                 </div>
                 <div v-if="!panelSources.length" class="sp-empty">无匹配源（调整筛选或关键词）</div>
               </div>
@@ -236,8 +267,8 @@ onBeforeUnmount(() => io?.disconnect());
           empty-hint="无候选源（调整筛选）"
           @change="onChipPick"
         />
-        <span class="tag acc">候选 {{ candidateCount }} 源（首批 {{ Math.min(ss.initialPoolSize, candidateCount) }} · 其余点源名懒加载）</span>
-        <label class="lim">首批
+        <span class="tag acc">{{ ss.pickedSourceId ? '单源定搜：只对选中源发起' : `候选 ${candidateCount} 源（首批 ${Math.min(ss.initialPoolSize, candidateCount)} · 其余点源名懒加载）` }}</span>
+        <label v-if="!ss.pickedSourceId" class="lim">首批
           <select v-model.number="ss.initialPoolSize">
             <option :value="6">6</option><option :value="9">9</option>
             <option :value="12">12</option><option :value="20">20</option>
@@ -250,12 +281,18 @@ onBeforeUnmount(() => io?.disconnect());
           </select>
         </label>
         <span class="flex1"></span>
-        <span class="status">{{ ss.status || `候选源 ${st.eligible} 个（已启用且开搜索）` }}</span>
+        <!-- `#277` 实时统计行（OmniFlow 口径）：响应式 computed，懒加载/单源刷新后**即时**更新 -->
+        <span v-if="searchStarted && !ss.status.startsWith('搜索出错')" class="status live-stats">
+          命中 {{ ss.filteredHits.length }}{{ hitsCapped ? '+' : '' }} 组<template v-if="ss.keyword">「{{ ss.keyword }}」</template> · {{ ss.searching ? '搜索中…' : '完成' }}
+          ｜成功完成：{{ stOk }}/{{ ss.candidates.length }}
+          ｜搜索中：{{ stPending }}
+          ｜待手动点击：{{ stIdle }}<template v-if="stDead">｜失败：{{ stDead }}</template>
+        </span>
+        <span v-else-if="ss.status" class="status" :class="{ err: ss.status.startsWith('搜索出错') }">{{ ss.status }}</span>
+        <span v-else class="status">候选源 {{ st.eligible }} 个（已启用且开搜索）</span>
         <span v-if="ss.elapsedMs" class="tag">{{ (ss.elapsedMs / 1000).toFixed(1) }}s</span>
-        <span v-if="ss.scan" class="tag green">成功 {{ ss.scan.ok.length }}</span>
-        <span v-if="ss.scan" class="tag red">失败 {{ Object.keys(ss.scan.failed).length }}</span>
-        <button v-if="ss.scan && Object.keys(ss.scan.failed).length" class="btn mini ghost" @click="ss.failedOpen = !ss.failedOpen">
-          {{ ss.failedOpen ? '收起失败' : '展开失败(' + Object.keys(ss.scan.failed).length + ')' }}
+        <button v-if="ss.scan && stDead" class="btn mini ghost" @click="ss.failedOpen = !ss.failedOpen">
+          {{ ss.failedOpen ? '收起失败' : '展开失败(' + stDead + ')' }}
         </button>
       </div>
       <ul v-if="ss.failedOpen && ss.scan" class="fail-list">
@@ -268,15 +305,21 @@ onBeforeUnmount(() => io?.disconnect());
       <!-- ⚠️ 单源视图优先：viewSourceId 非空时**永远**走单源模板 ——
            否则 0 条的源（死源/搜索中）会命中下面全局空态，内容区「不更新」（#275 用户实测） -->
       <div v-if="!ss.viewSourceId && !ss.viewHitCount && !ss.searching" class="card empty">
-        输入关键词开始聚合搜索。首批 {{ ss.initialPoolSize }} 个源并发，其余源在「候选源」面板点按需加载。
+        <template v-if="searchStarted">
+          没有命中「{{ ss.keyword }}」<template v-if="stDead">（成功 {{ stOk }}/{{ ss.candidates.length }} · 失败 {{ stDead }}）</template><template v-else>（成功 {{ stOk }}/{{ ss.candidates.length }}）</template>
+          <div class="empty-sub">调整三级筛选或关键词后重新聚合搜索；也可在「源列表」选中单源单独搜。</div>
+        </template>
+        <template v-else>
+          输入关键词开始聚合搜索。首批 {{ ss.initialPoolSize }} 个源并发，其余源在「候选源」面板点按需加载。
+        </template>
       </div>
 
       <!-- 聚合视图：按类型分组（书籍 共N组「kw」），同作品跨源合并为一张卡 -->
       <template v-else-if="!ss.viewSourceId">
         <template v-for="g in kindGroups" :key="g.kind">
-          <div class="grp-head">
+          <div class="grp-head" :title="hitsCapped ? '已达聚合显示上限 200 组，仅展示可信度最高的前 200 组' : ''">
             <b>{{ g.label }}</b>
-            <span class="gh-n">共 {{ g.hits.length }} 组「{{ ss.keyword }}」</span>
+            <span class="gh-n">共 {{ g.hits.length }}{{ hitsCapped ? '+' : '' }} 组「{{ ss.keyword }}」</span>
           </div>
           <div v-for="hit in g.hits" :key="hit.dedupId" class="item-card">
             <div class="cover-wrap">
@@ -376,7 +419,9 @@ onBeforeUnmount(() => io?.disconnect());
 
 <style scoped>
 .main-card { padding: 14px 18px; margin-bottom: 14px; }
-.searchbar { display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; overflow-x: auto; }
+/* `#277`：去掉 overflow-x:auto（它会把 .src-popup 绝对定位下拉**整块裁掉**）——
+   改 wrap 兜窄屏；下拉 z-index 30 浮在分类条/结果区之上 */
+.searchbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .searchbar .kw { flex: 1; min-width: 220px; padding: 9px 14px; font-size: 13px; }
 .tb-sel {
   background: var(--bg-3); color: var(--text);
@@ -388,6 +433,7 @@ onBeforeUnmount(() => io?.disconnect());
 .lim { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; flex: none; }
 .sr-meta { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
 .flex1 { flex: 1; }
+.status.err { color: var(--danger, #ef4444); }
 .fail-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--danger); line-height: 1.7; }
 .fail-list code { color: var(--gold); }
 
@@ -404,18 +450,18 @@ onBeforeUnmount(() => io?.disconnect());
 .grp-head b { font-size: 14px; }
 .gh-n { font-size: 12px; color: var(--muted); }
 
-/* 卡片封面悬浮操作条（`#276`：**照抄发现页** `.cover-actions`/`.cover-btn` ——
-   底部渐变条 + 双按钮横排 + 半透明毛玻璃，观感与发现页内容卡片完全一致） */
+/* 卡片封面悬浮操作条（`#276` 照抄发现页；`#277` 结果卡较小 ⇒ 双按钮**竖排**一上一下，
+   靠右对齐不遮书名区） */
 .cover-wrap { position: relative; flex: none; border-radius: 10px; overflow: hidden; }
 .cover-actions {
-  position: absolute; left: 0; right: 0; bottom: 0;
-  display: flex; gap: 6px; padding: 8px;
+  position: absolute; right: 0; bottom: 0;
+  display: flex; flex-direction: column; gap: 5px; padding: 8px;
   background: linear-gradient(0deg, rgba(0, 0, 0, 0.72), transparent);
   opacity: 0; transition: opacity 0.18s;
 }
 .item-card:hover .cover-actions { opacity: 1; }
 .cover-btn {
-  flex: 1; padding: 5px 0; border-radius: 7px; white-space: nowrap;
+  width: 72px; padding: 5px 0; border-radius: 7px; white-space: nowrap;
   border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(255, 255, 255, 0.12);
   color: #fff; font-size: 11px; cursor: pointer; backdrop-filter: blur(4px);
 }

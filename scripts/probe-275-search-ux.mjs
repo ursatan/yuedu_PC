@@ -7,11 +7,14 @@
  * ```
  *
  * ## 判据（★ = 防空转）
- *  T1 ★ 工具栏一行：引擎/类型/分组三个下拉 + 筛选源框 + 关键词框 + 聚合搜索按钮同排；
+ *  T1 ★ 工具栏一行：引擎/类型/分组三个下拉 + 源列表下拉 + 关键词框 + 聚合搜索按钮同排；
  *  T2 ★ 聚合视图按类型分组：「书籍 共N组「测试」」分组头出现；
  *  T3 ★ 来源 chip = 源名 + 耗时 ms（不是书名）；
- *  T4 ★ 候选源面板：行数 = 候选数；点 idle 死源 ⇒ 单源视图空态文案（没有更多的「测试」）；
- *  T5 ★ 刷新本源：cursor 归 1 重搜，totalCount 恢复；
+ *  T9 ★ `#277` 实时统计行：命中N组·完成｜成功完成：x/y｜搜索中：n｜待手动点击：m；
+ *  T10 ★ `#277` 源列表下拉表层浮现（overflow visible）+ 悬浮按钮竖排；
+ *  T4 ★ `#277` 源列表=最后一层筛选：选中死源 ⇒ 定搜只搜它（候选收窄 1、统计 0/1+失败 1）
+ *       ⇒ 清选回分组口径；T4-e 死源 chip 单源空态文案；
+ *  T5 ★ 刷新本源：scope 整体重建 + 重搜出数；
  *  T6 分组筛选 options：maccms 引擎下分组列表不包含 legado 的分组（池子口径）。
  */
 import { spawn } from 'node:child_process';
@@ -190,61 +193,122 @@ async function main() {
     check(!!t3 && t3.hasName && /\d+ms/.test(t3.text),
       '★ T3 来源 chip = 源名 + 耗时（' + JSON.stringify(t3) + '）');
 
-    /* ===== T4：候选源面板 + 点 idle 死源 ⇒ 空态文案 ===== */
+    /* ===== T9：`#277` 实时统计行（OmniFlow 口径） ===== */
+    const t9 = await evalJs(`(() => {
+      const el = document.querySelector('.sr-meta .live-stats');
+      return el ? { text: el.textContent.replace(/\\s+/g, ' ').trim() } : null;
+    })()`);
+    const t9txt = t9 ? t9.text.replace(/\s+/g, '') : '';
+    check(!!t9 && /命中\d+组/.test(t9txt) && t9.text.includes('成功完成：')
+      && t9.text.includes('搜索中：') && t9.text.includes('待手动点击：'),
+      '★ T9 实时统计行：命中N组·完成｜成功完成：x/y｜搜索中：n｜待手动点击：m（' + (t9 && t9.text.slice(0, 90)) + '）');
+
+    /* ===== T10：`#277` 源列表下拉不被裁剪（searchbar overflow 可见）+ 悬浮按钮竖排 ===== */
+    await evalJs(`(() => {
+      const btn = document.querySelector('.tb-src-btn');
+      if (btn) btn.click();
+      return 'ok';
+    })()`);
+    await sleep(350);
+    const t10 = await evalJs(`(() => {
+      const bar = document.querySelector('.searchbar');
+      const pop = document.querySelector('.src-popup');
+      const ca = document.querySelector('.item-card .cover-actions');
+      const r = pop ? pop.getBoundingClientRect() : null;
+      return {
+        overflowX: bar ? getComputedStyle(bar).overflowX : null,
+        popVisible: !!pop && r.bottom > 0 && r.height > 100,
+        vStack: ca ? getComputedStyle(ca).flexDirection === 'column' : null,
+      };
+    })()`);
+    await evalJs(`(() => { document.querySelector('.tb-src-btn')?.click(); return 'ok'; })()`);
+    check(!!t10 && t10.overflowX === 'visible' && t10.popVisible,
+      '★ T10-a 源列表下拉表层浮现：searchbar overflow-x=visible、弹层完整渲染（' + JSON.stringify(t10) + '）');
+    check(!!t10 && t10.vStack === true, '★ T10-b 悬浮详情/阅读按钮竖排（flex-direction: column）');
+
+    /* ===== T4：`#277` 源列表 = 最后一层筛选：选中死源 ⇒ 定搜只搜它；再清选回分组 ===== */
     await evalJs(`(() => {
       const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('源列表'));
       btn.click();
       return 'ok';
     })()`);
     await sleep(400);
-    const t4rows = await evalJs(`(() => {
+    const t4pick = await evalJs(`(() => {
       const ss = window.__pinia._s.get('search');
       const rows = [...document.querySelectorAll('.sp-row')];
-      // 点注册的秒拒死源（连接立即被拒 ⇒ 快速进入空态）
       const target = rows.find((x) => (x.textContent || '').includes('死源测试'));
-      if (!target) return { rows: rows.length, cand: 0, clicked: false };
+      if (!target) return { rows: rows.length, picked: false };
       target.click();
-      return { rows: rows.length, cand: ss.candidates.length, clicked: true };
+      return { rows: rows.length, picked: ss.pickedSourceId != null };
     })()`);
-    check(!!t4rows && t4rows.rows >= 3 && t4rows.clicked,
-      'T4 前置：面板行数 ' + t4rows?.rows + '（候选 ' + t4rows?.cand + '），点了 idle 死源');
-    const t4 = await waitFor(() => evalJs(`(() => {
+    // 按钮文案要等 Vue flush 后再读（同 tick 读到的是旧渲染 —— 探针第一版踩过）
+    await sleep(350);
+    const t4btn = await evalJs(`document.querySelector('.tb-src-btn').textContent.trim().slice(0, 24)`);
+    check(!!t4pick && t4pick.picked && (t4btn || '').includes('死源测试'),
+      '★ T4-a 选中单源：按钮显示源名「死源测试」、pickedSourceId 生效（' + JSON.stringify(t4pick) + ' / btn=' + t4btn + '）');
+    const t4bar = await evalJs(`(() => {
+      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      return { chips: chips.length, onlyDead: chips.length === 1 && (chips[0].textContent || '').includes('死源测试') };
+    })()`);
+    check(!!t4bar && t4bar.onlyDead, '★ T4-b 分类条只加载该源（chips=1 且为死源测试）（' + JSON.stringify(t4bar) + '）');
+    // 点「聚合搜索」⇒ 只对该源发起（ candidates 收窄为 1）
+    await evalJs(`(() => { document.querySelector('.searchbar .btn.primary').click(); return 'ok'; })()`);
+    const t4stat = await waitFor(() => evalJs(`(() => {
+      const ss = window.__pinia._s.get('search');
+      if (ss.searching) return null;
+      const el = document.querySelector('.sr-meta .live-stats');
+      return { cand: ss.candidates.length, text: el ? el.textContent.replace(/\\s+/g, ' ').trim() : '' };
+    })()`), 25000);
+    check(!!t4stat && t4stat.cand === 1 && t4stat.text.includes('成功完成：0/1') && t4stat.text.includes('失败：1'),
+      '★ T4-c 定搜只搜该源：候选收窄 1、统计 0/1 + 失败：1（' + (t4stat && t4stat.text.slice(0, 90)) + '）');
+    // 清选（全部候选行）⇒ 回分组口径。⚠️ popup 此时多半还开着（T4-a 点行不关）——
+    // 直接点 sp-all；查不到才点按钮开（sp-all 恒 null = popup 被关了 —— 探针第三/四版都栽在这）
+    const popState = await evalJs(`(() => {
+      if (document.querySelector('.sp-row.sp-all')) return 'open';
+      document.querySelector('.tb-src-btn')?.click();
+      return 'reopened';
+    })()`);
+    if (popState === 'reopened') await sleep(400);
+    await evalJs(`(() => { document.querySelector('.sp-row.sp-all')?.click(); return 'ok'; })()`);
+    await sleep(300);
+    const t4clear = await evalJs(`(() => ({ picked: window.__pinia._s.get('search').pickedSourceId }))()`);
+    const t4chips = await evalJs(`(() => {
+      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      return { chips: chips.length, hasAll: chips.some((x) => (x.textContent || '').trim() === '全部') };
+    })()`);
+    check(!t4clear.picked && !!t4chips && t4chips.hasAll && t4chips.chips >= 3,
+      '★ T4-d 清选回分组口径：分类条恢复 全部+各源（' + JSON.stringify(t4chips) + '）');
+
+    /* ===== T4-e：点死源 chip ⇒ 单源视图空态文案（保留 #275 覆盖） ===== */
+    await evalJs(`(() => {
+      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      const target = chips.find((x) => (x.textContent || '').includes('死源测试'));
+      if (target) target.click();
+      return 'ok';
+    })()`);
+    const t4e = await waitFor(() => evalJs(`(() => {
       const empty = [...document.querySelectorAll('.result-scroll .card.empty')];
       const hit = empty.find((x) => (x.textContent || '').includes('没有更多的'));
       return hit ? { text: hit.textContent.replace(/\\s+/g, ' ').slice(0, 80) } : null;
     })()`), 30000);
-    if (!t4) {
-      const dg = await evalJs(`(() => {
-        const ss = window.__pinia._s.get('search');
-        const sid = ss.viewSourceId;
-        const sc = sid ? ss.perSrc[sid] : null;
-        const stx = sid ? ss.sourceStatus[sid] : null;
-        return {
-          view: sid,
-          scope: sc ? { total: sc.totalCount, cursor: sc.cursor, noMore: sc.noMore, fail: sc.failCount, pages: sc.pages.length } : null,
-          st: stx ? { status: stx.status, count: stx.count, error: stx.error ?? '' } : null,
-          busy: [...ss.busySourceIds],
-        };
-      })()`);
-      console.log('  [diag T4] ' + JSON.stringify(dg));
-    }
-    check(!!t4, '★ T4 死源单源视图空态：「…没有更多的「测试」…」（' + JSON.stringify(t4) + '）');
-
-    /* ===== T5：回聚合 → 点 preset demo 源 → 刷新本源 ===== */
+    check(!!t4e, '★ T4-e 死源单源视图空态：「…没有更多的「测试」…」（' + JSON.stringify(t4e) + '）');
     await evalJs(`(() => {
       const b = [...document.querySelectorAll('.single-head button')].find((x) => (x.textContent || '').includes('返回聚合'));
       if (b) b.click();
       return 'ok';
     })()`);
+    await sleep(300);
+
+    /* ===== T5：分类条点 demo 源 chip（即点即搜）→ 刷新本源 ===== */
     await evalJs(`(() => {
-      const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('源列表'));
-      if (btn && !btn.classList.contains('on')) btn.click();
+      const b = [...document.querySelectorAll('.single-head button')].find((x) => (x.textContent || '').includes('返回聚合'));
+      if (b) b.click();
       return 'ok';
     })()`);
     await sleep(300);
     await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('.sp-row')];
-      const target = rows.find((x) => x.querySelector('.dot.st-ok, .dot.st-dead') && (x.textContent || '').includes('演示'));
+      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      const target = chips.find((x) => (x.textContent || '').includes('演示'));
       if (target) target.click();
       return 'ok';
     })()`);
@@ -341,6 +405,7 @@ async function main() {
     })()`);
     const t7b = await evalJs(`(() => window.__pinia._s.get('search').viewSourceId)()`);
     check(t7b === null, '★ T7-b 点「全部」chip ⇒ viewSourceId 清空回聚合视图');
+    await sleep(400); // 等 Vue flush：聚合视图重渲染后再查 cover-actions（T8 第一版紧贴着查到 null）
 
     /* ===== T8：`#276` 悬浮操作条 = 发现页同款（cover-actions/cover-btn，文案「阅读」） ===== */
     const t8 = await evalJs(`(() => {

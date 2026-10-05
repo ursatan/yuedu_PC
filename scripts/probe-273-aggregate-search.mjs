@@ -165,23 +165,17 @@ async function main() {
     })()`);
     check(!!cardBook && cardBook.sources === 1, 'A1 前置：初始池 1 源 ⇒ book 卡 sources=1（' + JSON.stringify(cardBook) + '）');
 
-    /* ===== B2：候选源面板点 idle 源 ⇒ 自动搜索 + 切单源视图（#275 点一次即搜） ===== */
+    /* ===== B2：分类条点 idle 源 chip ⇒ 自动搜索 + 切单源视图（#275 点一次即搜） ===== */
     // ⚠️ 定点点「演示源B」（demo 源不依赖外网）—— 候选里其余是真实网络源，沙箱无网必死
-    await evalJs(`(() => {
-      const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('源列表'));
-      if (!btn) return 'no-btn';
-      btn.click();
-      return 'ok';
-    })()`);
-    await sleep(400);
+    // `#277` 起「源列表」下拉点行=选中定搜（不直接搜）⇒ 即点即搜的入口在分类条 chip
     const b2click = await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('.sp-row')];
-      const target = rows.find((x) => (x.textContent || '').includes('演示源B'));
-      if (!target) return 'no-row:' + rows.length;
+      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      const target = chips.find((x) => (x.textContent || '').includes('演示源B'));
+      if (!target) return 'no-chip:' + chips.length;
       target.click();
       return 'ok';
     })()`);
-    check(b2click === 'ok', 'B2 前置：面板点「演示源B」（' + b2click + '）');
+    check(b2click === 'ok', 'B2 前置：分类条点「演示源B」chip（' + b2click + '）');
     const b2 = await waitFor(async () => {
       const j = await evalJs(`(() => {
         const ss = window.__pinia._s.get('search');
@@ -193,21 +187,20 @@ async function main() {
     check(!!b2, '★ B2 idle 懒加载：点一次即自动搜索并切到该源视图（book 卡 sources=2，' + JSON.stringify(b2) + '）');
     check(b2?.idle === st1.idle - 1, '★ B2-b 该源移出 idle（剩 ' + b2?.idle + ' 个）');
 
-    /* ===== C1：单源视图（面板点初始池里的 ok 源 —— 预设 demo 源名不固定，按状态点） ===== */
-    await evalJs(`(() => {
-      const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('源列表'));
-      if (btn) btn.click();
-      return 'ok';
-    })()`);
-    await sleep(400);
+    /* ===== C1：单源视图（分类条点 ok 状态源 chip —— 预设 demo 源名不固定，按 store 状态匹配） ===== */
     const c1click = await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('.sp-row')];
-      const target = rows.find((x) => !(x.textContent || '').includes('演示源B') && x.querySelector('.dot.st-ok'));
-      if (!target) return 'no-row:' + rows.length;
+      const ss = window.__pinia._s.get('search');
+      const okNames = Object.values(ss.sourceStatus).filter((s) => s.status === 'ok').map((s) => s.name);
+      const chips = [...document.querySelectorAll('.sr-meta .cat-scroller .cs-chip')];
+      const target = chips.find((x) => {
+        const t = (x.textContent || '').trim();
+        return !(t.includes('演示源B')) && okNames.some((n) => t.startsWith(n));
+      });
+      if (!target) return 'no-chip:ok=' + okNames.length;
       target.click();
       return 'ok';
     })()`);
-    check(c1click === 'ok', 'C1 前置：面板点 ok 状态源（' + c1click + '）');
+    check(c1click === 'ok', 'C1 前置：分类条点 ok 状态源 chip（' + c1click + '）');
     const c1 = await waitFor(() => evalJs(`(() => {
       const ss = window.__pinia._s.get('search');
       if (!ss.viewSourceId) return null;

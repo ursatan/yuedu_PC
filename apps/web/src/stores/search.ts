@@ -50,12 +50,23 @@ export const useSearchStore = defineStore('search', () => {
   const scopeEngine = ref('all');
   const scopeType = ref('');
   const scopeGroup = ref('');
+  /**
+   * `#277` 源列表下拉 = **最后一层筛选**：选中单源 ⇒ 「聚合搜索」只对该源发起、
+   * 分类条只加载该源；不选（null）⇒ 对整个筛选后分组发起。切换三级筛选 ⇒ 清单源已选
+   * （单源是分组的子集，层级变了旧选择失效）。
+   */
+  const pickedSourceId = ref<string | null>(null);
   watch(scopeEngine, () => {
     scopeType.value = '';
     scopeGroup.value = '';
+    pickedSourceId.value = null;
   });
   watch(scopeType, () => {
     scopeGroup.value = '';
+    pickedSourceId.value = null;
+  });
+  watch(scopeGroup, () => {
+    pickedSourceId.value = null;
   });
 
   // —— `#273` 并发池 + per-src 隔离 ——
@@ -152,6 +163,18 @@ export const useSearchStore = defineStore('search', () => {
    */
   async function fetchPages(srcIds: string[], page: number): Promise<void> {
     if (!keyword.value.trim()) return;
+    // `#277`：picked 定搜重置过 sourceStatus ⇒ 懒加载/单源刷新的源可能不在状态表 ——
+    // 不补注册的话 chip 无命中数/ms、实时统计漏计该源
+    if (srcIds.some((id) => !sourceStatus.value[id])) {
+      const { useSourcesStore } = await import('./sources');
+      const stx = useSourcesStore();
+      for (const id of srcIds) {
+        if (!sourceStatus.value[id]) {
+          const meta = stx.sources.find((x) => x.id === id);
+          sourceStatus.value[id] = { name: meta?.name || id, kind: meta?.kind ?? '', status: 'pending', count: 0 };
+        }
+      }
+    }
     const t0 = Date.now();
     await aggregateSearch(
       keyword.value,
@@ -196,8 +219,13 @@ export const useSearchStore = defineStore('search', () => {
         engine: scopeEngine.value, type: scopeType.value, group: scopeGroup.value,
       });
       candidates.value = picked.map((s) => ({ id: s.id, name: s.name || s.id, kind: s.kind }));
-      const initIds = candidates.value.slice(0, initialPoolSize.value).map((c) => c.id);
-      idleSourceIds.value = candidates.value.slice(initialPoolSize.value).map((c) => c.id);
+      // `#277`：源列表选中了单源 ⇒ 本轮候选收窄为这一个源（统计分母/分类条/搜索范围同源）
+      if (pickedSourceId.value) {
+        candidates.value = candidates.value.filter((c) => c.id === pickedSourceId.value);
+        if (!candidates.value.length) pickedSourceId.value = null; // 选中源不在当前筛选池 ⇒ 失效回落
+      }
+      const initIds = candidates.value.slice(0, pickedSourceId.value ? 1 : initialPoolSize.value).map((c) => c.id);
+      idleSourceIds.value = candidates.value.slice(pickedSourceId.value ? 1 : initialPoolSize.value).map((c) => c.id);
       for (const c of candidates.value) {
         sourceStatus.value[c.id] = {
           name: c.name, kind: c.kind,
@@ -317,6 +345,8 @@ export const useSearchStore = defineStore('search', () => {
     keyword, searching, status, elapsedMs, scan, failedOpen,
     // `#275` 三级筛选
     scopeEngine, scopeType, scopeGroup,
+    // `#277` 源列表单源定搜
+    pickedSourceId,
     doSearch,
     // `#273`
     initialPoolSize, concurrency, candidates, idleSourceIds, perSrc, sourceStatus, viewSourceId,
