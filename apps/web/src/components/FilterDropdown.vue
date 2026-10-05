@@ -111,7 +111,9 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
 }
 .fd-btn.open { border-color: var(--acc-dim); filter: brightness(1.08); }
 .fd-tag { color: var(--muted); flex-shrink: 0; }
-.fd-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* `#284` 计数与箭头**居右**：文字占满中间（与 SourceGroupFilter 的 .sg-text flex:1 同一套，
+   分组组件本来就是数字+箭头贴右，引擎/类型对齐它） */
+.fd-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fd-caret { font-size: 10px; opacity: 0.75; flex-shrink: 0; }
 .fd-n {
   font-style: normal; font-family: var(--mono); font-size: 10.5px; flex-shrink: 0;

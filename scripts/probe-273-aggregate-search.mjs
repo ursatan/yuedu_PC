@@ -141,6 +141,9 @@ async function main() {
     const ss0 = await evalJs(`(() => {
       const ss = window.__pinia._s.get('search');
       ss.initialPoolSize = 1;
+      // #282 起服务端源列表按 customOrder 排序 ⇒ 候选第一不再恒为内置 demo 源（可能是无网
+      // 真实源，沙箱里必失败）—— 显式限定 demo 引擎，候选池恒为可离线出数的 demo 源。
+      ss.scopeEngine = 'demo';
       ss.keyword = '测试';
       return 'set';
     })()`);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useSourcesStore } from '../stores/sources';
 import SourcePinButton from '../components/SourcePinButton.vue';
@@ -7,6 +7,7 @@ import SourceGroupFilter from '../components/SourceGroupFilter.vue';
 // `#280` 引擎/类型筛选统一组件（弹层样式与 SourceGroupFilter 一致）
 import FilterDropdown from '../components/FilterDropdown.vue';
 import RestoreRemovedDialog from '../components/RestoreRemovedDialog.vue';
+import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 import { setSourceState, verifySource, type SourceInfo, type ValidateSummary } from '../api';
 import ImportSourcesDialog from '../components/ImportSourcesDialog.vue';
 // `#280` 筛选框占位文案（名称/URL/注释/分组，四处同一句）
@@ -14,6 +15,23 @@ import { SOURCE_QUERY_PLACEHOLDER } from '../utils/source-query';
 
 const router = useRouter();
 const st = useSourcesStore();
+
+/**
+ * `#283` 行内「更多」操作菜单：保留 置顶/编辑 常驻，登录（仅配了登录的源）/置底/检验/删除
+ * 收进 ⋯ 菜单。`opsMenuFor` = 当前展开菜单的源 id（空串 = 全收起，一次只开一个）。
+ */
+const opsMenuFor = ref('');
+/** `#283` 登录对话框：值非空 = 打开该源的登录 */
+const loginFor = ref<{ id: string; name: string } | null>(null);
+/** 该源是否显示「登录」项（与发现页同判据：源配了 loginUrl/loginUi ⇒ 服务端 loginKind ≠ none） */
+function hasLogin(s: SourceInfo): boolean {
+  return !!s.hasLoginInfo || (!!s.loginKind && s.loginKind !== 'none');
+}
+function onDocClickForOps(): void {
+  opsMenuFor.value = '';
+}
+onMounted(() => document.addEventListener('click', onDocClickForOps));
+onBeforeUnmount(() => document.removeEventListener('click', onDocClickForOps));
 
 /** `#279` 源类型计数（同工坊规则：池子 = 该引擎下的源 `srcGroupPool`，不受其它筛选影响 —— 计数与过滤必须同池） */
 const srcTypeCounts = computed(() => st.sourceTypeCounts(st.srcGroupPool));
@@ -312,6 +330,13 @@ function startEdit(s: SourceInfo) {
     <!-- `#269` 恢复已删除：独立浮层对话框（与「导入源」同一套样式，不是内嵌式） -->
     <RestoreRemovedDialog v-if="restoreOpen" @close="restoreOpen = false" @restored="onRestored" />
 
+    <!-- `#283` 行内「更多 → 登录…」打开的登录对话框（与发现页同一组件） -->
+    <SourceLoginDialog
+      v-if="loginFor"
+      :source-id="loginFor.id" :source-name="loginFor.name"
+      @close="loginFor = null"
+    />
+
     <div class="card" style="padding: 4px 12px 10px">
       <table class="tbl">
         <thead>
@@ -331,16 +356,31 @@ function startEdit(s: SourceInfo) {
             <td><div class="switch" :class="{ on: s.state.enabled }" @click="st.toggle(s.id, 'enabled', !s.state.enabled)"></div></td>
             <td><div class="switch" :class="{ on: s.state.searchEnabled }" @click="st.toggle(s.id, 'searchEnabled', !s.state.searchEnabled)"></div></td>
             <td><div class="switch" :class="{ on: s.state.exploreEnabled }" @click="st.toggle(s.id, 'exploreEnabled', !s.state.exploreEnabled)"></div></td>
-            <td style="white-space: nowrap">
+            <td style="white-space: nowrap" class="src-ops">
               <!-- `#166` 置顶 / 置底：改上游 `BookSource.customOrder`（`BookSource.kt:46`；
                    列表顺序 = `order by customOrder asc`）。服务端只改这一个数字并落盘。
                    `#236`：置顶改用组件（图标随状态变 + 再次点击取消置顶排回原位）。
-                   `#238`：可同时置顶多个，最后置顶的排最顶；置顶态由服务端名单给出（见 store）。 -->
+                   `#238`：可同时置顶多个，最后置顶的排最顶；置顶态由服务端名单给出（见 store）。
+                   `#282`：置顶的顺序效果在所有页生效（facade listSources 按 customOrder 排）。
+                   `#283`：操作列 = 置顶 / 编辑 / ⋯更多（登录(按需)/置底/检验/删除收拢；删除带确认）。 -->
               <SourcePinButton :id="s.id" block @toggle="(id) => st.togglePin(id)" />
-              <button class="btn mini" title="置底（显示顺序最后）" @click="st.setOrder(s.id, 'bottom')">⇩</button>
               <button class="btn mini" @click="startEdit(s)">编辑</button>
-              <button class="btn mini" :disabled="verifyingId === s.id" @click="verifyOne(s)">验</button>
-              <button class="btn mini danger" @click="remove(s)">删</button>
+              <button
+                class="btn mini" :class="{ on: opsMenuFor === s.id }" title="更多操作"
+                @click.stop="opsMenuFor = opsMenuFor === s.id ? '' : s.id"
+              >⋯</button>
+              <div v-if="opsMenuFor === s.id" class="src-ops-menu" @click.stop>
+                <button
+                  v-if="hasLogin(s)" class="src-ops-mi"
+                  @click="loginFor = { id: s.id, name: s.name || s.id }; opsMenuFor = ''"
+                >🔐 登录…</button>
+                <button class="src-ops-mi" @click="st.setOrder(s.id, 'bottom'); opsMenuFor = ''">⇩ 置底</button>
+                <button
+                  class="src-ops-mi" :disabled="verifyingId === s.id"
+                  @click="verifyOne(s); opsMenuFor = ''"
+                >✓ 检验</button>
+                <button class="src-ops-mi danger" @click="remove(s); opsMenuFor = ''">删除…</button>
+              </div>
             </td>
           </tr>
         </tbody>
@@ -357,6 +397,23 @@ function startEdit(s: SourceInfo) {
 .v-sep { width: 1px; height: 18px; background: var(--border-strong); }
 .chk { font-size: 12px; color: var(--muted); display: flex; gap: 4px; align-items: center; cursor: pointer; }
 .src-err { color: var(--gold); margin-left: 4px; cursor: help; }
+/* `#283` 行内「更多」菜单：td 锚定、按钮右对齐弹出，避免把行撑高 */
+.src-ops { position: relative; }
+.src-ops-menu {
+  position: absolute; right: 8px; top: calc(100% - 4px); z-index: 60;
+  min-width: 118px; padding: 4px; display: flex; flex-direction: column;
+  background: var(--bg-2); border: 1px solid var(--border-strong); border-radius: 9px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+}
+.src-ops-mi {
+  display: flex; align-items: center; gap: 6px; text-align: left;
+  padding: 7px 10px; border: 0; border-radius: 7px; background: transparent;
+  color: var(--text-1); font-size: 12.5px; font-family: var(--font); cursor: pointer;
+  white-space: nowrap;
+}
+.src-ops-mi:hover { background: var(--bg-3); }
+.src-ops-mi.danger { color: var(--danger, #e53935); }
+.src-ops-mi:disabled { opacity: 0.45; cursor: default; }
 .src-group { font-size: 12px; color: var(--muted); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .src-msg { display: flex; align-items: center; gap: 10px; padding: 10px 14px; font-size: 12.5px; color: var(--green); }
 .edit-area {

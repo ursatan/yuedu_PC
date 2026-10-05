@@ -145,6 +145,9 @@ async function main() {
     await evalJs(`(() => {
       const ss = window.__pinia._s.get('search');
       ss.initialPoolSize = 1;
+      // #282 起服务端源列表按 customOrder 排序 ⇒ 候选第一不再是内置 demo 源（可能是无网
+      // 真实源，沙箱里必失败）—— 显式限定 demo 引擎，候选池恒为可离线出数的 demo 源。
+      ss.scopeEngine = 'demo';
       ss.keyword = '测试';
       return 'set';
     })()`);
@@ -228,6 +231,11 @@ async function main() {
     check(!!t10 && t10.vStack === true, '★ T10-b 悬浮详情/阅读按钮竖排（flex-direction: column）');
 
     /* ===== T4：`#277` 源列表 = 最后一层筛选：选中死源 ⇒ 定搜只搜它；再清选回分组 ===== */
+    // T1~T3 为离线确定性限定过 demo 引擎；T4 的死源在全量池（demo 池里也有？保守起见
+    // 恢复 all —— 死源是 preferred=demo 导入的所以两池都有，但分组/类型联动在 all 下
+    // 才是原版语境）⇒ 恢复 all 并等联动清完。
+    await evalJs(`(() => { const ss = window.__pinia._s.get('search'); ss.scopeEngine = 'all'; return ss.scopeEngine; })()`);
+    await sleep(500);
     await evalJs(`(() => {
       const btn = [...document.querySelectorAll('.src-panel button')].find((x) => (x.textContent || '').includes('源列表'));
       btn.click();

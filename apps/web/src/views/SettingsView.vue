@@ -419,8 +419,10 @@ function exportCookies() {
               · ✕ 带 confirm 确认。
             -->
             <div class="theme-dd" style="position: relative" data-theme-dd>
-              <button class="btn sm" style="min-width: 200px; text-align: left" @click.stop="themeDdOpen = !themeDdOpen">
-                {{ reader.activeUiThemeName || '选择主题…' }} ▾
+              <!-- `#284` 箭头居右：名字居左、▾ 贴右（与筛选组件 sg-btn/fd-btn 同一套布局） -->
+              <button class="btn sm theme-dd-btn" @click.stop="themeDdOpen = !themeDdOpen">
+                <span class="theme-dd-cur">{{ reader.activeUiThemeName || '选择主题…' }}</span>
+                <span class="theme-dd-caret">▾</span>
               </button>
               <div v-if="themeDdOpen" class="theme-dd-list" @click.stop>
                 <div
@@ -887,6 +889,10 @@ function exportCookies() {
 .green { color: var(--green, #22c55e); }
 
 /* ── #271 主题下拉（自定义：每项带 ✕；当前/内置不可删） ── */
+/* `#284` 主题下拉按钮：名字居左、▾ 贴右（与筛选组件对齐） */
+.theme-dd-btn { min-width: 200px; display: flex; align-items: center; gap: 6px; text-align: left; }
+.theme-dd-cur { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.theme-dd-caret { font-size: 10px; opacity: 0.75; flex-shrink: 0; }
 .theme-dd-list {
   position: absolute; top: calc(100% + 4px); left: 0; min-width: 240px; max-height: 260px; overflow: auto; z-index: 40;
   background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow); padding: 4px;

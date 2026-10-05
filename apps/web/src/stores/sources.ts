@@ -390,6 +390,16 @@ export const useSourcesStore = defineStore('sources', () => {
      * 而且下拉框会自己显示成「手动排序值」，能解释为什么顺序变了。
      */
     srcSort.value = 'customOrder';
+    /**
+     * ★ `#282` 置顶跨页统一（前端半边）：发现页/规则工坊/跨源搜索的源列表消费的都是
+     * **数组顺序**（服务端 facade `listSources` 已统一按 customOrder asc 排）—— 上面只改了
+     * 行数据的 `customOrder` 字段、没动数组序 ⇒ 其它**已加载过**的页面不刷新永远旧序。
+     * 这里把数组同步重排成与服务端同口径（customOrder asc；V8 sort 稳定 ⇒ 同值保原序），
+     * 置顶/置底/取消在**所有页即时生效**，不用刷新。
+     */
+    sources.value = [...sources.value].sort(
+      (a, b) => Number(a.customOrder ?? 0) - Number(b.customOrder ?? 0),
+    );
   }
 
   function exportSources(filter: 'all' | 'ok' | 'failed') {
