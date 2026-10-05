@@ -37,8 +37,10 @@ const props = withDefaults(
     label?: string;
     /** 空列表提示 */
     emptyText?: string;
+    /** `#281` 纵向排列场景满宽（宽度 = 分组筛选组件；横向工具栏场景不给即保持 auto） */
+    full?: boolean;
   }>(),
-  { modelValue: '', label: '', emptyText: '暂无可选项' },
+  { modelValue: '', label: '', emptyText: '暂无可选项', full: false },
 );
 
 const emit = defineEmits<{
@@ -68,7 +70,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
 </script>
 
 <template>
-  <div class="fd-wrap">
+  <div class="fd-wrap" :class="{ full }">
     <button
       class="fd-btn" :class="{ open }" type="button"
       :title="`${label || '筛选'}：${activeLabel}（点击切换）`"
@@ -97,6 +99,9 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
 /* 弹层样式与 SourceGroupFilter 的 .sg-menu **逐值一致**（#280 统一弹出列表样式）；
    按钮高度 32px 与 .sg-btn / 各页筛选输入框统一（#280 统一组件高度）。 */
 .fd-wrap { position: relative; flex: none; }
+/* `#281` 纵向排列场景（书院发现页/规则工坊左栏）：满宽 = 分组筛选组件（sg-btn width:100% 无上限） */
+.fd-wrap.full { flex: 1 1 100%; width: 100%; }
+.fd-wrap.full .fd-btn { width: 100%; max-width: none; }
 .fd-btn {
   height: 32px; display: flex; align-items: center; gap: 6px;
   padding: 0 10px; border-radius: 8px; font-size: 12px;

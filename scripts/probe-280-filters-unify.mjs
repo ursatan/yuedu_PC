@@ -41,7 +41,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(fn, ms = 20000, step = 300) {
   const t0 = Date.now();
   for (;;) {
-    const v = await fn();
+    let v = null;
+    try { v = await fn(); } catch { /* 页面未挂载等瞬时异常按未就绪处理 */ }
     if (v) return v;
     if (Date.now() - t0 > ms) return null;
     await sleep(step);
@@ -135,26 +136,43 @@ async function main() {
     await send('Page.navigate', { url: APP + '/#/search' }, SID);
     for (let i = 0; i < 60; i += 1) { if (await evalJs('!!window.__pinia', SID)) break; await sleep(400); }
     if (!(await evalJs('!!window.__pinia', SID))) throw new Error('应用没挂载');
-    await sleep(1200);
+    // ★ 先等 store 从服务端加载完成（loaded 守卫）再注入 mock —— 否则 onMounted 的
+    //   loadMeta() 异步返回会把整表替换覆盖掉（数据变多后加载变慢，竞态翻车，S1~S3 假红）
+    const loadDone = await waitFor(() => evalJs(`window.__pinia._s.get('sources').loaded === true`), 20000);
+    check(!!loadDone, '前置：sources store 已从服务端加载完成（loaded=true）');
 
-    /* 注入合成源（store 级，不落服务端） */
-    await evalJs(`(() => {
-      const st = window.__pinia._s.get('sources');
-      const mk = (id, kind, sourceType, group, comment) => ({
-        id, kind, name: '源' + id.toUpperCase(), comment, group, sourceType,
-        state: { enabled: true, searchEnabled: true, exploreEnabled: true },
-        addedAt: 0, customOrder: 0,
-      });
-      const synth = [
-        mk('s280a', 'legado', 'text', '科幻,玄幻', '备注甲'),
-        mk('s280b', 'legado', 'image', '科幻', ''),
-        mk('s280c', 'legado', 'text', '', ''),
-        mk('s280d', 'maccms', 'video', '科幻', ''),
-      ];
-      st.sources = [...synth];
-      return st.sources.length;
-    })()`);
-    await sleep(600);
+    /* 注入合成源（store 级，不落服务端）。
+       ★★★ 竞态（踩了两轮才定位）：MainLayout 与 SearchView 的 onMounted **并发**各调一次
+         loadMeta()，loaded 守卫拦不住 in-flight 的第二个 —— 它的 fetch 早已发出，
+         稍后返回时**从闭包里直接写 ref**（sources.value = ...），连封死 store 实例的
+         loadMeta 都拦不住。修法 = 注入后开一个静默观察窗（900ms）确认 mock 没被覆盖，
+         被覆盖就重注（最多 8 轮）；确认后所有 in-flight 都已落定，断言才可信。 */
+    let synthStable = false;
+    for (let i = 0; i < 8 && !synthStable; i += 1) {
+      await evalJs(`(() => {
+        const st = window.__pinia._s.get('sources');
+        st.loadMeta = async () => 'noop';
+        const mk = (id, kind, sourceType, group, comment) => ({
+          id, kind, name: '源' + id.toUpperCase(), comment, group, sourceType,
+          state: { enabled: true, searchEnabled: true, exploreEnabled: true },
+          addedAt: 0, customOrder: 0,
+        });
+        const synth = [
+          mk('s280a', 'legado', 'text', '科幻,玄幻', '备注甲'),
+          mk('s280b', 'legado', 'image', '科幻', ''),
+          mk('s280c', 'legado', 'text', '', ''),
+          mk('s280d', 'maccms', 'video', '科幻', ''),
+        ];
+        st.sources = [...synth];
+        return st.sources.length;
+      })()`);
+      await sleep(900);
+      synthStable = await evalJs(`(() => {
+        const st = window.__pinia._s.get('sources');
+        return st.sources.length === 4 && st.sources[0]?.id === 's280a';
+      })()`);
+    }
+    check(synthStable, '前置：合成源注入稳定（静默窗 900ms 后未被 in-flight loadMeta 覆盖）');
 
     /* ===== D1：搜索页工具栏 = fd-btn×2（引擎/类型）+ sg-btn（分组，SourceGroupFilter） ===== */
     const d1 = await evalJs(`(() => {
@@ -311,6 +329,39 @@ async function main() {
     })()`);
     check(!!d4b && !d4b.typeFd && d4b.sg,
       '★ D4-b 影院发现页：无类型控件（恒 video）、分组 sg-btn 在（' + JSON.stringify(d4b) + '）');
+
+    /* ===== D5：`#281` 纵向排列场景宽度统一（引擎/类型 = 分组组件满宽） ===== */
+    await evalJs(`(() => { location.hash = '#/workshop'; return 'ok'; })()`);
+    await waitFor(() => evalJs(`(() => (document.querySelector('.ws-filters') ? 'ok' : null))()`), 10000);
+    await sleep(600);
+    const d5a = await evalJs(`(() => {
+      const wrap = document.querySelector('.ws-filters');
+      if (!wrap) return null;
+      const col = getComputedStyle(wrap).flexDirection === 'column';
+      const fd = wrap.querySelector('.fd-btn');
+      const sg = document.querySelector('.src-panel .sg-btn');
+      if (!fd || !sg) return { col, fd: !!fd, sg: !!sg };
+      const w1 = Math.round(fd.getBoundingClientRect().width);
+      const w2 = Math.round(sg.getBoundingClientRect().width);
+      return { col, fdW: w1, sgW: w2, same: Math.abs(w1 - w2) <= 2 };
+    })()`);
+    check(!!d5a && d5a.col && d5a.same,
+      '★ D5-a 工坊页：引擎/类型纵向排列且宽度 = 分组组件（' + JSON.stringify(d5a) + '）');
+    await evalJs(`(() => { location.hash = '#/discovery/books'; return 'ok'; })()`);
+    await waitFor(() => evalJs(`(() => (document.querySelector('.disc-page') ? 'ok' : null))()`), 10000);
+    await sleep(600);
+    const d5b = await evalJs(`(() => {
+      const lp = document.querySelector('.left-panel');
+      if (!lp) return null;
+      const fd = lp.querySelector('.src-type-filter .fd-btn');
+      const sg = lp.querySelector('.sg-btn');
+      if (!fd || !sg) return { fd: !!fd, sg: !!sg };
+      const w1 = Math.round(fd.getBoundingClientRect().width);
+      const w2 = Math.round(sg.getBoundingClientRect().width);
+      return { fdW: w1, sgW: w2, same: Math.abs(w1 - w2) <= 2 };
+    })()`);
+    check(!!d5b && d5b.same,
+      '★ D5-b 书院发现页：类型下拉宽度 = 分组组件（' + JSON.stringify(d5b) + '）');
 
     console.log('\n===== 结果：通过 ' + pass + ' / 失败 ' + fail + ' =====');
   } finally {

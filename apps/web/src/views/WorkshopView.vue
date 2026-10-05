@@ -215,6 +215,7 @@ function onRenamed(newId: string) {
               :options="wsEngineOpts"
               label="引擎"
               empty-text="暂无引擎"
+              full
             />
             <FilterDropdown
               v-if="st.wsEngine === 'legado'"
@@ -222,6 +223,7 @@ function onRenamed(newId: string) {
               :options="wsTypeOpts"
               label="类型"
               empty-text="该引擎下暂无类型"
+              full
             />
           </div>
 
@@ -337,10 +339,8 @@ function onRenamed(newId: string) {
 .ws-newitem:hover { background: var(--bg-3); color: var(--text-0); }
 .src-panel { display: flex; flex-direction: column; max-height: 340px; }
 .ws-list { flex: 1; overflow: auto; padding: 8px; }
-/* `#237` 引擎 + 源类型筛选（横向并排，宽度不够时换行）；`#280` 控件本体已换 FilterDropdown */
-.ws-filters { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
-.ws-filters :deep(.fd-wrap) { flex: 1 1 120px; }
-.ws-filters :deep(.fd-btn) { width: 100%; }
+/* `#281` 引擎 + 源类型筛选**纵向排列、满宽**（用户：与分组筛选组件宽度相同） */
+.ws-filters { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .ws-item {
   display: flex; align-items: center; gap: 6px;
   padding: 6px 9px; border-radius: 8px; cursor: pointer;

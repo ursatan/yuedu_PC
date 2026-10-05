@@ -621,6 +621,7 @@ watch(
           :options="discTypeOpts"
           label="类型"
           empty-text="该引擎下暂无类型"
+          full
         />
       </div>
 
@@ -886,10 +887,8 @@ watch(
 .rss-note b { color: var(--orange); font-weight: 700; }
 /* 源分组下拉的样式已随组件走（`components/SourceGroupFilter.vue`）—— 三处共用一份 */
 .src-filter { width: 100%; margin-bottom: 8px; }
-/* `#237` 源类型筛选（放在分组筛选上方）；`#280` 控件本体已换 FilterDropdown（样式随组件走） */
+/* `#237` 源类型筛选（放在分组筛选上方）；`#280` 控件本体已换 FilterDropdown；`#281` 组件内 full 模式满宽（= 分组组件），调用方不再覆盖 */
 .src-type-filter { margin-bottom: 6px; }
-/* `#280` 左栏下拉/输入框统一高度 32px（FilterDropdown / SourceGroupFilter 按钮同值） */
-.src-type-filter :deep(.fd-btn) { width: 100%; }
 .cat-sync {
   width: 100%; padding: 8px 10px; margin-bottom: 10px;
   background: transparent; border: 1px dashed var(--border-strong); border-radius: 9px;
