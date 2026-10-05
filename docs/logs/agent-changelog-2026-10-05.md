@@ -99,3 +99,22 @@
 - 回归：probe-273 17/0 · 275 20/0 · 278 11/0 · 279 18/0 · 280 18/0 · web 单测 313/313（+2 authorAware）· typecheck 0 错。
 
 **下一号 `#288`**，主线 **`#208`**（WebDAV 同步 + 源分享口令）。
+
+## #288/#289/#290 —— 2026-10-05 晚二轮 浮层翻页+历史 / 换源源数可调 / IME+封面修复（37f2895）
+
+**#288 源搜索浮层跟进**：打开清空输入框（`kw=''`，会话结果保留；空态文案改引 `searchedKw`；「⟳ 刷新」框空回落 `searchedKw`）；搜索历史 localStorage `yuedu.srcSearchHistory`（上限 20，点/聚焦输入框弹面板：平铺 chips 点即搜 / × 单删 / 清空同步 localStorage；document 点击外部收起，不用 blur 避开 IME 时序）；滚动到底自动翻页（page 参数 + IO 哨兵 root=.dlg-body + **scroll 兜底**（headless/未渲染帧时 IO 不保险，发现页同款双保险）+ 「↓ 加载下一页」按钮 + fillViewport 不足一屏自动续载上限 4 页；空轮 ⇒ hasMore=false ⇒「已到底」）。
+
+**#289 换源弹窗跟进**：`targetIds=ids.slice(0,30)` 硬编码 ⇒ 控制行下拉（前 10/20/30/50/100/全部=9999，watch maxSrcs 已搜过即重搜）；「⟳ 刷新」→「⟳ 重新搜索」（用户指出的交互语义），probe-285 B4 断言同步改名。
+
+**#290 搜索页两 bug**：
+- bug1 源列表弹窗输入中文失焦关闭：根因 = `@mouseleave` 收起 —— IME 候选窗是原生窗口（非 DOM 子孙），出现在鼠标位置下 ⇒ 浏览器判鼠标已离开 popup ⇒ 连输入框一起拆。改 document 级点击外部关闭（含触发按钮的容器 ref contains 判断）。
+- bug2 悬浮按钮脱离封面：`.item-card`（theme.css:191）`display:flex` 默认 stretch ⇒ `.cover-wrap` 被拉伸到卡片全高（正文 summary/来源行越多越高），`bottom:0` 落到卡片底。`align-self:flex-start` 缩回封面自身高度；聚合 item-card 与单源 sg-card 共用本类一并修。发现页网格/横屏是纵向 poster-wrap（wrap 高=封面高）、列表视图按钮在正文流 —— 核查无此问题。
+
+**探针** `probe-288-290-ux.mjs` **21/21 ×2**：
+- A 段技巧：合成 IME 事件流（compositionstart/update/end + input）验证 v-model 合成守卫路径 + **鼠标移出不关/点外关**（行为变化直接断言）；★ Vue 响应式在 microtask ⇒ 派发与量测必须分两拍（同步取 rows 拿到旧 DOM）。
+- B 段技巧：向 store perSrc 塞长 subtitle 条目撑高卡片 ⇒ 量测 cover-wrap/封面/悬浮条几何；CoverImage 根元素是 `img.cv-img` 或 `div.cv-gen`（cover 空时）⇒ 封面取 `wrap.firstElementChild`。
+- C/D 段技巧：fetch 桩计数（验自动重搜）/ 桩按请求 body 的 page 字段分支（验翻页）。
+- ★ 踩坑：A3 点击坐标 x=60 落在侧边栏 ⇒ 把路由切走 ⇒ B 段 .result-scroll 直接 null —— 外部点击坐标取页面中部空白。
+- 回归：probe-285 29/0 · 273 17/0 · 275 20/0 · 278 11/0 · 279 18/0 · 280 18/0 · web 313/313 · typecheck 0 错。
+
+**下一号 `#291`**，主线 **`#208`**（WebDAV 同步 + 源分享口令）。
