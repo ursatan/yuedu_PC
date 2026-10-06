@@ -1,10 +1,15 @@
 /**
- * `#208` 最小 ZIP **写入**器（服务端 / 桌面侧）。
+ * `#208` 最小 ZIP **读写**器（服务端 / 桌面侧）—— 写：直链上传的 `compress` 与 `#208` ④ 整库备份；读：④ 的恢复。
  *
  * ## 为什么自己写
  * 与读侧（`core/src/local-book/epub.ts`）同一理由：ZIP 容器格式本身很简单
  * （本地头 + 数据 + 中央目录 + EOCD），而 Node 自带 `zlib.deflateRawSync`
  * ⇒ 自己写比引依赖更可控，也少一个要审计的包。（读侧注释见 `epub.ts:1-8`。）
+ *
+ * - **写**：`createZip` / `zipSingleFile` —— 给直链上传的 `compress` 与 `#208` ④ 的整库备份用。
+ * - **读**：`readZip` / `readZipEntry` —— 给 `#208` ④ 的**恢复**用（把备份 zip 解回快照 json）。
+ *   读的实现与 `epub.ts` 同源（先找 EOCD、再走中央目录、按 method 0/8 解），
+ *   但 epub 那份是**私有**的（绑死在 epub 解析上），这里做成通用出入口。
  *
  * ## 上游对照
  * `DirectLinkUpload.upLoad()` 在 `rule.compress == true` 时调
@@ -23,7 +28,7 @@
  * ⇒ 明确抛错，而不是生成一个「看起来是 zip 但解不开」的文件（铁律 3：不静默兜底）。
  */
 
-import { deflateRawSync } from 'node:zlib';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
 /** 单条目 4GiB 上限（ZIP 非 ZIP64 的字段宽度） */
 const MAX_ENTRY_BYTES = 0xffffffff;
@@ -160,4 +165,95 @@ export function createZip(entries: readonly ZipEntryInput[], opts: ZipWriteOptio
 /** 单条目 zip —— 对齐上游 `ZipUtils.zipByteArray(bytes, fileName)` */
 export function zipSingleFile(name: string, data: Uint8Array, opts: ZipWriteOptions = {}): Uint8Array {
   return createZip([{ name, data }], opts);
+}
+
+/* ------------------------------------------------------------------ *
+ * 读侧（`#208` ④ 恢复备份用）
+ * ------------------------------------------------------------------ */
+
+const EOCD_SIG = 0x06054b50;
+const CEN_SIG = 0x02014b50;
+const LOC_SIG = 0x04034b50;
+
+export interface ZipReadEntry {
+  name: string;
+  /** 0 = STORED，8 = DEFLATED */
+  method: number;
+  size: number;
+  compressedSize: number;
+}
+
+/** 找 End of Central Directory（末尾最多 64KB 内；zip 注释最长 65535 字节） */
+function findEocd(dv: DataView): number {
+  for (let i = dv.byteLength - 22; i >= Math.max(0, dv.byteLength - 65557); i -= 1) {
+    if (dv.getUint32(i, true) === EOCD_SIG) return i;
+  }
+  return -1;
+}
+
+/**
+ * 读出 zip 的**条目表**（不解压数据）。
+ *
+ * 为什么不顺着 local header 走：local header 的 `compressedSize` 可能被写成 0
+ * （流式写入的 zip 常见），而中央目录里是真的，且只有中央目录才有本地头的偏移。
+ */
+export function listZipEntries(buf: Uint8Array): ZipReadEntry[] {
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const eocd = findEocd(dv);
+  if (eocd < 0) throw new Error('不是有效的 ZIP（找不到中央目录）');
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const out: ZipReadEntry[] = [];
+  for (let i = 0; i < count; i += 1) {
+    if (p + 46 > dv.byteLength || dv.getUint32(p, true) !== CEN_SIG) break;
+    const method = dv.getUint16(p + 10, true);
+    const compressedSize = dv.getUint32(p + 20, true);
+    const size = dv.getUint32(p + 24, true);
+    const nameLen = dv.getUint16(p + 28, true);
+    const extraLen = dv.getUint16(p + 30, true);
+    const commentLen = dv.getUint16(p + 32, true);
+    const name = new TextDecoder('utf-8').decode(buf.subarray(p + 46, p + 46 + nameLen));
+    out.push({ name, method, size, compressedSize });
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+  return out;
+}
+
+/** 取一个条目的原始字节（按需解压） */
+export function readZipEntry(buf: Uint8Array, name: string): Uint8Array {
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const eocd = findEocd(dv);
+  if (eocd < 0) throw new Error('不是有效的 ZIP（找不到中央目录）');
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  for (let i = 0; i < count; i += 1) {
+    if (p + 46 > dv.byteLength || dv.getUint32(p, true) !== CEN_SIG) break;
+    const method = dv.getUint16(p + 10, true);
+    const size = dv.getUint32(p + 24, true);
+    const nameLen = dv.getUint16(p + 28, true);
+    const extraLen = dv.getUint16(p + 30, true);
+    const commentLen = dv.getUint16(p + 32, true);
+    const headerOffset = dv.getUint32(p + 42, true);
+    const entryName = new TextDecoder('utf-8').decode(buf.subarray(p + 46, p + 46 + nameLen));
+    if (entryName === name) {
+      if (dv.getUint32(headerOffset, true) !== LOC_SIG) throw new Error(`本地头损坏：${name}`);
+      const lNameLen = dv.getUint16(headerOffset + 26, true);
+      const lExtraLen = dv.getUint16(headerOffset + 28, true);
+      const dataStart = headerOffset + 30 + lNameLen + lExtraLen;
+      const csize = dv.getUint32(p + 20, true);
+      const raw = buf.subarray(dataStart, dataStart + (csize || size));
+      if (method === 0) return raw;
+      if (method === 8) return new Uint8Array(inflateRawSync(raw));
+      throw new Error(`不支持的压缩方式 ${method}（${name}）`);
+    }
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+  throw new Error(`zip 里没有这个条目：${name}`);
+}
+
+/** 便捷：把整个 zip 解成 `名字 → 字节`（**只解 STORED/DEFLATED**；其它 method 抛错） */
+export function readZip(buf: Uint8Array): Map<string, Uint8Array> {
+  const out = new Map<string, Uint8Array>();
+  for (const e of listZipEntries(buf)) out.set(e.name, readZipEntry(buf, e.name));
+  return out;
 }

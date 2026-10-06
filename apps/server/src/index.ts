@@ -89,6 +89,10 @@ import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 import { DirectLinkUploadConfig, shareSource, testDirectLinkRule } from './share-direct-link';
 // `#208` WebDAV：配置持久化 + 阅读进度同步（独立文件；客户端在 @yuedu/facade）
 import { WebDavConfigStore, syncBookProgress } from './webdav-sync';
+// `#208` ④ 整库备份/恢复 + `#201` 快照组装的唯一实现（导出端点与备份共用，防漂移）
+import { buildSnapshot } from './user-snapshot';
+// `#208` ④ WebDAV 上的整库备份 / 恢复（zip + 非累加导入）
+import { listBackups, restoreBackup, uploadBackup } from './webdav-backup';
 
 // 桌面 bundle 中 import.meta.url 会被 esbuild 替换为 __filename（裸路径，非 file URL）→ 双形态兼容；
 // 桌面端也可通过 YUEDU_SERVER_DIR 直接指定目录
@@ -1199,25 +1203,11 @@ app.post('/api/user/cache/sweep', async (_req, reply) => {
 app.get<{ Querystring: { includeChapters?: string } }>('/api/user/snapshot', async (req, reply) => {
   const store = await userStoreOr503(reply);
   if (!store) return;
-  const books = await store.listBooks();
-  const withChapters = req.query.includeChapters === '1' || req.query.includeChapters === 'true';
-  const chapters: Record<string, ShelfChapter[]> = {};
-  if (withChapters) {
-    for (const b of books) chapters[b.bookUrl] = await store.listChapters(b.bookUrl);
-  }
-  return {
-    version: 1,
-    exportedAt: Date.now(),
-    books,
-    ...(withChapters ? { chapters } : {}),
-    bookmarks: await store.listBookmarks(),
-    highlights: await store.listHighlights(),
-    replaceRules: await store.listReplaceRules(),
-    highlightRules: await store.listHighlightRules(),
-    bookGroups: await store.listBookGroups(),
-    readRecords: await store.listReadRecords(),
-    prefs: await store.getReaderPrefs(),
-  };
+  // ★ `#208` ④：组装逻辑抽到 `user-snapshot.ts`，与「整库备份」共用同一份 ——
+  //   两处各拼一遍必然漂移（本仓 `#247` 的教训）。
+  return buildSnapshot(store, {
+    includeChapters: req.query.includeChapters === '1' || req.query.includeChapters === 'true',
+  });
 });
 
 /**
@@ -2244,6 +2234,58 @@ app.post<{ Querystring: { pull?: string } }>('/api/webdav/sync', async (req, rep
     const msg = e instanceof Error ? e.message : String(e);
     const code = /还没配置|已关闭/.test(msg) ? 409 : 502;
     return reply.code(code).send({ error: 'WEBDAV_SYNC_FAILED', message: msg });
+  }
+});
+
+/* ---------------- `#208` ④ 整库备份 / 恢复 ---------------- */
+
+/** 列远端备份（最新的在前） */
+app.get('/api/webdav/backups', async (_req, reply) => {
+  try {
+    return { backups: await listBackups(webdavConfig) };
+  } catch (e) {
+    return reply.code(502).send({ error: 'WEBDAV_LIST_FAILED', message: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+/**
+ * 备份当前整库到 WebDAV（`?chapters=1` 连目录一起备份）。
+ * 文件名按上游格式 `backup<yyyy-MM-dd>.zip` ⇒ **同一天重复备份会覆盖**（与上游一致，
+ * 上游也用日期做名；要留多份就手动改天或用设备名后缀）。
+ */
+app.post<{ Querystring: { chapters?: string } }>('/api/webdav/backup', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  try {
+    return await uploadBackup(store, webdavConfig, { includeChapters: req.query.chapters === '1' });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return reply.code(/还没配置/.test(msg) ? 409 : 502).send({ error: 'WEBDAV_BACKUP_FAILED', message: msg });
+  }
+});
+
+/**
+ * 从远端备份恢复。**破坏性操作** ⇒ 必须带 `confirm=1`。
+ *
+ * ⚠️ 走的是**非累加**管线（`importSnapshot` 的 `overwrite`）—— 累加型导入不适合「恢复」：
+ * 它会把旧记录再插一遍，而**删掉的东西回不来**。
+ */
+app.post<{ Body: { name?: string }; Querystring: { confirm?: string } }>('/api/webdav/restore', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  if (req.query.confirm !== '1') {
+    return reply
+      .code(400)
+      .send({ error: 'CONFIRM_REQUIRED', message: '恢复会覆盖现有数据：请带 ?confirm=1 再调用（建议先备份一次）' });
+  }
+  const name = (req.body?.name ?? '').trim();
+  if (!name) return reply.code(400).send({ error: 'NAME_REQUIRED', message: '要指定备份文件名（先用 /api/webdav/backups 列出来）' });
+  try {
+    return await restoreBackup(store, webdavConfig, name);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const code = /还没配置/.test(msg) ? 409 : /不是备份文件|不是一份快照|不是合法 JSON/.test(msg) ? 400 : 502;
+    return reply.code(code).send({ error: 'WEBDAV_RESTORE_FAILED', message: msg });
   }
 });
 
