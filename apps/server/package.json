@@ -14,7 +14,8 @@
     "@yuedu/core": "workspace:*",
     "@yuedu/facade": "workspace:*",
     "@yuedu/engine-legado": "workspace:*",
-    "@yuedu/engine-maccms": "workspace:*"
+    "@yuedu/engine-maccms": "workspace:*",
+    "@yuedu/engine-rss": "workspace:*"
   },
   "devDependencies": {
     "tsx": "^4.20.3",

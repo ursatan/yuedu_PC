@@ -19,6 +19,7 @@ import { LegadoEngine } from '@yuedu/engine-legado';
 import { classifyLoginUrl } from '@yuedu/engine-legado';
 import { sourceStorageKeys } from '@yuedu/engine-legado';
 import { MacCmsEngine } from '@yuedu/engine-maccms';
+import { RssEngine } from '@yuedu/engine-rss';
 // 取图/媒体代理必须走**同一份网络护栏**（见 proxyHttp）——此前用裸 fetch，一页 60 张封面
 // 就是 60 个无上限的上游请求（用户实测过「同局域网其它设备卡死」的自伤形态）。
 import { createHttpClient, importSnapshot, importLocalBook, readLocalBookContent, fileNameFromLocalBookUrl } from '@yuedu/core';
@@ -185,6 +186,7 @@ const hub = new EngineHub({
 });
 hub.registerEngine(new LegadoEngine());
 hub.registerEngine(new MacCmsEngine());
+hub.registerEngine(new RssEngine());
 hub.registerEngine(new DemoEngine());
 // 演示源：仅供本地 UI 验证完整链路（不参与真实解析）
 hub.importSource(

@@ -210,6 +210,7 @@ export class EngineHub {
     }
     const id = opts.id ?? deriveId(raw, engine.kind);
     const name = opts.name ?? (raw as Record<string, unknown>)['bookSourceName']
+      ?? (raw as Record<string, unknown>)['sourceName'] // RSS 订阅源的主名字段（RssSource.kt）
       ?? (raw as Record<string, unknown>)['name']
       ?? (raw as Record<string, unknown>)['apiUrl']
       ?? id;

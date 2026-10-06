@@ -48,6 +48,9 @@ importers:
       '@yuedu/engine-maccms':
         specifier: workspace:*
         version: link:../../packages/engine-maccms
+      '@yuedu/engine-rss':
+        specifier: workspace:*
+        version: link:../../packages/engine-rss
       '@yuedu/facade':
         specifier: workspace:*
         version: link:../../packages/facade
@@ -179,6 +182,12 @@ importers:
         version: 0.7.3
 
   packages/engine-maccms:
+    dependencies:
+      '@yuedu/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/engine-rss:
     dependencies:
       '@yuedu/core':
         specifier: workspace:*

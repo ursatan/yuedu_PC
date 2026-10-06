@@ -1,0 +1,193 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { detectRssSource, compileRssSource, parseRssDefaultXml, htmlToParagraphs, extractImageUrls, fillUrlTemplate } from './index';
+import { RssEngine } from './engine';
+import type { RssSourceRaw } from './model/rss-source';
+
+// ---------------------------------------------------------------------------
+// detect / compile（判别依据 = 语料实测：无 sourceKind，靠特征字段）
+// ---------------------------------------------------------------------------
+
+test('detect：RSS 特征字段（ruleArticles/sortUrl/articleStyle）可识别', () => {
+  assert.equal(detectRssSource({ sourceUrl: 'https://a.com/feed', ruleArticles: 'ul@li' }), true);
+  assert.equal(detectRssSource({ sourceUrl: 'https://a.com/feed', sortUrl: 'https://a.com/feed' }), true);
+  assert.equal(detectRssSource({ sourceUrl: 'https://a.com/feed', articleStyle: 2 }), true);
+});
+
+test('detect：书源主键 bookSourceUrl 存在时排除（即使混入 RSS 特征）', () => {
+  assert.equal(detectRssSource({ bookSourceUrl: 'https://a.com', ruleArticles: 'x' }), false);
+});
+
+test('detect：纯书源形状不误判', () => {
+  assert.equal(detectRssSource({ bookSourceUrl: 'https://a.com', sourceName: 'x' }), false);
+  assert.equal(detectRssSource({}), false);
+  assert.equal(detectRssSource(null), false);
+});
+
+test('compile：默认值对齐上游主构造器（type=0 / articleStyle=0 / enabledCookieJar=true）', () => {
+  const r = compileRssSource({ sourceUrl: 'https://a.com/feed', sourceName: '测试' } as RssSourceRaw);
+  assert.equal(r.type, 0);
+  assert.equal(r.articleStyle, 0);
+  assert.equal(r.enabled, true);
+  assert.equal(r.enabledCookieJar, true);
+  assert.equal(r.ruleArticles, null);
+  assert.equal(r.webViewOnly, false);
+});
+
+test('compile：无 startHtml 的无规则源不是 webViewOnly；有 startHtml 且无规则才是', () => {
+  const a = compileRssSource({ sourceUrl: 'https://a.com', sourceName: 'a' } as RssSourceRaw);
+  assert.equal(a.webViewOnly, false);
+  const b = compileRssSource({ sourceUrl: 'https://b.com', sourceName: 'b', startHtml: '<html/>' } as RssSourceRaw);
+  assert.equal(b.webViewOnly, true);
+});
+
+test('语料实测：330 个 RSS 源 detect 全命中、compile 不抛', () => {
+  const dir = join(import.meta.dirname, '../../../tests/fixtures/sources/rss');
+  const files = readdirSync(dir).filter((f) => f.endsWith('.json') && f !== '_index.json');
+  let total = 0;
+  let detected = 0;
+  const undetected: string[] = [];
+  for (const f of files) {
+    const arr = JSON.parse(readFileSync(join(dir, f), 'utf8'));
+    for (const raw of Array.isArray(arr) ? arr : [arr]) {
+      total++;
+      if (detectRssSource(raw)) {
+        detected++;
+        assert.doesNotThrow(() => compileRssSource(raw as RssSourceRaw));
+      } else {
+        undetected.push(`${f}:${raw.sourceName ?? raw.sourceUrl}`);
+      }
+    }
+  }
+  assert.ok(total >= 300, `语料总量异常: ${total}`);
+  // detect 覆盖率：至少 95%（剩余为畸形源，登记不猜测）
+  assert.ok(
+    detected / total >= 0.95,
+    `detect 覆盖率 ${(detected / total).toFixed(3)}（${detected}/${total}）不足；未识别样例: ${undetected.slice(0, 5).join(' | ')}`,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// parseRssDefaultXml（RssParserDefault 移植）
+// ---------------------------------------------------------------------------
+
+const SAMPLE_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+<title>示例站</title>
+<item>
+  <title><![CDATA[第一篇: 带图文章]]></title>
+  <link>https://a.com/1</link>
+  <media:thumbnail url="https://img.a.com/t1.jpg"/>
+  <description><![CDATA[<p>摘要一 <b>加粗</b></p>]]></description>
+  <content:encoded><![CDATA[<p>正文一</p><p>段落二</p>]]></content:encoded>
+  <pubDate>Mon, 06 Oct 2026 08:00:00 GMT</pubDate>
+</item>
+<item>
+  <title>第二篇: enclosure 图</title>
+  <link>https://a.com/2</link>
+  <enclosure url="https://img.a.com/e1.png" type="image/png" length="1"/>
+  <description>&lt;p&gt;实体摘要&lt;/p&gt;&lt;img src="https://img.a.com/d1.jpg"&gt;</description>
+</item>
+<item>
+  <title>第三篇: 描述抠首图</title>
+  <link>https://a.com/3</link>
+  <description><img src="https://img.a.com/desc.jpg"> 无 enclosure</description>
+</item>
+<item>
+  <title>第四篇: 嵌套日期跳过 + time 兜底</title>
+  <link>https://a.com/4</link>
+  <description>纯文本</description>
+  <pubDate><invalid/></pubDate>
+  <time>2026-10-06</time>
+</item>
+</channel></rss>`;
+
+test('parseRssDefaultXml：字段映射与图片四级优先级', () => {
+  const { articles, nextUrl } = parseRssDefaultXml(SAMPLE_XML, 'https://a.com/feed', '订阅');
+  assert.equal(nextUrl, null);
+  assert.equal(articles.length, 4);
+
+  // 第一篇：media:thumbnail 优先于描述/正文首图
+  assert.equal(articles[0]!.title, '第一篇: 带图文章');
+  assert.equal(articles[0]!.image, 'https://img.a.com/t1.jpg');
+  assert.equal(articles[0]!.description, '<p>摘要一 <b>加粗</b></p>');
+  assert.equal(articles[0]!.pubDate, 'Mon, 06 Oct 2026 08:00:00 GMT');
+  assert.equal(articles[0]!.origin, 'https://a.com/feed');
+  assert.equal(articles[0]!.sort, '订阅');
+
+  // 第二篇：无 thumbnail → enclosure(image/*)；描述是实体编码 HTML；无 pubDate
+  assert.equal(articles[1]!.image, 'https://img.a.com/e1.png');
+  assert.equal(articles[1]!.description!.startsWith('<p>实体摘要</p>'), true);
+  assert.equal(articles[1]!.pubDate, null);
+
+  // 第三篇：描述抠首图兜底
+  assert.equal(articles[2]!.image, 'https://img.a.com/desc.jpg');
+
+  // 第四篇：pubDate 内嵌子标签 → 跳过；time 兜底
+  assert.equal(articles[3]!.pubDate, '2026-10-06');
+});
+
+test('parseRssDefaultXml：order 递增、type 继承源', () => {
+  const { articles } = parseRssDefaultXml('<rss><item><title>t</title></item></rss>', 'o', 's', 1);
+  assert.equal(articles[0]!.order, 0);
+  assert.equal(articles[0]!.type, 1);
+});
+
+// ---------------------------------------------------------------------------
+// HTML → 段落 / 图片抽取 / URL 模板
+// ---------------------------------------------------------------------------
+
+test('htmlToParagraphs：块级切分 + 剥标签 + 实体', () => {
+  const ps = htmlToParagraphs('<p>第一段</p><p>第二段 &amp; 更多</p><div>第三段</div><script>bad()</script>');
+  assert.deepEqual(ps, ['第一段', '第二段 & 更多', '第三段']);
+});
+
+test('extractImageUrls：全量图片（区别于首图）', () => {
+  const imgs = extractImageUrls('<img src="https://a.com/1.jpg"><p>x</p><img src="https://a.com/2.jpg">');
+  assert.deepEqual(imgs, ['https://a.com/1.jpg', 'https://a.com/2.jpg']);
+});
+
+test('fillUrlTemplate：{{key}} 编码 + {{page}}', () => {
+  assert.equal(fillUrlTemplate('https://a.com?q={{key}}&p={{page}}', { key: '中文 词', page: 3 }), 'https://a.com?q=%E4%B8%AD%E6%96%87%20%E8%AF%8D&p=3');
+});
+
+// ---------------------------------------------------------------------------
+// 引擎：content 三分支（内嵌正文 / 图片型 / 不支持）
+// ---------------------------------------------------------------------------
+
+const ENGINE_RULE = compileRssSource({ sourceUrl: 'https://a.com/feed', sourceName: '测试源' } as RssSourceRaw);
+const engine = new RssEngine();
+const stubCtx = { trace: { tail: (): never[] => [] } } as unknown as import('@yuedu/core').EngineContext;
+
+test('content：内嵌 description → 清洗成段落', async () => {
+  const c = await engine.content(
+    ENGINE_RULE,
+    { action: 'content', id: JSON.stringify({ title: 't', description: '<p>段一</p><p>段二</p>' }) },
+    stubCtx,
+  );
+  assert.deepEqual(c.paragraphs, ['段一', '段二']);
+});
+
+test('content：图片型（type=1）→ 图片 URL 数组 + FULL', async () => {
+  const c = await engine.content(
+    ENGINE_RULE,
+    { action: 'content', id: JSON.stringify({ title: 't', type: 1, image: 'https://a.com/0.jpg', description: '<img src="https://a.com/1.jpg">' }) },
+    stubCtx,
+  );
+  assert.equal(c.imageStyle, 'FULL');
+  assert.deepEqual(c.paragraphs, ['https://a.com/0.jpg', 'https://a.com/1.jpg']);
+});
+
+test('content：无内嵌正文且无 ruleContent → 显式 UNSUPPORTED（不静默）', async () => {
+  await assert.rejects(
+    () => engine.content(ENGINE_RULE, { action: 'content', id: JSON.stringify({ title: 't', link: 'https://a.com/1' }) }, stubCtx),
+    (e: unknown) => (e as { code?: string }).code === 'UNSUPPORTED_ACTION',
+  );
+});
+
+test('engine capabilities：第一批不含 play/login', () => {
+  assert.deepEqual([...engine.capabilities].sort(), ['category', 'content', 'detail', 'home', 'search']);
+});

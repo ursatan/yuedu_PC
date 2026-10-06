@@ -12,7 +12,7 @@
  *                也支持纯文本清单（每行一条 `name,apiUrl`，非 JSON，便于批量导入）
  */
 
-export type ImportFormat = 'legado' | 'maccms';
+export type ImportFormat = 'legado' | 'maccms' | 'rss';
 export type ImportFormatHint = 'auto' | ImportFormat;
 
 /** 解析出的单条待导入源（还没有进 hub） */
@@ -116,6 +116,25 @@ function looksMaccms(o: Record<string, unknown>): boolean {
   return typeof api === 'string' && api.trim().length > 0;
 }
 
+/**
+ * 单条是否像 Legado RSS 订阅源（RssSource.kt 特征字段，BookSource 无这些字段；
+ * 判别逻辑与 @yuedu/engine-rss 的 detectRssSource 一致——此处复制判别是因为
+ * facade 不依赖引擎包，且只判「格式归属」不编译）。
+ */
+function looksRss(o: Record<string, unknown>): boolean {
+  if (typeof o['bookSourceUrl'] === 'string') return false;
+  if (typeof o['sourceUrl'] !== 'string' || !o['sourceUrl']) return false;
+  return (
+    typeof o['ruleArticles'] === 'string'
+    || typeof o['sortUrl'] === 'string'
+    || typeof o['articleStyle'] === 'number'
+    || o['singleUrl'] === true
+    || typeof o['nextContentUrl'] === 'string'
+    || typeof o['startHtml'] === 'string'
+    || typeof o['shouldOverrideUrlLoading'] === 'string'
+  );
+}
+
 // （TVBox 配置导入已移除：本仓库没有 TVBox 引擎，相关源无法落地，故不再做 TVBox 识别/展开）
 
 /** 格式识别：数组时按前 10 条样本投票（避免首条占位条误判） */
@@ -124,15 +143,19 @@ export function detectImportFormat(raw: unknown): ImportFormat {
     const sample = raw.slice(0, 10).filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
     let legado = 0;
     let maccms = 0;
+    let rss = 0;
     for (const it of sample) {
       if (looksLegado(it)) legado++;
       else if (looksMaccms(it)) maccms++;
+      else if (looksRss(it)) rss++;
     }
+    if (rss > 0 && rss >= legado && rss >= maccms) return 'rss';
     if (maccms > legado) return 'maccms';
     return 'legado';
   }
   if (raw && typeof raw === 'object') {
     const o = raw as Record<string, unknown>;
+    if (looksRss(o)) return 'rss';
     if (looksMaccms(o)) return 'maccms';
     if (looksLegado(o)) return 'legado';
   }
@@ -235,7 +258,7 @@ export function parseImportText(
     const withGroup = withDefaultGroup(raw, kind, opts.defaultGroup);
     const id = deriveId(withGroup, kind);
     const name =
-      str(withGroup['bookSourceName']) || str(withGroup['name']) || str(withGroup['apiUrl']) || str(withGroup['api']) || id;
+      str(withGroup['bookSourceName']) || str(withGroup['sourceName']) || str(withGroup['name']) || str(withGroup['apiUrl']) || str(withGroup['api']) || id;
     rows.push({ id, kind, name, group: groupOf(withGroup) || undefined, raw: withGroup });
   };
 
@@ -257,6 +280,12 @@ export function parseImportText(
           return;
         }
         push(o, 'legado');
+      } else if (format === 'rss') {
+        if (!str(o['sourceUrl'])) {
+          errors.push({ index: i + 1, reason: `第 ${i + 1} 条缺少 sourceUrl（RSS 订阅源必需）` });
+          return;
+        }
+        push(o, 'rss');
       } else {
         const api = str(o['apiUrl']) || str(o['api']);
         if (!api) {
@@ -272,6 +301,9 @@ export function parseImportText(
     if (format === 'legado') {
       if (!str(o['bookSourceUrl'])) errors.push({ index: 1, reason: '缺少 bookSourceUrl（Legado 书源必需）' });
       else push(o, 'legado');
+    } else if (format === 'rss') {
+      if (!str(o['sourceUrl'])) errors.push({ index: 1, reason: '缺少 sourceUrl（RSS 订阅源必需）' });
+      else push(o, 'rss');
     } else {
       const api = str(o['apiUrl']) || str(o['api']);
       if (!api) errors.push({ index: 1, reason: '缺少 apiUrl / api（MacCMS 影视源必需）' });
