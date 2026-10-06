@@ -126,3 +126,32 @@ engine-integration-spec,porting-roadmap,dev-plan}-full-20261006.md`（+ 早前 `
 - **bundle 已重打**（18.1MB，晚于 `apps/server/src/index.ts` ⇒ 已含 `mergeWebDavPassword`）
   ⇒ ⚠️ **需重启 3000**；前端 dist 已重建 ⇒ 刷新页面即可。
 - **`#208` 五批全部交付完毕**，主线回到 **`#209` → `#210`**；**下一个可用号 `#299`**。
+
+## `#209` PC 端专属：托盘 / 全局快捷键 / 文件关联 / 开机自启（2026-10-06）
+
+**交付物**（改码全部在 `apps/desktop` + `apps/web` + `scripts`，**未动服务端** ⇒ 无需重打 bundle、无需重启 3000）：
+
+| 块 | 文件 | 内容 |
+|---|---|---|
+| 纯逻辑 | `apps/desktop/desktop-lib.js`（新，323 行） | 偏好归一 · argv 取书文件 · 注册表计划 · `reg query` 解析 · 托盘菜单结构；**不 require electron** ⇒ 可直接单测 |
+| 主进程 | `apps/desktop/main.js`（重写，1040 行） | 托盘（关/最小化进托盘 + 首次气泡 `trayHintShown` 落盘）· 全局快捷键**双判据**（`register` 返回值 + `isRegistered` 复核，不一致报「可能时灵时不灵」，失败托盘菜单可见）· 单实例锁 + `second-instance` argv 转发 · HKCU Open-with 文件关联（不劫持默认程序）· 开机自启 `setLoginItemSettings` + **回读核验** · `YUEDU_SELFCHECK` 自检出口 |
+| 桥 | `apps/desktop/preload.js`（重写） | contextBridge 白名单挂 `window.yuedu`；`YUEDU_BRIDGE_DEBUG` 打印桥键清单 |
+| 界面 | `apps/web/src/desktop.ts`（新）+ `SettingsView.vue`「桌面端」分区 + `main.ts` 启动接线 | 浏览器下全降级「不支持」；分区**只在 `isDesktop()` 时**进 `SECTIONS`（`#298c`） |
+| 去重 | `apps/web/src/utils/local-book-key.ts`（新） | `#202` 的 `localBookUrlOf` 从 ShelfView 抽出共用（本地书主键算法不该抄两遍） |
+| 资源 | `scripts/gen-app-icon.mjs`（新）+ `assets/icon.png`/`tray.png` | 纯 JS 逐像素生成（无依赖）；第一版把书页内外缘写反 → 读成盒子，已修 |
+| 打包 | `apps/desktop/package.json` | `build.fileAssociations`（txt/epub）+ `win.icon` + portable 产物名 |
+| 验证 | `tests/`（655 行）+ `scripts/probe-209-desktop.mjs`（真机自检驱动） | 见下 |
+
+**验证阶梯**（★ 本机沙箱起不了 Electron：无输出立即退出，CDP 也不通 ⇒ 真机验证靠阶梯 + `probe-209-desktop.mjs`）：
+- 桌面端单测 **31/31**（`desktop-lib` 13 条 + `main-smoke` 桩测 18 条：用 Electron 桩真跑 `main.js` 全启动链）
+- 全仓 `pnpm -r typecheck` **0 错** · `pnpm check:probes` 147 脚本 exit 0 · `pnpm check:docs` exit 0（65 个 .md 超标 0）· web dist 已重建
+
+**挖出的真缺陷**（桩测抓到的，不是设计出来的）：
+1. **`registerRenderer()` 被调用但从未定义**（`git log -S` 确认自首次提交起就没有）⇒ Electron 真跑必 `ReferenceError`，「双击了什么都没发生」。已补实现。
+2. **`quitting` 只在 `will-quit` 置位**，而 Electron 顺序是 `before-quit` → 关窗 → `will-quit` ⇒ 「退出」时关窗拦截仍生效，**退不掉**。已移到 `before-quit`。
+3. 便携版偏好**不能用 exe 同目录**（portable 每次解压到随机 `%TEMP%` ⇒ 配置清零）⇒ 打包态用 `userData/`。
+
+**偏好落盘优先级**：`YUEDU_DESKTOP_PREFS` > 打包态 `userData/desktop-prefs.json` > 开发态 `data/desktop-prefs.json`。
+详细设计见 [`../live/notes-desktop.md`](../live/notes-desktop.md)；**真机验收清单**在其 §7。
+
+**`#299` 仍未用 ⇒ 下一个可用号仍是 `#299`。**

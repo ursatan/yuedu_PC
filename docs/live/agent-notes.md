@@ -4,7 +4,7 @@
 > 2026-10-02 由单文件按主题**拆分**（`#213`）—— 拆分前实测 **1.78 万非空白字符**，远超 `docs/README.md`
 > 的 live 阈值（目标 3000~4500、容忍 5000）；拆分为**原文搬运、零信息丢失**，本文件只留索引。
 > 2026-10-06（`#263`）二次瘦身：三个分册再按主题细分（`notes-probe*` / `notes-conventions-{ui,cover,highlight}` /
-> `notes-replace-{…}`），仍是**原文搬运 + 轻压缩**。
+> `notes-replace-{…}`），仍是**原文搬运 + 轻压缩**。同日新增 [`notes-desktop.md`](notes-desktop.md)（`#209` 桌面端）。
 > 纪律性质总纲见 [`memory.md`](memory.md)；工具/命令/自举见 [`handover-manual.md`](handover-manual.md)。
 > ⚠️ 新内容请写进对应分册，**不要再往本索引堆正文**。
 
@@ -25,6 +25,7 @@
 | 净化（替换）·模型 | [`notes-replace.md`](notes-replace.md) | **上游「全局 / 本书」三层生效模型**（`scope` 筛选 / 本书开关 / 手动规则集）· 「起效」的定义 · 三开关 · 易错四点 |
 | 净化（替换）·范围 | [`notes-replace-scope.md`](notes-replace-scope.md) | 手动规则集机制 / 设置页 vs 阅读界面两套入口 / 本仓落地对照 / `manualReplaceRuleIds`&`scopeSource` 为何不做 |
 | 净化（替换）·JS | [`notes-replace-js.md`](notes-replace-js.md) | `@js:` 替换八个语义要点 · 沙箱 `with(Proxy)` 套 IIFE · `$N` Java 展开 · `\b`/`\B` ICU 折算 |
+| 桌面端 | [`notes-desktop.md`](notes-desktop.md) | `#209` Electron：托盘 / 全局快捷键双判据 / 文件关联 HKCU / 开机自启 / 偏好落盘 / 自检阶梯 |
 
 ## 长期记忆分册（`.workbuddy/memory/topics/`）
 

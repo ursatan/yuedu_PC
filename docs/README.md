@@ -37,6 +37,7 @@
 | [`live/notes-replace.md`](live/notes-replace.md) | 分册·净化（替换）·模型：上游三层生效模型 · 「起效」定义 · 三开关 · 易错四点 | 改净化规则时 |
 | [`live/notes-replace-scope.md`](live/notes-replace-scope.md) | 分册·净化·范围：手动规则集 · 设置页 vs 阅读界面 · 本仓落地 · 为何不做 `manualReplaceRuleIds`/`scopeSource` | 同上 |
 | [`live/notes-replace-js.md`](live/notes-replace-js.md) | 分册·净化·JS：`@js:` 八要点 · 沙箱 `with(Proxy)` 套 IIFE · `$N` Java 展开 · `\b`/`\B` ICU 折算 | 改 `@js:` / 正则时 |
+| [`live/notes-desktop.md`](live/notes-desktop.md) | 分册·桌面端（`#209`）：托盘 · 全局快捷键双判据 · 文件关联 HKCU · 开机自启 · 偏好落盘 · 自检阶梯 | 动 Electron 外壳时 |
 | [`live/backlog.md`](live/backlog.md) | ★ **挂账任务清单 = 编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起 + 工作流约定（不建分支、完成即归档、回归主线） | **决定「做哪一项」或要指定编号时** —— 报编号即可 |
 | [`live/project-status.md`](live/project-status.md) | 当前目标、阻塞与风险、**已完成**、里程碑（**待办清单已移出到 `backlog.md`**） | 想知道「现在到哪一步了」时 |
 | [`live/dev-plan.md`](live/dev-plan.md) | 当前开发计划：范围 / 不在范围 / 任务拆解 / 验收标准 | 规划新功能时 |

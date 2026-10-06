@@ -113,6 +113,12 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 ### 环境（`notes-env.md`）
 - 本机**起不了子进程** ⇒ L1 `java.ajax` 恒空（判据 `[ajax:L1] ← 0 len=0`）；**先当环境，别当引擎缺陷**。
 - 沙箱拦 `reg.exe`/`Add-Type`/bash 调 PS；PS 输出要 `Out-File` 落盘再 Read；长驻走 `run_in_background`。
+- ★★ **本机沙箱起不了 Electron**（`#209`：无输出立即退出、CDP 不通、`--version` 都不出）⇒ 桌面端验证走阶梯：纯逻辑抽 `desktop-lib.js` 单测 + Electron **桩**真跑 `main.js`（`main-smoke.test.mjs`）+ 真机自检 `scripts/probe-209-desktop.mjs`。
+
+### 桌面端（`notes-desktop.md`，`#209`）
+- 三层：`main.js`（系统能力）/ `desktop-lib.js`（纯逻辑可单测）/ `preload.js`（白名单桥 `window.yuedu`）；web 侧 `desktop.ts` 唯一出口，浏览器全降级。
+- 快捷键**双判据**（`register` 返回值 + `isRegistered` 复核）；托盘建不起来就不建、也不拦关；HKCU 文件关联不劫持默认程序；开机自启**必须回读核验**。
+- ★★ **Electron 真跑的坑**：事件顺序 `before-quit` → 关窗 → `will-quit`（退出标记放错地方 ⇒ **退不掉**）；portable 每次解压随机 `%TEMP%` ⇒ 配置别放 exe 同目录（打包态用 `userData/`）。
 
 ### docs
 - ★ **`#263` 已于 2026-10-06 交付**：`pnpm check:docs`（`scripts/docs-size.mjs`）**超标 0 / 64**；口径 = **非空白字符**，live 容忍 **5000**。
@@ -121,5 +127,5 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - **logs 命名 = `agent-changelog-<日期>.md`**（用户 2026-10-04 拍板，**不是** `YYYYMM`；同日再加 `-2`）；旧 `202609`~`202612` **保留不动**；**logs 只追加**。
 
 ## 索引
-`docs/live/agent-notes.md` → 14 个 `notes-*.md`（`#263` 二次细分后）· `.workbuddy/memory/topics/` = 主题长文（`00` 铁律 / `10` 架构 / `20` RULE_PARSE / `30` 沙箱 / `40` 反爬 / `50` DOM / `60` 存储 / `80` 基线 / `90` 环境）。
+`docs/live/agent-notes.md` → 15 个 `notes-*.md`（`#263` 二次细分 + `#209` 新增 `notes-desktop`）· `.workbuddy/memory/topics/` = 主题长文（`00` 铁律 / `10` 架构 / `20` RULE_PARSE / `30` 沙箱 / `40` 反爬 / `50` DOM / `60` 存储 / `80` 基线 / `90` 环境）。
 技能：`legado-source-triage` · `yuedu-ui-probe` · `yuedu-batch-baseline` · `legado-entity-contract` · `numbered-backlog-workflow` · `pnpm-symlink-doctor` · `tool-echo-integrity`。
