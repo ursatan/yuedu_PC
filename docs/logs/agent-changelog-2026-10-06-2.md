@@ -57,3 +57,44 @@
 **验证**：`scripts/probe-299-reader-max-scroll.mjs` **22/22**（脚手架 demo 源开书 → 非最大化基线 → 最大化+滚动（视口 1200×560 压出滚动条）：body 右缘=视口宽、滚动条占宽 15px、正文 918 居中（差=滚动条宽，第一版断言把这判成失败 —— `5h`：先怀疑预期）、页眉全宽 → 分页窄格+column-width 量自窄格 → 切换往返无残留）。
 
 **下一个可用号 = `#301`。**
+
+---
+
+## 2026-10-06 晚：`#301` 字数门控 + `#302` 定时更新整轮失败（用户验收反馈）
+
+### 一、`#301` 正文字数组件按类型门控
+
+用户反馈：页眉/页脚 `{正文字数}` 只有文本类书籍生效。修法：`ReaderOverlay.vue` 的 `chapterTextLength`
+对 `detail.kind` ∈ {video, audio, image, file} 返回**空串**（原来是误导性的「0」——媒体类章节
+`paragraphs` 本来就空）。book/article 不受影响。web dist 已重建（**portable 态要重打包才可见**）。
+
+### 二、`#302` 定时更新整轮 14 本全失败 —— 归因出 ×2 真缺陷（都是 `#210` 的）
+
+| 错误类 | 真因 | 修法 |
+|---|---|---|
+| `Provided value cannot be bound to SQLite parameter 1`（9 本） | `saveBook` 把**补丁**（只有 bookUrl/type/lastCheck* 几个键）直接当整行 `upsertBook` ⇒ 其余字段全 undefined ⇒ node:sqlite 绑定炸。**凡 detail 拉成功的书也被记成失败**（这就是「整轮全挂」的主力） | `index.ts` 接线处先 `getBook` 取原行 `{...cur, ...b}` 合并；书已不在架（跑到一半被删）则跳过 + `console.warn` 留痕，不硬造行 |
+| `SELECTOR_MISS@parse: ac=detail&ids=https___…_%00{…}`（2 本 vod） | detail 的 id 直接用了书行 `bookUrl` —— 那是 `encodeItemKey(itemKey())` **主键**（含 `%00` 分隔符），不是引擎 id。maccms 引擎只见「非 `{` 开头」⇒ 不走 JSON 分支 ⇒ 拿整串拼 `ac=detail&ids=…` ⇒ 源回空。前端自己的「更新目录」传 `payload` 本体所以没这问题 | `shelf-updater.ts` 新增纯函数 `detailIdFromBookUrl()`（与前端 `decodeItemKey` **同一套可逆转义**：先 `%00`→NUL 再 `%25`→`%`）取分隔符后的 id 段；legado 书还原成真 bookUrl、maccms 书还原成 `{"vod_id":…}`（引擎本就接受） |
+
+另有 3 本第一轮报 `NETWORK@request`（Dragon 源）——本轮重跑全 ok，属**偶发网络**，非缺陷。
+
+### 三、冒烟环境的两个坑（代价 ≈1 小时，记入 `notes-env.md`）
+
+1. **源目录与数据目录是两套变量**：`start-server.bat:96-97` 设 `YUEDU_BOOK_DIR=data/sources/book-482`；
+   缺省回落**语料目录** `tests/fixtures/sources/book`（`index.ts:135`），**不随 `YUEDU_DATA_DIR` 走**。
+   冒烟实例只设了 DATA_DIR ⇒ 源全从语料加载 ⇒ 用户自导的 Dragon/shudugu「不存在」⇒ 12 本假
+   `SOURCE_NOT_FOUND`。**判据**：`/api/sources/:id` 404 但独立 importSource 探针 200 ⇒ 查启动脚本环境变量。
+   （`data/sources/book-482` 是用户的源工作集，`tests/fixtures/sources/book` 是语料——**两个目录别混**。）
+2. `F:/tmp` 盘根临时目录：SQLite `unable to open database file`、写文件 EPERM、实例 listen 前奇慢（≈2.5min）
+   ⇒ 临时实例数据目录一律 `os.tmpdir()`。另外冒烟脚本 **finally 别 rmSync 删副本**（数千小文件，
+   Windows 上能挂十几分钟——首轮「卡死 15 分钟」的真因）。
+
+### 四、验证（防空转）
+
+- 单测 **71/71**（新增 `detailIdFromBookUrl` 4 断言：maccms 形态 / `%25` 双向 / 裸 URL / 往返自查）。
+- **数据副本 + 临时实例真跑一轮**（`tmp/302-smoke-real.mjs`，带全 4 个环境变量）：**14/14 ok**，
+  玄鉴仙族 +1 / 以神通之名 +1 / 夜无疆 +3 章（**真抓到了更新**）；SQLite 错误 0 例、vod 书 ok（60/2 集）、
+  lastError=null（不再触发「全部失败」升级留痕）。
+- `pnpm -r typecheck` 0 错（core/engine-legado/engine-maccms/facade/web/server 全跑）· `check:docs` 全绿。
+
+**下一个可用号 = `#303`；`#211`（RSS）已开工摸底**（上游 `RssSource.kt` 45 字段已提取，
+`Rss.kt`/`RssParserByRule`/`RssParserDefault` 三解析入口已读，详见下一节）。

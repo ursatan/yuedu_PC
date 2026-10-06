@@ -135,9 +135,17 @@
 
 ---
 
+---
+
 ## H. 早期「已完成」行（原 `live/project-status.md` 已完成表）
 
 > 更早的批次（2026-09-28 ~ 09-30）与 `#141`/`#144`~`#146`/`#178`~`#181`/`#184`/`#186`/`#188`~`#191`
 > 等 13 条，原文见 [`backlog-archive.md`](backlog-archive.md)「来自 project-status 已完成表的早期行」；
 > 完整表格快照见 [`project-status-full-20261006.md`](project-status-full-20261006.md)。
 
+## I. 2026-10-06 晚：验收反馈两条（`#301` / `#302`）→ 回到主线 `#211`
+
+| 编号 | 结论 | 提交 |
+|---|---|---|
+| **`#301`** | 页眉/页脚 `{正文字数}` 按类型门控：只有文本类（book/article）显示，音频/图片/文件/视频给空串（原来是误导性「0」）。`ReaderOverlay.vue` 判 `detail.kind`，与本文件既有 `isComic`/`isAudio` 同一数据源；web dist 已重建（portable 态需重打包才可见） | 本轮 |
+| **`#302`** | **定时更新整轮 14 本全失败**归因出 ×2 真缺陷并修复：① `saveBook` 把补丁当整行 upsert ⇒ node:sqlite「Provided value cannot be bound to SQLite parameter 1」（凡 detail 拉成功的书也被记失败）→ 先取原行合并再 upsert，书已删则跳过+留痕；② detail 的 id 直接用 `bookUrl`（= `encodeItemKey(itemKey())` 主键，含 `%00`）⇒ maccms `SELECTOR_MISS@parse`、legado URL 前多 sourceId 段 → 新增纯函数 `detailIdFromBookUrl`（与前端 `decodeItemKey` 同一套可逆转义）。★ 冒烟环境两坑记入 `notes-env.md`：**源目录与数据目录是两套变量**（`YUEDU_BOOK_DIR` 缺省回落语料目录 ⇒ 副本实例缺用户自导源 ⇒ 假 `SOURCE_NOT_FOUND`）；别用 `F:\tmp` 开 SQLite。**验证**：单测 **71/71**（新增转义用例）· 数据副本真跑一轮 **14/14 ok**（玄鉴仙族 +1 / 以神通之名 +1 / 夜无疆 +3，lastError=null）· **需重启 3000** | 本轮 |
