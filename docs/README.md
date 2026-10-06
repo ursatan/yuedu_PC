@@ -23,20 +23,27 @@
 | [`live/agent-handover.md`](live/agent-handover.md) | **跨账号交接**：换 WorkBuddy 账号后的启动清单、可复制的交接台词、必需资源位置（文档/探针/技能/记忆）、交接协议、往返交接 | **换账号时第一份读它** |
 | [`live/handover-manual.md`](live/handover-manual.md) | **新 Agent 自举手册**：跑起来、诊断工具箱、环境陷阱、SOP | 开工先读 |
 | [`live/memory.md`](live/memory.md) | 铁律 / 用户偏好 / 术语映射 / 环境常量 / 参考链接 | 判断「该不该这么做」时 |
-| [`live/agent-notes.md`](live/agent-notes.md) | **Agent 经验笔记（索引）** = `.workbuddy/memory/MEMORY.md` 的详细版**入口**。`#213` 把它从单文件（实测 1.78 万非空白，超 live 阈值）按主题拆成下面 7 个分册 —— **原文搬运、零信息丢失** | **先看本行**，再去对应分册 |
-| [`live/notes-collab.md`](live/notes-collab.md) | 分册·协作约定：编号唯一源 · 不建分支 · 小步提交 · 收尾必须同步的文档与阈值口径 | 定「怎么交付/归档」时 |
-| [`live/notes-probe.md`](live/notes-probe.md) | 分册·排查纪律：探针的三个维度 + 15 条「看起来对、其实在断言无关物」的教训 | 写探针 / 验收前 |
+| [`live/agent-notes.md`](live/agent-notes.md) | **Agent 经验笔记（索引）** = `.workbuddy/memory/MEMORY.md` 的详细版**入口**。`#213` 从单文件按主题拆成 7 个分册，`#263` 二次细分（`notes-probe*` / `notes-conventions-{ui,cover,highlight}` / `notes-replace-*`）—— **原文搬运、零信息丢失** | **先看本行**，再去对应分册 |
+| [`live/notes-collab.md`](live/notes-collab.md) | 分册·协作约定：编号唯一源 · 不建分支 · 小步提交 · 收尾同步五处 · 阈值口径 · 429 打断规避 · 「已定性·不做」 | 定「怎么交付/归档」时 |
+| [`live/notes-probe.md`](live/notes-probe.md) | 分册·排查纪律（通用）：探针三个维度 + 通用教训 + 页面片段外置（D8-B） | 写探针 / 验收前 |
+| [`live/notes-probe-ui.md`](live/notes-probe-ui.md) | 分册·排查纪律（UI）：浮层真实鼠标 · 滚动容器 · 断言防空转/对偶 · 端到端四坑 | 验浏览器交互时 |
 | [`live/notes-env.md`](live/notes-env.md) | 分册·环境硬约束 + 批量任务纪律：沙箱拦截清单 · 行尾混用 · 起不了子进程 · 构建保护 | 命令跑不通时 |
-| [`live/notes-conventions-ui.md`](live/notes-conventions-ui.md) | 分册·项目约定（界面）：主题三层 · 封面四条硬规则 · 字距魔数 · 发现页三态 · 列表项作者来源 | 动界面 / 封面 / 列表时 |
+| [`live/notes-conventions-ui.md`](live/notes-conventions-ui.md) | 分册·项目约定（界面）：主题三层 · 发现页三态 · 列表项作者来源 · 浮层菜单一二与朝向 | 动界面 / 列表 / 浮层时 |
+| [`live/notes-conventions-cover.md`](live/notes-conventions-cover.md) | 分册·项目约定（封面）：封面四条口径 · 竖排排版 · 四条硬规则 · 字距魔数 | 动封面时 |
+| [`live/notes-conventions-highlight.md`](live/notes-conventions-highlight.md) | 分册·项目约定（阅读）：高亮样式 vs 全局下划线 · 六种形状 · 两套浮层各关各的 | 动高亮 / 划线时 |
 | [`live/notes-conventions-data.md`](live/notes-conventions-data.md) | 分册·项目约定（数据）：阅读样式归属 · 书内搜索 · 正文偏移坐标系 · 同步策略 · 源分组 · 协议与安全边界 | 动数据流 / 同步时 |
-| [`live/notes-ops.md`](live/notes-ops.md) | 分册·服务端与源实测：「假死」真因 · GBK 源恒 0 条 · 判「源真坏」三条口径 · 流量护栏 v2 限额表 | 批量实测 / 改护栏前 |
-| [`live/notes-local-book.md`](live/notes-local-book.md) | 分册·本地书（`#202`）：四条不变量 · 解析判据 · 已知边界（`#212`） | 动本地书导入 / 阅读时 |
+| [`live/notes-ops.md`](live/notes-ops.md) | 分册·服务端与源实测：「假死」真因 · GBK 源恒 0 条 · 判「源真坏」三条口径 · 流量护栏 v2 · 服务端不可达判定 | 批量实测 / 改护栏前 |
+| [`live/notes-local-book.md`](live/notes-local-book.md) | 分册·本地书（`#202`）：四条不变量 · 解析判据 · 已知边界（`#212`/`#217`/`#228`） | 动本地书导入 / 阅读时 |
+| [`live/notes-replace.md`](live/notes-replace.md) | 分册·净化（替换）·模型：上游三层生效模型 · 「起效」定义 · 三开关 · 易错四点 | 改净化规则时 |
+| [`live/notes-replace-scope.md`](live/notes-replace-scope.md) | 分册·净化·范围：手动规则集 · 设置页 vs 阅读界面 · 本仓落地 · 为何不做 `manualReplaceRuleIds`/`scopeSource` | 同上 |
+| [`live/notes-replace-js.md`](live/notes-replace-js.md) | 分册·净化·JS：`@js:` 八要点 · 沙箱 `with(Proxy)` 套 IIFE · `$N` Java 展开 · `\b`/`\B` ICU 折算 | 改 `@js:` / 正则时 |
 | [`live/backlog.md`](live/backlog.md) | ★ **挂账任务清单 = 编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起 + 工作流约定（不建分支、完成即归档、回归主线） | **决定「做哪一项」或要指定编号时** —— 报编号即可 |
 | [`live/project-status.md`](live/project-status.md) | 当前目标、阻塞与风险、**已完成**、里程碑（**待办清单已移出到 `backlog.md`**） | 想知道「现在到哪一步了」时 |
 | [`live/dev-plan.md`](live/dev-plan.md) | 当前开发计划：范围 / 不在范围 / 任务拆解 / 验收标准 | 规划新功能时 |
 | [`live/porting-roadmap.md`](live/porting-roadmap.md) | 移植阶段路线、兼容性策略、**回滚方案** | 讨论「移植到哪一步了 / 出问题怎么退」时 |
 | [`live/legado-capability-matrix.md`](live/legado-capability-matrix.md) | Legado 能力对照摘要 + 当前缺口 | 判断「某个能力实现了没」时 |
-| [`live/engine-integration-spec.md`](live/engine-integration-spec.md) | 新引擎接入契约（RuleEngine / 统一模型 / WebView 分层 / 登录） | 新增引擎或改共享层时 |
+| [`live/engine-integration-spec.md`](live/engine-integration-spec.md) | 新引擎接入契约（`RuleEngine` 最小面 / 统一数据模型 / 筛选发现语义 / 接入 checklist） | 新增引擎或改共享层时 |
+| [`live/engine-integration-impl.md`](live/engine-integration-impl.md) | 引擎适配落地（WebView 分层渲染 / 脚本内 URL 构造 / 空结果 hint / 源登录 / Rhino 兼容 / 用户源持久化） | 同上 |
 
 ## ref/ 原始数据（只读）
 
@@ -72,10 +79,14 @@
 1. **live 只维护当前生效信息**：已完成任务、过期方案**不要原地堆积** ⇒ 生成带时间戳快照进 `archive/`。
    ★ **待办清单只允许存在一份**（`live/backlog.md`）：其它 live 文档只放**指针**，
    不在两处维护同一份清单（两份必然漂移）。
-2. **阈值触发**：live 单文件正文 > **5000 字**（目标 4500、±500 容忍，完整性优先）⇒ ① 完整内容另存带时间戳快照到 archive ② 精简 live 主文档
-   ③ 在 changelog 追加归档记录。
+2. **阈值触发**：live 单文件正文 > **5000 字**（目标 4500、±500 容忍；`#185`：**完整性优先、不为达标而压缩，
+   确需再拆分**）⇒ ① 完整内容另存带时间戳快照到 `archive/` ② 精简 live 主文档（**按主题拆到 `notes-*` 分册**
+   优于硬压）③ 在 changelog 追加归档记录。
+   ★ **护栏**：跑 **`pnpm check:docs`**（`scripts/docs-size.mjs`，`#263` 新增；口径 = **非空白字符数**，超标 `exit 1`）。
 3. **logs 到 8000 字** ⇒ 新建下一个日志文件（**`agent-changelog-<日期>.md`**），旧文件保留不动。
    ⚠️ 早期文件用的是**序号**（`202609`~`202612`，同日可有多个）⇒ 那是历史遗留，**一律保留不动**。
+   ★ **已封存 logs 文件豁免阈值**：logs 铁律「只追加、绝不修改删除已有内容」⇒ 封存日志**无法精简**，
+   只有 **mtime 最新的那个**（= 正在写的）适用 8000 并参与轮换判断（`docs-size.mjs` 已内置该豁免）。
 4. **Markdown 规范**：标准 `#`/`##`/`###` 层级，禁止大段无层级文本；大段调试输出用
    `<details><summary>…</summary>` **默认折叠**；超长 JSON/脚本/原始返回**禁止内嵌**主文档 ⇒ 存 `ref/` 并写链接。
 5. **信息分离**：live 放【结论 / 当前状态 / 生效约束 / 正在执行的计划】；过程、调试、历史变更放 `logs`/`archive`/`ref`。

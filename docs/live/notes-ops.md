@@ -52,3 +52,19 @@
   等待中的请求必须撑住事件循环，unref 会让等待者永远醒不过来（测试里报
   `Promise resolution is still pending but the event loop has already resolved`）。
 - ⚠️ **`resetTraffic()` 不许 clear 闸门对象**：可能正挂着排队的请求 ⇒ 会被永久搁死（不报错）。
+
+## 服务端不可达 / 大面积网络失败的判定（2026-10-06 `#263` 由 `handover-manual` 迁入）
+
+### 「页面全部 failed to fetch / 拒绝连接」
+**判据**：`node -e "fetch('http://127.0.0.1:3000/api/sources')…"` —— DOWN 就是 **3000 上没有服务端**
+（用户关掉了 `start-server.bat` 窗口 / 后台进程被回收），**不是代码问题**。
+
+### 「大面积网络类失败」的判定顺序（**不要先怀疑站点**）
+① **耗时指纹**（堆在 10s = undici connectTimeout；堆在 60s = 我们自己的整请求超时）② **主机离散度**
+（跨几十上百主机同时失败 ⇒ 本机侧）③ **DNS 负载探针** ④ **同机三路对照**（注意代理陷阱）
+⑤ **护栏对照**（真回归样本在限流实例下复跑，实测 `0/24 → 22/24` ⇒ 归因自伤型）。
+
+### 一眼判（`/api/diag`）
+`curl -s 127.0.0.1:3000/api/diag | python -m json.tool` → `guard`（生效护栏）/ `env`（代理事实）/
+`net`（requests / peakInFlight / bytes / truncated / throttledMs / retries / err*）/ `blocks`（事件循环阻塞点）。
+幂等 GET 在**连接阶段瞬时失败**会自动重试一次（`YUEDU_NET_RETRY`，**不重试** POST / `ENOTFOUND` / 证书错）。

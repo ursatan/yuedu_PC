@@ -37,3 +37,32 @@
 ### 已知边界（挂账 `#212`）
 epub 内嵌图片 / 封面不展示 · 只支持 txt/epub（umd/pdf/mobi/azw3/azw 未做）· 压缩包批量导入未做 ·
 epub 每章字数未统计 · 超长章节不自动拆分 · txt 目录的 `tocUrl` JS 净化刻意不做。
+
+---
+
+## ★ 未结案缺口（`#217` / `#228`，登记在 [`backlog.md`](backlog.md) §5）
+
+> `#263`（2026-10-06）二轮瘦身时从 `backlog.md` §5 **原文搬来**（信息未删，只为让编号清单达标）。
+
+### `#217` 服务端不校验 `bookUrl` 与 `originName` 的一致性
+
+⚠️ **2026-10-02 晚二次取证推翻了原结论**：原记「`originName` 落库为空 ⇒ 取正文 500 文件名越界」，
+但实测**走前端导入不复现** —— `bookUrl` 形如 `loc_book://文件名.txt` ⇒ SQLite `origin_name` 有值、
+`GET /api/local-books/content` 正常返回正文。当初判定「复现」的那次是**用 python 直接 import**，
+`bookUrl` 形如 `loc_book%00{"fileName":"…"}` ⇒ **另一种形态**。
+
+⇒ **真正的缺口是**：服务端**不校验 `bookUrl` 与 `originName` 的一致性**，任何非 `importLocalBookFile`
+途径写进去的书（脚本 / curl / 手改 DB）都会让 content 端点拿不到文件。
+**修法建议**：导入端点之外也允许写库时**强制 `originName` 由 `bookUrl` 推导**，
+或在 content 端点对「`originName` 空 ⇒ 从 `payload.fileName` 兜底」并 `warnOnce`。
+★ **判据**：`GET /api/user/books` 的 `bookUrl` 形态 与 `originName` 是否自洽。
+
+### `#228` 关掉阅读浮层重开后，从详情页点目录进正文报 500
+
+（`#227` 探针副产物，2026-10-03）症状：`detailErr = 正文加载失败：Internal Server Error`，
+`sourceId = loc_book`，payload `{index:0}`。
+
+★ **读缓存能绕过** ⇒ 「书架点封面直接进正文」正常，只有「关闭 → 重开 → 详情页点目录」这条路径暴露
+⇒ 高度怀疑 `it0` / `bookUrl` 在**重开路径**上算错（`#220` 修的是另一条赋值点）。
+★ **判据**：重开后 `GET /api/local-books/content` 的 `bookUrl` 与 `GET /api/user/books` 里那一行是否一致
++ 服务端 500 的具体堆栈。

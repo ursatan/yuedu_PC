@@ -3,6 +3,35 @@
 > 前一本 `agent-changelog-2026-10-05.md` 已 17.5KB（超 8000 阈值）⇒ 按命名规则
 > `agent-changelog-<日期>.md` 换新文件（属 `#263` 挂账的 logs 轮换，旧文件保留不动）。
 
+## `#263` docs 阈值维护（二轮）—— 全部 live 达标（2026-10-06）
+
+**结果**：`pnpm check:docs` → **超标 0 个**（此前 **8 个 live 超标**，最重 `agent-handover.md` 13233）。
+护栏 `scripts/docs-size.mjs` + `package.json` 的 `check:docs` 已就位（`#149` 交付）；口径 = **非空白字符**。
+
+**做法**（每个文件**先快照 `docs/archive/<name>-full-20261006.md` 再动**，遵循「只压长度、不删信息」）：
+
+| 文件 | 原 → 今 | 处置 |
+|---|---|---|
+| `backlog.md` | 39177 → 4999 | 已交付条目外移 `archive/backlog-done-index.md`；非编号内容移到 `notes-local-book` / `notes-collab` |
+| `project-status.md` | 37014 → 4998 | 「已完成」改为按批次索引；长结论外移 archive |
+| `agent-handover.md` | 13233 → 5000 | 与 `handover-manual`/`memory`/`notes-*` 重复处**改指针**（项目地图→README/手册；铁律→memory；环境→notes-env；429→notes-collab；回显→技能） |
+| `handover-manual.md` | 10159 → 4964 | 环境陷阱 7 条 → `notes-env.md`；服务端不可达/网络失败判定 → `notes-ops.md`；探针表压成一段 + 指针 |
+| `notes-replace.md` | 12121 → 3979 | **拆三册**：`notes-replace.md`（生效模型）+ `-scope.md`（范围/入口/取舍）+ `-js.md`（`@js:`/`\b`） |
+| `notes-probe.md` | 9652 → 3765 | **拆两册**：`notes-probe.md`（通用 + D8-B）+ `notes-probe-ui.md`（UI/端到端） |
+| `notes-conventions-ui.md` | 8098 → 2921 | **拆三册**：`-ui` + `-cover.md` + `-highlight.md` |
+| `engine-integration-spec.md` | 7778 → 3235 | **拆两册**：`-spec.md`（契约面）+ `-impl.md`（适配落地） |
+| `porting-roadmap.md` | 6791 → 4222 | §6 风险清单并入 `dev-plan.md` §6（同一份风险不两处维护）；§3 阶段表逐行压缩 |
+| `dev-plan.md` | 5532 → 4647 | 删「当前计划」漂移清单（已交付项 → archive 索引）；订正「当前正在执行」`#143` → `#209`/`#210` |
+
+**顺手订正的过时信息**：`agent-changelog-YYYYMM.md` → `agent-changelog-<日期>.md`；`live >4500 字` → 目标 4500 /
+容忍 5000；`D1`~`D4` → `D1`~`D8` 结案、下次 `D9` 起；RSS 入口「需先隐藏」→ `#156` 已交付。
+
+**新增 live 分册 6 个**：`notes-probe-ui.md` · `notes-conventions-{cover,highlight}.md` ·
+`notes-replace-{scope,js}.md` · `engine-integration-impl.md`（均由拆分而来，内容分册保留 —— 拆分类**无需**快照）。
+
+**归档快照 8 个**：`archive/{agent-handover,handover-manual,notes-replace,notes-probe,notes-conventions-ui,
+engine-integration-spec,porting-roadmap,dev-plan}-full-20261006.md`（+ 早前 `backlog-full` / `project-status-full`）。
+
 ## 用户四条 —— 2026-10-06（`#296` · `D8`=B · `#167` · `#208`⑤）
 
 用户原话：「1，D8->B方案；2，…login-window 偶发 1 条失败…#167问题是有遗留么？；

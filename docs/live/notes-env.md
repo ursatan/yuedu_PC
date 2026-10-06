@@ -48,6 +48,24 @@
 - `apps/web` 现在**有类型检查**（`vue-tsc`，`pnpm -r typecheck` 已覆盖 6 包）；该仓 tsconfig **不继承 base**。
 - `WORKER_SRC` / `URL_PREP_SOURCE` 是模板字符串源码，注释里**禁反引号**；改完立刻 typecheck。
 
+### 本机特有陷阱（2026-10-06 `#263` 由 `handover-manual` 迁入；那里只留索引）
+
+- **CDP 三件套坑**（改登录窗口前必读）：① browser target 上**没有 Network 域**（要先
+  `Target.attachToTarget(flatten)`）；② `Runtime.evaluate` 在页面加载中不应答（等 3s：5s 超时 → 13ms）；
+  ③ **不能用命令行 URL 开页面**，必须 `Target.createTarget({url})`；所有 CDP 命令都要加超时。
+- **测试里起本地 HTTP 服务必须收连接**（`server.closeAllConnections?.()` 再 `close()`），否则整轮挂死。
+- **tsx/ESM 下没有全局 `require`**，被 `try/catch` 吞掉后**静默降级** ⇒ core 里一律静态 `import`。
+- **JS 语法错自带定位**：`core/selector/js-error.ts` 的 `explainJsError` 拼「出错行 | 源文本 | 尖号」⇒ 照那行查规则。
+- **单文件 ESM bundle 不能引入「顶层读 `__dirname` 的带二进制资源包」**（如 `@cwasm/webp`）—— 会把服务端
+  搞成起不来。更稳的做法是把资源**内联成源码常量**（base64 + 同步实例化）。验证要**直接起服务端**，
+  别只跑单测（单测走 tsx，暴露不了 `__dirname`）。
+- **`v-html` 注入的 HTML 没有 scoped 属性** ⇒ 组件 `<style scoped>` 里针对它的**后代选择器整条失效**，
+  必须写 `:deep(...)`。★ 曾被探针抓到（`getComputedStyle(发音按钮).cursor` 仍为 `default`）——
+  只靠肉眼看「图好像显示了」会漏掉这类问题。
+- **本机网络层会给「未命中」的外站请求回一句占位文案**（实测抓 `zdic.net/hans/她犹` 得 404 + 18 字节
+  `route snapshot 不存在`）⇒ 看到**不像站点风格的短文案**先怀疑网络层/代理。★ 字典类探针要**选真实
+  存在的词条**，或干脆**自起本地站点**（`tmp/probe-dict-html.mjs` 就是这么做的）来获得确定性。
+
 ## 批量任务纪律（用户明确要求）
 限带宽 ≤线路 30% · 静默后台跑（`> tmp/<日期>.log 2>&1 &`）· 跑前 `/api/diag?reset=1`、跑后复核 ·
 **跑批量期间禁止并发其它网络请求**，否则整轮样本作废。

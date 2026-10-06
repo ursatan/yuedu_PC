@@ -34,6 +34,8 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 ### 通用 / 工程
 - 「**typecheck 0 错**」要**写明跑了哪几包**（`#264` 漏跑 core ⇒ `#265` 才暴露）；测试文件也在 `pnpm -r typecheck` 内。
 - **保留原行尾**（本仓 CRLF/LF **混用**）：能用 Edit 就别用脚本；脚本传 `newline=''`；改完核 `git diff --stat`。
+- ★★ **读中文别用 shell 文本工具**（`#263`）：本机 `sed`/`cut` 切中文会破坏 UTF-8（输出 `鏀�绾匡紙鐢ㄦ埛`）⇒ 一律 Read 工具。
+- ★★ **块注释里写 `notes-*/x` 会让 `*/` 提前结束注释**（`#263` 自己踩）⇒ `SyntaxError: Unexpected identifier`；写成 `notes-xxx / x`。
 - **模板串源码注释禁反引号**（累计 7 次）⇒ 已有 `pnpm check:probes`；★ **`D8`=B 已根治**（`d25f425`，页面片段外置）。
 - ★★ **脚本内禁用 `execFileSync`/`spawnSync`**（本机同步 spawn `EBUSY`、输出全空 ⇒ 像「全部文件语法错」）⇒ 必须异步 `spawn`。
 - ★★ **别在仓库 `tmp/` 建 SQLite 库** ⇒ 卡死在 `migrate()`（同步阻塞事件循环、**无报错**）⇒ 用 `scripts/_probe-env.mjs` `probeTmp()`。
@@ -113,9 +115,11 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - 沙箱拦 `reg.exe`/`Add-Type`/bash 调 PS；PS 输出要 `Out-File` 落盘再 Read；长驻走 `run_in_background`。
 
 ### docs
-- ★ **阈值严重超**（`project-status.md` ~20000 · `backlog.md` ~40000；阈值 live 5000 / logs 8000）⇒ 已登记 **`#263`**（待办，越拖越贵）。
+- ★ **`#263` 已于 2026-10-06 交付**：`pnpm check:docs`（`scripts/docs-size.mjs`）**超标 0 / 64**；口径 = **非空白字符**，live 容忍 **5000**。
+  ★★ **已封存 logs 文件豁免**（logs 只追加 ⇒ 无法精简）：只有 **mtime 最新**的那个适用 8000。
+  ★★ **放宽口径**：完整性优先、**确需再拆分**（拆到 `notes-*` 分册**优于硬压**）。
 - **logs 命名 = `agent-changelog-<日期>.md`**（用户 2026-10-04 拍板，**不是** `YYYYMM`；同日再加 `-2`）；旧 `202609`~`202612` **保留不动**；**logs 只追加**。
 
 ## 索引
-`docs/live/agent-notes.md` → 8 个 `notes-*.md` · `.workbuddy/memory/topics/` = 主题长文（`00` 铁律 / `10` 架构 / `20` RULE_PARSE / `30` 沙箱 / `40` 反爬 / `50` DOM / `60` 存储 / `80` 基线 / `90` 环境）。
+`docs/live/agent-notes.md` → 14 个 `notes-*.md`（`#263` 二次细分后）· `.workbuddy/memory/topics/` = 主题长文（`00` 铁律 / `10` 架构 / `20` RULE_PARSE / `30` 沙箱 / `40` 反爬 / `50` DOM / `60` 存储 / `80` 基线 / `90` 环境）。
 技能：`legado-source-triage` · `yuedu-ui-probe` · `yuedu-batch-baseline` · `legado-entity-contract` · `numbered-backlog-workflow` · `pnpm-symlink-doctor` · `tool-echo-integrity`。
