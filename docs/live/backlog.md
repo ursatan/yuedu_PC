@@ -37,7 +37,8 @@
 
 **当前 = 主线 Phase 1~8（`#201`~`#210`）+ `#263` + `#299` 均交付。**
 
-**用户主线（2026-10-06 拍板）：`#211`（RSS）→ `#212`（本地书）→ `#217` → `#228` → `#151`。**
+**用户主线（2026-10-07 拍板）：`#211`（RSS）→ `#304` → `#305` → `#306` → `#212`（本地书）→ `#217` → `#228` → `#151`。**
+`#211` 前三批已交付（列表规则 / 正文规则 / URL 语义），剩余归 `#304`~`#306`。
 `#299` 顺带重打 portable exe（**桌面端 4/5 待复验**）；`#210`/`#302` 改过服务端 ⇒ **3000 需重启**。
 
 ---
@@ -54,7 +55,12 @@
 | **`#210`** | 自动化与运维：定时更新 / 崩溃日志 / 性能面板 | ✅ 10-06 交付（单测 70/70 · 冒烟 10/10 · **需重启 3000**） | Phase 8 |
 | **`#299`** | 支线：阅读最大化布局 + `#209` 验收处置 / 重打包 | ✅ 10-06：探针 22/22 · exe 重打包；桌面端 4/5 待复验 | 用户 Add |
 | **`#211`** | **RSS 引擎**（上游 `RssSource.kt` 45 字段 + 三解析入口）| 🔶 **第一批已交付 10-06**：`packages/engine-rss`（模型/detect/compile + `RssParserDefault` 移植 + 五动作 default 路径）；facade `rss` 格式 + hub 注册。**第二批已交付 10-06**：`RssParserByRule` 规则引擎（`parser/rss-rule.ts`，core `AnalyzeRule` 复用）+ `env.ts`（hybrid 求值器 / source 桩 / `buildFeedUrl`：`<js>`→`::`→`{{}}`→相对补全，对齐 RssViewModel+AnalyzeUrl）+ `{{page}}` 模板翻页；源级 header 注入；单测 **26/26** · 冒烟 **16/16**（语料 236 规则源 URL 可构建 **226/236**）。**第三批已交付 10-07**：`ruleContent` 正文规则（抓内容页 + `nextContentUrl` 单条链式/多条并发追页，上限 20 页）+ 图片型抓页抽图 + core 新增 `AnalyzeEnv.rssData`（RSS 文章实体注入，`rssArticle.*` 可用）；单测 **32/32** · 冒烟 **6/6** · core **512/512** · legado **224/224** 零回归。**剩余**：webView 型（已显式门控）· `ruleNextPage` 规则型跨页通道（需 page.nextUrl 契约，已留痕降级）· 订阅 UI | Phase 5 |
-| **`#212`** | **本地书增强**：epub 内嵌图/封面 · umd/pdf/mobi/azw3 · 压缩包批量导入 · epub 每章字数 · 超长章节拆分 · txt `tocUrl` JS 净化（★ 上游会执行，本仓**刻意不执行外来文件里的脚本**） | ⬜ 待办 | Phase 4 残项 |
+| **`#304`** | **RSS 订阅 UI**（前端入口：订阅列表 / 文章列表 / 阅读正文）——引擎三批能力已就位但**界面无入口**，用户用不到也无法验收 | ⬜ 待办（**#211 后第 1 项**） | Phase 5 |
+| **`#305`** | **RSS webView 型源**（startHtml / shouldOverrideUrlLoading / injectJs / style）：接 `ctx.webRenderer`（CDP）渲染；未接前保持显式 UNSUPPORTED 门控 | ⬜ 待办（**#304 之后**，投入大） | Phase 5 |
+| **`#306`** | **跨页通道**：`UnifiedListResult.page.nextUrl` 契约 + server 透传 + 前端携带 ⇒ 让 `ruleNextPage` 规则型源真能翻页（现为留痕降级 hasMore=false） | ⬜ 待办（**#305 之后**，跨三层） | Phase 5 |
+| **`#212`** | **本地书增强**：epub 内嵌图/封面 · umd/pdf/mobi/azw3 · 压缩包批量导入 · epub 每章字数 · 超长章节拆分 · txt `tocUrl` JS 净化（★ 上游会执行，本仓**刻意不执行外来文件里的脚本**） | ⬜ 待办（**`#306` 之后**，回拍板主线） | Phase 4 残项 |
+
+> ★ **用户 10-07 拍板**：`#211` 剩余三块**全部做、按顺序**，即 **`#304` → `#305` → `#306`**，完成后回主线 **`#212`**。
 
 > 引擎侧字段缺口见 [`legado-capability-matrix.md`](legado-capability-matrix.md)：**真缺口只剩 1 项**（`SearchRule` 的 1 个字段）。
 

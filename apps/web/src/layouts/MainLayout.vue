@@ -73,8 +73,9 @@ const groups: Array<{ title: string; items: NavItem[] }> = [
     items: [
       { path: '/discovery/books', label: '书院 · 书源', shortLabel: '书院', icon: '❖' },
       { path: '/discovery/video', label: '影院 · 影视源', shortLabel: '影院', icon: '▣' },
-      // `#156`：RSS 没有引擎（Phase 5）⇒ 徽标别写「Beta」（那像是在测的新功能），直接写明「未实现」
-      { path: '/discovery/rss', label: 'RSS 订阅（引擎未实现）', shortLabel: 'RSS', icon: '≋', badge: '未实现' },
+      // `#304`（2026-10-07）：RSS 引擎三批已交付（列表规则 / 正文规则 / URL 语义）⇒ 徽标从
+      // 「未实现」改为「新」（仍是新能力，让用户知道它能用但刚上线），标签不再写「引擎未实现」。
+      { path: '/discovery/rss', label: 'RSS 订阅', shortLabel: 'RSS', icon: '≋', badge: '新' },
     ],
   },
   {
