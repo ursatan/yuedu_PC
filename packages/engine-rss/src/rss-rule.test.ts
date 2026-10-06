@@ -202,3 +202,89 @@ test('header：源级 JSON header 注入请求', async () => {
   assert.equal(ua, 'XApp/1.0');
   assert.equal(log[0]!.headers['X-Token'], 'abc');
 });
+
+// ---------------------------------------------------------------------------
+// 第三批：content 正文规则（ruleContent）+ nextContentUrl 追页
+// ---------------------------------------------------------------------------
+
+const ART1 = `<html><body><div class="content"><p>正文第一段</p><p>正文第二段</p></div>
+<a class="next" href="/a1?p=2">下一页</a></body></html>`;
+const ART2 = `<html><body><div class="content"><p>正文第三段</p></div></body></html>`;
+
+test('content：无内嵌正文 + ruleContent ⇒ 抓内容页解析成段落', async () => {
+  const rule = compile({ ruleContent: '.content@html' });
+  const log: Array<{ url: string }> = [];
+  const engine = new RssEngine();
+  const c = await engine.content(
+    rule,
+    { action: 'content', id: JSON.stringify({ title: '文章一', link: 'https://api.test/a1' }) },
+    makeCtx(makeHttp({ '/a1': ART1 }, log as never)),
+  );
+  assert.equal(c.paragraphs.length, 2);
+  assert.equal(c.paragraphs[0], '正文第一段');
+  assert.ok(log.some((e) => e.url === 'https://api.test/a1'));
+});
+
+test('content：nextContentUrl 单条链式追页 → 两页拼接', async () => {
+  const rule = compile({ ruleContent: '.content@html', nextContentUrl: '.next@href' });
+  const pages: Record<string, string> = { '/a1?p=2': ART2, '/a1': ART1 };
+  const engine = new RssEngine();
+  const c = await engine.content(
+    rule,
+    { action: 'content', id: JSON.stringify({ title: '文章一', link: 'https://api.test/a1' }) },
+    makeCtx(makeHttp(pages, [])),
+  );
+  assert.deepEqual(c.paragraphs, ['正文第一段', '正文第二段', '正文第三段']);
+});
+
+test('content：nextContentUrl 多条 ⇒ 并发追页（首后全页）', async () => {
+  const multi = ART1.replace('<a class="next" href="/a1?p=2">下一页</a>',
+    '<a class="next" href="/p2">2</a><a class="next" href="/p3">3</a>');
+  const rule = compile({ ruleContent: '.content@html', nextContentUrl: '.next@href' });
+  const pages: Record<string, string> = { '/a1': multi, '/p2': ART2, '/p3': ART1 };
+  const engine = new RssEngine();
+  const c = await engine.content(
+    rule,
+    { action: 'content', id: JSON.stringify({ title: '文章一', link: 'https://api.test/a1' }) },
+    makeCtx(makeHttp(pages, [])),
+  );
+  // 首页 2 段 + /p2（ART2 1 段）+ /p3（ART1 2 段）= 5 段，说明后续页**都被取回**且按顺序拼接
+  assert.equal(c.paragraphs.length, 5);
+});
+
+test('content：图片型（type=1）抓页后抽图', async () => {
+  const imgs = `<html><body><div class="content"><img src="https://api.test/p1.jpg"><img src="https://api.test/p2.jpg"></div></body></html>`;
+  const rule = compile({ ruleContent: '.content@html' });
+  const engine = new RssEngine();
+  const c = await engine.content(
+    rule,
+    { action: 'content', id: JSON.stringify({ title: '图集', type: 1, image: 'https://api.test/cover.jpg', link: 'https://api.test/g1' }) },
+    makeCtx(makeHttp({ '/g1': imgs }, [])),
+  );
+  assert.equal(c.imageStyle, 'FULL');
+  assert.deepEqual(c.paragraphs, ['https://api.test/cover.jpg', 'https://api.test/p1.jpg', 'https://api.test/p2.jpg']);
+});
+
+test('content：有内嵌正文 → 不抓内容页（上游 description 优先）', async () => {
+  const rule = compile({ ruleContent: '.content@html' });
+  const log: Array<{ url: string }> = [];
+  const engine = new RssEngine();
+  const c = await engine.content(
+    rule,
+    { action: 'content', id: JSON.stringify({ title: 't', link: 'https://api.test/a1', description: '<p>内嵌段</p>' }) },
+    makeCtx(makeHttp({ '/a1': ART1 }, log as never)),
+  );
+  assert.deepEqual(c.paragraphs, ['内嵌段']);
+  assert.equal(log.length, 0, '有内嵌正文时不应请求内容页');
+});
+
+test('content：rssArticle 实体注入生效（规则可读文章字段）', async () => {
+  const rule = compile({ ruleContent: '<js>rssArticle.title</js>' });
+  const engine = new RssEngine();
+  const c = await engine.content(
+    rule,
+    { action: 'content', id: JSON.stringify({ title: '我是标题', link: 'https://api.test/a1' }) },
+    makeCtx(makeHttp({ '/a1': ART1 }, [])),
+  );
+  assert.deepEqual(c.paragraphs, ['我是标题']);
+});

@@ -141,6 +141,11 @@ export function makeRssEnv(
   ctx: EngineContext,
   rule: RssSourceRule,
   baseUrl: string,
+  /**
+   * RSS 文章实体字段（`rssArticle`）—— 上游 `AnalyzeRule(rssArticle, rssSource)` 的 ruleData。
+   * 只在正文阶段有值（列表阶段还没有单篇文章）。
+   */
+  rssData?: Record<string, unknown>,
 ): AnalyzeEnv {
   const sourceHeaders = () => parseSourceHeaders(rule);
   const javaExtra: Record<string, unknown> = {
@@ -182,6 +187,7 @@ export function makeRssEnv(
     variables: ctx.variables,
     javaExtra,
     sourceData: makeRssSourceStub(ctx, rule, sourceHeaders),
+    ...(rssData ? { rssData } : {}),
     jsEvalSync: createJsEvaluator(syncEvalOpts),
     jsEval: createHybridJsEvaluator({
       ...syncEvalOpts,

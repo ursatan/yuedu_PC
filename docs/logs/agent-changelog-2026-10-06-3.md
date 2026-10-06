@@ -47,3 +47,21 @@
   `#211` 两批 + userData 修复。构建坑：electron-builder 删 staging 被 safe-delete shim 拦 + 旧 win-unpacked
   的 app.asar 锁死（已知残余）⇒ 改 `-c.directories.output=release-build` 绕开，产物归位后清目录。
 - bundle 已重打 ⇒ **需重启 3000**；剩余：`ruleContent` 正文规则（下一批）· webView 型 · 订阅 UI。
+
+## 2026-10-07 凌晨①：`#211` 第三批（ruleContent 正文规则）+ asar 锁死取证
+
+- **正文规则**（`engine.ts` content）：对齐上游 `ReadRssViewModel.resolveRssReadLoadTarget`（:46-59）——
+  description 非空**直接用**（不抓内容页）→ ruleContent 非空抓 link 页 → 否则 webView（本仓显式 UNSUPPORTED）。
+  `fetchArticleContent` 对齐 `Rss.getContentAwait + analyzeContentPage`：`AnalyzeUrl(link, baseUrl=origin)`
+  抓页 → `getString(ruleContent)` → `nextContentUrl` 追页（**单条链式** visited 去重 + 上限 20 页；
+  **多条并发** Promise.all；仅源/文章 type 均为 0 时启用；`join("\n")` 拼接）。图片型（type=1）抓页后抽图直出。
+- **core 契约层**：新增 `AnalyzeEnv.rssData`（bindings 的 `rssArticle` 与 worker 的 `__yueduRssFields`
+  都从它注入）——上游 `AnalyzeRule(ruleData=rssArticle)` 的语义；此前 rssArticle 是**恒空桩**，
+  RSS 正文规则里读文章字段必然空串（静默失败形态）。默认 undefined ⇒ 书源引擎行为不变。
+  ⚠️ 本仓 `getStringList` 无 `isUrl` 参数（书源共用不改）⇒ nextContentUrl 在 RSS 侧自行 `resolveUrl` 绝对化。
+- **验证**：单测 **32/32**（新增 6：ruleContent 抓页 / 链式追页 / 并发追页 / type=1 抽图 /
+  内嵌优先不抓页 / rssArticle 注入）· 冒烟 **6/6** · **core 512/512 · legado 224/224 零回归** · 全仓 typecheck 0 错。
+- **asar 锁死取证**（用户 Ask）：实测两个 asar **仍被锁**（独占 File.Open 失败），
+  候选持有者 = Defender（MsMpEng/NisSrv）+ Windows 搜索索引（SearchIndexer/SearchProtocolHost）；
+  Agent 侧 PowerShell **无管理员权限**（停 WSearch 服务 / 加 Defender 排除项均被拒）⇒ 需用户管理员执行。
+- bundle 已重打 ⇒ **需重启 3000**；`#211` 剩余：webView 型 · 跨页通道 · 订阅 UI。

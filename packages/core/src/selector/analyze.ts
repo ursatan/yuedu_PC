@@ -1329,7 +1329,8 @@ export class AnalyzeRule {
       // 其余字段走可下钻空桩（未知字段返空串）。
       book: entityStub(this.env.bookData),
       chapter: entityStub(this.env.chapterData),
-      rssArticle: entityStub(),
+      // rssArticle：RSS 正文规则的 ruleData 就是文章实体（见 AnalyzeEnv.rssData 注释）
+      rssArticle: entityStub(this.env.rssData),
       // Legado AnalyzeRule.kt:898,903,905,907 —— source/title/nextChapterUrl/fromBookInfo
       source: entityStub(this.env.sourceData),
       // 可克隆字段快照：让「会发同步 HTTP 的脚本」能进 worker（L1 的 execFileSync 阻塞事件循环）。
@@ -1339,7 +1340,7 @@ export class AnalyzeRule {
       // 与 `entityStub(undefined)` 语义一致；否则 chapter 常因无数据而漏发 → 整条链回 L1。
       [BOOK_FIELDS_KEY]: this.env.bookData ?? {},
       [CHAPTER_FIELDS_KEY]: this.env.chapterData ?? {},
-      [RSS_FIELDS_KEY]: {},
+      [RSS_FIELDS_KEY]: this.env.rssData ?? {},
       title: (this.env.chapterData?.['title'] as string | undefined) ?? undefined,
       nextChapterUrl: (this.env.variables.get('nextChapterUrl') as string | undefined) || undefined,
       fromBookInfo: this.env.fromBookInfo ?? false,

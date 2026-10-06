@@ -115,6 +115,8 @@ export interface RssSourceRule {
   ruleImage: string | null;
   ruleLink: string | null;
   ruleContent: string | null;
+  /** 正文下一页（保存型字段，运行期 AnalyzeUrl 会写它）——本仓只在正文追页时**读** */
+  nextContentUrl: string | null;
   /** 0网页 / 1图片 / 2视频 */
   type: number;
   searchUrl: string | null;
@@ -148,6 +150,7 @@ export function compileRssSource(raw: RssSourceRaw): RssSourceRule {
     ruleImage: raw.ruleImage?.trim() || null,
     ruleLink: raw.ruleLink?.trim() || null,
     ruleContent: raw.ruleContent?.trim() || null,
+    nextContentUrl: raw.nextContentUrl?.trim() || null,
     type: typeof raw.type === 'number' ? raw.type : 0,
     searchUrl: raw.searchUrl?.trim() || null,
     // webView 深水区（enableJs/injectJs/startHtml/style/shouldOverrideUrlLoading）：

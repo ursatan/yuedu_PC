@@ -66,6 +66,14 @@ export interface AnalyzeEnv {
   bookData?: Record<string, unknown>;
   chapterData?: Record<string, unknown>;
   /**
+   * RSS 文章实体字段（`RssArticle`——origin/sort/title/link/pubDate/description/image/type）。
+   *
+   * 上游 `Rss.analyzeContentPage` 用 `AnalyzeRule(rssArticle, rssSource)` —— **ruleData 就是 rssArticle**，
+   * 所以 ruleContent / nextContentUrl 规则里能读文章字段（本仓 bindings 的 `rssArticle.*`、worker 的
+   * `__yueduRssFields`）。不注入 ⇒ RSS 正文规则里的 `rssArticle.link` 恒为空串（静默失败形态）。
+   */
+  rssData?: Record<string, unknown>;
+  /**
    * 源实体（Legado `bindings["source"] = source`，AnalyzeRule.kt:898）——
    * 源脚本常写 source.bookSourceUrl / source.loginUrl / source.getKey()。
    */

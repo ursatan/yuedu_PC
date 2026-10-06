@@ -18,6 +18,8 @@
 
 import {
   EngineError,
+  AnalyzeRule,
+  resolveUrl,
   type RuleEngine,
   type EngineAction,
   type EngineErrorCode,
@@ -239,22 +241,89 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     }
     const body = p.content || p.description || '';
     // 图片型：正文 = 图片 URL 序列（对齐上游 type=1 走图片阅读器）
-    if (p.type === 1) {
-      const imgs = body ? extractImageUrls(body) : [];
+    if (p.type === 1 && body) {
+      const imgs = extractImageUrls(body);
       if (p.image && !imgs.includes(p.image)) imgs.unshift(p.image);
       return { title: p.title, paragraphs: imgs, imageStyle: 'FULL' };
     }
+    // 上游 resolveRssReadLoadTarget（ReadRssViewModel.kt:46-59）：description 非空 ⇒ **直接用**，
+    // 不抓内容页 —— 本仓与之同序（内嵌正文优先）。
     if (body) {
       return { title: p.title, paragraphs: htmlToParagraphs(body) };
     }
-    // 无内嵌正文 + ruleContent 为空 ⇒ 上游 webView 渲染 link —— 本批不支持，显式报
+    // 无内嵌正文 + ruleContent 为空 ⇒ 上游 webView 渲染 link —— 本引擎不支持，显式报
     if (!rule.ruleContent) {
       throw err('UNSUPPORTED_ACTION', 'parse', rule.sourceUrl,
         '文章无内嵌正文且源为 webView 型阅读（ruleContent 为空），本引擎暂不支持', undefined, ctx.trace.tail(20));
     }
-    // ruleContent 规则解析留后续批次（RssParserByRule）
-    throw err('UNSUPPORTED_ACTION', 'parse', rule.sourceUrl,
-      '正文规则解析（ruleContent）将在后续批次支持', rule.ruleContent ?? undefined, ctx.trace.tail(20));
+    if (!p.link) {
+      throw err('RULE_PARSE', 'parse', rule.sourceUrl, '文章缺少 link，无法抓取内容页');
+    }
+    // ruleContent 正文规则解析（上游 Rss.getContentAwait + analyzeContentPage）
+    const raw = await this.fetchArticleContent(ctx, rule, p);
+    if (p.type === 1) {
+      const imgs = extractImageUrls(raw);
+      if (p.image && !imgs.includes(p.image)) imgs.unshift(p.image);
+      return { title: p.title, paragraphs: imgs, imageStyle: 'FULL' };
+    }
+    return { title: p.title, paragraphs: htmlToParagraphs(raw) };
+  }
+
+  /**
+   * 抓内容页 + ruleContent 解析 + nextContentUrl 追页（对齐 Rss.kt:112-169,216-242）
+   *
+   *  - 请求：`AnalyzeUrl(link, baseUrl=origin)`（源级 header 注入）；
+   *  - 解析：`AnalyzeRule(ruleData=rssArticle).setContent(body).setBaseUrl(getAbsoluteURL(origin, link))`；
+   *  - 追页：`nextContentUrl` 且源/文章 type 均为 0 ⇒ getStringList(isUrl=true)
+   *    —— 单条走链式追页（visited 去重 + 上限），多条并发；结果按 `join("\n")` 拼接。
+   */
+  private async fetchArticleContent(
+    ctx: EngineContext,
+    rule: RssSourceRule,
+    p: Partial<ChapterPayload>,
+  ): Promise<string> {
+    const MAX_PAGES = 20;
+    const first = await this.fetchContentPage(ctx, rule, p, p.link!);
+    const chunks = [first.chunk];
+    if (first.nexts.length === 1) {
+      // 链式追页（上游 while + visited 去重）
+      const visited = new Set([p.link!]);
+      let next = first.nexts[0]!;
+      while (next && visited.add(next) && chunks.length < MAX_PAGES) {
+        const page = await this.fetchContentPage(ctx, rule, p, next);
+        chunks.push(page.chunk);
+        next = page.nexts[0] ?? '';
+        if (!next) break;
+      }
+    } else if (first.nexts.length > 1) {
+      // 并发追页（上游 mapAsync(threadCount)）
+      const rest = first.nexts.slice(0, MAX_PAGES - 1);
+      const pages = await Promise.all(rest.map((u) => this.fetchContentPage(ctx, rule, p, u)));
+      for (const pg of pages) chunks.push(pg.chunk);
+    }
+    return chunks.join('\n');
+  }
+
+  /** 单页：抓 → ruleContent 解析 → nextContentUrl 列表（绝对化基准 = 当前页 URL） */
+  private async fetchContentPage(
+    ctx: EngineContext,
+    rule: RssSourceRule,
+    p: Partial<ChapterPayload>,
+    url: string,
+  ): Promise<{ chunk: string; nexts: string[] }> {
+    const env = makeRssEnv(ctx, rule, url, { ...p } as Record<string, unknown>);
+    const body = await this.fetchText(ctx, rule, url);
+    // 上游 analyzeContentPage：setBaseUrl(getAbsoluteURL(rssArticle.origin, baseUrl))
+    const base = resolveUrl(rule.sourceUrl, url);
+    const ar = new AnalyzeRule(env).setContent(body, base);
+    const chunk = await ar.getString(rule.ruleContent!);
+    let nexts: string[] = [];
+    if (rule.type === 0 && (p.type ?? 0) === 0 && rule.nextContentUrl) {
+      // 上游 getStringList(nextContentUrl, isUrl = true)：本仓 getStringList 无 isUrl ⇒ 自行绝对化
+      const list = await ar.getStringList(rule.nextContentUrl);
+      nexts = list.map((u) => (u ? resolveUrl(base, u) : '')).filter(Boolean);
+    }
+    return { chunk, nexts };
   }
 }
 
