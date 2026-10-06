@@ -15,7 +15,15 @@ import { useReplaceRulesStore } from '../stores/replaceRules';
 import { useDictStore } from '../stores/dict';
 import { getSnapshot, importSnapshot } from '../user-data';
 import type { ImportResult } from '@yuedu/core/contract';
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+// `#208` ⑤ UI 集成：WebDAV 同步 + 源分享（直链上传规则）
+import {
+  getWebDav, putWebDav, deleteWebDav, testWebDav, syncWebDav,
+  listWebDavBackups, webDavBackup, webDavRestore,
+  getDirectLinkState, putDirectLinkRule, resetDirectLinkRule, testDirectLink,
+  type WebDavPublicConfig, type WebDavSyncReport, type WebDavBackupItem,
+  type DirectLinkState, type DirectLinkTestOutcome,
+} from '../api';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 const st = useSourcesStore();
 const reader = useReaderStore();
@@ -193,6 +201,8 @@ const SECTIONS = [
   { id: 'playback', name: '播放' },
   { id: 'network', name: '服务与网络' },
   { id: 'backup', name: '数据备份' },
+  // `#208` ⑤：源分享（直链上传规则 —— 决定「分享口令」把源文件传到哪个网盘）
+  { id: 'share', name: '源分享' },
   { id: 'about', name: '关于' },
 ];
 const section = ref('appearance');
@@ -363,6 +373,266 @@ function exportCookies() {
   a.download = '';
   a.click();
 }
+
+/* ═══════════ `#208` ⑤ WebDAV 同步（设置页真实现） ═══════════
+ *
+ * 三条界面纪律（都是从服务端语义反推的，别改）：
+ *  ① **密码框回显恒为空**（服务端 `publicWebDavConfig` 抹掉了它）⇒ 空着保存**不会**把密码冲掉
+ *     （服务端 `PUT /api/webdav` 有「新密码为空且有旧配置 ⇒ 沿用旧密码」的保护）。
+ *     所以占位文案必须说清「留空 = 不改」，否则用户会以为保存把密码弄丢了。
+ *  ② **「测试连接」失败也回 200** ⇒ 界面上「密码不对 / 连不上 / 不是 WebDAV」必须分开显示，
+ *     塌成一句「测试失败」等于把排障线索扔掉。
+ *  ③ **恢复是破坏性操作** ⇒ 必须二次确认，且确认文案里写明「覆盖现有数据、建议先备份」。
+ */
+
+const wd = ref<WebDavPublicConfig>({
+  url: '', username: '', password: '', dir: '', authEncoding: 'utf-8', hasPassword: false,
+});
+const wdConfigured = ref(false);
+/** 「同步阅读进度」开关。⚠️ 它在 `WebDavState` 上、**不在** config 里（见服务端 `WebDavState`） */
+const wdSyncProgress = ref(true);
+/** 是否已从服务端读过一次（没读过就不显示「还没配置」那种断言式文案） */
+const wdLoaded = ref(false);
+const wdBusy = ref('');
+const wdMsg = ref<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+const syncReport = ref<WebDavSyncReport | null>(null);
+const backups = ref<WebDavBackupItem[]>([]);
+const backupWithChapters = ref(false);
+
+function wdSay(kind: 'ok' | 'warn' | 'err', text: string): void {
+  wdMsg.value = { kind, text };
+}
+
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(2)} MB`;
+}
+function fmtTime(ms: number): string {
+  if (!ms) return '—';
+  return new Date(ms).toLocaleString();
+}
+
+async function loadWebDav(): Promise<void> {
+  try {
+    const s = await getWebDav();
+    wdConfigured.value = s.configured;
+    wd.value = { ...s.config };
+    wdSyncProgress.value = s.syncProgress;
+    wdLoaded.value = true;
+  } catch (e) {
+    wdSay('err', '读不到 WebDAV 配置：' + (e instanceof Error ? e.message : String(e)));
+    wdLoaded.value = true;
+  }
+}
+
+async function saveWebDav(): Promise<void> {
+  wdBusy.value = 'save';
+  try {
+    const s = await putWebDav({ config: wd.value, syncProgress: wdSyncProgress.value });
+    wdConfigured.value = s.configured;
+    wd.value = { ...s.config };
+    wdSyncProgress.value = s.syncProgress;
+    wdSay(s.configured ? 'ok' : 'warn', s.configured
+      ? '已保存。建议点「测试连接」确认真能连上（连不上的配置只会在同步时才暴露）。'
+      : '已保存，但账号或密码还是空的 ⇒ 仍算「未配置」，同步会拒绝执行。');
+  } catch (e) {
+    wdSay('err', '保存失败：' + (e instanceof Error ? e.message : String(e)));
+  } finally {
+    wdBusy.value = '';
+  }
+}
+
+async function testWebDavConn(): Promise<void> {
+  wdBusy.value = 'test';
+  try {
+    const r = await testWebDav(wd.value);
+    if (r.ok) wdSay('ok', '✓ 连接成功（服务器认了这份账号密码）');
+    else {
+      const why = r.kind === 'unauthorized' ? '账号或密码不对（401）'
+        : r.kind === 'unreachable' ? '连不上这个地址（DNS / 端口 / 证书）'
+        : r.kind === 'not-webdav' ? '这个地址不是 WebDAV 服务（它没回 DAV 响应）'
+        : '账号密码还没填齐';
+      wdSay('err', `${why}：${r.detail}`);
+    }
+  } catch (e) {
+    wdSay('err', '测试失败：' + (e instanceof Error ? e.message : String(e)));
+  } finally {
+    wdBusy.value = '';
+  }
+}
+
+async function delWebDav(): Promise<void> {
+  if (!window.confirm('删除 WebDAV 配置？云端已有的文件不会动，只是本机不再往那边同步。')) return;
+  wdBusy.value = 'del';
+  try {
+    const s = await deleteWebDav();
+    wdConfigured.value = s.configured;
+    wd.value = { ...s.config };
+    backups.value = [];
+    syncReport.value = null;
+    wdSay('warn', '配置已删除（云端的备份文件仍在，可重新配置后再列出来）。');
+  } catch (e) {
+    wdSay('err', '删除失败：' + (e instanceof Error ? e.message : String(e)));
+  } finally {
+    wdBusy.value = '';
+  }
+}
+
+/** `pullOnly` ⇒ 只把远端进度拉下来，不推本机（看别人读到哪了） */
+async function doSync(pullOnly: boolean): Promise<void> {
+  wdBusy.value = pullOnly ? 'pull' : 'sync';
+  syncReport.value = null;
+  try {
+    const r = await syncWebDav({ pullOnly });
+    syncReport.value = r;
+    wdSay(r.errors.length ? 'warn' : 'ok', r.errors.length
+      ? `同步完成，但有 ${r.errors.length} 本书出错（其余书照常同步，明细见下）`
+      : '同步完成');
+  } catch (e) {
+    wdSay('err', '同步失败：' + (e instanceof Error ? e.message : String(e)));
+  } finally {
+    wdBusy.value = '';
+  }
+}
+
+/**
+ * 列出云端备份。
+ * ★ `quiet` 是**必须的**：`doBackup` 成功后会顺手刷新这个列表，
+ *   而刷新的提示（「云端有 N 份备份」）会把刚写下的「已备份 <文件名>（大小，含 N 本书）」
+ *   **覆盖掉** ⇒ 用户看不到自己刚备份了什么（`#298` 探针实测：界面只剩「云端有 1 份备份」）。
+ */
+async function loadBackups(quiet = false): Promise<void> {
+  wdBusy.value = quiet ? wdBusy.value : 'list';
+  try {
+    backups.value = await listWebDavBackups();
+    if (!quiet) {
+      wdSay('ok', backups.value.length
+        ? `云端有 ${backups.value.length} 份备份`
+        : '云端还没有备份文件（点「备份到云端」生成第一份）');
+    }
+  } catch (e) {
+    if (!quiet) wdSay('err', '列出备份失败：' + (e instanceof Error ? e.message : String(e)));
+  } finally {
+    if (!quiet) wdBusy.value = '';
+  }
+}
+
+async function doBackup(): Promise<void> {
+  wdBusy.value = 'backup';
+  try {
+    const r = await webDavBackup({ includeChapters: backupWithChapters.value });
+    await loadBackups(true); // 先刷新列表（静默），再写结果提示 —— 顺序不能倒，否则提示被覆盖
+    wdSay('ok', `已备份 ${r.fileName}（${fmtBytes(r.bytes)}，含 ${r.books} 本书）`);
+  } catch (e) {
+    wdSay('err', '备份失败：' + (e instanceof Error ? e.message : String(e)));
+  } finally {
+    wdBusy.value = '';
+  }
+}
+
+async function doRestore(name: string): Promise<void> {
+  const ok = window.confirm(
+    `从「${name}」恢复？\n\n⚠️ 这会用备份里的内容**覆盖现有数据**（走非累加管线 —— 累加型导入会把旧记录再插一遍，而且删掉的东西回不来）。\n建议先点一次「备份到云端」留一份当前状态。\n\n确定继续？`,
+  );
+  if (!ok) return;
+  wdBusy.value = 'restore';
+  try {
+    const r = await webDavRestore(name);
+    const c = r.counts;
+    const line = (label: string, x: { added: number; updated: number; kept: number; skipped: number }) =>
+      `${label} 新增${x.added}/更新${x.updated}/保留${x.kept}/跳过${x.skipped}`;
+    wdSay('ok', `已从 ${r.fileName} 恢复 · ${line('书', c.books)} · ${line('目录', c.chapters)} · ${line('书签', c.bookmarks)} · ${line('划线', c.highlights)}`);
+    await refreshAfterImport();
+  } catch (e) {
+    wdSay('err', '恢复失败：' + (e instanceof Error ? e.message : String(e)));
+  } finally {
+    wdBusy.value = '';
+  }
+}
+
+/* ── `#208` ⑤ 源分享：直链上传规则（`D5`=B） ──────────────────
+ * 这个规则决定「分享口令」把文件传到哪个网盘。上游在手机端是个独立配置对话框，
+ * 本仓放设置页一个分区（值 = 与上游字段名一字不差，便于两边粘贴互通）。
+ */
+const dl = ref<DirectLinkState | null>(null);
+const dlPaste = ref('');
+const dlBusy = ref('');
+const dlMsg = ref<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+const dlTestResult = ref<DirectLinkTestOutcome | null>(null);
+
+function dlSay(kind: 'ok' | 'warn' | 'err', text: string): void {
+  dlMsg.value = { kind, text };
+}
+
+async function loadDirectLink(): Promise<void> {
+  try {
+    dl.value = await getDirectLinkState();
+  } catch (e) {
+    dlSay('err', '读不到直链上传配置：' + (e instanceof Error ? e.message : String(e)));
+  }
+}
+
+async function saveDirectLinkPaste(): Promise<void> {
+  const t = dlPaste.value.trim();
+  if (!t) { dlSay('warn', '先粘贴一条规则（JSON）再保存'); return; }
+  dlBusy.value = 'save';
+  try {
+    dl.value = await putDirectLinkRule({ paste: t });
+    dlPaste.value = '';
+    dlTestResult.value = null;
+    dlSay('ok', '已保存为自定义规则（「分享口令」下次就用它）。建议点「测试上传」确认网盘收不收。');
+  } catch (e) {
+    dlSay('err', '规则没通过校验：' + (e instanceof Error ? e.message : String(e)));
+  } finally {
+    dlBusy.value = '';
+  }
+}
+
+/** 用内置 3 条里的一条：先试一次（不落盘），确认能传再保存 —— 否则用户会存下一个传不上去的规则 */
+async function useDefaultRule(i: number): Promise<void> {
+  const rule = dl.value?.defaults[i];
+  if (!rule) return;
+  dlPaste.value = JSON.stringify(rule, null, 2);
+  dlTestResult.value = null;
+  dlSay('warn', `已把内置第 ${i + 1} 条填进下面的文本框（还没保存）。可先「测试上传」再点保存。`);
+}
+
+async function resetDirectLink(): Promise<void> {
+  if (!window.confirm('恢复内置默认规则？自定义的那条会被删掉（云端文件不受影响）。')) return;
+  dlBusy.value = 'reset';
+  try {
+    dl.value = await resetDirectLinkRule();
+    dlPaste.value = '';
+    dlTestResult.value = null;
+    dlSay('ok', '已改回内置默认规则');
+  } catch (e) {
+    dlSay('err', '恢复默认失败：' + (e instanceof Error ? e.message : String(e)));
+  } finally {
+    dlBusy.value = '';
+  }
+}
+
+async function testDirectLinkNow(): Promise<void> {
+  dlBusy.value = 'test';
+  dlTestResult.value = null;
+  try {
+    dlTestResult.value = await testDirectLink();
+    if (dlTestResult.value.ok) dlSay('ok', '✓ 测试上传成功（网盘收下了 test.json）');
+    else dlSay('err', '测试上传失败：' + dlTestResult.value.error);
+  } catch (e) {
+    dlSay('err', '测试失败：' + (e instanceof Error ? e.message : String(e)));
+  } finally {
+    dlBusy.value = '';
+  }
+}
+
+/** 切分区时按需加载（设置页 8 个分区，不必一进页面就打 3 个请求）。
+ *  `immediate: true`：万一以后默认分区改成 backup/share，也不会停在「加载中」。 */
+watch(section, (s) => {
+  if (s === 'backup' && !wdLoaded.value) void loadWebDav();
+  if (s === 'share' && !dl.value) void loadDirectLink();
+}, { immediate: true });
 </script>
 
 <template>
@@ -813,9 +1083,157 @@ function exportCookies() {
           <div class="setting-info"><b>书架（{{ reader.shelf.length }} 条）</b><span>书籍收藏 + 影视收藏，含续读进度（浏览器本地）</span></div>
           <button class="btn sm danger" @click="clearShelf">清空书架</button>
         </div>
-        <div class="setting-row">
-          <div class="setting-info"><b>WebDAV 同步</b><span>跨设备同步书架与进度</span></div>
-          <span class="tag orange">规划中</span>
+        <!-- ═══ `#208` ⑤ WebDAV 同步（真实现；此前是「规划中」占位） ═══ -->
+        <h3 data-wd-block style="margin-top: 26px">WebDAV 同步</h3>
+        <div class="sh-sub">
+          跨设备同步阅读进度，并把整库备份到云端。配置只存在本机服务端（`data/webdav.json`），密码不会回显。
+        </div>
+
+        <div class="wd-grid">
+          <span class="wd-lab">地址</span>
+          <input v-model="wd.url" data-wd-url placeholder="https://dav.example.com/remote.php/dav/files/用户名" />
+          <span class="wd-lab">账号</span>
+          <input v-model="wd.username" data-wd-user placeholder="WebDAV 用户名" />
+          <span class="wd-lab">密码</span>
+          <input
+            v-model="wd.password" data-wd-pass type="password" autocomplete="new-password"
+            :placeholder="wd.hasPassword ? '已保存 —— 留空表示不修改' : '多数服务要「应用专用密码」，不是登录密码'"
+          />
+          <span class="wd-lab">子目录</span>
+          <input v-model="wd.dir" data-wd-dir placeholder="可空；填了就在该子目录下同步" />
+          <span class="wd-lab">认证编码</span>
+          <select v-model="wd.authEncoding">
+            <option value="utf-8">utf-8（推荐）</option>
+            <option value="iso-8859-1">iso-8859-1（老服务端才需要）</option>
+          </select>
+          <span class="wd-lab">进度同步</span>
+          <label class="rr-global">
+            <input v-model="wdSyncProgress" type="checkbox" data-wd-sync-progress />
+            开启（同步一次 = 先拉远端、再推本机；只前进不后退）
+          </label>
+        </div>
+
+        <div class="wd-actions">
+          <button class="btn sm" data-wd-test :disabled="!!wdBusy" @click="testWebDavConn">
+            {{ wdBusy === 'test' ? '⟳ 测试中…' : '测试连接' }}
+          </button>
+          <button class="btn sm primary" data-wd-save :disabled="!!wdBusy" @click="saveWebDav">
+            {{ wdBusy === 'save' ? '⟳ 保存中…' : '保存' }}
+          </button>
+          <button class="btn sm" data-wd-sync :disabled="!!wdBusy || !wdConfigured" @click="doSync(false)">
+            {{ wdBusy === 'sync' ? '⟳ 同步中…' : '⟳ 同步一次' }}
+          </button>
+          <button class="btn sm" data-wd-pull :disabled="!!wdBusy || !wdConfigured" @click="doSync(true)">
+            {{ wdBusy === 'pull' ? '⟳ 拉取中…' : '⬇ 只拉取远端' }}
+          </button>
+          <button class="btn sm danger" data-wd-del :disabled="!!wdBusy || !wdConfigured" @click="delWebDav">删除配置</button>
+        </div>
+
+        <div v-if="wdLoaded && !wdConfigured" class="hint" style="margin-top: 6px">
+          还没配置：账号与密码都填上并「保存」之后，「同步」按钮才会可用。
+        </div>
+        <div v-if="wdMsg" class="wd-msg" :class="wdMsg.kind" data-wd-msg>{{ wdMsg.text }}</div>
+
+        <!-- 同步报告：数字直接摆出来，别只回一句「同步完成」 -->
+        <div v-if="syncReport" class="wd-report" data-wd-report>
+          <div class="wd-report-head">本次同步（共 {{ syncReport.books }} 本）</div>
+          <div class="wd-stats">
+            <div class="wd-stat">远端进度文件 <b>{{ syncReport.remoteFiles }}</b></div>
+            <div class="wd-stat">下载了 <b>{{ syncReport.downloaded }}</b></div>
+            <div class="wd-stat">本地被推进 <b>{{ syncReport.adopted.length }}</b></div>
+            <div class="wd-stat">上传了 <b>{{ syncReport.uploaded.length }}</b></div>
+            <div class="wd-stat">跳过（远端不比本地新） <b>{{ syncReport.skipped }}</b></div>
+          </div>
+          <div v-if="syncReport.errors.length" class="wd-errs">
+            <div v-for="(e, i) in syncReport.errors.slice(0, 10)" :key="i">{{ e.name || e.bookUrl }}：{{ e.error }}</div>
+            <div v-if="syncReport.errors.length > 10">…还有 {{ syncReport.errors.length - 10 }} 条</div>
+          </div>
+        </div>
+
+        <!-- 整库备份 / 恢复 -->
+        <h3 data-wd-backup style="margin-top: 26px">云端备份 / 恢复</h3>
+        <div class="sh-sub">
+          文件名为上游格式 <code>backup&lt;日期&gt;.zip</code> ⇒ <b>同一天重复备份会覆盖</b>（要留多份请手动改天或加设备名后缀）。
+        </div>
+        <div class="wd-actions">
+          <label class="rr-global"><input v-model="backupWithChapters" type="checkbox" />连目录一起备份</label>
+          <button class="btn sm primary" data-wd-backup-do :disabled="!!wdBusy || !wdConfigured" @click="doBackup">
+            {{ wdBusy === 'backup' ? '⟳ 备份中…' : '⬆ 备份到云端' }}
+          </button>
+          <!-- ⚠️ 写 `loadBackups()` 而不是 `loadBackups`：后者会把 PointerEvent 当第一个实参
+               （`quiet`）传进去 ⇒ 刷新变静默、按钮也不转（vue-tsc 会报，别跳过 typecheck） -->
+          <button class="btn sm" data-wd-backup-list :disabled="!!wdBusy || !wdConfigured" @click="loadBackups()">
+            {{ wdBusy === 'list' ? '⟳ 读取中…' : '↻ 列出云端备份' }}
+          </button>
+        </div>
+        <div v-if="backups.length" class="bk-list" data-wd-backup-list-body>
+          <div v-for="b in backups" :key="b.name" class="bk-item">
+            <div class="bk-info">
+              <b>{{ b.name }}</b>
+              <span>{{ fmtBytes(b.size) }} · {{ fmtTime(b.lastModify) }}</span>
+            </div>
+            <button class="btn sm danger" :disabled="!!wdBusy" @click="doRestore(b.name)">
+              {{ wdBusy === 'restore' ? '⟳ 恢复中…' : '恢复…' }}
+            </button>
+          </div>
+        </div>
+        <div v-else-if="wdLoaded && wdConfigured" class="hint" style="margin-top: 6px">
+          还没读云端列表（点「列出云端备份」）。
+        </div>
+      </template>
+
+      <!-- `#208` ⑤ 源分享：直链上传规则 -->
+      <template v-else-if="section === 'share'">
+        <h3>源分享</h3>
+        <div class="sh-sub">
+          在源管理里点「分享口令」时，源文件会先上传到一个网盘，再把下载地址混淆成中文口令。
+          这里配置的就是「传到哪个网盘」。字段名与手机端 Legado 完全一致，两边可以互相粘贴。
+        </div>
+
+        <div v-if="dl" class="dl-cur" data-dl-current>
+          <div class="dl-cur-head">
+            <b>当前生效：{{ dl.rule.summary || '（这条规则没写注释）' }}</b>
+            <span class="tag" :class="dl.custom ? 'green' : ''">{{ dl.custom ? '自定义' : '内置默认' }}</span>
+          </div>
+          <div class="kv"><span>上传地址</span><b class="mono">{{ dl.rule.uploadUrl }}</b></div>
+          <div class="kv"><span>下载规则</span><b class="mono">{{ dl.rule.downloadUrlRule }}</b></div>
+          <div class="kv"><span>有效期</span><b>{{ dl.rule.expiryDate ? dl.rule.expiryDate + ' 天' : '永久' }} · {{ dl.rule.compress ? '压缩后上传' : '原样上传' }}</b></div>
+        </div>
+
+        <div class="wd-actions">
+          <button class="btn sm" data-dl-test :disabled="!!dlBusy" @click="testDirectLinkNow">
+            {{ dlBusy === 'test' ? '⟳ 测试中…' : '🧪 测试上传（传一个 test.json）' }}
+          </button>
+          <button class="btn sm danger" data-dl-reset :disabled="!!dlBusy || !dl?.custom" @click="resetDirectLink">
+            恢复内置默认
+          </button>
+        </div>
+        <div v-if="dlMsg" class="wd-msg" :class="dlMsg.kind" data-dl-msg>{{ dlMsg.text }}</div>
+        <div v-if="dlTestResult?.ok" class="dl-test-ok" data-dl-test-result>
+          ✓ 测试成功 · 文件名 <b>{{ dlTestResult.result.fileName }}</b>
+          · {{ (dlTestResult.result.byteLength / 1024).toFixed(1) }} KB
+          · 下载地址 <span class="mono">{{ dlTestResult.result.downloadUrl }}</span>
+        </div>
+
+        <h3 style="margin-top: 24px">改用别的网盘 / 自定义规则</h3>
+        <div class="sh-sub">
+          内置 3 条是上游自带的公用网盘（可用性随时可能变）。点一条填进下面文本框，可先「测试上传」再保存。
+        </div>
+        <div class="wd-actions" data-dl-defaults>
+          <button
+            v-for="(d, i) in (dl?.defaults ?? [])" :key="i"
+            class="chip" @click="useDefaultRule(i)"
+          >{{ i + 1 }}. {{ d.summary }}</button>
+        </div>
+        <textarea
+          v-model="dlPaste" class="ta" rows="7" spellcheck="false" data-dl-paste
+          placeholder='粘贴一条规则 JSON，例如：&#10;{ "uploadUrl": "…", "downloadUrlRule": "…", "summary": "…", "compress": false, "expiryDate": 30 }&#10;（容忍 // 注释与尾逗号；只能有一条）'
+        ></textarea>
+        <div class="wd-actions">
+          <button class="btn sm primary" data-dl-save :disabled="!!dlBusy || !dlPaste.trim()" @click="saveDirectLinkPaste">
+            {{ dlBusy === 'save' ? '⟳ 保存中…' : '保存为自定义规则' }}
+          </button>
+          <span class="hint">保存后「分享口令」立刻改用这条（不用重启服务）。</span>
         </div>
       </template>
 
@@ -904,5 +1322,52 @@ function exportCookies() {
 .theme-dd-del { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; padding: 2px 5px; border-radius: 4px; }
 .theme-dd-del:hover { color: var(--red, #ef4444); background: rgba(239, 68, 68, 0.12); }
 .theme-dd-lock { opacity: 0.45; font-size: 11px; cursor: not-allowed; }
+
+/* ── `#208` ⑤ WebDAV 同步 + 源分享（设置页两个新分区） ──────────────
+ * 与既有 `.setting-row` 的区别：那两个分区是**表单网格**（标签 + 控件）而不是
+ * 「一行一件事」，所以不复用 `.setting-row`（复用它会让标签被挤成 200px 宽的一列）。 */
+.hint { font-size: 11.5px; color: var(--muted); line-height: 1.7; }
+.hint code, .sh-sub code {
+  font-family: var(--mono); font-size: 11px;
+  background: var(--bg-3); border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px;
+}
+.wd-grid {
+  display: grid; grid-template-columns: 76px 1fr; gap: 8px 12px;
+  align-items: center; margin: 10px 0 12px;
+}
+.wd-lab { font-size: 12px; color: var(--muted); }
+.wd-grid input, .wd-grid select {
+  width: 100%; max-width: 460px; background: var(--bg-3); border: 1px solid var(--border);
+  border-radius: 8px; padding: 7px 12px; color: var(--text); font-size: 12px; outline: none;
+}
+.wd-grid input:focus, .wd-grid select:focus { border-color: var(--acc-dim); }
+.wd-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.wd-msg { font-size: 12px; line-height: 1.7; border-radius: 8px; padding: 8px 10px; border: 1px solid var(--border); }
+.wd-msg.ok { color: var(--green); border-color: rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.08); }
+.wd-msg.warn { color: var(--orange); border-color: rgba(249, 115, 22, 0.35); background: rgba(249, 115, 22, 0.08); }
+.wd-msg.err { color: var(--red); border-color: rgba(255, 84, 112, 0.35); background: rgba(255, 84, 112, 0.08); }
+.wd-report { margin-top: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--bg-0); }
+.wd-report-head { font-size: 12.5px; margin-bottom: 8px; }
+.wd-stats { display: flex; gap: 8px; flex-wrap: wrap; }
+.wd-stat { flex: 1; min-width: 108px; text-align: center; font-size: 11.5px; color: var(--muted); padding: 6px 4px; border-radius: 8px; background: var(--bg-3); border: 1px solid var(--border); }
+.wd-stat b { display: block; font-size: 15px; color: var(--text); margin-top: 2px; }
+.wd-errs { margin-top: 8px; font-size: 11.5px; line-height: 1.7; color: var(--orange); max-height: 120px; overflow: auto; }
+.bk-list { margin-top: 8px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.bk-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+.bk-item:last-child { border-bottom: none; }
+.bk-info b { font-size: 12.5px; display: block; }
+.bk-info span { font-size: 11px; color: var(--muted); }
+.dl-cur { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--bg-0); margin-bottom: 8px; }
+.dl-cur-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; margin-bottom: 6px; }
+.kv { display: flex; gap: 8px; padding: 3px 0; font-size: 11.5px; }
+.kv span { color: var(--muted); min-width: 62px; flex-shrink: 0; }
+.kv b { color: var(--text-1); font-weight: 500; word-break: break-all; }
+.dl-test-ok { margin-top: 8px; font-size: 12px; color: var(--green); background: rgba(34, 197, 94, 0.08); border: 1px solid rgba(34, 197, 94, 0.35); border-radius: 8px; padding: 8px 10px; word-break: break-all; }
+.ta {
+  width: 100%; font-family: var(--mono); font-size: 12px; margin-top: 4px;
+  background: var(--bg-0); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px; padding: 10px; outline: none; resize: vertical;
+}
+.ta:focus { border-color: var(--acc-dim); }
 </style>
 

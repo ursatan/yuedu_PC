@@ -15,9 +15,24 @@
  * `engine/error/login-v2/types/user-data` 五个文件**全是** `import type`）。
  * 一旦引入任何带副作用的实现（jsdom / node 内建 / 真实函数），Web 端就会被打包进浏览器无法运行的东西。
  * 回归锁：`apps/web` 的构建产物不得出现 `node:` 内建（见交接文档 §4.10）。
+ *
+ * ### 已知的两处**放行**（`#208`，2026-10-06）—— 都是纯函数，依赖闭包已逐个核实
+ * 上面那条「只允许 `import type`」是针对**契约模块**的；下面两个是**实现型模块**，
+ * 但它们**整个依赖闭包**里没有 `node:` 内建、没有 jsdom、没有副作用，属实测可放行：
+ *   · `source-share-passphrase.ts` —— **零 import**（文件头已写明「Web/服务端两端共用」）。
+ *     Web 端要**在本地解码口令**（`navigator.clipboard` 拿到口令后先判「是不是口令 / 过没过期 /
+ *     是什么类型」再决定要不要发请求），这是运行时函数，不是类型。
+ *   · `direct-link-upload.ts` —— 只 import `./json-loose`（同样是纯解析，零依赖）。
+ *     Web 端只取它的**类型** `DirectLinkUploadRule`（`export type` ⇒ 运行时零影响）。
+ * ⚠️ 往这里加东西前必须自证「依赖闭包无 node: 内建 / 无 jsdom / 无副作用」，
+ *    并把闭包列出来 —— 别凭印象说「它应该是纯的」。
  */
 export * from './engine';
 export * from './error';
 export * from './login-v2';
 export * from './types';
 export * from './user-data';
+
+// ── `#208` 放行（见文件头「已知的两处放行」）─────────────────────────────
+export * from '../source-share-passphrase';
+export type { DirectLinkUploadRule } from '../direct-link-upload';

@@ -1,6 +1,8 @@
 // 与 Fastify 服务通信的薄封装（REST + SSE 流式聚合）
 
 import { androidToast } from './android-toast';
+// `#208` ⑤ UI 集成：口令解码与直链规则类型来自契约层（深路径入口，见 `core/contract/index.ts` 的「两处放行」）
+import type { DirectLinkUploadRule, ImportResult as SnapshotImportResult } from '@yuedu/core/contract';
 
 export interface EngineInfo {
   kind: string;
@@ -497,4 +499,262 @@ export async function replaceRuleImportPreview(body: { text?: string; url?: stri
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));
   return j as ReplaceRuleImportPreview;
+}
+
+/* ═══════════════ `#208` ⑤ UI 集成：源分享口令 + WebDAV 同步 ═══════════════
+ *
+ * 这里**只放薄封装**：所有形状都是照服务端实际响应写的（不是照想象写的）。
+ * 三处「失败也回 200」的端点（直链测试 / WebDAV 测试 / 分享结果分类）在下面
+ * 都有各自的 `ok:false` 判别联合 —— 别把它们改成 throw，否则「密码不对」
+ * 与「服务没启动」在界面上会变成同一句红字。
+ */
+
+/** 直链上传规则（上游 `Rule` 的字段名一字不差，供与手机端粘贴互通） */
+export type { DirectLinkUploadRule };
+
+/** 一次直链上传的实况（`DirectLinkUploadResult`；排障时 `responseBody` 是唯一线索） */
+export interface DirectLinkUploadResult {
+  downloadUrl: string;
+  requestUrl: string;
+  /** 上传响应体原文 —— 网盘拒绝的原因就在里面 */
+  responseBody: string;
+  fileName: string;
+  contentType: string;
+  byteLength: number;
+  compressed: boolean;
+}
+
+/** `GET /api/share/direct-link` */
+export interface DirectLinkState {
+  /** 当前生效规则（自定义优先，否则内置第 1 条） */
+  rule: DirectLinkUploadRule;
+  /** false = 正在用内置默认 */
+  custom: boolean;
+  /** 内置 3 条（界面「导入默认」用） */
+  defaults: DirectLinkUploadRule[];
+}
+
+export async function getDirectLinkState(): Promise<DirectLinkState> {
+  const r = await fetchOrExplain(`${BASE}/share/direct-link`, { method: 'GET' });
+  return (await r.json()) as DirectLinkState;
+}
+
+/**
+ * 保存自定义规则。两种入口：
+ *  · `{ paste }` —— 界面「粘贴规则」：容忍 `//` 注释与尾逗号（服务端 `parseJsonLoose`）；
+ *  · `{ rule }` —— 直接给一整个规则对象（如从内置 3 条里选一条改）。
+ * ⚠️ 粘贴内容里**多条规则会被拒**（要用户只留一条）—— 错误信息由服务端给。
+ */
+export async function putDirectLinkRule(body: { paste: string } | { rule: DirectLinkState['rule'] }): Promise<DirectLinkState> {
+  const r = await fetchOrExplain(`${BASE}/share/direct-link`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return j as DirectLinkState;
+}
+
+/** 删除自定义规则 ⇒ 回落内置第 1 条 */
+export async function resetDirectLinkRule(): Promise<DirectLinkState> {
+  const r = await fetchOrExplain(`${BASE}/share/direct-link`, { method: 'DELETE' });
+  return (await r.json()) as DirectLinkState;
+}
+
+/**
+ * 「测试」上传（用 `test.json` + `{}` 真发一次）。
+ * ★ 失败**也回 200**：`{ ok:false, error }` —— 语义是「报告结果」而不是「提交失败」。
+ */
+export type DirectLinkTestOutcome =
+  | { ok: true; result: DirectLinkUploadResult }
+  | { ok: false; error: string };
+
+export async function testDirectLink(rule?: DirectLinkState['rule']): Promise<DirectLinkTestOutcome> {
+  const r = await fetchOrExplain(`${BASE}/share/direct-link/test`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(rule ? { rule } : {}),
+  });
+  const j = await r.json();
+  if (!r.ok) return { ok: false, error: String(j.message ?? j.error ?? r.status) };
+  return j as DirectLinkTestOutcome;
+}
+
+/** 分享成功的产物 */
+export interface SharePassphraseResult {
+  /** 网盘返回的下载地址 */
+  downloadUrl: string;
+  /** 可直接复制给别人的口令 */
+  passphrase: string;
+  /** 口令里的过期毫秒时间戳；0 = 永久 */
+  expiresAt: number;
+  upload: DirectLinkUploadResult;
+  /** 生效规则摘要（界面提示「用了哪个网盘」） */
+  summary: string;
+}
+
+/**
+ * 分享失败的**分类**（界面据此给不同文案，别塌成一句「分享失败」）：
+ *  · `notfound`     源不存在（404）
+ *  · `empty`        源内容为空（400）
+ *  · `unshareable`  网盘地址编不成口令（409）—— ★ **仍带 downloadUrl**，白上传了也要把链接交给用户
+ *  · `upload`       上传本身失败（502），`detail` 里有网盘原话
+ *  · `network`      连不上本机服务
+ */
+export type SharePassphraseOutcome =
+  | { ok: true; value: SharePassphraseResult }
+  | { ok: false; kind: 'notfound' | 'empty' | 'unshareable' | 'upload' | 'network'; message: string; downloadUrl?: string };
+
+export async function shareSourcePassphrase(id: string): Promise<SharePassphraseOutcome> {
+  try {
+    const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/share-passphrase`, { method: 'POST' });
+    const j = (await r.json()) as Record<string, unknown>;
+    if (r.ok) return { ok: true, value: j as unknown as SharePassphraseResult };
+    const kind = String(j['kind'] ?? '');
+    const mapped = kind === 'unshareable' ? 'unshareable' : kind === 'empty' ? 'empty' : kind === 'upload' ? 'upload' : 'notfound';
+    return {
+      ok: false,
+      kind: mapped,
+      message: String(j['detail'] ?? j['message'] ?? j['error'] ?? r.status),
+      ...(typeof j['downloadUrl'] === 'string' ? { downloadUrl: j['downloadUrl'] } : {}),
+    };
+  } catch {
+    return { ok: false, kind: 'network', message: '连不上后端服务：服务可能未启动或已崩溃' };
+  }
+}
+
+/* ---------------- WebDAV ---------------- */
+
+/** 对外配置：**密码恒为空串**，只有 `hasPassword`（服务端 `publicWebDavConfig` 抹的） */
+export interface WebDavPublicConfig {
+  url: string;
+  username: string;
+  /** 恒为空串 —— 回显不了；想改密码必须真的填一个新值 */
+  password: string;
+  /** 子目录；空 = 落在根 */
+  dir: string;
+  authEncoding: 'utf-8' | 'iso-8859-1';
+  hasPassword: boolean;
+}
+
+export interface WebDavState {
+  /** 账号密码齐全才算「已配置」 */
+  configured: boolean;
+  config: WebDavPublicConfig;
+  syncProgress: boolean;
+}
+
+export async function getWebDav(): Promise<WebDavState> {
+  const r = await fetchOrExplain(`${BASE}/webdav`, { method: 'GET' });
+  return (await r.json()) as WebDavState;
+}
+
+/**
+ * 保存配置。
+ * ★ 服务端的空密码保护：`password` 为空且**已有配置** ⇒ 沿用旧密码。
+ *   所以界面回显密码为空时直接原样 PUT 也不会把密码冲掉（用户只改开关是安全的）。
+ */
+export async function putWebDav(body: { config: Partial<WebDavPublicConfig>; syncProgress?: boolean }): Promise<WebDavState> {
+  const r = await fetchOrExplain(`${BASE}/webdav`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return j as WebDavState;
+}
+
+export async function deleteWebDav(): Promise<WebDavState> {
+  const r = await fetchOrExplain(`${BASE}/webdav`, { method: 'DELETE' });
+  return (await r.json()) as WebDavState;
+}
+
+/** 测试连接：★ 失败**也回 200**（`{ok:false,kind,detail}`）——「密码不对」与「连不上」要分得开 */
+export type WebDavCheckOutcome =
+  | { ok: true }
+  | { ok: false; kind: 'unauthorized' | 'unreachable' | 'not-webdav' | 'unconfigured'; detail: string };
+
+export async function testWebDav(config?: Partial<WebDavPublicConfig>): Promise<WebDavCheckOutcome> {
+  const r = await fetchOrExplain(`${BASE}/webdav/test`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(config ? { config } : {}),
+  });
+  const j = await r.json();
+  /**
+   * ★ 4xx **不是**「连不上」而是「这份配置本身不成立」（字段缺失/格式不对）——
+   * 归到 `unconfigured` 才能让界面说「账号密码还没填齐」，
+   * 而不是冤枉 DNS/端口/证书（`#298` 实测踩过：密码被抹空时报的是「连不上这个地址」）。
+   */
+  if (!r.ok) return { ok: false, kind: 'unconfigured', detail: String(j.message ?? j.error ?? r.status) };
+  return j as WebDavCheckOutcome;
+}
+
+/** 一次进度同步的报告（界面直接显示这些数字） */
+export interface WebDavSyncReport {
+  books: number;
+  remoteFiles: number;
+  downloaded: number;
+  /** 采用了远端（本地被往前推）的书 url */
+  adopted: string[];
+  uploaded: string[];
+  skipped: number;
+  /** 逐条错误（**不中断**整个同步） */
+  errors: Array<{ bookUrl: string; name: string; error: string }>;
+}
+
+/** 同步一次；`pullOnly` ⇒ 只拉不传（`?pull=1`） */
+export async function syncWebDav(opts: { pullOnly?: boolean } = {}): Promise<WebDavSyncReport> {
+  const r = await fetchOrExplain(`${BASE}/webdav/sync${opts.pullOnly ? '?pull=1' : ''}`, { method: 'POST' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return j as WebDavSyncReport;
+}
+
+export interface WebDavBackupItem {
+  name: string;
+  size: number;
+  lastModify: number;
+}
+
+/** 列远端备份（**最新的在前**，界面直接照这个顺序显示，别自己再排） */
+export async function listWebDavBackups(): Promise<WebDavBackupItem[]> {
+  const r = await fetchOrExplain(`${BASE}/webdav/backups`, { method: 'GET' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return (j.backups ?? []) as WebDavBackupItem[];
+}
+
+export interface WebDavBackupResult {
+  fileName: string;
+  bytes: number;
+  books: number;
+}
+
+/** 备份当前整库到云端（文件名按上游格式 `backup<yyyy-MM-dd>.zip` ⇒ **同一天会覆盖**） */
+export async function webDavBackup(opts: { includeChapters?: boolean } = {}): Promise<WebDavBackupResult> {
+  const r = await fetchOrExplain(`${BASE}/webdav/backup${opts.includeChapters ? '?chapters=1' : ''}`, { method: 'POST' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return j as WebDavBackupResult;
+}
+
+/** 从远端备份恢复（**破坏性**：走非累加管线，会覆盖现有数据） */
+export interface WebDavRestoreResult {
+  fileName: string;
+  /** 快照导入的逐实体计数（books/chapters/… 各含 added/updated/kept/skipped） */
+  counts: SnapshotImportResult;
+}
+
+export async function webDavRestore(name: string): Promise<WebDavRestoreResult> {
+  const r = await fetchOrExplain(`${BASE}/webdav/restore?confirm=1`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return j as WebDavRestoreResult;
 }

@@ -11,6 +11,9 @@ import SourceSearchDialog from '../components/SourceSearchDialog.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 import { setSourceState, verifySource, type SourceInfo, type ValidateSummary } from '../api';
 import ImportSourcesDialog from '../components/ImportSourcesDialog.vue';
+// `#208` ⑤ UI 集成：分享口令（源 → 口令）与口令导入（口令 → 源）
+import SharePassphraseDialog from '../components/SharePassphraseDialog.vue';
+import PassphraseImportDialog from '../components/PassphraseImportDialog.vue';
 // `#280` 筛选框占位文案（名称/URL/注释/分组，四处同一句）
 import { SOURCE_QUERY_PLACEHOLDER } from '../utils/source-query';
 
@@ -162,11 +165,20 @@ async function runBatch(cmd: BatchCmd) {
 const importOpen = ref(false);
 const importMsg = ref('');
 
+/**
+ * `#208` 口令导入对话框（口令文本 → 本地解码 → 服务端抓取 → 预览 → 导入）。
+ * ⚠️ 与「导入源」**是两个入口**：这里只吃口令，不做文件/URL 通道（那是「导入源」的活）。
+ */
+const ppOpen = ref(false);
+/** `#208` 分享口令对话框：值非空 = 正在分享该源（上传有副作用 ⇒ 一源一会话，不预载） */
+const shareFor = ref<{ id: string; name: string } | null>(null);
+
 onMounted(() => void st.loadMeta());
 
-/** 导入完成 → 提示 + 刷新源列表 */
+/** 导入完成 → 提示 + 刷新源列表（「导入源」与「口令导入」共用一套收尾） */
 async function onImported(r: { inserted: number; updated: number; skipped: number; failed: number }) {
   importOpen.value = false;
+  ppOpen.value = false;
   importMsg.value = `导入完成 · 新增 ${r.inserted} · 覆盖 ${r.updated} · 跳过 ${r.skipped}${r.failed ? ` · 失败 ${r.failed}` : ''}`;
   await st.loadMeta(true);
 }
@@ -230,6 +242,9 @@ function startEdit(s: SourceInfo) {
     <div class="card" style="padding: 14px 16px; margin-bottom: 14px">
       <div class="toolbar">
         <button class="btn primary sm" @click="importOpen = true">＋ 导入源</button>
+        <!-- `#208` ⑤ 口令导入：与「导入源」并列的**第二个入口**（只吃口令，不吃文件/URL）。
+             放在「导入源」旁边是因为它也是「把外面的源拿进来」，只是载体不同。 -->
+        <button class="btn sm" data-pp-open @click="ppOpen = true">🔗 口令导入</button>
         <!-- `#268` 新建源入口：在「导入源」按钮后面（选引擎 ⇒ 跳规则工坊加载新建源编辑界面） -->
         <el-dropdown trigger="click" @command="(k: string) => router.push(`/workshop?new=${k}`)">
           <button class="btn sm">新建源 ▾</button>
@@ -343,6 +358,18 @@ function startEdit(s: SourceInfo) {
     <!-- `#269` 恢复已删除：独立浮层对话框（与「导入源」同一套样式，不是内嵌式） -->
     <RestoreRemovedDialog v-if="restoreOpen" @close="restoreOpen = false" @restored="onRestored" />
 
+    <!-- `#208` ⑤ 口令导入（口令 → 源） -->
+    <PassphraseImportDialog v-if="ppOpen" @close="ppOpen = false" @imported="onImported" />
+
+    <!-- `#208` ⑤ 分享口令（源 → 口令）。`v-if` 保证每次打开都是**全新会话**：
+         上传是副作用，不能拿上一次的结果复显（否则用户以为这次也传了） -->
+    <SharePassphraseDialog
+      v-if="shareFor"
+      :key="shareFor.id"
+      :source-id="shareFor.id" :source-name="shareFor.name"
+      @close="shareFor = null"
+    />
+
     <!-- `#287` 行内「🔍」打开的搜索浮层（范围 = 该源；卡片与发现页同款） -->
     <SourceSearchDialog
       :open="!!searchFor"
@@ -414,6 +441,14 @@ function startEdit(s: SourceInfo) {
                   v-if="hasLogin(s)" class="src-ops-mi"
                   @click="loginFor = { id: s.id, name: s.name || s.id }; opsMenuFor = ''"
                 >🔐 登录…</button>
+                <!-- `#208` ⑤ 分享口令（`D5`=B）：源 → 直链上传 → 中文口令。
+                     ⚠️ 它**不是**「有搜索规则才给」那类门控项 —— 任何源都能被分享
+                     （分享的是源 json 文件本身，与源能不能搜无关）。 -->
+                <button
+                  class="src-ops-mi" data-share-open
+                  title="把这个源上传到网盘并生成分享口令，别人用「口令导入」即可拿到"
+                  @click="shareFor = { id: s.id, name: s.name || s.id }; opsMenuFor = ''"
+                >📤 分享口令…</button>
                 <button class="src-ops-mi" @click="st.setOrder(s.id, 'bottom'); opsMenuFor = ''">
                   <!-- 与置顶按钮（SourcePinButton）同风格的内联 SVG：向下箭头 + 底端横线
                        =「顶到底了」，和「已置顶 = 顶端横线」互为镜像 -->

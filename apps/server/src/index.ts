@@ -2176,20 +2176,32 @@ const webdavConfig = new WebDavConfigStore(WEBDAV_FILE);
 app.get('/api/webdav', async () => webdavConfig.state());
 
 /**
- * 保存配置。body 三种形态都收：配置本体 / `{config}` / `{config, syncProgress}`。
+ * 「新密码为空 ⇒ 沿用已存密码」的合并。
  *
- * ★ **密码的空串要特殊处理**：界面回显时密码恒为空（`/api/webdav` 抹掉了它），
- * 用户只改了「同步开关」就保存 ⇒ 那一句 PUT 会把已存的密码**冲成空** ⇒ 下次同步必然 401。
- * 所以：新密码为空且**已有配置** ⇒ 沿用旧密码（要改密码必须真的填新值）。
+ * ★★ **PUT 与 test 必须共用这一份**（`#298` 探针抓出来的真缺陷）。
+ * 背景：界面回显的密码**恒为空串**（`publicWebDavConfig` 抹掉的，回显密码是安全事故），
+ * 所以下面这两种**日常动作**都会带着空密码过来：
+ *   · 只改了「同步开关/子目录」就点保存；
+ *   · 保存完之后点「测试连接」（表单里的密码框本来就是空的）。
+ * 原先只有 PUT 做了合并 ⇒ 用户的体验是「保存成功，但测试连接永远失败」，
+ * 而且报的还是「密码不能为空」—— 被前端归到「连不上这个地址（DNS/端口/证书）」，
+ * 与真因完全不符（**这就是「同一判据写侧读侧各写一遍必然漂移」的实例**）。
+ * ⇒ 抽成一份，两个端点都用；要改密码必须真的填一个新值。
+ */
+function mergeWebDavPassword(raw: unknown): unknown {
+  const prev = webdavConfig.getConfig();
+  if (!prev || typeof raw !== 'object' || raw === null) return raw;
+  return (raw as Record<string, unknown>)['password'] ? raw : { ...(raw as object), password: prev.password };
+}
+
+/**
+ * 保存配置。body 三种形态都收：配置本体 / `{config}` / `{config, syncProgress}`。
+ * 空密码的合并见 `mergeWebDavPassword`。
  */
 app.put<{ Body: unknown }>('/api/webdav', async (req, reply) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const raw = (body['config'] !== undefined ? body['config'] : body) as unknown;
-  const prev = webdavConfig.getConfig();
-  const merged =
-    prev && typeof raw === 'object' && raw !== null && !(raw as Record<string, unknown>)['password']
-      ? { ...raw, password: prev.password }
-      : raw;
+  const merged = mergeWebDavPassword(raw);
   const v = validateWebDavConfig(merged);
   if (!v.ok) return reply.code(400).send({ error: 'WEBDAV_CONFIG_INVALID', message: v.error });
   const syncProgress = body['syncProgress'] === undefined ? true : body['syncProgress'] !== false;
@@ -2212,7 +2224,9 @@ app.post<{ Body: { config?: unknown } }>('/api/webdav/test', async (req, reply) 
   const body = (req.body ?? {}) as { config?: unknown };
   let cfg = webdavConfig.getConfig();
   if (body.config !== undefined) {
-    const v = validateWebDavConfig(body.config);
+    // ★ 与 `PUT /api/webdav` 同一份空密码合并（见 `mergeWebDavPassword`）：
+    //   界面回显的密码是空的，不合并的话「保存后点测试」必然报「密码不能为空」。
+    const v = validateWebDavConfig(mergeWebDavPassword(body.config));
     if (!v.ok) return reply.code(400).send({ error: 'WEBDAV_CONFIG_INVALID', message: v.error });
     cfg = v.config;
   }
