@@ -343,20 +343,42 @@ async function withPageSession<T>(
   }
 }
 
-/** 收掉多余的空标签（首次启动 Chromium 会自带一个 about:blank；留着会让用户困惑） */
+/**
+ * 收掉多余的空标签（首次启动 Chromium 会自带一个 about:blank；留着会让用户困惑）。
+ *
+ * ★★ `#167` 收尾：**必须等到它真的从 target 列表里消失再返回**。
+ *
+ * CDP 的 `Target.closeTarget` 是**异步**的：命令返回 ≠ 标签已从 `Target.getTargets` 里消失。
+ * 旧实现只管发一次关闭命令就返回，于是「`openLoginWindow` 已返回」这一刻，
+ * 立刻去读标签的人（回归测试 `login-window.test.ts`、探针）会**偶尔**读到
+ * `[登录页, about:blank]` 两个 —— 就是我们追了半天的「关窗重开后应仍是 1 个标签，
+ * 实际 2 个」。实测（`scripts/_167-repro.mts`）：快路径下 open 一返回就读到 2 个，
+ * +80ms 再读才变回 1 个 ⇒ 标签确实被关了，只是**关的动作还没在列表上生效**。
+ *
+ * 换句话说这不是「关不掉」，而是**返回时机早于收敛**。所以修法是把「发命令」升级成
+ * 「**轮询到没有空标签为止**」——顺带修掉另一类真缺陷：单次 `getTargets` 恰好没赶上
+ * 迟到启动的空标签时，旧实现会**永久**留下一个多出来的标签（用户报的「打开时会有多个标签页」）。
+ */
 async function closeBlankTabs(s: LoginSession): Promise<void> {
   const cdp = await CdpClient.connect(s.wsUrl);
   try {
-    const r = await cdp.send<{ targetInfos?: Array<{ targetId: string; type: string; url: string }> }>('Target.getTargets');
-    for (const t of r.targetInfos ?? []) {
-      if (t.type === 'page' && t.targetId !== s.pageTargetId && /^about:blank$/i.test(t.url)) {
+    // 最多 10 轮 × 60ms ≈ 600ms（实测 1~2 轮就收敛）；轮空即返回，稳态零开销。
+    for (let pass = 0; pass < 10; pass += 1) {
+      const r = await cdp.send<{ targetInfos?: Array<{ targetId: string; type: string; url: string }> }>('Target.getTargets');
+      const blanks = (r.targetInfos ?? []).filter(
+        (t) => t.type === 'page' && t.targetId !== s.pageTargetId && /^about:blank$/i.test(t.url),
+      );
+      if (blanks.length === 0) return;
+      for (const t of blanks) {
         try {
           await cdp.send('Target.closeTarget', { targetId: t.targetId });
         } catch {
           /* 关不掉无所谓 */
         }
       }
+      await sleep(60);
     }
+    console.warn('[yuedu] 登录窗口仍有未收掉的空白标签（已重试 10 轮）');
   } finally {
     cdp.close();
   }
