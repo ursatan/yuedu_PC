@@ -42,8 +42,13 @@
    + 服务端 `GET/PUT/DELETE /api/share/direct-link`、`POST …/test`、`POST /api/sources/:id/share-passphrase`）~~
    （**✅ `45474ea`**，core 512 · facade 66 · server 49 全绿 + typecheck 0 错 + 本地 WebDAV 桩端到端冒烟**双向**）。
    ~~④ 整库备份/恢复~~（✅ `621d853`：`backup<yyyy-MM-dd>.zip` 对齐上游命名，恢复走**非累加**管线且**必须 `?confirm=1`**）。
-   剩 ⑤ UI 集成（设置页 WebDAV 区块 + 源管理分享入口 + 口令导入按钮）。
-   ⚠️ **本批含服务端改动 ⇒ 需重启 3000**（前端未动，dist 不必重建）。
+   ~~⑤ UI 集成~~（**✅ `3a902ab`**：设置页 WebDAV 真实现 + 新增「源分享」分区 + 源管理 `🔗 口令导入` /
+   ⋯ 菜单 `📤 分享口令…` + 两个新对话框；探针 `#297` **57/0**。★ 本批探针**顺带挖出并修掉 3 处真缺陷 `#298a/b/c`**）。
+   ⇒ **`#208` 五批全部交付完毕，无剩余。**
+   ⚠️ **bundle 已重打（18.1MB，晚于 `index.ts`）⇒ 需重启 3000**；前端 dist 已重建 ⇒ 刷新页面即可。
+   ★ 下一步回主线 **`#209`（PC 专属：托盘/全局快捷键/文件关联）→ `#210`（自动化与运维）**；**下一个可用号 `#299`**。
+   2026-10-06 用户四条（`#296` 操作列按钮统一 `657ed78` · `D8`=B 页面片段外置 `d25f425` ·
+   `#167` 遗留核查确认**有真实缺陷**并修 `c38be86` · `#208`⑤ `3a902ab`）**均已交付**。
    `#201`~`#204`/`#213`/`#207`/`#205`（四阶段 `#221`~`#224`）/`#206` 与用户 Add `#214`/`#215`
    **均已交付**；「阅读器选中文本 + 高亮 + 净化」那批 `#250`~`#260` 与 **`#264`**（信息位「正文字数」）也已交付。可插队：`#198`/`#199`/**`#217`**。
    ⚠️ `#263`（docs 阈值维护二轮）已登记 —— 本文件与 `logs/`/`notes-*` 当前**远超阈值**（见 `backlog.md` §4）；
@@ -73,6 +78,11 @@
 > [`backlog.md`](backlog.md) §9，快照在 `../archive/project-status-snapshot-20261001.md`。
 > ⇒ **交付完只往表加一行结论**，别往这里堆过程。
 
+| `#208`⑤ | **UI 集成**（收口）：设置页 `数据备份` 里 WebDAV 区块从「规划中」占位换成真实现 + 新增 `源分享` 分区（直链上传规则：当前生效/3 条内置 chips/自定义/测试上传/恢复内置默认），按分区 `watch` 懒加载；源管理工具栏 `🔗 口令导入` + ⋯ 菜单 `📤 分享口令…`（**任何源**都可分享）；新组件 `SharePassphraseDialog`/`PassphraseImportDialog`（口令**前端**本地解码 → 分类 → **服务端**抓取预览 → 导入闭环；7 种类型认得，一期只吃 `sy`，其余**明确说不支持**）。⇒ **`#208` 五批全交付，无剩余** | 探针 `#297` **57 过 / 0 败**（`:3542` 临时实例 + CDP `:9456` + **本地 mock `:3987` 一进程同时演「假网盘」与「假 WebDAV」**，PUT 字节原样吐回 ⇒ 「备份→列出→恢复」用的是**刚真上传的那份 zip**）· core 512 · facade 66 · server 57 · web 313 · **7 包 typecheck 0 错** · 冒烟双向 | `3a902ab` |
+| `#298` | **`#208`⑤ 探针挖出的 3 处真缺陷**：**a（服务端）** `/api/webdav/test` **不沿用已存密码**（界面回显密码恒空）⇒ 「保存成功但测试连接**永远**失败」，且把 4xx 说成「连不上这个地址（DNS/端口/证书）」= **归因错了一整类** ⇒ 抽 `mergeWebDavPassword()` 让 PUT 与 test **共用** + 前端 4xx 归 `unconfigured`；**b** `doBackup` 里 `loadBackups()` 的「云端有 N 份备份」**覆盖**了刚写的「已备份 `<文件名>`」⇒ `loadBackups(quiet)`；**c** 口令导入「抓取并预览」`:disabled` **没算能力门控** ⇒ 「替换规则」口令（识别得出但无导入通道）仍可点 ⇒ 一并算进 | a/b/c 各一条探针断言（含对偶：`sy` 必须**能**点、`jh` 必须**不能**点） | `3a902ab` |
+| `#296` | **源管理操作列按钮统一**（用户截图）：真因是那一列混了**两类**按钮 —— `.btn.mini`（`padding` 竖向撑高）与「置顶」那枚**不属于 `btn` 家族**的 `.pin-btn.block`（透明底 + `--muted` 灰图标）⇒ 高度/颜色/基线三处都不一致。修 = 只给该列**局部覆盖**（不动全局 `.btn`）+ `.pin-btn.block` 配色逐字对齐 `.btn` + 补 `:hover`/`.on` | `probe-282-pin-unify` **30/30**（含对偶：置顶行 `↑` 与未置顶行**不同**色、`编辑` 与未置顶行**同**色）；★ 探针两轮假失败（取样行选错 / 鼠标停在按钮上量到 `:hover`）已加 `parkMouse()` 修正 | `657ed78` |
+| `D8` | **探针页面片段外置**（用户拍板 **B**）：30 个探针的页面片段全部外置成 `scripts/pages/*.mjs` 的**真函数**（反引号在普通注释里合法、`node --check` 天然覆盖），探针侧 `evalJs(pageSrc(PG.fn, 实参…))`；`check-script-syntax.mjs` 新增判据「`evalJs(...)` 第一实参不许是模板字符串」⇒ 根治累计踩 7 次的「模板串里写反引号」 | `check:probes` 144 脚本 exit 0 · 回归 `probe-292-294` **35/35** · `probe-282` **30/30** | `d25f425` |
+| `#167` | **遗留核查（用户问「有遗留么」）⇒ 有真实缺陷**：`apps/server` 的 login-window「关窗重开后应仍是 1 个标签，实际 2 个」偶发失败，根因 = **CDP 竞态** —— `Target.closeTarget` 是**异步**的，命令返回 ≠ 标签从 `Target.getTargets` 消失；稳态下还可能**永久**多一个（启动的 `about:blank` 比第一次 `getTargets` 到得晚）。修 = `closeBlankTabs` **轮询到没有空标签为止**（≤10 轮 × 60ms，超轮次 `warnOnce` 留痕） | repro 5 轮 +0ms 全 **1 个**标签 · `login-window.test.ts` 连跑 3× 全 pass | `c38be86` |
 | `#208`④ | **整库备份 / 恢复**（`D6`=A 后半）：快照组装抽成 `user-snapshot.ts`（导出端点与备份**共用同一份**，防漂移）+ facade 补 zip **读侧** + 备份 = 快照 json → 单条目 zip → 传 WebDAV 根目录（`backup<yyyy-MM-dd>.zip`，判备份靠前缀 `backup`，对齐上游 `getBackupNames`）；恢复 = 下载 → 解出 `yuedu-snapshot.json` → **非累加**导入（`importSnapshot{overwrite:true}`）。★★ 恢复是破坏性操作 ⇒ **必须 `?confirm=1`**（误触不该改写书架）；解不开/不是备份时**把原因说清**（不静默） | server **57/57**（+8，含「删掉的书回来」`added=1` 与「已有的被覆盖」`updated=1` 两条计数断言）· core 512 · facade 66 · typecheck **0 错** · 端到端：备份 1694B/2 本 → 删书 + 进度退到 1 → 恢复后书回来、进度回到 5；confirm 守卫 400、非法名 400 | `621d853` |
 | `#208`③ | **WebDAV 客户端 + 阅读进度同步**（`D6`=A）：core 纯逻辑（根地址归一 / Basic 认证 / 进度文件名 / 配置校验）+ `book-progress.ts`（6 字段 + **只前进不后退**的合并判据，上传与下载共用同一份）+ facade `WebDavClient`（PROPFIND/MKCOL/GET/PUT/DELETE + 207 解析：NS 精确取、localName 兜底）+ 服务端配置落盘（原子写，**状态抹掉密码**）与 `GET/PUT/DELETE /api/webdav`、`POST /api/webdav/test`、`POST /api/webdav/sync(?pull=1)`。★ 复用**本来就有**的 `ShelfBook.syncTime`（`ProgressPatch.syncTime` 不传 = 保持原值，SQL 侧 `COALESCE`）。★ 三处与上游的有意差异：Basic 默认 **UTF-8**（上游 ISO-8859-1 会让中文密码必然 401）· `check()` **不再「连不上也返回通过」** · 上传前先合并（不把更远的远端冲掉） | core **512** · facade **66** · server **49** · web **313** · typecheck **0 错** · 本地 WebDAV 桩端到端冒烟：上传方向 `uploaded=["smoke://a"]`、远端文件名 `冒烟书_冒烟作者.json`；反向 `adopted` 后本地 idx 3→42；密码空串**不冲掉**已存密码；未配置 ⇒ 409 | `45474ea` |
 | `#208`② | **源分享·直链上传**（`D5`=B 对齐上游）：把源 json 传到「直链网盘」再编成口令。core 规则模型（`Rule` 恰 5 字段 / 字段级校验 / 内置 3 条 / 粘贴解析容忍注释与尾逗号）· facade `zip-writer`（deflate 更大就退回 STORED）+ multipart 组装与 `downloadUrlRule` 求值（**恒 POST**，`type` 非 multipart 明确报错而非静默发垃圾）· 服务端配置落盘（**临时文件 + rename 原子写**）+ 端点 `GET/PUT/DELETE /api/share/direct-link`、`POST …/test`、`POST /api/sources/:id/share-passphrase`（**先上传后判 canEncode**，编不成口令时 **409 仍带 downloadUrl**）。★ 顺带抽出 `sourceShareExpiresAt()` 让「界面显示的有效期」与「口令里携带的」**同源** | core **492/492** · facade **53/53** · server **37/37** · typecheck **0 错** · 临时实例 :3542 端到端冒烟（正向：解口令 url/类型/过期三项全对；`compress` ⇒ `.zip`+`application/zip`；负向 400/502/409 各就位）· bundle 17.2MB 3/3 补丁 ⇒ **需重启 3000** | `8fe474d` |

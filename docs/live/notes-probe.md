@@ -130,3 +130,76 @@
    内层反引号会**提前结束模板字符串** ⇒ `SyntaxError`。本项目对 `WORKER_SRC` 一类源码早有这条
    纪律，但**探针里的注入脚本同样是模板字符串**，容易忘 ⇒ 注释里一律用「」或纯文字代替反引号。
    （自查手段：`node --check scripts/probe-xxx.mjs` —— 这类错误 `--check` 一秒就能抓到。）
+
+---
+
+## §D8-B 页面片段外置（`D8`=B，2026-10-06 交付 `d25f425`）
+
+**用户拍板 `D8`=B**：把内联在模板字符串里的页面侧 JS 片段**外置成真实 `.js` 文件**，根治
+第 25 条那个坑（本仓累计踩 7 次）。**实现形态**（不要自己另发明一套）：
+
+- 页面片段写进 `scripts/pages/<探针名>.mjs`，每个片段是一个**真函数**：
+  `export function fragX(a0, a1) { return ((() => { … })()); }`
+  —— 反引号在普通注释里合法、编辑器按 JS 高亮、`node --check` 天然覆盖。
+- 探针侧只写 `evalJs(pageSrc(PG.fragX, 实参…))`；`scripts/_page.mjs` 的
+  `pageSrc(fn, ...args)` = `'(' + fn.toString() + ')(' + args.map(JSON.stringify).join(', ') + ')'`。
+- `scripts/check-script-syntax.mjs` **加了一条判据**：「`evalJs(...)` 的第一个实参不许是模板字符串」
+  ⇒ 以后想退回内联写法会被预检直接拦下。
+
+### 迁移期踩的三个坑（都是**语义**级别的，不是语法）
+
+26. ★★★ **`${expr}` 提成参数不会丢闭包，但**双重编码**会**：
+    旧写法 `` `${JSON.stringify(srcId)}` `` 求值后**已经是一层 JSON**；改成
+    `pageSrc(PG.frag, JSON.stringify(srcId))` 时 `pageSrc` **内部又 `JSON.stringify` 一次**
+    ⇒ 页面收到 `"\"demo\""`。**实参必须是裸值 `srcId`**（剥掉一层）。
+    反过来：**裸插值必须数字化**（`pageSrc` 对**字符串**会加一对引号，对**数字**不会）
+    ⇒ 白名单 `NUMERIC_BARE = {RID, i, from, to, para, index, d4a}` 这类裸插值直接传数字。
+27. ★★★ **必须用 cooked 文本，不能用原文（最难发现的一条）**：
+    旧写法的模板串是**先被求值再发给页面**的 ⇒ 源码里写 `\\n`，页面实际拿到 `\n`。
+    新写法是真 JS 源码、`fn.toString()` **原样取回** ⇒ 若照抄「原文」，页面里就变成
+    `split('\\n')`，**语义直接变了**（而且不报错，只是结果不对）。
+    ⇒ 一律取求值后的文本：`a0.head.text` / `sp.literal.text`（`NoSubstitutionTemplateLiteral.text` 本就是 cooked）。
+    ⚠️ TS 模板节点区间形态要背下来：`head` 原文 = `` `X${ ``；`templateSpans[i].literal` 原文 =
+    `` }Y${ ``（**插值 i 之后**的文本，不是之前）；最后一段 = `` }Z` ``。
+    **核对必须逐字节重建整条模板比对**，别只看单段（我曾把边界写反过）。
+28. ★★ **`pageSrc` 只序列化「被调用的那一个函数」**（`fn.toString()`）
+    ⇒ 模块级辅助函数、`const` 常量**都不会跟着过去**，页面里会 `ReferenceError`。
+    ⇒ 辅助逻辑**必须内联进函数体**（见 `pages/probe-208-ui.mjs` 的 `fragOpsOpen`）。
+
+### `#297`（`#208`⑤ UI 集成探针）踩的四个新坑
+
+29. ★★★ **`window.scrollBy` 在本仓恒 no-op**：`theme.css` 有 `body { overflow: hidden }`
+    （`#190` 文档层禁滚），页面滚动**全部**由 `MainLayout.vue` 的
+    `el-main.omni-content`（`overflow:auto; height:calc(100vh-52px)`）承担。
+    ⇒ 想「把视口外的元素滚进来再点」**必须用 `el.scrollIntoView({block:'center'})`**
+    （把**所有可滚祖先**一起滚到位）。
+    ⚠️ 这一类「修复了但坐标没变」的假象**极像「修复没生效」**（实测 `y` 仍是 9313）
+    ⇒ 下次先怀疑**滚动容器选错**，别先怀疑探针没重跑。
+    配套：`getBoundingClientRect()` 与 CDP `Input.dispatchMouseEvent` **都是视口坐标**
+    ⇒ 502 行表格里靠后的行 `top` 可以是 9000+，**真实鼠标点在视口外 = 没点**。
+30. ★★ **前端 store 有缓存短路**：探针用 `/api/sources/import` **直接打服务端**导入后，
+    界面表格里**没有**这条新源（服务端 502 条 / DOM 里 501 行、整页 `bodyText:false`）
+    ⇒ 症状极像「⋯ 菜单/某按钮坏了」，真因只是没刷新。
+    修法：`await window.__pinia._s.get('sources').loadMeta(true)`（`fragRefreshSources`），
+    **且必须放在导航之后**（导航会重新 `loadMeta`）。
+31. ★★ **合成 `el.click()` 冒泡到 `document` 会立刻把浮层收掉**：`SourceManagerView` 的
+    `onDocClickForOps` 监听 `document.click` 并把 `opsMenuFor` 置空 ⇒ 菜单刚开就被收。
+    ⇒ 浮层一律「**先返回坐标、再用真实鼠标点**」（与第 15 条同一约定）。
+    实现细节：片段返回 `{x, y}`；**失败时返回字符串**（`'no-row'`/`'no-menu'`/`'offscreen'`），
+    探针侧的 `waitFor` 判 `typeof p === 'object'` ⇒ 字符串会被继续轮询、并被打印成现场。
+32. ★★ **能力生效后 UI 会自己收摊，连续验多件事必须重开**：口令导入成功后
+    `onImported` 把 `ppOpen = false`（**正确 UX**）⇒ 后续所有 `fragSetTextarea` 返回 `no-el`、
+    状态快照全空 ⇒ **看着像「解码分类全坏了」**（本轮白查 4 条）。
+    ⇒ 每条链路用完后要么重开对话框、要么**为它单开一轮**；顺带把「导入成功后对话框自动关闭 +
+    列表页给结果条」**当成一条断言**钉住（它本身就是交付面的一部分）。
+33. ★★ **一个 mock 进程演多个外部系统**（`#297` 的做法，值得复用）：同一个
+    `http.createServer` 既当「假网盘」（POST 收文件回下载地址）又当「假 WebDAV」
+    （PROPFIND→207 / PUT 把字节**原样吐回** / GET 原样返回）
+    ⇒ 「备份 → 列出 → 恢复」用的是**刚真上传的那份 zip**，**「备份」若是假成功这里必然失败**
+    （比断言 `fetch` 被调用强得多）。
+    配对的防空转断言：`lastUploadName`（这次传的是源文件、不是 `test.json`）+ `lastUploadBytes > 100`
+    （不是空传）。
+34. ★ **断言里的「同屏存在」不等于「该存在的东西真的在」**：`data-pp-unsupported` 是
+    **嵌在** `data-pp-decoded` 里的 ⇒ 第一版断言写 `decoded === ''` **必红**（解码本身是成功的、
+    只是类型没有导入通道）。⇒ **写断言前先读模板确认 DOM 嵌套关系**，别按「互斥分支」的想象写。
+    这一条纠正后浮出的正是真缺陷 `#298c`（`disabled` 没把能力门控算进去）。
