@@ -26,3 +26,34 @@
 - ⚠️ 全套件并发下 `webdav-sync` 一度偶发失败（单跑 12/12 过、文件未改动）——疑似套件级时序干扰，未定性，复现再查
 
 **下一个可用号仍 `#299`。**
+
+---
+
+## `#299` 阅读最大化布局（滚动条贴窗口右缘）+ `#209` 手工验收处置与 portable 重打包（2026-10-06 下午）
+
+### 一、`#209` 手工验收反馈的归因（用户实测：1/2/3/6 成功；4/5 失败）
+
+| 现象 | 归因 | 处置 |
+|---|---|---|
+| ① 只有 `start-desktop.bat` 打开的桌面端设置里有「桌面端」分区，双击 `YueDu-portable.exe` 没有 | **release 里的 exe 是 09-07 的旧包**（`#209` 之前打的），不是缺陷 | 已重打包（见下） |
+| ④ 开发态点「注册文件关联」无响应、打开方式里没有「阅读」 | **`packagedOnlyGuard` 刻意拒绝**：开发态写注册表会把 `electron.exe` 写进去，双击 txt 只起一个空 Electron。前端按钮已 disabled + info 区有原因文案（但用户没注意到 ⇒ 文案显眼度可再改进，挂 `D` 系列待拍板） | 打包版上才能真验收（写的是 YueDu-portable.exe 的路径） |
+| ⑤ 拖 txt 到 portable exe 打开了客户端但没导入 | 同 ①：旧 exe 没有 argv 导入逻辑 | 已重打包 |
+
+### 二、portable 重打包（两个环境坑，记档）
+
+1. **WorkBuddy 的 node `safe-delete` shim 拦 electron-builder**：它删旧 `win-unpacked` 走回收站（`trash`）⇒ `Error during a trash operation`。绕行：`-c.directories.output=release2`（全新目录不删任何东西）。
+2. **`release/win-unpacked` 被系统级锁死**：4 个孤儿 `electron.exe`（被停掉的打包留下）杀掉后**仍然** `Permission denied`（无进程占用也拒 rename）⇒ 不再纠缠，旧目录留给用户手动删。★ 杀孤儿前**先查路径**（PowerShell `Get-Process | Select Path`），只杀仓库 devDependencies 的 electron，绝不按映像名全杀。
+3. 发布模式 `YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs`：**不携带任何源**（用户 2026-09-28 要求），并清掉开发构建残留。
+4. 产物核验：`release/YueDu-portable.exe`（10-06 16:32，80.3MB；旧版备份为 `YueDu-portable-0907-旧备份.exe`）；asar 字符串扫描确认含 `registerRenderer`/`desktop-lib`/`YUEDU_SELFCHECK`/`bookFilesFromArgv`；`app.asar.unpacked/{server-bundle.mjs,web-dist}` 布局与旧包一致，服务端 `web-dist.ts` 候选 3 命中。
+
+### 三、`#299` 阅读最大化布局（用户截图划红框：滚动条贴正文太近）
+
+用户提案「页眉/页面/页脚三区同宽拉满、正文容器撑开、滚动条绑到页面」——**用两条 CSS 达到同等视觉效果**（不动 DOM、不动分页几何）：
+
+- `.se-panel.maxed .se-body:not(.se-paged) { max-width:none }` ⇒ 正文格拉满、**滚动条贴窗口右缘**；
+- 其**直接子元素**限宽 918 居中 ⇒ 文字排版宽度与之前逐像素一致（`.rd-floatbar` 自带 -6px 负边距，单独排除 + 930 宽补偿）；
+- **分页模式一字不动**：`pageBodyEl === .se-body`，列宽由容器量出 ⇒ 容器一变宽列宽就变全屏宽 ⇒ `.se-paged` 保持窄格居中。
+
+**验证**：`scripts/probe-299-reader-max-scroll.mjs` **22/22**（脚手架 demo 源开书 → 非最大化基线 → 最大化+滚动（视口 1200×560 压出滚动条）：body 右缘=视口宽、滚动条占宽 15px、正文 918 居中（差=滚动条宽，第一版断言把这判成失败 —— `5h`：先怀疑预期）、页眉全宽 → 分页窄格+column-width 量自窄格 → 切换往返无残留）。
+
+**下一个可用号 = `#301`。**

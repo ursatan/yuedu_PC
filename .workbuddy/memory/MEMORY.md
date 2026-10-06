@@ -119,6 +119,7 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - 三层：`main.js`（系统能力）/ `desktop-lib.js`（纯逻辑可单测）/ `preload.js`（白名单桥 `window.yuedu`）；web 侧 `desktop.ts` 唯一出口，浏览器全降级。
 - 快捷键**双判据**（`register` 返回值 + `isRegistered` 复核）；托盘建不起来就不建、也不拦关；HKCU 文件关联不劫持默认程序；开机自启**必须回读核验**。
 - ★★ **Electron 真跑的坑**：事件顺序 `before-quit` → 关窗 → `will-quit`（退出标记放错地方 ⇒ **退不掉**）；portable 每次解压随机 `%TEMP%` ⇒ 配置别放 exe 同目录（打包态用 `userData/`）。
+- ★★ **重打包（`#299`）**：① WorkBuddy 的 node `safe-delete` shim 拦 electron-builder 删旧 `win-unpacked` ⇒ 输出走 `-c.directories.output=release2` 绕行；② 旧 `win-unpacked` 无进程占用也锁死 ⇒ 留给用户删；杀孤儿 electron **先查路径再按 PID**。③ `YUEDU_RELEASE=1 prepare-dist.mjs` = 发布模式（无源）；产物核验 = asar 字符串扫描 + `app.asar.unpacked` 布局比照旧包。④ **portable exe 时间戳 ≠ 代码新鲜度**：验收桌面端前先看 exe 打包日期（用户拿 09-07 旧包验 `#209` 白验一场）。
 
 ### docs
 - ★ **`#263` 已于 2026-10-06 交付**：`pnpm check:docs`（`scripts/docs-size.mjs`）**超标 0 / 64**；口径 = **非空白字符**，live 容忍 **5000**。
