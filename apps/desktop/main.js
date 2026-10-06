@@ -635,6 +635,17 @@ function startServer() {
       ? path.join(app.getPath('userData'), 'cookies.json')
       : path.join(REPO_ROOT, 'data', 'cookies.json'),
   };
+  // `#303`（D9 方案 A）：打包态数据目录 → `userData/yuedu-data`。
+  // 便携版每次启动解压到随机 %TEMP%，服务端缺省 `DATA_DIR=REPO_ROOT/data` 在打包态必然落错
+  // ⇒ 用户导入的源（imported-sources.json）、书架 DB、kv 全部随删随走。
+  // userData 在便携版下是稳定的（exe 同目录的 userData 文件夹），桌面安装版则是 %APPDATA%。
+  // 仅在打包态且用户未显式覆盖时设置；开发态继续用仓库 data/。
+  if (isPackaged && !env.YUEDU_DATA_DIR) {
+    const dataDir = path.join(app.getPath('userData'), 'yuedu-data');
+    try { fs.mkdirSync(dataDir, { recursive: true }); } catch { /* 让服务端自己报缺目录的错 */ }
+    env.YUEDU_DATA_DIR = dataDir;
+    if (!env.YUEDU_KV_FILE) env.YUEDU_KV_FILE = path.join(dataDir, 'kv.json');
+  }
   if (fs.existsSync(bookDir)) env.YUEDU_BOOK_DIR = bookDir;
   if (fs.existsSync(cmsDir)) env.YUEDU_CMS_DIR = cmsDir;
   if (fs.existsSync(webDist)) env.YUEDU_WEB_DIST = webDist;

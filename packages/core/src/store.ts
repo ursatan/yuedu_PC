@@ -3,7 +3,7 @@
  * 现阶段先让引擎能跑起来。
  */
 
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { VariableStore, KeyValueStore } from './contract/engine';
 
@@ -54,6 +54,8 @@ export function createFileKeyValueStore(filePath: string): KeyValueStore {
   const flush = (): void => {
     try {
       mkdirSync(dirname(filePath), { recursive: true });
+      // `.bak` 备份（D9 方案 A 附加要求）：防抖窗口内进程被杀 / 写坏时上一版可手工救回（#238 教训的兜底）
+      try { copyFileSync(filePath, filePath + '.bak'); } catch { /* 首次无旧文件 */ }
       writeFileSync(filePath, JSON.stringify(Object.fromEntries(map)), 'utf-8');
     } catch {
       /* 落盘失败不影响运行（下次写再试） */

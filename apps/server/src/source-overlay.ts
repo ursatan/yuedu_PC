@@ -35,10 +35,37 @@ interface OverlayFile {
   removed: string[];
   /** 文件源的开关状态（raw 里没有 enabled 字段时，用户改的开关也要活过重启） */
   states?: Record<string, SourceState>;
+  /** 分块元数据：sources 拆到 `imported-sources-<i>.json` 时主文件只留这个 */
+  chunked?: { count: number; size: number };
 }
 
-/** 覆盖层文件体积上限：超过就截断（避免坏数据把服务卡死） */
-const MAX_ENTRIES = 5000;
+/**
+ * 覆盖层条目硬上限（防失控；分块后正常到不了这里）
+ * ⚠️ 触顶是**截断 + console 警告**，不是报错 —— 只防坏数据写爆盘，不拦正常大库。
+ */
+const MAX_ENTRIES = 20000;
+
+/**
+ * 单块条目上限：**超过 1000 条自动分块**（D9 方案 A 附加要求，2026-10-06 用户拍板）。
+ * 分块文件 = `imported-sources-<i>.json`（i 从 1 起），主文件只留 `chunked:{count,size}` 元数据
+ * + 墓碑/开关。为什么不分目录一源一文件：分块文件仍是自包含快照，拷贝/备份/迁移 = 拷几个文件，
+ * 且避免几千个小文件拖垮目录扫描（文件源一源一文件是「工作集」形态，见 D9 拍板记录）。
+ */
+const CHUNK_SIZE = 1000;
+
+/**
+ * 写前备份（D9 附加要求）：把旧内容复制成 `<file>.bak` 再写新内容。
+ * 崩溃 / 断电 / 写坏时用户手里永远有上一版可手工救回。
+ */
+function writeWithBak(file: string, data: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    if (fs.existsSync(file)) fs.copyFileSync(file, file + '.bak');
+  } catch {
+    /* 备份失败不阻断主写入 */
+  }
+  fs.writeFileSync(file, data);
+}
 
 export class SourceOverlay {
   private entries = new Map<string, OverlayEntry>();
@@ -55,35 +82,56 @@ export class SourceOverlay {
     this.read();
   }
 
+  /** 分块文件路径（主文件同目录，`imported-sources-<i>.json`，i 从 1 起） */
+  private chunkFile(i: number): string {
+    return path.join(path.dirname(this.file), `imported-sources-${i}.json`);
+  }
+
+  /** 条目规整入库（历史迁移：早期直接拿 URL 当 id，含 `/` `:` 导致路由 404 ⇒ 统一 safeSourceId） */
+  private ingestEntry(e: unknown): void {
+    if (!e || typeof e !== 'object') return;
+    const rec = e as { id?: unknown; kind?: unknown; name?: unknown; raw?: unknown; state?: unknown; addedAt?: unknown };
+    if (typeof rec.id !== 'string' || !rec.id) return;
+    const id = safeSourceId(rec.id);
+    this.entries.set(id, {
+      id,
+      kind: String(rec.kind ?? 'legado'),
+      name: typeof rec.name === 'string' ? rec.name : undefined,
+      raw: rec.raw,
+      state: rec.state as SourceState | undefined,
+      addedAt: Number(rec.addedAt ?? Date.now()),
+    });
+  }
+
   private read(): void {
     try {
-      if (!fs.existsSync(this.file)) return;
-      const raw = JSON.parse(fs.readFileSync(this.file, 'utf-8')) as Partial<OverlayFile>;
-      // ⚠️ 历史迁移：早期导入直接拿 URL 当 id（含 `/`、`:`），
-      //    导致该源所有 `/api/sources/:id/...` 操作 404。这里一次性规整成路由安全串。
-      for (const e of Array.isArray(raw?.sources) ? raw.sources : []) {
-        if (e && typeof e.id === 'string' && e.id) {
-          const id = safeSourceId(e.id);
-          this.entries.set(id, {
-            id,
-            kind: String(e.kind ?? 'legado'),
-            name: typeof e.name === 'string' ? e.name : undefined,
-            raw: e.raw,
-            state: e.state as SourceState | undefined,
-            addedAt: Number(e.addedAt ?? Date.now()),
-          });
+      if (fs.existsSync(this.file)) {
+        const raw = JSON.parse(fs.readFileSync(this.file, 'utf-8')) as Partial<OverlayFile>;
+        for (const e of Array.isArray(raw?.sources) ? raw.sources : []) this.ingestEntry(e);
+        for (const id of Array.isArray(raw?.removed) ? raw.removed : []) {
+          if (typeof id === 'string' && id) this.removed.add(safeSourceId(id));
+        }
+        for (const [id, st] of Object.entries(raw?.states ?? {})) {
+          if (id && st && typeof st === 'object') {
+            this.states.set(safeSourceId(id), {
+              enabled: st.enabled !== false,
+              searchEnabled: st.searchEnabled !== false,
+              exploreEnabled: st.exploreEnabled !== false,
+            });
+          }
         }
       }
-      for (const id of Array.isArray(raw?.removed) ? raw.removed : []) {
-        if (typeof id === 'string' && id) this.removed.add(safeSourceId(id));
-      }
-      for (const [id, st] of Object.entries(raw?.states ?? {})) {
-        if (id && st && typeof st === 'object') {
-          this.states.set(safeSourceId(id), {
-            enabled: st.enabled !== false,
-            searchEnabled: st.searchEnabled !== false,
-            exploreEnabled: st.exploreEnabled !== false,
-          });
+      // 分块合并：不依赖主文件的 chunked 元数据，直接按序扫块 —— 主文件是提交点（先写块后写主），
+      // 崩溃后块可能比声明多，多读无害（Map 按 id 去重）；缺块 / 块损坏即停，避免越读越乱。
+      for (let i = 1; ; i++) {
+        const cf = this.chunkFile(i);
+        if (!fs.existsSync(cf)) break;
+        try {
+          const c = JSON.parse(fs.readFileSync(cf, 'utf-8')) as Partial<OverlayFile>;
+          for (const e of Array.isArray(c?.sources) ? c.sources : []) this.ingestEntry(e);
+        } catch (e) {
+          console.error('[yuedu] 用户源分块文件损坏，已跳过后续块：', cf, e instanceof Error ? e.message : e);
+          break;
         }
       }
     } catch (e) {
@@ -173,7 +221,20 @@ export class SourceOverlay {
     return [...this.removed];
   }
 
-  /** 落盘：只保留「仍在 hub 里 且 没有文件」的条目 */
+  /** 删除第 `from` 块及之后的分块文件（缩容 / 回退单文件时清旧块） */
+  private removeChunksFrom(from: number): void {
+    for (let i = from; ; i++) {
+      const cf = this.chunkFile(i);
+      if (!fs.existsSync(cf)) break;
+      try {
+        fs.rmSync(cf, { force: true });
+      } catch {
+        break; // 删不掉就留到下次（读取端按 id 去重，多余旧块无害）
+      }
+    }
+  }
+
+  /** 落盘：只保留「仍在 hub 里 且 没有文件」的条目；**超 1000 条自动分块**（D9） */
   persist(): void {
     const alive: OverlayEntry[] = [];
     for (const [id, e] of this.entries) {
@@ -181,7 +242,10 @@ export class SourceOverlay {
       if (!s) continue;
       if (this.isFileBacked(id)) continue;
       alive.push({ ...e, kind: s.kind, name: s.name, raw: s.raw, state: s.state });
-      if (alive.length >= MAX_ENTRIES) break;
+      if (alive.length >= MAX_ENTRIES) {
+        console.warn(`[yuedu] 用户源覆盖层条目触顶 ${MAX_ENTRIES}，超出部分未持久化（不影响运行）`);
+        break;
+      }
     }
     // 墓碑只保留「确实不在 hub 里」的（重新导入过的自动失效）
     const removed = [...this.removed].filter((id) => !this.hub.sources.has(id));
@@ -195,10 +259,34 @@ export class SourceOverlay {
       states[id] = st;
     }
     this.states = new Map(Object.entries(states));
-    const payload: OverlayFile = { version: 1, sources: alive, removed, states };
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(this.file, JSON.stringify(payload, null, 1));
+      if (alive.length > CHUNK_SIZE) {
+        // 分块写：**先写块、最后写主文件**（主文件是提交点 —— 崩在中间最多多一个新块，读取端按 id 去重兜住）
+        const n = Math.ceil(alive.length / CHUNK_SIZE);
+        for (let i = 0; i < n; i++) {
+          const part: OverlayFile = {
+            version: 1,
+            sources: alive.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
+            removed: [],
+            states: {},
+          };
+          writeWithBak(this.chunkFile(i + 1), JSON.stringify(part, null, 1));
+        }
+        this.removeChunksFrom(n + 1);
+        const payload: OverlayFile = {
+          version: 1,
+          chunked: { count: n, size: CHUNK_SIZE },
+          sources: [],
+          removed,
+          states,
+        };
+        writeWithBak(this.file, JSON.stringify(payload, null, 1));
+      } else {
+        // 单文件态：清掉历史分块（库缩回阈值内）
+        this.removeChunksFrom(1);
+        const payload: OverlayFile = { version: 1, sources: alive, removed, states };
+        writeWithBak(this.file, JSON.stringify(payload, null, 1));
+      }
     } catch (e) {
       console.error('[yuedu] 用户源落盘失败：', e instanceof Error ? e.message : e);
     }
