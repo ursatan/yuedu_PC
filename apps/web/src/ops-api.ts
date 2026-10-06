@@ -1,0 +1,116 @@
+/**
+ * `#210` **运维端点**的前端薄封装（shelf-update / diag / system/errors 三组）。
+ *
+ * 为什么不并进 `user-data.ts`：那是 `/api/user/*` 的接线层（登录态/同步语义）；
+ * 运维端点（shelf-update / diag / system/errors）是**无用户概念的本机状态**，
+ * 混进去反而让「哪层管什么」变糊。同样只有薄薄一层：URL 与方法只有这一份。
+ *
+ * 错误语义：非 2xx **照常抛**（`opsError` 带状态码）——运维面板必须能区分
+ * 「服务没起」和「这次操作被拒（409 已在跑）」，静默兜底等于把故障藏起来。
+ */
+
+/** 统一的小封装（运维端点不需要 FormData / SSE，一个 json fetch 够了） */
+async function json<T>(url: string, init?: RequestInit): Promise<T> {
+  const r = await fetch(url, {
+    ...init,
+    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+  });
+  if (!r.ok) {
+    let detail = '';
+    try {
+      detail = String((await r.json())?.detail ?? '');
+    } catch {
+      /* 响应不是 JSON（比如网关 502 文本） */
+    }
+    throw new Error(`HTTP ${r.status}${detail ? ` · ${detail}` : ''}`);
+  }
+  return (await r.json()) as T;
+}
+
+/* ---------------- /api/shelf-update ---------------- */
+
+export interface BookUpdateResult {
+  name: string;
+  status: 'ok' | 'fail' | 'skip';
+  oldCount: number;
+  newCount: number;
+  added: number;
+  error?: string;
+}
+
+export interface ShelfUpdateStatus {
+  config: { enabled: boolean; intervalMin: number };
+  running: boolean;
+  lastRunAt: string | null;
+  lastDurationMs: number | null;
+  nextRunAt: string | null;
+  updatedNames: string[];
+  results: BookUpdateResult[];
+  lastError: string | null;
+  progress: { done: number; total: number } | null;
+}
+
+export const getShelfUpdate = () => json<ShelfUpdateStatus>('/api/shelf-update');
+
+export const saveShelfUpdateConfig = (patch: { enabled?: boolean; intervalMin?: number }) =>
+  json<{ ok: true; config: ShelfUpdateStatus['config']; warnings: string[]; status: ShelfUpdateStatus }>(
+    '/api/shelf-update/config',
+    { method: 'POST', body: JSON.stringify(patch) },
+  );
+
+export const runShelfUpdate = () =>
+  json<{ ok: true; status: ShelfUpdateStatus }>('/api/shelf-update/run', { method: 'POST', body: '{}' });
+
+/* ---------------- /api/diag ---------------- */
+
+export interface DiagInfo {
+  mem: {
+    heapUsedMB: number;
+    heapTotalMB: number;
+    heapLimitMB: number;
+    externalMB: number;
+    rssMB: number;
+    peakHeapUsedMB: number;
+    uptimeSec: number;
+  };
+  /** 字段与 `packages/core/src/net/index.ts` 的 `netStats` 一一对应（只列界面要展示的） */
+  net: {
+    requests: number;
+    peakInFlight: number;
+    inFlight: number;
+    bytes: number;
+    truncated: number;
+    throttledMs: number;
+    retries: number;
+    errConnectTimeout: number;
+    errDns: number;
+    errReset: number;
+    errTimeout: number;
+    errOther: number;
+  };
+  traffic: {
+    global: { inFlight: number; peak: number; limit: number; rpsUsed: number; rpsLimit: number };
+    domains: Array<{ domain: string; inFlight: number; limit: number; breakerOpen: boolean; fails: number }>;
+    breakers: { tracked: number; open: number; trips: number };
+    warnings: string[];
+  };
+  blocks: Record<string, number>;
+  blocksText: string;
+  [k: string]: unknown;
+}
+
+export const getDiag = () => json<DiagInfo>('/api/diag');
+
+/* ---------------- /api/system/errors ---------------- */
+
+export interface CrashEntry {
+  at: string;
+  kind: 'uncaughtException' | 'unhandledRejection' | 'record';
+  message: string;
+  stack?: string;
+}
+
+export const getSystemErrors = () =>
+  json<{ recent: CrashEntry[]; logDir: string; files: { name: string; sizeKB: number; mtime: string }[] }>(
+    '/api/system/errors',
+  );

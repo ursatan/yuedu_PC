@@ -15,6 +15,9 @@ import { useReplaceRulesStore } from '../stores/replaceRules';
 import { useDictStore } from '../stores/dict';
 import { getSnapshot, importSnapshot } from '../user-data';
 import type { ImportResult } from '@yuedu/core/contract';
+// `#210` 运维分区：端点薄封装统一在这（URL 与方法只有这一份）
+import { getDiag, getShelfUpdate, getSystemErrors, runShelfUpdate, saveShelfUpdateConfig } from '../ops-api';
+import type { DiagInfo, ShelfUpdateStatus } from '../ops-api';
 // `#208` ⑤ UI 集成：WebDAV 同步 + 源分享（直链上传规则）
 import {
   getWebDav, putWebDav, deleteWebDav, testWebDav, syncWebDav,
@@ -158,6 +161,10 @@ function onDocClickCloseThemeDd(): void {
 }
 onMounted(() => document.addEventListener('click', onDocClickCloseThemeDd));
 onBeforeUnmount(() => document.removeEventListener('click', onDocClickCloseThemeDd));
+onBeforeUnmount(() => {
+  // `#210`：离开页面必须停掉运维轮询（组件销毁了定时器还活着 = 白打请求）
+  if (opsTimer) { clearInterval(opsTimer); opsTimer = null; }
+});
 
 /**
  * `#206` 导出主题包。
@@ -209,6 +216,8 @@ const SECTIONS = [
   { id: 'backup', name: '数据备份' },
   // `#208` ⑤：源分享（直链上传规则 —— 决定「分享口令」把源文件传到哪个网盘）
   { id: 'share', name: '源分享' },
+  // `#210`：自动化与运维（定时更新书架 / 性能面板 / 崩溃日志）
+  { id: 'ops', name: '运维' },
   /**
    * `#209`：**桌面端专属**分区（托盘/快捷键/文件关联/开机自启）。
    * ★ 浏览器里连导航项都不渲染 —— 这些能力浏览器做不到，摆一堆点了没反应的开关
@@ -337,6 +346,103 @@ async function ping() {
     serverOk.value = false;
   }
 }
+
+/* ------------------------------------------------------------------ *
+ * `#210` 运维分区（定时更新书架 / 性能面板 / 崩溃日志）
+ * ------------------------------------------------------------------ */
+
+const shelfUp = ref<ShelfUpdateStatus | null>(null);
+const diag = ref<DiagInfo | null>(null);
+const errs = ref<Awaited<ReturnType<typeof getSystemErrors>> | null>(null);
+const opsMsg = ref<{ kind: 'ok' | 'err' | 'warn'; text: string } | null>(null);
+const opsBusy = ref<'' | 'run' | 'save'>('');
+const intervalDraft = ref(60);
+let opsTimer: ReturnType<typeof setInterval> | null = null;
+
+/** 三个端点各拉各的；任何一个挂了只在面板里标一句，不连坐其它面板 */
+async function refreshOps() {
+  const jobs: Promise<void>[] = [
+    getShelfUpdate()
+      .then((s) => {
+        shelfUp.value = s;
+        intervalDraft.value = s.config.intervalMin;
+      })
+      .catch((e) => {
+        opsMsg.value = { kind: 'warn', text: `书架更新状态拉取失败：${e instanceof Error ? e.message : String(e)}` };
+      }),
+    getDiag().then((d) => { diag.value = d; }).catch(() => { diag.value = null; }),
+    getSystemErrors().then((r) => { errs.value = r; }).catch(() => { errs.value = null; }),
+  ];
+  await Promise.allSettled(jobs);
+}
+
+/** 只有停在「运维」分区才轮询（5s）；离开就停 —— 别在用户看别处时白打请求 */
+watch(section, (s) => {
+  if (opsTimer) { clearInterval(opsTimer); opsTimer = null; }
+  if (s === 'ops') {
+    void refreshOps();
+    opsTimer = setInterval(() => void refreshOps(), 5000);
+  }
+});
+
+async function saveUpConfig() {
+  opsBusy.value = 'save';
+  try {
+    const r = await saveShelfUpdateConfig({ intervalMin: Number(intervalDraft.value) || 60 });
+    shelfUp.value = r.status;
+    opsMsg.value = { kind: 'ok', text: r.warnings.length ? `已保存（有告警：${r.warnings.join('；')}）` : '已保存' };
+  } catch (e) {
+    opsMsg.value = { kind: 'err', text: `保存失败：${e instanceof Error ? e.message : String(e)}` };
+  } finally {
+    opsBusy.value = '';
+  }
+}
+
+async function toggleShelfUpdate(on: boolean) {
+  opsBusy.value = 'save';
+  try {
+    const r = await saveShelfUpdateConfig({ enabled: on });
+    shelfUp.value = r.status;
+    opsMsg.value = { kind: 'ok', text: on ? `已开启（每 ${r.config.intervalMin} 分钟自动查一次）` : '已关闭自动更新（仍可点「立即更新」）' };
+  } catch (e) {
+    opsMsg.value = { kind: 'err', text: `操作失败：${e instanceof Error ? e.message : String(e)}` };
+  } finally {
+    opsBusy.value = '';
+  }
+}
+
+async function runShelfUpdateNow() {
+  opsBusy.value = 'run';
+  opsMsg.value = null;
+  try {
+    const r = await runShelfUpdate();
+    shelfUp.value = r.status;
+    const names = r.status.updatedNames;
+    opsMsg.value = {
+      kind: 'ok',
+      text: names.length
+        ? `更新完成，有新增：${names.join('、')}`
+        : '更新完成，全部书目无新增章节',
+    };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    // 409 = 已经在跑（可能是定时轮到了）——如实说，别当错误吓人
+    opsMsg.value = msg.includes('409')
+      ? { kind: 'warn', text: '正在更新中，稍等片刻即可' }
+      : { kind: 'err', text: `更新失败：${msg}` };
+  } finally {
+    opsBusy.value = '';
+    void refreshOps();
+  }
+}
+
+/** ISO 时间串 → 「月-日 时:分」（既有 fmtTime 收的是毫秒数，不冲突） */
+function fmtIso(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return `${d.getMonth() + 1}-${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 onMounted(async () => {
   void st.loadMeta();
   void ping();
@@ -526,7 +632,8 @@ function wdSay(kind: 'ok' | 'warn' | 'err', text: string): void {
 function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(2)} MB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(2)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 function fmtTime(ms: number): string {
   if (!ms) return '—';
@@ -1357,6 +1464,112 @@ watch(section, (s) => {
         </div>
       </template>
 
+      <!-- `#210` 运维：定时更新书架 / 性能面板 / 崩溃日志（数据全部来自服务端，浏览器桌面端都能用） -->
+      <template v-else-if="section === 'ops'">
+        <h3>定时更新书架</h3>
+        <div class="sh-sub">
+          服务端每隔一段时间把书架里的在线书逐本重查一次目录：有新章节就在这里记下来。
+          本地书和「关闭更新」的书不查。整个过程串行、带间隔，走与服务端其它请求相同的流量护栏。
+        </div>
+
+        <div class="wd-actions" data-up-controls>
+          <label class="hint" style="display:flex;align-items:center;gap:6px">
+            <input
+              type="checkbox" data-up-enabled :checked="shelfUp?.config.enabled"
+              :disabled="opsBusy !== ''" @change="toggleShelfUpdate(($event.target as HTMLInputElement).checked)"
+            />
+            自动更新（服务开着就查，不需要本页面开着）
+          </label>
+          <span class="hint">间隔（分钟）</span>
+          <input v-model.number="intervalDraft" class="ops-input" data-up-interval type="number" min="5" max="1440" />
+          <button class="btn sm" data-up-save :disabled="opsBusy !== ''" @click="saveUpConfig">保存间隔</button>
+          <button class="btn sm primary" data-up-run :disabled="opsBusy === 'run' || !!shelfUp?.running" @click="runShelfUpdateNow">
+            {{ shelfUp?.running ? `⟳ 更新中 ${shelfUp.progress ? shelfUp.progress.done + '/' + shelfUp.progress.total : '…'}` : '立即更新' }}
+          </button>
+        </div>
+        <div class="hint" data-up-meta>
+          上次整轮：{{ fmtIso(shelfUp?.lastRunAt) }}
+          <template v-if="shelfUp?.lastDurationMs != null"> · 耗时 {{ (shelfUp.lastDurationMs / 1000).toFixed(1) }}s</template>
+          · 下次自动：{{ shelfUp?.config.enabled ? fmtIso(shelfUp?.nextRunAt) : '（已关闭）' }}
+        </div>
+        <div v-if="shelfUp?.lastError" class="wd-msg warn" data-up-lasterror>⚠ {{ shelfUp.lastError }}</div>
+        <div v-if="opsMsg" class="wd-msg" :class="opsMsg.kind" data-up-msg>{{ opsMsg.text }}</div>
+
+        <table v-if="shelfUp?.results?.length" class="kv-table" data-up-results>
+          <thead><tr><th>书名</th><th>结果</th><th>目录变化</th></tr></thead>
+          <tbody>
+            <tr v-for="(r, i) in shelfUp.results" :key="i">
+              <td>{{ r.name }}</td>
+              <td>
+                <span v-if="r.status === 'ok'" :class="r.added > 0 ? 'tag green' : 'tag'">
+                  {{ r.added > 0 ? `新增 ${r.added} 章` : '无新增' }}
+                </span>
+                <span v-else class="tag" :title="r.error">失败：{{ r.error }}</span>
+              </td>
+              <td class="hint">{{ r.oldCount }} → {{ r.newCount }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-else class="hint" data-up-empty>还没有更新记录 —— 点「立即更新」跑一轮试试。</div>
+
+        <h3 style="margin-top: 24px">性能面板</h3>
+        <div class="sh-sub">
+          服务端进程的实时读数（5 秒刷新）。跑批量任务前后各看一眼，能回答「堆顶到多少」「请求有没有堆积」。
+          <code>heapUsedMB</code> 贴近 <code>heapLimitMB</code> = OOM 前兆。
+        </div>
+        <template v-if="diag">
+          <div class="kv-grid" data-diag-mem>
+            <div class="kv"><span>堆 已用/上限</span><b class="mono">{{ diag.mem.heapUsedMB }} / {{ diag.mem.heapLimitMB }} MB</b></div>
+            <div class="kv"><span>堆 峰值</span><b class="mono">{{ diag.mem.peakHeapUsedMB }} MB</b></div>
+            <div class="kv"><span>进程内存 RSS</span><b class="mono">{{ diag.mem.rssMB }} MB</b></div>
+            <div class="kv"><span>运行时长</span><b class="mono">{{ Math.floor(diag.mem.uptimeSec / 3600) }}h {{ Math.floor((diag.mem.uptimeSec % 3600) / 60) }}m</b></div>
+          </div>
+          <div class="kv-grid" data-diag-net>
+            <div class="kv"><span>累计请求</span><b class="mono">{{ diag.net.requests }}</b></div>
+            <div class="kv"><span>在飞 / 峰值</span><b class="mono">{{ diag.net.inFlight }} / {{ diag.net.peakInFlight }}</b></div>
+            <div class="kv"><span>累计流量</span><b class="mono">{{ fmtBytes(diag.net.bytes) }}</b></div>
+            <div class="kv"><span>响应被截断</span><b class="mono">{{ diag.net.truncated }}</b></div>
+            <div class="kv"><span>连接超时 / DNS / 重置</span><b class="mono">{{ diag.net.errConnectTimeout }} / {{ diag.net.errDns }} / {{ diag.net.errReset }}</b></div>
+            <div class="kv"><span>事件循环阻塞</span><b class="mono">{{ Object.values(diag.blocks).reduce((a, b) => a + b, 0) }} 次</b></div>
+          </div>
+          <div v-if="diag.traffic.warnings?.length" class="wd-msg warn" data-diag-warnings>
+            ⚠ 流量护栏告警：{{ diag.traffic.warnings.join('；') }}
+          </div>
+          <details class="hint" data-diag-blocks-text>
+            <summary>事件循环阻塞明细（哪类操作在同步卡主线程）</summary>
+            <pre class="mono" style="white-space:pre-wrap">{{ diag.blocksText || '（无）' }}</pre>
+          </details>
+        </template>
+        <div v-else class="hint" data-diag-empty>读不到 /api/diag —— 服务可能没启动。</div>
+
+        <h3 style="margin-top: 24px">崩溃与大错留痕</h3>
+        <div class="sh-sub">
+          未捕获异常 / 未处理的 Promise 拒绝会记在这里（内存最近 20 条），
+          同时追加写进服务端 <code>data/logs/crash-年-月.log</code>，重启也不丢。
+        </div>
+        <template v-if="errs">
+          <div class="hint" data-err-files>
+            日志文件（{{ errs.logDir }}）：
+            <template v-if="errs.files.length">
+              <span v-for="f in errs.files" :key="f.name" class="tag">{{ f.name }} · {{ f.sizeKB }}KB</span>
+            </template>
+            <template v-else>（还没有生成过）</template>
+          </div>
+          <table v-if="errs.recent.length" class="kv-table" data-err-recent>
+            <thead><tr><th>时间</th><th>类型</th><th>消息</th></tr></thead>
+            <tbody>
+              <tr v-for="(e, i) in [...errs.recent].reverse()" :key="i">
+                <td class="mono hint">{{ fmtIso(e.at) }}</td>
+                <td><span class="tag">{{ e.kind }}</span></td>
+                <td class="hint" style="word-break:break-all">{{ e.message }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-else class="hint" data-err-empty>✓ 没有记录过未捕获异常。</div>
+        </template>
+        <div v-else class="hint" data-err-unreachable>读不到 /api/system/errors —— 服务可能没启动。</div>
+      </template>
+
       <!-- 桌面端（`#209`）—— 浏览器下连导航项都没有，这里不会渲染 -->
       <template v-else-if="section === 'desktop'">
         <h3>桌面端</h3>
@@ -1642,5 +1855,21 @@ watch(section, (s) => {
   border: 1px solid var(--border); border-radius: 8px; padding: 10px; outline: none; resize: vertical;
 }
 .ta:focus { border-color: var(--acc-dim); }
+
+/* ── `#210` 运维分区 ── */
+.kv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 2px 18px; margin: 8px 0; }
+.kv-table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 10px 0 4px; }
+.kv-table th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.kv-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.tag {
+  display: inline-block; padding: 1px 8px; font-size: 11px; border-radius: 999px;
+  background: var(--bg-3); border: 1px solid var(--border); color: var(--muted); margin-right: 4px;
+}
+.tag.green { color: var(--green, #22c55e); border-color: rgba(34, 197, 94, 0.4); }
+.ops-input {
+  width: 90px; background: var(--bg-0); color: var(--text);
+  border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; outline: none;
+}
+.ops-input:focus { border-color: var(--acc-dim); }
 </style>
 

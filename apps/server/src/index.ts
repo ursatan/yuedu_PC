@@ -22,6 +22,7 @@ import { MacCmsEngine } from '@yuedu/engine-maccms';
 // 取图/媒体代理必须走**同一份网络护栏**（见 proxyHttp）——此前用裸 fetch，一页 60 张封面
 // 就是 60 个无上限的上游请求（用户实测过「同局域网其它设备卡死」的自伤形态）。
 import { createHttpClient, importSnapshot, importLocalBook, readLocalBookContent, fileNameFromLocalBookUrl } from '@yuedu/core';
+import type { UnifiedDetail } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 import {
   openLoginWindow,
@@ -38,6 +39,9 @@ import { SourceOverlay } from './source-overlay';
 import { resolveWebDist } from './web-dist';
 import { isHlsPlaylist, rewriteHlsPlaylist } from './hls';
 import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
+// `#210` 运维：崩溃留痕 + 定时更新书架（两者都可独立单测，index.ts 只做接线）
+import { recordCrash, recentCrashes, listCrashLogs } from './crash-log';
+import { ShelfUpdater } from './shelf-updater';
 import { corsOriginFor } from './cors';
 import type {
   EngineAction,
@@ -449,6 +453,29 @@ async function userStoreOr503(reply: FastifyReply): Promise<UserDataStore | null
     return null;
   }
 }
+
+/* ============================================================================
+ * `#210` 定时更新书架（调度器 + 端点见 /api/shelf-update*）
+ * 依赖注入：store 与 hub 都是本文件的既有单例，这里只包一层。
+ * ========================================================================== */
+const CRASH_LOG_DIR = path.join(DATA_DIR, 'logs');
+const shelfUpdater = new ShelfUpdater({
+  dataDir: DATA_DIR,
+  gapMs: 300,
+  listBooks: async () => {
+    const { store } = await userStoreReady;
+    return store.listBooks();
+  },
+  saveBook: async (b) => {
+    const { store } = await userStoreReady;
+    await store.upsertBook(b as ShelfBook);
+  },
+  // detail 走 hub（护栏/池/trace/超时全部在那层生效）——这里只把「detail 的 id = bookUrl」钉死
+  fetchDetail: async (sourceId, bookUrl) =>
+    (await hub.run('detail', sourceId, { action: 'detail', id: bookUrl })) as UnifiedDetail,
+  recordCrash: (message) => void recordCrash('record', new Error(message), CRASH_LOG_DIR),
+});
+shelfUpdater.loadConfig(); // 启动即读配置并起 60s 懒时钟（读不到文件 = 默认开 / 60 分钟）
 
 /** 查询参数里的数字（位掩码/分页用同一种"缺省即 undefined"语义） */
 function qNum(v: string | undefined): number | undefined {
@@ -1307,6 +1334,42 @@ app.get('/api/diag', async (req) => {
     blocksText: formatBlocks(),
   };
 });
+
+/* ============================================================================
+ * `#210` 运维端点：更新书架（调度器在上面） + 崩溃日志
+ * ========================================================================== */
+
+/** 书架更新状态（界面「运维」分区 5s 轮询这个） */
+app.get('/api/shelf-update', async () => shelfUpdater.status());
+
+app.post<{ Body: { enabled?: boolean; intervalMin?: number } }>('/api/shelf-update/config', async (req, reply) => {
+  const { enabled, intervalMin } = req.body ?? {};
+  if (enabled !== undefined && typeof enabled !== 'boolean') {
+    return reply.code(400).send({ error: 'BAD_BODY', detail: 'enabled 需要 boolean' });
+  }
+  if (intervalMin !== undefined && (!Number.isFinite(Number(intervalMin)) || Number(intervalMin) <= 0)) {
+    return reply.code(400).send({ error: 'BAD_BODY', detail: 'intervalMin 需要 >0 的数字' });
+  }
+  const r = shelfUpdater.setConfig({
+    ...(enabled === undefined ? {} : { enabled }),
+    ...(intervalMin === undefined ? {} : { intervalMin: Number(intervalMin) }),
+  });
+  return { ok: true, ...r, status: shelfUpdater.status() };
+});
+
+/** 手动「立即更新书架」。已有一轮在跑时返回 409（前端提示「正在跑」而不是静默丢请求）。 */
+app.post('/api/shelf-update/run', async (_req, reply) => {
+  const started = await shelfUpdater.runPass('manual');
+  if (!started) return reply.code(409).send({ error: 'ALREADY_RUNNING', status: shelfUpdater.status() });
+  return { ok: true, status: shelfUpdater.status() };
+});
+
+/** 最近崩溃/大错（内存 ring，跨重启要看 data/logs/crash-*.log） */
+app.get('/api/system/errors', async () => ({
+  recent: recentCrashes(20),
+  logDir: CRASH_LOG_DIR,
+  files: listCrashLogs(CRASH_LOG_DIR),
+}));
 
 /**
  * `#246` **「请重启我」的退出码**。
@@ -2990,5 +3053,14 @@ for (const sig of ['SIGINT', 'SIGTERM', 'exit'] as const) {
     clearPidFile();
   });
 }
-process.on('unhandledRejection', (r) => console.error('[yuedu] unhandledRejection:', r));
-process.on('uncaughtException', (e) => console.error('[yuedu] uncaughtException:', e));
+// `#210`：此前只有 console——窗口一关证据就没了，桌面端更没有控制台。
+// 双路：console 照旧（开发时看得见）+ recordCrash（ring + data/logs/crash-*.log）。
+// ★ 保持「不退出」的原行为：Fastify 服务偶发空指针就退出，比留着它更伤（用户正在看书）。
+process.on('unhandledRejection', (r) => {
+  console.error('[yuedu] unhandledRejection:', r);
+  recordCrash('unhandledRejection', r, CRASH_LOG_DIR);
+});
+process.on('uncaughtException', (e) => {
+  console.error('[yuedu] uncaughtException:', e);
+  recordCrash('uncaughtException', e, CRASH_LOG_DIR);
+});
