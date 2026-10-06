@@ -24,6 +24,8 @@
  *    searchUrl/规则对象之一，否则保存被 RULE_PARSE@validate 拦（N4 实测）。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-268-new-source.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -91,22 +93,11 @@ function findChromium() {
   return '';
 }
 
-const createBtn = () => evalJs(`(() => {
-  const b = [...document.querySelectorAll('.we-actions button')].find((x) => (x.textContent || '').includes('创建源'));
-  if (!b || b.disabled) return 'no-btn';
-  b.click();
-  return 'ok';
-})()`);
+const createBtn = () => evalJs(pageSrc(PG.frag));
 
 /** CM6 编辑器真实输入：focus + selectAll + Input.insertText（替换全部内容） */
 async function fillJson(obj) {
-  const f = await evalJs(`(() => {
-    const c = document.querySelector('.ws-mid .cm-content');
-    if (!c) return 'no-cm';
-    c.focus();
-    document.execCommand('selectAll');
-    return 'ok';
-  })()`);
+  const f = await evalJs(pageSrc(PG.frag2));
   if (f !== 'ok') return f;
   await send('Input.insertText', { text: JSON.stringify(obj, null, 2) }, SID);
   await sleep(600);
@@ -175,16 +166,7 @@ async function main() {
     /* ================= N1/N2. legado 占位 ================= */
     console.log('\n【N1/N2 legado 占位：列表置顶 + 编辑器空模板 + 不落服务端】');
     await nav('/workshop?new=legado');
-    const st1 = await waitFor(() => evalJs(`(() => {
-      const first = document.querySelector('.ws-list .ws-item');
-      if (!first || !first.textContent.includes('新建源')) return null;
-      const card = document.querySelector('.ws-left .card');
-      return {
-        firstName: first.textContent.trim(),
-        hint: card?.textContent?.includes('未保存的新源') ?? false,
-        editor: !!document.querySelector('.ws-mid .cm-editor'),
-      };
-    })()`));
+    const st1 = await waitFor(() => evalJs(pageSrc(PG.frag3)));
     check(!!st1, '★ N1 占位出现在源列表（轮询等待 loadMeta 后的 startDraft）');
     check(st1?.firstName.includes('·legado 新建源') === true, '★ N1-b 列表第一项 = 「·legado 新建源」（实得 ' + JSON.stringify(st1?.firstName) + '）');
     check(st1?.hint === true, '★ N1-c 信息卡提示「未保存的新源」');
@@ -195,10 +177,7 @@ async function main() {
     /* ================= N3. 空 bookSourceUrl ⇒ 弹错误 ================= */
     console.log('\n【N3 空必填项 ⇒ 弹错误提示，不入库】');
     await nav('/workshop?new=legado');
-    await waitFor(() => evalJs(`(() => {
-      const b = [...document.querySelectorAll('.we-actions button')].find((x) => (x.textContent || '').includes('创建源'));
-      return b && !b.disabled ? true : null;
-    })()`));
+    await waitFor(() => evalJs(pageSrc(PG.frag4)));
     check((await createBtn()) === 'ok', '直接点「创建源」（bookSourceUrl 为空）');
     const sawAlert = await waitFor(() => (alerts.length >= 1 ? alerts : null), 12000);
     check(!!sawAlert && /不能为空/i.test(alerts[0] ?? ''),
@@ -210,10 +189,7 @@ async function main() {
     /* ================= N4. 合法 legado 源创建成功 ================= */
     console.log('\n【N4 填好必填项 ⇒ 创建成功】');
     await nav('/workshop?new=legado');
-    await waitFor(() => evalJs(`(() => {
-      const b = [...document.querySelectorAll('.we-actions button')].find((x) => (x.textContent || '').includes('创建源'));
-      return b && !b.disabled ? true : null;
-    })()`));
+    await waitFor(() => evalJs(pageSrc(PG.frag5)));
     check((await fillJson({
       bookSourceUrl: 'https://probe-new.example.com',
       bookSourceName: '探针新建源',
@@ -225,28 +201,19 @@ async function main() {
       const list = await serverSources();
       const hit = list.find((s) => String(s.id).includes('probe-new')) ?? null;
       if (!hit) {
-        const msg = await evalJs(`(document.querySelector('.we-msg') || {}).textContent || ''`);
+        const msg = await evalJs(pageSrc(PG.frag6));
         if (msg && !msg.includes('RULE_PARSE')) console.log('  (诊断 saveMsg: ' + JSON.stringify(msg) + ')');
       }
       return hit;
     }, 15000);
     check(!!created, '★ N4 服务端真值：新源入库（id=' + (created?.id ?? '-') + '）');
-    const afterN4 = await waitFor(() => evalJs(`(() => {
-      // ★ 精确匹配占位名：真源名「探针新建源」也含「新建源」三个字，宽匹配会永远红
-      const draftRow = [...document.querySelectorAll('.ws-list .ws-item')].some((x) => (x.textContent || '').includes('·legado 新建源'));
-      const hint = (document.querySelector('.ws-left .card')?.textContent || '').includes('未保存的新源');
-      return !draftRow && !hint ? { ok: true } : null;
-    })()`), 12000);
+    const afterN4 = await waitFor(() => evalJs(pageSrc(PG.frag7)), 12000);
     check(!!afterN4, '★ N4-b 草稿清除（占位行 + 「未保存」提示都消失）');
 
     /* ================= N5. maccms 占位 + 创建 ================= */
     console.log('\n【N5 maccms 占位 + 创建】');
     await nav('/workshop?new=maccms');
-    const st5 = await waitFor(() => evalJs(`(() => {
-      const first = document.querySelector('.ws-list .ws-item');
-      if (!first || !first.textContent.includes('新建源')) return null;
-      return first.textContent.trim();
-    })()`));
+    const st5 = await waitFor(() => evalJs(pageSrc(PG.frag8)));
     check(String(st5).includes('·maccms 新建源'), '★ N5 maccms 占位（实得 ' + JSON.stringify(st5) + '）');
     check((await fillJson({ name: '探针CMS源', apiUrl: 'https://probe-cms.example.com/api.php/provide/vod' })) === 'ok',
       '在 CM6 编辑器输入 maccms 源数据');
@@ -260,44 +227,22 @@ async function main() {
     /* ================= N6. 三处入口存在 ================= */
     console.log('\n【N6 三处入口存在】');
     await nav('/workshop');
-    const entries = await waitFor(() => evalJs(`(() => {
-      const wsNew = !!document.querySelector('.ws-newbar button');
-      const navBtn = [...document.querySelectorAll('.header-actions button')].length > 0;
-      return wsNew && navBtn ? { wsNew, navBtn } : null;
-    })()`));
+    const entries = await waitFor(() => evalJs(pageSrc(PG.frag9)));
     check(!!entries, '入口① 工坊左栏「＋ 新建源」+ 入口② 导航栏「+」都存在');
     // ★★ `#268` 回归（用户 2026-10-04 实测报「点 + 没弹出引擎选择」）：
     //    根因是 el-dropdown 的直接子级被 el-tooltip 夹了一层 ⇒ 现在必须真的弹出菜单。
-    const ddOpen = await evalJs(`(() => {
-      const btns = [...document.querySelectorAll('.header-actions button')];
-      if (!btns.length) return 'no-btn';
-      btns[0].click();
-      return 'ok';
-    })()`);
+    const ddOpen = await evalJs(pageSrc(PG.frag10));
     await sleep(600);
-    const menu = await waitFor(() => evalJs(`(() => {
-      const items = [...document.querySelectorAll('.el-dropdown-menu__item')].map((x) => (x.textContent || '').trim());
-      return items.length >= 2 ? items : null;
-    })()`), 8000);
+    const menu = await waitFor(() => evalJs(pageSrc(PG.frag11)), 8000);
     check(ddOpen === 'ok' && !!menu, '★ N6-b 点导航栏「+」⇒ **真的弹出**引擎选择菜单（' + JSON.stringify(menu) + '）');
     check((menu ?? []).some((t) => t.includes('legado')) && (menu ?? []).some((t) => t.includes('CMS')),
       '★ N6-c 菜单含 legado 源 / CMS 源两项');
     // 点 legado ⇒ 应跳工坊并带 ?new=legado
-    await evalJs(`(() => {
-      const it = [...document.querySelectorAll('.el-dropdown-menu__item')].find((x) => (x.textContent || '').includes('legado'));
-      if (it) it.click();
-      return 'ok';
-    })()`);
-    const jumped = await waitFor(() => evalJs(`location.hash.includes('workshop') && location.hash.includes('new=legado') ? location.hash : null`), 10000);
+    await evalJs(pageSrc(PG.frag12));
+    const jumped = await waitFor(() => evalJs(pageSrc(PG.frag13)), 10000);
     check(!!jumped, '★ N6-d 点「legado 源」⇒ 跳转 /workshop?new=legado（实得 ' + JSON.stringify(jumped) + '）');
     await nav('/source-mgr');
-    const mgrBtn = await waitFor(() => evalJs(`(() => {
-      const b = [...document.querySelectorAll('button')].find((x) => (x.textContent || '').includes('新建源'));
-      const imp = [...document.querySelectorAll('button')].find((x) => (x.textContent || '').includes('导入源'));
-      if (!b || !imp) return null;
-      const all = [...document.querySelectorAll('button')];
-      return all.indexOf(imp) < all.indexOf(b) ? 'ok' : 'order';
-    })()`));
+    const mgrBtn = await waitFor(() => evalJs(pageSrc(PG.frag14)));
     check(mgrBtn === 'ok', '入口③ 源管理「新建源」在「导入源」之后（' + mgrBtn + '）');
 
     console.log('\n===== 结果：通过 ' + pass + ' / 失败 ' + fail + ' =====');

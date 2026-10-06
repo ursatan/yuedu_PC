@@ -31,6 +31,8 @@
  * 原生 `confirm()` 必须自动确认。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-258-highlight-advanced.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -86,13 +88,7 @@ async function clickAt(x, y, sessionId = SID) {
  *   `el.click()` 照样「成功」（它绕过命中测试）—— 那正是 `#251` 的病。
  */
 async function clickSel(sel) {
-  const pos = await evalJs(`(() => {
-    const el = document.querySelector(${JSON.stringify(sel)});
-    if (!el) return null;
-    el.scrollIntoView({ block: 'center' });
-    const r = el.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: Math.round(r.width), h: Math.round(r.height) };
-  })()`);
+  const pos = await evalJs(pageSrc(PG.frag, sel));
   if (!pos) return 'no-el';
   if (!pos.w || !pos.h) return 'zero-size';
   await clickAt(pos.x, pos.y);
@@ -105,30 +101,7 @@ async function clickSel(sel) {
  *   （颜色转 `rgb(...)`、`currentColor` 解析成具体色、单位补齐）⇒ 断言一律用正则**宽容匹配**，
  *   不要把「我拼进去的字符串」当成 expected（那是探针自己骗自己）。
  */
-const readHlAt = (i) => evalJs(`(() => {
-  const el = document.querySelectorAll('.rd-content .rd-hl')[${i}];
-  if (!el) return { has: false };
-  const cs = getComputedStyle(el);
-  return {
-    has: true,
-    text: (el.textContent || '').slice(0, 24),
-    cls: el.className,
-    bgColor: cs.backgroundColor,
-    bgImage: cs.backgroundImage,
-    bgSize: cs.backgroundSize,
-    decoLine: cs.textDecorationLine,
-    decoColor: cs.textDecorationColor,
-    decoStyle: cs.textDecorationStyle,
-    borderTop: cs.borderTopWidth + ' ' + cs.borderTopStyle + ' ' + cs.borderTopColor,
-    boxDeco: cs.boxDecorationBreak || cs.webkitBoxDecorationBreak || '',
-    emphasisStyle: cs.textEmphasisStyle,
-    emphasisColor: cs.textEmphasisColor,
-    emphasisPos: cs.textEmphasisPosition,
-    textShadow: cs.textShadow,
-    fontFamily: cs.fontFamily,
-    inline: (el.getAttribute('style') || '').slice(0, 400),
-  };
-})()`);
+const readHlAt = (i) => evalJs(pageSrc(PG.frag2, i));
 
 /** 在 `/api/user/highlights` 里找某条（按 `time`） */
 async function serverHl(time) {
@@ -167,70 +140,18 @@ const OPEN_DEMO_BOOK = `(async () => {
 })()`;
 
 /** 在第 `para` 段里造真选区 + 派发 `mouseup`（菜单只在 mouseup 后弹） */
-const selectInPara = (para, from, to) => evalJs(`(() => {
-  const p = document.querySelector('.rd-content p[data-p="${para}"]');
-  if (!p) return 'no-para';
-  const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
-  const nodes = [];
-  let total = 0;
-  while (walker.nextNode()) {
-    const n = walker.currentNode;
-    nodes.push({ n, s: total, len: (n.nodeValue || '').length });
-    total += (n.nodeValue || '').length;
-  }
-  if (!nodes.length) return 'no-text';
-  if (${to} > total) return 'too-long(' + total + ')';
-  const at = (off) => {
-    for (const it of nodes) if (off <= it.s + it.len) return [it.n, off - it.s];
-    const last = nodes[nodes.length - 1];
-    return [last.n, last.len];
-  };
-  const [sn, so] = at(${from});
-  const [en, eo] = at(${to});
-  const sel = window.getSelection();
-  sel.removeAllRanges();
-  const range = document.createRange();
-  range.setStart(sn, so);
-  range.setEnd(en, eo);
-  sel.addRange(range);
-  document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-  return 'ok:' + sel.toString().slice(0, 12);
-})()`);
+const selectInPara = (para, from, to) => evalJs(pageSrc(PG.frag3, para, to, from, to));
 
 /** 选区菜单里点某个按钮（一级找不到就点开「更多」再找 —— 不写死位置） */
 function clickSelMenuBtn(label) {
-  return evalJs(`(() => {
-    const find = (lb) => [...document.querySelectorAll('.rd-selmenu button')]
-      .find((x) => (x.textContent || '').trim() === lb);
-    let b = find(${JSON.stringify(label)});
-    if (!b) {
-      const more = document.querySelector('[data-sel-more]');
-      if (more) { more.click(); b = find(${JSON.stringify(label)}); }
-    }
-    if (!b) return 'no-btn';
-    if (b.disabled) return 'disabled';
-    b.click();
-    return 'ok';
-  })()`);
+  return evalJs(pageSrc(PG.frag4, label, label));
 }
 
 /** 设数字输入框的值并派发 `change`（`@change` 是原生事件；真实鼠标改数字不现实） */
-const setNum = (sel, v) => evalJs(`(() => {
-  const el = document.querySelector(${JSON.stringify(sel)});
-  if (!el) return 'no-el';
-  el.value = ${JSON.stringify(String(v))};
-  el.dispatchEvent(new Event('change', { bubbles: true }));
-  return 'ok';
-})()`);
+const setNum = (sel, v) => evalJs(pageSrc(PG.frag5, sel, String(v)));
 
 /** 设下拉框的值并派发 `change`（`<select>` 的真实鼠标操作是「点开→选项」，这里直接驱动更稳） */
-const setSelect = (sel, v) => evalJs(`(() => {
-  const el = document.querySelector(${JSON.stringify(sel)});
-  if (!el) return 'no-el';
-  el.value = ${JSON.stringify(v)};
-  el.dispatchEvent(new Event('change', { bubbles: true }));
-  return 'ok';
-})()`);
+const setSelect = (sel, v) => evalJs(pageSrc(PG.frag6, sel, v));
 
 function findChromium() {
   const env = process.env.YUEDU_CHROMIUM_PATH;
@@ -321,19 +242,13 @@ async function main() {
     await sleep(700);
     const base = await readHlAt(0);
     check(base?.has === true, '正文里出现了高亮元素（' + JSON.stringify(base?.text) + '）');
-    const time1 = await evalJs(`(window.__pinia._s.get('reader').currentChapterHighlights[0] || {}).time ?? 0`);
+    const time1 = await evalJs(pageSrc(PG.frag7));
     check(!!(await waitFor(async () => await serverHl(time1), 8000)),
       '★ 防空转：服务端已有这条高亮（time=' + time1 + '）—— 否则「落库」无从谈起');
 
     /** 真实鼠标点第 `i` 条高亮（每次重新量坐标 —— 形状改过之后元素尺寸会变） */
     async function openActionBar(i = 0) {
-      const p = await evalJs(`(() => {
-        const el = document.querySelectorAll('.rd-content .rd-hl')[${i}];
-        if (!el) return null;
-        el.scrollIntoView({ block: 'center' });
-        const r = el.getBoundingClientRect();
-        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      })()`);
+      const p = await evalJs(pageSrc(PG.frag8, i));
       if (!p) return 'no-hl';
       await clickAt(p.x, p.y);
       await sleep(350);
@@ -348,12 +263,7 @@ async function main() {
 
     /* ================= A. 形状 6 项 + 预设 7 条 ================= */
     console.log('\n【A 形状恰好 6 项 · 预设恰好 7 条（对齐上游）】');
-    const ui = await evalJs(`(() => {
-      const shapes = [...document.querySelectorAll('[data-hls-shape]')].map((b) => (b.textContent || '').trim());
-      const presets = document.querySelectorAll('[data-hls-preset]').length;
-      const decos = ['strike', 'box', 'emphasis'].map((k) => !!document.querySelector('[data-hls-deco="' + k + '"]'));
-      return { shapes, presets, decos, hasShadow: !!document.querySelector('[data-hls-shadow]'), hasFont: !!document.querySelector('[data-hls-font]') };
-    })()`);
+    const ui = await evalJs(pageSrc(PG.frag9));
     check(ui?.shapes?.length === 6, '★ 形状恰好 6 项（实得 ' + JSON.stringify(ui?.shapes) + '）');
     check(JSON.stringify(ui?.shapes) === JSON.stringify(['矩形', '圆角', '胶囊', '马克笔', '下半', '基线带']),
       '★ 六项文案与顺序（实得 ' + JSON.stringify(ui?.shapes) + '）');
@@ -469,10 +379,7 @@ async function main() {
     /* ================= E. 着重号与下划线互斥 ================= */
     console.log('\n【E ★★ emphasis 与 underline 互斥（上游 TextColumn.kt:95）】');
     // 此刻有下划线 ⇒ 对话框里着重号开关必须是 disabled，且正文没有 text-emphasis
-    const emBlockedUi = await evalJs(`(() => {
-      const cb = document.querySelector('[data-hls-deco="emphasis"]');
-      return { disabled: !!cb && cb.disabled, hint: !!document.querySelector('[data-hls-emphasis-blocked]') };
-    })()`);
+    const emBlockedUi = await evalJs(pageSrc(PG.frag10));
     check(emBlockedUi?.disabled === true, '★ 有下划线时「着重号」开关被禁用（不是「点了没反应」）');
     check(emBlockedUi?.hint === true, '★ 且给出说明文案');
     const emWithUl = await readHlAt(0);
@@ -481,10 +388,7 @@ async function main() {
     // 关掉下划线 ⇒ 开关解禁、着重号可开且真的画出来
     check((await clickSel('[data-hls-ul-kind="null"]')) === 'ok', '下划线选「无」');
     await sleep(500);
-    const emFree = await evalJs(`(() => {
-      const cb = document.querySelector('[data-hls-deco="emphasis"]');
-      return { disabled: !!cb && cb.disabled };
-    })()`);
+    const emFree = await evalJs(pageSrc(PG.frag11));
     check(emFree?.disabled === false, '★ 无下划线后开关解禁');
     check((await clickSel('[data-hls-deco="emphasis"]')) === 'ok', '开「着重号」');
     await sleep(400);

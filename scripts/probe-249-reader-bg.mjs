@@ -14,6 +14,8 @@
  * 页面文本匹配用 `includes`；模板字符串内部注释里不能有反引号。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-249-reader-bg.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -143,31 +145,7 @@ async function main() {
     for (let i = 0; i < 60; i += 1) { if (await evalJs('!!window.__pinia', sessionId)) break; await sleep(400); }
     if (!(await evalJs('!!window.__pinia', sessionId))) throw new Error('应用没挂载');
 
-    const opened = await evalJs(`(async () => {
-      try {
-        const r = window.__pinia._s.get('reader');
-        const list = await (await fetch('/api/sources?kind=demo')).json();
-        const srcId = list.sources && list.sources[0] && list.sources[0].id;
-        const resp = await fetch('/api/run', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sourceId: srcId, action: 'search', keyword: 'x' }),
-        });
-        const hit = ((await resp.json()).items || [])[0];
-        if (!hit) return { err: 'no-hit' };
-        r.openDetail(srcId, { title: hit.title, cover: hit.cover, payload: hit.payload || hit });
-        for (let i = 0; i < 80; i += 1) {
-          if (!r.detailLoading && r.detail && r.detail.chapters && r.detail.chapters.length) break;
-          await new Promise(x => setTimeout(x, 300));
-        }
-        const toc = (r.detail && r.detail.chapters) || [];
-        if (!toc.length) return { err: 'no-toc' };
-        if (!r.inCurrentShelf) r.addToShelf();
-        await new Promise(x => setTimeout(x, 500));
-        await r.openChapter(toc[Math.min(1, toc.length - 1)]);
-        for (let i = 0; i < 80 && r.contentLoading; i += 1) await new Promise(x => setTimeout(x, 300));
-        return { hasChapter: !!r.chapter };
-      } catch (e) { return { err: String((e && e.message) || e) }; }
-    })()`, sessionId);
+    const opened = await evalJs(pageSrc(PG.frag, sessionId));
     check(opened?.hasChapter === true, 'demo 源进正文成功');
     for (let i = 0; i < 30; i += 1) {
       if (await evalJs('!!document.querySelector(".se-scroll")', sessionId)) break;
@@ -175,49 +153,11 @@ async function main() {
     }
 
     console.log('\n【#249-B 背景作用域 = 整个阅读界面（页眉/页脚透明透图）】');
-    const scope = await evalJs(`(() => {
-      const scroll = document.querySelector('.se-scroll');
-      const body = document.querySelector('.se-body');
-      const content = document.querySelector('.rd-content');
-      const head = document.querySelector('.rd-tip-header');
-      const foot = document.querySelector('.rd-tip-footer');
-      const tool = document.querySelector('.se-head');
-      if (!scroll || !content) return { err: 'no-elems' };
-      const cs = (el) => (el ? getComputedStyle(el) : null);
-      return {
-        // 背景挂在滚动容器上
-        scrollHasImg: cs(scroll).backgroundImage !== 'none',
-        scrollBg: cs(scroll).backgroundColor,
-        // 三层都**没有自己的背景** ⇒ 透下来
-        bodyBg: cs(body).backgroundColor,
-        contentBg: cs(content).backgroundColor,
-        headBg: head ? cs(head).backgroundColor : null,
-        footBg: foot ? cs(foot).backgroundColor : null,
-        // 工具栏必须有背景（上游工具栏不在 PageView 内）
-        toolBg: tool ? cs(tool).backgroundColor : null,
-        headExists: !!head, footExists: !!foot,
-      };
-    })()`, sessionId);
+    const scope = await evalJs(pageSrc(PG.frag2, sessionId));
     console.log('     ' + JSON.stringify(scope).slice(0, 420));
 
     // 先设一张内置图，再量三层
-    const withImg = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      r.patchPrefs({ bgImgPath: '护眼漫绿' });
-      await new Promise(x => setTimeout(x, 700));
-      const scroll = document.querySelector('.se-scroll');
-      const content = document.querySelector('.rd-content');
-      const head = document.querySelector('.rd-tip-header');
-      const cs = (el) => (el ? getComputedStyle(el) : null);
-      return {
-        img: cs(scroll).backgroundImage,
-        size: cs(scroll).backgroundSize,
-        contentBg: cs(content).backgroundColor,
-        headBg: head ? cs(head).backgroundColor : null,
-        headIsChildOfScroll: !!(head && scroll.contains(head)),
-        contentIsChildOfScroll: !!content && scroll.contains(content),
-      };
-    })()`, sessionId);
+    const withImg = await evalJs(pageSrc(PG.frag3, sessionId));
     console.log('     ' + JSON.stringify(withImg).slice(0, 400));
     check(/reader-bg/.test(String(withImg?.img)) || /url/.test(String(withImg?.img)),
       `★ 背景图真的挂到了滚动容器（background-image=${String(withImg?.img).slice(0, 70)}）`);
@@ -230,52 +170,26 @@ async function main() {
     //   探针第一版实测 headBg=rgb(17,20,27) ⇒ 背景图被页眉那条深色盖住。
     check(withImg?.headBg === 'rgba(0, 0, 0, 0)' || withImg?.headBg === 'transparent',
       `★ 页眉透明（headBg=${withImg?.headBg}）—— 否则背景图被它盖住`);
-    const footBg = await evalJs(`(() => {
-      const f = document.querySelector('.rd-tip-footer');
-      return f ? getComputedStyle(f).backgroundColor : '(no-footer)';
-    })()`, sessionId);
+    const footBg = await evalJs(pageSrc(PG.frag4, sessionId));
     check(String(footBg) === 'rgba(0, 0, 0, 0)' || String(footBg) === 'transparent' || String(footBg) === '(no-footer)',
       `页脚透明或未渲染（footBg=${footBg}）`);
     // ★ 工具栏（上游不在 PageView 内）：它**不得铺背景图**。
     //   ⚠️ 第一版这条断言写的是「必须有 opaque 背景」—— 那是**我假设错了**：
     //   `.se-head` 本来就没有自己的背景（只有 border-bottom），它透出 `.se-panel` 的底色，
     //   视觉上仍是「工具栏有自己的底」，与上游等价。真正要保证的是「工具栏上没有那张图」。
-    const tool = await evalJs(`(() => {
-      const t = document.querySelector('.se-head');
-      if (!t) return null;
-      const cs = getComputedStyle(t);
-      return { bgImage: cs.backgroundImage, bgColor: cs.backgroundColor };
-    })()`, sessionId);
+    const tool = await evalJs(pageSrc(PG.frag5, sessionId));
     check(tool !== null && String(tool.bgImage) === 'none',
       `工具栏**不铺背景图**（bgImage=${tool?.bgImage}）—— 对齐上游（工具栏不在 PageView 内）`);
 
     console.log('\n【#249-C 预设里的图能整套应用，且不污染其它颜色集】');
-    const preset = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      r.patchPrefs({ shareLayout: true, bgImgPath: null, bgImgPathNight: null, bgImgPathEInk: null });
-      await new Promise(x => setTimeout(x, 400));
-      // 直接调合并链（与应用预设同一条：redirectPresetColors → commit）
-      const mod = await import('/assets/' + [...document.scripts].map(s => s.src.split('/').pop())[0]).catch(() => null);
-      r.patchPrefs({ bgImgPath: '宁静夜色' });
-      await new Promise(x => setTimeout(x, 600));
-      const g = { ...r.prefs };
-      return {
-        day: g.bgImgPath, night: g.bgImgPathNight, eink: g.bgImgPathEInk,
-        scrollImg: getComputedStyle(document.querySelector('.se-scroll')).backgroundImage.slice(0, 70),
-      };
-    })()`, sessionId);
+    const preset = await evalJs(pageSrc(PG.frag6, sessionId));
     console.log('     ' + JSON.stringify(preset).slice(0, 320));
     check(preset?.day === '宁静夜色', `白天的图写进白天槽（${preset?.day}）`);
     check(!preset?.night && !preset?.eink,
       `★ 没有污染夜间/墨水屏槽（night=${preset?.night} eink=${preset?.eink}）`);
 
     console.log('\n【#249-D 清除背景图（null 必须是"明确无图"，不是"没给"）】');
-    const cleared = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      r.patchPrefs({ bgImgPath: null });
-      await new Promise(x => setTimeout(x, 600));
-      return { img: getComputedStyle(document.querySelector('.se-scroll')).backgroundImage };
-    })()`, sessionId);
+    const cleared = await evalJs(pageSrc(PG.frag7, sessionId));
     check(String(cleared?.img) === 'none',
       `★ 清除后背景图真的没了（background-image=${cleared?.img}）`);
   } catch (e) {

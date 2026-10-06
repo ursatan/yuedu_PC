@@ -27,6 +27,8 @@
  * 原生 `confirm()` 必须自动确认。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-256-highlight.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -82,40 +84,14 @@ async function clickAt(x, y, sessionId = SID) {
  *   `el.click()` 照样「成功」（它绕过命中测试）—— 那正是 `#251` 的病。
  */
 async function clickSel(sel) {
-  const pos = await evalJs(`(() => {
-    const el = document.querySelector(${JSON.stringify(sel)});
-    if (!el) return null;
-    el.scrollIntoView({ block: 'center' });
-    const r = el.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: Math.round(r.width), h: Math.round(r.height) };
-  })()`);
+  const pos = await evalJs(pageSrc(PG.frag, sel));
   if (!pos) return 'no-el';
   if (!pos.w || !pos.h) return 'zero-size';
   await clickAt(pos.x, pos.y);
   return 'ok';
 }
 /** 第 `i` 个高亮元素的 computed 样式（正文渲染结果，不是 store 里的字符串） */
-const readHlAt = (i) => evalJs(`(() => {
-  const el = document.querySelectorAll('.rd-content .rd-hl')[${i}];
-  if (!el) return { has: false };
-  const cs = getComputedStyle(el);
-  return {
-    has: true,
-    text: (el.textContent || '').slice(0, 24),
-    cls: el.className,
-    bg: cs.backgroundColor,
-    color: cs.color,
-    radiusTL: cs.borderTopLeftRadius,
-    radiusBL: cs.borderBottomLeftRadius,
-    decoLine: cs.textDecorationLine,
-    decoStyle: cs.textDecorationStyle,
-    decoThickness: cs.textDecorationThickness,
-    ulOffset: cs.textUnderlineOffset,
-    weight: cs.fontWeight,
-    fontStyle: cs.fontStyle,
-    inline: (el.getAttribute('style') || '').slice(0, 200),
-  };
-})()`);
+const readHlAt = (i) => evalJs(pageSrc(PG.frag2, i));
 
 /** 在 `/api/user/highlights` 里找某条（按 `time`） */
 async function serverHl(time) {
@@ -154,51 +130,11 @@ const OPEN_DEMO_BOOK = `(async () => {
 })()`;
 
 /** 在第 `para` 段里造真选区 + 派发 `mouseup`（菜单只在 mouseup 后弹） */
-const selectInPara = (para, from, to) => evalJs(`(() => {
-  const p = document.querySelector('.rd-content p[data-p="${para}"]');
-  if (!p) return 'no-para';
-  const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
-  const nodes = [];
-  let total = 0;
-  while (walker.nextNode()) {
-    const n = walker.currentNode;
-    nodes.push({ n, s: total, len: (n.nodeValue || '').length });
-    total += (n.nodeValue || '').length;
-  }
-  if (!nodes.length) return 'no-text';
-  if (${to} > total) return 'too-long(' + total + ')';
-  const at = (off) => {
-    for (const it of nodes) if (off <= it.s + it.len) return [it.n, off - it.s];
-    const last = nodes[nodes.length - 1];
-    return [last.n, last.len];
-  };
-  const [sn, so] = at(${from});
-  const [en, eo] = at(${to});
-  const sel = window.getSelection();
-  sel.removeAllRanges();
-  const range = document.createRange();
-  range.setStart(sn, so);
-  range.setEnd(en, eo);
-  sel.addRange(range);
-  document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-  return 'ok:' + sel.toString().slice(0, 12);
-})()`);
+const selectInPara = (para, from, to) => evalJs(pageSrc(PG.frag3, para, to, from, to));
 
 /** 选区菜单里点某个按钮（一级找不到就点开「更多」再找 —— 不写死位置） */
 function clickSelMenuBtn(label) {
-  return evalJs(`(() => {
-    const find = (lb) => [...document.querySelectorAll('.rd-selmenu button')]
-      .find((x) => (x.textContent || '').trim() === lb);
-    let b = find(${JSON.stringify(label)});
-    if (!b) {
-      const more = document.querySelector('[data-sel-more]');
-      if (more) { more.click(); b = find(${JSON.stringify(label)}); }
-    }
-    if (!b) return 'no-btn';
-    if (b.disabled) return 'disabled';
-    b.click();
-    return 'ok';
-  })()`);
+  return evalJs(pageSrc(PG.frag4, label, label));
 }
 
 function findChromium() {
@@ -300,11 +236,10 @@ async function main() {
     check(/rgba?\([^)]/.test(hl0?.bg || '') && hl0?.bg !== 'rgba(0, 0, 0, 0)',
       '★ 默认样式**有底色**（computed background = ' + hl0?.bg + '）');
     check(String(hl0?.cls).includes('rd-hl-shape-rounded'), '默认形状 = 圆角（class = ' + hl0?.cls + '）');
-    const storeStyle0 = await evalJs(
-      `(window.__pinia._s.get('reader').currentChapterHighlights[0] || {}).style ?? null`);
+    const storeStyle0 = await evalJs(pageSrc(PG.frag5));
     check(typeof storeStyle0 === 'string' && storeStyle0.length > 2,
       '★ store 里那条高亮的 style **不是空串**（= ' + String(storeStyle0).slice(0, 90) + '）');
-    const time1 = await evalJs(`(window.__pinia._s.get('reader').currentChapterHighlights[0] || {}).time ?? 0`);
+    const time1 = await evalJs(pageSrc(PG.frag6));
     const srv1 = await waitFor(async () => await serverHl(time1), 8000);
     check(!!srv1, '★ 防空转：服务端已有这条高亮（time=' + time1 + '）—— 否则「落库」无从谈起');
 
@@ -314,13 +249,7 @@ async function main() {
      * ★ 每次都**重新量**锚点：形状/下划线改过之后元素尺寸会变（`.rd-hl-shape-marker` 有 padding）
      *   ⇒ 复用第一轮量的坐标会点到旁边去（探针自己的坐标过期，会被误读成「功能坏了」）。
      */
-    const hlPosNow = (i = 0) => evalJs(`(() => {
-      const el = document.querySelectorAll('.rd-content .rd-hl')[${i}];
-      if (!el) return null;
-      el.scrollIntoView({ block: 'center' });
-      const r = el.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    })()`);
+    const hlPosNow = (i = 0) => evalJs(pageSrc(PG.frag7, i));
     const hlPos = await hlPosNow(0);
     await clickAt(hlPos.x, hlPos.y);
     await sleep(400);
@@ -330,13 +259,9 @@ async function main() {
       if (!p) return 'no-hl';
       await clickAt(p.x, p.y);
       await sleep(350);
-      return (await evalJs(`!!document.querySelector('[data-hl-menu]')`)) ? 'ok' : 'no-menu';
+      return (await evalJs(pageSrc(PG.frag8))) ? 'ok' : 'no-menu';
     }
-    const menu = await evalJs(`(() => {
-      const m = document.querySelector('[data-hl-menu]');
-      if (!m) return { has: false };
-      return { has: true, items: [...m.querySelectorAll('button')].map((b) => (b.textContent || '').trim()) };
-    })()`);
+    const menu = await evalJs(pageSrc(PG.frag9));
     const WANT_ITEMS = ['样式', '备注', '创建规则', '复制', '删除'];
     check(menu?.has === true, '★ **真实鼠标**点高亮 ⇒ 动作栏弹出（证明没被别的层盖住）');
     check(JSON.stringify(menu?.items) === JSON.stringify(WANT_ITEMS),
@@ -345,27 +270,20 @@ async function main() {
     /* ---- C 创建规则：`#262` 已接真 ⇒ 弹编辑对话框并预填（不再 toast 排期） ---- */
     const ruleClick = await clickSel('[data-hl-action="rule"]');
     await sleep(600);
-    const ruleDlg = await evalJs(`(() => {
-      const dlg = document.querySelector('[data-hr-dlg]');
-      if (!dlg) return { open: false };
-      return {
-        open: true,
-        pattern: document.querySelector('[data-hr-dlg-pattern]')?.value ?? null,
-      };
-    })()`);
+    const ruleDlg = await evalJs(pageSrc(PG.frag10));
     check(ruleClick === 'ok' && ruleDlg.open === true,
       '「创建规则」⇒ 弹出规则编辑对话框（#262 接真；' + ruleClick + '）');
     check(ruleDlg.open && !!ruleDlg.pattern && ruleDlg.pattern === (hl0?.text || ''),
       '★ 编辑框 pattern 预填 = 这条高亮的文字（' + JSON.stringify(ruleDlg.pattern) + '）');
     await clickSel('[data-hr-dlg-cancel]');
     await sleep(400);
-    check(!(await evalJs(`!!document.querySelector('[data-hr-dlg]')`)), '取消 ⇒ 规则编辑框收起（不落库）');
+    check(!(await evalJs(pageSrc(PG.frag11))), '取消 ⇒ 规则编辑框收起（不落库）');
 
     /* ================= D. 样式对话框：预设生效 ================= */
     console.log('\n【D 「样式」⇒ 对话框；预设改了正文与服务端】');
     const barForStyle = await openActionBar(0);
     const openStyle = await clickSel('[data-hl-action="style"]');
-    const dlg = await evalJs(`!!document.querySelector('[data-hls-dlg]')`);
+    const dlg = await evalJs(pageSrc(PG.frag12));
     check(barForStyle === 'ok' && openStyle === 'ok' && dlg === true,
       '★ 点「样式」⇒ 弹出样式对话框（动作栏=' + barForStyle + ' / 点击=' + openStyle + ' / dlg=' + dlg + '）');
     // 预设 1 = 蓝底（上游 HighlightColors.bg[2] = 0x804FC3F7）
@@ -414,13 +332,11 @@ async function main() {
     const sWavy = await readHlAt(0);
     check(String(sWavy?.decoLine).includes('underline'), '线型「波浪」⇒ decoLine 含 underline（' + sWavy?.decoLine + '）');
     check(sWavy?.decoStyle === 'wavy', '线型「波浪」⇒ computed text-decoration-style = wavy（实得 ' + sWavy?.decoStyle + '）');
-    await evalJs(`(() => { const el = document.querySelector('[data-hls-ul-width]'); el.value = '3';
-      el.dispatchEvent(new Event('change', { bubbles: true })); return el.value; })()`);
+    await evalJs(pageSrc(PG.frag13));
     await sleep(300);
     const sW3 = await readHlAt(0);
     check(/3(\.\d+)?px/.test(sW3?.decoThickness || ''), '粗细 3 ⇒ computed text-decoration-thickness = ' + sW3?.decoThickness);
-    await evalJs(`(() => { const el = document.querySelector('[data-hls-ul-distance]'); el.value = '9';
-      el.dispatchEvent(new Event('change', { bubbles: true })); return el.value; })()`);
+    await evalJs(pageSrc(PG.frag14));
     await sleep(300);
     const sD9 = await readHlAt(0);
     check(/^9(\.\d+)?px$/.test(String(sD9?.ulOffset || '')), '距离 9 ⇒ computed text-underline-offset = ' + sD9?.ulOffset);
@@ -437,7 +353,7 @@ async function main() {
     check(!!prefsLast, '★ 防空转：`/api/user/prefs` 的 highlightLastStyle 已写（' + String(prefsLast).slice(0, 70) + '）');
     const closeStyle = await clickSel('[data-hls-close]');
     await sleep(300);
-    check(closeStyle === 'ok' && !(await evalJs(`!!document.querySelector('[data-hls-dlg]')`)),
+    check(closeStyle === 'ok' && !(await evalJs(pageSrc(PG.frag15))),
       '「关闭」⇒ 样式对话框收起');
 
     // 再划一条（第 1 段），它应当**沿用**刚才那套
@@ -445,11 +361,7 @@ async function main() {
     check(String(sel2).startsWith('ok'), '第 1 段选中 6 个字（' + sel2 + '）');
     await clickSelMenuBtn('高亮');
     await sleep(700);
-    const newStyle = await evalJs(`(() => {
-      const r = window.__pinia._s.get('reader');
-      const list = r.currentChapterHighlights.slice().sort((a, b) => b.time - a.time);
-      return list.length ? list[0].style : null;
-    })()`);
+    const newStyle = await evalJs(pageSrc(PG.frag16));
     check(!!newStyle && /79,\s*195,\s*247/.test(String(newStyle)) && String(newStyle).includes('pill'),
       '★★ 新划的那条**沿用了上次样式**（蓝底 + 胶囊）：' + String(newStyle).slice(0, 110));
 
@@ -457,11 +369,10 @@ async function main() {
     console.log('\n【G 动作栏「备注」⇒ 落库 + 侧栏显示「笔记」】');
     const barForNote = await openActionBar(0);
     const openNote = await clickSel('[data-hl-action="note"]');
-    const noteShown = await evalJs(`!!document.querySelector('[data-hl-note]')`);
+    const noteShown = await evalJs(pageSrc(PG.frag17));
     check(barForNote === 'ok' && openNote === 'ok' && noteShown === true,
       '点「备注」⇒ 备注框打开（动作栏=' + barForNote + ' / 点击=' + openNote + '）');
-    await evalJs(`(() => { const el = document.querySelector('[data-hl-note-input]');
-      el.value = '探针备注'; el.dispatchEvent(new Event('input', { bubbles: true })); return el.value; })()`);
+    await evalJs(pageSrc(PG.frag18));
     const saveNote = await clickSel('[data-hl-note-save]');
     const noteSaved = await waitFor(async () => {
       const h = await serverHl(time1);
@@ -469,11 +380,7 @@ async function main() {
     }, 8000);
     check(saveNote === 'ok' && !!noteSaved, '★ 备注保存到服务端（note = ' + JSON.stringify(noteSaved?.note) + '）');
     // 侧栏「标注」tab 的标签应变成「笔记」
-    const noteLabel = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      const el = document.querySelector('.rd-side-tabs .rd-side-tab');
-      return { hasTabs: !!el, hl: r.currentHighlights.filter((x) => x.note).length };
-    })()`);
+    const noteLabel = await evalJs(pageSrc(PG.frag19));
     check(Number(noteLabel?.hl) >= 1, '★ store 里至少 1 条带备注（' + JSON.stringify(noteLabel) + '）');
 
     /* ---- H 复制 ---- */
@@ -485,23 +392,16 @@ async function main() {
     if (!clipGranted) {
       skip('剪贴板权限没授予（headless 限制）⇒ 复制只做了「点得动」的验证');
     } else {
-      const clip = await evalJs(`(async () => {
-        try { return await navigator.clipboard.readText(); } catch (e) { return 'ERR:' + String((e && e.message) || e); }
-      })()`);
+      const clip = await evalJs(pageSrc(PG.frag20));
       check(typeof clip === 'string' && clip.length > 0 && String(clip).includes(String(wantText).slice(0, 4)),
         '★ 剪贴板真拿到那段文字（clip = ' + JSON.stringify(String(clip).slice(0, 30)) + '）');
     }
-    check(barForCopy === 'ok' && !(await evalJs(`!!document.querySelector('[data-hl-menu]')`)),
+    check(barForCopy === 'ok' && !(await evalJs(pageSrc(PG.frag21))),
       '复制后动作栏收起（动作栏=' + barForCopy + '）');
 
     /* ================= K. 旧数据兼容（`#146`~`#255` 的字符串形态） ================= */
     console.log('\n【K 旧数据兼容：underline 是字符串】');
-    await evalJs(`(() => {
-      const r = window.__pinia._s.get('reader');
-      const h = r.currentChapterHighlights.slice().sort((a, b) => a.time - b.time)[0];
-      r.setHighlightStyle(h.time, JSON.stringify({ fill: 'rgba(255,241,118,.5)', underline: 'dashed' }));
-      return true;
-    })()`);
+    await evalJs(pageSrc(PG.frag22));
     await sleep(600);
     const legacy = await readHlAt(0);
     check(legacy?.decoStyle === 'dashed',
@@ -510,12 +410,12 @@ async function main() {
 
     /* ================= I. 删除 ================= */
     console.log('\n【I 动作栏「删除」⇒ DOM + 服务端同减】');
-    const beforeCount = await evalJs(`document.querySelectorAll('.rd-content .rd-hl').length`);
+    const beforeCount = await evalJs(pageSrc(PG.frag23));
     const srvBefore = (await (await fetch(APP + '/api/user/highlights')).json()).total;
     const barForDel = await openActionBar(0);
     const delClick = await clickSel('[data-hl-action="delete"]');
     await sleep(500);
-    const afterCount = await evalJs(`document.querySelectorAll('.rd-content .rd-hl').length`);
+    const afterCount = await evalJs(pageSrc(PG.frag24));
     check(barForDel === 'ok' && delClick === 'ok' && afterCount < beforeCount,
       '★ 删除后正文高亮减少（' + beforeCount + ' → ' + afterCount + '）');
     const srvGone = await waitFor(async () => {

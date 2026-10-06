@@ -38,6 +38,8 @@
  *      测试桩里的换行要写 `\\n`（外层是模板字符串，单写 `\n` 会被提前吃掉）。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-292-294-ux.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -156,26 +158,10 @@ const STUB_FETCH = `(function () {
 
 /** 在源管理里点某行的 ⋯，再点菜单里含 `text` 的那一项（返回点击结果字符串） */
 async function openOpsItem(srcId, text) {
-  return await evalJs(`(() => {
-    const row = [...document.querySelectorAll('.tbl tbody tr')].find((tr) => (tr.title || '').split('\\n').pop() === ${JSON.stringify(srcId)});
-    if (!row) return 'no-row';
-    const dots = row.querySelector('td.src-ops button[title="更多操作"]');
-    if (!dots) return 'no-dots';
-    dots.click();
-    return 'opened';
-  })()`).then(async (r) => {
+  return await evalJs(pageSrc(PG.frag, srcId)).then(async (r) => {
     if (r !== 'opened') return r;
     await sleep(200);
-    return await evalJs(`(() => {
-      const row = [...document.querySelectorAll('.tbl tbody tr')].find((tr) => (tr.title || '').split('\\n').pop() === ${JSON.stringify(srcId)});
-      const menu = row && row.querySelector('.src-ops-menu');
-      if (!menu) return 'no-menu';
-      const items = [...menu.querySelectorAll('.src-ops-mi')];
-      const hit = items.find((x) => (x.textContent || '').includes(${JSON.stringify(text)}));
-      if (!hit) return 'no-item:' + items.map((x) => (x.textContent || '').trim()).join('|');
-      hit.click();
-      return 'ok';
-    })()`);
+    return await evalJs(pageSrc(PG.frag2, srcId, text));
   });
 }
 
@@ -276,11 +262,7 @@ async function main() {
      * 不刷新的话界面与 store 里都没有这条新源 ⇒ C3/C4（滑块门控）与 C5（发现页按钮）
      * 会因为「找不到无搜索能力的源」而整段假失败。故这里强制重取一次。
      */
-    await evalJs(`(async () => {
-      const st = window.__pinia._s.get('sources');
-      await st.loadMeta(true);
-      return st.sources.filter((s) => s.hasSearch === false).length;
-    })()`);
+    await evalJs(pageSrc(PG.frag3));
 
     // 装 fetch 桩
     await evalJs(STUB_FETCH);
@@ -291,28 +273,9 @@ async function main() {
     const a0 = await openOpsItem('demo', '搜索');
     check(a0 === 'ok', '源管理 ⋯ 菜单里点「🔍 搜索…」⇒ 打开浮层（' + a0 + '）');
     await sleep(500);
-    await evalJs(`(() => {
-      const el = document.querySelector('.mask .ss-bar .kw');
-      if (!el) return 'no-kw';
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-      setter.call(el, '封面');
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      return 'ok';
-    })()`);
-    await evalJs(`(() => { const b = document.querySelector('.mask .ss-bar .btn.primary'); if (b) b.click(); return 'ok'; })()`);
-    const a1 = await waitFor(() => evalJs(`(() => {
-      if (!document.querySelectorAll('.mask .pcard').length) return null;
-      const el = document.querySelector('.mask .pcard .poster');
-      if (!el) return null;
-      const cs = getComputedStyle(el);
-      const r = el.getBoundingClientRect();
-      return {
-        cls: el.className,
-        size: cs.backgroundSize, pos: cs.backgroundPosition,
-        w: Math.round(r.width), h: Math.round(r.height),
-        cards: document.querySelectorAll('.mask .pcard').length,
-      };
-    })()`), 12000);
+    await evalJs(pageSrc(PG.frag4));
+    await evalJs(pageSrc(PG.frag5));
+    const a1 = await waitFor(() => evalJs(pageSrc(PG.frag6)), 12000);
     check(!!a1 && a1.cards >= 6, '浮层出结果卡（' + (a1 && a1.cards) + ' 张）');
     check(!!a1 && a1.size === 'cover',
       '★ 默认封面**满铺**：computed background-size = cover（实际 ' + JSON.stringify(a1 && a1.size) + '）');
@@ -323,70 +286,25 @@ async function main() {
 
     /* ================= B. 可中止 / 会话隔离（#292） ================= */
     console.log('\n【B 搜索可中止 / 会话隔离（#292）】');
-    const b1 = await evalJs(`(async () => {
-      // 关掉当前浮层，重开（走源管理 ⋯）
-      const closeBtn = [...document.querySelectorAll('.mask .dlg-head button')].find((x) => (x.textContent || '').includes('✕'));
-      if (closeBtn) closeBtn.click();
-      await new Promise((r) => setTimeout(r, 300));
-      return window.__sg.aborts;
-    })()`);
+    const b1 = await evalJs(pageSrc(PG.frag7));
     await sleep(300);
     const b1b = await openOpsItem('demo', '搜索');
     check(b1b === 'ok', '重开浮层（' + b1b + '）');
     await sleep(400);
-    await evalJs(`(() => {
-      const el = document.querySelector('.mask .ss-bar .kw');
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-      setter.call(el, '慢搜');
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      document.querySelector('.mask .ss-bar .btn.primary').click();
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag8));
     await sleep(250);
-    const b2 = await evalJs(`(async () => {
-      const closeBtn = [...document.querySelectorAll('.mask .dlg-head button')].find((x) => (x.textContent || '').includes('✕'));
-      if (closeBtn) closeBtn.click();
-      await new Promise((r) => setTimeout(r, 200));
-      return window.__sg.aborts;
-    })()`);
+    const b2 = await evalJs(pageSrc(PG.frag9));
     check(b2 > b1, '★ 搜索未完成就关闭 ⇒ 客户端发出 abort（计数 ' + b1 + ' → ' + b2 + '）');
     // 重开：等超过桩的 1.2s 延迟，确认「上一发的迟到结果」没被写进新会话
     await sleep(400);
     const b3 = await openOpsItem('demo', '搜索');
     check(b3 === 'ok', '再次重开浮层（' + b3 + '）');
     await sleep(1800);
-    const b4 = await evalJs(`(() => ({
-      cards: document.querySelectorAll('.mask .pcard').length,
-      idle: [...document.querySelectorAll('.mask .dlg-body .hint')].map((h) => h.textContent.trim()).join('|'),
-    }))()`);
+    const b4 = await evalJs(pageSrc(PG.frag10));
     check(b4.cards === 0, '★ 新会话干净：上一次未完成的搜索没把结果漏进来（卡片数 ' + b4.cards + '）');
     check(/输入关键词开始搜索/.test(b4.idle || ''), '★ 打开绝不自动搜（空态提示在：' + JSON.stringify(b4.idle) + '）');
     // B3 串台：AAA（慢）→ 300ms 后改 BBB ⇒ 只有 BBB 留在界面
-    const b5 = await evalJs(`(async () => {
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-      const el = document.querySelector('.mask .ss-bar .kw');
-      setter.call(el, 'AAA');
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      document.querySelector('.mask .ss-bar .btn.primary').click();
-      await new Promise((r) => setTimeout(r, 300));
-      const busyBtn = document.querySelector('.mask .ss-bar .btn.primary');
-      const busy = { disabled: busyBtn.disabled, label: (busyBtn.textContent || '').trim() };
-      setter.call(el, 'BBB');
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      document.querySelector('.mask .ss-bar .btn.primary').click();
-      await new Promise((r) => setTimeout(r, 2200));
-      return {
-        // ⚠️ 只数**第 1 页**的请求：loadNext（不足一屏自动续载）会用同一个关键词
-        //   再打一次 /api/aggregate/search（第 2 页），桩也会记进去 —— 数全部的话
-        //   拿到的是 ["AAA","BBB","BBB"]，「用户点了几次搜索」就判错了。
-        //   ★ 本行以上**绝不能出现反引号**：外层是模板字符串，反引号会把它提前终止（本文件已踩 3 次）。
-        keywords: window.__sg.reqs.filter(function (r) { return r.page === 1; }).slice(-2).map(function (r) { return r.kw; }),
-        allReqs: window.__sg.reqs,
-        aborts: window.__sg.aborts,
-        busy,
-        titles: [...document.querySelectorAll('.mask .pc-title')].map((x) => (x.textContent || '').trim()),
-      };
-    })()`);
+    const b5 = await evalJs(pageSrc(PG.frag11));
     // ★ 这条本身就是 `#295` 的回归护栏：搜索中按钮**必须仍可点**。
     //   若退回 `:disabled="loading"`，第二次 `.click()` 打在 disabled 按钮上无效，
     //   下面两条断言会一起失败（第一次改的就是这里）。
@@ -397,36 +315,18 @@ async function main() {
       '防空转：两次搜索都真的发出去了（' + JSON.stringify(b5 && b5.keywords) + '）');
     check(!!b5 && b5.titles.length > 0 && b5.titles.every((t) => t.startsWith('BBB')),
       '★ 后发取代先发：界面上只有后一次（BBB）的结果（' + JSON.stringify((b5 && b5.titles) || []).slice(0, 90) + '）');
-    const b6 = await evalJs(`(async () => {
-      const closeBtn = [...document.querySelectorAll('.mask .dlg-head button')].find((x) => (x.textContent || '').includes('✕'));
-      if (closeBtn) closeBtn.click();
-      await new Promise((r) => setTimeout(r, 300));
-      return 'ok';
-    })()`);
+    const b6 = await evalJs(pageSrc(PG.frag12));
     check(b6 === 'ok', '关闭浮层');
 
     /* ================= C. 搜索能力门控（#293） ================= */
     console.log('\n【C 搜索能力门控（#293）】');
-    const c1 = await evalJs(`(() => {
-      const row = [...document.querySelectorAll('.tbl tbody tr')].find((tr) => (tr.title || '').split('\\n').pop() === 'demo');
-      if (!row) return null;
-      const btns = [...row.querySelectorAll('td.src-ops > button')];
-      return { n: btns.length, titles: btns.map((b) => b.title || (b.textContent || '').trim()) };
-    })()`);
+    const c1 = await evalJs(pageSrc(PG.frag13));
     check(!!c1 && c1.n === 3, '★ 行内常驻按钮 = 编辑 / 置顶 / ⋯ 共 3 个（' + JSON.stringify(c1 && c1.titles) + '）');
-    const c2 = await evalJs(`(() => {
-      const row = [...document.querySelectorAll('.tbl tbody tr')].find((tr) => (tr.title || '').split('\\n').pop() === 'demo');
-      row.querySelector('td.src-ops button[title="更多操作"]').click();
-      return 'ok';
-    })()`);
+    const c2 = await evalJs(pageSrc(PG.frag14));
     await sleep(200);
-    const c2b = await evalJs(`(() => {
-      const row = [...document.querySelectorAll('.tbl tbody tr')].find((tr) => (tr.title || '').split('\\n').pop() === 'demo');
-      const items = [...(row.querySelector('.src-ops-menu') || { querySelectorAll: () => [] }).querySelectorAll('.src-ops-mi')].map((x) => (x.textContent || '').trim());
-      return items;
-    })()`);
+    const c2b = await evalJs(pageSrc(PG.frag15));
     check(c2 === 'ok' && c2b.some((t) => t.includes('搜索')), '★ 能搜的源（demo）⋯ 菜单里有「🔍 搜索…」（' + JSON.stringify(c2b) + '）');
-    await evalJs(`(() => { const row = [...document.querySelectorAll('.tbl tbody tr')].find((tr) => (tr.title || '').split('\\n').pop() === 'demo'); row.querySelector('td.src-ops button[title="更多操作"]').click(); return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag16));
     await sleep(150);
 
     // ⚠️ 注入失败时不能直接 `noSearch[0].id`（undefined.id 会把整个探针炸在这儿，
@@ -435,15 +335,7 @@ async function main() {
     if (!noId) {
       check(false, '前置：拿不到「无搜索规则」的源 id ⇒ C3/C4（滑块门控 / ⋯ 无搜索项）跳过，见上方注入断言');
     } else {
-      const c3 = await evalJs(`(() => {
-        const row = [...document.querySelectorAll('.tbl tbody tr')].find((tr) => (tr.title || '').split('\\n').pop() === ${JSON.stringify(noId)});
-        if (!row) return 'no-row';
-        const sw = row.children[5].querySelector('.switch');
-        if (!sw) return 'no-switch';
-        const before = sw.className;
-        sw.click();
-        return { cls: before, off: sw.className.includes('off') };
-      })()`);
+      const c3 = await evalJs(pageSrc(PG.frag17, noId));
       check(!!c3 && typeof c3 === 'object' && c3.off === true,
         '★ 无搜索规则的源「搜索」滑块是禁用态（class=' + JSON.stringify(c3 && c3.cls) + '）');
       await sleep(600);
@@ -454,43 +346,17 @@ async function main() {
       const c4 = await openOpsItem(noId, '搜索');
       check(typeof c4 === 'string' && c4.startsWith('no-item'),
         '★ 无搜索规则的源 ⋯ 菜单里没有搜索项（' + c4 + '）');
-      await evalJs(`(() => { const row = [...document.querySelectorAll('.tbl tbody tr')].find((tr) => (tr.title || '').split('\\n').pop() === ${JSON.stringify(noId)}); if (row) row.querySelector('td.src-ops button[title="更多操作"]').click(); return 'ok'; })()`);
+      await evalJs(pageSrc(PG.frag18, noId));
       await sleep(150);
     }
     // C4 防空转：demo 的搜索滑块点了**真的会翻**
-    const c5 = await evalJs(`(async () => {
-      const row = [...document.querySelectorAll('.tbl tbody tr')].find((tr) => (tr.title || '').split('\\n').pop() === 'demo');
-      const sw = row.children[5].querySelector('.switch');
-      const before = sw.className.includes('on');
-      sw.click();
-      await new Promise((r) => setTimeout(r, 700));
-      const row2 = [...document.querySelectorAll('.tbl tbody tr')].find((tr) => (tr.title || '').split('\\n').pop() === 'demo');
-      const after = row2.children[5].querySelector('.switch').className.includes('on');
-      row2.children[5].querySelector('.switch').click(); // 还原
-      await new Promise((r) => setTimeout(r, 700));
-      return { before, after };
-    })()`);
+    const c5 = await evalJs(pageSrc(PG.frag19));
     check(!!c5 && c5.before !== c5.after,
       '★ 防空转：能搜的源（demo）滑块真的会翻（' + JSON.stringify(c5) + '）—— 证明上面的「点了不变」是门控而不是滑块坏了');
 
     // C5 发现页按钮门控
     await nav('#/discovery/books', 3500);
-    const c6 = await evalJs(`(async () => {
-      const disc = window.__pinia._s.get('discover');
-      const stx = window.__pinia._s.get('sources');
-      const legado = stx.sources.filter((s) => s.kind === 'legado');
-      const can = legado.find((s) => s.hasSearch !== false);
-      const cant = legado.find((s) => s.hasSearch === false);
-      const probe = async (id) => {
-        disc.buckets['legado'].sourceId = id;
-        await new Promise((r) => setTimeout(r, 400));
-        const head = document.querySelector('.right-head');
-        return !!(head && [...head.querySelectorAll('button')].some((x) => (x.textContent || '').includes('搜索')));
-      };
-      const withCan = can ? await probe(can.id) : null;
-      const withCant = cant ? await probe(cant.id) : null;
-      return { canId: can && can.id, cantId: cant && cant.id, withCan, withCant };
-    })()`);
+    const c6 = await evalJs(pageSrc(PG.frag20));
     check(!!c6 && c6.withCan === true,
       '★ 发现页：能搜的源选中时「⌕ 搜索」按钮在（源 ' + (c6 && c6.canId) + '）');
     check(!!c6 && c6.withCant === false,
@@ -498,70 +364,7 @@ async function main() {
 
     /* ================= D. 详情页目录定位（#294） ================= */
     console.log('\n【D 详情页目录定位（#294）】');
-    const d1 = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      const list = await (await fetch('/api/sources?kind=demo')).json();
-      const srcId = list.sources && list.sources[0] && list.sources[0].id;
-      const resp = await fetch('/api/run', { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sourceId: srcId, action: 'search', keyword: 'x' }) });
-      const hit = ((await resp.json()).items || [])[0];
-      if (!hit) return { err: 'no-hit' };
-      // ① 详情 → 加书架
-      r.openDetail(srcId, { title: hit.title, cover: hit.cover, payload: hit.payload || hit });
-      for (let i = 0; i < 80; i += 1) {
-        if (!r.detailLoading && r.detail && r.detail.chapters && r.detail.chapters.length) break;
-        await new Promise((x) => setTimeout(x, 250));
-      }
-      const toc = (r.detail && r.detail.chapters) || [];
-      if (toc.length < 10) return { err: 'toc-too-short', n: toc.length };
-      if (!r.inCurrentShelf) r.addToShelf();
-      await new Promise((x) => setTimeout(x, 500));
-      // ② 读第 26 章（下标 25）⇒ 产生进度
-      const target = 25;
-      await r.openChapter(toc[target]);
-      for (let i = 0; i < 80 && r.contentLoading; i += 1) await new Promise((x) => setTimeout(x, 250));
-      const readIdx = r.chapterIdx;
-      // ③ 关闭，改走「详情」路径（read:false）
-      const key = r.currentKey;
-      r.close();
-      await new Promise((x) => setTimeout(x, 400));
-      const b = r.shelf.find((x) => x.key === key);
-      if (!b) return { err: 'no-shelf-book' };
-      await r.openShelfBook(b, { read: false });
-      for (let i = 0; i < 80 && r.detailLoading; i += 1) await new Promise((x) => setTimeout(x, 250));
-      await new Promise((x) => setTimeout(x, 500));
-      const cur = document.querySelector('.rd-toc .rd-ch.is-cur');
-      const tocEl = document.querySelector('.rd-toc');
-      const cr = cur && cur.getBoundingClientRect();
-      const lr = tocEl && tocEl.getBoundingClientRect();
-      const allCh = [...document.querySelectorAll('.rd-toc .rd-ch')];
-      /**
-       * ★ 防空转（这条是本轮吃过的亏换来的）：把进度章改成 28 再还原，看高亮跟不跟着动。
-       *
-       * 为什么必须有：#294 第一版把模板表达式搬进 script setup 的函数时漏了 .value
-       * （模板会自动解包 ref，脚本里不会）⇒ isAudio 这个 ComputedRef **恒为真** ⇒
-       * 所有章节都落进音频分支 ⇒ 一章都不高亮。当时「上次读到哪章」这个数字是对的
-       * （lastReadIdx=25），只断言数字会**全绿通过**，而界面上一个选中态都没有 ——
-       * 静默改值能跟着动，才证明这条绑定真的活着。
-       * ★ 本段注释里不能出现反引号：外层就是模板字符串（本文件已因此炸过 3 次）。
-       */
-      const r2 = window.__pinia._s.get('reader');
-      const before = (allCh[25] && allCh[25].className) || null;
-      r2.lastReadIdx = 28;
-      await new Promise((x) => setTimeout(x, 350));
-      const at28 = [...document.querySelectorAll('.rd-ch.is-cur')].map((x) => (x.textContent || '').trim());
-      r2.lastReadIdx = 25;
-      await new Promise((x) => setTimeout(x, 350));
-      const back = [...document.querySelectorAll('.rd-ch.is-cur')].map((x) => (x.textContent || '').trim());
-      return {
-        readIdx, lastReadIdx: r.lastReadIdx, chapterIdx: r.chapterIdx, hasChapter: !!r.chapter,
-        targetTitle: (toc[target] && toc[target].title) || '',
-        curText: cur ? (cur.textContent || '').trim() : null,
-        inside: !!(cr && lr && cr.top >= lr.top - 1 && cr.bottom <= lr.bottom + 1),
-        tocH: lr ? Math.round(lr.height) : 0, tocScrollH: tocEl ? tocEl.scrollHeight : 0,
-        live: { before, at28, back },
-      };
-    })()`);
+    const d1 = await evalJs(pageSrc(PG.frag21));
     check(!!d1 && d1.readIdx === 25, '前置：读过第 26 章（chapterIdx=' + (d1 && d1.readIdx) + '）');
     check(!!d1 && d1.hasChapter === false && d1.chapterIdx === -1,
       '★ 防空转：详情模式确实**没打开正文**（chapter=' + (d1 && d1.hasChapter) + '，chapterIdx=' + (d1 && d1.chapterIdx) + '）');
@@ -577,31 +380,7 @@ async function main() {
       '★ 防空转：改 lastReadIdx=28 ⇒ 高亮跳到「第29章」，还原 ⇒ 回到「第26章」（' +
         JSON.stringify((d1 && d1.live) || null) + '）—— 证明高亮真的由 lastReadIdx 驱动');
     // D2：把列表压矮制造「必须滚动」的受控条件，重开详情 ⇒ 列表确实滚动了
-    const d2 = await evalJs(`(async () => {
-      const style = document.createElement('style');
-      style.id = 'probe-toc-shrink';
-      style.textContent = '.rd-toc { max-height: 110px !important; }';
-      document.head.appendChild(style);
-      const r = window.__pinia._s.get('reader');
-      const key = r.currentKey;
-      const b = r.shelf.find((x) => x.key === key);
-      r.close();
-      await new Promise((x) => setTimeout(x, 300));
-      await r.openShelfBook(b, { read: false });
-      for (let i = 0; i < 80 && r.detailLoading; i += 1) await new Promise((x) => setTimeout(x, 250));
-      await new Promise((x) => setTimeout(x, 600));
-      const tocEl = document.querySelector('.rd-toc');
-      const cur = tocEl && tocEl.querySelector('.rd-ch.is-cur');
-      const cr = cur && cur.getBoundingClientRect();
-      const lr = tocEl && tocEl.getBoundingClientRect();
-      const out = {
-        scrollTop: tocEl ? Math.round(tocEl.scrollTop) : -1,
-        tocH: lr ? Math.round(lr.height) : 0, scrollH: tocEl ? tocEl.scrollHeight : 0,
-        inside: !!(cr && lr && cr.top >= lr.top - 1 && cr.bottom <= lr.bottom + 1),
-      };
-      style.remove();
-      return out;
-    })()`);
+    const d2 = await evalJs(pageSrc(PG.frag22));
     check(!!d2 && d2.scrollH > d2.tocH, '防空转：受控条件下目录确实溢出（内容高 ' + (d2 && d2.scrollH) + ' > 可见高 ' + (d2 && d2.tocH) + '）');
     check(!!d2 && d2.scrollTop > 0, '★ 目录自动滚到该章（scrollTop=' + (d2 && d2.scrollTop) + '）');
     check(!!d2 && d2.inside === true, '★ 滚动后选中项确实落在可视区内');

@@ -23,6 +23,8 @@
  * 跑法：node scripts/probe-264-text-length.mjs
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-264-text-length.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -77,15 +79,7 @@ async function clickAt(x, y, sessionId = SID) {
  *   （`#251` 就是这么被骗过去的）。
  */
 async function clickTipBtn(text, index = 0) {
-  const pos = await evalJs(`(() => {
-    const btns = [...document.querySelectorAll('[data-read-style-panel] .rsp-btn')]
-      .filter((b) => (b.textContent || '').trim() === ${JSON.stringify(text)});
-    const b = btns[${index}];
-    if (!b) return { err: 'no-btn', n: btns.length };
-    b.scrollIntoView({ block: 'center' });
-    const r = b.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2, n: btns.length, disabled: b.disabled, on: (b.className || '').includes('on') };
-  })()`);
+  const pos = await evalJs(pageSrc(PG.frag, text, index));
   if (pos?.err) return pos.err + '(' + pos.n + ')';
   if (pos?.disabled) return 'disabled';
   await clickAt(pos.x, pos.y);
@@ -93,27 +87,10 @@ async function clickTipBtn(text, index = 0) {
 }
 
 /** 读页眉 / 页脚三段的**渲染结果** */
-const readBar = (zone) => evalJs(`(() => {
-  const bar = document.querySelector('[data-tip-zone="' + ${JSON.stringify(zone)} + '"]');
-  if (!bar) return { has: false };
-  const t = (sel) => { const e = bar.querySelector(sel); return e ? (e.textContent || '') : null; };
-  return { has: true, l: t('.rd-tip-l'), m: t('.rd-tip-m'), r: t('.rd-tip-r') };
-})()`);
+const readBar = (zone) => evalJs(pageSrc(PG.frag2, zone));
 
 /** 按行的可见 label 文本找输入框，设值并派发 change（模板输入框的提交事件就是 change） */
-const setInputByLabel = (label, value) => evalJs(`(() => {
-  const row = [...document.querySelectorAll('[data-read-style-panel] .rsp-row')].find((r) => {
-    const l = r.querySelector('.rsp-label');
-    return l && (l.textContent || '').trim() === ${JSON.stringify(label)};
-  });
-  if (!row) return 'no-row';
-  const el = row.querySelector('input');
-  if (!el) return 'no-input';
-  el.scrollIntoView({ block: 'center' });
-  el.value = ${JSON.stringify(value)};
-  el.dispatchEvent(new Event('change', { bubbles: true }));
-  return 'ok';
-})()`);
+const setInputByLabel = (label, value) => evalJs(pageSrc(PG.frag3, label, value));
 
 function findChromium() {
   const env = process.env.YUEDU_CHROMIUM_PATH;
@@ -221,46 +198,13 @@ async function main() {
 
     /* ================= 前置：打开「更多 → 样式 → 信息」================= */
     console.log('\n【前置 打开 更多 → 样式 → 信息】');
-    const openedPanel = await evalJs(`(async () => {
-      const moreBtn = [...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('更多'));
-      if (!moreBtn) return 'no-more-btn';
-      moreBtn.click();
-      await new Promise(x => setTimeout(x, 500));
-      const item = document.querySelector('[data-more="style"]');
-      if (!item) return 'no-style-item';
-      item.click();
-      await new Promise(x => setTimeout(x, 700));
-      if (!document.querySelector('[data-read-style-panel]')) return 'no-panel';
-      const tab = document.querySelector('[data-tab="info"]');
-      if (!tab) return 'no-info-tab';
-      tab.click();
-      await new Promise(x => setTimeout(x, 600));
-      return 'ok';
-    })()`);
+    const openedPanel = await evalJs(pageSrc(PG.frag4));
     check(openedPanel === 'ok', '样式面板「信息」Tab 已打开（' + openedPanel + '）');
     if (openedPanel !== 'ok') throw new Error('面板没打开，后面没法验');
 
     /* ================= A. 下拉里出现「正文字数」================= */
     console.log('\n【A 信息位下拉：6 处都有「正文字数」，且追加在末尾】');
-    const a = await evalJs(`(() => {
-      const panel = document.querySelector('[data-read-style-panel]');
-      const btnsAll = [...panel.querySelectorAll('.rsp-btn')];
-      const mine = btnsAll.filter((b) => (b.textContent || '').trim() === '正文字数');
-      // 每组下拉（.rsp-btns）里它的位置 —— 必须是最后一个
-      const groups = [...panel.querySelectorAll('.rsp-btns')].filter((g) =>
-        [...g.querySelectorAll('.rsp-btn')].some((b) => (b.textContent || '').trim() === '正文字数'));
-      const isLast = groups.map((g) => {
-        const bs = [...g.querySelectorAll('.rsp-btn')];
-        return (bs[bs.length - 1].textContent || '').trim() === '正文字数';
-      });
-      const ph = panel.querySelector('.rsp-ph');
-      return {
-        count: mine.length,
-        groupCount: groups.length,
-        allLast: isLast.length > 0 && isLast.every(Boolean),
-        phText: ph ? (ph.innerText || '') : '(没有 .rsp-ph)',
-      };
-    })()`);
+    const a = await evalJs(pageSrc(PG.frag5));
     check(a?.count === 6, '★ 「正文字数」在下拉里出现 **6** 次（页眉左/中/右 + 页脚左/中/右；实得 ' + a?.count + '）');
     check(a?.groupCount === 6, '★ 有 **6** 个下拉含它（实得 ' + a?.groupCount + '）');
     check(a?.allLast === true, '★ 它是每个下拉的**最后一项**（追加在末尾、不插队）');
@@ -277,17 +221,7 @@ async function main() {
      *   两条口径各自独立 ⇒ 若实现在计数上写错了（比如漏了段落、或含了标题），
      *   这里会红，而不是「跟着一起错」。
      */
-    const domLen = await evalJs(`(() => {
-      const ps = [...document.querySelectorAll('.rd-content p[data-p]')];
-      const store = (window.__pinia._s.get('reader').displayParagraphs || []);
-      const norm = (s) => (s || '').replace(/\\s+/gu, '').length;
-      return {
-        domParas: ps.length,
-        storeParas: store.length,
-        domLen: ps.reduce((n, p) => n + norm(p.textContent), 0),
-        storeLen: store.reduce((n, p) => n + norm(p), 0),
-      };
-    })()`);
+    const domLen = await evalJs(pageSrc(PG.frag6));
     check(domLen?.domParas === domLen?.storeParas, '正文段落数：DOM / store 一致（' + domLen?.domParas + ' / ' + domLen?.storeParas + '）');
     check(domLen?.domLen === domLen?.storeLen, '★ 两条口径算出的字数一致（' + domLen?.domLen + ' / ' + domLen?.storeLen + '）');
     const expectLen = String(domLen?.domLen);

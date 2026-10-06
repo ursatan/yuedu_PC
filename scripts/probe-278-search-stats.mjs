@@ -31,6 +31,8 @@
  *  U4 ★ 分组头带全量条数：「书籍 共 N 组 · M 条」。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-278-search-stats.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -146,15 +148,7 @@ async function main() {
   /** 单源视图等待翻页收敛：滚动到底触发 sentinel 自动翻页（内容多时 sentinel 在视口外，
    *  不滚动永远不加载 —— 探针第二版卡 cursor=4 就是这个） */
   const waitSrcSettled = (ms) => waitFor(async () => {
-    const j = await evalJs(`(() => {
-      const el = document.querySelector('.result-scroll');
-      if (el) el.scrollTop = el.scrollHeight;
-      const ss = window.__pinia._s.get('search');
-      const sid = ss.viewSourceId;
-      const sc = sid ? ss.perSrc[sid] : null;
-      if (!sid || !sc || ss.busySourceIds.has(sid)) return null;
-      return { total: sc.totalCount, cursor: sc.cursor, noMore: sc.noMore };
-    })()`);
+    const j = await evalJs(pageSrc(PG.frag));
     return j && j.noMore ? j : null;
   }, ms, 250);
 
@@ -213,129 +207,64 @@ async function main() {
     await sleep(1200);
 
     /* ===== R1：分组筛选隔离出 3 个 mock 源，initialPoolSize=3 全搜第 1 页 ⇒ 15 组 · 15 条 ===== */
-    await evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      ss.scopeGroup = 'mock278';   // 分组筛选隔离真实源池（候选只剩 3 个 mock 源）
-      ss.initialPoolSize = 3;
-      ss.keyword = '我的';
-      return 'set';
-    })()`);
-    await evalJs(`(() => { return window.__pinia._s.get('search').doSearch(); })()`);
+    await evalJs(pageSrc(PG.frag2));
+    await evalJs(pageSrc(PG.frag3));
     const r1 = await waitFor(async () => {
-      const j = await evalJs(`(() => {
-        const ss = window.__pinia._s.get('search');
-        return { searching: ss.searching, merged: ss.mergedHits.length, raw: ss.rawHitCount, cand: ss.candidates.length };
-      })()`);
+      const j = await evalJs(pageSrc(PG.frag4));
       return j && !j.searching && j.merged >= 1 ? j : null;
     }, 25000);
     check(!!r1 && r1.merged === 15 && r1.raw === 15 && r1.cand === 3,
       '★ R1 初始聚合基线：3 源 × 第1页 5 条 = 15 组 · 15 条（' + JSON.stringify(r1) + '）');
 
     /* ===== U4：分组头带全量条数 ===== */
-    const u4 = await waitFor(() => evalJs(`(() => {
-      const h = [...document.querySelectorAll('.grp-head')].find((x) => (x.textContent || '').includes('书籍'));
-      return h && /共\\s*15\\s*组\\s*·\\s*15\\s*条/.test(h.textContent) ? { text: h.textContent.replace(/\\s+/g, ' ').trim() } : null;
-    })()`), 8000);
+    const u4 = await waitFor(() => evalJs(pageSrc(PG.frag5)), 8000);
     check(!!u4, '★ U4 分组头全量条数：「书籍 共 15 组 · 15 条」（' + JSON.stringify(u4) + '）');
 
     /* ===== U1/U2/U3：位置1 原名称 + 高度一致；位置2 分类条独占整行 ===== */
-    await evalJs(`(() => { document.querySelector('.tb-src-btn')?.click(); return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag6));
     await sleep(400);
-    const u1pick = await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('.sp-row')];
-      const t = rows.find((x) => (x.textContent || '').includes('甲书源'));
-      if (!t) return { found: false, rows: rows.length };
-      t.click();
-      return { found: true };
-    })()`);
+    const u1pick = await evalJs(pageSrc(PG.frag7));
     await sleep(400); // 等 Vue flush 后再读按钮文案（同 tick 读到旧渲染）
-    const u1btn = await evalJs(`(() => {
-      const b = document.querySelector('.tb-src-btn');
-      return { text: b ? b.textContent.trim() : '', h: b ? b.offsetHeight : 0 };
-    })()`);
+    const u1btn = await evalJs(pageSrc(PG.frag8));
     // `#280` 起两侧下拉是 FilterDropdown（.fd-btn），不再是原生 select
-    const u2sel = await evalJs(`(() => {
-      const s = document.querySelector('.searchbar .fd-btn');
-      return { h: s ? s.offsetHeight : 0 };
-    })()`);
+    const u2sel = await evalJs(pageSrc(PG.frag9));
     check(!!u1pick && u1pick.found && (u1btn.text || '').includes('甲书源') && !(u1btn.text || '').includes('http'),
       '★ U1 位置1 选中单源按钮显示原名称「甲书源」（' + JSON.stringify(u1pick) + ' / btn=' + u1btn.text + '）');
     check(u1btn.h > 0 && u2sel.h > 0 && Math.abs(u1btn.h - u2sel.h) <= 2,
       '★ U2 位置1 按钮高度与两侧下拉一致（btn=' + u1btn.h + 'px / sel=' + u2sel.h + 'px）');
     // 此时分类条只剩 1 个 chip（甲书源）⇒ 仍应占满整行
-    const u3 = await evalJs(`(() => {
-      const row = document.querySelector('.src-bar-row');
-      const bar = document.querySelector('.src-bar-row .cat-scroller');
-      if (!row || !bar) return null;
-      const rw = row.getBoundingClientRect().width;
-      const bw = bar.getBoundingClientRect().width;
-      const chips = [...bar.querySelectorAll('.cs-chip')].map((x) => x.textContent.trim());
-      const sameRow = row.querySelectorAll('.live-stats, .lim, .tag.acc').length;
-      return { ratio: +(bw / rw).toFixed(2), chips, sameRow };
-    })()`);
+    const u3 = await evalJs(pageSrc(PG.frag10));
     check(!!u3 && u3.ratio > 0.95 && u3.chips.length === 1 && u3.chips[0].includes('甲书源') && u3.sameRow === 0,
       '★ U3 位置2 分类条独占一行、1 个源也占满整行（' + JSON.stringify(u3) + '）');
     // 清选回分组口径（popup 若已关先重开）
-    await evalJs(`(() => {
-      if (!document.querySelector('.sp-row.sp-all')) document.querySelector('.tb-src-btn')?.click();
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag11));
     await sleep(350);
-    await evalJs(`(() => { document.querySelector('.sp-row.sp-all')?.click(); return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag12));
     await sleep(300);
 
     /* ===== R2：点乙书源 chip ⇒ 单源自动翻页 15 条 ⇒ 返回聚合 25 组 · 30 条 ===== */
-    await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.src-bar-row .cs-chip')];
-      const t = chips.find((x) => (x.textContent || '').includes('乙书源'));
-      if (t) t.click();
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag13));
     const r2src = await waitSrcSettled(30000);
     check(!!r2src && r2src.total === 15, '★ R2-a 乙单源原始 15 条（3 页 × 5，' + JSON.stringify(r2src) + '）');
-    await evalJs(`(() => {
-      const b = [...document.querySelectorAll('.single-head button')].find((x) => (x.textContent || '').includes('返回聚合'));
-      if (b) b.click();
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag14));
     await sleep(500);
-    const r2 = await evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      const el = document.querySelector('.sr-meta .live-stats');
-      return { merged: ss.mergedHits.length, raw: ss.rawHitCount, stats: el ? el.textContent.replace(/\\s+/g, ' ').trim() : '' };
-    })()`);
+    const r2 = await evalJs(pageSrc(PG.frag15));
     // 乙第 1 页已计入初始池基线 ⇒ 新增只有第 2/3 页的 10 条：raw 15+10=25；新标题 10 个 ⇒ merged 15+10=25
     check(!!r2 && r2.merged === 25 && r2.raw === 25 && r2.stats.includes('命中 25 组 · 25 条'),
       '★ R2-b 返回聚合：命中 25 组 · 25 条（单源动态加载 10 条新数据并入）（' + JSON.stringify(r2) + '）');
 
     /* ===== R3：点丙书源（每页重复 5 条）⇒ 20 页护栏 100 条原始 ⇒ 归并 +0 ⇒ 25 组 · 130 条 ===== */
-    await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.src-bar-row .cs-chip')];
-      const t = chips.find((x) => (x.textContent || '').includes('丙书源'));
-      if (t) t.click();
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag16));
     const r3src = await waitSrcSettled(40000);
     check(!!r3src && r3src.total === 100, '★ R3-a 丙单源原始 100 条（每页重复 × 20 页护栏，' + JSON.stringify(r3src) + '）');
-    await evalJs(`(() => {
-      const b = [...document.querySelectorAll('.single-head button')].find((x) => (x.textContent || '').includes('返回聚合'));
-      if (b) b.click();
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag17));
     await sleep(500);
-    const r3 = await evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      const el = document.querySelector('.sr-meta .live-stats');
-      return { merged: ss.mergedHits.length, raw: ss.rawHitCount, stats: el ? el.textContent.replace(/\\s+/g, ' ').trim() : '' };
-    })()`);
+    const r3 = await evalJs(pageSrc(PG.frag18));
     // 丙第 1 页已计入基线 ⇒ 新增 19 页 × 5 = 95 条原始（全是重复 ⇒ merged +0）：raw 25+95=120
     check(!!r3 && r3.merged === 25 && r3.raw === 120 && r3.stats.includes('命中 25 组 · 120 条'),
       '★ R3-b 返回聚合：命中 25 组 · 120 条（重复数据 dedup +0 组、全量条数照计 +95）（' + JSON.stringify(r3) + '）');
     if (!r3 || r3.merged !== 25 || r3.raw !== 120) {
-      const dg = await evalJs(`(() => {
-        const ss = window.__pinia._s.get('search');
-        return { perSrc: Object.fromEntries(Object.entries(ss.perSrc).map(([k, v]) => [k.slice(-14), { total: v.totalCount, cursor: v.cursor, noMore: v.noMore }])) };
-      })()`);
+      const dg = await evalJs(pageSrc(PG.frag19));
       console.log('  [diag R3] ' + JSON.stringify(dg));
     }
 

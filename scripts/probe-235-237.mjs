@@ -4,6 +4,8 @@
  * ★ 三条都用**真实数据**验：真实源列表（479 本地源）+ 真实本地书导入 + 真 Chromium 渲染断言。
  */
 import fs from 'node:fs';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-235-237.mjs';
 import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
@@ -126,30 +128,20 @@ async function main() {
     console.log('\n【#235-A 写入独立的字号·颜色·线型（页眉 wave / 页脚 double）】');
     // ★★ 先等 `hydratePrefs` 完成：不的话后到的 hydrate 会**整体替换** prefs，
     //   把下面写的值冲掉（症状：写进去时是 22/9，量出来是 12/12）
-    await evalJs(`(async () => { try { await window.__pinia._s.get('reader').hydratePrefs(); return 'ok'; } catch (e) { return 'err'; } })()`);
+    await evalJs(pageSrc(PG.frag));
     await sleep(500);
     // ★★ 前置：**必须先打开两侧的「画线」开关**（`showHeaderLine` / `showFooterLine`）。
     //   线型样式挂在 `.rd-tip-line[data-line=…]` 上，而那个 class 只在 `showLine` 为真时才有
     //   ⇒ 不开开关时 `data-line` 写了 wave 也不生效。
     //   ⚠️ 更阴的是：`border-bottom-style` 在**没设 border 时本来就是 `none`**，
     //   所以「border-style 切对了」这条断言会在**根本没画线**时假通过 —— 这条已补进探针。
-    await evalJs(`window.__pinia._s.get('reader').patchReadStyle({ showHeaderLine: true, showFooterLine: true })`);
+    await evalJs(pageSrc(PG.frag2));
     // ★ 用**真实 store 的 patchReadStyle**（与「样式」面板写的是同一条路径）
-    const wrote = await evalJs(`(() => {
-      const st = window.__pinia._s.get('reader');
-      st.patchReadStyle({
-        headerTextSize: 22, headerTextColor: '#ff0000', headerDividerColor: '#00c000', headerLineStyle: 'wave',
-        footerTextSize: 9, footerTextColor: '#0000ff', footerDividerColor: '#c0c000', footerLineStyle: 'double',
-      });
-      return { hdr: st.readStyle.headerTextSize, ftr: st.readStyle.footerTextSize, hs: st.readStyle.headerLineStyle, fs: st.readStyle.footerLineStyle };
-    })()`);
+    const wrote = await evalJs(pageSrc(PG.frag3));
     check(wrote.hdr === 22 && wrote.ftr === 9, `★ 两侧字号独立写入（页眉 ${wrote.hdr}px / 页脚 ${wrote.ftr}px）`);
     check(wrote.hs === 'wave' && wrote.fs === 'double', `★ 两侧线型独立写入（页眉 ${wrote.hs} / 页脚 ${wrote.fs}）`);
     // 诊断：prefs 里到底是「没写进去」还是「写进去又被覆盖」
-    const afterA = await evalJs(`(() => {
-      const p = window.__pinia._s.get('reader').prefs;
-      return { hdr: p.headerTextSize, ftr: p.footerTextSize, hs: p.headerLineStyle, sh: p.showHeaderLine, sf: p.showFooterLine, common: p.tipTextSize };
-    })()`);
+    const afterA = await evalJs(pageSrc(PG.frag4));
     console.log('     A 之后 prefs：' + JSON.stringify(afterA));
 
     console.log('\n【#235-B 进正文页，量两侧的 computed CSS（防空转：先证明正文在 DOM 里）】');
@@ -157,21 +149,15 @@ async function main() {
     //   原因（实测踩到）：本地书的 `bookUrl` 是**前端算的**（`encodeItemKey(itemKey(...))`），
     //   直接调端点时不传它，服务端会自己编一个默认主键 ⇒ 前端拿着另一个 key 去查详情
     //   ⇒ `BAD_BODY` / `n: -1` ⇒ 后面的正文、页眉、页脚断言全部测不到（症状极具误导性）。
-    await evalJs(`location.hash = '#/shelf'`);
+    await evalJs(pageSrc(PG.frag5));
     await sleep(2500);
     for (let i = 0; i < 30; i += 1) {
-      if (await evalJs(`(() => {
-        for (const sc of ['.bs-tools button', '.empty-btns button']) {
-          const b = [...document.querySelectorAll(sc)].find((x) => (x.textContent || '').includes('导入本地书'));
-          if (b) { b.click(); return true; }
-        }
-        return false;
-      })()`)) break;
+      if (await evalJs(pageSrc(PG.frag6))) break;
       await sleep(400);
     }
     let panelOk = false;
     for (let i = 0; i < 20; i += 1) {
-      if (await evalJs(`!!document.querySelector('.ats-panel input[type=file]')`)) { panelOk = true; break; }
+      if (await evalJs(pageSrc(PG.frag7))) { panelOk = true; break; }
       await sleep(300);
     }
     check(panelOk, '导入对话框已打开（找到文件输入框）');
@@ -184,26 +170,18 @@ async function main() {
       check(!!objectId, '拿到文件输入框的 objectId（否则 setFileInputFiles 会静默失败）');
       await send('DOM.setFileInputFiles', { files: [FILE], objectId });
       for (let i = 0; i < 20; i += 1) {
-        if (await evalJs(`document.querySelectorAll('.imp-item').length === 1`)) break;
+        if (await evalJs(pageSrc(PG.frag8))) break;
         await sleep(300);
       }
-      const pendingN = await evalJs(`document.querySelectorAll('.imp-item').length`);
+      const pendingN = await evalJs(pageSrc(PG.frag9));
       check(pendingN === 1, `文件已进待导入列表（${pendingN} 个）—— 没有它点「导入」会被 store 直接拒掉`);
-      const clicked = await evalJs(`(() => {
-        const b = [...document.querySelectorAll('.ats-foot .btn.primary')].find((x) => /导入/.test(x.textContent || ''));
-        if (!b) return 'no-btn';
-        b.click();
-        return 'ok';
-      })()`);
+      const clicked = await evalJs(pageSrc(PG.frag10));
       check(clicked === 'ok', '点「导入」');
     }
     // 等书真的进书架（导入是异步的）
     let bookReady = null;
     for (let i = 0; i < 30; i += 1) {
-      bookReady = await evalJs(`(async () => {
-        const r = await (await fetch('/api/user/books')).json();
-        return r.length ? r[r.length - 1].bookUrl : null;
-      })()`);
+      bookReady = await evalJs(pageSrc(PG.frag11));
       if (bookReady) break;
       await sleep(400);
     }
@@ -211,14 +189,7 @@ async function main() {
     // 打开这本书的正文（★ 走**用户真实路径** `openShelfBook(b, { read: true })`，
     // 与 ShelfView 点书封完全同一条 —— store 内部另找 API 复现验的是「我调的函数」不是「用户点的那下」）
     // ★ 走 store 里**已经 hydrate 好的**书架条目（key 由前端算，与服务端一致）
-    const openRes = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      await r.hydrateShelf();
-      const b = r.bookShelf[r.bookShelf.length - 1];
-      if (!b) return 'no-book';
-      try { await r.openShelfBook(b, { read: false }); return 'ok'; }
-      catch (e) { return 'err:' + String(e && e.message ? e.message : e); }
-    })()`);
+    const openRes = await evalJs(pageSrc(PG.frag12));
     check(openRes === 'ok', `打开详情（openShelfBook → ${openRes}）`);
     // 等详情/目录落库（`openShelfBook` 内部是「详情 → 目录 → 正文」几步）
     for (let i = 0; i < 25; i += 1) {
@@ -226,39 +197,20 @@ async function main() {
       if (n > 0) break;
       await sleep(400);
     }
-    const diag = await evalJs(`(() => {
-      const r = window.__pinia._s.get('reader');
-      return { open: r.open, it0: !!r.it0, n: r.detail?.chapters?.length ?? -1, idx: r.chapterIdx, hasChapter: !!r.chapter, err: r.detailErr || '' };
-    })()`);
+    const diag = await evalJs(pageSrc(PG.frag13));
     console.log('     诊断：' + JSON.stringify(diag));
     check(diag.n > 0, `前置：目录已就绪（${diag.n} 章）`);
     // ★ 显式开第一章：`openShelfBook(read:true)` 在这条路径下只到详情（`#228` 同一现象），
     //   而页眉/页脚**只在正文视图渲染** ⇒ 不显式开章，后面的 computed CSS 全部测不到。
-    const opened = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      const ch = r.detail?.chapters?.[0];
-      if (!ch) return 'no-ch';
-      try { await r.openChapter(ch); return 'ok'; } catch (e) { return 'err:' + String(e && e.message ? e.message : e); }
-    })()`);
+    const opened = await evalJs(pageSrc(PG.frag14));
     check(opened === 'ok', `打开第一章（openChapter → ${opened}）`);
     for (let i = 0; i < 20; i += 1) {
-      if (await evalJs(`!!document.querySelector('.rd-content')`)) break;
+      if (await evalJs(pageSrc(PG.frag15))) break;
       await sleep(400);
     }
-    check(await evalJs(`!!document.querySelector('.rd-content')`), '正文已渲染（.rd-content 在 DOM 里）');
+    check(await evalJs(pageSrc(PG.frag16)), '正文已渲染（.rd-content 在 DOM 里）');
 
-    const measure = () => evalJs(`(() => {
-      const q = (s) => document.querySelector(s);
-      const h = q('[data-tip-zone="header"]'), f = q('[data-tip-zone="footer"]');
-      if (!h || !f) return null;
-      const cs = (el) => { const c = getComputedStyle(el); return {
-        fs: c.fontSize, color: c.color, line: el.getAttribute('data-line'),
-        bd: c.borderBottomColor, bt: c.borderTopColor, bds: c.borderBottomStyle, bts: c.borderTopStyle,
-        afterH: getComputedStyle(el, '::after').height,
-        afterImg: getComputedStyle(el, '::after').backgroundImage.slice(0, 30),
-      }; };
-      return { h: cs(h), f: cs(f) };
-    })()`);
+    const measure = () => evalJs(pageSrc(PG.frag17));
     const m = await measure();
     check(!!m, '前置：页眉/页脚 DOM 都在');
     if (m) {
@@ -275,7 +227,7 @@ async function main() {
     }
 
     console.log('\n【#235-C 虚线/点线走 border-style（不额外占元素）】');
-    await evalJs(`window.__pinia._s.get('reader').patchReadStyle({ headerLineStyle: 'dashed', footerLineStyle: 'dotted' })`);
+    await evalJs(pageSrc(PG.frag18));
     await sleep(400);
     const m2 = await measure();
     if (m2) {
@@ -283,7 +235,7 @@ async function main() {
       check(m2.f.bts === 'dotted', `页脚点线走 border-top-style（${m2.f.bts}）`);
     }
     console.log('\n【#235-D 回落：独立项清空 ⇒ 回到「两侧共用」】');
-    await evalJs(`window.__pinia._s.get('reader').patchReadStyle({ headerTextSize: null, headerTextColor: null, headerLineStyle: 'solid' })`);
+    await evalJs(pageSrc(PG.frag19));
     await sleep(400);
     const m3 = await measure();
     if (m3) {

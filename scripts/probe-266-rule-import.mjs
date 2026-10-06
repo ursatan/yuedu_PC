@@ -17,6 +17,8 @@
  *  F URL 通道全链路（服务端抓取 → core 解析 → 预览统计）。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-266-rule-import.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -67,35 +69,11 @@ async function serverRules() {
 }
 
 /** Vue v-model：原生 setter + input 事件（直接赋值不会触发 Vue 的响应式） */
-const fillTa = (json) => evalJs(`(() => {
-  const ta = document.querySelector('.mask textarea.ta');
-  if (!ta) return 'no-ta';
-  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-  setter.call(ta, ${JSON.stringify(json)});
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
-  return 'ok';
-})()`);
+const fillTa = (json) => evalJs(pageSrc(PG.frag, json));
 
-const clickMaskBtn = (text) => evalJs(`(() => {
-  const b = [...document.querySelectorAll('.mask button')].find((x) => (x.textContent || '').trim() === ${JSON.stringify(text)});
-  if (!b) return 'no-btn';
-  b.click();
-  return 'ok';
-})()`);
+const clickMaskBtn = (text) => evalJs(pageSrc(PG.frag2, text));
 
-const previewStats = () => evalJs(`(() => {
-  const stats = [...document.querySelectorAll('.mask .stat')].map((s) => ({
-    label: (s.textContent || '').replace(/[0-9]/g, '').trim(),
-    n: Number((s.querySelector('b') || {}).textContent || -1),
-  }));
-  const rows = [...document.querySelectorAll('.mask .tbl tbody tr')].map((tr) =>
-    [...tr.querySelectorAll('td')].map((td) => (td.textContent || '').trim()).join(' | '));
-  const errs = document.querySelectorAll('.mask .errs li').length;
-  const foot = (document.querySelector('.mask .dlg-foot .primary') || {}).textContent || '';
-  const errLine = (document.querySelector('.mask .err') || {}).textContent || '';
-  const errsText = [...document.querySelectorAll('.mask .errs li')].map((li) => (li.textContent || '').trim());
-  return { stats, rows, errs, foot, errLine, errsText };
-})()`);
+const previewStats = () => evalJs(pageSrc(PG.frag3));
 
 function findChromium() {
   const env = process.env.YUEDU_CHROMIUM_PATH;
@@ -185,14 +163,8 @@ async function main() {
     /* ================= 前置：设置页 → 净化面板；先放一条「库里已有」的规则 ================= */
     console.log('\n【前置 打开设置 → 净化】');
     // ⚠️ 设置页要等路由渲染（第一版只等了 __pinia 就点 ⇒ .settings-nav-item 还不存在）
-    await waitFor(() => evalJs(`document.querySelectorAll('.settings-nav-item').length > 0`), 20000);
-    const opened = await evalJs(`(async () => {
-      const b = [...document.querySelectorAll('.settings-nav-item')].find((x) => (x.textContent || '').trim() === '净化');
-      if (!b) return 'no-nav:' + [...document.querySelectorAll('.settings-nav-item')].map((x) => x.textContent.trim()).slice(0, 10).join('/');
-      b.click();
-      await new Promise((x) => setTimeout(x, 800));
-      return !!document.querySelector('[data-rr-new]') ? 'ok' : 'no-panel';
-    })()`);
+    await waitFor(() => evalJs(pageSrc(PG.frag4)), 20000);
+    const opened = await evalJs(pageSrc(PG.frag5));
     check(opened === 'ok', '净化面板已打开（' + opened + '）');
     if (opened !== 'ok') throw new Error('面板没打开，后面没法验');
 
@@ -207,11 +179,7 @@ async function main() {
     // ⚠️ 判重对照的是**前端 store**（写权威在前端 ⇒ 真实用户的规则本来就在 store 里）。
     //   探针用服务端 API 直灌 ⇒ 必须让 store hydrate 一次，否则 existingKeys 为空、
     //   「库内重复」会被判成新增（第一版就栽在这 —— 那是探针前置失真，不是产品缺陷）。
-    const hyd = await evalJs(`(async () => {
-      await window.__pinia._s.get('replaceRules').hydrate();
-      const rs = window.__pinia._s.get('replaceRules').sorted;
-      return { n: rs.length, hasDup: rs.some((r) => r.pattern === 'DUPPATTERN') };
-    })()`);
+    const hyd = await evalJs(pageSrc(PG.frag6));
     check(hyd?.hasDup === true, '★ 前端 store 已对齐且含 DUPPATTERN（store 内 ' + hyd?.n + ' 条）');
     const before = await serverRules();
     const beforeCount = before.length;
@@ -219,13 +187,8 @@ async function main() {
 
     /* ================= A. 导入对话框 + 预览统计 ================= */
     console.log('\n【A 导入对话框：预览 = 新增 2 / 重复 2 / 错误 2】');
-    const openDlg = await evalJs(`(() => {
-      const b = document.querySelector('[data-rr-import]');
-      if (!b) return 'no-btn';
-      b.click();
-      return 'ok';
-    })()`);
-    const dlgUp = await waitFor(() => evalJs(`!!document.querySelector('.mask .dlg-head')`));
+    const openDlg = await evalJs(pageSrc(PG.frag7));
+    const dlgUp = await waitFor(() => evalJs(pageSrc(PG.frag8)));
     check(openDlg === 'ok' && !!dlgUp, '点「导入」⇒ 预览对话框弹出（' + openDlg + '）');
 
     // 6 条：R1 新 / R2 新 / R3=库内重复 / R4a+R4b=批内重复 / R5 缺 pattern / R6 非对象
@@ -266,8 +229,8 @@ async function main() {
     console.log('\n【C 重复 → 覆盖：内容变、id/order 不变】');
     const beforeC = (await serverRules()).find((r) => r.pattern === 'AAAPATTERN');
     // 重新打开对话框（上一次导入成功后已自动关闭）
-    await evalJs(`document.querySelector('[data-rr-import]').click()`);
-    await waitFor(() => evalJs(`!!document.querySelector('.mask textarea.ta')`));
+    await evalJs(pageSrc(PG.frag9));
+    await waitFor(() => evalJs(pageSrc(PG.frag10)));
     await fillTa(JSON.stringify([{ name: '探针A', pattern: 'AAAPATTERN', replacement: 'CHANGED' }]));
     await sleep(500);
     const s2 = await previewStats();
@@ -292,8 +255,8 @@ async function main() {
     /* ================= D. 重复 → 跳过：总数不变 ================= */
     console.log('\n【D 重复 → 跳过：再导同批，总数不变】');
     const countD = (await serverRules()).length;
-    await evalJs(`document.querySelector('[data-rr-import]').click()`);
-    await waitFor(() => evalJs(`!!document.querySelector('.mask textarea.ta')`));
+    await evalJs(pageSrc(PG.frag11));
+    await waitFor(() => evalJs(pageSrc(PG.frag12)));
     await fillTa(JSON.stringify([{ name: '探针A', pattern: 'AAAPATTERN', replacement: 'CHANGED' }]));
     await sleep(500);
     // 默认就是「重复 → 跳过」
@@ -304,8 +267,8 @@ async function main() {
 
     /* ================= E. 防空转：非法 JSON ⇒ 错误提示 + 按钮禁用 ================= */
     console.log('\n【E 防空转：非法输入不能导入】');
-    await evalJs(`document.querySelector('[data-rr-import]').click()`);
-    await waitFor(() => evalJs(`!!document.querySelector('.mask textarea.ta')`));
+    await evalJs(pageSrc(PG.frag13));
+    await waitFor(() => evalJs(pageSrc(PG.frag14)));
     await fillTa('这不是 JSON');
     await sleep(500);
     const s5 = await previewStats();
@@ -313,10 +276,7 @@ async function main() {
       s5.errs >= 1 && s5.errsText.join(' ').includes('不是合法的规则 JSON'),
       '★ 非法 JSON ⇒ 错误清单里有明确原因（errs=' + s5.errs + '，' + JSON.stringify(s5.errsText.slice(0, 2)) + '）',
     );
-    const disabled = await evalJs(`(() => {
-      const b = document.querySelector('.mask .dlg-foot .primary');
-      return b ? b.disabled : null;
-    })()`);
+    const disabled = await evalJs(pageSrc(PG.frag15));
     check(disabled === true, '★ 导入按钮禁用（预览都解析不出来 ⇒ 不能点）');
     await clickMaskBtn('取消');
 

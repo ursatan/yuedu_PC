@@ -14,6 +14,8 @@
  * · 模板字符串内部注释里**不能有反引号**。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-206-themes.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -180,17 +182,9 @@ async function main() {
       await sleep(400);
     }
     // 切到「外观」分区（主题区在那儿）
-    await evalJs(`(async () => {
-      const it = [...document.querySelectorAll('.settings-nav-item')].find(e => /外观/.test(e.textContent || ''));
-      if (it) it.click();
-      await new Promise(r => setTimeout(r, 600));
-      return true;
-    })()`, sessionId);
+    await evalJs(pageSrc(PG.frag, sessionId));
     for (let i = 0; i < 40; i += 1) {
-      const ok = await evalJs(`(() => {
-        const t = document.body.innerText;
-        return t.includes('导出主题');
-      })()`, sessionId);
+      const ok = await evalJs(pageSrc(PG.frag2, sessionId));
       if (ok) break;
       await sleep(300);
     }
@@ -199,28 +193,9 @@ async function main() {
     console.log('\n【#206-A 导入 / 导出入口渲染】');
     // ★ 先把整页的 setting-row 列表打出来 —— 上一版匹配不到时只报「找不到」，
     //   没有任何信息量（看不出是选择器不对、分区没切、还是文本不同）。
-    const rowsDump = await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('.setting-row')];
-      return JSON.stringify({
-        count: rows.length,
-        section: [...document.querySelectorAll('.settings-nav-item.on')].map(e => e.innerText),
-        heads: rows.map(r => (r.innerText || '').slice(0, 26)),
-      });
-    })()`, sessionId);
+    const rowsDump = await evalJs(pageSrc(PG.frag3, sessionId));
     console.log('     setting-row 快照：' + String(rowsDump).slice(0, 900));
-    const ui = await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('.setting-row')];
-      const row = rows.find(r => (r.innerText || '').includes('导出主题'));
-      if (!row) return { ok: false, rowTexts: rows.map(r => (r.innerText || '').slice(0, 26)) };
-      const btns = [...row.querySelectorAll('button, label.btn')].map(b => (b.innerText || '').trim());
-      const fileInput = row.querySelector('input[type=file]');
-      return {
-        ok: true,
-        btns,
-        hasFileInput: !!fileInput,
-        accept: fileInput ? fileInput.getAttribute('accept') : null,
-      };
-    })()`, sessionId);
+    const ui = await evalJs(pageSrc(PG.frag4, sessionId));
     check(ui?.ok === true, '找到「导入 / 导出主题」那一行');
     check(ui?.btns?.some((b) => /导出全部/.test(b)), `有「导出全部」（实际：${JSON.stringify(ui?.btns)}）`);
     check(ui?.btns?.some((b) => /只导当前/.test(b)), '有「只导当前」');
@@ -228,16 +203,8 @@ async function main() {
     check(ui?.hasFileInput === true && /json/.test(ui?.accept ?? ''), '有接受 .json 的 file input');
 
     console.log('\n【#206-B 导出：点一下真的落盘，内容符合格式】');
-    const themesBefore = await evalJs(
-      `window.__pinia._s.get('reader').prefs.uiThemes.length`, sessionId);
-    await evalJs(`(async () => {
-      const row = [...document.querySelectorAll('.setting-row')].find(r => (r.innerText || '').includes('导出主题'));
-      if (!row) return 'no-row';
-      const b = [...row.querySelectorAll('button')].find(x => /导出全部/.test(x.innerText || ''));
-      b.click();
-      await new Promise(r => setTimeout(r, 1200));
-      return true;
-    })()`, sessionId);
+    const themesBefore = await evalJs(pageSrc(PG.frag5, sessionId));
+    await evalJs(pageSrc(PG.frag6, sessionId));
     let files = [];
     for (let i = 0; i < 30; i += 1) {
       files = fs.readdirSync(DOWNLOADS).filter((f) => f.endsWith('.json'));
@@ -264,15 +231,11 @@ async function main() {
     await send('DOM.setFileInputFiles', { files: [goodFile], nodeId }, sessionId);
     // setFileInputFiles 会触发 input+change ⇒ Vue 的 onchange 应当跑
     for (let i = 0; i < 40; i += 1) {
-      const has = await evalJs(
-        `window.__pinia._s.get('reader').prefs.uiThemes.some(t => /导入的/.test(t.themeName))`, sessionId);
+      const has = await evalJs(pageSrc(PG.frag7, sessionId));
       if (has) break;
       await sleep(300);
     }
-    const after = await evalJs(`(() => {
-      const ts = window.__pinia._s.get('reader').prefs.uiThemes.map(t => t.themeName);
-      return { names: ts, msg: (document.querySelector('.setting-row') && '') };
-    })()`, sessionId);
+    const after = await evalJs(pageSrc(PG.frag8, sessionId));
     check(after?.names?.some((n) => n === '导入的深色'), '两套合法主题都进来了');
     check(after?.names?.some((n) => n === '导入的浅色'), '第二套也在');
     check(!after?.names?.some((n) => n === '坏色的'), '坏条目（颜色不合法）被丢弃，没有混进列表');
@@ -290,28 +253,7 @@ async function main() {
      *   本段要断言的是「坏包 ⇒ 可读错误 + 列表不被污染」两条**行为**，
      *   入口是否存在已由 A 段覆盖 ⇒ 在这里用 store 层调用更稳，也更贴近被测对象。
      */
-    const badBehavior = await evalJs(`(() => {
-      const r = window.__pinia._s.get('reader');
-      const before = r.prefs.uiThemes.length;
-      // ① 备份文件（顶层 { books, prefs }，实测 getSnapshot() 就是这个形状）
-      const backup = JSON.stringify({ books: [], prefs: {} });
-      const r1 = r.importUiThemes(backup);
-      // ② 完全不相关的 JSON
-      const r2 = r.importUiThemes(JSON.stringify({ hello: 'world' }));
-      // ③ 坏 JSON
-      const r3 = r.importUiThemes('{ 这不是 json');
-      // ④ 主题包但每条都坏
-      const r4 = r.importUiThemes(JSON.stringify({
-        kind: 'yuedu-themes', v: 1,
-        themes: [{ themeName: 'x', primaryColor: 'zzz', accentColor: 'yyy', backgroundColor: 'www', bottomBackground: 'vvv' }],
-      }));
-      return {
-        before,
-        after: r.prefs.uiThemes.length,
-        e1: r1.error || '', e2: r2.error || '', e3: r3.error || '', e4: r4.error || '',
-        r1ok: r1.ok, r2ok: r2.ok, r3ok: r3.ok, r4ok: r4.ok,
-      };
-    })()`, sessionId);
+    const badBehavior = await evalJs(pageSrc(PG.frag9, sessionId));
     check(badBehavior?.r1ok === false && /备份/.test(badBehavior?.e1 ?? ''),
       `备份文件 ⇒ 明确说「这是备份不是主题包」（实际：${String(badBehavior?.e1).slice(0, 70)}）`);
     check(badBehavior?.r2ok === false && /kind/.test(badBehavior?.e2 ?? ''),
@@ -324,17 +266,7 @@ async function main() {
 
     // ★ 防空转：那四类输入都失败的话，"列表没变"可能只是因为**什么都没发生**。
     //   ⇒ 再走一次**好包**，证明这条路径确实会写列表。
-    const grew = await evalJs(`(() => {
-      const r = window.__pinia._s.get('reader');
-      const b = r.prefs.uiThemes.length;
-      const ok = r.importUiThemes(JSON.stringify({
-        kind: 'yuedu-themes', v: 1,
-        themes: [{ themeName: '防空转验证用', isNightTheme: false,
-          primaryColor: '#111111', accentColor: '#222222',
-          backgroundColor: '#333333', bottomBackground: '#444444' }],
-      }));
-      return { b, a: r.prefs.uiThemes.length, ok: ok.ok, imported: ok.imported };
-    })()`, sessionId);
+    const grew = await evalJs(pageSrc(PG.frag10, sessionId));
     check(grew?.ok === true && grew?.a === grew?.b + 1 && grew?.imported === 1,
       `防空转：紧接着的好包**确实写进了列表**（${grew?.b} → ${grew?.a}，导入 ${grew?.imported} 套）`);
   } catch (e) {

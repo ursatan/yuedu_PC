@@ -25,6 +25,8 @@
  *  - video 结果直接注入 perSrc（maccms 源要真 CMS API，mock 成本高；tab 逻辑是视图层，注入即可验）。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-279-search-tabs-srcmgr.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -178,229 +180,113 @@ async function main() {
     await sleep(1200);
 
     /* ===== A4-a：输入关键词未点搜索 ⇒ 空态不误报「没有命中」 ===== */
-    await evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      ss.keyword = '我的';
-      return 'typed';
-    })()`);
+    await evalJs(pageSrc(PG.frag));
     await sleep(500);
-    const a4a = await evalJs(`(() => {
-      const el = document.querySelector('.result-scroll .card.empty');
-      const t = el ? el.textContent.replace(/\\s+/g, ' ') : '';
-      return { has: !!el, noHit: t.includes('没有命中'), hint: t.includes('输入关键词开始聚合搜索'), text: t.slice(0, 70) };
-    })()`);
+    const a4a = await evalJs(pageSrc(PG.frag2));
     check(!!a4a && a4a.has && !a4a.noHit && a4a.hint,
       '★ A4-a 未点搜索：空态是引导文案、无「没有命中」误报（' + JSON.stringify(a4a) + '）');
 
     /* ===== 真搜索（mock 分组隔离，2 源 × 4 本 = 8 组 · 8 条） ===== */
-    await evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      ss.scopeGroup = 'mock279';
-      ss.initialPoolSize = 2;
-      return 'set';
-    })()`);
-    await evalJs(`(() => { return window.__pinia._s.get('search').doSearch(); })()`);
+    await evalJs(pageSrc(PG.frag3));
+    await evalJs(pageSrc(PG.frag4));
     const r1 = await waitFor(async () => {
-      const j = await evalJs(`(() => {
-        const ss = window.__pinia._s.get('search');
-        return { searching: ss.searching, merged: ss.mergedHits.length, raw: ss.rawHitCount };
-      })()`);
+      const j = await evalJs(pageSrc(PG.frag5));
       return j && !j.searching && j.merged >= 1 ? j : null;
     }, 25000);
     check(!!r1 && r1.merged === 8 && r1.raw === 8,
       '★ R1 搜索基线：2 mock 源 × 4 本 = 8 组 · 8 条（' + JSON.stringify(r1) + '）');
 
     /* ===== A4-b：搜索后统计行出现，且带搜索词 ===== */
-    const a4b = await evalJs(`(() => {
-      const el = document.querySelector('.sr-meta .live-stats');
-      const t = el ? el.textContent.replace(/\\s+/g, ' ') : '';
-      return { has: !!el, text: t.slice(0, 90) };
-    })()`);
+    const a4b = await evalJs(pageSrc(PG.frag6));
     check(!!a4b && a4b.has && a4b.text.includes('「我的」'),
       '★ A4-b 搜索后统计行出现且带搜索词（' + JSON.stringify(a4b) + '）');
 
     /* ===== A1-a：单类型（书籍）= 1 个 tab，带 组数·条数 ===== */
-    const a1a = await evalJs(`(() => {
-      const tabs = [...document.querySelectorAll('.kind-tabs .ktab')];
-      return { n: tabs.length, texts: tabs.map((x) => x.textContent.replace(/\\s+/g, ' ').trim()) };
-    })()`);
+    const a1a = await evalJs(pageSrc(PG.frag7));
     check(!!a1a && a1a.n === 1 && (a1a.texts[0] || '').includes('书籍') && (a1a.texts[0] || '').includes('8 组 · 8 条'),
       '★ A1-a 单类型只出 1 个 tab「书籍 8 组 · 8 条」（' + JSON.stringify(a1a) + '）');
 
     /* ===== A1-b：注入 1 条 video 结果 ⇒ 第二个 tab「影视」，点击切换 ===== */
-    await evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      const vid = 'inject-video-src';
-      ss.perSrc[vid] = { pages: [[{ sourceId: vid, kind: 'video', title: '测试影片A', cover: '', payload: { id: 1 } }]], totalCount: 1, noMore: true, cursor: 1, failCount: 0 };
-      ss.sourceStatus[vid] = { name: '注入影视源', kind: 'maccms', status: 'ok', count: 1 };
-      return 'injected';
-    })()`);
-    const a1bTabs = await waitFor(() => evalJs(`(() => {
-      const tabs = [...document.querySelectorAll('.kind-tabs .ktab')];
-      return tabs.length >= 2 ? { n: tabs.length, texts: tabs.map((x) => x.textContent.replace(/\\s+/g, ' ').trim()) } : null;
-    })()`), 8000);
+    await evalJs(pageSrc(PG.frag8));
+    const a1bTabs = await waitFor(() => evalJs(pageSrc(PG.frag9)), 8000);
     check(!!a1bTabs && a1bTabs.n === 2 && (a1bTabs.texts[1] || '').includes('影视'),
       '★ A1-b 注入 video ⇒ 出现「影视」tab（' + JSON.stringify(a1bTabs) + '）');
-    await evalJs(`(() => {
-      const t = [...document.querySelectorAll('.kind-tabs .ktab')].find((x) => (x.textContent || '').includes('影视'));
-      if (t) t.click();
-      return 'clicked';
-    })()`);
+    await evalJs(pageSrc(PG.frag10));
     await sleep(450);
-    const a1c = await evalJs(`(() => {
-      const head = document.querySelector('.grp-head');
-      const cards = document.querySelectorAll('.item-card').length;
-      return { head: head ? head.textContent.replace(/\\s+/g, ' ').trim().slice(0, 50) : '', cards };
-    })()`);
+    const a1c = await evalJs(pageSrc(PG.frag11));
     check(!!a1c && (a1c.head || '').includes('影视') && (a1c.head || '').includes('1 组 · 1 条') && a1c.cards === 1,
       '★ A1-c 点「影视」tab ⇒ 只显示该类（分组头 + 1 张卡）（' + JSON.stringify(a1c) + '）');
     // 切回书籍
-    await evalJs(`(() => {
-      const t = [...document.querySelectorAll('.kind-tabs .ktab')].find((x) => (x.textContent || '').includes('书籍'));
-      if (t) t.click();
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag12));
     await sleep(400);
 
     /* ===== A2-a：分类条无「全部」chip ===== */
-    const a2a = await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
-      return { n: chips.length, hasAll: chips.some((x) => (x.textContent || '').trim() === '全部') };
-    })()`);
+    const a2a = await evalJs(pageSrc(PG.frag13));
     check(!!a2a && !a2a.hasAll && a2a.n >= 2,
       '★ A2-a 分类条无「全部」chip、只有源 chips（' + JSON.stringify(a2a) + '）');
 
     /* ===== A2-b：点源 chip 进单源 ⇒「返回聚合结果」回聚合 ===== */
-    await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
-      const t = chips.find((x) => (x.textContent || '').includes('甲书源'));
-      if (t) t.click();
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag14));
     await sleep(900);
-    const inSingle = await evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      return { view: ss.viewSourceId, hasHead: !!document.querySelector('.single-head') };
-    })()`);
-    await evalJs(`(() => {
-      const b = [...document.querySelectorAll('.single-head button')].find((x) => (x.textContent || '').includes('返回聚合'));
-      if (b) b.click();
-      return 'ok';
-    })()`);
+    const inSingle = await evalJs(pageSrc(PG.frag15));
+    await evalJs(pageSrc(PG.frag16));
     await sleep(400);
-    const back = await evalJs(`(() => window.__pinia._s.get('search').viewSourceId)()`);
+    const back = await evalJs(pageSrc(PG.frag17));
     check(!!inSingle && !!inSingle.view && inSingle.hasHead && back === null,
       '★ A2-b 源 chip 进单源 + 返回聚合按钮回聚合（' + JSON.stringify(inSingle) + ' → view=' + back + '）');
 
     /* ===== A3：单源工具条 sticky 固定 ===== */
-    await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
-      const t = chips.find((x) => (x.textContent || '').includes('乙书源'));
-      if (t) t.click();
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag18));
     await sleep(900);
-    const a3 = await evalJs(`(() => {
-      const head = document.querySelector('.single-head');
-      const sc = document.querySelector('.result-scroll');
-      if (!head || !sc) return null;
-      const pos = getComputedStyle(head).position;
-      sc.scrollTop = 600; // 造出滚动状态
-      const top1 = head.getBoundingClientRect().top - sc.getBoundingClientRect().top;
-      return { pos, topAfterScroll: Math.round(top1) };
-    })()`);
+    const a3 = await evalJs(pageSrc(PG.frag19));
     check(!!a3 && a3.pos === 'sticky' && Math.abs(a3.topAfterScroll) <= 4,
       '★ A3 单源工具条 sticky：滚动 600px 后仍钉在容器顶（' + JSON.stringify(a3) + '）');
 
     /* ===== B：源管理页筛选行 ===== */
     // ⚠️ Page.navigate 对同文档 hash 变更不触发路由（B 段第一版查的还是搜索页 DOM）⇒ 用 location.hash
-    await evalJs(`(() => { location.hash = '#/source-mgr'; return 'ok'; })()`);
-    const srcPage = await waitFor(() => evalJs(`(() => (document.querySelector('.src-count') ? 'sources' : null))()`), 10000);
+    await evalJs(pageSrc(PG.frag20));
+    const srcPage = await waitFor(() => evalJs(pageSrc(PG.frag21)), 10000);
     if (srcPage !== 'sources') {
-      const dg = await evalJs(`(() => ({
-        hash: location.hash,
-        body: (document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 220),
-        toolbars: document.querySelectorAll('.toolbar').length,
-      }))()`);
+      const dg = await evalJs(pageSrc(PG.frag22));
       console.log('  [diag B0] ' + JSON.stringify(dg));
     }
     check(srcPage === 'sources', '★ B0 已切到源管理页（.src-count 就绪门）');
     // `#280` 起引擎/类型下拉是 FilterDropdown（.fd-btn 按钮 + .fd-menu 弹层），不再是原生 select
-    const b1 = await evalJs(`(() => {
-      const catbar = document.querySelector('.catbar');
-      const btns = [...document.querySelectorAll('.toolbar .fd-btn')];
-      const eng = btns[0];
-      return {
-        catbarGone: !catbar,
-        engFound: !!eng,
-        text: eng ? eng.textContent.replace(/\\s+/g, ' ').trim() : '',
-      };
-    })()`);
+    const b1 = await evalJs(pageSrc(PG.frag23));
     check(!!b1 && b1.catbarGone && b1.engFound && b1.text.includes('全部引擎'),
       '★ B1 源分类 chips 已改引擎下拉（FilterDropdown，' + JSON.stringify(b1) + '）');
     // 点开引擎下拉看选项（弹层统一断言：Legado / CMS 都在）
-    await evalJs(`(() => { document.querySelector('.toolbar .fd-btn').click(); return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag24));
     await sleep(300);
-    const b1b = await evalJs(`(() => {
-      const lis = [...document.querySelectorAll('.fd-menu li')].map((x) => (x.textContent || '').replace(/\\s+/g, ' ').trim());
-      return { opts: lis.slice(0, 4) };
-    })()`);
+    const b1b = await evalJs(pageSrc(PG.frag25));
     check(!!b1b && b1b.opts.some((o) => o.includes('Legado')) && b1b.opts.some((o) => o.includes('CMS')),
       '★ B1-b 引擎下拉弹层含 Legado/CMS（' + JSON.stringify(b1b) + '）');
-    await evalJs(`(() => { document.body.click(); return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag26));
     await sleep(200);
 
-    const b2a = await evalJs(`(() => ({ fdCount: document.querySelectorAll('.toolbar .fd-btn').length }))()`);
+    const b2a = await evalJs(pageSrc(PG.frag27));
     check(!!b2a && b2a.fdCount === 1, '★ B2-a 全部引擎下不显示类型下拉（fd-btn 只有引擎 1 个）');
-    await evalJs(`(() => { window.__pinia._s.get('sources').srcKind = 'legado'; return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag28));
     await sleep(500);
-    const b2b = await evalJs(`(() => {
-      const btns = [...document.querySelectorAll('.toolbar .fd-btn')];
-      const typeBtn = btns.find((x) => (x.textContent || '').includes('类型'));
-      if (!typeBtn) return { typeVisible: false };
-      typeBtn.click();
-      return { typeVisible: true, pending: true };
-    })()`);
+    const b2b = await evalJs(pageSrc(PG.frag29));
     await sleep(300);
-    const b2bOpts = await evalJs(`(() => ({
-      opts: [...document.querySelectorAll('.fd-menu li')].map((x) => (x.textContent || '').replace(/\\s+/g, ' ').trim()).slice(0, 3),
-    }))()`);
+    const b2bOpts = await evalJs(pageSrc(PG.frag30));
     check(!!b2b && b2b.typeVisible && b2bOpts.opts.some((o) => o.includes('全部类型')),
       '★ B2-b 选 legado ⇒ 类型下拉出现（含「全部类型」）（' + JSON.stringify(b2bOpts) + '）');
-    await evalJs(`(() => { document.body.click(); return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag31));
     await sleep(200);
 
     /* ===== B4：选 maccms ⇒ 列表只剩 maccms 源 + 类型下拉隐藏 ===== */
-    await evalJs(`(() => { window.__pinia._s.get('sources').srcKind = 'maccms'; return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag32));
     await sleep(500);
-    const b4 = await evalJs(`(() => {
-      const st = window.__pinia._s.get('sources');
-      return {
-        fdCount: document.querySelectorAll('.toolbar .fd-btn').length,
-        shown: st.shownSources.length,
-        allMaccms: st.shownSources.every((s) => s.kind === 'maccms'),
-      };
-    })()`);
+    const b4 = await evalJs(pageSrc(PG.frag33));
     check(!!b4 && b4.fdCount === 1 && b4.shown >= 1 && b4.allMaccms,
       '★ B4 选 maccms ⇒ 类型下拉隐藏、列表只剩 maccms 源（' + JSON.stringify(b4) + '）');
-    await evalJs(`(() => { window.__pinia._s.get('sources').srcKind = 'all'; return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag34));
     await sleep(400);
 
     /* ===== B3：引擎/分组/筛选框/排序/复选 同一行（y 偏差 < 12px；`#280` 高度统一 32px） ===== */
-    const b3 = await evalJs(`(() => {
-      // 页面有两个 .toolbar（顶部按钮行 + 筛选行）⇒ 取含筛选框的那个
-      const row = [...document.querySelectorAll('.toolbar')].find((r) => r.querySelector('input[placeholder*="搜索"]'));
-      if (!row) return null;
-      const eng = row.querySelector('.fd-btn');
-      const input = row.querySelector('input[placeholder*="搜索"]');
-      const group = row.querySelector('.src-group-filter');
-      const chks = [...row.querySelectorAll('.chk')];
-      const els = [eng, input, group, ...chks].filter(Boolean);
-      const ys = els.map((x) => Math.round(x.getBoundingClientRect().top));
-      const hs = els.map((x) => Math.round(x.getBoundingClientRect().height));
-      if (ys.length < 5) return { ys, n: ys.length };
-      return { n: ys.length, spread: Math.max(...ys) - Math.min(...ys), heights: [...new Set(hs)] };
-    })()`);
+    const b3 = await evalJs(pageSrc(PG.frag35));
     check(!!b3 && b3.n >= 5 && b3.spread < 12,
       '★ B3 引擎/分组/筛选框/仅启用/仅失败标记 同一行（' + JSON.stringify(b3) + '）');
 

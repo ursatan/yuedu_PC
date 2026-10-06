@@ -17,6 +17,8 @@
  *  C3 回聚合视图按钮。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-273-aggregate-search.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -140,22 +142,11 @@ async function main() {
     await sleep(1200);
 
     /* ===== 初始池 = 1 ⇒ 其余源 idle ===== */
-    const ss0 = await evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      ss.initialPoolSize = 1;
-      // #282 起服务端源列表按 customOrder 排序 ⇒ 候选第一不再恒为内置 demo 源（可能是无网
-      // 真实源，沙箱里必失败）—— 显式限定 demo 引擎，候选池恒为可离线出数的 demo 源。
-      ss.scopeEngine = 'demo';
-      ss.keyword = '测试';
-      return 'set';
-    })()`);
+    const ss0 = await evalJs(pageSrc(PG.frag));
     check(ss0 === 'set', 'store 就绪：initialPoolSize=1，关键词=测试');
-    await evalJs(`window.__pinia._s.get('search').doSearch()`);
+    await evalJs(pageSrc(PG.frag2));
     const st1 = await waitFor(async () => {
-      const j = await evalJs(`(() => {
-        const ss = window.__pinia._s.get('search');
-        return { searching: ss.searching, cand: ss.candidates.length, idle: ss.idleSourceIds.length, merged: ss.mergedHits.length };
-      })()`);
+      const j = await evalJs(pageSrc(PG.frag3));
       return j && !j.searching ? j : null;
     }, 25000);
     check(!!st1 && st1.cand >= 3, '★ 防空转：候选源 ≥3（' + JSON.stringify(st1) + '）');
@@ -163,97 +154,46 @@ async function main() {
     check(st1?.merged >= 2, '★ A1 归并发生：聚合卡 ≥2 张（' + st1?.merged + ' 张）');
 
     // A1：合并卡 sources 数 = 命中源数（book 卡：demo 预置源 + B/C 若在初始池……初始池只有 1 个源）
-    const cardBook = await evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      const hit = ss.mergedHits.find((h) => h.kind === 'book' && h.title.includes('测试'));
-      return hit ? { sources: hit.sources.length, title: hit.title } : null;
-    })()`);
+    const cardBook = await evalJs(pageSrc(PG.frag4));
     check(!!cardBook && cardBook.sources === 1, 'A1 前置：初始池 1 源 ⇒ book 卡 sources=1（' + JSON.stringify(cardBook) + '）');
 
     /* ===== B2：分类条点 idle 源 chip ⇒ 自动搜索 + 切单源视图（#275 点一次即搜） ===== */
     // ⚠️ 定点点「演示源B」（demo 源不依赖外网）—— 候选里其余是真实网络源，沙箱无网必死
     // `#277` 起「源列表」下拉点行=选中定搜（不直接搜）⇒ 即点即搜的入口在分类条 chip
-    const b2click = await evalJs(`(() => {
-      const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
-      const target = chips.find((x) => (x.textContent || '').includes('演示源B'));
-      if (!target) return 'no-chip:' + chips.length;
-      target.click();
-      return 'ok';
-    })()`);
+    const b2click = await evalJs(pageSrc(PG.frag5));
     check(b2click === 'ok', 'B2 前置：分类条点「演示源B」chip（' + b2click + '）');
     const b2 = await waitFor(async () => {
-      const j = await evalJs(`(() => {
-        const ss = window.__pinia._s.get('search');
-        const hit = ss.mergedHits.find((h) => h.kind === 'book' && h.title.includes('测试'));
-        return { idle: ss.idleSourceIds.length, sources: hit ? hit.sources.length : 0, view: !!ss.viewSourceId };
-      })()`);
+      const j = await evalJs(pageSrc(PG.frag6));
       return j && j.sources >= 2 && j.view ? j : null;
     }, 20000);
     check(!!b2, '★ B2 idle 懒加载：点一次即自动搜索并切到该源视图（book 卡 sources=2，' + JSON.stringify(b2) + '）');
     check(b2?.idle === st1.idle - 1, '★ B2-b 该源移出 idle（剩 ' + b2?.idle + ' 个）');
 
     /* ===== C1：单源视图（分类条点 ok 状态源 chip —— 预设 demo 源名不固定，按 store 状态匹配） ===== */
-    const c1click = await evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      const okNames = Object.values(ss.sourceStatus).filter((s) => s.status === 'ok').map((s) => s.name);
-      const chips = [...document.querySelectorAll('.src-bar-row .cat-scroller .cs-chip')];
-      const target = chips.find((x) => {
-        const t = (x.textContent || '').trim();
-        return !(t.includes('演示源B')) && okNames.some((n) => t.startsWith(n));
-      });
-      if (!target) return 'no-chip:ok=' + okNames.length;
-      target.click();
-      return 'ok';
-    })()`);
+    const c1click = await evalJs(pageSrc(PG.frag7));
     check(c1click === 'ok', 'C1 前置：分类条点 ok 状态源 chip（' + c1click + '）');
-    const c1 = await waitFor(() => evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      if (!ss.viewSourceId) return null;
-      return { cards: document.querySelectorAll('.single-grid .item-card').length };
-    })()`), 10000);
+    const c1 = await waitFor(() => evalJs(pageSrc(PG.frag8)), 10000);
     check(!!c1 && c1.cards >= 2, '★ C1 单源视图平铺该源原始条目（' + JSON.stringify(c1) + '）');
 
     /* ===== C2：滚动到底自动翻页（#275 sentinel ⇒ loadMore；demo 每页恒 2 条） ===== */
-    const c2 = await waitFor(() => evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      const scope = ss.perSrc[ss.viewSourceId];
-      return scope && scope.cursor >= 2 ? { cursor: scope.cursor, cards: document.querySelectorAll('.single-grid .item-card').length } : null;
-    })()`), 20000);
+    const c2 = await waitFor(() => evalJs(pageSrc(PG.frag9)), 20000);
     check(!!c2 && c2.cursor >= 2, '★ C2 滚动到底自动翻页：cursor 推进到 ' + c2?.cursor + '（无需点按钮）');
     check(!!c2 && c2.cards >= 4, '★ C2-b 页内原始条目不合并：第 2 页已渲染（' + c2?.cards + ' 张卡）');
 
     /* ===== C3：回聚合视图（`#279` a2：分类条「全部」chip 已移除 ⇒ 走单源工具条「返回聚合结果」按钮） ===== */
-    await evalJs(`(() => {
-      const b = [...document.querySelectorAll('.single-head button')].find((x) => (x.textContent || '').includes('返回聚合'));
-      if (!b) return 'no-btn';
-      b.click();
-      return 'ok';
-    })()`);
-    const c3 = await evalJs(`window.__pinia._s.get('search').viewSourceId`);
+    await evalJs(pageSrc(PG.frag10));
+    const c3 = await evalJs(pageSrc(PG.frag11));
     check(c3 === null, '★ C3 回聚合视图（单源工具条「返回聚合结果」⇒ viewSourceId=null）');
 
     /* ===== A2/A3：kind 语义 ===== */
-    const a2 = await evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      const book = ss.mergedHits.filter((h) => h.kind === 'book');
-      const video = ss.mergedHits.filter((h) => h.kind === 'video');
-      return { book: book.length, video: video.length, bookTitles: book.map((h) => h.title), videoTitles: video.map((h) => h.title) };
-    })()`);
+    const a2 = await evalJs(pageSrc(PG.frag12));
     check(a2.book >= 1 && a2.video >= 1, '★ A2 book 与 video 各自成卡（book ' + a2.book + ' / video ' + a2.video + '）');
 
     /* ===== A3：scopeEngine 引擎筛选（#275 三级筛选） ===== */
-    await evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      ss.scopeEngine = 'demo';
-      ss.initialPoolSize = 9;
-      return 'ok';
-    })()`);
-    await evalJs(`(() => { const ss = window.__pinia._s.get('search'); return ss.doSearch(); })()`);
+    await evalJs(pageSrc(PG.frag13));
+    await evalJs(pageSrc(PG.frag14));
     const a3 = await waitFor(async () => {
-      const j = await evalJs(`(() => {
-        const ss = window.__pinia._s.get('search');
-        return { searching: ss.searching, cand: ss.candidates.length, allDemo: ss.candidates.every((c) => c.kind === 'demo') };
-      })()`);
+      const j = await evalJs(pageSrc(PG.frag15));
       return j && !j.searching ? j : null;
     }, 20000);
     check(!!a3 && a3.allDemo && a3.cand >= 3, '★ A3 scopeEngine=demo ⇒ 候选全为 demo 源（' + JSON.stringify(a3) + '）');

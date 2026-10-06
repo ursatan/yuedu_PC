@@ -17,6 +17,8 @@
  *  M5 关掉全局开关 ⇒ 回到「全局规则 + 本书开关」路径（勾中的规则不再生效，全局规则恢复）。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-261-manual-rules.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -81,10 +83,7 @@ const OPEN_BOOK = `(async () => {
   return { hasChapter: !!r.chapter, paras: (r.displayParagraphs || []).length };
 })()`;
 
-const bodyText = () => evalJs(`(() => {
-  const ps = [...document.querySelectorAll('.rd-content p[data-p]')];
-  return ps.map((p) => p.textContent || '').join('\\n');
-})()`);
+const bodyText = () => evalJs(pageSrc(PG.frag));
 
 function findChromium() {
   const env = process.env.YUEDU_CHROMIUM_PATH;
@@ -189,46 +188,18 @@ async function main() {
     check(String(base).includes('CC'), '基线：C 也生效（CC）');
     check(!String(base).includes('BB'), '★ 基线对照：停用的 B **不跑**（无 BB）—— 与后面手动模式的差异才有说服力');
 
-    const menu = await evalJs(`(async () => {
-      const b = [...document.querySelectorAll('button')].find((x) => (x.textContent || '').includes('更多'));
-      if (!b) return 'no-more';
-      b.click();
-      await new Promise((x) => setTimeout(x, 500));
-      const it = [...document.querySelectorAll('.rd-more-item')].find((x) => (x.textContent || '').includes('手动规则集'));
-      if (!it) return 'no-item:' + [...document.querySelectorAll('.rd-more-item')].map((x) => (x.textContent || '').trim().slice(0, 8)).join('/');
-      it.click();
-      return 'ok';
-    })()`);
+    const menu = await evalJs(pageSrc(PG.frag2));
     check(menu === 'ok', '★ M1 「更多」里有「手动规则集」并打开了对话框（' + menu + '）');
 
-    const dlg = await waitFor(() => evalJs(`(() => {
-      const b = [...document.querySelectorAll('.dlg-head b')].find((x) => (x.textContent || '').includes('手动规则集'));
-      if (!b) return null;
-      return { rows: document.querySelectorAll('.mr-check').length };
-    })()`));
+    const dlg = await waitFor(() => evalJs(pageSrc(PG.frag3)));
     check(!!dlg && dlg.rows >= 3, '★ M2 对话框列出候选规则（' + dlg?.rows + ' 条，含已停用的 B）');
 
     // 开全局开关 + 勾选 A 与 B（C 不勾）
-    await evalJs(`(() => {
-      const sw = document.querySelector('.mr-switch input');
-      if (sw && !sw.checked) { sw.click(); }
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag4));
     await sleep(400);
-    const picked = await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('.mr-row')];
-      let n = 0;
-      for (const row of rows) {
-        const t = row.textContent || '';
-        if (t.includes('A-演示') || t.includes('B-停用-正文')) {
-          const c = row.querySelector('.mr-check');
-          if (c && !c.checked) { c.click(); n += 1; }
-        }
-      }
-      return n;
-    })()`);
+    const picked = await evalJs(pageSrc(PG.frag5));
     check(picked >= 1, '★ M2-b 勾选 A（启用）与 B（**停用**），不勾 C（实点 ' + picked + ' 个）');
-    check((await evalJs(`(() => { document.querySelector('[data-manual-save]').click(); return 'ok'; })()`)) === 'ok', '点保存');
+    check((await evalJs(pageSrc(PG.frag6))) === 'ok', '点保存');
 
     /* ===== M3. 服务端真值 ===== */
     console.log('\n【M3 落库 + M4 应用语义】');
@@ -271,19 +242,9 @@ async function main() {
 
     /* ===== M5. 关掉全局开关 ⇒ 回到全局规则路径 ===== */
     console.log('\n【M5 关掉手动模式 ⇒ 回到全局规则】');
-    await evalJs(`(async () => {
-      const b = [...document.querySelectorAll('button')].find((x) => (x.textContent || '').includes('更多'));
-      if (b) { b.click(); await new Promise((x) => setTimeout(x, 500)); }
-      const it = [...document.querySelectorAll('.rd-more-item')].find((x) => (x.textContent || '').includes('手动规则集'));
-      if (it) it.click();
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag7));
     await sleep(600);
-    await evalJs(`(() => {
-      const sw = document.querySelector('.mr-switch input');
-      if (sw && sw.checked) sw.click();
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag8));
     const back = await waitFor(async () => {
       const t = await bodyText();
       return t && t.includes('CC') ? t : null;

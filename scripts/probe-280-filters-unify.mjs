@@ -24,6 +24,8 @@
  *  a1 legado/text/科幻,玄幻/备注甲 · a2 legado/image/科幻 · a3 legado/text/未分组 · a4 maccms/科幻
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-280-filters-unify.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -140,7 +142,7 @@ async function main() {
     if (!(await evalJs('!!window.__pinia', SID))) throw new Error('应用没挂载');
     // ★ 先等 store 从服务端加载完成（loaded 守卫）再注入 mock —— 否则 onMounted 的
     //   loadMeta() 异步返回会把整表替换覆盖掉（数据变多后加载变慢，竞态翻车，S1~S3 假红）
-    const loadDone = await waitFor(() => evalJs(`window.__pinia._s.get('sources').loaded === true`), 20000);
+    const loadDone = await waitFor(() => evalJs(pageSrc(PG.frag)), 20000);
     check(!!loadDone, '前置：sources store 已从服务端加载完成（loaded=true）');
 
     /* 注入合成源（store 级，不落服务端）。
@@ -151,217 +153,96 @@ async function main() {
          被覆盖就重注（最多 8 轮）；确认后所有 in-flight 都已落定，断言才可信。 */
     let synthStable = false;
     for (let i = 0; i < 8 && !synthStable; i += 1) {
-      await evalJs(`(() => {
-        const st = window.__pinia._s.get('sources');
-        st.loadMeta = async () => 'noop';
-        const mk = (id, kind, sourceType, group, comment) => ({
-          id, kind, name: '源' + id.toUpperCase(), comment, group, sourceType,
-          state: { enabled: true, searchEnabled: true, exploreEnabled: true },
-          addedAt: 0, customOrder: 0,
-        });
-        const synth = [
-          mk('s280a', 'legado', 'text', '科幻,玄幻', '备注甲'),
-          mk('s280b', 'legado', 'image', '科幻', ''),
-          mk('s280c', 'legado', 'text', '', ''),
-          mk('s280d', 'maccms', 'video', '科幻', ''),
-        ];
-        st.sources = [...synth];
-        return st.sources.length;
-      })()`);
+      await evalJs(pageSrc(PG.frag2));
       await sleep(900);
-      synthStable = await evalJs(`(() => {
-        const st = window.__pinia._s.get('sources');
-        return st.sources.length === 4 && st.sources[0]?.id === 's280a';
-      })()`);
+      synthStable = await evalJs(pageSrc(PG.frag3));
     }
     check(synthStable, '前置：合成源注入稳定（静默窗 900ms 后未被 in-flight loadMeta 覆盖）');
 
     /* ===== D1：搜索页工具栏 = fd-btn×2（引擎/类型）+ sg-btn（分组，SourceGroupFilter） ===== */
-    const d1 = await evalJs(`(() => {
-      const bar = document.querySelector('.toolbar.searchbar');
-      if (!bar) return null;
-      const fd = bar.querySelectorAll('.fd-btn').length;
-      const sg = bar.querySelector('.sg-btn');
-      return { fd, sgText: sg ? sg.textContent.replace(/\\s+/g, ' ').trim() : '' };
-    })()`);
+    const d1 = await evalJs(pageSrc(PG.frag4));
     check(!!d1 && d1.fd === 2 && !!d1.sgText && d1.sgText.includes('分组 · 全部分组'),
       '★ D1 搜索页：引擎/类型=FilterDropdown、分组=SourceGroupFilter（' + JSON.stringify(d1) + '）');
 
     /* ===== D2：源列表筛选框占位含「分组」（输入框在下拉打开时才渲染 ⇒ 先点开） ===== */
-    await evalJs(`(() => {
-      document.querySelector('.toolbar.searchbar .tb-src-btn').click();
-      return 'open';
-    })()`);
+    await evalJs(pageSrc(PG.frag5));
     await sleep(300);
-    const d2 = await evalJs(`(() => {
-      const el = document.querySelector('.sp-search input');
-      return { ph: el ? el.placeholder : '' };
-    })()`);
+    const d2 = await evalJs(pageSrc(PG.frag6));
     check(!!d2 && d2.ph.includes('分组') && d2.ph.includes('注释'),
       '★ D2 搜索页筛选框占位 = 名称/URL/注释/分组（' + JSON.stringify(d2) + '）');
-    await evalJs(`(() => { document.body.click(); return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag7));
     await sleep(200);
 
     /* ===== D3：分组下拉弹层行齐全（全部分组/各分组/未分组） ===== */
-    await evalJs(`(() => {
-      const bar = document.querySelector('.toolbar.searchbar');
-      bar.querySelector('.sg-btn').click();
-      return 'open';
-    })()`);
+    await evalJs(pageSrc(PG.frag8));
     await sleep(300);
-    const d3 = await evalJs(`(() => {
-      const menu = document.querySelector('.toolbar.searchbar .sg-menu');
-      if (!menu) return null;
-      const lis = [...menu.querySelectorAll('li')].map((x) => (x.textContent || '').replace(/\\s+/g, ' ').trim());
-      return {
-        all: lis.some((t) => t.startsWith('全部分组')),
-        keHuan: lis.some((t) => t.startsWith('科幻')),
-        xuanHuan: lis.some((t) => t.startsWith('玄幻')),
-        ungrouped: lis.some((t) => t.startsWith('未分组')),
-        n: lis.length,
-      };
-    })()`);
+    const d3 = await evalJs(pageSrc(PG.frag9));
     check(!!d3 && d3.all && d3.keHuan && d3.xuanHuan && d3.ungrouped,
       '★ D3 分组弹层：全部分组/各分组/未分组 行齐全（' + JSON.stringify(d3) + '）');
-    await evalJs(`(() => { document.body.click(); return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag10));
     await sleep(200);
 
     /* ===== 切到源管理页 ===== */
-    await evalJs(`(() => { location.hash = '#/source-mgr'; return 'ok'; })()`);
-    const srcPage = await waitFor(() => evalJs(`(() => (document.querySelector('.src-count') ? 'sources' : null))()`), 10000);
+    await evalJs(pageSrc(PG.frag11));
+    const srcPage = await waitFor(() => evalJs(pageSrc(PG.frag12)), 10000);
     check(srcPage === 'sources', '★ B0 已切到源管理页（.src-count 就绪门）');
 
     /* ===== S1/S2：分组计数按类型下钻（store 级） ===== */
-    const s1 = await evalJs(`(() => {
-      const st = window.__pinia._s.get('sources');
-      st.srcKind = 'legado'; st.srcSourceType = 'image';
-      return { opts: st.srcGroupOptions.map((o) => o.name + ':' + o.count), allCount: st.srcGroupPool.length };
-    })()`);
+    const s1 = await evalJs(pageSrc(PG.frag13));
     check(!!s1 && s1.opts.length === 1 && s1.opts[0] === '科幻:1' && s1.allCount === 1,
       '★ S1 legado+image ⇒ 分组只剩「科幻:1」（玄幻/未分组被过滤；' + JSON.stringify(s1) + '）');
-    const s2 = await evalJs(`(() => {
-      const st = window.__pinia._s.get('sources');
-      st.srcKind = 'all'; st.srcSourceType = '';
-      // store 返回的是 name（「未分组」是哨兵 \u0000__ungrouped__，渲染层才译成人话 —— D3 已验 UI）
-      return { opts: st.srcGroupOptions.map((o) => o.name + ':' + o.count), allCount: st.srcGroupPool.length };
-    })()`);
+    const s2 = await evalJs(pageSrc(PG.frag14));
     check(!!s2 && s2.opts.includes('科幻:3') && s2.opts.includes('玄幻:1') && s2.opts.includes('\u0000__ungrouped__:1') && s2.allCount === 4,
       '★ S2 不选类型 ⇒ 全量池（科幻3/玄幻1/未分组1，' + JSON.stringify(s2) + '）');
 
     /* ===== S3：筛选框字段口径（注释/分组可搜） ===== */
-    const s3a = await evalJs(`(() => {
-      const st = window.__pinia._s.get('sources');
-      st.srcQuery = '备注甲';
-      return st.shownSources.map((s) => s.id);
-    })()`);
+    const s3a = await evalJs(pageSrc(PG.frag15));
     check(s3a.length === 1 && s3a[0] === 's280a', '★ S3-a 按注释「备注甲」命中（' + JSON.stringify(s3a) + '）');
-    const s3b = await evalJs(`(() => {
-      const st = window.__pinia._s.get('sources');
-      st.srcQuery = '科幻';
-      return st.shownSources.map((s) => s.id);
-    })()`);
+    const s3b = await evalJs(pageSrc(PG.frag16));
     check(s3b.length === 3 && s3b.includes('s280a') && s3b.includes('s280b') && s3b.includes('s280d'),
       '★ S3-b 按分组「科幻」命中 3 源（名称/URL 都不含该词；' + JSON.stringify(s3b) + '）');
-    const s3ph = await evalJs(`(() => {
-      const row = [...document.querySelectorAll('.toolbar')].find((r) => r.querySelector('input[placeholder*="搜索"]'));
-      return { ph: row ? row.querySelector('input').placeholder : '' };
-    })()`);
+    const s3ph = await evalJs(pageSrc(PG.frag17));
     check(!!s3ph && s3ph.ph.includes('分组'), '★ S3-c 源管理筛选框占位含「分组」（' + JSON.stringify(s3ph) + '）');
-    await evalJs(`(() => { const st = window.__pinia._s.get('sources'); st.srcQuery = ''; return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag18));
 
     /* ===== S4：组件高度统一 32px ===== */
-    const s4 = await evalJs(`(() => {
-      const row = [...document.querySelectorAll('.toolbar')].find((r) => r.querySelector('input[placeholder*="搜索"]'));
-      if (!row) return null;
-      const h = (el) => (el ? Math.round(el.getBoundingClientRect().height) : null);
-      return {
-        fd: h(row.querySelector('.fd-btn')),
-        sg: h(row.querySelector('.src-group-filter .sg-btn')),
-        input: h(row.querySelector('input[placeholder*="搜索"]')),
-      };
-    })()`);
+    const s4 = await evalJs(pageSrc(PG.frag19));
     check(!!s4 && s4.fd === 32 && s4.sg === 32 && s4.input === 32,
       '★ S4 组件高度统一：fd/sg/input = 32/32/32（' + JSON.stringify(s4) + '）');
 
     /* ===== S5：fd 弹层样式（li 行 + 计数徽章 + 首行全部引擎） ===== */
-    await evalJs(`(() => {
-      [...document.querySelectorAll('.toolbar .fd-btn')][0].click();
-      return 'open';
-    })()`);
+    await evalJs(pageSrc(PG.frag20));
     await sleep(300);
-    const s5 = await evalJs(`(() => {
-      const menu = document.querySelector('.toolbar .fd-menu');
-      if (!menu) return null;
-      const first = menu.querySelector('li');
-      return {
-        first: first ? first.textContent.replace(/\\s+/g, ' ').trim() : '',
-        hasBadge: !!first?.querySelector('em'),
-        n: menu.querySelectorAll('li').length,
-      };
-    })()`);
+    const s5 = await evalJs(pageSrc(PG.frag21));
     check(!!s5 && s5.first.startsWith('全部引擎') && s5.hasBadge && s5.n >= 2,
       '★ S5 fd 弹层：首行「全部引擎」+ 计数徽章（' + JSON.stringify(s5) + '）');
-    await evalJs(`(() => { document.body.click(); return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag22));
     await sleep(200);
 
     /* ===== D4：书院发现页 / 影院发现页 ===== */
-    await evalJs(`(() => { location.hash = '#/discovery/books'; return 'ok'; })()`);
-    await waitFor(() => evalJs(`(() => (document.querySelector('.disc-page') ? 'ok' : null))()`), 10000);
+    await evalJs(pageSrc(PG.frag23));
+    await waitFor(() => evalJs(pageSrc(PG.frag24)), 10000);
     await sleep(600);
-    const d4a = await evalJs(`(() => {
-      const lp = document.querySelector('.left-panel');
-      if (!lp) return null;
-      return {
-        typeFd: !!lp.querySelector('.src-type-filter .fd-btn'),
-        sg: !!lp.querySelector('.sg-btn'),
-        ph: lp.querySelector('.disc-search')?.placeholder ?? '',
-      };
-    })()`);
+    const d4a = await evalJs(pageSrc(PG.frag25));
     check(!!d4a && d4a.typeFd && d4a.sg && d4a.ph.includes('分组'),
       '★ D4-a 书院发现页：类型 FilterDropdown + 分组 sg-btn + 筛选框含「分组」（' + JSON.stringify(d4a) + '）');
-    await evalJs(`(() => { location.hash = '#/discovery/video'; return 'ok'; })()`);
+    await evalJs(pageSrc(PG.frag26));
     await sleep(900);
-    const d4b = await evalJs(`(() => {
-      const lp = document.querySelector('.left-panel');
-      if (!lp) return null;
-      return {
-        typeFd: !!lp.querySelector('.src-type-filter .fd-btn'),
-        sg: !!lp.querySelector('.sg-btn'),
-      };
-    })()`);
+    const d4b = await evalJs(pageSrc(PG.frag27));
     check(!!d4b && !d4b.typeFd && d4b.sg,
       '★ D4-b 影院发现页：无类型控件（恒 video）、分组 sg-btn 在（' + JSON.stringify(d4b) + '）');
 
     /* ===== D5：`#281` 纵向排列场景宽度统一（引擎/类型 = 分组组件满宽） ===== */
-    await evalJs(`(() => { location.hash = '#/workshop'; return 'ok'; })()`);
-    await waitFor(() => evalJs(`(() => (document.querySelector('.ws-filters') ? 'ok' : null))()`), 10000);
+    await evalJs(pageSrc(PG.frag28));
+    await waitFor(() => evalJs(pageSrc(PG.frag29)), 10000);
     await sleep(600);
-    const d5a = await evalJs(`(() => {
-      const wrap = document.querySelector('.ws-filters');
-      if (!wrap) return null;
-      const col = getComputedStyle(wrap).flexDirection === 'column';
-      const fd = wrap.querySelector('.fd-btn');
-      const sg = document.querySelector('.src-panel .sg-btn');
-      if (!fd || !sg) return { col, fd: !!fd, sg: !!sg };
-      const w1 = Math.round(fd.getBoundingClientRect().width);
-      const w2 = Math.round(sg.getBoundingClientRect().width);
-      return { col, fdW: w1, sgW: w2, same: Math.abs(w1 - w2) <= 2 };
-    })()`);
+    const d5a = await evalJs(pageSrc(PG.frag30));
     check(!!d5a && d5a.col && d5a.same,
       '★ D5-a 工坊页：引擎/类型纵向排列且宽度 = 分组组件（' + JSON.stringify(d5a) + '）');
-    await evalJs(`(() => { location.hash = '#/discovery/books'; return 'ok'; })()`);
-    await waitFor(() => evalJs(`(() => (document.querySelector('.disc-page') ? 'ok' : null))()`), 10000);
+    await evalJs(pageSrc(PG.frag31));
+    await waitFor(() => evalJs(pageSrc(PG.frag32)), 10000);
     await sleep(600);
-    const d5b = await evalJs(`(() => {
-      const lp = document.querySelector('.left-panel');
-      if (!lp) return null;
-      const fd = lp.querySelector('.src-type-filter .fd-btn');
-      const sg = lp.querySelector('.sg-btn');
-      if (!fd || !sg) return { fd: !!fd, sg: !!sg };
-      const w1 = Math.round(fd.getBoundingClientRect().width);
-      const w2 = Math.round(sg.getBoundingClientRect().width);
-      return { fdW: w1, sgW: w2, same: Math.abs(w1 - w2) <= 2 };
-    })()`);
+    const d5b = await evalJs(pageSrc(PG.frag33));
     check(!!d5b && d5b.same,
       '★ D5-b 书院发现页：类型下拉宽度 = 分组组件（' + JSON.stringify(d5b) + '）');
 

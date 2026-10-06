@@ -13,6 +13,8 @@
  *      （只看 scrollLeft 会被「滚到空白处」骗过）。
  */
 import fs from 'node:fs';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-224-paged.mjs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
@@ -157,7 +159,7 @@ async function main() {
     /* ============ #243 服务按钮收拢 ============ */
     console.log('\n【#243-A 侧栏只有一枚【服务】按钮，重启/停止收进下拉】');
     // 先造本地书（走**真 UI 导入** —— 直调端点会 bookUrl 不一致，见老探针记录）
-    await evalJs(`(() => { const st = window.__pinia._s.get('sources'); return st.sources.length; })()`);
+    await evalJs(pageSrc(PG.frag));
 
     // ★ 断言前**等应用真的挂载完**：'__pinia' 出现 ≠ DOM 已渲染（侧栏是子组件）。
     //   探针早一步查就会得到「按钮不存在」的**假失败**（这个坑本轮踩了两次）。
@@ -166,20 +168,7 @@ async function main() {
       await sleep(300);
     }
     await sleep(600);
-    const svc = await evalJs(`(() => {
-      const btn = document.querySelector('[data-service-btn]');
-      const oldRestart = document.querySelector('[data-restart-btn]');
-      const oldStop = document.querySelector('[data-stop-btn]');
-      return {
-        hasService: !!btn,
-        oldRestartGone: !oldRestart,
-        oldStopGone: !oldStop,
-        // ★ 必须是内联 SVG（用户要求「设置SVG图标」），不是 emoji/字符
-        svgCount: btn ? btn.querySelectorAll('svg').length : 0,
-        gearCircles: btn ? btn.querySelectorAll('svg circle').length : 0,
-        title: btn ? btn.getAttribute('title') : '',
-      };
-    })()`);
+    const svc = await evalJs(pageSrc(PG.frag2));
     check(svc?.hasService, '侧栏底部有 [data-service-btn]');
     check(svc?.oldRestartGone, '原来那枚独立「重启」按钮已收进菜单（不再是并列按钮）');
     check(svc?.oldStopGone, '原来那枚独立「停止」按钮已收进菜单');
@@ -187,27 +176,20 @@ async function main() {
     check((svc?.gearCircles ?? 0) >= 1, `齿轮 SVG 有中心圆 + 齿（circle 数 = ${svc?.gearCircles}）`);
     check(/服务/.test(svc?.title ?? ''), `tooltip 说明了这是「服务」入口（"${svc?.title}"）`);
 
-    const items = await evalJs(`(async () => {
-      const btn = document.querySelector('[data-service-btn]');
-      if (!btn) return 'no-btn';
-      btn.click();
-      await new Promise(r => setTimeout(r, 400));
-      const menus = [...document.querySelectorAll('.el-dropdown-menu__item')].filter(el => el.offsetParent !== null);
-      return menus.map(m => m.textContent.trim());
-    })()`);
+    const items = await evalJs(pageSrc(PG.frag3));
     const menuText = Array.isArray(items) ? items.join('|') : String(items);
     check(/重启服务/.test(menuText), `点开后菜单里有「重启服务」（实际：${menuText}）`);
     check(/停止服务/.test(menuText), '点开后菜单里有「停止服务」');
-    await evalJs(`(() => { document.body.click(); return 'closed'; })()`);
+    await evalJs(pageSrc(PG.frag4));
     await sleep(200);
 
     /* ============ #224 分页模式 ============ */
     console.log('\n【#224-B 分页模式：先验滚动模式没有分页（防空转）】');
     // 切到分页
-    await evalJs(`(() => { const r = window.__pinia._s.get('reader'); r.setViewMode('paged'); return r.viewMode; })()`);
+    await evalJs(pageSrc(PG.frag5));
     await sleep(400);
-    check((await evalJs(`window.__pinia._s.get('reader').viewMode`)) === 'paged', 'viewMode 已切到 paged（store 层生效）');
-    check((await evalJs(`localStorage.getItem('yuedu-reader-view-mode:v1')`)) === 'paged', '视图模式落盘 localStorage（刷新后仍在）');
+    check((await evalJs(pageSrc(PG.frag6))) === 'paged', 'viewMode 已切到 paged（store 层生效）');
+    check((await evalJs(pageSrc(PG.frag7))) === 'paged', '视图模式落盘 localStorage（刷新后仍在）');
 
     /* ============ 打开一本书的正文 ============ */
     console.log('\n【#224-C 分页几何（真 column 布局）】');
@@ -218,45 +200,7 @@ async function main() {
      *   而分页要验的只是「**正文渲染后的列布局**」，与「书从哪来」无关 ⇒ 用真源更稳。
      *   （这条路也是用户真实在走的：发现页点一本书 → 详情 → 点章节。）
      */
-    const opened = await evalJs(`(async () => {
-      try {
-        const r = window.__pinia._s.get('reader');
-        const st = window.__pinia._s.get('sources');
-        if (!st.loaded) await st.loadMeta();
-        // ★★ 用**真源 + 真搜索**（探针终于能拿到书了）：
-        //   上轮卡在 openDetail 返回 detail=null，根因有二（都已实测确认）：
-        //   ① openDetail(src, it) 的第二参**必须带 payload 字段**（它第一行就
-        //      if (!src || !it.payload) return;）⇒ 直接传 {url:...} 会被**静默 return**。
-        //   ② 它**不是 async**（内部 void loadDetail(it)）⇒ await 它等于 await 一个 undefined，
-        //      必须自己轮询 detail / detailLoading。
-        //   载荷从 /api/run 的 search 结果里取（it.payload），这是用户真实在走的路径。
-        const src = st.sources.find(s => s.kind === 'legado' && s.state.enabled && s.state.searchEnabled)
-          || st.sources.find(s => s.kind === 'demo');
-        if (!src) return 'no-source';
-        const resp = await fetch('/api/run', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sourceId: src.id, action: 'search', keyword: '我的' }),
-        });
-        const j = await resp.json();
-        const items = (j && j.items) || [];
-        const hit = items.find(x => x && x.kind === 'book') || items[0];
-        if (!hit) return 'no-search-hit:' + (j && j.error ? j.error : '');
-        r.openDetail(src.id, { title: hit.title, cover: hit.cover, payload: hit.payload || hit });
-        for (let i = 0; i < 100; i += 1) {
-          if (!r.detailLoading && r.detail && r.detail.chapters && r.detail.chapters.length) break;
-          await new Promise(x => setTimeout(x, 300));
-        }
-        const toc = (r.detail && r.detail.chapters) || [];
-        if (!toc.length) return 'no-toc err=' + (r.detailErr || '') + ' loading=' + r.detailLoading;
-        // ★ 调**大字号**撑到多页（demo 每章只 12 段，一屏放得下 ⇒ 那样翻页是空操作）
-        r.setFont(34);
-        await new Promise(x => setTimeout(x, 500));
-        await r.openChapter(toc[Math.min(2, toc.length - 1)]);
-        for (let i = 0; i < 100 && r.contentLoading; i += 1) await new Promise(x => setTimeout(x, 300));
-        return 'ok:' + ((r.chapter && r.chapter.paragraphs ? r.chapter.paragraphs.length : 0)) + '段/' + toc.length + '章';
-      } catch (e) { return 'err:' + String((e && e.message) || e); }
-    })()`);
+    const opened = await evalJs(pageSrc(PG.frag8));
     console.log('     打开正文:', opened);
     const bodyOpened = String(opened).startsWith('ok:');
     if (!bodyOpened) {
@@ -279,35 +223,7 @@ async function main() {
     //   上一版写成 !bodyOpened 变成「打不开时才验」，于是正文成功打开时**整段被跳过**，
     //   输出停在 12 项且**没有任何 ❌** —— 这种「静默不跑」比失败更难发现）。
     if (bodyOpened) {
-      const geo = await evalJs(`(() => {
-        const body = document.querySelector('.se-body');
-        if (!body) return { err: 'no .se-body' };
-        const cs = getComputedStyle(body);
-        const colW = body.clientWidth;
-        const gap = parseFloat(cs.columnGap) || 0;
-        return {
-          hasPagedClass: body.classList.contains('se-paged'),
-          columnWidth: cs.columnWidth,
-          columnGap: cs.columnGap,
-          columnFill: cs.columnFill,
-          overflowX: cs.overflowX,
-          overflowY: cs.overflowY,
-          colW, gap,
-          scrollWidth: body.scrollWidth,
-          // 页数 = scrollWidth / (列宽 + 列间距) —— 与 measurePages() 同一公式
-        // 页数 = scrollWidth / (列宽 + 列间距) —— 与 measurePages() 同一公式
-        pageCount: Math.max(1, Math.round(body.scrollWidth / (colW + gap))),
-        // ★ 标题栏可见性（用户报「切到分页后标题栏整条消失」）
-        headVisible: (() => {
-          const h = document.querySelector('.se-head');
-          if (!h) return false;
-          const r = h.getBoundingClientRect();
-          return r.height > 10 && r.top >= -1;
-        })(),
-        panelH: (document.querySelector('.se-panel') || {}).clientHeight,
-          scrollLeft: body.scrollLeft,
-        };
-      })()`);
+      const geo = await evalJs(pageSrc(PG.frag9));
       console.log('     分页几何:', JSON.stringify(geo));
       check(!geo?.err, '`.se-body` 存在');
       check(geo?.hasPagedClass, '`.se-body` 挂了 `se-paged` class');
@@ -325,29 +241,7 @@ async function main() {
       /* ---- 翻页：真的挪动了，且内容仍在视口内 ---- */
       console.log('\n【#224-D 翻页行为】');
       const before = geo?.scrollLeft ?? 0;
-      const p1 = await evalJs(`(async () => {
-        const body = document.querySelector('.se-body');
-        const colW = body.clientWidth, gap = parseFloat(getComputedStyle(body).columnGap) || colW;
-        // 用 store 的 gotoPage 等价路径：直接点导航条「下一页」按钮
-        const next = document.querySelector('[data-page-next]');
-        if (!next) return { err: 'no next btn' };
-        next.click();
-        await new Promise(r => setTimeout(r, 700));
-        const rect = body.getBoundingClientRect();
-        // 找第 2 页里第一个可见的段落（判「内容在视口内」而不是只看 scrollLeft）
-        const paras = [...body.querySelectorAll('.rd-content p')];
-        const visible = paras.filter(p => {
-          const pr = p.getBoundingClientRect();
-          return pr.bottom > rect.top + 4 && pr.top < rect.bottom - 4;
-        }).length;
-        return {
-          scrollLeft: body.scrollLeft,
-          moved: body.scrollLeft > 0,
-          visibleParas: visible,
-          label: document.querySelector('[data-page-label]')?.textContent?.trim(),
-          prevDisabled: document.querySelector('[data-page-prev]')?.disabled,
-        };
-      })()`);
+      const p1 = await evalJs(pageSrc(PG.frag10));
       console.log('     翻到第 2 页后:', JSON.stringify(p1));
       check(!p1?.err, '分页导航条存在「下一页」按钮');
       check(p1?.moved, `翻页后 scrollLeft 从 ${before} 变成 ${p1?.scrollLeft}`);
@@ -356,51 +250,16 @@ async function main() {
       check(p1?.prevDisabled === false, '第 2 页时「上一页」可用（边界判据正确）');
 
       /* ---- 首页时「上一页」应为灰 ---- */
-      await evalJs(`(async () => {
-        const prev = document.querySelector('[data-page-prev]');
-        prev.click();
-        await new Promise(r => setTimeout(r, 700));
-        return 'back';
-      })()`);
-      const atFirst = await evalJs(`(() => {
-        const prev = document.querySelector('[data-page-prev]');
-        return { scrollLeft: document.querySelector('.se-body').scrollLeft, prevDisabled: prev?.disabled, label: document.querySelector('[data-page-label]')?.textContent?.trim() };
-      })()`);
+      await evalJs(pageSrc(PG.frag11));
+      const atFirst = await evalJs(pageSrc(PG.frag12));
       check(atFirst?.prevDisabled === true, '回到第 1 页后「上一页」变灰（不会越界）');
       check(/1\s*\//.test(atFirst?.label ?? ''), `页码指示回到第 1 页（"${atFirst?.label}"）`);
 
       /* ---- 切回滚动：分页样式必须拆干净 ---- */
       console.log('\n【#224-E 切回滚动模式：分页痕迹要拆干净】');
-      await evalJs(`(() => { const r = window.__pinia._s.get('reader'); r.setViewMode('scroll'); return r.viewMode; })()`);
+      await evalJs(pageSrc(PG.frag13));
       await sleep(500);
-      const back = await evalJs(`(() => {
-        const body = document.querySelector('.se-body');
-        const host = document.querySelector('.se-panel');
-        // ★ 滚动容器是 **.se-scroll**（#230 起），不是 .se-body ——
-        //   量错对象会得出「切回后不能滚」这种**假失败**（我第一版就量了 body）。
-        const sc = document.querySelector('.se-scroll');
-        const cs = getComputedStyle(body);
-        return {
-          hasPaged: body.classList.contains('se-paged'),
-          hostPaged: host?.classList.contains('se-paged-host'),
-          columnWidth: cs.columnWidth,
-          overflowY: cs.overflowY,
-          scrollLeft: body.scrollLeft,
-          // 「能不能滚」看滚动容器：它的 scrollHeight 是否超过可视高度
-          canScroll: !!sc && sc.scrollHeight > sc.clientHeight + 4,
-          scScrollH: sc ? sc.scrollHeight : -1,
-          scClientH: sc ? sc.clientHeight : -1,
-          // ★ 同时确认分页的 inline 样式**全清干净**（用户截图 4 的横向滚动条就是这么来的）
-          inlineLeft: (body.getAttribute('style') || '').replace(/\\s+/g, ' ').trim(),
-          // 标题栏必须在（用户报「切到分页后标题栏整条消失」⇒ 退不出该模式）
-          headVisible: (() => {
-            const h = document.querySelector('.se-head');
-            if (!h) return false;
-            const r = h.getBoundingClientRect();
-            return r.height > 10 && r.top >= -1;
-          })(),
-        };
-      })()`);
+      const back = await evalJs(pageSrc(PG.frag14));
       console.log('     切回后:', JSON.stringify(back));
       check(back?.hasPaged === false, '`.se-body` 的 `se-paged` 已摘掉');
       check(back?.hostPaged === false, '`.se-panel` 的 `se-paged-host` 已摘掉');

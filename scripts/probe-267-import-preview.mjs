@@ -18,6 +18,8 @@
  *    B3 防空转的另一面：缺名字那套**没有**进库。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-267-import-preview.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -151,7 +153,7 @@ async function main() {
     await send('Page.navigate', { url: APP + '/#/dict' }, SID);
     for (let i = 0; i < 60; i += 1) { if (await evalJs('!!window.__pinia', SID)) break; await sleep(400); }
     if (!(await evalJs('!!window.__pinia', SID))) throw new Error('应用没挂载');
-    await waitFor(() => evalJs(`!!document.querySelector('.mask textarea, textarea')`), 15000);
+    await waitFor(() => evalJs(pageSrc(PG.frag)), 15000);
 
     /* ================= A. 字典导入预览 ================= */
     console.log('\n【A 字典导入：预览 → 确认 → 服务端真值】');
@@ -163,41 +165,17 @@ async function main() {
       { name: '探针新A', urlRule: 'http://a/{{key}}' },
       { name: '缺url' },
     ]);
-    const openDlg = await evalJs(`(() => {
-      const b = [...document.querySelectorAll('button')].find((x) => (x.textContent || '').includes('导入'));
-      if (!b) return 'no-btn';
-      b.click();
-      return 'ok';
-    })()`);
+    const openDlg = await evalJs(pageSrc(PG.frag2));
     await sleep(500);
     check(openDlg === 'ok', '点「⇩ 导入」⇒ 对话框弹出');
-    await evalJs(`(() => {
-      const ta = document.querySelector('.mask textarea');
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-      setter.call(ta, ${JSON.stringify(batch)});
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag3, batch));
     await sleep(400);
-    const stats = await evalJs(`(() => {
-      const nums = [...document.querySelectorAll('.pv-n')].map((s) => ({
-        label: (s.textContent || '').replace(/[0-9]/g, '').trim(),
-        n: Number((s.querySelector('b') || {}).textContent || -1),
-      }));
-      const foot = [...document.querySelectorAll('.dlg-btns .primary')].map((b) => (b.textContent || '').trim()).join('');
-      const by = {}; for (const x of nums) by[x.label] = x.n;
-      return { by, foot };
-    })()`);
+    const stats = await evalJs(pageSrc(PG.frag4));
     check(stats.by['新增'] === 2 && stats.by['重复'] === 2 && stats.by['错误'] === 1,
       '★ A1 预览统计 = 新增 2 / 重复 2 / 错误 1（实得 ' + JSON.stringify(stats.by) + '）');
     check(stats.foot.includes('导入 4 条'), '默认「重复→覆盖」⇒ 按钮 = 导入 4 条（实得 ' + JSON.stringify(stats.foot) + '）');
 
-    const clickDlgBtn = (text) => evalJs(`(() => {
-      const b = [...document.querySelectorAll('.mask .dlg-btns button, .mask button')].find((x) => (x.textContent || '').trim() === ${JSON.stringify(text)});
-      if (!b) return 'no-btn';
-      b.click();
-      return 'ok';
-    })()`);
+    const clickDlgBtn = (text) => evalJs(pageSrc(PG.frag5, text));
     check((await clickDlgBtn('导入 4 条')) === 'ok', '点「导入 4 条」');
     const dAfter = await waitFor(async () => {
       const list = await serverDict();
@@ -212,26 +190,16 @@ async function main() {
 
     // A3 跳过模式：再导同批 ⇒ 条数不变
     await sleep(400);
-    await evalJs(`(() => {
-      const b = [...document.querySelectorAll('button')].find((x) => (x.textContent || '').includes('导入'));
-      b.click();
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag6));
     await sleep(400);
-    await evalJs(`(() => {
-      const ta = document.querySelector('.mask textarea');
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-      setter.call(ta, ${JSON.stringify(batch)});
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag7, batch));
     await sleep(300);
     check((await clickDlgBtn('重复 → 跳过')) === 'ok', '选「重复 → 跳过」');
     await sleep(200);
-    const footSkip = await evalJs(`[...document.querySelectorAll('.dlg-btns .primary')].map((b) => (b.textContent || '').trim()).join('')`);
+    const footSkip = await evalJs(pageSrc(PG.frag8));
     // ★ 同一批第二次导入：库里 4 条全都有了 ⇒ 跳过模式可导入 = 0 条（按钮禁用）——
     //   第一版期望「导入 2 条」是探针算错（把「批内第一份算新增」错用到了库里已有的条目上）
-    const btnDisabled = await evalJs(`(() => { const b = document.querySelector('.dlg-btns .primary'); return b ? b.disabled : null; })()`);
+    const btnDisabled = await evalJs(pageSrc(PG.frag9));
     check(footSkip.includes('导入 0 条') && btnDisabled === true,
       '★ A3 跳过模式 ⇒ 按钮 = 导入 0 条且禁用（实得 ' + JSON.stringify(footSkip) + ' disabled=' + btnDisabled + '）');
     const afterSkip = await serverDict();
@@ -254,22 +222,11 @@ async function main() {
     // 重载页面让 store 拿到预置主题，并进外观设置
     await send('Page.navigate', { url: APP + `/?t=${Date.now()}#/settings` }, SID);
     await sleep(2500);
-    const secOk = await evalJs(`(async () => {
-      const b = [...document.querySelectorAll('.settings-nav-item')].find((x) => (x.textContent || '').trim() === '外观');
-      if (!b) return 'no-nav';
-      b.click();
-      await new Promise((x) => setTimeout(x, 800));
-      return 'ok';
-    })()`);
+    const secOk = await evalJs(pageSrc(PG.frag10));
     check(secOk === 'ok', '设置 → 外观已打开（' + secOk + '）');
 
     // `#272`：点「导入…」打开**对话框**（不再是内嵌展开），file input 在对话框里
-    const openImp = await evalJs(`(() => {
-      const b = document.querySelector('[data-theme-import]');
-      if (!b) return 'no-btn';
-      b.click();
-      return 'ok';
-    })()`);
+    const openImp = await evalJs(pageSrc(PG.frag11));
     check(openImp === 'ok', '点「导入…」⇒ 对话框弹出（' + openImp + '）');
     await sleep(500);
     await send('DOM.enable', {}, SID);
@@ -281,43 +238,20 @@ async function main() {
     await send('DOM.setFileInputFiles', { files: [THEME_FILE], nodeId: q.nodeIds[0] }, SID);
     await sleep(900);
 
-    const pv = await waitFor(() => evalJs(`(() => {
-      const el = [...document.querySelectorAll('h3')].find((x) => (x.textContent || '').includes('导入主题'));
-      if (!el) return null;
-      const txt = el.closest('div')?.textContent || '';
-      const num = (label) => {
-        const m = txt.match(new RegExp(label + '\\\\s*(\\\\d+)'));
-        return m ? Number(m[1]) : -1;
-      };
-      return { total: num('共解析'), fresh: num('新增'), dup: num('重复'), err: num('错误') };
-    })()`));
+    const pv = await waitFor(() => evalJs(pageSrc(PG.frag12)));
     check(!!pv, '★ B1 选文件后出**预览**（对话框内，与粘贴同一条路径）');
     check(pv?.total === 3 && pv?.fresh === 1 && pv?.dup === 1 && pv?.err === 1,
       '★ B1-b 统计 = 共 3 套 / 新 1 / 重复 1 / 错误 1（实得 ' + JSON.stringify(pv) + '）');
 
     // 选「重复 → 覆盖」并确认；★ `#272` 选中态：点的那个按钮必须真的有 on（用户报「点击无变化」）
-    const pickOverwrite = await evalJs(`(() => {
-      const b = [...document.querySelectorAll('.mask button.chip')].find((x) => (x.textContent || '').includes('重复 → 覆盖'));
-      if (!b) return 'no-btn';
-      b.click();
-      return 'ok';
-    })()`);
+    const pickOverwrite = await evalJs(pageSrc(PG.frag13));
     check(pickOverwrite === 'ok', '点「重复 → 覆盖」');
     await sleep(300);
-    const chipState = await evalJs(`(() => {
-      const on = [...document.querySelectorAll('.mask button.chip')].map((b) => ({ t: (b.textContent || '').trim(), on: b.className.includes('on') }));
-      return on;
-    })()`);
+    const chipState = await evalJs(pageSrc(PG.frag14));
     const onBtn = (chipState ?? []).find((x) => x.on);
     check(!!onBtn && onBtn.t.includes('覆盖'),
       '★ B1-c ★ 选中态可见：恰好一个 chip 带 on 且是「覆盖」（实得 ' + JSON.stringify(chipState) + '）');
-    const confirm = await evalJs(`(() => {
-      const b = document.querySelector('[data-theme-import-commit]');
-      if (!b) return 'no-btn';
-      window.__probeImportCount = (b.textContent || '').trim();
-      b.click();
-      return 'ok';
-    })()`);
+    const confirm = await evalJs(pageSrc(PG.frag15));
     check(confirm === 'ok', '点确认导入（' + JSON.stringify(await evalJs('window.__probeImportCount')) + '）');
     const themeIn = await waitFor(async () => {
       const j = await (await fetch(APP + '/api/user/prefs')).json();
@@ -328,29 +262,13 @@ async function main() {
 
     /* ================= C. `#272` 裸单主题数据（无 kind 外壳）也能导 ================= */
     console.log('\n【C 裸单主题 / 裸数组（用户给的正是不带 kind 的数据）】');
-    await evalJs(`document.querySelector('[data-theme-import]').click()`);
+    await evalJs(pageSrc(PG.frag16));
     await sleep(500);
-    await evalJs(`(() => {
-      const ta = document.querySelector('.mask textarea');
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-      setter.call(ta, ${JSON.stringify(JSON.stringify({ themeName: '裸单主题Z', isNightTheme: false, primaryColor: '#4F8CFF', accentColor: '#A070FF', backgroundColor: '#0B0D12', bottomBackground: '#11141B', transparentNavBar: false, backgroundImgPath: null, backgroundImgBlur: 0 }))});
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag17, JSON.stringify({ themeName: '裸单主题Z', isNightTheme: false, primaryColor: '#4F8CFF', accentColor: '#A070FF', backgroundColor: '#0B0D12', bottomBackground: '#11141B', transparentNavBar: false, backgroundImgPath: null, backgroundImgBlur: 0 })));
     await sleep(400);
-    const pvC = await evalJs(`(() => {
-      const el = [...document.querySelectorAll('h3')].find((x) => (x.textContent || '').includes('导入主题'));
-      const txt = el ? (el.closest('div')?.textContent || '') : '';
-      const m = txt.match(/共解析\\s*(\\d+)/);
-      return m ? Number(m[1]) : -1;
-    })()`);
+    const pvC = await evalJs(pageSrc(PG.frag18));
     check(pvC === 1, '★ C1 裸单主题对象 ⇒ 预览出 1 套（不再「导入失败」；实得 ' + pvC + '）');
-    const commitC = await evalJs(`(() => {
-      const b = document.querySelector('[data-theme-import-commit]');
-      if (!b || b.disabled) return 'disabled';
-      b.click();
-      return 'ok';
-    })()`);
+    const commitC = await evalJs(pageSrc(PG.frag19));
     check(commitC === 'ok', '点导入');
     const zIn = await waitFor(async () => {
       const j = await (await fetch(APP + '/api/user/prefs')).json();
@@ -369,26 +287,15 @@ async function main() {
     await send('Page.navigate', { url: APP + `/?t=${Date.now()}#/settings` }, SID);
     await sleep(2500);
     // 去 hydrate 后规则应在 store；打开净化面板
-    const navOk = await evalJs(`(async () => {
-      const b = [...document.querySelectorAll('.settings-nav-item')].find((x) => (x.textContent || '').trim() === '净化');
-      if (!b) return 'no-nav';
-      b.click();
-      await new Promise((x) => setTimeout(x, 800));
-      return !!document.querySelector('[data-rr-new]') ? 'ok' : 'no-panel';
-    })()`);
+    const navOk = await evalJs(pageSrc(PG.frag20));
     check(navOk === 'ok', '净化面板已打开（' + navOk + '）');
     // 勾选探针R1 / 探针R2 两行（真实点击行的复选框）
-    const pick2 = await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('.rr-row')].filter((r) => /探针R1|探针R2/.test(r.textContent || ''));
-      if (rows.length < 2) return 'rows=' + rows.length;
-      for (const r of rows) r.querySelector('.rr-check').click();
-      return 'ok';
-    })()`);
+    const pick2 = await evalJs(pageSrc(PG.frag21));
     check(pick2 === 'ok', '勾选 探针R1 / 探针R2 两行（' + pick2 + '）');
-    check((await evalJs(`document.querySelector('[data-rr-batch-del]') ? 'ok' : 'no-btn'`)) === 'ok',
+    check((await evalJs(pageSrc(PG.frag22))) === 'ok',
       '★ 批量条出现「删除所选」按钮');
     const beforeR = (await (await fetch(APP + '/api/user/replace-rules')).json()).rules.length;
-    check((await evalJs(`document.querySelector('[data-rr-batch-del]').click(); 'ok'`)) === 'ok', '点「删除所选」（confirm 自动接受）');
+    check((await evalJs(pageSrc(PG.frag23))) === 'ok', '点「删除所选」（confirm 自动接受）');
     const afterR = await waitFor(async () => {
       const list = (await (await fetch(APP + '/api/user/replace-rules')).json()).rules;
       return list.length === beforeR - 2 ? list : null;
@@ -401,46 +308,16 @@ async function main() {
     console.log('\n【T 外观：删除命名主题】');
     await send('Page.navigate', { url: APP + `/?t=${Date.now()}#/settings` }, SID);
     await sleep(2500);
-    await evalJs(`(async () => {
-      const b = [...document.querySelectorAll('.settings-nav-item')].find((x) => (x.textContent || '').trim() === '外观');
-      if (b) { b.click(); await new Promise((x) => setTimeout(x, 800)); }
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag24));
     const themesBefore = ((await (await fetch(APP + '/api/user/prefs')).json()).uiThemes ?? []).length;
     check(themesBefore > 0, '前置：命名主题 ' + themesBefore + ' 套（含 C 段导入的「裸单主题Z」）');
     // `#271` 自定义下拉：点开 → 「裸单主题Z」行的 ✕（当前主题/内置主题是 🔒 不可删）
-    const openDd = await evalJs(`(() => {
-      const b = document.querySelector('[data-theme-dd] > button');
-      if (!b) return 'no-btn';
-      b.click();
-      return 'ok';
-    })()`);
+    const openDd = await evalJs(pageSrc(PG.frag25));
     await sleep(400);
-    const dd = await evalJs(`(() => {
-      const items = [...document.querySelectorAll('.theme-dd-item')];
-      const target = items.find((x) => x.textContent.includes('裸单主题Z'));
-      const locked = items.filter((x) => !!x.querySelector('.theme-dd-lock')).length;
-      if (!target) return { err: 'no-item:' + items.length };
-      const del = target.querySelector('.theme-dd-del');
-      if (!del) return { err: 'no-del' };
-      del.click();
-      return { ok: true, total: items.length, locked };
-    })()`);
+    const dd = await evalJs(pageSrc(PG.frag26));
     check(dd?.ok === true, '★ T0 展开下拉并点「裸单主题Z」的 ✕（列表 ' + dd?.total + ' 项，其中锁定 ' + dd?.locked + '）');
     // 逐项诊断：名称 / 有没有 ✕ / 有没有 🔒（「不猜」原则 —— T0-b 差 1 的真相在这里）
-    const ddDiag = await evalJs(`(() => {
-      const b = document.querySelector('[data-theme-dd] > button');
-      if (!b) return { err: 'no-btn' };
-      b.click();
-      return new Promise((res) => setTimeout(() => {
-        const items = [...document.querySelectorAll('.theme-dd-item')].map((x) => ({
-          name: (x.querySelector('.theme-dd-name') || {}).textContent || '',
-          del: !!x.querySelector('.theme-dd-del'),
-          lock: !!x.querySelector('.theme-dd-lock'),
-        }));
-        res({ items, active: window.__pinia._s.get('reader').activeUiThemeName });
-      }, 300));
-    })()`);
+    const ddDiag = await evalJs(pageSrc(PG.frag27));
     console.log('  (诊断 dd: ' + JSON.stringify(ddDiag) + ')');
     // 期望锁定数 = 内置 5 + （当前生效主题在命名列表里再 +1；新实例可能从未应用 ⇒ 0）
     const activeName = (ddDiag && ddDiag.active) || '';

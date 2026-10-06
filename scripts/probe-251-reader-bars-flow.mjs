@@ -24,6 +24,8 @@
  * 探针纪律：临时实例（换端口 + 独立数据目录）；模板字符串内部注释里不能有反引号。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-251-reader-bars-flow.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -138,35 +140,7 @@ async function main() {
     for (let i = 0; i < 60; i += 1) { if (await evalJs('!!window.__pinia', sessionId)) break; await sleep(400); }
     if (!(await evalJs('!!window.__pinia', sessionId))) throw new Error('应用没挂载');
 
-    const opened = await evalJs(`(async () => {
-      try {
-        const r = window.__pinia._s.get('reader');
-        const list = await (await fetch('/api/sources?kind=demo')).json();
-        const srcId = list.sources && list.sources[0] && list.sources[0].id;
-        const resp = await fetch('/api/run', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sourceId: srcId, action: 'search', keyword: 'x' }),
-        });
-        const hit = ((await resp.json()).items || [])[0];
-        if (!hit) return { err: 'no-hit' };
-        r.openDetail(srcId, { title: hit.title, cover: hit.cover, payload: hit.payload || hit });
-        for (let i = 0; i < 80; i += 1) {
-          if (!r.detailLoading && r.detail && r.detail.chapters && r.detail.chapters.length) break;
-          await new Promise(x => setTimeout(x, 300));
-        }
-        const toc = (r.detail && r.detail.chapters) || [];
-        if (!toc.length) return { err: 'no-toc' };
-        if (!r.inCurrentShelf) r.addToShelf();
-        await new Promise(x => setTimeout(x, 500));
-        // 页眉常显（headerMode=1）+ 页脚显示（footerMode=0）：两条栏位必须在渲染，
-        // 否则 B 组「不透字」是假通过（栏位压根不在）。
-        r.patchPrefs({ headerMode: 1, footerMode: 0 });
-        await new Promise(x => setTimeout(x, 400));
-        await r.openChapter(toc[Math.min(1, toc.length - 1)]);
-        for (let i = 0; i < 80 && r.contentLoading; i += 1) await new Promise(x => setTimeout(x, 300));
-        return { hasChapter: !!r.chapter };
-      } catch (e) { return { err: String((e && e.message) || e) }; }
-    })()`, sessionId);
+    const opened = await evalJs(pageSrc(PG.frag, sessionId));
     check(opened?.hasChapter === true, 'demo 源进正文成功');
     for (let i = 0; i < 30; i += 1) {
       if (await evalJs('!!document.querySelector(".se-body")', sessionId)) break;
@@ -175,35 +149,11 @@ async function main() {
 
     /* ============ A. 更多菜单：可滑入、可点击（真实鼠标事件） ============ */
     console.log('\n【#251-A 更多菜单不被遮挡（真实 CDP 鼠标事件）】');
-    const openMore = await evalJs(`(async () => {
-      const btn = document.querySelector('.rd-more-wrap > button');
-      if (!btn) return { err: 'no-btn' };
-      btn.click();
-      // ★ Vue 渲染是异步的：click 后要等一个微任务+一帧，DOM 里才有 .rd-more
-      await new Promise((x) => requestAnimationFrame(() => x()));
-      return { opened: !!document.querySelector('.rd-more') };
-    })()`, sessionId);
+    const openMore = await evalJs(pageSrc(PG.frag2, sessionId));
     check(openMore?.opened === true, '「⋯ 更多」点击后菜单渲染');
     await sleep(250);
 
-    const menuGeo = await evalJs(`(() => {
-      const menu = document.querySelector('.rd-more');
-      const head = document.querySelector('.se-head');
-      if (!menu || !head) return { err: 'no-menu' };
-      const mr = menu.getBoundingClientRect();
-      const hr = head.getBoundingClientRect();
-      // 「按钮显示设置」是**最后一项** —— 用它做端到端点击目标（点中间项会误开目录/朗读等）
-      const items = menu.querySelectorAll('.rd-more-item');
-      const last = items[items.length - 1];
-      const lr = last ? last.getBoundingClientRect() : null;
-      return {
-        menuBottom: mr.bottom, menuTop: mr.top, menuH: mr.height,
-        menuCX: mr.left + mr.width / 2, menuCY: mr.top + mr.height / 2,
-        lastX: lr ? lr.left + lr.width / 2 : null, lastY: lr ? lr.top + lr.height / 2 : null,
-        headBottom: hr.bottom,
-        overhangsIntoScroll: mr.bottom > hr.bottom + 8,
-      };
-    })()`, sessionId);
+    const menuGeo = await evalJs(pageSrc(PG.frag3, sessionId));
     console.log('     ' + JSON.stringify(menuGeo));
     // ★ 防空转：菜单**确实悬垂进滚动区** —— 这是旧 bug 的遮挡路径，
     //   若菜单完全在标题栏内，「没被遮」毫无意义（根本没进入冲突区）。
@@ -212,13 +162,7 @@ async function main() {
       + ` > head.bottom=${Math.round(Number(menuGeo?.headBottom))}）—— 旧 bug 的遮挡路径真实存在`);
 
     // ★ 核心：菜单中点的命中测试必须落在菜单自己身上（旧代码会落到 .se-scroll/.se-body）
-    const hit = await evalJs(`(() => {
-      const menu = document.querySelector('.rd-more');
-      if (!menu) return { err: 'no-menu' };
-      const mr = menu.getBoundingClientRect();
-      const el = document.elementFromPoint(mr.left + mr.width / 2, mr.top + mr.height / 2);
-      return { hitMenu: !!el && menu.contains(el), tag: el ? el.className || el.tagName : '(null)' };
-    })()`, sessionId);
+    const hit = await evalJs(pageSrc(PG.frag4, sessionId));
     check(hit?.hitMenu === true, `★ 菜单中点 elementFromPoint 命中菜单自身（${String(hit?.tag).slice(0, 40)}）`
       + ' —— 不再被 .se-scroll 盖住');
 
@@ -237,46 +181,13 @@ async function main() {
     const toolset = await evalJs('!!document.querySelector(".rd-toolset-mask")', sessionId);
     check(toolset === true, '★ 真实点击菜单项打开了「按钮显示设置」（端到端可交互，不是只能看）');
     // 收尾：关掉设置浮层与菜单
-    await evalJs(`(() => {
-      const x = document.querySelector('.rd-toolset-x'); if (x) x.click();
-      return true;
-    })()`, sessionId);
-    await evalJs(`(() => {
-      const btn = document.querySelector('.rd-more-wrap > button'); if (btn) btn.click();
-      return true;
-    })()`, sessionId);
+    await evalJs(pageSrc(PG.frag5, sessionId));
+    await evalJs(pageSrc(PG.frag6, sessionId));
     await sleep(200);
 
     /* ============ B. 页眉/页脚拼接 + 文字不透上来 ============ */
     console.log('\n【#251-B 四块区域块级拼接：只有正文格滚动】');
-    const geo = await evalJs(`(async () => {
-      const body = document.querySelector('.se-body');
-      const head = document.querySelector('.rd-tip-header');
-      const foot = document.querySelector('.rd-tip-footer');
-      const sc = document.querySelector('.se-scroll');
-      if (!body || !head || !foot || !sc) return { err: 'no-elems' };
-      const rb = body.getBoundingClientRect();
-      const rh = head.getBoundingClientRect();
-      const rf = foot.getBoundingClientRect();
-      const css = (el) => getComputedStyle(el);
-      // ★ 防空转前置证据：正文真的长到放不下、且能滚
-      const scrollable = body.scrollHeight > body.clientHeight + 200;
-      body.scrollTop = Math.floor(body.scrollHeight / 2);
-      await new Promise(x => setTimeout(x, 500));
-      const rb2 = body.getBoundingClientRect();
-      return {
-        headH: rh.height, footH: rf.height,
-        headBottom: rh.bottom, bodyTop: rb.top, bodyBottom: rb.bottom, footTop: rf.top,
-        // 滚动后正文格盒子不动（栏位固定、只有内容滚）
-        bodyTopAfterScroll: rb2.top, bodyBottomAfterScroll: rb2.bottom,
-        scrolled: body.scrollTop > 0,
-        scrollable,
-        scrollRatio: body.scrollHeight / body.clientHeight,
-        scOverflow: css(sc).overflow,
-        headPos: css(head).position,
-        footPos: css(foot).position,
-      };
-    })()`, sessionId);
+    const geo = await evalJs(pageSrc(PG.frag7, sessionId));
     console.log('     ' + JSON.stringify(geo));
     // ★ 防空转：栏位渲染且有高度 + 正文足够长且真的滚动了
     check(Number(geo?.headH) > 4 && Number(geo?.footH) > 4,
@@ -303,17 +214,7 @@ async function main() {
       `.se-scroll 自身 overflow=${geo?.scOverflow}（不滚，滚动职责全在正文格）`);
 
     console.log('\n【#251-B2 命中测试：滚到中段，页眉/页脚底下没有正文文字】');
-    const hitTest = await evalJs(`(() => {
-      const head = document.querySelector('.rd-tip-header');
-      const foot = document.querySelector('.rd-tip-footer');
-      if (!head || !foot) return { err: 'no-bars' };
-      const at = (el) => {
-        const r = el.getBoundingClientRect();
-        const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        return { self: !!e && (e === el || el.contains(e)), tag: e ? (e.className || e.tagName) : '(null)' };
-      };
-      return { head: at(head), foot: at(foot) };
-    })()`, sessionId);
+    const hitTest = await evalJs(pageSrc(PG.frag8, sessionId));
     console.log('     ' + JSON.stringify(hitTest));
     // ★ 透明栏位照样参与命中测试（visibility 可见 + 无 pointer-events:none）
     //   ⇒ elementFromPoint 命中栏位自身 ⇒ 栏位底下的正文不可能「透」到交互层；
@@ -325,21 +226,7 @@ async function main() {
 
     /* ============ C. 分页模式不回归 ============ */
     console.log('\n【#251-C 分页模式：页数 > 1、拼接保持】');
-    const paged = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      r.setViewMode('paged');
-      await new Promise(x => setTimeout(x, 2500));
-      const body = document.querySelector('.se-body');
-      const foot = document.querySelector('.rd-tip-footer');
-      const nav = document.querySelector('[data-page-label]');
-      const rf = foot ? foot.getBoundingClientRect() : null;
-      const rb = body ? body.getBoundingClientRect() : null;
-      return {
-        isPaged: body ? body.classList.contains('se-paged') : false,
-        nav: nav ? nav.textContent.trim() : '(no-nav)',
-        footTop: rf ? rf.top : null, bodyBottom: rb ? rb.bottom : null,
-      };
-    })()`, sessionId);
+    const paged = await evalJs(pageSrc(PG.frag9, sessionId));
     console.log('     ' + JSON.stringify(paged));
     check(paged?.isPaged === true, '已切到分页');
     const navText = String(paged?.nav ?? '');
@@ -349,7 +236,7 @@ async function main() {
     check(Math.abs(Number(paged?.footTop) - Number(paged?.bodyBottom)) <= 1.5,
       '★ 分页模式下页脚同样与正文格拼接（不覆盖）');
     // 切回滚动，收尾
-    await evalJs(`(async () => { window.__pinia._s.get('reader').setViewMode('scroll'); return true; })()`, sessionId);
+    await evalJs(pageSrc(PG.frag10, sessionId));
   } catch (e) {
     console.log('\n  探针自身异常：' + (e instanceof Error ? e.message : String(e)));
     fail += 1;

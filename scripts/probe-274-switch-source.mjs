@@ -13,6 +13,8 @@
  *  S4 ★ 会话隔离：换源搜索不污染全局搜索 store（keyword 仍为空、未发起会话）。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-274-switch-source.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -134,88 +136,36 @@ async function main() {
     await sleep(1200);
 
     /* ===== 打开 demo 书 → 入书架 → 跳第 3 章 ===== */
-    const opened = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      const list = await (await fetch('/api/sources?kind=demo')).json();
-      const srcId = list.sources[0].id;
-      const resp = await fetch('/api/run', { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sourceId: srcId, action: 'search', keyword: 'x' }) });
-      const hit = ((await resp.json()).items || [])[0];
-      r.openDetail(srcId, { title: hit.title, cover: hit.cover, payload: hit.payload || hit });
-      for (let i = 0; i < 60; i += 1) { if (!r.detailLoading && r.detail && r.detail.chapters && r.detail.chapters.length) break; await new Promise((x) => setTimeout(x, 300)); }
-      const toc = r.detail.chapters || [];
-      if (!r.inCurrentShelf) r.addToShelf();
-      await new Promise((x) => setTimeout(x, 400));
-      await r.openChapter(toc[2]); // 第 3 章
-      for (let i = 0; i < 80 && r.contentLoading; i += 1) await new Promise((x) => setTimeout(x, 300));
-      return { ch: r.chapter && r.chapter.title, shelf: r.shelf.length, srcId };
-    })()`);
+    const opened = await evalJs(pageSrc(PG.frag));
     check(opened?.ch === '第3章 演示章节', '★ 防空转：demo 书已打开在读第 3 章（' + JSON.stringify(opened) + '）');
     check(opened?.shelf === 1, '★ 前置：书架 1 条（旧源条目）');
-    const oldKey = await evalJs(`window.__pinia._s.get('reader').currentKey`);
+    const oldKey = await evalJs(pageSrc(PG.frag2));
     const oldSrcId = opened.srcId;
 
     /* ===== S1：打开换源对话框（正文页走「更多」菜单 —— 详情页那枚按钮在 v-if="!r.chapter" 下） ===== */
-    const dlg = await evalJs(`(async () => {
-      const more = [...document.querySelectorAll('button')].find((x) => (x.textContent || '').includes('更多'));
-      if (!more) return 'no-more';
-      more.click();
-      await new Promise((x) => setTimeout(x, 500));
-      const it = document.querySelector('[data-more="switch"]');
-      if (!it) return 'no-item';
-      it.click();
-      return 'ok';
-    })()`);
+    const dlg = await evalJs(pageSrc(PG.frag3));
     check(dlg === 'ok', 'S1 前置：「更多」菜单里点「换源」（' + dlg + '）');
-    const s1 = await waitFor(() => evalJs(`(() => {
-      const mask = document.querySelector('.mask .dlg');
-      if (!mask) return null;
-      // ★ 必须等 loading 结束再取数（第一次轮询时往往还在转 —— waitFor 拿到 truthy 就返回）
-      if (mask.textContent.includes('正在跨源搜索')) return null;
-      const btns = [...mask.querySelectorAll('.sw-refs button')];
-      const cur = btns.filter((x) => x.disabled);
-      const other = btns.filter((x) => !x.disabled);
-      return { cur: cur.length, other: other.length, curText: cur[0] && cur[0].textContent };
-    })()`), 25000);
+    const s1 = await waitFor(() => evalJs(pageSrc(PG.frag4)), 25000);
     check(!!s1 && !s1.loading && s1.other >= 1, '★ S1 换源对话框：出现其它源可选按钮（' + JSON.stringify(s1) + '）');
     check(!!s1 && s1.cur >= 1 && String(s1.curText).includes('（当前）'), '★ S1-b 当前源禁用并标「（当前）」（' + s1?.curText + '）');
 
     /* ===== S2/S3：点其它源 ⇒ 切换 + 章节名定位 + 书架双写 ===== */
-    await evalJs(`(() => {
-      const mask = document.querySelector('.mask .dlg');
-      if (!mask) return 'no-dlg';
-      const other = [...mask.querySelectorAll('.sw-refs button')].find((x) => !x.disabled);
-      if (!other) return 'no-other';
-      other.click();
-      return 'ok';
-    })()`);
+    await evalJs(pageSrc(PG.frag5));
     const s2 = await waitFor(async () => {
-      const j = await evalJs(`(() => {
-        const r = window.__pinia._s.get('reader');
-        if (r.detailLoading || r.contentLoading) return null;
-        return { ch: r.chapter && r.chapter.title, src: r.sourceId, shelf: r.shelf.length,
-                 keys: r.shelf.map((b) => String(b.key).slice(0, 10)) };
-      })()`);
+      const j = await evalJs(pageSrc(PG.frag6));
       return j && j.src !== oldSrcId ? j : null;
     }, 30000);
     check(!!s2, '★ S2 换源执行：已切到新源（' + JSON.stringify(s2) + '）');
     check(s2?.ch === '第3章 演示章节', '★★ S2-b 按章节名定位续读：切换前第 3 章 ⇒ 切换后仍第 3 章（' + s2?.ch + '）');
     check(s2?.shelf === 2, '★★ S3 书架双写：旧条目保留 + 新条目入架 = 2 条（' + s2?.shelf + '）');
-    const s3 = await evalJs(`(() => {
-      const r = window.__pinia._s.get('reader');
-      const old0 = r.shelf.find((b) => b.key === ${JSON.stringify(oldKey)});
-      return { oldKept: !!old0, oldGroup: old0 ? old0.group : null };
-    })()`);
+    const s3 = await evalJs(pageSrc(PG.frag7, oldKey));
     check(!!s3.oldKept, '★ S3-b 旧源条目原样保留在书架（双写语义，非迁移改键）');
 
     /* ===== S4：会话隔离（导航到搜索页验证 —— search store 惰性，此页从未打开过） ===== */
     await send('Page.navigate', { url: APP + `/?t=${Date.now()}#/search` }, SID);
-    for (let i = 0; i < 60; i += 1) { if (await evalJs(`!!window.__pinia && !!window.__pinia._s.get('search')`, SID)) break; await sleep(400); }
+    for (let i = 0; i < 60; i += 1) { if (await evalJs(pageSrc(PG.frag8, SID))) break; await sleep(400); }
     await sleep(1200);
-    const s4 = await evalJs(`(() => {
-      const ss = window.__pinia._s.get('search');
-      return { keyword: ss.keyword, cand: ss.candidates.length, merged: ss.mergedHits.length, searching: ss.searching };
-    })()`);
+    const s4 = await evalJs(pageSrc(PG.frag9));
     check(s4.keyword === '' && s4.merged === 0 && !s4.searching, '★ S4 会话隔离：搜索页 keyword 空、无结果 ⇒ 换源搜索未污染全局会话（' + JSON.stringify(s4) + '）');
 
     console.log('\n===== 结果：通过 ' + pass + ' / 失败 ' + fail + ' =====');

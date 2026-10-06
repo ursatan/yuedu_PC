@@ -18,6 +18,8 @@
  *    S4 ★ 阅读态（进章节）**吃**新底色 —— 证明改动没把阅读端弄坏（成对断言的另一面）。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-270-style-isolation.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -106,12 +108,7 @@ const OPEN_DETAIL = `(async () => {
   } catch (e) { return { err: String((e && e.message) || e) }; }
 })()`;
 
-const panelBg = () => evalJs(`(() => {
-  const p = document.querySelector('.se-panel');
-  if (!p) return { has: false };
-  const cs = getComputedStyle(p);
-  return { has: true, inline: (p.getAttribute('style') || ''), computed: cs.backgroundColor };
-})()`);
+const panelBg = () => evalJs(pageSrc(PG.frag));
 
 async function main() {
   fs.mkdirSync(TMP, { recursive: true });
@@ -225,14 +222,7 @@ async function main() {
     check(bg2.computed === detailBgBefore, '★ S3 改了阅读底色后，详情态面板底色**不变**（' + bg2.computed + '）—— 用户报的串扰已隔离');
 
     // 阅读态：进章节 ⇒ 面板吃新底色（成对断言的另一面）
-    const inCh = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      const toc = r.detail?.chapters ?? [];
-      if (!toc.length) return { err: 'no-toc' };
-      await r.openChapter(toc[Math.min(1, toc.length - 1)]);
-      for (let i = 0; i < 80 && r.contentLoading; i += 1) await new Promise((x) => setTimeout(x, 300));
-      return { inChapter: !!r.chapter };
-    })()`);
+    const inCh = await evalJs(pageSrc(PG.frag2));
     check(inCh?.inChapter === true, '进入第 2 章（阅读态）');
     const bg3 = await panelBg();
     const wantRgb = 'rgb(16, 32, 48)';

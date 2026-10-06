@@ -17,6 +17,8 @@
  * · `Runtime.evaluate(returnByValue)` 不能直接回对象 ⇒ JSON.stringify。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-245-246.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -185,34 +187,7 @@ async function main() {
     }
     await sleep(800);
 
-    const geo = await evalJs(`(() => {
-      const btn = document.querySelector('[data-service-btn]');
-      const wrap = btn && btn.parentElement;
-      const footer = document.querySelector('.nav-footer');
-      if (!btn || !wrap || !footer) return { ok: false };
-      const fb = footer.getBoundingClientRect();
-      const wb = wrap.getBoundingClientRect();
-      const bb = btn.getBoundingClientRect();
-      const cs = getComputedStyle(wrap);
-      return {
-        ok: true,
-        wrapTag: wrap.tagName + '.' + wrap.className,
-        wrapIsFlexItem: getComputedStyle(footer).display === 'flex',
-        marginLeft: cs.marginLeft,
-        // 关键量：wrapper 右边缘 与 footer 内容右边缘 的距离。
-        // padding 是 14px，所以「靠右对齐」= 这个差值 ≈ padding（而不是 0 或几十 px）。
-        gapRight: Math.round(fb.right - paddingOf(footer) - wb.right),
-        footerPadRight: paddingOf(footer),
-        wrapW: Math.round(wb.width),
-        btnW: Math.round(bb.width),
-        // 断言用：wrapper 是不是 footer 里最靠右的可见子元素
-        lastChildRight: Math.round(fb.right - paddingOf(footer)),
-        othersRight: [...footer.children]
-          .filter(el => el !== wrap && el.offsetParent !== null && !el.classList.contains('sync-tag'))
-          .map(el => Math.round(fb.right - paddingOf(footer) - el.getBoundingClientRect().right)),
-      };
-      function paddingOf(el) { return parseFloat(getComputedStyle(el).paddingRight) || 0; }
-    })()`, sessionId);
+    const geo = await evalJs(pageSrc(PG.frag, sessionId));
 
     check(geo?.ok === true, '找到 .nav-footer 里的服务按钮与它的 dropdown 包装');
     check(geo?.wrapIsFlexItem === true, '.nav-footer 是 flex 容器（所以 auto margin 生效）');
@@ -237,10 +212,7 @@ async function main() {
     const pidBefore = readPid();
     check(pidBefore > 0, `重启前读得到自己的 pid（${pidBefore}，来自 data/server.pid）`);
 
-    const before = await evalJs(`(async () => {
-      const r = await fetch('/api/system/restart', { method: 'POST' });
-      return r.ok;
-    })()`, sessionId);
+    const before = await evalJs(pageSrc(PG.frag2, sessionId));
     check(before === true, '重启端点返回 2xx（先回响应再退出）');
 
     // runner 应在同一进程里 boot 第二次；轮询输出
@@ -272,10 +244,7 @@ async function main() {
       `进程确实换了（server.pid ${pidBefore} → ${pidAfter}，两者都非 0）—— 证明「服务回来了」不是旧进程没退出`);
 
     // 停止服务，验证「关窗口真能停服务」这条承诺
-    const stopped = await evalJs(`(async () => {
-      try { const r = await fetch('/api/system/shutdown', { method: 'POST' }); const j = await r.json(); return j.ok === true; }
-      catch (e) { return false; }
-    })()`, sessionId);
+    const stopped = await evalJs(pageSrc(PG.frag3, sessionId));
     check(stopped === true, '停止端点可用（bat 托管下不该像 Electron 那样拒停）');
     let down = false;
     for (let i = 0; i < 40; i += 1) {

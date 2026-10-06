@@ -17,6 +17,8 @@
  * 页面文本匹配用 `includes`；模板字符串内部注释里不能有反引号。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-248-style-panel.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -127,56 +129,21 @@ async function main() {
     if (!(await evalJs('!!window.__pinia', sessionId))) throw new Error('应用没挂载');
 
     // ---- 用内置 demo 源进正文（零网络；详情页没有「样式」按钮，必须有 chapter）----
-    const opened = await evalJs(`(async () => {
-      try {
-        const r = window.__pinia._s.get('reader');
-        const list = await (await fetch('/api/sources?kind=demo')).json();
-        const srcId = list.sources && list.sources[0] && list.sources[0].id;
-        if (!srcId) return { err: 'no-demo' };
-        const resp = await fetch('/api/run', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sourceId: srcId, action: 'search', keyword: 'x' }),
-        });
-        const hit = ((await resp.json()).items || [])[0];
-        if (!hit) return { err: 'no-hit' };
-        r.openDetail(srcId, { title: hit.title, cover: hit.cover, payload: hit.payload || hit });
-        for (let i = 0; i < 80; i += 1) {
-          if (!r.detailLoading && r.detail && r.detail.chapters && r.detail.chapters.length) break;
-          await new Promise(x => setTimeout(x, 300));
-        }
-        const toc = (r.detail && r.detail.chapters) || [];
-        if (!toc.length) return { err: 'no-toc' };
-        // ★ 放进书架（本书覆盖存在书架条目上，不放则 canOverride 恒假）
-        if (!r.inCurrentShelf) r.addToShelf();
-        await new Promise(x => setTimeout(x, 500));
-        await r.openChapter(toc[Math.min(1, toc.length - 1)]);
-        for (let i = 0; i < 80 && r.contentLoading; i += 1) await new Promise(x => setTimeout(x, 300));
-        return { open: r.open, hasChapter: !!r.chapter, canOverride: r.canOverrideReadStyle };
-      } catch (e) { return { err: String((e && e.message) || e) }; }
-    })()`, sessionId);
+    const opened = await evalJs(pageSrc(PG.frag, sessionId));
     check(opened?.hasChapter === true, `demo 源进正文成功（canOverride=${opened?.canOverride}）`);
 
     for (let i = 0; i < 30; i += 1) {
       if (await evalJs('!!document.querySelector(".se-head")', sessionId)) break;
       await sleep(300);
     }
-    await evalJs(`(async () => {
-      const btn = [...document.querySelectorAll('.se-head button')].find(b => (b.textContent || '').includes('样式'));
-      if (btn) btn.click();
-      await new Promise(x => setTimeout(x, 1000));
-      return true;
-    })()`, sessionId);
+    await evalJs(pageSrc(PG.frag2, sessionId));
     for (let i = 0; i < 30; i += 1) {
       if (await evalJs('!!document.querySelector("[data-read-style-panel]")', sessionId)) break;
       await sleep(300);
     }
 
     console.log('\n【#248-A Tab 合并：下划线 / 背景与颜色 已收进「样式预设」】');
-    const tabs = await evalJs(`(() => {
-      const p = document.querySelector('[data-read-style-panel]');
-      if (!p) return { open: false };
-      return { open: true, tabs: [...p.querySelectorAll('[data-tab]')].map(e => e.getAttribute('data-tab')) };
-    })()`, sessionId);
+    const tabs = await evalJs(pageSrc(PG.frag3, sessionId));
     console.log('     Tab 列表：' + JSON.stringify(tabs.tabs));
     check(tabs?.open === true, '样式面板已渲染');
     check(!(tabs?.tabs || []).includes('underline'),
@@ -188,34 +155,7 @@ async function main() {
     check(missing.length === 0, `需求点名的 Tab 都在（缺：${JSON.stringify(missing)}）`);
 
     console.log('\n【#248-B 预设整套应用（含下划线）】');
-    const apply = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      // ★ 预设区是 v-if=activeSection==='preset' ⇒ **必须先切到那一页**，否则按钮不存在
-      //   （第一版报 'no-p3' 就是漏了这一步）
-      document.querySelector('[data-tab="preset"]').click();
-      await new Promise(x => setTimeout(x, 500));
-      // 回到全局（共用）模式，确保测的是「预设 → 生效」而不是写进本书覆盖
-      r.patchPrefs({ shareLayout: true });
-      await new Promise(x => setTimeout(x, 400));
-      const g0 = { bg: r.readStyle.bgStr, ul: r.readStyle.underlineMode };
-      // 点「预设3」（C2D8AA）
-      const btn = document.querySelector('[data-preset="p3"]');
-      if (!btn) return { err: 'no-p3', tab: !!document.querySelector('[data-tab="preset"]'),
-                         presets: [...document.querySelectorAll('[data-preset]')].map(e => e.getAttribute('data-preset')) };
-      btn.click();
-      await new Promise(x => setTimeout(x, 900));
-      const body = document.querySelector('.rd-content');
-      const cs = body ? getComputedStyle(body) : null;
-      return {
-        g0,
-        effBg: r.readStyle.bgStr,
-        effUl: r.readStyle.underlineMode,
-        // ★ 真实渲染证据：正文背景是不是真的变成预设色
-        domBg: cs ? cs.backgroundColor : null,
-        domColor: cs ? cs.color : null,
-        domDecoration: cs ? cs.textDecorationLine : null,
-      };
-    })()`, sessionId);
+    const apply = await evalJs(pageSrc(PG.frag4, sessionId));
     console.log('     预设应用结果：' + JSON.stringify(apply).slice(0, 420));
     check(apply?.effBg?.toUpperCase?.() === '#C2D8AA',
       `单击预设真的改了背景（${apply?.g0?.bg} → ${apply?.effBg}）`);
@@ -227,32 +167,11 @@ async function main() {
 
     // ★ 复位：还原成「本书覆盖」模式，否则 C 段一开始就在共用模式，
     //   `withBook` 会读到全局值（第一版就是这里栽的 ⇒ 4 条里错 1 条）
-    await evalJs(`window.__pinia._s.get('reader').patchPrefs({ shareLayout: false })`, sessionId);
+    await evalJs(pageSrc(PG.frag5, sessionId));
     await sleep(400);
 
     console.log('\n【#248-C 读取端尊重 shareLayout（「病宠成瘾」的真根因）】');
-    const scoped = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      // 先确保在「本书覆盖」模式，否则 withBook 会读到全局值
-      r.patchPrefs({ shareLayout: false });
-      await new Promise(x => setTimeout(x, 400));
-      // 造一个「有本书覆盖」的状态（模拟用户点过一次预设）
-      r.patchBookReadStyle({ bgStr: '#123456', textColor: '#654321' });
-      await new Promise(x => setTimeout(x, 500));
-      const withBook = r.readStyle.bgStr;
-      // 勾「共用布局」⇒ 读取端必须**忽略**本书覆盖
-      r.patchPrefs({ shareLayout: true });
-      await new Promise(x => setTimeout(x, 500));
-      const withShare = r.readStyle.bgStr;
-      const body = document.querySelector('.rd-content');
-      const domBg = body ? getComputedStyle(body).backgroundColor : null;
-      // 取消勾选 ⇒ 本书覆盖重新生效
-      r.patchPrefs({ shareLayout: false });
-      await new Promise(x => setTimeout(x, 500));
-      const back = r.readStyle.bgStr;
-      return { withBook, withShare, domBg, back,
-               coverKept: r.currentReadStyleOverride ? r.currentReadStyleOverride.bgStr : null };
-    })()`, sessionId);
+    const scoped = await evalJs(pageSrc(PG.frag6, sessionId));
     console.log('     结果：' + JSON.stringify(scoped).slice(0, 360));
     check(scoped?.withBook?.toUpperCase?.() === '#123456',
       `本书覆盖生效时生效值 = 覆盖（${scoped?.withBook}）`);
@@ -264,19 +183,7 @@ async function main() {
       `取消勾选后本书覆盖重新生效（${scoped?.back}）`);
 
     console.log('\n【#248-D 共用布局只管「样式预设」这一 Tab】');
-    const onlyPreset = await evalJs(`(async () => {
-      const p = document.querySelector('[data-read-style-panel]');
-      const rowAt = (key) => {
-        p.querySelector('[data-tab="' + key + '"]').click();
-        return new Promise(res => setTimeout(() => {
-          res(!!p.querySelector('[data-share-layout-row]'));
-        }, 350));
-      };
-      const out = {};
-      for (const k of ['layout', 'font', 'padding', 'info', 'title', 'anim']) out[k] = await rowAt(k);
-      out.preset = await rowAt('preset');
-      return out;
-    })()`, sessionId);
+    const onlyPreset = await evalJs(pageSrc(PG.frag7, sessionId));
     console.log('     各 Tab 是否显示共用布局行：' + JSON.stringify(onlyPreset));
     check(onlyPreset?.preset === true, '★ 「样式预设」Tab 显示共用布局开关');
     check(['layout', 'font', 'padding', 'info', 'title', 'anim'].every(k => onlyPreset?.[k] === false),

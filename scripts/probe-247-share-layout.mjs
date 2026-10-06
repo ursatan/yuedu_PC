@@ -19,6 +19,8 @@
  * 页面文本匹配用 `includes`；模板字符串内部注释里不能有反引号。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-247-share-layout.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -148,35 +150,7 @@ async function main() {
      *      「更多」与「样式」都只属于正文页 ⇒ 必须有 chapter 才点得到。
      *   demo 源的 search/detail/content 全在 `apps/server/src/demo-engine.ts` 里本地实现。
      */
-    const opened = await evalJs(`(async () => {
-      try {
-        const r = window.__pinia._s.get('reader');
-        const list = await (await fetch('/api/sources?kind=demo')).json();
-        const srcId = list.sources && list.sources[0] && list.sources[0].id;
-        if (!srcId) return { err: 'no-demo-source' };
-        const resp = await fetch('/api/run', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sourceId: srcId, action: 'search', keyword: '探针' }),
-        });
-        const j = await resp.json();
-        const items = (j && j.items) || [];
-        const hit = items.find(x => x && x.kind === 'book') || items[0];
-        if (!hit) return { err: 'no-hit', got: items.length };
-        // ★ openDetail 的第二参**必须带 payload 字段**（首行 if (!src || !it.payload) return）
-        r.openDetail(srcId, { title: hit.title, cover: hit.cover, payload: hit.payload || hit });
-        for (let i = 0; i < 80; i += 1) {
-          if (!r.detailLoading && r.detail && r.detail.chapters && r.detail.chapters.length) break;
-          await new Promise(x => setTimeout(x, 300));
-        }
-        const toc = (r.detail && r.detail.chapters) || [];
-        if (!toc.length) return { err: 'no-toc', detailErr: r.detailErr };
-        await r.openChapter(toc[Math.min(1, toc.length - 1)]);
-        for (let i = 0; i < 80 && r.contentLoading; i += 1) await new Promise(x => setTimeout(x, 300));
-        return { open: r.open, hasChapter: !!r.chapter, toc: toc.length,
-                 canOverride: r.canOverrideReadStyle,
-                 paras: (r.chapter && r.chapter.paragraphs || []).length };
-      } catch (e) { return { err: String((e && e.message) || e) }; }
-    })()`, sessionId);
+    const opened = await evalJs(pageSrc(PG.frag, sessionId));
     check(opened?.open === true, `阅读浮层已打开（canOverride=${opened?.canOverride} ⇒ blocked=${!opened?.canOverride}）`);
     check(opened?.canOverride === false, '★ 当前是「书不在书架」状态 = 修复前复选框消失的那个状态');
 
@@ -184,33 +158,10 @@ async function main() {
       if (await evalJs('!!document.querySelector(".se-head")', sessionId)) break;
       await sleep(300);
     }
-    const clicked = await evalJs(`(async () => {
-      const btn = [...document.querySelectorAll('.se-head button')].find(b => (b.textContent || '').includes('样式'));
-      if (!btn) return { no: true, btns: [...document.querySelectorAll('.se-head button')].map(b => (b.textContent || '').trim()) };
-      btn.click();
-      await new Promise(x => setTimeout(x, 1000));
-      return { hasPanel: !!document.querySelector('[data-read-style-panel]') };
-    })()`, sessionId);
+    const clicked = await evalJs(pageSrc(PG.frag2, sessionId));
     check(clicked?.hasPanel === true, `打开样式面板（${JSON.stringify(clicked).slice(0, 130)}）`);
 
-    const panel = await evalJs(`(() => {
-      const p = document.querySelector('[data-read-style-panel]');
-      if (!p) return { open: false };
-      const cb = p.querySelector('[data-share-layout]');
-      const rect = cb ? cb.getBoundingClientRect() : null;
-      const cs = cb ? getComputedStyle(cb) : null;
-      return {
-        open: true,
-        blocked: p.classList.contains('rsp-blocked'),
-        hasCheckbox: !!cb,
-        visible: !!(rect && rect.width > 0 && rect.height > 0 && cs && cs.display !== 'none' && cs.visibility !== 'hidden'),
-        checked: cb ? cb.checked : null,
-        labelText: cb && cb.closest('label') ? cb.closest('label').innerText.trim() : '',
-        hint: (p.querySelector('[data-share-hint]') || {}).innerText || '',
-        tabs: [...p.querySelectorAll('[data-tab]')].map(e => e.getAttribute('data-tab')),
-        scopeText: (document.querySelector('[data-style-scope]') || {}).innerText || '',
-      };
-    })()`, sessionId);
+    const panel = await evalJs(pageSrc(PG.frag3, sessionId));
     console.log('     面板快照：' + JSON.stringify(panel).slice(0, 560));
 
     check(panel?.open === true, '样式面板已渲染');
@@ -234,20 +185,7 @@ async function main() {
       `浮层标题也写了作用域（${String(panel?.scopeText).slice(0, 36)}）`);
 
     // 勾上 ⇒ 面板解除 blocked（改写全局）
-    const after = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      const cb = document.querySelector('[data-read-style-panel] [data-share-layout]');
-      const before = r.prefs.shareLayout;
-      cb.click();
-      await new Promise(x => setTimeout(x, 800));
-      const p = document.querySelector('[data-read-style-panel]');
-      return {
-        before, after: r.prefs.shareLayout,
-        blockedNow: p.classList.contains('rsp-blocked'),
-        hint: (p.querySelector('[data-share-hint]') || {}).innerText || '',
-        scope: (document.querySelector('[data-style-scope]') || {}).innerText || '',
-      };
-    })()`, sessionId);
+    const after = await evalJs(pageSrc(PG.frag4, sessionId));
     check(after?.after !== after?.before, `勾选真的翻转 shareLayout（${after?.before} → ${after?.after}）`);
     check(after?.blockedNow === false, '★ 勾上后 blocked 解除（面板可编辑了）');
     check(String(after?.hint).includes('共用'), `说明文字跟着变（${String(after?.hint).slice(0, 50)}）`);
@@ -257,13 +195,7 @@ async function main() {
       `★ 开关持久化到服务端（/api/user/prefs 回读 shareLayout=${persisted?.shareLayout}）`);
 
     // ★ 防空转：解除 blocked 后面板可编辑 ⇒ 改一个设置并确认它落到全局
-    const edited = await evalJs(`(async () => {
-      const r = window.__pinia._s.get('reader');
-      const g0 = r.prefs.textSize;
-      r.patchPrefs({ textSize: g0 + 3 });
-      await new Promise(x => setTimeout(x, 600));
-      return { g0, g1: r.prefs.textSize, eff: r.readStyle.textSize };
-    })()`, sessionId);
+    const edited = await evalJs(pageSrc(PG.frag5, sessionId));
     check(edited?.g1 === edited?.g0 + 3,
       `★ 防空转：共用模式下改动真的落到了全局（textSize ${edited?.g0} → ${edited?.g1}，生效 ${edited?.eff}）`);
   } catch (e) {

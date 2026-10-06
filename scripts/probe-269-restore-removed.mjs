@@ -16,6 +16,8 @@
  *     对话框文案已写明这个语义）。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-269-restore-removed.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -167,22 +169,10 @@ async function main() {
     /* ================= V2. 对话框弹出 + 默认全选 ================= */
     console.log('\n【V2 对话框：列表 + 默认全选】');
     // ⚠️ reload 后源列表加载（loadMeta）有快有慢 ⇒ 按钮出现必须轮询（固定 sleep 会 flaky）
-    const openBtn = await waitFor(() => evalJs(`(() => {
-      const b = document.querySelector('[data-restore-open]');
-      if (!b) return null;
-      b.click();
-      return 'ok';
-    })()`));
+    const openBtn = await waitFor(() => evalJs(pageSrc(PG.frag)));
     check(openBtn === 'ok', '★ V2 点「恢复已删除」⇒ 对话框弹出（不是一键全恢复）');
     const dlg = await waitFor(() =>
-      evalJs(`(() => {
-        const box = [...document.querySelectorAll('.dlg-head b')].find((x) => (x.textContent || '').includes('恢复已删除'));
-        if (!box) return null;
-        const rows = document.querySelectorAll('.restore-check').length;
-        const checked = document.querySelectorAll('.restore-check:checked').length;
-        const commit = (document.querySelector('[data-restore-commit]') || {}).textContent || '';
-        return { rows, checked, commit: commit.trim() };
-      })()`),
+      evalJs(pageSrc(PG.frag2)),
     );
     check(!!dlg, '★ V2-b 对话框内容就绪（列表 + 提交按钮）');
     check(dlg?.rows === 2 && dlg?.checked === 2, '★ V2-b 列表 2 项、默认全选（实得 ' + JSON.stringify(dlg) + '）');
@@ -191,21 +181,12 @@ async function main() {
     /* ================= V3. 取消一个 ⇒ 只恢复所选 ================= */
     console.log('\n【V3/V4 按选择恢复：A 回来、B 仍是已删除】');
     // 取消 B 的勾选（第二个复选框；列表顺序 = removedIds 顺序，无妨——按 value 识别）
-    const uncheck = await evalJs(`(() => {
-      const boxes = [...document.querySelectorAll('.restore-check')];
-      const b = boxes.find((x) => x.value.includes('probe-restore-b'));
-      if (!b) return 'no-box';
-      b.click();
-      return 'ok';
-    })()`);
+    const uncheck = await evalJs(pageSrc(PG.frag3));
     check(uncheck === 'ok', '取消「探针恢复B」的勾选');
     await sleep(300);
-    const dlg2 = await evalJs(`(() => {
-      const commit = (document.querySelector('[data-restore-commit]') || {}).textContent || '';
-      return commit.trim();
-    })()`);
+    const dlg2 = await evalJs(pageSrc(PG.frag4));
     check(String(dlg2).includes('恢复所选 1 个'), '★ V3 按钮变「恢复所选 1 个」（实得 ' + JSON.stringify(dlg2) + '）');
-    check((await evalJs(`document.querySelector('[data-restore-commit]').click(); 'ok'`)) === 'ok', '点「恢复所选 1 个」');
+    check((await evalJs(pageSrc(PG.frag5))) === 'ok', '点「恢复所选 1 个」');
     const v4 = await waitFor(async () => {
       const j = await (await fetch(APP + '/api/sources')).json();
       const removed = j.removed ?? [];
@@ -218,20 +199,10 @@ async function main() {
     /* ================= V5. 清空已删除 ================= */
     console.log('\n【V5 清空已删除 ⇒ 全部回来】');
     await send('Page.navigate', { url: APP + '/?t=' + Date.now() + '#/source-mgr' }, SID); await sleep(1800);
-    const reOpen = await waitFor(() => evalJs(`(() => {
-      const b = document.querySelector('[data-restore-open]');
-      if (!b) return null;
-      b.click();
-      return 'ok';
-    })()`));
+    const reOpen = await waitFor(() => evalJs(pageSrc(PG.frag6)));
     await sleep(400);
     check(reOpen === 'ok', '再开对话框（剩 1 个已删除）');
-    const clearBtn = await evalJs(`(() => {
-      const b = [...document.querySelectorAll('.mask button')].find((x) => (x.textContent || '').trim() === '清空已删除');
-      if (!b) return 'no-btn';
-      b.click();
-      return 'ok';
-    })()`);
+    const clearBtn = await evalJs(pageSrc(PG.frag7));
     check(clearBtn === 'ok', '点「清空已删除」（confirm 自动接受）');
     const v5 = await waitFor(async () => {
       const j = await (await fetch(APP + '/api/sources')).json();

@@ -21,6 +21,8 @@
  * 纪律：临时实例 + 独立数据目录（不碰 3000）；模板字符串内注释不能有反引号。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-282-pin-unify.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -70,21 +72,26 @@ async function clickAt(x, y, sessionId = SID) {
   await sleep(320);
 }
 async function clickSel(sel) {
-  const pos = await evalJs(`(() => {
-    const el = document.querySelector(${JSON.stringify(sel)});
-    if (!el) return null;
-    el.scrollIntoView({ block: 'center' });
-    const r = el.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: Math.round(r.width), h: Math.round(r.height) };
-  })()`);
+  const pos = await evalJs(pageSrc(PG.frag, sel));
   if (!pos) return 'no-el';
   if (!pos.w || !pos.h) return 'zero-size';
   await clickAt(pos.x, pos.y);
   return 'ok';
 }
+/**
+ * 把鼠标挪到中性位置。
+ * ★ **量「默认态颜色」前必做**：鼠标停在哪，那一行的按钮就处于 `:hover`
+ * （底色 `--bg3`→`--bg4`、描边→`--acc-dim`）⇒ 不挪开就会把 hover 态当成默认态，
+ * 量出「三枚不同色」的**假失败**（`#296` 实测踩过一次：上一段点完置顶，鼠标
+ * 恰好停在目标行的置顶钮上）。
+ */
+async function parkMouse() {
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 4, y: 4 }, SID);
+  await sleep(150);
+}
 /** 导航（同文档 hash 变更要手写 location.hash，Page.navigate 不触发路由 —— #279 的坑） */
 async function nav(hash, ms = 3500) {
-  await evalJs(`location.hash = ${JSON.stringify(hash)}; true`);
+  await evalJs(pageSrc(PG.frag2, hash));
   await sleep(ms);
 }
 
@@ -212,60 +219,34 @@ async function main() {
 
     // UI：store 在探针 pin 前已拉过旧序（loadMeta 有 loaded 守卫）⇒ 强刷一次再验 DOM
     await nav('#/source-mgr', 2000);
-    await evalJs(`window.__pinia._s.get('sources').loadMeta(true)`);
+    await evalJs(pageSrc(PG.frag3));
     await sleep(1200);
-    const firstRow = await evalJs(`(document.querySelector('tbody tr')?.textContent || '').trim().slice(0, 24)`);
+    const firstRow = await evalJs(pageSrc(PG.frag4));
     check(String(firstRow).includes('置顶源甲'), '★ 源管理表第一行 = 置顶源甲（' + JSON.stringify(firstRow) + '）');
 
     /* ---- A6 UI 置顶 ⇒ SPA 内切页立即生效（不刷新）---- */
     await nav('#/workshop', 3000);
-    const wsFirst = await evalJs(`(() => {
-      const o = document.querySelector('select option:nth-child(1)');
-      return o ? { v: o.value, t: (o.textContent || '').trim().slice(0, 24) } : null;
-    })()`);
+    const wsFirst = await evalJs(pageSrc(PG.frag5));
     check(!!wsFirst && wsFirst.v === IDM1, '★ 规则工坊源列表第一 = M1（' + JSON.stringify(wsFirst) + '）');
     // 回源管理，**点 UI** 置顶 M3（走 store.setOrder ⇒ 本地重排），SPA 内切工坊不刷新 ⇒ 第一应为 M3
     await nav('#/source-mgr', 3000);
-    const uiPin = await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('tbody tr')];
-      const row = rows.find((r) => (r.textContent || '').includes('普通源丙'));
-      // #287 起 ops 第一个按钮是 🔍 搜索（其后才是置顶/⋯）⇒ 不能再取第一个按钮，
-      // 改用 SourcePinButton 根类名 .pin-btn 定位（此前点到 🔍 会打开搜索浮层，置顶没发生）
-      const btn = row && row.querySelector('td:last-child .pin-btn');
-      if (!btn) return 'no-btn';
-      const r = btn.getBoundingClientRect();
-      window.__m3xy = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      return 'ok';
-    })()`);
+    const uiPin = await evalJs(pageSrc(PG.frag6));
     if (uiPin !== 'ok') { skipped += 1; console.log('  SKIP 找不到 M3 的置顶按钮'); }
     else {
       const xy = await evalJs('window.__m3xy');
       await clickAt(xy.x, xy.y);
       await sleep(700);
       await nav('#/workshop', 3000);
-      const wsAfter = await evalJs(`(() => {
-        const o = document.querySelector('select option:nth-child(1)');
-        return o ? o.value : null;
-      })()`);
+      const wsAfter = await evalJs(pageSrc(PG.frag7));
       check(wsAfter === IDM3, '★★ UI 置顶 M3 ⇒ **不刷新**切工坊，第一已是 M3（' + JSON.stringify(wsAfter) + '）—— 跨页即时生效');
     }
 
     /* ================= B. 源管理操作列收拢 ================= */
     console.log('\n【B 源管理操作列（#283）】');
     await nav('#/source-mgr', 3500);
+    await parkMouse(); // ★ 量默认态颜色前先把鼠标挪开（否则量到 hover 态）
     // 找 M1 所在行（数据行里有「置顶源甲」）
-    const rowSel = 'tr:has(> td .src-ops-menu), tr';
-    const btnInfo = await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('tbody tr')];
-      const row = rows.find((r) => (r.textContent || '').includes('置顶源甲'));
-      if (!row) return { found: false };
-      const ops = row.querySelectorAll('td:last-child button');
-      return {
-        found: true,
-        labels: [...ops].map((b) => (b.textContent || '').trim()),
-        titles: [...ops].map((b) => b.getAttribute('title') || ''),
-      };
-    })()`);
+    const btnInfo = await evalJs(pageSrc(PG.frag8, '置顶源甲'));
     check(btnInfo.found === true, '找到 M1 行');
     /**
      * `#287` 起常驻按钮 = 🔍搜索 / 编辑 / 置顶(SVG，textContent 空) / ⋯更多 共 4 个；
@@ -275,26 +256,43 @@ async function main() {
      */
     check(btnInfo.found && btnInfo.labels.length === 3 && !/置底|删|验|搜索/.test(btnInfo.labels.join(',')),
       '★ 常驻按钮恰好 3 个（编辑 / 置顶 / ⋯；#293 起 🔍 收进 ⋯：' + JSON.stringify(btnInfo.labels) + '），置底/验/删不再直露');
+    /**
+     * `#296`（用户 2026-10-06 Add）：操作列三枚按钮原来「高矮不一 / 颜色不一」——
+     * `编辑`/`⋯` 是 `btn mini`（约 19px、`--bg3` 填充、`--text` 字色），
+     * 而 `↑` 是 `SourcePinButton.block`（22px、透明底、`--muted` 灰图标）。
+     * 断言用**真实量出来的矩形与解析后的色值**，不是估计值。
+     *
+     * ★ 取样行必须**未置顶**：置顶源的 `↑` 处于 `.on`（品牌色高亮，是应有的反馈），
+     *   拿它去比「同色」会假失败。故几何量置顶行（`置顶源甲`）、
+     *   **配色量未置顶行**（`登录源乙`，此时尚未被删）。
+     * ★ 同时用置顶行做**对偶**：它的 `↑` 必须与另两枚**不同色** ——
+     *   这正面证明「同色」这条断言的比对**真的能区分颜色**（否则三条全是恒定值也「通过」）。
+     */
+    const g = btnInfo.geo || [];
+    const same = (xs) => xs.length >= 2 && xs.every((v) => v === xs[0]);
+    check(g.length === 3 && same(g.map((x) => x.h)), '★ #296 三枚按钮**等高**（实得 ' + JSON.stringify(g.map((x) => x.h)) + '）');
+    check(g.length === 3 && same(g.map((x) => x.top)), '★ #296 三枚按钮**上边齐**（= 垂直居中，实得 ' + JSON.stringify(g.map((x) => x.top)) + '）');
+    const offInfo = await evalJs(pageSrc(PG.frag8, '登录源乙'));
+    const o = (offInfo && offInfo.geo) || [];
+    check(offInfo && offInfo.found === true && o.length === 3,
+      '★ #296 取到未置顶行（登录源乙）的三枚按钮（实得 ' + o.length + ' 枚）');
+    check(o.length === 3 && same(o.map((x) => x.h)), '★ #296 未置顶行：三枚**等高**（实得 ' + JSON.stringify(o.map((x) => x.h)) + '）');
+    check(o.length === 3 && same(o.map((x) => x.top)), '★ #296 未置顶行：三枚**上边齐**（实得 ' + JSON.stringify(o.map((x) => x.top)) + '）');
+    check(o.length === 3 && same(o.map((x) => x.bg)), '★ #296 未置顶行：三枚**同底色**（实得 ' + JSON.stringify(o.map((x) => x.bg)) + '）');
+    check(o.length === 3 && same(o.map((x) => x.border)), '★ #296 未置顶行：三枚**同描边**（实得 ' + JSON.stringify(o.map((x) => x.border)) + '）');
+    check(o.length === 3 && same(o.map((x) => x.color)), '★ #296 未置顶行：三枚**同字色**（实得 ' + JSON.stringify(o.map((x) => x.color)) + '）');
+    check(g.length === 3 && g[1] && o.length === 3 && g[1].bg !== o[1].bg && g[1].color !== o[1].color,
+      '★ 防空转（对偶）：置顶行的 `↑` 是**高亮态**、与未置顶行不同色（' + JSON.stringify([g[1] && g[1].bg, o[1] && o[1].bg]) + '）—— 证明上面的「同色」比对真的在区分颜色');
+    check(g.length === 3 && g[0] && o.length === 3 && g[0].bg === o[0].bg,
+      '★ 置顶行的 `编辑` 与未置顶行 `编辑` 仍**同底色**（' + JSON.stringify([g[0] && g[0].bg, o[0] && o[0].bg]) + '）—— 高亮只作用于 `↑`，没污染整列');
     // 开 M1 的 ⋯ 菜单（真实鼠标点行内最后一个按钮）
-    const moreClick = await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('tbody tr')];
-      const row = rows.find((r) => (r.textContent || '').includes('置顶源甲'));
-      const btn = row && [...row.querySelectorAll('td:last-child button')].find((b) => (b.textContent || '').trim() === '⋯');
-      if (!btn) return 'no-btn';
-      btn.scrollIntoView({ block: 'center' });
-      const r = btn.getBoundingClientRect();
-      window.__m1xy = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      return 'ok';
-    })()`);
+    const moreClick = await evalJs(pageSrc(PG.frag9));
     if (moreClick !== 'ok') { skipped += 1; console.log('  SKIP 找不到 M1 的 ⋯ 按钮'); }
     else {
       const xy = await evalJs('window.__m1xy');
       await clickAt(xy.x, xy.y);
       await sleep(400);
-      const menu1 = await evalJs(`(() => {
-        const m = document.querySelector('.src-ops-menu');
-        return m ? [...m.querySelectorAll('.src-ops-mi')].map((b) => (b.textContent || '').trim()) : null;
-      })()`);
+      const menu1 = await evalJs(pageSrc(PG.frag10));
       check(Array.isArray(menu1) && menu1.some((t) => t.includes('置底')) && menu1.some((t) => t.includes('检验')) && menu1.some((t) => t.includes('删除')),
         '★ M1（无登录）⋯ 菜单 = ' + JSON.stringify(menu1));
       check(Array.isArray(menu1) && !menu1.some((t) => t.includes('登录')),
@@ -304,33 +302,17 @@ async function main() {
       await sleep(300);
     }
     // M2（配了 loginUrl）菜单应有「登录」
-    const more2 = await evalJs(`(() => {
-      const rows = [...document.querySelectorAll('tbody tr')];
-      const row = rows.find((r) => (r.textContent || '').includes('登录源乙'));
-      const btn = row && [...row.querySelectorAll('td:last-child button')].find((b) => (b.textContent || '').trim() === '⋯');
-      if (!btn) return 'no-btn';
-      const r = btn.getBoundingClientRect();
-      window.__m2xy = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      return 'ok';
-    })()`);
+    const more2 = await evalJs(pageSrc(PG.frag11));
     if (more2 !== 'ok') { skipped += 1; console.log('  SKIP 找不到 M2 的 ⋯ 按钮'); }
     else {
       const xy = await evalJs('window.__m2xy');
       await clickAt(xy.x, xy.y);
       await sleep(400);
-      const menu2 = await evalJs(`(() => {
-        const m = document.querySelector('.src-ops-menu');
-        return m ? [...m.querySelectorAll('.src-ops-mi')].map((b) => (b.textContent || '').trim()) : null;
-      })()`);
+      const menu2 = await evalJs(pageSrc(PG.frag12));
       check(Array.isArray(menu2) && menu2.some((t) => t.includes('登录')),
         '★ M2（配了 loginUrl）⋯ 菜单**多出**「登录」（' + JSON.stringify(menu2) + '）');
       // B4 删除 M2：confirm 由 CDP 自动接受（探针基建），文案记录进 dialogLog
-      const delClick = await evalJs(`(() => {
-        const m = document.querySelector('.src-ops-menu');
-        const b = m && [...m.querySelectorAll('.src-ops-mi')].find((x) => (x.textContent || '').includes('删除'));
-        if (!b) return 'no-btn';
-        b.click(); return 'ok';
-      })()`);
+      const delClick = await evalJs(pageSrc(PG.frag13));
       await sleep(600);
       check(delClick === 'ok' && dialogLog.some((t) => t.includes('确认删除源') && t.includes('登录源乙')),
         '★ 点「删除」⇒ confirm 弹出且文案含源名（dialog = ' + JSON.stringify(dialogLog) + '）');
@@ -341,43 +323,20 @@ async function main() {
     /* ================= C. 下拉数字/箭头居右 ================= */
     console.log('\n【C 下拉数字/箭头居右（#284）】');
     // 当前在源管理页：引擎 fd-btn（类型下拉按引擎条件渲染）⇒ 再到工坊页数两个 full 下拉
-    const fdSm = await evalJs(`(() => {
-      const b = document.querySelector('.fd-btn');
-      if (!b) return null;
-      const caret = b.querySelector('.fd-caret');
-      if (!caret) return null;
-      const br = b.getBoundingClientRect(), cr = caret.getBoundingClientRect();
-      return { gapRight: Math.round(br.right - cr.right), inRightHalf: cr.left > br.left + br.width / 2 };
-    })()`);
+    const fdSm = await evalJs(pageSrc(PG.frag14));
     check(!!fdSm && fdSm.gapRight >= -1 && fdSm.gapRight <= 14 && fdSm.inRightHalf,
       '★ 源管理引擎 fd-btn 的 ▾ 贴右（' + JSON.stringify(fdSm) + '，与分组组件同布局）');
     await nav('#/workshop', 3000);
     // 类型下拉 v-if="wsEngine==='legado'" ⇒ 先把引擎切到 legado 让它渲染出来（同一组件同样式）
-    await evalJs(`(() => { const s = window.__pinia._s.get('sources'); s.wsEngine = 'legado'; return s.wsEngine; })()`);
+    await evalJs(pageSrc(PG.frag15));
     await sleep(500);
-    const fdWs = await evalJs(`(() => {
-      const out = [];
-      for (const b of [...document.querySelectorAll('.fd-btn')]) {
-        const caret = b.querySelector('.fd-caret');
-        if (!caret) continue;
-        const br = b.getBoundingClientRect(), cr = caret.getBoundingClientRect();
-        out.push({ gapRight: Math.round(br.right - cr.right), inRightHalf: cr.left > br.left + br.width / 2 });
-      }
-      return out;
-    })()`);
+    const fdWs = await evalJs(pageSrc(PG.frag16));
     check(Array.isArray(fdWs) && fdWs.length >= 2
       && fdWs.every((o) => o.gapRight >= -1 && o.gapRight <= 14 && o.inRightHalf),
       '★ 工坊引擎/类型 fd-btn 的 ▾ 都贴右（' + JSON.stringify(fdWs) + '）');
     // 设置页主题下拉
     await nav('#/settings', 3500);
-    const thCheck = await evalJs(`(() => {
-      const b = document.querySelector('[data-theme-dd] .theme-dd-btn');
-      if (!b) return { has: false };
-      const caret = b.querySelector('.theme-dd-caret');
-      if (!caret) return { has: true, caret: false };
-      const br = b.getBoundingClientRect(), cr = caret.getBoundingClientRect();
-      return { has: true, caret: true, gapRight: Math.round(br.right - cr.right), inRightHalf: cr.left > br.left + br.width / 2 };
-    })()`);
+    const thCheck = await evalJs(pageSrc(PG.frag17));
     check(thCheck.has && thCheck.caret && thCheck.gapRight >= -1 && thCheck.gapRight <= 14 && thCheck.inRightHalf,
       '★ 界面主题下拉的 ▾ 贴右（gapRight=' + JSON.stringify(thCheck.gapRight) + '）');
   } finally {

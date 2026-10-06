@@ -27,6 +27,8 @@
  * 纪律：临时实例 + 独立数据目录（不碰 3000）；模板字符串内部注释不能有反引号。
  */
 import { spawn } from 'node:child_process';
+import { pageSrc } from './_page.mjs';
+import * as PG from './pages/probe-262-highlight-rules.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -77,13 +79,7 @@ async function clickAt(x, y, sessionId = SID) {
 }
 /** 真实鼠标点选择器命中的元素（浮层被盖住时 el.click() 会假成功 —— `#251` 的教训） */
 async function clickSel(sel) {
-  const pos = await evalJs(`(() => {
-    const el = document.querySelector(${JSON.stringify(sel)});
-    if (!el) return null;
-    el.scrollIntoView({ block: 'center' });
-    const r = el.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: Math.round(r.width), h: Math.round(r.height) };
-  })()`);
+  const pos = await evalJs(pageSrc(PG.frag, sel));
   if (!pos) return 'no-el';
   if (!pos.w || !pos.h) return 'zero-size';
   await clickAt(pos.x, pos.y);
@@ -141,82 +137,24 @@ const OPEN_DEMO_BOOK = `(async () => {
 })()`;
 
 /** 在第 `para` 段里造真选区 + 派发 `mouseup`（菜单只在 mouseup 后弹） */
-const selectInPara = (para, from, to) => evalJs(`(() => {
-  const p = document.querySelector('.rd-content p[data-p="${para}"]');
-  if (!p) return 'no-para';
-  const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
-  const nodes = [];
-  let total = 0;
-  while (walker.nextNode()) {
-    const n = walker.currentNode;
-    nodes.push({ n, s: total, len: (n.nodeValue || '').length });
-    total += (n.nodeValue || '').length;
-  }
-  if (!nodes.length) return 'no-text';
-  if (${to} > total) return 'too-long(' + total + ')';
-  const at = (off) => {
-    for (const it of nodes) if (off <= it.s + it.len) return [it.n, off - it.s];
-    const last = nodes[nodes.length - 1];
-    return [last.n, last.len];
-  };
-  const [sn, so] = at(${from});
-  const [en, eo] = at(${to});
-  const sel = window.getSelection();
-  sel.removeAllRanges();
-  const range = document.createRange();
-  range.setStart(sn, so);
-  range.setEnd(en, eo);
-  sel.addRange(range);
-  document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-  return 'ok:' + sel.toString().slice(0, 12);
-})()`);
+const selectInPara = (para, from, to) => evalJs(pageSrc(PG.frag2, para, to, from, to));
 
 /** 选区菜单里点某个按钮（一级找不到就点开「更多」再找） */
 function clickSelMenuBtn(label) {
-  return evalJs(`(() => {
-    const find = (lb) => [...document.querySelectorAll('.rd-selmenu button')]
-      .find((x) => (x.textContent || '').trim() === lb);
-    let b = find(${JSON.stringify(label)});
-    if (!b) {
-      const more = document.querySelector('[data-sel-more]');
-      if (more) { more.click(); b = find(${JSON.stringify(label)}); }
-    }
-    if (!b) return 'no-btn';
-    if (b.disabled) return 'disabled';
-    b.click();
-    return 'ok';
-  })()`);
+  return evalJs(pageSrc(PG.frag3, label, label));
 }
 
 /** Vue 受控输入要走红 setter + input 事件，否则组件状态不更新 */
 async function setVal(sel, v) {
-  return evalJs(`(() => {
-    const el = document.querySelector(${JSON.stringify(sel)});
-    if (!el) return 'no-el';
-    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(v)});
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    return 'ok';
-  })()`);
+  return evalJs(pageSrc(PG.frag4, sel, v));
 }
 
 /** 正文里含某词的 `rd-hl` 元素个数（规则命中 / 手工高亮都走这个 class） */
-const countHl = (word) => evalJs(
-  `[...document.querySelectorAll('.rd-content .rd-hl')].filter((e) => (e.textContent || '').includes(${JSON.stringify(word)})).length`,
-);
+const countHl = (word) => evalJs(pageSrc(PG.frag5, word));
 /** 含某词的第一条 `rd-hl` 的中心坐标（真实鼠标点击用） */
-const posOfHlText = (word) => evalJs(`(() => {
-  const el = [...document.querySelectorAll('.rd-content .rd-hl')].find((e) => (e.textContent || '').includes(${JSON.stringify(word)}));
-  if (!el) return null;
-  el.scrollIntoView({ block: 'center' });
-  const r = el.getBoundingClientRect();
-  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-})()`);
+const posOfHlText = (word) => evalJs(pageSrc(PG.frag6, word));
 /** 章标题元素（两处渲染模式各有一个，querySelector 取当前模式的那一个） */
-const titleCls = () => evalJs(`(() => {
-  const el = document.querySelector('.rd-chapter');
-  return el ? el.className : null;
-})()`);
+const titleCls = () => evalJs(pageSrc(PG.frag7));
 
 function findChromium() {
   const env = process.env.YUEDU_CHROMIUM_PATH;
@@ -340,7 +278,7 @@ async function main() {
     if (!opened?.hasChapter) throw new Error('没有正文，后续都无从验证');
 
     // 取章内真实存在的词：正文段落文本里挑 4 个互不相同的 3 字片段（word4 留给手工高亮，选 6 字）
-    const paraTexts = await evalJs(`[...document.querySelectorAll('.rd-content p[data-p]')].map((p) => (p.textContent || ''))`);
+    const paraTexts = await evalJs(pageSrc(PG.frag8));
     const pick = [];
     const usedW = new Set();
     outer: for (let pi = 0; pi < paraTexts.length; pi += 1) {
@@ -356,35 +294,32 @@ async function main() {
     }
     if (pick.length < 4) throw new Error('章节太短，挑不出 4 个词：' + JSON.stringify(paraTexts).slice(0, 200));
     const [W1, W2, W3, W4] = pick;
-    const bookTitle = await evalJs(`window.__pinia._s.get('reader').detail.title ?? ''`);
+    const bookTitle = await evalJs(pageSrc(PG.frag9));
     console.log('     采词：' + JSON.stringify(pick) + ' · 书名=' + bookTitle);
 
     console.log('\n【B1 更多 → 高亮规则 ⇒ 管理对话框】');
     const toolClick = await openMoreTool('highlightRules');
     await sleep(500);
-    const mgrOpen = await evalJs(`!!document.querySelector('[data-hr-mgr]')`);
+    const mgrOpen = await evalJs(pageSrc(PG.frag10));
     check(toolClick === 'ok' && mgrOpen, '更多菜单「高亮规则」点开管理对话框（' + toolClick + ' / mgr=' + mgrOpen + '）');
 
     console.log('\n【B2 新建规则：试匹配预览 + 保存落库】');
     const newClick = await clickSel('[data-hr-mgr-new]');
     await sleep(400);
-    const dlgOpen = await evalJs(`!!document.querySelector('[data-hr-dlg]')`);
+    const dlgOpen = await evalJs(pageSrc(PG.frag11));
     check(newClick === 'ok' && dlgOpen, '「＋ 新建」⇒ 编辑对话框打开（' + newClick + ' / dlg=' + dlgOpen + '）');
     await setVal('[data-hr-dlg-name]', '规则甲');
     await setVal('[data-hr-dlg-pattern]', W1.word);
     // 试匹配预览：与生效同一匹配器 ⇒ 样本含该词 ⇒ 必须命中 ≥1
     await setVal('[data-hr-dlg-sample]', paraTexts[W1.para].slice(0, 600));
     await sleep(400);
-    const preview = await evalJs(`(() => {
-      const el = document.querySelector('[data-hr-dlg-preview]');
-      return el ? { has: true, text: (el.textContent || '').slice(0, 40), marks: el.querySelectorAll('mark.hr-hit').length } : { has: false };
-    })()`);
+    const preview = await evalJs(pageSrc(PG.frag12));
     check(preview.has && /命中\s*[1-9]/.test(preview.text) && preview.marks >= 1,
       '★ 试匹配预览命中 ≥1 且画了 mark（' + JSON.stringify(preview) + '）—— 预览与生效同一实现');
     const saveClick = await clickSel('[data-hr-dlg-save]');
     await sleep(600);
-    const dlgGone = await evalJs(`!document.querySelector('[data-hr-dlg]')`);
-    const rowThere = await evalJs(`!!document.querySelector('[data-hr-mgr] [data-hr-row]')`);
+    const dlgGone = await evalJs(pageSrc(PG.frag13));
+    const rowThere = await evalJs(pageSrc(PG.frag14));
     check(saveClick === 'ok' && dlgGone && rowThere, '保存 ⇒ 编辑框收起、管理列表出行（' + saveClick + '）');
     const srvRule1 = await waitFor(async () => (await apiRules()).find((x) => x.name === '规则甲') ?? null);
     check(!!srvRule1 && srvRule1.pattern === W1.word,
@@ -395,14 +330,10 @@ async function main() {
     console.log('\n【B3 正文自动高亮（规则命中，不落 highlights 表）】');
     const hlCount1 = await waitFor(async () => (await countHl(W1.word)) > 0 ? await countHl(W1.word) : null);
     check(hlCount1 !== null, '★ 规则词「' + W1.word + '」在正文被包进 rd-hl（' + hlCount1 + ' 处）');
-    const hlBg = await evalJs(`(() => {
-      const el = [...document.querySelectorAll('.rd-content .rd-hl')].find((e) => (e.textContent || '').includes(${JSON.stringify(W1.word)}));
-      if (!el) return null;
-      return { bg: getComputedStyle(el).backgroundColor, cls: el.className };
-    })()`);
+    const hlBg = await evalJs(pageSrc(PG.frag15, W1.word));
     check(hlBg && /rgba?\([^)]/.test(hlBg.bg) && hlBg.bg !== 'rgba(0, 0, 0, 0)',
       '★ 规则高亮有可见样式（computed bg = ' + hlBg?.bg + '）');
-    const ruleHlOnly = await evalJs(`window.__pinia._s.get('reader').currentChapterHighlights.length`);
+    const ruleHlOnly = await evalJs(pageSrc(PG.frag16));
     check(ruleHlOnly === 0, '★ 规则命中不写 highlights 表（store 手工高亮数 = ' + ruleHlOnly + '，与上游一致）');
 
     console.log('\n【B4 scope 语义：包含书名才生效（上游 instr(scope, 书名)）】');
@@ -428,7 +359,7 @@ async function main() {
     else {
       await clickAt(ruleHlPos.x, ruleHlPos.y);
       await sleep(450);
-      const menuAfterRule = await evalJs(`!!document.querySelector('[data-hl-menu]')`);
+      const menuAfterRule = await evalJs(pageSrc(PG.frag17));
       check(menuAfterRule === false, '★ 真鼠标点规则高亮 ⇒ **不**弹动作栏（管理在规则对话框里）');
     }
 
@@ -449,10 +380,7 @@ async function main() {
     await setVal('[data-hr-imp-text]', importPayload);
     const parseClick = await clickSel('[data-hr-imp-parse]');
     await sleep(400);
-    const stats = await evalJs(`(() => {
-      const el = document.querySelector('[data-hr-imp-stats]');
-      return el ? (el.textContent || '').replace(/\\s+/g, ' ').trim() : null;
-    })()`);
+    const stats = await evalJs(pageSrc(PG.frag18));
     check(parseClick === 'ok' && /新增\s*1/.test(stats || '') && /相同\s*1/.test(stats || ''),
       '★ 导入预览三态统计 = ' + JSON.stringify(stats) + '（期望 新增 1 · 相同 1）');
     const beforeImport = localRules.length;
@@ -466,7 +394,7 @@ async function main() {
     await sleep(400);
 
     console.log('\n【B7 applyToTitle ⇒ 章标题挂上规则样式】');
-    const titleText = await evalJs(`window.__pinia._s.get('reader').displayTitle ?? ''`);
+    const titleText = await evalJs(pageSrc(PG.frag19));
     const tWord = titleText.trim().slice(0, 2);
     if (tWord.trim().length < 2) { skip('标题太短，B7 无法验证（title=' + JSON.stringify(titleText) + '）'); }
     else {
@@ -498,20 +426,11 @@ async function main() {
     else {
       await clickAt(manualPos.x, manualPos.y);
       await sleep(450);
-      const barOpen = await evalJs(`!!document.querySelector('[data-hl-menu]')`);
+      const barOpen = await evalJs(pageSrc(PG.frag20));
       check(barOpen === true, '对照：点**手工**高亮 ⇒ 动作栏弹出（规则段不弹 —— B5/B8 成对证明）');
       const ruleBtn = await clickSel('[data-hl-action="rule"]');
       await sleep(500);
-      const pre = await evalJs(`(() => {
-        const dlg = document.querySelector('[data-hr-dlg]');
-        if (!dlg) return { open: false };
-        return {
-          open: true,
-          pattern: document.querySelector('[data-hr-dlg-pattern]')?.value ?? null,
-          scope: document.querySelector('[data-hr-dlg-scope]')?.value ?? null,
-          title: dlg.querySelector('.hr-dlg-head strong')?.textContent ?? '',
-        };
-      })()`);
+      const pre = await evalJs(pageSrc(PG.frag21));
       check(ruleBtn === 'ok' && pre.open === true, '「创建规则」⇒ 编辑对话框打开（' + ruleBtn + '）');
       check(pre.open && pre.pattern === selText6,
         '★ 预填 pattern = 高亮文字（期望 ' + JSON.stringify(selText6) + '，实得 ' + JSON.stringify(pre.pattern) + '）');
