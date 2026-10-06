@@ -449,6 +449,17 @@ function startEdit(s: SourceInfo) {
 .src-err { color: var(--gold); margin-left: 4px; cursor: help; }
 /* `#283` 行内「更多」菜单：td 锚定、按钮右对齐弹出，避免把行撑高 */
 .src-ops { position: relative; }
+/* `#296`（用户 2026-10-06）操作列三枚按钮「高矮不一 / 颜色不一」的收口。
+   ❗根因：三枚按钮来自**两个不同来源** —— `编辑`/`⋯` 是全局 `.btn.mini`
+   （`padding:2px 8px` + `font-size:11px` ⇒ 实高随字体行高漂，本机约 19px、
+   底色 `--bg3`、字色 `--text`），而 `↑` 是 `SourcePinButton.block`
+   （固定 22px、原为透明底 + `--muted` 灰图标）。
+   ⇒ 同一行里出现「19px 亮字」与「22px 灰图标」两种观感。
+   这里只对齐**在操作列里**的 `btn mini`：定高 22px（与 block 的 22×22 同高）、
+   `padding` 竖向归零（高度改由 height 决定，不再受字体行高影响）、`vertical-align: middle`
+   让三个 inline-flex 按钮在同一基线上垂直居中。
+   ⚠️ 不改全局 `.btn.mini`：`btn mini` 在 24 个文件里都在用，全局定高会波及弹窗工具条。 */
+.src-ops > .btn.mini { height: 22px; padding: 0 8px; line-height: 1; vertical-align: middle; }
 .src-ops-menu {
   position: absolute; right: 8px; top: calc(100% - 4px); z-index: 60;
   min-width: 118px; padding: 4px; display: flex; flex-direction: column;

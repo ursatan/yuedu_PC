@@ -91,6 +91,19 @@ function onToggle(): void {
 .pin-btn:hover { background: var(--brand-soft); color: var(--brand); }
 .pin-btn.on { color: var(--brand); background: var(--brand-soft); }
 /* `#284` 回归修正（用户 2026-10-05）：block 原来 24×24，比同行 btn mini（实高约 22px）
-   高一截；调到 22×22 与搜索/编辑/更多同高。图标 13px + 边框 2px 远放得下，无裁切。 */
-.pin-btn.block { width: 22px; height: 22px; border-color: var(--line2); }
+   高一截；调到 22×22 与搜索/编辑/更多同高。图标 13px + 边框 2px 远放得下，无裁切。
+   `#296`（用户 2026-10-06）：只统一了**高度**还不够 —— 底色与字色仍和同行的 `btn mini` 不一致
+   （`btn mini` = `--bg3` 填充 + `--text` 字色；这里原来是**透明底 + `--muted` 灰图标**）
+   ⇒ 一行里「一个灰的、两个亮的」，用户一眼就看出来。现在把 rest 态的三项令牌
+   逐字对齐 `.btn`（`theme.css:92-98`），并让 hover 也走 `.btn:hover` 的同一组
+   （`--bg4` + `--acc-dim`）—— 置顶态（`.on`）仍用品牌色，那是**状态**不是底色。 */
+.pin-btn.block {
+  width: 22px; height: 22px;
+  vertical-align: middle;
+  background: var(--bg3);
+  border-color: var(--line2);
+  color: var(--text);
+}
+.pin-btn.block:hover { background: var(--bg4); border-color: var(--acc-dim); color: var(--text); }
+.pin-btn.block.on { background: var(--brand-soft); border-color: var(--acc-dim); color: var(--brand); }
 </style>
