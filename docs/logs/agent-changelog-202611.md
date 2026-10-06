@@ -20,6 +20,31 @@
 
 ---
 
+## 2026-10-06 上午二（`#208` 第四批：整库备份 / 恢复，`621d853`）
+
+`D6`=A 的后半。**上游语义**：备份文件名 `backup${yyyy-MM-dd}.zip`（`Backup.kt:123-129`），放在
+**根目录**；判「是不是备份」靠前缀 `backup`（`getBackupNames` 就是这么筛的）；恢复 = 下载 zip → 解压 → `Restore`。
+
+- **快照组装抽成唯一实现**（`apps/server/src/user-snapshot.ts`）：原本只在 `/api/user/snapshot` 端点里就地拼，
+  备份要用同一份 ⇒ 两处各拼一遍必然漂移（`#247` 的教训）⇒ 抽出来共用。
+- **facade 补 zip 读侧**（`listZipEntries`/`readZipEntry`/`readZip`）：与 `core/local-book/epub.ts` 同源
+  （先找 EOCD → 走中央目录 → 按 method 0/8 解），但 epub 那份是私有的，这里做成通用出入口。
+- **备份** = 快照 json → `zipSingleFile('yuedu-snapshot.json', …)` → PUT 到根目录；
+  **恢复** = 下载 → 解出该条目 → `importSnapshot(store, snap, { overwrite: true })`（**非累加**）。
+- 端点：`GET /api/webdav/backups` · `POST /api/webdav/backup(?chapters=1)` · `POST /api/webdav/restore`。
+  ★★ **恢复必须带 `?confirm=1`** —— 破坏性操作，误触的 POST 不该改写书架。
+  ⚠️ 解不开 zip / 不是备份名 / 内容不是快照 ⇒ **把原因说清楚**（手机端 Legado 的备份格式与本仓不同，
+  要明说，不能只报「恢复失败」）。
+
+**验收**：server **57/57**（+8）· core 512 · facade 66 · typecheck 0 错。
+端到端冒烟（临时实例 :3546 + 独立数据目录 + 本地 WebDAV 桩）：备份 `{"fileName":"backup2026-10-06.zip","bytes":1694,"books":2}`；
+随后删掉 B、把 A 的进度退到 1 ⇒ 恢复后 **B 回来了、A 的进度回到 5**（`books: {added:1, updated:1}`）；
+未带 confirm ⇒ 400；名字不是 backup 前缀 ⇒ 400。bundle 3/3 17.3MB ⇒ **需重启 3000**。
+
+**`#208` 剩余**：⑤ UI 集成（设置页 WebDAV 区块 + 源管理分享入口 + 口令导入按钮）。
+
+---
+
 ## 2026-10-06 上午（`#208` 第三批：WebDAV 客户端 + 阅读进度同步 `D6`=A，`45474ea`）
 
 `#208` 第三批。`D6`=A 的范围 = **阅读进度 + 用户数据备份/恢复**；本批只做进度，备份/恢复是 ④。

@@ -41,7 +41,8 @@
    ~~第一批 口令 `encode`/`decode` 纯函数~~（`fa6b920`）· ~~第二批 **直链上传**（core 规则模型 + facade zip/multipart 执行层
    + 服务端 `GET/PUT/DELETE /api/share/direct-link`、`POST …/test`、`POST /api/sources/:id/share-passphrase`）~~
    （**✅ `45474ea`**，core 512 · facade 66 · server 49 全绿 + typecheck 0 错 + 本地 WebDAV 桩端到端冒烟**双向**）。
-   剩 ④ 整库备份/恢复 ⑤ UI 集成。
+   ~~④ 整库备份/恢复~~（✅ `621d853`：`backup<yyyy-MM-dd>.zip` 对齐上游命名，恢复走**非累加**管线且**必须 `?confirm=1`**）。
+   剩 ⑤ UI 集成（设置页 WebDAV 区块 + 源管理分享入口 + 口令导入按钮）。
    ⚠️ **本批含服务端改动 ⇒ 需重启 3000**（前端未动，dist 不必重建）。
    `#201`~`#204`/`#213`/`#207`/`#205`（四阶段 `#221`~`#224`）/`#206` 与用户 Add `#214`/`#215`
    **均已交付**；「阅读器选中文本 + 高亮 + 净化」那批 `#250`~`#260` 与 **`#264`**（信息位「正文字数」）也已交付。可插队：`#198`/`#199`/**`#217`**。
@@ -72,8 +73,7 @@
 > [`backlog.md`](backlog.md) §9，快照在 `../archive/project-status-snapshot-20261001.md`。
 > ⇒ **交付完只往表加一行结论**，别往这里堆过程。
 
-| 编号 | 一句话结论 | 验收 | 提交 |
-|---|---|---|---|
+| `#208`④ | **整库备份 / 恢复**（`D6`=A 后半）：快照组装抽成 `user-snapshot.ts`（导出端点与备份**共用同一份**，防漂移）+ facade 补 zip **读侧** + 备份 = 快照 json → 单条目 zip → 传 WebDAV 根目录（`backup<yyyy-MM-dd>.zip`，判备份靠前缀 `backup`，对齐上游 `getBackupNames`）；恢复 = 下载 → 解出 `yuedu-snapshot.json` → **非累加**导入（`importSnapshot{overwrite:true}`）。★★ 恢复是破坏性操作 ⇒ **必须 `?confirm=1`**（误触不该改写书架）；解不开/不是备份时**把原因说清**（不静默） | server **57/57**（+8，含「删掉的书回来」`added=1` 与「已有的被覆盖」`updated=1` 两条计数断言）· core 512 · facade 66 · typecheck **0 错** · 端到端：备份 1694B/2 本 → 删书 + 进度退到 1 → 恢复后书回来、进度回到 5；confirm 守卫 400、非法名 400 | `621d853` |
 | `#208`③ | **WebDAV 客户端 + 阅读进度同步**（`D6`=A）：core 纯逻辑（根地址归一 / Basic 认证 / 进度文件名 / 配置校验）+ `book-progress.ts`（6 字段 + **只前进不后退**的合并判据，上传与下载共用同一份）+ facade `WebDavClient`（PROPFIND/MKCOL/GET/PUT/DELETE + 207 解析：NS 精确取、localName 兜底）+ 服务端配置落盘（原子写，**状态抹掉密码**）与 `GET/PUT/DELETE /api/webdav`、`POST /api/webdav/test`、`POST /api/webdav/sync(?pull=1)`。★ 复用**本来就有**的 `ShelfBook.syncTime`（`ProgressPatch.syncTime` 不传 = 保持原值，SQL 侧 `COALESCE`）。★ 三处与上游的有意差异：Basic 默认 **UTF-8**（上游 ISO-8859-1 会让中文密码必然 401）· `check()` **不再「连不上也返回通过」** · 上传前先合并（不把更远的远端冲掉） | core **512** · facade **66** · server **49** · web **313** · typecheck **0 错** · 本地 WebDAV 桩端到端冒烟：上传方向 `uploaded=["smoke://a"]`、远端文件名 `冒烟书_冒烟作者.json`；反向 `adopted` 后本地 idx 3→42；密码空串**不冲掉**已存密码；未配置 ⇒ 409 | `45474ea` |
 | `#208`② | **源分享·直链上传**（`D5`=B 对齐上游）：把源 json 传到「直链网盘」再编成口令。core 规则模型（`Rule` 恰 5 字段 / 字段级校验 / 内置 3 条 / 粘贴解析容忍注释与尾逗号）· facade `zip-writer`（deflate 更大就退回 STORED）+ multipart 组装与 `downloadUrlRule` 求值（**恒 POST**，`type` 非 multipart 明确报错而非静默发垃圾）· 服务端配置落盘（**临时文件 + rename 原子写**）+ 端点 `GET/PUT/DELETE /api/share/direct-link`、`POST …/test`、`POST /api/sources/:id/share-passphrase`（**先上传后判 canEncode**，编不成口令时 **409 仍带 downloadUrl**）。★ 顺带抽出 `sourceShareExpiresAt()` 让「界面显示的有效期」与「口令里携带的」**同源** | core **492/492** · facade **53/53** · server **37/37** · typecheck **0 错** · 临时实例 :3542 端到端冒烟（正向：解口令 url/类型/过期三项全对；`compress` ⇒ `.zip`+`application/zip`；负向 400/502/409 各就位）· bundle 17.2MB 3/3 补丁 ⇒ **需重启 3000** | `8fe474d` |
 | `#282` | **源置顶跨页统一**：facade `listSources()` 原来按 Map 插入序、不看 `customOrder` ⇒ 置顶只在源管理可见。改为对齐上游 `order by customOrder asc`（`BookSourceDao.kt`）全局稳定排序；前端 `setOrder` 补 `sources` 数组同口径重排 ⇒ 置顶/置底/取消**全页即时生效**不刷新 | probe-282 A 段（API/`?kind=demo` 相对序 + 源管理表第一行 + 工坊第一 option + UI 置顶切页即时）· probe-273 **17/17**（T1 补 demo scope）· probe-275 **20/20** ×2 | `2681c1b` |
