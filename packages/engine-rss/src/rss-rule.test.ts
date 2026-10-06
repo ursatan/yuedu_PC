@@ -312,3 +312,45 @@ test('detail：纯 URL（feed）⇒ 整源文章列表（对偶：两种形态�
   assert.ok((d.chapters?.length ?? 0) === 2, `n=${d.chapters?.length}`);
   assert.equal(d.title, '测试源', '整源模式标题 = 源名');
 });
+
+// ---------------------------------------------------------------------------
+// #305：webView 型阅读（渲染层渲染内容页）
+// ---------------------------------------------------------------------------
+
+/** 带渲染器的 ctx（mock：返回一页含正文的 HTML，并记录调用参数） */
+function makeRenderCtx(calls: Array<{ url: string; opts?: Record<string, unknown> }>, html: string): EngineContext {
+  const ctx = makeCtx(makeHttp({}, []));
+  (ctx as unknown as Record<string, unknown>).webRenderer = async (url: string, opts?: Record<string, unknown>) => {
+    calls.push({ url, opts });
+    return html;
+  };
+  return ctx;
+}
+
+test('content：无内嵌正文 + 无 ruleContent + 有渲染层 ⇒ 渲染 link 读正文', async () => {
+  const calls: Array<{ url: string; opts?: Record<string, unknown> }> = [];
+  const rule = compile({ style: '.content{color:#333}', injectJs: 'window.x=1' });
+  const engine = new RssEngine();
+  const c = await engine.content(
+    rule,
+    { action: 'content', id: JSON.stringify({ title: '网页型文章', link: 'https://api.test/p1' }) },
+    makeRenderCtx(calls, '<html><body><div class="content"><p>渲染出来的第一段</p><p>第二段</p></div></body></html>'),
+  );
+  assert.deepEqual(c.paragraphs, ['渲染出来的第一段', '第二段']);
+  assert.equal(calls[0]?.url, 'https://api.test/p1');
+  // injectJs 透传给渲染层；style 塞进 HTML（渲染层只接受 js，不接受 CSS）
+  assert.equal(calls[0]?.opts?.js, 'window.x=1');
+});
+
+test('content：无渲染层 ⇒ 显式 UNSUPPORTED（不静默返回空正文）', async () => {
+  const rule = compile({});
+  const engine = new RssEngine();
+  await assert.rejects(
+    () => engine.content(
+      rule,
+      { action: 'content', id: JSON.stringify({ title: '网页型文章', link: 'https://api.test/p1' }) },
+      makeCtx(makeHttp({}, [])), // 无 webRenderer
+    ),
+    (e: unknown) => (e as { code?: string }).code === 'UNSUPPORTED_ACTION',
+  );
+});

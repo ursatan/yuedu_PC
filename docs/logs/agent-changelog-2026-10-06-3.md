@@ -83,3 +83,15 @@
   ⇒ 治本：**打包输出改到仓库外**（新增 `apps/desktop/build-out.mjs`，输出 `os.tmpdir()/yuedu-build/release`，
   打包完只把 exe 拷回 `release/`）；旧三个 asar 只能等宿主不持句柄时删（不影响使用）。
 - **打包脚本固化**：`dist` = `prepare-dist.mjs && build-out.mjs`（输出仓库外 + exe 拷回）。
+
+## 2026-10-07 上午②：`#305` webView 型源（正文渲染）
+
+- **正文渲染**：`content` 在「无内嵌正文 + 无 ruleContent」时（上游 `resolveRssReadLoadTarget` 的 Url 分支）
+  ⇒ **用 `ctx.webRenderer` 渲染 link** 读正文（此前一律抛 UNSUPPORTED）。
+  `injectJs` 透传给渲染层的 `opts.js`；`style`（114 源有）**塞进返回 HTML**（渲染层只接受 js，不接受 CSS）。
+  **无渲染层仍显式报错**（能力门控：不静默返回空正文，错误信息写明「当前环境未启用渲染层」）。
+- **摸底结论（决定不再做列表渲染）**：语料 331 源里 28 个 webView 型，其中 **7 个是「工具型源」**
+  —— `sortUrl` **为空**、上游用 webView 打开交互页（订阅源管理器 / 导入 / 精确搜索 / 星云推书 / XH发布页），
+  **不是内容源** ⇒ 本仓形态不适用，保持门控。
+  `shouldOverrideUrlLoading`（23 个）= 渲染时的 URL 拦截，本仓渲染层无此能力 ⇒ 门控 + 留痕，登记已知限制。
+- **验证**：单测 **36/36**（新增 2：有渲染层渲染读正文 + injectJs/style 透传；无渲染层显式 UNSUPPORTED）。

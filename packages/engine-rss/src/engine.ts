@@ -295,10 +295,23 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     if (body) {
       return { title: p.title, paragraphs: htmlToParagraphs(body) };
     }
-    // 无内嵌正文 + ruleContent 为空 ⇒ 上游 webView 渲染 link —— 本引擎不支持，显式报
+    // 无内嵌正文 + ruleContent 为空 ⇒ 上游 webView 渲染 link（`resolveRssReadLoadTarget` 的 Url 分支）。
+    // `#305`：本仓渲染层（`ctx.webRenderer`）存在时**真去渲染**；不存在（纯服务端无头环境）才显式报。
     if (!rule.ruleContent) {
-      throw err('UNSUPPORTED_ACTION', 'parse', rule.sourceUrl,
-        '文章无内嵌正文且源为 webView 型阅读（ruleContent 为空），本引擎暂不支持', undefined, ctx.trace.tail(20));
+      if (!ctx.webRenderer || !p.link) {
+        throw err('UNSUPPORTED_ACTION', 'parse', rule.sourceUrl,
+          ctx.webRenderer
+            ? '文章缺少 link，无法渲染内容页'
+            : '文章无内嵌正文且源为 webView 型阅读（ruleContent 为空），当前环境未启用渲染层，无法渲染内容页',
+          undefined, ctx.trace.tail(20));
+      }
+      const html = await this.renderArticle(ctx, rule, p.link);
+      if (p.type === 1) {
+        const imgs = extractImageUrls(html);
+        if (p.image && !imgs.includes(p.image)) imgs.unshift(p.image);
+        return { title: p.title, paragraphs: imgs, imageStyle: 'FULL' };
+      }
+      return { title: p.title, paragraphs: htmlToParagraphs(html) };
     }
     if (!p.link) {
       throw err('RULE_PARSE', 'parse', rule.sourceUrl, '文章缺少 link，无法抓取内容页');
@@ -346,6 +359,24 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       for (const pg of pages) chunks.push(pg.chunk);
     }
     return chunks.join('\n');
+  }
+
+  /**
+   * webView 型阅读：渲染内容页（`#305`）
+   *
+   * 上游 `ReadRssActivity` 用 `VisibleWebView` 打开 link，并按
+   * `style`（CSS）/`injectJs`（页面脚本）注入 —— 本仓渲染层只接受 `js`/`sourceRegex`/`delayMs`/`headers`，
+   * 所以 `style` 在这里**塞进返回的 HTML**（上游是 webView 里加样式表，效果等价）。
+   */
+  private async renderArticle(ctx: EngineContext, rule: RssSourceRule, link: string): Promise<string> {
+    if (!ctx.webRenderer) return '';
+    const html = await ctx.webRenderer(link, {
+      ...(rule.raw.injectJs ? { js: rule.raw.injectJs } : {}),
+      headers: parseSourceHeaders(rule),
+    });
+    const style = rule.raw.style?.trim();
+    if (!style) return html;
+    return `<style>${style}</style>${html}`;
   }
 
   /** 单页：抓 → ruleContent 解析 → nextContentUrl 列表（绝对化基准 = 当前页 URL） */
