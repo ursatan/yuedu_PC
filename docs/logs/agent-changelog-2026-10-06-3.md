@@ -65,3 +65,21 @@
   候选持有者 = Defender（MsMpEng/NisSrv）+ Windows 搜索索引（SearchIndexer/SearchProtocolHost）；
   Agent 侧 PowerShell **无管理员权限**（停 WSearch 服务 / 加 Defender 排除项均被拒）⇒ 需用户管理员执行。
 - bundle 已重打 ⇒ **需重启 3000**；`#211` 剩余：webView 型 · 跨页通道 · 订阅 UI。
+
+## 2026-10-07 上午：`#304` RSS 订阅 UI 交付 + asar 真凶确认（打包改输出仓库外）
+
+- **`#304` 关键真缺陷**：前端 `fetchDetail` 传的是 `id: JSON.stringify(payload)`（`stores/reader.ts:2062`），
+  而 RSS `detail` 一律把 `req.id` 当 feed URL ⇒ 拿 JSON 串去请求 ⇒ **点文章必失败**。
+  修成**两种入参形态**：① payload 含 `link` ⇒ **单章目录**（上游点文章直接进正文，本仓阅读器走
+  「详情→目录→正文」，故返回单章）；② 纯 http URL / 空 ⇒ 整源文章列表（加书架按源读）。
+  对偶断言（两种形态都测、不落同一位置）已进单测。
+- **界面标记**：导航「RSS 订阅（引擎未实现）」+badge「未实现」→「RSS 订阅」+badge「新」；
+  发现页 `.rss-note` 从「引擎尚未实现」改为「还没导入订阅源」引导（**仅无 RSS 源时**显示）。
+- **验证**：单测 **34/34** · **端到端探针 7/7**（`scripts/probe-304-rss-ui.mjs`：临时实例 3407 +
+  mock feed + 真浏览器 CDP，走完导入 → 发现页左栏 → 文章列表 → 点文章 → 章节 → 正文段落）。
+  web dist 已重建；bundle 已重打 ⇒ **需重启 3000**。
+- **asar 锁死（真凶复核）**：重启后**新实例 pid 1412 又把三个 asar 扫开** ⇒ 「重启后立刻删」**不可靠**
+  （索引器一启动就扫）。删除也被 genie-trash 拦（被锁文件无法送回收站）。
+  ⇒ 治本：**打包输出改到仓库外**（新增 `apps/desktop/build-out.mjs`，输出 `os.tmpdir()/yuedu-build/release`，
+  打包完只把 exe 拷回 `release/`）；旧三个 asar 只能等宿主不持句柄时删（不影响使用）。
+- **打包脚本固化**：`dist` = `prepare-dist.mjs && build-out.mjs`（输出仓库外 + exe 拷回）。

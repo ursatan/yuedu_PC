@@ -288,3 +288,27 @@ test('content：rssArticle 实体注入生效（规则可读文章字段）', as
   );
   assert.deepEqual(c.paragraphs, ['我是标题']);
 });
+
+// ---------------------------------------------------------------------------
+// #304：detail 两种入参形态（单篇文章 / feed URL）
+// ---------------------------------------------------------------------------
+
+test('detail：前端传文章 payload（JSON.stringify）⇒ 单章目录，不再把 JSON 当 URL', async () => {
+  const rule = compile({ sortUrl: 'https://api.test/feed', ruleArticles: '.list li', ruleTitle: 'a@title', ruleLink: 'a@href', rulePubDate: '.date@text' });
+  // 前端 fetchDetail 传的是 JSON.stringify(payload)（stores/reader.ts:2062）
+  const payload = { title: '文章一', link: 'https://api.test/a1', order: 0, type: 0 };
+  const engine = new RssEngine();
+  const d = await engine.detail(rule, { action: 'detail', id: JSON.stringify(payload) }, makeCtx(makeHttp({}, [])));
+  assert.equal(d.chapters?.length, 1, '单篇文章 ⇒ 单章目录');
+  assert.equal(d.title, '文章一');
+  assert.equal(d.id, 'https://api.test/a1');
+  assert.equal((d.chapters?.[0]?.payload as { link?: string })?.link, 'https://api.test/a1');
+});
+
+test('detail：纯 URL（feed）⇒ 整源文章列表（对偶：两种形态不落同一位置）', async () => {
+  const rule = compile({ sortUrl: 'https://api.test/feed', ruleArticles: '.list li', ruleTitle: 'a@title', ruleLink: 'a@href' });
+  const engine = new RssEngine();
+  const d = await engine.detail(rule, { action: 'detail', id: 'https://api.test/feed' }, makeCtx(makeHttp({ '/feed': LIST_HTML }, [])));
+  assert.ok((d.chapters?.length ?? 0) === 2, `n=${d.chapters?.length}`);
+  assert.equal(d.title, '测试源', '整源模式标题 = 源名');
+});

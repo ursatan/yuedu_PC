@@ -202,12 +202,56 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     };
   }
 
+  /**
+   * 详情（`detail`）—— **两种入参形态**（`#304`）
+   *
+   * ① **单篇文章**（前端 `fetchDetail` 传 `id: JSON.stringify(payload)`，payload 含 `link`）：
+   *    上游 RSS 点文章是**直接进正文**（`ReadRssActivity`），没有「目录」这一层；本仓阅读器
+   *    走「详情 → 目录 → 正文」，所以这里返回**单章目录**（chapters = [这一篇]）。
+   *    ⚠️ 此前一律把 `req.id` 当 feed URL ⇒ 拿到的是 JSON 串 ⇒ 请求打 JSON ⇒ **点文章必失败**。
+   * ② **feed URL / 空**：订阅源的文章列表（加书架后按「整源」阅读）。
+   */
   async detail(rule: RssSourceRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedDetail> {
     this.assertSupported(rule, ctx.trace.tail(20));
-    // req.id = 上次给出的 feed URL（纯 URL，不是模板）；未传时按 sortUrl 模板求值
+    const p = (typeof req.id === 'string' ? safeJsonParse(req.id) : req.id) as Partial<ChapterPayload> | null;
+
+    // ① 单篇文章（payload 带 link）
+    if (p && typeof p === 'object' && typeof p.link === 'string' && p.link) {
+      const a: ChapterPayload = {
+        origin: rule.sourceUrl,
+        sort: '订阅',
+        title: p.title ?? '',
+        order: typeof p.order === 'number' ? p.order : 0,
+        link: p.link,
+        pubDate: p.pubDate ?? null,
+        description: p.description ?? null,
+        content: p.content ?? null,
+        image: p.image ?? null,
+        type: p.type ?? rule.type,
+        feedUrl: p.feedUrl,
+      };
+      return {
+        id: a.link,
+        kind: 'article',
+        title: a.title || '(无标题)',
+        cover: a.image || rule.sourceIcon || undefined,
+        summary: a.pubDate ?? undefined,
+        meta: { 来源: rule.sourceName || rule.sourceUrl, 分组: rule.sourceGroup ?? '' },
+        chapters: [
+          {
+            title: a.title || '(无标题)',
+            payload: a satisfies ChapterPayload,
+            order: 0,
+            tag: a.pubDate ?? undefined,
+          },
+        ],
+      };
+    }
+
+    // ② feed URL（或空 → 按 sortUrl 模板求值）
     const page = req.page ?? 1;
     const tpl = rule.sortUrl ?? rule.sourceUrl;
-    let feedUrl = req.id;
+    let feedUrl = typeof req.id === 'string' && req.id.startsWith('http') ? req.id : '';
     if (!feedUrl) {
       try {
         const envForId = makeRssEnv(ctx, rule, rule.sourceUrl);
