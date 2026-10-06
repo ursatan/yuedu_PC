@@ -114,6 +114,8 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - 本机**起不了子进程** ⇒ L1 `java.ajax` 恒空（判据 `[ajax:L1] ← 0 len=0`）；**先当环境，别当引擎缺陷**。
 - 沙箱拦 `reg.exe`/`Add-Type`/bash 调 PS；PS 输出要 `Out-File` 落盘再 Read；长驻走 `run_in_background`。
 - ★★ **本机沙箱起不了 Electron**（`#209`：无输出立即退出、CDP 不通、`--version` 都不出）⇒ 桌面端验证走阶梯：纯逻辑抽 `desktop-lib.js` 单测 + Electron **桩**真跑 `main.js`（`main-smoke.test.mjs`）+ 真机自检 `scripts/probe-209-desktop.mjs`。
+- ★★ **源目录与数据目录是两套变量**（`#302`）：`YUEDU_BOOK_DIR`（start-server.bat:96 指 `data/sources/book-482` 用户源工作集）缺省回落**语料目录** `tests/fixtures/sources/book`，**不随 `YUEDU_DATA_DIR` 走** ⇒ 临时实例冒烟必须带全 `BOOK_DIR`/`CMS_DIR`/`DATA_DIR`/`KV_FILE` 4 个变量，否则用户自导源「消失」⇒ 假 `SOURCE_NOT_FOUND`。
+- ★★ **别用 `F:\tmp` 类盘根目录开 SQLite/写文件**（unable to open / EPERM、listen 前奇慢）⇒ 用 `os.tmpdir()`；副本冒烟 finally **别 rmSync 删副本**（Windows 删数千文件可挂十几分钟）。
 
 ### 桌面端（`notes-desktop.md`，`#209`）
 - 三层：`main.js`（系统能力）/ `desktop-lib.js`（纯逻辑可单测）/ `preload.js`（白名单桥 `window.yuedu`）；web 侧 `desktop.ts` 唯一出口，浏览器全降级。

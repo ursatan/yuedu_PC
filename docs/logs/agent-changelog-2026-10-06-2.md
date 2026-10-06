@@ -98,3 +98,48 @@
 
 **下一个可用号 = `#303`；`#211`（RSS）已开工摸底**（上游 `RssSource.kt` 45 字段已提取，
 `Rss.kt`/`RssParserByRule`/`RssParserDefault` 三解析入口已读，详见下一节）。
+
+---
+
+## 2026-10-06 深夜：`#211` 第一批（engine-rss）+ `#303` 登记（D9 存源归一）+ release 归并
+
+### 一、`#211` 第一批：RSS 引擎 default 解析路径闭环（commit 见 git log）
+
+上游精读（全部有源码依据）：`RssSource.kt` 主构造器 **45 字段**逐条清点；解析分支 =
+`RssParserByRule.parseXML` 里 **`ruleArticles` 为空 ⇒ 走 `RssParserDefault`**（只认 RSS2.0 `item`，
+**Atom `entry` 上游不处理**）；`sortUrl` 是**单个 feed URL**（`RssViewModel`：含 `::` 取后段、
+`@js:`/<js> 先执行）**不是分类列表**；`type` 是**源级**字段（0网页/1图片/2视频，文章继承）。
+
+交付：`packages/engine-rss`（`model/rss-source.ts` 45 字段模型 + `detectRssSource`/`compileRssSource`；
+`parser/rss-xml.ts` = RssParserDefault 移植（图片四级优先 thumbnail>enclosure>描述首图>正文首图、
+pubDate 只取直接 TEXT 嵌套跳过、CDATA 剥壳）；`parser/html-text.ts` HTML→段落/抠图/URL 模板；
+`engine.ts` 五动作）。detect 判别 = RSS 特征字段并集（语料 330 个实测 0 个有 sourceKind）。
+facade：`ImportFormat` + `looksRss` + name 链补 `sourceName`；hub 注册 RssEngine；server 依赖接线。
+
+验证：单测 **15/15**（含 330 语料源 detect+compile 全量实测，覆盖率断言 ≥95%）· facade **66/66** ·
+server **71/71** · 端到端冒烟 **15/15**（本地 mock feed + 真 hub：detect 归属 / category / detail→chapters /
+content 内嵌正文与实体解码 / 图片型 type=1 / home 分类 / 无 searchUrl 显式报错）。
+typecheck 全仓 0 错。**能力门控**：webView 型与 ruleArticles/ruleContent 型一律 `UNSUPPORTED_ACTION`
+显式报错（绝不静默跑错）；**剩余批次**：RssParserByRule（236/330 源需要）、searchUrl、订阅 UI。
+
+### 二、`#303` 登记 + `D9`（存源归一，用户 Ask 引出）
+
+用户问「源怎么存」⇒ 盘点出**发布态真缺口**：`main.js` 打包态不设 `YUEDU_DATA_DIR`/`YUEDU_KV_FILE`/
+`YUEDU_IMPORTED_FILE` ⇒ portable 态 `DATA_DIR` 落临时解压目录 ⇒ 用户源/书架 DB/kv **随删随走**
+（cookies.json 已进 userData 是 `#209` 修的，其余没跟上）。登记 `#303`，修法挂 `D9`（A=DATA_DIR→userData
++ 界面源统一 overlay + 485 文件源=批量工作集；B=全迁单文件）。
+
+现状盘点（答用户）：三种存源形态——① 文件源一源一 json（`data/sources/book-482/` 485 个 +
+`apps/server/sources/cms/`，由 `YUEDU_BOOK_DIR`/`YUEDU_CMS_DIR` 指）；② 界面导入/新建/开关/墓碑 =
+`data/imported-sources.json` 覆盖层单文件（148 源 + 14 墓碑，4.3MB）；③ 缺省回落**语料目录**
+`tests/fixtures/sources/book`（502 个）——**源目录与数据目录是两套变量**（今晚 #302 排障刚踩过）。
+语料 RSS 331 个在 `tests/fixtures/sources/rss`。
+
+### 三、工程杂项
+
+- **release 归并**：`release2/`（308MB）与 `release/win-unpacked*`（中间产物）已清；`app.asar` 被系统
+  锁死的残余（`release/win-unpacked`、`win-unpacked.tmp`、`release2` 空壳）**重启电脑后可删**。
+  正确输出目录 = `apps/desktop/release`（package.json `build.directories.output`）。
+- pnpm 新包链接坑复现：新建 workspace 包后 `pnpm install` 报 Already up to date 但链接是空目录 ——
+  清状态文件 + `--ignore-scripts`（esbuild postinstall 同步 spawn 本机 EBUSY 必失败）重链；仍缺的
+  用 `New-Item -ItemType Junction` 手动补。
