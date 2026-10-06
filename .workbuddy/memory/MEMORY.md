@@ -93,7 +93,7 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - **高亮样式 ≠ 全局下划线**（前者 `BookHighlight.style` 自由 JSON；后者 `GlobalReaderPrefs.underlineMode/*`）**互不读写**；旧的**字符串线型必须兼容解析**。
 - 三条：① **删除线走 `background-image` 不走 `text-decoration`** ⇒ 多层 image 的**层序 + size/position/repeat 一一对应**；② 带子类形状只用 `linear-gradient` + **留空 `background-color`**；③ `emphasis` 与下划线**互斥**；`box` 要 `box-decoration-break: clone`；`shadow` 缺字段回落 3/2/2。
 
-### 探针（详版 `notes-probe.md` §D8-B 与第 26~34 条 · 技能 `yuedu-ui-probe`）
+### 探针（详版 `notes-probe.md`（通用 + D8-B）+ `notes-probe-ui.md`（UI/端到端）· 技能 `yuedu-ui-probe`）
 - ★★ **判「inline style 有没有残留」读 `el.style.x`，不读 `getComputedStyle`**（后者**必然假失败**）；`columnWidth` 带单位 ⇒ `parseFloat`。
 - ★★ **别拿「我拼进去的字符串」当 expected**（computed 会规范化，`#258`）⇒ 断言写**语义**，宽度用 **inline** 值兜底。
 - ★ **探针不要并行跑**（互抢 CPU ⇒ 另一个输出为空）。

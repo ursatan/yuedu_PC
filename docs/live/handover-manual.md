@@ -91,7 +91,7 @@ node scripts/baseline.mjs --only "绿柠,星空小说" --concurrency 1 --tag rec
 node scripts/baseline.mjs --diff data/baseline/A.json data/baseline/B.json        # 对比（按 source id 匹配）
 ```
 
-> 跑批量前必读 `notes-ops.md` 的批量纪律（限带宽 · 禁并发）。失败归因顺序见本文 §4.2。
+> 跑批量前必读 `notes-ops.md` 的批量纪律（限带宽 · 禁并发）。失败归因顺序见 [`notes-ops.md`](notes-ops.md)。
 
 ---
 

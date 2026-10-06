@@ -1,7 +1,7 @@
 # 探针完整清单（原始数据，只读）
 
 > 抽取自 docs/live/handover-manual.md 的折叠块（2026-09-28 重构）。
-> 常用探针的用途说明见 ../live/handover-manual.md §4.2。
+> 常用探针的用途说明见 ../live/handover-manual.md §3。
 
 <summary><b>完整探针清单（点击展开）</b></summary>
 
