@@ -1,0 +1,418 @@
+/**
+ * `#209` 主进程冒烟：**用 Electron 桩**把 `main.js` 真跑一遍。
+ *
+ * ## 为什么需要它（而不是只靠真机自检）
+ * 本机（Agent 沙箱）起不了 Electron（无桌面会话，进程秒退无输出），
+ * 但「`main.js` 的模块体能不能跑完 / 启动链有没有走到 `createWindow` / IPC 通道注册了没」
+ * 这些**不需要真窗口**就能判 —— 而且正是最容易出问题的地方：
+ * `#209` 就在这里抓到 `registerRenderer()` **被调用但从未定义**（`git log -S` 确认自首次提交起），
+ * 那句 `ReferenceError` 会把 `whenReady` 的启动链整条打断 ⇒ **桌面端根本打不开窗口**。
+ *
+ * ## 边界（别把绿当成端到端通过）
+ * 桩证明的是「我们的调用序列与参数对」；**窗口真的画出来了 / 托盘真的在任务栏里 /
+ * 快捷键真的被系统接受 / 注册表真的写进去了**，只有 `scripts/probe-209-desktop.mjs`
+ * （真 Electron + 真注册表读取）与用户手工双击能证明。
+ *
+ * 跑法：`pnpm --filter @yuedu/desktop test`
+ */
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import Module from 'node:module';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+
+/* =========================================================================
+ * 桩：只实现 main.js 真正用到的那些面
+ * ========================================================================= */
+
+function makeElectronStub(ctx) {
+  const handlers = new Map();
+  const listeners = new Map();
+  const windows = [];
+
+  const push = (map, key, fn) => {
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(fn);
+  };
+  const makeEmitter = () => {
+    const ls = new Map();
+    return {
+      _ls: ls,
+      on(ev, fn) { push(ls, ev, fn); return this; },
+      once(ev, fn) {
+        const wrapped = (...a) => { this.off(ev, wrapped); fn(...a); };
+        return this.on(ev, wrapped);
+      },
+      off(ev, fn) {
+        const arr = ls.get(ev) || [];
+        const i = arr.indexOf(fn);
+        if (i >= 0) arr.splice(i, 1);
+        return this;
+      },
+      emit(ev, ...a) { for (const fn of [...(ls.get(ev) || [])]) fn(...a); },
+    };
+  };
+
+  class FakeWebContents {
+    constructor(win) {
+      this.win = win;
+      this.em = makeEmitter();
+      this.sent = [];
+    }
+    on(...a) { this.em.on(...a); return this; }
+    once(...a) { this.em.once(...a); return this; }
+    emit(...a) { this.em.emit(...a); }
+    send(channel, ...args) {
+      this.sent.push({ channel, args });
+      ctx.sends.push({ channel, args });
+    }
+    setWindowOpenHandler() {}
+    setUserAgent() {}
+    executeJavaScript() { return Promise.resolve('<html></html>'); }
+    getURL() { return this.win.url || 'about:blank'; }
+    get session() { return {}; }
+  }
+
+  class FakeBrowserWindow {
+    constructor(opts = {}) {
+      this.opts = opts;
+      this.em = makeEmitter();
+      this.webContents = new FakeWebContents(this);
+      this._visible = !!opts.show;
+      this.url = '';
+      this.destroyed = false;
+      windows.push(this);
+      ctx.windows.push(this);
+    }
+    loadURL(url) {
+      this.url = url;
+      // 真实 Electron 在加载完成后发 ready-to-show；main.js 靠它 show()
+      queueMicrotask(() => this.em.emit('ready-to-show'));
+      return Promise.resolve();
+    }
+    show() { this._visible = true; this.em.emit('show'); }
+    hide() { this._visible = false; this.em.emit('hide'); }
+    isVisible() { return this._visible; }
+    isMinimized() { return false; }
+    restore() {}
+    focus() {}
+    destroy() { this.destroyed = true; }
+    on(...a) { this.em.on(...a); return this; }
+    once(...a) { this.em.once(...a); return this; }
+    emit(...a) { this.em.emit(...a); }
+    static getAllWindows() { return windows.filter((w) => !w.destroyed); }
+  }
+
+  class FakeTray {
+    constructor(image) {
+      ctx.trayCreated = true;
+      ctx.trayImage = image;
+      this.em = makeEmitter();
+    }
+    setToolTip(t) { ctx.trayTooltip = t; }
+    setContextMenu(menu) { ctx.trayMenu = menu; }
+    on(...a) { this.em.on(...a); return this; }
+    displayBalloon(b) { ctx.balloons.push(b); }
+  }
+
+  const app = {
+    isPackaged: false,
+    whenReady: () => ctx.ready,
+    on(ev, fn) { push(listeners, ev, fn); return app; },
+    emit(ev, ...a) { for (const fn of [...(listeners.get(ev) || [])]) fn(...a); },
+    quit() {
+      ctx.quitCalled = true;
+      app.emit('before-quit');
+      app.emit('will-quit');
+    },
+    getPath(name) { return ctx.paths[name] ?? ctx.paths.userData; },
+    getAppPath: () => ctx.repoRoot,
+    requestSingleInstanceLock: () => true,
+    getLoginItemSettings: () => ({ openAtLogin: false }),
+    setLoginItemSettings: (o) => { ctx.loginItemSet = o; },
+    setAppUserModelId: () => {},
+  };
+
+  const electron = {
+    app,
+    BrowserWindow: FakeBrowserWindow,
+    ipcMain: {
+      handle(ch, fn) { handlers.set(ch, fn); },
+      on(ch, fn) { push(listeners, 'ipc:' + ch, fn); },
+    },
+    session: {},
+    shell: { openExternal() {} },
+    Tray: FakeTray,
+    Menu: { buildFromTemplate: (template) => ({ items: template, template }) },
+    nativeImage: { createFromPath: (p) => ({ __path: p }) },
+    globalShortcut: {
+      register(acc, fn) { ctx.shortcutRegistered = acc; ctx.shortcutFn = fn; return ctx.registerResult; },
+      isRegistered: (acc) => ctx.registerResult && acc === ctx.shortcutRegistered,
+      unregisterAll() { ctx.shortcutRegistered = null; },
+    },
+    dialog: { showOpenDialog: async () => ctx.dialogResult },
+  };
+
+  return { electron, handlers, listeners, windows, app };
+}
+
+const waitFor = async (pred, timeoutMs, what) => {
+  const t0 = Date.now();
+  for (;;) {
+    if (pred()) return true;
+    if (Date.now() - t0 > timeoutMs) throw new Error(`等待超时（${timeoutMs}ms）：${what}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+};
+
+/* =========================================================================
+ * 环境准备（**一律用临时目录**：不碰用户 3000 端口、不碰仓库 data/）
+ * ========================================================================= */
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yuedu-209-main-'));
+
+/** 假服务端：只回答 main.js 真正会打的两个口，并**记录**渲染桥注册请求 */
+const seen = { engines: 0, renderer: [], other: [] };
+const server = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => { body += d; });
+  req.on('end', () => {
+    if (req.method === 'GET' && req.url === '/api/engines') {
+      seen.engines++;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('[]');
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/api/internal/renderer') {
+      let j = null;
+      try { j = JSON.parse(body); } catch { /* 非 JSON 就是不合规，下面断言会暴露 */ }
+      seen.renderer.push(j);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, renderBridgePort: (j && j.port) || 0 }));
+      return;
+    }
+    seen.other.push(`${req.method} ${req.url}`);
+    res.writeHead(404);
+    res.end('nope');
+  });
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const stubPort = server.address().port;
+
+/** 待打开的本地书（内容无所谓，main.js 只按字节搬运） */
+const bookPath = path.join(tmp, '测试书.txt');
+fs.writeFileSync(bookPath, '第一章 起\n' + '正文内容。'.repeat(500) + '\n', 'utf8');
+
+const ctx = {
+  ready: null,
+  paths: { userData: path.join(tmp, 'userData'), exe: 'C:\\fake\\electron.exe' },
+  repoRoot: path.resolve(import.meta.dirname, '..', '..', '..'),
+  windows: [],
+  sends: [],
+  balloons: [],
+  registerResult: true,
+  dialogResult: { canceled: false, filePaths: [bookPath] },
+  quitCalled: false,
+};
+ctx.ready = new Promise((r) => { ctx._resolveReady = r; });
+
+const { electron, handlers, listeners, windows } = makeElectronStub(ctx);
+
+const savedArgv = process.argv.slice();
+const savedEnv = { ...process.env };
+const origLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === 'electron') return electron;
+  // 绝不能真 spawn（会去拉服务端、写用户数据）——桩掉它，同时记录调用便于断言
+  if (request === 'node:child_process') {
+    return { spawn: (...args) => { ctx.spawnArgs = args; return { pid: 4242, on() {}, kill() {} }; } };
+  }
+  return origLoad.apply(this, arguments);
+};
+
+process.env.PORT = String(stubPort);
+process.env.YUEDU_DESKTOP_PREFS = path.join(tmp, 'desktop-prefs.json');
+process.env.YUEDU_ALLOW_MULTI_INSTANCE = '1';
+process.env.YUEDU_SELFCHECK = path.join(tmp, 'selfcheck.json');
+// 桩测试不需要等导入宽限期（真探针才需要），否则白等 4 秒
+process.env.YUEDU_SELFCHECK_GRACE_MS = '0';
+delete process.env.ELECTRON_RUN_AS_NODE;
+// 双击打开 = 路径在 argv 里（开发态形态：electron . book.txt）
+process.argv = [savedArgv[0], '.', bookPath];
+
+require('../main.js');
+ctx._resolveReady();
+
+after(() => {
+  Module._load = origLoad;
+  process.argv = savedArgv;
+  for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
+  Object.assign(process.env, savedEnv);
+  server.close();
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* 临时目录，删不掉也无所谓 */ }
+});
+
+/* =========================================================================
+ * 断言
+ * ========================================================================= */
+
+test('启动链走到了开窗（`registerRenderer` 那类「打断启动」的缺陷会在这里红）', async () => {
+  await waitFor(() => ctx.windows.length > 0, 5000, 'main.js 没有创建任何窗口');
+  assert.equal(ctx.windows.length, 1, '正常启动应恰好 1 个主窗口（渲染桥窗口是按需创建的）');
+  assert.equal(ctx.windows[0].url, `http://127.0.0.1:${stubPort}`, '主窗口应加载本机服务地址');
+  assert.equal(ctx.windows[0].isVisible(), true, 'ready-to-show 之后必须真的显示出来');
+});
+
+test('★ 桌面能力真的被建起来：托盘 + 全局快捷键', async () => {
+  await waitFor(() => ctx.trayCreated === true, 3000, '托盘未创建（assets/tray.png 存在吗？）');
+  assert.match(String(ctx.trayImage?.__path ?? ''), /assets[\\/]tray\.png$/);
+  assert.equal(ctx.trayTooltip, '阅读 YueDu');
+  assert.equal(ctx.shortcutRegistered, 'CommandOrControl+Shift+Y', '默认快捷键应来自 desktop-lib 的 DEFAULT_PREFS');
+});
+
+test('★ 渲染桥端口真的 POST 给了服务端（这是 `registerRenderer` 修好之前做不到的事）', async () => {
+  await waitFor(() => seen.renderer.length > 0, 5000, '没有收到 /api/internal/renderer 的注册请求');
+  assert.ok(seen.engines > 0, '先要探测服务（GET /api/engines）才会去注册');
+  assert.equal(seen.renderer.length, 1);
+  const port = seen.renderer[0]?.port;
+  assert.equal(typeof port, 'number');
+  assert.ok(port > 0 && port !== stubPort, `注册的应是渲染桥端口（≠ 服务端口 ${stubPort}），实际 ${port}`);
+  // 注册失败必须留痕 ⇒ 这条走的是成功路径，不该出现其它未预期的请求
+  assert.deepEqual(seen.other, [], `不该有别的请求：${JSON.stringify(seen.other)}`);
+});
+
+test('IPC 通道齐备（界面调用前先确认「口子都开着」）', () => {
+  const need = [
+    'yuedu:ensure-server', 'yuedu:login',
+    'yuedu:desktop-status', 'yuedu:desktop-prefs-get', 'yuedu:desktop-prefs-set',
+    'yuedu:open-local-book', 'yuedu:file-assoc-set', 'yuedu:auto-launch-set', 'yuedu:toggle-window',
+  ];
+  for (const ch of need) assert.ok(handlers.has(ch), `缺 IPC handle：${ch}`);
+  assert.ok((listeners.get('ipc:yuedu:renderer-ready') || []).length > 0, '缺 yuedu:renderer-ready 的 on 监听');
+});
+
+test('★ 双击 txt：argv 里的文件经「渲染进程握手」后真的被送进去（字节原样）', async () => {
+  // 握手前先看：这时文件应还攒在待发队列里（渲染进程没就绪就不能发）
+  assert.ok(!ctx.sends.some((s) => s.channel === 'yuedu:open-files'), '渲染进程未握手前不该发送');
+  for (const fn of listeners.get('ipc:yuedu:renderer-ready') || []) fn();
+  await waitFor(() => ctx.sends.some((s) => s.channel === 'yuedu:open-files'), 2000, '握手后仍未把书文件交给渲染进程');
+  const msg = ctx.sends.find((s) => s.channel === 'yuedu:open-files');
+  const files = msg.args[0];
+  assert.equal(files.length, 1);
+  assert.equal(files[0].name, '测试书.txt');
+  assert.equal(files[0].path, bookPath);
+  // 字节原样：前端要拿它构造 File 上传，差一个字节都算坏
+  assert.deepEqual(Buffer.from(files[0].data), fs.readFileSync(bookPath));
+  assert.equal(files[0].bytes, fs.statSync(bookPath).size);
+});
+
+test('菜单「打开本地书籍」走的是同一条路（不是另开一套导入）', async () => {
+  const r = await handlers.get('yuedu:open-local-book')();
+  assert.equal(r.ok, true);
+  assert.equal(r.sent, 1);
+  const sends = ctx.sends.filter((s) => s.channel === 'yuedu:open-files');
+  assert.equal(sends.length, 2, '第二次发送应是菜单挑的那个文件');
+});
+
+test('开发态**拒绝**注册文件关联 / 开机自启（不许把 electron.exe 写进用户系统）', async () => {
+  const fa = await handlers.get('yuedu:file-assoc-set')(null, true);
+  assert.equal(fa.ok, false);
+  assert.equal(fa.supported, false);
+  assert.match(fa.error, /开发态/);
+  const al = await handlers.get('yuedu:auto-launch-set')(null, true);
+  assert.equal(al.ok, false);
+  assert.equal(al.supported, false);
+  assert.equal(ctx.loginItemSet, undefined, '开发态不该调 setLoginItemSettings');
+});
+
+test('状态查询把「真实状态」交出去（托盘 ok / 快捷键 ok+held / 打包能力 sup）', async () => {
+  const st = await handlers.get('yuedu:desktop-status')();
+  assert.deepEqual(st.tray, { ok: true, icon: path.join(import.meta.dirname, '..', 'assets', 'tray.png') });
+  assert.equal(st.shortcut.ok, true);
+  assert.equal(st.shortcut.held, true, 'register 与 isRegistered 两个判据必须一致');
+  assert.equal(st.shortcut.accelerator, 'CommandOrControl+Shift+Y');
+  assert.equal(st.fileAssoc.supported, false);
+  assert.equal(st.autoLaunch.supported, false);
+  assert.equal(st.singleInstance.allowedMulti, true);
+  assert.ok(String(st.versions.electron ?? '').length >= 0);
+});
+
+test('偏好写入**真的落盘**（改一项后再读回来是新的）', async () => {
+  const r = await handlers.get('yuedu:desktop-prefs-set')(null, { minimizeToTray: true, closeToTray: false });
+  assert.equal(r.ok, true);
+  assert.equal(r.prefs.minimizeToTray, true);
+  assert.equal(r.prefs.closeToTray, false);
+  const onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
+  assert.equal(onDisk.minimizeToTray, true);
+  assert.equal(onDisk.closeToTray, false);
+  // 非法值不许写进去，且必须留告警
+  const bad = await handlers.get('yuedu:desktop-prefs-set')(null, { shortcut: 'Y' });
+  assert.equal(bad.prefs.shortcut, 'CommandOrControl+Shift+Y');
+  assert.ok(bad.warnings.some((w) => w.includes('快捷键')), `应有快捷键告警：${JSON.stringify(bad.warnings)}`);
+});
+
+test('★ 「点 X 收进托盘」：拦得住窗口关闭，并落一次托盘气泡提示', async () => {
+  // 前置：上一条测试把 closeToTray 关掉了 —— 这里**显式**开回来（否则测的是另一条分支）
+  const pre = await handlers.get('yuedu:desktop-prefs-set')(null, { closeToTray: true });
+  assert.equal(pre.prefs.closeToTray, true);
+  const win = windows[0];
+  let prevented = false;
+  win.emit('close', { preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true, 'closeToTray 开启且托盘存在时必须拦住关闭');
+  assert.equal(win.isVisible(), false, '拦住之后要真的收起来');
+  assert.equal(ctx.balloons.length, 1, '第一次收起要弹一次托盘气泡（不然用户以为程序没了）');
+  assert.match(ctx.balloons[0].content, /托盘/);
+  // 偏好里记下「已经提示过」⇒ 第二次不再打扰
+  const onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
+  assert.equal(onDisk.trayHintShown, true);
+  win.emit('close', { preventDefault: () => { prevented = true; } });
+  assert.equal(ctx.balloons.length, 1, '提示只弹一次');
+});
+
+test('关掉 closeToTray 之后不再拦关闭（开关真的是开关）', async () => {
+  const win = windows[0];
+  const pre = await handlers.get('yuedu:desktop-prefs-set')(null, { closeToTray: false });
+  assert.equal(pre.prefs.closeToTray, false);
+  let prevented = false;
+  win.emit('close', { preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, false);
+  // 复位，免得影响后面的测试（自检报告里 closeToTray 仍是 true）
+  await handlers.get('yuedu:desktop-prefs-set')(null, { closeToTray: true });
+});
+
+test('退出时不再拦截关闭（否则点「退出」只会把窗口又收起来）', () => {
+  const win = windows[0];
+  // 真实顺序是 before-quit → 关窗口 → will-quit；置位必须在**第一步**
+  for (const fn of listeners.get('before-quit') || []) fn();
+  assert.ok((listeners.get('before-quit') || []).length > 0, 'main.js 必须监听 before-quit 才能及时放行关闭');
+  let prevented = false;
+  win.emit('close', { preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, false);
+});
+
+test('自检出口写出的 JSON 与上面看到的事实一致（探针就是读它）', async () => {
+  await waitFor(() => fs.existsSync(process.env.YUEDU_SELFCHECK), 8000, 'selfcheck.json 未产出');
+  const rep = JSON.parse(fs.readFileSync(process.env.YUEDU_SELFCHECK, 'utf8'));
+  assert.equal(rep.ok, true);
+  assert.equal(rep.port, stubPort);
+  assert.equal(rep.tray.ok, true);
+  assert.equal(rep.shortcut.ok, true);
+  assert.equal(rep.shortcut.held, true);
+  assert.equal(rep.argvBookFiles.length, 1);
+  assert.equal(path.basename(rep.argvBookFiles[0]), '测试书.txt');
+  assert.equal(rep.prefsFile, process.env.YUEDU_DESKTOP_PREFS);
+  /**
+   * ★ 这里断言 `isElectron === false` 是**故意的**：本测试跑在普通 node 下（Electron 被桩掉了），
+   *   报告里的 `versions.electron` 因此缺失、`isElectron` 为 false。
+   *   而 `probe-209-desktop.mjs` 断言的是 `true` —— 同一条判据在两侧都写了一次，
+   *   正好证明「报告是不是真 Electron 写出来的」这个区分是有效的。
+   */
+  assert.equal(rep.isElectron, false);
+  assert.equal(typeof rep.versions.node, 'string');
+  await waitFor(() => ctx.quitCalled === true, 3000, '自检后应主动退出');
+});

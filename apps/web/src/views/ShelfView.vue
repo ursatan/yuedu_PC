@@ -17,7 +17,8 @@ import { useReaderStore, itemKey, type ShelfBook } from '../stores/reader';
 // `#207` 整本下载中心（缓存/离线任务视图）
 import { useDownloadsStore } from '../stores/downloads';
 // `#202` 本地书导入（txt/epub）：文件放服务端，正文按偏移/章节现取
-import { LOCAL_TAG, localBookPayload } from '@yuedu/core/contract';
+// `#209`：主键式子抽到 `utils/local-book-key.ts`（双击打开也要用它，**不许抄第二份**）
+import { localBookUrlOf } from '../utils/local-book-key';
 import { encodeItemKey } from '../utils/user-map';
 import { importLocalBookFile } from '../user-data';
 import {
@@ -84,12 +85,9 @@ const pendingLocalFiles = ref<File[]>([]);
 const localImportResult = ref<{ ok: string[]; bad: string[] } | null>(null);
 
 /**
- * `bookUrl`（服务端主键）由前端算：`encodeItemKey(itemKey(origin, payload))`。
+ * `bookUrl`（服务端主键）由前端算 —— 算法在 `utils/local-book-key.ts`（全仓唯一那份）。
  * 与 `contractToShelfBook()` 读回时的算法**完全对称** —— 这是「本地书也能记住读到第几章」的前提。
  */
-function localBookUrlOf(fileName: string): string {
-  return encodeItemKey(itemKey(LOCAL_TAG, localBookPayload(fileName)));
-}
 
 /** 文件去重键：同名 + 同大小 + 同修改时间视为同一个文件（两次挑到同一文件不该导入两遍） */
 function fileSig(f: File): string {

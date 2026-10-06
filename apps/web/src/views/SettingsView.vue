@@ -24,6 +24,12 @@ import {
   type DirectLinkState, type DirectLinkTestOutcome,
 } from '../api';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+// `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
+import {
+  isDesktop, getDesktopStatus, setDesktopPrefs, setFileAssoc, setAutoLaunch,
+  toggleMainWindow, pickAndOpenLocalBook,
+  type DesktopStatus, type DesktopPrefs,
+} from '../desktop';
 
 const st = useSourcesStore();
 const reader = useReaderStore();
@@ -203,11 +209,123 @@ const SECTIONS = [
   { id: 'backup', name: '数据备份' },
   // `#208` ⑤：源分享（直链上传规则 —— 决定「分享口令」把源文件传到哪个网盘）
   { id: 'share', name: '源分享' },
+  /**
+   * `#209`：**桌面端专属**分区（托盘/快捷键/文件关联/开机自启）。
+   * ★ 浏览器里连导航项都不渲染 —— 这些能力浏览器做不到，摆一堆点了没反应的开关
+   *   就是 `#298c` 那类「能点但不能用」的缺陷。判断依据是外壳是否注入 `window.yuedu`。
+   */
+  ...(isDesktop() ? [{ id: 'desktop', name: '桌面端' }] : []),
   { id: 'about', name: '关于' },
 ];
 const section = ref('appearance');
 function go(s: string) {
   section.value = s;
+}
+
+/* ------------------------------------------------------------------ *
+ * `#209` 桌面端（托盘 / 全局快捷键 / 文件关联 / 开机自启）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 桌面端状态。**全部来自主进程**（`window.yuedu.desktopStatus()`）——
+ * 「快捷键到底抢到没有」「注册表写过没有」「托盘建起来没有」这三件事只有外壳知道，
+ * 界面**不自己推断**（按「是不是打包版」推出来的口径迟早和真实情况不一致）。
+ */
+const desk = ref<DesktopStatus | null>(null);
+const deskBusy = ref<'' | 'refresh' | 'shortcut' | 'assoc' | 'autolaunch'>('');
+const deskMsg = ref<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+/**
+ * 快捷键输入框。
+ * ★ 用**草稿值**、点「应用」才提交：每敲一个字符就重注册会在输入过程中反复抢键
+ *   （还会把中间态写进配置文件）。
+ */
+const deskShortcutDraft = ref('');
+
+async function refreshDesktop(): Promise<void> {
+  const p = getDesktopStatus();
+  if (!p) return;
+  deskBusy.value = 'refresh';
+  try {
+    const st = await p;
+    desk.value = st;
+    deskShortcutDraft.value = st.prefs.shortcut;
+  } catch (e) {
+    deskMsg.value = { kind: 'err', text: `读取桌面端状态失败：${e instanceof Error ? e.message : String(e)}` };
+  } finally {
+    deskBusy.value = '';
+  }
+}
+
+/** 改偏好。写完**回读主进程的结论** —— 写进配置 ≠ 真的生效（尤其快捷键） */
+async function patchDesktop(patch: Partial<DesktopPrefs>): Promise<void> {
+  const p = setDesktopPrefs(patch);
+  if (!p) return;
+  const r = await p;
+  if (desk.value) {
+    desk.value = { ...desk.value, prefs: r.prefs, shortcut: r.shortcut, prefsWarnings: r.warnings };
+  }
+  deskMsg.value = r.ok
+    ? (r.warnings.length ? { kind: 'warn', text: r.warnings.join('；') } : null)
+    : { kind: 'err', text: `保存失败：${r.error || '未知原因'}` };
+}
+
+async function applyDesktopShortcut(): Promise<void> {
+  const v = deskShortcutDraft.value.trim();
+  if (!v) {
+    deskMsg.value = { kind: 'warn', text: '请先填一个组合键，例如 Control+Shift+Y' };
+    return;
+  }
+  deskBusy.value = 'shortcut';
+  try {
+    await patchDesktop({ shortcut: v });
+    // 结论看主进程报的 ok / held（两个判据），不看我们刚输入了什么
+    const sc = desk.value?.shortcut;
+    if (!sc || !sc.enabled) return;
+    if (sc.ok && sc.held) deskMsg.value = { kind: 'ok', text: `快捷键 ${sc.accelerator} 已生效（在任意窗口按它都能唤出/收起阅读）` };
+    else deskMsg.value = { kind: 'err', text: `快捷键 ${sc.accelerator} 未生效：${sc.reason}` };
+  } finally {
+    deskBusy.value = '';
+  }
+}
+
+async function toggleFileAssoc(on: boolean): Promise<void> {
+  deskBusy.value = 'assoc';
+  try {
+    const p = setFileAssoc(on);
+    if (!p) return;
+    const r = await p;
+    if (!r.supported) { deskMsg.value = { kind: 'warn', text: r.error || '当前环境不支持注册文件关联' }; return; }
+    if (r.ok) {
+      deskMsg.value = {
+        kind: 'ok',
+        text: on
+          ? `已注册（${r.enabled ? '写入' : ''}${r.done}/${r.total} 条）。本程序已出现在「打开方式」里 —— 想设为默认，请在资源管理器里右键某个 txt → 打开方式 → 始终使用此应用。`
+          : `已注销（清除 ${r.done}/${r.total} 条）。只删了本程序写入的项，没有动其它程序。`,
+      };
+    } else {
+      const bad = (r.results || []).filter((x) => !x.ok).map((x) => `${x.key}：${x.detail}`).join('；');
+      deskMsg.value = { kind: 'err', text: `操作未完成（已做 ${r.done}/${r.total} 条，遇到第一条失败就停了）：${bad || '未知原因'}` };
+    }
+    await refreshDesktop();
+  } finally {
+    deskBusy.value = '';
+  }
+}
+
+async function toggleAutoLaunch(on: boolean): Promise<void> {
+  deskBusy.value = 'autolaunch';
+  try {
+    const p = setAutoLaunch(on);
+    if (!p) return;
+    const r = await p;
+    if (!r.supported) { deskMsg.value = { kind: 'warn', text: r.error || r.reason || '当前环境不支持开机自启' }; return; }
+    deskMsg.value = r.ok
+      ? { kind: 'ok', text: on ? '已设置开机自启（下次登录 Windows 时自动打开）' : '已取消开机自启' }
+      : { kind: 'err', text: `系统未接受该设置：${r.error || '未知原因'}` };
+    await refreshDesktop();
+  } finally {
+    deskBusy.value = '';
+  }
 }
 
 const serverOk = ref<boolean | null>(null);
@@ -222,6 +340,8 @@ async function ping() {
 onMounted(async () => {
   void st.loadMeta();
   void ping();
+  // `#209`：桌面端状态只在桌面端外壳里有意义（浏览器下 `desk` 保持 null，分区也不渲染）
+  if (isDesktop()) void refreshDesktop();
 });
 
 function clearWatch() {
@@ -1237,6 +1357,157 @@ watch(section, (s) => {
         </div>
       </template>
 
+      <!-- 桌面端（`#209`）—— 浏览器下连导航项都没有，这里不会渲染 -->
+      <template v-else-if="section === 'desktop'">
+        <h3>桌面端</h3>
+        <div class="sh-sub">
+          Electron 外壳提供的系统能力：托盘 / 全局快捷键 / 文件关联 / 开机自启。
+          这些能力浏览器做不到，所以浏览器访问时整个分区都不出现。
+        </div>
+
+        <div v-if="!desk" class="wd-msg warn" data-desk-loading>
+          正在读取桌面端状态…（若一直停在这里，说明外壳没把状态交上来，可看 `server.log`）
+        </div>
+
+        <template v-else>
+          <!-- 托盘 -->
+          <div class="setting-row">
+            <div class="setting-info">
+              <b>系统托盘</b>
+              <span v-if="desk.tray.ok">已就绪：双击托盘图标把窗口叫回来；右键是菜单（显示/隐藏、打开本地书、桌面端设置、退出）</span>
+              <span v-else class="desk-bad">未就绪：{{ desk.tray.reason }}（此时代码**不会**拦截窗口关闭 —— 否则窗口收起来就找不回来了）</span>
+            </div>
+            <span class="tag" :class="desk.tray.ok ? 'green' : 'red'" data-desk-tray>{{ desk.tray.ok ? '就绪' : '不可用' }}</span>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <b>点「关闭」时收进托盘</b>
+              <span>关掉窗口但程序继续跑（后台朗读/下载不中断）；从托盘菜单点「退出」才是真退出</span>
+            </div>
+            <div class="setting-input">
+              <label class="rr-global">
+                <input
+                  type="checkbox" data-desk-close-tray :checked="desk.prefs.closeToTray"
+                  @change="patchDesktop({ closeToTray: ($event.target as HTMLInputElement).checked })"
+                />启用
+              </label>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <b>点「最小化」时收进托盘</b>
+              <span>默认**不开**：Windows 用户对「最小化」的预期就是进任务栏，改了会变成「最小化后找不到了」</span>
+            </div>
+            <div class="setting-input">
+              <label class="rr-global">
+                <input
+                  type="checkbox" data-desk-min-tray :checked="desk.prefs.minimizeToTray"
+                  @change="patchDesktop({ minimizeToTray: ($event.target as HTMLInputElement).checked })"
+                />启用
+              </label>
+            </div>
+          </div>
+
+          <!-- 全局快捷键 -->
+          <div class="setting-row">
+            <div class="setting-info">
+              <b>全局快捷键</b>
+              <span v-if="desk.shortcut.enabled && desk.shortcut.ok && desk.shortcut.held">已生效：{{ desk.shortcut.accelerator }}（焦点在任意窗口时都能唤出/收起阅读）</span>
+              <span v-else-if="desk.shortcut.enabled" class="desk-bad">未生效：{{ desk.shortcut.reason }}</span>
+              <span v-else>已关闭</span>
+            </div>
+            <div class="setting-input" style="display: flex; gap: 8px; align-items: center">
+              <input
+                v-model="deskShortcutDraft" data-desk-shortcut spellcheck="false"
+                style="width: 190px" placeholder="Control+Shift+Y"
+              />
+              <button class="btn sm" data-desk-shortcut-apply :disabled="deskBusy === 'shortcut'" @click="applyDesktopShortcut">
+                {{ deskBusy === 'shortcut' ? '应用中…' : '应用' }}
+              </button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <b>启用全局快捷键</b>
+              <span>关掉后不占用任何组合键（与别的软件冲突时先关这里）。写法和 Electron 一致：`Control+Shift+Y`、`CommandOrControl+Alt+K` 这类</span>
+            </div>
+            <div class="setting-input">
+              <label class="rr-global">
+                <input
+                  type="checkbox" data-desk-shortcut-enabled :checked="desk.prefs.shortcutEnabled"
+                  @change="patchDesktop({ shortcutEnabled: ($event.target as HTMLInputElement).checked })"
+                />启用
+              </label>
+            </div>
+          </div>
+
+          <!-- 文件关联 -->
+          <div class="setting-row">
+            <div class="setting-info">
+              <b>文件关联（双击 txt / epub 直接打开）</b>
+              <span v-if="!desk.fileAssoc.supported" class="desk-bad">{{ desk.fileAssoc.reason }}</span>
+              <span v-else>
+                注册后本程序出现在「打开方式」列表里。<b>不会</b>抢走 .txt 的默认程序 ——
+                想设为默认请到资源管理器右键某个 txt → 打开方式 → 始终使用此应用。
+              </span>
+            </div>
+            <div class="setting-input" style="display: flex; gap: 8px; align-items: center">
+              <span class="tag" :class="desk.fileAssoc.registered ? 'green' : ''" data-desk-assoc-state>
+                {{ desk.fileAssoc.registered === true ? '已注册' : desk.fileAssoc.registered === false ? '未注册' : '不可用' }}
+              </span>
+              <button class="btn sm" data-desk-assoc-on :disabled="!desk.fileAssoc.supported || deskBusy === 'assoc'" @click="toggleFileAssoc(true)">注册</button>
+              <button
+                class="btn sm danger" data-desk-assoc-off
+                :disabled="!desk.fileAssoc.supported || deskBusy === 'assoc' || desk.fileAssoc.registered !== true"
+                @click="toggleFileAssoc(false)"
+              >注销</button>
+            </div>
+          </div>
+
+          <!-- 开机自启 -->
+          <div class="setting-row">
+            <div class="setting-info">
+              <b>开机自启</b>
+              <span v-if="!desk.autoLaunch.supported" class="desk-bad">{{ desk.autoLaunch.reason }}</span>
+              <span v-else>登录 Windows 后自动打开阅读（便携版记录的是**原始 exe** 的路径；把 exe 挪走会让它失效，重新打开一次即可）</span>
+            </div>
+            <div class="setting-input">
+              <label class="rr-global">
+                <input
+                  type="checkbox" data-desk-autolaunch :checked="desk.autoLaunch.openAtLogin"
+                  :disabled="!desk.autoLaunch.supported || deskBusy === 'autolaunch'"
+                  @change="toggleAutoLaunch(($event.target as HTMLInputElement).checked)"
+                />启用
+              </label>
+            </div>
+          </div>
+
+          <!-- 快捷动作 -->
+          <div class="setting-row">
+            <div class="setting-info"><b>打开本地书籍</b><span>挑 txt / epub 直接导入并阅读（与双击打开走同一条路）</span></div>
+            <div class="setting-input" style="display: flex; gap: 8px">
+              <button class="btn sm" data-desk-open-local @click="pickAndOpenLocalBook()">📄 选择文件…</button>
+              <button class="btn sm" data-desk-hide-window @click="toggleMainWindow(false)">收进托盘</button>
+              <button class="btn sm" data-desk-show-window @click="toggleMainWindow(true)">显示窗口</button>
+            </div>
+          </div>
+
+          <div v-if="deskMsg" class="wd-msg" :class="deskMsg.kind" data-desk-msg>{{ deskMsg.text }}</div>
+          <div v-if="desk.prefsWarnings.length" class="wd-msg warn" data-desk-warnings>
+            设置文件里有 {{ desk.prefsWarnings.length }} 处被忽略/回落：{{ desk.prefsWarnings.join('；') }}
+          </div>
+
+          <div class="hint" style="margin-top: 12px">
+            程序路径 <code class="mono">{{ desk.paths.portableExe || desk.paths.exe }}</code><br />
+            设置文件 <code class="mono">{{ desk.prefsFile }}</code><br />
+            Electron {{ desk.versions.electron || '—' }} · Node {{ desk.versions.node }}
+          </div>
+        </template>
+      </template>
+
       <!-- 关于 -->
       <template v-else>
         <div class="about-box">
@@ -1327,6 +1598,8 @@ watch(section, (s) => {
  * 与既有 `.setting-row` 的区别：那两个分区是**表单网格**（标签 + 控件）而不是
  * 「一行一件事」，所以不复用 `.setting-row`（复用它会让标签被挤成 200px 宽的一列）。 */
 .hint { font-size: 11.5px; color: var(--muted); line-height: 1.7; }
+/* `#209` 桌面端分区：把「未生效/不可用」的原因染成告警色（这些原因必须看得见，不能只落日志） */
+.desk-bad { color: var(--orange); }
 .hint code, .sh-sub code {
   font-family: var(--mono); font-size: 11px;
   background: var(--bg-3); border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px;

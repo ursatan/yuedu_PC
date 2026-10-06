@@ -1,0 +1,253 @@
+/**
+ * `#209` 桌面端（Electron 外壳）能力桥。
+ *
+ * ## 三层各自的职责（照 `porting-roadmap.md` §1 的架构事实）
+ * · **主进程**（`apps/desktop/main.js`）：托盘 / 全局快捷键 / 读本地文件 / 注册表 / 开机自启；
+ * · **preload**（`apps/desktop/preload.js`）：把上面那些收成白名单，挂到 `window.yuedu`；
+ * · **本文件**：界面侧的唯一出口 —— 浏览器里 `window.yuedu` 不存在 ⇒ 全部降级为「不支持」。
+ *
+ * ## 两条纪律
+ * ① **能藏就藏**：浏览器下整个「桌面端」设置分区都不渲染（`isDesktop()`）。
+ *    给一堆点了没反应的按钮 = `#298c` 那类「能点但不能用」的缺陷；
+ * ② **不猜能力**：文件关联 / 开机自启是否可用**由主进程报**（`supported`），
+ *    界面不按「是不是打包版」自己推断 —— 推断出来的口径迟早和真实情况不一致。
+ *
+ * ## 双击打开为什么不在这里读文件
+ * 渲染进程**没有**本地文件系统权限（`contextIsolation: true`），文件字节是主进程读好送过来的。
+ * 而**入库主键必须由前端算**（`#202` 不变量 ①）⇒ 前端收到的必须是「文件名 + 字节」，
+ * 用完 `utils/local-book-key.ts` 与书架导入**同一条式子**算 key，再走同一个上传函数。
+ */
+import { useReaderStore } from './stores/reader';
+import { importLocalBookFile } from './user-data';
+import { localBookUrlOf } from './utils/local-book-key';
+import { encodeItemKey } from './utils/user-map';
+import { toast } from './toast';
+import router from './router';
+
+/* ------------------------------------------------------------------ *
+ * 与主进程的约定（字段名两边必须一致；改了这里要同步 preload.js/main.js）
+ * ------------------------------------------------------------------ */
+
+export interface DesktopPrefs {
+  closeToTray: boolean;
+  minimizeToTray: boolean;
+  shortcutEnabled: boolean;
+  shortcut: string;
+  trayHintShown: boolean;
+}
+
+export interface DesktopShortcutState {
+  accelerator: string;
+  enabled: boolean;
+  /** `globalShortcut.register()` 的返回值 */
+  ok: boolean;
+  /** `globalShortcut.isRegistered()` 的**独立复核** —— 与 `ok` 不一致时说明系统行为异常 */
+  held: boolean;
+  reason: string;
+}
+
+export interface DesktopStatus {
+  prefs: DesktopPrefs;
+  prefsWarnings: string[];
+  prefsFile: string;
+  tray: { ok: boolean; reason?: string; icon?: string };
+  shortcut: DesktopShortcutState;
+  autoLaunch: { supported: boolean; openAtLogin: boolean; exePath?: string; reason?: string };
+  fileAssoc: { supported: boolean; registered: boolean | null; exePath?: string; command?: string | null; progIds?: string[]; reason?: string };
+  singleInstance: { allowedMulti: boolean; lost: boolean };
+  paths: { exe: string; portableExe: string | null; userData: string | null; repoRoot: string };
+  versions: { electron?: string; chrome?: string; node: string };
+}
+
+/** 主进程读好的一个本地书文件（`data` 经结构化克隆过来是 `Uint8Array`） */
+export interface ShellOpenFile {
+  ok: true;
+  name: string;
+  path: string;
+  bytes: number;
+  data: Uint8Array | ArrayBuffer;
+}
+
+export interface DesktopOpResult {
+  ok: boolean;
+  supported?: boolean;
+  error?: string;
+  [k: string]: unknown;
+}
+
+/** 单条注册表操作的结果（失败时 `detail` 是 `reg.exe` 的原话，直接给用户看） */
+export interface FileAssocOp {
+  op: string;
+  key: string;
+  name: string | null;
+  ok: boolean;
+  code: number;
+  detail: string;
+}
+
+export interface FileAssocOpResult extends DesktopOpResult {
+  enabled?: boolean;
+  exePath?: string;
+  total?: number;
+  done?: number;
+  failed?: number;
+  results?: FileAssocOp[];
+}
+
+export interface AutoLaunchOpResult extends DesktopOpResult {
+  openAtLogin?: boolean;
+  exePath?: string;
+  reason?: string;
+}
+
+interface YueduBridge {
+  isDesktop: true;
+  login(sourceId: string, url: string, bookSourceUrl?: string): Promise<{ ok: boolean; cookie?: string; error?: string }>;
+  ensureServer(): Promise<{ ok: boolean }>;
+  rendererReady(): void;
+  desktopStatus(): Promise<DesktopStatus>;
+  getDesktopPrefs(): Promise<{ prefs: DesktopPrefs; warnings: string[]; file: string }>;
+  setDesktopPrefs(patch: Partial<DesktopPrefs>): Promise<{ ok: boolean; error?: string; prefs: DesktopPrefs; warnings: string[]; shortcut: DesktopShortcutState }>;
+  openLocalBook(): Promise<{ ok: boolean; sent?: number; canceled?: boolean; failed?: { name: string; error: string }[]; error?: string }>;
+  setFileAssoc(enable: boolean): Promise<FileAssocOpResult>;
+  setAutoLaunch(enable: boolean): Promise<AutoLaunchOpResult>;
+  toggleWindow(visible: boolean): Promise<{ ok: boolean; visible: boolean }>;
+  onOpenFiles(cb: (files: ShellOpenFile[]) => void): () => void;
+  onNavigate(cb: (path: string) => void): () => void;
+}
+
+declare global {
+  interface Window {
+    yuedu?: YueduBridge;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 桥的取用
+ * ------------------------------------------------------------------ */
+
+/** 是否跑在桌面端外壳里（浏览器里为 `false` ⇒ 界面据此隐藏整个桌面端分区） */
+export function isDesktop(): boolean {
+  return typeof window !== 'undefined' && window.yuedu?.isDesktop === true;
+}
+
+/** 拿桥；非桌面端返回 `null`（调用方必须先 `isDesktop()` 判断，不要硬编 `window.yuedu!`） */
+function bridge(): YueduBridge | null {
+  return typeof window !== 'undefined' && window.yuedu?.isDesktop === true ? window.yuedu : null;
+}
+
+export const getDesktopStatus = (): Promise<DesktopStatus> | null => bridge()?.desktopStatus() ?? null;
+export const getDesktopPrefs = () => bridge()?.getDesktopPrefs() ?? null;
+export const setDesktopPrefs = (patch: Partial<DesktopPrefs>) => bridge()?.setDesktopPrefs(patch) ?? null;
+export const openLocalBookDialog = () => bridge()?.openLocalBook() ?? null;
+export const setFileAssoc = (on: boolean): Promise<FileAssocOpResult> | null => bridge()?.setFileAssoc(on) ?? null;
+export const setAutoLaunch = (on: boolean): Promise<AutoLaunchOpResult> | null => bridge()?.setAutoLaunch(on) ?? null;
+export const toggleMainWindow = (visible: boolean) => bridge()?.toggleWindow(visible) ?? null;
+
+/* ------------------------------------------------------------------ *
+ * 「双击打开」→ 导入 → 阅读
+ * ------------------------------------------------------------------ */
+
+/**
+ * 把一个已读好的文件导入并打开。
+ *
+ * 与书架「导入本地书」按钮的差别**只有一处**：这里没有编码选择（走服务端自动探测）。
+ * ★ 这是**有代价**的：无 BOM 的 GBK 与 Big5 存在互相误判可能（`#234`）——
+ *   认错就是整本乱码且不报错。所以探测失败/乱码时，界面要给出「改用书架导入并手动选编码」的出路
+ *   （见下面的提示文案），而不是让用户以为「这本书就是坏的」。
+ */
+async function importAndOpen(file: ShellOpenFile): Promise<{ url: string; label: string }> {
+  const bytes = file.data instanceof Uint8Array ? file.data : new Uint8Array(file.data as ArrayBuffer);
+  /**
+   * `File` 要的是 `BlobPart`，而 TS 把 `Uint8Array` 的 buffer 类型放宽成 `ArrayBufferLike`
+   * （可能是 `SharedArrayBuffer`）⇒ 直接传会报 TS2322。
+   * 这里用一次**有依据的**断言而不是 `new Uint8Array(bytes)` 再拷一份：
+   * 字节经 Electron 的 IPC（结构化克隆）过来，**必定是渲染进程自己新拥有的非共享 ArrayBuffer**
+   * —— 而本地书可以有上百 MB，为了躲类型报错再整份拷一遍是实打实的浪费。
+   */
+  const blobPart = bytes as unknown as ArrayBufferView<ArrayBuffer>;
+  const domFile = new File([blobPart], file.name, { type: 'application/octet-stream' });
+  const url = localBookUrlOf(file.name);
+  const r = await importLocalBookFile(domFile, url);
+  return { url, label: `${r.book.name || file.name} · ${r.chapterCount} 章${r.summary?.tocRuleName ? `（${r.summary.tocRuleName}）` : ''}` };
+}
+
+/** 收到主进程送来的文件（双击 txt/epub、托盘菜单「打开本地书籍」，两者同一条路） */
+export async function handleShellOpenFiles(files: ShellOpenFile[]): Promise<void> {
+  if (!files?.length) return;
+  const reader = useReaderStore();
+  const ok: string[] = [];
+  const bad: string[] = [];
+  const urls: string[] = [];
+  for (const f of files) {
+    try {
+      const r = await importAndOpen(f);
+      ok.push(r.label);
+      urls.push(r.url);
+    } catch (e) {
+      bad.push(`${f.name}：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  // 导入是**服务端落库**，本地缓存要重新对齐（与书架导入后做的是同一件事）
+  try {
+    await reader.hydrateShelf();
+  } catch (e) {
+    console.warn('[desktop] 导入后对齐书架失败：', e);
+  }
+  if (bad.length) toast(`有 ${bad.length} 个文件没能导入：${bad.join('；')}`, 'warn', 12000);
+  if (!ok.length) return;
+  toast(`已导入 ${ok.length} 本本地书：${ok.join('；')}`, 'info', 10000);
+
+  // 双击的语义是「打开它」⇒ 导入成功后直接续读第一本（与书架点封面的行为一致）
+  const first = urls[0];
+  const book = reader.bookShelf.find((b) => b.key && encodeItemKey(b.key) === first);
+  if (book) {
+    await reader.openShelfBook(book, { read: true });
+  } else {
+    // 防空转：要说清「导入成功但没找到它」，而不是静默什么也不发生
+    toast('导入成功，但书架里暂时没找到这本书（去书架页刷新看看）', 'warn', 10000);
+  }
+}
+
+/** 界面上的「打开本地书籍（txt / epub）…」按钮 → 走主进程的文件对话框 */
+export async function pickAndOpenLocalBook(): Promise<void> {
+  const b = bridge();
+  if (!b) return;
+  const r = await b.openLocalBook();
+  if (!r || r.canceled) return;
+  if (!r.ok) {
+    toast(`打开失败：${r.error || '未知原因'}`, 'warn', 10000);
+    return;
+  }
+  if (r.failed?.length) toast(`有 ${r.failed.length} 个文件打不开：${r.failed.map((f) => `${f.name}（${f.error}）`).join('；')}`, 'warn', 12000);
+}
+
+/* ------------------------------------------------------------------ *
+ * 启动时接线
+ * ------------------------------------------------------------------ */
+
+let inited = false;
+
+/**
+ * 在应用挂载**之后**调用（要用 pinia / router）。
+ *
+ * ★ 顺序很关键：**先挂监听、再通知主进程就绪**（`rendererReady()`）——
+ *   反过来的话主进程可能在我们还没监听时就把文件发出去，那批双击就被丢了。
+ */
+export function initDesktopBridge(): void {
+  const b = bridge();
+  if (!b || inited) return;
+  inited = true;
+
+  b.onOpenFiles((files) => {
+    void handleShellOpenFiles(files).catch((e) => {
+      console.error('[desktop] 处理双击打开失败：', e);
+      toast(`打开本地书失败：${e instanceof Error ? e.message : String(e)}`, 'warn', 12000);
+    });
+  });
+
+  // 托盘菜单「桌面端设置…」
+  b.onNavigate((p) => { void router.push(p); });
+
+  b.rendererReady();
+}

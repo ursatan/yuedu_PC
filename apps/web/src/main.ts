@@ -10,6 +10,8 @@ import { useReplaceRulesStore } from './stores/replaceRules';
 import { useDictStore } from './stores/dict';
 import { useReaderStore } from './stores/reader';
 import { useSyncStore } from './stores/sync';
+// `#209` 桌面端（Electron 外壳）能力接线：托盘 / 全局快捷键 / 双击 txt·epub 打开
+import { initDesktopBridge } from './desktop';
 
 document.documentElement.classList.add('dark');
 
@@ -67,4 +69,12 @@ void (async () => {
    */
   sync.start();
   createApp(App).use(pinia).use(router).use(ElementPlus).mount('#app');
+  /**
+   * `#209` 桌面端能力接线（托盘/快捷键/双击打开）。**必须在挂载之后**：
+   * 它要用 pinia（导入本地书要走 reader store）与 router（托盘菜单跳设置页）。
+   * 浏览器里 `window.yuedu` 不存在 ⇒ 整个函数是 no-op。
+   * ⚠️ 顺序也在它自己内部管着：先挂监听、再通知主进程「我准备好了」（`rendererReady`），
+   *    否则主进程可能在监听还没挂上时就把「双击打开」的文件发出来。
+   */
+  initDesktopBridge();
 })();

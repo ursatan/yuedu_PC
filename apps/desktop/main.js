@@ -2,11 +2,27 @@
  * 悦读桌面端（Electron 封装）
  * 启动流程：探测内置服务(3000) → 未启动则拉起 bundle server → 就绪后开窗加载。
  * 加固：服务日志落盘 server.log；加载失败显示离线页并自动重试；崩溃自动重启服务。
+ *
+ * ## `#209`（PC 端专属）在本文件里加了四件事
+ * · **托盘**：托盘菜单 + 「点 X 收进托盘」/「最小化到托盘」两个开关 + 首次气泡提示；
+ * · **全局快捷键**：切换主窗口显隐，**注册失败如实上报**（托盘菜单上直接挂一条，不只写日志）；
+ * · **文件关联**：双击 txt/epub 打开 → 单实例转发 → 交渲染进程按既有不变量导入并阅读；
+ *   HKCU 注册/注销，**刻意不劫持 .txt/.epub 的默认打开程序**；
+ * · **开机自启**：`setLoginItemSettings`（便携版必须指向 `PORTABLE_EXECUTABLE_FILE`）。
+ *
+ * ★ 可分判定的**纯逻辑**（偏好归一 / argv 取文件 / 注册表计划 / 托盘菜单结构）全在
+ *   `./desktop-lib.js`，由 `tests/desktop-lib.test.mjs` 真跑（`node --test`）。
+ *   原因：本机（Agent 沙箱）**起不了 Electron**（无桌面会话，进程秒退无输出）⇒
+ *   把「能证的部分」与「只能靠真机证的部分」分开，别把前者也变成不可验证的黑盒。
  */
 const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
-const { app, BrowserWindow, ipcMain, session, shell } = require('electron');
+const {
+  app, BrowserWindow, ipcMain, session, shell,
+  Tray, Menu, nativeImage, globalShortcut, dialog,
+} = require('electron');
+const lib = require('./desktop-lib');
 // 启动期崩溃落盘（桌面端黑屏时排查用）
 process.on('uncaughtException', (e) => {
   try { require('node:fs').appendFileSync(path.join(os.tmpdir(), 'yuedu-main-crash.log'), new Date().toISOString() + ' ' + String(e && e.stack || e) + String.fromCharCode(10)); } catch { /* ignore */ }
@@ -20,6 +36,8 @@ const http = require('node:http');
 const PORT = Number(process.env.PORT ?? 3000);
 const URL_BASE = `http://127.0.0.1:${PORT}`;
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+/** `msg(e)`：错误转一行可读文本（本文件里到处要它，避免各写一遍 `e && e.message`） */
+const msg = (e) => String((e && e.message) || e || '未知错误');
 // 惰性求值：普通 node 直接 require 本文件时 app 为 undefined（语法检查场景）
 let __logFile;
 function logFile() {
@@ -30,6 +48,8 @@ function logFile() {
 }
 let serverProc = null;
 let mainWindow = null;
+/** 真退出标记：`close` 拦截必须放行（否则点「退出」只会把窗口再收进托盘） */
+let quitting = false;
 
 function log(...a) {
   const line = `[${new Date().toISOString()}] ${a.join(' ')}\n`;
@@ -37,31 +57,434 @@ function log(...a) {
   process.stdout.write(line);
 }
 
-function ping() {
+/* =========================================================================
+ * 桌面偏好（托盘/快捷键开关）—— 文件位置与 cookies 同策略
+ * ========================================================================= */
+
+/**
+ * 偏好落盘位置：`YUEDU_DESKTOP_PREFS` 覆盖 > 打包态 `userData` > 开发态仓库 `data/`。
+ *
+ * 为什么打包态用 `userData` 而不是 exe 同目录：electron-builder 的 `portable` 目标
+ * 每次启动都把程序解压到**新的随机 %TEMP% 目录**（`process.execPath` 指向临时目录），
+ * 往那儿写等于每次开机配置都清零。`app.getPath('userData')` 在便携版下仍是
+ * `%APPDATA%\<productName>`（持久）。依据：electron-builder issue #8739 的实测日志。
+ */
+let __prefsFile;
+function desktopPrefsFile() {
+  if (!__prefsFile) {
+    const override = process.env.YUEDU_DESKTOP_PREFS;
+    if (override) __prefsFile = override;
+    else if (app.isPackaged) __prefsFile = path.join(app.getPath('userData'), 'desktop-prefs.json');
+    else __prefsFile = path.join(REPO_ROOT, 'data', 'desktop-prefs.json');
+  }
+  return __prefsFile;
+}
+
+let prefs = { ...lib.DEFAULT_PREFS };
+let prefsWarnings = [];
+
+function loadPrefs() {
+  prefsWarnings = [];
+  let raw = null;
+  try {
+    raw = JSON.parse(fs.readFileSync(desktopPrefsFile(), 'utf8'));
+  } catch (e) {
+    // ENOENT = 第一次运行，**不是**错误，不要打扰用户；其余（JSON 坏了/权限）必须说
+    if (!e || e.code !== 'ENOENT') prefsWarnings.push(`读取桌面端设置失败（${msg(e)}）⇒ 本次用默认值`);
+  }
+  const n = lib.normalizePrefs(raw);
+  prefs = n.prefs;
+  // 归一告警 + 读取告警都留痕（铁律 3：静默兜底 = 反复出现形同问题的温床）
+  prefsWarnings = [...prefsWarnings, ...n.warnings];
+  for (const w of prefsWarnings) log('[desktop-prefs]', w);
+}
+
+function savePrefs() {
+  try {
+    fs.mkdirSync(path.dirname(desktopPrefsFile()), { recursive: true });
+    fs.writeFileSync(desktopPrefsFile(), JSON.stringify(prefs, null, 2) + '\n', 'utf8');
+    return { ok: true };
+  } catch (e) {
+    log('[desktop-prefs] 写入失败', desktopPrefsFile(), msg(e));
+    return { ok: false, error: msg(e) };
+  }
+}
+
+/* =========================================================================
+ * 托盘
+ * ========================================================================= */
+
+let tray = null;
+let trayError = '';
+let trayHintInFlight = false;
+
+function trayIconPath() {
+  return path.join(__dirname, 'assets', 'tray.png');
+}
+
+const TRAY_ACTIONS = {
+  toggle: () => toggleMainWindow(),
+  'open-local': () => { void openLocalBookDialog(); },
+  settings: () => {
+    showMainWindow();
+    try { mainWindow?.webContents.send('yuedu:navigate', '/settings'); } catch (e) { log('[tray] 跳设置页失败：', msg(e)); }
+  },
+  quit: () => quitApp(),
+};
+
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const spec = lib.trayMenuSpec({
+    windowVisible: !!(mainWindow && mainWindow.isVisible()),
+    shortcutEnabled: prefs.shortcutEnabled,
+    shortcutOk: shortcutState.ok,
+    shortcut: prefs.shortcut,
+  });
+  const template = spec.map((it) => {
+    if (it.type === 'separator') return { type: 'separator' };
+    const item = { label: it.label };
+    if (it.enabled === false) item.enabled = false;
+    else item.click = TRAY_ACTIONS[it.id] || (() => log('[tray] 未处理的菜单项', it.id));
+    return item;
+  });
+  try { tray.setContextMenu(Menu.buildFromTemplate(template)); } catch (e) { log('[tray] 菜单构建失败：', msg(e)); }
+}
+
+/**
+ * 建托盘。
+ *
+ * ★ **图标缺失就直接不建托盘**（而不是建一个看不见的）：
+ *   本文件会按 `closeToTray` 拦截窗口关闭 —— 若托盘不存在，用户把窗口收起来就**再也叫不回来**。
+ *   宁可「没有托盘 + 窗口照常关」，也不要「有托盘逻辑但图标是空的」这个陷阱。
+ *   同一原则用在 close/minimize 拦截上（见 createWindow：`!tray` 时不拦截）。
+ */
+function createTray() {
+  if (tray) return tray;
+  const icon = trayIconPath();
+  if (!fs.existsSync(icon)) {
+    trayError = `托盘图标不存在：${icon}`;
+    log('[tray]', trayError, '⇒ 不建托盘（否则窗口收起来就找不回来了）');
+    return null;
+  }
+  try {
+    tray = new Tray(nativeImage.createFromPath(icon));
+  } catch (e) {
+    trayError = msg(e);
+    log('[tray] 创建失败：', trayError);
+    tray = null;
+    return null;
+  }
+  tray.setToolTip('阅读 YueDu');
+  /**
+   * ★ 刻意**不绑单击 `click`**：Windows 上带 `setContextMenu` 的托盘图标，左键常常
+   *   直接弹菜单（并可能同时派发 `click`）⇒ 绑了就会出现「点一下既弹菜单又切显隐」。
+   *   双击是明确无歧义的「把窗口叫回来」。切显隐走菜单第一项。
+   */
+  tray.on('double-click', () => showMainWindow());
+  rebuildTrayMenu();
+  log('[tray] 就绪 · 图标', icon);
+  return tray;
+}
+
+/* =========================================================================
+ * 全局快捷键
+ * ========================================================================= */
+
+/** `ok` = `register()` 的返回值；`held` = `isRegistered()` 的独立复核（两个判据互为对偶） */
+let shortcutState = { accelerator: '', enabled: false, ok: false, held: false, reason: '' };
+
+function applyShortcut() {
+  try { globalShortcut.unregisterAll(); } catch { /* 从没注册过也会走到这儿 */ }
+  shortcutState = { accelerator: prefs.shortcut, enabled: prefs.shortcutEnabled, ok: false, held: false, reason: '' };
+  if (!prefs.shortcutEnabled) {
+    shortcutState.reason = '已在设置里关闭';
+  } else {
+    try {
+      shortcutState.ok = globalShortcut.register(prefs.shortcut, () => toggleMainWindow()) === true;
+      // 独立复核：register 说成功但 isRegistered 说没有 ⇒ 两者矛盾必须暴露（否则「有时灵有时不灵」）
+      shortcutState.held = globalShortcut.isRegistered(prefs.shortcut) === true;
+      if (!shortcutState.ok) shortcutState.reason = '注册被拒绝：该组合多半已被别的程序占用，换一个组合再试';
+      else if (!shortcutState.held) shortcutState.reason = '注册返回成功但复核未持有（系统行为异常），快捷键可能时灵时不灵';
+    } catch (e) {
+      shortcutState.reason = '注册抛错：' + msg(e);
+    }
+  }
+  if (shortcutState.enabled && (!shortcutState.ok || !shortcutState.held)) {
+    log(`[shortcut] ${prefs.shortcut} 未生效 —— ${shortcutState.reason}`);
+  }
+  rebuildTrayMenu();
+  return shortcutState;
+}
+
+/* =========================================================================
+ * 窗口显隐（托盘 / 快捷键 / 菜单共用这三个入口）
+ * ========================================================================= */
+
+function showMainWindow() {
+  if (!mainWindow) { createWindow(); return; }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  rebuildTrayMenu();
+}
+
+/** 收起窗口；`hint=true` 时首次弹一次托盘气泡（告诉用户「程序还在、去哪找」） */
+function hideMainWindow(hint) {
+  if (!mainWindow) return;
+  mainWindow.hide();
+  if (hint && tray && !prefs.trayHintShown) {
+    prefs.trayHintShown = true;
+    savePrefs();
+    try {
+      tray.displayBalloon({
+        title: '阅读 YueDu 仍在运行',
+        content: '窗口已收进托盘：双击托盘图标可以再打开，右键托盘图标可以退出。',
+      });
+    } catch (e) { log('[tray] 气泡提示失败：', msg(e)); }
+  }
+  rebuildTrayMenu();
+}
+
+function toggleMainWindow() {
+  if (mainWindow && mainWindow.isVisible() && !mainWindow.isMinimized()) hideMainWindow(true);
+  else showMainWindow();
+}
+
+function quitApp() {
+  quitting = true;
+  app.quit();
+}
+
+/* =========================================================================
+ * 文件关联
+ * ========================================================================= */
+
+/** 便携版必须用原始 exe（`process.execPath` 指向解压出来的临时目录，下次就没了） */
+function portableExe() {
+  const p = process.env.PORTABLE_EXECUTABLE_FILE;
+  try { return p && fs.existsSync(p) ? p : null; } catch { return null; }
+}
+
+function realExePath() {
+  if (app.isPackaged) return portableExe() || app.getPath('exe');
+  return process.execPath;
+}
+
+/**
+ * 开发态**拒绝**注册（两个都拒：文件关联、开机自启）。
+ *
+ * 理由（不是偷懒）：注册表里会写成 `electron.exe`，双击 txt 只起一个**不带本应用**的空 Electron；
+ * 开机自启同理 —— 开机后弹一个空白 Electron 比不弹更糟。要给用户的是**能用的**关联。
+ */
+function packagedOnlyGuard(what) {
+  if (app.isPackaged) return null;
+  return `开发态不注册${what}：注册表/启动项里会写成 electron.exe（双击 txt / 开机后起不来本应用）。请用打包版（release\\YueDu-portable.exe），或命令行验证：electron . 你的书.txt`;
+}
+
+function runReg(args) {
   return new Promise((resolve) => {
-    const req = http.get(`${URL_BASE}/api/engines`, { timeout: 1200 }, (res) => {
-      res.resume();
-      resolve(res.statusCode === 200);
-    });
-    req.on('error', () => resolve(false));
-    req.on('timeout', () => { req.destroy(); resolve(false); });
+    let p;
+    try { p = spawn('reg.exe', args, { windowsHide: true }); } catch (e) { resolve({ code: -1, out: '', err: msg(e) }); return; }
+    let out = '';
+    let err = '';
+    p.stdout?.on('data', (d) => { out += String(d); });
+    p.stderr?.on('data', (d) => { err += String(d); });
+    p.on('error', (e) => resolve({ code: -1, out, err: msg(e) }));
+    p.on('close', (code) => resolve({ code, out, err }));
   });
 }
 
-async function waitReady(maxMs = 30000) {
-  const deadline = Date.now() + maxMs;
-  while (Date.now() < deadline) {
-    if (await ping()) return true;
-    await new Promise((r) => setTimeout(r, 500));
+/** 「找不到该项/该值」在不同语言的 Windows 上文案不同 ⇒ 用正则同时认中英 */
+const REG_ABSENT_RE = /找不到|unable to find|无法找到/i;
+
+/**
+ * 写/删注册表。
+ * ★ 一条失败就**停**：继续写下去只会留下「一半装了」的状态，比不装更难收拾。
+ */
+async function applyFileAssoc(enable) {
+  const blocked = packagedOnlyGuard('文件关联');
+  if (blocked) return { ok: false, supported: false, error: blocked };
+  const exePath = realExePath();
+  const plan = lib.planFileAssoc({ exePath, appName: '阅读 YueDu' });
+  const ops = enable ? plan.install : plan.uninstall;
+  const results = [];
+  for (const op of ops) {
+    const r = await runReg(lib.regArgsFor(op));
+    const absent = REG_ABSENT_RE.test(r.out + r.err);
+    // 卸载时「本来就没有」不算失败（用户可能从没注册过）
+    const ok = r.code === 0 || (!enable && absent);
+    results.push({ op: op.op, key: op.key, name: op.name ?? null, ok, code: r.code, detail: ok ? (absent && r.code !== 0 ? '该项本来就不存在' : '') : (r.err || r.out).trim().slice(0, 300) });
+    if (!ok) {
+      log('[file-assoc] 中止于', op.op, op.key, results[results.length - 1].detail);
+      break;
+    }
   }
-  return false;
+  const failed = results.filter((x) => !x.ok);
+  log(`[file-assoc] ${enable ? '注册' : '注销'} ${results.length}/${ops.length} 条，失败 ${failed.length}`);
+  return { ok: failed.length === 0, supported: true, enabled: !!enable, exePath, total: ops.length, done: results.length, failed: failed.length, results };
 }
 
-// ---------------------------------------------------------------------------
-// WebViewProvider 渲染桥：server（子进程）经本地 HTTP 口请求真渲染。
-// java.webView 类源在此获得 JS 渲染后的 HTML（Legado 安卓侧等价系统 WebView）。
-// 并发限流 2 + 单次 20s 硬超时 + 渲染缓冲 1.5s（JS 拉数据后取 HTML）。
-// ---------------------------------------------------------------------------
+/** 只**读**注册表（不写）：状态查询要能被界面/自检随便调，不能有副作用 */
+async function queryFileAssoc() {
+  const blocked = packagedOnlyGuard('文件关联');
+  if (blocked) return { supported: false, registered: null, reason: blocked };
+  const exePath = realExePath();
+  const plan = lib.planFileAssoc({ exePath });
+  const r = await runReg(['query', `${plan.appKey}\\shell\\open\\command`, '/ve']);
+  const data = lib.parseRegQueryValue(r.out, null);
+  return { supported: true, registered: data !== null && data.includes(exePath), exePath, command: data, progIds: plan.progIds };
+}
+
+/* ------------------------------------------------------------------ *
+ * 开机自启
+ * ------------------------------------------------------------------ */
+
+function autoLaunchState() {
+  const blocked = packagedOnlyGuard('开机自启');
+  if (blocked) return { supported: false, openAtLogin: false, reason: blocked };
+  const exe = realExePath();
+  try {
+    const s = app.getLoginItemSettings({ path: exe });
+    return { supported: true, openAtLogin: !!s.openAtLogin, exePath: exe };
+  } catch (e) {
+    return { supported: false, openAtLogin: false, exePath: exe, reason: msg(e) };
+  }
+}
+
+function setAutoLaunch(on) {
+  const blocked = packagedOnlyGuard('开机自启');
+  if (blocked) return { ok: false, supported: false, error: blocked };
+  const exe = realExePath();
+  try {
+    app.setLoginItemSettings({ openAtLogin: !!on, path: exe, args: [] });
+    const st = autoLaunchState();
+    // ★ 写完之后**回读**：写不进去（组策略/权限）时必须说，不能让界面显示「已开启」
+    if (st.openAtLogin !== !!on) {
+      log('[auto-launch] 写入后回读不一致', JSON.stringify(st));
+      return { ok: false, supported: true, error: '系统未接受该设置（可能被组策略或安全软件拦下）', ...st };
+    }
+    return { ok: true, ...st };
+  } catch (e) {
+    return { ok: false, supported: true, error: msg(e), ...autoLaunchState() };
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 「双击打开」的落地：文件字节交给渲染进程，由前端算 bookUrl 并导入
+ * ------------------------------------------------------------------ */
+
+let rendererReady = false;
+/** 渲染进程还没就绪时先存着（双击启动的那一刻页面可能还在对齐用户数据） */
+let pendingOpenFiles = [];
+
+function readBookFileForRenderer(filePath) {
+  const name = path.basename(filePath);
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile()) return { ok: false, name, error: '不是一个文件' };
+    if (st.size === 0) return { ok: false, name, error: '文件是空的' };
+    if (st.size > lib.MAX_BOOK_BYTES) {
+      return { ok: false, name, error: `文件 ${(st.size / 1048576).toFixed(1)}MB 超过上限 ${lib.MAX_BOOK_BYTES / 1048576}MB（与服务端请求体上限相同）` };
+    }
+    const buf = fs.readFileSync(filePath);
+    return { ok: true, name, path: filePath, bytes: buf.length, data: buf };
+  } catch (e) {
+    return { ok: false, name, error: msg(e) };
+  }
+}
+
+function sendOpenFiles(files) {
+  const good = (files || []).filter((f) => f && f.ok);
+  if (!good.length) return;
+  if (!mainWindow || !rendererReady) {
+    pendingOpenFiles.push(...good);
+    log(`[open-file] 渲染进程未就绪，暂存 ${good.length} 个文件`);
+    return;
+  }
+  try {
+    mainWindow.webContents.send('yuedu:open-files', good);
+    log('[open-file] 已交渲染进程：' + good.map((f) => f.name).join('、'));
+  } catch (e) {
+    log('[open-file] 发送失败：', msg(e));
+  }
+}
+
+function flushPendingOpenFiles() {
+  if (!pendingOpenFiles.length) return;
+  const files = pendingOpenFiles;
+  pendingOpenFiles = [];
+  sendOpenFiles(files);
+}
+
+/** 菜单「打开本地书籍…」：挑文件 → 读字节 → 交渲染进程（**走与双击同一条路**，不另开一套） */
+async function openLocalBookDialog() {
+  const opts = {
+    title: '打开本地书籍',
+    filters: [{ name: '本地书籍（txt / epub）', extensions: [...lib.BOOK_EXTS] }, { name: '全部文件', extensions: ['*'] }],
+    properties: ['openFile', 'multiSelections'],
+  };
+  let r;
+  try {
+    r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts);
+  } catch (e) {
+    return { ok: false, error: msg(e) };
+  }
+  if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+  const results = r.filePaths.filter((p) => lib.isBookFile(p)).map(readBookFileForRenderer);
+  const bad = results.filter((x) => !x.ok);
+  if (bad.length) log('[open-file] 打不开：' + bad.map((b) => `${b.name}（${b.error}）`).join('；'));
+  sendOpenFiles(results);
+  return { ok: true, sent: results.length - bad.length, failed: bad.map((b) => ({ name: b.name, error: b.error })) };
+}
+
+/**
+ * 启动参数里的书文件。**双击打开**在 Windows 上就是把路径塞进 argv。
+ * 按「后缀 + 文件存在」筛（不按下标）的完整理由见 `desktop-lib.js` 的 `bookFilesFromArgv`。
+ */
+function pickBookFiles(argv) {
+  return lib.bookFilesFromArgv(argv, (p) => { try { return fs.existsSync(p); } catch { return false; } });
+}
+const argvBookFiles = pickBookFiles(process.argv);
+
+/* =========================================================================
+ * 单实例：双击第二个文件时不能再起一个窗口/一份服务
+ * ========================================================================= */
+
+/**
+ * `YUEDU_ALLOW_MULTI_INSTANCE=1` 时跳过单实例锁。
+ * 为什么留这个口子：探针/自检要在**用户正开着桌面端**的机器上起临时实例（换 PORT + 临时数据目录），
+ * 否则第二个实例会立刻退出、探针拿到一个「什么都没发生」的假结论。
+ */
+const ALLOW_MULTI_INSTANCE = process.env.YUEDU_ALLOW_MULTI_INSTANCE === '1';
+/** `lost=true` ⇒ 已有实例在跑，本进程只负责把 argv 转交出去然后退出 */
+const singleInstance = { allowedMulti: ALLOW_MULTI_INSTANCE, lost: false };
+
+app.on('second-instance', (_e, argv, cwd) => {
+  const files = pickBookFiles(argv);
+  log(`[single-instance] 第二次启动：书文件 ${files.length} 个（cwd=${cwd}）`);
+  showMainWindow();
+  if (files.length) sendOpenFiles(files.map(readBookFileForRenderer));
+});
+
+if (!ALLOW_MULTI_INSTANCE) {
+  try {
+    singleInstance.lost = app.requestSingleInstanceLock() !== true;
+  } catch (e) {
+    // 拿不到锁这个 API 本身有问题时，**放行**（起两个实例也好过完全起不来）
+    log('[single-instance] requestSingleInstanceLock 异常：', msg(e));
+  }
+}
+if (singleInstance.lost) {
+  // 上面那个 `second-instance` 会在**已有实例**里触发；本进程转交完就退
+  log('[single-instance] 已有实例在运行 ⇒ 转交文件后退出本进程');
+  app.quit();
+}
+
+/* =========================================================================
+ * WebViewProvider 渲染桥：server（子进程）经本地 HTTP 口请求真渲染。
+ * java.webView 类源在此获得 JS 渲染后的 HTML（Legado 安卓侧等价系统 WebView）。
+ * 并发限流 2 + 单次 20s 硬超时 + 渲染缓冲 1.5s（JS 拉数据后取 HTML）。
+ * ========================================================================= */
 const RENDER_CONCURRENCY = 2;
 let renderPort = 0;
 let renderActive = 0;
@@ -110,28 +533,82 @@ function renderPage(url) {
   });
 }
 
+/** 返回 Promise<port|null>：调用方要 `await` 它 —— 服务端子进程靠 `YUEDU_RENDER_PORT` 才拿得到端口 */
 function startRenderBridge() {
-  const server = http.createServer((req, res) => {
-    const u = new URL(req.url || '/', 'http://127.0.0.1');
-    const target = u.searchParams.get('url');
-    if (!target || !/^https?:\/\//i.test(target)) {
-      res.writeHead(400).end('bad url');
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const u = new URL(req.url || '/', 'http://127.0.0.1');
+      const target = u.searchParams.get('url');
+      if (!target || !/^https?:\/\//i.test(target)) {
+        res.writeHead(400).end('bad url');
+        return;
+      }
+      renderPage(target)
+        .then((html) => {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+          res.end(html);
+        })
+        .catch(() => {
+          res.writeHead(502).end('');
+        });
+    });
+    server.on('error', (e) => { log('[render-bridge] 监听失败：', msg(e)); resolve(null); });
+    server.listen(0, '127.0.0.1', () => {
+      renderPort = server.address().port;
+      log('渲染桥就绪 127.0.0.1:' + renderPort);
+      resolve(renderPort);
+    });
+    server.unref();
+  });
+}
+
+/**
+ * 把渲染桥端口告诉**正在跑的那个服务**（`POST /api/internal/renderer`）。
+ *
+ * ★ 这是补上一个**从来没被实现过**的调用：`#209` 之前 `ensureServer()` 里就写着
+ *   `void registerRenderer()`，但全仓没有它的定义（`git log -S` 确认自首次提交起就没有）。
+ *   后果有两层：① 复用外部服务（用户自己跑 `start-server.bat`，本仓最常见的情形）时
+ *   `java.webView` 类源拿不到渲染端口；② 那句 `ReferenceError` 会把 `whenReady` 的
+ *   启动链**整条打断** ⇒ 后面的 `createWindow()` 根本执行不到 ⇒ 桌面端**打不开窗口**。
+ */
+async function registerRenderer() {
+  if (!renderPort) { log('[render-bridge] 端口未就绪，跳过注册'); return; }
+  try {
+    const r = await fetch(`${URL_BASE}/api/internal/renderer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ port: renderPort }),
+      signal: AbortSignal.timeout(5000),
+    });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j || j.ok !== true) {
+      log(`[render-bridge] 注册失败 HTTP ${r.status}`, JSON.stringify(j));
       return;
     }
-    renderPage(target)
-      .then((html) => {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        res.end(html);
-      })
-      .catch(() => {
-        res.writeHead(502).end('');
-      });
+    log(`[render-bridge] 已注册到 ${URL_BASE}（renderBridgePort=${j.renderBridgePort}）`);
+  } catch (e) {
+    log('[render-bridge] 注册请求失败：', msg(e));
+  }
+}
+
+function ping() {
+  return new Promise((resolve) => {
+    const req = http.get(`${URL_BASE}/api/engines`, { timeout: 1200 }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
   });
-  server.listen(0, '127.0.0.1', () => {
-    renderPort = server.address().port;
-    log('渲染桥就绪 127.0.0.1:' + renderPort);
-  });
-  server.unref();
+}
+
+async function waitReady(maxMs = 30000) {
+  const deadline = Date.now() + maxMs;
+  while (Date.now() < deadline) {
+    if (await ping()) return true;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
 }
 
 function startServer() {
@@ -190,6 +667,7 @@ function startServer() {
       if (!serverProc && BrowserWindow.getAllWindows().length > 0) {
         log('自动重启 server…');
         startServer();
+        void registerRenderer();
       }
     }, 3000);
   });
@@ -197,15 +675,13 @@ function startServer() {
 
 async function ensureServer() {
   if (await ping()) {
-    // 复用外部/已有服务：经内部端点把渲染桥注册给它
-    void registerRenderer();
+    // 复用外部/已有服务：渲染桥端口必须**主动告诉它**（`#209` 之前这里调了一个不存在的函数）
     return;
   }
   startServer();
   if (!(await waitReady())) {
     log('内置服务启动失败（详见 server.log）');
   }
-  void registerRenderer();
 }
 
 // 离线兜底页：服务未就绪时显示，服务就绪后由**主进程**换回应用。
@@ -213,8 +689,13 @@ async function ensureServer() {
 //   页面里的 fetch 会带 `Origin: null`，逼得服务端 CORS 白名单必须留 'null'
 //   （而不透明 origin 可由「父页面嵌 data: iframe」伪造 ⇒ 安全残余风险）。
 //   现在页面**零脚本零请求**，轮询搬进主进程（startOfflineWatch）⇒ CORS 的 'null' 特例已删除。
-const OFFLINE_FILE = path.join(__dirname, 'offline.html');
+// ★ `#209`：落盘位置从**仓库源码目录**改到 userData —— 原来每次启动都会在 `apps/desktop/`
+//   生成一个 `offline.html`，让 `git status` 一直多一个未跟踪文件（实测确认）。
+const OFFLINE_FILE = (() => {
+  try { return path.join(app.getPath('userData'), 'offline.html'); } catch { return path.join(__dirname, 'offline.html'); }
+})();
 try {
+  fs.mkdirSync(path.dirname(OFFLINE_FILE), { recursive: true });
   fs.writeFileSync(
     OFFLINE_FILE,
     `<!doctype html><html><head><meta charset="utf-8"><title>悦读 · 启动中</title>
@@ -227,7 +708,7 @@ small{color:#64748b}</style></head>
     'utf8',
   );
 } catch (e) {
-  log('离线页写盘失败（offline.html）：', String((e && e.message) || e));
+  log('离线页写盘失败（offline.html）：', msg(e));
 }
 const OFFLINE_URL = 'file:///' + OFFLINE_FILE.replace(/\\/g, '/');
 
@@ -276,7 +757,28 @@ function createWindow() {
     if (!url.startsWith(URL_BASE)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  mainWindow.on('closed', () => { mainWindow = null; if (offlineWatch) { clearInterval(offlineWatch); offlineWatch = null; } });
+
+  /* ---- `#209` 托盘相关：关/最小化到托盘 ---- */
+  /**
+   * ★ 两个前提里任缺一个都不拦截：
+   *   ① `tray` 不存在（图标缺失或创建失败）—— 拦了用户就找不回窗口；
+   *   ② `quitting`（用户点了退出/系统注销）—— 拦了就退不掉。
+   */
+  mainWindow.on('close', (e) => {
+    if (quitting || !prefs.closeToTray || !tray) return;
+    e.preventDefault();
+    hideMainWindow(true);
+  });
+  mainWindow.on('minimize', (e) => {
+    if (quitting || !prefs.minimizeToTray || !tray) return;
+    e.preventDefault();
+    hideMainWindow(true);
+  });
+  mainWindow.on('show', rebuildTrayMenu);
+  mainWindow.on('hide', rebuildTrayMenu);
+  // 窗口重新加载（含离线页换回应用）后渲染进程要重新握手，否则「双击打开」会一直攒着
+  mainWindow.webContents.on('did-navigate', () => { rendererReady = false; });
+  mainWindow.on('closed', () => { mainWindow = null; rendererReady = false; if (offlineWatch) { clearInterval(offlineWatch); offlineWatch = null; } });
 }
 
 // 登录窗：打开源的 loginUrl，用户手动登录后点「完成」→ 收集该域 Cookie 返回
@@ -366,18 +868,173 @@ ipcMain.handle('yuedu:login', async (_e, payload) => {
   });
 });
 
-app.whenReady().then(async () => {
-  startRenderBridge();
-  log('app 启动');
-  await ensureServer();
+/* =========================================================================
+ * `#209` 桌面端 IPC
+ * ========================================================================= */
+
+/** 渲染进程握手：只有它说「我准备好了」，暂存的双击文件才发得出去 */
+ipcMain.on('yuedu:renderer-ready', () => {
+  rendererReady = true;
+  flushPendingOpenFiles();
+});
+
+/** 一次性把桌面端能力与**当前真实状态**交出去（界面据此渲染，不自己猜） */
+async function desktopStatus() {
+  return {
+    prefs,
+    prefsWarnings,
+    prefsFile: desktopPrefsFile(),
+    tray: tray ? { ok: true, icon: trayIconPath() } : { ok: false, reason: trayError || '未创建' },
+    shortcut: { ...shortcutState },
+    autoLaunch: autoLaunchState(),
+    fileAssoc: await queryFileAssoc(),
+    singleInstance: { allowedMulti: singleInstance.allowedMulti, lost: singleInstance.lost },
+    paths: { exe: process.execPath, portableExe: portableExe(), userData: (() => { try { return app.getPath('userData'); } catch { return null; } })(), repoRoot: REPO_ROOT },
+    versions: { electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
+  };
+}
+
+ipcMain.handle('yuedu:desktop-status', () => desktopStatus());
+
+ipcMain.handle('yuedu:desktop-prefs-get', () => ({ prefs, warnings: prefsWarnings, file: desktopPrefsFile() }));
+
+ipcMain.handle('yuedu:desktop-prefs-set', async (_e, patch) => {
+  const before = { ...prefs };
+  const n = lib.normalizePrefs({ ...prefs, ...(patch && typeof patch === 'object' ? patch : {}) });
+  prefs = n.prefs;
+  prefsWarnings = n.warnings;
+  const saved = savePrefs();
+  const shortcutTouched = prefs.shortcut !== before.shortcut || prefs.shortcutEnabled !== before.shortcutEnabled;
+  if (shortcutTouched) applyShortcut();
+  else rebuildTrayMenu();
+  return { ok: saved.ok !== false, error: saved.error, prefs, warnings: prefsWarnings, shortcut: { ...shortcutState } };
+});
+
+ipcMain.handle('yuedu:open-local-book', () => openLocalBookDialog());
+
+ipcMain.handle('yuedu:file-assoc-set', (_e, enable) => applyFileAssoc(!!enable));
+
+ipcMain.handle('yuedu:auto-launch-set', (_e, enable) => setAutoLaunch(!!enable));
+
+/** 界面上的「显示 / 隐藏主窗口」 */
+ipcMain.handle('yuedu:toggle-window', (_e, visible) => {
+  if (visible === false) hideMainWindow(false);
+  else showMainWindow();
+  return { ok: true, visible: !!(mainWindow && mainWindow.isVisible()) };
+});
+
+/* =========================================================================
+ * 启动
+ * ========================================================================= */
+
+/**
+ * ★ 每一步**各自** try/catch，且 `createWindow()` 放在最后 ——
+ *   任何一项桌面能力（托盘/快捷键/注册表）出问题都**不能**让窗口不见，
+ *   否则用户看到的就是「双击了，什么都没发生」（`#209` 修的那个 `registerRenderer`
+ *   未定义就属于这一类：它把整条启动链打断在开窗之前）。
+ */
+async function bootstrap() {
+  try { loadPrefs(); } catch (e) { log('[desktop-prefs] 读取异常：', msg(e)); }
+  try { await startRenderBridge(); } catch (e) { log('[render-bridge] 启动异常：', msg(e)); }
+  try { await ensureServer(); } catch (e) { log('[server] 启动异常：', msg(e)); }
+  try { await registerRenderer(); } catch (e) { log('[render-bridge] 注册异常：', msg(e)); }
+  try { createTray(); } catch (e) { trayError = msg(e); log('[tray] 创建异常：', trayError); }
+  try { applyShortcut(); } catch (e) { log('[shortcut] 应用异常：', msg(e)); }
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+  if (argvBookFiles.length) {
+    log('[open-file] 启动参数里带书文件：' + argvBookFiles.map((p) => path.basename(p)).join('、'));
+    sendOpenFiles(argvBookFiles.map(readBookFileForRenderer));
+  }
+  if (process.env.YUEDU_SELFCHECK) void writeSelfcheck();
+}
+
+/**
+ * `#209` 自检出口：把所有**能在主进程里判定**的事实写成 JSON 后退出。
+ * 由 `scripts/probe-209-desktop.mjs` 驱动（它还会顺带用 CDP 看渲染进程一侧 + 查服务端书架）。
+ * 本机起不了 Electron ⇒ 这条路径只能在**有桌面会话**的机器上跑。
+ *
+ * ★ 退出前要**等渲染进程握手 + 一段宽限期**：自检的一项就是「双击 txt 会不会真的进书架」，
+ *   而导入是在渲染进程里做的 —— 报告一写完就退，会把这一项测成「没发生」。
+ *   宽限期由 `YUEDU_SELFCHECK_GRACE_MS` 控制（默认 4000ms，探针会调大）。
+ */
+async function writeSelfcheck() {
+  const out = path.resolve(String(process.env.YUEDU_SELFCHECK));
+  const waitStart = Date.now();
+  while (!rendererReady && Date.now() - waitStart < 20000) {
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const grace = Math.max(0, Number(process.env.YUEDU_SELFCHECK_GRACE_MS ?? 4000));
+  if (grace > 0) await new Promise((r) => setTimeout(r, grace));
+
+  let serverPing = false;
+  try { serverPing = await ping(); } catch { /* 服务没起来就是 false */ }
+  const held = prefs.shortcutEnabled ? globalShortcut.isRegistered(prefs.shortcut) === true : false;
+  const report = {
+    ok: true,
+    at: new Date().toISOString(),
+    /**
+     * ★ 防空转断言：`process.versions.electron` 只有**真 Electron 进程**里才有值。
+     * 探针（`scripts/probe-209-desktop.mjs`）必须断言它为 `true` —— 否则「报告写出来了」
+     * 也可能只是有人用普通 node 跑了一遍桩，跟「桌面端能用」毫无关系。
+     * （`apps/desktop/tests/main-smoke.test.mjs` 正是在普通 node 下跑本函数，它那里是 `false`。）
+     */
+    isElectron: !!process.versions.electron,
+    packaged: app.isPackaged,
+    port: PORT,
+    serverPing,
+    singleInstance: { allowedMulti: singleInstance.allowedMulti, lost: singleInstance.lost },
+    prefsFile: desktopPrefsFile(),
+    prefs,
+    prefsWarnings,
+    tray: tray ? { ok: true } : { ok: false, reason: trayError || '未创建' },
+    // 两个判据都交出去：register() 的返回值 与 isRegistered() 的独立复核
+    shortcut: { ...shortcutState, held },
+    autoLaunch: autoLaunchState(),
+    fileAssoc: await queryFileAssoc(),
+    argvBookFiles,
+    pendingOpenFiles: pendingOpenFiles.map((f) => f.name),
+    rendererReady,
+    windowVisible: !!(mainWindow && mainWindow.isVisible()),
+    versions: { electron: process.versions.electron, node: process.versions.node },
+  };
+  try {
+    fs.writeFileSync(out, JSON.stringify(report, null, 2), 'utf8');
+    log('[selfcheck] 已写出 ' + out);
+  } catch (e) {
+    log('[selfcheck] 写盘失败：', msg(e));
+  }
+  // 自检模式下一律退出（探针会自己收进程；这里主动退更干净）
+  setTimeout(() => quitApp(), 300);
+}
+
+if (!singleInstance.lost) {
+  app.whenReady().then(async () => {
+    log('app 启动');
+    try { await bootstrap(); } catch (e) { log('[bootstrap] 未捕获异常：', msg(e)); }
+  });
+}
+
+/**
+ * ★★ `quitting` 必须在 **`before-quit`** 置位，不能只在 `will-quit`。
+ *
+ * Electron 的退出顺序是：`before-quit` → **逐个关窗口（每个都会发 `close`，可 preventDefault）**
+ * → `will-quit` → `quit`。
+ * 只在 `will-quit` 置位的话，关窗口那一步看到的 `quitting` 仍是 `false`
+ * ⇒ 被 `closeToTray` 拦下 ⇒ **点了退出却退不掉**（只把窗口收进托盘）。
+ * 这条由 `tests/main-smoke.test.mjs`「退出时不再拦截关闭」钉住。
+ */
+app.on('before-quit', () => { quitting = true; });
+
+app.on('will-quit', () => {
+  quitting = true;
+  try { globalShortcut.unregisterAll(); } catch { /* 退都退了 */ }
+  // 我们自己拉起的服务随窗口退出；复用的外部服务保持运行
+  if (serverProc) serverProc.kill();
 });
 
 app.on('window-all-closed', () => {
-  // 我们自己拉起的服务随窗口退出；复用的外部服务保持运行
-  if (serverProc) serverProc.kill();
-  app.quit();
+  quitApp();
 });
