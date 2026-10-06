@@ -94,6 +94,15 @@ export interface ProgressPatch {
   durChapterTitle?: string | null;
   durVolumeIndex?: number;
   chapterInVolumeIndex?: number;
+  /**
+   * `#208` WebDAV 同步时间（毫秒）。**不传 = 保持原值**（不是清零）。
+   *
+   * 为什么放在这个 patch 里：`ShelfBook.syncTime` 这个字段**本来就在契约与表结构里**
+   * （默认 0，`user-map.ts` 里写着「WebDAV 同步时间，本仓未做」）⇒ 复用它，不另开真相源。
+   * ⚠️ 语义是「上次同步的时刻」，用于跳过远端没变化的进度文件（上游 `AppWebDav.kt:319`）；
+   * 每次阅读写进度时**不要**传它，否则「上次同步时间」会被阅读动作刷新成现在 ⇒ 跳过逻辑失效。
+   */
+  syncTime?: number;
 }
 
 /** 批量写入结果 */

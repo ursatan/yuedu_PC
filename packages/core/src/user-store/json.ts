@@ -222,6 +222,8 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
       if (patch.durChapterTitle !== undefined) b.durChapterTitle = patch.durChapterTitle;
       if (patch.durVolumeIndex !== undefined) b.durVolumeIndex = patch.durVolumeIndex;
       if (patch.chapterInVolumeIndex !== undefined) b.chapterInVolumeIndex = patch.chapterInVolumeIndex;
+      // `#208`：不传 = 保持原值（与 SQLite 侧 COALESCE 同语义 —— 两者必须一致，否则两种实现对不上）
+      if (patch.syncTime !== undefined) b.syncTime = patch.syncTime;
       touch();
       return true;
     },

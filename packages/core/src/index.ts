@@ -20,6 +20,9 @@ export { parseJsonLoose, parseJsonLooseObject } from './json-loose';
 export * from './source-share-passphrase';
 // `#208` 直链上传：规则模型 + 校验 + 内置规则表（纯函数；真正的上传动作在 facade）
 export * from './direct-link-upload';
+// `#208` WebDAV 同步：地址/认证/文件名的纯逻辑；阅读进度的远端形态与「只前进不后退」合并规则
+export * from './webdav';
+export * from './book-progress';
 export * from './user-store';
 // `#262` 高亮规则匹配器（浏览器侧走 package.json 深路径 `./highlight-rule-matcher` 导入 ——
 // 根出口连着 user-store 的 node:*，进浏览器 bundle 会炸 vite build）

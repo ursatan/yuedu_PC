@@ -321,9 +321,12 @@ ${BOOK_DO_UPDATE}`,
   getBook: 'SELECT * FROM books WHERE bookUrl = ?',
   deleteBook: 'DELETE FROM books WHERE bookUrl = ?',
   countBooks: 'SELECT COUNT(*) AS c FROM books',
+  // `#208`：`syncTime = COALESCE(:syncTime, syncTime)` —— 不传就**保持原值**。
+  // 写成 `:syncTime` 会让「每次读一章」把同步时间悄悄刷成现在 ⇒ 远端更新的进度被误判为「已同步过」而跳过。
   saveProgress: `UPDATE books SET durChapterIndex = :durChapterIndex, durChapterPos = :durChapterPos,
       durChapterTime = :durChapterTime, durChapterTitle = :durChapterTitle,
-      durVolumeIndex = :durVolumeIndex, chapterInVolumeIndex = :chapterInVolumeIndex
+      durVolumeIndex = :durVolumeIndex, chapterInVolumeIndex = :chapterInVolumeIndex,
+      syncTime = COALESCE(:syncTime, syncTime)
     WHERE bookUrl = :bookUrl`,
 
   listChapters: 'SELECT * FROM chapters WHERE bookUrl = ? ORDER BY "index" ASC',
@@ -912,6 +915,8 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
         durChapterTitle: patch.durChapterTitle ?? null,
         durVolumeIndex: patch.durVolumeIndex ?? 0,
         chapterInVolumeIndex: patch.chapterInVolumeIndex ?? 0,
+        // `#208`：null ⇒ SQL 侧 COALESCE 保持原值（见 SQL.saveProgress 的注释）
+        syncTime: patch.syncTime ?? null,
       });
       return n(r.changes) > 0;
     },

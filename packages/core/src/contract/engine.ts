@@ -43,9 +43,15 @@ export interface HttpResponse {
 }
 
 export interface HttpRequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD';
+  /**
+   * `PROPFIND` / `MKCOL` 是 **`#208` WebDAV 需要的**（列出目录 / 建目录）。
+   * 为什么敢直接扩这个联合类型：网络层只在一处读它 —— 判定「是否幂等可重试」
+   * （`GET`/`HEAD` 且无 body 才重试），新增的方法**都不是** GET/HEAD ⇒ 天然不重试，行为不变。
+   */
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD' | 'PROPFIND' | 'MKCOL';
   headers?: Record<string, string>;
-  body?: string | URLSearchParams | FormData;
+  /** `Uint8Array` 是 `#208` WebDAV 上传二进制（备份 zip）加的；底层 `fetch` 本来就接受 ArrayBufferView */
+  body?: string | URLSearchParams | FormData | Uint8Array;
   /** 超时毫秒 */
   timeout?: number;
   /** 响应编码，Legado 里很常见（gbk / gb2312） */

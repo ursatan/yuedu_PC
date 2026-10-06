@@ -81,10 +81,14 @@ import {
   // `#208` 源分享：直链上传规则的字段级校验 + 解析粘贴配置（内置规则表由 getState() 带出）
   validateDirectLinkUploadRule,
   parseDirectLinkUploadRules,
+  // `#208` WebDAV 配置的字段级校验
+  validateWebDavConfig,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 // `#208` 源分享：配置持久化 + 上传 + 编口令（独立文件，见其文件头注释）
 import { DirectLinkUploadConfig, shareSource, testDirectLinkRule } from './share-direct-link';
+// `#208` WebDAV：配置持久化 + 阅读进度同步（独立文件；客户端在 @yuedu/facade）
+import { WebDavConfigStore, syncBookProgress } from './webdav-sync';
 
 // 桌面 bundle 中 import.meta.url 会被 esbuild 替换为 __filename（裸路径，非 file URL）→ 双形态兼容；
 // 桌面端也可通过 YUEDU_SERVER_DIR 直接指定目录
@@ -2166,6 +2170,81 @@ app.post<{ Params: { id: string } }>('/api/sources/:id/share-passphrase', async 
     return reply.code(code).send({ error: e.kind.toUpperCase(), ...e });
   }
   return out.value;
+});
+
+/* ---------------- `#208` WebDAV 同步 ---------------- */
+
+/**
+ * WebDAV 配置落盘文件。
+ * 可用 `YUEDU_WEBDAV_FILE` 覆盖 —— 临时实例做冒烟时不该动用户那份配置（见协作要点里的
+ * 「3000 归用户实际使用」）。
+ */
+const WEBDAV_FILE = process.env.YUEDU_WEBDAV_FILE ?? path.join(DATA_DIR, 'webdav.json');
+const webdavConfig = new WebDavConfigStore(WEBDAV_FILE);
+
+/** 当前状态（**密码已被抹掉**：`config.password` 恒为空串，只有 `hasPassword`） */
+app.get('/api/webdav', async () => webdavConfig.state());
+
+/**
+ * 保存配置。body 三种形态都收：配置本体 / `{config}` / `{config, syncProgress}`。
+ *
+ * ★ **密码的空串要特殊处理**：界面回显时密码恒为空（`/api/webdav` 抹掉了它），
+ * 用户只改了「同步开关」就保存 ⇒ 那一句 PUT 会把已存的密码**冲成空** ⇒ 下次同步必然 401。
+ * 所以：新密码为空且**已有配置** ⇒ 沿用旧密码（要改密码必须真的填新值）。
+ */
+app.put<{ Body: unknown }>('/api/webdav', async (req, reply) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const raw = (body['config'] !== undefined ? body['config'] : body) as unknown;
+  const prev = webdavConfig.getConfig();
+  const merged =
+    prev && typeof raw === 'object' && raw !== null && !(raw as Record<string, unknown>)['password']
+      ? { ...raw, password: prev.password }
+      : raw;
+  const v = validateWebDavConfig(merged);
+  if (!v.ok) return reply.code(400).send({ error: 'WEBDAV_CONFIG_INVALID', message: v.error });
+  const syncProgress = body['syncProgress'] === undefined ? true : body['syncProgress'] !== false;
+  webdavConfig.put(v.config, syncProgress);
+  return webdavConfig.state();
+});
+
+/** 删除配置（连带关闭同步） */
+app.delete('/api/webdav', async () => {
+  webdavConfig.del();
+  return webdavConfig.state();
+});
+
+/**
+ * 「测试连接」。body 可带 `config` 试一份尚未保存的配置；不带则试当前配置。
+ * ⚠️ **失败也回 200**（`{ok:false,kind,detail}`）—— 语义是「报告结果」，不是「提交失败」；
+ * 回 4xx/5xx 会让前端把它当网络错误，用户就看不到「密码不对」还是「连不上」。
+ */
+app.post<{ Body: { config?: unknown } }>('/api/webdav/test', async (req, reply) => {
+  const body = (req.body ?? {}) as { config?: unknown };
+  let cfg = webdavConfig.getConfig();
+  if (body.config !== undefined) {
+    const v = validateWebDavConfig(body.config);
+    if (!v.ok) return reply.code(400).send({ error: 'WEBDAV_CONFIG_INVALID', message: v.error });
+    cfg = v.config;
+  }
+  if (!cfg) return { ok: false, kind: 'unconfigured', detail: '还没填账号密码' };
+  const { WebDavClient } = await import('@yuedu/facade');
+  return new WebDavClient(cfg).check();
+});
+
+/**
+ * 同步一次阅读进度。`?pull=1` ⇒ 只拉不传。
+ * 失败分两类：配置类（400/409）与远端类（502），**响应体里都带 `message`**。
+ */
+app.post<{ Querystring: { pull?: string } }>('/api/webdav/sync', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  try {
+    return await syncBookProgress(store, webdavConfig, { downloadOnly: req.query.pull === '1' });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const code = /还没配置|已关闭/.test(msg) ? 409 : 502;
+    return reply.code(code).send({ error: 'WEBDAV_SYNC_FAILED', message: msg });
+  }
 });
 
 /** 按魔数识别图片类型（解密后的图片上游常给 application/octet-stream） */

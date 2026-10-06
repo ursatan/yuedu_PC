@@ -35,3 +35,12 @@ export {
 } from './direct-link-upload';
 // `#208` 最小 zip 写入器（直链上传的 compress 选项用；备份/恢复也会用）
 export { createZip, zipSingleFile, crc32, type ZipEntryInput, type ZipWriteOptions } from './zip-writer';
+// `#208` WebDAV 客户端（执行层：PROPFIND/MKCOL/GET/PUT/DELETE + 207 解析；纯逻辑在 @yuedu/core 的 webdav.ts）
+export {
+  WebDavClient,
+  WebDavError,
+  parsePropFind,
+  type WebDavHttp,
+  type WebDavClientOptions,
+  type WebDavCheckResult,
+} from './webdav';
