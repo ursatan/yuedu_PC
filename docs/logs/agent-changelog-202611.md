@@ -20,6 +20,60 @@
 
 ---
 
+## 2026-10-06 上午（`#208` 第三批：WebDAV 客户端 + 阅读进度同步 `D6`=A，`45474ea`）
+
+`#208` 第三批。`D6`=A 的范围 = **阅读进度 + 用户数据备份/恢复**；本批只做进度，备份/恢复是 ④。
+
+### 上游语义（读源码钉死）
+- `AppWebDav.kt`：根地址空 ⇒ 内置 `https://dav.jianguoyun.com/dav/`、**必带尾斜杠**、再拼 `webDavDir` 子目录；
+  三个固定子目录 `bookProgress/` `books/` `background/`。配置门槛 = 账号与密码**都非空**。
+- 进度文件名 = `replaceReservedChar("${name}_${author}".normalizeFileName()) + ".json"`；
+  `normalizeFileName` 只吃 `[\\/:*?"<>|]`（**不含点**，那是 `fileNameRegex` 才带）。
+- **只前进不后退**（`:323`）：只看 `(durChapterIndex, durChapterPos)`，`durChapterTime` 不参与。
+- `syncTime` 哨兵（`:319`）：`webDavFile.lastModify <= book.syncTime` ⇒ 跳过下载。
+- `WebDav.kt`：列目录 = `PROPFIND` + `Depth: 1`；判存在 = `Depth: 0`；建目录 = `MKCOL`（先判存在）；
+  上传 = `PUT`；成功判定是 okhttp `isSuccessful`（**2xx ⇒ 207 也算**）；
+  目录判定 = `contentType == "httpd/unix-directory"` 或 `resourceType` 含 `collection`（用的是 **html()**，
+  因为 `<d:collection/>` 是空元素 —— 若退回 textContent，所有目录都会被判成文件）。
+- `Authorization.kt` = HTTP Basic，上游用 **ISO-8859-1**。
+
+### 本批交付
+- **core `webdav.ts`**（纯函数）：根地址归一（`dav(s)://` 折算 + 补尾斜杠 + 子目录）· Basic 认证 ·
+  进度文件名 · 目录判定 · PROPFIND 请求体 · 配置校验（**密码不 trim**）· `publicWebDavConfig()` 抹密码。
+- **core `book-progress.ts`**：`BookProgress` 恰 6 字段 + 解析（**任一处不对 ⇒ null**，不做「尽力修复」——
+  半解读出来的进度会把用户章节位置改到莫名其妙的地方）+ `mergeBookProgress()`（只前进不后退）。
+- **facade `webdav.ts`**：`WebDavClient`（PROPFIND/MKCOL/GET/PUT/DELETE）+ `parsePropFind()`
+  （`getElementsByTagNameNS('DAV:', …)` 精确取，**拿不到再按 localName 兜底** ⇒ caddy/坚果云/无前缀三种形态都能解）。
+- **server `webdav-sync.ts`**：配置落盘（**临时文件 + rename 原子写**）+ `syncBookProgress()`
+  （**逐本失败只记进 `errors`，不中断整个同步**；只有「列不出目录」才是整体失败）。
+- 端点：`GET/PUT/DELETE /api/webdav`（状态**恒抹掉密码**）· `POST /api/webdav/test`（失败也回 200，
+  把「密码不对」和「连不上」分开）· `POST /api/webdav/sync`（`?pull=1` 只拉不传）。
+- 契约两处小扩：`HttpRequestOptions.method` 加 `PROPFIND`/`MKCOL`（网络层只在一处读它判「幂等可重试」）、
+  `body` 加 `Uint8Array`；`ProgressPatch` 加可选 `syncTime`（**不传 = 保持原值**，SQL 侧 `COALESCE` ——
+  若写成 `:syncTime`，「每读一章」就会把同步时间刷成现在 ⇒ 远端更新被误判为「已同步过」而跳过）。
+
+### 三处与上游的有意差异（都写在函数头注释里）
+1. **Basic 默认 UTF-8**：上游 ISO-8859-1 装不下中文 ⇒ 中文密码**必然 401**（实测 `'甲:乙'` → `'?:?'`）。
+   留 `authEncoding:'iso-8859-1'` 开关给只认拉丁1 的老服务器。
+2. **`check()` 不再「连不上也通过」**：上游 `runCatching{code!=401}.getOrDefault(true)` ⇒ 网络不通回 `true`（假通过）。
+   本仓返回结构化结果 `{ok:false, kind:'unauthorized'|'unreachable'|'not-webdav', detail}`。
+3. **上传前先合并**：上游 `uploadBookProgress` 无条件 PUT 本地 ⇒ 远端更远时一次上传就把远端冲掉。
+   本仓先 `mergeBookProgress` 再传 ⇒ 两端都「只前进不后退」。
+
+### 验收
+core **512/512**（+20）· facade **66/66**（+13）· server **49/49**（+12）· web 313 未动 · typecheck **0 错**。
+★ 端到端冒烟（临时实例 :3543 + 独立 `YUEDU_DATA_DIR`/`YUEDU_WEBDAV_FILE`，**不碰 3000**）：
+本地写了个只实现 PROPFIND/MKCOL/GET/PUT 的 WebDAV 桩 ⇒ 上传方向 `uploaded=["smoke://a"]`、
+远端真落了 `冒烟书_冒烟作者.json`；反向把远端改成 idx=42 ⇒ `adopted` 后本地 3→42；
+「只改开关不填密码」⇒ 已存密码**没被冲掉**（`/api/webdav/test` 仍 `{ok:true}` 证明）；未配置 ⇒ 409。
+bundle 3/3 补丁 17.3MB ⇒ **需重启 3000**。
+
+### `#208` 剩余
+④ 整库备份 / 恢复（`backup*.zip`，**恢复走非累加管线** —— 累加型 API 不能用于恢复备份）
+⑤ UI 集成（设置页 WebDAV + 源管理分享入口 + 口令导入按钮）
+
+---
+
 ## 2026-10-06 早（`#208` 第二批：直链上传 —— core 规则模型 + facade 执行层 + 服务端端点，`8fe474d`）
 
 `#208`（WebDAV 同步 + 源分享口令）第二批。第一批 `fa6b920` 只做出「把公网 url 编成口令 / 解回 url」的纯函数；
