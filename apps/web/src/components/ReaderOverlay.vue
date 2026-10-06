@@ -3318,7 +3318,23 @@ watch(
 /* ★ `#230`：`#222` 曾加过 `.se-mask.rd-view { padding-left/right: 0 }`（把浮层顶到窗口边好让滚动条贴右缘），
    按用户 2026-10-03 的要求**已撤回** —— 阅读界面恢复窄卡片 + 四周留白。 */
 .se-panel.maxed { width: 100%; max-width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
-.se-panel.maxed .se-body { max-width: min(918px, 100%); margin-left: auto; margin-right: auto; }
+/* ===== `#300`（用户 2026-10-06，截图划红框）：最大化滚动模式的滚动条要贴窗口右缘 =====
+   用户 2026-09-28 要过「阅读区域不扩张」，但全屏看正文时**滚动条贴在 918px 正文格右缘**，
+   离窗口边一大截（用户：「视觉上不好看」）⇒ 口径改为：
+   · 页眉 / 页脚：`.se-panel.maxed` 已全宽，它们无 max-width ⇒ 本来就贴边（用户认可的「目前页眉页脚的做法」）；
+   · 正文格 `.se-body`：**拉满容器** ⇒ 它是滚动容器，滚动条自然贴窗口右缘；
+   · **内容**：直接子元素限宽 918px 居中 ⇒ 文字排版宽度与之前逐像素一致。
+   ⚠️ 3311 的旧教训（「限子元素差 17px」）场景不同：那是**非最大化**下想让滚动条留在 918 容器上；
+   这里滚动条**本来就该出去**，正文视觉宽度 = 918（相对除去滚动条的内容区居中，偏左 ≈7px，可接受）。
+   ⚠️ `:not(.se-paged)`：分页模式的列宽由 `.se-body` 自身量出（`pageBodyEl` === `.se-body`），
+   容器一变宽列宽就变全屏宽 ⇒ 分页模式**维持窄格居中**，一字不动。 */
+.se-panel.maxed .se-body:not(.se-paged) { max-width: none; }
+/* `.rd-floatbar` 自带 `-6px` 左右负边距（伸出正文 6px），居中规则会把负边距覆盖掉
+   ⇒ 单独排除，宽度按 918+2×6 补偿（视觉伸出量与之前一致） */
+.se-panel.maxed .se-body:not(.se-paged) > *:not(.rd-floatbar) { max-width: 918px; margin-left: auto; margin-right: auto; }
+.se-panel.maxed .se-body:not(.se-paged) > .rd-floatbar { max-width: 930px; margin-left: auto; margin-right: auto; }
+/* 分页模式（最大化）：维持 `#222` 之前的窄格居中（见上 —— 列宽几何不能动） */
+.se-panel.maxed .se-body.se-paged { max-width: min(918px, 100%); margin-left: auto; margin-right: auto; }
 .se-kind { font-size: 12px; color: var(--muted); }
 /* `flex: 1; min-height: 0`：**必须有** `min-height: 0` —— flex 子项默认 `min-height: auto`，
    正文一长就不肯收缩，底部追加的朗读浮条（`#203`）会被顶出浮层外。 */
