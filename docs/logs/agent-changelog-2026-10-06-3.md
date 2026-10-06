@@ -95,3 +95,20 @@
   **不是内容源** ⇒ 本仓形态不适用，保持门控。
   `shouldOverrideUrlLoading`（23 个）= 渲染时的 URL 拦截，本仓渲染层无此能力 ⇒ 门控 + 留痕，登记已知限制。
 - **验证**：单测 **36/36**（新增 2：有渲染层渲染读正文 + injectJs/style 透传；无渲染层显式 UNSUPPORTED）。
+
+## 2026-10-07 上午③：`#306` 跨页通道（nextUrl）+ 撤销打包改输出目录
+
+- **契约层**：`UnifiedListResult.page.nextUrl`（引擎给）+ `UnifiedRequest.nextUrl`（前端回传）。
+  ⚠️ **服务端 `/api/run` 是白名单转发** ⇒ 必须显式加 `nextUrl`，否则静默丢弃（同类坑第二处：前端 `runAction` opts 也要加）。
+- **引擎（RSS）**：请求带 `nextUrl` ⇒ **直接用它**不重放模板；结果给 `nextUrl` 且 `hasMore=true`
+  （此前这类源只能 `hasMore=false` 留痕降级 = 永远停在第一页）。
+- **★ 真缺陷（写入顺序竞态）**：store 里**先赋 `b.items`** ⇒ 视图「首屏铺满」（`fillViewport`）**立刻**
+  触发 `loadMore`，而那一刻 `b.nextUrl` 还没写 ⇒ 翻页请求不带通道 ⇒ 引擎退回 page+1 重放 ⇒
+  拿回**重复的第一页** ⇒ 被去重判「没有新增」⇒ `hasMore` 置 false（表现：能看第一页、永远翻不动）。
+  修：**分页状态（page/hasMore/nextUrl）先写、items 后写**。
+  排查手法：拦截前端 `window.fetch` 记录 `/api/run` 请求体（能看到「到底有没有带 nextUrl」），
+  再手动置位 + 调 `loadMore` 做**决定性实验** ⇒ 证明通道本身没问题、是写入时序问题。
+- **验证**：单测 **36/36** · 端到端探针 **4/4**（`scripts/probe-306-nexturl.mjs`：第一页 2 篇 →
+  经 nextUrl 翻到第二页「丙」，服务端被请求的 URL 是解析出的 `/feed?page=2`，不是模板重放）。
+- **撤销**：`apps/desktop/build-out.mjs`（打包输出改仓库外）已按用户决定**回退** —— 用户重启电脑后
+  自行删除三个被锁 asar，仍在 `apps/desktop/release/` 构建。

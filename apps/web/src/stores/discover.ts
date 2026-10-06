@@ -40,6 +40,11 @@ interface DiscState {
   /** 分页：当前页 / 是否还有更多 / 追加加载中 */
   page: number;
   hasMore: boolean;
+  /**
+   * `#306` **跨页通道**：引擎给出的下一页 URL（从页面里解析出的链接，与页码无关）。
+   * 翻页时**原样回传**给引擎；换源/换分类/刷新时清空。没有（纯页码递增）则为空字符串。
+   */
+  nextUrl: string;
   loadingMore: boolean;
   /** 仅「右栏刷新内容」进行中（与 loading 分离，避免左栏「刷新分类」按钮串态） */
   refreshing: boolean;
@@ -90,7 +95,7 @@ interface DiscState {
 export type { DiscoverViewMode } from '../utils/discover-view-mode';
 
 function blank(): DiscState {
-  return { sourceId: '', loading: false, err: '', items: [], filters: [], hint: '', active: null, loadedAt: 0, page: 1, hasMore: false, loadingMore: false, refreshing: false, inputs: {}, seq: 0, ctrl: null, srcQuery: '', srcGroup: '', viewMode: loadViewMode() };
+  return { sourceId: '', loading: false, err: '', items: [], filters: [], hint: '', active: null, loadedAt: 0, page: 1, hasMore: false, nextUrl: '', loadingMore: false, refreshing: false, inputs: {}, seq: 0, ctrl: null, srcQuery: '', srcGroup: '', viewMode: loadViewMode() };
 }
 
 /** 发现页状态：home 拉首页 / category 按筛选组拉分类。按 kind 分桶互不干扰、跨路由保留。 */
@@ -166,6 +171,13 @@ export const useDiscoverStore = defineStore('discover', () => {
       };
       // 过时响应：一律不写状态（abort 没赶上它已经回来了的情况）
       if (seq !== b.seq) return;
+      // ★ `#306`：**分页状态先写、items 后写** —— 改 items 会立刻触发视图的「首屏铺满」
+      //   续载（`fillViewport` ⇒ `loadMore`），晚一步写 `nextUrl` 就会让翻页请求丢掉跨页通道
+      //   （引擎退回 page+1 重放 ⇒ 拿回重复的第一页 ⇒ 被判「没有新增」⇒ 永远翻不动）。
+      const pg = (r as { page?: { page?: number; hasMore?: boolean; nextUrl?: string } }).page;
+      b.page = pg?.page ?? 1;
+      b.hasMore = !!pg?.hasMore;
+      b.nextUrl = pg?.nextUrl ?? '';
       b.items = (r.items ?? []).map((it) => ({ ...it, sourceId: b.sourceId }));
       b.hint = r.hint ?? '';
       // 分类本地化：category 动作响应不返回 filters，保留已有分类（点「刷新分类」才重新拉取）
@@ -189,9 +201,7 @@ export const useDiscoverStore = defineStore('discover', () => {
         }
       }
       b.loadedAt = Date.now();
-      const pg = (r as { page?: { page?: number; hasMore?: boolean } }).page;
-      b.page = pg?.page ?? 1;
-      b.hasMore = !!pg?.hasMore;
+      // （分页状态已在 items 之前写入，见上方注释）
     } catch (e) {
       // 被中断的请求不算错误（用户主动改了分类/源，旧响应没价值）
       if (ctrl.signal.aborted || seq !== b.seq) return;
@@ -249,13 +259,19 @@ export const useDiscoverStore = defineStore('discover', () => {
       const f = buildFilters(b);
       const r = (await runAction(b.sourceId, act, { filters: f, signal: ctrl.signal })) as {
         items?: Array<Record<string, unknown>>;
-        page?: { page?: number; hasMore?: boolean };
+        page?: { page?: number; hasMore?: boolean; nextUrl?: string };
       };
       if (seq !== b.seq) return;
-      b.items = (r.items ?? []).map((it) => ({ ...it, sourceId: b.sourceId }));
-      b.loadedAt = Date.now();
+      // ★ `#306` 竞态：**分页状态必须先于 items 写入**。
+      // 旧写法先赋 `b.items` ⇒ 视图 watcher（`fillViewport`「首屏铺满」）**立刻**触发翻页，
+      // 而那一刻 `b.nextUrl` 还没写 ⇒ 翻页请求不带 nextUrl ⇒ 引擎按 page+1 重放 ⇒
+      // 拿回重复的第一页 ⇒ 被去重判为「没有新增」⇒ `hasMore` 直接被置 false（永远翻不动）。
       b.page = r.page?.page ?? 1;
       b.hasMore = !!r.page?.hasMore;
+      // `#306`：换源/刷新 ⇒ 重新从第一页开始，清掉上一轮的下一页链接
+      b.nextUrl = r.page?.nextUrl ?? '';
+      b.items = (r.items ?? []).map((it) => ({ ...it, sourceId: b.sourceId }));
+      b.loadedAt = Date.now();
       // filters 刻意不更新——分类只在「刷新分类」时重建
     } catch (e) {
       if (ctrl.signal.aborted || seq !== b.seq) return;
@@ -286,18 +302,24 @@ export const useDiscoverStore = defineStore('discover', () => {
       // 无激活分类时按首页翻页（maccms home 也有分页语义）
       const act = b.active ? 'category' : 'home';
       const filters = buildFilters(b);
+      // `#306`：引擎给了下一页 URL（与页码无关的那类源）⇒ **原样回传**，别去重放模板
       const r = (await runAction(b.sourceId, act, {
         page: nextPage,
         ...(filters ? { filters } : {}),
+        ...(b.nextUrl ? { nextUrl: b.nextUrl } : {}),
       })) as {
         items?: Array<Record<string, unknown>>;
-        page?: { page?: number; hasMore?: boolean };
+        page?: { page?: number; hasMore?: boolean; nextUrl?: string };
       };
       if (seq !== b.seq) return; // 期间换了分类/源 ⇒ 这一页属于旧视图，丢弃
       const fresh = (r.items ?? []).filter((n) => !b.items.some((o) => JSON.stringify(o.payload) === JSON.stringify(n.payload)));
-      b.items = [...b.items, ...fresh.map((it) => ({ ...it, sourceId: b.sourceId }))];
+      // ★ 同 `#306` 竞态：分页状态**先写**，最后才改 items（改 items 会立刻触发视图的续载）
       b.page = r.page?.page ?? nextPage;
       b.hasMore = !!r.page?.hasMore;
+      b.nextUrl = r.page?.nextUrl ?? '';
+      // 护栏：源对翻页参数无响应（返回重复内容）时视为没有下一页，避免无限追加
+      if (!fresh.length) b.hasMore = false;
+      b.items = [...b.items, ...fresh.map((it) => ({ ...it, sourceId: b.sourceId }))];
       // 护栏：源对翻页参数无响应（返回重复内容）时视为没有下一页，避免无限追加
       if (!fresh.length) b.hasMore = false;
     } catch (e) {

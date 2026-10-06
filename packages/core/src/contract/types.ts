@@ -55,6 +55,15 @@ export interface UnifiedRequest {
    * v1 不用（v1 的值走 `result` = loginInfo map）。
    */
   loginForm?: string;
+  /**
+   * `#306` **跨页通道**：上一页结果里 `UnifiedListResult.page.nextUrl` 的**原样回传**。
+   *
+   * 为什么需要它：有一类源（RSS 的 `ruleNextPage` 规则型、书源的「下一页链接」型）下一页是
+   * **从页面里解析出的 URL**，与页码无关 —— 只靠 `page + 1` 重放模板会**反复拿同一页**
+   * （本仓此前对这类源只能 `hasMore=false` 留痕降级，等于「能看第一页、翻不动」）。
+   * 引擎给出 `nextUrl` ⇒ 前端回传 ⇒ 引擎**直接用它**，不走模板。
+   */
+  nextUrl?: string;
 }
 
 /** 前端渲染用的版式标识 —— 新增引擎不改 UI 的关键 */
@@ -192,6 +201,12 @@ export interface UnifiedListResult {
     pageCount: number; // 总页数，未知填 0
     total: number; // 总数，未知填 0
     hasMore: boolean;
+    /**
+     * `#306` **下一页 URL**（跨页通道）：`hasMore` 为真时，若下一页**不是**「page+1 重放
+     * 同一模板」（如从页面里解析出的链接），引擎在这里给出 URL，前端翻页时**原样回传**
+     * `UnifiedRequest.nextUrl`。没有（纯页码递增）则不给 —— 前端继续用 `page + 1`。
+     */
+    nextUrl?: string;
   };
   filters?: FilterGroup[];
   /**

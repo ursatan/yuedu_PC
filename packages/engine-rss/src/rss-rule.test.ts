@@ -162,7 +162,7 @@ test('category：ruleArticles 源出列表 + {{page}} 翻页 hasMore', async () 
   assert.ok(log.some((e) => e.url === 'https://api.test/feed?page=2'));
 });
 
-test('category：URL 无 {{page}} 且靠 ruleNextPage 解析 → hasMore=false（不装能翻而翻不动）', async () => {
+test('category：URL 无 {{page}} + ruleNextPage 规则型 ⇒ hasMore=true 且给出 nextUrl（#306 跨页通道）', async () => {
   const rule = compile({
     sortUrl: 'https://api.test/feed',
     ruleArticles: '.list li',
@@ -170,10 +170,16 @@ test('category：URL 无 {{page}} 且靠 ruleNextPage 解析 → hasMore=false�
     ruleLink: 'a@href',
     ruleNextPage: '.next a@href',
   });
+  const log: Array<{ url: string; headers: Record<string, string> }> = [];
   const engine = new RssEngine();
-  const r = await engine.category(rule, { action: 'category', page: 1 }, makeCtx(makeHttp({ '/feed': LIST_HTML }, [])));
-  assert.equal(r.page.hasMore, false);
-  assert.equal(r.items.length, 2);
+  const r = await engine.category(rule, { action: 'category', page: 1 }, makeCtx(makeHttp({ '/feed': LIST_HTML }, log)));
+  assert.equal(r.page.hasMore, true, '有跨页通道后应能翻页');
+  assert.equal(r.page.nextUrl, 'https://api.test/feed?page=2');
+
+  // 翻第 2 页：前端回传 nextUrl ⇒ 引擎**直接用它**（不是 page+1 重放模板）
+  const r2 = await engine.category(rule, { action: 'category', page: 2, nextUrl: r.page.nextUrl }, makeCtx(makeHttp({ '/feed': LIST_HTML }, log)));
+  assert.ok(log.some((e) => e.url === 'https://api.test/feed?page=2'), `请求应为 nextUrl：${JSON.stringify(log)}`);
+  assert.equal(r2.items.length, 2);
 });
 
 test('search：searchUrl 的 {{key}} 求值 + 规则解析', async () => {

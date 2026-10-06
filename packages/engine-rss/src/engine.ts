@@ -114,22 +114,24 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   /**
    * 列表拉取 + 解析（default / 规则两路）。
    *
-   * 翻页语义（本仓统一约定：翻页 = page 递增 + URL 模板，无跨请求 nextUrl 通道）：
-   *  - URL 含 `{{page}}` 模板 → hasMore = 本页有数据（page+1 重放模板）；
-   *  - ruleNextPage='PAGE' / 规则解析型但 URL 无 {{page}} 模板 → hasMore=false + 留痕
-   *    （**不装能翻而翻不动**——page+1 重放同 URL 会得到重复内容，宁缺不假）。
+   * 翻页（`#306` 跨页通道）：
+   *  - 请求带 `nextUrl`（上一页结果给的）⇒ **直接用它**，不走模板（规则型下一页与页码无关）；
+   *  - URL 含 `{{page}}` 模板 ⇒ page+1 重放；
+   *  - 二者都没有 ⇒ 只能给第一页（`hasMore=false` + 留痕，不装能翻而翻不动）。
+   * 结果里给出 `page.nextUrl`：规则解析出的下一页 URL（纯页码型则不给，前端继续 page+1）。
    */
   private async listArticles(
     ctx: EngineContext,
     rule: RssSourceRule,
     tpl: string,
     sortName: string,
-    opts: { page: number; key?: string; stripSortPrefix?: boolean; feedUrlOverride?: string },
-  ): Promise<{ articles: RssArticle[]; hasMore: boolean; feedUrl: string }> {
+    opts: { page: number; key?: string; stripSortPrefix?: boolean; feedUrlOverride?: string; nextUrl?: string },
+  ): Promise<{ articles: RssArticle[]; hasMore: boolean; nextUrl: string | null; feedUrl: string }> {
     const env = makeRssEnv(ctx, rule, rule.sourceUrl);
     let feedUrl: string;
     try {
       feedUrl = opts.feedUrlOverride
+        ?? opts.nextUrl // `#306`：跨页通道优先（下一页 URL 由上一页解析得出）
         ?? await buildFeedUrl(tpl, rule, env, { page: opts.page, key: opts.key, stripSortPrefix: opts.stripSortPrefix ?? true });
     } catch (e) {
       throw err('RULE_PARSE', 'request', rule.sourceUrl, e instanceof Error ? e.message : String(e), tpl);
@@ -152,13 +154,17 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       }
     }
     const hasPageTpl = /\{\{[^}]*\bpage\b/.test(tpl);
+    // `#306`：规则解析出的下一页 URL ⇒ 走跨页通道（前端回传 nextUrl），与页码无关
+    const nextUrl = hasPageTpl ? null : parsed.nextUrl;
     let hasMore = false;
     if (hasPageTpl) {
       hasMore = parsed.articles.length > 0;
+    } else if (nextUrl) {
+      hasMore = true;
     } else if (rule.ruleNextPage) {
-      warnOnce(`nexturl:${rule.sourceUrl}`, `源 ${rule.sourceName}(${rule.sourceUrl}) 下一页靠 ruleNextPage 解析且 URL 无 {{page}} 模板，本引擎暂不支持跨页翻页（仅返回第一页）`);
+      warnOnce(`nexturl:${rule.sourceUrl}`, `源 ${rule.sourceName}(${rule.sourceUrl}) 配了 ruleNextPage 但本页没解析出下一页链接（可能已是最后一页）`);
     }
-    return { articles: parsed.articles, hasMore, feedUrl };
+    return { articles: parsed.articles, hasMore, nextUrl, feedUrl };
   }
 
   // ------------------------------------------------------------------
@@ -178,10 +184,13 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   async category(rule: RssSourceRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
     this.assertSupported(rule, ctx.trace.tail(20));
     const page = req.page ?? 1;
-    const { articles, hasMore } = await this.listArticles(ctx, rule, rule.sortUrl ?? rule.sourceUrl, '订阅', { page });
+    const { articles, hasMore, nextUrl } = await this.listArticles(ctx, rule, rule.sortUrl ?? rule.sourceUrl, '订阅', {
+      page,
+      nextUrl: req.nextUrl,
+    });
     return {
       items: articles.map((a) => this.articleToItem(a)),
-      page: { page, pageCount: 0, total: 0, hasMore },
+      page: { page, pageCount: 0, total: 0, hasMore, ...(nextUrl ? { nextUrl } : {}) },
     };
   }
 
@@ -191,14 +200,15 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       throw err('UNSUPPORTED_ACTION', 'parse', rule.sourceUrl, '该订阅源未配置 searchUrl，不支持搜索');
     }
     const page = req.page ?? 1;
-    const { articles, hasMore } = await this.listArticles(ctx, rule, rule.searchUrl, `搜索:${req.keyword ?? ''}`, {
+    const { articles, hasMore, nextUrl } = await this.listArticles(ctx, rule, rule.searchUrl, `搜索:${req.keyword ?? ''}`, {
       page,
       key: req.keyword ?? '',
       stripSortPrefix: false, // searchUrl 无 sortUrl 的「名称::url」语法（RssViewModel.getSingleUrl 只处理 sortUrl）
+      ...(req.nextUrl ? { nextUrl: req.nextUrl } : {}),
     });
     return {
       items: articles.map((a) => this.articleToItem(a)),
-      page: { page, pageCount: 0, total: 0, hasMore },
+      page: { page, pageCount: 0, total: 0, hasMore, ...(nextUrl ? { nextUrl } : {}) },
     };
   }
 

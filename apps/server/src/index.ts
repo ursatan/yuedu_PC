@@ -2847,13 +2847,15 @@ function sourceIdentity(sourceId: string): { id: string; name: string; url: stri
 /** `#195` 日志去重（每源每动作只打一次，避免批量跑时刷屏） */
 const runErrLogged = new Set<string>();
 
-app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: number; filters?: Record<string, string>; id?: string; extra?: Record<string, unknown> } }>(
+app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: number; filters?: Record<string, string>; id?: string; extra?: Record<string, unknown>; nextUrl?: string } }>(
   '/api/run',
   async (req, reply) => {
-    const { sourceId, action, keyword, page, filters, id, extra } = req.body;
+    // `#306`：nextUrl 是跨页通道（引擎给的下一页 URL 原样回传），**必须在白名单里**，
+    // 否则服务端会静默丢掉它 ⇒ 前端翻页仍走 page+1 重放 ⇒ 这类源永远停在第一页。
+    const { sourceId, action, keyword, page, filters, id, extra, nextUrl } = req.body;
     const act = action as EngineAction;
     if (!sourceId || !act) return reply.code(400).send({ error: 'BAD_BODY' });
-    const uReq: UnifiedRequest = { action: act, keyword, page, filters, id, extra };
+    const uReq: UnifiedRequest = { action: act, keyword, page, filters, id, extra, nextUrl };
     try {
       const r = await hub.run(act, sourceId, uReq);
       return r;

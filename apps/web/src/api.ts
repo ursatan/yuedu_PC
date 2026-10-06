@@ -255,6 +255,8 @@ export async function runAction(
     id?: string;
     filters?: Record<string, string>;
     extra?: Record<string, unknown>;
+    /** `#306` 跨页通道：上一页结果给的下一页 URL，原样回传（与页码无关的那类源） */
+    nextUrl?: string;
     /**
      * `#241` **中断上一次请求**。
      *
