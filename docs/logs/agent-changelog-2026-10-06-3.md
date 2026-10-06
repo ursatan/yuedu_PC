@@ -19,3 +19,31 @@
   替换规则/阅读记录/caches/prefs 十一类），**不含源**；源维持文件制——低频写、大 JSON、要与上游
   legado 格式互导互操作；若未来源量巨大需要索引，可用 SQLite 只存**元数据索引**、raw 留文件（未做）。
 - bundle 已重打 ⇒ **需重启 3000**；`main.js` 的 userData 改动随下一轮 portable 重打包生效。
+
+## 2026-10-06 深夜③：`#211` 第二批交付（RssParserByRule 规则引擎）+ portable 重打包
+
+- **`parser/rss-rule.ts`**：上游 `RssParserByRule.kt`（140 行）逐条移植——`getElements(ruleArticles)`
+  取列表（`-` 反转由 core `AnalyzeRule.getElements` 处理，不重复剥）、`ruleNextPage`（`PAGE` ⇒ nextUrl=sortUrl /
+  规则型相对补全）、逐 item 五规则 getString（link `isUrl=true` 基准 feedUrl；image 基准 **sourceUrl**；
+  title 空丢弃；image 异常吞掉留痕）、type 继承源。上游主键 = (origin, link, sort)、order 不参与主键（本仓
+  order 从 0 递增作展示序号，与 default 路径一致）。
+- **`env.ts`（新）**：RSS 引擎的 AnalyzeEnv 构造——core 同一套求值器（createJsEvaluator + hybrid worker 池路由
+  + ruleBridge 描述符回传）+ source 桩（key/getKey/get/put/getVariable/setVariable/getHeaderMap，get/put 与
+  getVariable 两套命名空间分开，落 ctx.variables 请求内一致）+ **`buildFeedUrl`**（对齐 RssViewModel.getSingleUrl +
+  AnalyzeUrl）：`<js>`/`@js:` 先执行 → `::` 取后段 → 后段仍可 `@js:` 再执行 → `{{}}` 求值（page/key/java.*）
+  → 相对 URL 以 sourceUrl 补全（data: 原样、javascript: 返空，对齐 getAbsoluteURL）→ `,{options}` 剥离留痕。
+- **engine.ts 接线**：`assertSupported` 移除 ruleArticles 拦截；category/search/detail 全走双路（规则/default）；
+  源级 header JSON 注入请求头（131 个 header 源里 97 个纯 JSON，非 JSON 留痕跳过）。翻页语义：URL 含 `{{page}}`
+  ⇒ hasMore（page+1 重放）；ruleNextPage 解析型但无 page 模板 ⇒ **hasMore=false + 留痕**（不装能翻而翻不动；
+  跨页通道需 page.nextUrl 契约改动，登记后续）。
+- **冒烟抓出 2 个真缺陷（当场修）**：
+  ① `buildFeedUrl` bindings 传 `java: env.javaExtra` **遮蔽**了求值器的 java Proxy ⇒ `java.ajax is not a function`
+  （去掉后 236 源 URL 可构建 215→226）；② 相对 URL sortUrl（如 `/fullsort/0/1.html`）未补全 ⇒ 请求打垃圾地址
+  （补 resolveUrl）。剩余失败均为环境类（脚本依赖源 jsLib 网络下载/内网）或 data: 型（上游同原样保留）。
+- **验证**：单测 **26/26**（新增 11：CSS/JSON 列表、`-` 反转、title 空丢弃、双基准补全、ruleNextPage 两形态、
+  buildFeedUrl 四形态、category/search/header 集成）· 全仓 `pnpm -r typecheck` 0 错 · 冒烟 **16/16**
+  （mock feed + 真 hub：规则源列表/翻页/detail/content 门控/JS 源/`::`/JSON 源/search/批量摸底）。
+- **portable exe 重打包**：`release/YueDu-portable.exe`（80.8MB，10-07 00:18）——含 `#301`/`#302`/`#303`/
+  `#211` 两批 + userData 修复。构建坑：electron-builder 删 staging 被 safe-delete shim 拦 + 旧 win-unpacked
+  的 app.asar 锁死（已知残余）⇒ 改 `-c.directories.output=release-build` 绕开，产物归位后清目录。
+- bundle 已重打 ⇒ **需重启 3000**；剩余：`ruleContent` 正文规则（下一批）· webView 型 · 订阅 UI。

@@ -79,6 +79,7 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★ **净化规则绝不能 `new RegExp(p,'g')` 直接跑** ⇒ 走 `utils/regex-android.ts` 的 `compileRuleRegex()`（ICU 的 `\w` **含中文** ⇒ 反向命中、整章吞字，`#252`）。
 - ★★ **`\b`/`\B` 同类坑（`#259` 已修）**：Android 的 `\b` 基于 `\w` ⇒ 也是 Unicode 词边界。⚠️ **别按「Java SE 默认 ASCII」改回去**；类内 `\b` 是退格字符、不折算。
 - ★★ **`@js:` 沙箱必须 `with(Proxy)` 外套一层 IIFE**（`#257`）；⚠️ **别**改成「只认自有属性」。
+- ★★ **JS bindings 传 `java: env.javaExtra` 会遮蔽求值器的 java Proxy**（`#211`② 冒烟抓出）：ajax/toast/base64Encode 全变 not a function ⇒ bindings 只传 source/baseUrl/page/key/result，**java 让求值器自己注入**（与 legado interpUrl 同）。
 - ★★ **替换串的 `$N` 是 Java 语义**（`#257`）：`$0` = 整个匹配（JS 不认）· 未参与分组拼 `null` · 走 `expandJavaReplacement`。
 - ★★ **上游能「超时中断」JS 做不到** ⇒ 本仓改用**后果兜底**（单条删 >50% 且 >200 字 ⇒ 不采用 + `warnOnce`）。
 - ★★ **查「净化后内容不对」先取证**：临时实例 + 用户 DB/kv/源**副本**抓真章，再 import **真内核**逐条量。
