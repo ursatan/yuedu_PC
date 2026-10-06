@@ -1,20 +1,19 @@
 /**
- * RSS（Legado RssSource）引擎 —— 第一批：default 解析路径闭环
+ * RSS（Legado RssSource）引擎 —— 第二批：RssParserByRule 规则引擎
  *
  * 上游行为（2026-10-06 精读，全部有源码依据）：
  *  - 文章列表：`Rss.getArticlesAwait` → `RssParserByRule.parseXML` →
- *    **ruleArticles 为空时走 `RssParserDefault`**（本批实现）；有规则时走规则引擎（下一批）。
- *  - sortUrl 是**单个 feed URL**（RssViewModel：`@js:`/<js> 先执行，含 `::` 取后段），
- *    **不是分类列表** —— 与书源的 exploreUrl 语义完全不同。
+ *    **ruleArticles 为空走 `RssParserDefault`**，有规则走 AnalyzeRule 规则引擎（本批）。
+ *  - sortUrl 语义（RssViewModel.getSingleUrl + AnalyzeUrl）：`<js>`/`@js:` **先执行** →
+ *    `::` 取后段 → `{{}}` 求值（page/key）——见 env.ts buildFeedUrl。
  *  - 正文：`Rss.getContentAwait` 用 ruleContent 解析 link 页 + nextContentUrl 翻页；
  *    **ruleContent 为空时上游直接 webView 渲染 link**（type=0）。
  *
- * 第一批能力边界（不做 webView / JS 渲染，能力门控必须显式可见）：
- *  - ✅ home/category/search/detail/content 的 default 解析路径
- *  - ✅ 文章内嵌正文（description / content:encoded）清洗成段落；type=1 图片型直出图片
- *  - ❌ ruleArticles 规则解析（下一批 RssParserByRule）
- *  - ❌ webView 类（startHtml/shouldOverrideUrlLoading/injectJs/style）：webRenderer 存在时
- *     也不实现，`webViewOnly` 源返回明确 UNSUPPORTED 提示，绝不静默跑错
+ * 能力边界（不做 webView / JS 渲染，能力门控必须显式可见）：
+ *  - ✅ home/category/search/detail/content 的 default + 规则两条解析路径
+ *  - ✅ ruleNextPage 分页（{{page}} 模板递增 / 'PAGE' / 规则解析型，见 listArticles）
+ *  - ❌ webView 类（startHtml/shouldOverrideUrlLoading/injectJs/style）：显式 UNSUPPORTED，绝不静默跑错
+ *  - ❌ ruleContent 正文规则解析（下一批；desc 为空时上游走内容页/webView）
  */
 
 import {
@@ -35,7 +34,9 @@ import {
 } from '@yuedu/core';
 import { compileRssSource, detectRssSource, type RssSourceRaw, type RssSourceRule } from './model/rss-source';
 import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
-import { extractImageUrls, fillUrlTemplate, htmlToParagraphs } from './parser/html-text';
+import { parseRssByRule } from './parser/rss-rule';
+import { extractImageUrls, htmlToParagraphs } from './parser/html-text';
+import { buildFeedUrl, makeRssEnv, parseSourceHeaders, warnOnce } from './env';
 
 /** 章节 payload：列表阶段抓到的文章全量（content 阶段零请求即可回放） */
 interface ChapterPayload extends RssArticle {
@@ -75,30 +76,19 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   }
 
   // ------------------------------------------------------------------
-  // 私有：feed 列表拉取 + default 解析
+  // 私有：feed 列表拉取 + 解析
   // ------------------------------------------------------------------
-
-  /** sortUrl → feed URL（对齐 RssViewModel：`::` 取后段；JS 型第一批不支持） */
-  private resolveFeedUrl(rule: RssSourceRule): string {
-    const raw = rule.sortUrl ?? rule.sourceUrl;
-    if (raw.includes('::')) return raw.split('::')[1]!.trim();
-    return raw.trim();
-  }
 
   private assertSupported(rule: RssSourceRule, trace: TraceEntry[]): void {
     if (rule.webViewOnly) {
       throw err('UNSUPPORTED_ACTION', 'parse', rule.sourceUrl,
         '该订阅源为 webView 型（startHtml/shouldOverrideUrlLoading），本引擎暂不支持', undefined, trace);
     }
-    if (rule.ruleArticles) {
-      throw err('UNSUPPORTED_ACTION', 'parse', rule.sourceUrl,
-        '该订阅源带列表规则（ruleArticles），规则引擎将在后续批次支持', rule.ruleArticles, trace);
-    }
   }
 
   private async fetchText(ctx: EngineContext, rule: RssSourceRule, url: string): Promise<string> {
     const res = await ctx.http.request(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; EngineHub/0.1)' },
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; EngineHub/0.1)', ...parseSourceHeaders(rule) },
     });
     if (typeof res.body !== 'string') {
       throw err('DECODE', 'request', rule.sourceUrl, '响应非文本（RSS 应为 XML 文本）');
@@ -119,19 +109,54 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     };
   }
 
+  /**
+   * 列表拉取 + 解析（default / 规则两路）。
+   *
+   * 翻页语义（本仓统一约定：翻页 = page 递增 + URL 模板，无跨请求 nextUrl 通道）：
+   *  - URL 含 `{{page}}` 模板 → hasMore = 本页有数据（page+1 重放模板）；
+   *  - ruleNextPage='PAGE' / 规则解析型但 URL 无 {{page}} 模板 → hasMore=false + 留痕
+   *    （**不装能翻而翻不动**——page+1 重放同 URL 会得到重复内容，宁缺不假）。
+   */
   private async listArticles(
     ctx: EngineContext,
     rule: RssSourceRule,
-    feedUrl: string,
+    tpl: string,
     sortName: string,
-  ): Promise<{ articles: RssArticle[]; nextUrl: string | null }> {
-    const xml = await this.fetchText(ctx, rule, feedUrl);
-    const parsed = parseRssDefaultXml(xml, rule.sourceUrl, sortName, rule.type);
-    if (!parsed.articles.length) {
-      throw err('SELECTOR_MISS', 'parse', rule.sourceUrl,
-        'RSS 列表解析为 0 条（非标准 RSS 2.0 item 结构，或站点返回异常页）', feedUrl);
+    opts: { page: number; key?: string; stripSortPrefix?: boolean; feedUrlOverride?: string },
+  ): Promise<{ articles: RssArticle[]; hasMore: boolean; feedUrl: string }> {
+    const env = makeRssEnv(ctx, rule, rule.sourceUrl);
+    let feedUrl: string;
+    try {
+      feedUrl = opts.feedUrlOverride
+        ?? await buildFeedUrl(tpl, rule, env, { page: opts.page, key: opts.key, stripSortPrefix: opts.stripSortPrefix ?? true });
+    } catch (e) {
+      throw err('RULE_PARSE', 'request', rule.sourceUrl, e instanceof Error ? e.message : String(e), tpl);
     }
-    return parsed;
+    // link 相对补全基准 = 当前 feed URL（对齐 AnalyzeRule.setBaseUrl(sortUrl)）
+    env.baseUrl = feedUrl;
+    const body = await this.fetchText(ctx, rule, feedUrl);
+    let parsed: { articles: RssArticle[]; nextUrl: string | null };
+    if (rule.ruleArticles) {
+      parsed = await parseRssByRule(body, feedUrl, rule, env, sortName);
+      if (!parsed.articles.length) {
+        throw err('SELECTOR_MISS', 'parse', rule.sourceUrl,
+          `列表规则解析为 0 条（ruleArticles=${JSON.stringify(rule.ruleArticles)}）`, rule.ruleArticles);
+      }
+    } else {
+      parsed = parseRssDefaultXml(body, rule.sourceUrl, sortName, rule.type);
+      if (!parsed.articles.length) {
+        throw err('SELECTOR_MISS', 'parse', rule.sourceUrl,
+          'RSS 列表解析为 0 条（非标准 RSS 2.0 item 结构，或站点返回异常页）', feedUrl);
+      }
+    }
+    const hasPageTpl = /\{\{[^}]*\bpage\b/.test(tpl);
+    let hasMore = false;
+    if (hasPageTpl) {
+      hasMore = parsed.articles.length > 0;
+    } else if (rule.ruleNextPage) {
+      warnOnce(`nexturl:${rule.sourceUrl}`, `源 ${rule.sourceName}(${rule.sourceUrl}) 下一页靠 ruleNextPage 解析且 URL 无 {{page}} 模板，本引擎暂不支持跨页翻页（仅返回第一页）`);
+    }
+    return { articles: parsed.articles, hasMore, feedUrl };
   }
 
   // ------------------------------------------------------------------
@@ -150,11 +175,11 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
 
   async category(rule: RssSourceRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
     this.assertSupported(rule, ctx.trace.tail(20));
-    const feedUrl = fillUrlTemplate(this.resolveFeedUrl(rule), { page: req.page ?? 1 });
-    const { articles, nextUrl } = await this.listArticles(ctx, rule, feedUrl, '订阅');
+    const page = req.page ?? 1;
+    const { articles, hasMore } = await this.listArticles(ctx, rule, rule.sortUrl ?? rule.sourceUrl, '订阅', { page });
     return {
       items: articles.map((a) => this.articleToItem(a)),
-      page: { page: req.page ?? 1, pageCount: nextUrl ? 0 : (req.page ?? 1), total: 0, hasMore: !!nextUrl },
+      page: { page, pageCount: 0, total: 0, hasMore },
     };
   }
 
@@ -163,18 +188,33 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     if (!rule.searchUrl) {
       throw err('UNSUPPORTED_ACTION', 'parse', rule.sourceUrl, '该订阅源未配置 searchUrl，不支持搜索');
     }
-    const url = fillUrlTemplate(rule.searchUrl, { key: req.keyword ?? '', page: req.page ?? 1 });
-    const { articles } = await this.listArticles(ctx, rule, url, `搜索:${req.keyword ?? ''}`);
+    const page = req.page ?? 1;
+    const { articles, hasMore } = await this.listArticles(ctx, rule, rule.searchUrl, `搜索:${req.keyword ?? ''}`, {
+      page,
+      key: req.keyword ?? '',
+      stripSortPrefix: false, // searchUrl 无 sortUrl 的「名称::url」语法（RssViewModel.getSingleUrl 只处理 sortUrl）
+    });
     return {
       items: articles.map((a) => this.articleToItem(a)),
-      page: { page: req.page ?? 1, pageCount: 0, total: 0, hasMore: false },
+      page: { page, pageCount: 0, total: 0, hasMore },
     };
   }
 
   async detail(rule: RssSourceRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedDetail> {
     this.assertSupported(rule, ctx.trace.tail(20));
-    const feedUrl = req.id || fillUrlTemplate(this.resolveFeedUrl(rule), { page: 1 });
-    const { articles } = await this.listArticles(ctx, rule, feedUrl, '订阅');
+    // req.id = 上次给出的 feed URL（纯 URL，不是模板）；未传时按 sortUrl 模板求值
+    const page = req.page ?? 1;
+    const tpl = rule.sortUrl ?? rule.sourceUrl;
+    let feedUrl = req.id;
+    if (!feedUrl) {
+      try {
+        const envForId = makeRssEnv(ctx, rule, rule.sourceUrl);
+        feedUrl = await buildFeedUrl(tpl, rule, envForId, { page, stripSortPrefix: true });
+      } catch (e) {
+        throw err('RULE_PARSE', 'request', rule.sourceUrl, e instanceof Error ? e.message : String(e), tpl);
+      }
+    }
+    const { articles } = await this.listArticles(ctx, rule, tpl, '订阅', { page, feedUrlOverride: feedUrl });
     const chapters: UnifiedChapter[] = articles.map((a) => ({
       title: a.title || `(无标题 #${a.order})`,
       payload: { ...a, feedUrl } satisfies ChapterPayload,
