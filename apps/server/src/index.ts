@@ -41,7 +41,7 @@ import { isHlsPlaylist, rewriteHlsPlaylist } from './hls';
 import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
 // `#210` 运维：崩溃留痕 + 定时更新书架（两者都可独立单测，index.ts 只做接线）
 import { recordCrash, recentCrashes, listCrashLogs } from './crash-log';
-import { ShelfUpdater } from './shelf-updater';
+import { ShelfUpdater, detailIdFromBookUrl } from './shelf-updater';
 import { corsOriginFor } from './cors';
 import type {
   EngineAction,
@@ -466,13 +466,28 @@ const shelfUpdater = new ShelfUpdater({
     const { store } = await userStoreReady;
     return store.listBooks();
   },
+  // ★ `#302` 两处修复（2026-10-06 用户实测「整轮 14 本全失败」）：
+  // ① detail 的 id 不能直接用书行的 bookUrl（那是 encodeItemKey 主键，含 `%00` 分隔符）——
+  //    maccms 书会 SELECTOR_MISS、legado 书 URL 前面多了 sourceId 段。先还原成引擎认识的 id。
+  // ② saveBook 传的是**补丁**（只有 bookUrl/type/lastCheck* 几个键），直接 upsert 会让
+  //    其余字段全是 undefined ⇒ node:sqlite 报「Provided value cannot be bound to SQLite
+  //    parameter 1」⇒ 凡是 detail 拉成功的书也全被记成失败。必须先取原行合并。
   saveBook: async (b) => {
     const { store } = await userStoreReady;
-    await store.upsertBook(b as ShelfBook);
+    const cur = await store.getBook(b.bookUrl);
+    if (!cur) {
+      // 书在整轮跑到一半时被移出了书架：不复活、不硬造行（造行必然缺字段）——但必须留痕
+      console.warn(`[shelf-update] 书已不在书架，跳过写回：${b.bookUrl}`);
+      return;
+    }
+    await store.upsertBook({ ...cur, ...b });
   },
   // detail 走 hub（护栏/池/trace/超时全部在那层生效）——这里只把「detail 的 id = bookUrl」钉死
   fetchDetail: async (sourceId, bookUrl) =>
-    (await hub.run('detail', sourceId, { action: 'detail', id: bookUrl })) as UnifiedDetail,
+    (await hub.run('detail', sourceId, {
+      action: 'detail',
+      id: detailIdFromBookUrl(bookUrl),
+    })) as UnifiedDetail,
   recordCrash: (message) => void recordCrash('record', new Error(message), CRASH_LOG_DIR),
 });
 shelfUpdater.loadConfig(); // 启动即读配置并起 60s 懒时钟（读不到文件 = 默认开 / 60 分钟）

@@ -18,6 +18,7 @@ import { BookType } from '@yuedu/core';
 import {
   DEFAULT_UPDATE_CONFIG,
   ShelfUpdater,
+  detailIdFromBookUrl,
   diffToc,
   isUpdatableBook,
   normalizeConfig,
@@ -89,6 +90,24 @@ test('diffToc：Legado 语义——新增 = 新长-旧长，负数归 0；卷名
   assert.equal(diffToc(99, [{ title: 'a', payload: 1 }]).added, 0);
   // 全是卷名 ⇒ 最新章为 null
   assert.equal(diffToc(0, [{ title: '卷一', payload: 1, isVolume: true }]).latestTitle, null);
+});
+
+/* ---------------- detailIdFromBookUrl（#302） ---------------- */
+
+test('detailIdFromBookUrl：encodeItemKey 主键还原出引擎 id（%25→% 先转义、%00→NUL 后反转）', () => {
+  const NUL = String.fromCharCode(0);
+  // maccms 影视行：主键 = sourceId + NUL + payload JSON（源 API 本身带下划线形态，含字面 % 的要原样保住）
+  const maccms = `https___www.hongniuzy2.com_api.php_provide_vod_at_josn_%00{"vod_id":"194493"}`;
+  assert.equal(detailIdFromBookUrl(maccms), '{"vod_id":"194493"}');
+  // legado 书行：主键含字面 %（bookUrl 里有 %XX），必须先 %00 还原再 %25 还原（顺序反了会把 %00 假还原）
+  const legado = `s1%00https://x/a%2520b`;
+  assert.equal(detailIdFromBookUrl(legado), `https://x/a%20b`);
+  // 历史裸 URL 行（没有 NUL 分隔符）原样返回
+  assert.equal(detailIdFromBookUrl('https://src.example/book/1'), 'https://src.example/book/1');
+  // 双向可逆自查：encode(decode(encode(k))) 形态不漂移
+  const raw = `src${NUL}https://x/a%b`;
+  const enc = raw.split('%').join('%25').split(NUL).join('%00');
+  assert.equal(detailIdFromBookUrl(enc), 'https://x/a%b');
 });
 
 /* ---------------- 整轮（依赖注入） ---------------- */

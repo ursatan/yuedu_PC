@@ -2326,8 +2326,15 @@ watch(() => r.chapterIdx, () => { scrolledDown.value = false; });
  *
  * ⚠️ 媒体类章节（视频 / m3u8 / 文件）的 `paragraphs` **本来就是空的**（正文在 `media` 里）
  *   ⇒ 显示「0」是**对的**，不是算错。见 `stores/reader.ts` 里 `detailErr` 那段注释。
+ *
+ * ★ 类型门控（用户 2026-10-06 反馈，`#301`）：**只有文本类（book / article）才显示字数**；
+ *   音频 / 图片（漫画）/ 文件 / 视频四类返回**空串**（占位符渲染成空，而不是误导性的「0」）。
+ *   判据用 `r.detail?.kind`（契约 `UnifiedItem['kind']`：book / video / article / audio / image / file）
+ *   —— 与本文件既有的 `isComic` / `isAudio` 同一数据源，不引入第二份类型真相。
  */
 const chapterTextLength = computed(() => {
+  const k = r.detail?.kind;
+  if (k === 'video' || k === 'audio' || k === 'image' || k === 'file') return '';
   let n = 0;
   for (const p of r.displayParagraphs ?? []) n += p.replace(/\s+/gu, '').length;
   return String(n);

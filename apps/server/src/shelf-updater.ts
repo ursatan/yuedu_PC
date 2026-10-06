@@ -86,6 +86,30 @@ export function diffToc(oldCount: number, chapters: NonNullable<UnifiedDetail['c
   return { added, total, latestTitle: lastReal?.title ?? null };
 }
 
+/**
+ * 服务端书行的 `bookUrl` → 引擎 `detail` 动作的 `id`。
+ *
+ * ## 为什么需要（`#302`，2026-10-06 用户实测「定时更新整轮 14 本全失败」的根因之一）
+ * 书架行的 `bookUrl` 不是引擎要的 id，而是前端同步来的**主键**：
+ * `encodeItemKey(itemKey(sourceId, payload))`（见 `apps/web/src/utils/user-map.ts`）——
+ * 形如 `https___…_josn_%00{"vod_id":"194493"}`（`%00` 是 itemKey 的 `\u0000` 分隔符的转义）。
+ * 直接把它当 `id` 传给引擎：
+ *  · maccms 引擎：`ids` 不是 `{` 开头 ⇒ 不走 JSON 解析分支 ⇒ 拿整串去拼 `ac=detail&ids=…`
+ *    ⇒ 源返回空列表 ⇒ `SELECTOR_MISS@parse`（前端自己的「更新目录」没这问题，
+ *       因为它传的是 `payload` 本体）；
+ *  · legado 引擎：id 多了 `sourceId\u0000` 前缀，URL 对不上。
+ *
+ * 解法 = 与前端 `decodeItemKey` **同一套可逆转义**（先 `%00`→NUL 再 `%25`→`%`，
+ * 顺序与 encode 相反）后取分隔符之后的 id 段：legado 书还原成真 bookUrl、
+ * maccms 书还原成 `{"vod_id":…}`（引擎本就接受该 JSON 形态，见 engine-maccms `detail()`）。
+ * 没有 NUL 分隔符的（历史裸 URL 行）原样返回。
+ */
+export function detailIdFromBookUrl(bookUrl: string): string {
+  const s = bookUrl.split('%00').join('\u0000').split('%25').join('%');
+  const i = s.indexOf('\u0000');
+  return i >= 0 ? s.slice(i + 1) : s;
+}
+
 /* ------------------------------------------------------------------ */
 /* 运行体（依赖注入：存储与 hub 都在 index.ts 里，这里不 import 单例）   */
 /* ------------------------------------------------------------------ */
