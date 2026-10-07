@@ -26,6 +26,9 @@ import {
   type AnalyzeEnv,
   type EngineContext,
   type JsSandboxPool,
+  makeRuleBridge,
+  /** `#314`：`BaseSource` 登录信息族（BookSource 与 RssSource **共用**）的唯一实现 */
+  makeSourceLoginStub,
 } from '@yuedu/core';
 import type { RssSourceRule } from './model/rss-source';
 
@@ -57,9 +60,17 @@ export function parseSourceHeaders(rule: RssSourceRule): Record<string, string> 
 
 /**
  * RSS 源的 `source` 桩（对齐上游 BaseSource JS 可用面，按 RSS 源实际用到的方法裁剪）：
- * 字段展开 + key/getKey + get/put + getVariable/setVariable/putVariable + getHeaderMap + getComment。
+ * 字段展开 + key/getKey + get/put + getVariable/setVariable/putVariable + getHeaderMap + getComment，
+ * **外加 `BaseSource` 的登录信息族**（`getLoginInfoMap` / `getLoginInfo` / `putLoginInfo` /
+ * `getLoginHeader( Map )` / `putLoginHeader` / `removeLoginHeader` / `removeLoginInfo`）。
  * get/put 与 getVariable 两套命名空间分开（对齐 BaseSource.kt:336-356 的两套 CacheManager 键），
  * 落点为本次请求的 variables（跨请求持久化待与书源统一时接入，本批请求内一致即可）。
+ *
+ * ★ 登录信息族**必须展开 `makeSourceLoginStub(ctx)`**（`#314`）：上游 `BaseSource.kt:257`
+ *   `getLoginInfoMap()` 是 BookSource / RssSource 的**公共能力**，订阅源脚本第一行就在用它
+ *   （语料 `影视聚合(资源站)` 的 `sortUrl` 脚本：`let loginInfo = source.getLoginInfoMap();`）。
+ *   本引擎此前整块没有这个方法 ⇒ `is not a function` ⇒ **整个分类脚本崩、分类退化成「整源」**
+ *   （用户 2026-10-07 报障的根因，探针实测 `tmp/probe-rss-login.log`）。
  */
 export function makeRssSourceStub(
   ctx: EngineContext,
@@ -78,6 +89,7 @@ export function makeRssSourceStub(
   return {
     ...rule,
     ...rule.raw,
+    ...makeSourceLoginStub(ctx),
     sourceUrl: rule.sourceUrl,
     sourceName: rule.sourceName,
     sourceGroup: rule.sourceGroup ?? '',
@@ -95,43 +107,13 @@ export function makeRssSourceStub(
     putVariable: (v: unknown) => ctx.variables.set('sourceVariable', String(v ?? '')),
     getHeaderMap: () => sourceHeaders(),
     getComment: () => rule.sourceComment ?? '',
+    /** Legado `BaseSource.hasLogin()`：`loginUrl` / `loginUi` 有其一即为「可登录源」 */
+    hasLogin: () => !!String(rule.loginUrl ?? '').trim() || !!String(rule.loginUi ?? '').trim(),
   };
 }
 
-/** DOM/JSON 值 → worker 可序列化描述符（对齐 legado 引擎 describeRuleNode：worker 侧重建 jsoup 活列表） */
-function describeRuleNode(n: unknown): {
-  outerHTML: string;
-  innerHTML: string;
-  text: string;
-  attrs: Record<string, string>;
-} {
-  const attrs: Record<string, string> = {};
-  if (n && typeof n === 'object' && 'outerHTML' in (n as Record<string, unknown>)) {
-    const el = n as unknown as {
-      outerHTML?: string;
-      innerHTML?: string;
-      textContent?: string;
-      tagName?: string;
-      attributes?: ArrayLike<{ name?: string; value?: string }>;
-    };
-    const list = el.attributes;
-    if (list) {
-      for (let i = 0; i < list.length; i += 1) {
-        const a = list[i];
-        if (a?.name) attrs[String(a.name)] = String(a.value ?? '');
-      }
-    }
-    attrs['tagName'] = String(el.tagName ?? '').toLowerCase();
-    return {
-      outerHTML: String(el.outerHTML ?? ''),
-      innerHTML: String(el.innerHTML ?? ''),
-      text: String(el.textContent ?? ''),
-      attrs,
-    };
-  }
-  const s = n == null ? '' : typeof n === 'object' ? JSON.stringify(n) : String(n);
-  return { outerHTML: s, innerHTML: s, text: s, attrs: {} };
-}
+// `describeRuleNode` 已移到 `@yuedu/core` 的 `selector/rule-bridge.ts`（`#313`）：
+// 它此前在本文件与 `engine-legado/engine.ts` 各写一遍（**逐字相同**的重复）。
 
 /**
  * 构造 AnalyzeEnv（求值器走 core 同一套：L1 同步 + hybrid worker 池路由）。
@@ -193,20 +175,15 @@ export function makeRssEnv(
       ...syncEvalOpts,
       pool: ctx.sandbox as JsSandboxPool,
       renderer: ctx.webRenderer,
-      ruleBridge: async (op: 'elements' | 'strings', ruleStr: string, content: string) => {
-        const e2 = envRef;
-        if (!e2) return [];
-        try {
-          const ar = new AnalyzeRule(e2).setContent(content, baseUrl);
-          if (op === 'strings') return await ar.getStringList(ruleStr);
-          const els = (await ar.getElements(ruleStr)) as unknown[];
-          const arr = Array.isArray(els) ? els : [els];
-          return arr.filter((x) => x != null).map(describeRuleNode);
-        } catch (e) {
-          warnOnce('rule-bridge', `规则桥求值失败（java.${op === 'strings' ? 'getStringList' : 'getElements'}）：${e instanceof Error ? e.message : String(e)}`);
-          return [];
-        }
-      },
+      /**
+       * 规则桥 —— **唯一实现**在 `@yuedu/core` 的 `selector/rule-bridge.ts`（`#313`）。
+       * 此前本文件与 `engine-legado/engine.ts` 各写一份，加第三个 op 时当场漂移。
+       */
+      ruleBridge: makeRuleBridge({
+        env: () => envRef,
+        baseUrl,
+        warn: (m) => warnOnce('rule-bridge', m),
+      }),
       http: async (r) => {
         const resp = await ctx.http.request(r.url, {
           method: r.method,

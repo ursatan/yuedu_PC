@@ -23,6 +23,11 @@ import {
   EngineError,
   AnalyzeRule,
   resolveUrl,
+  LOGIN_HEADER_PREFIX,
+  LOGIN_INFO_PREFIX,
+  classifyLoginUrl,
+  readLoginInfo,
+  persistSourceLogin,
   type RuleEngine,
   type EngineAction,
   type EngineErrorCode,
@@ -34,6 +39,7 @@ import {
   type UnifiedContent,
   type UnifiedItem,
   type UnifiedChapter,
+  type UnifiedLoginResult,
   type ValidationIssue,
   type TraceEntry,
 } from '@yuedu/core';
@@ -54,6 +60,23 @@ import { parseRssSortUrls, rssSortScript } from './sorts';
  */
 const sortsCache = new Map<string, Array<{ name: string; url: string }>>();
 
+/**
+ * 登录信息的**指纹**（`#314`）—— 用于分类缓存键。
+ *
+ * 为什么必须进键：语料里 `影视聚合(资源站)` 这类源的 `sortUrl` 脚本**按登录信息选源站**
+ * （`let loginInfo = source.getLoginInfoMap(); … loginInfo["选择影视源站"] → SITE_CONFIG[i]`）。
+ * 键只含 `sourceUrl + sortUrl` 时，用户切了源站再刷新分类 ⇒ 命中旧缓存 ⇒ **分类纹丝不动**
+ * （正是用户 2026-10-07 报的「并没有加载新源站（登录页下拉列表对应）的分类」）。
+ *
+ * 键排序后拼接：同一份登录信息必须给出同一个键（`JSON.stringify` 依赖插入顺序，不稳）。
+ */
+function loginFingerprint(ctx: EngineContext): string {
+  const info = readLoginInfo(ctx);
+  const keys = Object.keys(info).sort();
+  if (!keys.length) return '';
+  return keys.map((k) => `${k}\u0001${info[k]}`).join('\u0002');
+}
+
 /** 章节 payload：列表阶段抓到的文章全量（content 阶段零请求即可回放） */
 interface ChapterPayload extends RssArticle {
   /** 源的 feedUrl（content 缺正文时需要回源，留作后续批次） */
@@ -70,7 +93,7 @@ function err(code: EngineErrorCode, stage: 'request' | 'parse', sourceId: string
 export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   readonly kind = ENGINE;
   readonly version = '0.1.0';
-  readonly capabilities: EngineAction[] = ['home', 'category', 'search', 'detail', 'content'];
+  readonly capabilities: EngineAction[] = ['home', 'category', 'search', 'detail', 'content', 'login'];
 
   detect(raw: unknown): boolean {
     return detectRssSource(raw);
@@ -102,9 +125,52 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     }
   }
 
+  /**
+   * 动作入口的公共前处理（`#314`）：① 能力门控；② **prime 源级登录态**。
+   *
+   * 为什么必须 prime：hub 注入的 `ctx.loginInfo` 只覆盖**本次进程内**保存过的值
+   * （`sourceLoginInfo` 是内存 Map，启动时不从 storage 水合，且 `makeContext` 每请求新建
+   * variables store）⇒ 不 prime 就会「重启后登录态丢失」。Legado 由 `primeSourceState` 做这件事。
+   * 读回后 `source.getLoginInfoMap()`（= `source-login.ts` 的 `readLoginInfo`）会与 ctx 那份合并。
+   */
+  private async prepare(rule: RssSourceRule, ctx: EngineContext): Promise<void> {
+    this.assertSupported(rule, ctx.trace.tail(20));
+    try {
+      const info = await ctx.storage.get(LOGIN_INFO_PREFIX + ctx.sourceId);
+      if (info) ctx.variables.set('__loginInfo', info);
+    } catch {
+      /* 存储失败 → 仍可用宿主注入的 ctx.loginInfo（readLoginInfo 会合并两份） */
+    }
+    try {
+      ctx.variables.set('__loginHeader', (await ctx.storage.get(LOGIN_HEADER_PREFIX + ctx.sourceId)) ?? '');
+    } catch {
+      ctx.variables.set('__loginHeader', '');
+    }
+  }
+
+  /**
+   * 登录头注入后续所有请求（对齐 Legado `BaseSource.getHeaderMap(hasLoginHeader = true)`：
+   * `putLoginHeader` 写下的头会进**每一个**请求出口）。与源 `header` 规则合并，登录头优先。
+   */
+  private loginHeaders(ctx: EngineContext): Record<string, string> {
+    const raw = String(ctx.variables.get('__loginHeader') ?? '');
+    if (!raw) return {};
+    try {
+      const o = JSON.parse(raw) as Record<string, unknown>;
+      if (!o || typeof o !== 'object' || Array.isArray(o)) return {};
+      return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, String(v ?? '')]));
+    } catch {
+      return {};
+    }
+  }
+
   private async fetchText(ctx: EngineContext, rule: RssSourceRule, url: string): Promise<string> {
     const res = await ctx.http.request(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; EngineHub/0.1)', ...parseSourceHeaders(rule) },
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; EngineHub/0.1)',
+        ...parseSourceHeaders(rule),
+        ...this.loginHeaders(ctx),
+      },
     });
     if (typeof res.body !== 'string') {
       throw err('DECODE', 'request', rule.sourceUrl, '响应非文本（RSS 应为 XML 文本）');
@@ -143,7 +209,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     if (!script) {
       return parseRssSortUrls(rule.sortUrl, rule.sourceUrl).map(([name, url]) => ({ name, url }));
     }
-    const key = `${rule.sourceUrl}\u0000${rule.sortUrl}`;
+    const key = `${rule.sourceUrl}\u0000${rule.sortUrl}\u0000${loginFingerprint(ctx)}`;
     const hit = sortsCache.get(key);
     if (hit) return hit;
     const env = makeRssEnv(ctx, rule, rule.sourceUrl);
@@ -240,7 +306,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
    * 「一个无名分类 = 源地址」（上游同），前端按「单分类无名 ⇒ 不渲染分类条」处理。
    */
   async home(rule: RssSourceRule, _req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
-    this.assertSupported(rule, ctx.trace.tail(20));
+    await this.prepare(rule, ctx);
     const sorts = await this.resolveSorts(rule, ctx);
     return {
       items: [],
@@ -250,7 +316,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   }
 
   async category(rule: RssSourceRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
-    this.assertSupported(rule, ctx.trace.tail(20));
+    await this.prepare(rule, ctx);
     const page = req.page ?? 1;
     // 选中的分类（`filters.explore` = home 给出的那条 url 模板）；没选 ⇒ 第一条（对齐上游首分类默认）
     const sorts = await this.resolveSorts(rule, ctx);
@@ -269,7 +335,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   }
 
   async search(rule: RssSourceRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
-    this.assertSupported(rule, ctx.trace.tail(20));
+    await this.prepare(rule, ctx);
     if (!rule.searchUrl) {
       throw err('UNSUPPORTED_ACTION', 'parse', rule.sourceUrl, '该订阅源未配置 searchUrl，不支持搜索');
     }
@@ -296,7 +362,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
    * ② **feed URL / 空**：订阅源的文章列表（加书架后按「整源」阅读）。
    */
   async detail(rule: RssSourceRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedDetail> {
-    this.assertSupported(rule, ctx.trace.tail(20));
+    await this.prepare(rule, ctx);
     const p = (typeof req.id === 'string' ? safeJsonParse(req.id) : req.id) as Partial<ChapterPayload> | null;
 
     // ① 单篇文章（payload 带 link）
@@ -513,6 +579,111 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       nexts = list.map((u) => (u ? resolveUrl(base, u) : '')).filter(Boolean);
     }
     return { chunk, nexts };
+  }
+
+  /**
+   * 源登录（对齐 Legado `BaseSource.login()`；订阅源同样带 `loginUrl` / `loginUi`）。
+   *
+   * 上游依据：`RssSource.kt:40-44` 继承 `loginUrl`/`loginUi`/`loginCheckJs`；
+   * `RssSourceDao.kt:85` 专查有 `loginUrl` 的订阅源；`RssAdapter.kt:68` 给订阅源列表挂「登录」菜单；
+   * `RssSortActivity.kt:303`（分类/排序界面）也按 `loginUrl` 显示登录入口
+   * ⇒ **订阅源登录是一等功能**，不是书源专有。
+   *
+   * 形态判定复用 core 的 `classifyLoginUrl`（与书源引擎**同一条**判据；`#314` 下沉到 core，
+   * 此前只存在于 engine-legado 包内 ⇒ rss 要么抄一份、要么反向依赖 legado 包）。
+   * 本仓 RSS 语料实测（31 源）：`loginUrl` 9 个、`loginUi` 7 个；分布 `none 22 / ui 7 / url 2`。
+   *
+   * 能力边界（显式可见，绝不静默跑错）：
+   *  · ✅ `ui` 行（text / password / select / toggle / button）+ `loginUrl` 里的 `login()` 脚本；
+   *  · ✅ `url` / `config-url` → 把登录页交回前端打开；
+   *  · ❌ **LoginUiV2**（`loginUi = {"version":2}`）本引擎暂不实现 —— 本仓 RSS 语料 **0 例**，
+   *    给显式提示 + `warnOnce` 留痕（不做「看着像成功」的假通过）。
+   */
+  async login(rule: RssSourceRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedLoginResult> {
+    await this.prepare(rule, ctx);
+    const plan = classifyLoginUrl(rule.loginUrl, rule.loginUi);
+    const loginAction = String(req.loginAction ?? '').trim();
+
+    if (plan.kind === 'none') {
+      return { ok: false, action: 'none', message: '该订阅源未配置登录（loginUrl / loginUi 都为空）' };
+    }
+    if (plan.kind === 'url' || plan.kind === 'config-url') {
+      return {
+        ok: false,
+        action: 'browser',
+        url: plan.url,
+        message: '该源用登录页登录：打开登录页完成人工/安全验证后，Cookie 会自动保存',
+      };
+    }
+    if (plan.uiV2) {
+      warnOnce(`login-v2:${rule.sourceUrl}`,
+        `订阅源 ${rule.sourceName || rule.sourceUrl} 用 LoginUiV2（loginUi={"version":2}），本引擎暂不支持（本仓 RSS 语料 0 例）`);
+      return { ok: false, action: 'server', uiV2: true, message: '该订阅源使用 LoginUiV2 登录界面，本引擎暂不支持' };
+    }
+
+    const env = makeRssEnv(ctx, rule, rule.sourceUrl);
+    const fields = plan.fields;
+    const existing = readLoginInfo(ctx);
+    const beforeHeader = String(ctx.variables.get('__loginHeader') ?? '');
+    const beforeCookie = ctx.cookies?.header() ?? '';
+    // toast 由 `makeRssEnv` 的 onToast 收进 ctx.toastSink（源脚本的按钮动作常只靠 toast 反馈）
+    const toasts = (): string[] => (ctx.toastSink ?? []).slice();
+
+    // ① 只有表单、没有 loginUrl 脚本 → 「保存即完成」（表单值供规则里的 getLoginInfo() 使用）
+    if (!plan.js) {
+      return {
+        ok: true,
+        action: 'form',
+        fields,
+        hasLoginInfo: Object.keys(existing).length > 0,
+        message: '已保存登录信息',
+      };
+    }
+
+    // ② 跑 `loginUrl` 的 login()（Legado：`${getLoginJs()}\nlogin.apply(this)`；按钮动作则跑该 action）
+    const code = loginAction
+      ? `${plan.js}\n${loginAction}`
+      : `${plan.js}\nif (typeof login === 'function') { login.apply(this); } else { throw new Error('Function login not implements!!!'); }`;
+    try {
+      await new AnalyzeRule(env).runJs(code, { result: { ...existing } });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const browserBlocked = /startBrowser|startBrowserAwait|webView|WebView|getVerificationCode|openVideoPlayer/i.test(msg);
+      return {
+        ok: false,
+        action: 'server',
+        needBrowser: browserBlocked,
+        ...(fields.length ? { fields } : {}),
+        ...(toasts().length ? { toasts: toasts() } : {}),
+        hasLoginInfo: Object.keys(existing).length > 0,
+        message:
+          `登录脚本执行失败：${msg}` +
+          (browserBlocked ? '；脚本调用了 WebView 交互 API，需桌面端 + 人工操作' : ''),
+      };
+    }
+
+    // ③ 脚本可能改了 loginInfo（`source.putLoginInfo`）/ 登录头（`source.putLoginHeader`）→ 落盘
+    await persistSourceLogin(ctx);
+
+    const afterInfo = readLoginInfo(ctx);
+    const cookie = ctx.cookies?.header() ?? '';
+    const headerChanged = String(ctx.variables.get('__loginHeader') ?? '') !== beforeHeader;
+    // 「按钮动作」= 跑通即算完成：源脚本的 button 行常常只改**源变量**，既不写 Cookie 也不写登录头，
+    // 按「登录态有没有变」判会把它们永远判失败（对齐 legado 引擎的同款结论）。
+    const ok = !!loginAction || headerChanged || cookie !== beforeCookie || Object.keys(afterInfo).length > 0;
+    return {
+      ok,
+      action: 'server',
+      ...(fields.length ? { fields } : {}),
+      ...(cookie ? { cookie, count: cookie.split(';').filter((x) => x.trim()).length } : {}),
+      ...(toasts().length ? { toasts: toasts() } : {}),
+      hasLoginInfo: Object.keys(afterInfo).length > 0,
+      message: ok
+        ? loginAction
+          ? toasts().at(-1) ?? '按钮动作已执行'
+          : '已执行登录脚本'
+        : '登录脚本执行成功，但没有产生 Cookie / 登录头（可能站点用 Token 且需桌面端 WebView 交互）',
+    };
   }
 }
 

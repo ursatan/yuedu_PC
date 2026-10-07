@@ -1,0 +1,211 @@
+/**
+ * `#314`（2026-10-07）：RSS 订阅源**登录链路**回归锁。
+ *
+ * 用户报障原文：
+ *   ① 「我在登录界面切换下拉列表项，点保存并登录，提示：**引擎 rss 不支持登录**」；
+ *   ② 「关闭登录界面，刷新分类，**并没有加载新源站（登录页下拉列表对应）的分类**」；
+ *   ③ `SELECTOR_MISS@parse: $.data||$.list · 列表规则解析为 0 条`。
+ *
+ * 真跑取证（`tmp/probe-rss-login.log`）⇒ ③ 是同一条链的下游，根因是 ①+② 背后的**整块能力缺失**：
+ *   · `makeRssSourceStub` 暴露 43 个键、**没有 `getLoginInfoMap`**，而源脚本第一行就在调它
+ *     ⇒ `source.getLoginInfoMap is not a function` ⇒ **分类脚本整段崩** ⇒ 分类退化成「整源」；
+ *   · `RssEngine.capabilities` 没有 `login` ⇒ hub 直接回「引擎 rss 不支持登录」；
+ *   · `resolveSorts` 的进程内缓存键 = `sourceUrl + sortUrl`（**不含登录信息**）
+ *     ⇒ 就算前两条修好，切换源站后刷新仍会命中旧缓存。
+ *
+ * 对偶（防空转）见每个用例的第二段断言：**没有**登录信息时必须给出**另一条**分类，
+ * 否则「分类变了」可能只是分类恒定的假象。
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { createTraceSink, createVariableStore, parseLoginUiText, type EngineContext, type UnifiedRequest } from '@yuedu/core';
+import { RssEngine } from './engine';
+import { makeRssEnv, makeRssSourceStub } from './env';
+import { compileRssSource, type RssSourceRaw } from './model/rss-source';
+
+/** 引擎动作入参（`action` 是必填项，这里只是占位 —— 用例直接调方法、不走 hub 分发） */
+const REQ = { action: 'home' } as unknown as UnifiedRequest;
+
+/** 够用的 EngineContext（storage 用内存 Map；本组用例零网络） */
+function makeCtx(
+  init?: { variables?: Record<string, string>; loginInfo?: Map<string, string>; store?: Record<string, string> },
+): { ctx: EngineContext; store: Map<string, string> } {
+  const variables = createVariableStore();
+  for (const [k, v] of Object.entries(init?.variables ?? {})) variables.set(k, v);
+  const store = new Map<string, string>(Object.entries(init?.store ?? {}));
+  const ctx = {
+    reqId: 'test',
+    sourceId: 'rss-1',
+    signal: new AbortController().signal,
+    http: {
+      async request() {
+        throw new Error('本组用例不应发请求（分类脚本是纯脚本）');
+      },
+    },
+    sandbox: { async eval() { return undefined; } }, // 本机起不了子进程 ⇒ hybrid 会回落 L1
+    trace: createTraceSink(),
+    variables,
+    storage: {
+      get: async (k: string) => store.get(k) ?? null,
+      set: async (k: string, v: string) => void store.set(k, v),
+      delete: async (k: string) => void store.delete(k),
+    },
+    toastSink: [],
+    ...(init?.loginInfo ? { loginInfo: init.loginInfo } : {}),
+  } as unknown as EngineContext;
+  return { ctx, store };
+}
+
+/**
+ * 分类脚本：**按登录信息选源站**（与语料 `影视聚合(资源站)` 的结构同形 —— 它读
+ * `loginInfo["选择影视源站"]` 后 `split("-")[0]` 当 `SITE_CONFIG` 下标）。
+ * 这里用「把登录值直接拼进分类名」的写法，让「读到 vs 没读到」在断言里一目了然。
+ */
+const SORT_TPL = '@js:(function () { var m = source.getLoginInfoMap(); var pick = m["站点"] || "无"; return pick + "::https://a.test/feed"; })()';
+
+function sortRule() {
+  return compileRssSource({ sourceUrl: 'https://a.test/feed', sourceName: '测试订阅', sortUrl: SORT_TPL } as RssSourceRaw);
+}
+
+test('#314：source 桩必须有 getLoginInfoMap，且**方括号**取键能命中（旧实现 43 个键里没有它）', () => {
+  const { ctx } = makeCtx({ loginInfo: new Map([['站点', '乙站']]) });
+  const rule = sortRule();
+  const stub = makeRssSourceStub(ctx, rule, () => ({})) as Record<string, unknown>;
+  assert.equal(typeof stub['getLoginInfoMap'], 'function', 'BaseSource.kt:257 是**所有源**的公共能力，rss 桩不能缺');
+  const m = (stub['getLoginInfoMap'] as () => Record<string, unknown>)();
+  // 方括号 = 源脚本的写法（语料 10 处）；旧实现（返回 JS Map / 整块缺失）在这里必然失败
+  assert.equal(m['站点'], '乙站', '方括号取键必须命中');
+  assert.equal((m as unknown as { get: (k: string) => unknown }).get('站点'), '乙站', '.get() 也必须命中');
+  assert.equal(typeof stub['getLoginInfo'], 'function', 'getLoginInfo 同族方法不能缺');
+  assert.equal(typeof stub['getLoginHeaderMap'], 'function');
+  assert.equal((stub['hasLogin'] as () => boolean)(), false, '本测试源没配 loginUrl/loginUi ⇒ hasLogin() 为 false');
+});
+
+test('#314：分类随**登录信息**变化（缓存键必须含登录信息，否则切源站后刷新纹丝不动）', async () => {
+  const engine = new RssEngine();
+  const rule = sortRule();
+  const sortsOf = async (login: Map<string, string> | undefined) => {
+    const { ctx } = makeCtx(login ? { loginInfo: login } : undefined);
+    const r = await engine.home(rule, REQ, ctx);
+    return r.filters?.[0]?.options.map((o) => o.name) ?? [];
+  };
+  // ① 带登录信息 → 分类名 = 登录值
+  assert.deepEqual(await sortsOf(new Map([['站点', '甲站']])), ['甲站']);
+  // ② 对偶：**不带**登录信息 → 必须是另一条（证明 ① 不是「分类恒定」的假象）
+  assert.deepEqual(await sortsOf(undefined), ['无'], '没有登录信息时脚本必须走另一分支');
+  // ③ 关键：同一源、同一 sortUrl，**只改登录信息** → 必须重算（旧缓存键不含登录信息 ⇒ 这里会拿到 '甲站'）
+  assert.deepEqual(
+    await sortsOf(new Map([['站点', '丙站']])),
+    ['丙站'],
+    '切换源站后分类必须重算（缓存键含登录信息指纹）',
+  );
+});
+
+test('#314：引擎能力位含 login；登录表单行直接来自 loginUi（不再回「引擎 rss 不支持登录」）', async () => {
+  const engine = new RssEngine();
+  assert.ok(engine.capabilities.includes('login'), 'capabilities 必须含 login（否则 hub 直接拒绝）');
+  assert.equal(typeof engine.login, 'function', 'hub.login 的早退条件就是 `!engine?.login`');
+
+  const loginUi = JSON.stringify([
+    { name: '选择影视源站', type: 'select', chars: ['0-红牛资源', '2-豪华资源'] },
+  ]);
+  // loginUrl 与语料实测一致：`function login(){ … return true; }`
+  const rule = compileRssSource({
+    sourceUrl: 'https://a.test/feed',
+    sourceName: '测试订阅',
+    loginUrl: 'function login(){\n  return true;\n}\n',
+    loginUi,
+  } as RssSourceRaw);
+  const { ctx } = makeCtx({ loginInfo: new Map([['选择影视源站', '2-豪华资源']]) });
+  const r = await engine.login(rule, REQ, ctx);
+  assert.equal(r.ok, true, `login() 应成功，实际：${JSON.stringify(r)}`);
+  assert.equal(r.action, 'server');
+  assert.equal(r.hasLoginInfo, true, '下拉选项已被 hub 落盘（hub.login 在调引擎**之前**就 setSourceLoginInfo）');
+  const sel = r.fields?.find((f) => f.type === 'select');
+  assert.ok(sel, '必须把 select 行下发（前端靠它渲染下拉）');
+  assert.deepEqual(sel?.chars, ['0-红牛资源', '2-豪华资源'], '选项来自 chars');
+  assert.equal(sel?.options, undefined, 'chars 与 options 是**两个**字段，别把选项写成 options');
+
+  // 对偶：完全没配登录的源 → 明确回答「未配置」，而不是伪造一个空表单
+  const bare = compileRssSource({ sourceUrl: 'https://a.test/feed', sourceName: '裸' } as RssSourceRaw);
+  const r2 = await engine.login(bare, REQ, makeCtx().ctx);
+  assert.equal(r2.ok, false);
+  assert.equal(r2.action, 'none', '没配登录必须回 action=none（对齐 legado 引擎同文案）');
+});
+
+test('#314：真语料实证 —— select 行的选项**只**在 chars 里（options 恒为空）', () => {
+  const dir = join(import.meta.dirname, '../../../tests/fixtures/sources/rss');
+  const files = readdirSync(dir).filter((f) => f.endsWith('.json') && f !== '_index.json');
+  const rows: Array<{ name: string; chars: number; options: number }> = [];
+  for (const f of files) {
+    const arr = JSON.parse(readFileSync(join(dir, f), 'utf8')) as Array<Record<string, unknown>>;
+    for (const raw of Array.isArray(arr) ? arr : [arr]) {
+      const ui = String(raw['loginUi'] ?? '');
+      // 宽松匹配（`"type":"select"` / `"type": "select"` 两种写法都要认）
+      if (!/"select"/.test(ui)) continue;
+      for (const fld of parseLoginUiText(ui)) {
+        if (fld.type === 'select') rows.push({ name: fld.name, chars: fld.chars?.length ?? 0, options: fld.options?.length ?? 0 });
+      }
+    }
+  }
+  // fixtures 快照里 1 个（`影视聚合(资源站)`）；`data/imported-sources.json` 快照里有 3 个
+  // —— 两个快照的新旧不同，这里按 fixtures 的实际值断言（不编数）。
+  assert.ok(rows.length >= 1, `语料里的 select 行应 ≥1，实际 ${rows.length}`);
+  for (const r of rows) {
+    assert.ok(r.chars > 0, `${r.name}：select 行的选项必须在 chars（实际 ${r.chars}）`);
+    assert.equal(r.options, 0, `${r.name}：options 恒为空 —— 前端若读 options 就是空下拉（#311 已修）`);
+  }
+});
+
+test('#314：登录态从 storage prime（重启后登录信息不丢）', async () => {
+  const engine = new RssEngine();
+  const rule = sortRule();
+  // storage 里有登录信息、ctx.loginInfo **没有**（模拟「重启进程后」）
+  const { ctx } = makeCtx({ store: { 'login-info:rss-1': JSON.stringify({ 站点: '丁站' }) } });
+  const r = await engine.home(rule, REQ, ctx);
+  assert.deepEqual(r.filters?.[0]?.options.map((o) => o.name), ['丁站'], '必须从 storage prime 出登录信息');
+});
+
+test('#314：登录头注入后续请求（对齐 getHeaderMap(hasLoginHeader = true)）', async () => {
+  const seen: Array<Record<string, string> | undefined> = [];
+  const engine = new RssEngine();
+  const rule = compileRssSource({
+    sourceUrl: 'https://a.test/feed',
+    sourceName: '带登录头的源',
+    header: '{"X-Site-Header":"h1"}',
+  } as RssSourceRaw);
+  // ⚠️ 登录头走**持久层**（`prepare()` 会从 storage 读 `login-header:<id>` 覆盖变量 —— 生产路径
+  //    里 hub 不通过 ctx 注入登录头，storage 是唯一来源）；直接塞变量会被 prepare 覆盖成空。
+  const { ctx } = makeCtx({ store: { 'login-header:rss-1': '{"X-Token":"t1","X-Site-Header":"login"}' } });
+  (ctx as unknown as { http: { request: unknown } }).http = {
+    async request(_url: string, opts?: { headers?: Record<string, string> }) {
+      seen.push(opts?.headers);
+      // 必须给**至少一条 item**：0 条会被 `listArticles` 判成 SELECTOR_MISS（引擎的防空转判据）
+      return {
+        status: 200,
+        headers: {},
+        body: '<rss version="2.0"><channel><title>t</title><item><title>a</title><link>https://a.test/1</link></item></channel></rss>',
+      };
+    },
+  };
+  await engine.home(rule, REQ, ctx);
+  // home 不发请求；这里直接验证请求头拼装路径：跑一次 category（feed 用源 URL 回落）
+  await engine.category(rule, REQ, ctx);
+  assert.ok(seen.length > 0, 'category 必须真的发请求');
+  const h = seen[0] ?? {};
+  assert.equal(h['X-Token'], 't1', '登录头必须注入（源脚本 putLoginHeader 的值要能进请求）');
+  assert.equal(h['X-Site-Header'], 'login', '同名头以登录头为准（与 legado 引擎一致）');
+});
+
+// ---------------------------------------------------------------------------
+// 空表兜底（对偶）：没有登录信息时不得抛异常
+// ---------------------------------------------------------------------------
+test('#314：没有任何登录信息时 getLoginInfoMap() 是空表（不抛 TypeError）', () => {
+  const rule = compileRssSource({ sourceUrl: 'https://a.test/feed', sourceName: 'x' } as RssSourceRaw);
+  const env = makeRssEnv(makeCtx().ctx, rule, rule.sourceUrl);
+  const m = (env.sourceData as Record<string, unknown>)['getLoginInfoMap'] as () => Record<string, unknown>;
+  assert.equal(Object.keys(m()).length, 0);
+});

@@ -52,6 +52,12 @@ import {
   parseLoginUiV2Render,
   parseLoginUiV2Action,
   asImageStreamResult,
+  makeRuleBridge,
+  /** `#314`：`BaseSource` 登录信息族（BookSource 与 RssSource **共用**）的唯一实现 */
+  makeSourceLoginStub,
+  persistSourceLogin,
+  /** `#314`：JSON 绑定的 Java-Map 方法补齐（登录信息空表的同形兜底用） */
+  attachJsonMapMethods,
 } from '@yuedu/core';
 import { execFileSync } from 'node:child_process';
 import * as iconv from 'iconv-lite';
@@ -215,63 +221,23 @@ function makeSourceStub(
     setVariable: (v: unknown) => {
       ctx.variables.set('sourceVariable', String(v));
     },
-    // —— Legado BaseSource 登录信息 API（`loginUi` 表单值 / 源脚本读写）——
-    // 读写都落在 `ctx.variables['__loginInfo']`（JSON 串，由 primeSourceState 预置、
-    // persistSourceState 落盘）——脚本内是同步 API，不能直接 await storage。
-    getLoginInfoMap: () => new Map<string, string>(readLoginInfoMap(ctx)),
-    getLoginInfo: () => ctx.variables.get('__loginInfo') || '{}',
-    putLoginInfo: (v: unknown) => {
-      try {
-        const t = String(v ?? '');
-        const o = JSON.parse(t) as unknown;
-        if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
-        ctx.variables.set('__loginInfo', t);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    removeLoginInfo: () => {
-      ctx.variables.set('__loginInfo', '{}');
-    },
+    /**
+     * —— Legado `BaseSource` 登录信息 / 登录头 API（`#314` 收敛为**唯一实现**）——
+     *
+     * 上游这些方法在 `BaseSource`（BookSource / RssSource / HttpTts 公共父类，`BaseSource.kt:257`），
+     * **不是书源专有**；此前本仓把它们内联在这一个桩里，rss 引擎整块没有 ⇒ 订阅源脚本
+     * `source.getLoginInfoMap()` 直接 `is not a function`、分类脚本整段崩（用户 2026-10-07 报障）。
+     * 现在两个引擎都展开 `makeSourceLoginStub(ctx)`（`@yuedu/core` 的 `source-login.ts`）。
+     *
+     * 落点：`ctx.variables['__loginInfo']`（JSON 串，primeSourceState 预置、persistSourceState 落盘）。
+     * 返回形态：**方括号与 `.get()` 都可用**（上游 Rhino 为 `java.util.Map` 做了 `CatchableNativeJavaMap` 桥；
+     * 语料实测 45 处里 `.get()` 35 处、`["键"]` 10 处 —— 旧实现返回 JS `Map`，方括号恒 undefined）。
+     */
+    ...makeSourceLoginStub(ctx),
     // Legado `BaseSource.getHeaderMap(hasLoginHeader = false)`：源 header 规则解析出的 Map。
     // 旧实现是**空桩** → 源里 `this.getHeaderMap()` 拿不到签名字段 → 请求被站点拒（静默失败形态）。
     getHeaderMap: () => sourceHeaders?.() ?? {},
     getComment: () => String(rule.bookSourceComment ?? ''),
-    // —— Legado BaseSource 登录头 API（`putLoginHeader`/`getLoginHeader`/`removeLoginHeader`）——
-    // 登录头会注入**后续所有请求**（对齐 getHeaderMap(hasLoginHeader = true)）
-    getLoginHeader: () => ctx.variables.get('__loginHeader') || '',
-    /** Legado `BaseSource.getLoginHeaderMap(): Map?`（BaseSource.kt:213）——书耽等源直接读它 */
-    getLoginHeaderMap: (): Map<string, string> | null => {
-      const raw = String(ctx.variables.get('__loginHeader') ?? '');
-      if (!raw) return null;
-      try {
-        const o = JSON.parse(raw) as Record<string, unknown>;
-        return new Map(Object.entries(o ?? {}).map(([k, v]) => [k, String(v)]));
-      } catch {
-        return null;
-      }
-    },
-    putLoginHeader: (h: unknown) => {
-      const t = String(h ?? '');
-      try {
-        const o = JSON.parse(t) as Record<string, string>;
-        if (!o || typeof o !== 'object') return;
-        ctx.variables.set('__loginHeader', t);
-        // 同时把 Cookie 落进 CookieStore（对齐 Legado CookieStore.replaceCookie）
-        const ck = o['Cookie'] ?? o['cookie'] ?? '';
-        for (const pair of String(ck).split(';')) {
-          const eq = pair.indexOf('=');
-          if (eq > 0) ctx.cookies?.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
-        }
-      } catch {
-        /* 非 JSON 忽略（Legado 同样 try/catch） */
-      }
-    },
-    removeLoginHeader: () => {
-      ctx.variables.set('__loginHeader', '');
-      ctx.cookies?.clear?.();
-    },
     /** Legado `BaseSource.putVariable(String?)`（BaseSource.kt:325）——与 setVariable 同一落点 */
     putVariable: (v: unknown) => {
       ctx.variables.set('sourceVariable', v == null ? '{}' : String(v));
@@ -335,49 +301,9 @@ function causeOf(e: unknown): string {
   return frames ? `${e.name}: ${e.message}\n${frames}` : `${e.name}: ${e.message}`;
 }
 
-/**
- * 把规则求值出的一条结果转成**可序列化描述符**（worker 规则桥用，`#108`）。
- *
- * 为什么需要「两种形态」都覆盖：
- *  · **DOM 节点**（CSS 选择器 / JS 段产出）→ 取 `outerHTML/innerHTML/textContent` + 属性表；
- *    属性表里额外塞 `tagName` —— worker 的 `mkList` 用 `attrs.tagName` 实现 `tagName()`。
- *  · **JSON 对象 / 标量**（JSONPath 产出）→ 包成「文本元素」。**不能因为「不是 DOM 节点」就丢掉**：
- *    L1 的 `bridgeDom` 对 JSON 数组也是保留内容的，两侧语义必须一致，否则
- *    「同一规则 L1 出 N 条、worker 出 0 条」会再次发生（缺陷类V 的形状）。
- */
-function describeRuleNode(n: unknown): {
-  outerHTML: string;
-  innerHTML: string;
-  text: string;
-  attrs: Record<string, string>;
-} {
-  const attrs: Record<string, string> = {};
-  if (n && typeof n === 'object' && 'outerHTML' in (n as Record<string, unknown>)) {
-    const el = n as unknown as {
-      outerHTML?: string;
-      innerHTML?: string;
-      textContent?: string;
-      tagName?: string;
-      attributes?: ArrayLike<{ name?: string; value?: string }>;
-    };
-    const list = el.attributes;
-    if (list) {
-      for (let i = 0; i < list.length; i += 1) {
-        const a = list[i];
-        if (a?.name) attrs[String(a.name)] = String(a.value ?? '');
-      }
-    }
-    attrs['tagName'] = String(el.tagName ?? '').toLowerCase();
-    return {
-      outerHTML: String(el.outerHTML ?? ''),
-      innerHTML: String(el.innerHTML ?? ''),
-      text: String(el.textContent ?? ''),
-      attrs,
-    };
-  }
-  const s = n == null ? '' : typeof n === 'object' ? JSON.stringify(n) : String(n);
-  return { outerHTML: s, innerHTML: s, text: s, attrs: {} };
-}
+// `describeRuleNode` 已移到 `@yuedu/core` 的 `selector/rule-bridge.ts`（`#313`）：
+// 它此前在本文件与 `engine-rss/env.ts` 各写一遍（**逐字相同**的重复），
+// 与规则桥一起收敛成唯一实现 —— 三处各写一遍，在那次加 op='object' 时当场漂移。
 
 function makeEnv(
   ctx: EngineContext,
@@ -612,24 +538,17 @@ function makeEnv(
        *
        * 失败**不静默**：`warnOnce` 留痕（否则又是「目录 0 章但日志干净」的形状）。
        */
-      ruleBridge: async (op: 'elements' | 'strings', ruleStr: string, content: string) => {
-        const e2 = envRef;
-        if (!e2) return [];
-        try {
-          const ar = new AnalyzeRule(e2).setContent(content, baseUrl);
-          if (op === 'strings') return await ar.getStringList(ruleStr);
-          const els = (await ar.getElements(ruleStr)) as unknown[];
-          const arr = Array.isArray(els) ? els : [els];
-          return arr.filter((x) => x != null).map(describeRuleNode);
-        } catch (e) {
-          warnOnce(
-            'rule-bridge',
-            `${baseUrl}`,
-            `规则桥求值失败（java.${op === 'strings' ? 'getStringList' : 'getElements'}）：${errText(e)}`,
-          );
-          return [];
-        }
-      },
+      /**
+       * 规则桥（`java.setContent/getElements/getElement/getStringList`）——
+       * **唯一实现**在 `@yuedu/core` 的 `selector/rule-bridge.ts`（`#313`）。
+       * 此前本文件与 `engine-rss/env.ts` 各写一份（连 `describeRuleNode` 都逐字重复），
+       * 那次给桥加第三个 op（`'object'`）时三处类型当场对不上 —— 收敛成一处才是解法。
+       */
+      ruleBridge: makeRuleBridge({
+        env: () => envRef,
+        baseUrl,
+        warn: (m) => warnOnce('rule-bridge', `${baseUrl}`, m),
+      }),
       // worker 里的 java.ajax/post/get/head/getStrResponse：经 RPC 回宿主时走**注入的 HttpClient**
       // （代理 / 统一超时 / UA / mock 全生效），并把响应 Set-Cookie 回收进源 CookieStore。
       // L1 同步路径做不到这点（execFileSync 无法 await Promise），故那条路仍用 curl + core 的
@@ -803,20 +722,6 @@ async function resolveLoginFields(plan: { js: string; uiRaw: string }, env: Anal
   return [];
 }
 
-/** 同步读登录信息 map（`ctx.variables['__loginInfo']`；源脚本里 `source.getLoginInfoMap()` 用） */
-function readLoginInfoMap(ctx: EngineContext): Array<[string, string]> {
-  try {
-    const raw = ctx.variables.get('__loginInfo');
-    if (typeof raw !== 'string' || !raw) return [];
-    const o = JSON.parse(raw) as Record<string, unknown>;
-    return Object.entries(o ?? {})
-      .filter(([, v]) => v != null)
-      .map(([k, v]) => [k, String(v)] as [string, string]);
-  } catch {
-    return [];
-  }
-}
-
 /** 列表为空时给前端一个「为什么空」的线索（对齐用户诉求：不要静默空卡片） */
 function emptyHintOf(body: unknown): string | undefined {
   const t = typeof body === 'string' ? body : body instanceof ArrayBuffer ? Buffer.from(body).toString('utf-8') : '';
@@ -967,7 +872,9 @@ async function interpUrl(
         page,
         baseUrl: env.baseUrl ?? (env.variables.get('baseUrl') as string | undefined) ?? '',
         book: env.bookData ?? {},
-        source: source ?? env.sourceData ?? { getKey: () => '', getVariable: () => '', getLoginInfoMap: () => new Map() },
+        // 兜底 source（连 source 都没传的极端路径）：给**同样形态**的登录信息空表
+        // （方括号 + .get 都能用），而不是旧实现的 JS `Map`（方括号恒 undefined）。
+        source: source ?? env.sourceData ?? { getKey: () => '', getVariable: () => '', getLoginInfoMap: () => attachJsonMapMethods({}) },
       });
     }
     out += v == null ? '' : String(v);
@@ -1769,23 +1676,8 @@ async function persistSourceState(ctx: EngineContext): Promise<void> {
   } catch {
     /* 存储失败不影响本次结果 */
   }
-  try {
-    const info = ctx.variables.get('__loginInfo');
-    if (typeof info === 'string' && info && info !== '{}') {
-      await saveLoginInfo(ctx, JSON.parse(info) as Record<string, string>);
-    }
-  } catch {
-    /* ignore */
-  }
-  try {
-    const header = ctx.variables.get('__loginHeader');
-    if (typeof header === 'string') {
-      if (header) await ctx.storage.set(LOGIN_HEADER_PREFIX + ctx.sourceId, header);
-      else await ctx.storage.delete(LOGIN_HEADER_PREFIX + ctx.sourceId);
-    }
-  } catch {
-    /* ignore */
-  }
+  // `#314`：登录信息 / 登录头落盘收敛到 core 的唯一实现（rss 引擎用同一份，见 source-login.ts）
+  await persistSourceLogin(ctx);
 }
 
 /**
@@ -1804,15 +1696,6 @@ async function loadLoginInfo(ctx: EngineContext): Promise<Record<string, string>
     return out;
   } catch {
     return {};
-  }
-}
-
-async function saveLoginInfo(ctx: EngineContext, info: Record<string, string>): Promise<void> {
-  try {
-    if (!Object.keys(info).length) await ctx.storage.delete(LOGIN_INFO_PREFIX + ctx.sourceId);
-    else await ctx.storage.set(LOGIN_INFO_PREFIX + ctx.sourceId, JSON.stringify(info));
-  } catch {
-    /* 存储失败不影响本次结果 */
   }
 }
 

@@ -120,6 +120,14 @@ export interface RssSourceRule {
   /** 0网页 / 1图片 / 2视频 */
   type: number;
   searchUrl: string | null;
+  /**
+   * 登录（上游 `RssSource.kt:40-44` 继承自 `BaseSource`）—— **订阅源登录是一等功能**
+   * （`#314`）：`RssSourceDao.kt:85` 专查有 `loginUrl` 的订阅源、`RssAdapter.kt:68` 挂「登录」菜单、
+   * `RssSortActivity.kt:303`（分类/排序界面）也按 `loginUrl` 显示入口。
+   * ⚠️ 此前本仓编译出的 RssSourceRule **没有这两个字段** ⇒ 引擎读不到 → 登录能力整块缺。
+   */
+  loginUrl: string | null;
+  loginUi: string | null;
   /** webView 类字段：本仓第一批不实现，只保留声明（能力门控见 engine.ts 注释） */
   webViewOnly: boolean;
   raw: RssSourceRaw;
@@ -153,6 +161,9 @@ export function compileRssSource(raw: RssSourceRaw): RssSourceRule {
     nextContentUrl: raw.nextContentUrl?.trim() || null,
     type: typeof raw.type === 'number' ? raw.type : 0,
     searchUrl: raw.searchUrl?.trim() || null,
+    // 登录字段（`#314`）：上游 RssSource 继承 BaseSource 的 loginUrl/loginUi
+    loginUrl: raw.loginUrl?.trim() || null,
+    loginUi: raw.loginUi?.trim() || null,
     // webView 深水区（enableJs/injectJs/startHtml/style/shouldOverrideUrlLoading）：
     // 第一批不实现 —— 有 startHtml/shouldOverrideUrlLoading 的源标记为 webViewOnly，
     // 引擎侧给出明确「不支持」提示而不是静默跑错。

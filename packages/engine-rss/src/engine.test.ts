@@ -190,6 +190,15 @@ test('content：无内嵌正文且无 ruleContent → 显式 UNSUPPORTED（不�
   );
 });
 
-test('engine capabilities：第一批不含 play/login', () => {
-  assert.deepEqual([...engine.capabilities].sort(), ['category', 'content', 'detail', 'home', 'search']);
+/**
+ * `#314`（2026-10-07）：**旧锁已反转**。
+ *
+ * 旧断言是「第一批不含 play/login」—— 那时登录确实没做（rss 桩连 `getLoginInfoMap` 都没有）。
+ * 但上游订阅源登录是**一等功能**（`RssSource.kt:40-44` 继承 loginUrl/loginUi；
+ * `RssSourceDao.kt:85` / `RssAdapter.kt:68` / `RssSortActivity.kt:303` 三处都有登录入口），
+ * 且本仓 RSS 语料 31 源里 9 个有 loginUrl、7 个有 loginUi ⇒ 用户报的「引擎 rss 不支持登录」
+ * 是**整块能力缺失**。现在补上 login（`play` 仍不做 —— 订阅源没有播放语义）。
+ */
+test('engine capabilities：含 login（订阅源登录是一等功能），仍不含 play', () => {
+  assert.deepEqual([...engine.capabilities].sort(), ['category', 'content', 'detail', 'home', 'login', 'search']);
 });

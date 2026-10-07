@@ -122,20 +122,31 @@ test('③ 凭据：source.getLoginInfoMap() 能读到 ctx.loginInfo 注入的账
   assert.equal(jar['sid'], 'alice');
 });
 
-test('③b 未注入 loginInfo 时 getLoginInfoMap() 返回空 Map（不 TypeError）', async () => {
+/**
+ * `#314`（2026-10-07）：**旧锁已反转**。
+ *
+ * 旧断言是 `String(info.size) === '0'` —— 那条锁的是「返回 JS `Map`」（`size` 是数字属性）。
+ * 但上游 `BaseSource.getLoginInfoMap()` 返回 **Java `MutableMap`**：Rhino 下 `size` 是**方法**、
+ * 且 `map["键"]` 与 `map.get("键")` **都能用**（`RhinoWrapFactory.kt:80-81` 专门为 `java.util.Map`
+ * 做了 `CatchableNativeJavaMap` 视图）；语料实测 45 处里 `.get("键")` 35 处、`["键"]` 10 处。
+ * 更关键的是：**worker 路径一直是「方法 + 方括号」形态**（`worker-pool.ts` 的 rpc 包装）
+ * ⇒ L1 返 JS Map 属**两路径分岔**。现在两处统一到 `@yuedu/core` 的 `source-login.ts`。
+ */
+test('③b 未注入 loginInfo 时 getLoginInfoMap() 返回空表（size() 可调、不 TypeError）', async () => {
   const rule = makeSrc({
     loginUrl: `<js>function login(){
   var info = source.getLoginInfoMap();
-  java.put('size', String(info.size));
+  java.put('size', String(info.size()));
+  java.put('keys', String(Object.keys(info).length));
   cookie.setCookie("https://lg.test/", "sid=" + info.get('账号'));
 }</js>`,
   });
   const { ctx, jar } = makeCtx();
   const r = await new LegadoEngine().login(rule as never, { action: 'detail' }, ctx);
-  assert.equal(ctx.variables.get('size'), '0', '空 Map 而不是报错');
-  // 缺键 → undefined（JS 原生 Map 语义；Legado 侧是 Java Map 返回 null），脚本拼串得到 'sid=undefined'
-  assert.ok('sid' in jar, '没抛 TypeError 就说明 Map 拉通了（值为 undefined 的字符串化）');
-  // ok 的判据是「Cookie 相对登录前有变化」——这里从空串变成 sid=undefined，故为 true
+  assert.equal(ctx.variables.get('size'), '0', '空表而不是报错（size() 是方法，对齐 Java Map）');
+  assert.equal(ctx.variables.get('keys'), '0', 'Map 方法必须非枚举（Object.keys 只该有真键）');
+  // 缺键 → 空串（`source-login.ts` 的 .get 对缺键给空串）；不抛 TypeError 就说明登录信息表拉通了
+  assert.ok('sid' in jar, '没抛 TypeError 就说明信息表拉通了');
   assert.equal(r.ok, true);
   assert.equal(r.action, 'server');
 });

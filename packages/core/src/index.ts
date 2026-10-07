@@ -24,6 +24,13 @@ export * from './direct-link-upload';
 export * from './webdav';
 export * from './book-progress';
 export * from './user-store';
+/**
+ * `#314`：`loginUrl` 形态识别（上游 `BaseSource.getLoginJs()`，书源/订阅源**共用**一条判据）
+ * 与源登录信息族（`getLoginInfoMap` 等的**唯一实现**）。
+ * 此前前者只在 engine-legado 包内、后者内联在 legado 的 source 桩里 ⇒ rss 引擎整块缺失。
+ */
+export * from './login-model';
+export * from './source-login';
 // `#262` 高亮规则匹配器（浏览器侧走 package.json 深路径 `./highlight-rule-matcher` 导入 ——
 // 根出口连着 user-store 的 node:*，进浏览器 bundle 会炸 vite build）
 export * from './highlight-rule-matcher';
