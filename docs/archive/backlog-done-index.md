@@ -215,3 +215,14 @@
 ### 只登记未修
 
 `#321`（`concurrentRate` 限频）· `#322`（影视聚合正文 JSON 直出 + 超时）· `#323`（24凹凸系正文图片/style）· `#324`（麻豆 ruleNextPage）· `#325`（AGE动漫 iframe 全屏）· `#326`（饭团媒体 CORS）· `#327`（jsoup 6 个未覆盖伪类，语料 0 使用）· `#328`（Lofter 复测）。**回主线：`#212`**。
+
+## 10-08 批（`fab6fc2` · `373f721`）
+
+| 编号 | 结论 |
+|---|---|
+| **`#321`** | **源级限频 `concurrentRate` 落地**。`core/net/concurrent-rate.ts` 唯一实现，语义逐行对齐上游 `ConcurrentRateLimiter.kt`（`"N/M"`=M 毫秒 N 次 · 纯数字=1 次/M 毫秒 · `0`/空/解析失败不限 · 判定段纯同步保证并发不超发）。落点 = facade `makeContext` 包闸 `ctx.http`（一处覆盖三引擎直连 + worker `java.ajax`；等待发生在占流量闸门槽位之前）；**L1 同步路径不生效**（同步等待会阻塞事件循环，头注释留痕）。`/api/diag` 增 `concurrentRate` 段。语料 30/486 源设了 rate。**验证**：单测 8 例（core 545/545）· bundle 冒烟 7/7（diag 记录 spec 与 raw 一致 + 对偶：无 rate 源不产生记录）。脚本 API `source.putConcurrent` ⇒ **`#331`** |
+| **`#325`** | 正文 `<iframe srcdoc>` 补 **`allowfullscreen`**（AGE动漫等视频可全屏；RichIntro 是禁脚本的纯简介 iframe，不需要） |
+| **`#329`** | **页眉/页脚三栏各硬分 1/3**。旧 `1fr auto 1fr` + `justify-self:start/center/end` 两个洞：① `1fr` 最小尺寸默认 auto（min-content）⇒ 长文本撑超 1/3；② 非 stretch 对齐让格子按内容定宽（nowrap min-content=全文宽）⇒ `overflow:hidden` 永远咬不到 =「盖住」的机制。修：`repeat(3, minmax(0,1fr))` + 格子拉伸 + `text-align` 对齐（`ReaderTipBar.vue`） |
+| **`#330`** | **规则工坊 RSS 编辑适配**。旧实现非 CMS 一律回落 `LEGADO_TABS`（RSS 被塞进书源字段表）+ 左栏对 RSS 只给 JSON。修：`RSS_TABS` 对齐上游 `RssSourceEditActivity` 四分区（基本 19 字段/启动 4/列表 7/WEB_VIEW 11，字段逐条对照 `RssSource.kt` 45 字段，文案取上游 values-zh）；左栏分区 prop 联动编辑器 tab；`field()` 布尔/数字按**原类型**写回（防 `true`→`"true"` 类型污染）。另修归档里 `#328`→`#327` 错误交叉引用 |
+
+**回主线：`#212`。**（`#322`/`#323`/`#324`/`#326`/`#328` 本轮继续）
