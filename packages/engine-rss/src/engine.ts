@@ -8,12 +8,15 @@
  *    `::` 取后段 → `{{}}` 求值（page/key）——见 env.ts buildFeedUrl。
  *  - 正文：`Rss.getContentAwait` 用 ruleContent 解析 link 页 + nextContentUrl 翻页；
  *    **ruleContent 为空时上游直接 webView 渲染 link**（type=0）。
+ *  - `#308` 正文一律作**HTML**下发（`UnifiedContent.html`）：上游 `ReadRssActivity.initLiveData`
+ *    把 description / ruleContent 结果 `clHtml()` 后 `loadDataWithBaseURL` —— 就是「组装 webView」。
+ *    见 `content()` 里那段注释与契约 `UnifiedContent.html`。
  *
  * 能力边界（不做 webView / JS 渲染，能力门控必须显式可见）：
  *  - ✅ home/category/search/detail/content 的 default + 规则两条解析路径
  *  - ✅ ruleNextPage 分页（{{page}} 模板递增 / 'PAGE' / 规则解析型，见 listArticles）
- *  - ❌ webView 类（startHtml/shouldOverrideUrlLoading/injectJs/style）：显式 UNSUPPORTED，绝不静默跑错
- *  - ❌ ruleContent 正文规则解析（下一批；desc 为空时上游走内容页/webView）
+ *  - ✅ `#308` 正文 HTML 原样下发（description / ruleContent / 渲染层结果）
+ *  - ❌ webView 类（startHtml/shouldOverrideUrlLoading/injectJs/preloadJs）：显式 UNSUPPORTED，绝不静默跑错
  */
 
 import {
@@ -37,7 +40,7 @@ import {
 import { compileRssSource, detectRssSource, type RssSourceRaw, type RssSourceRule } from './model/rss-source';
 import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
 import { parseRssByRule } from './parser/rss-rule';
-import { extractImageUrls, htmlToParagraphs } from './parser/html-text';
+import { extractImageUrls } from './parser/html-text';
 import { buildFeedUrl, makeRssEnv, parseSourceHeaders, warnOnce } from './env';
 import { parseRssSortUrls, rssSortScript } from './sorts';
 
@@ -375,8 +378,15 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     }
     // 上游 resolveRssReadLoadTarget（ReadRssViewModel.kt:46-59）：description 非空 ⇒ **直接用**，
     // 不抓内容页 —— 本仓与之同序（内嵌正文优先）。
+    //
+    // ★ `#308`：这个「直接用」在上游是**当完整 HTML 交给 WebView**
+    //   （`contentLiveData` → `clHtml()` → `loadDataWithBaseURL`，`ReadRssActivity.kt:401-413`），
+    //   **不是**降级成纯文本段落。语料证据：影视聚合(资源站) 的 `ruleDescription` 是一整页
+    //   hls.js 播放器；24凹凸吧/凹凸吧/24凹凸/24MM/凹凸/AI24 的 `ruleContent` 是
+    //   `{{@@…}}` 模板 + `atob()` 拼 `<img>` 的 `<script>`。走 `htmlToParagraphs` 会把
+    //   标签/样式/脚本全丢掉 ⇒ 用户看到乱码文本（用户原话：「没有正确处理，加载，显示」）。
     if (body) {
-      return { title: p.title, paragraphs: htmlToParagraphs(body) };
+      return { title: p.title, paragraphs: [], html: injectSourceStyle(body, rule.raw.style), ...this.htmlBase(rule, p) };
     }
     // 无内嵌正文 + ruleContent 为空 ⇒ 上游 webView 渲染 link（`resolveRssReadLoadTarget` 的 Url 分支）。
     // `#305`：本仓渲染层（`ctx.webRenderer`）存在时**真去渲染**；不存在（纯服务端无头环境）才显式报。
@@ -394,7 +404,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         if (p.image && !imgs.includes(p.image)) imgs.unshift(p.image);
         return { title: p.title, paragraphs: imgs, imageStyle: 'FULL' };
       }
-      return { title: p.title, paragraphs: htmlToParagraphs(html) };
+      return { title: p.title, paragraphs: [], html: injectSourceStyle(html, rule.raw.style), ...this.htmlBase(rule, p) };
     }
     if (!p.link) {
       throw err('RULE_PARSE', 'parse', rule.sourceUrl, '文章缺少 link，无法抓取内容页');
@@ -406,7 +416,28 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       if (p.image && !imgs.includes(p.image)) imgs.unshift(p.image);
       return { title: p.title, paragraphs: imgs, imageStyle: 'FULL' };
     }
-    return { title: p.title, paragraphs: htmlToParagraphs(raw) };
+    return { title: p.title, paragraphs: [], html: injectSourceStyle(raw, rule.raw.style), ...this.htmlBase(rule, p) };
+  }
+
+  /**
+   * `#308` 正文 HTML 的相对地址基准。
+   *
+   * 对齐上游 `ReadRssActivity.initLiveData`（:407-411）：
+   *  · `url = getAbsoluteURL(it.origin, it.link).substringBefore("@js")`
+   *  · `baseUrl = if (loadWithBaseUrl == false) null else url`
+   * ⇒ 源里显式关掉时才不设基准，否则用「文章绝对地址（去掉 `@js` 尾巴）」。
+   *
+   * ⚠️ 额外加一条**本仓必需**的守卫：基准必须是 `http(s)` 绝对地址才下发。
+   * 原因：legado 订阅源里存在把 `sourceUrl` 写成 `<js></js>` 的源（如「影视聚合(资源站)」，
+   * 真地址由 `sortUrl` 脚本算出来）—— 把这种字符串当 `<base>` 会让页面内**相对地址全部解析错**。
+   * 这类源的 `ruleLink` 本来就是绝对地址，不设基准反而正确。
+   */
+  private htmlBase(rule: RssSourceRule, p: Partial<ChapterPayload>): { htmlBaseUrl?: string } {
+    if (rule.raw.loadWithBaseUrl === false) return {};
+    const link = p.link ?? '';
+    const abs = link ? resolveUrl(rule.sourceUrl, link) : rule.sourceUrl;
+    const url = abs.split('@js')[0] ?? abs;
+    return /^https?:\/\//i.test(url) ? { htmlBaseUrl: url } : {};
   }
 
   /**
@@ -457,9 +488,9 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       ...(rule.raw.injectJs ? { js: rule.raw.injectJs } : {}),
       headers: parseSourceHeaders(rule),
     });
-    const style = rule.raw.style?.trim();
-    if (!style) return html;
-    return `<style>${style}</style>${html}`;
+    // 走与正文同一套注入（位置对齐上游 clHtml）—— 旧实现是把 `<style>` **拼在 `<!doctype>` 前面**，
+    // 浏览器能容忍但位置不对（`#308` 统一到 `injectSourceStyle`）
+    return injectSourceStyle(html, rule.raw.style);
   }
 
   /** 单页：抓 → ruleContent 解析 → nextContentUrl 列表（绝对化基准 = 当前页 URL） */
@@ -491,4 +522,46 @@ function safeJsonParse(s: string): unknown {
   } catch {
     return null;
   }
+}
+
+/**
+ * `#308` 把源的 `style` 字段注入正文 HTML —— **逐字对齐上游 `clHtml`**
+ * （`ReadRssViewModel.kt:258-287`；调用点 `ReadRssActivity.kt:406`：
+ * `val html = viewModel.clHtml(content, rssSource?.style)`）。
+ *
+ * ## 为什么必须做（不是加戏）
+ * `clHtml` 里样式注入占了大半篇幅，而语料里 **15 个源**依赖它（`tmp/scan-style.txt`，全是 rss 源），
+ * 且都是版式基础 —— 恰含用户 2026-10-07 报的两个源：
+ *   · `24凸凹吧`（同族还有 凹凸吧 / 24凹凸 / 24MM / 凹凸 / AI24）`style` 737 字符，含 `body`/介绍区/图集版式；
+ *   · `影视聚合(资源站)` `style` 510 字符，含 `.container{max-width}` 等。
+ * 不注入 ⇒ 用户看到的正是他报的「没有正确处理，加载，显示」（正文出来了但版式全丢）。
+ * 其余：`摄影图库`(149) · `次元小镇`(78) · `饭团动漫`(361) · `MISSAVT`(30) · `Lucky X`(37) ·
+ * `91视频`(46，iframe 高度) · `麻豆传媒`(37) · `Lofter`(1340)。
+ *
+ * ## 上游的插入位置（逐字）
+ * ```kotlin
+ * val styleEndIndex = htmlBuilder.indexOf("</style>")
+ * if (styleEndIndex >= 0) insert(styleEndIndex + 8, "<style>$style</style>")
+ * else { val headEnd = htmlBuilder.indexOf("</head>")
+ *        if (headEnd >= 0) insert(headEnd, "<style>$finalStyle</style>")
+ *        else insert(0, ...) }
+ * ```
+ * ⇒ ① 内容里已有 `</style>`：插在**第一个** `</style>` **之后**（`style` 非空才插）；
+ *    ② 没有 `</style>`：插在第一个 `</head>` **之前**；③ 连 `</head>` 都没有：插到**最前面**。
+ *
+ * ## ⚠️ 有意偏离上游一处（有据可查，非猜测）
+ * 上游无条件包一层 `<style>…</style>`。但语料里「饭团动漫」的 `style` 值**自带** `<style>` 标签
+ * （`<style>\n.ad-warning {…` —— 一个源包打包时把标签写进值里了），照抄会得到
+ * `<style><style>.ad-warning{…}</style>` —— **`<style>` 元素的内容按原文处理、不解析标签**，
+ * 于是整段 CSS 变成一段字面文本、**完全失效**。这里检测到值已自带 `<style` 就不重复包。
+ */
+export function injectSourceStyle(html: string, style?: string | null): string {
+  const css = (style ?? '').trim();
+  if (!css) return html;
+  const tag = /^<style[\s>]/i.test(css) ? css : `<style>${css}</style>`;
+  const end = html.indexOf('</style>');
+  if (end >= 0) return html.slice(0, end + 8) + tag + html.slice(end + 8);
+  const head = html.search(/<\/head>/i);
+  if (head >= 0) return html.slice(0, head) + tag + html.slice(head);
+  return tag + html;
 }

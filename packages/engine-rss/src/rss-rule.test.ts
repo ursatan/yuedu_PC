@@ -217,7 +217,7 @@ const ART1 = `<html><body><div class="content"><p>正文第一段</p><p>正文�
 <a class="next" href="/a1?p=2">下一页</a></body></html>`;
 const ART2 = `<html><body><div class="content"><p>正文第三段</p></div></body></html>`;
 
-test('content：无内嵌正文 + ruleContent ⇒ 抓内容页解析成段落', async () => {
+test('content：无内嵌正文 + ruleContent ⇒ 抓内容页，(#308) 结果作 HTML 下发', async () => {
   const rule = compile({ ruleContent: '.content@html' });
   const log: Array<{ url: string }> = [];
   const engine = new RssEngine();
@@ -226,8 +226,11 @@ test('content：无内嵌正文 + ruleContent ⇒ 抓内容页解析成段落', 
     { action: 'content', id: JSON.stringify({ title: '文章一', link: 'https://api.test/a1' }) },
     makeCtx(makeHttp({ '/a1': ART1 }, log as never)),
   );
-  assert.equal(c.paragraphs.length, 2);
-  assert.equal(c.paragraphs[0], '正文第一段');
+  // `#308`：上游把这结果当完整 HTML 交给 WebView（`loadDataWithBaseURL`），
+  // 所以契约上是 `html`（与 `paragraphs` 互斥），**不再**降级成段落数组。
+  assert.equal(c.paragraphs.length, 0, 'html 与 paragraphs 互斥');
+  assert.match(c.html ?? '', /正文第一段/, 'HTML 里应含正文');
+  assert.equal(c.htmlBaseUrl, 'https://api.test/a1', 'baseUrl = 文章绝对地址（loadWithBaseUrl 默认 true）');
   assert.ok(log.some((e) => e.url === 'https://api.test/a1'));
 });
 
@@ -240,7 +243,10 @@ test('content：nextContentUrl 单条链式追页 → 两页拼接', async () =>
     { action: 'content', id: JSON.stringify({ title: '文章一', link: 'https://api.test/a1' }) },
     makeCtx(makeHttp(pages, [])),
   );
-  assert.deepEqual(c.paragraphs, ['正文第一段', '正文第二段', '正文第三段']);
+  // 两页都在同一份 HTML 里（`chunks.join('\n')`），顺序按追页顺序
+  const h = c.html ?? '';
+  assert.ok(h.includes('正文第一段') && h.includes('正文第二段') && h.includes('正文第三段'), h.slice(0, 200));
+  assert.ok(h.indexOf('正文第二段') < h.indexOf('正文第三段'), '第二页内容应排在第一页之后');
 });
 
 test('content：nextContentUrl 多条 ⇒ 并发追页（首后全页）', async () => {
@@ -255,7 +261,8 @@ test('content：nextContentUrl 多条 ⇒ 并发追页（首后全页）', async
     makeCtx(makeHttp(pages, [])),
   );
   // 首页 2 段 + /p2（ART2 1 段）+ /p3（ART1 2 段）= 5 段，说明后续页**都被取回**且按顺序拼接
-  assert.equal(c.paragraphs.length, 5);
+  const h = c.html ?? '';
+  assert.equal((h.match(/正文第[一二三]段/g) ?? []).length, 5, h.slice(0, 300));
 });
 
 test('content：ruleDescription 解析出的 description 直接作为正文（对齐上游 resolveRssReadLoadTarget 的 CachedContent 分支）', async () => {
@@ -270,7 +277,8 @@ test('content：ruleDescription 解析出的 description 直接作为正文（�
     { action: 'content', id: JSON.stringify({ title: '甲', link: 'https://api.test/a1', description: '<p>描述即正文</p>' }) },
     makeCtx(makeHttp({ '/a1': ART1 }, log as never)),
   );
-  assert.deepEqual(c.paragraphs, ['描述即正文']);
+  assert.equal(c.paragraphs.length, 0);
+  assert.match(c.html ?? '', /描述即正文/, 'description 应原样作为 HTML 下发（#308）');
   // 防空转：既没去抓内容页，也就不会出 ART1 里的「正文第一段」
   assert.ok(!log.some((e) => e.url === 'https://api.test/a1'), 'description 非空时不应再请求内容页');
 });
@@ -288,7 +296,9 @@ test('content：ruleContent 为 `@js:` ⇒ 正文由用户代码生成（org.jso
     { action: 'content', id: JSON.stringify({ title: '甲', link: 'https://api.test/a1' }) },
     makeCtx(makeHttp({ '/a1': ART1 }, [])),
   );
-  assert.deepEqual(c.paragraphs, ['[JS]正文第一段', '[JS]正文第二段']);
+  assert.equal(c.paragraphs.length, 0);
+  assert.match(c.html ?? '', /<p>\[JS\]正文第一段<\/p>/, '规则产出的 HTML 标签必须原样保留（#308）');
+  assert.match(c.html ?? '', /<p>\[JS\]正文第二段<\/p>/);
 });
 
 test('content：图片型（type=1）抓页后抽图', async () => {
@@ -313,7 +323,8 @@ test('content：有内嵌正文 → 不抓内容页（上游 description 优先�
     { action: 'content', id: JSON.stringify({ title: 't', link: 'https://api.test/a1', description: '<p>内嵌段</p>' }) },
     makeCtx(makeHttp({ '/a1': ART1 }, log as never)),
   );
-  assert.deepEqual(c.paragraphs, ['内嵌段']);
+  assert.equal(c.paragraphs.length, 0);
+  assert.match(c.html ?? '', /<p>内嵌段<\/p>/);
   assert.equal(log.length, 0, '有内嵌正文时不应请求内容页');
 });
 
@@ -325,7 +336,8 @@ test('content：rssArticle 实体注入生效（规则可读文章字段）', as
     { action: 'content', id: JSON.stringify({ title: '我是标题', link: 'https://api.test/a1' }) },
     makeCtx(makeHttp({ '/a1': ART1 }, [])),
   );
-  assert.deepEqual(c.paragraphs, ['我是标题']);
+  assert.equal(c.paragraphs.length, 0);
+  assert.match(c.html ?? '', /我是标题/, '规则可读到 rssArticle 字段');
 });
 
 // ---------------------------------------------------------------------------
@@ -375,7 +387,9 @@ test('content：无内嵌正文 + 无 ruleContent + 有渲染层 ⇒ 渲染 link
     { action: 'content', id: JSON.stringify({ title: '网页型文章', link: 'https://api.test/p1' }) },
     makeRenderCtx(calls, '<html><body><div class="content"><p>渲染出来的第一段</p><p>第二段</p></div></body></html>'),
   );
-  assert.deepEqual(c.paragraphs, ['渲染出来的第一段', '第二段']);
+  assert.equal(c.paragraphs.length, 0);
+  assert.match(c.html ?? '', /渲染出来的第一段/);
+  assert.match(c.html ?? '', /<style>\.content\{color:#333\}<\/style>/, 'style 应塞进 HTML（渲染层只接受 js）');
   assert.equal(calls[0]?.url, 'https://api.test/p1');
   // injectJs 透传给渲染层；style 塞进 HTML（渲染层只接受 js，不接受 CSS）
   assert.equal(calls[0]?.opts?.js, 'window.x=1');

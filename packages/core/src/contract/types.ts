@@ -273,6 +273,33 @@ export interface UnifiedContent {
   title?: string;
   /** 段落数组。图片/漫画类型时，每段是一个图片 URL */
   paragraphs: string[];
+  /**
+   * `#308` **正文 HTML**（完整文档或片段）—— 与 `paragraphs` **互斥**，非空时前端必须渲染它。
+   *
+   * ## 为什么必须有这个字段（上游依据，不猜测）
+   * 上游订阅源的正文**不是纯文本**：`ReadRssViewModel.initLiveData` 拿到
+   * `CachedContent`（= 文章 `description`）或 `RuleContent`（= `ruleContent` 的求值结果）后，
+   * 一律走 `viewModel.clHtml(content, style)` 拼装（注入 `preloadJs` 的 `JS_URL` + 样式表），
+   * 再 `currentWebView.loadDataWithBaseURL(baseUrl, html, "text/html", "utf-8", url)`
+   * —— 即**当作完整 HTML 文档交给 WebView 执行**（`ReadRssActivity.kt:399-431`）。
+   * `ruleContent` 为 `@js:`/`<js>`/模板时同理：结果就是一段 HTML。
+   *
+   * ## 为什么不能降级成 `paragraphs`（真实代价）
+   * 语料里这类规则**本身就是 HTML 文档**，且大量依赖 `<script>`：
+   *  · 「影视聚合(资源站)」的 `ruleDescription` 是一整页播放器（hls.js + `<video>` + 选集脚本）；
+   *  · 「24凹凸吧 / 凹凸吧 / 24凹凸 / 24MM / 凹凸 / AI24」的 `ruleContent` 是
+   *    `{{@@h1@all}}…{{@@#imgData@value}}` + 一段 `atob()` 拼 `<img>` 的 `<script>`。
+   * 走旧的 `htmlToParagraphs()` 会把标签、样式、脚本**全部丢掉** ——
+   * 用户看到的是「一堆乱码文本」而不是播放器/图集（这正是用户报的「没有正确处理，加载，显示」）。
+   *
+   * ⚠️ 前端渲染它必须用**能执行脚本**的容器（`<iframe srcdoc>`），`v-html` **不执行** `<script>`。
+   */
+  html?: string;
+  /**
+   * `#308` `html` 的相对地址基准（对齐上游 `loadWithBaseUrl`：源里为 `false` 时不设）。
+   * 有了它，HTML 里的相对 `src`/`href` 才能解析到源站。
+   */
+  htmlBaseUrl?: string;
   /** 下一页的 payload，没有则为空（表示已到最后一页） */
   nextPayload?: unknown;
   /**

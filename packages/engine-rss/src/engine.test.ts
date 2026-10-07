@@ -162,13 +162,15 @@ const ENGINE_RULE = compileRssSource({ sourceUrl: 'https://a.com/feed', sourceNa
 const engine = new RssEngine();
 const stubCtx = { trace: { tail: (): never[] => [] } } as unknown as import('@yuedu/core').EngineContext;
 
-test('content：内嵌 description → 清洗成段落', async () => {
+test('content：内嵌 description → (#308) 原样作 HTML 下发', async () => {
   const c = await engine.content(
     ENGINE_RULE,
     { action: 'content', id: JSON.stringify({ title: 't', description: '<p>段一</p><p>段二</p>' }) },
     stubCtx,
   );
-  assert.deepEqual(c.paragraphs, ['段一', '段二']);
+  // `#308`：上游把这串当完整 HTML 给 WebView（`loadDataWithBaseURL`），标签不能丢
+  assert.equal(c.paragraphs.length, 0);
+  assert.match(c.html ?? '', /<p>段一<\/p>/);
 });
 
 test('content：图片型（type=1）→ 图片 URL 数组 + FULL', async () => {
