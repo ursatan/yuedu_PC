@@ -49,6 +49,14 @@ data/blobs/
 data/blobs-index.json
 # 登录窗口的浏览器 profile（每个源一份，含 Cookie/登录态凭据，~15MB/源）——绝不入库
 data/browser-profiles/
+# 其余运行时产物：基线探针输出 / 临时 DB / pid / 备份 / 本地书正文
+data/baseline/
+data/*.db
+data/*.bak
+data/server.pid
+data/local-books/
+# 包内临时探针脚本（正式探针在 tmp/，同样不入库）
+packages/*/tmp-probe-*
 
 # ── 生成的报告 / 一次性探测输出（可重跑脚本再生成）────────────────────
 zero-chapter-report.md

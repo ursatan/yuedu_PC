@@ -67,13 +67,13 @@ node -e "fetch('http://127.0.0.1:3000/api/sources').then(r=>console.log('HTTP',r
 
 ```bash
 cd /f/yuedu_PC && pnpm -r typecheck    # 期望：无输出
-cd /f/yuedu_PC && pnpm -r test        # 期望（2026-09-28 实测）：629 条 = 620 通过 + 9 条环境失败
+cd /f/yuedu_PC && pnpm -r test        # 期望（2026-10-07 实测）：**1377 条全绿 0 失败**
 ```
 
-**实测分包**：core **332**（327/5）· engine-legado **205**（201/4）· maccms **40** · facade **33** · server **19**
-（后三个全过）。**9 条失败全是环境问题**（沙箱禁 spawn curl，判据 `YUEDU_DEBUG_SYNCFETCH=1` 见
-`spawnSync curl EBUSY`）⇒ **别当归因依据、也别去「修」**。⚠️ core 失败会让 pnpm 提前退出 ⇒ 看全量按包分别跑；
-⚠️ `apps/server` 的登录窗口用例要真启动 Chromium（~25-40s）⇒ 别并行跑 CPU 重活。
+**实测分包**（10-07）：core **537** · engine-legado **225** · web **325** · server **82** · rss **69** ·
+facade **68** · maccms **40** · desktop **31**。已知抖动：`apps/server` `webdav-sync` 偶发**并行顺序**抖动
+（单跑 12/12，登记 `#316`）—— 见到只有这一条红就单跑复核，别当场归因。⚠️ core 失败会让 pnpm 提前退出
+⇒ 看全量按包分别跑；⚠️ `apps/server` 登录窗口用例要真启动 Chromium（~25-40s）⇒ 别并行跑 CPU 重活。
 
 ### 2.3 单源诊断（最常用）
 

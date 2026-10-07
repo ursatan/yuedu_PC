@@ -177,3 +177,41 @@
 
 > ★ 同轮**只登记未修** 2 条：`#315`（登录**执行流程** `login()` 主体在 legado/rss 仍各一份 ⇒ 应抽 core 共享；本轮只共享了判据与信息族）、`#316`（`apps/server` `webdav-sync` 用例在 `pnpm -r test` **并行**下顺序抖动，单独跑 **12/12**）。
 > ★ 回主线：**`#212`**。
+
+---
+
+## L. 2026-10-07（第五批）：「按能力位清点」落实 + RSS 报障清单归因 → 回到主线 `#212`
+
+> 起点两条用户要求：①杜绝「这字段看起来该干嘛」式推断，先读上游取用点；②答「按能力位清点是早就提出的要求，落实中为什么会偏移」+ 结合 legado 源码核查修正测试。附第 3 批订阅源实测清单。
+
+### 偏移的机制原因（全部可复核）
+
+1. **要求被写成「按类别修，不按源修」**（`docs/live/memory.md:15` 等 7+ 处）——那是**反应式**（触发源 = 用户报障）；「清点」是**主动式**（触发源 = 上游能力清单），**全仓没有任何一处把它写成可执行的条目**。
+2. **从未进编号清单**：backlog（编号唯一源）grep `能力位/清点` = **0 命中** ⇒ 按「要指定做哪一项直接报编号」的项目规矩，没编号 = 不会被排期 = 不会发生。
+3. **有人做过替代品但量错了维度**：`scripts/gen-capability-matrix.mjs` + `docs/ref/legado-capability-matrix-full-20260928.md` 只量**书源契约字段/Java API**，**没有能力位维度、不含 rss/maccms** ⇒ `#314`（RSS 登录整块缺失）在那个视角下完全不显形；且文档自认「**同名条目出现过两次且状态不一致**…不要按清单下结论」。
+4. **生成器与文档已脱钩**：脚本头写「输出 `docs/legado-capability-matrix.md`」，该文件现在是一张**「已迁移」存根**；而 live/ref 两份**不再被生成**（最后一次生成 = 2026-09-28 文档重构）⇒ 文档里「动手前先重跑」这条指令**闭不了环**。
+5. **结论**：它只落实成了「原则 + 一份量错维度的静态快照」，没有落实成 (a) 编号清单里的一条任务 (b) 覆盖全部引擎与能力维度的度量 (c) 会被触发的入口。
+
+### 交付（把清点变成可执行物）
+
+- **`scripts/check-capabilities.mjs`（`pnpm check:caps`）**：上游 Kotlin 实体主构造器逐字段核对 —— 要么在本仓契约/真实落点，要么在登记表显式登记；两头都不在 ⇒ exit 1。首跑实测：**`RssSource` 45 字段全覆盖**（`#314`/`#318` 后）、**`BookSource` 33 字段**（与用户此前逐条核对的 33 一致）⇒ 顺带抓出 `concurrentRate` 未实现（登记 `#321`）。
+- **`docs/live/capability-inventory.md`**：引擎 × 能力位表（登录 / 单 URL 源 / webView 渲染 / 翻页 / 代理 / 页面内 JS / 限频）+ jsoup 支持面 + 字段登记表 + 维护规矩（**缺口必须进编号清单**）。
+- 维护规矩落进清单：**动引擎/契约 ⇒ 先跑核对器**；「上游语义不一致 ≠ 语料可观测」。
+
+### 已修（引擎类别）
+
+| 编号 | 结论 |
+|---|---|
+| **`#318`** | **`webViewOnly` 判据自我发明 ⇒ 整源拒 7 个订阅源**（24凹凸/XH发布页/阅读·全版本汇总/源仓库(官方纯净)/每日大赛-视频/91吃瓜-视频/Meimodu）。★ 上游逐行核实：`RssFragment.openRss:183` 对 `singleUrl` 源走 `getSingleUrl` → `ReadRssActivity.start`（**当一篇文章打开，从不进列表**）；`startHtml`/`shouldOverrideUrlLoading` 只作用于渲染层（`loadStartHtml`/页面内跳转拦截）；`ruleArticles` 空 ⇒ **回落 `RssParserDefault`（XML feed 解析器）**（`RssParserByRule.kt:39-41`）—— 上游**没有「整源不支持」语义**。修：`RssSourceRule` 拆出 `singleUrlOnly`（列表恒 **1 篇**：`home` 给无名分类、`category` 返回 1 条 + 正文走既有 `renderArticle`）+ `webViewFeatures`（**注记**不门控，compile 出 warn）。**旧锁反转**（`engine.test.ts` / `sorts.test.ts`）。新增 3 例行为锁（不发列表请求 = 防空转对偶；`@js:` sortUrl 求值）。**验证**：阅读·全版本汇总 / 源仓库(官方纯净) 从 UNSUPPORTED → **1 条文章**；语料核对 0 源同时配 `singleUrl` 与 `ruleArticles`（无误伤） |
+| **`#319`** | **source 桩缺 bean 属性 `variable`** ⇒ `String(source.variable) \|\| "默认"` 防空写法失效（`String(undefined)` = `"undefined"` 是 truthy）。★ 上游 Rhino 把 bean getter 暴露成同名属性；`BaseSource.getVariable()` = `CacheManager.get("sourceVariable_${getKey()}") ?: ""`（**空串**，`BaseSource.kt:337`）。语料实测量：`source.variable` **6 处**、`source.key` **41 处**（后者已有）。修：rss/legado 两桩加 `get variable()`（**getter 保活性**）。回归锁 4 例（含对偶：有值时取变量本身）。**验证**：`24凹凸(myao)` 搜索分类 `wd=undefined`（0 条）→ `wd=美女` **32 条** |
+
+### 定案不动引擎（`#320`，判例）
+
+- **摄影图库**：首分类「搜索」0 条 = `source.getVariable()` 未设置 ⇒ 空关键词搜索页（本来无结果）；其余 5 分类 **158/32/32/32/32** 全 OK。★ 探针自身的两个坑：①首分类常是搜索（坏样本，同类坑第 N 次）；②category 契约是 **`req.filters.explore`**，传 `payload.category` 会全部退化成第一条（先看 UI 真实调用形态）。
+- **七猫高清**：200 但返回 **JS 换域名壳页**（`Jump3url` → `aahh66.com`，站点改版）⇒ 需 JS 执行，属能力边界。
+- **91视频**：**403「您的域名并未添加白名单」**；带源声明 UA / 再加 Referer 仍 403（**3 次 A/B**）。
+- **影视聚合(资源站)**：t=2/3/4 分类站点自返 **77 字节空数据**（分类 id 不匹配）；其余分类 20 条 OK。
+
+### 只登记未修
+
+`#321`（`concurrentRate` 限频）· `#322`（影视聚合正文 JSON 直出 + 超时）· `#323`（24凹凸系正文图片/style）· `#324`（麻豆 ruleNextPage）· `#325`（AGE动漫 iframe 全屏）· `#326`（饭团媒体 CORS）· `#327`（jsoup 6 个未覆盖伪类，语料 0 使用）· `#328`（Lofter 复测）。**回主线：`#212`**。

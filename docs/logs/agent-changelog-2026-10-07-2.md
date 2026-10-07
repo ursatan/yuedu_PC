@@ -74,3 +74,39 @@
 
 > ★ 同轮**只登记未修** 2 条：**`#315`**（登录**执行流程** `login()` 主体在 legado/rss 仍各一份 ⇒ 应抽 core 共享；
 > 本轮只共享了判据与信息族）、**`#316`**（`webdav-sync` 并行顺序抖动）。**回到主线：`#212`**。
+
+## 2026-10-07 第三批：12 源报障按能力位归因（`#317`~`#328`）→ 回到主线 `#212`
+
+### 做了什么
+
+- **`#318`**：废掉自我发明的 `webViewOnly` 判据（`!ruleArticles && (singleUrl||startHtml||shouldOverrideUrlLoading)`
+  ⇒ 整源 UNSUPPORTED，**误杀 7 个 singleUrl 源**）。上游真相：`singleUrl` = 整源只开一篇文章（WebView 渲染），
+  `startHtml`/`shouldOverrideUrlLoading` 只影响**渲染层**，均无「整源不支持」语义；`ruleArticles` 空 → 回落
+  `RssParserDefault`。改为 `singleUrlOnly`（home 回 1 项合成分类 + category 本地合成 1 条 article）+
+  `webViewFeatures` 只注记不设闸。**旧测试锁反转**（sorts.test.ts）。
+- **`#319`**：source 桩缺 **bean 属性 `variable`**（只有 `getVariable()` 方法）⇒ 源脚本
+  `String(source.variable)||"default"` 防空写法失效。对齐上游 Rhino bean 语义：两桩补 `get variable()`（legado 经
+  `makeSourceLoginStub`，rss 独立补），另补 env.test.ts **4 例锁**（corpus：`source.variable` 6 处 / `source.key` 41 处）。
+- **能力位清点机器化**：`scripts/check-capabilities.mjs`（`pnpm check:caps`）扫上游 Kotlin 主构造器 vs 本仓契约，
+  对不上 exit 1 ⇒ 首跑即抓到 `#321`（`concurrentRate` 缺失）；清单落 `docs/live/capability-inventory.md`（含
+  jsoup 支持面取证：6 个 jsoup 专属伪类 **486 源 0 使用** ⇒ 不做，登记 `#327`）。
+
+### 验证（全部真跑过）
+
+- 冒烟 `tmp/smoke-318-bundle.mjs`（临时实例 3199 + 数据副本，**新 bundle 18:26**）：**10/10** —— 语料
+  singleUrl 源 7 个，抽测 3 个（24凹凸 · 每日大赛-视频 · 91吃瓜-视频）home 均回 1 项分类、
+  category 均**本地合成 1 条 article**（无网络依赖 = 决定性）。
+- 全仓测试 **1377 条全绿 0 失败**（desktop 31 · core 537 · maccms 40 · rss 69 · legado 225 · facade 68 ·
+  web 325 · server 82）· `pnpm -r typecheck` 8 包无输出 · `pnpm check:docs`/`check:probes` 通过。
+- bundle **18,229,386 字节**（10-07 18:26），5 个新符号在位（`singleUrlOnly`/`webViewFeatures`/
+  `get variable()`/`loginFingerprint`/`getElementTyped`）。**3000 需重启**。
+
+### ★ 踩坑（本轮新增 2 条）
+
+1. ★★ **「bundle 12:52 已重打」≠「含最新改动」**：源码 14:08~14:32 还在改 ⇒ 拿**本轮新符号** grep 产物
+   （0 ⇒ 产物旧）——交接文档 §2.1「产物新鲜度」条目的实证，本轮 bundle 就是这么抓出来的。
+2. ★★ **冒烟挑源别按名字猜**：`24凹凸` 有**两个同名源**（一多分类一 singleUrl）⇒ 按
+   `raw.singleUrl === true`（rss-source.ts:194）精确挑，名字匹配会抽到错的那个。
+
+> 同轮登记未修：`#315`/`#316`（上轮）· `#321`~`#326`（站点侧/前端/待取证各判类）· `#328`（Lofter 复测）。
+> **回到主线：`#212`（本地书增强）**。

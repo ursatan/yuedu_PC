@@ -21,8 +21,8 @@
 
 ### 2.1 ★★ 第一步永远是「先查残留」，不是「先开工」
 
-上一个账号可能是**被 429 用量限制打断**的（2026-09-29 真实发生过：`#161` 代码写完、bundle 也重打了，
-却在「端到端复核 + 提交」之前断了 ⇒ 工作区里躺着**未提交、未验证**的半成品）。
+上一个账号可能是**被 429 用量限制打断**的（2026-09-29 发生过：`#161` 写完、bundle 也重打了，
+却在「端到端复核 + 提交」之前断了 ⇒ 工作区躺着**未提交、未验证**的半成品）。
 **照着「上一次提交」继续干活，会把这份半成品当成已完成，或者直接覆盖掉。**
 
 ```bash
@@ -36,7 +36,7 @@ git diff --stat           # ④ 残留动了哪些文件
 **判定与处置（照表走）**：
 
 | 看到什么 | 说明 | 怎么做 |
-|---|---|---|
+|-|-|-|
 | 无未提交改动 | 收尾干净 | 直接按 `backlog.md` §8 的顺序开工 |
 | 有改动、且**该任务的回归锁/探针能过** | 「**做完没来得及提交**」（2026-09-30 `#161`） | **先补齐验证 → 提交 → 归档**，再开新任务 |
 | 有改动、但**测试/探针过不了**、或只改了半个文件 | 「**改到一半**」 | 先 `git diff > tmp/resume-<日期>.patch` 存档，再决定继续改还是 `git checkout -- <路径>` 回退 |
@@ -56,19 +56,19 @@ node -e "fetch('http://127.0.0.1:3000/api/sources').then(r=>console.log('HTTP',r
 cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 ```
 
-> 想跑测试：`pnpm -r test` 期望 **629 = 620 通过 + 9 条环境失败**（沙箱禁止 spawn curl；判据
-> `YUEDU_DEBUG_SYNCFETCH=1` 看到 `spawnSync curl EBUSY`）。⚠️ core 失败会让 pnpm 提前退出 ⇒
-> 看全量要按包分别跑。分包数字与判据见 `handover-manual.md` §2.2。
+> 想跑测试：`pnpm -r test` 期望 **1377 条全绿 0 失败**（10-07 实测；分包与已知抖动 `#316` 见 manual §2.2）。
+> ⚠️ core 失败会让 pnpm 提前退出 ⇒ 按包分别跑。
 
 ### 2.3 先确认「东西都在」
 
 | 必须存在 | 路径 | 缺失怎么办 |
-|---|---|---|
+|-|-|-|
 | 代码仓库 | `F:\yuedu_PC`（本地 git，**无远端**） | 从备份/上一账号所在磁盘复制整个目录 |
 | 参考源码（只读） | `F:\legado`（Kotlin 上游，**语义以它为准**） | 克隆 `LegadoTeam/legado`。⚠️ 上游源码**不入库** |
-| 语料 · 文档 · 记忆 | `data/sources/book-482/` · `docs/{live,logs,archive,ref}` · `.workbuddy/memory/` | **都在仓库内 ✓**（记忆 2026-09-30 起固定到仓库，随 git 走） |
+| 语料 · 文档 · 记忆 | `data/sources/book-482/` · `docs/{live,logs,archive,ref}` · `.workbuddy/memory/` | **都在仓库内 ✓**（记忆随 git 走） |
 | **待办与编号** | ★ [`docs/live/backlog.md`](backlog.md)（**编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起） | **「下一步做什么」只看它** |
-| 探针 | `tmp/probe-*`（**不在 git 里！**） | 换机器先打包 `tmp/probe-*` 拷过去（清单见 `ref/probe-inventory-20260928.md`） |
+| **引擎字段缺口** | [`docs/live/capability-inventory.md`](capability-inventory.md)（`#317` 起；`pnpm check:caps` 对不上 exit 1） | 改引擎字段/能力位前先跑一遍 |
+| 探针 | `tmp/probe-*`（**不在 git 里！**） | 换机器打包拷走（清单 `ref/probe-inventory-20260928.md`） |
 | 技能（Skill） | `C:\Users\SATAN\.workbuddy\skills\` | 换 Windows 用户就把整个 `skills` 目录拷过去（见 §2.4） |
 
 ### 2.4 技能清单
@@ -96,7 +96,7 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 ### 3.1 接手要知道的几条硬事实
 
 - **类BS + 类BT**：`#111` 咪咕阅读目录 0 → 2069 章 —— **同一症状的两个独立缺陷，只修一条都没用**。
-- **`apps/web` 有类型检查**（`vue-tsc`，`pnpm -r typecheck` 覆盖 6 包）—— 首跑就抓出 5 个真 bug，别省。
+- **`apps/web` 有类型检查**（`vue-tsc`，`pnpm -r typecheck` 覆盖 7 包）—— 首跑就抓出 5 个真 bug，别省。
 - **协议与源**：上游 Legado = **GPL-3.0**，本仓**语义移植**（不随包摘录上游源码）⇒ 以 GPL-3.0 发布；**源开发期
   继续入库**（便于回归），**发布正式版才清**（`YUEDU_RELEASE=1` + `pnpm check:release`，判据见 `dev-plan.md` §7）。
 - **已关闭的历史工单别再当待办**（`#66`/`#131`/`#129`/`#95`/`#69`/`#140`）→ `backlog.md` §9。
