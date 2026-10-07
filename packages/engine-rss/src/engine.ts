@@ -240,7 +240,19 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       summary: a.description ?? undefined,
       subtitle: a.pubDate ?? undefined,
       layout: a.image ? 'wide-card' : 'text-row',
-      payload: { link: a.link, title: a.title, pubDate: a.pubDate, image: a.image } satisfies Pick<RssArticle, 'link' | 'title' | 'pubDate' | 'image'>,
+      // ⚠️ payload 必须**全量**带文章字段（#322）：content() 的第一通路读 `p.description`
+      //（上游 resolveRssReadLoadTarget：description 非空 ⇒ 直接当完整 HTML 用，不抓 link）。
+      // 此前只挑 4 字段是 #211 时代的裁剪 —— 那时 description 只是简介文本；#308 把语义改成
+      // 「description = 完整正文 HTML」后这里没跟上 ⇒ 影视聚合(资源站) 的 8KB 播放器页丢失
+      // ⇒ content 落 webRenderer 渲染 ruleLink（CMS API 端点）⇒ 用户看到原始 JSON 直出。
+      payload: {
+        link: a.link,
+        title: a.title,
+        pubDate: a.pubDate,
+        image: a.image,
+        description: a.description,
+        content: a.content,
+      } satisfies Pick<RssArticle, 'link' | 'title' | 'pubDate' | 'image' | 'description' | 'content'>,
     };
   }
 

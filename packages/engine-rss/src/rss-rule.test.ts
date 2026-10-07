@@ -255,6 +255,39 @@ test('header：源级 JSON header 注入请求', async () => {
   assert.equal(log[0]!.headers['X-Token'], 'abc');
 });
 
+test('category：payload 全量带 description（#322 —— content() 第一通路靠它），无 ruleDescription 的源为 null（对偶）', async () => {
+  const jsonBody = JSON.stringify({
+    list: [
+      { vod_name: '剧A', vod_pic: 'http://i.test/a.jpg', vod_id: 1 },
+      { vod_name: '剧B', vod_id: 2 },
+    ],
+  });
+  const mk = (ruleDescription?: string) =>
+    compile({
+      sortUrl: 'https://api.test/feed',
+      ruleArticles: '$.list[*]',
+      ruleTitle: '$.vod_name',
+      ruleLink: 'https://api.test/detail?ids={{$.vod_id}}',
+      ...(ruleDescription ? { ruleDescription } : {}),
+    });
+  const engine = new RssEngine();
+
+  // 配了 ruleDescription ⇒ 求值结果必须进 payload（上游点文章传整篇文章对象，
+  // description 非空时 ReadRssActivity 直接当完整 HTML 用 —— 丢字段 = 正文通路断）
+  const withDesc = mk('<div class="player">{{$.vod_name}}</div>');
+  const r1 = await engine.category(withDesc, { action: 'category', page: 1 }, makeCtx(makeHttp({ '/feed': jsonBody }, [])));
+  assert.equal(r1.items.length, 2);
+  const p1 = r1.items[0]?.payload as { description?: unknown } | undefined;
+  const p2 = r1.items[1]?.payload as { description?: unknown } | undefined;
+  assert.equal(p1?.description, '<div class="player">剧A</div>');
+  assert.equal(p2?.description, '<div class="player">剧B</div>');
+
+  // 对偶：没配 ruleDescription ⇒ description 恒 null（key 仍在，content() 的 `p.description || ''` 不歧义）
+  const noDesc = mk();
+  const r2 = await engine.category(noDesc, { action: 'category', page: 1 }, makeCtx(makeHttp({ '/feed': jsonBody }, [])));
+  assert.equal((r2.items[0]?.payload as { description?: unknown } | undefined)?.description, null);
+});
+
 // ---------------------------------------------------------------------------
 // 第三批：content 正文规则（ruleContent）+ nextContentUrl 追页
 // ---------------------------------------------------------------------------
