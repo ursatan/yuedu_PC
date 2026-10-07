@@ -245,38 +245,61 @@ function rpcNoWait(method, args) {
  * 这样「用 jsoup 又发 java.ajax」的脚本就能进 worker：java.ajax 走异步 RPC，
  * 不再用 execFileSync 阻塞宿主事件循环（Phase 0.1 的核心）。
  *
+ * #333 重写：旧模型是「字符串快照 + 选择器/索引回写」，跨不过删除后的身份变化
+ * （次元小镇：doc.selectFirst / el.ownText / img.attr(k,v) 设值 / 改完 content.html() 全线失效）。
+ * 现在节点身份 = nid，宿主那一份 JsoupDom 持有**活节点**，worker 只拿 nid 经 RPC 读写删，
+ * 与 L1 是同一份实现（详见 selector/jsoup-dom.ts 头注）。
+ *
+ * 兼容：规则桥（java.getElements）产出的描述符**没有 nid** ⇒ 退化成旧的按 html 文本 select。
+ *
  * 注意：本函数体整段位于 String.raw 模板内 ——
  *   ① 注释里**不能出现反引号**（会截断模板）；
  *   ② 需要换行符请用 String.fromCharCode(10)，不要写转义（String.raw 不解释转义）。
  */
 function __yueduJsoup() {
-  // docState 用来承载「DOM 改写」的结果：宿主才是真正持 DOM 的一侧，
-  // Elements.remove() 必须把改写后的 HTML 回流进来，否则后续 toString()/html() 看不到删除效果。
-  function mkList(list, docState, sel) {
+  function mkList(list) {
     var arr = list.map(function (e) {
-      return {
+      // nid == null：无身份的旧描述符（规则桥产物）⇒ 走快照分支，行为与 #108 时一致
+      var nid = e && e.nid != null ? e.nid : null;
+      function call(op, extra) {
+        var a = { op: op, nid: nid };
+        if (extra) { for (var k in extra) { a[k] = extra[k]; } }
+        return rpc('dom', a);
+      }
+      function pick(s) {
+        return nid == null
+          ? rpc('dom', { op: 'select', html: e.outerHTML, sel: String(s) })
+          : call('select', { sel: String(s) });
+      }
+      var el = {
         outerHTML: e.outerHTML,
         innerHTML: e.innerHTML,
         attrs: e.attrs,
-        toString: function () { return e.outerHTML; },
-        html: function () { return e.innerHTML; },
-        text: function () { return e.text; },
-        outerHtml: function () { return e.outerHTML; },
+        toString: function () { return nid == null ? e.outerHTML : call('html', { kind: 'outer' }); },
+        html: function () { return nid == null ? e.innerHTML : call('html', { kind: 'inner' }); },
+        outerHtml: function () { return nid == null ? e.outerHTML : call('html', { kind: 'outer' }); },
+        text: function () { return nid == null ? e.text : call('text'); },
+        ownText: function () { return nid == null ? e.text : call('ownText'); },
         tagName: function () { return String(e.attrs && e.attrs.tagName ? e.attrs.tagName : ''); },
         data: function (k) { return e.attrs['data-' + String(k)] === undefined ? '' : e.attrs['data-' + String(k)]; },
         hasClass: function (c) { return (' ' + (e.attrs['class'] || '') + ' ').indexOf(' ' + String(c) + ' ') >= 0; },
-        isEmpty: function () { return false; },
-        attr: function (n) { return e.attrs[String(n)] === undefined ? '' : e.attrs[String(n)]; },
-        select: function (s) {
-          return mkList(rpc('dom', { op: 'select', html: e.outerHTML, sel: String(s) }) || [], docState, String(s));
+        isEmpty: function () { return nid == null ? false : String(call('html', { kind: 'inner' })).replace(/\s/g, '').length === 0; },
+        attr: function (n, v) {
+          if (v === undefined) {
+            return nid == null ? (e.attrs[String(n)] === undefined ? '' : e.attrs[String(n)]) : call('attr', { name: String(n) });
+          }
+          if (nid != null) call('setAttr', { name: String(n), value: String(v) });
+          return el;
         },
-        selectFirst: function (s) {
-          var r = rpc('dom', { op: 'select', html: e.outerHTML, sel: String(s) }) || [];
-          return r.length ? mkList(r, docState, String(s))[0] : null;
-        },
+        select: function (s) { return mkList(pick(s) || []); },
+        selectFirst: function (s) { var r = pick(s) || []; return r.length ? mkList(r)[0] : null; },
+        getAllElements: function () { return mkList(nid == null ? [] : call('selectAll') || []); },
+        remove: function () { if (nid != null) call('remove', { nids: [nid] }); return el; },
       };
+      return el;
     });
     function def(k, fn) { Object.defineProperty(arr, k, { value: fn }); }
+    function nids() { var out = []; for (var i = 0; i < list.length; i++) { if (list[i].nid != null) out.push(list[i].nid); } return out; }
     def('size', function () { return list.length; });
     def('get', function (i) { return arr[Number(i)]; });
     def('eq', function (i) { return arr[Number(i)]; });
@@ -284,19 +307,37 @@ function __yueduJsoup() {
     def('last', function () { return arr[list.length - 1]; });
     def('eachText', function () { return list.map(function (x) { return x.text; }); });
     def('text', function () { return list.map(function (x) { return x.text; }).join(String.fromCharCode(10)); });
-    def('attr', function (n) { return list.length ? (list[0].attrs[String(n)] || '') : ''; });
+    def('attr', function (n, v) {
+      if (!list.length) return '';
+      if (v === undefined) {
+        // 读：走活节点（setAttr 之后快照会过期 ⇒ 必须实时读）
+        if (list[0].nid != null) return rpc('dom', { op: 'attr', nid: list[0].nid, name: String(n) });
+        return list[0].attrs[String(n)] === undefined ? '' : list[0].attrs[String(n)];
+      }
+      var ids = nids();
+      for (var i = 0; i < ids.length; i++) rpc('dom', { op: 'setAttr', nid: ids[i], name: String(n), value: String(v) });
+      return arr;
+    });
     def('hasClass', function (c) { return list.length ? (' ' + (list[0].attrs['class'] || '') + ' ').indexOf(' ' + String(c) + ' ') >= 0 : false; });
     def('toArray', function () { return arr.slice(); });
     def('isEmpty', function () { return list.length === 0; });
     def('html', function () { return list.length ? list[0].innerHTML : ''; });
     def('outerHtml', function () { return list.length ? list[0].outerHTML : ''; });
     def('toString', function () { return list.map(function (x) { return x.outerHTML; }).join(''); });
-    // jsoup Elements.remove()：宿主执行删除并把新 HTML 存回 docState
-    def('remove', function () {
-      if (docState && typeof sel === 'string' && sel) {
-        var nh = rpc('dom', { op: 'remove', html: docState.html, sel: sel });
-        if (nh != null && nh !== '') docState.html = String(nh);
+    def('select', function (s) {
+      var out = [];
+      for (var i = 0; i < list.length; i++) {
+        var r = (list[i].nid == null
+          ? rpc('dom', { op: 'select', html: list[i].outerHTML, sel: String(s) })
+          : rpc('dom', { op: 'select', nid: list[i].nid, sel: String(s) })) || [];
+        for (var j = 0; j < r.length; j++) out.push(r[j]);
       }
+      return mkList(out);
+    });
+    // jsoup Elements.remove()：按身份删全部（宿主活节点，删完 doc.html() 立刻可见）
+    def('remove', function () {
+      var ids = nids();
+      if (ids.length) rpc('dom', { op: 'remove', nids: ids });
       return arr;
     });
     return arr;
@@ -311,15 +352,34 @@ function __yueduJsoup() {
      */
     list: mkList,
     parse: function (html) {
-      var state = { html: String(html == null ? '' : html) };
+      var nid = rpc('dom', { op: 'parse', html: String(html == null ? '' : html) });
       var doc = {
-        select: function (sel) { return mkList(rpc('dom', { op: 'select', html: state.html, sel: String(sel) }) || [], state, String(sel)); },
-        toString: function () { return state.html; },
-        html: function () { return state.html; },
-        text: function () {
-          var r = rpc('dom', { op: 'select', html: state.html, sel: 'body' }) || [];
+        select: function (sel) { return mkList(rpc('dom', { op: 'select', nid: nid, sel: String(sel) }) || []); },
+        selectFirst: function (sel) {
+          var r = rpc('dom', { op: 'select', nid: nid, sel: String(sel) }) || [];
+          return r.length ? mkList(r)[0] : null;
+        },
+        getAllElements: function () { return mkList(rpc('dom', { op: 'selectAll', nid: nid }) || []); },
+        body: function () {
+          var r = rpc('dom', { op: 'select', nid: nid, sel: 'body' }) || [];
+          return r.length ? mkList(r)[0] : null;
+        },
+        head: function () {
+          var r = rpc('dom', { op: 'select', nid: nid, sel: 'head' }) || [];
+          return r.length ? mkList(r)[0] : null;
+        },
+        title: function () {
+          var r = rpc('dom', { op: 'select', nid: nid, sel: 'title' }) || [];
           return r.length ? r[0].text : '';
         },
+        attr: function (n, v) {
+          if (v === undefined) return rpc('dom', { op: 'attr', nid: nid, name: String(n) });
+          rpc('dom', { op: 'setAttr', nid: nid, name: String(n), value: String(v) });
+          return doc;
+        },
+        toString: function () { return rpc('dom', { op: 'html', nid: nid, kind: 'outer' }); },
+        html: function () { return rpc('dom', { op: 'html', nid: nid, kind: 'outer' }); },
+        text: function () { return rpc('dom', { op: 'text', nid: nid }); },
       };
       Object.defineProperty(doc, 'size', { value: function () { return 1; } });
       return doc;

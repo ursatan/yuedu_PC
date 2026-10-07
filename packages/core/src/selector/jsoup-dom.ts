@@ -1,0 +1,173 @@
+/**
+ * `#333` jsoup 仿真的**唯一 DOM 实现**（宿主侧：jsdom 活节点）。
+ *
+ * ## 为什么必须重做（旧实现的整类缺陷）
+ * 旧模型是「**字符串快照**」：`select()` 返回 `{outerHTML, innerHTML, text, attrs}` POJO，
+ * 每次子查询都拿 `outerHTML` 重新 `parseHtml`，`remove()` 靠「选择器 + 索引」在整篇文档里删。
+ * 于是真实源脚本（次元小镇 ruleContent 是标准样本）**全线崩**：
+ *   ① `doc.selectFirst('.content_left')` —— doc 上根本没有 selectFirst（报 `is not a function`）；
+ *   ② `content.select('p').get(i).remove()` —— 索引 i 是相对 `content` 的，却拿去整篇文档删 ⇒ 误删；
+ *   ③ `el.ownText()` / `el.getAllElements()` / `img.attr('style', v)`（**设值**）—— 全部缺失；
+ *   ④ 删完 `content.html()` —— 快照是**删之前**的，改动看不见。
+ *   ③ ④ 任何一种「字符串 + 索引」的补救都救不回来：节点在删除后 outerHTML 会变、索引会平移，
+ *      **只有「节点身份」能跨越变更** —— 这就是本文件存在的理由。
+ *
+ * ## 设计
+ * 节点身份 = `nid`（`JsoupDom` 内的自增 id，节点用 WeakMap 复用同一 id）。
+ *  · **L1**：`makeElementList(dom, descs)` 直接持有 dom，方法全部**实时**读活节点；
+ *  · **worker**：DOM 在宿主（jsdom 不可结构化克隆），worker 侧只拿 nid，每个方法经 RPC 回到**本类**。
+ * ⇒ 两条路径共用**同一份**实现（铁律：同一判据写两处必然漂移）。
+ *
+ * 生命周期：`JsoupDom` 每次求值（L1 每 eval / worker 每个 evaluator）新建一份；
+ * 另设 `CAP` 上限防止长生命周期求值器把节点表撑爆（超限丢最旧）。
+ */
+import { parseHtml } from '../dom';
+import { selectJsoup } from './jsoup-select';
+
+/** 一个 jsoup 元素的可序列化快照 + 身份（worker 侧只拿得到这个） */
+export interface JsoupDesc {
+  /** 节点身份；`null/undefined` 表示「无身份的旧描述符」（规则桥 `java.getElements` 产物） */
+  nid: number | null;
+  outerHTML: string;
+  innerHTML: string;
+  text: string;
+  attrs: Record<string, string>;
+}
+
+export class JsoupDom {
+  private nodes = new Map<number, Element>();
+  private byNode = new WeakMap<Element, number>();
+  /** parse 出来的原始 html：`html(id,'outer')` 用它决定要不要「脱壳」（见 unwrapDoc） */
+  private orig = new Map<number, string>();
+  private seq = 0;
+  /** 节点表上限（超限从最旧开始丢；只影响很早以前的句柄，脚本不会同时持有几千个） */
+  private static readonly CAP = 4096;
+
+  private keep(n: Element): number {
+    const id = ++this.seq;
+    this.nodes.set(id, n);
+    this.byNode.set(n, id);
+    if (this.nodes.size > JsoupDom.CAP) {
+      let drop = this.nodes.size - JsoupDom.CAP;
+      for (const k of this.nodes.keys()) {
+        this.nodes.delete(k);
+        this.orig.delete(k);
+        if (--drop <= 0) break;
+      }
+    }
+    return id;
+  }
+
+  private idOf(n: Element): number {
+    const hit = this.byNode.get(n);
+    return hit === undefined ? this.keep(n) : hit;
+  }
+
+  private node(id: number): Element | undefined {
+    return this.nodes.get(Number(id));
+  }
+
+  /** `org.jsoup.Jsoup.parse(html)` ⇒ 返回根 nid */
+  parse(html: string): number {
+    const h = String(html ?? '');
+    const id = this.keep(parseHtml(h).root);
+    this.orig.set(id, h);
+    return id;
+  }
+
+  private descOf(n: Element): JsoupDesc {
+    const attrs: Record<string, string> = {};
+    for (const a of Array.from((n as unknown as { attributes?: NamedNodeMap }).attributes ?? [])) {
+      attrs[a.name] = a.value;
+    }
+    return {
+      nid: this.idOf(n),
+      outerHTML: (n as unknown as { outerHTML?: string }).outerHTML ?? '',
+      innerHTML: (n as unknown as { innerHTML?: string }).innerHTML ?? '',
+      text: (n.textContent ?? '').trim(),
+      attrs,
+    };
+  }
+
+  /** `Element.select(css)`：只查**后代**（jsoup 语义，不含自身） */
+  select(id: number, sel: string): JsoupDesc[] {
+    const root = this.node(id);
+    if (!root) return [];
+    const s = String(sel ?? '').trim();
+    const els = s && s !== '*' ? selectJsoup(root, s) : Array.from(root.querySelectorAll('*'));
+    return els.map((e) => this.descOf(e));
+  }
+
+  /** `Element.getAllElements()`：自身 + 全部后代（jsoup 语义含自身） */
+  selectAll(id: number): JsoupDesc[] {
+    const root = this.node(id);
+    if (!root) return [];
+    return [root, ...Array.from(root.querySelectorAll('*'))].map((e) => this.descOf(e));
+  }
+
+  /**
+   * `html()`：实时序列化（删除/改属性后**立刻**可见 —— 旧快照模型做不到）。
+   *
+   * 「脱壳」：jsdom 会把片段 `<a>x</a>` 补成完整文档，而旧实现 `doc.html()` 返回**原始输入**。
+   * 为不破坏既有源（大量 `return doc` / `doc.html()` 期望拿到片段），
+   * 仅当**原始输入里没有 `<html`** 时，把 `<html>…<body>(…)</body></html>` 的外壳剥掉。
+   */
+  html(id: number, kind: 'outer' | 'inner' = 'outer'): string {
+    const n = this.node(id);
+    if (!n) return '';
+    const u = n as unknown as { outerHTML?: string; innerHTML?: string };
+    if (kind === 'inner') return u.innerHTML ?? '';
+    let out = u.outerHTML ?? '';
+    const o = this.orig.get(Number(id));
+    if (o !== undefined && !/<html[\s>]/i.test(o)) {
+      const m = /^\s*<html[^>]*>\s*(?:<head[^>]*>[\s\S]*?<\/head>\s*)?<body[^>]*>([\s\S]*)<\/body>\s*<\/html>\s*$/i.exec(out);
+      if (m && m[1] !== undefined) out = m[1];
+    }
+    return out;
+  }
+
+  /** `Element.text()`；doc 上取 body（与旧实现 `jsoupSelect(h,'body')[0].text` 对齐） */
+  text(id: number): string {
+    const n = this.node(id);
+    if (!n) return '';
+    if (this.orig.has(Number(id))) {
+      const body = n.querySelector('body');
+      return ((body ?? n).textContent ?? '').trim();
+    }
+    return (n.textContent ?? '').trim();
+  }
+
+  /** `Element.ownText()`：只取**直接子文本节点**（jsoup 语义，不含后代元素的文字） */
+  ownText(id: number): string {
+    const n = this.node(id);
+    if (!n) return '';
+    let out = '';
+    for (const c of Array.from(n.childNodes ?? [])) {
+      if ((c as unknown as { nodeType?: number }).nodeType === 3) out += c.textContent ?? '';
+    }
+    return out.trim();
+  }
+
+  attr(id: number, name: string): string {
+    const n = this.node(id);
+    if (!n) return '';
+    const v = (n as unknown as { getAttribute?: (k: string) => string | null }).getAttribute?.(String(name ?? ''));
+    return v ?? '';
+  }
+
+  /** `Element.attr(k, v)` 的**设值**形态（旧模型完全没有 ⇒ `img.attr('style', …)` 静默失效） */
+  setAttr(id: number, name: string, value: string): void {
+    const n = this.node(id);
+    if (!n) return;
+    (n as unknown as { setAttribute?: (k: string, v: string) => void }).setAttribute?.(String(name ?? ''), String(value ?? ''));
+  }
+
+  /** `Node.remove()`：按**身份**删，不受索引平移影响；批量即 `Elements.remove()` */
+  remove(ids: number[]): void {
+    for (const raw of ids ?? []) {
+      const n = this.node(Number(raw));
+      if (!n) continue;
+      (n as unknown as { remove?: () => void }).remove?.();
+    }
+  }
+}

@@ -38,6 +38,8 @@ import { prepareRequest } from '../net/url-prep';
 import { getVarValue } from './rule-analyzer';
 import { withFormEncodedBody } from '../net/form-body';
 import { selectJsoup } from './jsoup-select';
+// `#333`：jsoup 仿真的唯一 DOM 实现（L1 直连、worker 经 RPC 用 nid 指回同一份）
+import { JsoupDom, type JsoupDesc } from './jsoup-dom';
 import type { JsEvaluator } from './types';
 import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY, DOCUMENT_THUNK } from './types';
 
@@ -61,44 +63,115 @@ export function jsoupSelect(html: string, selector: string): Array<{ outerHTML: 
   });
 }
 
-function makeElementList(list: Array<{ outerHTML: string; innerHTML: string; text: string; attrs: Record<string, string> }>): unknown {
+/**
+ * `#333` 元素列表（L1 侧）—— **薄壳**：所有读改写都**实时**委托给 `JsoupDom`（活节点）。
+ *
+ * 旧实现是「字符串快照 + 选择器/索引回写」，跨不过删除后的身份变化（详见 jsoup-dom.ts 头注）；
+ * 现在 L1 与 worker 共用 `JsoupDom` 那份**唯一实现**，这里只负责把方法名映射到它。
+ */
+function makeElementList(dom: JsoupDom, list: JsoupDesc[]): unknown {
   const arr = list.map((e) => {
     const el: Record<string, unknown> = {
+      // 兼容旧字段（有脚本直接读 `.outerHTML`）
       outerHTML: e.outerHTML,
       innerHTML: e.innerHTML,
       attrs: e.attrs,
-      toString: () => e.outerHTML,
-      html: () => e.innerHTML,
-      text: () => e.text,
-      attr: (n: unknown) => e.attrs[String(n)] ?? '',
-      select: (sel: unknown) => makeElementList(jsoupSelect(e.outerHTML, String(sel))),
+      toString: () => dom.html(e.nid as number, 'outer'),
+      html: () => dom.html(e.nid as number, 'inner'),
+      outerHtml: () => dom.html(e.nid as number, 'outer'),
+      text: () => dom.text(e.nid as number),
+      /** jsoup `Element.ownText()`：只看直接子文本节点（次元小镇判付费关键词就用它） */
+      ownText: () => dom.ownText(e.nid as number),
+      tagName: () => String(e.attrs?.['tagName'] ?? ''),
+      data: (k: unknown) => e.attrs[`data-${String(k)}`] ?? '',
+      hasClass: (c: unknown) => ` ${String(e.attrs?.['class'] ?? '')} `.includes(` ${String(c)} `),
+      isEmpty: () => String(dom.html(e.nid as number, 'inner')).trim() === '',
+      /** 读：attr(k)；写：attr(k, v)（jsoup 两形态；返回自身便于链式） */
+      attr: (n: unknown, v?: unknown) => {
+        if (v === undefined) return dom.attr(e.nid as number, String(n));
+        dom.setAttr(e.nid as number, String(n), String(v));
+        return el;
+      },
+      select: (s: unknown) => makeElementList(dom, dom.select(e.nid as number, String(s))),
+      /** jsoup `Element.selectFirst`：命中返回元素，否则 null（次元小镇就是栽在它上面） */
+      selectFirst: (s: unknown) => firstElementOf(dom, dom.select(e.nid as number, String(s))),
+      /** jsoup `Element.getAllElements()`：自身 + 全部后代 */
+      getAllElements: () => makeElementList(dom, dom.selectAll(e.nid as number)),
+      remove: () => {
+        dom.remove([e.nid as number]);
+        return el;
+      },
     };
     return el;
   });
   const def = Object.defineProperty;
+  const nids = () => list.map((e) => e.nid as number);
   def(arr, 'size', { value: () => list.length });
   def(arr, 'get', { value: (i: unknown) => arr[Number(i)] });
+  def(arr, 'eq', { value: (i: unknown) => arr[Number(i)] });
   def(arr, 'first', { value: () => arr[0] });
   def(arr, 'last', { value: () => arr[list.length - 1] });
+  def(arr, 'eachText', { value: () => list.map((e) => e.text) });
   def(arr, 'text', { value: () => list.map((e) => e.text).join('\n') });
-  def(arr, 'attr', { value: (n: unknown) => (list[0]?.attrs ?? {})[String(n)] ?? '' });
+  def(arr, 'attr', {
+    value: (n: unknown, v?: unknown) => {
+      const head = list[0];
+      if (!head) return '';
+      if (v === undefined) return dom.attr(head.nid as number, String(n));
+      for (const id of nids()) dom.setAttr(id, String(n), String(v));
+      return arr;
+    },
+  });
   def(arr, 'toArray', { value: () => arr.slice() });
   def(arr, 'isEmpty', { value: () => list.length === 0 });
+  def(arr, 'html', { value: () => (list[0] ? dom.html(list[0].nid as number, 'inner') : '') });
+  def(arr, 'outerHtml', { value: () => (list[0] ? dom.html(list[0].nid as number, 'outer') : '') });
+  /** jsoup `Elements.select`：各元素子查询并集 */
+  def(arr, 'select', {
+    value: (s: unknown) => makeElementList(dom, nids().flatMap((id) => dom.select(id, String(s)))),
+  });
+  /** jsoup `Elements.remove()`：按身份删全部（实测源：悦读小说 doc.select(".articleHide").remove(); doc） */
+  def(arr, 'remove', {
+    value: () => {
+      dom.remove(nids());
+      return arr;
+    },
+  });
+  def(arr, 'toString', { value: () => list.map((e) => e.outerHTML).join('') });
   return arr;
 }
 
+/** `selectFirst` 的公共收尾：有命中返回**元素**（不是列表），否则 null */
+function firstElementOf(dom: JsoupDom, descs: JsoupDesc[]): unknown {
+  if (!descs.length) return null;
+  const r = makeElementList(dom, descs) as { length: number; [i: number]: unknown };
+  return r.length ? r[0] : null;
+}
+
 /** org 命名空间桥（Legado：org.jsoup.Jsoup.parse(html).select(css)） */
-function makeOrgStub(): Record<string, unknown> {
+function makeOrgStub(dom: JsoupDom): Record<string, unknown> {
   return {
     jsoup: {
       Jsoup: {
         parse: (html: unknown) => {
-          const h = String(html ?? '');
+          const nid = dom.parse(String(html ?? ''));
           const doc: Record<string, unknown> = {
-            select: (sel: unknown) => makeElementList(jsoupSelect(h, String(sel))),
-            toString: () => h,
-            html: () => h,
-            text: () => jsoupSelect(h, 'body')[0]?.text ?? '',
+            select: (sel: unknown) => makeElementList(dom, dom.select(nid, String(sel))),
+            // ★ Document extends Element ⇒ doc 上也有 selectFirst / getAllElements（次元小镇）
+            selectFirst: (sel: unknown) => firstElementOf(dom, dom.select(nid, String(sel))),
+            getAllElements: () => makeElementList(dom, dom.selectAll(nid)),
+            // ★ Document.body() / head()（jsoup Document 特有）
+            body: () => firstElementOf(dom, dom.select(nid, 'body')),
+            head: () => firstElementOf(dom, dom.select(nid, 'head')),
+            title: () => dom.select(nid, 'title')[0]?.text ?? '',
+            attr: (n: unknown, v?: unknown) => {
+              if (v === undefined) return dom.attr(nid, String(n));
+              dom.setAttr(nid, String(n), String(v));
+              return doc;
+            },
+            toString: () => dom.html(nid, 'outer'),
+            html: () => dom.html(nid, 'outer'),
+            text: () => dom.text(nid),
           };
           defAll(doc);
           return doc;
@@ -1628,8 +1701,9 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       // URL(...) 函数式调用 shim（Rhino 允许无 new 调用构造器；返回真 URL 实例，instanceof 仍成立）
       URL: Object.assign(function (u: unknown) { return new URL(String(u)); }, { prototype: URL.prototype }),
       // Rhino 默认全局可见的 Java 顶层包名（源脚本直接写 org.jsoup.xxx / com.xxx 等）
-      // org 单独给 jsoup 桥（org.jsoup.Jsoup.parse 是 Legado 源 exploreUrl 高频用法）
-      org: makeOrgStub(),
+      // org 单独给 jsoup 桥（org.jsoup.Jsoup.parse 是 Legado 源 exploreUrl 高频用法）。
+      // `#333`：每次求值新建一份 JsoupDom（活节点表随本次求值回收，不跨请求驻留）。
+      org: makeOrgStub(new JsoupDom()),
       com: javaPkgStub,
       net: javaPkgStub,
       javax: javaPkgStub,
@@ -2042,6 +2116,8 @@ async function hostRpc(
     /** `cache.*` 宿主面（worker 的 cache.get/put/delete… 回流到与 L1 同一份两层存储） */
     cache?: CacheOps;
   },
+  /** `#333` worker 侧 jsoup 的宿主 DOM（活节点表）；L1 不需要（自有那份） */
+  dom?: JsoupDom,
 ): Promise<unknown> {
   if (method === 'browser') {
     // java.startBrowser 的 fire-and-forget 通道：只登记「要打开浏览器」，不做渲染、不返回内容。
@@ -2073,31 +2149,53 @@ async function hostRpc(
    * 这一桥的意义：把「用 jsoup 又发 java.ajax」的源（语料里 25 个）从 L1 挪进 worker，
    * 于是 java.ajax 走异步 RPC，不再用 execFileSync 阻塞事件循环。
    */
+  /**
+   * `#333` worker 的 jsoup 全部走这里 —— **同一个 `JsoupDom` 实例**（活节点在宿主）：
+   * worker 只拿到 nid，读写删都回到上面那份唯一实现，与 L1 零漂移。
+   *
+   * 兼容：规则桥（`java.getElements`）产出的描述符**没有 nid** ⇒ 退化成旧的「按 html 文本 select」
+   * （`jsoupSelect`），保持 `#108` 以来 worker 侧的行为不变。
+   */
   if (method === 'dom') {
-    const a = (args ?? {}) as { op?: string; html?: string; sel?: string };
-    if (a.op === 'select') {
-      const t0 = Date.now();
-      try {
-        return jsoupSelect(String(a.html ?? ''), String(a.sel ?? ''));
-      } finally {
-        // 埋点：jsoupSelect 内部走 jsdom，是**同步 CPU**（宿主直接阻塞）——
-        // 这是 worker 桥之后剩下的唯一阻塞来源，量出来才好判断是否需要再优化。
-        recordBlock('dom-select', Date.now() - t0, `${String(a.sel ?? '')} ${String(a.html ?? '').length}B`);
+    const a = (args ?? {}) as {
+      op?: string;
+      html?: string;
+      sel?: string;
+      idx?: number;
+      nid?: number;
+      nids?: number[];
+      kind?: string;
+      name?: string;
+      value?: string;
+    };
+    const t0 = Date.now();
+    try {
+      if (!dom) return [];
+      const op = String(a.op ?? '');
+      if (op === 'parse') return dom.parse(String(a.html ?? ''));
+      if (op === 'select') {
+        return a.nid == null
+          ? jsoupSelect(String(a.html ?? ''), String(a.sel ?? ''))
+          : dom.select(Number(a.nid), String(a.sel ?? ''));
       }
-    }
-    // jsoup `Elements.remove()`：删掉匹配元素并返回**改写后的 HTML**。
-    // worker 里的 DOM 在宿主，所以必须回流内容，否则脚本体里后续 `doc`/`.html()` 看不到删除效果
-    // （实测源：悦读小说 `doc.select(".articleHide").remove(); doc`）。
-    if (a.op === 'remove') {
-      try {
-        const doc = parseHtml(String(a.html ?? ''));
-        for (const el of selectJsoup(doc.root, String(a.sel ?? ''))) el.remove();
-        return (doc.root as unknown as { outerHTML?: string }).outerHTML ?? '';
-      } catch {
-        return String(a.html ?? '');
+      if (op === 'selectAll') return dom.selectAll(Number(a.nid));
+      if (op === 'html') return dom.html(Number(a.nid), a.kind === 'inner' ? 'inner' : 'outer');
+      if (op === 'text') return dom.text(Number(a.nid));
+      if (op === 'ownText') return dom.ownText(Number(a.nid));
+      if (op === 'attr') return dom.attr(Number(a.nid), String(a.name ?? ''));
+      if (op === 'setAttr') {
+        dom.setAttr(Number(a.nid), String(a.name ?? ''), String(a.value ?? ''));
+        return '';
       }
+      if (op === 'remove') {
+        dom.remove((Array.isArray(a.nids) ? a.nids : [a.nid]).map(Number));
+        return '';
+      }
+      return [];
+    } finally {
+      // 埋点：jsoupSelect 内部走 jsdom，是**同步 CPU**（宿主直接阻塞）—— 量出来才好判断要不要再优化。
+      recordBlock('dom-select', Date.now() - t0, `${String(a.op ?? '')} ${String(a.sel ?? '')}`);
     }
-    return [];
   }
   if (method === 'render') {
     const a = (args ?? {}) as { url: string; js?: string };
@@ -2336,6 +2434,8 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
   const l1 = createJsEvaluator(opts);
   const pool = opts.pool?.__yueduWorkerPool ? opts.pool : undefined;
   if (!pool) return l1;
+  // `#333`：worker 侧 jsoup 的活节点表（与 L1 每 eval 一份同理，随本求值器生命周期回收）
+  const jsoupDom = new JsoupDom();
   const lib = opts.lib ? `${opts.lib}\n` : '';
   // 需要 jsoup/DOM API 的脚本（result.toArray()/select()/attr() 等）必须走 L1：
   // worker 内无 jsdom，绑定里的 DOM 桥接对象无法跨 postMessage，字符串 result 也就没有这些 API。
@@ -2514,6 +2614,7 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
           // worker 的 cache.* 回到宿主同一份两层存储（与 L1 的 makeCacheStub 同源 ⇒ 零漂移）
           cache: makeCacheOps(opts.variables),
         },
+        jsoupDom, // `#333`：worker 的 org.jsoup 回到宿主这份活节点表
       );
     };
     /**

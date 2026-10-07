@@ -92,6 +92,206 @@ test('jsoup：select 链式与 attr/text 语义与 L1 一致', async () => {
   await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
 });
 
+// ---------------------------------------------------------------------------
+// `#333` 回归锁：jsoup 仿真 API 面 —— Document.selectFirst / Document.body() / Elements.remove() 回写
+//
+// 真因（次元小镇实测报错）：`doc.selectFirst is not a function`。
+// 上游 jsoup 里 **Document extends Element**，所以 `selectFirst` 在「doc 上」和「元素上」都有；
+// 本仓 L1（`selector/js.ts` 的 makeOrgStub）与 worker（`sandbox/worker-pool.ts` 的 __yueduJsoup）
+// 是**两份实现**（铁律：同一判据写两处必然漂移）⇒ 补方法必须两边同时补，且断言两边一致。
+// ---------------------------------------------------------------------------
+
+/** 模拟次元小镇正文页：侧栏 + `.content_left`（脚本要 `selectFirst('.content_left')`） */
+const CITY_HTML =
+  '<html><body><div class="sidebar">广告位</div><div class="ad">广告位甲</div><div class="ad">广告位乙</div><div class="content_left"><p>正文甲</p><p>正文乙</p></div></body></html>';
+
+/** L1 路径用：HTML 内联（L1 的 java.ajax 走 execFileSync curl，本机不可用，故不带 ajax） */
+const CITY_CODE_L1 = [
+  "var doc = org.jsoup.Jsoup.parse(" + JSON.stringify(CITY_HTML) + ");",
+  "var content = doc.selectFirst('.content_left');",
+  "JSON.stringify({ hit: content == null ? null : content.html(), body: doc.body() == null ? null : doc.body().text() });",
+].join('\n');
+
+/** worker 路径用：带 java.ajax（保证进 worker，且与真实源写法一致） */
+const CITY_CODE_WORKER = [
+  "var html = java.ajax('https://s.test/x');",
+  "var doc = org.jsoup.Jsoup.parse(html);",
+  "var content = doc.selectFirst('.content_left');",
+  "JSON.stringify({ hit: content == null ? null : content.html(), body: doc.body() == null ? null : doc.body().text() });",
+].join('\n');
+
+const REMOVE_CODE_L1 = [
+  "var doc = org.jsoup.Jsoup.parse(" + JSON.stringify(CITY_HTML) + ");",
+  "doc.select('.sidebar').remove();",
+  "JSON.stringify({ html: doc.html(), again: doc.select('.sidebar').size() });",
+].join('\n');
+
+const REMOVE_CODE_WORKER = [
+  "var html = java.ajax('https://s.test/x');",
+  "var doc = org.jsoup.Jsoup.parse(html);",
+  "doc.select('.sidebar').remove();",
+  "JSON.stringify({ html: doc.html(), again: doc.select('.sidebar').size() });",
+].join('\n');
+
+type CityOut = { hit: string | null; body: string | null };
+
+test('#333 jsoup Document.selectFirst / body()：L1 与 worker 两条路径都可用', async () => {
+  // ---- L1（不传 pool ⇒ createHybridJsEvaluator 直接返回 l1）----
+  const l1ev = createHybridJsEvaluator({ variables: createVariableStore() }) as (
+    code: string,
+    bindings: Record<string, unknown>,
+  ) => unknown | Promise<unknown>;
+  const l1out = JSON.parse(String(await Promise.resolve(l1ev(CITY_CODE_L1, {})))) as CityOut;
+  assert.ok(l1out.hit && l1out.hit.includes('正文甲'), `L1 selectFirst 应取到正文：${JSON.stringify(l1out)}`);
+  assert.ok(l1out.body && l1out.body.includes('正文甲'), `L1 body() 应可用：${JSON.stringify(l1out)}`);
+
+  // ---- worker ----
+  const pool = createWorkerSandboxPool({ size: 1 });
+  const ev = createHybridJsEvaluator({
+    variables: createVariableStore(),
+    pool,
+    http: async () => ({ status: 200, headers: {}, body: CITY_HTML }),
+  }) as (code: string, bindings: Record<string, unknown>) => unknown | Promise<unknown>;
+  const wout = JSON.parse(String(await Promise.resolve(ev(CITY_CODE_WORKER, { baseUrl: 'https://s.test' })))) as CityOut;
+
+  // ★ 对偶断言：两条路径结论必须一致（不一致就是「两边实现漂移」）
+  assert.deepEqual(wout, l1out, `worker 与 L1 结果必须一致：worker=${JSON.stringify(wout)} L1=${JSON.stringify(l1out)}`);
+  await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+});
+
+test('#333 jsoup Elements.remove()：回写 doc，两条路径后续 html()/select() 都看得到删除', async () => {
+  const l1ev = createHybridJsEvaluator({ variables: createVariableStore() }) as (
+    code: string,
+    bindings: Record<string, unknown>,
+  ) => unknown | Promise<unknown>;
+  const l1out = JSON.parse(String(await Promise.resolve(l1ev(REMOVE_CODE_L1, {})))) as { html: string; again: number };
+  assert.ok(!String(l1out.html).includes('class="sidebar"'), `L1 remove 后不应残留：${l1out.html}`);
+  assert.ok(String(l1out.html).includes('正文甲'), `L1 remove 只删匹配项：${l1out.html}`);
+  assert.equal(l1out.again, 0, `L1 再次 select 应为 0：${JSON.stringify(l1out)}`);
+
+  const pool = createWorkerSandboxPool({ size: 1 });
+  const ev = createHybridJsEvaluator({
+    variables: createVariableStore(),
+    pool,
+    http: async () => ({ status: 200, headers: {}, body: CITY_HTML }),
+  }) as (code: string, bindings: Record<string, unknown>) => unknown | Promise<unknown>;
+  const wout = JSON.parse(String(await Promise.resolve(ev(REMOVE_CODE_WORKER, { baseUrl: 'https://s.test' })))) as {
+    html: string;
+    again: number;
+  };
+  assert.ok(!String(wout.html).includes('class="sidebar"'), `worker remove 后不应残留：${wout.html}`);
+  assert.ok(String(wout.html).includes('正文甲'), `worker remove 只删匹配项：${wout.html}`);
+  assert.equal(wout.again, 0, `worker 再次 select 应为 0：${JSON.stringify(wout)}`);
+  await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+});
+
+const REMOVE_ONE_L1 = [
+  "var doc = org.jsoup.Jsoup.parse(" + JSON.stringify(CITY_HTML) + ");",
+  "doc.selectFirst('.ad').remove();",
+  "JSON.stringify({ html: doc.html(), left: doc.select('.ad').size() });",
+].join('\n');
+
+const REMOVE_ONE_WORKER = [
+  "var html = java.ajax('https://s.test/x');",
+  "var doc = org.jsoup.Jsoup.parse(html);",
+  "doc.selectFirst('.ad').remove();",
+  "JSON.stringify({ html: doc.html(), left: doc.select('.ad').size() });",
+].join('\n');
+
+test('#333 jsoup Element.remove()：只删**这一个**（不是整类），两条路径一致', async () => {
+  const l1ev = createHybridJsEvaluator({ variables: createVariableStore() }) as (
+    code: string,
+    bindings: Record<string, unknown>,
+  ) => unknown | Promise<unknown>;
+  const l1out = JSON.parse(String(await Promise.resolve(l1ev(REMOVE_ONE_L1, {})))) as { html: string; left: number };
+  assert.equal(l1out.left, 1, `L1 Element.remove 只应删一个（剩 1）：${JSON.stringify(l1out)}`);
+  assert.ok(!String(l1out.html).includes('广告位甲'), `L1 应删掉第一个：${l1out.html}`);
+  assert.ok(String(l1out.html).includes('广告位乙'), `L1 不应误删第二个：${l1out.html}`);
+
+  const pool = createWorkerSandboxPool({ size: 1 });
+  const ev = createHybridJsEvaluator({
+    variables: createVariableStore(),
+    pool,
+    http: async () => ({ status: 200, headers: {}, body: CITY_HTML }),
+  }) as (code: string, bindings: Record<string, unknown>) => unknown | Promise<unknown>;
+  const wout = JSON.parse(String(await Promise.resolve(ev(REMOVE_ONE_WORKER, { baseUrl: 'https://s.test' })))) as {
+    html: string;
+    left: number;
+  };
+  assert.deepEqual(wout, l1out, `worker 与 L1 结果必须一致：worker=${JSON.stringify(wout)} L1=${JSON.stringify(l1out)}`);
+  await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+});
+
+/**
+ * `#333` **真实源形态**回归（次元小镇 ruleContent 的完整动作链，见源 `data/imported-sources.json`）：
+ * selectFirst → 子元素批量 remove → 按属性条件逐个 remove → getAllElements + ownText 过滤 →
+ * attr(k,v) 设值 → **改完读 content.html()**。
+ * 旧「字符串快照」模型在这条链上每一步都错；现在必须整条通、且两条路径一致。
+ */
+const SHAPE_HTML =
+  '<html><body><div class="sidebar">侧栏广告</div>' +
+  '<div class="content_left">' +
+  '<style>.x{color:red}</style><div class="ad">广告位</div>' +
+  '<p style="color:#707070">灰色付费提示</p><p>正文甲</p>' +
+  '<div>资源下载</div><p>正文乙</p><img src="/a.jpg">' +
+  '</div></body></html>';
+
+/** htmlExpr 传 'HTML'（L1 内联）或 "java.ajax('...')"（worker） */
+function shapeCode(htmlExpr: string): string {
+  return [
+    'var doc = org.jsoup.Jsoup.parse(' + htmlExpr + ');',
+    "var content = doc.selectFirst('.content_left');",
+    'if (content) {',
+    "  content.select('style,script,.ad').remove();",
+    "  var ps = content.select('p');",
+    "  for (var i = 0; i < ps.size(); i++) { if (String(ps.get(i).attr('style')).indexOf('color:#707070') > -1) ps.get(i).remove(); }",
+    '  var all = content.getAllElements();',
+    "  for (var j = all.size() - 1; j >= 0; j--) { var el = all.get(j); if (String(el.ownText()).indexOf('资源下载') > -1) { el.remove(); } }",
+    "  content.select('img').attr('class', 'zoom-img');",
+    '}',
+    "JSON.stringify({ ok: !!content, html: content ? String(content.html()) : '', zoom: content ? String(content.select('img').attr('class')) : '' });",
+  ].join('\n');
+}
+
+const SHAPE_L1 = shapeCode(JSON.stringify(SHAPE_HTML));
+const SHAPE_WORKER = shapeCode("java.ajax('https://s.test/x')");
+
+type ShapeOut = { ok: boolean; html: string; zoom: string };
+
+function assertShape(v: ShapeOut, tag: string): void {
+  assert.equal(v.ok, true, `${tag} selectFirst 应命中 .content_left`);
+  // ① 删掉的（在 content 内）确实没了
+  assert.ok(!v.html.includes('广告位'), `${tag} .ad 应被删：${v.html}`);
+  assert.ok(!v.html.includes('color:red'), `${tag} style 应被删：${v.html}`);
+  assert.ok(!v.html.includes('灰色付费提示'), `${tag} 灰提示 p 应被删：${v.html}`);
+  assert.ok(!v.html.includes('资源下载'), `${tag} ownText 命中项应被删：${v.html}`);
+  // ② 没删的必须还在（防「按索引/选择器误删整类」）
+  assert.ok(v.html.includes('正文甲') && v.html.includes('正文乙'), `${tag} 正文不应被误删：${v.html}`);
+  // ③ attr(k,v) 设值生效且**改后可读**
+  assert.equal(v.zoom, 'zoom-img', `${tag} img class 应被改写：${v.zoom}`);
+  assert.ok(v.html.includes('zoom-img'), `${tag} content.html() 应含改写后的 class：${v.html}`);
+}
+
+test('#333 真实源形态：selectFirst/remove/ownText/attr 设值/content.html() 全链通（两条路径一致）', async () => {
+  const l1ev = createHybridJsEvaluator({ variables: createVariableStore() }) as (
+    code: string,
+    bindings: Record<string, unknown>,
+  ) => unknown | Promise<unknown>;
+  const l1out = JSON.parse(String(await Promise.resolve(l1ev(SHAPE_L1, {})))) as ShapeOut;
+  assertShape(l1out, 'L1');
+
+  const pool = createWorkerSandboxPool({ size: 1 });
+  const ev = createHybridJsEvaluator({
+    variables: createVariableStore(),
+    pool,
+    http: async () => ({ status: 200, headers: {}, body: SHAPE_HTML }),
+  }) as (code: string, bindings: Record<string, unknown>) => unknown | Promise<unknown>;
+  const wout = JSON.parse(String(await Promise.resolve(ev(SHAPE_WORKER, { baseUrl: 'https://s.test' })))) as ShapeOut;
+  assertShape(wout, 'worker');
+  assert.equal(wout.html, l1out.html, `worker 与 L1 的 content.html() 必须逐字一致`);
+  await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+});
+
 test('宿主 DOM 绑定上的 DOM 调用仍留在 L1（不可克隆，语义不能丢）', async () => {
   const pool = createWorkerSandboxPool({ size: 1 });
   const calls: string[] = [];
