@@ -80,7 +80,27 @@ export function jsonGetList(rule: string, valueIn: unknown, _env: AnalyzeEnv): u
   for (const part of parts) {
     if (!part) continue;
     const r = safeRead(part, value);
-    const arr = Array.isArray(r) ? r : r == null ? [] : [r];
+    /**
+     * ⚠️ **只有数组才算命中** —— 命中对象/标量一律当「没命中」（返回空）。
+     *
+     * 依据（上游逐行核实，不猜测）：`AnalyzeByJSonPath.getList`（`AnalyzeByJSonPath.kt:132-137`）
+     * 走的是 `ctx.read<List<Any>>(rules[0])` —— Jayway 在目标不是数组时**抛异常**，
+     * 被 catch 后函数直接落到末尾 `return result`（**空 ArrayList**）。
+     * 而 `||` 的短路判据是 `if (!temp.isNullOrEmpty())`（同文件 :146-151）——
+     * 空 ⇒ 不短路 ⇒ **继续试下一个备选**。
+     *
+     * 本仓此前写的是 `Array.isArray(r) ? r : r == null ? [] : [r]`，把「命中对象」包成 1 条
+     * ⇒ `||` 在**错的备选**上短路 ⇒ 后面 `$.list` 永远不会被尝试 ⇒ 该元素再取
+     * `ruleTitle="$.vod_name"` 必然为空 ⇒ 逐条被丢弃 ⇒ 列表 0 条。
+     * 实测（2026-10-07，`#309`）：真实源「影视聚合(资源站)」`ruleArticles="$.data||$.list"`，
+     * 响应是 `{code:1, data:{list:[…]}, list:[…]}` 形状时**整源归零**，报
+     * `SELECTOR_MISS@parse · 列表规则解析为 0 条`；改成「非数组 = 未命中」后正常出 20 条。
+     *
+     * ★ 注意：`jsonGetStringList` 的 `[r]` 包装是**对的**，别顺手改 ——
+     *   上游 `getStringList` 对非 List 走的是 `result.add(obj.toString())`（:96-104），
+     *   两条路径的上游语义本来就不同。
+     */
+    const arr = Array.isArray(r) ? r : [];
     if (arr.length) {
       lists.push(arr);
       if (type === '||') break;
@@ -93,6 +113,33 @@ export function jsonGetList(rule: string, valueIn: unknown, _env: AnalyzeEnv): u
     return out;
   }
   return lists.flat();
+}
+
+/**
+ * 取**原始值**（对齐 Legado `AnalyzeByJSonPath.getObject`，`AnalyzeByJSonPath.kt:128-130`）—— `#309`：
+ * ```kotlin
+ * internal fun getObject(rule: String): Any { return ctx.read(rule) }
+ * ```
+ *
+ * ★ 与 `jsonGetList` 是**两条不同的上游路径**，别合：
+ *   · `getList`   = `ctx.read<List<Any>>(rule)` —— 非数组**抛异常** → 空列表（见 `jsonGetList` 注释）；
+ *   · `getObject` = `ctx.read(rule)`         —— **对象 / 标量 / 数组都能命中**。
+ *
+ * ★ 上游这里**不做 `&&`/`||`/`%%` 分段**（`getObject` 就一行 `ctx.read`），本函数同样不分段：
+ *   `||` 原样进 `ctx.read` → 读不到 → `undefined`，与上游「抛异常 → 上游调用方无 catch」
+ *   的净效果一致（都是「这条 init 不生效」）。分段只在 `getList`/`getStringList` 里做。
+ *
+ * 用途：`ruleBookInfo.init` 的求值入口是 `getElement`（`BookInfo.kt:58-62`），它走的就是这条。
+ * 语料实证（2026-10-07，`tmp/scan-init.txt`）：23 个源的 `init` 里 2 个是 JSONPath 取**对象**
+ * （🥝猕猴桃漫画 `$.data`、松鹤庭沐·言璃版 `$.data.bookInfo`）—— 误用 `jsonGetList` 会让它们恒空。
+ */
+export function jsonGetObject(rule: string, valueIn: unknown, _env?: AnalyzeEnv): unknown {
+  const value = normalizeJsonDoc(valueIn);
+  const expanded = expandEmbedded(rule, value);
+  const r = safeRead(expanded, value);
+  // 内嵌 {$.x} 展开成了字面量（如 `https://x/{$.id}.txt`）——不再是路径，回退用展开后的文本
+  if (r == null && expanded !== rule) return expanded;
+  return r;
 }
 
 /**

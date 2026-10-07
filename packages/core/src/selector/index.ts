@@ -8,7 +8,8 @@ export { cssGetString, cssGetStringList, cssGetElements } from './css';
 export { unescapeHtml4, formatText, formatIntro, formatHtml, normalizeIntro, isRichIntro } from './html-format';
 export { HTML4_ENTITIES, HTML4_ENTITY_MAP } from './html-entities.generated';
 export { xpathGetString, xpathGetStringList, xpathGetElements } from './xpath';
-export { jsonGetString, jsonGetList } from './jsonpath';
+// `jsonGetObject` = 上游 `getObject`（`ctx.read` 原文，对象也算命中），与 `jsonGetList` 是两条路径，见 `#309`
+export { jsonGetString, jsonGetList, jsonGetObject } from './jsonpath';
 export { regexGetString, regexGetElements, compileKotlinRegex } from './regex';
 export { createJsEvaluator, createHybridJsEvaluator, syncRenderEnabled, makeStrResponse, isStrResponse, readStrResponse, makeInfoMapBinding, normalizeRhinoSyntax, cloneableFieldsOf, curlSyncFetch, makeCacheOps } from './js';
 export { asImageStreamResult } from './image-bytes';

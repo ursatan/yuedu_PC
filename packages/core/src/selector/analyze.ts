@@ -13,7 +13,7 @@ import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY,
 import { splitSourceRule, resolvePlaceholders, resolvePlaceholdersSync, splitClean, isRuleExpr, getVarValue } from './rule-analyzer';
 import { cssGetString, cssGetElements } from './css';
 import { xpathGetString, xpathGetElements } from './xpath';
-import { jsonGetString, jsonGetList } from './jsonpath';
+import { jsonGetString, jsonGetList, jsonGetObject } from './jsonpath';
 import { regexGetString, regexGetElements, compileKotlinRegex } from './regex';
 import { attachJsonMapMethods } from './json-map';
 import { selectJsoupFrom } from './jsoup-select';
@@ -794,7 +794,27 @@ export class AnalyzeRule {
       getElement: (rule: string, mContent?: unknown) => {
         const s = selfOf();
         const ar = mContent !== undefined ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
-        // Legado getElement 返回全部元素的可迭代列表（Array.from(java.getElement(...)) 依赖）
+        /**
+         * ⚠️ **已知偏离上游，故意保留（挂账 `#313`）** —— 别按直觉"顺手改对"。
+         *
+         * 上游事实（`#309` 收尾时逐行核实）：`AnalyzeRule.kt:895` `bindings["java"] = this`
+         *   ⇒ 源脚本里的 `java` 就是 `AnalyzeRule` 本体，所以 `java.getElement(rule)`
+         *   == `AnalyzeRule.getElement(rule)`（`:384`）→ **Json 走 `getObject`**（`ctx.read` 原文，
+         *   对象也算命中），而**不是** `getElements`（`:450`）的 `getList`（只认数组）。
+         *   这里用的 `syncGetElements` 是 `getList` 语义 ⇒ 目标不是数组时**返回空**。
+         *
+         * 为什么不在这里改：`java.getElement` 在 **worker 路径**上走
+         *   `worker-pool.ts` 的 `rpc('rule', {op:'elements'})`（`ruleBridge` 只有 `elements`／`strings`
+         *   两个 op）⇒ 同步侧单独改对会让 **L1 与 worker 结果分岔**，而"两条路径必须一致"
+         *   是本仓锁住的不变量（类W 缺陷面）。要真修得一起动：`js.ts` 的 ruleBridge 类型 +
+         *   `worker-pool.ts` 的 op 与重建 + `engine-legado`/`engine-rss` 两处 `ruleBridge`。
+         *
+         * 影响面（一次性语料扫描，179 源）：真正的 `java.getElement(` 共 14 处 / 12 源，
+         *   其中 13 处 Json 目标**全是数组**（`$.novels`／`$.series`／`$.illusts`／`$.data.list[*]`）
+         *   ⇒ `getObject` 与 `getList` 结果**相同**；唯一 Css 那处（起点小说 `.first()`）不进 Json 分支。
+         *   ⇒ 现语料下这个偏离**零可观测差异**，但"目标不是数组"时会静默归零。
+         *   回归锁：`packages/core/src/__tests__/java-rule-bridge.test.ts` §`#313`（修了必须反过来改）。
+         */
         const all = ar.syncGetElements(String(rule ?? '')) as unknown[];
         const els = all.filter(isNode) as Element[];
         // ⚠️ 与 getElements 同一缺陷面（2026-09-22，缺陷类V）：JSONPath 取出的**对象数组**不是 DOM 节点，
@@ -1059,6 +1079,8 @@ export class AnalyzeRule {
         const res = asString(result);
         result = regexGetElements(clean.rule, res).map((g) => (Array.isArray(g) ? g.join('') : ''));
       } else if (seg.mode === 'Json') {
+        // ⚠️ 同步路径只有 `getList`（= `java.getElement` 桥的现状，挂账 `#313`）；
+        //    上游 `getObject` 变体只存在于**异步** `getElementsInner(rule, rawJson)`。
         result = jsonGetList(clean.rule, asJson(result), this.env);
       } else if (seg.mode === 'XPath') {
         result = xpathGetElements(clean.rule, this.nodesOf(result), this.env);
@@ -1212,8 +1234,38 @@ export class AnalyzeRule {
     return this.withCurrentAsync(() => this.getElementsInner(ruleStr));
   }
 
-  /** `getElements` 的实现体（外层包装见 `CURRENT_RULE`） */
-  private async getElementsInner(ruleStr: string): Promise<unknown[]> {
+  /**
+   * 取**单个元素 / 原始值** —— 对齐 Legado `AnalyzeRule.getElement`（`AnalyzeRule.kt:384-414`）。
+   *
+   * ★ 与 `getElements` 的**唯一**差别在 `Mode.Json` 分支（上游逐行核实）：
+   *   · `getElements` → `getAnalyzeByJSonPath(result).getList(rule)`（`AnalyzeByJSonPath.kt:132`）
+   *     —— `ctx.read<List<Any>>`，目标**非数组就抛异常** → 空列表；
+   *   · `getElement`  → `getAnalyzeByJSonPath(result).getObject(rule)`（同文件 :128）
+   *     —— `ctx.read(rule)` 原文，**对象 / 标量 / 数组都能命中**。
+   *
+   * ⚠️ 为什么必须分成两个入口（`#309` 实测，属「修 `jsonGetList` 时打断的调用点」）：
+   *   `ruleBookInfo.init` 的上游求值入口是 **`getElement`** ——
+   *   `BookInfo.kt:58-62`：`infoRule.init?.let { analyzeRule.setContent(analyzeRule.getElement(it)) }`。
+   *   本仓此前写的是 `getElements(initRule)[0]`，早先靠 `jsonGetList` 里「非数组包成 1 条」
+   *   蒙对；`jsonGetList` 收紧为「只认数组」后立刻暴露：
+   *   语料 23 个带 `init` 的源中，🥝猕猴桃漫画（`$.data`）与松鹤庭沐·言璃版（`$.data.bookInfo`）
+   *   两个源 init 恒空 → 后续 `name/author/tocUrl` 退化成对**原始响应**求值 → 详情空、目录 0 章（静默）。
+   *   （回归锁：`packages/engine-legado/src/__tests__/toc-init-isolation.test.ts`）
+   *
+   * 其余模式（Css/XPath/Regex/Js/Get/复合段）与 `getElements(rule)[0]` **行为一致**
+   *   —— 因为 `toList()` 对非数组只做一层 `[v]` 包装（见文件末尾），`[0]` 即原值。
+   */
+  async getElement(ruleStr: string): Promise<unknown> {
+    return this.withCurrentAsync(async () => (await this.getElementsInner(ruleStr, true))[0]);
+  }
+
+  /**
+   * `getElements` / `getElement` 的实现体（外层包装见 `CURRENT_RULE`）。
+   *
+   * @param rawJson 仅 `Mode.Json` 分支生效：`true` 走 `jsonGetObject`（`ctx.read` 原文，
+   *   对象也算命中，对齐上游 `getElement`）；`false` 走 `jsonGetList`（只认数组，对齐上游 `getElements`）。
+   */
+  private async getElementsInner(ruleStr: string, rawJson = false): Promise<unknown[]> {
     if (!ruleStr) return [];
     // 对齐 Legado BookList/BookChapterList：列表规则前缀 `-` = 结果倒序，`+` = allInOne 标志（均剥离后解析）
     let reverse = false;
@@ -1280,7 +1332,10 @@ export class AnalyzeRule {
         const res = asString(result);
         result = regexGetElements(clean.rule, res).map((g) => (Array.isArray(g) ? g.join('') : ''));
       } else if (seg.mode === 'Json') {
-        result = jsonGetList(clean.rule, asJson(result), this.env);
+        // rawJson ⇒ `jsonGetObject`（上游 `getElement` → `getObject` = ctx.read 原文，对象也算命中）
+        result = rawJson
+          ? jsonGetObject(clean.rule, asJson(result))
+          : jsonGetList(clean.rule, asJson(result), this.env);
       } else if (seg.mode === 'XPath') {
         result = xpathGetElements(clean.rule, this.nodesOf(result), this.env);
       } else {

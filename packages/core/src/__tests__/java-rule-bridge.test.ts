@@ -132,6 +132,49 @@ test('类V：`java.getElements` 与 TS 侧直接求值必须一致（防再次�
 });
 
 /**
+ * `#313`（2026-10-07 登记）：**已知偏离上游，故意保留** —— 这条锁把偏离摆在明面上。
+ *
+ * 上游事实（逐行核实）：`AnalyzeRule.kt:895` `bindings["java"] = this` ⇒ 源脚本里的 `java`
+ * 就是 `AnalyzeRule` 本体，`java.getElement(rule)` == `AnalyzeRule.getElement(rule)`（`:384`）
+ * → Json 走 **`getObject`**（`ctx.read` 原文，对象也算命中）。
+ *
+ * 本仓现状：`java.getElement` 桥走 `syncGetElements`（= `getList`，**只认数组**）⇒ 目标不是数组时返回空。
+ * 为什么不就地改对：**worker 路径**（`worker-pool.ts` 的 `rpc('rule', {op:'elements'})`）也只有
+ * `elements`／`strings` 两个 op ⇒ 单改同步侧会让 **L1 与 worker 分岔**。
+ *
+ * 影响面（179 源扫描）：真正的 `java.getElement(` 共 14 处 / 12 源，Json 目标**全是数组**
+ * ⇒ 两种语义结果相同，现语料**零可观测差异**。
+ *
+ * ⚠️ 哪天把 `#313` 修了（加 `op:'element'` 并在两侧都走 getObject），**这条锁必须反过来改**
+ * （旧锁反转是 `#108` 的先例：类W 的「必须留 L1」在 RPC 化后改成「必须真进 worker」）。
+ */
+test('#313（已知偏离）：`java.getElement` 对「非数组」JSON 目标目前返回空 —— L1 与 worker 一致', () => {
+  const { jsEval, ar } = makeL1();
+  ar.setContent(JSON.stringify({ data: { bookInfo: { name: '书名A' } }, list: [{ t: 'a' }] }));
+  // ⚠️ 判据必须用 `size()`：`bridgeDom` 对空数组返回的是 `bridgeList([])`，
+  //    它的 `length` 是 **undefined**（不是 0）—— 拿 `.length` 断言会得到 NaN 的假失败。
+  const probe = (rule: string) => JSON.parse(String(jsEval(
+    `var g = java.getElement(${JSON.stringify(rule)}); ` +
+      'JSON.stringify({size: g && g.size ? g.size() : -2, ' +
+      'len: g && g.length === undefined ? -1 : g.length, ' +
+      'first: g && g[0] ? g[0].t : null})',
+    { $: '' },
+  ))) as { size: number; len: number; first: string | null };
+  // 对偶之一：**非数组**目标 —— 现状为空（上游 `getObject` 会命中原样对象）
+  assert.equal(probe('$.data').size, 0, '对象目标现状为空列表（#313：上游 getObject 会返回该对象）');
+  // 对偶之二：**数组**目标 —— 现状正常，这正是 13/14 处真实用法落在的形态
+  const arr = probe('$.list');
+  assert.equal(arr.size, 1, '数组目标必须正常（真实语料全在这一形态）');
+  assert.equal(arr.first, 'a', '数组元素内容必须保留');
+  // 与 TS 侧 `getElements` 逐字一致（= 桥就是 getList 语义，保证 L1/worker 不分岔）
+  assert.equal(
+    jsEval('JSON.stringify(java.getElement("$.list"))', { $: '' }),
+    JSON.stringify(ar.syncGetElements('$.list')),
+    '桥必须与 syncGetElements 一致（保证 L1/worker 不分岔）',
+  );
+});
+
+/**
  * `#108`（2026-09-25）：四个规则桥方法**已 RPC 化** —— 不再把这类脚本推回 L1。
  *
  * 旧锁（类W）断言的是「必须留 L1」，那是当时的兜底；代价是语料里 18 个**同时用 `java.ajax`**
