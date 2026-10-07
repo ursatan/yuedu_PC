@@ -4,7 +4,8 @@
  * 覆盖：
  *  - parseRssByRule：CSS 列表 / JSON 列表 / `-` 反转 / title 空丢弃 /
  *    link 相对 feedUrl 补全 / image 相对 sourceUrl 补全 / ruleNextPage（PAGE 与规则型）
- *  - buildFeedUrl：`<js>` 前缀先执行 → `::` 后段 → `{{page}}/{{key}}/{{java.*}}` 求值
+ *  - buildFeedUrl / buildFeedRequest：`<js>` 前缀先执行 → `::` 后段 → `{{page}}/{{key}}/{{java.*}}` 求值
+ *    → `,{options}` 尾巴的 method/body/headers（#328，core url-prep 唯一实现）
  *  - 引擎集成：category 带 {{page}} 翻页、search 带 {{key}}、header 注入
  */
 import { test } from 'node:test';
@@ -12,7 +13,7 @@ import assert from 'node:assert/strict';
 
 import { createTraceSink, createVariableStore, type EngineContext, type HttpClient, type HttpResponse } from '@yuedu/core';
 import { RssEngine } from './engine';
-import { makeRssEnv, buildFeedUrl } from './env';
+import { makeRssEnv, buildFeedRequest, buildFeedUrl } from './env';
 import { parseRssByRule } from './parser/rss-rule';
 import { compileRssSource } from './model/rss-source';
 import type { RssSourceRaw } from './model/rss-source';
@@ -138,6 +139,51 @@ test('buildFeedUrl：{{java.base64Encode}} 走 java 桩 + {{key}}', async () => 
   const env = makeRssEnv(ctx, rule, rule.sourceUrl);
   const url = await buildFeedUrl(rule.sortUrl!, rule, env, { page: 1, key: '词' });
   assert.equal(url, 'https://x.com/q=词&t=YWJj');
+});
+
+// ---------------------------------------------------------------------------
+// buildFeedRequest（#328：`,{options}` 尾巴的 method/body/headers 生效 —— core url-prep 唯一实现）
+// ---------------------------------------------------------------------------
+
+test('buildFeedRequest：POST 尾巴生效（#328 Lofter tagPosts 真实形态，GET 打出业务层 500）', async () => {
+  const rule = compile({
+    sortUrl: 'https://api.test/tagPosts.api?tag=双女主&offset={{(page-1) *22}}&type=new,{"method": "POST","body":"null"}',
+  });
+  const ctx = makeCtx(makeHttp({}, []));
+  const env = makeRssEnv(ctx, rule, rule.sourceUrl);
+  const req = await buildFeedRequest(rule.sortUrl!, rule, env, { page: 2, stripSortPrefix: true });
+  assert.equal(req.url, 'https://api.test/tagPosts.api?tag=双女主&offset=22&type=new');
+  assert.equal(req.method, 'POST');
+  assert.equal(req.body, 'null');
+  assert.equal(req.headers, undefined);
+});
+
+test('buildFeedRequest：headers 透传；无尾巴时 method/body 不出现（默认 GET 行为不变）', async () => {
+  const ctx = makeCtx(makeHttp({}, []));
+  const rule = compile({
+    sortUrl: 'https://api.test/x,{"method":"POST","headers":{"Content-Type":"application/json"},"body":"{\\"a\\":1}"}',
+  });
+  const env = makeRssEnv(ctx, rule, rule.sourceUrl);
+  const req = await buildFeedRequest(rule.sortUrl!, rule, env, { page: 1, stripSortPrefix: true });
+  assert.equal(req.method, 'POST');
+  assert.equal(req.headers?.['Content-Type'], 'application/json');
+  assert.equal(req.body, '{"a":1}');
+
+  const rule2 = compile({ sortUrl: 'https://api.test/feed?page={{page}}' });
+  const env2 = makeRssEnv(ctx, rule2, rule2.sourceUrl);
+  const req2 = await buildFeedRequest(rule2.sortUrl!, rule2, env2, { page: 1, stripSortPrefix: true });
+  assert.equal(req2.url, 'https://api.test/feed?page=1');
+  assert.equal(req2.method, undefined);
+  assert.equal(req2.body, undefined);
+  assert.equal(req2.headers, undefined);
+});
+
+test('buildFeedUrl 兼容包装：POST 模板仍只回纯 URL（尾巴剥离，历史契约不变）', async () => {
+  const rule = compile({ sortUrl: 'https://x.com/x,{"method":"POST","body":"null"}' });
+  const ctx = makeCtx(makeHttp({}, []));
+  const env = makeRssEnv(ctx, rule, rule.sourceUrl);
+  const url = await buildFeedUrl(rule.sortUrl!, rule, env, { page: 1, stripSortPrefix: true });
+  assert.equal(url, 'https://x.com/x');
 });
 
 // ---------------------------------------------------------------------------

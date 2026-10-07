@@ -8,7 +8,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareUrl, prepareRequest, splitUrlOptions } from '../net/url-prep';
+import { prepareUrl, prepareRequest, splitUrlOptions, optionToRequest } from '../net/url-prep';
 import { createJsEvaluator, createVariableStore } from '..';
 
 test('prepareUrl: {{内嵌 JS}} 用当前绑定求值（page/key 是全局绑定，与 Legado evalJS 一致）', () => {
@@ -117,4 +117,23 @@ test('java.ajaxAll：数组里每个元素各自解析选项尾巴（绿柠小�
     {},
   ) as string;
   assert.deepEqual(r.split('|'), ['2', 'https://a.test/one', 'https://a.test/two']);
+});
+
+test('optionToRequest: 选项映射（method 归一 + headers 数组/对象两形态 + body 对象 JSON 序列化）', () => {
+  // 与 prepareRequest 同源（__yueduOptionRequest 一份实现）；本测试锁「具名出口」本身，
+  // 防止后续有人绕开它重写映射（同一判据写两处必然漂移）。
+  const r1 = optionToRequest({ method: 'post', body: { a: 1 }, headers: { 'Content-Type': 'application/json' } });
+  assert.equal(r1.method, 'POST');
+  assert.equal(r1.body, '{"a":1}');
+  assert.equal(r1.headers['Content-Type'], 'application/json');
+
+  const r2 = optionToRequest({ headers: [['sign', 's'], ['token', 't']] }, { method: 'GET' });
+  assert.equal(r2.method, 'GET');
+  assert.deepEqual(r2.headers, { sign: 's', token: 't' });
+
+  // null 选项 + 无 fallback ⇒ 纯 GET 默认（RSS 无尾巴源的行为锚点）
+  const r3 = optionToRequest(null);
+  assert.equal(r3.method, 'GET');
+  assert.equal(r3.body, undefined);
+  assert.deepEqual(r3.headers, {});
 });

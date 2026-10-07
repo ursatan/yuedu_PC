@@ -92,7 +92,7 @@
 | **`#324`** | 麻豆传媒 `ruleNextPage` 未解析出下一页（需取证判类）                                                                                                                     | ⬜ 待办                                                                                                                 |
 | **`#326`** | 饭团动漫正文视频 `Failed to fetch`（媒体直连 CORS，对齐 m3u8 定式）                                                                                                       | ⬜ 待办                                                                                                                 |
 | **`#327`** | jsoup 未覆盖伪类 6 个（`containsWholeText` 族 + `matchText`），**语料 486 源 0 使用**                                                                                 | 🚫 暂不做                                                                                                               |
-| **`#328`** | `📖Lofter` 在 `#318` 解锁（原被 `startHtml` 整源拒）后复测列表/正文                                                                                                     | ⬜ 待办                                                                                                                 |
+| **`#328`** | 复测**通过**：Lofter RSS 全链路 home 7 分类 → category 12 条 → 正文 1355 字 HTML。揪出引擎缺陷**整类修**：RSS 引擎对 AnalyzeUrl `,{options}` 尾巴只「剥离+忽略」⇒ POST 型 API 源 GET 打出业务层 500 ⇒ SELECTOR_MISS 假诊断；改用 core `url-prep` 唯一实现（`buildFeedRequest`+`optionToRequest`），method/body/headers/charset 生效 | ✅ `21:33` |
 | **`#331`** | 上游脚本 API `source.putConcurrent(v)` 未实现（语料 2 例：furrynovel callBackJs 书架事件；本仓不触发该事件 ⇒ 先实现事件触发才有生效路径） | ⬜ 待办（`#321` 拆出） |
 
 ---

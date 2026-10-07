@@ -26,6 +26,7 @@ node scripts/check-capabilities.mjs
 | **单 URL 源**（`singleUrl`） | N/A | ✅ `#318`（列表恒 1 篇 + 正文走渲染层） | N/A | 上游 `RssFragment.openRss:183` |
 | webView 渲染正文 | ✅ `#305` | ✅ `renderArticle`（需渲染层） | ✅ | |
 | 翻页（跨页通道 / `nextTocUrl`） | ✅ 数组/链式/规则链 | ✅ `#306` + `ruleNextPage='PAGE'` | ✅ | |
+| **URL `,{options}` 尾巴**（method/body/headers/charset） | ✅ | ✅ `#328`（原只剥离+忽略 ⇒ POST 型 API 源假 SELECTOR_MISS；改复用 core 唯一实现） | ✅ | `core/net/url-prep.ts`（`prepareRequest`/`optionToRequest`）；⚠️ `@js:` 型源 header 仍不解析（Lofter 实测不需要） |
 | 图片/媒体防盗链代理 | ✅ 类BL | ✅ | ✅ | `proxy-referer` |
 | **页面内 JS / 跳转拦截**（`startHtml/shouldOverrideUrlLoading/injectJs`） | ❌ 只注记 | ❌ 只注记 | ❌ | 有意：需真浏览器执行 |
 | **源级限频**（`concurrentRate`） | ✅ `#321`（hub 包闸 `ctx.http`） | ✅ 同左（包闸对全引擎生效） | ✅ 同左 | `core/net/concurrent-rate.ts` 唯一实现；⚠️ L1 同步路径不生效（见该文件头注释）；`/api/diag` 有 `concurrentRate` 段 |

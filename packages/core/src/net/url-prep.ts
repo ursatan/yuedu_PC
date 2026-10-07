@@ -275,3 +275,18 @@ export function prepareRequest(
   const req = compiled.toRequest(parsed.option, fallback.method, fallback.body, fallback.headers);
   return { url: parsed.url, method: req.method, body: req.body, headers: req.headers, option: parsed.option };
 }
+
+/**
+ * 只做「选项 → 请求三元组」映射（method/body/headers），不碰 URL 本体。
+ *
+ * 供**已经把 URL 求值/补全完**的调用方复用（如 engine-rss 的 `,{options}` 尾巴：
+ * 模板插值走它自己的链路，只有尾巴的 method/body/headers 需要与 legado 同语义）。
+ * 判据与 `prepareRequest` 同源（`__yueduOptionRequest` 一份实现）——别在调用方重写
+ * method 大小写归一 / headers 数组形态 / body JSON 序列化（同一判据写两处必然漂移）。
+ */
+export function optionToRequest(
+  option: UrlOptionLike | null,
+  fallback: { method?: 'GET' | 'POST' | 'HEAD'; body?: string; headers?: Record<string, unknown> } = {},
+): { method: 'GET' | 'POST' | 'HEAD'; body?: string; headers: Record<string, string> } {
+  return compiled.toRequest(option, fallback.method, fallback.body, fallback.headers);
+}

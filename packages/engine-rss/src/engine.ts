@@ -47,7 +47,7 @@ import { compileRssSource, detectRssSource, type RssSourceRaw, type RssSourceRul
 import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
 import { parseRssByRule } from './parser/rss-rule';
 import { extractImageUrls } from './parser/html-text';
-import { buildFeedUrl, makeRssEnv, parseSourceHeaders, warnOnce } from './env';
+import { buildFeedRequest, buildFeedUrl, makeRssEnv, parseSourceHeaders, warnOnce, type FeedRequest } from './env';
 import { parseRssSortUrls, rssSortScript } from './sorts';
 
 /**
@@ -207,12 +207,22 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     }
   }
 
-  private async fetchText(ctx: EngineContext, rule: RssSourceRule, url: string): Promise<string> {
-    const res = await ctx.http.request(url, {
+  /**
+   * 文本抓取。`req` 可为纯 URL（GET，历史路径）或 `FeedRequest`（`#328`：
+   * options 三元组生效）。头合并顺序：默认 UA < 源 header < 登录头 < URL options 头
+   * （上游 AnalyzeUrl：urlOption.headers 盖在 getHeaderMap 之上，越具体越优先）。
+   */
+  private async fetchText(ctx: EngineContext, rule: RssSourceRule, req: string | FeedRequest): Promise<string> {
+    const r = typeof req === 'string' ? { url: req } as FeedRequest : req;
+    const res = await ctx.http.request(r.url, {
+      ...(r.method ? { method: r.method } : {}),
+      ...(r.body != null ? { body: r.body } : {}),
+      ...(r.charset ? { charset: r.charset } : {}),
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; EngineHub/0.1)',
         ...parseSourceHeaders(rule),
         ...this.loginHeaders(ctx),
+        ...(r.headers ?? {}),
       },
     });
     if (typeof res.body !== 'string') {
@@ -293,20 +303,23 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     opts: { page: number; key?: string; stripSortPrefix?: boolean; feedUrlOverride?: string; nextUrl?: string },
   ): Promise<{ articles: RssArticle[]; hasMore: boolean; nextUrl: string | null; feedUrl: string }> {
     const env = makeRssEnv(ctx, rule, rule.sourceUrl);
-    let feedUrl: string;
+    let feed: FeedRequest;
     try {
-      feedUrl = opts.feedUrlOverride
-        ?? opts.nextUrl // `#306`：跨页通道优先（下一页 URL 由上一页解析得出）
-        ?? await buildFeedUrl(tpl, rule, env, { page: opts.page, key: opts.key, stripSortPrefix: opts.stripSortPrefix ?? true });
+      // `#306`：跨页通道优先（下一页 URL 由上一页解析得出，纯 URL 无 options 尾巴）；
+      // 模板路径走 `#328` 的 buildFeedRequest（`,{options}` 的 method/body/headers 生效）
+      const override = opts.feedUrlOverride ?? opts.nextUrl;
+      feed = override
+        ? { url: override }
+        : await buildFeedRequest(tpl, rule, env, { page: opts.page, key: opts.key, stripSortPrefix: opts.stripSortPrefix ?? true });
     } catch (e) {
       throw err('RULE_PARSE', 'request', rule.sourceUrl, e instanceof Error ? e.message : String(e), tpl);
     }
     // link 相对补全基准 = 当前 feed URL（对齐 AnalyzeRule.setBaseUrl(sortUrl)）
-    env.baseUrl = feedUrl;
-    const body = await this.fetchText(ctx, rule, feedUrl);
+    env.baseUrl = feed.url;
+    const body = await this.fetchText(ctx, rule, feed);
     let parsed: { articles: RssArticle[]; nextUrl: string | null };
     if (rule.ruleArticles) {
-      parsed = await parseRssByRule(body, feedUrl, rule, env, sortName);
+      parsed = await parseRssByRule(body, feed.url, rule, env, sortName);
       if (!parsed.articles.length) {
         throw err('SELECTOR_MISS', 'parse', rule.sourceUrl,
           `列表规则解析为 0 条（ruleArticles=${JSON.stringify(rule.ruleArticles)}）`, rule.ruleArticles);
@@ -315,7 +328,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       parsed = parseRssDefaultXml(body, rule.sourceUrl, sortName, rule.type);
       if (!parsed.articles.length) {
         throw err('SELECTOR_MISS', 'parse', rule.sourceUrl,
-          'RSS 列表解析为 0 条（非标准 RSS 2.0 item 结构，或站点返回异常页）', feedUrl);
+          'RSS 列表解析为 0 条（非标准 RSS 2.0 item 结构，或站点返回异常页）', feed.url);
       }
     }
     const hasPageTpl = /\{\{[^}]*\bpage\b/.test(tpl);
@@ -329,7 +342,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     } else if (rule.ruleNextPage) {
       warnOnce(`nexturl:${rule.sourceUrl}`, `源 ${rule.sourceName}(${rule.sourceUrl}) 配了 ruleNextPage 但本页没解析出下一页链接（可能已是最后一页）`);
     }
-    return { articles: parsed.articles, hasMore, nextUrl, feedUrl };
+    return { articles: parsed.articles, hasMore, nextUrl, feedUrl: feed.url };
   }
 
   // ------------------------------------------------------------------

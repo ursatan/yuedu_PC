@@ -23,6 +23,8 @@ import {
   isRuleExpr,
   jsonGetString,
   resolveUrl,
+  splitUrlOptions,
+  optionToRequest,
   type AnalyzeEnv,
   type EngineContext,
   type JsSandboxPool,
@@ -260,29 +262,38 @@ async function interpUrl(
   return out;
 }
 
-/** `url,{options}` 剥离（AnalyzeUrl 的 UrlOption；本批 feed 全 GET，headers/method 留痕后忽略） */
-function stripUrlOptions(u: string, rule: RssSourceRule): string {
-  const i = u.indexOf(',{');
-  if (i < 0) return u;
-  warnOnce(`urlopt:${rule.sourceUrl}`, `源 ${rule.sourceName}(${rule.sourceUrl}) 的 URL 带 ,{options}（method/headers 等），本引擎暂按纯 GET 处理`);
-  return u.slice(0, i);
+/**
+ * feed 请求（`#328`）：URL + options 三元组（method/body/headers/charset）。
+ * 上游 sortUrl/searchUrl 走 `AnalyzeUrl`，`url,{"method":"POST","body":…}` 尾巴
+ * 的 method/body **本来就生效**（Lofter 的 tagPosts.api 必须 POST，GET 打出业务层
+ * 500 ⇒ 列表恒 0 条）。本仓第一批只「剥离 + 留痕」，与上游语义不符 ⇒ 改为复用
+ * core url-prep 的唯一实现（splitUrlOptions + optionToRequest，与 legado 引擎同一份判据）。
+ */
+export interface FeedRequest {
+  url: string;
+  method?: 'GET' | 'POST' | 'HEAD';
+  body?: string;
+  headers?: Record<string, string>;
+  charset?: string;
 }
 
 /**
  * 列表/搜索 URL 构建（对齐 RssViewModel.getSingleUrl + AnalyzeUrl）：
  * ① `<js>`/`@js:` 先执行（结果非空才替换）；② `::` 取后段（仅 sortUrl 分类语法）；
  * ③ 后段仍可是 `@js:` 型 → 再执行（AnalyzeUrl 对 JS URL 的语义）；
- * ④ `{{}}` 求值（page/key 绑定）；⑤ 相对 URL 以 sourceUrl 为基准补全（AnalyzeUrl baseUrl 语义）；
- * ⑥ `,{options}` 剥离留痕。
+ * ④ `{{}}` 求值（page/key 绑定）；⑤ `,{options}` 尾巴 → method/body/headers/charset（core 唯一实现）；
+ * ⑥ 相对 URL 以 sourceUrl 为基准补全（AnalyzeUrl baseUrl 语义）。
+ *
+ * 渲染层选项（webView/webJs/type）仍不生效 —— 属 `#305` 渲染层能力边界，留痕不静默。
  */
-export async function buildFeedUrl(
+export async function buildFeedRequest(
   tpl: string,
   rule: RssSourceRule,
   env: AnalyzeEnv,
   opts: { page: number; key?: string; stripSortPrefix?: boolean },
-): Promise<string> {
+): Promise<FeedRequest> {
   let raw = tpl.trim();
-  if (!raw) return rule.sourceUrl;
+  if (!raw) return { url: rule.sourceUrl };
   const runJs = async (code: string): Promise<string | null> => {
     try {
       // ⚠️ bindings **不传 java**：java 由求值器注入（makeJavaStub 的 Proxy，含 ajax/toast/base64Encode…），
@@ -316,12 +327,38 @@ export async function buildFeedUrl(
     }
   }
   raw = await interpUrl(raw, opts, env);
-  raw = stripUrlOptions(raw.trim(), rule);
-  // 相对 URL 补全（上游 AnalyzeUrl baseUrl=sourceUrl → NetworkUtils.getAbsoluteURL）：
-  // 绝对 URL / data: URL 原样；javascript: 返回空（上游同）；其余按相对补全
-  if (/^javascript:/i.test(raw)) return '';
-  if (!/^https?:\/\//i.test(raw) && !/^data:/i.test(raw)) {
-    raw = resolveUrl(rule.sourceUrl, raw);
+  // `,{options}` 尾巴：拆分与映射都用 core url-prep（与 legado 引擎同一份判据，别自写）
+  const split = splitUrlOptions(raw.trim());
+  const opt = optionToRequest(split.option, {});
+  if (split.option && typeof split.option === 'object') {
+    const ignored = ['webView', 'webJs', 'type'].filter((k) => split.option?.[k] != null && split.option[k] !== '');
+    if (ignored.length) {
+      warnOnce(`urlopt:${rule.sourceUrl}`, `源 ${rule.sourceName}(${rule.sourceUrl}) 的 URL options 含渲染层字段 ${ignored.join('/')}，本引擎暂不处理（#305 能力边界）`);
+    }
   }
-  return raw;
+  let url = split.url;
+  // javascript: / 相对补全（上游 AnalyzeUrl baseUrl=sourceUrl → NetworkUtils.getAbsoluteURL）：
+  // 绝对 URL / data: URL 原样；javascript: 返回空（上游同）；其余按相对补全
+  if (/^javascript:/i.test(url)) return { url: '' };
+  if (!/^https?:\/\//i.test(url) && !/^data:/i.test(url)) {
+    url = resolveUrl(rule.sourceUrl, url);
+  }
+  const charset = typeof split.option?.charset === 'string' && split.option.charset.trim() ? split.option.charset.trim() : undefined;
+  return {
+    url,
+    ...(opt.method !== 'GET' ? { method: opt.method } : {}),
+    ...(opt.body != null && opt.body !== '' ? { body: opt.body } : {}),
+    ...(Object.keys(opt.headers).length ? { headers: opt.headers } : {}),
+    ...(charset ? { charset } : {}),
+  };
+}
+
+/** 兼容包装：只回 URL（历史公共契约；`#304` detail 回源等 GET 路径继续用） */
+export async function buildFeedUrl(
+  tpl: string,
+  rule: RssSourceRule,
+  env: AnalyzeEnv,
+  opts: { page: number; key?: string; stripSortPrefix?: boolean },
+): Promise<string> {
+  return (await buildFeedRequest(tpl, rule, env, opts)).url;
 }
