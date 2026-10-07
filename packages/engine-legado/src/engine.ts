@@ -2701,7 +2701,20 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       const initRule = typeof info.init === 'string' ? info.init.trim() : '';
       if (initRule) {
         try {
-          const initRaw = (await ar.getElements(initRule))[0];
+          /**
+           * ⚠️ **必须走 `getElement`，不能走 `getElements()[0]`**（`#309`：修 JSONPath 列表规则时打断的调用点）。
+           *
+           * 上游 `BookInfo.kt:58-62` 就是 `setContent(analyzeRule.getElement(it))` ——
+           * `getElement` 走 `getAnalyzeByJSonPath.getObject(rule)` = `ctx.read(rule)`（`AnalyzeByJSonPath.kt:128`），
+           * **对象/标量都能命中**；而 `getElements` 走 `getList` = `ctx.read<List<Any>>`，**非数组抛异常 → 空**。
+           *
+           * 实测影响面（语料 23 个带 `init` 的源，`tmp/scan-init.txt`）：
+           *   · 🥝猕猴桃漫画 `init = "$.data"`、松鹤庭沐·言璃版 `init = "$.data.bookInfo"` —— **两个源直接坏**：
+           *     init 恒空 → `name/author/tocUrl` 退化成对**原始响应**求值 → 详情空、目录 0 章（静默）。
+           *   · 其余 21 个是 JS/CSS 形态，两条入口行为一致（`toList` 对非数组只做一层包装）。
+           * 回归锁：`src/__tests__/toc-init-isolation.test.ts`（`$.comic_name` 那条）。
+           */
+          const initRaw = await ar.getElement(initRule);
           /**
            * ⚠️ **必须字符串化 String 包装对象**（2026-09-22 修，#110 用户可见）。
            *
