@@ -112,3 +112,23 @@
   经 nextUrl 翻到第二页「丙」，服务端被请求的 URL 是解析出的 `/feed?page=2`，不是模板重放）。
 - **撤销**：`apps/desktop/build-out.mjs`（打包输出改仓库外）已按用户决定**回退** —— 用户重启电脑后
   自行删除三个被锁 asar，仍在 `apps/desktop/release/` 构建。
+
+## 2026-10-07 上午④：portable 重打包（含 `#304`~`#306`）+ docs 超标治理 + MEMORY.md 压缩
+
+- **三个被锁 asar 已由用户重启电脑后手动删除**（`release/win-unpacked`、`win-unpacked.tmp`、`release2`）⇒
+  在**正确的 `release/` 目录**重新打包成功：`apps/desktop/release/YueDu-portable.exe`（80.7MB，10-07 09:24）。
+  流程：`build-server.sh`（bundle 17.3MB）→ 旧 `web-dist`/`book-482`/`cms` 挪出仓库（避批量删除拦截）→
+  `prepare-dist.mjs` → `electron-builder --win portable`。
+- **产物新鲜度自检**（★ **不只看时间戳**）：asar 内 `app.asar.unpacked/server-bundle.mjs` 含
+  `nextUrl`×30 / `webRenderer`×14 / `rssData`×5 / `buildFeedUrl`×3（= `#211`③ + `#305` + `#306`）；
+  `web-dist/assets/*.js` 文件名哈希与 `apps/web/dist` **`diff` 为空** ⇒ 确为 `#306` 之后的前端产物。
+- **`check:docs` 由红转绿（超标 0 / 67）**：两处超标**均为上一轮遗留**（`backlog.md` 6517 与 `HEAD` 完全相同；
+  `project-status.md` HEAD 已 5253 > 5000）⇒ 按 `#263` 口径「**收束/拆分优于硬压**」治理：已交付行收敛为
+  「结论 + 编号 + 指针」（`backlog.md` 自己写着「表内一行 ≤ ~120 字」，此前 #211/#304~#306 行严重超长）、
+  `project-status.md` 把 10-05 及更早整段外移（原文早已在 `../archive/backlog-done-index.md`）。
+  ⚠️ **结论**：`backlog.md` **表内长论证**是超标主因 ⇒ 后续追加交付行务必短，长论证只进 `logs/` 与 `notes-*`。
+- **项目 MEMORY.md 已超注入上限被截断** ⇒ 压缩重写：删冗余表述、合并同族条目（`#244` / `#247`+`#248` / `#297` 等），
+  **新增 `#304`~`#306` 三条教训**（`detail` 传 payload 被当 feed URL · `/api/run` 白名单第三处 · 写入顺序竞态），
+  高亮与探针两节压成「结论 + 指针」（细节已在 `notes-conventions-highlight.md` / `notes-probe-ui.md`）。
+- ⚠️ 打包后 `release/win-unpacked` 暂存目录里的 `resources/app.asar`（82KB）**一生成就被 WorkBuddy 索引器锁住**
+  （`mv` 报 `Device or resource busy`；其余文件已挪出）⇒ 老问题复现、非本次引入。

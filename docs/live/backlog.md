@@ -1,12 +1,12 @@
 # Backlog 挂账任务清单（**编号唯一源**）
 
 > **本文件是所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）。
-> `project-status.md` / `dev-plan.md` / `agent-handover.md` **只放指针，不放第二份清单** —— 两份清单必然漂移。
+> `project-status.md` / `dev-plan.md` / `agent-handover.md` **只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#304`**（`#303` 已登记）· **下一个可用决断号 = `D11`（`D9` 已结案）**。
+> **下一个可用号 = `#307`**（`#306` 已登记）· **下一个可用决断号 = `D11`（`D9` 已结案）**。
 >
-> ★ 已瘦身**三轮**（`#185`/`#216`/**`#263`**）；口径 = 目标 4500、**容忍 5000**。**条目一条未删** —— 已交付条目原文在
-> [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md)（按批次）与 [`../archive/backlog-full-20261006.md`](../archive/backlog-full-20261006.md)（快照）。
+> ★ 已瘦身**三轮**（`#185`/`#216`/**`#263`**）；口径 = 目标 4500、**容忍 5000**。**条目一条未删** —— 原文在
+> [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md) 与 [`../archive/backlog-full-20261006.md`](../archive/backlog-full-20261006.md)。
 
 ---
 
@@ -24,9 +24,8 @@
 
 ### 0.2 工作流约定（**全文 [`notes-collab.md`](notes-collab.md)**）
 
-完成即三步归档（`project-status.md` 加一行 ⇒ 本文件该条移到
-[`../archive/backlog-done-index.md`](../archive/backlog-done-index.md) ⇒ `docs/logs/agent-changelog-<日期>.md`
-追加一条），**归档后必须写明回到主线哪一条编号**；不新建分支（全在 `main`）、每轮小步提交。
+完成即三步归档（`project-status.md` 加一行 ⇒ 本条移到 [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md)
+⇒ `docs/logs/agent-changelog-<日期>.md` 追加），**归档后必须写明回到主线哪条编号**；不建分支（全在 `main`）、小步提交。
 
 > ★ **写入即有长度纪律**（`#263` 追加，防第三次反弹）：表内一行 **≤ ~120 字**（结论 + 探针数字 + 提交号），
 > **长论证只进 `logs/` 与 `notes-*`**。★ 护栏：`pnpm check:docs`（非空白字符，live 5000 / logs 8000）。
@@ -37,32 +36,27 @@
 
 **当前 = 主线 Phase 1~8（`#201`~`#210`）+ `#263` + `#299` 均交付。**
 
-**用户主线（2026-10-07 拍板）：`#211`（RSS）→ `#304` → `#305` → `#306` → `#212`（本地书）→ `#217` → `#228` → `#151`。**
-`#211` 前三批已交付（列表规则 / 正文规则 / URL 语义），剩余归 `#304`~`#306`。
-`#299` 顺带重打 portable exe（**桌面端 4/5 待复验**）；`#210`/`#302` 改过服务端 ⇒ **3000 需重启**。
+**用户主线（2026-10-07 拍板）：`#211` → `#304` → `#305` → `#306`（✅ 均已交付）→ `#212`（本地书）→ `#217` → `#228` → `#151`。**
+`#305`/`#306` 改过服务端 ⇒ **3000 需重启**；桌面端 4/5 待复验。
 
 ---
 
 ## 2. 主线 · Phase 1 → Phase 8
 
-**Phase 1（用户数据）与 `#205`~`#208` 已全部交付**（四阶段 `#221`~`#224`、`#206` 主题、`#207` 下载管理、
-`#208` 五批、`#141`/`#144`/`#187`/`#188`/`#201`~`#204`/`#213`~`#215`）
-—— **原文见 [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md) §G**。
+**Phase 1（用户数据）与 `#205`~`#208` 已全部交付**（`#221`~`#224` · `#206` · `#207` · `#208` 五批等）—— 明细见 [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md) §G。
 
 | 编号 | 任务 | 状态 | 归属 |
 |---|---|---|---|
 | **`#209`** | PC 端专属：托盘 / 快捷键 / 文件关联 | ✅ 10-06 交付（单测 31/31），见 [`notes-desktop.md`](notes-desktop.md) | Phase 7 |
 | **`#210`** | 自动化与运维：定时更新 / 崩溃日志 / 性能面板 | ✅ 10-06 交付（单测 70/70 · 冒烟 10/10 · **需重启 3000**） | Phase 8 |
 | **`#299`** | 支线：阅读最大化布局 + `#209` 验收处置 / 重打包 | ✅ 10-06：探针 22/22 · exe 重打包；桌面端 4/5 待复验 | 用户 Add |
-| **`#211`** | **RSS 引擎**（上游 `RssSource.kt` 45 字段 + 三解析入口）| 🔶 **第一批已交付 10-06**：`packages/engine-rss`（模型/detect/compile + `RssParserDefault` 移植 + 五动作 default 路径）；facade `rss` 格式 + hub 注册。**第二批已交付 10-06**：`RssParserByRule` 规则引擎（`parser/rss-rule.ts`，core `AnalyzeRule` 复用）+ `env.ts`（hybrid 求值器 / source 桩 / `buildFeedUrl`：`<js>`→`::`→`{{}}`→相对补全，对齐 RssViewModel+AnalyzeUrl）+ `{{page}}` 模板翻页；源级 header 注入；单测 **26/26** · 冒烟 **16/16**（语料 236 规则源 URL 可构建 **226/236**）。**第三批已交付 10-07**：`ruleContent` 正文规则（抓内容页 + `nextContentUrl` 单条链式/多条并发追页，上限 20 页）+ 图片型抓页抽图 + core 新增 `AnalyzeEnv.rssData`（RSS 文章实体注入，`rssArticle.*` 可用）；单测 **32/32** · 冒烟 **6/6** · core **512/512** · legado **224/224** 零回归。**剩余**：webView 型（已显式门控）· `ruleNextPage` 规则型跨页通道（需 page.nextUrl 契约，已留痕降级）· 订阅 UI | Phase 5 |
-| **`#304`** | **RSS 订阅 UI**（前端入口：订阅列表 / 文章列表 / 阅读正文）——引擎三批能力已就位但**界面无入口**，用户用不到也无法验收 | ✅ 10-07 交付：导航徽标「未实现」→「新」· 发现页提示改「还没导入订阅源」（仅无源时）· **`detail` 单章模式**（★ 真缺陷：前端 `fetchDetail` 传 `JSON.stringify(payload)`，引擎却把 id 当 feed URL ⇒ 点文章必失败）；单测 **34/34** · **端到端探针 7/7**（真浏览器：导入 → 左栏 → 文章列表 → 点文章 → 章节 → 正文） | Phase 5 |
-| **`#305`** | **RSS webView 型源**（startHtml / shouldOverrideUrlLoading / injectJs / style）：接 `ctx.webRenderer`（CDP）渲染 | ✅ 10-07 交付（正文渲染）：无内嵌正文且无 `ruleContent` 时**渲染 link 读正文**（`injectJs` 透传渲染层、`style` 塞进 HTML）；无渲染层仍显式 UNSUPPORTED。单测 **36/36**。★ 摸底结论：28/331 为 webView 型，其中 **7 个是「工具型源」**（`sortUrl` 为空、上游用 webView 打开交互页：订阅源管理器/导入/精确搜索）⇒ **形态不适用**，不做列表渲染；`shouldOverrideUrlLoading`（23 个）渲染层无拦截能力 ⇒ 保持门控+留痕 | Phase 5 |
-| **`#306`** | **跨页通道**：`UnifiedListResult.page.nextUrl` + `UnifiedRequest.nextUrl` ⇒ 让 `ruleNextPage` 规则型源真能翻页 | ✅ 10-07 交付：契约层加 `nextUrl`（结果给 / 请求回传）+ 服务端 `/api/run` 白名单补字段（★ 白名单漏了会静默丢）+ 前端 `runAction`/discover store 存取回传；★ 抓出**写入顺序竞态**（`b.items` 先赋值 ⇒ 视图「首屏铺满」立刻翻页，那时 `nextUrl` 还没写 ⇒ 翻页丢通道 ⇒ 拿回重复首页 ⇒ 被判「没有新增」）。单测 **36/36** · 端到端探针 **4/4** | Phase 5 |
-| **`#212`** | **本地书增强**：epub 内嵌图/封面 · umd/pdf/mobi/azw3 · 压缩包批量导入 · epub 每章字数 · 超长章节拆分 · txt `tocUrl` JS 净化（★ 上游会执行，本仓**刻意不执行外来文件里的脚本**） | ⬜ 待办（**`#306` 之后**，回拍板主线） | Phase 4 残项 |
+| **`#211`** | **RSS 引擎**（上游 `RssSource.kt` 45 字段 + 三解析入口）| ✅ **三批全交付**：①`RssParserDefault` 五动作 · ②`RssParserByRule` + `env.ts`（求值器 / `buildFeedUrl` / 源级 header）· ③`ruleContent` + `nextContentUrl` 追页 + core `AnalyzeEnv.rssData`。单测 **32/32** · core **512/512** · legado **224/224** 零回归；剩余三块见 `#304`~`#306`（明细 `logs/`） | Phase 5 |
+| **`#304`** | RSS 订阅 UI（订阅 / 文章列表 / 阅读正文）| ✅ 10-07：导航徽标 →「新」· 发现页提示改「还没导入订阅源」· **`detail` 单章模式**（★ 前端传 payload 被当 feed URL ⇒ 点文章必失败）。单测 **34/34** · 端到端 **7/7** | Phase 5 |
+| **`#305`** | RSS webView 型源（startHtml / injectJs / style）| ✅ 10-07：无内嵌正文且无 `ruleContent` ⇒ 经 `ctx.webRenderer` 渲染读正文；无渲染层显式 UNSUPPORTED。单测 **36/36**。★ 28/331 为 webView 型（7 个是工具型源） | Phase 5 |
+| **`#306`** | 跨页通道：`page.nextUrl`（结果给）+ `req.nextUrl`（回传）| ✅ 10-07：契约 + `/api/run` 白名单 + 前端存取 ⇒ `ruleNextPage` 源真能翻页（★ store 先写 `items` ⇒ 首屏续载时 `nextUrl` 未写 ⇒ 丢通道）。单测 **36/36** · 端到端 **4/4** | Phase 5 |
+| **`#212`** | **本地书增强**：epub 内嵌图/封面 · umd/pdf/mobi/azw3 · 压缩包批量导入 · epub 每章字数 · 超长章节拆分 · txt `tocUrl` JS 净化（★ 本仓**刻意不执行外来文件里的脚本**） | ⬜ 待办（**下一项**，回拍板主线） | Phase 4 残项 |
 
-> ★ **用户 10-07 拍板**：`#211` 剩余三块**全部做、按顺序**，即 **`#304` → `#305` → `#306`**，完成后回主线 **`#212`**。
-
-> 引擎侧字段缺口见 [`legado-capability-matrix.md`](legado-capability-matrix.md)：**真缺口只剩 1 项**（`SearchRule` 的 1 个字段）。
+> 引擎字段缺口见 [`legado-capability-matrix.md`](legado-capability-matrix.md)：**真缺口只剩 1 项**（`SearchRule` 1 字段）。
 
 ---
 
@@ -70,11 +64,10 @@
 
 | 编号 | 任务 | 状态 |
 |---|---|---|
-| **`#151`** | **`#83` 站点挑战自动升级浏览器**（`var seqid=` 网关挑战：得间小说 / 包子漫画）—— 全仓无 challenge/网关注入实现（已核实） | ⬜ 待办（**挂起**，投入大） |
+| **`#151`** | **`#83` 站点挑战自动升级浏览器**（`var seqid=` 网关：得间小说 / 包子漫画）—— 全仓无 challenge 实现（已核实） | ⬜ 待办（**挂起**，投入大） |
 
-> 已归因/已交付：`#150`（分段基线：479 样本、「目录 0」**0 例**、正文空 18 例全归**已有**类别）·
-> `#194`（「服务端假死」= **事件循环被同步阻塞**，非连接耗尽）· `#198`（★ 真元凶不是 `spawnSync` 而是
-> **`rmSync`** 删 Chromium profile 18360ms）· `#199`（`verifySource` **上游走两步、本仓只走一步**）。
+> 已归因/已交付：`#150`（分段基线：479 样本、「目录 0」**0 例**）· `#194`（「服务端假死」= **事件循环被同步阻塞**）·
+> `#198`（★ 真元凶不是 `spawnSync` 而是 **`rmSync`**）· `#199`（`verifySource` 上游走两步、本仓只走一步）。
 > **提交号与全文见 [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md) §G。**
 
 ---
@@ -90,15 +83,14 @@
 
 ## 5. 支线（用户 Add · 源实测 / Web 体验修正）
 
-> **规则**：不建分支；做完即按 §0.2 归档（**必须写明回到主线的哪一条编号**）。
-> ★ **已交付支线（约 60 条）的索引与外移原文**在 [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md)
-> （按批次：编号 + 一句话 + 提交号 + 回到主线）。**本段只留进行中 / 待办。**
+> **规则**：不建分支；做完即按 §0.2 归档（**必须写明回到主线的哪条编号**）。★ 已交付支线（约 60 条）原文在
+> [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md)。**本段只留进行中 / 待办。**
 
 | 编号 | 任务 | 状态 |
 |---|---|---|
-| **`#217`** | **本地书 `bookUrl` 与 `originName` 一致性校验**（真缺口 = 服务端不校验两者一致性 ⇒ 非 `importLocalBookFile` 途径写进去的书会让 content 端点拿不到文件）。★ 含 10-02 二次取证**推翻原结论**的经过与修法 ⇒ **详见 [`notes-local-book.md`](notes-local-book.md) §未结案缺口** | ⬜ 待办 |
-| **`#228`** | **本地书：关掉阅读浮层重开后，从详情页点目录进正文报 500**（`#227` 探针副产物）。★ 判据与怀疑点 ⇒ **详见 [`notes-local-book.md`](notes-local-book.md) §未结案缺口** | ⬜ 待办（只登记，未猜着改） |
-| **`#303`** | 发布态数据目录落临时解压目录 ⇒ 用户源/书架 DB/kv 随删随走 | ✅ 10-06（**D9 选 A**）：打包态 `DATA_DIR`→`userData/yuedu-data`；**>1000 源自动分块**；overlay/kv 写前留 `.bak`；单测 **76/76** · 冒烟 **8/8** · **需重启 3000** |
+| **`#217`** | **本地书 `bookUrl` 与 `originName` 一致性校验**（服务端不校验 ⇒ 非 `importLocalBookFile` 途径写的书，content 端点拿不到文件）★ 详见 [`notes-local-book.md`](notes-local-book.md) §未结案缺口 | ⬜ 待办 |
+| **`#228`** | **本地书：关阅读浮层重开后，从详情页点目录进正文报 500**（`#227` 副产物）★ 详见 [`notes-local-book.md`](notes-local-book.md) §未结案缺口 | ⬜ 待办（只登记，未猜着改） |
+| **`#303`** | 发布态数据目录落临时解压目录 ⇒ 用户源/书架 DB/kv 随删随走 | ✅ 10-06（**D9-A**）：`DATA_DIR`→`userData/yuedu-data` · **>1000 源分块** · overlay/kv 写前留 `.bak`；单测 **76/76** · 冒烟 **8/8** |
 
 ---
 
@@ -106,38 +98,33 @@
 
 | 编号 | 决断 | 状态 |
 |---|---|---|
-| **`D5`** | `#208` 源分享口令的 url 来源 | ✅ 10-05 答 **B**（对齐上游直链上传 `8fe474d`） |
-| **`D6`** | `#208` WebDAV 首期同步范围 | ✅ 10-05 答 **A**（进度 + 备份/恢复） |
-| **`D7`** | `#208` PC 端口令导入的剪贴板策略 | ✅ 10-05 答 **A**（手动「读剪贴板导入」按钮） |
-| **`D8`** | 探针里「JS 嵌 JS」是否改外置文件（用户 10-05 问「模板串里写反引号几乎每次都踩？无法避免么？」） | ✅ 10-06 答 **B**（页面片段外置 `d25f425`） |
-| **`D9`** | 存源归一：**A**=`DATA_DIR`→userData + 界面源统一 overlay + 文件源=工作集；**B**=全迁单文件 | ✅ 10-06 **选 A**（附加：>1000 分块 + `.bak` 已随 `#303` 交付；源**不进 SQLite**：低频写/大 JSON/需与上游格式互操作） |
-| **`D1`~`D4`** | 观看记录 / 目录 / 工作区记忆陈旧副本 / 类BS `<js>` 缺口 | ✅ 全部结案（`D1` 后经用户改主意重新激活并交付 `577da04`） |
+| **`D5`** `D6` `D7` | `#208`：分享口令 url 来源 / WebDAV 首期范围 / 剪贴板策略 | ✅ 10-05 分答 **B / A / A**（`8fe474d`） |
+| **`D8`** | 探针里「JS 嵌 JS」是否改外置文件 | ✅ 10-06 答 **B**（页面片段外置 `d25f425`） |
+| **`D9`** | 存源归一：**A**=`DATA_DIR`→userData + 界面源统一 overlay + 文件源=工作集；**B**=全迁单文件 | ✅ 10-06 **选 A**（>1000 分块 + `.bak` 随 `#303` 交付；源**不进 SQLite**） |
+| **`D1`**~**`D4`** | 观看记录 / 目录 / 工作区记忆陈旧副本 / 类BS `<js>` 缺口 | ✅ 全部结案（`D1` 交付 `577da04`） |
 
-> ★ **`D1`~`D8` 全部结案** —— 保留编号是为了**不复用**，不是待办。下次新决断从 **`D9`** 起。
+> ★ **`D1`~`D9` 全部结案** —— 保留编号只为**不复用**，非待办。下次新决断从 **`D11`** 起。
 
 ---
 
 ## 7. 已定性 · **不做**
 
-> ★ 完整判据（5 条）已移到 **[`notes-collab.md`](notes-collab.md) §「已定性 · 不做」** —— 「别再发起」的证据，发起前必看。
+> ★ 5 条判据已移到 [`notes-collab.md`](notes-collab.md) §「已定性 · 不做」（「别再发起」的证据，发起前必看）。
 
 ---
 
 ## 8. 下一批顺序
 
-**当前顺位**：~~`#201`~`#210`、`#263`、`#299`~~（✅ 均交付）
-→ **用户拍板顺序：`#211` → `#212` → `#217` → `#228` → `#151`**（中途插入的支线走 §5，完成后回到当前位置）。
+**当前顺位**：`#211` → `#304` → `#305` → `#306`（✅ 均 10-06 / 10-07 交付）
+→ **用户拍板顺序：`#212` → `#217` → `#228` → `#151`**（中途插入的支线走 §5，完成后回到当前位置）。
 
-> **下一个可用号 = `#304`**（`#303` 已登记）· **下一个可用决断号 = `D11`（`D9` 已结案）**。
+> **下一个可用号 = `#307`**（`#306` 已登记）· **下一个可用决断号 = `D11`（`D9` 已结案）**。
 
 ---
 
 ## 9. 已归档索引
 
-> 查历史编号 → 本文件 → [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md)（**按批次**）
-> → [`../archive/backlog-full-20261006.md`](../archive/backlog-full-20261006.md)（本轮快照，**条目一条未删**）
-> → `backlog-full-20261101.md` / `backlog-archive.md` → `../logs/`；本文件变更记录在
-> [`../archive/backlog-changelog-history.md`](../archive/backlog-changelog-history.md)。
->
-> ★ **logs 命名**（用户 10-04 拍板）：新文件一律 `agent-changelog-<日期>.md`（**不是** `YYYYMM`）；
-> 旧文件 `202609`~`202612` **原样保留不动**（logs 只追加、绝不修改已有内容）。
+> 查历史编号 → [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md)（按批次）·
+> [`../archive/backlog-full-20261006.md`](../archive/backlog-full-20261006.md)（快照，一条未删）· `backlog-full-20261101.md`
+> / `backlog-archive.md` → `../logs/`；变更记录 [`../archive/backlog-changelog-history.md`](../archive/backlog-changelog-history.md)。
+> ★ **logs 命名**（用户 10-04 拍板）= `agent-changelog-<日期>.md`；旧 `202609`~`202612` **原样不动**，只追加。
