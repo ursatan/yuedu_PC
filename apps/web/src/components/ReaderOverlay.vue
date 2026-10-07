@@ -5,6 +5,10 @@ import { useReaderStore, itemKey } from '../stores/reader';
 import { useAudioStore, type AudioChapter } from '../stores/audio';
 // 视频播放浮窗（Legado 视频类源的目录即播放列表 —— 用户要求「点目录项直接切播放页」）
 import { usePlayerStore } from '../stores/player';
+// `#326` hls.js 以静态资产注入 RSS 正文 iframe：源作者的播放器脚本（如饭团动漫）
+// 依赖 window.Hls，但生成的 HTML 没引 hls.js；Chromium 又没有原生 HLS。
+// 用 vite 的 ?url 导入拿到构建产物地址（带内容 hash，进 dist/assets）。
+import hlsAssetUrl from 'hls.js/dist/hls.min.js?url';
 import RichIntro from './RichIntro.vue';
 // 通用媒体播放器（artplayer + hls.js）：m3u8 在 Chromium 里必须靠 hls.js 解封装
 import MediaPlayer from './MediaPlayer.vue';
@@ -24,6 +28,8 @@ import { useDictStore } from '../stores/dict';
 // 字典结果渲染前处理：相对地址补全 / 图片走代理 / 链接新标签 / 发音按钮接管（用户 2026-09-28）
 // （内含 `sanitizeHtml` 的最小消毒，见该文件顶部注释：**先消毒再 decorate**，白名单不放宽）
 import { decorateDictHtml, dictResultIsPlain, playDictAudio, playDictGif } from '../utils/dict-html';
+// `#326` 正文 iframe 壳拼装唯一实现（跨域通路桥 + hls.js 注入；探针也用这一份，防复制漂移）
+import { buildHtmlDoc, serverOriginOf } from '../utils/html-shell';
 // 阅读主题档位表（`#145`：4 档，照抄上游 arrays.xml 的 theme_mode）
 import { READER_THEME_MODES } from '../styles/reader-theme';
 // `#146` 划线高亮：正文偏移坐标系（**只此一份**，说明见该文件顶部）
@@ -839,26 +845,31 @@ const htmlFrameH = ref(720);
  *
  * ⚠️ 注入的脚本里**不能出现反引号**（整段是 TS 模板串，反引号会提前结束字符串）。
  */
-const htmlDoc = computed(() => {
-  const raw = r.chapter?.html ?? '';
-  if (!raw) return '';
-  const base = r.chapter?.htmlBaseUrl;
-  const tag = base ? '<base href="' + base + '">' : '';
-  const STYLE = 'img,video{max-width:100% !important;height:auto}body{word-wrap:break-word;margin:0;padding:8px;font-size:16px;line-height:1.7;color:#222;background:#fff}';
-  const REPORT = "<script>(function(){function p(){try{parent.postMessage({yueduHtmlH:document.documentElement.scrollHeight},'*');}catch(e){}}window.addEventListener('load',p);setInterval(p,800);document.addEventListener('DOMContentLoaded',p);})();<\/script>";
-  const hasHead = /<head[\s>]/i.test(raw);
-  const META = '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
-  const headInject = META + tag + '<style>' + STYLE + '</style>';
-  if (/<html[\s>]/i.test(raw)) {
-    // 已是完整文档：只在缺 <head> 时补一个；有 <head> 就把 meta/样式插到它后面
-    const withHead = hasHead
-      ? raw.replace(/<head([^>]*)>/i, '<head$1>' + headInject)
-      : raw.replace(/<html([^>]*)>/i, '<html$1><head>' + headInject + '</head>');
-    // 回报脚本插在 </body> 前；没有 </body> 就追加到末尾
-    return /<\/body>/i.test(withHead) ? withHead.replace(/<\/body>/i, REPORT + '</body>') : withHead + REPORT;
-  }
-  return '<!doctype html><html><head>' + headInject + '</head><body>' + raw + REPORT + '</body></html>';
-});
+/**
+ * 给 HTML 正文补上「壳」并按需注入跨域通路桥 / hls.js / 高度回报脚本。
+ *
+ * 拼装逻辑在 `utils/html-shell.ts`（`#326` 抽出的唯一实现 —— 探针用同一份做端到端
+ * 验证，防止「验证的拼装」与「线上拼装」复制漂移）。四件事，缺一不可：
+ *  ① **补全文档**：`ruleDescription`/`ruleContent` 常给的是片段。片段直接用 `srcdoc`
+ *     也能渲染，但没有 `charset` 声明 ⇒ 中文可能乱码；也没有 viewport ⇒ 移动端字号
+ *     会按桌面宽度缩。这里补上。
+ *  ② **注入基础样式**：对齐上游 `clHtml` 的兜底样式（`img/video` 不溢出、正文可换行），
+ *     否则「大图撑破屏幕」会盖住整个阅读器。
+ *  ③ **高度回报**：iframe 不会自己撑高。注入脚本把 `scrollHeight` 报给父窗口，
+ *     父窗口据此设高度 —— 这比写死 `vh` 稳（播放器/图集内容高度差异极大）。
+ *  ④ **跨域通路桥 + hls.js**（`#326`）：源作者的正文脚本（fetch/hls.js）在不透明
+ *     origin iframe 里跑不了 —— 详见 `html-shell.ts` 文件头。
+ *
+ * ⚠️ 注入的脚本里不能出现反引号（整段是 TS 模板串，反引号会提前结束字符串）。
+ */
+const htmlDoc = computed(() =>
+  buildHtmlDoc(r.chapter?.html ?? '', {
+    base: r.chapter?.htmlBaseUrl,
+    sid: r.sourceId ?? '',
+    origin: serverOriginOf(),
+    hlsAssetUrl: hlsAssetUrl,
+  }),
+);
 /** 内容页回报的高度 ⇒ 设 iframe 高度（小于视口时不留大片空白，大于视口时整页可滚） */
 function onHtmlFrameMessage(e: MessageEvent): void {
   const h = (e.data as { yueduHtmlH?: number } | null)?.yueduHtmlH;

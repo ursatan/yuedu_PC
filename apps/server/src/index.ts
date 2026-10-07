@@ -2487,6 +2487,23 @@ const proxyHttp = createHttpClient();
 //    不做任何转码/重编码；解密后的类型用**魔数**判定（`sniffImageType` 已覆盖 gif/webp/avif）
 //    —— 这样封面是动图时浏览器拿到的是原始动图，动画照常播。
 app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } }>('/api/proxy', async (req, reply) => {
+  // `#326` **本路由唯一的 CORS 例外：回显 `Origin: null`**（`/api/*` 白名单判据不动，见 `cors.ts`）。
+  //
+  // 为什么需要：RSS 正文里的 `<script>`（源作者写的播放器/加载器，如饭团动漫的
+  // `fetch(playUrl)` + hls.js）跑在 `ReaderOverlay` 的 `<iframe srcdoc sandbox>` 里 ——
+  // 不透明 origin（opaque）的页面**连同源 3000 都是跨源**，发出的请求 `Origin: null`。
+  // 前端（`#326`）把这些请求改写到 `/api/proxy`，但响应没有 ACAO 头 ⇒ 依旧读不到 ⇒
+  // `Failed to fetch` 原样复发。`imgSrc()` 的 `<img>` 场景不受 CORS 管，所以以前没暴露。
+  //
+  // 为什么不违反 `#154`/`#155` 的收紧结论：那两条锁的是**有用户数据/凭据的 `/api` 端点**
+  // （snapshot、login-info），且 `corsOriginFor` 回归锁钉死「不出现 `*`」——本路由是
+  // **无凭据只读资源端点**（图/音视频/HTML 字节），`sid` 只用于取源头 Referer 与图片解密。
+  // `null` 可由父页伪造（`#155` 注释）⇒ 伪造者读到的也只是 proxy 本来就会取的资源，
+  // 不涉及任何用户数据端点；请求能力（SSRF 面）与 CORS 无关，加头前后完全一致。
+  if (req.headers.origin === 'null') {
+    reply.header('access-control-allow-origin', 'null');
+    reply.header('vary', 'origin');
+  }
   const raw = req.query.u ?? '';
   if (!/^https?:\/\//i.test(raw)) return reply.code(400).send({ error: 'BAD_URL' });
   const sid = req.query.sid;

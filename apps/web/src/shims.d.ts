@@ -10,3 +10,9 @@ declare module 'js-beautify' {
   }
   export function js(source: string, opts?: BeautifyOptions): string;
 }
+
+/** vite 的 `?url` 静态资产导入（`#326`：hls.js 以静态资产注入 RSS 正文 iframe） */
+declare module '*?url' {
+  const src: string;
+  export default src;
+}

@@ -78,3 +78,68 @@
    时序 flake（server `not ok 81/1` 单包隔离复跑 82/82）⇒ 判失败以**单包隔离复跑**为准。
 
 > 回到主线：`#324`（麻豆 ruleNextPage）· `#326`（饭团 CORS）· `#212`（本地书增强）。
+
+---
+
+# 本日第 3 段（续）：#324 / #326 收口
+
+## #324 麻豆传媒 ruleNextPage 不翻页 —— 判例（非引擎缺陷，无需修码）
+
+取证链（三层）：
+1. **桥级**：`text.下一页@href` 求值完全正常 —— 上游语义（`AnalyzeByJSoup.kt:308-316`）
+   `"text" -> getElementsContainingOwnText(rules[1])`；本仓 `core/src/selector/css.ts:178` case 'text' 在位。
+   真分类页 HTML 求值 → `/video/Categories/11-2.html` ✓（列表规则 24 条 ✓，`[title=下一页]`、`text.上一页` 对照 ✓）。
+2. **端到端**（临时实例真数据）：home 30 分类 → 「国产」第 1 页 24 条 + hasMore + nextUrl=11-2 →
+   带 nextUrl 第 2 页 24 条 + nextUrl=11-3 —— **跨页通道（#306）端到端真翻页**。
+3. **归因**：
+   - 两页标题重叠 4 条 = **站点固定广告位**（顶部图标条 + GIF 横幅混进 `ul.grid`/`ul.video-items`
+     容器，每页固定渲染）—— 源规则未排除广告，上游同款 ⇒ 站点/源侧。
+   - 分类条**默认选中「首页」**（`sortUrl` 第一条 `首页::/vod`）：首页聚合页**本来就没有分页 DOM**
+     （只有 swiper 轮播指示点）⇒ 在首页分类下滚到底无更多是正确行为。
+   - 用户症状最可能 = 默认分类预期差 / 或 3000 实例跑旧 server bundle（#306 nextUrl 白名单透传
+     10-07 07:53 才交付）⇒ 与 #323 同款「跑的是哪一份」。引擎 `warnOnce`（配了 ruleNextPage
+     但本页没解析出下一页）留痕在位。
+
+## #326 饭团动漫正文视频 Failed to fetch —— 判类=整类缺陷（已修）
+
+取证链：
+1. **真数据**：acgfta.com 直连（IPv6 问题见 #332）；详情页 `.detail-anime-play` 在位；
+   桥级 ruleContent（@js: 25,851 字）生成 18,697 字播放器 HTML ✓；`data-url` = acgfta 自家
+   播放页 `play/12924-1-1.html`。
+2. **判类（两个拦截点）**：正文脚本是**源作者写的**（不能改语义）——
+   - A：`fetch(playUrl)` 在不透明 origin iframe 里 = 跨源且读不到响应 ⇒ `Failed to fetch`（主症状）；
+   - B：脚本依赖 `window.Hls` 但**没引 hls.js**，Chromium 无原生 HLS ⇒ 就算 A 通也死在
+     「当前环境不支持HLS播放」。
+3. **修（壳层整类，两件套）**：
+   - `apps/server/src/index.ts` `/api/proxy`：对 `Origin: null` 回 `ACAO: null`（本路由唯一例外；
+     无凭据只读资源端点 ⇒ 不违反 #154/#155 的 `/api` 白名单结论，注释写明边界）。
+   - `apps/web/src/utils/html-shell.ts`（**唯一实现**，SFC 与探针共用）：① 跨域通路桥 —— 覆写
+     iframe 内 `fetch`/`XMLHttpRequest.open`，绝对 http(s) 请求改写 `/api/proxy?u=&sid=&r=`
+     （相对路径/data:/blob:/已是代理地址不动，防重入）；② 按需注入 hls.js 静态资产
+     （vite `?url`，仅当正文调 Hls API 且没自带库；绝对地址 —— `<base href>` 会带偏相对路径）。
+   - `ReaderOverlay.vue` htmlDoc 改调 `buildHtmlDoc()`（拼装逻辑搬进 html-shell，注释保留四件事说明）。
+4. **端到端 13/13**（`probe-326-iframe.mts`，真浏览器 + 真数据 + 同一份壳实现）：
+   proxy CORS 头 2 ✓ / hls 资产 iframe 内加载（`window.Hls.isSupported()=true`）✓ /
+   fetch 播放页经代理可读（12,410 字含播放数据）✓ / CDP 28 条经 /api/proxy ✓ /
+   **hls 实例挂载 + `videoSrc=blob:`（MSE 已接流）** ✓ / m3u8 拉取经代理（XHR 覆写）✓。
+
+## #332 登记（附带发现）
+
+双栈 DNS + 本机 IPv6 出口不通 ⇒ undici 连接挂死 10s（4 地址整体超时）⇒ Cloudflare 站超时。
+探针临时实例用 `NODE_OPTIONS=--no-network-family-autoselection` 绕过；用户侧修复未做（backlog）。
+
+## 验证（全部真跑过）
+
+- core 546/546 · engine-rss 73/73 · server 85/85 · `pnpm -r typecheck` 全绿。
+- web dist 重建（hls.min-mo6WZ69s.js 618.95KB 进 assets）· bundle 重打（含 #326 proxy CORS）。
+- **3000 需重启**（前端 + 服务端都有改动）。
+
+## ★ 踩坑（续 3 条）
+
+4. ★★ **opaque iframe 父页也读不到内部**（`#308` 坑再现）：父页面（about:blank）访问
+   `iframe.contentWindow` 同样被跨源拦 ⇒ 断言脚本必须**注入 srcdoc 内部** + postMessage 回报。
+5. ★★ **Node 内置 WebSocket 没有 `.on()`**（只有 `addEventListener`）⇒ CDP 探针事件绑定用
+   `addEventListener`（`ws` 包不在依赖里）。
+6. ★★ **注释里写字面的 script 闭合标签会把 SFC 提前切断**（`#308` 同款，本轮再犯一次）：
+   症状 = vue-tsc 报「前面函数引用后面定义的名字 Cannot find name」+ SFC no default export。
+   修注释时连「警告别人别写」的注释自己都不能写。
