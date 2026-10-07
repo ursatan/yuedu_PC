@@ -67,6 +67,39 @@ test('detectImportFormat: Legado / MacCMS 两种形态；首条是占位/噪声�
   assert.equal(detectImportFormat([{ foo: 1 }, { foo: 2 }, LEGADO_A]), 'legado');
 });
 
+test('#312：纯发现源（只有 exploreUrl，无搜索侧规则）在导入层必须认作 Legado', () => {
+  const discoverOnly = {
+    bookSourceUrl: 'https://d.example.com',
+    bookSourceName: '无搜索源',
+    exploreUrl: 'https://d.example.com/list?page={{page}}',
+    ruleExplore: { bookList: '.item', name: '.t' },
+  };
+  assert.equal(detectImportFormat([discoverOnly]), 'legado', '导入层不得因「没有搜索规则」而改判其它格式');
+  // 防空转：只判「格式对」不够 —— 必须真的进了 rows，且不报「不是 Legado 书源」
+  const r = parseImportText(JSON.stringify([discoverOnly]), { defaultGroup: '我的' });
+  assert.equal(r.rows.length, 1, '必须真的进 rows');
+  assert.equal(r.errors.length, 0, '不得报错');
+  assert.equal(r.rows[0]!.name, '无搜索源');
+});
+
+test('#312：缺主键但有 bookSourceName/ruleSearch 的源 —— 导入层与引擎层必须**一致地**拒绝', () => {
+  // 旧实现的两处判据在这里**给出相反结论**（这就是「同一判据写两遍必然漂移」的实例）：
+  //   · facade 的 looksLegado 认它（有 bookSourceName）⇒ 导入层放行；
+  //   · 引擎的 detectBookSource 要求主键     ⇒ 编译报「不是 Legado 书源」。
+  //   ⇒ 用户看到「预览说有、导入却报错」。
+  // 现在两边都调契约层的唯一判据 ⇒ 在导入层就如实报「缺主键」。
+  const noKey = { bookSourceName: '没有URL', ruleSearch: { bookList: '.x' } };
+  const r = parseImportText(JSON.stringify([noKey]), { defaultGroup: '我的' });
+  assert.equal(r.rows.length, 0, '不得进 rows');
+  assert.equal(r.errors.length, 1);
+  assert.match(r.errors[0]!.reason, /bookSourceUrl/, '要如实报缺主键');
+  // 对偶：补上主键后必须正常进 rows（证明拒绝的理由是「缺主键」，而不是把源整体判死了）
+  const withKey = { ...noKey, bookSourceUrl: 'https://n.example.com' };
+  const r2 = parseImportText(JSON.stringify([withKey]), { defaultGroup: '我的' });
+  assert.equal(r2.rows.length, 1, '补上主键就必须通过');
+  assert.equal(r2.errors.length, 0);
+});
+
 test('parseImportText: Legado 数组 → 行 + 默认分组；缺 bookSourceUrl 计入错误', () => {
   const r = parseImportText(JSON.stringify([LEGADO_A, { bookSourceName: '没有URL' }]), { defaultGroup: '我的' });
   assert.equal(r.format, 'legado');

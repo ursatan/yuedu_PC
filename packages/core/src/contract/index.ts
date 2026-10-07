@@ -36,3 +36,8 @@ export * from './user-data';
 // ── `#208` 放行（见文件头「已知的两处放行」）─────────────────────────────
 export * from '../source-share-passphrase';
 export type { DirectLinkUploadRule } from '../direct-link-upload';
+
+// ── `#312` 放行：源格式归属识别（唯一实现，零 import / 无副作用，性质同上）──────
+//   为什么放这里：`@yuedu/facade` 与 `@yuedu/engine-legado` 都要用同一条判据，
+//   而 facade **只依赖 `@yuedu/core`**（不能 import 引擎包）⇒ 下沉到契约层是唯一出路。
+export * from './source-kind';

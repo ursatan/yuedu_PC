@@ -12,6 +12,8 @@
  *                也支持纯文本清单（每行一条 `name,apiUrl`，非 JSON，便于批量导入）
  */
 
+import { isLegadoBookSource } from '@yuedu/core/contract';
+
 export type ImportFormat = 'legado' | 'maccms' | 'rss';
 export type ImportFormatHint = 'auto' | ImportFormat;
 
@@ -98,15 +100,18 @@ function str(v: unknown): string {
   return typeof v === 'string' ? v.trim() : '';
 }
 
-/** 单条是否像 Legado 书源（对齐 legado detectBookSource 的核心特征） */
+/**
+ * 单条是否像 Legado 书源。
+ *
+ * ★ 判据**不在这里** —— 唯一实现在 `@yuedu/core/contract` 的 `isLegadoBookSource`（`#312`）。
+ *   此前本文件与 `@yuedu/engine-legado` 的 `detectBookSource` **各写一份且已漂移**：
+ *   本文件「有主键**或**有 bookSourceName 或有 ruleSearch/ruleBookInfo」，
+ *   引擎侧「**必须**有主键**且**有搜索侧规则字段」⇒ 同一个源在导入层与引擎层结论可能相反，
+ *   且两边都会误杀**纯发现源**（只有 `exploreUrl`）。
+ * 上游口径（`BookSourceImport.kt:122-126` `requireBookSourceUrl()`）：**主键非空即书源**。
+ */
 function looksLegado(o: Record<string, unknown>): boolean {
-  if (typeof o['apiUrl'] === 'string' && typeof o['bookSourceUrl'] !== 'string') return false;
-  return (
-    typeof o['bookSourceUrl'] === 'string'
-    || typeof o['bookSourceName'] === 'string'
-    || typeof o['ruleSearch'] === 'object'
-    || typeof o['ruleBookInfo'] === 'object'
-  );
+  return isLegadoBookSource(o);
 }
 
 /** 单条是否像 MacCMS 源 */

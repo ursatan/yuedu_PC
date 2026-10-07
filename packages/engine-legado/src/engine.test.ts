@@ -180,6 +180,24 @@ test('引擎：detect / compile', () => {
   assert.equal(engine.compile(source).ok, true);
 });
 
+test('#312：纯发现源（只有 exploreUrl，无搜索侧规则）必须被认作 Legado 书源', () => {
+  const engine = new LegadoEngine();
+  const discoverOnly = {
+    bookSourceUrl: 'https://d.example.com',
+    bookSourceName: '无搜索源',
+    exploreUrl: 'https://d.example.com/list?page={{page}}',
+    ruleExplore: { bookList: '.item', name: '.t' },
+  };
+  // 旧判据要求「有主键**且**有 searchUrl/ruleSearch/ruleBookInfo/ruleToc 之一」
+  // ⇒ 这个源被判「不是 Legado 书源」而导入失败（`#312`）。
+  assert.equal(engine.detect(discoverOnly), true, '上游只要求主键非空（BookSourceImport.requireBookSourceUrl）');
+  assert.equal(engine.compile(discoverOnly).ok, true, '编译必须通过（否则导入层放行、引擎层报错）');
+  // 对偶①：缺主键仍必须判否（上游 BookSourceImportTest 的「Missing URL」用例）
+  assert.equal(engine.detect({ bookSourceName: '没有URL' }), false);
+  // 对偶②：MacCMS 仍必须判否（判据没有被放宽成「什么都认」）
+  assert.equal(engine.detect({ apiUrl: 'http://x' }), false);
+});
+
 test('引擎：search → detail → content 全链路（mock http）', async () => {
   const engine = new LegadoEngine();
   const compiled = engine.compile(source);

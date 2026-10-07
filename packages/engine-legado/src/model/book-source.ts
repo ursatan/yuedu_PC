@@ -6,6 +6,7 @@
  */
 
 import { isLegacyFlatSource, migrateLegacySource } from '../legacy/migrate';
+import { isLegadoBookSource } from '@yuedu/core/contract';
 
 export interface RuleSearch {
   bookList?: string;
@@ -112,20 +113,20 @@ export interface BookSource {
 /** 编译后的书源（一期仅做规范化 + 校验，规则仍是字符串，运行时由选择器引擎解析） */
 export type CompiledBookSource = BookSource;
 
-/** 判定一份配置是不是 Legado 书源（与 MacCMS 的 apiUrl、ZYFun 的 rule 区分） */
+/**
+ * 判定一份配置是不是 Legado 书源。
+ *
+ * ★ 判据**不在这里** —— 唯一实现在 `@yuedu/core/contract` 的 `isLegadoBookSource`
+ *   （`#312`：此前 facade 的 `looksLegado` 与本函数各写一份，且**已经漂移**，
+ *   同一个源在导入层与引擎层会得到相反结论）。本函数只作引擎侧入口的薄包装。
+ *
+ * 上游口径（逐字）：`BookSourceImport.kt:122-126` `requireBookSourceUrl()` —— **主键非空即书源**；
+ * 官方测试里 `{"bookSourceUrl":"…","bookSourceName":"One"}`（**无任何规则字段**）判有效。
+ * ⚠️ 本仓曾自我发明「必须有 searchUrl/ruleSearch/ruleBookInfo/ruleToc 之一」
+ *   ⇒ 纯发现源（只有 exploreUrl）被判「不是 Legado 书源」而导入失败（`#312`）。
+ */
 export function detectBookSource(raw: unknown): boolean {
-  if (!raw || typeof raw !== 'object') return false;
-  const r = raw as Record<string, unknown>;
-  // MacCMS / ZYFun 不是书源
-  if (typeof r['apiUrl'] === 'string') return false;
-  if (typeof r['rule'] === 'string' && !r['bookSourceUrl']) return false;
-  if (typeof r['bookSourceUrl'] !== 'string') return false;
-  return (
-    typeof r['searchUrl'] === 'string' ||
-    typeof r['ruleSearch'] === 'object' ||
-    typeof r['ruleBookInfo'] === 'object' ||
-    typeof r['ruleToc'] === 'object'
-  );
+  return isLegadoBookSource(raw);
 }
 
 export interface CompileOutcome {
