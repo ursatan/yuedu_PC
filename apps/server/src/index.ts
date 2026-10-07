@@ -39,7 +39,7 @@ import { SourceOverlay } from './source-overlay';
 // `#310` 能力事实（hasSearch / hasExplore）—— 抽成纯函数以便单测（见 src/source-caps.ts）
 import { computeHasSearch, computeHasExplore } from './source-caps';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
-import { resolveWebDist } from './web-dist';
+import { resolveWebDist, staticCacheControl } from './web-dist';
 import { isHlsPlaylist, rewriteHlsPlaylist } from './hls';
 import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
 // `#210` 运维：崩溃留痕 + 定时更新书架（两者都可独立单测，index.ts 只做接线）
@@ -2983,17 +2983,22 @@ const MIME: Record<string, string> = {
 app.get('/*', async (req, reply) => {
   // 每次请求重新探测（构建完成后无需重启即可切到正式 UI）
   const WEB_DIST = resolveWebDist();
-  if (!WEB_DIST) return reply.type('text/html').send(FALLBACK_HTML);
+  // `#323` 判例：index.html 必须 no-cache（否则浏览器启发式缓存旧 index ⇒ 引用旧 hash 资源 ⇒
+  // 用户端整套前端停在旧版本）；带 hash 的 assets 才可 immutable 长缓存。判据唯一实现在 web-dist.ts。
+  if (!WEB_DIST) return reply.type('text/html').header('cache-control', 'no-cache').send(FALLBACK_HTML);
   const rel = (req.params as { '*': string })['*'] || 'index.html';
   const file = path.join(WEB_DIST, rel);
   // 注意用 resolve 后比较：Windows 下 rel 会带反斜杠，直接 startsWith(WEB_DIST) 在相对/混合分隔符时恒 false
   if (!path.resolve(file).startsWith(WEB_DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
     // SPA fallback
     const idx = path.join(WEB_DIST, 'index.html');
-    if (fs.existsSync(idx)) return reply.type('text/html').send(fs.readFileSync(idx));
-    return reply.type('text/html').send(FALLBACK_HTML);
+    if (fs.existsSync(idx)) return reply.type('text/html').header('cache-control', 'no-cache').send(fs.readFileSync(idx));
+    return reply.type('text/html').header('cache-control', 'no-cache').send(FALLBACK_HTML);
   }
-  return reply.type(MIME[path.extname(file)] ?? 'application/octet-stream').send(fs.readFileSync(file));
+  return reply
+    .type(MIME[path.extname(file)] ?? 'application/octet-stream')
+    .header('cache-control', staticCacheControl(rel))
+    .send(fs.readFileSync(file));
 });
 
 const FALLBACK_HTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8">

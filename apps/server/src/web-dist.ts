@@ -54,3 +54,28 @@ export function resolveWebDist(): string | null {
   }
   return null;
 }
+
+/**
+ * 静态资源的 `Cache-Control` 判据（`#323` 判例，纯函数便于回归锁）。
+ *
+ * **为什么必须有**：此前静态服务**不发任何 Cache-Control** ⇒ `index.html` 被浏览器
+ * 启发式缓存 ⇒ 服务端已更新、用户浏览器还拿着旧 `index.html` ⇒ 引用到旧 hash 的
+ * js/css ⇒ **整套前端逻辑停在旧版本**。#323 的「正文图片全失败 + style 未应用」
+ * 正是这个形态：旧 bundle 里没有 `#308` 的 iframe/script 执行与 style 注入，
+ * 两个症状同时命中（引擎侧与前端机制经多路探针实证无罪）。
+ *
+ * 判据（对齐 Vite 产物形态）：
+ *   · `index.html` / 无扩展名（SPA fallback）/ 不带 hash 的资源（`reader-bg/`、
+ *     `default-cover.jpg` 等 public 类） ⇒ `no-cache`（可缓存但每次协商，更新立即生效）；
+ *   · `assets/<name>-<hash>.<ext>`（Vite 内容 hash，8 位 [A-Za-z0-9_-]） ⇒
+ *     `public, max-age=31536000, immutable`（内容变了 hash 必变 ⇒ 可放心长缓存，
+ *     而 index.html 是 no-cache ⇒ 新版本发布后用户必然拿到新引用）。
+ */
+const VITE_HASH_RE = /-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$/;
+
+export function staticCacheControl(rel: string): string {
+  const norm = rel.replaceAll('\\', '/');
+  if (norm === '' || norm === 'index.html' || !norm.includes('.')) return 'no-cache';
+  if (norm.startsWith('assets/') && VITE_HASH_RE.test(norm)) return 'public, max-age=31536000, immutable';
+  return 'no-cache';
+}

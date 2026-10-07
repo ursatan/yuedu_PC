@@ -10,13 +10,18 @@
  *   ① 环境变量给了**有效**目录 → 用它（`YUEDU_WEB_DIST` 仍然是最高优先级）；
  *   ② 环境变量给了**无效**目录 → 返回 null（显式暴露配置错误，不悄悄回落）；
  *   ③ 未设环境变量时**必须探到真实存在的产物目录**（不能返回一个不含 index.html 的路径）。
+ *
+ * `#323`（2026-10-07）追加：**静态缓存头判据** —— 此前静态服务不发 Cache-Control，
+ * `index.html` 被浏览器启发式缓存 ⇒ 服务端更新后用户端仍持旧 bundle（#323 的
+ * 「图片全失败 + style 未应用」两症状即旧 bundle 无 `#308` 功能所致）。判据：
+ * index.html / SPA fallback / 无 hash 资源 ⇒ no-cache；assets 带 Vite hash ⇒ immutable。
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveWebDist } from '../web-dist';
+import { resolveWebDist, staticCacheControl } from '../web-dist';
 
 function withEnv<T>(v: string | undefined, fn: () => T): T {
   const old = process.env.YUEDU_WEB_DIST;
@@ -55,4 +60,26 @@ test('未设环境变量时必须探到含 index.html 的真实目录（或在�
   assert.ok(fs.existsSync(path.join(got, 'index.html')), `探测结果必须含 index.html：${got}`);
   // 打包布局下最容易踩的坑：解析到仓库根的 web/dist（不存在）
   assert.ok(!got.endsWith(`${path.sep}web${path.sep}dist`) || fs.existsSync(path.join(got, 'index.html')));
+});
+
+// ---------------------------------------------------------------------------
+// `#323` 静态缓存头判据（staticCacheControl）
+// ---------------------------------------------------------------------------
+
+test('#323 缓存头：index.html 与 SPA fallback 必须 no-cache（更新立即生效的根基）', () => {
+  assert.equal(staticCacheControl('index.html'), 'no-cache');
+  assert.equal(staticCacheControl(''), 'no-cache', '根路径（rel 为空）走 SPA fallback 同样 no-cache');
+  assert.equal(staticCacheControl('some/spa/route'), 'no-cache', '无扩展名 = SPA fallback = no-cache');
+});
+
+test('#323 缓存头：assets 下带 Vite 内容 hash 的资源可 immutable 长缓存', () => {
+  assert.equal(staticCacheControl('assets/index-DoQucLUI.js'), 'public, max-age=31536000, immutable');
+  assert.equal(staticCacheControl('assets/index-CtxvaHj5.css'), 'public, max-age=31536000, immutable');
+  assert.equal(staticCacheControl('assets\\cn2t-CDC4Q3nQ.js'), 'public, max-age=31536000, immutable', 'Windows 反斜杠形态（rel 来自 path.join）必须归一后识别');
+});
+
+test('#323 缓存头：不带 hash 的资源（public 类）保持 no-cache（更新立即生效）', () => {
+  assert.equal(staticCacheControl('assets/default-cover.jpg'), 'no-cache', 'assets 下不带 hash 的文件不得误判 immutable');
+  assert.equal(staticCacheControl('reader-bg/bg1.jpg'), 'no-cache');
+  assert.equal(staticCacheControl('favicon.ico'), 'no-cache');
 });
