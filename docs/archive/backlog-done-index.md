@@ -161,4 +161,19 @@
 | **`#310`** | **源门控语义**（用户 ①②③ 三条合起来 = 一套规则）。新增 `apps/web/src/utils/source-gate.ts` 作**唯一实现**（`canSearch`/`canExplore`/`hasExploreSwitch`/`searchUsable`/`exploreUsable`/`*SwitchEnabled`），`SourceManagerView`/`DiscoverView`/`stores/discover`/`utils/search-scope`/`SourceSwitchDialog` 全部改为调用它。★ 用户最完整的一段（③）：禁用 ⇒ 发现与搜索都不可用**且不可更改设置**；无规则 ⇒ 滑块**自动禁用态**；禁用搜索 ⇒ 聚合/换源列表不出现、发现页无搜索按钮，**但源管理页「更多」菜单仍提供 🔍**（可对该源发起搜索），发现未禁用则仍在发现页；禁用发现 ⇒ 出不了发现页，搜索仍可用。★ **RSS 无「发现」概念** ⇒ 发现列显示 `—`（`hasExploreSwitch('rss') === false`）。服务端 `apps/server/src/source-caps.ts` 按引擎同表达式算 `hasSearch`/`hasExplore`。端到端 `probe-310-gate.mjs` **42/42**（含对偶：legado 必须有发现滑块、`hasSearch` 的写法不得串到 rss 上） | 本轮 |
 | **`#311`** | **登录页下拉列表未展开列表项**。真因：`SourceLoginDialog.vue` 的 `<option>` 只读 `f.options`，而**该字段全仓无赋值**；上游 `select` 控件用 **`chars`**。修：`v-for="o in (f.chars ?? f.options ?? [])"` | 本轮 |
 
-> ★ 本轮**未修只登记** 2 条：`#312`（`detectBookSource` 不认 `exploreUrl` ⇒ 纯发现源被判「不是 Legado 书源」）、`#313`（`java.getElement` 桥 Json 语义偏离上游，故意保留以维持 L1/worker 一致）。
+> ★ 本轮**未修只登记** 2 条：`#312`、`#313` —— **已于同日第三批交付**，见 **§K**。
+
+---
+
+## K. 2026-10-07（第三批）：`#312` / `#313` 交付 + RSS 登录链路 `#314` → 回到主线 `#212`
+
+> 起点是用户同日三条追问：① Ask「上游已定论的东西，本仓为什么会有大量未同步/不一致？」② Ask「DOM/ECMAScript 支持面 + 能否引入 jQuery」③ Bug「RSS 登录：切换下拉项保存并登录 ⇒『引擎 rss 不支持登录』；刷新分类仍是旧源站」。用户明确指令「进行 `#312`/`#313`」。
+
+| 编号 | 结论 | 提交 |
+|---|---|---|
+| **`#312`** | **`detectBookSource` 不认纯发现源**。★ 真因 = **本仓自我发明判据**：要求「`bookSourceUrl` 且 `searchUrl\|\|ruleSearch\|\|ruleBookInfo\|\|ruleToc`」且 `apiUrl`/`rule` 排他；上游唯一判据是 `BookSourceImport.kt:122-126` `requireBookSourceUrl()` = **`bookSourceUrl.isNullOrBlank()` ⇒ 「不是书源」**（其余字段一概不看）。★ 顺带撞出**同一判据写了两处且已漂移**（`engine-legado` 与 `facade/importer.ts` 各一份）⇒ 抽 `core/contract/source-kind.ts` 的 `isLegadoBookSource()` 作**唯一实现**（零 import 纯函数），两处改薄包装。**验证**：新增 `source-kind.test.ts` **7/7** · core **537/537** · façade **68/68** · legado **225/225** | 本轮 |
+| **`#313`** | **`java.getElement` 桥偏离上游**。★ 上游 `AnalyzeRule.getElement`（`AnalyzeRule.kt:384-414`）**两种返回形态**：`Json` → `getObject(rule)`（**原值**，对象/标量/数组都算命中）· `XPath`/`Css` → `getElements(rule)`（**整个列表**）· `Regex`/`WebJs`/`Js` → 单值。本仓旧实现**一律取 `[0]`** ⇒ **错两处**（Json 该给原值、Default 该给整个列表）；且桥两侧（L1 与 worker）**一致地**用了上游没有的 `getList` 语义 —— ★ **「一致」≠「对」**（与 `#309` 同族）。修：新增 `getElementTyped()` / `syncGetElementTyped()` 返回 `{list, value}` 显式标记形态（`RuleMode` 里 **CSS 叫 `'Default'`、没有 `'Css'`**），桥 `ruleBridge` 加第三 op `'object'` 回传 `{kind:'nodes'\|'value'}` 交由 `bridgeDom` 分派。★ 三处 `ruleBridge`/`describeRuleNode` 重复（engine-legado / engine-rss / core 测试桩）收敛到 `core/selector/rule-bridge.ts`。**验证**：`java-rule-bridge.test.ts` **旧偏离锁已反转**（两条新用例：Json 目标给原值、Default 目标给整个列表；且 worker 与 L1 同形） | 本轮 |
+| **`#314`** | **RSS 登录链路整块缺失**（用户报障 ③）。★ 真根因（探针真跑，非推断）：`makeRssSourceStub` 暴露 43 键**无 `getLoginInfoMap`** ⇒ 分类脚本第一行 `source.getLoginInfoMap()` 抛 `is not a function` ⇒ 整脚本崩 ⇒ 分类退化 ⇒ 后续 `SELECTOR_MISS: $.data\|\|$.list` 是**同一条链的第二段**。★ 上游这是**一等功能不是书源专有**：`BaseSource.kt:257 getLoginInfoMap()` 在 BookSource/RssSource/HttpTTS **公共父类**上；`RssSource.kt:40-44` 继承 `loginUrl`/`loginUi`/`loginCheckJs`；`RssSourceDao.kt:85` 专查带 `loginUrl` 的订阅源；`RssAdapter.kt:68` 与 `RssSortActivity.kt:303`（**分类/排序界面**）都按 `loginUrl` 出登录入口。修四层：① `core/source-login.ts` 下沉登录信息族（合并规则 / JS 可见形态 / L1 与 worker 同形**三处一处决定**；方括号与 `.get()` 都能用、方法**非枚举**；空表落盘必须 `delete`）；② `core/login-model.ts` 下沉 `loginUrl` 判定（两引擎共用）；③ rss 引擎补 `capabilities` 的 `login` + 实现 `async login()`（`ui`/`url`/`config-url`；`uiV2` 显式不支持 + `warnOnce`；只有表单没脚本 ⇒ 保存即完成）；④ `resolveSorts` **缓存键加登录指纹** + `prepare()` prime 登录态 + `loginHeaders()` 注入请求 + `RssSourceRule` 补 `loginUrl`/`loginUi`。**验证**：探针修复前后对照 —— 修复后 `has getLoginInfoMap ? YES`、`bracket/viaGet` 都为 `2-豪华资源`；`home` **不带**登录信息 **44 个分类**（hongniuzy2.com）、**带**登录信息 **48 个分类**（hhzyapi.com）⇒ **源站真的换了**，第二次（探缓存）仍正确 ⇒ 用户「没加载新源站的分类」已实证修复。单测 engine-rss **62/62** · legado **225/225** · core **537/537**。★ 两处**旧锁反转**（`engine.test.ts` 的 capabilities、`login.test.ts` 的 ③b） | 本轮 |
+
+> ★ 同轮**只登记未修** 2 条：`#315`（登录**执行流程** `login()` 主体在 legado/rss 仍各一份 ⇒ 应抽 core 共享；本轮只共享了判据与信息族）、`#316`（`apps/server` `webdav-sync` 用例在 `pnpm -r test` **并行**下顺序抖动，单独跑 **12/12**）。
+> ★ 回主线：**`#212`**。
