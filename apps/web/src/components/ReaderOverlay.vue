@@ -811,6 +811,63 @@ const curImg = ref(1);
 const readRatio = ref(0);
 const totalCh = computed(() => r.detail?.chapters?.length ?? 0);
 const comicImgCount = computed(() => (isComic.value ? (r.chapter?.paragraphs?.length ?? 0) : 0));
+
+/* ============================ `#308` 正文 HTML（订阅源 / 组装型） ============================ */
+
+/**
+ * `#308` 本章是不是「HTML 正文」（订阅源、影视聚合播放器、24凹凸图集…）。
+ *
+ * 上游订阅源的正文**不是纯文本**：`ReadRssActivity.initLiveData` 把 description /
+ * ruleContent 的结果 `clHtml()` 之后 `loadDataWithBaseURL(...)` —— 那是「组装一个网页」，
+ * 页面里的 `<script>`（hls.js 播放器、`atob()` 拼图）**必须真的执行**。
+ * ⇒ 这里必须用 `<iframe srcdoc>`；`v-html` 只会插 DOM，**不会执行** `<script>`。
+ */
+const isHtmlChapter = computed(() => !!r.chapter?.html);
+/** iframe 高度（收到内容页回报后自适应；默认给一个足够大的初值，避免「一开就一条缝」） */
+const htmlFrameH = ref(720);
+/**
+ * 给 HTML 正文补上「壳」并按需注入一个高度回报脚本。
+ *
+ * 三件事，缺一不可：
+ *  ① **补全文档**：`ruleDescription`/`ruleContent` 常给的是片段（如 24凹凸 给的是
+ *     `<div>…</div>` + 一段 script）。片段直接用 `srcdoc` 也能渲染，但没有 `charset`
+ *     声明 ⇒ 中文可能乱码；也没有 viewport ⇒ 移动端字号会按桌面宽度缩。这里补上。
+ *  ② **注入基础样式**：对齐上游 `clHtml` 的兜底样式（`img/video` 不溢出、正文可换行），
+ *     否则「大图撑破屏幕」会盖住整个阅读器。
+ *  ③ **高度回报**：iframe 不会自己撑高。注入脚本把 `scrollHeight` 报给父窗口，
+ *     父窗口据此设高度 —— 这比写死 `vh` 稳（播放器/图集内容高度差异极大）。
+ *
+ * ⚠️ 注入的脚本里**不能出现反引号**（整段是 TS 模板串，反引号会提前结束字符串）。
+ */
+const htmlDoc = computed(() => {
+  const raw = r.chapter?.html ?? '';
+  if (!raw) return '';
+  const base = r.chapter?.htmlBaseUrl;
+  const tag = base ? '<base href="' + base + '">' : '';
+  const STYLE = 'img,video{max-width:100% !important;height:auto}body{word-wrap:break-word;margin:0;padding:8px;font-size:16px;line-height:1.7;color:#222;background:#fff}';
+  const REPORT = "<script>(function(){function p(){try{parent.postMessage({yueduHtmlH:document.documentElement.scrollHeight},'*');}catch(e){}}window.addEventListener('load',p);setInterval(p,800);document.addEventListener('DOMContentLoaded',p);})();<\/script>";
+  const hasHead = /<head[\s>]/i.test(raw);
+  const META = '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
+  const headInject = META + tag + '<style>' + STYLE + '</style>';
+  if (/<html[\s>]/i.test(raw)) {
+    // 已是完整文档：只在缺 <head> 时补一个；有 <head> 就把 meta/样式插到它后面
+    const withHead = hasHead
+      ? raw.replace(/<head([^>]*)>/i, '<head$1>' + headInject)
+      : raw.replace(/<html([^>]*)>/i, '<html$1><head>' + headInject + '</head>');
+    // 回报脚本插在 </body> 前；没有 </body> 就追加到末尾
+    return /<\/body>/i.test(withHead) ? withHead.replace(/<\/body>/i, REPORT + '</body>') : withHead + REPORT;
+  }
+  return '<!doctype html><html><head>' + headInject + '</head><body>' + raw + REPORT + '</body></html>';
+});
+/** 内容页回报的高度 ⇒ 设 iframe 高度（小于视口时不留大片空白，大于视口时整页可滚） */
+function onHtmlFrameMessage(e: MessageEvent): void {
+  const h = (e.data as { yueduHtmlH?: number } | null)?.yueduHtmlH;
+  if (typeof h === 'number' && h > 0) htmlFrameH.value = Math.max(240, Math.min(20000, Math.ceil(h)));
+}
+onMounted(() => window.addEventListener('message', onHtmlFrameMessage));
+onBeforeUnmount(() => window.removeEventListener('message', onHtmlFrameMessage));
+// 换章要复位高度，否则会沿用上一章的高度（图集和播放器高度差很多）
+watch(() => r.chapterIdx, () => { htmlFrameH.value = 720; });
 const totalPct = computed(() => {
   const n = totalCh.value;
   if (!n || !r.chapter) return 0;
@@ -2766,6 +2823,18 @@ watch(
             <p v-else v-for="(p, i) in r.chapter.paragraphs" :key="'t' + i" class="rd-imgtext">[图] {{ p }}</p>
             <p v-if="!r.chapter.paragraphs?.length" class="err-text">本话图片加载为空</p>
           </div>
+          <!-- `#308` **HTML 正文**（订阅源 / 影视聚合播放器 / 24凹凸图集）：
+               必须是 `<iframe srcdoc>` —— `v-html` 只插 DOM、**不执行 `<script>`**，
+               而这类正文的播放器/图集逻辑全在脚本里（上游也是交给 WebView 执行）。
+               `sandbox` 给到 `allow-scripts`（要跑脚本）但**不给** `allow-same-origin`
+               ⇒ 内容页拿不到本仓的 localStorage/cookie，也不碰得到父窗口（源站内容不受信）。 -->
+          <div v-else-if="isHtmlChapter" class="rd-content rd-html" :key="'ch-' + r.chapterIdx">
+            <iframe
+              class="rd-html-frame" :srcdoc="htmlDoc" :style="{ height: htmlFrameH + 'px' }"
+              sandbox="allow-scripts allow-popups allow-forms allow-presentation"
+              referrerpolicy="no-referrer" title="正文"
+            ></iframe>
+          </div>
           <!-- 正文（`#145`）：颜色与排版全部来自 prefs ⇒ 只绑 vars，不在 CSS 里写死主题色 -->
           <div v-else class="rd-content" :class="['rd-theme-' + r.readerColorSetName, pageAnimClass]" :key="'ch-' + r.chapterIdx" :style="r.readerStyleVars">
             <!-- `#146`：正文按「普通/高亮」交替分段渲染（`data-p` 是选区 → 偏移的寻址依据）；
@@ -3391,6 +3460,26 @@ watch(
      把下面这条整个压掉了 ⇒ 用户改的「段距 / 缩进」**完全不生效**（且不报错）。
      删掉那条；**新增正文段样式时只改这一处**。 */
 /* 站内搜索/高亮的命中词不能被下划线覆盖成看不清 —— 见 `.rd-hl` 的注释 */
+}
+/* ── `#308` HTML 正文（订阅源 / 组装型）─────────────────────────────
+ * 上游把这类正文交给 WebView（`loadDataWithBaseURL`），所以这里同样用**独立的渲染容器**
+ * （`<iframe srcdoc>`）而不是 `v-html`：`v-html` **不执行 `<script>`**，
+ * 影视聚合的 hls.js 播放器与 24凹凸 的 `atob()` 拼图都会因此失效。
+ *
+ * ⚠️ 高度**不能**写死成百分比：`iframe` 不会自己撑开，祖先也只有 `max-height`
+ *   （本仓在 `#244` 上已经为「确定高度」踩过坑）。所以走「内容页把 `scrollHeight`
+ *   报给父窗口、父窗口设 `height`」—— 由 `htmlFrameH` 驱动，见脚本里的 `htmlDoc`。
+ *
+ * 正文自己的 padding / 字号 / 主题色**不套用**：HTML 文档自带样式，覆盖它会破坏源作者的版式
+ * （上游 `clHtml` 也只是**追加**一段兜底样式，不覆盖）。
+ */
+.rd-html { padding: 0; }
+.rd-html-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  background: #fff; /* 源页面多为浅色底，深色主题下不留一圈突兀的深色边框 */
 }
 /* ── 翻页动画（`PageAnim.kt:9-17`）────────────────────────────────
  * Web 是滚动式阅读，这里用「章节内容进场动画」近似上游的分页动画：

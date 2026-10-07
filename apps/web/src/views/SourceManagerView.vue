@@ -16,6 +16,16 @@ import SharePassphraseDialog from '../components/SharePassphraseDialog.vue';
 import PassphraseImportDialog from '../components/PassphraseImportDialog.vue';
 // `#280` 筛选框占位文案（名称/URL/注释/分组，四处同一句）
 import { SOURCE_QUERY_PLACEHOLDER } from '../utils/source-query';
+/**
+ * `#310` 门控判据**唯一实现**（源管理页 / 发现页 / 聚合搜索 / 换源搜索共用，见 `utils/source-gate.ts`）。
+ * 本页用到四个：
+ *  · `canSearch` / `canExplore` —— **能力门**（源里有没有这条规则，服务端算的事实）；
+ *  · `searchSwitchEnabled` / `exploreSwitchEnabled` —— 滑块**能不能点**
+ *    （能力门 + 源已启用；用户口径：「禁用 ⇒ 发现、搜索都不可用，且不可更改设置」）。
+ */
+import {
+  canSearch, canExplore, searchSwitchEnabled, exploreSwitchEnabled, hasExploreSwitch,
+} from '../utils/source-gate';
 
 const router = useRouter();
 const st = useSourcesStore();
@@ -38,11 +48,11 @@ function hasLogin(s: SourceInfo): boolean {
  *
  * 与 `state.searchEnabled`（用户开关）是两层：能搜的源才有「搜索」滑块与 🔍 入口；
  * 不能搜的源滑块显示为关闭且点不动（用户 2026-10-05：「有搜索规则的源，滑块才处于启用状态，
- * 可主动禁用」）。`hasSearch` 缺失（老 bundle）时按「能搜」处理，避免入口整体消失。
+ * 可主动禁用」）。
+ *
+ * `#310`：判据实现已移到 `utils/source-gate.ts`（四个页面共用一份），这里只做转发，
+ * 不再各自内联 —— 此前发现页/搜索页/换源各写一遍，口径已经漂移过一次。
  */
-function canSearch(s: SourceInfo): boolean {
-  return s.hasSearch !== false;
-}
 function onDocClickForOps(): void {
   opsMenuFor.value = '';
 }
@@ -402,18 +412,48 @@ function startEdit(s: SourceInfo) {
             <td class="src-group" :title="s.group">{{ s.group || '—' }}</td>
             <td><span class="tag">{{ st.kindIcon(s.kind) }} {{ s.kind }}</span></td>
             <td><div class="switch" :class="{ on: s.state.enabled }" @click="st.toggle(s.id, 'enabled', !s.state.enabled)"></div></td>
-            <!-- `#293` 搜索开关：**只有具备搜索规则的源才处于启用态且可切换**；
-                 没有搜索规则的源显示为关闭（灰）且不可点（title 说明原因）。 -->
+            <!--
+              `#293` 搜索开关：**只有具备搜索规则的源才处于启用态且可切换**；
+              没有搜索规则的源显示为关闭（灰）且不可点（title 说明原因）。
+              `#310`：再加一层「源已禁用 ⇒ 不可更改设置」（用户口径：「禁用，源不可用，
+              发现、搜索都不可用，且不可更改设置」）—— 要改设置先启用该源。
+            -->
             <td>
               <div
-                class="switch" :class="{ on: s.state.searchEnabled && canSearch(s), off: !canSearch(s) }"
-                :title="canSearch(s)
-                  ? (s.state.searchEnabled ? '点击禁用搜索' : '点击启用搜索')
-                  : '该源未配置搜索规则（searchUrl），无法搜索'"
-                @click="canSearch(s) && st.toggle(s.id, 'searchEnabled', !s.state.searchEnabled)"
+                class="switch"
+                :class="{ on: s.state.searchEnabled && searchSwitchEnabled(s), off: !searchSwitchEnabled(s) }"
+                :title="!s.state.enabled
+                  ? '该源已禁用 —— 搜索不可用，需先启用源才能更改此设置'
+                  : !canSearch(s)
+                    ? '该源未配置搜索规则（searchUrl），无法搜索'
+                    : (s.state.searchEnabled ? '点击禁用搜索' : '点击启用搜索')"
+                @click="searchSwitchEnabled(s) && st.toggle(s.id, 'searchEnabled', !s.state.searchEnabled)"
               ></div>
             </td>
-            <td><div class="switch" :class="{ on: s.state.exploreEnabled }" @click="st.toggle(s.id, 'exploreEnabled', !s.state.exploreEnabled)"></div></td>
+            <!--
+              `#310`（用户 2026-10-07 需求 ①）**RSS 订阅源没有「发现」概念 ⇒ 取消该滑块**。
+              依据：上游 `RssSource`（`RssSource.kt:15-117`）没有 `enabledExplore` 字段
+              （那是 `BookSource.kt:52` 的），RSS 的分类来自 `sortUrl` 规则/脚本解析，是**必然有**。
+              所以这里显示一个不可交互的「—」，而不是给个假开关。
+              ⚠️ 与之配套：发现页对 rss **不读** `exploreEnabled`（见 `utils/source-gate.ts`），
+              否则一旦该值被写脏，源会从发现页消失却没有任何开关能恢复。
+            -->
+            <td>
+              <span
+                v-if="!hasExploreSwitch(s.kind)" class="switch-na"
+                title="RSS 订阅源没有「发现」开关：分类由 sortUrl 规则/脚本解析，必然可用（上游 RssSource 无 enabledExplore）"
+              >—</span>
+              <div
+                v-else class="switch"
+                :class="{ on: s.state.exploreEnabled && exploreSwitchEnabled(s), off: !exploreSwitchEnabled(s) }"
+                :title="!s.state.enabled
+                  ? '该源已禁用 —— 发现不可用，需先启用源才能更改此设置'
+                  : !canExplore(s)
+                    ? '该源未配置发现规则（exploreUrl），无法发现'
+                    : (s.state.exploreEnabled ? '点击禁用发现（不出现在发现页）' : '点击启用发现')"
+                @click="exploreSwitchEnabled(s) && st.toggle(s.id, 'exploreEnabled', !s.state.exploreEnabled)"
+              ></div>
+            </td>
             <td style="white-space: nowrap" class="src-ops">
               <!-- `#166` 置顶 / 置底：改上游 `BookSource.customOrder`（`BookSource.kt:46`；
                    列表顺序 = `order by customOrder asc`）。服务端只改这一个数字并落盘。
@@ -432,8 +472,17 @@ function startEdit(s: SourceInfo) {
                 @click.stop="opsMenuFor = opsMenuFor === s.id ? '' : s.id"
               >⋯</button>
               <div v-if="opsMenuFor === s.id" class="src-ops-menu" @click.stop>
+                <!--
+                  `#310`：**能力门 + 源已启用**才给这一项。
+                  用户口径（2026-10-07 需求 ③）有两句要一起读：
+                    ·「禁用搜索 ⇒ ……聚合搜索、换源搜索都不出现在源列表，发现页不提供搜索按钮
+                       （**源管理页、源列表，单源后的更多按钮还提供**，可对该源发起搜索）」
+                      ⇒ 本项**不看** `searchEnabled`（用户关了搜索也仍要能单源试搜）；
+                    ·「禁用（源），源不可用，发现、搜索都不可用」
+                      ⇒ 本项**要看** `enabled`（源整体禁用就是不可用）。
+                -->
                 <button
-                  v-if="canSearch(s)" class="src-ops-mi"
+                  v-if="s.state.enabled && canSearch(s)" class="src-ops-mi"
                   title="搜索这个源（弹层，结果为发现页同款封面卡片）"
                   @click="searchFor = s; opsMenuFor = ''"
                 >🔍 搜索…</button>
@@ -477,6 +526,8 @@ function startEdit(s: SourceInfo) {
 .src-count { margin-left: auto; font-size: 12px; color: var(--muted); }
 /* `#293` 无搜索规则的源：搜索滑块显示为「不可用」（半透明 + 禁止光标），不参与切换 */
 .switch.off { opacity: 0.35; cursor: not-allowed; }
+/* `#310` 无该开关的源（RSS 的「发现」列）：显示一个淡色破折号占位，保持列宽一致 */
+.switch-na { color: var(--muted); opacity: 0.55; cursor: help; user-select: none; }
 /* `#279`/`#280` 引擎/类型下拉已换 FilterDropdown（样式随组件走，高度 32px 与其余控件一致） */
 .src-group-filter :deep(.sg-wrap) { margin-bottom: 0; }
 .v-sep { width: 1px; height: 18px; background: var(--border-strong); }

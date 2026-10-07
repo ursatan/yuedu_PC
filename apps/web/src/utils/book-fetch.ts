@@ -26,6 +26,14 @@ export function isLocalBookSource(src: string): boolean {
 export interface BookContent {
   title?: string;
   paragraphs?: string[];
+  /**
+   * `#308` 正文 HTML（与 `paragraphs` **互斥**）——
+   * 上游订阅源正文是「组装后交给 WebView 的完整 HTML」（见契约 `UnifiedContent.html`），
+   * 影视聚合播放器 / 24凹凸图集都靠它传下来。前端必须用能执行脚本的容器渲染。
+   */
+  html?: string;
+  /** `#308` `html` 的相对地址基准 */
+  htmlBaseUrl?: string;
   subContent?: string;
   imageStyle?: string;
   imageDecode?: boolean;

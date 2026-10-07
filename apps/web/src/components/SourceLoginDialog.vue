@@ -615,8 +615,18 @@ defineExpose({ loadPlan });
             class="lg-row"
           >
             <label class="lg-label">{{ f.name }}</label>
+            <!--
+              `#311` 选项来源 = **`chars`**（上游 `SourceLoginDialog.kt:429-482` 的 `Type.select` 分支：
+              `val chars = rowUi.chars?.filterNotNull() ?: listOf("chars","is null")`，
+              选项列表与提交值都用 `chars[position]`）。
+              ⚠️ 本仓此前读的是 `f.options` —— 那个字段只在类型里声明过，
+              **服务端/脚本从来不产出它**（`engine-legado/src/model/login.ts` 的
+              `normalizeLoginField` 只把 `options` 当独立字段读，而 legado 源里写的是 `chars`）
+              ⇒ 下拉框恒为 0 个选项。这正是用户报的「登录页，下拉列表未正确展开列表项」。
+              `options` 保留为兜底（类型里仍声明着，供 v2 脚本产出的行使用）。
+            -->
             <select v-if="f.type === 'select'" class="lg-input" v-model="info[fieldKey(f)]">
-              <option v-for="o in f.options ?? []" :key="o" :value="o">{{ o }}</option>
+              <option v-for="o in (f.chars ?? f.options ?? [])" :key="o" :value="o">{{ o }}</option>
             </select>
             <input
               v-else

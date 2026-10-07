@@ -13,6 +13,8 @@ import SourceGroupFilter from '../components/SourceGroupFilter.vue';
 // `#280` 引擎/类型筛选统一组件（弹层样式与 SourceGroupFilter 一致）
 import FilterDropdown from '../components/FilterDropdown.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
+// `#310` 门控判据唯一实现（与源管理页/聚合搜索/换源搜索同一份，见 utils/source-gate.ts）
+import { searchUsable } from '../utils/source-gate';
 // `#287` 搜索浮层（与源管理共用同一组件；范围 = 当前选中的源）
 import SourceSearchDialog from '../components/SourceSearchDialog.vue';
 // 源分组语义的唯一实现（与 stores/sources.ts、views/WorkshopView.vue 共用一份）
@@ -52,12 +54,17 @@ const searchOpen = ref(false);
 /**
  * `#293` 当前选中源**能不能搜** —— 发现页右栏的「⌕ 搜索」按钮以此为准
  * （用户 2026-10-05：「发现页的搜索按钮也应该是有搜索规则的源才显示，同登录按钮」）。
- * `hasSearch` 缺失（老 bundle）按能搜处理，避免入口整体消失。
+ *
+ * `#310`（用户 2026-10-07 需求 ②③）再加两层：
+ *  · **用户开关**：`searchEnabled=false`（禁用搜索）的源，发现页**也不提供**搜索按钮；
+ *  · **源已启用**：源整体禁用 ⇒ 一切不可用。
+ * 判据走 `utils/source-gate.ts` 的 `searchUsable`（与源管理页/聚合搜索同一份，不再各写一遍）。
  */
 const curHasSearch = computed(() => {
   const id = b.value.sourceId;
   if (!id) return false;
-  return st.sources.find((s) => s.id === id)?.hasSearch !== false;
+  const s = st.sources.find((x) => x.id === id);
+  return !!s && searchUsable(s);
 });
 /** 切到「不能搜」的源时把已打开的浮层收掉（否则会停在一个搜不出东西的会话上） */
 watch(curHasSearch, (v) => { if (!v) searchOpen.value = false; });

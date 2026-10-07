@@ -24,6 +24,8 @@ import { aggregateSearch } from '../api';
 import { aggregatePerSrc, itemAuthorKey, type MergedHit, type RawSearchItem } from '../utils/search-merge';
 import { useSourcesStore } from '../stores/sources';
 import { matchSourceGroup, sourceGroupOptions } from '../source-groups';
+// `#310`「能不能搜」判据唯一实现（能力门 hasSearch + 用户开关 + 源 enabled）
+import { searchUsable } from '../utils/source-gate';
 import SourceGroupFilter from './SourceGroupFilter.vue';
 
 const props = defineProps<{
@@ -59,10 +61,17 @@ const ENGINE_KINDS_BY_ITEM: Record<string, string[]> = {
 };
 
 /* ---------------- `#286` 分组筛选 ---------------- */
-/** 同类源池（引擎过滤在服务端做；这里只取同类、启用、开搜索的源供分组下拉计数） */
+/**
+ * 同类源池（引擎过滤在服务端做；这里只取同类、**可搜索**的源供分组下拉计数）。
+ *
+ * `#310`（用户 2026-10-07 需求 ②）：判据换成 `utils/source-gate.ts` 的 `searchUsable` ——
+ * 它比原来的 `enabled && searchEnabled` 多一道**能力门** `hasSearch`：
+ * 「禁用搜索的源 / **没有搜索规则的源**，换源搜索都不应出现在源列表」。
+ * 此前这里是手写的一份拷贝，与聚合搜索页那份已经漂移（那处也漏了能力门）。
+ */
 const pool = computed(() =>
   st.sources.filter((s) => (ENGINE_KINDS_BY_ITEM[props.kind] ?? [props.kind]).includes(s.kind)
-    && s.state.enabled && s.state.searchEnabled),
+    && searchUsable(s)),
 );
 const groupOpts = computed(() => sourceGroupOptions(pool.value, { includeUngrouped: true }));
 /** `''` = 全部分组；换分组 ⇒ 对该分组内的源重新搜索（watch） */

@@ -326,6 +326,14 @@ export const useReaderStore = defineStore('reader', () => {
   const detailErr = ref('');
   const chapter = ref<{
     title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean;
+    /**
+     * `#308` 正文 HTML（与 `paragraphs` 互斥）—— 订阅源/组装型正文走它。
+     * ⚠️ 有它时 `ReaderOverlay` 必须走 `<iframe srcdoc>`（`v-html` **不执行 `<script>`**），
+     * 且**不能**再过简繁转换 / 净化等按段落做的处理（那些是按 `paragraphs` 下标寻址的）。
+     */
+    html?: string;
+    /** `#308` `html` 的相对地址基准 */
+    htmlBaseUrl?: string;
     /** `#152`：本次正文请求有文本响应被截断（可能缺后半段） */
     netTruncated?: { count: number; urls: string[] };
     /**
@@ -2072,7 +2080,7 @@ export const useReaderStore = defineStore('reader', () => {
     src: string,
     bookPayload: unknown,
     ch: { title?: string; payload: unknown },
-  ): Promise<{ title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean; media?: { url: string; format?: string; alternatives?: string[]; headers?: Record<string, string> } }> {
+  ): Promise<{ title?: string; paragraphs?: string[]; html?: string; htmlBaseUrl?: string; subContent?: string; imageStyle?: string; imageDecode?: boolean; media?: { url: string; format?: string; alternatives?: string[]; headers?: Record<string, string> } }> {
     return fetchBookContent(
       src, bookPayload, ch,
       isLocalBookSource(src) ? { localBookUrl: encodeItemKey(itemKey(src, bookPayload)) } : {},
@@ -2152,10 +2160,13 @@ export const useReaderStore = defineStore('reader', () => {
          */
         const p = purify(hit.title ?? ch.title, hit.paragraphs ?? []);
         chapter.value = {
-          title: p.title, paragraphs: p.paragraphs, subContent: hit.subContent,
+          title: p.title, paragraphs: p.paragraphs,
+          html: hit.html, htmlBaseUrl: hit.htmlBaseUrl, // `#308` 缓存的 HTML 正文（订阅源/组装型）
+          subContent: hit.subContent,
           imageStyle: hit.imageStyle, imageDecode: hit.imageDecode, media: hit.media,
         };
-        detailErr.value = !hit.paragraphs?.length && !hit.media?.url ? '正文为空' : '';
+        // `#308`：有 html 也算有正文 —— 否则订阅源/播放器章节会被盖上「正文为空」
+        detailErr.value = !hit.paragraphs?.length && !hit.html && !hit.media?.url ? '正文为空' : '';
         contentLoading.value = false;
         saveProgress(ch);
         return;
@@ -2167,7 +2178,11 @@ export const useReaderStore = defineStore('reader', () => {
       const r = await fetchContent(sourceId.value, it0.value?.payload, ch);
       // 引擎的 ContentRule.title 会修正章节名（有些站点标题只能在正文页取到）
       const p = purify(r.title ?? ch.title, r.paragraphs ?? []);
-      chapter.value = { title: p.title, paragraphs: p.paragraphs, subContent: r.subContent, imageStyle: r.imageStyle, imageDecode: r.imageDecode, media: r.media };
+      chapter.value = {
+        title: p.title, paragraphs: p.paragraphs,
+        html: r.html, htmlBaseUrl: r.htmlBaseUrl, // `#308` HTML 正文（订阅源 / 组装型）
+        subContent: r.subContent, imageStyle: r.imageStyle, imageDecode: r.imageDecode, media: r.media,
+      };
       /**
        * 「正文为空」只在**真的什么都没有**时报。
        *
@@ -2175,7 +2190,7 @@ export const useReaderStore = defineStore('reader', () => {
        * 旧判断只看 paragraphs ⇒ 播放器上方永远挂一条「正文为空」，
        * 看着像出错（用户实测 🎬🔞麻豆传媒AI 打开后就是这个观感）。
        */
-      if (!r.paragraphs?.length && !r.media?.url) {
+      if (!r.paragraphs?.length && !r.html && !r.media?.url) {
         detailErr.value = '正文为空';
       } else {
         detailErr.value = '';
@@ -2187,6 +2202,9 @@ export const useReaderStore = defineStore('reader', () => {
         await putCachedChapter(sourceId.value, ch.payload, {
           ...(r.title ? { title: r.title } : {}),
           paragraphs: r.paragraphs ?? [],
+          // `#308`：HTML 正文一并落缓存（离线再读也能出播放器/图集）
+          ...(r.html ? { html: r.html } : {}),
+          ...(r.htmlBaseUrl ? { htmlBaseUrl: r.htmlBaseUrl } : {}),
           ...(r.subContent ? { subContent: r.subContent } : {}),
           ...(r.imageStyle ? { imageStyle: r.imageStyle } : {}),
           ...(r.imageDecode !== undefined ? { imageDecode: r.imageDecode } : {}),
@@ -2269,6 +2287,9 @@ export const useReaderStore = defineStore('reader', () => {
     await putCachedChapter(sourceId.value, ch.payload, {
       ...(r.title ? { title: r.title } : {}),
       paragraphs: r.paragraphs ?? [],
+      // `#308`：HTML 正文同 `openChapter`，一并落缓存
+      ...(r.html ? { html: r.html } : {}),
+      ...(r.htmlBaseUrl ? { htmlBaseUrl: r.htmlBaseUrl } : {}),
       ...(r.subContent ? { subContent: r.subContent } : {}),
       ...(r.imageStyle ? { imageStyle: r.imageStyle } : {}),
       ...(r.imageDecode !== undefined ? { imageDecode: r.imageDecode } : {}),

@@ -2,6 +2,8 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { runAction } from '../api';
 import { loadViewMode, saveViewMode, type DiscoverViewMode } from '../utils/discover-view-mode';
+// `#310` 门控判据唯一实现（与源管理页/聚合搜索/换源搜索同一份）
+import { exploreUsable } from '../utils/source-gate';
 import { useSourcesStore } from './sources';
 
 /** 单个发现页（按源类型分桶）的状态 */
@@ -380,13 +382,18 @@ export const useDiscoverStore = defineStore('discover', () => {
     if (!b.items.length && b.sourceId) void load(kind, undefined, { autoPickFirst: true });
   }
 
-  /** 该发现页可选的源（按 kind）。legado 只列「有发现规则且未禁用发现」的源，
-   *  没有发现页规则或禁用发现的书源不应出现（对齐 Legado 发现页语义）。 */
+  /**
+   * 该发现页可选的源（按 kind）。
+   *
+   * `#310`（用户 2026-10-07 需求 ②③）：判据统一走 `utils/source-gate.ts` 的 `exploreUsable`，
+   * 它把两层分开表达：
+   *  · **能力门** `hasExplore`（legado = 有 `exploreUrl`；rss/cms 恒有）；
+   *  · **用户开关** `exploreEnabled`，**但 RSS 没有这个开关 ⇒ 跳过它**（见 source-gate 文件头）。
+   * 另加 `state.enabled`：**源管理里禁用的源不得出现在发现页源列表**（用户明确要求）。
+   */
   function discoverableSources(kind: string) {
     const st = useSourcesStore();
-    return st.sources.filter(
-      (s) => s.kind === kind && s.state.enabled && s.state.exploreEnabled && (kind !== 'legado' || s.hasExplore !== false),
-    );
+    return st.sources.filter((s) => s.kind === kind && exploreUsable(s));
   }
 
   /** 该发现页可选的源（按 kind）——列表直接复用发现能力过滤 */

@@ -29,6 +29,14 @@ const STORE_DOWNLOADS = 'downloads';
 export interface CachedChapter {
   title?: string;
   paragraphs: string[];
+  /**
+   * `#308` 正文 HTML（与 `paragraphs` 互斥，见契约 `UnifiedContent.html`）。
+   * 订阅源（RSS）与组装型正文（影视聚合播放器 / 24凹凸图集）走这条路。
+   * 缓存它是为了让「离线再看一次」也能出播放器/图集，而不是退化成一段纯文本。
+   */
+  html?: string;
+  /** `#308` `html` 的相对地址基准（上游 `loadWithBaseUrl` 语义） */
+  htmlBaseUrl?: string;
   subContent?: string;
   imageStyle?: string;
   imageDecode?: boolean;

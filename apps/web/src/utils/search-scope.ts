@@ -11,6 +11,8 @@
  * 否则又是本仓反复出现的「下拉里有这一项、选中却 0 条」。
  */
 import { matchSourceGroup, sourceGroupOptions, type SourceGroupOption } from '../source-groups';
+// `#310`「能不能搜」判据唯一实现（能力门 hasSearch + 用户开关 searchEnabled + 源 enabled）
+import { searchUsable } from './source-gate';
 
 /** 搜索页候选池的最小源结构（`SourceInfo` 的子集，避免把 api 类型拖进来） */
 export interface ScopePoolSource {
@@ -20,6 +22,14 @@ export interface ScopePoolSource {
   sourceType?: string;
   group?: string;
   state: { enabled: boolean; searchEnabled: boolean };
+  /**
+   * `#310` **能力事实**：源里有没有搜索规则（服务端 `publicSource` 算好）。
+   *
+   * ⚠️ 此前这个接口**没有**这个字段，于是「候选池」只看了用户开关 ⇒
+   * 没有搜索规则的源照样出现在聚合搜索/换源的源列表里，点下去永远搜不出东西。
+   * 与 `#293` 在源管理页/发现页修的是同一类缺陷，只是那两处修了、这两处漏了。
+   */
+  hasSearch?: boolean;
 }
 
 /** 引擎显示名（与 `stores/sources.ts` 的 ENGINE_LABELS 同文案；demo 是内置演示源） */
@@ -58,9 +68,15 @@ export function itemKindLabel(kind: string): string {
   return ITEM_KIND_LABELS[kind] ?? kind;
 }
 
-/** 可搜索池：已启用 + 开搜索（搜索页唯一入口判据） */
+/**
+ * 可搜索池：**能力门 + 用户开关**（搜索页 / 聚合搜索 / 换源搜索的唯一入口判据）。
+ *
+ * `#310`（用户 2026-10-07 需求 ②）：补上 `hasSearch` 能力门 ——
+ * 「禁用搜索的源 / **没有搜索规则的源**，聚合搜索页源列表不应出现」。
+ * 判据实现移交给 `source-gate.ts`，不再与源管理页/发现页各写一遍。
+ */
 export function searchableSources<T extends ScopePoolSource>(sources: readonly T[]): T[] {
-  return sources.filter((s) => s.state.enabled && s.state.searchEnabled);
+  return sources.filter((s) => searchUsable(s));
 }
 
 export interface ScopeFilters {
