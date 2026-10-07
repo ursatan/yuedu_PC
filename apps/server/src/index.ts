@@ -85,6 +85,7 @@ import {
   trafficSnapshot,
   blockCounters,
   formatBlocks,
+  concurrentRateSnapshot, // `#321` 源级限频记录快照（/api/diag）
   // `#208` 源分享：直链上传规则的字段级校验 + 解析粘贴配置（内置规则表由 getState() 带出）
   validateDirectLinkUploadRule,
   parseDirectLinkUploadRules,
@@ -1362,6 +1363,9 @@ app.get('/api/diag', async (req) => {
     traffic: trafficSnapshot(),
     blocks: blockCounters(),
     blocksText: formatBlocks(),
+    // `#321` 源级限频：键 = 源 id，值 = {窗口内已放行 frequency, 窗口起点距今 ageMs, 规格 spec}。
+    // 空对象 = 还没有任何设了 concurrentRate 的源发过请求（限频器不主动产生记录）。
+    concurrentRate: concurrentRateSnapshot(),
   };
 });
 

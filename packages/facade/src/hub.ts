@@ -15,6 +15,8 @@ import * as net from 'node:net';
 import {
   EngineRegistry,
   createHttpClient,
+  acquireConcurrentSlot,
+  parseConcurrentRate,
   type HttpClientScopeOptions,
   type TaskClass,
   createTraceSink,
@@ -526,13 +528,28 @@ export class EngineHub {
     // 注入 cache 内存层（`cache.putMemory` 的落点；持久层由引擎从 storage prime）
     const mc = this.sourceMemCaches.get(sourceId);
     if (mc !== undefined) variables.set('__memCache', mc);
+    // ★ `#321` 源级限频：源 `concurrentRate` 非空 ⇒ 给本次 run 的 `ctx.http` 包一层
+    //   「拿名额再发请求」。上游对每次 AnalyzeUrl 请求都过 `ConcurrentRateLimiter.withLimit`
+    //   （AnalyzeUrl.kt:449/:577）；这里一处包闸即覆盖三引擎的直连请求与 worker `java.ajax`
+    //   （引擎把 `ctx.http` 传入求值器的 http 钩子）。等待发生在**占流量闸门槽位之前**，
+    //   不会占着全局/域名槽位干等。L1 同步路径（curl）不在此列——见 concurrent-rate.ts 头注释。
+    const rawRate = (this.sources.get(sourceId)?.raw as { concurrentRate?: unknown } | undefined)?.concurrentRate;
+    const innerHttp = this.httpFactory(scope);
+    const http: HttpClient = parseConcurrentRate(rawRate)
+      ? {
+          request: async (url, opts) => {
+            await acquireConcurrentSlot(sourceId, rawRate);
+            return innerHttp.request(url, opts);
+          },
+        }
+      : innerHttp;
     return {
       reqId: `${sourceId}@${Date.now()}`,
       sourceId,
       signal: AbortSignal.timeout(this.timeoutMs),
       // 行动预算的**绝对截止时刻**：引擎据此把每个请求的超时压进剩余预算（见 EngineContext.deadlineAt）
       deadlineAt: Date.now() + this.timeoutMs,
-      http: this.httpFactory(scope),
+      http,
       sandbox: this.sandbox,
       webRenderer: this.webRenderer,
       trace: createTraceSink(),

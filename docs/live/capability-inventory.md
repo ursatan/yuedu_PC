@@ -28,7 +28,7 @@ node scripts/check-capabilities.mjs
 | 翻页（跨页通道 / `nextTocUrl`） | ✅ 数组/链式/规则链 | ✅ `#306` + `ruleNextPage='PAGE'` | ✅ | |
 | 图片/媒体防盗链代理 | ✅ 类BL | ✅ | ✅ | `proxy-referer` |
 | **页面内 JS / 跳转拦截**（`startHtml/shouldOverrideUrlLoading/injectJs`） | ❌ 只注记 | ❌ 只注记 | ❌ | 有意：需真浏览器执行 |
-| **源级限频**（`concurrentRate`） | ❌ 未实现 | ❌ | ❌ | `#321` |
+| **源级限频**（`concurrentRate`） | ✅ `#321`（hub 包闸 `ctx.http`） | ✅ 同左（包闸对全引擎生效） | ✅ 同左 | `core/net/concurrent-rate.ts` 唯一实现；⚠️ L1 同步路径不生效（见该文件头注释）；`/api/diag` 有 `concurrentRate` 段 |
 | JS 换域名跳转壳页 | ❌（需 JS 执行） | ❌ | ❌ | 站点侧判例 `#320` |
 
 ## 2. jsoup 选择器支持面（用户 2026-10-07 Ask，权威 = jsoup 1.16.2 源码）
@@ -44,7 +44,7 @@ Legado `build.gradle` pin **jsoup 1.16.2**（注释：不要升级，有破坏�
   `getResultLast`（text/textNodes/ownText/html/all/attr）· `&&/||/%%` 组合符。
 - **未实现**（jsoup 1.16.2 全集余量）：`containsWholeText / containsWholeOwnText / containsData /
   matchesWholeText / matchesWholeOwnText / matchText`。**语料（486 源文件）使用数全部为 0**
-  ⇒ 按「按数据集覆盖度决定是否投入」暂不做（登记 `#328`，出现真实源再实现）。
+  ⇒ 按「按数据集覆盖度决定是否投入」暂不做（登记 `#327`，出现真实源再实现）。
 - 标准伪类 `:not :nth-of-type :root :only-child`（语料 68/38/25/3 处）由 jsdom/nwsapi 原生支持。
 
 ## 3. 字段登记表（核对器的豁免名单；每条必须有理由）
@@ -55,7 +55,7 @@ Legado `build.gradle` pin **jsoup 1.16.2**（注释：不要升级，有破坏�
 | `BookSource.mainJs` / `exploreScreen` | ⏸ 按需 | JS 源协议，语料 **0/484** 覆盖；要做属「新引擎」量级 |
 | `BookSource.customButton` / `eventListener` | N/A | 依赖 Android WebView 交互，服务端不适用 |
 | `BookSource.weight` | 有意不实现 | 上游内部排序权重；本仓排序用 `customOrder` |
-| `BookSource.concurrentRate` | ⬜ 未实现 | 源级限频（`#321` 待办） |
+| `BookSource.concurrentRate` | ✅ 已实现 | `#321`：语义对齐上游 `ConcurrentRateLimiter.kt`；脚本 API `source.putConcurrent` 未实现（语料 2 例都在 callBackJs 书架事件，本仓不触发）⇒ `#331` |
 | `BookSource.variableComment` | ✅ 前端消费 | 源变量提示文案：`apps/web/src/WorkshopEditor.vue` |
 | `RssSource.*`（45 字段） | ✅ 全覆盖 | `#314`（登录族）/ `#318`（singleUrl）后无缺口 |
 

@@ -672,6 +672,15 @@ export {
   trafficSnapshot,
 } from './traffic';
 export { RateGate } from './semaphore';
+export {
+  parseConcurrentRate,
+  acquireConcurrentSlot,
+  setConcurrentRate,
+  concurrentRateState,
+  concurrentRateSnapshot,
+  resetConcurrentRate,
+  type ConcurrentRateSpec,
+} from './concurrent-rate';
 export type { SyncRenderOptions } from './render';
 export { prepareUrl, prepareRequest, splitUrlOptions, URL_PREP_SOURCE } from './url-prep';
 export { javaFormEncode, isFormEncoded, encodeFormBody, looksJsonOrXml, withFormEncodedBody } from './form-body';
