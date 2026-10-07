@@ -3690,6 +3690,23 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
 
       // 正文页（chapterUrl 支持 ,{options} 尾巴与 js 构造，统一走请求构造器）
       const { resp, scriptUrl } = await this.fetchRuleUrl(ctx, env, rule, chapterUrl, {});
+      /**
+       * `#334` 正文页状态码闸门：拿到 4xx/5xx 直接抛 NETWORK，**不再把错误页当正文**。
+       *
+       * 上游（OkHttpUtils.kt:38）对非 2xx 只重试不抛，body 照交给规则（规则通常取空 ⇒ 空白正文）。
+       * 但本仓不少源的 `@js:` 兜底写 `return raw` ⇒ **整页 404 JSON 直出**，用户完全看不出是 404。
+       * 只拦 `content()` 这一条路径（列表/发现/登录的非 2xx body 仍按上游语义交给规则解析）。
+       */
+      if (Number(resp.status) >= 400) {
+        throw new EngineError('NETWORK', 'request', {
+          engine: this.kind,
+          sourceId: ctx.sourceId,
+          rule: `正文页 HTTP ${Number(resp.status)}`,
+          input: String(resp.url || chapterUrl),
+          trace: ctx.trace.tail(20),
+          retryable: true,
+        });
+      }
       const { content } = parseResponse(resp);
       // Legado 给脚本的 baseUrl 是 `analyzeUrl.url`（**未编码**原始串，见 scriptUrl 注释）
       ctx.variables.set('baseUrl', scriptUrl ?? resp.url);

@@ -212,7 +212,23 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
    * options 三元组生效）。头合并顺序：默认 UA < 源 header < 登录头 < URL options 头
    * （上游 AnalyzeUrl：urlOption.headers 盖在 getHeaderMap 之上，越具体越优先）。
    */
-  private async fetchText(ctx: EngineContext, rule: RssSourceRule, req: string | FeedRequest): Promise<string> {
+  private async fetchText(
+    ctx: EngineContext,
+    rule: RssSourceRule,
+    req: string | FeedRequest,
+    /**
+     * `#334` 正文页专用的「状态码闸门」：拿到 >=400 直接抛 NETWORK，**不再把错误页当正文**。
+     *
+     * 为什么只在这里拦、列表/登录不拦：
+     *  · 上游（OkHttpUtils.kt:38）对 4xx/5xx 只做重试、**不抛**，最终仍把 body 交给规则；
+     *    规则通常取空 ⇒ 用户看到**空白**正文（可接受）。
+     *  · 但本仓源的 `@js:` 兜底普遍写成 `if (!m) return raw;`（实测听友FM ruleContent 正是这样）
+     *    ⇒ **整页 404 JSON 被当成正文直出** —— 比上游更糟，且用户完全看不出是 404。
+     *  · 列表/发现/登录那条链路上，非 2xx body 常被规则继续解析（反爬挑战页等），
+     *    拦了会把大量现有结果从「0 条」变成「NETWORK」⇒ 只拦**正文页**这一条路径。
+     */
+    opts?: { requireOk?: boolean },
+  ): Promise<string> {
     const r = typeof req === 'string' ? { url: req } as FeedRequest : req;
     const res = await ctx.http.request(r.url, {
       ...(r.method ? { method: r.method } : {}),
@@ -225,6 +241,11 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         ...(r.headers ?? {}),
       },
     });
+    if (opts?.requireOk && Number(res.status) >= 400) {
+      throw err('NETWORK', 'request', rule.sourceUrl,
+        `正文页 HTTP ${Number(res.status)}（${r.url}）—— 站点返回错误页，不再当作正文下发`,
+        undefined, ctx.trace.tail(20));
+    }
     if (typeof res.body !== 'string') {
       throw err('DECODE', 'request', rule.sourceUrl, '响应非文本（RSS 应为 XML 文本）');
     }
@@ -614,7 +635,8 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     p: Partial<ChapterPayload>,
   ): Promise<string> {
     const MAX_PAGES = 20;
-    const first = await this.fetchContentPage(ctx, rule, p, p.link!);
+    // `#334`：首页 4xx/5xx ⇒ 直接抛（错误页不当正文）；追页失败则跳过、不中断整篇
+    const first = await this.fetchContentPage(ctx, rule, p, p.link!, true);
     const chunks = [first.chunk];
     if (first.nexts.length === 1) {
       // 链式追页（上游 while + visited 去重）
@@ -659,9 +681,11 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     rule: RssSourceRule,
     p: Partial<ChapterPayload>,
     url: string,
+    /** `#334` 首页 true（404 直接报错）；追页 false（单页失败跳过，不中断整篇） */
+    requireOk = false,
   ): Promise<{ chunk: string; nexts: string[] }> {
     const env = makeRssEnv(ctx, rule, url, { ...p } as Record<string, unknown>);
-    const body = await this.fetchText(ctx, rule, url);
+    const body = await this.fetchText(ctx, rule, url, requireOk ? { requireOk: true } : undefined);
     // 上游 analyzeContentPage：setBaseUrl(getAbsoluteURL(rssArticle.origin, baseUrl))
     const base = resolveUrl(rule.sourceUrl, url);
     const ar = new AnalyzeRule(env).setContent(body, base);

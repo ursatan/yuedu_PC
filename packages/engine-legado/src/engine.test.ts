@@ -244,3 +244,55 @@ test('引擎：search → detail → content 全链路（mock http）', async ()
   assert.ok(content.paragraphs.length >= 1);
   assert.match(content.paragraphs.join(''), /北凉/);
 });
+
+// ---------------------------------------------------------------------------
+// `#334` 正文页状态码闸门：4xx/5xx 不再当正文下发（与 engine-rss 同一条整类修复）
+// ---------------------------------------------------------------------------
+
+/** 只给 `/ch/` 返回指定状态码（正文页），其余照旧 200 —— 保证「闸门只拦正文页」 */
+function makeHttpWithContentStatus(status: number): HttpClient {
+  return {
+    async request(url: string): Promise<HttpResponse> {
+      let body = '';
+      if (url.includes('/search')) body = listHtml;
+      else if (url.includes('/b/')) body = detailHtml;
+      else if (url.includes('/ch/')) body = contentHtml;
+      return { status: url.includes('/ch/') ? status : 200, headers: {}, body, url };
+    },
+  };
+}
+
+async function contentOf(status: number) {
+  const engine = new LegadoEngine();
+  const compiled = engine.compile(source);
+  const rule = compiled.rule!;
+  const ctx = makeCtx(makeHttpWithContentStatus(status));
+  const list = await engine.search(rule, { action: 'search', keyword: '雪中', page: 1 }, ctx);
+  const detail = await engine.detail(
+    rule,
+    { action: 'detail', id: (list.items[0]!.payload as Record<string, string>).bookUrl },
+    ctx,
+  );
+  return engine.content(
+    rule,
+    { action: 'content', id: (detail.chapters![0]!.payload as Record<string, string>).chapterUrl },
+    ctx,
+  );
+}
+
+test('#334 content：正文页 HTTP 404 ⇒ 抛 NETWORK（不把错误页当正文）', async () => {
+  await assert.rejects(
+    () => contentOf(404),
+    (e: unknown) => {
+      assert.equal((e as { code?: string }).code, 'NETWORK', `应为 NETWORK，实际 ${String(e)}`);
+      assert.match(String((e as { detail?: { rule?: string } }).detail?.rule ?? ''), /404/);
+      return true;
+    },
+  );
+});
+
+test('#334 对偶（防空转）：正文页 200 ⇒ 照常解析出正文（上面那条链路本来就通）', async () => {
+  const c = await contentOf(200);
+  assert.ok(c.paragraphs.length >= 1, '200 时应正常出正文');
+  assert.match(c.paragraphs.join(''), /北凉/);
+});

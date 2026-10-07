@@ -313,6 +313,60 @@ test('content：无内嵌正文 + ruleContent ⇒ 抓内容页，(#308) 结果�
   assert.ok(log.some((e) => e.url === 'https://api.test/a1'));
 });
 
+// ---------------------------------------------------------------------------
+// `#334` 正文页状态码闸门：4xx/5xx 不再当正文下发（听友FM 直出 404 JSON 的整类修）
+// ---------------------------------------------------------------------------
+
+/** 可指定状态码的 http 桩（现成 `makeHttp` 恒 200，这里要的是「错误页有 body」的形态） */
+function makeStatusHttp(status: number, body: string): HttpClient {
+  return {
+    async request(url: string): Promise<HttpResponse> {
+      return { status, headers: {}, body, url };
+    },
+  };
+}
+
+const BAD_LINK = JSON.stringify({ title: '文章一', link: 'https://api.test/a1' });
+
+test('#334 content：正文页 HTTP 404 ⇒ 抛 NETWORK（不把 404 JSON 当正文下发）', async () => {
+  const rule = compile({ ruleContent: '.content@html' });
+  const engine = new RssEngine();
+  const ctx = makeCtx(makeStatusHttp(404, '{"detail":"Page not found"}'));
+  await assert.rejects(
+    () => engine.content(rule, { action: 'content', id: BAD_LINK }, ctx),
+    (e: unknown) => {
+      assert.equal((e as { code?: string }).code, 'NETWORK', `应为 NETWORK，实际 ${String(e)}`);
+      const d = (e as { detail?: { input?: unknown } }).detail;
+      assert.match(String(d?.input ?? ''), /404/, `错误信息要带状态码，实际 ${JSON.stringify(d)}`);
+      return true;
+    },
+    '404 错误页必须被拦（否则源的 `return raw` 兜底会把整页 JSON 直出给用户）',
+  );
+});
+
+test('#334 对偶（防空转）：同一条链路 200 ⇒ 照常解析出正文', async () => {
+  const rule = compile({ ruleContent: '.content@html' });
+  const engine = new RssEngine();
+  // 与上面**同一条链路、同一份 URL**，只把状态码换回 200 ⇒ 必须解析出正文
+  const ctx = makeCtx(makeStatusHttp(200, ART1));
+  const c = await engine.content(rule, { action: 'content', id: BAD_LINK }, ctx);
+  assert.match(c.html ?? '', /正文第一段/, `200 时应正常出正文：${String(c.html).slice(0, 120)}`);
+});
+
+test('#334 content：nextContentUrl 追页 404 ⇒ 跳过该页，不中断整篇', async () => {
+  const rule = compile({ ruleContent: '.content@html', nextContentUrl: '.next@href' });
+  const engine = new RssEngine();
+  const ctx = makeCtx({
+    async request(url: string): Promise<HttpResponse> {
+      // 首页 200（含「下一页」）· 追页 404 ⇒ 只保留首页，不抛错
+      if (url.includes('p=2')) return { status: 404, headers: {}, body: 'not found', url };
+      return { status: 200, headers: {}, body: ART1, url };
+    },
+  } as HttpClient);
+  const c = await engine.content(rule, { action: 'content', id: BAD_LINK }, ctx);
+  assert.match(c.html ?? '', /正文第一段/, '首页正文应保留');
+});
+
 test('content：nextContentUrl 单条链式追页 → 两页拼接', async () => {
   const rule = compile({ ruleContent: '.content@html', nextContentUrl: '.next@href' });
   const pages: Record<string, string> = { '/a1?p=2': ART2, '/a1': ART1 };

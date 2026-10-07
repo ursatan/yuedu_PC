@@ -96,7 +96,7 @@
 | **`#331`** | 上游脚本 API `source.putConcurrent(v)` 未实现（语料 2 例：furrynovel callBackJs 书架事件；本仓不触发该事件 ⇒ 先实现事件触发才有生效路径） | ⬜ 待办（`#321` 拆出） |
 | **`#332`** | 引擎 http 层在「双栈 DNS + 本机 IPv6 出口不通」环境下连接挂死：undici 对 4 个地址（2×v6+2×v4）整体 connect timeout 10s ⇒ Cloudflare 站（饭团/24凹凸同款）home/category 超时 12s；实测 `--no-network-family-autoselection` 后 3s 通。探针临时实例可带 `NODE_OPTIONS` 绕过，但**用户侧同类网络环境的修复**（连接级快速回落 IPv4）未做 | ⬜ 待办 |
 | **`#333`** | 次元小镇正文 `doc.selectFirst is not a function` —— **jsoup 仿真整类重做**：旧模型是「字符串快照 + 选择器/索引回写」，跨不过删除后的身份变化 ⇒ `selectFirst`/`body()`/`ownText()`/`getAllElements()`/`attr(k,v)` 设值/改后读 `html()` 全线失效（真实源脚本这 6 步全用）。改为**宿主活节点 + nid**（新 `core/src/selector/jsoup-dom.ts`），L1 直连、worker 经 RPC 指同一份 ⇒ 两条路径零漂移。真数据：次元小镇真实页 L1/worker 均 3446 字且**逐字一致** | ✅ `22:1x` |
-| **`#334`** | 听友FM 正文直出 404 JSON —— 站点侧文章真实 404（`/albums/9333527206` 实测 404 + `Page not found` JSON），但**引擎把 >=400 响应体当正文下发**（应抛 NETWORK 错误）⇒ 整类：content 链路 HTTP 状态码拦截 | ⬜ 待办 |
+| **`#334`** | 听友FM 正文直出 404 JSON —— **引擎缺陷（整类修）**：content 链路不校验 HTTP 状态码 ⇒ 站点真 404 的文章被当正文下发，而源的 `@js:` 兜底普遍写 `if (!m) return raw` ⇒ 整页错误页直出（比上游还糟，上游规则取空至少是空白）。修：RSS `fetchText(requireOk)` + legado `content()` 正文页闸门 ⇒ >=400 抛 NETWORK（带状态码）；**只拦正文页**首页（列表/发现/登录的非 2xx 仍按上游语义交给规则；追页失败跳过不中断整篇） | ✅ `22:3x` |
 | **`#335`** | **RSS 交互重构**：实际 RSS 无「详情页」中间态 —— ① 单文章/网页型源（全版本汇总、源仓库、XH发布页）源列表点击**直达阅读页**；② 内容卡片点击直达阅读页（跳过详情）；③ 正文 HTML 支持页内跳转/返回（极简浏览器：iframe 内链接不跳系统浏览器） | ⬜ 待办（大） |
 | **`#336`** | 阅读·全版本汇总：阅读界面内链接**跳新标签** ⇒ 应全部页内打开（`target=_blank`/`window.open` 拦截改页内导航）；XH发布页 `legado://import/bookSource?src=…` 链接 ⇒ 允许**唤起书源导入** | ⬜ 待办（随 #335） |
 | **`#337`** | 首页「继续阅读」封面尺寸不一致（截图：两卡封面高宽比不同，一张被裁切/拉伸）⇒ 封面容器统一宽高比 | ⬜ 待办 |

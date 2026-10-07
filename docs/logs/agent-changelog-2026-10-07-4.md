@@ -66,3 +66,18 @@ return content.html();                                   // ⑥ 改完再读
 9. ★★ **站点限流 403 会伪装成「源坏了」**：dimtown 首次 200、连发即 403 ⇒ 探针必须**落盘缓存**抓到的页面，
    否则每次重跑都要再赌一次限流窗口。
 10. ★**双栈 DNS 挂死（#332）复现**：同一脚本不带 `NODE_OPTIONS=--no-network-family-autoselection` 时连 403 都拿不到（连接超时）。
+
+## #334：content 链路 HTTP >=400 闸门（听友FM 直出 404 JSON）
+
+**归因**：站点侧文章确实 404（`/albums/9333527206`），但**引擎把错误页当正文下发**才是缺陷 ——
+源的 `@js:` 兜底普遍写 `if (!m) return raw;`（听友FM ruleContent 正是）⇒ 整页 404 JSON 直接显示给用户，
+而上游（`OkHttpUtils.kt:38`）虽也不抛，但规则取空 ⇒ 用户看到**空白**，不会看到错误页原文。
+
+**修法（整类，只拦正文页）**：
+- RSS `fetchText(..., { requireOk })`：`fetchContentPage` 首页传 true ⇒ >=400 抛 `NETWORK`（带状态码 + URL）。
+- legado `content()`：`fetchRuleUrl` 后判 `resp.status >= 400` ⇒ 抛 `NETWORK`（`rule: 正文页 HTTP 404`）。
+- **不拦**列表/发现/登录（非 2xx body 常被规则继续解析，拦了会把大量「0 条」变成「NETWORK」）；
+  追页（nextContentUrl）失败**跳过**、不中断整篇。
+
+**回归锁（4 条，含对偶防空转）**：RSS 404⇒NETWORK / RSS 同链路 200⇒正文（对偶）/ RSS 追页 404⇒只留首页 /
+legado 404⇒NETWORK + legado 200⇒正文（对偶）。rss **76**（+3）· legado **227**（+2）· typecheck 绿。
