@@ -207,7 +207,23 @@ const scrollerValue = computed<CatOption | null>(() => {
   const opt = g.options.find((o) => !o.header && o.value === b.value.active?.value);
   return opt ? { label: opt.name, rawLabel: opt.name, value: opt.value ?? '' } : null;
 });
-const activeCatLabel = computed(() => scrollerValue.value?.label ?? '未选分类');
+/**
+ * `#307` **单分类且无名 ⇒ 不渲染分类条**。
+ *
+ * 上游 `RssSortActivity.upFragmentsView`（`ui/rss/article/RssSortActivity.kt:386-401`）：
+ * `sortList.size == 1` 且名字为空时把 tabs **藏起来**（`tabsContainer.gone()`），标题用源名。
+ * RSS 源没配 `sortUrl` 时 `parseRssSortUrls` 正好回落到「一个无名分类 = 源地址」——
+ * 这里必须一样藏掉，否则会渲染出一枚**空白 chip**（旧版那枚假「最新」就是在这条路上现身的）。
+ */
+const soleUnnamedCat = computed(
+  () => scrollerCats.value.length === 1 && !scrollerCats.value[0]!.label.trim(),
+);
+const activeCatLabel = computed(() => {
+  const v = scrollerValue.value;
+  if (!v) return '未选分类';
+  // 无名分类（RSS 整源 = 一个无名分类）⇒ 工具条显示「全部」，别留一片空白
+  return v.label.trim() || '全部';
+});
 const restGroups = computed(() => b.value.filters.slice(1));
 /** legado 源有「分类代码」（exploreKinds）语义：分类只来自规则，无「全部」回退 */
 const isLegado = computed(() => kind.value === 'legado');
@@ -409,6 +425,23 @@ function avatarChar(name: string): string {
 function avatarClass(i: number): string {
   return 'av' + (i % 6);
 }
+/**
+ * `#307` **源图标**（用户口径）：「legado 订阅源有 `sourceIcon` 项，如果设置了，应加载该地址
+ * 指向图标；加载失败，或未设置：按我们目前的形式（首字母头像）」。
+ *
+ * 三态都在这里收口：`icon` 为空 / 曾经加载失败 ⇒ 返回空串 ⇒ 模板走首字母头像。
+ * 失败态要**记下来**（否则每次重渲染都会再打一次坏 URL，控制台刷满 404）。
+ */
+const iconFailed = ref<Set<string>>(new Set());
+function onIconError(id: string): void {
+  const next = new Set(iconFailed.value);
+  next.add(id);
+  iconFailed.value = next;
+}
+function srcIcon(s: { id: string; icon?: string }): string {
+  const url = String(s.icon ?? '').trim();
+  return url && !iconFailed.value.has(s.id) ? url : '';
+}
 function syncTime(): string {
   if (!b.value.loadedAt) return '—';
   const d = new Date(b.value.loadedAt);
@@ -541,7 +574,9 @@ let observer: IntersectionObserver | null = null;
 onMounted(async () => {
   // 「点外面收起分组下拉」的监听随组件走了（SourceGroupFilter 自己管生命周期）
   await st.loadMeta();
-  if (!isRss.value) disc.ensureLoaded(kind.value);
+  // `#307`：RSS 此前**被排除**在自动加载之外（`#156` 时引擎还没实现）—— 结果是进这一页
+  // 左栏空着、也不自动选源，用户得手点一个源才动。引擎已有「分类 + 列表」能力 ⇒ 同一条 ensureLoaded。
+  disc.ensureLoaded(kind.value);
   // 首屏：把已选中的源滚进可视区（源列表按 id 排序靠后时尤其明显），并把结果记为初始位置
   await nextTick();
   ensureSelectedVisible();
@@ -567,7 +602,9 @@ watch(sentinel, (el) => {
   if (observer && el) observer.observe(el);
 }, { flush: 'post' });
 watch(kind, () => {
-  if (!isRss.value) disc.ensureLoaded(kind.value);
+  // `#307`：RSS 此前**被排除**在自动加载之外（`#156` 时引擎还没实现）—— 结果是进这一页
+  // 左栏空着、也不自动选源，用户得手点一个源才动。引擎已有「分类 + 列表」能力 ⇒ 同一条 ensureLoaded。
+  disc.ensureLoaded(kind.value);
 });
 /**
  * **换源 / 换分类 → 滚动条回顶**（用户实测 2026-09-24：切分类后卡片重新加载了，
@@ -670,7 +707,16 @@ watch(
           :title="s.id"
           @click="pickSource(s.id)"
         >
-          <span class="avatar" :class="avatarClass(i)">{{ avatarChar(s.name || s.id) }}</span>
+          <!-- `#307` 源图标：设了 sourceIcon 就加载它；为空 / 加载失败 ⇒ 首字母头像（用户口径） -->
+          <img
+            v-if="srcIcon(s)"
+            class="avatar avatar-img"
+            :src="srcIcon(s)"
+            :alt="s.name || s.id"
+            loading="lazy"
+            @error="onIconError(s.id)"
+          />
+          <span v-else class="avatar" :class="avatarClass(i)">{{ avatarChar(s.name || s.id) }}</span>
           <div class="row-main">
             <div class="nm">
               {{ s.name || s.id }}
@@ -685,7 +731,7 @@ watch(
           <span class="cnt">{{ s.kind === 'maccms' ? 'CMS' : '源' }}</span>
         </div>
         <div v-if="!filteredSources.length" class="empty">
-          {{ isRss ? '暂无 RSS 源（RSS 引擎待接入）' : '没有匹配的源，去源管理导入' }}
+          {{ isRss ? '暂无 RSS 源 —— 去源管理导入订阅源 JSON' : '没有匹配的源，去源管理导入' }}
         </div>
       </div>
     </div>
@@ -736,9 +782,11 @@ watch(
         @recompute="disc.reloadCategories(kind)"
       />
 
-      <!-- ② 分类条：只显示当前分组的 url 型子分类（分组见 catGroups 注释） -->
+      <!-- ② 分类条：只显示当前分组的 url 型子分类（分组见 catGroups 注释）。
+           `#307`：只有一个**无名**分类（= RSS 源没配 sortUrl 的整源场景）时不渲染 —— 对齐上游
+           `upFragmentsView` 的 `tabsContainer.gone()`，避免一枚空白 chip。 -->
       <CategoryScroller
-        v-if="scrollerCats.length"
+        v-if="scrollerCats.length && !soleUnnamedCat"
         :categories="scrollerCats"
         :model-value="scrollerValue"
         :scope-key="b.sourceId + '@' + activeGroupIdx"
@@ -951,6 +999,8 @@ watch(
   display: flex; align-items: center; justify-content: center;
   font-weight: 800; font-size: 14px; color: #fff;
 }
+/* `#307` 源图标态：同尺寸同圆角，只换「内容」—— 白底兜住透明/浅色图标，避免与深色行融在一起 */
+.avatar-img { object-fit: contain; background: #fff; padding: 2px; }
 .av0 { background: linear-gradient(135deg, #3b2a6d, #6d2a3f); }
 .av1 { background: linear-gradient(135deg, #1f4d4a, #233a6e); }
 .av2 { background: linear-gradient(135deg, #6d2a3f, #5d4a1e); }

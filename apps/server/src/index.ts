@@ -297,6 +297,15 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
     id: s.id,
     kind: s.kind,
     name: s.name,
+    /**
+     * `#307` **源图标** —— 用户口径：「legado 订阅源有 `sourceIcon` 项，如果设置了，
+     * 应加载该地址指向图标；加载失败，或未设置：按我们目前的形式（首字母头像）」。
+     *
+     * ★ 字段出处（已核实，不猜测）：上游 `RssSource.sourceIcon`（`RssSource.kt:21`）。
+     *   `BookSource` **没有**图标字段（grep `Icon` 零命中）⇒ 书源这边恒空、走首字母头像。
+     *   前端只负责「有就显示、失败就回落」，不认上游字段名。
+     */
+    icon: str('sourceIcon'),
     state: s.state,
     addedAt: s.addedAt,
     group: str('bookSourceGroup') ?? str('group'),

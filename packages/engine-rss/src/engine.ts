@@ -39,6 +39,17 @@ import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
 import { parseRssByRule } from './parser/rss-rule';
 import { extractImageUrls, htmlToParagraphs } from './parser/html-text';
 import { buildFeedUrl, makeRssEnv, parseSourceHeaders, warnOnce } from './env';
+import { parseRssSortUrls, rssSortScript } from './sorts';
+
+/**
+ * 分类解析结果的**进程内缓存**（对齐上游 `RssSourceExtensions` 的 ACache，见 sorts.ts）。
+ *
+ * 为什么需要：`sortUrl` 是 `@js:` 型的源（本仓语料 5/31），那个脚本常常要去请求站点
+ * （`java.ajax`）才能算出分类串 —— 每翻一页都重跑一遍既慢又容易被站点限频。
+ * 键含 `sortUrl` 原文 ⇒ 用户改了规则自然失效，**不需要**额外的失效钩子。
+ * ⚠️ 只缓存「脚本真的跑出了内容」的结果：失败也缓存会把一次偶发网络问题当永久事实。
+ */
+const sortsCache = new Map<string, Array<{ name: string; url: string }>>();
 
 /** 章节 payload：列表阶段抓到的文章全量（content 阶段零请求即可回放） */
 interface ChapterPayload extends RssArticle {
@@ -112,6 +123,48 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   }
 
   /**
+   * 解析源的**分类列表**（对齐上游 `RssSource.sortUrls()`，见 sorts.ts 头注）。
+   *
+   *  - `sortUrl` 是 `@js:`/`<js>` 型 ⇒ 执行脚本得分类串（进程内缓存）；
+   *  - 否则直接用 `sortUrl` 原文；
+   *  - 一律走 `parseRssSortUrls` 切分，解析不出任何条目 ⇒ 回落「无名分类 = sourceUrl」。
+   *
+   * ⚠️ bindings **不传 java**（与 `buildFeedUrl` 同一教训：传了会遮蔽求值器的 java Proxy，
+   * 分类脚本里的 `java.ajax` 立刻变 `is not a function`）。
+   */
+  private async resolveSorts(
+    rule: RssSourceRule,
+    ctx: EngineContext,
+  ): Promise<Array<{ name: string; url: string }>> {
+    const script = rssSortScript(rule.sortUrl);
+    if (!script) {
+      return parseRssSortUrls(rule.sortUrl, rule.sourceUrl).map(([name, url]) => ({ name, url }));
+    }
+    const key = `${rule.sourceUrl}\u0000${rule.sortUrl}`;
+    const hit = sortsCache.get(key);
+    if (hit) return hit;
+    const env = makeRssEnv(ctx, rule, rule.sourceUrl);
+    let value: string | null = null;
+    try {
+      const r = await env.jsEval(script, {
+        source: env.sourceData ?? {},
+        baseUrl: rule.sourceUrl,
+        page: 1,
+        key: '',
+        result: '',
+      });
+      value = r == null ? null : String(r);
+    } catch (e) {
+      warnOnce(`sorts:${rule.sourceUrl}`,
+        `源 ${rule.sourceName || rule.sourceUrl} 的分类脚本执行失败（分类退化为「整源」）：${e instanceof Error ? e.message : String(e)}`);
+      value = null;
+    }
+    const sorts = parseRssSortUrls(value, rule.sourceUrl).map(([name, url]) => ({ name, url }));
+    if (value && value.trim()) sortsCache.set(key, sorts);
+    return sorts;
+  }
+
+  /**
    * 列表拉取 + 解析（default / 规则两路）。
    *
    * 翻页（`#306` 跨页通道）：
@@ -171,22 +224,40 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   // actions
   // ------------------------------------------------------------------
 
-  async home(_rule: RssSourceRule, _req: UnifiedRequest, _ctx: EngineContext): Promise<UnifiedListResult> {
-    // RSS 订阅源没有发现页分类（sortUrl 是单 feed，见类注释）——上游订阅入口直接进文章列表。
-    // 这里返回单分类让 UI 统一走 category → 文章列表。
+  /**
+   * 「发现页」= 源的**分类条**。
+   *
+   * ⚠️ 旧版这里硬编码 `[{ name: '最新', value: 'feed' }]` —— 那是**凭空注入的分类**：
+   * 上游 RSS 的分类**只来自源规则**（`sortUrl` 的多条 `名称::url`，或 `@js:` 动态生成，
+   * 见 `RssSourceExtensions.sortUrls()`）。对语料 24/31 个配了 `sortUrl` 的源，
+   * 那个假「最新」既掩盖了真分类，又让 category 拿到整段多行 sortUrl 当 URL 用 ⇒
+   * 请求打到一个含换行的非法地址 ⇒ 列表恒 0 条。
+   *
+   * 分类**不注入任何默认项**：源没配 `sortUrl` 时 `parseRssSortUrls` 回落到
+   * 「一个无名分类 = 源地址」（上游同），前端按「单分类无名 ⇒ 不渲染分类条」处理。
+   */
+  async home(rule: RssSourceRule, _req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    this.assertSupported(rule, ctx.trace.tail(20));
+    const sorts = await this.resolveSorts(rule, ctx);
     return {
       items: [],
       page: { page: 1, pageCount: 1, total: 0, hasMore: false },
-      filters: [{ name: '订阅', key: 'explore', options: [{ name: '最新', value: 'feed' }] }],
+      filters: [{ name: '分类', key: 'explore', options: sorts.map((s) => ({ name: s.name, value: s.url })) }],
     };
   }
 
   async category(rule: RssSourceRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
     this.assertSupported(rule, ctx.trace.tail(20));
     const page = req.page ?? 1;
-    const { articles, hasMore, nextUrl } = await this.listArticles(ctx, rule, rule.sortUrl ?? rule.sourceUrl, '订阅', {
+    // 选中的分类（`filters.explore` = home 给出的那条 url 模板）；没选 ⇒ 第一条（对齐上游首分类默认）
+    const sorts = await this.resolveSorts(rule, ctx);
+    const chosen = req.filters?.['explore'] || sorts[0]?.url || rule.sourceUrl;
+    const sortName = sorts.find((s) => s.url === chosen)?.name || rule.sourceName || '订阅';
+    const { articles, hasMore, nextUrl } = await this.listArticles(ctx, rule, chosen, sortName, {
       page,
       nextUrl: req.nextUrl,
+      // `chosen` 已是切分后的**单条 url**（不含「名称::」前缀）⇒ 不能再剥一次
+      stripSortPrefix: false,
     });
     return {
       items: articles.map((a) => this.articleToItem(a)),
@@ -258,9 +329,11 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       };
     }
 
-    // ② feed URL（或空 → 按 sortUrl 模板求值）
+    // ② feed URL（或空 → 按第一条分类的 url 模板求值）
     const page = req.page ?? 1;
-    const tpl = rule.sortUrl ?? rule.sourceUrl;
+    // 整源阅读（加书架后进详情）默认用**第一条分类**的 url —— 上游订阅入口也是从第一个分类进
+    const sorts = await this.resolveSorts(rule, ctx);
+    const tpl = sorts[0]?.url || rule.sourceUrl;
     let feedUrl = typeof req.id === 'string' && req.id.startsWith('http') ? req.id : '';
     if (!feedUrl) {
       try {

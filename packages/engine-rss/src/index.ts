@@ -6,4 +6,5 @@ export { detectRssSource, compileRssSource, type RssSourceRaw, type RssSourceRul
 export { parseRssDefaultXml, firstImageUrl, type RssArticle } from './parser/rss-xml';
 export { parseRssByRule, type RssRuleParseResult } from './parser/rss-rule';
 export { buildFeedUrl, makeRssEnv, parseSourceHeaders, warnOnce } from './env';
+export { parseRssSortUrls, rssSortScript, hasConfiguredSortUrl } from './sorts';
 export { htmlToParagraphs, extractImageUrls, fillUrlTemplate } from './parser/html-text';

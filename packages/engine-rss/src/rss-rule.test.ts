@@ -258,6 +258,39 @@ test('content：nextContentUrl 多条 ⇒ 并发追页（首后全页）', async
   assert.equal(c.paragraphs.length, 5);
 });
 
+test('content：ruleDescription 解析出的 description 直接作为正文（对齐上游 resolveRssReadLoadTarget 的 CachedContent 分支）', async () => {
+  // 用户口径：「最后的正文页面是可以由描述规则（ruleDescription）自定义的」。
+  // 上游 `resolveRssReadLoadTarget`（ReadRssViewModel.kt:46-59）第一优先就是
+  // `description 非空 ⇒ 直接用`——不再抓内容页。
+  const rule = compile({ ruleDescription: '.content@html' }); // 刻意**不配** ruleContent
+  const log: Array<{ url: string }> = [];
+  const engine = new RssEngine();
+  const c = await engine.content(
+    rule,
+    { action: 'content', id: JSON.stringify({ title: '甲', link: 'https://api.test/a1', description: '<p>描述即正文</p>' }) },
+    makeCtx(makeHttp({ '/a1': ART1 }, log as never)),
+  );
+  assert.deepEqual(c.paragraphs, ['描述即正文']);
+  // 防空转：既没去抓内容页，也就不会出 ART1 里的「正文第一段」
+  assert.ok(!log.some((e) => e.url === 'https://api.test/a1'), 'description 非空时不应再请求内容页');
+});
+
+test('content：ruleContent 为 `@js:` ⇒ 正文由用户代码生成（org.jsoup 桥可用）', async () => {
+  // 用户口径：「内容规则（ruleContent）也可以由用户代码生成的」。
+  // 语料实测：330 个 RSS 源里 62 个 ruleContent 是 `@js:` 型，主流写法正是
+  // `org.jsoup.Jsoup.parse(result).select(...)`（core 的 jsoup 桥已实现）。
+  const rule = compile({
+    ruleContent: '@js:\nvar doc = org.jsoup.Jsoup.parse(result);\nvar ps = doc.select(".content p");\nvar out = "";\nfor (var i = 0; i < ps.size(); i++) out += "<p>[JS]" + ps.get(i).text() + "</p>";\nout;',
+  });
+  const engine = new RssEngine();
+  const c = await engine.content(
+    rule,
+    { action: 'content', id: JSON.stringify({ title: '甲', link: 'https://api.test/a1' }) },
+    makeCtx(makeHttp({ '/a1': ART1 }, [])),
+  );
+  assert.deepEqual(c.paragraphs, ['[JS]正文第一段', '[JS]正文第二段']);
+});
+
 test('content：图片型（type=1）抓页后抽图', async () => {
   const imgs = `<html><body><div class="content"><img src="https://api.test/p1.jpg"><img src="https://api.test/p2.jpg"></div></body></html>`;
   const rule = compile({ ruleContent: '.content@html' });

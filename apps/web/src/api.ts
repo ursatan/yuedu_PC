@@ -43,6 +43,11 @@ export interface SourceInfo {
    */
   hasSearch?: boolean;
   /**
+   * `#307` **源图标 URL**（服务端 `publicSource` 取上游 `RssSource.sourceIcon`；
+   * 书源没有图标字段 ⇒ 恒空）。前端「有就显示、加载失败或为空回落首字母头像」。
+   */
+  icon?: string;
+  /**
    * `#237` **源类型**（内容形态，**不是**引擎 kind）：文本 / 音频 / 图片 / 文件 / 视频。
    * 来自上游 `BookSource.bookSourceType`（服务端已按 `mapKind` 口径映射好）。
    * ⚠️ 与 `kind` 正交：`kind` = 引擎（legado/maccms/demo），`sourceType` = 内容形态。

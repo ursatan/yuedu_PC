@@ -156,7 +156,13 @@ export function compileRssSource(raw: RssSourceRaw): RssSourceRule {
     // webView 深水区（enableJs/injectJs/startHtml/style/shouldOverrideUrlLoading）：
     // 第一批不实现 —— 有 startHtml/shouldOverrideUrlLoading 的源标记为 webViewOnly，
     // 引擎侧给出明确「不支持」提示而不是静默跑错。
-    webViewOnly: !raw.ruleArticles && (!!raw.startHtml || !!raw.shouldOverrideUrlLoading),
+    //
+    // ⚠️ `#307` 判据**必须含 `singleUrl`**：上游 `ReadRssViewModel.initData` 对
+    //   `ruleContent.isNullOrBlank() || rssSource.singleUrl == true` 直接 `loadUrl(sourceUrl)`
+    //   （webView 打开整页）。这类源（影用仓库、24凹凸 www.24ao.cc、每日大赛、阅读·全版本汇总、
+    //   源仓库(官方纯净)…）**没有列表规则**，本仓若仍当 RSS XML 解析，只会报
+    //   「列表解析为 0 条（非标准 RSS 2.0）」—— 那是**假诊断**（真相：这源本来就不是 feed）。
+    webViewOnly: !raw.ruleArticles && (raw.singleUrl === true || !!raw.startHtml || !!raw.shouldOverrideUrlLoading),
     raw,
   };
 }
