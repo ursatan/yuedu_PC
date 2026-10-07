@@ -36,6 +36,8 @@ import {
 } from './browser-login';
 import { createLayeredRenderer } from './renderer';
 import { SourceOverlay } from './source-overlay';
+// `#310` 能力事实（hasSearch / hasExplore）—— 抽成纯函数以便单测（见 src/source-caps.ts）
+import { computeHasSearch, computeHasExplore } from './source-caps';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
 import { resolveWebDist } from './web-dist';
 import { isHlsPlaylist, rewriteHlsPlaylist } from './hls';
@@ -324,22 +326,24 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
     // （`exploreUrl is not null and trim(exploreUrl) <> ''`）+ DAO「发现」查询的
     // `enabledExplore = 1 and hasExploreUrl = 1`。ruleExplore 只是解析规则，
     // 没有 exploreUrl 的源在 Legado 发现页里根本不出现。
-    hasExplore: s.kind === 'legado' ? Boolean((str('exploreUrl') ?? '').trim()) : true,
+    /**
+     * ⚠️ 上面这条是 `exploreEnabled`（**用户开关**），与 `hasExplore`（**能力事实**）正交。
+     *    RSS 订阅源**没有**发现开关（上游 `RssSource` 无 `enabledExplore`，见 `#310`），
+     *    前端据此不为它渲染滑块；同时发现页对 rss **不读** `exploreEnabled`
+     *    （`apps/web/src/utils/source-gate.ts` 的 `exploreUsable`）——
+     *    否则该值一旦被写脏，源会从发现页消失却没有任何开关能恢复。
+     *
+     * `#310`：判据已抽到 `./source-caps.ts`（`computeHasExplore`）以便单测。
+     */
+    hasExplore: computeHasExplore(s.kind, raw),
     /**
      * `#293` **是否具备搜索能力**（源列表的「搜索」滑块 / 🔍 按钮、发现页的 ⌕ 搜索按钮
      * 全部以它为准 —— 没有搜索规则的源点了也没结果，入口不该出现）。
      *
-     * ## 判据逐字对齐引擎（`engine-legado/src/engine.ts:1986`）
-     * `tpl = rule.searchUrl || rule.ruleSearch?.searchUrl || ''` —— 引擎就是这么取搜索
-     * 请求模板的，空模板 ⇒ 搜不出任何东西。所以这里用**同一个表达式**判，不另立标准。
-     * CMS（AppleCMS）与内置演示源恒可搜（它们的搜索请求是引擎按站点形态拼的，不依赖源里的 url）。
+     * `#310`：判据已抽到 `./source-caps.ts`（`computeHasSearch`），
+     * 含「补上 `rss` 分支」的完整依据 —— 那边有单测（`src/__tests__/source-caps.test.ts`）。
      */
-    hasSearch: s.kind === 'legado'
-      ? Boolean(
-        (str('searchUrl') ?? '').trim()
-        || String(((raw['ruleSearch'] ?? {}) as Record<string, unknown>)['searchUrl'] ?? '').trim(),
-      )
-      : true,
+    hasSearch: computeHasSearch(s.kind, raw),
     /**
      * `#237` **源类型**（文本 / 音频 / 图片 / 文件 / 视频）—— 发现页与规则工坊的筛选下拉要用。
      *
