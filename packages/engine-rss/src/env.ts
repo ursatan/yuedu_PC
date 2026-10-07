@@ -103,6 +103,18 @@ export function makeRssSourceStub(
       writeCache(o);
     },
     getVariable: () => (ctx.variables.get('sourceVariable') as string | undefined) ?? '',
+    /**
+     * ★ **bean 属性形态**（`#317`）：上游 Rhino 把 Java bean getter 暴露成同名属性
+     *   （`BaseSource.getVariable(): String` = `CacheManager.get(...) ?: ""` ⇒ **空串**，
+     *   `BaseSource.kt:337`）⇒ 源脚本写 `source.variable` **等价于** `source.getVariable()`。
+     *   本仓桩只有方法 ⇒ `source.variable` 是 `undefined` ⇒ `String(source.variable) || "默认"`
+     *   这类**防空写法**失效（`String(undefined)` = `"undefined"` 是 truthy）。
+     *   语料实证：`24凹凸`/`凹凸吧` 的搜索分类 `wd={{String(source.variable) || "美女"}}`
+     *   被我们渲染成 `wd=undefined`（真跑取证）。getter 保持活性（`setVariable` 后再读是新值）。
+     */
+    get variable() {
+      return (ctx.variables.get('sourceVariable') as string | undefined) ?? '';
+    },
     setVariable: (v: unknown) => ctx.variables.set('sourceVariable', String(v ?? '')),
     putVariable: (v: unknown) => ctx.variables.set('sourceVariable', String(v ?? '')),
     getHeaderMap: () => sourceHeaders(),

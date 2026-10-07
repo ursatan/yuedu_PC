@@ -108,8 +108,19 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       };
     }
     const issues: ValidationIssue[] = [];
-    if (rule.webViewOnly) {
-      issues.push({ level: 'warn', message: 'webView 型源（startHtml/shouldOverrideUrlLoading），本引擎暂不支持' });
+    // `#317`：webView 专属字段**只注记、不门控**（上游对它们没有「整源不支持」语义）。
+    const wv = rule.webViewFeatures;
+    const wvNames = [
+      wv.startHtml && 'startHtml',
+      wv.shouldOverrideUrlLoading && 'shouldOverrideUrlLoading',
+      wv.injectJs && 'injectJs',
+      wv.preloadJs && 'preloadJs',
+    ].filter(Boolean) as string[];
+    if (wvNames.length) {
+      issues.push({
+        level: 'warn',
+        message: `源声明了 webView 专属字段（${wvNames.join('/')}）：本引擎不执行页面内 JS 与跳转拦截，列表/正文按非 webView 通路解析`,
+      });
     }
     return { ok: true, rule, issues };
   }
@@ -118,23 +129,55 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   // 私有：feed 列表拉取 + 解析
   // ------------------------------------------------------------------
 
-  private assertSupported(rule: RssSourceRule, trace: TraceEntry[]): void {
-    if (rule.webViewOnly) {
-      throw err('UNSUPPORTED_ACTION', 'parse', rule.sourceUrl,
-        '该订阅源为 webView 型（startHtml/shouldOverrideUrlLoading），本引擎暂不支持', undefined, trace);
+  /**
+   * 单 URL 源的 URL（`#317`，对齐上游 `RssViewModel.getSingleUrl:48-70`）。
+   *
+   * 上游三条分支：`sortUrl` 空 ⇒ `sourceUrl`；`<js>`/`@js:` ⇒ 先求值取结果；否则原文。
+   * 拿到串后：含 `::` ⇒ 取 `::` 之后那段（即 `名称::url` 的 url）。
+   *
+   * ⚠️ **两处有意收窄上游的怪异行为**（都会写进测试）：
+   *   ① 上游对多条目 `sortUrl` 用 `split("::")[1]` ⇒ 会连带后面的条目（`urlA\nB::urlB`）；
+   *      本仓用 `parseRssSortUrls` 取**第一条的 url**（意图等价、结果干净）。
+   *   ② 上游在脚本求值结果为空时**保留脚本原文当 URL**（把 `<js>…` 当地址发出去）；
+   *      本仓回落 `sourceUrl`。
+   */
+  private async resolveSingleUrl(rule: RssSourceRule, ctx: EngineContext): Promise<string> {
+    const rawSort = (rule.sortUrl ?? '').trim();
+    if (!rawSort) return rule.sourceUrl;
+    const script = rssSortScript(rawSort);
+    if (script) {
+      const env = makeRssEnv(ctx, rule, rule.sourceUrl);
+      try {
+        const r = await env.jsEval(script, {
+          source: env.sourceData ?? {},
+          baseUrl: rule.sourceUrl,
+          page: 1,
+          key: '',
+          result: '',
+        });
+        const s = r == null ? '' : String(r).trim();
+        if (s) return parseRssSortUrls(s, rule.sourceUrl)[0]?.[1] || rule.sourceUrl;
+      } catch (e) {
+        warnOnce(`singleurl:${rule.sourceUrl}`,
+          `源 ${rule.sourceName || rule.sourceUrl} 的单 URL 脚本执行失败，回落源地址：${e instanceof Error ? e.message : String(e)}`);
+      }
+      return rule.sourceUrl;
     }
+    return parseRssSortUrls(rawSort, rule.sourceUrl)[0]?.[1] || rule.sourceUrl;
   }
 
   /**
-   * 动作入口的公共前处理（`#314`）：① 能力门控；② **prime 源级登录态**。
+   * 动作入口的公共前处理（`#314`）：**prime 源级登录态**。
    *
    * 为什么必须 prime：hub 注入的 `ctx.loginInfo` 只覆盖**本次进程内**保存过的值
    * （`sourceLoginInfo` 是内存 Map，启动时不从 storage 水合，且 `makeContext` 每请求新建
    * variables store）⇒ 不 prime 就会「重启后登录态丢失」。Legado 由 `primeSourceState` 做这件事。
    * 读回后 `source.getLoginInfoMap()`（= `source-login.ts` 的 `readLoginInfo`）会与 ctx 那份合并。
+   * ★ `#317`：`rule` 参数保留（签名稳定），但**不再做整源能力门控**。
    */
-  private async prepare(rule: RssSourceRule, ctx: EngineContext): Promise<void> {
-    this.assertSupported(rule, ctx.trace.tail(20));
+  private async prepare(_rule: RssSourceRule, ctx: EngineContext): Promise<void> {
+    // `#317`：这里**不再**做整源门控（旧 `assertSupported` 会把带 webView 字段的源整源拒掉，
+    // 含带 `startHtml` 的完整列表源）。能力边界改为注记（见 `compile` 的 `issues`）。
     try {
       const info = await ctx.storage.get(LOGIN_INFO_PREFIX + ctx.sourceId);
       if (info) ctx.variables.set('__loginInfo', info);
@@ -307,6 +350,16 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
    */
   async home(rule: RssSourceRule, _req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
     await this.prepare(rule, ctx);
+    // `#317` 单 URL 源：上游 `RssFragment.openRss` **不进分类列表**，直接把 URL 当一篇文章打开。
+    // 本仓映射为「一个无名分类（= 那个 URL）」，前端沿用「单分类无名 ⇒ 不渲染分类条」的既有约定。
+    if (rule.singleUrlOnly) {
+      const url = await this.resolveSingleUrl(rule, ctx);
+      return {
+        items: [],
+        page: { page: 1, pageCount: 1, total: 0, hasMore: false },
+        filters: [{ name: '分类', key: 'explore', options: [{ name: '', value: url }] }],
+      };
+    }
     const sorts = await this.resolveSorts(rule, ctx);
     return {
       items: [],
@@ -318,6 +371,22 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   async category(rule: RssSourceRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
     await this.prepare(rule, ctx);
     const page = req.page ?? 1;
+    // `#317` 单 URL 源：列表恒 **1 篇**（标题 = 源名，link = URL），正文交给 `content` 的
+    // `renderArticle` 通路（上游 `loadUrl`）。`p.link` 有值 ⇒ 既有分支天然可用。
+    if (rule.singleUrlOnly) {
+      const url = (req.filters?.['explore'] as string | undefined) || (await this.resolveSingleUrl(rule, ctx));
+      const title = rule.sourceName || rule.sourceUrl;
+      return {
+        items: [{
+          id: '0',
+          kind: 'article',
+          title,
+          layout: 'text-row',
+          payload: { link: url, title } satisfies Pick<RssArticle, 'link' | 'title'>,
+        }],
+        page: { page: 1, pageCount: 1, total: 1, hasMore: false },
+      };
+    }
     // 选中的分类（`filters.explore` = home 给出的那条 url 模板）；没选 ⇒ 第一条（对齐上游首分类默认）
     const sorts = await this.resolveSorts(rule, ctx);
     const chosen = req.filters?.['explore'] || sorts[0]?.url || rule.sourceUrl;

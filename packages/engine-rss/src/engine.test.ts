@@ -34,14 +34,27 @@ test('compile：默认值对齐上游主构造器（type=0 / articleStyle=0 / en
   assert.equal(r.enabled, true);
   assert.equal(r.enabledCookieJar, true);
   assert.equal(r.ruleArticles, null);
-  assert.equal(r.webViewOnly, false);
+  assert.equal(r.singleUrlOnly, false);
+  assert.deepEqual(r.webViewFeatures, { startHtml: false, shouldOverrideUrlLoading: false, injectJs: false, preloadJs: false });
 });
 
-test('compile：无 startHtml 的无规则源不是 webViewOnly；有 startHtml 且无规则才是', () => {
-  const a = compileRssSource({ sourceUrl: 'https://a.com', sourceName: 'a' } as RssSourceRaw);
-  assert.equal(a.webViewOnly, false);
-  const b = compileRssSource({ sourceUrl: 'https://b.com', sourceName: 'b', startHtml: '<html/>' } as RssSourceRaw);
-  assert.equal(b.webViewOnly, true);
+// ★ `#317` 旧锁已反转：`#307` 的 `webViewOnly` 把「无 ruleArticles 且有 webView 字段」判整源拒绝。
+//   上游（逐行核实）没有这个门控：`startHtml`/`shouldOverrideUrlLoading` 只作用于渲染层
+//   （`ReadRssActivity.loadStartHtml` / 页面内跳转拦截），`singleUrl` 是「单 URL 源」能力位
+//   （`RssFragment.openRss:183` → `getSingleUrl` → `ReadRssActivity.start`）。
+test('compile：webView 字段只进 webViewFeatures 注记（不门控）；singleUrl ⇒ singleUrlOnly', () => {
+  const withStartHtml = compileRssSource({ sourceUrl: 'https://b.com', sourceName: 'b', startHtml: '<html/>' } as RssSourceRaw);
+  assert.equal(withStartHtml.webViewFeatures.startHtml, true);
+  assert.equal(withStartHtml.singleUrlOnly, false); // 有 startHtml ≠ 单 URL 源（两回事）
+
+  const single = compileRssSource({ sourceUrl: 'https://www.24ao.cc', singleUrl: true } as RssSourceRaw);
+  assert.equal(single.singleUrlOnly, true); // 上游语义：把它当「一篇文章」打开
+  assert.deepEqual(single.webViewFeatures, { startHtml: false, shouldOverrideUrlLoading: false, injectJs: false, preloadJs: false });
+
+  const both = compileRssSource({ sourceUrl: 'https://c.com', singleUrl: true, shouldOverrideUrlLoading: 'js', injectJs: 'x' } as RssSourceRaw);
+  assert.equal(both.singleUrlOnly, true);
+  assert.equal(both.webViewFeatures.shouldOverrideUrlLoading, true);
+  assert.equal(both.webViewFeatures.injectJs, true);
 });
 
 test('语料实测：330 个 RSS 源 detect 全命中、compile 不抛', () => {

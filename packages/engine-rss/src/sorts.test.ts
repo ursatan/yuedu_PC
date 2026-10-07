@@ -153,11 +153,54 @@ test('home/category：无 sortUrl ⇒ 无名单分类（url = sourceUrl），不
   assert.equal(cat.items.length, 2);
 });
 
-test('singleUrl 且无列表规则 ⇒ webViewOnly：明确「不支持」而不是当 RSS 报「0 条」', () => {
+// ★ `#317` 旧锁已反转：上游对 `singleUrl` 源是「当一篇文章打开」（`RssFragment.openRss:183`），
+//   不是整源拒绝；且 `startHtml` 只作用于渲染层、不影响列表解析。
+test('singleUrl ⇒ singleUrlOnly（能力位）；webView 字段只进注记（不门控）', () => {
   // 真实语料：24凹凸（https://www.24ao.cc）singleUrl=true、无 ruleArticles
   const rule = compile({ sourceUrl: 'https://www.24ao.cc', singleUrl: true });
-  assert.equal(rule.webViewOnly, true);
-  // 有列表规则的源不受 singleUrl 字段影响
+  assert.equal(rule.singleUrlOnly, true);
+  // 有列表规则的源不受 singleUrl 字段影响（语料 0 源同时配两者，此条是行为护栏）
   const rss = compile({ sourceUrl: 'https://x.test', singleUrl: true, ruleArticles: '.a' });
-  assert.equal(rss.webViewOnly, false);
+  assert.equal(rss.singleUrlOnly, true);
+  assert.equal(rule.webViewFeatures.startHtml, false);
+  // 有 startHtml 的完整列表源（语料：📖Lofter）不再被整源拒
+  const lofterLike = compile({ sourceUrl: 'https://l.test', startHtml: '<html/>', ruleArticles: '.a' });
+  assert.equal(lofterLike.webViewFeatures.startHtml, true);
+  assert.equal(lofterLike.singleUrlOnly, false);
+});
+
+// ---------------------------------------------------------------------------
+// `#317` 单 URL 源的通路（对齐上游 RssFragment.openRss:183 + RssViewModel.getSingleUrl:48-70）
+// ---------------------------------------------------------------------------
+
+test('`#317` 单 URL 源：home 给「无名分类 = `::` 后段」，且不发任何列表请求', async () => {
+  const rule = compile({ sourceUrl: 'https://www.24ao.cc', sourceName: '24凹凸', singleUrl: true, sortUrl: '首页::https://www.24ao.cc/home' });
+  const log: string[] = [];
+  const home = await new RssEngine().home(rule, { action: 'home' } as never, makeCtx(makeHttp({}, log)));
+  const f0 = (home.filters ?? [])[0] as { options?: Array<{ name: string; value: string }> } | undefined;
+  assert.equal(f0?.options?.length, 1);
+  // 上游 getSingleUrl：含 `::` ⇒ 取第二段
+  assert.equal(f0?.options?.[0]?.name, '');
+  assert.equal(f0?.options?.[0]?.value, 'https://www.24ao.cc/home');
+  // ★ 防空转对偶：上游 `openRss` 对 singleUrl 源**根本不进列表** ⇒ 这里也不该发请求
+  assert.equal(log.length, 0);
+});
+
+test('`#317` 单 URL 源：category 恒 1 篇（title=源名、link=URL），不发列表请求', async () => {
+  const rule = compile({ sourceUrl: 'https://legado.erchuang.online/', sourceName: '阅读 · 全版本汇总', singleUrl: true });
+  const log: string[] = [];
+  const cat = await new RssEngine().category(rule, { action: 'category', page: 1 } as never, makeCtx(makeHttp({}, log)));
+  assert.equal(cat.items.length, 1);
+  assert.equal(cat.items[0]!.title, '阅读 · 全版本汇总');
+  // sortUrl 空 ⇒ 回落 sourceUrl（上游 getSingleUrl 的第三条分支）
+  assert.equal((cat.items[0]!.payload as { link?: string }).link, 'https://legado.erchuang.online/');
+  assert.equal((cat.page as { hasMore?: boolean }).hasMore, false);
+  assert.equal(log.length, 0);
+});
+
+test('`#317` 单 URL 源：sortUrl 是 `@js:` ⇒ 先求值再取 URL（对齐 getSingleUrl）', async () => {
+  const rule = compile({ sourceUrl: 'https://s.test', sourceName: 'S', singleUrl: true, sortUrl: '@js: "A::https://s.test/real"' });
+  const cat = await new RssEngine().category(rule, { action: 'category', page: 1 } as never, makeCtx(makeHttp({}, [])));
+  assert.equal(cat.items.length, 1);
+  assert.equal((cat.items[0]!.payload as { link?: string }).link, 'https://s.test/real');
 });

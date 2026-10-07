@@ -218,6 +218,15 @@ function makeSourceStub(
      */
     getVariable: () =>
       (ctx.variables.get('sourceVariable') as string | undefined) ?? '',
+    /**
+     * ★ **bean 属性形态**（`#317`）：上游 Rhino 把 bean getter 暴露成同名属性
+     * （`BaseSource.getVariable()` = `CacheManager.get(...) ?: ""` ⇒ **空串**），
+     * 源脚本 `source.variable` **等价于** `source.getVariable()`。缺了它，
+     * `String(source.variable) || "默认"` 的防空写法会拿到 `"undefined"`（truthy）⇒ 兜底失效。
+     */
+    get variable() {
+      return (ctx.variables.get('sourceVariable') as string | undefined) ?? '';
+    },
     setVariable: (v: unknown) => {
       ctx.variables.set('sourceVariable', String(v));
     },

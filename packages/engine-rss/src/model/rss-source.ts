@@ -128,8 +128,34 @@ export interface RssSourceRule {
    */
   loginUrl: string | null;
   loginUi: string | null;
-  /** webView 类字段：本仓第一批不实现，只保留声明（能力门控见 engine.ts 注释） */
-  webViewOnly: boolean;
+  /**
+   * **单 URL 源**（上游 `RssSource.singleUrl`）—— `#317` 新增，**它是能力位、不是 webView**。
+   *
+   * 上游语义（逐行核实，别按名字猜）：
+   *   · `RssFragment.openRss:183` → `if (rssSource.singleUrl) viewModel.getSingleUrl(...)` →
+   *     `ReadRssActivity.start(..., url)` ⇒ **把该源当成「一篇文章」直接打开**，**从不请求列表**；
+   *   · `RssViewModel.getSingleUrl:48-70`：`sortUrl` 非空 → `<js>`/`@js:` 先求值；含 `::` 取第二段；
+   *     否则整段；`sortUrl` 空 ⇒ 用 `sourceUrl`；
+   *   · `ReadRssViewModel:127`：`ruleContent.isNullOrBlank() || rssSource?.singleUrl == true` ⇒ `loadUrl`（正文走 webView）。
+   * ⇒ 本仓对应实现 = 列表恒 **1 篇**（link = 上面求出的 url）、正文走既有 `renderArticle` 通路。
+   */
+  singleUrlOnly: boolean;
+  /**
+   * webView 专属字段的**能力注记**（`#317`）——
+   * ⚠️ **它不是整源门控**。上游没有「有 webView 字段 ⇒ 不支持该源」这个概念：
+   *   · `startHtml`（webView 起始页）只用于 `ReadRssActivity.loadStartHtml`（打开**文章**时）；
+   *   · `shouldOverrideUrlLoading`（页面内跳转拦截）只影响 webView 内的导航；
+   *   · `injectJs`/`preloadJs` 只在渲染正文时注入。
+   *   四者**都不影响列表解析**。旧实现（`#307`）把「无 ruleArticles 且有这些字段之一」判
+   *   `webViewOnly` 并**整源拒绝** ⇒ 连 `📖Lofter`（有完整 `ruleArticles`，只因带 `startHtml`）
+   *   都被整源拒掉。`#317` 按上游拆开：列表照常解析，只在响应里**注记**能力边界。
+   */
+  webViewFeatures: {
+    startHtml: boolean;
+    shouldOverrideUrlLoading: boolean;
+    injectJs: boolean;
+    preloadJs: boolean;
+  };
   raw: RssSourceRaw;
 }
 
@@ -164,16 +190,18 @@ export function compileRssSource(raw: RssSourceRaw): RssSourceRule {
     // 登录字段（`#314`）：上游 RssSource 继承 BaseSource 的 loginUrl/loginUi
     loginUrl: raw.loginUrl?.trim() || null,
     loginUi: raw.loginUi?.trim() || null,
-    // webView 深水区（enableJs/injectJs/startHtml/style/shouldOverrideUrlLoading）：
-    // 第一批不实现 —— 有 startHtml/shouldOverrideUrlLoading 的源标记为 webViewOnly，
-    // 引擎侧给出明确「不支持」提示而不是静默跑错。
-    //
-    // ⚠️ `#307` 判据**必须含 `singleUrl`**：上游 `ReadRssViewModel.initData` 对
-    //   `ruleContent.isNullOrBlank() || rssSource.singleUrl == true` 直接 `loadUrl(sourceUrl)`
-    //   （webView 打开整页）。这类源（影用仓库、24凹凸 www.24ao.cc、每日大赛、阅读·全版本汇总、
-    //   源仓库(官方纯净)…）**没有列表规则**，本仓若仍当 RSS XML 解析，只会报
-    //   「列表解析为 0 条（非标准 RSS 2.0）」—— 那是**假诊断**（真相：这源本来就不是 feed）。
-    webViewOnly: !raw.ruleArticles && (raw.singleUrl === true || !!raw.startHtml || !!raw.shouldOverrideUrlLoading),
+    // 单 URL 源（`#317`）——上游 `singleUrl` 的语义见接口上的注释。
+    singleUrlOnly: raw.singleUrl === true,
+    // webView 专属字段：**注记**（不门控）。旧实现（`#307`）把这里当成整源门控，
+    // 依据只读到上游的一半（`ReadRssViewModel.initData` 的 loadUrl 分支），
+    // 漏了「`singleUrl` 分支在 `RssFragment.openRss` 里根本不进列表」与
+    // 「`startHtml`/`shouldOverrideUrlLoading` 只作用于渲染层」⇒ 误拒了带 `startHtml` 的列表源。
+    webViewFeatures: {
+      startHtml: !!raw.startHtml,
+      shouldOverrideUrlLoading: !!raw.shouldOverrideUrlLoading,
+      injectJs: !!raw.injectJs,
+      preloadJs: !!raw.preloadJs,
+    },
     raw,
   };
 }
