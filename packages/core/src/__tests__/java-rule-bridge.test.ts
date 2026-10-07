@@ -24,6 +24,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AnalyzeRule } from '../selector/analyze';
 import { createHybridJsEvaluator, createJsEvaluator } from '../selector/js';
+import { makeRuleBridge as makeRuleBridgeCore } from '../selector/rule-bridge';
 import { createWorkerSandboxPool } from '../sandbox/worker-pool';
 import { createVariableStore } from '../store';
 
@@ -56,29 +57,18 @@ function makeL1() {
 }
 
 /**
- * 规则桥的**测试替身** —— 与引擎 `makeEnv` 注入的 `ruleBridge` 同构：
- * 用 core 自己的 `AnalyzeRule` 求值，再把结果转成可序列化描述符。
+ * 规则桥的**测试替身** —— `#313` 起直接复用 core 的唯一实现。
  *
- * 为什么测试要自己造一份而不是直接用引擎的：这一层的职责边界就是「宿主提供求值能力、
- * worker 只做描述符→活列表的重建」，用同构替身能证明**边界契约**本身成立。
+ * 之前这里自己写了一份同构实现，与 `engine-legado` / `engine-rss` 的实现**三处并存**；
+ * 给桥加第三个 op（`'object'`，对齐上游 `getElement`）时，三处的参数类型当场对不上
+ * （typecheck 直接报 `Type '"object"' is not assignable to type '"elements" | "strings"'`）
+ * —— 那次漂移就是这次收敛成 `selector/rule-bridge.ts` 的起因。
  */
-function makeRuleBridge(variables: ReturnType<typeof createVariableStore>) {
-  return async (op: 'elements' | 'strings', rule: string, content: string) => {
-    const ar = new AnalyzeRule({ variables } as never).setContent(content, 'https://t.test');
-    if (op === 'strings') return await ar.getStringList(rule);
-    const els = (await ar.getElements(rule)) as unknown[];
-    const arr = Array.isArray(els) ? els : [els];
-    return arr.filter((x) => x != null).map((n) => {
-      const el = n as { outerHTML?: string; innerHTML?: string; textContent?: string };
-      return {
-        outerHTML: String(el.outerHTML ?? JSON.stringify(n)),
-        innerHTML: String(el.innerHTML ?? ''),
-        text: String(el.textContent ?? JSON.stringify(n)),
-        attrs: {},
-      };
-    });
-  };
-}
+const makeRuleBridge = (variables: ReturnType<typeof createVariableStore>) =>
+  makeRuleBridgeCore({
+    env: () => ({ variables } as never),
+    baseUrl: 'https://t.test',
+  });
 
 /** 池销毁（测试收尾，避免 worker 泄漏） */
 function destroyPool(pool: unknown): Promise<void> {
@@ -132,23 +122,28 @@ test('类V：`java.getElements` 与 TS 侧直接求值必须一致（防再次�
 });
 
 /**
- * `#313`（2026-10-07 登记）：**已知偏离上游，故意保留** —— 这条锁把偏离摆在明面上。
+ * `#313`（2026-10-07 立项 → 同日交付）：`java.getElement` 必须实现上游的**两种**返回形态。
  *
  * 上游事实（逐行核实）：`AnalyzeRule.kt:895` `bindings["java"] = this` ⇒ 源脚本里的 `java`
- * 就是 `AnalyzeRule` 本体，`java.getElement(rule)` == `AnalyzeRule.getElement(rule)`（`:384`）
- * → Json 走 **`getObject`**（`ctx.read` 原文，对象也算命中）。
+ * 就是 `AnalyzeRule` 本体，`java.getElement(rule)` == `AnalyzeRule.getElement(rule)`（`:384-414`）：
+ *   · `Mode.Json`  → **`getObject`**（`ctx.read` 原文；对象 / 标量 / 数组**都算命中**）⇒ 返回**原值**
+ *   · `Mode.Css` / `Mode.XPath` → **`getElements`** ⇒ 返回**整个列表**（不是第 0 个！）
+ * 本仓旧实现「一律取 `getElements(...)[0]`」⇒ **错两处**。
  *
- * 本仓现状：`java.getElement` 桥走 `syncGetElements`（= `getList`，**只认数组**）⇒ 目标不是数组时返回空。
- * 为什么不就地改对：**worker 路径**（`worker-pool.ts` 的 `rpc('rule', {op:'elements'})`）也只有
- * `elements`／`strings` 两个 op ⇒ 单改同步侧会让 **L1 与 worker 分岔**。
+ * ⚠️ **旧锁已反转**（先例 `#108`：类W 的「必须留 L1」在 RPC 化后改成「必须真进 worker」）。
+ *    旧锁断言的是「对象目标返回空 + 桥与 `syncGetElements` 逐字一致」——那是「两侧一致地错」；
+ *    本条现在断言**正确语义**，并**另外**钉住 L1 / worker 不分岔。
  *
- * 影响面（179 源扫描）：真正的 `java.getElement(` 共 14 处 / 12 源，Json 目标**全是数组**
- * ⇒ 两种语义结果相同，现语料**零可观测差异**。
+ * 交付形态：`getElementTyped()` 返回 `{list, value}` 显式标记；桥的 op 从 `'elements'|'strings'`
+ * 扩到 `+'object'`，回传 `{kind:'nodes'|'value'}` —— **不能只靠返回值形状判**：
+ * 「Css 的元素列表」与「Json 的数组」在 JSON 里长得一模一样。
  *
- * ⚠️ 哪天把 `#313` 修了（加 `op:'element'` 并在两侧都走 getObject），**这条锁必须反过来改**
- * （旧锁反转是 `#108` 的先例：类W 的「必须留 L1」在 RPC 化后改成「必须真进 worker」）。
+ * ⚠️ 本仓 `RuleMode` 里 CSS 写作 **`'Default'`（没有 `'Css'` 成员）**，别照上游 `Mode.Css` 猜。
+ *
+ * 语料面（179 源扫描）：真 `java.getElement(` 共 14 处 / 12 源 —— 13 处 Json 目标**全是数组**、
+ * 1 处 Css。⇒ 旧语义在现语料零可观测差异；本锁的价值是把**两种形态都钉住**，防退回 `[0]`。
  */
-test('#313（已知偏离）：`java.getElement` 对「非数组」JSON 目标目前返回空 —— L1 与 worker 一致', () => {
+test('#313：`java.getElement` 是「两形态」—— Json 目标给原值、Css 目标给整个列表', () => {
   const { jsEval, ar } = makeL1();
   ar.setContent(JSON.stringify({ data: { bookInfo: { name: '书名A' } }, list: [{ t: 'a' }] }));
   // ⚠️ 判据必须用 `size()`：`bridgeDom` 对空数组返回的是 `bridgeList([])`，
@@ -156,22 +151,82 @@ test('#313（已知偏离）：`java.getElement` 对「非数组」JSON 目标�
   const probe = (rule: string) => JSON.parse(String(jsEval(
     `var g = java.getElement(${JSON.stringify(rule)}); ` +
       'JSON.stringify({size: g && g.size ? g.size() : -2, ' +
-      'len: g && g.length === undefined ? -1 : g.length, ' +
+      'isArr: Array.isArray(g), ' +
+      'name: g && g.get ? (g.get("bookInfo") || {}).name : null, ' +
       'first: g && g[0] ? g[0].t : null})',
     { $: '' },
-  ))) as { size: number; len: number; first: string | null };
-  // 对偶之一：**非数组**目标 —— 现状为空（上游 `getObject` 会命中原样对象）
-  assert.equal(probe('$.data').size, 0, '对象目标现状为空列表（#313：上游 getObject 会返回该对象）');
-  // 对偶之二：**数组**目标 —— 现状正常，这正是 13/14 处真实用法落在的形态
+  ))) as { size: number; isArr: boolean; name: string | null; first: string | null };
+  // 形态一：**非数组**的 JSON 目标 —— 必须返回**该对象本身**（旧实现返回空列表 ⇒ size 为 0）
+  const obj = probe('$.data');
+  assert.equal(obj.isArr, false, 'Json 目标不得被包成数组（上游 getObject 给原值）');
+  assert.equal(obj.size, 1, '必须拿到对象本身（键数 1）；旧实现在这里是 0');
+  assert.equal(obj.name, '书名A', '对象内容必须可读（Map API 的 get 也必须在）');
+  // 形态二：**数组**的 JSON 目标 —— 保留内容与 `.size()`（13/14 处真实用法落在这一形态）
   const arr = probe('$.list');
-  assert.equal(arr.size, 1, '数组目标必须正常（真实语料全在这一形态）');
+  assert.equal(arr.isArr, true, '数组目标仍是真数组');
+  assert.equal(arr.size, 1, '数组目标必须正常');
   assert.equal(arr.first, 'a', '数组元素内容必须保留');
-  // 与 TS 侧 `getElements` 逐字一致（= 桥就是 getList 语义，保证 L1/worker 不分岔）
+});
+
+test('#313：`java.getElement` 对 Css 目标返回**整个列表**（旧实现只给第 0 个）', () => {
+  const { jsEval, ar } = makeL1();
+  ar.setContent('<html><body><div class="c">甲</div><div class="c">乙</div></body></html>');
+  const out = JSON.parse(String(jsEval(
+    'var g = java.getElement("div.c"); ' +
+      'JSON.stringify({isArr: Array.isArray(g), ' +
+      'size: g && g.size ? g.size() : -2, ' +
+      'first: g && g[0] ? String(g[0].text()) : null, ' +
+      'all: g && g.size ? [String(g[0].text()), String(g[1].text())] : []})',
+    { $: '' },
+  ))) as { isArr: boolean; size: number; first: string | null; all: string[] };
+  assert.equal(out.isArr, true, 'Css 目标必须是可迭代列表（上游 Mode.Css → getElements 整个列表）');
+  assert.equal(out.size, 2, '必须给全部 2 个（旧实现取 [0] 只剩 1 个）');
+  assert.equal(out.first, '甲', '第 0 个内容');
+  assert.deepEqual(out.all, ['甲', '乙'], '第 1 个也必须在（证明确实是「整个列表」而非首元素）');
+  // 与 TS 侧 `getElements` **条数**一致（形态可能不同：一个给数组、一个给 Elements 桥）
   assert.equal(
-    jsEval('JSON.stringify(java.getElement("$.list"))', { $: '' }),
-    JSON.stringify(ar.syncGetElements('$.list')),
-    '桥必须与 syncGetElements 一致（保证 L1/worker 不分岔）',
+    (ar.syncGetElements('div.c') as unknown[]).length,
+    2,
+    '`java.getElement`(Css) 与 `getElements` 必须同条数',
   );
+});
+
+/**
+ * `#313` 的对偶面：**L1 与 worker 必须同形**。
+ *
+ * 旧锁的反面教训（`#313` 立项原因）：桥的同步侧与 worker 侧**都**用 `getList` 语义，
+ * 于是「一致地错」—— 测试全绿也说明不了对错。加 `op:'object'` 之后两侧都要实现上游的
+ * 两种形态；本条把「对象目标」这一形态在 **worker 路径**上钉住（L1 侧见上一条）。
+ */
+test('#313：worker 路径下 Json 对象目标同样拿到原值（与 L1 同形，不得分岔）', async () => {
+  const { pool, st } = countingPool(createWorkerSandboxPool({ size: 1 }));
+  const variables = createVariableStore();
+  const ev = createHybridJsEvaluator({
+    variables,
+    pool,
+    ruleBridge: makeRuleBridge(variables),
+    http: async () => ({ status: 200, headers: {}, body: 'x' }),
+  });
+  try {
+    const doc = JSON.stringify({ data: { bookInfo: { name: '书名A' } }, list: [{ t: 'a' }] });
+    const code =
+      `java.setContent(${JSON.stringify(doc)}); ` +
+      'var o = java.getElement("$.data"); var l = java.getElement("$.list"); ' +
+      'JSON.stringify({oIsArr: Array.isArray(o), oSize: o && o.size ? o.size() : -2, ' +
+      'oName: o && o.get ? o.get("bookInfo").name : null, ' +
+      'lIsArr: Array.isArray(l), lSize: l && l.size ? l.size() : -2})';
+    const out = JSON.parse(String(await Promise.resolve(ev(code, { $: '' })))) as {
+      oIsArr: boolean; oSize: number; oName: string | null; lIsArr: boolean; lSize: number;
+    };
+    assert.ok(st.evals > 0, '必须真的走 worker（若为 0 说明回落 L1，本条就空转了）');
+    assert.equal(out.oIsArr, false, 'worker 侧对象目标不得被包成数组');
+    assert.equal(out.oSize, 1, 'worker 侧必须拿到对象本身（键数 1）');
+    assert.equal(out.oName, '书名A', 'worker 侧对象内容必须可读');
+    assert.equal(out.lIsArr, true, 'worker 侧数组目标仍是真数组');
+    assert.equal(out.lSize, 1, 'worker 侧数组目标条数正确');
+  } finally {
+    await destroyPool(pool);
+  }
 });
 
 /**

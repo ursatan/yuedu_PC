@@ -30,6 +30,9 @@ import { join } from 'node:path';
 import type { VariableStore, WebRendererHook } from '../contract/engine';
 import { recordBlock } from '../diag/block-stats';
 import { parseHtml } from '../dom';
+// `#314`：源登录信息 map 的 Java-Map 方法补齐全场共用一份（非枚举 + 幂等），
+// 见 `source-login.ts` 头注 ②（上游 Rhino 对 java.util.Map 支持方括号与 .get 两种写法）。
+import { attachJsonMapMethods } from './json-map';
 import { syncRenderHtml } from '../net/render';
 import { prepareRequest } from '../net/url-prep';
 import { getVarValue } from './rule-analyzer';
@@ -1523,7 +1526,10 @@ const defaultSourceStub: Record<string, unknown> = {
   set: (_k: unknown, _v: unknown) => undefined,
   getVariable: () => '',
   setVariable: (_v: unknown) => undefined,
-  getLoginInfoMap: () => new Map<string, string>(), // Legado 返回 Java Map（源脚本 info.get(name)）
+  // Legado 返回 Java Map（源脚本 info.get(name) 与 info["name"] 都能用）。
+  // `#314`：从 `new Map()` 改成「纯对象 + 非枚举 Map 方法」—— 方括号是上游官方语义
+  // （`RhinoWrapFactory.kt:80-81` 桥接 java.util.Map），JS Map 会让 `info["键"]` 恒 undefined。
+  getLoginInfoMap: () => attachJsonMapMethods({}),
   getHeaderMap: () => ({}),
   getComment: () => '',
   putLoginHeader: (_h: unknown) => undefined,
@@ -1979,15 +1985,35 @@ export interface HybridEvalOptions extends JsEvalOptions {
    * `.select()/.attr()/.toArray()` 仍然可用（**只回一次性快照会让 `.select()` 一律失效**，
    * 那是另一种静默失败，评估文档里专门点过）。
    *
-   * `op='strings'` 时返回 `string[]`；`op='elements'` 时返回描述符数组。
+   * `op='strings'` 时返回 `string[]`；`op='elements'` 时返回描述符数组；
+   * `op='object'` 对应上游 `AnalyzeRule.getElement`（`:384-414`），按它的**两种**返回值分流（`#313`）：
+   *   · Css / XPath → `{kind:'nodes'}`（**整个 Elements 列表**，worker 侧重建活列表）；
+   *   · Json / Regex / Js → `{kind:'value'}`（**原值**，不再包成元素列表 —— 上游 `getObject` 直接给脚本）。
    * 不注入 → 返回空（与旧行为一致，不引入新的崩溃点）。
    */
-  ruleBridge?: (
-    op: 'elements' | 'strings',
-    rule: string,
-    content: string,
-  ) => Promise<Array<{ outerHTML: string; innerHTML: string; text: string; attrs: Record<string, string> }> | string[]>;
+  ruleBridge?: (op: 'elements' | 'strings' | 'object', rule: string, content: string) => Promise<RuleBridgeResult>;
 }
+
+/** 规则桥的元素描述符（worker 侧用 `__yueduJsoup().list()` 重建出「带 jsoup 方法的活列表」） */
+export interface RuleNodeDescriptor {
+  outerHTML: string;
+  innerHTML: string;
+  text: string;
+  attrs: Record<string, string>;
+}
+
+/**
+ * `op='object'`（= 上游 `AnalyzeRule.getElement`）的两条返回形态（`#313`）。
+ *
+ * ★ 必须显式带 `kind`：**「Css 的元素列表」与「Json 的数组」在 JSON 里长得一模一样**，
+ *   靠形状猜必然出错（见 MEMORY「同一判据写两处/靠形状推断必然漂移」）。
+ */
+export type RuleBridgeObjectResult =
+  | { kind: 'nodes'; list: RuleNodeDescriptor[] }
+  | { kind: 'value'; value: unknown };
+
+/** 规则桥返回值（三个 op 的并集） */
+export type RuleBridgeResult = RuleNodeDescriptor[] | string[] | RuleBridgeObjectResult;
 
 /** 宿主侧 RPC 处理：worker 的 java.ajax/webView → 全局 fetch（异步非阻塞）；getString → 规则桥 */
 async function hostRpc(
@@ -2444,8 +2470,10 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
       if (method === 'rule') {
         const a = (args ?? {}) as { op?: unknown; rule?: unknown; content?: unknown };
         const bridge = opts.ruleBridge;
-        const op: 'elements' | 'strings' = a.op === 'strings' ? 'strings' : 'elements';
-        if (!bridge) return []; // 未注入 → 空（旧行为，不崩）
+        // `#313`：新增 `'object'`（上游 `AnalyzeRule.getElement` 的两种返回值）。缺省仍是 `'elements'`。
+        const op: 'elements' | 'strings' | 'object' =
+          a.op === 'strings' ? 'strings' : a.op === 'object' ? 'object' : 'elements';
+        if (!bridge) return op === 'object' ? { kind: 'value', value: null } : []; // 未注入 → 空（旧行为，不崩）
         return bridge(op, String(a.rule ?? ''), String(a.content ?? ''));
       }
       /**

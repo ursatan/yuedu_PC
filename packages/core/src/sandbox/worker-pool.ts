@@ -388,25 +388,15 @@ function __yueduPrepareBindings(b) {
       getLoginHeader: () => call('getLoginHeader'),
       putLoginHeader: (v) => call('putLoginHeader', [v]),
       removeLoginHeader: () => call('removeLoginHeader'),
-      // Legado 返回 Java Map：脚本写 .get("账号")；同时兼容方括号与 put/size
-      getLoginInfoMap: () => {
-        const o = call('getLoginInfoMap') || {};
-        const wrapped = Object.assign(Object.create(null), o);
-        wrapped.get = (k) => (Object.prototype.hasOwnProperty.call(o, String(k)) ? String(o[String(k)]) : '');
-        wrapped.put = (k, v) => { o[String(k)] = String(v); return v; };
-        wrapped.containsKey = (k) => Object.prototype.hasOwnProperty.call(o, String(k));
-        wrapped.size = () => Object.keys(o).length;
-        return wrapped;
-      },
+      // Legado 返回 Java Map：方括号与 .get("账号") 都要能用（上游 Rhino 为 java.util.Map 做了桥接）。
+      // 复用与 JSON 绑定同一份注入源码 __yueduAttachJsonMap —— 它挂的方法是**非枚举**的，
+      // 否则 Object.keys(loginInfo) 会多出 get/put/size 等键（这是 2026-10-07 收敛前的旧写法）。
+      getLoginInfoMap: () => __yueduAttachJsonMap(Object.assign({}, call('getLoginInfoMap') || {})),
       // Legado BaseSource.kt:213 —— 返回 Java Map 或 null（书耽等源直接读它）
       getLoginHeaderMap: () => {
         const o = call('getLoginHeaderMap');
         if (!o || typeof o !== 'object') return null;
-        const wrapped = Object.assign(Object.create(null), o);
-        wrapped.get = (k) => (Object.prototype.hasOwnProperty.call(o, String(k)) ? String(o[String(k)]) : '');
-        wrapped.containsKey = (k) => Object.prototype.hasOwnProperty.call(o, String(k));
-        wrapped.size = () => Object.keys(o).length;
-        return wrapped;
+        return __yueduAttachJsonMap(Object.assign({}, o));
       },
       putLoginInfoMap: (m) => call('putLoginInfoMap', [m]),
       putVariable: (v) => call('putVariable', [v]),
@@ -636,10 +626,24 @@ async function handle(msg) {
       },
       getElement: (rule, mContent) => {
         var c = mContent === undefined || mContent === null ? ruleState.content : String(mContent);
-        var list = rpc('rule', { op: 'elements', rule: String(rule == null ? '' : rule), content: String(c) }) || [];
-        // Legado 语义：getElement 返回的是**全部匹配元素**（'Array.from(java.getElement(...))' 依赖），
-        // 不是「第一个」—— 名字有误导性，但对齐上游行为优先。
-        return __yueduJsoup().list(list, null, '');
+        /**
+         * [#313] 对齐上游 'AnalyzeRule.getElement'（AnalyzeRule.kt:384-414）的**两种**返回值 ——
+         *   · Css/XPath  -> 'getElements(rule)' = 整个 Elements 列表（重建活列表）；
+         *   · Json       -> 'getObject(rule)'   = **原值**（对象/标量/数组都算命中）；
+         *   · Regex/Js   -> 单值。
+         * 旧实现一律发 op='elements'（= 'getList'，只认数组）⇒ ① 'java.getElement("$.某对象")'
+         * 静默为空；② 即使命中数组也被包成「元素列表」，'java.getElement("$.data").field' 取不到字段。
+         * ⚠️ 所以**不能**再用 'Array.from(java.getElement(...))' 那句老注释当依据 —— 上游
+         * 只有 Css/XPath 分支才是列表。
+         * ⚠️ 本注释位于**模板串**内：禁反引号（写它会提前闭合模板串，且只报 Invalid character）。
+         */
+        var r = rpc('rule', { op: 'object', rule: String(rule == null ? '' : rule), content: String(c) });
+        if (r && r.kind === 'nodes') return __yueduJsoup().list(r.list, null, '');
+        // JSON 单值：挂 Java Map/List 方法（与宿主 attachJsonMapMethods **同一份注入源码**）——
+        // 上游 Json 分支给脚本的是 fastjson 的 JSONArray/JSONObject，脚本会写 .size() / .get(k)；
+        // 而 Map 方法是非枚举的、过不了 structuredClone，所以两侧各自挂一次。
+        if (r && r.kind === 'value') return __yueduAttachJsonMap(r.value);
+        return null;
       },
       // java.ajax/connect/post/get 一律经 httpRpcSpec（AnalyzeUrl 语义）；post 仅作默认 method
       ajax: (url) => httpRpcSpec(url),

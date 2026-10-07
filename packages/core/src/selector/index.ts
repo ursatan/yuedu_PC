@@ -12,9 +12,20 @@ export { xpathGetString, xpathGetStringList, xpathGetElements } from './xpath';
 export { jsonGetString, jsonGetList, jsonGetObject } from './jsonpath';
 export { regexGetString, regexGetElements, compileKotlinRegex } from './regex';
 export { createJsEvaluator, createHybridJsEvaluator, syncRenderEnabled, makeStrResponse, isStrResponse, readStrResponse, makeInfoMapBinding, normalizeRhinoSyntax, cloneableFieldsOf, curlSyncFetch, makeCacheOps } from './js';
+// `#313`：规则桥的唯一实现（两引擎 + 测试桩共用，消除三处重复）
+export { makeRuleBridge, describeRuleNode } from './rule-bridge';
+/**
+ * `#314`：JSON 绑定的「Java Map / List 方法」补齐（非枚举、幂等）—— 对**外可见**了。
+ * 为什么要导出：源登录信息 `getLoginInfoMap()` 在上游是 Java `MutableMap`，脚本里
+ * `map["键"]` 与 `map.get("键")` 都要能用 ⇒ 两个引擎的 source 桩都用这份实现挂方法，
+ * 而不是各自手写一套 `wrapped.get = …`（那样方法会变成**可枚举**，`Object.keys(map)` 会多出键）。
+ */
+export { attachJsonMapMethods } from './json-map';
 export { asImageStreamResult } from './image-bytes';
 // #160：缺省同步 HTTP（worker 版，不依赖子进程）+ curl 兜底与开关，单独导出以便诊断/测试
 export { defaultSyncFetch, workerSyncFetch, canUseWorkerSyncFetch, disposeSyncFetchWorker } from '../net/sync-fetch-worker';
 export type { CacheOps } from './js';
 export type { SyncHttpRequest, SyncHttpResponse } from './js';
 export type { StrResponseParts } from './js';
+// `#313`：规则桥的元素描述符与 `op='object'` 的两种返回形态（引擎实现 ruleBridge 时用）
+export type { RuleNodeDescriptor, RuleBridgeObjectResult, RuleBridgeResult } from './js';

@@ -795,33 +795,34 @@ export class AnalyzeRule {
         const s = selfOf();
         const ar = mContent !== undefined ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
         /**
-         * ⚠️ **已知偏离上游，故意保留（挂账 `#313`）** —— 别按直觉"顺手改对"。
+         * 上游依据（`#313` 收尾逐行核实）：`AnalyzeRule.kt:895` `bindings["java"] = this`
+         *   ⇒ 源脚本里的 `java` **就是 `AnalyzeRule` 本体**，所以
+         *   `java.getElement(rule)` == `AnalyzeRule.getElement(rule)`（`:384-414`）：
+         *     · Css / XPath → `getElements(rule)` = **整个 Elements 列表**（`:405-406`，不是第一个！）
+         *     · Json        → `getObject(rule)`  = **原值**（对象 / 标量 / 数组都能命中，`:404`）
+         *     · Regex       → 单值；Js → `evalJS` 的结果
+         *   ⇒ **不能统一按「元素列表」处理**：Json 命中的对象/数组必须原样交给脚本。
          *
-         * 上游事实（`#309` 收尾时逐行核实）：`AnalyzeRule.kt:895` `bindings["java"] = this`
-         *   ⇒ 源脚本里的 `java` 就是 `AnalyzeRule` 本体，所以 `java.getElement(rule)`
-         *   == `AnalyzeRule.getElement(rule)`（`:384`）→ **Json 走 `getObject`**（`ctx.read` 原文，
-         *   对象也算命中），而**不是** `getElements`（`:450`）的 `getList`（只认数组）。
-         *   这里用的 `syncGetElements` 是 `getList` 语义 ⇒ 目标不是数组时**返回空**。
+         * 旧实现的错法（两侧一致地错，所以更难发现）：这里与 worker 侧都用 `getElements`
+         *   （= `getList`，**只认数组**）⇒ `java.getElement('$.某对象')` 静默返回空；
+         *   而且即使命中数组，也会被 `bridgeDom` 包成"元素列表"，于是
+         *   `java.getElement('$.data').field` 这类写法取不到字段。
          *
-         * 为什么不在这里改：`java.getElement` 在 **worker 路径**上走
-         *   `worker-pool.ts` 的 `rpc('rule', {op:'elements'})`（`ruleBridge` 只有 `elements`／`strings`
-         *   两个 op）⇒ 同步侧单独改对会让 **L1 与 worker 结果分岔**，而"两条路径必须一致"
-         *   是本仓锁住的不变量（类W 缺陷面）。要真修得一起动：`js.ts` 的 ruleBridge 类型 +
-         *   `worker-pool.ts` 的 op 与重建 + `engine-legado`/`engine-rss` 两处 `ruleBridge`。
-         *
-         * 影响面（一次性语料扫描，179 源）：真正的 `java.getElement(` 共 14 处 / 12 源，
-         *   其中 13 处 Json 目标**全是数组**（`$.novels`／`$.series`／`$.illusts`／`$.data.list[*]`）
-         *   ⇒ `getObject` 与 `getList` 结果**相同**；唯一 Css 那处（起点小说 `.first()`）不进 Json 分支。
-         *   ⇒ 现语料下这个偏离**零可观测差异**，但"目标不是数组"时会静默归零。
-         *   回归锁：`packages/core/src/__tests__/java-rule-bridge.test.ts` §`#313`（修了必须反过来改）。
+         * 语料面（179 源）：真正的 `java.getElement(` 共 14 处 / 12 源 ——
+         *   13 处 Json 目标全是数组（`$.novels` / `$.series` / `$.illusts` / `$.data.list[*]`），
+         *   1 处 Css（起点小说 `.first()`）。回归锁：`__tests__/java-rule-bridge.test.ts` §`#313`。
          */
-        const all = ar.syncGetElements(String(rule ?? '')) as unknown[];
-        const els = all.filter(isNode) as Element[];
-        // ⚠️ 与 getElements 同一缺陷面（2026-09-22，缺陷类V）：JSONPath 取出的**对象数组**不是 DOM 节点，
-        //    此前被 `filter(isNode)` 全部滤掉 → 挂有 JSON 列表的源静默拿到 0 条。
-        //    没有 DOM 节点时改走 bridgeDom（它保留 JSON 对象数组的内容）。
-        if (els.length === 0) return bridgeDom(all);
-        return bridgeElementList(els);
+        const { list, value } = ar.syncGetElementTyped(String(rule ?? ''));
+        // 列表型（Css/XPath）：桥接 jsoup API（toArray/select/attr…）——源脚本 list.toArray() 依赖
+        if (list) return bridgeElementList((value as unknown[]).filter(isNode) as Element[]);
+        // 单值但本身是 DOM 节点（Js 段返回元素）：仍给「单元素列表」
+        if (isNode(value)) return bridgeElementList([value as Element]);
+        // Json / Regex / Js 的单值：交给 `bridgeDom` —— 它已经实现好三种语义
+        // （JSON 数组→挂 Map/List 方法、普通对象→挂 Map 方法、字符串→挂 jsoup 方法）。
+        // ★ **不要在这里自己判「对象 vs 数组」再决定怎么包**：那是把同一套判据再写一遍，
+        //   旧实现就是 `bridgeDom(all)`（all 是 `[obj]` 数组）⇒ 对象被当成"元素列表"交出去，
+        //   源里 `java.getElement('$.data').字段` 取不到值（`#313`）。
+        return bridgeDom(value);
       },
     };
   }
@@ -1028,8 +1029,32 @@ export class AnalyzeRule {
     return this.withCurrent(() => this.syncGetElementsInner(ruleStr));
   }
 
-  /** `syncGetElements` 的实现体（外层包装见 `CURRENT_RULE`） */
-  private syncGetElementsInner(ruleStr: string): unknown[] {
+  /**
+   * `java.getElement` 桥专用：与异步 `getElementTyped` **同值同形**（返回 `{list, value}`）。
+   *
+   * `list = true` ⇒ `value` 是列表（末段 Css/XPath，上游 `getElements`）；
+   * `list = false` ⇒ `value` 是单值（末段 Json/Regex/Js，上游 `getObject` / `evalJS`）。
+   * ★ 桥必须拿到这个标记才能正确分流 —— 「Css 的列表」与「Json 的数组」长得一样。
+   */
+  syncGetElementTyped(ruleStr: string): { list: boolean; value: unknown } {
+    return this.withCurrent(() => {
+      const out = this.syncGetElementsInner(ruleStr, true);
+      return { list: this.lastIsList, value: this.lastIsList ? out : out[0] };
+    });
+  }
+
+  /**
+   * `syncGetElements` / `syncGetElement` 的实现体（外层包装见 `CURRENT_RULE`）。
+   *
+   * @param rawJson 与异步版**同义**：`true` 走 `jsonGetObject`（对齐上游 `getElement` →
+   *   `getObject`：对象也算命中），`false` 走 `jsonGetList`（对齐 `getElements`：只认数组）。
+   *
+   * ⚠️ `#313` 之前同步版**没有**这个分岔 —— L1 的 `java.getElement` 桥与 worker 侧
+   *   （`ruleBridge` 只发 `op='elements'`）**一致地**用了 `getList`。
+   *   「两条路径一致」本身不足以证明「对」：那条被一致执行的是**上游没有**的语义，
+   *   表现为「`java.getElement('$.某对象')` 静默返回空」。所以这次是**两侧一起改**。
+   */
+  private syncGetElementsInner(ruleStr: string, rawJson = false): unknown[] {
     if (!ruleStr) return [];
     let reverse = false;
     if (ruleStr.startsWith('-')) {
@@ -1041,6 +1066,10 @@ export class AnalyzeRule {
     const ruleList = splitSourceRule(ruleStr, this.isJson);
     let result: unknown = this.content;
     for (const seg of ruleList) {
+      // 末段模式标记（`#313`）：只有 Css/XPath 在上游 `getElement` 里返回**整个列表**。
+      // ⚠️ 循环内可能发生嵌套求值（`syncGetString` / `placeEval` 会再进本函数）⇒ 该字段会被内层
+      //    覆盖，因此循环结束后还要按「末段」重算一次（见下方 `lastSeg`）。
+      this.lastIsList = seg.mode === 'Default' || seg.mode === 'XPath';
       for (const [k, v] of Object.entries(seg.putMap)) {
         this.putVar(k, this.syncGetString(v, false));
       }
@@ -1079,9 +1108,11 @@ export class AnalyzeRule {
         const res = asString(result);
         result = regexGetElements(clean.rule, res).map((g) => (Array.isArray(g) ? g.join('') : ''));
       } else if (seg.mode === 'Json') {
-        // ⚠️ 同步路径只有 `getList`（= `java.getElement` 桥的现状，挂账 `#313`）；
-        //    上游 `getObject` 变体只存在于**异步** `getElementsInner(rule, rawJson)`。
-        result = jsonGetList(clean.rule, asJson(result), this.env);
+        // rawJson ⇒ `jsonGetObject`（上游 `getElement` → `getObject` = ctx.read 原文，对象也算命中）；
+        // 否则 `jsonGetList`（只认数组）。
+        result = rawJson
+          ? jsonGetObject(clean.rule, asJson(result))
+          : jsonGetList(clean.rule, asJson(result), this.env);
       } else if (seg.mode === 'XPath') {
         result = xpathGetElements(clean.rule, this.nodesOf(result), this.env);
       } else {
@@ -1089,6 +1120,12 @@ export class AnalyzeRule {
       }
       if (clean.replaceRegex && typeof result === 'string') result = applyClean(result, clean);
     }
+    // 按「末段」重算一次（循环内的嵌套求值可能覆盖过这个字段）
+    const lastSeg = ruleList[ruleList.length - 1];
+    this.lastIsList = lastSeg?.mode === 'Default' || lastSeg?.mode === 'XPath';
+    // ★ 上游 `getElement`（`#313`）两条语义分流：Css/XPath → 整个列表；其余 → **单值**。
+    //   单值模式不能走 `toList()`（会把「本身就是数组的结果」摊平 ⇒ 只拿到首元素）。
+    if (rawJson) return this.lastIsList ? toList(result) : [result];
     const out = toList(result);
     return reverse ? out.reverse() : out;
   }
@@ -1235,15 +1272,41 @@ export class AnalyzeRule {
   }
 
   /**
+   * 末段规则是否「列表型」（`Css` / `XPath`）——由 `getElementsInner` 每次求值后填写。
+   *
+   * ★ 为什么需要这个标记（`#313`，2026-10-07 逐行核对上游 `AnalyzeRule.getElement` :384-414）：
+   * 上游 `getElement` 各模式的返回值**不是一回事**：
+   * ```
+   * Mode.Json   -> ...getObject(rule)      // 原值：对象/标量/数组都能命中
+   * Mode.Regex  -> AnalyzeByRegex.getElement(...)   // 单值
+   * Mode.Js     -> evalJS(rule, result)             // 单值（脚本返回数组就是数组）
+   * Mode.XPath  -> ...getElements(rule)    // ★ 整个列表
+   * else (Css)  -> ...getElements(rule)    // ★ 整个列表
+   * ```
+   * ⇒ Css/XPath 必须返回**列表**；Json/Regex/Js 返回**单值**。
+   * 统一取 `[0]` 会让 Css 退化成「只要第一个匹配」——那是静默丢结果。
+   *
+   * ⚠️ 本仓的「Css」在 `RuleMode` 里写作 **`'Default'`**（`@css:` 与裸选择器、`@@` 前缀都归它，
+   *   见 `rule-analyzer.ts:detectMode`），**没有 `'Css'` 这个成员** —— 别照上游的 `Mode.Css` 猜。
+   */
+  private lastIsList = false;
+
+  /**
    * 取**单个元素 / 原始值** —— 对齐 Legado `AnalyzeRule.getElement`（`AnalyzeRule.kt:384-414`）。
    *
-   * ★ 与 `getElements` 的**唯一**差别在 `Mode.Json` 分支（上游逐行核实）：
+   * ★ 与 `getElements` 的差别有**两处**（上游逐行核实，别再以为只有一处）：
+   *
+   * ① `Mode.Json` 分支：
    *   · `getElements` → `getAnalyzeByJSonPath(result).getList(rule)`（`AnalyzeByJSonPath.kt:132`）
    *     —— `ctx.read<List<Any>>`，目标**非数组就抛异常** → 空列表；
    *   · `getElement`  → `getAnalyzeByJSonPath(result).getObject(rule)`（同文件 :128）
    *     —— `ctx.read(rule)` 原文，**对象 / 标量 / 数组都能命中**。
+   * ② 返回形态（`#313` 补）：
+   *   · `Css` / `XPath` → 上游返回 `getElements(rule)` = **整个 Elements 列表**（`:405-406`），
+   *     **不是第一个元素** —— 所以这里必须返回列表，不能 `[0]`；
+   *   · `Json` / `Regex` / `Js` → 上游返回单值（`:397-404`）。
    *
-   * ⚠️ 为什么必须分成两个入口（`#309` 实测，属「修 `jsonGetList` 时打断的调用点」）：
+   * ⚠️ 为什么 Json 必须分成两个入口（`#309` 实测，属「修 `jsonGetList` 时打断的调用点」）：
    *   `ruleBookInfo.init` 的上游求值入口是 **`getElement`** ——
    *   `BookInfo.kt:58-62`：`infoRule.init?.let { analyzeRule.setContent(analyzeRule.getElement(it)) }`。
    *   本仓此前写的是 `getElements(initRule)[0]`，早先靠 `jsonGetList` 里「非数组包成 1 条」
@@ -1251,12 +1314,23 @@ export class AnalyzeRule {
    *   语料 23 个带 `init` 的源中，🥝猕猴桃漫画（`$.data`）与松鹤庭沐·言璃版（`$.data.bookInfo`）
    *   两个源 init 恒空 → 后续 `name/author/tocUrl` 退化成对**原始响应**求值 → 详情空、目录 0 章（静默）。
    *   （回归锁：`packages/engine-legado/src/__tests__/toc-init-isolation.test.ts`）
-   *
-   * 其余模式（Css/XPath/Regex/Js/Get/复合段）与 `getElements(rule)[0]` **行为一致**
-   *   —— 因为 `toList()` 对非数组只做一层 `[v]` 包装（见文件末尾），`[0]` 即原值。
    */
   async getElement(ruleStr: string): Promise<unknown> {
-    return this.withCurrentAsync(async () => (await this.getElementsInner(ruleStr, true))[0]);
+    return this.withCurrentAsync(async () => (await this.getElementTyped(ruleStr)).value);
+  }
+
+  /**
+   * 与 `getElement` 同值，但**附带「是否列表型」标记**。
+   *
+   * 用途：规则桥（`java.getElement` 的 worker 侧）要把结果序列化回 worker ——
+   * 列表型要转成元素描述符数组让 worker 重建「带 jsoup 方法的活列表」，
+   * 单值型要原样返回。没有这个标记就分不清「Css 的列表」与「Json 的数组」。
+   */
+  async getElementTyped(ruleStr: string): Promise<{ list: boolean; value: unknown }> {
+    return this.withCurrentAsync(async () => {
+      const out = await this.getElementsInner(ruleStr, true);
+      return { list: this.lastIsList, value: this.lastIsList ? out : out[0] };
+    });
   }
 
   /**
@@ -1278,6 +1352,9 @@ export class AnalyzeRule {
     const ruleList = splitSourceRule(ruleStr, this.isJson);
     let result: unknown = this.content;
     for (const seg of ruleList) {
+      // 末段模式标记（`#313`）：只有 Css/XPath 在上游 `getElement` 里返回**整个列表**，
+      // 其余（Json/Regex/Js/Get/复合段）都是单值。每段覆盖，循环结束时即为末段的值。
+      this.lastIsList = seg.mode === 'Default' || seg.mode === 'XPath';
       for (const [k, v] of Object.entries(seg.putMap)) {
         this.putVar(k, await this.getString(v, false));
       }
@@ -1345,6 +1422,13 @@ export class AnalyzeRule {
         result = applyClean(result, clean);
       }
     }
+    // 按「末段」重算一次（循环内的嵌套求值可能覆盖过这个字段）
+    const lastSeg = ruleList[ruleList.length - 1];
+    this.lastIsList = lastSeg?.mode === 'Default' || lastSeg?.mode === 'XPath';
+    // ★ 上游 `getElement`（`#313`）两条语义分流：Css/XPath → 整个列表；其余 → **单值**。
+    //   单值模式不能走 `toList()`（会把「本身就是数组的结果」摊平 ⇒ 只拿到首元素，
+    //   而上游 `getObject` 是原样返回整个数组）。
+    if (rawJson) return this.lastIsList ? toList(result) : [result];
     const out = toList(result);
     return reverse ? out.reverse() : out;
   }
