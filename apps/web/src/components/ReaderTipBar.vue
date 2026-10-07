@@ -120,14 +120,23 @@ const lineStyle = computed(() => normaliseTipLineStyle(isHeader.value ? s.value.
   max-width: min(918px, 100%);
   margin-left: auto; margin-right: auto;
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  /* ★★ `#329` 三栏**各硬分 1/3、不越界**（用户报：长书名/章节名盖住中栏的正文字数统计）。
+     旧值 `1fr auto 1fr` 有两个洞：
+     ① `1fr` 的最小尺寸默认是 `auto`（= min-content）⇒ 长文本把边栏轨道撑超 1/3；
+     ② 中栏 `auto` 随内容伸缩 ⇒ 长边栏挤得中栏只剩零。
+     `minmax(0, 1fr)` × 3 把三栏锁死成等宽，配合每格 overflow 截断。
+     ★★ 关键配套：截断要真生效，格子必须**拉伸到轨道宽** —— `justify-self: start/center/end`
+     会把格子按内容定宽（nowrap 的 min-content = 全文宽 ⇒ 格子恒全文宽，overflow 永远咬不到，
+     这正是「盖住」的机制）。所以这里删掉 justify-self，改用 `text-align` 做左/中/右对齐
+     （中栏 text-align:center 在等宽三栏里仍精确等于整条居中）。 */
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: center;
   gap: 8px;
 }
 
-.rd-tip-l { justify-self: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rd-tip-m { justify-self: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rd-tip-r { justify-self: end; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-tip-l { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-tip-m { text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-tip-r { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ============ 分隔线（`#221` 位置 + `#235` 线型）============
  * 位置：页眉画在**下边**（它是正文的上边界），页脚画在**上边**

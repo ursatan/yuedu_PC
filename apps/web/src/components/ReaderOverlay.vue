@@ -2832,7 +2832,7 @@ watch(
             <iframe
               class="rd-html-frame" :srcdoc="htmlDoc" :style="{ height: htmlFrameH + 'px' }"
               sandbox="allow-scripts allow-popups allow-forms allow-presentation"
-              referrerpolicy="no-referrer" title="正文"
+              allowfullscreen referrerpolicy="no-referrer" title="正文"
             ></iframe>
           </div>
           <!-- 正文（`#145`）：颜色与排版全部来自 prefs ⇒ 只绑 vars，不在 CSS 里写死主题色 -->

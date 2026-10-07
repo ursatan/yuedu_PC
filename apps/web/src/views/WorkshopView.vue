@@ -69,10 +69,19 @@ const maccmsSections: SectionTab[] = [
   { id: 'basic', name: '基本' },
   { id: 'adv', name: '进阶' },
 ];
+/** `#330` RSS 订阅源分区 —— 与 `WorkshopEditor.RSS_TABS` 同 id（对齐上游 RssSourceEditActivity 四分区） */
+const rssSections: SectionTab[] = [
+  { id: 'json', name: 'JSON' },
+  { id: 'basic', name: '基本' },
+  { id: 'start', name: '启动' },
+  { id: 'list', name: '列表' },
+  { id: 'webview', name: 'WEB_VIEW' },
+];
 const sections = computed<SectionTab[]>(() => {
   if (!picked.value) return [];
   if (picked.value.kind === 'maccms') return maccmsSections;
   if (picked.value.kind === 'legado') return legadoSections;
+  if (picked.value.kind === 'rss') return rssSections;
   return [{ id: 'json', name: 'JSON' }];
 });
 const activeSection = ref('json');
@@ -280,6 +289,7 @@ function onRenamed(newId: string) {
         :key="pickedId"
         :source="picked"
         :initial-raw="st.draft?.raw"
+        :tab="activeSection"
         @saved="st.loadMeta(true)"
         @debug="onDebug"
         @renamed="onRenamed"

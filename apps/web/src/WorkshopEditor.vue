@@ -3,18 +3,19 @@
  * WorkshopEditor —— 规则工坊嵌入版源编辑器（非浮窗）
  *
  * 三栏中的「中栏」：
- *  - Tab 按引擎类型加载（legado: 基本/搜索/发现/详情/目录/正文/段评；maccms: 基本/进阶）
+ *  - Tab 按引擎类型加载（legado: 基本/搜索/发现/详情/目录/正文/段评；maccms: 基本/进阶；
+ *    rss: 基本/启动/列表/WEB_VIEW —— `#330` 对齐上游 RssSourceEditActivity 的四分区）
  *  - JSON 源码（CodeField）+ 可视化字段表单（中文名(englishKey)，textarea）
  *  - 动作条：保存 / 另存为新源 / 导出 / 调试 / 回滚（+ 拷贝/粘贴/Cookie/登录/源变量/校验）
  *  - 字段编辑区双击进入增强编辑（CodeField：高亮/补全/字号/搜索）
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { updateSource, setSourceState, verifySource, createSource, type SourceInfo, type SrcState } from './api';
 import CodeField from './CodeField.vue';
 import RuleFieldEditor from './RuleFieldEditor.vue';
 import SourceLoginDialog from './components/SourceLoginDialog.vue';
 
-const props = defineProps<{ source: SourceInfo; initialRaw?: Record<string, unknown> }>();
+const props = defineProps<{ source: SourceInfo; initialRaw?: Record<string, unknown>; tab?: string }>();
 const emit = defineEmits<{ (e: 'saved'): void; (e: 'debug'): void; (e: 'renamed', id: string): void }>();
 
 const raw = ref<Record<string, unknown>>({});
@@ -65,7 +66,19 @@ function field(path: string) {
       const v = getPath(path);
       return v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v);
     },
-    set: (v: string) => setPath(path, v),
+    set: (v: string) => {
+      // ★ `#330`：布尔/数字字段按**原类型**写回。表单只能出字符串，直接 setPath 会把
+      //   `true` 改写成 `"true"`（数字同理）——保存后引擎读 `raw.singleUrl === true`
+      //   之类判据全部失效（类型污染且无报错）。字段原本不存在时保持字符串不动。
+      const cur = getPath(path);
+      if (typeof cur === 'boolean') { setPath(path, v.trim() === 'true'); return; }
+      if (typeof cur === 'number') {
+        const n = Number(v);
+        setPath(path, v.trim() !== '' && Number.isFinite(n) ? n : v);
+        return;
+      }
+      setPath(path, v);
+    },
   });
 }
 
@@ -201,9 +214,75 @@ const MACCMS_TABS: TabDef[] = [
   ]},
 ];
 
+/**
+ * RSS 订阅源 tab（`#330`）—— **对齐上游 `RssSourceEditActivity` 的四分区**
+ * （`upSourceView` 里 sourceEntities / startEntities / listEntities / webViewEntities，
+ * 2026-10-08 逐条抄录），字段名对照本仓 `packages/engine-rss/src/model/rss-source.ts`
+ * （上游 `RssSource.kt` 主构造器 45 字段），中文文案取上游 `values-zh/strings.xml`。
+ * ★ 与 legado 的差异（用户报「二者 tab 划分有很大不同」）：RSS **没有** 搜索/发现/详情/目录
+ *   这些书源分区 —— 订阅源列表就是文章列表（ruleArticles 族），正文规则上游也归在
+ *   WEB_VIEW 区，这里照抄上游、不自创第五种分法。
+ * ★ 布尔字段（enableJs 族 / singleUrl）与数字字段（type 族）表单里按文本编辑，
+ *   写回时由 `field()` 按原类型落 JSON（true 不会被写成 "true"）。
+ */
+const RSS_TABS: TabDef[] = [
+  { id: 'basic', name: '基本', note: 'sortUrl 是「分类表」而非单个 URL：每行一条 分类名::url，用 && 或换行分隔（#307）。', fields: [
+    { path: 'sourceName', label: '源名称 (sourceName)' },
+    { path: 'sourceUrl', label: '源 URL (sourceUrl)' },
+    { path: 'sourceIcon', label: '图标 (sourceIcon)' },
+    { path: 'sourceGroup', label: '源分组 (sourceGroup)' },
+    { path: 'sourceComment', label: '源注释 (sourceComment)' },
+    { path: 'searchUrl', label: '搜索地址 (searchUrl)' },
+    { path: 'sortUrl', label: '分类 URL (sortUrl)' },
+    { path: 'singleUrl', label: '单 URL 源 (singleUrl)：true=整源当一篇文章直接打开' },
+    { path: 'type', label: '源类型 (type)：0网页 1图片 2视频' },
+    { path: 'articleStyle', label: '列表样式 (articleStyle)：0列表 1单列 2双列 3瀑布 4三列' },
+    { path: 'loginUrl', label: '登录 URL (loginUrl)' },
+    { path: 'loginUi', label: '登录 UI (loginUi)' },
+    { path: 'loginCheckJs', label: '登录检查 JS (loginCheckJs)' },
+    { path: 'coverDecodeJs', label: '封面解密 JS (coverDecodeJs)' },
+    { path: 'header', label: '请求头 (header)' },
+    { path: 'variableComment', label: '源变量说明 (variableComment)' },
+    { path: 'concurrentRate', label: '并发率 (concurrentRate)' },
+    { path: 'jsLib', label: 'JS 库 (jsLib)' },
+    { path: 'customOrder', label: '手动排序 (customOrder)' },
+  ]},
+  { id: 'start', name: '启动', fields: [
+    { path: 'startHtml', label: '启动页 HTML (startHtml)' },
+    { path: 'startStyle', label: '启动页样式 (startStyle)' },
+    { path: 'startJs', label: '启动页 JS (startJs)' },
+    { path: 'preloadJs', label: '预注入 JS (preloadJs)' },
+  ]},
+  { id: 'list', name: '列表', fields: [
+    { path: 'ruleArticles', label: '列表规则 (ruleArticles)' },
+    { path: 'ruleNextPage', label: '列表下一页规则 (ruleNextPage)' },
+    { path: 'ruleTitle', label: '标题规则 (ruleTitle)' },
+    { path: 'rulePubDate', label: '时间规则 (rulePubDate)' },
+    { path: 'ruleDescription', label: '描述规则 (ruleDescription)' },
+    { path: 'ruleImage', label: '图片 URL 规则 (ruleImage)' },
+    { path: 'ruleLink', label: '链接规则 (ruleLink)' },
+  ]},
+  { id: 'webview', name: 'WEB_VIEW', fields: [
+    { path: 'enableJs', label: '启用 JavaScript (enableJs)：true/false' },
+    { path: 'loadWithBaseUrl', label: '加载 BaseUrl (loadWithBaseUrl)：true/false' },
+    { path: 'showWebLog', label: '输出 WebLog (showWebLog)：true/false' },
+    { path: 'cacheFirst', label: '优先加载缓存 (cacheFirst)：true/false' },
+    { path: 'ruleContent', label: '内容规则 (ruleContent)' },
+    { path: 'nextContentUrl', label: '正文下一页 URL 规则 (nextContentUrl)' },
+    { path: 'style', label: '样式 (style)' },
+    { path: 'injectJs', label: '注入 JS (injectJs)' },
+    { path: 'contentWhitelist', label: '白名单 (contentWhitelist)' },
+    { path: 'contentBlacklist', label: '黑名单 (contentBlacklist)' },
+    { path: 'shouldOverrideUrlLoading', label: 'URL 跳转拦截 JS（返回 true 拦截）(shouldOverrideUrlLoading)' },
+  ]},
+];
+
 const isCms = computed(() => props.source.kind === 'maccms');
+const isRss = computed(() => props.source.kind === 'rss');
 const tabs = computed<TabDef[]>(() =>
-  [{ id: 'json', name: 'JSON 源码', fields: [] as FieldDef[] }].concat(isCms.value ? MACCMS_TABS : LEGADO_TABS),
+  [{ id: 'json', name: 'JSON 源码', fields: [] as FieldDef[] }].concat(
+    isCms.value ? MACCMS_TABS : isRss.value ? RSS_TABS : LEGADO_TABS,
+  ),
 );
 const curTab = computed(() => tabs.value.find((t) => t.id === tab.value));
 
@@ -228,6 +307,14 @@ function switchTab(id: string) {
   tab.value = id;
   if (id === 'json') jsonText.value = JSON.stringify(raw.value, null, 2);
 }
+
+/** 左栏「编辑分区」⇒ 编辑器跟随切 tab（`#330`：此前左栏按钮只改自身高亮，编辑器从不响应） */
+watch(
+  () => props.tab,
+  (id) => {
+    if (id && id !== tab.value && tabs.value.some((t) => t.id === id)) switchTab(id);
+  },
+);
 
 // ---- 动作条 ----
 async function save() {
@@ -487,7 +574,7 @@ defineExpose({ syncJsonToRaw });
   <div class="we card">
     <!-- 头：源标识 + 开关 -->
     <div class="we-head">
-      <strong>编辑{{ isCms ? ' MacCMS 影视源' : '书源' }}</strong>
+      <strong>编辑{{ isCms ? ' MacCMS 影视源' : isRss ? ' RSS 订阅源' : '书源' }}</strong>
       <span class="tag acc">{{ source.kind }}</span>
       <label class="we-toggle"><input type="checkbox" :checked="source.state.enabled" @change="toggleState('enabled', ($event.target as HTMLInputElement).checked)" /> 启用</label>
       <label class="we-toggle"><input type="checkbox" :checked="source.state.searchEnabled" @change="toggleState('searchEnabled', ($event.target as HTMLInputElement).checked)" /> 搜索</label>
