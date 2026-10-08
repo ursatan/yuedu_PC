@@ -220,6 +220,15 @@ async function doImport(): Promise<void> {
       ...(group.value.trim() ? { defaultGroup: group.value.trim() } : {}),
     });
     emit('imported', { inserted: r.inserted, updated: r.updated, skipped: r.skipped, failed: r.failed });
+    /**
+     * `#357` **导入成功即关闭对话框**（用户 2026-10-08：从订阅源正文里点
+     * `legado://import/bookSource?src=…` 唤起导入界面，导入成功但界面不关）。
+     *
+     * ★ 放在**组件内**而不是两个宿主（阅读浮层 / 源管理页）各写一遍 —— 同一判据写两处
+     *   必然漂移。★ 有失败的行**不关**：这时用户需要留在界面上看清哪条没进去，
+     *   `emit('imported')` 的 toast 也会带上「失败 N」。
+     */
+    if (!r.failed) emit('close');
   } catch (e) {
     err.value = '导入失败：' + (e instanceof Error ? e.message : String(e));
   } finally {

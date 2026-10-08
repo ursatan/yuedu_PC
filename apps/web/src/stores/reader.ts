@@ -2556,10 +2556,24 @@ export const useReaderStore = defineStore('reader', () => {
     const ch0 = i0 >= 0 ? chs[i0] : undefined;
     if (ch0) {
       await openChapter(ch0);
-    } else {
-      // 没章节可读 ⇒ 退回详情页（否则用户对着「加载中…」无处可去）
-      directRead.value = false;
+      return;
     }
+    /**
+     * `#356` **订阅源文章本身就是一章** —— 详情没给出目录时**不能退回详情页**。
+     *
+     * 用户 2026-10-08 第三次报同一个现象：「RSS 卡片点进去还是先详情、再阅读」。
+     * 根因之一就在这里：RSS 的「详情」常常**没有目录**（文章不是书，没有章节列表），
+     * 于是 `ch0` 为空 ⇒ 直接复位 `directRead` ⇒ 浮层铺出详情页 —— 用户看到的就是
+     * 「卡片 → 详情页」，再手动点一次才进正文。
+     *
+     * 修法：拿**卡片自己的 payload** 合成一章直接读（这正是订阅源的语义：点文章 = 读这篇）。
+     * 只有当连 payload 都没有（无从取正文）时才退回详情页，避免对着「加载中…」无处可去。
+     */
+    if (it.payload) {
+      await openChapter({ title: String(it.title ?? ''), payload: it.payload });
+      return;
+    }
+    directRead.value = false;
   }
 
   /** 发现页卡片（源固定） */

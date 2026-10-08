@@ -714,6 +714,16 @@ function makeJavaStub(
     hexDecodeToString: (s: string) => Buffer.from(hexStrict(String(s)), 'hex').toString('utf-8'),
     hexEncodeToString: (s: string) => Buffer.from(String(s), 'utf-8').toString('hex'),
     md5Encode: (s: string) => createHash('md5').update(String(s)).digest('hex'),
+    /**
+     * `JsEncodeUtils.kt:26-29`（@JavascriptInterface）= `MD5Utils.md5Encode16(str)`
+     * = `md5Encode(str).substring(8, 24)` —— **32 位 hex 的第 8~23 位**（不是 16 位 hex）。
+     *
+     * ⚠️ **#361**：此前本仓只有 md5Encode，缺 md5Encode16 ⇒ 落到 java Proxy 的
+     * 「未实现 → 空串」兜底 ⇒ **不报错但静默错值**：语料 45 处用它当缓存键
+     * （qyyuapi 系 header 规则 `cache.put(java.md5Encode16(Get('url') + "headers"), …)`）
+     * ⇒ 键全塌成同一个 `…headers` ⇒ **跨源串味 + 自己的头读不回来**。
+     */
+    md5Encode16: (s: string) => createHash('md5').update(String(s)).digest('hex').slice(8, 24),
     sha1Encode: (s: string) => createHash('sha1').update(String(s)).digest('hex'),
     // 摘要 / HMAC（Legado JsEncodeUtils.kt:456-500；hutool DigestUtil.digester(algorithm).digestHex）
     digestHex: (data: unknown, algorithm: unknown) =>
@@ -751,15 +761,23 @@ function makeJavaStub(
         return syncHttp(spec.method, spec.url, spec.body, spec.headers, hooks.baseHeaders, hooks.sync);
       });
     },
+    /**
+     * Legado `JsExtensions.connect(urlStr, header)`（:240-260）返回 **StrResponse**，
+     * 不是纯字符串 —— 源脚本会链式取 `.body() / .code() / .headers() / .raw()`。
+     *
+     * ⚠️ **#361**：旧实现把 `syncHttpSpec` 的返回值（它**已经是**完整 StrResponse：
+     * 字符串本体 + `.body()/.code()/.statusCode()/.url()/.raw()`）再 `new String(...)` 包一层，
+     * 只手工补了 `body/code/headers` 三个方法 ⇒ **`raw()` 没了** ⇒
+     * `java.connect(u).raw().request().url()` 抛 `raw is not a function`
+     * （qyyuapi 系「💡源 站 更 新💡」按钮 `update()` 实测：29 个按钮里唯一失败的正是它，
+     * 表现 = 「登录脚本执行失败」）。
+     *
+     * 修法 = **不要写第二份**：直接把 `syncHttpSpec` 的结果透出去（与 ajax/post/get 同一形态）。
+     */
     connect: (url: unknown, headers?: unknown) => {
-      // Legado 返回 Connection：body() 取文本；headers 可为 Java Map 或普通对象
+      // headers 可为 Java Map（Rhino 桥）或普通对象
       const h = headers instanceof Map ? Object.fromEntries(headers as Map<string, string>) : (headers as Record<string, unknown> | undefined);
-      const body = syncHttpSpec(url, { headers: h }, hooks.baseHeaders, hooks.sync);
-      const out = new String(body) as unknown as Record<string, unknown>;
-      out.body = () => body;
-      out.code = () => 200;
-      out.headers = () => ({});
-      return out;
+      return syncHttpSpec(url, { headers: h }, hooks.baseHeaders, hooks.sync);
     },
     post: (url: unknown, body?: unknown, headers?: Record<string, unknown>) =>
       syncHttpSpec(

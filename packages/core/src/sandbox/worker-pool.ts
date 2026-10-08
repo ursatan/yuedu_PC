@@ -640,6 +640,9 @@ async function handle(msg) {
       base64Encode: (s) => Buffer.from(String(s), 'utf-8').toString('base64'),
       base64Decode: (s) => Buffer.from(String(s), 'base64').toString('utf-8'),
       md5Encode: (s) => createHash('md5').update(String(s)).digest('hex'),
+      // #361：与 L1（selector/js.ts 的 java 桩）**同一语义** —— 上游 MD5Utils.md5Encode16
+      // = md5Encode(str).substring(8, 24)。两处需同步维护（worker 源码在 String.raw 模板内，不能 import）。
+      md5Encode16: (s) => createHash('md5').update(String(s)).digest('hex').slice(8, 24),
       sha1Encode: (s) => createHash('sha1').update(String(s)).digest('hex'),
       string: (s) => String(s),
       put: (k, v) => {

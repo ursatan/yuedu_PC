@@ -113,13 +113,29 @@ export function buildResourceBridge(origin: string, sid: string, base: string): 
     'return new URL(u,b).href;',
     '}catch(e){return "";}',
     '}',
-    'function prox(u){',
+    /**
+     * `#363`：**iframe / embed 的 `src` 要带 `r`（正文页 Referer）**。
+     *
+     * 实测（AGE 动漫）：`ruleContent` 生成 `<iframe src="https://jx.ejtsyc.com:8443/m3u8/?url=<密文>">`。
+     * 这个解析站**按 Referer 分流**：
+     *   · 直连（任何 UA，带不带父页 Referer 都一样）→ 6382 字节「云播放器」页（含 m3u8）✅
+     *   · 经 `/api/proxy` **不带 r** → 45725 字节「88影视网」首页（无 m3u8/无 video）❌
+     *   · 经 `/api/proxy` **带 r=正文页** → 「云播放器」✅
+     * 即：不带 `r` 时服务端 `refererChain` 落到一个**它不接受**的 Referer ⇒ 解析站回首页
+     * ⇒ 用户看到「播放区域变成了内嵌网页」（#358 的用户原话）。
+     *
+     * 为什么只给 iframe/embed 加：浏览器里 iframe 导航的 Referer 就是**父文档 URL**，
+     * 这个语义是确定的；而 img/video 现在跑得好好的，不为修一处去动它们的 Referer 阶梯
+     * （`refererChain` 对 4xx 有换 Referer 重试的兜底，但能不动就不动）。
+     */
+    'function prox(u,ref){',
     'try{',
     'u=abs(u);',
     "if(!u) return '';",
     "if(u.indexOf(ORG+'/api/proxy')===0) return u;",
     "var p=ORG+'/api/proxy?u='+encodeURIComponent(u);",
     "if(SID) p+='&sid='+encodeURIComponent(SID);",
+    "if(ref&&/^https?:\\/\\//i.test(ref)) p+='&r='+encodeURIComponent(ref);",
     'return p;',
     '}catch(e){return "";}',
     '}',
@@ -144,7 +160,10 @@ export function buildResourceBridge(origin: string, sid: string, base: string): 
     'if(!v) continue;',
     // 占位图（grey.gif / blank 等）不动：换掉它会让 lazyload 失效（见上）
     'if(/\\/grey\\.gif|^about:blank$/i.test(v)) continue;',
-    'var p=prox(v);',
+    // `#363`：只有 iframe/embed 带正文页 Referer（见 `prox` 的注释）；img/video 保持原样。
+    'var ref="";',
+    'if(tag==="iframe"||tag==="embed") ref=BASE||(document.baseURI||"");',
+    'var p=prox(v,ref);',
     // ★★ 只在**值真的变了**时才写回：`setAttribute` 即使写入同值也会产生 attribute
     // mutation record（Chromium 行为）⇒ 会再次触发本函数 ⇒ **无限回路**（页面卡死，
     // 实测 `Runtime.evaluate` 永不返回）。`prox` 对已是代理地址的输入返回原串，

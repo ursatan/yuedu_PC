@@ -9,6 +9,8 @@ import FilterDropdown from '../components/FilterDropdown.vue';
 import RestoreRemovedDialog from '../components/RestoreRemovedDialog.vue';
 import SourceSearchDialog from '../components/SourceSearchDialog.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
+// `#359` 源变量（`source.getVariable()`）：聚合源的 `Get('url')` 靠它，服务端早有端点、缺界面
+import SourceVariableDialog from '../components/SourceVariableDialog.vue';
 import { setSourceState, verifySource, type SourceInfo, type ValidateSummary } from '../api';
 import ImportSourcesDialog from '../components/ImportSourcesDialog.vue';
 // `#208` ⑤ UI 集成：分享口令（源 → 口令）与口令导入（口令 → 源）
@@ -37,6 +39,8 @@ const st = useSourcesStore();
 const opsMenuFor = ref('');
 /** `#283` 登录对话框：值非空 = 打开该源的登录 */
 const loginFor = ref<{ id: string; name: string } | null>(null);
+/** `#359` 源变量对话框：值非空 = 打开该源的源变量编辑 */
+const varFor = ref<{ id: string; name: string } | null>(null);
 /** `#287` 行内搜索按钮 → 搜索浮层（范围 = 该源）；null = 关闭 */
 const searchFor = ref<SourceInfo | null>(null);
 /** 该源是否显示「登录」项（与发现页同判据：源配了 loginUrl/loginUi ⇒ 服务端 loginKind ≠ none） */
@@ -395,6 +399,14 @@ function startEdit(s: SourceInfo) {
       @close="loginFor = null"
     />
 
+    <!-- `#359` 行内「更多 → 源变量…」（Legado「设置源变量」）：
+         聚合类源的 `Get('url')` 全靠它 —— 没地方填 ⇒ 那批源永远报 JSON 解析错。 -->
+    <SourceVariableDialog
+      v-if="varFor"
+      :id="varFor.id" :name="varFor.name"
+      @close="varFor = null"
+    />
+
     <div class="card" style="padding: 4px 12px 10px">
       <table class="tbl">
         <thead>
@@ -490,6 +502,13 @@ function startEdit(s: SourceInfo) {
                   v-if="hasLogin(s)" class="src-ops-mi"
                   @click="loginFor = { id: s.id, name: s.name || s.id }; opsMenuFor = ''"
                 >🔐 登录…</button>
+                <!-- `#359` 源变量：**不做能力门**（上游 `BaseSource.getVariable()` 是基类能力，
+                     任何源的脚本都能读）⇒ 一律给入口，省得「想配却找不到地方」。 -->
+                <button
+                  class="src-ops-mi" data-var-open
+                  title="配置 source.getVariable() 读到的内容（聚合源的 Get('url') 靠它）"
+                  @click="varFor = { id: s.id, name: s.name || s.id }; opsMenuFor = ''"
+                >⚙ 源变量…</button>
                 <!-- `#208` ⑤ 分享口令（`D5`=B）：源 → 直链上传 → 中文口令。
                      ⚠️ 它**不是**「有搜索规则才给」那类门控项 —— 任何源都能被分享
                      （分享的是源 json 文件本身，与源能不能搜无关）。 -->

@@ -232,7 +232,23 @@ function bridgeDom(v: unknown): unknown {
   //  ②当 Elements 用（result.toArray()/select()/attr()——jsoup API）
   // 实现：String 包装 + defineProperty 挂 jsoup 方法（内部 Elements 按需 parse）
   const raw = v instanceof String ? String(v) : v;
-  if (typeof raw === 'string') return strWithJsoup(raw);
+  /**
+   * `#360` **JSON 文本不包 String 包装，原样给字符串**。
+   *
+   * ★ 反例（实测，苹果MCS「暂无播放源」的根因）：本仓为了给字符串挂 jsoup API
+   *   （`result.select() / .attr() / .toArray()`）一律 `new String(html)` ⇒
+   *   **`typeof result === 'object'`**。而 Rhino 里 `bindings["result"] = content`
+   *   （`AnalyzeRule.kt:903`）是**真字符串** ⇒ `typeof result === 'string'`。
+   *   源脚本 `if (typeof result === 'object') d = result; else d = JSON.parse(result).list[0]`
+   *   于是**永远走 object 分支**，把 API 信封（`{code,msg,list:[…]}`）当成条目对象
+   *   ⇒ `d.vod_play_url` 为空 ⇒ 脚本自己吐「暂无播放源」。App 端正常、我们不正常，
+   *   差别就在 `typeof`。
+   *
+   * ★ 为什么只对 JSON 文本解包：jsoup API 是 **HTML 的语义**，在 `{"a":1}` 上挂
+   *   `select()` 本身就是错的（`strWithJsoup` 注释里 `parseHtml('{"a":1}')` 那个坑
+   *   是同一件事的另一半）。HTML 文本保持原行为，不动已验证的回归面。
+   */
+  if (typeof raw === 'string') return isJsonText(raw) ? raw : strWithJsoup(raw);
   const val =
     Array.isArray(raw) && !raw.some((x) => isNode(x))
       ? (raw as unknown[]).every((x) => typeof x === 'string')

@@ -574,6 +574,66 @@ function openSniffPlayer(): void {
   });
 }
 
+/* ── `#355` 嗅探条（底部固定 · 半透明 · 10s 自动收缩为「嗅」）────────────────
+ *
+ * 用户 2026-10-08 要求：嗅探条放**页面底部**、**固定不随正文滚动**、**半透明**，
+ * 且**浮出 10s 没操作就自动向右收缩成一个「嗅」图标**（点图标再展开）。
+ *
+ * ★ 为什么从「正文里的横条」改成「面板层常驻浮条」：
+ *   原来它挂在 HTML 正文分支里（`.se-body` 的滚动内容内）⇒ 一滚就跟着走，
+ *   而媒体直链是**整章**的属性、不是某一屏的 —— 底部固定更符合「随时能点」。
+ *
+ * ★ 收缩不卸载：与页眉同一条纪律（`#221`）—— 卸载会改变 scrollHeight ⇒ 滚动位置回调 ⇒
+ *   可能触发「是否滚动过」判据翻转 ⇒ 闪烁。这里只用 CSS 过渡改形态，DOM 始终在。
+ *
+ * ★ 覆盖范围（`sniffUrl` 的唯一判据 = 引擎下发的 `chapter.media.url`）：
+ *   ① 订阅源 / 影视聚合的 HTML 正文（`#352`：html + media 并存，源规则展示结果不变）；
+ *   ② **书源正文**：engine-legado 对「文本源里整段就是一条裸直链」的章也下发 media
+ *      （`content/media-extract.ts` 的 sole-link 救援）⇒ 同一条嗅探条同样浮出。
+ *   纯音频/文件章另有正文区内的说明卡（语义不同：一个讲「浮窗播放器」、一个是下载链接），
+ *   不并入本条 —— 但视频类一律走这条，避免同一动作两处入口。
+ */
+const SNIFF_COLLAPSE_MS = 10_000;
+/**
+ * ★ 排除 `file` / `audio`：这两类在正文区另有**语义不同**的入口（下载链接 / 「由浮窗播放器
+ *   播放」说明），再叠一个「▶ 唤起播放器」就是同一件事两个入口、且 file 根本播不了。
+ */
+const sniffUrl = computed(() =>
+  ['file', 'audio'].includes(String(r.detail?.kind ?? '')) ? '' : String(r.chapter?.media?.url ?? ''));
+const sniffCollapsed = ref(false);
+let sniffTimer: ReturnType<typeof setTimeout> | null = null;
+/** 重新计 10s（展开 / 换章都调它） */
+function armSniffTimer(): void {
+  if (sniffTimer) clearTimeout(sniffTimer);
+  sniffTimer = null;
+  if (!sniffUrl.value) return;
+  sniffTimer = setTimeout(() => { sniffCollapsed.value = true; }, SNIFF_COLLAPSE_MS);
+}
+/** 点收缩态的「嗅」图标 ⇒ 展开并重计时 */
+function expandSniff(): void {
+  sniffCollapsed.value = false;
+  armSniffTimer();
+}
+/** 手动收起（展开态的「›」）—— 与自动收缩共用一个状态位，不写第二套 */
+function collapseSniff(): void {
+  sniffCollapsed.value = true;
+  if (sniffTimer) clearTimeout(sniffTimer);
+  sniffTimer = null;
+}
+watch(sniffUrl, (u) => {
+  sniffCollapsed.value = false; // 换章 ⇒ 重新浮出（本章的直链是新信息）
+  if (!u) {
+    if (sniffTimer) clearTimeout(sniffTimer);
+    sniffTimer = null;
+    return;
+  }
+  armSniffTimer();
+});
+onBeforeUnmount(() => {
+  if (sniffTimer) clearTimeout(sniffTimer);
+  sniffTimer = null;
+});
+
 /* ---- 音频源（bookSourceType=1）：目录即播放列表，播放交给全局浮窗播放器 ----
  *
  * 为什么不在这个浮层里放 `<audio>`：用户要求「浮窗常驻 + 切路由不停播」，
@@ -3003,14 +3063,11 @@ watch(
               <a class="btn" :href="r.chapter.media.url" target="_blank" rel="noopener">下载 / 打开文件</a>
             </template>
             <!-- `#352` 视频 / m3u8（麻豆传媒AI 这类「文本源但正文是媒体直链」）：
-                 **不再自动跳转、也不内嵌播放器** —— 浮现嗅探按钮，点击**新开**播放浮窗
-                 （盖在阅读浮层上，关闭即回本章正文；旧的「自动 openPlayerAt + reset」会
-                 替换掉阅读界面，用户实测回不到正文）。 -->
-            <div v-else-if="r.chapter.media?.url" class="rd-media-go">
-              <span>🎬 检测到本章是视频直链（网页里直接放不出来）</span>
-              <button class="btn mini primary" @click="openPlayerAt(r.chapterIdx)">▶ 唤起播放器</button>
-            </div>
-            <p v-else class="err-text">未取到媒体地址</p>
+                 **不再自动跳转、也不内嵌播放器** —— 入口统一交给**底部嗅探条**
+                 （`.rd-sniff-dock`，见模板末尾）：点击**新开**播放浮窗（盖在阅读浮层上，
+                 关闭即回本章正文；旧的「自动 openPlayerAt + reset」会替换掉阅读界面，
+                 用户实测回不到正文）。★ 这里不再重复放一个按钮 —— 同一动作两处入口必然漂移。 -->
+            <p v-else-if="!r.chapter.media?.url" class="err-text">未取到媒体地址</p>
             <details v-if="r.chapter.subContent" class="rd-sub">
               <summary>{{ r.detail?.kind === 'video' ? '弹幕' : '歌词 / 附加内容' }}</summary>
               <pre class="rd-sub-body">{{ r.chapter.subContent }}</pre>
@@ -3051,15 +3108,9 @@ watch(
                `sandbox` 给到 `allow-scripts`（要跑脚本）但**不给** `allow-same-origin`
                ⇒ 内容页拿不到本仓的 localStorage/cookie，也不碰得到父窗口（源站内容不受信）。 -->
           <div v-else-if="isHtmlChapter" class="rd-content rd-html" :key="'ch-' + r.chapterIdx">
-            <!-- `#352` **嗅探条**：引擎在正文里提得到媒体直链、且页面没自带播放通路
-                 （`bodySelfPlaying`）⇒ `html + media` 并存下发。正文 iframe 照常渲染
-                 （源规则的展示结果**不变**），这里自动浮现嗅探按钮 —— **点击才**唤起播放
-                 浮窗（新开界面、不替换原页面、关闭返回正文）。AGE动漫这类自带
-                 `<iframe>` 播放页 / hls.js 播放器的源不会附带 media ⇒ 不会出现本条。 -->
-            <div v-if="r.chapter.media?.url" class="rd-sniff">
-              <span class="rd-sniff-txt">🎬 检测到正文里的视频直链（网页内放不出来，如 m3u8）</span>
-              <button class="btn mini primary" @click="openSniffPlayer()">▶ 唤起播放器</button>
-            </div>
+            <!-- `#355` **嗅探条已挪到面板底部**（常驻浮条，不随正文滚动）—— 见模板末尾的
+                 `.rd-sniff-dock`。正文 iframe 照常渲染（源规则的展示结果**不变**）；
+                 AGE动漫这类自带 `<iframe>` 播放页 / hls.js 播放器的源不会附带 media ⇒ 不出现。 -->
             <!-- `#335`/`#336` 页内导航条（「极简浏览器」）：只在**真的跳过一次**之后出现。
                  理由：没跳转时它就是一行无用的空壳，而正文区是阅读页最该留白的地方；
                  一旦从正文跳走，「返回正文」就成了唯一出路，此时必须可见（#247 教训）。 -->
@@ -3332,6 +3383,18 @@ watch(
         </div>
       </div>
 
+      <!-- `#355` **嗅探条**：面板底部右侧常驻，**不随正文滚动**、半透明；
+           浮出 10s 无操作 ⇒ 自动向右收缩成「嗅」图标（点图标再展开并重计时）。
+           ★ 只在「本真有媒体直链」时出现（`sniffUrl`）—— 媒体是**整章**的属性，
+             不是某一屏的，所以挂在面板层而不是 `.se-body` 的滚动内容里。 -->
+      <div v-if="sniffUrl" class="rd-sniff-dock" :class="{ collapsed: sniffCollapsed }" data-sniff-dock>
+        <template v-if="!sniffCollapsed">
+          <span class="rd-sniff-txt">🎬 检测到视频直链（网页内放不出来，如 m3u8）</span>
+          <button class="btn mini primary" data-sniff-play @click="openSniffPlayer()">▶ 唤起播放器</button>
+          <button class="rd-sniff-fold" title="收起" @click="collapseSniff()">›</button>
+        </template>
+        <button v-else class="rd-sniff-badge" title="检测到视频直链，点此唤起播放器" data-sniff-badge @click="expandSniff()">嗅</button>
+      </div>
     </div>
 
     <!-- 阅读样式浮层（用户 2026-09-30 Add）：与目录/书签侧滑**分离**，独立弹出 -->
@@ -3785,22 +3848,72 @@ watch(
   white-space: nowrap;
   color: #ff8a80;
 }
-/* ── `#352` 嗅探条（HTML 正文的媒体直链）──────────────────────────
- * 自动浮现（引擎提得到直链且页面没自带播放器才有），点击才唤起播放浮窗。
- * 配色与 `.rd-navbar` 同一套「chrome」口径：实底深灰 + 亮字，任何阅读主题上都看得清。 */
-.rd-sniff {
+/* ── `#355` 嗅探条（媒体直链 · 底部固定 · 半透明 · 10s 收缩为「嗅」）────────────
+ * ① **固定在面板底部右侧**：`position:absolute` 挂在 `.se-panel`（不是 `.se-body` 的滚动
+ *    内容里）⇒ 正文怎么滚它都不动 —— 媒体直链是整章的属性，不是某一屏的。
+ * ② **半透明**：实底遮字、全透看不见 ⇒ `rgba` + `backdrop-filter` 模糊（任何阅读主题上
+ *    都看得清，又不压住正文）。
+ * ③ **z-index 5**：高于正文（1）/ 标题栏（2），**低于**侧滑遮罩（6）与弹窗（7）——
+ *    弹层打开时它不抢焦点（同层两处 z-index 相同的教训见 `#250`）。
+ * ④ 收缩 = **换形态不卸载**：卸载会改变 scrollHeight ⇒ 滚动位置回调 ⇒ 可能触发
+ *    其它「是否滚动过」判据翻转（页眉闪烁的老坑，`#221`）。 */
+.rd-sniff-dock {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  margin-bottom: 6px;
-  border-radius: 8px;
-  background: #26282c;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  max-width: calc(100% - 28px);
+  padding: 6px 8px 6px 12px;
+  border-radius: 999px;
+  background: rgba(38, 40, 44, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   color: #e8eaed;
   font-size: 12.5px;
+  transform-origin: right center;
+  transition: background 0.28s ease, padding 0.28s ease, transform 0.28s ease;
 }
-.rd-sniff-txt { flex: 1 1 auto; min-width: 0; }
+.rd-sniff-dock.collapsed {
+  padding: 0;
+  background: rgba(38, 40, 44, 0.6);
+}
+.rd-sniff-txt {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rd-sniff-fold {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.rd-sniff-fold:hover { background: rgba(255, 255, 255, 0.12); }
+.rd-sniff-badge {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.1);
+  color: #e8eaed;
+  font-size: 13px;
+  cursor: pointer;
+}
+.rd-sniff-badge:hover { background: rgba(255, 255, 255, 0.2); }
 .rd-html { padding: 0; }
 .rd-html-frame {
   display: block;

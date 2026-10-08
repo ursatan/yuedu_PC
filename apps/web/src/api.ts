@@ -224,6 +224,36 @@ export async function deleteSource(id: string): Promise<void> {
 }
 
 /**
+ * `#359` **源变量**（Legado「设置源变量」）—— `source.getVariable()` 读的就是它。
+ *
+ * 为什么必须有这个入口：qyyuapi 那一类聚合源（`Movieffm` / `剧迷` / `西瓜卡通` /
+ * `袋鼠影视` / `爱动漫网`）的 `sourceUrl` / `searchUrl` 写成
+ * `名@js:Get('url')...`，而 `Get(e)` 的定义就是 `JSON.parse(source.getVariable())[e]`
+ * ⇒ **源变量为空时 `JSON.parse('')` 直接抛 `Unexpected end of JSON input`**。
+ * 上游同源：`BaseSource.getVariable()` = `CacheManager.get("sourceVariable_…") ?: ""`
+ * （`BaseSource.kt:351`），App 里也是用户手动填的（`RssSortActivity.setSourceVariable`）。
+ *
+ * ★ 服务端端点早就有了（`/api/sources/:id/variable` 的 GET/POST），缺的只是界面
+ *   ⇒ 用户看到报错也**无处可填**。这一层只做 IO。
+ */
+export async function getSourceVariable(id: string): Promise<string> {
+  const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/variable`);
+  if (!r.ok) return '';
+  const j = (await r.json()) as { value?: string };
+  return typeof j.value === 'string' ? j.value : '';
+}
+export async function setSourceVariable(id: string, value: string): Promise<string> {
+  const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/variable`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ value }),
+  });
+  const j = (await r.json()) as { value?: string };
+  if (!r.ok) throw new Error(String((j as { error?: string }).error ?? r.status));
+  return typeof j.value === 'string' ? j.value : '';
+}
+
+/**
  * 源**置顶 / 置底 / 取消置顶**（`#166` / `#238`）。
  *
  * 服务端只改 `customOrder` 并落盘（上游 `BookSource.customOrder`，

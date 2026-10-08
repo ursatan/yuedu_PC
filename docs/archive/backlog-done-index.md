@@ -262,3 +262,22 @@
 | **`#354`** | **qyyuapi 生态五源能力缺口**（Movieffm/剧迷/西瓜卡通/袋鼠影视/爱动漫网，⬜ 待办）：链式证据——jsLib 是映射表 JSON ⇒ `Get('url')` 未定义；common.js **173KB** 依赖 `java.ajaxTestAll` + `const {java,source,cookie,cache}=this` 解构 + sortUrl.js 21KB 混淆 ⇒ 分类退化为 sourceUrl 字面量 ⇒ RULE_PARSE@request 模板原文。**取证方法**：真机下载 jsLib 逐个分析（沙箱 syncfetch EBUSY 起不了 curl）。判定：引擎缺 `java.ajaxTestAll`/解构上下文/混淆 JS 执行力，属**能力缺口非源坏** |
 
 **验证**：core **13/13** · engine-rss **22/22** · web html-res-bridge **10/10** · core/web/engine-rss typecheck **0** · server-bundle 17.4MB（`bodySelfPlaying`×3）· web dist 重打（`openDirect`/`rd-sniff` 在）· **UI 探针 22/22**。**回主线：`#212`。**
+
+## O. 2026-10-08（第八批）：`#355`~`#363` 八项报障续批 → 回到主线 `#212`
+
+| 编号 | 结论 |
+|---|---|
+| **`#355`** | 嗅探条改**底部固定 dock**（`.se-panel` 内绝对定位、半透明 + `backdrop-filter`、10s 自动收成「嗅」徽标、`›` 手动收起）；排除 file/audio（正文已有语义入口） |
+| **`#356`** | RSS 卡片**直达阅读**：`openDetail`/`readFirst` 把 `isRss` 提到 `kind==='video'` 之前；`readFirstDirect` 无章节时用 `it.payload` 合成一章（不再回落详情） |
+| **`#357`** | 导入成功自动关闭：`ImportSourcesDialog` 成功（failed=0）`emit('close')`，有失败行不关 |
+| **`#358`** | AGE「播放区域变内嵌网页」——服务端 5/5 正常出 `ageplayer` iframe；真因与修法见 **`#363`** |
+| **`#359`** | qyyuapi「源变量」入口：服务端点本就存在，补 UI（`SourceVariableDialog` + 源管理「⚙ 源变量…」+ api.ts IO）+ 发现页 JSON.parse 报错引导。**附证伪**：`loginUrl.js` 自带 `catch{ $$$ = original; put($$$) }` ⇒ 空源变量不会让按钮失败 |
+| **`#360`** | 苹果MCS「暂无播放源」= **整类**：`bridgeDom` 把字符串一律包 `new String` ⇒ `typeof result==='object'` 恒成立 ⇒ 源脚本走错分支。修：JSON 文本保持原始类型（`isJsonText`） |
+| **`#361`** | `java.connect` 的 StrResponse 面（`raw()` 被第二份手写包装弄丢）+ `java.md5Encode16` 缺失（语料 45 处、静默错值）。两处 java 桩都改 + 回归锁 3/3（含 worker 真进池） |
+| **`#362`** | 网页型订阅源 `pickSource` 早退 ⇒ `sourceId` 从未写入 ⇒ 源列表不高亮**且登录按钮无入口**。修：先切 sourceId 再开网页 |
+| **`#363`** | AGE iframe 经 `/api/proxy` **不带 `r`** ⇒ 解析站按 Referer 分流回落「88影视网」首页（45,725 B，无 m3u8）；带 `r=正文页` → 6,382 B「云播放器」含 m3u8。修：壳层属性改写只对 `iframe`/`embed` 带 Referer |
+
+**验证**：core 全量 **573/573** · 新增回归 **3/3** · 真语料 A/B（剧迷 loginUi 29 按钮）**28/29→29/29** ·
+web typecheck **0**（×2）· core typecheck **0** · ServerSMOKE（3412 副本）：MCS **3/3** 出播放源 · AGE **5/5** ·
+24凸凹吧 32 条/正文 20,992 字含 img · qyyuapi 5 源 home 全 200 · 产物含 `md5Encode16`/`isJsonText`/`rd-sniff-dock`/`源变量`/`embed") ref=`。
+⚠️ 本机 `syncfetch` 起不了 curl（EBUSY）⇒ **jsLib 远程下载必失败**，qyyuapi 端到端**待用户真机确认**。**回主线：`#212`。**

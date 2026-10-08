@@ -282,6 +282,23 @@ const filteredSources = computed(() => {
   return list.slice().sort((a, b) => (a.customOrder ?? 0) - (b.customOrder ?? 0));
 });
 const isRss = computed(() => kind.value === 'rss');
+/**
+ * `#359` **报错的可操作提示**（只加文案，**不改判据、不改引擎行为**）。
+ *
+ * 判据：聚合类源（qyyuapi 系）的 `Get(e)` = `JSON.parse(source.getVariable())[e]`
+ * ⇒ 源变量为空时 `JSON.parse('')` 抛 `Unexpected end of JSON input`，用户只看到
+ * 一句 JSON 报错，完全不知道该去哪配。这里把「去哪儿配」补上。
+ *
+ * ★ 只在**展示层**补 —— 引擎该抛还是抛（空变量本来就是「没配置」，不是解析缺陷）。
+ */
+const errHint = computed(() => {
+  const e = String(b.value.err ?? '');
+  if (!e) return '';
+  if (/Unexpected end of JSON input|JSON\.parse|Unexpected token/i.test(e)) {
+    return '这类报错通常是「源变量为空」：源脚本在做 JSON.parse(source.getVariable())，而该源还没配置变量 —— 到「源管理 → ⋯更多 → ⚙ 源变量…」填一个 JSON（键名由源作者规定，一般写在变量说明里）。';
+  }
+  return '';
+});
 
 /**
  * 源列表滚动位置**按发现页各自记住**。
@@ -345,16 +362,29 @@ watch(
  */
 function pickSource(id: string) {
   const s = disc.sourcesOf(kind.value).find((x) => x.id === id);
+  /**
+   * `#362`：**先切源，再决定要不要直接开网页**。
+   *
+   * 旧实现在「网页型订阅源」分支里 `openWeb` 之后直接 `return` ⇒ `sourceId` 从未被写入
+   * ⇒ ① 左侧源列表不高亮/不定位到该源（用户看不到自己点的是哪个源）；
+   * ② 更硬的后果：**该源的「登录」按钮永远不出现** —— 工具栏那颗是
+   * `v-if="b.sourceId && loginPlan.kind !== 'none'"`，`b.sourceId` 空 ⇒ 连入口都没有。
+   * 实测源：XH发布页（带登录）/ 阅读·全版本汇总 / 源仓库(官方纯净)。
+   */
+  const changed = b.value.sourceId !== id;
+  if (changed) disc.bucket(kind.value).sourceId = id;
   if (s && isWebViewOnly(s)) {
     const url = String(s.url ?? '').trim();
     if (url) {
+      // 网页型源**不拉分类**（`onSourceChange` 只会撞 UNSUPPORTED）——但登录计划挂在
+      // `watch(sourceId)` 上，兜底路径不走它 ⇒ 这里显式刷一次（「登录按钮能点」的前提）。
+      void refreshLoginPlan();
       void reader.openWeb(id, url, String(s.name ?? url));
       return;
     }
     // 源地址拿不到（老 bundle）⇒ 退回原链路，不让入口凭空消失
   }
-  if (b.value.sourceId === id) return;
-  disc.bucket(kind.value).sourceId = id;
+  if (!changed) return;
   disc.onSourceChange(kind.value);
 }
 function onPickCat(opt: CatOption) {
@@ -486,10 +516,14 @@ function syncTime(): string {
  * 网页型订阅源（`singleUrl`）更彻底：卡片本身就是那张网页 ⇒ 直接按 URL 取页渲染。
  */
 function openDetail(it: Record<string, unknown>) {
-  if (String(it.kind) === 'video') {
-    vod.openDetail({ sourceId: b.value.sourceId, payload: it.payload ?? {}, title: String(it.title ?? ''), cover: it.cover ? String(it.cover) : undefined });
-    return;
-  }
+  /**
+   * ★★ `#356` **订阅源分支必须排在最前**（2026-10-08，用户第三次提同一个现象）。
+   *
+   * 旧代码先判 `it.kind === 'video'` ⇒ RSS 里那些 `kind` 带 video 的卡片（影视类订阅源）
+   * 被**截走**进影视详情（书院/影院的两跳语义），于是用户看到的还是
+   * 「卡片 → 详情页 → 阅读页」。而 `#335` 的结论是**订阅源没有「详情页」这个中间态**
+   * （上游 `ReadRssActivity` 点文章就是直接进正文）⇒ 判据顺序本身就是缺陷，不是源的问题。
+   */
   if (isRss.value) {
     const link = String((it.payload as { link?: string } | undefined)?.link ?? '');
     const src = disc.sourcesOf(kind.value).find((x) => x.id === b.value.sourceId);
@@ -501,9 +535,18 @@ function openDetail(it: Record<string, unknown>) {
     void reader.readFirstDirect(b.value.sourceId, it);
     return;
   }
+  if (String(it.kind) === 'video') {
+    vod.openDetail({ sourceId: b.value.sourceId, payload: it.payload ?? {}, title: String(it.title ?? ''), cover: it.cover ? String(it.cover) : undefined });
+    return;
+  }
   reader.openDetail(b.value.sourceId, it);
 }
 function readFirst(it: Record<string, unknown>) {
+  // `#356`：与 `openDetail` 同一条纪律 —— 订阅源一律直达，不经过详情页
+  if (isRss.value) {
+    void reader.readFirstDirect(b.value.sourceId, it);
+    return;
+  }
   if (String(it.kind) === 'video') {
     openDetail(it);
     return;
@@ -874,7 +917,11 @@ watch(
         <button class="btn sm" :disabled="b.refreshing || b.loading" title="重新加载当前分类的内容卡片（不动分类栏）" @click="disc.refreshContent(kind)">{{ b.refreshing ? "⟳ 刷新中…" : "↻ 刷新" }}</button>
       </div>
 
-      <div v-if="b.err" class="card err-text" style="padding: 10px 14px; margin-bottom: 12px">{{ b.err }}</div>
+      <div v-if="b.err" class="card err-text" style="padding: 10px 14px; margin-bottom: 12px">
+        <div>{{ b.err }}</div>
+        <!-- `#359`：上面对 JSON 解析类报错补的可操作指引（只在展示层，不改判据） -->
+        <div v-if="errHint" class="empty-hint" data-err-hint>{{ errHint }}</div>
+      </div>
 
       <!-- 内容滚动区：仅此区域滚动，上方源信息/分类/工具条固定 -->
       <div ref="contentScroll" class="content-scroll">
