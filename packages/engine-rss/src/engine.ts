@@ -42,6 +42,8 @@ import {
   type UnifiedLoginResult,
   type ValidationIssue,
   type TraceEntry,
+  splitUrlOptions,
+  optionToRequest,
 } from '@yuedu/core';
 import { compileRssSource, detectRssSource, type RssSourceRaw, type RssSourceRule } from './model/rss-source';
 import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
@@ -685,7 +687,27 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     requireOk = false,
   ): Promise<{ chunk: string; nexts: string[] }> {
     const env = makeRssEnv(ctx, rule, url, { ...p } as Record<string, unknown>);
-    const body = await this.fetchText(ctx, rule, url, requireOk ? { requireOk: true } : undefined);
+    /**
+     * `#341`②：link 的 `,{options}` 尾巴（method/body/headers）必须先解析再请求 ——
+     * 上游 `RssParserByRule` 的正文请求走 `AnalyzeUrl(url)` 构造（选项三元组生效）。
+     * Lofter 的 detail link = `https://api...detail.api?product=…,{"method":"POST","body":"targetblogid=…&postid=…"}`，
+     * 旧实现**原文整串当 URL** ⇒ API 收到畸形 URL 恒 **HTTP 400** ⇒ 正文空白
+     * （①修好后 postid 已能填上，这里不修仍 400 —— 两层缺陷同症状）。
+     * `optionToRequest` 的注释明说它就是为本引擎这条 `,{options}` 链准备的（别处已在用）。
+     */
+    const parsedLink = splitUrlOptions(url);
+    const opt = optionToRequest(parsedLink.option);
+    const body = await this.fetchText(
+      ctx,
+      rule,
+      {
+        url: parsedLink.url,
+        ...(opt.method !== 'GET' ? { method: opt.method } : {}),
+        ...(opt.body != null ? { body: opt.body } : {}),
+        ...(Object.keys(opt.headers).length ? { headers: opt.headers } : {}),
+      } as FeedRequest,
+      requireOk ? { requireOk: true } : undefined,
+    );
     // 上游 analyzeContentPage：setBaseUrl(getAbsoluteURL(rssArticle.origin, baseUrl))
     const base = resolveUrl(rule.sourceUrl, url);
     const ar = new AnalyzeRule(env).setContent(body, base);

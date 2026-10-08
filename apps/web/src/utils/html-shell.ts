@@ -93,7 +93,8 @@ export function bodyHasHlsLib(raw: string): boolean {
  * ## 三件事
  *  ① 捕获 `<a>` 点击（含 `target=_blank`）：`preventDefault` + `postMessage` 给父窗口；
  *  ② 覆写 `window.open`：改为 postMessage，不真开窗；
- *  ③ `legado://` 协议（如 `legado://import/bookSource?src=…`）单独标记 ⇒ 父窗口唤起书源导入。
+ *  ③ `legado://` / `yuedu://` 协议（如 `legado://import/bookSource?src=…`）单独标记 ⇒ 父窗口唤起
+ *     一键导入（`#343`：上游 Manifest 406-407 两 scheme 等价，kind 统一 'legado'）。
  *
  * ## ⚠️ 不拦的三种
  *  · `#` 锚点（页内定位，本来就在页内）；
@@ -109,7 +110,7 @@ export function buildNavBridge(): string {
     '(function(){',
     'function abs(h){try{return new URL(h,document.baseURI||location.href).href;}catch(e){return "";}}',
     'function kind(u){',
-    "if(/^legado:/i.test(u)) return 'legado';",
+    "if(/^(legado|yuedu):/i.test(u)) return 'legado';",
     "if(/^https?:\\/\\//i.test(u)) return 'http';",
     "return '';",
     '}',

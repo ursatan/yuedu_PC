@@ -785,7 +785,14 @@ function makeJavaStub(
      *    与历史行为逐字一致（零回归）。它和规则桥在正常流程下等价（引擎的当前实例就是 contextValue 的来源）。
      */
     getString: (rule: string, mContent?: unknown) => {
-      if (mContent !== undefined) {
+      /**
+       * `#341`：**null 与 undefined 同为「未传」** —— 上游 `AnalyzeRule.kt:322`
+       * `val content = mContent ?: this.content`：mContent 为 null ⇒ 用**当前实例内容**。
+       * Lofter 等源的 jsLib 惯用 `java.getString(e, s ?? null)`（S 的第二参缺省即 null），
+       * 旧判定 `!== undefined` 把 null 当「传了」⇒ 走规则桥 `setContent(null)` ⇒ 在**空内容**上
+       * 求值 ⇒ `$.post.blogId` 这类路径恒空（正文 detail URL 的 postid/targetblogid 全空）。
+       */
+      if (mContent != null) {
         const api = hooks.javaExtra?.['getString'];
         if (typeof api === 'function') return (api as (r: string, c?: unknown) => unknown)(rule, mContent);
       }

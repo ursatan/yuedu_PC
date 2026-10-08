@@ -31,7 +31,7 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★ 读中文一律 Read/node（#263）；验 bundle 文案只认 `\uXXXX`；模板串源码注释禁反引号；源码注释写字面的 script 闭合标签 ⇒ **SFC 提前切断**，症状 = vue-tsc 前面函数引用后面定义名 Cannot find + no default export（#308，两犯）；块注释别出现 `*/`。
 - ★★ 禁 execFileSync/spawnSync（EBUSY 输出空）⇒ 异步 spawn；别在仓库 tmp/ 建 SQLite ⇒ 卡 migrate()（无报错）；Git Bash /tmp ≠ Windows ⇒ cygpath -w。
 - 「typecheck 0 错」写明跑了哪几包（#264）。★★ **保留原行尾**，判据 = `git show HEAD:<f> | od -c`；混合行尾文件经 Edit ⇒ 整文件被翻转（#328 实证）。
-- ★★ `/api/run` 白名单字段：新字段必须显式加进解构 + Body 类型，否则静默丢弃（#306 三踩）。
+- ★★ `/api/run` 白名单字段：新字段必须显式加进解构 + Body 类型，否则静默丢弃（#306 三踩）。★★ **502 先读响应体**：`/api/run` catch 分支**自己回 502**（信封 `{error:"CODE@stage", detail:{input}}`，**无** `error.code` 字段 ⇒ 断言用 `/^NETWORK/`+`detail.input`）。
 - ★★ KV 300ms 防抖 ⇒ 进程被杀就丢；「配套标记」绝不能挂 KV（#238）。
 - ★★ 判「功能没生效」先量跑的是哪一份（#239）；「bundle 已重打」≠「含最新改动」⇒ 拿**本轮新符号** grep 产物（#318）；「假死」看 `/api/diag` 的 blocks（#194）；文档与实际相反先信文档查为什么（#246）；冒烟挑源按 **raw 字段**别按名字猜。
 
@@ -42,6 +42,7 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★ 照抄上游字段先核对（bgStr ⇒ bgImgPath 三件套；ARGB vs 白名单静默丢弃，#249）；「是不是我家的文件」把所有形态列全（#206）。
 - ★★ **有兜底的函数不能反推判据**（#312）⇒ 断可观测后果；「字段数对不上」的失败先当真信号（#249）。
 - ★★ 新引擎接入先核对前端 detail 传 payload 还是 id（#304）。
+- ★★ #335：网页型订阅源判据**唯一实现** = 服务端 `source-caps.ts` `computeWebViewOnly`（只认 `singleUrl===true`，**别加第二条件**）；id 是有损规范化 ⇒ `publicSource` 下发 `url`。
 - ★★ 改上游求值入口先扫「谁在用」+「几条路径」⇒ 单边改 = 与 worker 路径分岔（#309/#313）；「L1 与 worker 一致地错」≠「对」。
 
 ### 界面 / CSS
@@ -68,7 +69,7 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★★ body{overflow:hidden} ⇒ 滚动归 .omni-content，scrollBy 恒 no-op ⇒ scrollIntoView（#190）；验「能不能点」必须真 CDP 鼠标；合成 click 冒泡到 document 收起浮层（#297）。
 - ★★ 判 inline 残留读 el.style.x；断言写语义；**探针禁并行**；pageSrc 只序列化被调函数 ⇒ 辅助函数内联；探针正则会采到自己注入的 script 字面量 ⇒ 数 DOM 用 document.images + postMessage。
 - ★★★ 别用假值验真机制；诊断数据别页面侧 slice；sandbox iframe 是 opaque origin ⇒ **父页也读不到 iframe 内部** ⇒ 断言脚本注入 srcdoc 内部 + postMessage（#308/#326 两犯）。
-- ★★ CDP 连 target 级 ws、命令不带 sessionId；`/json/new` 用 PUT；Node 内置 WebSocket **无 .on()**（用 addEventListener）；临时实例 run_in_background；探针改真数据 ⇒ 先拷副本。
+- ★★ CDP 连 target 级 ws、命令不带 sessionId；`/json/new` 用 PUT；Node 内置 WebSocket **无 .on()**（用 addEventListener）；临时实例 run_in_background；探针改真数据 ⇒ 先拷副本。**srcdoc iframe 不产生 CDP target**（/json/list 看不到）⇒ 铺壳层产物用 `Page.setDocumentContent` 再点，或父页派发鼠标事件（#336）。
 - ★ 真值轮询等落盘；「没发生」配同时刻阳性对照；验滚动/溢出压小视口。
 
 ### 环境 / 桌面端

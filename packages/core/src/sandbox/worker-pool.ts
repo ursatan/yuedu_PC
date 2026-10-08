@@ -726,8 +726,15 @@ async function handle(msg) {
         });
         return strResponse(r.body, r.headers || {}, r.code || 0, { url: String(url ?? ''), method: 'GET', body: '', headers: {} });
       },
-      // java.getString(ruleStr)：回宿主按规则引擎求值（宿主侧同步、无网络）
-      getString: (ruleStr) => rpc('evalRule', { rule: String(ruleStr), value: bindings && bindings.$ !== undefined ? bindings.$ : null }),
+      // java.getString(ruleStr, mContent?)：回宿主按规则引擎求值（宿主侧同步、无网络）。
+      // #341：mContent 与 L1 同语义 —— null/undefined =「未传」⇒ 用当前 bindings.$
+      // （上游 AnalyzeRule.kt:322 的 mContent ?: this.content）；显式传非 null 内容才覆盖。
+      // 此前签名只有单参，源脚本 java.getString(rule, content) 的 content 在 worker 被静默丢弃。
+      getString: (ruleStr, mContent) =>
+        rpc('evalRule', {
+          rule: String(ruleStr),
+          value: mContent != null ? mContent : bindings && bindings.$ !== undefined ? bindings.$ : null,
+        }),
       // —— 对称加密：与 L1 createSymmetricCrypto 全对齐（encrypt/decrypt 返回字节数组、
       //    ByteArray key、nopadding、decryptStr 自动 hex/base64）——此前缺 encrypt/decrypt，
       //    Proxy 兜底返回 '' → 源 header JS（java.createSymmetricCrypto(...).encrypt(body)）

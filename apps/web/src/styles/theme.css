@@ -122,6 +122,11 @@ body::before {
 .sec-head h2 { font-size: 16px; font-weight: 700; margin: 0; }
 .sec-head .sub { color: var(--muted); font-size: 12px; }
 
+/* `#337`：grid 子项默认 min-width:auto ⇒ 卡片里 `white-space:nowrap` 的标题/信息行
+   （overflow:hidden 不参与 min-content 计算）会把 1fr 列撑到几百 px，同一排卡片宽窄不一
+   （首页「继续阅读」实测 62.5~432.7px，观感即「封面被拉伸/裁切」）。min-width:0 = 允许
+   列回到均分宽度、内容走 ellipsis —— 上游 GridLayoutManager 固定 spanCount 恒不撑列。 */
+.grid > * { min-width: 0; }
 .grid { display: grid; gap: 14px; }
 .grid.cols2 { grid-template-columns: repeat(2, 1fr); }
 .grid.cols3 { grid-template-columns: repeat(3, 1fr); }

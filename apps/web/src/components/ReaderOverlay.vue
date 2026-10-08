@@ -47,6 +47,9 @@ import ReplaceRuleDialog from './ReplaceRuleDialog.vue';
 // `#260`：起效的替换规则列表（对齐上游 `EffectiveReplacesDialog`）
 import EffectiveReplacesDialog from './EffectiveReplacesDialog.vue';
 import ManualReplaceRulesDialog from './ManualReplaceRulesDialog.vue';
+import ImportReplaceRulesDialog from './ImportReplaceRulesDialog.vue';
+// `#343` 唤起导入链接（legado:// 与 yuedu://）归类/判型的唯一实现
+import { classifySchemeImport, detectJsonImportType } from '../utils/scheme-import';
 import SourceSwitchDialog from './SourceSwitchDialog.vue';
 // `#256` 高亮样式对话框（点已有高亮 → 动作栏「样式」）
 import HighlightStyleDialog from './HighlightStyleDialog.vue';
@@ -973,34 +976,88 @@ async function navReload(): Promise<void> {
 }
 
 /**
- * `#336` `legado://import/bookSource?src=…` —— **允许唤起书源导入**。
- *
- * 上游（Android）由系统 Intent 处理；这里没有 Intent ⇒ 由阅读页接住：
- * 取 `src` 参数 → 走既有的 `/api/sources/import`（服务端抓 URL，绕开 CORS 与防盗链）。
- * ⚠️ 只认 `import/bookSource`，其它 `legado://` 动作一律提示不支持（不猜语义）。
+ * `#343` 唤起导入：替换（净化）规则的对话框状态。
+ * 显式 replaceRule 链接 ⇒ 喂 URL（对话框 URL 通道自动抓）；determine 判出 replaceRule ⇒ 喂已抓文本。
  */
-async function onLegadoUrl(raw: string): Promise<void> {
-  const m = /[?&]src=([^&]+)/.exec(raw);
-  const src = m?.[1] ? decodeURIComponent(m[1]) : '';
-  if (!/^legado:\/\/import\/booksource/i.test(raw) || !src) {
-    toast('不支持的 legado 链接：' + raw.slice(0, 80), 'error');
-    return;
-  }
+const replaceImportOpen = ref(false);
+const replaceImportText = ref('');
+const replaceImportUrl = ref('');
+function onReplaceImported(r: { inserted: number; updated: number; skipped: number; failed: number }): void {
+  const tail = r.failed ? ` · 失败 ${r.failed}` : '';
+  toast(`净化规则已导入：新增 ${r.inserted} · 更新 ${r.updated} · 跳过 ${r.skipped}${tail}`, 'ok');
+}
+
+/** 书源 / 订阅源导入（同一端点，kind 由导入解析判）；body 二选一：url 直接抓 / text 喂已抓原文 */
+async function importSources(body: { url?: string; text?: string }): Promise<void> {
   try {
     const res = await fetch('/api/sources/import', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ url: src }),
+      body: JSON.stringify(body),
     });
     const j = (await res.json().catch(() => ({}))) as { imported?: number; error?: string };
     if (!res.ok || j.error) {
-      toast('书源导入失败：' + String(j.error ?? res.status), 'error');
+      toast('源导入失败：' + String(j.error ?? res.status), 'error');
       return;
     }
-    toast(`已导入 ${j.imported ?? 0} 个书源`, 'ok');
+    toast(`已导入 ${j.imported ?? 0} 个源`, 'ok');
     await useSourcesStore().loadMeta(true); // 让源列表/发现页立刻看到新源
   } catch (e) {
-    toast('书源导入失败：' + String(e instanceof Error ? e.message : e), 'error');
+    toast('源导入失败：' + String(e instanceof Error ? e.message : e), 'error');
+  }
+}
+
+/**
+ * `#336`/`#343` 一键导入链接（`legado://` 与 `yuedu://` 等价 —— 上游 Manifest 406-407 双注册）。
+ * path/host 归类与 JSON 判型在 `utils/scheme-import.ts`（上游语义唯一实现）；这里只做 IO 与提示。
+ */
+async function onLegadoUrl(raw: string): Promise<void> {
+  const { action, src } = classifySchemeImport(raw);
+  switch (action.kind) {
+    case 'invalid':
+      toast('无法识别的导入链接：' + raw.slice(0, 80), 'error');
+      return;
+    case 'unsupported':
+      toast('链接指向「' + action.label + '」，本仓暂不支持该类型导入', 'warn');
+      return;
+    case 'replaceRule':
+      replaceImportUrl.value = src;
+      replaceImportText.value = '';
+      replaceImportOpen.value = true;
+      return;
+    case 'sources':
+      void importSources({ url: src });
+      return;
+    case 'determine': {
+      // 上游 determineType：下载后按 jsonImportType 判型（判型表在 scheme-import.ts）
+      let text = '';
+      try {
+        const res = await fetch('/api/proxy?u=' + encodeURIComponent(src), {
+          headers: { accept: 'application/json,text/*,*/*' },
+        });
+        if (!res.ok) {
+          toast('抓取导入地址失败：HTTP ' + res.status, 'error');
+          return;
+        }
+        text = await res.text();
+      } catch (e) {
+        toast('抓取导入地址失败：' + String(e instanceof Error ? e.message : e), 'error');
+        return;
+      }
+      const t = detectJsonImportType(text);
+      if (t === 'bookSource' || t === 'rssSource') {
+        void importSources({ text }); // 端点支持传文本 ⇒ 不二次抓取
+      } else if (t === 'replaceRule') {
+        replaceImportText.value = text;
+        replaceImportUrl.value = '';
+        replaceImportOpen.value = true;
+      } else if (t) {
+        toast('链接内容是「' + t + '」，本仓暂不支持该类型导入', 'warn');
+      } else {
+        toast('无法识别导入内容格式（不是书源/订阅源/净化规则）', 'error');
+      }
+      return;
+    }
   }
 }
 
@@ -3356,6 +3413,12 @@ watch(
 
     <!-- `#260` 起效的替换规则（对齐上游 `EffectiveReplacesDialog`） -->
     <EffectiveReplacesDialog v-if="effReplacesOpen" @close="effReplacesOpen = false" />
+    <!-- `#343` 唤起导入：legado/yuedu 链接指到替换（净化）规则时复用导入对话框 -->
+    <ImportReplaceRulesDialog
+      v-if="replaceImportOpen"
+      :initial-text="replaceImportText" :initial-url="replaceImportUrl"
+      @close="replaceImportOpen = false" @imported="onReplaceImported"
+    />
     <!-- `#261` 手动规则集 -->
     <ManualReplaceRulesDialog v-if="manualRulesOpen" @close="manualRulesOpen = false" />
     <!-- `#262` 高亮规则：管理列表 + 编辑器（选区动作栏「创建规则」也进编辑器） -->

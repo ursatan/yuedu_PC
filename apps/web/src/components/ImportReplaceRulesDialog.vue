@@ -26,7 +26,12 @@ import { parseReplaceRuleImport, replaceRuleDedupeKey, type ReplaceRule } from '
 import { useReplaceRulesStore } from '../stores/replaceRules';
 import { replaceRuleImportPreview } from '../api';
 
-const props = defineProps<{ /** 「粘贴」按钮带来的剪贴板原文（可空 —— 走三通道自己填） */ initialText?: string }>();
+const props = defineProps<{
+  /** 「粘贴」按钮带来的剪贴板原文（可空 —— 走三通道自己填） */
+  initialText?: string;
+  /** `#343` 唤起导入带来的 URL（可空）—— 以 URL 通道打开并自动抓取预览 */
+  initialUrl?: string;
+}>();
 const emit = defineEmits<{
   (e: 'close'): void;
   (e: 'imported', r: { inserted: number; updated: number; skipped: number; failed: number }): void;
@@ -196,6 +201,13 @@ onMounted(() => {
   if (props.initialText && props.initialText.trim()) {
     text.value = props.initialText;
     runLocalParse();
+    return;
+  }
+  // `#343` 唤起导入带来 URL ⇒ 自动切到 URL 通道并抓取（用户不用再贴一遍地址）
+  if (props.initialUrl && props.initialUrl.trim()) {
+    mode.value = 'url';
+    url.value = props.initialUrl;
+    void fetchUrl();
   }
 });
 </script>

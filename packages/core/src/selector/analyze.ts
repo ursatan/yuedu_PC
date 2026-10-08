@@ -777,23 +777,23 @@ export class AnalyzeRule {
       },
       getString: (rule: string, mContent?: unknown, isUrl?: boolean) => {
         const s = selfOf();
-        const ar = mContent !== undefined ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
+        const ar = mContent != null ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
         return ar.syncGetString(String(rule ?? ''), isUrl);
       },
       getStringList: (rule: string, mContent?: unknown) => {
         const s = selfOf();
-        const ar = mContent !== undefined ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
+        const ar = mContent != null ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
         return ar.syncGetStringList(String(rule ?? ''));
       },
       getElements: (rule: string, mContent?: unknown) => {
         const s = selfOf();
-        const ar = mContent !== undefined ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
+        const ar = mContent != null ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
         // 桥接 jsoup API（toArray/select/attr…）——源脚本 list.toArray() 依赖
         return bridgeDom(ar.syncGetElements(String(rule ?? '')));
       },
       getElement: (rule: string, mContent?: unknown) => {
         const s = selfOf();
-        const ar = mContent !== undefined ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
+        const ar = mContent != null ? new AnalyzeRule(s.env).setContent(mContent, s.baseUrl) : s;
         /**
          * 上游依据（`#313` 收尾逐行核实）：`AnalyzeRule.kt:895` `bindings["java"] = this`
          *   ⇒ 源脚本里的 `java` **就是 `AnalyzeRule` 本体**，所以
