@@ -70,28 +70,28 @@
 
 > **规则**：不建分支；做完即按 §0.2 归档（**必须写明回到主线的哪条编号**）。★ 已交付支线原文见 [done-index](../archive/backlog-done-index.md)。**本段只留进行中 / 待办。**
 
-| 编号         | 任务                                                                                                                                                     | 状态                                                                                                                   |
+| 编号 | 任务 | 状态 |
 |-|-|-|
-| **`#217`** | **本地书 `bookUrl` 与 `originName` 一致性校验**（非 `importLocalBookFile` 途径写的书，content 端点拿不到文件）★ 详见 [`notes-local-book.md`](notes-local-book.md) §未结案缺口 | ⬜ 待办                                                                                                                 |
-| **`#228`** | **本地书：关阅读浮层重开后，从详情页点目录进正文报 500**（`#227` 副产物）★ 详见 [`notes-local-book.md`](notes-local-book.md) §未结案缺口                                                   | ⬜ 待办（只登记，未猜着改）                                                                                                       |
-| **`#315`** | 登录**执行流程**（`login()` 主体）legado/rss 仍各一份 ⇒ 抽 core 共享（本轮只共享了判据与信息族）                                                                             | ⬜ 待办                                                                                                                 |
+| **`#217`** | **本地书 `bookUrl` 与 `originName` 一致性校验**（非 `importLocalBookFile` 途径写的书，content 端点拿不到文件）★ 见 [`notes-local-book.md`](notes-local-book.md) §未结案缺口 | ⬜ 待办 |
+| **`#228`** | **本地书：关阅读浮层重开后，从详情页点目录进正文报 500**（`#227` 副产物）★ 同上 | ⬜ 待办（只登记，未猜着改） |
+| **`#315`** | 登录**执行流程**（`login()` 主体）legado/rss 仍各一份 ⇒ 抽 core 共享（本轮只共享了判据与信息族） | ⬜ 待办 |
 | **`#316`** | `apps/server` `webdav-sync` 用例在 `pnpm -r test` **并行**下顺序抖动；单独跑 **12/12** | ⬜ 待办 |
 | **`#320`** | 第 3 批报障**源侧/站点侧判例**（摄影图库 · 七猫高清 · 91视频 · 影视聚合分类），引擎内复现 + A/B | 🚫 定案不动引擎 |
-| **`#322`** | 判**引擎缺陷（已修）**：payload 裁剪丢 `description` ⇒ content 落 webRenderer 渲染 JSON 直出；修 = payload 全量带文章字段（正文 39,265ms/JSON → **7ms/8,881 字**） | ✅ `1772d55` 后 |
-| **`#323`** | 24凹凸图片/style —— **判例（引擎/前端无罪）**：真站反爬拒 HeadlessChrome + 用户症状 = 旧 bundle 缓存 ⇒ 静态服务补 Cache-Control | ✅ 2026-10-07 |
-| **`#324`** | 麻豆翻页 —— **判例（非引擎缺陷）**：桥级 + 端到端真翻页全通；「无下一页」= 站点广告位/聚合页无分页 DOM/旧 bundle ⇒ 无需修码 | ✅ 2026-10-07 |
-| **`#326`** | 饭团视频 `Failed to fetch` —— **整类修**：不透明 iframe 跨源 ⇒ `/api/proxy` 回 ACAO + `html-shell.ts` 注入跨域通路桥 + hls.js 资产；端到端 **13/13**（MSE 已接流） | ✅ 2026-10-07 |
+| **`#322`** | 判**引擎缺陷（已修）**：payload 裁剪丢 `description` ⇒ content 落 webRenderer 渲染 JSON 直出；修 = payload 全量带文章字段（正文 39,265ms → **7ms/8,881 字**） | ✅ `1772d55` 后 |
+| **`#323`** | 24凹凸图片/style —— **判例（引擎/前端无罪）**：真站反爬拒 HeadlessChrome + 症状 = 旧 bundle 缓存 ⇒ 静态服务补 Cache-Control | ✅ 2026-10-07 |
+| **`#324`** | 麻豆翻页 —— **判例（非引擎缺陷）**：「无下一页」= 站点广告位/聚合页无分页 DOM/旧 bundle ⇒ 无需修码 | ✅ 2026-10-07 |
+| **`#326`** | 饭团视频 `Failed to fetch` —— **整类修**：不透明 iframe 跨源 ⇒ `/api/proxy` 回 ACAO + `html-shell.ts` 注入跨域通路桥 + hls.js 资产；端到端 **13/13** | ✅ 2026-10-07 |
 | **`#327`** | jsoup 未覆盖伪类 6 个（`containsWholeText` 族 + `matchText`），**语料 486 源 0 使用** | 🚫 暂不做 |
-| **`#328`** | Lofter 复测**通过**（正文 1355 字）；揪出引擎缺陷**整类修**：RSS 对 `,{options}` 尾巴只剥离不生效 ⇒ POST 型源假 SELECTOR_MISS；core `url-prep` 唯一实现 | ✅ `21:33` |
-| **`#331`** | 上游脚本 API `source.putConcurrent(v)` 未实现（语料 2 例；本仓不触发该事件 ⇒ 先实现事件触发才有生效路径） | ⬜ 待办（`#321` 拆出） |
-| **`#332`** | 双栈 DNS + IPv6 出口不通 ⇒ undici 4 地址整体 10s 超时（Cloudflare 站假死）；`--no-network-family-autoselection` 后 3s 通；**用户侧修复**（连接级回落 IPv4）未做 | ⬜ 待办 |
+| **`#328`** | Lofter 复测**通过**；揪出整类缺陷：RSS 对 `,{options}` 尾巴只剥离不生效 ⇒ POST 型源假 SELECTOR_MISS；core `url-prep` 唯一实现 | ✅ `21:33` |
+| **`#331`** | 上游脚本 API `source.putConcurrent(v)` 未实现（语料 2 例；本仓不触发该事件） | ⬜ 待办（`#321` 拆出） |
+| **`#332`** | 双栈 DNS + IPv6 出口不通 ⇒ undici 4 地址整体 10s 超时；`--no-network-family-autoselection` 后 3s 通；**用户侧修复**（连接级回落 IPv4）未做 | ⬜ 待办 |
 | **`#333`** | 次元小镇 `doc.selectFirst is not a function` —— **jsoup 仿真整类重做**：宿主活节点 + nid（`jsoup-dom.ts`），L1/worker 同一份零漂移；真数据 3446 字**逐字一致** | ✅ `22:1x` |
-| **`#334`** | 听友FM 404 JSON 直出 —— **整类修**：正文页 HTTP≥400 闸门（抛 NETWORK 带状态码；只拦正文首页，列表/追页仍按上游语义） | ✅ `22:3x` |
+| **`#334`** | 听友FM 404 JSON 直出 —— **整类修**：正文页 HTTP≥400 闸门（抛 NETWORK 带状态码；只拦正文首页） | ✅ `22:3x` |
 | **`#342`** | 苹果MCS·影视小说聚合正文「暂无播放源」—— 取证 ruleContent/播放源解析 | ⬜ 待办 |
-| **`#344`** | jsLib **JSON 映射表**被当脚本 eval ⇒ `Unexpected token ':'`（剧迷/Movieffm/西瓜卡通）—— **整类修**：`core/selector/js-lib.ts` 唯一实现三形态（映射表逐个下载 / 单 URL / 内联）；真数据 3 源 2 URL 各 200（剧迷 jsLib 2,073 字含 `Get_area`/`get`） | ✅ 10-08 |
-| **`#345`** | RSS 正文图片全失败（24 系列）—— **整类修**：`rss-html.ts` 装饰期改写静态 `<img>` → `/api/proxy`；`html-shell.ts` `buildResourceBridge` MutationObserver 治**脚本动态插入**的图片（myao.cc `atob()` 拼 `<img>`）；与 NET 桥**分开**注入（盗链与「有没有脚本」无关） | ✅ 10-08 |
+| **`#344`** | jsLib **JSON 映射表**被当脚本 eval ⇒ `Unexpected token ':'`（剧迷/Movieffm/西瓜卡通）—— **整类修**：`core/selector/js-lib.ts` 唯一实现三形态（映射表逐个下载 / 单 URL / 内联）；真数据 3 源 2 URL 各 200（剧迷含 `Get_area`/`get`） | ✅ 10-08 |
+| **`#345`** | RSS 正文图片全失败（24 系列）—— **整类修**：`rss-html.ts` 装饰期改写静态 `<img>` → `/api/proxy`；`html-shell.ts` `buildResourceBridge` MutationObserver 治**脚本动态插入**的图片（myao.cc `atob()` 拼 `<img>`）；与 NET 桥**分开**注入 | ✅ 10-08 |
 | **`#346`** | 麻豆正文黑屏播放器 0:00 —— **整类修**：`core/content/media-extract.ts` 唯一实现（两引擎共用）+ RSS content 媒体分支（按**内容形态**兜底，非只看 `type===2`）；engine-rss 5 条新锁 | ✅ 10-08 |
-| **`#347`** | Lofter 登录框空白 + 点 `yuedu://` 链接**唤不起** —— 两处**整类修**：① RSS `resolveLoginFields` 求值 `loginUi` `<js>`（真数据 9 行）；② 桌面端**协议注册**（`planProtocolAssoc` 含判据值 `URL Protocol`）+ argv 取深链 + 深链派发器（`dispatchSchemeImport`，网页/桌面两条入口共用一份处理） | ✅ 10-08 |
+| **`#347`** | Lofter 登录框空白 + 点 `yuedu://` 链接**唤不起** —— 两处**整类修**：① RSS `resolveLoginFields` 求值 `loginUi` `<js>`（真数据 9 行）；② 桌面端**协议注册**（`planProtocolAssoc` 含判据值 `URL Protocol`）+ argv 取深链 + `dispatchSchemeImport` 派发器（两入口共用一份） | ✅ 10-08 |
 
 > ✅ **`#333`~`#343` 深夜批已交付并归档**（`#333`/`#334` 冒烟 · `#335`/`#336` 页内导航 · `#337` 封面 grid 修 · `#338`/`#339`/`#340` 判例 · `#341` lofter 两层缺陷 · `#343` 唤起导入全集）⇒ 原文见 [done-index](../archive/backlog-done-index.md) §M。
 
