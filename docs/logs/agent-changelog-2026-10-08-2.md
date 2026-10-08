@@ -58,3 +58,47 @@
 - ⚠️ **本批动了服务端（core 新增模块 + 两引擎 + server bundle）⇒ 3000 必须重启**；前端 dist 已重建不用重启。
 
 **回主线：`#212`**（`backlog.md` §8 拍板顺序首项）。
+
+---
+
+## 当日第五批（10-08 · `#344`~`#347` 真数据复验 + `#348` 新登记）
+
+> 触发：交付后按纪律「功能面交付必须跑真数据 × 真语料」做**端到端复验**（临时实例 3400 + 数据副本，勿碰 3000）。
+> 复验结论：**三项确认修好、一项揭露更深根因**。
+
+### 复验环境
+
+- 临时实例：`PORT=3400` + `YUEDU_DATA_DIR/.tmp-diag-smoke/data` 副本 + `BOOK_DIR/CMS_DIR/KV/COOKIES/LOGIN_INFO` 全带 +
+  `NODE_OPTIONS=--no-network-family-autoselection`（`#332`）。
+- 源都在**用户源覆盖层** `imported-sources.json`（207 条）里，不在 `book-482` 目录 —— 按 `name` 找到 4 个 RSS 源：
+  `剧迷` / `Movieffm` / `西瓜卡通`（`#344`）、`Lofter`+`格格党网`（`#347`）、`凹凸吧`/`myao.cc`（`#345`）、`麻豆传媒`（`#346`）。
+- ★ 契约要点：`/api/run` body 用 **`sourceId`**（不是 `sourceUrl`）；`content` 的 `id` = **列表项的 `payload` JSON 串**（不是 plain link）。
+
+### 逐项复验
+
+| 项 | 结果 | 证据 |
+|-|-|-|
+| `#344` jsLib 映射表 | ✅ | 剧迷 `jsLib` = JSON 对象 `{"剧迷":"…jsLib.js","通用":"…common.js"}`；`sortUrl`/`ruleContent` 走 `Reload('…')` 且依赖 jsLib 的 `Get/get/Map`；`home` 不再抛 `Unexpected token ':'` |
+| `#345` 图片代理层 | ⚠️ 代理层正确，**但真根因在别处** | 见 `#348` |
+| `#346` 麻豆媒体 | ✅ | `content` 返回 `media={url:"https://m3u8.cdn202608.com/…/index.m3u8",format:"m3u8"}`；该 m3u8 裸拉 **200 / 47,793 B / `#EXTM3U` VOD** |
+| `#347` 登录 DSL | ✅ | 格格党网 `login` ⇒ `action:"form"`、**8 个字段全出**（账号/密码/邮箱 + 5 按钮），修前是 **0 字段空白框** |
+| `#347` 协议注册 | ✅（单测层） | `planProtocolAssoc` 产出含判据值 `URL Protocol` + `"<exe>" "%1"`；main-smoke 有 `[scheme-url]` 真日志 |
+
+### ★ 新发现：`#348`（`#345` 的真根因）
+
+`凹凸吧`（`tuao.cc`）真页面（200 / 31,685 B）实测：
+
+- **`rawContent` 出现 0 次** ⇒ 源规则 `{{@@#rawContent p img@html}}` 选不中任何东西（正文容器实际是 `.content-container`）。
+- 图集实际形态 = `<input type="hidden" id="imgData" value="<竖线分隔 base64 段>">`，
+  **由页面 JS 解码后才建 `<img>`**（真 URL `/LoadImage.ashx/…`，`src` 占位 `/grey.gif`，真值 `data-original`、`class="lazyimg"`）。
+- ⇒ 服务端静态抽取**一个 img 都拿不到**：`decorateRssHtml` 无 img 可改写，iframe 也拿不到 `#imgData`（只回规则抽取结果，不回整页）。
+- 因此 `#345` 交付的**代理层是对的但不解决这个源**；真根因属「图不在抽取到的 HTML 里」。
+
+**待定（未归因完，禁止凭单站加特例）**：① 源规则与站点 DOM 不符（源侧）② 需渲染层拿整页让页面 JS 自己画 ③ 引擎把「`imgData` 型 base64 图集」列为已知形态（**须先扫语料数有多少源**）。
+全文与复现命令：`docs/live/notes-rss-content-images.md`。
+
+### 文档动作
+
+- 新增 [`notes-rss-content-images.md`](../live/notes-rss-content-images.md)（两类根因 + 复现）；`agent-notes.md` 索引加行。
+- backlog §5：`#344`~`#347` 行按真数据结论改写；**新登记 `#348`**；「下一可用号」改 **`#349`**；§8 区间改 `#308`~`#348`。
+- project-status / backlog 双双瘦身回 5000 内（`pnpm check:docs` **0 超标**）；changelog 拆 `-2`。

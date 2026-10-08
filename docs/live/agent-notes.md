@@ -21,6 +21,7 @@
 | 项目约定·阅读 | [`notes-conventions-highlight.md`](notes-conventions-highlight.md) | 高亮样式 vs 全局下划线 / 六种形状 / 两套浮层各关各的 / 删除线走 `background-image` |
 | 项目约定·数据 | [`notes-conventions-data.md`](notes-conventions-data.md) | 阅读样式归属 / 书内搜索缓存口径 / 正文偏移坐标系 / 同步策略 / 源分组 / 协议与安全边界 |
 | 服务端与源实测 | [`notes-ops.md`](notes-ops.md) | 「假死」真因（同步阻塞）/ GBK 源恒 0 条 / 判「源真坏」三条口径 / 流量护栏 v2 + **服务端不可达与网络失败判定** |
+| RSS 正文图片 | [`notes-rss-content-images.md`](notes-rss-content-images.md) | **防盗链（A 类，代理改写）vs 图不在 HTML 里（B 类，JS 运行期生成）** 两类根因 · `decorateRssHtml` + `buildResourceBridge` 两层 · `#348` 真数据（`#imgData` base64 图集） |
 | 本地书 | [`notes-local-book.md`](notes-local-book.md) | `#202` txt/epub：四条不变量 / 解析判据 / 已知边界（`#212` / `#217` / `#228`） |
 | 净化（替换）·模型 | [`notes-replace.md`](notes-replace.md) | **上游「全局 / 本书」三层生效模型**（`scope` 筛选 / 本书开关 / 手动规则集）· 「起效」的定义 · 三开关 · 易错四点 |
 | 净化（替换）·范围 | [`notes-replace-scope.md`](notes-replace-scope.md) | 手动规则集机制 / 设置页 vs 阅读界面两套入口 / 本仓落地对照 / `manualReplaceRuleIds`&`scopeSource` 为何不做 |
