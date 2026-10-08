@@ -94,3 +94,35 @@
   `archive/project-status-full-20261006.md`）；`backlog.md` 8121→**<5000**（#322~#336 详版行压回 ≤120 字纪律 + 头部/引言压缩 +
   archive 链接文本缩短，被压行原文外移 `archive/backlog-full-20261006.md` 新节「2026-10-08 外移原文」）。
 - 已知遗留：`#208 同步` 用例首跑偶发 fail（复跑 87 全过）—— 时序敏感既有 flaky（#316 已登记），非本批引入。
+
+## 当日第三批（深夜 · 收口前一账号未提交残留）
+
+> ★ 本轮是**换账号后接手**：上一个账号已完成 `#337`~`#343` 的码与验证，但**未提交**即中断。
+> 按交接文档 §2.1 处置表：判定为「做完没来得及提交」⇒ **补齐验证 → 提交 → 归档**（不覆盖）。
+
+### `#341` lofter 正文空白（**同症状两独立缺陷**）
+
+- 用户报障「📖Lofter 正文空白」；分类列表 title/pubDate 正常，但每条 link = `post/detail.api?...,{"method":"POST","body":"targetblogid=&postid="}` ⇒ 两参全空 ⇒ content 恒 **HTTP 400**（`NETWORK@request`）。
+- ① `java.getString(rule, null)` 的 **null 当「传了」**：Lofter jsLib 惯用 `java.getString(e, s ?? null)`（第二参缺省传 null）；L1 `makeJavaStub` 旧判定 `!== undefined` ⇒ 走规则桥 `setContent(null)` ⇒ 在**空内容**上求值。上游依据 `AnalyzeRule.kt:322` `val content = mContent ?: this.content` ⇒ null 与「未传」同义。修：L1 `makeJavaStub` + ruleApi 四桥（`getString`/`getStringList`/`getElements`/`getElement`）判定改 `mContent != null`；worker `getString` 补第二参（旧签名单参，显式传 content 被静默丢弃 —— 顺手对齐防 L1/worker 分岔）。
+- ② 正文 link 的 **`,{options}` 尾巴**（method/body/headers）没解析 ⇒ 原文整串当 URL ⇒ API 恒 400。修：`engine.ts` 正文请求走 core `splitUrlOptions` + `optionToRequest`（唯一实现）。
+- **冒烟：正文 1368 字**；回归锁 `packages/engine-rss/src/rule-link-mcontent.test.ts`（jsLib `S` + `java.getString(e,null)` 必须在当前 item 上求值成功）。
+
+### `#343` 唤起导入链接全集
+
+- `apps/web/src/utils/scheme-import.ts`（新，唯一实现）：`classifySchemeImport`（上游 `OnLineImportActivity.kt:81-128` path 分发表 + 旧式 `/importonline` host 分派）+ `detectJsonImportType`（`jsonImportType` 判型表，`BaseAssociationViewModel.kt:29-69` 逐条对齐，**顺序敏感**：pattern+style+uuid 无 replacement = 高亮）。
+- `ReaderOverlay.vue` 只做 IO 与提示（sources ⇒ `/api/sources/import`；replaceRule ⇒ 复用净化导入对话框；determine ⇒ `/api/proxy` 抓取后判型）。`ImportReplaceRulesDialog.vue` 补 `initialUrl` 通道（以 URL 通道打开并自动抓预览）。
+- `html-shell.ts` navBridge 的 `legado` 标记扩展 `yuedu`（Manifest 406-407 两 scheme 等价，kind 统一 `'legado'`）。
+- 本仓无实体的上游类型（txt 目录规则 / 朗读 TTS / 字典 / 主题 / 自动任务 / 阅读配置 / 书架 / 高亮）**明确报「暂不支持」**，不静默吞。
+
+### 验证（接手后重跑，作为唯一真值）
+
+- `pnpm --filter @yuedu/web test` **345/345**（+14 scheme-import 用例）· `pnpm --filter @yuedu/engine-rss test` **77/77**（+1 `#341` 回归锁）· `pnpm -r typecheck` **8 包全绿 0 输出** · `pnpm --filter @yuedu/web build` 通过（49.13s，dist `index-BS7yL4oK.js`）。
+- 产物新鲜度：`server-bundle.mjs`（11:10）新于 `js.ts`/`engine.ts`，含 `#341` 标记 57 处；dist 含 `booksource`/`replacerule`/`importonline` 符号。
+
+### 归档（三步）
+
+- project-status「已完成」加行（**10-08 深夜** `#333`~`#343`，提交 `2c46b73`）。
+- backlog §5 移除 ✅ 行（`#337`/`#338`/`#339`/`#340`/`#341`/`#343`），原文移 `done-index` **§M**；`#342` 留待办。
+- ⚠️ **本批动了服务端（`worker-pool`/`analyze`/`js`/`rss engine`/`import`）⇒ 3000 必须重启**（bundle 已重打）；前端 dist 已重建不用重启。
+
+**回主线：`#212`**（本地书增强，`backlog.md` §8 拍板顺序首项）。

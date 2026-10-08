@@ -226,3 +226,21 @@
 | **`#330`** | **规则工坊 RSS 编辑适配**。旧实现非 CMS 一律回落 `LEGADO_TABS`（RSS 被塞进书源字段表）+ 左栏对 RSS 只给 JSON。修：`RSS_TABS` 对齐上游 `RssSourceEditActivity` 四分区（基本 19 字段/启动 4/列表 7/WEB_VIEW 11，字段逐条对照 `RssSource.kt` 45 字段，文案取上游 values-zh）；左栏分区 prop 联动编辑器 tab；`field()` 布尔/数字按**原类型**写回（防 `true`→`"true"` 类型污染）。另修归档里 `#328`→`#327` 错误交叉引用 |
 
 **回主线：`#212`。**（`#322`/`#323`/`#324`/`#326`/`#328` 本轮继续）
+
+## M. 2026-10-08（深夜批）：`#333`~`#343` 用户实测收口（12 条）
+
+| 编号 | 结论 |
+|---|---|
+| **`#333`** | 次元小镇 `doc.selectFirst is not a function` —— **jsoup 仿真整类重做**：`core/src/selector/jsoup-dom.ts` 宿主活节点 + nid，L1/worker 同一份零漂移；真数据 3446 字**逐字一致** |
+| **`#334`** | 听友FM 404 JSON 直出 —— **整类修**：正文页 HTTP≥400 闸门（抛 `NETWORK` 带状态码；只拦正文首页，列表/追页仍按上游语义） |
+| **`#335`** | **RSS 交互重构**①③：网页型源**点源直接开阅读页**（`webViewOnly` 唯一实现 = `source-caps.ts` 只认 `singleUrl===true`）；壳层页内导航桥（导航栈 ←/→/⟳/地址/回正文）；`publicSource` 下发 `url`（id 有损规范化）。真浏览器 **10/10** |
+| **`#336`** | `target=_blank`/`window.open` 一律**页内打开**（锚点/`javascript:`/`mailto:` 不拦）；`legado://import/bookSource?src=…` ⇒ 唤起书源导入 + toast；回归锁 web **6 条** + 真浏览器 **4 条** |
+| **`#337`** | 首页「继续阅读」封面被拉伸 —— 真因 = grid 子项 `min-width:auto` + 卡片内 `nowrap` 信息行把 `1fr` 列撑到数百 px ⇒ 同排卡片宽窄不一（实测 62.5~432.7px）。全局修 `.grid>*{min-width:0}`，12 卡复测全 177.8px |
+| **`#338`** | 七猫高清 `SELECTOR_MISS` —— **判例（引擎无罪）**：旧域名只剩 Jump3url 跳转壳，新域纯 SPA，`.video-listing` 静态页消失 ⇒ 源需作者重写 |
+| **`#339`** | 麻豆 8.2 正文视频 —— **引擎侧全通**（home/category/content 三步真跑，m3u8 + `<video>` 正常）；等用户重启 3000 + 强刷复测 |
+| **`#340`** | 24凹凸「拒绝连接」—— **判例（引擎/前端无罪）**：图与主站同域；WAF 指纹拒 curl 放行浏览器；用户侧 = TCP 层 ⇒ 查 DNS/代理 |
+| **`#341`** | lofter 正文空白，**同症状两独立缺陷**（只修一条都没用）：① `java.getString(rule,null)` 的 null 当「传了」⇒ 在空内容上求值（对齐上游 `AnalyzeRule.kt:322` `mContent ?: this.content`）——修 L1 `makeJavaStub` + ruleApi 四桥判定 + worker `getString` 补第二参；② 正文 link 的 `,{options}` 尾巴没解析 ⇒ API 收畸形 URL 恒 400 ⇒ 走 core `splitUrlOptions` + `optionToRequest` 唯一实现。冒烟正文 **1368 字**；回归锁 `rule-link-mcontent.test.ts` |
+| **`#342`** | 苹果MCS·影视小说聚合正文「暂无播放源」—— 登记取证（**仍待办**） |
+| **`#343`** | **唤起导入链接全集**：上游 13 型 path + 12 条判据。`apps/web/src/utils/scheme-import.ts` 唯一实现 —— `classifySchemeImport`（path/host 归类）+ `detectJsonImportType`（`jsonImportType` 判型表，`BaseAssociationViewModel.kt:29-69` 逐条对齐，顺序敏感）；`ReaderOverlay` 只做 IO 与提示；`ImportReplaceRulesDialog` 补 `initialUrl` 通道；`html-shell` navBridge 的 `legado` 标记扩展 `yuedu`（Manifest 406-407 两 scheme 等价）。本仓无实体的上游类型明确报「暂不支持」。单测 web **14 条** |
+
+**验证**：web **345** · rss **77** · typecheck **8 包全绿** · web build 通过（dist `index-BS7yL4oK.js` 含 `booksource`/`replacerule`/`importonline` 符号）· bundle 含 `#341` 标记（产物新鲜度已核）。**回主线：`#212`。**
