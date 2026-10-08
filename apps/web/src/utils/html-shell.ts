@@ -94,32 +94,62 @@ export function buildNetBridge(origin: string, sid: string): string {
  *
  * ⚠️ 生成的脚本文本里不能出现反引号与字面的 script 闭合标签（srcdoc 拼接纪律）。
  */
-export function buildResourceBridge(origin: string, sid: string): string {
+export function buildResourceBridge(origin: string, sid: string, base: string): string {
   const F = [
     '(function(){',
     'var ORG=' + JSON.stringify(origin) + ';',
     'var SID=' + JSON.stringify(sid) + ';',
+    'var BASE=' + JSON.stringify(base || '') + ';',
+    // 相对地址 → 绝对：优先 `<base href>`（srcdoc 里 document.baseURI 已是它），
+    // 没有 `<base>` 时用构造时传入的正文地址兜底（否则相对图会被解析到 about:srcdoc）。
+    'function abs(u){',
+    'try{',
+    "u=String(u).trim();",
+    "if(!u) return '';",
+    "if(/^(data:|blob:|javascript:|mailto:|tel:|#|about:)/i.test(u)) return '';",
+    "if(/^https?:\\/\\//i.test(u)) return u;",
+    'var b=document.baseURI||BASE||location.href;',
+    "if(!/^https?:\\/\\//i.test(b)) b=BASE||b;",
+    'return new URL(u,b).href;',
+    '}catch(e){return "";}',
+    '}',
     'function prox(u){',
     'try{',
-    'u=String(u);',
-    "if(!/^https?:\\/\\//i.test(u)) return u;",
+    'u=abs(u);',
+    "if(!u) return '';",
     "if(u.indexOf(ORG+'/api/proxy')===0) return u;",
     "var p=ORG+'/api/proxy?u='+encodeURIComponent(u);",
     "if(SID) p+='&sid='+encodeURIComponent(SID);",
     'return p;',
-    '}catch(e){return u;}',
+    '}catch(e){return "";}',
+    '}',
+    // 需要改写的属性集合：
+    //  · img：`src` + 各种懒加载真地址（`data-original`/`data-src`/`data-lazy`/`data-echo`）
+    //    —— 24 系列站点用 `jquery.lazyload`：`src` 是 `/grey.gif` 占位、真地址在 `data-original`。
+    //    **必须同时改写 `src` 与这些 data-* **：只改 src 会让 lazyload 认不出占位 ⇒ 真图永不换上（`#345` 实测 0/13）。
+    //  · video/audio/source/iframe/embed：`src` + `poster`。
+    'function attrsOf(tag){',
+    'if(tag==="img") return ["src","data-original","data-src","data-lazy","data-echo"];',
+    'if(tag==="video"||tag==="audio"||tag==="source"||tag==="iframe"||tag==="embed") return ["src","poster"];',
+    'return [];',
     '}',
     'function fixEl(el){',
     'try{',
     'if(!el||el.nodeType!==1) return;',
     'var tag=(el.tagName||"").toLowerCase();',
-    'var attrs=[];',
-    'if(tag==="img") attrs=["src","data-src","data-original"];',
-    'else if(tag==="video"||tag==="audio"||tag==="source"||tag==="iframe"||tag==="embed") attrs=["src","poster"];',
+    'var attrs=attrsOf(tag);',
     'for(var i=0;i<attrs.length;i++){',
     'var a=attrs[i];',
     'var v=el.getAttribute&&el.getAttribute(a);',
-    'if(v&&/^https?:\\/\\//i.test(v)){el.setAttribute(a,prox(v));}',
+    'if(!v) continue;',
+    // 占位图（grey.gif / blank 等）不动：换掉它会让 lazyload 失效（见上）
+    'if(/\\/grey\\.gif|^about:blank$/i.test(v)) continue;',
+    'var p=prox(v);',
+    // ★★ 只在**值真的变了**时才写回：`setAttribute` 即使写入同值也会产生 attribute
+    // mutation record（Chromium 行为）⇒ 会再次触发本函数 ⇒ **无限回路**（页面卡死，
+    // 实测 `Runtime.evaluate` 永不返回）。`prox` 对已是代理地址的输入返回原串，
+    // 没有这道守卫就会自激。（`#350`）
+    'if(p&&p!==v) el.setAttribute(a,p);',
     '}',
     'if(el.getAttribute&&el.getAttribute("srcset")) el.removeAttribute("srcset");',
     '}catch(e){}',
@@ -140,9 +170,12 @@ export function buildResourceBridge(origin: string, sid: string): string {
     'else if(m.type==="attributes"){fixEl(m.target);}',
     '}',
     '});',
-    'mo.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,attributeFilter:["src","data-src","data-original","poster","srcset"]});',
+    'mo.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,attributeFilter:["src","data-original","data-src","data-lazy","data-echo","poster","srcset"]});',
     'document.addEventListener("DOMContentLoaded",function(){scan(document.body||document.documentElement);});',
+    // 图片可能由站点脚本在任意时刻插入（如 24 系列的 `#imgData` base64 解码）⇒ 多扫几轮兜住
     'scan(document.body||document.documentElement);',
+    'setInterval(function(){scan(document.body||document.documentElement);},1200);',
+    'window.addEventListener("load",function(){scan(document.body||document.documentElement);});',
     '}catch(e){}',
     '})();',
   ].join('');
@@ -259,9 +292,11 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   const origin = opts.origin ?? '';
   const sid = opts.sid ?? '';
   const NET = origin && /<script/i.test(raw) ? '<script>' + buildNetBridge(origin, sid) + '<\/script>' : '';
-  // `#345b` 动态资源改写桥：**与 NET 分开**（有 origin 就注入；盗链与「有没有脚本」无关）。
-  // 静态 img 已由 `decorateRssHtml` 在装饰期处理；这里专治**脚本运行后**才插入的资源。
-  const RES = origin ? '<script>' + buildResourceBridge(origin, sid) + '<\/script>' : '';
+  // `#345b` 动态资源改写桥（`#349` 起它成为**唯一**的资源改写点）：
+  // 与 NET 分开（有 origin 就注入；盗链与「有没有脚本」无关）。
+  // `decorateRssHtml` 已于 `#349` 从两条渲染通路撤除（装饰期改 `src` 会破坏 lazyload，实测 0/13），
+  // 静态与动态资源统一在这里按「相对地址 + 懒加载 data-*」处理。
+  const RES = origin ? '<script>' + buildResourceBridge(origin, sid, base) + '<\/script>' : '';
   // `#336` 页内导航桥：**无条件注入**（只依赖 `parent.postMessage`，与 origin 无关）
   const NAV = '<script>' + buildNavBridge() + '<\/script>';
   // hls.js：正文脚本调用 Hls API 但没自带库 ⇒ 注入静态资产（绝对地址，理由见文件头）

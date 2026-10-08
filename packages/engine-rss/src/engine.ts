@@ -629,32 +629,34 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       if (p.image && !imgs.includes(p.image)) imgs.unshift(p.image);
       return { title: p.title, paragraphs: imgs, imageStyle: 'FULL' };
     }
-    // `#346` 视频/音频型（上游 RSS `type === 2`）：正文是**播放地址**，不是可渲染 HTML。
-    //
-    // 缺陷类别（用户 2026-10-08 实测「麻豆传媒正文视频未正常加载」，黑屏播放器 0:00）：
-    // 本引擎此前**没有任何媒体通路** —— `ruleContent` 产出的
-    // `<video src="…index.m3u8">` 被原样塞进沙箱 iframe，而 Chromium **无原生 HLS**
-    // ⇒ 播放器黑屏。上游 Legado 靠 `BookType` 分派阅读器，播放地址交给 `VideoPlayer`。
-    //
-    // ⚠️ 判据**不能只看 `type === 2`**：麻豆这条源 `type` 写的是 0（网页型），内容却是
-    // `<video src="…m3u8">` —— 源作者没标对。按铁律「按内容形态兜底」（与 legado 引擎
-    // `extractFromRaw` 的 media 兜底同一思路），这里对**非图片型**正文都试一次媒体提取，
-    // 只在**确实提取到像样的媒体候选**时才转成 `media`，否则保持原 HTML 通路（零回归）。
-    if ((p.type ?? rule.type) !== 1) {
-      // ★ 只在**源有 `ruleContent`** 时才去抓内容页：没有规则就没有「用哪条规则抽取」这回事，
-      //   抓了也只能得到原始 HTML（而且需要 ctx.http）；无规则的 link 型走下面的
-      //   webRenderer / UNSUPPORTED 分支（上游语义），不能在这里抢跑。
-      const src = body || (p.link && rule.ruleContent ? await this.fetchArticleContent(ctx, rule, p) : '');
-      if (src) {
-        const base = this.htmlBase(rule, p).htmlBaseUrl ?? rule.sourceUrl;
-        const m = mediaFromRaw(src, base);
-        if (m) return { title: p.title, paragraphs: [], media: m };
-        if ((p.type ?? rule.type) === 2) {
-          // 源**明确**声明视频型却提不到候选 ⇒ 显式报，避免用户又看到黑屏播放器却不知为何
-          throw err('SELECTOR_MISS', 'parse', rule.sourceUrl,
-            `视频型订阅源（type=2）的正文里找不到可用媒体直链（ruleContent 结果 ${src.length} 字）`,
-            rule.ruleContent ?? undefined, ctx.trace.tail(20));
-        }
+    /**
+     * `#346`（`#349` 重构）视频/音频型（上游 RSS `type === 2`）：正文是**播放地址**，不是可渲染 HTML。
+     *
+     * 缺陷类别（用户 2026-10-08 实测「麻豆传媒正文视频未正常加载」，黑屏播放器 0:00）：
+     * 本引擎此前**没有任何媒体通路** —— `ruleContent` 产出的
+     * `<video src="…index.m3u8">` 被原样塞进沙箱 iframe，而 Chromium **无原生 HLS**
+     * ⇒ 播放器黑屏。上游 Legado 靠 `BookType` 分派阅读器，播放地址交给 `VideoPlayer`。
+     *
+     * ⚠️ 判据**不能只看 `type === 2`**：麻豆这条源 `type` 写的是 0（网页型），内容却是
+     * `<video src="…m3u8">` —— 源作者没标对。按铁律「按内容形态兜底」（与 legado 引擎
+     * `extractFromRaw` 的 media 兜底同一思路），对**非图片型**正文都试一次媒体提取，
+     * 只在**确实提取到像样的媒体候选**时才转成 `media`，否则保持原 HTML 通路（零回归）。
+     *
+     * ★ `#349` 修**重复抓取**：`#346` 的实现是「先抓一次探媒体（本行），探不到再抓一次出正文」——
+     * 实测一次 `content` 打 **2 个** 首页请求（`/api/diag` 的 `net.requests` 差值；旧实现在源
+     * `ruleContent` 非空且 `body` 为空时 100% 双抓）。现在把「抓」提到**唯一一次**，媒体探测
+     * 与正文产出共用这一份 `raw`（上游 `getContentAwait` 也只抓一次）。
+     */
+    const src = body || (p.link && rule.ruleContent ? await this.fetchArticleContent(ctx, rule, p) : '');
+    if ((p.type ?? rule.type) !== 1 && src) {
+      const base = this.htmlBase(rule, p).htmlBaseUrl ?? rule.sourceUrl;
+      const m = mediaFromRaw(src, base);
+      if (m) return { title: p.title, paragraphs: [], media: m };
+      if ((p.type ?? rule.type) === 2) {
+        // 源**明确**声明视频型却提不到候选 ⇒ 显式报，避免用户又看到黑屏播放器却不知为何
+        throw err('SELECTOR_MISS', 'parse', rule.sourceUrl,
+          `视频型订阅源（type=2）的正文里找不到可用媒体直链（ruleContent 结果 ${src.length} 字）`,
+          rule.ruleContent ?? undefined, ctx.trace.tail(20));
       }
     }
     // 上游 resolveRssReadLoadTarget（ReadRssViewModel.kt:46-59）：description 非空 ⇒ **直接用**，
@@ -690,14 +692,14 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     if (!p.link) {
       throw err('RULE_PARSE', 'parse', rule.sourceUrl, '文章缺少 link，无法抓取内容页');
     }
-    // ruleContent 正文规则解析（上游 Rss.getContentAwait + analyzeContentPage）
-    const raw = await this.fetchArticleContent(ctx, rule, p);
+    // ★ `#349`：`src` 已是上面**唯一一次**抓取的结果（`body` 为空时就是它抓的）——
+    //   这里直接复用，不再二次 `fetchArticleContent`。
     if (p.type === 1) {
-      const imgs = extractImageUrls(raw);
+      const imgs = extractImageUrls(src);
       if (p.image && !imgs.includes(p.image)) imgs.unshift(p.image);
       return { title: p.title, paragraphs: imgs, imageStyle: 'FULL' };
     }
-    return { title: p.title, paragraphs: [], html: injectSourceStyle(raw, rule.raw.style), ...this.htmlBase(rule, p) };
+    return { title: p.title, paragraphs: [], html: injectSourceStyle(src, rule.raw.style), ...this.htmlBase(rule, p) };
   }
 
   /**

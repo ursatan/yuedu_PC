@@ -1,7 +1,24 @@
 /**
- * `#345` RSS 正文 HTML 的**渲染前资源改写**（唯一实现）。
+ * `#345` RSS 正文 HTML 的渲染前资源改写。
  *
- * ## 缺陷类别（用户 2026-10-08 实测 24 凹凸吧系列「阅读页图片全部失败」）
+ * ## ⚠️ `#349`（2026-10-08）起：**本模块无生产引用，不再是「唯一实现」**
+ * 这里的 `decorateRssHtml` 曾在 `web-doc.ts` / `ReaderOverlay.vue` 两条渲染通路调用；
+ * `#349` 已把两处调用**全部撤除**，资源改写统一交给壳里的 `buildResourceBridge`
+ * （`html-shell.ts`，运行时、能同时看 `src`/`data-original`/相对地址）。
+ *
+ * ### 为什么撤（三条，缺一即错）
+ * 1. **它会把懒加载占位也改写**：对**每个** `img[src]` 无差别改写 ⇒ 站点用
+ *    `src="/grey.gif"` + `data-original` 的 `jquery.lazyload` 认不出占位 ⇒ 真图永不换上。
+ * 2. **与桥职责重复**：同一判据写两处必然漂移（`#247`/`#312` 铁律）⇒ 撤销后职责唯一归桥。
+ * 3. **装饰期做的是猜测**：DOMParser 静态解析看不到运行后才插入的节点（如 24 系列的
+ *    `#imgData` → `atob` → `<img src="…">`），而那才是 24 系列正文图的**唯一**来源。
+ *
+ * ### 现状
+ * 生产构建里已被 tree-shaking 剔除（`grep -c decorateRssHtml dist/assets/index-*.js` = 0）。
+ * 文件**保留**（`#350` 归因记录 + `apps/web/tests/rss-html.test.ts` 仍在跑），
+ * 但**不要再往渲染通路接回来**。
+ *
+ * ## 历史缺陷类别（当时的归因，仍有效）
  * 24 系列源的 `ruleContent` 是一段**源作者写的脚本**：
  * ```
  * data="{{@@#imgData@value}}";
@@ -11,16 +28,8 @@
  * `atob` 解出来的是**相对路径**（`/LoadImage.ashx/….jpg`），且该端点是**盗链防护**的
  * （实测：裸取 / 带错 Referer → **403**；经 `/api/proxy`（带源头 Referer/UA/Cookie）→ **200 image/jpeg**）。
  *
- * 正文 HTML 是塞进 `<iframe srcdoc sandbox>`（不透明 origin）渲染的：
- *  · `<base href>` 能让相对地址**解析**对，但请求是**跨源裸取**（无源头 Referer/Cookie）⇒ 403；
- *  · 且若经我们的服务端取相对地址，会打到 `http://127.0.0.1:3000/LoadImage.ashx/…` ⇒ 404。
- *
- * ⇒ 与字典 HTML（`dict-html.ts`）同一类问题、同一处方：**渲染前把 `<img src>` 补全为绝对地址
- * 并改写成 `/api/proxy?u=…&sid=…`**（服务端补源头 Referer/UA/Cookie）。
- *
- * ## 为什么在**壳拼装前**改写（而不是 iframe 内 JS）
- * iframe 内脚本能跑（`allow-scripts`），但它是**源作者的脚本**，不能改语义（铁律 2）；
- * 且改写要发生在**服务端代理**这一层之前 ⇒ 只能在把 HTML 交给 `srcdoc` 之前做。
+ * ⇒ 与字典 HTML（`dict-html.ts`）同一类问题、同一处方：把资源地址补全为绝对并改写成
+ * `/api/proxy?u=…&sid=…`。**处方本身仍对，只是执行位置应当是壳里的运行时桥。**
  *
  * ## 不做的事（保持最小改动）
  *  · 不 sanitize（正文 HTML 本就来自源，且 iframe 已 sandbox 隔离）；

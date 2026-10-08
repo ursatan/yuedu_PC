@@ -19,7 +19,6 @@
  * 本仓既有的**无凭据只读资源转发**（`#326`），对 `Origin: null` 回 ACAO ⇒ 服务端取即可。
  */
 import { buildHtmlDoc, serverOriginOf } from './html-shell';
-import { decorateRssHtml } from './rss-html';
 import hlsAssetUrl from 'hls.js/dist/hls.min.js?url';
 
 /**
@@ -37,7 +36,12 @@ export async function fetchWebDoc(url: string, sid = ''): Promise<string> {
   if (type && !/text|html|xml|json/i.test(type)) throw new Error(`该地址是二进制资源（${type}），无法在阅读页渲染`);
   const text = await res.text();
   if (!text.trim()) throw new Error(`取页为空（${url}）`);
-  // `#345`：与 RSS 正文同一处方 —— 网页里的 `<img>` 相对地址补全 + 走 /api/proxy（绕防盗链）。
-  // 不处理的话整页图片是「sandbox iframe 里跨源裸取」⇒ 盗链 403（24 系列实测）。
-  return buildHtmlDoc(decorateRssHtml(text, { base: url, sid }), { base: url, sid, origin, hlsAssetUrl });
+  // ⚠️ `#349`（2026-10-08）**撤销 `#345` 在这里的 `decorateRssHtml`**：
+  // 真浏览器 A/B 实测（`24ao.cc` 文章页，13 张图）——「带 decorate」**0/13** 加载成功，
+  // 「不带」**9/13**。原因是 24 系列的图走**站点自己的 `jquery.lazyload`**：
+  // 占位 `src="/grey.gif"` + 真地址在 `data-original`；装饰期把 `src` 改成 `/api/proxy?u=…grey.gif`
+  // 会让 lazyload **认不出占位符**（它按 `src` 判「是否已加载」）⇒ 真图永不换上 ⇒ 整页图全破。
+  // 正确的改写位置是**壳里的 `buildResourceBridge`**（内容侧、运行时、能同时看 `src`/`data-original`），
+  // 见 `html-shell.ts` 注释。取页就是取页，不再做装饰期猜测。
+  return buildHtmlDoc(text, { base: url, sid, origin, hlsAssetUrl });
 }

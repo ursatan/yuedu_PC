@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#349`**（`#308`~`#348` 已登记）· **下一个可用决断号 = `D11`**。
+> **下一个可用号 = `#351`**（`#308`~`#350` 已登记）· **下一个可用决断号 = `D11`**。
 >
 > ★ 已瘦身**四轮**（`#185`/`#216`/`#263`/10-08）；口径 = 目标 4500、**容忍 5000**。**条目未删** —— 原文在
 > [done-index](../archive/backlog-done-index.md) 与 [full-20261006](../archive/backlog-full-20261006.md)。
@@ -32,7 +32,7 @@
 ## 1. 当前主线
 
 **Phase 1~~8 + `#263` + `#299` 全部交付**；用户拍板顺序见 §8（不重复，防漂移）。
-★ 最新服务端改动 ⇒ **3000 需重启**：`#333`~`#336`/`#341`/`#343`（10-08）· `#344`~`#347`（10-08 续）；桌面端 4/5 待复验。
+★ 最新服务端改动 ⇒ **3000 需重启**：`#333`~`#336`/`#341`/`#343`（10-08）· `#344`~`#347`（10-08 续）· **`#349`/`#350`（10-08 续2，服务端 bundle 已重打）**；桌面端 4/5 待复验。
 
 ---
 
@@ -85,14 +85,11 @@
 | **`#328`** | Lofter 复测**通过**；整类缺陷：RSS 对 `,{options}` 尾巴只剥离不生效 ⇒ POST 型源假 SELECTOR_MISS；`url-prep` 唯一实现 | ✅ `21:33` |
 | **`#331`** | 上游脚本 API `source.putConcurrent(v)` 未实现（语料 2 例；本仓不触发） | ⬜ 待办（`#321` 拆出） |
 | **`#332`** | 双栈 DNS + IPv6 出口不通 ⇒ undici 整体 10s 超时；`--no-network-family-autoselection` 后 3s 通；**用户侧修复**未做 | ⬜ 待办 |
-| **`#333`** | 次元小镇 `doc.selectFirst is not a function` —— **jsoup 仿真整类重做**：活节点 + nid（`jsoup-dom.ts`），L1/worker 同一份；真数据 3446 字**逐字一致** | ✅ `22:1x` |
-| **`#334`** | 听友FM 404 JSON 直出 —— **整类修**：正文页 HTTP≥400 闸门（抛 NETWORK 带状态码） | ✅ `22:3x` |
+| **`#333`/`#334`/`#344`~`#347`** | 已交付并归档：`#333` jsoup 仿真整类重做 · `#334` 正文页 HTTP≥400 闸门 · `#344` jsLib 三形态唯一实现 · `#345` RSS 正文图（**位置已由 `#349` 纠正**）· `#346` `media-extract.ts` + 媒体分支（真数据拉流 **200/VOD**）· `#347` lofter 登录框 + 桌面端协议注册/深链派发。★ `#346` 另被 `#349` 顺带修单次抓取（`net.requests` 2→1） | ✅ 10-08 |
 | **`#342`** | 苹果MCS·影视小说聚合正文「暂无播放源」—— 取证 ruleContent/播放源解析 | ⬜ 待办 |
-| **`#344`** | jsLib **JSON 映射表**被当脚本 eval ⇒ `Unexpected token ':'`（剧迷/Movieffm/西瓜卡通）—— **整类修**：`core/selector/js-lib.ts` 唯一实现三形态；真数据 3 源各 200 | ✅ 10-08 |
-| **`#345`** | RSS 正文图片全失败（24 系列）—— **两层整类修**：① 装饰期改写静态 `<img>` → `/api/proxy`；② `buildResourceBridge` MutationObserver 治**脚本动态插入**。⚠️ 真根因另见 `#348` | ✅ 10-08 |
-| **`#346`** | 麻豆正文黑屏 0:00 —— **整类修**：`core/content/media-extract.ts` 唯一实现 + RSS content 媒体分支。真数据 `media={url:m3u8,format:m3u8}`，拉流 **200/VOD** | ✅ 10-08 |
-| **`#347`** | Lofter 登录框空白 + `yuedu://` **唤不起** —— 两处**整类修**：① `resolveLoginFields` 求值 `loginUi` `<js>`（真数据 8 字段全出）；② 桌面端**协议注册** + argv 取深链 + `dispatchSchemeImport` | ✅ 10-08 |
-| **`#348`** | **24凹凸/凹凸吧 正文图片不可得（`#345` 真根因）** —— 真页面**无 `#rawContent`**（容器 = `.content-container`），图集是 `<input id="imgData" value="<base64 竖线 blob>">`，**页面 JS 解码后才建 `<img>`** ⇒ 规则 `{{@@#rawContent p img@html}}` 恒空、静态抽取零 img。★ 全文与复现见 [`notes-rss-content-images.md`](notes-rss-content-images.md) | ⬜ 待办 |
+| **`#348`** | **24凹凸/凹凸吧 正文图片（`#345` 真根因）** —— 图由源 `ruleContent` 内联脚本 `data="{{@@#imgData@value}}"` → `atob` → `<img src="/LoadImage.ashx/…">`（**相对地址**）运行期注入。`凹凸吧`(tuao.cc) 规则引用**站点不存在**的 `#rawContent` ⇒ **该源自身规则错误**（其余 5 源一致用 `#imgData`，引擎产出正确） | ✅ 已归因 |
+| **`#349`** | **撤销 `#345` 的装饰期改写** —— 用户实测「正文更差、简介也没了」。`decorateRssHtml` 对**每个** `img[src]`（含 `src="/grey.gif"` 懒加载占位）无差别改写 ⇒ 破坏站点 `jquery.lazyload`；且与桥**判据重复**、静态解析看不到运行期节点。已从 `web-doc.ts`/`ReaderOverlay.vue` **两处撤除**，改写唯一归桥。★ 真页 126 图 A/B 见 [`notes-rss-content-images.md`](notes-rss-content-images.md) | ✅ 10-08 |
+| **`#350`** | **桥无限回路致页面卡死** —— `fixEl` 无条件 `setAttribute`；Chromium 对**同名同值**也产生 mutation ⇒ 自激（实测 `Runtime.evaluate` 永不返回）。修：`if(p&&p!==v)` 才写回。断言 **10/10** ALL PASS | ✅ 10-08 |
 
 > ✅ **`#333`~`#343` 深夜批已交付并归档**（`#333`/`#334` 冒烟 · `#335`/`#336` 页内导航 · `#337` 封面 grid 修 · `#338`/`#339`/`#340` 判例 · `#341` lofter 两层缺陷 · `#343` 唤起导入全集）⇒ 原文见 [done-index](../archive/backlog-done-index.md) §M。
 

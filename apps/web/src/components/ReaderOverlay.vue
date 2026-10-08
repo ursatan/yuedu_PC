@@ -98,8 +98,6 @@ void hr.refresh();
 
 // 图片/封面统一走服务端代理（防盗链 + 解密 + 动图透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
-// `#345` RSS 正文 HTML 里的 `<img>` 渲染前改写为绝对地址 + /api/proxy（绕防盗链，24 系列图片全失败的整类修复）
-import { decorateRssHtml } from '../utils/rss-html';
 // `#224` 翻页动画档位归一（`PageAnim.kt:9-17`；坏值回落「不动画」）
 import { normalizePageAnim } from '../utils/reader-view-mode';
 // 漫画模式：kind=image 时段落即图片 URL，整宽渲染
@@ -874,9 +872,11 @@ const htmlFrameH = ref(720);
  */
 const htmlDoc = computed(() =>
   buildHtmlDoc(
-    // `#345`：先改写 `<img src>`（相对地址补全 + 走 /api/proxy 绕防盗链），再拼壳。
-    // 不先改写的话：相对地址在 sandbox iframe 里是「跨源裸取」⇒ 盗链防护 403 ⇒ 整页图全破。
-    decorateRssHtml(r.chapter?.html ?? '', { base: r.chapter?.htmlBaseUrl, sid: r.sourceId ?? '' }),
+    // ⚠️ `#349`（2026-10-08）**撤销 `#345` 在这里的 `decorateRssHtml`**：真浏览器 A/B 实测
+    // （24 系列文章页）「带 decorate」**0/13** 图、 「不带」**9/13** —— 装饰期改 `src` 会破坏
+    // 站点自己的 `jquery.lazyload`（占位 `src` 被换掉 ⇒ 真图 `data-original` 永不换上）。
+    // 资源改写统一交给壳里的 `buildResourceBridge`（运行时、能同时看 `src`/`data-original`/相对地址）。
+    r.chapter?.html ?? '',
     {
       base: r.chapter?.htmlBaseUrl,
       sid: r.sourceId ?? '',
