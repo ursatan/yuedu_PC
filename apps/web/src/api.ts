@@ -410,6 +410,11 @@ export type ImportFormat = 'legado' | 'maccms';
 export type ImportFormatHint = 'auto' | ImportFormat;
 
 export interface ImportPreviewItem {
+  /**
+   * `#351` 在解析结果 `rows` 里的**下标**（0 基）—— 逐行勾选提交时的键。
+   * ★ 不能用 `id`：同一份文本里可以有两条同 id 的源（合集文件常见），两行会联动。
+   */
+  index: number;
   id: string;
   kind: string;
   name: string;
@@ -419,9 +424,11 @@ export interface ImportPreview {
   format: ImportFormat;
   /** 解析出的候选项总数 */
   parsedTotal: number;
-  /** 可入库的新源 */
+  /** 可入库的**新源**（库里没有） */
   valid: ImportPreviewItem[];
-  /** 与现有源 id 重复的条目 */
+  /** 库里同 id 但**内容不同** ⇒ 导入会覆盖更新（`#351`），默认勾选 */
+  updatable: ImportPreviewItem[];
+  /** 库里同 id 且**内容等价** ⇒ 什么都不会变（`#351`），默认不勾选 */
   duplicates: Array<ImportPreviewItem & { existingName?: string }>;
   errors: Array<{ index: number; reason: string }>;
   /** 原文前 140 字符 */
@@ -480,8 +487,10 @@ export interface ImportResult {
   results: Array<{ id: string; ok: boolean; name?: string; error?: string; action?: 'inserted' | 'updated' | 'skipped' }>;
 }
 
-/** 提交导入（重复处理：跳过 / 覆盖） */
-export async function importCommit(body: ImportInput & { dedupe?: 'skip' | 'overwrite' }): Promise<ImportResult> {
+/** 提交导入（重复处理：跳过 / 覆盖；`#351` 可只提交选中的 id） */
+export async function importCommit(
+  body: ImportInput & { dedupe?: 'skip' | 'overwrite'; selectedRows?: number[] },
+): Promise<ImportResult> {
   const r = await fetchOrExplain(`${BASE}/sources/import`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

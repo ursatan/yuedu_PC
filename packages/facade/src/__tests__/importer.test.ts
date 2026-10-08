@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EngineHub } from '../hub';
-import { detectImportFormat, parseImportText, deriveId, safeSourceId } from '../importer';
+import { detectImportFormat, parseImportText, deriveId, safeSourceId, sameSourceRaw } from '../importer';
 import type { RuleEngine } from '@yuedu/core';
 
 /** mock：认领带 bookSourceUrl 的源，规则队列为空时判为编译失败（模拟 legado 的「不是 Legado 书源」） */
@@ -215,4 +215,134 @@ test('导入源与同名文件源（id = 文件名）重复判定一致，不会
   const r = hub.importRows(parseImportText(JSON.stringify([LEGADO_A])).rows, { dedupe: 'skip' });
   assert.deepEqual([r.inserted, r.skipped], [0, 1], '同一个站不该出现两条');
   assert.equal(hub.sources.size(), 1);
+});
+
+// ===================== `#351` 导入预览三分类 + 自选导入 =====================
+
+test('#351 sameSourceRaw：键序不同视为相同，值变了视为不同', () => {
+  // 键序不同（粘贴/文件/URL 途径下常见）⇒ 必须判「相同」，否则预览满屏假「更新」
+  assert.equal(sameSourceRaw({ a: 1, b: 2 }, { b: 2, a: 1 }), true);
+  assert.equal(sameSourceRaw({ a: { x: 1, y: 2 } }, { a: { y: 2, x: 1 } }), true);
+  // 数组**保持顺序**（规则数组顺序有语义）
+  assert.equal(sameSourceRaw({ r: [1, 2] }, { r: [2, 1] }), false);
+  // 值变了 ⇒ 不同
+  assert.equal(sameSourceRaw({ a: 1 }, { a: 2 }), false);
+  // null 是显式值，与「没有该键」不同
+  assert.equal(sameSourceRaw({ a: null }, {}), false);
+  // ★ 值为 undefined 的键**仍然占位**：判据是「键集是否一致」，不是「JSON 输出是否一致」。
+  //   实测 `JSON.stringify({a:undefined})==='{}'` 但 `Object.keys` 里有 'a' ⇒ 与 {} 不同。
+  assert.equal(sameSourceRaw({ a: undefined }, {}), false);
+  // 两边同为 undefined ⇒ 相同（对称性，避免「总判不同」的伪实现也过）
+  assert.equal(sameSourceRaw({ a: undefined }, { a: undefined }), true);
+  // 继承属性不算（Object.keys 只取自有键）
+  assert.equal(sameSourceRaw(Object.create({ a: 1 }), {}), true);
+});
+
+test('#351 previewImport 三分类：库里没有=新增 / 同 id 异内容=更新 / 同 id 同内容=重复', () => {
+  const hub = makeHub();
+  // 先入库源A（原始内容）
+  hub.importRows(parseImportText(JSON.stringify([LEGADO_A])).rows);
+
+  const changedA = { ...LEGADO_A, bookSourceComment: '改过了' };       // 同 id（bookSourceUrl 未变）、内容变了
+  const sameAKeyShuffled = { bookSourceName: '源A', bookSourceGroup: '原创', bookSourceUrl: 'https://a.example.com', ruleSearch: (LEGADO_A as Record<string, unknown>)['ruleSearch'] };
+  const brandNew = { ...LEGADO_A, bookSourceUrl: 'https://new.example.com', bookSourceName: '全新源' };
+
+  const p = hub.previewImport(JSON.stringify([changedA, sameAKeyShuffled, brandNew]));
+  assert.equal(p.valid.length, 1, '只有「全新源」算新增');
+  assert.equal(p.valid[0]!.name, '全新源');
+  assert.equal(p.updatable.length, 1, '改了内容 = 更新');
+  assert.equal(p.updatable[0]!.id, deriveId(changedA, 'legado'));
+  assert.equal(p.duplicates.length, 1, '键序不同但内容等价 = 重复');
+  assert.equal(p.duplicates[0]!.id, deriveId(sameAKeyShuffled, 'legado'));
+  // ★ index = 该条在 rows 里的**原始下标**（勾选提交的键；前端展示顺序 ≠ 这里）
+  assert.equal(p.updatable[0]!.index, 0, 'changedA 是第 0 条');
+  assert.equal(p.duplicates[0]!.index, 1, 'sameAKeyShuffled 是第 1 条');
+  assert.equal(p.valid[0]!.index, 2, 'brandNew 是第 2 条');
+  // 预览不写状态
+  assert.equal(hub.sources.size(), 1);
+});
+
+test('#351 importRows onlyIndexes：未勾选的行完全不碰（可移除）', () => {
+  const hub = makeHub();
+  hub.importRows(parseImportText(JSON.stringify([LEGADO_A])).rows);
+  const changedA = { ...LEGADO_A, bookSourceComment: '改过了' };
+  const brandNew = { ...LEGADO_A, bookSourceUrl: 'https://new.example.com', bookSourceName: '全新源' };
+  const rows = parseImportText(JSON.stringify([changedA, brandNew])).rows;
+
+  // 只选「全新源」（下标 1）⇒ 下标 0 的更新那条完全不动
+  const r1 = hub.importRows(rows, { onlyIndexes: [1] });
+  assert.deepEqual([r1.inserted, r1.updated, r1.skipped], [1, 0, 0]);
+  assert.equal(hub.sources.size(), 2);
+  const aAfter = hub.sources.get('https___a.example.com');
+  assert.notEqual((aAfter!.raw as Record<string, unknown>)['bookSourceComment'], '改过了', '未勾选的行不得被覆盖');
+
+  // 只选「更新的那条」（下标 0）⇒ 已存在 ⇒ 覆盖（传 onlyIndexes 时不看全局 dedupe）
+  const r2 = hub.importRows(rows, { onlyIndexes: [0] });
+  assert.deepEqual([r2.inserted, r2.updated, r2.skipped], [0, 1, 0], '显式选中已存在 ⇒ 覆盖');
+  const aAfter2 = hub.sources.get('https___a.example.com');
+  assert.equal((aAfter2!.raw as Record<string, unknown>)['bookSourceComment'], '改过了');
+
+  // 一个都没勾 ⇒ 一条都不动，且不产生 skipped（未勾选 ≠ 用户选的重复）
+  const r3 = hub.importRows(rows, { onlyIndexes: [] });
+  assert.deepEqual([r3.inserted, r3.updated, r3.skipped, r3.failed], [0, 0, 0, 0]);
+});
+
+test('#351 同一份文本里两条同 id 的源能被**逐行**勾选（下标是唯一键，id 不是）', () => {
+  const hub = makeHub();
+  hub.importRows(parseImportText(JSON.stringify([LEGADO_A])).rows);
+
+  // 合集文件常见：同一个站出现两次，两条 raw 同 id（deriveId 只认 bookSourceUrl）但内容不同
+  const v1 = { ...LEGADO_A, bookSourceComment: '第一次' };
+  const v2 = { ...LEGADO_A, bookSourceComment: '第二次' };
+  const rows = parseImportText(JSON.stringify([v1, v2])).rows;
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0]!.id, rows[1]!.id, '前提：两条同 id');
+
+  const p = hub.previewImport(JSON.stringify([v1, v2]));
+  assert.equal(p.updatable.length, 2, '两条都进「更新」');
+  assert.deepEqual(p.updatable.map((x) => x.index), [0, 1], '★ 下标不同 ⇒ 能分别勾选');
+  assert.equal(new Set(p.updatable.map((x) => x.id)).size, 1, '★ 而 id 相同 ⇒ 用 id 当勾选键就会联动');
+
+  // 只保留「第二次」⇒ 落库的必须是第二次的内容
+  hub.importRows(rows, { onlyIndexes: [1] });
+  const after = hub.sources.get('https___a.example.com');
+  assert.equal((after!.raw as Record<string, unknown>)['bookSourceComment'], '第二次');
+});
+
+/**
+ * ★ 这条锁的是**三分类同时出现**时的 `index` 取值：前端「默认勾新增+更新、不勾重复」
+ *   的实现依赖 `verdict !== 'dup'` 去筛 `index`。若 `duplicates` 条目不参与
+ *   `index`（例如漏赋、或与 valid/updatable 各编一套号），前端就**永远选不中重复行**、
+ *   也判断不出该不该默认勾 —— 实测踩到过（反集实现下的「全选无效」）。
+ */
+test('#351 三分类并存时 index 齐全且互不重叠（重复行也在自己的下标上）', () => {
+  const hub = makeHub();
+  hub.importRows(parseImportText(JSON.stringify([LEGADO_A])).rows);
+
+  const dup = { ...LEGADO_A };                                  // 同 id 同内容 ⇒ 重复
+  const upd = { ...LEGADO_A, bookSourceComment: '改了' };        // 同 id 异内容 ⇒ 更新
+  const nw = { ...LEGADO_A, bookSourceUrl: 'https://n.example.com', bookSourceName: '新' }; // 新增
+  const p = hub.previewImport(JSON.stringify([dup, upd, nw]));
+
+  assert.equal(p.duplicates.length, 1);
+  assert.equal(p.updatable.length, 1);
+  assert.equal(p.valid.length, 1);
+
+  const all = [...p.valid, ...p.updatable, ...p.duplicates].map((x) => x.index).sort((a, b) => a - b);
+  assert.deepEqual(all, [0, 1, 2], '三类各自带 index，合起来正好覆盖 0..2');
+  assert.equal(new Set(all).size, 3, '互不重叠（重复两个源会共用下标）');
+  // 默认勾选集（前端 defaultChecked 的等价实现）= 去掉重复
+  const defChecked = [...p.valid, ...p.updatable].map((x) => x.index).sort((a, b) => a - b);
+  assert.deepEqual(defChecked, [1, 2], '默认勾「更新 + 新增」，不含重复行的下标 0');
+});
+
+test('#351 importRows 不传 onlyIndexes 时保持旧行为（dedupe=skip 跳过 / overwrite 覆盖）', () => {
+  const hub = makeHub();
+  const rows = parseImportText(JSON.stringify([LEGADO_A])).rows;
+  hub.importRows(rows);
+  assert.deepEqual(
+    [hub.importRows(rows, { dedupe: 'skip' }).inserted, hub.importRows(rows, { dedupe: 'skip' }).skipped],
+    [0, 1],
+  );
+  assert.equal(hub.importRows(rows, { dedupe: 'overwrite' }).updated, 1);
 });

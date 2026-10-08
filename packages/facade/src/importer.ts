@@ -30,6 +30,16 @@ export interface ImportRow {
 
 /** 预览里的单条源（不含 raw，体积可控） */
 export interface ImportPreviewItem {
+  /**
+   * `#351` **在 `rows` 里的下标**（0 基）—— 逐行勾选的**唯一键**。
+   *
+   * ★ 不能用 `id` 当勾选键：**同一份导入文本里可以有两条同 id 的源**
+   *   （合集文件里同一个站出现两次很常见，`deriveId` 只认 `bookSourceUrl`
+   *   ⇒ 两条 raw 同 id）。用 id 存勾选状态时两行会**联动**，用户取消其中一行
+   *   另一行也一起被取消 ⇒ 无法「逐行自选」。
+   */
+  index: number;
+  /** 入库 id（与 hub 的 deriveId 同一规则，便于前端预览时判定重复） */
   id: string;
   kind: string;
   name: string;
@@ -41,9 +51,17 @@ export interface ImportPreview {
   format: ImportFormat;
   /** 解析出的候选项总数 */
   parsedTotal: number;
-  /** 可入库的新源 */
+  /** 可入库的**新源**（库里没有这个 id） */
   valid: ImportPreviewItem[];
-  /** 与现有源 id 重复的条目 */
+  /**
+   * 库里已有**同 id 但内容不同** ⇒ 导入会**覆盖更新**（`#351`）。
+   * 默认勾选；不勾选则这条不会被动。
+   */
+  updatable: ImportPreviewItem[];
+  /**
+   * 库里已有**同 id 且内容等价** ⇒ 什么都不会变（`#351`）。
+   * 默认**不勾选**；用户想强制重写一遍时可手动勾。
+   */
   duplicates: Array<ImportPreviewItem & { existingName?: string }>;
   errors: Array<{ index: number; reason: string }>;
   /** 原文前 140 字符 */
@@ -94,6 +112,38 @@ export function deriveId(raw: unknown, kind: string): string {
   const s = JSON.stringify(raw);
   for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
   return `${kind}:${(h >>> 0).toString(36)}`;
+}
+
+/**
+ * 两条源 raw 是否**内容等价**（判据**唯一实现**）。
+ *
+ * ## 为什么需要它（`#351` 导入预览「新增 / 更新 / 重复」三分类）
+ * 用户要求预览区分三种：**新增**（库里没有）、**更新**（库里同 id 但内容**变了**）、
+ * **重复**（库里同 id 且内容**一模一样**）。后两者只靠 `id` 分不开 —— `id` 是
+ * `deriveId` 从 `bookSourceUrl` 派生的，**只要 `bookSourceUrl` 没变，改了规则也是同一个 id**。
+ *
+ * ## 为什么用「稳定键序 JSON」而不是 `JSON.stringify(a) === JSON.stringify(b)`
+ * `JSON.stringify` **保留对象自身的键序**。同一条源经不同途径（粘贴 / 文件 / URL / 上游导出器）
+ * 拿到时键序可能不同 ⇒ 直接串比对会把**内容相同**的判成「更新」，预览里满屏假「更新」。
+ * ⇒ 这里先递归按**键名升序**重建再串化。数组顺序**保持原样**（规则数组的顺序有语义）。
+ *
+ * ## 边界（实测，不是推测）
+ *  · 值为 `undefined` 的键**仍然占位** ⇒ 与「缺失该键」**视为不同**
+ *    （`JSON.stringify({a:undefined})==='{}'`，但 `Object.keys` 里有 `'a'` ⇒ 本实现看键集，不看 JSON 输出）；
+ *  · `null` 与「没有该键」**视为不同**（`null` 是显式值）；
+ *  · 继承属性不算（`Object.keys` 只取自有键）。
+ */
+export function sameSourceRaw(a: unknown, b: unknown): boolean {
+  return stableStringify(a) === stableStringify(b);
+}
+
+/** 递归按**键名升序**串化（数组保序）；见 `sameSourceRaw` 的说明。 */
+function stableStringify(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'undefined';
+  if (Array.isArray(v)) return '[' + v.map((x) => stableStringify(x)).join(',') + ']';
+  const o = v as Record<string, unknown>;
+  const keys = Object.keys(o).sort();
+  return '{' + keys.map((k) => JSON.stringify(k) + ':' + stableStringify(o[k])).join(',') + '}';
 }
 
 function str(v: unknown): string {

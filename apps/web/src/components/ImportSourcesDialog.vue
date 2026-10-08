@@ -3,14 +3,21 @@
  * 导入源对话框（对齐 OmniFlow 的导入体验）：
  *   ① 格式选择（自动识别 / Legado 书源 / CMS 影视源）
  *   ② 三种输入方式：粘贴文本 · 上传文件（拖拽或点选）· 粘贴 URL（服务端抓取，免 CORS）
- *   ③ 导入前**预览**：识别格式 / 共解析 N 条 / 新增·重复·错误统计 / 逐条名称·类型·分组·去重判定
- *   ④ 重复处理：跳过 / 覆盖；确认后「导入 N 条」
+ *   ③ 导入前**预览**：识别格式 / 共解析 N 条 / **新增·更新·重复·错误**四统计 / 逐条名称·类型·分组·判定
+ *   ④ `#351` **自选导入**：每行一个复选框 + 表头全选；**默认勾选「新增 + 更新」**（重复不勾）；
+ *      点「导入 N 条」只导入勾中的行 ⇒ 新增的新增、更新的更新（已存在的选中即覆盖）。
  *
  * 解析放在**服务端**（@yuedu/facade/importer）：预览与入库用同一份实现，
- * 不会出现「预览 29 条新增、导入 0 条」。前端只管展示与取文件内容。
+ * 不会出现「预览 29 条新增、导入 0 条」。
+ *
+ * ## `#351` 为什么把「重复 → 跳过/覆盖」全局开关换成逐行复选框
+ * 用户原话：「预览源列表前应有复选框（提供全选复选框，默认勾选更新、新增源），支持自选导入；
+ * 修正导入源时的跳过、覆盖功能 -> 功能可被导入 + 自选覆盖，可移除」。
+ * 一个全局开关表达不了「这批里我要 A 的更新、不要 B 的更新」；逐行勾选可以，
+ * 且「默认勾更新+新增」正好等于旧行为里最常用的组合。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { importCommit, importPreview, type ImportFormatHint, type ImportPreview } from '../api';
+import { importCommit, importPreview, type ImportFormatHint, type ImportPreview, type ImportPreviewItem } from '../api';
 
 const props = defineProps<{
   defaultGroup?: string;
@@ -33,7 +40,6 @@ type Mode = 'text' | 'file' | 'url';
 const mode = ref<Mode>('text');
 const formatHint = ref<ImportFormatHint>('auto');
 const group = ref(props.defaultGroup ?? '');
-const dedupe = ref<'skip' | 'overwrite'>('skip');
 
 const text = ref('');
 const url = ref('');
@@ -50,22 +56,60 @@ const err = ref('');
 const dragging = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 
+/**
+ * `#351` 勾选状态 —— **显式存「已勾选集」**，不存「排除集」。
+ *
+ * ★ 为什么不能存「未勾选的反集」：默认勾选规则是「新增 + 更新，**重复不勾**」，
+ *   而反集（`unchecked`）只能从默认集里**减**、永远加不回来 ⇒ 两条真实缺陷（实测）：
+ *     ① 点「重复」行的复选框**改不动模型**（反集里删掉一个本就不在默认集里的下标，
+ *        `checked` 仍是默认集过滤的结果）；复选框被浏览器原生翻转 ⇒ 界面与模型不一致。
+ *     ② 表头「全选」**完全无效**（把反集清空只能恢复默认集，选不中重复行）。
+ *   改成显式集后，勾/取消都是普通增删，语义直接。
+ */
+const checked = ref<Set<number>>(new Set());
+/** 预设：新增 + 更新（重复默认不勾，用户想强推时可手动勾）。键 = 行下标（`r.index`） */
+const defaultChecked = computed(() => allRows.value.filter((r) => r.verdict !== 'dup').map((r) => r.index));
+const checkedCount = computed(() => checked.value.size);
+const allChecked = computed(() => allRows.value.length > 0 && allRows.value.every((r) => checked.value.has(r.index)));
+const someChecked = computed(() => checkedCount.value > 0 && !allChecked.value);
+/** 首次拿到预览时把默认勾选灌进 `checked`（之后完全由用户操作驱动） */
+function seedChecked(): void {
+  checked.value = new Set(defaultChecked.value);
+}
+function isChecked(index: number): boolean {
+  return checked.value.has(index);
+}
+function toggleRow(index: number): void {
+  const s = new Set(checked.value);
+  if (s.has(index)) s.delete(index);
+  else s.add(index);
+  checked.value = s;
+}
+function toggleAll(): void {
+  if (allChecked.value) checked.value = new Set();
+  else checked.value = new Set(allRows.value.map((r) => r.index));
+}
+
 /** 当前通道要提交的文本 */
 const payload = computed(() => (mode.value === 'text' ? text.value : fileContent.value));
-/** 可导入条数 = 新增 + 重复（重复是否真进取决于 dedupe） */
-const importableCount = computed(() => {
-  const p = preview.value;
-  if (!p) return 0;
-  return p.valid.length + (dedupe.value === 'overwrite' ? p.duplicates.length : 0);
-});
-const rows = computed(() => {
+
+/** `#351` 三种判定 */
+type RowKind = 'new' | 'update' | 'dup';
+interface Row extends ImportPreviewItem {
+  verdict: RowKind;
+}
+/** 预览表全量行（新增 → 更新 → 重复 的顺序，与统计条一致） */
+const allRows = computed<Row[]>(() => {
   const p = preview.value;
   if (!p) return [];
   return [
-    ...p.valid.map((r) => ({ ...r, dup: false })),
-    ...p.duplicates.map((r) => ({ ...r, dup: true })),
+    ...p.valid.map((r) => ({ ...r, verdict: 'new' as const })),
+    ...p.updatable.map((r) => ({ ...r, verdict: 'update' as const })),
+    ...p.duplicates.map((r) => ({ ...r, verdict: 'dup' as const })),
   ];
 });
+/** 提交用的勾选集（就是 `checked` 本身，保留此别名让模板/提交处语义清晰） */
+const checkedIds = checked;
 
 const FMT_LABEL: Record<string, string> = { legado: 'Legado 书源', maccms: 'CMS 影视源' };
 
@@ -93,6 +137,7 @@ async function runPreview(): Promise<void> {
       format: formatHint.value,
       ...(group.value.trim() ? { defaultGroup: group.value.trim() } : {}),
     });
+    seedChecked();
   } catch (e) {
     preview.value = null;
     err.value = '预览失败：' + (e instanceof Error ? e.message : String(e));
@@ -118,6 +163,7 @@ async function fetchUrl(): Promise<void> {
       ...(group.value.trim() ? { defaultGroup: group.value.trim() } : {}),
     });
     preview.value = p;
+    seedChecked();
     fileName.value = `URL 抓取（${(p.bytes / 1024).toFixed(1)} KB）`;
     fileBytes.value = p.bytes;
   } catch (e) {
@@ -160,7 +206,7 @@ function onDrop(e: DragEvent): void {
 }
 
 async function doImport(): Promise<void> {
-  if (!preview.value) return;
+  if (!preview.value || checkedCount.value === 0) return;
   committing.value = true;
   err.value = '';
   try {
@@ -169,7 +215,8 @@ async function doImport(): Promise<void> {
     const r = await importCommit({
       ...body,
       format: formatHint.value,
-      dedupe: dedupe.value,
+      // `#351` 只提交勾中的行（按**行下标**）：「勾了的新增」条数 = inserted，「勾了的已存在」= updated（覆盖）
+      selectedRows: [...checkedIds.value],
       ...(group.value.trim() ? { defaultGroup: group.value.trim() } : {}),
     });
     emit('imported', { inserted: r.inserted, updated: r.updated, skipped: r.skipped, failed: r.failed });
@@ -308,23 +355,43 @@ onBeforeUnmount(() => {
           </div>
           <div class="stats">
             <div class="stat green">新增 <b>{{ preview.valid.length }}</b></div>
+            <div class="stat blue">更新 <b>{{ preview.updatable.length }}</b></div>
             <div class="stat orange">重复 <b>{{ preview.duplicates.length }}</b></div>
             <div class="stat red">错误 <b>{{ preview.errors.length }}</b></div>
           </div>
           <div v-if="preview.note" class="hint" style="margin-top: 8px">{{ preview.note }}</div>
 
-          <div v-if="rows.length" class="tbl-wrap">
+          <div v-if="allRows.length" class="tbl-wrap">
+            <div class="tbl-bar">
+              <label class="pick">
+                <input type="checkbox" :checked="allChecked" :indeterminate="someChecked" @change="toggleAll" />
+                <span>全选</span>
+              </label>
+              <span class="tbl-hint">默认勾选「新增 + 更新」；重复默认不勾（勾中会<b>覆盖</b>）。已选 <b>{{ checkedCount }}</b> / {{ allRows.length }} 条</span>
+            </div>
             <table class="tbl">
               <thead>
-                <tr><th style="width: 40px">#</th><th>名称</th><th style="width: 72px">类型</th><th style="width: 120px">分组</th><th style="width: 84px">去重判定</th></tr>
+                <tr>
+                  <th style="width: 34px"></th>
+                  <th style="width: 40px">#</th>
+                  <th>名称</th>
+                  <th style="width: 72px">类型</th>
+                  <th style="width: 120px">分组</th>
+                  <th style="width: 84px">判定</th>
+                </tr>
               </thead>
               <tbody>
-                <tr v-for="(r, i) in rows" :key="r.id + i">
+                <tr v-for="(r, i) in allRows" :key="r.index" :class="{ off: !isChecked(r.index) }">
+                  <td><input type="checkbox" :checked="isChecked(r.index)" @change="toggleRow(r.index)" /></td>
                   <td>{{ i + 1 }}</td>
                   <td :title="r.id">{{ r.name }}</td>
                   <td><span class="tag">{{ r.kind }}</span></td>
                   <td class="grp">{{ r.group || '—' }}</td>
-                  <td><span class="tag" :class="r.dup ? 'orange' : 'green'">{{ r.dup ? '重复' : '新增' }}</span></td>
+                  <td>
+                    <span class="tag" :class="r.verdict === 'new' ? 'green' : r.verdict === 'update' ? 'blue' : 'orange'">
+                      {{ r.verdict === 'new' ? '新增' : r.verdict === 'update' ? '更新' : '重复' }}
+                    </span>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -334,16 +401,10 @@ onBeforeUnmount(() => {
             <li v-for="(e, i) in preview.errors.slice(0, 12)" :key="i">[{{ e.index || '-' }}] {{ e.reason }}</li>
           </ul>
           <div v-if="preview.errors.length > 12" class="hint">…还有 {{ preview.errors.length - 12 }} 条错误未展开</div>
-
-          <div class="row" style="margin-top: 10px">
-            <span class="lab">重复处理</span>
-            <button class="chip" :class="{ on: dedupe === 'skip' }" @click="dedupe = 'skip'">重复 → 跳过</button>
-            <button class="chip" :class="{ on: dedupe === 'overwrite' }" @click="dedupe = 'overwrite'">重复 → 覆盖</button>
-          </div>
         </div>
 
         <div v-else-if="!busy && !fetching" class="hint" style="padding: 4px 2px">
-          填入内容后会自动预览（识别格式、解析条数、新增/重复/错误）。确认无误再点「导入 N 条」。
+          填入内容后会自动预览（识别格式、解析条数、新增/更新/重复/错误）。勾选要导入的条目，再点「导入 N 条」。
         </div>
         <div v-if="busy || fetching" class="hint" style="padding: 4px 2px">⟳ 解析中…</div>
         <div v-if="err" class="err">{{ err }}</div>
@@ -351,8 +412,8 @@ onBeforeUnmount(() => {
 
       <div class="dlg-foot">
         <button class="btn sm ghost" @click="emit('close')">取消</button>
-        <button class="btn sm primary" :disabled="!preview || importableCount === 0 || committing" @click="doImport">
-          {{ committing ? '⟳ 导入中…' : `导入 ${importableCount} 条` }}
+        <button class="btn sm primary" :disabled="!preview || checkedCount === 0 || committing" @click="doImport">
+          {{ committing ? '⟳ 导入中…' : `导入已选 ${checkedCount} 条` }}
         </button>
       </div>
     </div>
@@ -421,11 +482,23 @@ onBeforeUnmount(() => {
 }
 .stat b { font-size: 15px; margin-left: 4px; }
 .stat.green b { color: var(--green); }
+.stat.blue b { color: var(--acc); }
 .stat.orange b { color: var(--orange); }
 .stat.red b { color: var(--red); }
+.tbl-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 6px 10px; border-bottom: 1px solid var(--border);
+  background: var(--bg-2); position: sticky; top: 0; z-index: 2;
+}
+.pick { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-1); cursor: pointer; }
+.pick input { width: 14px; height: 14px; accent-color: var(--acc); cursor: pointer; }
+.tbl-hint { font-size: 11.5px; color: var(--muted); }
 .tbl-wrap { max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
 .tbl-wrap .tbl { width: 100%; }
 .tbl-wrap thead th { position: sticky; top: 0; background: var(--bg-2); z-index: 1; }
+.tbl tbody tr.off { opacity: 0.45; }
+.tbl tbody input[type='checkbox'] { width: 14px; height: 14px; accent-color: var(--acc); cursor: pointer; }
+.tag.blue { color: var(--acc); border-color: var(--acc-dim); }
 .grp { color: var(--muted); font-size: 12px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .errs {
   margin: 8px 0 0; padding-left: 18px; font-size: 11.5px; line-height: 1.7;

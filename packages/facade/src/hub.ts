@@ -45,6 +45,7 @@ import {
 import {
   deriveId,
   parseImportText,
+  sameSourceRaw,
   type ImportFormatHint,
   type ImportParseResult,
   type ImportPreview,
@@ -240,6 +241,10 @@ export class EngineHub {
    * `importSource` 会抛 RULE_PARSE —— 如果只在 commit 时才报，用户会看到「预览 29 条、导入 0 条」。
    * 因此把编译失败也计入 `errors`（带原因），预览即最终结果。
    *
+   * `#351` 三分类：库里同 id 的条目按**内容是否等价**（`sameSourceRaw`，判据唯一实现）
+   * 再拆成 `updatable`（内容变了 ⇒ 会覆盖更新）与 `duplicates`（内容一致 ⇒ 什么都不会变）。
+   * UI 据此默认只勾选「新增 + 更新」。
+   *
    * 大数据集（数千源、20~30MB）优化：逐条编译是预览的主要成本，故只对前 `COMPILE_SAMPLE`
    * 条做完整编译校验；超出部分仅做了结构解析，先计为可入库，导入时 `importRows` 会逐条编译，
    * 保证最终正确。这样即使粘贴 30MB 文本，预览也能在毫秒级返回，不会卡住服务。
@@ -250,6 +255,7 @@ export class EngineHub {
   ): ImportPreview {
     const parsed: ImportParseResult = parseImportText(input, opts);
     const valid: ImportPreviewItem[] = [];
+    const updatable: ImportPreviewItem[] = [];
     const duplicates: Array<ImportPreviewItem & { existingName?: string }> = [];
     const errors = [...parsed.errors];
 
@@ -257,10 +263,12 @@ export class EngineHub {
     const budget = parsed.rows.length > COMPILE_SAMPLE ? COMPILE_SAMPLE : parsed.rows.length;
 
     parsed.rows.forEach((row, i) => {
-      const item: ImportPreviewItem = { id: row.id, kind: row.kind, name: row.name, group: row.group };
+      const item: ImportPreviewItem = { index: i, id: row.id, kind: row.kind, name: row.name, group: row.group };
       const exist = this.sources.get(row.id);
       if (exist) {
-        duplicates.push({ ...item, existingName: exist.name });
+        // 同 id：内容等价 ⇒ 重复（什么都不会变）；内容不同 ⇒ 更新（会覆盖）
+        if (sameSourceRaw(row.raw, exist.raw)) duplicates.push({ ...item, existingName: exist.name });
+        else updatable.push(item);
         return;
       }
       if (i < budget) {
@@ -291,6 +299,7 @@ export class EngineHub {
       format: parsed.format,
       parsedTotal: parsed.parsedTotal,
       valid,
+      updatable,
       duplicates,
       errors,
       preview: parsed.preview,
@@ -301,11 +310,27 @@ export class EngineHub {
 
   /**
    * 批量入库（`rows` 来自 previewImport 的 rows，或再次 parseImportText 的结果）。
-   * dedupe='skip' 跳过已存在的 id；'overwrite' 覆盖（保留用户原有的开关状态）。
+   *
+   * ## `#351` 自选导入
+   * `onlyIndexes`（可选）：**只处理 `rows` 里这些下标的行**（预览页复选框选中的行）。
+   * 不传 = 全量（旧行为）。传了之后：
+   *  · 不在 `onlyIndexes` 里的行**完全不碰**（既不 insert 也不 overwrite）⇒ 用户「可移除」的语义；
+   *  · 命中已存在的 id ⇒ **覆盖更新**（用户勾了它就是要让新版本生效）；
+   *  · 命中不存在的 id ⇒ 新增。
+   * ⇒ 前端不需要再传 `dedupe`：「勾不勾」本身就是逐条的决定（用户要求
+   *   「新增的新增，更新的更新，已有重复的覆盖」= 选中即生效）。
+   *
+   * ★ 为什么用**下标**不用 id：`importRows` 收到的 `rows` 与 `previewImport` 的
+   *   `rows` 是同一份文本解析出来的**同序**结果（两端都调 `parseImportText`），
+   *   下标天然对齐；而**同一份文本里可以有两条同 id 的源**（合集文件常见，
+   *   `deriveId` 只认 `bookSourceUrl`）—— 用 id 当勾选键那两行会联动，
+   *   用户没法只留其中一条。
+   *
+   * `dedupe`（`skip`/`overwrite`）保留给**不传 `onlyIndexes`** 的旧调用（CLI / 测试 / 兼容）。
    */
   importRows(
     rows: ImportRow[],
-    opts: { dedupe?: 'skip' | 'overwrite' } = {},
+    opts: { dedupe?: 'skip' | 'overwrite'; onlyIndexes?: readonly number[] } = {},
   ): {
     inserted: number;
     updated: number;
@@ -314,14 +339,21 @@ export class EngineHub {
     results: Array<{ id: string; ok: boolean; name?: string; error?: string; action?: 'inserted' | 'updated' | 'skipped' }>;
   } {
     const dedupe = opts.dedupe ?? 'skip';
+    const selected = opts.onlyIndexes ? new Set(opts.onlyIndexes) : null;
     const results: Array<{ id: string; ok: boolean; name?: string; error?: string; action?: 'inserted' | 'updated' | 'skipped' }> = [];
     let inserted = 0;
     let updated = 0;
     let skipped = 0;
     let failed = 0;
-    for (const row of rows) {
+    for (let idx = 0; idx < rows.length; idx++) {
+      const row = rows[idx]!;
+      // 自选导入：没被勾选的行直接跳过（且**不计入 skipped 统计** —— 那是「用户选的重复」的口径，
+      // 未勾选是「用户没选」，混在一起会让「已跳过 N 条」莫名变大）
+      if (selected && !selected.has(idx)) continue;
       const exist = this.sources.get(row.id);
-      if (exist && dedupe === 'skip') {
+      // 显式选中某行 ⇒ 已存在就覆盖（不再受全局 dedupe 约束）
+      const willOverwrite = exist ? (selected ? true : dedupe === 'overwrite') : false;
+      if (exist && !willOverwrite) {
         skipped++;
         results.push({ id: row.id, ok: true, name: row.name, action: 'skipped' });
         continue;

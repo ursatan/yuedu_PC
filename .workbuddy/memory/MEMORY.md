@@ -44,6 +44,8 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★ 新引擎接入先核对前端 detail 传 payload 还是 id（#304）。
 - ★★ #335：网页型订阅源判据**唯一实现** = 服务端 `source-caps.ts` `computeWebViewOnly`（只认 `singleUrl===true`，**别加第二条件**）；id 是有损规范化 ⇒ `publicSource` 下发 `url`。
 - ★★ 改上游求值入口先扫「谁在用」+「几条路径」⇒ 单边改 = 与 worker 路径分岔（#309/#313）；「L1 与 worker 一致地错」≠「对」。
+- ★★★ **同一 id 可在列表里出现多次**（导入合集里同一个站出现两次；`deriveId` 只认 `bookSourceUrl`）⇒ ① **勾选状态绝不能按 id 存**，要用**行下标**；② 「内容是否等价」唯一判据 = `sameSourceRaw`（递归**键名升序**串化，`JSON.stringify` 保留自身键序会满屏假「更新」）；③ 下标能对齐的前提 = 预览与提交两端**都从同一份文本**各自解析（同序）（#351）。
+- ★★★ **勾选状态别存「反集」**：默认勾选集是全集真子集时，反集**只能减、加不回来** ⇒ 症状 = 「点某行没反应」「全选无效」「复选框被原生翻转但模型没变」。存**显式已勾选集**（#351）。
 
 ### 界面 / CSS
 - ★★★ 「只有 X 不生效」⇒ 先查 X 个体数据（#248）；v-if 藏元素前问「是不是唯一出路」（#247）；「能点但不能用」也是缺陷（#298c）。
@@ -71,6 +73,8 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★★ 别用假值验真机制；诊断数据别页面侧 slice；sandbox iframe 是 opaque origin ⇒ **父页也读不到 iframe 内部** ⇒ 断言脚本注入 srcdoc 内部 + postMessage（#308/#326 两犯）。
 - ★★ CDP 连 target 级 ws、命令不带 sessionId；`/json/new` 用 PUT；Node 内置 WebSocket **无 .on()**（用 addEventListener）；临时实例 run_in_background；探针改真数据 ⇒ 先拷副本。**srcdoc iframe 不产生 CDP target**（/json/list 看不到）⇒ 铺壳层产物用 `Page.setDocumentContent` 再点，或父页派发鼠标事件（#336）。
 - ★ 真值轮询等落盘；「没发生」配同时刻阳性对照；验滚动/溢出压小视口。
+- ★★ **同源宿主页 + iframe 是最省事的 UI 探针**：把宿主 `.html` 放进 `apps/web/dist/`（服务端 `/*` 会直接送该目录下的任意文件），iframe `src="/#/<route>"` ⇒ **同源**，父页可直读内部 DOM 并真点击（`file://` 父页 + `http://` iframe 是跨域，读不到）。
+- ★★ **选择器必须限定容器**：`.tbl tbody` 这类通用类名在列表页**也是主表格**的 ⇒ 全局查询一次捡进 677 行（限 `.dlg` 内）。**「重复」基准数据必须取被测实例的当前内容**，拿仓库 `data/` 里被上一次冒烟改过的副本当「原样」会判不出重复（#351）。
 
 ### 环境 / 桌面端
 - 本机起不了子进程 ⇒ L1 java.ajax 恒空（**先当环境**）；沙箱拦 reg.exe/Add-Type；PS 输出 Out-File 落盘再 Read；长驻 run_in_background。

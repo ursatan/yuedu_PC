@@ -1697,14 +1697,30 @@ app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: 
 
 /** 导入提交：重新解析同一份文本后入库，结果即最终结果（新增/覆盖/跳过/失败） */
 app.post<{
-  Body: { text?: string; url?: string; format?: string; defaultGroup?: string; dedupe?: 'skip' | 'overwrite' };
+  Body: {
+    text?: string;
+    url?: string;
+    format?: string;
+    defaultGroup?: string;
+    dedupe?: 'skip' | 'overwrite';
+    /**
+     * `#351` 自选导入：只处理**解析结果里这些下标**的行（预览页复选框选中的行）。
+     * 不传 = 全量。★ 用下标不用 id —— 同一份文本里可以有两条同 id 的源（合集文件常见），
+     * 用 id 当键两行会联动，用户没法只留其中一条。
+     */
+    selectedRows?: number[];
+  };
 }>('/api/sources/import', async (req, reply) => {
   const got = await resolveImportInput(req.body);
   if (!got.ok) return reply.code(400).send({ error: got.error });
   const format = (req.body?.format ?? 'auto') as ImportFormatHint;
   const defaultGroup = req.body?.defaultGroup;
+  const selectedRows = Array.isArray(req.body?.selectedRows) ? req.body.selectedRows : undefined;
   const parsed = parseImportText(got.text, { format, defaultGroup });
-  const res = hub.importRows(parsed.rows, { dedupe: req.body?.dedupe ?? 'skip' });
+  const res = hub.importRows(parsed.rows, {
+    dedupe: req.body?.dedupe ?? 'skip',
+    ...(selectedRows ? { onlyIndexes: selectedRows } : {}),
+  });
   for (const r of res.results) if (r.ok && r.action !== 'skipped') overlay.remember(r.id);
   overlay.persist();
   return {
