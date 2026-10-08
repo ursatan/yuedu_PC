@@ -281,3 +281,18 @@
 web typecheck **0**（×2）· core typecheck **0** · ServerSMOKE（3412 副本）：MCS **3/3** 出播放源 · AGE **5/5** ·
 24凸凹吧 32 条/正文 20,992 字含 img · qyyuapi 5 源 home 全 200 · 产物含 `md5Encode16`/`isJsonText`/`rd-sniff-dock`/`源变量`/`embed") ref=`。
 ⚠️ 本机 `syncfetch` 起不了 curl（EBUSY）⇒ **jsLib 远程下载必失败**，qyyuapi 端到端**待用户真机确认**。**回主线：`#212`。**
+
+## P. 2026-10-09（第九批）：`#364`~`#366` 三项报障 → 回到主线 `#212`
+
+| 编号 | 结论 |
+|-|-|
+| **`#364`** | 「阅读 · 全版本汇总」打开即「⚠️ 获取失败：Failed to read the 'localStorage' …」（该文案**非本仓**，是站点自身 UI；根因 = 站点脚本在沙箱 srcdoc 里读 `localStorage` 抛 SecurityError）。**整类修**：壳层 `buildStorageShim` 内存态垫片（localStorage/sessionStorage/document.cookie 三件），**运行时自门控**——先 try 真访问，抛错才 `defineProperty`。探针实测真 Chromium：沙箱里该属性 `configurable:true`（未按 LegacyUnforgeable 实现）⇒ 可覆盖；非沙箱不抛 ⇒ 零改动。回归锁 **6/6**（`tests/html-storage-shim.test.ts`） |
+| **`#365`** | 新建源（导航「+」/ 源管理 / 工坊左栏）下拉**没有 RSS**：三处入口补 `rss` 项 + `startDraft('rss')` 模板（`sourceName`/`sourceUrl`/`ruleArticles:''`——空串也算 detect 特征，`saveAsNew` 不带 preferred 时不被拒）+ `draftInfo`/编辑器保存校验字段映射。工坊 RSS 四分区 tab `#330` 早已就绪 |
+| **`#366`** | 「点卡片仍进详情页」**真根因（第三轮报障最后一环）**：`readFirstDirect` 先 `directRead=true` 再调 `openDetail` ⇒ `openDetail` 内 `reset()` **把标志清掉** ⇒ 详情就绪必铺详情页。修：先 `openDetail`（同步段跑完）再武装（Vue 批处理 ⇒ 首帧前就位）。UI 按用户口径：RSS 卡片去「详情」浮现钮、只留「打开」居中（grid/wide `solo` 类 + 列表视图同删）；卡片/标题/打开全走直达 |
+| **附带** | `buildResourceBridge` 的 1200ms 轮询 interval 在 **node 测试宿主挂住进程** ⇒ web 全量套件自 `#345b` 起从未跑完（本轮两轮 SIGTERM 实证）。修：`if(t&&t.unref)t.unref()`（浏览器返回 number 无 unref ⇒ 判过再调，零影响） |
+
+**验证**：web 全量 **367/367**（含新回归 **6/6**；挂起修复后首次完整跑通）· typecheck **0** ·
+真浏览器 ServerSMOKE 三阶段全通（`.tmp-r3/probe-364-366.cjs`，真 CDP 鼠标）：工坊 `?new=rss` 草稿/`sourceName` ✓ ·
+88/88 卡片 `solo`、详情钮 **0**、打开钮「▶ 打开」✓ · 点卡片 80 拍采样 `.rd-head` 出现 **0 次**（详情页彻底抑制）✓ ·
+全版本汇总 iframe srcdoc 含垫片且**垫片为第一脚本** ✓ · 产物 grep `__yuedu_probe__`/`unref`/`RSS 订阅源`/`solo` 全命中。
+⚠️ 麻豆传媒内容 12s 未出（`.rd-content` 未现）——网络/站点侧，与本批路由无关，待用户真机复核。

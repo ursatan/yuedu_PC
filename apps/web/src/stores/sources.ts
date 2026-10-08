@@ -69,11 +69,19 @@ export const useSourcesStore = defineStore('sources', () => {
    * 占位**不落服务端**：编辑器里改的是前端草稿，「保存」那一刻才 POST /api/sources 真正入库；
    * 不满足保存条件（如缺 bookSourceUrl / apiUrl）由服务端报错 ⇒ 编辑器弹错误提示。
    */
-  type NewSourceKind = 'legado' | 'maccms';  const DRAFT_PREFIX = 'draft:';
+  type NewSourceKind = 'legado' | 'maccms' | 'rss';  const DRAFT_PREFIX = 'draft:';
   const draft = ref<{ kind: NewSourceKind; raw: Record<string, unknown> } | null>(null);
   function startDraft(kind: NewSourceKind): void {
     draft.value = kind === 'maccms'
       ? { kind, raw: { name: '·maccms 新建源', apiUrl: '', api: '' } }
+      : kind === 'rss'
+        // `#365` 新建 RSS 订阅源占位模板。字段名对照上游 `RssSource`（本仓
+        // `engine-rss/src/model/rss-source.ts` compile 同口径）：sourceName / sourceUrl。
+        // ★ 带 `ruleArticles: ''`（空串）—— `detectRssSource` 判据 = sourceUrl 非空 +
+        //   特征字段之一（ruleArticles/sortUrl/articleStyle/singleUrl/...），空串也算
+        //   特征命中；`saveAsNew` 走 `createSource(raw)` **不带 preferred**，没这条
+        //   特征会被自动识别判「不是 RSS」拒收。
+        ? { kind, raw: { sourceName: '·rss 新建源', sourceUrl: '', ruleArticles: '' } }
       : {
           kind,
           raw: {
@@ -93,7 +101,8 @@ export const useSourcesStore = defineStore('sources', () => {
   /** 占位源的列表/编辑器视图（`SourceInfo` 形状；`raw` 由编辑器经 `initialRaw` 取） */
   const draftInfo = computed<SourceInfo | null>(() => {
     if (!draft.value) return null;
-    const nameKey = draft.value.kind === 'maccms' ? 'name' : 'bookSourceName';
+    // `#365` rss 用上游 RssSource 的 sourceName（与 legado 的 bookSourceName / maccms 的 name 各不同）
+    const nameKey = draft.value.kind === 'maccms' ? 'name' : draft.value.kind === 'rss' ? 'sourceName' : 'bookSourceName';
     return {
       id: DRAFT_PREFIX + draft.value.kind,
       kind: draft.value.kind,

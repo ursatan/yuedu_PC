@@ -327,9 +327,11 @@ async function save() {
       // `#268` 新建源：此刻才真正入库（POST）。
       // ★ 前端先校验必填项 —— 对齐上游 `BookSourceEditViewModel.save`（:52-55）：
       //   「bookSourceUrl / bookSourceName 为空 ⇒ NoStackTraceException(non_null_name_url)」；
-      //   maccms 同理（name / apiUrl）。不满足 ⇒ **弹错误提示**，不发请求。
-      const nameKey = props.source.kind === 'maccms' ? 'name' : 'bookSourceName';
-      const urlKey = props.source.kind === 'maccms' ? 'apiUrl' : 'bookSourceUrl';
+      //   maccms 同理（name / apiUrl）；rss（`#365`）同理（sourceName / sourceUrl，
+      //   字段名对照上游 `RssSource`，本仓 `engine-rss/src/model/rss-source.ts` 同口径）。
+      //   不满足 ⇒ **弹错误提示**，不发请求。
+      const nameKey = props.source.kind === 'maccms' ? 'name' : props.source.kind === 'rss' ? 'sourceName' : 'bookSourceName';
+      const urlKey = props.source.kind === 'maccms' ? 'apiUrl' : props.source.kind === 'rss' ? 'sourceUrl' : 'bookSourceUrl';
       const name = String(raw.value[nameKey] ?? '').trim();
       const url = String(raw.value[urlKey] ?? '').trim();
       if (!name || !url) {

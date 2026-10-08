@@ -266,6 +266,8 @@ function startEdit(s: SourceInfo) {
             <el-dropdown-menu>
               <el-dropdown-item command="legado">📚 legado 源</el-dropdown-item>
               <el-dropdown-item command="maccms">🎬 CMS 源</el-dropdown-item>
+              <!-- `#365` RSS 订阅源（此前入口漏了 rss kind） -->
+              <el-dropdown-item command="rss">📰 RSS 订阅源</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>

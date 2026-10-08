@@ -27,8 +27,9 @@ const newOpen = ref(false);
 const NEW_ENGINES = [
   { kind: 'legado' as const, label: 'legado 源', icon: '📚' },
   { kind: 'maccms' as const, label: 'CMS 源', icon: '🎬' },
+  { kind: 'rss' as const, label: 'RSS 订阅源', icon: '📰' }, // `#365`
 ];
-function startNew(kind: 'legado' | 'maccms'): void {
+function startNew(kind: 'legado' | 'maccms' | 'rss'): void {
   newOpen.value = false;
   st.startDraft(kind);
   activeSection.value = 'json';
@@ -154,8 +155,9 @@ const debugSourceId = computed({
 onMounted(async () => {
   await st.loadMeta();
   // `#268`：导航栏「+」/ 源管理「新建源」带着 `?new=kind` 跳进来 ⇒ 起占位草稿
+  // （`#365` 增加 rss：编辑器 RSS 四分区 tab `#330` 早已就绪，缺的只是入口）
   const nk = route.query.new as string | undefined;
-  if (nk === 'legado' || nk === 'maccms') {
+  if (nk === 'legado' || nk === 'maccms' || nk === 'rss') {
     if (!st.draft) st.startDraft(nk);
     void router.replace({ query: { ...route.query, new: undefined, id: 'draft:' + nk } });
   } else if (!pickedId.value && st.sources.length) {

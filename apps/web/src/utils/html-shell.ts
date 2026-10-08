@@ -73,6 +73,72 @@ export function buildNetBridge(origin: string, sid: string): string {
 }
 
 /**
+ * `#364` **存储垫片（STORAGE）**：沙箱 iframe（opaque origin，无 `allow-same-origin`）里
+ * 访问 `window.localStorage` / `window.sessionStorage` / `document.cookie` 直接抛
+ * `SecurityError: Failed to read the 'localStorage' property from 'Window': The document
+ * is sandboxed and lacks the 'allow-same-origin' flag.`
+ *
+ * ## 用户实测（2026-10-09）
+ * 「阅读 · 全版本汇总」打开即「⚠️ 获取失败：Failed to read the 'localStorage' …」。
+ * 「⚠️ 获取失败：」**不是本仓文案**（全仓 grep 无）—— 是该站自己的 UI；根因是**站点脚本**
+ * 一启动就读 localStorage ⇒ 抛 SecurityError ⇒ 站点自己的初始化中断。
+ *
+ * ## 缺陷类别与修法
+ * **任何**在沙箱 srcdoc 里跑的源站/源作者脚本，只要碰存储 API 就崩（与 NET 桥「有没有
+ * 脚本」的门控无关 —— 这是「脚本碰存储」的独立缺陷面）。修法 = 壳层在站点脚本之前垫
+ * **内存态**实现：
+ *  · 运行时**自门控**：先 try 真访问，抛错才 `Object.defineProperty` 覆盖。探针实测
+ *    （`.tmp-r3/storage-probe-run.cjs`，真 Chromium）：沙箱里该属性描述符
+ *    `configurable: true`（Chromium 未按 LegacyUnforgeable 实现）⇒ 可覆盖，读写回路 OK；
+ *    **非沙箱环境不抛 ⇒ 一字不改** ⇒ 对未来任何非沙箱消费者零行为回归面。
+ *  · `document.cookie` 同款 SecurityError（原属性在 `Document.prototype`，在 document
+ *    实例上定义 own 属性遮蔽之；get/set 都要，站点脚本写 cookie 也常见）。
+ *  · 持久性：opaque origin 本就拿不到真持久存储，内存态是唯一可能的语义
+ *    （上游 Android WebView 非沙箱无此问题；#308 架构决定沙箱隔离优先）。
+ *  · defineProperty 再失败（如未来浏览器改 LegacyUnforgeable）⇒ 静默保持原状，
+ *    症状与修复前完全相同（错误会原样浮出来，不新增静默面）。
+ *
+ * ⚠️ 生成的脚本文本里不能出现反引号与字面的 script 闭合标签（srcdoc 拼接纪律）。
+ */
+export function buildStorageShim(): string {
+  const F = [
+    '(function(){',
+    // 内存态 Storage 形状（getItem/setItem/removeItem/clear/key/length —— Storage 全接口）
+    'function mk(){',
+    'var d={};',
+    'var s={',
+    'getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null;},',
+    'setItem:function(k,v){d[String(k)]=String(v);},',
+    'removeItem:function(k){delete d[String(k)];},',
+    'clear:function(){d={};},',
+    'key:function(i){var ks=Object.keys(d);return i>=0&&i<ks.length?ks[i]:null;}',
+    '};',
+    'Object.defineProperty(s,"length",{get:function(){return Object.keys(d).length;}});',
+    'return s;',
+    '}',
+    // 只在「真访问抛错」时覆盖（自门控；见函数头注释）
+    'function patch(obj,name){',
+    'try{obj[name].getItem("__yuedu_probe__");return;}catch(e){}',
+    'try{Object.defineProperty(obj,name,{value:mk(),configurable:false,enumerable:true,writable:false});}catch(e){}',
+    '}',
+    'patch(window,"localStorage");',
+    'patch(window,"sessionStorage");',
+    // document.cookie：读抛错才垫（get/set 都要 —— 写 cookie 与读同样常见）
+    'try{void document.cookie;}catch(e){',
+    'try{var c="";',
+    'Object.defineProperty(document,"cookie",{',
+    'get:function(){return c;},',
+    // set：同名覆盖（按首段键名匹配），其余当新条目追加；属性串（expires 等）原样并入值 —— 内存态无过期语义
+    'set:function(v){try{v=String(v);var i=v.indexOf("=");var k=i<0?v:v.slice(0,i);var pair=k+"="+(i<0?"":v.slice(i+1));var parts=c?c.split("; "):[];var rep=false;for(var j=0;j<parts.length;j++){if(parts[j].indexOf(k+"=")===0){parts[j]=pair;rep=true;break;}}if(!rep)parts.push(pair);c=parts.join("; ");}catch(e2){}},',
+    'configurable:false,enumerable:true});',
+    '}catch(e2){}',
+    '}',
+    '})();',
+  ].join('');
+  return F;
+}
+
+/**
  * `#345b` **动态资源改写桥**（24 系列「阅读页图片全部失败」的**唯一实现**）。
  *
  * ## 为什么不能只靠 `decorateRssHtml`（装饰期改写）
@@ -193,7 +259,10 @@ export function buildResourceBridge(origin: string, sid: string, base: string): 
     'document.addEventListener("DOMContentLoaded",function(){scan(document.body||document.documentElement);});',
     // 图片可能由站点脚本在任意时刻插入（如 24 系列的 `#imgData` base64 解码）⇒ 多扫几轮兜住
     'scan(document.body||document.documentElement);',
-    'setInterval(function(){scan(document.body||document.documentElement);},1200);',
+    // ★ `#364` 批次附带修复：这个轮询 interval 在 node 宿主（web 包测试/探针）里会**挂住
+    // 进程永不退出** —— html-res-bridge.test.ts 自 #345b 起把 web 全量套件卡死（本轮实测
+    // 两轮 SIGTERM）。浏览器里 setInterval 返回 number、没有 unref ⇒ 判过再调，零行为影响。
+    'var __t=setInterval(function(){scan(document.body||document.documentElement);},1200);if(__t&&__t.unref)__t.unref();',
     'window.addEventListener("load",function(){scan(document.body||document.documentElement);});',
     '}catch(e){}',
     '})();',
@@ -317,12 +386,16 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   // `decorateRssHtml` 已于 `#349` 从两条渲染通路撤除（装饰期改 `src` 会破坏 lazyload，实测 0/13），
   // 静态与动态资源统一在这里按「相对地址 + 懒加载 data-*」处理。
   const RES = origin ? '<script>' + buildResourceBridge(origin, sid, base) + '<\/script>' : '';
+  // `#364` 存储垫片：**无条件注入**（脚本内部自门控：非沙箱环境真访问不抛 ⇒ 零改动）。
+  // 必须是 head 注入件里**第一个** script —— 站点脚本（body 里）按解析器顺序后执行，
+  // 它们读 localStorage 时垫片必须已就位。
+  const STORAGE = '<script>' + buildStorageShim() + '<\/script>';
   // `#336` 页内导航桥：**无条件注入**（只依赖 `parent.postMessage`，与 origin 无关）
   const NAV = '<script>' + buildNavBridge() + '<\/script>';
   // hls.js：正文脚本调用 Hls API 但没自带库 ⇒ 注入静态资产（绝对地址，理由见文件头）
   const hlsUrl = opts.hlsAssetUrl ?? '';
   const HLS = origin && hlsUrl && bodyUsesHls(raw) && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
-  const headInject = META + tag + '<style>' + STYLE + '</style>' + NAV + HLS + RES + NET;
+  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + HLS + RES + NET;
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后
     const withHead = hasHead

@@ -949,8 +949,9 @@ watch(
                  传 `it.author` 会永远是空串 ⇒ 默认封面永远画不出作者。 -->
             <CoverImage class="poster" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="authorOf(it)" :index="i" />
             <!-- ② 详情 / 阅读·播放 浮现在封面区域（对齐书架 / 影视库卡片） -->
-            <div class="cover-actions">
-              <button class="cover-btn ghost" @click.stop="openDetail(it)">ⓘ 详情</button>
+            <!-- `#366` RSS 卡片：去掉「详情」按钮（#335 订阅源没有详情页语义），只留「打开」且居中 -->
+            <div class="cover-actions" :class="{ solo: isRss }">
+              <button v-if="!isRss" class="cover-btn ghost" @click.stop="openDetail(it)">ⓘ 详情</button>
               <button class="cover-btn primary" @click.stop="readFirst(it)">
                 ▶ {{ isRss ? '打开' : String(it.kind) === 'video' ? '播放' : '阅读' }}
               </button>
@@ -984,7 +985,8 @@ watch(
             <div class="sub">{{ metaLine(it) }}</div>
             <div class="summary" v-if="it.summary">{{ it.summary }}</div>
             <div class="foot">
-              <button class="btn sm" @click="openDetail(it)">详情</button>
+              <!-- `#366` 列表视图同纪律：RSS 不给「详情」（点了也是直达阅读，只会困惑） -->
+              <button v-if="!isRss" class="btn sm" @click="openDetail(it)">详情</button>
               <button class="btn sm primary" @click="readFirst(it)">▶ {{ isRss ? '打开' : '阅读' }}</button>
             </div>
           </div>
@@ -1001,8 +1003,9 @@ watch(
             <!-- 比例由外层 `.wide-grid .poster-wrap .poster` 的 aspect-ratio 给（见样式段），
                  组件自己只负责「这张封面长什么样」，不关心外层给的形状。 -->
             <CoverImage class="poster" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="authorOf(it)" :index="i" />
-            <div class="cover-actions">
-              <button class="cover-btn ghost" @click.stop="openDetail(it)">ⓘ 详情</button>
+            <!-- `#366` RSS 卡片：去掉「详情」按钮（#335 订阅源没有详情页语义），只留「打开」且居中 -->
+            <div class="cover-actions" :class="{ solo: isRss }">
+              <button v-if="!isRss" class="cover-btn ghost" @click.stop="openDetail(it)">ⓘ 详情</button>
               <button class="cover-btn primary" @click.stop="readFirst(it)">
                 ▶ {{ isRss ? '打开' : String(it.kind) === 'video' ? '播放' : '阅读' }}
               </button>
@@ -1157,6 +1160,9 @@ watch(
   opacity: 0; transition: opacity 0.18s;
 }
 .pcard:hover .cover-actions { opacity: 1; }
+/* `#366` RSS 卡片只留一个「打开」⇒ 居中、不拉伸铺满（用户原话：只保留打开按钮，居中显示） */
+.cover-actions.solo { justify-content: center; }
+.cover-actions.solo .cover-btn { flex: 0 0 auto; padding: 5px 18px; }
 .cover-btn {
   flex: 1; padding: 5px 0; border-radius: 7px; white-space: nowrap;
   border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(255, 255, 255, 0.12);

@@ -418,7 +418,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
         <div class="header-actions">
-          <!-- `#268` 新建源：选引擎（legado / CMS）后跳工坊。
+          <!-- `#268` 新建源：选引擎（legado / CMS / RSS）后跳工坊。
                ⚠️ ★ `el-dropdown` 的**直接子级**必须是触发按钮 —— 第一版把 `el-tooltip`
                夹在中间（多一层包裹）⇒ 点击「+」根本不弹菜单（用户 2026-10-04 实测报的）。
                现在 tooltip 放外层、dropdown 直接包 button（与下方「服务」下拉同款写法）。 -->
@@ -429,6 +429,8 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
                 <el-dropdown-menu>
                   <el-dropdown-item command="legado">📚 legado 源</el-dropdown-item>
                   <el-dropdown-item command="maccms">🎬 CMS 源</el-dropdown-item>
+                  <!-- `#365` RSS 订阅源（工坊编辑器 RSS 四分区 tab #330 已就绪，此前入口漏了） -->
+                  <el-dropdown-item command="rss">📰 RSS 订阅源</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>

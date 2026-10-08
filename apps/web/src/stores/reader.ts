@@ -2546,8 +2546,21 @@ export const useReaderStore = defineStore('reader', () => {
    * ★ 只对**订阅源（RSS）**卡片生效 —— 书籍/影视仍是「卡片→详情→正文」的两步（那是它们的原生语义）。
    */
   async function readFirstDirect(src: string, it: Record<string, unknown>) {
-    directRead.value = true;
+    /**
+     * ★★ `#366` **先 openDetail 再武装**（顺序缺陷，#344 症状三轮报障的最后一环）：
+     *
+     * 旧写法先 `directRead=true` 再调 `openDetail` —— 而 `openDetail` 内部的
+     * `reset()`（换书清理，2430 行）**会把 directRead 清回 false** ⇒ 详情就绪时
+     * `!r.directRead` 恒成立 ⇒ 浮层铺出**详情页**（ReaderOverlay 3185 行），
+     * 用户看到的就是「卡片 → 详情页 →（自动跳）阅读页」。#344/#356 都只修了
+     * 「路由确实走 readFirstDirect」，过渡抑制标志却每次都被 reset() 吃掉。
+     *
+     * 修法：openDetail 的同步段跑完（reset 清掉旧态、loadDetail 已置 detailLoading=true，
+     * 2109 行）**之后**再武装标志 —— Vue 批处理保证首帧渲染前标志已就位，
+     * 过渡期浮层走「加载中…」分支而不是详情页。
+     */
     openDetail(src, it);
+    directRead.value = true;
     while (detailLoading.value) {
       await new Promise((r) => setTimeout(r, 120));
     }
