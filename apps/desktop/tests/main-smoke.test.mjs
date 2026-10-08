@@ -243,7 +243,9 @@ process.env.YUEDU_SELFCHECK = path.join(tmp, 'selfcheck.json');
 process.env.YUEDU_SELFCHECK_GRACE_MS = '0';
 delete process.env.ELECTRON_RUN_AS_NODE;
 // 双击打开 = 路径在 argv 里（开发态形态：electron . book.txt）
-process.argv = [savedArgv[0], '.', bookPath];
+// `#347`：同时带一条「点导入链接唤起」的深链（Windows 形态：URL 作为一个 argv 元素）
+const schemeUrl = 'yuedu://import/bookSource?src=https%3A%2F%2Fexample.com%2Fa.json';
+process.argv = [savedArgv[0], '.', bookPath, schemeUrl];
 
 require('../main.js');
 ctx._resolveReady();
@@ -291,6 +293,8 @@ test('IPC 通道齐备（界面调用前先确认「口子都开着」）', () =
     'yuedu:ensure-server', 'yuedu:login',
     'yuedu:desktop-status', 'yuedu:desktop-prefs-get', 'yuedu:desktop-prefs-set',
     'yuedu:open-local-book', 'yuedu:file-assoc-set', 'yuedu:auto-launch-set', 'yuedu:toggle-window',
+    // `#347` 导入链接协议（注册 + 只读查询）
+    'yuedu:protocol-assoc-set', 'yuedu:protocol-assoc-get',
   ];
   for (const ch of need) assert.ok(handlers.has(ch), `缺 IPC handle：${ch}`);
   assert.ok((listeners.get('ipc:yuedu:renderer-ready') || []).length > 0, '缺 yuedu:renderer-ready 的 on 监听');
@@ -311,6 +315,18 @@ test('★ 双击 txt：argv 里的文件经「渲染进程握手」后真的被�
   assert.equal(files[0].bytes, fs.statSync(bookPath).size);
 });
 
+/**
+ * `#347` 点导入链接唤起：Windows 会把 URL 当**第二个进程**的 argv 传进来 ⇒
+ * 主进程必须经「渲染进程握手」把它交给界面（与双击文件同一套攒发纪律）。
+ * ★ 这里断言的是「**原样转交**」：判型/开对话框在渲染进程（`utils/scheme-import.ts`），
+ *   主进程多做一步就是「同一判据写两处」。
+ */
+test('★ 点导入链接唤起：argv 里的 yuedu:// 深链经握手后原样交给渲染进程', async () => {
+  await waitFor(() => ctx.sends.some((s) => s.channel === 'yuedu:scheme-url'), 2000, '深链未被交给渲染进程');
+  const msg = ctx.sends.find((s) => s.channel === 'yuedu:scheme-url');
+  assert.equal(msg.args[0], schemeUrl, '必须原样转交（主进程不判型、不改写）');
+});
+
 test('菜单「打开本地书籍」走的是同一条路（不是另开一套导入）', async () => {
   const r = await handlers.get('yuedu:open-local-book')();
   assert.equal(r.ok, true);
@@ -319,11 +335,16 @@ test('菜单「打开本地书籍」走的是同一条路（不是另开一套�
   assert.equal(sends.length, 2, '第二次发送应是菜单挑的那个文件');
 });
 
-test('开发态**拒绝**注册文件关联 / 开机自启（不许把 electron.exe 写进用户系统）', async () => {
+test('开发态**拒绝**注册文件关联 / 开机自启 / 导入链接协议（不许把 electron.exe 写进用户系统）', async () => {
   const fa = await handlers.get('yuedu:file-assoc-set')(null, true);
   assert.equal(fa.ok, false);
   assert.equal(fa.supported, false);
   assert.match(fa.error, /开发态/);
+  // `#347`：协议注册同样是系统级承诺 ⇒ 开发态必须一起拒
+  const pa = await handlers.get('yuedu:protocol-assoc-set')(null, true);
+  assert.equal(pa.ok, false);
+  assert.equal(pa.supported, false);
+  assert.match(pa.error, /开发态/);
   const al = await handlers.get('yuedu:auto-launch-set')(null, true);
   assert.equal(al.ok, false);
   assert.equal(al.supported, false);
@@ -337,6 +358,8 @@ test('状态查询把「真实状态」交出去（托盘 ok / 快捷键 ok+held
   assert.equal(st.shortcut.held, true, 'register 与 isRegistered 两个判据必须一致');
   assert.equal(st.shortcut.accelerator, 'CommandOrControl+Shift+Y');
   assert.equal(st.fileAssoc.supported, false);
+  // `#347`：协议状态也要出现在状态查询里（界面据此渲染「已注册/未注册」）
+  assert.equal(st.protocolAssoc.supported, false);
   assert.equal(st.autoLaunch.supported, false);
   assert.equal(st.singleInstance.allowedMulti, true);
   assert.ok(String(st.versions.electron ?? '').length >= 0);
@@ -405,6 +428,9 @@ test('自检出口写出的 JSON 与上面看到的事实一致（探针就是�
   assert.equal(rep.shortcut.held, true);
   assert.equal(rep.argvBookFiles.length, 1);
   assert.equal(path.basename(rep.argvBookFiles[0]), '测试书.txt');
+  // `#347`：深链也要出现在自检报告里（探针据此断「链接唤起」）
+  assert.equal(rep.argvSchemeUrls.length, 1);
+  assert.equal(rep.argvSchemeUrls[0], schemeUrl);
   assert.equal(rep.prefsFile, process.env.YUEDU_DESKTOP_PREFS);
   /**
    * ★ 这里断言 `isElectron === false` 是**故意的**：本测试跑在普通 node 下（Electron 被桩掉了），

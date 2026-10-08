@@ -497,7 +497,8 @@ function openDetail(it: Record<string, unknown>) {
       void reader.openWeb(b.value.sourceId, link, String(it.title ?? src.name ?? link));
       return;
     }
-    void reader.readFirst(b.value.sourceId, it);
+    // `#344`：卡片点击**直达阅读页**（跳过详情页过渡）—— RSS 源不该走「卡片→详情→阅读」两跳
+    void reader.readFirstDirect(b.value.sourceId, it);
     return;
   }
   reader.openDetail(b.value.sourceId, it);

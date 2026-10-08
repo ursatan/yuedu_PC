@@ -49,7 +49,9 @@ import EffectiveReplacesDialog from './EffectiveReplacesDialog.vue';
 import ManualReplaceRulesDialog from './ManualReplaceRulesDialog.vue';
 import ImportReplaceRulesDialog from './ImportReplaceRulesDialog.vue';
 // `#343` 唤起导入链接（legado:// 与 yuedu://）归类/判型的唯一实现
-import { classifySchemeImport, detectJsonImportType } from '../utils/scheme-import';
+import { classifySchemeImport, detectJsonImportType, setSchemeImportHandler } from '../utils/scheme-import';
+// `#343` 源导入对话框（书源/订阅源唤起导入 ⇒ 走预览，不静默）
+import ImportSourcesDialog from './ImportSourcesDialog.vue';
 import SourceSwitchDialog from './SourceSwitchDialog.vue';
 // `#256` 高亮样式对话框（点已有高亮 → 动作栏「样式」）
 import HighlightStyleDialog from './HighlightStyleDialog.vue';
@@ -96,6 +98,8 @@ void hr.refresh();
 
 // 图片/封面统一走服务端代理（防盗链 + 解密 + 动图透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
+// `#345` RSS 正文 HTML 里的 `<img>` 渲染前改写为绝对地址 + /api/proxy（绕防盗链，24 系列图片全失败的整类修复）
+import { decorateRssHtml } from '../utils/rss-html';
 // `#224` 翻页动画档位归一（`PageAnim.kt:9-17`；坏值回落「不动画」）
 import { normalizePageAnim } from '../utils/reader-view-mode';
 // 漫画模式：kind=image 时段落即图片 URL，整宽渲染
@@ -869,12 +873,17 @@ const htmlFrameH = ref(720);
  * ⚠️ 注入的脚本里不能出现反引号（整段是 TS 模板串，反引号会提前结束字符串）。
  */
 const htmlDoc = computed(() =>
-  buildHtmlDoc(r.chapter?.html ?? '', {
-    base: r.chapter?.htmlBaseUrl,
-    sid: r.sourceId ?? '',
-    origin: serverOriginOf(),
-    hlsAssetUrl: hlsAssetUrl,
-  }),
+  buildHtmlDoc(
+    // `#345`：先改写 `<img src>`（相对地址补全 + 走 /api/proxy 绕防盗链），再拼壳。
+    // 不先改写的话：相对地址在 sandbox iframe 里是「跨源裸取」⇒ 盗链防护 403 ⇒ 整页图全破。
+    decorateRssHtml(r.chapter?.html ?? '', { base: r.chapter?.htmlBaseUrl, sid: r.sourceId ?? '' }),
+    {
+      base: r.chapter?.htmlBaseUrl,
+      sid: r.sourceId ?? '',
+      origin: serverOriginOf(),
+      hlsAssetUrl: hlsAssetUrl,
+    },
+  ),
 );
 /** 内容页回报的高度 ⇒ 设 iframe 高度（小于视口时不留大片空白，大于视口时整页可滚） */
 function onHtmlFrameMessage(e: MessageEvent): void {
@@ -890,6 +899,14 @@ function onHtmlFrameMessage(e: MessageEvent): void {
 }
 onMounted(() => window.addEventListener('message', onHtmlFrameMessage));
 onBeforeUnmount(() => window.removeEventListener('message', onHtmlFrameMessage));
+
+/**
+ * `#347` 深链处理器注册 —— **必须在组件挂载时就注册**（而不是等浮层打开）：
+ * 桌面端冷启动时 IPC 会在「用户还没打开任何阅读页」时就到达，那时浮层还是关的。
+ * `onLegadoUrl` 自己会打开所需的对话框/浮层（它不依赖本组件已处于打开态）。
+ */
+onMounted(() => setSchemeImportHandler((u) => void onLegadoUrl(u)));
+onBeforeUnmount(() => setSchemeImportHandler(null));
 
 /* ==================== `#335` / `#336` 页内导航（「极简浏览器」） ==================== */
 
@@ -987,24 +1004,39 @@ function onReplaceImported(r: { inserted: number; updated: number; skipped: numb
   toast(`净化规则已导入：新增 ${r.inserted} · 更新 ${r.updated} · 跳过 ${r.skipped}${tail}`, 'ok');
 }
 
-/** 书源 / 订阅源导入（同一端点，kind 由导入解析判）；body 二选一：url 直接抓 / text 喂已抓原文 */
-async function importSources(body: { url?: string; text?: string }): Promise<void> {
-  try {
-    const res = await fetch('/api/sources/import', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const j = (await res.json().catch(() => ({}))) as { imported?: number; error?: string };
-    if (!res.ok || j.error) {
-      toast('源导入失败：' + String(j.error ?? res.status), 'error');
-      return;
-    }
-    toast(`已导入 ${j.imported ?? 0} 个源`, 'ok');
-    await useSourcesStore().loadMeta(true); // 让源列表/发现页立刻看到新源
-  } catch (e) {
-    toast('源导入失败：' + String(e instanceof Error ? e.message : e), 'error');
-  }
+/**
+ * `#343` 唤起导入：**书源 / 订阅源**的对话框状态。
+ *
+ * ★ 用户明确要求（2026-10-08 复测）：「不管是源导入，还是订阅源导入，导入都应有预览
+ *   （和恢复备份不同）；现在是静默导入，只发出 toast，而且导入失败」。
+ * ⇒ 唤起链接一律**打开导入对话框并走预览**（可看格式/条数/新增·重复/逐条名单），
+ *   绝不静默直连 `/api/sources/import`。源导入对话框自己负责预览与提交。
+ */
+const srcImportOpen = ref(false);
+const srcImportUrl = ref('');
+const srcImportText = ref('');
+/** 唤起链接已判定的格式提示（URL 形状的 rssSource 链接直接锁 rss 解析路径以省一次试探） */
+const srcImportFormat = ref<'auto' | 'legado' | 'maccms'>('auto');
+function onSourcesImported(r: { inserted: number; updated: number; skipped: number; failed: number }): void {
+  const tail = r.failed ? ` · 失败 ${r.failed}` : '';
+  toast(`源已导入：新增 ${r.inserted} · 更新 ${r.updated} · 跳过 ${r.skipped}${tail}`, 'ok');
+  void useSourcesStore().loadMeta(true); // 让源列表/发现页立刻看到新源
+}
+
+/** 用 URL 打开「导入源」对话框（预览由对话框内部完成） */
+function openSourceImportByUrl(url: string): void {
+  srcImportUrl.value = url;
+  srcImportText.value = '';
+  srcImportFormat.value = 'auto';
+  srcImportOpen.value = true;
+}
+
+/** 用已抓文本打开「导入源」对话框（determine 通道：我们已下载，避免对话框二次抓取） */
+function openSourceImportByText(text: string, format: 'auto' | 'legado' | 'maccms' = 'auto'): void {
+  srcImportText.value = text;
+  srcImportUrl.value = '';
+  srcImportFormat.value = format;
+  srcImportOpen.value = true;
 }
 
 /**
@@ -1026,7 +1058,8 @@ async function onLegadoUrl(raw: string): Promise<void> {
       replaceImportOpen.value = true;
       return;
     case 'sources':
-      void importSources({ url: src });
+      // 书源 / 订阅源：**打开导入对话框走预览**（不静默）
+      openSourceImportByUrl(src);
       return;
     case 'determine': {
       // 上游 determineType：下载后按 jsonImportType 判型（判型表在 scheme-import.ts）
@@ -1046,7 +1079,8 @@ async function onLegadoUrl(raw: string): Promise<void> {
       }
       const t = detectJsonImportType(text);
       if (t === 'bookSource' || t === 'rssSource') {
-        void importSources({ text }); // 端点支持传文本 ⇒ 不二次抓取
+        // 已抓文本 ⇒ 直接喂对话框预览（不二次抓取）；原文语言锁 legado 解析路径
+        openSourceImportByText(text, 'legado');
       } else if (t === 'replaceRule') {
         replaceImportText.value = text;
         replaceImportUrl.value = '';
@@ -3092,7 +3126,10 @@ watch(
         </template>
 
         <!-- 详情 + 目录 -->
-        <template v-else-if="r.detail">
+        <!-- `#344`：`directRead`（RSS 卡片直达阅读）期间**不铺详情页** —— 只有「加载中…」
+             （下面的 `v-if="r.contentLoading || r.detailLoading"` 那条），首章到位即切正文，
+             避免「卡片 → 详情页 → 阅读页」的两跳观感。 -->
+        <template v-else-if="r.detail && !r.directRead">
           <div class="rd-head">
             <img
               v-if="r.detail.cover"
@@ -3418,6 +3455,12 @@ watch(
       v-if="replaceImportOpen"
       :initial-text="replaceImportText" :initial-url="replaceImportUrl"
       @close="replaceImportOpen = false" @imported="onReplaceImported"
+    />
+    <!-- `#343` 唤起导入：书源 / 订阅源 ⇒ 打开导入对话框走**预览**（不静默导入） -->
+    <ImportSourcesDialog
+      v-if="srcImportOpen"
+      :initial-url="srcImportUrl" :initial-text="srcImportText" :initial-format="srcImportFormat"
+      @close="srcImportOpen = false" @imported="onSourcesImported"
     />
     <!-- `#261` 手动规则集 -->
     <ManualReplaceRulesDialog v-if="manualRulesOpen" @close="manualRulesOpen = false" />

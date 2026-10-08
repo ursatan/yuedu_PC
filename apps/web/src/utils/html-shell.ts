@@ -72,6 +72,83 @@ export function buildNetBridge(origin: string, sid: string): string {
   return F;
 }
 
+/**
+ * `#345b` **动态资源改写桥**（24 系列「阅读页图片全部失败」的**唯一实现**）。
+ *
+ * ## 为什么不能只靠 `decorateRssHtml`（装饰期改写）
+ * 24 系列（`www.myao.cc`）的 `ruleContent` 是**源作者写的脚本**：
+ * ```
+ * data="{{@@#imgData@value}}"; imgs=data.split("|");
+ * for (...) html += '<img src="'+atob(imgs[i])+'" />';
+ * box.innerHTML += html;
+ * ```
+ * 真实 `<img>` 是**脚本在 iframe 里运行后**才插入的 —— 装饰期 HTML 里只有那段模板
+ * 字面量（`'<img src="'+atob(imgs[i])+'" />'`），`decorateRssHtml` 此刻**看不到真节点**
+ * ⇒ 只能靠**内容侧观察**：MutationObserver 盯住后续插入/改属性的 img/video/source，
+ * 把绝对 http(s) 地址换成 `/api/proxy`（服务端补源头 Referer/UA/Cookie）。
+ *
+ * ## 为什么要与 NET 桥**分开**（别合回去）
+ * NET 桥按「正文含 `<script`」门控（没有脚本就没有 fetch/XHR 要桥接）；
+ * 但「图片盗链」与「有没有脚本」是**两件事** —— 合在一起 = 同一判据写两处，
+ * 哪天 NET 门控变了，动态图片能力会**静默消失**。故独立注入（有 origin 就注入）。
+ *
+ * ⚠️ 生成的脚本文本里不能出现反引号与字面的 script 闭合标签（srcdoc 拼接纪律）。
+ */
+export function buildResourceBridge(origin: string, sid: string): string {
+  const F = [
+    '(function(){',
+    'var ORG=' + JSON.stringify(origin) + ';',
+    'var SID=' + JSON.stringify(sid) + ';',
+    'function prox(u){',
+    'try{',
+    'u=String(u);',
+    "if(!/^https?:\\/\\//i.test(u)) return u;",
+    "if(u.indexOf(ORG+'/api/proxy')===0) return u;",
+    "var p=ORG+'/api/proxy?u='+encodeURIComponent(u);",
+    "if(SID) p+='&sid='+encodeURIComponent(SID);",
+    'return p;',
+    '}catch(e){return u;}',
+    '}',
+    'function fixEl(el){',
+    'try{',
+    'if(!el||el.nodeType!==1) return;',
+    'var tag=(el.tagName||"").toLowerCase();',
+    'var attrs=[];',
+    'if(tag==="img") attrs=["src","data-src","data-original"];',
+    'else if(tag==="video"||tag==="audio"||tag==="source"||tag==="iframe"||tag==="embed") attrs=["src","poster"];',
+    'for(var i=0;i<attrs.length;i++){',
+    'var a=attrs[i];',
+    'var v=el.getAttribute&&el.getAttribute(a);',
+    'if(v&&/^https?:\\/\\//i.test(v)){el.setAttribute(a,prox(v));}',
+    '}',
+    'if(el.getAttribute&&el.getAttribute("srcset")) el.removeAttribute("srcset");',
+    '}catch(e){}',
+    '}',
+    'function scan(root){',
+    'try{',
+    'if(!root) return;',
+    'if(root.nodeType===1) fixEl(root);',
+    'var list=root.querySelectorAll?root.querySelectorAll("img,video,audio,source,iframe,embed"):[];',
+    'for(var i=0;i<list.length;i++) fixEl(list[i]);',
+    '}catch(e){}',
+    '}',
+    'try{',
+    'var mo=new MutationObserver(function(muts){',
+    'for(var i=0;i<muts.length;i++){',
+    'var m=muts[i];',
+    'if(m.type==="childList"){for(var j=0;j<m.addedNodes.length;j++) scan(m.addedNodes[j]);}',
+    'else if(m.type==="attributes"){fixEl(m.target);}',
+    '}',
+    '});',
+    'mo.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,attributeFilter:["src","data-src","data-original","poster","srcset"]});',
+    'document.addEventListener("DOMContentLoaded",function(){scan(document.body||document.documentElement);});',
+    'scan(document.body||document.documentElement);',
+    '}catch(e){}',
+    '})();',
+  ].join('');
+  return F;
+}
+
 /** 正文是否真的在调用 Hls API（没用就不白注入 600KB） */
 export function bodyUsesHls(raw: string): boolean {
   return /Hls\.isSupported|new Hls\(|hls\.loadSource/i.test(raw);
@@ -182,12 +259,15 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   const origin = opts.origin ?? '';
   const sid = opts.sid ?? '';
   const NET = origin && /<script/i.test(raw) ? '<script>' + buildNetBridge(origin, sid) + '<\/script>' : '';
+  // `#345b` 动态资源改写桥：**与 NET 分开**（有 origin 就注入；盗链与「有没有脚本」无关）。
+  // 静态 img 已由 `decorateRssHtml` 在装饰期处理；这里专治**脚本运行后**才插入的资源。
+  const RES = origin ? '<script>' + buildResourceBridge(origin, sid) + '<\/script>' : '';
   // `#336` 页内导航桥：**无条件注入**（只依赖 `parent.postMessage`，与 origin 无关）
   const NAV = '<script>' + buildNavBridge() + '<\/script>';
   // hls.js：正文脚本调用 Hls API 但没自带库 ⇒ 注入静态资产（绝对地址，理由见文件头）
   const hlsUrl = opts.hlsAssetUrl ?? '';
   const HLS = origin && hlsUrl && bodyUsesHls(raw) && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
-  const headInject = META + tag + '<style>' + STYLE + '</style>' + NAV + HLS + NET;
+  const headInject = META + tag + '<style>' + STYLE + '</style>' + NAV + HLS + RES + NET;
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后
     const withHead = hasHead

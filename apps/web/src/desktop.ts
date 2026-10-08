@@ -21,6 +21,8 @@ import { useReaderStore } from './stores/reader';
 import { importLocalBookFile } from './user-data';
 import { localBookUrlOf } from './utils/local-book-key';
 import { encodeItemKey } from './utils/user-map';
+// `#347` 深链统一派发器（处理逻辑在 ReaderOverlay.onLegadoUrl，本文件只投递）
+import { dispatchSchemeImport } from './utils/scheme-import';
 import { toast } from './toast';
 import router from './router';
 
@@ -54,6 +56,8 @@ export interface DesktopStatus {
   shortcut: DesktopShortcutState;
   autoLaunch: { supported: boolean; openAtLogin: boolean; exePath?: string; reason?: string };
   fileAssoc: { supported: boolean; registered: boolean | null; exePath?: string; command?: string | null; progIds?: string[]; reason?: string };
+  /** `#347` 导入链接协议（`yuedu://` / `legado://`）注册状态（逐 scheme 明细在 `schemes`） */
+  protocolAssoc: { supported: boolean; registered: boolean | null; exePath?: string; reason?: string; schemes?: { scheme: string; hasUrlProtocol: boolean; command: string | null; registered: boolean }[] };
   singleInstance: { allowedMulti: boolean; lost: boolean };
   paths: { exe: string; portableExe: string | null; userData: string | null; repoRoot: string };
   versions: { electron?: string; chrome?: string; node: string };
@@ -110,9 +114,12 @@ interface YueduBridge {
   setDesktopPrefs(patch: Partial<DesktopPrefs>): Promise<{ ok: boolean; error?: string; prefs: DesktopPrefs; warnings: string[]; shortcut: DesktopShortcutState }>;
   openLocalBook(): Promise<{ ok: boolean; sent?: number; canceled?: boolean; failed?: { name: string; error: string }[]; error?: string }>;
   setFileAssoc(enable: boolean): Promise<FileAssocOpResult>;
+  setProtocolAssoc(enable: boolean): Promise<FileAssocOpResult>;
+  getProtocolAssoc(): Promise<{ supported: boolean; registered: boolean | null; reason?: string; exePath?: string; schemes?: { scheme: string; hasUrlProtocol: boolean; command: string | null; registered: boolean }[] }>;
   setAutoLaunch(enable: boolean): Promise<AutoLaunchOpResult>;
   toggleWindow(visible: boolean): Promise<{ ok: boolean; visible: boolean }>;
   onOpenFiles(cb: (files: ShellOpenFile[]) => void): () => void;
+  onSchemeUrl(cb: (url: string) => void): () => void;
   onNavigate(cb: (path: string) => void): () => void;
 }
 
@@ -141,6 +148,9 @@ export const getDesktopPrefs = () => bridge()?.getDesktopPrefs() ?? null;
 export const setDesktopPrefs = (patch: Partial<DesktopPrefs>) => bridge()?.setDesktopPrefs(patch) ?? null;
 export const openLocalBookDialog = () => bridge()?.openLocalBook() ?? null;
 export const setFileAssoc = (on: boolean): Promise<FileAssocOpResult> | null => bridge()?.setFileAssoc(on) ?? null;
+/** `#347` 导入链接协议注册（`yuedu://` / `legado://`） */
+export const setProtocolAssoc = (on: boolean): Promise<FileAssocOpResult> | null => bridge()?.setProtocolAssoc(on) ?? null;
+export const getProtocolAssoc = () => bridge()?.getProtocolAssoc() ?? null;
 export const setAutoLaunch = (on: boolean): Promise<AutoLaunchOpResult> | null => bridge()?.setAutoLaunch(on) ?? null;
 export const toggleMainWindow = (visible: boolean) => bridge()?.toggleWindow(visible) ?? null;
 
@@ -245,6 +255,13 @@ export function initDesktopBridge(): void {
       toast(`打开本地书失败：${e instanceof Error ? e.message : String(e)}`, 'warn', 12000);
     });
   });
+
+  /**
+   * `#347` 点导入链接唤起（`yuedu://` / `legado://`）⇒ 投递到统一派发器。
+   * ★ 不在本文件判型/开对话框 —— 处理逻辑只有一份（`ReaderOverlay.onLegadoUrl`），
+   *   由 `dispatchSchemeImport` 桥接（见 `utils/scheme-import.ts` 顶部注释）。
+   */
+  b.onSchemeUrl((url) => dispatchSchemeImport(url));
 
   // 托盘菜单「桌面端设置…」
   b.onNavigate((p) => { void router.push(p); });

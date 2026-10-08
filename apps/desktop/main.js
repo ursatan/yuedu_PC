@@ -336,6 +336,59 @@ async function queryFileAssoc() {
 }
 
 /* ------------------------------------------------------------------ *
+ * `yuedu://` / `legado://` 协议注册（`#347`：唤起导入链接的桌面端半边）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 注册/注销「一键导入」协议处理器。
+ *
+ * ★ 与 `applyFileAssoc` 同一套纪律（一条失败就停、卸载时「本来没有」不算失败）。
+ * ★ **根因**：仓库此前只注册了**文件后缀**关联，没注册**协议** ⇒ 浏览器/分享页里点
+ * `yuedu://import/bookSource?src=…` 时，Windows **根本不知道**该唤起谁 ⇒ 用户看到
+ * 「链接点了没反应」。这里把 `HKCU\Software\Classes\<scheme>`（含判据值 `URL Protocol`）
+ * 搭起来。
+ */
+async function applyProtocolAssoc(enable) {
+  const blocked = packagedOnlyGuard('导入链接协议');
+  if (blocked) return { ok: false, supported: false, error: blocked };
+  const exePath = realExePath();
+  const plan = lib.planProtocolAssoc({ exePath, appName: '阅读 YueDu' });
+  const ops = enable ? plan.install : plan.uninstall;
+  const results = [];
+  for (const op of ops) {
+    const r = await runReg(lib.regArgsFor(op));
+    const absent = REG_ABSENT_RE.test(r.out + r.err);
+    const ok = r.code === 0 || (!enable && absent);
+    results.push({ op: op.op, key: op.key, name: op.name ?? null, ok, code: r.code, detail: ok ? (absent && r.code !== 0 ? '该项本来就不存在' : '') : (r.err || r.out).trim().slice(0, 300) });
+    if (!ok) {
+      log('[protocol-assoc] 中止于', op.op, op.key, results[results.length - 1].detail);
+      break;
+    }
+  }
+  const failed = results.filter((x) => !x.ok);
+  log(`[protocol-assoc] ${enable ? '注册' : '注销'} ${results.length}/${ops.length} 条，失败 ${failed.length}`);
+  return { ok: failed.length === 0, supported: true, enabled: !!enable, exePath, schemes: plan.schemes, total: ops.length, done: results.length, failed: failed.length, results };
+}
+
+/** 只**读**注册表（不写）：查询两个 scheme 是否都指向本 exe */
+async function queryProtocolAssoc() {
+  const blocked = packagedOnlyGuard('导入链接协议');
+  if (blocked) return { supported: false, registered: null, reason: blocked };
+  const exePath = realExePath();
+  const plan = lib.planProtocolAssoc({ exePath });
+  const per = [];
+  for (const scheme of plan.schemes) {
+    const key = `HKCU\\Software\\Classes\\${scheme}`;
+    const rp = await runReg(['query', key, '/v', 'URL Protocol']);
+    const hasProto = lib.parseRegQueryValue(rp.out, 'URL Protocol') !== null;
+    const rc = await runReg(['query', `${key}\\shell\\open\\command`, '/ve']);
+    const data = lib.parseRegQueryValue(rc.out, null);
+    per.push({ scheme, hasUrlProtocol: hasProto, command: data, registered: hasProto && data !== null && data.includes(exePath) });
+  }
+  return { supported: true, registered: per.every((x) => x.registered), exePath, schemes: per };
+}
+
+/* ------------------------------------------------------------------ *
  * 开机自启
  * ------------------------------------------------------------------ */
 
@@ -376,6 +429,8 @@ function setAutoLaunch(on) {
 let rendererReady = false;
 /** 渲染进程还没就绪时先存着（双击启动的那一刻页面可能还在对齐用户数据） */
 let pendingOpenFiles = [];
+/** `#347` 同上：深链（协议唤起）在渲染进程没就绪时也先存着，握手后补发 */
+let pendingSchemeUrls = [];
 
 function readBookFileForRenderer(filePath) {
   const name = path.basename(filePath);
@@ -445,6 +500,37 @@ function pickBookFiles(argv) {
   return lib.bookFilesFromArgv(argv, (p) => { try { return fs.existsSync(p); } catch { return false; } });
 }
 const argvBookFiles = pickBookFiles(process.argv);
+/** `#347` 启动参数里的「一键导入」深链（协议唤起 ⇒ Windows 把 URL 塞进 argv，与书文件同机制） */
+const argvSchemeUrls = lib.schemeUrlsFromArgv(process.argv);
+
+/**
+ * 把一条深链交给渲染进程（`ReaderOverlay` 的 `onLegadoUrl` 监听 `yuedu:scheme-url`）。
+ * ★ 桌面端**不判型** —— 归类在 `apps/web/src/utils/scheme-import.ts`（`#343` 唯一实现）。
+ * 渲染进程未就绪时先入队（与 `sendOpenFiles` 同构）。
+ */
+function sendSchemeUrl(url) {
+  const u = String(url || '').trim();
+  if (!u) return;
+  if (!mainWindow || !rendererReady) {
+    pendingSchemeUrls.push(u);
+    log(`[scheme-url] 渲染进程未就绪，暂存 1 条（共 ${pendingSchemeUrls.length}）`);
+    return;
+  }
+  try {
+    mainWindow.webContents.send('yuedu:scheme-url', u);
+    log('[scheme-url] ⇒ 渲染进程', u.slice(0, 120));
+  } catch (e) {
+    log('[scheme-url] 发送失败：', msg(e));
+  }
+}
+
+/** 渲染进程握手后补发暂存的深链（只发一次，发完清空） */
+function flushSchemeUrls() {
+  if (!pendingSchemeUrls.length) return;
+  const list = pendingSchemeUrls.slice();
+  pendingSchemeUrls = [];
+  for (const u of list) sendSchemeUrl(u);
+}
 
 /* =========================================================================
  * 单实例：双击第二个文件时不能再起一个窗口/一份服务
@@ -461,9 +547,12 @@ const singleInstance = { allowedMulti: ALLOW_MULTI_INSTANCE, lost: false };
 
 app.on('second-instance', (_e, argv, cwd) => {
   const files = pickBookFiles(argv);
-  log(`[single-instance] 第二次启动：书文件 ${files.length} 个（cwd=${cwd}）`);
+  // `#347`：点导入链接时，Windows 起的是**第二个进程**并把 URL 当 argv ⇒ 与书文件同一通路
+  const urls = lib.schemeUrlsFromArgv(argv);
+  log(`[single-instance] 第二次启动：书文件 ${files.length} 个 · 深链 ${urls.length} 条（cwd=${cwd}）`);
   showMainWindow();
   if (files.length) sendOpenFiles(files.map(readBookFileForRenderer));
+  for (const u of urls) sendSchemeUrl(u);
 });
 
 if (!ALLOW_MULTI_INSTANCE) {
@@ -887,6 +976,7 @@ ipcMain.handle('yuedu:login', async (_e, payload) => {
 ipcMain.on('yuedu:renderer-ready', () => {
   rendererReady = true;
   flushPendingOpenFiles();
+  flushSchemeUrls(); // `#347`
 });
 
 /** 一次性把桌面端能力与**当前真实状态**交出去（界面据此渲染，不自己猜） */
@@ -899,6 +989,7 @@ async function desktopStatus() {
     shortcut: { ...shortcutState },
     autoLaunch: autoLaunchState(),
     fileAssoc: await queryFileAssoc(),
+    protocolAssoc: await queryProtocolAssoc(), // `#347`
     singleInstance: { allowedMulti: singleInstance.allowedMulti, lost: singleInstance.lost },
     paths: { exe: process.execPath, portableExe: portableExe(), userData: (() => { try { return app.getPath('userData'); } catch { return null; } })(), repoRoot: REPO_ROOT },
     versions: { electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
@@ -924,6 +1015,10 @@ ipcMain.handle('yuedu:desktop-prefs-set', async (_e, patch) => {
 ipcMain.handle('yuedu:open-local-book', () => openLocalBookDialog());
 
 ipcMain.handle('yuedu:file-assoc-set', (_e, enable) => applyFileAssoc(!!enable));
+
+// `#347` 导入链接协议（唤起 yuedu:// / legado:// 的桌面端半边）
+ipcMain.handle('yuedu:protocol-assoc-set', (_e, enable) => applyProtocolAssoc(!!enable));
+ipcMain.handle('yuedu:protocol-assoc-get', () => queryProtocolAssoc());
 
 ipcMain.handle('yuedu:auto-launch-set', (_e, enable) => setAutoLaunch(!!enable));
 
@@ -958,6 +1053,13 @@ async function bootstrap() {
   if (argvBookFiles.length) {
     log('[open-file] 启动参数里带书文件：' + argvBookFiles.map((p) => path.basename(p)).join('、'));
     sendOpenFiles(argvBookFiles.map(readBookFileForRenderer));
+  }
+  // `#347`：app **未运行**时点导入链接 ⇒ 本进程带着 URL 冷启动。
+  // 此刻窗口/渲染进程刚建，可能还没挂监听 ⇒ 先入队，握手后（renderer-ready）再补发。
+  if (argvSchemeUrls.length) {
+    log('[scheme-url] 启动参数里带深链：' + argvSchemeUrls.length + ' 条');
+    for (const u of argvSchemeUrls) pendingSchemeUrls.push(u);
+    if (rendererReady) flushSchemeUrls();
   }
   if (process.env.YUEDU_SELFCHECK) void writeSelfcheck();
 }
@@ -1005,7 +1107,9 @@ async function writeSelfcheck() {
     shortcut: { ...shortcutState, held },
     autoLaunch: autoLaunchState(),
     fileAssoc: await queryFileAssoc(),
+    protocolAssoc: await queryProtocolAssoc(), // `#347`
     argvBookFiles,
+    argvSchemeUrls, // `#347`：启动参数里带的深链（探针据此断「链接唤起」这一项）
     pendingOpenFiles: pendingOpenFiles.map((f) => f.name),
     rendererReady,
     windowVisible: !!(mainWindow && mainWindow.isVisible()),

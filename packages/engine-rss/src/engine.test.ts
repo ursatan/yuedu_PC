@@ -215,3 +215,80 @@ test('content：无内嵌正文且无 ruleContent → 显式 UNSUPPORTED（不�
 test('engine capabilities：含 login（订阅源登录是一等功能），仍不含 play', () => {
   assert.deepEqual([...engine.capabilities].sort(), ['category', 'content', 'detail', 'home', 'login', 'search']);
 });
+
+// ---------------------------------------------------------------------------
+// `#346` content 媒体分支：订阅源正文里的播放直链 ⇒ media（不是塞进 iframe 的 HTML）
+// ---------------------------------------------------------------------------
+
+/** 带 `ruleContent` 的源（媒体分支要求有规则才去抓内容页，见 engine.ts 的守卫） */
+const MEDIA_RULE = compileRssSource({
+  sourceUrl: 'https://v.example.com',
+  sourceName: '视频源',
+  ruleContent: '{{@@body@html}}',
+} as RssSourceRaw);
+
+/** 桩：`ruleContent` 直接命中内嵌 description，不需要真网络 */
+const ctxWithHttp = {
+  trace: { tail: (): never[] => [] },
+  http: { request: async () => ({ status: 200, headers: {}, body: '' }) },
+} as unknown as import('@yuedu/core').EngineContext;
+
+test('#346 content：type=2 且正文含 .m3u8 ⇒ 转成 media（不再进 iframe 黑屏）', async () => {
+  const c = await engine.content(
+    MEDIA_RULE,
+    {
+      action: 'content',
+      id: JSON.stringify({
+        title: 'v',
+        type: 2,
+        description: '<video controls src="https://cdn.x.com/hls/index.m3u8"></video>',
+      }),
+    },
+    ctxWithHttp,
+  );
+  assert.equal(c.media?.url, 'https://cdn.x.com/hls/index.m3u8');
+  assert.equal(c.media?.format, 'm3u8');
+  assert.equal(c.html, undefined, '走媒体通路就不该再下发 HTML（否则沙箱 iframe 里还是黑屏）');
+});
+
+test('#346 content：type 没标对（写 0）但正文是视频 ⇒ 仍按**内容形态**转 media', async () => {
+  const c = await engine.content(
+    MEDIA_RULE,
+    { action: 'content', id: JSON.stringify({ title: 'v', type: 0, description: '<video src="https://cdn.x.com/a.mp4"></video>' }) },
+    ctxWithHttp,
+  );
+  assert.equal(c.media?.url, 'https://cdn.x.com/a.mp4', '源作者 type 写错是常态 ⇒ 按内容兜底');
+});
+
+test('#346 content：普通图文（无媒体候选）⇒ 保持 HTML 通路（零回归）', async () => {
+  const c = await engine.content(
+    MEDIA_RULE,
+    { action: 'content', id: JSON.stringify({ title: 't', type: 0, description: '<p>一段文字</p><img src="https://a.com/x.jpg">' }) },
+    ctxWithHttp,
+  );
+  assert.equal(c.media, undefined, '只有图片不是视频 ⇒ 不能误判成 media');
+  assert.match(c.html ?? '', /一段文字/);
+});
+
+test('#346 content：type=2 但正文提不到媒体 ⇒ 显式 SELECTOR_MISS（不静默黑屏）', async () => {
+  await assert.rejects(
+    () => engine.content(
+      MEDIA_RULE,
+      { action: 'content', id: JSON.stringify({ title: 'v', type: 2, description: '<p>没有播放地址</p>' }) },
+      ctxWithHttp,
+    ),
+    (e: unknown) => (e as { code?: string }).code === 'SELECTOR_MISS',
+  );
+});
+
+test('#346 content：无 ruleContent 的 link 型源**不**去抓内容页（守卫不能被绕过）', async () => {
+  // 这条正是旧行为：无内嵌正文 + 无 ruleContent + 无渲染层 ⇒ 显式 UNSUPPORTED
+  await assert.rejects(
+    () => engine.content(
+      ENGINE_RULE,
+      { action: 'content', id: JSON.stringify({ title: 't', link: 'https://a.com/1' }) },
+      stubCtx,
+    ),
+    (e: unknown) => (e as { code?: string }).code === 'UNSUPPORTED_ACTION',
+  );
+});

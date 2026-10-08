@@ -22,6 +22,40 @@
  *   高亮规则）本仓**无对应实体** ⇒ 明确报「暂不支持」，不静默吞。
  */
 
+/**
+ * 深链的来源与派发（`#347`）——**唯一实现**，两端共用。
+ *
+ * ## 为什么需要它（两条入口，一个处理器）
+ * 同一个 `yuedu://import/bookSource?src=…` 有**两条**到达路径：
+ *  ① **网页/WebView 里点链接** ⇒ 壳层导航桥 `postMessage` 给 `ReaderOverlay`（`#336`）；
+ *  ② **桌面端**：Windows 起第二个进程并把 URL 塞进 argv ⇒ 主进程 IPC 给渲染进程（`#347`）。
+ * 两条都必须落到**同一段处理逻辑**（`ReaderOverlay.onLegadoUrl`）。
+ *
+ * ★ 反例（本仓踩过的踩法）：在 `desktop.ts` 里**重写一遍**判型与对话框打开 ⇒
+ *   同一判据写两处必然漂移。故：`desktop.ts` 只负责把 URL **投递**进来（`dispatchSchemeImport`），
+ *   由 `ReaderOverlay` 在 `onMounted` 时**注册**处理函数（`setSchemeImportHandler`）。
+ */
+type SchemeImportHandler = (url: string) => void;
+let schemeImportHandler: SchemeImportHandler | null = null;
+/** 处理器还没注册时先攒着（桌面端冷启动：IPC 可能早于组件挂载） */
+const schemeImportQueue: string[] = [];
+
+/** `ReaderOverlay` 挂载时注册（卸载时传 `null`）。注册后立即补发排队中的深链。 */
+export function setSchemeImportHandler(fn: SchemeImportHandler | null): void {
+  schemeImportHandler = fn;
+  if (!fn) return;
+  const pending = schemeImportQueue.splice(0, schemeImportQueue.length);
+  for (const u of pending) fn(u);
+}
+
+/** 投递一条深链（桌面端 IPC / 其它入口）。处理器未注册时入队，不丢。 */
+export function dispatchSchemeImport(url: string): void {
+  const u = String(url || '').trim();
+  if (!u) return;
+  if (schemeImportHandler) schemeImportHandler(u);
+  else schemeImportQueue.push(u);
+}
+
 /** classifySchemeImport 的归类结果（`invalid` 含：解析失败 / 缺 src 参数） */
 export type SchemeImportAction =
   | { kind: 'sources' } // 书源 / 订阅源

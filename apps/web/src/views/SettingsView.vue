@@ -29,7 +29,7 @@ import {
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
 import {
-  isDesktop, getDesktopStatus, setDesktopPrefs, setFileAssoc, setAutoLaunch,
+  isDesktop, getDesktopStatus, setDesktopPrefs, setFileAssoc, setProtocolAssoc, setAutoLaunch,
   toggleMainWindow, pickAndOpenLocalBook,
   type DesktopStatus, type DesktopPrefs,
 } from '../desktop';
@@ -241,7 +241,7 @@ function go(s: string) {
  * 界面**不自己推断**（按「是不是打包版」推出来的口径迟早和真实情况不一致）。
  */
 const desk = ref<DesktopStatus | null>(null);
-const deskBusy = ref<'' | 'refresh' | 'shortcut' | 'assoc' | 'autolaunch'>('');
+const deskBusy = ref<'' | 'refresh' | 'shortcut' | 'assoc' | 'protocol' | 'autolaunch'>('');
 const deskMsg = ref<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
 /**
  * 快捷键输入框。
@@ -310,6 +310,34 @@ async function toggleFileAssoc(on: boolean): Promise<void> {
         text: on
           ? `已注册（${r.enabled ? '写入' : ''}${r.done}/${r.total} 条）。本程序已出现在「打开方式」里 —— 想设为默认，请在资源管理器里右键某个 txt → 打开方式 → 始终使用此应用。`
           : `已注销（清除 ${r.done}/${r.total} 条）。只删了本程序写入的项，没有动其它程序。`,
+      };
+    } else {
+      const bad = (r.results || []).filter((x) => !x.ok).map((x) => `${x.key}：${x.detail}`).join('；');
+      deskMsg.value = { kind: 'err', text: `操作未完成（已做 ${r.done}/${r.total} 条，遇到第一条失败就停了）：${bad || '未知原因'}` };
+    }
+    await refreshDesktop();
+  } finally {
+    deskBusy.value = '';
+  }
+}
+
+/**
+ * `#347` 导入链接协议（`yuedu://` / `legado://`）注册 —— 与文件关联同构。
+ * 缺它 ⇒ 分享页里点「一键导入」链接时系统不知道该唤起谁。
+ */
+async function toggleProtocolAssoc(on: boolean): Promise<void> {
+  deskBusy.value = 'protocol';
+  try {
+    const p = setProtocolAssoc(on);
+    if (!p) return;
+    const r = await p;
+    if (!r.supported) { deskMsg.value = { kind: 'warn', text: r.error || '当前环境不支持注册导入链接协议' }; return; }
+    if (r.ok) {
+      deskMsg.value = {
+        kind: 'ok',
+        text: on
+          ? `已注册（写入 ${r.done}/${r.total} 条）。现在在浏览器/分享页里点 yuedu:// 或 legado:// 一键导入链接，会唤起本程序并打开导入预览。`
+          : `已注销（清除 ${r.done}/${r.total} 条）。`,
       };
     } else {
       const bad = (r.results || []).filter((x) => !x.ok).map((x) => `${x.key}：${x.detail}`).join('；');
@@ -1676,6 +1704,29 @@ watch(section, (s) => {
                 class="btn sm danger" data-desk-assoc-off
                 :disabled="!desk.fileAssoc.supported || deskBusy === 'assoc' || desk.fileAssoc.registered !== true"
                 @click="toggleFileAssoc(false)"
+              >注销</button>
+            </div>
+          </div>
+
+          <!-- 开机自启 -->
+          <div class="setting-row">
+            <div class="setting-info">
+              <b>导入链接协议（yuedu:// / legado://）</b>
+              <span v-if="!desk.protocolAssoc.supported" class="desk-bad">{{ desk.protocolAssoc.reason }}</span>
+              <span v-else>
+                注册后，在浏览器或分享页里点「一键导入」链接会唤起本程序并打开<b>导入预览</b>。
+                不注册的话，系统不知道该唤起谁 —— 点了会没反应。
+              </span>
+            </div>
+            <div class="setting-input" style="display: flex; gap: 8px; align-items: center">
+              <span class="tag" :class="desk.protocolAssoc.registered ? 'green' : ''" data-desk-protocol-state>
+                {{ desk.protocolAssoc.registered === true ? '已注册' : desk.protocolAssoc.registered === false ? '未注册' : '不可用' }}
+              </span>
+              <button class="btn sm" data-desk-protocol-on :disabled="!desk.protocolAssoc.supported || deskBusy === 'protocol'" @click="toggleProtocolAssoc(true)">注册</button>
+              <button
+                class="btn sm danger" data-desk-protocol-off
+                :disabled="!desk.protocolAssoc.supported || deskBusy === 'protocol' || desk.protocolAssoc.registered !== true"
+                @click="toggleProtocolAssoc(false)"
               >注销</button>
             </div>
           </div>

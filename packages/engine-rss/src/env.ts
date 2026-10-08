@@ -25,6 +25,9 @@ import {
   resolveUrl,
   splitUrlOptions,
   optionToRequest,
+  // `#344`：jsLib 三形态归一（JSON 映射表 / 单 URL / 内联 JS）—— core 唯一实现
+  resolveJsLibText,
+  curlSyncFetch,
   type AnalyzeEnv,
   type EngineContext,
   type JsSandboxPool,
@@ -40,6 +43,35 @@ export function warnOnce(key: string, msg: string): void {
   if (warned.has(key)) return;
   warned.add(key);
   console.log(`[rss] ${msg}`);
+}
+
+/** jsLib 远程下载缓存（进程内；上游 `SharedJsScope` 也是按 md5(url) 缓存） */
+const jsLibCache = new Map<string, string>();
+
+/**
+ * `#344` jsLib 归一 —— 走 core `resolveJsLibText`（唯一实现），下载器用共用同步取文。
+ * 支持三形态：JSON 映射表 / 单 URL / 内联 JS（上游 `SharedJsScope.kt:231-276`）。
+ */
+function resolveJsLib(lib?: string | null): string | undefined {
+  const s = String(lib ?? '').trim();
+  if (!s) return undefined;
+  const fetchJs = (url: string): string | null => {
+    const hit = jsLibCache.get(url);
+    if (hit !== undefined) return hit;
+    try {
+      const r = curlSyncFetch({ url, method: 'GET', headers: { 'user-agent': 'Mozilla/5.0 (compatible; yuedu/0.1)' }, timeoutMs: 20000 });
+      if (!r || r.status < 200 || r.status >= 300 || !r.body) return null;
+      jsLibCache.set(url, r.body);
+      return r.body;
+    } catch {
+      return null;
+    }
+  };
+  const out = resolveJsLibText(s, fetchJs);
+  if (out === undefined) {
+    warnOnce(`jslib-fail:${s.slice(0, 40)}`, `jsLib 解析/下载失败，按无 jsLib 处理：${s.slice(0, 80)}`);
+  }
+  return out;
 }
 
 /** 源级默认请求头：RSS 源的 header 97/131 是纯 JSON；非 JSON 的本批不解析（留痕，请求退回引擎默认头） */
@@ -171,7 +203,10 @@ export function makeRssEnv(
   const syncEvalOpts = {
     variables: ctx.variables,
     cookies: ctx.cookies,
-    lib: rule.raw.jsLib || undefined,
+    // `#344`：jsLib 归一（JSON 映射表 ⇒ 逐个下载其 JS；单 URL ⇒ 下载；内联 ⇒ 原样）。
+    // 旧实现把映射表 JSON 当脚本 eval ⇒ `Unexpected token ':'`（剧迷/Movieffm/西瓜卡通）。
+    // 下载用 core 的共用同步取文（curl），进程内缓存，仅首次阻塞。
+    lib: resolveJsLib(rule.raw.jsLib),
     javaExtra,
     evalRule: evalRuleFull,
     onToast,

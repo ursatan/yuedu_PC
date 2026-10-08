@@ -43,6 +43,13 @@ contextBridge.exposeInMainWorld('yuedu', {
   openLocalBook: () => ipcRenderer.invoke('yuedu:open-local-book'),
   /** 注册/注销文件关联（HKCU，当前用户，不劫持默认程序）；开发态会返回 supported:false + 原因 */
   setFileAssoc: (enable) => ipcRenderer.invoke('yuedu:file-assoc-set', enable),
+  /**
+   * `#347` 注册/注销**导入链接协议**（`yuedu://` / `legado://`）。
+   * 缺它 ⇒ 分享页里点链接时系统不知道该唤起谁（用户看到「点了没反应」）。
+   */
+  setProtocolAssoc: (enable) => ipcRenderer.invoke('yuedu:protocol-assoc-set', enable),
+  /** 只读查询协议注册状态（两个 scheme 是否都指向本 exe） */
+  getProtocolAssoc: () => ipcRenderer.invoke('yuedu:protocol-assoc-get'),
   /** 开机自启；开发态同样返回 supported:false + 原因 */
   setAutoLaunch: (enable) => ipcRenderer.invoke('yuedu:auto-launch-set', enable),
   /** 显示/隐藏主窗口（`visible=false` 收进托盘） */
@@ -50,6 +57,11 @@ contextBridge.exposeInMainWorld('yuedu', {
 
   /** 主进程送来「要打开的本地书」（双击 txt/epub 或托盘菜单挑的）→ 返回退订函数 */
   onOpenFiles: (cb) => subscribe('yuedu:open-files', cb),
+  /**
+   * `#347` 主进程送来「一键导入深链」（点 `yuedu://…` / `legado://…` 唤起）→ 返回退订函数。
+   * 载荷 = 原始 URL 字符串；判型在渲染进程（`utils/scheme-import.ts`）。
+   */
+  onSchemeUrl: (cb) => subscribe('yuedu:scheme-url', cb),
   /** 主进程要求界面跳到某个路由（托盘菜单「桌面端设置…」） */
   onNavigate: (cb) => subscribe('yuedu:navigate', cb),
 });

@@ -19,6 +19,7 @@
  * 本仓既有的**无凭据只读资源转发**（`#326`），对 `Origin: null` 回 ACAO ⇒ 服务端取即可。
  */
 import { buildHtmlDoc, serverOriginOf } from './html-shell';
+import { decorateRssHtml } from './rss-html';
 import hlsAssetUrl from 'hls.js/dist/hls.min.js?url';
 
 /**
@@ -36,5 +37,7 @@ export async function fetchWebDoc(url: string, sid = ''): Promise<string> {
   if (type && !/text|html|xml|json/i.test(type)) throw new Error(`该地址是二进制资源（${type}），无法在阅读页渲染`);
   const text = await res.text();
   if (!text.trim()) throw new Error(`取页为空（${url}）`);
-  return buildHtmlDoc(text, { base: url, sid, origin, hlsAssetUrl });
+  // `#345`：与 RSS 正文同一处方 —— 网页里的 `<img>` 相对地址补全 + 走 /api/proxy（绕防盗链）。
+  // 不处理的话整页图片是「sandbox iframe 里跨源裸取」⇒ 盗链 403（24 系列实测）。
+  return buildHtmlDoc(decorateRssHtml(text, { base: url, sid }), { base: url, sid, origin, hlsAssetUrl });
 }

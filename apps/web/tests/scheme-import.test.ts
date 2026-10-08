@@ -105,3 +105,45 @@ test('detect: 解析失败 / 空数组 / 空对象 => null', () => {
   assert.equal(detectJsonImportType('[]'), null);
   assert.equal(detectJsonImportType('{}'), null);
 });
+
+/**
+ * `#347` 深链派发器：两条到达路径（网页 postMessage / 桌面端 IPC）必须落到**同一个**处理器。
+ * 缺陷类别：在 `desktop.ts` 里另写一遍判型 ⇒ 同一判据写两处必然漂移。
+ */
+test('#347 dispatch: 处理器已注册时立即投递（顺序保持）', async () => {
+  const mod = await import('../src/utils/scheme-import');
+  const seen: string[] = [];
+  mod.setSchemeImportHandler((u) => seen.push(u));
+  mod.dispatchSchemeImport('yuedu://import/bookSource?src=https://x/a.json');
+  mod.dispatchSchemeImport('legado://import/rssSource?src=https://x/b.json');
+  assert.deepEqual(seen, [
+    'yuedu://import/bookSource?src=https://x/a.json',
+    'legado://import/rssSource?src=https://x/b.json',
+  ]);
+  mod.setSchemeImportHandler(null);
+});
+
+test('#347 dispatch: 处理器未注册时**入队不丢**，注册后立即补发（桌面端冷启动时序）', async () => {
+  const mod = await import('../src/utils/scheme-import');
+  mod.setSchemeImportHandler(null);
+  // 模拟：IPC 早于组件挂载到达
+  mod.dispatchSchemeImport('yuedu://import/bookSource?src=https://early/x.json');
+  const seen: string[] = [];
+  mod.setSchemeImportHandler((u) => seen.push(u));
+  assert.deepEqual(seen, ['yuedu://import/bookSource?src=https://early/x.json'], '排队中的深链必须补发，否则冷启动那次唤起就丢了');
+  // 补发后队列清空：再注册一次不该重复收到
+  const seen2: string[] = [];
+  mod.setSchemeImportHandler((u) => seen2.push(u));
+  assert.deepEqual(seen2, [], '补发过的不该再发一次');
+  mod.setSchemeImportHandler(null);
+});
+
+test('#347 dispatch: 空白输入被忽略（别把空串当深链投出去）', async () => {
+  const mod = await import('../src/utils/scheme-import');
+  const seen: string[] = [];
+  mod.setSchemeImportHandler((u) => seen.push(u));
+  mod.dispatchSchemeImport('');
+  mod.dispatchSchemeImport('   ');
+  assert.deepEqual(seen, []);
+  mod.setSchemeImportHandler(null);
+});

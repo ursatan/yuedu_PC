@@ -166,6 +166,96 @@ function bookFilesFromArgv(argv, exists) {
 }
 
 /* ------------------------------------------------------------------ *
+ * `yuedu://` / `legado://` 协议注册（唤起导入链接的**桌面端半边**）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 一键导入链接的两个 scheme。
+ *
+ * ★ 与上游**等价**（`AndroidManifest.xml:406-407` 双注册，都进 OnLineImportActivity）——
+ * 本仓照抄：注册表里两个 scheme 都指向同一个 exe，`main.js` 把 URL **原样**转给渲染进程，
+ * 由 `apps/web/src/utils/scheme-import.ts`（`#343` 唯一实现）判型。
+ * ⚠️ 不在桌面端判型 —— 否则就是「同一判据写两处」必然漂移。
+ */
+const IMPORT_SCHEMES = Object.freeze(['yuedu', 'legado']);
+
+/** 这个字符串看起来是不是一条「一键导入」深链 */
+function isImportSchemeUrl(s) {
+  return typeof s === 'string' && /^(yuedu|legado):\/\//i.test(s.trim());
+}
+
+/**
+ * 从 `process.argv` 里挑出「点链接唤起」送进来的深链。
+ *
+ * ## 为什么 argv 里会有它们（Windows 的真实形态）
+ * 协议注册的打开命令是 `"<exe>" "%1"` ⇒ 用户点 `yuedu://import/bookSource?src=…` 时，
+ * Windows 把整条 URL 当**一个** argv 元素传进来（与 `bookFilesFromArgv` 同一套机制）。
+ * Electron 在 Windows 上**不会**触发 `open-url`（那是 macOS 专属）⇒ **只能读 argv**。
+ * 这与「双击书文件」共用 `second-instance` 通路，只是筛的东西不同（URL vs 书文件）。
+ *
+ * ⚠️ 两种入口可能同时出现（理论上不会，但别假设）⇒ 两个都收，各自处理。
+ *
+ * @param {readonly string[]} argv
+ */
+function schemeUrlsFromArgv(argv) {
+  const out = [];
+  for (const raw of Array.isArray(argv) ? argv : []) {
+    if (typeof raw !== 'string' || !raw) continue;
+    // 有些入口把整条 URL 带引号传进来（Windows `"%1"` 偶发，同 bookFilesFromArgv）
+    let p = raw;
+    if (p.length > 1 && p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
+    if (!isImportSchemeUrl(p)) continue;
+    if (!out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
+/**
+ * 注册表**计划**（纯数据，与 `planFileAssoc` 同构 ⇒ 单测能断言「到底写了什么」）。
+ *
+ * ## 写哪（HKCU，当前用户，**不需要管理员**）
+ * ```
+ * HKCU\Software\Classes\<scheme>            (默认) = "<应用名> 导入链接"
+ * HKCU\Software\Classes\<scheme>            "URL Protocol" = ""     ← ★ 缺它就不是协议处理器
+ * HKCU\Software\Classes\<scheme>\DefaultIcon (默认) = "<exe>,0"
+ * HKCU\Software\Classes\<scheme>\shell\open\command (默认) = "<exe>" "%1"
+ * ```
+ * ★ `URL Protocol` 这个**值**是 Windows 判定「这是协议处理器」的唯一依据 ——
+ * 少了它，键搭得再全也不会出现在「默认应用」里、点了也不唤起（本项**根因**）。
+ *
+ * ## 为什么与文件关联分开两个函数
+ * 二者写入的键**互不相交**（`Classes\<ext>` vs `Classes\<scheme>`），
+ * 卸载也必须**只拆自己搭的**；合成一个函数会让「只想要其中一个」的人拆错东西。
+ *
+ * @param {{exePath: string, appName?: string, schemes?: readonly string[]}} opt
+ */
+function planProtocolAssoc(opt) {
+  const exePath = String(opt.exePath || '');
+  if (!exePath) throw new Error('planProtocolAssoc: exePath 不能为空');
+  const appName = String(opt.appName || '阅读 YueDu');
+  const schemes = (opt.schemes && opt.schemes.length ? opt.schemes : IMPORT_SCHEMES).map((s) =>
+    String(s).replace(/:.*$/, '').replace(/^\/+/, '').toLowerCase(),
+  );
+  const root = 'HKCU\\Software\\Classes';
+  /** `"%1"` 的引号必须有：URL 里可能含 `&`/空格，少了会被切碎（同 planFileAssoc） */
+  const openCmd = `"${exePath}" "%1"`;
+
+  const install = schemes.flatMap((scheme) => {
+    const key = `${root}\\${scheme}`;
+    return [
+      { op: 'add', key, name: null, type: 'REG_SZ', data: `${appName} 导入链接` },
+      // ★ 判据值：Windows 只认它（空串即可，不能没有）
+      { op: 'add', key, name: 'URL Protocol', type: 'REG_SZ', data: '' },
+      { op: 'add', key: `${key}\\DefaultIcon`, name: null, type: 'REG_SZ', data: `"${exePath}",0` },
+      { op: 'add', key: `${key}\\shell\\open\\command`, name: null, type: 'REG_SZ', data: openCmd },
+    ];
+  });
+  const uninstall = schemes.map((scheme) => ({ op: 'delKey', key: `${root}\\${scheme}` }));
+
+  return { schemes: [...schemes], install, uninstall, openCmd };
+}
+
+/* ------------------------------------------------------------------ *
  * 文件关联（HKCU，当前用户，**不劫持默认程序**）
  * ------------------------------------------------------------------ */
 
@@ -317,6 +407,11 @@ module.exports = {
   normalizePrefs,
   bookFilesFromArgv,
   planFileAssoc,
+  // `#347` 唤起导入链接的桌面端半边（协议注册 + argv 取深链）
+  IMPORT_SCHEMES,
+  isImportSchemeUrl,
+  schemeUrlsFromArgv,
+  planProtocolAssoc,
   regArgsFor,
   parseRegQueryValue,
   trayMenuSpec,

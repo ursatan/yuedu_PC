@@ -26,8 +26,12 @@ import {
   LOGIN_HEADER_PREFIX,
   LOGIN_INFO_PREFIX,
   classifyLoginUrl,
+  extractInlineJs,
+  normalizeLoginField,
+  parseLoginUiText,
   readLoginInfo,
   persistSourceLogin,
+  type LoginField,
   type RuleEngine,
   type EngineAction,
   type EngineErrorCode,
@@ -44,6 +48,12 @@ import {
   type TraceEntry,
   splitUrlOptions,
   optionToRequest,
+  /**
+   * `#346` 媒体直链提取 —— **core 的唯一实现**（与 legado 引擎同一份）。
+   * 订阅源 `type===2`（视频）此前**完全没有**播放通路：正文 HTML 进沙箱 iframe，
+   * Chromium 无原生 HLS ⇒ 黑屏播放器 0:00（2026-10-08 麻豆传媒实测）。
+   */
+  mediaFromRaw,
 } from '@yuedu/core';
 import { compileRssSource, detectRssSource, type RssSourceRaw, type RssSourceRule } from './model/rss-source';
 import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
@@ -90,6 +100,42 @@ const ENGINE = 'rss';
 function err(code: EngineErrorCode, stage: 'request' | 'parse', sourceId: string, message: string, rule?: string, trace: TraceEntry[] = []): EngineError {
   // EngineError 的 message 由 code@stage 组成；自定义中文消息放 detail.input（排障面板可见）
   return new EngineError(code, stage, { engine: ENGINE, sourceId, rule, input: message, trace });
+}
+
+/**
+ * 响应 `Set-Cookie` 回收进源级 Cookie 存储（对齐 okhttp CookieJar / Legado CookieStore）。
+ *
+ * ## 为什么必须有（`#344` 实测缺陷）
+ * 大量站点的**反爬挑战页**是「首次访问下发挑战 cookie（如 `d652…=90aa…`）→ 带该 cookie 重放才给真页面」。
+ * 此前 RSS 引擎只发不收（`engine-legado` 早已有 `harvestCookies`，RSS 漏了这一半）⇒
+ * 每次请求都拿挑战页 ⇒ 列表规则解析 0 条 ⇒ 报 `SELECTOR_MISS@parse`。
+ *
+ * 真数据取证（次元小镇 `https://dimtown.com/vip-illustration/page/1`）：
+ * ```
+ * 初次         status=403 len=133    set-cookie: d652…=90aa…（挑战）
+ * 带该 cookie  status=200 len=89480  含目标选择器 `.kzpost-data` ✅
+ * ```
+ * 即「不是选择器错、不是源坏」，是**会话 cookie 没落库**。
+ *
+ * 带 `Max-Age=0` / 1970 过期时间的条目视为删除（对齐上游 CookieStore.removeCookie）。
+ * 与 `engine-legado` 的同名实现保持**同一语义**（同一判据只此一处，别再各写一份）。
+ */
+function harvestCookies(ctx: EngineContext, resp: { headers: Record<string, string> }): void {
+  const raw = resp.headers['set-cookie'];
+  if (!raw || !ctx.cookies) return;
+  for (const line of raw.split('\n')) {
+    const pair = (line.split(';')[0] ?? '').trim();
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (!name) continue;
+    if (/max-age=0(?!\d)|expires=thu,\s*01\s*jan\s*1970/i.test(line)) {
+      ctx.cookies.remove?.(name);
+      continue;
+    }
+    ctx.cookies.set(name, value);
+  }
 }
 
 export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
@@ -232,17 +278,41 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     opts?: { requireOk?: boolean },
   ): Promise<string> {
     const r = typeof req === 'string' ? { url: req } as FeedRequest : req;
-    const res = await ctx.http.request(r.url, {
-      ...(r.method ? { method: r.method } : {}),
-      ...(r.body != null ? { body: r.body } : {}),
-      ...(r.charset ? { charset: r.charset } : {}),
-      headers: {
+    const buildHeaders = (): Record<string, string> => {
+      const headers: Record<string, string> = {
         'User-Agent': 'Mozilla/5.0 (compatible; EngineHub/0.1)',
         ...parseSourceHeaders(rule),
         ...this.loginHeaders(ctx),
         ...(r.headers ?? {}),
-      },
-    });
+      };
+      // `#344`：源级 Cookie（登录态 / 反爬挑战会话）自动注入 —— 与 `engine-legado` 同一语义。
+      // 此前 RSS 引擎**从不**把 `ctx.cookies` 送上请求，所以「首访下发 cookie、带 cookie 重放」
+      // 的整类站点永远拿不到真页面（次元小镇实测 403 挑战页恒返回 ⇒ SELECTOR_MISS@parse）。
+      if (ctx.cookies) {
+        const ck = ctx.cookies.header();
+        if (ck && !Object.keys(headers).some((k) => k.toLowerCase() === 'cookie')) headers['Cookie'] = ck;
+      }
+      return headers;
+    };
+    const doRequest = (): Promise<{ status: number | string; headers: Record<string, string>; body: string | ArrayBuffer }> =>
+      ctx.http.request(r.url, {
+        ...(r.method ? { method: r.method } : {}),
+        ...(r.body != null ? { body: r.body } : {}),
+        ...(r.charset ? { charset: r.charset } : {}),
+        headers: buildHeaders(),
+      });
+    const beforeCookie = ctx.cookies?.header() ?? '';
+    let res = await doRequest();
+    // `#344`：响应 Set-Cookie 回收进源 CookieStore —— 反爬挑战页「首访下发 cookie、带 cookie 重放」
+    // 的整类站点（次元小镇等）靠这里过闸；只发不收 ⇒ 列表恒拿挑战页 ⇒ SELECTOR_MISS@parse。
+    harvestCookies(ctx, res);
+    // 「挑战页」判据：响应非 2xx 且本次**新收**到了 cookie ⇒ 用新会话重放一次（只一次，防死循环）。
+    // 实测次元小镇：首访 403 len=133 + Set-Cookie；带该 cookie 重放 → 200 len=89480（含目标选择器）。
+    const afterCookie = ctx.cookies?.header() ?? '';
+    if (Number(res.status) >= 400 && afterCookie && afterCookie !== beforeCookie) {
+      res = await doRequest();
+      harvestCookies(ctx, res);
+    }
     if (opts?.requireOk && Number(res.status) >= 400) {
       throw err('NETWORK', 'request', rule.sourceUrl,
         `正文页 HTTP ${Number(res.status)}（${r.url}）—— 站点返回错误页，不再当作正文下发`,
@@ -559,6 +629,34 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       if (p.image && !imgs.includes(p.image)) imgs.unshift(p.image);
       return { title: p.title, paragraphs: imgs, imageStyle: 'FULL' };
     }
+    // `#346` 视频/音频型（上游 RSS `type === 2`）：正文是**播放地址**，不是可渲染 HTML。
+    //
+    // 缺陷类别（用户 2026-10-08 实测「麻豆传媒正文视频未正常加载」，黑屏播放器 0:00）：
+    // 本引擎此前**没有任何媒体通路** —— `ruleContent` 产出的
+    // `<video src="…index.m3u8">` 被原样塞进沙箱 iframe，而 Chromium **无原生 HLS**
+    // ⇒ 播放器黑屏。上游 Legado 靠 `BookType` 分派阅读器，播放地址交给 `VideoPlayer`。
+    //
+    // ⚠️ 判据**不能只看 `type === 2`**：麻豆这条源 `type` 写的是 0（网页型），内容却是
+    // `<video src="…m3u8">` —— 源作者没标对。按铁律「按内容形态兜底」（与 legado 引擎
+    // `extractFromRaw` 的 media 兜底同一思路），这里对**非图片型**正文都试一次媒体提取，
+    // 只在**确实提取到像样的媒体候选**时才转成 `media`，否则保持原 HTML 通路（零回归）。
+    if ((p.type ?? rule.type) !== 1) {
+      // ★ 只在**源有 `ruleContent`** 时才去抓内容页：没有规则就没有「用哪条规则抽取」这回事，
+      //   抓了也只能得到原始 HTML（而且需要 ctx.http）；无规则的 link 型走下面的
+      //   webRenderer / UNSUPPORTED 分支（上游语义），不能在这里抢跑。
+      const src = body || (p.link && rule.ruleContent ? await this.fetchArticleContent(ctx, rule, p) : '');
+      if (src) {
+        const base = this.htmlBase(rule, p).htmlBaseUrl ?? rule.sourceUrl;
+        const m = mediaFromRaw(src, base);
+        if (m) return { title: p.title, paragraphs: [], media: m };
+        if ((p.type ?? rule.type) === 2) {
+          // 源**明确**声明视频型却提不到候选 ⇒ 显式报，避免用户又看到黑屏播放器却不知为何
+          throw err('SELECTOR_MISS', 'parse', rule.sourceUrl,
+            `视频型订阅源（type=2）的正文里找不到可用媒体直链（ruleContent 结果 ${src.length} 字）`,
+            rule.ruleContent ?? undefined, ctx.trace.tail(20));
+        }
+      }
+    }
     // 上游 resolveRssReadLoadTarget（ReadRssViewModel.kt:46-59）：description 非空 ⇒ **直接用**，
     // 不抓内容页 —— 本仓与之同序（内嵌正文优先）。
     //
@@ -762,7 +860,9 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     }
 
     const env = makeRssEnv(ctx, rule, rule.sourceUrl);
-    const fields = plan.fields;
+    // `#347`：`loginUi` 是 `@js:`/`<js>` 动态脚本时，行数组要**求值**才拿得到
+    // （静态数组才由 classifyLoginUrl 直接解析）。Lofter 实测：不求值 ⇒ 登录对话框 0 行 ⇒ 空白。
+    const fields: LoginField[] = plan.uiIsScript ? await resolveLoginFields(plan, env) : plan.fields;
     const existing = readLoginInfo(ctx);
     const beforeHeader = String(ctx.variables.get('__loginHeader') ?? '');
     const beforeCookie = ctx.cookies?.header() ?? '';
@@ -780,7 +880,15 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       };
     }
 
-    // ② 跑 `loginUrl` 的 login()（Legado：`${getLoginJs()}\nlogin.apply(this)`；按钮动作则跑该 action）
+    // ② 有表单行且尚未填写、且本次不是按钮动作 → **先要表单**（对齐 legado 引擎同款闸门：
+    //    Legado `getLoginData` 为空则落回登录 UI；不先给表单直接跑 login() ⇒ 脚本拿不到输入）。
+    //    ⚠️ 必须带 `fields` 回前端，否则对话框仍是空的（`#347` 用户实测症状）。
+    const formFields = fields.filter((f) => f.type === 'text' || f.type === 'password');
+    if (formFields.length && !loginAction && !Object.keys(existing).length) {
+      return { ok: false, action: 'form', fields, message: '请先填写登录信息再登录' };
+    }
+
+    // ③ 跑 `loginUrl` 的 login()（Legado：`${getLoginJs()}\nlogin.apply(this)`；按钮动作则跑该 action）
     const code = loginAction
       ? `${plan.js}\n${loginAction}`
       : `${plan.js}\nif (typeof login === 'function') { login.apply(this); } else { throw new Error('Function login not implements!!!'); }`;
@@ -834,6 +942,52 @@ function safeJsonParse(s: string): unknown {
     return null;
   }
 }
+
+/**
+ * `#347` 求值 `loginUi` 动态脚本（`@js:` / `<js>`）得到登录行数组。
+ * 与 `engine-legado` 的 `resolveLoginFields` **同一语义**（对齐 Legado
+ * `BaseSource.getLoginInfoMap()` 里的 evalJS：`${getLoginJs()}\n$loginUiJs`，
+ * bindings 预置 `result = {}`——脚本可能用 `result = JSON.stringify(rows)`）。
+ *
+ * ## 为什么 RSS 侧必须有（用户 2026-10-08 实测 📖Lofter「登录界面未正确加载」）
+ * Lofter 的 `loginUi` 是一大段 `<js>` DSL：
+ * ```
+ * let s = source.getVariable();
+ * let mockData = JSON.parse(s || '{"users":[],"collections":[],...}');
+ * let all = [{ "name":"默认启动页", "type":"button", "action":`source.put("start","")…`,
+ *              "viewName":`…`, "style":{...} }, ...];
+ * JSON.stringify(all)
+ * ```
+ * `classifyLoginUrl` 把 `<js>` 形态判成 `uiIsScript=true`、`fields=[]`（静态数组才解析字段），
+ * 而本引擎此前**从不求值这段脚本** ⇒ 登录对话框拿到 0 行 ⇒ 界面空白。
+ * `engine-legado` 早就有这个分支（`plan.uiIsScript` → `resolveLoginFields`），RSS 侧漏了。
+ *
+ * 求值失败返回 `[]`（不抛）：登录行拿不到只应是「界面空」，不该把整个 login 请求打挂。
+ */
+async function resolveLoginFields(
+  plan: { js: string; uiRaw: string },
+  env: import('@yuedu/core').AnalyzeEnv,
+): Promise<LoginField[]> {
+  const uiJs = extractInlineJs(plan.uiRaw) ?? '';
+  if (!uiJs) return [];
+  const code = `${plan.js ? `${plan.js}\n` : ''}${uiJs}`;
+  let out: unknown;
+  try {
+    out = await env.jsEval(code, {
+      result: {},
+      source: env.sourceData,
+      baseUrl: env.baseUrl,
+    });
+  } catch (e) {
+    warnOnce(`login-ui:${env.baseUrl}`,
+      `订阅源 loginUi 脚本求值失败（登录行按空处理）：${e instanceof Error ? e.message : String(e)}`);
+    return [];
+  }
+  if (typeof out === 'string') return parseLoginUiText(out);
+  if (Array.isArray(out)) return out.map(normalizeLoginField).filter((x): x is LoginField => !!x);
+  return [];
+}
+
 
 /**
  * `#308` 把源的 `style` 字段注入正文 HTML —— **逐字对齐上游 `clHtml`**

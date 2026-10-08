@@ -36,6 +36,7 @@
 
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
+| **10-08 续**（`#344`~`#347` 用户 5 图报障续修） | `#344` jsLib **JSON 映射表**误当脚本 eval（`Unexpected token ':'`）⇒ `core/selector/js-lib.ts` 三形态唯一实现（剧迷 jsLib 真下载 2,073 字含 `Get_area`）· `#345` RSS 正文图片全失败 ⇒ 装饰期改写静态 img + `buildResourceBridge` MutationObserver 治**脚本动态插入**（与 NET 桥分开）· `#346` 麻豆黑屏 ⇒ `core/content/media-extract.ts` 唯一实现 + RSS 媒体分支（按内容形态兜底）· `#347` lofter 登录框空白（RSS `resolveLoginFields` 真数据 9 行）+ 桌面端**协议注册**（`planProtocolAssoc` 含判据值 `URL Protocol`）+ 深链派发器：web **361** · rss **82** · legado **227** · desktop **23+14** · typecheck **8 包全绿** | 见 logs |
 | **10-08 深夜**（`#333`~`#343` 用户实测收口） | `#333` jsoup 仿真整类重做 · `#334` 正文页 HTTP≥400 闸门 · `#335` 网页型源判据唯一实现 · `#336` 页内导航 · `#337` 封面 grid 修 · `#338`/`#339`/`#340` 判例（引擎无罪）· `#341` lofter **两层缺陷**（null 当「传了」+ `,{options}` 尾巴）· `#343` 唤起导入链接全集：web **345** · rss **77** · typecheck **8 包全绿** | `2c46b73` |
 | **10-08**（`#333`/`#334` 冒烟补齐 + `#335`/`#336`） | `#333`/`#334` fixture 端到端 **11/11**（content 3448 字/付费块删/zoom-img）· `#335` 网页型订阅源判据**唯一实现**（`singleUrl===true` ⇒ `webViewOnly` + 下发 `url`，id 有损规范化）· `#336` 阅读页页内导航（`yueduNav` 桥 + ←/→/⟳ + `legado://` 唤起导入）：真浏览器 **10/10** · server **87** · web **331** · 全仓回归 **fail 0** | 见 logs |
 | **10-07 深夜 2**（`#333`/`#334` + 新登记 `#335`~`#342`） | `#333` **jsoup 仿真整类重做**（`core/src/selector/jsoup-dom.ts` 活节点+nid，L1/worker 同一份，真数据 3446 字逐字一致）· `#334` 正文页 HTTP≥400 闸门（不再把 404 错误页当正文直出） | 见 logs |

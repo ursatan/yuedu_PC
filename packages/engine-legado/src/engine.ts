@@ -17,6 +17,8 @@ import {
   type AnalyzeEnv,
   createHybridJsEvaluator,
   createJsEvaluator,
+  // `#344` jsLib 三形态归一（JSON 映射表 / 单 URL / 内联 JS）—— core 唯一实现
+  resolveJsLibText,
   resolveUrl,
   jsonGetString,
   EngineError,
@@ -58,6 +60,14 @@ import {
   persistSourceLogin,
   /** `#314`：JSON 绑定的 Java-Map 方法补齐（登录信息空表的同形兜底用） */
   attachJsonMapMethods,
+  /**
+   * `#346` 媒体直链提取与 `media` 组装 —— **下沉 core 的唯一实现**（此前是本文件局部函数）。
+   * 订阅源（`type===2`）同样需要这条通路 ⇒ 两个引擎共用，避免同一判据两份实现漂移。
+   */
+  collectMediaCandidates,
+  toMedia,
+  inferPlayFormat,
+  MEDIA_EXT_RE,
 } from '@yuedu/core';
 import { execFileSync } from 'node:child_process';
 import * as iconv from 'iconv-lite';
@@ -109,29 +119,43 @@ function emptyList(page = 1): UnifiedListResult {
 /** 远程 jsLib 缓存（Legado 支持 jsLib 为 URL：下载一次，进程内缓存） */
 const jsLibCache = new Map<string, string>();
 
-/** jsLib 兼容两种形态：内联 JS 代码 / 远程 URL（下载并缓存） */
+/**
+ * jsLib 归一（`#344` 收敛到 core 唯一实现 `resolveJsLibText`）。
+ *
+ * 支持三种形态（上游 `SharedJsScope.kt:231-276`）：
+ *  ① **JSON 对象映射表** `{"剧迷":"https://…/jsLib.js","通用":"https://…/common.js"}`
+ *     ⇒ 逐个 value 下载其 JS 并拼接（旧实现把整段 JSON 当脚本 ⇒ `Unexpected token ':'`）；
+ *  ② 单个绝对 URL ⇒ 下载；
+ *  ③ 内联 JS 源码 ⇒ 原样。
+ *
+ * ⚠️ 下载是**同步**的（jsEval 构造是同步的，上游 `okHttpClient` 也是阻塞式）⇒ 首次会阻塞
+ *    事件循环，用 `recordBlock` 埋点留痕。
+ */
 function resolveLib(lib?: string): string | undefined {
   if (!lib) return lib;
-  const url = lib.trim();
-  if (!/^https?:\/\//i.test(url)) return lib;
-  const hit = jsLibCache.get(url);
-  if (hit !== undefined) return hit;
-  const t0 = Date.now();
-  try {
-    // 同步下载（curl）：jsEval 构造是同步的，Legado 里也是阻塞式下载缓存
-    const body = execFileSync(
-      'curl',
-      ['-s', '-L', '--max-time', '20', '-A', 'Mozilla/5.0 (compatible; yuedu/0.1)', url],
-      { encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024, windowsHide: true },
-    );
-    jsLibCache.set(url, body);
-    return body;
-  } catch {
-    return undefined; // 下载失败：当无 jsLib 处理，不让单个源拖死
-  } finally {
-    // 埋点：jsLib 远程下载也是同步 curl，会阻塞事件循环（仅首次）
-    recordBlock('jsLib-curl', Date.now() - t0, url);
-  }
+  const fetchJs = (url: string): string | null => {
+    const hit0 = jsLibCache.get(url);
+    if (hit0 !== undefined) return hit0;
+    const t0 = Date.now();
+    try {
+      // 同步下载（curl）：jsEval 构造是同步的，Legado 里也是阻塞式下载缓存
+      const body = execFileSync(
+        'curl',
+        ['-s', '-L', '--max-time', '20', '-A', 'Mozilla/5.0 (compatible; yuedu/0.1)', url],
+        { encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024, windowsHide: true },
+      );
+      jsLibCache.set(url, body);
+      return body;
+    } catch {
+      return null; // 下载失败：跳过该库，不让单个源拖死
+    } finally {
+      // 埋点：jsLib 远程下载也是同步 curl，会阻塞事件循环（仅首次）
+      recordBlock('jsLib-curl', Date.now() - t0, url);
+    }
+  };
+  const out = resolveJsLibText(lib, fetchJs);
+  // 下载全失败 ⇒ 当无 jsLib 处理（与旧行为一致：resolveLib 返回 undefined）
+  return out === undefined ? undefined : out;
 }
 
 /**
@@ -894,66 +918,8 @@ async function interpUrl(
 
 /** 正文/图片/媒体页内容提取（供首页与分页循环复用） */
 type ContentKind = 'text' | 'image' | 'media';
-/** 媒体直链**后缀**判定（用于「源把播放地址写在图片类规则里」的形态兜底，见 extractFromRaw） */
-const MEDIA_EXT_RE = /\.(m3u8|mp4|m4v|webm|flv|mkv|ts|mp3|m4a|aac|flac|wav|ogg)(\?|#|$)/i;
-
-/** `url,{options}` → media（options 里的 headers 透传给播放器，防盗链用） */
-/**
- * 拆一个媒体候选串 → `{ url, headers }`。
- *
- * 形态来自 Legado：`url` 或 `url,{"headers":{…}}`（`,{` 之后是 JSON 选项）。
- * 抽成函数是为了**主候选与备选走同一套解析** —— 备选同样可能带 `,{…}` 选项，
- * 只给主候选解析会得到一个「看起来能播、实际缺防盗链头」的地址。
- */
-function parseMediaCandidate(u0: string): { url: string; headers?: Record<string, string> } {
-  const comma = u0.indexOf(',{');
-  const url = comma >= 0 ? u0.slice(0, comma) : u0;
-  let headers: Record<string, string> | undefined;
-  if (comma >= 0) {
-    try {
-      const opts = JSON.parse(u0.slice(comma + 1)) as Record<string, unknown>;
-      const h = (opts['headers'] ?? opts) as Record<string, unknown>;
-      headers = Object.fromEntries(Object.entries(h).map(([k, v]) => [k, String(v)]));
-    } catch {
-      /* 选项解析失败忽略 */
-    }
-  }
-  return { url: url.trim(), headers };
-}
-
-/** 候选串 → 绝对地址（相对路径按 base 解析；空串返回空） */
-function absMediaUrl(u: string, base: string): string {
-  const s = u.trim();
-  if (!s) return '';
-  return /^https?:\/\//i.test(s) ? s : resolveUrl(base, s) ?? s;
-}
-
-/**
- * 组装 `media`（主候选 + **全部备选**）。
- *
- * ⚠️ **备选必须下发**（2026-09-25 用户报「音乐播放失败 / no supported source」时补）：
- * 此前只发 `cands[0]`。而候选排序是**启发式**（标签 → 播放器变量 → 规则字面量 →
- * 裸扩展名 URL → 任意绝对 URL），真实播放页上常常同时有广告位/预告/多清晰度线路，
- * 排序**必然有取错的时候**。判定「真的放不出来」只有前端能做（媒体元素的 error 事件），
- * 所以服务端该做的是**把候选交出去**，而不是替前端挑一个。
- */
-function toMedia(u0: string, base: string, alts: readonly string[] = []): UnifiedContent['media'] {
-  const first = parseMediaCandidate(u0);
-  const abs = absMediaUrl(first.url, base);
-  if (!abs) return undefined;
-  const extra: string[] = [];
-  for (const a of alts) {
-    const cand = absMediaUrl(parseMediaCandidate(a).url, base);
-    // 去重（含与主候选相同的情况）：重复候选只会让前端白试一次
-    if (cand && cand !== abs && !extra.includes(cand)) extra.push(cand);
-  }
-  return {
-    url: abs,
-    headers: first.headers,
-    format: inferPlayFormat(abs),
-    ...(extra.length ? { alternatives: extra } : {}),
-  };
-}
+// `#346`：`MEDIA_EXT_RE` / `parseMediaCandidate` / `absMediaUrl` / `toMedia` 已下沉
+// `@yuedu/core` 的 `content/media-extract.ts`（订阅源同形态也要用，避免两份判据漂移）。
 
 /**
  * 从单个 `<img …>` 标签里取图片 URL —— **对齐 Legado `HtmlFormatter.formatImagePattern`**。
@@ -1151,97 +1117,8 @@ function findMediaUrl(text: string): string {
   return MEDIA_URL_RE.exec(text)?.[0] ?? '';
 }
 
-/** 播放格式推断（交给播放器选择内核） */
-function inferPlayFormat(url: string): UnifiedPlay['format'] {
-  const u = url.split('?')[0]?.toLowerCase() ?? '';
-  if (u.endsWith('.m3u8')) return 'm3u8';
-  if (u.endsWith('.mp4')) return 'mp4';
-  if (u.endsWith('.mpd')) return 'mp4';
-  if (/\.(mp3|m4a|aac|flac|wav)$/.test(u)) return 'audio';
-  /**
-   * 路径里没有扩展名时，再看**整串**（含 query）。
-   *
-   * 为什么必须补：🎬🔞麻豆传媒AI 的直链形如
-   * `https://mdcmai4.xyz/api/v1/m3u8/proxy?path=…/xxx.m3u8` —— pathname 是 `/api/v1/m3u8/proxy`，
-   * 按 pathname 判会得到 `unknown`，播放器选不出内核。
-   */
-  const full = url.toLowerCase();
-  if (full.includes('.m3u8')) return 'm3u8';
-  if (full.includes('.mpd')) return 'mp4';
-  if (full.includes('.mp4')) return 'mp4';
-  if (/\.(mp3|m4a|aac|flac|wav)\b/.test(full)) return 'audio';
-  return 'unknown';
-}
-
-/**
- * 媒体直链候选收集（**按可信度排序**）—— 「直链兜底提取」的核心。
- *
- * ## 为什么需要它
- * 很多视频/音频源把播放地址放在**页面里的 JS 变量或 JSON** 中（播放器配置 `player_aaaa`、
- * `url_next`、`"file":"…"` 等），`ruleContent.content` 往往只能取到整段 HTML
- * （或压根没有可用规则）。原来 `extractFromRaw` 的兜底是「**第一个绝对 URL**」——
- * 那通常是 `css`/`js`/图片 CDN 地址，**必然取错**，用户看到的就是「未取到媒体地址」。
- *
- * ## 排序（先后即优先）
- * ① `<video|audio|source>` 的 `src` / `data-src` / `data-url`（懒加载播放器常用 data-*）
- * ② 播放器常见变量/JSON 键：`url_next` `videoUrl` `playUrl` `m3u8` `hls` `file` `source` `url` …
- * ③ 规则字面量（源规则本身就是个 URL 时由调用方传入）
- * ④ 裸的**媒体扩展名** URL（含 query 里的 `.m3u8` —— 麻豆那种 `/api/v1/m3u8/proxy?path=x.m3u8`）
- * ⑤ 最后兜底：任意绝对 URL（保持历史行为，但降到最低优先级）
- *
- * ⚠️ **反向转义**：JSON 里嵌的 URL 常写作 `https:\/\/x.com\/a.m3u8`，必须先还原
- * （`\/`→`/`、`\u0026`→`&`），否则拿到的字符串带反斜杠，播放器直接加载失败。
- */
-const MEDIA_KEY_RE =
-  /["']?(url_next|videoUrl|playUrl|play_url|video_url|m3u8url|m3u8|hls|file|source|src|url)["']?\s*[:=]\s*["']([^"'\s]{6,})["']/gi;
-
-/** JSON/JS 串里的 URL 反向转义（`https:\/\/` → `https://`） */
-function unescapeJsUrl(s: string): string {
-  return s
-    .replace(/\\\//g, '/')
-    .replace(/\\u002[fF]/g, '/')
-    .replace(/\\u0026/gi, '&');
-}
-
-function collectMediaCandidates(raw: string, literal?: string): string[] {
-  const out: string[] = [];
-  const push = (u: unknown): void => {
-    const v = unescapeJsUrl(String(u ?? '').trim()).replace(/[",;]+$/, '');
-    if (v && !out.includes(v)) out.push(v);
-  };
-
-  // ① 媒体标签（src 优先，其次懒加载用的 data-*）
-  for (const m of raw.matchAll(/<(?:video|audio|source)\b[^>]*>/gi)) {
-    const tag = m[0];
-    const attr =
-      /\bsrc\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1] ??
-      /\bdata-(?:src|url|original)\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1];
-    if (attr) push(attr);
-  }
-
-  // ② 播放器变量 / JSON 键（值里必须像个媒体地址，避免把 `src: "a.js"` 之类当播放地址）
-  for (const m of raw.matchAll(MEDIA_KEY_RE)) {
-    const v = m[2] ?? '';
-    if (MEDIA_EXT_RE.test(v.replace(/\\/g, '')) || /\/m3u8|hls|\.mp4|\/video\//i.test(v)) push(v);
-  }
-
-  // ③ 规则字面量（调用方明确告知「规则本身就是 URL」）
-  if (literal) push(literal);
-
-  // ④ 裸的媒体扩展名 URL —— 含 query 里的 `.m3u8`（麻豆 `/api/v1/m3u8/proxy?path=x.m3u8`）
-  for (const m of raw.matchAll(/https?:\/\/[^\s"'<>\\]+/gi)) {
-    const u = m[0];
-    if (MEDIA_EXT_RE.test(u)) push(u);
-  }
-
-  // ⑤ 最后兜底：任意绝对 URL（保持历史行为；只在上面都没命中时才轮到它）
-  if (!out.length) {
-    for (const line of raw.split(/[\s"'<>;]+/)) {
-      if (/^https?:\/\/\S+$/.test(line)) push(line);
-    }
-  }
-  return out;
-}
+// `#346`：`inferPlayFormat` / `collectMediaCandidates` / `unescapeJsUrl` / `MEDIA_KEY_RE`
+// 已下沉 `@yuedu/core` 的 `content/media-extract.ts`（订阅源同形态也要用，避免两份判据漂移）。
 
 function splitTags(s: string): string[] {  // 净化：源里 kind 规则可能误匹配到长文本（如简介）——丢弃过长/含句读的脏段，最多 8 个
   return s

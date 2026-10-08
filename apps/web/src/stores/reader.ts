@@ -324,6 +324,11 @@ export const useReaderStore = defineStore('reader', () => {
     meta?: Record<string, string>; tags?: string[];
   } | null>(null);
   const detailLoading = ref(false);
+  /**
+   * `#344` 直达阅读中（RSS 卡片点击）—— 详情就绪、但首章还没到位时，浮层显示「加载中…」
+   * 而不是详情页（避免「卡片→详情页→阅读页」的过渡观感）。首章 openChapter 成功后自动复位。
+   */
+  const directRead = ref(false);
   const detailErr = ref('');
   const chapter = ref<{
     title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean;
@@ -2184,6 +2189,7 @@ export const useReaderStore = defineStore('reader', () => {
         html: r.html, htmlBaseUrl: r.htmlBaseUrl, // `#308` HTML 正文（订阅源 / 组装型）
         subContent: r.subContent, imageStyle: r.imageStyle, imageDecode: r.imageDecode, media: r.media,
       };
+      directRead.value = false; // `#344` 首章到位 ⇒ 退出「直达阅读」过渡态（浮层已切正文）
       /**
        * 「正文为空」只在**真的什么都没有**时报。
        *
@@ -2421,6 +2427,7 @@ export const useReaderStore = defineStore('reader', () => {
   function reset() {
     chapter.value = null;
     detailErr.value = '';
+    directRead.value = false; // `#344` 换书/重开必须复位直达标志
     chapterIdx.value = -1;
     lastReadIdx.value = -1; // `#294` 换书必须一并清（否则目录高亮串到上一本的进度章）
   }
@@ -2428,6 +2435,7 @@ export const useReaderStore = defineStore('reader', () => {
     open.value = false;
     chapter.value = null;
     detail.value = null;
+    directRead.value = false;
     chapterIdx.value = -1;
     lastReadIdx.value = -1;
   }
@@ -2521,6 +2529,37 @@ export const useReaderStore = defineStore('reader', () => {
     const i0 = firstReadableIndex();
     const ch0 = i0 >= 0 ? chs[i0] : undefined;
     if (ch0) void openChapter(ch0);
+  }
+
+  /**
+   * `#344` **直达阅读**：跳过详情页展示，直接铺第一章。
+   *
+   * 用户 2026-10-08 复测反馈（RSS 发现页）：「点击卡片还是会经过详情页…虽然自动继续打开了阅读页，
+   * 但**还是书院/影院的逻辑**：点击卡片->详情页->阅读/播放页；RSS 源应该是直达阅读/播放页」。
+   *
+   * 与 `readFirst` 的区别只在**过渡期画面的呈现**：
+   *  · `readFirst`：`openDetail` 先把详情页铺出来（目录/简介），`detailLoading` 期间用户看到的就是详情页，
+   *    章节到位后才切正文 ⇒ 观感就是「卡片 → 详情页 → 阅读页」；
+   *  · `readFirstDirect`：置 `directRead=true`，浮层在**详情就绪但首章还没到时**显示「加载中…」
+   *    而不是详情页 ⇒ 观感是「卡片 → 阅读页」（首章到位即 `directRead` 自动复位）。
+   *
+   * ★ 只对**订阅源（RSS）**卡片生效 —— 书籍/影视仍是「卡片→详情→正文」的两步（那是它们的原生语义）。
+   */
+  async function readFirstDirect(src: string, it: Record<string, unknown>) {
+    directRead.value = true;
+    openDetail(src, it);
+    while (detailLoading.value) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    const chs = detail.value?.chapters ?? [];
+    const i0 = firstReadableIndex();
+    const ch0 = i0 >= 0 ? chs[i0] : undefined;
+    if (ch0) {
+      await openChapter(ch0);
+    } else {
+      // 没章节可读 ⇒ 退回详情页（否则用户对着「加载中…」无处可去）
+      directRead.value = false;
+    }
   }
 
   /** 发现页卡片（源固定） */
@@ -2891,7 +2930,7 @@ export const useReaderStore = defineStore('reader', () => {
     // 5-5 正文预缓存窗口
     precacheCount, setPrecacheCount, precacheState, prefetchWindow,
     // `loadDetail` 必须导出：详情浮层的「↻ 刷新」按钮（③-2）要重新拉一次详情/目录
-    openDetail, readFirst, openFromDiscover, openShelfBook, openWeb, loadDetail, detailFromCache,
+    openDetail, readFirst, readFirstDirect, directRead, openFromDiscover, openShelfBook, openWeb, loadDetail, detailFromCache,
     openChapter, chOffset, switchBookSource, close, reset,
     // `#207`：离线缓存 / 整本下载 → 统一由 `stores/downloads.ts` 承载（见文件内注释）
     countCached, clearCached,

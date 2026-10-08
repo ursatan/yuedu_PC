@@ -12,7 +12,15 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { importCommit, importPreview, type ImportFormatHint, type ImportPreview } from '../api';
 
-const props = defineProps<{ defaultGroup?: string }>();
+const props = defineProps<{
+  defaultGroup?: string;
+  /** `#343` 唤起导入带来的 URL（可空）—— 开箱即切 URL 通道并自动抓取预览 */
+  initialUrl?: string;
+  /** `#343` 唤起导入带来的已抓文本（可空）—— 开箱即用文本通道预览 */
+  initialText?: string;
+  /** 唤起导入时锁定的格式提示（可空，默认 auto） */
+  initialFormat?: ImportFormatHint;
+}>();
 const emit = defineEmits<{ (e: 'close'): void; (e: 'imported', r: { inserted: number; updated: number; skipped: number; failed: number }): void }>();
 
 const FORMATS: Array<{ v: ImportFormatHint; label: string; icon: string }> = [
@@ -188,6 +196,21 @@ watch(mode, (m) => {
 
 onMounted(() => {
   preview.value = null;
+  // `#343` 唤起导入：带上 URL ⇒ 切 URL 通道并**走预览**（不静默导入）；带上文本 ⇒ 文本通道预览。
+  // 用户要求「不管是源导入还是订阅源导入，导入都应有预览」—— 与恢复备份（直接还原）语义不同。
+  if (props.initialUrl && props.initialUrl.trim()) {
+    mode.value = 'url';
+    url.value = props.initialUrl.trim();
+    if (props.initialFormat) formatHint.value = props.initialFormat;
+    void fetchUrl();
+    return;
+  }
+  if (props.initialText && props.initialText.trim()) {
+    mode.value = 'text';
+    text.value = props.initialText;
+    if (props.initialFormat) formatHint.value = props.initialFormat;
+    schedulePreview(0);
+  }
 });
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer);

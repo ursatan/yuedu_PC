@@ -12,6 +12,8 @@ export { xpathGetString, xpathGetStringList, xpathGetElements } from './xpath';
 export { jsonGetString, jsonGetList, jsonGetObject } from './jsonpath';
 export { regexGetString, regexGetElements, compileKotlinRegex } from './regex';
 export { createJsEvaluator, createHybridJsEvaluator, syncRenderEnabled, makeStrResponse, isStrResponse, readStrResponse, makeInfoMapBinding, normalizeRhinoSyntax, cloneableFieldsOf, curlSyncFetch, makeCacheOps } from './js';
+// `#344`：jsLib 三形态解析（JSON 映射表 / 单 URL / 内联 JS）—— 两引擎共用的唯一实现
+export { parseJsLibMap, isAbsUrl, jsLibUrls, resolveJsLibText } from './js-lib';
 // `#313`：规则桥的唯一实现（两引擎 + 测试桩共用，消除三处重复）
 export { makeRuleBridge, describeRuleNode } from './rule-bridge';
 /**

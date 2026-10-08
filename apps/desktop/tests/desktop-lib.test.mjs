@@ -16,6 +16,8 @@ import lib from '../desktop-lib.js';
 const {
   BOOK_EXTS, MAX_BOOK_BYTES, DEFAULT_PREFS, isBookFile, normalizeAccelerator, normalizePrefs,
   bookFilesFromArgv, planFileAssoc, regArgsFor, parseRegQueryValue, trayMenuSpec,
+  // `#347`
+  IMPORT_SCHEMES, isImportSchemeUrl, schemeUrlsFromArgv, planProtocolAssoc,
 } = lib;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -236,4 +238,80 @@ test('trayMenuSpec：快捷键没抢到时，托盘上直接挂一条（不能�
 
   assert.equal(trayMenuSpec({ windowVisible: true, shortcutEnabled: true, shortcutOk: true }).some((i) => i.id === 'shortcut-broken'), false);
   assert.equal(trayMenuSpec({ windowVisible: true, shortcutEnabled: false, shortcutOk: false }).some((i) => i.id === 'shortcut-broken'), false, '用户主动关掉的快捷键不是故障');
+});
+
+/* ---------------- `#347` 导入链接协议（唤起 yuedu:// / legado://） ---------------- */
+
+test('isImportSchemeUrl：只认 yuedu:// 与 legado://（大小写不敏感），别把 http 当深链', () => {
+  for (const u of [
+    'yuedu://import/bookSource?src=https%3A%2F%2Fx.com%2Fa.json',
+    'legado://import/rssSource?src=https%3A%2F%2Fx.com%2Fb.json',
+    'YUEDU://booksource/importonline?src=u',
+    'legado://replace/importonline?src=u',
+  ]) {
+    assert.equal(isImportSchemeUrl(u), true, `${u} 应被认作深链`);
+  }
+  for (const u of ['https://x.com/a.json', 'file:///D:/a.txt', 'yuedu:/x', 'x-yuedu://a', '', null, undefined, 42]) {
+    assert.equal(isImportSchemeUrl(u), false, `${String(u)} 不应被认作深链`);
+  }
+});
+
+test('schemeUrlsFromArgv：从 argv 挑出深链（剥离 Windows 偶发包裹的引号），跳过开关', () => {
+  const argv = [
+    'C://App//YueDu.exe',
+    '--remote-debugging-port=9333',
+    'yuedu://import/bookSource?src=https%3A%2F%2Fx.com%2Fa.json',
+    '"legado://import/rssSource?src=https%3A%2F%2Fx.com%2Fb.json"',
+    'D://books//三体.epub',
+  ];
+  const urls = schemeUrlsFromArgv(argv);
+  assert.deepEqual(urls, [
+    'yuedu://import/bookSource?src=https%3A%2F%2Fx.com%2Fa.json',
+    'legado://import/rssSource?src=https%3A%2F%2Fx.com%2Fb.json',
+  ]);
+  assert.deepEqual(schemeUrlsFromArgv([]), []);
+  assert.deepEqual(schemeUrlsFromArgv(null), []);
+  // 去重（同一 URL 出现两次只交一次），顺序按首次出现
+  assert.deepEqual(schemeUrlsFromArgv(['yuedu://a', 'yuedu://a', 'yuedu://b']), ['yuedu://a', 'yuedu://b']);
+});
+
+test('planProtocolAssoc：两个 scheme 各写 4 条，**必须**含判据值 URL Protocol', () => {
+  const plan = planProtocolAssoc({ exePath: 'C://App//YueDu.exe', appName: '阅读 YueDu' });
+  assert.deepEqual(plan.schemes, ['yuedu', 'legado'], '两 scheme 等价（Manifest 406-407）');
+  assert.equal(plan.install.length, 8, '2 scheme × 4 条');
+  assert.equal(plan.uninstall.length, 2);
+
+  for (const scheme of ['yuedu', 'legado']) {
+    const key = `HKCU\\Software\\Classes\\${scheme}`;
+    const proto = plan.install.find((o) => o.key === key && o.name === 'URL Protocol');
+    assert.ok(proto, `缺 URL Protocol ⇒ Windows 不认为这是协议处理器（本项根因）`);
+    assert.equal(proto.type, 'REG_SZ');
+    assert.equal(proto.data, '', 'URL Protocol 用空串即可，但不能没有');
+    const cmd = plan.install.find((o) => o.key === `${key}\\shell\\open\\command`);
+    assert.equal(cmd?.data, '"C://App//YueDu.exe" "%1"', '%1 的引号必须有（URL 含 & 会被切碎）');
+    assert.ok(plan.install.some((o) => o.key === `${key}\\DefaultIcon`));
+    assert.ok(plan.install.some((o) => o.key === key && o.name === null), '键的默认值=友好名');
+  }
+  // 卸载只拆自己搭的（整棵 scheme 子树）
+  assert.deepEqual(plan.uninstall.map((o) => o.key), ['HKCU\\Software\\Classes\\yuedu', 'HKCU\\Software\\Classes\\legado']);
+  assert.throws(() => planProtocolAssoc({ exePath: '' }), /exePath/);
+});
+
+test('planProtocolAssoc 与 planFileAssoc 写入的键**互不相交**（别把两者合并）', () => {
+  const proto = planProtocolAssoc({ exePath: 'C://App//YueDu.exe' });
+  const file = planFileAssoc({ exePath: 'C://App//YueDu.exe' });
+  const pKeys = new Set(proto.install.map((o) => o.key));
+  const fKeys = new Set(file.install.map((o) => o.key));
+  for (const k of pKeys) assert.equal(fKeys.has(k), false, `协议键 ${k} 不应出现在文件关联计划里`);
+  // scheme 名不能与「扩展名 ProgID」撞：Classes\yuedu 走的是 scheme，Classes\YueDu.txt 走的是 ProgID
+  assert.equal([...fKeys].some((k) => /\\yuedu$/.test(k)), false);
+});
+
+test('regArgsFor 能吃下协议计划的每一条 op（与文件关联共用同一套 reg.exe argv）', () => {
+  const plan = planProtocolAssoc({ exePath: 'C://App//YueDu.exe' });
+  for (const op of [...plan.install, ...plan.uninstall]) {
+    const a = regArgsFor(op);
+    assert.ok(Array.isArray(a) && a.length > 0, `${op.op} ${op.key} 应能转成 argv`);
+    assert.equal(a[a.length - 1], '/f');
+  }
 });
