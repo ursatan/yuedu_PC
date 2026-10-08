@@ -21,6 +21,9 @@ import ReadAloudBar from './ReadAloudBar.vue';
 import { useReadAloudStore } from '../stores/read-aloud';
 // 全局 Toast（操作反馈：已加书签 / 目录已更新 / 缓存进度…）
 import { toast } from '../toast';
+import { useSourcesStore } from '../stores/sources';
+// `#335` 页内导航：取一个 http(s) 地址并补壳（极简浏览器的「取页」唯一实现）
+import { fetchWebDoc } from '../utils/web-doc';
 // `#207` 整本下载中心：阅读器的「⬇ 缓存」与书架的「⬇ 下载整本」是**同一个任务**
 import { useDownloadsStore } from '../stores/downloads';
 // 字典（4-5）：规则 + 查词（执行在服务端 `/api/dict/query`，见 stores/dict.ts）
@@ -872,13 +875,137 @@ const htmlDoc = computed(() =>
 );
 /** 内容页回报的高度 ⇒ 设 iframe 高度（小于视口时不留大片空白，大于视口时整页可滚） */
 function onHtmlFrameMessage(e: MessageEvent): void {
-  const h = (e.data as { yueduHtmlH?: number } | null)?.yueduHtmlH;
+  const d = e.data as { yueduHtmlH?: number; yueduNav?: { url?: string; kind?: string } } | null;
+  const h = d?.yueduHtmlH;
   if (typeof h === 'number' && h > 0) htmlFrameH.value = Math.max(240, Math.min(20000, Math.ceil(h)));
+  // `#336` 壳层导航桥报上来的跳转（链接点击 / window.open）—— 一律留在页内
+  const nav = d?.yueduNav;
+  if (nav?.url) {
+    if (nav.kind === 'legado') void onLegadoUrl(nav.url);
+    else void navGo(nav.url);
+  }
 }
 onMounted(() => window.addEventListener('message', onHtmlFrameMessage));
 onBeforeUnmount(() => window.removeEventListener('message', onHtmlFrameMessage));
-// 换章要复位高度，否则会沿用上一章的高度（图集和播放器高度差很多）
-watch(() => r.chapterIdx, () => { htmlFrameH.value = 720; });
+
+/* ==================== `#335` / `#336` 页内导航（「极简浏览器」） ==================== */
+
+/**
+ * 为什么阅读页需要一个导航栈
+ *
+ * 用户实测两条：① 阅读页里点链接 ⇒ 跳**系统浏览器新标签**，人被带离阅读器；
+ * ② 就算页内打开了也**没有返回的路**。上游 `ReadRssActivity` 是 WebView ⇒
+ * 点击就在同一个 WebView 里前进/后退。壳层（见 `utils/html-shell.ts` 的 `buildNavBridge`）
+ * 负责把跳转拦下来报给这里，这里负责「真的换页 + 记住来路」。
+ *
+ * ★ 栈的第 0 项是**本章正文自身**（不是一次跳转）⇒ 返回到底就是回到文章本身。
+ */
+interface NavEntry { url: string; title: string; doc: string }
+const navStack = ref<NavEntry[]>([]);
+const navIdx = ref(0);
+const navLoading = ref(false);
+const navErr = ref('');
+
+/** 实际喂给 iframe 的文档：没跳转过 ⇒ 本章正文；跳转过 ⇒ 栈里当前这一页 */
+const frameDoc = computed(() => navStack.value[navIdx.value]?.doc ?? htmlDoc.value);
+/** 当前页地址（第 0 项可能是正文，没有 url ⇒ 这时不显示地址、也不给「重新加载」） */
+const curNavUrl = computed(() => String(navStack.value[navIdx.value]?.url ?? ''));
+
+function resetNav(): void {
+  navStack.value = [];
+  navIdx.value = 0;
+  navErr.value = '';
+}
+/** 首次跳转前把「本章正文」压成第 0 项（它是返回链的终点，不能是空栈） */
+function seedNav(): void {
+  if (navStack.value.length) return;
+  navStack.value = [{ url: String(r.chapter?.htmlBaseUrl ?? ''), title: String(r.chapter?.title ?? ''), doc: htmlDoc.value }];
+  navIdx.value = 0;
+}
+
+async function navGo(url: string): Promise<void> {
+  if (!/^https?:\/\//i.test(url)) return;
+  navLoading.value = true;
+  navErr.value = '';
+  try {
+    const doc = await fetchWebDoc(url, String(r.sourceId ?? ''));
+    seedNav();
+    const stack = navStack.value.slice(0, navIdx.value + 1);
+    stack.push({ url, title: url, doc });
+    navStack.value = stack;
+    navIdx.value = stack.length - 1;
+    htmlFrameH.value = 720;
+  } catch (e) {
+    // 兜底必须留痕（铁律 3）：跳转失败要让用户看见，而不是「点了没反应」
+    navErr.value = String(e instanceof Error ? e.message : e);
+    toast('页内跳转失败：' + navErr.value, 'error');
+  } finally {
+    navLoading.value = false;
+  }
+}
+function navBack(): void {
+  if (navIdx.value <= 0) return;
+  navIdx.value -= 1;
+  htmlFrameH.value = 720;
+}
+function navForward(): void {
+  if (navIdx.value >= navStack.value.length - 1) return;
+  navIdx.value += 1;
+  htmlFrameH.value = 720;
+}
+async function navReload(): Promise<void> {
+  const e = navStack.value[navIdx.value];
+  if (!e?.url) return;
+  navLoading.value = true;
+  navErr.value = '';
+  try {
+    const doc = await fetchWebDoc(e.url, String(r.sourceId ?? ''));
+    const stack = navStack.value.slice();
+    stack[navIdx.value] = { ...e, doc };
+    navStack.value = stack;
+    htmlFrameH.value = 720;
+  } catch (err2) {
+    navErr.value = String(err2 instanceof Error ? err2.message : err2);
+    toast('重新加载失败：' + navErr.value, 'error');
+  } finally {
+    navLoading.value = false;
+  }
+}
+
+/**
+ * `#336` `legado://import/bookSource?src=…` —— **允许唤起书源导入**。
+ *
+ * 上游（Android）由系统 Intent 处理；这里没有 Intent ⇒ 由阅读页接住：
+ * 取 `src` 参数 → 走既有的 `/api/sources/import`（服务端抓 URL，绕开 CORS 与防盗链）。
+ * ⚠️ 只认 `import/bookSource`，其它 `legado://` 动作一律提示不支持（不猜语义）。
+ */
+async function onLegadoUrl(raw: string): Promise<void> {
+  const m = /[?&]src=([^&]+)/.exec(raw);
+  const src = m?.[1] ? decodeURIComponent(m[1]) : '';
+  if (!/^legado:\/\/import\/booksource/i.test(raw) || !src) {
+    toast('不支持的 legado 链接：' + raw.slice(0, 80), 'error');
+    return;
+  }
+  try {
+    const res = await fetch('/api/sources/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: src }),
+    });
+    const j = (await res.json().catch(() => ({}))) as { imported?: number; error?: string };
+    if (!res.ok || j.error) {
+      toast('书源导入失败：' + String(j.error ?? res.status), 'error');
+      return;
+    }
+    toast(`已导入 ${j.imported ?? 0} 个书源`, 'ok');
+    await useSourcesStore().loadMeta(true); // 让源列表/发现页立刻看到新源
+  } catch (e) {
+    toast('书源导入失败：' + String(e instanceof Error ? e.message : e), 'error');
+  }
+}
+
+// 换章要复位高度与导航栈，否则会沿用上一章的高度/来路（图集和播放器高度差很多）
+watch(() => r.chapterIdx, () => { htmlFrameH.value = 720; resetNav(); });
 const totalPct = computed(() => {
   const n = totalCh.value;
   if (!n || !r.chapter) return 0;
@@ -2840,8 +2967,20 @@ watch(
                `sandbox` 给到 `allow-scripts`（要跑脚本）但**不给** `allow-same-origin`
                ⇒ 内容页拿不到本仓的 localStorage/cookie，也不碰得到父窗口（源站内容不受信）。 -->
           <div v-else-if="isHtmlChapter" class="rd-content rd-html" :key="'ch-' + r.chapterIdx">
+            <!-- `#335`/`#336` 页内导航条（「极简浏览器」）：只在**真的跳过一次**之后出现。
+                 理由：没跳转时它就是一行无用的空壳，而正文区是阅读页最该留白的地方；
+                 一旦从正文跳走，「返回正文」就成了唯一出路，此时必须可见（#247 教训）。 -->
+            <div v-if="navStack.length > 1" class="rd-navbar">
+              <button class="rd-nav-btn" :disabled="navIdx <= 0" title="后退" @click="navBack">←</button>
+              <button class="rd-nav-btn" :disabled="navIdx >= navStack.length - 1" title="前进" @click="navForward">→</button>
+              <button class="rd-nav-btn" :disabled="!curNavUrl || navLoading" title="重新加载本页" @click="navReload">⟳</button>
+              <span class="rd-nav-url" :title="curNavUrl">{{ curNavUrl }}</span>
+              <span v-if="navLoading" class="rd-nav-loading">加载中…</span>
+              <span v-else-if="navErr" class="rd-nav-err" :title="navErr">{{ navErr }}</span>
+              <button class="rd-nav-btn rd-nav-home" :disabled="navIdx <= 0" title="回到正文" @click="navIdx = 0">正文</button>
+            </div>
             <iframe
-              class="rd-html-frame" :srcdoc="htmlDoc" :style="{ height: htmlFrameH + 'px' }"
+              class="rd-html-frame" :srcdoc="frameDoc" :style="{ height: htmlFrameH + 'px' }"
               sandbox="allow-scripts allow-popups allow-forms allow-presentation"
               allowfullscreen referrerpolicy="no-referrer" title="正文"
             ></iframe>
@@ -3484,6 +3623,56 @@ watch(
  * 正文自己的 padding / 字号 / 主题色**不套用**：HTML 文档自带样式，覆盖它会破坏源作者的版式
  * （上游 `clHtml` 也只是**追加**一段兜底样式，不覆盖）。
  */
+/* ── `#335`/`#336` 页内导航条（极简浏览器）─────────────────────────
+ * 只在跳转过一次之后出现（理由见模板处注释）。
+ * ⚠️ 不跟随阅读主题配色：它是「浏览器 chrome」而不是正文，用中性灰底 + 当前文字色，
+ *    深色/浅色主题下都要看得清（写死深色会在浅色主题里变成一条黑带）。 */
+.rd-navbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  margin-bottom: 6px;
+  border-radius: 8px;
+  background: rgba(128, 128, 128, 0.16);
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.rd-nav-btn {
+  flex: 0 0 auto;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+}
+.rd-nav-btn:disabled { opacity: 0.4; cursor: default; }
+.rd-nav-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.75;
+  direction: ltr; /* 地址从左到右，避免被 RTL 文本流翻转 */
+}
+.rd-nav-loading { flex: 0 0 auto; opacity: 0.7; }
+.rd-nav-err {
+  flex: 0 0 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #e06c75;
+}
 .rd-html { padding: 0; }
 .rd-html-frame {
   display: block;

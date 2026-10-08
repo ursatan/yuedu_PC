@@ -65,3 +65,24 @@ export function computeHasExplore(kind: string, raw: Record<string, unknown>): b
   if (kind === 'legado') return Boolean((str(raw, 'exploreUrl') ?? '').trim());
   return true;
 }
+
+/**
+ * `#335` **是不是「网页型订阅源」**（上游走 `loadUrl` / webView 直接把 URL 当一篇文章打开）。
+ *
+ * ## 判据：只认 `singleUrl === true`，与引擎**逐字同一条**
+ * `engine-rss/src/model/rss-source.ts:194` ⇒ `singleUrlOnly: raw.singleUrl === true`；
+ * 引擎 `home` 对它不进分类列表（回一个无名分类 = 那个 URL），`category` 对它**恒回 1 篇**
+ * （标题 = 源名，link = URL），正文交给 webView 渲染 —— 它**不是**「坏掉的 feed」。
+ *
+ * ⚠️ **不要**再加「且无 `ruleArticles`」这类第二条件：那会与引擎分岔
+ * （`#310`/`#313` 教训：同一判据写两处必然漂移；单边改对 = 造新缺陷）。
+ *
+ * ## 为什么前端必须知道
+ * 这类源点开就是一张网页（全版本汇总 / 源仓库 / XH发布页）。走「分类 → 卡片 → 详情 → 正文」
+ * 这条链会在正文处撞上 `UNSUPPORTED`（无内嵌正文且 `ruleContent` 空），用户看到的是报错。
+ * 正解是**直接以源地址打开阅读页**（`#335` 的「极简浏览器」通路）。
+ */
+export function computeWebViewOnly(kind: string, raw: Record<string, unknown>): boolean {
+  if (kind !== 'rss') return false;
+  return raw['singleUrl'] === true;
+}

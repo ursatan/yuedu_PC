@@ -38,6 +38,11 @@ export interface GateSource {
   hasSearch?: boolean;
   /** 服务端算好的能力事实：源里有发现规则（legado：`exploreUrl`；rss/cms：恒 true） */
   hasExplore?: boolean;
+  /**
+   * `#335` 服务端算好的能力事实：**网页型订阅源**（`singleUrl === true`）。
+   * 判据唯一实现 = 服务端 `source-caps.ts` 的 `computeWebViewOnly`（与引擎 `singleUrlOnly` 同条）。
+   */
+  webViewOnly?: boolean;
 }
 
 /**
@@ -47,6 +52,16 @@ export interface GateSource {
  */
 export function canSearch(s: Pick<GateSource, 'hasSearch'>): boolean {
   return s.hasSearch !== false;
+}
+
+/**
+ * `#335` **是不是网页型订阅源**（点开就是一张网页，没有「分类 → 卡片」这一层）。
+ *
+ * 缺失（老 bundle / 非 rss 源）按 `false` 处理 ⇒ 走既有链路，不会让入口凭空消失
+ * （与 `canSearch` 的「缺失按可用」同向的保守原则：宁可多走一步，不可少给入口）。
+ */
+export function isWebViewOnly(s: Pick<GateSource, 'webViewOnly'>): boolean {
+  return s.webViewOnly === true;
 }
 
 /** **能力门**：这个源能不能发现 */

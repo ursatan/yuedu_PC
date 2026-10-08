@@ -16,7 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { computeHasSearch, computeHasExplore } from '../source-caps';
+import { computeHasSearch, computeHasExplore, computeWebViewOnly } from '../source-caps';
 
 /* ------------------------------------------------------------------ hasSearch */
 
@@ -62,4 +62,21 @@ test('hasExplore【#310 用户需求①】：rss 恒 true（它没有发现**开
   assert.equal(computeHasExplore('rss', { exploreUrl: '' }), true, '别把 legado 的判据套上来');
   // 对偶：legado 在同样输入下是 false —— 两条分支确实不同
   assert.equal(computeHasExplore('legado', { exploreUrl: '' }), false);
+});
+
+/* --------------------------------------------------------------- webViewOnly（`#335` */
+
+test('webViewOnly · rss：只认 `singleUrl === true`（与引擎 `singleUrlOnly` 同一条判据）', () => {
+  assert.equal(computeWebViewOnly('rss', { singleUrl: true }), true);
+  assert.equal(computeWebViewOnly('rss', { singleUrl: false }), false);
+  assert.equal(computeWebViewOnly('rss', {}), false);
+  // ★ 字符串 "true" **不算**：上游是 Boolean 字段，引擎也是 `=== true`；放宽就与引擎分岔
+  assert.equal(computeWebViewOnly('rss', { singleUrl: 'true' }), false);
+});
+
+test('webViewOnly【对偶】：非 rss 一律 false，且**不掺** legado 的字段', () => {
+  assert.equal(computeWebViewOnly('legado', { singleUrl: true }), false);
+  assert.equal(computeWebViewOnly('maccms', { singleUrl: true }), false);
+  // 用户实测的三个源（全版本汇总 / 源仓库 / XH发布页）都是 singleUrl ⇒ 必须判得出
+  assert.equal(computeWebViewOnly('rss', { sourceUrl: 'https://legado.erchuang.online/', singleUrl: true }), true);
 });

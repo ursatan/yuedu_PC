@@ -14,7 +14,7 @@ import SourceGroupFilter from '../components/SourceGroupFilter.vue';
 import FilterDropdown from '../components/FilterDropdown.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 // `#310` 门控判据唯一实现（与源管理页/聚合搜索/换源搜索同一份，见 utils/source-gate.ts）
-import { searchUsable } from '../utils/source-gate';
+import { searchUsable, isWebViewOnly } from '../utils/source-gate';
 // `#287` 搜索浮层（与源管理共用同一组件；范围 = 当前选中的源）
 import SourceSearchDialog from '../components/SourceSearchDialog.vue';
 // 源分组语义的唯一实现（与 stores/sources.ts、views/WorkshopView.vue 共用一份）
@@ -332,7 +332,27 @@ watch(
   { flush: 'pre' },
 );
 
+/**
+ * 点左栏某个源。
+ *
+ * `#335` **网页型订阅源（`singleUrl === true`）不进「分类 → 卡片」这条链** ——
+ * 它点开**就是一张网页**（上游 WebView `loadUrl`），本仓那条链会在正文处撞
+ * `UNSUPPORTED`（无内嵌正文且 `ruleContent` 空）⇒ 用户看到报错而不是网页。
+ * 用户原话：「全版本汇总、源仓库(官方纯净)、XH发布页 这类型，应该在源列表点击就直接打开阅读页」。
+ *
+ * ★ 判据走 `utils/source-gate.ts` 的 `isWebViewOnly`（唯一实现，与服务端
+ *   `source-caps.ts` / 引擎 `singleUrlOnly` 同一条），这里不另写一份。
+ */
 function pickSource(id: string) {
+  const s = disc.sourcesOf(kind.value).find((x) => x.id === id);
+  if (s && isWebViewOnly(s)) {
+    const url = String(s.url ?? '').trim();
+    if (url) {
+      void reader.openWeb(id, url, String(s.name ?? url));
+      return;
+    }
+    // 源地址拿不到（老 bundle）⇒ 退回原链路，不让入口凭空消失
+  }
   if (b.value.sourceId === id) return;
   disc.bucket(kind.value).sourceId = id;
   disc.onSourceChange(kind.value);
@@ -456,9 +476,28 @@ function syncTime(): string {
   const mm = String(d.getMinutes()).padStart(2, '0');
   return `${hh}:${mm}`;
 }
+/**
+ * 点卡片。
+ *
+ * `#335` **订阅源没有「详情页」这个中间态**（用户原话）：上游 `ReadRssActivity` 点文章
+ * 就是**直接进正文**。所以 RSS 卡片一律走「直达阅读页」（`readFirst`），
+ * 而不是先铺一个只有一章的详情页再让用户再点一次。
+ *
+ * 网页型订阅源（`singleUrl`）更彻底：卡片本身就是那张网页 ⇒ 直接按 URL 取页渲染。
+ */
 function openDetail(it: Record<string, unknown>) {
   if (String(it.kind) === 'video') {
     vod.openDetail({ sourceId: b.value.sourceId, payload: it.payload ?? {}, title: String(it.title ?? ''), cover: it.cover ? String(it.cover) : undefined });
+    return;
+  }
+  if (isRss.value) {
+    const link = String((it.payload as { link?: string } | undefined)?.link ?? '');
+    const src = disc.sourcesOf(kind.value).find((x) => x.id === b.value.sourceId);
+    if (src && isWebViewOnly(src) && /^https?:\/\//i.test(link)) {
+      void reader.openWeb(b.value.sourceId, link, String(it.title ?? src.name ?? link));
+      return;
+    }
+    void reader.readFirst(b.value.sourceId, it);
     return;
   }
   reader.openDetail(b.value.sourceId, it);

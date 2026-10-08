@@ -37,7 +37,7 @@ import {
 import { createLayeredRenderer } from './renderer';
 import { SourceOverlay } from './source-overlay';
 // `#310` 能力事实（hasSearch / hasExplore）—— 抽成纯函数以便单测（见 src/source-caps.ts）
-import { computeHasSearch, computeHasExplore } from './source-caps';
+import { computeHasSearch, computeHasExplore, computeWebViewOnly } from './source-caps';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
 import { resolveWebDist, staticCacheControl } from './web-dist';
 import { isHlsPlaylist, rewriteHlsPlaylist } from './hls';
@@ -301,6 +301,12 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
     kind: s.kind,
     name: s.name,
     /**
+     * `#335` **源的源地址**（`bookSourceUrl` / `sourceUrl`）。
+     * 为什么必须下发：`id` 是它**有损规范化**后的形态（路径里的 `/` 也被换成 `_`），
+     * 反解不回原地址；而「网页型订阅源直接打开阅读页」需要**原地址**去取页。
+     */
+    url: str('bookSourceUrl') ?? str('sourceUrl') ?? '',
+    /**
      * `#307` **源图标** —— 用户口径：「legado 订阅源有 `sourceIcon` 项，如果设置了，
      * 应加载该地址指向图标；加载失败，或未设置：按我们目前的形式（首字母头像）」。
      *
@@ -345,6 +351,11 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
      * 含「补上 `rss` 分支」的完整依据 —— 那边有单测（`src/__tests__/source-caps.test.ts`）。
      */
     hasSearch: computeHasSearch(s.kind, raw),
+    /**
+     * `#335` **网页型订阅源**（`singleUrl === true`）：点开就是一张网页，
+     * 发现页应对它「点源 ⇒ 直接打开阅读页」（判据唯一实现见 `source-caps.ts`）。
+     */
+    webViewOnly: computeWebViewOnly(s.kind, raw),
     /**
      * `#237` **源类型**（文本 / 音频 / 图片 / 文件 / 视频）—— 发现页与规则工坊的筛选下拉要用。
      *

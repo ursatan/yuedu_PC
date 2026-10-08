@@ -272,3 +272,38 @@
 
 > ★ 历史变更记录（append-only）已**外移**到 `../archive/backlog-changelog-history.md`（2026-10-02 拆分）。
 > 新条目照旧追加到归档文件；本文件**只留指针**。
+
+---
+
+## 2026-10-08 外移原文（backlog.md 压缩瘦身：§1 / §5 已交付行 / §8，一字未删）
+
+> 10-07 深夜起 ✅ 行写入超长论证（违反「表内一行 ≤ ~120 字」纪律），backlog 涨到 8121 非空白 > 5000。
+> 本节存被压缩行的**原文**；详版论证同时见 `../logs/agent-changelog-2026-10-07.md` / `-2026-10-08.md`。
+
+### §1 当前主线（原文）
+
+**当前 = 主线 Phase 1~~8（`#201`~~`#210`）+ `#263` + `#299` 均交付。**
+
+**用户主线（2026-10-07 拍板）见 §8**（不在此重复，防两处漂移）；支线 `#308`~~`#311` ✅ 10-07。  
+`#305`~~`#311` 改过服务端 ⇒ **3000 需重启**（bundle 已重打）；桌面端 4/5 待复验。
+
+### §5 表行原文
+
+| 编号 | 任务 | 状态 |
+|-|-|-|
+| **`#316`** | `apps/server` `webdav-sync` 用例在 `pnpm -r test` **并行**下顺序抖动（`uploaded` 顺序 `['a','b']`↔`['b','a']`）；单独跑 **12/12** | ⬜ 待办 |
+| **`#332`** | 引擎 http 层在「双栈 DNS + 本机 IPv6 出口不通」环境下连接挂死：undici 对 4 个地址（2×v6+2×v4）整体 connect timeout 10s ⇒ Cloudflare 站（饭团/24凹凸同款）home/category 超时 12s；实测 `--no-network-family-autoselection` 后 3s 通。探针临时实例可带 `NODE_OPTIONS` 绕过，但**用户侧同类网络环境的修复**（连接级快速回落 IPv4）未做 | ⬜ 待办 |
+| **`#322`** | 判**引擎缺陷（已修）**：列表 payload 裁剪丢 `description`（#211 遗留，#308 改语义后未跟上）⇒ content() 第一通路永远走不到 ⇒ 落 webRenderer 渲染 `ruleLink`（CMS API 端点）⇒ **原始 JSON 直出**。修 = payload 全量带文章字段（对齐上游「点文章传整篇文章对象」）。实测：content 39,265ms/JSON → **7ms/8,881 字播放器 HTML**。「>12s」另一半 = 资源站 API 自身慢（home 脚本探测 7~12s，站点侧）；旧版同名源 `_js___js_` 当前网络下全灭（站点侧） | ✅ `1772d55` 后 |
+| **`#323`** | 24凹凸系正文图片全失败 + style 未应用 —— **判例（引擎/前端无罪实证）**：① 服务端 content：`{{}}` 模板求值 ✓（桥级 14499 字）/ `<script>` 保留 ✓ / style 注入 ✓（16563=15811+737 精确吻合）/ `htmlBaseUrl` 下发 ✓；② 前端机制（复刻 htmlDoc+假站）：script 执行 100 img 全生成 ✓、base/相对路径 ✓、style 应用（黑底）✓；③ 真站反爬判据 = **Accept 头**（带 `image/*` 即 200，与 Referer/Cookie 无关）+ **UA 含 HeadlessChrome 拒 403** + headless 浏览器整体指纹被杀（改 UA 仍 100% 403⇒ORB 拦）⇒ **站点侧**，真实浏览器不受影响；④ 用户两症状 = **旧 bundle 缓存**（旧前端无 #308 的 iframe/style 功能 ⇒ 精确命中）⇒ **修整类缺陷：静态服务补 Cache-Control**（index no-cache / hash assets immutable，`web-dist.ts:staticCacheControl`，冒烟 6/6），防「服务端已更新、浏览器持旧版」整类 | ✅ 2026-10-07 |
+| **`#324`** | 麻豆传媒 `ruleNextPage` 未解析出下一页 —— **判例（非引擎缺陷，无需修码）**：① 桥级 `text.下一页@href` 求值 ✓（真分类页 → `/video/Categories/11-2.html`，`css.ts:178` case 'text' 在位）；② 端到端（临时实例最新 bundle）：home 30 分类 → 国产第 1 页 24 条+hasMore+nextUrl=11-2 → 带 nextUrl 第 2 页 24 条+nextUrl=11-3，**真翻页**；③ 两页标题重叠 4 条 = **站点固定广告位**（图标条+GIF 横幅混进列表容器，每页都渲染，源规则未排除广告，上游同款）；④ 分类条**默认选中「首页」**（`/vod` 聚合页）站点侧**本来就没有分页 DOM** ⇒ 滚到底无更多是正确行为；⑤ 用户症状最可能 = 默认分类预期差 / 或 3000 实例跑旧 server bundle（无 #306 `nextUrl` 白名单透传，10-07 07:53 才交付）⇒ 与 #323 同款「跑的是哪一份」 | ✅ 2026-10-07 |
+| **`#326`** | 饭团动漫正文视频 `Failed to fetch` —— **判类=整类缺陷（已修）**：正文 `<script>`（源作者的播放器，`fetch(playUrl)`→提取 m3u8→hls.js）跑在不透明 origin iframe 里 ⇒ 任何 fetch/XHR 都跨源读不到 ⇒ `Failed to fetch`；且脚本依赖 `window.Hls` 却没引 hls.js（Chromium 无原生 HLS）⇒ 修 = 壳层整类：① `/api/proxy` 对 `Origin: null` 回 `ACAO: null`（无凭据只读资源端点，`/api` 白名单不动，见 index.ts 注释）；② `utils/html-shell.ts`（唯一实现）注入跨域通路桥（覆写 iframe 内 fetch/XHR ⇒ 绝对 http(s) 转 `/api/proxy?u=&sid=&r=`，防重入）+ 按需注入 hls.js 静态资产（`?url` 产物）。真数据端到端 13/13：hls 可用/播放页 12,410 字可读/28 条经代理请求/`videoSrc=blob:`（MSE 已接流）。附带发现记 `#332` | ✅ 2026-10-07 |
+| **`#328`** | 复测**通过**：Lofter RSS 全链路 home 7 分类 → category 12 条 → 正文 1355 字 HTML。揪出引擎缺陷**整类修**：RSS 引擎对 AnalyzeUrl `,{options}` 尾巴只「剥离+忽略」⇒ POST 型 API 源 GET 打出业务层 500 ⇒ SELECTOR_MISS 假诊断；改用 core `url-prep` 唯一实现（`buildFeedRequest`+`optionToRequest`），method/body/headers/charset 生效 | ✅ `21:33` |
+| **`#333`** | 次元小镇正文 `doc.selectFirst is not a function` —— **jsoup 仿真整类重做**：旧模型是「字符串快照 + 选择器/索引回写」，跨不过删除后的身份变化 ⇒ `selectFirst`/`body()`/`ownText()`/`getAllElements()`/`attr(k,v)` 设值/改后读 `html()` 全线失效（真实源脚本这 6 步全用）。改为**宿主活节点 + nid**（新 `core/src/selector/jsoup-dom.ts`），L1 直连、worker 经 RPC 指同一份 ⇒ 两条路径零漂移。真数据：次元小镇真实页 L1/worker 均 3446 字且**逐字一致** | ✅ `22:1x` |
+| **`#334`** | 听友FM 正文直出 404 JSON —— **引擎缺陷（整类修）**：content 链路不校验 HTTP 状态码 ⇒ 站点真 404 的文章被当正文下发，而源的 `@js:` 兜底普遍写 `if (!m) return raw` ⇒ 整页错误页直出（比上游还糟，上游规则取空至少是空白）。修：RSS `fetchText(requireOk)` + legado `content()` 正文页闸门 ⇒ >=400 抛 NETWORK（带状态码）；**只拦正文页**首页（列表/发现/登录的非 2xx 仍按上游语义交给规则；追页失败跳过不中断整篇） | ✅ `22:3x` |
+| **`#335`** | **RSS 交互重构**（①③已交付，②为既有 readFirst 路径）：① 网页型订阅源（`singleUrl=true`）**点源直接开阅读页** —— 新能力位 `webViewOnly`（`source-caps.ts` 唯一实现，与引擎 `singleUrlOnly` 同条判据）+ `reader.openWeb()`（取页即正文，见 `web-doc.ts`）；③ 「极简浏览器」：壳层注入页内导航桥（`buildNavBridge`）拦 `<a>`/`window.open`，阅读页导航栈（后退/前进/重载/地址/回正文，跳过一次后才显示）。真浏览器探针 10/10：点「全版本汇总」⇒ iframe 渲染 73KB 真网页、不开新标签、未跳转时不显示导航条 | ✅ `07:4x` |
+| **`#336`** | 随 #335 交付：`target=_blank`/`window.open` 一律**页内打开**（导航桥 `preventDefault` + postMessage；锚点/`javascript:`/`mailto:` 不拦）；`legado://import/bookSource?src=…` ⇒ 取 `src` 走既有 `/api/sources/import` 唤起书源导入 + toast 回执。回归锁：web `html-nav.test.ts` 6 条（真执行生成脚本）+ 真浏览器 4 条 | ✅ `07:4x` |
+
+### §8 下一批顺序（原文）
+
+**当前顺位**：`#211` → `#304` → `#305` → `#306` → `#307`（✅ 均 10-06 / 10-07 交付）  
+→ **用户拍板顺序：`#212` → `#217` → `#228` → `#151`**（支线 `#308`~`#314` ✅ 10-07 ⇒ 回到 **`#212`**）。

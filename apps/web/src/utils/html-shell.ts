@@ -82,6 +82,73 @@ export function bodyHasHlsLib(raw: string): boolean {
   return /<script[^>]*src=[^>]*hls/i.test(raw);
 }
 
+/**
+ * `#336` **页内导航桥**：把正文里的跳转**留在阅读页内**（不跳系统浏览器新标签）。
+ *
+ * ## 缺陷类别（用户实测）
+ * 阅读页点链接 ⇒ 浏览器新标签打开（`<a target="_blank">` / `window.open`），
+ * 用户被带离阅读器，且**没有返回的路**。上游 `ReadRssActivity` 是 WebView
+ * ⇒ 点击就在同一个 WebView 里前进/后退。本仓补上同一语义。
+ *
+ * ## 三件事
+ *  ① 捕获 `<a>` 点击（含 `target=_blank`）：`preventDefault` + `postMessage` 给父窗口；
+ *  ② 覆写 `window.open`：改为 postMessage，不真开窗；
+ *  ③ `legado://` 协议（如 `legado://import/bookSource?src=…`）单独标记 ⇒ 父窗口唤起书源导入。
+ *
+ * ## ⚠️ 不拦的三种
+ *  · `#` 锚点（页内定位，本来就在页内）；
+ *  · `javascript:` / `mailto:` / `tel:` 等（不是导航，交给浏览器默认行为）；
+ *  · `data:` / `blob:` / `about:`（同上）。
+ *
+ * ## 为什么必须由壳层注入而不是父窗口监听
+ * iframe 是 **opaque origin**（`sandbox` 无 `allow-same-origin`）⇒ 父页**读不到**内部 DOM，
+ * 只能在内容侧装钩子再 `postMessage` 出来（`#326` 跨域桥同型号坑）。
+ */
+export function buildNavBridge(): string {
+  const F = [
+    '(function(){',
+    'function abs(h){try{return new URL(h,document.baseURI||location.href).href;}catch(e){return "";}}',
+    'function kind(u){',
+    "if(/^legado:/i.test(u)) return 'legado';",
+    "if(/^https?:\\/\\//i.test(u)) return 'http';",
+    "return '';",
+    '}',
+    'function send(u,k){',
+    "try{parent.postMessage({yueduNav:{url:u,kind:k}},'*');}catch(e){}",
+    '}',
+    'function hit(href){',
+    'if(!href) return false;',
+    "if(/^#/.test(href)) return false;",
+    'var u=abs(href);',
+    'if(!u) return false;',
+    'var k=kind(u);',
+    'if(!k) return false;',
+    'send(u,k);',
+    'return true;',
+    '}',
+    'document.addEventListener("click",function(e){',
+    'var t=e.target;',
+    'while(t&&t!==document){',
+    'if(t.nodeType===1){',
+    "var h=t.getAttribute?t.getAttribute('href'):'';",
+    'if(h){if(hit(h)){e.preventDefault();e.stopPropagation();}return;}',
+    '}',
+    't=t.parentNode;',
+    '}',
+    '},true);',
+    'var _open=window.open;',
+    'window.open=function(u){',
+    'try{',
+    'var s=String(u||"");',
+    'if(s){var a=abs(s);if(a){var k=kind(a);if(k){send(a,k);return null;}}}',
+    '}catch(e){}',
+    'try{return _open.apply(window,arguments);}catch(e){return null;}',
+    '};',
+    '})();',
+  ].join('');
+  return F;
+}
+
 /** 高度回报脚本（`#308`：iframe 不会自己撑高） */
 const REPORT =
   "<script>(function(){function p(){try{parent.postMessage({yueduHtmlH:document.documentElement.scrollHeight},'*');}catch(e){}}window.addEventListener('load',p);setInterval(p,800);document.addEventListener('DOMContentLoaded',p);})();<\/script>";
@@ -114,10 +181,12 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   const origin = opts.origin ?? '';
   const sid = opts.sid ?? '';
   const NET = origin && /<script/i.test(raw) ? '<script>' + buildNetBridge(origin, sid) + '<\/script>' : '';
+  // `#336` 页内导航桥：**无条件注入**（只依赖 `parent.postMessage`，与 origin 无关）
+  const NAV = '<script>' + buildNavBridge() + '<\/script>';
   // hls.js：正文脚本调用 Hls API 但没自带库 ⇒ 注入静态资产（绝对地址，理由见文件头）
   const hlsUrl = opts.hlsAssetUrl ?? '';
   const HLS = origin && hlsUrl && bodyUsesHls(raw) && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
-  const headInject = META + tag + '<style>' + STYLE + '</style>' + HLS + NET;
+  const headInject = META + tag + '<style>' + STYLE + '</style>' + NAV + HLS + NET;
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后
     const withHead = hasHead

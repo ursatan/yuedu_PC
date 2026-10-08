@@ -1,0 +1,40 @@
+/**
+ * `#335` **「极简浏览器」取页**：把一个 http(s) 地址取成**可直接塞进 iframe 的文档**。
+ *
+ * ## 为什么需要它（缺陷类别）
+ * 两类场景都会撞到同一个洞 —— **阅读页没有「打开一个 URL」这条通路**：
+ *  · **网页型订阅源**（`singleUrl === true`，如 全版本汇总 / 源仓库 / XH发布页）：
+ *    上游是 WebView `loadUrl` 直接渲染该页；本仓走「分类 → 卡片 → 详情 → 正文」，
+ *    正文处因「无内嵌正文且 `ruleContent` 空」抛 `UNSUPPORTED` ⇒ 用户看到报错页。
+ *  · **正文里的页内跳转**（`#336`）：点到链接要么跳系统浏览器新标签、要么没有返回的路。
+ *
+ * 两者都只要一件事：**取回 HTML → 补壳 → 交给 `<iframe srcdoc>`**。
+ *
+ * ## 为什么不走引擎的 `content`
+ * 那会把 `ruleContent`/净化按「正文」语义处理（抓下来的是**整张网页**，不是一篇文章），
+ * 且网页型源压根没有正文规则。**取页就是取页**，不该套正文语义。
+ *
+ * ## 为什么走 `/api/proxy`
+ * 目标站是任意外域：浏览器直连会撞 CORS（且带不上源的 Referer/UA）。`/api/proxy` 是
+ * 本仓既有的**无凭据只读资源转发**（`#326`），对 `Origin: null` 回 ACAO ⇒ 服务端取即可。
+ */
+import { buildHtmlDoc, serverOriginOf } from './html-shell';
+import hlsAssetUrl from 'hls.js/dist/hls.min.js?url';
+
+/**
+ * 取一个地址并补壳。
+ * @returns 补好壳的 HTML 文档；失败抛 Error（调用方负责提示）
+ */
+export async function fetchWebDoc(url: string, sid = ''): Promise<string> {
+  if (!/^https?:\/\//i.test(url)) throw new Error('只支持 http(s) 地址');
+  const origin = serverOriginOf();
+  const q = `/api/proxy?u=${encodeURIComponent(url)}${sid ? `&sid=${encodeURIComponent(sid)}` : ''}`;
+  const res = await fetch(q, { headers: { accept: 'text/html,application/xhtml+xml,*/*' } });
+  if (!res.ok) throw new Error(`取页失败 HTTP ${res.status}（${url}）`);
+  const type = String(res.headers.get('content-type') ?? '');
+  // 二进制（图片/音视频/下载包）不能塞进 srcdoc ⇒ 明确报错，别让用户看到一片乱码
+  if (type && !/text|html|xml|json/i.test(type)) throw new Error(`该地址是二进制资源（${type}），无法在阅读页渲染`);
+  const text = await res.text();
+  if (!text.trim()) throw new Error(`取页为空（${url}）`);
+  return buildHtmlDoc(text, { base: url, sid, origin, hlsAssetUrl });
+}

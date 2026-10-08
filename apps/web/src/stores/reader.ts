@@ -41,6 +41,7 @@ import {
   putReadTime as putReadTimeRemote,
 } from '../user-data';
 import { createReadTimeMeter } from '../utils/read-time';
+import { fetchWebDoc } from '../utils/web-doc';
 // `#249` 背景图：内置图清单 + 取值解析（不认识的字符串一律当无效，见模块头注释）
 import { resolveReaderBgUrl } from '../utils/reader-bg';
 import { withAlpha as withAlpha01 } from '../styles/ui-theme';
@@ -2459,6 +2460,45 @@ export const useReaderStore = defineStore('reader', () => {
     lastReadIdx.value = b && chs.length ? resolveProgressIdx(b, chs) : -1;
   }
 
+  /**
+   * `#335` **直接以一张网页打开阅读页**（网页型订阅源 / 「极简浏览器」入口）。
+   *
+   * ## 为什么需要这条通路
+   * `singleUrl === true` 的订阅源（全版本汇总 / 源仓库 / XH发布页）**点开就是一张网页** ——
+   * 上游 WebView 直接 `loadUrl`。本仓此前只有「分类 → 卡片 → 详情 → 正文」一条链，
+   * 走到正文处会因为「无内嵌正文且 `ruleContent` 空」抛 `UNSUPPORTED`（服务端无渲染层），
+   * 用户看到的是**报错**而不是网页（用户实测原文：「这类型，应该在源列表点击就直接打开阅读页」）。
+   *
+   * ★ 所以这类源**不该有自己的正文规则** —— 正文就是网页本身，取页即正文
+   * （见 `utils/web-doc.ts` 文件头：取页不该套正文语义）。
+   *
+   * ## 目录为什么只有一章
+   * 保持与 `openChapter` 一致的形态（阅读页的进度/目录都按 `chapterIdx` 寻址），
+   * 这一章就是这张网页本身 ⇒ 翻章按钮不会出现第二页，语义与上游「一篇文章 = 一个 URL」相同。
+   */
+  async function openWeb(src: string, url: string, title: string) {
+    const payload = { link: url, title };
+    open.value = true;
+    sourceId.value = src;
+    it0.value = { title, payload };
+    reset();
+    detail.value = { title, chapters: [{ title, payload }] };
+    chapterIdx.value = 0;
+    lastReadIdx.value = 0;
+    contentLoading.value = true;
+    detailErr.value = '';
+    try {
+      const doc = await fetchWebDoc(url, src);
+      chapter.value = { title, paragraphs: [], html: doc, htmlBaseUrl: url };
+    } catch (e) {
+      // 兜底必须留痕（铁律 3）：取页失败要给可见原因，不能留一片空白
+      chapter.value = { title, paragraphs: [] };
+      detailErr.value = String(e instanceof Error ? e.message : e);
+    } finally {
+      contentLoading.value = false;
+    }
+  }
+
   /** 打开详情（搜索/发现卡片「详情」按钮） */
   function openDetail(src: string, it: Record<string, unknown>) {
     if (!src || !it.payload) return;
@@ -2851,7 +2891,7 @@ export const useReaderStore = defineStore('reader', () => {
     // 5-5 正文预缓存窗口
     precacheCount, setPrecacheCount, precacheState, prefetchWindow,
     // `loadDetail` 必须导出：详情浮层的「↻ 刷新」按钮（③-2）要重新拉一次详情/目录
-    openDetail, readFirst, openFromDiscover, openShelfBook, loadDetail, detailFromCache,
+    openDetail, readFirst, openFromDiscover, openShelfBook, openWeb, loadDetail, detailFromCache,
     openChapter, chOffset, switchBookSource, close, reset,
     // `#207`：离线缓存 / 整本下载 → 统一由 `stores/downloads.ts` 承载（见文件内注释）
     countCached, clearCached,

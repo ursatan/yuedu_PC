@@ -17,6 +17,8 @@ export interface SrcState {
 export interface SourceInfo {
   id: string;
   kind: string;
+  /** `#335` 源的源地址（id 是有损规范化形态，反解不出原地址 ⇒ 需要它来「直接打开网页」） */
+  url?: string;
   name?: string;
   state: SrcState;
   addedAt: number;
@@ -42,6 +44,8 @@ export interface SourceInfo {
    * 它与「启用」滑块（`enabled`）的口径一致：能力门 + 用户开关两层。
    */
   hasSearch?: boolean;
+  /** `#335` **网页型订阅源**（`singleUrl === true`）：点开即网页，发现页应直接开阅读页 */
+  webViewOnly?: boolean;
   /**
    * `#307` **源图标 URL**（服务端 `publicSource` 取上游 `RssSource.sourceIcon`；
    * 书源没有图标字段 ⇒ 恒空）。前端「有就显示、加载失败或为空回落首字母头像」。
