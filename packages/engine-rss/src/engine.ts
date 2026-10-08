@@ -54,6 +54,8 @@ import {
    * Chromium 无原生 HLS ⇒ 黑屏播放器 0:00（2026-10-08 麻豆传媒实测）。
    */
   mediaFromRaw,
+  /** `#352` 嗅探门控：正文自带播放通路（hls.js 播放器 / 内嵌 iframe 播放页）⇒ 不嗅探 */
+  bodySelfPlaying,
 } from '@yuedu/core';
 import { compileRssSource, detectRssSource, type RssSourceRaw, type RssSourceRule } from './model/rss-source';
 import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
@@ -651,8 +653,32 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     if ((p.type ?? rule.type) !== 1 && src) {
       const base = this.htmlBase(rule, p).htmlBaseUrl ?? rule.sourceUrl;
       const m = mediaFromRaw(src, base);
-      if (m) return { title: p.title, paragraphs: [], media: m };
-      if ((p.type ?? rule.type) === 2) {
+      /**
+       * `#352`（2026-10-08）**嗅探化：html 与 media 并存，不再丢弃 HTML**。
+       *
+       * 缺陷类别（用户实测两条）：旧实现 `if (m) return { media: m }` 把源规则的展示结果
+       * （HTML）**整个丢掉**，前端再自动跳播放器 —— ①「改变了源规则的结果展示」；
+       * ② 自带播放器的源被误伤（AGE动漫的 `<iframe src="jx…/?url=…">` 托管播放页，
+       *    媒体提取把 jx **页面** URL 当直链 ⇒ manifestParsingError，原本是能正常播的）。
+       *
+       * 现在的语义（用户拍板）：
+       *  · 源页面**自带播放通路**（调用 Hls API / 内嵌 iframe 播放页）⇒ 不嗅探，
+       *    HTML 原样渲染（它自己能播，壳层还会按需注入 hls.js 库）；
+       *  · 其余（如麻豆传媒的 `<video src="…m3u8">`，Chromium 无原生 HLS 网页内放不出来）
+       *    ⇒ **html + media 并存**下发：正文 iframe 照常渲染（源规则结果不变），
+       *    `media` 降级为「嗅探」信息 —— 前端自动浮现嗅探按钮，**点击才**唤起播放浮窗
+       *    （新开界面、不替换原页面，关闭返回正文）。
+       */
+      if (m && !bodySelfPlaying(src)) {
+        return {
+          title: p.title,
+          paragraphs: [],
+          html: injectSourceStyle(src, rule.raw.style),
+          media: m,
+          ...this.htmlBase(rule, p),
+        };
+      }
+      if ((p.type ?? rule.type) === 2 && !m) {
         // 源**明确**声明视频型却提不到候选 ⇒ 显式报，避免用户又看到黑屏播放器却不知为何
         throw err('SELECTOR_MISS', 'parse', rule.sourceUrl,
           `视频型订阅源（type=2）的正文里找不到可用媒体直链（ruleContent 结果 ${src.length} 字）`,

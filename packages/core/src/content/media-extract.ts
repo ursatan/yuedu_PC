@@ -195,3 +195,8 @@ export function mediaFromRaw(
   if (!first || !(MEDIA_EXT_RE.test(first) || /\/m3u8|hls|\/video\//i.test(first))) return undefined;
   return toMedia(cands[0] ?? '', base, cands.slice(1));
 }
+
+// `#352` 嗅探门控判据（bodyUsesHls / bodyHasHlsLib / bodySelfPlaying）定义在
+// `./media-shape`（零依赖叶子模块 —— 前端要按窄子路径 `@yuedu/core/media-shape`
+// 导入，不能经 index 把 node 模块拉进浏览器 bundle）。这里转发保持既有导入面。
+export { bodyUsesHls, bodyHasHlsLib, bodySelfPlaying } from './media-shape';

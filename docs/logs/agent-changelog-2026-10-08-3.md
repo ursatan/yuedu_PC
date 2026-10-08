@@ -153,3 +153,42 @@
 - ★ 探针踩坑留痕：`.tbl tbody` 在源管理页**也是**该页主表格的选择器 ⇒ 全局查询一次捡进 **677 行**
   复选框（必须限定 `.dlg` 内）；「重复」基准源必须取**临时实例当前内容**，
   拿工程 `data/` 里被前一次冒烟改过的副本当「原样」会**判不出重复**（实测 `VERDICTS` 出成 `[新增,更新,更新]`）。
+
+## 当日第七批（10-08 · 用户三问：m3u8 嗅探 / 工具条配色 / RSS 源实测 → `#352`/`#353`/`#354`）
+
+- **`#352` m3u8 嗅探化（RSS 媒体门控整类重做）**。旧 `mediaFromRaw` 命中媒体 URL
+  就只回 media、**丢 html** ⇒ 源规则展示结果被改掉；AGE动漫 ruleContent 产出
+  `<iframe src="https://jx…:8443/m3u8/?url=…">` 托管播放页，jx **页面** URL（路径含 `/m3u8/`）
+  被当直链 ⇒ `manifestParsingError`；麻豆 `<video src="…m3u8">` 直链页面里放不出来。
+- 修（用户拍板语义）：门控唯一判据 `bodySelfPlaying(raw) = bodyUsesHls(raw) || <iframe>`
+  （真调 Hls API / `<script src=…hls…>`）下沉 `core/src/content/media-shape.ts`；
+  引擎 `content()` 走 **html+media 并存**（html = 源规则展示结果原样 + injectSourceStyle）；
+  前端删「自动转交 watch + r.reset()」，html 分支浮 `.rd-sniff` 嗅探条 ⇒ `openSniffPlayer()`
+  ⇒ `player.openDirect`（`PlayerMode` 新增 `'direct'`：不解析不 playAt、items 恒空 ⇒
+  选集/上下集/刷新禁用、recordWatch 只在 play 模式 ⇒ direct 不记历史）；播放浮窗盖在
+  阅读浮层之上（新开不替换），关闭回正文。书源纯媒体场景（无 html）改嗅探按钮块。
+- ★ 工程教训：三谓词从 core index 导入 ⇒ node:fs/undici 拉进浏览器 bundle ⇒
+  rollup `copyFileSync is not exported`（实测）⇒ 零依赖叶子模块 + `exports['./media-shape']`
+  窄子路径，前端一律 `@yuedu/core/media-shape`。
+- **`#353` 工具条配色**：`.rd-navbar` 半透明灰 ⇒ 实底 `#26282c` + 亮字；`.rd-sniff` 同套
+  chrome 口径。
+- **问题 3 triage**：厂长资源 `.bt_img` SELECTOR_MISS = **站侧 WAF**（HTTP **468** + 雷池
+  SafeLine 挑战页 `/.safeline/static/favicon.png` 硬证据）；qyyuapi 五源（Movieffm/剧迷/
+  西瓜卡通/袋鼠影视/爱动漫网）= **引擎能力缺口**：jsLib 是映射表 JSON ⇒ `Get('url')` 未定义、
+  common.js 173KB 依赖 `java.ajaxTestAll` + `const {java,…}=this` 解构 + sortUrl.js 21KB 混淆
+  ⇒ 分类退化为 sourceUrl 字面量 ⇒ RULE_PARSE@request 模板原文 ⇒ 登记 **`#354`**（取证方法：
+  真机下载 jsLib 逐个分析，沙箱 syncfetch EBUSY）；24凸凹吧 = 用户已定源侧先不管。
+- **验证**：core media-extract **13/13**（bodySelfPlaying 三形态对偶：影视聚合 hls.js ⇒ true、
+  AGE iframe ⇒ true、麻豆裸 video ⇒ false）· engine-rss **22/22** · web 桥 **10/10**
+  （attributeFilter 旧断言 5 项与唯一实现 7 项脱节 ⇒ 修正测试）· core/web/engine-rss tsc **0**
+  · server-bundle 17.4MB（`bodySelfPlaying`×3）· web dist 重打（`openDirect`/`rd-sniff` 在）。
+- **API 真数据**（3501 fixture + 源规则与麻豆逐字同形）：content 返回 html 132 字含
+  `<video>` + `media={url: mux.dev m3u8, format: m3u8}` **并存**。
+- **UI 探针 22/22**（真 CDP 鼠标，同源 host 页 + iframe）：发现页驱动 → B 嗅探条自动浮现 +
+  正文 iframe 原样 + 无 `.pl-mask` → C 点「唤起播放器」⇒ `.pl-mask` 开 + `.mp-shell` 渲染 +
+  `.se-mask` 仍在 + direct 无选集按钮组 → D 关闭 ⇒ 回正文 → E dist CSS 断言 `#26282c`。
+- ★ 探针踩坑留痕：① chrome-headless-shell 151 需 `--no-sandbox`（否则 targetCrashed + ws 1006）；
+  ② `/json/new?url=` 的 url 参数不生效 ⇒ 连接后必须显式 `Page.navigate`；
+  ③ Bash `&` 起的进程随命令结束被杀 ⇒ 长驻 fixture 服务器必须 run_in_background；
+  ④ 元素中心超视口（y=1533）⇒ CDP 点击落空 ⇒ 放大 `--window-size`；
+  ⑤ `.rd-navbar{` 正则撞属性选择器 `[data-v-…]` ⇒ indexOf 扫描。

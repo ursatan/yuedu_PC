@@ -182,15 +182,16 @@ export function buildResourceBridge(origin: string, sid: string, base: string): 
   return F;
 }
 
-/** 正文是否真的在调用 Hls API（没用就不白注入 600KB） */
-export function bodyUsesHls(raw: string): boolean {
-  return /Hls\.isSupported|new Hls\(|hls\.loadSource/i.test(raw);
-}
-
-/** 正文有没有自带 hls.js（自带就用源的，不重复注入） */
-export function bodyHasHlsLib(raw: string): boolean {
-  return /<script[^>]*src=[^>]*hls/i.test(raw);
-}
+/**
+ * `#352` 判据下沉：`bodyUsesHls` / `bodyHasHlsLib` 移到 core 的**零依赖叶子模块**
+ * `media-shape.ts` —— 引擎的嗅探门控（`bodySelfPlaying`）与前端壳层的 hls.js 注入
+ * 必须共用**同一份**判据（铁律：同一判据写两处必然漂移）。
+ * ⚠️ 前端必须走**窄子路径** `@yuedu/core/media-shape`（core exports）：从 index 导入
+ * 会把整个 core（user-store 的 node:fs、net 的 undici…）拉进浏览器 bundle ⇒
+ * rollup `copyFileSync is not exported` 构建失败（2026-10-08 实测）。
+ */
+import { bodyUsesHls, bodyHasHlsLib } from '@yuedu/core/media-shape';
+export { bodyUsesHls, bodyHasHlsLib };
 
 /**
  * `#336` **页内导航桥**：把正文里的跳转**留在阅读页内**（不跳系统浏览器新标签）。

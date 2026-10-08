@@ -188,7 +188,10 @@ test('资源桥 · observe 覆盖 childList+subtree+attributes（否则脚本插
   assert.equal(opts!.subtree, true);
   assert.deepEqual(
     (opts as unknown as { attributeFilter?: string[] }).attributeFilter,
-    ['src', 'data-src', 'data-original', 'poster', 'srcset'],
+    // `#345b` 后扩展过（html-shell.ts `attrsOf` 同源注释）：懒加载真地址
+    // `data-original`（24 系列 jquery.lazyload）+ `data-lazy`/`data-echo`；
+    // 旧断言（5 项、data-original 排 src 之后）已与唯一实现脱节 ⇒ 按现状修正。
+    ['src', 'data-original', 'data-src', 'data-lazy', 'data-echo', 'poster', 'srcset'],
   );
   assert.ok(r.observeRoot(), '必须有观察根');
 });

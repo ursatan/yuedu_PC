@@ -217,7 +217,9 @@ test('engine capabilities：含 login（订阅源登录是一等功能），仍�
 });
 
 // ---------------------------------------------------------------------------
-// `#346` content 媒体分支：订阅源正文里的播放直链 ⇒ media（不是塞进 iframe 的 HTML）
+// `#346` content 媒体分支：订阅源正文里的播放直链 ⇒ media
+// `#352` 嗅探化：**html 与 media 并存**（源规则的展示结果不再被播放器替换），
+//         且正文自带播放通路（hls.js / 内嵌 iframe）⇒ 不附带 media（它自己能播）。
 // ---------------------------------------------------------------------------
 
 /** 带 `ruleContent` 的源（媒体分支要求有规则才去抓内容页，见 engine.ts 的守卫） */
@@ -233,7 +235,7 @@ const ctxWithHttp = {
   http: { request: async () => ({ status: 200, headers: {}, body: '' }) },
 } as unknown as import('@yuedu/core').EngineContext;
 
-test('#346 content：type=2 且正文含 .m3u8 ⇒ 转成 media（不再进 iframe 黑屏）', async () => {
+test('#346/#352 content：type=2 且正文含 .m3u8 ⇒ html + media 并存（嗅探，不丢 HTML）', async () => {
   const c = await engine.content(
     MEDIA_RULE,
     {
@@ -248,16 +250,56 @@ test('#346 content：type=2 且正文含 .m3u8 ⇒ 转成 media（不再进 ifra
   );
   assert.equal(c.media?.url, 'https://cdn.x.com/hls/index.m3u8');
   assert.equal(c.media?.format, 'm3u8');
-  assert.equal(c.html, undefined, '走媒体通路就不该再下发 HTML（否则沙箱 iframe 里还是黑屏）');
+  // `#352`：源规则的展示结果（HTML）必须原样下发 —— 前端渲染正文 + 浮现嗅探按钮，
+  // 不再像旧实现那样只给 media 把 HTML 丢掉（用户实测「改变了源规则的结果展示」）。
+  assert.match(c.html ?? '', /<video/, 'html 与 media 并存：正文照常渲染');
 });
 
-test('#346 content：type 没标对（写 0）但正文是视频 ⇒ 仍按**内容形态**转 media', async () => {
+test('#346/#352 content：type 没标对（写 0）但正文是视频 ⇒ 仍按**内容形态**附带 media', async () => {
   const c = await engine.content(
     MEDIA_RULE,
     { action: 'content', id: JSON.stringify({ title: 'v', type: 0, description: '<video src="https://cdn.x.com/a.mp4"></video>' }) },
     ctxWithHttp,
   );
   assert.equal(c.media?.url, 'https://cdn.x.com/a.mp4', '源作者 type 写错是常态 ⇒ 按内容兜底');
+  assert.match(c.html ?? '', /<video/);
+});
+
+test('#352 content：正文自带 hls.js 播放器 ⇒ **不**附带 media（它自己能播，影视聚合形态）', async () => {
+  const c = await engine.content(
+    MEDIA_RULE,
+    {
+      action: 'content',
+      id: JSON.stringify({
+        title: 'v',
+        type: 0,
+        description:
+          '<div id="player"></div><script>var hls=new Hls();hls.loadSource("https://cdn.x.com/hls/index.m3u8");</script>',
+      }),
+    },
+    ctxWithHttp,
+  );
+  assert.equal(c.media, undefined, '自带播放器 ⇒ 不嗅探（否则反而在它上面叠一个按钮）');
+  assert.match(c.html ?? '', /Hls/, 'HTML 原样渲染，壳层会按需注入 hls.js 库');
+});
+
+test('#352 content：正文内嵌 iframe 播放页 ⇒ **不**附带 media（AGE动漫形态，jx 页面不是直链）', async () => {
+  // AGE动漫实测：ruleContent 产出 <iframe src="https://jx…:8443/m3u8/?url=…"> ——
+  // 旧实现把这个**播放页** URL（路径带 /m3u8/）当 m3u8 直链抽出来 ⇒ manifestParsingError。
+  const c = await engine.content(
+    MEDIA_RULE,
+    {
+      action: 'content',
+      id: JSON.stringify({
+        title: 'v',
+        type: 0,
+        description: '<iframe id="ageplayer" src="https://jx.ejtsyc.com:8443/m3u8/?url=https://s.x.com/a/index.m3u8"></iframe>',
+      }),
+    },
+    ctxWithHttp,
+  );
+  assert.equal(c.media, undefined, '播放由托管 iframe 完成 ⇒ 该源不该嗅探（用户 2026-10-08 实测）');
+  assert.match(c.html ?? '', /<iframe/, '正常加载规则界面（HTML 原样渲染）');
 });
 
 test('#346 content：普通图文（无媒体候选）⇒ 保持 HTML 通路（零回归）', async () => {

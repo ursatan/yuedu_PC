@@ -12,7 +12,8 @@
     "./source-share-passphrase": "./src/source-share-passphrase.ts",
     "./direct-link-upload": "./src/direct-link-upload.ts",
     "./webdav": "./src/webdav.ts",
-    "./book-progress": "./src/book-progress.ts"
+    "./book-progress": "./src/book-progress.ts",
+    "./media-shape": "./src/content/media-shape.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

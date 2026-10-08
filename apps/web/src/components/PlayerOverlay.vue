@@ -107,21 +107,25 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <div class="pl-sub">
             <span v-if="p.cur" class="tag cy" :data-tip="p.cur.title">{{ p.cur.title }}</span>
             <span v-if="p.session.subtitle" class="tag">{{ p.session.subtitle }}</span>
-            <span class="pl-idx">{{ p.session.index + 1 }} / {{ p.total }}</span>
+            <!-- `#352` direct（嗅探）会话 items 恒空 ⇒ 不显示「1 / 0」这种序号 -->
+            <span v-if="p.total" class="pl-idx">{{ p.session.index + 1 }} / {{ p.total }}</span>
           </div>
         </div>
         <span style="flex: 1"></span>
-        <button class="btn mini" :disabled="!p.hasPrev" @click="p.prev()">‹ 上一集</button>
-        <button class="btn mini" :disabled="!p.hasNext" @click="p.next()">下一集 ›</button>
-        <button class="btn mini" :class="{ on: p.listOpen }" @click="toggleList()">
-          选集（{{ p.total }}）
-        </button>
-        <!-- ① 播放页的「刷新」= **重新解析当前这一集的播放地址**（用户 2026-09-27 要求与详情页隔离：
-             详情页刷新重拉详情+选集，播放页刷新只重拉当前集的直链）。地址过期/线路抖时一键重试。 -->
-        <button
-          class="btn mini" :disabled="p.loading || !p.total"
-          title="重新解析当前这一集的播放地址（不动选集与线路）" @click="p.playAt(p.session.index)"
-        >{{ p.loading ? '⟳ 解析中…' : '↻ 刷新' }}</button>
+        <!-- `#352` direct（嗅探）会话没有选集语义 ⇒ 整组按钮不渲染（只有一个播放器 + 关闭） -->
+        <template v-if="p.total">
+          <button class="btn mini" :disabled="!p.hasPrev" @click="p.prev()">‹ 上一集</button>
+          <button class="btn mini" :disabled="!p.hasNext" @click="p.next()">下一集 ›</button>
+          <button class="btn mini" :class="{ on: p.listOpen }" @click="toggleList()">
+            选集（{{ p.total }}）
+          </button>
+          <!-- ① 播放页的「刷新」= **重新解析当前这一集的播放地址**（用户 2026-09-27 要求与详情页隔离：
+               详情页刷新重拉详情+选集，播放页刷新只重拉当前集的直链）。地址过期/线路抖时一键重试。 -->
+          <button
+            class="btn mini" :disabled="p.loading"
+            title="重新解析当前这一集的播放地址（不动选集与线路）" @click="p.playAt(p.session.index)"
+          >{{ p.loading ? '⟳ 解析中…' : '↻ 刷新' }}</button>
+        </template>
         <button class="btn mini" @click="p.close()">关闭</button>
       </div>
 

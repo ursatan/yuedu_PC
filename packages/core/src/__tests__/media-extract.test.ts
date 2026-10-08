@@ -16,6 +16,9 @@ import {
   toMedia,
   parseMediaCandidate,
   unescapeJsUrl,
+  bodyUsesHls,
+  bodyHasHlsLib,
+  bodySelfPlaying,
 } from '../content/media-extract';
 
 const MADOU_HTML =
@@ -74,4 +77,28 @@ test('#346 parseMediaCandidate 解析 ,{options} 的 headers', () => {
 
 test('#346 unescapeJsUrl 处理 \\u0026 与 \\/', () => {
   assert.equal(unescapeJsUrl('https:\\/\\/a.test\\/x?y\\u0026z=1'), 'https://a.test/x?y&z=1');
+});
+
+// ===================== `#352` 嗅探门控判据（bodyUsesHls / bodySelfPlaying） =====================
+
+test('#352 bodyUsesHls：真调用 Hls API 才算，只提 m3u8 字样不算', () => {
+  assert.equal(bodyUsesHls('<script>var hls=new Hls();hls.loadSource(u);</script>'), true);
+  assert.equal(bodyUsesHls('<script>if(Hls.isSupported()){…}</script>'), true);
+  assert.equal(bodyUsesHls('<video src="https://a.test/x.m3u8"></video>'), false, '麻豆形态：只有直链没有播放器');
+  assert.equal(bodyUsesHls('https://jx.test/m3u8/?url=x'), false, 'URL 里的 m3u8 字样不等于调用 Hls API');
+});
+
+test('#352 bodyHasHlsLib：自带 <script src=…hls…> 才算', () => {
+  assert.equal(bodyHasHlsLib('<script src="https://a.test/hls.min.js"></script>'), true);
+  assert.equal(bodyHasHlsLib('<script>new Hls()</script>'), false);
+});
+
+test('#352 bodySelfPlaying：hls.js 播放器页与内嵌 iframe 播放页都不嗅探', () => {
+  // 影视聚合(资源站)形态：整页 hls.js 播放器
+  assert.equal(bodySelfPlaying('<script>hls.loadSource(u)</script>'), true);
+  // AGE动漫形态：托管播放页 iframe（路径里带 /m3u8/，旧实现误当直链）
+  assert.equal(bodySelfPlaying('<iframe src="https://jx.ejtsyc.com:8443/m3u8/?url=x"></iframe>'), true);
+  // 麻豆形态：<video src=m3u8>，没有自带播放通路 ⇒ 需要嗅探
+  assert.equal(bodySelfPlaying('<video src="https://a.test/x.m3u8" controls></video>'), false);
+  assert.equal(bodySelfPlaying('<p>纯文本</p>'), false);
 });

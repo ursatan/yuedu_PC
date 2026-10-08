@@ -244,3 +244,21 @@
 | **`#343`** | **唤起导入链接全集**：上游 13 型 path + 12 条判据。`apps/web/src/utils/scheme-import.ts` 唯一实现 —— `classifySchemeImport`（path/host 归类）+ `detectJsonImportType`（`jsonImportType` 判型表，`BaseAssociationViewModel.kt:29-69` 逐条对齐，顺序敏感）；`ReaderOverlay` 只做 IO 与提示；`ImportReplaceRulesDialog` 补 `initialUrl` 通道；`html-shell` navBridge 的 `legado` 标记扩展 `yuedu`（Manifest 406-407 两 scheme 等价）。本仓无实体的上游类型明确报「暂不支持」。单测 web **14 条** |
 
 **验证**：web **345** · rss **77** · typecheck **8 包全绿** · web build 通过（dist `index-BS7yL4oK.js` 含 `booksource`/`replacerule`/`importonline` 符号）· bundle 含 `#341` 标记（产物新鲜度已核）。**回主线：`#212`。**
+
+## N. 2026-10-08（续批）：`#344`~`#354` 5 图报障 → m3u8 嗅探化
+
+| 编号 | 结论 |
+|---|---|
+| **`#344`** | jsLib **JSON 映射表**形态（文件即 `{"键":"url"}` 的映射）被当脚本 eval ⇒ `js-lib.ts` 三形态唯一实现（脚本 / `@vue/` 前缀 / JSON 映射表），get 匹配返回对应 url |
+| **`#345`** | RSS 正文图（详见 `#349` 撤销 + `notes-rss-content-images.md`） |
+| **`#346`** | 麻豆黑屏 ⇒ `media-extract.ts` + RSS 媒体分支（★ `#352` 重构其门控）；`#349` 顺带修单次抓取（`net.requests` delta 2→1） |
+| **`#347`** | lofter 登录框 + 桌面端**协议注册** + 深链派发器 |
+| **`#348`** | 24凹凸/凹凸吧 正文图片：图由源 `ruleContent` 内联脚本 `data="{{@@#imgData@value}}"`→`atob`→`<img src="/LoadImage.ashx/…">`（相对地址）运行期注入；`凹凸吧`(tuao.cc) 规则引用站点不存在的 `#rawContent` ⇒ **该源自身规则错误**（用户拍板等源修复） |
+| **`#349`** | **撤销 `#345` 装饰期改写**：`decorateRssHtml` 对每个 `img[src]`（含懒加载占位）无差别改写 ⇒ 破坏站点 `jquery.lazyload`；改写唯一归壳里的桥。真页 126 图 A/B 见 `notes-rss-content-images.md` |
+| **`#350`** | 桥无限回路：`fixEl` 无条件 `setAttribute`，Chromium 对同名同值也产生 mutation ⇒ 自激；修 `if(p&&p!==v)` |
+| **`#351`** | 导入预览三分类 + 自选导入（详版见 project-status 10-08 续3 行；两缺陷：勾选键 id→行下标；反集式勾选→显式已勾选集） |
+| **`#352`** | **m3u8 嗅探化（RSS 媒体门控整类重做）**。缺陷：旧 `mediaFromRaw` 命中媒体 URL 就**只回 media、丢 html** ⇒ 源规则的展示结果被改掉；AGE动漫 ruleContent 产出 `<iframe src="https://jx…/m3u8/?url=…">` 托管播放页，jx **页面** URL（路径含 `/m3u8/`）被当直链 ⇒ `manifestParsingError`；麻豆 `<video src="…m3u8">` 直链页面里放不出来 ⇒ 需要播放器但**不该自动跳转**。修（用户拍板语义）：① 门控判据唯一实现 `core/src/content/media-shape.ts`：`bodySelfPlaying(raw) = bodyUsesHls(raw)（真调用 Hls API/script src=hls） || /<iframe[\s>]/`——正文自带播放通路（hls.js 播放器页/内嵌 iframe 播放页）⇒ **不附带 media**，只有「页面放不出来」的直链才 `html+media` 并存；② 引擎 `content()` 并存分支：`html=injectSourceStyle(源规则展示结果原样)` + `media`，`UnifiedContent.media` 契约注明可并存；③ 前端删「自动转交 watch + r.reset()」，ReaderOverlay html 分支浮 **`.rd-sniff` 嗅探条**（检测到视频直链 → `openSniffPlayer()`）⇒ `player.openDirect`（`PlayerMode` 新增 `'direct'`：不解析不 playAt、无选集/上下集/刷新、不记历史），播放浮窗**盖在阅读浮层之上、关闭即回正文**（新开不替换）；纯媒体分支（书源音频等无 html 场景）改嗅探按钮。④ core 窄子路径：三谓词进零依赖叶子模块，`exports['./media-shape']`，前端走 `@yuedu/core/media-shape` 导入——**从 index 导入会把 user-store 的 node:fs、net 的 undici 拉进浏览器 bundle ⇒ rollup `copyFileSync is not exported`**（2026-10-08 实测）。**验证**：core media-extract **13/13**（bodySelfPlaying 三形态对偶）· engine-rss **22/22**（AGE/麻豆/hls 播放器页断言）· web 桥 **10/10** · API 真数据（3501 fixture 同麻豆逐字同形）：content 返回 html 132 字含 `<video>` + `media={url:m3u8,format:m3u8}` 并存 · **UI 探针 22/22**（真 CDP 鼠标：发现页驱动→嗅探条自动浮现→无自动跳转→点击唤起→mp-shell 渲染且阅读浮层未被替换→direct 无选集按钮→关闭回正文嗅探条与 iframe 仍在） |
+| **`#353`** | **阅读界面浏览工具条看不清** —— `.rd-navbar` 从半透明灰+inherit 改**实底深灰 `#26282c`** + 亮字（边框 `rgba(255,255,255,.14)`、url `#bdc1c6`、err `#ff8a80`）；`.rd-sniff` 同套 chrome 口径。dist CSS 静态断言过 |
+| **`#354`** | **qyyuapi 生态五源能力缺口**（Movieffm/剧迷/西瓜卡通/袋鼠影视/爱动漫网，⬜ 待办）：链式证据——jsLib 是映射表 JSON ⇒ `Get('url')` 未定义；common.js **173KB** 依赖 `java.ajaxTestAll` + `const {java,source,cookie,cache}=this` 解构 + sortUrl.js 21KB 混淆 ⇒ 分类退化为 sourceUrl 字面量 ⇒ RULE_PARSE@request 模板原文。**取证方法**：真机下载 jsLib 逐个分析（沙箱 syncfetch EBUSY 起不了 curl）。判定：引擎缺 `java.ajaxTestAll`/解构上下文/混淆 JS 执行力，属**能力缺口非源坏** |
+
+**验证**：core **13/13** · engine-rss **22/22** · web html-res-bridge **10/10** · core/web/engine-rss typecheck **0** · server-bundle 17.4MB（`bodySelfPlaying`×3）· web dist 重打（`openDirect`/`rd-sniff` 在）· **UI 探针 22/22**。**回主线：`#212`。**

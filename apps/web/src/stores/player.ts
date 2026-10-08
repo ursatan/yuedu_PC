@@ -30,8 +30,10 @@ export interface PlayItem {
  * 解析方式：
  *  · `play`    → CMS/影视源：`runAction(sid,'play',{id, extra:{playRaw, from}})`
  *  · `content` → Legado 源：`runAction(sid,'content',{id})` 取 `media`
+ *  · `direct`  → `#352` 嗅探：直链已在手上（阅读正文的 `chapter.media`），**不再解析**
+ *    （`openDirect` 进入；`items` 恒空 ⇒ 选集/上下集/刷新全部禁用，只有播放与关闭）
  */
-export type PlayerMode = 'play' | 'content';
+export type PlayerMode = 'play' | 'content' | 'direct';
 
 export interface PlayerSession {
   mode: PlayerMode;
@@ -155,6 +157,34 @@ export const usePlayerStore = defineStore('player', () => {
     else err.value = '该源没有可播放的选集';
   }
 
+  /**
+   * `#352` **嗅探播放**：直链已在手上（阅读正文 `chapter.media`），直接开播。
+   *
+   * 与 `openSession` 的区别：不解析（`playAt` 一次都不跑）、`items` 恒空
+   * ⇒ PlayerOverlay 的选集/上下集/刷新自然禁用。打开的是**独立浮窗**
+   * （盖在阅读浮层上）⇒ 关闭即回原页面，正文与阅读位置分毫不动。
+   */
+  function openDirect(s: {
+    title: string;
+    subtitle?: string;
+    url: string;
+    format?: string;
+    alternatives?: string[];
+    referer?: string;
+  }): void {
+    if (!s.url) return;
+    seq += 1; // 作废可能在途的解析（若有）
+    session.value = { mode: 'direct', sourceId: '', title: s.title, ...(s.subtitle ? { subtitle: s.subtitle } : {}), items: [], index: 0 };
+    open.value = true;
+    listOpen.value = false;
+    loading.value = false;
+    err.value = '';
+    url.value = s.url;
+    format.value = s.format;
+    alternatives.value = s.alternatives;
+    referer.value = s.referer;
+  }
+
   /** 关闭 = 彻底退出（断开媒体源由播放器组件的卸载负责；这里清状态避免下次打开闪旧数据） */
   function close(): void {
     seq += 1;
@@ -183,6 +213,6 @@ export const usePlayerStore = defineStore('player', () => {
   return {
     session, open, listOpen, loading, err, url, format, alternatives, referer,
     cur, total, hasPrev, hasNext,
-    openSession, close, playAt, next, prev, setError,
+    openSession, openDirect, close, playAt, next, prev, setError,
   };
 });

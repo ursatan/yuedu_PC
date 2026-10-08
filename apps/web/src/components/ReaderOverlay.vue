@@ -10,8 +10,8 @@ import { usePlayerStore } from '../stores/player';
 // 用 vite 的 ?url 导入拿到构建产物地址（带内容 hash，进 dist/assets）。
 import hlsAssetUrl from 'hls.js/dist/hls.min.js?url';
 import RichIntro from './RichIntro.vue';
-// 通用媒体播放器（artplayer + hls.js）：m3u8 在 Chromium 里必须靠 hls.js 解封装
-import MediaPlayer from './MediaPlayer.vue';
+// `#352`：内嵌 MediaPlayer 已移除 —— 媒体统一「嗅探按钮 → 播放浮窗」（stores/player.ts），
+// 不再在正文里内嵌小播放器，也不再自动跳转（那会替换掉源规则的展示结果）。
 // 「加入书架」对话框（用户实测 ①-3：选现有分组 / 就地新建分组）
 import AddToShelfDialog from './AddToShelfDialog.vue';
 // `#164`：阅读样式面板 —— 与「设置 → 阅读」**同一个组件**（这里 target="book" 改当前书）
@@ -490,7 +490,6 @@ watch(
     remeasureSoon();
     imgState.value = {};
     imgRetry.value = {};
-    mediaErr.value = '';
     hideSelMenu();
     hideHlMenu(); // `#256`：换章 ⇒ 动作栏指的那条高亮可能已经不在本章了
     selText.value = '';
@@ -504,14 +503,16 @@ watch(
  * 该源 `bookSourceType=0`（文本）⇒ `detail.kind` 是普通书籍；**但 `content` 产出的却是
  * m3u8 直链**（引擎已按「内容形态」把它归到 `media`，见 `extractFromRaw` 的媒体救援注释）。
  * 旧判断只看 kind ⇒ 整块播放器**根本不渲染**，用户点完目录什么都看不到（连错误提示都没有）。
- * 现在：`kind` 命中媒体类 **或** 本章真的带 `media.url` ⇒ 都进媒体分支 ——
+ * 现在：`kind` 命中媒体类 **或** 本章真的带 `media.url` ⇒ 都按媒体处理 ——
  * 与引擎那条「类型标记不可信，看内容形态」是同一个原则。
+ *
+ * ⚠️ `#352`（2026-10-08）：**`html` 存在时正文分支优先于媒体分支**（模板条件
+ * `isMedia && !html`）—— 引擎现在会 `html + media` 并存下发（嗅探语义），
+ * 源规则的展示结果（HTML）必须原样渲染，`media` 只负责浮现嗅探按钮。
  */
 const isMedia = computed(
   () => ['audio', 'video', 'file'].includes(r.detail?.kind ?? '') || !!r.chapter?.media?.url,
 );
-/** 播放器报上来的错误（换章时清空，否则上一章的错误会挂在新章上） */
-const mediaErr = ref('');
 /**
  * 「加入书架」对话框（用户实测 ①-3）。
  * 未在书架 → 点按钮弹对话框（选分组 / 新建分组 / 取消 / 确认加入）；
@@ -524,25 +525,17 @@ function onAddToShelf(groupId: number): void {
 }
 
 /**
- * 是否「视频类」媒体（决定交给播放浮窗还是内嵌阅读）。
- *
- * 判据刻意宽松：只要有 `media.url`、不是文件类、且格式不是纯音频 ⇒ 当视频处理。
- * 因为**源类型标记不可信**（`bookSourceType=0` 的文本源正文可能就是 m3u8，如麻豆），
- * 而且 `format` 可能是 `unknown`（路径与 query 都没有扩展名）。
- */
-function isVideoMedia(m?: { url?: string; format?: string } | null): boolean {
-  if (!m?.url) return false;
-  if (r.detail?.kind === 'file') return false; // 文件类给「下载/打开」入口，不进播放器
-  return m.format !== 'audio';
-}
-
-/**
  * 用当前详情的**目录**打开视频播放浮窗（目录 ⇒ 播放列表）。
  *
  * 为什么视频不再内嵌在阅读页里（用户 2026-09-25 要求）：
  * 视频要的是「选集切换 + 大画面 + 进度条」，内嵌在详情浮层的正文区里既小又别扭；
  * 而音频那条路早就统一交给浮窗了（见下），现在把视频也统一过去 ——
  * 于是「点目录项」在三类源里行为一致：音频 → 音频浮窗，视频 → 播放浮窗，文本/漫画 → 内嵌。
+ *
+ * `#352`（2026-10-08）调用时机变了：**只有嗅探按钮/目录动作会调它**（旧的
+ * 「正文一加载就自动转交 + `r.reset()` 退回目录态」已删 —— 用户实测那会
+ * 「替换掉源规则的展示结果」且关掉播放器回不到正文）。播放浮窗是**盖在
+ * 阅读浮层之上**的独立界面 ⇒ 关闭即回正文，阅读位置分毫不动。
  */
 function openPlayerAt(i: number): void {
   const d = r.detail;
@@ -563,23 +556,23 @@ function openPlayerAt(i: number): void {
   });
 }
 
-watch(
-  () => r.chapter,
-  (ch) => {
-    mediaErr.value = '';
-    if (!ch || !r.it0) return;
-    if (isAudio.value) return; // 音频由下面那条 watch 处理
-    /**
-     * **类型标记不可信**（与引擎同一条原则）：源声明是文本源、详情也是普通书籍，
-     * 但正文加载出来才发现是媒体直链（🎬🔞麻豆传媒AI 就是这种）⇒ 此时才转交播放浮窗。
-     * 转交后 `r.reset()` 让浮层退回目录态（否则会内嵌一个没人看的小播放器）。
-     */
-    if (isVideoMedia(ch.media)) {
-      openPlayerAt(r.chapterIdx);
-      r.reset();
-    }
-  },
-);
+/**
+ * `#352` **嗅探播放**（HTML 正文里的媒体直链）：直链已在手上（`chapter.media`），
+ * 直接 `openDirect` 开播放浮窗 —— 不重新解析、不替换正文、关闭即回原页面。
+ * （engine 端 `bodySelfPlaying` 为真的源不会附带 media，所以这里见到的都是
+ * 网页内放不出来的直链，如麻豆传媒的 `<video src="…m3u8">`。）
+ */
+function openSniffPlayer(): void {
+  const m = r.chapter?.media;
+  if (!m?.url) return;
+  player.openDirect({
+    title: r.displayTitle,
+    url: m.url,
+    ...(m.format ? { format: m.format } : {}),
+    ...(m.alternatives?.length ? { alternatives: m.alternatives } : {}),
+    ...(m.headers?.['Referer'] ? { referer: m.headers['Referer'] } : {}),
+  });
+}
 
 /* ---- 音频源（bookSourceType=1）：目录即播放列表，播放交给全局浮窗播放器 ----
  *
@@ -2995,7 +2988,10 @@ watch(
                · 书名·作者 ⇒ **页眉**（可配模板、可隐藏）· 搜索/样式/朗读 ⇒ **顶端标题栏**（可配常显或收进「更多」） -->
           <!-- `#164`：标题是正文卡片的**兄弟**节点 ⇒ 变量要单独绑一次（用不含 background 的那组） -->
           <h3 class="rd-chapter rd-book-title" :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)">{{ r.displayTitle }}</h3>
-          <div v-if="isMedia" class="rd-media">
+          <!-- `#352`：**html 存在时正文分支优先**（`&& !r.chapter.html`）—— 引擎对「正文里提得到
+               媒体直链、但页面没自带播放器」的源会 html + media 并存下发（嗅探语义），
+               源规则的展示结果必须原样渲染，媒体只浮现嗅探按钮（见 html 分支的 .rd-sniff）。 -->
+          <div v-if="isMedia && !r.chapter.html" class="rd-media">
             <!-- 音频源不走这里：`openChapter` 已被改道给全局浮窗播放器（见 script 里的 watch）。
                  这一段是防御性提示 —— 万一有时序让浮层先进了正文，用户也能一键转交。 -->
             <div v-if="r.detail?.kind === 'audio'" class="rd-media-go">
@@ -3006,18 +3002,15 @@ watch(
             <template v-else-if="r.detail?.kind === 'file' && r.chapter.media?.url">
               <a class="btn" :href="r.chapter.media.url" target="_blank" rel="noopener">下载 / 打开文件</a>
             </template>
-            <!-- 视频 / m3u8 / 以及「文本源但正文是媒体直链」（麻豆传媒AI 这类）：统一交给通用播放器 -->
-            <MediaPlayer
-              v-else-if="r.chapter.media?.url"
-              :src="r.chapter.media.url"
-              :alternatives="r.chapter.media.alternatives"
-              :format="r.chapter.media.format"
-              :source-id="r.sourceId"
-              :referer="r.chapter.media.headers?.['Referer']"
-              @error="mediaErr = $event"
-            />
+            <!-- `#352` 视频 / m3u8（麻豆传媒AI 这类「文本源但正文是媒体直链」）：
+                 **不再自动跳转、也不内嵌播放器** —— 浮现嗅探按钮，点击**新开**播放浮窗
+                 （盖在阅读浮层上，关闭即回本章正文；旧的「自动 openPlayerAt + reset」会
+                 替换掉阅读界面，用户实测回不到正文）。 -->
+            <div v-else-if="r.chapter.media?.url" class="rd-media-go">
+              <span>🎬 检测到本章是视频直链（网页里直接放不出来）</span>
+              <button class="btn mini primary" @click="openPlayerAt(r.chapterIdx)">▶ 唤起播放器</button>
+            </div>
             <p v-else class="err-text">未取到媒体地址</p>
-            <p v-if="mediaErr" class="err-text">{{ mediaErr }}</p>
             <details v-if="r.chapter.subContent" class="rd-sub">
               <summary>{{ r.detail?.kind === 'video' ? '弹幕' : '歌词 / 附加内容' }}</summary>
               <pre class="rd-sub-body">{{ r.chapter.subContent }}</pre>
@@ -3058,6 +3051,15 @@ watch(
                `sandbox` 给到 `allow-scripts`（要跑脚本）但**不给** `allow-same-origin`
                ⇒ 内容页拿不到本仓的 localStorage/cookie，也不碰得到父窗口（源站内容不受信）。 -->
           <div v-else-if="isHtmlChapter" class="rd-content rd-html" :key="'ch-' + r.chapterIdx">
+            <!-- `#352` **嗅探条**：引擎在正文里提得到媒体直链、且页面没自带播放通路
+                 （`bodySelfPlaying`）⇒ `html + media` 并存下发。正文 iframe 照常渲染
+                 （源规则的展示结果**不变**），这里自动浮现嗅探按钮 —— **点击才**唤起播放
+                 浮窗（新开界面、不替换原页面、关闭返回正文）。AGE动漫这类自带
+                 `<iframe>` 播放页 / hls.js 播放器的源不会附带 media ⇒ 不会出现本条。 -->
+            <div v-if="r.chapter.media?.url" class="rd-sniff">
+              <span class="rd-sniff-txt">🎬 检测到正文里的视频直链（网页内放不出来，如 m3u8）</span>
+              <button class="btn mini primary" @click="openSniffPlayer()">▶ 唤起播放器</button>
+            </div>
             <!-- `#335`/`#336` 页内导航条（「极简浏览器」）：只在**真的跳过一次**之后出现。
                  理由：没跳转时它就是一行无用的空壳，而正文区是阅读页最该留白的地方；
                  一旦从正文跳走，「返回正文」就成了唯一出路，此时必须可见（#247 教训）。 -->
@@ -3731,17 +3733,20 @@ watch(
  */
 /* ── `#335`/`#336` 页内导航条（极简浏览器）─────────────────────────
  * 只在跳转过一次之后出现（理由见模板处注释）。
- * ⚠️ 不跟随阅读主题配色：它是「浏览器 chrome」而不是正文，用中性灰底 + 当前文字色，
- *    深色/浅色主题下都要看得清（写死深色会在浅色主题里变成一条黑带）。 */
+ * ⚠️ `#352`（2026-10-08 用户实测）：旧样式 `rgba(128,128,128,.16)` 半透明底 +
+ *    `color: inherit` —— 阅读页铺了背景图（深蓝）时文字/图标**几乎看不见**。
+ *    它是「浏览器 chrome」不是正文 ⇒ 改为**实底深灰 + 亮字**（浏览器工具栏的常规形态），
+ *   任何主题/背景图上都保持可读；不再跟随 `color: inherit`。 */
 .rd-navbar {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 6px;
+  padding: 5px 8px;
   margin-bottom: 6px;
   border-radius: 8px;
-  background: rgba(128, 128, 128, 0.16);
-  color: inherit;
+  background: #26282c;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e8eaed;
   font-size: 12px;
   line-height: 1.6;
   position: sticky;
@@ -3753,13 +3758,14 @@ watch(
   min-width: 26px;
   height: 24px;
   padding: 0 6px;
-  border: 1px solid rgba(128, 128, 128, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 6px;
-  background: transparent;
-  color: inherit;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e8eaed;
   cursor: pointer;
   font-size: 12px;
 }
+.rd-nav-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.16); }
 .rd-nav-btn:disabled { opacity: 0.4; cursor: default; }
 .rd-nav-url {
   flex: 1 1 auto;
@@ -3767,18 +3773,34 @@ watch(
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  opacity: 0.75;
+  color: #bdc1c6;
   direction: ltr; /* 地址从左到右，避免被 RTL 文本流翻转 */
 }
-.rd-nav-loading { flex: 0 0 auto; opacity: 0.7; }
+.rd-nav-loading { flex: 0 0 auto; opacity: 0.75; color: #e8eaed; }
 .rd-nav-err {
   flex: 0 0 auto;
   max-width: 40%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #e06c75;
+  color: #ff8a80;
 }
+/* ── `#352` 嗅探条（HTML 正文的媒体直链）──────────────────────────
+ * 自动浮现（引擎提得到直链且页面没自带播放器才有），点击才唤起播放浮窗。
+ * 配色与 `.rd-navbar` 同一套「chrome」口径：实底深灰 + 亮字，任何阅读主题上都看得清。 */
+.rd-sniff {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border-radius: 8px;
+  background: #26282c;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e8eaed;
+  font-size: 12.5px;
+}
+.rd-sniff-txt { flex: 1 1 auto; min-width: 0; }
 .rd-html { padding: 0; }
 .rd-html-frame {
   display: block;

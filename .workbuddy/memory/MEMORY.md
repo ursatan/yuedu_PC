@@ -86,6 +86,11 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 ### docs
 - ★ check:docs 口径 = 非空白字符，live 容忍 5000；logs 豁免（最新 8000）；logs 命名 agent-changelog-<日期>.md（同日多批 -2/-3，只追加）。
 
+### 前端 bundle / 媒体契约（#352）
+- ★★★ 前端从 @yuedu/core **index 导入运行时值** ⇒ node:fs/undici 拉进浏览器 bundle（rollup `copyFileSync is not exported`，实测）⇒ 运行时值走**零依赖叶子模块 + exports 窄子路径**（`@yuedu/core/media-shape`，仿 ./contract 先例）。
+- ★★★ **html+media 并存契约**：RSS 媒体判据唯一实现 = media-shape.ts `bodySelfPlaying`（真调 Hls API/含 iframe = 自带播放通路 ⇒ 只回 html；裸 video 直链才 html+media 并存）。前端**禁止自动跳播放器**：浮 .rd-sniff 嗅探条 → 点击 openDirect 新开浮窗（direct 无选集、不记历史）→ 关闭回正文。
+- ★ headless shell 探针：沙箱内要 `--no-sandbox`；`/json/new?url=` 不生效 ⇒ 显式 Page.navigate；CDP 点击坐标超视口静默落空；fixture 服务器必须 run_in_background（Bash & 随命令被杀）。
+
 ## 索引
 `docs/live/agent-notes.md` → 14 个 notes-* · `.workbuddy/memory/topics/` = 主题长文。
 技能：legado-source-triage · yuedu-ui-probe · yuedu-batch-baseline · legado-entity-contract · numbered-backlog-workflow · pnpm-symlink-doctor · tool-echo-integrity。
