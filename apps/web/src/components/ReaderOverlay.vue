@@ -578,7 +578,11 @@ function openSniffPlayer(): void {
   // 实时状态 > 静态快照（navSniffMedia/chapter.media 都可能已是旧集）。
   const live = liveSniff.value;
   if (live?.cur) {
-    const items = live.items.map((it) => ({ url: it.url, ...(it.format ? { format: it.format } : {}) }));
+    const items = live.items.map((it) => ({
+      url: it.url,
+      ...(it.format ? { format: it.format } : {}),
+      ...(it.title ? { title: it.title } : {}),
+    }));
     // cur 理论上总在 items 里（桥的 cur 就取自候选）；上限截断/竞态下可能不在 ⇒ 补进去防「选集列表没有当前集」
     let idx = items.findIndex((it) => it.url === live.cur);
     if (idx < 0) {
@@ -943,7 +947,7 @@ const htmlDoc = computed(() =>
  * NAV 区（`#335/#336`）才声明，watch 的 getter 建立时就同步求值一次 ⇒ TDZ 崩溃
  * （`#374` 实证同型坑）⇒ 清空 watch 放在 **`navSniffMedia` 区块**（NAV 之后）。
  */
-interface LiveMediaItem { url: string; format?: string }
+interface LiveMediaItem { url: string; format?: string; title?: string }
 interface LiveSniff { items: LiveMediaItem[]; cur: string }
 const liveSniff = ref<LiveSniff | null>(null);
 /** direct 播放浮窗开着时，页内切集 ⇒ 播放器跟随（「切集不跟随」的另一半） */
@@ -958,14 +962,16 @@ watch(
 );
 /** 桥报文 → LiveSniff（format 由父页用 core 唯一实现补；形不对的丢弃防脏数据） */
 function takeLiveMedia(d: unknown): void {
-  const lm = d as { items?: { u?: unknown }[]; cur?: unknown } | null | undefined;
+  const lm = d as { items?: { u?: unknown; t?: unknown }[]; cur?: unknown } | null | undefined;
   if (!lm || !Array.isArray(lm.items)) return;
   const items: LiveMediaItem[] = [];
   for (const x of lm.items) {
     const u = typeof x?.u === 'string' ? x.u : '';
     if (!u) continue;
     const f = inferPlayFormat(u);
-    items.push({ url: u, ...(f && f !== 'unknown' ? { format: f } : {}) });
+    // `#377②` 集名（桥从 data-title/title/文本抽）——选集列表用它显示，比序号友好
+    const t = typeof x?.t === 'string' ? x.t.trim() : '';
+    items.push({ url: u, ...(f && f !== 'unknown' ? { format: f } : {}), ...(t ? { title: t } : {}) });
   }
   const cur = typeof lm.cur === 'string' ? lm.cur : '';
   liveSniff.value = { items, cur: cur || items[0]?.url || '' };

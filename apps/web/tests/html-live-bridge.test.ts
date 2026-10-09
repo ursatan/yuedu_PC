@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { buildLiveMediaBridge } from '../src/utils/html-shell';
 import { MEDIA_EXT_RE, MEDIA_HINT_RE, likeMediaUrl } from '@yuedu/core/media-shape';
 
-interface Msg { yueduLiveMedia?: { items: { u: string }[]; cur: string } }
+interface Msg { yueduLiveMedia?: { items: { u: string; t?: string }[]; cur: string } }
 
 /** 最小假媒体元素（runBridge 内部包上桥要用的 getAttribute/querySelector） */
 interface FakeEl {
@@ -27,11 +27,17 @@ interface FakeEl {
   src?: string;
   currentSrc?: string;
   sourceChild?: { src?: string };
+  /** `#377②` 带媒体直链的元素（集按钮/链接）：任意属性表 + 可见文本 */
+  attrs?: Record<string, string>;
+  text?: string;
 }
 
 function mkEl(tagName: string, src = '', extra: Partial<FakeEl> = {}): FakeEl {
   return { tagName, src, ...extra };
 }
+
+/** 媒体元素选择器（桥里第一段 querySelectorAll） */
+const MEDIA_SEL_TAGS = ['video', 'audio', 'source', 'embed', 'iframe'];
 
 /** 假环境里跑桥脚本：可手动改 DOM 后 flush 节流，观察发出的 postMessage */
 function runBridge(opts: { baseURI?: string; elems?: FakeEl[] } = {}) {
@@ -42,14 +48,33 @@ function runBridge(opts: { baseURI?: string; elems?: FakeEl[] } = {}) {
   const wrap = (e: FakeEl) => ({
     tagName: e.tagName,
     currentSrc: e.currentSrc,
-    getAttribute: (n: string) => (n === 'src' ? e.src ?? '' : ''),
+    textContent: e.text ?? '',
+    getAttribute: (n: string) => {
+      if (n === 'src') return e.src ?? '';
+      return e.attrs?.[n] ?? null;
+    },
     querySelector: (sel: string) =>
       sel === 'source' && e.sourceChild
         ? { getAttribute: (n: string) => (n === 'src' ? e.sourceChild?.src ?? '' : '') }
         : null,
   });
-  const match = (sel: string, list: FakeEl[]) =>
-    list.filter((e) => sel.split(',').some((s) => e.tagName === s.trim())).map(wrap);
+  // 选择器分支：媒体标签段 vs 属性/标签段（`#377②` 的集按钮扫描）
+  const match = (sel: string, list: FakeEl[]) => {
+    const parts = sel.split(',').map((s) => s.trim());
+    return list
+      .filter((e) =>
+        parts.some((p) => {
+          if (MEDIA_SEL_TAGS.includes(p)) return e.tagName === p;
+          // [data-url] / [data-src] / … 属性存在即命中
+          const am = /^\[([a-z-]+)\]$/.exec(p);
+          if (am) return e.attrs?.[am[1]!] != null;
+          // a[href] / button
+          if (p === 'a[href]') return e.tagName === 'a' && e.attrs?.href != null;
+          return e.tagName === p;
+        }),
+      )
+      .map(wrap);
+  };
   const document = {
     baseURI,
     documentElement: {},
@@ -192,4 +217,52 @@ test('LIVE 桥 · 脚本纪律：无反引号、无字面 script 闭合标签', 
   const text = buildLiveMediaBridge(MEDIA_EXT_RE.source, MEDIA_HINT_RE.source);
   assert.ok(!text.includes('`'), 'srcdoc 拼接纪律');
   assert.ok(!text.includes('</scr' + 'ipt>'), '字面闭合标签会切断 SFC/HTML');
+});
+
+/* ── `#377②` 播放列表整表提取（苹果MCS 双线路多集：每集 <button data-url>）─────────── */
+
+test('LIVE 桥 · 集按钮整表：<button data-url> 全部收进 items（带集名），非媒体链接不收', () => {
+  const b = runBridge({
+    baseURI: 'https://mcs.com/p/',
+    elems: [
+      mkEl('video', '', { currentSrc: 'https://cdn.com/e1.m3u8' }),
+      mkEl('button', '', { attrs: { 'data-url': 'https://cdn.com/e1.m3u8' }, text: '第01集' }),
+      mkEl('button', '', { attrs: { 'data-url': 'https://cdn.com/e2.m3u8' }, text: '第02集' }),
+      mkEl('button', '', { attrs: { 'data-url': 'https://cdn.com/e3.m3u8' }, text: '第03集' }),
+      // 噪声：普通导航链接 / 广告按钮（不像媒体 ⇒ 必须丢弃）
+      mkEl('a', '', { attrs: { href: 'https://mcs.com/about.html' }, text: '关于' }),
+      mkEl('button', '', { attrs: { 'data-url': 'https://mcs.com/api/list' }, text: '更多' }),
+    ],
+  });
+  assert.equal(b.msgs.length, 1);
+  const m = b.msgs[0]!.yueduLiveMedia!;
+  assert.deepEqual(
+    m.items.map((x) => x.u),
+    ['https://cdn.com/e1.m3u8', 'https://cdn.com/e2.m3u8', 'https://cdn.com/e3.m3u8'],
+    '整张播放列表按序收进（同地址去重；非媒体 link 不收）',
+  );
+  assert.deepEqual(m.items.map((x) => x.t), ['第01集', '第02集', '第03集'], '集名取自按钮文本');
+  assert.equal(m.cur, 'https://cdn.com/e1.m3u8', 'cur 仍是 video 实际挂载地址');
+});
+
+test('LIVE 桥 · 集名优先级：data-title > title > 文本；同地址重复时首个非空名胜出', () => {
+  const b = runBridge({
+    baseURI: 'https://mcs.com/p/',
+    elems: [
+      mkEl('button', '', { attrs: { 'data-url': 'https://cdn.com/x.m3u8', 'data-title': '正片', title: 'ignored' }, text: '文本名' }),
+      mkEl('button', '', { attrs: { 'data-url': 'https://cdn.com/x.m3u8' }, text: '第二条同名' }),
+    ],
+  });
+  const m = b.msgs[0]!.yueduLiveMedia!;
+  assert.equal(m.items.length, 1, '同地址只留一条');
+  assert.equal(m.items[0]!.t, '正片', 'data-title 优先；后续空名不覆盖已有名');
+});
+
+test('LIVE 桥 · `<a href>` 媒体直链也收（部分站点用链接承载集）', () => {
+  const b = runBridge({
+    baseURI: 'https://mcs.com/p/',
+    elems: [mkEl('a', '', { attrs: { href: '/v/e1.mp4' }, text: '第1集' })],
+  });
+  const m = b.msgs[0]!.yueduLiveMedia!;
+  assert.deepEqual(m.items.map((x) => x.u), ['https://mcs.com/v/e1.mp4'], '相对 href 绝对化后收进');
 });

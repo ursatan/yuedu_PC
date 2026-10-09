@@ -383,10 +383,20 @@ export function buildNavBridge(): string {
  * 内部 DOM ⇒ 内容侧观察 + `postMessage`（`#326`/`#336` 同型号坑）。
  *
  * ## 报文与消费
- * `{yueduLiveMedia:{items:[{u:绝对直链}...], cur:当前}}` —— items **累积去重**（页内
- * 切过的集都记下，上限 60），cur = 第一个 video/audio 的 currentSrc（真实在播者）；
+ * `{yueduLiveMedia:{items:[{u:绝对直链, t?:集名}...], cur:当前}}` —— items **累积去重**
+ * （页内切过的集都记下，上限 60），cur = 第一个 video/audio 的 currentSrc（真实在播者）；
  * 都没有时取第一个候选。父页（ReaderOverlay）补 format（`inferPlayFormat`）——
  * 桥内**不抄第二份** format 判据。变化才发（首次有候选也发）。
+ *
+ * ## `#377②` 播放列表整表提取（用户实测苹果MCS：双线路、多集，要进选集列表）
+ * 苹果MCS 的 `ruleContent`（26368 字符 `@js:`）**自己产出播放器 HTML**：每集是一个
+ * `<button data-url="完整直链">`（点击才 `vp.src=url`），线路名是另一排 `.line-tabs`。
+ * 只盯 `<video src>` ⇒ 只能跟上「当前集」，拿不到整表（用户原话「能不能直接嗅探到
+ * 播放列表所有集？」）。故除媒体元素外，本桥再扫一遍**带媒体直链的元素**：
+ *   `[data-url],[data-src],[data-href],[data-video],[data-play],[data-mp4],[href]`
+ * —— 只有 `like(url)` 为真（core 判据：扩展名/路径提示）才收 ⇒ 普通导航链接不会污染
+ * （这是「不收噪声」的关键：判据仍是 media-shape 那份，不新增第二判据）。
+ * 集名 `t` 取自 `data-title|data-name|title|textContent`（截 40 字）。
  *
  * ## 判据注入（为什么不是 `fn.toString()`）
  * 判据本体 = core `media-shape` 的 `MEDIA_EXT_RE` / `MEDIA_HINT_RE`（`likeMediaUrl`
@@ -449,18 +459,48 @@ export function buildLiveMediaBridge(extSource: string, hintSource: string): str
     '}catch(e){}',
     "return '';",
     '}',
+    // `#377②` 带媒体直链的元素（集按钮/链接）：data-* 里最常见的几种 + href，逐个试；
+    // 只有像媒体的才返回（由调用方再用 like 复核，这里先把候选抽出来）
+    'function grabEp(el){',
+    'try{',
+    'var attrs=["data-url","data-src","data-href","data-video","data-play","data-mp4","data-m3u8","href"];',
+    'for(var i=0;i<attrs.length;i++){',
+    'var v=el.getAttribute&&el.getAttribute(attrs[i]);',
+    'if(v){var a=abs(unproxy(String(v).trim()));if(a&&like(a))return a;}',
+    '}',
+    '}catch(e){}',
+    "return '';",
+    '}',
+    // 集名：data-title/data-name/title 优先，其次可见文本（截 40 字，去掉多余空白）
+    'function label(el){',
+    'try{',
+    'var t=el.getAttribute&&(el.getAttribute("data-title")||el.getAttribute("data-name")||el.getAttribute("title"));',
+    'if(!t){t=(el.textContent||"").replace(/\\s+/g," ").trim();}',
+    't=String(t||"").trim();',
+    'if(t.length>40) t=t.slice(0,40);',
+    'return t;',
+    '}catch(e){return "";}',
+    '}',
     'var seen=[];var cur="";var timer=null;',
+    // 去重表：url → 集名（首个非空 label 胜出；后到的空 label 不覆盖已有名）
+    'function addSeen(u,t){',
+    'for(var i=0;i<seen.length;i++){if(seen[i].u===u){if(!seen[i].t&&t)seen[i].t=t;return false;}}',
+    'seen.push({u:u,t:t||""});return true;',
+    '}',
     'function scan(){',
     'try{',
+    'var changed=false;',
+    // ① 媒体元素（video/audio/source/embed/iframe）—— 实际挂载地址
     'var list=document.querySelectorAll("video,audio,source,embed,iframe");',
-    'var found=[];',
     'for(var i=0;i<list.length;i++){',
     'var u=abs(grab(list[i]));',
-    'if(u&&like(u)&&found.indexOf(u)<0) found.push(u);',
+    'if(u&&like(u)&&addSeen(u,"")) changed=true;',
     '}',
-    'var changed=false;',
-    'for(var j=0;j<found.length;j++){',
-    'if(seen.indexOf(found[j])<0){seen.push(found[j]);changed=true;}',
+    // ② `#377②` 带媒体直链的元素（集按钮/链接）—— 整张播放列表：苹果MCS 每集 <button data-url>
+    'var eps=document.querySelectorAll("[data-url],[data-src],[data-href],[data-video],[data-play],[data-mp4],[data-m3u8],a[href],button");',
+    'for(var m=0;m<eps.length;m++){',
+    'var eu=grabEp(eps[m]);',
+    'if(eu&&addSeen(eu,label(eps[m]))) changed=true;',
     '}',
     // 上限 60：站点广告轮换可能塞进大量假候选，别无限涨
     'if(seen.length>60) seen=seen.slice(seen.length-60);',
@@ -468,11 +508,11 @@ export function buildLiveMediaBridge(extSource: string, hintSource: string): str
     'var c="";',
     'var v=document.querySelector("video,audio");',
     'if(v) c=abs(grab(v));',
-    'if(!c&&found.length) c=found[0];',
+    'if(!c&&seen.length) c=seen[0].u;',
     'if(c!==cur){cur=c;changed=true;}',
     'if(changed&&(seen.length||cur)){',
     'var items=[];',
-    'for(var k=0;k<seen.length;k++) items.push({u:seen[k]});',
+    'for(var k=0;k<seen.length;k++) items.push({u:seen[k].u,t:seen[k].t});',
     "try{parent.postMessage({yueduLiveMedia:{items:items,cur:cur}},'*');}catch(e){}",
     '}',
     '}catch(e){}',
@@ -480,7 +520,7 @@ export function buildLiveMediaBridge(extSource: string, hintSource: string): str
     'function kick(){if(timer)return;timer=setTimeout(function(){timer=null;scan();},300);}',
     'try{',
     'var mo=new MutationObserver(function(){kick();});',
-    'mo.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,attributeFilter:["src","data-src","data-url","data-original"]});',
+    'mo.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,attributeFilter:["src","data-src","data-url","data-original","href","data-href","data-play","data-video","data-mp4","data-m3u8"]});',
     '}catch(e){}',
     'try{document.addEventListener("DOMContentLoaded",scan);}catch(e){}',
     'try{window.addEventListener("load",scan);}catch(e){}',
