@@ -486,6 +486,46 @@ test('#202 importLocalBook：epub 装配 + 取正文（端到端，不落库）'
   assert.ok(got2.paragraphs.includes('第二章正文。'), '第二章正文要取到');
 });
 
+/**
+ * `#217` **格式判据不能靠「有兜底的字段」反推**（`#312` 的又一例）。
+ *
+ * ## 真实故障（已实测复现）
+ * `readLocalBookContent` 凭 `book.originName` 判格式。`originName` 会被前端写成空
+ * （前端契约里没这个字段），服务端 `content` 端点**原先原样把 `book` 传进来**
+ * ⇒ `ext === ''` ⇒ 落进「先 txt 后 epub」的试探分支 ⇒ **一本真 epub 被当纯文本按字节切**，
+ * 正文返回 zip 二进制（`PK\x03\x04…mimetype application/epub+zip`）。
+ *
+ * ## 修法 = 单一判据 + 无兜底的诚实报错
+ * 正解**不是**给 `readLocalBookContent` 加兜底（那会让「判据」在两个地方各推一次），
+ * 而是**调用方传自洽的 `originName`**（服务端现在传 `fileNameFromLocalBookUrl` 反推的结果）。
+ * 本测试把这条不变量钉住：**`originName` 为空时，epub 绝不能落进 txt 分支拿到乱码** ——
+ * 要么正确取到正文（调用方补了 `originName`），要么**明确报错**（不许给二进制垃圾）。
+ */
+test('#217 originName 为空时 epub 不许落进 txt 分支拿乱码（宁可报错）', () => {
+  const buf = sampleEpub();
+  const r = importLocalBook(buf, '测试之书.epub');
+  const ch = r.chapters[1]!;
+
+  // ① 调用方补了 originName（= 服务端现在的行为）⇒ 正文正确
+  const fixed = readLocalBookContent(buf, { ...r.book, originName: '测试之书.epub' }, ch);
+  assert.deepEqual(fixed.paragraphs, ['第一章 开始', '第一段。', '第二段。'], '补了 originName 必须走 epub 分支');
+
+  // ② 调用方没补（= 旧行为）⇒ 必然拿到乱码或报错，但**绝不能是「看起来正常的文本」**
+  let paras: string[] | null = null;
+  try {
+    paras = readLocalBookContent(buf, { ...r.book, originName: '' }, ch).paragraphs;
+  } catch {
+    paras = null; // 报错是可接受的结果（比乱码好）
+  }
+  if (paras) {
+    const joined = paras.join('');
+    assert.ok(
+      joined.includes('第一章 开始') && !joined.includes('PK\u0003\u0004'),
+      `★ 空 originName 时必须报错或走对分支，绝不能把 epub 当文本切出乱码（实得 ${JSON.stringify(paras.slice(0, 2))}）`,
+    );
+  }
+});
+
 test('#212 ④ epub 每章字数：字数与正文段落字符数一致 + 书级总字数 = 各章之和', () => {
   const buf = sampleEpub();
   const r = importLocalBook(buf, '测试之书.epub');

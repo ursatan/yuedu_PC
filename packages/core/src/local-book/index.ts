@@ -123,6 +123,38 @@ function safeDecode(s: string): string {
   try { return decodeURIComponent(s); } catch { return s; }
 }
 
+/**
+ * **`#217` 写时归一：保证 `originName` 与 `bookUrl` 自洽**（写库前唯一的收敛点）。
+ *
+ * ## 要解决的整类缺陷
+ * `ShelfBook.originName`（服务端用它拼磁盘路径 / 判格式）**前端契约里根本没有这个字段**
+ * （见 `web/utils/user-map.ts` 的字段表：`originName` 恒写 `''`）⇒ **任何**前端主导的写库
+ * 路径（`PUT /api/user/books` 同步进度 / 改分组、`POST /api/user/books/batch` 批量对齐、
+ * 快照导入、cover 三端点）都会把它覆盖成空串。空了以后：
+ *  · `content`/`file` 端点靠 {@link fileNameFromLocalBookUrl} **读时兜底**救得回来（已实测）；
+ *  · 但 `asset` 端点**先**用 `extOf(originName)` 判「是不是 epub」，**后**才兜底
+ *    ⇒ 一本真 epub 会被误判成「非 epub」回 400，内嵌插图/封面**整批取不到**（实测复现）。
+ *
+ * ## 为什么单独一个函数（而不是在每个端点各补一行）
+ * 「同一判据写两处必然漂移」（本仓 `#247`/`#312` 的教训）。`originName` 的自洽性是
+ * **一条**不变量，就该有**一个**实现：写库前调它，所有写路径自动一致。
+ *
+ * ## 语义（三条，缺一条就会制造新 bug）
+ * 1. **已有非空 `originName` ⇒ 原样返回**（哪怕与 `bookUrl` 不一致）——
+ *    用户/源侧显式写进来的值优先级最高，这里只补空、不纠正。
+ * 2. **空 ⇒ 由 `bookUrl` 反推**；推不出返回空串（**不猜、不抛**）。
+ * 3. **非本地书 ⇒ 原样返回**（`fileNameFromLocalBookUrl` 对非 `loc_book` 前缀返回空串，
+ *    天然不会碰网络书的 `originName` = 源名）。
+ *
+ * 返回**新对象**（不改入参）：调用点可能有共享引用，就地把别人的数据改掉是隐藏耦合。
+ */
+export function normalizeLocalBookOriginName(book: ShelfBook): ShelfBook {
+  if (book.originName) return book;
+  const fromUrl = fileNameFromLocalBookUrl(book.bookUrl);
+  if (!fromUrl) return book;
+  return { ...book, originName: fromUrl };
+}
+
 export interface LocalBookImport {
   /** 待入库的书（未落库，调用方决定 upsert 与否） */
   book: ShelfBook;
@@ -423,7 +455,19 @@ export function nextUrlOf(chapter: Pick<ShelfChapter, 'variable'>): string | nul
  * 按章取正文（本地书）。
  *
  * 凭 `book.originName` 判格式（**不是** `bookUrl`：`bookUrl` 可能被用户改过，而 `originName`
- * 就是原文件名）；对不上后缀时按「先 txt 后 epub」试，仍失败则明确报错。
+ * 就是原文件名）。
+ *
+ * ## ★ `#217`：拿不到后缀时**明确报错**，不再「先 txt 后 epub」瞎试
+ * 旧实现对 `.txt` 之外/未知后缀走试探分支（`try asTxt() catch asEpub()`）。这条兜底
+ * **看起来稳，实际有毒**（`#312`：有兜底的函数不能反推判据）：
+ * `asTxt()` 对任意字节都**不抛**（它就是按字节偏移切片再解码）⇒ 一本 epub 被当纯文本切，
+ * 返回的「正文」其实是 **zip 二进制**（`PK\x03\x04…mimetype application/epub+zip`），
+ * 而且因为 `paragraphs.length > 0`，**连下面那条「解析不出正文」的报错都绕过了** ——
+ * 用户看到一屏乱码，排查时完全看不出是判据丢了。
+ *
+ * 触发条件真实存在：`originName` 前端契约里没有，任何前端写库都会把它冲成空。
+ * ⇒ 现在：**后缀为空 ⇒ 直接抛**，错误文案点明「文件名缺失」。调用方（服务端）负责
+ * 在调用前用 `fileNameFromLocalBookUrl` 把 `originName` 补上 —— 判据只在一个地方推导。
  *
  * ## `#212` Step2：epub 含图章的 HTML 出口
  * `opts.assetUrl` 给了「zip 内路径 → 可取地址」的映射时，epub 章会**顺带算一份 HTML**
@@ -500,11 +544,11 @@ export function readLocalBookContent(
     paragraphs = html ? htmlToParagraphs(html) : (r.text ? r.text.split(/\r\n|\r|\n/).map((l) => l.trim()).filter((l) => l.length > 0) : []);
   } else if (ext === '.txt') paragraphs = asTxt();
   else {
-    try {
-      paragraphs = asTxt();
-    } catch {
-      paragraphs = asEpub();
-    }
+    // ★ `#217`：**不再试探**。详见函数头注释 —— `asTxt()` 对 zip 字节不抛错，
+    //   试探的「成功」其实是把二进制当文本切，比报错坏得多。
+    throw new Error(
+      `无法判断本地书格式（缺少文件名后缀：${ext || '(空)'}）—— 记录里的文件名丢了，重新导入一次即可`,
+    );
   }
   if (!paragraphs.length && !html) {
     // 铁律 3：不静默给空白 —— 说清楚是哪一种「空」

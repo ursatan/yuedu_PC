@@ -13,7 +13,7 @@
  * 4. **批量写入分批让出事件循环**（`DatabaseSync` 是同步 API，否则会假死）
  */
 import test from 'node:test';
-import { fileNameFromLocalBookUrl } from '../local-book';
+import { fileNameFromLocalBookUrl, normalizeLocalBookOriginName } from '../local-book';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -578,4 +578,39 @@ test('#228 拿不到就回空串，**不抛也不猜**（坏数据不许变成�
   assert.equal(fileNameFromLocalBookUrl('loc_book'), '', '只有前缀');
   assert.equal(fileNameFromLocalBookUrl('loc_book\0{坏 JSON'), '', 'payload 解析失败 ⇒ 空串');
   assert.equal(fileNameFromLocalBookUrl('loc_book\0{"fileName":123}'), '', 'fileName 不是字符串 ⇒ 空串');
+});
+
+/* ===================== `#217` 写时归一（originName 与 bookUrl 自洽） =====================
+ * 「同一判据写两处必然漂移」——`originName` 的自洽性是**一条**不变量，就该有**一个**实现。
+ * 归一函数是它；服务端所有写书路径都调它。
+ */
+test('#217 空 originName 由 bookUrl 反推（三种形态都要认）', () => {
+  const base = { ...emptyShelfBook(0), name: '书' };
+  assert.equal(normalizeLocalBookOriginName({ ...base, bookUrl: 'loc_book\0{"fileName":"a.txt"}' }).originName, 'a.txt', '真实 NUL');
+  assert.equal(normalizeLocalBookOriginName({ ...base, bookUrl: 'loc_book%00{"fileName":"b.txt"}' }).originName, 'b.txt', '字面 %00');
+  assert.equal(normalizeLocalBookOriginName({ ...base, bookUrl: 'loc_book://c.txt' }).originName, 'c.txt', '旧形态');
+});
+
+test('#217 归一的三条边界：非空不动 / 推不出留空 / 非本地书不碰', () => {
+  const base = { ...emptyShelfBook(0), name: '书' };
+  // ① 已有非空值 ⇒ 原样返回（哪怕与 bookUrl 不一致：显式写入的值优先级最高）
+  const explicit = normalizeLocalBookOriginName({ ...base, bookUrl: 'loc_book\0{"fileName":"a.txt"}', originName: '用户显式写的.txt' });
+  assert.equal(explicit.originName, '用户显式写的.txt', '不允许被 bookUrl 纠正');
+
+  // ② 推不出 ⇒ 留空（不猜、不抛）
+  assert.equal(normalizeLocalBookOriginName({ ...base, bookUrl: 'loc_book\0{坏 JSON' }).originName, '', '坏 payload 留空');
+
+  // ③ 非本地书 ⇒ `originName`（= 源名）必须原样保留，绝不能被 bookUrl 反推污染
+  const net = normalizeLocalBookOriginName({ ...base, bookUrl: 'https://src.test/a', originName: '某某源' });
+  assert.equal(net.originName, '某某源', '网络书的源名不受影响');
+  // 网络书 + 空 originName ⇒ 仍是空（不伪造源的显示名）
+  assert.equal(normalizeLocalBookOriginName({ ...base, bookUrl: 'https://src.test/a' }).originName, '');
+});
+
+test('#217 归一返回**新对象**，不改入参（调用点可能共享引用）', () => {
+  const src = { ...emptyShelfBook(0), bookUrl: 'loc_book%00{"fileName":"a.txt"}', originName: '' };
+  const out = normalizeLocalBookOriginName(src);
+  assert.equal(out.originName, 'a.txt');
+  assert.equal(src.originName, '', '入参不得被就地改写');
+  assert.notEqual(out, src, '返回的是副本');
 });

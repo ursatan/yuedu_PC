@@ -35,6 +35,7 @@ import {
   readLocalBookContent,
   readMobiCover,
   fileNameFromLocalBookUrl,
+  normalizeLocalBookOriginName,
 } from '@yuedu/core';
 import type { LocalBookImport, UnifiedDetail } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
@@ -532,7 +533,7 @@ const shelfUpdater = new ShelfUpdater({
       console.warn(`[shelf-update] 书已不在书架，跳过写回：${b.bookUrl}`);
       return;
     }
-    await store.upsertBook({ ...cur, ...b });
+    await store.upsertBook(normalizeLocalBookOriginName({ ...cur, ...b }));
   },
   // detail 走 hub（护栏/池/trace/超时全部在那层生效）——这里只把「detail 的 id = bookUrl」钉死
   fetchDetail: async (sourceId, bookUrl) =>
@@ -592,18 +593,17 @@ app.put<{ Body: Partial<ShelfBook> }>('/api/user/books', async (req, reply) => {
     return reply.code(400).send({ error: 'BOOK_URL_REQUIRED' });
   }
   // 缺字段用契约默认值补齐（`emptyShelfBook` 是默认值的唯一来源）
-  const book: ShelfBook = { ...emptyShelfBook(), ...(body as Partial<ShelfBook>) };
-  // ★ `#228`：**别让前端把 `originName` 冲成空**。前端契约里**没有**这个字段（文件名只存在于
-  //   bookUrl 的 payload 里）⇒ 任何一次 PUT（同步进度 / 改分组 / 换封面）都会把它覆盖成 `''`，
-  //   之后 `GET /api/local-books/content` 就会 500（`localBookPath('')` 抛「文件名越界」）。
-  //   这里从主键反推补上；反推不出来就**保留库里已有的值**（宁可留旧的，也别清空）。
+  let book: ShelfBook = { ...emptyShelfBook(), ...(body as Partial<ShelfBook>) };
+  // ★ `#217`：**别让前端把 `originName` 冲成空**。前端契约里**没有**这个字段（文件名只存在于
+  //   bookUrl 的 payload 里）⇒ 任何一次 PUT（同步进度 / 改分组 / 换封面）都会把它覆盖成 `''`。
+  //   归一逻辑已下沉契约层（`normalizeLocalBookOriginName`）—— 这里不再内联反推，
+  //   否则就是「同一判据写两处」。
+  book = normalizeLocalBookOriginName(book);
+  // 反推不出来时**保留库里已有的值**（宁可留旧的，也别清空）：这条只在 PUT 有意义
+  // （其它写路径是整对象覆盖，没有「旧值」概念）。
   if (!book.originName) {
-    const fromUrl = fileNameFromLocalBookUrl(book.bookUrl);
-    if (fromUrl) book.originName = fromUrl;
-    else {
-      const prev = await store.getBook(book.bookUrl);
-      if (prev?.originName) book.originName = prev.originName;
-    }
+    const prev = await store.getBook(book.bookUrl);
+    if (prev?.originName) book.originName = prev.originName;
   }
   await store.upsertBook(book);
   return { ok: true, bookUrl: book.bookUrl };
@@ -675,7 +675,9 @@ app.put<{ Querystring: { bookUrl?: string } }>('/api/user/books/cover', async (r
   // ★ 只改 customCoverUrl，**其余字段一律沿用库里那份** ——
   //   PUT /api/user/books 是「整条 upsert + 缺字段补默认值」，用它改一个字段会
   //   把没传的字段重置成默认值（实测会丢 durChapterIndex 等进度）。所以必须 get→改→upsert。
-  const next: ShelfBook = { ...book, customCoverUrl: `/api/blobs/${encodeURIComponent(key)}` };
+  //   ★ `#217`：这里**顺带修复历史脏行** —— 库里的 `originName` 若为空（老版本写入的），
+  //   过一趟归一就自愈；自洽的行原样返回（`normalizeLocalBookOriginName` 不碰非空值）。
+  const next: ShelfBook = normalizeLocalBookOriginName({ ...book, customCoverUrl: `/api/blobs/${encodeURIComponent(key)}` });
   await store.upsertBook(next);
   return { ok: true, bookUrl, customCoverUrl: next.customCoverUrl, bytes: body.byteLength };
 });
@@ -689,7 +691,7 @@ app.delete<{ Querystring: { bookUrl?: string } }>('/api/user/books/cover', async
   const book = await store.getBook(bookUrl);
   if (!book) return reply.code(404).send({ error: 'BOOK_NOT_FOUND', bookUrl });
   // 同上：整条 upsert，必须带上库里那份
-  const next: ShelfBook = { ...book, customCoverUrl: null };
+  const next: ShelfBook = normalizeLocalBookOriginName({ ...book, customCoverUrl: null });
   await store.upsertBook(next);
   return { ok: true, bookUrl, customCoverUrl: null };
 });
@@ -720,7 +722,7 @@ app.put<{ Querystring: { bookUrl?: string }; Body: { customCoverUrl?: string } }
     }
     const book = await store.getBook(bookUrl);
     if (!book) return reply.code(404).send({ error: 'BOOK_NOT_FOUND', bookUrl });
-    const next: ShelfBook = { ...book, customCoverUrl: url };
+    const next: ShelfBook = normalizeLocalBookOriginName({ ...book, customCoverUrl: url });
     await store.upsertBook(next);
     return { ok: true, bookUrl, customCoverUrl: url };
   },
@@ -748,7 +750,9 @@ app.post<{ Body: { books?: Partial<ShelfBook>[] } }>('/api/user/books/batch', as
   raw.forEach((it, i) => {
     const merged = { ...emptyShelfBook(), ...stripUndefined((it ?? {}) as Record<string, unknown>) } as ShelfBook;
     if (!merged.bookUrl) skipped.push(i);
-    else books.push(merged);
+    // ★ `#217`：批量写同样要过归一 —— `emptyShelfBook()` 起底会把 `originName` 补成 `''`，
+    //   而批量端点**没有**「旧值」可保留（它就是用来覆盖对齐的）⇒ 反推不出来就只能留空。
+    else books.push(normalizeLocalBookOriginName(merged));
   });
   const res = await store.upsertBooks(books);
   return { ok: true, ...res, skipped };
@@ -1334,8 +1338,10 @@ app.get<{ Querystring: { bookUrl?: string; index?: string } }>('/api/local-books
   if (!fs.existsSync(filePath)) {
     return reply.code(410).send({
       error: 'FILE_MISSING',
-      detail: `本地文件已不在：${book.originName}（把文件放回 ${LOCAL_BOOK_DIR} 后重试，或删除这本书）`,
-      fileName: book.originName,
+      // ★ `#217`：文案也用反推后的 `fileName` —— 直接读 `book.originName` 时它是空的，
+      //   用户会看到「本地文件已不在：（…）」这种说不清是哪个文件的报错。
+      detail: `本地文件已不在：${fileName}（把文件放回 ${LOCAL_BOOK_DIR} 后重试，或删除这本书）`,
+      fileName,
     });
   }
   try {
@@ -1347,7 +1353,12 @@ app.get<{ Querystring: { bookUrl?: string; index?: string } }>('/api/local-books
      * 源站，根相对会被 `html-shell.ts` 的 resource bridge 解析到**本服务**（同源）——
      * 若给绝对地址则可能被改写成 `/api/proxy?u=…` 绕一跳（bridge 对 `/api/` 已放行，见其注释）。
      */
-    const r = readLocalBookContent(buf, book, chapter, {
+    // ★ `#217`：`readLocalBookContent` **凭 `originName` 判格式**（`.epub` 走 zip、`.pdf` 走分页…）。
+    //   直接把原样的 `book` 传进去 ⇒ `originName` 为空时 `ext === ''` ⇒ 落进「先 txt 后 epub」
+    //   的**试探分支** ⇒ 一本真 epub 被当纯文本按字节偏移切，正文变成 **zip 二进制乱码**
+    //   （实测：`PK\x03\x04…mimetype application/epub+zip`）。
+    //   ⇒ 传**反推后的** `fileName`，判据回到唯一来源。（`#312`：有兜底的函数不能反推判据。）
+    const r = readLocalBookContent(buf, { ...book, originName: fileName }, chapter, {
       assetUrl: (zipPath) => localBookAssetUrl(bookUrl, zipPath),
       /**
        * `#212` Step4：PDF 章的「一页一个地址」。
@@ -1368,8 +1379,8 @@ app.get<{ Querystring: { bookUrl?: string; index?: string } }>('/api/local-books
     };
   } catch (e) {
     const msg = String(e instanceof Error ? e.message : e);
-    console.error(`[local-book] 取正文失败 ${book.originName} #${index}：${msg}`);
-    return reply.code(500).send({ error: 'LOCAL_BOOK_CONTENT_FAILED', detail: msg, fileName: book.originName, index });
+    console.error(`[local-book] 取正文失败 ${fileName} #${index}：${msg}`);
+    return reply.code(500).send({ error: 'LOCAL_BOOK_CONTENT_FAILED', detail: msg, fileName, index });
   }
 });
 
@@ -1429,12 +1440,16 @@ app.get<{ Querystring: { bookUrl?: string; path?: string } }>('/api/local-books/
   }
   const book = await store.getBook(bookUrl);
   if (!book) return reply.code(404).send({ error: 'BOOK_NOT_FOUND', bookUrl });
-  if (extOf(book.originName ?? '') !== '.epub') {
-    return reply.code(400).send({ error: 'NOT_EPUB', detail: `只有 epub 有内嵌资源（本书是 ${book.originName || '未知'}）` });
-  }
+  // ★ `#217`：**先**反推文件名，**再**用它判格式。
+  //   旧代码先 `extOf(book.originName ?? '')` 判 epub ⇒ `originName` 被前端写空时，
+  //   一本**真 epub** 会被误判成「非 epub」回 400，内嵌插图/封面整批取不到（已实测复现）。
+  //   判据只留一处：`fileName` 是 content/asset/file 三个端点共用的同一个值。
   const fileName = book.originName || fileNameFromLocalBookUrl(bookUrl);
   if (!fileName) {
     return reply.code(410).send({ error: 'LOCAL_FILE_NAME_UNKNOWN', detail: '记录里没有文件名（重新导入一次即可）', bookUrl });
+  }
+  if (extOf(fileName) !== '.epub') {
+    return reply.code(400).send({ error: 'NOT_EPUB', detail: `只有 epub 有内嵌资源（本书是 ${fileName}）` });
   }
   let filePath = '';
   try {
