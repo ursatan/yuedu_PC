@@ -4,9 +4,8 @@
 > 已完成（近期）· 里程碑**；逐批明细看 `../logs/` 与 `../archive/`。
 > 摘要：引擎主干可用（目录 100%、正文 87%、搜索 59%）。Phase 1~8 与 `#205`~`#210` 已交付。
 >
-> ⚠️ **最容易再踩的一条**：**3000 无热更新**。★ **只改前端 ⇒ `pnpm --filter @yuedu/web build` 重建 dist 即可、
-> 不用重启**（`index.ts:2572` **每请求** `readFileSync`）；改 `core`/`engine-*`/`apps/server` ⇒ 重打 bundle + **重启**。
-> 例外：Electron 打包态 `YUEDU_WEB_DIST` 指副本 ⇒ 重跑 `prepare-dist.mjs`。热更新用 `start-web-dev.bat`（5173、不碰 3000）。
+> ⚠️ **最容易再踩的一条**：**3000 无热更新**。★ 只改前端 ⇒ `pnpm --filter @yuedu/web build` 重建 dist、**不用重启**；
+> 改 `core`/`engine-*`/`apps/server` ⇒ 重打 bundle + **重启**。热更新用 `start-web-dev.bat`（5173、不碰 3000）。
 >
 > ⚠️ 本文件两度超标 ⇒ **交付完只往「已完成」表加一行结论**；过程与踩坑去 `../logs/`。
 
@@ -14,8 +13,8 @@
 
 ## 当前核心目标
 
-1. **当前顺位**：主线 Phase 1~8 走完。**用户拍板主线：`#211`（RSS·三批全交付）→ `#304`~`#307`（订阅 UI / webView / 跨页通道 / RSS 完整链路）→ `#212`（本地书）→ `#217` → `#228` → `#151`。** 用户实测清单以支线推进（`#308`~`#377` ✅）。
-   ⚠️ 10-09 十三批（`#377`）**`③` 走 core ⇒ 服务端 + 前端都改 ⇒ 需重启 3000**（`①`/`②` 仅前端，dist 已重打生效）。portable exe（10-07）不含 `#307` 后；桌面端 4/5 待复验。
+1. **当前顺位**：主线 Phase 1~8 走完。**用户拍板主线：`#211`（RSS·三批全交付）→ `#304`~`#307`（订阅 UI / webView / 跨页通道 / RSS 完整链路）→ `#212`（本地书）→ `#217` → `#228` → `#151`。** 用户实测清单以支线推进（`#308`~`#378` ✅）。
+   ⚠️ 10-09 十四批（`#378`，proxy 4xx 透传）**改 apps/server ⇒ 需重启 3000**；十三批（`#377③`，AIA）同样在 bundle 里。portable exe（10-07）不含 `#307` 后；桌面端 4/5 待复验。
 2. **Phase 0 · 长期共存线**（持续）：按**缺陷类别**修引擎 + 全量基线护栏，保证「按类别修，不按源修」。
 3. ★ **不硬塞没有对应实体的迁移**：契约里没有的字段（字典规则 / `navMode` / 字号主题 / 发现页布局等）一律留
    localStorage —— **「不一致才是对的」**（PC 想小字号、手机想大字号），硬塞 = 造第二份真相源。
@@ -35,19 +34,20 @@
 
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
-| **10-09 第十三批**（`#377`） | 三件：① 站点浮层落到父页**可见带内**（iframe 撑全高 ⇒ 子文档按全高居中；壳层 CSS 覆盖内联 `top` + 视口偏移桥，父页按 **frame↔scroller 相对几何**、不用 scrollTop；修正如用户所要求=**不居中/不固定**）② **播放列表整表**（LIVE 桥二段扫集按钮/链接 + media-shape `like` 复核，**不新增判据**；带集名）③ **AIA 递归追链** + `ca` 带回系统根 | 见 [logs 第十三批](../logs/agent-changelog-2026-10-09-4.md) / [done-index §T](../archive/backlog-done-index.md) |
+| **10-09 第十四批**（`#378`） | `/api/proxy` **4xx 透传真实状态码**（旧：一律 502 = 把「上游拒绝」伪装成「中介故障」）⇒ momoa.cc.cd「测试版」卡片直连 GitHub API（未认证限流 60/h ⇒ 403）显示「获取失败 HTTP 502」；5xx 仍 502；`isRateLimited` 唯一实现 + UA 兜底扩至 400/403/429（限流排除） | 见 [logs 第十四批](../logs/agent-changelog-2026-10-09-5.md) / [done-index §U](../archive/backlog-done-index.md) |
+| **10-09 第十三批**（`#377`） | ① 站点浮层落到父页**可见带内**（iframe 撑全高 ⇒ 按全高居中；壳层 CSS 压内联 `top` + 视口偏移桥，父页按 frame↔scroller 相对几何；**不居中/不固定**）② **播放列表整表**（LIVE 桥扫集按钮/链接 + media-shape `like` 复核；带集名）③ **AIA 递归追链** + `ca` 带回系统根 | 见 [logs 第十三批](../logs/agent-changelog-2026-10-09-4.md) / [done-index §T](../archive/backlog-done-index.md) |
 | **10-09 第十二批**（`#375`~`#376`） | 源仓库「点生成」= NET 桥相对 URL + CORS 预检范围钉死特例 · **页内切集嗅探跟随** = LIVE 媒体观察桥 + direct 会话选集/`followDirect` | 见 [logs 第十二批](../logs/agent-changelog-2026-10-09-3.md) / [done-index §S](../archive/backlog-done-index.md) |
-| **10-09 第十一批**（`#372`~`#374`） | TLS 链不完整 ⇒ **AIA 自动补中间证书**（per-host Agent 缓存）；慢源卡 `/api/run` ⇒ **hub 120s 总超时闸**；**嗅探播放融合**（直链直取 · 选集会话 · NAV 页内嗅探）。附带：空 URL 渲染守卫 + TDZ 回归修 | 见 [logs 第十一批](../logs/agent-changelog-2026-10-09-2.md) / [done-index §R](../archive/backlog-done-index.md) |
+| **10-09 第十一批**（`#372`~`#374`） | TLS 链不完整 ⇒ **AIA 自动补中间证书**（per-host Agent 缓存）；慢源卡 `/api/run` ⇒ **hub 120s 总超时闸**；**嗅探播放融合**（直链直取 · 选集会话 · NAV 页内嗅探） | 见 [logs 第十一批](../logs/agent-changelog-2026-10-09-2.md) / [done-index §R](../archive/backlog-done-index.md) |
 | **10-09 第十批**（`#367`~`#371`） | 蓝奏云 UA 分流补发 · RSS srcSite+referer 链降级 · 嗅探条避让页脚 · 详情/阅读两层独立关闭 · webViewOnly 右侧重置+单卡片 | 见 [logs](../logs/agent-changelog-2026-10-09.md) / [done-index §Q](../archive/backlog-done-index.md) |
-| **10-09 第九批**（`#364`~`#366`） | 壳层 localStorage 内存垫片（自门控）· 三处新建源入口补 RSS · 先 openDetail 再武装 `directRead` + RSS 卡片去详情钮 · 附带 RES 桥 interval `unref` 修全量挂死 | 见 [logs](../logs/agent-changelog-2026-10-09.md) |
+| **10-09 第九批**（`#364`~`#366`） | 壳层 localStorage 内存垫片（自门控）· 三处新建源入口补 RSS · 先 openDetail 再武装 `directRead` + RSS 卡片去详情钮 | 见 [logs](../logs/agent-changelog-2026-10-09.md) |
 | **10-08 第八批**（`#355`~`#363`） | `java.connect`/`md5Encode16` 补齐 · `bridgeDom` typeof ⇒ MCS 无播放源 · AGE iframe Referer · 网页型源切 `sourceId` · 前端四项 | 见 [logs 第 4 册](../logs/agent-changelog-2026-10-08-4.md) |
-| **10-08 续 2~4**（`#349`~`#353`） | 撤 `#345` 装饰期改写 · 桥死循环 · `#351` 导入预览三分类+行下标选择 · **`#352` m3u8 嗅探化**（html+media 并存 + `media-shape` 窄子路径） | 见 logs |
+| **10-08 续 2~4**（`#349`~`#353`） | 撤 `#345` 装饰期改写 · 桥死循环 · `#351` 导入预览三分类+行下标选择 · **`#352` m3u8 嗅探化** | 见 logs |
 | **10-08 续**（`#344`~`#347`） | jsLib 三形态唯一实现 · RSS 正文图 `buildResourceBridge` · `media-extract.ts` + 媒体分支 · lofter 登录框 + 协议注册 | `eded43b` `b7f91c6` |
 | **10-08 深夜~10-07 深夜2**（`#333`~`#343` · `#322`~`#334`） | jsoup 仿真整类重做 · 正文页 HTTP≥400 闸门 · `#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入 · RSS `,{options}` 尾巴 · CORS/Cache-Control 整类 · `#304`~`#328` 12 源收口 —— **明细已外移** | 见 [done-index](../archive/backlog-done-index.md) |
-| **10-05**~**10-03**（`#141`~`#295`） | **已整体外移**（跨源搜索 · 阅读器高亮/净化/替换 · 分页四 bug · 本地书导入…） | 见 [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md) |
+| **10-05**~**10-03**（`#141`~`#295`） | **已整体外移**（跨源搜索 · 阅读器高亮/净化/替换 · 分页四 bug · 本地书导入…） | 见 [done-index](../archive/backlog-done-index.md) |
 
-> ★ **10-05 及更早全部批次原文**见 [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md)
-> 与 [`../archive/backlog-archive.md`](../archive/backlog-archive.md)（★ 教训在 `notes-*` 与 `../logs/`）。
+> ★ **10-05 及更早全部批次原文**见 [backlog-done-index](../archive/backlog-done-index.md) 与
+> [backlog-archive](../archive/backlog-archive.md)（★ 教训在 `notes-*` 与 `../logs/`）。
 
 ---
 

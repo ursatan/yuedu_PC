@@ -110,6 +110,12 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★★ **AIA 追链**（#377③，`net/tls-aia.ts`）：★ `X509Certificate.infoAccess` 是**字符串**（`"CA Issuers - URI:http://…"` 逗号分隔），与 `PeerCertificate.infoAccess`（**对象 map**）**不同** ⇒ 按对象键取恒 `undefined`（补全静默失效）；唯一解析 = 正则 `/CA Issuers\s*-\s*URI\s*:\s*([^,\s]+)/gi`。★ 必须**递归追链**（每下载一张解析**它自己的** AIA，LE 新目录树 = leaf→YE1→Root YE→ISRG Root X2 四段，只追一层停在 YE1）；判停 = `normDn(issuer)` ∈ `tls.rootCertificates` subject 集。★★ `new Agent({connect:{ca:pems}})` **整体替换** `tls.rootCertificates` ⇒ 必须 `[...tls.rootCertificates, ...pems]`。
 - ★ 站点自动化坑：layui 复选框**可见代理** = `.layui-form-checkbox`（点 `input` 无效）；yckceo「生成」弹层只在**全选**路径出现；站点多次自动化后**限流**；`undici` 在仓库根解析不到 ⇒ 探针放 `packages/core/` 下跑。
 
+### 代理状态码（#378）
+- ★★★ **`/api/proxy` 上游状态码映射**（`proxy-status.ts` **唯一实现**）：**4xx 透传真实码**（403/404/429…）、**5xx→502**、`<400` 正常。旧「`≥400` 一律 502」= **类别错误**：把「上游明确的拒绝」伪装成「中介故障（网关没拿到有效响应）」⇒ **读状态码的调用方判断错误**。典型：momoa.cc.cd「测试版」卡片直连 `api.github.com/.../releases`（未认证**限流 60/h/IP**）⇒ 403 被包成 502 ⇒ 站点脚本显示「获取失败 HTTP 502」。（`#367` 蓝奏云 UA 分流是**同形不同因**。）
+- ★★★ **限流判据 = 读头不是看码**（`isRateLimited`）：GitHub 用 **403 + `x-ratelimit-remaining: 0`** 表达配额耗尽，与防盗链 403 **无法仅凭状态码区分** ⇒ 必须读 `x-ratelimit-remaining`（或标准 `429`）。限流时**换 Referer / 换 UA 都无用**（配额按 IP 记）⇒ 阶梯要 `break`，UA 兜底要跳过。
+- ★★ **`#367` UA 兜底扩展**：值得换 UA 补发的码 = `UA_RETRY_STATUS {400,403,429}`（WAF 按 UA 拒的常见表达；GitHub 无 UA 即 403「Request forbidden by administrative rules」）；**仍在限流时不补发**。
+- ★ 探针 GitHub API **会烧真实配额**（本轮 remaining 5→0）⇒ 限流类探针先记 `/rate_limit` 基线；`httpbin.org/status/<n>` 是稳定的状态码源（验 5xx→502 对偶用它）。
+
 ## 索引
 `docs/live/agent-notes.md` → 14 个 notes-* · `.workbuddy/memory/topics/` = 主题长文。
 技能：legado-source-triage · yuedu-ui-probe · yuedu-batch-baseline · legado-entity-contract · numbered-backlog-workflow · pnpm-symlink-doctor · tool-echo-integrity。

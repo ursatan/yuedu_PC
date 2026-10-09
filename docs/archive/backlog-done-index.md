@@ -354,3 +354,13 @@ UI 探针 `.tmp-r3/probe-374.cjs`（真 CDP，3414）：**A0**~**A10**（pinia �
 **验证**：web **394**（+layer-bridge 4 / +live-bridge 集列表 3）· core **579**（+tls-aia 2）· typecheck core(tsc)/web(vue-tsc) **0**；dist 重打（末次 `index-BRod_bKB.js`，grep `data-mp4`/`grabEp`/`addSeen` 命中）；旧 dist 移 `.tmp-r3/dist-old-377{,b,c}`。server bundle 18.1MB（`#377③` 走 core ⇒ 重打，grep 递归追链）。
 **端到端**：`probe-377-layer-vp.cjs`（真 CDP yckceo）：弹层内坐标 `top` 由 **2187.5 → 12**、屏幕顶 `rel=94` ∈ 可见带(593) ⇒ **首帧即可见** ✅；`probe-377-cssvar.cjs` 离线对偶三断言（内联 top 被覆盖 / 变量线性驱动 vp=300→312 / vp=2188→2200 复现旧位置带外）✅。`probe-377-playlist.mts`（真 Chromium + 真 `buildHtmlDoc` + 真 MCS 形态 HTML：2 线路×4 集）单条报文给全 **8 集含集名**、`about.html` 噪声未混入、点第 5 集 cur 跟随且累积不丢 ✅。**临时实例 3499**（新 server bundle + 数据目录副本）：日志 `[net-guard] [m.baicaolu.com] TLS 证书链不完整，已按 AIA 自动补全 2 张中间证书并重试`；`/api/run search` 百草露返回真实书目 ✅。
 **#377③ 服务端 + 前端都改 ⇒ 需重启 3000**（①② 仅前端 ⇒ 重建 dist 已生效）。**回主线：`#212`。**
+
+## U. 2026-10-09（第十四批）：`#378` `/api/proxy` 上游 4xx 透传（502 语义错位）→ 回到主线 `#212`
+
+| 编号 | 结论 |
+|-|-|
+| **`#378`** | momoa.cc.cd「阅读 · 全版本汇总」页内「测试版」卡片「**获取失败 HTTP 502**」，用户：「上午修过可以加载、现在又 502；App 端正常」。**归因（实测闭合）**：卡片由页内 JS **直连 `api.github.com/repos/<o>/<r>/releases/...`**（~10 分支仓 ×2 类 ≈ 20+ 请求，iframe 内经 NET 桥改写 `/api/proxy`）；**GitHub 未认证 API 限流 60/h/IP**（实测 `remaining:5, used:55`；打满 `0/60`）⇒ 上游 **403**（`x-ratelimit-remaining:0`，body `API rate limit exceeded`）。**缺陷类别 = 把「上游明确的拒绝」伪装成「中介故障」**：旧 `res.status>=400` **一律** `reply.code(502)`（`UPSTREAM_403`）⇒ 站点脚本 `if(!res.ok) throw Error('HTTP '+status)` 就显示成「HTTP 502」。⇒「上午能加载 ↔ 下午 502」= **限流窗口重置↔耗尽**，非站点故障；App 正常=独立出口/配额。**修法（判据唯一实现新文件 `apps/server/src/proxy-status.ts`）**：`proxyStatusAction`（≥500→502 / ≥400→透传 / <400→pass）· `isRateLimited`（429 或 `x-ratelimit-remaining==='0'` —— GitHub 用 403+该头表配额耗尽，**光看状态码与防盗链 403 无法区分**）· `UA_RETRY_STATUS={400,403,429}`。`index.ts` 接线：4xx 透传真实码 + `retry-after`/`x-ratelimit-*`/上游 body；5xx 仍 502；Referer 阶梯见限流即 `break`（换了也没用）；`#367` 的 UA 兜底由「仅 400」扩至 `UA_RETRY_STATUS` 但限流不补发。**对既有场景安全**：`<img>`/`<video>` 不读状态码，只有脚本调用方关心。 |
+| **附带** | ① 该站同形症状 `#367` 注释里已有原文 —— 上午修的是**蓝奏云 WAF 的 UA 分流**（400→桌面 UA 补发），与本条**同形不同因**，故 `#378` 独立编号。② 探测 GitHub API **会消耗真实配额**（本轮把剩余从 5 打到 0）—— 做限流类探针要**先记 `rate_limit` 基线**。 |
+
+**验证**：新 `proxy-status.test.ts` **8/8**；server 全量 **102 tests / 101 pass**（唯一 fail = `login-window.test.ts` Preferences「Crashed vs Normal」，真 Chromium 时序抖动、与改动无关，同 `#316`）。**临时实例 3498** curl 四态：上游 **404→404** / **403 限流→403**+`x-ratelimit-*`+GitHub message / **429→429** / **500→502**（对偶）/ **200→200**（对偶）✅。typecheck `@yuedu/server` **0 错**；server bundle 18.1MB（patch 3/3）。
+**`#378` 改 `apps/server` ⇒ 需重启 3000**。⚠️ 本条修的是**状态码语义**，不解决配额本身（限流按 IP，根治需用户侧 token/错峰）。**回主线：`#212`。**
