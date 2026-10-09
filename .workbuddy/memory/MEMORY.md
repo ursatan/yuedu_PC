@@ -104,6 +104,12 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★★ **CORS 预检死区（#375）**：Fastify CORS hook 白名单外 **204 短路但零 CORS 头** ⇒ 非简单头（如 X-Requested-With）预检必败 ⇒ 站点回调静默不执行。特例出口 = `cors.ts corsPreflightFor` **范围钉死**（OPTIONS × Origin:'null' × /api/proxy，ACAH 回显 ≤256 字符）；白名单与 `'null'` 通用放行红线不碰。
 - ★ headless shell 探针：沙箱内要 `--no-sandbox`；`/json/new?url=` 不生效 ⇒ 显式 Page.navigate；CDP 点击坐标超视口静默落空；fixture 服务器必须 run_in_background（Bash & 随命令被杀）。
 
+### 站点浮层 / TLS（#377）
+- ★★★ **站点浮层落点**（#377①）：HTML 正文 iframe 被撑到**内容全高** ⇒ 子文档 `innerHeight`=全高 ⇒ layui `layer.open` 按文档高算「居中」⇒ 浮层落在**文档中段**（几何 bug 非 CSS bug；opaque iframe 内**看不到父页视口**）。两层修：壳层 `LAYER_FIX_CSS`（`top:0!important` + `translateY(var(--yuedu-vp-top))`，`!important` 压站点内联）+ 视口偏移桥；父页算 `frame.getBoundingClientRect().top - scroller.getBoundingClientRect().top`（**不用 scrollTop** ⇒ 滚动中/后都对）。★★ `position:fixed` 浮层的 `top` 是相对 **iframe 自身盒子**（全高）的坐标，不是视口。★★ 报文到达时 iframe 仍在重排 ⇒ 一次推送不够，需 `120/360/800ms` 追平。
+- ★★★ **播放列表整表**（#377②）：MCS `ruleContent` 自产播放器 ⇒ 每集 `<button data-url="直链">`（非 `<video src>`）⇒ 旧 LIVE 桥只跟随当前集。修=桥二段扫「带媒体直链的元素」属性表 + `abs(unproxy())` 后 core `media-shape.like()` **复核**（**不新增第二判据** ⇒ 噪声自然挡）；`seen` 存 `{u,t}` 带集名。
+- ★★★ **AIA 追链**（#377③，`net/tls-aia.ts`）：★ `X509Certificate.infoAccess` 是**字符串**（`"CA Issuers - URI:http://…"` 逗号分隔），与 `PeerCertificate.infoAccess`（**对象 map**）**不同** ⇒ 按对象键取恒 `undefined`（补全静默失效）；唯一解析 = 正则 `/CA Issuers\s*-\s*URI\s*:\s*([^,\s]+)/gi`。★ 必须**递归追链**（每下载一张解析**它自己的** AIA，LE 新目录树 = leaf→YE1→Root YE→ISRG Root X2 四段，只追一层停在 YE1）；判停 = `normDn(issuer)` ∈ `tls.rootCertificates` subject 集。★★ `new Agent({connect:{ca:pems}})` **整体替换** `tls.rootCertificates` ⇒ 必须 `[...tls.rootCertificates, ...pems]`。
+- ★ 站点自动化坑：layui 复选框**可见代理** = `.layui-form-checkbox`（点 `input` 无效）；yckceo「生成」弹层只在**全选**路径出现；站点多次自动化后**限流**；`undici` 在仓库根解析不到 ⇒ 探针放 `packages/core/` 下跑。
+
 ## 索引
 `docs/live/agent-notes.md` → 14 个 notes-* · `.workbuddy/memory/topics/` = 主题长文。
 技能：legado-source-triage · yuedu-ui-probe · yuedu-batch-baseline · legado-entity-contract · numbered-backlog-workflow · pnpm-symlink-doctor · tool-echo-integrity。
