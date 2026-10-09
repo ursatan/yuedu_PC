@@ -32,21 +32,28 @@
 
 ---
 
-## ★ 未结案缺口（`#217` / `#228`，登记在 [`backlog.md`](backlog.md) §5）
+## ★ 未结案缺口（`#228`，登记在 [`backlog.md`](backlog.md) §5）
 
 > `#263`（2026-10-06）二轮瘦身时从 `backlog.md` §5 **原文搬来**（信息未删，只为让编号清单达标）。
 
-### `#217` 服务端不校验 `bookUrl` 与 `originName` 的一致性
+### `#217` ✅ 已结案（2026-10-09）：`originName` 与 `bookUrl` 的自洽性
 
-⚠️ **2026-10-02 晚二次取证推翻原结论**：原记「`originName` 落库为空 ⇒ 取正文 500」，
-实测**走前端导入不复现**；当初判「复现」的那次是 **python 直导**（另一种 `bookUrl` 形态）。
-⇒ 真缺口 = 服务端**不校验两者一致性**，任何非 `importLocalBookFile` 途径写入的书
-（脚本 / curl / 手改 DB）都可能让 content 端点拿不到文件。
-**修法**：导入端点之外写库时**强制 `originName` 由 `bookUrl` 推导**，或 content 端点对
-「`originName` 空 ⇒ 从 payload 兜底」并 `warnOnce`。
+**取证过程（别再重复走一遍）**：
+- 2026-10-02 晚二次取证**推翻原结论**：原记「`originName` 落库为空 ⇒ 取正文 500」，实测**走前端导入不复现**；当初判「复现」的那次是 **python 直导**（另一种 `bookUrl` 形态）。
+- 2026-10-09 本轮实测（临时实例 3217 + raw SQL 直改制造最脏数据）：
+  · `POST /api/user/books/batch` 确实把 `originName` 冲成 `""`（用 `emptyShelfBook()` 起底）；
+  · `content`/`file` 端点的**读时兜底**（`originName || fileNameFromLocalBookUrl(bookUrl)`）**能挡住**，返 200 正常正文；
+  · **但 `asset` 端点不行**：它**先**用 `extOf(book.originName ?? '')` 判 epub、**后**才兜底 ⇒ 一本真 epub 被误判「非 epub」回 **400**，内嵌插图/封面整批取不到；
+  · **`content` 端点还有一条更隐蔽的**：它把**原样的 `book`**（`originName` 可能为空）传给 `readLocalBookContent`，而后者凭 `originName` 判格式 ⇒ `ext === ''` ⇒ 落进「先 txt 后 epub」试探 ⇒ **真 epub 被当纯文本按字节切，正文返回 zip 二进制**（`PK\x03\x04…mimetype application/epub+zip`），且因 `paragraphs.length > 0` 连下面那条报错都绕过了。
+
+**修法（三处，全部落地）**：
+1. **判据唯一实现**：`@yuedu/core` 新增 `normalizeLocalBookOriginName(book)`（写时归一）—— 空 `originName` 由 `bookUrl` 反推；非空不动；非本地书不碰；返回新对象。服务端**所有写书路径**（`PUT /api/user/books`、`batch`、cover 三端点、`saveBook`）都过它。
+2. **`asset` 端点**：把「是不是 epub」的判据挪到读时兜底**之后** —— `fileName` 只算一次，三个端点（content/asset/file）共用同一个值。
+3. **`content` 端点**：把 `{ ...book, originName: fileName }` 传给 `readLocalBookContent`；并**删掉**该函数里那条「先 txt 后 epub」的试探分支，未知后缀改为**明确报错**（`asTxt()` 对 zip 字节不抛错 ⇒ 试探的「成功」其实是把二进制当文本切，比报错坏得多）。
+
 ★ **判据**：`GET /api/user/books` 的 `bookUrl` 形态 与 `originName` 是否自洽。
-★ `#212` Step3 附带：主键算法下沉契约层后，`defaultLocalBookUrl()` 也产前端同形主键 ⇒
-本条提及的「两形态差异」**可能已被收敛**，待单独验证。
+★ **回归锁**：`core/user-store.test.ts`（归一三条边界 + 三形态 + 不改入参）、`core/local-book.test.ts`（空 `originName` 时 epub 不许拿乱码）。
+★ `#212` Step3 附带：「两形态差异」（`loc_book://` vs `loc_book%00{…}`）**已随主键算法下沉收敛**，本轮实测确认两者都能反推。
 
 ### `#228` 关掉阅读浮层重开后，从详情页点目录进正文报 500
 

@@ -391,3 +391,15 @@ UI 探针 `.tmp-r3/probe-374.cjs`（真 CDP，3414）：**A0**~**A10**（pinia �
 
 **验证**（全部真跑）：**core 单测 55/55**（新增 PDF 5 条 + MOBI 6 条 + `readMobiCover` 1 条）/ desktop **37/37**；typecheck core(tsc)/server(tsc)/web(vue-tsc) 全 **0 错**。**端到端冒烟（临时实例 3211，数据目录副本）**：PDF 25 页 ⇒ 3 章（10/10/5，末章页码 `[20..24]`）、`type=320`、`variable.pdfPageCount=25`；`/file` 首取 200 `application/pdf`+ETag、`if-none-match` **304**、错 ETag **200**（对偶）、字节 `cmp` 一致；MOBI `type=264`、`mobiKind=KF6`、封面 blob `image/jpeg` **160B 与 fixture 逐字节相同**；zip 含 pdf+mobi+txt **3/3 成功**；加密 PDF / 坏 MOBI / `.azw` ⇒ 400 各自带原因（对偶）。server bundle 18.2MB（patch 3/3）；前端 dist 重建（`pdf.worker.min-*.mjs`/`pdf-*.js` chunk 在）。`pnpm check:docs` 超标 0。
 **`#212` 同时改 apps/server + 前端 ⇒ 需重启 3000**。**下一步：回主线 `#217`**。
+
+## X. 2026-10-09（第十九批）：`#217` 本地书 `bookUrl` 与 `originName` 一致性校验 ⇒ **✅ 结案**
+
+| 编号 | 结论 |
+|-|-|
+| **`#217`** | `originName` 会被**任何前端写库**冲成空串（前端契约里没这个字段）。旧代码有**两处**在兜底前就用了它：① `asset` 端点先 `extOf(book.originName ?? '')` 判 epub ⇒ **真 epub 回 400 `NOT_EPUB`**；② `content` 端点把原样 `book` 传给 `readLocalBookContent`，后者凭 `originName` 判格式 ⇒ `ext === ''` 落进「先 txt 后 epub」试探 ⇒ **正文返回 zip 二进制**（`PK\x03\x04…mimetype application/epub+zip`），且 `paragraphs.length > 0` 把那条报错也绕过了。 |
+
+**修法**（三处）：① `@yuedu/core` 新增 **`normalizeLocalBookOriginName(book)`**（写时归一唯一实现：空 ⇒ 由 `bookUrl` 反推；非空不动；非本地书不碰；返回新对象），服务端**所有写书路径**（`PUT /api/user/books` / `batch` / cover 三端点 / `saveBook`）都过它；② `asset` 端点把「是不是 epub」判据挪到兜底**之后**（`fileName` 只算一次，三端点共用）；③ `content` 端点传 `{ ...book, originName: fileName }`，并**删掉** `readLocalBookContent` 里那条试探分支 ⇒ 未知后缀**明确抛错**。
+
+**验证**（全部真跑）：**core 单测 620/620**（新增 `#217` 归一 3 条 + 空 `originName` 时 epub 不许拿乱码 1 条）；**server 101/102**（唯一 fail = `login-window.test.ts`，**HEAD 隔离复现**，无关）；typecheck core/server 双 **0 错**。**端到端（临时实例 3217 + raw SQL 直改 `originName=''` ⇒ 任何写入端点都没参与）**：epub `content` **zip 乱码 → 200 正常正文**；epub `asset` **400 → 返回 `OEBPS/ch1.xhtml`**；txt `asset` 对偶仍 400；网络书三端点 404/400/410；`batch` 写本地书 ⇒ `originName` 落库 `probe217.txt`（修复前 `""`）；网络书 `batch` ⇒ 空保持空 / 显式源名保留（对偶）。server bundle 18.2MB（patch 3/3），grep 验新符号 8 处、旧试探分支 0 处。
+
+**纪律**：`#312` 又一例（有兜底的函数不能反推判据 —— `asTxt()` 对 zip 字节不抛错，「试探成功」其实是把二进制当文本切）；`#247` 又一例（同一判据写两处必然漂移）。**`#217` 改 apps/server ⇒ 需重启 3000**。**回主线：`#212` ✅ → 下一步 `#228` → `#151`。**
