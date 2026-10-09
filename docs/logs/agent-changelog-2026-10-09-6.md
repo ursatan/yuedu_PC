@@ -85,3 +85,56 @@ Step2 为修 srcdoc 里 `/api/...` 抛错，把 `abs()` 写成「首字符是 `/
 - Step4：mobi/azw3（移植优先，允许引 npm 包）+ PDF（优先，纯图片渲染走漫画通路）。
 - ⚠️ **服务端 + 前端都改 ⇒ 需重启 3000**。
 - `#212` 全步完成后 **回主线 `#217`**。
+
+---
+
+## 第十八批（`#212` Step4，2026-10-09）：MOBI/AZW3 完整移植 + PDF 前端渲染 ⇒ `#212` 全步完成
+
+### 缘起
+
+`#212` Step4 = 本地书最后两种格式。用户拍板两条：**PDF 走「纯前端 pdf.js 渲染」**（引入
+`pdfjs-dist`，浏览器画 canvas，服务端只发原始字节）；**MOBI/AZW3 走「完整移植 KF6+KF8+三种解压」**
+（照上游 `lib/mobi` 逐文件移植，不引 npm 包）。
+
+### 交付（code）
+
+- **core** 新增 `local-book/mobi.ts`（~950 行，零依赖完整移植：PDB 容器 / PalmDOC+MOBI 头 /
+  EXTH / Plain+LZ77+Huffcdic 三种解压 / INDX-TAGX-CNCX 目录 / KF6 `<mbp:pagebreak>` 切节 /
+  KF8 skeleton+fragment 拼装 / 正文清洗 `recindex`→`<img src>`）与 `local-book/pdf.ts`
+  （结构解析：页数 + 每 10 页切章；`/Encrypt` 明确拒绝；魔数 `%PDF-`）。
+  `index.ts` 接两分支：PDF ⇒ `type=image|local` + `variable.pdfPageCount`，章 `paragraphs`
+  为页标记地址；MOBI ⇒ `type=text|local` + `variable.mobiKind`，章 url `<idx>:<href>`。
+  `readLocalBookContent` 加 `pdfPageUrl` 注入点（同漫画段落出口）。
+- **server** `persistLocalBook` 增 MOBI 封面抽取（EXTH `coverOffset` → 资源记录 → blob，
+  MIME 按魔数猜，猜不出不谎报）；新增 `GET /api/local-books/file`（整本 PDF，ETag/304，
+  `private, max-age=86400`）+ `mimeOfLocalFile`/`mimeOfImageMagic`。
+- **web** 新增 `PdfPages.vue`（`pdfjs-dist` 逐页串行画 canvas，`workerSrc` 用 `?url` 指定）；
+  `ReaderOverlay.vue` 加 `isPdfChapter` 分支（**排在 `isComic` 前**）；`reader.ts` 透传 `kind`；
+  `ShelfView.vue` accept/文案扩到 6 格式 + zip。
+- **desktop** `BOOK_EXTS`/`BOOK_FILE_RE` 扩到 6 项；`desktop-lib.test.mjs` 三条断言同步。
+
+### 验证（全部真跑）
+
+- **core 单测 55/55**（新增 PDF 5 条 + MOBI 6 条 + **readMobiCover 1 条**）；desktop **37/37**；
+  typecheck core(tsc) / server(tsc) / web(vue-tsc) 全 **0 错**。
+- **端到端冒烟（临时实例 3211，数据目录副本）**：PDF 25 页 ⇒ 3 章（10/10/5，末章页码
+  `[20..24]`），`type=320`、`variable.pdfPageCount=25`；`/file` 首取 200 `application/pdf`
+  + ETag，`if-none-match` 命中 **304**、错 ETag **200**（对偶）、字节与源文件 `cmp` 一致；
+  MOBI 导入 `type=264`、`mobiKind=KF6`、封面 blob `image/jpeg` **160 字节与 fixture JPEG 逐字节相同**；
+  zip 内含 pdf+mobi+txt **3/3 成功**；加密 PDF ⇒ 400「不支持加密 / 带口令」；坏 MOBI ⇒ 400
+  带原因；不支持后缀 `.azw` ⇒ 400 且文案列出 6 个已支持格式（对偶）。
+- server bundle 18.2MB（patch 3/3）；前端 dist 重建（`pdf.worker.min-*.mjs` 与 `pdf-*.js`
+  chunk 在，`rd-pdf`/`pdf-page`/`.mobi`/`azw3` 均 grep 到）。
+
+### ★ 本轮踩坑（写进 notes，防复犯）
+
+- **MOBI 头字段偏移一律相对 record0 起点**（`identifier@16`…`firstImageIdx@108`…`INDX@244`），
+  **不是 `16+N`**。单测 fixture 与冒烟 fixture 起初**都**写成 `16+N` ⇒ `readMobiCover` 取回的是
+  record0 的 322 字节头而非资源记录里的 JPEG。**单测没发现**是因为原来没有一条断言碰封面
+  ⇒ 本轮补 `readMobiCover` 单测（含「不许瞎给一条记录」对偶）后才暴露。冒烟（真 blob 字节）
+  先于单测发现该问题——印证「功能面交付必须跑真数据 × 真语料」。
+
+### 待办
+
+- ⚠️ **服务端 + 前端都改 ⇒ 需重启 3000**。
+- `#212` **全步完成** ⇒ 回主线 **`#217`**（注意 Step3 主键下沉可能已收敛其「两形态差异」，待验）。

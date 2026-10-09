@@ -13,7 +13,7 @@
 
 ## 当前核心目标
 
-1. **当前顺位**：主线 Phase 1~8 走完。**用户拍板主线：`#211`（RSS·三批全交付）→ `#304`~`#307`（订阅 UI / webView / 跨页通道 / RSS 完整链路）→ `#212`（本地书）→ `#217` → `#228` → `#151`。** 用户实测清单以支线推进（`#308`~`#378` ✅）。
+1. **当前顺位**：主线 Phase 1~8 走完。**用户拍板主线：`#211`（RSS·三批全交付）→ `#304`~`#307`（订阅 UI / webView / 跨页通道 / RSS 完整链路）→ `#212`（本地书 ✅ 全步完成）→ `#217` → `#228` → `#151`。** 用户实测清单以支线推进（`#308`~`#378` ✅）。
    ⚠️ 10-09 十四批（`#378`，proxy 4xx 透传）**改 apps/server ⇒ 需重启 3000**；十三批（`#377③`，AIA）同样在 bundle 里。portable exe（10-07）不含 `#307` 后；桌面端 4/5 待复验。
 2. **Phase 0 · 长期共存线**（持续）：按**缺陷类别**修引擎 + 全量基线护栏，保证「按类别修，不按源修」。
 3. ★ **不硬塞没有对应实体的迁移**：契约里没有的字段（字典规则 / `navMode` / 字号主题 / 发现页布局等）一律留
@@ -34,12 +34,13 @@
 
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
-| **10-09 第十七批**（`#212` Step3） | 压缩包**批量导入**（只做 zip）：zip 读取器抽唯一实现 + 递归子目录 + 跳 mac 垃圾 + 单条失败不中断；★ **主键算法下沉契约层**（`localBookUrlOf`）⇒ 包内书与单本导入同主键 | 见 [logs 第 6 册](../logs/agent-changelog-2026-10-09-6.md) / [§V](../archive/backlog-done-index.md) |
-| **10-09 第十六批**（`#212` Step2） | epub **内嵌图**（含图章顺带出 `html` 走 `#308` 的 `<iframe srcdoc>`；无图章仍走段落渲染）+ **内嵌封面**（导入抽 blob 写 `coverUrl`）；新 `GET /api/local-books/asset` | 见 [logs 第十六批](../logs/agent-changelog-2026-10-09-5.md) / [done-index §V](../archive/backlog-done-index.md) |
-| **10-09 第十五批**（`#212` Step1） | 本地书四项：txt `tocUrl` 净化（**不 eval**）· 超长章节拆分 · 每章字数 · **UMD 支持**（零依赖自研） | 见 [logs 第十五批](../logs/agent-changelog-2026-10-09-5.md) / [done-index §V](../archive/backlog-done-index.md) |
-| **10-09 第十四批**（`#378`） | `/api/proxy` **4xx 透传真实状态码**（旧：一律 502 = 把「上游拒绝」伪装成「中介故障」）；5xx 仍 502；`isRateLimited` 唯一实现 + UA 兜底扩至 400/403/429 | 见 [logs](../logs/agent-changelog-2026-10-09-5.md) / [§U](../archive/backlog-done-index.md) |
-| **10-09 第十三批**（`#377`） | 站点浮层落到父页**可见带内** · **播放列表整表**（LIVE 桥扫集 + 集名）· **AIA 递归追链** | 见 [logs](../logs/agent-changelog-2026-10-09-4.md) / [§T](../archive/backlog-done-index.md) |
-| **10-09 第十二批**（`#375`~`#376`） | 源仓库「点生成」= NET 桥相对 URL + CORS 预检范围钉死特例 · **页内切集嗅探跟随** = LIVE 媒体观察桥 + direct 会话选集/`followDirect` | 见 [logs 第十二批](../logs/agent-changelog-2026-10-09-3.md) / [done-index §S](../archive/backlog-done-index.md) |
+| **10-09 第十八批**（`#212` Step4） | **MOBI/AZW3 零依赖移植** + **PDF 前端渲染**；`#212` **全步完成** | 见 [logs 6](../logs/agent-changelog-2026-10-09-6.md) / [§W](../archive/backlog-done-index.md) |
+| **10-09 第十七批**（`#212` Step3） | 压缩包**批量导入**（只 zip）：读取器抽唯一实现 + 递归子目录 + 跳 mac 垃圾 + 单条失败不中断；★ **主键下沉契约层**（`localBookUrlOf`）⇒ 包内与单本同主键 | 见 [logs 第 6 册](../logs/agent-changelog-2026-10-09-6.md) / [§V](../archive/backlog-done-index.md) |
+| **10-09 第十六批**（`#212` Step2） | epub **内嵌图**（含图章顺带出 `html` 走 `#308` 的 `<iframe srcdoc>`；无图章仍走段落渲染）+ **内嵌封面**（导入抽 blob 写 `coverUrl`）；新 `/api/local-books/asset` | 见 [logs 第十六批](../logs/agent-changelog-2026-10-09-5.md) / [done-index §V](../archive/backlog-done-index.md) |
+| **10-09 第十五批**（`#212` Step1） | 本地书四项：txt `tocUrl` 净化（**不 eval**）· 超长拆章 · 每章字数 · **UMD**（零依赖自研） | 见 [logs 第十五批](../logs/agent-changelog-2026-10-09-5.md) / [done-index §V](../archive/backlog-done-index.md) |
+| **10-09 第十四批**（`#378`） | `/api/proxy` **4xx 透传真实状态码**（旧一律 502 = 把「上游拒绝」伪装成「中介故障」）；5xx 仍 502；`isRateLimited` + UA 兜底扩至 400/403/429 | 见 [logs](../logs/agent-changelog-2026-10-09-5.md) / [§U](../archive/backlog-done-index.md) |
+| **10-09 第十三批**（`#377`） | 站点浮层落父页**可见带内** · **播放列表整表**（LIVE 桥扫集+集名）· **AIA 递归追链** | 见 [logs](../logs/agent-changelog-2026-10-09-4.md) / [§T](../archive/backlog-done-index.md) |
+| **10-09 第十二批**（`#375`~`#376`） | 源仓库「点生成」= NET 桥相对 URL + CORS 预检钉死特例 · **页内切集嗅探跟随** = LIVE 媒体观察桥 + direct 会话选集/`followDirect` | 见 [logs 第十二批](../logs/agent-changelog-2026-10-09-3.md) / [done-index §S](../archive/backlog-done-index.md) |
 | **10-09 第十一批**（`#372`~`#374`） | TLS 链不完整 ⇒ **AIA 自动补中间证书**（per-host Agent 缓存）；慢源卡 `/api/run` ⇒ **hub 120s 总超时闸**；**嗅探播放融合**（直链直取 · 选集会话 · NAV 页内嗅探） | 见 [logs 第十一批](../logs/agent-changelog-2026-10-09-2.md) / [done-index §R](../archive/backlog-done-index.md) |
 | **10-08 第八~十批**（`#355`~`#371`） | `java.connect`/`md5Encode16` · AGE iframe Referer · 壳层 localStorage 垫片 · 蓝奏云 UA 分流 · RSS referer 降级 · 详情/阅读两层独立关闭 | 见 [logs](../logs/agent-changelog-2026-10-09.md) / [§Q](../archive/backlog-done-index.md) |
 | **10-08 续~深夜**（`#333`~`#353`） | jsoup 仿真整类 · jsLib 三形态 · `#352` m3u8 嗅探化 · `#351` 导入预览三分类 · RSS 正文图/`,{options}` 尾巴 · CORS/Cache-Control —— **明细已外移** | 见 [done-index](../archive/backlog-done-index.md) |

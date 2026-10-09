@@ -377,3 +377,17 @@ UI 探针 `.tmp-r3/probe-374.cjs`（真 CDP，3414）：**A0**~**A10**（pinia �
 
 **验证**（全部真跑）：Step1 单测 **30/30**、Step2 起 **36/36**、Step3 起 **43/43**（新增：`PNG_1PX` 真字节 / `epubWithImages()` / 外链图丢弃 / 无图章不出 html / `readEpubAsset` 字节相等 / `coverHref` 可取字节 / 枚举挑书跳垃圾递归 / txt+epub 混装 / 坏条目不中断带原因 / `maxBooks` 报数 / ZIP64 明确报错 / **主键一致性** / 直导同主键）；web 单测 **396/396**（新增 resource bridge 三条对偶）。typecheck core(tsc) / server(tsc) / web(vue-tsc) 全 **0 错**。**临时实例 3499** 端到端：Step2 四项 PASS；Step3 八项 PASS（`IMPORT 200 {ok:2,failed:1,total:3}` · 坏 epub 带原因 · mac 垃圾未混入 · 主键 `loc_book%00{"fileName":…}` · 回执 `bookUrl` 取到正文）+ 对偶（非 zip ⇒ 400 `ARCHIVE_READ_FAILED`；空体 ⇒ 400 `EMPTY_BODY`）。前端 dist 重建（旧 dist `mv` 出仓库再删）；server bundle 18.2MB（patch 3/3）。`pnpm check:docs` 超标 0。
 **`#212` 同时改 apps/server + 前端 ⇒ 需重启 3000**。**下一步：Step4 mobi/azw3（移植优先，允许引 npm 包）+ PDF（优先，纯图片渲染走漫画通路）**。
+
+
+## W. 2026-10-09（第十八批）：`#212` 本地书增强 Step4 —— MOBI/AZW3 完整移植 + PDF 前端渲染 ⇒ `#212` **全步完成**
+
+| 编号 | 结论 |
+|-|-|
+| **`#212` Step4 MOBI/AZW3** | 新增 `core/local-book/mobi.ts`（~950 行，**零依赖完整移植**，照上游 `lib/mobi/*`）：PDB 容器（78B 头 + recordCount×8 偏移表，**全 BE**）· record0 = PalmDOC 头(16) + MOBI 头 + EXTH · 判据 `version>=8` 或 EXTH `boundary` ⇒ **KF8**，否则 **KF6** · 三种解压 Plain(1)/PalmDOC-LZ77(2)/Huffcdic(17480) · 正文流 = text records 解压拼接 · KF6 靠 `<mbp:pagebreak>` 切节、KF8 靠 skeleton+fragment · 目录从 NCX（INDX/TAGX + CNCX 池）· 正文清洗 `recindex`→`<img src>`。类型位 `text | local`，`variable.mobiKind` 记 KF6/KF8；章 url `<idx>:<href>`，卷名与下章同址时 `nextUrl` 带 `skip:` 前缀。 |
+| **`#212` Step4 PDF** | 新增 `core/local-book/pdf.ts`（结构唯一实现：页数 + 每 `PAGE_SIZE=10` 页切章；页数数法 ①`/Type /Pages` 的 `/Count` 取最大 ②统计 `/Type /Page`（`(?![s\w])` 排除 `/Pages`）③都无 ⇒ 明确抛错；见 `/Encrypt` ⇒ 报「不支持加密/带口令」）。**分层取舍**：Node 侧无 PDF 渲染器 ⇒ 服务端只做结构、前端 `pdfjs-dist` 画 canvas（不引 `@napi-rs/canvas`，原生模块双线分发问题）。类型位 `image | local`（**不叠 text**）⇒ 前端走漫画通路；章 `paragraphs` = 页标记地址（`localBookPdfPageUrl()` 唯一实现），**不是真图片地址**。 |
+| **服务端** | `persistLocalBook` 增 MOBI 封面抽取（EXTH `coverOffset` 退 `thumbnailOffset` → `records[resourceStart+offset]` → blob，MIME 靠魔数猜、猜不出不谎报；失败只 `console.warn`）；新增 `GET /api/local-books/file`（下发整本 PDF 字节，ETag=大小+时间 ⇒ 命中 304，`private, max-age=86400`）+ `mimeOfLocalFile`/`mimeOfImageMagic`。 |
+| **前端 / 桌面端** | 新增 `PdfPages.vue`（`pdfjs-dist` 逐页**串行**画 canvas，`workerSrc` 用 `?url` 指定，`loadSeq` 防换章后画到旧 DOM）；`ReaderOverlay.vue` 加 `isPdfChapter` 分支（**排在 `isComic` 前**——PDF kind 也是 image）；`reader.ts` 透传 `kind`；`ShelfView.vue` accept/文案扩到 6 格式 + zip；桌面端 `BOOK_EXTS`/`BOOK_FILE_RE` 扩到 6 项。 |
+| **★ 本轮踩坑** | **MOBI 头字段偏移一律相对 record0 起点**（`identifier@16`…`firstImageIdx@108`…`INDX@244`），**不是 `16+N`**；单测 fixture 与冒烟 fixture 起初**都**写错 ⇒ `readMobiCover` 取回 record0 的 322 字节头而非 JPEG。**单测没发现**（原无封面断言）⇒ 补 `readMobiCover` 单测（含对偶）后暴露；冒烟真字节先于单测发现该问题。 |
+
+**验证**（全部真跑）：**core 单测 55/55**（新增 PDF 5 条 + MOBI 6 条 + `readMobiCover` 1 条）/ desktop **37/37**；typecheck core(tsc)/server(tsc)/web(vue-tsc) 全 **0 错**。**端到端冒烟（临时实例 3211，数据目录副本）**：PDF 25 页 ⇒ 3 章（10/10/5，末章页码 `[20..24]`）、`type=320`、`variable.pdfPageCount=25`；`/file` 首取 200 `application/pdf`+ETag、`if-none-match` **304**、错 ETag **200**（对偶）、字节 `cmp` 一致；MOBI `type=264`、`mobiKind=KF6`、封面 blob `image/jpeg` **160B 与 fixture 逐字节相同**；zip 含 pdf+mobi+txt **3/3 成功**；加密 PDF / 坏 MOBI / `.azw` ⇒ 400 各自带原因（对偶）。server bundle 18.2MB（patch 3/3）；前端 dist 重建（`pdf.worker.min-*.mjs`/`pdf-*.js` chunk 在）。`pnpm check:docs` 超标 0。
+**`#212` 同时改 apps/server + 前端 ⇒ 需重启 3000**。**下一步：回主线 `#217`**。
