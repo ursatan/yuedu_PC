@@ -790,12 +790,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
     <AddToShelfDialog
       v-if="importOpen"
       title="导入本地书" confirm-text="导入"
-      :book-title="pendingLocalFiles.length ? `已选 ${pendingLocalFiles.length} 个文件` : '支持 txt / epub / umd；也可选 .zip 压缩包批量导入'"
+      :book-title="pendingLocalFiles.length ? `已选 ${pendingLocalFiles.length} 个文件` : '支持 txt / epub / umd / pdf / mobi / azw3；也可选 .zip 压缩包批量导入'"
       @confirm="onImportConfirm" @close="importOpen = false"
     >
       <template #extra>
         <input
-          ref="localFileInput" type="file" accept=".txt,.epub,.umd,.zip,text/plain,application/epub+zip,application/zip" multiple
+          ref="localFileInput" type="file" accept=".txt,.epub,.umd,.pdf,.mobi,.azw3,.zip,text/plain,application/epub+zip,application/pdf,application/zip" multiple
           style="display: none" @change="onLocalBookPicked"
         />
         <div class="imp-head">
@@ -816,7 +816,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           </select>
         </label>
         <p class="imp-hint">先挑文件，再选下面的分组；点「导入」后才会真正上传。同名文件重复导入＝更新（阅读进度保留）。<br />
-          .zip 压缩包会被服务端解包，把里面的 txt / epub / umd **逐本导入**（会递归子目录）；包内每本书按**文件名**入库。<br />
+          .zip 压缩包会被服务端解包，把里面的 txt / epub / umd / pdf / mobi / azw3 **逐本导入**（会递归子目录）；包内每本书按**文件名**入库。<br />
+          PDF 与 mobi/azw3 是**扫描版 / 专有格式**：PDF 按每 10 页一章、由浏览器逐页渲染；mobi/azw3 走文本目录。<br />
           导入后若发现**整本乱码**，取消勾选「自动识别」→ 选对应编码 → 重新导入（同名文件会覆盖，阅读进度保留）。</p>
       </template>
     </AddToShelfDialog>

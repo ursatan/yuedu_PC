@@ -73,6 +73,7 @@ import {
   type ReaderInfoValues,
 } from '@yuedu/core/contract';
 import ReaderTipBar from './ReaderTipBar.vue';
+import PdfPages from './PdfPages.vue';
 import {
   READER_TOOLS,
   loadToolPins,
@@ -109,6 +110,37 @@ const isComic = computed(() => r.detail?.kind === 'image');
 // 图片展示样式（引擎按 Legado imageStyle 归一：FULL 整宽 / SINGLE 单图逐屏 / TEXT 占位 / DEFAULT 跟随）
 const comicStyle = computed(() => (r.chapter?.imageStyle ?? 'FULL').toUpperCase());
 const showImages = computed(() => comicStyle.value !== 'TEXT');
+
+/**
+ * `#212` Step4：PDF 章判定。
+ *
+ * ★ 判据 = 「`kind === 'image'` **且** 本章 paragraphs 全是 PDF 页标记地址」。
+ *   **不靠 `originName` 后缀**：前端拿不到文件名（本地书详情只给 title/author），
+ *   且后缀判断会与「服务端已切好章」这一事实重复判定 ⇒ 一旦两边不一致就是
+ *   「进了漫画分支但全是破图」。
+ */
+const isPdfChapter = computed(() => {
+  if (r.detail?.kind !== 'image') return false;
+  const ps = r.chapter?.paragraphs ?? [];
+  return ps.length > 0 && ps.every((p) => typeof p === 'string' && p.includes('/pdf-page?'));
+});
+/** 本章要渲染的页码（从标记地址里解析 `page=N`）；解析不出的项直接丢（不会渲染成破图） */
+const pdfPageNumbers = computed<number[]>(() => {
+  if (!isPdfChapter.value) return [];
+  return (r.chapter?.paragraphs ?? [])
+    .map((p) => {
+      const m = /[?&]page=(\d+)/.exec(String(p));
+      return m ? Number.parseInt(m[1]!, 10) : -1;
+    })
+    .filter((n) => n >= 0);
+});
+/** 整本 PDF 的取数地址：从第一个页标记里取 `bookUrl`（与服务端 `localBookPdfPageUrl` 同参） */
+const pdfFileUrl = computed<string>(() => {
+  const first = String(r.chapter?.paragraphs?.[0] ?? '');
+  const m = /[?&]bookUrl=([^&]+)/.exec(first);
+  return m ? `/api/local-books/file?bookUrl=${m[1]!}` : '';
+});
+
 
 // 图片/封面/媒体一律走服务端代理（`imgSrc`，见 utils/img.ts）：
 //  · 防盗链靠**源自己的 Referer/UA/Cookie**（服务端按源 header 规则解析）；
@@ -3279,6 +3311,12 @@ watch(
             </details>
             <!-- 媒体分支的标题同样是「当前章节名」，`#164` 起也吃标题样式（`marginTop` 交给 `--rd-title-mt`） -->
             <p class="rd-chapter rd-book-title" :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)">{{ r.displayTitle }}</p>
+          </div>
+          <!-- `#212` Step4：PDF 章 —— 前端用 pdfjs 把每页画到 canvas（与漫画的 `<img>` 是**两条**通路）。
+               必须排在 `isComic` **之前**：PDF 书的 `kind` 也是 `image`，否则会先落进漫画分支，
+               把 `/api/local-books/pdf-page?…` 当图片地址喂给 `<img>` ⇒ 全是破图。 -->
+          <div v-else-if="isPdfChapter" class="rd-content rd-pdf" :key="'pdf-' + r.chapterIdx">
+            <PdfPages :file-url="pdfFileUrl" :pages="pdfPageNumbers" />
           </div>
           <div v-else-if="isComic" class="rd-content rd-comic" :class="{ single: comicStyle === 'SINGLE' }">
             <template v-if="showImages">

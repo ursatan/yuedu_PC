@@ -38,14 +38,24 @@ import {
   readEpubContent,
   splitHref,
 } from './epub';
+import { parseMobi, readMobiContent } from './mobi';
+import { parsePdf, PDF_PAGE_SIZE } from './pdf';
 import { analyzeFileName, parseTxt, readTxtContent, wordCountFormat } from './txt';
 import { parseUmd, readUmdContent } from './umd';
 
 /** 本地书的 `bookUrl` 前缀（`bookUrl` 是主键，用前缀把本地书和网络书彻底隔开） */
 export const LOCAL_BOOK_URL_PREFIX = 'loc_book://';
 
-/** 本仓支持的本地书后缀（上游 `AppPattern.bookFileRegex` 另含 pdf/mobi/azw3/azw，见 `#212`） */
-export const SUPPORTED_LOCAL_BOOK_EXT = ['.txt', '.epub', '.umd'];
+/**
+ * 本仓支持的本地书后缀（`#212` Step4 起含 pdf / mobi / azw3）。
+ *
+ * ⚠️ 改动这里要**同步**三处（上游 `AppPattern.bookFileRegex` 是同样一份）：
+ *  ① 服务端 `import` 端点的 `LOCAL_BOOK_RE`（决定文件落盘名）；
+ *  ② 桌面端「双击打开」的文件关联登记（`apps/desktop/main.js`，见 `notes-desktop.md` §6）；
+ *  ③ 前端导入对话框的 `accept`（`ShelfView.vue`）。
+ * 少改一处就会「登记了却导不进 / 导得进却不登记」——那种 bug 排查起来很折磨。
+ */
+export const SUPPORTED_LOCAL_BOOK_EXT = ['.txt', '.epub', '.umd', '.pdf', '.mobi', '.azw3'];
 
 /**
  * 本地书主键（`bookUrl`）。**唯一实现 = 契约层的 {@link localBookUrlOf}**（`#212` Step3 下沉）。
@@ -118,9 +128,22 @@ export interface LocalBookImport {
   book: ShelfBook;
   /** 待入库的目录（`index` 已按顺序编好） */
   chapters: ShelfChapter[];
-  charset: BookCharset;
+  /**
+   * 探测/声明的字符集。
+   *
+   * ⚠️ 比 `BookCharset` 多一个 `windows-1252`：MOBI 头里的 `encoding` 字段可以是
+   *   1252（老 Kindle 书），它不是 txt 那套探测出来的编码，而是**格式自带**的声明。
+   *   写成 `BookCharset` 会迫使这里把 1252 谎报成别的编码（解码已由 `mobi.ts` 做完，
+   *   本字段只是落库标记）。
+   */
+  charset: BookCharset | 'windows-1252';
   /** 解析摘要（给界面显示「分了多少章 / 用的哪条目录规则」） */
-  summary: { format: 'txt' | 'epub' | 'umd'; chapterCount: number; wordCount: number; tocRuleName: string };
+  summary: {
+    format: 'txt' | 'epub' | 'umd' | 'pdf' | 'mobi';
+    chapterCount: number;
+    wordCount: number;
+    tocRuleName: string;
+  };
 }
 
 /** 取小写后缀（含点） */
@@ -252,6 +275,86 @@ export function importLocalBook(
     };
   }
 
+  // ---- pdf（`#212` Step4；服务端只做结构，渲染在前端） ----
+  if (ext === '.pdf') {
+    const parsed = parsePdf(buf);
+    /**
+     * ★ 类型位必须切成 `image | local`（不再叠 `text`）。
+     *
+     * 前端 `bookTypeToKind()` 按「主类型位」反推 `kind`，`image` 优先于 `text`
+     * （见 `utils/user-map.ts`）⇒ 书架这条书会带 `kind: 'image'` ⇒ 阅读器走**漫画通路**
+     * （`.rd-comic` 逐图渲染）。若沿用 txt 的 `text | local`，PDF 会被当成文本书、
+     * 正文按纯文本切行 ⇒ 用户看到一坨乱码。
+     */
+    base.type = BookType.image | BookType.local;
+    base.charset = 'utf-8'; // PDF 结构扫描走 latin1，但书本身的字符集标记无意义，占位即可
+    base.name = parsed.title || fromName.name || fileName;
+    base.author = parsed.author || fromName.author;
+    base.intro = null;
+    base.totalChapterNum = parsed.chapters.length;
+    base.latestChapterTitle = parsed.chapters.at(-1)?.title ?? null;
+    base.durChapterTitle = parsed.chapters[0]?.title ?? null;
+    base.canUpdate = false;
+    // 页数存进 `variable`（前端渲染器要它来算总页/进度；章节行里的 start/end 是单章区间）
+    base.variable = JSON.stringify({ pdfPageCount: parsed.pageCount, pdfPageSize: PDF_PAGE_SIZE });
+
+    const chapters = parsed.chapters.map((c, i) => {
+      const row = emptyShelfChapter(bookUrl, i);
+      row.title = c.title;
+      row.url = `pdf_${i}`; // 上游同款 url
+      // ★ `start`/`end` 复用为**页码区间**（0 基，含头不含尾）——与 txt 的字符偏移、
+      //   epub 的 fragment 一样，都是「定位真相」。正文（渲染）由前端按这个区间做。
+      row.start = c.start;
+      row.end = c.end;
+      row.wordCount = null; // PDF 是图，没有字数概念
+      return row;
+    });
+    return {
+      book: base,
+      chapters,
+      charset: 'utf-8',
+      summary: { format: 'pdf', chapterCount: chapters.length, wordCount: 0, tocRuleName: `${parsed.pageCount} 页` },
+    };
+  }
+
+  // ---- mobi / azw3（`#212` Step4；零依赖自研，见 `mobi.ts`） ----
+  if (ext === '.mobi' || ext === '.azw3') {
+    const parsed = parseMobi(buf);
+    base.type = BookType.text | BookType.local; // 正文是 HTML 文本 ⇒ 与 epub 同类
+    base.charset = parsed.charset; // 'utf-8' 或 'windows-1252'
+    base.name = parsed.title || fromName.name || fileName;
+    base.author = parsed.author || fromName.author;
+    base.intro = parsed.description || null;
+    base.totalChapterNum = parsed.chapters.length;
+    base.latestChapterTitle = parsed.chapters.at(-1)?.title ?? null;
+    base.durChapterTitle = parsed.chapters[0]?.title ?? null;
+    base.canUpdate = false;
+    // 正文用 `url` 定位（KF6 = `filepos:` / KF8 = `kindle:pos:`），和 epub 一样存 `nextUrl` 串
+    base.variable = JSON.stringify({ mobiKind: parsed.kind });
+
+    let totalWords = 0;
+    const chapters = parsed.chapters.map((ch, i) => {
+      const row = emptyShelfChapter(bookUrl, i);
+      row.title = ch.title;
+      row.url = `${i}:${ch.href}`; // 与上游一致：`<章号>:<href>`
+      row.isVolume = ch.isVolume;
+      const wc = ch.wordCount ?? 0;
+      totalWords += wc;
+      row.wordCount = wordCountFormat(wc) || null;
+      const next = parsed.chapters[i + 1];
+      // `skip:` 前缀 = 卷名与下一章同址（上游 KF6/KF8 用同样的手法避免重复取正文）
+      if (next) row.variable = JSON.stringify({ nextUrl: next.isVolume && next.href === ch.href ? `skip:${i + 1}:${next.href}` : `${i + 1}:${next.href}` });
+      return row;
+    });
+    base.wordCount = wordCountFormat(totalWords) || null;
+    return {
+      book: base,
+      chapters,
+      charset: parsed.charset,
+      summary: { format: 'mobi', chapterCount: chapters.length, wordCount: totalWords, tocRuleName: parsed.kind },
+    };
+  }
+
   // ---- epub ----
   const parsed = parseEpub(buf);
   base.charset = 'utf-8';
@@ -332,7 +435,14 @@ export function readLocalBookContent(
   buf: Uint8Array,
   book: Pick<ShelfBook, 'originName' | 'charset' | 'variable'>,
   chapter: Pick<ShelfChapter, 'url' | 'start' | 'end' | 'variable'>,
-  opts: { assetUrl?: (zipPath: string) => string } = {},
+  opts: {
+    assetUrl?: (zipPath: string) => string;
+    /**
+     * `#212` Step4：PDF 某一页 → 可取地址（**唯一实现**由服务端提供）。
+     * 不给时回退成 `pdf-page:<n>` 这样的占位串（便于单测断言，不会当成真地址请求）。
+     */
+    pdfPageUrl?: (page: number) => string;
+  } = {},
 ): { title: string; paragraphs: string[]; html?: string } {
   const ext = extOf(book.originName ?? '');
   const asTxt = (): string[] => {
@@ -371,7 +481,24 @@ export function readLocalBookContent(
     }
     paragraphs = html ? htmlToParagraphs(html) : asEpub();
   } else if (ext === '.umd') paragraphs = asUmd();
-  else if (ext === '.txt') paragraphs = asTxt();
+  // `#212` Step4：PDF 走**图片章**出口（与漫画通路同形）。
+  //   服务端只做**结构**（数页数、切章），把该章覆盖的**页码**算出来（`start`/`end` 就是
+  //   页码区间，见 `importLocalBook`），生成**根相对**的资源地址
+  //   （`/api/local-books/pdf-page?bookUrl=…&page=N`），一张图一个 URL
+  //   ⇒ `paragraphs = [图url, …]`，与漫画通路**完全同形**，前端 `.rd-comic` 分支零改动。
+  //   ⚠️ 渲染位置（与上游不同）：本仓**在前端渲染**（`pdfjs-dist` 画到 `<canvas>`），
+  //   不引 `@napi-rs/canvas` 这类原生模块 —— 那会在 Electron 打包与 Web 自托管两条线上
+  //   都带来额外分发问题。这里的 `pdf-page` 地址由服务端**转交原始 PDF 字节**，前端自己画。
+  else if (ext === '.pdf') {
+    const start = chapter.start ?? 0;
+    const end = chapter.end ?? start;
+    paragraphs = [];
+    for (let p = start; p < end; p++) paragraphs.push(opts.pdfPageUrl ? opts.pdfPageUrl(p) : `pdf-page:${p}`);
+  } else if (ext === '.mobi' || ext === '.azw3') {
+    const r = readMobiContent(buf, chapter.url, nextUrlOf(chapter));
+    if (r.hasImage) html = r.html;
+    paragraphs = html ? htmlToParagraphs(html) : (r.text ? r.text.split(/\r\n|\r|\n/).map((l) => l.trim()).filter((l) => l.length > 0) : []);
+  } else if (ext === '.txt') paragraphs = asTxt();
   else {
     try {
       paragraphs = asTxt();
@@ -385,6 +512,21 @@ export function readLocalBookContent(
     throw new Error(`本章解析不出正文（${ext || '未知格式'}${href ? ` · ${href}` : ''}）—— 文件可能已被移动或损坏`);
   }
   return html ? { title: '', paragraphs, html } : { title: '', paragraphs };
+}
+
+/**
+ * `#212` Step4：从 `variable` 里取回 PDF 页数（前端渲染器要它来算总页 / 进度）。
+ *
+ * 拿不到 / 写坏了都回 `0`（不抛）—— 渲染器按「当前章区间」逐页画，页数只用于显示，
+ * 缺了顶多是进度条不准，不该让整章打不开。
+ */
+export function pdfPageCountOf(book: Pick<ShelfBook, 'variable'>): number {
+  try {
+    const v = JSON.parse(book.variable ?? '{}') as { pdfPageCount?: unknown };
+    return typeof v.pdfPageCount === 'number' && v.pdfPageCount > 0 ? v.pdfPageCount : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /* ---- 转出子模块的公开符号（调用方只 import `local-book` 一处即可） ---- */
@@ -416,6 +558,9 @@ export {
 } from './epub';
 export { DEFAULT_ENABLED_TXT_TOC_RULES, TXT_TOC_RULES, type TxtTocRule } from './toc-rules';
 export { parseUmd, readUmdContent, type ParsedUmd, type ParsedUmdChapter } from './umd';
+// `#212` Step4：PDF（结构解析 — 页数 + 每 10 页一章）与 MOBI/AZW3（PDB 容器 + KF6/KF8）
+export { parsePdf, pdfPageRange, PDF_PAGE_SIZE, type ParsedPdf, type ParsedPdfChapter } from './pdf';
+export { parseMobi, readMobiContent, readMobiCover, type ParsedMobi, type ParsedMobiChapter } from './mobi';
 // `#212` Step3：压缩包批量导入（zip 读取器也从此处对外，供 zip 容器/其他容器复用）
 export {
   importLocalBookArchive,

@@ -24,14 +24,14 @@ const { fileURLToPath } = require('node:url');
  * ------------------------------------------------------------------ */
 
 /**
- * ★ 只登记**引擎真支持**的两种（`#202`：`core/local-book` 认 txt / epub）。
+ * ★ 只登记**引擎真支持**的（`#202` 起 txt / epub；`#212` Step4 起补 pdf / mobi / azw3）。
  *
- * 为什么不多写 umd/pdf/mobi/azw3：文件关联是**系统级承诺** —— 把 pdf 登记进去以后，
- * 用户双击 pdf 会打开阅读、然后拿到一句「暂不支持 pdf」⇒ 比不登记更糟。
- * `#212` 补齐格式时，这里同步加（**只有一处**）。
+ * 为什么每个格式都要「引擎先做出来」才登记：文件关联是**系统级承诺** —— 把没支持的格式
+ * 登记进去，用户双击后会打开阅读、然后拿到一句「暂不支持 X」⇒ 比不登记更糟。
+ * `#212` 后续再加格式时，这里同步加（**只有一处**，见 `notes-desktop.md` §6）。
  */
-const BOOK_EXTS = Object.freeze(['txt', 'epub']);
-const BOOK_FILE_RE = /\.(txt|epub)$/i;
+const BOOK_EXTS = Object.freeze(['txt', 'epub', 'umd', 'pdf', 'mobi', 'azw3']);
+const BOOK_FILE_RE = /\.(txt|epub|umd|pdf|mobi|azw3)$/i;
 
 /** 这个路径看起来是不是一个「阅读支持的本地书文件」 */
 function isBookFile(p) {

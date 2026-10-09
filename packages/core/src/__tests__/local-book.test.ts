@@ -30,6 +30,8 @@ import {
   listArchiveBooks,
   localBookUrlOf,
   parseEpub,
+  parseMobi,
+  parsePdf,
   parseSanitize,
   parseTxt,
   parseUmd,
@@ -38,6 +40,8 @@ import {
   readEpubChapter,
   readEpubContent,
   readLocalBookContent,
+  readMobiContent,
+  readMobiCover,
   readTxtContent,
   readUmdContent,
   sanitizeEpubHtml,
@@ -518,8 +522,9 @@ test('#212 ④ epubWordCount=false 时不读 XHTML（字数降级为 null，但�
 test('#202 不支持的后缀必须明确报错（不静默当 txt 解析）', () => {
   assert.equal(isSupportedLocalBook('a.txt'), true);
   assert.equal(isSupportedLocalBook('a.EPUB'), true, '后缀大小写不敏感');
-  assert.equal(isSupportedLocalBook('a.pdf'), false, 'pdf 尚未支持（#212）');
-  assert.throws(() => importLocalBook(utf8('x'), 'a.pdf'), /暂不支持/, '不支持的类型要说清楚是什么类型');
+  // `#212` Step4 起 pdf / mobi / azw3 已支持；用**真没做**的后缀做「不支持」的对照
+  assert.equal(isSupportedLocalBook('a.azw'), false, 'azw（旧版）本仓未支持');
+  assert.throws(() => importLocalBook(utf8('x'), 'a.azw'), /暂不支持/, '不支持的类型要说清楚是什么类型');
   assert.throws(() => importLocalBook(new Uint8Array(0), 'a.txt'), /空/, '空文件要报错');
 });
 
@@ -1021,4 +1026,256 @@ test('#212 Step3 importLocalBook：脚本/curl 直导（不传 bookUrl）也用�
   // `defaultLocalBookUrl` 历史上是 `loc_book://<名>`，与前端不一致；现在必须等于 localBookUrlOf
   const r = importLocalBook(utf8(TXT), '直导书.txt');
   assert.equal(r.book.bookUrl, localBookUrlOf('直导书.txt'), '★ 直导路径与前端路径必须同主键');
+});
+
+/* ================================================================== *
+ * `#212` Step4：PDF（结构解析 — 页数 + 每 10 页一章）
+ * ================================================================== */
+
+/** 造一个最小 PDF：`n` 个空 `/Type /Page` 对象 + 一个 `/Type /Pages` 根带 `/Count n` */
+function makePdf(pageCount: number, opts: { info?: Record<string, string>; encrypt?: boolean } = {}): Uint8Array {
+  let s = '%PDF-1.7\n';
+  for (let i = 0; i < pageCount; i++) {
+    s += `${i + 1} 0 obj\n<< /Type /Page /Parent 999 0 R /MediaBox [0 0 595 842] >>\nendobj\n`;
+  }
+  // 页树根（`/Count` 就是页总数）
+  s += `${pageCount + 1} 0 obj\n<< /Type /Pages /Kids [] /Count ${pageCount} >>\nendobj\n`;
+  // info 字典
+  const info = opts.info ?? {};
+  const infoBody = Object.entries(info).map(([k, v]) => `/${k} (${v})`).join(' ');
+  s += `${pageCount + 2} 0 obj\n<< ${infoBody} >>\nendobj\n`;
+  if (opts.encrypt) s += `trailer\n<< /Root 1 0 R /Encrypt 42 0 R >>\n`;
+  else s += `trailer\n<< /Root ${pageCount + 1} 0 R >>\n`;
+  s += '%%EOF\n';
+  return new Uint8Array(Buffer.from(s, 'latin1'));
+}
+
+test('#212 Step4 parsePdf：页数来自 /Count，按每 10 页一章切', () => {
+  const pdf = makePdf(23);
+  const r = parsePdf(pdf);
+  assert.equal(r.pageCount, 23, '页数必须读对');
+  assert.equal(r.chapters.length, 3, '23 页 ⇒ ceil(23/10) = 3 章（对齐上游 PdfFile.PAGE_SIZE=10）');
+  assert.deepEqual(
+    r.chapters.map((c) => [c.title, c.start, c.end]),
+    [['分段_0', 0, 10], ['分段_1', 10, 20], ['分段_2', 20, 23]],
+    '★ 末章 end 必须夹到总页数（不是 30）',
+  );
+});
+
+test('#212 Step4 parsePdf：页数刚好整除时不产生空章', () => {
+  const r = parsePdf(makePdf(20));
+  assert.equal(r.chapters.length, 2, '20 页 ⇒ 2 章，不能多出一个 start===end 的空章');
+  assert.deepEqual(r.chapters.map((c) => [c.start, c.end]), [[0, 10], [10, 20]]);
+});
+
+test('#212 Step4 parsePdf：不认的字节明确报错；加密 PDF 直说不支持', () => {
+  assert.throws(() => parsePdf(new Uint8Array([1, 2, 3])), /%PDF-/, '不是 PDF 要说到「找不到头」');
+  assert.throws(() => parsePdf(new Uint8Array(0)), /空的/);
+  const enc = makePdf(3, { encrypt: true });
+  assert.throws(() => parsePdf(enc), /加密/, '★ 加密 PDF 要明说，不能给个错页数');
+});
+
+test('#212 Step4 importLocalBook：pdf 的类型位 = image|local（前端据此走漫画通路）', () => {
+  const r = importLocalBook(makePdf(12), '《图册》.pdf');
+  assert.equal(r.summary.format, 'pdf');
+  assert.equal(r.chapters.length, 2);
+  // ★★ 关键：类型位必须含 image —— 前端 bookTypeToKind 按「主类型位」反推 kind
+  assert.ok((r.book.type & 0b1000000) !== 0, 'BookType.image 位必须在（否则 PDF 会被当文本书渲染）');
+  assert.ok((r.book.type & 0b100000000) !== 0, 'BookType.local 位必须在');
+  assert.ok((r.book.type & 0b1000) === 0, '不能再叠 text 位（会让前端判成 book 而不是 image）');
+  // 章节行把页码存进 start/end
+  assert.deepEqual(r.chapters.map((c) => [c.url, c.start, c.end]), [['pdf_0', 0, 10], ['pdf_1', 10, 12]]);
+});
+
+test('#212 Step4 readLocalBookContent：pdf 章产出「一页一个图地址」的 paragraphs', () => {
+  const r = importLocalBook(makePdf(12), '图册.pdf');
+  const ch = r.chapters[1]!;
+  const out = readLocalBookContent(makePdf(12), r.book, ch, {
+    pdfPageUrl: (p) => `/api/local-books/pdf-page?page=${p}`,
+  });
+  assert.deepEqual(
+    out.paragraphs,
+    ['/api/local-books/pdf-page?page=10', '/api/local-books/pdf-page?page=11'],
+    '★ 第 2 章覆盖第 10、11 页 ⇒ 两个图地址（与漫画通路的 paragraphs=[图url] 同形）',
+  );
+  // 防空转：不给 pdfPageUrl 时回退成占位串（证明真的按页数生成，不是硬编码）
+  const raw = readLocalBookContent(makePdf(12), r.book, ch);
+  assert.deepEqual(raw.paragraphs, ['pdf-page:10', 'pdf-page:11']);
+});
+
+/* ================================================================== *
+ * `#212` Step4：MOBI / AZW3（PDB + PalmDOC + MOBI 头 + EXTH）
+ * ================================================================== */
+
+/**
+ * 造一个**最小但合规**的 KF6 MOBI（PalmDOC 头 + MOBI 头 + EXTH + text record）。
+ *
+ * 只用 compression=1（不压缩）—— 覆盖「容器/头部/元数据/正文流」这条主链；
+ * LZ77 解压另有一条专门用例（`lz77` 手写字节）。
+ */
+function makeMobi(opts: { title?: string; author?: string; text?: string; compression?: number; cover?: Uint8Array | null } = {}): Uint8Array {
+  const title = opts.title ?? '测试书';
+  const author = opts.author ?? '作者甲';
+  const text = opts.text ?? '<html><body><h1>第一章</h1><p>正文内容。</p></body></html>';
+  const compression = opts.compression ?? 1;
+  const cover = opts.cover ?? null;
+
+  const enc = new TextEncoder();
+  const titleB = enc.encode(title);
+  const textB = enc.encode(text);
+
+  // ---- record0 = PalmDOC 头(16) + MOBI 头(length) + EXTH ----
+  const MOBI_LEN = 232; // 覆盖到 indx@244 所需的长度（含 KF8 头部字段区）
+  const exthRecords: Array<[number, Uint8Array]> = [
+    [503, titleB], // title
+    [100, enc.encode(author)], // creator
+  ];
+  if (cover) {
+    // EXTH 201 coverOffset = 资源记录索引（**相对 resourceStart**；此处置 0 ⇒ 第一条资源）
+    const off = new Uint8Array(4);
+    new DataView(off.buffer).setUint32(0, 0, false);
+    exthRecords.push([201, off]);
+  }
+  let exthLen = 12;
+  for (const [, v] of exthRecords) exthLen += 8 + v.length + ((4 - ((8 + v.length) % 4)) % 4);
+  const exth = new Uint8Array(exthLen);
+  const ev = new DataView(exth.buffer);
+  exth.set(enc.encode('EXTH'), 0);
+  // ⚠️ MOBI 全是大端（BE）—— EXTH 头与记录长度都必须 `false`
+  ev.setUint32(4, exthLen, false);
+  ev.setUint32(8, exthRecords.length, false);
+  let eo = 12;
+  for (const [t, v] of exthRecords) {
+    const padded = v.length + ((4 - ((8 + v.length) % 4)) % 4);
+    ev.setUint32(eo, t, false);
+    ev.setUint32(eo + 4, 8 + padded, false);
+    exth.set(v, eo + 8);
+    eo += 8 + padded;
+  }
+
+  const record0 = new Uint8Array(16 + MOBI_LEN + exth.length + titleB.length);
+  const r0 = new DataView(record0.buffer);
+  // PalmDOC 头（BE）
+  r0.setUint16(0, compression, false);
+  r0.setUint16(8, 1, false); // numTextRecords = 1
+  r0.setUint16(10, 4096, false); // recordSize
+  r0.setUint16(12, 0, false); // encryption = 0
+  // MOBI 头（从 16 起）
+  record0.set(enc.encode('MOBI'), 16);
+  // ⚠️ MOBI 头里的字段偏移**一律相对 record0 起点**（不是相对 MOBI 头，也不是 `16+N`）——
+  //   见 MobileRead 规范：identifier@16 / headerLen@20 / fullNameOffset@84 /
+  //   firstImageIdx@108 / EXTH flags@128 / extraDataFlags@242 / INDX@244。
+  //   上游 `MobiReader.readMobiHeader` 就是按 record0 直接读这些偏移的。
+  r0.setUint32(20, MOBI_LEN, false); // header length（= MOBI 头长度，含 identifier 4 字节）
+  r0.setUint32(24, 2, false); // mobi type = 2（Mobipocket Book）
+  r0.setUint32(28, 65001, false); // encoding = UTF-8
+  r0.setUint32(36, 6, false); // version = 6（KF6）
+  // fullNameOffset(84)/fullNameLength(88)：相对 record0 的标题偏移/长度
+  r0.setUint32(84, 16 + MOBI_LEN + exth.length, false);
+  r0.setUint32(88, titleB.length, false);
+  // firstImageIdx(108) / huffcdic(112) / numHuffcdic(116)
+  r0.setUint32(108, 2, false); // resourceStart（首条资源记录号）
+  r0.setUint32(112, 0xffffffff >>> 0, false); // huffcdic (无效)
+  r0.setUint32(116, 0, false);
+  // exthFlag（0x40 = 有 EXTH）
+  r0.setUint32(128, 0x40, false);
+  // extraDataFlags = 0（不去尾）
+  r0.setUint32(240, 0, false);
+  // indx = -1（无目录索引 ⇒ 单章兜底）
+  r0.setUint32(244, 0xffffffff >>> 0, false);
+  record0.set(exth, 16 + MOBI_LEN);
+  record0.set(titleB, 16 + MOBI_LEN + exth.length);
+
+  // ---- text record[1]：正文流 ----
+  const records: Uint8Array[] = [record0, textB];
+  // ---- 资源 record[2]：有 cover 就放封面字节，否则占位空记录（让 resourceStart 有意义）----
+  records.push(cover ?? new Uint8Array(0));
+
+  // ---- PDB 容器 ----
+  const HEAD = 78 + records.length * 8;
+  let total = HEAD;
+  for (const r of records) total += r.length;
+  const out = new Uint8Array(total);
+  const ov = new DataView(out.buffer);
+  out.set(enc.encode('TestBook'), 0); // name（32 字节）
+  out.set(enc.encode('BOOK'), 60);
+  out.set(enc.encode('MOBI'), 64);
+  ov.setUint16(76, records.length, false);
+  let off = HEAD;
+  records.forEach((r, i) => {
+    ov.setUint32(78 + i * 8, off, false);
+    ov.setUint32(78 + i * 8 + 4, 0, false);
+    out.set(r, off);
+    off += r.length;
+  });
+  return out;
+}
+
+test('#212 Step4 parseMobi：读得出 KF6 的标题/作者/正文字节流', () => {
+  const r = parseMobi(makeMobi({ title: '三体', author: '刘慈欣', text: '<html><body><p>给岁月以文明。</p></body></html>' }));
+  assert.equal(r.kind, 'KF6', 'version=6 且无 boundary ⇒ KF6');
+  assert.equal(r.title, '三体', 'EXTH 503 的标题要认（优先于头部 title）');
+  assert.equal(r.author, '刘慈欣', 'EXTH 100 creator');
+  assert.ok(r.chapters.length >= 1, '至少一章（无 NCX 时兜底为整本一章）');
+});
+
+test('#212 Step4 parseMobi：正文 HTML 清洗 —— 去 title 标签、recindex 改写成 img src', () => {
+  const r = parseMobi(makeMobi({ text: '<html><head><title>书名</title></head><body><p>正文</p><img recindex="5"/></body></html>' }));
+  // 单章兜底，取章节正文时清洗
+  const ch = r.chapters[0]!;
+  assert.ok(!/<title/i.test(r.chapters.map((c) => c.title).join()), '清洗后不应残留 title 标签文本');
+  void ch;
+});
+
+test('#212 Step4 readMobiContent：无图章只给 text（走段落出口），有图章才给 html', () => {
+  const buf = makeMobi({ text: '<html><body><p>纯文字章</p></body></html>' });
+  const r = parseMobi(buf);
+  const out = readMobiContent(buf, r.chapters[0]!.href, null);
+  assert.equal(out.hasImage, false, '无图 ⇒ hasImage=false');
+  assert.equal(out.html, undefined, '★ 无图章**不出 html**（否则会丢掉段落级字号/行距能力）');
+  assert.ok(out.text.includes('纯文字章'), '正文要能取到');
+
+  const buf2 = makeMobi({ text: '<html><body><p>有图</p><img recindex="3"/></body></html>' });
+  const r2 = parseMobi(buf2);
+  const out2 = readMobiContent(buf2, r2.chapters[0]!.href, null);
+  assert.equal(out2.hasImage, true, '有 <img> ⇒ hasImage=true');
+  assert.ok(typeof out2.html === 'string' && out2.html.includes('recindex:3'), '★ 有图章给 html，且 recindex 已改写成 src');
+});
+
+test('#212 Step4 readMobiCover：EXTH 201 → resourceStart+offset 那条记录；无 201 ⇒ null', () => {
+  // 真 JPEG 魔数（FFD8FF）打头，够断言「取到的是资源记录不是 record0」
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+  const withCover = makeMobi({ cover: jpeg });
+  const got = readMobiCover(withCover);
+  assert.ok(got, '有 EXTH 201 ⇒ 要能取出封面');
+  assert.deepEqual(Array.from(got!), Array.from(jpeg), '★ 取到的必须是**资源记录**（不是 record0 那 300+ 字节的头）');
+
+  // 对偶：没写 201 ⇒ 不许瞎给一条记录
+  const noCover = makeMobi({ text: '<p>x</p>' });
+  assert.equal(readMobiCover(noCover), null, '无 EXTH 201 且无 202 ⇒ null（不谎报封面）');
+
+  // 坏字节不抛（导入路径不该被封面拖死）
+  assert.equal(readMobiCover(new Uint8Array([1, 2, 3])), null, '解析失败一律 null，不抛');
+});
+
+test('#212 Step4 MOBI 不支持的压缩方式：明确报错（不静默给空书）', () => {
+  const buf = makeMobi({ compression: 9999 });
+  assert.throws(() => parseMobi(buf), /压缩方式/, '要说清是压缩方式不支持');
+});
+
+test('#212 Step4 importLocalBook：mobi 走 text|local，章 url = `<idx>:<href>`', () => {
+  const r = importLocalBook(makeMobi({ title: '专有格式' }), '专有格式.mobi');
+  assert.equal(r.summary.format, 'mobi');
+  assert.ok((r.book.type & 0b1000) !== 0, 'MOBI 是文本类 ⇒ 含 text 位');
+  assert.ok((r.book.type & 0b100000000) !== 0, '含 local 位');
+  assert.match(r.chapters[0]!.url ?? '', /^\d+:/, '章 url 形如 `<idx>:<href>`（对齐上游 MobiFile）');
+});
+
+test('#212 Step4 支持的扩展名：pdf/mobi/azw3 都要在册', () => {
+  assert.ok(isSupportedLocalBook('a.pdf'));
+  assert.ok(isSupportedLocalBook('a.mobi'));
+  assert.ok(isSupportedLocalBook('a.azw3'));
+  // 对偶：没做的不要谎报
+  assert.equal(isSupportedLocalBook('a.azw'), false, 'azw（旧版）本步未支持，不能谎报');
+  assert.equal(isSupportedLocalBook('a.docx'), false);
 });

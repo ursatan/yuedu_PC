@@ -25,15 +25,18 @@ const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
 
 /* ---------------- 后缀 ---------------- */
 
-test('isBookFile：认 txt / epub（不分大小写），不认引擎没实现的格式', () => {
-  for (const p of ['a.txt', 'A.TXT', 'D:\\books\\三体.epub', '/x/y.EPUB', 'no-ext-but-.txt']) {
+test('isBookFile：认 txt/epub/umd/pdf/mobi/azw3（不分大小写），不认引擎没实现的格式', () => {
+  for (const p of [
+    'a.txt', 'A.TXT', 'D:\\books\\三体.epub', '/x/y.EPUB',
+    'a.umd', 'a.pdf', 'a.mobi', 'a.azw3',
+  ]) {
     assert.equal(isBookFile(p), true, `${p} 应被认作本地书`);
   }
-  // 上游/后续格式（`#212`）没做 ⇒ 现在**不能**假装支持（否则双击后只会得到「暂不支持」）
-  for (const p of ['a.pdf', 'a.umd', 'a.mobi', 'a.azw3', 'a.txt.bak', 'txt', 123, null, undefined]) {
+  // `#212` Step4 起上列格式引擎都做了；用**真没做**的后缀做对照，别谎报
+  for (const p of ['a.azw', 'a.docx', 'a.txt.bak', 'txt', 123, null, undefined]) {
     assert.equal(isBookFile(p), false, `${String(p)} 不应被认作本地书`);
   }
-  assert.deepEqual([...BOOK_EXTS], ['txt', 'epub']);
+  assert.deepEqual([...BOOK_EXTS], ['txt', 'epub', 'umd', 'pdf', 'mobi', 'azw3']);
 });
 
 /* ---------------- 快捷键 ---------------- */
@@ -123,7 +126,9 @@ test('bookFilesFromArgv：开发态 / 打包态 / 带开关 三种形态通吃',
   // 多个文件 + 去重
   assert.deepEqual(bookFilesFromArgv(['x', 'a.txt', 'a.txt', 'b.epub'], yes), ['a.txt', 'b.epub']);
   // 非书文件 / 不存在 / 空
-  assert.deepEqual(bookFilesFromArgv(['x', '.', 'a.pdf'], yes), []);
+  assert.deepEqual(bookFilesFromArgv(['x', '.', 'a.docx'], yes), [], 'docx 不是本地书');
+  // `#212` Step4：pdf/mobi/azw3 现在也认
+  assert.deepEqual(bookFilesFromArgv(['x', '.', 'd.pdf'], yes), ['d.pdf']);
   assert.deepEqual(bookFilesFromArgv(['x', 'a.txt'], () => false), [], '文件不存在时不能假装要打开它');
   assert.deepEqual(bookFilesFromArgv([], yes), []);
   assert.deepEqual(bookFilesFromArgv(null, yes), []);
@@ -154,8 +159,9 @@ test('planFileAssoc：install 覆盖四类键（Applications / SupportedTypes / 
   assert.ok(keys.some((k) => k.endsWith('\\SupportedTypes')));
   assert.ok(keys.some((k) => k === 'HKCU\\Software\\Classes\\.txt\\OpenWithProgids'));
   assert.ok(keys.some((k) => k === 'HKCU\\Software\\Classes\\.epub\\OpenWithProgids'));
+  assert.ok(keys.some((k) => k === 'HKCU\\Software\\Classes\\.pdf\\OpenWithProgids'));
   assert.ok(keys.some((k) => k === 'HKCU\\Software\\Classes\\YueDu.txt\\shell\\open\\command'));
-  assert.deepEqual(PLAN.progIds, ['YueDu.txt', 'YueDu.epub']);
+  assert.deepEqual(PLAN.progIds, ['YueDu.txt', 'YueDu.epub', 'YueDu.umd', 'YueDu.pdf', 'YueDu.mobi', 'YueDu.azw3']);
 });
 
 test('planFileAssoc：打开命令带引号（路径有空格才不会把参数切碎）', () => {
@@ -170,7 +176,14 @@ test('planFileAssoc：★ 卸载只拆自己搭的 —— 不删 OpenWithProgids
   assert.ok(!delKeys.some((k) => /OpenWithProgids$/i.test(k)), 'OpenWithProgids 是共享键，只能删自己的值');
   assert.deepEqual(
     PLAN.uninstall.filter((o) => o.op === 'delValue').map((o) => `${o.key}|${o.name}`).sort(),
-    ['HKCU\\Software\\Classes\\.epub\\OpenWithProgids|YueDu.epub', 'HKCU\\Software\\Classes\\.txt\\OpenWithProgids|YueDu.txt'],
+    [
+      'HKCU\\Software\\Classes\\.azw3\\OpenWithProgids|YueDu.azw3',
+      'HKCU\\Software\\Classes\\.epub\\OpenWithProgids|YueDu.epub',
+      'HKCU\\Software\\Classes\\.mobi\\OpenWithProgids|YueDu.mobi',
+      'HKCU\\Software\\Classes\\.pdf\\OpenWithProgids|YueDu.pdf',
+      'HKCU\\Software\\Classes\\.txt\\OpenWithProgids|YueDu.txt',
+      'HKCU\\Software\\Classes\\.umd\\OpenWithProgids|YueDu.umd',
+    ],
   );
   // 对偶：install 写进去的每一个 OpenWithProgids 值，uninstall 都有对应的删除
   for (const add of PLAN.install.filter((o) => o.key.endsWith('OpenWithProgids'))) {

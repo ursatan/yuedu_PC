@@ -30,6 +30,7 @@
     "hls.js": "^1.7.2",
     "js-beautify": "^2.0.3",
     "opencc-js": "^1.4.2",
+    "pdfjs-dist": "5.4.624",
     "pinia": "^2.1.0",
     "vue": "^3.4.0",
     "vue-router": "^5.3.1"

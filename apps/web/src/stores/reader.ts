@@ -2069,6 +2069,13 @@ export const useReaderStore = defineStore('reader', () => {
       title: book?.title ?? '',
       ...(book?.author ? { author: book.author } : {}),
       ...(book?.cover ? { cover: book.cover } : {}),
+      /**
+       * ★ `#212` Step4：`kind` 必须透传 —— 阅读器的 `isComic` / `isPdfChapter` 都读
+       *   `detail.kind`。PDF 的书架条目 `kind='image'`（由契约 `bookTypeToKind(type)` 得出），
+       *   这里漏掉 ⇒ 正文取回来一堆 `/api/local-books/pdf-page` 地址却没人认得
+       *   ⇒ 落进段落分支显示成一串 URL 文本。
+       */
+      ...(book?.kind ? { kind: book.kind } : {}),
       chapters: rows.map((c) => ({ title: c.title, payload: localChapterId(c.index) })),
     } as ReaderDetail;
   }

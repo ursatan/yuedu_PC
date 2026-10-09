@@ -33,6 +33,7 @@ import {
   readEntryBy,
   readEpubAsset,
   readLocalBookContent,
+  readMobiCover,
   fileNameFromLocalBookUrl,
 } from '@yuedu/core';
 import type { LocalBookImport, UnifiedDetail } from '@yuedu/core';
@@ -1093,6 +1094,27 @@ async function persistLocalBook(
     }
   }
 
+  /**
+   * `#212` Step4：MOBI/AZW3 的封面（EXTH `coverOffset` 指向的资源记录）。
+   *
+   * 与 epub 同一套落点策略（源封面 ⇒ `coverUrl`，独立 blob key，失败不阻断）。
+   * ⚠️ 封面字节可能就是 JPEG/PNG/GIF，但 MOBI 不记扩展名 ⇒ 用**魔数**猜 MIME
+   *   （猜不出就 `application/octet-stream`，至少不谎报成图片让 `<img>` 报错）。
+   */
+  const ext4 = extOf(fileName);
+  if ((ext4 === '.mobi' || ext4 === '.azw3') && !existing?.customCoverUrl) {
+    try {
+      const cover = readMobiCover(bytes);
+      if (cover && cover.length) {
+        const key = localCoverBlobKey(parsed.book.bookUrl);
+        blobStore.put(key, cover, mimeOfImageMagic(cover));
+        parsed.book.coverUrl = `/api/blobs/${encodeURIComponent(key)}`;
+      }
+    } catch (e) {
+      console.warn(`[local-book] 抽 mobi 封面失败（不影响导入）${fileName}：${String(e instanceof Error ? e.message : e)}`);
+    }
+  }
+
   const books = await store.listBooks();
   if (existing) {
     parsed.book.order = existing.order;
@@ -1327,6 +1349,15 @@ app.get<{ Querystring: { bookUrl?: string; index?: string } }>('/api/local-books
      */
     const r = readLocalBookContent(buf, book, chapter, {
       assetUrl: (zipPath) => localBookAssetUrl(bookUrl, zipPath),
+      /**
+       * `#212` Step4：PDF 章的「一页一个地址」。
+       *
+       * 前端渲染器（`pdfjs-dist`）从 `/api/local-books/file` 取整本 PDF，再按这里的
+       * 页码逐页画 → 本地址只用来告诉前端「本章要看第几页」，带 `#page=N` 便于定位。
+       * 用**页号**而不是页区间：`paragraphs` 数组的每一项就是一张图，
+       * 与漫画通路一模一样（前端 `.rd-comic` 分支不用改）。
+       */
+      pdfPageUrl: (page) => localBookPdfPageUrl(bookUrl, page),
     });
     return {
       title: chapter.title,
@@ -1349,6 +1380,18 @@ app.get<{ Querystring: { bookUrl?: string; index?: string } }>('/api/local-books
  */
 function localBookAssetUrl(bookUrl: string, zipPath: string): string {
   return `/api/local-books/asset?bookUrl=${encodeURIComponent(bookUrl)}&path=${encodeURIComponent(zipPath)}`;
+}
+
+/**
+ * `#212` Step4：PDF 某一页的**标记地址**（唯一实现 —— 生成侧与前端识别侧共用这个前缀）。
+ *
+ * ⚠️ 这**不是一个真图片地址**：它只是让「本章要看哪一页」跟着段落数组走。
+ * 前端 `ReaderOverlay` 见到 `paragraphs` 里全是这个前缀 ⇒ 交给 `PdfPages` 渲染器
+ * （它用 `pdfjs-dist` 从 `/api/local-books/file` 拉整本 PDF、按页号画 canvas）。
+ * 之所以不直接给一页一个「服务端渲好的图」，见 `core/local-book/pdf.ts` 顶部注释。
+ */
+function localBookPdfPageUrl(bookUrl: string, page: number): string {
+  return `/api/local-books/pdf-page?bookUrl=${encodeURIComponent(bookUrl)}&page=${page}`;
 }
 
 /** 取小写扩展名（含点）；无扩展名返回空串 */
@@ -1419,9 +1462,89 @@ app.get<{ Querystring: { bookUrl?: string; path?: string } }>('/api/local-books/
   }
 });
 
+/**
+ * `#212` Step4：PDF 页数据的取数端点。
+ *
+ * ## 为什么是「转交原始 PDF 字节」而不是「服务端渲染成图」
+ * 见 `core/local-book/pdf.ts` 顶部注释：Node 侧没有免原生依赖的 PDF 渲染器。
+ * 本仓的选择是**前端渲染**（`pdfjs-dist` 画到 `<canvas>`），所以这里只把**整本 PDF**
+ * 以 `application/pdf` 发给前端（带 ETag / 强缓存，一本 PDF 只下一次），
+ * 前端拿到后用 `?page=N` 对应的页自己画。
+ *
+ * ## 与 `asset` 端点的分工
+ * `asset` 服务 epub **zip 内的单个资源**（每次给一个小文件）；
+ * 本端点服务 PDF **整本文件**（前端要随机访问任意页 ⇒ 必须自己拿到全文）。
+ * 两者都复用同一套「文件名反推 → 越界校验 → 存在性」逻辑。
+ */
+app.get<{ Querystring: { bookUrl?: string } }>('/api/local-books/file', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const bookUrl = req.query?.bookUrl ?? '';
+  if (!bookUrl) return reply.code(400).send({ error: 'BOOK_REQUIRED', detail: '需要 bookUrl' });
+  const book = await store.getBook(bookUrl);
+  if (!book) return reply.code(404).send({ error: 'BOOK_NOT_FOUND', bookUrl });
+  const fileName = book.originName || fileNameFromLocalBookUrl(bookUrl);
+  if (!fileName) {
+    return reply.code(410).send({ error: 'LOCAL_FILE_NAME_UNKNOWN', detail: '记录里没有文件名（重新导入一次即可）', bookUrl });
+  }
+  let filePath = '';
+  try {
+    filePath = localBookPath(fileName);
+  } catch (e) {
+    return reply.code(410).send({ error: 'LOCAL_FILE_NAME_INVALID', detail: `文件名不合法：${String(e instanceof Error ? e.message : e)}`, fileName });
+  }
+  if (!fs.existsSync(filePath)) {
+    return reply.code(410).send({ error: 'FILE_MISSING', detail: `本地文件已不在：${fileName}`, fileName });
+  }
+  try {
+    const stat = fs.statSync(filePath);
+    // ETag = 文件大小 + 修改时间：文件不变则浏览器 304，翻章不重复下载
+    const etag = `"${stat.size}-${Math.round(stat.mtimeMs)}"`;
+    if (req.headers['if-none-match'] === etag) return reply.code(304).send();
+    const buf = fs.readFileSync(filePath);
+    return reply
+      .header('content-type', mimeOfLocalFile(fileName))
+      .header('etag', etag)
+      // 本地书文件是**用户自己的书**，只给私有缓存（不同设备/不同用户目录可能不同）
+      .header('cache-control', 'private, max-age=86400')
+      .send(buf);
+  } catch (e) {
+    const msg = String(e instanceof Error ? e.message : e);
+    console.error(`[local-book] 取文件失败 ${fileName}：${msg}`);
+    return reply.code(500).send({ error: 'LOCAL_BOOK_FILE_FAILED', detail: msg, fileName });
+  }
+});
+
+/** 本地书整文件的 Content-Type（按后缀；`file` 端点用） */
+function mimeOfLocalFile(name: string): string {
+  const map: Record<string, string> = {
+    '.pdf': 'application/pdf',
+    '.mobi': 'application/x-mobipocket-ebook',
+    '.azw3': 'application/vnd.amazon.ebook',
+    '.epub': 'application/epub+zip',
+    '.txt': 'text/plain; charset=utf-8',
+    '.umd': 'application/octet-stream',
+  };
+  return map[extOf(name)] ?? 'application/octet-stream';
+}
+
+/**
+ * 按**魔数**猜图片 MIME（MOBI 封面字节没有扩展名可依）。
+ * 猜不出返回 `application/octet-stream`（不谎报成图片 —— 谎报会让 `<img>` 静默失败）。
+ */
+function mimeOfImageMagic(b: Uint8Array): string {
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
+  if (b.length >= 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return 'image/gif';
+  if (b.length >= 12 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
+  if (b.length >= 2 && b[0] === 0x42 && b[1] === 0x4d) return 'image/bmp';
+  return 'application/octet-stream';
+}
+
 /** 内嵌资源的 Content-Type（按扩展名；未知一律 `application/octet-stream`，不猜） */
 function mimeOfAsset(p: string): string {
-  const ext = extOf(p);  const map: Record<string, string> = {
+  const ext = extOf(p);
+  const map: Record<string, string> = {
     '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg',
     '.png': 'image/png',
