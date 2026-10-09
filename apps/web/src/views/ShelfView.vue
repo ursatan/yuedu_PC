@@ -20,7 +20,7 @@ import { useDownloadsStore } from '../stores/downloads';
 // `#209`：主键式子抽到 `utils/local-book-key.ts`（双击打开也要用它，**不许抄第二份**）
 import { localBookUrlOf } from '../utils/local-book-key';
 import { encodeItemKey } from '../utils/user-map';
-import { importLocalBookFile } from '../user-data';
+import { importLocalBookArchive, importLocalBookFile } from '../user-data';
 import {
   BOOK_SORT_OPTIONS, SHELF_ALL, SHELF_UNGROUPED, bookSortLabel, isInGroup, isUngrouped,
   resolveBookSort, sortBooks, type ShelfGroup,
@@ -140,6 +140,11 @@ function clearPendingFiles(): void {
  *
  * 归组用的主键与导入时传给服务端的 `bookUrl` 是**同一个式子**（`encodeItemKey(b.key)`），
  * 所以匹配不会错位；`groupId <= 0`（未分组）时跳过归组。
+ *
+ * `#212` Step3：`.zip` 走**批量导入**端点（服务端一次收包、内部逐本落库）。
+ * ⚠️ 包内每本书的主键由**服务端**按包内文件名算（前端不自己解 zip、预知不了），
+ *    所以归组不能用上面那套「前端预算主键」的式子，而要用**服务端回执里的 `bookUrl`**
+ *    （与单本导入「前端算好传进去」正好相反，别照抄单本的写法）。
  */
 async function onImportConfirm(groupId: number): Promise<void> {
   const files = pendingLocalFiles.value.slice();
@@ -156,11 +161,27 @@ async function onImportConfirm(groupId: number): Promise<void> {
   const urls = new Set<string>();
   for (const f of files) {
     try {
-      const url = localBookUrlOf(f.name);
-      // `#234`：只有用户**显式选了**编码才传；留空 = 自动探测（保持原行为）
-      const r = await importLocalBookFile(f, url, localCharset.value || undefined);
-      urls.add(url);
-      ok.push(`${r.book.name || f.name} · ${r.chapterCount} 章${r.summary?.tocRuleName ? `（${r.summary.tocRuleName}）` : ''}`);
+      if (/\.zip$/i.test(f.name)) {
+        // ---- zip 压缩包：一次请求，服务端内部逐本导 ----
+        const r = await importLocalBookArchive(f, localCharset.value || undefined);
+        for (const it of r.items) {
+          if (it.ok) {
+            const label = `${it.name || it.entry} · ${it.chapterCount ?? 0} 章${it.format ? `（${it.format}）` : ''}`;
+            ok.push(label);
+            // 归组用服务端回执的 bookUrl（前端算不出包内主键）
+            if (it.bookUrl) urls.add(it.bookUrl);
+          } else {
+            bad.push(`${it.entry}：${it.error || '未知错误'}`);
+          }
+        }
+      } else {
+        // ---- 单个书文件：既有路径（前端算主键由服务端存，与打开时对称）----
+        const url = localBookUrlOf(f.name);
+        // `#234`：只有用户**显式选了**编码才传；留空 = 自动探测（保持原行为）
+        const r = await importLocalBookFile(f, url, localCharset.value || undefined);
+        urls.add(url);
+        ok.push(`${r.book.name || f.name} · ${r.chapterCount} 章${r.summary?.tocRuleName ? `（${r.summary.tocRuleName}）` : ''}`);
+      }
     } catch (err) {
       bad.push(`${f.name}：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -180,7 +201,12 @@ async function onImportConfirm(groupId: number): Promise<void> {
   localImportResult.value = { ok, bad };
   if (ok.length) toast(`已导入 ${ok.length} 本本地书${groupId > 0 ? '，并归入所选分组' : ''}`);
   // 失败**逐条说明原因**；tip 里也留一份（toast 会被下一条顶掉，长原因留不住）
-  if (bad.length) toast(`有 ${bad.length} 个文件没能导入：${bad.join('；')}`, 'warn', 12000);
+  // ⚠️ zip 里可能几十本失败 ⇒ toast 里的明细**截断**（完整清单在上面的 tip 里，可逐条看）
+  if (bad.length) {
+    const shown = bad.slice(0, 5).join('；');
+    const more = bad.length > 5 ? `……等共 ${bad.length} 个` : '';
+    toast(`有 ${bad.length} 个文件没能导入：${shown}${more}`, 'warn', 12000);
+  }
 }
 
 /** 分组管理浮层 / 新建分组对话框 */
@@ -764,12 +790,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
     <AddToShelfDialog
       v-if="importOpen"
       title="导入本地书" confirm-text="导入"
-      :book-title="pendingLocalFiles.length ? `已选 ${pendingLocalFiles.length} 个文件` : '支持 txt / epub / umd，可多选'"
+      :book-title="pendingLocalFiles.length ? `已选 ${pendingLocalFiles.length} 个文件` : '支持 txt / epub / umd；也可选 .zip 压缩包批量导入'"
       @confirm="onImportConfirm" @close="importOpen = false"
     >
       <template #extra>
         <input
-          ref="localFileInput" type="file" accept=".txt,.epub,.umd,text/plain,application/epub+zip" multiple
+          ref="localFileInput" type="file" accept=".txt,.epub,.umd,.zip,text/plain,application/epub+zip,application/zip" multiple
           style="display: none" @change="onLocalBookPicked"
         />
         <div class="imp-head">
@@ -790,6 +816,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           </select>
         </label>
         <p class="imp-hint">先挑文件，再选下面的分组；点「导入」后才会真正上传。同名文件重复导入＝更新（阅读进度保留）。<br />
+          .zip 压缩包会被服务端解包，把里面的 txt / epub / umd **逐本导入**（会递归子目录）；包内每本书按**文件名**入库。<br />
           导入后若发现**整本乱码**，取消勾选「自动识别」→ 选对应编码 → 重新导入（同名文件会覆盖，阅读进度保留）。</p>
       </template>
     </AddToShelfDialog>

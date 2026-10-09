@@ -25,11 +25,15 @@ import {
   normaliseCharset,
   htmlToParagraphs,
   importLocalBook,
+  importLocalBookArchive,
   isSupportedLocalBook,
+  listArchiveBooks,
+  localBookUrlOf,
   parseEpub,
   parseSanitize,
   parseTxt,
   parseUmd,
+  readCentralDirectory,
   readEpubAsset,
   readEpubChapter,
   readEpubContent,
@@ -440,7 +444,12 @@ test('#202 HTML → 段落：块级断开、script/style/注音剔除', () => {
 
 test('#202 importLocalBook：txt 装配出的书与目录行可用于直接入库', () => {
   const r = importLocalBook(utf8(TXT), '《测试书》作者：某人.txt');
-  assert.equal(r.book.bookUrl, 'loc_book://《测试书》作者：某人.txt', 'bookUrl 用前缀与网络书隔开');
+  // ★ `#212` Step3：主键改为**契约层唯一算法**（`localBookUrlOf`）。
+  //   旧断言锁的是 `loc_book://<名>` —— 那是**与前端不一致的缺陷形态**（前端算的是
+  //   `encodeItemKey(itemKey('loc_book',{fileName}))`）⇒ 走这条路的书前端会判成「不在书架」。
+  //   这里改为断言「前缀与网络书隔开 + 与 localBookUrlOf 完全一致」。
+  assert.equal(r.book.bookUrl, localBookUrlOf('《测试书》作者：某人.txt'), 'bookUrl 必须与前端主键算法一致');
+  assert.ok(r.book.bookUrl.startsWith('loc_book'), 'bookUrl 用前缀与网络书隔开');
   assert.equal(r.book.origin, 'loc_book', 'origin 必须是 LOCAL_TAG');
   assert.equal(r.book.name, '测试书', '书名从文件名解析');
   assert.equal(r.book.author, '某人');
@@ -900,4 +909,116 @@ test('#212 Step2 parseEpub 的 coverHref 指向真实资源（`#212` ① 只记�
   assert.equal(e.coverHref, 'OEBPS/Images/c.jpg', 'OPF 里 properties=cover-image 的项要认出来');
   const cover = readEpubAsset(buf, e.coverHref!);
   assert.ok(cover && cover.length === PNG_1PX.length, '封面字节要能取出');
+});
+
+/* ================================================================== *
+ * `#212` Step3：压缩包批量导入（zip 容器）
+ * ================================================================== */
+
+/** 把若干「书文件」打成 zip：`makeZip` 的内容既可是字符串（txt）也可是字节（epub） */
+function archiveWith(entries: Array<[string, string | Uint8Array]>): Uint8Array {
+  return makeZip(entries);
+}
+
+test('#212 Step3 listArchiveBooks：只挑出可导入的书，递归子目录、跳过垃圾', () => {
+  const zip = archiveWith([
+    ['readme.md', '# 不是书'],
+    ['小说/《甲书》.txt', TXT],
+    ['小说/子层/乙书.epub', sampleEpub()],
+    ['漫画/看图.zip', 'PK'], // 嵌套压缩包不是支持的本地书（.zip 不在白名单）
+    ['__MACOSX/._甲书.txt', 'junk'],
+    ['小说/.DS_Store', 'junk'],
+    ['小说/._乙书.epub', 'junk'],
+    ['目录项/', ''], // 目录项（以 / 结尾）
+  ]);
+  const books = listArchiveBooks(zip);
+  const names = books.map((b) => b.name);
+  assert.deepEqual(names, ['《甲书》.txt', '乙书.epub'], '★ 递归子目录 + 跳过 mac 垃圾；入口顺序保持 zip 内顺序');
+  assert.deepEqual(
+    books.map((b) => b.entry),
+    ['小说/《甲书》.txt', '小说/子层/乙书.epub'],
+    'entry 必须是 zip 内**完整路径**（解压要用它取字节）',
+  );
+});
+
+test('#212 Step3 importLocalBookArchive：一个包里的 txt 与 epub 都能装配出来', () => {
+  const zip = archiveWith([
+    ['甲书.txt', TXT],
+    ['乙书.epub', sampleEpub()],
+  ]);
+  const r = importLocalBookArchive(zip, { epubWordCount: false });
+  assert.equal(r.ok, 2, '两本都要成功');
+  assert.equal(r.failed, 0);
+  assert.equal(r.skipped, 0);
+  const formats = r.items.map((it) => it.book!.summary.format).sort();
+  assert.deepEqual(formats, ['epub', 'txt'], '两种格式都要认出来');
+  // 每本书的 bookUrl 都从**自己的文件名**算（不会互相串）
+  const urls = r.items.map((it) => it.book!.book.bookUrl);
+  assert.equal(new Set(urls).size, 2, '两本的 bookUrl 必须不同');
+});
+
+test('#212 Step3 importLocalBookArchive：坏条目**不中断整包**，逐条带原因', () => {
+  const zip = archiveWith([
+    ['好的.txt', TXT],
+    ['坏的.epub', '不是 epub 的字节'], // 找不到中央目录？不 —— 这是外层 zip 的条目，内容本身是垃圾
+    ['也好的.epub', sampleEpub()],
+  ]);
+  const r = importLocalBookArchive(zip, { epubWordCount: false });
+  assert.equal(r.ok, 2, '好的两本必须导进去（一个坏的不该拖垮整包）');
+  assert.equal(r.failed, 1, '坏的计一次失败');
+  const bad = r.items.find((it) => it.error);
+  assert.ok(bad, '失败条目要留在结果里');
+  assert.equal(bad!.entry, '坏的.epub', '失败项要指出是哪个条目');
+  assert.ok((bad!.error ?? '').length > 0, '★ 失败必须带原因（铁律 3），不能只记个布尔');
+});
+
+test('#212 Step3 importLocalBookArchive：maxBooks 超出时标记 skipped 而非静默丢弃', () => {
+  const zip = archiveWith([
+    ['a.txt', TXT],
+    ['b.txt', TXT],
+    ['c.txt', TXT],
+  ]);
+  const r = importLocalBookArchive(zip, { maxBooks: 2, epubWordCount: false });
+  assert.equal(r.ok, 2);
+  assert.equal(r.skipped, 1, '★ 被跳过的必须报数（否则用户以为都导进去了）');
+  assert.equal(r.failed, 0, '跳过 ≠ 失败');
+});
+
+test('#212 Step3 readCentralDirectory：ZIP64 明确报错（不静默当普通 zip 读成空）', () => {
+  // 伪造一个带 ZIP64 哨兵的 EOCD（count=0xffff）+ 紧跟 ZIP64 locator 签名
+  const buf = new Uint8Array(64);
+  const dv = new DataView(buf.buffer);
+  const eocd = 30;
+  dv.setUint32(eocd, 0x06054b50, true);
+  dv.setUint16(eocd + 10, 0xffff, true); // count 溢出哨兵
+  dv.setUint32(eocd + 16, 0, true);
+  dv.setUint32(eocd + 20, 0x07064b50, true); // ZIP64 EOCD locator
+  assert.throws(() => readCentralDirectory(buf), /ZIP64/, '要直说是 ZIP64，别给一句「中央目录为空」');
+});
+
+test('#212 Step3 主键一致性：zip 内书的 bookUrl 必须与「按文件名算的前端主键」完全相同', () => {
+  /**
+   * ★★ 这是本步**最重要**的判据。
+   *
+   * 压缩包批量导入在**服务端**发生，而前端打开书时用 `localBookUrlOf(文件名)` 算 key
+   * 去书架里找。若服务端用了别的式子（历史上是 `loc_book://<名>`），前端就找不到
+   * ⇒ 表现成「导进去了但打不开 / 不在书架」。这里锁死两条路算出同一个值。
+   */
+  const zip = archiveWith([
+    ['书库/三体.txt', TXT],
+    ['书库/球状闪电.epub', sampleEpub()],
+  ]);
+  const r = importLocalBookArchive(zip, { epubWordCount: false });
+  assert.equal(r.ok, 2);
+  const byName = new Map(r.items.map((it) => [it.book!.book.originName, it.book!.book.bookUrl]));
+  assert.equal(byName.get('三体.txt'), localBookUrlOf('三体.txt'), '★ 服务端主键必须 = 前端 localBookUrlOf(文件名)');
+  assert.equal(byName.get('球状闪电.epub'), localBookUrlOf('球状闪电.epub'), 'epub 同理');
+  // 对偶：两个不同文件名必须算出不同主键（否则两本书会互相覆盖）
+  assert.notEqual(byName.get('三体.txt'), byName.get('球状闪电.epub'));
+});
+
+test('#212 Step3 importLocalBook：脚本/curl 直导（不传 bookUrl）也用同一主键算法', () => {
+  // `defaultLocalBookUrl` 历史上是 `loc_book://<名>`，与前端不一致；现在必须等于 localBookUrlOf
+  const r = importLocalBook(utf8(TXT), '直导书.txt');
+  assert.equal(r.book.bookUrl, localBookUrlOf('直导书.txt'), '★ 直导路径与前端路径必须同主键');
 });

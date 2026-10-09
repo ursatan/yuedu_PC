@@ -23,6 +23,7 @@ import {
   BookType,
   LOCAL_TAG,
   localBookPayload,
+  localBookUrlOf,
   emptyShelfBook,
   emptyShelfChapter,
   type ShelfBook,
@@ -46,9 +47,16 @@ export const LOCAL_BOOK_URL_PREFIX = 'loc_book://';
 /** 本仓支持的本地书后缀（上游 `AppPattern.bookFileRegex` 另含 pdf/mobi/azw3/azw，见 `#212`） */
 export const SUPPORTED_LOCAL_BOOK_EXT = ['.txt', '.epub', '.umd'];
 
-/** 本地书默认的 `bookUrl`（前端不传 `bookUrl` 时用；正常路径由前端传它自己算好的） */
+/**
+ * 本地书主键（`bookUrl`）。**唯一实现 = 契约层的 {@link localBookUrlOf}**（`#212` Step3 下沉）。
+ *
+ * ⚠️ 历史遗留：早期这里返回 `loc_book://<文件名>`，与前端算的
+ * `encodeItemKey(itemKey('loc_book', {fileName}))` **不是同一个式子** ⇒ 走这条路（脚本/curl
+ * 直导、压缩包批量导入）进来的书，前端会判成「不在书架」。现在改为调用契约函数，
+ * 两条路统一。`fileNameFromLocalBookUrl()` 仍保留对老形态 `loc_book://` 的兼容。
+ */
 export function defaultLocalBookUrl(fileName: string): string {
-  return LOCAL_BOOK_URL_PREFIX + fileName;
+  return localBookUrlOf(fileName);
 }
 
 /**
@@ -408,3 +416,14 @@ export {
 } from './epub';
 export { DEFAULT_ENABLED_TXT_TOC_RULES, TXT_TOC_RULES, type TxtTocRule } from './toc-rules';
 export { parseUmd, readUmdContent, type ParsedUmd, type ParsedUmdChapter } from './umd';
+// `#212` Step3：压缩包批量导入（zip 读取器也从此处对外，供 zip 容器/其他容器复用）
+export {
+  importLocalBookArchive,
+  listArchiveBooks,
+  type ArchiveImportOptions,
+  type ArchiveImportResult,
+  type ArchiveItemResult,
+} from './archive';
+export { readCentralDirectory, readEntryBy, type ZipArchive, type ZipEntry } from './zip';
+// 主键算法（唯一实现在 contract）——从本地书入口再导出，调用方不必知道它住在 contract
+export { localBookUrlOf, encodeItemKey, localBookItemKey } from '../contract/user-data';

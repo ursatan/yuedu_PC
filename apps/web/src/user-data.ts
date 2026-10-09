@@ -335,6 +335,41 @@ export async function importLocalBookFile(
 }
 
 /**
+ * 批量导入：上传一个 **zip 压缩包**，由服务端把里面的书逐本导进书架（`#212` Step3）。
+ *
+ * ⚠️ 与 `importLocalBookFile` 的差别：**前端不算 bookUrl**。压缩包内每本书的主键由
+ * 服务端按**包内文件名**（`importLocalBook` 的 `defaultLocalBookUrl`）算 —— 前端拿不到
+ * 包内文件名（不自己解 zip），也就无法预知主键。这与单本导入「前端算好 bookUrl 传进来」
+ * 不同，所以**归组不能靠预知主键**：导入后按「服务端返回的 bookUrl」归组（见 ShelfView）。
+ *
+ * 返回每本的成败（`items`），让界面能逐条说明哪个条目失败了。
+ */
+export async function importLocalBookArchive(
+  file: File,
+  charset?: string,
+): Promise<{ ok: number; failed: number; total: number; items: Array<{ entry: string; name?: string; ok: boolean; error?: string; chapterCount?: number; format?: string; bookUrl?: string }> }> {
+  const headers: Record<string, string> = {
+    'content-type': 'application/octet-stream',
+    'x-file-name': encodeURIComponent(file.name),
+  };
+  if (charset) headers['x-book-charset'] = charset;
+  const r = await fetch('/api/local-books/import-archive', { method: 'POST', headers, body: file });
+  const text = await r.text();
+  let j: unknown = null;
+  try {
+    j = text ? JSON.parse(text) : null;
+  } catch {
+    j = text;
+  }
+  if (!r.ok) {
+    if (isMissingRoute(j, r.status)) throw new Error(ROUTE_MISSING_HINT);
+    const o = j as { error?: string; detail?: string } | null;
+    throw new Error(o?.detail || o?.error || `压缩包导入失败（HTTP ${r.status}）`);
+  }
+  return j as never;
+}
+
+/**
  * 取本地书某一章的正文（服务端从原文件按偏移/章节现取）。
  *
  * ★★ **不能用 `req()`** —— 它会拼 `BASE = '/api/user'` 前缀，而本端点在

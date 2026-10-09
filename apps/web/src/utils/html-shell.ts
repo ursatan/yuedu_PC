@@ -199,14 +199,19 @@ export function buildResourceBridge(origin: string, sid: string, base: string): 
     "if(/^(data:|blob:|javascript:|mailto:|tel:|#|about:)/i.test(u)) return '';",
     "if(/^https?:\\/\\//i.test(u)) return u;",
     /**
-     * `#212` Step2：**根相对路径按自服务 origin 解析**（`/api/...`）。
+     * `#212` Step2：**本服务端点的根相对路径按自服务 origin 解析**（`/api/...`）。
      *
      * 为什么必须有：srcdoc 的 `document.baseURI` 是 `about:srcdoc`（没写 `<base>` 时），
      * `new URL('/api/x','about:srcdoc')` **直接抛** ⇒ `abs()` 返回 `''` ⇒ 图被丢掉。
      * epub 正文章节没有 `<base href>`（图片是 zip 内相对 → 已由服务端改写成根相对），
      * 正是这种情况。用 `ORG` 兜底后 `/api/local-books/asset` 落回本服务。
+     *
+     * ⚠️ **只认 `/api/` 前缀**，不是所有根相对路径 —— 站点自己的根相对图
+     * （如 `/LoadImage.ashx/x.jpg`）必须继续交给 `<base href>` 解析成**站点地址**，
+     * 再由 `prox()` 代理回源（带 cookie/referer）。若在这里一律拼 `ORG`
+     * 会把站点图错认成「本服务的图」⇒ 代理到 `127.0.0.1/LoadImage.ashx` ⇒ 404。
      */
-    "if(u.charAt(0)==='/') return ORG?ORG+u:'';",
+    "if(u.indexOf('/api/')===0) return ORG?ORG+u:'';",
     'var b=document.baseURI||BASE||location.href;',
     "if(!/^https?:\\/\\//i.test(b)) b=BASE||b;",
     'return new URL(u,b).href;',

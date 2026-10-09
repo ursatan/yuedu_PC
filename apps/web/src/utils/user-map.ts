@@ -16,7 +16,7 @@
  * 所有字段名、默认值都取自 `packages/core/src/contract/user-data.ts`（照 Legado `Book.kt` /
  * `Bookmark.kt` 逐条提取，且被测试锁住字段数）。**别在这里自创字段名。**
  */
-import { BookType, displayCover, emptyBookReadConfig } from '@yuedu/core/contract';
+import { BookType, displayCover, emptyBookReadConfig, encodeItemKey as coreEncodeItemKey } from '@yuedu/core/contract';
 import type {
   Bookmark as ContractBookmark,
   BookReadConfig,
@@ -51,9 +51,12 @@ import type { Bookmark, ShelfBook } from '../stores/reader';
  * 全是可打印 ASCII，任何持久层/URL query/JSON 都不会碰它；且**无歧义**：
  * 字面量 `%00` 会被先转成 `%2500`，与真正的 NUL 编码 `%00` 不会混。
  * 不做 base64：那会让主键彻底不可读，排查问题时要多解一层。
+ *
+ * ## `#212` Step3：实现已下沉到契约层（服务端压缩包导入要用同一份）
+ * 本函数改为委派 `@yuedu/core/contract` 的 `encodeItemKey()`，**对外签名不变**。
  */
 export function encodeItemKey(key: string): string {
-  return key.split('%').join('%25').split('\u0000').join('%00');
+  return coreEncodeItemKey(key);
 }
 
 /** {@link encodeItemKey} 的逆运算（服务端读回时用） */

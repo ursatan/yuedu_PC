@@ -26,13 +26,16 @@ import {
   createHttpClient,
   importSnapshot,
   importLocalBook,
+  listArchiveBooks,
   normaliseHref,
   parseEpub,
+  readCentralDirectory,
+  readEntryBy,
   readEpubAsset,
   readLocalBookContent,
   fileNameFromLocalBookUrl,
 } from '@yuedu/core';
-import type { UnifiedDetail } from '@yuedu/core';
+import type { LocalBookImport, UnifiedDetail } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 import {
   openLoginWindow,
@@ -1028,6 +1031,93 @@ function localBookPath(fileName: string): string {
 }
 
 /**
+ * 把一个「已解析的本地书」落盘并入库（**单本导入与压缩包批量导入共用**，`#212` Step3 抽出）。
+ *
+ * 步骤（顺序有讲究）：
+ * 1. **写文件**（同名覆盖 = 更新）—— 写在入库前：解析成功但写盘失败时**不该**在书架里
+ *    留一条打不开的记录；
+ * 2. 抽内嵌封面（epub）写 blob → `coverUrl`；
+ * 3. 重新导入时**保留**阅读进度/排序/自定义封面/自定义简介；
+ * 4. `upsertBook` + **全量替换该书的目录**。
+ *
+ * 返回**替换的目录行数**（`replaceChapters` 的返回；原单本导入端点回执里有这个字段，
+ * 保留以免改变既有响应合同）。
+ */
+async function persistLocalBook(
+  store: NonNullable<Awaited<ReturnType<typeof userStoreOr503>>>,
+  parsed: LocalBookImport,
+  bytes: Uint8Array,
+  fileName: string,
+): Promise<{ fileBytes: number; replacedChapters: unknown }> {
+  // 先落盘再入库（见上）
+  fs.mkdirSync(LOCAL_BOOK_DIR, { recursive: true });
+  const filePath = localBookPath(fileName);
+  fs.writeFileSync(filePath, bytes);
+
+  // 重新导入同一本书：保留阅读进度与排序（否则用户一更新文件就「从头开始」）
+  const existing = await store.getBook(parsed.book.bookUrl);
+
+  /**
+   * `#212` Step2：从 epub 里抽出**内嵌封面**，存进 blob 并把 `coverUrl` 指向它。
+   *
+   * ## 为什么在**导入时**抽（而不是每次显示现取）
+   * 书架列表要一次显示几十本的封面；若每本都去开 zip、解压、找 `cover-image`，
+   * 一次列表刷新就是几十次 zip 解析。导入时抽一次（本来就在读这个文件）⇒ 之后零成本。
+   *
+   * ## 为什么写 `coverUrl` 而不是 `customCoverUrl`
+   * 语义上内嵌封面是**这本书自带的封面 = 源封面**。`displayCover` 的优先级是
+   * **persisted > custom > coverUrl** ⇒ 写 `coverUrl` 时：用户自定义封面仍然压得住它；
+   * 用户「清除自定义封面」后又能自然回落到这里（而不是掉回空）。写 `customCoverUrl`
+   * 会让「清除」把 epub 自带封面一起抹掉。
+   *
+   * ## 为什么用**独立的 blob key**（不复用 `coverBlobKey`）
+   * `coverBlobKey` 是**用户自定义封面**的位置（`PUT /api/user/books/cover` 写它）。
+   * 若两者共用同一个 key，重新导入这本书就会把用户精心挑的封面覆盖掉。
+   * 用独立前缀 ⇒ 两套封面各占一个 blob，互不干扰；`displayCover` 负责让自定义的压在上面。
+   *
+   * ⚠️ 抽不到（无 cover-image / 格式不支持）或用户已有自定义封面 ⇒ 不写、
+   * **不报错、不阻断导入**（封面是锦上添花，不能因为它让书导不进来）。
+   */
+  if (extOf(fileName) === '.epub' && !existing?.customCoverUrl) {
+    try {
+      const epub = parseEpub(bytes);
+      const cover = epub.coverHref ? readEpubAsset(bytes, epub.coverHref) : null;
+      if (cover && cover.length) {
+        const key = localCoverBlobKey(parsed.book.bookUrl);
+        blobStore.put(key, cover, mimeOfAsset(epub.coverHref!));
+        parsed.book.coverUrl = `/api/blobs/${encodeURIComponent(key)}`;
+      }
+    } catch (e) {
+      // 留痕但不阻断（封面失败不该让整本书导不进来）
+      console.warn(`[local-book] 抽 epub 封面失败（不影响导入）${fileName}：${String(e instanceof Error ? e.message : e)}`);
+    }
+  }
+
+  const books = await store.listBooks();
+  if (existing) {
+    parsed.book.order = existing.order;
+    parsed.book.durChapterIndex = existing.durChapterIndex;
+    parsed.book.durChapterTitle = existing.durChapterTitle;
+    parsed.book.durChapterPos = existing.durChapterPos;
+    parsed.book.durChapterTime = existing.durChapterTime;
+    parsed.book.group = existing.group;
+    parsed.book.customCoverUrl = existing.customCoverUrl;
+    parsed.book.customIntro = existing.customIntro;
+  } else {
+    // 新书排到最前（照上游 `order = minOrder - 1`）
+    parsed.book.order = books.reduce((min, b) => Math.min(min, b.order ?? 0), 0) - 1;
+  }
+
+  await store.upsertBook(parsed.book);
+  const replacedChapters = await store.replaceChapters(parsed.book.bookUrl, parsed.chapters);
+  console.log(
+    `[local-book] 导入 ${fileName} → ${parsed.summary.format} ${parsed.chapters.length} 章` +
+      `（${parsed.summary.tocRuleName || '按长度切'}）· charset=${parsed.charset}`,
+  );
+  return { fileBytes: bytes.length, replacedChapters };
+}
+
+/**
  * 导入一个本地书文件。
  *
  * 请求：`POST /api/local-books/import`
@@ -1074,79 +1164,106 @@ app.post<{ Querystring: { bookUrl?: string } }>('/api/local-books/import', async
   const clientBookUrl = String(req.query?.bookUrl ?? '').trim();
   if (clientBookUrl) parsed.book.bookUrl = clientBookUrl;
 
-  // 先落盘再入库：解析成功但写盘失败时**不该**在书架里留一条打不开的记录
-  fs.mkdirSync(LOCAL_BOOK_DIR, { recursive: true });
-  const filePath = localBookPath(fileName);
-  fs.writeFileSync(filePath, body);
-
-  // 重新导入同一本书：保留阅读进度与排序（否则用户一更新文件就「从头开始」）
-  const existing = await store.getBook(parsed.book.bookUrl);
-
-  /**
-   * `#212` Step2：从 epub 里抽出**内嵌封面**，存进 blob 并把 `coverUrl` 指向它。
-   *
-   * ## 为什么在**导入时**抽（而不是每次显示现取）
-   * 书架列表要一次显示几十本的封面；若每本都去开 zip、解压、找 `cover-image`，
-   * 一次列表刷新就是几十次 zip 解析。导入时抽一次（本来就在读这个文件）⇒ 之后零成本。
-   *
-   * ## 为什么写 `coverUrl` 而不是 `customCoverUrl`
-   * 语义上内嵌封面是**这本书自带的封面 = 源封面**。`displayCover` 的优先级是
-   * **persisted > custom > coverUrl** ⇒ 写 `coverUrl` 时：用户自定义封面仍然压得住它；
-   * 用户「清除自定义封面」后又能自然回落到这里（而不是掉回空）。写 `customCoverUrl`
-   * 会让「清除」把 epub 自带封面一起抹掉。
-   *
-   * ## 为什么用**独立的 blob key**（不复用 `coverBlobKey`）
-   * `coverBlobKey` 是**用户自定义封面**的位置（`PUT /api/user/books/cover` 写它）。
-   * 若两者共用同一个 key，重新导入这本书就会把用户精心挑的封面覆盖掉。
-   * 用独立前缀 ⇒ 两套封面各占一个 blob，互不干扰；`displayCover` 负责让自定义的压在上面。
-   *
-   * ⚠️ 抽不到（无 cover-image / 格式不支持）或用户已有自定义封面 ⇒ 不写、
-   * **不报错、不阻断导入**（封面是锦上添花，不能因为它让书导不进来）。
-   */
-  if (extOf(fileName) === '.epub' && !existing?.customCoverUrl) {
-    try {
-      const epub = parseEpub(new Uint8Array(body));
-      const cover = epub.coverHref ? readEpubAsset(new Uint8Array(body), epub.coverHref) : null;
-      if (cover && cover.length) {
-        const key = localCoverBlobKey(parsed.book.bookUrl);
-        blobStore.put(key, cover, mimeOfAsset(epub.coverHref!));
-        parsed.book.coverUrl = `/api/blobs/${encodeURIComponent(key)}`;
-      }
-    } catch (e) {
-      // 留痕但不阻断（封面失败不该让整本书导不进来）
-      console.warn(`[local-book] 抽 epub 封面失败（不影响导入）${fileName}：${String(e instanceof Error ? e.message : e)}`);
-    }
-  }
-
-  const books = await store.listBooks();
-  if (existing) {
-    parsed.book.order = existing.order;
-    parsed.book.durChapterIndex = existing.durChapterIndex;
-    parsed.book.durChapterTitle = existing.durChapterTitle;
-    parsed.book.durChapterPos = existing.durChapterPos;
-    parsed.book.durChapterTime = existing.durChapterTime;
-    parsed.book.group = existing.group;
-    parsed.book.customCoverUrl = existing.customCoverUrl;
-    parsed.book.customIntro = existing.customIntro;
-  } else {
-    // 新书排到最前（照上游 `order = minOrder - 1`）
-    parsed.book.order = books.reduce((min, b) => Math.min(min, b.order ?? 0), 0) - 1;
-  }
-
-  await store.upsertBook(parsed.book);
-  const replaced = await store.replaceChapters(parsed.book.bookUrl, parsed.chapters);
-  console.log(
-    `[local-book] 导入 ${fileName} → ${parsed.summary.format} ${parsed.chapters.length} 章` +
-      `（${parsed.summary.tocRuleName || '按长度切'}）· charset=${parsed.charset}`,
-  );
+  const { fileBytes, replacedChapters } = await persistLocalBook(store, parsed, new Uint8Array(body), fileName);
   return {
     ok: true,
     book: parsed.book,
     chapterCount: parsed.chapters.length,
-    replacedChapters: replaced,
+    replacedChapters,
     summary: parsed.summary,
-    fileBytes: body.length,
+    fileBytes,
   };
+});
+
+/**
+ * 批量导入：把一个 **zip 压缩包**里的所有本地书一次导进书架（`#212` Step3）。
+ *
+ * 请求：`POST /api/local-books/import-archive`
+ * 头：`x-file-name`（压缩包文件名，只用于日志）；可选 `x-book-charset`（透传给包内 txt）。
+ * 体：zip 原始字节。
+ *
+ * ## 为什么放在服务端一次收包、内部逐本导
+ * 若让前端先枚举、再逐本发 N 次请求：① 前端要自己解 zip（多一份会被写歪的实现）；
+ * ② N 次往返在「一百本书」的量级上既慢又容易被中断。服务端一次收包 ⇒ 复用同一份
+ * zip 读取器（`core` 的 `zip.ts`），并在一次请求里把每本都走**与单本导入完全相同**的
+ * `persistLocalBook` 落库路径。**不做**「事务式全成功或全失败」——一个坏文件不该让
+ * 另外几十本导不进来；失败逐条返回。
+ *
+ * ## 上限
+ * `maxBooks` 默认 300（见 `archive.ts`）；超出部分**报数**（`skipped`），不静默丢弃。
+ */
+app.post('/api/local-books/import-archive', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const rawName = String((req.headers['x-file-name'] ?? '') as string);
+  const body = req.body as Buffer | undefined;
+  if (!body || !body.length) return reply.code(400).send({ error: 'EMPTY_BODY', detail: '压缩包是空的' });
+
+  const charsetHint = String((req.headers['x-book-charset'] ?? '') as string) || null;
+  const buf = new Uint8Array(body);
+
+  let archive;
+  let listed;
+  try {
+    archive = readCentralDirectory(buf);
+    listed = listArchiveBooks(buf);
+  } catch (e) {
+    // 只在「整包读不出来」时 400（不是 zip / ZIP64 / 加密压缩方式）
+    const msg = String(e instanceof Error ? e.message : e);
+    console.error(`[local-book] 压缩包读取失败 ${rawName}：${msg}`);
+    return reply.code(400).send({ error: 'ARCHIVE_READ_FAILED', detail: msg, fileName: rawName });
+  }
+  if (!listed.length) {
+    return reply.code(400).send({
+      error: 'ARCHIVE_NO_BOOKS',
+      detail: '压缩包里没有可导入的书（只认 txt / epub / umd；会递归子目录，但会跳过 __MACOSX 等垃圾）',
+      fileName: rawName,
+    });
+  }
+
+  const results: Array<{ entry: string; name?: string; ok: boolean; error?: string; chapterCount?: number; format?: string; bookUrl?: string }> = [];
+  let ok = 0;
+  let failed = 0;
+  for (const it of listed) {
+    /**
+     * 逐本走**与单本导入完全相同**的路径（`persistLocalBook`）。
+     * 单个条目解析/落库失败 ⇒ 记原因继续（铁律 3：兜底留痕，绝不静默）。
+     */
+    let fileName: string;
+    try {
+      fileName = safeLocalBookName(it.name);
+    } catch (e) {
+      results.push({ entry: it.entry, name: it.name, ok: false, error: String(e instanceof Error ? e.message : e) });
+      failed++;
+      continue;
+    }
+    try {
+      const entry = archive.byName.get(it.entry);
+      if (!entry) throw new Error('条目在解压前消失了（zip 内同名重复？）');
+      const bytes = readEntryBy(buf, entry);
+      if (!bytes.length) throw new Error('条目是空的');
+      const parsed = importLocalBook(bytes, fileName, charsetHint);
+      await persistLocalBook(store, parsed, bytes, fileName);
+      results.push({
+        entry: it.entry,
+        name: fileName,
+        ok: true,
+        chapterCount: parsed.chapters.length,
+        format: parsed.summary.format,
+        // 前端要拿它去归组（包内主键前端算不出来，见 user-data.ts 注释）
+        bookUrl: parsed.book.bookUrl,
+      });
+      ok++;
+    } catch (e) {
+      const msg = String(e instanceof Error ? e.message : e);
+      console.warn(`[local-book] 压缩包内条目导入失败 ${it.entry}：${msg}`);
+      results.push({ entry: it.entry, name: fileName, ok: false, error: msg });
+      failed++;
+    }
+  }
+
+  console.log(`[local-book] 压缩包导入 ${rawName}：成功 ${ok} / 失败 ${failed}（共 ${listed.length} 本候选）`);
+  return { ok, failed, total: listed.length, items: results };
 });
 
 /**

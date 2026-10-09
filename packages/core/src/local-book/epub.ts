@@ -4,6 +4,7 @@
  * 上游用 `epublib`（`me.ag2s.epublib`）读 epub，这里**自己解析 zip + OPF + TOC**，
  * 不引第三方依赖。原因：epub 的结构本身很简单（zip 容器 + 两份 XML + 若干 XHTML），
  * 而 Node 自带 `zlib.inflateRawSync` ⇒ 自己写比引依赖**更可控**（也少一个要审计的包）。
+ * （zip 读取器自 `#212` Step3 起抽到同目录 `zip.ts`，与压缩包批量导入共用唯一实现。）
  *
  * ## 解析顺序（照 EPUB 2/3 规范，逐条可对照）
  * 1. `META-INF/container.xml` → `<rootfile full-path>` 拿到 **OPF 路径**；
@@ -30,9 +31,8 @@
  *    **一次解析一份 XHTML**，不在循环里反复 parse 同一份。
  */
 
-import { inflateRawSync } from 'node:zlib';
-
 import { parseHtml } from '../dom';
+import { readCentralDirectory, readEntryBy, type ZipEntry } from './zip';
 
 /** epub 里的一条目录条目 */
 export interface ParsedEpubChapter {
@@ -59,70 +59,8 @@ export interface ParsedEpub {
 }
 
 /* ------------------------------------------------------------------ *
- * 一、最小 zip 读取器
+ * 一、zip 读取器（`#212` Step3 已抽到 `zip.ts`，与压缩包批量导入共用唯一实现）
  * ------------------------------------------------------------------ */
-
-interface ZipEntry {
-  name: string;
-  method: number;
-  compressedSize: number;
-  size: number;
-  headerOffset: number;
-}
-
-const EOCD_SIG = 0x06054b50;
-const CEN_SIG = 0x02014b50;
-const LOC_SIG = 0x04034b50;
-
-/** 找 End of Central Directory（末尾最多 64KB 内；zip 注释最长 65535 字节） */
-function findEocd(dv: DataView): number {
-  for (let i = dv.byteLength - 22; i >= Math.max(0, dv.byteLength - 65557); i--) {
-    if (dv.getUint32(i, true) === EOCD_SIG) return i;
-  }
-  return -1;
-}
-
-/**
- * 读 central directory（zip 的「目录表」）。
- *
- * 为什么不顺着 local header 走：local header 里 `compressedSize` 可能被写成 0（流式写入的 zip
- * 常见），而 central directory 里是真的；且只有 CD 里才有本地头的**偏移**。
- */
-function readCentralDirectory(buf: Uint8Array): Map<string, ZipEntry> {
-  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  const eocd = findEocd(dv);
-  if (eocd < 0) throw new Error('不是有效的 ZIP/EPUB（找不到中央目录）');
-  const count = dv.getUint16(eocd + 10, true);
-  let p = dv.getUint32(eocd + 16, true);
-  const entries = new Map<string, ZipEntry>();
-  for (let i = 0; i < count; i++) {
-    if (p + 46 > dv.byteLength || dv.getUint32(p, true) !== CEN_SIG) break;
-    const method = dv.getUint16(p + 10, true);
-    const compressedSize = dv.getUint32(p + 20, true);
-    const size = dv.getUint32(p + 24, true);
-    const nameLen = dv.getUint16(p + 28, true);
-    const extraLen = dv.getUint16(p + 30, true);
-    const commentLen = dv.getUint16(p + 32, true);
-    const headerOffset = dv.getUint32(p + 42, true);
-    const name = new TextDecoder('utf-8').decode(buf.subarray(p + 46, p + 46 + nameLen));
-    entries.set(name, { name, method, compressedSize, size, headerOffset });
-    p += 46 + nameLen + extraLen + commentLen;
-  }
-  if (!entries.size) throw new Error('不是有效的 ZIP/EPUB（中央目录为空）');
-  return entries;
-}
-
-function readEntryBy(buf: Uint8Array, e: ZipEntry): Uint8Array {
-  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  if (dv.getUint32(e.headerOffset, true) !== LOC_SIG) throw new Error(`本地头损坏：${e.name}`);
-  const nameLen = dv.getUint16(e.headerOffset + 26, true);
-  const extraLen = dv.getUint16(e.headerOffset + 28, true);
-  const dataStart = e.headerOffset + 30 + nameLen + extraLen;
-  const raw = buf.subarray(dataStart, dataStart + (e.compressedSize || e.size));
-  if (e.method === 0) return raw;
-  if (e.method === 8) return new Uint8Array(inflateRawSync(raw));
-  throw new Error(`不支持的压缩方式 ${e.method}（${e.name}）`);
-}
 
 /** 一个已打开的 epub（同一次解析里复用 entries，避免反复解压同一文件） */
 class EpubReader {
@@ -130,7 +68,7 @@ class EpubReader {
   private readonly cache = new Map<string, string>();
 
   constructor(private readonly buf: Uint8Array) {
-    this.entries = readCentralDirectory(buf);
+    this.entries = readCentralDirectory(buf).byName;
   }
 
   /** 读文本文件（XHTML/XML）；不存在返回 null */

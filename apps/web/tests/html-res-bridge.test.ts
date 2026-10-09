@@ -156,6 +156,35 @@ test('资源桥 · 相对地址 / data: / 已是代理地址 ⇒ **不动**（�
   assert.equal(already.attr('src'), 'http://127.0.0.1:3000/api/proxy?u=https%3A%2F%2Fx.com%2Fa.jpg', '防重入');
 });
 
+test('资源桥 · 本服务 /api/ 根相对地址：**原样放行**（`#212` Step2 epub 插图）', () => {
+  /**
+   * epub 正文的插图 src 是 `/api/local-books/asset?bookUrl=…&path=…`。
+   * srcdoc 里没有 `<base>`（本地书章节没 base）⇒ `document.baseURI=about:srcdoc`
+   * ⇒ `new URL('/api/x','about:srcdoc')` 会抛 ⇒ 不特判就被丢掉（图裂）。
+   * 服务端把它改写成根相对是为了**同源直取**；桥必须**不代理**（否则服务端去 fetch 自己）。
+   */
+  const r = bridgeWithBody(el('body'));
+  const asset = el('img', { src: '/api/local-books/asset?bookUrl=loc_book&path=OEBPS%2Fa.png' });
+  r.emit([{ type: 'childList', addedNodes: [asset] }]);
+  assert.equal(
+    asset.attr('src'),
+    'http://127.0.0.1:3000/api/local-books/asset?bookUrl=loc_book&path=OEBPS%2Fa.png',
+    '★ 本服务 /api/ 端点要补成绝对（ORG 兜底）且**不套** /api/proxy',
+  );
+  assert.doesNotMatch(asset.attr('src') ?? '', /\/api\/proxy/, '再代理一层会让服务端 fetch 自己');
+});
+
+test('资源桥 · 对偶：站点自己的根相对图**不**被当成 /api（仍交给 base 解析）', () => {
+  // 与上一条构成对偶：判据是 `/api/` 前缀，不是「首字符是 /」——
+  // 若写成 charAt(0)==='/'，站点根相对图会被拼到本服务 origin ⇒ 代理到 127.0.0.1 ⇒ 404。
+  const r = bridgeWithBody(el('body'));
+  const site = el('img', { src: '/Uploads/allimg/1.jpg' });
+  r.emit([{ type: 'childList', addedNodes: [site] }]);
+  const got = site.attr('src') ?? '';
+  assert.equal(got, '/Uploads/allimg/1.jpg', '站点根相对图必须保持原样（交给 <base href> + 由 prox 代理回源）');
+  assert.doesNotMatch(got, /127\.0\.0\.1:3000/, '★ 不能拼进本服务 origin');
+});
+
 test('资源桥 · 属性变动（脚本改 .src）走 attributes 通路', () => {
   const r = bridgeWithBody(el('body'));
   const img = el('img', { src: 'https://www.myao.cc/LoadImage.ashx/lazy.jpg' });

@@ -74,6 +74,40 @@ export function localBookPayload(fileName: string): { fileName: string } {
   return { fileName };
 }
 
+/**
+ * 本仓条目主键的组装（`sourceId\0id`）—— `itemKey` 的**契约层唯一实现**（`#212` Step3）。
+ *
+ * 前端 `stores/reader.ts` 的 `itemKey()` 对**网络书**还要按 `bookUrl`/`vodId`/`url` 优先级
+ * 挑 id；本地书的 payload 只有 `fileName` ⇒ 必然走「键排序后的稳定 JSON」分支
+ * （= `{"fileName":"x"}`）。压缩包批量导入在**服务端**进行，而服务端拿不到前端那个
+ * `itemKey()` ⇒ 把那一段（键排序 JSON 分支）落成契约函数，两边共用，**不再各写一份**
+ * （否则就是「同一判据写两处必然漂移」，`#247`/`#312`）。
+ */
+export function localBookItemKey(fileName: string): string {
+  return `${LOCAL_TAG}\u0000${JSON.stringify(localBookPayload(fileName))}`;
+}
+
+/**
+ * 把主键里的 `\u0000` / `%` 转义（SQLite 读写回会截断 NUL）—— `encodeItemKey` 的**唯一实现**。
+ *
+ * 前端 `utils/user-map.ts` 的同名函数改为调用它（对外签名不变）；服务端组装
+ * 本地书主键时直接用它取代 `defaultLocalBookUrl`（`#212` Step3）。
+ */
+export function encodeItemKey(key: string): string {
+  return key.split('%').join('%25').split('\u0000').join('%00');
+}
+
+/**
+ * 本地书的**服务端主键**（`#202` 第一条不变量）—— 全仓唯一算法（`#212` Step3 下沉到契约层）。
+ *
+ * = `encodeItemKey(localBookItemKey(fileName))`。前端 `utils/local-book-key.ts` 的
+ * `localBookUrlOf()` 与服务端压缩包批量导入都调它 ⇒ 同一本书无论从哪条路进来，
+ * 主键都一致（否则前端会判成「不在书架」，续读/书签/高亮全丢）。
+ */
+export function localBookUrlOf(fileName: string): string {
+  return encodeItemKey(localBookItemKey(fileName));
+}
+
 /** WebDAV 书籍的 origin 前缀（BookType.kt:76）——`origin` 以它开头表示可从 WebDAV 更新 */
 export const WEBDAV_TAG = 'webDav::';
 

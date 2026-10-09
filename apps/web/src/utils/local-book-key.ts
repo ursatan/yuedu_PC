@@ -15,10 +15,13 @@
  * · `itemKey(sourceId, payload)` —— 本仓的条目唯一标识（`sourceId\0id`，见 `stores/reader.ts`）；
  * · `encodeItemKey()` —— 把里面的 `\u0000` 转义掉（SQLite 读写回会截断，见 `utils/user-map.ts`）；
  * · `localBookPayload(fileName)` —— 本地书的 payload 就是 `{ fileName }`（契约层定义）。
+ *
+ * ## `#212` Step3：算法已下沉到契约层
+ * 压缩包批量导入在**服务端**进行，而服务端拿不到前端这三个函数 ⇒ 把整个式子落成
+ * `@yuedu/core/contract` 的 `localBookUrlOf()`，**本函数改为委派**（对外签名不变）。
+ * 否则「单本导入」与「压缩包导入」会算出两个不同的主键 —— 正是这份文件头警告过的漂移。
  */
-import { LOCAL_TAG, localBookPayload } from '@yuedu/core/contract';
-import { itemKey } from '../stores/reader';
-import { encodeItemKey } from './user-map';
+import { localBookUrlOf as coreLocalBookUrlOf } from '@yuedu/core/contract';
 
 /**
  * 由**文件名**算本地书主键。
@@ -28,5 +31,5 @@ import { encodeItemKey } from './user-map';
  * 否则「路径形态」与「文件名形态」会算出两个不同的主键。
  */
 export function localBookUrlOf(fileName: string): string {
-  return encodeItemKey(itemKey(LOCAL_TAG, localBookPayload(fileName)));
+  return coreLocalBookUrlOf(fileName);
 }
