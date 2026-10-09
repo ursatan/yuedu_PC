@@ -6,7 +6,7 @@
  "bookSourceUrl": "https://51acgs.com",
  "coverDecodeJs": "function decryptCover(src) {\n    const key = \"102_53_100_57_54_53_100_102_55_53_51_51_54_50_55_48\"\n        .split(\"_\").map(n => String.fromCharCode(parseInt(n))).join(\"\");\n    const iv  = \"57_55_98_54_48_51_57_52_97_98_99_50_102_98_101_49\"\n        .split(\"_\").map(n => String.fromCharCode(parseInt(n))).join(\"\");\n\n    return java.createSymmetricCrypto(\"AES/CBC/PKCS5Padding\", key, iv).decrypt(src);\n}\ndecryptCover(result);",
  "customButton": false,
- "customOrder": 361,
+ "customOrder": -10106678,
  "enabled": true,
  "enabledCookieJar": true,
  "enabledExplore": true,
