@@ -33,10 +33,23 @@
   `container.xml` → OPF → **EPUB3 nav 优先，退回 EPUB2 ncx（递归展开嵌套）** → spine；
   首个目录目标之前的 spine 文件也补成章（封面/扉页）；正文按 fragment 用 **DOM 遍历**截取
   （对序列化 HTML 做字符串切会在「同样的标签文本出现两次」时切错），并沿 spine 拼接跨文件章。
+- **UMD**（`#212` ②a，`umd.ts`，**零依赖自研**）：魔数 `89 9b 9a de` →
+  主块循环 「`#` + [2B LE type][1B flag][1B len+5]」 + 附加块「`$` + [4B checkNum][int32 len+9]」。
+  **正文分散在若干压缩分片里**（type 132 主块的 checkNum ≠ 附加块 checkNum），
+  `inflateSync` 解压后按顺序拼接 ⇒ 再按 type 131 的**字节偏移**切章；
+  `0x2029`（Unicode 段分隔符）→ `\n`。⚠️ 正文压缩是 **zlib 头**（`inflateSync`），
+  **不是** epub 那种裸 deflate（`inflateRawSync`），两者别混用。
+  ⚠️ **主块读 checkNum 后必须把块内余量跳完**（129 的正文就在余量里），否则游标错位、后续块全不认。
 
-### 已知边界（挂账 `#212`）
-epub 内嵌图片 / 封面不展示 · 只支持 txt/epub（umd/pdf/mobi/azw3/azw 未做）· 压缩包批量导入未做 ·
-epub 每章字数未统计 · 超长章节不自动拆分 · txt 目录的 `tocUrl` JS 净化刻意不做。
+### `#212` ① 进展（按四步走）
+- **⑥ tocUrl 净化**（`sanitize.ts`）：**刻意不 eval** —— 只做受支持纯表达式子集
+  （`@replace:正则@替换` / `@trim` / `@all` / 空串）；不支持 ⇒ 保留原标题 + `warnOnce`（铁律 3）。
+  ★ 实测上游 26 条内置规则的 `replacement` 字段**全部为空串** ⇒ 默认行为本就是「不净化」。
+- **⑤ 超长章节拆分**（`txt.ts splitLongChapters`）：章长 > `MAX_LENGTH_WITH_TOC`(102400) ⇒
+  原章退化为 `isVolume=true` 卷名（`end=start`），正文按 10KB 重切，子章 `原标题(1)(2)…`。
+- **④ 每章字数**：epub 由 `epubChapterWordCounts()` 逐章读出后统计（曾硬编码 0）；UMD 用去空白字符数。
+- **②a UMD**：见上。
+- **未做**：epub 内嵌图/封面 · 压缩包批量导入 · mobi/pdf/azw3（挂账在同编号后续步）。
 
 ---
 

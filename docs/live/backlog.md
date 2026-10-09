@@ -42,7 +42,7 @@
 
 | 编号         | 任务                                                                                                                 | 状态            | 归属         |
 |-|-|-|-|
-| **`#212`** | **本地书增强**：epub 内嵌图/封面 · umd/pdf/mobi/azw3 · 压缩包批量导入 · 每章字数 · 超长章节拆分 · txt `tocUrl` JS 净化（★ **刻意不执行外来脚本**） | ⬜ 待办（**下一项**） | Phase 4 残项 |
+| **`#212`** | **本地书增强**：epub 内嵌图/封面 · umd/pdf/mobi/azw3 · 压缩包批量导入 · 每章字数 · 超长章节拆分 · txt `tocUrl` JS 净化（★ **刻意不执行外来脚本**） | 🔄 **进行中** —— Step1 ✅（⑥净化 · ⑤超长拆分 · ④每章字数 · ②a UMD）→ Step2 epub 图片 → Step3 zip → Step4 mobi/pdf | Phase 4 残项 |
 
 > 引擎字段缺口 ⇒ 改看 [`capability-inventory.md`](capability-inventory.md)（含机器核对 `pnpm check:caps`）。
 

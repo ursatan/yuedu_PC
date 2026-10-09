@@ -49,3 +49,60 @@
 
 - 用户重启 3000 后：momoa.cc.cd「测试版」卡片应显示 GitHub 的真实状态（限流时是 403/「API rate limit exceeded」，**不再是 502**）。**根治限流仍需用户侧**（限流按 IP；可用 GitHub token 或错峰）—— 本条修的是**状态码语义**，不是配额。
 - **`#378` 改 `apps/server` ⇒ 需重启 3000**。**回主线：`#212`。**
+
+---
+
+## 第十五批（`#212` Step 1，2026-10-09）：本地书增强 · 四项低成本先落
+
+### 缘起
+
+主线回到 **`#212`**（本地书增强，Phase 4 残项，6 个子任务）。用户拍板**按四步走**：
+Step1 低成本四项 → Step2 epub 图片通路 → Step3 zip 批量导入 → Step4 mobi/PDF；
+大格式取舍「**先做 UMD，PDF 优先，mobi/azw3 也要做（先挂账），移植优先**」。
+本批 = Step1 的四项：**⑥ tocUrl 净化 · ⑤ 超长章节拆分 · ④ 每章字数 · ②a UMD**。
+
+### ⑥ txt `tocUrl` 净化（`sanitize.ts` 新建）
+
+- **上游取证**：`TextFile.kt:578 evalJs()` 用 Rhino `eval(jsStr, bindings)` **真跑 JS**（绑 `result`/`index`/`prevTitle`/`prevLength`/`lastVolumeTitle`）。
+- ★ **关键发现**：实测上游 26 条内置 `TocRule` 的 `replacement` 字段**全部为空串** ⇒ 默认行为本就是「不净化」。
+- **本仓口径（刻意不 eval，铁律 4「不执行外来脚本」）**：只做**受支持纯表达式子集** ——
+  `@replace:<正则>@<替换>` / `@replace:<正则>` / `@trim` / `@all` / 空串，多条用 `\n`/`;` 串联。
+  `parseSanitize(expr)` 不支持时返 `null` ⇒ **保留原标题** + `warnOnceSanitize` 留痕（不是丢掉标题）。
+- 组引用 `$0`/`$N` 由 `expandGroupRefs` 展开（JS 原生 `replace` 不认 `$0`）；`captureGroupCount` 词法扫描数捕获组（识别 `\` 转义与字符类，`(?:`/`(?=`/`(?<=` 不计）。
+- `TxtTocRule` 接口补 `replacement: string`（26 条各补 `''`）。
+
+### ⑤ 超长章节自动拆分（`txt.ts splitLongChapters`）
+
+- **上游语义**（`TextFile.kt:369`）：章长 > `maxLengthWithToc = 102400` ⇒ 原章**退化为 `isVolume=true` 卷名**
+  （`end = start`、标题保留），正文区间改用无规则分章切（10KB 一档、尽量切在换行处），
+  子章标题 `"$lastTitle(${index + 1})"` 即 `原标题(1)(2)…`。
+- `parseTxt(buf, charsetHint?, splitLongChapter=false)` 新增第三参数；`buildChapters(text, marks, splitLong)`。
+
+### ④ 每章字数
+
+- epub 曾硬编码 `const totalWords = parsed.chapters.length ? 0 : 0;` ⇒ 新增 `epubChapterWordCounts()`
+  逐章复用 `readEpubContent` 同一遍历统计（单章读不出 ⇒ 0）；`ImportLocalBookOptions.epubWordCount !== false` 控制。
+- UMD 章字数 = 去空白字符数（`wordCountFormat`）。
+
+### ②a UMD 支持（`umd.ts` 新建，零依赖自研）
+
+- 上游对应 `UmdFile.kt` + 第三方 `me.ag2s.umdlib`（Java，933 行）。**自研而非移植**（结构简单、少一个要审计的依赖，取舍同 epub）。
+- 格式：魔数 `89 9b 9a de` → 主块（`#` + 2B LE type + 1B flag + 1B len+5）+ 附加块（`$` + 4B checkNum + int32 len+9）。
+  正文 = 多个 zlib 分片解压后拼接，再按 type 131 的**字节偏移**切章；`0x2029` → `\n`。
+- **踩坑（已修，写进 notes）**：
+  1. 主块读 checkNum 后**必须把块内余量跳完**（type 129 的正文就在余量里），否则游标错位、后续块全不认；
+  2. 标题块 `[1B 长度][UTF16LE]` 的**长度是字符数 ⇒ 字节数 = 长度 × 2**；
+  3. 正文压缩是 **zlib 头**（`inflateSync`），**不是** epub 的裸 deflate（`inflateRawSync`）。
+- 接线：`SUPPORTED_LOCAL_BOOK_EXT` 加 `.umd`；`importLocalBook` 新增 umd 分支（`charset='utf-16le'`、章行 `url='u:'+i`、`start/end` 字节偏移）；
+  `readLocalBookContent` 新增 `asUmd()`；barrel 导出。
+
+### 验证（全部真跑）
+
+- **单测**：`local-book.test.ts` 新增 6 条 UMD 用例（自造最小 UMD writer fixture：头部/标题/作者/type11/type129/type131/type132 标题块/type132 zlib 正文片）
+  ⇒ **30/30 全过**（含防空转：切片拼回必须逐字等于原文）。
+- `@yuedu/core` typecheck **0 错**。
+- 前端 `ShelfView.vue` 的 `accept` 加 `.umd`、提示文案改「支持 txt / epub / umd」；`pnpm --filter @yuedu/web build` 重建 dist
+  ⇒ 产物 grep 到 `.txt,.epub,.umd`（新符号确已进包）。
+- `pnpm check:docs` **超标 0**。
+- ⚠️ 服务端 `importLocalBook` 已支持 `.umd`（无后缀白名单，靠 core 校验）⇒ **需 `sh apps/desktop/build-server.sh` + 重启 3000 才能导入 UMD**。
+- **待办**：Step2 epub 图片通路 · Step3 zip 批量导入 · Step4 mobi/azw3（挂账）+ PDF（优先）。
