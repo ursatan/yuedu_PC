@@ -10,7 +10,7 @@
  "enabledCookieJar": true,
  "enabledExplore": true,
  "eventListener": false,
- "exploreUrl": "[{\"title\":\"武侠小说\",\"url\":\"/class/lastupdate_2_0_0_1.html\"},{\"title\":\"都市小说\",\"url\":\"/class/lastupdate_3_0_0_1.html\"},{\"title\":\"军史小说\",\"url\":\"/class/lastupdate_4_0_0_1.html\"},{\"title\":\"网游小说\",\"url\":\"/class/lastupdate_5_0_0_1.html\"},{\"title\":\"科幻小说\",\"url\":\"/class/lastupdate_6_0_0_1.html\"},{\"title\":\"灵异小说\",\"url\":\"/class/lastupdate_7_0_0_1.html\"},{\"title\":\"其他小说\",\"url\":\"/class/lastupdate_8_0_0_1.html\"}]",
+ "exploreUrl": "[{\"title\":\"武侠小说\",\"url\":\"/class/lastupdate_2_0_0_{{page}}.html\"},{\"title\":\"都市小说\",\"url\":\"/class/lastupdate_3_0_0_{{page}}.html\"},{\"title\":\"军史小说\",\"url\":\"/class/lastupdate_4_0_0_{{page}}.html\"},{\"title\":\"网游小说\",\"url\":\"/class/lastupdate_5_0_0_{{page}}.html\"},{\"title\":\"科幻小说\",\"url\":\"/class/lastupdate_6_0_0_{{page}}.html\"},{\"title\":\"灵异小说\",\"url\":\"/class/lastupdate_7_0_0_{{page}}.html\"},{\"title\":\"其他小说\",\"url\":\"/class/lastupdate_8_0_0_{{page}}.html\"}]",
  "header": "{\"User-Agent\": \"Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36\"}",
  "lastUpdateTime": 1766847654715,
  "respondTime": 12700,
