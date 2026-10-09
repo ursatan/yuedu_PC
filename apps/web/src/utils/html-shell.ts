@@ -491,12 +491,90 @@ export function buildLiveMediaBridge(extSource: string, hintSource: string): str
   return F;
 }
 
+/**
+ * `#377①` **视口居中桥**：把站点浮层（`layer.open` / 自绘浮层）「对齐到父页可见带」。
+ *
+ * ## 为什么单独一条桥（不合进 LIVE/NET）
+ * 判据完全不同：LIVE 桥看**媒体地址**、NET 桥看**有没有脚本**，本桥看**浮层 DOM 出现**。
+ * 合进去 = 同一判据写两处必然漂移（铁律）——且浮层能力与「有没有媒体」毫无关系。
+ *
+ * ## 语义
+ * iframe 被撑到内容全高后，「视口」概念在子文档里失效（`innerHeight` = 全高）⇒ 站点
+ * 用文档高算的居中必然错位。本桥：
+ *  ① 观察 `.layui-layer`（及自绘浮层兜底选择器）出现 ⇒ `postMessage {yueduLayer:{count}}`；
+ *  ② 监听父页回灌的 `{yueduVpTop:<px>}` ⇒ 写 `--yuedu-vp-top` CSS 变量（由 `LAYER_FIX_CSS`
+ *     的 `transform:translateY(var(--yuedu-vp-top))` 消费）⇒ 浮层移到**父页可见带顶部**。
+ *  ③ 浮层出现时**首帧先给一个兜底值 0**（贴 iframe 顶），父页拿到消息立刻算真值回灌。
+ *
+ * ⚠️ 生成脚本文本里不能出现反引号与字面的 script 闭合标签（srcdoc 拼接纪律）。
+ */
+export function buildLayerViewportBridge(): string {
+  const SEL = '.layui-layer,[class*="layer-mask"],[class*="layer-shade"]';
+  const F = [
+    '(function(){',
+    'var SEL=' + JSON.stringify(SEL) + ';',
+    'var lastN=0;',
+    'function setVp(px){try{document.documentElement.style.setProperty("--yuedu-vp-top",(parseInt(px,10)||0)+"px");}catch(e){}}',
+    'window.addEventListener("message",function(e){',
+    'try{',
+    'var d=e.data;',
+    'if(d&&typeof d.yueduVpTop!=="undefined") setVp(d.yueduVpTop);',
+    '}catch(err){}',
+    '});',
+    'function scan(){',
+    'try{',
+    'var n=document.querySelectorAll(SEL).length;',
+    'if(n!==lastN){',
+    'lastN=n;',
+    'if(n>0){',
+    // 首帧兜底：贴 iframe 顶（父页回灌前至少不被丢到文档中段）
+    'setVp(0);',
+    "try{parent.postMessage({yueduLayer:{count:n}},'*');}catch(e){}",
+    '}',
+    '}',
+    '}catch(e){}',
+    '}',
+    'try{var mo=new MutationObserver(function(){scan();});mo.observe(document.documentElement||document,{childList:true,subtree:true});}catch(e){}',
+    'var __t=setInterval(scan,600);if(__t&&__t.unref)__t.unref();',
+    'scan();',
+    '})();',
+  ].join('');
+  return F;
+}
+
 /** 高度回报脚本（`#308`：iframe 不会自己撑高） */
 const REPORT =
   "<script>(function(){function p(){try{parent.postMessage({yueduHtmlH:document.documentElement.scrollHeight},'*');}catch(e){}}window.addEventListener('load',p);setInterval(p,800);document.addEventListener('DOMContentLoaded',p);})();<\/script>";
 
+/**
+ * `#377①` 站点浮层（layui `layer.open` 等）的**视口内定位**基础样式。
+ *
+ * ## 缺陷（用户实测 yckceo「生成」弹层）
+ * iframe 被撑到**内容全高**（`htmlFrameH`，实测 4875px）⇒ 站点脚本（layui layer）用
+ * `html/body` 高度算「垂直居中」⇒ `top = (4875-500)/2 = 2187.5px` ⇒ 弹层落在文档中段，
+ * 用户**必须滚动才能看到**（用户原话：「位置比较靠下，需要滚动到页面中间才出现」）。
+ * 空 iframe 里没有任何「父页可见窗口」的信息 —— 只能由父页把**当前可见带**的偏移灌进来。
+ *
+ * ## 机制（两条通路，任一可用即可）
+ *  ① **CSS 变量** `--yuedu-vp-top`：父页（ReaderOverlay）在滚动/浮层出现时写入
+ *     「让浮层落到可见带顶部所需的 iframe 坐标 Y」⇒ 本样式把浮层 `translateY` 到该处。
+ *  ② 变量缺失时**回退**：`translateY(0)` = 贴 iframe 顶（至少不再被丢到文档中段）。
+ *     ⚠️ 用户 2026-10-09 修正：目标是**可见带上方**，**不做垂直居中、不做固定**。
+ *
+ * ⚠️ 只覆盖 **`position:fixed` 的浮层**（layui 的 `.layui-layer` 与通用 `[class*="layer-"]`
+ *   容器）：不动站点自身的普通固定元素（导航条/返回顶部等）。用 `!important` 是因为
+ *   layui 把 `top` 写在**内联 style**（`style="top:2187.5px"`）里，外部样式必须提权。
+ */
+const LAYER_FIX_CSS = [
+  // layui layer（yckceo/多数国内 CMS 站点用）：容器 .layui-layer 有内联 top/left
+  '.layui-layer{top:0 !important;transform:translateY(var(--yuedu-vp-top,0px));margin-top:12px !important}',
+  // 兜底：少数站点自绘浮层也用 layer- 前缀
+  '[class*="layer-mask"],[class*="layer-shade"]{top:0 !important;height:100vh !important}',
+].join('');
+
 const STYLE =
-  'img,video{max-width:100% !important;height:auto}body{word-wrap:break-word;margin:0;padding:8px;font-size:16px;line-height:1.7;color:#222;background:#fff}';
+  'img,video{max-width:100% !important;height:auto}body{word-wrap:break-word;margin:0;padding:8px;font-size:16px;line-height:1.7;color:#222;background:#fff}' +
+  LAYER_FIX_CSS;
 
 export interface HtmlShellOpts {
   /** `<base href>`（= 引擎的 htmlBaseUrl，相对资源补全基准） */
@@ -534,13 +612,15 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   const STORAGE = '<script>' + buildStorageShim() + '<\/script>';
   // `#336` 页内导航桥：**无条件注入**（只依赖 `parent.postMessage`，与 origin 无关）
   const NAV = '<script>' + buildNavBridge() + '<\/script>';
+  // `#377①` 视口居中桥：**无条件注入**（浮层定位与 origin/媒体都无关）
+  const LAYERVP = '<script>' + buildLayerViewportBridge() + '<\/script>';
   // `#376` LIVE 媒体观察桥：**无条件注入**（只依赖 parent.postMessage；观察不到媒体
   // 就不发报文）。判据 source 来自 core media-shape 唯一实现（见 buildLiveMediaBridge 注释）。
   const LIVE = '<script>' + buildLiveMediaBridge(MEDIA_EXT_RE.source, MEDIA_HINT_RE.source) + '<\/script>';
   // hls.js：正文脚本调用 Hls API 但没自带库 ⇒ 注入静态资产（绝对地址，理由见文件头）
   const hlsUrl = opts.hlsAssetUrl ?? '';
   const HLS = origin && hlsUrl && bodyUsesHls(raw) && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
-  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + LIVE + HLS + RES + NET;
+  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + LAYERVP + LIVE + HLS + RES + NET;
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后
     const withHead = hasHead

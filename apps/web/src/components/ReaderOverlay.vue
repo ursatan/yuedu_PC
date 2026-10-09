@@ -971,9 +971,48 @@ function takeLiveMedia(d: unknown): void {
   liveSniff.value = { items, cur: cur || items[0]?.url || '' };
 }
 
+/* ── `#377①` 站点浮层「对齐父页可见带」────────────────────────────────────
+ *
+ * ## 缺陷（用户实测）
+ * yckceo 列表页「生成」弹层（layui `layer.open`）落在文档中段（`top≈2188px`，实测），
+ * 用户必须**滚动**才看得到。根因见 `html-shell.ts` 的 `LAYER_FIX_CSS` 注释：
+ * iframe 被撑到内容全高 ⇒ 子文档 `innerHeight` = 全高 ⇒ 站点用文档高算的居中必然错位。
+ *
+ * ## 父页侧：算「iframe 自身视口里，可见带顶部在哪」并回灌
+ * 子文档里 `position:fixed` 的浮层，其 `top` 是**相对 iframe 自身盒子**（被撑到内容全高）
+ * 的坐标，不是相对父页可见窗口。所以要把「可见带顶部」换算进**同一个坐标系**：
+ *
+ *   iframe 顶边相对可见带顶的距离 `bandRelTop = frameRect.top - scrollerRect.top`
+ *   ⇒ 要让浮层落在可见带内 `MARGIN` 处，桥里 `T` 必须满足 `bandRelTop + T = MARGIN`
+ *   ⇒ `T = MARGIN - bandRelTop`（钳到 ≥0）
+ *
+ * 全程不用 `scrollTop`（`bandRelTop` 已含滚动效应）⇒ 滚动中/滚动后都自动正确。
+ *
+ * ⚠️ 用户 2026-10-09 修正：「**不是**固定到视口中间，是弹出时在**页面上方**、滚动条还没滚动
+ *   时的视口内，无需固定」⇒ 目标位置 = 可见带**顶部偏内一点**（MARGIN），不做垂直居中。
+ * ⚠️ 只在**真的出现过浮层**后回灌（`yueduLayer` 报文触发）—— 不给所有页面加噪声。
+ */
+/** 浮层目标位置：可见带顶往下留白（避免贴边 + 让过站点自己的带动画） */
+const LAYER_MARGIN = 28;
+function pushLayerViewportTop(): void {
+  const scroller = pageBodyEl.value;
+  const frame = scroller?.querySelector<HTMLIFrameElement>('.rd-html-frame');
+  if (!frame?.contentWindow || !scroller) return;
+  // 可见带顶（`.se-body` 盒子顶）与 iframe 顶都在屏幕坐标系里量，差即「iframe 顶边相对可见带顶」
+  const bandRelTop = frame.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  const vpTop = Math.max(0, Math.round(LAYER_MARGIN - bandRelTop));
+  try {
+    frame.contentWindow.postMessage({ yueduVpTop: vpTop }, '*');
+  } catch {
+    /* 跨域/已卸载：静默（退回 CSS 兜底 0） */
+  }
+}
+/** 浮层出现标记：只有真出现过浮层才在滚动时回灌（不给所有页面加噪声） */
+const layerSeen = ref(false);
+
 /** 内容页回报的高度 ⇒ 设 iframe 高度（小于视口时不留大片空白，大于视口时整页可滚） */
 function onHtmlFrameMessage(e: MessageEvent): void {
-  const d = e.data as { yueduHtmlH?: number; yueduNav?: { url?: string; kind?: string }; yueduLiveMedia?: unknown } | null;
+  const d = e.data as { yueduHtmlH?: number; yueduNav?: { url?: string; kind?: string }; yueduLiveMedia?: unknown; yueduLayer?: unknown } | null;
   const h = d?.yueduHtmlH;
   if (typeof h === 'number' && h > 0) htmlFrameH.value = Math.max(240, Math.min(20000, Math.ceil(h)));
   // `#336` 壳层导航桥报上来的跳转（链接点击 / window.open）—— 一律留在页内
@@ -984,6 +1023,15 @@ function onHtmlFrameMessage(e: MessageEvent): void {
   }
   // `#376` LIVE 观察桥：页内媒体地址变化（切集/换线路）
   if (d && 'yueduLiveMedia' in d) takeLiveMedia(d.yueduLiveMedia);
+  // `#377①` 站点浮层出现 / 数量变化 ⇒ 把「当前可见带顶部」回灌（弹层才落在用户看得到的地方）
+  if (d && 'yueduLayer' in d) {
+    layerSeen.value = true;
+    // ⚠️ 只推一次不够：弹层出现瞬间 iframe 可能仍在重排（内容撑高 ⇒ frameTop 变了）
+    // ⇒ 用一串延迟重推追平布局落定（`setTimeout` 里再量一次真几何）；用户「无需固定」
+    //   ⇒ 不做常驻轮询，这几次落定后即止。
+    pushLayerViewportTop();
+    for (const delay of [120, 360, 800]) window.setTimeout(pushLayerViewportTop, delay);
+  }
 }
 onMounted(() => window.addEventListener('message', onHtmlFrameMessage));
 onBeforeUnmount(() => window.removeEventListener('message', onHtmlFrameMessage));
@@ -1352,6 +1400,8 @@ function onPanelScroll(): void {
 function onPageScroll(): void {
   const el = pageBodyEl.value;
   if (!el) return;
+  // `#377①` 站点浮层出现后：用户滚到哪，弹层就跟着待在**可见带中央**（回灌 iframe 坐标系 Y）
+  if (layerSeen.value) pushLayerViewportTop();
   // ★ `#251` 滚动模式：`.se-body` 是**唯一**的滚动容器（`.se-scroll` 已 overflow:hidden）
   //   ⇒ 「向下滚过 40px」的判据改读正文格自己的 scrollTop。
   //   原来读 `.se-scroll` 的（`onPanelScroll` 里）—— 三段布局后它恒为 0，
