@@ -388,6 +388,41 @@ export function splitHref(url: string): { href: string; frag: string | null } {
   return { href: p ?? '', frag: f || null };
 }
 
+/**
+ * 统计**每一章的正文字数**（`#212`，上游 epub 走 `getContent()` 后再 `wordCount`）。
+ *
+ * ## 为什么要单独一个函数（不在 `parseEpub` 里顺手算）
+ * `parseEpub` 只读 OPF + 目录（快）；正文要**读全部 XHTML 并解析**（慢）。
+ * 本仓的口径是「正文不落库、打开时才取」，所以「算字数」是**一次性的额外开销**，
+ * 让调用方（`importLocalBook`）决定要不要付这个代价 —— 与上游「导入时全量算」不同，
+ * 但结果字段一致（`ShelfChapter.wordCount`）。
+ *
+ * ## 实现口径
+ * 逐章复用 `readEpubContent` 的同一遍历（**不重写第二套取正文逻辑** —— 否则字数与正文必然漂移），
+ * 数的是**段落字符数**（`paragraphs.join('').length`，与 txt 的「字符数」口径对齐）。
+ * 字体空白/换行不计（`htmlToParagraphs` 已 trim 过段内空白）。
+ *
+ * ⚠️ 复杂度：每章都要走一遍 spine，最坏 O(n²)。实测一本 300 章的小说在**导入时**可接受
+ * （一次性、且 zip 条目有缓存，见 `EpubReader.cache`）；真正的超长书由调用方按需裁剪。
+ */
+export function epubChapterWordCounts(
+  buf: Uint8Array,
+  chapters: readonly { url: string }[],
+  nextUrls: readonly (string | null)[],
+  spine: readonly string[],
+): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < chapters.length; i++) {
+    try {
+      const ps = readEpubContent(buf, chapters[i]!.url, nextUrls[i] ?? null, spine);
+      out.push(ps.reduce((a, p) => a + p.length, 0));
+    } catch {
+      out.push(0); // 单章读不出 ⇒ 0（不让一个字数为难整本书的导入）
+    }
+  }
+  return out;
+}
+
 /* ------------------------------------------------------------------ *
  * 四、对外入口
  * ------------------------------------------------------------------ */

@@ -15,20 +15,25 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { deflateSync } from 'node:zlib';
 
 import {
   analyzeFileName,
   detectCharset,
   decodeBuffer,
+  expandGroupRefs,
   normaliseCharset,
   htmlToParagraphs,
   importLocalBook,
   isSupportedLocalBook,
   parseEpub,
+  parseSanitize,
   parseTxt,
+  parseUmd,
   readEpubContent,
   readLocalBookContent,
   readTxtContent,
+  readUmdContent,
 } from '../local-book';
 
 /* ------------------------------------------------------------------ *
@@ -225,6 +230,68 @@ test('#202 TXT：文件名 → 书名/作者（照上游 4 条内置模式）', 
 });
 
 /* ------------------------------------------------------------------ *
+ * 二·补 `#212`：tocUrl 净化 / 超长章节拆分 / 字数
+ * ------------------------------------------------------------------ */
+
+test('#212 ⑥ 净化表达式词法：支持 @replace/@trim/@all，其它一律判「不支持」', () => {
+  assert.deepEqual(parseSanitize(''), [], '空串 = 不净化（照上游 isNullOrBlank 早返回）');
+  assert.deepEqual(parseSanitize('@all'), [], '显式 @all = 不净化');
+  assert.deepEqual(parseSanitize('@trim'), [{ kind: 'trim' }]);
+  assert.deepEqual(parseSanitize('@replace:^第(\\d+)章'), [{ kind: 'replace', src: '^第(\\d+)章', to: '' }]);
+  assert.deepEqual(parseSanitize('@replace:^第(\\d+)章@$1'), [{ kind: 'replace', src: '^第(\\d+)章', to: '$1' }]);
+  // ★ 多条串联
+  assert.equal(parseSanitize('@trim\n@replace:x@y')!.length, 2);
+  // ★ 不支持的形态必须返回 null（⇒ 调用方保留原标题 + 留痕），绝不能猜
+  assert.equal(parseSanitize('result.replace(/x/,"")'), null, '裸 JS 必须判不支持');
+  assert.equal(parseSanitize('@replace:'), null, '空正则判不支持');
+  assert.equal(parseSanitize('@trim\nresult'), null, '一条不支持 ⇒ 整条不支持');
+  assert.equal(parseSanitize('@unknown'), null);
+});
+
+test('#212 ⑥ 组引用展开：$0 = 整个匹配（JS 原生 replace 不认 $0）', () => {
+  assert.equal(expandGroupRefs('[$0]', ['abc']), '[abc]');
+  assert.equal(expandGroupRefs('$1-$2', ['whole', 'a', 'b']), 'a-b');
+  // 只有 2 个组时 `$10` = `$1` + 字面量 `0`（Java appendReplacement 同款）
+  assert.equal(expandGroupRefs('$10', ['w', 'a', 'b']), 'a0');
+  // 超范围的组号 ⇒ 抛错（让上层判「该条净化为空 ⇒ 丢掉」，不留半个结果）
+  assert.throws(() => expandGroupRefs('$3', ['w', 'a', 'b']), /No group 3/);
+});
+
+test('#212 ⑥ ★ 端到端：默认规则表 replacement 全空 ⇒ 标题原样保留（不执行任何脚本）', () => {
+  // 26 条内置规则的 `replacement` 实测全为空 ⇒ 开箱行为 = 「不动标题」。
+  // 这条断言守住「默认不改写」；净化能力只对**用户挂了表达式的规则**生效。
+  const text = ['这是前言。', '', '第一章 起点', pad(160, '甲'), '', '第二章 归来', pad(160, '乙'), '', '第三章 终局', pad(160, '丙')].join('\n');
+  const p = parseTxt(utf8(text));
+  assert.deepEqual(
+    p.chapters.map((c) => c.title).slice(1, 4),
+    ['第一章 起点', '第二章 归来', '第三章 终局'],
+    '★ 默认（26 条内置规则 replacement 全为空）必须原样保留标题',
+  );
+});
+
+test('#212 ⑤ 超长章节拆分：原章降级为卷名 + 子章标 (1)(2)…', () => {
+  // 一章 ≈ 250KB（> 102400），应被拆成 3 段左右
+  const huge = pad(14000, '巨'); // ≈ 14000 行 × ~10 字 ≈ 14 万字
+  const text = ['这是前言。', '', '第一章 起点', pad(160, '甲'), '', '第二章 巨章', huge, '', '第三章 终局', pad(160, '丙')].join('\n');
+  const noSplit = parseTxt(utf8(text), null, false);
+  const split = parseTxt(utf8(text), null, true);
+  // 关闭拆分时该章原样一大章
+  assert.ok(noSplit.chapters.some((c) => c.title === '第二章 巨章' && !c.isVolume), '★ 不开拆分：大章原样存在');
+  // 开启拆分：出现「第二章 巨章」卷名 + (1)(2)…
+  const vol = split.chapters.find((c) => c.title === '第二章 巨章');
+  assert.ok(vol, '★ 开拆分：原标题保留为一个条目');
+  assert.equal(vol!.isVolume, true, '★ 原章必须降级为卷名（end 收到 start）');
+  assert.equal(vol!.end, vol!.start, '★ 卷名章没有正文区间');
+  const children = split.chapters.filter((c) => /^第二章 巨章\(\d+\)$/.test(c.title));
+  assert.ok(children.length >= 2, `★ 应拆出多个子章，实得 ${children.length}`);
+  assert.deepEqual(children.map((c) => c.title), children.map((_, i) => `第二章 巨章(${i + 1})`), '子章编号必须是 (1)(2)… 连续');
+  // 防空转：子章正文必须**加起来等于原文**（不能丢字/重复）
+  const sum = children.reduce((a, c) => a + (c.end - c.start), 0);
+  const orig = noSplit.chapters.find((c) => c.title === '第二章 巨章')!;
+  assert.equal(sum, orig.end - orig.start, '★ 拆出的子章必须无缝拼回原区间');
+});
+
+/* ------------------------------------------------------------------ *
  * 三、EPUB
  * ------------------------------------------------------------------ */
 
@@ -399,6 +466,39 @@ test('#202 importLocalBook：epub 装配 + 取正文（端到端，不落库）'
   assert.ok(got2.paragraphs.includes('第二章正文。'), '第二章正文要取到');
 });
 
+test('#212 ④ epub 每章字数：字数与正文段落字符数一致 + 书级总字数 = 各章之和', () => {
+  const buf = sampleEpub();
+  const r = importLocalBook(buf, '测试之书.epub');
+  // 每章的字数必须等于「取正文后段落字符数之和」（防空转：不是随便填个 0）
+  // ⚠️ 封面章（cover.xhtml）只有 `<img>` ⇒ 正文为空 ⇒ `readLocalBookContent` 会**按设计**抛错
+  //    （铁律 3：不给静默空白）。所以这里只在「取得到正文」的章上比对，并断言封面章字数为 null。
+  let compared = 0;
+  for (const ch of r.chapters) {
+    let paras: string[];
+    try {
+      paras = readLocalBookContent(buf, r.book, ch).paragraphs;
+    } catch {
+      assert.equal(ch.wordCount, null, `无正文的章「${ch.title}」字数应为 null`);
+      continue;
+    }
+    const expected = paras.reduce((a, p) => a + p.length, 0);
+    assert.equal(ch.wordCount, expected ? `${expected}字` : null, `章「${ch.title}」字数应与正文一致`);
+    compared += 1;
+  }
+  assert.ok(compared >= 2, `至少比对两章（实得 ${compared}）`);
+  const total = r.chapters.reduce((a, c) => a + Number((c.wordCount ?? '0').replace(/[^\d]/g, '')), 0);
+  assert.ok(total > 0, '★ 不能恒为 0（此前 epub 硬编码 0）');
+  assert.ok(r.book.wordCount, '★ 书级 wordCount 必须有值');
+  assert.equal(r.summary.wordCount, total, 'summary.wordCount = 各章之和');
+});
+
+test('#212 ④ epubWordCount=false 时不读 XHTML（字数降级为 null，但不报错）', () => {
+  const r = importLocalBook(sampleEpub(), '测试之书.epub', null, { epubWordCount: false });
+  assert.equal(r.book.wordCount, null, '关掉统计 ⇒ 书级字数为 null');
+  assert.ok(r.chapters.every((c) => c.wordCount === null), '关掉统计 ⇒ 每章字数也为 null');
+  assert.equal(r.chapters.length, 3, '★ 关掉统计**不能**影响章数（只是少读一遍 XHTML）');
+});
+
 test('#202 不支持的后缀必须明确报错（不静默当 txt 解析）', () => {
   assert.equal(isSupportedLocalBook('a.txt'), true);
   assert.equal(isSupportedLocalBook('a.EPUB'), true, '后缀大小写不敏感');
@@ -475,4 +575,185 @@ test('#234 ⑤ normaliseCharset 认得 utf-8 系与 big5，认不得的一律 gb
   assert.equal(normaliseCharset(undefined), 'utf-8');
   assert.equal(normaliseCharset(''), 'utf-8');
   assert.equal(normaliseCharset('   '), 'utf-8', '纯空白也算空');
+});
+
+/* ------------------------------------------------------------------ *
+ * 最小 UMD 写入器（只为本测试服务）
+ *
+ * 写入顺序严格照上游 `me.ag2s.umdlib` 的 UmdChapters/UmdWriter：
+ *   `#` + [2B LE type][1B flag][1B (len+5)] + 载荷
+ * 需要的块：1 头部 · 2 标题 · 3 作者 · 11 正文总长 · 129 正文 · 131 章偏移 · 132 章标题/正文分片
+ * ------------------------------------------------------------------ */
+
+function u16le(s: string): Uint8Array {
+  const b = new Uint8Array(s.length * 2);
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    b[i * 2] = c & 0xff;
+    b[i * 2 + 1] = (c >> 8) & 0xff;
+  }
+  return b;
+}
+
+function i32le(n: number): Uint8Array {
+  const b = new Uint8Array(4);
+  b[0] = n & 0xff;
+  b[1] = (n >> 8) & 0xff;
+  b[2] = (n >> 16) & 0xff;
+  b[3] = (n >> 24) & 0xff;
+  return b;
+}
+
+function cat(parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((a, p) => a + p.length, 0);
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
+/** 主块：`#` 后 = [2B LE type][1B flag][1B (载荷长 + 5)] + 载荷 */
+function umdBlock(type: number, payload: Uint8Array): Uint8Array {
+  const head = new Uint8Array(5);
+  head[0] = 0x23;
+  head[1] = type & 0xff;
+  head[2] = (type >> 8) & 0xff;
+  head[3] = 0; // flag
+  head[4] = payload.length + 5;
+  return cat([head, payload]);
+}
+
+/** 附加块：`$` 后 = [4B checkNum][int32 LE (载荷长 + 9)] + 载荷 */
+function umdExtra(checkNum: number, payload: Uint8Array): Uint8Array {
+  return cat([new Uint8Array([0x24]), i32le(checkNum), i32le(payload.length + 9), payload]);
+}
+
+/**
+ * 造一个最小但结构完整的 UMD。
+ *
+ * 写入顺序严格照上游 `UmdChapters.buildChapters`：
+ * - 类型 131/132 的**主块载荷只有 4 字节 checkNum**，真数据在紧随的 `$` 附加块里；
+ * - 132 用 `checkNum` 区分「标题块」与「正文分片块」。
+ *
+ * @param raw 正文原文（UTF-16LE 之后按字节切章）
+ * @param cuts 章起始**字符下标**（升序，首元素必须为 0）
+ */
+function makeUmd(raw: string, cuts: number[]): Uint8Array {
+  const body = u16le(raw); // 正文按 UTF-16LE，1 字符 = 2 字节
+  const checkNum = 0x1234;
+
+  // type 11：正文总字节长度
+  const b11 = umdBlock(11, i32le(body.length));
+
+  // type 129：正文（上游把整段正文放这一个块里）；载荷无 checkNum
+  const b129 = umdBlock(129, cat([i32le(0), body]));
+
+  // type 131：主块载荷 = checkNum；附加块 = 各章起始**字节**偏移
+  const offs = cuts.map((c) => c * 2);
+  const b131 = cat([umdBlock(131, i32le(checkNum)), umdExtra(checkNum, cat(offs.map(i32le)))]);
+
+  // type 132 标题：主块载荷 = checkNum（与附加块**相同** ⇒ 解析为标题）
+  const titles: Uint8Array[] = cuts.map((_, i) => {
+    const t = `第${i + 1}章`;
+    return cat([new Uint8Array([t.length]), u16le(t)]);
+  });
+  const b132title = cat([umdBlock(132, i32le(checkNum)), umdExtra(checkNum, cat(titles))]);
+
+  // type 132 正文分片：附加块 checkNum **不同** ⇒ 解析为 zlib 正文片
+  const b132body = cat([
+    umdBlock(132, i32le(checkNum)),
+    umdExtra(checkNum + 1, new Uint8Array(deflateSync(body))),
+  ]);
+
+  return cat([
+    new Uint8Array([0x89, 0x9b, 0x9a, 0xde]), // 魔数
+    umdBlock(1, cat([new Uint8Array([1, 0]), i32le(0)])), // 头部：文本型
+    umdBlock(2, u16le('测试书名')),
+    umdBlock(3, u16le('测试作者')),
+    b11,
+    b129,
+    b131,
+    b132title,
+    b132body,
+  ]);
+}
+
+/* ------------------------------------------------------------------ *
+ * #212 ②a UMD
+ * ------------------------------------------------------------------ */
+
+/** 正文原文：三章，`cuts` 是各章起始**字符**下标（每章含换行分别 9 / 10 / 11 字符） */
+const UMD_RAW = '第一章内容AAA\n第二章内容BBBB\n第三章内容CCCCC\n';
+const UMD_CUTS = [0, 9, 19];
+
+test('#212 ②a parseUmd 解出书名/作者/章数与各章标题（对照写入时的构造）', () => {
+  const parsed = parseUmd(makeUmd(UMD_RAW, UMD_CUTS));
+  assert.equal(parsed.title, '测试书名');
+  assert.equal(parsed.author, '测试作者');
+  assert.equal(parsed.chapters.length, 3, '章数 = 偏移块项数');
+  assert.deepEqual(
+    parsed.chapters.map((c) => c.title),
+    ['第1章', '第2章', '第3章'],
+  );
+  // 偏移是**字节**偏移 = 字符下标 × 2
+  assert.deepEqual(
+    parsed.chapters.map((c) => c.start),
+    [0, 18, 38],
+  );
+  assert.equal(parsed.chapters[2]!.end, UMD_RAW.length * 2, '末章 end = 正文总字节长');
+  assert.equal(parsed.cover, null, '没写类型 130 ⇒ 无封面');
+});
+
+test('#212 ②a readUmdContent 按字节偏移切出的内容与原文**逐字相等**（防空转）', () => {
+  const parsed = parseUmd(makeUmd(UMD_RAW, UMD_CUTS));
+  const slices = parsed.chapters.map((c) => readUmdContent(parsed.content, c.start, c.end));
+  assert.deepEqual(slices, ['第一章内容AAA\n', '第二章内容BBBB\n', '第三章内容CCCCC\n']);
+  // ★ 防空转：拼回去必须真等于原文（若偏移算错，这里必然不等）
+  assert.equal(slices.join(''), UMD_RAW);
+});
+test('#212 ②a 0x2029（Unicode 段分隔符）被换成 \\n —— 上游 getContentString 同款', () => {
+  const raw = '标题\u2029正文一段\u2029正文二段';
+  const parsed = parseUmd(makeUmd(raw, [0]));
+  const text = readUmdContent(parsed.content, parsed.chapters[0]!.start, parsed.chapters[0]!.end);
+  assert.equal(text, '标题\n正文一段\n正文二段');
+  assert.ok(!/\u2029/.test(text), '不许残留 0x2029');
+});
+
+test('#212 ②a importLocalBook 端到端：format=umd · 章行 url=`u:<i>` · wordCount 按去空白字符数', () => {
+  const r = importLocalBook(makeUmd(UMD_RAW, UMD_CUTS), 'a.umd');
+  assert.equal(r.summary.format, 'umd');
+  assert.equal(r.book.name, '测试书名', 'UMD 内嵌书名优先于文件名');
+  assert.equal(r.book.author, '测试作者');
+  assert.equal(r.book.charset, 'utf-16le');
+  assert.equal(r.chapters.length, 3);
+  assert.deepEqual(
+    r.chapters.map((c) => c.url),
+    ['u:0', 'u:1', 'u:2'],
+  );
+  assert.equal(r.chapters[0]!.title, '第1章');
+  assert.equal(r.chapters[0]!.wordCount, '8字', '「第一章内容AAA」= 8 个字符（不含换行）');
+});
+
+test('#212 ②a readLocalBookContent 对 .umd 走 UMD 通路（与 importLocalBook 的偏移自洽）', () => {
+  const buf = makeUmd(UMD_RAW, UMD_CUTS);
+  const r = importLocalBook(buf, 'a.umd');
+  const c = r.chapters[1]!;
+  const got = readLocalBookContent(buf, r.book, c);
+  // 标题在**章节表**里（`r.chapters[i].title`）；正文接口恒返回 `title: ''`（既有契约，非本项改动）
+  assert.equal(c.title, '第2章');
+  assert.deepEqual(got.paragraphs, ['第二章内容BBBB']);
+});
+
+test('#212 ②a isSupportedLocalBook 认 .umd；魔数不对/无章节 ⇒ 明确报错（铁律 3，不给静默空白）', () => {
+  assert.equal(isSupportedLocalBook('a.umd'), true);
+  assert.equal(isSupportedLocalBook('a.UMD'), true, '后缀大小写不敏感');
+
+  // 魔数不对
+  assert.throws(() => parseUmd(new Uint8Array([0x50, 0x4b, 0x03, 0x04])), /不是有效的 UMD 文件/);
+  // 魔数对但没有任何章节信息
+  const noChap = new Uint8Array([0x89, 0x9b, 0x9a, 0xde]);
+  assert.throws(() => parseUmd(noChap), /不是有效的 UMD 文件|解析不出任何章节/);
 });

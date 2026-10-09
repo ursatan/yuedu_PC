@@ -29,14 +29,15 @@ import {
   type ShelfChapter,
 } from '../contract/user-data';
 import { detectCharset, type BookCharset } from './encoding';
-import { parseEpub, readEpubContent, splitHref } from './epub';
+import { epubChapterWordCounts, parseEpub, readEpubContent, splitHref } from './epub';
 import { analyzeFileName, parseTxt, readTxtContent, wordCountFormat } from './txt';
+import { parseUmd, readUmdContent } from './umd';
 
 /** 本地书的 `bookUrl` 前缀（`bookUrl` 是主键，用前缀把本地书和网络书彻底隔开） */
 export const LOCAL_BOOK_URL_PREFIX = 'loc_book://';
 
-/** 本仓支持的本地书后缀（上游 `AppPattern.bookFileRegex` 还含 umd/pdf/mobi/azw3/azw，见 `#212`） */
-export const SUPPORTED_LOCAL_BOOK_EXT = ['.txt', '.epub'];
+/** 本仓支持的本地书后缀（上游 `AppPattern.bookFileRegex` 另含 pdf/mobi/azw3/azw，见 `#212`） */
+export const SUPPORTED_LOCAL_BOOK_EXT = ['.txt', '.epub', '.umd'];
 
 /** 本地书默认的 `bookUrl`（前端不传 `bookUrl` 时用；正常路径由前端传它自己算好的） */
 export function defaultLocalBookUrl(fileName: string): string {
@@ -104,7 +105,7 @@ export interface LocalBookImport {
   chapters: ShelfChapter[];
   charset: BookCharset;
   /** 解析摘要（给界面显示「分了多少章 / 用的哪条目录规则」） */
-  summary: { format: 'txt' | 'epub'; chapterCount: number; wordCount: number; tocRuleName: string };
+  summary: { format: 'txt' | 'epub' | 'umd'; chapterCount: number; wordCount: number; tocRuleName: string };
 }
 
 /** 取小写后缀（含点） */
@@ -122,9 +123,34 @@ export function isSupportedLocalBook(fileName: string): boolean {
  * 解析一个本地书文件，产出**待入库**的书 + 目录。
  *
  * `charsetHint` 仅对 txt 有意义（epub 规范固定 UTF-8）。
+ * `opts.epubWordCount` 控制是否给 epub 算每章字数（`#212` ④；默认 true，见下）。
  * 抛错的都是「这个文件确实解析不了」的情况，错误文案直接面向用户。
  */
-export function importLocalBook(buf: Uint8Array, fileName: string, charsetHint?: string | null): LocalBookImport {
+export interface ImportLocalBookOptions {
+  /**
+   * 是否给 epub 统计每章字数（默认 `true`）。
+   *
+   * ⚠️ 这是**唯一一处会读全部 XHTML** 的路径（O(n²) 最坏），一本 300 章的书在导入时
+   *  多花几百 ms。之所以选「默认开」：上游导入即全量算，且**书架/详情页的字数展示**
+   *   依赖它；关掉的结果是「字数恒空」，用户看不出所以然。批量导入超大书库时可由调用方
+   *   显式传 `false` 提速。
+   */
+  epubWordCount?: boolean;
+  /**
+   * txt 是否拆分超长章节（默认 `false`，上游是 `book.getSplitLongChapter()` 开关）。
+   *
+   * 上游默认值由 `AppConfig.splitLongChapter` 决定（**默认关**）；本仓跟随「默认关」，
+   * 需要时（一章几百万字的排版）由调用方开启。开启后原超长章变卷名 + 若干 `(1)(2)…` 子章。
+   */
+  splitLongChapter?: boolean;
+}
+
+export function importLocalBook(
+  buf: Uint8Array,
+  fileName: string,
+  charsetHint?: string | null,
+  opts: ImportLocalBookOptions = {},
+): LocalBookImport {
   const ext = extOf(fileName);
   if (!SUPPORTED_LOCAL_BOOK_EXT.includes(ext)) {
     throw new Error(`暂不支持的文件类型 ${ext || '(无后缀)'}（当前支持 ${SUPPORTED_LOCAL_BOOK_EXT.join(' / ')}）`);
@@ -144,7 +170,7 @@ export function importLocalBook(buf: Uint8Array, fileName: string, charsetHint?:
   base.lastCheckTime = now;
 
   if (ext === '.txt') {
-    const parsed = parseTxt(buf, charsetHint ?? null);
+    const parsed = parseTxt(buf, charsetHint ?? null, opts.splitLongChapter === true);
     base.charset = parsed.charset;
     base.name = fromName.name || fileName;
     base.author = fromName.author;
@@ -175,6 +201,42 @@ export function importLocalBook(buf: Uint8Array, fileName: string, charsetHint?:
     };
   }
 
+  // ---- umd（`#212` ②a；零依赖自研，见 `umd.ts`） ----
+  if (ext === '.umd') {
+    const parsed = parseUmd(buf);
+    base.charset = 'utf-16le'; // UMD 内部文本固定 UTF-16LE（走「拼接后的字节流」早已解码成字符，仅作标记）
+    base.name = parsed.title || fromName.name || fileName;
+    base.author = parsed.author || fromName.author;
+    base.intro = parsed.bookType || null; // UMD 无简介字段，用「小说类型」兜底（上游亦然）
+    base.totalChapterNum = parsed.chapters.length;
+    base.latestChapterTitle = parsed.chapters.at(-1)?.title ?? null;
+    base.durChapterTitle = parsed.chapters[0]?.title ?? null;
+    base.canUpdate = false;
+    // 封面：UMD 里可能就是 JPEG 字节。本仓**不落库**，只记「有没有」（`#212` ① 出图前先不展示）
+    base.variable = JSON.stringify({ umdCover: parsed.cover ? true : false });
+
+    let totalWords = 0;
+    const chapters = parsed.chapters.map((ch, i) => {
+      const row = emptyShelfChapter(bookUrl, i);
+      row.title = ch.title || `第 ${i + 1} 节`;
+      row.url = `u:${i}`; // 稳定标识；start/end 才是定位真相（与 txt 的 `t:` 一个套路）
+      row.start = ch.start;
+      row.end = ch.end;
+      const text = readUmdContent(parsed.content, ch.start, ch.end);
+      const wc = text.replace(/\s/g, '').length;
+      totalWords += wc;
+      row.wordCount = wordCountFormat(wc) || null;
+      return row;
+    });
+    base.wordCount = wordCountFormat(totalWords) || null;
+    return {
+      book: base,
+      chapters,
+      charset: 'utf-16le',
+      summary: { format: 'umd', chapterCount: chapters.length, wordCount: totalWords, tocRuleName: '' },
+    };
+  }
+
   // ---- epub ----
   const parsed = parseEpub(buf);
   base.charset = 'utf-8';
@@ -188,7 +250,15 @@ export function importLocalBook(buf: Uint8Array, fileName: string, charsetHint?:
   // spine 顺序必须存起来 —— 取正文时要知道「下一章的文件」在哪（`ShelfBook.variable` 就是干这个的）
   base.variable = JSON.stringify({ epubSpine: parsed.spine });
 
-  const totalWords = parsed.chapters.length ? 0 : 0; // epub 不做字数统计（要读全部 XHTML，代价大于收益）
+  // `#212` ④：每章字数（上游 epub 也算；我们让调用方按需付这个代价，见 `epubChapterWordCounts`）
+  const wantCounts = opts.epubWordCount !== false;
+  const nextUrls = parsed.chapters.map((_, i) => parsed.chapters[i + 1]?.url ?? null);
+  const counts = wantCounts
+    ? epubChapterWordCounts(buf, parsed.chapters, nextUrls, parsed.spine)
+    : parsed.chapters.map(() => 0);
+  const totalWords = counts.reduce((a, n) => a + n, 0);
+  base.wordCount = wordCountFormat(totalWords) || null;
+
   const chapters = parsed.chapters.map((c, i) => {
     const row = emptyShelfChapter(bookUrl, i);
     row.title = c.title;
@@ -196,6 +266,7 @@ export function importLocalBook(buf: Uint8Array, fileName: string, charsetHint?:
     row.startFragmentId = c.startFragmentId;
     row.endFragmentId = c.endFragmentId;
     row.baseUrl = c.href;
+    row.wordCount = wordCountFormat(counts[i] ?? 0) || null;
     // 下一章地址（上游同样把 `nextUrl` 放在章节变量里）
     const next = parsed.chapters[i + 1];
     if (next) row.variable = JSON.stringify({ nextUrl: next.url });
@@ -253,9 +324,23 @@ export function readLocalBookContent(
       .filter((l) => l.length > 0);
   };
   const asEpub = (): string[] => readEpubContent(buf, chapter.url, nextUrlOf(chapter), epubSpineOf(book));
+  /**
+   * `#212` ②a UMD：章表里只存了 `start/end`（相对**拼接后正文流**的字节偏移）。
+   * 每次取正文都要重新 `parseUmd` 一次（正文不落库 ⇒ 只能从原文件现取）；
+   * 代价集中在 zlib 解压全文，一本几 MB 的 UMD 可接受。
+   */
+  const asUmd = (): string[] => {
+    const umd = parseUmd(buf);
+    const text = readUmdContent(umd.content, chapter.start ?? 0, chapter.end ?? Number.MAX_SAFE_INTEGER);
+    return text
+      .split(/\r\n|\r|\n/)
+      .map((l) => l.replace(/[\u00a0]+/g, ' ').trim())
+      .filter((l) => l.length > 0);
+  };
 
   let paragraphs: string[];
   if (ext === '.epub') paragraphs = asEpub();
+  else if (ext === '.umd') paragraphs = asUmd();
   else if (ext === '.txt') paragraphs = asTxt();
   else {
     try {
@@ -276,6 +361,7 @@ export function readLocalBookContent(
 export { detectCharset, decodeBuffer, normaliseCharset, type BookCharset } from './encoding';
 export {
   analyzeFileName,
+  expandGroupRefs,
   parseTxt,
   pickTocRule,
   readTxtContent,
@@ -283,7 +369,9 @@ export {
   type ParsedChapter,
   type ParsedTxt,
 } from './txt';
+export { parseSanitize, type SanitizeOp } from './sanitize';
 export {
+  epubChapterWordCounts,
   htmlToParagraphs,
   normaliseHref,
   parseEpub,
@@ -294,3 +382,4 @@ export {
   type ParsedEpubChapter,
 } from './epub';
 export { DEFAULT_ENABLED_TXT_TOC_RULES, TXT_TOC_RULES, type TxtTocRule } from './toc-rules';
+export { parseUmd, readUmdContent, type ParsedUmd, type ParsedUmdChapter } from './umd';

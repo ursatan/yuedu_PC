@@ -764,12 +764,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
     <AddToShelfDialog
       v-if="importOpen"
       title="导入本地书" confirm-text="导入"
-      :book-title="pendingLocalFiles.length ? `已选 ${pendingLocalFiles.length} 个文件` : '支持 txt / epub，可多选'"
+      :book-title="pendingLocalFiles.length ? `已选 ${pendingLocalFiles.length} 个文件` : '支持 txt / epub / umd，可多选'"
       @confirm="onImportConfirm" @close="importOpen = false"
     >
       <template #extra>
         <input
-          ref="localFileInput" type="file" accept=".txt,.epub,text/plain,application/epub+zip" multiple
+          ref="localFileInput" type="file" accept=".txt,.epub,.umd,text/plain,application/epub+zip" multiple
           style="display: none" @change="onLocalBookPicked"
         />
         <div class="imp-head">
