@@ -42,6 +42,8 @@ import { computeHasSearch, computeHasExplore, computeWebViewOnly } from './sourc
 import { resolveWebDist, staticCacheControl } from './web-dist';
 import { isHlsPlaylist, rewriteHlsPlaylist } from './hls';
 import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
+// `#378` 代理状态码判据（上游 4xx 透传 / 5xx→502；限流与换 UA 判定）—— 唯一实现
+import { UA_RETRY_STATUS, isRateLimited, proxyStatusAction } from './proxy-status';
 // `#210` 运维：崩溃留痕 + 定时更新书架（两者都可独立单测，index.ts 只做接线）
 import { recordCrash, recentCrashes, listCrashLogs } from './crash-log';
 import { ShelfUpdater, detailIdFromBookUrl } from './shelf-updater';
@@ -2617,6 +2619,12 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
     });
     if (res.status < 400 || attemptRef >= refChain.length - 1) break;
     if (!REFERER_RETRY_STATUS.has(res.status)) break;
+    /**
+     * `#378` **限流不进 Referer 阶梯**：403 既可能是防盗链、也可能是限流。限流时换
+     * Referer 毫无用处（限额按 IP+路径记），只会白打一次并把枯竭的限额再扣一次
+     * ⇒ 判据见 `proxy-status.isRateLimited`（唯一实现）。
+     */
+    if (isRateLimited(res.status, res.headers)) break;
     console.warn(
       `[proxy] 上游 ${res.status}，换 Referer 重试：${ref || '(无)'} → ${refChain[attemptRef + 1] || '(无)'}（${raw.slice(0, 90)}）`,
     );
@@ -2635,8 +2643,21 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
    * 修法：referer 阶梯跑完仍是 **400**、且 UA 还是**本代理默认手机 UA**（源没自定义 UA）
    * 时，换桌面 UA 补一发——拿「桌面真浏览器」的语义。只补一次、只对 400，
    * 不动 4xx 换 Referer 的既有阶梯；源显式配了 UA 时尊重源配置不补。
+   *
+   * `#378` **扩展**：`400` 之外再加 **`403` / `429`** —— 这两类同样可由「UA 被 WAF 拒」
+   * 造成（GitHub API 无 UA 即 403「Request forbidden by administrative rules」），
+   * 补一发桌面 UA 能覆盖该整类。
+   *
+   * ⚠️ **但限流必须排除**：上游是**限流**（`x-ratelimit-remaining: 0`，或 429）时换 UA
+   * 毫无用处（限额按 IP 记，与 UA 无关），只是白白多打一次、把本就枯竭的限额再扣一次
+   * ⇒ 见到限流头就**直接透传**，不补发。
    */
-  if (res.status === 400 && headers['User-Agent'] === PROXY_UA_MOBILE) {
+  const rateLimited = isRateLimited(res.status, res.headers);
+  if (
+    !rateLimited &&
+    UA_RETRY_STATUS.has(res.status) &&
+    headers['User-Agent'] === PROXY_UA_MOBILE
+  ) {
     const h: Record<string, string> = { ...headers, 'User-Agent': PROXY_UA_DESKTOP };
     if (lastRef && /^https?:\/\//i.test(lastRef)) h['Referer'] = lastRef;
     res = await proxyHttp.request(raw, {
@@ -2647,7 +2668,36 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
     });
   }
   try {
-    if (res.status >= 400) return reply.code(502).send({ error: `UPSTREAM_${res.status}` });
+    /**
+     * **上游状态码映射**（`#378`）：4xx 透传真实状态码、5xx→502。
+     *
+     * 判据唯一实现在 `proxy-status.ts`（`proxyStatusAction`），此处只做接线 ——
+     * 该文件的头注记录了完整缺陷类别与实测案例（momoa.cc.cd / GitHub API 限流）。
+     * 一句话：**502 只留给真正的中介故障**；上游明确的拒绝（403/404/429）原样透传，
+     * 让读状态码的调用方（页内脚本）能区分「限流」与「加载失败」。
+     */
+    const action = proxyStatusAction(res.status);
+    if (action === 'gateway-502') {
+      return reply.code(502).send({ error: `UPSTREAM_${res.status}` });
+    }
+    if (action === 'passthrough-4xx') {
+      // 透传上游的诊断头（限流/重试语义），缺失则不回
+      const ra = res.headers['retry-after'];
+      if (ra) reply.header('retry-after', String(ra));
+      const rl = res.headers['x-ratelimit-remaining'];
+      if (rl) {
+        reply.header('x-ratelimit-remaining', String(rl));
+        const rlReset = res.headers['x-ratelimit-reset'];
+        if (rlReset) reply.header('x-ratelimit-reset', String(rlReset));
+      }
+      // 上游 4xx 的正文一并回传（GitHub 会给 `{"message":"API rate limit exceeded..."}`，
+      // 比我们的信封更有诊断价值；站点脚本若读 body 也能拿到）
+      const errBody: Buffer | Uint8Array = Buffer.from((res.body as ArrayBuffer) ?? new ArrayBuffer(0));
+      return reply
+        .code(res.status)
+        .header('content-type', res.headers['content-type'] ?? 'application/json; charset=utf-8')
+        .send(errBody);
+    }
     let type = res.headers['content-type'] ?? 'application/octet-stream';
     let buf: Buffer | Uint8Array = Buffer.from(res.body as ArrayBuffer);
     /** 区段响应（206）：字节不是完整文件，**一律不做图片解密** */
