@@ -71,6 +71,20 @@ export interface HubOptions {
   /** 共享键值存储（跨请求持久）：宿主可注入文件版（core 的 createFileKeyValueStore）；
    *  缺省内存版。源变量 / 发现页输入（infoMap）等都存在这里，**绝不能每请求新建**。 */
   storage?: KeyValueStore;
+  /**
+   * `#373` **单个动作的总超时**（毫秒），默认 120s。
+   *
+   * 为什么必须有：`await out` 原本是**无限等待** —— 慢源（如某些 RSS 影视源的分类页
+   * 串行抓几十个请求）或异常源会把一次 `/api/run` 挂到天荒地老；前端心跳（15s × 连续 3 次
+   * 失败）等不到响应就把服务判成「已离线」，用户看到的就是「点一个源卡住 → 整个服务离线 →
+   * 只能手动重启」。加总超时闸后，卡死的动作最多 2 分钟会**以明确错误收场**
+   * （`NETWORK@request`，detail.input 带 `runTimeout` 标记），前端能显示错误、用户能切源重试，
+   * 不再需要重启服务。
+   *
+   * ⚠️ 超时只是**响应不再等**：底层引擎任务（worker 求值 / fetch）会继续跑到自然结束，
+   * 其结果被丢弃、sourceVariable/内存缓存照常回写（`syncSourceState` 不受影响）。
+   */
+  runTimeoutMs?: number;
 }
 
 /** 极小的不依赖具体引擎的事件通道，用于并发聚合时的流式 yield */
@@ -159,6 +173,8 @@ export class EngineHub {
   private httpHeaders: Record<string, string>;
   private timeoutMs: number;
   private httpFactory: (opts?: HttpClientScopeOptions) => HttpClient;
+  /** `#373` 单个动作的总超时（毫秒），默认 120s —— 见 HubOptions.runTimeoutMs */
+  private runTimeoutMs: number;
   /** 源变量（Legado「设置源变量」）：source.getVariable() 读取，按 sourceId 持久（进程内 + storage 落盘） */
   private sourceVariables = new Map<string, string>();
   /**
@@ -189,6 +205,7 @@ export class EngineHub {
     this.timeoutMs = opts.timeoutMs ?? 60_000; // 对齐 Legado callTimeout=60s（HttpHelper.kt:62；30s 曾把慢站判死）
     this.httpFactory = opts.httpFactory ?? ((o) => createHttpClient(this.httpHeaders, o));
     this.storage = opts.storage ?? createMemoryKeyValueStore();
+    this.runTimeoutMs = opts.runTimeoutMs ?? 120_000;
   }
 
   registerEngine(engine: RuleEngine<unknown, unknown>): this {
@@ -1164,7 +1181,39 @@ export class EngineHub {
       }
     };
     void out.then(syncSourceState, syncSourceState);
-    const res = await out;
+    /**
+     * `#373` **动作总超时闸**：`await out` 原本是无限等待，慢源/异常源把一次
+     * `/api/run` 挂死几分钟 ⇒ 前端心跳（15s × 3）等不到响应判「服务离线」⇒ 用户只能重启。
+     * 闸的语义：超时后**响应以明确错误收场**（`NETWORK@request`，detail.input.runTimeout），
+     * 底层任务继续跑到自然结束（结果被丢弃；sourceVariable/内存缓存回写不受影响）。
+     * 留痕（铁律 3）：hub 层 warn 一条带源身份/动作/耗时上限的日志，与 `#195` 的
+     * 每源每动作错误日志互补。
+     */
+    let runTimer: ReturnType<typeof setTimeout> | undefined;
+    let res: UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay;
+    try {
+      res = await Promise.race([
+        out,
+        new Promise<never>((_, reject) => {
+          runTimer = setTimeout(() => {
+            console.warn(
+              `[hub] 动作总耗时超 ${this.runTimeoutMs}ms 上限，提前返回错误（底层任务继续）：` +
+                `${s.kind} · sourceId=${sourceId} · action=${action}`,
+            );
+            reject(
+              new EngineError('NETWORK', 'request', {
+                engine: s.kind,
+                sourceId,
+                input: { runTimeout: true, action, runTimeoutMs: this.runTimeoutMs },
+                trace: [],
+              }),
+            );
+          }, this.runTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (runTimer) clearTimeout(runTimer);
+    }
     // 只在本轮真有脚本原话时附加字段（不给所有响应都挂一个空数组）
     if (toasts.length) (res as { toasts?: string[] }).toasts = toasts;
     /**

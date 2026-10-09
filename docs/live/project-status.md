@@ -36,13 +36,12 @@
 
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
-| **10-09 第十批**（`#367`~`#371`） | **`#367`** 蓝奏云 WAF 按 UA 分流 ⇒ 桌面 UA 补一发；**`#369`** AGE 回落首页：RSS `srcSite` 恒空 + 陌生 explicit 权威单发 ⇒ 补读 `sourceUrl` + refererChain 降级；**`#368`** 嗅探条 bottom 52px/right 18px；**`#370`** 详情/阅读两层独立（关闭=退最上层/会话整关）；**`#371`** webViewOnly 右侧重置+单卡片（作废在途响应），点卡片才开阅读。单测/typecheck/冒烟/探针全过 | 见 [logs](../logs/agent-changelog-2026-10-09.md) |
-| **10-09 第九批**（`#364`~`#366`） | **`#364`** 壳层 localStorage 内存垫片（自门控）；**`#365`** 三处新建源入口补 RSS；**`#366`** 先 openDetail 再武装 `directRead`（旧序被 `reset()` 清掉必铺详情）+ RSS 卡片去详情钮。**附带**：RES 桥 interval `unref` 修全量挂死 | 见 [logs](../logs/agent-changelog-2026-10-09.md) |
-| **10-08 第八批**（`#355`~`#363`） | **`#361`** `java.connect` 丢 `raw()` + `md5Encode16` 缺；**`#360`** `bridgeDom` typeof 人格 ⇒ MCS 无播放源；**`#363`** AGE iframe 带 Referer 才出播放器；**`#362`** 网页型源先切 `sourceId`；`#355`~`#359` 前端四项。**core 573/573** · A/B 29/29 · MCS 3/3 · AGE 5/5 | 见 [logs 第 4 册](../logs/agent-changelog-2026-10-08-4.md) |
-| **10-08 续4**（`#352`/`#353`） | 门控判据 `bodySelfPlaying` ⇒ 引擎 html+media 并存；前端删自动跳转、浮嗅探条 ⇒ `openDirect` 新开播放浮窗；走 `@yuedu/core/media-shape` 窄子路径。core **13/13** · rss **22/22** · 桥 **10/10** · UI 探针 **22/22**；厂长判**站侧 WAF**、qyyuapi 登记 `#354` | 见 logs |
-| **10-08 续3**（`#351` 导入预览三分类 + 自选导入） | 预览分新增/更新/重复 · 复选框默认只勾新增+更新 · 提交传 `selectedRows`（**行下标**，修同 id 联动 + 反集式两缺陷）· 真浏览器探针 7 步 · facade **74/74** | 见 logs |
-| **10-08 续2**（`#349`/`#350`） | 撤 `#345` 装饰期改写（破坏站点懒加载；改写唯一归桥，真页 126 图 A/B）· 桥死循环 `if(p&&p!==v)` · `#346` 顺带修单次抓取（2→1）· rss **82/82** | 见 logs |
-| **10-08 续**（`#344`~`#347`） | jsLib 三形态唯一实现 · RSS 正文图 `buildResourceBridge` · `media-extract.ts` + 媒体分支 · lofter 登录框 + 协议注册 · web **361** · rss **82** · typecheck **8 包全绿** | `eded43b` `b7f91c6` |
+| **10-09 第十一批**（`#372`~`#374`） | TLS 链不完整 ⇒ **AIA 自动补中间证书**（per-host Agent 缓存 + `aiaRetries` 计数）；慢源卡 `/api/run` ⇒ **hub 120s 总超时闸**（不再误判服务离线）；**嗅探播放融合**：直链候选直取 · 嗅探播放=影视播放器选集会话（探针 A7/A8/A9 实证）· NAV 跳转后嗅探当前页直链。附带：空 URL 渲染守卫（content 36s→**1.1s**）+ 嗅探区块 TDZ 回归修。待验：AIA 真站点 / 120s 真触发 / 苹果MCS 多选集真源 | 见 [logs 第十一批](../logs/agent-changelog-2026-10-09-2.md) / [done-index §R](../archive/backlog-done-index.md) |
+| **10-09 第十批**（`#367`~`#371`） | 蓝奏云 UA 分流补发 · RSS srcSite+referer 链降级 · 嗅探条避让页脚 · 详情/阅读两层独立关闭 · webViewOnly 右侧重置+单卡片（单测/typecheck/冒烟/探针全过） | 见 [logs](../logs/agent-changelog-2026-10-09.md) / [done-index §Q](../archive/backlog-done-index.md) |
+| **10-09 第九批**（`#364`~`#366`） | 壳层 localStorage 内存垫片（自门控）· 三处新建源入口补 RSS · 先 openDetail 再武装 `directRead` + RSS 卡片去详情钮 · 附带 RES 桥 interval `unref` 修全量挂死 | 见 [logs](../logs/agent-changelog-2026-10-09.md) |
+| **10-08 第八批**（`#355`~`#363`） | `java.connect`/`md5Encode16` 补齐 · `bridgeDom` typeof ⇒ MCS 无播放源 · AGE iframe Referer · 网页型源切 `sourceId` · 前端四项。**core 573/573** · A/B 29/29 · UI 探针过 | 见 [logs 第 4 册](../logs/agent-changelog-2026-10-08-4.md) |
+| **10-08 续 2~4**（`#349`~`#353`） | 撤 `#345` 装饰期改写（真页 126 图 A/B）· 桥死循环 · `#351` 导入预览三分类+行下标选择 · **`#352` m3u8 嗅探化**（html+media 并存 + `media-shape` 窄子路径）· rss 82/82 · UI 探针 22/22 | 见 logs |
+| **10-08 续**（`#344`~`#347`） | jsLib 三形态唯一实现 · RSS 正文图 `buildResourceBridge` · `media-extract.ts` + 媒体分支 · lofter 登录框 + 协议注册 · web **361** · typecheck **8 包全绿** | `eded43b` `b7f91c6` |
 | **10-08 深夜~10-07 深夜2**（`#333`~`#343` · `#322`~`#334`） | jsoup 仿真整类重做 · 正文页 HTTP≥400 闸门 · `#335`/`#336` 页内导航 · `#337` 封面 grid · `#338`~`#340` 判例 · `#341` lofter · `#343` 唤起导入 · RSS `,{options}` 尾巴 · payload 全量 · CORS/Cache-Control 整类 · `#304`~`#328` 12 源收口 —— **明细已外移** | 见 [done-index](../archive/backlog-done-index.md) |
 | **10-05**~**10-03**（`#141`~`#295`） | **已整体外移**（跨源搜索 · 阅读器高亮/净化/替换 · 分页四 bug · 本地书导入…） | 见 [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md) |
 

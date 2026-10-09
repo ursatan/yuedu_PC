@@ -62,6 +62,9 @@ import { useHighlightRulesStore } from '../stores/highlight-rules';
 // ⚠️ 匹配器必须走深路径：@yuedu/core 根出口连着 user-store（node:sqlite），进浏览器 bundle 会炸 build
 import { matchHighlightRules } from '@yuedu/core/highlight-rule-matcher';
 import { emptyHighlightRule } from '@yuedu/core/contract';
+// `#374` NAV 嗅探：媒体直链提取走 core 的**唯一实现**（窄子路径，同上理由——
+// media-extract 自 `#374` 起依赖链已收敛到零依赖叶子，可安全进浏览器 bundle）
+import { mediaFromRaw } from '@yuedu/core/media-extract';
 // `#221`：页眉 / 页脚的模板解析（纯函数在契约层，UI 只负责取值与渲染）
 import {
   readTipDefaultTemplate,
@@ -557,82 +560,48 @@ function openPlayerAt(i: number): void {
 }
 
 /**
- * `#352` **嗅探播放**（HTML 正文里的媒体直链）：直链已在手上（`chapter.media`），
- * 直接 `openDirect` 开播放浮窗 —— 不重新解析、不替换正文、关闭即回原页面。
- * （engine 端 `bodySelfPlaying` 为真的源不会附带 media，所以这里见到的都是
- * 网页内放不出来的直链，如麻豆传媒的 `<video src="…m3u8">`。）
+ * `#352` **嗅探播放**：直链已在手上（`chapter.media`）。
+ *
+ * `#374`（用户 2026-10-09）分流为两路 ——「把播放统一到影视源播放器界面」：
+ * · **常规详情**（书源/RSS 真详情、目录在手）⇒ `openPlayerAt(当前章)`：
+ *   `player.openSession(mode:'content')` —— 目录整个拉进来当**选集列表**，
+ *   当前章即嗅探到的媒体章；可上一集/下一集、可刷新重解析。单链接与多链接
+ *   （RSS 正文页多选集）从此同一界面。resolve 失败的章由播放器面板展示错误。
+ * · **`r.webDoc` 合成详情**（`openWeb`，`#370`）：目录只有该网页一章、跑 content
+ *   动作会撞 UNSUPPORTED ⇒ 保持 `openDirect` 直链直放。
+ * · 目录为空（openSession 会报「没有可播放的选集」）⇒ 同样回落 openDirect。
  */
 function openSniffPlayer(): void {
-  const m = r.chapter?.media;
-  if (!m?.url) return;
-  player.openDirect({
-    title: r.displayTitle,
-    url: m.url,
-    ...(m.format ? { format: m.format } : {}),
-    ...(m.alternatives?.length ? { alternatives: m.alternatives } : {}),
-    ...(m.headers?.['Referer'] ? { referer: m.headers['Referer'] } : {}),
-  });
-}
-
-/* ── `#355` 嗅探条（底部固定 · 半透明 · 10s 自动收缩为「嗅」）────────────────
- *
- * 用户 2026-10-08 要求：嗅探条放**页面底部**、**固定不随正文滚动**、**半透明**，
- * 且**浮出 10s 没操作就自动向右收缩成一个「嗅」图标**（点图标再展开）。
- *
- * ★ 为什么从「正文里的横条」改成「面板层常驻浮条」：
- *   原来它挂在 HTML 正文分支里（`.se-body` 的滚动内容内）⇒ 一滚就跟着走，
- *   而媒体直链是**整章**的属性、不是某一屏的 —— 底部固定更符合「随时能点」。
- *
- * ★ 收缩不卸载：与页眉同一条纪律（`#221`）—— 卸载会改变 scrollHeight ⇒ 滚动位置回调 ⇒
- *   可能触发「是否滚动过」判据翻转 ⇒ 闪烁。这里只用 CSS 过渡改形态，DOM 始终在。
- *
- * ★ 覆盖范围（`sniffUrl` 的唯一判据 = 引擎下发的 `chapter.media.url`）：
- *   ① 订阅源 / 影视聚合的 HTML 正文（`#352`：html + media 并存，源规则展示结果不变）；
- *   ② **书源正文**：engine-legado 对「文本源里整段就是一条裸直链」的章也下发 media
- *      （`content/media-extract.ts` 的 sole-link 救援）⇒ 同一条嗅探条同样浮出。
- *   纯音频/文件章另有正文区内的说明卡（语义不同：一个讲「浮窗播放器」、一个是下载链接），
- *   不并入本条 —— 但视频类一律走这条，避免同一动作两处入口。
- */
-const SNIFF_COLLAPSE_MS = 10_000;
-/**
- * ★ 排除 `file` / `audio`：这两类在正文区另有**语义不同**的入口（下载链接 / 「由浮窗播放器
- *   播放」说明），再叠一个「▶ 唤起播放器」就是同一件事两个入口、且 file 根本播不了。
- */
-const sniffUrl = computed(() =>
-  ['file', 'audio'].includes(String(r.detail?.kind ?? '')) ? '' : String(r.chapter?.media?.url ?? ''));
-const sniffCollapsed = ref(false);
-let sniffTimer: ReturnType<typeof setTimeout> | null = null;
-/** 重新计 10s（展开 / 换章都调它） */
-function armSniffTimer(): void {
-  if (sniffTimer) clearTimeout(sniffTimer);
-  sniffTimer = null;
-  if (!sniffUrl.value) return;
-  sniffTimer = setTimeout(() => { sniffCollapsed.value = true; }, SNIFF_COLLAPSE_MS);
-}
-/** 点收缩态的「嗅」图标 ⇒ 展开并重计时 */
-function expandSniff(): void {
-  sniffCollapsed.value = false;
-  armSniffTimer();
-}
-/** 手动收起（展开态的「›」）—— 与自动收缩共用一个状态位，不写第二套 */
-function collapseSniff(): void {
-  sniffCollapsed.value = true;
-  if (sniffTimer) clearTimeout(sniffTimer);
-  sniffTimer = null;
-}
-watch(sniffUrl, (u) => {
-  sniffCollapsed.value = false; // 换章 ⇒ 重新浮出（本章的直链是新信息）
-  if (!u) {
-    if (sniffTimer) clearTimeout(sniffTimer);
-    sniffTimer = null;
+  // `#374`：**NAV 页内嗅探优先** —— 嗅探条显示的是当前 NAV 页的直链（`navSniffMedia`），
+  // 这里就播它；NAV 页的直链是页级信息，与章级 `chapter.media` 无关 ⇒ 走 openDirect
+  // 直链直放（播放器面板自带刷新重载）。判据与 `sniffUrl` 同源，防「显示 A 播 B」。
+  const nav = navSniffMedia.value;
+  if (nav?.url) {
+    player.openDirect({
+      title: r.displayTitle,
+      url: nav.url,
+      ...(nav.format ? { format: nav.format } : {}),
+      ...(nav.alternatives?.length ? { alternatives: nav.alternatives } : {}),
+      ...(nav.headers?.['Referer'] ? { referer: nav.headers['Referer'] } : {}),
+    });
     return;
   }
-  armSniffTimer();
-});
-onBeforeUnmount(() => {
-  if (sniffTimer) clearTimeout(sniffTimer);
-  sniffTimer = null;
-});
+  const m = r.chapter?.media;
+  if (!m?.url) return;
+  const d = r.detail;
+  const canSession = !r.webDoc && !!d && (d.chapters ?? []).some((c) => !c.isVolume);
+  if (!canSession) {
+    player.openDirect({
+      title: r.displayTitle,
+      url: m.url,
+      ...(m.format ? { format: m.format } : {}),
+      ...(m.alternatives?.length ? { alternatives: m.alternatives } : {}),
+      ...(m.headers?.['Referer'] ? { referer: m.headers['Referer'] } : {}),
+    });
+    return;
+  }
+  openPlayerAt(r.chapterIdx);
+}
 
 /* ---- 音频源（bookSourceType=1）：目录即播放列表，播放交给全局浮窗播放器 ----
  *
@@ -983,6 +952,92 @@ const navErr = ref('');
 const frameDoc = computed(() => navStack.value[navIdx.value]?.doc ?? htmlDoc.value);
 /** 当前页地址（第 0 项可能是正文，没有 url ⇒ 这时不显示地址、也不给「重新加载」） */
 const curNavUrl = computed(() => String(navStack.value[navIdx.value]?.url ?? ''));
+
+/* ── `#355` 嗅探条（底部固定 · 半透明 · 10s 自动收缩为「嗅」）────────────────
+ *
+ * 用户 2026-10-08 要求：嗅探条放**页面底部**、**固定不随正文滚动**、**半透明**，
+ * 且**浮出 10s 没操作就自动向右收缩成一个「嗅」图标**（点图标再展开）。
+ *
+ * ★ 为什么从「正文里的横条」改成「面板层常驻浮条」：
+ *   原来它挂在 HTML 正文分支里（`.se-body` 的滚动内容内）⇒ 一滚就跟着走，
+ *   而媒体直链是**整章**的属性、不是某一屏的 —— 底部固定更符合「随时能点」。
+ *
+ * ★ 收缩不卸载：与页眉同一条纪律（`#221`）—— 卸载会改变 scrollHeight ⇒ 滚动位置回调 ⇒
+ *   可能触发「是否滚动过」判据翻转 ⇒ 闪烁。这里只用 CSS 过渡改形态，DOM 始终在。
+ *
+ * ★ 覆盖范围（`sniffUrl` 的唯一判据 = 引擎下发的 `chapter.media.url`）：
+ *   ① 订阅源 / 影视聚合的 HTML 正文（`#352`：html + media 并存，源规则展示结果不变）；
+ *   ② **书源正文**：engine-legado 对「文本源里整段就是一条裸直链」的章也下发 media
+ *      （`content/media-extract.ts` 的 sole-link 救援）⇒ 同一条嗅探条同样浮出。
+ *   纯音频/文件章另有正文区内的说明卡（语义不同：一个讲「浮窗播放器」、一个是下载链接），
+ *   不并入本条 —— 但视频类一律走这条，避免同一动作两处入口。
+ *
+ * ⚠️ `#374` 位置纪律（2026-10-09 真浏览器实证的 TDZ 崩溃）：本区块**必须整体位于
+ *   上方 NAV 声明区之后**——`watch(sniffUrl)` 建立时 Vue 会**立即求值一次 getter**
+ *   （非 immediate 分支也要拿 oldValue），此刻还是 setup 同步段：getter 链
+ *   `sniffUrl → navSniffMedia → navIdx/frameDoc/curNavUrl` 若有任何一个 const
+ *   尚未声明，就是 `ReferenceError: Cannot access ... before initialization`
+ *   ⇒ 渲染树中断 ⇒ 整个阅读浮层（.se-mask）静默消失（store 状态一切正常，
+ *   console 里有错但用户视角是「点了没反应」）。块内顺序同理：被引用者必须在前。
+ */
+const SNIFF_COLLAPSE_MS = 10_000;
+/**
+ * `#374` NAV 页内嗅探：阅读页里**跳转过**（NAV 第 1+ 项）后，对当前页 HTML 跑
+ * core 的媒体直链提取（唯一实现 `mediaFromRaw`，含「主候选必须像媒体」门槛 +
+ * 绝对化 + format 推断）。命中 ⇒ 嗅探条显示**当前页**的直链（用户实测苹果MCS
+ * 美剧分类：点列表切选集后嗅探仍停在章级旧链接 ⇒ 就是缺这一路）。
+ *
+ * 为什么只在 `navIdx > 0` 提取：第 0 项是**本章正文自身**，其媒体引擎已提取过
+ * （`chapter.media`），重复提取只会引入两份判据；跳转页才是章级信息覆盖不到的盲区。
+ * 引用的 `navStack`/`frameDoc`/`curNavUrl` 就是**上方** NAV 区块（`#335/#336`）——
+ * 位置纪律见本区块头部的 TDZ 注释。
+ */
+const navSniffMedia = computed(() => {
+  if (navIdx.value <= 0) return undefined;
+  const doc = frameDoc.value;
+  const base = curNavUrl.value;
+  if (!doc || !base) return undefined;
+  return mediaFromRaw(doc, base) ?? undefined;
+});
+/**
+ * ★ 排除 `file` / `audio`：这两类在正文区另有**语义不同**的入口（下载链接 / 「由浮窗播放器
+ *   播放」说明），再叠一个「▶ 唤起播放器」就是同一件事两个入口、且 file 根本播不了。
+ */
+const sniffUrl = computed(() =>
+  ['file', 'audio'].includes(String(r.detail?.kind ?? '')) ? '' : (navSniffMedia.value?.url ?? String(r.chapter?.media?.url ?? '')));
+const sniffCollapsed = ref(false);
+let sniffTimer: ReturnType<typeof setTimeout> | null = null;
+/** 重新计 10s（展开 / 换章都调它） */
+function armSniffTimer(): void {
+  if (sniffTimer) clearTimeout(sniffTimer);
+  sniffTimer = null;
+  if (!sniffUrl.value) return;
+  sniffTimer = setTimeout(() => { sniffCollapsed.value = true; }, SNIFF_COLLAPSE_MS);
+}
+/** 点收缩态的「嗅」图标 ⇒ 展开并重计时 */
+function expandSniff(): void {
+  sniffCollapsed.value = false;
+  armSniffTimer();
+}
+/** 手动收起（展开态的「›」）—— 与自动收缩共用一个状态位，不写第二套 */
+function collapseSniff(): void {
+  sniffCollapsed.value = true;
+  if (sniffTimer) clearTimeout(sniffTimer);
+  sniffTimer = null;
+}
+watch(sniffUrl, (u) => {
+  sniffCollapsed.value = false; // 换章 ⇒ 重新浮出（本章的直链是新信息）
+  if (!u) {
+    if (sniffTimer) clearTimeout(sniffTimer);
+    sniffTimer = null;
+    return;
+  }
+  armSniffTimer();
+});
+onBeforeUnmount(() => {
+  if (sniffTimer) clearTimeout(sniffTimer);
+  sniffTimer = null;
+});
 
 function resetNav(): void {
   navStack.value = [];

@@ -134,3 +134,4 @@ readFirstDirect: ① directRead=true → ② openDetail(...) 内部 reset()（24
 - `apps/desktop/server-bundle.mjs`（重建，17.4MB）+ `apps/web/dist`（重打）
 
 **回主线：`#212`。**
+

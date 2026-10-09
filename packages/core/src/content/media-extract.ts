@@ -18,7 +18,9 @@
  */
 
 import type { UnifiedContent, UnifiedPlay } from '../contract/types';
-import { resolveUrl } from '../net';
+// `#374`：从零依赖叶子 import（不能走 `../net` —— 那会拉进 render 等 node-only 模块，
+// 前端要按窄子路径 `@yuedu/core/media-extract` 复用这份判据）
+import { resolveUrl } from '../net/url-resolve';
 
 /** 媒体直链**后缀**判定（用于「源把播放地址写在图片类规则里」的形态兜底） */
 export const MEDIA_EXT_RE = /\.(m3u8|mp4|m4v|webm|flv|mkv|ts|mp3|m4a|aac|flac|wav|ogg)(\?|#|$)/i;

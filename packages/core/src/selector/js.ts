@@ -637,6 +637,10 @@ function renderOrFetch(
     sync?: Parameters<typeof syncHttp>[5];
   },
 ): string {
+  // `#374` 空地址守卫：实测（🎬茶杯狐狸 2026-10-09）站点无播放数据时 `url_next` 是**空串**，
+  // 源脚本照旧 `startBrowserAwait('')` ⇒ 空地址进渲染器/抓取会**白等整个渲染超时**（实测 15s/次），
+  // 用户点开正文就是十几秒卡顿且一无所获。空地址立即返回空（Legado startActivity 空意图也是空转）。
+  if (!url.trim()) return '';
   hooks.onBrowserOpen?.(url); // 记录「脚本想打开浏览器」——登录流程据此提示/打开登录页
   if (hooks.renderHtml) return hooks.renderHtml(url);
   if (syncRenderEnabled()) {

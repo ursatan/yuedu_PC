@@ -65,6 +65,8 @@ import {
   trafficFailCooldown,
 } from './traffic';
 import { recordTruncatedFetch } from './truncated-log';
+// `#372`：TLS 证书链 AIA 自动补全（缺中间证书的站点，浏览器能开、Node 默认打不开）
+import { CHAIN_INCOMPLETE_TLS_CODES, aiaAgentFor, cachedAiaAgent } from './tls-aia';
 
 /**
  * 网络错误 → 可读原因（#85 错误分级）。
@@ -304,6 +306,8 @@ export const netStats = {
   retries: 0,
   /** 重试后最终成功的次数 */
   retryRecovered: 0,
+  /** `#372` AIA 证书链补全重试次数（>0 = 遇到过缺中间证书的站点且已自动兜住） */
+  aiaRetries: 0,
   /** 最终失败于「10s 内没建立连接」（本机侧或站点侧都可能，需结合计数面判） */
   errConnectTimeout: 0,
   /** 最终失败于 DNS 解析 */
@@ -325,6 +329,7 @@ export function resetNetStats(): void {
   netStats.throttledMs = 0;
   netStats.retries = 0;
   netStats.retryRecovered = 0;
+  netStats.aiaRetries = 0;
   netStats.errConnectTimeout = 0;
   netStats.errDns = 0;
   netStats.errReset = 0;
@@ -416,6 +421,27 @@ async function readBodyLimited(res: Response, maxBodyBytes: number, url: string)
   return { buf: out, truncated };
 }
 
+/**
+ * `#372`：fetchOnce 的单次请求体（原 `fetch(...)` 调用抽出来）。
+ * `aiaAgent` 提供时走带 ca 的 dispatcher（undici Agent），否则与从前完全一致。
+ */
+async function fetchOnceInner(
+  url: string,
+  opts: HttpRequestOptions,
+  signal: AbortSignal,
+  aiaAgent?: unknown,
+): Promise<Response> {
+  const init: RequestInit & { dispatcher?: unknown } = {
+    method: opts.method ?? 'GET',
+    headers: opts.headers,
+    body: opts.body as BodyInit | undefined,
+    redirect: 'follow',
+    signal,
+  };
+  if (aiaAgent) init.dispatcher = aiaAgent;
+  return fetch(url, init);
+}
+
 /** 单次 HTTP 尝试（不含闸门与重试） */
 async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSignal): Promise<HttpResponse> {
   const cfg = netGuardConfig();
@@ -435,13 +461,28 @@ async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSig
       }`,
     );
   }
-  const res = await fetch(url, {
-    method: opts.method ?? 'GET',
-    headers: opts.headers,
-    body: opts.body as BodyInit | undefined,
-    redirect: 'follow',
-    signal,
-  });
+  // `#372` TLS 证书链 AIA 补全：缺中间证书的站点（浏览器自动补全所以能开、Node 不补所以打不开）
+  // 首次报「链不完整」类错误 ⇒ 取（或现场补）per-host 的带 ca Agent ⇒ 重试一次。
+  // · 已补全过的 host 直接走缓存 Agent（首请求就命中，连原始失败都不发生）；
+  // · 补不出来（无 AIA / 下载失败）⇒ 抛**原始错误**，行为与从前完全一致（可回退）；
+  // · `CERT_HAS_EXPIRED` / 域名不匹配不在补全范围（没有「补」的意义），照旧报错。
+  let res: Response;
+  const preAgent = cachedAiaAgent(url);
+  if (preAgent) {
+    netStats.aiaRetries++;
+    res = await fetchOnceInner(url, opts, signal, preAgent);
+  } else {
+    try {
+      res = await fetchOnceInner(url, opts, signal);
+    } catch (e) {
+      const code = netErrCode(e);
+      if (!CHAIN_INCOMPLETE_TLS_CODES.has(code)) throw e;
+      const agent = await aiaAgentFor(url, (msg) => warnOnce(`aia:${new URL(url).host}`, msg));
+      if (!agent) throw e;
+      netStats.aiaRetries++;
+      res = await fetchOnceInner(url, opts, signal, agent);
+    }
+  }
 
   const headers: Record<string, string> = {};
   res.headers.forEach((v, k) => {
@@ -621,32 +662,11 @@ export function createHttpClient(
 /**
  * URL 绝对化：相对地址基于 baseUrl 解析；绝对地址原样返回；空串回退 baseUrl。
  * 对齐 Legado NetworkUtils.getAbsoluteURL（处理 data: 与相对路径）。
+ *
+ * `#374`：实现拆到零依赖叶子 `./url-resolve`（media-extract 前端复用需要绕开
+ * 本文件的 node-only 依赖链），这里 re-export 保持既有导入面不变。
  */
-export function resolveUrl(base: string | undefined, url: string): string {
-  const u = (url ?? '').trim();
-  if (!u) return base ?? '';
-  if (/^(data:|javascript:|mailto:)/i.test(u)) return u;
-  // ⚠️ **已是绝对 URL → 原样返回，绝不走 `new URL()`**（2026-09-16 修）。
-  //
-  // 为什么关键：书源常把「请求选项」当尾巴直接拼在 URL 后面
-  // （`<url>,{"method":"GET","headers":{...}}`，对齐 Legado AnalyzeUrl 的 UrlOption 语法）。
-  // 过一遍 `new URL()` 会按 WHATWG 路径规则把尾巴里的 `"` 编码成 `%22`（而 `{`/`}` 不动）
-  // → 尾巴不再是合法 JSON → 选项解析失败 → 请求缺必要 header。
-  // 实测症状：全免漫画搜索能拿到 bookUrl（含 m-request-id 签名头），但目录为空
-  // （detail 请求少了签名头，接口返回不可用数据）。
-  // Legado `NetworkUtils.getAbsoluteURL` 同样对绝对 URL 直接 return。
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) return u;
-  if (u.startsWith('//')) {
-    // 协议相对：借用 base 的 scheme（Legado 同语义）
-    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(base ?? '')?.[1];
-    return `${scheme ?? 'https'}:${u}`;
-  }
-  try {
-    return new URL(u, base || undefined).href;
-  } catch {
-    return u;
-  }
-}
+export { resolveUrl } from './url-resolve';
 
 export { findChromium, findFullChromium, isHeadlessShell, buildDumpDomArgs, syncRenderHtml, asyncRenderHtml, renderLayerInfo } from './render';
 

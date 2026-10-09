@@ -155,3 +155,37 @@ test('② 多个候选时取最后一个（脚本最后一次要求打开的更�
   );
   assert.equal(r.media?.url, 'https://cdn.test/real/index.m3u8');
 });
+
+/**
+ * `#374`（2026-10-09）：候选**自身就是媒体直链**时直接采用，不当页面抓。
+ *
+ * 用户实测：把茶杯狐狸 `ruleContent` 改成 `result=pUrl` 后可正常转播放 ⇒
+ * `url_next` 抽出来的就是**可直接播放的直链**（m3u8/mp4），不是「要再解析一层的页面」。
+ * 旧逻辑对直链也走 fetchRuleUrl ⇒ 抓回来的是二进制/空壳 ⇒ `collectMediaCandidates` 必
+ * miss ⇒ `follow-play-miss`，整个跟随层形同虚设。
+ */
+test('`#374` 候选自身是媒体直链时直接采用（不发抓取请求）', async () => {
+  const hits: string[] = [];
+  const direct = 'https://cdn.test/real/index.m3u8';
+  const r = await runRule(makeRule(), makeCtx({ browserUrls: [direct], hits }));
+  assert.equal(r.media?.url, direct, '直链候选必须原样成为 media.url');
+  assert.equal(r.media?.format, 'm3u8');
+  assert.equal(hits.filter((u) => u.includes('/play/') || u === direct).length, 0, '直链候选不得再被抓取');
+});
+
+test('`#374` 直链候选带 query 参数（麻豆形态 /api/v1/m3u8/proxy?path=x.m3u8）同样直取', async () => {
+  const proxy = 'https://mdc.test/api/v1/m3u8/proxy?path=xxx/index.m3u8';
+  const r = await runRule(makeRule(), makeCtx({ browserUrls: [proxy] }));
+  assert.equal(r.media?.url, proxy, 'query 里带 .m3u8 的直链候选也必须直取');
+  assert.equal(r.media?.format, 'm3u8');
+});
+
+test('`#374` 直链候选优先于「当页面抓」：直链在前时命中即返回，不再抓后续候选', async () => {
+  const hits: string[] = [];
+  const r = await runRule(
+    makeRule(),
+    makeCtx({ browserUrls: ['https://cdn.test/real/index.mp4', `${BASE}/play/old`], hits }),
+  );
+  assert.equal(r.media?.url, 'https://cdn.test/real/index.mp4');
+  assert.equal(hits.filter((u) => u.includes('/play/')).length, 0, '直链命中后不得再抓后续播放页候选');
+});

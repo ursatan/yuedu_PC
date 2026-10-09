@@ -46,6 +46,8 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★★ **RSS 源站点在 `sourceUrl`**（legado/MacCMS 才叫 `bookSourceUrl`）⇒ 服务端 `srcSite` 必须**双读**（#369，只读后者 = 全部 RSS 源 srcSite 恒空）。referer 链：陌生 origin 的 explicit 是「非嵌页地址」要**降级试错**（链=[headerRef,srcSite,explicit,asset]，headerRef 永不降级、同 origin 保持权威单发）；解析站「回落首页」是 **200** ⇒ 只盯 4xx 白名单永远判不出回落（#369）。
 - ★★ 代理默认 UA=手机 ⇒ 蓝奏云类 **WAF 按 UA 分流**整类 400（手机 UA 302→lanzoum 400、桌面 UA 200）⇒ referer 阶梯跑完仍 400 且 UA=默认 ⇒ 桌面 UA 补一发（只一次、只对 400、源自定义 UA 不补，#367）。
 - ★★ 改上游求值入口先扫「谁在用」+「几条路径」⇒ 单边改 = 与 worker 路径分岔（#309/#313）；「L1 与 worker 一致地错」≠「对」。
+- ★★★ **setup 里 `watch(computed)` 建立即求值 getter**（非 immediate 也拿 oldValue）⇒ getter 链前向引用未声明 const = **TDZ ⇒ 渲染树静默中断**（`.se-mask` 消失、store 一切正常，#374 探针抓的）。typecheck 不报（闭包内）、SSR 实验测不出（SSR 跳过 watch）⇒ setup 内声明序纪律：**被 watch/被引用的 computed 其依赖链必须全部声明在前**。
+- ★★ discover store `buckets` 键 = route.meta.kinds[0]（书院=`legado`/影院=`video`?/RSS=`rss`），**不是** 'books'；影视向书源（麻豆类）发现页混 `kind:'video'` 卡片 ⇒ `openDetail` 分流 vod 浮层（无 `.rd-head`）⇒ UI 探针点卡片前必须 pinia 对位挑非 video 卡（#374）。
 - ★★★ **同一 id 可在列表里出现多次**（导入合集里同一个站出现两次；`deriveId` 只认 `bookSourceUrl`）⇒ ① **勾选状态绝不能按 id 存**，要用**行下标**；② 「内容是否等价」唯一判据 = `sameSourceRaw`（递归**键名升序**串化，`JSON.stringify` 保留自身键序会满屏假「更新」）；③ 下标能对齐的前提 = 预览与提交两端**都从同一份文本**各自解析（同序）（#351）。
 - ★★★ **勾选状态别存「反集」**：默认勾选集是全集真子集时，反集**只能减、加不回来** ⇒ 症状 = 「点某行没反应」「全选无效」「复选框被原生翻转但模型没变」。存**显式已勾选集**（#351）。
 

@@ -68,6 +68,8 @@ import {
   toMedia,
   inferPlayFormat,
   MEDIA_EXT_RE,
+  /** `#374`：候选直链先反向转义（`https:\/\/` → `https://`）再判扩展名 */
+  unescapeJsUrl,
 } from '@yuedu/core';
 import { execFileSync } from 'node:child_process';
 import * as iconv from 'iconv-lite';
@@ -1969,6 +1971,14 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       .filter((u) => /^https?:\/\//i.test(u) && u !== selfUrl);
     if (!cands.length) return undefined;
     for (const u of cands.slice(-2)) {
+      // `#374`：候选**自身就是媒体直链**时不能当页面抓 —— 茶杯狐狸的 `url_next`
+      // 就是一条裸 m3u8/mp4 直链（用户实测把 `result=pUrl` 后可直接转播放）。
+      // 旧逻辑对直链也走 fetchRuleUrl ⇒ 抓回来的是媒体二进制/播放器空壳，
+      // `collectMediaCandidates` 必 miss ⇒ 静默 `follow-play-miss`，功能形同虚设。
+      if (MEDIA_EXT_RE.test(unescapeJsUrl(u)) || /\/m3u8|hls|\.mp4|\.m3u8/i.test(u)) {
+        warnOnce('follow-play', u, `播放页候选即媒体直链，直接采用：${u.slice(0, 110)}`);
+        return toMedia(u, u);
+      }
       try {
         const built = await this.fetchRuleUrl(ctx, env, rule, u, { content });
         const html = String(parseResponse(built.resp).content ?? '');

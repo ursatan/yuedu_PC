@@ -13,7 +13,8 @@
     "./direct-link-upload": "./src/direct-link-upload.ts",
     "./webdav": "./src/webdav.ts",
     "./book-progress": "./src/book-progress.ts",
-    "./media-shape": "./src/content/media-shape.ts"
+    "./media-shape": "./src/content/media-shape.ts",
+    "./media-extract": "./src/content/media-extract.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -24,7 +25,8 @@
     "jsdom": "^30.0.1",
     "jsonpath-plus": "^10.4.0",
     "opencc-js": "^1.4.2",
-    "pngjs": "^7.0.0"
+    "pngjs": "^7.0.0",
+    "undici": "^6.28.1"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0"

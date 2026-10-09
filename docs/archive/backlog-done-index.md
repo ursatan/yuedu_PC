@@ -310,3 +310,20 @@ web typecheck **0**（×2）· core typecheck **0** · ServerSMOKE（3412 副本
 **验证**：`proxy-referer` 单测 **13/13** · 全仓 typecheck **0**（engine-legado/facade/web/server）· 3413 冒烟（首页引用新 hash 资产 + 新 CSS 200·text/css + API 675 源）·
 UI 探针 `.tmp-r3/probe-370.cjs`（真 CDP，3413）：**A1**~**A7**（点源行浮层不出现【对偶】/ 恰 1 卡片 / 分类条空 / store items=1 filters=0 / link 为源网址 / webDoc 关闭=整关）· **B1**~**B5**（详情铺出 / 目录进阅读 / 嗅探条 CSS bottom=52px right=18px / 关闭阅读→详情仍在 / 关闭详情→整关）**全过**。
 产物 grep `bottom:52px`/`打开网页` 命中。**服务端已改 ⇒ 需重启 3000**。**回主线：`#212`。**
+
+## R. 2026-10-09（第十一批）：`#372`~`#374` 三项 Add → 回到主线 `#212`
+
+| 编号 | 结论 |
+|-|-|
+| **`#372`** | 「浏览器能开、引擎打不开」= **TLS 证书链不完整**（站点漏配中间证书，浏览器 AIA 补全、Node 默认不补）。修（core 新 `net/tls-aia.ts` 唯一实现）：仅对**链不完整**错误码族（`UNABLE_TO_VERIFY_LEAF_SIGNATURE`/`UNABLE_TO_GET_ISSUER_CERT(_LOCALLY)`/`SELF_SIGNED_CERT_IN_CHAIN`/`DEPTH_ZERO_SELF_SIGNED_CERT`；刻意排除过期/域名不匹配）⇒ `tls.connect(rejectUnauthorized:false)` 取 `getPeerCertificate(true)` 全链（fingerprint 去重防根自指）→ 逐级读 AIA `CA Issuers - URI` 下载 DER（0x30 0x82 魔数校验）→ `derToPem` → **per-host undici Agent(ca) 缓存**（过期重建/size>64 清空/inflight 去重）→ fetch 重试一次；`netStats.aiaRetries` 可观测 + warnOnce 留痕。`fetchOnce` 改 `fetchOnceInner(url,opts,signal,agent)`；core 加 `undici@^6.28.1`（零依赖包）。单测 **4/4**（触发集方向断言） |
+| **`#373`** | 「点 RSS 源卡住后全站『服务离线』只能重启」= 慢源卡死 `/api/run` ⇒ 前端心跳（15s×3 失败）误判离线。修（facade `hub.run`）：`Promise.race([out, timeout])`，`runTimeoutMs` 默认 **120s**（HubOptions 可配）；超时抛 `EngineError('NETWORK','request',{runTimeout:true,action,runTimeoutMs})`（message=`NETWORK@request`，前端 `/^NETWORK/` 兼容 + detail.input 可辨）+ console.warn 留痕；**底层任务不取消**（跑到自然结束，syncSourceState 照常回写） |
+| **`#374①`** | 茶杯狐狸「点目录不播」：`followPlayPage` 把 `url_next` **媒体直链**当 HTML 抓必 miss。修（engine `followPlayPage`）：候选循环内 `fetchRuleUrl` 之前先判「候选即直链」（`MEDIA_EXT_RE`/unescape 后匹配）⇒ `toMedia(u,u)` 直取 + warnOnce。单测 +3（直链在前命中即返回【对偶】/query 带 .m3u8 形态），follow-play **10/10** |
+| **`#374②`** | 嗅探播放统一影视播放器：`openSniffPlayer` 分流 —— `canSession = !webDoc && 目录有可播章` ⇒ `openPlayerAt(chapterIdx)`（`openSession(mode:'content')`，目录=选集列表、上一集/下一集/刷新重解析）；webDoc/目录空 ⇒ 保持 `openDirect`。**UI 探针 A7/A8/A9 实证**：`session.mode==='content'` + 「选集（40）」+「‹ 上一集|下一集 ›」按钮渲染 |
+| **`#374③`** | NAV 页内跳转后嗅探停在章级旧链接：core `resolveUrl` 抽零依赖叶子 `net/url-resolve.ts` + `media-extract` 只 import 叶子 ⇒ core package.json 加 `"./media-extract"` 窄子路径 export ⇒ 前端 `mediaFromRaw` 复用（此前该模块经 `../net` 拉进 node-only render 链，rollup 挂）。前端新 `navSniffMedia` computed（`navIdx>0` 才对当前页跑提取）+ `sniffUrl = navSniffMedia ?? chapter.media`；`openSniffPlayer` NAV 命中 ⇒ openDirect（判据与嗅探条同源防「显示A播B」）。★ 真源多选集场景（苹果MCS，用户数据区源）**探针无法复现，待真机验证** |
+| **附带 1** | **空 URL 渲染 hang**（茶杯狐狸冒烟发现，整类修）：站点无播放数据时 `url_next` 为**空串** ⇒ 源脚本 `startBrowserAwait('')` ⇒ worker `rpc('render',{url:''})` 宿主白等 15s（content 15.3s→36s）。修：`js.ts renderOrFetch` 入口 + WORKER_SRC 内 webView/startBrowserAwait 三处空守卫（返回空 strResponse）。实测 content **1.1s** |
+| **附带 2** | **前端 TDZ 回归**（#374③ 引入，探针抓的）：`watch(sniffUrl)` 建立时 Vue **立即求值一次 getter**（非 immediate 也拿 oldValue）⇒ getter 链 `sniffUrl→navSniffMedia→navIdx` 撞上**尚未声明**的 `navIdx` ⇒ `ReferenceError: Cannot access 'Rt' before initialization` ⇒ 渲染树中断 ⇒ **整个阅读浮层静默消失**（store 正常、用户视角「点了没反应」）。修：嗅探区块整体移到 NAV 声明区之后 + 块内 `navSniffMedia` 提到 `sniffUrl` 前 + 位置纪律注释。★ 教训：**setup 里的 watch 建立 = 立即求值；SSR 实验测不出（SSR 跳过 watch）** |
+
+**验证**：core 单测 **577**（+tls-aia 4）· engine-legado **230**（+follow-play 3）· facade **74** · engine-rss 84 · web **367** —— 0 fail；typecheck core/engine-legado/facade/web **0**；bundle grep `aiaAgentFor`(2)/`runTimeoutMs`(6)/`CA Issuers - URI`/`空地址守卫` 命中。
+3414 冒烟（副本数据 + `--no-network-family-autoselection`）：首页 200 引新 hash 资产 · engines 200 · 茶杯狐狸 search 0.94s/detail 1.05s/**content 1.1s** · 麻豆传媒AI search 60 条/content 下发 m3u8 media · diag `aiaRetries` 已上 `/api/diag`。
+UI 探针 `.tmp-r3/probe-374.cjs`（真 CDP，3414）：**A0**~**A10**（pinia 对位点非 video 卡片【第 0 张恒 book】/ 详情铺出 / 目录可点 / 进阅读 / 嗅探条展开 / 唤起播放器 / `mode=content` / 选集(40) / 上一集下一集 / 关播放器回阅读嗅探条仍在）· **C**（webDoc openWeb 回归）**全过 ALL PASS**。
+待验：`#372` 真实链不完整站点 · `#373` 120s 真触发 · `#374③` 苹果MCS 多选集真源。**服务端 + 前端都改 ⇒ 需重启 3000**。**回主线：`#212`。**
