@@ -39,6 +39,7 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - 类型放 `@yuedu/core/contract`；运行时值也走深路径入口（#266）。
 - 源唯一键 = `id` = `bookSourceUrl` 规范化；`ShelfBook` 无 lastRead（是 durChapterTime）；源文件形态 = `{version, sources:[{id,kind,name,raw,state}], removed, states}`。
 - 列表项作者在 `payload.author`（顶层恒空）；本地书 bookUrl 前端算、正文不落库（#202）。
+- ★★ **本地书解析（#212）**：`core/local-book` 纯解析；后缀 `SUPPORTED_LOCAL_BOOK_EXT` = txt/epub/umd（**靠 core 校验，服务端无后缀白名单**）。UMD 三坑：① 主块读 checkNum 后**必须跳完块内余量**（type129 正文就在余量里，不跳 ⇒ 游标错位、章节恒空）；② 标题 `[1B 长度][UTF16LE]` 的**长度是字符数 ⇒ ×2**；③ 正文是 **zlib 头 `inflateSync`**，**不是** epub 的裸 deflate `inflateRawSync`。epub 内嵌图/zip 批量/mobi/pdf 挂账同编号后续步。
 - ★★ 照抄上游字段先核对（bgStr ⇒ bgImgPath 三件套；ARGB vs 白名单静默丢弃，#249）；「是不是我家的文件」把所有形态列全（#206）。
 - ★★ **有兜底的函数不能反推判据**（#312）⇒ 断可观测后果；「字段数对不上」的失败先当真信号（#249）。
 - ★★ 新引擎接入先核对前端 detail 传 payload 还是 id（#304）。
