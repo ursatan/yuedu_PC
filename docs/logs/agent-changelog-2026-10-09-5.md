@@ -106,3 +106,69 @@ Step1 低成本四项 → Step2 epub 图片通路 → Step3 zip 批量导入 →
 - `pnpm check:docs` **超标 0**。
 - ⚠️ 服务端 `importLocalBook` 已支持 `.umd`（无后缀白名单，靠 core 校验）⇒ **需 `sh apps/desktop/build-server.sh` + 重启 3000 才能导入 UMD**。
 - **待办**：Step2 epub 图片通路 · Step3 zip 批量导入 · Step4 mobi/azw3（挂账）+ PDF（优先）。
+
+---
+
+## 第十六批（`#212` Step 2，2026-10-09）：epub 内嵌图 + 封面
+
+### 拍板（用户二选一已定）
+
+- 正文内嵌图 → **复用 html 通路**（带 `<img>` 的正文作为 `html` 返回，复用 `#308` 的 `<iframe srcdoc>`）。
+- 内嵌封面 → **导入时抽出存 blob**（一次抽取永久可用，不依赖原文件还在）。
+
+### 设计要点
+
+- **含图章才出 `html`**（与 `paragraphs` 并存）：无图章不出 `html` ⇒ 继续走段落渲染，字号/行距/高亮全保住。
+  前端判据 `isHtmlChapter = !!r.chapter?.html`（`#352` 规定「html 存在时正文分支优先」）。
+- **图片地址** = 根相对 `/api/local-books/asset?bookUrl=…&path=…`（同源）。core 不认识 HTTP，
+  只接受抽象 `toAssetUrl(zipPath)` ⇒ 通路可测、可换后端。
+- **iframe 内图片两道坎**（都必修，缺一图裂）：
+  1. `abs()` 对 `/api/…` 抛错（srcdoc 的 `baseURI=about:srcdoc`）⇒ 首字符 `/` 直接拼 ORG；
+  2. `prox()` 无条件改写为 `/api/proxy?u=…` ⇒ 见 `ORG+'/api/'` 前缀原样返回。
+     **只改 resource bridge，NET 桥保守不动**（`#375` 刚定过界，别越权）。
+
+### 与上游的关键差异（刻意）
+
+- 上游 `HtmlFormatter.formatKeepImg` = 「**只留 img、文字全丢**」；本仓 = 「**留文字也留图**」。
+- 净化：去 `script/style/title/rp/rt` + **所有属性**，只留 `img` 的 `src`/`alt`。
+- ★ 外链图判据 `/^[a-z][a-z0-9+.-]*:/i` ⇒ 丢弃。**必须有**：否则 `normaliseHref` 会把
+  `https://a/b.png` 拼成 `OEBPS/Text/https:/a/b.png`（假路径，asset 端点必 404）。
+
+### 封面落点语义（别混）
+
+- 内嵌封面 = **源封面** ⇒ 写 `coverUrl`（**不是** `customCoverUrl`）。
+- `displayCover` 优先级 = **persisted > custom > coverUrl** ⇒ 用户自选封面仍压得住；
+  清除自定义后自然回落到内嵌封面。
+- blob key 独立：`localcover-<sha256(bookUrl).slice(0,32)>`（**不复用** `coverBlobKey`，
+  否则重新导入会覆盖用户刚选的封面）；条件 `!existing?.customCoverUrl`；失败只 `console.warn`，不阻导入。
+
+### 改动面
+
+- **core** `local-book/epub.ts`：`EpubReader.bytes()`（二进制缓存**不与** `text()` 共用一张表）+
+  `names()`；`sanitizeEpubHtml(html, baseHref, toAssetUrl)`；把遍历抽成 `epubChapterHtmlParts()`
+  （**返回 href 是必须的**——图片相对路径按源文件解析）；`readEpubContent` 改为其上 `flatMap`；
+  新 `readEpubChapter()`（返回 `{html,hasImage}`）/ `readEpubAsset()`。
+- **core** `local-book/index.ts`：`readLocalBookContent(buf,book,ch,{assetUrl})` 返回 `html?`；
+  铁律 3 判据改 `!paragraphs.length && !html`；barrel 补导出。
+- **server** `index.ts`：content 端点回 `html`；新 `GET /api/local-books/asset`（只服务 `.epub`，
+  越界 400、缺失 404、`NOT_EPUB` 400、`private,max-age=3600`）；导入端点抽封面存 blob。
+- **web**：`html-shell.ts` 两道放行 + `STYLE` 的 `img` 居中限高（`max-height:90vh;object-fit:contain`）；
+  `user-data.ts` / `book-fetch.ts` 透传 `html`。
+
+### 验证（全部真跑）
+
+- **单测 36/36**（新增 6 条：`PNG_1PX` 真字节、`epubWithImages()` fixture、外链图丢弃、
+  无图章不出 html、`readEpubAsset` 字节完全相等、`coverHref` 可取字节）。
+- typecheck：core(tsc) / server / web(vue-tsc) 全 **0 错**。
+- **端到端冒烟（临时实例 3499）四项 PASS**：
+  `IMPORT 200 format=epub coverUrl=/api/blobs/localcover-e0456a91…` ·
+  `CONTENT 200 hasHtml=true`（html 含 asset 地址）·
+  `ASSET 200 ct=image/png equalPNG=true`（67 B 逐字节相等）· `COVER 200 ct=image/png`。
+- 前端 dist 重建（旧 dist `mv` 出仓库再删）；产物三道放行判据均 grep 到。
+- `pnpm check:docs` **超标 0**。
+
+### 待办
+
+- Step3 压缩包批量导入（zip 零依赖，可复用 epub 的中央目录读取器；rar/7z 需原生库 ⇒ 先只做 zip）。
+- Step4 mobi/azw3（移植优先，允许引 npm 包）+ PDF（优先，纯图片渲染走漫画通路）。
+- ⚠️ **服务端 + 前端都改 ⇒ 需重启 3000**。

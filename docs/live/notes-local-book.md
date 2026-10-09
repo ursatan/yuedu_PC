@@ -49,7 +49,23 @@
   原章退化为 `isVolume=true` 卷名（`end=start`），正文按 10KB 重切，子章 `原标题(1)(2)…`。
 - **④ 每章字数**：epub 由 `epubChapterWordCounts()` 逐章读出后统计（曾硬编码 0）；UMD 用去空白字符数。
 - **②a UMD**：见上。
-- **未做**：epub 内嵌图/封面 · 压缩包批量导入 · mobi/pdf/azw3（挂账在同编号后续步）。
+- **②b epub 内嵌图 / 封面（Step2）**：
+  - 含图章**顺带**返回 `html` 字段（与 `paragraphs` 并存）；**无图章不出 `html`**
+    ⇒ 继续走段落渲染，保住字号/行距/高亮。前端 `isHtmlChapter = !!r.chapter?.html`
+    走 `<iframe srcdoc>` 通路（`#352` 已规定「html 存在时正文分支优先」）。
+  - 图片地址 = 根相对 `/api/local-books/asset?bookUrl=…&path=…`（同源）。
+    core 不认识 HTTP，只接受抽象 `toAssetUrl(zipPath)`。
+  - ★★ iframe 内图片必须放行两道：`abs()` 见 `/api/…` 直接拼 ORG（srcdoc 的
+    `baseURI=about:srcdoc` 会让 `new URL` 抛）；`prox()` 见 `ORG+'/api/'` 前缀原样返回
+    （**只改 resource bridge，NET 桥保守不动**）。
+  - ★ epub 净化口径 = **留文字也留图**（上游 `formatKeepImg` 是「只留 img、文字全丢」）：
+    去 `script/style/title/rp/rt` + 所有属性，只留 `img` 的 `src`/`alt`。
+  - ★ 外链图判据 `/^[a-z][a-z0-9+.-]*:/i.test(src)` ⇒ 丢弃；**必须有**，否则 `normaliseHref`
+    会把 `https://a/b.png` 拼成 `OEBPS/Text/https:/a/b.png` 这种假路径。
+  - ★ 封面落点 = **源封面** ⇒ 写 `coverUrl`（不是 `customCoverUrl`）；独立 blob key
+    `localcover-<sha256(bookUrl).slice(0,32)>`（**不复用** `coverBlobKey`，否则重新导入会
+    覆盖用户自选封面）；条件是 `!existing?.customCoverUrl`；失败只 `console.warn` 不阻导入。
+- **未做**：压缩包批量导入 · mobi/pdf/azw3（挂账在同编号后续步）。
 
 ---
 

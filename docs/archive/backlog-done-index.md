@@ -364,3 +364,15 @@ UI 探针 `.tmp-r3/probe-374.cjs`（真 CDP，3414）：**A0**~**A10**（pinia �
 
 **验证**：新 `proxy-status.test.ts` **8/8**；server 全量 **102 tests / 101 pass**（唯一 fail = `login-window.test.ts` Preferences「Crashed vs Normal」，真 Chromium 时序抖动、与改动无关，同 `#316`）。**临时实例 3498** curl 四态：上游 **404→404** / **403 限流→403**+`x-ratelimit-*`+GitHub message / **429→429** / **500→502**（对偶）/ **200→200**（对偶）✅。typecheck `@yuedu/server` **0 错**；server bundle 18.1MB（patch 3/3）。
 **`#378` 改 `apps/server` ⇒ 需重启 3000**。⚠️ 本条修的是**状态码语义**，不解决配额本身（限流按 IP，根治需用户侧 token/错峰）。**回主线：`#212`。**
+
+## V. 2026-10-09（第十五~十六批）：`#212` 本地书增强 Step1 + Step2 → 下一步 Step3（zip 批量导入）
+
+| 编号 | 结论 |
+|-|-|
+| **`#212` Step1** | 四项低成本先落：**⑥ txt `tocUrl` JS 净化**（`sanitize.ts` 新建 —— **刻意不 `eval`**，只做受支持纯表达式子集 `@replace:正则@替换`/`@trim`/`@all`/空串；不支持 ⇒ 保留原标题 + `warnOnce`。实测上游 26 条内置 `TocRule` 的 `replacement` **全为空串** ⇒ 默认本就不净化）· **⑤ 超长章节拆分**（`txt.ts splitLongChapters`：> `MAX_LENGTH_WITH_TOC`(102400) ⇒ 原章退化 `isVolume=true` 卷名、正文按 10KB 重切、子章 `原标题(1)(2)…`）· **④ 每章字数**（epub `epubChapterWordCounts()` 逐章遍历；UMD 去空白计数）· **②a UMD**（`umd.ts` 新建，零依赖自研）。 |
+| **UMD 格式（权威）** | 魔数 `89 9b 9a de`；主块 `#`+[2B LE type][1B flag][1B `len+5`]+载荷；附加块 `$`+[4B checkNum][int32 `len+9`]+载荷；type 1 头/2 标题/3 作者/7 类型/11 正文总长/129 正文/130 封面/131 章偏移/132 标题或 zlib 分片（靠 `checkNum==主块读到的` 区分）/135 PageOffset；正文 = **zlib 分片**（`inflateSync`，**非** epub 的裸 deflate `inflateRawSync`）拼接后按**字节**偏移切章；`0x2029` → `\n`。★ 坑：主块读 checkNum 后**必须把块内余量跳完**（type 129 正文就在余量里）；标题块 `[1B 长度][UTF16LE]` 的**长度是字符数** ⇒ 字节 = 长度 × 2。 |
+| **`#212` Step2** | **epub 内嵌图**：含图章**顺带**返回 `html`（与 `paragraphs` 并存）；**无图章不出 `html`** ⇒ 继续走段落渲染保住字号/行距/高亮。前端 `isHtmlChapter = !!r.chapter?.html` 走 `#308` 的 `<iframe srcdoc>`（`#352` 规定「html 存在时正文分支优先」）。图片地址 = 根相对 `/api/local-books/asset?bookUrl=…&path=…`（core 不认识 HTTP，只接抽象 `toAssetUrl(zipPath)`）。★ iframe 内图片两道坎必修：`abs()` 对 `/api/…` 抛错（srcdoc `baseURI=about:srcdoc`）⇒ 首字符 `/` 直接拼 ORG；`prox()` 无条件改写为 `/api/proxy?u=` ⇒ 见 `ORG+'/api/'` 前缀原样返回（**只改 resource bridge，NET 桥保守不动**）。★ 净化口径与上游差异（刻意）：上游 `formatKeepImg` 是「只留 img、文字全丢」，本仓「**留文字也留图**」，去 `script/style/title/rp/rt`+所有属性、只留 `img` 的 `src`/`alt`；★ 外链图判据 `/^[a-z][a-z0-9+.-]*:/i` ⇒ 丢弃（**必须有**，否则 `normaliseHref` 会把 `https://a/b.png` 拼成 `OEBPS/Text/https:/a/b.png` 假路径）。 |
+| **内嵌封面** | = **源封面** ⇒ 写 `coverUrl`（**不是** `customCoverUrl`）；`displayCover` 优先级 = **persisted > custom > coverUrl** ⇒ 用户自选封面仍压得住、清除后回落内嵌封面。blob key 独立 `localcover-<sha256(bookUrl).slice(0,32)>`（**不复用** `coverBlobKey`，否则重导入盖掉用户刚选的封面）；条件 `!existing?.customCoverUrl`；失败只 `console.warn` 不阻导入。 |
+
+**验证**（全部真跑）：Step1 单测 **30/30**、Step2 起 **36/36**（新增 6 条：`PNG_1PX` 真字节 / `epubWithImages()` fixture / 外链图丢弃 / 无图章不出 html / `readEpubAsset` 字节完全相等 / `coverHref` 可取字节）；typecheck core(tsc) / server / web(vue-tsc) 全 **0 错**。**临时实例 3499** 端到端四项 PASS：`IMPORT 200 format=epub coverUrl=/api/blobs/localcover-e0456a91…` · `CONTENT 200 hasHtml=true` · `ASSET 200 ct=image/png equalPNG=true`（67 B 逐字节相等）· `COVER 200 ct=image/png`。前端 dist 重建（旧 dist `mv` 出仓库再删）。`pnpm check:docs` 超标 0。
+**`#212` 同时改 apps/server + 前端 ⇒ 需重启 3000**。**下一步：Step3 压缩包批量导入**（zip 零依赖，可复用 epub 的中央目录读取器；rar/7z 需原生库 ⇒ 先只做 zip）。
