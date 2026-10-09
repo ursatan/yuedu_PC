@@ -81,7 +81,7 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★★ body{overflow:hidden} ⇒ 滚动归 .omni-content，scrollBy 恒 no-op ⇒ scrollIntoView（#190）；验「能不能点」必须真 CDP 鼠标；合成 click 冒泡到 document 收起浮层（#297）。
 - ★★ 判 inline 残留读 el.style.x；断言写语义；**探针禁并行**；pageSrc 只序列化被调函数 ⇒ 辅助函数内联；探针正则会采到自己注入的 script 字面量 ⇒ 数 DOM 用 document.images + postMessage。
 - ★★★ 别用假值验真机制；诊断数据别页面侧 slice；sandbox iframe 是 opaque origin ⇒ **父页也读不到 iframe 内部** ⇒ 断言脚本注入 srcdoc 内部 + postMessage（#308/#326 两犯）。
-- ★★ CDP 连 target 级 ws、命令不带 sessionId；`/json/new` 用 PUT；Node 内置 WebSocket **无 .on()**（用 addEventListener）；临时实例 run_in_background；探针改真数据 ⇒ 先拷副本。**srcdoc iframe 不产生 CDP target**（/json/list 看不到）⇒ 铺壳层产物用 `Page.setDocumentContent` 再点，或父页派发鼠标事件（#336）。
+- ★★ CDP 连 target 级 ws、命令不带 sessionId；`/json/new` 用 PUT；Node 内置 WebSocket **无 .on()**（用 addEventListener）；临时实例 run_in_background；探针改真数据 ⇒ 先拷副本。★ **沙箱 srcdoc iframe（脚本已跑起来）= OOPIF 独立 target**（`/json/list` 见 `type:'iframe',url:'about:srcdoc'`，直连其 ws = iframe 内全量 JS/DOM/Network，#375 实证；「srcdoc 无 CDP target」旧结论在当前 Chrome **不成立**）；`Page.setDocumentContent` 会**重置文档** ⇒ 顶层 hook 必须随 HTML 一起铺，壳产物进 `iframe.srcdoc`（保真形态，#376）；探针 DOM 操作走 `contentDocument`。
 - ★ 真值轮询等落盘；「没发生」配同时刻阳性对照；验滚动/溢出压小视口。
 - ★★ **同源宿主页 + iframe 是最省事的 UI 探针**：把宿主 `.html` 放进 `apps/web/dist/`（服务端 `/*` 会直接送该目录下的任意文件），iframe `src="/#/<route>"` ⇒ **同源**，父页可直读内部 DOM 并真点击（`file://` 父页 + `http://` iframe 是跨域，读不到）。
 - ★★ **选择器必须限定容器**：`.tbl tbody` 这类通用类名在列表页**也是主表格**的 ⇒ 全局查询一次捡进 677 行（限 `.dlg` 内）。**「重复」基准数据必须取被测实例的当前内容**，拿仓库 `data/` 里被上一次冒烟改过的副本当「原样」会判不出重复（#351）。
@@ -96,9 +96,12 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 ### docs
 - ★ check:docs 口径 = 非空白字符，live 容忍 5000；logs 豁免（最新 8000）；logs 命名 agent-changelog-<日期>.md（同日多批 -2/-3，只追加）。
 
-### 前端 bundle / 媒体契约（#352）
+### 前端 bundle / 媒体契约（#352/#376）
 - ★★★ 前端从 @yuedu/core **index 导入运行时值** ⇒ node:fs/undici 拉进浏览器 bundle（rollup `copyFileSync is not exported`，实测）⇒ 运行时值走**零依赖叶子模块 + exports 窄子路径**（`@yuedu/core/media-shape`，仿 ./contract 先例）。
-- ★★★ **html+media 并存契约**：RSS 媒体判据唯一实现 = media-shape.ts `bodySelfPlaying`（真调 Hls API/含 iframe = 自带播放通路 ⇒ 只回 html；裸 video 直链才 html+media 并存）。前端**禁止自动跳播放器**：浮 .rd-sniff 嗅探条 → 点击 openDirect 新开浮窗（direct 无选集、不记历史）→ 关闭回正文。
+- ★★★ **html+media 并存契约**：RSS 媒体判据唯一实现 = media-shape.ts `bodySelfPlaying`（真调 Hls API/含 iframe = 自带播放通路 ⇒ 只回 html；裸 video 直链才 html+media 并存）。前端**禁止自动跳播放器**：浮 .rd-sniff 嗅探条 → 点击 openDirect 新开浮窗 → 关闭回正文。
+- ★★★ **iframe 内桥的判据注入**：`fn.toString()` 不可行——编译产物引用被压缩器**重命名的模块级标识符** ⇒ iframe 内 ReferenceError ⇒ 判据以**值**注入（正则 `.source` JSON.stringify → 桥内 `new RegExp(src,'i')` 重建；胶水组合注释声明与唯一实现同步）。TS 单引号串写桥内正则：`\/\/` 解析成**裸 `//`** 提前终止正则（Unterminated group）⇒ 必须写 `\\/\\/`（#376 实证）。
+- ★★★ **LIVE 媒体观察桥（#376）**：`navSniffMedia` 是静态快照 ⇒ 页内切集不跟随 ⇒ `buildLiveMediaBridge` 在 iframe 内观察 video/audio/iframe 实际挂载地址（MutationObserver+轮询），**unproxy 还原 RES 桥写回的绝对 proxy 地址**（正则前缀可选匹配；首扫由 RES 改写 mutation 驱动）；direct 会话 `openDirect` 可带 items（选集）+`followDirect`（跟随）；`watch(frameDoc)` 清空必须在 NAV 区后（TDZ）。
+- ★★★ **CORS 预检死区（#375）**：Fastify CORS hook 白名单外 **204 短路但零 CORS 头** ⇒ 非简单头（如 X-Requested-With）预检必败 ⇒ 站点回调静默不执行。特例出口 = `cors.ts corsPreflightFor` **范围钉死**（OPTIONS × Origin:'null' × /api/proxy，ACAH 回显 ≤256 字符）；白名单与 `'null'` 通用放行红线不碰。
 - ★ headless shell 探针：沙箱内要 `--no-sandbox`；`/json/new?url=` 不生效 ⇒ 显式 Page.navigate；CDP 点击坐标超视口静默落空；fixture 服务器必须 run_in_background（Bash & 随命令被杀）。
 
 ## 索引
