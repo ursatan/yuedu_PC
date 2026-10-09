@@ -60,7 +60,9 @@ export async function fetchBookContent(
     }
     if (!opts.localBookUrl) throw new Error('本地书缺少 bookUrl，无法定位正文');
     const r = await getLocalBookContent(opts.localBookUrl, idx);
-    return { title: r.title, paragraphs: r.paragraphs };
+    // `#212` Step2：含图章（epub 插图）服务端会给 html —— 与 `paragraphs` 互斥，
+    // 阅读器见到 html 即走 iframe 通路（`isHtmlChapter`），详见 `ReaderOverlay.vue`。
+    return r.html ? { title: r.title, paragraphs: r.paragraphs, html: r.html } : { title: r.title, paragraphs: r.paragraphs };
   }
   return (await runAction(src, 'content', { id: JSON.stringify(ch.payload ?? {}) })) as BookContent;
 }

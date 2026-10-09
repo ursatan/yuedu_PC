@@ -30,10 +30,13 @@ import {
   parseSanitize,
   parseTxt,
   parseUmd,
+  readEpubAsset,
+  readEpubChapter,
   readEpubContent,
   readLocalBookContent,
   readTxtContent,
   readUmdContent,
+  sanitizeEpubHtml,
 } from '../local-book';
 
 /* ------------------------------------------------------------------ *
@@ -56,15 +59,19 @@ function crc32(buf: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-/** 把若干「文件」打成一个 STORED zip（不做压缩，解析器同样要支持 method 0） */
-function makeZip(files: Array<[string, string]>): Uint8Array {
+/**
+ * 把若干「文件」打成一个 STORED zip（不做压缩，解析器同样要支持 method 0）
+ *
+ * 内容可以是字符串（按 UTF-8 编）或 **原始字节**（`#212` Step2：图片资源）。
+ */
+function makeZip(files: Array<[string, string | Uint8Array]>): Uint8Array {
   const chunks: Uint8Array[] = [];
   const central: Uint8Array[] = [];
   let offset = 0;
   const enc = new TextEncoder();
   for (const [name, content] of files) {
     const nameB = enc.encode(name);
-    const dataB = enc.encode(content);
+    const dataB = typeof content === 'string' ? enc.encode(content) : content;
     const crc = crc32(dataB);
     const local = new Uint8Array(30 + nameB.length);
     const lv = new DataView(local.buffer);
@@ -756,4 +763,141 @@ test('#212 ②a isSupportedLocalBook 认 .umd；魔数不对/无章节 ⇒ 明�
   // 魔数对但没有任何章节信息
   const noChap = new Uint8Array([0x89, 0x9b, 0x9a, 0xde]);
   assert.throws(() => parseUmd(noChap), /不是有效的 UMD 文件|解析不出任何章节/);
+});
+
+/* ------------------------------------------------------------------ *
+ * #212 Step2：epub 内嵌图 / 封面
+ * ------------------------------------------------------------------ */
+
+/** 1×1 的 PNG（真图字节，非文本 —— 校验「二进制资源能原样取出」） */
+const PNG_1PX = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+  0x42, 0x60, 0x82,
+]);
+
+/** 带插图的 epub：ch1 里内嵌 `../Images/pic.png`（**相对当前 XHTML 文件**，走 `..` 上跳） */
+const OPF_WITH_COVER = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>画册之书</dc:title>
+    <dc:creator>画册作者</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="cov" href="Images/c.jpg" media-type="image/jpeg" properties="cover-image"/>
+    <item id="c1" href="Text/ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>`;
+
+const NAV_WITH_COVER = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>目录</title></head>
+<body><nav epub:type="toc"><ol><li><a href="Text/ch1.xhtml">第一章</a></li></ol></nav></body></html>`;
+
+/** ch1 在 `OEBPS/Text/`，图片在 `OEBPS/Images/` ⇒ src 必须是 `../Images/pic.png` */
+const CH1_WITH_IMG = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>第一章</title>
+<style>p{color:red}</style></head>
+<body>
+<script>evil()</script>
+<h1 class="t" id="h">第一章 有图</h1>
+<p style="text-indent:2em">正文一段。</p>
+<div><img src="../Images/pic.png" alt="插图" class="x"/></div>
+<p>图后一段。</p>
+</body></html>`;
+
+function epubWithImages(): Uint8Array {
+  return makeZip([
+    ['mimetype', 'application/epub+zip'],
+    ['META-INF/container.xml', `<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`],
+    ['OEBPS/content.opf', OPF_WITH_COVER],
+    ['OEBPS/nav.xhtml', NAV_WITH_COVER],
+    ['OEBPS/Text/ch1.xhtml', CH1_WITH_IMG],
+    ['OEBPS/Images/pic.png', PNG_1PX],
+    ['OEBPS/Images/c.jpg', PNG_1PX],
+  ]);
+}
+
+const assetUrlOf = (p: string) => `/api/local-books/asset?bookUrl=B&path=${encodeURIComponent(p)}`;
+
+test('#212 Step2 readEpubChapter：出 HTML · 图片 src 改写为资源端点 · 相对路径按**源文件**解析', () => {
+  const buf = epubWithImages();
+  const r = readEpubChapter(buf, 'OEBPS/Text/ch1.xhtml', null, ['OEBPS/Text/ch1.xhtml'], assetUrlOf);
+  assert.equal(r.hasImage, true, '本章含图 ⇒ hasImage');
+
+  // ★ 图片相对 `OEBPS/Text/ch1.xhtml` 解析 ⇒ `OEBPS/Images/pic.png`
+  assert.ok(
+    r.html.includes('path=OEBPS%2FImages%2Fpic.png'),
+    `图片 src 必须解析成 OEBPS/Images/pic.png，实际 HTML：${r.html}`,
+  );
+  assert.ok(r.html.includes('alt="插图"'), 'alt 要保留');
+  assert.ok(!r.html.includes('class='), 'class 是排版脏数据 ⇒ 必须去掉');
+  assert.ok(!r.html.includes('style='), 'style 必须去掉');
+  assert.ok(!r.html.includes('<script'), 'script 必须去掉（铁律 4）');
+  assert.ok(!r.html.includes('<style'), 'style 标签必须去掉');
+  // 正文文字要保留（本仓是「留文字也留图」，不是上游的「只留图」）
+  assert.ok(r.html.includes('第一章 有图'), '标题文字要留');
+  assert.ok(r.html.includes('正文一段。'), '正文文字要留');
+});
+
+test('#212 Step2 sanitizeEpubHtml：外链图 / 不存在的图 ⇒ 整条 img 丢掉（不留破图占位）', () => {
+  const toAsset = (p: string) => (p.includes('nonexistent') ? '' : assetUrlOf(p));
+  const html = sanitizeEpubHtml(
+    '<p>前</p><img src="https://cdn.example.com/a.png"/><img src="nonexistent.png"/><p>后</p>',
+    'OEBPS/Text/ch1.xhtml',
+    toAsset,
+  );
+  assert.ok(html.includes('前') && html.includes('后'), '文字不受影响');
+  assert.ok(!/<img/.test(html), `映射不了的图必须丢弃，实际：${html}`);
+});
+
+test('#212 Step2 无图章 / 不给 assetUrl ⇒ 不出 html（保住段落级阅读能力，行为与从前一致）', () => {
+  const buf = sampleEpub();
+  // ① ch1 无图 ⇒ hasImage=false
+  const noImg = readEpubChapter(buf, 'OEBPS/ch1.xhtml', null, ['OEBPS/ch1.xhtml'], assetUrlOf);
+  assert.equal(noImg.hasImage, false, '章节里没有 img ⇒ hasImage 必须为 false');
+
+  // ② 不给 assetUrl ⇒ 走段落出口（返回里没有 html），既有行为不变
+  const book = { originName: 'a.epub', charset: 'utf-8', variable: JSON.stringify({ epubSpine: ['OEBPS/ch1.xhtml'] }) };
+  const ch = { url: 'OEBPS/ch1.xhtml', start: null, end: null, variable: null };
+  const plain = readLocalBookContent(buf, book, ch);
+  assert.equal(plain.html, undefined, '不给 assetUrl ⇒ 不返回 html');
+  assert.ok(plain.paragraphs.length > 0, '段落出口照常工作');
+
+  // ③ 给了 assetUrl 但本章无图 ⇒ 同样不出 html
+  const withAssets = readLocalBookContent(buf, book, ch, { assetUrl: assetUrlOf });
+  assert.equal(withAssets.html, undefined, '无图章即使给了 assetUrl 也不出 html（省一次 iframe 渲染）');
+});
+
+test('#212 Step2 readLocalBookContent：含图章出 html，且段落与 html 同时可用', () => {
+  const buf = epubWithImages();
+  const book = { originName: 'a.epub', charset: 'utf-8', variable: JSON.stringify({ epubSpine: ['OEBPS/Text/ch1.xhtml'] }) };
+  const ch = { url: 'OEBPS/Text/ch1.xhtml', start: null, end: null, variable: null };
+  const r = readLocalBookContent(buf, book, ch, { assetUrl: assetUrlOf });
+  assert.ok(r.html, '含图章必须返回 html');
+  assert.ok(r.html!.includes('/api/local-books/asset'), 'html 里的图片指向资源端点');
+  assert.ok(r.paragraphs.some((p) => p.includes('正文一段。')), '段落仍要给出（下游可能只用它做字数/搜索）');
+});
+
+test('#212 Step2 readEpubAsset：按 zip 路径取**原始字节**（二进制不被当文本毁掉）', () => {
+  const buf = epubWithImages();
+  const bytes = readEpubAsset(buf, 'OEBPS/Images/pic.png');
+  assert.ok(bytes, 'pic.png 要能取到');
+  assert.deepEqual(Array.from(bytes!), Array.from(PNG_1PX), '★ 取出的字节必须与写入的**完全相同**');
+  assert.equal(readEpubAsset(buf, 'OEBPS/Images/nope.png'), null, '不存在 ⇒ null（调用方回 404，不静默给空）');
+});
+
+test('#212 Step2 parseEpub 的 coverHref 指向真实资源（`#212` ① 只记路径，这里确认可取字节）', () => {
+  const buf = epubWithImages();
+  const e = parseEpub(buf);
+  assert.equal(e.coverHref, 'OEBPS/Images/c.jpg', 'OPF 里 properties=cover-image 的项要认出来');
+  const cover = readEpubAsset(buf, e.coverHref!);
+  assert.ok(cover && cover.length === PNG_1PX.length, '封面字节要能取出');
 });

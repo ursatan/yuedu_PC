@@ -198,6 +198,15 @@ export function buildResourceBridge(origin: string, sid: string, base: string): 
     "if(!u) return '';",
     "if(/^(data:|blob:|javascript:|mailto:|tel:|#|about:)/i.test(u)) return '';",
     "if(/^https?:\\/\\//i.test(u)) return u;",
+    /**
+     * `#212` Step2：**根相对路径按自服务 origin 解析**（`/api/...`）。
+     *
+     * 为什么必须有：srcdoc 的 `document.baseURI` 是 `about:srcdoc`（没写 `<base>` 时），
+     * `new URL('/api/x','about:srcdoc')` **直接抛** ⇒ `abs()` 返回 `''` ⇒ 图被丢掉。
+     * epub 正文章节没有 `<base href>`（图片是 zip 内相对 → 已由服务端改写成根相对），
+     * 正是这种情况。用 `ORG` 兜底后 `/api/local-books/asset` 落回本服务。
+     */
+    "if(u.charAt(0)==='/') return ORG?ORG+u:'';",
     'var b=document.baseURI||BASE||location.href;',
     "if(!/^https?:\\/\\//i.test(b)) b=BASE||b;",
     'return new URL(u,b).href;',
@@ -223,6 +232,19 @@ export function buildResourceBridge(origin: string, sid: string, base: string): 
     'u=abs(u);',
     "if(!u) return '';",
     "if(u.indexOf(ORG+'/api/proxy')===0) return u;",
+    /**
+     * `#212` Step2：**同源 `/api/` 端点原样放行**（不再套一层 `/api/proxy`）。
+     *
+     * 为什么需要：epub 正文的插图 src 是 `/api/local-books/asset?bookUrl=…&path=…`
+     * —— 那是**本服务自己的只读资源端点**（字节直接从 zip 里取，不涉及外部网络）。
+     * 若照旧改写成 `/api/proxy?u=<本机地址>`，服务端会**去 fetch 自己**：
+     *   ① 多一跳、多一次整包转发；② proxy 的私网/回环判定与限流语义都可能插一脚。
+     * 直接放行让 `<img>` 命中真端点 —— 与父页上的 `<img :src>` 走的是同一个地址（行为一致）。
+     *
+     * 安全性：判据是 `ORG`（自服务 origin 前缀，`serverOriginOf()` 给的），
+     * 只放行**同源**的 `/api/`，不放过任何第三方绝对地址。
+     */
+    "if(u.indexOf(ORG+'/api/')===0) return u;",
     "var p=ORG+'/api/proxy?u='+encodeURIComponent(u);",
     "if(SID) p+='&sid='+encodeURIComponent(SID);",
     "if(ref&&/^https?:\\/\\//i.test(ref)) p+='&r='+encodeURIComponent(ref);",
@@ -613,7 +635,12 @@ const LAYER_FIX_CSS = [
 ].join('');
 
 const STYLE =
-  'img,video{max-width:100% !important;height:auto}body{word-wrap:break-word;margin:0;padding:8px;font-size:16px;line-height:1.7;color:#222;background:#fff}' +
+  // `#212` Step2：`img` 除了「不超宽」，还加「居中 + 不超一屏高」——
+  // epub 插图常见整页大图/竖长图，只限宽会让单张图撑出好几屏（用户得不停滚）。
+  // 对 RSS 文章页无副作用（正文图本来也远小于一屏）。
+  'img{max-width:100% !important;height:auto;max-height:90vh;object-fit:contain;display:block;margin:8px auto}' +
+  'video{max-width:100% !important;height:auto}' +
+  'body{word-wrap:break-word;margin:0;padding:8px;font-size:16px;line-height:1.7;color:#222;background:#fff}' +
   LAYER_FIX_CSS;
 
 export interface HtmlShellOpts {

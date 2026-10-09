@@ -22,7 +22,16 @@ import { MacCmsEngine } from '@yuedu/engine-maccms';
 import { RssEngine } from '@yuedu/engine-rss';
 // 取图/媒体代理必须走**同一份网络护栏**（见 proxyHttp）——此前用裸 fetch，一页 60 张封面
 // 就是 60 个无上限的上游请求（用户实测过「同局域网其它设备卡死」的自伤形态）。
-import { createHttpClient, importSnapshot, importLocalBook, readLocalBookContent, fileNameFromLocalBookUrl } from '@yuedu/core';
+import {
+  createHttpClient,
+  importSnapshot,
+  importLocalBook,
+  normaliseHref,
+  parseEpub,
+  readEpubAsset,
+  readLocalBookContent,
+  fileNameFromLocalBookUrl,
+} from '@yuedu/core';
 import type { UnifiedDetail } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 import {
@@ -1072,6 +1081,43 @@ app.post<{ Querystring: { bookUrl?: string } }>('/api/local-books/import', async
 
   // 重新导入同一本书：保留阅读进度与排序（否则用户一更新文件就「从头开始」）
   const existing = await store.getBook(parsed.book.bookUrl);
+
+  /**
+   * `#212` Step2：从 epub 里抽出**内嵌封面**，存进 blob 并把 `coverUrl` 指向它。
+   *
+   * ## 为什么在**导入时**抽（而不是每次显示现取）
+   * 书架列表要一次显示几十本的封面；若每本都去开 zip、解压、找 `cover-image`，
+   * 一次列表刷新就是几十次 zip 解析。导入时抽一次（本来就在读这个文件）⇒ 之后零成本。
+   *
+   * ## 为什么写 `coverUrl` 而不是 `customCoverUrl`
+   * 语义上内嵌封面是**这本书自带的封面 = 源封面**。`displayCover` 的优先级是
+   * **persisted > custom > coverUrl** ⇒ 写 `coverUrl` 时：用户自定义封面仍然压得住它；
+   * 用户「清除自定义封面」后又能自然回落到这里（而不是掉回空）。写 `customCoverUrl`
+   * 会让「清除」把 epub 自带封面一起抹掉。
+   *
+   * ## 为什么用**独立的 blob key**（不复用 `coverBlobKey`）
+   * `coverBlobKey` 是**用户自定义封面**的位置（`PUT /api/user/books/cover` 写它）。
+   * 若两者共用同一个 key，重新导入这本书就会把用户精心挑的封面覆盖掉。
+   * 用独立前缀 ⇒ 两套封面各占一个 blob，互不干扰；`displayCover` 负责让自定义的压在上面。
+   *
+   * ⚠️ 抽不到（无 cover-image / 格式不支持）或用户已有自定义封面 ⇒ 不写、
+   * **不报错、不阻断导入**（封面是锦上添花，不能因为它让书导不进来）。
+   */
+  if (extOf(fileName) === '.epub' && !existing?.customCoverUrl) {
+    try {
+      const epub = parseEpub(new Uint8Array(body));
+      const cover = epub.coverHref ? readEpubAsset(new Uint8Array(body), epub.coverHref) : null;
+      if (cover && cover.length) {
+        const key = localCoverBlobKey(parsed.book.bookUrl);
+        blobStore.put(key, cover, mimeOfAsset(epub.coverHref!));
+        parsed.book.coverUrl = `/api/blobs/${encodeURIComponent(key)}`;
+      }
+    } catch (e) {
+      // 留痕但不阻断（封面失败不该让整本书导不进来）
+      console.warn(`[local-book] 抽 epub 封面失败（不影响导入）${fileName}：${String(e instanceof Error ? e.message : e)}`);
+    }
+  }
+
   const books = await store.listBooks();
   if (existing) {
     parsed.book.order = existing.order;
@@ -1155,10 +1201,21 @@ app.get<{ Querystring: { bookUrl?: string; index?: string } }>('/api/local-books
   }
   try {
     const buf = new Uint8Array(fs.readFileSync(filePath));
-    const r = readLocalBookContent(buf, book, chapter);
+    /**
+     * `#212` Step2：给 epub 章一个「zip 内路径 → 可取地址」的映射，正文里的插图才会带出来。
+     *
+     * ⚠️ 用**根相对路径**（`/api/...`）而不是绝对地址：前端 iframe 的 `<base href>` 指向
+     * 源站，根相对会被 `html-shell.ts` 的 resource bridge 解析到**本服务**（同源）——
+     * 若给绝对地址则可能被改写成 `/api/proxy?u=…` 绕一跳（bridge 对 `/api/` 已放行，见其注释）。
+     */
+    const r = readLocalBookContent(buf, book, chapter, {
+      assetUrl: (zipPath) => localBookAssetUrl(bookUrl, zipPath),
+    });
     return {
       title: chapter.title,
       paragraphs: r.paragraphs,
+      // 只有含图章才有（其余章保持纯段落，见 `readLocalBookContent` 的注释）
+      ...(r.html ? { html: r.html } : {}),
       source: { id: book.origin, name: book.name, url: bookUrl },
     };
   } catch (e) {
@@ -1167,6 +1224,105 @@ app.get<{ Querystring: { bookUrl?: string; index?: string } }>('/api/local-books
     return reply.code(500).send({ error: 'LOCAL_BOOK_CONTENT_FAILED', detail: msg, fileName: book.originName, index });
   }
 });
+
+/**
+ * `#212` Step2：本地书内嵌资源地址（**唯一实现** —— 生成侧与解释侧都走它，避免两处漂移）。
+ *
+ * 形如 `/api/local-books/asset?bookUrl=<enc>&path=<enc>`（根相对，同源）。
+ */
+function localBookAssetUrl(bookUrl: string, zipPath: string): string {
+  return `/api/local-books/asset?bookUrl=${encodeURIComponent(bookUrl)}&path=${encodeURIComponent(zipPath)}`;
+}
+
+/** 取小写扩展名（含点）；无扩展名返回空串 */
+function extOf(name: string): string {
+  const base = name.replace(/\\/g, '/').split('/').pop() ?? '';
+  const i = base.lastIndexOf('.');
+  return i > 0 ? base.slice(i).toLowerCase() : '';
+}
+
+/**
+ * `#212` Step2：**本地书内嵌封面**的 blob key。
+ *
+ * ⚠️ 与 `coverBlobKey`（用户自定义封面）**刻意分开**：共用会让「重新导入」冲掉用户选的封面。
+ * 前缀 `localcover-` 让它在 blob 目录里一眼可辨（排查时不用猜哪个文件是谁）。
+ */
+const localCoverBlobKey = (bookUrl: string): string =>
+  `localcover-${createHash('sha256').update(bookUrl).digest('hex').slice(0, 32)}`;
+
+/**
+ * `#212` Step2：`GET /api/local-books/asset?bookUrl=…&path=…`
+ *
+ * 取 epub **内嵌**资源（正文插图 / 封面）的原始字节。与 `content` 端点同一套取文件逻辑
+ * （文件名反推 → 路径越界校验 → 文件存在性），失败一律说清原因（铁律 3）。
+ *
+ * 只服务 `.epub`（其它格式没有内嵌资源概念）；`path` 必须**规范化后**在 zip 内真实存在，
+ * 否则 404 —— 不做「模糊匹配」，不猜路径。
+ */
+app.get<{ Querystring: { bookUrl?: string; path?: string } }>('/api/local-books/asset', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const bookUrl = req.query?.bookUrl ?? '';
+  const zipPath = (req.query?.path ?? '').trim();
+  if (!bookUrl || !zipPath) {
+    return reply.code(400).send({ error: 'BOOK_AND_PATH_REQUIRED', detail: '需要 bookUrl 与 path' });
+  }
+  const book = await store.getBook(bookUrl);
+  if (!book) return reply.code(404).send({ error: 'BOOK_NOT_FOUND', bookUrl });
+  if (extOf(book.originName ?? '') !== '.epub') {
+    return reply.code(400).send({ error: 'NOT_EPUB', detail: `只有 epub 有内嵌资源（本书是 ${book.originName || '未知'}）` });
+  }
+  const fileName = book.originName || fileNameFromLocalBookUrl(bookUrl);
+  if (!fileName) {
+    return reply.code(410).send({ error: 'LOCAL_FILE_NAME_UNKNOWN', detail: '记录里没有文件名（重新导入一次即可）', bookUrl });
+  }
+  let filePath = '';
+  try {
+    filePath = localBookPath(fileName);
+  } catch (e) {
+    return reply.code(410).send({ error: 'LOCAL_FILE_NAME_INVALID', detail: `文件名不合法：${String(e instanceof Error ? e.message : e)}`, fileName });
+  }
+  if (!fs.existsSync(filePath)) {
+    return reply.code(410).send({ error: 'FILE_MISSING', detail: `本地文件已不在：${fileName}`, fileName });
+  }
+  try {
+    const buf = new Uint8Array(fs.readFileSync(filePath));
+    // ⚠️ 规范化 zip 路径再查：`../` 会穿出 zip 命名空间（zip 条目名是扁平的，穿不出去但会查不到）
+    const bytes = readEpubAsset(buf, normaliseHref('', zipPath));
+    if (!bytes) return reply.code(404).send({ error: 'ASSET_NOT_FOUND', detail: `epub 里没有这个资源：${zipPath}`, path: zipPath });
+    return reply
+      .header('content-type', mimeOfAsset(zipPath))
+      // epub 内嵌资源是**这本书的一部分**，跟着书变 ⇒ 不可长缓存（改书即失效）；但允许私有一段时间
+      .header('cache-control', 'private, max-age=3600')
+      .send(Buffer.from(bytes));
+  } catch (e) {
+    const msg = String(e instanceof Error ? e.message : e);
+    console.error(`[local-book] 取资源失败 ${fileName} ${zipPath}：${msg}`);
+    return reply.code(500).send({ error: 'LOCAL_BOOK_ASSET_FAILED', detail: msg, fileName, path: zipPath });
+  }
+});
+
+/** 内嵌资源的 Content-Type（按扩展名；未知一律 `application/octet-stream`，不猜） */
+function mimeOfAsset(p: string): string {
+  const ext = extOf(p);  const map: Record<string, string> = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.bmp': 'image/bmp',
+    '.svg': 'image/svg+xml',
+    '.avif': 'image/avif',
+    '.ttf': 'font/ttf',
+    '.otf': 'font/otf',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+    '.css': 'text/css; charset=utf-8',
+    '.mp3': 'audio/mpeg',
+    '.mp4': 'video/mp4',
+  };
+  return map[ext] ?? 'application/octet-stream';
+}
 
 /* ---------------- 分组 ---------------- */
 

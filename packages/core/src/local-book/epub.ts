@@ -144,8 +144,26 @@ class EpubReader {
     return s;
   }
 
+  /**
+   * 读**二进制**资源（`#212` Step2：图片/字体等）；不存在返回 null。
+   *
+   * ⚠️ 不与 `text()` 共缓存：文本缓存存的是 `string`，二进制存 `Uint8Array`，
+   *   混在一张表里会让类型与「同一路径被两种方式读」互相污染。二进制本身由
+   *   调用方按需再取（每章正文的图各自读一次），不做全量缓存（一本漫画 epub 会撑爆内存）。
+   */
+  bytes(name: string): Uint8Array | null {
+    const e = this.entries.get(name);
+    if (!e) return null;
+    return readEntryBy(this.buf, e);
+  }
+
   has(name: string): boolean {
     return this.entries.has(name);
+  }
+
+  /** 全部条目名（`#212` Step2：资源端点要能列出/校验路径） */
+  names(): string[] {
+    return [...this.entries.keys()];
   }
 }
 
@@ -307,6 +325,75 @@ const BLOCK_TAGS = new Set([
   'p', 'div', 'br', 'li', 'tr', 'td', 'th', 'section', 'article', 'blockquote',
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'figure', 'figcaption', 'dt', 'dd', 'hr',
 ]);
+
+/**
+ * `#212` Step2：**保留图片**的正文净化（段落出口 `htmlToParagraphs` 的姊妹版）。
+ *
+ * ## 与「只留图片」（上游 `HtmlFormatter.formatKeepImg`）的区别
+ * 上游 epub 走的是 `formatKeepImg` —— **只留 `<img>`、正文文字全丢**（它给的是「图片式阅读器」）。
+ * 本仓阅读器是**文字为主 + 文中插图**，所以口径是「**留文字也留图**」：
+ * 去掉 `script/style/title/rp/rt`（危险/无意义）与**所有属性**（class/id/style 是排版脏数据，
+ * 且可能带源站样式），只保留结构性标签与 `img` 的 `src`/`alt`。
+ *
+ * ## 为什么必须重写 `<img src>`（本函数的**唯一职责里最要紧的一条**）
+ * epub 里图片是 `zip 内相对路径`（如 `../Images/001.jpg`，相对**该 XHTML 文件**）。
+ * iframe 里这个相对地址解析不到任何东西 ⇒ 必须换成服务端资源端点地址。
+ * 由调用方（`readLocalBookContent`）给出 `toAssetUrl(zipPath)` 把 zip 路径映射成可取的 URL。
+ *
+ * @param html     一段 body 内 HTML
+ * @param baseHref 这段 HTML 来自哪个 zip 文件（解析相对 `src` 的基准）
+ * @param toAssetUrl 把 **zip 内路径** 映射成前端可取地址；返回 `''` 表示这张图映射不了（丢弃该 `img`）
+ */
+export function sanitizeEpubHtml(
+  html: string,
+  baseHref: string,
+  toAssetUrl: (zipPath: string) => string,
+): string {
+  const doc = parseHtml(html, undefined).document;
+  const body = doc.body;
+  if (!body) return '';
+  for (const sel of ['script', 'style', 'title', 'rp', 'rt']) {
+    for (const el of Array.from(body.getElementsByTagName(sel))) el.remove();
+  }
+  // 上游 EpubFile.kt:282 同款：SVG 里的 `<image xlink:href>` 等价于 `<img src>`
+  for (const el of Array.from(body.getElementsByTagName('image'))) {
+    const href = el.getAttribute('xlink:href') ?? el.getAttribute('href');
+    const img = doc.createElement('img');
+    if (href) img.setAttribute('src', href);
+    el.replaceWith(img);
+  }
+  const KEEP_ATTR = new Set(['src', 'alt']);
+  for (const el of Array.from(body.querySelectorAll('*'))) {
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'img') {
+      const src = (el.getAttribute('src') ?? '').trim();
+      /**
+       * 只处理**书内相对路径**。带 scheme 的（`https:` / `data:` / `blob:` …）一律丢弃：
+       * - `data:`/`blob:` 在服务端渲染的 HTML 里活得下来，但 epub 里出现它们基本是源文件的脏数据；
+       * - 外链图片要么取不到（离线场景），要么把阅读行为泄漏给第三方站点 —— 本仓不代取外部图
+       *   （阅读器的外链图有自己的代理通路 `imgSrc`，那属于源正文，不属于本地书内嵌资源）。
+       * ⚠️ 判据必须在这里拦：`normaliseHref()` 会把 `https://a/b.png` 当普通路径拼成
+       *   `OEBPS/Text/https:/a/b.png`（实测）⇒ 会拿着这个假路径去查 zip，永远查不到却又
+       *   产生一个「看起来合法」的资产地址。
+       */
+      const mapped = /^[a-z][a-z0-9+.-]*:/i.test(src) ? '' : src ? toAssetUrl(normaliseHref(baseHref, src)) : '';
+      if (!mapped) {
+        el.remove(); // 映射不了（图不在 zip 里 / 是外链）⇒ 丢掉，别留个破图占位
+        continue;
+      }
+      const alt = el.getAttribute('alt') ?? '';
+      for (const a of Array.from(el.attributes)) el.removeAttribute(a.name);
+      el.setAttribute('src', mapped);
+      if (alt) el.setAttribute('alt', alt);
+      continue;
+    }
+    // 非 img：属性只留白名单（结构性标签本身不需要任何属性）
+    for (const a of Array.from(el.attributes)) {
+      if (!KEEP_ATTR.has(a.name.toLowerCase())) el.removeAttribute(a.name);
+    }
+  }
+  return body.innerHTML;
+}
 
 /**
  * 从一段 HTML 提**段落文本**。
@@ -512,19 +599,21 @@ function fileTitle(r: EpubReader, href: string): string {
 }
 
 /**
- * 取某一章的正文段落。
+ * 取某一章的正文**HTML 片段列表**（每段附来源文件路径）。
  *
  * `nextUrl` = 下一章的地址（章表里存的 `variable.nextUrl`）；没有下一章时传 null。
  * `spine` 用来回答「本章内容是否还延续到后面的 XHTML 文件」——一章跨多文件的书写法。
  *
  * 遍历口径与上游 `EpubFile.getContent()` 完全一致（见文件头「正文取法」）。
+ * **返回 `href` 是必须的**：正文里的 `<img src="../Images/a.jpg">` 是**相对该文件**的，
+ * 少了它就解析不出图片在 zip 里的真实路径（`#212` Step2）。
  */
-export function readEpubContent(
+function epubChapterHtmlParts(
   buf: Uint8Array,
   chapterUrl: string,
   nextUrl: string | null,
   spine: readonly string[],
-): string[] {
+): Array<{ href: string; html: string }> {
   const r = new EpubReader(buf);
   const { href, frag } = splitHref(chapterUrl);
   const next = nextUrl ? splitHref(nextUrl) : null;
@@ -533,7 +622,7 @@ export function readEpubContent(
   const html = r.text(href);
   if (!html) throw new Error(`EPUB 里找不到章节文件：${href}`);
 
-  const out: string[] = [];
+  const out: Array<{ href: string; html: string }> = [];
   const startIdx = Math.max(0, spine.indexOf(href));
   let found = false;
   for (let i = startIdx; i < spine.length; i++) {
@@ -541,20 +630,76 @@ export function readEpubContent(
     if (!found) {
       if (file !== href) continue;
       found = true;
-      out.push(sliceBodyHtml(html, frag, nextHref === href ? (next?.frag ?? null) : null));
+      out.push({ href: file, html: sliceBodyHtml(html, frag, nextHref === href ? (next?.frag ?? null) : null) });
       if (!nextHref || nextHref === href) break;
       continue;
     }
     if (file === nextHref) {
       if (next?.frag) {
         const tail = r.text(file);
-        if (tail) out.push(sliceBodyHtml(tail, null, next.frag));
+        if (tail) out.push({ href: file, html: sliceBodyHtml(tail, null, next.frag) });
       }
       break;
     }
     const mid = r.text(file);
-    if (mid) out.push(sliceBodyHtml(mid, null, null));
+    if (mid) out.push({ href: file, html: sliceBodyHtml(mid, null, null) });
   }
+  return out;
+}
 
-  return out.flatMap((p) => htmlToParagraphs(p));
+/**
+ * 取某一章的正文段落（纯文本出口）。
+ *
+ * ⚠️ `#212` Step2 起，**epub 正文优先走 {@link readEpubChapter}（HTML 出口）**：
+ * 纯文本出口会丢掉 `<img>`，含图的章走它会「图没了」。本函数保留给
+ * 「调用方明确只要文本」的场景（字数统计、无图兜底）。
+ */
+export function readEpubContent(
+  buf: Uint8Array,
+  chapterUrl: string,
+  nextUrl: string | null,
+  spine: readonly string[],
+): string[] {
+  return epubChapterHtmlParts(buf, chapterUrl, nextUrl, spine).flatMap((p) => htmlToParagraphs(p.html));
+
+}
+
+/**
+ * `#212` Step2：取某一章的正文 **HTML**（含插图，`<img>` 已改写为服务端资源端点地址）。
+ *
+ * 返回 `{ html, hasImage }`：
+ * - `html`：多文件章拼成的一段 HTML（各自净化后拼接）；无正文时为空串。
+ * - `hasImage`：本章是否**真的有图**。调用方据此决定「走 HTML 出口还是段落出口」——
+ *   无图的章仍走 `paragraphs`（保住字号/行距/高亮等段落级能力，见 `readLocalBookContent`）。
+ *
+ * `toAssetUrl` 由调用方给（服务端把它映射到 `/api/local-books/asset?…`）；
+ * core 不认识 HTTP 端点，只认识「zip 内路径 → 一个可取地址」这个抽象。
+ */
+export function readEpubChapter(
+  buf: Uint8Array,
+  chapterUrl: string,
+  nextUrl: string | null,
+  spine: readonly string[],
+  toAssetUrl: (zipPath: string) => string,
+): { html: string; hasImage: boolean } {
+  const parts = epubChapterHtmlParts(buf, chapterUrl, nextUrl, spine);
+  const blocks: string[] = [];
+  let hasImage = false;
+  for (const p of parts) {
+    const s = sanitizeEpubHtml(p.html, p.href, toAssetUrl);
+    if (!s) continue;
+    if (!hasImage && /<img[\s>]/i.test(s)) hasImage = true;
+    blocks.push(s);
+  }
+  return { html: blocks.join('\n'), hasImage };
+}
+
+/**
+ * `#212` Step2：读 epub 内嵌的二进制资源（图片/封面）。
+ *
+ * `zipPath` 为 zip 内**规范化**路径（与 `parseEpub().coverHref`、`<img src>` 解析结果同一口径）。
+ * 不存在返回 `null`（调用方回 404，不静默给空）。
+ */
+export function readEpubAsset(buf: Uint8Array, zipPath: string): Uint8Array | null {
+  return new EpubReader(buf).bytes(zipPath);
 }

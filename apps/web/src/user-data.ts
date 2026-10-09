@@ -346,11 +346,14 @@ export async function importLocalBookFile(
  * 用 `qBookUrl` 而不是 `q`：本地书的 `bookUrl` 里的 `%00` 是 `encodeItemKey` 已编过的
  * `q()` 会把它再编一层（`URLSearchParams` 把 `%` → `%25`），Fastify 解出来就对不上主键。
  * 详见 {@link qBookUrl} 的注释。
+ *
+ * `#212` Step2：`html` 只在**含图章**（epub 正文里有插图）时由服务端给出，
+ * 且其中的 `<img src>` 已指向 `/api/local-books/asset`；阅读器据此走 iframe 通路。
  */
 export async function getLocalBookContent(
   bookUrl: string,
   index: number,
-): Promise<{ title: string; paragraphs: string[] }> {
+): Promise<{ title: string; paragraphs: string[]; html?: string }> {
   const r = await fetch(`/api/local-books/content${qBookUrl(bookUrl, { index })}`);
   const text = await r.text();
   if (!r.ok) {
@@ -358,7 +361,7 @@ export async function getLocalBookContent(
     try { j = text ? JSON.parse(text) : null; } catch { /* 非 JSON（网关错误页等）*/ }
     throw new UserDataError(String(j?.detail || j?.error || `HTTP ${r.status}`), r.status);
   }
-  return JSON.parse(text) as { title: string; paragraphs: string[] };
+  return JSON.parse(text) as { title: string; paragraphs: string[]; html?: string };
 }
 
 /* ---- `#204` 封面自定义 ---- */

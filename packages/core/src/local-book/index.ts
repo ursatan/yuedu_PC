@@ -29,7 +29,14 @@ import {
   type ShelfChapter,
 } from '../contract/user-data';
 import { detectCharset, type BookCharset } from './encoding';
-import { epubChapterWordCounts, parseEpub, readEpubContent, splitHref } from './epub';
+import {
+  epubChapterWordCounts,
+  htmlToParagraphs,
+  parseEpub,
+  readEpubChapter,
+  readEpubContent,
+  splitHref,
+} from './epub';
 import { analyzeFileName, parseTxt, readTxtContent, wordCountFormat } from './txt';
 import { parseUmd, readUmdContent } from './umd';
 
@@ -306,12 +313,19 @@ export function nextUrlOf(chapter: Pick<ShelfChapter, 'variable'>): string | nul
  *
  * 凭 `book.originName` 判格式（**不是** `bookUrl`：`bookUrl` 可能被用户改过，而 `originName`
  * 就是原文件名）；对不上后缀时按「先 txt 后 epub」试，仍失败则明确报错。
+ *
+ * ## `#212` Step2：epub 含图章的 HTML 出口
+ * `opts.assetUrl` 给了「zip 内路径 → 可取地址」的映射时，epub 章会**顺带算一份 HTML**
+ * （`html` 字段，`<img>` 已指向该地址）。**只在章里真有图时才返回 `html`**：
+ * 无图的章保持 `paragraphs` 出口 ⇒ 保住字号/行距/高亮等段落级能力（见 `readEpubChapter`）。
+ * 不给 `assetUrl` ⇒ 行为与从前完全一致（只出 `paragraphs`），调用方（如字数统计）零改动。
  */
 export function readLocalBookContent(
   buf: Uint8Array,
   book: Pick<ShelfBook, 'originName' | 'charset' | 'variable'>,
   chapter: Pick<ShelfChapter, 'url' | 'start' | 'end' | 'variable'>,
-): { title: string; paragraphs: string[] } {
+  opts: { assetUrl?: (zipPath: string) => string } = {},
+): { title: string; paragraphs: string[]; html?: string } {
   const ext = extOf(book.originName ?? '');
   const asTxt = (): string[] => {
     const s = chapter.start ?? 0;
@@ -339,8 +353,16 @@ export function readLocalBookContent(
   };
 
   let paragraphs: string[];
-  if (ext === '.epub') paragraphs = asEpub();
-  else if (ext === '.umd') paragraphs = asUmd();
+  let html: string | undefined;
+  if (ext === '.epub') {
+    const spine = epubSpineOf(book);
+    if (opts.assetUrl) {
+      const r = readEpubChapter(buf, chapter.url, nextUrlOf(chapter), spine, opts.assetUrl);
+      // 只在**真有图**时给 html（无图章继续走段落出口，保住段落级阅读能力）
+      if (r.hasImage) html = r.html;
+    }
+    paragraphs = html ? htmlToParagraphs(html) : asEpub();
+  } else if (ext === '.umd') paragraphs = asUmd();
   else if (ext === '.txt') paragraphs = asTxt();
   else {
     try {
@@ -349,12 +371,12 @@ export function readLocalBookContent(
       paragraphs = asEpub();
     }
   }
-  if (!paragraphs.length) {
+  if (!paragraphs.length && !html) {
     // 铁律 3：不静默给空白 —— 说清楚是哪一种「空」
     const { href } = splitHref(chapter.url ?? '');
     throw new Error(`本章解析不出正文（${ext || '未知格式'}${href ? ` · ${href}` : ''}）—— 文件可能已被移动或损坏`);
   }
-  return { title: '', paragraphs };
+  return html ? { title: '', paragraphs, html } : { title: '', paragraphs };
 }
 
 /* ---- 转出子模块的公开符号（调用方只 import `local-book` 一处即可） ---- */
@@ -375,7 +397,10 @@ export {
   htmlToParagraphs,
   normaliseHref,
   parseEpub,
+  readEpubAsset,
+  readEpubChapter,
   readEpubContent,
+  sanitizeEpubHtml,
   sliceBodyHtml,
   splitHref,
   type ParsedEpub,
