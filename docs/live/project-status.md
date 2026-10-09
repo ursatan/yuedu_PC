@@ -38,7 +38,7 @@
 |-|-|-|
 | **10-09 第十二批**（`#375`~`#376`） | 源仓库「点生成」= NET 桥相对 URL + CORS 预检范围钉死特例（端到端弹层 ✅）· **页内切集嗅探跟随** = LIVE 媒体观察桥（unproxy 还原 + postMessage）+ direct 会话选集/`followDirect` + `sniffUrl` 三级优先；判据下沉 media-shape 正则 source 注入桥 | 见 [logs 第十二批](../logs/agent-changelog-2026-10-09-3.md) / [done-index §S](../archive/backlog-done-index.md) |
 | **10-09 第十一批**（`#372`~`#374`） | TLS 链不完整 ⇒ **AIA 自动补中间证书**（per-host Agent 缓存）；慢源卡 `/api/run` ⇒ **hub 120s 总超时闸**；**嗅探播放融合**（直链直取 · 选集会话 · NAV 页内嗅探）。附带：空 URL 渲染守卫（content 36s→**1.1s**）+ TDZ 回归修。待验：AIA 真站点 / 120s 真触发 / 苹果MCS 真源 | 见 [logs 第十一批](../logs/agent-changelog-2026-10-09-2.md) / [done-index §R](../archive/backlog-done-index.md) |
-| **10-09 第十批**（`#367`~`#371`） | 蓝奏云 UA 分流补发 · RSS srcSite+referer 链降级 · 嗅探条避让页脚 · 详情/阅读两层独立关闭 · webViewOnly 右侧重置+单卡片（单测/typecheck/冒烟/探针全过） | 见 [logs](../logs/agent-changelog-2026-10-09.md) / [done-index §Q](../archive/backlog-done-index.md) |
+| **10-09 第十批**（`#367`~`#371`） | 蓝奏云 UA 分流补发 · RSS srcSite+referer 链降级 · 嗅探条避让页脚 · 详情/阅读两层独立关闭 · webViewOnly 右侧重置+单卡片 | 见 [logs](../logs/agent-changelog-2026-10-09.md) / [done-index §Q](../archive/backlog-done-index.md) |
 | **10-09 第九批**（`#364`~`#366`） | 壳层 localStorage 内存垫片（自门控）· 三处新建源入口补 RSS · 先 openDetail 再武装 `directRead` + RSS 卡片去详情钮 · 附带 RES 桥 interval `unref` 修全量挂死 | 见 [logs](../logs/agent-changelog-2026-10-09.md) |
 | **10-08 第八批**（`#355`~`#363`） | `java.connect`/`md5Encode16` 补齐 · `bridgeDom` typeof ⇒ MCS 无播放源 · AGE iframe Referer · 网页型源切 `sourceId` · 前端四项。**core 573/573** · A/B 29/29 · UI 探针过 | 见 [logs 第 4 册](../logs/agent-changelog-2026-10-08-4.md) |
 | **10-08 续 2~4**（`#349`~`#353`） | 撤 `#345` 装饰期改写（真页 126 图 A/B）· 桥死循环 · `#351` 导入预览三分类+行下标选择 · **`#352` m3u8 嗅探化**（html+media 并存 + `media-shape` 窄子路径）· rss 82/82 · UI 探针 22/22 | 见 logs |
