@@ -4,7 +4,8 @@
  * 背景：上游防盗链的判据**没有统一约定**，语料里两种相反规则都真实存在 ——
  *   · CDN 图床认「源站点」Referer（用资源自身 origin 一定被拒）；
  *   · 🔊书音M 的音频直链认「资源自身」origin（用源站点 origin 被 403）。
- * 所以只能先试源站点、被拒再试资源自身；而**显式指定 / 源 header 规则**必须单次权威。
+ * 所以只能先试源站点、被拒再试资源自身；而**显式指定 / 源 header 规则**必须单次权威
+ * （`#369` 例外：陌生 origin 的显式 `?r=` 降到 srcSite 之后 —— 见 refererChain 头注）。
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -37,10 +38,47 @@ test('① 两个都没有 → 返回 [""]（= 不设 Referer，仍发一次请�
   assert.deepEqual(refererChain({}), ['']);
 });
 
-test('② 显式 ?r= 权威：单次，不降级到资源自身 origin', () => {
+test('② 显式 ?r= 与源站点同 origin（=真嵌页地址）→ 权威单次，不降级', () => {
   assert.deepEqual(
-    refererChain({ explicit: 'https://explicit.test/', srcSite: 'https://s.test/', assetOrigin: 'https://a.test/' }),
-    ['https://explicit.test/'],
+    refererChain({ explicit: 'https://s.test/page/1', srcSite: 'https://s.test/', assetOrigin: 'https://a.test/' }),
+    ['https://s.test/page/1'],
+  );
+});
+
+test('② `#369` 陌生 origin 的 explicit 降级：srcSite 先行（AGE：r=API 地址，解析站只认源站点）', () => {
+  assert.deepEqual(
+    refererChain({
+      explicit: 'https://api.agedm.io/v2/detail/20260286',
+      srcSite: 'https://m.agedm.io/',
+      assetOrigin: 'https://jx.ejtsyc.com:8443/',
+    }),
+    ['https://m.agedm.io/', 'https://api.agedm.io/v2/detail/20260286', 'https://jx.ejtsyc.com:8443/'],
+  );
+});
+
+test('② `#369` explicit = 资源自身 origin → 不算陌生，仍权威单次', () => {
+  assert.deepEqual(
+    refererChain({ explicit: 'https://a.test/embed', srcSite: 'https://s.test/', assetOrigin: 'https://a.test/' }),
+    ['https://a.test/embed'],
+  );
+});
+
+test('② `#369` 没有 srcSite 时无从降级 → explicit 保持权威单次', () => {
+  assert.deepEqual(
+    refererChain({ explicit: 'https://x.test/', assetOrigin: 'https://a.test/' }),
+    ['https://x.test/'],
+  );
+});
+
+test('② `#369` 降级时 headerRef 仍最权威置顶', () => {
+  assert.deepEqual(
+    refererChain({
+      explicit: 'https://api.agedm.io/v2/detail/1',
+      headerRef: 'https://from-rule.test/',
+      srcSite: 'https://m.agedm.io/',
+      assetOrigin: 'https://jx.ejtsyc.com:8443/',
+    }),
+    ['https://from-rule.test/', 'https://m.agedm.io/', 'https://api.agedm.io/v2/detail/1', 'https://jx.ejtsyc.com:8443/'],
   );
 });
 

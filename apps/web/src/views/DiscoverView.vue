@@ -353,9 +353,12 @@ watch(
  * 点左栏某个源。
  *
  * `#335` **网页型订阅源（`singleUrl === true`）不进「分类 → 卡片」这条链** ——
- * 它点开**就是一张网页**（上游 WebView `loadUrl`），本仓那条链会在正文处撞
+ * 它的内容就是**一张网页**（上游 WebView `loadUrl`），本仓那条链会在正文处撞
  * `UNSUPPORTED`（无内嵌正文且 `ruleContent` 空）⇒ 用户看到报错而不是网页。
- * 用户原话：「全版本汇总、源仓库(官方纯净)、XH发布页 这类型，应该在源列表点击就直接打开阅读页」。
+ *
+ * `#371`（2026-10-09，修正用户报障「该类型源目前是点击直达阅读页」）：点击源行
+ * **只选中**，右侧区域重置为一张「打开网页」卡片；**点卡片**才打开阅读页 ——
+ * 与普通源「点源行 → 出卡片 → 点卡片」的节奏一致（见 `resetToWebOnlyCard` 头注）。
  *
  * ★ 判据走 `utils/source-gate.ts` 的 `isWebViewOnly`（唯一实现，与服务端
  *   `source-caps.ts` / 引擎 `singleUrlOnly` 同一条），这里不另写一份。
@@ -363,9 +366,9 @@ watch(
 function pickSource(id: string) {
   const s = disc.sourcesOf(kind.value).find((x) => x.id === id);
   /**
-   * `#362`：**先切源，再决定要不要直接开网页**。
+   * `#362`：**先切源，再决定要不要走网页分支**。
    *
-   * 旧实现在「网页型订阅源」分支里 `openWeb` 之后直接 `return` ⇒ `sourceId` 从未被写入
+   * 旧实现在「网页型订阅源」分支里直接 `return` ⇒ `sourceId` 从未被写入
    * ⇒ ① 左侧源列表不高亮/不定位到该源（用户看不到自己点的是哪个源）；
    * ② 更硬的后果：**该源的「登录」按钮永远不出现** —— 工具栏那颗是
    * `v-if="b.sourceId && loginPlan.kind !== 'none'"`，`b.sourceId` 空 ⇒ 连入口都没有。
@@ -376,10 +379,15 @@ function pickSource(id: string) {
   if (s && isWebViewOnly(s)) {
     const url = String(s.url ?? '').trim();
     if (url) {
+      // `#371`：右侧重置 + 单卡片（形状与普通卡片一致，点击由 openDetail 的 `#356` 分支
+      // 接住 → `reader.openWeb`）。打开逻辑不写在这里 —— 卡片自己会开。
+      disc.resetToWebOnlyCard(kind.value, {
+        title: String(s.name ?? '打开网页'),
+        payload: { link: url },
+      });
       // 网页型源**不拉分类**（`onSourceChange` 只会撞 UNSUPPORTED）——但登录计划挂在
       // `watch(sourceId)` 上，兜底路径不走它 ⇒ 这里显式刷一次（「登录按钮能点」的前提）。
       void refreshLoginPlan();
-      void reader.openWeb(id, url, String(s.name ?? url));
       return;
     }
     // 源地址拿不到（老 bundle）⇒ 退回原链路，不让入口凭空消失
@@ -462,6 +470,17 @@ async function refreshLoginPlan(): Promise<void> {
   }
 }
 watch(() => b.value.sourceId, () => void refreshLoginPlan(), { immediate: true });
+
+/**
+ * `#371` 右栏「↻ 刷新」按钮的守门：当前选中的是网页型订阅源（`isWebViewOnly`）时，
+ * 右侧只有 `resetToWebOnlyCard` 放的那张单卡片 —— 没有「分类 → 卡片」链可重拉，
+ * `refreshContent` 只会撞 `UNSUPPORTED`（把单卡片冲掉、弹一条错误）⇒ 直接忽略。
+ */
+function onRefreshContent(): void {
+  const s = disc.sourcesOf(kind.value).find((x) => x.id === b.value.sourceId);
+  if (s && isWebViewOnly(s)) return;
+  void disc.refreshContent(kind.value);
+}
 
 function openLogin(): void {
   if (!b.value.sourceId) return;
@@ -914,7 +933,7 @@ watch(
                真要做瀑布（高度不等的卡片按需摆放）再往这里加一项，别「顺手放回来」。 -->
         </div>
         <span style="flex: 1"></span>
-        <button class="btn sm" :disabled="b.refreshing || b.loading" title="重新加载当前分类的内容卡片（不动分类栏）" @click="disc.refreshContent(kind)">{{ b.refreshing ? "⟳ 刷新中…" : "↻ 刷新" }}</button>
+        <button class="btn sm" :disabled="b.refreshing || b.loading" title="重新加载当前分类的内容卡片（不动分类栏）" @click="onRefreshContent">{{ b.refreshing ? "⟳ 刷新中…" : "↻ 刷新" }}</button>
       </div>
 
       <div v-if="b.err" class="card err-text" style="padding: 10px 14px; margin-bottom: 12px">

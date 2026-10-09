@@ -296,3 +296,17 @@ web typecheck **0**（×2）· core typecheck **0** · ServerSMOKE（3412 副本
 88/88 卡片 `solo`、详情钮 **0**、打开钮「▶ 打开」✓ · 点卡片 80 拍采样 `.rd-head` 出现 **0 次**（详情页彻底抑制）✓ ·
 全版本汇总 iframe srcdoc 含垫片且**垫片为第一脚本** ✓ · 产物 grep `__yuedu_probe__`/`unref`/`RSS 订阅源`/`solo` 全命中。
 ⚠️ 麻豆传媒内容 12s 未出（`.rd-content` 未现）——网络/站点侧，与本批路由无关，待用户真机复核。
+
+## Q. 2026-10-09（第十批）：`#367`~`#371` 五项报障 → 回到主线 `#212`
+
+| 编号 | 结论 |
+|-|-|
+| **`#367`** | 测试版链接 HTTP 502 = **蓝奏云 WAF 按 UA 分流**：代理默认手机 UA 直连 `moshanging.lanzout.com` 302→`www.lanzoum.com` 同路径 400（带不带 Referer 都 400）；桌面 UA 200 直接出页。**整类修**（`apps/server/src/index.ts`）：referer 阶梯跑完仍 400 且 UA 仍是代理默认（源自定义 UA 不补）⇒ 换桌面 UA **补一发**（只一次）。冒烟：502 `UPSTREAM_400` → **200·7302B 真文件夹页** |
+| **`#369`** | AGE 云播放器区域回落解析站首页 = **双根因**：① 服务端 `srcSite` 只读 `bookSourceUrl` —— RSS 源站点在 `sourceUrl` ⇒ **全部 RSS 源 srcSite 恒空**，referer 阶梯丢「源站点」环；② 壳层给 iframe/embed 发 `r=htmlBaseUrl`（AGE=API 地址，陌生 origin）⇒ 陌生 explicit **权威单发**不试错，且 jx 回首页是 200（不在 REFERER_RETRY_STATUS）。**curl 矩阵**：`r=api.agedm.io/...`→200·53,282B 首页❌；`r=https://m.agedm.io/`→200·6,397B 云播放器✅。**修**：`srcSite` 补读 `sourceUrl`（index.ts）+ `proxy-referer.ts` refererChain 降级（explicit origin ≠ srcSite ≠ assetOrigin ⇒ 非嵌页地址，链重排 `[headerRef, srcSite, explicit, assetOrigin]`；headerRef 永不降级；同 origin 保持权威单发）。单测 **13/13**；3413 冒烟 jx 陌生 r → **200·6397B 云播放器** |
+| **`#368`** | 嗅探工具条遮挡页脚：`.rd-sniff-dock` `bottom 14→52px`（页脚 = `.se-scroll` 文档流元素 `#251`，tip 行+padding ≈31px、padding 调 20/20 也才 ~51px；页脚自动隐藏只切 `visibility` 高度不变 ⇒ 固定值两态稳定）· `right 14→18px` 内收 |
+| **`#370`** | 详情页/阅读页**两层独立**（按钮/功能/布局不动）：关闭按钮/点浮层背景/Esc = `closeTopLayer()` —— 正文层开着⇒`reset()` 回详情层（保 detail/目录，同「返回详情」工具）；详情层⇒`close()` 整关。`openWeb` 网页即正文会话的「详情」是合成的 ⇒ store 新增 `webDoc` 标志（openWeb 置位、reset/close 复位），webDoc 时关闭=整关（不落空壳详情页） |
+| **`#371`** | webViewOnly 源（XH发布页/全版本汇总/源仓库）点击后右侧残留其他源分类/卡片：store 新增 **`resetToWebOnlyCard`** —— abort + `++seq` 作废在途响应（否则旧 explore 回来把残留**盖回来**）+ 清 filters/active/err/inputs + 注入 1 张单卡片（`title`+`payload.link`，形状同普通卡片）。`pickSource` 网页分支不再 `openWeb`（修正「点击直达」）—— 点源行只选中+重置右侧，**点卡片**由 `openDetail` `#356` 分支接住 → `openWeb`。「↻ 刷新」守门（`onRefreshContent`：webViewOnly 直接忽略，防撞 UNSUPPORTED 冲掉单卡片） |
+
+**验证**：`proxy-referer` 单测 **13/13** · 全仓 typecheck **0**（engine-legado/facade/web/server）· 3413 冒烟（首页引用新 hash 资产 + 新 CSS 200·text/css + API 675 源）·
+UI 探针 `.tmp-r3/probe-370.cjs`（真 CDP，3413）：**A1**~**A7**（点源行浮层不出现【对偶】/ 恰 1 卡片 / 分类条空 / store items=1 filters=0 / link 为源网址 / webDoc 关闭=整关）· **B1**~**B5**（详情铺出 / 目录进阅读 / 嗅探条 CSS bottom=52px right=18px / 关闭阅读→详情仍在 / 关闭详情→整关）**全过**。
+产物 grep `bottom:52px`/`打开网页` 命中。**服务端已改 ⇒ 需重启 3000**。**回主线：`#212`。**

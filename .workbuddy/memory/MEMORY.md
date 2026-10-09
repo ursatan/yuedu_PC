@@ -43,15 +43,23 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★ **有兜底的函数不能反推判据**（#312）⇒ 断可观测后果；「字段数对不上」的失败先当真信号（#249）。
 - ★★ 新引擎接入先核对前端 detail 传 payload 还是 id（#304）。
 - ★★ #335：网页型订阅源判据**唯一实现** = 服务端 `source-caps.ts` `computeWebViewOnly`（只认 `singleUrl===true`，**别加第二条件**）；id 是有损规范化 ⇒ `publicSource` 下发 `url`。
+- ★★★ **RSS 源站点在 `sourceUrl`**（legado/MacCMS 才叫 `bookSourceUrl`）⇒ 服务端 `srcSite` 必须**双读**（#369，只读后者 = 全部 RSS 源 srcSite 恒空）。referer 链：陌生 origin 的 explicit 是「非嵌页地址」要**降级试错**（链=[headerRef,srcSite,explicit,asset]，headerRef 永不降级、同 origin 保持权威单发）；解析站「回落首页」是 **200** ⇒ 只盯 4xx 白名单永远判不出回落（#369）。
+- ★★ 代理默认 UA=手机 ⇒ 蓝奏云类 **WAF 按 UA 分流**整类 400（手机 UA 302→lanzoum 400、桌面 UA 200）⇒ referer 阶梯跑完仍 400 且 UA=默认 ⇒ 桌面 UA 补一发（只一次、只对 400、源自定义 UA 不补，#367）。
 - ★★ 改上游求值入口先扫「谁在用」+「几条路径」⇒ 单边改 = 与 worker 路径分岔（#309/#313）；「L1 与 worker 一致地错」≠「对」。
 - ★★★ **同一 id 可在列表里出现多次**（导入合集里同一个站出现两次；`deriveId` 只认 `bookSourceUrl`）⇒ ① **勾选状态绝不能按 id 存**，要用**行下标**；② 「内容是否等价」唯一判据 = `sameSourceRaw`（递归**键名升序**串化，`JSON.stringify` 保留自身键序会满屏假「更新」）；③ 下标能对齐的前提 = 预览与提交两端**都从同一份文本**各自解析（同序）（#351）。
 - ★★★ **勾选状态别存「反集」**：默认勾选集是全集真子集时，反集**只能减、加不回来** ⇒ 症状 = 「点某行没反应」「全选无效」「复选框被原生翻转但模型没变」。存**显式已勾选集**（#351）。
 
 ### 界面 / CSS
 - ★★★ 「只有 X 不生效」⇒ 先查 X 个体数据（#248）；v-if 藏元素前问「是不是唯一出路」（#247）；「能点但不能用」也是缺陷（#298c）。
+- ★★★ **过渡态标志会被下游 setter 吃掉**（#366 三轮才中）：`directRead=true` 后调 `openDetail` ⇒ 内部 `reset()` 清掉 ⇒ 必铺详情页 ⇒ **先调用、后武装**（Vue 批处理保首帧前就位）。
+- ★★ 沙箱 srcdoc 的存储 API 抛 SecurityError ⇒ 唯一实现 `html-shell.ts buildStorageShim`（ls/ss/cookie 内存垫片，**运行时自门控**：先 try 真访问，抛错才 defineProperty；Chromium 沙箱里 localStorage configurable:true 可覆盖，#364）。
+- ★★ 壳层桥脚本里所有 `setInterval` 必须 `if(t&&t.unref)t.unref()` 守卫 ⇒ node 测试宿主否则挂死（#345b 起 web 全量从未跑通，#364 批附带修复后首通 367/367）。
+- ★★ **真浏览器探针 URL 必须带 hash 路由**（`/#/discovery/rss`）：不带 `#` 会被重定向到 `#/`，query 不进 vue-router。
 - ★★ 门控唯一实现（#310）：前端 source-gate.ts · 服务端 source-caps.ts；禁用搜索 ≠ 源管理页消失；RSS 无「发现」。
 - ★★★ 绝对定位治重叠只做一半 = 新 bug（#250）⇒ 正文等高 padding 两视图共用；同 z-index ⇒ DOM 靠后者画上层。
 - ★★★ background-image 无独立 alpha ⇒ 图片独占一层 + opacity；上游 CSS 抄「整条链」；子节点透明别用 inherit。
+- ★★★ **「重置后又被盖回来」= 在途响应竞态**（#371）⇒ 重置必须 abort + `seq++` 作废（`resetToWebOnlyCard`），否则上一个源的 explore 响应回来把残留写回。webViewOnly 源交互 = 点源行**只选中**+右侧单卡片（payload.link），点卡片才 openWeb（openDetail `#356` 分支接住，别另写打开逻辑）。
+- ★★ **关闭语义分层 `closeTopLayer`**（#370）：正文层关闭/Esc/点背景 = `reset()` 回详情层（detail/目录保住），详情层 = `close()` 整关；`webDoc`（openWeb 网页即正文，详情是合成的）时整关——别落到空壳详情页。
 - ★★ flex 靠右 ⇒ margin 写组件根元素（#245）；column-* 百分比静默失效 ⇒ JS 量一次写 inline（#253）；「布局完成后量」⇒ nextTick+双 rAF；浮层必须「量」（#255）；静态资源断言 Content-Type（#249）；border-style 是四边简写。
 
 ### 引擎 / 净化 / RSS

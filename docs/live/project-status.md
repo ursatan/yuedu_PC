@@ -15,8 +15,8 @@
 
 ## 当前核心目标
 
-1. **当前顺位**：主线 Phase 1~8 走完。**用户拍板主线：`#211`（RSS·三批全交付）→ `#304`~`#307`（订阅 UI / webView / 跨页通道 / RSS 完整链路）→ `#212`（本地书）→ `#217` → `#228` → `#151`。** 用户实测清单以支线推进（`#308`~`#366` ✅；**待办仅 `#354`**）。
-   ⚠️ 10-09 批（`#364`~`#366`）**只改前端**，dist 已重打 ⇒ 刷新即生效；10-08 服务端 bundle（`#360`/`#361`）仍需**重启一次**。portable exe（10-07）不含 `#307` 后；桌面端 4/5 待复验。
+1. **当前顺位**：主线 Phase 1~8 走完。**用户拍板主线：`#211`（RSS·三批全交付）→ `#304`~`#307`（订阅 UI / webView / 跨页通道 / RSS 完整链路）→ `#212`（本地书）→ `#217` → `#228` → `#151`。** 用户实测清单以支线推进（`#308`~`#371` ✅；**待办仅 `#354`**）。
+   ⚠️ 10-09 二批（`#367`~`#371`）**服务端 + 前端都改** ⇒ **需重启 3000**（proxy UA 兜底 + referer 阶梯 RSS 站点环在 bundle；dist 同批已重打）。portable exe（10-07）不含 `#307` 后；桌面端 4/5 待复验。
 2. **Phase 0 · 长期共存线**（持续）：按**缺陷类别**修引擎 + 全量基线护栏，保证「按类别修，不按源修」。
 3. ★ **不硬塞没有对应实体的迁移**：契约里没有的字段（字典规则 / `navMode` / 字号主题 / 发现页布局等）一律留
    localStorage —— **「不一致才是对的」**（PC 想小字号、手机想大字号），硬塞 = 造第二份真相源。
@@ -36,13 +36,14 @@
 
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
-| **10-09 第九批**（`#364`~`#366`） | **`#364`** 沙箱里站点脚本读 localStorage 即抛 ⇒ 壳层内存垫片（ls/ss/cookie，运行时自门控）；**`#365`** 三处新建源入口补 RSS（模板 `sourceName`/`sourceUrl`/空 `ruleArticles` 保 detect）；**`#366`** 真根因 = `readFirstDirect` 先武装后 `openDetail` ⇒ `reset()` 清掉 `directRead` ⇒ 必铺详情页（修：先 openDetail 再武装）+ RSS 卡片去详情钮/打开居中。**附带**：RES 桥 interval `unref` 修全量挂死。web 全量 **367/367** · 回归 **6/6** · ServerSMOKE 三阶段全通（80 拍 0 次） | 见 [logs](../logs/agent-changelog-2026-10-09.md) |
-| **10-08 第八批**（`#355`~`#363`） | **`#361`** `java.connect` 复包丢 `raw()` + `md5Encode16` 缺（45 处静默错值）；**`#360`** `bridgeDom` `typeof result` 人格 ⇒ MCS「暂无播放源」；**`#363`** AGE iframe 需带 Referer 才出播放器；**`#362`** 网页型源不切 `sourceId` ⇒ 登录无入口；`#355`~`#359` 前端四项（嗅探 dock / RSS 直达 / 导入自动关闭 / 源变量 UI）。**core 573/573** · A/B 29/29 · MCS 3/3 · AGE 5/5 | 见 [logs 第 4 册](../logs/agent-changelog-2026-10-08-4.md) |
-| **10-08 续4**（`#352` m3u8 嗅探化 + `#353` 工具条配色） | 门控唯一判据 `bodySelfPlaying` ⇒ 引擎 **html+media 并存**；前端删自动跳转、浮 `.rd-sniff` 嗅探条 ⇒ `openDirect` 新开播放浮窗。★ 前端走 `@yuedu/core/media-shape` **窄子路径**（经 index 拉 ⇒ rollup 挂）。core **13/13** · rss **22/22** · 桥 **10/10** · UI 探针 **22/22**；厂长判**站侧 WAF**、qyyuapi 五源登记 `#354` | 见 logs |
+| **10-09 第十批**（`#367`~`#371`） | **`#367`** 蓝奏云 WAF 按 UA 分流 ⇒ 桌面 UA 补一发；**`#369`** AGE 回落首页：RSS `srcSite` 恒空 + 陌生 explicit 权威单发 ⇒ 补读 `sourceUrl` + refererChain 降级；**`#368`** 嗅探条 bottom 52px/right 18px；**`#370`** 详情/阅读两层独立（关闭=退最上层/会话整关）；**`#371`** webViewOnly 右侧重置+单卡片（作废在途响应），点卡片才开阅读。单测/typecheck/冒烟/探针全过 | 见 [logs](../logs/agent-changelog-2026-10-09.md) |
+| **10-09 第九批**（`#364`~`#366`） | **`#364`** 壳层 localStorage 内存垫片（自门控）；**`#365`** 三处新建源入口补 RSS；**`#366`** 先 openDetail 再武装 `directRead`（旧序被 `reset()` 清掉必铺详情）+ RSS 卡片去详情钮。**附带**：RES 桥 interval `unref` 修全量挂死 | 见 [logs](../logs/agent-changelog-2026-10-09.md) |
+| **10-08 第八批**（`#355`~`#363`） | **`#361`** `java.connect` 丢 `raw()` + `md5Encode16` 缺；**`#360`** `bridgeDom` typeof 人格 ⇒ MCS 无播放源；**`#363`** AGE iframe 带 Referer 才出播放器；**`#362`** 网页型源先切 `sourceId`；`#355`~`#359` 前端四项。**core 573/573** · A/B 29/29 · MCS 3/3 · AGE 5/5 | 见 [logs 第 4 册](../logs/agent-changelog-2026-10-08-4.md) |
+| **10-08 续4**（`#352`/`#353`） | 门控判据 `bodySelfPlaying` ⇒ 引擎 html+media 并存；前端删自动跳转、浮嗅探条 ⇒ `openDirect` 新开播放浮窗；走 `@yuedu/core/media-shape` 窄子路径。core **13/13** · rss **22/22** · 桥 **10/10** · UI 探针 **22/22**；厂长判**站侧 WAF**、qyyuapi 登记 `#354` | 见 logs |
 | **10-08 续3**（`#351` 导入预览三分类 + 自选导入） | 预览分新增/更新/重复 · 复选框默认只勾新增+更新 · 提交传 `selectedRows`（**行下标**，修同 id 联动 + 反集式两缺陷）· 真浏览器探针 7 步 · facade **74/74** | 见 logs |
 | **10-08 续2**（`#349`/`#350`） | 撤 `#345` 装饰期改写（破坏站点懒加载；改写唯一归桥，真页 126 图 A/B）· 桥死循环 `if(p&&p!==v)` · `#346` 顺带修单次抓取（2→1）· rss **82/82** | 见 logs |
 | **10-08 续**（`#344`~`#347`） | jsLib 三形态唯一实现 · RSS 正文图 `buildResourceBridge` · `media-extract.ts` + 媒体分支 · lofter 登录框 + 协议注册 · web **361** · rss **82** · typecheck **8 包全绿** | `eded43b` `b7f91c6` |
-| **10-08 深夜~10-07 深夜2**（`#333`~`#343` · `#322`~`#334`） | jsoup 仿真整类重做 · 正文页 HTTP≥400 闸门 · `#335`/`#336` 页内导航 · `#337` 封面 grid · `#338`~`#340` 判例（引擎无罪）· `#341` lofter 两层缺陷 · `#343` 唤起导入全集 · RSS `,{options}` 尾巴 · payload 全量 · CORS/Cache-Control 整类 · `#304`~`#328` 12 源收口 —— **明细已外移** | 见 [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md) |
+| **10-08 深夜~10-07 深夜2**（`#333`~`#343` · `#322`~`#334`） | jsoup 仿真整类重做 · 正文页 HTTP≥400 闸门 · `#335`/`#336` 页内导航 · `#337` 封面 grid · `#338`~`#340` 判例 · `#341` lofter · `#343` 唤起导入 · RSS `,{options}` 尾巴 · payload 全量 · CORS/Cache-Control 整类 · `#304`~`#328` 12 源收口 —— **明细已外移** | 见 [done-index](../archive/backlog-done-index.md) |
 | **10-05**~**10-03**（`#141`~`#295`） | **已整体外移**（跨源搜索 · 阅读器高亮/净化/替换 · 分页四 bug · 本地书导入…） | 见 [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md) |
 
 > ★ **10-05 及更早全部批次原文**见 [`../archive/backlog-done-index.md`](../archive/backlog-done-index.md)

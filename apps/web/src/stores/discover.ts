@@ -357,6 +357,43 @@ export const useDiscoverStore = defineStore('discover', () => {
   }
 
   /**
+   * `#371` 网页型订阅源（`singleUrl === true`，判据唯一实现 `utils/source-gate.isWebViewOnly`）
+   * 的右侧区域状态：**重置**分类条/卡片区，只放**一张**「打开网页」卡片。
+   *
+   * 用户原话（2026-10-09）：「点击 XH发布页/阅读·全版本汇总/源仓库(官方纯净) 这一类源时，
+   * 右侧分类条、内容卡片区域没有重置空，还保留显示其他源的分类/内容卡片；修正：右侧生成
+   * 1 个内容卡片（跟之前一样），点击打开阅读页」。
+   *
+   * ## 与 `onSourceChange` 的两点不同
+   * · **不 load**：网页型源没有 `exploreUrl` 链，`load` 会撞 `UNSUPPORTED`（`#335` 的老结论）；
+   * · **必须作废在途请求**（`++seq` + `abort`）：上一个源还在路上的 explore 响应回来时
+   *   `seq` 不匹配 → 在 `load` 的 catch/finally 前判掉 —— 不作废就会把残留卡片**盖回来**，
+   *   用户看到的「没有重置空」有一半就是这个竞态。
+   *
+   * 卡片形状与普通内容卡片一致（`title` + `payload.link`），点击由 `DiscoverView.openDetail`
+   * 的 `#356` 分支接住（webViewOnly + http link → `reader.openWeb`），这里不另写打开逻辑。
+   */
+  function resetToWebOnlyCard(kind: string, item: Record<string, unknown>) {
+    const b = bucket(kind);
+    b.ctrl?.abort();
+    b.ctrl = null;
+    b.seq++; // 作废在途的 load / refreshContent 响应（它们回来时 seq 不匹配 → 整批丢弃）
+    b.active = null;
+    b.filters = [];
+    b.items = [item];
+    b.err = '';
+    b.hint = '';
+    b.inputs = {};
+    b.loading = false;
+    b.refreshing = false;
+    b.loadingMore = false;
+    b.hasMore = false;
+    b.nextUrl = '';
+    b.page = 1;
+    b.loadedAt = Date.now();
+  }
+
+  /**
    * 「重算分类」按钮：**保留交互输入态**，重跑 `exploreUrl` 脚本（Legado `java.refreshExplore()`
    * → `SourceLoginJsExtensions.Callback.reUiView` → `clearExploreKindsCache()` + 重跑 `exploreKinds()`）。
    *
@@ -401,5 +438,5 @@ export const useDiscoverStore = defineStore('discover', () => {
     return discoverableSources(kind);
   }
 
-  return { buckets, bucket, load, loadMore, refreshContent, selectExplore, onSourceChange, reloadCategories, ensureLoaded, sourcesOf, discoverableSources, setInput, setViewMode };
+  return { buckets, bucket, load, loadMore, refreshContent, selectExplore, onSourceChange, resetToWebOnlyCard, reloadCategories, ensureLoaded, sourcesOf, discoverableSources, setInput, setViewMode };
 });

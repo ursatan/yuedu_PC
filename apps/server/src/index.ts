@@ -2505,6 +2505,12 @@ const warnedScriptHeader = new Set<string>();
  */
 const proxyHttp = createHttpClient();
 
+/** `#367` 代理默认 UA（安卓手机，对齐 Legado 移动端语义）与桌面兜底 UA（蓝奏云类 WAF 补发用） */
+const PROXY_UA_MOBILE =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+const PROXY_UA_DESKTOP =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
 // 媒体/图片代理：带 Referer/UA 拉取防盗链资源（漫画图、音频直链、封面）并流式回传
 // 用法：/api/proxy?u=<encodeURIComponent(url)>&r=<referer(可选)>&sid=<源 id>&cover=1
 // sid 存在且源声明了 imageDecode / coverDecodeJs 时，服务端在回传前对字节做二次解密
@@ -2551,7 +2557,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
   // 源自己的头（含源 header 规则里的 Referer / UA / 登录头 / Cookie）作为基底
   const srcHeaders = await sourceProxyHeaders(sid);
   const headers: Record<string, string> = {
-    'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+    'User-Agent': PROXY_UA_MOBILE,
     Accept: '*/*',
     ...srcHeaders,
   };
@@ -2563,7 +2569,10 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
    * 「两段阶梯」取代 —— 那时的单值顺序对 CDN 图床正确、对媒体直链会把 Referer 设错（403）。
    * 历史保留在 git；规则与理由见 `proxy-referer.ts`（含回归锁）。
    */
-  const srcSite = originOf((hub.sources.get(sid ?? '')?.raw as Record<string, unknown> | undefined)?.['bookSourceUrl']);
+  // `#369`：RSS 源的站点在 `sourceUrl`（legado/MacCMS 才叫 `bookSourceUrl`）——只读后者
+  // 会让**全部 RSS 源**的 `srcSite` 为空，referer 阶梯丢「源站点」这一环（AGE 动漫实测）。
+  const srcRaw = hub.sources.get(sid ?? '')?.raw as Record<string, unknown> | undefined;
+  const srcSite = originOf((srcRaw?.['bookSourceUrl'] ?? srcRaw?.['sourceUrl']) as string | undefined);
   const refKey = Object.keys(headers).find((k) => k.toLowerCase() === 'referer');
   const headerRef = refKey ? headers[refKey]! : '';
   if (refKey) delete headers[refKey]; // 统一由 refererChain 设置，避免出现两个 Referer
@@ -2574,9 +2583,11 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
     assetOrigin: originOf(raw),
   });
   let res!: Awaited<ReturnType<typeof proxyHttp.request>>;
+  let lastRef = '';
   for (let attemptRef = 0; attemptRef < refChain.length; attemptRef++) {
     const h: Record<string, string> = { ...headers };
     const ref = refChain[attemptRef] ?? '';
+    lastRef = ref;
     if (ref && /^https?:\/\//i.test(ref)) h['Referer'] = ref;
     res = await proxyHttp.request(raw, {
       headers: h,
@@ -2599,6 +2610,31 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
     console.warn(
       `[proxy] 上游 ${res.status}，换 Referer 重试：${ref || '(无)'} → ${refChain[attemptRef + 1] || '(无)'}（${raw.slice(0, 90)}）`,
     );
+  }
+  /**
+   * `#367` **桌面 UA 补一发**（蓝奏云整类 400 的解法）。
+   *
+   * 实测（2026-10-09，`moshanging.lanzout.com/b01jab65i`，全变量分离）：
+   *   · 手机 UA 直连 lanzout → **302 → `www.lanzoum.com`** 同路径 → **400**（带不带 Referer 都 400）；
+   *   · 桌面 UA（curl 同理）→ lanzout **200 直接出页**，根本不发生重定向。
+   * 即蓝奏云 WAF 按 UA 分流：手机 UA 被赶到 lanzoum，而 lanzoum 对「手机 UA 的非浏览器请求」
+   * 一律 400（真手机浏览器带 Sec-Fetch/sec-ch-ua 等头，服务端代理拼不齐 ⇒ 过不了）。
+   * 本代理默认 UA 是安卓手机 ⇒ **整类蓝奏云链接（网盘类文件宿主的主流形态）全部
+   * `UPSTREAM_400`**，用户表现为「页内测试版链接 获取：全部 HTTP 502」。
+   *
+   * 修法：referer 阶梯跑完仍是 **400**、且 UA 还是**本代理默认手机 UA**（源没自定义 UA）
+   * 时，换桌面 UA 补一发——拿「桌面真浏览器」的语义。只补一次、只对 400，
+   * 不动 4xx 换 Referer 的既有阶梯；源显式配了 UA 时尊重源配置不补。
+   */
+  if (res.status === 400 && headers['User-Agent'] === PROXY_UA_MOBILE) {
+    const h: Record<string, string> = { ...headers, 'User-Agent': PROXY_UA_DESKTOP };
+    if (lastRef && /^https?:\/\//i.test(lastRef)) h['Referer'] = lastRef;
+    res = await proxyHttp.request(raw, {
+      headers: h,
+      timeout: 20_000,
+      responseType: 'arraybuffer',
+      priority: 'low',
+    });
   }
   try {
     if (res.status >= 400) return reply.code(502).send({ error: `UPSTREAM_${res.status}` });

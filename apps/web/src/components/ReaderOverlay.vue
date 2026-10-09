@@ -1722,8 +1722,24 @@ function onSelectionChangeThrottled(): void {
  */
 let maskDownSelf = false;
 function onMaskMouseDown(e: MouseEvent): void { maskDownSelf = e.target === e.currentTarget; }
+/**
+ * `#370` **关闭当前最上层**（用户需求：「将详情页/阅读页两个页面进行独立，保留各页面
+ * 按钮、功能、布局等不变」；书院/影院 = 点卡片进详情 → 点目录进阅读，两层各自可退）。
+ *
+ * · 正文层开着（`r.chapter`）⇒ 退回**详情层**（`r.reset()`：清正文、保详情/目录 ——
+ *   与「返回详情」工具（`reader-toolbar.ts` `id:'back'`）同一动作）；
+ * · 详情层（无正文）⇒ 才是真正整关（`r.close()` → 回发现页）；
+ * · `r.webDoc`（`openWeb` 网页即正文，`#370`）⇒ 「详情」是合成的空壳 ⇒ 无层可退，直接整关。
+ *
+ * 应用到所有「用户想关闭」的入口：关闭按钮 / 点浮层背景 / Esc（详见各处）；
+ * 换书路径（`openDetail`/`openShelfBook` → `reset()`）与「返回详情」工具语义不受影响。
+ */
+function closeTopLayer(): void {
+  if (r.chapter && !r.webDoc) r.reset();
+  else r.close();
+}
 function onMaskClick(e: MouseEvent): void {
-  if (maskDownSelf && e.target === e.currentTarget) r.close();
+  if (maskDownSelf && e.target === e.currentTarget) closeTopLayer();
   maskDownSelf = false;
 }
 async function copySelection(): Promise<void> {
@@ -2491,8 +2507,8 @@ function onKey(e: KeyboardEvent) {
       break;
     case 'Escape':
       e.preventDefault();
-      if (r.chapter) r.reset();
-      else r.close();
+      // `#370`：Esc 语义与点背景/关闭按钮一致 —— 退当前最上层（正文层→详情层；详情层→整关）
+      closeTopLayer();
       break;
     case '+':
     case '=':
@@ -2569,7 +2585,8 @@ function toolTitle(t: { id: ReaderToolId; icon: string; label: string }): string
 }
 function runTool(id: ReaderToolId): void {
   moreOpen.value = false;
-  if (id === 'back') r.reset();
+  // `#370`：「返回详情」工具在「网页即正文」会话（openWeb 合成详情）里没有详情可回 → 整关
+  if (id === 'back') { if (r.webDoc) r.close(); else r.reset(); }
   else if (id === 'switch') switchDlgOpen.value = true;
   else if (id === 'refresh') void onRefreshContent();
   else if (id === 'readAloud') onReadAloudEntry();
@@ -2978,7 +2995,9 @@ watch(
             </button>
           </div>
         </span>
-        <button class="btn mini" @click="r.close()">关闭</button>
+        <!-- `#370`：关闭 = 退当前最上层（正文层开着 → 回详情页；详情页 → 整关回发现页）。
+             「网页即正文」会话（`r.webDoc`，openWeb 合成详情）无详情层可退 → 直接整关。 -->
+        <button class="btn mini" @click="closeTopLayer">关闭</button>
       </div>
       <!-- 按钮显隐设置（`#221`）：**只渲染正文页自己的按钮**（`#227`）——
            详情页专属的「刷新详情」不参与显隐，它不在这份名单里，也不出现在任何浮层里。
@@ -3851,6 +3870,11 @@ watch(
 /* ── `#355` 嗅探条（媒体直链 · 底部固定 · 半透明 · 10s 收缩为「嗅」）────────────
  * ① **固定在面板底部右侧**：`position:absolute` 挂在 `.se-panel`（不是 `.se-body` 的滚动
  *    内容里）⇒ 正文怎么滚它都不动 —— 媒体直链是整章的属性，不是某一屏的。
+ *    `#368`：`bottom` 从 14px 抬到 **52px** —— 页脚 `ReaderTipBar` 在 `.se-scroll` 文档流里
+ *    占真实高度（`#251` 三段布局；tip 行 ~20px + 默认 padding 0/10 + 可选分隔线 ≈ 31px，
+ *    padding 调到 20/20 也就 ~51px），14px 时整个 dock 压在页脚右栏文字上（用户截图报障）。
+ *    页脚自动隐藏只切 `visibility`（`.rd-tip-off`，高度不变）⇒ 固定 52px 在显/隐两态都稳定。
+ *    `right` 14→18px 同步内收，与页脚左右 padding（13/17px）大致对齐。
  * ② **半透明**：实底遮字、全透看不见 ⇒ `rgba` + `backdrop-filter` 模糊（任何阅读主题上
  *    都看得清，又不压住正文）。
  * ③ **z-index 5**：高于正文（1）/ 标题栏（2），**低于**侧滑遮罩（6）与弹窗（7）——
@@ -3859,8 +3883,8 @@ watch(
  *    其它「是否滚动过」判据翻转（页眉闪烁的老坑，`#221`）。 */
 .rd-sniff-dock {
   position: absolute;
-  right: 14px;
-  bottom: 14px;
+  right: 18px;
+  bottom: 52px;
   z-index: 5;
   display: flex;
   align-items: center;
