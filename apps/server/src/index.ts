@@ -45,7 +45,7 @@ import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
 // `#210` 运维：崩溃留痕 + 定时更新书架（两者都可独立单测，index.ts 只做接线）
 import { recordCrash, recentCrashes, listCrashLogs } from './crash-log';
 import { ShelfUpdater, detailIdFromBookUrl } from './shelf-updater';
-import { corsOriginFor } from './cors';
+import { corsOriginFor, corsPreflightFor } from './cors';
 import type {
   EngineAction,
   UnifiedRequest,
@@ -286,6 +286,16 @@ app.addHook('onRequest', async (req, reply) => {
     reply.header('Vary', 'Origin');
     reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     reply.header('Access-Control-Allow-Headers', 'content-type');
+  } else {
+    // `#375` 沙箱 iframe 对 `/api/proxy` 的预检放行（`#326` GET 特例的预检半边）。
+    // 判据与安全论证见 `cors.ts` 的 `corsPreflightFor` —— 不满足特例 ⇒ 依旧一个头都不加。
+    const pre = corsPreflightFor(
+      req.headers.origin,
+      req.method,
+      req.url,
+      req.headers['access-control-request-headers'],
+    );
+    if (pre) for (const [k, v] of Object.entries(pre)) reply.header(k, v);
   }
   // ★ 不在白名单 ⇒ **一个 CORS 头都不加**，浏览器据此拒绝把响应交给调用方。
   //  （服务端没法阻止请求本身；能阻止的是「被跨源页面读到」。被拦下的写入也会因预检失败而不发生。）

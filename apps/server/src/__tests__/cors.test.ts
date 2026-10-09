@@ -15,7 +15,7 @@
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CORS_ALLOWED_ORIGINS, corsOriginFor } from '../cors';
+import { CORS_ALLOWED_ORIGINS, corsOriginFor, corsPreflightFor } from '../cors';
 
 /** 外站样本（覆盖各种「看起来像自己人」的写法） */
 const EVIL = [
@@ -71,4 +71,39 @@ test('⑦ 匹配是精确的：不做尾斜杠 / 大小写 / 前缀归一', () =
   assert.equal(corsOriginFor('HTTP://LOCALHOST:5173'), null, 'origin 是大小写敏感的规范形态，不做归一');
   assert.equal(corsOriginFor('http://localhost:51730'), null, '端口前缀不该误命中');
   assert.equal(corsOriginFor('null '), null, '带空格不算 null');
+});
+
+/** `#375` 沙箱 iframe 对 `/api/proxy` 的预检：缺陷全链见 `cors.ts` 的 `corsPreflightFor` 头注。 */
+test('⑧ #375 · `/api/proxy` + Origin:null + OPTIONS ⇒ 预检放行（ACAO 回显 null，不出现 *）', () => {
+  const h = corsPreflightFor('null', 'OPTIONS', '/api/proxy?u=https%3A%2F%2Fx.com', 'x-requested-with');
+  assert.ok(h, 'yckceo「生成」预检必须能过 —— 否则站点回调静默不执行（用户报障现象）');
+  assert.equal(h['Access-Control-Allow-Origin'], 'null', '回显 null，与 #326 的 GET 特例同口径');
+  assert.equal(h['Access-Control-Allow-Headers'], 'x-requested-with', '必须覆盖 jQuery 自动加的 X-Requested-With');
+  assert.equal(h['Access-Control-Allow-Methods'], 'GET,OPTIONS', '本路由只有 GET');
+  for (const v of Object.values(h)) assert.notEqual(v, '*', '通配绝不允许回来（#154 红线）');
+});
+
+test('⑨ #375 · 预检特例的范围钉死：只限 OPTIONS × Origin:null × /api/proxy 三者同时成立', () => {
+  assert.equal(corsPreflightFor('null', 'GET', '/api/proxy?u=x', 'x-requested-with'), null, '非 OPTIONS 不是预检');
+  assert.equal(corsPreflightFor('null', 'OPTIONS', '/api/user/snapshot', 'content-type'), null, '用户数据端点绝不放行');
+  assert.equal(corsPreflightFor('null', 'OPTIONS', '/api/sources/http___x/login-info', 'content-type'), null, '登录凭据端点绝不放行');
+  assert.equal(corsPreflightFor('https://evil.example', 'OPTIONS', '/api/proxy?u=x', 'x-requested-with'), null, '外站来源不放行');
+  assert.equal(corsPreflightFor(undefined, 'OPTIONS', '/api/proxy?u=x', 'content-type'), null, '同源/非浏览器调用与 CORS 无关');
+  // 带查询串的 url 也要命中（Fastify req.url 含 query）
+  assert.ok(corsPreflightFor('null', 'OPTIONS', '/api/proxy?u=anything&sid=x', 'x-requested-with'), 'req.url 带查询串必须照常命中');
+});
+
+test('⑩ #375 · ACAH 回显有界：超长/缺失回落 content-type（防滥用，预检仍能过）', () => {
+  assert.equal(corsPreflightFor('null', 'OPTIONS', '/api/proxy', undefined)?.['Access-Control-Allow-Headers'], 'content-type');
+  assert.equal(corsPreflightFor('null', 'OPTIONS', '/api/proxy', 'content-type')?.['Access-Control-Allow-Headers'], 'content-type');
+  assert.equal(
+    corsPreflightFor('null', 'OPTIONS', '/api/proxy', 'x'.repeat(257))?.['Access-Control-Allow-Headers'],
+    'content-type',
+    '超过 256 字符的声明不回显',
+  );
+  assert.equal(
+    corsPreflightFor('null', 'OPTIONS', '/api/proxy', 'x'.repeat(256))?.['Access-Control-Allow-Headers'],
+    'x'.repeat(256),
+    '恰好 256 字符仍回显',
+  );
 });

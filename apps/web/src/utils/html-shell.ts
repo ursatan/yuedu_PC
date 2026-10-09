@@ -10,9 +10,13 @@
  * `Failed to fetch`。这类脚本是源数据，不能改语义 ⇒ 壳层两件事：
  *
  *  ① **跨域通路桥（NET）**：覆写 iframe 内 `fetch` / `XMLHttpRequest.open`，
- *     把绝对 http(s) 请求改写到 `/api/proxy`（服务端转发；响应对 `Origin: null`
+ *     把 http(s) 请求改写到 `/api/proxy`（服务端转发；响应对 `Origin: null`
  *     回 `ACAO: null`，见 `apps/server/src/index.ts` `/api/proxy` 路由）。
- *     相对路径、`data:`/`blob:`、已是代理地址的一律不动（防重入）。
+ *     **`#375` 相对 URL 也必须接住**：沙箱 srcdoc 的 `document.baseURI` 是
+ *     `<base href>` 指向的**远端站**，相对请求若原样放行会被解析到远端并直连
+ *     ⇒ CORS 拦死（网络层 200、JS 层 ERR_FAILED、站点回调静默不执行，
+ *     实测 yckceo 书源列表「生成」按钮）。相对 URL 先按 baseURI 解析成绝对再代理；
+ *     `data:`/`blob:`/`javascript:`/`mailto:`/`tel:`/`#`/`about:`、已是代理地址的不动（防重入）。
  *  ② **hls.js 注入（HLS）**：源脚本调用 Hls API 但没自带库（Chromium 又没有
  *     原生 HLS）⇒ 注入静态资产；必须绝对地址 —— srcdoc 里有 `<base href>`，
  *     相对路径会被解析到正文站点域名下。
@@ -35,6 +39,17 @@ export function buildNetBridge(origin: string, sid: string): string {
     'function prox(u,ref){',
     'try{',
     'u=String(u);',
+    "if(!u) return u;",
+    // `#375` 相对 URL 先按 `<base href>`（document.baseURI）解析成绝对：
+    // 沙箱 srcdoc 里相对请求若放行，会被浏览器解析到**远端站**（baseURI 是它）
+    // ⇒ XHR/fetch 直连远端 ⇒ opaque origin 无凭据且 CORS 读不到响应 ⇒ 站点
+    // 回调静默不执行（实测 yckceo「生成」：网络层 200、JS 层 ERR_FAILED、无弹层）。
+    // data:/blob:/javascript:/mailto:/tel:/#/about: 不是资源请求，保持原样。
+    "if(!/^(https?:|data:|blob:|javascript:|mailto:|tel:|#|about:)/i.test(u)){",
+    'try{var b=document.baseURI||"";',
+    "if(/^https?:\\/\\//i.test(b)) u=new URL(u,b).href;",
+    '}catch(e){}',
+    '}',
     "if(!/^https?:\\/\\//i.test(u)) return u;",
     "if(u.indexOf(ORG+'/api/proxy')===0) return u;",
     "var p=ORG+'/api/proxy?u='+encodeURIComponent(u);",
@@ -48,7 +63,7 @@ export function buildNetBridge(origin: string, sid: string): string {
     'window.fetch=function(input,init){',
     'try{',
     "var u=(typeof input==='string')?input:((input&&input.url)||'');",
-    "if(/^https?:\\/\\//i.test(u)){",
+    'if(u){',
     'var ref="";',
     'if(init&&init.headers){',
     'var h=init.headers;',
@@ -63,7 +78,8 @@ export function buildNetBridge(origin: string, sid: string): string {
     'var _o=XMLHttpRequest.prototype.open;',
     'XMLHttpRequest.prototype.open=function(m,u){',
     'try{',
-    "if(/^https?:\\/\\//i.test(String(u))) arguments[1]=prox(u);",
+    // `#375`：相对 URL 也要过 prox（由 prox 内部按 baseURI 解析后决定是否代理）
+    'arguments[1]=prox(u);',
     '}catch(e){}',
     'return _o.apply(this,arguments);',
     '};',

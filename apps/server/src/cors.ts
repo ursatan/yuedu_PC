@@ -55,3 +55,46 @@ export function corsOriginFor(origin: string | undefined | null): string | null 
   if (typeof origin !== 'string' || origin === '') return null; // 同源请求 / 非浏览器调用
   return CORS_ALLOWED_ORIGINS.includes(origin) ? origin : null;
 }
+
+/**
+ * `#375` **`/api/proxy` 的 CORS 预检放行**（`Origin: null` 特例的预检半边）。
+ *
+ * 缺陷全链（2026-10-09 沙箱内 CDP 实证，yckceo 书源列表「生成」按钮）：
+ *  ① 沙箱 srcdoc（opaque origin）里，站点 jQuery `$.get('/index/durl/add.html?…')`
+ *     —— 相对 URL 被 jQuery 判成「同源」⇒ 自动加 `X-Requested-With` 头；
+ *  ② NET 桥（`html-shell.ts` `#375` 半边）把 URL 改写到 `/api/proxy` ⇒ 请求变**跨源**，
+ *     非简单头 ⇒ Chrome 先发 **OPTIONS 预检**；
+ *  ③ 本 hook 对白名单外来源「一个 CORS 头都不加」但 **OPTIONS 仍 204 短路**
+ *     ⇒ 预检响应没有任何 ACAO/ACAM/ACAH ⇒ 预检失败 ⇒ 真正的 GET 被 Chrome 拦下
+ *     （`net::ERR_FAILED`）⇒ `$.get` 回调永不执行 ⇒ 站点静默（用户视角「点了没反应」）。
+ *
+ * ## 为什么放行不破 #154/#155 的收紧结论
+ * `#326` 已给**实际响应**在 `Origin: null` 时回 `ACAO: null`（无凭据只读资源端点）。
+ * 本函数只是把**同一个特例**补到预检半边 —— 预检通过与否不改变「谁能读到什么」：
+ * 能过预检的请求，其 GET 本来就会拿到 ACAO:null 的响应。范围**只限 `/api/proxy`**
+ * （快照 / 登录凭据等用户数据端点照旧一格不放），且 `ACAO` 回显 `null` 而非 `*`。
+ *
+ * @returns 预检响应该加的头（键保持规范大小写）；不满足特例 ⇒ `null`（调用方什么都不加）。
+ */
+export function corsPreflightFor(
+  origin: string | undefined | null,
+  method: string,
+  url: string,
+  reqAllowHeaders: string | string[] | undefined | null,
+): Record<string, string> | null {
+  if (method !== 'OPTIONS') return null;
+  if (origin !== 'null') return null; // 只有沙箱 iframe 是这个形态；伪造面与 #326 的 GET 特例一致
+  if (url.split('?')[0] !== '/api/proxy') return null; // 用户数据端点绝不放行
+  // ACAM 只给 GET（本路由只有 GET）；ACAH 回显浏览器声明的头（jQuery 的 X-Requested-With 等），
+  // 上限 256 字符防滥用 —— 超限按最普通的 content-type 处理（预检仍能过，多余头会被浏览器拒绝）。
+  const allowHeaders =
+    typeof reqAllowHeaders === 'string' && reqAllowHeaders.length > 0 && reqAllowHeaders.length <= 256
+      ? reqAllowHeaders
+      : 'content-type';
+  return {
+    'Access-Control-Allow-Origin': 'null',
+    Vary: 'Origin',
+    'Access-Control-Allow-Methods': 'GET,OPTIONS',
+    'Access-Control-Allow-Headers': allowHeaders,
+  };
+}
