@@ -55,17 +55,33 @@
     走 `<iframe srcdoc>` 通路（`#352` 已规定「html 存在时正文分支优先」）。
   - 图片地址 = 根相对 `/api/local-books/asset?bookUrl=…&path=…`（同源）。
     core 不认识 HTTP，只接受抽象 `toAssetUrl(zipPath)`。
-  - ★★ iframe 内图片必须放行两道：`abs()` 见 `/api/…` 直接拼 ORG（srcdoc 的
-    `baseURI=about:srcdoc` 会让 `new URL` 抛）；`prox()` 见 `ORG+'/api/'` 前缀原样返回
-    （**只改 resource bridge，NET 桥保守不动**）。
+  - ★★ iframe 内图片必须放行两道：`abs()` 见 `/api/` 前缀拼 ORG（srcdoc 的
+    `baseURI=about:srcdoc` 会让 `new URL` 抛；**判据只认 `/api/`**，站点根相对图仍交 base）；
+    `prox()` 见 `ORG+'/api/'` 前缀原样返回（**只改 resource bridge，NET 桥不动**）。
   - ★ epub 净化口径 = **留文字也留图**（上游 `formatKeepImg` 是「只留 img、文字全丢」）：
     去 `script/style/title/rp/rt` + 所有属性，只留 `img` 的 `src`/`alt`。
-  - ★ 外链图判据 `/^[a-z][a-z0-9+.-]*:/i.test(src)` ⇒ 丢弃；**必须有**，否则 `normaliseHref`
+  - ★ 外链图判据 `/^[a-z][a-z0-9+.-]*:/i` ⇒ 丢弃；**必须有**，否则 `normaliseHref`
     会把 `https://a/b.png` 拼成 `OEBPS/Text/https:/a/b.png` 这种假路径。
   - ★ 封面落点 = **源封面** ⇒ 写 `coverUrl`（不是 `customCoverUrl`）；独立 blob key
-    `localcover-<sha256(bookUrl).slice(0,32)>`（**不复用** `coverBlobKey`，否则重新导入会
-    覆盖用户自选封面）；条件是 `!existing?.customCoverUrl`；失败只 `console.warn` 不阻导入。
-- **未做**：压缩包批量导入 · mobi/pdf/azw3（挂账在同编号后续步）。
+    `localcover-<sha256(bookUrl).slice(0,32)>`（**不复用** `coverBlobKey`，否则重导入会
+    覆盖用户自选封面）；条件 `!existing?.customCoverUrl`；失败只 `console.warn` 不阻导入。
+- **③ 压缩包批量导入（Step3，只做 zip）**：
+  - zip 读取器抽**唯一实现** `local-book/zip.ts`（`readCentralDirectory`/`readEntryBy`），
+    `epub.ts` 与 `archive.ts` 共用（原先内联在 `epub.ts`）。
+  - `local-book/archive.ts`：`listArchiveBooks()` 枚举 + `importLocalBookArchive()` 逐本装配。
+    **递归子目录**（真实书库常是「分类/书.zip」）；跳过 `__MACOSX`/`._*`/`.DS_Store`
+    （资源派生文件会被误判成书）；**单条失败不中断整包**，逐条带原因；`maxBooks` 默认 300，
+    超出**报数**（`skipped`）。
+  - 服务端 `POST /api/local-books/import-archive`：**一次收包、内部逐本落库**；与单本共用
+    `persistLocalBook()`（落盘→抽封面→保进度→upsert→替换目录）。
+  - ★★ **主键必须与单本一致**：把主键算法**下沉契约层**（`localBookItemKey`/`encodeItemKey`/
+    `localBookUrlOf`），前端 `local-book-key.ts` / `user-map.ts` 改为**委派**。
+    `defaultLocalBookUrl()` 历史返回 `loc_book://<名>`（与前端算式不同 ⇒ 前端判成「不在书架」），
+    现改调 `localBookUrlOf()`；`fileNameFromLocalBookUrl()` 保留老形态兼容。
+  - 前端 `ShelfView`：accept 加 `.zip`，按后缀分流（`.zip`→批量端点 / 其余→单本端点）；
+    归组用**服务端回执的 `bookUrl`**（前端算不出包内主键，别照抄单本写法）。
+  - ★ 不支持 rar/7z（无纯 JS 实现）⇒ **明确报错**；ZIP64 同样直说。
+- **未做**：mobi/pdf/azw3（挂账同编号后续步）。
 
 ---
 
@@ -75,23 +91,19 @@
 
 ### `#217` 服务端不校验 `bookUrl` 与 `originName` 的一致性
 
-⚠️ **2026-10-02 晚二次取证推翻了原结论**：原记「`originName` 落库为空 ⇒ 取正文 500 文件名越界」，
-但实测**走前端导入不复现** —— `bookUrl` 形如 `loc_book://文件名.txt` ⇒ SQLite `origin_name` 有值、
-`GET /api/local-books/content` 正常返回正文。当初判定「复现」的那次是**用 python 直接 import**，
-`bookUrl` 形如 `loc_book%00{"fileName":"…"}` ⇒ **另一种形态**。
-
-⇒ **真正的缺口是**：服务端**不校验 `bookUrl` 与 `originName` 的一致性**，任何非 `importLocalBookFile`
-途径写进去的书（脚本 / curl / 手改 DB）都会让 content 端点拿不到文件。
-**修法建议**：导入端点之外也允许写库时**强制 `originName` 由 `bookUrl` 推导**，
-或在 content 端点对「`originName` 空 ⇒ 从 `payload.fileName` 兜底」并 `warnOnce`。
+⚠️ **2026-10-02 晚二次取证推翻原结论**：原记「`originName` 落库为空 ⇒ 取正文 500」，
+实测**走前端导入不复现**；当初判「复现」的那次是 **python 直导**（另一种 `bookUrl` 形态）。
+⇒ 真缺口 = 服务端**不校验两者一致性**，任何非 `importLocalBookFile` 途径写入的书
+（脚本 / curl / 手改 DB）都可能让 content 端点拿不到文件。
+**修法**：导入端点之外写库时**强制 `originName` 由 `bookUrl` 推导**，或 content 端点对
+「`originName` 空 ⇒ 从 payload 兜底」并 `warnOnce`。
 ★ **判据**：`GET /api/user/books` 的 `bookUrl` 形态 与 `originName` 是否自洽。
+★ `#212` Step3 附带：主键算法下沉契约层后，`defaultLocalBookUrl()` 也产前端同形主键 ⇒
+本条提及的「两形态差异」**可能已被收敛**，待单独验证。
 
 ### `#228` 关掉阅读浮层重开后，从详情页点目录进正文报 500
 
 （`#227` 探针副产物，2026-10-03）症状：`detailErr = 正文加载失败：Internal Server Error`，
 `sourceId = loc_book`，payload `{index:0}`。
-
-★ **读缓存能绕过** ⇒ 「书架点封面直接进正文」正常，只有「关闭 → 重开 → 详情页点目录」这条路径暴露
-⇒ 高度怀疑 `it0` / `bookUrl` 在**重开路径**上算错（`#220` 修的是另一条赋值点）。
-★ **判据**：重开后 `GET /api/local-books/content` 的 `bookUrl` 与 `GET /api/user/books` 里那一行是否一致
-+ 服务端 500 的具体堆栈。
+★ **读缓存能绕过** ⇒ 只有「关闭 → 重开 → 详情页点目录」暴露 ⇒ 疑 `it0`/`bookUrl`
+在**重开路径**上算错。★ **判据**：重开后 content 请求的 `bookUrl` 与书架那行是否一致 + 500 堆栈。
