@@ -26,6 +26,37 @@ export function bodyHasHlsLib(raw: string): boolean {
 }
 
 /**
+ * `#376` **媒体直链后缀**判定（自 `media-extract.ts` 下沉）。
+ *
+ * 为什么搬：`#376` LIVE 观察桥（`apps/web/src/utils/html-shell.ts`）在**iframe 内**运行，
+ * 无法 import 任何 TS 模块 —— 父页生成桥文本时用 `fn.toString()` 把这里的**同一份函数**
+ * 注入桥脚本（自包含、无闭包引用 ⇒ 压缩后语义不变）。若把正则留在 media-extract，
+ * 桥内联副本必然漂移（铁律：同一判据写两处必然漂移）。media-extract 从这里
+ * re-export 保持既有导入面（`MEDIA_EXT_RE` 是公开导出，测试与引擎在用）。
+ *
+ * 用于「源把播放地址写在图片类规则里」的形态兜底；含 query 里的扩展名
+ * （麻豆 `/api/v1/m3u8/proxy?path=x.m3u8`）。
+ */
+export const MEDIA_EXT_RE = /\.(m3u8|mp4|m4v|webm|flv|mkv|ts|mp3|m4a|aac|flac|wav|ogg)(\?|#|$)/i;
+
+/**
+ * `#376` 「URL 看起来像媒体直链」的**路径提示**正则 —— likeMediaUrl 的第二半。
+ * 单独导出：LIVE 桥（iframe 内）无法 import TS，父页生成桥文本时按
+ * `new RegExp(MEDIA_HINT_RE.source, 'i')` 重建同一判据（判据本体唯一源自本模块；
+ * 桥内只有「A.test(u) || B.test(u)」三行胶水，必须与本函数保持一致）。
+ */
+export const MEDIA_HINT_RE = /\/m3u8|hls|\/video\//i;
+
+/**
+ * `#376` 「URL 看起来像媒体直链」谓词 —— **唯一判据**，两处消费：
+ *  · `media-extract.ts` 的 `mediaFromRaw` 主候选门槛（原判据逐字搬入，零语义变化）；
+ *  · `#376` LIVE 桥（iframe 内收集 video/audio/iframe 的实际挂载地址时过滤）。
+ */
+export function likeMediaUrl(u: string): boolean {
+  return MEDIA_EXT_RE.test(u) || MEDIA_HINT_RE.test(u);
+}
+
+/**
  * `#352` **嗅探门控**：正文是否**自带完整的播放通路**（不需要本仓代劳）。
  *
  * 两类「自带播放器」，提得到媒体候选也不能嗅探（否则反而弄坏它）：

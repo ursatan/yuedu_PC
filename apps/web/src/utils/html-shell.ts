@@ -20,6 +20,14 @@
  *  ② **hls.js 注入（HLS）**：源脚本调用 Hls API 但没自带库（Chromium 又没有
  *     原生 HLS）⇒ 注入静态资产；必须绝对地址 —— srcdoc 里有 `<base href>`，
  *     相对路径会被解析到正文站点域名下。
+ *  ③ **LIVE 媒体观察桥（`#376`）**：`navSniffMedia` 基于导航时的**静态 HTML 快照**，
+ *     站点脚本在页内**动态切集**（换 `<video src>` / 换 iframe 播放页）后快照不变
+ *     ⇒ 嗅探永远停在进页那一条（用户实测苹果MCS「嗅探只嗅到一集、页内切集不跟随」）。
+ *     沙箱 iframe 是 opaque origin ⇒ 父页读不到内部 DOM ⇒ 只能在内容侧装观察钩子
+ *     把「实际挂载的媒体地址」`postMessage` 出来（`#326`/`#336` 同型号坑）。
+ *     判据（像媒体 URL）来自 core `media-shape` 的唯一实现——iframe 内不能 import TS，
+ *     生成桥文本时以**正则 source 值**注入（`fn.toString()` 方案不可行：编译产物
+ *     引用被压缩器重命名的模块级标识符 ⇒ iframe 内 ReferenceError）。
  */
 
 /** 主页面所在 server 的 origin（http 开头才有效；file:// 态没有可代理的服务端） */
@@ -294,8 +302,8 @@ export function buildResourceBridge(origin: string, sid: string, base: string): 
  * 会把整个 core（user-store 的 node:fs、net 的 undici…）拉进浏览器 bundle ⇒
  * rollup `copyFileSync is not exported` 构建失败（2026-10-08 实测）。
  */
-import { bodyUsesHls, bodyHasHlsLib } from '@yuedu/core/media-shape';
-export { bodyUsesHls, bodyHasHlsLib };
+import { bodyUsesHls, bodyHasHlsLib, MEDIA_EXT_RE, MEDIA_HINT_RE } from '@yuedu/core/media-shape';
+export { bodyUsesHls, bodyHasHlsLib, MEDIA_EXT_RE, MEDIA_HINT_RE };
 
 /**
  * `#336` **页内导航桥**：把正文里的跳转**留在阅读页内**（不跳系统浏览器新标签）。
@@ -365,6 +373,124 @@ export function buildNavBridge(): string {
   return F;
 }
 
+/**
+ * `#376` **LIVE 媒体观察桥**：把 iframe 内**实际挂载**的媒体地址报给父页。
+ *
+ * ## 为什么必须存在
+ * `navSniffMedia`（ReaderOverlay）对**静态 HTML 快照**跑 `mediaFromRaw` —— 站点脚本
+ * 在页内切集（换 `<video src>` / 换 iframe 播放页）后快照不变 ⇒ 嗅探停在进页那一条
+ * （用户实测苹果MCS「只嗅到一集、页内切集不跟随」）。沙箱 opaque origin 父页读不到
+ * 内部 DOM ⇒ 内容侧观察 + `postMessage`（`#326`/`#336` 同型号坑）。
+ *
+ * ## 报文与消费
+ * `{yueduLiveMedia:{items:[{u:绝对直链}...], cur:当前}}` —— items **累积去重**（页内
+ * 切过的集都记下，上限 60），cur = 第一个 video/audio 的 currentSrc（真实在播者）；
+ * 都没有时取第一个候选。父页（ReaderOverlay）补 format（`inferPlayFormat`）——
+ * 桥内**不抄第二份** format 判据。变化才发（首次有候选也发）。
+ *
+ * ## 判据注入（为什么不是 `fn.toString()`）
+ * 判据本体 = core `media-shape` 的 `MEDIA_EXT_RE` / `MEDIA_HINT_RE`（`likeMediaUrl`
+ * 的两半）。iframe 内不能 import TS；`fn.toString()` 拿到的是**编译产物**——函数体
+ * 引用被压缩器重命名的模块级标识符（`MEDIA_EXT_RE`→`t` 之类），注入即 ReferenceError。
+ * ⇒ 注入**正则 source 值**（`JSON.stringify(re.source)`），桥内 `new RegExp(source,'i')`
+ * 重建；胶水组合 `A.test(u)||B.test(u)` 必须与 `likeMediaUrl` 保持一致（改判据两处同步）。
+ *
+ * ## 触发
+ * MutationObserver（src 类属性 + 子树变化，300ms 节流）+ load/DOMContentLoaded +
+ * 1200ms 轮询兜底（`currentSrc` 被 JS 直接改 property 时不产生 attribute mutation）。
+ * ⚠️ `setInterval` 必须 unref（`#364`：node 宿主跑单测时挂住进程永不退出）。
+ * ⚠️ 生成的脚本文本里不能出现反引号与字面的 script 闭合标签（srcdoc 拼接纪律）。
+ */
+export function buildLiveMediaBridge(extSource: string, hintSource: string): string {
+  const F = [
+    '(function(){',
+    // 判据：两个正则 source 由父页按 core media-shape 注入（见函数头注释）
+    'var _A=new RegExp(' + JSON.stringify(extSource) + ',"i");',
+    'var _B=new RegExp(' + JSON.stringify(hintSource) + ',"i");',
+    // 胶水组合 —— 与 media-shape.likeMediaUrl 保持一致（判据本体在上面两个正则里）
+    'function like(u){return _A.test(u)||_B.test(u);}',
+    // 相对 → 绝对（`<base href>` 优先；非 http(s) 目标返回空串）
+    'function abs(u){',
+    'try{',
+    'u=String(u).trim();',
+    "if(!u) return '';",
+    "if(/^(data:|blob:|javascript:|mailto:|tel:|#|about:)/i.test(u)) return '';",
+    "if(/^https?:\\/\\//i.test(u)) return u;",
+    'var b=document.baseURI||"";',
+    "if(/^https?:\\/\\//i.test(b)) return new URL(u,b).href;",
+    '}catch(e){}',
+    "return '';",
+    '}',
+    // RES 桥（#345b）会把 video/iframe 的 src 改写成 /api/proxy?u=<绝对> —— 还原原始直链
+    // （父页要用原始地址做显示与直链播放，代理由播放器/服务端另行处理）。
+    // ⚠️ RES 写回的是**绝对**地址（ORG 开头）⇒ 前缀可选匹配；探针实证首扫发生在
+    // RES 改写之后（LIVE 脚本先执行但 head 期 body 还没解析，首扫实际由 RES 改写
+    // 触发的 mutation 驱动）⇒ 必须按绝对形态还原，否则 like 判 false、items 恒空。
+    'function unproxy(u){',
+    'try{',
+    'var m=/^(?:https?:\\/\\/[^\\/]+)?\\/api\\/proxy\\?u=([^&]+)/.exec(u);',
+    'if(m) return decodeURIComponent(m[1]);',
+    '}catch(e){}',
+    'return u;',
+    '}',
+    // 从元素抽原始候选：video/audio 优先 currentSrc（真实加载地址；懒加载常只有 property
+    // 没有 attribute），其次 src 属性，再退到子 <source>；source/embed/iframe 用 src
+    'function grab(el){',
+    'try{',
+    'var tag=(el.tagName||"").toLowerCase();',
+    'var s="";',
+    'if(tag==="video"||tag==="audio"){',
+    'try{s=el.currentSrc||"";}catch(e){s="";}',
+    'if(!s) s=el.getAttribute("src")||"";',
+    'if(!s&&el.querySelector){var so=el.querySelector("source");if(so)s=so.getAttribute("src")||"";}',
+    'return unproxy(s);',
+    '}',
+    'if(tag==="source"||tag==="embed"||tag==="iframe") return unproxy(el.getAttribute("src")||"");',
+    '}catch(e){}',
+    "return '';",
+    '}',
+    'var seen=[];var cur="";var timer=null;',
+    'function scan(){',
+    'try{',
+    'var list=document.querySelectorAll("video,audio,source,embed,iframe");',
+    'var found=[];',
+    'for(var i=0;i<list.length;i++){',
+    'var u=abs(grab(list[i]));',
+    'if(u&&like(u)&&found.indexOf(u)<0) found.push(u);',
+    '}',
+    'var changed=false;',
+    'for(var j=0;j<found.length;j++){',
+    'if(seen.indexOf(found[j])<0){seen.push(found[j]);changed=true;}',
+    '}',
+    // 上限 60：站点广告轮换可能塞进大量假候选，别无限涨
+    'if(seen.length>60) seen=seen.slice(seen.length-60);',
+    // cur = 第一个 video/audio 的实际挂载地址；没有则取第一个候选
+    'var c="";',
+    'var v=document.querySelector("video,audio");',
+    'if(v) c=abs(grab(v));',
+    'if(!c&&found.length) c=found[0];',
+    'if(c!==cur){cur=c;changed=true;}',
+    'if(changed&&(seen.length||cur)){',
+    'var items=[];',
+    'for(var k=0;k<seen.length;k++) items.push({u:seen[k]});',
+    "try{parent.postMessage({yueduLiveMedia:{items:items,cur:cur}},'*');}catch(e){}",
+    '}',
+    '}catch(e){}',
+    '}',
+    'function kick(){if(timer)return;timer=setTimeout(function(){timer=null;scan();},300);}',
+    'try{',
+    'var mo=new MutationObserver(function(){kick();});',
+    'mo.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,attributeFilter:["src","data-src","data-url","data-original"]});',
+    '}catch(e){}',
+    'try{document.addEventListener("DOMContentLoaded",scan);}catch(e){}',
+    'try{window.addEventListener("load",scan);}catch(e){}',
+    'var __t=setInterval(scan,1200);if(__t&&__t.unref)__t.unref();',
+    'scan();',
+    '})();',
+  ].join('');
+  return F;
+}
+
 /** 高度回报脚本（`#308`：iframe 不会自己撑高） */
 const REPORT =
   "<script>(function(){function p(){try{parent.postMessage({yueduHtmlH:document.documentElement.scrollHeight},'*');}catch(e){}}window.addEventListener('load',p);setInterval(p,800);document.addEventListener('DOMContentLoaded',p);})();<\/script>";
@@ -408,10 +534,13 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   const STORAGE = '<script>' + buildStorageShim() + '<\/script>';
   // `#336` 页内导航桥：**无条件注入**（只依赖 `parent.postMessage`，与 origin 无关）
   const NAV = '<script>' + buildNavBridge() + '<\/script>';
+  // `#376` LIVE 媒体观察桥：**无条件注入**（只依赖 parent.postMessage；观察不到媒体
+  // 就不发报文）。判据 source 来自 core media-shape 唯一实现（见 buildLiveMediaBridge 注释）。
+  const LIVE = '<script>' + buildLiveMediaBridge(MEDIA_EXT_RE.source, MEDIA_HINT_RE.source) + '<\/script>';
   // hls.js：正文脚本调用 Hls API 但没自带库 ⇒ 注入静态资产（绝对地址，理由见文件头）
   const hlsUrl = opts.hlsAssetUrl ?? '';
   const HLS = origin && hlsUrl && bodyUsesHls(raw) && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
-  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + HLS + RES + NET;
+  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + LIVE + HLS + RES + NET;
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后
     const withHead = hasHead

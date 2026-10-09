@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#375`**（`#308`~`#374` 已登记）· **下一个可用决断号 = `D11`**。
+> **下一个可用号 = `#377`**（`#308`~`#376` 已登记）· **下一个可用决断号 = `D11`**。
 >
 > ★ 已瘦身**四轮**（`#185`/`#216`/`#263` 等）；口径 = 目标 4500、**容忍 5000**。**条目未删** —— 原文在
 > [done-index](../archive/backlog-done-index.md) 与 [full-20261006](../archive/backlog-full-20261006.md)。
@@ -33,7 +33,7 @@
 
 **Phase 1~~8 + `#263` + `#299` 全部交付**；用户拍板顺序见 §8（不重复，防漂移）。
 ★ 10-09 二批（`#367`~`#371`）**服务端 + 前端都改** ⇒ **需重启 3000**。验证：单测 13/13 · typecheck 0 · UI 探针全过（logs 第十批）。
-★ 10-09 三批（`#372`~`#374`）**服务端 + 前端都改** ⇒ **需重启 3000**。TLS AIA 补全 · hub 120s 总超时闸 · 嗅探播放融合（详见 logs 第十一批 + done-index §R）。
+★ 10-09 三批（`#372`~`#374`）**服务端 + 前端都改** ⇒ **需重启 3000**。TLS AIA 补全 · hub 120s 总超时闸 · 嗅探播放融合（详见 logs 第十一批 + done-index §R）。★ 10-09 第十二批（`#375`~`#376`）同样**服务端 + 前端都改** ⇒ **需重启 3000**：源仓库「生成」弹层（NET 桥相对 URL + CORS 预检特例）· LIVE 媒体观察桥（页内切集嗅探跟随 + direct 选集会话）（详见 logs 第十二批 + done-index §S）。
 
 ---
 
@@ -86,6 +86,7 @@
 | **`#354`** | **qyyuapi 五源能力缺口**（Movieffm/剧迷/西瓜卡通/袋鼠影视/爱动漫网）：jsLib 映射表 ⇒ `Get` 未定义；common.js 173KB 依赖 `java.ajaxTestAll` + 解构 + 21KB 混淆 sortUrl ⇒ 分类退化 → RULE_PARSE@request。取证方法见 done-index §N | ⬜ 待办 |
 | **`#364`~`#366`** | 已交付归档（沙箱 storage 垫片 · 新建源补 RSS · RSS 卡片直达+打开居中）⇒ 见 [done-index §P](../archive/backlog-done-index.md) / [logs](../logs/agent-changelog-2026-10-09.md) | ✅ 10-09 |
 | **`#372`~`#374`** | 已交付归档（TLS AIA 链补全 · hub 120s 总超时闸防离线误判 · 嗅探播放融合三路：直链候选/选集会话/NAV 页内嗅探；**附带**空 URL 渲染守卫 + 前端 TDZ 回归修）⇒ 见 [done-index §R](../archive/backlog-done-index.md) / [logs 第十一批](../logs/agent-changelog-2026-10-09-2.md) | ✅ 10-09 |
+| **`#375`~`#376`** | 已交付归档（源仓库「生成」双缺陷：NET 桥相对 URL + CORS 预检范围钉死特例；LIVE 媒体观察桥：iframe 内页内切集嗅探跟随 + direct 会话选集列表/跟随；判据下沉 media-shape 注入正则 source）⇒ 见 [done-index §S](../archive/backlog-done-index.md) / [logs 第十二批](../logs/agent-changelog-2026-10-09-3.md) | ✅ 10-09 |
 | **`#355`~`#363`** | 已交付归档（嗅探 dock · RSS 直达 · 导入自动关闭 · AGE Referer · 源变量 UI · MCS `typeof result` · `java.connect`/`md5Encode16` · 切 sourceId）⇒ 见 [done-index §O](../archive/backlog-done-index.md) / [logs 第 4 册](../logs/agent-changelog-2026-10-08-4.md) | ✅ 10-08 |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#338`~`#340` 判例 · `#341` lofter 两层缺陷 · `#343` 唤起导入）⇒ 原文见 [done-index](../archive/backlog-done-index.md) §M。

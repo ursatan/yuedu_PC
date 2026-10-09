@@ -21,9 +21,9 @@ import type { UnifiedContent, UnifiedPlay } from '../contract/types';
 // `#374`：从零依赖叶子 import（不能走 `../net` —— 那会拉进 render 等 node-only 模块，
 // 前端要按窄子路径 `@yuedu/core/media-extract` 复用这份判据）
 import { resolveUrl } from '../net/url-resolve';
-
-/** 媒体直链**后缀**判定（用于「源把播放地址写在图片类规则里」的形态兜底） */
-export const MEDIA_EXT_RE = /\.(m3u8|mp4|m4v|webm|flv|mkv|ts|mp3|m4a|aac|flac|wav|ogg)(\?|#|$)/i;
+// `#376`：MEDIA_EXT_RE / likeMediaUrl 下沉到零依赖叶子 `media-shape`（LIVE 桥要用
+// `fn.toString()` 注入 iframe 内脚本，判据必须唯一；底部 re-export 保持导入面）
+import { likeMediaUrl, MEDIA_EXT_RE } from './media-shape';
 
 /** 播放格式推断（交给播放器选择内核） */
 export function inferPlayFormat(url: string): UnifiedPlay['format'] {
@@ -193,12 +193,14 @@ export function mediaFromRaw(
   const cands = collectMediaCandidates(raw, literal);
   if (!cands.length) return undefined;
   // 主候选必须先**看起来像媒体**才认——否则会在纯文本正文上把正文里的普通链接当播放地址。
+  // `#376`：门槛谓词下沉为 `media-shape.likeMediaUrl`（判据逐字未动，LIVE 桥共用同一份）。
   const first = parseMediaCandidate(cands[0] ?? '').url;
-  if (!first || !(MEDIA_EXT_RE.test(first) || /\/m3u8|hls|\/video\//i.test(first))) return undefined;
+  if (!first || !likeMediaUrl(first)) return undefined;
   return toMedia(cands[0] ?? '', base, cands.slice(1));
 }
 
 // `#352` 嗅探门控判据（bodyUsesHls / bodyHasHlsLib / bodySelfPlaying）定义在
 // `./media-shape`（零依赖叶子模块 —— 前端要按窄子路径 `@yuedu/core/media-shape`
 // 导入，不能经 index 把 node 模块拉进浏览器 bundle）。这里转发保持既有导入面。
-export { bodyUsesHls, bodyHasHlsLib, bodySelfPlaying } from './media-shape';
+// `#376`：MEDIA_EXT_RE / likeMediaUrl 同住 media-shape（见顶部 import 注释）。
+export { bodyUsesHls, bodyHasHlsLib, bodySelfPlaying, likeMediaUrl, MEDIA_EXT_RE } from './media-shape';

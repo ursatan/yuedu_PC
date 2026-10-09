@@ -31,7 +31,9 @@ export interface PlayItem {
  *  · `play`    → CMS/影视源：`runAction(sid,'play',{id, extra:{playRaw, from}})`
  *  · `content` → Legado 源：`runAction(sid,'content',{id})` 取 `media`
  *  · `direct`  → `#352` 嗅探：直链已在手上（阅读正文的 `chapter.media`），**不再解析**
- *    （`openDirect` 进入；`items` 恒空 ⇒ 选集/上下集/刷新全部禁用，只有播放与关闭）
+ *    （`openDirect` 进入；`items` 恒空 ⇒ 选集/上下集/刷新全部禁用，只有播放与关闭）。
+ *    `#376` 扩展：LIVE 嗅探（页内观察桥）可以带上 `items`（页内切过的每条直链都在），
+ *    `resolve` 对 direct 的取链逻辑 = 从 `payload.url` 直取 ⇒ 选集/上下集照常可用。
  */
 export type PlayerMode = 'play' | 'content' | 'direct';
 
@@ -78,12 +80,18 @@ export const usePlayerStore = defineStore('player', () => {
 
   let seq = 0;
 
-  /** 解析某一集的直链（两种模式在此分流） */
+  /** 解析某一集的直链（三种模式在此分流） */
   async function resolve(i: number): Promise<Resolved> {
     const s = session.value;
     const item = s?.items[i];
     if (!s || !item) throw new Error('没有选集');
     const payload = (item.payload ?? {}) as Record<string, unknown>;
+    // `#376` direct：直链在 `payload.url`（openDirect 的 items 组装形态），零网络直取
+    if (s.mode === 'direct') {
+      const u = String(payload['url'] ?? '');
+      if (!u) throw new Error('该选集没有直链');
+      return { url: u, ...(payload['format'] ? { format: String(payload['format']) } : {}) };
+    }
     if (s.mode === 'play') {
       const r = (await runAction(s.sourceId, 'play', {
         id: JSON.stringify(item.payload ?? {}),
@@ -160,9 +168,14 @@ export const usePlayerStore = defineStore('player', () => {
   /**
    * `#352` **嗅探播放**：直链已在手上（阅读正文 `chapter.media`），直接开播。
    *
-   * 与 `openSession` 的区别：不解析（`playAt` 一次都不跑）、`items` 恒空
-   * ⇒ PlayerOverlay 的选集/上下集/刷新自然禁用。打开的是**独立浮窗**
+   * 与 `openSession` 的区别：不解析（`playAt` 一次都不跑）⇒ 打开的是**独立浮窗**
    * （盖在阅读浮层上）⇒ 关闭即回原页面，正文与阅读位置分毫不动。
+   *
+   * `#376` items 扩展：LIVE 嗅探（页内观察桥，ReaderOverlay `liveSniff`）手里有**一组**
+   * 页内实际挂载过的直链（页内切过的集都记下）⇒ 传 `items` + `index` 进来，
+   * direct 会话就有选集列表（PlayerOverlay 按 `items.length` 渲染选集/上下集，
+   * 点选集走 `playAt` → `resolve` 的 direct 分支直取，无网络）。不传 = 旧形态
+   * （items 空、选集全禁）。
    */
   function openDirect(s: {
     title: string;
@@ -171,10 +184,23 @@ export const usePlayerStore = defineStore('player', () => {
     format?: string;
     alternatives?: string[];
     referer?: string;
+    items?: { title?: string; url: string; format?: string }[];
+    index?: number;
   }): void {
     if (!s.url) return;
     seq += 1; // 作废可能在途的解析（若有）
-    session.value = { mode: 'direct', sourceId: '', title: s.title, ...(s.subtitle ? { subtitle: s.subtitle } : {}), items: [], index: 0 };
+    const items: PlayItem[] = (s.items ?? []).map((it, i) => ({
+      title: it.title || String(i + 1),
+      payload: { url: it.url, ...(it.format ? { format: it.format } : {}) },
+    }));
+    session.value = {
+      mode: 'direct',
+      sourceId: '',
+      title: s.title,
+      ...(s.subtitle ? { subtitle: s.subtitle } : {}),
+      items,
+      index: Math.max(0, Math.min(items.length - 1, s.index ?? 0)),
+    };
     open.value = true;
     listOpen.value = false;
     loading.value = false;
@@ -183,6 +209,24 @@ export const usePlayerStore = defineStore('player', () => {
     format.value = s.format;
     alternatives.value = s.alternatives;
     referer.value = s.referer;
+  }
+
+  /**
+   * `#376` **页内切集跟随**：direct 会话开着时，页内观察桥报到的新直链直接换上
+   * （不重解析、不动选集列表；index 对齐到同地址项）。用户在 iframe 页内点了另一集
+   * ⇒ 播放浮窗跟着换 —— 「页内切集不跟随」的另一半。
+   */
+  function followDirect(next: string, fmt?: string): void {
+    const s = session.value;
+    if (!s || s.mode !== 'direct' || !open.value) return;
+    if (!next || next === url.value) return;
+    const idx = s.items.findIndex((it) => (it.payload as { url?: string })?.url === next);
+    if (idx >= 0) s.index = idx;
+    seq += 1;
+    loading.value = false;
+    err.value = '';
+    url.value = next;
+    format.value = fmt;
   }
 
   /** 关闭 = 彻底退出（断开媒体源由播放器组件的卸载负责；这里清状态避免下次打开闪旧数据） */
@@ -213,6 +257,6 @@ export const usePlayerStore = defineStore('player', () => {
   return {
     session, open, listOpen, loading, err, url, format, alternatives, referer,
     cur, total, hasPrev, hasNext,
-    openSession, openDirect, close, playAt, next, prev, setError,
+    openSession, openDirect, followDirect, close, playAt, next, prev, setError,
   };
 });

@@ -64,7 +64,8 @@ import { matchHighlightRules } from '@yuedu/core/highlight-rule-matcher';
 import { emptyHighlightRule } from '@yuedu/core/contract';
 // `#374` NAV 嗅探：媒体直链提取走 core 的**唯一实现**（窄子路径，同上理由——
 // media-extract 自 `#374` 起依赖链已收敛到零依赖叶子，可安全进浏览器 bundle）
-import { mediaFromRaw } from '@yuedu/core/media-extract';
+// `#376`：LIVE 桥报文的 format 也用同一实现补（桥内不抄第二份判据）
+import { inferPlayFormat, mediaFromRaw } from '@yuedu/core/media-extract';
 // `#221`：页眉 / 页脚的模板解析（纯函数在契约层，UI 只负责取值与渲染）
 import {
   readTipDefaultTemplate,
@@ -572,6 +573,29 @@ function openPlayerAt(i: number): void {
  * · 目录为空（openSession 会报「没有可播放的选集」）⇒ 同样回落 openDirect。
  */
 function openSniffPlayer(): void {
+  // `#376` **LIVE 嗅探优先** —— 页内观察桥手里有实时挂载地址（页内切过的集都在
+  // items 里）：整个交给 openDirect（direct 会话 + 选集列表，resolve 直取零网络）。
+  // 实时状态 > 静态快照（navSniffMedia/chapter.media 都可能已是旧集）。
+  const live = liveSniff.value;
+  if (live?.cur) {
+    const items = live.items.map((it) => ({ url: it.url, ...(it.format ? { format: it.format } : {}) }));
+    // cur 理论上总在 items 里（桥的 cur 就取自候选）；上限截断/竞态下可能不在 ⇒ 补进去防「选集列表没有当前集」
+    let idx = items.findIndex((it) => it.url === live.cur);
+    if (idx < 0) {
+      const f = inferPlayFormat(live.cur);
+      items.unshift({ url: live.cur, ...(f && f !== 'unknown' ? { format: f } : {}) });
+      idx = 0;
+    }
+    const curFmt = items[idx]?.format;
+    player.openDirect({
+      title: r.displayTitle,
+      url: live.cur,
+      ...(curFmt ? { format: curFmt } : {}),
+      items,
+      index: idx,
+    });
+    return;
+  }
   // `#374`：**NAV 页内嗅探优先** —— 嗅探条显示的是当前 NAV 页的直链（`navSniffMedia`），
   // 这里就播它；NAV 页的直链是页级信息，与章级 `chapter.media` 无关 ⇒ 走 openDirect
   // 直链直放（播放器面板自带刷新重载）。判据与 `sniffUrl` 同源，防「显示 A 播 B」。
@@ -907,9 +931,49 @@ const htmlDoc = computed(() =>
     },
   ),
 );
+/* ── `#376` LIVE 嗅探（页内观察桥的消费端）────────────────────────────────
+ *
+ * LIVE 桥（`utils/html-shell.ts` 的 `buildLiveMediaBridge`）在沙箱 iframe 里盯着
+ * video/audio/iframe 的**实际挂载地址**，变化就 `postMessage {yueduLiveMedia}`。
+ * 父页在这里收 —— 解决「`navSniffMedia` 是静态快照、页内切集不跟随」（用户实测
+ * 苹果MCS：页内点第 5 集，嗅探条还停在进页时那条）。
+ *
+ * ⚠️ 位置纪律：本区块在 `onHtmlFrameMessage`（下方）引用 `liveSniff` ⇒ 必须**先**声明；
+ * 「srcdoc 重建 ⇒ 清空」的 watch **不能放这里** —— 它要 watch 的 `frameDoc` 在下方
+ * NAV 区（`#335/#336`）才声明，watch 的 getter 建立时就同步求值一次 ⇒ TDZ 崩溃
+ * （`#374` 实证同型坑）⇒ 清空 watch 放在 **`navSniffMedia` 区块**（NAV 之后）。
+ */
+interface LiveMediaItem { url: string; format?: string }
+interface LiveSniff { items: LiveMediaItem[]; cur: string }
+const liveSniff = ref<LiveSniff | null>(null);
+/** direct 播放浮窗开着时，页内切集 ⇒ 播放器跟随（「切集不跟随」的另一半） */
+watch(
+  () => liveSniff.value?.cur,
+  (c) => {
+    if (!c || !player.open || player.session?.mode !== 'direct') return;
+    if (c === player.url) return;
+    const it = (liveSniff.value?.items ?? []).find((x) => x.url === c);
+    player.followDirect(c, it?.format);
+  },
+);
+/** 桥报文 → LiveSniff（format 由父页用 core 唯一实现补；形不对的丢弃防脏数据） */
+function takeLiveMedia(d: unknown): void {
+  const lm = d as { items?: { u?: unknown }[]; cur?: unknown } | null | undefined;
+  if (!lm || !Array.isArray(lm.items)) return;
+  const items: LiveMediaItem[] = [];
+  for (const x of lm.items) {
+    const u = typeof x?.u === 'string' ? x.u : '';
+    if (!u) continue;
+    const f = inferPlayFormat(u);
+    items.push({ url: u, ...(f && f !== 'unknown' ? { format: f } : {}) });
+  }
+  const cur = typeof lm.cur === 'string' ? lm.cur : '';
+  liveSniff.value = { items, cur: cur || items[0]?.url || '' };
+}
+
 /** 内容页回报的高度 ⇒ 设 iframe 高度（小于视口时不留大片空白，大于视口时整页可滚） */
 function onHtmlFrameMessage(e: MessageEvent): void {
-  const d = e.data as { yueduHtmlH?: number; yueduNav?: { url?: string; kind?: string } } | null;
+  const d = e.data as { yueduHtmlH?: number; yueduNav?: { url?: string; kind?: string }; yueduLiveMedia?: unknown } | null;
   const h = d?.yueduHtmlH;
   if (typeof h === 'number' && h > 0) htmlFrameH.value = Math.max(240, Math.min(20000, Math.ceil(h)));
   // `#336` 壳层导航桥报上来的跳转（链接点击 / window.open）—— 一律留在页内
@@ -918,6 +982,8 @@ function onHtmlFrameMessage(e: MessageEvent): void {
     if (nav.kind === 'legado') void onLegadoUrl(nav.url);
     else void navGo(nav.url);
   }
+  // `#376` LIVE 观察桥：页内媒体地址变化（切集/换线路）
+  if (d && 'yueduLiveMedia' in d) takeLiveMedia(d.yueduLiveMedia);
 }
 onMounted(() => window.addEventListener('message', onHtmlFrameMessage));
 onBeforeUnmount(() => window.removeEventListener('message', onHtmlFrameMessage));
@@ -1000,11 +1066,20 @@ const navSniffMedia = computed(() => {
   return mediaFromRaw(doc, base) ?? undefined;
 });
 /**
+ * `#376` srcdoc 重建（换章 / NAV 跳转 / 返回）⇒ 旧页的 LIVE 观察结果作废：
+ * 新 srcdoc 里的观察桥是新实例（天然从零开始），父页侧若不清空，嗅探条会在
+ * 「新页报文没到」的窗口期挂着旧页直链。⚠️ 必须在 `frameDoc`（上方 NAV 区）之后。
+ */
+watch(frameDoc, () => { liveSniff.value = null; });
+/**
  * ★ 排除 `file` / `audio`：这两类在正文区另有**语义不同**的入口（下载链接 / 「由浮窗播放器
  *   播放」说明），再叠一个「▶ 唤起播放器」就是同一件事两个入口、且 file 根本播不了。
  */
 const sniffUrl = computed(() =>
-  ['file', 'audio'].includes(String(r.detail?.kind ?? '')) ? '' : (navSniffMedia.value?.url ?? String(r.chapter?.media?.url ?? '')));
+  ['file', 'audio'].includes(String(r.detail?.kind ?? ''))
+    ? ''
+    // `#376` 三级优先：LIVE（页内**实时**挂载，切集即变）> NAV 静态快照提取 > 章级 media
+    : (liveSniff.value?.cur || navSniffMedia.value?.url || String(r.chapter?.media?.url ?? '')));
 const sniffCollapsed = ref(false);
 let sniffTimer: ReturnType<typeof setTimeout> | null = null;
 /** 重新计 10s（展开 / 换章都调它） */

@@ -210,5 +210,8 @@ test('壳 · 资源桥**与 NET 桥分开注入**：无脚本的正文也要注�
 
 test('壳 · origin 为空（file:// 态）⇒ 资源桥也不注入（没有可代理的服务端）', () => {
   const doc = buildHtmlDoc('<p>x</p>', { sid: SID });
-  assert.doesNotMatch(doc, /MutationObserver/, '没有 origin 就没有 /api/proxy 可去');
+  // `#376`：判定标记用资源桥**独有**的 `data-echo`（懒加载属性集合）—— 旧标记
+  // `MutationObserver` 与 LIVE 观察桥撞车（它无 origin 依赖、file:// 态照常注入）。
+  assert.doesNotMatch(doc, /data-echo/, '没有 origin 就没有 /api/proxy 可去 ⇒ 资源桥不注入');
+  assert.doesNotMatch(doc, /XMLHttpRequest\.prototype\.open/, 'NET 桥同理不注入');
 });
