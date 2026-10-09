@@ -1,5 +1,5 @@
 /**
- * TLS 证书链 AIA（Authority Information Access）自动补全 —— `#372`。
+ * TLS 证书链 AIA（Authority Information Access）自动补全 —— `#372`（`#377③` 修两处缺陷）。
  *
  * ## 背景（用户 2026-10-09 报障）
  * 部分站点（如 `51acgs.com` 一族）证书**缺中间证书**：浏览器会自动按 AIA 扩展
@@ -7,10 +7,22 @@
  * AIA 补全** ⇒ 引擎报 `UNABLE_TO_VERIFY_LEAF_SIGNATURE` 一类错误。
  * 这不是「站点坏了」，是我们少做了浏览器都在做的那一步。
  *
+ * ## `#377③` 为什么 `#372` 对百草露（`m.baicaolu.com`）**没生效**（实测复现）
+ * 该站是 Let's Encrypt **新目录树的链**：`leaf → YE1 → Root YE → ISRG Root X2`（根）。
+ * `#372` 有两个缺陷，任一都足以让补全白做：
+ *  ① **只追一层**：循环体只遍历 **leaf 自己的** AIA URIs（LE 只给 1 条 `ye1.i.lencr.org`）
+ *     ⇒ 拿到 YE1 就停；而 YE1 的 issuer 是 `Root YE`，仍不在系统根 ⇒ 重试照样失败。
+ *     修：**递归追链** —— 每下载一张就解析**它自己的** AIA 继续往下追，直到某张证书的
+ *     issuer 已在系统根（或超深度/无 AIA）。
+ *  ② **`ca` 覆盖了系统信任库**：`new Agent({connect:{ca:pems}})` 会把 Node 的
+ *     `rootCertificates` **整体替换**掉 ⇒ 就算链追全了，Node 也找不到顶端根（症状正是
+ *     用户看到的 `UNABLE_TO_GET_ISSUER_CERT`）。修：`ca = [...tls.rootCertificates, ...pems]`。
+ *
  * ## 修法（对整类生效）
- * 首次请求报**链不完整**类错误 ⇒ 用 `tls.connect({ rejectUnauthorized:false })`
- * 拿 peer 完整链 ⇒ 读 leaf 的 `infoAccess['CA Issuers - URI']`（AIA）⇒ 下载
- * 中间证书（DER→PEM）⇒ 缓存 per-host 的 undici `Agent`（`connect.ca`）⇒ 重试。
+ * 首次请求报**链不完整**类错误 ⇒ 用 `tls.connect({ rejectUnauthorized:false })` 拿 leaf
+ * ⇒ 读 leaf 的 `infoAccess`（AIA）⇒ 下载中间证书（DER→PEM）⇒ **再看新证书的 AIA 继续
+ * 追**（上限 {@link AIA_MAX_DEPTH}）⇒ 缓存 per-host 的 undici `Agent`
+ * （`connect.ca = 系统根 ⧺ 追到的链`）⇒ 重试。
  * 补全成功后该 host 后续请求全部走带 ca 的 Agent（进程级缓存，直到 leaf 过期）。
  *
  * ## 刻意不做
@@ -25,6 +37,7 @@
  */
 
 import * as tls from 'node:tls';
+import { X509Certificate } from 'node:crypto';
 import type { PeerCertificate } from 'node:tls';
 import { Agent, fetch as undiciFetch } from 'undici';
 
@@ -96,21 +109,22 @@ export function aiaAgentFor(url: string, log: (msg: string) => void): Promise<Ag
 
 async function buildAgent(host: string, hostname: string, port: number, log: (msg: string) => void): Promise<Agent | null> {
   try {
-    const chain = await fetchPeerChain(hostname, port);
-    const leaf = chain[0];
-    const uris: string[] = (leaf?.infoAccess?.['CA Issuers - URI'] as string[] | undefined) ?? [];
-    const pems: string[] = [];
-    // 最多补 2 张：常见缺 1 张中间证书；两轮 AIA 已覆盖嵌套两层
-    for (const uri of uris.filter((x) => /^https?:\/\//i.test(x)).slice(0, 2)) {
-      const der = await downloadDer(uri);
-      if (der) pems.push(derToPem(der));
+    const leaf = await fetchPeerLeaf(hostname, port);
+    if (!leaf?.raw) {
+      log(`[${host}] AIA 补全失败：取不到 leaf 证书（保持原错误）`);
+      return null;
     }
+    const pems = await collectChain(leaf.raw, log);
     if (!pems.length) {
       log(`[${host}] AIA 补全失败：证书未提供可用的 CA Issuers 地址（保持原错误）`);
       return null;
     }
-    const expires = Date.parse(leaf?.valid_to ?? '') || Date.now() + 7 * 86_400_000;
-    const agent = new Agent({ connect: { ca: pems } });
+    // ★ `#377③` `ca` **必须带上系统根**：该选项会**替换** Node 的 `rootCertificates`
+    //  ⇒ 只给中间证书时，链顶端的根（如 ISRG Root X2）找不到 ⇒ 依旧
+    //    `UNABLE_TO_GET_ISSUER_CERT`（百草露实测就是这个症状）。
+    const ca = [...tls.rootCertificates, ...pems];
+    const expires = Date.parse(leaf.valid_to ?? '') || Date.now() + 7 * 86_400_000;
+    const agent = new Agent({ connect: { ca } });
     agentCache.set(host, { agent, expires });
     // 缓存防病态增长：只收「链不完整」的 host，正常量级极小；超限整表清空（下次按需重建）
     if (agentCache.size > 64) agentCache.clear();
@@ -122,26 +136,82 @@ async function buildAgent(host: string, hostname: string, port: number, log: (ms
   }
 }
 
-/** `tls.connect` 拿完整 peer 链（rejectUnauthorized:false 仅用于**读取**证书，不用于发请求） */
-function fetchPeerChain(hostname: string, port: number): Promise<PeerCertificate[]> {
+/** AIA 最多追几层（leaf→中间→中间…；LE 新链要 2 层，给 4 层余量防病态环） */
+const AIA_MAX_DEPTH = 4;
+
+/**
+ * `#377③` **递归追链**：从 leaf 开始，逐张读 AIA（`CA Issuers - URI`）下载 issuer，
+ * 直到某张证书的 issuer 已在**系统根**（无需再补）或超深度/无 AIA。返回补到的
+ * 中间证书 PEM 列表（可能 0 张 = 无需补全或补不到）。
+ *
+ * ⚠️ `X509Certificate.infoAccess` 是**字符串**（`"CA Issuers - URI:http://..."`，
+ *   多条逗号分隔），与 `PeerCertificate.infoAccess`（对象 map）形态不同 —— `#377③`
+ *   踩过：按对象取键恒 undefined ⇒ 追链恒在第 0 层停（补全静默失效）。
+ */
+async function collectChain(leafDer: Buffer, log: (msg: string) => void): Promise<string[]> {
+  const rootSubjects = new Set<string>();
+  for (const pem of tls.rootCertificates) {
+    try {
+      rootSubjects.add(normDn(new X509Certificate(pem).subject));
+    } catch {
+      /* 忽略无法解析的根 */
+    }
+  }
+  const pems: string[] = [];
+  let current: Buffer | null = leafDer;
+  for (let depth = 0; depth < AIA_MAX_DEPTH && current; depth += 1) {
+    let cert: X509Certificate;
+    try {
+      cert = new X509Certificate(current);
+    } catch {
+      break;
+    }
+    // 该证书的 issuer 已在系统根 ⇒ 链已完整，无需再追
+    if (rootSubjects.has(normDn(cert.issuer))) break;
+    const uri = aiaIssuerUris(cert).find((u) => /^https?:\/\//i.test(u));
+    if (!uri) break;
+    const der = await downloadDer(uri);
+    if (!der) {
+      log(`证书链补全：AIA 地址下载失败 ${uri}（第 ${depth + 1} 层）`);
+      break;
+    }
+    pems.push(derToPem(der));
+    current = der;
+  }
+  return pems;
+}
+
+/** 从 `X509Certificate.infoAccess`（字符串）抽 `CA Issuers - URI` 列表 */
+export function aiaIssuerUris(cert: { infoAccess?: string | null }): string[] {
+  const out: string[] = [];
+  const text = String(cert.infoAccess ?? '');
+  const re = /CA Issuers\s*-\s*URI\s*:\s*([^,\s]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) out.push(m[1]!);
+  return out;
+}
+
+/** DN 归一化（多行、各 RDN 顺序可能不同 ⇒ 逐行 trim + 排序后拼接，仅用于「是不是同一个」比较） */
+export function normDn(dn: string): string {
+  return dn
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .sort()
+    .join('|');
+}
+
+/** `tls.connect` 拿 leaf 证书（rejectUnauthorized:false 仅用于**读取**证书，不用于发请求） */
+function fetchPeerLeaf(hostname: string, port: number): Promise<PeerCertificate | null> {
   return new Promise((resolve, reject) => {
     const sock = tls.connect(
       { host: hostname, port, servername: hostname, rejectUnauthorized: false },
       () => {
-        const out: PeerCertificate[] = [];
-        // getPeerCertificate(true) 返回的链是 issuerCertificate 链表；根证书的 issuer
-        // 可能自指（循环）⇒ 按 fingerprint 去重；空链返回 `{ empty: true }`。
-        // ⚠️ `issuerCertificate` 运行时存在但 @types/node 的 PeerCertificate 没声明 ⇒ 断言。
-        type ChainCert = PeerCertificate & { empty?: boolean; issuerCertificate?: ChainCert };
-        let cur = sock.getPeerCertificate(true) as ChainCert;
-        const seen = new Set<string>();
-        while (cur && !cur.empty && cur.fingerprint && !seen.has(cur.fingerprint)) {
-          seen.add(cur.fingerprint);
-          out.push(cur);
-          cur = cur.issuerCertificate as ChainCert;
-        }
+        // ⚠️ getPeerCertificate(true) 返回 isserCertificate 链表，但补全场景下链本来就
+        // 不完整（issuerCertificate 常为空）⇒ 只取 leaf 本体足够（raw = DER）。
+        const leaf = sock.getPeerCertificate(false);
         sock.end();
-        resolve(out);
+        resolve(leaf && Object.keys(leaf).length ? leaf : null);
       },
     );
     sock.setTimeout(AIA_TIMEOUT_MS, () => sock.destroy(new Error(`AIA 探测超时（>${AIA_TIMEOUT_MS}ms）`)));
