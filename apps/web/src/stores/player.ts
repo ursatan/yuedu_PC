@@ -17,7 +17,9 @@
  */
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
-import { runAction } from '../api';
+import { runAction, resolveMediaPage } from '../api';
+// `#394` 直链判据走 core 唯一实现（窄子路径，同 html-shell 的 bundle 纪律）
+import { MEDIA_EXT_RE } from '@yuedu/core/media-shape';
 import { useReaderStore } from './reader';
 
 /** 一集 / 一章 */
@@ -80,6 +82,25 @@ export const usePlayerStore = defineStore('player', () => {
 
   let seq = 0;
 
+  /**
+   * `#394` **解析云二级解析**：选集地址不是直链扩展名（如 AGE 的
+   * `jx…:8443/m3u8/?url=…` —— 路径带 `/m3u8/` 骗过「像媒体」判据的解析页）时，
+   * 先打 `/api/media-resolve` 把它换成真直链，再交给播放器。
+   * 失败是**业务结果**（服务端恒 200），把原因抛给 playAt 的 err 通道。
+   */
+  async function resolveParsePage(u: string): Promise<Resolved> {
+    const r = await resolveMediaPage(u);
+    if (!r.ok || !r.url) {
+      throw new Error(`解析页取直链失败（${r.reason || 'UNKNOWN'}）`);
+    }
+    return {
+      url: r.url,
+      ...(r.format ? { format: r.format } : {}),
+      ...(r.alternatives?.length ? { alternatives: r.alternatives } : {}),
+      ...(r.headers?.['Referer'] ? { referer: r.headers['Referer'] } : {}),
+    };
+  }
+
   /** 解析某一集的直链（三种模式在此分流） */
   async function resolve(i: number): Promise<Resolved> {
     const s = session.value;
@@ -90,6 +111,13 @@ export const usePlayerStore = defineStore('player', () => {
     if (s.mode === 'direct') {
       const u = String(payload['url'] ?? '');
       if (!u) throw new Error('该选集没有直链');
+      // `#394` 直链扩展名 ⇒ 原样（零网络）；否则按解析页二级解析（结果回写 payload，同集不再二次解析）
+      if (!MEDIA_EXT_RE.test(u)) {
+        const r = await resolveParsePage(u);
+        payload['url'] = r.url;
+        if (r.format) payload['format'] = r.format;
+        return r;
+      }
       return { url: u, ...(payload['format'] ? { format: String(payload['format']) } : {}) };
     }
     if (s.mode === 'play') {
@@ -209,6 +237,30 @@ export const usePlayerStore = defineStore('player', () => {
     format.value = s.format;
     alternatives.value = s.alternatives;
     referer.value = s.referer;
+    /**
+     * `#394` 初始地址不是直链扩展名（解析页，如 AGE 的 jx 链接）⇒ 后台二级解析，
+     * 解析完换上真直链。seq 已在上面 +1 ⇒ 用当前值做竞态标记：期间用户点选集
+     * （playAt 再 +1）或关窗都让这次回填作废。
+     */
+    if (!MEDIA_EXT_RE.test(s.url)) {
+      const my = seq;
+      loading.value = true;
+      resolveParsePage(s.url)
+        .then((r) => {
+          if (my !== seq || !open.value) return;
+          url.value = r.url;
+          if (r.format) format.value = r.format;
+          if (r.alternatives?.length) alternatives.value = r.alternatives;
+          if (r.referer) referer.value = r.referer;
+        })
+        .catch((e) => {
+          if (my !== seq || !open.value) return;
+          err.value = '播放失败：' + String(e instanceof Error ? e.message : e).slice(0, 120);
+        })
+        .finally(() => {
+          if (my === seq) loading.value = false;
+        });
+    }
   }
 
   /**
@@ -223,10 +275,29 @@ export const usePlayerStore = defineStore('player', () => {
     const idx = s.items.findIndex((it) => (it.payload as { url?: string })?.url === next);
     if (idx >= 0) s.index = idx;
     seq += 1;
+    const my = seq;
     loading.value = false;
     err.value = '';
-    url.value = next;
-    format.value = fmt;
+    // `#394` 桥报的也可能是解析页地址（AGE 的 iframe src 就是 jx 链接）⇒ 同 openDirect 的二级解析
+    if (MEDIA_EXT_RE.test(next)) {
+      url.value = next;
+      format.value = fmt;
+      return;
+    }
+    loading.value = true;
+    resolveParsePage(next)
+      .then((r) => {
+        if (my !== seq || !open.value) return;
+        url.value = r.url;
+        format.value = fmt ?? r.format;
+      })
+      .catch((e) => {
+        if (my !== seq || !open.value) return;
+        err.value = '播放失败：' + String(e instanceof Error ? e.message : e).slice(0, 120);
+      })
+      .finally(() => {
+        if (my === seq) loading.value = false;
+      });
   }
 
   /** 关闭 = 彻底退出（断开媒体源由播放器组件的卸载负责；这里清状态避免下次打开闪旧数据） */

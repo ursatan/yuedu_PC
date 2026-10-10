@@ -154,8 +154,12 @@ export function collectMediaCandidates(raw: string, literal?: string): string[] 
   }
 
   // ② 播放器变量 / JSON 键（值里必须像个媒体地址，避免把 `src: "a.js"` 之类当播放地址）
+  //  `#394` 补刀：`src="…/hls.min.js"` 这类**脚本资源**会被 `hls` 提示词误伤
+  //  （AGE jx 页实测：hls.min.js 的 <script> 排在 var Vurl 之前 ⇒ 候选[0] 是脚本地址）。
+  //  脚本/样式 URL 永远不是媒体流 ⇒ 值以 .js/.css 结尾的直接跳过。
   for (const m of raw.matchAll(MEDIA_KEY_RE)) {
     const v = m[2] ?? '';
+    if (/\.(m?js|css)([?#]|$)/i.test(v.replace(/\\/g, ''))) continue;
     if (MEDIA_EXT_RE.test(v.replace(/\\/g, '')) || /\/m3u8|hls|\.mp4|\/video\//i.test(v)) push(v);
   }
 
@@ -194,8 +198,10 @@ export function mediaFromRaw(
   if (!cands.length) return undefined;
   // 主候选必须先**看起来像媒体**才认——否则会在纯文本正文上把正文里的普通链接当播放地址。
   // `#376`：门槛谓词下沉为 `media-shape.likeMediaUrl`（判据逐字未动，LIVE 桥共用同一份）。
+  // `#394` 补刀：⑤ 号兜底（任意绝对 URL）放进来的 `.js/.css` 脚本资源（如页面里唯一的
+  //  `<script src="…/hls.js">`）同样能骗过 `hls` 提示词 ⇒ 门槛这里再拦一道。
   const first = parseMediaCandidate(cands[0] ?? '').url;
-  if (!first || !likeMediaUrl(first)) return undefined;
+  if (!first || !likeMediaUrl(first) || /\.(m?js|css)([?#]|$)/i.test(first)) return undefined;
   return toMedia(cands[0] ?? '', base, cands.slice(1));
 }
 

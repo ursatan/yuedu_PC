@@ -534,6 +534,24 @@ export function buildLiveMediaBridge(extSource: string, hintSource: string): str
     'return t;',
     '}catch(e){return "";}',
     '}',
+    /**
+     * `#395` 元素是否**真的看得见**。AGE 的合成页把**所有线路**的选集容器都渲染在
+     * DOM 里（非当前线路只是 `display:none`）⇒ 不加可见性过滤时 5 线路×12 集
+     * 全被收进嗅探列表（60 条、每条线路各自从「第01集」重排 ⇒ 用户看到的是一串
+     * 乱序重名集）。过滤后：初始只收**当前线路**的 1-12（页内顺序天然有序）；
+     * 用户点另一条线路的 tab 后，1200ms 轮询把新容器里的 12 集**按序追加**
+     * （seen 累积去重）⇒ 列表变成「线路1的1-12、线路2的1-12」。
+     * 判据 = 三件套任一非零（offsetWidth/offsetHeight/getClientRects）——
+     * `display:none` 子树三者全零；异常时放行（宁多勿漏，不猜）。
+     * ⚠️ 只用于 ② 号「元素带媒体直链」通路；① 号媒体元素（video/audio/iframe）
+     * 不做可见性过滤 —— 播放器可能藏起来播音频（`audio` 元素常见 width=0）。
+     */
+    'function vis(el){',
+    'try{',
+    'if(el.offsetWidth||el.offsetHeight) return true;',
+    'return !!(el.getClientRects&&el.getClientRects().length);',
+    '}catch(e){return true;}',
+    '}',
     'var seen=[];var cur="";var timer=null;',
     // 去重表：url → 集名（首个非空 label 胜出；后到的空 label 不覆盖已有名）
     'function addSeen(u,t){',
@@ -550,8 +568,10 @@ export function buildLiveMediaBridge(extSource: string, hintSource: string): str
     'if(u&&like(u)&&addSeen(u,"")) changed=true;',
     '}',
     // ② `#377②` 带媒体直链的元素（集按钮/链接）—— 整张播放列表：苹果MCS 每集 <button data-url>
+    //    `#395`：隐藏容器（display:none 的其它线路）里的候选跳过 —— 见 vis() 注释
     'var eps=document.querySelectorAll("[data-url],[data-src],[data-href],[data-video],[data-play],[data-mp4],[data-m3u8],a[href],button");',
     'for(var m=0;m<eps.length;m++){',
+    'if(!vis(eps[m])) continue;',
     'var eu=grabEp(eps[m]);',
     'if(eu&&addSeen(eu,label(eps[m]))) changed=true;',
     '}',

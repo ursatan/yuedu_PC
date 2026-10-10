@@ -30,6 +30,8 @@ interface FakeEl {
   /** `#377②` 带媒体直链的元素（集按钮/链接）：任意属性表 + 可见文本 */
   attrs?: Record<string, string>;
   text?: string;
+  /** `#395` 模拟 `display:none` 子树里的元素（offsetWidth/offsetHeight/getClientRects 全零） */
+  hidden?: boolean;
 }
 
 function mkEl(tagName: string, src = '', extra: Partial<FakeEl> = {}): FakeEl {
@@ -49,6 +51,10 @@ function runBridge(opts: { baseURI?: string; elems?: FakeEl[] } = {}) {
     tagName: e.tagName,
     currentSrc: e.currentSrc,
     textContent: e.text ?? '',
+    // `#395` vis() 三件套：默认可见；`hidden: true` 模拟 display:none 子树（三者全零）
+    offsetWidth: e.hidden ? 0 : 100,
+    offsetHeight: e.hidden ? 0 : 50,
+    getClientRects: () => (e.hidden ? [] : [{}]),
     getAttribute: (n: string) => {
       if (n === 'src') return e.src ?? '';
       return e.attrs?.[n] ?? null;
@@ -265,4 +271,62 @@ test('LIVE 桥 · `<a href>` 媒体直链也收（部分站点用链接承载集
   });
   const m = b.msgs[0]!.yueduLiveMedia!;
   assert.deepEqual(m.items.map((x) => x.u), ['https://mcs.com/v/e1.mp4'], '相对 href 绝对化后收进');
+});
+
+/* ── `#395` 可见性过滤（AGE 形态：所有线路的选集容器都在 DOM，非当前线路 display:none）── */
+
+test('LIVE 桥 · #395 隐藏容器里的选集不收：初始只收当前线路（有序），切线路后按序追加', () => {
+  // AGE 真实形态：line0 容器可见（12 集里的前 3 集 + 播放 iframe），line1 容器 display:none
+  const line0 = [
+    mkEl('iframe', 'https://jx.com/m3u8/?url=ep1code'), // 播放 iframe（可见）
+    mkEl('a', '', { attrs: { href: 'https://jx.com/m3u8/?url=ep1code' }, text: '第01集' }),
+    mkEl('a', '', { attrs: { href: 'https://jx.com/m3u8/?url=ep2code' }, text: '第02集' }),
+    mkEl('a', '', { attrs: { href: 'https://jx.com/m3u8/?url=ep3code' }, text: '第03集' }),
+  ];
+  const line1Hidden = [
+    mkEl('a', '', { attrs: { href: 'https://jx.com/m3u8/?url=l2ep1' }, text: '第01集', hidden: true }),
+    mkEl('a', '', { attrs: { href: 'https://jx.com/m3u8/?url=l2ep2' }, text: '第02集', hidden: true }),
+  ];
+  const b = runBridge({ baseURI: 'https://age.com/c/', elems: [...line0, ...line1Hidden] });
+  assert.equal(b.msgs.length, 1);
+  const m = b.msgs[0]!.yueduLiveMedia!;
+  assert.deepEqual(
+    m.items.map((x) => x.u),
+    [
+      'https://jx.com/m3u8/?url=ep1code',
+      'https://jx.com/m3u8/?url=ep2code',
+      'https://jx.com/m3u8/?url=ep3code',
+    ],
+    '隐藏线路的集必须跳过（否则 5 线路×12 集全进来，每线路各自从第01集重排 ⇒ 乱序重名）',
+  );
+  assert.deepEqual(m.items.map((x) => x.t), ['第01集', '第02集', '第03集']);
+  // iframe 与第 1 集同地址 ⇒ 去重；cur = 首个候选（页内没有 video/audio）
+  assert.equal(m.cur, 'https://jx.com/m3u8/?url=ep1code');
+  // 用户点另一条线路 tab ⇒ display 翻转（属性 mutation → kick → 300ms 节流 flush 重扫）
+  // ⇒ 新线路的集**按序追加**（累积去重）
+  b.set([...line0, ...line1Hidden.map((e) => ({ ...e, hidden: false }))]);
+  b.kick();
+  b.flush();
+  assert.equal(b.msgs.length, 2, '变化才发');
+  const m2 = b.msgs[1]!.yueduLiveMedia!;
+  assert.deepEqual(
+    m2.items.map((x) => x.u),
+    [
+      'https://jx.com/m3u8/?url=ep1code',
+      'https://jx.com/m3u8/?url=ep2code',
+      'https://jx.com/m3u8/?url=ep3code',
+      'https://jx.com/m3u8/?url=l2ep1',
+      'https://jx.com/m3u8/?url=l2ep2',
+    ],
+    '切线路后新容器里的 12 集按线路顺序追加在后面（=「线路1的1-12、线路2的1-12」）',
+  );
+});
+
+test('LIVE 桥 · #395 媒体元素不过可见性滤（隐藏的 audio/iframe 仍收 —— 播放器可能藏起来播）', () => {
+  const b = runBridge({
+    baseURI: 'https://v.com/p/',
+    elems: [mkEl('audio', 'https://cdn.com/a1.mp3', { hidden: true })],
+  });
+  assert.equal(b.msgs.length, 1, 'vis() 只用于集按钮通路，video/audio/iframe/source/embed 不受影响');
+  assert.equal(b.msgs[0]!.yueduLiveMedia!.cur, 'https://cdn.com/a1.mp3');
 });

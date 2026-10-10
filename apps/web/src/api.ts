@@ -74,6 +74,30 @@ export async function getEngines(): Promise<EngineInfo[]> {
   return r.json();
 }
 
+/** `#394` 二级解析结果（服务端 `media-resolve.ts` 的 JSON） */
+export interface MediaResolveResult {
+  ok: boolean;
+  /** ok=true ⇒ 可播直链（可能就是原地址）；ok=false 恒空串 */
+  url: string;
+  format?: string;
+  alternatives?: string[];
+  headers?: Record<string, string>;
+  kind: 'direct' | 'page' | 'none';
+  reason?: string;
+}
+
+/**
+ * `#394` **解析云二级解析**：把解析页 URL（如 AGE 选集的 `jx…:8443/m3u8/?url=…`）
+ * 换成可播直链。`ok:false` 是**业务结果**不是网络错误（服务端恒回 200）。
+ */
+export async function resolveMediaPage(u: string): Promise<MediaResolveResult> {
+  const r = await fetch(`${BASE}/media-resolve?u=${encodeURIComponent(u)}`);
+  const j = (await r.json().catch(() => null)) as MediaResolveResult | null;
+  if (!j) return { ok: false, url: '', kind: 'none', reason: `HTTP_${r.status}` };
+  return j;
+}
+
+
 export interface SourcesPayload {
   sources: SourceInfo[];
   /** 被界面删掉、磁盘上仍有文件的源 id（可「恢复已删除」一键还原） */

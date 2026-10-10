@@ -124,3 +124,24 @@ query 歧义）。
   锁：core 5/5（全走 worker 通道）· engine-rss 9/9。
 - **全量**：core 657 · legado 223 · rss 91 · facade 75 · web 422+6 · typecheck 0 · check:docs 0。
   bundle + web dist 均重建 ⇒ **需重启 3000 / 刷新**。
+
+## 第三十三批（`#394`~`#395`）：解析云二级解析 · LIVE 桥可见性过滤
+
+> 完整论证见 [done-index §AK](../archive/backlog-done-index.md)；此处只留结论。
+
+- **`#394` `/api/media-resolve`**（用户实测 AGE：嗅探出的 60 集全部 `manifestParsingError`）。
+  根因：选集 href = `jx…:8443/m3u8/?url=…` 是**解析云播放器页面**（HTML），路径 `/m3u8/`
+  骗过「像媒体」判据 ⇒ 被当直链喂了 hls.js。jx 页是服务端渲染的，真直链就在源码里
+  ⇒ 新模块 `media-resolve.ts`（不抛契约 + fetch 注入）：直链零网络直返 → 抓页 → 媒体
+  Content-Type 直取 → HTML 跑 core `mediaFromRaw` → 否则 `ok:false`+原因。index.ts 薄接线。
+- **core 顺带修**：`collectMediaCandidates` ② 号桶把 `src="…/hls.min.js"` 当媒体（`hls`
+  提示词误伤脚本 URL，AGE 页实测会取错候选[0]）⇒ `.js/.css` 值跳过 + `mediaFromRaw`
+  门槛再拦一道。core media-extract 13/13 无回归。
+- **前端**（`stores/player.ts`）：direct 模式 `resolve`/`openDirect` 初始地址/`followDirect`
+  对非直链扩展名地址先二级解析（seq 防竞态；结果回写 payload 防重复解析）。
+- **`#395` LIVE 桥 `vis()`**：② 号通路跳过 `display:none` 容器 ⇒ 初始只收**当前线路**
+  1-12（有序），页内切线路后 1200ms 轮询**按序追加**（=「线路1的1-12、线路2的1-12」）；
+  媒体元素（video/audio/iframe）不过滤。锁 13/13。
+- **验证**：media-resolve 锁 5/5 · 真实 jx 链接活体 ⇒ `vip.ffzy-plays.com/…/index.m3u8` ·
+  冒烟 6/6（临时实例 3941）· server/core tsc 0 · vue-tsc 0 · core 658 · web 425。
+  bundle（3/3 补丁）+ web dist 均重建 ⇒ **需重启 3000 / 刷新**。

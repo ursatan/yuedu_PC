@@ -795,3 +795,58 @@ query 歧义）。
 - **「那除了需要 cookie 的，能不能都用 RSS 那种？」** 本次就是这么落地的：
   `java.startBrowser`（给人看 / 拿密钥 / 点导入）+ 源内联 data: 页 ⇒ **应用内**；`startBrowserAwait` + 登录页型 ⇒ 真浏览器。
   两种都在界面上给了出口（内置浏览器里有「本机 ↗」；窗口区里有「内置浏览器打开」）。
+
+## §AK · `#394`~`#395`（2026-10-11 第三十三批）：解析云二级解析 · LIVE 桥可见性过滤
+
+### 缺陷背景（用户实测 AGE动漫《灵笼 第二季》）
+换集已正常（`#391`），但**嗅探功能异常**：选集列表 60 集**全部无法播放**
+（`networkError/manifestParsingError`）；每条线路只有 12 集；列表顺序乱（每条线路各自从
+「第01集」重排）。取证：
+- AGE `ruleContent` 的 `@js:` 合成页里，选集 href 全是
+  `https://jx.ejtsyc.com:8443/m3u8/?url=<epCode>` —— **解析云（jx）播放器页面**，
+  路径带 `/m3u8/` 骗过「像媒体」判据（`MEDIA_HINT_RE`）⇒ 播放器 `loadSource` 一个 HTML 页
+  ⇒ `manifestParsingError`。链接本身没抓错，**类型是解析页、不是媒体流**。
+- **能二级解析**（实测）：jx 页是**服务端渲染**的，真直链就写在源码里
+  （`var Vurl = 'https://vip.ffzy-plays.com/…/index.m3u8';`），抓一遍页面跑 core
+  `mediaFromRaw` 即可提出 —— 不需要浏览器。
+- 嗅探范围 = **整页**：合成页把所有线路的选集容器都渲染在 DOM（非当前线路
+  `display:none`）⇒ LIVE 桥 ② 号通路把 5 线路×12 集全收（60 条）。
+
+### ① `#394` 服务端二级解析：`GET /api/media-resolve`
+- `apps/server/src/media-resolve.ts`（**契约：任何输入都不抛**，对齐 `resolveLocalBookFile`）：
+  `MEDIA_EXT_RE` 直链零网络直返（`kind:'direct'`）→ 抓页（桌面 UA，20s）→ 响应本身是媒体
+  Content-Type ⇒ 最终 URL 即直链 → HTML ⇒ `mediaFromRaw(text, 最终URL)`（唯一实现）→
+  都不中 ⇒ `ok:false` + 人读原因。fetch 注入（单测不联网）。index.ts 只做薄接线。
+- **顺带挖出并修掉 core 真缺陷**：`collectMediaCandidates` ② 号桶把
+  `src="…/hls.min.js"` 当媒体候选（`hls` 提示词误伤脚本 URL；AGE jx 页里 hls.min.js 的
+  `<script>` 排在 `var Vurl` 之前 ⇒ 候选[0] 是脚本地址 —— **单测 fixture 立刻抓到**）。
+  修：② 号桶值以 `.js/.css` 结尾跳过 + `mediaFromRaw` 门槛再拦一道（⑤ 号兜底放进来的
+  脚本资源同样能骗过提示词）。core media-extract 13/13 无回归。
+- **前端接入**（`stores/player.ts`，判据 `MEDIA_EXT_RE` 走窄子路径）：
+  `resolve()` direct 分支非直链扩展名 ⇒ `/api/media-resolve`（结果回写 payload，同集不二次解析）；
+  `openDirect` 初始地址 / `followDirect` 桥报地址同理（seq 防竞态，关窗/换集作废在途回填）。
+- **锁**：`apps/server/src/__tests__/media-resolve.test.ts` 5/5（脏输入不抛 · 直链零网络 ·
+  媒体 Content-Type · AGE jx 页形态提真直链 · 无候选页/4xx）。
+- **真链活体 + 冒烟 6/6**（`tmp/smoke-394-resolve.mjs`，临时实例 3941）：
+  真实 jx 链接 ⇒ `https://vip.ffzy-plays.com/20261005/59106_9a4e19be/index.m3u8`（m3u8）。
+
+### ② `#395` LIVE 桥可见性过滤：只嗅当前线路、按线路顺序累积
+- `buildLiveMediaBridge` ② 号通路（集按钮/链接）加 `vis(el)`
+  （offsetWidth/offsetHeight/getClientRects 三件套任一非零；异常放行）——
+  `display:none` 的其它线路容器整棵跳过 ⇒ **初始只收当前线路 1-12（页内顺序天然有序）**；
+  用户点另一线路 tab 后 1200ms 轮询把新容器 12 集**按序追加**（seen 累积去重）
+  ⇒ 「线路1的1-12、线路2的1-12」，正是用户要的两种形态各取一半。
+- ⚠️ ① 号媒体元素（video/audio/iframe/source/embed）**不做可见性过滤**（音频播放器常
+  width=0 藏起来播）。⚠️ cur 取首个候选 = 播放 iframe 的 src（线路0 第1集）⇒ 打开即定位当前集。
+- **锁**：`html-live-bridge.test.ts` 13/13（新增 AGE 形态两条：隐藏容器不收+切线路按序追加 ·
+  媒体元素不过滤）。
+
+### ③ 回答用户的原问
+- **「嗅探的是什么类型链接？」** jx 解析云的**播放器页面**（HTML），不是 m3u8 流；
+  「不能播」的根因是把它当直链喂了 hls.js —— `#394` 后先二级解析成真直链再播。
+- **「对整页嗅探还是每条线路？」** 整页（静态扫描不知道「当前线路」）；
+  `#395` 用可见性过滤等价实现「只嗅探当前线路」。
+- **「60 集为什么是乱的？」** DOM 顺序 = 线路1的1-12、线路2的1-12……每条线路都从
+  「第01集」重排，列表又是纯集名 ⇒ 看起来乱序重名。
+- **「能不能只嗅当前线路 12 集 / 按线路排列？」** 能，两样都做了（初始 12 条有序；
+  切线路后按序追加）。
