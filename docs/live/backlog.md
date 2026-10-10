@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#381`**（`#308`~`#380` 已登记）· **下一个可用决断号 = `D11`**。
+> **下一个可用号 = `#383`**（`#308`~`#382` 已登记）· **下一个可用决断号 = `D11`**。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -31,7 +31,7 @@
 ## 1. 当前主线
 
 **Phase 1~~8 + `#263` + `#299` 全部交付**；用户拍板顺序见 §8（不重复，防漂移）。
-★ 10-09/10 近几批（`#367`~`#380`）服务端有改 ⇒ **需重启 3000**。详见 logs。
+★ 10-09/10 近几批（`#367`~`#382`）服务端有改 ⇒ **需重启 3000**。详见 logs。
 
 ---
 
@@ -53,8 +53,11 @@
 | **`#151`** | **`#83` 站点挑战自动升级**：gatekeeper（包子）= SHA-256 PoW，引擎全自动解证；得间 = 腾讯 WAF，**挂起等源修复**（wechat 接口被锁） | ◐ 余半挂起 |
 | **`#379`** | bzmanga 全家取证：正文 403 = gatekeeper 同款已自动解（真引擎 200）；图片失败 = 源站 CDN 全失效（边缘 ECONNREFUSED + bzmh.net ENOTFOUND），等源站 | ✅ |
 | **`#380`** | **worker 规则桥缺预置内容**：`@js:` 不先 `java.setContent` 直接 `java.getElements` ⇒ 空内容求值恒空（包子漫画（优）正文 0 段）。上游 = `bindings["java"]=this` 读实例 content。修：bindings 挂 `__yueduRuleContent` 下发、worker 预置；真引擎 0→17 段 ×2 源 | ✅ |
+| **`#381`** | **rss jsLib 预下载（prime）**：求值面 jsLib 下载器是 curl 子进程（EBUSY 恒败）⇒ `Get`/`Reload` 未定义。修：`primeJsLib` 挂 `prepare()` 六入口公共第一步，异步预下载进 `jsLibCache`；真引擎 `Get` 可求值 | ✅ |
+| **`#382`** | **URL 中缀 `@js:` 不求值**：上游 `analyzeJs` = `JS_PATTERN` **全文扫描**（`Movieffm@js:`…`` 触发、前缀丢弃）；本仓只认开头 ⇒ 整条被当 URL ⇒ URL 非法。修：core `applyUrlRuleJs` 唯一实现（`@result` 拼接/多段连排），rss `buildFeedRequest` 接线 | ✅ |
 
 > 已归因/已交付：`#150`（分段基线 479 样本）· `#194`（假死=事件循环阻塞）· `#198`（真元凶 rmSync）· `#199` —— 提交号与全文见 done-index §G。
+> ⬜ `#383`（候选）：legado 引擎 URL 构造仍是 startsWith 判据 —— `#382` 同款中缀形态，接 core `applyUrlRuleJs`。
 
 
 
@@ -72,22 +75,22 @@
 
 | 编号 | 任务 | 状态 |
 |-|-|-|
-| **`#217`/`#228`** | 本地书 `bookUrl`/`originName` 一致性 + 重开取正文 500（`originName` 被 PUT 冲空）★ 见 [`notes-local-book.md`](notes-local-book.md) | ✅ |
+| **`#217`/`#228`** | 本地书 `bookUrl`/`originName` 一致性 + 重开取正文 500 ⇒ 见 [`notes-local-book.md`](notes-local-book.md) | ✅ |
 | **`#315`** | 登录**执行流程**共享件下沉 core（`login-flow.ts`：早退/表单闸门/拼脚本/错误定性），两引擎接线 | ✅ 本轮 |
 | **`#316`** | `apps/server` `webdav-sync` 用例在 `pnpm -r test` **并行**下抖动；单独跑 **12/12** | ⬜ 待办 |
-| **`#320`~`#328`** | 已结案/定案：**判例**（摄影图库·七猫·91视频·影视聚合 / 24凹凸反爬 / 麻豆翻页）· **引擎修**（payload 裁剪丢 description · 饭团 iframe 跨源通路桥 · RSS `,{options}` 尾巴 url-prep 唯一实现）· 暂不做（jsoup 伪类 6）⇒ 见 done-index §L/§M | ✅ 10-07/08 |
-| **`#331`** | `source.putConcurrent(v)` = `updateConcurrentRate(getKey(), v)`（运行期改限频，BaseSource.kt:401；旧注「callBackJs 书架刷新」系误记）。core 新增 + 两引擎源桩 + worker RPC 接线 | ✅ 本轮 |
+| **`#320`~`#328`** | 已结案/定案（判例 3 · 引擎修 3 · 暂不做 1）⇒ 见 done-index §L/§M | ✅ 10-07/08 |
+| **`#331`** | `source.putConcurrent(v)` = `updateConcurrentRate`（运行期改限频，BaseSource.kt:401）；core 新增 + 两引擎桩 + worker RPC 接线 | ✅ 本轮 |
 | **`#332`** | 双栈 DNS + IPv6 出口不通 ⇒ undici 整体 10s 超时；`--no-network-family-autoselection` 后 3s 通；**用户侧**未修 | ⬜ |
-| **`#333`~`#347`**（除 `#342`） | 已交付归档（jsoup 仿真 · 正文 4xx 闸门 · jsLib 三形态 · RSS 媒体分支 · lofter 登录框 · 页内导航 · 判例 4）⇒ 见 done-index §M/§N | ✅ 10-08 |
+| **`#333`~`#347`**（除 `#342`） | 已交付归档（jsoup 仿真 · 4xx 闸门 · jsLib 三形态 · RSS 媒体 · lofter 登录框 · 页内导航 · 判例）⇒ 见 done-index §M/§N | ✅ 10-08 |
 | **`#342`** | 苹果MCS·影视小说聚合正文「暂无播放源」—— 取证 ruleContent/播放源解析 | ✅ 由 **`#360`** 结案 |
-| **`#348`~`#353`** | 已交付归档（凹凸吧源规则自错 · 撤 `#345` 装饰期改写 · 桥回路 · 导入预览三分类 · m3u8 嗅探化）⇒ 见 done-index §N/§O | ✅ 10-08 |
-| **`#354`** | **qyyuapi 五源能力缺口**：jsLib 映射表 ⇒ `Get` 未定义；common.js 依赖 `java.ajaxTestAll`+解构+混淆 sortUrl ⇒ 分类退化 RULE_PARSE。见 done-index §N | ⬜ 待办 |
-| **`#364`~`#366`** | 已交付归档（沙箱 storage 垫片 · 新建源补 RSS · RSS 卡片直达+打开居中）⇒ 见 [done-index §P](../archive/backlog-done-index.md) / [logs](../logs/agent-changelog-2026-10-09.md) | ✅ 10-09 |
-| **`#372`~`#374`** | 已交付归档（TLS AIA 链补全 · hub 120s 总超时闸 · 嗅探播放融合三路：直链候选/选集会话/NAV 页内嗅探）⇒ 见 [done-index §R](../archive/backlog-done-index.md) / [logs 第十一批](../logs/agent-changelog-2026-10-09-2.md) | ✅ 10-09 |
-| **`#375`~`#376`** | 已交付归档（源仓库「生成」双缺陷：NET 桥相对 URL + CORS 预检特例；LIVE 媒体观察桥：页内切集跟随 + direct 选集列表）⇒ 见 [done-index §S](../archive/backlog-done-index.md) / [logs 第十二批](../logs/agent-changelog-2026-10-09-3.md) | ✅ 10-09 |
-| **`#355`~`#363`** | 已交付归档（嗅探 dock · RSS 直达 · 导入自动关闭 · AGE Referer · 源变量 UI · MCS `typeof result` · `java.connect`/`md5Encode16` · 切 sourceId）⇒ 见 [done-index §O](../archive/backlog-done-index.md) / [logs 第 4 册](../logs/agent-changelog-2026-10-08-4.md) | ✅ 10-08 |
-| **`#377`** | 已交付归档三件（① 浮层落到父页可见带内：壳层 CSS + 视口偏移桥；② 播放列表整表：LIVE 桥扫集按钮/链接；③ 百草露 AIA：**递归追链 + `ca` 带回系统根**）⇒ 见 [done-index §T](../archive/backlog-done-index.md) / [logs 第十三批](../logs/agent-changelog-2026-10-09-4.md) | ✅ 10-09 |
-| **`#378`** | 已交付归档（`/api/proxy` **上游 4xx 透传真实状态码**、5xx 仍 502；旧「≥400 一律 502」= 把「上游拒绝」伪装成「中介故障」⇒ momoa.cc.cd「测试版」卡片直连 GitHub API 限流 403 曾显示成「HTTP 502」）⇒ 见 [done-index §U](../archive/backlog-done-index.md) / [logs 第十四批](../logs/agent-changelog-2026-10-09-5.md) | ✅ 10-09 |
+| **`#348`~`#353`** | 已交付归档（凹凸吧自错 · 撤 `#345` · 桥回路 · 导入预览 · m3u8 嗅探）⇒ 见 done-index §N/§O | ✅ 10-08 |
+| **`#354`** | **qyyuapi 五源能力缺口**：引擎面已修（`#381` prime + `#382` 中缀 @js:）；剩余 = 混淆 sortUrl.js **登录态依赖**（loginUrl.js 在上游共享作用域定义 `cache_api`，五源需先登录选线路）+ qyyuapi 本机网络不稳。`source.getLoginInfoMap()` L1/worker 通路探针已验证正常 | ⬜ 等登录链路/拍板 |
+| **`#364`~`#366`** | 已交付归档（storage 垫片 · 新建源补 RSS · RSS 卡片直达）⇒ 见 done-index §P / logs | ✅ 10-09 |
+| **`#372`~`#374`** | 已交付归档（TLS AIA 补全 · hub 120s 闸 · 嗅探播放融合三路）⇒ 见 done-index §R / logs 第十一批 | ✅ 10-09 |
+| **`#375`~`#376`** | 已交付归档（源仓库生成双缺陷 · LIVE 媒体观察桥）⇒ 见 done-index §S / logs 第十二批 | ✅ 10-09 |
+| **`#355`~`#363`** | 已交付归档（嗅探 dock · RSS 直达 · AGE Referer · 源变量 UI · `java.connect` 等 8 件）⇒ 见 done-index §O / logs 第 4 册 | ✅ 10-08 |
+| **`#377`** | 已交付归档三件（浮层视口偏移桥 · LIVE 播放列表整表 · AIA 递归追链）⇒ 见 done-index §T / logs 第十三批 | ✅ 10-09 |
+| **`#378`** | 已交付归档（`/api/proxy` 上游 4xx 透传真实状态码，5xx 仍 502；旧「≥400 一律 502」把上游拒绝伪装成中介故障）⇒ 见 done-index §U / logs 第十四批 | ✅ 10-09 |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
@@ -109,7 +112,7 @@
 
 ## 8. 下一批顺序
 
-→ **用户拍板：`#151` 得间半挂起（等源修复）· `#315` ✅**；下一步候选 `#316`/`#332`/`#354`（支线 `#308`~`#380` ✅）
+→ **用户拍板：`#151` 得间半挂起（等源修复）· `#315` ✅ · `#316` 留观察 · `#332` 用户侧无需动作**；下一步候选 `#354`（引擎面已修，剩登录链路；支线 `#308`~`#382` ✅）
 
 ---
 

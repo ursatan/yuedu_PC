@@ -161,3 +161,10 @@ LoginUiV2 只有 legado 有（rss 语料 0 例，rss 侧「暂不支持」告警
 - **`#379`**：正文 403 = gatekeeper 已自动解（真引擎 200）；图片失败 = 源站 CDN 全失效（bzcdn 边缘 ECONNREFUSED + bzmh.net ENOTFOUND），等源站；腾讯漫画偶发 window is not defined = 站点风控插页，重试自愈。
 - **`#380`**：worker 规则桥缺预置内容 ⇒ `@js:` 不先 setContent 直接 `java.getElements` 恒空（包子漫画（优）正文 0 段）。修：`bindings()` 挂 `__yueduRuleContent`、worker 弹出预置 `ruleState.content`。
 - **验证**：新锁 4 条；三包 typecheck 0 错；core 640/640 · legado 219/219 · rss 84/84；bundle 3/3；真引擎 0→17 段 ×2 源。**改 core ⇒ 重启 3000**。回主线：候选 `#316`/`#332`/`#354`。
+
+## 第二十四批（10-10 下午）：`#381` rss jsLib prime + `#382` URL 中缀 `@js:` 全文扫描
+
+- **`#381`**：rss 求值面 jsLib 下载器是 curl 子进程（本机 EBUSY 恒败）⇒ qyyuapi 五源 `Get`/`Reload` 未定义。修：`primeJsLib` 挂 `prepare()` 六入口公共第一步，`ctx.http.request` 异步预下载进 `jsLibCache`（中文路径 encodeURI；失败 warnOnce 留痕）。
+- **`#382`**：上游 `AnalyzeUrl.analyzeJs` 用 `JS_PATTERN` **全文扫描**（`Movieffm@js:`…`` 中缀形态触发、JS 结果整体替换、前缀 `@result` 回填）；本仓 `jsPrefixOf` 只认开头 ⇒ 整条被当 URL ⇒ URL 非法。修：core `url-prep.ts` 唯一实现 `applyUrlRuleJs`，rss `buildFeedRequest` 接线、`jsPrefixOf` 删除；legado 引擎同款留 `#383`。
+- **`#354` 取证链**：prime 后逐层推进 `Get is not defined` → `JSON.parse('')`（未设源变量，上游同）→ `URL 非法`（#382 暴露）→ 跑进混淆 sortUrl.js 报 getLoginInfoMap of undefined。探针证 worker sourceCall / L1 嵌套 eval 通路均正常 ⇒ 剩余 = 脚本内部登录态依赖（cache_api 共享作用域）+ qyyuapi 本机网络不稳。
+- **验证**：新锁 8 条；三包 typecheck 0 错；core 643/643 · rss 89/89；bundle 3/3；真引擎 3234 临时实例取证如上。⚠️ `url-prep.test.ts` CRLF 文件被 heredoc 翻转（numstat 165/139 暴露）⇒ 按原行尾转回。**改 core ⇒ 重启 3000**。回主线：`#354`（引擎面已修，剩登录链路）。
