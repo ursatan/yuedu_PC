@@ -67,6 +67,7 @@ import {
 import { recordTruncatedFetch } from './truncated-log';
 // `#372`：TLS 证书链 AIA 自动补全（缺中间证书的站点，浏览器能开、Node 默认打不开）
 import { CHAIN_INCOMPLETE_TLS_CODES, aiaAgentFor, cachedAiaAgent } from './tls-aia';
+import { parseGatekeeperCfg, parseGatekeeperGuide, solveGatekeeperPow } from './gatekeeper';
 
 /**
  * 网络错误 → 可读原因（#85 错误分级）。
@@ -550,6 +551,119 @@ export function guardV2Enabled(): boolean {
   return (process.env.YUEDU_GUARD_V2 ?? '1') !== '0';
 }
 
+/**
+ * ★ `#151`：gatekeeper 站点挑战的**自动解证**（403 + JSON `challenge_required` ⇒ PoW ⇒ 重试原请求一次）。
+ *
+ * 挑战形态与解法见 `./gatekeeper.ts` 头注释（2026-10-10 对 `cn.baozimhcn.com` 实测取证，
+ * Node 侧全自动通过、总耗时 ~1s；「腾讯云 WAF 403 硬拦截页」如得间 `wechat.idejian.com`
+ * **没有**放行通路，不触发本流程，原样返回）。
+ *
+ * 设计要点：
+ * - 解证期间的 3 个子请求用 `fetchOnce` **直连**（不走闸门）——本函数运行在 request 的
+ *   lease 槽位**之内**，再 acquire 会自己等自己（死锁/白排队）。同站 3 个小请求、
+ *   每个带 12s 超时 + 受外部 signal 约束，不构成护栏要防的刷量形态。
+ * - cookie：局部 jar = 调用方拼好的 Cookie 头起底 ⊕ 解证全程 Set-Cookie；解证通过后
+ *   用**合并后的 jar** 重试原请求，并把全部 Set-Cookie 合并进重试响应的 `set-cookie`
+ *   ⇒ 上层 `harvestCookies` 把「放行 cookie」自然回收进源 jar（下次请求不用再解）。
+ * - 任何一步失败 ⇒ `warnOnce` 留痕（铁律 3）+ **原 403 响应原样返回**——不吞错、
+ *   不伪装成功，上层报错链路照旧（该报 `RULE_PARSE` 还是 `NETWORK` 照旧）。
+ */
+async function maybeSolveGatekeeper(
+  url: string,
+  resp: HttpResponse,
+  opts: HttpRequestOptions,
+  signal: AbortSignal,
+): Promise<HttpResponse> {
+  if (resp.status !== 403 || opts.responseType === 'arraybuffer') return resp;
+  const text = typeof resp.body === 'string' ? resp.body : Buffer.from(resp.body).toString('utf-8');
+  const guideUrl = parseGatekeeperGuide(resp.status, resp.headers['content-type'], text);
+  if (!guideUrl) return resp; // 别的 403（含 WAF 硬拦截页）与本法无关
+
+  const origin = new URL(url).origin;
+  const host = new URL(url).host;
+  const fail = (msg: string): HttpResponse => {
+    warnOnce(`gk:${host}`, `挑战未通过（原 403 原样返回）：${msg}`);
+    return resp;
+  };
+  try {
+    // 局部 cookie jar：底 = 调用方已拼的 Cookie 头；增量 = 解证全程 Set-Cookie
+    const jar = new Map<string, string>();
+    const initCookie = String(opts.headers?.['Cookie'] ?? opts.headers?.['cookie'] ?? '');
+    for (const kv of initCookie.split(';')) {
+      const i = kv.indexOf('=');
+      if (i > 0) jar.set(kv.slice(0, i).trim(), kv.slice(i + 1).trim());
+    }
+    const absorbed: string[] = [];
+    const absorb = (setCookie: string | undefined) => {
+      if (!setCookie) return;
+      for (const sc of setCookie.split('\n')) {
+        absorbed.push(sc);
+        const pair = sc.split(';')[0] ?? '';
+        const i = pair.indexOf('=');
+        if (i > 0) jar.set(pair.slice(0, i).trim(), pair.slice(i + 1).trim());
+      }
+    };
+    const cookieHeader = () => [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+    const subSignal = () => AbortSignal.any([signal, AbortSignal.timeout(12000)]);
+
+    // ① GET 挑战页（种下初始绑定 cookie + 内联求解配置）
+    const pageUrl = new URL(guideUrl, origin).toString();
+    const pageResp = await fetchOnce(pageUrl, { method: 'GET', headers: { ...opts.headers, Cookie: cookieHeader() } }, subSignal());
+    absorb(pageResp.headers['set-cookie']);
+    if (pageResp.status !== 200) return fail(`挑战页 ${pageResp.status}`);
+    const pageText = typeof pageResp.body === 'string' ? pageResp.body : Buffer.from(pageResp.body).toString('utf-8');
+    const cfg = parseGatekeeperCfg(pageText);
+    if (!cfg) return fail('挑战页里解析不出求解配置（形态可能已变）');
+
+    // ② 本地解 PoW（同步 SHA-256，16bit 实测 <1s）
+    const pow = solveGatekeeperPow(cfg);
+    if (!pow) return fail(`PoW ${cfg.difficultyBits}bit 未在预算内解出`);
+
+    // ③ POST verify —— ★ 必须带 same-origin 的 Origin + Referer（缺 ⇒ binding_mismatch，实测）
+    const verifyUrl = new URL(cfg.verifyUrl, origin).toString();
+    const vResp = await fetchOnce(
+      verifyUrl,
+      {
+        method: 'POST',
+        headers: {
+          ...opts.headers,
+          Cookie: cookieHeader(),
+          'Content-Type': 'application/json',
+          Origin: origin,
+          Referer: pageUrl,
+        },
+        body: JSON.stringify({ challenge_id: cfg.challengeId, ticket: cfg.ticket, nonce: pow.nonce }),
+      },
+      subSignal(),
+    );
+    absorb(vResp.headers['set-cookie']);
+    const vText = typeof vResp.body === 'string' ? vResp.body : Buffer.from(vResp.body).toString('utf-8');
+    let verdict: { status?: string } = {};
+    try {
+      verdict = JSON.parse(vText) as { status?: string };
+    } catch {
+      /* 保持空 verdict ⇒ 走失败分支 */
+    }
+    if (vResp.status !== 200 || verdict.status !== 'passed') {
+      return fail(`verify ${vResp.status} ${vText.slice(0, 80)}`);
+    }
+
+    // ④ 用合并后的 cookie 重试**原请求**一次
+    const retryResp = await fetchOnce(url, { ...opts, headers: { ...opts.headers, Cookie: cookieHeader() } }, subSignal());
+    if (retryResp.status === 403) return fail('重试原请求仍 403');
+    const extra = absorbed.join('\n');
+    if (extra) {
+      retryResp.headers['set-cookie'] = retryResp.headers['set-cookie']
+        ? `${retryResp.headers['set-cookie']}\n${extra}`
+        : extra;
+    }
+    warnOnce(`gk:${host}`, `PoW ${pow.attempts} 次通过，自动重试 ⇒ ${retryResp.status}`);
+    return retryResp;
+  } catch (e) {
+    return fail(`解证流程异常：${String((e as Error)?.message ?? e).slice(0, 120)}`);
+  }
+}
+
 export function createHttpClient(
   _defaultHeaders: Record<string, string> = {},
   scopeOpts: HttpClientScopeOptions = {},
@@ -614,7 +728,9 @@ export function createHttpClient(
             if (attempt > 1) netStats.retryRecovered++;
             // `#200`：成功 ⇒ 清零该域名的连续失败计数（熔断器恢复）
             noteTrafficResult(host, { ok: true });
-            return out;
+            // ★ `#151`：gatekeeper 挑战自动解证（403+JSON `challenge_required` ⇒ PoW ⇒ 重试一次）；
+            //   非 403 / 非该形态的响应原样透传（见 maybeSolveGatekeeper 头注释）
+            return await maybeSolveGatekeeper(url, out, opts, controller.signal);
           } catch (e) {
             // 网络失败必须**带上可读原因**（别让上层只看到 `fetch failed`）——见 describeNetworkError 注释
             const reason = describeNetworkError(e, timeoutMs);
@@ -709,3 +825,10 @@ export { harvestHosts, hostMatches, pickLoginCookies } from './login-hosts';
 export type { HarvestCookie } from './login-hosts';
 export { recordTruncatedFetch, takeTruncatedSince, truncatedMark, __resetTruncatedLogForTest } from './truncated-log';
 export type { TruncatedFetch } from './truncated-log';
+export {
+  leadingZeroBits,
+  parseGatekeeperCfg,
+  parseGatekeeperGuide,
+  solveGatekeeperPow,
+} from './gatekeeper';
+export type { GatekeeperCfg, GatekeeperGuide, GatekeeperPow } from './gatekeeper';
