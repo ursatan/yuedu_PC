@@ -24,11 +24,11 @@
 
 ### 数据 / 契约
 - 类型放 `@yuedu/core/contract`；源唯一键 id=bookSourceUrl 规范化；RSS 站点在 `sourceUrl`（#369 双读）。
-- 本地书：originName 判据唯一实现 `normalizeLocalBookOriginName`；主键 = 契约层 `localBookUrlOf`；MOBI 头偏移相对 record0；UMD 标题长度×2、正文 zlib；PDF 章排在 isComic 前。
-- ★★★ 同一 id 可在列表出现多次 ⇒ 勾选状态存**行下标**、不存 id、不存反集（#351）；等价判据 = sameSourceRaw（键名升序）。
-- ★★★ RSS sortUrl 是分类表（`名::url`）；订阅源正文=完整 HTML 走 iframe srcdoc；`{options}` 尾巴必须生效（core url-prep）。
-- ★★ 代理：referer 阶梯 [headerRef,srcSite,explicit,asset]；蓝奏云类 UA 分流 ⇒ 400 补桌面 UA；限流读 `x-ratelimit-remaining` 不看码；proxy 4xx 透传 5xx→502。
-- ★★ 前端从 core index 导入运行时值会把 node:fs/undici 拉进 bundle ⇒ 走零依赖叶子 + 窄子路径（`@yuedu/core/media-shape`）。
+- 本地书：originName 判据唯一实现 `normalizeLocalBookOriginName`；主键 = 契约层 `localBookUrlOf`；MOBI 偏移相对 record0；UMD 标题长度×2、正文 zlib；PDF 章排在 isComic 前。
+- ★★★ 同一 id 可在列表出现多次 ⇒ 勾选存**行下标**、不存 id、不存反集（#351）；等价判据 = sameSourceRaw（键名升序）。
+- ★★★ RSS sortUrl 是分类表（`名::url`）；订阅源正文=完整 HTML 走 iframe srcdoc；`{options}` 尾巴必须生效。
+- ★★ 代理：referer 阶梯；蓝奏云类 UA 分流 ⇒ 400 补桌面 UA；限流读 `x-ratelimit-remaining`；proxy 4xx 透传 5xx→502。
+- ★★ 前端从 core index 导入运行时值会把 node 模块拉进 bundle ⇒ 走零依赖叶子 + 窄子路径（`@yuedu/core/media-shape`）。
 
 ### 媒体 / 嗅探（#352/#376/#377/#394/#395）
 - ★★★ html+media 并存契约；bodySelfPlaying（自带 hls/iframe）不嗅探；前端禁自动跳播放器（嗅探条→openDirect）。
@@ -50,7 +50,7 @@
 
 ### 探针 / 环境
 - ★★★ 探针禁并行；别用假值验真机制；同源宿主页+iframe 最省事（宿主 .html 放 dist/）；选择器限定容器；srcdoc iframe = OOPIF 独立 target（#375）。
-- ★★ 双栈 IPv6 黑洞（#332 已修 dispatcher）；沙箱起不了 Electron（#209 验证阶梯）；本机 L1 java.ajax 恒空=环境。
+- ★★ 沙箱限制：起不了 Electron（#209 验证阶梯）、拦批量删除；L1 java.ajax 恒空=环境非缺陷。
 
 ## 索引
-`docs/live/agent-notes.md` → 14 个 notes-* · `memory/topics/` 主题长文 · 技能：legado-source-triage · yuedu-ui-probe · yuedu-batch-baseline · legado-entity-contract · numbered-backlog-workflow · tool-echo-integrity。
+`docs/live/agent-notes.md` → 14 个 notes-* · `memory/topics/` 主题长文 · 技能：legado-source-triage · yuedu-ui-probe · yuedu-batch-baseline。
