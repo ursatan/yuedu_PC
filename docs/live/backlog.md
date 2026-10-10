@@ -4,7 +4,7 @@
 >
 > **下一个可用号 = `#379`**（`#308`~`#378` 已登记）· **下一个可用决断号 = `D11`**。
 >
-> ★ 已瘦身**四轮**（`#185`/`#216`/`#263` 等）；口径 = 目标 4500、**容忍 5000**。**条目未删** —— 原文在
+> ★ 已瘦身**四轮**（`#185`/`#216`/`#263` 等）；口径 = 目标 4500、**容忍 5000**。条目未删 —— 原文在
 > [done-index](../archive/backlog-done-index.md) 与 [full-20261006](../archive/backlog-full-20261006.md)。
 
 ---
@@ -51,7 +51,7 @@
 
 | 编号         | 任务                                                                         | 状态               |
 |-|-|-|
-| **`#151`** | **`#83` 站点挑战自动升级浏览器**（`var seqid=` 网关：得间/包子漫画）—— 全仓无 challenge 实现（已核实） | ⬜ 待办（**挂起**，投入大） |
+| **`#151`** | **`#83` 站点挑战自动升级**：gatekeeper（包子）= SHA-256 PoW，引擎全自动解证（`gatekeeper.ts`+接线+7 锁）；得间 = 腾讯 WAF/TencentCaptcha，须弹真 Chromium 滑块，⬜ | ◐ 半交付 |
 
 > 已归因/已交付：`#150`（分段基线 479 样本）· `#194`（假死=事件循环阻塞）· `#198`（真元凶 rmSync）· `#199` —— **提交号与全文见 [done-index](../archive/backlog-done-index.md) §G**。
 
@@ -77,11 +77,11 @@
 | **`#316`** | `apps/server` `webdav-sync` 用例在 `pnpm -r test` **并行**下抖动；单独跑 **12/12** | ⬜ 待办 |
 | **`#320`~`#328`** | 已结案/定案：**判例**（摄影图库·七猫·91视频·影视聚合 / 24凹凸反爬 / 麻豆翻页）· **引擎修**（payload 裁剪丢 description · 饭团 iframe 跨源通路桥 · RSS `,{options}` 尾巴 url-prep 唯一实现）· 暂不做（jsoup 伪类 6）⇒ 见 done-index §L/§M | ✅ 10-07/08 |
 | **`#331`** | 上游脚本 API `source.putConcurrent(v)` 未实现（语料 2 例；本仓不触发） | ⬜ 待办 |
-| **`#332`** | 双栈 DNS + IPv6 出口不通 ⇒ undici 整体 10s 超时；`--no-network-family-autoselection` 后 3s 通；**用户侧**未修 | ⬜ 待办 |
+| **`#332`** | 双栈 DNS + IPv6 出口不通 ⇒ undici 整体 10s 超时；`--no-network-family-autoselection` 后 3s 通；**用户侧**未修 | ⬜ |
 | **`#333`~`#347`**（除 `#342`） | 已交付归档（jsoup 仿真 · 正文 4xx 闸门 · jsLib 三形态 · RSS 媒体分支 · lofter 登录框 · 页内导航 · 判例 4）⇒ 见 done-index §M/§N | ✅ 10-08 |
 | **`#342`** | 苹果MCS·影视小说聚合正文「暂无播放源」—— 取证 ruleContent/播放源解析 | ✅ 由 **`#360`** 结案 |
-| **`#348`~`#353`** | 已交付归档（凹凸吧源规则自错 · 撤 `#345` 装饰期改写 · 桥回路 · 导入预览三分类 · **m3u8 嗅探化**）⇒ 见 done-index §N/§O | ✅ 10-08 |
-| **`#354`** | **qyyuapi 五源能力缺口**（Movieffm/剧迷/西瓜卡通/袋鼠影视/爱动漫网）：jsLib 映射表 ⇒ `Get` 未定义；common.js 173KB 依赖 `java.ajaxTestAll` + 解构 + 21KB 混淆 sortUrl ⇒ 分类退化 → RULE_PARSE@request。见 done-index §N | ⬜ 待办 |
+| **`#348`~`#353`** | 已交付归档（凹凸吧源规则自错 · 撤 `#345` 装饰期改写 · 桥回路 · 导入预览三分类 · m3u8 嗅探化）⇒ 见 done-index §N/§O | ✅ 10-08 |
+| **`#354`** | **qyyuapi 五源能力缺口**（Movieffm/剧迷/西瓜卡通/袋鼠影视/爱动漫网）：jsLib 映射表 ⇒ `Get` 未定义；common.js 依赖 `java.ajaxTestAll`+解构+混淆 sortUrl ⇒ 分类退化 → RULE_PARSE@request。见 done-index §N | ⬜ 待办 |
 | **`#364`~`#366`** | 已交付归档（沙箱 storage 垫片 · 新建源补 RSS · RSS 卡片直达+打开居中）⇒ 见 [done-index §P](../archive/backlog-done-index.md) / [logs](../logs/agent-changelog-2026-10-09.md) | ✅ 10-09 |
 | **`#372`~`#374`** | 已交付归档（TLS AIA 链补全 · hub 120s 总超时闸 · 嗅探播放融合三路：直链候选/选集会话/NAV 页内嗅探）⇒ 见 [done-index §R](../archive/backlog-done-index.md) / [logs 第十一批](../logs/agent-changelog-2026-10-09-2.md) | ✅ 10-09 |
 | **`#375`~`#376`** | 已交付归档（源仓库「生成」双缺陷：NET 桥相对 URL + CORS 预检特例；LIVE 媒体观察桥：页内切集跟随 + direct 选集列表）⇒ 见 [done-index §S](../archive/backlog-done-index.md) / [logs 第十二批](../logs/agent-changelog-2026-10-09-3.md) | ✅ 10-09 |
@@ -89,7 +89,7 @@
 | **`#377`** | 已交付归档三件（① 浮层落到父页可见带内：壳层 CSS + 视口偏移桥；② 播放列表整表：LIVE 桥扫集按钮/链接；③ 百草露 AIA：**递归追链 + `ca` 带回系统根**）⇒ 见 [done-index §T](../archive/backlog-done-index.md) / [logs 第十三批](../logs/agent-changelog-2026-10-09-4.md) | ✅ 10-09 |
 | **`#378`** | 已交付归档（`/api/proxy` **上游 4xx 透传真实状态码**、5xx 仍 502；旧「≥400 一律 502」= 把「上游拒绝」伪装成「中介故障」⇒ momoa.cc.cd「测试版」卡片直连 GitHub API 限流 403 曾显示成「HTTP 502」）⇒ 见 [done-index §U](../archive/backlog-done-index.md) / [logs 第十四批](../logs/agent-changelog-2026-10-09-5.md) | ✅ 10-09 |
 
-> ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 [done-index](../archive/backlog-done-index.md) §M。
+> ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
 ---
 
@@ -109,7 +109,7 @@
 
 ## 8. 下一批顺序
 
-→ **用户拍板顺序：`#212` ✅ → `#217` ✅ → `#228` ✅ → 下一步 `#151`**（支线 `#308`~`#378` ✅）
+→ **用户拍板顺序：`#212` ✅ → `#217` ✅ → `#228` ✅ → `#151` ◐（gatekeeper ✅ / 得间滑块 ⬜）**（支线 `#308`~`#378` ✅）
 
 ---
 
