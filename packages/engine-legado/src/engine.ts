@@ -70,6 +70,12 @@ import {
   MEDIA_EXT_RE,
   /** `#374`：候选直链先反向转义（`https:\/\/` → `https://`）再判扩展名 */
   unescapeJsUrl,
+  /** `#315`：登录执行流程共享件（早退 / 表单闸门 / 拼脚本 / 错误定性 —— 判据唯一实现） */
+  loginPlanEarlyResult,
+  loginFormGate,
+  buildLoginScript,
+  needBrowserFromError,
+  notAFunctionFromError,
 } from '@yuedu/core';
 import { execFileSync } from 'node:child_process';
 import * as iconv from 'iconv-lite';
@@ -3069,21 +3075,9 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     const plan = classifyLoginUrl(r['loginUrl'], r['loginUi']);
     const loginAction = String(req.loginAction ?? '').trim();
 
-    if (plan.kind === 'none') {
-      return {
-        ok: false,
-        action: 'none',
-        message: '该源未配置登录（loginUrl / loginUi 都为空）',
-      };
-    }
-    if (plan.kind === 'url' || plan.kind === 'config-url') {
-      return {
-        ok: false,
-        action: 'browser',
-        url: plan.url,
-        message: '该源用登录页登录：打开登录页完成人工/安全验证后，Cookie 会自动保存',
-      };
-    }
+    // `#315`：形态早退（none / url / config-url）走 core 共享件（与 rss 引擎同一条）
+    const early = loginPlanEarlyResult(plan, '源');
+    if (early) return early;
 
     // toast 收集器：脚本里 java.toast / java.longToast 的文本按序收集，随结果回传前端弹出。
     // （禁漫天堂的登录按钮只靠 toast 反馈——切换分流/线路不改 Cookie，没有 toast 用户就等于「点了没反应」）
@@ -3143,7 +3137,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
             action: 'server',
             uiV2: true,
             loginState: stateIn,
-            needBrowser: /startBrowser|startBrowserAwait|webView|WebView|getVerificationCode|openVideoPlayer/i.test(msg),
+            needBrowser: needBrowserFromError(msg),
             ...(toasts.length ? { toasts } : {}),
             message: `登录UI v2 动作「${loginAction}」执行失败：${msg}`,
           };
@@ -3259,17 +3253,14 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       };
     }
 
-    // ③ 表单未填写且本次不是按钮动作 → 先要表单（Legado：getLoginData 为空则 removeLoginInfo 并关闭）
-    if (formFields.length && !loginAction && !Object.keys(existing).length) {
-      return { ok: false, action: 'form', fields, message: '请先填写登录信息再登录' };
-    }
+    // ③ 表单未填写且本次不是按钮动作 → 先要表单（`#315` 表单闸门走 core 共享件）
+    const gate = loginFormGate(fields, { loginAction, hasLoginInfo: Object.keys(existing).length > 0 });
+    if (gate) return gate;
 
     const before = ctx.cookies?.header() ?? '';
     const beforeHeader = await loadLoginHeader(ctx);
-    // Legado：按钮点击跑 `loginJs + action`；「确定」跑 `loginJs + login.apply(this)`
-    const code = loginAction
-      ? `${plan.js}\n${loginAction}`
-      : `${plan.js}\nif (typeof login === 'function') { login.apply(this); } else { throw new Error('Function login not implements!!!'); }`;
+    // Legado：按钮点击跑 `loginJs + action`；「确定」跑 `loginJs + login.apply(this)`（`#315` core 共享件）
+    const code = buildLoginScript(plan.js, loginAction);
     const resultMap: Record<string, string> = { ...existing };
     try {
       await new AnalyzeRule(env).runJs(code, {
@@ -3280,11 +3271,9 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       const cookie = ctx.cookies?.header() ?? '';
       const gained = cookie && cookie !== before;
       const errMsg = e instanceof Error ? e.message : String(e);
-      // ⚠️ 「需浏览器」只在**错误本身**指向 WebView/浏览器 API 时成立。此前用「脚本里出现过
-      //   startBrowser」判定 → 七猫那种（`startBrowser` 只在无关函数里、真正报错是
-      //   `this.setcsh is not a function`）会被误报成「依赖浏览器」，用户照做也永远登不上。
-      const browserBlocked = /startBrowser|startBrowserAwait|webView|WebView|getVerificationCode|openVideoPlayer/i.test(errMsg);
-      const notAFunction = /is not a function|undefined is not|not implemented/i.test(errMsg);
+      // ⚠️ 「需浏览器」只在**错误本身**指向 WebView/浏览器 API 时成立（`#315` core 共享件）。
+      const browserBlocked = needBrowserFromError(errMsg);
+      const notAFunction = notAFunctionFromError(errMsg);
       return {
         ok: false,
         action: 'server',

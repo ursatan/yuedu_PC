@@ -31,6 +31,11 @@ import {
   parseLoginUiText,
   readLoginInfo,
   persistSourceLogin,
+  /** `#315`：登录执行流程共享件（早退 / 表单闸门 / 拼脚本 / 错误定性 —— 判据唯一实现） */
+  loginPlanEarlyResult,
+  loginFormGate,
+  buildLoginScript,
+  needBrowserFromError,
   type LoginField,
   type RuleEngine,
   type EngineAction,
@@ -870,17 +875,9 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     const plan = classifyLoginUrl(rule.loginUrl, rule.loginUi);
     const loginAction = String(req.loginAction ?? '').trim();
 
-    if (plan.kind === 'none') {
-      return { ok: false, action: 'none', message: '该订阅源未配置登录（loginUrl / loginUi 都为空）' };
-    }
-    if (plan.kind === 'url' || plan.kind === 'config-url') {
-      return {
-        ok: false,
-        action: 'browser',
-        url: plan.url,
-        message: '该源用登录页登录：打开登录页完成人工/安全验证后，Cookie 会自动保存',
-      };
-    }
+    // `#315`：形态早退（none / url / config-url）走 core 共享件（与 legado 引擎同一条）
+    const early = loginPlanEarlyResult(plan, '订阅源');
+    if (early) return early;
     if (plan.uiV2) {
       warnOnce(`login-v2:${rule.sourceUrl}`,
         `订阅源 ${rule.sourceName || rule.sourceUrl} 用 LoginUiV2（loginUi={"version":2}），本引擎暂不支持（本仓 RSS 语料 0 例）`);
@@ -908,23 +905,20 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       };
     }
 
-    // ② 有表单行且尚未填写、且本次不是按钮动作 → **先要表单**（对齐 legado 引擎同款闸门：
-    //    Legado `getLoginData` 为空则落回登录 UI；不先给表单直接跑 login() ⇒ 脚本拿不到输入）。
-    //    ⚠️ 必须带 `fields` 回前端，否则对话框仍是空的（`#347` 用户实测症状）。
-    const formFields = fields.filter((f) => f.type === 'text' || f.type === 'password');
-    if (formFields.length && !loginAction && !Object.keys(existing).length) {
-      return { ok: false, action: 'form', fields, message: '请先填写登录信息再登录' };
-    }
+    // ② 有表单行且尚未填写、且本次不是按钮动作 → **先要表单**（`#315` 表单闸门走 core 共享件；
+    //    对齐 legado 引擎同款闸门：Legado `getLoginData` 为空则落回登录 UI，不先给表单直接跑
+    //    login() ⇒ 脚本拿不到输入）。⚠️ 必须带 `fields` 回前端，否则对话框仍是空的（`#347`）。
+    const gate = loginFormGate(fields, { loginAction, hasLoginInfo: Object.keys(existing).length > 0 });
+    if (gate) return gate;
 
-    // ③ 跑 `loginUrl` 的 login()（Legado：`${getLoginJs()}\nlogin.apply(this)`；按钮动作则跑该 action）
-    const code = loginAction
-      ? `${plan.js}\n${loginAction}`
-      : `${plan.js}\nif (typeof login === 'function') { login.apply(this); } else { throw new Error('Function login not implements!!!'); }`;
+    // ③ 跑 `loginUrl` 的 login()（Legado：`${getLoginJs()}\nlogin.apply(this)`；按钮动作则跑该 action；
+    //    `#315` 拼脚本走 core 共享件）
+    const code = buildLoginScript(plan.js, loginAction);
     try {
       await new AnalyzeRule(env).runJs(code, { result: { ...existing } });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      const browserBlocked = /startBrowser|startBrowserAwait|webView|WebView|getVerificationCode|openVideoPlayer/i.test(msg);
+      const browserBlocked = needBrowserFromError(msg);
       return {
         ok: false,
         action: 'server',
