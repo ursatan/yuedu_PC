@@ -446,3 +446,13 @@ UI 探针 `.tmp-r3/probe-374.cjs`（真 CDP，3414）：**A0**~**A10**（pinia �
 **有意不下沉**：v1 结尾的「ok 判据」两引擎语义确有差异（legado 比对 loadLoginHeader 快照 + `__browserUrl` 通路；rss 比 `__loginHeader` 变量与 cookie 串），强行统一 = 造第二份真相源（`#247`）；LoginUiV2 流程只有 legado 有（rss 语料 0 例）。
 
 **验证**：`login-flow.test.ts` **9 条**（含七猫案例：错误本身不指向 WebView ⇒ 不误报；对偶 classifyLoginUrl ⇒ 早退同判据）；三包 typecheck **0 错**；legado 登录四套件 16+11+4+6 全过、rss login 7/7；bundle 重建 3/3、新符号 grep 4/4/5/4 处在产物。**改 core ⇒ 需重启 3000**。**回主线：候选 `#316`/`#331`/`#332`/`#354`/`#379`。**
+
+## AB. 2026-10-10（第二十三批）：`#331` putConcurrent + `#379` bzmanga 取证 + `#380` worker 规则桥预置内容
+
+| 编号 | 结论 |
+|-|-|
+| **`#331`** | 上游 `source.putConcurrent(value)` = `updateConcurrentRate(getKey(), value)`（BaseSource.kt:401 → ConcurrentRateLimiter.kt:16-44，**运行期改限频**；backlog 旧注「callBackJs 书架刷新事件」系**误记**）。core `net/concurrent-rate.ts` 新增 `updateConcurrentRate`：`a/b` / 纯数字 n>0 两形态；解析失败 ⇒ **记录原样保留**（上游 catch）；成功 ⇒ 新规格但 **time/frequency 原样继承**（防窗口内瞬间超发）。与 `setConcurrentRate`（测试/诊断用，重置窗口）语义不同。接线三处：legado `engine.ts` 源桩 · rss `env.ts` 源桩 · worker-pool `putConcurrent` 从 no-op 改 `sourceCall` RPC。注：hub 闸只在源配了 `concurrentRate` 时包 ⇒ putConcurrent 对未配源无闸可改（对齐上游「getConcurrentRate 空则不限」）。 |
+| **`#379`** | bzmanga 全家取证结案：① 正文 403 = **gatekeeper 同款**，`#151` 交付已自动解（探针 PoW 7454 次通过 ⇒ 200；真引擎 content 200），用户侧需重启后重测；② **正文图片加载失败 = 源站 CDN 全线失效**：`s1.bzcdn.net` 302 → 边缘 `s1-mha1-nlams.bzcdn.net`（117.55.203.31）**TCP 443 ECONNREFUSED**（curl/node/阿里 DNS 三方一致），规则替换域 `s1.bzmh.net` **ENOTFOUND**（域名已死）⇒ 浏览器同样失败，引擎/规则无修，等源站；③ 腾讯漫画（ac.qq.com）「偶发 window is not defined」= 站点风控插页（插页脚本才引用 window），真章节页规则可跑，重试自愈，非引擎缺陷；可给源配 `concurrentRate` 降触发（待拍板）。 |
+| **`#380`** | **worker 规则桥缺「预置内容」**（整类缺陷）：上游 `bindings["java"]=this`（AnalyzeRule.kt:895）⇒ `@js:` 规则里 `java.getElements(rule)`（不带 mContent）读**实例当前 content**；本仓 worker 侧 `ruleState.content` 只有脚本显式 `java.setContent` 才有值 ⇒ 不调 setContent 的脚本（书院发现页「包子漫画（优）」bzmgcn/baozimhcn 同一份规则）在**空内容**上求值 ⇒ 恒空 ⇒ 正文 0 段（HTTP 200、title 正常；对照纯 CSS 的 bzmanga 源正常）。修（单实现）：`AnalyzeRule.bindings()` 把字符串型 content 挂 `RULE_CONTENT_KEY='__yueduRuleContent'` 随绑定下发，worker `handle()` 弹出预置进 `ruleState.content`（同时防泄漏成脚本可见全局）。 |
+
+**验证**：新增锁 4 条（updateConcurrentRate 三形态/失败保留/继承 + worker 预置端到端走真 worker 池断言 `st.evals>0`）；三包 typecheck **0 错**；core 全量 **640/640** · legado **219/219** · rss **84/84**；bundle 重建 3/3（`__yueduRuleContent` ×4 · `updateConcurrentRate` ×7 在产物）；真引擎复验：bzmgcn/baozimhcn content **0→17 段**（图片 URL 正确抽出）、bzmanga 对照正常。**改 core ⇒ 需重启 3000**。**回主线：候选 `#316`/`#332`/`#354`。**

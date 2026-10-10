@@ -154,3 +154,10 @@ LoginUiV2 只有 legado 有（rss 语料 0 例，rss 侧「暂不支持」告警
 - 正则抄三处的漂移风险是**潜伏的**（本轮收编时三处完全一致，纯属运气）—— 收敛动作要在漂移前做。
 
 改 core ⇒ **需重启 3000**。**回主线：候选 `#316`/`#331`/`#332`/`#354`/`#379`。**
+
+## 第二十三批（2026-10-10）：`#331` putConcurrent · `#379` bzmanga 取证 · `#380` worker 规则桥预置内容
+
+- **`#331`**：`source.putConcurrent(v)` 上游 = `updateConcurrentRate(getKey(), v)`（运行期改限频；backlog 旧注「callBackJs 书架刷新」系误记）。core `updateConcurrentRate`（a/b、纯数字；失败保留记录、成功继承 time/frequency）+ legado/rss 源桩 + worker sourceCall RPC。
+- **`#379`**：正文 403 = gatekeeper 已自动解（真引擎 200）；图片失败 = 源站 CDN 全失效（bzcdn 边缘 ECONNREFUSED + bzmh.net ENOTFOUND），等源站；腾讯漫画偶发 window is not defined = 站点风控插页，重试自愈。
+- **`#380`**：worker 规则桥缺预置内容 ⇒ `@js:` 不先 setContent 直接 `java.getElements` 恒空（包子漫画（优）正文 0 段）。修：`bindings()` 挂 `__yueduRuleContent`、worker 弹出预置 `ruleState.content`。
+- **验证**：新锁 4 条；三包 typecheck 0 错；core 640/640 · legado 219/219 · rss 84/84；bundle 3/3；真引擎 0→17 段 ×2 源。**改 core ⇒ 重启 3000**。回主线：候选 `#316`/`#332`/`#354`。
