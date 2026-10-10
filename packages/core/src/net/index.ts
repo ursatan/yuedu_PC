@@ -846,3 +846,4 @@ export {
   solveGatekeeperPow,
 } from './gatekeeper';
 export type { GatekeeperCfg, GatekeeperGuide, GatekeeperPow } from './gatekeeper';
+export { applySystemProxy, systemProxyState, validateProxyUrl, __resetSystemProxyForTest } from './system-proxy';

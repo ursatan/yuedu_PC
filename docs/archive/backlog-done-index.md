@@ -475,3 +475,15 @@ UI 探针 `.tmp-r3/probe-374.cjs`（真 CDP，3414）：**A0**~**A10**（pinia �
 | **`#384`** | 用户报障「包子漫画（优）正文 403 重启后依旧」⇒ 取证归因为 gatekeeper **跨主机 302 场景两连坑**：主站 `cn.bzmgcn.com` 对章节页是**纯 nginx 302 → 镜像 `cn.cnbzmg.com`**（curl 直探实证），403 指引 JSON 来自镜像。坑① 解证 origin 按原始 URL 解析 challenge_url/verifyUrl ⇒ 在错误主机上解证 ⇒ binding 失败（且 warnOnce 按 host 去重，第二次起静默）。修：origin 取 `resp.url`（契约已有的「最终 URL，跟随重定向后」）。坑② **fetch 跟随跨主机重定向会剥掉 Cookie 头**（fetch 规范剔除敏感头，undici 同）⇒ 解证在镜像上通过、clearance（值尾部 base64 即镜像 origin，绑定镜像）也拿到了，但按**原 URL** 重试 = 302 一跳后 cookie 全丢 ⇒ 镜像又回 `challenge_required` 403 ⇒ 「挑战未通过：重试原请求仍 403」。修：**重试直接打 `resp.url || url`** —— 无重定向跳变（clearance 对镜像签发，直打必通）；非重定向场景 `resp.url === url` 行为不变。 |
 
 **验证**：`gatekeeper.test.ts` 新增**双本地 server 回归锁**（A 端口 302 → B 端口挑战全流程，不同端口 = 不同 origin 与真实跨主机剥 Cookie 行为一致）：断言最终 200 / 最终 URL 在 B / 重试带 clearance / 初次 403 无 cookie —— 8/8；三包 typecheck 0 错（core）；bundle 重建 3/3（`resp.url || url` 在产物）。真引擎（临时实例 3236 + 用户 data 副本）四路复测：主站 302 链 ✅ 图片段落 · 镜像直打 ✅ · 「错撩」新目录链（`user/page_direct`）✅ 50 段；`cn.dzmanga.com` 该书章节 404 = **站点侧 slug 静默变更**（现行书 slug `cuoliao-qiaoyaoyuanzhulululujiang`，目录 112 章全通）⇒ 登记观察项 `#385`（用户删书重搜即可）。**改 core ⇒ 需重启 3000**。**回主线：`#354`（剩登录链路）。**
+## AE. 2026-10-10（第二十六批）：`#386` 引擎接入系统代理 ⇒ **✅ 结案**
+
+**归因**（见第二十四/二十五批取证链）：包子漫画封面域 `static-tw.baozimhcn.com` → Cloudflare 104.26.x 段**本机直连阻断**；浏览器可开 = 走本地代理软件（系统代理），引擎/undici **默认不吃系统代理** ⇒ `/api/proxy` 20s 超时 ⇒ 前端回落文字封面。
+
+**实现**（三层）：
+- core `net/system-proxy.ts`：`applySystemProxy(enabled, url)`——url 非空 ⇒ `undici.ProxyAgent(url)`；空 ⇒ `EnvHttpProxyAgent()`（吃 `http_proxy/https_proxy`）；false ⇒ 还原首次捕获的原始 dispatcher。npm undici `setGlobalDispatcher` 经 `Symbol.for('undici.globalDispatcher.1')` 共享注册表作用于 Node 内建 fetch（实测实锤）。`validateProxyUrl` 语法预检（只认 http/https，SOCKS 需本地转换）。
+- server：`GET/PUT /api/network-proxy`（持久化 `data/network-proxy.json`，坏文件回关闭态）+ `GET /api/network-proxy/active`（诊断）+ 启动恢复留痕（console.log）。
+- web：设置页「服务与网络」开关 + 代理地址输入 + 结果回显（`api.ts` 薄封装）。
+
+**测试/冒烟**：core 4/4（含 CONNECT 隧道 e2e——undici `proxyTunnel` 默认 true，连 http 目标也走 CONNECT，测试桩须处理 `server.on('connect')`）；临时实例 3237：PUT 死端口 `http://127.0.0.1:9` ⇒ `/api/proxy` **0.004s 400**（ECONNREFUSED 快速失败 = dispatcher 生效铁证）、socks5 ⇒ 400 `BAD_PROXY_URL`、重启 ⇒ 「系统代理已恢复：http://127.0.0.1:9」留痕、恢复关闭 ⇒ 直连可用。
+
+**坑**：SettingsView import 合并双逗号 ⇒ vue-tsc TS1003（修）。AIA 按请求自带 dispatcher（`#372`）与全局机制正交，代理不覆盖 AIA。

@@ -25,6 +25,8 @@ import {
   getDirectLinkState, putDirectLinkRule, resetDirectLinkRule, testDirectLink,
   type WebDavPublicConfig, type WebDavSyncReport, type WebDavBackupItem,
   type DirectLinkState, type DirectLinkTestOutcome,
+  getNetworkProxy,
+  putNetworkProxy,
 } from '../api';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
@@ -375,6 +377,37 @@ async function ping() {
   }
 }
 
+/* ---- `#386` 引擎系统代理（服务端出网统一走代理；保存即生效，无需重启） ---- */
+const proxyEnabled = ref(false);
+const proxyUrl = ref('');
+const proxyBusy = ref(false);
+const proxySay = ref<{ kind: 'ok' | 'err'; text: string } | null>(null);
+async function loadProxy() {
+  try {
+    const cfg = await getNetworkProxy();
+    proxyEnabled.value = cfg.enabled;
+    proxyUrl.value = cfg.url;
+  } catch {
+    /* 服务离线时静默（服务器状态行已有红标） */
+  }
+}
+async function saveProxy(nextEnabled: boolean) {
+  proxyBusy.value = true;
+  proxySay.value = null;
+  try {
+    const cfg = await putNetworkProxy({ enabled: nextEnabled, url: proxyUrl.value.trim() });
+    proxyEnabled.value = cfg.enabled;
+    proxySay.value = {
+      kind: 'ok',
+      text: cfg.enabled ? `✓ 已生效：${cfg.url ? cfg.url : '走服务端环境变量 http_proxy'}` : '✓ 已恢复直连',
+    };
+  } catch (e) {
+    proxySay.value = { kind: 'err', text: String((e as { message?: string })?.message ?? e).slice(0, 140) };
+  } finally {
+    proxyBusy.value = false;
+  }
+}
+
 /* ------------------------------------------------------------------ *
  * `#210` 运维分区（定时更新书架 / 性能面板 / 崩溃日志）
  * ------------------------------------------------------------------ */
@@ -474,6 +507,7 @@ function fmtIso(iso: string | null | undefined): string {
 onMounted(async () => {
   void st.loadMeta();
   void ping();
+  void loadProxy(); // `#386` 系统代理回显
   // `#209`：桌面端状态只在桌面端外壳里有意义（浏览器下 `desk` 保持 null，分区也不渲染）
   if (isDesktop()) void refreshDesktop();
 });
@@ -1289,6 +1323,38 @@ watch(section, (s) => {
         <div class="setting-row">
           <div class="setting-info"><b>Cookie / 登录态</b><span>按源隔离，服务端持久化（data/cookies.json）</span></div>
           <span class="tag">{{ st.sources.length }} 源</span>
+        </div>
+        <!-- `#386` 引擎系统代理：引擎（undici）默认不吃系统代理，直连被运营商阻断的站点
+             （如 Cloudflare 104.26 段）需要借代理出网。保存即生效，不用重启。 -->
+        <div class="setting-row" style="align-items: flex-start">
+          <div class="setting-info">
+            <b>引擎走系统代理</b>
+            <span>让引擎与浏览器走同一条代理出网（绕开直连被断的网段）。地址留空 = 读服务端环境变量 http_proxy</span>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;white-space:nowrap">
+            <input
+              type="checkbox"
+              :checked="proxyEnabled"
+              :disabled="proxyBusy"
+              @change="saveProxy(($event.target as HTMLInputElement).checked)"
+            />
+            {{ proxyEnabled ? '已开启' : '已关闭' }}
+          </label>
+        </div>
+        <div class="setting-row" v-if="proxyEnabled || proxyUrl">
+          <div class="setting-info"><b>代理地址</b><span>例：http://127.0.0.1:7890（Clash 等本地代理的混合端口）</span></div>
+          <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end">
+            <input
+              v-model="proxyUrl"
+              class="mono"
+              type="text"
+              placeholder="http://127.0.0.1:7890"
+              style="width:260px"
+              :disabled="proxyBusy"
+              @change="saveProxy(proxyEnabled)"
+            />
+            <span v-if="proxySay" :style="{ color: proxySay.kind === 'ok' ? 'var(--ok, #2a8)' : 'var(--bad, #c44)', fontSize: '12px' }">{{ proxySay.text }}</span>
+          </div>
         </div>
       </template>
 

@@ -695,6 +695,27 @@ export interface WebDavState {
   syncProgress: boolean;
 }
 
+/* `#386` 引擎系统代理（设置页「服务与网络」） */
+export interface NetworkProxyState {
+  enabled: boolean;
+  url: string;
+}
+
+export async function getNetworkProxy(): Promise<NetworkProxyState> {
+  const r = await fetchOrExplain(`${BASE}/network-proxy`, { method: 'GET' });
+  return (await r.json()) as NetworkProxyState;
+}
+
+/** 保存并即时生效；服务端对非法 URL 回 400（`detail` 是人话）。 */
+export async function putNetworkProxy(body: NetworkProxyState): Promise<NetworkProxyState> {
+  const r = await fetchOrExplain(`${BASE}/network-proxy`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return (await r.json()) as NetworkProxyState;
+}
+
 export async function getWebDav(): Promise<WebDavState> {
   const r = await fetchOrExplain(`${BASE}/webdav`, { method: 'GET' });
   return (await r.json()) as WebDavState;

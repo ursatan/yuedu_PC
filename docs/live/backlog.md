@@ -59,7 +59,7 @@
 
 > 已归因/已交付：`#150`（分段基线 479 样本）· `#194`（假死=事件循环阻塞）· `#198`（真元凶 rmSync）· `#199` —— 提交号与全文见 done-index §G。
 > ⬜ `#383`（候选）：legado 引擎 URL 构造仍是 startsWith 判据 —— `#382` 同款中缀形态，接 core `applyUrlRuleJs`。
-> ⬜ `#386`（观察，`#332` 同族）：封面域 `static-tw.baozimhcn.com` 解析到 Cloudflare 104.26.x 段 = **直连被阻断**（172.67.x 通，`--resolve` 互换实测证实）。浏览器可开 = 走系统代理；引擎（undici）**默认不吃系统代理** ⇒ 直连被断 ⇒ 文字封面。**用户侧 hosts**：`172.67.221.3 static-tw.baozimhcn.com`；备选 = 引擎接入系统代理（EnvHttpProxyAgent，未做）。
+> ✅ `#386`：封面域 104.26 段**直连阻断**（浏览器走系统代理可达，引擎默认不吃 ⇒ 文字封面）。修：**引擎接入系统代理**——core `net/system-proxy.ts`（ProxyAgent/EnvHttpProxyAgent/还原直连）+ `GET/PUT /api/network-proxy`（持久化+启动恢复）+ 设置页「服务与网络」开关。冒烟：死端口 ⇒ `/api/proxy` 立即 ECONNREFUSED、socks5 400、重启恢复留痕。hosts 方案保留备用。
 > ⬜ `#385`（观察）：包子漫画各站 slug 静默变更 ⇒ 书架旧链 404 属站点侧，删书重搜即可。
 
 

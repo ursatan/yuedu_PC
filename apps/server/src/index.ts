@@ -110,6 +110,10 @@ import {
   parseDirectLinkUploadRules,
   // `#208` WebDAV 配置的字段级校验
   validateWebDavConfig,
+  // `#386` 引擎接入系统代理（运行期开关，设置页「服务与网络」）
+  applySystemProxy,
+  systemProxyState,
+  validateProxyUrl,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 // `#208` 源分享：配置持久化 + 上传 + 编口令（独立文件，见其文件头注释）
@@ -224,6 +228,32 @@ if (fs.existsSync(COOKIES_FILE)) {
     console.log(`[yuedu] 已恢复 ${Object.keys(saved).length} 个源的登录 Cookie`);
   } catch {
     /* 忽略坏文件 */
+  }
+}
+
+// `#386` 引擎系统代理：独立文件持久化（`#238` 纪律——配置不进 300ms 防抖 KV），启动即恢复
+const NETWORK_PROXY_FILE = process.env.YUEDU_NETWORK_PROXY_FILE ?? path.join(DATA_DIR, 'network-proxy.json');
+function loadNetworkProxyConfig(): { enabled: boolean; url: string } {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(NETWORK_PROXY_FILE, 'utf-8')) as { enabled?: boolean; url?: string };
+    return { enabled: cfg.enabled === true, url: typeof cfg.url === 'string' ? cfg.url : '' };
+  } catch {
+    return { enabled: false, url: '' };
+  }
+}
+{
+  const cfg = loadNetworkProxyConfig();
+  if (cfg.enabled) {
+    const r = applySystemProxy(true, cfg.url);
+    console.log(`[yuedu] 系统代理已恢复：${r.ok ? (cfg.url || '(环境变量)') : `失败 ${r.error ?? ''}`}`);
+  }
+}
+function saveNetworkProxyConfig(cfg: { enabled: boolean; url: string }): void {
+  try {
+    fs.mkdirSync(path.dirname(NETWORK_PROXY_FILE), { recursive: true });
+    fs.writeFileSync(NETWORK_PROXY_FILE, JSON.stringify(cfg, null, 2), 'utf-8');
+  } catch (e) {
+    console.warn(`[yuedu] 系统代理配置写盘失败：${String((e as Error)?.message ?? e)}`);
   }
 }
 
@@ -2663,6 +2693,27 @@ app.post<{ Params: { id: string } }>('/api/sources/:id/share-passphrase', async 
  */
 const WEBDAV_FILE = process.env.YUEDU_WEBDAV_FILE ?? path.join(DATA_DIR, 'webdav.json');
 const webdavConfig = new WebDavConfigStore(WEBDAV_FILE);
+
+// `#386` 系统代理开关（设置页「服务与网络」）：GET 回显 / PUT 保存并即时生效
+app.get('/api/network-proxy', async () => loadNetworkProxyConfig());
+
+app.put<{ Body: { enabled?: boolean; url?: string } }>('/api/network-proxy', async (req, reply) => {
+  const b = req.body ?? {};
+  const enabled = b.enabled === true;
+  const url = typeof b.url === 'string' ? b.url.trim() : '';
+  // URL 语法预检（人话报错回设置页；空 = 环境变量模式，合法）
+  const v = validateProxyUrl(url);
+  if (!v.ok) return reply.code(400).send({ error: 'BAD_PROXY_URL', detail: v.error });
+  const r = applySystemProxy(enabled, url);
+  if (!r.ok) return reply.code(400).send({ error: 'APPLY_FAILED', detail: r.error });
+  const cfg = { enabled, url };
+  saveNetworkProxyConfig(cfg);
+  console.log(`[yuedu] 系统代理${enabled ? `开启：${url || '(环境变量)'}` : '关闭'}`);
+  return cfg;
+});
+
+/** 实际生效状态（诊断用：与用户配置分开——apply 失败时两者不同） */
+app.get('/api/network-proxy/active', async () => systemProxyState());
 
 /** 当前状态（**密码已被抹掉**：`config.password` 恒为空串，只有 `hasPassword`） */
 app.get('/api/webdav', async () => webdavConfig.state());

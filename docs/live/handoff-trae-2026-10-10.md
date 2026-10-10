@@ -25,25 +25,25 @@
 2. **不做「源报错才修」**：先归因到**缺陷类别**、修对**整类**；判「站点侧」前必须引擎内复现（判「源真坏」只看硬证据：DNS/拒连/重置/证书/404·410）。
 3. **兜底必须留痕**：catch 兜底必须 `warnOnce` / 可观测。
 
-## 3. 高频坑速查（全文见 `.workbuddy/memory/MEMORY.md`「高频坑速查」节）
+## 3. 高频坑速查（全文见 `.workbuddy/memory/MEMORY.md`）
 
 - **同一判据写两处必然漂移** ⇒ 抽唯一实现（门控：前端 `source-gate.ts` · 服务端 `source-caps.ts`）。
-- 改服务端 ⇒ `sh apps/desktop/build-server.sh` → 临时实例冒烟 → **告知重启 3000**；只改前端 ⇒ `pnpm --filter @yuedu/web build`，不用重启。
+- 改服务端 ⇒ build-server.sh → 临时实例冒烟 → **告知重启 3000**；只改前端 ⇒ `pnpm --filter @yuedu/web build`，不重启。
 - `build-server.sh` 不碰 web dist；**重建 dist 前 `mv` 旧目录出仓库**（沙箱拦批量删除）。
-- **3000 归用户**：冒烟一律临时实例（`PORT=xxxx YUEDU_DATA_DIR=<副本> YUEDU_BOOK_DIR=data/sources/book-482 node apps/desktop/server-bundle.mjs`，后台跑、用完精确杀 pid，**禁 taskkill node.exe**）。
-- 每轮小步提交；**行尾自检 `git diff --numstat`**（混合行尾文件经编辑 ⇒ 整文件被翻转，numstat 全文件 +/- 即翻转，按原行尾转回）。
+- **3000 归用户**：冒烟一律临时实例（换端口+数据副本，后台跑、用完精确杀 pid，**禁 taskkill node.exe**）。
+- 每轮小步提交；**行尾自检 `git diff --numstat`**（混合行尾文件经编辑 ⇒ 整文件翻转，按原行尾转回）。
 - 提交**排除用户数据**：`data/sources/book-482/*.json` 的 ` M`、`tmp/*.mjs`、`.tmp-*/`。
-- `server-bundle.mjs` 被 gitignore ⇒ bundle 产物 grep 用**稳定代码符号**（中文注释被 esbuild 去掉）。
-- 测试：`npx tsx --test src/**/*.test.ts`（node test runner）；core 全量 >120s 用后台跑；判失败以**单包隔离复跑**为准。typecheck 报告要写明跑了哪几包。
-- bash heredoc/-e 会吃反引号与反斜杠 ⇒ 复杂脚本落盘 `.mjs`/`.mts`；python heredoc `python - << 'PYEOF'` 最稳（写文件保 LF，原文件 CRLF 就保 CRLF）。
-- **fetch 跨主机重定向会剥 Cookie**（fetch 规范，`#384`）；`/api/run` body 白名单：`{sourceId, action, keyword?, page?, filters?, id?, extra?, nextUrl?}`（新字段必须显式加进解构，否则静默丢弃）。
+- bundle 产物 grep 用**稳定代码符号**（`server-bundle.mjs` 被 gitignore，中文注释被 esbuild 去掉）。
+- 测试：`npx tsx --test src/**/*.test.ts`；core 全量 >120s 后台跑；判失败以**单包隔离复跑**为准；typecheck 报告写明跑了哪几包。
+- bash heredoc/-e 吃反引号与反斜杠 ⇒ 复杂脚本落盘 `.mjs`；`python - << 'PYEOF'` 最稳（写文件保原行尾）。
+- **fetch 跨主机重定向剥 Cookie**（`#384`）；`/api/run` body 白名单 `{sourceId, action, keyword?, page?, filters?, id?, extra?, nextUrl?}`（新字段必须显式加进解构，否则静默丢弃）。
 - 探针纪律：禁并行、真 CDP 鼠标、`NODE_OPTIONS=--no-network-family-autoselection`（#332 双栈 DNS）、hash 路由；详版见技能 `yuedu-ui-probe`。
 - 批量跑源基线见技能 `yuedu-batch-baseline`；源诊断流程见技能 `legado-source-triage`。
 
 ## 4. 当前状态（2026-10-10 傍晚）
 
-- 主线 Phase 1~8 全部交付；`#384`（gatekeeper 跨主机 302 两连坑）刚结案（提交 `e0fdac0`），**用户需重启 3000**。
-- 用户侧实测问题（包子漫画 403/404）已归因：引擎缺陷已修；书架旧链 404 = 站点 slug 静默变更（`#385` 观察，用户删书重搜即可）。
+- 主线 Phase 1~8 全部交付；`#384` 刚结案（`e0fdac0`）、`#386` 引擎接入系统代理已交付（**需重启 3000**）。
+- 包子漫画 403/404 已归因修完；书架旧链 404 = 站点 slug 静默变更（`#385`，删书重搜即可）。
 
 ## 5. 挂账任务（接手候选，详见 backlog.md）
 
