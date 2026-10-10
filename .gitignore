@@ -19,6 +19,7 @@ out/
 # electron-builder 输出（~378MB）
 apps/desktop/release/
 apps/desktop/release2/
+apps/desktop/release-*/
 
 # prepare-dist.mjs 的复制产物（源分别是 apps/web/dist、data/sources/book-482、apps/server/sources/cms）
 apps/desktop/web-dist/
