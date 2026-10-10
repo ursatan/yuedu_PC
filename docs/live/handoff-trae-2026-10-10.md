@@ -76,3 +76,60 @@
 - 改动包测试全绿（core 当前 644/644 · rss 89/89 · legado 219/219）。
 - 有行为变化的：真引擎临时实例冒烟（真数据 × 真语料），别只靠单测。
 - 文档护栏：`pnpm check:docs`（live ≤5000 / logs ≤8000 非空白字符）。
+
+## 8. 交接 / 交换提示词（长期协作，直接复制使用）
+
+### 8.1 交给 Trae 开工时（用户 → Trae）
+
+```
+你在接手 F://yuedu_PC（Legado 兼容解析引擎，Electron+Web 共用一个 Fastify 服务）。
+开工前必读，按序：
+1. docs/live/handoff-trae-2026-10-10.md（交接协议：铁律/坑/流程/验证基线）
+2. docs/live/backlog.md（编号唯一源；只做 §8 顺位指定的编号，或我点名的编号）
+3. .workbuddy/memory/MEMORY.md 的「高频坑速查」节
+纪律：不猜上游语义（读 F://legado 源码带行号引用）；缺陷先归因到类别再修整类；
+每轮小步提交（信息带 #编号 + 真跑过的数字）；git diff --numstat 查行尾翻转；
+提交排除 data/ 用户数据与 tmp/、.tmp-*/；改服务端后必须跑
+sh apps/desktop/build-server.sh 并提醒我重启 3000。
+本次任务：【在这里写编号 + 一句话，例如「做 #383，把 legado 引擎 URL 构造接 core applyUrlRuleJs」】
+做完后按 handoff 第 6 节「交还流程」四条收尾，不要自己扩编号范围。
+```
+
+### 8.2 Trae 交还回来（用户 → WorkBuddy）
+
+```
+Trae 刚在 F://yuedu_PC 完成了一轮开发（编号 #xxx）并交接回来。
+请按 docs/live/handoff-trae-2026-10-10.md 第 6 节「交还流程」验收：
+1. git log 看它的提交（信息应含 #编号）；git status 确认工作树干净（data/ 除外）
+2. backlog.md 确认条目状态已同步、未完成事项已挂账；§8 有没有补交接行
+3. 复跑验证基线：改动包 typecheck + 测试单包隔离复跑；改了服务端则 bundle 是否已重建
+4. 读 .workbuddy/memory/<当日>.md 的「Trae 交接」段，核对改动清单与遗留风险
+发现不符的地方修掉并注明「验收修正」；完成后告诉我还需不需要重启 3000。
+```
+
+### 8.3 用户中转口令（双向通用，一句话版）
+
+- 派活：`做 #xxx（编号），按 handoff 协议来` —— 编号是唯一指令源，别口头转述细节。
+- 收回：`交接回来 #xxx，按 handoff 验收` —— 验收发现的问题直接修，不用再问。
+
+## 9. 技能 / 工具能否被 Trae 复用？
+
+**结论：可复用其「知识」，不可复用其「执行机制」。**
+
+- WorkBuddy 技能 = 纯 Markdown 说明书（SKILL.md + 可选脚本），**没有运行时依赖**，
+  Trae 直接当文档读即可，位置：
+  - **用户级（本项目相关，全部在这里）**：`C://Users//SATAN//.workbuddy//skills//`
+    - `legado-source-triage`（源诊断流程：清单→归因类别→修整类）★ 最常用
+    - `yuedu-batch-baseline`（批量跑源基线：分段/心跳/看门狗纪律）
+    - `yuedu-ui-probe`（真浏览器端到端探针套路与踩坑）
+    - `legado-entity-contract`（从上游源码提取 TS 契约的方法）
+    - `numbered-backlog-workflow`（编号挂账工作流，handoff 第 6 节的依据）
+    - `tool-echo-integrity` / `pnpm-symlink-doctor`（排障类）
+  - 项目级目录 `F://yuedu_PC//.workbuddy//skills//` 目前为空（项目级技能应放这里，随仓库走）。
+- **Trae 侧建议做法**：把上述目录放进它的项目规则/上下文（Trae 的 rules 或 # 引用），
+  指令 = 「做源诊断前先读 legado-source-triage/SKILL.md 并照做」。SKILL.md 自包含，
+  不依赖 WorkBuddy 运行时。
+- **工具层**：技能里引用的命令（pnpm / tsx / curl / node）都是仓库自带或系统已有的，
+  Trae 直接执行即可；WorkBuddy 特有的 MCP 工具（sheetagent 等）与本项目无关，可忽略。
+- **memory 层**：`.workbuddy/memory/`（MEMORY.md + 每日 log）就是给任何 AI 看的纯文本，
+  Trae 必须同样遵守「当日追加」纪律（见 handoff 第 6 节）。

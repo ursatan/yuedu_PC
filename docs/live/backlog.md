@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#386`**（`#308`~`#385` 已登记）· **下一个可用决断号 = `D11`**。
+> **下一个可用号 = `#387`**（`#308`~`#386` 已登记）· **下一个可用决断号 = `D11`**。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -52,14 +52,15 @@
 |-|-|-|
 | **`#151`** | **`#83` 站点挑战自动升级**：gatekeeper（包子）= SHA-256 PoW，引擎全自动解证；得间 = 腾讯 WAF，**挂起等源修复**（wechat 接口被锁） | ◐ 余半挂起 |
 | **`#379`** | bzmanga 全家取证：正文 403 = gatekeeper 同款已自动解（真引擎 200）；图片失败 = 源站 CDN 全失效（边缘 ECONNREFUSED + bzmh.net ENOTFOUND），等源站 | ✅ |
-| **`#380`** | **worker 规则桥缺预置内容**：`@js:` 不先 `java.setContent` 直接 `java.getElements` ⇒ 空内容求值恒空（包子漫画（优）正文 0 段）。上游 = `bindings["java"]=this` 读实例 content。修：bindings 挂 `__yueduRuleContent` 下发、worker 预置；真引擎 0→17 段 ×2 源 | ✅ |
-| **`#381`** | **rss jsLib 预下载（prime）**：求值面 jsLib 下载器是 curl 子进程（EBUSY 恒败）⇒ `Get`/`Reload` 未定义。修：`primeJsLib` 挂 `prepare()` 六入口公共第一步，异步预下载进 `jsLibCache`；真引擎 `Get` 可求值 | ✅ |
+| **`#380`** | **worker 规则桥缺预置内容**：`@js:` 不先 `java.setContent` 直接 `java.getElements` ⇒ 空内容求值恒空。修：bindings 挂 `__yueduRuleContent` 下发、worker 预置 | ✅ |
+| **`#381`** | **rss jsLib 预下载（prime）**：curl 子进程下载器 EBUSY 恒败 ⇒ `Get` 未定义。修：`primeJsLib` 挂 `prepare()` 六入口公共第一步 | ✅ |
 | **`#382`** | **URL 中缀 `@js:` 不求值**：上游 `analyzeJs` = `JS_PATTERN` **全文扫描**（`Movieffm@js:`…`` 触发、前缀丢弃）；本仓只认开头 ⇒ 整条被当 URL ⇒ URL 非法。修：core `applyUrlRuleJs` 唯一实现（`@result` 拼接/多段连排），rss `buildFeedRequest` 接线 | ✅ |
 | **`#384`** | **gatekeeper 跨主机 302 两连坑**（bzmgcn 纯 302 → 镜像 cnbzmg，403 来自镜像）：① 解证 origin 按原 URL ⇒ 错主机 binding 失败（修：取 `resp.url`）；② fetch 跨主机重定向**剥 Cookie** ⇒ 按原 URL 重试 clearance 全丢复吃 403（修：重试打 `resp.url`）。双 server 回归锁 8/8 | ✅ |
 
 > 已归因/已交付：`#150`（分段基线 479 样本）· `#194`（假死=事件循环阻塞）· `#198`（真元凶 rmSync）· `#199` —— 提交号与全文见 done-index §G。
 > ⬜ `#383`（候选）：legado 引擎 URL 构造仍是 startsWith 判据 —— `#382` 同款中缀形态，接 core `applyUrlRuleJs`。
-> ⬜ `#385`（观察）：包子漫画各站**书/章节 slug 会静默变更**（`jianzenguilai…yq6j54`→`jianzunguilai-bigalico`、「错撩」章节 slug 全变）⇒ 书架旧链 404 属站点侧，用户删书重搜即可；引擎无需动作。
+> ⬜ `#386`（观察，`#332` 同族）：封面域 `static-tw.baozimhcn.com` 解析到 Cloudflare 104.26.x 段 = **本机 TCP 全阻断**（172.67.x 通；`--resolve` 互换实测证实）⇒ 代理超时 ⇒ 文字封面。纯网络层。**用户侧 hosts**：`172.67.221.3 static-tw.baozimhcn.com`（IP 轮换则重查 172.67 段）。
+> ⬜ `#385`（观察）：包子漫画各站**书/章节 slug 静默变更** ⇒ 书架旧链 404 属站点侧，删书重搜即可；引擎无需动作。
 
 
 
@@ -86,7 +87,7 @@
 | **`#333`~`#347`**（除 `#342`） | 已交付归档（jsoup 仿真 · 4xx 闸门 · jsLib 三形态 · RSS 媒体 · lofter 登录框 · 页内导航 · 判例）⇒ 见 done-index §M/§N | ✅ 10-08 |
 | **`#342`** | 苹果MCS·影视小说聚合正文「暂无播放源」—— 取证 ruleContent/播放源解析 | ✅ 由 **`#360`** 结案 |
 | **`#348`~`#353`** | 已交付归档（凹凸吧自错 · 撤 `#345` · 桥回路 · 导入预览 · m3u8 嗅探）⇒ 见 done-index §N/§O | ✅ 10-08 |
-| **`#354`** | **qyyuapi 五源能力缺口**：引擎面已修（`#381` prime + `#382` 中缀 @js:）；剩余 = 混淆 sortUrl.js **登录态依赖**（loginUrl.js 在上游共享作用域定义 `cache_api`，五源需先登录选线路）+ qyyuapi 本机网络不稳。`source.getLoginInfoMap()` L1/worker 通路探针已验证正常 | ⬜ 等登录链路/拍板 |
+| **`#354`** | **qyyuapi 五源能力缺口**：引擎面已修（`#381`/`#382`）；剩余 = 混淆 sortUrl.js **登录态依赖**（`cache_api` 共享作用域，五源需先登录选线路）+ 本机网络不稳。getLoginInfoMap 通路探针已验证正常 | ⬜ 等拍板 |
 | **`#364`~`#366`** | 已交付归档（storage 垫片 · 新建源补 RSS · RSS 卡片直达）⇒ 见 done-index §P / logs | ✅ 10-09 |
 | **`#372`~`#374`** | 已交付归档（TLS AIA 补全 · hub 120s 闸 · 嗅探播放融合三路）⇒ 见 done-index §R / logs 第十一批 | ✅ 10-09 |
 | **`#375`~`#376`** | 已交付归档（源仓库生成双缺陷 · LIVE 媒体观察桥）⇒ 见 done-index §S / logs 第十二批 | ✅ 10-09 |
