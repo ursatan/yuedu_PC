@@ -290,3 +290,48 @@ export function optionToRequest(
 ): { method: 'GET' | 'POST' | 'HEAD'; body?: string; headers: Record<string, string> } {
   return compiled.toRequest(option, fallback.method, fallback.body, fallback.headers);
 }
+
+/**
+ * URL 规则里的 JS 段求值（`#382`：对齐上游 `AnalyzeUrl.analyzeJs`，`AnalyzeUrl.kt:172-193`）。
+ *
+ * 上游判据（**一处实现**，rss / legado 两个引擎的 URL 构造都必须走这里，别再各自写
+ * `startsWith('@js:')`）：`JS_PATTERN = /<js>([\w\W]*?)<\/js>|@js:([\w\W]*)/i` 配
+ * `Matcher.find()` **全文扫描** —— `@js:` 在 URL **任意位置**都触发（qyyuapi 聚合源
+ * `sortUrl`/`sourceUrl` 的真实形态是 `Movieffm@js:`…``：分类名前缀 + 中缀 JS 标记）。
+ *
+ * 逐条对齐上游 analyzeJs：
+ *  1. 每个匹配段：匹配点之前的前缀（非空时）以 `@result` 占位拼接进累积结果；
+ *  2. `result = evalJS(段代码, result)` —— JS 结果**整体替换**当前值（前缀除非写
+ *     `@result` 否则被丢弃，这是上游原语义：`Movieffm` 分类名前缀就是这么消失的）；
+ *  3. `@js:` 组贪婪吃满剩余全文（无后续匹配）；`<js>…</js>` 可多段连排，结果跨段传递；
+ *  4. 尾部残余（`<js>` 块之后的普通文本）同样按 `@result` 拼接。
+ * `{{}}` 内插**不在这里**做 —— 上游 `replaceKeyPageJs` 在 analyzeJs **之后**跑，调用方
+ * （buildFeedRequest 等）在本函数返回后继续 `{{}}` 求值，顺序一致。
+ *
+ * JS 返回 null/undefined 时按空串继续（上游 Kotlin `Any?.toString()` 得 "null" 字符串、
+ * 实际请求同样失败——这里取空串让 `@result` 拼接语义可预测，比拼出字面 "null" URL 好）。
+ */
+export async function applyUrlRuleJs(
+  raw: string,
+  evalJs: (code: string, currentResult: string) => Promise<string | null> | string | null,
+): Promise<string> {
+  const re = /<js>([\w\W]*?)<\/js>|@js:([\w\W]*)/gi;
+  let result = raw;
+  let consumed = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    if (m.index > consumed) {
+      const prefix = raw.slice(consumed, m.index).trim();
+      if (prefix) result = prefix.split('@result').join(result ?? '');
+    }
+    const out = await evalJs(m[2] ?? m[1] ?? '', result ?? '');
+    result = out == null ? '' : out;
+    consumed = m.index + m[0].length;
+    if (m[2] !== undefined) break; // @js: 贪婪吃满剩余全文
+  }
+  if (raw.length > consumed) {
+    const tail = raw.slice(consumed).trim();
+    if (tail) result = tail.split('@result').join(result ?? '');
+  }
+  return result;
+}

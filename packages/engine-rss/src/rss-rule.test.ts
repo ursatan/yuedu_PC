@@ -540,3 +540,23 @@ test('content：无渲染层 ⇒ 显式 UNSUPPORTED（不静默返回空正文�
     (e: unknown) => (e as { code?: string }).code === 'UNSUPPORTED_ACTION',
   );
 });
+
+// ---------------------------------------------------------------------------
+// #382：sortUrl/sourceUrl 中缀 `@js:`（qyyuapi 聚合源真实形态 `Movieffm@js:`…``）
+// ---------------------------------------------------------------------------
+
+test('buildFeedRequest：@js: 在 URL 中间也求值，分类名前缀被丢弃（#382 上游 analyzeJs 全文扫描语义）', async () => {
+  const rule = compile({ sortUrl: "Movieffm@js:`https://qyyuapi.com/cats/popular-movies/`" });
+  const ctx = makeCtx(makeHttp({}, []));
+  const env = makeRssEnv(ctx, rule, rule.sourceUrl);
+  const req = await buildFeedRequest(rule.sortUrl!, rule, env, { page: 1 });
+  assert.equal(req.url, 'https://qyyuapi.com/cats/popular-movies/');
+});
+
+test('buildFeedRequest：中缀 @js: 结果里的 {{}} 在 JS 之后求值（上游 replaceKeyPageJs 顺序）', async () => {
+  const rule = compile({ sortUrl: "Movieffm@js:`{{page}}/cats/`" });
+  const ctx = makeCtx(makeHttp({}, []));
+  const env = makeRssEnv(ctx, rule, rule.sourceUrl);
+  const req = await buildFeedRequest(rule.sortUrl!, rule, env, { page: 3 });
+  assert.equal(req.url, 'https://api.test/3/cats/');
+});

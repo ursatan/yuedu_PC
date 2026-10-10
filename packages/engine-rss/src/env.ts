@@ -25,8 +25,12 @@ import {
   resolveUrl,
   splitUrlOptions,
   optionToRequest,
+  // `#382`：URL 中缀 `@js:`/`<js>` 求值（上游 AnalyzeUrl.analyzeJs 全文扫描语义，core 唯一实现）
+  applyUrlRuleJs,
   // `#344`：jsLib 三形态归一（JSON 映射表 / 单 URL / 内联 JS）—— core 唯一实现
   resolveJsLibText,
+  // `#381`：映射表/单 URL 的 URL 收集（primeJsLib 预下载用）
+  jsLibUrls,
   curlSyncFetch,
   type AnalyzeEnv,
   type EngineContext,
@@ -74,6 +78,44 @@ function resolveJsLib(lib?: string | null): string | undefined {
     warnOnce(`jslib-fail:${s.slice(0, 40)}`, `jsLib 解析/下载失败，按无 jsLib 处理：${s.slice(0, 80)}`);
   }
   return out;
+}
+
+/**
+ * `#381` jsLib **异步预下载**（prime）—— 在引擎各 public 入口（home/category/search/detail/
+ * content/login）**先于 `makeRssEnv`** 执行，把映射表/单 URL 形态的 jsLib 用 **ctx.http**
+ * （统一栈：注入 HttpClient / UA / 代理 / Cookie 回收）拉进 `jsLibCache`。
+ *
+ * 为什么必须预下载：`resolveJsLib` 的同步下载器是 **curl 子进程**（curlSyncFetch）——
+ * 本机/受限环境起不了子进程（实测 EBUSY，#197 同因）⇒ 同步下载恒失败 ⇒ qyyuapi 五源
+ * 的 `Get`/`Reload`（common.js / jsLib.js 里定义）全部未定义 ⇒ 分类退化 RULE_PARSE。
+ * 上游 `SharedJsScope` 是**异步**下载（协程），本仓同步求值面拿不到异步结果 ⇒ 唯一解法
+ * 就是「入口先 prime、求值面只读缓存」——缓存仍是同一份（单实现），curl 只作兜底。
+ */
+export async function primeJsLib(ctx: EngineContext, rule: RssSourceRule): Promise<void> {
+  const urls = jsLibUrls(String(rule.raw.jsLib ?? ''));
+  if (!urls.length) return;
+  await Promise.all(
+    urls.map(async (u) => {
+      if (jsLibCache.has(u)) return;
+      // jsLib 里的 URL 常含**中文路径**（qyyuapi.com/dy/js/剧迷/jsLib.js）——
+      // encodeURI 只编码非 ASCII 与空格，不破坏结构；已编码的 % 序列原样保留。
+      const url = encodeURI(u);
+      try {
+        const resp = await ctx.http.request(url, {
+          method: 'GET',
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36' },
+        });
+        const body = typeof resp.body === 'string' ? resp.body : Buffer.from(resp.body).toString('utf-8');
+        if (resp.status >= 200 && resp.status < 300 && body) {
+          jsLibCache.set(u, body);
+        } else {
+          warnOnce(`jslib-prime:${u}`, `jsLib 预下载失败（HTTP ${resp.status}），按无该库处理：${u}`);
+        }
+      } catch (e) {
+        warnOnce(`jslib-prime:${u}`, `jsLib 预下载异常：${u} · ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }),
+  );
 }
 
 /** 源级默认请求头：RSS 源的 header 97/131 是纯 JSON；非 JSON 的本批不解析（留痕，请求退回引擎默认头） */
@@ -258,15 +300,6 @@ export function makeRssEnv(
   return env;
 }
 
-/** `<js>`/`@js:` 前缀识别（大小写不敏感，对齐 RssViewModel.startsWith(x, false)） */
-function jsPrefixOf(tpl: string): string | null {
-  const t = tpl.trimStart();
-  if (/^@js:/i.test(t)) return t.slice(4);
-  const m = t.match(/^<js>([\s\S]*)<\/js>/i);
-  if (m) return m[1]!;
-  return null;
-}
-
 /**
  * URL 内嵌 `{{}}` 求值（对齐 legado 引擎 interpUrl / AnalyzeUrl.evalJS）：
  * `{{page}}`/`{{key}}`/`{{java.base64Encode(...)}}` 走 JS（page/key/baseUrl 绑定），
@@ -337,16 +370,17 @@ export async function buildFeedRequest(
 ): Promise<FeedRequest> {
   let raw = tpl.trim();
   if (!raw) return { url: rule.sourceUrl };
-  const runJs = async (code: string): Promise<string | null> => {
+  const runJs = async (code: string, cur: unknown): Promise<string | null> => {
     try {
       // ⚠️ bindings **不传 java**：java 由求值器注入（makeJavaStub 的 Proxy，含 ajax/toast/base64Encode…），
       // 传 env.javaExtra 会遮蔽它 —— 实测 sortUrl JS 报 `java.ajax is not a function`（2026-10-06 冒烟）。
+      // `cur`：上游 analyzeJs 的累积 result（`evalJS(code, result)`），跨 JS 段 / `@result` 拼接用。
       const result = await env.jsEval(code, {
         source: env.sourceData ?? {},
         baseUrl: env.baseUrl ?? '',
         page: opts.page,
         key: opts.key ?? '',
-        result: '',
+        result: cur == null ? '' : String(cur),
       });
       return result != null && String(result).trim() ? String(result).trim() : null;
     } catch (e) {
@@ -355,19 +389,14 @@ export async function buildFeedRequest(
       throw new Error(`sortUrl JS 执行失败（源 ${rule.sourceName}）：${e instanceof Error ? e.message : String(e)}`);
     }
   };
-  const js = jsPrefixOf(raw);
-  if (js) {
-    const result = await runJs(js);
-    if (result) raw = result;
-  }
+  // `#382`：`@js:`/`<js>` **全文扫描**（上游 AnalyzeUrl.analyzeJs 语义，core 唯一实现）。
+  // 旧实现 jsPrefixOf 只认 `startsWith` ⇒ qyyuapi 聚合源 `Movieffm@js:`…`` 这种
+  // 「分类名前缀 + 中缀 JS 标记」形态不触发求值 ⇒ 整条 `Movieffm@js:`…`` 被当 URL 请求 ⇒ URL 非法。
+  raw = await applyUrlRuleJs(raw, (code: string, cur: string) => runJs(code, cur));
   if (opts.stripSortPrefix && raw.includes('::')) {
     raw = raw.split('::')[1]!.trim();
     // `::` 后段仍可能是 `@js:` 型（AnalyzeUrl 语义）
-    const js2 = jsPrefixOf(raw);
-    if (js2) {
-      const result = await runJs(js2);
-      if (result) raw = result;
-    }
+    raw = await applyUrlRuleJs(raw, (code: string, cur: string) => runJs(code, cur));
   }
   raw = await interpUrl(raw, opts, env);
   // `,{options}` 尾巴：拆分与映射都用 core url-prep（与 legado 引擎同一份判据，别自写）

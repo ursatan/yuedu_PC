@@ -66,7 +66,7 @@ import { compileRssSource, detectRssSource, type RssSourceRaw, type RssSourceRul
 import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
 import { parseRssByRule } from './parser/rss-rule';
 import { extractImageUrls } from './parser/html-text';
-import { buildFeedRequest, buildFeedUrl, makeRssEnv, parseSourceHeaders, warnOnce, type FeedRequest } from './env';
+import { buildFeedRequest, buildFeedUrl, makeRssEnv, parseSourceHeaders, primeJsLib, warnOnce, type FeedRequest } from './env';
 import { parseRssSortUrls, rssSortScript } from './sorts';
 
 /**
@@ -230,7 +230,11 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
    * 读回后 `source.getLoginInfoMap()`（= `source-login.ts` 的 `readLoginInfo`）会与 ctx 那份合并。
    * ★ `#317`：`rule` 参数保留（签名稳定），但**不再做整源能力门控**。
    */
-  private async prepare(_rule: RssSourceRule, ctx: EngineContext): Promise<void> {
+  private async prepare(rule: RssSourceRule, ctx: EngineContext): Promise<void> {
+    // `#381`：jsLib 异步预下载（映射表/单 URL ⇒ ctx.http 拉进缓存）。必须先于任何
+    // makeRssEnv —— 同步求值面的 jsLib 下载器是 curl 子进程（本机 EBUSY 恒失败），
+    // 不预下载则 qyyuapi 系源 `Get`/`Reload` 未定义 ⇒ 分类退化 RULE_PARSE。
+    await primeJsLib(ctx, rule);
     // `#317`：这里**不再**做整源门控（旧 `assertSupported` 会把带 webView 字段的源整源拒掉，
     // 含带 `startHtml` 的完整列表源）。能力边界改为注记（见 `compile` 的 `issues`）。
     try {

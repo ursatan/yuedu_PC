@@ -8,7 +8,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareUrl, prepareRequest, splitUrlOptions, optionToRequest } from '../net/url-prep';
+import { prepareUrl, prepareRequest, splitUrlOptions, optionToRequest, applyUrlRuleJs } from '../net/url-prep';
 import { createJsEvaluator, createVariableStore } from '..';
 
 test('prepareUrl: {{内嵌 JS}} 用当前绑定求值（page/key 是全局绑定，与 Legado evalJS 一致）', () => {
@@ -136,4 +136,30 @@ test('optionToRequest: 选项映射（method 归一 + headers 数组/对象两�
   assert.equal(r3.method, 'GET');
   assert.equal(r3.body, undefined);
   assert.deepEqual(r3.headers, {});
+});
+
+// ---------------------------------------------------------------------------
+// applyUrlRuleJs（#382：URL 中缀 `@js:` 全文扫描 —— 上游 AnalyzeUrl.analyzeJs 唯一实现）
+// ---------------------------------------------------------------------------
+
+test('applyUrlRuleJs：@js: 在 URL 中间也触发，JS 结果整体替换（前缀丢弃）', async () => {
+  // qyyuapi 聚合源真实形态：`Movieffm@js:`{{Get('url')}}/cats/...`` —— 分类名前缀 + 中缀标记
+  const out = await applyUrlRuleJs("Movieffm@js:`https://qyyuapi.com/cats/x/`", async (code) => code.replace(/`/g, ''));
+  assert.equal(out, 'https://qyyuapi.com/cats/x/');
+});
+
+test('applyUrlRuleJs：前缀里的 @result 以累积结果回填；<js> 多段连排结果跨段传递', async () => {
+  // 段1：<js> → 'U'；中缀文本 'mid@result' → 'midU'；段2：<js> 收到 result='midU'
+  const seen: string[] = [];
+  const out = await applyUrlRuleJs('<js>return "U"</js>mid@result<js>return "V"+result.length</js>', (code, cur) => {
+    seen.push(cur);
+    return code.includes('U"') ? 'U' : 'V' + cur.length;
+  });
+  assert.equal(out, 'V4');
+  assert.deepEqual(seen, ['<js>return "U"</js>mid@result<js>return "V"+result.length</js>', 'midU']);
+});
+
+test('applyUrlRuleJs：尾部残余按 @result 拼接；JS 返回 null 按空串继续', async () => {
+  const out = await applyUrlRuleJs('<js>return null</js>?t=@result&x=1', () => null);
+  assert.equal(out, '?t=&x=1');
 });
