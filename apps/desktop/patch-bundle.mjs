@@ -3,6 +3,11 @@
  *  1. jsdom 的 default-stylesheet.css fs.readFileSync → 内联 css 内容
  *  2. css-tree 的 createRequire("../data/patch.json") → 内联 JSON
  * 每个补丁必须命中，否则抛错（构建失败早暴露）。
+ *
+ * ★ 匹配 esbuild 重命名后的 `fs2` / `path10` / `require4` 这类名字时用 `\d*`（**不能**用 `\d?`）：
+ *   编号是 esbuild 按「bundle 里有几个同名 import」排的，新增任何一个 `import fs from 'node:fs'`
+ *   的模块都可能让它从个位涨到两位（实测：加一个 `apps/server/src/local-book-file.ts`
+ *   ⇒ `fs.readFileSync` 变 `fs10.readFileSync` ⇒ `\d?` 失配 ⇒ 构建以「命中 2/3」失败）。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,7 +26,7 @@ if (!fs.existsSync(cssPath)) {
   if (fs.existsSync(alt)) { cssPath = alt; } else { throw new Error('找不到 jsdom default-stylesheet.css'); }
 }
 const css = fs.readFileSync(cssPath, 'utf-8');
-const cssRe = /fs\d?\.readFileSync\(\s*path\d?\.resolve\(__dirname,\s*"\.\.\/\.\.\/\.\.\/browser\/default-stylesheet\.css"\),\s*\{\s*encoding:\s*"utf-8"\s*\}\s*\)/;
+const cssRe = /fs\d*\.readFileSync\(\s*path\d*\.resolve\(__dirname,\s*"\.\.\/\.\.\/\.\.\/browser\/default-stylesheet\.css"\),\s*\{\s*encoding:\s*"utf-8"\s*\}\s*\)/;
 if (cssRe.test(src)) {
   src = src.replace(cssRe, JSON.stringify(css));
   patched++;
@@ -31,7 +36,7 @@ if (cssRe.test(src)) {
 const patchPath = path.resolve(here, 'data/patch.json');
 if (!fs.existsSync(patchPath)) throw new Error('找不到 apps/data/patch.json（先跑 build-server.sh）');
 const patchJson = JSON.stringify(JSON.parse(fs.readFileSync(patchPath, 'utf-8')));
-const patchRe = /require\d?\("\.\.\/data\/patch\.json"\)/;
+const patchRe = /require\d*\("\.\.\/data\/patch\.json"\)/;
 if (patchRe.test(src)) {
   src = src.replace(patchRe, patchJson);
   patched++;
@@ -44,7 +49,7 @@ if (!fs.existsSync(cssTreePkg)) {
   if (fs.existsSync(alt)) cssTreePkg = alt;
 }
 const cssTreeVersion = JSON.parse(fs.readFileSync(cssTreePkg, 'utf-8')).version;
-const verRe = /\(\{ version \} = require\d?\("\.\.\/package\.json"\)\);/;
+const verRe = /\(\{ version \} = require\d*\("\.\.\/package\.json"\)\);/;
 if (verRe.test(src)) {
   src = src.replace(verRe, `({ version } = { version: ${JSON.stringify(cssTreeVersion)} });`);
   patched++;

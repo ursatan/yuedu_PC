@@ -34,11 +34,14 @@ import {
   readEpubAsset,
   readLocalBookContent,
   readMobiCover,
-  fileNameFromLocalBookUrl,
   normalizeLocalBookOriginName,
 } from '@yuedu/core';
 import type { LocalBookImport, UnifiedDetail } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
+// ★ `#228` / `#217`：本地书「文件名 → 磁盘路径」的唯一实现（可单测，见 local-book-file.ts 头）
+import {
+  localBookFileName, localBookPath, resolveLocalBookFile, safeLocalBookName,
+} from './local-book-file';
 import {
   openLoginWindow,
   harvestLoginCookies,
@@ -1009,31 +1012,11 @@ app.addContentTypeParser(
 );
 
 /**
- * 只保留**文件名**，去掉任何目录成分。
- *
- * 两个必须拦的东西：① `../` 穿越（`path.basename` 去掉目录后仍要再判一次）；
- * ② Windows 非法字符（`:` `*` `?` 等，写文件会直接失败）。
+ * 本地书「文件名 → 磁盘路径」三件套都在 `./local-book-file`：
+ * `safeLocalBookName`（导入侧洗名字）· `localBookPath`（拼路径 + 越界校验）·
+ * `resolveLocalBookFile`（读取侧唯一入口：反推 → 拼路径 → 存在性，失败回 410 不抛）。
  */
-function safeLocalBookName(raw: string): string {
-  let base = raw;
-  try {
-    base = decodeURIComponent(raw);
-  } catch {
-    /* 不是合法 URL 编码就按原样用 */
-  }
-  base = path.basename(base).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim();
-  if (!base || base === '.' || base === '..') throw new Error('文件名无效');
-  if (base.length > 180) throw new Error('文件名过长（>180 字符）');
-  return base;
-}
 
-/** 由文件名得到磁盘路径（拼完再校验一次没跳出目录 —— 双保险） */
-function localBookPath(fileName: string): string {
-  const p = path.resolve(LOCAL_BOOK_DIR, fileName);
-  const root = path.resolve(LOCAL_BOOK_DIR) + path.sep;
-  if (!p.startsWith(root)) throw new Error('文件名越界');
-  return p;
-}
 
 /**
  * 把一个「已解析的本地书」落盘并入库（**单本导入与压缩包批量导入共用**，`#212` Step3 抽出）。
@@ -1056,7 +1039,7 @@ async function persistLocalBook(
 ): Promise<{ fileBytes: number; replacedChapters: unknown }> {
   // 先落盘再入库（见上）
   fs.mkdirSync(LOCAL_BOOK_DIR, { recursive: true });
-  const filePath = localBookPath(fileName);
+  const filePath = localBookPath(LOCAL_BOOK_DIR, fileName);
   fs.writeFileSync(filePath, bytes);
 
   // 重新导入同一本书：保留阅读进度与排序（否则用户一更新文件就「从头开始」）
@@ -1314,36 +1297,13 @@ app.get<{ Querystring: { bookUrl?: string; index?: string } }>('/api/local-books
 
   // ★ `#228`：`originName` 可能已被前端 PUT 冲成空（前端契约里没这个字段）。
   //   旧代码直接 `localBookPath('')` ⇒ 抛「文件名越界」，而这行**在 try 之外**
-  //   ⇒ Fastify 兜成 500 Internal Server Error（实测复现）。现在：从 bookUrl 反推，
-  //   反推不出就回一条**说清原因**的 410，而不是 500。
-  const fileName = book.originName || fileNameFromLocalBookUrl(bookUrl);
-  if (!fileName) {
-    return reply.code(410).send({
-      error: 'LOCAL_FILE_NAME_UNKNOWN',
-      detail: '这本书的记录里既没有文件名、也从 bookUrl 里解析不出来（数据异常）—— 重新导入一次即可',
-      bookUrl,
-    });
-  }
-  let filePath = '';
-  try {
-    filePath = localBookPath(fileName);
-  } catch (e) {
-    // 越界只可能来自「文件名里有 ../」这类脏数据 ⇒ 同样给 410 + 原因，不冒充 500
-    return reply.code(410).send({
-      error: 'LOCAL_FILE_NAME_INVALID',
-      detail: `文件名不合法：${String(e instanceof Error ? e.message : e)}`,
-      fileName,
-    });
-  }
-  if (!fs.existsSync(filePath)) {
-    return reply.code(410).send({
-      error: 'FILE_MISSING',
-      // ★ `#217`：文案也用反推后的 `fileName` —— 直接读 `book.originName` 时它是空的，
-      //   用户会看到「本地文件已不在：（…）」这种说不清是哪个文件的报错。
-      detail: `本地文件已不在：${fileName}（把文件放回 ${LOCAL_BOOK_DIR} 后重试，或删除这本书）`,
-      fileName,
-    });
-  }
+  //   ⇒ Fastify 兜成 500 Internal Server Error（实测复现）。
+  //   现在整段搬进 `resolveLocalBookFile`（content/asset/file 三端点共用同一个值）：
+  //   失败一律 `ok:false` + 410 + 说清原因，**不抛**。（body 里多带的 `ok`/`status`
+  //   只是便于排障，HTTP 状态码本身就是 410。）
+  const file = resolveLocalBookFile(LOCAL_BOOK_DIR, book, bookUrl);
+  if (!file.ok) return reply.code(file.status).send(file);
+  const { fileName, filePath } = file;
   try {
     const buf = new Uint8Array(fs.readFileSync(filePath));
     /**
@@ -1443,23 +1403,18 @@ app.get<{ Querystring: { bookUrl?: string; path?: string } }>('/api/local-books/
   // ★ `#217`：**先**反推文件名，**再**用它判格式。
   //   旧代码先 `extOf(book.originName ?? '')` 判 epub ⇒ `originName` 被前端写空时，
   //   一本**真 epub** 会被误判成「非 epub」回 400，内嵌插图/封面整批取不到（已实测复现）。
-  //   判据只留一处：`fileName` 是 content/asset/file 三个端点共用的同一个值。
-  const fileName = book.originName || fileNameFromLocalBookUrl(bookUrl);
+  //   判据只留一处：`localBookFileName` 是 content/asset/file 三个端点共用的同一个值。
+  const fileName = localBookFileName(book, bookUrl);
   if (!fileName) {
     return reply.code(410).send({ error: 'LOCAL_FILE_NAME_UNKNOWN', detail: '记录里没有文件名（重新导入一次即可）', bookUrl });
   }
   if (extOf(fileName) !== '.epub') {
     return reply.code(400).send({ error: 'NOT_EPUB', detail: `只有 epub 有内嵌资源（本书是 ${fileName}）` });
   }
-  let filePath = '';
-  try {
-    filePath = localBookPath(fileName);
-  } catch (e) {
-    return reply.code(410).send({ error: 'LOCAL_FILE_NAME_INVALID', detail: `文件名不合法：${String(e instanceof Error ? e.message : e)}`, fileName });
-  }
-  if (!fs.existsSync(filePath)) {
-    return reply.code(410).send({ error: 'FILE_MISSING', detail: `本地文件已不在：${fileName}`, fileName });
-  }
+  // 到这里格式已确定是 epub ⇒ 再走唯一入口拿路径（越界 / 文件没了都回 410，不抛）
+  const file = resolveLocalBookFile(LOCAL_BOOK_DIR, book, bookUrl);
+  if (!file.ok) return reply.code(file.status).send(file);
+  const { filePath } = file;
   try {
     const buf = new Uint8Array(fs.readFileSync(filePath));
     // ⚠️ 规范化 zip 路径再查：`../` 会穿出 zip 命名空间（zip 条目名是扁平的，穿不出去但会查不到）
@@ -1498,19 +1453,9 @@ app.get<{ Querystring: { bookUrl?: string } }>('/api/local-books/file', async (r
   if (!bookUrl) return reply.code(400).send({ error: 'BOOK_REQUIRED', detail: '需要 bookUrl' });
   const book = await store.getBook(bookUrl);
   if (!book) return reply.code(404).send({ error: 'BOOK_NOT_FOUND', bookUrl });
-  const fileName = book.originName || fileNameFromLocalBookUrl(bookUrl);
-  if (!fileName) {
-    return reply.code(410).send({ error: 'LOCAL_FILE_NAME_UNKNOWN', detail: '记录里没有文件名（重新导入一次即可）', bookUrl });
-  }
-  let filePath = '';
-  try {
-    filePath = localBookPath(fileName);
-  } catch (e) {
-    return reply.code(410).send({ error: 'LOCAL_FILE_NAME_INVALID', detail: `文件名不合法：${String(e instanceof Error ? e.message : e)}`, fileName });
-  }
-  if (!fs.existsSync(filePath)) {
-    return reply.code(410).send({ error: 'FILE_MISSING', detail: `本地文件已不在：${fileName}`, fileName });
-  }
+  const file = resolveLocalBookFile(LOCAL_BOOK_DIR, book, bookUrl);
+  if (!file.ok) return reply.code(file.status).send(file);
+  const { fileName, filePath } = file;
   try {
     const stat = fs.statSync(filePath);
     // ETag = 文件大小 + 修改时间：文件不变则浏览器 304，翻章不重复下载
