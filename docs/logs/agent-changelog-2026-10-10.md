@@ -27,3 +27,12 @@
 - web：设置页「服务与网络」开关 + 代理地址行（vue-tsc 0；修 import 合并双逗号 TS1003）。
 - 冒烟（临时实例 3237）：死端口代理 ⇒ `/api/proxy` 0.004s 快速失败；socks5 400；重启恢复留痕；bundle grep `applySystemProxy` 命中。
 - 文档：backlog `#386` ✅ · done-index §AE · project-status。
+## 第二十七批（2026-10-10）：`#383` legado URL 中缀 @js: · `#332` 默认 dispatcher 加固 · 结案 3 件
+
+- `#383`：legado `fetchRuleUrl` 判据 `startsWith('@js:')` → core `applyUrlRuleJs`（全文扫描），
+  前缀 `@result`/尾巴切序保持；`url-midfix-js.test.ts` 3/3；legado 233/233。
+- `#332`：core `net-agent.ts` 默认 dispatcher `Agent({autoSelectFamily:false})`，加载即装；
+  用户侧无需 env；`YUEDU_NET_AUTOSELECT_FAMILY=1` 对照；与 `#386` 代理共用接管/还原协议；
+  `net-agent.test.ts` 2/2；core 650/650；bundle 3/3。
+- 结案：`#151`（得间 WAF 无通路）· `#316`（无 WebDAV 应用）· `#385`（包子 slug 变更）。
+- 挂账待拍板：`#354`（登录链路）。

@@ -78,6 +78,12 @@ import {
   buildLoginScript,
   needBrowserFromError,
   notAFunctionFromError,
+  /**
+   * `#383`：URL 规则里的 JS 段求值 —— **唯一实现**（上游 `AnalyzeUrl.analyzeJs` 全文扫描）。
+   * ⚠️ 别再在本文件写 `startsWith('@js:')`：上游 `JS_PATTERN` 是 `Matcher.find()` 全文扫描，
+   * `@js:` 在 URL **任意位置**都触发（qyyuapi 五源 `sortUrl` 真实形态 = `Movieffm@js:`…``）。
+   */
+  applyUrlRuleJs,
 } from '@yuedu/core';
 import { execFileSync } from 'node:child_process';
 import * as iconv from 'iconv-lite';
@@ -2086,16 +2092,34 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     const srcStub = makeSourceStub(ctx, rule as unknown as Record<string, unknown>)!;
 
     let url: string;
-    const jsM = /^@js:([\w\W]*)$/.exec(tplUrl) ?? /^<js>([\w\W]*?)(?:<\/js>)?$/.exec(tplUrl);
-    if (jsM) {
-      const prepared = await resolveInnerRules(jsM[1] as string, contentObj, env, rule.bookSourceUrl ?? '', keyword, page);
-      const v = await env.jsEval(prepared, {
-        $: contentObj ?? '',
-        key: keyword,
-        page,
-        searchWord: keyword,
-        baseUrl: rule.bookSourceUrl,
-        source: srcStub,
+    /**
+     * `#383`：URL 规则里的 JS 段求值 —— **判据唯一实现 = core `applyUrlRuleJs`**。
+     *
+     * 上游 `AnalyzeUrl.kt:167-193` 的 `analyzeJs()` 用 `JS_PATTERN = /<js>…<\/js>|@js:…/`
+     * 配 `Matcher.find()` **全文扫描**：`@js:` 出现在 URL 的**任意位置**都触发，
+     * 命中点之前的前缀除非写 `@result` 否则被丢弃（`Movieffm` 分类名前缀就是这么消失的）。
+     *
+     * ⚠️ 旧判据 `raw.startsWith('@js:')` 只认**整串开头** ⇒ qyyuapi 五源的
+     * `Movieffm@js:`…`` 中缀形态整条被当普通 URL ⇒ 请求发成非法地址（与 `#382` rss 侧同款缺陷，
+     * 那里已用 `applyUrlRuleJs` 修掉；legado 侧是同一缺陷类的**漏网分支**）。
+     */
+    const hasJsSegment = /@js:|<js>/i.test(tplUrl);
+    if (hasJsSegment) {
+      // `{{}}` 内嵌规则先按当前内容求值替换进 JS 源码（Legado makeUpRule 对 Js 段同样生效）
+      const preparedTpl = await resolveInnerRules(tplUrl, contentObj, env, rule.bookSourceUrl ?? '', keyword, page);
+      const v = await applyUrlRuleJs(preparedTpl, async (code, currentResult) => {
+        const prepared = await resolveInnerRules(code, contentObj, env, rule.bookSourceUrl ?? '', keyword, page);
+        const out = await env.jsEval(prepared, {
+          $: contentObj ?? '',
+          // 上游 `AnalyzeUrl.evalJS` 的 `result` 绑定 = 当前累积值（供 `@result` 回填）
+          result: currentResult,
+          key: keyword,
+          page,
+          searchWord: keyword,
+          baseUrl: rule.bookSourceUrl,
+          source: srcStub,
+        });
+        return out == null ? null : String(out);
       });
       // JS 构造的 URL 自带 `,{options}` 尾巴（脚本返回 `url + ',' + JSON.stringify(opts)`）——
       // ⚠️ 只能对**求值结果**切，绝不能先切：JS 源码里常有 `,{` 字面量

@@ -68,6 +68,17 @@ import { recordTruncatedFetch } from './truncated-log';
 // `#372`：TLS 证书链 AIA 自动补全（缺中间证书的站点，浏览器能开、Node 默认打不开）
 import { CHAIN_INCOMPLETE_TLS_CODES, aiaAgentFor, cachedAiaAgent } from './tls-aia';
 import { parseGatekeeperCfg, parseGatekeeperGuide, solveGatekeeperPow } from './gatekeeper';
+import { installHardenedDispatcher } from './net-agent';
+
+/**
+ * `#332` 用户侧修复：**模块加载即安装加固 dispatcher**（关 `autoSelectFamily`）。
+ *
+ * 本机双栈 DNS + IPv6 出口不通时，Node 默认的 Happy Eyeballs 会「四地址整体并行等 10s」
+ * ⇒ 全部连接超时。此前只能靠探针带 `NODE_OPTIONS=--no-network-family-autoselection` 规避，
+ * **用户侧（正常启动的服务端 / 桌面端）没有这条 env ⇒ 症状仍在**。
+ * 这里把它做成引擎自带默认（详见 `net-agent.ts`）。
+ */
+installHardenedDispatcher();
 
 /**
  * 网络错误 → 可读原因（#85 错误分级）。
@@ -847,3 +858,5 @@ export {
 } from './gatekeeper';
 export type { GatekeeperCfg, GatekeeperGuide, GatekeeperPow } from './gatekeeper';
 export { applySystemProxy, systemProxyState, validateProxyUrl, __resetSystemProxyForTest } from './system-proxy';
+/** `#332`：默认 dispatcher 加固（关 autoSelectFamily ⇒ 双栈环境快速回落 IPv4） */
+export { installHardenedDispatcher, hardenedDispatcher, __resetHardenedDispatcherForTest } from './net-agent';

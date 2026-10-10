@@ -18,6 +18,7 @@
  * 300ms 防抖 KV）；本模块只负责「把 dispatcher 换上/换下来」，无状态持久。
  */
 import { EnvHttpProxyAgent, ProxyAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from 'undici';
+import { installHardenedDispatcher } from './net-agent';
 
 /** 首次接管前的进程默认 dispatcher（只捕获一次；false 恢复的就是它） */
 let savedDispatcher: Dispatcher | null = null;
@@ -66,7 +67,12 @@ export function applySystemProxy(enabled: boolean, url = ''): { ok: boolean; err
         return { ok: false, error: `代理协议只认 http/https（实得 ${parsed.protocol}；SOCKS 需本地转换）` };
       }
     }
-    if (!savedDispatcher) savedDispatcher = getGlobalDispatcher();
+    if (!savedDispatcher) {
+      // `#332`：先确保「加固后的默认 dispatcher」（关 autoSelectFamily）已安装，
+      // 再记下它作为「代理关闭时要还原到的直连」——否则会还原成 Node 裸默认（双栈挂死）。
+      installHardenedDispatcher();
+      savedDispatcher = getGlobalDispatcher();
+    }
     setGlobalDispatcher(u ? new ProxyAgent(u) : new EnvHttpProxyAgent());
     active = { enabled: true, url: u };
     warnOnce('on', u ? `引擎走代理：${u}` : '引擎走代理（环境变量 http_proxy/https_proxy）');

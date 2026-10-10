@@ -72,16 +72,17 @@
 
 | 里程碑 | 状态 |
 |-|-|
-| 引擎主干可用（search→detail→toc→content 全链路） | ✅ 目录 100% / 正文 87% |
-| **Phase 0 回归门禁通过** | ✅ 2026-09-21（`--diff post7` **零代码回归**） |
-| 阅读界面 + 书架主体落地 | ✅ 2026-09-26 ~ 09-28 |
-| Phase 1 · 用户数据上服务端 | ✅ 收尾（3 个实体 + 同步策略统一） |
-| 交付合规（GPL-3.0 + 发布版不含源） | ✅ `#153` `LICENSE`/`NOTICE` + `YUEDU_RELEASE=1` + `pnpm check:release` |
+| 引擎主干可用（search→detail→toc→content） | ✅ 目录 100% / 正文 87% |
+| **Phase 0 回归门禁** | ✅ 09-21（`--diff post7` 零回归） |
+| 阅读界面 + 书架 | ✅ 09-26~28 |
+| Phase 1 · 用户数据上服务端 | ✅（3 实体 + 同步策略统一） |
+| 交付合规 | ✅ `#153` `LICENSE`/`NOTICE` + `YUEDU_RELEASE=1` + `pnpm check:release` |
 | Phase 3 · 主题与个性化 | ✅ 主体（`#145`/`#163`/`#164`）。⚠️「主题」三层别混 |
-| Phase 6 · WebDAV 同步 + 源分享 | ✅ 2026-10-06（`#208` 五批） |
-| **Phase 7 · PC 端专属** | ✅ 2026-10-06（`#209`） |
-| **Phase 8 · 自动化与运维** | ✅ 2026-10-06（`#210`），**主线 Phase 1~8 走完** |
+| Phase 6 · WebDAV + 源分享 | ✅ 10-06 |
+| **Phase 7 · PC 端专属** | ✅ 10-06 |
+| **Phase 8 · 自动化与运维** | ✅ 2026-10-06，**主线 Phase 1~8 走完** |
 | **docs 阈值护栏** | ✅ 2026-10-06（`#263`） |
-| **`#386` 引擎接入系统代理** | ✅ 2026-10-10（core system-proxy + `/api/network-proxy` + 设置页开关；改服务端 ⇒ **重启 3000**） |
+| **`#386` 引擎接入系统代理** | ✅ 10-10（core system-proxy + `/api/network-proxy` + 设置页开关；**重启 3000**） |
+| **`#332`/`#383` 引擎网络与 URL 加固** | ✅ 10-10（默认 dispatcher 关 autoSelectFamily + legado URL 接 `applyUrlRuleJs`；**重启 3000**） |
 
-> 历史快照见 `../archive/`；变更见 `../logs/`；**待办见 [`backlog.md`](backlog.md)**。
+> 历史快照 `../archive/`；变更 `../logs/`；**待办 [`backlog.md`](backlog.md)**。

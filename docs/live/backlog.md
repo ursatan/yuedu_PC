@@ -50,18 +50,16 @@
 
 | 编号         | 任务                                                                         | 状态               |
 |-|-|-|
-| **`#151`** | **`#83` 站点挑战自动升级**：gatekeeper（包子）= SHA-256 PoW，引擎全自动解证；得间 = 腾讯 WAF，**挂起等源修复**（wechat 接口被锁） | ◐ 余半挂起 |
+| **`#151`** | **`#83` 站点挑战自动升级**：gatekeeper（包子）= SHA-256 PoW，引擎全自动解证；得间 = 腾讯 WAF **无放行通路**（wechat 接口被锁，引擎侧不可解）⇒ 用户 10-10 拍板**结案** | ✅ 结案 |
 | **`#379`** | bzmanga 全家取证：正文 403 = gatekeeper 同款已自动解（真引擎 200）；图片失败 = 源站 CDN 全失效（边缘 ECONNREFUSED + bzmh.net ENOTFOUND），等源站 | ✅ |
 | **`#380`** | **worker 规则桥缺预置内容**：`@js:` 不先 `java.setContent` 直接 `java.getElements` ⇒ 空内容求值恒空。修：bindings 挂 `__yueduRuleContent` 下发、worker 预置 | ✅ |
 | **`#381`** | **rss jsLib 预下载（prime）**：curl 子进程下载器 EBUSY 恒败 ⇒ `Get` 未定义。修：`primeJsLib` 挂 `prepare()` 六入口公共第一步 | ✅ |
 | **`#382`** | **URL 中缀 `@js:` 不求值**：上游 `analyzeJs` = `JS_PATTERN` **全文扫描**（`Movieffm@js:`…`` 触发、前缀丢弃）；本仓只认开头 ⇒ 整条被当 URL ⇒ URL 非法。修：core `applyUrlRuleJs` 唯一实现（`@result` 拼接/多段连排），rss `buildFeedRequest` 接线 | ✅ |
 | **`#384`** | **gatekeeper 跨主机 302 两连坑**（bzmgcn 纯 302 → 镜像 cnbzmg，403 来自镜像）：① 解证 origin 按原 URL ⇒ 错主机 binding 失败（修：取 `resp.url`）；② fetch 跨主机重定向**剥 Cookie** ⇒ 按原 URL 重试 clearance 全丢复吃 403（修：重试打 `resp.url`）。双 server 回归锁 8/8 | ✅ |
+| **`#383`** | legado URL 构造 `startsWith('@js:')` ⇒ 中缀 `@js:`（qyyuapi `Movieffm@js:`…``）整条被当普通 URL。修：判据换 core `applyUrlRuleJs`（全文扫描，`#382` 唯一实现）。锁 3/3 | ✅ |
 
-> 已归因/已交付：`#150`（分段基线 479 样本）· `#194`（假死=事件循环阻塞）· `#198`（真元凶 rmSync）· `#199` —— 提交号与全文见 done-index §G。
-> ⬜ `#383`（候选）：legado 引擎 URL 构造仍是 startsWith 判据 —— `#382` 同款中缀形态，接 core `applyUrlRuleJs`。
-> ✅ `#386`：封面域 104.26 段**直连阻断**（浏览器走系统代理可达，引擎默认不吃 ⇒ 文字封面）。修：**引擎接入系统代理**——core `net/system-proxy.ts`（ProxyAgent/EnvHttpProxyAgent/还原直连）+ `GET/PUT /api/network-proxy`（持久化+启动恢复）+ 设置页「服务与网络」开关。冒烟：死端口 ⇒ `/api/proxy` 立即 ECONNREFUSED、socks5 400、重启恢复留痕。hosts 方案保留备用。
-> ⬜ `#385`（观察）：包子漫画各站 slug 静默变更 ⇒ 书架旧链 404 属站点侧，删书重搜即可。
-
+> 已归因/已交付：`#150`（分段基线 479）· `#194`（假死=事件循环阻塞）· `#198`（元凶 rmSync）· `#199` —— 见 done-index §G。
+> ✅ `#386`：封面域 104.26 段直连阻断（浏览器走系统代理可达）⇒ core `net/system-proxy.ts` + `GET/PUT /api/network-proxy` + 设置页开关。hosts 留备用。
 
 
 ---
@@ -74,20 +72,20 @@
 
 ## 5. 支线（用户 Add · 源实测 / Web 体验修正）
 
-> **规则**：不建分支；做完即按 §0.2 归档（**必须写明回到主线的哪条编号**）。★ 已交付支线原文见 done-index。**本段只留进行中 / 待办。**
+> **规则**：不建分支；做完即按 §0.2 归档（**写回主线编号**）。★ 已交付支线原文见 done-index。**只留进行中/待办。**
 
 | 编号 | 任务 | 状态 |
 |-|-|-|
 | **`#217`/`#228`** | 本地书 `bookUrl`/`originName` 一致性 + 重开取正文 500 ⇒ 见 [`notes-local-book.md`](notes-local-book.md) | ✅ |
 | **`#315`** | 登录**执行流程**共享件下沉 core（`login-flow.ts`：早退/表单闸门/拼脚本/错误定性），两引擎接线 | ✅ 本轮 |
-| **`#316`** | `apps/server` `webdav-sync` 用例在 `pnpm -r test` **并行**下抖动；单独跑 **12/12** | ⬜ 待办 |
+| **`#316`** | `apps/server` `webdav-sync` 用例在 `pnpm -r test` **并行**下抖动；单独跑 **12/12**。用户 10-10 拍板：**目前无 WebDAV 应用，后续有需要再解决** ⇒ 结案 | ✅ 结案 |
 | **`#320`~`#328`** | 已结案/定案（判例 3 · 引擎修 3 · 暂不做 1）⇒ 见 done-index §L/§M | ✅ 10-07/08 |
 | **`#331`** | `source.putConcurrent(v)` = `updateConcurrentRate`（运行期改限频，BaseSource.kt:401）；core 新增 + 两引擎桩 + worker RPC 接线 | ✅ 本轮 |
-| **`#332`** | 双栈 DNS + IPv6 出口不通 ⇒ undici 整体 10s 超时；`--no-network-family-autoselection` 后 3s 通；**用户侧**未修 | ⬜ |
+| **`#332`** | 双栈 DNS + IPv6 黑洞 ⇒ Happy Eyeballs「四地址整体等 10s」。修：core `net-agent.ts` 默认 dispatcher `Agent({autoSelectFamily:false})`，**加载即装** ⇒ 用户无需 env；`YUEDU_NET_AUTOSELECT_FAMILY=1` 对照。锁 2/2 | ✅ |
 | **`#333`~`#347`**（除 `#342`） | 已交付归档（jsoup 仿真 · 4xx 闸门 · jsLib 三形态 · RSS 媒体 · lofter 登录框 · 页内导航 · 判例）⇒ 见 done-index §M/§N | ✅ 10-08 |
 | **`#342`** | 苹果MCS·影视小说聚合正文「暂无播放源」—— 取证 ruleContent/播放源解析 | ✅ 由 **`#360`** 结案 |
 | **`#348`~`#353`** | 已交付归档（凹凸吧自错 · 撤 `#345` · 桥回路 · 导入预览 · m3u8 嗅探）⇒ 见 done-index §N/§O | ✅ 10-08 |
-| **`#354`** | **qyyuapi 五源能力缺口**：引擎面已修（`#381`/`#382`）；剩余 = 混淆 sortUrl.js **登录态依赖**（`cache_api` 共享作用域，五源需先登录选线路）+ 本机网络不稳。getLoginInfoMap 通路探针已验证正常 | ⬜ 等拍板 |
+| **`#354`** | **qyyuapi 五源能力缺口**：引擎面已修（`#381`/`#382`/`#383`）；剩余 = 混淆 sortUrl.js **登录态依赖**（`cache_api` 共享作用域，五源需先登录选线路）+ 本机网络不稳。getLoginInfoMap 通路探针已验证正常 | ⬜ **等拍板做登录链路** |
 | **`#364`~`#366`** | 已交付归档（storage 垫片 · 新建源补 RSS · RSS 卡片直达）⇒ 见 done-index §P / logs | ✅ 10-09 |
 | **`#372`~`#374`** | 已交付归档（TLS AIA 补全 · hub 120s 闸 · 嗅探播放融合三路）⇒ 见 done-index §R / logs 第十一批 | ✅ 10-09 |
 | **`#375`~`#376`** | 已交付归档（源仓库生成双缺陷 · LIVE 媒体观察桥）⇒ 见 done-index §S / logs 第十二批 | ✅ 10-09 |
@@ -115,7 +113,7 @@
 
 ## 8. 下一批顺序
 
-→ **用户拍板：`#151` 得间半挂起（等源修复）· `#315` ✅ · `#316` 留观察 · `#332` 用户侧无需动作**；下一步候选 `#354`（剩登录链路）。
+→ **10-10 拍板**：`#151`/`#316`/`#385` 结案 · `#332` ✅ 用户侧已修（引擎自带加固 dispatcher）· `#383` ✅。
 > ★ Trae 接手部分任务（10-10）：流程/清单见 [handoff-trae](handoff-trae-2026-10-10.md)；编号纪律不变。
 
 ---

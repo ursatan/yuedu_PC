@@ -487,3 +487,25 @@ UI 探针 `.tmp-r3/probe-374.cjs`（真 CDP，3414）：**A0**~**A10**（pinia �
 **测试/冒烟**：core 4/4（含 CONNECT 隧道 e2e——undici `proxyTunnel` 默认 true，连 http 目标也走 CONNECT，测试桩须处理 `server.on('connect')`）；临时实例 3237：PUT 死端口 `http://127.0.0.1:9` ⇒ `/api/proxy` **0.004s 400**（ECONNREFUSED 快速失败 = dispatcher 生效铁证）、socks5 ⇒ 400 `BAD_PROXY_URL`、重启 ⇒ 「系统代理已恢复：http://127.0.0.1:9」留痕、恢复关闭 ⇒ 直连可用。
 
 **坑**：SettingsView import 合并双逗号 ⇒ vue-tsc TS1003（修）。AIA 按请求自带 dispatcher（`#372`）与全局机制正交，代理不覆盖 AIA。
+## AF. 2026-10-10（第二十七批）：`#383` legado URL 中缀 `@js:` + `#332` 默认 dispatcher 加固 + 结案 3 件
+
+**`#383`（legado URL 构造接 core `applyUrlRuleJs`）**：判据从 `raw.startsWith('@js:')` 换成
+「含 `@js:`/`<js>` 段」⇒ 走 core `applyUrlRuleJs`（全文扫描，`#382` 唯一实现）。修掉 qyyuapi 五源
+`Movieffm@js:`…`` 中缀形态被当普通 URL（前批 rss 侧已修，legado 是同缺陷类漏网分支）。
+回归锁 `url-midfix-js.test.ts` **3/3**（中缀触发+前缀丢弃 · `<js>` 前缀不回归 · 尾巴切序）。
+legado 全量 **233/233**。
+
+**`#332`（用户侧修复）**：core 新增 `net-agent.ts`——默认 dispatcher = `Agent({autoSelectFamily:false})`，
+**模块加载即安装**（`net/index.ts` 顶层 `installHardenedDispatcher()`）⇒ 双栈 DNS + IPv6 黑洞时
+四地址不再整体等 10s，改为逐地址快速回落 IPv4。**用户侧无需再设 `NODE_OPTIONS`**。
+`YUEDU_NET_AUTOSELECT_FAMILY=1` 保留 Node 默认（对照）。与 `#386` 系统代理共用「接管→记录原值→还原」协议
+（`applySystemProxy` 关闭时还原到加固 dispatcher，不退回裸默认）。回归锁 `net-agent.test.ts` **2/2**
+（agent 选项 + 子进程对照开关）。core 全量 **650/650**。bundle 重建 3/3（新符号 31 处在产物）。
+
+**真引擎冒烟**（临时实例 3242，**不带任何 env**）：启动留痕「已安装加固 dispatcher」；包子源 category
+返回真实 items（cover = `static-tw.bzmgcn.com`）；代理开/关 PUT 正常、关闭还原留痕。A/B 实测本机
+Cloudflare 站加固/裸默认均 200（当前网络已通 ⇒ 本次属纯防御性加固，不改变正常行为）。
+
+**结案 3 件（用户 10-10 拍板）**：`#151`（得间腾讯 WAF **无放行通路**）· `#316`（无 WebDAV 应用，后续有需要再解决）· `#385`（包子 slug 变更，删书重搜）。
+
+**待拍板**：`#354` 剩登录链路。
