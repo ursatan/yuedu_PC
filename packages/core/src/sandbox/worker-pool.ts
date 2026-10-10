@@ -724,11 +724,9 @@ async function handle(msg) {
         if (r && r.kind === 'value') return __yueduAttachJsonMap(r.value);
         return null;
       },
-      // java.ajax/connect/post/get 一律经 httpRpcSpec（AnalyzeUrl 语义）；post 仅作默认 method
-      ajax: (url) => httpRpcSpec(url),
-      connect: (url) => httpRpcSpec(url),
-      // #387c：java.post 不跟随重定向（上游 JsExtensions.kt:645 followRedirects(false)）
-      post: (url, body, headers) => httpRpcSpec(url, { method: 'POST', body: body === undefined ? undefined : String(body), headers: headers, noRedirect: true }),
+      // ⚠️ ajax / connect / post 的**唯一实现**在下方的 http 段（约 800-830 行）——
+      //   本桩此前这里还有一份同名键，被后者静默覆盖 ⇒ 「改一处不生效」（已删，勿再加回来）。
+      //   （本段在 String.raw 模板内：注释里不能出现反引号，否则模板被截断 —— 刚踩过一次）
       // webView / startBrowserAwait：回宿主 render 通道（有 WebViewProvider 时真渲染，否则静态抓取）。
       // #374 空地址守卫：站点无播放数据时 url_next 是空串（实测 🎬茶杯狐狸），
       // 空地址进 render 通道会白等整个渲染超时（15s/次）⇒ 立即给空响应。
@@ -812,18 +810,15 @@ async function handle(msg) {
         try { return createHash(digestAlgoName(algorithm)).update(String(data ?? ''), 'utf-8').digest('hex'); }
         catch { return ''; }
       },
-      // —— HEAD：rpc http（同样先按 AnalyzeUrl 语义解析 URL/选项）——
-      head: (url, headers) => {
-        const p = __yueduPrepareUrl(String(url == null ? '' : url));
-        const o = __yueduOptionRequest(p.option, 'HEAD', undefined, headers);
-        const r = rpc('http', { method: 'HEAD', url: p.url, body: '', headers: o.headers || {} });
-        const out = strResponse('', r.headers || {}, r.code || 0, { url: p.url, method: 'HEAD', body: '', headers: o.headers || {} });
-        return out;
-      },
+      // —— HEAD（上游 JsExtensions.kt:600-620：HEAD + followRedirects(false)，js 自己拦 3xx、不取 body）——
+      //    与 L1 的 java.head 同一实现（httpRpcSpec 内含 AnalyzeUrl 语义的 URL/选项解析）
+      head: (url, headers) => httpRpcSpec(url, { method: 'HEAD', headers: headers, noRedirect: true }),
       getStrResponse: (url, headers) => httpRpcSpec(url, { headers: headers }),
+      // java.ajax/connect 一律经 httpRpcSpec（AnalyzeUrl 语义，**跟随**重定向 —— 与上游 AnalyzeUrl 一致）
       ajax: (url) => httpRpcSpec(url),
       connect: (url) => httpRpcSpec(url),
-      post: (url, body, headers) => httpRpcSpec(url, { method: 'POST', body: body === undefined ? undefined : String(body), headers: headers }),
+      // 上游 JsExtensions.kt:645 java.post = followRedirects(false)（#387c）
+      post: (url, body, headers) => httpRpcSpec(url, { method: 'POST', body: body === undefined ? undefined : String(body), headers: headers, noRedirect: true }),
       ajaxAll: (urls) => {
         var arr = Array.isArray(urls) ? urls : [];
         // 与 L1 同形态：同序 StrResponse 数组（Legado JsExtensions.ajaxAll :154-168）

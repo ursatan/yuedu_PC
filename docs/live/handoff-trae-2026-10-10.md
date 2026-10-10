@@ -40,10 +40,10 @@
 - 探针纪律：禁并行、真 CDP 鼠标、`NODE_OPTIONS=--no-network-family-autoselection`（#332 双栈 DNS）、hash 路由；详版见技能 `yuedu-ui-probe`。
 - 批量跑源基线见技能 `yuedu-batch-baseline`；源诊断流程见技能 `legado-source-triage`。
 
-## 4. 当前状态（2026-10-10 傍晚）
+## 4. 当前状态（2026-10-11 凌晨）
 
-- 主线 Phase 1~8 全部交付；`#384` 刚结案（`e0fdac0`）、`#386` 引擎接入系统代理已交付（**需重启 3000**）。
-- 包子漫画 403/404 已归因修完；书架旧链 404 = 站点 slug 变更（`#385`，删书重搜）。
+主线 Phase 1~8 全交付；10-10 批（`#367`~`#387`）与 10-11 批（`#388`~`#390`）均已落地（§AH/§AI）。
+⚠️ 改过 core（重定向语义、`{{}}` 拼值）+ web ⇒ **bundle/dist 已重建，需重启 3000 / 刷新页面**。
 
 ## 5. 挂账任务（详见 backlog.md）
 
@@ -55,6 +55,7 @@
 | `#332` | 双栈 DNS + IPv6 出口不通 ⇒ undici 10s 超时 | ✅ 已修（core `net-agent.ts` 默认 dispatcher 加固） |
 | `#383` | legado 引擎 URL 构造 `startsWith('@js:')` ⇒ 接 core `applyUrlRuleJs` | ✅ 已修（回归锁 3/3） |
 | `#385` | 包子漫画各站书/章节 slug 静默变更 ⇒ 书架旧链 404 属站点侧 | ✅ 结案（删书重搜即可） |
+| `#387`~`#390` | RSS 登录要浏览器通道 · `java.get/post/head` 不跟随重定向 · `{{}}` 拼值 · 登录 ✓ 成功关窗 · 链接命中章节⇒换集 · java 桩去重 | ✅ 10-11（`#389` **待真机复验**） |
 
 ## 6. 接手/交还流程（两边都必须照做）
 
@@ -73,7 +74,7 @@
 ## 7. 验证基线（交还时的最低门槛）
 
 - `pnpm --filter @yuedu/core exec tsc --noEmit`（及改动到的包）= 0 错。
-- 改动包测试全绿（core 当前 644/644 · rss 89/89 · legado 219/219）。
+- 改动包测试全绿（core **657** · rss **90** · legado **223** · facade **75** · web **411**；typecheck 0 错）。
 - 有行为变化的：真引擎临时实例冒烟（真数据 × 真语料），别只靠单测。
 - 文档护栏：`pnpm check:docs`（live ≤5000 / logs ≤8000 非空白字符）。
 
@@ -87,10 +88,8 @@
 1. docs/live/handoff-trae-2026-10-10.md（交接协议：铁律/坑/流程/验证基线）
 2. docs/live/backlog.md（编号唯一源；只做 §8 顺位指定的编号，或我点名的编号）
 3. .workbuddy/memory/MEMORY.md 的「高频坑速查」节
-纪律：不猜上游语义（读 F://legado 源码带行号引用）；缺陷先归因到类别再修整类；
-每轮小步提交（信息带 #编号 + 真跑过的数字）；git diff --numstat 查行尾翻转；
-提交排除 data/ 用户数据与 tmp/、.tmp-*/；改服务端后必须跑
-sh apps/desktop/build-server.sh 并提醒我重启 3000。
+纪律：不猜上游语义（读 F://legado 源码带行号）；缺陷先归因到类别再修整类；小步提交（带 #编号 + 真跑过的数字）；
+查行尾翻转；提交排除 data/ 与 tmp/、.tmp-*/；改服务端必须重打 bundle 并提醒我重启 3000。
 本次任务：【在这里写编号 + 一句话，例如「做 #383，把 legado 引擎 URL 构造接 core applyUrlRuleJs」】
 做完后按 handoff 第 6 节「交还流程」四条收尾，不要自己扩编号范围。
 ```
@@ -100,10 +99,10 @@ sh apps/desktop/build-server.sh 并提醒我重启 3000。
 ```
 Trae 刚在 F://yuedu_PC 完成了一轮开发（编号 #xxx）并交接回来。
 请按 docs/live/handoff-trae-2026-10-10.md 第 6 节「交还流程」验收：
-1. git log 看它的提交（信息应含 #编号）；git status 确认工作树干净（data/ 除外）
-2. backlog.md 确认条目状态已同步、未完成事项已挂账；§8 有没有补交接行
-3. 复跑验证基线：改动包 typecheck + 测试单包隔离复跑；改了服务端则 bundle 是否已重建
-4. 读 .workbuddy/memory/<当日>.md 的「Trae 交接」段，核对改动清单与遗留风险
+1. git log 看提交（应含 #编号）；git status 工作树干净（data/ 除外）
+2. backlog.md 条目状态已同步、未完成已挂账；§8 有补交接行
+3. 复跑基线：改动包 typecheck + 测试单包隔离复跑；改了服务端则 bundle 是否已重建
+4. 读当日 memory 的「Trae 交接」段，核对改动清单与遗留风险
 发现不符的地方修掉并注明「验收修正」；完成后告诉我还需不需要重启 3000。
 ```
 
@@ -126,10 +125,7 @@ Trae 刚在 F://yuedu_PC 完成了一轮开发（编号 #xxx）并交接回来�
     - `numbered-backlog-workflow`（编号挂账工作流，handoff 第 6 节的依据）
     - `tool-echo-integrity` / `pnpm-symlink-doctor`（排障类）
   - 项目级目录 `F://yuedu_PC//.workbuddy//skills//` 目前为空（项目级技能应放这里，随仓库走）。
-- **Trae 侧建议做法**：把上述目录放进它的项目规则/上下文（Trae 的 rules 或 # 引用），
-  指令 = 「做源诊断前先读 legado-source-triage/SKILL.md 并照做」。SKILL.md 自包含，
-  不依赖 WorkBuddy 运行时。
-- **工具层**：技能里引用的命令（pnpm / tsx / curl / node）都是仓库自带或系统已有的，
-  Trae 直接执行即可；WorkBuddy 特有的 MCP 工具（sheetagent 等）与本项目无关，可忽略。
-- **memory 层**：`.workbuddy/memory/`（MEMORY.md + 每日 log）就是给任何 AI 看的纯文本，
-  Trae 必须同样遵守「当日追加」纪律（见 handoff 第 6 节）。
+- **Trae 侧做法**：把上述目录放进它的 rules/上下文，指令 =「做源诊断前先读 legado-source-triage/SKILL.md 并照做」。
+- **工具层**：技能引用的命令（pnpm/tsx/curl/node）都是仓库自带或系统已有，直接执行；
+  WorkBuddy 特有 MCP 工具（sheetagent 等）与本项目无关，忽略即可。
+- **memory 层**：`.workbuddy/memory/` 是给任何 AI 看的纯文本，Trae 同样遵守「当日追加」（见 §6）。

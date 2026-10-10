@@ -632,6 +632,21 @@ async function post(body: Record<string, unknown>): Promise<void> {
       // 只改源变量的按钮动作：宿主（发现页）据此重算分类 —— 用户「返回」即见新线路的分类
       emit('changed');
       void loadPlan();
+      /**
+       * ★ **「✓ 保存并登录」成功即关窗**（对齐上游 `SourceLoginDialog.kt:832-862` 的 `login()`）：
+       * ```
+       *   source.putLoginInfo(json)            // 表单值先落库
+       *   … runScript(loginJs + login.apply(this)) …
+       *   toastOnUi(R.string.success); dismiss()      // ← 成功就 toast + 关窗
+       * （失败/抛错 ⇒ 只 toast「登录出错」，**不关**，把对话框留给用户改）
+       * ```
+       * 判据：本次**没有** `action`（= 这是那个全局 ✓ 按钮，而不是某个行按钮）。
+       * 行按钮**不能**关 —— 用户可能还要接着点别的行（禁漫天堂切线路、本源的「密钥」等）。
+       */
+      if (!String(body['action'] ?? '').trim()) {
+        emit('close');
+        return;
+      }
       return;
     }
     msg.value = r.message ?? r.error ?? '登录未完成';

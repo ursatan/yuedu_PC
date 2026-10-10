@@ -149,6 +149,24 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
   那次就先把 `{{}}` 拼掉了 —— **只改后面 `prepared` 那次是空转**（实测：改完仍报同一个语法错，白跑一轮）。
 - ★ 写这类锁测试时：**站点必须起在另一个进程**（同步传输会阻塞本进程事件循环 ⇒ 同进程 HTTP 服务必自锁，恒 status=0）。
 
+### 登录对话框 / 正文链接 / java 桩（#388~#390）
+
+- ★★ **上游登录对话框「✓」= 保存 + 跑 `login()` + 成功 `dismiss()`**（`SourceLoginDialog.kt:832-862`）：
+  **失败不关**（留给用户改）、空表 ⇒ `removeLoginInfo()` + 关。本仓 UI 曾从不主动关 ⇒ 已修
+  （判据：本次**无 `action`** = 全局 ✓ 按钮；**行按钮不关** —— 用户可能连点多个）。
+- ★★★ **正文里的链接若命中本书章节目录 ⇒ 那是「换集」不是「跳转」**：壳层导航桥把**所有** `<a>` 点击
+  拦下交宿主 `navGo`（整页换 srcdoc）。判据唯一实现 `apps/web/src/utils/chapter-link.ts`
+  （`chapterUrlOf`：`url ?? payload.chapterUrl ?? payload.url`，与 `stores/reader.ts:1240` 同一套口径；
+  `findChapterIndexByUrl`：**不看 scheme**、host 小写、path 去尾斜杠、忽略 fragment、相对 url 按候选 origin 补全、
+  同 host+path 多章用 query 破歧义、对不上返回 -1 **不猜**）。换章后**必须 `resetNav()`**
+  （`frameDoc` = 栈顶 doc ?? htmlDoc，栈不清会继续显示旧页）。
+- ★★★ **同一对象字面量里同名键写两处 = 后写覆盖前写（静默死代码）**：worker java 桩的 `ajax`/`connect`/`post`
+  各写了两份 ⇒ 「给前一份加参数」完全不生效。**护栏写法**：让锁走**运行时路径**断言每个 API 的可观测行为
+  （如 `get/post/head` 必须带 `redirect=manual`、`ajax` 不带），重复键/死代码会直接红。
+- ★★ **artplayer 不含任何解码器**：`dist/artplayer.js` 里 `hls` 命中 0；`customType` 是留给调用方的钩子
+  ⇒ `mp4`/`mp3` 靠浏览器**原生**解码（无需库），**`m3u8` 必须 hls.js**（Chromium 无原生 HLS；Safari/iOS 才有）。
+  引擎侧 `inferPlayFormat` 已认 m3u8/mp4(mpd)/audio(mp3,m4a,aac,flac,wav)。
+
 ## 索引
 `docs/live/agent-notes.md` → 14 个 notes-* · `.workbuddy/memory/topics/` = 主题长文。
 技能：legado-source-triage · yuedu-ui-probe · yuedu-batch-baseline · legado-entity-contract · numbered-backlog-workflow · pnpm-symlink-doctor · tool-echo-integrity。

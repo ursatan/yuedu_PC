@@ -96,6 +96,12 @@ test('#387c：java.get 不跟随重定向（statusCode 看得见 301）；java.a
       'FINAL',
       'java.ajax 的 body 必须是跳转后的最终页',
     );
+    // ④ `java.head`（#387 补齐上游 JsExtensions.head）= HEAD + followRedirects(false)，且**不取 body**
+    assert.equal(
+      String(ev(`String(java.head('${site.base}/a', {}).statusCode())`, {})),
+      '301',
+      'java.head 必须不跟随重定向（上游 JsExtensions.kt:600-620）',
+    );
   } finally {
     site.stop();
   }
@@ -121,7 +127,7 @@ test('#387c 对偶：java.post 同样不跟随重定向', async () => {
  * 这条链上 `redirect` 必须一路透传，否则「worker 路径跟随、L1 路径不跟随」——
  * 同一份源在两种求值路径下行为不同（这一族 bug 的温床）。
  */
-test('#387c worker→宿主 http 分支：java.get 必须带 redirect=manual，java.ajax 不得带（对偶）', async () => {
+test('#387c worker→宿主 http 分支：get/post/head 必须带 redirect=manual，ajax 不得带（对偶）', async () => {
   const seen: Array<{ url: string; redirect?: string }> = [];
   const pool = createWorkerSandboxPool({ size: 1 });
   const ev = createHybridJsEvaluator({
@@ -133,11 +139,25 @@ test('#387c worker→宿主 http 分支：java.get 必须带 redirect=manual，j
     },
   }) as (code: string, b: Record<string, unknown>) => unknown | Promise<unknown>;
   await ev("java.get('http://x.test/a', {})", {});
-  await ev("java.ajax('http://x.test/b')", {});
-  const getCall = seen.find((s) => s.url.includes('/a'));
-  const ajaxCall = seen.find((s) => s.url.includes('/b'));
+  await ev("java.post('http://x.test/b', 'k=1', {})", {});
+  await ev("java.head('http://x.test/c', {})", {});
+  await ev("java.ajax('http://x.test/d')", {});
+  const at = (p: string) => seen.find((s) => s.url.includes(p));
+  const getCall = at('/a');
+  const postCall = at('/b');
+  const headCall = at('/c');
+  const ajaxCall = at('/d');
   assert.ok(getCall, `java.get 必须走到宿主 http（实际 ${JSON.stringify(seen)}）`);
   assert.equal(getCall.redirect, 'manual', 'java.get 必须透传 redirect=manual');
+  /**
+   * ★★ 这两条**同时是「worker java 桩重复键」的运行时锁**（2026-10-11 实测）：
+   *    该桩一度同时存在两份 `ajax`/`connect`/`post`，**后写覆盖前写** ⇒ 给前一份加
+   *    `noRedirect` 是**死代码**（改一处不生效）。任何一次「同一键写两处」都会在这里红。
+   */
+  assert.ok(postCall, 'java.post 必须走到宿主 http');
+  assert.equal(postCall.redirect, 'manual', 'java.post 必须透传 redirect=manual（上游 followRedirects(false)）');
+  assert.ok(headCall, 'java.head 必须走到宿主 http（#387：补齐上游 JsExtensions.head）');
+  assert.equal(headCall.redirect, 'manual', 'java.head 必须透传 redirect=manual');
   assert.ok(ajaxCall, 'java.ajax 也必须走宿主 http');
   assert.equal(ajaxCall.redirect, undefined, 'java.ajax 不得带 manual（上游 AnalyzeUrl 是 follow）');
 });

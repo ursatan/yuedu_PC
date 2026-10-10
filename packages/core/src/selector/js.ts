@@ -812,6 +812,8 @@ function makeJavaStub(
         // `#387c`：上游 `JsExtensions.kt:645` `java.post` = `followRedirects(false)`
         { ...(hooks.sync ?? {}), noRedirect: true },
       ),
+    // ⚠️ java.head 的**唯一实现**在下方 `base.head = …`（本对象字面量里**不要**再写一份，
+    //   同键后写覆盖 ⇒ 改一处不生效。2026-10-11 实测踩过，锁在 java-redirect-nofollow.test.ts）。
     /**
      * 规则求值桥（Legado `java.getString(ruleStr, mContent?)`）。
      *
@@ -2000,7 +2002,13 @@ function attachExtendedJavaApi(
     },
   );
 
-  // —— HEAD 请求（Legado head：返 status/headers/url，无 body 省流量）——
+  /**
+   * HEAD 请求（Legado `java.head`，`JsExtensions.kt:600-620`）：返 status/headers/url，**无 body 省流量**。
+   *
+   * ⚠️ 上游这三个 API（`get`/`head`/`post`）**全部 `followRedirects(false)`** ——
+   * 上游注释原话「js实现重定向拦截」：源脚本先 HEAD 看 3xx/Location 再自己决定跟不跟。
+   * 所以这里必须传 `noRedirect`（否则 HEAD 的 3xx 判据形同虚设，见 `#387c`）。
+   */
   base.head = (url: unknown, headers?: unknown, timeout?: unknown) => {
     // Legado `head(url, headers, timeout)` 的 timeout 单位是 ms，缺省 15s
     const timeoutMs = typeof timeout === 'number' && timeout > 0 ? timeout : SYNC_HTTP_TIMEOUT_DEFAULT_MS;
@@ -2014,7 +2022,8 @@ function attachExtendedJavaApi(
     })) {
       if (v != null) plain[k] = String(v);
     }
-    const res = (sync?.transport ?? defaultSyncFetch)({ method: 'HEAD', url: spec.url, headers: plain, timeoutMs });
+    // `noRedirect`：上游 `java.head` = `followRedirects(false)`（#387c）
+    const res = (sync?.transport ?? defaultSyncFetch)({ method: 'HEAD', url: spec.url, headers: plain, timeoutMs, noRedirect: true });
     sync?.onResponse?.(res, spec.url);
     const respHeaders = res.headers;
     const out = new String('') as string & Record<string, unknown>;

@@ -33,6 +33,7 @@ import { useDictStore } from '../stores/dict';
 import { decorateDictHtml, dictResultIsPlain, playDictAudio, playDictGif } from '../utils/dict-html';
 // `#326` 正文 iframe 壳拼装唯一实现（跨域通路桥 + hls.js 注入；探针也用这一份，防复制漂移）
 import { buildHtmlDoc, serverOriginOf } from '../utils/html-shell';
+import { findChapterIndexByUrl } from '../utils/chapter-link';
 // 阅读主题档位表（`#145`：4 档，照抄上游 arrays.xml 的 theme_mode）
 import { READER_THEME_MODES } from '../styles/reader-theme';
 // `#146` 划线高亮：正文偏移坐标系（**只此一份**，说明见该文件顶部）
@@ -1056,8 +1057,33 @@ function onHtmlFrameMessage(e: MessageEvent): void {
   // `#336` 壳层导航桥报上来的跳转（链接点击 / window.open）—— 一律留在页内
   const nav = d?.yueduNav;
   if (nav?.url) {
-    if (nav.kind === 'legado') void onLegadoUrl(nav.url);
-    else void navGo(nav.url);
+    if (nav.kind === 'legado') {
+      void onLegadoUrl(nav.url);
+    } else {
+      /**
+       * ★ `#387d`「正文里的链接**命中了本书章节** ⇒ 那是**换集**，不是跳转」（用户实测 AGE动漫）：
+       * 章节页 `.card-body` 里的选集就是 `<a href="/play/<id>/<线路>/<集>">`，与 `ruleToc` 的
+       * 章节 url **同形**。此前一律走 `navGo`（整页换成该地址）⇒ 用户点「第02集」被带离当前
+       * 播放页（原话：「跳转解析云播放器页面，不停留在当前页面」）；正确语义是**换章**，
+       * 与目录点击同一条路（`reader.openChapter`），正文/播放区随之换集。
+       *
+       * 判据落在 `utils/chapter-link.ts`（唯一实现，含 scheme/尾斜杠/相对路径的归一化口径）。
+       * ⚠️ 换章必须 `resetNav()`：`frameDoc` = 栈顶 doc ?? htmlDoc，栈不清就会**继续显示旧页**。
+       */
+      const hit = findChapterIndexByUrl(r.detail?.chapters ?? [], nav.url);
+      if (hit >= 0) {
+        if (hit !== r.chapterIdx) {
+          const ch = r.detail?.chapters?.[hit];
+          if (ch) {
+            resetNav();
+            void r.openChapter(ch);
+          }
+        }
+        // 点到「当前正在看的那一集」⇒ 什么都不做（不重载、不跳转）
+        return;
+      }
+      void navGo(nav.url);
+    }
   }
   // `#376` LIVE 观察桥：页内媒体地址变化（切集/换线路）
   if (d && 'yueduLiveMedia' in d) takeLiveMedia(d.yueduLiveMedia);
