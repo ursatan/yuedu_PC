@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#391`**（`#308`~`#390` 已登记）· **下一个可用决断号 = `D11`**。
+> **下一个可用号 = `#394`**（`#308`~`#393` 已登记）· **下一个可用决断号 = `D11`**。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -55,7 +55,7 @@
 | **`#380`** | **worker 规则桥缺预置内容**：`@js:` 不先 `java.setContent` 直接 `java.getElements` ⇒ 空内容求值恒空。修：bindings 挂 `__yueduRuleContent` 下发、worker 预置 | ✅ |
 | **`#381`** | **rss jsLib 预下载（prime）**：curl 子进程下载器 EBUSY 恒败 ⇒ `Get` 未定义。修：`primeJsLib` 挂 `prepare()` 六入口公共第一步 | ✅ |
 | **`#382`** | **URL 中缀 `@js:` 不求值**（上游 `analyzeJs` = `JS_PATTERN` 全文扫描；本仓只认开头 ⇒ 整条被当 URL）：修 core `applyUrlRuleJs` ⇒ 见 done-index §AD · logs 第二十七批 | ✅ |
-| **`#384`** | **gatekeeper 跨主机 302 两连坑**（bzmgcn 纯 302 → 镜像 cnbzmg；403 来自镜像）：① 解证 origin 按原 URL ⇒ 错主机 binding 失败；② fetch 跨主机重定向**剥 Cookie** ⇒ 重放吃 403。修：origin 取 `resp.url` + 重试直打 `resp.url` ⇒ 见 done-index §AE · logs 第二十五批 | ✅ |
+| **`#384`** | **gatekeeper 跨主机 302 两连坑**（bzmgcn 302 → 镜像；403 来自镜像）：origin 按原 URL ⇒ binding 失败；fetch 跨主机**剥 Cookie** ⇒ 重放 403。修：origin 取 `resp.url` ⇒ §AE | ✅ |
 | **`#383`** | legado URL 构造 `startsWith('@js:')` ⇒ 中缀 `@js:`（qyyuapi `Movieffm@js:`…``）整条被当普通 URL。修：判据换 core `applyUrlRuleJs`（全文扫描，`#382` 唯一实现）。锁 3/3 | ✅ |
 
 > 已归因/已交付：`#150`（分段基线 479）· `#194`（假死=事件循环阻塞）· `#198`（元凶 rmSync）· `#199` —— 见 done-index §G。
@@ -92,7 +92,8 @@
 | **`#355`~`#363`** | 已交付归档（嗅探 dock · RSS 直达 · AGE Referer · 源变量 UI · `java.connect` 等 8 件）⇒ 见 done-index §O / logs 第 4 册 | ✅ 10-08 |
 | **`#377`** | 已交付归档三件（浮层视口偏移桥 · LIVE 播放列表整表 · AIA 递归追链）⇒ 见 done-index §T / logs 第十三批 | ✅ 10-09 |
 | **`#378`** | 已交付归档（`/api/proxy` 上游 4xx 透传真实状态码，5xx 仍 502；旧「≥400 一律 502」把上游拒绝伪装成中介故障）⇒ 见 done-index §U / logs 第十四批 | ✅ 10-09 |
-| **`#387`~`#390`** | RSS 登录「要浏览器」通道 · `java.get/post/head` 不跟随重定向 · `@js:` 段 `{{}}` 拼值 · 登录 ✓ 成功即关窗 · 正文链接命中章节⇒换集 · worker java 桩去重 ⇒ 见 done-index §AH/§AI | ✅ |
+| **`#387`~`#390`** | RSS 登录「要浏览器」通道 · `java.get/post/head` 不跟随重定向 · `@js:` 段 `{{}}` 拼值 · 登录 ✓ 成功关窗 · worker java 桩去重 ⇒ §AH/§AI | ✅ |
+| **`#391`~`#393`** | 页内 target 放行（选集就地换集）· 应用内浏览器 + 导入宿主搬出门控 · `browserKind` 分两通道 ⇒ §AJ | ✅ |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
@@ -121,5 +122,5 @@
 
 ## 9. 已归档索引
 
-> 查历史编号 → [done-index](../archive/backlog-done-index.md)（按批次）· [full-20261006](../archive/backlog-full-20261006.md)（快照，一条未删）· 变更记录 [changelog-history](../archive/backlog-changelog-history.md)。
+> 查历史编号 → [done-index](../archive/backlog-done-index.md)（按批次）· [full-20261006](../archive/backlog-full-20261006.md)（快照）· [changelog-history](../archive/backlog-changelog-history.md)。
 > ★ **logs 命名**（用户 10-04 拍板）= `agent-changelog-<日期>.md`；旧 `202609`~`202612` **原样不动**，只追加。

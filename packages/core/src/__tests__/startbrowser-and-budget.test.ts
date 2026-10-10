@@ -26,7 +26,8 @@ import { createVariableStore } from '../store';
 type Ev = (code: string, bindings: Record<string, unknown>) => unknown | Promise<unknown>;
 
 function makeEv(opts: {
-  onBrowserOpen?: (u: string) => void;
+  /** `#393` 第二参 = **打开目的**（`show` 展示型 / `cookie` 要浏览器里的结果） */
+  onBrowserOpen?: (u: string, kind?: string) => void;
   renderer?: (u: string) => Promise<string>;
   http?: (url: string) => Promise<unknown>;
   timeoutMs?: number;
@@ -55,9 +56,9 @@ function makeEv(opts: {
 }
 
 test('① java.startBrowser 必须**立即返回**，不得等待渲染（Legado startActivity 语义）', async () => {
-  const opened: string[] = [];
+  const opened: Array<[string, string | undefined]> = [];
   const { ev, renderCalls } = makeEv({
-    onBrowserOpen: (u) => opened.push(u),
+    onBrowserOpen: (u, kind) => opened.push([u, kind]),
     // 故意给一个「很慢」的渲染器：旧实现会 await 它，从而吞掉 JS 预算
     renderer: () => new Promise((r) => setTimeout(() => r('<html>rendered</html>'), 2_000)),
   });
@@ -69,15 +70,19 @@ test('① java.startBrowser 必须**立即返回**，不得等待渲染（Legado
   const ms = Date.now() - t0;
 
   assert.equal(String(out), 'done', '脚本必须继续执行完（返回值不是渲染结果）');
-  assert.deepEqual(opened, ['https://b.test/page'], `必须登记「要打开浏览器」：${JSON.stringify(opened)}`);
+  assert.deepEqual(
+    opened,
+    [['https://b.test/page', 'show']],
+    `必须登记「要打开浏览器」及其**目的**（#393）：${JSON.stringify(opened)}`,
+  );
   assert.equal(renderCalls(), 0, 'startBrowser 不得触发渲染（那是 startBrowserAwait 的语义）');
   assert.ok(ms < 1_000, `必须立即返回，实际 ${ms}ms`);
 });
 
 test('①b java.startBrowserAwait 仍必须**等待并返回 StrResponse**（两种语义不能混）', async () => {
-  const opened: string[] = [];
+  const opened: Array<[string, string | undefined]> = [];
   const { ev, renderCalls } = makeEv({
-    onBrowserOpen: (u) => opened.push(u),
+    onBrowserOpen: (u, kind) => opened.push([u, kind]),
     renderer: async () => '<html><body><p id="x">甲</p></body></html>',
   });
 
@@ -87,7 +92,31 @@ test('①b java.startBrowserAwait 仍必须**等待并返回 StrResponse**（两
   );
   assert.equal(String(out), 'ok', '等待语义必须拿到渲染结果（StrResponse.body() 且 String(r) 同值）');
   assert.equal(renderCalls(), 1, 'startBrowserAwait 必须真的渲染一次');
-  assert.deepEqual(opened, ['https://b.test/await'], '等待路径同样要登记浏览器 URL');
+  assert.deepEqual(
+    opened,
+    [['https://b.test/await', 'cookie']],
+    '等待路径同样要登记浏览器 URL，且**目的必须是 cookie**（#393）—— 前端据此才开真浏览器',
+  );
+});
+
+/**
+ * `#393` 的**关键落点**在 worker 通道：`java.*` 的 kind 从 worker `rpc(...)` 一路传到
+ * 宿主的 `onBrowserOpen`。而 `startBrowser`（`rpcNoWait('browser')`）与
+ * `startBrowserAwait`/`webView`（`rpc('render')`）走的是**两条不同的 RPC 通道**
+ * ⇒ 任一条漏传 kind，前端就会选错浏览器（这类「改一处不生效」本仓踩过多次）。
+ */
+test('①c java.webView 属渲染类 ⇒ 目的必须是 cookie（worker 两条 RPC 通道都要带 kind，#393）', async () => {
+  const opened: Array<[string, string | undefined]> = [];
+  const { ev } = makeEv({
+    onBrowserOpen: (u, kind) => opened.push([u, kind]),
+    renderer: async () => '<html><body>甲</body></html>',
+  });
+  await Promise.resolve(ev("java.webView('https://b.test/v')", {}));
+  assert.deepEqual(
+    opened,
+    [['https://b.test/v', 'cookie']],
+    `webView 是渲染类（源常靠它带登录态取页）⇒ cookie：${JSON.stringify(opened)}`,
+  );
 });
 
 test('② 宿主 RPC 的等待时间不计入 JS 硬超时（慢 java.ajax 不得报 JS_TIMEOUT）', async () => {

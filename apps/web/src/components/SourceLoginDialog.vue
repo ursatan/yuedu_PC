@@ -13,6 +13,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { toast } from '../toast';
 import { isLoginRowFull, loginRowStyle } from '../utils/login-layout';
+import InAppBrowser from './InAppBrowser.vue';
 
 const props = defineProps<{ sourceId: string; sourceName?: string; autoWindow?: boolean }>();
 const emit = defineEmits<{ (e: 'close'): void; (e: 'changed'): void }>();
@@ -91,6 +92,11 @@ interface LoginResult {
   /** v2：源脚本要求关闭对话框（`{"close":true}`） */
   close?: boolean;
   needBrowser?: boolean;
+  /**
+   * `#392` 打开页面的**目的**（core 契约 `UnifiedLoginResult.browserKind`）：
+   * `show` ⇒ 应用内极简浏览器；`cookie` ⇒ 本机真浏览器（要回传 Cookie）。
+   */
+  browserKind?: 'show' | 'cookie';
   cookie?: string;
   count?: number;
   loginHeader?: string;
@@ -125,6 +131,31 @@ const busy = ref(false);
 const msg = ref('');
 const lastUrl = ref('');
 const loading = ref(true);
+/**
+ * `#392` 应用内极简浏览器（空 = 关闭）。
+ *
+ * 用户诉求：「登录界面打开的网页，能否…是 iframe 还是什么，具备极简浏览器的功能，
+ * 可前进，后退，刷新的？**而不是跳转 Chrome**」——
+ * `java.startBrowser`（fire-and-forget、只为「给人看」）走这里；需要**浏览器 Cookie** 的
+ * （`startBrowserAwait` / 登录页型）仍走本机 Chromium（跨域 cookie 取不回服务端，见组件头注释）。
+ */
+const iabUrl = ref('');
+
+/** 在内置浏览器打开（`browserKind === 'show'` 的按钮动作 / 手动查看） */
+function openInApp(url?: string | null): void {
+  const u = String(url ?? '').trim();
+  if (!u) {
+    toast('该源没有给出可打开的地址', 'warn');
+    return;
+  }
+  iabUrl.value = u;
+}
+
+/** 内置浏览器里点「本机 ↗」⇒ 换成真浏览器窗口（需要 Cookie 的场景） */
+function onOpenExternal(url: string): void {
+  iabUrl.value = '';
+  void openWindow(url);
+}
 /** 交互式登录窗口（人工/安全验证 → Cookie 自动回传） */
 const winOpen = ref(false);
 const winBusy = ref(false);
@@ -205,6 +236,9 @@ onMounted(async () => {
    * ⚠️ 修前只有 `props.autoWindow && kind=url/config-url` 自动开，而 `autoWindow` 只有
    * `DiscoverView` 传（源管理页没传）⇒ 同一个源从两个入口打开，一个自动开窗、一个要手点。
    */
+  // ⚠️ `#392`：登录页型**仍然是本机窗口**，不换成内置浏览器 —— 它的目的就是拿回归登录 Cookie
+  //    （`core/login-flow.ts` 的形态早退给的就是 `browserKind:'cookie'`）。想要「只看不动」的
+  //    版本，下面有「在内置浏览器中查看」按钮。
   const pageOnly = plan.value.kind === 'url' || plan.value.kind === 'config-url';
   if ((props.autoWindow ?? true) && pageOnly && !winOpen.value && !winBusy.value) {
     void openWindow(plan.value.url ?? undefined);
@@ -606,6 +640,21 @@ async function post(body: Record<string, unknown>): Promise<void> {
      */
     if (r.action === 'browser' && r.url) {
       lastUrl.value = r.url;
+      /**
+       * `#392` **两种浏览器分道**（判据来自引擎 `UnifiedLoginResult.browserKind`，前端**不猜**）：
+       *  · `show`   → **应用内极简浏览器**：`java.startBrowser` 打开的是「给人看」的页面
+       *               （密钥 / 发布页 / 源作者内联的 `data:text/html;base64` 更新页）。
+       *               只有应用内才点得动页面里的「导入书源」—— 外部浏览器点了没用。
+       *  · `cookie` → **本机真浏览器**（服务端 Chromium + CDP 回传）：脚本在等浏览器里的结果。
+       *               跨域站点的 Cookie 取不回服务端，内置 iframe 做不到（安全模型，不是取舍）。
+       * 缺省（旧引擎 / 未标注）按 `cookie` 走 —— 与 core 契约的缺省一致（保守，不猜）。
+       */
+      if (r.browserKind === 'show') {
+        msg.value = r.message ? `${r.message}（已在内置浏览器打开；页面里的「导入书源」可直接点）` : '已在内置浏览器打开';
+        toast('已在内置浏览器打开', 'info');
+        openInApp(r.url);
+        return;
+      }
       msg.value = `${r.message ?? '需要浏览器'}（正在打开登录窗口）`;
       toast(msg.value, 'warn');
       // 打开失败时 openWindow 自己会 toast，这里不再补提示
@@ -782,6 +831,15 @@ defineExpose({ loadPlan });
             <button class="btn sm primary" :disabled="winBusy" @click="openWindow(lastUrl || plan.url || undefined)">
               {{ winOpen ? '回到登录窗口 ↗' : hasProfile ? '打开登录窗口（复用上次登录）↗' : '打开登录窗口 ↗' }}
             </button>
+            <!-- `#392`：同一地址的「只读」入口 —— 应用内浏览器（前进/后退/刷新 + 导入桥） -->
+            <button
+              v-if="lastUrl || plan.url"
+              class="btn sm"
+              title="应用内打开（可前进/后退/刷新；页面里的「导入书源」可点）"
+              @click="openInApp(lastUrl || plan.url)"
+            >
+              内置浏览器打开
+            </button>
             <button v-if="winOpen" class="btn sm acc" :disabled="winBusy" @click="harvest">✓ 完成并保存 Cookie</button>
             <button v-if="winOpen" class="btn sm" :disabled="winBusy" @click="closeWindow(false)">关闭窗口</button>
             <button v-if="!winOpen && hasProfile" class="btn sm" :disabled="winBusy" @click="clearBrowserData">清除浏览器数据</button>
@@ -808,6 +866,8 @@ defineExpose({ loadPlan });
           说明：<b>✓ 保存并登录</b> 对齐 Legado 登录对话框的「✓」—— 先**保存**表单里的账号/密码
           （只填一部分不会清掉其它已存字段），源里有 `login()` 脚本时再执行它；
           源没有登录脚本时该按钮就是纯「保存登录信息」（值供规则里的 `getLoginInfo()` 使用）。<br />
+          <b>内置浏览器打开</b>用于「给人看」的页面（源作者的密钥页 / 发布页 / 更新页）——
+          可前进/后退/刷新，页面里的「导入书源」点了就生效（外部浏览器点了没用）。<br />
           <b>登录窗口</b>解决人工登录/验证码 —— 本机真浏览器打开登录页，<b>窗口不会被自动关闭</b>；
           只要窗口开着就每 5 秒自动把 Cookie 回传一次，也可以点「✓ 完成并保存 Cookie」手动收尾。<br />
           该源有专属的浏览器数据目录：<b>关掉窗口、甚至重启服务都不丢登录态</b>，
@@ -817,6 +877,15 @@ defineExpose({ loadPlan });
         </div>
       </template>
     </div>
+
+    <!-- `#392` 应用内极简浏览器（自带遮罩 + 更高 z-index ⇒ 盖在登录对话框之上） -->
+    <InAppBrowser
+      v-if="iabUrl"
+      :url="iabUrl"
+      :title="sourceName"
+      @close="iabUrl = ''"
+      @open-external="onOpenExternal"
+    />
   </div>
 </template>
 

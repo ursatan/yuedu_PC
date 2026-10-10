@@ -346,10 +346,21 @@ export { bodyUsesHls, bodyHasHlsLib, MEDIA_EXT_RE, MEDIA_HINT_RE };
  *  ③ `legado://` / `yuedu://` 协议（如 `legado://import/bookSource?src=…`）单独标记 ⇒ 父窗口唤起
  *     一键导入（`#343`：上游 Manifest 406-407 两 scheme 等价，kind 统一 'legado'）。
  *
- * ## ⚠️ 不拦的三种
+ * ## ⚠️ 不拦的四种
  *  · `#` 锚点（页内定位，本来就在页内）；
  *  · `javascript:` / `mailto:` / `tel:` 等（不是导航，交给浏览器默认行为）；
- *  · `data:` / `blob:` / `about:`（同上）。
+ *  · `data:` / `blob:` / `about:`（同上）；
+ *  · **`target` 命中页内元素**（`<a target="ageplayer">` 且页内有 `<iframe name="ageplayer">`）
+ *    —— 见下方 `#391`。
+ *
+ * ## `#391` 为什么必须放行「页内 target」
+ * 站点/源规则合成的播放页（AGE动漫 `ruleContent`）里，选集是
+ * `<a href="…/m3u8/?url=…" target="ageplayer">`，而页内就有
+ * `<iframe name="ageplayer">` —— **浏览器的原生语义是「导航那个 iframe」**（播放区就地换集）。
+ * 我们一律 `preventDefault` + 交给宿主 `navGo` ⇒ **整个阅读页被换成那个解析页**
+ * （用户实测：「点击选集会跳转解析云播放器页面，不停留在当前页面」）。
+ * 判据：`target` 非 `_` 开头且 `document.getElementsByName(target)` 非空 ⇒ 放行。
+ * 这与浏览器自己的解析规则一致（命名 target 优先解析为文档内的 browsing context）。
  *
  * ## 为什么必须由壳层注入而不是父窗口监听
  * iframe 是 **opaque origin**（`sandbox` 无 `allow-same-origin`）⇒ 父页**读不到**内部 DOM，
@@ -367,6 +378,15 @@ export function buildNavBridge(): string {
     'function send(u,k){',
     "try{parent.postMessage({yueduNav:{url:u,kind:k}},'*');}catch(e){}",
     '}',
+    /**
+     * `#391` target 是否指向**本文档内的** browsing context（`<iframe name>` / `<form name>`）。
+     * `_blank`/`_self`/`_parent`/`_top` 开头是下划线 ⇒ 明确不是页内命名目标 ⇒ 交回拦截逻辑。
+     */
+    'function inDoc(t){',
+    'if(!t) return false;',
+    'if(t.charAt(0)==="_") return false;',
+    'try{return !!(document.getElementsByName&&document.getElementsByName(t).length);}catch(e){return false;}',
+    '}',
     'function hit(href){',
     'if(!href) return false;',
     "if(/^#/.test(href)) return false;",
@@ -382,14 +402,20 @@ export function buildNavBridge(): string {
     'while(t&&t!==document){',
     'if(t.nodeType===1){',
     "var h=t.getAttribute?t.getAttribute('href'):'';",
-    'if(h){if(hit(h)){e.preventDefault();e.stopPropagation();}return;}',
+    'if(h){',
+    "var tg=t.getAttribute?t.getAttribute('target'):'';",
+    'if(inDoc(tg)) return;', // `#391` 页内命名目标 ⇒ 交给浏览器原生行为（如换 ageplayer iframe）
+    'if(hit(h)){e.preventDefault();e.stopPropagation();}',
+    'return;',
+    '}',
     '}',
     't=t.parentNode;',
     '}',
     '},true);',
     'var _open=window.open;',
-    'window.open=function(u){',
+    'window.open=function(u,n){',
     'try{',
+    'if(inDoc(String(n||""))) return _open.apply(window,arguments);', // 同上（`window.open(u,"ageplayer")`）
     'var s=String(u||"");',
     'if(s){var a=abs(s);if(a){var k=kind(a);if(k){send(a,k);return null;}}}',
     '}catch(e){}',

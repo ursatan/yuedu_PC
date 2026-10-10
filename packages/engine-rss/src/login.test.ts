@@ -248,10 +248,60 @@ test('#387：登录按钮的 java.startBrowser 必须回 action=browser（此前
   assert.equal(r.action, 'browser', `密钥按钮必须回 action=browser，实际：${JSON.stringify(r)}`);
   assert.equal(r.url, 'http://x.test/miyao.html', '必须把脚本给出的地址原样回传');
   assert.equal(r.needBrowser, true);
+  assert.equal(
+    r.browserKind,
+    'show',
+    `startBrowser 是 fire-and-forget「打开给人看」⇒ browserKind 必须是 show（前端用应用内浏览器），实际：${JSON.stringify(r)}`,
+  );
   assert.equal(r.ok, false, '人工操作还没做完 ⇒ ok 必须 false（不能伪装成「已登录」）');
 
   // ② 对偶（防空转）：不调浏览器 API 的按钮 → 仍走原有「跑通即成功」，不得误报 browser
   const r2 = await engine.login(rule, loginReq('O()'), makeCtx().ctx);
   assert.equal(r2.action, 'server', `纯 toast 按钮不得被误判成要浏览器，实际：${JSON.stringify(r2)}`);
   assert.equal(r2.ok, true);
+});
+
+/**
+ * `#393` 用户实测追问：「登录界面打开的网页，能否像 RSS 源打开源仓库那样用**应用内浏览器**，
+ * 而不是跳转 Chrome？」—— 关键在于**打开它是为了什么**：
+ *
+ *  · `java.startBrowser(url,'密钥')`（语料 `my()` / `H()` / `M()` / `ck()` 四个按钮全是它）
+ *    = **fire-and-forget**，就是「打开给人看」：拿密钥、看发布页、看源作者内联的
+ *    `data:text/html;base64` 更新页（那页里有「导入书源」按钮 —— **只有应用内**点了才有用）
+ *    ⇒ `show` ⇒ 应用内极简浏览器。
+ *  · `java.startBrowserAwait(...)` = **在等浏览器里的结果**（上游返回 StrResponse，源常接着
+ *    `cookie.getKey(url,"token")` 取 token）⇒ `cookie` ⇒ 必须本机真浏览器：
+ *    跨域站点的 Cookie 无法从应用内 iframe 取回（浏览器 cookie ≠ 服务端 cookie jar）。
+ *
+ * ⚠️ 判据在引擎侧（`BrowserOpenKind`），**不要让前端去猜**：前端只看 `browserKind`。
+ */
+test('#393：browserKind 区分 —— startBrowser ⇒ show（应用内浏览器）；startBrowserAwait ⇒ cookie（真浏览器）', async () => {
+  const engine = new RssEngine();
+  const mk = (js: string) =>
+    compileRssSource({
+      sourceUrl: 'https://a.test/feed',
+      sourceName: '浏览器通道',
+      loginUrl: ['function login(){ return true; }', js].join('\n'),
+      loginUi: JSON.stringify([{ name: '密钥：', type: 'text' }, { name: '打开', type: 'button', action: 'go()' }]),
+    } as RssSourceRaw);
+  const req = { action: 'login', loginAction: 'go()' } as unknown as UnifiedRequest;
+
+  // ① 展示型（真语料 `my()` 的写法）⇒ show
+  const a = await engine.login(
+    mk("go = () => { java.startBrowser('http://x.test/miyao.html', '密钥'); };"),
+    req,
+    makeCtx().ctx,
+  );
+  assert.equal(a.action, 'browser');
+  assert.equal(a.browserKind, 'show', `startBrowser ⇒ show，实际：${JSON.stringify(a)}`);
+
+  // ② 等待型（真语料 `setzt()` 的写法：拿 URL 交给它，之后 `cookie.getKey(url,'token')`）⇒ cookie
+  //    站点指向 127.0.0.1:1（必然拒绝）—— 本用例只关心**目的**，渲染/抓取结果无所谓。
+  const b = await engine.login(
+    mk("go = () => { java.startBrowserAwait('http://127.0.0.1:1/x', '密钥'); };"),
+    req,
+    makeCtx().ctx,
+  );
+  assert.equal(b.action, 'browser');
+  assert.equal(b.browserKind, 'cookie', `startBrowserAwait ⇒ cookie，实际：${JSON.stringify(b)}`);
 });

@@ -58,6 +58,11 @@ export function loginPlanEarlyResult(plan: LoginPlan, noun: string): UnifiedLogi
       ok: false,
       action: 'browser',
       url: plan.url,
+      /**
+       * `#393` 登录页型的目的就是**把登录 Cookie 带回引擎** ⇒ 只能是 `cookie`。
+       * 别把它降级成应用内 iframe —— 跨域站点的 cookie 落在浏览器里，服务端引擎读不到。
+       */
+      browserKind: 'cookie',
       message: '该源用登录页登录：打开登录页完成人工/安全验证后，Cookie 会自动保存',
     };
   }

@@ -420,10 +420,13 @@ function makeEnv(
   };
   // 「脚本要求打开浏览器」记录（java.startBrowser / startBrowserAwait / webView）→
   // 登录流程用它把登录页交给前端打开（人工/验证码）。不记录会退化成静默失败。
-  const onBrowserOpen = (u: string): void => {
+  const onBrowserOpen = (u: string, kind?: 'show' | 'cookie'): void => {
     if (!u) return;
     // ① 单值槽：登录流程读它（保持原语义 —— 最后一个胜出）
     ctx.variables.set('__browserUrl', u);
+    // `#393` 目的（类型 = core `selector/js.ts` 的 `BrowserOpenKind`）：'cookie' = 脚本在等浏览器里的
+    // 结果 ⇒ 真浏览器；'show' = 打开给人看 ⇒ 应用内浏览器（也只有应用内才点得动「导入书源」）。
+    if (kind === 'cookie') ctx.variables.set('__browserNeedCookie', '1');
     /**
      * ② 列表槽（2026-09-25 新增）：**一次请求内可能多次要求开浏览器**，
      * 而媒体兜底需要**全部**候选，不能被后一个覆盖。
@@ -3337,6 +3340,8 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         action: 'browser',
         url: browserUrl,
         needBrowser: true,
+        // `#393` 目的：'show'（startBrowser，打开给人看）⇒ 应用内浏览器；'cookie' ⇒ 本机真浏览器。
+        browserKind: ctx.variables.get('__browserNeedCookie') ? 'cookie' : 'show',
         ...(fields.length ? { fields } : {}),
         ...(toasts.length ? { toasts } : {}),
         message: '登录脚本要求打开浏览器（人工登录 / 安全验证）：已提供登录页地址，请在浏览器完成后再回来「重新检测」',

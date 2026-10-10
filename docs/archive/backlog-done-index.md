@@ -720,3 +720,78 @@ query 歧义）。
 - core **657/657** · engine-legado **223/223** · engine-rss **90/90** · facade **75/75** ·
   web（含新增 chapter-link 5 条）· core/engine-legado/engine-rss/facade **typecheck 0** · web `vue-tsc` **0** · `check:docs` 超标 0。
 - bundle 已重建（3/3 补丁）· web dist 已重建 ⇒ **需重启 3000 / 刷新页面**。
+
+## AJ. 2026-10-11（第三十二批）：`#391`~`#393` 页内 target 放行 · 应用内极简浏览器 · `browserKind` 两通道
+
+**用户报障/追问（同一条消息里三段）**
+1. AGE动漫：「点击线路下的**选集**，应该是上方播放区域**换集播放**，目前点击选集会**跳转解析云播放器页面**，不停留在当前页面」+ 截图（阅读页地址栏变成 `jx.ejtsyc.com:8443/m3u8/?url=…`）。
+2. 「登录界面打开的网页，能否像 RSS 源打开『源仓库(官方纯净)』的阅读页一样，可以是源规则生成的，也可以是指定地址的网页，是 iframe 还是什么，**具备极简浏览器的功能，可前进，后退，刷新**的？**而不是跳转 Chrome 无头浏览器**？…如 RSS 源 `˃̶͈ ꇴ ˂̶͈`，登录界面「密钥」按钮点击就**无需跳转浏览器**，「书源更新」按钮也无需…**外部浏览器的话书源更新页面，有书源导入按钮，也无法起作用了**，而 RSS 源，源仓库(官方纯净)，已经可以页面导入书源了。」
+3. 「AGE 那个**不是章节URL**，那个页面是**内容规则 (ruleContent) 合成**的」+ 贴出 `@long-text:"@js:…"` 全文。
+
+> ★ 第 3 段是**对我上一批（`#389`）定性的纠正**：我拿站点详情页的 `/play/<id>/<line>/<ep>` 链接定了形，
+> 而 AGE 实际渲染的是 `ruleContent` 的 `@js:` **合成 HTML** —— 里面根本没有 `/play/…` 链接。
+
+### ① `#391` 壳层放行「`target` 命中页内元素」（AGE 选集就地换集）
+- **真因**：`apps/web/src/utils/html-shell.ts` 的页内导航桥（`#336`）对**所有** `<a>` 一律
+  `preventDefault()` + `postMessage` 交宿主 `navGo`（**整页换成该地址**）。
+  而 AGE 的选集是 `<a href="…/m3u8/?url=…" target="ageplayer">`，页内就有 `<iframe name="ageplayer">`
+  —— 浏览器的原生语义是「**命名 target ⇒ 导航页内那个 iframe**」（播放区就地换集），被我们吃掉了。
+- **修**：`buildNavBridge` 新增 `inDoc(t)` 判据（`target` 非 `_` 开头 且
+  `document.getElementsByName(target)` 非空 ⇒ 放行），`<a>` 点击 与 `window.open(u, name)` 两处都放行。
+- **真机**（`tmp/probe-391-nav.mts`，chrome-headless-shell + CDP；被测页与目标页同源 `127.0.0.1`）**5/5 PASS**：
+  ① `_blank` 仍被拦（事件到不了 window，且上报 1 条）；② 名字不在文档里仍被拦；
+  ③ `target="ageplayer"` 放行（`reachedWindow=1, defaultPrevented=false`，**零上报**）；
+  ④ **iframe 标题 `EP1⇒EP2`** —— 播放区真的换了集。
+- **锁**：`apps/web/tests/html-nav.test.ts` **9/9**（新增 3 条，含两个对偶）。
+
+### ② `#392` 应用内极简浏览器（登录页 / 书源更新页）
+- **「书源更新」按钮的真身**（读源 jsLib）：`update()` → `java.startBrowser('data:text/html;base64,' + nk, '更新')`
+  —— 源作者把**一整页 HTML 内联成 data URL**，那页里有「导入书源」链接（`legado://import/bookSource`）。
+- 新增 `apps/web/src/components/InAppBrowser.vue`：`iframe` + `← → ⟳` + **可编辑地址栏** + 「本机 ↗」+ 关闭。
+  - `data:text/html[;base64],…` ⇒ **自己解码**后走 `buildHtmlDoc`（无条件注入导航桥/存储垫片）再 `srcdoc`。
+    ★ 直接把 data URL 塞给 iframe `src` 是 **opaque origin** ⇒ 注入不了桥 ⇒ 导入链接没人接。
+  - `http(s)` ⇒ `src` 直连（cookie/存储按站点原生走）。
+  - **两种 sandbox 有意不同**：源可控 HTML **不给** `allow-same-origin`（否则它能读本应用 DOM）；
+    真实站点给 `allow-same-origin` 但**不给** `allow-top-navigation`。
+- 新增 `apps/web/src/utils/data-url.ts`（`dataUrlHtml` **唯一实现**：`;base64` 按 UTF-8 还原、百分号编码、
+  坏 base64 返 `null` 不抛）。锁 `apps/web/tests/data-url.test.ts` **3/3**。
+- `SourceLoginDialog.vue`：`browserKind === 'show'` ⇒ 内置浏览器（**不再**开服务端窗口）；`'cookie'` ⇒ 保持
+  服务端 Chromium；窗口区新增「内置浏览器打开」入口（同一地址的只读入口）。
+- **真机**（`tmp/probe-392-iab.mjs`）：点「✐密钥✐」⇒ **出现 `.iab`**（不是服务端窗口），
+  地址栏 `http://gedem.uaa.cn.mt/miyao.html`，按钮集合 `["←","→","⟳","本机 ↗","关闭"]`；
+  地址栏填源作者那种 data: 页 ⇒ `srcdoc` 长 7357、**含解码后的中文**与 **`yueduNav`**。
+
+### ③ `#392` 顺带挖出并修掉的真缺陷：**唤起导入宿主被 `v-if="r.open"` 门控**
+- 真机发现：在内置浏览器里点「导入书源」**毫无反应**（连 toast 都没有）。
+- **真因**：`ReaderOverlay` 的**模板根节点**是 `<div class="se-mask" v-if="r.open">` ⇒ 阅读页**没打开**时
+  整棵子树都不渲染，而 `onLegadoUrl` 处理器与两个导入对话框**都住在里面**
+  （`srcImportOpen` 置真了也没用）。用户说的「RSS 源仓库已经可以页面导入」正是**阅读页**场景（`r.open === true`）。
+- **修**：抽出常驻宿主 `apps/web/src/components/SchemeImportHost.vue`（判据不动、纯搬家），挂进 `MainLayout`；
+  `ReaderOverlay` 只保留 `dispatchSchemeImport(nav.url)` 把正文里的导入链接**投递**过去。
+- **锁**：`apps/web/tests/in-app-browser.test.ts` **6/6** —— 含「宿主那行不得有 `v-if/v-show`」、
+  「`ReaderOverlay` 不得再注册处理器/渲染导入对话框」、以及对偶「`ReaderOverlay` 根节点仍是 `r.open` 门控」。
+
+### ④ `#393` 引擎区分 `startBrowser`(show) / `startBrowserAwait`(cookie)
+- **判据放引擎侧，前端不猜**：`BrowserOpenKind = 'show' | 'cookie'`（core `selector/js.ts`）。
+  · `java.startBrowser(url, tag)` = **fire-and-forget**（上游 `startActivity` 语义）⇒ `show`（开给人看）；
+  · `java.startBrowserAwait(...)` / `webView(...)` = **在等浏览器里的结果**（上游返回 StrResponse，
+    源常接着 `cookie.getKey(url,"token")`）⇒ `cookie`。
+- **落点（两条 RPC 通道都要带 kind，否则「改一处不生效」）**：
+  L1 `renderOrFetch(url, hooks, kind)` + `hooks.onBrowserOpen(u, kind)`；
+  worker `rpc('render'|'browser', {…, kind})` → 宿主 `hostRpc` 按 `method` + `args.kind` 兜底。
+- 契约 `UnifiedLoginResult.browserKind`；`loginPlanEarlyResult` 的登录页型恒 `cookie`（它的目的就是拿 cookie）；
+  两引擎 `onBrowserOpen` 写 `__browserNeedCookie`，`login` 回 `browserKind`（**缺省 cookie，保守**）。
+- **实测**（临时实例 3266，真源 `˃̶͈ ꇴ ˂̶͈`）：`my()/M()/ck()` ⇒ `browserKind:'show'` ✓；
+  `java.startBrowser('data:text/html;base64,…')` ⇒ `'show'` + **完整 data URL 回传** ✓。
+  （`H()` 回 `server` 是**源自身逻辑**：本地版本不旧 ⇒ `update()` 压根没开浏览器。）
+- **锁**：core `startbrowser-and-budget.test.ts` **5/5**（① `show` / ①b `cookie` / ①c `webView` ⇒ cookie，
+  全部走 **worker RPC 通道**）；engine-rss `login.test.ts` **9/9**（新增 `#393` 两条 + `#387` 补 `browserKind`）。
+
+### ⑤ 回答用户的原问（记在这里以免下次再问）
+- **「跳转浏览器是不是为了解决登录 cookie？」** 是。服务端 Chromium（`--remote-debugging-port` + CDP 读 `Network.getCookies`）
+  是**唯一**能把跨域站点登录 Cookie 带回引擎的路。
+- **「RSS 那种（内置 iframe）能不能解决？」** 不能：跨域站点的 cookie 落在**浏览器**里，引擎在**服务端**，
+  两者不共享 cookie jar；且如果走 `/api/proxy` 代理登录，表单/OAuth/验证码/CSP 会大面积崩 —— 不是取舍，是安全模型。
+- **「那除了需要 cookie 的，能不能都用 RSS 那种？」** 本次就是这么落地的：
+  `java.startBrowser`（给人看 / 拿密钥 / 点导入）+ 源内联 data: 页 ⇒ **应用内**；`startBrowserAwait` + 登录页型 ⇒ 真浏览器。
+  两种都在界面上给了出口（内置浏览器里有「本机 ↗」；窗口区里有「内置浏览器打开」）。

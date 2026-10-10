@@ -12,6 +12,7 @@ import ReaderOverlay from '../components/ReaderOverlay.vue';
 import AudioPlayer from '../components/AudioPlayer.vue';
 // 影视链浮窗（原 VDetailView / PlayerView 整页跳转的浮窗化 —— 见 stores/vod.ts 注释）
 import VDetailOverlay from '../components/VDetailOverlay.vue';
+import SchemeImportHost from '../components/SchemeImportHost.vue';
 import PlayerOverlay from '../components/PlayerOverlay.vue';
 
 const route = useRoute();
@@ -449,6 +450,10 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
     <ReaderOverlay />
     <!-- 全局浮层：影视链（详情 → 播放；原为整页路由，见 components/VDetailOverlay.vue） -->
     <VDetailOverlay />
+    <!-- `#392` 唤起导入宿主（`#343`）：**常驻且不受任何浮层门控** ——
+         原先它住在 `ReaderOverlay` 里，而那边根节点是 `v-if="r.open"` ⇒
+         在登录界面/发现页的内置浏览器里点「导入书源」什么都不会发生。 -->
+    <SchemeImportHost />
     <PlayerOverlay />
     <!-- 全局浮窗：音频播放（跨路由常驻，见 stores/audio.ts） -->
     <AudioPlayer />

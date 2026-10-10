@@ -643,22 +643,43 @@ export function syncRenderEnabled(): boolean {
  *   `syncRenderEnabled()` 的新默认值关闭。渲染能力**没有丢** —— worker 路径走
  *   宿主的异步 `WebRenderer`（见 `hostRpc` 的 `method === 'render'` 分支）。
  */
+/**
+ * `#393` 「脚本要求打开浏览器」的**目的** —— 前端据此**选浏览器**（应用内极简浏览器 / 本机真浏览器）。
+ *
+ *  · `show`   → `java.startBrowser(url, tag)` 是 **fire-and-forget**（上游 `startActivity` 语义）：
+ *               语义就是「打开给人看」—— 拿密钥 / 发布页 / 源作者内联的 `data:text/html;base64` 更新页。
+ *               这类页面**不需要把 Cookie 带回引擎**，应用内 iframe 浏览器完全够用；
+ *               而且只有应用内才有宿主能力（页面里的「导入书源」= `legado://` 链接，外部浏览器点了没用）。
+ *  · `cookie` → `java.startBrowserAwait(...)` / `java.webView(...)` / 源的登录页：脚本**在等浏览器里的结果**
+ *               （上游 `startBrowserAwait` 返回 StrResponse，源常接着 `cookie.getKey(url,"token")` 取 token）。
+ *               ⚠️ 跨域站点的登录 Cookie **无法**从应用内 iframe 取出（浏览器 cookie ≠ 服务端 cookie jar）
+ *               ⇒ 必须本机真浏览器（服务端 Chromium + CDP 回传）。
+ *
+ * ⚠️ 这不是「有没有浏览器 API」的**提示位**（那是 `needBrowser`）—— 它只回答「打开它到底为了什么」。
+ */
+export type BrowserOpenKind = 'show' | 'cookie';
+
 function renderOrFetch(
   url: string,
   hooks: {
     renderHtml?: (u: string) => string;
-    onBrowserOpen?: (u: string) => void;
+    onBrowserOpen?: (u: string, kind?: BrowserOpenKind) => void;
     /** 源级默认请求头（渲染不可用时的静态兜底抓取要带上，否则拿到的是未登录/无身份的页面） */
     baseHeaders?: () => Record<string, string>;
     /** 同步传输与响应回调（同 makeJavaStub 的 sync） */
     sync?: Parameters<typeof syncHttp>[5];
   },
+  /**
+   * `#393` 这次渲染是「给人看」还是「要浏览器里的结果」。缺省 `cookie` —— 保守：
+   * 调它的 `webView` / `startBrowserAwait` 都可能依赖浏览器登录态。
+   */
+  kind: BrowserOpenKind = 'cookie',
 ): string {
   // `#374` 空地址守卫：实测（🎬茶杯狐狸 2026-10-09）站点无播放数据时 `url_next` 是**空串**，
   // 源脚本照旧 `startBrowserAwait('')` ⇒ 空地址进渲染器/抓取会**白等整个渲染超时**（实测 15s/次），
   // 用户点开正文就是十几秒卡顿且一无所获。空地址立即返回空（Legado startActivity 空意图也是空转）。
   if (!url.trim()) return '';
-  hooks.onBrowserOpen?.(url); // 记录「脚本想打开浏览器」——登录流程据此提示/打开登录页
+  hooks.onBrowserOpen?.(url, kind); // 记录「脚本想打开浏览器」及其**目的**（`#393`）——登录流程据此选浏览器
   if (hooks.renderHtml) return hooks.renderHtml(url);
   if (syncRenderEnabled()) {
     const html = syncRenderHtml(url);
@@ -699,7 +720,7 @@ function makeJavaStub(
      * 「脚本要求打开浏览器」回调（Legado `startBrowser` / `startBrowserAwait` / `webView`）。
      * 服务端拿得到渲染结果，但**人工登录/验证码**必须真浏览器 —— 登录流程据此把 URL 交给前端打开。
      */
-    onBrowserOpen?: (url: string) => void;
+    onBrowserOpen?: (url: string, kind?: BrowserOpenKind) => void;
     /**
      * 源级默认请求头（源 `header` 规则 + 登录头 + 源 Cookie）。
      * `java.ajax/connect/post/get/getStrResponse/ajaxAll` 全部以它为基底发请求
@@ -971,7 +992,7 @@ function makeJavaStub(
     // webView / startBrowserAwait / startBrowser：取「JS 执行后的 DOM」。
     // 同步语义 → 同步驱动本机 Chromium（`--dump-dom`，零依赖；找不到浏览器则空串，不炸规则）。
     // 优先用宿主注入的同步渲染钩子（可与 app 层分层渲染器共用实现）。
-    webView: (url: unknown) => renderOrFetch(String(url), hooks),
+    webView: (url: unknown) => renderOrFetch(String(url), hooks, 'cookie'), // `#393` 渲染类 = 可能要浏览器登录态
     // startBrowserAwait 在 Legado 里返回 **StrResponse**（JsExtensions.kt:364-391）——
     // 源脚本常写 `result = java.startBrowserAwait(...)`，必须给兼容对象而不是裸字符串，
     // 否则 loginCheckJs 的重写语义接不上（会被当成「随便一个字符串」）。
@@ -988,8 +1009,8 @@ function makeJavaStub(
        * （见 `engine.ts` 的 `followPlayPage`）。此前只有 `startBrowser` 通知、
        * `startBrowserAwait` 静默 → 这条最关键的地址线索被丢掉。
        */
-      hooks.onBrowserOpen?.(String(url));
-      return makeStrResponse(String(url), renderOrFetch(String(url), hooks));
+      hooks.onBrowserOpen?.(String(url), 'cookie'); // `#393` 它在等浏览器里的结果 ⇒ 要能回传 Cookie 的真浏览器
+      return makeStrResponse(String(url), renderOrFetch(String(url), hooks, 'cookie'));
     },
     /**
      * Legado `java.startBrowser(url, title, html?)`（`JsExtensions.kt:352-359`）
@@ -1003,7 +1024,7 @@ function makeJavaStub(
      * 语料：`startBrowser` 64 次 / 20 源，字段覆盖 ruleContent/ruleExplore/exploreUrl/jsLib/loginUrl。
      */
     startBrowser: (url: unknown) => {
-      hooks.onBrowserOpen?.(String(url)); // 记录「脚本想打开浏览器」→ 引擎交前端打开
+      hooks.onBrowserOpen?.(String(url), 'show'); // `#393` fire-and-forget「打开给人看」⇒ 应用内浏览器即可
       return ''; // Rhino 里真实返回 undefined；给 '' 更安全（有源把它当字符串拼，见 兽人小说站 return startBrowser(...)）
     },
     // java.webViewGetSource(html?, url?, js?, sourceRegex)（JsExtensions.kt:261-289）：
@@ -1446,7 +1467,7 @@ export interface JsEvalOptions {
    * 「脚本要求打开浏览器」回调（java.startBrowser / startBrowserAwait / webView）。
    * 引擎用它记录 URL，登录流程据此把登录页交给前端打开（人工/验证码）。
    */
-  onBrowserOpen?: (url: string) => void;
+  onBrowserOpen?: (url: string, kind?: BrowserOpenKind) => void;
 }
 
 /**
@@ -2683,8 +2704,13 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
       // 补记录「脚本要求打开浏览器」（L1 路径由 makeJavaStub 的 hooks 直接记录）。
       // 'browser' 是 startBrowser 的 **fire-and-forget** 通道（Legado startActivity 语义）：只记录，不渲染。
       if (method === 'render' || method === 'renderSource' || method === 'browser') {
-        const u = (args as { url?: string } | undefined)?.url;
-        if (u) opts.onBrowserOpen?.(u);
+        const a = args as { url?: string; kind?: string } | undefined;
+        const u = a?.url;
+        // `#393` 目的：worker 显式带了就照它；否则按通道默认 —— 'browser'（startBrowser）是展示型，
+        // 'render'/'renderSource'（webView / startBrowserAwait）可能要浏览器里的登录态 ⇒ cookie。
+        const k: BrowserOpenKind =
+          a?.kind === 'show' || a?.kind === 'cookie' ? a.kind : method === 'browser' ? 'show' : 'cookie';
+        if (u) opts.onBrowserOpen?.(u, k);
       }
       return hostRpc(
         opts.evalRule, method, args, opts.renderer, opts.cookies, opts.getSourceHeaders, opts.http,

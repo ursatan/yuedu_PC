@@ -958,6 +958,8 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         action: 'browser',
         url: browserUrl,
         needBrowser: true,
+        // `#393` 目的：'show'（startBrowser，打开给人看）⇒ 应用内浏览器；'cookie' ⇒ 本机真浏览器。
+        browserKind: ctx.variables.get('__browserNeedCookie') ? 'cookie' : 'show',
         ...(fields.length ? { fields } : {}),
         ...(toasts().length ? { toasts: toasts() } : {}),
         hasLoginInfo: Object.keys(existing).length > 0,

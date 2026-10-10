@@ -730,11 +730,12 @@ async function handle(msg) {
       // webView / startBrowserAwait：回宿主 render 通道（有 WebViewProvider 时真渲染，否则静态抓取）。
       // #374 空地址守卫：站点无播放数据时 url_next 是空串（实测 🎬茶杯狐狸），
       // 空地址进 render 通道会白等整个渲染超时（15s/次）⇒ 立即给空响应。
-      webView: (url) => { const u = String(url ?? '').trim(); if (!u) return strResponse('', {}, 0, { url: '', method: 'GET', body: '', headers: {} }); const r = rpc('render', { url: u }); return strResponse(r.body, r.headers || {}, r.code || 0, { url: u, method: 'GET', body: '', headers: {} }); },
-      startBrowserAwait: (url) => { const u = String(url ?? '').trim(); if (!u) return strResponse('', {}, 0, { url: '', method: 'GET', body: '', headers: {} }); const r = rpc('render', { url: u }); return strResponse(r.body, r.headers || {}, r.code || 0, { url: u, method: 'GET', body: '', headers: {} }); },
+      webView: (url) => { const u = String(url ?? '').trim(); if (!u) return strResponse('', {}, 0, { url: '', method: 'GET', body: '', headers: {} }); const r = rpc('render', { url: u, kind: 'cookie' }); return strResponse(r.body, r.headers || {}, r.code || 0, { url: u, method: 'GET', body: '', headers: {} }); },
+      startBrowserAwait: (url) => { const u = String(url ?? '').trim(); if (!u) return strResponse('', {}, 0, { url: '', method: 'GET', body: '', headers: {} }); const r = rpc('render', { url: u, kind: 'cookie' }); return strResponse(r.body, r.headers || {}, r.code || 0, { url: u, method: 'GET', body: '', headers: {} }); },
       // Legado startBrowser 是 fire-and-forget（startActivity 后立即返回，不等待页面）——
       // 必须用 rpcNoWait：用同步 rpc 去等渲染会把 10s JS 预算吃光（实测麻豆传媒AI 正文）。
-      startBrowser: (url) => { rpcNoWait('browser', { url: String(url) }); return ''; },
+      // #393：kind='show' —— 上游 startBrowser 是 fire-and-forget「打开给人看」（前端用应用内浏览器）
+      startBrowser: (url) => { rpcNoWait('browser', { url: String(url), kind: 'show' }); return ''; },
       // java.webViewGetSource(html?, url?, js?, sourceRegex)（JsExtensions.kt:261-289）
       // → 宿主 renderSource 通道：渲染 + js 注入（CDP 层）+ sourceRegex 取资源 URL
       webViewGetSource: (html, url, js, sourceRegex) => {

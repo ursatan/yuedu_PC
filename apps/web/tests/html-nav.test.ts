@@ -19,6 +19,8 @@ import { buildNavBridge, buildHtmlDoc } from '../src/utils/html-shell';
 /** 在最小假 DOM 里跑桥脚本，返回「报上去的跳转」与「默认行为是否被拦」 */
 function runBridge() {
   const sent: Array<{ url: string; kind: string }> = [];
+  /** `#391`：文档内「有名字」的元素（`<iframe name>` / `<form name>`）—— 由用例按需登记 */
+  const inDocNames = new Set<string>();
   const parent = {
     postMessage: (m: unknown) => {
       const n = (m as { yueduNav?: { url: string; kind: string } } | null)?.yueduNav;
@@ -31,11 +33,14 @@ function runBridge() {
     addEventListener: (t: string, fn: (e: unknown) => void) => {
       if (t === 'click') handlers.push(fn);
     },
+    getElementsByName: (n: string) => (inDocNames.has(n) ? [{}] : []),
   };
   let realOpen: string | null = null;
+  let realOpenName: string | null = null;
   const window = {
-    open: (u: string) => {
+    open: (u: string, n?: string) => {
       realOpen = u;
+      realOpenName = n ?? null;
       return null;
     },
   };
@@ -44,12 +49,12 @@ function runBridge() {
   fn(window, document, parent, URL);
 
   let prevented = false;
-  /** 模拟点一个 `<a href>`（只给桥需要的那几个属性） */
-  const clickHref = (href: string | null) => {
+  /** 模拟点一个 `<a href target>`（只给桥需要的那几个属性） */
+  const clickHref = (href: string | null, target?: string) => {
     prevented = false;
     const anchor = {
       nodeType: 1,
-      getAttribute: (n: string) => (n === 'href' ? href : null),
+      getAttribute: (n: string) => (n === 'href' ? href : n === 'target' ? (target ?? null) : null),
       parentNode: null,
     };
     for (const h of handlers) {
@@ -65,13 +70,22 @@ function runBridge() {
   return {
     sent,
     clickHref,
+    inDocNames,
     wasPrevented: () => prevented,
     open: (u: string) => {
       realOpen = null;
+      realOpenName = null;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return (window as any).open(u);
     },
+    openNamed: (u: string, n: string) => {
+      realOpen = null;
+      realOpenName = null;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return (window as any).open(u, n);
+    },
     realOpen: () => realOpen,
+    realOpenName: () => realOpenName,
   };
 }
 
@@ -121,4 +135,51 @@ test('壳 · 导航桥**无条件注入**（不依赖 server origin，也不要�
   // 对偶：它是内容而不是被当成选择器/样式注入 —— 必须包在脚本标签里
   assert.match(doc, /<script>\s*\(function\(\)\{/);
   assert.doesNotMatch(buildNavBridge(), /`/, '反引号会截断拼接它的模板串（本仓踩过多次）');
+});
+
+// ---------------------------------------------------------------------------
+// `#391` 页内命名 target（AGE动漫选集）—— 用户实测：「点击选集会跳转解析云播放器页面」
+// ---------------------------------------------------------------------------
+
+/**
+ * 真源（AGE动漫 `ruleContent`）合成的播放页里：
+ *   `<iframe name="ageplayer" id="ageplayer" src="…/m3u8/?url=…">`
+ *   `<a href="…/m3u8/?url=…" target="ageplayer" class="ep-btn" onclick="savePlayHistory(…)">第01集</a>`
+ * 浏览器的原生语义 = 把新地址装进那个 iframe（**播放区就地换集**）。
+ * 我们一律 preventDefault + `navGo` ⇒ 整页被换成解析页（用户被带离）。
+ */
+test('#391 页内命名 target：`<a target="ageplayer">` + 页内有 `<iframe name="ageplayer">` ⇒ 放行（就地换 iframe）', () => {
+  const b = runBridge();
+  b.inDocNames.add('ageplayer');
+  b.clickHref('https://jx.ejtsyc.com:8443/m3u8/?url=age_xxx', 'ageplayer');
+  assert.equal(b.wasPrevented(), false, '拦下来就没有「就地换集」了 —— 这正是用户报的现象');
+  assert.deepEqual(b.sent, [], '不该上报给宿主（上报 ⇒ 宿主 navGo ⇒ 整页跳走）');
+});
+
+test('#391 对偶：`_blank` / 文档里不存在的 target ⇒ 仍然拦截并上报（不误放行）', () => {
+  const b = runBridge();
+  // ① `_blank` 是下划线保留字 ⇒ 绝不是页内目标
+  b.clickHref('https://b.com/x', '_blank');
+  assert.equal(b.wasPrevented(), true);
+  assert.deepEqual(b.sent, [{ url: 'https://b.com/x', kind: 'http' }]);
+  // ② 名字没登记（页内没有同名元素）⇒ 不是页内目标
+  b.clickHref('https://b.com/y', 'nope');
+  assert.equal(b.wasPrevented(), true);
+  assert.equal(b.sent.length, 2);
+  // ③ 无 target 的普通链接照旧
+  b.clickHref('https://b.com/z');
+  assert.equal(b.wasPrevented(), true);
+  assert.equal(b.sent.length, 3);
+});
+
+test('#391 `window.open(u, "ageplayer")` 命中页内 name ⇒ 走**原生** open（不拦截）', () => {
+  const b = runBridge();
+  b.inDocNames.add('ageplayer');
+  b.openNamed('https://jx.ejtsyc.com:8443/m3u8/?url=age_yyy', 'ageplayer');
+  assert.equal(b.realOpen(), 'https://jx.ejtsyc.com:8443/m3u8/?url=age_yyy', '页内命名目标 ⇒ 交给浏览器');
+  assert.equal(b.realOpenName(), 'ageplayer');
+  assert.deepEqual(b.sent, [], '不得上报');
+  // 对偶：名字不在文档里 ⇒ 仍然拦截（维持 `#336` 的「不跳新标签」）
+  b.openNamed('https://c.com/z', 'other');
+  assert.deepEqual(b.sent, [{ url: 'https://c.com/z', kind: 'http' }]);
 });

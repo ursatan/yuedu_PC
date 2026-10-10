@@ -375,6 +375,17 @@ export interface UnifiedLoginResult {
   action: 'server' | 'browser' | 'form' | 'none';
   /** 需要真实浏览器（java.startBrowserAwait / startBrowser / webView / 验证码） */
   needBrowser?: boolean;
+  /**
+   * `#393` 打开页面的**目的** —— 决定前端用哪种浏览器（判据唯一来源在 core `selector/js.ts`
+   * 的 `BrowserOpenKind`；引擎按 `java.startBrowser` / `startBrowserAwait` 分别标注）。
+   *  - `show`   → 只给人看（拿密钥 / 发布页 / 源作者内联的 `data:` 更新页，可能带「导入书源」按钮）
+   *               ⇒ **应用内极简浏览器**（前进/后退/刷新，且接得住 `legado://` 导入链接）。
+   *  - `cookie` → 脚本在等浏览器里的结果（`startBrowserAwait` / `webView` / 登录页）
+   *               ⇒ 必须本机真浏览器（服务端 Chromium + CDP 回传 Cookie）；应用内 iframe 取不到跨域 cookie。
+   *
+   * 缺省按 `cookie` 处理（保守：宁可多开一次真浏览器，也不要拿不到登录态让用户白登录）。
+   */
+  browserKind?: 'show' | 'cookie';
   /** 可直接打开的登录页（action=browser 且源给了 URL 时） */
   url?: string;
   /** loginUi 表单行（action=form 时；type=text/password 需填写，button/toggle 是动作） */

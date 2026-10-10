@@ -48,11 +48,9 @@ import ReplaceRuleDialog from './ReplaceRuleDialog.vue';
 // `#260`：起效的替换规则列表（对齐上游 `EffectiveReplacesDialog`）
 import EffectiveReplacesDialog from './EffectiveReplacesDialog.vue';
 import ManualReplaceRulesDialog from './ManualReplaceRulesDialog.vue';
-import ImportReplaceRulesDialog from './ImportReplaceRulesDialog.vue';
 // `#343` 唤起导入链接（legado:// 与 yuedu://）归类/判型的唯一实现
-import { classifySchemeImport, detectJsonImportType, setSchemeImportHandler } from '../utils/scheme-import';
+import { dispatchSchemeImport } from '../utils/scheme-import';
 // `#343` 源导入对话框（书源/订阅源唤起导入 ⇒ 走预览，不静默）
-import ImportSourcesDialog from './ImportSourcesDialog.vue';
 import SourceSwitchDialog from './SourceSwitchDialog.vue';
 // `#256` 高亮样式对话框（点已有高亮 → 动作栏「样式」）
 import HighlightStyleDialog from './HighlightStyleDialog.vue';
@@ -1058,7 +1056,9 @@ function onHtmlFrameMessage(e: MessageEvent): void {
   const nav = d?.yueduNav;
   if (nav?.url) {
     if (nav.kind === 'legado') {
-      void onLegadoUrl(nav.url);
+      // `#392`：导入链接走**统一派发器**（处理器在常驻宿主 `SchemeImportHost` 注册）。
+      // 原来直调本组件的 `onLegadoUrl`，而那个函数与它的对话框都受 `v-if="r.open"` 门控。
+      dispatchSchemeImport(nav.url);
     } else {
       /**
        * ★ `#387d`「正文里的链接**命中了本书章节** ⇒ 那是**换集**，不是跳转」（用户实测 AGE动漫）：
@@ -1101,12 +1101,14 @@ onMounted(() => window.addEventListener('message', onHtmlFrameMessage));
 onBeforeUnmount(() => window.removeEventListener('message', onHtmlFrameMessage));
 
 /**
- * `#347` 深链处理器注册 —— **必须在组件挂载时就注册**（而不是等浮层打开）：
+ * `#347` 深链处理器注册 —— **必须在挂载时就注册**（而不是等浮层打开）：
  * 桌面端冷启动时 IPC 会在「用户还没打开任何阅读页」时就到达，那时浮层还是关的。
- * `onLegadoUrl` 自己会打开所需的对话框/浮层（它不依赖本组件已处于打开态）。
+ *
+ * ★ `#392`：这个注册**已搬到 `SchemeImportHost.vue`**（`MainLayout` 里的常驻宿主），
+ * 因为它打开的那两个导入对话框原来住在本组件里、受本组件根节点的 `v-if="r.open"` 门控
+ * ⇒ 「阅读页没打开时点导入链接」等于没有反应（用户实测：登录界面内置浏览器里点「导入书源」无反应）。
+ * 本组件现在只把正文里的导入链接**投递**过去（`dispatchSchemeImport`）。
  */
-onMounted(() => setSchemeImportHandler((u) => void onLegadoUrl(u)));
-onBeforeUnmount(() => setSchemeImportHandler(null));
 
 /* ==================== `#335` / `#336` 页内导航（「极简浏览器」） ==================== */
 
@@ -1288,107 +1290,13 @@ async function navReload(): Promise<void> {
 }
 
 /**
- * `#343` 唤起导入：替换（净化）规则的对话框状态。
- * 显式 replaceRule 链接 ⇒ 喂 URL（对话框 URL 通道自动抓）；determine 判出 replaceRule ⇒ 喂已抓文本。
- */
-const replaceImportOpen = ref(false);
-const replaceImportText = ref('');
-const replaceImportUrl = ref('');
-function onReplaceImported(r: { inserted: number; updated: number; skipped: number; failed: number }): void {
-  const tail = r.failed ? ` · 失败 ${r.failed}` : '';
-  toast(`净化规则已导入：新增 ${r.inserted} · 更新 ${r.updated} · 跳过 ${r.skipped}${tail}`, 'ok');
-}
-
-/**
- * `#343` 唤起导入：**书源 / 订阅源**的对话框状态。
+ * `#392` 唤起导入（`#343`）的处理与对话框**已迁到 `SchemeImportHost.vue`**（常驻宿主）。
  *
- * ★ 用户明确要求（2026-10-08 复测）：「不管是源导入，还是订阅源导入，导入都应有预览
- *   （和恢复备份不同）；现在是静默导入，只发出 toast，而且导入失败」。
- * ⇒ 唤起链接一律**打开导入对话框并走预览**（可看格式/条数/新增·重复/逐条名单），
- *   绝不静默直连 `/api/sources/import`。源导入对话框自己负责预览与提交。
+ * ⚠️ 为什么必须搬走：本组件模板根节点是 `<div class="se-mask" v-if="r.open">`
+ * —— 阅读页**没打开**时整棵子树不渲染 ⇒ 「在登录界面的内置浏览器里点『导入书源』」
+ * 对话框渲染不出来（`srcImportOpen` 置真也没用）。宿主搬到 `MainLayout` 后不受门控。
+ * 判据仍在 `utils/scheme-import.ts` 一份，别在别处重写。
  */
-const srcImportOpen = ref(false);
-const srcImportUrl = ref('');
-const srcImportText = ref('');
-/** 唤起链接已判定的格式提示（URL 形状的 rssSource 链接直接锁 rss 解析路径以省一次试探） */
-const srcImportFormat = ref<'auto' | 'legado' | 'maccms'>('auto');
-function onSourcesImported(r: { inserted: number; updated: number; skipped: number; failed: number }): void {
-  const tail = r.failed ? ` · 失败 ${r.failed}` : '';
-  toast(`源已导入：新增 ${r.inserted} · 更新 ${r.updated} · 跳过 ${r.skipped}${tail}`, 'ok');
-  void useSourcesStore().loadMeta(true); // 让源列表/发现页立刻看到新源
-}
-
-/** 用 URL 打开「导入源」对话框（预览由对话框内部完成） */
-function openSourceImportByUrl(url: string): void {
-  srcImportUrl.value = url;
-  srcImportText.value = '';
-  srcImportFormat.value = 'auto';
-  srcImportOpen.value = true;
-}
-
-/** 用已抓文本打开「导入源」对话框（determine 通道：我们已下载，避免对话框二次抓取） */
-function openSourceImportByText(text: string, format: 'auto' | 'legado' | 'maccms' = 'auto'): void {
-  srcImportText.value = text;
-  srcImportUrl.value = '';
-  srcImportFormat.value = format;
-  srcImportOpen.value = true;
-}
-
-/**
- * `#336`/`#343` 一键导入链接（`legado://` 与 `yuedu://` 等价 —— 上游 Manifest 406-407 双注册）。
- * path/host 归类与 JSON 判型在 `utils/scheme-import.ts`（上游语义唯一实现）；这里只做 IO 与提示。
- */
-async function onLegadoUrl(raw: string): Promise<void> {
-  const { action, src } = classifySchemeImport(raw);
-  switch (action.kind) {
-    case 'invalid':
-      toast('无法识别的导入链接：' + raw.slice(0, 80), 'error');
-      return;
-    case 'unsupported':
-      toast('链接指向「' + action.label + '」，本仓暂不支持该类型导入', 'warn');
-      return;
-    case 'replaceRule':
-      replaceImportUrl.value = src;
-      replaceImportText.value = '';
-      replaceImportOpen.value = true;
-      return;
-    case 'sources':
-      // 书源 / 订阅源：**打开导入对话框走预览**（不静默）
-      openSourceImportByUrl(src);
-      return;
-    case 'determine': {
-      // 上游 determineType：下载后按 jsonImportType 判型（判型表在 scheme-import.ts）
-      let text = '';
-      try {
-        const res = await fetch('/api/proxy?u=' + encodeURIComponent(src), {
-          headers: { accept: 'application/json,text/*,*/*' },
-        });
-        if (!res.ok) {
-          toast('抓取导入地址失败：HTTP ' + res.status, 'error');
-          return;
-        }
-        text = await res.text();
-      } catch (e) {
-        toast('抓取导入地址失败：' + String(e instanceof Error ? e.message : e), 'error');
-        return;
-      }
-      const t = detectJsonImportType(text);
-      if (t === 'bookSource' || t === 'rssSource') {
-        // 已抓文本 ⇒ 直接喂对话框预览（不二次抓取）；原文语言锁 legado 解析路径
-        openSourceImportByText(text, 'legado');
-      } else if (t === 'replaceRule') {
-        replaceImportText.value = text;
-        replaceImportUrl.value = '';
-        replaceImportOpen.value = true;
-      } else if (t) {
-        toast('链接内容是「' + t + '」，本仓暂不支持该类型导入', 'warn');
-      } else {
-        toast('无法识别导入内容格式（不是书源/订阅源/净化规则）', 'error');
-      }
-      return;
-    }
-  }
-}
 
 // 换章要复位高度与导航栈，否则会沿用上一章的高度/来路（图集和播放器高度差很多）
 watch(() => r.chapterIdx, () => { htmlFrameH.value = 720; resetNav(); });
@@ -3784,18 +3692,6 @@ watch(
 
     <!-- `#260` 起效的替换规则（对齐上游 `EffectiveReplacesDialog`） -->
     <EffectiveReplacesDialog v-if="effReplacesOpen" @close="effReplacesOpen = false" />
-    <!-- `#343` 唤起导入：legado/yuedu 链接指到替换（净化）规则时复用导入对话框 -->
-    <ImportReplaceRulesDialog
-      v-if="replaceImportOpen"
-      :initial-text="replaceImportText" :initial-url="replaceImportUrl"
-      @close="replaceImportOpen = false" @imported="onReplaceImported"
-    />
-    <!-- `#343` 唤起导入：书源 / 订阅源 ⇒ 打开导入对话框走**预览**（不静默导入） -->
-    <ImportSourcesDialog
-      v-if="srcImportOpen"
-      :initial-url="srcImportUrl" :initial-text="srcImportText" :initial-format="srcImportFormat"
-      @close="srcImportOpen = false" @imported="onSourcesImported"
-    />
     <!-- `#261` 手动规则集 -->
     <ManualReplaceRulesDialog v-if="manualRulesOpen" @close="manualRulesOpen = false" />
     <!-- `#262` 高亮规则：管理列表 + 编辑器（选区动作栏「创建规则」也进编辑器） -->

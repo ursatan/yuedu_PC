@@ -92,3 +92,35 @@ query 歧义）。
 - core **657/657** · engine-legado **223/223** · engine-rss **90/90** · facade **75/75** ·
   web（含新增 chapter-link 5 条）· core/engine-legado/engine-rss/facade **typecheck 0** · web `vue-tsc` **0** · `check:docs` 超标 0。
 - bundle 已重建（3/3 补丁）· web dist 已重建 ⇒ **需重启 3000 / 刷新页面**。
+
+## 第三十二批（`#391`~`#393`）：页内 target 放行 · 应用内极简浏览器 · `browserKind` 两通道
+
+> 完整论证见 [done-index §AJ](../archive/backlog-done-index.md)；此处只留结论。
+
+- **`#391` 壳层放行「`target` 命中页内元素」**（用户实测 AGE动漫：点选集被换成解析云播放器页）。
+  根因：`buildNavBridge` 对**所有** `<a>` 一律 preventDefault + 交宿主 `navGo`（整页换），
+  吃掉了浏览器原生语义「命名 target ⇒ 导航页内那个 iframe」。修：`inDoc(t)`（非 `_` 开头且
+  `document.getElementsByName(t)` 非空 ⇒ 放行），`<a>` 与 `window.open(u,name)` 两处。
+  **真机 5/5**（`tmp/probe-391-nav.mts`）：`_blank`/名字不存在仍被拦；`target=ageplayer` 放行且
+  **iframe 标题 EP1⇒EP2**。锁 `html-nav.test.ts` 9/9。
+- **`#392` 应用内极简浏览器**（用户问：「能否…前进/后退/刷新，而不是跳转 Chrome？」）。
+  · 「书源更新」按钮真身 = `update()` → `java.startBrowser('data:text/html;base64,'+nk,'更新')`
+    —— 源作者**内联一整页 HTML**，页里带「导入书源」链接。
+  · 新增 `InAppBrowser.vue`（`← → ⟳` + 可编辑地址栏 + 「本机 ↗」）：`data:` 页**自己解码**后
+    走 `buildHtmlDoc` 再 **srcdoc**（直接给 `src` 是 opaque origin，注入不了导航桥 ⇒ 导入点不动）；
+    `http(s)` 走 `src` 直连。两种 sandbox 有意不同（源可控 HTML 不给 `allow-same-origin`）。
+  · 新增 `utils/data-url.ts`（唯一实现）+ 锁 3/3。
+  · **真机 ALL PASS**（`tmp/probe-392-iab.mjs`）：点「✐密钥✐」⇒ 出现 `.iab`（不是服务端窗口）、
+    地址栏 miyao.html、按钮 `← → ⟳ 本机 ↗ 关闭`；data: 页 ⇒ srcdoc 含解码中文 + `yueduNav`；
+    模拟 `legado://` 上报 ⇒ **导入对话框弹出**。
+- **`#392` 顺带修掉的真缺陷**：唤起导入宿主被 `ReaderOverlay` 根节点 `v-if="r.open"` 门控 ⇒
+  阅读页没开时点导入链接**毫无反应**。修：抽常驻 `SchemeImportHost.vue` 挂 `MainLayout`，
+  `ReaderOverlay` 只 `dispatchSchemeImport(nav.url)` 投递。锁 `in-app-browser.test.ts` 6/6。
+- **`#393` 引擎区分两通道**：`BrowserOpenKind = 'show' | 'cookie'` —— `java.startBrowser`（fire-and-forget
+  「给人看」/拿密钥/data:页）⇒ **应用内**；`startBrowserAwait`/`webView`/登录页型（在等浏览器里的结果）⇒
+  **真浏览器**（跨域 cookie 取不回服务端）。落点在**两条 RPC 通道**（L1 `renderOrFetch(url,hooks,kind)` +
+  worker `rpc('render'|'browser',{…,kind})` → `hostRpc` 兜底）；契约 `UnifiedLoginResult.browserKind`。
+  实测（3266 真源）：`my()/M()/ck()` ⇒ `'show'`；`startBrowser(data:…)` ⇒ `'show'` + 完整 URL 回传。
+  锁：core 5/5（全走 worker 通道）· engine-rss 9/9。
+- **全量**：core 657 · legado 223 · rss 91 · facade 75 · web 422+6 · typecheck 0 · check:docs 0。
+  bundle + web dist 均重建 ⇒ **需重启 3000 / 刷新**。

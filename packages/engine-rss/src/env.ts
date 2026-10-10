@@ -262,9 +262,18 @@ export function makeRssEnv(
    * 与 `engine-legado` 的 `onBrowserOpen` **同一语义**（两槽都要写）：单值槽供登录流程读，
    * 列表槽供「一次请求内多次要求开浏览器」不互相覆盖。
    */
-  const onBrowserOpen = (u: string): void => {
+  const onBrowserOpen = (u: string, kind?: 'show' | 'cookie'): void => {
     if (!u) return;
     ctx.variables.set('__browserUrl', u);
+    /**
+     * `#393` 记下这次是**哪种目的**（类型 = core `selector/js.ts` 的 `BrowserOpenKind`；
+     * 它没走 core 桶导出，这里用同形字面量，编译期仍会与 core 的选项类型对齐）：
+     *  · `cookie` = 脚本在等浏览器里的结果（`startBrowserAwait`）⇒ 必须本机真浏览器；
+     *  · `show`   = 打开给人看（`startBrowser`，如「密钥」/「书源更新」按钮）⇒ 应用内浏览器就够，
+     *               而且**只有应用内**才点得动页面里的「导入书源」。
+     * ⚠️ 只要有一次 await 通道 ⇒ 整次登录按 cookie 处理（保守，不猜）。
+     */
+    if (kind === 'cookie') ctx.variables.set('__browserNeedCookie', '1');
     const prev = ctx.variables.get('__browserUrls');
     const list = Array.isArray(prev) ? (prev as string[]) : [];
     if (!list.includes(u)) list.push(u);
