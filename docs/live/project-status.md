@@ -13,8 +13,8 @@
 
 ## 当前核心目标
 
-1. **当前顺位**：主线 Phase 1~8 走完。**用户拍板主线：`#211`（RSS·三批全交付）→ `#304`~`#307`（订阅 UI / webView / 跨页通道 / RSS 完整链路）→ `#212`（本地书 ✅）→ `#217`（✅）→ `#228`（✅）→ `#151` ◐（gatekeeper ✅ / 得间滑块 ⬜）。** 用户实测清单走支线（`#308`~`#378` ✅）。
-   ⚠️ 十四批（`#378`）、十九批（`#217`）、二十批（`#228`）、二十一批（`#151` 改 core）**均需重启 3000**。portable exe（10-07）不含 `#307` 后；桌面端 4/5 待复验。
+1. **当前顺位**：主线 Phase 1~8 走完。**用户拍板主线：`#212`（本地书 ✅）→ `#217`（✅）→ `#228`（✅）→ `#151` ◐（gatekeeper ✅ / 得间半**挂起等源修复**）→ `#315`（✅）。** 下一步候选 `#316`/`#331`/`#332`/`#354`/`#379`；用户实测清单走支线（`#308`~`#378` ✅）。
+   ⚠️ 十四批（`#378`）、十九批（`#217`）、二十批（`#228`）、二十一批（`#151`）、二十二批（`#315`）**均需重启 3000**。portable exe（10-07）不含 `#307` 后；桌面端 4/5 待复验。
 2. **Phase 0 · 长期共存线**（持续）：按**缺陷类别**修引擎 + 全量基线护栏，保证「按类别修，不按源修」。
 3. ★ **不硬塞没有对应实体的迁移**：契约里没有的字段（字典规则 / `navMode` / 字号主题 / 发现页布局等）一律留
    localStorage —— **「不一致才是对的」**（PC 想小字号、手机想大字号），硬塞 = 造第二份真相源。
@@ -34,7 +34,8 @@
 
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
-| **10-10 第二十一批**（`#151` 半） | 站点挑战：gatekeeper（包子）PoW **引擎全自动解证**（`gatekeeper.ts`+接线+7 锁）；得间 WAF/TencentCaptcha 须弹真滑块 ⬜ | 见 [logs](../logs/agent-changelog-2026-10-10.md) / [§Z](../archive/backlog-done-index.md) |
+| **10-10 第二十二批**（`#315`） | 登录**执行流程**共享件下沉 core（`login-flow.ts`：早退/表单闸门/拼脚本/错误定性），两引擎接线 + 9 锁 | 见 logs / [§AA](../archive/backlog-done-index.md) |
+| **10-10 第二十一批**（`#151` 半） | 站点挑战：gatekeeper（包子）PoW **引擎全自动解证**；得间 WAF/TencentCaptcha **挂起等源修复** | 见 logs / [§Z](../archive/backlog-done-index.md) |
 | **10-09 第十九批**（`#217`） | `originName` 与 `bookUrl` 自洽性：`asset` 兜底前判 epub ⇒ 真 epub 回 400；空判据落试探分支 ⇒ **正文出 zip 二进制**。判据收敛唯一实现 + 未知后缀**明确报错** | 见 [§X](../archive/backlog-done-index.md) |
 | **10-10 第二十批**（`#228`） | 本地书重开取正文 **500**（已修未锁）⇒ 判据抽到 `local-book-file.ts`（**任何输入都不抛**，失败 410）+ 三端点合一 + 12 条锁；连带修 `patch-bundle.mjs` 的 `fs\d?` | 见 [logs](../logs/agent-changelog-2026-10-10.md) / [§Y](../archive/backlog-done-index.md) |
 | **10-09 第十八批**（`#212` Step4） | **MOBI/AZW3 零依赖移植** + **PDF 前端渲染**；`#212` 全步完成 | 见 [logs 6](../logs/agent-changelog-2026-10-09-6.md) / [§W](../archive/backlog-done-index.md) |
@@ -42,7 +43,7 @@
 | **10-09 第十四批**（`#378`） | `/api/proxy` **4xx 透传真实状态码**（旧一律 502 = 把「上游拒绝」伪装成「中介故障」）；5xx 仍 502 | 见 [logs](../logs/agent-changelog-2026-10-09-5.md) / [§U](../archive/backlog-done-index.md) |
 | **10-09 第十三批**（`#377`） | 站点浮层落父页**可见带内** · **播放列表整表** · **AIA 递归追链** | 见 [logs](../logs/agent-changelog-2026-10-09-4.md) / [§T](../archive/backlog-done-index.md) |
 | **10-09 第十二批**（`#375`~`#376`） | 源仓库「点生成」= NET 桥相对 URL + CORS 预检钉死 · 页内切集嗅探跟随 | 见 [logs 第十二批](../logs/agent-changelog-2026-10-09-3.md) / [§S](../archive/backlog-done-index.md) |
-| **10-09 第十一批**（`#372`~`#374`） | TLS 链不全 ⇒ **AIA 补中间证书**；慢源 ⇒ **120s 超时闸**；**嗅探播放融合** | 见 [logs 第十一批](../logs/agent-changelog-2026-10-09-2.md) / [§R](../archive/backlog-done-index.md) |
+| **10-09 第十一批**（`#372`~`#374`） | TLS 链不全 ⇒ **AIA 补中间证书**；慢源 ⇒ **120s 超时闸**；嗅探播放融合 | 见 [logs 第十一批](../logs/agent-changelog-2026-10-09-2.md) / [§R](../archive/backlog-done-index.md) |
 | **10-08 第八~十批**（`#355`~`#371`） | `java.connect`/`md5Encode16` · AGE iframe Referer · 壳层 localStorage 垫片 · 蓝奏云 UA 分流 · RSS referer 降级 · 两层独立关闭 | 见 [§Q](../archive/backlog-done-index.md) |
 | **10-08 续~深夜**（`#333`~`#353`） | jsoup 仿真整类 · jsLib 三形态 · m3u8 嗅探化 · 导入预览三分类 · RSS 正文图/`,{options}` 尾巴 · CORS/Cache-Control —— **明细已外移** | 见 [done-index](../archive/backlog-done-index.md) |
 | **10-05**~**10-03**（`#141`~`#295`） | **已整体外移**（跨源搜索 · 阅读器高亮/净化/替换 · 分页四 bug · 本地书导入…） | 见 [done-index](../archive/backlog-done-index.md) |

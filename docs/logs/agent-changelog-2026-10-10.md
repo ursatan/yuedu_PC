@@ -111,3 +111,46 @@
 - 解证子请求必须绕过闸门并发控制，否则「自己等自己」死锁。
 
 改 core ⇒ **需重启 3000**。**回主线：`#151` ◐（gatekeeper ✅ / 得间滑块 ⬜）；挂账 `#315`/`#316`/`#331`/`#332`/`#354`。**
+
+---
+
+# 第二十二批：`#315` 登录执行流程共享件下沉 core（＋ `#151` 得间半挂起、登记 `#379`）
+
+**用户三项拍板**：① `#151` 得间半**挂起等源修复**（wechat 接口被锁）；② ADD `#379` = 书源
+cn.bzmanga.com 正文 `NETWORK@request HTTP 403`（跳转域 cn.dzmanga.com，疑浏览器验证，待取证）；
+③ `#315` = `#314` 只下沉了「判据与信息族」，`login()` **主体**仍 legado/rss 各一份。
+
+## 交付：`packages/core/src/login-flow.ts`
+
+| 共享件 | 替代了什么 |
+|-|-|
+| `loginPlanEarlyResult(plan, noun)` | none/url/config-url 早退（两引擎各一份；「该源/该订阅源」名词参数化） |
+| `loginFormGate(fields, {loginAction, hasLoginInfo})` | 「先要表单」闸门（两份；必带 fields 防 `#347` 空对话框） |
+| `buildLoginScript(planJs, loginAction)` | `login.apply(this)` 拼脚本（两份；缺函数按上游原句 `Function login not implements!!!`） |
+| `needBrowserFromError` / `notAFunctionFromError` | 错误定性正则（**抄了三处**：legado v2 catch / legado v1 catch / rss catch） |
+
+**有意不下沉**（边界注释写明）：v1 结尾 ok 判据两引擎语义确有差异（legado 比 loadLoginHeader
+快照 + `__browserUrl` 通路；rss 比 `__loginHeader` 变量与 cookie 串）⇒ 强行统一 = 造第二份真相源；
+LoginUiV2 只有 legado 有（rss 语料 0 例，rss 侧「暂不支持」告警保留）。
+
+**接线**：两引擎 login() 早退/闸门/拼脚本/错误定性全部改调 core（`needBrowser` 七猫案例语义
+不变——只看错误本身，不扫脚本全文）。legado 里 `Function login not implements` 剩 1 处 = 注释引上游原文。
+
+## 验证
+
+| 项 | 结果 |
+|-|-|
+| `login-flow.test.ts` 新锁 | **9/9**（含七猫不误报案例、对偶 classifyLoginUrl ⇒ 早退同判据） |
+| typecheck core / legado / rss | **0 错**（三包） |
+| legado 登录套件隔离复跑 | login 16/16 · login-check 11/11 · login-toast 4/4 · login-v2-flow 6/6 |
+| rss login 隔离复跑 | **7/7** |
+| A/B | 引擎内旧正则/旧拼脚本 grep **0 处**（只留注释引用） |
+| server bundle | 重建 3/3（18.2MB）；`loginPlanEarlyResult`/`loginFormGate`/`needBrowserFromError`/`buildLoginScript` grep 4/4/5/4 处在产物 |
+
+## 纪律收录
+
+- **「抽共享」也要画边界**：骨架判据下沉 ≠ 整个 login() 下沉 —— ok 判据这类「语义确有两态」的
+  强行统一，就是把两份真相源合并成一份错的两态判据。
+- 正则抄三处的漂移风险是**潜伏的**（本轮收编时三处完全一致，纯属运气）—— 收敛动作要在漂移前做。
+
+改 core ⇒ **需重启 3000**。**回主线：候选 `#316`/`#331`/`#332`/`#354`/`#379`。**

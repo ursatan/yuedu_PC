@@ -436,3 +436,13 @@ UI 探针 `.tmp-r3/probe-374.cjs`（真 CDP，3414）：**A0**~**A10**（pinia �
 **本轮交付**：① `packages/core/src/net/gatekeeper.ts` 纯函数三件（`parseGatekeeperGuide` **从严判据**：恰 403+JSON+小 body 防误触发；`parseGatekeeperCfg` bits 上限 24 拒解超大难度；`solveGatekeeperPow` 上限 2^24）；② `createHttpClient.request` 接线 `maybeSolveGatekeeper`：解证子请求 `fetchOnce` 直连绕闸门（防自己等自己）、**cookie 桥**（局部 jar ⊕ 全程 Set-Cookie ⇒ 合并重试 ⇒ 回传上层 `harvestCookies`）、任何失败 `warnOnce` 留痕 + 原 403 原样透传。③ `gatekeeper.test.ts` **7 条**（真取证样本 fixture）。**验证**：单测 7/7；接线冒烟 首次 403→PoW(1.6万次)→200「包子漫画」、再次 200、对偶 WAF 硬拦原样透传不吞；core typecheck 0 错；bundle 3/3 新符号在产物。全量复跑 577 ok + 1 条 startBrowser 计时抖动（隔离复跑 4/4 过，假失败）。
 
 **剩余半**：得间 TencentCaptcha（appid 2017163193）`ticket/randstr` 由腾讯天御签发**不可脚本伪造** ⇒ 须桌面端弹真 Chromium 小窗滑一次（探测判据同时认两种拦法）。**改 core ⇒ 重启 3000**。取证全文 topics/anti-challenge-151.md。**回主线：`#151` ◐，剩余半与 `#315`/`#316`/`#331`/`#332`/`#354` 同列待办。**
+
+## AA. 2026-10-10（第二十二批）：`#315` 登录执行流程共享件下沉 core
+
+| 编号 | 结论 |
+|-|-|
+| **`#315`** | `#314` 只下沉了「判据与信息族」，`login()` **主体**仍是 legado/rss 各一份 ⇒ 本轮把骨架里**真正同一**的判据抽到 `packages/core/src/login-flow.ts`：`loginPlanEarlyResult`（none/url/config-url 早退，名词参数化「源/订阅源」）· `loginFormGate`（先要表单，必带 fields 防 `#347` 空对话框）· `buildLoginScript`（按钮=loginJs+action / 确定=login.apply，缺函数按上游原句报错）· `needBrowserFromError` / `notAFunctionFromError`（正则此前**抄了三处**）。 |
+
+**有意不下沉**：v1 结尾的「ok 判据」两引擎语义确有差异（legado 比对 loadLoginHeader 快照 + `__browserUrl` 通路；rss 比 `__loginHeader` 变量与 cookie 串），强行统一 = 造第二份真相源（`#247`）；LoginUiV2 流程只有 legado 有（rss 语料 0 例）。
+
+**验证**：`login-flow.test.ts` **9 条**（含七猫案例：错误本身不指向 WebView ⇒ 不误报；对偶 classifyLoginUrl ⇒ 早退同判据）；三包 typecheck **0 错**；legado 登录四套件 16+11+4+6 全过、rss login 7/7；bundle 重建 3/3、新符号 grep 4/4/5/4 处在产物。**改 core ⇒ 需重启 3000**。**回主线：候选 `#316`/`#331`/`#332`/`#354`/`#379`。**

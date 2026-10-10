@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#379`**（`#308`~`#378` 已登记）· **下一个可用决断号 = `D11`**。
+> **下一个可用号 = `#380`**（`#308`~`#378`+`#379` 已登记）· **下一个可用决断号 = `D11`**。
 >
 > ★ 已瘦身**四轮**（`#185`/`#216`/`#263` 等）；口径 = 目标 4500、**容忍 5000**。条目未删 —— 原文在
 > [done-index](../archive/backlog-done-index.md) 与 [full-20261006](../archive/backlog-full-20261006.md)。
@@ -42,7 +42,7 @@
 
 | 编号         | 任务                                                                                                                 | 状态            | 归属         |
 |-|-|-|-|
-| **`#212`** | **本地书增强**：epub 内嵌图/封面 · umd/pdf/mobi/azw3 · 压缩包批量导入 · 每章字数 · 超长章节拆分 · txt `tocUrl` JS 净化（★ **刻意不执行外来脚本**） | ✅ 全步完成（Step1-4） | Phase4 |
+| **`#212`** | **本地书增强**：epub 内嵌图/封面 · umd/pdf/mobi/azw3 · 压缩包批量导入 · 每章字数 · 超长拆章 · txt `tocUrl` JS 净化（★ **刻意不执行外来脚本**） | ✅ 全步完成（Step1-4） | Phase4 |
 > 引擎字段缺口 ⇒ 改看 [`capability-inventory.md`](capability-inventory.md)（含机器核对 `pnpm check:caps`）。
 
 ---
@@ -51,9 +51,10 @@
 
 | 编号         | 任务                                                                         | 状态               |
 |-|-|-|
-| **`#151`** | **`#83` 站点挑战自动升级**：gatekeeper（包子）= SHA-256 PoW，引擎全自动解证（`gatekeeper.ts`+接线+7 锁）；得间 = 腾讯 WAF/TencentCaptcha，须弹真 Chromium 滑块，⬜ | ◐ 半交付 |
+| **`#151`** | **`#83` 站点挑战自动升级**：gatekeeper（包子）= SHA-256 PoW，引擎全自动解证；得间 = 腾讯 WAF，**挂起等源修复**（wechat 接口被锁） | ◐ 余半挂起 |
+| **`#379`** | 书源 cn.bzmanga.com 正文 `NETWORK@request` **HTTP 403**（跳转域 cn.dzmanga.com，疑浏览器验证）—— 取证拦法类别 | ⬜ 待办 |
 
-> 已归因/已交付：`#150`（分段基线 479 样本）· `#194`（假死=事件循环阻塞）· `#198`（真元凶 rmSync）· `#199` —— **提交号与全文见 [done-index](../archive/backlog-done-index.md) §G**。
+> 已归因/已交付：`#150`（分段基线 479 样本）· `#194`（假死=事件循环阻塞）· `#198`（真元凶 rmSync）· `#199` —— 提交号与全文见 done-index §G。
 
 
 
@@ -67,13 +68,13 @@
 
 ## 5. 支线（用户 Add · 源实测 / Web 体验修正）
 
-> **规则**：不建分支；做完即按 §0.2 归档（**必须写明回到主线的哪条编号**）。★ 已交付支线原文见 [done-index](../archive/backlog-done-index.md)。**本段只留进行中 / 待办。**
+> **规则**：不建分支；做完即按 §0.2 归档（**必须写明回到主线的哪条编号**）。★ 已交付支线原文见 done-index。**本段只留进行中 / 待办。**
 
 | 编号 | 任务 | 状态 |
 |-|-|-|
 | **`#217`** | **本地书 `bookUrl` 与 `originName` 一致性校验**（非 `importLocalBookFile` 途径写的书，content 端点拿不到文件）★ 见 [`notes-local-book.md`](notes-local-book.md) | ✅ |
 | **`#228`** | **本地书重开取正文 500**（同 `#217`：`originName` 被 PUT 冲空 ⇒ 空路径在 try 外抛） | ✅ 已修+补锁 |
-| **`#315`** | 登录**执行流程**（`login()` 主体）legado/rss 仍各一份 ⇒ 抽 core 共享（本轮只共享了判据与信息族） | ⬜ 待办 |
+| **`#315`** | 登录**执行流程**共享件下沉 core（`login-flow.ts`：早退/表单闸门/拼脚本/错误定性），两引擎接线 | ✅ 本轮 |
 | **`#316`** | `apps/server` `webdav-sync` 用例在 `pnpm -r test` **并行**下抖动；单独跑 **12/12** | ⬜ 待办 |
 | **`#320`~`#328`** | 已结案/定案：**判例**（摄影图库·七猫·91视频·影视聚合 / 24凹凸反爬 / 麻豆翻页）· **引擎修**（payload 裁剪丢 description · 饭团 iframe 跨源通路桥 · RSS `,{options}` 尾巴 url-prep 唯一实现）· 暂不做（jsoup 伪类 6）⇒ 见 done-index §L/§M | ✅ 10-07/08 |
 | **`#331`** | 上游脚本 API `source.putConcurrent(v)` 未实现（语料 2 例；本仓不触发） | ⬜ 待办 |
@@ -81,7 +82,7 @@
 | **`#333`~`#347`**（除 `#342`） | 已交付归档（jsoup 仿真 · 正文 4xx 闸门 · jsLib 三形态 · RSS 媒体分支 · lofter 登录框 · 页内导航 · 判例 4）⇒ 见 done-index §M/§N | ✅ 10-08 |
 | **`#342`** | 苹果MCS·影视小说聚合正文「暂无播放源」—— 取证 ruleContent/播放源解析 | ✅ 由 **`#360`** 结案 |
 | **`#348`~`#353`** | 已交付归档（凹凸吧源规则自错 · 撤 `#345` 装饰期改写 · 桥回路 · 导入预览三分类 · m3u8 嗅探化）⇒ 见 done-index §N/§O | ✅ 10-08 |
-| **`#354`** | **qyyuapi 五源能力缺口**（Movieffm/剧迷/西瓜卡通/袋鼠影视/爱动漫网）：jsLib 映射表 ⇒ `Get` 未定义；common.js 依赖 `java.ajaxTestAll`+解构+混淆 sortUrl ⇒ 分类退化 → RULE_PARSE@request。见 done-index §N | ⬜ 待办 |
+| **`#354`** | **qyyuapi 五源能力缺口**（Movieffm/剧迷/西瓜卡通/袋鼠影视/爱动漫网）：jsLib 映射表 ⇒ `Get` 未定义；common.js 依赖 `java.ajaxTestAll`+解构+混淆 sortUrl ⇒ 分类退化 RULE_PARSE。见 done-index §N | ⬜ 待办 |
 | **`#364`~`#366`** | 已交付归档（沙箱 storage 垫片 · 新建源补 RSS · RSS 卡片直达+打开居中）⇒ 见 [done-index §P](../archive/backlog-done-index.md) / [logs](../logs/agent-changelog-2026-10-09.md) | ✅ 10-09 |
 | **`#372`~`#374`** | 已交付归档（TLS AIA 链补全 · hub 120s 总超时闸 · 嗅探播放融合三路：直链候选/选集会话/NAV 页内嗅探）⇒ 见 [done-index §R](../archive/backlog-done-index.md) / [logs 第十一批](../logs/agent-changelog-2026-10-09-2.md) | ✅ 10-09 |
 | **`#375`~`#376`** | 已交付归档（源仓库「生成」双缺陷：NET 桥相对 URL + CORS 预检特例；LIVE 媒体观察桥：页内切集跟随 + direct 选集列表）⇒ 见 [done-index §S](../archive/backlog-done-index.md) / [logs 第十二批](../logs/agent-changelog-2026-10-09-3.md) | ✅ 10-09 |
@@ -109,7 +110,7 @@
 
 ## 8. 下一批顺序
 
-→ **用户拍板顺序：`#212` ✅ → `#217` ✅ → `#228` ✅ → `#151` ◐（gatekeeper ✅ / 得间滑块 ⬜）**（支线 `#308`~`#378` ✅）
+→ **用户拍板：`#151` 得间半挂起（等源修复）· `#315` ✅**；下一步候选 `#316`/`#331`/`#332`/`#354`/`#379`（支线 `#308`~`#378` ✅）
 
 ---
 
