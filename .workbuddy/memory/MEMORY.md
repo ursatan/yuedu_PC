@@ -124,6 +124,9 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★★ **改了源变量要回写的两条通路**：引擎 `persistSourceState`→storage；**hub 内存映射**（`makeContext` 注入用的就是它）。`run()` 有 `syncSourceState`，**`login()` 曾漏**（只 `return engine.login(...)`）⇒ 抽 `syncSourceStateFrom(ctx,sourceId)` 唯一实现两路共用。
 - ★★ **前端 `@changed` 要重算分类**（`DiscoverView`）：只刷登录标记 ⇒ 用户「返回刷新分类」看到旧线路的分类且**不报错**（静默失效）。修 = 刷标记 + `disc.reloadCategories(kind)`（保留输入态重跑 exploreUrl）。
 - ★ `eval(String(source.loginUrl))` 是源自己的写法（把 loginUrl 当**函数库**复用到 exploreUrl）；`Get('url')`/`source.getVariable()` 读的就是这份 JSON。
+- ★★ **「需不需要弹浏览器」三层判据**：① 静态 `core/login-model.ts` `classifyLoginUrl` → `LoginKind`（`needBrowser` 由 `BROWSER_API` 标注，**只是提示位、不是判据** —— `ui` 源里浏览器 API 常在无关函数命中，七猫误报）；② **形态早退** `core/login-flow.ts` `loginPlanEarlyResult`：`url`/`config-url` ⇒ `{ok:false, action:'browser', url}`（**引擎根本不跑脚本**）、`none` ⇒ `action:'none'`；③ **运行时兜底** `needBrowserFromError(msg)`（**只看错误本身**）+ `engine.ts` 读 `ctx.variables.get('__browserUrl')`（脚本真调过 `startBrowser(await)`/`webView` 时写入）。实测 485 源：`none 390`/`url 53`/`config-url 1`/`js 5`/`ui 36`（`uiV2` 0）。
+- ★★ **前端收到 `action:'browser'` 要自动开窗**（对齐上游 `showBrowser(url)`）：原实现只弹提示 ⇒ 用户还得另找「打开登录窗口」按钮。开关判据**收进组件内部** `props.autoWindow ?? true`（别放调用方 —— `DiscoverView` 传了、`SourceManagerView` 没传 ⇒ 同源两入口行为不一致）。
+- ★★★ **登录页排版 = `RowUi.style.layout_flexBasisPercent`（上游 `FlexChildStyle.kt`，小数比例：`1`=整行 / `0.25`=一行 4 个 / `0.2`=一行 5 个 / `-1F`=不设置）**，且上游 `SourceLoginDialog.kt` 所有行都进**同一个 `binding.flexbox`**（`addView`），**不是**「表单区 + 独立按钮区」。前端曾**完全丢弃**该字段并把 button 抽进 `.lg-actions` 等宽平铺 ⇒ 排版全乱。唯一实现 `apps/web/src/utils/login-layout.ts`：`loginRowStyle(f)` = `pct*100%` 落地 `flex-basis` + **`max-width` 封顶**（grow 并存必需，否则被拉满）；`isLoginRowFull(f)` = 表单控件/说明行恒整行 或 `flexBasisPercent>=1`。`SourceLoginDialog.vue` = **单一 `.lg-flex` 容器按 `fields` 原序渲染（含 button）**。
 
 ## 索引
 `docs/live/agent-notes.md` → 14 个 notes-* · `.workbuddy/memory/topics/` = 主题长文。

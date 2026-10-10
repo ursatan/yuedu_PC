@@ -12,6 +12,7 @@
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { toast } from '../toast';
+import { isLoginRowFull, loginRowStyle } from '../utils/login-layout';
 
 const props = defineProps<{ sourceId: string; sourceName?: string; autoWindow?: boolean }>();
 const emit = defineEmits<{ (e: 'close'): void; (e: 'changed'): void }>();
@@ -19,7 +20,7 @@ const emit = defineEmits<{ (e: 'close'): void; (e: 'changed'): void }>();
 /**
  * 一行登录 UI —— **照 Legado `RowUi.kt` 逐条对齐**（`data class RowUi`）：
  * `name` / `type` / `action` / `chars` / `default` / `viewName` / `style` / `key` / `hint` /
- * `value` / `options` / `countdown`（本仓只用得到其中 11 个，`viewName`/`style` 未用）。
+ * `value` / `options` / `countdown`（本仓只用得到其中 12 个，`viewName` 未用）。
  *
  * ⚠️ **v1（`loginUi` 的 `RowUi` 数组）与 v2（源脚本 `loginUi(state)` 产出的 rows）共用这一个类型**：
  *  · v1 的存储键是 `name`；
@@ -27,6 +28,9 @@ const emit = defineEmits<{ (e: 'close'): void; (e: 'changed'): void }>();
  * `key` / `value` / `countdown` 三个字段**此前没声明**，于是 `fieldKey(f)` 与模板里的 `f.value`
  * 全是 TS2339 —— 运行期一直是好的（源脚本给的 JSON 里确实有这些键），**只有类型漏了**。
  * Type 取值见 `RowUi.Type`：`text` / `password` / `button` / `label` / `toggle` / `select`。
+ *
+ * `style` 与 `@yuedu/core` 的 `LoginField.style`（`{flexGrow, flexBasisPercent}`）同形 ——
+ * `normalizeLoginField` 把上游 `FlexChildStyle.layout_*` 归一到这两个键，前端 `rowStyle()` 消费。
  */
 interface LoginField {
   name: string;
@@ -42,6 +46,11 @@ interface LoginField {
   value?: string;
   /** v2 按钮行：点击后的倒计时秒数 */
   countdown?: number;
+  /**
+   * 行级 flex 布局（Legado `RowUi.style` → `FlexChildStyle.apply`）。
+   * `flexBasisPercent` 是**小数比例**（`1` = 整行、`0.25` = 一行 4 个），见 `rowStyle()`。
+   */
+  style?: { flexGrow?: number; flexBasisPercent?: number };
 }
 
 interface Plan {
@@ -180,8 +189,24 @@ onMounted(async () => {
   } catch {
     /* ignore */
   }
-  // 「只填了网站域名」的源：点登录即打开网站做人工登录/安全验证
-  if (props.autoWindow && (plan.value.kind === 'url' || plan.value.kind === 'config-url')) {
+  /**
+   * 「只能靠登录页登录」的源：打开对话框即自动开登录窗口（上游 Legado `showBrowser` 语义）。
+   *
+   * 判据（**组件内自足，不依赖宿主传 `autoWindow`**）：`kind` 是登录页链接
+   * （`url` / `config-url`）—— 这类源**除了开浏览器没有别的出路**（引擎在形态早退里
+   * 直接回 `action:'browser'`，压根不跑脚本）。
+   *
+   * ⚠️ 有意**不**把 `plan.needBrowser` 算进来：它是**静态扫描**的提示位，`login-model.ts`
+   * 与 `engine.ts` 都注明「实际是否需要浏览器由运行时错误判定」。`ui`/`js` 形的源里，
+   * 浏览器 API 常在无关函数中出现（七猫实测：`startBrowser` 在别的函数里，真正报错是
+   * `this.setcsh is not a function`）⇒ 一开对话框就弹浏览器会**误伤**。那类源交给
+   * 运行时：脚本真调了 `startBrowserAwait` 时会返回 `action:'browser'`，我们再自动开。
+   *
+   * ⚠️ 修前只有 `props.autoWindow && kind=url/config-url` 自动开，而 `autoWindow` 只有
+   * `DiscoverView` 传（源管理页没传）⇒ 同一个源从两个入口打开，一个自动开窗、一个要手点。
+   */
+  const pageOnly = plan.value.kind === 'url' || plan.value.kind === 'config-url';
+  if ((props.autoWindow ?? true) && pageOnly && !winOpen.value && !winBusy.value) {
     void openWindow(plan.value.url ?? undefined);
   }
 });
@@ -390,6 +415,25 @@ function fieldKey(f: LoginField): string {
   return String(f.key ?? f.name ?? '');
 }
 
+/**
+ * 登录行的 flex 布局（对齐 Legado `RowUi.style()` → `FlexChildStyle.apply`）。
+ *
+ * ★ 上游把**所有行**（text / password / select / button / toggle / label）都 addView 进
+ *   **同一个 `FlexboxLayout`**（`SourceLoginDialog.kt:316/374/488/504/569` 全是 `binding.flexbox.addView`），
+ *   每行按自己的 `style()` 决定占比。源作者就是用 `layout_flexBasisPercent` 表达排版的：
+ *     · `1`    → 整行（如「点击切换分流」「每周必看索引」这类分隔标题）
+ *     · `0.25` → 一行 4 个（时间/阅读/最爱/收藏）
+ *     · `0.2`  → 一行 5 个（重置/随机/+1/-1）
+ *     · `0.3`  → 一行约 3 个
+ *
+ * ⚠️ 本仓此前**完全丢弃** `flexBasisPercent`，把所有 button 抽进独立的 `.lg-actions` 等宽平铺
+ *   ⇒ 用户报的「按钮/输入框没有按 loginUi 排列」。现在改成单一 flex 容器 + 每行 basis。
+ *
+ * 实现抽到 `utils/login-layout.ts`（判据唯一实现 + 可加回归锁，见项目铁律）。
+ */
+const rowStyle = loginRowStyle;
+const isRowFull = isLoginRowFull;
+
 function currentFormValues(opts: { skipUnchangedSecret?: boolean } = {}): Record<string, string> {
   const out: Record<string, string> = {};
   for (const f of fields.value) {
@@ -549,10 +593,23 @@ async function post(body: Record<string, unknown>): Promise<void> {
       emit('changed');
       return;
     }
+    /**
+     * 服务端/引擎判定「这个登录必须用真浏览器」⇒ `action:'browser'` + 登录页 URL。
+     *
+     * 两种来源：① `kind=url/config-url` 的形态早退（`core/login-flow.ts`）；
+     * ② 脚本运行时调用了 `startBrowserAwait/webView`（`engine.ts` 读 `__browserUrl`）
+     *    或抛出了指向浏览器 API 的错误（`needBrowserFromError`）。
+     *
+     * ⚠️ 修前这里只 `lastUrl → toast` 提示，**不打开窗口** —— 用户按提示去找「打开登录窗口」
+     * 按钮；而 `kind=url` 的源本来在 `autoWindow` 时是自动开的，走脚本路径的却要手点，
+     * 行为不一致（上游 Legado 是 `showBrowser(url)` 直接弹）。这里统一成**自动打开**。
+     */
     if (r.action === 'browser' && r.url) {
       lastUrl.value = r.url;
-      msg.value = `${r.message ?? '需要浏览器'}（可用下方「登录窗口」完成人工登录）`;
+      msg.value = `${r.message ?? '需要浏览器'}（正在打开登录窗口）`;
       toast(msg.value, 'warn');
+      // 打开失败时 openWindow 自己会 toast，这里不再补提示
+      if (!winOpen.value && !winBusy.value) void openWindow(r.url);
       return;
     }
     if (r.ok) {
@@ -622,66 +679,79 @@ defineExpose({ loadPlan });
           <span class="tag">形态：{{ plan.kind }}</span>
         </div>
 
-        <!-- 表单行：text/password/select（v2 用 key 作存储键；v1 用 name） -->
-        <template v-for="f in fields" :key="fieldKey(f) || f.name">
-          <div
-            v-if="f.type === 'text' || f.type === 'password' || f.type === 'select'"
-            class="lg-row"
-          >
-            <label class="lg-label">{{ f.name }}</label>
-            <!--
-              `#311` 选项来源 = **`chars`**（上游 `SourceLoginDialog.kt:429-482` 的 `Type.select` 分支：
-              `val chars = rowUi.chars?.filterNotNull() ?: listOf("chars","is null")`，
-              选项列表与提交值都用 `chars[position]`）。
-              ⚠️ 本仓此前读的是 `f.options` —— 那个字段只在类型里声明过，
-              **服务端/脚本从来不产出它**（`engine-legado/src/model/login.ts` 的
-              `normalizeLoginField` 只把 `options` 当独立字段读，而 legado 源里写的是 `chars`）
-              ⇒ 下拉框恒为 0 个选项。这正是用户报的「登录页，下拉列表未正确展开列表项」。
-              `options` 保留为兜底（类型里仍声明着，供 v2 脚本产出的行使用）。
-            -->
-            <select v-if="f.type === 'select'" class="lg-input" v-model="info[fieldKey(f)]">
-              <option v-for="o in (f.chars ?? f.options ?? [])" :key="o" :value="o">{{ o }}</option>
-            </select>
-            <input
-              v-else
-              class="lg-input"
-              :class="{ 'lg-input-err': !!fieldErrors[fieldKey(f)] }"
-              :type="f.type === 'password' ? 'password' : 'text'"
-              :placeholder="savedSecretKeys.has(fieldKey(f)) ? '已保存（•），留空则不修改' : f.hint || f.default || ''"
-              v-model="info[fieldKey(f)]"
-            />
-          </div>
-          <!-- v2 说明行（label）：只显示文字，不参与提交 -->
-          <div v-else-if="f.type === 'label'" class="lg-row lg-note">{{ f.name }}</div>
-          <!-- v2 开关行（toggle）：改变即派发 action -->
-          <div v-else-if="f.type === 'toggle'" class="lg-row">
-            <label class="lg-label">{{ f.name }}</label>
-            <label class="lg-note" style="cursor: pointer">
+        <!--
+          loginUi 行区：**单一 flex 容器按 order 渲染**（对齐 Legado `binding.flexbox`）。
+          每行用 `rowStyle()` 落地自己的 `layout_flexBasisPercent / flexGrow`。
+          ⚠️ 不要按 type 分组（「先表单后按钮」）——那正是源作者排版意图丢失的原因：
+             禁漫天堂的「点击切换分流」是 button 但 flexBasisPercent=1 的**分隔标题**，
+             它必须插在上一组按钮之后、下一组之前。
+        -->
+        <div v-if="fields.length" class="lg-flex">
+          <template v-for="f in fields" :key="fieldKey(f) || f.name">
+            <!-- 表单行：text/password/select（v2 用 key 作存储键；v1 用 name） -->
+            <div
+              v-if="f.type === 'text' || f.type === 'password' || f.type === 'select'"
+              class="lg-cell lg-row"
+              :class="{ full: isRowFull(f) }"
+              :style="rowStyle(f)"
+            >
+              <label class="lg-label">{{ f.name }}</label>
+              <!--
+                `#311` 选项来源 = **`chars`**（上游 `SourceLoginDialog.kt:429-482` 的 `Type.select` 分支：
+                `val chars = rowUi.chars?.filterNotNull() ?: listOf("chars","is null")`，
+                选项列表与提交值都用 `chars[position]`）。
+                ⚠️ 本仓此前读的是 `f.options` —— 那个字段只在类型里声明过，
+                **服务端/脚本从来不产出它**（`engine-legado/src/model/login.ts` 的
+                `normalizeLoginField` 只把 `options` 当独立字段读，而 legado 源里写的是 `chars`）
+                ⇒ 下拉框恒为 0 个选项。这正是用户报的「登录页，下拉列表未正确展开列表项」。
+                `options` 保留为兜底（类型里仍声明着，供 v2 脚本产出的行使用）。
+              -->
+              <select v-if="f.type === 'select'" class="lg-input" v-model="info[fieldKey(f)]">
+                <option v-for="o in (f.chars ?? f.options ?? [])" :key="o" :value="o">{{ o }}</option>
+              </select>
               <input
-                type="checkbox"
-                :checked="(info[fieldKey(f)] ?? f.value ?? 'false') === 'true'"
-                @change="onToggleChange(f, $event)"
+                v-else
+                class="lg-input"
+                :class="{ 'lg-input-err': !!fieldErrors[fieldKey(f)] }"
+                :type="f.type === 'password' ? 'password' : 'text'"
+                :placeholder="savedSecretKeys.has(fieldKey(f)) ? '已保存（•），留空则不修改' : f.hint || f.default || ''"
+                v-model="info[fieldKey(f)]"
               />
-              已开启
-            </label>
-          </div>
-          <div v-if="fieldErrors[fieldKey(f)]" class="lg-row lg-err">{{ fieldErrors[fieldKey(f)] }}</div>
-        </template>
-
-        <!-- 动作行（button；v2 支持 countdown 倒计时） -->
-        <div v-if="fields.some((x) => x.type === 'button')" class="lg-actions">
-          <button
-            v-for="f in fields.filter((x) => x.type === 'button')"
-            :key="fieldKey(f) || f.name"
-            class="btn sm"
-            :disabled="busy || (countdown[String(f.action ?? '')] ?? 0) > 0"
-            :title="f.action || ''"
-            @click="runField(f)"
-          >
-            {{ f.name
-            }}<span v-if="countdown[String(f.action ?? '')]"> ({{ countdown[String(f.action ?? '')] }}s)</span
-            >{{ isAbsUrl(String(f.action ?? '')) ? ' ↗' : '' }}
-          </button>
+            </div>
+            <!-- v2 说明行（label）：只显示文字，不参与提交 -->
+            <div v-else-if="f.type === 'label'" class="lg-cell lg-row lg-note full" :style="rowStyle(f)">
+              {{ f.name }}
+            </div>
+            <!-- v2 开关行（toggle）：改变即派发 action -->
+            <div v-else-if="f.type === 'toggle'" class="lg-cell lg-row" :class="{ full: isRowFull(f) }" :style="rowStyle(f)">
+              <label class="lg-label">{{ f.name }}</label>
+              <label class="lg-note" style="cursor: pointer">
+                <input
+                  type="checkbox"
+                  :checked="(info[fieldKey(f)] ?? f.value ?? 'false') === 'true'"
+                  @change="onToggleChange(f, $event)"
+                />
+                已开启
+              </label>
+            </div>
+            <!-- 动作行（button；v2 支持 countdown 倒计时） -->
+            <button
+              v-else-if="f.type === 'button'"
+              class="btn sm lg-cell lg-btn"
+              :class="{ full: isRowFull(f) }"
+              :style="rowStyle(f)"
+              :disabled="busy || (countdown[String(f.action ?? '')] ?? 0) > 0"
+              :title="f.action || ''"
+              @click="runField(f)"
+            >
+              {{ f.name
+              }}<span v-if="countdown[String(f.action ?? '')]"> ({{ countdown[String(f.action ?? '')] }}s)</span
+              >{{ isAbsUrl(String(f.action ?? '')) ? ' ↗' : '' }}
+            </button>
+            <div v-if="fieldErrors[fieldKey(f)]" class="lg-cell lg-row lg-err full" :style="rowStyle(f)">
+              {{ fieldErrors[fieldKey(f)] }}
+            </div>
+          </template>
         </div>
 
         <!-- 登录窗口（人工/安全验证 → Cookie 自动回传）：登录页型的源主打这条路 -->
@@ -744,17 +814,27 @@ defineExpose({ loadPlan });
 .lg-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .lg-head h4 { margin: 0; font-size: 14px; }
 .lg-state { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-.lg-row { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
-.lg-label { width: 84px; flex: 0 0 auto; color: var(--muted); font-size: 12.5px; }
+/*
+ * loginUi 行区：**单一 flex 容器**（对齐 Legado `FlexboxLayout`）。
+ * — 行宽由每行的 `flex-basis`（来自 `layout_flexBasisPercent`）决定，见 `rowStyle()`；
+ * — `.full` 是「整行」行的兜底（表单控件与分隔标题）；
+ * — 行内间距用 gap，不再靠每个元素的 margin 拼。
+ */
+.lg-flex { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.lg-cell { min-width: 0; }
+.lg-flex > .full { flex: 1 1 100%; max-width: 100%; }
+.lg-row { display: flex; align-items: center; gap: 10px; }
+/* 按钮：不带 style 时按内容宽（基数是内容），带 basis 时由 inline style 覆盖 */
+.lg-btn { flex: 0 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lg-label { flex: 0 0 auto; min-width: 62px; color: var(--muted); font-size: 12.5px; }
 /* LoginUiV2：说明行 / 字段级错误 / 出错输入框 */
 .lg-note { color: var(--muted); font-size: 12.5px; }
-.lg-err { color: var(--red, #e5534b); font-size: 12.5px; padding-left: 84px; }
+.lg-err { color: var(--red, #e5534b); font-size: 12.5px; padding-left: 72px; }
 .lg-input-err { border-color: var(--red, #e5534b) !important; }
 .lg-input {
   flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--border);
   border-radius: 6px; background: var(--bg); color: var(--fg); font-size: 13px;
 }
-.lg-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .lg-foot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .lg-win {
   margin-top: 12px; padding: 10px 12px; border: 1px dashed var(--border); border-radius: 8px;

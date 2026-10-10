@@ -543,3 +543,39 @@ legado **222/222** · facade **75/75** · web **398/398** · core typecheck 0 ·
 **刷新分类**（home）第 3 项 = `[ https://jmcomic-zzz.org (主线路) 分流1 ]` **反映新线路**；
 category 得 **80 条真实内容**。再切国际线路 ⇒ 分类变 `[ https://18comic.ink … ]`、首个分类 URL
 同步变成 `18comic.ink/albums?…` ⇒ **两次切换均跟着变，非巧合**。
+
+### AG·补（同批跟进）：登录界面按 `loginUi` 重排 + 浏览器区分复核
+
+**① 浏览器区分（用户问「有些是需要弹浏览器的，是否做好了区分？」）** —— 三层齐备，无缺口：
+- **静态分类** `core/login-model.ts` `classifyLoginUrl(raw, loginUiRaw)` ⇒ `LoginKind = none|url|config-url|js|ui`；
+  `needBrowser` 仅由 `BROWSER_API` 正则静态标注（**只作提示位**，`ui` 源里常在无关函数命中，如七猫）。
+- **形态早退** `core/login-flow.ts` `loginPlanEarlyResult()`：`url`/`config-url` ⇒ 直接
+  `{ok:false, action:'browser', url}`（**引擎根本不跑脚本**）；`none` ⇒ `action:'none'`。
+- **运行时兜底**：`needBrowserFromError(msg)`（只看错误本身）+ `engine.ts` 读 `ctx.variables.get('__browserUrl')`
+  （脚本真调过 `startBrowser(await)`/`webView` 时写入）⇒ 回 `action:'browser'`。
+- **实测 485 源**：`none 390` / `url 53` / `config-url 1` / `js 5` / `ui 36`；静态 `needBrowser` 标记 20；`uiV2` 0 个。
+- ★ **顺手补的真缺口**：前端收到 `action:'browser'` 时原先**只弹提示不开窗**（用户还得另找「打开登录窗口」按钮），
+  上游 Legado 是 `showBrowser(url)` 直接弹 ⇒ 改为**自动开窗**；并把 `kind=url/config-url` 的自动开窗判据
+  **收进组件内部**（`props.autoWindow ?? true`），修掉「`DiscoverView` 传 `autoWindow`、`SourceManagerView` 没传
+  ⇒ 同一源两个入口行为不一致」。
+
+**② 排版（用户问「按钮/输入框各组件没有按 loginUi 排列」）** —— 根因 = 前端**完全丢弃**
+`RowUi.style.layout_flexBasisPercent`（上游 `FlexChildStyle.kt`，小数比例，`1`=整行 / `0.25`=一行 4 个），
+且把 button **抽进独立 `.lg-actions` 等宽平铺** —— 与上游 `SourceLoginDialog.kt` 的
+**单一 `binding.flexbox.addView(...)` 容器**（所有类型加进同一个 FlexboxLayout）结构相悖。
+- **修**：新建 `apps/web/src/utils/login-layout.ts`（判据**唯一实现**）：
+  `loginRowStyle(f)` = ratio ⇒ `flex-basis:${pct*100}%` + **`max-width:${pct*100}%` 封顶**（grow 并存时必需，
+  否则被拉满）；`isLoginRowFull(f)` = 表单控件/说明行恒整行，或 `flexBasisPercent >= 1`。
+  `SourceLoginDialog.vue` 模板重写为**单一 `.lg-flex` 容器按 `fields` 原序渲染**（含 button），删 `.lg-actions`；
+  补 `LoginField.style` 类型位。
+- **锁**：`web/tests/login-layout.test.ts` **6/6**（含 0.25⇒25%+maxWidth、1⇒100% 无 maxWidth、-1/无 style⇒`{}`、
+  表单恒整行、button 三态、**禁漫天堂真源 20 行分组断言**）；`discover-login-refresh.test.ts` 扩至 **4/4**
+  （结构锁：单一 `.lg-flex` + `doesNotMatch(/v-for="f in fields\.filter\(/)` + 无 `.lg-actions`；browser 分支
+  `openWindow(` + `props.autoWindow ?? true` + `pageOnly`）。
+- **真机实测**（`tmp/probe-354-layout.mjs` CDP，容器宽 522，禁漫天堂 loginUi 20 行）：
+  账号/密码 = **100%** ✅ · 点击切换分流/点击切换排序/每周必看索引 = **100%** ✅ ·
+  切换分流线路(1-4)/切换国际线路/切换东南亚线路 = **30% ×3 一行 3 个** ✅ · 获取/切换国内直连 = 30%（次行首位，顺序未乱）✅ ·
+  时间/阅读/最爱/收藏/评分/评论/图片 = **25%（3+3+1 行）** ✅ · 重置/随机/+1/-1 = **20% ×4 一行 4 个** ✅ ——
+  与源作者 basis 逐行吻合。截图 `tmp/r354ui/02-login-dialog-full.png`。
+- **验证**：web 全量 **406/406** · vue-tsc 0 · `pnpm check:docs` 超标 0。
+- ★ 本轮**只改前端** ⇒ `pnpm --filter @yuedu/web build` 重建 dist（无需重启 3000，浏览器刷新即可）。

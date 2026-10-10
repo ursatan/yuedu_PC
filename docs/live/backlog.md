@@ -85,7 +85,7 @@
 | **`#333`~`#347`**（除 `#342`） | 已交付归档（jsoup 仿真 · 4xx 闸门 · jsLib 三形态 · RSS 媒体 · lofter 登录框 · 页内导航 · 判例）⇒ 见 done-index §M/§N | ✅ 10-08 |
 | **`#342`** | 苹果MCS·影视小说聚合正文「暂无播放源」—— 取证 ruleContent/播放源解析 | ✅ 由 **`#360`** 结案 |
 | **`#348`~`#353`** | 已交付归档（凹凸吧自错 · 撤 `#345` · 桥回路 · 导入预览 · m3u8 嗅探）⇒ 见 done-index §N/§O | ✅ 10-08 |
-| **`#354`** | **qyyuapi 五源能力缺口**：引擎面已修（`#381`/`#382`/`#383`）；「登录页选线路 → 返回刷新分类」已打通（后端 `hub.login` 源变量回写 + 前端 `@changed` 重算分类；禁漫天堂真机验证：切线路后分类与内容跟着变） | ✅ |
+| **`#354`** | **qyyuapi 五源能力缺口**：引擎面已修（`#381`/`#382`/`#383`）；「登录页选线路 → 返回刷新分类」已打通（后端 `hub.login` 源变量回写 + 前端 `@changed` 重算分类；禁漫天堂真机验证：切线路后分类与内容跟着变）。**跟批两件**：① 登录形态三层区分复核（静态 `classifyLoginUrl` → 形态早退 `loginPlanEarlyResult` → 运行时 `needBrowserFromError`；实测 485 源：`url 53`/`config-url 1`/`js 5`/`ui 36`/`none 390`）+ `action:'browser'` 改为**自动开窗**、判据收进组件（修「两个入口行为不一致」）；② 登录页按 `loginUi` 重排 —— 前端原先**丢弃** `RowUi.style.layout_flexBasisPercent`，改为对齐上游单一 flexbox：`apps/web/src/utils/login-layout.ts` 唯一实现 `loginRowStyle`（小数 ×100 落地 `flex-basis` + `max-width` 封顶），真机实测 30%/25%/20%/100% 与源作者 basis 逐行吻合 | ✅ |
 | **`#364`~`#366`** | 已交付归档（storage 垫片 · 新建源补 RSS · RSS 卡片直达）⇒ 见 done-index §P / logs | ✅ 10-09 |
 | **`#372`~`#374`** | 已交付归档（TLS AIA 补全 · hub 120s 闸 · 嗅探播放融合三路）⇒ 见 done-index §R / logs 第十一批 | ✅ 10-09 |
 | **`#375`~`#376`** | 已交付归档（源仓库生成双缺陷 · LIVE 媒体观察桥）⇒ 见 done-index §S / logs 第十二批 | ✅ 10-09 |

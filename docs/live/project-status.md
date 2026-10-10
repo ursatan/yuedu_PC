@@ -83,6 +83,6 @@
 | **Phase 8 · 自动化与运维** | ✅ 2026-10-06，**主线 Phase 1~8 走完** |
 | **docs 阈值护栏** | ✅ 2026-10-06（`#263`） |
 | **`#386` 引擎接入系统代理** | ✅ 10-10（core system-proxy + `/api/network-proxy` + 设置页开关；**重启 3000**） |
-| **`#332`/`#383`/`#354` 引擎网络·URL·登录** | ✅ 10-10（默认 dispatcher 关 autoSelectFamily + URL 接 `applyUrlRuleJs` + 登录选线路刷新分类） |
+| **`#332`/`#383`/`#354` 引擎网络·URL·登录** | ✅ 10-10（默认 dispatcher 关 autoSelectFamily + URL 接 `applyUrlRuleJs` + 登录选线路刷新分类 + 登录界面按 `loginUi` flexBasisPercent 重排/浏览器自动开窗） |
 
 > 历史快照 `../archive/`；变更 `../logs/`；**待办 [`backlog.md`](backlog.md)**。

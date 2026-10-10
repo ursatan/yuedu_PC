@@ -53,3 +53,18 @@
 - 真机（临时实例 3244，bundle 含 `syncSourceStateFrom`）：`kind=ui`/`needBrowser=false`；
   `setSeaUrl()` ⇒ 刷新分类第 3 项 = `[ https://jmcomic-zzz.org (主线路) 分流1 ]`、category 80 条；
   再切国际线路 ⇒ 分类变 `18comic.ink` ⇒ **两次都跟着变**。
+
+## 第二十九批（`#354` 跟进）：登录界面按 `loginUi` 重排 + 浏览器区分复核
+
+- **浏览器区分（用户问）** —— 三层齐备无缺口：静态分类 `classifyLoginUrl`（`needBrowser` 仅提示位）·
+  形态早退 `loginPlanEarlyResult`（`url`/`config-url` ⇒ `action:'browser'`，引擎不跑脚本）·
+  运行时兜底 `needBrowserFromError` + `__browserUrl`。实测 485 源：`none 390`/`url 53`/`config-url 1`/`js 5`/`ui 36`。
+- **顺手补的真缺口**：前端 `action:'browser'` 原只弹提示不开窗 ⇒ 改为**自动开窗**（对齐上游 `showBrowser`）；
+  自动开窗判据收进组件 `props.autoWindow ?? true`，修「两个入口行为不一致」。
+- **排版（用户问）** —— 根因 = 前端丢弃 `RowUi.style.layout_flexBasisPercent`（上游 `FlexChildStyle.kt` 小数比例）
+  且把 button 抽进独立 `.lg-actions` 等宽平铺，与上游单一 `binding.flexbox` 容器相悖。
+  修：新建 `apps/web/src/utils/login-layout.ts` 唯一实现 `loginRowStyle`（×100 落地 `flex-basis` +
+  `max-width` 封顶）/ `isLoginRowFull`；`SourceLoginDialog.vue` 改单一 `.lg-flex` 按 `fields` 原序渲染（含 button）。
+- **锁**：`web/tests/login-layout.test.ts` 6/6（含真源 20 行分组断言）· `discover-login-refresh.test.ts` 扩至 4/4。
+- **真机实测**（CDP，容器 522）：100% / 30%×3 / 25% / 20%×4 与源作者 basis 逐行吻合。
+- **验证**：web 406/406 · vue-tsc 0 · check:docs 超标 0。只改前端 ⇒ 重建 dist，无需重启 3000。回主线：`#354`。
