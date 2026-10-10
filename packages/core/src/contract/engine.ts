@@ -56,6 +56,17 @@ export interface HttpRequestOptions {
   timeout?: number;
   /** 响应编码，Legado 里很常见（gbk / gb2312） */
   charset?: string;
+  /**
+   * 重定向策略（缺省 `follow`）。
+   *
+   * `manual`（`#387c`）用于 **`java.get` / `java.post`**：上游 `JsExtensions.kt:591/618/645`
+   * 对这三个 API 一律 `followRedirects(false)`（注释原话「js实现重定向拦截」）——
+   * 源脚本用 `statusCode()` 自己判 3xx 再决定跟不跟。
+   *
+   * ⚠️ Node/undici 下 `manual` **保留真实 3xx 状态码与 `Location`**（实测 301 + location；
+   * 不是浏览器那种 opaque redirct/status 0），所以这条策略在本环境可直接用。
+   */
+  redirect?: 'follow' | 'manual';
   /** 返回二进制（图片 / 字体 / 压缩包） */
   responseType?: 'text' | 'arraybuffer';
   signal?: AbortSignal;

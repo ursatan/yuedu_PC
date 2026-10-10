@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#387`**（`#308`~`#386` 已登记）· **下一个可用决断号 = `D11`**。
+> **下一个可用号 = `#388`**（`#308`~`#387` 已登记）· **下一个可用决断号 = `D11`**。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -54,8 +54,8 @@
 | **`#379`** | bzmanga 全家取证：正文 403 = gatekeeper 同款已自动解（真引擎 200）；图片失败 = 源站 CDN 全失效（边缘 ECONNREFUSED + bzmh.net ENOTFOUND），等源站 | ✅ |
 | **`#380`** | **worker 规则桥缺预置内容**：`@js:` 不先 `java.setContent` 直接 `java.getElements` ⇒ 空内容求值恒空。修：bindings 挂 `__yueduRuleContent` 下发、worker 预置 | ✅ |
 | **`#381`** | **rss jsLib 预下载（prime）**：curl 子进程下载器 EBUSY 恒败 ⇒ `Get` 未定义。修：`primeJsLib` 挂 `prepare()` 六入口公共第一步 | ✅ |
-| **`#382`** | **URL 中缀 `@js:` 不求值**：上游 `analyzeJs` = `JS_PATTERN` **全文扫描**（`Movieffm@js:`…`` 触发、前缀丢弃）；本仓只认开头 ⇒ 整条被当 URL ⇒ URL 非法。修：core `applyUrlRuleJs` 唯一实现（`@result` 拼接/多段连排），rss `buildFeedRequest` 接线 | ✅ |
-| **`#384`** | **gatekeeper 跨主机 302 两连坑**（bzmgcn 纯 302 → 镜像 cnbzmg，403 来自镜像）：① 解证 origin 按原 URL ⇒ 错主机 binding 失败（修：取 `resp.url`）；② fetch 跨主机重定向**剥 Cookie** ⇒ 按原 URL 重试 clearance 全丢复吃 403（修：重试打 `resp.url`）。双 server 回归锁 8/8 | ✅ |
+| **`#382`** | **URL 中缀 `@js:` 不求值**（上游 `analyzeJs` = `JS_PATTERN` 全文扫描；本仓只认开头 ⇒ 整条被当 URL）：修 core `applyUrlRuleJs` ⇒ 见 done-index §AD · logs 第二十七批 | ✅ |
+| **`#384`** | **gatekeeper 跨主机 302 两连坑**（bzmgcn 纯 302 → 镜像 cnbzmg；403 来自镜像）：① 解证 origin 按原 URL ⇒ 错主机 binding 失败；② fetch 跨主机重定向**剥 Cookie** ⇒ 重放吃 403。修：origin 取 `resp.url` + 重试直打 `resp.url` ⇒ 见 done-index §AE · logs 第二十五批 | ✅ |
 | **`#383`** | legado URL 构造 `startsWith('@js:')` ⇒ 中缀 `@js:`（qyyuapi `Movieffm@js:`…``）整条被当普通 URL。修：判据换 core `applyUrlRuleJs`（全文扫描，`#382` 唯一实现）。锁 3/3 | ✅ |
 
 > 已归因/已交付：`#150`（分段基线 479）· `#194`（假死=事件循环阻塞）· `#198`（元凶 rmSync）· `#199` —— 见 done-index §G。
@@ -81,17 +81,18 @@
 | **`#316`** | `apps/server` `webdav-sync` 用例在 `pnpm -r test` **并行**下抖动；单独跑 **12/12**。用户 10-10 拍板：**目前无 WebDAV 应用，后续有需要再解决** ⇒ 结案 | ✅ 结案 |
 | **`#320`~`#328`** | 已结案/定案（判例 3 · 引擎修 3 · 暂不做 1）⇒ 见 done-index §L/§M | ✅ 10-07/08 |
 | **`#331`** | `source.putConcurrent(v)` = `updateConcurrentRate`（运行期改限频，BaseSource.kt:401）；core 新增 + 两引擎桩 + worker RPC 接线 | ✅ 本轮 |
-| **`#332`** | 双栈 DNS + IPv6 黑洞 ⇒ Happy Eyeballs「四地址整体等 10s」。修：core `net-agent.ts` 默认 dispatcher `Agent({autoSelectFamily:false})`，**加载即装** ⇒ 用户无需 env；`YUEDU_NET_AUTOSELECT_FAMILY=1` 对照。锁 2/2 | ✅ |
+| **`#332`** | 双栈 DNS + IPv6 黑洞 ⇒ Happy Eyeballs「四地址整体等 10s」：修 core `net-agent.ts` 默认 dispatcher `Agent({autoSelectFamily:false})`，加载即装；锁 2/2 | ✅ |
 | **`#333`~`#347`**（除 `#342`） | 已交付归档（jsoup 仿真 · 4xx 闸门 · jsLib 三形态 · RSS 媒体 · lofter 登录框 · 页内导航 · 判例）⇒ 见 done-index §M/§N | ✅ 10-08 |
 | **`#342`** | 苹果MCS·影视小说聚合正文「暂无播放源」—— 取证 ruleContent/播放源解析 | ✅ 由 **`#360`** 结案 |
 | **`#348`~`#353`** | 已交付归档（凹凸吧自错 · 撤 `#345` · 桥回路 · 导入预览 · m3u8 嗅探）⇒ 见 done-index §N/§O | ✅ 10-08 |
-| **`#354`** | **qyyuapi 五源能力缺口**：引擎面已修（`#381`/`#382`/`#383`）；「登录页选线路 → 返回刷新分类」已打通（后端 `hub.login` 源变量回写 + 前端 `@changed` 重算分类；禁漫天堂真机验证：切线路后分类与内容跟着变）。**跟批两件**：① 登录形态三层区分复核（静态 `classifyLoginUrl` → 形态早退 `loginPlanEarlyResult` → 运行时 `needBrowserFromError`；实测 485 源：`url 53`/`config-url 1`/`js 5`/`ui 36`/`none 390`）+ `action:'browser'` 改为**自动开窗**、判据收进组件（修「两个入口行为不一致」）；② 登录页按 `loginUi` 重排 —— 前端原先**丢弃** `RowUi.style.layout_flexBasisPercent`，改为对齐上游单一 flexbox：`apps/web/src/utils/login-layout.ts` 唯一实现 `loginRowStyle`（小数 ×100 落地 `flex-basis` + `max-width` 封顶），真机实测 30%/25%/20%/100% 与源作者 basis 逐行吻合 | ✅ |
+| **`#354`** | **qyyuapi 五源能力缺口**（引擎面 `#381`~`#383`）：「登录页选线路 → 返回刷新分类」+ 登录界面按 `loginUi` 重排 + `action:browser` 自动开窗 ⇒ 见 done-index §AG/§AG·补 | ✅ |
 | **`#364`~`#366`** | 已交付归档（storage 垫片 · 新建源补 RSS · RSS 卡片直达）⇒ 见 done-index §P / logs | ✅ 10-09 |
 | **`#372`~`#374`** | 已交付归档（TLS AIA 补全 · hub 120s 闸 · 嗅探播放融合三路）⇒ 见 done-index §R / logs 第十一批 | ✅ 10-09 |
 | **`#375`~`#376`** | 已交付归档（源仓库生成双缺陷 · LIVE 媒体观察桥）⇒ 见 done-index §S / logs 第十二批 | ✅ 10-09 |
 | **`#355`~`#363`** | 已交付归档（嗅探 dock · RSS 直达 · AGE Referer · 源变量 UI · `java.connect` 等 8 件）⇒ 见 done-index §O / logs 第 4 册 | ✅ 10-08 |
 | **`#377`** | 已交付归档三件（浮层视口偏移桥 · LIVE 播放列表整表 · AIA 递归追链）⇒ 见 done-index §T / logs 第十三批 | ✅ 10-09 |
 | **`#378`** | 已交付归档（`/api/proxy` 上游 4xx 透传真实状态码，5xx 仍 502；旧「≥400 一律 502」把上游拒绝伪装成中介故障）⇒ 见 done-index §U / logs 第十四批 | ✅ 10-09 |
+| **`#387`** | **RSS 登录按钮不弹浏览器 + `@js:` 段 `{{}}` 拼值**（用户实测）：引擎两件已修（RSS 登录接「要浏览器」通道 + `java.get/post` 不跟随重定向）；源侧给出「`{{}}` 别写语句位」改法 ⇒ 见 done-index §AH · logs 第三十批 | ✅ |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 

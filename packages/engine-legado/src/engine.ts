@@ -613,6 +613,8 @@ function makeEnv(
           headers: r.headers,
           ...(r.body !== undefined ? { body: r.body } : {}),
           timeout: requestTimeout(ctx),
+          // `#387c`：worker 侧 `java.get/post` 要求不跟随重定向（manual）——必须透到 HttpClient
+          ...(r.redirect ? { redirect: r.redirect } : {}),
         });
         harvestCookies(ctx, resp);
         // HttpResponse.body 可能是 ArrayBuffer（二进制模式）；脚本按字符串用 → UTF-8 解码

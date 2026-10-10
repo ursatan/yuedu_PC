@@ -209,3 +209,49 @@ test('#314：没有任何登录信息时 getLoginInfoMap() 是空表（不抛 Ty
   const m = (env.sourceData as Record<string, unknown>)['getLoginInfoMap'] as () => Record<string, unknown>;
   assert.equal(Object.keys(m()).length, 0);
 });
+
+// ---------------------------------------------------------------------------
+// `#387`：登录按钮的「打开浏览器」语义（订阅源按钮行 = java.startBrowser）
+// ---------------------------------------------------------------------------
+/**
+ * 用户报障原文（RSS 源 ˃̶͈ ꇴ ˂̶͈）：
+ *   「登录页，按钮行为不对，比如「密匙」按钮，应打开页面，获取密匙，返回填到输入框。
+ *     目前点击登录界面 4 个按钮，都只有一个登录成功提示。」
+ *
+ * 真因（引擎侧）：`makeRssEnv` 只接了 `onToast`、**没接 `onBrowserOpen`**，且 `login()` 的返回里
+ * **从不读 `__browserUrl`** ⇒ `java.startBrowser(url,'密钥')` 既不开窗也不报错，
+ * 5 个按钮一律落进「按钮动作跑通即成功」（`ok = !!loginAction`）那条路。
+ * 对照 `engine-legado`：两处都齐（`onBrowserOpen` + 步骤 ④ 回 `action:'browser'`）。
+ */
+test('#387：登录按钮的 java.startBrowser 必须回 action=browser（此前只弹提示、不弹窗）', async () => {
+  const engine = new RssEngine();
+  const rule = compileRssSource({
+    sourceUrl: 'https://a.test/feed',
+    sourceName: '订阅登录按钮',
+    loginUrl: [
+      'function login(){ return true; }',
+      // 纯提示型按钮（语料 `O()`）—— 用来做**对偶**：不得被误判成「要浏览器」
+      'O = () => { java.toast("这个按钮是用来看的"); };',
+      // 密钥型按钮（语料 `my()`）—— 语义 = 打开页面拿密钥
+      "my = () => { var url = 'http://x.test/miyao.html'; java.startBrowser(url, '密钥'); };",
+    ].join('\n'),
+    loginUi: JSON.stringify([
+      { name: '密钥：', type: 'text' },
+      { name: '✐密钥✐', type: 'button', action: 'my()' },
+      { name: '点我', type: 'button', action: 'O()' },
+    ]),
+  } as RssSourceRaw);
+  const loginReq = (a: string) => ({ action: 'login', loginAction: a }) as unknown as UnifiedRequest;
+
+  // ① 目标：密钥按钮 → 必须把 URL 交回前端（前端据 action=browser 自动弹登录窗）
+  const r = await engine.login(rule, loginReq('my()'), makeCtx().ctx);
+  assert.equal(r.action, 'browser', `密钥按钮必须回 action=browser，实际：${JSON.stringify(r)}`);
+  assert.equal(r.url, 'http://x.test/miyao.html', '必须把脚本给出的地址原样回传');
+  assert.equal(r.needBrowser, true);
+  assert.equal(r.ok, false, '人工操作还没做完 ⇒ ok 必须 false（不能伪装成「已登录」）');
+
+  // ② 对偶（防空转）：不调浏览器 API 的按钮 → 仍走原有「跑通即成功」，不得误报 browser
+  const r2 = await engine.login(rule, loginReq('O()'), makeCtx().ctx);
+  assert.equal(r2.action, 'server', `纯 toast 按钮不得被误判成要浏览器，实际：${JSON.stringify(r2)}`);
+  assert.equal(r2.ok, true);
+});

@@ -33,7 +33,7 @@
 
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
-| **10-10 第二十三批**（`#331`/`#379`/`#380`） | putConcurrent=updateConcurrentRate 三处接线；bzmanga 取证结案（403=gatekeeper 已解 / 图片=源站 CDN 死）；worker 规则桥预置内容（@js: 正文 0→17 段） | [§AB](../archive/backlog-done-index.md) |
+| **10-10 第二十三批**（`#331`/`#379`/`#380`） | putConcurrent 三处接线；bzmanga 取证结案；worker 规则桥预置内容；详情字段级隔离 | 见 logs 第二十三批 |
 | **10-10 第二十二批**（`#315`） | 登录**执行流程**共享件下沉 core（`login-flow.ts`：早退/表单闸门/拼脚本/错误定性），两引擎接线 + 9 锁 | 见 logs / [§AA](../archive/backlog-done-index.md) |
 | **10-10 第二十一批**（`#151` 半） | 站点挑战：gatekeeper（包子）PoW **引擎全自动解证**；得间 WAF/TencentCaptcha **挂起等源修复** | 见 logs / [§Z](../archive/backlog-done-index.md) |
 | **10-09 第十九批**（`#217`） | `originName`/`bookUrl` 自洽性：`asset` 兜底前判 epub；判据收敛唯一实现 + 未知后缀**明确报错** | [§X](../archive/backlog-done-index.md) |
@@ -83,6 +83,6 @@
 | **Phase 8 · 自动化与运维** | ✅ 2026-10-06，**主线 Phase 1~8 走完** |
 | **docs 阈值护栏** | ✅ 2026-10-06（`#263`） |
 | **`#386` 引擎接入系统代理** | ✅ 10-10（core system-proxy + `/api/network-proxy` + 设置页开关；**重启 3000**） |
-| **`#332`/`#383`/`#354` 引擎网络·URL·登录** | ✅ 10-10（默认 dispatcher 关 autoSelectFamily + URL 接 `applyUrlRuleJs` + 登录选线路刷新分类 + 登录界面按 `loginUi` flexBasisPercent 重排/浏览器自动开窗） |
+| **`#332`/`#354`/`#383`/`#387` 引擎网络·登录** | ✅ 10-10（dispatcher 关 autoSelectFamily · URL 接 `applyUrlRuleJs` · 登录链路三修：选线路刷新分类 / `flexBasisPercent` 重排 / RSS 接「要浏览器」通道 / `java.get` 不跟随重定向） |
 
 > 历史快照 `../archive/`；变更 `../logs/`；**待办 [`backlog.md`](backlog.md)**。

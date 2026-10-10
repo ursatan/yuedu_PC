@@ -349,11 +349,32 @@ export function splitSourceRule(ruleStr: string, isContentJson = false): Segment
 }
 
 /**
+ * `{{}}` 插值结果的处置策略（`#387b`）。
+ *
+ * - `stringify`（默认）：任何非空值都 `String(v)` 拼进去 —— 适用于「结果是一段文本」的规则
+ *   （CSS/JsonPath/URL 模板）。
+ * - `drop`：**非原始值（函数/对象）一律不拼**（等价于 Legado `makeUpRule` 的 `null -> Unit` 分支）。
+ *   专用于「把 `{{}}` 拼进 **JS 源码文本**」的场景：函数 `String()` 出来是**函数源码**
+ *   （`()=>{…}`）、对象是 `[object Object]`，**两者都不可能是一段合法 JS** ⇒ 拼进去必然
+ *   `Invalid or unexpected token`，整条规则连脚本都跑不到。
+ *
+ * 为什么这是**严格改进**（不会把「本来能跑」的弄坏）：这两类值在 JS 源码位**当前也一定失败**
+ * （语法错），drop 只是把它变成「不插值 + 脚本照跑」。实测语料（`#387b`）：
+ * `@js:`/`<js>` 段内含 `{{}}` 的规则 **183 处 / 109 源**，其中 `{{eval(String(source.loginUrl))}}`
+ * 这种「只想跑副作用、值本身没用」的写法一旦落到函数上就整条死掉。
+ */
+export interface PlaceholderOpts {
+  /** 非原始值（object/function/symbol）的处置；缺省 `stringify`（保持原行为，零回归） */
+  nonPrimitive?: 'stringify' | 'drop';
+}
+
+/**
  * 解析 {{}} / @get:{} 占位符，返回替换后的规则文本。
  *  - {{expr}} → 作为 JS 求值（bindings.$ = runningValue），非字符串结果转字符串。
  *  - @get:{key} → 从变量作用域读 key。
  * runningValue 用于给 $ 绑定（JSON 上下文里的 {{$.x}}）。
  * 异步：evalFn 可返回 Promise（L4 worker 求值器），逐个 await 后拼接。
+ * @param opts 见 `PlaceholderOpts`（JS 源码位必须传 `{ nonPrimitive: 'drop' }`）
  */
 export async function resolvePlaceholders(
   rawRule: string,
@@ -361,6 +382,7 @@ export async function resolvePlaceholders(
   evalFn: (code: string, bindings: Record<string, unknown>) => unknown | Promise<unknown>,
   getVar: (key: string) => string,
   jsonFn?: (rule: string, value: unknown) => unknown,
+  opts?: PlaceholderOpts,
 ): Promise<string> {
   if (!EVAL_RE.test(rawRule)) return rawRule;
   EVAL_RE.lastIndex = 0;
@@ -394,18 +416,43 @@ export async function resolvePlaceholders(
       out += whole;
       continue;
     }
-    if (v == null) out += '';
-    else if (typeof v === 'string') out += v;
-    else out += String(v);
+    out += spliceValue(v, opts, expr);
   }
   out += rawRule.slice(last);
   return out;
 }
 
+/**
+ * 「把 `{{expr}}` 的求值结果拼进规则文本」的**唯一实现**（同步/异步两条路径共用）。
+ *
+ * ⚠️ 同一判据只写一处（`#247`）：异步版与同步版此前各写一遍，`drop` 策略若只加一边，
+ * 「同一条规则走 L1 与走 worker 结果不同」——那正是这一族 bug 的温床。
+ */
+function spliceValue(v: unknown, opts: PlaceholderOpts | undefined, expr: string): string {
+  if (v == null) return '';
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') {
+    return String(v);
+  }
+  // 非原始值：函数源码 / [object Object] 都不可能是合法 JS ⇒ JS 源码位直接不拼
+  if (opts?.nonPrimitive === 'drop') {
+    if (process.env['YUEDU_DEBUG_DETAIL']) {
+      // eslint-disable-next-line no-console
+      console.log(
+        `[placeholder:drop] 非原始值不拼入：{{${expr.slice(0, 60)}}} ⇒ ${typeof v}` +
+          '（对齐 Legado makeUpRule 的 null->Unit；函数源码/对象串会直接把脚本打成语法错）',
+      );
+    }
+    return '';
+  }
+  return String(v);
+}
+
+
 
 /**
  * resolvePlaceholders 的同步变体（java.getElements 等同步规则桥专用）。
  * evalFn 返回 Promise 时该项保留原文（无法同步取值——同步桥里 JS 段应走 jsEvalSync）。
+ * @param opts 见 `PlaceholderOpts`（JS 源码位必须传 `{ nonPrimitive: 'drop' }`）
  */
 export function resolvePlaceholdersSync(
   rawRule: string,
@@ -413,6 +460,7 @@ export function resolvePlaceholdersSync(
   evalFn: (code: string, bindings: Record<string, unknown>) => unknown,
   getVar: (key: string) => string,
   jsonFn?: (rule: string, value: unknown) => unknown,
+  opts?: PlaceholderOpts,
 ): string {
   if (!EVAL_RE.test(rawRule)) return rawRule;
   EVAL_RE.lastIndex = 0;
@@ -431,6 +479,9 @@ export function resolvePlaceholdersSync(
     } catch {
       return whole;
     }
+    // `#387b`：JS 源码位（drop 策略）——与异步版走**同一个** spliceValue（同一判据只写一处）
+    if (opts?.nonPrimitive === 'drop') return spliceValue(v, opts, expr);
+    // 默认（stringify）行为保持不变：对象保留原文（同步桥拿不到「对象 ⇒ 文本」的可靠形态）
     if (v == null || typeof v === 'object') return typeof v === 'string' ? v : whole;
     if (typeof v === 'object') return whole;
     if (v == null) return '';

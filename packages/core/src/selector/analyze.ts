@@ -869,6 +869,8 @@ export class AnalyzeRule {
         this.placeEvalSync(this.content),
         (k) => (this.env.variables.get(k) as string | undefined) ?? '',
         (r, v) => jsonGetString(r, asJson(v), this.env),
+        // `#387b`：整段 JS 规则（`@js:` / `<js>`）的 `{{}}` 是**拼进 JS 源码**的 ⇒ 非原始值不拼
+        this.isJsRuleText(ruleStr) ? { nonPrimitive: 'drop' } : undefined,
       );
       if (after !== ruleStr) {
         madeUpActive = true;
@@ -910,10 +912,22 @@ export class AnalyzeRule {
         result,
         this.placeEvalSync(result),
         (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+        // ★ `#387b` 的关键一处：这一次调用**先**把 `{{}}` 拼进 `seg.rawRule`（下面 `prepared` 就成空转）
+        //   ⇒ JS 段必须在这里就用 drop，否则函数源码先被拼进来，第二道再判也来不及。
+        undefined,
+        seg.mode === 'Js' ? { nonPrimitive: 'drop' } : undefined,
       );
       const clean = splitClean(resolved);
       if (seg.mode === 'Js') {
-        const prepared = resolvePlaceholdersSync(clean.rule, result, this.placeEvalSync(result), (k) => (this.env.variables.get(k) as string | undefined) ?? '');
+        // `#387b`：JS 源码位 —— 非原始值（函数/对象）**不拼入**（拼进去必然语法错，见 PlaceholderOpts）
+        const prepared = resolvePlaceholdersSync(
+          clean.rule,
+          result,
+          this.placeEvalSync(result),
+          (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+          undefined,
+          { nonPrimitive: 'drop' },
+        );
         try {
           result = this.syncEval(prepared, this.bindings(result));
         } catch (e) {
@@ -964,6 +978,22 @@ export class AnalyzeRule {
    */
   private hasCompositeSegment(ruleStr: string): boolean {
     return splitSourceRule(ruleStr, this.isJson).some((s) => s.pieces);
+  }
+
+  /**
+   * 这条规则是不是**整段 JS 规则**（`@js:` / `<js>` 起头）—— `#387b`。
+   *
+   * 为什么需要这个判据：`{{expr}}` 插值有**两种性质完全不同的去处** ——
+   *  · 拼进**结果文本**（CSS/URL 模板/复合段）：值就是用户要的字符串，任何非空值都该拼；
+   *  · 拼进 **JS 源码**（`@js:` / `<js>` 段）：值必须是一段**合法 JS**，否则整条规则连脚本都跑不到。
+   * 第二类里「非原始值」（函数 `String()` 出来是函数源码、对象是 `[object Object]`）**必然非法**
+   * ⇒ 一律不拼（见 `PlaceholderOpts.nonPrimitive='drop'`）。
+   *
+   * ⚠️ 判据必须**唯一**：`splitSourceRule` 已经把 `@js:` / `<js>` 切成 `mode='Js'` 的段，
+   * 这里只是「一眼看出整条规则是不是就是那段 JS」（pre-pass 在切分**之前**跑，拿不到 Segment）。
+   */
+  private isJsRuleText(ruleStr: string): boolean {
+    return /^\s*(?:@js:|<js>)/i.test(ruleStr);
   }
 
   /**
@@ -1115,10 +1145,22 @@ export class AnalyzeRule {
         result,
         this.placeEvalSync(result),
         (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+        // ★ `#387b` 的关键一处：这一次调用**先**把 `{{}}` 拼进 `seg.rawRule`（下面 `prepared` 就成空转）
+        //   ⇒ JS 段必须在这里就用 drop，否则函数源码先被拼进来，第二道再判也来不及。
+        undefined,
+        seg.mode === 'Js' ? { nonPrimitive: 'drop' } : undefined,
       );
       const clean = splitClean(resolved);
       if (seg.mode === 'Js') {
-        const prepared = resolvePlaceholdersSync(clean.rule, result, this.placeEvalSync(result), (k) => (this.env.variables.get(k) as string | undefined) ?? '');
+        // `#387b`：JS 源码位 —— 非原始值（函数/对象）**不拼入**（拼进去必然语法错，见 PlaceholderOpts）
+        const prepared = resolvePlaceholdersSync(
+          clean.rule,
+          result,
+          this.placeEvalSync(result),
+          (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+          undefined,
+          { nonPrimitive: 'drop' },
+        );
         result = this.syncEval(prepared, this.bindings(result));
       } else if (seg.mode === 'Regex') {
         const res = asString(result);
@@ -1191,6 +1233,9 @@ export class AnalyzeRule {
         this.placeEval(this.content),
         (k) => (this.env.variables.get(k) as string | undefined) ?? '',
         (r, v) => jsonGetString(r, asJson(v), this.env),
+        // `#387b`：整段 JS 规则（`@js:` / `<js>`）的 `{{}}` 是**拼进 JS 源码**的 ⇒ 非原始值不拼
+        // （pre-pass 先跑一遍、Js 段再跑一遍，两处必须同策略，否则前者就把脚本打坏）
+        this.isJsRuleText(ruleStr) ? { nonPrimitive: 'drop' } : undefined,
       );
       if (after !== ruleStr) { madeUp = true; this.madeUpActive = true; }
       ruleStr = after;
@@ -1241,12 +1286,24 @@ export class AnalyzeRule {
         result,
         this.placeEval(result),
         (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+        // ★ `#387b` 的关键一处：这一次调用**先**把 `{{}}` 拼进 `seg.rawRule`（下面 `prepared` 就成空转）
+        //   ⇒ JS 段必须在这里就用 drop，否则函数源码先被拼进来，第二道再判也来不及。
+        undefined,
+        seg.mode === 'Js' ? { nonPrimitive: 'drop' } : undefined,
       );
       const clean = splitClean(resolved);
 
       if (seg.mode === 'Js') {
         // 对齐 Legado makeUpRule：<js> 段内的 {{}}/@get 先按当前内容替换进脚本文本，再整段执行
-        const prepared = await resolvePlaceholders(clean.rule, result, this.placeEval(result), (k) => (this.env.variables.get(k) as string | undefined) ?? '');
+        // `#387b`：JS 源码位 —— 非原始值（函数/对象）**不拼入**（拼进去必然语法错，见 PlaceholderOpts）
+        const prepared = await resolvePlaceholders(
+          clean.rule,
+          result,
+          this.placeEval(result),
+          (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+          undefined,
+          { nonPrimitive: 'drop' },
+        );
         try {
           result = await this.env.jsEval(prepared, this.bindings(result));
         } catch (e) {
@@ -1403,11 +1460,23 @@ export class AnalyzeRule {
         result,
         this.placeEval(result),
         (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+        // ★ `#387b` 的关键一处：这一次调用**先**把 `{{}}` 拼进 `seg.rawRule`（下面 `prepared` 就成空转）
+        //   ⇒ JS 段必须在这里就用 drop，否则函数源码先被拼进来，第二道再判也来不及。
+        undefined,
+        seg.mode === 'Js' ? { nonPrimitive: 'drop' } : undefined,
       );
       const clean = splitClean(resolved);
 
       if (seg.mode === 'Js') {
-        const prepared = await resolvePlaceholders(clean.rule, result, this.placeEval(result), (k) => (this.env.variables.get(k) as string | undefined) ?? '');
+        // `#387b`：JS 源码位 —— 非原始值（函数/对象）**不拼入**（拼进去必然语法错，见 PlaceholderOpts）
+        const prepared = await resolvePlaceholders(
+          clean.rule,
+          result,
+          this.placeEval(result),
+          (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+          undefined,
+          { nonPrimitive: 'drop' },
+        );
         try {
           result = await this.env.jsEval(prepared, this.bindings(result));
         } catch (e) {

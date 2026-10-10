@@ -447,7 +447,8 @@ async function fetchOnceInner(
     method: opts.method ?? 'GET',
     headers: opts.headers,
     body: opts.body as BodyInit | undefined,
-    redirect: 'follow',
+    // `#387c`：缺省 follow；`java.get/post` 传 manual（上游 followRedirects(false)，js 自己拦截 3xx）
+    redirect: opts.redirect ?? 'follow',
     signal,
   };
   if (aiaAgent) init.dispatcher = aiaAgent;

@@ -579,3 +579,53 @@ category 得 **80 条真实内容**。再切国际线路 ⇒ 分类变 `[ https:
   与源作者 basis 逐行吻合。截图 `tmp/r354ui/02-login-dialog-full.png`。
 - **验证**：web 全量 **406/406** · vue-tsc 0 · `pnpm check:docs` 超标 0。
 - ★ 本轮**只改前端** ⇒ `pnpm --filter @yuedu/web build` 重建 dist（无需重启 3000，浏览器刷新即可）。
+
+## AH. 2026-10-10（第三十批）：`#387` RSS 登录按钮不弹浏览器 + `@js:` 段 `{{}}` 拼值
+
+**用户报障（RSS 源 `˃̶͈ ꇴ ˂̶͈`）**：「登录页按钮行为不对，比如「密匙」按钮应打开页面、获取密匙、返回填到输入框；目前点 4 个按钮都只弹一个登录成功提示」+ `Invalid or unexpected token`。
+
+### ① 引擎 · RSS 登录缺「要浏览器」通道（`#387a`）
+
+- 真因：`makeRssEnv` 只接了 `onToast`、**没接 `onBrowserOpen`**；`RssEngine.login()` 也**从不读 `__browserUrl`**。
+  对照 `engine-legado`：两处都齐（`onBrowserOpen` + 步骤 ④ 回 `action:'browser'`）。
+  ⇒ `my()` 的 `java.startBrowser(url,'密钥')` 既不开窗也不报错，5 个按钮一律落进 `ok = !!loginAction` 那条路。
+- 修：`env.ts` 接 `onBrowserOpen`（单值槽 `__browserUrl` + 列表槽 `__browserUrls`，与 legado 同语义）；
+  `login()` 在 `persistSourceLogin` 之后、算 `ok` 之前判 `__browserUrl` ⇒ 回 `{ok:false, action:'browser', url, needBrowser:true}`
+  （顺序必须「先判浏览器再算 ok」，否则被 `ok:true` 盖掉）。
+- 真机（3256）：`POST {action:'my()'}` ⇒ `action:"browser"`, `url:"http://gedem.uaa.cn.mt/miyao.html"`, `needBrowser:true` ✅
+  （前端据 `action:browser` 自动弹登录窗）。
+
+### ② 引擎 · `java.get/post` 误跟随重定向（`#387c`）
+
+- 上游：`JsExtensions.kt:591/618/645` —— `java.get` / `java.head` / `java.post` 全部 `followRedirects(false)`，
+  注释原话「js实现重定向拦截」；而 `java.ajax` 走 `AnalyzeUrl`（`HttpHelper.kt:68 .followRedirects(true)`）**必须跟随**。
+- 我们此前两条都跟随 ⇒ ① `TD()` 期望 301（该站裸域就是 301），拿到 200 走失败分支，
+  **并把 `{"密钥：":"密钥🔐已清"}` 写进 loginInfo（抹掉用户密钥）**；
+  ② 📂m.miduxs / 📂97k.cc 的「JS 拦截 3xx」写法（3 源 / 12 处 `statusCode()`）恒不成立。
+- 修（两条通道都改）：`SyncHttpRequest.noRedirect`（L1 `syncHttp` → worker 内 `fetch redirect:'manual'`；curl 传输去掉 `-L`）；
+  worker 侧 `httpRpc(..., noRedirect)` → 宿主 `http` 分支 → 引擎 `http` 选项 → `HttpRequestOptions.redirect` → `fetchOnceInner`。
+  ⚠️ Node/undici 的 `redirect:'manual'` **保留真实 3xx + Location**（实测 301 + location；不是浏览器的 opaque redirect/status 0）⇒ 可直接用。
+- 锁：`java-redirect-nofollow.test.ts` **3/3**（子进程起 301/302 站点；`java.get`⇒301+Location、`java.post`⇒302、
+  `java.ajax`⇒200+FINAL 对偶；第三条锁 worker→宿主分支必须收到 `redirect=manual`）。
+  ⚠️ 站点**必须起在另一个进程**：同步传输会阻塞本进程事件循环，同进程 HTTP 服务必自锁（实测同进程版恒 status=0）。
+- 真机（3256）：`java.get` 现在看到 **301** ⇒ `TD()` 返回 `turn`（原文报错随之从「语法错」变成运行期 `turn is not defined`）✅
+
+### ③ 源侧 · `{{}}` 写在**语句位**（`#387b`；引擎侧只做了「非原始值不拼」的窄加固）
+
+- 机制：`{{expr}}` 是把求值结果**裸拼进规则文本**。放在**字符串字面量**里成立（`"...?id={{$.comic_id}}"`，
+  语料 **183 处 / 109 源**都这么用）；放在**语句位**则不成立 —— `{{TD()}}` 拼出裸 token、`{{eval(...)}}` 拼出**函数源码**。
+- 实测（`node --check` 逐字复现）：`let uri=getUrl();💔访问出错💔;;` ⇒ 报错尖号正落在 **`💔`**（`Invalid or unexpected token`）。
+- 同一条规则改造成**裸语句**（`TD();setzt();` / `eval(String(source.loginUrl));`）后：语法错消失；
+  再叠加 ② 后脚本正常跑到作者的**密钥闸门**。同一作者的 📂alicesw 在 `@js:` 段里正是裸写 `eval(String(source.loginUrl));`
+  —— 印证这是**源作者的一次写法疏漏**（不是引擎缺陷）。
+- 引擎侧窄加固（**保留**，严格改进）：JS 源码位（`@js:` / `<js>` 段）的 `{{}}` 求值为**非原始值**（函数/对象）时**不拼**
+  （对齐 Legado `makeUpRule` 的 `null -> Unit`；函数源码 / `[object Object]` 在 JS 源码位**必然**非法）。
+  ⚠️ 关键落点是**第一次**拼值（`const resolved = …`）——`getElementsInner` **没有** pre-pass，
+  只改后面 `prepared` 那次是空转（实测踩过：改完仍报同一个语法错）。
+- 锁：`js-brace-nonprimitive.test.ts` **4/4**（含 `getElements` 真实报障路径 + 原始值照常拼入的对偶）。
+
+### 全量
+
+- core **657/657** · engine-legado **223/223** · engine-rss **90/90** · facade **75/75** · 四包 typecheck 0。
+- bundle 重建（3/3 补丁）⇒ **需重启 3000**。
+- 顺带清理：`packages/core/src/__tests__/net-agent.test.ts` 里一个未使用的 `os` import（既有类型错，挡 `pnpm -r typecheck`）。

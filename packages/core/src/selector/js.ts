@@ -221,6 +221,18 @@ export interface SyncHttpRequest {
   headers: Record<string, string>;
   /** 期望超时（毫秒）——传输实现自行换算 */
   timeoutMs: number;
+  /**
+   * **不跟随重定向**（`#387c`）。
+   *
+   * 上游 `JsExtensions.kt:591/618/645`：`java.get` / `java.head` / `java.post` 三个 API 全部
+   * `.followRedirects(false)` —— 注释原话「js实现重定向拦截」：**由源脚本自己处理 3xx**。
+   * 语料里的用法就是 `if (/^30/.test(java.get(u,{}).statusCode())) { …跟随 Location… }`
+   * （📂m.miduxs、📂97k.cc 等 3 源 / 12 处 `statusCode()`）。
+   *
+   * ⚠️ 只作用于这三个 API —— `java.ajax` / 规则请求走上游 `AnalyzeUrl`（`HttpHelper.kt:68`
+   * `.followRedirects(true)`），**必须继续跟随**。
+   */
+  noRedirect?: boolean;
 }
 
 /** 同步 HTTP 响应。`setCookie` 单独成数组：多条 Set-Cookie 合并成一条会被 Expires 里的逗号破坏。 */
@@ -282,7 +294,8 @@ let curlSpawnWarned = false;
  */
 export function curlSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
   const secs = Math.max(1, Math.round(req.timeoutMs / 1000));
-  const args = ['-s', '-L', '--max-time', String(secs), '-X', req.method];
+  // `#387c`：`noRedirect` 时不加 `-L`（curl 默认就不跟随）——与 worker 侧 `redirect:'manual'` 对齐
+  const args = ['-s', ...(req.noRedirect ? [] : ['-L']), '--max-time', String(secs), '-X', req.method];
   const headerFile = join(tmpdir(), `yuedu-curl-h-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   args.push('-D', headerFile);
   for (const [k, v] of Object.entries(req.headers)) {
@@ -385,6 +398,8 @@ function syncHttp(
     onResponse?: (res: SyncHttpResponse, url: string) => void;
     /** 单次同步请求超时（毫秒，缺省 15_000） */
     timeoutMs?: number;
+    /** 不跟随重定向（`#387c`：`java.get/post/head` 用；见 `SyncHttpRequest.noRedirect`） */
+    noRedirect?: boolean;
   },
 ): string {
   const merged: Record<string, unknown> = { ...(defaultHeaders?.() ?? {}), ...(headers ?? {}) };
@@ -424,6 +439,8 @@ function syncHttp(
     // 超时可配（缺省 15s）：实测慢站在 1.6~15s 间抖动，旧的硬编码 10s 会让「能出内容的源」
     // 变成空 body → 下游 JSON.parse('') 抛晦涩错误。宿主可经 syncTimeoutMs 覆盖。
     timeoutMs: extra?.timeoutMs ?? SYNC_HTTP_TIMEOUT_DEFAULT_MS,
+    // `#387c`：不跟随重定向（`java.get/post` 的 followRedirects(false) 语义）
+    ...(extra?.noRedirect ? { noRedirect: true } : {}),
   });
   syncBudgetUsed += Date.now() - t0;
   extra?.onResponse?.(res, String(url));
@@ -792,7 +809,8 @@ function makeJavaStub(
           headers,
         },
         hooks.baseHeaders,
-        hooks.sync,
+        // `#387c`：上游 `JsExtensions.kt:645` `java.post` = `followRedirects(false)`
+        { ...(hooks.sync ?? {}), noRedirect: true },
       ),
     /**
      * 规则求值桥（Legado `java.getString(ruleStr, mContent?)`）。
@@ -823,7 +841,14 @@ function makeJavaStub(
     // java.get 双语义：java.get(url, headers) → HTTP GET；java.get(key) → 取变量（Legado 两处同名）
     get: (...a: unknown[]) => {
       if (a.length >= 2 || /^https?:\/\//i.test(String(a[0] ?? ''))) {
-        return syncHttpSpec(a[0], { headers: a[1] as Record<string, unknown> }, hooks.baseHeaders, hooks.sync);
+        // `#387c`：上游 `JsExtensions.kt:591` `java.get` = `followRedirects(false)`
+        // —— 源脚本靠它实现「JS 拦截 3xx」（`statusCode()` 看得见 301/302）。
+        return syncHttpSpec(
+          a[0],
+          { headers: a[1] as Record<string, unknown> },
+          hooks.baseHeaders,
+          { ...(hooks.sync ?? {}), noRedirect: true },
+        );
       }
       const key = String(a[0]);
       return javaVarGet(variables, key);
@@ -2071,7 +2096,14 @@ export interface HybridEvalOptions extends JsEvalOptions {
    * 引擎传 `ctx.http` 进来即可让 worker 里的脚本请求也走**注入的 HTTP 层**
    * （代理 / mock / 统一超时 / UA / Cookie 落盘），这是 L1 同步路径做不到的。
    */
-  http?: (req: { method: 'GET' | 'POST' | 'HEAD'; url: string; body?: string; headers: Record<string, string> }) => Promise<{
+  http?: (req: {
+    method: 'GET' | 'POST' | 'HEAD';
+    url: string;
+    body?: string;
+    headers: Record<string, string>;
+    /** `#387c`：不跟随重定向（`java.get/post/head` → 宿主 HttpClient 的 `redirect:'manual'`） */
+    redirect?: 'follow' | 'manual';
+  }) => Promise<{
     status: number;
     headers: Record<string, string>;
     body: string;
@@ -2255,7 +2287,14 @@ async function hostRpc(
     return { body: '', headers: {}, code: 0 };
   }
   if (method === 'http') {
-    const a = (args ?? {}) as { url: string; method?: string; body?: string; headers?: Record<string, string> };
+    const a = (args ?? {}) as {
+      url: string;
+      method?: string;
+      body?: string;
+      headers?: Record<string, string>;
+      /** `#387c`：worker 侧 `java.get/post` 要求不跟随重定向（上游 followRedirects(false)） */
+      noRedirect?: boolean;
+    };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000); // worker eval 默认 10s 超时内完成
     // 源级默认头（源 header 规则 + 登录头）为基底；worker 传来的 URL 自带头覆盖同名项；
@@ -2306,7 +2345,14 @@ async function hostRpc(
         console.log(`[ajax] ← ${code} len=${String(body ?? '').length} | ${String(body ?? '').replace(/\s+/g, ' ').slice(0, 120)}`);
       };
       if (http) {
-        const r = await http({ method: httpMethod, url: a.url, ...(reqBody ? { body: reqBody } : {}), headers: reqHeaders });
+        const r = await http({
+          method: httpMethod,
+          url: a.url,
+          ...(reqBody ? { body: reqBody } : {}),
+          headers: reqHeaders,
+          // `#387c`：worker 的 java.get/post 要求「js 自己拦截 3xx」⇒ 透传 manual
+          ...(a.noRedirect ? { redirect: 'manual' as const } : {}),
+        });
         logResp(r.status, r.body);
         return { body: r.body, headers: r.headers, code: r.status };
       }
@@ -2314,7 +2360,9 @@ async function hostRpc(
         method: httpMethod === 'HEAD' ? 'HEAD' : httpMethod,
         headers: reqHeaders,
         body: reqBody !== undefined ? reqBody : undefined,
-        redirect: 'follow',
+        // `#387c`：`manual` 在 Node/undici 下**保留真实 3xx 状态码与 Location**（实测 301 + location），
+        //   与 `java.ajax` 的 `follow` 语义分开 —— 前者要脚本自己处理跳转，后者要最终页面。
+        redirect: a.noRedirect ? 'manual' : 'follow',
         signal: controller.signal,
       });
       const body = await resp.text();

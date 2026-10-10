@@ -250,6 +250,26 @@ export function makeRssEnv(
     (ctx.toastSink)?.push(text);
     console.log(`[rss-toast] · 源 ${rule.sourceName}(${ctx.sourceId}) ${text}`);
   };
+  /**
+   * 「脚本要求打开浏览器」记录（`java.startBrowser` / `startBrowserAwait` / `webView`）。
+   *
+   * ★ 为什么 RSS 侧必须有（`#387`，用户实测 ˃̶͈ ꇴ ˂̶͈）：订阅源 `loginUi` 的**按钮行**
+   * 语义就是 `java.startBrowser(url, '密钥')` ——「打开页面拿密钥，回来填进输入框」。
+   * 此前只有 `onToast` 接了、这条通道**整个没接** ⇒ 按钮点了既不弹窗也不报错，
+   * login 只回 `ok:true / action:'server'` ⇒ 界面显示「按钮动作已执行」，
+   * 用户看到的是「4 个按钮都只弹一个登录成功提示」。
+   *
+   * 与 `engine-legado` 的 `onBrowserOpen` **同一语义**（两槽都要写）：单值槽供登录流程读，
+   * 列表槽供「一次请求内多次要求开浏览器」不互相覆盖。
+   */
+  const onBrowserOpen = (u: string): void => {
+    if (!u) return;
+    ctx.variables.set('__browserUrl', u);
+    const prev = ctx.variables.get('__browserUrls');
+    const list = Array.isArray(prev) ? (prev as string[]) : [];
+    if (!list.includes(u)) list.push(u);
+    ctx.variables.set('__browserUrls', list);
+  };
   const syncEvalOpts = {
     variables: ctx.variables,
     cookies: ctx.cookies,
@@ -260,6 +280,7 @@ export function makeRssEnv(
     javaExtra,
     evalRule: evalRuleFull,
     onToast,
+    onBrowserOpen,
     getSourceHeaders: sourceHeaders,
     sourceLabel: `${rule.sourceName || '(无名)'}(${ctx.sourceId})`,
   };
@@ -288,6 +309,8 @@ export function makeRssEnv(
           method: r.method,
           headers: r.headers,
           ...(r.body !== undefined ? { body: r.body } : {}),
+          // `#387c`：worker 侧 `java.get/post` 要求不跟随重定向（manual）——必须透到 HttpClient
+          ...(r.redirect ? { redirect: r.redirect } : {}),
         });
         const body = typeof resp.body === 'string' ? resp.body : Buffer.from(resp.body).toString('utf-8');
         return { status: resp.status, headers: resp.headers, body };

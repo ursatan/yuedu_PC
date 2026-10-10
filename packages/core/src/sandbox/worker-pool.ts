@@ -108,7 +108,8 @@ function httpRpcSpec(raw, fallback) {
     fallback ? fallback.body : undefined,
     fallback ? fallback.headers : undefined,
   );
-  return httpRpc(r.method, p.url, r.body, r.headers);
+  // #387c：java.get/post 要求不跟随重定向（上游 JsExtensions followRedirects(false)）
+  return httpRpc(r.method, p.url, r.body, r.headers, !!(fallback && fallback.noRedirect));
 }
 
 // 「当前在 worker 线程里」标记：java.lang.Thread.sleep 据此决定能否长阻塞
@@ -557,8 +558,14 @@ function strResponse(body, headers, code, req) {
   };
   return out;
 }
-function httpRpc(method, url, body, headers) {
-  const r = rpc('http', { method, url: String(url), body: body === undefined ? '' : String(body), headers: headers || {} });
+function httpRpc(method, url, body, headers, noRedirect) {
+  const r = rpc('http', {
+    method,
+    url: String(url),
+    body: body === undefined ? '' : String(body),
+    headers: headers || {},
+    ...(noRedirect ? { noRedirect: true } : {}),
+  });
   return strResponse(r.body, r.headers || {}, r.code || 0, { url: String(url), method, body: body === undefined ? '' : String(body), headers: headers || {} });
 }
 
@@ -661,7 +668,8 @@ async function handle(msg) {
       },
       get: (...a) => {
         // 双语义：java.get(url, headers) → HTTP；java.get(key) → 取变量（对齐宿主）
-        if (a.length >= 2 || /^https?:\/\//i.test(String(a[0] ?? ''))) return httpRpcSpec(a[0], { headers: a[1] });
+        // #387c：HTTP 分支不跟随重定向（上游 java.get = followRedirects(false)）
+        if (a.length >= 2 || /^https?:\/\//i.test(String(a[0] ?? ''))) return httpRpcSpec(a[0], { headers: a[1], noRedirect: true });
         var k = String(a[0]);
         var local = localVars.get(k);
         if (local !== undefined && local !== '') return local;
@@ -719,7 +727,8 @@ async function handle(msg) {
       // java.ajax/connect/post/get 一律经 httpRpcSpec（AnalyzeUrl 语义）；post 仅作默认 method
       ajax: (url) => httpRpcSpec(url),
       connect: (url) => httpRpcSpec(url),
-      post: (url, body, headers) => httpRpcSpec(url, { method: 'POST', body: body === undefined ? undefined : String(body), headers: headers }),
+      // #387c：java.post 不跟随重定向（上游 JsExtensions.kt:645 followRedirects(false)）
+      post: (url, body, headers) => httpRpcSpec(url, { method: 'POST', body: body === undefined ? undefined : String(body), headers: headers, noRedirect: true }),
       // webView / startBrowserAwait：回宿主 render 通道（有 WebViewProvider 时真渲染，否则静态抓取）。
       // #374 空地址守卫：站点无播放数据时 url_next 是空串（实测 🎬茶杯狐狸），
       // 空地址进 render 通道会白等整个渲染超时（15s/次）⇒ 立即给空响应。

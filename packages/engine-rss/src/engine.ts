@@ -939,6 +939,32 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     // ③ 脚本可能改了 loginInfo（`source.putLoginInfo`）/ 登录头（`source.putLoginHeader`）→ 落盘
     await persistSourceLogin(ctx);
 
+    /**
+     * ④ 脚本若调用过 `startBrowser` / `startBrowserAwait` / `webView` → **它要真浏览器**
+     * （人工登录 / 拿密钥 / 验证码）。服务端渲染拿不到人工结果，所以把 URL 交回前端打开。
+     *
+     * ★ `#387`（用户实测 ˃̶͈ ꇴ ˂̶͈「密钥」按钮）：订阅源 `loginUi` 的按钮行动作
+     * 就是 `java.startBrowser(url, '密钥')` —— 语义是「打开页面拿密钥，回来填进输入框」。
+     * 此前 RSS 侧**完全没读这条通道** ⇒ 5 个按钮一律回 `ok:true / action:'server'`
+     * ⇒ 前端显示「按钮动作已执行」而**窗口不弹**（用户原话：「4 个按钮都只有一个登录成功提示」）。
+     *
+     * ⚠️ 顺序与 `engine-legado` 一致：**先判浏览器**再算 ok —— 否则 `ok:true` 会把它盖掉。
+     * 返回 `ok:false` 是对的（登录尚未完成，人工操作在窗口里进行）。
+     */
+    const browserUrl = String(ctx.variables.get('__browserUrl') ?? '');
+    if (browserUrl) {
+      return {
+        ok: false,
+        action: 'browser',
+        url: browserUrl,
+        needBrowser: true,
+        ...(fields.length ? { fields } : {}),
+        ...(toasts().length ? { toasts: toasts() } : {}),
+        hasLoginInfo: Object.keys(existing).length > 0,
+        message: '登录脚本要求打开浏览器（人工登录 / 拿密钥 / 安全验证）：请在打开的页面完成后再回来',
+      };
+    }
+
     const afterInfo = readLoginInfo(ctx);
     const cookie = ctx.cookies?.header() ?? '';
     const headerChanged = String(ctx.variables.get('__loginHeader') ?? '') !== beforeHeader;

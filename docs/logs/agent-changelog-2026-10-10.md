@@ -68,3 +68,26 @@
 - **锁**：`web/tests/login-layout.test.ts` 6/6（含真源 20 行分组断言）· `discover-login-refresh.test.ts` 扩至 4/4。
 - **真机实测**（CDP，容器 522）：100% / 30%×3 / 25% / 20%×4 与源作者 basis 逐行吻合。
 - **验证**：web 406/406 · vue-tsc 0 · check:docs 超标 0。只改前端 ⇒ 重建 dist，无需重启 3000。回主线：`#354`。
+
+## 第三十批（`#387`）：RSS 登录按钮不弹浏览器 + `java.get` 误跟随重定向 + `@js:` 段 `{{}}` 拼值
+
+用户报障（RSS 源 `˃̶͈ ꇴ ˂̶͈`）：「密匙按钮应打开页面拿密钥再填回输入框；现在点 4 个按钮只弹一个登录成功提示」+ `Invalid or unexpected token`。
+
+- **①（引擎）RSS 登录缺「要浏览器」通道**：`makeRssEnv` 只接 `onToast` 没接 `onBrowserOpen`，`login()` 也从不读 `__browserUrl`
+  ⇒ `java.startBrowser(url,'密钥')` 既不开窗也不报错（按钮一律落进 `ok = !!loginAction`）。
+  修：`env.ts` 接 `onBrowserOpen`（单值槽 + 列表槽，与 legado 同语义）；`login()` 在算 `ok` **之前**判 `__browserUrl` ⇒ 回 `action:'browser'` + url。
+  真机 3256：`{action:'my()'}` ⇒ `action:"browser" / url:…/miyao.html / needBrowser:true` ✅
+- **②（引擎）`java.get/post` 误跟随重定向**：上游 `JsExtensions.kt:591/618/645` 三个 API 全 `followRedirects(false)`
+  （注释「js实现重定向拦截」），`java.ajax` 走 `AnalyzeUrl` 才 `followRedirects(true)`。
+  我们一律跟随 ⇒ `TD()` 期望 301 拿 200 → 判「校验失败」+ **把 `{"密钥：":"密钥🔐已清"}` 写进 loginInfo（抹掉用户密钥）**；
+  📂m.miduxs / 📂97k.cc 的「JS 拦截 3xx」写法（3 源 / 12 处 `statusCode()`）恒不成立。
+  修：`SyncHttpRequest.noRedirect` + worker `redirect:'manual'` + curl 去掉 `-L` + worker→宿主 `http` 分支 → `HttpRequestOptions.redirect`。
+  ⚠️ Node/undici 的 `manual` 保留真实 3xx + Location（实测 301）。锁 3/3（子进程站点；`java.ajax` 仍 200 对偶）。
+  真机 3256：报错从「语法错」变成运行期 `turn is not defined` —— 即 **TD 已成功** ✅
+- **③（源侧，已给出改法）`{{}}` 写在语句位**：`{{expr}}` 是**裸拼**进规则文本；只在字符串字面量里成立（语料 183 处 / 109 源），
+  语句位必然非法。`node --check` 逐字复现：报错尖号正落在 **`💔`**。改成裸语句（`TD();setzt();` / `eval(String(source.loginUrl));`）
+  后语法错消失 —— 同一作者的 📂alicesw 在 `@js:` 段里正是这么写的。
+  引擎侧保留窄加固：JS 源码位求值为**非原始值**（函数/对象）时**不拼**（对齐 Legado `null -> Unit`）。
+  ⚠️ 落点是**第一次**拼值 `resolved`（`getElementsInner` 没有 pre-pass；只改 `prepared` 是空转，实测踩过）。锁 4/4。
+- 全量：core **657** · legado **223** · rss **90** · facade **75** · typecheck 0。bundle 重建 ⇒ **需重启 3000**。
+  顺带清掉 `net-agent.test.ts` 一个未使用 import（既有类型错）。

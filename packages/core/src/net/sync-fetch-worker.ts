@@ -64,7 +64,7 @@ const BODY_OFF = ${BODY_OFF};
 const M_STATUS = ${M_STATUS}, M_BODY_LEN = ${M_BODY_LEN}, M_HEAD_LEN = ${M_HEAD_LEN}, M_FLAG = ${M_FLAG}, M_GEN = ${M_GEN};
 
 parentPort.on('message', async (m) => {
-  const { sab, gen, method, url, headers, body, timeoutMs } = m;
+  const { sab, gen, method, url, headers, body, timeoutMs, noRedirect } = m;
   const meta = new Int32Array(sab, 0, META_BYTES / 4);
   const head = new Uint8Array(sab, HEAD_OFF, HEAD_CAP);
   const bodyU8 = new Uint8Array(sab, BODY_OFF);
@@ -72,7 +72,8 @@ parentPort.on('message', async (m) => {
   try {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), Math.max(1000, timeoutMs));
-    const init = { method, redirect: 'follow', signal: ac.signal, headers };
+    // #387c：noRedirect（java.get/post/head）→ manual。Node/undici 下 manual 保留真实 3xx + Location
+    const init = { method, redirect: noRedirect ? 'manual' : 'follow', signal: ac.signal, headers };
     if (body !== undefined && body !== null && body !== '') init.body = body;
     const r = await fetch(url, init);
     clearTimeout(timer);
@@ -181,6 +182,8 @@ export function workerSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
     headers: req.headers,
     ...(req.body === undefined ? {} : { body: req.body }),
     timeoutMs: req.timeoutMs,
+    // `#387c`：不跟随重定向（java.get/post/head 的 followRedirects(false)）—— worker 内换成 redirect:'manual'
+    ...(req.noRedirect ? { noRedirect: true } : {}),
   });
   // 等 worker 发布结果（+5s 余量：worker 内自己有 timeoutMs 的 abort，正常不会先到）
   const wait = Atomics.wait(s.meta, M_FLAG, 0, Math.max(1000, req.timeoutMs) + 5000);

@@ -128,6 +128,27 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★ **前端收到 `action:'browser'` 要自动开窗**（对齐上游 `showBrowser(url)`）：原实现只弹提示 ⇒ 用户还得另找「打开登录窗口」按钮。开关判据**收进组件内部** `props.autoWindow ?? true`（别放调用方 —— `DiscoverView` 传了、`SourceManagerView` 没传 ⇒ 同源两入口行为不一致）。
 - ★★★ **登录页排版 = `RowUi.style.layout_flexBasisPercent`（上游 `FlexChildStyle.kt`，小数比例：`1`=整行 / `0.25`=一行 4 个 / `0.2`=一行 5 个 / `-1F`=不设置）**，且上游 `SourceLoginDialog.kt` 所有行都进**同一个 `binding.flexbox`**（`addView`），**不是**「表单区 + 独立按钮区」。前端曾**完全丢弃**该字段并把 button 抽进 `.lg-actions` 等宽平铺 ⇒ 排版全乱。唯一实现 `apps/web/src/utils/login-layout.ts`：`loginRowStyle(f)` = `pct*100%` 落地 `flex-basis` + **`max-width` 封顶**（grow 并存必需，否则被拉满）；`isLoginRowFull(f)` = 表单控件/说明行恒整行 或 `flexBasisPercent>=1`。`SourceLoginDialog.vue` = **单一 `.lg-flex` 容器按 `fields` 原序渲染（含 button）**。
 
+### `java.*` 网络语义与 `{{}}` 拼值（#387）
+
+- ★★★ **`java.get` / `java.post`（及上游 `java.head`）不跟随重定向**：上游 `JsExtensions.kt:591/618/645` 是
+  `followRedirects(false)`（注释「js实现重定向拦截」）—— 源脚本用 `statusCode()` **自己判 3xx**。
+  而 `java.ajax` 走上游 `AnalyzeUrl`（`HttpHelper.kt:68 .followRedirects(true)`）**必须跟随**。两者不能混。
+  语料 3 源 / 12 处用 `statusCode()`（📂m.miduxs `if(/^30/.test(...))`、📂97k.cc、📂˃̶͈ ꇴ ˂̶͈ 的 `TD()`）。
+  实现两条通道都要改：L1 `syncHttp`（worker 内 `fetch redirect:'manual'`；curl 去掉 `-L`）+
+  worker→宿主 `httpRpc(...,noRedirect)` → 宿主 `http` 分支 → `HttpRequestOptions.redirect` → `fetchOnceInner`。
+  ★★ **Node/undici 的 `redirect:'manual'` 保留真实 3xx 状态码与 `Location`**（实测 301 + location；**不是**浏览器的 opaque redirect/status 0）。
+- ★★ **`java.startBrowser` 的通知通道 `onBrowserOpen` 两个引擎都要接**：它写 `__browserUrl`（单值槽，登录流程读）
+  + `__browserUrls`（列表槽，媒体兜底用）。RSS 侧曾**整条没接** ⇒ 订阅源登录按钮（`java.startBrowser(url,'密钥')`）
+  既不开窗也不报错、一律落进 `ok = !!loginAction` 的「跑通即成功」。
+- ★★★ **`{{expr}}` 是「把求值结果裸拼进规则文本」，只在字符串字面量里成立**（`"...?id={{$.comic_id}}"`，
+  语料 **183 处 / 109 源**全这么用）。写在**语句位**必然非法：`{{TD()}}` 拼出裸 token（`💔访问出错💔` → 尖号就落在那字符上）、
+  `{{eval(String(source.loginUrl))}}` 拼出**函数源码**（`()=>{…}`）。⇒ 语句位应该**裸写调用**（`TD(); eval(String(source.loginUrl));`）。
+- ★★ **JS 源码位（`@js:` / `<js>` 段）的 `{{}}` 求值为非原始值（函数/对象）时不拼**（对齐 Legado `makeUpRule` 的 `null -> Unit`）：
+  函数源码 / `[object Object]` 在 JS 源码位**必然**非法。`PlaceholderOpts.nonPrimitive='drop'`（缺省 `stringify` 零回归）。
+  ★★ **落点是「第一次」拼值**：`getElementsInner` **没有** pre-pass，`const resolved = resolvePlaceholders(seg.rawRule, …)`
+  那次就先把 `{{}}` 拼掉了 —— **只改后面 `prepared` 那次是空转**（实测：改完仍报同一个语法错，白跑一轮）。
+- ★ 写这类锁测试时：**站点必须起在另一个进程**（同步传输会阻塞本进程事件循环 ⇒ 同进程 HTTP 服务必自锁，恒 status=0）。
+
 ## 索引
 `docs/live/agent-notes.md` → 14 个 notes-* · `.workbuddy/memory/topics/` = 主题长文。
 技能：legado-source-triage · yuedu-ui-probe · yuedu-batch-baseline · legado-entity-contract · numbered-backlog-workflow · pnpm-symlink-doctor · tool-echo-integrity。
