@@ -403,3 +403,26 @@ UI 探针 `.tmp-r3/probe-374.cjs`（真 CDP，3414）：**A0**~**A10**（pinia �
 **验证**（全部真跑）：**core 单测 620/620**（新增 `#217` 归一 3 条 + 空 `originName` 时 epub 不许拿乱码 1 条）；**server 101/102**（唯一 fail = `login-window.test.ts`，**HEAD 隔离复现**，无关）；typecheck core/server 双 **0 错**。**端到端（临时实例 3217 + raw SQL 直改 `originName=''` ⇒ 任何写入端点都没参与）**：epub `content` **zip 乱码 → 200 正常正文**；epub `asset` **400 → 返回 `OEBPS/ch1.xhtml`**；txt `asset` 对偶仍 400；网络书三端点 404/400/410；`batch` 写本地书 ⇒ `originName` 落库 `probe217.txt`（修复前 `""`）；网络书 `batch` ⇒ 空保持空 / 显式源名保留（对偶）。server bundle 18.2MB（patch 3/3），grep 验新符号 8 处、旧试探分支 0 处。
 
 **纪律**：`#312` 又一例（有兜底的函数不能反推判据 —— `asTxt()` 对 zip 字节不抛错，「试探成功」其实是把二进制当文本切）；`#247` 又一例（同一判据写两处必然漂移）。**`#217` 改 apps/server ⇒ 需重启 3000**。**回主线：`#212` ✅ → 下一步 `#228` → `#151`。**
+
+## Y. 2026-10-10（第二十批）：`#228` 本地书「重开后取正文 500」⇒ **补锁 + 判据收敛**（代码 10-03 已修）
+
+| 编号 | 结论 |
+|-|-|
+| **`#228`** | **代码 `bb79d78`（2026-10-03）已修**，backlog 却一直挂「⬜ 待办」⇒ **登记债**。根因与 `#217` 同源：前端契约无 `originName` ⇒ 关浮层时那次 `PUT` 把它冲成 `''` ⇒ `localBookPath('')` **在 try 之外**抛「文件名越界」⇒ Fastify 兜成**裸 500**（无 JSON 信封 ⇒ 前端只剩 `Internal Server Error`）。**当初疑「`it0`/`bookUrl` 在重开路径算错」是误判**；「读缓存能绕过」正是因为缓存不走 content 端点。 |
+
+**本轮做的**：① 抽 `apps/server/src/local-book-file.ts` —— `resolveLocalBookFile`
+（**契约：任何输入都不抛**，失败一律 `ok:false` + **410 + 原因**）· `localBookFileName`（供 `asset`
+先判格式）· `safeLocalBookName`/`localBookPath`；**content/asset/file 三端点不再各写一遍**
+（此前是复制粘贴，`asset` 注释还自称「复用同一套逻辑」）。② 补 **`local-book-file.test.ts` 12 条**
+（含「任一组脏输入都不抛」穷举 7×12 + **A/B**：去掉反推 ⇒ **5 条 fail**）。③ **连带**修
+`patch-bundle.mjs` 的 `fs\d?`/`require\d?`（只认个位编号，新增一个 `import fs` 模块就涨到 `fs10`
+⇒ 构建「命中 2/3」失败）⇒ 改 `\d*`（对整类生效）。
+
+**验证**：新锁 **12/12**；server 全量 **114/114**；typecheck **0 错**；bundle **3/3**（新符号 grep 4/3 处）。
+**端到端（临时实例 3229，真 bundle + raw SQL 直改 `originName`）9/9**：`originName=''` ⇒ content **200**
+（修复前裸 500）；`'../evil.txt'` ⇒ **410 `LOCAL_FILE_NAME_INVALID`**；`'被删掉了.txt'` ⇒ **410
+`FILE_MISSING`**；asset(txt) 对偶仍 400；恢复后 200。
+
+**纪律**：**修了代码要同步状态**（否则后人白花一轮取证）；**「锁」有时要锁契约而非返回值**
+（本例 bug 形态是「try 之外的 throw」，只测返回值测不到）；构建脚本正则别写死编号位数。
+**`#228` 改 apps/server ⇒ 需重启 3000**。**回主线：`#212` ✅ → `#217` ✅ → `#228` ✅ → 下一步 `#151`。**

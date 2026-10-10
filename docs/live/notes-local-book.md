@@ -32,7 +32,7 @@
 
 ---
 
-## ★ 未结案缺口（`#228`，登记在 [`backlog.md`](backlog.md) §5）
+## 判据缺口（`#217` / `#228` **均已结案**）
 
 > `#263`（2026-10-06）二轮瘦身时从 `backlog.md` §5 **原文搬来**（信息未删，只为让编号清单达标）。
 
@@ -55,9 +55,26 @@
 ★ **回归锁**：`core/user-store.test.ts`（归一三条边界 + 三形态 + 不改入参）、`core/local-book.test.ts`（空 `originName` 时 epub 不许拿乱码）。
 ★ `#212` Step3 附带：「两形态差异」（`loc_book://` vs `loc_book%00{…}`）**已随主键算法下沉收敛**，本轮实测确认两者都能反推。
 
-### `#228` 关掉阅读浮层重开后，从详情页点目录进正文报 500
+### `#228` ✅ 已结案：关掉阅读浮层重开后，从详情页点目录进正文报 500
 
-（`#227` 探针副产物，2026-10-03）症状：`detailErr = 正文加载失败：Internal Server Error`，
-`sourceId = loc_book`，payload `{index:0}`。
-★ **读缓存能绕过** ⇒ 只有「关闭 → 重开 → 详情页点目录」暴露 ⇒ 疑 `it0`/`bookUrl`
-在**重开路径**上算错。★ **判据**：重开后 content 请求的 `bookUrl` 与书架那行是否一致 + 500 堆栈。
+（`#227` 探针副产物，2026-10-03 登记；**同日 `bb79d78` 已修**；2026-10-10 本轮补**回归锁**）
+症状：`detailErr = 正文加载失败：Internal Server Error`（`sourceId = loc_book`）。
+
+**根因链**（与 `#217` **同源**，每一环都实测过 —— 当初疑「`it0`/`bookUrl` 在重开路径上算错」是**误判**）：
+1. 本地书主键由**前端**算（`loc_book` + NUL + `{"fileName":"x.txt"}`），文件名**只在 payload 里**；
+2. **前端契约里没有 `originName`** ⇒ 任何一次 `PUT /api/user/books`（**关浮层时同步进度就是它**）
+   都会把它**覆盖成 `''`** —— 这正好解释「**读缓存能绕过**」（缓存根本不走 content 端点）；
+3. 旧代码 `localBookPath(book.originName ?? '')` 抛「文件名越界」，而**那行在 try 之外**
+   ⇒ Fastify 兜成**裸** 500（**没有 JSON 信封** ⇒ 前端 `j?.detail` 取不到原因，
+   只剩 `Internal Server Error` 这一句）。
+
+**为什么 backlog 一直挂「待办」**：修了代码没同步状态（**登记债**）。本轮补的是**锁**——
+`apps/server/src/index.ts` **不导出任何东西**（单体入口，单测 import 不到）⇒ content/asset/file
+三个端点那段判据**从未被自动化测试覆盖**，只在 10-03 手工验过一次。
+现已抽到 `apps/server/src/local-book-file.ts`：`resolveLocalBookFile` = 反推 → 拼路径 → 越界 → 存在性，
+**契约：对任何输入都不抛**，失败一律 `ok:false` + **410 + 说清原因**（`localBookFileName` 供 `asset`
+先判格式用；`safeLocalBookName`/`localBookPath` 一并入住）。
+
+- ★ **回归锁**：`apps/server/src/__tests__/local-book-file.test.ts` **12 条**（含「任一组脏输入都不抛」穷举 **7×12 组合**；A/B 实证：去掉反推 ⇒ **5 条 fail**，方向正确）。
+- ★ **判据**：content/asset/file 三端点对脏行只回 **200 / 410**，**绝不 500**。
+- ★ **连带修复**：`patch-bundle.mjs` 的 `fs\d?` / `require\d?` 正则只认**个位数**编号 —— 新增一个 `import fs` 的模块就让 esbuild 编号涨到两位（`fs10`）⇒ 构建以「命中 2/3」失败。已改 `\d*`（对整类生效）。
