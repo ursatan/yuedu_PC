@@ -579,3 +579,50 @@ test('#199 ⑥ ★ home 已经有列表的源走**短路**（不多打一次 cat
   assert.equal(out.stages.explore?.ok, true);
   assert.equal(categoryCalls, 0, 'home 已给列表 ⇒ 不该再打 category');
 });
+
+/**
+ * `#354`：登录按钮动作可能**只改源变量**（禁漫天堂「切换国际线路 / 东南亚线路」——
+ * `loginUi` 的 button `action` 跑 `loginUrl` 里的函数，函数内 `source.setVariable(...)`
+ * 把 base url / shunt 写回）。
+ *
+ * 缺陷：`login()` 曾是 `return engine.login(rule, req, this.makeContext(id))`，**不回写**
+ * hub 的内存映射 ⇒ `hub.getSourceVariable(id)` 读到旧值，且下次 `makeContext` 注入的
+ * 也是旧值（虽然引擎 `primeSourceVariable` 会从 storage 补救，但那是「依赖下游」）。
+ *
+ * 本锁：`login()` 后内存映射必须与引擎写入一致（修前恒空 ⇒ 本用例必红）。
+ */
+function makeLoginEngine(): RuleEngine<unknown, unknown> {
+  const base = makeEchoEngine();
+  return {
+    ...base,
+    kind: 'loginable',
+    capabilities: ['search', 'login'],
+    detect: (raw: unknown) => (raw as Record<string, unknown>)?.['__kind'] === 'loginable',
+    compile: (raw: unknown) => ({ ok: true, rule: raw, issues: [] }),
+    async login(_rule: unknown, _req: UnifiedRequest, ctx: EngineContext) {
+      // 模拟源脚本：按钮动作只改源变量（不改 Cookie / 登录头）
+      const cur = String(ctx.variables.get('sourceVariable') ?? '');
+      const next = cur ? JSON.stringify({ ...JSON.parse(cur), shunt: 2 }) : JSON.stringify({ url: 'https://x.org', shunt: 2 });
+      ctx.variables.set('sourceVariable', next);
+      return { ok: true, action: 'server' as const, message: '按钮动作已执行（改了源变量，未涉及 Cookie）' };
+    },
+  };
+}
+
+test('#354 login(): 按钮动作改的源变量必须回写 hub 内存映射（修前恒空）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeLoginEngine());
+  hub.importSource({ __kind: 'loginable', name: '可登录源', loginUrl: '/*js*/' }, { id: 'L' });
+
+  assert.equal(hub.getSourceVariable('L'), '', '动作前应无源变量');
+
+  const r = await hub.login('L', { action: 'toggleShunt()' });
+  assert.equal(r.ok, true);
+
+  const after = hub.getSourceVariable('L');
+  assert.notEqual(after, '', 'login() 必须回写源变量（修前这里恒空）');
+  assert.equal((JSON.parse(after) as { shunt?: number }).shunt, 2, '回写的值要与引擎写入一致');
+
+  // 对偶：不同源的源变量不得串（回写必须按 sourceId 隔离）
+  assert.equal(hub.getSourceVariable('L2'), '', '未登录的源不得被污染');
+});

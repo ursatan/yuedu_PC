@@ -334,3 +334,52 @@ test('⑬ source.removeLoginHeader / removeLoginInfo：清空登录头与登录�
   assert.equal(cleared.loginHeader, undefined, '登录头已清除');
   assert.equal((await ctx.storage.get('login-header:test')) ?? null, null, '落盘的登录头被删除');
 });
+
+/**
+ * `#354` 禁漫天堂形态：`loginUi` 的按钮动作**只改源变量**（base url / shunt），
+ * 既不动 Cookie 也不动登录头 —— `exploreUrl` 脚本随后 `eval(String(source.loginUrl))`
+ * 重建函数、再 `JSON.parse(source.getVariable())` 取线路当 base URL。
+ *
+ * 上游语义（Legado）：按钮点击 = 跑脚本 + 弹 toast，**跑完就算完成**；源变量的落盘
+ * 由 `persistSourceState` 负责，与登录态无关。
+ *
+ * 本锁覆盖三件事（缺一即「选了线路但分类没变」）：
+ *   ① 按钮脚本里的 `source.setVariable(...)` 真的写进了 storage（跨请求可读）；
+ *   ② 第二次动作能**读回**上一次写入（`source.getVariable()` 是持久态，不是每次重置）；
+ *   ③ toast 原话原样回传（源作者的「请刷新探索页」是用户唯一反馈）。
+ */
+test('⑭ #354 按钮动作只改源变量：落盘 storage + 跨请求读回 + toast 回传', async () => {
+  const rule = makeSrc({
+    loginUi: JSON.stringify([
+      { name: '切换国际线路', type: 'button', action: 'setLine(2)' },
+      { name: '切换分流', type: 'button', action: 'nextShunt()' },
+    ]),
+    loginUrl:
+      '<js>var LINES=["https://a.test","https://b.test","https://c.test"];\n' +
+      'function V(){ try{ return JSON.parse(source.getVariable())||{} }catch(e){ return {url:"https://a.test",shunt:1} } }\n' +
+      'function save(o){ source.setVariable(JSON.stringify(o,null,"\\t")); }\n' +
+      'function setLine(i){ var o=V(); o.url=LINES[i%LINES.length]; o.lineType="国际通用"; save(o);' +
+      ' java.longToast("【国际站点】已切换 ("+(i%LINES.length+1)+"/"+LINES.length+"): "+o.url+"\\n\\n请刷新探索页"); }\n' +
+      'function nextShunt(){ var o=V(); o.shunt=(o.shunt||1)%4+1; save(o); java.longToast("已切换分流: "+o.shunt); }</js>',
+  });
+  const { ctx } = makeCtx();
+  const engine = new LegadoEngine();
+
+  // ① 首次动作（无源变量）→ 写 url=b.test + lineType；toast 原话回传
+  const r1 = await engine.login(rule as never, { action: 'detail', loginAction: 'setLine(1)' }, ctx);
+  assert.equal(r1.ok, true, '按钮动作跑通即为成功（Legado：跑完就算完成）');
+  assert.ok(
+    (r1.toasts ?? []).some((t) => t.includes('已切换') && t.includes('请刷新探索页')),
+    `toast 原话应回传（修前源作者提示丢失）：${JSON.stringify(r1.toasts)}`,
+  );
+  const stored1 = (await ctx.storage.get('source-var:test')) ?? '';
+  assert.notEqual(stored1, '', '按钮改的源变量必须落盘 storage（否则下次请求读不到 ⇒ 分类不变）');
+  assert.equal((JSON.parse(stored1) as { url?: string }).url, 'https://b.test', '落盘的 url 与脚本写入一致');
+
+  // ② 第二次动作**读回**第一次写入（shunt 从默认 1 → 2，而不是又从 1 开始）
+  const r2 = await engine.login(rule as never, { action: 'detail', loginAction: 'nextShunt()' }, ctx);
+  assert.equal(r2.ok, true);
+  const stored2 = JSON.parse((await ctx.storage.get('source-var:test')) ?? '{}') as { shunt?: number; url?: string };
+  assert.equal(stored2.shunt, 2, 'shunt 必须从上次的 1 递增到 2（读不回就会恒为 2，看不出差别时用 url 兜底）');
+  assert.equal(stored2.url, 'https://b.test', '第二次动作不得丢掉第一次写的 url（源变量是合并写，不是覆盖）');
+});

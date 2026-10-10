@@ -611,6 +611,37 @@ export class EngineHub {
     };
   }
 
+  /**
+   * 把一次求值写进 ctx 的「按源状态」回写到 hub 的**内存映射**，供**下次请求**的
+   * `makeContext` 注入（storage 落盘由引擎侧 `persistSourceVariable` 完成）。
+   *
+   * ⚠️ **唯一实现**：`run()` 与 `login()` 两条通路共用（`#354`）。
+   *   · `run()`   —— 搜索/详情/目录/正文/发现（七猫分组、发现页交互控件都靠它）；
+   *   · `login()` —— 源登录/按钮动作（禁漫天堂「切换国际线路」只改源变量）。
+   *
+   * 为什么 `login()` 也必须回写：登录按钮动作**只改源变量**（`source.setVariable`）。
+   * 引擎虽已把它落盘到 storage，但 `makeContext` 注入的是**内存映射**（`this.sourceVariables`）。
+   * 修前 `login()` 直接 `return engine.login(...)` 不回写 ⇒ 同一进程内下一次请求的
+   * `makeContext` 注入的是旧值；虽然引擎 `primeSourceVariable` 会从 storage 读回覆盖，
+   * 但那是「依赖下游补救」——一旦下游某路径不 prime（或 storage 读失败），
+   * 用户就会看到「选了线路但分类没变」。两条通路写同一份状态必须同一处（铁律：同一判据别写两处）。
+   */
+  private syncSourceStateFrom(ctx: EngineContext, sourceId: string): void {
+    try {
+      const cur = ctx.variables.get('sourceVariable');
+      if (typeof cur === 'string' && cur && cur !== this.sourceVariables.get(sourceId)) {
+        this.sourceVariables.set(sourceId, cur);
+      }
+      // cache 内存层回写（`cache.putMemory` 的写入要在下一次请求可见；与上面同一节奏）
+      const mc = ctx.variables.get('__memCache');
+      if (typeof mc === 'string' && mc !== this.sourceMemCaches.get(sourceId)) {
+        this.sourceMemCaches.set(sourceId, mc);
+      }
+    } catch {
+      /* 同步内存映射失败不影响本次响应（下次请求顶多少一次注入） */
+    }
+  }
+
   /** 源级 Cookie 存储（引擎请求头注入 + java cookie 桩透传） */
   private makeCookieStore(sourceId: string): CookieStore {
     const map = this.sourceCookies.get(sourceId) ?? {};
@@ -790,7 +821,11 @@ export class EngineHub {
       ...(opts.loginState != null ? { loginState: opts.loginState } : {}),
       ...(opts.loginForm != null ? { loginForm: opts.loginForm } : {}),
     } as UnifiedRequest;
-    return engine.login(s.rule, req, this.makeContext(sourceId));
+    const ctx = this.makeContext(sourceId);
+    const out = await engine.login(s.rule, req, ctx);
+    // `#354`：登录按钮动作可能只改**源变量**（禁漫天堂「切换国际线路」）⇒ 与 run() 同节奏回写内存映射。
+    this.syncSourceStateFrom(ctx, sourceId);
+    return out;
   }
 
   exportSourceCookies(): Record<string, string> {
@@ -1165,21 +1200,7 @@ export class EngineHub {
      * 栈顶就是 `at LegadoEngine.runList`（源侧网络抖动「连接被重置」时必然出现）。
      * 双分支写法既不丢同步语义，也不会派生一个没人接的拒绝。
      */
-    const syncSourceState = (): void => {
-      try {
-        const cur = ctx.variables.get('sourceVariable');
-        if (typeof cur === 'string' && cur && cur !== this.sourceVariables.get(sourceId)) {
-          this.sourceVariables.set(sourceId, cur);
-        }
-        // cache 内存层回写（`cache.putMemory` 的写入要在下一次请求可见；与上面同一节奏）
-        const mc = ctx.variables.get('__memCache');
-        if (typeof mc === 'string' && mc !== this.sourceMemCaches.get(sourceId)) {
-          this.sourceMemCaches.set(sourceId, mc);
-        }
-      } catch {
-        /* 同步内存映射失败不影响本次响应（下次请求顶多少一次注入） */
-      }
-    };
+    const syncSourceState = (): void => this.syncSourceStateFrom(ctx, sourceId);
     void out.then(syncSourceState, syncSourceState);
     /**
      * `#373` **动作总超时闸**：`await out` 原本是无限等待，慢源/异常源把一次

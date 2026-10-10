@@ -118,6 +118,13 @@ TS / Node ≥22 · Vue 3 · Fastify · pnpm。仓库 `F:\yuedu_PC`（本地 git�
 - ★★ **`#367` UA 兜底扩展**：值得换 UA 补发的码 = `UA_RETRY_STATUS {400,403,429}`（WAF 按 UA 拒的常见表达；GitHub 无 UA 即 403「Request forbidden by administrative rules」）；**仍在限流时不补发**。
 - ★ 探针 GitHub API **会烧真实配额**（本轮 remaining 5→0）⇒ 限流类探针先记 `/rate_limit` 基线；`httpbin.org/status/<n>` 是稳定的状态码源（验 5xx→502 对偶用它）。
 
+### 源登录 / 源变量（#354）
+- ★★★ **「只在登录页选线路、无需弹浏览器」= 表单/源变量型登录**（禁漫天堂）：`loginUi` v1 静态行 → button `action` 调 `loginUrl` 脚本函数 → 函数**只 `source.setVariable`** 改 base url+shunt（**不写 Cookie/登录头**）→ `exploreUrl` 脚本 `eval(String(source.loginUrl))` 重建 + `JSON.parse(source.getVariable())` 取 `$$$.url` 当分类 base。`GET /api/sources/:id/login` 的 `kind=ui` ⇒ 别去弹 Chromium。
+- ★★★ **「只改源变量」的按钮动作引擎判 `ok:true`**（`actionOk = !!loginAction`，跑通即成功）；判「真的登录了」不能看 `ok`，要看 `count`（Cookie）/`loginHeader`/`hasLoginInfo` —— 否则 UI 把「切线路」显示成「✅ 登录成功」。
+- ★★★ **改了源变量要回写的两条通路**：引擎 `persistSourceState`→storage；**hub 内存映射**（`makeContext` 注入用的就是它）。`run()` 有 `syncSourceState`，**`login()` 曾漏**（只 `return engine.login(...)`）⇒ 抽 `syncSourceStateFrom(ctx,sourceId)` 唯一实现两路共用。
+- ★★ **前端 `@changed` 要重算分类**（`DiscoverView`）：只刷登录标记 ⇒ 用户「返回刷新分类」看到旧线路的分类且**不报错**（静默失效）。修 = 刷标记 + `disc.reloadCategories(kind)`（保留输入态重跑 exploreUrl）。
+- ★ `eval(String(source.loginUrl))` 是源自己的写法（把 loginUrl 当**函数库**复用到 exploreUrl）；`Get('url')`/`source.getVariable()` 读的就是这份 JSON。
+
 ## 索引
 `docs/live/agent-notes.md` → 14 个 notes-* · `.workbuddy/memory/topics/` = 主题长文。
 技能：legado-source-triage · yuedu-ui-probe · yuedu-batch-baseline · legado-entity-contract · numbered-backlog-workflow · pnpm-symlink-doctor · tool-echo-integrity。

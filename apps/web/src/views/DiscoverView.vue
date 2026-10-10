@@ -472,6 +472,22 @@ async function refreshLoginPlan(): Promise<void> {
 watch(() => b.value.sourceId, () => void refreshLoginPlan(), { immediate: true });
 
 /**
+ * `#354` 登录对话框有动作完成后的回调（`SourceLoginDialog` 的 `changed`）：
+ *  · 先刷新登录标记（原行为）；
+ *  · **再重算当前源的发现分类** —— 「登录页选线路」这类源（禁漫天堂 `loginUi` 的
+ *    「切换国际线路 / 东南亚线路 / 切换分流」按钮）只改**源变量**（base url + shunt），
+ *    `exploreUrl` 脚本据此产出**另一套分类**（含线路名文案）。不重算的话，用户按提示
+ *    「返回刷新分类」时看到的还是旧线路的分类——按钮点了、提示也弹了，但界面没变。
+ *
+ *  `reloadCategories` 正好是「保留交互输入态、重跑 exploreUrl 脚本」的语义
+ *  （Legado `java.refreshExplore()`），与「换源重置」不同，这里不需要清输入态。
+ */
+async function onLoginChanged(): Promise<void> {
+  await refreshLoginPlan();
+  void disc.reloadCategories(kind.value);
+}
+
+/**
  * `#371` 右栏「↻ 刷新」按钮的守门：当前选中的是网页型订阅源（`isWebViewOnly`）时，
  * 右侧只有 `resetToWebOnlyCard` 放的那张单卡片 —— 没有「分类 → 卡片」链可重拉，
  * `refreshContent` 只会撞 `UNSUPPORTED`（把单卡片冲掉、弹一条错误）⇒ 直接忽略。
@@ -1057,7 +1073,7 @@ watch(
     :source-name="st.sources.find((s) => s.id === b.sourceId)?.name"
     :auto-window="loginAutoWindow"
     @close="loginOpen = false"
-    @changed="refreshLoginPlan"
+    @changed="onLoginChanged"
   />
   </div>
 </template>

@@ -509,3 +509,37 @@ Cloudflare 站加固/裸默认均 200（当前网络已通 ⇒ 本次属纯防�
 **结案 3 件（用户 10-10 拍板）**：`#151`（得间腾讯 WAF **无放行通路**）· `#316`（无 WebDAV 应用，后续有需要再解决）· `#385`（包子 slug 变更，删书重搜）。
 
 **待拍板**：`#354` 剩登录链路。
+
+---
+
+## AG. 2026-10-10（第二十八批）：`#354` 「登录页选线路 → 返回刷新分类」全链路打通
+
+**定性**：`#354` 的引擎面（`#381` primeJsLib / `#382` 中缀 `@js:` / `#383` URL 构造）此前已修；
+本轮把「源需要登录态（选线路）」的**最后一环**补完。用户澄清形态为「App 端**无需打开浏览器**，
+只在登录页选线路，返回刷新分类即可」⇒ 属**表单/源变量型**，非弹 Chromium 型。
+
+**真实现场（禁漫天堂 `https___jmcomicui.net`，`bookSourceType:2` 漫画）**：`loginUi` = v1 静态行，
+其中 button 行的 `action`（`setIntlUrl()` / `setSeaUrl()` / `toggleShunt()` / `url()`）调用 `loginUrl`
+脚本里定义的函数；这些函数**只改源变量**（`source.setVariable` 写 base url + shunt），既不写 Cookie
+也不写登录头。`exploreUrl` 脚本随后 `eval(String(source.loginUrl))` 重建函数、再
+`JSON.parse(source.getVariable())` 取 `$$$.url` 当分类的 base URL。
+
+**两处缺陷**：
+1. **后端 `hub.login` 不回写源变量内存映射** —— 原实现 `return engine.login(rule, req, this.makeContext(id))`，
+   与 `run()` 的 `syncSourceState()` 不同步。修：抽 `syncSourceStateFrom(ctx, sourceId)` **唯一实现**，
+   两条通路共用（铁律：同一判据别写两处）。
+2. **前端 `@changed` 只刷登录标记、不重算分类** —— `DiscoverView` 的 `@changed="refreshLoginPlan"`
+   仅重拉 `/login`。用户按提示「返回刷新分类」时看到的仍是旧线路的分类（界面不报错 ⇒ 静默失效）。
+   修：新增 `onLoginChanged()` = 刷标记 + `disc.reloadCategories(kind)`（保留交互输入态重跑 exploreUrl）。
+   另修 `SourceLoginDialog` 成功分支：只改源变量的按钮动作不再显示成「✅ 登录成功」，改用源作者 toast 原话。
+
+**回归锁**：`engine-legado/login.test.ts` ⑭（按钮动作落盘 storage + 跨请求读回 + toast 回传，17/17）·
+`facade/hub.test.ts` `#354` 条（login 后内存映射必须与引擎写入一致，29/29）·
+`web/tests/discover-login-refresh.test.ts`（前端接线 + 文案，2/2）。三条**均已验「修前必红」**。
+legado **222/222** · facade **75/75** · web **398/398** · core typecheck 0 · vue-tsc 0。
+
+**真机端到端**（临时实例 3244，新 bundle 含 `syncSourceStateFrom`）：`GET /login` ⇒ `kind=ui` /
+`needBrowser=false`；`POST {action:'setSeaUrl()'}` ⇒ `ok:true` + toast「已切换 (2/2): jmcomic-zzz.org…」；
+**刷新分类**（home）第 3 项 = `[ https://jmcomic-zzz.org (主线路) 分流1 ]` **反映新线路**；
+category 得 **80 条真实内容**。再切国际线路 ⇒ 分类变 `[ https://18comic.ink … ]`、首个分类 URL
+同步变成 `18comic.ink/albums?…` ⇒ **两次切换均跟着变，非巧合**。

@@ -556,9 +556,23 @@ async function post(body: Record<string, unknown>): Promise<void> {
       return;
     }
     if (r.ok) {
-      msg.value = `✅ 登录成功${r.count ? `（Cookie ${r.count} 条）` : ''}`;
+      /**
+       * `#354` **区分两种成功**：
+       *  · 真的登录成功（写了 Cookie / 登录头 / 登录信息）→ 「✅ 登录成功(N 条 Cookie)」；
+       *  · 「只改源变量」的按钮动作（禁漫天堂的线路/分流切换：引擎判 `ok:true` 依据是
+       *    `actionOk = !!loginAction`，即「点了按钮脚本跑通」）→ 显示「✅ 登录成功」是错的，
+       *    用户会以为在登录，实际只是切了线路。这类必须用**源作者自己的 toast 原话**
+       *    （含「已切换 (2/2)…请刷新探索页」），并按 `emit('changed')` 让宿主重算分类。
+       *
+       *  判据（唯一）：本次带 `action`（是按钮而非「保存并登录」）+ 无 Cookie + 无登录头。
+       */
+      const onlySourceVars = !!String(body['action'] ?? '').trim() && !r.count && !r.loginHeader && !r.hasLoginInfo;
+      msg.value = onlySourceVars
+        ? (said.at(-1) ?? '按钮动作已执行（已写入源设置，返回后分类会按新设置重算）')
+        : `✅ 登录成功${r.count ? `（Cookie ${r.count} 条）` : ''}`;
       // 有脚本 toast 时不再重复弹结论（避免「已切换分流」+「✅ 登录成功」两条并存造成误解）
       if (!said.length) toast(msg.value, 'ok');
+      // 只改源变量的按钮动作：宿主（发现页）据此重算分类 —— 用户「返回」即见新线路的分类
       emit('changed');
       void loadPlan();
       return;

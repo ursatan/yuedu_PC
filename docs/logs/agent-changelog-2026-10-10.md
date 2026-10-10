@@ -36,3 +36,20 @@
   `net-agent.test.ts` 2/2；core 650/650；bundle 3/3。
 - 结案：`#151`（得间 WAF 无通路）· `#316`（无 WebDAV 应用）· `#385`（包子 slug 变更）。
 - 挂账待拍板：`#354`（登录链路）。
+
+## 第二十八批（`#354` 「登录页选线路 → 返回刷新分类」全链路打通）
+
+- 形态澄清：用户明确「App 端**无需打开浏览器**，只在登录页选线路，返回刷新分类即可」
+  ⇒ 表单/源变量型（非弹 Chromium）。现场 = 禁漫天堂 `https___jmcomicui.net`（漫画，`loginUi` v1
+  静态行 + button `action` 调 `loginUrl` 脚本函数，函数只 `source.setVariable` 改 base url/shunt）。
+- 修 ①（后端）：`hub.login` 原 `return engine.login(rule, req, this.makeContext(id))` 不回写源变量
+  内存映射 ⇒ 抽 `syncSourceStateFrom(ctx,sourceId)` **唯一实现**，`run()` 与 `login()` 共用。
+- 修 ②（前端）：`DiscoverView` 的 `@changed` 原只 `refreshLoginPlan`（仅刷登录标记）⇒ 新增
+  `onLoginChanged()` = 刷标记 + `disc.reloadCategories(kind)`（保留输入态重跑 exploreUrl）。
+  `SourceLoginDialog` 成功分支：只改源变量的按钮动作不再显示「✅ 登录成功」，改用源作者 toast 原话。
+- 锁：`login.test.ts` ⑭（落盘+跨请求读回+toast，17/17）· `hub.test.ts` `#354`（回写内存映射，29/29）·
+  `web/tests/discover-login-refresh.test.ts`（接线+文案，2/2）；**三条均已验修前必红**。
+- 全量：legado 222/222 · facade 75/75 · web 398/398 · vue-tsc 0。
+- 真机（临时实例 3244，bundle 含 `syncSourceStateFrom`）：`kind=ui`/`needBrowser=false`；
+  `setSeaUrl()` ⇒ 刷新分类第 3 项 = `[ https://jmcomic-zzz.org (主线路) 分流1 ]`、category 80 条；
+  再切国际线路 ⇒ 分类变 `18comic.ink` ⇒ **两次都跟着变**。
