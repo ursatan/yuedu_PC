@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import crypto from 'node:crypto';
+import { createServer } from 'node:http';
 
 import {
   leadingZeroBits, parseGatekeeperCfg, parseGatekeeperGuide, solveGatekeeperPow,
@@ -80,4 +81,74 @@ test('#151 leadingZeroBits：已知向量（对拍 worker.js 语义）', () => {
   assert.equal(leadingZeroBits(new Uint8Array([0x0f])), 4, '0b00001111 ⇒ 4');
   assert.equal(leadingZeroBits(new Uint8Array([0xf0])), 0);
   assert.equal(leadingZeroBits(new Uint8Array([0x00])), 8);
+});
+
+/* ── #384：跨主机 302 —— 挑战在重定向后的主机上，重试必须打最终 URL ─────────
+ * 真实形态（2026-10-10 包子漫画（优）取证）：主站 `cn.bzmgcn.com` 是纯 nginx 302 →
+ * 镜像 `cn.cnbzmg.com`，403 指引 JSON 来自**镜像**。两个坑：
+ * ① 解证的 origin 必须取最终响应的（resp.url），按原始 URL 解证 = 错主机 binding 失败；
+ * ② fetch 跟随**跨主机**重定向会剥掉 Cookie 头（fetch 规范剔除敏感头）⇒ 解证通过后
+ *    按原 URL 重试 = 302 一跳后 clearance 全丢 ⇒ 镜像又回 challenge_required。
+ *    重试必须直接打 `resp.url`（clearance 本来就绑定镜像，直打必通）。
+ * 本锁用两个本地 server 复刻整条链（127.0.0.1 不同端口 = 不同 origin，重定向剥
+ * Cookie 的行为与真实跨主机一致），没有这条锁 ①② 都会静默回归。 */
+
+test('#384 跨主机 302：origin 取 resp.url + 重试打 resp.url（clearance 绑定重定向后的主机）', async () => {
+  const { createHttpClient } = await import('../net/index.js');
+  const hits: { url: string; cookie: string }[] = [];
+  const b = createServer((req, res) => {
+    hits.push({ url: req.url ?? '', cookie: String(req.headers.cookie ?? '') });
+    if (req.url === '/target') {
+      if (req.headers.cookie?.includes('gk_clearance=')) {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('OK-page');
+        return;
+      }
+      res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
+      res.end('{"challenge_url":"/__gatekeeper_challenge/start?return=%2Ftarget","error":"challenge_required"}');
+      return;
+    }
+    if (req.url?.startsWith('/__gatekeeper_challenge/start')) {
+      res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'gk_browser=abc; Path=/' });
+      res.end(CFG_SNIPPET.replace('difficultyBits:16', 'difficultyBits:10'));
+      return;
+    }
+    if (req.url?.startsWith('/__gatekeeper_challenge/verify')) {
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'set-cookie': 'gk_clearance=pass; Path=/',
+      });
+      res.end('{"status":"passed"}');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  const a = createServer((_req, res) => {
+    res.writeHead(302, { Location: `http://127.0.0.1:${(b.address() as { port: number }).port}/target` });
+    res.end();
+  });
+  const listen = (s: ReturnType<typeof createServer>) =>
+    new Promise<void>((ok) => s.listen(0, '127.0.0.1', ok));
+  await listen(b);
+  await listen(a);
+  try {
+    const portA = (a.address() as { port: number }).port;
+    const portB = (b.address() as { port: number }).port;
+    const http = createHttpClient();
+    const resp = await http.request(`http://127.0.0.1:${portA}/target`, {
+      headers: { 'User-Agent': 'test-agent' },
+    });
+    assert.equal(resp.status, 200, '解证后应自动重试成功');
+    assert.equal(resp.body, 'OK-page');
+    assert.ok(String(resp.url).includes(`:${portB}/target`), `最终 URL 应是重定向后的主机（实得 ${resp.url}）`);
+    const targetHits = hits.filter((h) => h.url === '/target');
+    assert.equal(targetHits.length, 2, 'B 的 /target 应被请求两次：初次 403 + 解证后重试');
+    assert.ok(targetHits[1]?.cookie.includes('gk_clearance=pass'), '重试必须带上解证所得 clearance');
+    assert.equal(targetHits[0]?.cookie ?? '', '', '初次 403 的请求不该带 clearance');
+    if (process.env.YUEDU_GK_DEBUG) console.warn('[hits]', JSON.stringify(hits, null, 1));
+  } finally {
+    b.close();
+    a.close();
+  }
 });

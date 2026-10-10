@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#383`**（`#308`~`#382` 已登记）· **下一个可用决断号 = `D11`**。
+> **下一个可用号 = `#385`**（`#308`~`#384` 已登记）· **下一个可用决断号 = `D11`**。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -55,9 +55,11 @@
 | **`#380`** | **worker 规则桥缺预置内容**：`@js:` 不先 `java.setContent` 直接 `java.getElements` ⇒ 空内容求值恒空（包子漫画（优）正文 0 段）。上游 = `bindings["java"]=this` 读实例 content。修：bindings 挂 `__yueduRuleContent` 下发、worker 预置；真引擎 0→17 段 ×2 源 | ✅ |
 | **`#381`** | **rss jsLib 预下载（prime）**：求值面 jsLib 下载器是 curl 子进程（EBUSY 恒败）⇒ `Get`/`Reload` 未定义。修：`primeJsLib` 挂 `prepare()` 六入口公共第一步，异步预下载进 `jsLibCache`；真引擎 `Get` 可求值 | ✅ |
 | **`#382`** | **URL 中缀 `@js:` 不求值**：上游 `analyzeJs` = `JS_PATTERN` **全文扫描**（`Movieffm@js:`…`` 触发、前缀丢弃）；本仓只认开头 ⇒ 整条被当 URL ⇒ URL 非法。修：core `applyUrlRuleJs` 唯一实现（`@result` 拼接/多段连排），rss `buildFeedRequest` 接线 | ✅ |
+| **`#384`** | **gatekeeper 跨主机 302 两连坑**（包子漫画主站 bzmgcn 纯 nginx 302 → 镜像 cnbzmg，403 指引来自镜像）：① 解证 origin 按原始 URL ⇒ 错主机 binding 失败（修：取 `resp.url`）；② fetch 跨主机重定向**剥 Cookie** ⇒ 解证通过后按原 URL 重试 = clearance 全丢复吃 403（修：重试直接打 `resp.url`）。双本地 server 回归锁 8/8 | ✅ |
 
 > 已归因/已交付：`#150`（分段基线 479 样本）· `#194`（假死=事件循环阻塞）· `#198`（真元凶 rmSync）· `#199` —— 提交号与全文见 done-index §G。
 > ⬜ `#383`（候选）：legado 引擎 URL 构造仍是 startsWith 判据 —— `#382` 同款中缀形态，接 core `applyUrlRuleJs`。
+> ⬜ `#385`（观察）：包子漫画各站**书/章节 slug 会静默变更**（`jianzenguilai…yq6j54`→`jianzunguilai-bigalico`、「错撩」章节 slug 全变）⇒ 书架旧链 404 属站点侧，用户删书重搜即可；引擎无需动作。
 
 
 
@@ -112,7 +114,7 @@
 
 ## 8. 下一批顺序
 
-→ **用户拍板：`#151` 得间半挂起（等源修复）· `#315` ✅ · `#316` 留观察 · `#332` 用户侧无需动作**；下一步候选 `#354`（引擎面已修，剩登录链路；支线 `#308`~`#382` ✅）
+→ **用户拍板：`#151` 得间半挂起（等源修复）· `#315` ✅ · `#316` 留观察 · `#332` 用户侧无需动作**；下一步候选 `#354`（引擎面已修，剩登录链路；`#381`~`#382`/`#384` ✅）
 
 ---
 

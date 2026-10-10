@@ -579,7 +579,11 @@ async function maybeSolveGatekeeper(
   const guideUrl = parseGatekeeperGuide(resp.status, resp.headers['content-type'], text);
   if (!guideUrl) return resp; // 别的 403（含 WAF 硬拦截页）与本法无关
 
-  const origin = new URL(url).origin;
+  // ★ `#384`：origin 取**最终响应**的（`resp.url` = 跟随重定向后的 URL）——
+  //    包子漫画（优）`cn.bzmgcn.com` 会 302 → `cn.cnbzmg.com`，挑战 JSON 来自重定向后的站；
+  //    用原始 URL 的 origin 去解析 challenge_url/verifyUrl ⇒ 在错误主机上解证 ⇒ binding 失败
+  //    （warnOnce 按 host 去重，第二次起静默，症状就是「莫名其妙仍 403」）。
+  const origin = new URL(resp.url || url).origin;
   const host = new URL(url).host;
   const fail = (msg: string): HttpResponse => {
     warnOnce(`gk:${host}`, `挑战未通过（原 403 原样返回）：${msg}`);
@@ -648,8 +652,17 @@ async function maybeSolveGatekeeper(
       return fail(`verify ${vResp.status} ${vText.slice(0, 80)}`);
     }
 
-    // ④ 用合并后的 cookie 重试**原请求**一次
-    const retryResp = await fetchOnce(url, { ...opts, headers: { ...opts.headers, Cookie: cookieHeader() } }, subSignal());
+    // ④ 用合并后的 cookie 重试一次。★ `#384`：重试 **`resp.url`（最终响应 URL）** 而不是原 `url`——
+    //    fetch 跟随**跨主机**重定向时会剥掉 Cookie 头（fetch 规范剔除敏感头），而包子漫画（优）
+    //    主站 `cn.bzmgcn.com` 是纯 nginx 302 → 镜像 `cn.cnbzmg.com`：解证在镜像上通过、clearance
+    //    也绑在镜像上，但按原 URL 重试 = 302 一跳后 cookie 全丢 ⇒ 镜像又回 challenge_required 403。
+    //    直接打最终 URL 就没有重定向这一跳（clearance 是对镜像签的，直打必通）；
+    //    非重定向场景 `resp.url === url`，行为不变。
+    const retryResp = await fetchOnce(
+      resp.url || url,
+      { ...opts, headers: { ...opts.headers, Cookie: cookieHeader() } },
+      subSignal(),
+    );
     if (retryResp.status === 403) return fail('重试原请求仍 403');
     const extra = absorbed.join('\n');
     if (extra) {

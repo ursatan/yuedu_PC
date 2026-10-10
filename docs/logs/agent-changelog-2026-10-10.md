@@ -168,3 +168,9 @@ LoginUiV2 只有 legado 有（rss 语料 0 例，rss 侧「暂不支持」告警
 - **`#382`**：上游 `AnalyzeUrl.analyzeJs` 用 `JS_PATTERN` **全文扫描**（`Movieffm@js:`…`` 中缀形态触发、JS 结果整体替换、前缀 `@result` 回填）；本仓 `jsPrefixOf` 只认开头 ⇒ 整条被当 URL ⇒ URL 非法。修：core `url-prep.ts` 唯一实现 `applyUrlRuleJs`，rss `buildFeedRequest` 接线、`jsPrefixOf` 删除；legado 引擎同款留 `#383`。
 - **`#354` 取证链**：prime 后逐层推进 `Get is not defined` → `JSON.parse('')`（未设源变量，上游同）→ `URL 非法`（#382 暴露）→ 跑进混淆 sortUrl.js 报 getLoginInfoMap of undefined。探针证 worker sourceCall / L1 嵌套 eval 通路均正常 ⇒ 剩余 = 脚本内部登录态依赖（cache_api 共享作用域）+ qyyuapi 本机网络不稳。
 - **验证**：新锁 8 条；三包 typecheck 0 错；core 643/643 · rss 89/89；bundle 3/3；真引擎 3234 临时实例取证如上。⚠️ `url-prep.test.ts` CRLF 文件被 heredoc 翻转（numstat 165/139 暴露）⇒ 按原行尾转回。**改 core ⇒ 重启 3000**。回主线：`#354`（引擎面已修，剩登录链路）。
+
+## 第二十五批（10-10 傍晚）：`#384` gatekeeper 跨主机 302 两连坑
+
+- **取证**：主站 `cn.bzmgcn.com` 章节页 = 纯 nginx 302 → 镜像 `cn.cnbzmg.com`，403 指引 JSON 来自镜像。坑① 解证 origin 用原始 URL ⇒ 错主机 binding 失败（warnOnce 按 host 去重 ⇒ 第二次起静默）。坑② **fetch 跨主机重定向剥 Cookie**（fetch 规范）⇒ 解证通过后按原 URL 重试，clearance 全丢 ⇒ 复吃 403（curl -v 抓第二跳请求头实锤）。
+- **修**：`maybeSolveGatekeeper` origin 取 `resp.url`；重试直接打 `resp.url || url`（clearance 对镜像签发，直打必通；非重定向行为不变）。
+- **验证**：gatekeeper.test.ts 双本地 server 回归锁（跨端口 302 全链）8/8；core typecheck 0；bundle 3/3。真引擎 3236：主站 302 链 ✅ · 镜像 ✅ · 「错撩」新链 50 段 ✅；dzmanga 404 = 站点 slug 静默变更（`#385` 观察，删书重搜即可）。**改 core ⇒ 重启 3000**。回主线：`#354`。

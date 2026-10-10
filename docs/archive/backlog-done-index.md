@@ -467,3 +467,11 @@ UI 探针 `.tmp-r3/probe-374.cjs`（真 CDP，3414）：**A0**~**A10**（pinia �
 **取证链（`#354` 推进）**：prime 落地后真引擎链路逐层推进——`Get is not defined` →（prime 生效）→ `Unexpected end of JSON input`（= `Get('url')` 里 `JSON.parse(source.getVariable())`，未设源变量，上游同样）→（设 sourceVariable）→ `URL 非法`（= `#382` 缺陷暴露）→（#382 修复）→ 跑进混淆 sortUrl.js 内部报 `Cannot read properties of undefined (reading 'getLoginInfoMap')`。探针证明：worker `sourceCall` 通路（`__yueduSourceFields` 重建含 `getLoginInfoMap` RPC）与 L1 嵌套 eval 通路**均正常** ⇒ 报错来自混淆脚本内部的**登录态依赖**（sortUrl.js 引用 loginUrl.js 在上游共享作用域定义的 `cache_api`；五源本就需先登录选线路）——与既有定性一致。另：本机到 qyyuapi.com 网络极不稳（python 直连也握手超时；jsLib 预下载常超时），同一请求重试即可让 per-source jsLib 进缓存。
 
 **验证**：新增锁 8 条（core `applyUrlRuleJs` 3 + rss `buildFeedRequest` 中缀形态 2 + rss prime 3）；三包 typecheck **0 错**；core 全量 **643/643** · rss **89/89**；bundle 重建 3/3（`primeJsLib` ×2 · `applyUrlRuleJs` ×4 在产物）；真引擎（临时实例 3234 + 真数据）验证如上取证链。⚠️ 踩坑重演：`url-prep.test.ts` 原文件 CRLF，heredoc 追加 LF ⇒ 整文件被翻转（numstat 165/139 暴露）⇒ 按原行尾转回（27/1）。**改 core ⇒ 需重启 3000**。**回主线：`#354`（引擎面已修，剩登录链路）。**
+
+## AD. 2026-10-10（第二十五批）：`#384` gatekeeper 跨主机 302 两连坑
+
+| 编号 | 结论 |
+|-|-|
+| **`#384`** | 用户报障「包子漫画（优）正文 403 重启后依旧」⇒ 取证归因为 gatekeeper **跨主机 302 场景两连坑**：主站 `cn.bzmgcn.com` 对章节页是**纯 nginx 302 → 镜像 `cn.cnbzmg.com`**（curl 直探实证），403 指引 JSON 来自镜像。坑① 解证 origin 按原始 URL 解析 challenge_url/verifyUrl ⇒ 在错误主机上解证 ⇒ binding 失败（且 warnOnce 按 host 去重，第二次起静默）。修：origin 取 `resp.url`（契约已有的「最终 URL，跟随重定向后」）。坑② **fetch 跟随跨主机重定向会剥掉 Cookie 头**（fetch 规范剔除敏感头，undici 同）⇒ 解证在镜像上通过、clearance（值尾部 base64 即镜像 origin，绑定镜像）也拿到了，但按**原 URL** 重试 = 302 一跳后 cookie 全丢 ⇒ 镜像又回 `challenge_required` 403 ⇒ 「挑战未通过：重试原请求仍 403」。修：**重试直接打 `resp.url || url`** —— 无重定向跳变（clearance 对镜像签发，直打必通）；非重定向场景 `resp.url === url` 行为不变。 |
+
+**验证**：`gatekeeper.test.ts` 新增**双本地 server 回归锁**（A 端口 302 → B 端口挑战全流程，不同端口 = 不同 origin 与真实跨主机剥 Cookie 行为一致）：断言最终 200 / 最终 URL 在 B / 重试带 clearance / 初次 403 无 cookie —— 8/8；三包 typecheck 0 错（core）；bundle 重建 3/3（`resp.url || url` 在产物）。真引擎（临时实例 3236 + 用户 data 副本）四路复测：主站 302 链 ✅ 图片段落 · 镜像直打 ✅ · 「错撩」新目录链（`user/page_direct`）✅ 50 段；`cn.dzmanga.com` 该书章节 404 = **站点侧 slug 静默变更**（现行书 slug `cuoliao-qiaoyaoyuanzhulululujiang`，目录 112 章全通）⇒ 登记观察项 `#385`（用户删书重搜即可）。**改 core ⇒ 需重启 3000**。**回主线：`#354`（剩登录链路）。**
