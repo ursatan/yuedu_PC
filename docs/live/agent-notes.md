@@ -26,6 +26,7 @@
 | 净化（替换）·模型 | [`notes-replace.md`](notes-replace.md) | **上游「全局 / 本书」三层生效模型**（`scope` 筛选 / 本书开关 / 手动规则集）· 「起效」的定义 · 三开关 · 易错四点 |
 | 净化（替换）·范围 | [`notes-replace-scope.md`](notes-replace-scope.md) | 手动规则集机制 / 设置页 vs 阅读界面两套入口 / 本仓落地对照 / `manualReplaceRuleIds`&`scopeSource` 为何不做 |
 | 净化（替换）·JS | [`notes-replace-js.md`](notes-replace-js.md) | `@js:` 替换八个语义要点 · 沙箱 `with(Proxy)` 套 IIFE · `$N` Java 展开 · `\b`/`\B` ICU 折算 |
+| **源登录 · `{{}}` 拼值** | [`notes-387-rss-login.md`](notes-387-rss-login.md) | `#387` RSS 登录「要浏览器」通道（`onBrowserOpen`/`__browserUrl`）· `java.get/post` 必须 `followRedirects(false)` · **`{{expr}}` 只在字符串字面量里成立、写在语句位必然非法**（含源侧改法） |
 | 桌面端 | [`notes-desktop.md`](notes-desktop.md) | `#209` Electron：托盘 / 全局快捷键双判据 / 文件关联 HKCU / 开机自启 / 偏好落盘 / 自检阶梯 |
 
 ## 长期记忆分册（`.workbuddy/memory/topics/`）
