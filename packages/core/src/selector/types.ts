@@ -44,6 +44,17 @@ export const BOOK_FIELDS_KEY = '__yueduBookFields';
 export const CHAPTER_FIELDS_KEY = '__yueduChapterFields';
 export const RSS_FIELDS_KEY = '__yueduRssFields';
 export const INFOMAP_ENTRIES_KEY = '__yueduInfoMapEntries';
+/**
+ * worker 规则桥的**预置内容**（`AnalyzeRule.bindings()` → worker `ruleState.content`）。
+ *
+ * 上游语义：`bindings["java"] = this`（AnalyzeRule.kt:895）⇒ 脚本里
+ * `java.getElements(rule)`（不带 mContent）读的是**实例当前 content**
+ * （引擎跑 `@js:` 正文/目录规则前已 `setContent` 章节页）。
+ * worker 侧 `ruleState.content` 只有脚本显式 `java.setContent` 才有值——
+ * 不预置的话，不调 setContent 的脚本（实测包子漫画系 `@js:` 正文：
+ * `java.getElements('class.comic-contain@amp-img')`）在**空内容**上求值 ⇒ 恒空 ⇒ 正文 0 段。
+ */
+export const RULE_CONTENT_KEY = '__yueduRuleContent';
 /** 只给宿主用的原始 infoMap（Map 实例不可克隆，不进 worker，只用来服务 worker 的写入 RPC） */
 export const INFOMAP_RAW_KEY = '__yueduInfoMapRaw';
 

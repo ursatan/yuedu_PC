@@ -105,3 +105,45 @@ test('不限频: rate 为空/"0"/null 时 acquire 直接返回（不建记录）
   await acquireConcurrentSlot('k5', null);
   assert.equal(concurrentRateState('k5'), null, '不限频的源不应产生记录');
 });
+
+/* ===== `#331` updateConcurrentRate（上游 source.putConcurrent 的唯一落点）===== */
+
+import { updateConcurrentRate } from '../net/concurrent-rate';
+
+test('#331 updateConcurrentRate: "a/b" 与纯数字两种形态都生效', () => {
+  resetConcurrentRate('s1');
+  assert.equal(updateConcurrentRate('s1', '3/600'), true);
+  assert.deepEqual(concurrentRateState('s1')?.spec, { accessLimit: 3, interval: 600 });
+  assert.equal(updateConcurrentRate('s2', '800'), true);
+  assert.deepEqual(concurrentRateState('s2')?.spec, { accessLimit: 1, interval: 800 });
+  resetConcurrentRate('s1');
+  resetConcurrentRate('s2');
+});
+
+test('#331 updateConcurrentRate: 解析失败 ⇒ 记录原样保留（上游 catch 语义）', () => {
+  resetConcurrentRate('s3');
+  assert.equal(updateConcurrentRate('s3', '2/400'), true);
+  const before = concurrentRateState('s3');
+  assert.equal(updateConcurrentRate('s3', 'not-a-rate'), false, '解析失败必须返 false');
+  assert.deepEqual(concurrentRateState('s3'), before, '记录不得被改动/删除');
+  assert.equal(updateConcurrentRate('s3', '0/400'), false, '≤0 视为解析失败');
+  assert.equal(updateConcurrentRate('s3', ''), false);
+  assert.equal(updateConcurrentRate('', '2/400'), false, '空 key 直接拒');
+  assert.deepEqual(concurrentRateState('s3'), before);
+  resetConcurrentRate('s3');
+});
+
+test('#331 updateConcurrentRate: 改规格但 time/frequency 继承（不重置窗口计数）', async () => {
+  resetConcurrentRate('s4');
+  assert.equal(updateConcurrentRate('s4', '5/600'), true);
+  await acquireConcurrentSlot('s4', '5/600');
+  const st1 = concurrentRateState('s4');
+  assert.equal(st1?.frequency, 1, '本窗口已发 1 个');
+  // 改成更紧的规格 —— frequency 必须保留（否则瞬间超发）
+  assert.equal(updateConcurrentRate('s4', '1/600'), true);
+  const st2 = concurrentRateState('s4');
+  assert.deepEqual(st2?.spec, { accessLimit: 1, interval: 600 });
+  assert.equal(st2?.frequency, st1?.frequency, 'frequency 必须继承');
+  assert.equal(st2?.time, st1?.time, 'time（窗口起点）必须继承');
+  resetConcurrentRate('s4');
+});

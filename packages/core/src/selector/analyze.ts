@@ -9,7 +9,7 @@
  */
 
 import type { AnalyzeEnv } from './types';
-import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, DOCUMENT_THUNK } from './types';
+import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, DOCUMENT_THUNK, RULE_CONTENT_KEY } from './types';
 import { splitSourceRule, resolvePlaceholders, resolvePlaceholdersSync, splitClean, isRuleExpr, getVarValue } from './rule-analyzer';
 import { cssGetString, cssGetElements } from './css';
 import { xpathGetString, xpathGetElements } from './xpath';
@@ -1496,6 +1496,15 @@ export class AnalyzeRule {
       [BOOK_FIELDS_KEY]: this.env.bookData ?? {},
       [CHAPTER_FIELDS_KEY]: this.env.chapterData ?? {},
       [RSS_FIELDS_KEY]: this.env.rssData ?? {},
+      // worker 规则桥预置内容（RULE_CONTENT_KEY 注释）：上游 `java.getElements()` 无 mContent
+      // 读实例当前 content（AnalyzeRule.kt:895 bindings["java"]=this）；worker 里不预置就恒空。
+      // 只带字符串型（String 包装也算）——元素/数组型内容走不到这条 RPC 且不可克隆；
+      // 空串不带（worker 侧缺省就是空串）。
+      ...(this.content != null &&
+      (typeof this.content === 'string' || this.content instanceof String) &&
+      String(this.content) !== ''
+        ? { [RULE_CONTENT_KEY]: String(this.content) }
+        : {}),
       title: (this.env.chapterData?.['title'] as string | undefined) ?? undefined,
       nextChapterUrl: (this.env.variables.get('nextChapterUrl') as string | undefined) || undefined,
       fromBookInfo: this.env.fromBookInfo ?? false,

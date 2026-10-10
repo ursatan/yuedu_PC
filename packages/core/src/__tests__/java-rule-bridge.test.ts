@@ -348,3 +348,53 @@ test('#109：`java.getString(rule)`（无第二参）仍走宿主 evalRule —�
   // contextValue 由求值器内部提供（= 当前 `$` 绑定），不是可注入项
   assert.equal(seen[0]?.[1], 'DOC');
 });
+
+/**
+ * `#380`（2026-10-10）：worker 规则桥缺「预置内容」——整类缺陷。
+ *
+ * 上游语义：`bindings["java"] = this`（AnalyzeRule.kt:895）⇒ 脚本里
+ * `java.getElements(rule)`（不带 mContent）读**实例当前 content**
+ * （引擎跑 `@js:` 正文/目录规则前已 `setContent` 章节页）。
+ * 本仓 worker 侧 `ruleState.content` 只有脚本显式 `java.setContent` 才有值，
+ * 不调 setContent 的脚本在**空内容**上求值 ⇒ 恒空。
+ * 实测：书院发现页「🎨包子漫画（优）」（bzmgcn/baozimhcn 同一份规则）
+ * `java.getElements('class.comic-contain@amp-img')` + `x.attr('data-src')` ⇒ 正文 0 段
+ * （HTTP 200、title 正常、对照纯 CSS 的 bzmanga 源 17 段正常）。
+ * 修法：`AnalyzeRule.bindings()` 把字符串型 content 挂 `__yueduRuleContent` 随绑定下发，
+ * worker `handle()` 弹出预置进 `ruleState.content`（单实现，L1 无此问题）。
+ */
+test('#380：worker 路径下 java.getElements（不先 setContent）读实例预置内容', async () => {
+  const { pool, st } = countingPool(createWorkerSandboxPool({ size: 1 }));
+  const variables = createVariableStore();
+  const javaExtra: Record<string, unknown> = {};
+  const ev = createHybridJsEvaluator({
+    variables,
+    javaExtra,
+    pool,
+    ruleBridge: makeRuleBridge(variables),
+    http: async () => ({ status: 200, headers: {}, body: 'x' }),
+  });
+  const env = { variables, javaExtra, jsEval: ev, jsEvalSync: ev, sourceFields: { name: 't' } };
+  const ar = new AnalyzeRule(env as never);
+  try {
+    ar.setContent(
+      '<ul class="comic-contain">' +
+        '<amp-img data-src="https://cdn/1.jpg"></amp-img>' +
+        '<amp-img data-src="https://cdn/2.jpg"></amp-img>' +
+        '</ul>',
+    );
+    // 包子漫画系正文的同构脚本：不调 setContent，直接 getElements + attr
+    const out = await ar.getString(
+      '@js: let n = java.getElements("class.comic-contain@amp-img"); ' +
+        'let c = []; Array.from(n).forEach(function(x){ c.push(x.attr("data-src")); }); c.join("|")',
+    );
+    assert.equal(
+      String(out),
+      'https://cdn/1.jpg|https://cdn/2.jpg',
+      `预置内容必须生效（旧实现在空内容上求值 ⇒ 恒空），实际：${String(out)}`,
+    );
+    assert.ok(st.evals > 0, '必须真的走 worker（若为 0 说明仍在 L1，测不到预置通路）');
+  } finally {
+    await destroyPool(pool);
+  }
+});

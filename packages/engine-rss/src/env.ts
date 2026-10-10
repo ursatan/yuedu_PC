@@ -34,6 +34,8 @@ import {
   makeRuleBridge,
   /** `#314`：`BaseSource` 登录信息族（BookSource 与 RssSource **共用**）的唯一实现 */
   makeSourceLoginStub,
+  // `#331`：source.putConcurrent → 运行期改限频（上游 updateConcurrentRate 同名语义）
+  updateConcurrentRate,
 } from '@yuedu/core';
 import type { RssSourceRule } from './model/rss-source';
 
@@ -153,6 +155,12 @@ export function makeRssSourceStub(
     putVariable: (v: unknown) => ctx.variables.set('sourceVariable', String(v ?? '')),
     getHeaderMap: () => sourceHeaders(),
     getComment: () => rule.sourceComment ?? '',
+    // ⚙️ `#331`：`putConcurrent(value)` 上游 = `updateConcurrentRate(getKey(), value)`
+    // （BaseSource.kt:401 → ConcurrentRateLimiter）——运行期改限频，RssSource 与 BookSource 同能力。
+    putConcurrent: (v: unknown) => {
+      updateConcurrentRate(ctx.sourceId, v);
+      return true;
+    },
     /** Legado `BaseSource.hasLogin()`：`loginUrl` / `loginUi` 有其一即为「可登录源」 */
     hasLogin: () => !!String(rule.loginUrl ?? '').trim() || !!String(rule.loginUi ?? '').trim(),
   };

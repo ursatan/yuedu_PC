@@ -812,6 +812,7 @@ export {
   parseConcurrentRate,
   acquireConcurrentSlot,
   setConcurrentRate,
+  updateConcurrentRate,
   concurrentRateState,
   concurrentRateSnapshot,
   resetConcurrentRate,

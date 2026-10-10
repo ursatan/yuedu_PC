@@ -70,6 +70,8 @@ import {
   MEDIA_EXT_RE,
   /** `#374`：候选直链先反向转义（`https:\/\/` → `https://`）再判扩展名 */
   unescapeJsUrl,
+  /** `#331`：source.putConcurrent → 运行期改限频（上游 updateConcurrentRate 同名语义） */
+  updateConcurrentRate,
   /** `#315`：登录执行流程共享件（早退 / 表单闸门 / 拼脚本 / 错误定性 —— 判据唯一实现） */
   loginPlanEarlyResult,
   loginFormGate,
@@ -297,7 +299,12 @@ function makeSourceStub(
     // 源脚本调用它们是为了让 **App 清缓存/改并发**；这里给无害桩，避免 `is not a function` 打挂整条规则。
     refreshExplore: () => true,
     refreshJSLib: () => true,
-    putConcurrent: () => true,
+    // ⚙️ `#331`：`putConcurrent(value)` 上游 = `updateConcurrentRate(getKey(), value)`（BaseSource.kt:401）
+    // —— 真实现不是桩：改源限频（记录表 keyed by sourceId，闸门 tryAcquire 优先用 rec.spec）。
+    putConcurrent: (v: unknown) => {
+      updateConcurrentRate(ctx.sourceId, v);
+      return true;
+    },
     hasLogin: () => !!String(rule.loginUrl ?? '').trim() || !!String(rule.loginUi ?? '').trim(),
   };
 }

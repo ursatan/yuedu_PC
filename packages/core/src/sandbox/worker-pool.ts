@@ -464,7 +464,9 @@ function __yueduPrepareBindings(b) {
       // App 端 UI/调度动作（服务端无害桩，避免 is not a function 打挂规则）
       refreshExplore: () => true,
       refreshJSLib: () => true,
-      putConcurrent: () => true,
+      // ⚙️ #331：putConcurrent 上游 = updateConcurrentRate(getKey(), v)（运行期改限频）——
+      // 经 sourceCall RPC 回宿主，落到引擎 source 桩的 putConcurrent（BaseSource.kt:401 语义）。
+      putConcurrent: (v) => call('putConcurrent', [v]),
     });
   }
   if (out.__yueduInfoMapEntries) {
@@ -614,6 +616,12 @@ function __yueduSendable(v) {
 
 async function handle(msg) {
   const { id, code, bindings = {}, hoistFns = [], hoistVars = [] } = msg;
+  // 规则桥预置内容（见 core selector/types.ts 的 RULE_CONTENT_KEY 注释）：
+  // 上游 java.getElements() 无 mContent 读 AnalyzeRule 实例当前 content；
+  // 宿主把当前 content 挂在 __yueduRuleContent 里随 bindings 送来 —— 在这里弹出，
+  // 既是 ruleState.content 的初始值，也避免它泄漏成脚本可见的全局。
+  var __ruleContentPreset = typeof bindings.__yueduRuleContent === 'string' ? bindings.__yueduRuleContent : '';
+  if (bindings.__yueduRuleContent !== undefined) delete bindings.__yueduRuleContent;
   // 每次调用独立的变量 / cookie 内存（put 后同脚本内 get 可见）
   // ⚠️ cache **不在这里**：它必须跨调用存活（详见下面 cache 代理的注释），一律经 RPC 回宿主。
   const localVars = new Map();
@@ -626,7 +634,7 @@ async function handle(msg) {
    *   'java.setContent(cache.get('x')); java.getElements('$.data[*]')'
    * —— 第二步不带 mContent，必须能读到第一步设的内容（否则目录恒 0 章，见 #108）。
    */
-  const ruleState = { content: '' };
+  const ruleState = { content: __ruleContentPreset };
   const java = new Proxy(
     {
       log: (...a) => console.log('[sandbox-js]', ...a),

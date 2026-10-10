@@ -21,13 +21,12 @@
  *   （facade `makeContext`，见 `#321` 提交说明），三引擎 + worker `java.ajax` 全覆盖。
  *
  * ## 本仓的取舍（留痕，不静默）
+ * - **`source.putConcurrent(v)` 已实现**（`#331`）：上游语义 = `updateConcurrentRate(getKey(), v)`
+ *   （BaseSource.kt:401 → ConcurrentRateLimiter.kt:16-44，**改限频**，与 callBackJs 无关——
+ *   backlog 旧注「书架刷新事件」是误记）。本仓接线：legado/rss 两引擎的 source 桩与
+ *   worker 的 sourceCall 全部落到 `updateConcurrentRate(ctx.sourceId, v)`；生效机制见
+ *   `updateConcurrentRate` 注释（记录表 keyed by sourceId，tryAcquire 优先用 rec.spec）。
  * - **L1 同步路径（curl）不生效**：L1 是同步语义，等待会阻塞整个事件循环（本仓 L1 已有
- *   `syncBudget` 护栏说明该路径的阻塞代价）。生产主路径是 worker（worker 的 `java.ajax`
- *   经 `hostRpc('http')` 走 `ctx.http` ⇒ **被包闸覆盖**）。缺口登记在
- *   `docs/live/capability-inventory.md`。
- * - **`source.putConcurrent(v)` 脚本 API 未实现**：上游用它跑 callBackJs 书架刷新事件
- *   （语料 2 例：furrynovel 两源），本仓不触发 callBackJs 书架事件 ⇒ 无生效路径；
- *   缺口另立挂账编号（见 backlog）。
  *
  * ## 并发正确性（JS 与 JVM 的差异）
  * 判定+计数必须**原子**：JS 在 `await` 点会让出，若「读 frequency → 判断 → 写 frequency」
@@ -138,6 +137,45 @@ export function setConcurrentRate(key: string, rate: unknown): void {
 export function concurrentRateState(key: string): { time: number; frequency: number; spec: ConcurrentRateSpec } | null {
   const rec = recordMap.get(key);
   return rec ? { time: rec.time, frequency: rec.frequency, spec: { ...rec.spec } } : null;
+}
+
+/**
+ * `#331` 运行期改限频 —— 对齐上游 `ConcurrentRateLimiter.updateConcurrentRate`
+ * （ConcurrentRateLimiter.kt:16-44，`source.putConcurrent(value)` 的唯一落点）：
+ *  · `a/b` 形态：accessLimit=a、interval=b（任一 ≤0 视为解析失败）；
+ *  · 纯数字 n>0：accessLimit=1、interval=n；
+ *  · **解析失败 ⇒ 记录原样保留**（上游 catch NumberFormatException → record）；
+ *  · 成功 ⇒ 新规格，但 **time / frequency 原样继承**（上游 record?.time ?: now、record?.frequency ?: 0）
+ *    —— 改限频不该顺手把「本窗口已发出的请求」计数清零，否则会瞬间超发。
+ * 与 `setConcurrentRate`（测试/诊断用，重置窗口）语义不同，别混用。
+ */
+export function updateConcurrentRate(key: string, value: unknown): boolean {
+  if (!key) return false;
+  const s = typeof value === 'string' ? value.trim() : value == null ? '' : String(value);
+  let spec: ConcurrentRateSpec | null = null;
+  if (s) {
+    const slash = s.indexOf('/');
+    try {
+      if (slash > 0) {
+        const accessLimit = Number.parseInt(s.slice(0, slash), 10);
+        const interval = Number.parseInt(s.slice(slash + 1), 10);
+        if (accessLimit > 0 && interval > 0) spec = { accessLimit, interval };
+      } else {
+        const interval = Number.parseInt(s, 10);
+        if (interval > 0) spec = { accessLimit: 1, interval };
+      }
+    } catch {
+      spec = null;
+    }
+  }
+  if (!spec) return false; // 上游：解析失败 → record 原样保留
+  const rec = recordMap.get(key);
+  if (rec) {
+    rec.spec = spec;
+  } else {
+    recordMap.set(key, { time: Date.now(), frequency: 0, spec });
+  }
+  return true;
 }
 
 /**
