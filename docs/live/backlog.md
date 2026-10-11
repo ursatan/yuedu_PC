@@ -82,19 +82,18 @@
 | **`#320`~`#328`** | 已结案/定案（判例 3 · 引擎修 3 · 暂不做 1）⇒ 见 done-index §L/§M | ✅ 10-07/08 |
 | **`#331`** | `source.putConcurrent(v)` = `updateConcurrentRate`（运行期改限频，BaseSource.kt:401）；core 新增 + 两引擎桩 + worker RPC 接线 | ✅ 本轮 |
 | **`#332`** | 双栈 DNS + IPv6 黑洞 ⇒ Happy Eyeballs「四地址整体等 10s」：修 core `net-agent.ts` 默认 dispatcher `Agent({autoSelectFamily:false})`，加载即装；锁 2/2 | ✅ |
-| **`#333`~`#347`**（除 `#342`） | 已交付归档（jsoup 仿真 · 4xx 闸门 · jsLib 三形态 · RSS 媒体 · lofter 登录框 · 页内导航 · 判例）⇒ 见 done-index §M/§N | ✅ 10-08 |
+| **`#333`~`#347`**（除 `#342`） | 已归档（jsoup 仿真 · 4xx 闸门 · jsLib 三形态 · RSS 媒体 · lofter 登录 · 页内导航 · 判例）⇒ §M/§N | ✅ |
 | **`#342`** | 苹果MCS·影视小说聚合正文「暂无播放源」—— 取证 ruleContent/播放源解析 | ✅ 由 **`#360`** 结案 |
-| **`#348`~`#353`** | 已交付归档（凹凸吧自错 · 撤 `#345` · 桥回路 · 导入预览 · m3u8 嗅探）⇒ 见 done-index §N/§O | ✅ 10-08 |
+| **`#348`~`#353`** | 已归档（凹凸吧自错 · 撤 `#345` · 桥回路 · 导入预览 · m3u8 嗅探）⇒ §N/§O | ✅ |
 | **`#354`** | **qyyuapi 五源能力缺口**（引擎面 `#381`~`#383`）：「登录页选线路 → 返回刷新分类」+ 登录界面按 `loginUi` 重排 + `action:browser` 自动开窗 ⇒ 见 done-index §AG/§AG·补 | ✅ |
-| **`#355`~`#378`** | 已交付归档（嗅探 dock · RSS 直达 · AGE Referer · 源变量 UI · `java.connect` 等 8 件 · 浮层视口桥 · LIVE 整表 · AIA 追链 · proxy 4xx 透传）⇒ 见 done-index §O~§U / logs 第 4 册 | ✅ 10-08/09 |
-| **`#387`~`#390`** | RSS 登录「要浏览器」通道 · `java.get/post/head` 不跟随重定向 · `@js:` 段 `{{}}` 拼值 · 登录 ✓ 成功关窗 · worker java 桩去重 ⇒ §AH/§AI | ✅ |
+| **`#355`~`#378`** | 已归档（嗅探 dock · RSS 直达 · AGE Referer · 源变量 UI · `java.connect` 8 件 · 视口桥 · LIVE 整表 · AIA · proxy 4xx）⇒ §O~§U | ✅ |
+| **`#387`~`#390`** | RSS 登录要浏览器 · `java.get/post/head` 不跟随重定向 · `@js:` 段 `{{}}` 拼值 · 登录 ✓ 关窗 · worker java 桩去重 ⇒ §AH/§AI | ✅ |
 | **`#391`~`#393`** | 页内 target 放行（选集就地换集）· 应用内浏览器 + 导入宿主搬出门控 · `browserKind` 分两通道 ⇒ §AJ | ✅ |
-| **`#394`~`#395`** | 解析云二级解析（AGE jx 播放页 → `/api/media-resolve` 提真直链；core `MEDIA_KEY_RE`/门槛补 .js/.css 刀）· LIVE 桥可见性过滤（只嗅当前线路、切线路按序追加）⇒ §AK | ✅ |
-| **`#396`~`#398`** | LIVE 桥改「当前 tab 替换」语义（不追加）· 登录动作按钮不误报成功（`wroteLoginState` delta）· {{}} 对齐上游 getElements 不替换 + Rhino 无 let-TDZ 窄改写 ⇒ §AL | ✅ |
-| **`#399`** | **RSS 阅读模式**：卡片点击直达、**关闭回列表（去详情页中间态）** + 按类型精简工具栏（隐藏书籍/漫画专属） | 🔧 本轮 |
-| **`#400`** | **RSS 启动页/登录页 + 18AV**：`hexDecodeToString` 判据统一（worker 静默→抛错，对齐 L1/上游）✅；**剩余** = `startHtml` 启动页渲染（引擎未实现，engine.ts:19 标 UNSUPPORTED）+ 登录页加载 + 18AV 真机取证 | 🔧 部分 |
-| **`#401`** | 嗅探列表上限 **60 → 999**（`html-shell.ts` LIVE 桥；200+ 集源被截断） | 🔧 本轮 |
-| **`#402`** | 阅读界面移除 **半透明浮动进度条**（`.rd-floatbar`；页眉已覆盖章节/进度） | 🔧 本轮 |
+| **`#394`~`#395`** | 解析云二级解析（`/api/media-resolve`）· LIVE 桥可见性过滤 ⇒ §AK | ✅ |
+| **`#396`~`#398`** | LIVE 桥替换语义 · 登录 `wroteLoginState` · `{{}}` getElements + Rhino let-TDZ ⇒ §AL | ✅ |
+| **`#399`** | **RSS 阅读模式**：卡片直达、关闭回列表（去详情页中间态）+ 按类型精简工具栏 | 🔧 本轮 |
+| **`#400`** | **RSS 启动页/登录页 + 18AV**：`hexDecodeToString` 判据统一（worker 静默→抛错）✅；剩余 = `startHtml` 启动页渲染 + 登录页加载 + 18AV 取证 | 🔧 部分 |
+| **`#401`/`#402`** | 嗅探上限 60→999（`html-shell.ts` LIVE 桥）· 移除阅读器半透明浮动进度条 `.rd-floatbar` | 🔧 本轮 |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
@@ -116,8 +115,9 @@
 
 ## 8. 下一批顺序
 
-→ **10-10 拍板**：`#151`/`#316`/`#385` 结案 · `#332` ✅ 用户侧已修（引擎自带加固 dispatcher）· `#383` ✅。
-> ★ Trae 接手部分任务（10-10）：流程/清单见 [handoff-trae](handoff-trae-2026-10-10.md)；编号纪律不变。
+→ **10-10 拍板**：`#151`/`#316`/`#385` 结案 · `#332` ✅ 用户侧已修 · `#383` ✅。
+> ★ Trae 接手（10-10）：流程见 [handoff-trae](handoff-trae-2026-10-10.md)；编号纪律不变。
+→ **10-11 Trae 交接**：`#399`/`#401`/`#402` ✅ · `#400` 部分（hex 判据统一 ✅，余 `startHtml`/登录页/18AV 取证）。改 core ⇒ **重启 3000**。
 
 ---
 
