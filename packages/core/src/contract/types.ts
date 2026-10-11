@@ -18,7 +18,22 @@ export type EngineAction =
   | 'detail' // 详情（书籍信息 / 目录 / 影视详情）
   | 'content' // 正文
   | 'play' // 播放地址解析
+  | 'start' // `#404` RSS 启动页（startHtml，webView 型源）
   | 'login'; // 源登录（loginUrl / loginUi）
+
+/**
+ * `#404` **RSS 启动页**（`startHtml`）求值结果。
+ *
+ * 上游 `RssViewModel.launchRssWithHtml:82-106`：`startHtml` 是 `@js:`/`<js>` 时先用 Rhino
+ * 求值、否则取字面量；结果**非空** ⇒ `RssFragment.openRss:198-211` 直接进
+ * `ReadRssActivity` 的 WebView（**替换**分类列表页，非叠加）。`startStyle` 追加进 `<head>`、
+ * `startJs` 作为页面脚本执行。`html` 为空串 = 源没有启动页（或条件未满足）⇒ 前端走常规列表。
+ */
+export interface UnifiedStartResult {
+  html: string;
+  style?: string;
+  js?: string;
+}
 
 /** 管道阶段 —— 出错时用来定位「死在哪一步」 */
 export type PipelineStage =

@@ -86,3 +86,18 @@ export function computeWebViewOnly(kind: string, raw: Record<string, unknown>): 
   if (kind !== 'rss') return false;
   return raw['singleUrl'] === true;
 }
+
+/**
+ * `#404` **订阅源有没有「启动页」**（`startHtml`）。
+ *
+ * ## 判据：静态「`raw.startHtml` 非空」—— 对上游「求值后非空」的**近似**
+ * 上游 `RssViewModel.launchRssWithHtml:82-106` 是**求值后**再判空；静态无法预知脚本结果
+ * （18AV 的 startHtml 会按登录态返回空串）。所以：
+ *  · 本判据只用于**前端是否去请求启动页**（有 `startHtml` 才值得调 `/api/run action=start`）；
+ *  · **最终是否真的展示**以引擎 `start` 动作返回的 `html` 是否非空为准（真值源）。
+ * ⚠️ 不要把它当能力门控（源带 `startHtml` 也可能永远返回空）——与 `webViewOnly` 同族注记。
+ */
+export function computeHasStartPage(kind: string, raw: Record<string, unknown>): boolean {
+  if (kind !== 'rss') return false;
+  return Boolean((str(raw, 'startHtml') ?? '').trim());
+}

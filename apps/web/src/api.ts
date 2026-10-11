@@ -47,6 +47,11 @@ export interface SourceInfo {
   /** `#335` **网页型订阅源**（`singleUrl === true`）：点开即网页，发现页应直接开阅读页 */
   webViewOnly?: boolean;
   /**
+   * `#404` **订阅源有「启动页」**（`startHtml` 非空，静态近似）：发现页据此决定是否去调
+   * `action=start` 取启动页 HTML。真值以 `start` 返回的 `html` 是否非空为准。
+   */
+  hasStartPage?: boolean;
+  /**
    * `#307` **源图标 URL**（服务端 `publicSource` 取上游 `RssSource.sourceIcon`；
    * 书源没有图标字段 ⇒ 恒空）。前端「有就显示、加载失败或为空回落首字母头像」。
    */

@@ -54,7 +54,7 @@ import {
 import { createLayeredRenderer } from './renderer';
 import { SourceOverlay } from './source-overlay';
 // `#310` 能力事实（hasSearch / hasExplore）—— 抽成纯函数以便单测（见 src/source-caps.ts）
-import { computeHasSearch, computeHasExplore, computeWebViewOnly } from './source-caps';
+import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStartPage } from './source-caps';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
 import { resolveWebDist, staticCacheControl } from './web-dist';
 import { isHlsPlaylist, rewriteHlsPlaylist } from './hls';
@@ -417,6 +417,12 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
      * 发现页应对它「点源 ⇒ 直接打开阅读页」（判据唯一实现见 `source-caps.ts`）。
      */
     webViewOnly: computeWebViewOnly(s.kind, raw),
+    /**
+     * `#404` **订阅源有「启动页」**（`startHtml` 非空）—— 发现页据此决定是否去调
+     * `action=start` 取启动页 HTML。判据唯一实现见 `source-caps.ts`（静态近似，
+     * 真值以 `start` 返回的 `html` 是否非空为准）。
+     */
+    hasStartPage: computeHasStartPage(s.kind, raw),
     /**
      * `#237` **源类型**（文本 / 音频 / 图片 / 文件 / 视频）—— 发现页与规则工坊的筛选下拉要用。
      *

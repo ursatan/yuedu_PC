@@ -427,6 +427,34 @@ export function buildNavBridge(): string {
 }
 
 /**
+ * `#404` **RSS 启动页的 `java` 桥垫片**。
+ *
+ * 启动页源脚本（`startJs`）用 `java.open('sort', <分类 JSON>)` 切分类、`java.base64Encode`
+ * 拼 `data:` 分类 URL、`java.toast/longToast` 提示（18AV 实证）。iframe 是 opaque origin
+ * （`sandbox` 无 `allow-same-origin`）⇒ 父页读不到内部、同步 `java.ajax` 也拿不回值 ⇒
+ * 一律 `postMessage({yueduStartJava:{m,args}})` 交宿主处理（与 `yueduNav` 同型号）。
+ * 只垫**启动页需要**的几项；正文页不注入它。
+ * ⚠️ 生成的脚本文本里不能出现反引号（srcdoc 拼接纪律）。
+ */
+export function buildStartPageJavaShim(): string {
+  const F = [
+    '(function(){',
+    "function post(m,a){try{parent.postMessage({yueduStartJava:{m:m,args:a}},'*');}catch(e){}}",
+    "function b64(s){try{return btoa(unescape(encodeURIComponent(String(s==null?'':s))));}catch(e){return '';}}",
+    "function unb64(s){try{return decodeURIComponent(escape(atob(String(s==null?'':s))));}catch(e){return '';}}",
+    'window.java={',
+    "open:function(t,p){post('open',[String(t==null?'':t),String(p==null?'':p)]);},",
+    'base64Encode:b64,base64Decode:unb64,',
+    "toast:function(m){post('toast',[String(m==null?'':m),false]);},",
+    "longToast:function(m){post('toast',[String(m==null?'':m),true]);},",
+    "getWebViewUA:function(){return navigator.userAgent;}",
+    '};',
+    '})();',
+  ];
+  return F.join('');
+}
+
+/**
  * `#376` **LIVE 媒体观察桥**：把 iframe 内**实际挂载**的媒体地址报给父页。
  *
  * ## 为什么必须存在
@@ -733,6 +761,13 @@ export interface HtmlShellOpts {
   origin?: string;
   /** hls.js 构建产物地址（vite `?url`，形如 /assets/hls.min-<hash>.js） */
   hlsAssetUrl?: string;
+  /**
+   * `#404` 追加注入到 `<head>` 末尾的片段（**RSS 启动页**用：`startStyle` + `java` 桥垫片）。
+   * 普通正文不传 ⇒ 行为不变。
+   */
+  extraHead?: string;
+  /** `#404` 追加注入到 `</body>` 前的片段（**RSS 启动页**用：`startJs`）。普通正文不传。 */
+  extraBody?: string;
 }
 
 /**
@@ -768,14 +803,15 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   // hls.js：正文脚本调用 Hls API 但没自带库 ⇒ 注入静态资产（绝对地址，理由见文件头）
   const hlsUrl = opts.hlsAssetUrl ?? '';
   const HLS = origin && hlsUrl && bodyUsesHls(raw) && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
-  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + LAYERVP + LIVE + HLS + RES + NET;
+  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + LAYERVP + LIVE + HLS + RES + NET + (opts.extraHead ?? '');
+  const tailInject = (opts.extraBody ?? '') + REPORT;
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后
     const withHead = hasHead
       ? raw.replace(/<head([^>]*)>/i, '<head$1>' + headInject)
       : raw.replace(/<html([^>]*)>/i, '<html$1><head>' + headInject + '</head>');
     // 回报脚本插在 body 闭合前；没有就追加到末尾
-    return /<\/body>/i.test(withHead) ? withHead.replace(/<\/body>/i, REPORT + '</body>') : withHead + REPORT;
+    return /<\/body>/i.test(withHead) ? withHead.replace(/<\/body>/i, tailInject + '</body>') : withHead + tailInject;
   }
-  return '<!doctype html><html><head>' + headInject + '</head><body>' + raw + REPORT + '</body></html>';
+  return '<!doctype html><html><head>' + headInject + '</head><body>' + raw + tailInject + '</body></html>';
 }

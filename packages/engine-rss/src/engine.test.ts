@@ -212,8 +212,8 @@ test('content：无内嵌正文且无 ruleContent → 显式 UNSUPPORTED（不�
  * 且本仓 RSS 语料 31 源里 9 个有 loginUrl、7 个有 loginUi ⇒ 用户报的「引擎 rss 不支持登录」
  * 是**整块能力缺失**。现在补上 login（`play` 仍不做 —— 订阅源没有播放语义）。
  */
-test('engine capabilities：含 login（订阅源登录是一等功能），仍不含 play', () => {
-  assert.deepEqual([...engine.capabilities].sort(), ['category', 'content', 'detail', 'home', 'login', 'search']);
+test('engine capabilities：含 login（订阅源登录是一等功能）+ start（`#404` 启动页），仍不含 play', () => {
+  assert.deepEqual([...engine.capabilities].sort(), ['category', 'content', 'detail', 'home', 'login', 'search', 'start']);
 });
 
 // ---------------------------------------------------------------------------

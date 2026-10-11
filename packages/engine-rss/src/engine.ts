@@ -46,6 +46,7 @@ import {
   type UnifiedListResult,
   type UnifiedDetail,
   type UnifiedContent,
+  type UnifiedStartResult,
   type UnifiedItem,
   type UnifiedChapter,
   type UnifiedLoginResult,
@@ -148,7 +149,7 @@ function harvestCookies(ctx: EngineContext, resp: { headers: Record<string, stri
 export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   readonly kind = ENGINE;
   readonly version = '0.1.0';
-  readonly capabilities: EngineAction[] = ['home', 'category', 'search', 'detail', 'content', 'login'];
+  readonly capabilities: EngineAction[] = ['home', 'category', 'search', 'detail', 'content', 'start', 'login'];
 
   detect(raw: unknown): boolean {
     return detectRssSource(raw);
@@ -495,6 +496,56 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       page: { page: 1, pageCount: 1, total: 0, hasMore: false },
       filters: [{ name: '分类', key: 'explore', options: sorts.map((s) => ({ name: s.name, value: s.url })) }],
     };
+  }
+
+  /**
+   * `#404` **RSS 启动页**（`startHtml`）—— webView 型订阅源的入口页。
+   *
+   * 上游：`RssViewModel.launchRssWithHtml:82-106`（`@js:`/`<js>` 用 Rhino 求值，否则取字面量）
+   * ⇒ 结果非空则 `RssFragment.openRss:198-211` **直接进 `ReadRssActivity` 的 WebView**
+   * （**替换**分类列表页，非叠加）；`startStyle` 追加进 `<head>`、`startJs` 作为页面脚本
+   * （`RssViewModel.loadStartHtml:292-318`）。
+   *
+   * 返回 `html` 为空串 = 「没有启动页」——源没配，或脚本按登录态返回空
+   * （如 18AV：`source.getLoginInfoMap()['启动页'] != '✅'` 即返回空）⇒ 前端走常规分类列表。
+   */
+  async start(rule: RssSourceRule, _req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedStartResult> {
+    await this.prepare(rule, ctx);
+    const env = makeRssEnv(ctx, rule, rule.sourceUrl);
+    const html = await this.evalStartField(rule.raw.startHtml, env, rule);
+    if (!html.trim()) return { html: '' };
+    const style = await this.evalStartField(rule.raw.startStyle, env, rule);
+    const js = await this.evalStartField(rule.raw.startJs, env, rule);
+    return { html, ...(style.trim() ? { style } : {}), ...(js.trim() ? { js } : {}) };
+  }
+
+  /**
+   * 启动页字段求值：`@js:`/`<js>` ⇒ 求值；否则**字面量**（对齐上游 `launchRssWithHtml`）。
+   * 脚本失败**不抛**（启动页是可选增强）—— `warnOnce` 留痕后按空处理（铁律 3：兜底必须留痕）。
+   */
+  private async evalStartField(
+    rawField: string | null | undefined,
+    env: ReturnType<typeof makeRssEnv>,
+    rule: RssSourceRule,
+  ): Promise<string> {
+    const s = String(rawField ?? '');
+    if (!s.trim()) return '';
+    const script = rssSortScript(s);
+    if (!script) return s; // 字面量 HTML / CSS / JS
+    try {
+      const r = await env.jsEval(script, {
+        source: env.sourceData ?? {},
+        baseUrl: rule.sourceUrl,
+        result: '',
+        page: 1,
+        key: '',
+      });
+      return r == null ? '' : String(r);
+    } catch (e) {
+      warnOnce(`start:${rule.sourceUrl}`,
+        `源 ${rule.sourceName || rule.sourceUrl} 启动页脚本执行失败，按无启动页处理：${e instanceof Error ? e.message : String(e)}`);
+      return '';
+    }
   }
 
   async category(rule: RssSourceRule, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {

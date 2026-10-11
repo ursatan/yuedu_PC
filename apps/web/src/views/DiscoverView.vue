@@ -15,6 +15,8 @@ import FilterDropdown from '../components/FilterDropdown.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 // `#310` 门控判据唯一实现（与源管理页/聚合搜索/换源搜索同一份，见 utils/source-gate.ts）
 import { searchUsable, isWebViewOnly } from '../utils/source-gate';
+// `#404` RSS 启动页（startHtml）—— 复用正文同一套 HTML 壳（buildHtmlDoc）+ 启动页 java 垫片
+import { buildHtmlDoc, buildStartPageJavaShim, serverOriginOf } from '../utils/html-shell';
 // `#287` 搜索浮层（与源管理共用同一组件；范围 = 当前选中的源）
 import SourceSearchDialog from '../components/SourceSearchDialog.vue';
 // 源分组语义的唯一实现（与 stores/sources.ts、views/WorkshopView.vue 共用一份）
@@ -24,6 +26,8 @@ import { matchSourceQuery, SOURCE_QUERY_PLACEHOLDER } from '../utils/source-quer
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
 import { itemAuthor, itemIdentity, itemLastChapter } from '../utils/list-item';
+// `#404` 启动页 java 垫片回传的 toast（源脚本我写的提示）走全局 toast
+import { toast } from '../toast';
 
 const route = useRoute();
 const router = useRouter();
@@ -34,6 +38,51 @@ const vod = useVodStore();
 
 const kind = computed(() => ((route.meta.kinds as string[]) ?? ['legado'])[0]!);
 const b = computed(() => disc.bucket(kind.value));
+/**
+ * `#404` **RSS 启动页 srcdoc**：复用正文同一套壳（`buildHtmlDoc`）——
+ *  · `startStyle` + `java` 垫片注入 `<head>` 末尾（脚本要 `java.open/base64Encode/toast`）；
+ *  · `startJs` 注入 `</body>` 前。
+ * 非启动页源 ⇒ 空串（模板不渲染该 iframe）。
+ */
+const startDoc = computed(() => {
+  const sp = b.value.startPage;
+  if (!sp) return '';
+  const extraHead = (sp.style ? '<style>' + sp.style + '</style>' : '') +
+    '<script>' + buildStartPageJavaShim() + '<\/script>';
+  const extraBody = sp.js ? '<script>' + sp.js + '<\/script>' : '';
+  return buildHtmlDoc(sp.html, {
+    base: sp.baseUrl || undefined,
+    sid: b.value.sourceId,
+    origin: serverOriginOf(),
+    extraHead,
+    extraBody,
+  });
+});
+/**
+ * `#404` 启动页内 `java.*` 桥的宿主消费（`buildStartPageJavaShim` 发 `{yueduStartJava}`）。
+ * 目前只处理 18AV 类源用到的两项：`open('sort', <分类JSON>)` 与 `toast`。
+ */
+function onStartJavaMessage(e: MessageEvent): void {
+  const msg = (e.data as { yueduStartJava?: { m?: unknown; args?: unknown[] } } | null)?.yueduStartJava;
+  if (!msg) return;
+  const m = String(msg.m ?? '');
+  const args = Array.isArray(msg.args) ? msg.args : [];
+  if (m === 'open') {
+    const type = String(args[0] ?? '');
+    const payload = String(args[1] ?? '');
+    if (type === 'sort') {
+      try {
+        disc.openSortCategories(kind.value, JSON.parse(payload) as Record<string, string>);
+      } catch (err) {
+        toast(`启动页分类数据无法解析：${err instanceof Error ? err.message : String(err)}`, 'warn');
+      }
+    } else if (type === 'login') {
+      loginOpen.value = true;
+    }
+  } else if (m === 'toast') {
+    toast(String(args[0] ?? ''), args[1] ? 'info' : 'info');
+  }
+}
 /**
  * `#239` 把当前 kind 报给 store —— 影院不显示源类型筛选时，store 据此**清掉**已选的值
  * （否则会带着一个看不见却仍生效的条件把列表筛成 0 条，见 store 里 `discKind` 的注释）。
@@ -376,6 +425,17 @@ function pickSource(id: string) {
    */
   const changed = b.value.sourceId !== id;
   if (changed) disc.bucket(kind.value).sourceId = id;
+  /**
+   * `#404` **RSS 启动页**：源配了 `startHtml` ⇒ 先取启动页；非空则**替换**列表
+   * （上游 `RssFragment.openRss:198-211`），空/失败回落常规分类列表。
+   */
+  if (s && s.hasStartPage) {
+    void disc.loadStartPage(kind.value, id, String(s.url ?? '').trim()).then((shown) => {
+      if (!shown) disc.onSourceChange(kind.value);
+    });
+    void refreshLoginPlan();
+    return;
+  }
   if (s && isWebViewOnly(s)) {
     const url = String(s.url ?? '').trim();
     if (url) {
@@ -715,10 +775,13 @@ onMounted(async () => {
     if (entries.some((e) => e.isIntersecting && e.intersectionRatio > 0.05)) void loadNext();
   }, { root: contentScroll.value ?? null, rootMargin: '600px 0px', threshold: [0.05, 0.2] });
   if (sentinel.value) observer.observe(sentinel.value);
+  // `#404` 启动页 java 桥（srcdoc iframe 的 postMessage）
+  window.addEventListener('message', onStartJavaMessage);
 });
 onBeforeUnmount(() => {
   boundScroll?.removeEventListener('scroll', onScroll);
   observer?.disconnect();
+  window.removeEventListener('message', onStartJavaMessage);
 });
 watch(sentinel, (el) => {
   // 先 disconnect 再 observe：哨兵随 `v-if="b.items.length"` 重建，避免旧元素仍被观察
@@ -960,8 +1023,18 @@ watch(
 
       <!-- 内容滚动区：仅此区域滚动，上方源信息/分类/工具条固定 -->
       <div ref="contentScroll" class="content-scroll">
+      <!-- `#404` RSS 启动页（startHtml）：非空时**替换**列表页（上游 RssFragment.openRss:198-211）。
+           沙箱 iframe + srcdoc（与正文同一套壳）；`sandbox` 允许脚本（源 startJs 要靠它工作）。
+           ⚠️ 只给 `allow-scripts`，不给 `allow-same-origin`（保持 opaque origin，同正文沙箱纪律）。 -->
+      <iframe
+        v-if="startDoc"
+        class="rss-start-frame"
+        :srcdoc="startDoc"
+        sandbox="allow-scripts allow-forms allow-popups"
+        referrerpolicy="no-referrer"
+      ></iframe>
       <!-- 内容区：多列海报 -->
-      <div v-if="viewMode === 'grid' && b.items.length" class="poster-grid cinema-grid">
+      <div v-else-if="viewMode === 'grid' && b.items.length" class="poster-grid cinema-grid">
         <!-- `#176`：`:key` 必须是**内容身份**而不是数组下标。下标在切分类时两批数据完全相同
              （0,1,2…），Vue 会认为是「同一批节点」⇒ 只更新属性、不重建 DOM ⇒ 封面 `<img>`
              实例被复用，旧图在新图解码完成前一直留着（用户实测「看到之前图片残留」）。
@@ -1147,6 +1220,8 @@ watch(
 /* 右栏 */
 .right-col { min-width: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
 .content-scroll { flex: 1; min-height: 0; overflow: auto; }
+/* `#404` RSS 启动页 iframe：填满内容区（自身的滚动交给 iframe 内部） */
+.rss-start-frame { width: 100%; height: 100%; min-height: 480px; border: 0; display: block; background: #fff; }
 .right-head { display: flex; align-items: center; gap: 10px; padding: 0 2px 10px; }
 .right-head h3 { margin: 0; font-size: 16px; font-weight: 700; flex: 1; min-width: 0; }
 /* 登录按钮：源名称标签后、分类条上方 */

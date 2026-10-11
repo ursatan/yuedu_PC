@@ -44,6 +44,51 @@ function makeHttp(pages: Record<string, string>, log: Array<{ url: string; heade
 
 const compile = (raw: Partial<RssSourceRaw>) => compileRssSource({ sourceUrl: 'https://api.test', sourceName: '测试源', ...raw } as RssSourceRaw);
 
+// ---------------------------------------------------------------------------
+// `#404` RSS 启动页（startHtml）—— 上游 RssViewModel.launchRssWithHtml / RssFragment.openRss
+// ---------------------------------------------------------------------------
+
+test('#404 start：字面量 startHtml/startStyle/startJs 原样返回', async () => {
+  const engine = new RssEngine();
+  const rule = compile({
+    startHtml: '<html><body>启动页</body></html>',
+    startStyle: 'body{color:red}',
+    startJs: 'console.log(1)',
+  });
+  const r = await engine.start(rule, { action: 'start' }, makeCtx(makeHttp({}, [])));
+  assert.equal(r.html, '<html><body>启动页</body></html>');
+  assert.equal(r.style, 'body{color:red}');
+  assert.equal(r.js, 'console.log(1)');
+});
+
+test('#404 start：@js: startHtml 求值；空串 ⇒ 无启动页（走常规列表）', async () => {
+  const engine = new RssEngine();
+  const dyn = compile({ startHtml: "@js:'<div>动态启动页</div>'" });
+  const r = await engine.start(dyn, { action: 'start' }, makeCtx(makeHttp({}, [])));
+  assert.equal(r.html, '<div>动态启动页</div>');
+  assert.equal(r.style, undefined, '未配 startStyle ⇒ 不下发该字段');
+  assert.equal(r.js, undefined);
+
+  // 18AV 形态：脚本按登录态返回空 ⇒ 上游「无启动页」⇒ 回常规分类列表
+  const empty = compile({ startHtml: "@js:''" });
+  const r2 = await engine.start(empty, { action: 'start' }, makeCtx(makeHttp({}, [])));
+  assert.equal(r2.html, '');
+});
+
+test('#404 start：启动页脚本抛错 ⇒ 按无启动页（不抛，warnOnce 留痕）', async () => {
+  const engine = new RssEngine();
+  const rule = compile({ startHtml: '@js:throw new Error("boom")' });
+  const r = await engine.start(rule, { action: 'start' }, makeCtx(makeHttp({}, [])));
+  assert.equal(r.html, '');
+});
+
+test('#404 start：未配 startHtml ⇒ 空 html（老源零回归）', async () => {
+  const engine = new RssEngine();
+  const rule = compile({});
+  const r = await engine.start(rule, { action: 'start' }, makeCtx(makeHttp({}, [])));
+  assert.equal(r.html, '');
+});
+
 const LIST_HTML = `
 <div class="list">
   <li><a href="/a1" title="第一篇">第一篇</a><span class="date">2026-10-01</span><img src="img/1.jpg"></li>

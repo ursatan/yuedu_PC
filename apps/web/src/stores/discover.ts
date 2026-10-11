@@ -12,6 +12,11 @@ interface DiscState {
   loading: boolean;
   err: string;
   items: Array<Record<string, unknown>>;
+  /**
+   * `#404` **RSS 启动页**（webView 型源的 `startHtml`）—— 非 null 时右栏渲染它而**不是**卡片列表
+   * （上游「启动页非空 ⇒ 替换列表页」）。`null` = 无启动页，走常规分类列表。
+   */
+  startPage: { html: string; style?: string; js?: string; baseUrl: string } | null;
   filters: Array<{
     key: string;
     options: Array<{
@@ -97,7 +102,7 @@ interface DiscState {
 export type { DiscoverViewMode } from '../utils/discover-view-mode';
 
 function blank(): DiscState {
-  return { sourceId: '', loading: false, err: '', items: [], filters: [], hint: '', active: null, loadedAt: 0, page: 1, hasMore: false, nextUrl: '', loadingMore: false, refreshing: false, inputs: {}, seq: 0, ctrl: null, srcQuery: '', srcGroup: '', viewMode: loadViewMode() };
+  return { sourceId: '', loading: false, err: '', items: [], startPage: null, filters: [], hint: '', active: null, loadedAt: 0, page: 1, hasMore: false, nextUrl: '', loadingMore: false, refreshing: false, inputs: {}, seq: 0, ctrl: null, srcQuery: '', srcGroup: '', viewMode: loadViewMode() };
 }
 
 /** 发现页状态：home 拉首页 / category 按筛选组拉分类。按 kind 分桶互不干扰、跨路由保留。 */
@@ -351,9 +356,78 @@ export const useDiscoverStore = defineStore('discover', () => {
     b.active = null;
     b.filters = [];
     b.items = [];
+    b.startPage = null; // `#404` 切源先清启动页（有启动页的源由 pickSource 分支重设）
     b.err = '';
     b.inputs = {}; // 切源/刷新分类：交互输入态重置（Legado 按源独立存 infoMap）
     void load(kind, undefined, { autoPickFirst: true });
+  }
+
+  /**
+   * `#404` 取 RSS 启动页（`startHtml`）并写入本桶状态。
+   *
+   * 上游「`startHtml` 求值非空 ⇒ 直接进 WebView、**替换**分类列表页」（`RssFragment.openRss:198-211`）。
+   * 本仓映射：调 `/api/run action=start`，非空 HTML ⇒ `b.startPage` 置位（右栏渲染它、不拉分类）；
+   * 空 / 失败 ⇒ `startPage=null`（**回落常规分类列表**，零回归）。
+   * ⚠️ 与 `resetToWebOnlyCard` 同款：必须 `++seq` 作废在途 load，否则旧响应会把卡片盖回来。
+   * @returns 是否真的展示了启动页
+   */
+  async function loadStartPage(kind: string, sourceId: string, baseUrl: string): Promise<boolean> {
+    const b = bucket(kind);
+    type StartResp = { html?: unknown; style?: unknown; js?: unknown };
+    let r: StartResp | null = null;
+    try {
+      r = (await runAction(sourceId, 'start', {})) as StartResp;
+    } catch {
+      // 启动页是可选增强：失败按「无启动页」处理（引擎侧已 warnOnce 留痕），不打断发现页
+      r = null;
+    }
+    if (!r || typeof r.html !== 'string' || !r.html.trim()) {
+      b.startPage = null;
+      return false;
+    }
+    const html = r.html;
+    const style = typeof r.style === 'string' && r.style ? r.style : '';
+    const js = typeof r.js === 'string' && r.js ? r.js : '';
+    b.ctrl?.abort();
+    b.ctrl = null;
+    b.seq++; // 作废在途 load/refreshContent（同 resetToWebOnlyCard）
+    b.active = null;
+    b.filters = [];
+    b.items = [];
+    b.err = '';
+    b.hint = '';
+    b.inputs = {};
+    b.loading = false;
+    b.refreshing = false;
+    b.loadingMore = false;
+    b.hasMore = false;
+    b.nextUrl = '';
+    b.page = 1;
+    b.loadedAt = Date.now();
+    b.startPage = { html, ...(style ? { style } : {}), ...(js ? { js } : {}), baseUrl };
+    return true;
+  }
+
+  /**
+   * `#404` 启动页里的 `java.open('sort', <分类 obj>)` —— 离开启动页、按**启动页给定的分类**
+   * 进入列表（上游 `RssFragment` 启动页点分类 ⇒ `RssSortActivity` 带该分类集）。
+   *
+   * `obj` 形如 `{ 分类名: urlOrJournal }`（18AV 的值是 `data:;base64,…` 或普通 URL）。
+   * 解析失败 / 空对象 ⇒ 回落常规 `onSourceChange`（不静默卡在启动页）。
+   */
+  function openSortCategories(kind: string, obj: Record<string, string>) {
+    const entries = Object.entries(obj ?? {}).filter(([k]) => k) as Array<[string, string]>;
+    if (!entries.length) {
+      onSourceChange(kind);
+      return;
+    }
+    const b = bucket(kind);
+    b.startPage = null; // 离开启动页
+    b.filters = [{ key: 'explore', options: entries.map(([name, value]) => ({ name, value: String(value ?? '') })) }];
+    b.active = null;
+    b.items = [];
+    // 选中第一个分类（对齐上游：拿到分类集即展示首个）
+    selectExplore(kind, 'explore', entries[0]![1]);
   }
 
   /**
@@ -381,6 +455,7 @@ export const useDiscoverStore = defineStore('discover', () => {
     b.active = null;
     b.filters = [];
     b.items = [item];
+    b.startPage = null; // `#404` 网页型卡片与启动页互斥
     b.err = '';
     b.hint = '';
     b.inputs = {};
@@ -438,5 +513,5 @@ export const useDiscoverStore = defineStore('discover', () => {
     return discoverableSources(kind);
   }
 
-  return { buckets, bucket, load, loadMore, refreshContent, selectExplore, onSourceChange, resetToWebOnlyCard, reloadCategories, ensureLoaded, sourcesOf, discoverableSources, setInput, setViewMode };
+  return { buckets, bucket, load, loadMore, refreshContent, selectExplore, onSourceChange, resetToWebOnlyCard, loadStartPage, openSortCategories, reloadCategories, ensureLoaded, sourcesOf, discoverableSources, setInput, setViewMode };
 });

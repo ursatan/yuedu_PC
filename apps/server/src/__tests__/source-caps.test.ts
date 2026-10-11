@@ -16,7 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { computeHasSearch, computeHasExplore, computeWebViewOnly } from '../source-caps';
+import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStartPage } from '../source-caps';
 
 /* ------------------------------------------------------------------ hasSearch */
 
@@ -79,4 +79,16 @@ test('webViewOnly【对偶】：非 rss 一律 false，且**不掺** legado 的�
   assert.equal(computeWebViewOnly('maccms', { singleUrl: true }), false);
   // 用户实测的三个源（全版本汇总 / 源仓库 / XH发布页）都是 singleUrl ⇒ 必须判得出
   assert.equal(computeWebViewOnly('rss', { sourceUrl: 'https://legado.erchuang.online/', singleUrl: true }), true);
+});
+
+/* --------------------------------------------------------------- hasStartPage（`#404` */
+
+test('hasStartPage · rss：`startHtml` 非空为真（对偶：空/空白/非 rss 为假）', () => {
+  assert.equal(computeHasStartPage('rss', { startHtml: '<html/>' }), true);
+  assert.equal(computeHasStartPage('rss', { startHtml: "@js:'<div/>'" }), true);
+  assert.equal(computeHasStartPage('rss', { startHtml: '' }), false);
+  assert.equal(computeHasStartPage('rss', { startHtml: '   ' }), false);
+  assert.equal(computeHasStartPage('rss', {}), false);
+  assert.equal(computeHasStartPage('legado', { startHtml: '<html/>' }), false, '书源没有启动页语义');
+  assert.equal(computeHasStartPage('maccms', { startHtml: '<html/>' }), false);
 });
