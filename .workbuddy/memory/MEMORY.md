@@ -46,6 +46,7 @@
 ### 登录 / 浏览器分层（#354/#387~#393）
 - ★★★ 三层判据：classifyLoginUrl → loginPlanEarlyResult（url/config-url 早退 action:browser）→ needBrowserFromError；`BrowserOpenKind`：startBrowser ⇒ show（应用内）、startBrowserAwait/webView/登录页型 ⇒ cookie（真 Chromium——跨域 cookie 取不回服务端，是安全模型不是取舍；内置 iframe 交互（验证码/滑块）可以但 cookie 拿不回）。
 - ★★★ java.get/post/head 不跟随重定向（两通道 noRedirect）；`{{}}` 只在字符串字面量成立、落点在第一次拼值；同一对象字面量同名键后写覆盖（死代码）⇒ 锁走运行时路径。
+- ★★★ **{{}} 替换对齐上游分路径**（#398）：makeUpRule 只在 getString/getStringList/getElement；**getElements 列表规则 Js 段整段不替换**（`{{TD()}}` 按嵌套块跑副作用、值丢弃）。**Rhino fork 无 let-TDZ** ⇒ `let x=x()` 解析 jsLib 全局函数 ⇒ fixRhinoLetSelfRef 窄改写（仅 jsLib 全局名）。登录「真登录」判据 = 引擎 `wroteLoginState`（本次 delta），hasLoginInfo/count 是状态会误报。
 - ★★ 「只改源变量」的按钮 actionOk=true ≠ 真登录；改源变量回写两通路（persist + hub 内存）。
 
 ### 探针 / 环境
