@@ -25,6 +25,22 @@ function isNode(v: unknown): v is Node {
 }
 
 /**
+ * `#403` `{{}}` 占位符内容**是不是一条源规则**（而非 JS 表达式）。
+ *
+ * 逐字对齐上游 `AnalyzeRule.kt:837-842` 的 `isRule()`：
+ *   `@` 开头（JS 首个字符不可能是 `@`，除非装饰器，故规定为规则）/ `$.` / `$[` / `//`。
+ *
+ * 上游在 `makeUpRule` 里据此分流（`AnalyzeRule.kt:795-799`）：是规则 ⇒ `getString(规则)`
+ * （支持 `@@` 前缀、`##` 正则替换、jsonpath）；否则 `evalJS(表达式)`。
+ * 本仓此前**一律 jsEval** ⇒ `{{@@h1@text##\[.*?\]}}` 求值语法错、保留原文，
+ * 残留的 `##` 再被 `splitClean` 的扁平兜底切开 ⇒ 整段 JS 被截断（`Unexpected end of input`，秀人集v26）。
+ */
+function isMakeUpRule(expr: string): boolean {
+  const s = expr.trim();
+  return s.startsWith('@') || s.startsWith('$.') || s.startsWith('$[') || s.startsWith('//');
+}
+
+/**
  * 内容是否该按 **JSON 后端**求值（决定 `detectMode` 的 `isContentJson`，
  * 它一旦为真 ⇒ **任何规则都被当成 JSONPath**，CSS/XPath 规则全数静默返空）。
  *
@@ -1014,7 +1030,14 @@ export class AnalyzeRule {
    * Legado 的 `makeUpRule` 走 `evalJS(expr, result)`（同一条 JS 上下文，bindings 齐全），故此处必须一致。
    */
   private placeEval(running: unknown): (code: string, extra: Record<string, unknown>) => unknown {
-    return (code, extra) => this.env.jsEval(code, { ...this.bindings(running), ...extra });
+    return (code, extra) => {
+      // `#403` 对齐上游 makeUpRule（`AnalyzeRule.kt:795-799` + `isRule:837-842`）：
+      // `{{}}` 内容以 `@` / `$.` / `$[` / `//` 开头 = **源规则**（不是 JS）⇒ 走 getString
+      // （支持 `@@` 前缀、`##` 替换、jsonpath）。旧实现一律 jsEval ⇒ `{{@@h1@text##\[.*?\]}}`
+      // 求值语法错 → 保留原文 → 残留 `##` 被 splitClean 扁平兜底切开 ⇒ JS 截断「Unexpected end of input」。
+      if (isMakeUpRule(code)) return this.getString(code, false);
+      return this.env.jsEval(code, { ...this.bindings(running), ...extra });
+    };
   }
 
   /**
@@ -1030,6 +1053,8 @@ export class AnalyzeRule {
     //    `resolvePlaceholdersSync` 的（`resolvePlaceholdersSync(..., this.placeEvalSync(result), ...)`），
     //    直接抛会逃出它的 try/catch，把「保留原文」变成「整条规则抛错」。
     return (code, extra) => {
+      // `#403` 与异步 `placeEval` 同判据（同一判据只写一处，见 isMakeUpRule）
+      if (isMakeUpRule(code)) return this.syncGetString(code, false);
       if (!fn) throw new Error('同步求值器不可用 —— 占位符保留原文（不静默抹空）');
       return fn(code, { ...this.bindings(running), ...extra });
     };
