@@ -98,7 +98,7 @@
 | **`#405`** | 咚漫发现页：卡片**无封面/塌缩** + 分类加载**全量**(2425)不分页 + 其余分类「无内容」 | ⏳ 待办 |
 | **`#406`** | 快看漫画：目录 **0 章** | ⏳ 待办 |
 | **`#407`** | 漫神 / 永远漫画(优)：正文**只有一章** + 加载**占位图** | ⏳ 待办 |
-| **`#408`** | **18AV WebView 型 RSS 收尾**：`data:;base64,…` 分类 URL 方案 + `ruleContent` 整页 JS（Artplayer/`java.openVideoPlayer`）页面桥 | ⏳ 待办 |
+| **`#408`** | **18AV WebView 型 RSS 收尾**：`data:;base64,…` 分类 URL 方案（URL 选项 `type` ⇒ 响应体字节 hex）+ `ruleContent` 整页 JS 页面桥（`importScriptAwait`/`playu`/`java.openVideoPlayer`） | ✅ 已落地（待真机复验） |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
