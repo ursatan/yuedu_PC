@@ -456,17 +456,6 @@ function onPageNextClick(): void {
   void nextChapterPastEnd();
 }
 
-/** 翻页方向（供模板给左右热区加光标/提示用） */
-const pageHint = computed(() => {
-  if (!isPaged.value) return '';
-  if (curPage.value <= 1) return '已是本页开头';
-  if (curPage.value >= pageCount.value) {
-    const lastIdx = (r.detail?.chapters?.length ?? 0) - 1;
-    return r.chapter && r.chapterIdx < lastIdx ? '已是末页 · 往后接下一章' : '已是最后一页';
-  }
-  return '点两侧翻页';
-});
-
 // 正文图：**主路走服务端代理**（防盗链 Referer + 源图片解密 + 动图原样透传），
 // 代理仍失败才回退直连（例如服务端不可用时至少还能试一下裸连），最后隐藏。
 const srcOf = (p: string) => imgOverride.value[p] ?? imgSrc(p, { sourceId: r.sourceId });
@@ -3108,7 +3097,7 @@ watch(
           class="btn mini" v-if="r.chapter"
           title="目录 / 书签（从右侧滑入，含正倒序与筛选）" @click="openSide('toc')"
         >☰ 目录</button>
-        <!-- 最大化（用户 2026-09-28）：浮层铺满整个界面（不是全屏 API），正文与底部浮动条宽度不变 -->
+        <!-- 最大化（用户 2026-09-28）：浮层铺满整个界面（不是全屏 API），正文宽度不变 -->
         <button
           class="btn mini" :title="maximized ? '还原窗口大小' : '最大化：铺满整个界面（正文宽度不变）'"
           @click="toggleMax()"
@@ -3318,20 +3307,7 @@ watch(
             </details>
           </div>
 
-          <!-- 4-2 **半透明浮动进度条**（取代原来的底部翻章栏）：
-               上方工具栏固定不动（sticky），底部这条只报进度、不带按钮 —— 用户要求。
-               漫画：章回名 · 图 x/y · 章节 x/y · 总进度%；书籍：章节名 · 章节 x/y · 总进度% -->
-          <div v-if="!footerVisible" class="rd-floatbar">
-            <!-- 底部进度条把**当前章节名**加回来（用户 2026-09-30 Add），漫画也保留章节名 -->
-            <span v-if="r.displayTitle" class="rd-fb-item rd-fb-title" :title="r.displayTitle">{{ r.displayTitle }}</span>
-            <span v-if="isComic && comicImgCount" class="rd-fb-item">图 {{ curImg }}/{{ comicImgCount }}</span>
-            <span class="rd-fb-item">章节 {{ r.chapterIdx + 1 }}/{{ totalCh }}</span>
-            <!-- `#224` 分页：章内页码 + 翻页提示（滚动模式下这一项不出现） -->
-            <span v-if="isPaged" class="rd-fb-item rd-fb-page" data-page-indicator>页 {{ curPage }}/{{ pageCount }}</span>
-            <span v-if="isPaged && pageHint" class="rd-fb-item rd-fb-hint" :title="pageHint">{{ pageHint }}</span>
-            <span class="rd-fb-item rd-fb-pct">总进度 {{ totalPctText }}</span>
-            <span class="rd-fb-track"><i :style="{ width: totalPct + '%' }"></i></span>
-          </div>
+          
 
           <!--
             `#224` **分页翻页控件**：左右两枚按钮 + 居中页码。
@@ -3430,8 +3406,7 @@ watch(
 
         <div v-if="r.contentLoading || r.detailLoading" class="empty">加载中…</div>
       </div>
-      <!-- ★ 页脚（`#221`）：**固定悬浮**、不随正文滚动；显隐由 `footerMode` 决定。
-           ⚠️ 页脚显示时原来的半透明浮动进度条（`rd-floatbar`）让位，避免底下挂两条。 -->
+      <!-- ★ 页脚（`#221`）：**固定悬浮**、不随正文滚动；显隐由 `footerMode` 决定。 -->
       <ReaderTipBar
         v-if="r.readStyle.footerMode !== 1" zone="footer"
         :class="{ 'rd-tip-off': !footerVisible }"
@@ -3891,10 +3866,7 @@ watch(
    ⚠️ `:not(.se-paged)`：分页模式的列宽由 `.se-body` 自身量出（`pageBodyEl` === `.se-body`），
    容器一变宽列宽就变全屏宽 ⇒ 分页模式**维持窄格居中**，一字不动。 */
 .se-panel.maxed .se-body:not(.se-paged) { max-width: none; }
-/* `.rd-floatbar` 自带 `-6px` 左右负边距（伸出正文 6px），居中规则会把负边距覆盖掉
-   ⇒ 单独排除，宽度按 918+2×6 补偿（视觉伸出量与之前一致） */
-.se-panel.maxed .se-body:not(.se-paged) > *:not(.rd-floatbar) { max-width: 918px; margin-left: auto; margin-right: auto; }
-.se-panel.maxed .se-body:not(.se-paged) > .rd-floatbar { max-width: 930px; margin-left: auto; margin-right: auto; }
+.se-panel.maxed .se-body:not(.se-paged) > * { max-width: 918px; margin-left: auto; margin-right: auto; }
 /* 分页模式（最大化）：维持 `#222` 之前的窄格居中（见上 —— 列宽几何不能动） */
 .se-panel.maxed .se-body.se-paged { max-width: min(918px, 100%); margin-left: auto; margin-right: auto; }
 .se-kind { font-size: 12px; color: var(--muted); }
@@ -4241,8 +4213,7 @@ watch(
 
 /* ---- 分页翻页控件（左右箭头 + 居中页码）----
  * 放**列容器外面**（`.se-body` 的兄弟）：它自己不能被 `column` 切进某一页。
- * `position: absolute` 贴在浮层底部中央 —— 避开了底部浮动进度条（`#203` 的 `.rd-floatbar`），
- * 往上让 46px，两者不重叠。 */
+ * `position: absolute` 贴在浮层底部中央（`#402` 起底部浮动条已移除，仍上让 46px 留白）。 */
 .se-paged-nav {
   position: absolute;
   left: 50%;
@@ -4277,9 +4248,7 @@ watch(
   font-variant-numeric: tabular-nums; /* 页码跳动时数字不左右抖 */
   user-select: none;
 }
-/* 底部浮动条里的页码项（与导航条同源文案，但更轻） */
-.rd-fb-page { font-variant-numeric: tabular-nums; }
-.rd-fb-hint { color: var(--muted); }
+
 /* 章节标题：`titleSize = 0`（上游哨兵）时 `--rd-title-fs` 是 `inherit` ⇒ 跟随正文大小 */
 .rd-chapter { font-family: var(--rd-title-font, inherit); font-size: var(--rd-title-fs, inherit); }
 /**
@@ -4499,28 +4468,14 @@ watch(
 }
 @keyframes rd-spin { to { transform: rotate(360deg); } }
 
-/* ============ 4-2 固定工具栏 + 半透明浮动进度条 ============ */
+/* ============ 4-2 固定工具栏（`#402` 起移除底部半透明浮动进度条）============ */
 /* 上方的章内工具栏**固定不动**（`.se-body` 是滚动容器 ⇒ sticky 生效） */
 .rd-toolbar {
   position: sticky; top: -14px; z-index: 4;   /* -14 抵消 .se-body 的 padding-top，贴住顶部不留缝 */
   background: var(--bg-1); padding: 6px 0 8px; margin-bottom: 6px;
   border-bottom: 1px solid var(--border);
 }
-/* 底部浮动条：半透明 + 毛玻璃，只报进度不带按钮（用户要求「下方工具栏取消」） */
-.rd-floatbar {
-  position: sticky; bottom: -14px; z-index: 4;
-  display: flex; align-items: center; gap: 10px; flex-wrap: nowrap;
-  margin: 14px -6px -8px; padding: 7px 12px; border-radius: 10px;
-  background: color-mix(in srgb, var(--bg-1) 72%, transparent);
-  backdrop-filter: blur(8px);
-  border: 1px solid var(--border);
-  font-size: 11.5px; color: var(--muted);
-}
-.rd-fb-item { flex: none; font-family: var(--mono); }
-.rd-fb-title { flex: 0 1 auto; min-width: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font); color: var(--text-0); }
-.rd-fb-pct { color: var(--text-0); font-weight: 600; }
-.rd-fb-track { flex: 1 1 auto; min-width: 40px; height: 3px; border-radius: 2px; background: var(--bg-3); overflow: hidden; }
-.rd-fb-track i { display: block; height: 100%; background: var(--brand); transition: width 0.2s; }
+
 
 /* 书签高亮闪烁（跳转书签后定位） */
 .rd-flash { animation: rd-flash 1.5s ease; }

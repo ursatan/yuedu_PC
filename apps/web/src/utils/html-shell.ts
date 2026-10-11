@@ -439,7 +439,7 @@ export function buildNavBridge(): string {
  * `{yueduLiveMedia:{items:[{u:绝对直链, t?:集名}...], cur:当前}}` —— items 是**当前可见集
  * 列表的整表快照**（`#396` 替换语义：每次扫描重建、整体替换，**不跨扫描累积** —— 用户实测
  * AGE 换线路后旧线路的集被追加到尾部，列表变成混合线路的长串；「点另一条线路 tab = 清空
- * 列表、加载当前 tab 播放列表」，集数不特指）。上限 60。cur = 第一个 video/audio 的
+ * 列表、加载当前 tab 播放列表」，集数不特指）。上限 999（`#401`：200+ 集源曾被 60 截断）。cur = 第一个 video/audio 的
  * currentSrc（真实在播者）；都没有时沿用仍在列表里的旧 cur、再取首条。
  * 父页（ReaderOverlay）补 format（`inferPlayFormat`）—— 桥内**不抄第二份** format 判据。
  * 变化才发（整表签名比对；首次有候选也发）。
@@ -594,8 +594,9 @@ export function buildLiveMediaBridge(extSource: string, hintSource: string): str
     'for(var q=0;q<next.length;q++){if(next[q].u===epList[p].u){if(!next[q].t&&epList[p].t)next[q].t=epList[p].t;dup=true;break;}}',
     'if(!dup) next.push(epList[p]);',
     '}',
-    // 上限 60：站点广告轮换可能塞进大量假候选，别无限涨
-    'if(next.length>60) next=next.slice(next.length-60);',
+    // 上限 999（`#401`：旧值 60 把 200+ 集的长番截断，用户实测 AGE 只出 60 集）
+    // 站点广告轮换可能塞进大量假候选，别无限涨
+    'if(next.length>999) next=next.slice(next.length-999);',
     // 替换判定：与 seen 整表比较（u+t 序列），不同才换 + 发
     'var same=next.length===seen.length;',
     'if(same){for(var k=0;k<next.length;k++){if(seen[k].u!==next[k].u||seen[k].t!==next[k].t){same=false;break;}}}',
