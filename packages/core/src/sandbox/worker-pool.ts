@@ -763,7 +763,23 @@ async function handle(msg) {
       createSymmetricCrypto: __yueduSymCrypto,
       randomUUID: () => (globalThis.crypto && globalThis.crypto.randomUUID ? globalThis.crypto.randomUUID() : Math.random().toString(36).slice(2)),
       base64DecodeToByteArray: (s) => new Uint8Array(Buffer.from(String(s ?? ''), 'base64')),
-      hexDecodeToString: (s) => { try { return Buffer.from(String(s ?? ''), 'hex').toString('utf-8'); } catch { return ''; } },
+      /**
+       * #400 与 L1 js.ts 的 hexStrict **同一语义**（曾漂移：此处 try/catch 静默返回空串，
+       * L1 抛错）。上游 JsExtensions.kt:721 → Hutool HexUtil.decodeHexStr → Base16Codec.toDigit
+       * **对非法 hex 字符抛 UtilException**，对空串原样返回、奇数长度前补 0。
+       * 静默返回空串会让源脚本拿空值继续拼 URL（排查成本极高的静默错值）⇒ 这里改成抛错。
+       * 本段在 String.raw 模板内 —— 注释禁反引号；正则里的反斜杠按模板原样保留。
+       */
+      hexDecodeToString: (s) => {
+        var t = String(s == null ? '' : s).replace(/\s+/g, '');
+        if (!t) return '';
+        if (t.length % 2) t = '0' + t;
+        if (!/^[0-9a-fA-F]+$/.test(t)) {
+          var i = t.search(/[^0-9a-fA-F]/);
+          throw new Error('Illegal hexadecimal character ' + JSON.stringify(t.charAt(i)) + ' at index ' + i);
+        }
+        return Buffer.from(t, 'hex').toString('utf-8');
+      },
       hexEncodeToString: (s) => Buffer.from(String(s ?? ''), 'utf-8').toString('hex'),
       digestBase64Str: (data, algorithm) => {
         try { return createHash(digestAlgoName(algorithm)).update(String(data ?? ''), 'utf-8').digest('base64'); }

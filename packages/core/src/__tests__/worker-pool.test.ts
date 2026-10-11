@@ -121,6 +121,25 @@ test('worker: java API 面与 L1 对齐（不再静默丢方法）', async () =>
   assert.equal(r, 'true|true|64|44');
 });
 
+/**
+ * `#400` 回归：worker `java.hexDecodeToString` 必须与 L1 `hexStrict` / 上游 Hutool 同语义。
+ * 旧实现 try/catch 静默返回空串 ⇒ 源脚本拿空 URL 继续跑（静默错值）；上游对非法 hex 抛错。
+ * 对偶：合法 hex 正常解码、空串原样返回、奇数长度前补 0。
+ */
+test('worker: hexDecodeToString 对非法 hex 抛错（与 L1/上游同语义）+ 合法解码', async () => {
+  const bad = await pool.eval<string>({
+    code: 'try { java.hexDecodeToString("6a/x"); "no-throw" } catch (e) { String(e.message) }',
+    bindings: {},
+  });
+  assert.match(bad, /Illegal hexadecimal character/);
+
+  const ok = await pool.eval<string>({
+    code: '[java.hexDecodeToString("e58991"), java.hexDecodeToString(""), java.hexDecodeToString("5")].join("|")',
+    bindings: {},
+  });
+  assert.equal(ok, '剑||\u0005');
+});
+
 test('worker: 多并发求值互不串扰', async () => {
   const rs = await Promise.all(
     Array.from({ length: 5 }, (_, i) => pool.eval<string>({ code: '"n" + page', bindings: { page: i } })),

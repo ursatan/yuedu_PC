@@ -92,7 +92,7 @@
 | **`#394`~`#395`** | 解析云二级解析（AGE jx 播放页 → `/api/media-resolve` 提真直链；core `MEDIA_KEY_RE`/门槛补 .js/.css 刀）· LIVE 桥可见性过滤（只嗅当前线路、切线路按序追加）⇒ §AK | ✅ |
 | **`#396`~`#398`** | LIVE 桥改「当前 tab 替换」语义（不追加）· 登录动作按钮不误报成功（`wroteLoginState` delta）· {{}} 对齐上游 getElements 不替换 + Rhino 无 let-TDZ 窄改写 ⇒ §AL | ✅ |
 | **`#399`** | **RSS 阅读模式**：卡片点击直达、**关闭回列表（去详情页中间态）** + 按类型精简工具栏（隐藏书籍/漫画专属） | 🔧 本轮 |
-| **`#400`** | **RSS 自定义展示接线**：`ruleDescription` 通路已通；核查 `articleStyle` + **启动页(`startHtml`)/登录页加载** + 18AV `hexDecodeToString` 报错 | 🔧 本轮 |
+| **`#400`** | **RSS 启动页/登录页 + 18AV**：`hexDecodeToString` 判据统一（worker 静默→抛错，对齐 L1/上游）✅；**剩余** = `startHtml` 启动页渲染（引擎未实现，engine.ts:19 标 UNSUPPORTED）+ 登录页加载 + 18AV 真机取证 | 🔧 部分 |
 | **`#401`** | 嗅探列表上限 **60 → 999**（`html-shell.ts` LIVE 桥；200+ 集源被截断） | 🔧 本轮 |
 | **`#402`** | 阅读界面移除 **半透明浮动进度条**（`.rd-floatbar`；页眉已覆盖章节/进度） | 🔧 本轮 |
 
