@@ -124,7 +124,7 @@ Trae 刚在 F://yuedu_PC 完成了一轮开发（编号 #xxx）并交接回来�
     - `legado-entity-contract`（从上游源码提取 TS 契约的方法）
     - `numbered-backlog-workflow`（编号挂账工作流，handoff 第 6 节的依据）
     - `tool-echo-integrity` / `pnpm-symlink-doctor`（排障类）
-  - 项目级目录 `F://yuedu_PC//.workbuddy//skills//` 目前为空（项目级技能应放这里，随仓库走）。
+  - 项目级目录 `F://yuedu_PC//.workbuddy//skills//` 已同步用户级全部技能；未 git 跟踪，需 `git add`。
 - **Trae 侧做法**：把上述目录放进它的 rules/上下文，指令 =「做源诊断前先读 legado-source-triage/SKILL.md 并照做」。
 - **工具层**：技能引用的命令（pnpm/tsx/curl/node）都是仓库自带或系统已有，直接执行；
   WorkBuddy 特有 MCP 工具（sheetagent 等）与本项目无关，忽略即可。
