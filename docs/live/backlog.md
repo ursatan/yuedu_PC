@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#408`**（`#308`~`#407` 已登记）· **下一个可用决断号 = `D11`**。
+> **下一个可用号 = `#409`**（`#308`~`#408` 已登记）· **下一个可用决断号 = `D11`**。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -50,16 +50,15 @@
 
 | 编号         | 任务                                                                         | 状态               |
 |-|-|-|
-| **`#151`** | **`#83` 站点挑战自动升级**：gatekeeper（包子）= SHA-256 PoW，引擎全自动解证；得间 = 腾讯 WAF **无放行通路**（wechat 接口被锁，引擎侧不可解）⇒ 用户 10-10 拍板**结案** | ✅ 结案 |
-| **`#379`** | bzmanga 全家取证：正文 403 = gatekeeper 同款已自动解（真引擎 200）；图片失败 = 源站 CDN 全失效（边缘 ECONNREFUSED + bzmh.net ENOTFOUND），等源站 | ✅ |
-| **`#380`** | **worker 规则桥缺预置内容**：`@js:` 不先 `java.setContent` 直接 `java.getElements` ⇒ 空内容求值恒空。修：bindings 挂 `__yueduRuleContent` 下发、worker 预置 | ✅ |
-| **`#381`** | **rss jsLib 预下载（prime）**：curl 子进程下载器 EBUSY 恒败 ⇒ `Get` 未定义。修：`primeJsLib` 挂 `prepare()` 六入口公共第一步 | ✅ |
-| **`#382`** | **URL 中缀 `@js:` 不求值**（上游 `analyzeJs` = `JS_PATTERN` 全文扫描；本仓只认开头 ⇒ 整条被当 URL）：修 core `applyUrlRuleJs` ⇒ 见 done-index §AD · logs 第二十七批 | ✅ |
-| **`#384`** | **gatekeeper 跨主机 302 两连坑**（bzmgcn 302 → 镜像；403 来自镜像）：origin 按原 URL ⇒ binding 失败；fetch 跨主机**剥 Cookie** ⇒ 重放 403。修：origin 取 `resp.url` ⇒ §AE | ✅ |
-| **`#383`** | legado URL 构造 `startsWith('@js:')` ⇒ 中缀 `@js:`（qyyuapi `Movieffm@js:`…``）整条被当普通 URL。修：判据换 core `applyUrlRuleJs`（全文扫描，`#382` 唯一实现）。锁 3/3 | ✅ |
+| **`#151`** | gatekeeper(SHA-256 PoW) 引擎全自动解证；得间腾讯 WAF 无放行通路 ⇒ 结案 | ✅ |
+| **`#379`** | bzmanga：正文 403 已自动解；图片失败=源站 CDN 全失效，等源站 | ✅ |
+| **`#380`** | worker 规则桥缺预置内容 ⇒ bindings 挂 `__yueduRuleContent` 下发 | ✅ |
+| **`#381`** | rss jsLib 预下载 prime（curl 下载器 EBUSY） | ✅ |
+| **`#382`/`#383`** | URL 中缀 `@js:` 全文扫描 ⇒ core `applyUrlRuleJs`（唯一实现） | ✅ |
+| **`#384`** | gatekeeper 跨主机 302：origin 取 `resp.url`（跨主机剥 Cookie） | ✅ |
 
-> 已归因/已交付：`#150`（分段基线 479）· `#194`（假死=事件循环阻塞）· `#198`（元凶 rmSync）· `#199` —— 见 done-index §G。
-> ✅ `#386`：封面域 104.26 段直连阻断（浏览器走系统代理可达）⇒ core `net/system-proxy.ts` + `GET/PUT /api/network-proxy` + 设置页开关。hosts 留备用。
+> 已归因/已交付：`#150`·`#194`·`#198`·`#199` —— 见 done-index §G。
+> ✅ `#386`：封面域直连阻断 ⇒ core `net/system-proxy.ts` + `/api/network-proxy` + 设置页开关。
 
 
 ---
@@ -76,29 +75,30 @@
 
 | 编号 | 任务 | 状态 |
 |-|-|-|
-| **`#217`/`#228`** | 本地书 `bookUrl`/`originName` 一致性 + 重开取正文 500 ⇒ 见 [`notes-local-book.md`](notes-local-book.md) | ✅ |
-| **`#315`** | 登录**执行流程**共享件下沉 core（`login-flow.ts`：早退/表单闸门/拼脚本/错误定性），两引擎接线 | ✅ 本轮 |
-| **`#316`** | `apps/server` `webdav-sync` 用例在 `pnpm -r test` **并行**下抖动；单独跑 **12/12**。用户 10-10 拍板：**目前无 WebDAV 应用，后续有需要再解决** ⇒ 结案 | ✅ 结案 |
-| **`#320`~`#328`** | 已结案/定案（判例 3 · 引擎修 3 · 暂不做 1）⇒ 见 done-index §L/§M | ✅ 10-07/08 |
-| **`#331`** | `source.putConcurrent(v)` = `updateConcurrentRate`（运行期改限频，BaseSource.kt:401）；core 新增 + 两引擎桩 + worker RPC 接线 | ✅ 本轮 |
-| **`#332`** | 双栈 DNS + IPv6 黑洞 ⇒ Happy Eyeballs「四地址整体等 10s」：修 core `net-agent.ts` 默认 dispatcher `Agent({autoSelectFamily:false})`，加载即装；锁 2/2 | ✅ |
-| **`#333`~`#347`**（除 `#342`） | 已归档（jsoup 仿真 · 4xx 闸门 · jsLib 三形态 · RSS 媒体 · lofter 登录 · 页内导航 · 判例）⇒ §M/§N | ✅ |
-| **`#342`** | 苹果MCS·影视小说聚合正文「暂无播放源」—— 取证 ruleContent/播放源解析 | ✅ 由 **`#360`** 结案 |
-| **`#348`~`#353`** | 已归档（凹凸吧自错 · 撤 `#345` · 桥回路 · 导入预览 · m3u8 嗅探）⇒ §N/§O | ✅ |
-| **`#354`** | qyyuapi 五源缺口：选线路刷新分类 + `loginUi` 重排 + `action:browser` 开窗 ⇒ §AG | ✅ |
-| **`#355`~`#378`** | 已归档（嗅探 dock · RSS 直达 · AGE Referer · 源变量 UI · `java.connect` 8 件 · 视口桥 · LIVE 整表 · AIA · proxy 4xx）⇒ §O~§U | ✅ |
-| **`#387`~`#390`** | RSS 登录要浏览器 · 不跟随重定向 · `@js:` 段 `{{}}` 拼值 · 登录 ✓ 关窗 · worker java 桩去重 ⇒ §AH/§AI（`#389` 真机✅） | ✅ |
-| **`#391`~`#393`** | 页内 target 放行（选集就地换集）· 应用内浏览器 + 导入宿主搬出门控 · `browserKind` 分两通道 ⇒ §AJ | ✅ |
-| **`#394`~`#395`** | 解析云二级解析（`/api/media-resolve`）· LIVE 桥可见性过滤 ⇒ §AK | ✅ |
+| **`#217`/`#228`** | 本地书 `bookUrl`/`originName` + 重开取正文 500 ⇒ notes-local-book | ✅ |
+| **`#315`** | 登录执行流程共享件下沉 core（`login-flow.ts`） | ✅ |
+| **`#316`** | webdav-sync 并行抖动；用户拍板无 WebDAV 应用 ⇒ 结案 | ✅ 结案 |
+| **`#320`~`#328`** | 已结案/定案（判例3·引擎修3·暂不做1）⇒ §L/§M | ✅ |
+| **`#331`** | `source.putConcurrent` = `updateConcurrentRate` + 两引擎桩 | ✅ |
+| **`#332`** | 双栈 DNS ⇒ core `net-agent.ts` 默认 dispatcher 加固；锁 2/2 | ✅ |
+| **`#333`~`#347`**（除 `#342`） | jsoup 仿真 · 4xx 闸门 · jsLib 三形态 · lofter 登录 · 判例 ⇒ §M/§N | ✅ |
+| **`#342`** | 苹果MCS 正文「暂无播放源」 | ✅ 由 `#360` 结案 |
+| **`#348`~`#353`** | 凹凸吧 · 撤 `#345` · 桥回路 · 导入预览 · m3u8 嗅探 ⇒ §N/§O | ✅ |
+| **`#354`** | qyyuapi 五源缺口 ⇒ §AG | ✅ |
+| **`#355`~`#378`** | 嗅探 dock · RSS 直达 · AGE Referer · 源变量 · `java.connect` · LIVE 整表 · AIA · proxy 4xx ⇒ §O~§U | ✅ |
+| **`#387`~`#390`** | RSS 登录要浏览器 · 不跟随重定向 · `{{}}` 拼值 · 登录关窗 · 桩去重 ⇒ §AH/§AI | ✅ |
+| **`#391`~`#393`** | 页内 target 放行 · 应用内浏览器 · `browserKind` ⇒ §AJ | ✅ |
+| **`#394`~`#395`** | 解析云二级解析 · LIVE 桥可见性过滤 ⇒ §AK | ✅ |
 | **`#396`~`#398`** | LIVE 桥替换 · 登录 delta · `{{}}` getElements + Rhino let-TDZ ⇒ §AL | ✅ |
 | **`#399`** | **RSS 阅读模式**：卡片直达、关闭回列表 + 按类型精简工具栏（选项弹窗保留） | ✅ 真机验证 |
 | **`#400`** | `hexDecodeToString` 判据统一（worker 静默→抛错） | ✅ |
 | **`#401`/`#402`** | 嗅探上限 60→999 · 移除阅读器浮动进度条 | ✅ 结案 |
 | **`#403`** | `{{@@rule}}` 被当 JS 求值 ⇒ 模板串内 `##` 截断脚本（秀人集v26）；修：对齐上游 `isRule` 分流 ⇒ getString | ✅ |
-| **`#404`** | **18AV（WebView 型 RSS）**：`startHtml` 启动页渲染 + 登录页加载 + `ruleContent`/`injectJs` 页面 JS 语义 | 🔧 本轮 |
+| **`#404`** | **RSS 启动页**（`startHtml`）：引擎 `start` 动作 + `hasStartPage` + 发现页 iframe + `java` 桥（`open('sort')`/base64） | ✅ |
 | **`#405`** | 咚漫发现页：卡片**无封面/塌缩** + 分类加载**全量**(2425)不分页 + 其余分类「无内容」 | ⏳ 待办 |
 | **`#406`** | 快看漫画：目录 **0 章** | ⏳ 待办 |
 | **`#407`** | 漫神 / 永远漫画(优)：正文**只有一章** + 加载**占位图** | ⏳ 待办 |
+| **`#408`** | **18AV WebView 型 RSS 收尾**：`data:;base64,…` 分类 URL 方案 + `ruleContent` 整页 JS（Artplayer/`java.openVideoPlayer`）页面桥 | ⏳ 待办 |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
@@ -122,7 +122,7 @@
 
 → **10-10 拍板**：`#151`/`#316`/`#385` 结案 · `#332` ✅ 用户侧已修 · `#383` ✅。
 > ★ Trae 接手（10-10）：流程见 [handoff-trae](handoff-trae-2026-10-10.md)；编号纪律不变。
-→ **10-11 Trae 交接**：`#399`/`#401`/`#402` ✅ · `#400` 部分（hex 判据统一 ✅，余 `startHtml`/登录页/18AV 取证）。改 core ⇒ **重启 3000**。
+→ **10-11 Trae 交接**：`#399`~`#404` 已落地（`#400` hex ✅ · `#404` 启动页 ✅）。余 `#405`~`#408`。改 core/server/web ⇒ **重启 3000**。
 
 ---
 

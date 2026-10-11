@@ -28,9 +28,27 @@
 - **`#402` 移除阅读器半透明浮动进度条**：`ReaderOverlay.vue` 删 `.rd-floatbar` 模板 + CSS
   （`.rd-floatbar`/`.rd-fb-*`）+ 死变量 `pageHint` + 3 处过期注释（页眉已覆盖章节/进度）。提交 `f420678`。
 
+## `#403` 秀人集v26 `{{@@rule}}` 截断（提交 `4671721`）
+
+- 真因：`placeEval` 一律 jsEval ⇒ `{{@@h1@text##\[.*?\]}}` 当 JS 求值语法错 → 保留原文 →
+  残留 `##` 被 `splitClean` 扁平兜底切开 ⇒ 反引号模板串截断（`Unexpected end of input`）。
+- 上游：`AnalyzeRule.kt:795-799` `makeUpRule` 按 `isRule`(837-842: `@`/`$.`/`$[`/`//`) 分流走 `getString`。
+- 修：`isMakeUpRule()` + `placeEval`/`placeEvalSync` 分流。锁 3/3。
+
+## `#404` RSS 启动页（`startHtml`）（提交 `c7d2b4a`）
+
+- 上游：`RssViewModel.launchRssWithHtml:82-106` 求值 ⇒ 非空则 `RssFragment.openRss:198-211`
+  **直接进 WebView、替换列表页**（非叠加）；`startStyle`→`<head>`、`startJs`→页面脚本。
+- 四层实现：core 契约（`EngineAction`+`UnifiedStartResult`）· engine-rss `start()` ·
+  server `computeHasStartPage`→`SourceInfo.hasStartPage` · web 发现页 iframe（`buildHtmlDoc` +
+  `extraHead/extraBody`）+ `buildStartPageJavaShim()`（`java.open/base64Encode/toast` → `{yueduStartJava}`）
+  + 宿主 `java.open('sort')` 切分类。
+- 剩余 `#408`：18AV 的 `data:;base64,…` 分类 URL 方案 + `ruleContent` 整页 JS（Artplayer）桥。
+- 新登记：`#405` 咚漫 · `#406` 快看漫画 · `#407` 漫神/永远漫画。
+
 ## 验证
 
-- core **662/662** · legado **234/234** · rss **92/92** · facade **75/75** · web **426/426**。
-- `@yuedu/core` tsc 0 · `@yuedu/web` vue-tsc 0 · `pnpm check:docs` 超标 **0**。
-- web dist 已重建；改 core ⇒ server bundle 已重建（补丁 3/3）。
+- core **665/665** · engine-rss **96/96** · server **120/120** · legado **234/234** · facade **75/75** · web **426/426**。
+- 各包 tsc 0 · web vue-tsc 0 · `pnpm check:docs` 超标 **0**。
+- web dist 已重建；改 core ⇒ server bundle 已重建（补丁 3/3，含新符号）。
 - ⇒ **需重启 3000 / 刷新页面**。

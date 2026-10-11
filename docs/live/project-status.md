@@ -33,20 +33,20 @@
 
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
-| **10-10 第二十三批**（`#331`/`#379`/`#380`） | putConcurrent 三处接线；bzmanga 取证结案；worker 规则桥预置内容；详情字段级隔离 | 见 logs 第二十三批 |
-| **10-10 第二十二批**（`#315`） | 登录**执行流程**共享件下沉 core（`login-flow.ts`：早退/表单闸门/拼脚本/错误定性），两引擎接线 + 9 锁 | 见 logs / [§AA](../archive/backlog-done-index.md) |
-| **10-10 第二十一批**（`#151` 半） | 站点挑战：gatekeeper（包子）PoW **引擎全自动解证**；得间 WAF/TencentCaptcha **挂起等源修复** | 见 logs / [§Z](../archive/backlog-done-index.md) |
-| **10-09 第十九批**（`#217`） | `originName`/`bookUrl` 自洽性：`asset` 兜底前判 epub；判据收敛唯一实现 + 未知后缀**明确报错** | [§X](../archive/backlog-done-index.md) |
-| **10-10 第二十批**（`#228`） | 本地书重开取正文 500 ⇒ 判据抽 `local-book-file.ts`（不抛，失败 410）+ 三端点合一 + 12 条锁 | [logs](../logs/agent-changelog-2026-10-10.md) / [§Y](../archive/backlog-done-index.md) |
-| **10-09 第十八批**（`#212` Step4） | **MOBI/AZW3 零依赖移植** + **PDF 前端渲染**；`#212` 全步完成 | 见 [logs 6](../logs/agent-changelog-2026-10-09-6.md) / [§W](../archive/backlog-done-index.md) |
-| **10-09 第十五~十七批**（`#212` Step1~3） | 本地书四项（txt 净化·超长拆章·每章字数·UMD）· epub 内嵌图/封面（新 `/api/local-books/asset`）· **压缩包批量导入**（主键下沉契约层） | 见 [§V](../archive/backlog-done-index.md) |
-| **10-09 第十四批**（`#378`） | `/api/proxy` **4xx 透传真实状态码**（旧一律 502 = 把「上游拒绝」伪装成「中介故障」）；5xx 仍 502 | 见 [logs](../logs/agent-changelog-2026-10-09-5.md) / [§U](../archive/backlog-done-index.md) |
-| **10-09 第十三批**（`#377`） | 站点浮层落父页**可见带内** · **播放列表整表** · **AIA 递归追链** | 见 [logs](../logs/agent-changelog-2026-10-09-4.md) / [§T](../archive/backlog-done-index.md) |
-| **10-09 第十二批**（`#375`~`#376`） | 源仓库「点生成」= NET 桥相对 URL + CORS 预检钉死 · 页内切集嗅探跟随 | 见 [logs 第十二批](../logs/agent-changelog-2026-10-09-3.md) / [§S](../archive/backlog-done-index.md) |
-| **10-09 第十一批**（`#372`~`#374`） | TLS 链不全 ⇒ **AIA 补中间证书**；慢源 ⇒ **120s 超时闸**；嗅探播放融合 | 见 [logs 第十一批](../logs/agent-changelog-2026-10-09-2.md) / [§R](../archive/backlog-done-index.md) |
-| **10-08 第八~十批**（`#355`~`#371`） | `java.connect`/`md5Encode16` · AGE iframe Referer · 壳层 localStorage 垫片 · 蓝奏云 UA 分流 · RSS referer 降级 · 两层独立关闭 | 见 [§Q](../archive/backlog-done-index.md) |
-| **10-08 续~深夜**（`#333`~`#353`） | jsoup 仿真整类 · jsLib 三形态 · m3u8 嗅探化 · 导入预览三分类 · RSS 正文图/`,{options}` 尾巴 · CORS/Cache-Control —— **明细已外移** | 见 [done-index](../archive/backlog-done-index.md) |
-| **10-05**~**10-03**（`#141`~`#295`） | **已整体外移**（跨源搜索 · 阅读器高亮/净化/替换 · 分页四 bug · 本地书导入…） | 见 [done-index](../archive/backlog-done-index.md) |
+| **10-10 第二十三批**（`#331`/`#379`/`#380`） | putConcurrent 接线 · bzmanga 取证 · worker 规则桥预置 · 详情字段隔离 | logs 第二十三批 |
+| **10-10 第二十二批**（`#315`） | 登录执行流程下沉 core（`login-flow.ts`）+ 两引擎接线 + 9 锁 | §AA |
+| **10-10 第二十一批**（`#151` 半） | gatekeeper PoW 引擎自动解证；得间 WAF 挂起等源修复 | §Z |
+| **10-09 第十九批**（`#217`） | `originName`/`bookUrl` 自洽 + 未知后缀明确报错 | §X |
+| **10-10 第二十批**（`#228`） | 本地书重开取正文 500 ⇒ `local-book-file.ts` + 三端点合一 + 12 锁 | §Y |
+| **10-09 第十八批**（`#212` Step4） | MOBI/AZW3 零依赖移植 + PDF 前端渲染 | §W |
+| **10-09 第十五~十七批**（`#212` Step1~3） | 本地书四项 · epub 内嵌图 · 压缩包批量导入 | §V |
+| **10-09 第十四批**（`#378`） | `/api/proxy` 4xx 透传真实状态码；5xx 仍 502 | §U |
+| **10-09 第十三批**（`#377`） | 浮层落父页可见带内 · 播放列表整表 · AIA 递归追链 | §T |
+| **10-09 第十二批**（`#375`~`#376`） | 源仓库生成 NET 桥 · 页内切集嗅探跟随 | §S |
+| **10-09 第十一批**（`#372`~`#374`） | AIA 补中间证书 · 120s 超时闸 · 嗅探播放融合 | §R |
+| **10-08 第八~十批**（`#355`~`#371`） | `java.connect` · AGE Referer · 壳层垫片 · 蓝奏云 UA · RSS referer 降级 | §Q |
+| **10-08 续~深夜**（`#333`~`#353`） | jsoup 仿真 · jsLib 三形态 · m3u8 嗅探化 · 导入预览 · CORS —— 明细已外移 | done-index |
+| **10-05**~**10-03**（`#141`~`#295`） | **已整体外移**（跨源搜索 · 高亮/净化/替换 · 分页四 bug · 本地书导入…） | done-index |
 
 > ★ **10-05 及更早全部批次原文**见 [backlog-done-index](../archive/backlog-done-index.md) 与
 > [backlog-archive](../archive/backlog-archive.md)（★ 教训在 `notes-*` 与 `../logs/`）。
@@ -81,5 +81,6 @@
 | **10-11 第三十三批**（`#394`~`#395`） | 解析云二级解析（jx⇒真直链）· LIVE 桥可见性过滤 ⇒ §AK |
 | **10-11 第三十四批**（`#396`~`#398`） | LIVE 桥替换语义 · 登录不误报（`wroteLoginState`）· {{}} getElements + Rhino let-TDZ ⇒ §AL |
 | **10-11 第三十五批**（`#399`~`#402`） | RSS 阅读模式（关闭回列表、精简工具栏）· `hexDecodeToString` 判据统一 · 嗅探上限 60→999 · 移除浮动进度条 ⇒ logs 10-11；**需重启 3000** |
+| **10-11 第三十六~三十七批**（`#403`/`#404`） | `{{@@rule}}` 对齐上游 `isRule` 分流（修模板串截断）· RSS 启动页 `startHtml`（引擎 start 动作 + 能力位 + 发现页 iframe + java 桥）⇒ logs 10-11-2 |
 
 > 历史快照 `../archive/`；变更 `../logs/`；**待办 [`backlog.md`](backlog.md)**。
