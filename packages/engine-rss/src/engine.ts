@@ -306,11 +306,20 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       }
       return headers;
     };
+    /**
+     * `#408` **响应体 hex 通道**（URL 选项 `type`）—— 对齐上游 `AnalyzeUrl.kt:461-463`：
+     *   `if (type != null) return StrResponse(url, HexUtil.encodeHexStr(getByteArrayAwait()))`
+     * 该分支先于 WebView / charset 解码返回。`data:;base64,<路径>,{"type":"18av"}` 这类
+     * 分类/链接 URL 靠它把 base64 解出的**字节**交给源规则（规则再 `java.hexDecodeToString` 还原）。
+     * 必须取 `arraybuffer`：否则 HTTP 层按文本解码（`getByteArray` 语义丢失）。
+     */
+    const bodyAsHex = typeof r.type === 'string' && r.type.trim() !== '';
     const doRequest = (): Promise<{ status: number | string; headers: Record<string, string>; body: string | ArrayBuffer }> =>
       ctx.http.request(r.url, {
         ...(r.method ? { method: r.method } : {}),
         ...(r.body != null ? { body: r.body } : {}),
         ...(r.charset ? { charset: r.charset } : {}),
+        ...(bodyAsHex ? { responseType: 'arraybuffer' as const } : {}),
         headers: buildHeaders(),
       });
     const beforeCookie = ctx.cookies?.header() ?? '';
@@ -329,6 +338,13 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       throw err('NETWORK', 'request', rule.sourceUrl,
         `正文页 HTTP ${Number(res.status)}（${r.url}）—— 站点返回错误页，不再当作正文下发`,
         undefined, ctx.trace.tail(20));
+    }
+    // `#408` `type` 分支的正文 = **原始字节的 hex 串**（上游 `HexUtil.encodeHexStr(bytes)`）。
+    // 不走文本闸门：这本来就该是二进制（data: URL 解出的路径/密文），
+    // 用 `Buffer.from(...).toString('hex')` 给出小写 hex，源规则 `java.hexDecodeToString` 还原。
+    if (bodyAsHex) {
+      const bytes = typeof res.body === 'string' ? Buffer.from(res.body, 'utf-8') : Buffer.from(res.body as ArrayBuffer);
+      return bytes.toString('hex');
     }
     if (typeof res.body !== 'string') {
       throw err('DECODE', 'request', rule.sourceUrl, '响应非文本（RSS 应为 XML 文本）');

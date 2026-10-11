@@ -33,6 +33,8 @@ import { useDictStore } from '../stores/dict';
 import { decorateDictHtml, dictResultIsPlain, playDictAudio, playDictGif } from '../utils/dict-html';
 // `#326` 正文 iframe 壳拼装唯一实现（跨域通路桥 + hls.js 注入；探针也用这一份，防复制漂移）
 import { buildHtmlDoc, serverOriginOf } from '../utils/html-shell';
+// `#408`：WebView 型正文页（`ruleContent` 合成页）的 `playu` RPC 走「解析页 → 直链」同一实现
+import { resolveMediaPage } from '../api';
 import { findChapterIndexByUrl } from '../utils/chapter-link';
 // 阅读主题档位表（`#145`：4 档，照抄上游 arrays.xml 的 theme_mode）
 import { READER_THEME_MODES } from '../styles/reader-theme';
@@ -1036,9 +1038,57 @@ function pushLayerViewportTop(): void {
 /** 浮层出现标记：只有真出现过浮层才在滚动时回灌（不给所有页面加噪声） */
 const layerSeen = ref(false);
 
+/**
+ * `#408` **正文页 `java` 垫片的宿主消费**（`html-shell.ts` 的 `buildContentJavaShim` 发
+ * `{yueduReaderJava:{m,args,id}}`）。WebView 型订阅源（18AV）的 `ruleContent` 合成页
+ * 用 `java.openVideoPlayer` / `playu` 这类**页面全局符号**播放，本仓把它们接回宿主：
+ *  · `openVideoPlayer` → 开本仓播放器（HLS 由我们处理，不依赖页面自带 Artplayer）；
+ *  · `openUrl` → 新标签打开（源的「外部播放器」档）；
+ *  · `toast` → 全局提示；
+ *  · `resolve`（= `playu`/`webViewGetSourceAwait`）→ 走 `#394` 的解析页二级解析，**回填** RPC。
+ * 回填目标必须锁定**本组件的正文 iframe**（`contentWindow`），不能广播（避免与其它 iframe 串）。
+ */
+function replyReaderJava(id: number, value: string): void {
+  if (!id) return;
+  const frame = pageBodyEl.value?.querySelector<HTMLIFrameElement>('.rd-html-frame');
+  try {
+    frame?.contentWindow?.postMessage({ yueduReaderJavaResult: { id, value } }, '*');
+  } catch {
+    /* 已卸载 / 跨域：静默（源侧 RPC 会超时回空串） */
+  }
+}
+function onReaderJavaMessage(msg: { m?: unknown; args?: unknown[]; id?: unknown }): void {
+  const m = String(msg.m ?? '');
+  const args = Array.isArray(msg.args) ? msg.args : [];
+  const id = Number(msg.id ?? 0) || 0;
+  if (m === 'openVideoPlayer') {
+    const u = String(args[0] ?? '');
+    if (u) player.openDirect({ title: String(args[1] ?? '') || r.chapter?.title || '', url: u });
+  } else if (m === 'openUrl') {
+    const u = String(args[0] ?? '');
+    if (u) window.open(u, '_blank', 'noopener');
+  } else if (m === 'toast') {
+    toast(String(args[0] ?? ''), 'info');
+  } else if (m === 'resolve') {
+    const u = String(args[0] ?? '');
+    if (!u) return replyReaderJava(id, '');
+    resolveMediaPage(u)
+      .then((res) => replyReaderJava(id, res.ok ? res.url : ''))
+      .catch(() => replyReaderJava(id, ''));
+  }
+}
+
 /** 内容页回报的高度 ⇒ 设 iframe 高度（小于视口时不留大片空白，大于视口时整页可滚） */
 function onHtmlFrameMessage(e: MessageEvent): void {
-  const d = e.data as { yueduHtmlH?: number; yueduNav?: { url?: string; kind?: string }; yueduLiveMedia?: unknown; yueduLayer?: unknown } | null;
+  const d = e.data as {
+    yueduHtmlH?: number;
+    yueduNav?: { url?: string; kind?: string };
+    yueduLiveMedia?: unknown;
+    yueduLayer?: unknown;
+    yueduReaderJava?: { m?: unknown; args?: unknown[]; id?: unknown };
+  } | null;
+  // `#408` WebView 型正文页的 java 垫片报文（与高度/导航同一监听器，少一个全局监听）
+  if (d?.yueduReaderJava) onReaderJavaMessage(d.yueduReaderJava);
   const h = d?.yueduHtmlH;
   if (typeof h === 'number' && h > 0) htmlFrameH.value = Math.max(240, Math.min(20000, Math.ceil(h)));
   // `#336` 壳层导航桥报上来的跳转（链接点击 / window.open）—— 一律留在页内

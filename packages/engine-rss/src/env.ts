@@ -383,6 +383,15 @@ export interface FeedRequest {
   body?: string;
   headers?: Record<string, string>;
   charset?: string;
+  /**
+   * `#408` URL 选项 `type`（如 `data:;base64,<b64>,{"type":"18av"}`）。
+   *
+   * 上游 `AnalyzeUrl.kt:461-463`：`if (type != null) return StrResponse(url, HexUtil.encodeHexStr(getByteArrayAwait()))`
+   * —— **有 `type` 时响应体不是文本，而是「原始字节的 hex 串」**，且在 WebView / charset 解码之前返回。
+   * `data:;base64,…` 的 base64 由 HTTP 层（undici fetch 原生支持 data: URL）解出字节，
+   * 源规则再 `java.hexDecodeToString(result)` 还原（18AV 的 base64 是**路径**，还原后自己拼 `surl()` 再请求）。
+   */
+  type?: string;
 }
 
 /**
@@ -435,7 +444,9 @@ export async function buildFeedRequest(
   const split = splitUrlOptions(raw.trim());
   const opt = optionToRequest(split.option, {});
   if (split.option && typeof split.option === 'object') {
-    const ignored = ['webView', 'webJs', 'type'].filter((k) => split.option?.[k] != null && split.option[k] !== '');
+    // `#408` `type` 不再列入「不处理的渲染层字段」：它是**响应体编码开关**（见 FeedRequest.type），
+    // 已在下方随 url 一起透出；只剩 webView/webJs 属 `#305` 渲染层能力边界。
+    const ignored = ['webView', 'webJs'].filter((k) => split.option?.[k] != null && split.option[k] !== '');
     if (ignored.length) {
       warnOnce(`urlopt:${rule.sourceUrl}`, `源 ${rule.sourceName}(${rule.sourceUrl}) 的 URL options 含渲染层字段 ${ignored.join('/')}，本引擎暂不处理（#305 能力边界）`);
     }
@@ -448,12 +459,15 @@ export async function buildFeedRequest(
     url = resolveUrl(rule.sourceUrl, url);
   }
   const charset = typeof split.option?.charset === 'string' && split.option.charset.trim() ? split.option.charset.trim() : undefined;
+  // `#408` `type`（响应体 hex 开关）—— 上游 `AnalyzeUrl.kt:280 type = option.getType()`，非空即生效
+  const type = typeof split.option?.type === 'string' && split.option.type.trim() ? split.option.type.trim() : undefined;
   return {
     url,
     ...(opt.method !== 'GET' ? { method: opt.method } : {}),
     ...(opt.body != null && opt.body !== '' ? { body: opt.body } : {}),
     ...(Object.keys(opt.headers).length ? { headers: opt.headers } : {}),
     ...(charset ? { charset } : {}),
+    ...(type ? { type } : {}),
   };
 }
 

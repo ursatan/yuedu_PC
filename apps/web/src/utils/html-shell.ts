@@ -455,6 +455,73 @@ export function buildStartPageJavaShim(): string {
 }
 
 /**
+ * `#408` **正文页 `java` 垫片**（WebView 型订阅源的 `ruleContent` 合成页）。
+ *
+ * ## 缺陷类别（用户语料：18AV，WebView 型 RSS）
+ * 这类源的 `ruleContent` 产出**整页 `<script>`**（源作者自己写的播放器页）：
+ * ```js
+ * eval(await window.importScriptAwait('.../artplayer.js'));   // 拉播放器库
+ * let srcurl = await playu(url);                              // ⇐ 交给 WebView 嗅探 m3u8
+ * java.openVideoPlayer(u, title, true);                       // 或交给 App 播放器
+ * source.get/put('av18'+id, srcurl);
+ * ```
+ * 上游 `preloadJs` 把这些符号（`java` / `source` / `importScriptAwait` / `playu`）
+ * 注入 WebView 全局；本仓正文 iframe 是 opaque origin，且 `makeJavaStub` 只有规则求值面
+ * ⇒ 页面脚本一跑到 `importScriptAwait`/`java.openVideoPlayer` 就 ReferenceError，
+ * 用户看到的是**卡在加载**（18AV 的「正文只有播放器占位」症状同源）。
+ *
+ * ## 修法：内容侧垫片 + `postMessage` 回宿主（与 `buildStartPageJavaShim` 同型号）
+ *  · `java.openVideoPlayer(u,t,a)` / `java.openUrl(u,m)` / `java.longToast|toast`
+ *    ⇒ `postMessage({yueduReaderJava:{m,args}})`，宿主开**本仓播放器**（HLS 由我们处理）；
+ *  · `playu(url)` / `webViewGetSourceAwait(url)` ⇒ **RPC**（带 `id`）：宿主拿
+ *    `resolveMediaPage(url)`（`#394` 的解析页二级解析）回填 `{yueduReaderJavaResult}`；
+ *  · `importScriptAwait(url)` ⇒ 壳内 `fetch`（NET 桥已把 http(s) 改写到 `/api/proxy`）；
+ *  · `source.get/put`、`cache.get/put/delete` ⇒ **壳内内存态**（opaque origin 无持久存储；
+ *    语义 = 本次页面内一致，与上游 WebView 单次会话近似）。
+ *
+ * ⚠️ 生成的脚本文本里不能出现反引号与字面的 script 闭合标签（srcdoc 拼接纪律）。
+ */
+export function buildContentJavaShim(): string {
+  const F = [
+    '(function(){',
+    'var P={};var N=0;',
+    "function post(m,a,id){try{parent.postMessage({yueduReaderJava:{m:m,args:a||[],id:id||0}},'*');}catch(e){}}",
+    "function b64(s){try{return btoa(unescape(encodeURIComponent(String(s==null?'':s))));}catch(e){return '';}}",
+    "function unb64(s){try{return decodeURIComponent(escape(atob(String(s==null?'':s))));}catch(e){return '';}}",
+    // RPC：宿主回 `{yueduReaderJavaResult:{id,value}}`；超时按「没拿到」返回空串（不挂住页面）
+    'function rpc(m,a,ms){return new Promise(function(res){var id=++N;P[id]=res;post(m,a,id);setTimeout(function(){if(P[id]){delete P[id];res("");}},ms||15000);});}',
+    'window.addEventListener("message",function(e){try{var r=e.data&&e.data.yueduReaderJavaResult;if(!r)return;var f=P[r.id];if(!f)return;delete P[r.id];f(String(r.value==null?"":r.value));}catch(e2){}});',
+    // source：内存态（含登录信息族——页面脚本可能读；值由规则阶段注入，这里给同形空值）
+    'var mem={};',
+    'var source={',
+    "get:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(mem,k)?mem[k]:'';},",
+    "put:function(k,v){k=String(k);mem[k]=String(v==null?'':v);return mem[k];},",
+    "getLoginInfoMap:function(){return {};},getLoginInfo:function(){return '';},putLoginInfo:function(){},",
+    "getLoginHeader:function(){return '';},putLoginHeader:function(){},getHeaderMap:function(){return {};},getKey:function(){return '';}",
+    '};',
+    // cache：内存态空实现（18AV 页面会 cache.delete(url)）
+    "var cache={get:function(){return '';},put:function(){},delete:function(){},getFromMemory:function(){return '';},putMemory:function(){},deleteMemory:function(){}};",
+    "function getText(u){return fetch(String(u)).then(function(r){return r.text();});}",
+    'window.java={',
+    "openVideoPlayer:function(u,t,a){post('openVideoPlayer',[String(u==null?'':u),String(t==null?'':t),!!a]);},",
+    "openUrl:function(u,m){post('openUrl',[String(u==null?'':u),String(m==null?'':m)]);},",
+    "longToast:function(m){post('toast',[String(m==null?'':m),true]);},",
+    "toast:function(m){post('toast',[String(m==null?'':m),false]);},",
+    'base64Encode:b64,base64Decode:unb64,',
+    'getWebViewUA:function(){return navigator.userAgent;}',
+    '};',
+    'window.source=source;',
+    'window.cache=cache;',
+    "window.run=function(){return Promise.resolve('');};",
+    "window.importScriptAwait=function(u){try{return getText(u);}catch(e){return Promise.resolve('');}};",
+    "window.playu=function(u){return rpc('resolve',[String(u==null?'':u)]);};",
+    "window.webViewGetSourceAwait=function(u){return rpc('resolve',[String(u==null?'':u)]);};",
+    '})();',
+  ];
+  return F.join('');
+}
+
+/**
  * `#376` **LIVE 媒体观察桥**：把 iframe 内**实际挂载**的媒体地址报给父页。
  *
  * ## 为什么必须存在
@@ -789,6 +856,15 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   // `decorateRssHtml` 已于 `#349` 从两条渲染通路撤除（装饰期改 `src` 会破坏 lazyload，实测 0/13），
   // 静态与动态资源统一在这里按「相对地址 + 懒加载 data-*」处理。
   const RES = origin ? '<script>' + buildResourceBridge(origin, sid, base) + '<\/script>' : '';
+  /**
+   * `#408` 正文页 `java` 垫片：**按内容特征自门控**（与 `bodyUsesHls` 同一思路）——
+   * 只有页面脚本真的调用 WebView 型符号（`importScriptAwait` / `playu` /
+   * `webViewGetSourceAwait` / `java.openVideoPlayer`）时才注入，普通正文一字不改。
+   * 位置在 `NET` 之后：`importScriptAwait` 的 `fetch` 依赖 NET 桥的 `/api/proxy` 改写。
+   */
+  const RDR = /(?:importScriptAwait|webViewGetSourceAwait|openVideoPlayer|playu)\s*\(/.test(raw)
+    ? '<script>' + buildContentJavaShim() + '<\/script>'
+    : '';
   // `#364` 存储垫片：**无条件注入**（脚本内部自门控：非沙箱环境真访问不抛 ⇒ 零改动）。
   // 必须是 head 注入件里**第一个** script —— 站点脚本（body 里）按解析器顺序后执行，
   // 它们读 localStorage 时垫片必须已就位。
@@ -803,7 +879,7 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   // hls.js：正文脚本调用 Hls API 但没自带库 ⇒ 注入静态资产（绝对地址，理由见文件头）
   const hlsUrl = opts.hlsAssetUrl ?? '';
   const HLS = origin && hlsUrl && bodyUsesHls(raw) && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
-  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + LAYERVP + LIVE + HLS + RES + NET + (opts.extraHead ?? '');
+  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + LAYERVP + LIVE + HLS + RES + NET + RDR + (opts.extraHead ?? '');
   const tailInject = (opts.extraBody ?? '') + REPORT;
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后
