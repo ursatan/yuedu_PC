@@ -1455,28 +1455,42 @@ export class AnalyzeRule {
         if (madeClean.replaceRegex && typeof result === 'string') result = applyClean(result, madeClean);
         continue;
       }
-      const resolved = await resolvePlaceholders(
-        seg.rawRule,
-        result,
-        this.placeEval(result),
-        (k) => (this.env.variables.get(k) as string | undefined) ?? '',
-        // ★ `#387b` 的关键一处：这一次调用**先**把 `{{}}` 拼进 `seg.rawRule`（下面 `prepared` 就成空转）
-        //   ⇒ JS 段必须在这里就用 drop，否则函数源码先被拼进来，第二道再判也来不及。
-        undefined,
-        seg.mode === 'Js' ? { nonPrimitive: 'drop' } : undefined,
-      );
+      // `#398`（对齐上游，`AnalyzeRule.kt` 逐行核对）：makeUpRule（{{}} 替换）只在
+      // getString(:328/:343) / getStringList(:224/:251) / **getElement**(:396) 里调；
+      // **getElements(:453-497) 的循环没有该调用** ⇒ 列表规则（rawJson=false）的
+      // **Js 段不做 {{}} 替换**，脚本原样交给求值器 —— `{{TD()}}` 会被 JS 引擎按嵌套块
+      // `{ {TD()} }` 执行：**副作用保留、返回值丢弃**（˃̶͈ ꇴ ˂̶͈ 的 TD() 故意返回字符串
+      // `` `turn` ``，替换进去 = `turn is not defined`，整条列表规则死掉 ⇒ 发现页全空）。
+      // getElement（rawJson=true）上游**有** makeUpRule ⇒ 维持替换（#387b 的 drop 语义）。
+      // ⚠️ 非 Js 段的 {{}} 两路都维持既有替换行为（改动面最小）。
+      const jsNoMakeUp = seg.mode === 'Js' && !rawJson;
+      const resolved = jsNoMakeUp
+        ? seg.rawRule
+        : await resolvePlaceholders(
+              seg.rawRule,
+              result,
+              this.placeEval(result),
+              (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+              // ★ `#387b` 的关键一处：这一次调用**先**把 `{{}}` 拼进 `seg.rawRule`（下面 `prepared` 就成空转）
+              //   ⇒ JS 段必须在这里就用 drop，否则函数源码先被拼进来，第二道再判也来不及。
+              undefined,
+              seg.mode === 'Js' ? { nonPrimitive: 'drop' } : undefined,
+            );
       const clean = splitClean(resolved);
 
       if (seg.mode === 'Js') {
-        // `#387b`：JS 源码位 —— 非原始值（函数/对象）**不拼入**（拼进去必然语法错，见 PlaceholderOpts）
-        const prepared = await resolvePlaceholders(
-          clean.rule,
-          result,
-          this.placeEval(result),
-          (k) => (this.env.variables.get(k) as string | undefined) ?? '',
-          undefined,
-          { nonPrimitive: 'drop' },
-        );
+        // `#387b`/`#398`：getElement 路径仍要替换（上游有 makeUpRule）；替换后 JS 源码位
+        // 非原始值（函数/对象）不拼入（拼进去必然语法错，见 PlaceholderOpts）。
+        const prepared = jsNoMakeUp
+          ? clean.rule
+          : await resolvePlaceholders(
+              clean.rule,
+              result,
+              this.placeEval(result),
+              (k) => (this.env.variables.get(k) as string | undefined) ?? '',
+              undefined,
+              { nonPrimitive: 'drop' },
+            );
         try {
           result = await this.env.jsEval(prepared, this.bindings(result));
         } catch (e) {

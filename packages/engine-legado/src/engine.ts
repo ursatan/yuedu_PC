@@ -3362,6 +3362,14 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     // 对齐 Legado：button 点击 = 跑脚本 + 弹 toast，跑完就算完成。
     const actionOk = !!loginAction;
     const ok = actionOk || (count > 0 && cookieChanged) || headerChanged || Object.keys(afterInfo).length > beforeKeys;
+    // `#397`：登录态 **delta** —— 只认「本次运行新写了什么」。`hasLoginInfo`/`count` 是**当前状态**
+    //（源之前写过的 loginInfo、会话 jar 里已有的 Cookie 都会让它们为真）⇒ 前端拿它们判
+    // 「按钮动作是不是真登录」会把「书源更新」这类纯动作按钮误报成「✅ 登录成功」。
+    // loginInfo 比较**键序无关**（putLoginInfo 重写同样内容不应算「写了」）。
+    const fpInfo = (info: Record<string, string>): string =>
+      Object.keys(info).sort().map((k) => `${k}\u0001${info[k]}`).join('\u0002');
+    const infoChanged = fpInfo(afterInfo) !== fpInfo(existing);
+    const wroteLoginState = cookieChanged || headerChanged || infoChanged;
     return {
       ok,
       action: 'server',
@@ -3371,6 +3379,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       ...(Object.keys(loginHeader).length ? { loginHeader: JSON.stringify(loginHeader) } : {}),
       ...(toasts.length ? { toasts } : {}),
       hasLoginInfo: Object.keys(afterInfo).length > 0,
+      wroteLoginState,
       ...(ok
         ? actionOk && !cookieChanged && !headerChanged
           ? { message: toasts.at(-1) ?? (plan.uiRaw ? '按钮动作已执行（改了源变量，未涉及 Cookie）' : '已执行') }

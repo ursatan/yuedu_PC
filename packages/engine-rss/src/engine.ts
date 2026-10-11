@@ -970,6 +970,16 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     const afterInfo = readLoginInfo(ctx);
     const cookie = ctx.cookies?.header() ?? '';
     const headerChanged = String(ctx.variables.get('__loginHeader') ?? '') !== beforeHeader;
+    // `#397`：登录态 **delta** —— 只认「本次运行新写了什么」，不认当前状态
+    //（hasLoginInfo/count 是状态：源之前写过的「密钥」loginInfo、会话 jar 里已有的 Cookie
+    //  都会让它们为真 ⇒ 「书源更新」这类纯动作按钮被误报成「✅ 登录成功」）。
+    // loginInfo 比较**键序无关**（putLoginInfo 重写同样内容不应算「写了」）。
+    const cookieChanged = cookie !== beforeCookie;
+    // loginInfo 比较**键序无关**（putLoginInfo 重写同样内容不应算「写了」）——与 loginFingerprint 同口径
+    const fpInfo = (info: Record<string, string>): string =>
+      Object.keys(info).sort().map((k) => `${k}\u0001${info[k]}`).join('\u0002');
+    const infoChanged = fpInfo(afterInfo) !== fpInfo(existing);
+    const wroteLoginState = headerChanged || cookieChanged || infoChanged;
     // 「按钮动作」= 跑通即算完成：源脚本的 button 行常常只改**源变量**，既不写 Cookie 也不写登录头，
     // 按「登录态有没有变」判会把它们永远判失败（对齐 legado 引擎的同款结论）。
     const ok = !!loginAction || headerChanged || cookie !== beforeCookie || Object.keys(afterInfo).length > 0;
@@ -980,6 +990,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       ...(cookie ? { cookie, count: cookie.split(';').filter((x) => x.trim()).length } : {}),
       ...(toasts().length ? { toasts: toasts() } : {}),
       hasLoginInfo: Object.keys(afterInfo).length > 0,
+      wroteLoginState,
       message: ok
         ? loginAction
           ? toasts().at(-1) ?? '按钮动作已执行'

@@ -32,8 +32,38 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AnalyzeRule } from '../selector/analyze';
+import { fixRhinoLetSelfRef } from '../selector/js';
 import { resolveUrl } from '../net';
 import { createVariableStore } from '../store';
+
+test('#398b fixRhinoLetSelfRef：仅 jsLib 全局名的 let/const 自引用改写为 globalThis 调用', () => {
+  const g = new Set(['start', 'getKey']);
+  assert.equal(
+    fixRhinoLetSelfRef('let uri=getUrl();let start=start();\nlet ml=getKey();', g),
+    'let uri=getUrl();let start=globalThis["start"]();\nlet ml=getKey();',
+    '自引用名是 jsLib 全局函数 ⇒ RHS 换 globalThis（Rhino 无 let-TDZ 的等价语义）',
+  );
+  assert.equal(
+    fixRhinoLetSelfRef('const start=start(1);', g),
+    'const start=globalThis["start"](1);',
+    'const 同款',
+  );
+  assert.equal(
+    fixRhinoLetSelfRef('let start=start();', new Set()),
+    'let start=start();',
+    '全局名单为空 ⇒ 原样（真正的 TDZ bug 不替源圆）',
+  );
+  assert.equal(
+    fixRhinoLetSelfRef('let foo=foo();', g),
+    'let foo=foo();',
+    '非 jsLib 全局名 ⇒ 原样',
+  );
+  assert.equal(
+    fixRhinoLetSelfRef('let x = start(1), y=2;', g),
+    'let x = start(1), y=2;',
+    '普通声明（等号右边不是同名词）不受影响 —— 那在 V8 本来就能解析到全局',
+  );
+});
 
 /**
  * 桩求值器：**记录**每次收到的代码，并按表达式返回指定类型（模拟真实完成值）。
@@ -111,23 +141,45 @@ test('#387b 既有语义不回归：{{$.x}} 这类值仍按原文拼入（走默
 });
 
 /**
- * ⚠️ 这一条锁的是**真实报障路径**（`getElements`）。
- *
- * `getElementsInner` **没有** pre-pass（`getStringInner` 有），所以第一次拼值发生在
- * `const resolved = resolvePlaceholders(seg.rawRule, …)` —— 那次调用**必须**同样带 drop；
- * 只改后面 `prepared` 那次是空转（改完仍报同一个语法错，实测踩过）。
- * 真源 `ruleArticles` 走的正是 `AnalyzeRule.getElements`（`parseRssByRule`）。
+ * ⚠️ `#398`（2026-10-11）：本用例的判据**已升级** —— 上游逐行核对（`AnalyzeRule.kt:453-497`）：
+ * **getElements 的循环根本不调 makeUpRule** ⇒ 列表规则的 Js 段**整段不做 {{}} 替换**，
+ * 脚本原样 evalJS —— `{{TD()}}` 由 JS 引擎按嵌套块 `{ {TD()} }` 执行（副作用保留、值丢弃）。
+ * 旧的「drop 拼接」还不够：TD() 成功路径返回**原始字符串** `` `turn` ``（˃̶͈ ꇴ ˂̶͈ 实测），
+ * 原始值照拼 ⇒ `turn is not defined`，整条列表规则死掉 ⇒ 发现页全空。
  */
-test('#387b getElements 路径：JS 段的首次 {{}} 拼值也必须 drop（只改 prepared 那次是空转）', async () => {
+test('#398 getElements 路径：JS 段整段不替换 {{}}（上游 getElements 无 makeUpRule）', async () => {
   const seen: string[] = [];
   const out = await new AnalyzeRule(makeEnv(seen))
-    // 复刻真源：`{{eval(String(source.loginUrl))}}` 的完成值 = 箭头函数 + 脚本尾部返回列表
+    // 复刻真源形态：`{{TD()}}`（副作用调用，返回值是字符串也没关系）+ 尾部返回列表
     .setContent('<html></html>', 'https://api.test/')
-    .getElements('@js:\nstart();{{fn()}};{{obj()}};\nlet list=[{a:1}];\nlist');
+    .getElements('@js:\nstart();{{TD()}};{{fn()}};\nlet list=[{a:1}];\nlist');
   const script = seen.find((c) => c.includes('let list'));
   assert.ok(script, `脚本必须被执行；实际 jsEval 收到 ${JSON.stringify(seen)}`);
-  assert.ok(!script.includes('=>'), `函数源码不得被拼进脚本：${JSON.stringify(script)}`);
-  assert.ok(!script.includes('[object Object]'), `对象不得被拼成 [object Object]：${JSON.stringify(script)}`);
-  // 桩对脚本本体回 `OUT:<code>` ⇒ 能原样透出就证明「整段规则跑到了、没被语法错打断」
+  assert.ok(script.includes('{{TD()}}'), `{{TD()}} 必须原样留在脚本里（运行期按嵌套块执行副作用）：${JSON.stringify(script)}`);
+  assert.ok(script.includes('{{fn()}}'), `{{fn()}} 同样原样保留：${JSON.stringify(script)}`);
+  assert.ok(!script.includes('turn'), `求值结果不得被拼进脚本（TD() 返回 "turn" 会变成 turn is not defined）：${JSON.stringify(script)}`);
+  // 桩对脚本本体回 `OUT:<code>` ⇒ 能原样透出就证明「整段规则跑到了、没被打断」
   assert.deepEqual(out, ['OUT:' + script], '脚本的返回值必须原样透出');
+});
+
+test('#398 对偶：getElement（单值）路径上游**有** makeUpRule ⇒ 原始值照常替换、非原始值 drop', async () => {
+  const seen: string[] = [];
+  await new AnalyzeRule(makeEnv(seen))
+    .setContent('<html></html>', 'https://api.test/')
+    .getElement('@js:\nstart();{{n}};{{fn()}};\nlet v=1;\nv');
+  const script = seen.find((c) => c.includes('let v'));
+  assert.ok(script, '脚本必须被执行');
+  assert.ok(script.includes('start();7;'), `原始值必须照常拼入（getElement 有 makeUpRule）：${JSON.stringify(script)}`);
+  assert.ok(!script.includes('=>'), `函数源码不得拼入（#387b drop）：${JSON.stringify(script)}`);
+});
+
+test('#398 对偶：getString 路径行为不变（原始值拼入、非原始值 drop）', async () => {
+  const seen: string[] = [];
+  const out = await new AnalyzeRule(makeEnv(seen))
+    .setContent('<html></html>', 'https://api.test/')
+    .getString('@js:\nlet k={{n}};k');
+  const script = seen.find((c) => c.includes('let k'));
+  assert.ok(script, '脚本必须被执行');
+  assert.ok(script.includes('let k=7;'), `数字必须原样拼入：${JSON.stringify(script)}`);
+  assert.equal(out, 'OUT:' + script);
 });

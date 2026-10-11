@@ -101,6 +101,8 @@ interface LoginResult {
   count?: number;
   loginHeader?: string;
   hasLoginInfo?: boolean;
+  /** `#397` 本次运行是否**新写了**登录态（Cookie/登录头/loginInfo delta；判「按钮是否真登录」唯一判据） */
+  wroteLoginState?: boolean;
   message?: string;
   error?: string;
   /** 登录脚本执行期间 `java.toast` / `java.longToast` 弹出的文本（服务端收集回传） */
@@ -664,17 +666,23 @@ async function post(body: Record<string, unknown>): Promise<void> {
     if (r.ok) {
       /**
        * `#354` **区分两种成功**：
-       *  · 真的登录成功（写了 Cookie / 登录头 / 登录信息）→ 「✅ 登录成功(N 条 Cookie)」；
+       *  · 真的登录成功（本次**新写了** Cookie / 登录头 / 登录信息）→ 「✅ 登录成功(N 条 Cookie)」；
        *  · 「只改源变量」的按钮动作（禁漫天堂的线路/分流切换：引擎判 `ok:true` 依据是
        *    `actionOk = !!loginAction`，即「点了按钮脚本跑通」）→ 显示「✅ 登录成功」是错的，
        *    用户会以为在登录，实际只是切了线路。这类必须用**源作者自己的 toast 原话**
        *    （含「已切换 (2/2)…请刷新探索页」），并按 `emit('changed')` 让宿主重算分类。
        *
-       *  判据（唯一）：本次带 `action`（是按钮而非「保存并登录」）+ 无 Cookie + 无登录头。
+       *  判据（`#397` 唯一）：`wroteLoginState` = 引擎回报的**本次 delta**（Cookie/登录头/loginInfo
+       *  是否真的被这次运行改写）。⚠️ 不能拿 `hasLoginInfo`/`count` 判 —— 那是**当前状态**：
+       *  ˃̶͈ ꇴ ˂̶͈ 的 TD()/setzt() 每次按钮都重写「密钥」loginInfo、会话 jar 里可能已有 Cookie
+       *  ⇒ 纯动作按钮（「书源更新」「点击试试」）被误报成「登录成功」。
+       *  旧服务端没有该字段时回退旧判据（count/loginHeader）。
        */
-      const onlySourceVars = !!String(body['action'] ?? '').trim() && !r.count && !r.loginHeader && !r.hasLoginInfo;
+      const wrote =
+        r.wroteLoginState ?? Boolean(r.count || r.loginHeader);
+      const onlySourceVars = !!String(body['action'] ?? '').trim() && !wrote;
       msg.value = onlySourceVars
-        ? (said.at(-1) ?? '按钮动作已执行（已写入源设置，返回后分类会按新设置重算）')
+        ? (said.at(-1) ?? '按钮动作已执行')
         : `✅ 登录成功${r.count ? `（Cookie ${r.count} 条）` : ''}`;
       // 有脚本 toast 时不再重复弹结论（避免「已切换分流」+「✅ 登录成功」两条并存造成误解）
       if (!said.length) toast(msg.value, 'ok');

@@ -409,6 +409,15 @@ export interface UnifiedLoginResult {
   loginHeader?: string;
   /** 是否已保存登录信息（loginUi 表单值 / 脚本写入） */
   hasLoginInfo?: boolean;
+  /**
+   * `#397` **本次运行是否新写了登录态**（Cookie 变化 / 登录头变化 / loginInfo 内容变化）。
+   *
+   * 为什么必须与 `hasLoginInfo`/`count` 区分：那两个是**当前状态**（源之前可能就写过 ——
+   * ˃̶͈ ꇴ ˂̶͈ 的 TD()/setzt() 每次按钮都重写「密钥」loginInfo）⇒ 拿它们判「这次是不是真登录」
+   * 会把「书源更新」这类纯动作按钮误报成「✅ 登录成功」。前端判「按钮动作是否真的登录」
+   * 只认这个字段（旧服务端缺省时回退旧判据）。
+   */
+  wroteLoginState?: boolean;
   /** 脚本异常 / 未实现 login() 时的说明（中文，直接展示） */
   message?: string;
   /**

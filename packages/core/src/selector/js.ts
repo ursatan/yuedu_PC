@@ -1571,6 +1571,32 @@ function inlineVarFnHoist(code: string): string {
  * 只在「`[` 处于表达式起始位」且「配对 `]` 后紧跟 `=>`」时补括号 —— 已带括号的
  * `([a, b]) => ...` 不匹配（`]` 与 `=>` 之间有 `)`），数组字面量 `.map(...)` 也不匹配。
  */
+/**
+ * `#398b` **Rhino 无 let-TDZ** 的窄兼容：`let NAME = NAME(...)` / `const NAME = NAME(...)`
+ * 且 NAME 是 jsLib 提升的**全局函数**时，RHS 换成 `globalThis["NAME"](...)`。
+ *
+ * ## 为什么（上游逐行核实）
+ * Legado 的 Rhino fork（htmlunit corejs）**全库没有实现 let-TDZ**
+ * （`grep -r "before initialization" modules/rhino` = 0 条）⇒ `let start=start()`
+ * 的初始化器里 `start` 解析到**外层全局函数**（jsLib 的「书源更新」入口），
+ * 结果赋给局部 `start` —— 源作者就是按这个语义写的（˃̶͈ ꇴ ˂̶͈ ruleArticles，
+ * 语料面：全库 482 书源 + 已导入源**仅此 1 处**，故只做窄改写不碰其它）。
+ * V8 的 `let` 有 TDZ ⇒ 同一写法直接 `Cannot access 'start' before initialization`。
+ *
+ * ## 语义保持
+ * 改写后 = 「调用**全局**函数、结果赋给**局部**变量」—— 与 Rhino 行为逐字等价；
+ * 非 jsLib 全局名的自引用**一律不动**（那是真正的 TDZ bug，不该替源圆）。
+ */
+const RHINO_LET_SELF_RE = /\b(let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*\2\s*\(/g;
+
+export function fixRhinoLetSelfRef(codeText: string, globalFns: Set<string>): string {
+  if (!globalFns.size || !/let|const/.test(codeText)) return codeText;
+  RHINO_LET_SELF_RE.lastIndex = 0;
+  return codeText.replace(RHINO_LET_SELF_RE, (whole: string, decl: string, name: string) =>
+    globalFns.has(name) ? `${decl} ${name}=globalThis[${JSON.stringify(name)}](` : whole,
+  );
+}
+
 export function normalizeRhinoSyntax(code: string): string {
   if (!code.includes('=>')) return code;
   const out: string[] = [];
@@ -1842,8 +1868,10 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       scanDecls(code, codeFns, codeVars);
       // ⚠️ code 的函数声明在 **eval 自己的作用域**里（不在 fn 体里），所以前置挂必须写进
       // eval 的源码字符串；写成 fn 体里的独立语句会因为作用域不同而 typeof 为 undefined。
-      // 先做 Rhino→V8 语法兼容（`[a,b]=>` → `([a,b])=>`），再挂提升语句
-      prepared = `${hoistStmts(codeFns)}${inlineVarFnHoist(normalizeRhinoSyntax(code))}`;
+      // 先做 Rhino→V8 语法兼容（`[a,b]=>` → `([a,b])=>`），再做 `#398b` let 自引用窄改写
+      // （判据 = jsLib 提升的全局函数名 libFns；两条 eval 路径共用同一份实现，防漂移），
+      // 最后挂提升语句
+      prepared = `${hoistStmts(codeFns)}${inlineVarFnHoist(fixRhinoLetSelfRef(normalizeRhinoSyntax(code), libFns))}`;
       /**
        * ★ **同名 `var` 预置**（否则注入的绑定会被静默遮蔽成 undefined）。
        *
@@ -2739,7 +2767,13 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
      *      V8 的 eval 里声明落在 eval 作用域 → `this.getData is not a function`。
      * 正则/改写逻辑只在宿主这一份，worker 只按名字挂载（避免两处漂移）。
      */
-    const normalized = normalizeRhinoSyntax(lib + code);
+    const normalized0 = normalizeRhinoSyntax(lib + code);
+    // `#398b`：worker 路径同款 let 自引用窄改写（与 L1 共用一份实现；这里 lib 拼在文本里 ⇒
+    // 直接扫 lib 部分的函数名当全局名单）
+    const libFnsW = new Set<string>();
+    const libVarsW = new Set<string>();
+    if (lib) scanDecls(lib, libFnsW, libVarsW);
+    const normalized = fixRhinoLetSelfRef(normalized0, libFnsW);
     const hoistFns = new Set<string>();
     const hoistVars = new Set<string>();
     scanDecls(normalized, hoistFns, hoistVars);

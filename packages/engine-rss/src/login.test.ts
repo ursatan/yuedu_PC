@@ -305,3 +305,43 @@ test('#393：browserKind 区分 —— startBrowser ⇒ show（应用内浏览�
   assert.equal(b.action, 'browser');
   assert.equal(b.browserKind, 'cookie', `startBrowserAwait ⇒ cookie，实际：${JSON.stringify(b)}`);
 });
+
+/**
+ * `#397`（2026-10-11）：登录结果必须带 **wroteLoginState**（本次运行是否**新写了**登录态）。
+ *
+ * 用户实测 ˃̶͈ ꇴ ˂̶͈：点「书源更新」「点击试试」这类**纯动作按钮**（脚本不写 Cookie/登录头，
+ * 只可能重写与上次相同的 loginInfo），前端却弹「✅ 登录成功」—— 因为旧判据用的是
+ * `hasLoginInfo`/`count`（**当前状态**：源之前写过的「密钥」loginInfo、会话 jar 里已有的
+ * Cookie 都会让它们为真）。前端判「按钮动作是否真登录」只认 `wroteLoginState`。
+ */
+test('#397：按钮动作重写同样的 loginInfo ⇒ wroteLoginState=false（不算「真登录」）', async () => {
+  const engine = new RssEngine();
+  // loginUrl：login() 与按钮动作都只 putLoginInfo（内容与已有的一致）
+  const rule = compileRssSource({
+    sourceUrl: 'https://a.test/feed',
+    sourceName: '测试订阅',
+    loginUrl: 'function login(){ source.putLoginInfo(JSON.stringify({"密钥：":"abc"})); return true; }',
+    loginUi: JSON.stringify([
+      { name: '密钥：', type: 'text' },
+      { name: '书源更新', type: 'button', action: 'H()' },
+    ]),
+  } as RssSourceRaw);
+  // ctx 里**已有**同样的登录信息（= 源之前写过 ⇒ hasLoginInfo 为真）。
+  // ⚠️ prime 到 `variables['__loginInfo']`（脚本 putLoginInfo 的写读同层）——
+  // `readLoginInfo` = variables ⊕ ctx.loginInfo（后者优先），ctx.loginInfo 是 hub 的
+  // 「UI 刚提交」真值层，会覆盖脚本写入 ⇒ 不适合模拟「源之前写过的旧状态」。
+  const { ctx } = makeCtx({ variables: { __loginInfo: JSON.stringify({ '密钥：': 'abc' }) } });
+  const r = await engine.login(rule, REQ, ctx);
+  assert.equal(r.ok, true, `动作按钮跑通即 ok：${JSON.stringify(r)}`);
+  assert.equal(r.hasLoginInfo, true, 'loginInfo 已存在（状态为真）');
+  assert.equal(
+    r.wroteLoginState,
+    false,
+    `但本次**没有新写**任何登录态 ⇒ wroteLoginState 必须为 false：${JSON.stringify(r)}`,
+  );
+
+  // 对偶：动作**真的写了新内容** ⇒ wroteLoginState=true（否则真登录会被误判成纯动作）
+  const { ctx: ctx2 } = makeCtx({ variables: { __loginInfo: JSON.stringify({ '密钥：': '旧值' }) } });
+  const r2 = await engine.login(rule, REQ, ctx2);
+  assert.equal(r2.wroteLoginState, true, `loginInfo 内容变了 ⇒ 必须为 true：${JSON.stringify(r2)}`);
+});

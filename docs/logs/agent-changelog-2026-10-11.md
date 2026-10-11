@@ -145,3 +145,22 @@ query 歧义）。
 - **验证**：media-resolve 锁 5/5 · 真实 jx 链接活体 ⇒ `vip.ffzy-plays.com/…/index.m3u8` ·
   冒烟 6/6（临时实例 3941）· server/core tsc 0 · vue-tsc 0 · core 658 · web 425。
   bundle（3/3 补丁）+ web dist 均重建 ⇒ **需重启 3000 / 刷新**。
+
+## 第三十四批（`#396`~`#398`）：LIVE 桥替换语义 · 登录动作不误报 · {{}} 上游对齐
+
+> 完整论证见 [done-index §AL](../archive/backlog-done-index.md)；此处只留结论。
+
+- **`#396` LIVE 桥替换语义**（用户：切线路 tab = 清空列表、加载当前 tab 播放列表，不追加）：
+  每次扫描重建可见集列表**整体替换** `seen`；video/audio 恒收，可见集列表非空时独占
+  （iframe 旧挂载地址不混入）；整表签名比对变化才发。锁 14/14。
+- **`#397` 登录动作不误报**：契约新增 `wroteLoginState`（本次 delta：Cookie/登录头/loginInfo
+  内容变化，键序无关）；两引擎计算、前端 `onlySourceVars` 只认它（旧判据 hasLoginInfo/count
+  是**状态**：ꇴ 源 TD() 每次重写「密钥」loginInfo ⇒ 纯动作必误报）。rss login.test 10/10。
+- **`#398` `turn is not defined`**：上游逐行核对 —— makeUpRule 只在
+  getString/getStringList/getElement，**getElements 无该调用** ⇒ 列表规则 Js 段整段不替换
+  `{{}}`（`{{TD()}}` 按嵌套块执行副作用、值丢弃；getElement 路径上游有 makeUpRule ⇒ 维持
+  `#387b`）。第二层：Rhino fork 无 let-TDZ ⇒ `let start=start()` 解析到 jsLib 全局函数 ⇒
+  窄改写 `fixRhinoLetSelfRef`（仅 jsLib 全局名自引用；L1+worker 共用）。锁 7/7。
+- **验证**：core 661（1 例并行抖动，隔离 5/5）· legado 223 · rss 92 · facade 75 · web 426 ·
+  tsc/vue-tsc 0 · 真源冒烟 5/5（category 出 6 条；H 动作 wroteLoginState=false）。
+  bundle + dist 均重建 ⇒ **需重启 3000 / 刷新**。

@@ -436,10 +436,13 @@ export function buildNavBridge(): string {
  * 内部 DOM ⇒ 内容侧观察 + `postMessage`（`#326`/`#336` 同型号坑）。
  *
  * ## 报文与消费
- * `{yueduLiveMedia:{items:[{u:绝对直链, t?:集名}...], cur:当前}}` —— items **累积去重**
- * （页内切过的集都记下，上限 60），cur = 第一个 video/audio 的 currentSrc（真实在播者）；
- * 都没有时取第一个候选。父页（ReaderOverlay）补 format（`inferPlayFormat`）——
- * 桥内**不抄第二份** format 判据。变化才发（首次有候选也发）。
+ * `{yueduLiveMedia:{items:[{u:绝对直链, t?:集名}...], cur:当前}}` —— items 是**当前可见集
+ * 列表的整表快照**（`#396` 替换语义：每次扫描重建、整体替换，**不跨扫描累积** —— 用户实测
+ * AGE 换线路后旧线路的集被追加到尾部，列表变成混合线路的长串；「点另一条线路 tab = 清空
+ * 列表、加载当前 tab 播放列表」，集数不特指）。上限 60。cur = 第一个 video/audio 的
+ * currentSrc（真实在播者）；都没有时沿用仍在列表里的旧 cur、再取首条。
+ * 父页（ReaderOverlay）补 format（`inferPlayFormat`）—— 桥内**不抄第二份** format 判据。
+ * 变化才发（整表签名比对；首次有候选也发）。
  *
  * ## `#377②` 播放列表整表提取（用户实测苹果MCS：双线路、多集，要进选集列表）
  * 苹果MCS 的 `ruleContent`（26368 字符 `@js:`）**自己产出播放器 HTML**：每集是一个
@@ -538,9 +541,8 @@ export function buildLiveMediaBridge(extSource: string, hintSource: string): str
      * `#395` 元素是否**真的看得见**。AGE 的合成页把**所有线路**的选集容器都渲染在
      * DOM 里（非当前线路只是 `display:none`）⇒ 不加可见性过滤时 5 线路×12 集
      * 全被收进嗅探列表（60 条、每条线路各自从「第01集」重排 ⇒ 用户看到的是一串
-     * 乱序重名集）。过滤后：初始只收**当前线路**的 1-12（页内顺序天然有序）；
-     * 用户点另一条线路的 tab 后，1200ms 轮询把新容器里的 12 集**按序追加**
-     * （seen 累积去重）⇒ 列表变成「线路1的1-12、线路2的1-12」。
+     * 乱序重名集）。过滤后：列表 = **当前可见**的集元素 —— 初始是当前线路 1-12
+     * （页内顺序天然有序）。
      * 判据 = 三件套任一非零（offsetWidth/offsetHeight/getClientRects）——
      * `display:none` 子树三者全零；异常时放行（宁多勿漏，不猜）。
      * ⚠️ 只用于 ② 号「元素带媒体直链」通路；① 号媒体元素（video/audio/iframe）
@@ -552,41 +554,68 @@ export function buildLiveMediaBridge(extSource: string, hintSource: string): str
     'return !!(el.getClientRects&&el.getClientRects().length);',
     '}catch(e){return true;}',
     '}',
-    'var seen=[];var cur="";var timer=null;',
-    // 去重表：url → 集名（首个非空 label 胜出；后到的空 label 不覆盖已有名）
-    'function addSeen(u,t){',
-    'for(var i=0;i<seen.length;i++){if(seen[i].u===u){if(!seen[i].t&&t)seen[i].t=t;return false;}}',
-    'seen.push({u:u,t:t||""});return true;',
+    'var seen=[];var cur="";var timer=null;var lastSig="";',
+    // `#396` **替换语义**（用户 2026-10-11：「点另一条线路 tab，清空列表，加载当前 tab 播放列表；
+    // 不特指 12 集，可能更多也可能更少」）—— 每次扫描**重建**当前可见集列表整体替换 `seen`，
+    // **不再跨扫描累积**（旧的「页内切过的集都留着」会把另一条线路的 12 集按序追加到尾部，
+    // 列表变成长长一串混合线路的集）。变化判定 = 整表签名（u+t 序列）与上次不同才发报文。
+    'function collect(sel,fn,visOnly){',
+    'var out=[];',
+    'try{',
+    'var els=document.querySelectorAll(sel);',
+    'for(var i=0;i<els.length;i++){',
+    'if(visOnly&&!vis(els[i])) continue;',
+    'var u=abs(fn(els[i]));',
+    'if(!u||!like(u)) continue;',
+    'var t=visOnly?label(els[i]):"";',
+    'var dup=false;',
+    'for(var j=0;j<out.length;j++){if(out[j].u===u){if(!out[j].t&&t)out[j].t=t;dup=true;break;}}',
+    'if(!dup) out.push({u:u,t:t||""});',
+    '}',
+    '}catch(e){}',
+    'return out;',
     '}',
     'function scan(){',
     'try{',
-    'var changed=false;',
-    // ① 媒体元素（video/audio/source/embed/iframe）—— 实际挂载地址
-    'var list=document.querySelectorAll("video,audio,source,embed,iframe");',
-    'for(var i=0;i<list.length;i++){',
-    'var u=abs(grab(list[i]));',
-    'if(u&&like(u)&&addSeen(u,"")) changed=true;',
-    '}',
-    // ② `#377②` 带媒体直链的元素（集按钮/链接）—— 整张播放列表：苹果MCS 每集 <button data-url>
+    // ① video/audio —— 实际挂载地址（当前在播/在册）
+    'var mediaList=collect("video,audio",grab,false);',
+    // ② `#377②` 可见集元素（集按钮/链接）—— **当前 tab** 的整张播放列表：
+    //    苹果MCS 每集 <button data-url>；AGE 每集 <a href target=ageplayer>。
     //    `#395`：隐藏容器（display:none 的其它线路）里的候选跳过 —— 见 vis() 注释
-    'var eps=document.querySelectorAll("[data-url],[data-src],[data-href],[data-video],[data-play],[data-mp4],[data-m3u8],a[href],button");',
-    'for(var m=0;m<eps.length;m++){',
-    'if(!vis(eps[m])) continue;',
-    'var eu=grabEp(eps[m]);',
-    'if(eu&&addSeen(eu,label(eps[m]))) changed=true;',
+    'var epList=collect("[data-url],[data-src],[data-href],[data-video],[data-play],[data-mp4],[data-m3u8],a[href],button",grabEp,true);',
+    // ③ iframe/source/embed —— 内嵌播放页地址：**只在②为空时**当列表兜底
+    //    （有集列表的源里，换线路后旧播放区的 iframe src 是**上一条线路的地址**，
+    //    混进列表 = 污染「当前 tab 播放列表」；没有集列表的源，它仍是唯一线索）。
+    'var frameList=epList.length?[]:collect("iframe,source,embed",grab,false);',
+    // 合并去重（video/audio 挂载地址常与第一集链接相同；首个非空 label 胜出）
+    'var next=mediaList.concat(frameList);',
+    'for(var p=0;p<epList.length;p++){',
+    'var dup=false;',
+    'for(var q=0;q<next.length;q++){if(next[q].u===epList[p].u){if(!next[q].t&&epList[p].t)next[q].t=epList[p].t;dup=true;break;}}',
+    'if(!dup) next.push(epList[p]);',
     '}',
     // 上限 60：站点广告轮换可能塞进大量假候选，别无限涨
-    'if(seen.length>60) seen=seen.slice(seen.length-60);',
-    // cur = 第一个 video/audio 的实际挂载地址；没有则取第一个候选
+    'if(next.length>60) next=next.slice(next.length-60);',
+    // 替换判定：与 seen 整表比较（u+t 序列），不同才换 + 发
+    'var same=next.length===seen.length;',
+    'if(same){for(var k=0;k<next.length;k++){if(seen[k].u!==next[k].u||seen[k].t!==next[k].t){same=false;break;}}}',
+    'if(!same) seen=next;',
+    // cur = 第一个 video/audio 的实际挂载地址；没有则沿用**仍在列表里**的旧 cur，
+    // 再没有取列表首条（换线路后旧 cur 已不在新列表 ⇒ 跟到新列表首条）
     'var c="";',
     'var v=document.querySelector("video,audio");',
     'if(v) c=abs(grab(v));',
+    'if(!c){for(var k2=0;k2<seen.length;k2++){if(seen[k2].u===cur){c=cur;break;}}}',
     'if(!c&&seen.length) c=seen[0].u;',
-    'if(c!==cur){cur=c;changed=true;}',
-    'if(changed&&(seen.length||cur)){',
+    'if(c!==cur) cur=c;',
+    'if(seen.length||cur){',
     'var items=[];',
-    'for(var k=0;k<seen.length;k++) items.push({u:seen[k].u,t:seen[k].t});',
+    'for(var k3=0;k3<seen.length;k3++) items.push({u:seen[k3].u,t:seen[k3].t});',
+    'var sig=cur+"\\n"+items.map(function(it){return it.u+"\\u0001"+it.t;}).join("\\n");',
+    'if(sig!==lastSig){',
+    'lastSig=sig;',
     "try{parent.postMessage({yueduLiveMedia:{items:items,cur:cur}},'*');}catch(e){}",
+    '}',
     '}',
     '}catch(e){}',
     '}',

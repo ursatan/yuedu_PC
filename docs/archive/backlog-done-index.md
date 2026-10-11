@@ -850,3 +850,50 @@ query 歧义）。
   「第01集」重排，列表又是纯集名 ⇒ 看起来乱序重名。
 - **「能不能只嗅当前线路 12 集 / 按线路排列？」** 能，两样都做了（初始 12 条有序；
   切线路后按序追加）。
+
+## §AL · `#396`~`#398`（2026-10-11 第三十四批）：LIVE 桥替换语义 · 登录动作不误报 · `{{}}` 上游对齐
+
+### ② `#397` 登录动作按钮不误报「登录成功」
+- 用户实测 ˃̶͈ ꇴ ˂̶͈：点「书源更新」「点击试试」（纯动作，不写 Cookie/登录头）弹「✅ 登录成功」。
+- **根因**：前端旧判据 `onlySourceVars = action && !count && !loginHeader && !hasLoginInfo`
+  用的是**当前状态**——该源的 TD()/setzt() 每次按钮都重写「密钥」loginInfo（hasLoginInfo 恒真）、
+  会话 jar 里可能已有 Cookie（count 恒真）⇒ 纯动作必误报。
+- **修**：契约 `UnifiedLoginResult` 新增 **`wroteLoginState`**（本次运行 delta：Cookie 变化 /
+  登录头变化 / loginInfo **内容**变化——键序无关比较，重写同样内容不算写）；两引擎组装时计算；
+  前端 `onlySourceVars` 只认它（旧服务端缺省回退旧判据）。真登录（delta=true）照旧报成功。
+- **锁**：engine-rss login.test **10/10**（新增：重写同样 loginInfo ⇒ false；写了新内容 ⇒ true）；
+  冒烟：真机 H 动作 ⇒ `wroteLoginState:false` ✓。
+
+### ③ `#398` `turn is not defined` ⇒ {{}} 替换对齐上游 getElements
+- 用户实测：发现页分类只出「首页」，其余报 `turn is not defined｜let uri=getUrl();turn;;`。
+- **两层根因**：
+  ① 该源 ruleArticles（整段 `@js:`）写 `{{TD()}};{{setzt()}};{{eval(String(source.loginUrl))}}`
+     —— 作者本意是「跑副作用」，jsLib 的 `TD()` 成功路径**故意返回字符串 `` `turn` ``**。
+     `#387b` 的 drop 只挡**非原始值**；原始字符串照拼 ⇒ `turn;;` 进脚本 ⇒ ReferenceError。
+  ② **上游对照**（`AnalyzeRule.kt` 逐行）：makeUpRule（{{}} 替换）只在
+     getString(:328/:343) / getStringList(:224/:251) / **getElement**(:396) 里调；
+     **getElements(:453-497) 的循环没有该调用** ⇒ 列表规则的 Js 段**整段不替换**，
+     `{{TD()}}` 由 JS 引擎按嵌套块 `{ {TD()} }` 执行——副作用保留、值丢弃。
+- **修**（core `analyze.ts`）：`getElementsInner` 的 Js 段在 `rawJson=false`（getElements 路径）
+  **跳过两处 resolvePlaceholders**；`rawJson=true`（getElement）与 getString/getStringList 路径
+  维持 `#387b` 行为（上游有 makeUpRule）。
+- **第三层**：替换修掉后真机又暴露 `let start=start();` —— **Rhino 无 let-TDZ**
+  （htmlunit corejs fork 全库无 "before initialization"）⇒ 初始化器里 `start` 解析到
+  **jsLib 全局函数**（6h 节流的自动更新检查）；V8 TDZ 直接炸。
+  修（core `selector/js.ts`）：**窄改写** `fixRhinoLetSelfRef` —— 仅当 `let|const NAME = NAME(`
+  且 NAME ∈ jsLib 提升的全局函数名时 RHS 换 `globalThis["NAME"](`（「调全局、赋局部」与 Rhino
+  逐字等价）；L1 与 worker 两条 eval 路径共用同一份实现。语料面：482 书源 + 已导入源**仅此 1 处**。
+- **锁**：js-brace-nonprimitive **7/7**（getElements 整段不替换 · getElement/getString 对偶 ·
+  fixRhinoLetSelfRef 五态）。
+- **冒烟 5/5**（`tmp/smoke-398-qys.mjs`，临时实例 3981）：真源 category 出 **6 条**
+  （首页/主页/赞赏支持/书源发布页/书源密钥/导航链接）。
+
+### ① `#396` LIVE 桥「当前 tab 替换」语义
+- 用户要求：点另一条线路 tab = **清空列表、加载当前 tab 播放列表**（不追加；集数不特指）。
+- **修**（`buildLiveMediaBridge`）：每次扫描**重建**当前可见集列表整体替换 `seen`（不再跨扫描
+  累积）；video/audio 挂载地址恒收（当前在播者）、可见集元素列表非空时**独占列表**
+  （iframe/source/embed 的旧挂载地址不算条目——换线路后它是上一条线路的地址，混入=污染），
+  为空才兜底成列表；变化判定 = 整表签名比对；cur = video/audio currentSrc，否则沿用仍在
+  新列表里的旧 cur、再取首条。
+- **锁**：html-live-bridge **14/14**（切线路=清空重载 · 内嵌播放页无集列表时 iframe 兜底 ·
+  切集跟随改替换语义）。
