@@ -844,7 +844,7 @@ export {
   type ConcurrentRateSpec,
 } from './concurrent-rate';
 export type { SyncRenderOptions } from './render';
-export { prepareUrl, prepareRequest, splitUrlOptions, optionToRequest, applyUrlRuleJs, URL_PREP_SOURCE } from './url-prep';
+export { prepareUrl, prepareRequest, splitUrlOptions, optionToRequest, applyUrlRuleJs, stripOptionalUrlSegments, URL_PREP_SOURCE } from './url-prep';
 export { javaFormEncode, isFormEncoded, encodeFormBody, looksJsonOrXml, withFormEncodedBody } from './form-body';
 export type { PreparedUrl, PreparedRequest, UrlOptionLike } from './url-prep';
 export { harvestHosts, hostMatches, pickLoginCookies } from './login-hosts';

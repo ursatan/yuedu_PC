@@ -8,8 +8,27 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareUrl, prepareRequest, splitUrlOptions, optionToRequest, applyUrlRuleJs } from '../net/url-prep';
+import { prepareUrl, prepareRequest, splitUrlOptions, optionToRequest, applyUrlRuleJs, stripOptionalUrlSegments } from '../net/url-prep';
 import { createJsEvaluator, createVariableStore } from '..';
+
+/**
+ * `#405②` `{,...}` 可选段（**非 Legado 语法**，源作者约定）：
+ * 咚漫 `exploreUrl` 的分类值 = `https://m.dongmanmanhua.cn/genre{,/error.html}#LOVE`。
+ * 上游无此语法 ⇒ 整段当字面量 ⇒ 站点 404（实测 `…/genre` = 200）。本仓剥离该段取主 URL。
+ */
+test('#405② prepareUrl/splitUrlOptions：剥离 `{,...}` 可选段，且不误伤 `,{options}` 尾巴', () => {
+  assert.equal(
+    prepareUrl('https://m.dongmanmanhua.cn/genre{,/error.html}#LOVE').url,
+    'https://m.dongmanmanhua.cn/genre#LOVE',
+  );
+  assert.equal(stripOptionalUrlSegments('https://a/b{,/x.html}#T'), 'https://a/b#T');
+  // 对偶：Legado 选项尾巴 `,{...}` 必须保留（形态不同）
+  const r = prepareUrl('https://a.test/api,{"method":"POST","body":"k=v"}');
+  assert.equal(r.url, 'https://a.test/api');
+  assert.equal((r.option as { method?: string } | null)?.method, 'POST');
+  // 对偶：无该语法 ⇒ 原样
+  assert.equal(stripOptionalUrlSegments('https://a/b#T'), 'https://a/b#T');
+});
 
 test('prepareUrl: {{内嵌 JS}} 用当前绑定求值（page/key 是全局绑定，与 Legado evalJS 一致）', () => {
   const g = globalThis as unknown as Record<string, unknown>;

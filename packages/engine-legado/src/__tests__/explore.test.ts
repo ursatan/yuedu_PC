@@ -79,6 +79,31 @@ test('exploreKinds: 多行「名称::URL」→ home 返回 filters', async () =>
   assert.deepEqual(r.filters?.[0]?.options.map((o) => o.value), ['/xh/{{page}}.html', '/ds/{{page}}.html']);
 });
 
+/**
+ * `#405②` `{,...}` 可选段（非 Legado 语法，源作者约定；实证 🎨咚漫 `exploreUrl`）：
+ * 分类值 `https://x.com/genre{,/error.html}#LOVE` 的字面量形态站点会 404；
+ * 本仓剥离该段取主 URL ⇒ 请求必须打到 `https://x.com/genre`（不含可选段）。
+ */
+test('#405② category：explore 值含 `{,...}` 可选段 ⇒ 请求剥离该段', async () => {
+  const seen: string[] = [];
+  const http: HttpClient = {
+    async request(url: string) {
+      seen.push(url);
+      return { status: 200, headers: {}, body: LIST_HTML, url };
+    },
+  };
+  const rule = compile({ ...RAW_BASE, exploreUrl: '分类::https://x.com/genre{,/error.html}#LOVE' });
+  const r = await engine.category(
+    rule,
+    { action: 'category', filters: { explore: 'https://x.com/genre{,/error.html}#LOVE' } } as UnifiedRequest,
+    makeCtx(http),
+  );
+  assert.ok(seen.length > 0, '必须发出请求');
+  assert.ok(seen.every((u) => !u.includes('{,')), `请求 URL 不得含可选段：${JSON.stringify(seen)}`);
+  assert.ok(seen.some((u) => u.startsWith('https://x.com/genre')), `主 URL 必须保留：${JSON.stringify(seen)}`);
+  assert.equal(r.items.length, 2);
+});
+
 test('exploreKinds: JSON 数组形态', async () => {
   const rule = compile({
     ...RAW_BASE,

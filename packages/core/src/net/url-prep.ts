@@ -101,6 +101,13 @@ function __yueduPrepareUrl(raw) {
       return String(pick == null ? '' : pick).replace(/^\s+|\s+$/g, '');
     });
   }
+  // ②.5 {,...}「可选段」——**不是 Legado 语法**，是源作者约定（咚漫 exploreUrl：
+  //   https://m.dongmanmanhua.cn/genre{,/error.html}#LOVE）。上游 AnalyzeUrl 无此语法
+  //   ⇒ 整段当字面量 ⇒ 站点 404（实测：去掉该段 = 200）。
+  //   此处**剥离**该段取主 URL（超集：旧 404 → 新 200）。与③的选项尾巴形态不同
+  //   （此处是 "{" + ","，③ 是 "," + "{"）⇒ 互不干扰；且本步在①②之后，不破坏 {{}} 求值结果。
+  //   ⚠️ 本段在模板串内：注释里**不能出现反引号**（会提前掐断模板）。
+  s = s.replace(/\{,[^}]*\}/g, '');
   // ③ ,{options} 尾巴（首个「逗号后紧跟 {」处切分，与 Legado paramPattern 一致）
   var out = { url: s, option: null };
   // 尾巴可能被**百分号编码**（源规则求值链路会编码 { " 空格）→ 先粗还原再切分，
@@ -249,9 +256,22 @@ export function prepareUrl(raw: string): PreparedUrl {
   return compiled.prepare(raw);
 }
 
+/**
+ * `#405②` 剥离 `{,...}`「可选段」（**非 Legado 语法**，源作者约定）。
+ *
+ * 咚漫 `exploreUrl` 的分类值形如 `https://…/genre{,/error.html}#LOVE`：上游 `AnalyzeUrl`
+ * 没有该语法（唯一切分正则 `\s*,\s*(?=\{)`）⇒ 整段被当字面量 ⇒ 站点 **404**（实测：
+ * 去掉该段 = 200）。本仓取**主 URL**（超集，旧 404 → 新 200）。
+ * ⚠️ 判据 `{,` 与 Legado 的选项尾巴 `,{` 不同，**不会**误伤 `,{options}`。
+ * 唯一实现 —— `__yueduPrepareUrl`（脚本宿主）与 `splitUrlOptions`（纯 TS）都调它。
+ */
+export function stripOptionalUrlSegments(raw: string): string {
+  return String(raw ?? '').replace(/\{,[^}]*\}/g, '');
+}
+
 /** 纯 TS 版：把 URL 拆成「主体 + 选项」（不含 `{{}}`/页码，供宿主非脚本路径复用） */
 export function splitUrlOptions(raw: string): { url: string; option: UrlOptionLike | null } {
-  const s = String(raw ?? '');
+  const s = stripOptionalUrlSegments(String(raw ?? ''));
   const m = /\s*,\s*(?=\{)/.exec(s);
   if (!m) return { url: s.trim(), option: null };
   const url = s.slice(0, m.index).trim();

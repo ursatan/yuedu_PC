@@ -84,6 +84,8 @@ import {
    * `@js:` 在 URL **任意位置**都触发（qyyuapi 五源 `sortUrl` 真实形态 = `Movieffm@js:`…``）。
    */
   applyUrlRuleJs,
+  /** `#405②` 剥离 `{,...}` 可选段（非 Legado 语法，源作者约定）—— core 唯一实现 */
+  stripOptionalUrlSegments,
 } from '@yuedu/core';
 import { execFileSync } from 'node:child_process';
 import * as iconv from 'iconv-lite';
@@ -314,7 +316,8 @@ function makeSourceStub(
     hasLogin: () => !!String(rule.loginUrl ?? '').trim() || !!String(rule.loginUi ?? '').trim(),
   };
 }
-/**
+
+/**
  * **有界并发 map**（缺陷类T 的一部分，2026-09-21）。
  *
  * 为什么不能再用 `Promise.all(items.map(fn))`：源可能一次给出几十个下一页 URL，
@@ -2189,6 +2192,12 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         warnOnce('url-js', url, `URL 选项 js 求值失败（保留原 URL）：${errText(e)}`);
       }
     }
+    /**
+     * `#405②` **剥离 `{,...}` 可选段**（非 Legado 语法，源作者约定）——必须在 baseUrl 补全**之前**，
+     * 否则整段被当成路径一部分。咚漫 `exploreUrl`：`https://…/genre{,/error.html}#LOVE`。
+     * 上游无此语法 ⇒ 字面量 ⇒ 站点 404（实测 `…/genre` = 200）。见 core `stripOptionalUrlSegments`。
+     */
+    url = stripOptionalUrlSegments(url);
     if (url && !/^https?:\/\//i.test(url)) {
       url = resolveUrl(rule.bookSourceUrl, url) ?? url;
     }

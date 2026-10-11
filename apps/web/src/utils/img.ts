@@ -19,18 +19,66 @@
  * @param opts.referer  显式 Referer（可选；不给时服务端按「源 header → 源站点 origin → 图片 origin」解析）
  * @param opts.cover    标记为封面（源的 `coverDecodeJs` 与 `imageDecode` 是两套规则）
  */
+/**
+ * `#405①` 拆开图片地址尾部的 `,{...}` **选项尾巴**（Legado 语法，**上游在图片加载器里拆**）。
+ *
+ * 咚漫 `ruleSearch.coverUrl` 尾段 `@js:` 追加了 `,{"headers":"{\"Referer\":…}"}` ⇒ cover 串
+ * 形如 `https://cdn…/x.jpg?x-oss-process=…,{"headers":"{\"Referer\":\"https://m…/dailySchedule\"}"}`。
+ * 上游：Glide 的 String 经 `AnalyzeUrl`（`OkHttpStreamFetcher.kt:71-79`）→ `url` 取逗号前、
+ * headers 由 `UrlOption.getHeaderMap()` 带上（封面跨域 Referer 由此生效）。
+ * 本仓不拆这条 ⇒ 整串当 `<img src>` = 非法 URL ⇒ 封面 404/塌缩。
+ *
+ * 解析失败 ⇒ **原样返回**（不改未知形态）；解析成功 ⇒ 去掉尾巴、取出 Referer。
+ * ⚠️ 只认 `,{`（Legado 选项形态）：图片 URL 里的 `,`（`x-oss-process=…,limit_0`）后面不是 `{`，不受影响。
+ */
+export function splitImageUrlTail(url: string): { url: string; referer?: string } {
+  const m = /\s*,\s*(?=\{)/.exec(url);
+  if (!m) return { url };
+  const head = url.slice(0, m.index).trim();
+  let optStr = url.slice(m.index + m[0].length);
+  // 尾巴可能被百分号编码（与引擎 `cutUrlOptionsTail` 同款粗还原）
+  if (/%7B/i.test(optStr)) optStr = optStr.replace(/%7B/gi, '{').replace(/%7D/gi, '}').replace(/%22/g, '"');
+  let opt: unknown;
+  try {
+    opt = JSON.parse(optStr);
+  } catch {
+    return { url };
+  }
+  if (!opt || typeof opt !== 'object') return { url };
+  const rawHeaders = (opt as { headers?: unknown }).headers;
+  let headers: Record<string, unknown> | undefined;
+  if (typeof rawHeaders === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(rawHeaders);
+      if (parsed && typeof parsed === 'object') headers = parsed as Record<string, unknown>;
+    } catch { /* headers 串坏了 ⇒ 只取主 URL */ }
+  } else if (rawHeaders && typeof rawHeaders === 'object') {
+    headers = rawHeaders as Record<string, unknown>;
+  }
+  let referer: string | undefined;
+  if (headers) {
+    for (const [k, v] of Object.entries(headers)) {
+      if (k.toLowerCase() === 'referer' && typeof v === 'string' && v) referer = v;
+    }
+  }
+  return { url: head, ...(referer ? { referer } : {}) };
+}
+
 export function imgSrc(
   url: unknown,
   opts: { sourceId?: string; referer?: string; cover?: boolean } = {},
 ): string {
-  const u = String(url ?? '').trim();
+  const split = splitImageUrlTail(String(url ?? '').trim());
+  const u = split.url;
   if (!u) return '';
   // 内联/本地资源不需要代理
   if (/^(data:|blob:)/i.test(u) || u.startsWith('/')) return u;
   if (!/^https?:\/\//i.test(u)) return u;
   const p = new URLSearchParams({ u });
   if (opts.sourceId) p.set('sid', opts.sourceId);
-  if (opts.referer) p.set('r', opts.referer);
+  // 显式 referer 优先；否则用选项尾巴里的 Referer（`#405①`：咚漫封面靠它过防盗链）
+  const referer = opts.referer ?? split.referer;
+  if (referer) p.set('r', referer);
   if (opts.cover) p.set('cover', '1');
   return `/api/proxy?${p.toString()}`;
 }
