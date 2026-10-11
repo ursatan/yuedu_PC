@@ -1876,7 +1876,9 @@ function onMaskMouseDown(e: MouseEvent): void { maskDownSelf = e.target === e.cu
  * 换书路径（`openDetail`/`openShelfBook` → `reset()`）与「返回详情」工具语义不受影响。
  */
 function closeTopLayer(): void {
-  if (r.chapter && !r.webDoc) r.reset();
+  // `#399`：RSS 文章直达（`rssArticle`）与「网页即正文」（`webDoc`）一样**没有真实详情页**
+  // ⇒ 关闭/返回整关回列表，不能落到合成详情页（旧行为 reset ⇒ 用户看到「返回详情页」）。
+  if (r.chapter && !r.webDoc && !r.rssArticle) r.reset();
   else r.close();
 }
 function onMaskClick(e: MouseEvent): void {
@@ -2688,7 +2690,13 @@ function toggleToolPin(id: ReaderToolId): void {
   toolPins.value = { ...toolPins.value, [id]: !toolPins.value[id] };
   saveToolPins(toolPins.value);
 }
-const pinnedTools = computed(() => READER_TOOLS.filter((t) => toolPins.value[t.id]));
+/** `#399` RSS 文章会话：正文页只保留「刷新正文」（其余工具都是书籍/漫画专属，对订阅源无意义） */
+const RSS_ARTICLE_TOOL_IDS = new Set(['refresh']);
+const pinnedTools = computed(() =>
+  r.rssArticle
+    ? READER_TOOLS.filter((t) => RSS_ARTICLE_TOOL_IDS.has(t.id))
+    : READER_TOOLS.filter((t) => toolPins.value[t.id]),
+);
 /**
  * 按钮文案：只有「刷新」与「朗读」是**动态的**，其余就是「图标 + 名字」。
  * ⚠️ 朗读的三态文案必须保留（`#220`：暂停态写「已暂停（点此继续）」）——
@@ -2727,7 +2735,7 @@ function toolTitle(t: { id: ReaderToolId; icon: string; label: string }): string
 function runTool(id: ReaderToolId): void {
   moreOpen.value = false;
   // `#370`：「返回详情」工具在「网页即正文」会话（openWeb 合成详情）里没有详情可回 → 整关
-  if (id === 'back') { if (r.webDoc) r.close(); else r.reset(); }
+  if (id === 'back') { if (r.webDoc || r.rssArticle) r.close(); else r.reset(); }
   else if (id === 'switch') switchDlgOpen.value = true;
   else if (id === 'refresh') void onRefreshContent();
   else if (id === 'readAloud') onReadAloudEntry();
@@ -3065,7 +3073,7 @@ watch(
         </span>
         <!-- ★ `#227` 详情页专属按钮：**不参与**显隐配置、**不收进「更多」**。
              换源保持两页共用：详情页固定显示，正文页那枚由「按钮显示设置」管（默认收进「更多」）。 -->
-        <template v-if="!r.chapter">
+        <template v-if="!r.chapter && !r.rssArticle">
           <button class="btn mini" data-tool-detail="switch" title="换一个源来看这本书" @click="switchDlgOpen = true">⇄ 换源</button>
           <button
             class="btn mini" data-tool-detail="refreshDetail" :title="refreshDetailHint"
@@ -3094,7 +3102,7 @@ watch(
         </template>
         <!-- 固定（不支持显隐）：目录 / 最大化 / 关闭（**「更多」只属于正文页**） -->
         <button
-          class="btn mini" v-if="r.chapter"
+          class="btn mini" v-if="r.chapter && !r.rssArticle"
           title="目录 / 书签（从右侧滑入，含正倒序与筛选）" @click="openSide('toc')"
         >☰ 目录</button>
         <!-- 最大化（用户 2026-09-28）：浮层铺满整个界面（不是全屏 API），正文宽度不变 -->
@@ -3106,9 +3114,10 @@ watch(
              菜单 `right:0` 的基准就是**这枚按钮** ⇒ 右缘精确对齐。
              （挂在面板下时基准是**满宽面板**，`right:12px` 会贴到窗口最右边 —— 用户 2026-10-03 报的偏移） -->
         <span class="rd-more-wrap">
-          <button v-if="r.chapter" class="btn mini" title="更多（没常显的按钮都收在这里）" @click="moreOpen = !moreOpen">⋯ 更多</button>
-          <!-- 「更多」菜单（`#221`）：**只在正文页存在** —— 详情页连这个 DOM 都不生成（`#227`） -->
-          <div v-if="moreOpen && r.chapter" class="rd-more" @mouseleave="moreOpen = false">
+          <button v-if="r.chapter && !r.rssArticle" class="btn mini" title="更多（没常显的按钮都收在这里）" @click="moreOpen = !moreOpen">⋯ 更多</button>
+          <!-- 「更多」菜单（`#221`）：**只在正文页存在** —— 详情页连这个 DOM 都不生成（`#227`）；
+               `#399` RSS 文章会话也不生成（工具栏已精简，无需「按钮显示设置」） -->
+          <div v-if="moreOpen && r.chapter && !r.rssArticle" class="rd-more" @mouseleave="moreOpen = false">
             <button
               v-for="t in READER_TOOLS" :key="t.id" class="rd-more-item" :data-more="t.id"
               :title="toolTitle(t)"

@@ -337,6 +337,14 @@ export const useReaderStore = defineStore('reader', () => {
    * 见 `ReaderOverlay.closeTopLayer`。普通路径（openDetail → openChapter）恒为 false。
    */
   const webDoc = ref(false);
+  /**
+   * `#399` **当前会话是 RSS 文章直达阅读**（`readFirstDirect`：订阅源卡片点文章）。
+   *
+   * 订阅源**没有「详情页」中间态**（上游 `ReadRssActivity` 点文章直接进正文）⇒ 关闭 / 返回
+   * 必须**整关回列表**（`close`），不能落在合成的详情页上（旧行为：`closeTopLayer` 走 `reset`
+   * ⇒ 返回详情页）。语义与 `webDoc`（网页即正文）同族 ⇒ 两处判定一并使用。
+   */
+  const rssArticle = ref(false);
   const detailErr = ref('');
   const chapter = ref<{
     title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean;
@@ -2444,6 +2452,7 @@ export const useReaderStore = defineStore('reader', () => {
     detailErr.value = '';
     directRead.value = false; // `#344` 换书/重开必须复位直达标志
     webDoc.value = false; // `#370` 换书后不再处于「网页即正文」会话
+    rssArticle.value = false; // `#399` 换书后不再处于「RSS 文章直达」会话
     chapterIdx.value = -1;
     lastReadIdx.value = -1; // `#294` 换书必须一并清（否则目录高亮串到上一本的进度章）
   }
@@ -2453,6 +2462,7 @@ export const useReaderStore = defineStore('reader', () => {
     detail.value = null;
     directRead.value = false;
     webDoc.value = false; // `#370`
+    rssArticle.value = false; // `#399`
     chapterIdx.value = -1;
     lastReadIdx.value = -1;
   }
@@ -2579,6 +2589,7 @@ export const useReaderStore = defineStore('reader', () => {
      */
     openDetail(src, it);
     directRead.value = true;
+    rssArticle.value = true; // `#399`：本会话无详情页 ⇒ 关闭/返回整关回列表（见 closeTopLayer）
     while (detailLoading.value) {
       await new Promise((r) => setTimeout(r, 120));
     }
@@ -2936,7 +2947,7 @@ export const useReaderStore = defineStore('reader', () => {
 
   return {
     firstReadableIndex,
-    open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx, lastReadIdx, webDoc,
+    open, sourceId, detail, detailLoading, detailErr, chapter, contentLoading, chapterIdx, lastReadIdx, webDoc, rssArticle,
     // 阅读偏好（`#145`：字号 / 主题 / 排版 —— 本地缓存 + 服务端）
     prefs, readerFont, themeMode, readerColors, readerColorSetName, readerStyleVars, readerTitleVars, readerTipVars, tipVarsOf, prefersDark,
     // `#249` 整个阅读界面的背景（页眉+正文+页脚共用；`.se-scroll` 用）
