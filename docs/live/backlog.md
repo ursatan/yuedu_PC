@@ -100,7 +100,7 @@
 | **`#407`** | 漫神 / 永远漫画(优)：正文**只有一章** + 加载**占位图** | ✅ **源侧**已修（boodo `POST /api/comic/read/pics` 分页）；漫神实测出真图 · 只出占位图时回落原规则 |
 | **`#408`** | **18AV WebView 型 RSS 收尾**：`data:;base64,…` 分类 URL 方案（URL 选项 `type` ⇒ 响应体字节 hex）+ `ruleContent` 整页 JS 页面桥（`importScriptAwait`/`playu`/`java.openVideoPlayer`） | ✅ 落地（真机复验：hex ✅ 生效）· 列表仍 0 条 ⇒ 转 `#409` + 站点侧闸 |
 | **`#409`** | **`StrResponse.headers()` 补 okhttp Headers 方法面**（`values/get/names/size`）：L1 `syncHttp` 与 worker `strResponse` 此前给普通对象 ⇒ `java.connect(u).headers().values('Set-Cookie')` 抛 `is not a function`（18AV `rrcheck` 过 18+ 声明闸即此用法；语料 3 处/2 源） | ✅ `4d9e939` · 锁 3/3（纯函数 + L1 + worker） |
-| **`#410`** | `cookie.setWebCookie(url, ck)` **未实现** ⇒ 静默兜底（违反铁律 4）；18AV `rrcheck` 用到 | ⏳ 待办（非阻塞） |
+| **`#410`** | `cookie.setWebCookie(url, ck)` **未实现** ⇒ 静默兜底（违反铁律 4）；18AV `rrcheck` 用到 | ✅ `ff3f41a`：落点=源级 CookieStore（本仓无 WebView，有意超集）· 判据唯一实现含 `@js:` 语义 · **cookie 未知方法不再静默** · 锁 4/4（L1+worker） |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 

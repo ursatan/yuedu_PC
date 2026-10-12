@@ -120,6 +120,41 @@ result;
 - **`#410`**：`cookie.setWebCookie(url, ck)` 本仓**未实现** ⇒ 落到 java Proxy 的「未实现返回空」兜底
   = **静默**（违反铁律 4；18AV `rrcheck` 用到）。非阻塞，待办。
 
+## 第四十四批（同日追加）：`#410` 实现 `cookie.setWebCookie`（提交 `ff3f41a`）
+
+### 缺陷
+本仓**没有**这个方法（上游 `CookieStore.kt:41-53`）⇒ 落到 cookie/java Proxy 的
+「未实现 → 返回空」兜底 = **静默**（违反铁律 4）。18AV 的 `rrcheck()` 用它给「过 18+ 声明闸」的
+会话 cookie 落地：源脚本以为设上了，实际什么都没发生。
+
+### 上游语义（逐行）
+`baseUrl = getBaseUrl(url) ?: return` ⇒ `cookie.splitNotBlank(";")` ⇒
+`CookieManager.removeSessionCookies(null)` ⇒ 逐个 `CookieManager.setCookie(baseUrl, it)`
+⇒ 写的是 **Android WebView 的 cookie 罐，不落库**（落库是另一个方法 `setCookie`）。
+
+### 本仓落点（**有意偏离，已写进代码注释**）
+本仓无 Android WebView ⇒ 取**等价且真正生效**的落点 = **源级 CookieStore**：
+上游只影响内置浏览器，我们同时影响后续所有请求（含 `java.ajax`）——**超集**，
+且这是「给该源记住该 cookie」在本仓唯一能生效的地方。
+
+### 改法
+- 新增 `core/src/selector/web-cookie.ts`：`baseUrlOf`（含上游 `@js:` 前缀取传输主机那段语义）/
+  `parseCookiePairs`（去空白项）/ `webCookiePairs` / `applyWebCookie` —— **判据唯一实现**。
+- L1 `makeCookieStub` 新增 `setWebCookie`；原本地 `parsePairs` 改为复用唯一实现（消重复）。
+- worker `cookie` 代理新增 `setWebCookie` → `rpc('cookieSetWeb')` → 宿主 `hostRpc` 分支
+  （写同一个 CookieStore）⇒ **两侧同面**。
+- 铁律 4：判据失败（url 非法 / cookie 空）`warnOnce` 留痕（结果与上游一致 = 不写）；
+  **并给 cookie 代理的「未实现 → 空」补 `warnOnce`**（与 cache 桩 `cacheWarn(method:…)` 同判据族）
+  —— `setWebCookie` 正是被这条静默吞掉的。
+
+### 回归锁
+`web-cookie-410.test.ts` **4/4**：判据（含 `@js:` / 非 http(s) / 空）+ 拆分 + **L1 真写入**（含非法 url 对偶）
++ **worker** 经 RPC 落到同一 CookieStore（计数池断言真进 worker）。
+
+### 验证
+core **674/674** · core tsc 0；bundle 已重打（补丁 3/3，含 `cookieSetWeb`）⇒ **需重启 3000**。
+（portable.exe 仍含 `#409`；如需把 `#410` 也打进包，再跑一次 `electron-builder --win portable`。）
+
 ## 挂账
 
 - `#405③`（咚漫 `genre` 页服务端返回全站、按类过滤只对页面 JS 生效）
