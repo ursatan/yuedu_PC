@@ -68,6 +68,8 @@ import { recordTruncatedFetch } from './truncated-log';
 // `#372`：TLS 证书链 AIA 自动补全（缺中间证书的站点，浏览器能开、Node 默认打不开）
 import { CHAIN_INCOMPLETE_TLS_CODES, aiaAgentFor, cachedAiaAgent } from './tls-aia';
 import { parseGatekeeperCfg, parseGatekeeperGuide, solveGatekeeperPow } from './gatekeeper';
+// `D11`：闸页（年满18岁声明）静默过闸 —— 判据唯一实现在 ./gate-pass（引擎出口 / java.* 出口共用）
+import { planAgeGatePass } from './gate-pass';
 import { installHardenedDispatcher } from './net-agent';
 
 /**
@@ -689,6 +691,79 @@ async function maybeSolveGatekeeper(
   }
 }
 
+/**
+ * `D11`（B 半）闸页静默过闸 —— **引擎自己的请求出口**（`createHttpClient.request`）。
+ *
+ * 与 core 的 java.* 出口（`selector/js.ts` 的 L1 `syncHttp` / worker `hostRpc('http')`）
+ * **同一判据**（`./gate-pass` 的 `planAgeGatePass`），只是这里的响应形状是 `HttpResponse`。
+ * 覆盖面：ruleExplore / ruleToc / ruleContent 等**非 JS 规则**的抓取。
+ *
+ * 与 `maybeSolveGatekeeper` 同款约束：子请求用 `fetchOnce` 直连（本函数已在 lease 槽位内，
+ * 再 acquire 会自己等自己）；cookie 用局部 jar（调用方 Cookie 头 ⊕ 过闸 Set-Cookie），
+ * 并把增量 Set-Cookie **并进最终响应** ⇒ 上层 `harvestCookies` 自然回收进源 jar，
+ * 下一次请求不用再过闸。任何一步失败 ⇒ 原响应原样返回 + `warnOnce` 留痕（不伪装成功）。
+ */
+async function maybePassAgeGate(
+  url: string,
+  resp: HttpResponse,
+  opts: HttpRequestOptions,
+  signal: AbortSignal,
+): Promise<HttpResponse> {
+  const method = (opts.method ?? 'GET').toUpperCase();
+  if (method !== 'GET' || opts.responseType === 'arraybuffer') return resp;
+  const text = typeof resp.body === 'string' ? resp.body : '';
+  const finalUrl = resp.url || url;
+  const gate = planAgeGatePass(text, finalUrl);
+  if (!gate) return resp;
+
+  const host = (() => {
+    try {
+      return new URL(finalUrl).host;
+    } catch {
+      return finalUrl.slice(0, 40);
+    }
+  })();
+  const subSignal = () => AbortSignal.any([signal, AbortSignal.timeout(12000)]);
+  const jar = new Map<string, string>();
+  for (const kv of String(opts.headers?.['Cookie'] ?? opts.headers?.['cookie'] ?? '').split(';')) {
+    const i = kv.indexOf('=');
+    if (i > 0) jar.set(kv.slice(0, i).trim(), kv.slice(i + 1).trim());
+  }
+  const absorbed: string[] = [];
+  const absorb = (setCookie: string | undefined): void => {
+    if (!setCookie) return;
+    for (const sc of setCookie.split('\n')) {
+      absorbed.push(sc);
+      const pair = sc.split(';')[0] ?? '';
+      const i = pair.indexOf('=');
+      if (i > 0) jar.set(pair.slice(0, i).trim(), pair.slice(i + 1).trim());
+    }
+  };
+  const cookieHeader = (): string => [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+  try {
+    // ① GET 声明页里的过闸目标（站点在此下发放行 cookie，实测 `YES_Eighteen=IamOverEighteenYearsOld`）
+    const gateResp = await fetchOnce(gate.target, { method: 'GET', headers: { ...opts.headers, Cookie: cookieHeader() } }, subSignal());
+    absorb(gateResp.headers['set-cookie']);
+    // ② 带放行 cookie 重放原请求
+    const retry = await fetchOnce(finalUrl, { ...opts, headers: { ...opts.headers, Cookie: cookieHeader() } }, subSignal());
+    const body = typeof retry.body === 'string' ? retry.body : '';
+    // 「重放仍为空」或「重放仍是闸页」都算失败（否则会把闸页当成功结果交给规则 ⇒ 列表 0 条）
+    if (!body.trim() || planAgeGatePass(body, finalUrl)) {
+      warnOnce(`gate:${host}`, `识别到闸页但重放未拿到内容（过闸目标 ${gate.target}）⇒ 请用「登录窗口」人工过闸后再刷新`);
+      return resp;
+    }
+    const extra = absorbed.join('\n');
+    if (extra) {
+      retry.headers['set-cookie'] = retry.headers['set-cookie'] ? `${retry.headers['set-cookie']}\n${extra}` : extra;
+    }
+    warnOnce(`gate:${host}`, `已静默过闸（年满18岁声明页 → ${gate.target}）并重放成功：${finalUrl.slice(0, 120)}`);
+    return retry;
+  } catch (e) {
+    warnOnce(`gate:${host}`, `闸页过闸异常，原响应原样返回：${String((e as Error)?.message ?? e).slice(0, 120)}`);
+    return resp;
+  }
+}
+
 export function createHttpClient(
   _defaultHeaders: Record<string, string> = {},
   scopeOpts: HttpClientScopeOptions = {},
@@ -755,7 +830,9 @@ export function createHttpClient(
             noteTrafficResult(host, { ok: true });
             // ★ `#151`：gatekeeper 挑战自动解证（403+JSON `challenge_required` ⇒ PoW ⇒ 重试一次）；
             //   非 403 / 非该形态的响应原样透传（见 maybeSolveGatekeeper 头注释）
-            return await maybeSolveGatekeeper(url, out, opts, controller.signal);
+            const gk = await maybeSolveGatekeeper(url, out, opts, controller.signal);
+            // ★ `D11`：闸页（年满18岁声明）静默过闸（判据见 ./gate-pass；非闸页原样透传）
+            return await maybePassAgeGate(url, gk, opts, controller.signal);
           } catch (e) {
             // 网络失败必须**带上可读原因**（别让上层只看到 `fetch failed`）——见 describeNetworkError 注释
             const reason = describeNetworkError(e, timeoutMs);
@@ -859,5 +936,8 @@ export {
 } from './gatekeeper';
 export type { GatekeeperCfg, GatekeeperGuide, GatekeeperPow } from './gatekeeper';
 export { applySystemProxy, systemProxyState, validateProxyUrl, __resetSystemProxyForTest } from './system-proxy';
+/** `D11`：闸页（年满18岁声明）静默过闸的判据 + 会话 Cookie 前置条件（引擎出口与 java.* 出口共用） */
+export { planAgeGatePass, isAgeGatePage, sessionCookieOverride, applySessionCookie } from './gate-pass';
+export type { AgeGatePlan } from './gate-pass';
 /** `#332`：默认 dispatcher 加固（关 autoSelectFamily ⇒ 双栈环境快速回落 IPv4） */
 export { installHardenedDispatcher, hardenedDispatcher, __resetHardenedDispatcherForTest } from './net-agent';

@@ -41,6 +41,8 @@ import { syncRenderHtml } from '../net/render';
 import { prepareRequest } from '../net/url-prep';
 import { getVarValue } from './rule-analyzer';
 import { withFormEncodedBody } from '../net/form-body';
+// `D11`：闸页（年满18岁声明）静默过闸 —— 判据唯一实现在 net/gate-pass.ts（L1 与 worker 宿主同源）
+import { planAgeGatePass, applySessionCookie } from '../net/gate-pass';
 import { selectJsoup } from './jsoup-select';
 // `#333`：jsoup 仿真的唯一 DOM 实现（L1 直连、worker 经 RPC 用 nid 指回同一份）
 import { JsoupDom, type JsoupDesc } from './jsoup-dom';
@@ -424,6 +426,9 @@ function syncHttp(
   setImmediate(() => { syncBudgetUsed = 0; }); // 事件循环空闲即重置
   const plain: Record<string, string> = {};
   for (const [k, v] of Object.entries(merged)) if (v != null) plain[k] = String(v);
+  /** 调用方自带的头（URL 选项 `,{headers}`）—— 闸页重放时要覆盖在**重算后**的源级默认头之上 */
+  const callerHeaders: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers ?? {})) if (v != null) callerHeaders[k] = String(v);
   /**
    * **POST 表单体编码**（Legado `AnalyzeUrl.encodeParams`；见 `net/form-body.ts` 的长注释）。
    *
@@ -447,7 +452,7 @@ function syncHttp(
         `${reqBody !== undefined ? ` | body=${String(reqBody).slice(0, 60)}` : ''}`,
     );
   }
-  const res = (extra?.transport ?? defaultSyncFetch)({
+  let res = (extra?.transport ?? defaultSyncFetch)({
     method,
     url: String(url),
     ...(reqBody !== undefined ? { body: reqBody } : {}),
@@ -460,6 +465,42 @@ function syncHttp(
   });
   syncBudgetUsed += Date.now() - t0;
   extra?.onResponse?.(res, String(url));
+  /**
+   * `D11`（B 半）闸页静默过闸 —— 见 `net/gate-pass.ts` 头注（判据唯一实现在那里）。
+   * 流程：声明页 → GET 过闸目标（收 Set-Cookie，经 onResponse 写回源 CookieStore）→
+   * **重算请求头**（此时 CookieStore 里已有 `YES_Eighteen`）→ 重放原请求；拿到非空就用它。
+   * 与 worker 宿主（`hostRpc` 的 http 分支）同序；只对 **GET** 且只过**一层**。
+   */
+  if (method === 'GET') {
+    const gate = planAgeGatePass(String(res.body ?? ''), String(url));
+    if (gate) {
+      const once = (u: string, h: Record<string, string>): SyncHttpResponse =>
+        (extra?.transport ?? defaultSyncFetch)({
+          method: 'GET',
+          url: u,
+          headers: h,
+          timeoutMs: extra?.timeoutMs ?? SYNC_HTTP_TIMEOUT_DEFAULT_MS,
+        });
+      const gateRes = once(gate.target, reqHeaders);
+      extra?.onResponse?.(gateRes, gate.target);
+      // 重算源级默认头（= 源 header 规则 ⊕ 源 CookieStore 的**最新**会话）——不能复用首次那份（那时还没过闸）
+      const replayHeaders: Record<string, string> = { ...(defaultHeaders?.() ?? {}) };
+      for (const [k, v] of Object.entries(callerHeaders)) if (v != null) replayHeaders[k] = String(v);
+      const replay = once(String(url), replayHeaders);
+      extra?.onResponse?.(replay, String(url));
+      const replayBody = String(replay.body ?? '');
+      // 「重放仍是闸页」也算失败 —— 否则会把闸页当成功结果交给规则（列表 0 条，症状与没过闸一样）
+      if (replayBody.trim() && !planAgeGatePass(replayBody, String(url))) {
+        res = replay;
+        gateWarn(`ok:${String(url).slice(0, 100)}`, `已静默过闸（年满18岁声明页 → ${gate.target}）并重放成功：${String(url).slice(0, 120)}`);
+      } else {
+        gateWarn(
+          `fail:${String(url).slice(0, 100)}`,
+          `识别到闸页但重放仍为空（过闸目标 ${gate.target}）⇒ 请用「登录窗口」人工过闸后再刷新：${String(url).slice(0, 120)}`,
+        );
+      }
+    }
+  }
   // ★ `#152`：L1 同步响应被体积护栏截断 ⇒ 登记进截断环（随引擎结果回传前端）。
   //   这里是 L1 侧所有同步 HTTP 的唯一出口 ⇒ 一处覆盖 java.ajax/post/ajaxAll/getStrResponse。
   //   截断不留痕的话，规则拿到的是前半段 ⇒ 「目录少一截/正文缺后半段」与「站点返回空」分不开。
@@ -707,6 +748,15 @@ function fileWarn(tag: string, msg: string): void {
   fileWarned.add(tag);
   // eslint-disable-next-line no-console
   console.warn(`[js-file] ${msg}`);
+}
+
+/** `D11` 闸页过闸的留痕（同 key 只打一次；成功与失败都要可见 —— 否则「过了闸却没内容」无从归因） */
+const gateWarned = new Set<string>();
+function gateWarn(tag: string, msg: string): void {
+  if (gateWarned.has(tag)) return;
+  gateWarned.add(tag);
+  // eslint-disable-next-line no-console
+  console.warn(`[gate] ${msg}`);
 }
 
 /**
@@ -1824,7 +1874,14 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
   const baseHeaders = (): Record<string, string> => {
     const out: Record<string, string> = { ...(opts.getSourceHeaders?.() ?? {}) };
     const ck = (cookie['header'] as (() => string) | undefined)?.() ?? '';
-    if (ck && !Object.keys(out).some((k) => k.toLowerCase() === 'cookie')) out['Cookie'] = ck;
+    /**
+     * 源 CookieStore 的会话 Cookie 必须发得出去。
+     * `D11`：源 `header` 规则常写 `'Cookie': source.getLoginHeader()`，而本次会话里它往往是**空串**
+     * （过闸 / 登录窗口刚拿到的 Cookie 落在 CookieStore，不在登录头里）——
+     * 空值头会**遮蔽**真 Cookie ⇒ 「过了闸也发不出去」。空串对 Cookie 只能是「未填写」，
+     * 判据唯一实现在 `net/gate-pass.ts`（与 worker 宿主同一份）。
+     */
+    applySessionCookie(out, ck);
     return out;
   };
   /**
@@ -2496,10 +2553,9 @@ async function hostRpc(
     // 源级默认头（源 header 规则 + 登录头）为基底；worker 传来的 URL 自带头覆盖同名项；
     // Cookie 从源 CookieStore 补（worker 里拿不到宿主 cookie jar）。
     const merged: Record<string, string> = { ...(defaultHeaders?.() ?? {}), ...(a.headers ?? {}) };
-    if (cookies && !Object.keys(merged).some((k) => k.toLowerCase() === 'cookie')) {
-      const ck = cookies.header();
-      if (ck) merged['Cookie'] = ck;
-    }
+    // 源 CookieStore 的会话 Cookie 补进来（worker 里拿不到宿主 cookie jar）；
+    // 与 L1 的 `baseHeaders` **同一份判据**：空值 Cookie 头不得遮蔽真会话（`D11` 的前置条件）。
+    applySessionCookie(merged, cookies?.header() ?? '');
     const httpMethod: 'GET' | 'POST' | 'HEAD' =
       a.method === 'HEAD' ? 'HEAD' : a.body ? 'POST' : 'GET';
     /**
@@ -2540,32 +2596,72 @@ async function hostRpc(
         // eslint-disable-next-line no-console
         console.log(`[ajax] ← ${code} len=${String(body ?? '').length} | ${String(body ?? '').replace(/\s+/g, ' ').slice(0, 120)}`);
       };
-      if (http) {
-        const r = await http({
-          method: httpMethod,
-          url: a.url,
-          ...(reqBody ? { body: reqBody } : {}),
+      /** 首次请求：注入了 HttpClient 就走它，否则全局 fetch */
+      const first = await (async (): Promise<{ body: string; headers: Record<string, string>; code: number }> => {
+        if (http) {
+          const r = await http({
+            method: httpMethod,
+            url: a.url,
+            ...(reqBody ? { body: reqBody } : {}),
+            headers: reqHeaders,
+            // `#387c`：worker 的 java.get/post 要求「js 自己拦截 3xx」⇒ 透传 manual
+            ...(a.noRedirect ? { redirect: 'manual' as const } : {}),
+          });
+          logResp(r.status, r.body);
+          return { body: String(r.body ?? ''), headers: r.headers, code: r.status };
+        }
+        const resp = await fetch(a.url, {
+          method: httpMethod === 'HEAD' ? 'HEAD' : httpMethod,
           headers: reqHeaders,
-          // `#387c`：worker 的 java.get/post 要求「js 自己拦截 3xx」⇒ 透传 manual
-          ...(a.noRedirect ? { redirect: 'manual' as const } : {}),
+          body: reqBody !== undefined ? reqBody : undefined,
+          // `#387c`：`manual` 在 Node/undici 下**保留真实 3xx 状态码与 Location**（实测 301 + location），
+          //   与 `java.ajax` 的 `follow` 语义分开 —— 前者要脚本自己处理跳转，后者要最终页面。
+          redirect: a.noRedirect ? 'manual' : 'follow',
+          signal: controller.signal,
         });
-        logResp(r.status, r.body);
-        return { body: r.body, headers: r.headers, code: r.status };
+        const body = await resp.text();
+        logResp(resp.status, body);
+        const headers: Record<string, string> = {};
+        resp.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
+        return { body, headers, code: resp.status };
+      })();
+      /**
+       * `D11`（B 半）闸页静默过闸 —— 与 L1 的 `syncHttp` **同序**，判据唯一实现见 `net/gate-pass.ts`。
+       * 过闸目标响应的 Set-Cookie 由注入的 HttpClient（引擎的 `http` 包装）harvest 进源 CookieStore；
+       * 重放前重算请求头并用 `applySessionCookie` 把新会话带上去（源 header 规则里的空 Cookie 不遮蔽）。
+       */
+      if (httpMethod === 'GET') {
+        const gate = planAgeGatePass(first.body, a.url);
+        if (gate) {
+          const once = async (u: string, hdrs: Record<string, string>) => {
+            if (http) {
+              const r = await http({ method: 'GET', url: u, headers: hdrs });
+              logResp(r.status, r.body);
+              return { body: String(r.body ?? ''), headers: r.headers, code: r.status };
+            }
+            const resp = await fetch(u, { method: 'GET', headers: hdrs, redirect: a.noRedirect ? 'manual' : 'follow', signal: controller.signal });
+            const body = await resp.text();
+            logResp(resp.status, body);
+            const h: Record<string, string> = {};
+            resp.headers.forEach((v, k) => { h[k.toLowerCase()] = v; });
+            return { body, headers: h, code: resp.status };
+          };
+          await once(gate.target, reqHeaders);
+          const replayHeaders: Record<string, string> = { ...(defaultHeaders?.() ?? {}), ...(a.headers ?? {}) };
+          applySessionCookie(replayHeaders, cookies?.header() ?? '');
+          const replay = await once(String(a.url), replayHeaders);
+          // 「重放仍是闸页」也算失败（否则会把闸页当成功结果交给规则 ⇒ 列表 0 条）
+          if (replay.body.trim() && !planAgeGatePass(replay.body, String(a.url))) {
+            gateWarn(`ok:${String(a.url).slice(0, 100)}`, `已静默过闸（年满18岁声明页 → ${gate.target}）并重放成功：${String(a.url).slice(0, 120)}`);
+            return replay;
+          }
+          gateWarn(
+            `fail:${String(a.url).slice(0, 100)}`,
+            `识别到闸页但重放仍为空（过闸目标 ${gate.target}）⇒ 请用「登录窗口」人工过闸后再刷新：${String(a.url).slice(0, 120)}`,
+          );
+        }
       }
-      const resp = await fetch(a.url, {
-        method: httpMethod === 'HEAD' ? 'HEAD' : httpMethod,
-        headers: reqHeaders,
-        body: reqBody !== undefined ? reqBody : undefined,
-        // `#387c`：`manual` 在 Node/undici 下**保留真实 3xx 状态码与 Location**（实测 301 + location），
-        //   与 `java.ajax` 的 `follow` 语义分开 —— 前者要脚本自己处理跳转，后者要最终页面。
-        redirect: a.noRedirect ? 'manual' : 'follow',
-        signal: controller.signal,
-      });
-      const body = await resp.text();
-      logResp(resp.status, body);
-      const headers: Record<string, string> = {};
-      resp.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
-      return { body, headers, code: resp.status };
+      return first;
     } catch {
       return { body: '', headers: {}, code: 0 }; // 对齐 L1 容错语义：网络失败 → 空 body
     } finally {
