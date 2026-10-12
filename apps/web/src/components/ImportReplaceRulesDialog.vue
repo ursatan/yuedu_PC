@@ -332,7 +332,8 @@ onMounted(() => {
 
 <style scoped>
 .mask {
-  position: fixed; inset: 0; z-index: 90;
+  /** `#413`：同 `ImportSourcesDialog` —— 必须盖在阅读浮层（z-index:1000）之上，否则从阅读页唤起时被盖住 */
+  position: fixed; inset: 0; z-index: 1400;
   background: rgba(0, 0, 0, 0.55);
   display: flex; align-items: flex-start; justify-content: center;
   padding: 6vh 16px;

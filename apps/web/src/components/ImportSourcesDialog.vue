@@ -431,7 +431,13 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .mask {
-  position: fixed; inset: 0; z-index: 90;
+  /**
+   * `#413`（用户实测）：**必须盖在阅读浮层之上** —— `ReaderOverlay` 是 `fixed z-index:1000`，
+   * 而本对话框原为 `z-index:90`（与其它常规模态同档）⇒ 从**阅读页里**点 `legado://…` 唤起导入
+   * （`SchemeImportHost`，常驻但层级低）时，导入界面被阅读页整块盖住，用户原话：
+   * 「源导入界面置底被阅读界面遮盖，看不到，关掉阅读界面才能看到」。
+   */
+  position: fixed; inset: 0; z-index: 1400;
   background: rgba(0, 0, 0, 0.55);
   display: flex; align-items: flex-start; justify-content: center;
   padding: 6vh 16px;

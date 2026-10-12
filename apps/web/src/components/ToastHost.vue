@@ -26,7 +26,11 @@ const { items, dismiss } = useToasts();
 
 <style scoped>
 .toast-host {
-  position: fixed; top: 14px; right: 14px; z-index: 300;
+  /**
+   * `#413`：toast 要**盖在阅读浮层（z-index:1000）之上** —— 否则「源已导入 / 已切换」这类反馈
+   * 在阅读页里点了也看不见（用户实测：从阅读页唤起导入，结果反馈全被阅读页盖住）。
+   */
+  position: fixed; top: 14px; right: 14px; z-index: 1500;
   display: flex; flex-direction: column; gap: 8px;
   max-width: min(420px, 82vw); pointer-events: none;
 }
