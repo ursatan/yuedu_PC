@@ -258,6 +258,59 @@ test('#108：java.setContent/getElements 在 worker 路径下经 RPC 生效（�
   }
 });
 
+/**
+ * `#406`（2026-10-12）**worker 返回值的形状面** —— `#108` 那条锁只验了「worker 内部 `.size()` 正确」，
+ * 漏掉了**结果跨回宿主之后**的形状（这才是引擎实际消费的那一步）。
+ *
+ * 缺陷：`op='elements'` 一律走 `describeRuleNode` ⇒ JSON 列表被包成
+ * `{outerHTML: JSON.stringify(x), …}`，且描述符元素带**可枚举函数**（worker `mkList` 挂的
+ * `html/text/attr/select…`）⇒ `structuredClone` 失败 ⇒ `__yueduSendable` 退化为 `String(v)`
+ * （元素 `toString` = outerHTML，逗号 join）⇒ 宿主 `getElements` **只拿到 1 个字符串**。
+ *
+ * 用户可见症状（🎨快看漫画，真实源）：详情解析出 176 章、目录恒 **0 章**
+ * （同一份源 **L1 = 176 章 / worker = 0 章**，用 legado 引擎 + 真 worker 池实测对照）。
+ * 修法：桥判定「元素全非 DOM 节点」⇒ 回 `{kind:'values'}`，worker 侧原样给回 JSON 数组
+ * （方法用 `__yueduAttachJsonMap` 挂，非枚举 ⇒ 可克隆）。
+ */
+test('#406：worker 返回的 JSON 列表必须保住条数与字段（旧实现整表塌成 1 个字符串）', async () => {
+  const { pool, st } = countingPool(createWorkerSandboxPool({ size: 1 }));
+  const variables = createVariableStore();
+  const javaExtra: Record<string, unknown> = {};
+  const ev = createHybridJsEvaluator({
+    variables,
+    javaExtra,
+    pool,
+    ruleBridge: makeRuleBridge(variables),
+  });
+  try {
+    /**
+     * ⚠️ 断言必须落在**返回给宿主的那个值**上（`ev(code)` 的返回值）——
+     * 只看 worker **内部**（如 `els.length` / `.size()`）会漏掉本条缺陷：
+     * 旧实现在 worker 内部一直是对的，坏的是**跨 postMessage 回来**那一步。
+     */
+    const code =
+      `java.setContent(${JSON.stringify(NUXT)}); ` +
+      'var els = java.getElements("$.data[*].comicList[*]"); els;';
+    const ret = (await Promise.resolve(ev(code, { $: '' }))) as unknown;
+    assert.ok(st.evals > 0, '必须真的走 worker（若为 0 说明回落 L1，本条就空转了）');
+    assert.ok(Array.isArray(ret), `跨回宿主后必须仍是数组（旧实现退化成 String(v) = 一个逗号拼接的长串）`);
+    const arr = ret as Array<{ title?: string }>;
+    assert.equal(arr.length, 2, `条数必须保住（旧实现整表塌成 1 个字符串）`);
+    assert.equal(arr[0]?.title, '序章 结契之路', '字段必须可读（旧实现塞在 outerHTML 的 JSON 串里，取不到）');
+
+    // 对偶：同一条脚本走 L1 必须**同形**（上游 `bindings["java"] = this` 的语义是两侧逐字等价）
+    const l1 = makeL1();
+    const l1Ret = l1.jsEval(code, { $: '' }) as Array<{ title?: string }>;
+    assert.deepEqual(
+      l1Ret.map((x) => x?.title),
+      arr.map((x) => x?.title),
+      'L1 与 worker 必须给出同一份结果',
+    );
+  } finally {
+    await destroyPool(pool);
+  }
+});
+
 test('#108：java.getStringList 经 RPC 返回字符串数组（与 L1 结果一致）', async () => {
   const { pool, st } = countingPool(createWorkerSandboxPool({ size: 1 }));
   const variables = createVariableStore();

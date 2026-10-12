@@ -700,7 +700,19 @@ async function handle(msg) {
       },
       getElements: (rule, mContent) => {
         var c = mContent === undefined || mContent === null ? ruleState.content : String(mContent);
-        var list = rpc('rule', { op: 'elements', rule: String(rule == null ? '' : rule), content: String(c) }) || [];
+        var r = rpc('rule', { op: 'elements', rule: String(rule == null ? '' : rule), content: String(c) });
+        /**
+         * [#406] 宿主判定为「Json 段的纯值列表」（点路径通配，如 data 数组）⇒ **原样给回 JSON 数组**，
+         * 不再套 jsoup 元素包装。原因（实测 🎨快看漫画：同一份源 L1=176 章、worker=0 章）：
+         *   ① 包装的字段是 outerHTML = JSON.stringify(x) ⇒ 脚本/引擎取不到 title 字段；
+         *   ② 包装元素带**可枚举函数**（html/text/attr/select…）⇒ structuredClone 失败
+         *      ⇒ __yueduSendable 退化成 String(v) ⇒ 整表被 join 成 1 个字符串。
+         * 与 L1 的 java.getElements 语义一致：JSON 列表给的就是 JSON 值本身。
+         * 方法挂载走 __yueduAttachJsonMap（非枚举 ⇒ 可克隆），与 java.getElement 的纯值分支同路。
+         * ⚠️ 本注释位于模板串内：禁反引号。
+         */
+        if (r && r.kind === 'values') return __yueduAttachJsonMap(r.list || []);
+        var list = r || [];
         return __yueduJsoup().list(list, null, '');
       },
       getElement: (rule, mContent) => {

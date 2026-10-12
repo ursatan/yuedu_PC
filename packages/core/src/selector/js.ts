@@ -2205,8 +2205,31 @@ export type RuleBridgeObjectResult =
   | { kind: 'nodes'; list: RuleNodeDescriptor[] }
   | { kind: 'value'; value: unknown };
 
+/**
+ * `op='elements'` 的**纯 JSON 列表**形态（`#406`）。
+ *
+ * ## 为什么必须单独一个 kind
+ * `op='elements'` 此前一律把元素按 `describeRuleNode` 转成
+ * `{outerHTML: JSON.stringify(x), innerHTML: 同, text: 同, attrs:{}}` 描述符。
+ * 对 **Json 段的 `$.…[*]`（JSON 对象列表）** 这是错的，两重后果：
+ *   ① **字段丢失**：worker 侧元素变成「一串 JSON 塞在 outerHTML 里」，
+ *      脚本的 `$.title` / 引擎 `chapterName` 全取不到；
+ *   ② **整表塌成 1 个字符串**：描述符元素携带**可枚举函数**（`mkList` 在 worker 里挂的
+ *      `html/text/attr/select…`）⇒ `structuredClone` 失败 ⇒ `__yueduSendable` 退化成
+ *      `String(v)`（元素 `toString` = outerHTML，用逗号 join）⇒ 宿主 `getElements` 只拿到
+ *      **1 个元素**（实测 🎨快看漫画：同一份源 **L1 = 176 章、worker = 0 章**）。
+ *
+ * 上游 `bindings["java"] = this` 的语义是 L1 与 worker **逐字等价** ⇒ 这里必须按**纯值**下发，
+ * worker 侧再用 `__yueduAttachJsonMap` 挂 Java List/Map 方法（与 `kind:'value'` 同一条路，
+ * 且那些方法是非枚举的 ⇒ 过得了 structuredClone）。
+ */
+export interface RuleBridgeValueList {
+  kind: 'values';
+  list: unknown[];
+}
+
 /** 规则桥返回值（三个 op 的并集） */
-export type RuleBridgeResult = RuleNodeDescriptor[] | string[] | RuleBridgeObjectResult;
+export type RuleBridgeResult = RuleNodeDescriptor[] | string[] | RuleBridgeObjectResult | RuleBridgeValueList;
 
 /** 宿主侧 RPC 处理：worker 的 java.ajax/webView → 全局 fetch（异步非阻塞）；getString → 规则桥 */
 async function hostRpc(

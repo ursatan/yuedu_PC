@@ -100,7 +100,22 @@ export function makeRuleBridge(
       }
       const els = (await ar.getElements(ruleStr)) as unknown[];
       const arr = Array.isArray(els) ? els : [els];
-      return arr.filter((x) => x != null).map(describeRuleNode);
+      const items = arr.filter((x) => x != null);
+      /**
+       * ★ `#406` **Json 段的 `$.…[*]` ⇒ 按纯值下发**（不能包成节点描述符）。
+       *
+       * 判据：元素**全都不是** DOM 节点（没有 `outerHTML`）⇒ 这是 JSON 对象/标量列表。
+       * 若仍走 `describeRuleNode`，两重后果（实测 🎨快看漫画「详情通了但目录 0 章」）：
+       *   ① 元素被压成 `{outerHTML: JSON.stringify(x), …}` ⇒ worker 侧与宿主侧
+       *      都取不到 `$.title`（字段藏在 JSON 串里）；
+       *   ② 描述符元素带**可枚举函数**（worker `mkList` 挂的 html/text/attr…）⇒
+       *      `structuredClone` 失败 ⇒ `__yueduSendable` 退化为 `String(v)` ⇒ 整表 join 成
+       *      **1 个字符串** ⇒ 宿主 `getElements` 恒 1 个元素。
+       * L1 的 `java.getElements` 给的**就是**这些 JSON 对象本身（`getElementsInner` 的
+       * `Array.isArray(val)` 分支保留原值）⇒ 此处按纯值下发才是「两侧逐字等价」。
+       */
+      if (items.length && !items.some((x) => looksLikeNode(x))) return { kind: 'values', list: items };
+      return items.map(describeRuleNode);
     } catch (err) {
       deps.warn?.(
         `规则桥求值失败（java.${op === 'strings' ? 'getStringList' : op === 'object' ? 'getElement' : 'getElements'}）：${
