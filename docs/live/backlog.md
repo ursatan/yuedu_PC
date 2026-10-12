@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#409`**（`#308`~`#408` 已登记）· **下一个可用决断号 = `D11`**。
+> **下一个可用号 = `#411`**（`#308`~`#410` 已登记）· **下一个可用决断号 = `D11`**。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -98,7 +98,9 @@
 | **`#405`** | 咚漫发现页：卡片**无封面/塌缩** + 分类加载**全量**(2425)不分页 + 其余分类「无内容」 | ✅ ①封面 ②分类 已修（`#405①②`）；③全量属站点侧（需 WebView）· 用户 10-12 确认目录/正文正常 |
 | **`#406`** | 快看漫画：目录 **0 章** | ✅ **内核修复**（`67626b0`）：规则桥 `java.getElements` 的 JSON 列表跨 worker 边界丢形状（L1=176 / worker=0 实证）；源侧另需 `chapterList` 以 `result;` 结尾 |
 | **`#407`** | 漫神 / 永远漫画(优)：正文**只有一章** + 加载**占位图** | ✅ **源侧**已修（boodo `POST /api/comic/read/pics` 分页）；漫神实测出真图 · 只出占位图时回落原规则 |
-| **`#408`** | **18AV WebView 型 RSS 收尾**：`data:;base64,…` 分类 URL 方案（URL 选项 `type` ⇒ 响应体字节 hex）+ `ruleContent` 整页 JS 页面桥（`importScriptAwait`/`playu`/`java.openVideoPlayer`） | ✅ 已落地（待真机复验） |
+| **`#408`** | **18AV WebView 型 RSS 收尾**：`data:;base64,…` 分类 URL 方案（URL 选项 `type` ⇒ 响应体字节 hex）+ `ruleContent` 整页 JS 页面桥（`importScriptAwait`/`playu`/`java.openVideoPlayer`） | ✅ 落地（真机复验：hex ✅ 生效）· 列表仍 0 条 ⇒ 转 `#409` + 站点侧闸 |
+| **`#409`** | **`StrResponse.headers()` 补 okhttp Headers 方法面**（`values/get/names/size`）：L1 `syncHttp` 与 worker `strResponse` 此前给普通对象 ⇒ `java.connect(u).headers().values('Set-Cookie')` 抛 `is not a function`（18AV `rrcheck` 过 18+ 声明闸即此用法；语料 3 处/2 源） | ✅ `4d9e939` · 锁 3/3（纯函数 + L1 + worker） |
+| **`#410`** | `cookie.setWebCookie(url, ck)` **未实现** ⇒ 静默兜底（违反铁律 4）；18AV `rrcheck` 用到 | ⏳ 待办（非阻塞） |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 

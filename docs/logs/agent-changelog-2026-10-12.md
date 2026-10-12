@@ -178,6 +178,50 @@ result;
 - ★ 教训（写进给用户的规则时同样适用）：**规则文本要避开容易被粘贴链路吃掉的转义**；
   能用 `indexOf` 表达的边界就不要写成正则转义。
 
+## 第四十三批（同日追加）：`#409` 内核修复 —— `StrResponse.headers()` 缺 okhttp 方法面
+
+### 症状 → 真因（真源逐步取证，非推断）
+用户真机：18AV 分类下**无内容卡片**，报 `SELECTOR_MISS@parse`（ruleArticles 整段跑出 0 条）。
+引擎内复现（真 worker 池 + 真 HTTP）逐步执行源自己的 `rrcheck()`：
+
+| 步骤 | 结果 |
+|---|---|
+| data-URI 分类 URL → hex → `java.hexDecodeToString` | `/zh/chinese_list/all/1.html` ✅（`#408(a)` 生效） |
+| `surl()` + `java.ajax(full)` | **1814 字节「年满18岁声明」闸页**（`#fwin_dialog_submit` 的 onclick 带目标 URL） |
+| `java.connect(url19).headers().values('Set-Cookie')` | **`TypeError: ....values is not a function`** ❌ |
+
+⇒ rrcheck 崩 ⇒ 列表 0 条。根因是**类级**的：Legado 的 `java.ajax/connect/get/post/head` 返回
+`StrResponse`，`headers()` 是 **okhttp `Headers`**（get/names/values/size/toMultimap）；
+本仓只在「规则桥的 StrResponse 工厂」实现了该视图，**同步 HTTP 出口
+（L1 `syncHttp` / worker `strResponse`）给的是普通对象**。语料面：3 处 / 2 源。
+
+### 改法（唯一实现 + 两侧同面）
+- 新增 `core/src/selector/ok-headers.ts`：`OK_HEADERS_SOURCE`（源码串，L1 与 worker 共用一份，
+  同 `URL_PREP_SOURCE` / `JSON_MAP_METHODS_SOURCE` 先例）+ 宿主 `okHeaders()`。
+- L1 `syncHttp` 用它；`StrResponse` 工厂里那份**第二实现**删除、改复用（顺带消除漂移）。
+- worker `WORKER_SRC` 注入，`strResponse.headers()` 用它。
+- 兼容面：视图**平铺小写键**（`headers()['content-type']` 旧写法照旧可用）、
+  `toMultimap()` 保持既有口径 ⇒ 零回归。
+- ⚠️ 又踩模板串陷阱：`WORKER_SRC` 注释里写了反引号 ⇒ `TS1127 Invalid character`（**第五次**）。
+  worker-pool 注释：**禁反引号 + 禁美元花括号**。
+
+### 回归锁
+`ok-headers-409.test.ts` **3/3**：纯函数 + **L1** `java.connect(...).headers().values(...)` + **worker** 同句
+（计数池断言真进 worker）。只测纯函数会漏掉「出口没接上」这个真断点。
+
+### 18AV 剩余（未闭环，本修不可解）
+补上 `values` 后 rrcheck 不再抛错，但**重放请求返回 0 字节**（站点对无「声明页会话」的重放不给内容，
+首访恒是闸页）⇒ 需按站点头流程（登录信息「网址」填可用域名 + 站点会话），属**站点侧/需真实交互**。
+
+### 其他三项（用户本轮清单）
+- **咚漫其余分类「无内容」**：维持 `#405③`（站点侧：`genre` 页返回全站、按类过滤只对页面 JS 生效）。
+- `#406` / `#407`：用户确认**正文已正常加载** ⇒ **结案**。
+- **portable.exe 已重打**（含 `#409` 修复；`prepare-dist` + `electron-builder --win portable`）。
+
+### 新登记
+- **`#410`**：`cookie.setWebCookie(url, ck)` 本仓**未实现** ⇒ 落到 java Proxy 的「未实现返回空」兜底
+  = **静默**（违反铁律 4；18AV `rrcheck` 用到）。非阻塞，待办。
+
 ## 挂账
 
 - `#405③`（咚漫 `genre` 页服务端返回全站、按类过滤只对页面 JS 生效）
