@@ -44,6 +44,14 @@ import { withFormEncodedBody } from '../net/form-body';
 import { selectJsoup } from './jsoup-select';
 // `#333`：jsoup 仿真的唯一 DOM 实现（L1 直连、worker 经 RPC 用 nid 指回同一份）
 import { JsoupDom, type JsoupDesc } from './jsoup-dom';
+// `#411`：`java.importScript/cacheFile/readTxtFile/deleteFile` 的共享判据（L1 与 worker 宿主同源）
+import {
+  fileCacheKey,
+  readScriptFile,
+  writeScriptFile,
+  deleteScriptFile,
+  importScriptEnsure,
+} from './js-file';
 import type { JsEvaluator } from './types';
 import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY, DOCUMENT_THUNK } from './types';
 
@@ -213,8 +221,12 @@ const SYNC_BUDGET_MS = 20_000;
  */
 const SYNC_HTTP_TIMEOUT_DEFAULT_MS = 15_000;
 
-/** 脚本里出现这些 = 会发**同步** HTTP（用于给 worker 求值分级设超时） */
-const HTTP_API_RE = /java\.(ajax|ajaxAll|post|get|connect|head|getStrResponse)\s*\(/;
+/**
+ * 脚本里出现这些 = 会发**同步** HTTP（用于给 worker 求值分级设超时）。
+ * `#411`：`importScript` / `cacheFile` 未命中时也要下载（18AV 登录页会 `importScript` 拉 artplayer.js）
+ * —— 不纳入就会吃 10s 池超时被 kill（表现 `JS_TIMEOUT`），而 L1 的同步 HTTP 超时是 15s。
+ */
+const HTTP_API_RE = /java\.(ajax|ajaxAll|post|get|connect|head|getStrResponse|importScript|cacheFile)\s*\(/;
 let syncBudgetUsed = 0;
 
 /** 同步 HTTP 请求（`syncFetch` 注入点的形状） */
@@ -688,6 +700,57 @@ function renderOrFetch(
   return syncHttp('GET', url, undefined, undefined, hooks.baseHeaders, hooks.sync);
 }
 
+/** `#411` 文件 API 的未命中留痕（铁律 4：静默空值会被误判成「源侧规则写错」） */
+const fileWarned = new Set<string>();
+function fileWarn(tag: string, msg: string): void {
+  if (fileWarned.has(tag)) return;
+  fileWarned.add(tag);
+  // eslint-disable-next-line no-console
+  console.warn(`[js-file] ${msg}`);
+}
+
+/**
+ * `#411` `java.importScript / cacheFile / readTxtFile / deleteFile` 的 **L1 实现**
+ * （worker 宿主侧复用 `selector/js-file.ts` 的同一批判据；此处只把「同步 HTTP」这块接上）。
+ *
+ * `syncHttpSpec` 是 L1 侧所有同步 HTTP 的唯一出口（URL 选项解析 + 源级默认头 + 同步传输），
+ * 与 `java.ajax` 完全同一条路 —— 不另开一条 fetch 通道，避免「同一 URL 两种取法」的漂移。
+ */
+function makeScriptFileApi(variables: VariableStore, hooks: NonNullable<Parameters<typeof makeJavaStub>[1]>) {
+  const layer = makeCacheOps(variables);
+  const fetchText = (url: string): string => syncHttpSpec(url, {}, hooks.baseHeaders, hooks.sync);
+  return {
+    cacheFile: (urlStr: unknown, saveTime?: unknown) => {
+      const url = String(urlStr ?? '');
+      const key = fileCacheKey(url);
+      const hit = readScriptFile(layer, key);
+      if (hit != null) return hit;
+      return writeScriptFile(layer, key, fetchText(url), toSaveTime(saveTime));
+    },
+    readTxtFile: (path: unknown) => {
+      const p = String(path ?? '');
+      const text = readScriptFile(layer, fileCacheKey(p)) ?? '';
+      if (!text) {
+        fileWarn(`read:${p.slice(0, 80)}`, `java.readTxtFile('${p.slice(0, 120)}') 未命中（本仓无「阅读私有数据目录」⇒ 返回空串）`);
+      }
+      return text;
+    },
+    deleteFile: (path: unknown) => deleteScriptFile(layer, String(path ?? '')),
+    importScript: (path: unknown) => {
+      const p = String(path ?? '');
+      if (/^http/i.test(p)) {
+        const key = fileCacheKey(p);
+        const hit = readScriptFile(layer, key);
+        const text = hit != null ? hit : writeScriptFile(layer, key, fetchText(p), 0);
+        return importScriptEnsure(text, p);
+      }
+      const text = readScriptFile(layer, fileCacheKey(p)) ?? '';
+      if (!text) fileWarn(`read:${p.slice(0, 80)}`, `java.importScript('${p.slice(0, 120)}') 非 URL 分支未命中（本仓无「阅读私有数据目录」）`);
+      return importScriptEnsure(text, p);
+    },
+  };
+}
+
 function makeJavaStub(
   variables: VariableStore,
   hooks: {
@@ -731,6 +794,8 @@ function makeJavaStub(
     sync?: Parameters<typeof syncHttp>[5];
   } = {},
 ): Record<string, unknown> {
+  // `#411` 文件 API（同一份判据给 java.importScript/cacheFile/readTxtFile/deleteFile 四个键）
+  const readTxtFileImpl = makeScriptFileApi(variables, hooks);
   const base: Record<string, unknown> = {
     log: (...a: unknown[]) => console.log('[legado-js]', ...a),
     // Legado JsExtensions.kt:60-70 —— java.toast / java.longToast 都是「弹给用户看」的反馈。
@@ -900,6 +965,19 @@ function makeJavaStub(
     },
     // 读 Cookie（Legado JsExtensions.kt:449-462 java.getCookie(tag, key?) → CookieStore）
     getCookie: (tag: unknown, key?: unknown) => hooks.getCookie?.(String(tag ?? ''), key == null ? undefined : String(key)) ?? '',
+    /**
+     * `#411` —— 脚本文件 API（`JsExtensions.kt:455-493` / `:826-851`）。
+     *
+     * `cacheFile(url, saveTime)`：命中**文件层**（键 = `md5Encode16(url)`）直接返回；
+     * 未命中才发一次同步 HTTP，**内容非空才写回**（失败下次仍会重试），返回文本。
+     * `importScript(path)`：`http*` → `cacheFile`；否则 `readTxtFile`；**内容空即抛**（上游同）。
+     * `readTxtFile(path)` / `deleteFile(path)`：本仓文件层的直读/直删。
+     * 详细语义与「为什么必须实现」见 `selector/js-file.ts` 的头注（18AV 登录页整段求值失败）。
+     */
+    cacheFile: readTxtFileImpl.cacheFile,
+    readTxtFile: readTxtFileImpl.readTxtFile,
+    deleteFile: readTxtFileImpl.deleteFile,
+    importScript: readTxtFileImpl.importScript,
     // 对称加密（Legado java.createSymmetricCrypto —— AES/CBC/ECB，key/iv 取 UTF-8 字节）
     createSymmetricCrypto: (transformation: string, key: unknown, iv?: unknown) => {
       const parts = String(transformation).split('/');
@@ -2538,6 +2616,34 @@ async function hostRpc(
     const a = (args ?? {}) as { k?: unknown; v?: unknown };
     javaScope?.put?.(String(a.k ?? ''), String(a.v ?? ''));
     return '';
+  }
+  /**
+   * `#411` —— worker 的 `java.importScript / cacheFile / readTxtFile / deleteFile`。
+   *
+   * 与 L1 的 `makeScriptFileApi` **共用 `selector/js-file.ts` 的四条判据**（键算法 = md5Encode16、
+   * 命中即不下载、内容空则不写缓存、importScript 空则抛），且共用 `javaScope.cache` 的**文件层**
+   * （同一份按源持久存储）⇒ 一条规则在 worker 里 `importScript` 过，L1 里再读也命中。
+   *
+   * 传输**复用 `hostRpc('http')`**（递归调用）：源级默认头 / Cookie / 表单体编码 / 超时 / 调试留痕
+   * 全部与 `java.ajax` 一致 —— 不另开一条 fetch 通道，避免「同一 URL 两种取法」的漂移。
+   */
+  if (method === 'importScript' || method === 'cacheFile' || method === 'readTxtFile' || method === 'deleteFile') {
+    const a = (args ?? {}) as { path?: unknown; url?: unknown; saveTime?: unknown };
+    const layer = javaScope?.cache;
+    const path = String((method === 'cacheFile' ? a.url : a.path) ?? '');
+    if (method === 'deleteFile') return deleteScriptFile(layer, path);
+    if (method === 'readTxtFile' || (method === 'importScript' && !/^http/i.test(path))) {
+      const text = readScriptFile(layer, fileCacheKey(path)) ?? '';
+      if (!text) fileWarn(`read:${path.slice(0, 80)}`, `java.${method}('${path.slice(0, 120)}') 非 URL 分支未命中（本仓无「阅读私有数据目录」）`);
+      return method === 'importScript' ? importScriptEnsure(text, path) : text;
+    }
+    const key = fileCacheKey(path);
+    const hit = readScriptFile(layer, key);
+    const body = hit != null
+      ? hit
+      : (await hostRpc(evalRule, 'http', { url: path }, renderer, cookies, defaultHeaders, http, sourceStub, infoMap, javaScope, dom) as { body?: unknown } | undefined)?.body;
+    const text = hit != null ? hit : writeScriptFile(layer, key, String(body ?? ''), toSaveTime(a.saveTime));
+    return method === 'importScript' ? importScriptEnsure(text, path) : text;
   }
   /**
    * —— worker 的 `cache.*` 回流宿主 ——

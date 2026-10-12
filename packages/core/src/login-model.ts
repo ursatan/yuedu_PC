@@ -26,6 +26,8 @@
  */
 
 import { isLoginUiV2 } from './contract/login-v2';
+// `#411`：loginUi 行的宽松解析与上游 GSON lenient 同口径（唯一实现在 json-loose.ts）
+import { parseJsonLoose } from './json-loose';
 import type { LoginField } from './contract/types';
 
 /** Legado AppPattern.JS_PATTERN：`<js>…</js>` 或 `@js:…`（不区分大小写，整体匹配） */
@@ -100,21 +102,23 @@ export function normalizeLoginField(raw: unknown): LoginField | null {
   return f;
 }
 
-/** 解析 loginUi 静态文本（JSON 数组；GSON 宽松 → 允许无引号键/单引号） */
+/**
+ * 解析 loginUi 静态文本 → 行数组。
+ *
+ * ⚠️ **必须用 GSON 宽松口径**（`parseJsonLoose` 三级回落：标准 → 修非法转义 → 自研 tokenizer），
+ * **不能**再用 `new Function('return (' + t + ')')`（`#411`）。
+ *
+ * 实测 18AV（`tmp/src-18AV.json`）的 `loginUi`：它是 `` @js: `[...]` `` 模板串，求值后是一段
+ * **对象字面量文本**，里面有两处 JS 解析必炸、而 GSON 宽松照单全收的写法：
+ *   · `"layout_wrapBefore": flase`（源作者笔误，**裸标识符**）——JS 里是 ReferenceError
+ *     ⇒ 旧实现整段 `return []` ⇒ **登录界面空白**；GSON 把它当字符串 `"flase"`（App 里正常渲染）；
+ *   · `chars:['默认','阅读','外部']`（单引号）—— 标准 JSON 也炸。
+ * 上游登录行就是这么解析的（GSON lenient），所以宽松解析才是**对齐上游**的那条路。
+ */
 export function parseLoginUiText(text: string): LoginField[] {
   const t = String(text ?? '').trim();
   if (!t) return [];
-  let arr: unknown;
-  try {
-    arr = JSON.parse(t);
-  } catch {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-implied-eval
-      arr = new Function(`return (${t})`)();
-    } catch {
-      return [];
-    }
-  }
+  const arr = parseJsonLoose(t);
   if (!Array.isArray(arr)) return [];
   return arr.map(normalizeLoginField).filter((x): x is LoginField => !!x);
 }

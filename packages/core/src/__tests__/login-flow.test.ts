@@ -13,7 +13,7 @@ import {
   needBrowserFromError,
   notAFunctionFromError,
 } from '../login-flow';
-import { classifyLoginUrl, type LoginPlan } from '../login-model';
+import { classifyLoginUrl, parseLoginUiText, type LoginPlan } from '../login-model';
 
 const plan = (overrides: Partial<LoginPlan>): LoginPlan => ({
   kind: 'js',
@@ -109,4 +109,30 @@ test('#315 对偶：classifyLoginUrl 产出的 plan 直接喂早退 —— 三�
   const urlPlan = classifyLoginUrl('https://x.example/login');
   assert.equal(urlPlan.kind, 'url');
   assert.equal(loginPlanEarlyResult(urlPlan, '源')?.action, 'browser');
+});
+
+/**
+ * `#411`：`loginUi` 行的解析必须是 **GSON 宽松口径**（`parseJsonLoose`），不是 JS eval。
+ *
+ * 实测 18AV（`tmp/src-18AV.json`）：`loginUi` 是 `` @js: `[...]` ``，求值后是一段对象字面量文本，
+ * 里头有 `"layout_wrapBefore": flase`（作者笔误，**裸标识符**）与 `chars:['默认','阅读','外部']`
+ * （单引号）——旧的 `new Function('return (' + t + ')')` 对前者抛 ReferenceError ⇒ 整段返回 `[]`
+ * ⇒ **登录界面空白**（App 里 GSON 宽松把它当字符串 `"flase"`，所以作者那边是好的）。
+ */
+test('#411 loginUi 行：裸标识符（flase）与单引号必须按 GSON 宽松解析（18AV 实测形态）', () => {
+  const text = `[
+    { name: "网址", type: "text" },
+    { name: "ArtPlayer V5.4.0", type: "button", action: "bfq()",
+      style: { "layout_flexGrow": 1, "layout_flexBasisPercent": 0.4, "layout_wrapBefore": true } },
+    { name: "播放器", type: "select", chars:['默认','阅读','外部'], default:"默认",
+      style: { "layout_wrapBefore": flase } },
+    { name: "双击⏭️时间", type: "select", chars:[5,10,15], default: "10" },
+  ]`;
+  const fields = parseLoginUiText(text);
+  assert.equal(fields.length, 4, '整段不能被一个笔误打成空（旧实现 return []）');
+  assert.deepEqual(fields.map((f) => f.type), ['text', 'button', 'select', 'select']);
+  assert.equal(fields[1]!.action, 'bfq()', 'button 的 action 要带出来');
+  assert.deepEqual(fields[2]!.chars, ['默认', '阅读', '外部'], '单引号字符串');
+  assert.deepEqual(fields[3]!.chars, ['5', '10', '15'], '数字 chars 归一成字符串');
+  assert.equal(fields[1]!.style?.flexBasisPercent, 0.4, 'style.layout_* 归一');
 });

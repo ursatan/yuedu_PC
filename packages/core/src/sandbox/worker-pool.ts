@@ -844,6 +844,16 @@ async function handle(msg) {
       t2s: (t) => rpc('convert', { dir: 't2s', text: String(t ?? '') }),
       s2t: (t) => rpc('convert', { dir: 's2t', text: String(t ?? '') }),
       getCookie: (tag, key) => rpc('getCookie', { key: key === undefined ? null : String(key) }),
+      // —— [#411] 脚本文件 API（Legado JsExtensions.kt:455-493 / :826-851）——
+      // 与 L1（selector/js.ts 的 makeScriptFileApi + selector/js-file.ts 的共享判据）同语义：
+      //   命中文件层即返回；importScript 的 http 分支下载并缓存、非 http 分支读本地；
+      //   **内容空即抛**（宿主侧 importScriptEnsure 抛，经 rpc 的 error 通道回到本线程）。
+      // 传输由宿主异步执行（= java.ajax 的同一出口 hostRpc('http')），本线程用 SAB 同步等待。
+      // 注意：本注释位于模板串内，禁反引号与美元花括号。
+      cacheFile: (urlStr, saveTime) => rpc('cacheFile', { url: String(urlStr == null ? '' : urlStr), saveTime: Number(saveTime || 0) }),
+      readTxtFile: (path) => rpc('readTxtFile', { path: String(path == null ? '' : path) }),
+      deleteFile: (path) => rpc('deleteFile', { path: String(path == null ? '' : path) }),
+      importScript: (path) => rpc('importScript', { path: String(path == null ? '' : path) }),
       // —— 摘要（node crypto 自足；算法名归一对齐 L1 digestAlgoName）——
       digestHex: (data, algorithm) => {
         try { return createHash(digestAlgoName(algorithm)).update(String(data ?? ''), 'utf-8').digest('hex'); }
