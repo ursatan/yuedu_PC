@@ -13,6 +13,8 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { toast } from '../toast';
 import { isLoginRowFull, loginRowStyle } from '../utils/login-layout';
+// toggle 行取值口径（`chars[1]/chars[0]`，不是 'true'/'false'）—— 见 utils/login-toggle.ts
+import { isToggleOn, toggleValueFor } from '../utils/login-toggle';
 import InAppBrowser from './InAppBrowser.vue';
 
 const props = defineProps<{ sourceId: string; sourceName?: string; autoWindow?: boolean }>();
@@ -480,16 +482,17 @@ function currentFormValues(opts: { skipUnchangedSecret?: boolean } = {}): Record
     // 但空串是合法值，会真的覆盖）。仅 v1 通道启用；v2 的值由源脚本自己解释，不改其语义。
     if (opts.skipUnchangedSecret && savedSecretKeys.value.has(k) && !String(info.value[k] ?? '').trim()) continue;
     if (f.type === 'text' || f.type === 'password' || f.type === 'select') out[k] = info.value[k] ?? '';
-    else if (f.type === 'toggle') out[k] = (info.value[k] ?? f.value ?? 'false') === 'true' ? 'true' : 'false';
+    // toggle 落的是 `chars[1]/chars[0]`（不是 'true'/'false'）—— 见 utils/login-toggle.ts 的缺陷类别
+    else if (f.type === 'toggle') out[k] = toggleValueFor(f, isToggleOn(f, info.value[k] ?? f.value ?? f.default));
   }
   return out;
 }
 
-/** v2：toggle 行的勾选（Legado：改变即派发它的 action） */
+/** v2：toggle 行的勾选（Legado：改变即派发它的 action）。落盘值 = `chars` 里那个字符 */
 function onToggleChange(f: LoginField, ev: Event): void {
   const k = fieldKey(f);
   const on = (ev.target as HTMLInputElement).checked;
-  info.value = { ...info.value, [k]: on ? 'true' : 'false' };
+  info.value = { ...info.value, [k]: toggleValueFor(f, on) };
   if (f.action) void runField(f);
 }
 
@@ -800,7 +803,7 @@ defineExpose({ loadPlan });
               <label class="lg-note" style="cursor: pointer">
                 <input
                   type="checkbox"
-                  :checked="(info[fieldKey(f)] ?? f.value ?? 'false') === 'true'"
+                  :checked="isToggleOn(f, info[fieldKey(f)] ?? f.value ?? f.default)"
                   @change="onToggleChange(f, $event)"
                 />
                 已开启

@@ -10,6 +10,13 @@ import FilterDropdown from '../components/FilterDropdown.vue';
 // `#280` 筛选框字段口径（名称/URL/注释/分组）唯一实现
 import { matchSourceQuery, SOURCE_QUERY_PLACEHOLDER } from '../utils/source-query';
 import WorkshopEditor from '../WorkshopEditor.vue';
+// `#429` 站点探查：抓页 → 扫脚本/全局变量/锚点/媒体 → 拆隐藏通道 → 手动解码链。
+// 纯分析逻辑全部在 utils/site-recon.ts（可单测）；这里只做接线 + 渲染。
+import {
+  analyzeScripts, analyzeAnchors, scanGlobals, findDecodeParams, scanMedia,
+  splitHiddenChannel, decodeRadixXor, prettyJson, buildReconMarkdown,
+  base64ToBytes, utf8ToBytes, isLikelyBase64,
+} from '../utils/site-recon';
 
 const route = useRoute();
 const router = useRouter();
@@ -184,6 +191,181 @@ function onRenamed(newId: string) {
   void router.replace({ query: { ...route.query, id: newId } });
   void st.loadMeta(true);
 }
+
+/* ==================================================================
+ * `#429` 站点探查（右侧调试区底部折叠区块）
+ * ================================================================== */
+
+const reconOpen = ref(false);
+/** 探查面板的源（复用调试台同一 computed —— 与下方「单源调试」锁定同一个源） */
+const debugSource = computed(() => st.sources.find((s) => s.id === debugSourceId.value) ?? null);
+
+const reconUrl = ref('');
+const reconPageUrl = ref('');
+const reconRaw = ref('');
+const reconStatus = ref<number | null>(null);
+const reconBytes = ref<number | null>(null);
+const reconContentType = ref('');
+const reconBusy = ref(false);
+const reconError = ref('');
+let reconLastAuto = '';
+
+/** 切源时把 URL 默认填成该源的 sourceUrl（用户改过的就不覆盖） */
+watch(debugSource, (s) => {
+  const u = s?.url ?? '';
+  if (!reconUrl.value.trim() || reconUrl.value === reconLastAuto) {
+    reconUrl.value = u;
+    reconLastAuto = u;
+  }
+}, { immediate: true });
+
+type ReconTab = 'overview' | 'scripts' | 'globals' | 'anchors' | 'media' | 'hidden' | 'decode' | 'api';
+const reconTab = ref<ReconTab>('overview');
+const RECON_TABS: Array<{ id: ReconTab; name: string }> = [
+  { id: 'overview', name: '概览' },
+  { id: 'scripts', name: '脚本' },
+  { id: 'globals', name: '全局变量' },
+  { id: 'anchors', name: '锚点' },
+  { id: 'media', name: '媒体' },
+  { id: 'hidden', name: '隐藏通道' },
+  { id: 'decode', name: '解码链' },
+  { id: 'api', name: 'API 探测' },
+];
+
+const hasRecon = computed(() => !!reconRaw.value);
+// 全部纯函数派生（见 utils/site-recon.ts）
+const reconScripts = computed(() => analyzeScripts(reconRaw.value));
+const reconGlobals = computed(() => scanGlobals(reconRaw.value));
+const reconDecodeParams = computed(() => findDecodeParams(reconRaw.value));
+const reconAnchors = computed(() => analyzeAnchors(reconRaw.value));
+const reconMedia = computed(() => scanMedia(reconRaw.value, reconPageUrl.value));
+const reconHidden = computed(() => splitHiddenChannel(reconUrl.value.trim()));
+const reconPretty = computed(() => prettyJson(reconRaw.value));
+
+/** 抓取：走既有服务端转发端点 `/api/proxy`（按源注入 Referer/UA/Cookie），结果当文本处理 */
+async function reconFetch(urlOverride?: string): Promise<void> {
+  const u = (urlOverride ?? reconUrl.value).trim();
+  if (!u) { reconError.value = '请先填 URL'; return; }
+  const sid = debugSourceId.value;
+  const q = `/api/proxy?u=${encodeURIComponent(u)}${sid ? `&sid=${encodeURIComponent(sid)}` : ''}`;
+  reconBusy.value = true;
+  reconError.value = '';
+  reconRaw.value = '';
+  try {
+    const res = await fetch(q, { headers: { accept: 'text/html,application/xhtml+xml,application/json,*/*' } });
+    const text = await res.text();
+    reconStatus.value = res.status;
+    const cl = Number(res.headers.get('content-length'));
+    reconBytes.value = Number.isFinite(cl) && cl > 0 ? cl : new TextEncoder().encode(text).length;
+    reconContentType.value = String(res.headers.get('content-type') ?? '');
+    reconPageUrl.value = u;
+    reconRaw.value = text;
+    reconTab.value = 'overview';
+  } catch (e) {
+    reconError.value = '抓取失败：' + (e instanceof Error ? e.message : String(e));
+  } finally {
+    reconBusy.value = false;
+  }
+}
+
+/* ---------------- 解码链（手动台，只读分析，不发请求） ---------------- */
+/** 默认填真实逆出的 18AV 样例，方便直接对照 */
+const dToken = ref('');
+const dRadix = ref(21);
+const dSep = ref('v');
+const dXor = ref(12);
+const dKey = ref('');
+const dIv = ref('');
+const aesBusy = ref(false);
+const aesOut = ref('');
+const aesErr = ref('');
+const aesOk = ref<boolean | null>(null);
+
+const xorResult = computed(() => decodeRadixXor(dToken.value, dRadix.value, dSep.value, dXor.value));
+/** 第①步（进制+异或）产物是否像 base64（决定能不能喂给 AES） */
+const xorIsB64 = computed(() => isLikelyBase64(xorResult.value.text));
+
+async function runAes(): Promise<void> {
+  aesBusy.value = true;
+  aesErr.value = '';
+  aesOut.value = '';
+  aesOk.value = null;
+  try {
+    const cipher = base64ToBytes(xorResult.value.text);
+    const keyBytes = utf8ToBytes(dKey.value);
+    if (keyBytes.length !== 16 && keyBytes.length !== 24 && keyBytes.length !== 32) {
+      throw new Error(`key 必须是 16/24/32 字节（UTF-8 后当前 ${keyBytes.length} 字节）`);
+    }
+    const ivBytes = utf8ToBytes(dIv.value);
+    if (ivBytes.length !== 16) throw new Error(`iv 必须是 16 字节（UTF-8 后当前 ${ivBytes.length} 字节）`);
+    const ck = await crypto.subtle.importKey('raw', keyBytes, { name: 'AES-CBC' }, false, ['decrypt']);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-CBC', iv: ivBytes }, ck, cipher);
+    aesOut.value = new TextDecoder().decode(plain);
+    aesOk.value = true;
+  } catch (e) {
+    aesOk.value = false;
+    aesErr.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    aesBusy.value = false;
+  }
+}
+
+/* ---------------- API 探测（复用 /api/proxy） ---------------- */
+const probeUrl = ref('');
+const probeMethod = ref<'GET' | 'POST'>('GET');
+const probeBody = ref('');
+const probeStatus = ref<number | null>(null);
+const probeOut = ref('');
+const probeErr = ref('');
+const probeBusy = ref(false);
+
+async function runProbe(urlOverride?: string): Promise<void> {
+  const u = (urlOverride ?? probeUrl.value).trim();
+  if (!u) { probeErr.value = '请先填 URL'; return; }
+  const sid = debugSourceId.value;
+  const q = `/api/proxy?u=${encodeURIComponent(u)}${sid ? `&sid=${encodeURIComponent(sid)}` : ''}`;
+  probeBusy.value = true;
+  probeErr.value = '';
+  probeOut.value = '';
+  probeStatus.value = null;
+  try {
+    const init: RequestInit = probeMethod.value === 'POST'
+      ? { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8' }, body: probeBody.value }
+      : {};
+    const res = await fetch(q, init);
+    probeStatus.value = res.status;
+    probeOut.value = await res.text();
+  } catch (e) {
+    probeErr.value = '请求失败：' + (e instanceof Error ? e.message : String(e));
+  } finally {
+    probeBusy.value = false;
+  }
+}
+
+/* ---------------- 结论块（可复制 markdown） ---------------- */
+const reconMd = computed(() => buildReconMarkdown({
+  url: reconPageUrl.value || reconUrl.value.trim(),
+  status: reconStatus.value ?? undefined,
+  bytes: reconBytes.value ?? undefined,
+  contentType: reconContentType.value,
+  scripts: hasRecon.value ? reconScripts.value : undefined,
+  globals: hasRecon.value ? reconGlobals.value : undefined,
+  decodeParams: hasRecon.value ? reconDecodeParams.value : undefined,
+  anchors: hasRecon.value ? reconAnchors.value : undefined,
+  media: hasRecon.value ? reconMedia.value : undefined,
+  hidden: reconHidden.value,
+  finalText: (aesOut.value || xorResult.value.text) || undefined,
+}));
+const reconCopied = ref(false);
+async function copyRecon(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(reconMd.value);
+    reconCopied.value = true;
+    setTimeout(() => { reconCopied.value = false; }, 1500);
+  } catch (e) {
+    reconError.value = '复制失败：' + (e instanceof Error ? e.message : String(e));
+  }
+}
 </script>
 
 <template>
@@ -324,6 +506,181 @@ function onRenamed(newId: string) {
         <div v-if="ss.dbgError" class="err-text">{{ ss.dbgError }}</div>
         <pre v-if="ss.dbgOutput" class="dbg-out">{{ ss.dbgOutput }}</pre>
       </div>
+
+      <!-- `#429` 站点探查：折叠区块（默认收起），全部走既有 /api/proxy + 前端纯函数 -->
+      <section class="recon">
+        <button class="recon-head" @click="reconOpen = !reconOpen">
+          <span class="recon-caret" :class="{ on: reconOpen }">▶</span>
+          <span>站点探查</span>
+          <span class="recon-hint">{{ reconOpen ? '收起' : '抓页 · 扫码 · 解码' }}</span>
+        </button>
+
+        <div v-if="reconOpen" class="recon-body">
+          <!-- 源 + URL + 抓取 -->
+          <select v-model="debugSourceId" class="recon-in">
+            <option v-for="s in st.sources" :key="s.id" :value="s.id">{{ s.kind }} · {{ s.name || s.id }}</option>
+          </select>
+          <input v-model="reconUrl" class="recon-in mono" placeholder="https://…（默认取源 sourceUrl）" />
+          <button class="btn sm primary" :disabled="reconBusy" @click="reconFetch()">
+            {{ reconBusy ? '抓取中…' : '抓取' }}
+          </button>
+          <div v-if="reconError" class="err-text">{{ reconError }}</div>
+
+          <!-- 分 Tab -->
+          <div class="recon-tabs">
+            <button
+              v-for="t in RECON_TABS" :key="t.id"
+              class="recon-tab" :class="{ on: reconTab === t.id }"
+              @click="reconTab = t.id"
+            >{{ t.name }}</button>
+          </div>
+
+          <!-- 概览 -->
+          <div v-if="reconTab === 'overview'" class="recon-sec">
+            <div class="recon-kv"><b>状态</b><span>{{ reconStatus ?? '—' }}</span></div>
+            <div class="recon-kv"><b>字节</b><span>{{ reconBytes ?? '—' }}</span></div>
+            <div class="recon-kv"><b>type</b><span class="mono">{{ reconContentType || '—' }}</span></div>
+            <div v-if="hasRecon" class="recon-kv"><b>内联脚本</b><span>{{ reconScripts.inline.length }} 个 · 媒体 {{ reconMedia.length }} 条</span></div>
+            <div v-if="!hasRecon" class="recon-empty">填 URL 后点「抓取」。</div>
+            <pre v-else-if="reconPretty.isJson" class="recon-pre">{{ reconPretty.pretty }}</pre>
+          </div>
+
+          <!-- 脚本 -->
+          <div v-else-if="reconTab === 'scripts'" class="recon-sec">
+            <div v-if="!hasRecon" class="recon-empty">先抓取</div>
+            <template v-else>
+              <div class="recon-title">内联脚本 {{ reconScripts.inline.length }} 个</div>
+              <div v-for="s in reconScripts.inline" :key="s.index" class="recon-item">
+                <div class="recon-meta">#{{ s.index }} · {{ s.length }} 字符</div>
+                <pre class="recon-pre">{{ s.preview }}</pre>
+              </div>
+              <div class="recon-title">外部脚本 {{ reconScripts.external.length }} 个</div>
+              <div v-for="(u, i) in reconScripts.external" :key="i" class="recon-url mono">{{ u }}</div>
+            </template>
+          </div>
+
+          <!-- 全局变量 -->
+          <div v-else-if="reconTab === 'globals'" class="recon-sec">
+            <div v-if="!hasRecon" class="recon-empty">先抓取</div>
+            <template v-else>
+              <div class="recon-title">疑似解码参数 {{ reconDecodeParams.length }} 个</div>
+              <div v-for="p in reconDecodeParams" :key="p.name" class="recon-param">
+                <code>{{ p.name }}</code> = <b>{{ p.value }}</b>
+              </div>
+              <div class="recon-title">声明变量 {{ reconGlobals.length }} 个</div>
+              <div v-for="g in reconGlobals" :key="g.name" class="recon-gv">
+                <code>{{ g.name }}</code><span class="recon-val mono">{{ g.value }}</span>
+              </div>
+            </template>
+          </div>
+
+          <!-- 锚点 -->
+          <div v-else-if="reconTab === 'anchors'" class="recon-sec">
+            <div v-if="!hasRecon" class="recon-empty">先抓取</div>
+            <template v-else>
+              <div class="recon-title">class 频次（前 20）</div>
+              <div class="recon-chips">
+                <span v-for="c in reconAnchors.classes" :key="c.value" class="recon-chip">{{ c.value }} <i>{{ c.count }}</i></span>
+              </div>
+              <div class="recon-title">id 频次（前 20）</div>
+              <div class="recon-chips">
+                <span v-for="c in reconAnchors.ids" :key="c.value" class="recon-chip">{{ c.value }} <i>{{ c.count }}</i></span>
+              </div>
+            </template>
+          </div>
+
+          <!-- 媒体 -->
+          <div v-else-if="reconTab === 'media'" class="recon-sec">
+            <div v-if="!hasRecon" class="recon-empty">先抓取</div>
+            <div v-else-if="!reconMedia.length" class="recon-empty">无媒体命中</div>
+            <template v-else>
+              <div v-for="(h, i) in reconMedia" :key="i" class="recon-media">
+                <span class="tag">{{ h.kind }}</span>
+                <span class="recon-url mono">{{ h.url }}</span>
+              </div>
+            </template>
+          </div>
+
+          <!-- 隐藏通道 -->
+          <div v-else-if="reconTab === 'hidden'" class="recon-sec">
+            <div class="recon-title">URL 本体</div>
+            <div class="recon-url mono">{{ reconHidden.base || '—' }}</div>
+            <template v-if="reconHidden.js !== undefined">
+              <div class="recon-title">JS 段</div>
+              <pre class="recon-pre">{{ reconHidden.js }}</pre>
+            </template>
+            <template v-if="reconHidden.optionsRaw !== undefined">
+              <div class="recon-title">选项 JSON</div>
+              <pre class="recon-pre">{{ reconHidden.optionsOk ? JSON.stringify(reconHidden.options, null, 2) : reconHidden.optionsRaw }}</pre>
+              <div v-if="reconHidden.optionsOk === false" class="err-text">{{ reconHidden.optionsError }}</div>
+            </template>
+            <div v-if="reconHidden.js === undefined && reconHidden.optionsRaw === undefined" class="recon-empty">
+              URL 里没有 @js: 段或 ,{…} 尾巴
+            </div>
+          </div>
+
+          <!-- 解码链（手动台，只读） -->
+          <div v-else-if="reconTab === 'decode'" class="recon-sec">
+            <textarea v-model="dToken" class="recon-in mono" rows="3" placeholder="token（如 40v2kv2b…）"></textarea>
+            <div class="recon-grid">
+              <label>radix<input v-model.number="dRadix" type="number" class="recon-in" /></label>
+              <label>sep<input v-model="dSep" class="recon-in mono" /></label>
+              <label>xor<input v-model.number="dXor" type="number" class="recon-in" /></label>
+            </div>
+            <div class="recon-kv"><b>① 分段</b><span>{{ xorResult.parts.length }} 段</span></div>
+            <div v-if="xorResult.error" class="err-text">{{ xorResult.error }}</div>
+            <div class="recon-title">① 结果（进制 + 异或 → fromCharCode）</div>
+            <pre class="recon-pre">{{ xorResult.text || '（空）' }}</pre>
+            <div class="recon-kv">
+              <b>长度</b>
+              <span>{{ xorResult.text.length }} 字符 · {{ xorIsB64 ? '像 base64 ✅' : '不像 base64 ⚠️' }}</span>
+            </div>
+
+            <div class="recon-title">② AES-CBC 解密（WebCrypto，key/iv 按 UTF-8 字节）</div>
+            <label class="recon-full">key<input v-model="dKey" class="recon-in mono" placeholder="16/24/32 字节" /></label>
+            <label class="recon-full">iv<input v-model="dIv" class="recon-in mono" placeholder="16 字节" /></label>
+            <button class="btn sm" :disabled="aesBusy || !xorResult.text" @click="runAes">
+              {{ aesBusy ? '解密中…' : '解密' }}
+            </button>
+            <template v-if="aesOk === true">
+              <div class="recon-title">明文</div>
+              <pre class="recon-pre">{{ aesOut }}</pre>
+            </template>
+            <div v-if="aesErr" class="err-text">{{ aesErr }}</div>
+          </div>
+
+          <!-- API 探测 -->
+          <div v-else class="recon-sec">
+            <input v-model="probeUrl" class="recon-in mono" placeholder="API URL" />
+            <div class="recon-row">
+              <select v-model="probeMethod" class="recon-in" style="width: 76px">
+                <option value="GET">GET</option>
+                <option value="POST">POST</option>
+              </select>
+              <button class="btn sm" @click="probeUrl = reconUrl">用上面 URL</button>
+              <button class="btn sm primary" :disabled="probeBusy" @click="runProbe()">
+                {{ probeBusy ? '请求中…' : '发送' }}
+              </button>
+            </div>
+            <textarea
+              v-if="probeMethod === 'POST'" v-model="probeBody"
+              class="recon-in mono" rows="3" placeholder="POST body（text/plain 原文）"
+            ></textarea>
+            <div v-if="probeErr" class="err-text">{{ probeErr }}</div>
+            <div v-if="probeStatus !== null" class="recon-kv"><b>状态</b><span>{{ probeStatus }}</span></div>
+            <pre v-if="probeOut" class="recon-pre">{{ probeOut.slice(0, 20000) }}</pre>
+          </div>
+
+          <!-- 结论块（可复制） -->
+          <div class="recon-report">
+            <div class="recon-title">
+              结论块
+              <button class="btn sm" style="margin-left: auto" @click="copyRecon">{{ reconCopied ? '已复制' : '复制' }}</button>
+            </div>
+            <pre class="recon-pre">{{ reconMd }}</pre>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
 </template>
@@ -381,6 +738,71 @@ function onRenamed(newId: string) {
   background: var(--bg-0); border: 1px solid var(--border); border-radius: 8px;
   padding: 10px; font-size: 11px; overflow: auto; max-height: 420px;
   color: #a5f3fc; font-family: var(--mono); white-space: pre-wrap;
+}
+/* `#429` 站点探查面板（右栏 300px 窄宽友好：换行 + 局部滚动） */
+.recon { border-top: 1px solid var(--line2); margin-top: 6px; }
+.recon-head {
+  width: 100%; display: flex; align-items: center; gap: 6px;
+  background: transparent; border: none; color: var(--text-0);
+  font-family: var(--font); font-size: 12.5px; cursor: pointer; padding: 10px 14px; text-align: left;
+}
+.recon-head:hover { color: #fff; }
+.recon-caret { display: inline-block; transition: transform 0.16s; color: var(--muted); font-size: 10px; }
+.recon-caret.on { transform: rotate(90deg); }
+.recon-hint { margin-left: auto; font-size: 10.5px; color: var(--faint); }
+.recon-body { padding: 0 14px 12px; display: flex; flex-direction: column; gap: 8px; }
+.recon-in {
+  width: 100%; box-sizing: border-box; background: var(--bg-2);
+  border: 1px solid var(--line2); border-radius: 7px; color: var(--text-0);
+  font-family: var(--font); font-size: 11.5px; padding: 6px 8px;
+}
+textarea.recon-in { resize: vertical; line-height: 1.4; }
+.recon-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.recon-tab {
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: 7px;
+  color: var(--muted); font-size: 11px; padding: 3px 8px; cursor: pointer; font-family: var(--font);
+}
+.recon-tab:hover { color: var(--text-0); }
+.recon-tab.on { background: rgba(108, 124, 255, 0.16); border-color: var(--acc-dim); color: #fff; }
+.recon-sec { display: flex; flex-direction: column; gap: 6px; }
+.recon-title {
+  font-size: 11px; color: var(--faint); letter-spacing: 0.5px;
+  display: flex; align-items: center; gap: 6px;
+}
+.recon-kv { display: flex; gap: 6px; font-size: 11.5px; color: var(--text-1); align-items: baseline; }
+.recon-kv b { color: var(--faint); font-weight: 500; flex: 0 0 auto; }
+.recon-kv span { word-break: break-all; }
+.recon-empty { font-size: 11.5px; color: var(--muted); padding: 6px 0; }
+.recon-item { display: flex; flex-direction: column; gap: 2px; }
+.recon-meta { font-size: 10.5px; color: var(--faint); font-family: var(--mono); }
+.recon-pre {
+  background: var(--bg-0); border: 1px solid var(--border); border-radius: 7px;
+  padding: 8px; font-size: 10.5px; color: var(--text-1); font-family: var(--mono);
+  white-space: pre-wrap; word-break: break-all; overflow: auto; max-height: 260px; margin: 0;
+}
+.recon-url {
+  font-size: 10.5px; color: var(--cy, #67e8f9); font-family: var(--mono);
+  white-space: normal; word-break: break-all; overflow-wrap: anywhere;
+}
+.recon-param { font-size: 11.5px; color: var(--text-0); }
+.recon-param code { color: var(--orange, #d08700); font-family: var(--mono); }
+.recon-gv { display: flex; gap: 6px; font-size: 11px; }
+.recon-gv code { flex: 0 0 auto; color: var(--cy, #67e8f9); font-family: var(--mono); }
+.recon-val { color: var(--muted); word-break: break-all; }
+.recon-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.recon-chip {
+  font-size: 10.5px; color: var(--text-1); background: var(--bg-2);
+  border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; word-break: break-all;
+}
+.recon-chip i { color: var(--faint); font-style: normal; font-family: var(--mono); }
+.recon-media { display: flex; gap: 6px; align-items: baseline; font-size: 11px; }
+.recon-media .tag { flex: 0 0 auto; }
+.recon-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+.recon-grid label, .recon-full { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; color: var(--faint); }
+.recon-row { display: flex; gap: 6px; align-items: center; }
+.recon-report {
+  border-top: 1px dashed var(--line2); margin-top: 6px; padding-top: 8px;
+  display: flex; flex-direction: column; gap: 6px;
 }
 @media (max-width: 1400px) {
   .workshop { grid-template-columns: 220px minmax(0, 1fr); }

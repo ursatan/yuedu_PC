@@ -933,3 +933,16 @@ query 歧义）。
 | **`#424`** | 音视频 `/api/proxy` **缓冲式**（arraybuffer + 32MB 护栏）⇒ 大 mp4 被静默截断、嗅探播不了（用户质询「为什么页面内能播、嗅探不能」）。修：core 新增 `responseType:'stream'`（不缓冲）+ server 媒体管道 `Readable.fromWeb`；真机 60MB 全量、206 正确 | `a53856b` | `#420` |
 | **`#418`** | LOFTER 启动页「按钮点了不加载」⇒ 垫片只垫 3 项：补 **`java.ajax`**（同步 XHR → `/api/proxy`，`Origin:null` 已回 ACAO）+ **`source.*`**（`getVariable` 由 `start` 动作随 `variable` 下发、`setVariable` 回宿主落盘）+ `openUrl`/`startBrowser`/`androidId`/`timeFormatUTC` + `open` 三名（title）；server `/api/proxy` 加 **POST 半边**（`text/plain` 简单请求绕预检 → 转 urlencoded 上游）。真 Chromium 沙箱实测：GET 取真榜单 59656B / POST 打通 LOFTER API / `getVariable` 同步返回 | 见 logs | `#404` |
 | **`#425`** | 18AV 正文取不到 m3u8（srcurl=0）⇒ **站点播放链逆出**：`mvarr['10_1'][0][1]` token（323 字符）→ `decrypto`（随机进制 `hcdeedg252` 切 + ⊕ `hadeedg252`）=108 字符 base64 → **AES-128-CBC/Pkcs7**（key `argdeqweqweqwe` / iv `hdddedg252`）→ 明文 id → `{站}/js/player/play.php?numresolution=1080&lo=on&id=` → HTML 里的 `cdn*.streamfastpro.com/**.m3u8`。★ 四个参数**每响应随机**且页面埋同形诱饵变量 ⇒ 取参整名锚定。★ m3u8 有 Referer 防盗链（无 → 404）。修：源侧 `jsLib` 加 `mvdecode/mvplay` + `ruleContent` 直取并写入页面 `AV18_M3U8`（`init()` 优先用它，取不到才回落原 `playu`）。真机：引擎 content 返回页含真 m3u8；自家 `/api/proxy?sid=` 取 m3u8 → 200 | `9032a58` + 源侧 | `#419`/`#408` |
+
+## AM. 2026-10-12（第四十二批）：`#426`~`#429` 启动页 toggle · 同族复用 · AGE 证书 · 站点勘察沉淀
+
+> 逐日过程见 `../logs/agent-changelog-2026-10-12-6.md`。
+
+| 编号 | 一句话 | 提交号 | 回到主线 |
+|---|---|---|---|
+| **`#426`** | 18AV「勾了启动页、点击还是落分类」⇒ `loginUi` 的 `toggle` 行按 Legado 语义该落 `chars[1]/chars[0]`（18AV = `🔳/✅`），本仓旧实现落 `'true'` ⇒ 源侧 `info['启动页'] != '✅'` 恒真 ⇒ `startHtml` 返回空。新增 `utils/login-toggle.ts` 唯一实现（含「老数据 `'true'` 仍显示为开、再提交即自愈」），`SourceLoginDialog` 三处接线；锁 5/5 | 见 logs | `#404` |
+| **`#427`** | 18AV 同族源（luoyacheng）复用取 m3u8 补丁：同 `ruleLink`（`{"type":"18av"}`）、同 `posts`/`srcurl` 模板、`surl()` 默认域都指 mjv006 ⇒ 同一套站点软件。幂等补丁脚本（已打过则跳过）；备份 `.bak6`。⚠️ 该域当前 DNS 解析失败（本机 + 引擎均为），未真机复验 | 源侧 | `#425` |
+| **`#428`** | AGE 动漫「无卡片 + TLS 证书已过期」⇒ 叶子证书 `CN=www.agedm.io` `validTo=Oct 12 10:03:49 2026 GMT`（**当天过期**），`api.agedm.io` 同证书；`http` 两域超时、`.org` 200 但无 API ⇒ **纯站点侧**。唯一绕法「忽略校验」与 `net/tls-aia.ts` 的既定决策（`CERT_HAS_EXPIRED` 刻意不处理）冲突 ⇒ **挂 `D12` 待拍板** | — | `#355` |
+| **`#429`** | **站点逆向勘察能力沉淀**：技能 `.workbuddy/skills/site-recon/SKILL.md`（11 节流程 + 常见误判表：抓页必须走 `/api/proxy` 带 `sid` / 认 SPA / packer 解包 / **同形诱饵**取参判据 / 锚点 / 媒体与中间页 / 逐层解码链 / 真浏览器取证 / 落源侧规则 / 收尾校验）；工具「**站点探查**」入规则工坊右侧调试区（抓页·脚本·全局变量·锚点·媒体·隐藏通道·解码链·API 探测·结论块），纯逻辑下沉 `apps/web/src/utils/site-recon.ts`；锁 16/16 | 见 logs | `#425` |
+
+> ✅ `#418` 复核：18AV-006「未出现嗅探按钮」= **设计如此**（`bodySelfPlaying` = 有 `<iframe` 或调 Hls API ⇒ 不下发 `media` ⇒ 不浮现嗅探 dock，见 `#352`），非缺陷。
