@@ -958,7 +958,17 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     const env = makeRssEnv(ctx, rule, rule.sourceUrl);
     // `#347`：`loginUi` 是 `@js:`/`<js>` 动态脚本时，行数组要**求值**才拿得到
     // （静态数组才由 classifyLoginUrl 直接解析）。Lofter 实测：不求值 ⇒ 登录对话框 0 行 ⇒ 空白。
-    const fields: LoginField[] = plan.uiIsScript ? await resolveLoginFields(plan, env) : plan.fields;
+    let fields: LoginField[] = plan.fields;
+    /** `#411`：动态 loginUi 求值失败的原因（空 ⇒ 无错）；非空必须让对话框看见 */
+    let uiError = '';
+    if (plan.uiIsScript) {
+      const resolved = await resolveLoginFields(plan, env);
+      fields = resolved.fields;
+      uiError = resolved.error ?? '';
+    }
+    /** 把「登录界面为什么没渲染出来」并进结果 message（`#411`：不许静默空表单） */
+    const withUiNote = (m: string): string =>
+      (uiError ? `${m}｜登录界面（loginUi）脚本求值失败：${uiError}` : m);
     const existing = readLoginInfo(ctx);
     const beforeHeader = String(ctx.variables.get('__loginHeader') ?? '');
     const beforeCookie = ctx.cookies?.header() ?? '';
@@ -972,7 +982,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         action: 'form',
         fields,
         hasLoginInfo: Object.keys(existing).length > 0,
-        message: '已保存登录信息',
+        message: withUiNote('已保存登录信息'),
       };
     }
 
@@ -997,9 +1007,10 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         ...(fields.length ? { fields } : {}),
         ...(toasts().length ? { toasts: toasts() } : {}),
         hasLoginInfo: Object.keys(existing).length > 0,
-        message:
+        message: withUiNote(
           `登录脚本执行失败：${msg}` +
-          (browserBlocked ? '；脚本调用了 WebView 交互 API，需桌面端 + 人工操作' : ''),
+            (browserBlocked ? '；脚本调用了 WebView 交互 API，需桌面端 + 人工操作' : ''),
+        ),
       };
     }
 
@@ -1058,11 +1069,13 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       ...(toasts().length ? { toasts: toasts() } : {}),
       hasLoginInfo: Object.keys(afterInfo).length > 0,
       wroteLoginState,
-      message: ok
-        ? loginAction
-          ? toasts().at(-1) ?? '按钮动作已执行'
-          : '已执行登录脚本'
-        : '登录脚本执行成功，但没有产生 Cookie / 登录头（可能站点用 Token 且需桌面端 WebView 交互）',
+      message: withUiNote(
+        ok
+          ? loginAction
+            ? toasts().at(-1) ?? '按钮动作已执行'
+            : '已执行登录脚本'
+          : '登录脚本执行成功，但没有产生 Cookie / 登录头（可能站点用 Token 且需桌面端 WebView 交互）',
+      ),
     };
   }
 }
@@ -1094,14 +1107,17 @@ function safeJsonParse(s: string): unknown {
  * 而本引擎此前**从不求值这段脚本** ⇒ 登录对话框拿到 0 行 ⇒ 界面空白。
  * `engine-legado` 早就有这个分支（`plan.uiIsScript` → `resolveLoginFields`），RSS 侧漏了。
  *
- * 求值失败返回 `[]`（不抛）：登录行拿不到只应是「界面空」，不该把整个 login 请求打挂。
+ * 求值失败**不抛**（登录行拿不到只应是「界面空」，不该把整个 login 请求打挂），
+ * 但必须把 `error` 带回调用方 ⇒ 由它并进结果 `message`（`#411`：对话框要看得见原因，
+ * 而不是只留一行服务端日志 —— 18AV 的 `loginUi` 第一条就是
+ * `java.importScript('https://unpkg.com/artplayer/dist/artplayer.js').match(...)[1]`）。
  */
 async function resolveLoginFields(
   plan: { js: string; uiRaw: string },
   env: import('@yuedu/core').AnalyzeEnv,
-): Promise<LoginField[]> {
+): Promise<{ fields: LoginField[]; error?: string }> {
   const uiJs = extractInlineJs(plan.uiRaw) ?? '';
-  if (!uiJs) return [];
+  if (!uiJs) return { fields: [] };
   const code = `${plan.js ? `${plan.js}\n` : ''}${uiJs}`;
   let out: unknown;
   try {
@@ -1111,13 +1127,22 @@ async function resolveLoginFields(
       baseUrl: env.baseUrl,
     });
   } catch (e) {
-    warnOnce(`login-ui:${env.baseUrl}`,
-      `订阅源 loginUi 脚本求值失败（登录行按空处理）：${e instanceof Error ? e.message : String(e)}`);
-    return [];
+    const msg = e instanceof Error ? e.message : String(e);
+    warnOnce(`login-ui:${env.baseUrl}`, `订阅源 loginUi 脚本求值失败（登录行按空处理）：${msg}`);
+    return { fields: [], error: msg };
   }
-  if (typeof out === 'string') return parseLoginUiText(out);
-  if (Array.isArray(out)) return out.map(normalizeLoginField).filter((x): x is LoginField => !!x);
-  return [];
+  const fields =
+    typeof out === 'string'
+      ? parseLoginUiText(out)
+      : Array.isArray(out)
+        ? out.map(normalizeLoginField).filter((x): x is LoginField => !!x)
+        : [];
+  if (fields.length) return { fields };
+  // 「跑通了但一行都没产出」与「脚本抛错」对用户是同一个症状（空对话框）——一起留痕并回传
+  const produced = typeof out === 'string' ? out : JSON.stringify(out ?? null);
+  const msg = `loginUi 脚本未产出任何行（返回类型 ${typeof out}，前 120 字：${String(produced ?? '').slice(0, 120)}）`;
+  warnOnce(`login-ui-empty:${env.baseUrl}`, `订阅源 ${msg}`);
+  return { fields: [], error: msg };
 }
 
 

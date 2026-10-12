@@ -345,3 +345,23 @@ test('#397：按钮动作重写同样的 loginInfo ⇒ wroteLoginState=false（�
   const r2 = await engine.login(rule, REQ, ctx2);
   assert.equal(r2.wroteLoginState, true, `loginInfo 内容变了 ⇒ 必须为 true：${JSON.stringify(r2)}`);
 });
+
+/**
+ * `#411`：动态 `loginUi` 求值失败的**原因必须回传 message**（不再只写一行服务端日志）。
+ *
+ * 用户可见症状（18AV）：登录对话框空白/只剩「打开登录窗口」，而**对话框里一个字都不说为什么**。
+ * 本锁用「脚本直接抛错」复现（18AV 真实形态是 `java.importScript(...).match(...)[1]` 取不到；
+ * 那条链的回归锁在 core：`java-file-411.test.ts` + `login-flow.test.ts`）。
+ */
+test('#411：订阅源动态 loginUi 求值失败 → 原因进 message（对话框可见）', async () => {
+  const rule = compileRssSource({
+    sourceUrl: 'https://a.test/feed',
+    sourceName: '测试订阅',
+    loginUrl: 'function login(){\n  return true;\n}\n',
+    loginUi: '@js:(function(){ throw new Error("boom-importScript"); })()',
+  } as RssSourceRaw);
+  const r = await new RssEngine().login(rule, REQ, makeCtx().ctx);
+  assert.match(String(r.message), /登录界面（loginUi）脚本求值失败/, `必须看到原因：${r.message}`);
+  assert.match(String(r.message), /boom-importScript/, '原始错误信息要带上，便于定位');
+  assert.equal(r.fields?.length ?? 0, 0, '没有行可渲染');
+});
