@@ -431,24 +431,98 @@ export function buildNavBridge(): string {
  *
  * 启动页源脚本（`startJs`）用 `java.open('sort', <分类 JSON>)` 切分类、`java.base64Encode`
  * 拼 `data:` 分类 URL、`java.toast/longToast` 提示（18AV 实证）。iframe 是 opaque origin
- * （`sandbox` 无 `allow-same-origin`）⇒ 父页读不到内部、同步 `java.ajax` 也拿不回值 ⇒
- * 一律 `postMessage({yueduStartJava:{m,args}})` 交宿主处理（与 `yueduNav` 同型号）。
- * 只垫**启动页需要**的几项；正文页不注入它。
- * ⚠️ 生成的脚本文本里不能出现反引号（srcdoc 拼接纪律）。
+ * （`sandbox` 无 `allow-same-origin`）⇒ 父页读不到内部 ⇒ **动作类**（`open`/`openUrl`/
+ * `startBrowser`/`toast`/`putVariable`）一律 `postMessage({yueduStartJava:{m,args}})` 交宿主
+ * （与 `yueduNav` 同型号）。只垫**启动页需要**的几项；正文页不注入它。
+ *
+ * ## `#418`：为什么还要 `java.ajax` / `source.*`（用户报障「启动页按钮点击无法正确加载信息」）
+ * LOFTER（`rss/json/id/901`）的启动页是一整页 SPA：`loadRank` / `loadSubscrCols` / `updateColCount`
+ * / `updateAuthor` 全走 `Host.ajax(url)` → **同步** `java.ajax`；标签/合集/历史走
+ * `source.getVariable/putVariable/get/put`。缺任何一项，用户点按钮就是「没反应」。两条关键约束：
+ *  · **同步**语义 ⇒ 只能用 `sync XHR`（`postMessage` 回不来值）打 `/api/proxy`
+ *    （服务端已对 `Origin: null` 回 `ACAO: null`；`#418` 另补了该路由的 POST 半边）；
+ *  · `source.getVariable()` 读的是**引擎侧**的源变量，沙箱页拿不到 ⇒ 由 `start` 动作随
+ *    `variable` 一起下发、垫片**预置**（`setVariable` 再回宿主 `POST /api/sources/:id/variable` 落盘）。
+ *    `source.get/put`（历史记录那套 CacheManager 命名空间）本服务端**无对应端点** ⇒ 内存态
+ *    （单次会话内一致；跨会话丢失 —— 留账，见 backlog）。
+ * ⚠️ 生成的脚本文本里不能出现反引号与字面的 script 闭合标签（srcdoc 拼接纪律）。
  */
-export function buildStartPageJavaShim(): string {
+export function buildStartPageJavaShim(opts: {
+  /** 父页所在服务端 origin（`serverOriginOf()`）；空串 ⇒ 沙箱页发不出请求（`java.ajax` 恒返回空串） */
+  origin?: string;
+  /** 源 id：`/api/proxy` 用它带源级 header（源 `header` 规则 ⊕ 登录头 ⊕ Cookie） */
+  sid?: string;
+  /** `#418` 源变量初值（`source.getVariable()`）—— 由 `/api/run action=start` 带回 */
+  variable?: string;
+} = {}): string {
   const F = [
     '(function(){',
+    'var ORG=' + JSON.stringify(opts.origin ?? '') + ';',
+    'var SID=' + JSON.stringify(opts.sid ?? '') + ';',
+    'var VAR=' + JSON.stringify(opts.variable ?? '') + ';',
     "function post(m,a){try{parent.postMessage({yueduStartJava:{m:m,args:a}},'*');}catch(e){}}",
     "function b64(s){try{return btoa(unescape(encodeURIComponent(String(s==null?'':s))));}catch(e){return '';}}",
     "function unb64(s){try{return decodeURIComponent(escape(atob(String(s==null?'':s))));}catch(e){return '';}}",
+    // —— `#418` 同步 HTTP：Legado `java.ajax` 在源脚本里是**同步**语义（`var s=java.ajax(u); JSON.parse(s)`）。
+    // 沙箱 iframe 是 opaque origin ⇒ 只能 `sync XHR` 打到 `/api/proxy`（服务端已对 `Origin: null`
+    // 回 `ACAO: null`）。`url,{options}` 尾巴的切分判据与 core `net/url-prep.ts` 的
+    // `splitUrlOptions` 一致（首个 `,{`）；method/body 取 options，GET 走既有半边、POST 走 #418 新增半边。
+    "function splitUrl(u){",
+    "u=String(u==null?'':u);",
+    "var m=/\\s*,\\s*(?=\\{)/.exec(u);",
+    "if(!m) return {url:u.trim(),opt:null};",
+    "var o=null;try{o=JSON.parse(u.slice(m.index+m[0].length));}catch(e){o=null;}",
+    "return {url:u.slice(0,m.index).trim(),opt:o};",
+    "}",
+    "function ajax(raw){",
+    "try{",
+    "var sp=splitUrl(raw),u=sp.url,opt=sp.opt||{};",
+    "if(!ORG||!/^https?:\\/\\//i.test(u)) return '';",
+    "var method=String(opt.method||'GET').toUpperCase();",
+    "var q=ORG+'/api/proxy?u='+encodeURIComponent(u)+(SID?'&sid='+encodeURIComponent(SID):'');",
+    "var x=new XMLHttpRequest();",
+    "if(method==='POST'){",
+    // text/plain = CORS 简单请求（不触发预检）；服务端把它当表单原文转发回 urlencoded
+    "x.open('POST',q,false);",
+    "try{x.setRequestHeader('Content-Type','text/plain;charset=UTF-8');}catch(e){}",
+    "x.send(opt.body==null?'':String(opt.body));",
+    "}else{",
+    "x.open('GET',q,false);",
+    "x.send(null);",
+    "}",
+    "return (x.status>=200&&x.status<400)?x.responseText:'';",
+    "}catch(e){return '';}",
+    "}",
+    // source：内存态 + 变量预置（`getVariable` 同步读；`setVariable` 顺带回宿主落盘）
+    'var mem={};',
+    'var source={',
+    "get:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(mem,k)?mem[k]:'';},",
+    "put:function(k,v){k=String(k);mem[k]=String(v==null?'':v);return mem[k];},",
+    "getVariable:function(){return VAR;},",
+    "setVariable:function(v){VAR=String(v==null?'':v);post('putVariable',[VAR]);return VAR;},",
+    "putVariable:function(v){return source.setVariable(v);},",
+    "getKey:function(){return SID;},",
+    "getLoginInfoMap:function(){return {};},getLoginInfo:function(){return '';},putLoginInfo:function(){},",
+    "removeLoginInfo:function(){},getLoginHeader:function(){return '';},putLoginHeader:function(){},",
+    "removeLoginHeader:function(){},getHeaderMap:function(){return {};},getComment:function(){return '';}",
+    '};',
+    "var cookie={getCookie:function(){return '';},setCookie:function(){},removeCookie:function(){}};",
     'window.java={',
-    "open:function(t,p){post('open',[String(t==null?'':t),String(p==null?'':p)]);},",
+    // 3 参：`open(kind,url,title)`（title 由宿主用于阅读页标题）
+    "open:function(t,p,x){post('open',[String(t==null?'':t),String(p==null?'':p),String(x==null?'':x)]);},",
+    "openUrl:function(u,m){post('openUrl',[String(u==null?'':u),String(m==null?'':m)]);},",
+    "startBrowser:function(u,t){post('startBrowser',[String(u==null?'':u),String(t==null?'':t)]);},",
     'base64Encode:b64,base64Decode:unb64,',
     "toast:function(m){post('toast',[String(m==null?'':m),false]);},",
     "longToast:function(m){post('toast',[String(m==null?'':m),true]);},",
-    "getWebViewUA:function(){return navigator.userAgent;}",
+    "getWebViewUA:function(){return navigator.userAgent;},",
+    // 与引擎桩同值（core `js.ts` / `worker-pool.ts` 的 `androidId` 恒 '0000000000000000'）
+    "androidId:function(){return '0000000000000000';},",
+    'ajax:ajax,',
+    // LOFTER 里被注释掉的格式化（给个可用实现，防 ReferenceError）
+    "timeFormatUTC:function(t,f){try{var d=new Date(Number(t));if(isNaN(d.getTime()))return '';var p=function(n){return (n<10?'0':'')+n;};return d.getFullYear()+'/'+p(d.getMonth()+1)+'/'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());}catch(e){return '';}}",
     '};',
+    'window.source=source;window.cookie=cookie;',
     '})();',
   ];
   return F.join('');

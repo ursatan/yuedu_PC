@@ -3246,6 +3246,71 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
 });
 
 /**
+ * `#418` **`/api/proxy` 的 POST 半边** —— 沙箱页（RSS 启动页 `startJs`）里 `java.ajax` 的 POST 出口。
+ *
+ * ## 为什么必须有
+ * Legado 的 `java.ajax` **同步**支持 `url,{options}` 尾巴（`method`/`body`/`headers`，判据唯一实现
+ * 在 core `net/url-prep.ts` 的 `splitUrlOptions`）。LOFTER 启动页用它取作者/合集/文章数据
+ * （`fetchAuthor` / `updateColName` / `fetchArticle` 全是 `,{method:'POST',body:…}`）。
+ * 既有 `app.get('/api/proxy')` 只服务 GET ⇒ 这些请求一律 **404** ⇒ 用户视角「按钮点了没反应」。
+ *
+ * ## 与 GET 半边**刻意不同**（不搬 Range/HLS/媒体流式/图片解密那一整套）
+ * 那些只对 GET 资源语义成立；这里是 **API 调用**（表单体 + JSON 响应，要文本不要字节）。
+ * 共用的只有两件：① `sourceProxyHeaders`（源 `header` 规则 ⊕ 登录头 ⊕ Cookie —— 同一函数，防漂移）；
+ * ② CORS 例外（`Origin: null` ⇒ 回 `ACAO: null`，与 GET 半边**逐字相同**，理由见该路线注释）。
+ *
+ * ## 请求体从哪来
+ * 前端垫片用 `Content-Type: text/plain` 发（**简单请求 ⇒ 不触发预检**），Fastify 默认解析成
+ * 字符串 ⇒ `req.body` 直接就是表单原文；转发上游时**改写**回 `application/x-www-form-urlencoded`
+ * （与 core `withFormEncodedBody` 的默认编码一致）。这样无需注册额外的 content-type 解析器。
+ *
+ * ⚠️ SSRF 面与 GET 半边相同（本服务只绑 127.0.0.1、无鉴权）；本路由只多开「方法」，不多开「可达主机」。
+ */
+// 表单体原样保留为字符串（Fastify 默认解析器不含 `application/x-www-form-urlencoded`）：
+// 启动页垫片用 `text/plain`（默认解析器即有），正文 NET 桥的 fetch 会带**原始** content-type
+// ⇒ 这里补一个，两条路都拿到 `req.body` 字符串。
+app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => done(null, body));
+app.post<{ Querystring: { u?: string; sid?: string; r?: string } }>('/api/proxy', async (req, reply) => {
+  if (req.headers.origin === 'null') {
+    reply.header('access-control-allow-origin', 'null');
+    reply.header('vary', 'origin');
+  }
+  const raw = (req.query.u ?? '').trim();
+  if (!/^https?:\/\//i.test(raw)) return reply.code(400).send({ error: 'BAD_URL' });
+  const sid = req.query.sid;
+  const srcHeaders = await sourceProxyHeaders(sid);
+  const headers: Record<string, string> = { 'User-Agent': PROXY_UA_MOBILE, Accept: '*/*', ...srcHeaders };
+  // Referer 统一由 refererChain 给（避免出现两个 Referer，与 GET 半边同一处理）
+  const refKey = Object.keys(headers).find((k) => k.toLowerCase() === 'referer');
+  const headerRef = refKey ? headers[refKey]! : '';
+  if (refKey) delete headers[refKey];
+  // `#369`：RSS 源的站点在 `sourceUrl`（legado/MacCMS 才叫 `bookSourceUrl`）
+  const srcRaw = hub.sources.get(sid ?? '')?.raw as Record<string, unknown> | undefined;
+  const srcSite = originOf((srcRaw?.['bookSourceUrl'] ?? srcRaw?.['sourceUrl']) as string | undefined);
+  const ref = refererChain({ explicit: req.query.r ?? '', headerRef, srcSite, assetOrigin: originOf(raw) })[0] ?? '';
+  if (ref && /^https?:\/\//i.test(ref)) headers['Referer'] = ref;
+  const body = typeof req.body === 'string' ? req.body : '';
+  try {
+    const res = await proxyHttp.request(raw, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8' },
+      body,
+      timeout: 20_000,
+      responseType: 'arraybuffer',
+      priority: 'low',
+    });
+    // 5xx 只留给真正的中介故障（与 GET 半边同一判据：上游明确的拒绝原样透传状态码）
+    if (res.status >= 500) return reply.code(502).send({ error: `UPSTREAM_${res.status}` });
+    return reply
+      .code(res.status)
+      .header('content-type', res.headers['content-type'] ?? 'text/plain; charset=utf-8')
+      .send(Buffer.from((res.body as ArrayBuffer) ?? new ArrayBuffer(0)));
+  } catch (e) {
+    return reply.code(502).send({ error: `PROXY_FAIL: ${String(e instanceof Error ? e.message : e).slice(0, 80)}` });
+  }
+});
+
+/**
  * `#394` **解析云二级解析**：把「解析页 URL」换成「可播直链」。
  *
  * 场景：AGE 等 RSS 源的选集 href 是 `https://jx…:8443/m3u8/?url=…`（解析云播放器页面，

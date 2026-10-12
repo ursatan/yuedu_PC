@@ -33,6 +33,14 @@ export interface UnifiedStartResult {
   html: string;
   style?: string;
   js?: string;
+  /**
+   * `#418` **源变量快照**（`source.getVariable()` 的当前值）—— 启动页在浏览器沙箱 iframe 里
+   * 跑，拿不到引擎的 `ctx.variables`，而 `startJs` 一上来就读它（LOFTER：`Host.getVariable()`
+   * 决定是否显示「首次使用」按钮，并还原用户配的标签/合集/作者）。
+   * 由 `start` 动作带回、垫片预置（`buildStartPageJavaShim` 的 `variable`）。
+   * 缺省 = 从未设置过 ⇒ 垫片里是**空串**（对齐 `BaseSource.getVariable()` 的语义，不是 `'{}'`）。
+   */
+  variable?: string;
 }
 
 /** 管道阶段 —— 出错时用来定位「死在哪一步」 */

@@ -94,7 +94,9 @@ export function corsPreflightFor(
   return {
     'Access-Control-Allow-Origin': 'null',
     Vary: 'Origin',
-    'Access-Control-Allow-Methods': 'GET,OPTIONS',
+    // `#418`：本路由多了 POST 半边（沙箱页 `java.ajax` 的 POST 出口，见 index.ts）⇒ 一并放行。
+    // 只多开「方法」，可达主机与 GET 半边完全相同。
+    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
     'Access-Control-Allow-Headers': allowHeaders,
   };
 }

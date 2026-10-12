@@ -17,6 +17,8 @@ import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 import { searchUsable, isWebViewOnly } from '../utils/source-gate';
 // `#404` RSS 启动页（startHtml）—— 复用正文同一套 HTML 壳（buildHtmlDoc）+ 启动页 java 垫片
 import { buildHtmlDoc, buildStartPageJavaShim, serverOriginOf } from '../utils/html-shell';
+// `#418` 启动页 `source.setVariable()` 的落盘出口（服务端端点早就有，见 api.ts 注释）
+import { setSourceVariable } from '../api';
 // `#287` 搜索浮层（与源管理共用同一组件；范围 = 当前选中的源）
 import SourceSearchDialog from '../components/SourceSearchDialog.vue';
 // 源分组语义的唯一实现（与 stores/sources.ts、views/WorkshopView.vue 共用一份）
@@ -48,7 +50,12 @@ const startDoc = computed(() => {
   const sp = b.value.startPage;
   if (!sp) return '';
   const extraHead = (sp.style ? '<style>' + sp.style + '</style>' : '') +
-    '<script>' + buildStartPageJavaShim() + '<\/script>';
+    // `#418`：`java.ajax` 要打 `/api/proxy`（需 origin + sid）、`source.getVariable()` 要预置源变量
+    '<script>' + buildStartPageJavaShim({
+      origin: serverOriginOf(),
+      sid: b.value.sourceId,
+      variable: sp.variable ?? '',
+    }) + '<\/script>';
   const extraBody = sp.js ? '<script>' + sp.js + '<\/script>' : '';
   return buildHtmlDoc(sp.html, {
     base: sp.baseUrl || undefined,
@@ -60,7 +67,10 @@ const startDoc = computed(() => {
 });
 /**
  * `#404` 启动页内 `java.*` 桥的宿主消费（`buildStartPageJavaShim` 发 `{yueduStartJava}`）。
- * 目前只处理 18AV 类源用到的两项：`open('sort', <分类JSON>)` 与 `toast`。
+ *
+ * `#418`：`java.ajax` **在沙箱页内自跑**（同步 XHR → `/api/proxy`）⇒ 宿主只管「动作类」：
+ *  `open`（sort 分类 / login / search / rss 文章）、`openUrl|startBrowser`（外部链接）、
+ *  `putVariable`（`source.setVariable()` 落盘）、`toast`。
  */
 function onStartJavaMessage(e: MessageEvent): void {
   const msg = (e.data as { yueduStartJava?: { m?: unknown; args?: unknown[] } } | null)?.yueduStartJava;
@@ -70,6 +80,7 @@ function onStartJavaMessage(e: MessageEvent): void {
   if (m === 'open') {
     const type = String(args[0] ?? '');
     const payload = String(args[1] ?? '');
+    const title = String(args[2] ?? '');
     if (type === 'sort') {
       try {
         disc.openSortCategories(kind.value, JSON.parse(payload) as Record<string, string>);
@@ -78,10 +89,27 @@ function onStartJavaMessage(e: MessageEvent): void {
       }
     } else if (type === 'login') {
       loginOpen.value = true;
+    } else if (type === 'search') {
+      searchOpen.value = true;
+    } else if (type === 'rss') {
+      // 启动页里点热文/文章：与订阅源卡片点击走同一条「直达阅读页」通路（`#344`/`#399`）
+      void reader.readFirstDirect(b.value.sourceId, {
+        id: payload, kind: 'article', title, layout: 'text-row', payload: { link: payload, title },
+      });
     }
   } else if (m === 'toast') {
-    toast(String(args[0] ?? ''), args[1] ? 'info' : 'info');
+    toast(String(args[0] ?? ''), 'info');
+  } else if (m === 'putVariable') {
+    // `#418` `source.setVariable()` 落盘（沙箱页闭包里那份已同步更新；这里写服务端持久层）
+    void setSourceVariable(b.value.sourceId, String(args[0] ?? ''));
+  } else if (m === 'openUrl' || m === 'startBrowser') {
+    openStartPageUrl(String(args[0] ?? ''));
   }
+}
+/** 启动页 `java.openUrl` / `java.startBrowser`：外部链接交给系统浏览器（与阅读页外链同款） */
+function openStartPageUrl(u: string): void {
+  if (!/^https?:\/\//i.test(u)) return;
+  window.open(u, '_blank', 'noopener');
 }
 /**
  * `#239` 把当前 kind 报给 store —— 影院不显示源类型筛选时，store 据此**清掉**已选的值

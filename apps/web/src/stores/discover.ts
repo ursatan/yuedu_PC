@@ -15,8 +15,9 @@ interface DiscState {
   /**
    * `#404` **RSS 启动页**（webView 型源的 `startHtml`）—— 非 null 时右栏渲染它而**不是**卡片列表
    * （上游「启动页非空 ⇒ 替换列表页」）。`null` = 无启动页，走常规分类列表。
+   * `#418` `variable` = 源变量快照（`source.getVariable()`），启动页垫片预置它（见 `loadStartPage`）。
    */
-  startPage: { html: string; style?: string; js?: string; baseUrl: string } | null;
+  startPage: { html: string; style?: string; js?: string; baseUrl: string; variable?: string } | null;
   filters: Array<{
     key: string;
     options: Array<{
@@ -373,7 +374,7 @@ export const useDiscoverStore = defineStore('discover', () => {
    */
   async function loadStartPage(kind: string, sourceId: string, baseUrl: string): Promise<boolean> {
     const b = bucket(kind);
-    type StartResp = { html?: unknown; style?: unknown; js?: unknown };
+    type StartResp = { html?: unknown; style?: unknown; js?: unknown; variable?: unknown };
     let r: StartResp | null = null;
     try {
       r = (await runAction(sourceId, 'start', {})) as StartResp;
@@ -388,6 +389,8 @@ export const useDiscoverStore = defineStore('discover', () => {
     const html = r.html;
     const style = typeof r.style === 'string' && r.style ? r.style : '';
     const js = typeof r.js === 'string' && r.js ? r.js : '';
+    // `#418` 源变量快照：启动页垫片要用它预置 `source.getVariable()`（沙箱页读不到引擎的 ctx）
+    const variable = typeof r.variable === 'string' ? r.variable : '';
     b.ctrl?.abort();
     b.ctrl = null;
     b.seq++; // 作废在途 load/refreshContent（同 resetToWebOnlyCard）
@@ -404,7 +407,7 @@ export const useDiscoverStore = defineStore('discover', () => {
     b.nextUrl = '';
     b.page = 1;
     b.loadedAt = Date.now();
-    b.startPage = { html, ...(style ? { style } : {}), ...(js ? { js } : {}), baseUrl };
+    b.startPage = { html, ...(style ? { style } : {}), ...(js ? { js } : {}), baseUrl, variable };
     return true;
   }
 

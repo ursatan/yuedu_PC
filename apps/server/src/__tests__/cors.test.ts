@@ -79,7 +79,7 @@ test('⑧ #375 · `/api/proxy` + Origin:null + OPTIONS ⇒ 预检放行（ACAO �
   assert.ok(h, 'yckceo「生成」预检必须能过 —— 否则站点回调静默不执行（用户报障现象）');
   assert.equal(h['Access-Control-Allow-Origin'], 'null', '回显 null，与 #326 的 GET 特例同口径');
   assert.equal(h['Access-Control-Allow-Headers'], 'x-requested-with', '必须覆盖 jQuery 自动加的 X-Requested-With');
-  assert.equal(h['Access-Control-Allow-Methods'], 'GET,OPTIONS', '本路由只有 GET');
+  assert.equal(h['Access-Control-Allow-Methods'], 'GET,POST,OPTIONS', '本路由 GET + `#418` 的 POST 半边');
   for (const v of Object.values(h)) assert.notEqual(v, '*', '通配绝不允许回来（#154 红线）');
 });
 

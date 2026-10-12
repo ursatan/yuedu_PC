@@ -91,16 +91,13 @@
 | **`#394`~`#395`** | 解析云二级解析 · LIVE 桥可见性过滤 ⇒ §AK | ✅ |
 | **`#396`~`#398`** | LIVE 桥替换 · 登录 delta · `{{}}` getElements + Rhino let-TDZ ⇒ §AL | ✅ |
 | **`#399`**~**`#411`** + **`D11`** | RSS 阅读模式/启动页 · 18AV 登录页与闸页 · 快看目录 · StrResponse/cookie 桥 · 登录 toast · 导入层叠 · RSS 卡阅读页 · LOFTER 归零 | ✅ 全部结案 ⇒ 原文见 done-index **§AF** |
-| **`#412`** | 登录按钮 toast 不显示（`hub.login` 缺 `ctx.toastSink`） | ✅ `80cadac` |
-| **`#413`** | 链接唤起导入被阅读浮层遮盖（导入 mask 90→1400 / ToastHost→1500） | ✅ `0ec4b3d` |
-| **`#414`** | RSS 网页型订阅源点卡片落书籍阅读页（`openWeb` 未置 `rssArticle`） | ✅ `a74522d` |
-| **`#415`** | LOFTER 分类 0 条 + 正文空白（RSS 缺 POST 默认 Content-Type · JSONPath `\|\|` 空串误短路） | ✅ `a74522d` |
+| **`#412`**~**`#415`** | 登录 toast 通道 · 导入层叠 · RSS 卡阅读页 · LOFTER 归零（RSS 缺 POST 默认 Content-Type · JSONPath `\|\|` 空串误短路） | ✅ `80cadac`/`0ec4b3d`/`a74522d` |
 | **`#416`** | 91视频：域名本机 DNS 失败 + 站点白名单拒域 ⇒ 已按用户实测把源 header 换安卓 UA | ✅ `76e4010`（源侧）；域/白名单见 logs |
 | **`#417`** | 七猫高清 `.v-item` 0 条 ⇒ 站点改 SPA：**A** 源侧 rules 重写（list API+解密 · `ruleImage` 反转义 `.txt` data URI · `ruleContent` getDetail→m3u8）· **B** 内核列表 0 条回落 `webRenderer` | ✅ `76e4010` + 源侧 |
-| **`#418`** | LOFTER 启动页 java 桥缺口（`startJs` 用 `java.ajax/openUrl/androidId/timeFormatUTC`，垫片只有 3 个） | ⏳ 待做 |
+| **`#418`** | LOFTER 启动页 java 桥缺口（`startJs` 用 `java.ajax/openUrl/androidId/timeFormatUTC`）：垫片补 `ajax`(同步 XHR→`/api/proxy`)·`source.*`·`openUrl`·`androidId`；`/api/proxy` 加 **POST 半边**；`start` 下发源变量 | ✅ 见本批 commit |
+| **`#425`** | 18AV 正文取不到 m3u8：站点 token→(随机进制 ⊕ 随机值)→base64→AES-CBC→`play.php`→m3u8；源侧 `jsLib` + `ruleContent` 重写直取（页面 `AV18_M3U8` 优先） | ✅ 见本批 commit + 源侧 |
 | **`#419`~`#423`** | 18AV 正文 hex 通道（link 的 `@js:`+`type` 透传）· 嗅探带源头 · `/proxy` 206 起点 · 登录对话框**打开即渲染** | ✅ `76e4010`/`1b60b3d` |
 | **`#424`** | 音视频 `/api/proxy` 改**流式**（不再被 32MB 体积护栏截断 ⇒ 边下边播）；锁 3/3 | ✅ `a53856b` |
-| **`#425`** | 18AV 正文**取不到 m3u8**（诊断 srcurl=0）：站点把 player iframe 的 `id` 用 `u` 分隔字符码混淆、真正的播放地址在 `//…/js/player/play.php?id=…` 里 ⇒ **源侧提取逻辑需重写** | ⏳ 待做 |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
@@ -125,7 +122,8 @@
 → **10-10 拍板**：`#151`/`#316`/`#385` 结案 · `#332` ✅ 用户侧已修 · `#383` ✅。
 > ★ Trae 接手（10-10）：流程见 [handoff-trae](handoff-trae-2026-10-10.md)；编号纪律不变。
 → **10-11 Trae 交接**：`#399`~`#404` 已落地（`#400` hex ✅ · `#404` 启动页 ✅）。余 `#405`~`#408`。改 core/server/web ⇒ **重启 3000**。
-→ **10-12 Trae 批次**：`#405`~`#423` + `D11` 全部结案（⇒ done-index **§AF**）· 待办 `#418`（LOFTER 启动页 java 桥）。改 core/engine/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
+→ **10-12 Trae 批次**：`#405`~`#423` + `D11` 全部结案（⇒ done-index **§AF**）。改 core/engine/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
+→ **10-12 续（第四十一批）**：`#418`（LOFTER 启动页 java 桥）· `#425`（18AV 取 m3u8，源侧重写）结案。改 core/engine-rss/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
 
 ---
 

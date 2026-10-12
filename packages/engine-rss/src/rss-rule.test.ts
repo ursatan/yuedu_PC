@@ -61,6 +61,18 @@ test('#404 start：字面量 startHtml/startStyle/startJs 原样返回', async (
   assert.equal(r.js, 'console.log(1)');
 });
 
+test('#418 start：随启动页下发源变量快照（沙箱页读不到引擎 ctx ⇒ 由这里带回）', async () => {
+  const engine = new RssEngine();
+  const rule = compile({ startHtml: '<html/>' });
+  const vars = createVariableStore();
+  vars.set('sourceVariable', '{"tags":["a"]}');
+  const r = await engine.start(rule, { action: 'start' }, makeCtx(makeHttp({}, []), vars));
+  assert.equal(r.variable, '{"tags":["a"]}');
+  // 从未设置过 ⇒ **空串**（对齐 BaseSource.getVariable()，不是 '{}'）
+  const r2 = await engine.start(rule, { action: 'start' }, makeCtx(makeHttp({}, [])));
+  assert.equal(r2.variable, '');
+});
+
 test('#404 start：@js: startHtml 求值；空串 ⇒ 无启动页（走常规列表）', async () => {
   const engine = new RssEngine();
   const dyn = compile({ startHtml: "@js:'<div>动态启动页</div>'" });

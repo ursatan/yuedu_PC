@@ -597,7 +597,13 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     if (!html.trim()) return { html: '' };
     const style = await this.evalStartField(rule.raw.startStyle, env, rule);
     const js = await this.evalStartField(rule.raw.startJs, env, rule);
-    return { html, ...(style.trim() ? { style } : {}), ...(js.trim() ? { js } : {}) };
+    /**
+     * `#418` 源变量随启动页一起下发 —— 启动页在浏览器沙箱 iframe 里，读不到引擎的
+     * `ctx.variables`，而 `startJs` 首件事就是 `source.getVariable()`（LOFTER 用它决定
+     * 是否显示「首次使用」并还原标签/合集/作者）。取不到 ⇒ 垫片按**空串**（不是 `'{}'`）预置。
+     */
+    const variable = String(ctx.variables.get('sourceVariable') ?? '');
+    return { html, ...(style.trim() ? { style } : {}), ...(js.trim() ? { js } : {}), variable };
   }
 
   /**
