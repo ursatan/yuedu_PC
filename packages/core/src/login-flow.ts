@@ -16,6 +16,25 @@ import type { LoginField, LoginPlan } from './login-model';
 import type { UnifiedLoginResult } from './contract/types';
 
 /**
+ * `#423` **「只渲染登录界面」的伪动作**（用户报 18AV「登录界面表单仍然未正确加载」）。
+ *
+ * ## 为什么需要它
+ * `loginUi` 是 `@js:`/`<js>` 脚本的源，行数组要**求值脚本**才拿得到（`classifyLoginUrl` 只看
+ * 静态数组 ⇒ 给不出 `fields`）。打开登录对话框走的是 `GET /api/sources/:id/login`（**只读**），
+ * 它此前只返回空的 `uiFields` + `uiIsScript=true` ⇒ 前端只显示一句「该源登录界面由脚本动态生成，
+ * 直接点『登录』执行」⇒ **用户看到的是空表单**；必须手动点一次「登录」才出现行
+ * （上游 Legado 是**打开即渲染**）。
+ *
+ * 为什么不直接调 `hub.login(id)`（不带 action）：那会走 `loginFormGate` —— 只在「有表单字段且
+ * **没有**已存登录信息」时早退；用户之前登录过（有 loginInfo）时闸门放行 ⇒ **GET 会真的执行
+ * `login()` 脚本**（发请求/写状态）。读接口不许有副作用。
+ *
+ * ⇒ 定一个显式伪动作：引擎收到它只做「求值 `loginUi` + 返回行」这一件事，早退在一切脚本之前。
+ * 值刻意长且不可能是源作者给按钮起的 action 名。
+ */
+export const LOGIN_UI_RENDER_ACTION = '__yuedu_render_login_ui__';
+
+/**
  * 错误消息是否指向「脚本调用了 WebView/浏览器交互 API」（⇒ 需桌面端 + 人工操作）。
  * ⚠️ 只看**错误本身**：此前曾按「脚本里出现过 startBrowser」判定 → 七猫那种（startBrowser
  * 只在无关函数里、真正报错是 `this.setcsh is not a function`）被误报成「依赖浏览器」。

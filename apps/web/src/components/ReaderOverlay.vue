@@ -615,6 +615,7 @@ function openSniffPlayer(): void {
     const curFmt = items[idx]?.format;
     player.openDirect({
       title: r.displayTitle,
+      sourceId: r.sourceId, // `#422`：带上源 id ⇒ /api/proxy 才注入源 header（防盗链）
       url: live.cur,
       ...(curFmt ? { format: curFmt } : {}),
       items,
@@ -629,6 +630,7 @@ function openSniffPlayer(): void {
   if (nav?.url) {
     player.openDirect({
       title: r.displayTitle,
+      sourceId: r.sourceId, // `#422`
       url: nav.url,
       ...(nav.format ? { format: nav.format } : {}),
       ...(nav.alternatives?.length ? { alternatives: nav.alternatives } : {}),
@@ -643,6 +645,7 @@ function openSniffPlayer(): void {
   if (!canSession) {
     player.openDirect({
       title: r.displayTitle,
+      sourceId: r.sourceId, // `#422`
       url: m.url,
       ...(m.format ? { format: m.format } : {}),
       ...(m.alternatives?.length ? { alternatives: m.alternatives } : {}),

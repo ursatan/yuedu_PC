@@ -21,7 +21,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { createTraceSink, createVariableStore, parseLoginUiText, type EngineContext, type UnifiedRequest } from '@yuedu/core';
+import { createTraceSink, createVariableStore, parseLoginUiText, LOGIN_UI_RENDER_ACTION, type EngineContext, type UnifiedRequest } from '@yuedu/core';
 import { RssEngine } from './engine';
 import { makeRssEnv, makeRssSourceStub } from './env';
 import { compileRssSource, type RssSourceRaw } from './model/rss-source';
@@ -364,4 +364,40 @@ test('#411：订阅源动态 loginUi 求值失败 → 原因进 message（对话
   assert.match(String(r.message), /登录界面（loginUi）脚本求值失败/, `必须看到原因：${r.message}`);
   assert.match(String(r.message), /boom-importScript/, '原始错误信息要带上，便于定位');
   assert.equal(r.fields?.length ?? 0, 0, '没有行可渲染');
+});
+
+/**
+ * `#423`：**打开对话框**（`GET /login`）要能拿到脚本型 `loginUi` 的行 —— 用显式伪动作
+ * 「只渲染、不执行登录脚本」（读接口零副作用）。
+ */
+test('#423：LOGIN_UI_RENDER_ACTION 只渲染 loginUi，不执行登录脚本（打开对话框即出表单）', async () => {
+  const rule = compileRssSource({
+    sourceUrl: 'https://a.test/feed',
+    sourceName: '测试订阅',
+    // 登录脚本会写源变量（有副作用）——「只渲染」必须**不触发**它
+    loginUrl: 'function login(){ source.setVariable("RAN"); return true; }\n',
+    loginUi: '@js:JSON.stringify([{name:"账号",type:"text"},{name:"登录",type:"button",action:"login()"}])',
+  } as RssSourceRaw);
+  const { ctx } = makeCtx();
+  const r = await new RssEngine().login(
+    rule,
+    { action: 'login', loginAction: LOGIN_UI_RENDER_ACTION } as unknown as UnifiedRequest,
+    ctx,
+  );
+  assert.equal(r.action, 'form', `应回表单行：${JSON.stringify(r)}`);
+  assert.equal(r.fields?.length, 2, `行数组要来自 loginUi：${JSON.stringify(r.fields)}`);
+  assert.equal(r.ok, true);
+  assert.equal(String(ctx.variables.get('sourceVariable') ?? ''), '', '读接口零副作用：登录脚本不得被执行');
+});
+
+test('#423【对偶】：不带伪动作时行为不变（表单闸门仍给「请先填写登录信息再登录」）', async () => {
+  const rule = compileRssSource({
+    sourceUrl: 'https://a.test/feed',
+    sourceName: '测试订阅',
+    loginUrl: 'function login(){ return true; }\n',
+    loginUi: '@js:JSON.stringify([{name:"账号",type:"text"}])',
+  } as RssSourceRaw);
+  const r = await new RssEngine().login(rule, REQ, makeCtx().ctx);
+  assert.match(String(r.message), /请先填写登录信息/, `闸门语义不得被本次改动影响：${r.message}`);
+  assert.equal(r.fields?.length, 1);
 });

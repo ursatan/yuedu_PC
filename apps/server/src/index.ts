@@ -116,6 +116,8 @@ import {
   applySystemProxy,
   systemProxyState,
   validateProxyUrl,
+  // `#423`「只渲染登录界面」伪动作（GET /login 打开对话框时求值脚本型 loginUi）
+  LOGIN_UI_RENDER_ACTION,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 // `#208` 源分享：配置持久化 + 上传 + 编口令（独立文件，见其文件头注释）
@@ -3180,8 +3182,20 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
       const cr = res.headers['content-range'] ?? '';
       if (res.truncated) {
         const len = buf.byteLength;
-        reply.header('content-range', len > 0 ? `bytes 0-${len - 1}/*` : 'bytes */0');
-        console.warn(`[proxy] 区段响应被体积护栏截断 → content-range 改写为部分内容（${raw.slice(0, 100)}）`);
+        /**
+         * `#422` **起点不能写死 0**。
+         *
+         * 用户实测（逆次元_动漫）：拖动/分段播放时客户端发的是 `Range: bytes=<start>-`，
+         * 上游 206 的数据**从 start 开始**；旧实现一律改写 `bytes 0-<M-1>/*` ⇒ 播放器把
+         * 「第 start 字节的数据」当成「文件第 0 字节」⇒ 时间轴/续取全错。
+         * 起点优先取**上游 `Content-Range` 的起点**（最权威），其次取**请求的 `Range` 起点**，
+         * 都取不到才回落 0（= 整段请求）。
+         */
+        const crStart = Number((/bytes\s+(\d+)-/i.exec(String(cr)) || [])[1]);
+        const reqStart = Number((/bytes=(\d+)-/i.exec(String(req.headers['range'] ?? '')) || [])[1]);
+        const start = Number.isFinite(crStart) ? crStart : Number.isFinite(reqStart) ? reqStart : 0;
+        reply.header('content-range', len > 0 ? `bytes ${start}-${start + len - 1}/*` : `bytes */${start}`);
+        console.warn(`[proxy] 区段响应被体积护栏截断 → content-range 改写为 bytes ${start}-${start + len - 1}/*（${raw.slice(0, 100)}）`);
       } else if (cr) {
         reply.header('content-range', cr);
       }
@@ -3283,7 +3297,27 @@ app.get<{ Params: { id: string } }>('/api/sources/:id/login', async (req, reply)
    *
    * 敏感判定优先用 `uiFields` 的 `type === 'password'`，否则按键名启发式（见 `isSecretLoginField`）。
    */
-  const fieldTypeOf = new Map((plan.fields ?? []).map((f) => [String(f.name), String(f.type)] as const));
+  /**
+   * `#423` **脚本型 `loginUi` 在打开对话框时就渲染**（用户报 18AV「登录界面表单仍然未正确加载」）。
+   *
+   * `classifyLoginUrl` 只能解析**静态数组**形态的 `loginUi`；`@js:`/`<js>` 形态被判成
+   * `uiIsScript=true`、`fields=[]` ⇒ 前端只显示一句「该源登录界面由脚本动态生成，直接点『登录』执行」
+   * —— **空表单**，必须先手点一次「登录」才出现行；上游 Legado 是**打开即渲染**。
+   *
+   * 这里用一个显式伪动作让引擎**只求值 `loginUi`**：不执行任何登录脚本、不写状态（读接口零副作用，
+   * 判据见 core `LOGIN_UI_RENDER_ACTION`）。渲染失败保持空 ⇒ 前端仍显示原提示，不静默变脸。
+   */
+  let uiFields = plan.fields;
+  if (plan.uiIsScript) {
+    try {
+      const rendered = await hub.login(req.params.id, { action: LOGIN_UI_RENDER_ACTION });
+      if (rendered.fields?.length) uiFields = rendered.fields;
+    } catch {
+      /* 渲染失败 → 保持空（前端原提示），不把 GET 打挂 */
+    }
+  }
+  /** 敏感判定**优先用实际渲染出的行**的 `type === 'password'`（渲染前空 ⇒ 副作用同旧） */
+  const fieldTypeOf = new Map((uiFields ?? []).map((f) => [String(f.name), String(f.type)] as const));
   const loginInfoPublic: Record<string, string> = {};
   const loginInfoMaskedKeys: string[] = [];
   for (const [k, v] of Object.entries(loginInfo)) {
@@ -3295,8 +3329,8 @@ app.get<{ Params: { id: string } }>('/api/sources/:id/login', async (req, reply)
     kind: plan.kind,
     needBrowser: plan.needBrowser,
     url: plan.url || null,
-    /** loginUi 行（text/password 表单 + button/toggle 动作）；动态脚本由引擎在登录时求值 */
-    uiFields: plan.fields,
+    /** loginUi 行（text/password 表单 + button/toggle 动作）；脚本型已在上面渲染好（`#423`） */
+    uiFields,
     uiIsScript: plan.uiIsScript,
     /** 是否存在 `login()` 登录脚本：决定前端按钮文案（「保存并登录」 vs 仅「保存登录信息」） */
     hasLoginScript: Boolean(String(plan.js ?? '').trim()),

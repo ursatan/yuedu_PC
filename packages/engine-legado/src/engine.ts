@@ -78,6 +78,8 @@ import {
   buildLoginScript,
   needBrowserFromError,
   notAFunctionFromError,
+  /** `#423`「只渲染登录界面」伪动作（打开对话框的只读渲染） */
+  LOGIN_UI_RENDER_ACTION,
   /**
    * `#383`：URL 规则里的 JS 段求值 —— **唯一实现**（上游 `AnalyzeUrl.analyzeJs` 全文扫描）。
    * ⚠️ 别再在本文件写 `startsWith('@js:')`：上游 `JS_PATTERN` 是 `Matcher.find()` 全文扫描，
@@ -3320,6 +3322,13 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     /** 把「登录界面为什么没渲染出来」并进结果 message（`#411`：对话框必须显示原因） */
     const withUiNote = (m: string): string =>
       (uiError ? `${m}｜登录界面（loginUi）脚本求值失败：${uiError}` : m);
+    /**
+     * `#423` **只渲染登录界面**：打开对话框的 `GET /login` 用它拿行数组。
+     * 早退在**一切脚本之前**（含 v2 动作）⇒ 读接口零副作用（判据见 core `LOGIN_UI_RENDER_ACTION`）。
+     */
+    if (loginAction === LOGIN_UI_RENDER_ACTION) {
+      return { ok: true, action: 'form', fields, message: withUiNote('登录界面已渲染') };
+    }
     const formFields = fields.filter((f) => f.type === 'text' || f.type === 'password');
     const buttonFields = fields.filter((f) => f.type === 'button' || f.type === 'toggle');
 

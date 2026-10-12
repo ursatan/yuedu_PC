@@ -36,6 +36,8 @@ import {
   loginFormGate,
   buildLoginScript,
   needBrowserFromError,
+  /** `#423`「只渲染登录界面」伪动作（打开对话框的只读渲染） */
+  LOGIN_UI_RENDER_ACTION,
   type LoginField,
   type RuleEngine,
   type EngineAction,
@@ -54,6 +56,8 @@ import {
   type TraceEntry,
   splitUrlOptions,
   optionToRequest,
+  /** `#419`：URL 中缀 `@js:` 段求值（唯一实现；正文面的 link 也要跑，见 `fetchContentPage`） */
+  applyUrlRuleJs,
   /**
    * `#346` 媒体直链提取 —— **core 的唯一实现**（与 legado 引擎同一份）。
    * 订阅源 `type===2`（视频）此前**完全没有**播放通路：正文 HTML 进沙箱 iframe，
@@ -469,11 +473,54 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     env.baseUrl = feed.url;
     const body = await this.fetchText(ctx, rule, feed);
     let parsed: { articles: RssArticle[]; nextUrl: string | null };
+    /** `#421`：渲染层回落的结论（并进 SELECTOR_MISS 的 message —— 兜底必须留痕，不许静默） */
+    let renderNote = '';
     if (rule.ruleArticles) {
       parsed = await parseRssByRule(body, feed.url, rule, env, sortName);
+      /**
+       * ★★ `#421` **JS 单页应用（SPA）回落渲染层**。
+       *
+       * 用户报（2026-10-12，七猫高清）：`ruleArticles=".v-item"` 恒 **0 条**。
+       * 真因**不是规则过期**，而是站点改成了 SPA：`/list.html?cid=…` 的静态 HTML 只有
+       * 2363 字节的空壳（`<div id="list-root"></div>` + 几个 `<script>`），卡片由页面 JS
+       * 从**加密 JSON API**（`/app/movie/getList`）渲染出来 ⇒ 静态 HTML 里**根本没有** `.v-item`。
+       * 同类站点（mogo 系模板）越来越多，源侧 HTML 规则必然失效。
+       *
+       * 处置（对齐 Legado 的 WebView 通路，只是放在**列表失败后**而不是默认走）：
+       * 静态规则解析 0 条 **且**环境有渲染层（桌面端 `ctx.webRenderer`）**且** feed 是 http(s)
+       * ⇒ 渲染一次真实页面（跑它的 JS / 等 XHR）再解析同一份规则。
+       *
+       * ★ 只在「已经失败」时触发（当前行为是直接抛 `SELECTOR_MISS`）⇒ **零回归**：
+       *   能出结果的源一行都不会多跑。渲染是**可选增强**，失败只留痕、不改变错误语义。
+       */
+      if (!parsed.articles.length && ctx.webRenderer && /^https?:\/\//i.test(feed.url)) {
+        renderNote = '渲染层回落已尝试';
+        try {
+          const rendered = await ctx.webRenderer(feed.url, {
+            ...(rule.raw.injectJs ? { js: rule.raw.injectJs } : {}),
+            headers: parseSourceHeaders(rule),
+          });
+          if (rendered && rendered !== body) {
+            const parsedRendered = await parseRssByRule(rendered, feed.url, rule, env, sortName);
+            if (parsedRendered.articles.length) {
+              warnOnce(`spa-render:${rule.sourceUrl}`,
+                `源 ${rule.sourceName || rule.sourceUrl} 的列表静态解析 0 条，改用渲染层后出 ${parsedRendered.articles.length} 条（站点为 JS 单页应用）`);
+              parsed = parsedRendered;
+            } else {
+              renderNote = `渲染层回落已尝试（渲染后仍是 0 条，渲染页 ${rendered.length} 字 —— 站点可能对无头浏览器另有拦截）`;
+            }
+          } else {
+            renderNote = '渲染层回落已尝试（渲染结果与静态页相同）';
+          }
+        } catch (e) {
+          renderNote = `渲染层回落失败：${e instanceof Error ? e.message : String(e)}`;
+          warnOnce(`spa-render-fail:${rule.sourceUrl}`,
+            `源 ${rule.sourceName || rule.sourceUrl} 的列表 0 条且渲染层回落失败：${renderNote}`);
+        }
+      }
       if (!parsed.articles.length) {
         throw err('SELECTOR_MISS', 'parse', rule.sourceUrl,
-          `列表规则解析为 0 条（ruleArticles=${JSON.stringify(rule.ruleArticles)}）`, rule.ruleArticles);
+          `列表规则解析为 0 条（ruleArticles=${JSON.stringify(rule.ruleArticles)}${renderNote ? `｜${renderNote}` : ''}）`, rule.ruleArticles);
       }
     } else {
       parsed = parseRssDefaultXml(body, rule.sourceUrl, sortName, rule.type);
@@ -914,9 +961,32 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
      * 旧实现**原文整串当 URL** ⇒ API 收到畸形 URL 恒 **HTTP 400** ⇒ 正文空白
      * （①修好后 postid 已能填上，这里不修仍 400 —— 两层缺陷同症状）。
      * `optionToRequest` 的注释明说它就是为本引擎这条 `,{options}` 链准备的（别处已在用）。
+     *
+     * ★★ `#419`（用户报 18AV「正文加载失败：`Illegal hexadecimal character "<"`」）—— 两处补齐
+     * （同一句 `AnalyzeUrl(url)` 语义在**列表面**由 `buildFeedRequest` 做了、正文面漏了）：
+     *  ① **先跑 URL 里的 `@js:` 段**（core `applyUrlRuleJs` 是唯一实现）。18AV 的正文 link 形如
+     *    `https://site/xx.html@js:'data:;base64,<路径字节>,{"type":"18av"}'`：不跑 JS 就整串当 URL 发出去
+     *    ⇒ 站点回一张 HTML 错误页 ⇒ `java.hexDecodeToString("<html…")` 抛
+     *    「Illegal hexadecimal character "<"」（真机复现的正是这条错误）。
+     *  ② **透传 URL 选项 `type`**（响应体字节 hex 通道，`#408`）。漏传 ⇒ `bodyAsHex=false`
+     *    ⇒ 拿到文本而不是 hex ⇒ 源规则 `java.hexDecodeToString` 必然失败。
+     *    （列表面 `buildFeedRequest` 早已透传；两条路径必须同一口径。）
      */
-    const parsedLink = splitUrlOptions(url);
+    const runJs = async (code: string, cur: string): Promise<string> => {
+      const r = await env.jsEval(code, {
+        source: env.sourceData ?? {},
+        baseUrl: env.baseUrl ?? url,
+        page: 1,
+        key: '',
+        result: cur == null ? '' : String(cur),
+      });
+      return r == null ? '' : String(r);
+    };
+    const linkRaw = await applyUrlRuleJs(url, (code, cur) => runJs(code, cur));
+    const parsedLink = splitUrlOptions(linkRaw);
     const opt = optionToRequest(parsedLink.option);
+    const optType = typeof parsedLink.option?.type === 'string' && parsedLink.option.type.trim() ? parsedLink.option.type.trim() : undefined;
+    const optCharset = typeof parsedLink.option?.charset === 'string' && parsedLink.option.charset.trim() ? parsedLink.option.charset.trim() : undefined;
     const body = await this.fetchText(
       ctx,
       rule,
@@ -925,11 +995,13 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         ...(opt.method !== 'GET' ? { method: opt.method } : {}),
         ...(opt.body != null ? { body: opt.body } : {}),
         ...(Object.keys(opt.headers).length ? { headers: opt.headers } : {}),
+        ...(optCharset ? { charset: optCharset } : {}),
+        ...(optType ? { type: optType } : {}),
       } as FeedRequest,
       requireOk ? { requireOk: true } : undefined,
     );
     // 上游 analyzeContentPage：setBaseUrl(getAbsoluteURL(rssArticle.origin, baseUrl))
-    const base = resolveUrl(rule.sourceUrl, url);
+    const base = resolveUrl(rule.sourceUrl, parsedLink.url || url);
     const ar = new AnalyzeRule(env).setContent(body, base);
     const chunk = await ar.getString(rule.ruleContent!);
     let nexts: string[] = [];
@@ -987,6 +1059,13 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     /** 把「登录界面为什么没渲染出来」并进结果 message（`#411`：不许静默空表单） */
     const withUiNote = (m: string): string =>
       (uiError ? `${m}｜登录界面（loginUi）脚本求值失败：${uiError}` : m);
+    /**
+     * `#423` **只渲染登录界面**：打开对话框的 `GET /login` 用它拿行数组。
+     * 早退在**一切脚本之前** ⇒ 读接口零副作用（判据见 core `LOGIN_UI_RENDER_ACTION`）。
+     */
+    if (loginAction === LOGIN_UI_RENDER_ACTION) {
+      return { ok: true, action: 'form', fields, message: withUiNote('登录界面已渲染') };
+    }
     const existing = readLoginInfo(ctx);
     const beforeHeader = String(ctx.variables.get('__loginHeader') ?? '');
     const beforeCookie = ctx.cookies?.header() ?? '';

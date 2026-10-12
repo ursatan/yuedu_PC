@@ -350,6 +350,40 @@ test('#415 对偶：GET（无 POST method）不补 content-type', async () => {
   assert.equal(log[0]!.headers['content-type'], undefined);
 });
 
+// ---------------------------------------------------------------------------
+// `#421` 列表 0 条 ⇒ 回落渲染层（JS 单页应用；七猫高清 `.v-item` 真机形态）
+// ---------------------------------------------------------------------------
+
+test('#421 category：静态规则 0 条 + 有渲染层 ⇒ 渲染一次后按同一规则解析', async () => {
+  const rule = compile({ sortUrl: 'https://api.test/list.html', ruleArticles: '.v-item', ruleTitle: '.v-title@text', ruleLink: 'a@href' });
+  const calls: Array<{ url: string; opts?: Record<string, unknown> }> = [];
+  const ctx = makeRenderCtx(calls, '<div class="grid-video"><a class="v-item" href="/p/1"><div class="v-title">渲染出的卡片</div></a></div>');
+  // 静态页只有空壳（`#list-root`），没有 `.v-item` —— 真机七猫高清正是这个形态
+  (ctx as unknown as Record<string, unknown>).http = makeHttp({ '/list.html': '<div id="list-root"></div>' }, []);
+  const r = await new RssEngine().category(rule, { action: 'category', page: 1 }, ctx);
+  assert.equal(r.items.length, 1, `渲染回落应出 1 条：${JSON.stringify(r.items)}`);
+  assert.equal(calls.length, 1, '应恰好渲染一次');
+  assert.equal(r.items[0]!.title, '渲染出的卡片');
+});
+
+test('#421【对偶】静态就能出结果时**不渲染**（零回归）', async () => {
+  const rule = compile({ sortUrl: 'https://api.test/list.html', ruleArticles: '.list li', ruleTitle: 'a@title' });
+  const calls: Array<{ url: string; opts?: Record<string, unknown> }> = [];
+  const ctx = makeRenderCtx(calls, '<div class="v-item">不该被用到</div>');
+  (ctx as unknown as Record<string, unknown>).http = makeHttp({ '/list.html': LIST_HTML }, []);
+  const r = await new RssEngine().category(rule, { action: 'category', page: 1 }, ctx);
+  assert.equal(r.items.length, 2);
+  assert.equal(calls.length, 0, '能出结果就不得触发渲染');
+});
+
+test('#421【对偶】无渲染层时保持原错误语义（SELECTOR_MISS）', async () => {
+  const rule = compile({ sortUrl: 'https://api.test/list.html', ruleArticles: '.v-item', ruleTitle: '.t@text' });
+  await assert.rejects(
+    () => new RssEngine().category(rule, { action: 'category', page: 1 }, makeCtx(makeHttp({ '/list.html': '<div id="list-root"></div>' }, []))),
+    /SELECTOR_MISS/,
+  );
+});
+
 test('category：payload 全量带 description（#322 —— content() 第一通路靠它），无 ruleDescription 的源为 null（对偶）', async () => {
   const jsonBody = JSON.stringify({
     list: [
@@ -390,6 +424,49 @@ test('category：payload 全量带 description（#322 —— content() 第一通
 const ART1 = `<html><body><div class="content"><p>正文第一段</p><p>正文第二段</p></div>
 <a class="next" href="/a1?p=2">下一页</a></body></html>`;
 const ART2 = `<html><body><div class="content"><p>正文第三段</p></div></body></html>`;
+
+// ---------------------------------------------------------------------------
+// `#419` 正文 link 的 `@js:` 段与 URL 选项 `type`（18AV `data:;base64,…` hex 通道）
+//
+// 真机症状：正文报 `Illegal hexadecimal character "<"`（站点把畸形 URL 回成 HTML 错误页）。
+// 列表面 `buildFeedRequest` 早已跑 `applyUrlRuleJs` + 透传 `type`，正文面漏了这两件。
+// ---------------------------------------------------------------------------
+
+test('#419 content：link 的 `@js:` 段先求值 ⇒ 请求打到 data: URL（不再把 `@js:` 尾巴当 URL）', async () => {
+  const b64 = Buffer.from('/zh/chinese_content/1.html', 'utf-8').toString('base64');
+  const link = `https://site.test/a.html@js:'data:;base64,${b64},{"type":"18av"}'`;
+  const got: Array<{ url: string; rt?: string }> = [];
+  const http: HttpClient = {
+    async request(url, opts) {
+      const rt = (opts as { responseType?: string })?.responseType;
+      got.push({ url: String(url), ...(rt ? { rt } : {}) });
+      // hex 通道：返回**字节**（引擎据 `type` 转 hex 交给规则）
+      const bytes = new TextEncoder().encode('/zh/chinese_content/1.html');
+      return { status: 200, headers: {}, body: bytes.buffer as ArrayBuffer, url };
+    },
+  } as HttpClient;
+  const rule = compile({ ruleContent: '@js:java.hexDecodeToString(result)' });
+  const c = await new RssEngine().content(
+    rule,
+    { action: 'content', id: JSON.stringify({ title: 'T', link, type: 0 }) },
+    makeCtx(http),
+  );
+  assert.equal(got.length, 1, `应只发一次请求：${JSON.stringify(got)}`);
+  assert.equal(got[0]!.url, `data:;base64,${b64}`, 'URL 必须是 JS 求值后的 data: URL（旧实现把 `@js:` 尾巴整串当 URL）');
+  assert.equal(got[0]!.rt, 'arraybuffer', '`type` 选项必须透传 ⇒ 走 hex 通道');
+  assert.match(c.html ?? '', /\/zh\/chinese_content\/1\.html/, 'hex 解出的路径应交给规则（不再抛 Illegal hexadecimal character）');
+});
+
+test('#419【对偶】无 `@js:` 尾的普通 link 仍原样请求（不吃本次改动）', async () => {
+  const rule = compile({ ruleContent: '.content@html' });
+  const log: Array<{ url: string }> = [];
+  await new RssEngine().content(
+    rule,
+    { action: 'content', id: JSON.stringify({ title: 'T', link: 'https://api.test/a1' }) },
+    makeCtx(makeHttp({ '/a1': ART1 }, log as never)),
+  );
+  assert.equal(log[0]!.url, 'https://api.test/a1');
+});
 
 test('content：无内嵌正文 + ruleContent ⇒ 抓内容页，(#308) 结果作 HTML 下发', async () => {
   const rule = compile({ ruleContent: '.content@html' });

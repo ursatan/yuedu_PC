@@ -212,6 +212,16 @@ export const usePlayerStore = defineStore('player', () => {
     format?: string;
     alternatives?: string[];
     referer?: string;
+    /**
+     * `#422` **来源源 id**（用户报「嗅探没有带 header」）。
+     *
+     * 嗅探会话此前把 `sourceId` 写死成 `''` ⇒ `MediaPlayer` 经 `imgSrc({sourceId:''})` 打
+     * `/api/proxy` 时**不带 `sid`** ⇒ 服务端 `sourceProxyHeaders(sid)` 拿不到源 ⇒
+     * Referer/User-Agent/Cookie **一个都不注入** ⇒ 防盗链站点直接 403（症状：
+     * 「正文内能播、嗅探播不了」——正文 iframe 的 NET 桥是带 sid 的，见 `html-shell.ts`）。
+     * 调用方（读者浮层的嗅探入口）传当前源的 id 即可。
+     */
+    sourceId?: string;
     items?: { title?: string; url: string; format?: string }[];
     index?: number;
   }): void {
@@ -223,7 +233,7 @@ export const usePlayerStore = defineStore('player', () => {
     }));
     session.value = {
       mode: 'direct',
-      sourceId: '',
+      sourceId: s.sourceId ?? '',
       title: s.title,
       ...(s.subtitle ? { subtitle: s.subtitle } : {}),
       items,
