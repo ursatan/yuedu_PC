@@ -86,6 +86,8 @@ import {
   applyUrlRuleJs,
   /** `#405②` 剥离 `{,...}` 可选段（非 Legado 语法，源作者约定）—— core 唯一实现 */
   stripOptionalUrlSegments,
+  /** `D11`：闸页（年满18岁声明）识别 —— 过闸失败时给「为什么空」的可操作线索 */
+  isAgeGatePage,
 } from '@yuedu/core';
 import { execFileSync } from 'node:child_process';
 import * as iconv from 'iconv-lite';
@@ -810,6 +812,12 @@ function emptyHintOf(body: unknown): string | undefined {
   const t = typeof body === 'string' ? body : body instanceof ArrayBuffer ? Buffer.from(body).toString('utf-8') : '';
   const s = t.trim();
   if (!s) return '站点返回空响应（可能是网络被拦、需要登录或源已失效）';
+  /**
+   * `D11`：闸页（年满18岁声明）。core 的 HTTP 出口（引擎出口 / `java.ajax` 出口）会**静默过闸并重放**，
+   * 走到这里 = 过闸**没有成功**（站点拒了放行 or 网络异常）。必须给可操作的出路，
+   * 否则用户只看到「列表 0 条」，与「选择器不匹配」分不开。
+   */
+  if (isAgeGatePage(s)) return '站点返回「年满18岁声明」闸页（自动过闸未成功）⇒ 点该源「登录」打开登录窗口人工过闸后刷新';
   if (s.length > 400) return undefined; // 正常大小的页面：不猜（多为选择器不匹配）
   if (s.startsWith('<')) return undefined; // 像 HTML：不猜
   return `站点返回：${s.slice(0, 200)}`;
