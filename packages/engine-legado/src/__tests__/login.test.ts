@@ -383,3 +383,28 @@ test('⑭ #354 按钮动作只改源变量：落盘 storage + 跨请求读回 + 
   assert.equal(stored2.shunt, 2, 'shunt 必须从上次的 1 递增到 2（读不回就会恒为 2，看不出差别时用 url 兜底）');
   assert.equal(stored2.url, 'https://b.test', '第二次动作不得丢掉第一次写的 url（源变量是合并写，不是覆盖）');
 });
+
+/**
+ * `#411` 动态 `loginUi` **求值失败**必须把原因带回对话框。
+ *
+ * 旧实现 `catch { return [] }` 是纯静默：18AV（`tmp/src-18AV.json`）的 `loginUi` 第一条就是
+ * `java.importScript('https://unpkg.com/artplayer/dist/artplayer.js').match(/artplayer.js.*v(.+)/i)[1]`，
+ * 本仓 java 桩缺 `importScript` ⇒ 兜底返回**函数** ⇒ `.match` 不存在 ⇒ TypeError
+ * ⇒ 行数组为空 ⇒ 对话框退化成「打开登录窗口」，而**日志里一个字都没有**
+ * —— 与「源本来就没写 loginUi」不可分辨。
+ *
+ * 本锁用同一形态（对 `match()` 的 null 直接下标）复现，断言：
+ *   ① 结果 `message` 里必须能看到「登录界面（loginUi）脚本求值失败」；
+ *   ② **不**把 UI 渲染失败升级成硬失败（登录脚本仍被执行 —— 有些源点「登录」不需要 UI）。
+ */
+test('⑮ #411 动态 loginUi 求值失败 → 原因回传前端（不再静默空表单）', async () => {
+  const rule = makeSrc({
+    loginUi: `@js:JSON.stringify([{name: "ArtPlayer V" + "no-match".match(/artplayer\\.js.*v(.+)/i)[1], type: "button"}])`,
+    loginUrl: '<js>function login(){ cookie.set("t", "1"); }</js>',
+  });
+  const { ctx, jar } = makeCtx();
+  const r = await new LegadoEngine().login(rule as never, { action: 'login' }, ctx);
+  assert.equal(jar['t'], '1', '登录脚本本身仍执行（UI 渲染失败不升级成硬失败）');
+  assert.match(String(r.message), /登录界面（loginUi）脚本求值失败/, `必须看到原因：${r.message}`);
+  assert.equal(r.fields?.length ?? 0, 0, '没有行可渲染');
+});

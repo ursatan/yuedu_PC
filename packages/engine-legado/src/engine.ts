@@ -768,20 +768,41 @@ async function resolveInnerRules(
  * 求值 `loginUi` 动态脚本（`@js:` / `<js>`）得到行数组。
  * 对齐 Legado `BaseSource.getLoginInfoMap()` 里的 evalJS：
  *   `${getLoginJs()}\n$loginUiJs`，bindings 预置 `result = {}`（脚本可能用 `result = JSON.stringify(rows)`）。
+ *
+ * ⚠️ **求值失败必须留痕 + 把原因带回对话框**（`#411`，铁律 4）。
+ *   旧实现 `catch { return [] }` 是**纯静默**：18AV 的 `loginUi` 第一条就调
+ *   `java.importScript(...).match(...)[1]`，而本仓 java 桩缺 `importScript`
+ *   ⇒ TypeError ⇒ 行数组为空 ⇒ 对话框只剩「打开登录窗口」，日志里**一个字都没有**
+ *   —— 与「源本来就没写 loginUi」的症状完全不可分辨。
  */
-async function resolveLoginFields(plan: { js: string; uiRaw: string }, env: AnalyzeEnv): Promise<LoginField[]> {
+async function resolveLoginFields(
+  plan: { js: string; uiRaw: string },
+  env: AnalyzeEnv,
+  sourceLabel: string,
+): Promise<{ fields: LoginField[]; error?: string }> {
   const uiJs = extractInlineJs(plan.uiRaw) ?? '';
-  if (!uiJs) return [];
+  if (!uiJs) return { fields: [] };
   const code = `${plan.js ? `${plan.js}\n` : ''}${uiJs}`;
   let out: unknown;
   try {
     out = await env.jsEval(code, { result: {}, source: env.sourceData, baseUrl: env.baseUrl });
-  } catch {
-    return [];
+  } catch (e) {
+    const msg = errText(e);
+    warnOnce('loginui-eval', sourceLabel, `loginUi 脚本求值失败（登录对话框拿不到行）：${msg}`);
+    return { fields: [], error: msg };
   }
-  if (typeof out === 'string') return parseLoginUiText(out);
-  if (Array.isArray(out)) return out.map(normalizeLoginField).filter((x): x is LoginField => !!x);
-  return [];
+  const fields =
+    typeof out === 'string'
+      ? parseLoginUiText(out)
+      : Array.isArray(out)
+        ? out.map(normalizeLoginField).filter((x): x is LoginField => !!x)
+        : [];
+  if (fields.length) return { fields };
+  // 「跑通了但一行都没产出」也是一种缺陷（与「站点没给行」同症状）——留痕并带上产出片段
+  const produced = typeof out === 'string' ? out : JSON.stringify(out ?? null);
+  const msg = `loginUi 脚本未产出任何行（返回类型 ${typeof out}，前 120 字：${String(produced ?? '').slice(0, 120)}）`;
+  warnOnce('loginui-empty', sourceLabel, msg);
+  return { fields: [], error: msg };
 }
 
 /** 列表为空时给前端一个「为什么空」的线索（对齐用户诉求：不要静默空卡片） */
@@ -3278,24 +3299,39 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
 
     // ① loginUi 行：静态数组直接用；`@js:` 动态脚本要求值（Legado evalJS("loginJs + loginUiJs")）
     let fields: LoginField[] = plan.fields;
+    /**
+     * `#411`：动态 loginUi 求值失败的**原因**。非空 ⇒ 行数组必然为空 ⇒ 必须让用户看见
+     * （旧实现是纯静默：「打开登录窗口」+ 空表单，日志也干净）。
+     */
+    let uiError = '';
     if (plan.uiIsScript) {
-      fields = await resolveLoginFields(plan, env);
+      const resolved = await resolveLoginFields(plan, env, `${String(rule.bookSourceName ?? '') || '(无名)'}(${ctx.sourceId})`);
+      fields = resolved.fields;
+      uiError = resolved.error ?? '';
     }
+    /** 把「登录界面为什么没渲染出来」并进结果 message（`#411`：对话框必须显示原因） */
+    const withUiNote = (m: string): string =>
+      (uiError ? `${m}｜登录界面（loginUi）脚本求值失败：${uiError}` : m);
     const formFields = fields.filter((f) => f.type === 'text' || f.type === 'password');
     const buttonFields = fields.filter((f) => f.type === 'button' || f.type === 'toggle');
 
     // ② 没有 loginUrl 脚本（只有 loginUi 表单）→ 保存即完成（表单值供源规则 getLoginInfo 使用）
     if (!plan.js) {
       if (formFields.length && !Object.keys(existing).length) {
-        return { ok: false, action: 'form', fields, message: '请填写登录信息（该源无登录脚本，值供规则内 getLoginInfo() 使用）' };
+        return { ok: false, action: 'form', fields, message: withUiNote('请填写登录信息（该源无登录脚本，值供规则内 getLoginInfo() 使用）') };
       }
       return {
         ok: true,
         action: 'form',
         fields,
         hasLoginInfo: Object.keys(existing).length > 0,
-        message: '已保存登录信息',
+        message: withUiNote('已保存登录信息'),
       };
+    }
+    // ③ 动态 loginUi 求值失败 ⇒ 没有行可渲染。仍继续跑登录脚本（有些源点「登录」不需要 UI），
+    //    但把原因带回前端（`#411`：不许静默退化成「只剩打开登录窗口」）。
+    if (uiError && !fields.length) {
+      warnOnce('loginui-fallback', ctx.sourceId, `登录界面脚本求值失败，已退化为「直接执行登录脚本」：${uiError}`);
     }
 
     // ③ 表单未填写且本次不是按钮动作 → 先要表单（`#315` 表单闸门走 core 共享件）
@@ -3327,13 +3363,14 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         ...(cookie ? { cookie, count: countCookies(cookie) } : {}),
         ...(toasts.length ? { toasts } : {}),
         hasLoginInfo: Object.keys(existing).length > 0,
-        message:
+        message: withUiNote(
           `登录脚本执行失败：${errMsg}` +
-          (gained ? '（脚本中途写入了 Cookie，可尝试继续使用）' : '') +
-          (browserBlocked ? '；脚本确实调用了 WebView 交互 API，需桌面端 + 人工操作' : '') +
-          (notAFunction && !browserBlocked
-            ? '；脚本引用了本环境未提供的函数——如果源作者依赖自定义函数（非 Legado java.* API），该源登录脚本可能已失效'
-            : ''),
+            (gained ? '（脚本中途写入了 Cookie，可尝试继续使用）' : '') +
+            (browserBlocked ? '；脚本确实调用了 WebView 交互 API，需桌面端 + 人工操作' : '') +
+            (notAFunction && !browserBlocked
+              ? '；脚本引用了本环境未提供的函数——如果源作者依赖自定义函数（非 Legado java.* API），该源登录脚本可能已失效'
+              : ''),
+        ),
       };
     }
 
@@ -3391,13 +3428,16 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       wroteLoginState,
       ...(ok
         ? actionOk && !cookieChanged && !headerChanged
-          ? { message: toasts.at(-1) ?? (plan.uiRaw ? '按钮动作已执行（改了源变量，未涉及 Cookie）' : '已执行') }
-          : {}
+          ? { message: withUiNote(toasts.at(-1) ?? (plan.uiRaw ? '按钮动作已执行（改了源变量，未涉及 Cookie）' : '已执行')) }
+          : uiError
+            ? { message: `登录界面（loginUi）脚本求值失败：${uiError}` }
+            : {}
         : {
-            message:
+            message: withUiNote(
               count === 0 && !headerChanged
                 ? '登录脚本执行成功，但没有产生 Cookie / 登录头（可能站点用 Token 且需桌面端 WebView 交互）'
                 : '登录脚本执行成功，但登录态与登录前一致（可能未真正登录或凭据为空）',
+            ),
           }),
     };
   }
