@@ -63,10 +63,53 @@
   （grep `import_meta` = 0）。
 - `apps/web/dist` 由 `resolveWebDist()` 的候选 `apps/desktop/../web/dist` 命中 ⇒ 开发态无需再拷 `web-dist`。
 
+## 第四十批（同日追加）：`#405` 结案 · `#406`/`#407` 定位与源侧修复
+
+### `#405` 结案
+用户 10-12 确认「咚漫已正常加载目录、正文」⇒ `#405①②`（封面 `,{headers}` 尾巴 + 剥离 `{,}` 可选段）
+在真机生效；`#405③`（`genre` 页返回全站 3.34MB，按类过滤只对页面 JS 生效）维持「站点侧/需 WebView」。
+
+### `#406` 快看漫画目录 0 章 —— 根因在**源侧写法**，已由其修正后实测通过
+- 用户已把 `ruleToc.chapterList` 改为 `java.setContent(cache.get('kkmh')); result = java.getElements('$.data[*].comicList[*]')`。
+- **本地真链路实测**（`tmp/probe-406c.mts`，legado 引擎 + 真 HTTP，不走 3000 的旧 bundle）：
+  - 用户当前源 ⇒ `detail` **chapters = 176**（第一条「概念序章 …」）；
+  - **对照**（改前的裸 `$` 写法）⇒ **chapters = 0**；
+  - 诊断版 chapterList ⇒ `raw=85465 dataN=1 comicListN=176`；详情页 `htmlLen=97285 hasNUXT=yes/75224`。
+- 另证：core 的 `java.setContent(json)` + `java.getElements('$.data[*].comicList[*]')` 链**本身是通的**
+  （最小探针：26 项、逐项 `$.title`/`$.id` 正常）——前提是 `env.javaExtra` 与求值器 `hooks.javaExtra`
+  是**同一个对象**（`analyze.ts:694` 的 `Object.assign(env.javaExtra, ruleApi())`）。
+- 结论：**代码无需改动**；用户看到「还是 0 章」= **3000 仍是旧进程**（启动时加载的源文本 + 本次 `#408` 的旧 bundle）
+  ⇒ **重启 3000 + 刷新**即可。
+- 顺带留痕：该源 `ruleBookInfo.wordCount` 在 init 之后求值（`result` 已变成 NUXT JSON，不再含 `__NUXT__` 字面量）
+  ⇒ 恒报 `Cannot read properties of null`，属**源侧写法问题**，引擎只留空不阻断（已有日志）。
+
+### `#407` 漫神 / 永远漫画（优）正文占位图 —— 无通用引擎解，走**源侧** boodo 图片 API
+- 站点取证（`m.mhkami.com/chapter/35355/883941.html`）：正文容器 `#imgsec` 里**只有 1 个**
+  `<figure class="item reader-pic-slot" data-chapter-id="…" data-aid="…" data-pic-index="0">`，
+  内含 `<img src="/static/boodo/img/load.gif">`；真图由 `/static/boodo/js/reader-pics.js`
+  **滚动时** `POST /api/comic/read/pics`（`id` / `aid` / `offset` / `limit`）分页拉取，
+  响应 `{code:1,data:{pic:[{pic,id}],offset,limit,total}}`（实测 `total:1`/`2`）。
+- **通用渲染兜底不可行（实证）**：`ctx.webRenderer` 在本机走 L2（`chrome-headless-shell --dump-dom`），
+  渲染该页得到 18 张图**全是百度广告静态资源**（`pss.bdstatic.com` 等），
+  且页面本身只有 1 个槽（不滚动不会新增）⇒ 「渲染后重新取图」这条路对该类站点不成立。
+- 修法（源侧，已写入 `data/sources/book-482/`）：
+  - `🎨漫神`（`#imgsec@all`）与 `🎨永远漫画（优）`（`#imgsec@html`）的 `ruleContent.content`
+    换成一段 `<js>`：从 `baseUrl` 取 origin、从 `.reader-pic-slot@data-chapter-id/@data-aid` 取参数，
+    `java.post` 分页到 `total`，拼 `<img src>`；**取不到槽位时回落原规则**（降级不恶化）。
+  - 实测（`tmp/probe-407.mts`）：漫神第 1/2/3 话 ⇒ `tuer.justpic01pt.com/.../0/cc5f2ac0….jpg`、`1/1.jpg`+`1/2.jpg`、`2/1.jpg`。
+- 结论：`#407` 可解，但**属源侧**（站点私有分页 API）；引擎侧只保留「图片型正文按内容形态兜底」的既有语义。
+
+### 交付与重启
+- 本轮**无引擎/前端代码改动**（`#408` 之后未再改码）⇒ bundle / web dist 无需重打。
+- 但 `data/sources/book-482/*.json` 已被改动（`#406` 由用户改、`#407` 由本批写入）⇒
+  **必须重启 3000**（源在启动时加载）+ 刷新页面。
+
 ## 挂账
 
-- **`#406`**（快看漫画目录 0 章）：已定位为 `java.setContent(x)` 后脚本里 `$` 仍是旧内容
-  （`l1Eval` 把 bindings 拷成全局值；实例 `setContent` 不重绑 `$`）。修法需动**求值内核**语义
-  ⇒ **等用户在 A/B/C 拍板**（A 判源侧写法 / B 内核让 `$` 动态重绑 / C 先搁置）。
-- `#405③`（咚漫全量不分页，需 WebView）· `#407`（漫神/永远正文占位图，站点侧 JS）
-  —— 均属「站点侧 / 需 WebView」范畴，维持挂账。
+- `#405③`（咚漫 `genre` 页服务端返回全站、按类过滤只对页面 JS 生效）
+  —— 属「站点侧 / 需 WebView」范畴，维持挂账（`#405` 其余两项已结案）。
+- `#406`/`#407` 均已**源侧**解决并本地实测通过（见上）；`#406` 的原始定位
+  （`java.setContent(x)` 后裸 `$` 仍指旧内容）不再需要改求值内核 —— 用户已把源改成
+  `java.getElements(JSONPath 字符串)` 形态绕开 `$`。
+  ⚠️ 保留结论备查：上游 `AnalyzeRule.evalJS` 的 bindings **没有 `$`**（`AnalyzeRule.kt:896-915`），
+  所以在 `<js>` 里裸写 `$.data` 属源侧写法错误（上游同样是 ReferenceError）。
