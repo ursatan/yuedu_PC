@@ -25,6 +25,8 @@ import type { JsSandboxPool } from '../contract/engine';
 import { URL_PREP_SOURCE } from '../net/url-prep';
 import { JSON_MAP_METHODS_SOURCE, JSON_MAP_BINDING_KEYS } from '../selector/json-map';
 import { JS_ERROR_EXPLAIN_SOURCE } from '../selector/js-error';
+// `#409`：okhttp `Headers` 视图的唯一实现（与宿主 L1 共用同一份源码）
+import { OK_HEADERS_SOURCE } from '../selector/ok-headers';
 import { recordBlock } from '../diag/block-stats';
 
 /**
@@ -48,6 +50,9 @@ ${JS_ERROR_EXPLAIN_SOURCE}
 //    非枚举属性不会随 structuredClone 过来，所以必须在 worker 里再挂一次。
 ${JSON_MAP_METHODS_SOURCE}
 const __YUEDU_JSON_MAP_KEYS = ${JSON.stringify([...JSON_MAP_BINDING_KEYS])};
+
+// —— okhttp Headers 视图（与宿主 L1 共用同一份源码，#409）——
+${OK_HEADERS_SOURCE}
 
 /* 对称加密工厂（Legado JsEncodeUtils.kt:45-75 / hutool SymmetricCrypto 的等价物）。
    抽成顶层函数：createSymmetricCrypto 与 aesBase64DecodeToString 都要用它，
@@ -531,7 +536,12 @@ function __yueduPrepareBindings(b) {
 function strResponse(body, headers, code, req) {
   const out = new String(body);
   out.body = () => body;
-  out.headers = () => headers;
+  // [#409] headers() 必须是 okhttp Headers 视图（get/names/values/size/toMultimap）——
+  // 旧实现给普通对象 => 源脚本的 java.connect(u).headers().values('Set-Cookie') 抛
+  // values is not a function（18AV 的 rrcheck 过 18+ 声明闸就靠它）。
+  // 唯一实现见宿主 selector/ok-headers.ts，同一份源码经 OK_HEADERS_SOURCE 注入本模板。
+  // 注意：本注释位于模板串内，禁反引号与美元花括号插值。
+  out.headers = () => __yueduOkHeaders(headers);
   out.header = (name) => (name === undefined ? headers : (headers[String(name).toLowerCase()] ?? ''));
   out.code = () => code;
   // 与 L1（core/selector/js.ts 的 syncHttp 返回值）**同面**：statusCode / url 也要有。

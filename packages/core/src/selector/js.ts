@@ -33,6 +33,8 @@ import { parseHtml } from '../dom';
 // `#314`：源登录信息 map 的 Java-Map 方法补齐全场共用一份（非枚举 + 幂等），
 // 见 `source-login.ts` 头注 ②（上游 Rhino 对 java.util.Map 支持方括号与 .get 两种写法）。
 import { attachJsonMapMethods } from './json-map';
+// `#409`：okhttp `Headers` 视图的唯一实现（宿主与 worker 共用一份源码）
+import { okHeaders } from './ok-headers';
 import { syncRenderHtml } from '../net/render';
 import { prepareRequest } from '../net/url-prep';
 import { getVarValue } from './rule-analyzer';
@@ -466,7 +468,11 @@ function syncHttp(
   // StrResponse 语义：字符串本体可当 body 用，也可 .body() / .headers() / .code() 链式取
   const out = new String(respBody) as string & Record<string, unknown>;
   out.body = () => respBody;
-  out.headers = () => respHeaders;
+  // `#409`：`headers()` 必须是 **okhttp Headers 视图**（get/names/values/size/toMultimap）——
+  // 源脚本会写 `java.connect(u).headers().values('Set-Cookie')`（18AV 的 rrcheck 正是），
+  // 旧实现给普通对象 ⇒ `values is not a function` ⇒ 整段列表规则失败。
+  // 唯一实现在 `selector/ok-headers.ts`（同一份源码也注入 worker，两侧不许各写一份）。
+  out.headers = () => okHeaders(respHeaders);
   out.header = (name?: unknown) =>
     name === undefined ? respHeaders : (respHeaders[String(name).toLowerCase()] ?? '');
   out.code = () => res.status;
@@ -568,17 +574,9 @@ export function makeStrResponse(
   const asValue = (v: string) => Object.assign(() => v, { toString: () => v, valueOf: () => v });
   const lower: Record<string, string> = {};
   for (const [k, v] of Object.entries(headers ?? {})) lower[k.toLowerCase()] = String(v);
-  const headerView = {
-    get: (n: unknown) => lower[String(n).toLowerCase()] ?? null,
-    size: () => Object.keys(lower).length,
-    names: () => Object.keys(lower),
-    values: (n: unknown) => {
-      const v = lower[String(n).toLowerCase()];
-      return v == null ? [] : [v];
-    },
-    toMultimap: () => ({ ...lower }),
-    toString: () => Object.entries(lower).map(([k, v]) => `${k}: ${v}`).join('\n'),
-  };
+  // `#409`：这里原本是 okhttp Headers 视图的**第二份实现** —— 改为复用唯一实现
+  // （`selector/ok-headers.ts`）；同步 HTTP 出口此前缺这个视图，两边一度只差这一处。
+  const headerView = okHeaders(headers);
   const obj: Record<string, unknown> = {
     url: asValue(url),
     body: asValue(body),
