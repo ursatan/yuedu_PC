@@ -877,7 +877,7 @@ const REPORT =
  * `deltaMode` 归一（`1`=行 / `2`=页 ⇒ 换算成像素），否则 Firefox 这类浏览器会「滚一点点就到底」。
  * ⚠️ 生成的脚本文本里不能出现反引号（srcdoc 拼接纪律）。
  */
-function buildWheelBridge(): string {
+export function buildWheelBridge(): string {
   return [
     '(function(){',
     'function canScroll(el,dy){try{',

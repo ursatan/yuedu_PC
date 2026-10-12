@@ -75,5 +75,6 @@
 ## 基线（第四十四批后）
 
 core **698**（+3：`#432` 包裹直链/百分号/网页入口锁）· engine-rss **113** · apps/server **121**（+1 `looksLikeHlsBody`）·
-apps/web **469** · facade 78 · engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误、`check:docs` 超标 0。
+apps/web **475**（+6：`tests/html-wheel-bridge.test.ts` 滚轮桥锁）· facade 78 · engine-legado 236 · engine-maccms 40。
+`tsc`/`vue-tsc` 零错误、`check:docs` 超标 0。
 改 core/engine-rss/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
