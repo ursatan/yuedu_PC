@@ -120,6 +120,8 @@ import {
   LOGIN_UI_RENDER_ACTION,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
+// `#424`：`/api/proxy` 的媒体流式分支要把 undici 的 web ReadableStream 转成 Node 流管道给客户端
+import { Readable } from 'node:stream';
 // `#208` 源分享：配置持久化 + 上传 + 编口令（独立文件，见其文件头注释）
 import { DirectLinkUploadConfig, shareSource, testDirectLinkRule } from './share-direct-link';
 // `#208` WebDAV：配置持久化 + 阅读进度同步（独立文件；客户端在 @yuedu/facade）
@@ -3013,6 +3015,18 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
   });
   let res!: Awaited<ReturnType<typeof proxyHttp.request>>;
   let lastRef = '';
+  /**
+   * `#424` **音视频走流式**（用户质询：「媒体，流式？边加载边播放？页面内自己就可以播放，
+   * 为什么嗅探反而不能？」）。
+   *
+   * 根因：页面内 `<video>` 的地址**不经本代理**（或经 NET 桥但播放器自己按 Range 续取），
+   * 而嗅探走的 `/api/proxy` 是**一次性 arraybuffer 全量** + 32MB 体积护栏
+   * ⇒ 大 mp4 被截断（`[net-guard] 响应体超过上限 32MB，已截断`）⇒ 播不了。
+   * 修法：URL 形如媒体（按扩展名判，**不含 `.m3u8`** —— 播放列表要做 HLS 重写，必须缓冲）
+   * 时用 `responseType:'stream'`：不缓冲、直接管道回客户端，边下边播。
+   * 仍照常注入源 header（Referer/UA/Cookie）与 Range。
+   */
+  const isMediaUrl = /\.(mp4|m4v|mov|webm|mkv|flv|avi|f4v|ts|m4s|mp3|m4a|aac|flac|wav|ogg|opus|mpd)(\?|#|$)/i.test(raw);
   for (let attemptRef = 0; attemptRef < refChain.length; attemptRef++) {
     const h: Record<string, string> = { ...headers };
     const ref = refChain[attemptRef] ?? '';
@@ -3022,7 +3036,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
       headers: h,
       // 媒体整包/区段都可能很慢（长音频首包、大图床），区段请求给更宽的超时
       timeout: range ? 60_000 : 20_000,
-      responseType: 'arraybuffer',
+      responseType: isMediaUrl ? 'stream' : 'arraybuffer',
       /**
        * **后台资源一律低优先**（2026-09-26，见 `HttpRequestOptions.priority`）。
        *
@@ -3045,6 +3059,14 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
     console.warn(
       `[proxy] 上游 ${res.status}，换 Referer 重试：${ref || '(无)'} → ${refChain[attemptRef + 1] || '(无)'}（${raw.slice(0, 90)}）`,
     );
+    // `#424`：这一发是流式的错误响应 ⇒ 先丢弃（取消底层流）再重试，别把连接挂住
+    if (res.stream) {
+      try {
+        await res.stream.cancel();
+      } catch {
+        /* 已断开 ⇒ 忽略 */
+      }
+    }
   }
   /**
    * `#367` **桌面 UA 补一发**（蓝奏云整类 400 的解法）。
@@ -3080,7 +3102,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
     res = await proxyHttp.request(raw, {
       headers: h,
       timeout: 20_000,
-      responseType: 'arraybuffer',
+      responseType: isMediaUrl ? 'stream' : 'arraybuffer',
       priority: 'low',
     });
   }
@@ -3116,6 +3138,22 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
         .send(errBody);
     }
     let type = res.headers['content-type'] ?? 'application/octet-stream';
+    /**
+     * `#424` **媒体：直接管道回客户端**（不缓冲、不过体积护栏 ⇒ 边下边播）。
+     *
+     * 走到这里说明状态码已是 2xx/3xx（4xx/5xx 上面已分流）。流式分支**不做**图片解密、
+     * 魔数纠型、HLS 重写（那三件都要看整包/文本）—— 只透传状态 + 头 + 字节。
+     * `content-length`/`content-range`/`accept-ranges` 原样给播放器（206 才能续取/拖动）。
+     */
+    if (isMediaUrl && res.stream) {
+      reply.code(res.status);
+      reply.header('content-type', type);
+      if (res.headers['content-length']) reply.header('content-length', res.headers['content-length']);
+      if (res.headers['content-range']) reply.header('content-range', res.headers['content-range']);
+      if (res.status === 206 || /bytes/i.test(res.headers['accept-ranges'] ?? '')) reply.header('accept-ranges', 'bytes');
+      reply.header('cache-control', 'public, max-age=3600');
+      return reply.send(Readable.fromWeb(res.stream as Parameters<typeof Readable.fromWeb>[0]));
+    }
     let buf: Buffer | Uint8Array = Buffer.from(res.body as ArrayBuffer);
     /** 区段响应（206）：字节不是完整文件，**一律不做图片解密** */
     const partial = res.status === 206;

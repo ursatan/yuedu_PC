@@ -509,6 +509,23 @@ async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSig
   if (setCookies?.length) headers['set-cookie'] = setCookies.join('\n');
 
   const finalUrl = res.url || url;
+  /**
+   * `#424` **流式分支：不缓冲**（音视频边下边播）。
+   *
+   * 必须在 `readBodyLimited` **之前**返回 —— 一旦进了缓冲通路就必然过体积护栏
+   * （`arraybuffer` 32MB）⇒ 大 mp4 被截断（用户实测「响应体超过上限 32MB，已截断」）。
+   * `body` 给空 ArrayBuffer 占位，保持 `HttpResponse` 既有类型不变；调用方读 `stream`。
+   */
+  if (opts.responseType === 'stream') {
+    if (!res.body) throw new Error(`STREAM_NO_BODY: 上游无响应体（${finalUrl.slice(0, 120)}）`);
+    return {
+      status: res.status,
+      headers,
+      body: new ArrayBuffer(0),
+      url: finalUrl,
+      stream: res.body as ReadableStream<Uint8Array>,
+    };
+  }
   // 体积上限：`arraybuffer`（媒体/二进制）场景给足 4 倍（但要**显式** opt-in），文本类用默认
   const maxBody = opts.maxBodyBytes ?? (opts.responseType === 'arraybuffer' ? cfg.maxBodyBytes * 4 : cfg.maxBodyBytes);
   const { buf, truncated } = await readBodyLimited(res, maxBody, finalUrl);

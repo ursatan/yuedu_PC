@@ -40,6 +40,17 @@ export interface HttpResponse {
    * 但**绝不能静默**——上层据此可判「媒体过大，只取到前 N MB」而不是给出错误的数据。
    */
   truncated?: boolean;
+  /**
+   * `#424` **流式响应体**（仅 `responseType: 'stream'` 时给）。
+   *
+   * 为什么需要：音视频是「边下边播」的，而 `arraybuffer` 通路必须**整包读进内存**
+   * 且要过体积护栏（`YUEDU_NET_MAX_BODY_MB`×4 = 32MB）⇒ 大 mp4 被静默截断
+   * （用户实测：`/api/proxy` 日志「体积护栏截断 → content-range 改写」、嗅探播不了）。
+   * `stream` 分支**不缓冲**，由调用方（server 的 `/api/proxy`）直接管道给客户端。
+   *
+   * ⚠️ 该分支下 `body` 是**空的**（占位，保持既有类型不变）—— 读 `stream`。
+   */
+  stream?: ReadableStream<Uint8Array>;
 }
 
 export interface HttpRequestOptions {
@@ -68,7 +79,7 @@ export interface HttpRequestOptions {
    */
   redirect?: 'follow' | 'manual';
   /** 返回二进制（图片 / 字体 / 压缩包） */
-  responseType?: 'text' | 'arraybuffer';
+  responseType?: 'text' | 'arraybuffer' | 'stream';
   signal?: AbortSignal;
   /**
    * 本次请求的响应体上限（字节）。不传则用护栏默认（文本 8MB / arraybuffer 4 倍）。
