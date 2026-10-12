@@ -822,6 +822,17 @@ export class EngineHub {
       ...(opts.loginForm != null ? { loginForm: opts.loginForm } : {}),
     } as UnifiedRequest;
     const ctx = this.makeContext(sourceId);
+    /**
+     * `#412`（用户实测）：**登录流程也必须给 toast 收集槽** —— 与 `run()` 完全同一份约定
+     * （见上面 `ctx.toastSink = toasts` 的注释）。
+     *
+     * 真因：RSS 引擎的 `makeRssEnv.onToast` 只写 `ctx.toastSink`（并打一条 `[rss-toast]` 日志），
+     * 而 legado 引擎的登录会**显式传**自己的 toasts 数组 —— 于是这条缺失只在 RSS 侧暴露：
+     * cmd 窗口打印了 `[rss-toast] · 源 … ✅ 已切换：无尽`，而登录对话框只能显示兜底文案
+     * 「按钮动作已执行」（用户原话：「toast 信息未正确显示，反而 cmd 窗口信息正确显示了」）。
+     */
+    const loginToasts: string[] = [];
+    ctx.toastSink = loginToasts;
     const out = await engine.login(s.rule, req, ctx);
     // `#354`：登录按钮动作可能只改**源变量**（禁漫天堂「切换国际线路」）⇒ 与 run() 同节奏回写内存映射。
     this.syncSourceStateFrom(ctx, sourceId);

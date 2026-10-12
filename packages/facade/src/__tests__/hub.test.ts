@@ -626,3 +626,38 @@ test('#354 login(): 按钮动作改的源变量必须回写 hub 内存映射（�
   // 对偶：不同源的源变量不得串（回写必须按 sourceId 隔离）
   assert.equal(hub.getSourceVariable('L2'), '', '未登录的源不得被污染');
 });
+
+/**
+ * `#412`：登录流程的 **toast 收集槽**（与 `run()` 同一份约定）。
+ *
+ * 缺陷（2026-10-12 用户实测，苹果MCS·影视小说聚合）：`hub.login` 新建 ctx 时**没有** `ctx.toastSink`，
+ * 而 RSS 引擎的 `makeRssEnv.onToast` 只写 `ctx.toastSink`（并打一条 `[rss-toast]` 日志）
+ * ⇒ cmd 窗口看得到 toast、登录对话框只能显示兜底文案「按钮动作已执行」
+ * （用户原话：「toast 信息未正确显示，反而 cmd 窗口信息正确显示了」）。
+ * legado 引擎的登录会**显式传**自己的 toasts 数组，所以这条缺失只在 RSS 侧暴露 —— 也正因如此，
+ * 光测引擎（自己塞 toastSink）测不出来，必须在 **hub 这一层**锁住。
+ */
+function makeToastLoginEngine(): RuleEngine<unknown, unknown> {
+  const base = makeEchoEngine();
+  return {
+    ...base,
+    kind: 'toastlogin',
+    capabilities: ['search', 'login'],
+    detect: (raw: unknown) => (raw as Record<string, unknown>)?.['__kind'] === 'toastlogin',
+    compile: (raw: unknown) => ({ ok: true, rule: raw, issues: [] }),
+    async login(_rule: unknown, _req: UnifiedRequest, ctx: EngineContext) {
+      // 逐字模拟 engine-rss 的 onToast：**只写 ctx.toastSink**（宿主不给就只剩 cmd 日志）
+      ctx.toastSink?.push('✅ 已切换：无尽');
+      return { ok: true, action: 'server' as const, toasts: (ctx.toastSink ?? []).slice() };
+    },
+  };
+}
+
+test('#412 login(): hub 必须给 ctx.toastSink，否则源脚本的 toast 到不了登录界面', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeToastLoginEngine());
+  hub.importSource({ __kind: 'toastlogin', name: '带 toast 的源', loginUrl: '/*js*/' }, { id: 'T' });
+
+  const r = await hub.login('T', { action: 'switchLine()' });
+  assert.deepEqual(r.toasts, ['✅ 已切换：无尽'], '登录结果的 toasts 必须带上源脚本的原话（修前为 undefined）');
+});
