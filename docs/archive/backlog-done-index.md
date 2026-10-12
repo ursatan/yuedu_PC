@@ -923,3 +923,10 @@ query 歧义）。
 | **`#413`** | 链接唤起导入时源导入对话框被阅读浮层遮盖 ⇒ 两个导入对话框 mask `z-index` 90→**1400**、ToastHost→**1500** | `0ec4b3d` | `#343` |
 | **`#414`** | RSS 网页型订阅源（XH发布页/源仓库）点卡片落**书籍阅读页** ⇒ `openWeb` 未置 `rssArticle`（工具栏回落书籍版）；与 `readFirstDirect` 同置 | `a74522d` | `#399` |
 | **`#415`** | LOFTER 分类 `SELECTOR_MISS@parse` + 卡片无正文 ⇒ **两条内核缺陷**：① engine-rss `fetchText` 缺 Legado POST 默认 `Content-Type`（`domainPosts.api` 缺头 200 但 `data.list` 空；正文 `detail.api` 缺头空白）；② core `jsonGetStringList` 的 `||` 短路把「命中空串」当命中 ⇒ `ruleTitle` 长链不落到 `digest` ⇒ 逐条丢弃。真源端到端 6/6 分类出卡片、正文 46–50k 字 | `a74522d` | `#399` |
+| **`#416`** | 91视频：`cn1.91short.com` 本机 `dns.lookup` ENOTFOUND + 站点白名单拒域（换 UA/补全套浏览器头不变 ⇒ 疑似 JA3）⇒ 按用户实测把源 `header` 换安卓 Chrome 152 UA（源侧已写入 `data/`，待复测） | `76e4010`（源侧） | `#416` |
+| **`#417`** | 七猫高清 `.v-item` 0 条 ⇒ 站点改 mogo 系 **SPA + AES 加密 JSON API**：**A** 源侧 `ruleArticles` 改「`java.ajax` 拉 `/app/movie/getList` + `Packages.javax.crypto` 解密」（真机 40 条/0.9s，已写入 `data/`）；**B** 内核 `listArticles` 列表 0 条回落 `ctx.webRenderer` 渲染一次再解析（真机七猫渲染后仍 0 ⇒ 站点拦无头，故 B 为同类站通用兜底） | `76e4010` | `#335` |
+| **`#419`** | 18AV 正文 `Illegal hexadecimal character "<"` ⇒ `fetchContentPage` 漏「先跑 link 的 `@js:` 段」+「透传 URL 选项 `type`」（列表面 `buildFeedRequest` 早有）⇒ 整串含 `@js:` 的地址被当真 URL 发 ⇒ 站点回 HTML ⇒ `hexDecodeToString("<")` 抛错。真机修后正文 16835 字且过闸 | `76e4010` | `#408` |
+| **`#420`** | `/api/proxy` 206 体积护栏截断**起点写死 0** ⇒ 拖动/分段（`Range: bytes=<start>-`）语义错。修：起点优先取上游 `Content-Range`、其次请求 `Range` | `1b60b3d` | `#386` |
+| **`#421`** | 同 `#417B`（列表 0 条回落渲染层，零回归；失败原因并进 `SELECTOR_MISS` message） | `76e4010` | `#335` |
+| **`#422`** | 嗅探播不了（用户原话「嗅探没有带 header」）⇒ `player.openDirect` 把 `sourceId` 写死 `''` ⇒ `/api/proxy` 不带 `sid` ⇒ 不注入源 Referer/UA/Cookie（正文 iframe 的 NET 桥是带 sid 的 = 「正文能播、嗅探播不了」的分叉） | `76e4010` | `#374` |
+| **`#423`** | 18AV 登录界面「打开就是不渲染」⇒ 脚本型 `loginUi` 的行要**求值脚本**才有，而 `GET /login` 只回静态 `plan.fields`（空）。加 core 伪动作 `LOGIN_UI_RENDER_ACTION`（只渲染、不执行登录脚本，读接口零副作用），GET 用它填 `uiFields` ⇒ 真机 16 行 | `76e4010` | `#411` |
