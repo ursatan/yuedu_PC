@@ -915,6 +915,12 @@ async function handle(msg) {
       remove: (k) => { cookieStore.delete(String(k)); },
       removeCookie: () => '',
       getKey: () => '',
+      // [#410] cookie.setWebCookie(url, cookie)：回宿主写**源级 CookieStore**
+      // （与 L1 的 makeCookieStub.setWebCookie 同一判据 + 同一落点；判据唯一实现在
+      //  宿主 selector/web-cookie.ts，worker 只发 RPC）。
+      // 旧实现在 worker 落到 Proxy 的「未实现返回空」，源脚本以为设上了 -> 静默失效。
+      // 注意：本注释位于模板串内，禁反引号与美元花括号。
+      setWebCookie: (url, cookie) => { rpc('cookieSetWeb', { url: String(url == null ? '' : url), cookie: String(cookie == null ? '' : cookie) }); return ''; },
     },
     { get: (t, p) => (p in t ? t[p] : () => '') },
   );

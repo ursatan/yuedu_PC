@@ -35,6 +35,8 @@ import { parseHtml } from '../dom';
 import { attachJsonMapMethods } from './json-map';
 // `#409`：okhttp `Headers` 视图的唯一实现（宿主与 worker 共用一份源码）
 import { okHeaders } from './ok-headers';
+// `#410`：`cookie.setWebCookie` 的判据唯一实现（宿主与 worker 共用）
+import { parseCookiePairs, webCookiePairs, applyWebCookie } from './web-cookie';
 import { syncRenderHtml } from '../net/render';
 import { prepareRequest } from '../net/url-prep';
 import { getVarValue } from './rule-analyzer';
@@ -1125,6 +1127,14 @@ function javaTimeFormat(ms: number, pattern: string): string {
  *   / getKey(url, key) / cookieToMap / mapToCookie
  * 我们的存储是「每源一份扁平 name→value」（Legado 按二级域名分桶），故 url 参数不参与分桶。
  */
+/** `#410` cookie 兜底留痕（铁律 4：静默兜底是「反复出现的形同问题」的温床；同 key 只打一次） */
+const cookieWarned = new Set<string>();
+function cookieWarn(tag: string, msg: string): void {
+  if (cookieWarned.has(tag)) return;
+  cookieWarned.add(tag);
+  console.warn(`[cookie] ${msg}`);
+}
+
 function makeCookieStub(external?: import('../contract/engine').CookieStore): Record<string, unknown> {
   const store = new Map<string, string>();
   const getK = (k: string) => external?.get(k) ?? store.get(k) ?? '';
@@ -1136,16 +1146,8 @@ function makeCookieStub(external?: import('../contract/engine').CookieStore): Re
     if (external?.remove) external.remove(k);
     else store.delete(k);
   };
-  const parsePairs = (cookie: unknown): Array<[string, string]> =>
-    String(cookie ?? '')
-      .split(';')
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map((s) => {
-        const eq = s.indexOf('=');
-        return eq < 0 ? ([s, ''] as [string, string]) : ([s.slice(0, eq).trim(), s.slice(eq + 1).trim()] as [string, string]);
-      })
-      .filter(([k]) => !!k);
+  // `#410`：cookie 拆分/校验的唯一实现在 `selector/web-cookie.ts`（与 worker 共用同一判据）
+  const parsePairs = parseCookiePairs;
   const header = () =>
     external ? external.header() : Object.entries(Object.fromEntries(store)).map(([k, v]) => `${k}=${v}`).join('; ');
   return new Proxy(
@@ -1169,6 +1171,23 @@ function makeCookieStub(external?: import('../contract/engine').CookieStore): Re
         for (const k of Object.keys(Object.fromEntries(store))) delK(k);
       },
       getKey: (_url: string, key: string) => getK(String(key)),
+      /**
+       * `#410` 上游 `CookieStore.setWebCookie(url, cookie)`（`CookieStore.kt:41-53`）：
+       * 把 cookie 交给**内置浏览器**（Android `CookieManager`），**不落库**。
+       * 本仓没有 Android WebView ⇒ 取等价且**真正生效**的落点 = 源级 CookieStore
+       * （上游只影响内置浏览器，我们同时影响后续所有请求 ⇒ **有意超集**；详见 web-cookie.ts）。
+       * 判据（拆分 + URL 校验）与 worker 侧**同一份实现**；按上游语义**不落库**以外的行为不变。
+       * 铁律 4：上游此处是**静默** return —— 我们补 `warnOnce`（结果不变，只加可见性）。
+       */
+      setWebCookie: (url: unknown, cookie: unknown) => {
+        const r = webCookiePairs(url, cookie);
+        if (!r.ok) {
+          cookieWarn(`setweb:${r.reason}`,
+            `cookie.setWebCookie 已忽略（${r.reason === 'BAD_URL' ? 'url 解析不出主机名' : 'cookie 为空'}）：url=${String(url).slice(0, 100)}`);
+          return;
+        }
+        for (const [k, v] of r.pairs) setK(k, v);
+      },
       cookieToMap: (cookie: unknown) => Object.fromEntries(parsePairs(cookie)),
       mapToCookie: (map: Record<string, unknown> | Map<string, unknown>) => {
         const entries = map instanceof Map ? [...map.entries()] : Object.entries(map ?? {});
@@ -1178,6 +1197,12 @@ function makeCookieStub(external?: import('../contract/engine').CookieStore): Re
     {
       get(target, prop: string) {
         if (prop in target) return (target as Record<string, unknown>)[prop];
+        // `#410`：未实现的 cookie.* **不再静默**（旧实现直接给 `() => ''`）——
+        // 与 cache 桩的 `cacheWarn(method:…)` 同一判据族。`setWebCookie` 就是被这条
+        // 静默兜底吞掉的（源脚本以为设上了，实际没有）。
+        if (typeof prop === 'string' && prop !== 'then' && prop !== Symbol.toStringTag.toString()) {
+          cookieWarn(`method:${prop}`, `源脚本调用了未实现的 cookie.${prop}() —— 已按空值返回`);
+        }
         return () => '';
       },
     },
@@ -2278,6 +2303,20 @@ async function hostRpc(
     const a = (args ?? {}) as { key?: string | null };
     if (a.key != null) return cookies ? cookies.get(a.key) : '';
     return cookies ? cookies.header() : '';
+  }
+  /**
+   * `#410` worker 的 `cookie.setWebCookie(url, cookie)` —— 回宿主写**源级 CookieStore**
+   * （与 L1 的 `makeCookieStub.setWebCookie` **同一判据 + 同一落点**；判据实现在
+   * `selector/web-cookie.ts`，此处只负责写）。
+   */
+  if (method === 'cookieSetWeb') {
+    const a = (args ?? {}) as { url?: unknown; cookie?: unknown };
+    const r = applyWebCookie(cookies, a.url, a.cookie);
+    if (!r.ok) {
+      cookieWarn(`setweb-rpc:${r.reason}`,
+        `cookie.setWebCookie 已忽略（${r.reason === 'BAD_URL' ? 'url 解析不出主机名' : 'cookie 为空'}）：url=${String(a.url ?? '').slice(0, 100)}`);
+    }
+    return '';
   }
   /**
    * org.jsoup 桥（Phase 0.1）：worker 里的 `Jsoup.parse(html).select(sel)` 经此回宿主求值。
