@@ -3183,7 +3183,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
       if (res.truncated) {
         const len = buf.byteLength;
         /**
-         * `#422` **起点不能写死 0**。
+         * `#420` **起点不能写死 0**。
          *
          * 用户实测（逆次元_动漫）：拖动/分段播放时客户端发的是 `Range: bytes=<start>-`，
          * 上游 206 的数据**从 start 开始**；旧实现一律改写 `bytes 0-<M-1>/*` ⇒ 播放器把
