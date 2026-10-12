@@ -85,3 +85,94 @@ bundle 已重打（补丁 **3/3**，18.3MB）· **portable.exe 已重打**（`re
 
 - `#405③` 咚漫 genre 页（站点侧 / 需 WebView）维持挂账；
 - 18AV 详情/播放/正文链路未在本批复验（下一批做 `#412` 起可顺带）。
+
+---
+
+# 第四十七批（同日追加）：`#412`~`#415` 四项用户报障（登录 toast / 导入层叠 / RSS 卡阅读页 / LOFTER 归零）
+
+> 用户一次报 6 条。本批解决 4 条（`#412`~`#415`）；`#416`（91视频镜像域）/`#417`（七猫 SPA）
+> 需站点/环境侧决策，**挂账待用户拍板**。
+
+## `#412`（`80cadac`）登录按钮 toast 不显示（只显「按钮动作已执行」）
+
+- 症状：源脚本 `java.toast` 在**服务端 cmd 窗口**有 `[rss-toast]` 日志，**界面**却没弹。
+- 根因：`engine-rss/src/env.ts` 的 `onToast` **只写 `ctx.toastSink`**（+打日志）；`hub.run` 建
+  ctx 时给了 `toastSink`，而 **`hub.login` 没给** ⇒ 只有日志、结果丢弃。
+- 修：[hub.ts](../../packages/facade/src/hub.ts) `login()` 里 `const loginToasts=[]; ctx.toastSink = loginToasts;`。
+- 锁：facade `hub.test.ts` 末尾新增用例（**已反向验证**：注释掉修复该例失败 29/30）。
+
+## `#413`（`0ec4b3d`）链接唤起导入时对话框被阅读浮层遮盖
+
+- 根因：`ReaderOverlay` 是 `fixed z-index:1000`；`ImportSourcesDialog`/`ImportReplaceRulesDialog`
+  （`SchemeImportHost` 常驻渲染）是 **90**、`ToastHost` 是 **300** ⇒ 从阅读页唤起导入被整块盖住。
+- 修：两个导入对话框 mask → **1400**、`ToastHost` → **1500**。
+
+## `#414`（`a74522d`）RSS 网页型订阅源点卡片落「书籍阅读页」
+
+- 症状：XH发布页 / 源仓库(官方纯净)（均 `singleUrl=true`）点卡片后，工具栏是**书籍版**
+  （三目录 / 换源 / 更多 / 按钮显示设置），不是订阅源的精简版。
+- 根因：`openDetail` 的 `#356` 分支对网页型源走 `reader.openWeb`，而 `openWeb`
+  只置了 `webDoc`、**没置 `rssArticle`** ⇒ `ReaderOverlay` 的 `pinnedTools`/目录/更多
+  全部按 `rssArticle` 判定 ⇒ 回落书籍版。
+- 修：[reader.ts](../../apps/web/src/stores/reader.ts) `openWeb` 补 `rssArticle.value = true`
+  （本会话同样「无真实详情页」，语义与 `readFirstDirect` 一致；关闭/返回整关见 `closeTopLayer`）。
+
+## `#415`（`a74522d`）LOFTER 分类 `SELECTOR_MISS@parse` + 卡片点开正文空白
+
+真源 = yckceo `rss/json/id/901.json`（`ruleArticles` 里就是用户报的那段 `cleandTags/authors` 过滤脚本）。
+**两条独立的内核缺陷**（都不是源侧问题）：
+
+**① engine-rss `fetchText` 缺 Legado 的 POST 默认 `Content-Type`**（`AnalyzeUrl.kt:286-289`）
+- 取证（直连真 API，2026-10-12）`POST https://api.lofter.com/recommend/domainPosts.json`：
+  · 带 `Content-Type: application/x-www-form-urlencoded` ⇒ 200 + `data.list` 9~10 条；
+  · **不带** ⇒ 200 但 `data.list: []`（服务端按非表单解析）⇒ 列表规则 0 条 ⇒ `SELECTOR_MISS@parse`。
+- 同一源的**正文** `oldapi/post/detail.api`（POST，无显式头）也吃这个默认头 ⇒ 缺头时 API 不回正文 ⇒
+  卡片点开空白（用户第二句症状）。
+- 修：补在**请求出口** `fetchText` 的 `buildHeaders`（大小写不敏感；源显式声明不覆盖；
+  体以 `{`/`[` 起头 ⇒ `application/json`，否则表单）——与 `engine-legado`（`engine.ts:2327-2328`）
+  **同一条语义**。★ 手册（技能 §0x 查二）已写明「默认头必须在出口补」：在 `url-prep` 补会分不清
+  「源显式声明」与「我们自动补的」。
+
+**② core `jsonGetStringList` 的 `||` 短路把「命中空串」当命中**
+- 取证（真源 + 真响应，逐层复现）：`collections = 10` 条，但**每条 `title` 都是空** ⇒ `parseRssByRule`
+  的「title 空白即丢弃」把 10 条全滤掉 ⇒ 0 条。
+- 根因：`ruleTitle` 是长 `||` 链 `$.postData.postView.title||…||$.postData.postView.digest||…`。
+  图集类帖子 `postView.title` **命中空串**（不是 null）—— 旧实现 `if (strs.length) { …; if(type==='||') break; }`
+  ⇒ 把「命中空串」当命中并 **break** ⇒ 后面的 `digest` 永远不被尝试。
+- 修：`||` 的短路判据改为**「首个非空备选」**（`strs.some(s=>s.trim()!=='')` 才 break，否则 continue），
+  且 `||` 分支**只返回胜出备选**（不 flat 累积 —— 否则 `jsonGetString` 会用 `\n` 拼接、多出前导换行）。
+  与 `jsonGetList` 的 `#309`（「命中对象/标量 ≠ 命中数组」）**同一条纪律**。
+- 依据：`docs/archive/01-开发计划-snapshot-20260928.md` §5.4「`||` 首个**非空**即 break（回退降级）」。
+
+**端到端复验**（真源 + 真站点，临时实例 4151）
+- 修前：发现 8 条 / 绘画·影视·二次元·娱乐 **全部 SELECTOR_MISS(0)** / 视频 4 条。
+- 修后：**6/6 分类出卡片**（发现 10 · 绘画 9 · 影视 9 · 二次元 9 · 娱乐 9 · 视频 5），
+  且每类首条 `content` 均 200 + `html` **46k~50k 字**（正文通路同时修好）。
+
+**未修的子问题（本条第 3 句）**：「启动页按钮点击无法正确加载信息」。
+LOFTER `startJs`（74KB）用了 `java.ajax / java.openUrl / java.androidId / java.timeFormatUTC`
+等，而本仓启动页垫片（`buildStartPageJavaShim`）只垫了 `open('sort')/base64/toast` ⇒
+按钮里的历史拉取类动作跑不动。**属「启动页 java 桥」能力缺口**，需离线 RPC 设计（`java.ajax` 是同步语义），
+**单独立号**再做。
+
+## 提交
+
+`a74522d`(#414 web + #415 core/engine) —— 5 文件 +140/-4。
+
+## 基线
+
+core **692** · engine-rss **105** · engine-legado **236** · facade **76** · web **439** · server **120**；
+`tsc`（core/rss/legado/facade/server）与 `vue-tsc` 全 **0**；`check:docs` 超标 **0**。
+
+## 挂账（待用户拍板）
+
+- **`#416` 91视频**：`cn1.91short.com` 本机 `dns.lookup` **ENOTFOUND**；直连又回 502
+  「您的域名并未添加白名单」⇒ 站点按域白名单拒访。App/手机浏览器可访问（走的域名/网络不同）。
+  ⇒ **需用户提供当前可用镜像域**（源侧改 `sourceUrl`/`sortUrl`），或本机接系统代理（`#386` 已有开关）。
+- **`#417` 七猫高清**：`ruleArticles=".v-item"` 恒 0 条 —— 站点已改 **JS 单页应用**：
+  静态 HTML（2363B）只有 `#list-root` 空壳，数据来自**加密 JSON API**
+  `GET https://www.56jrhs.com/app/movie/getList?page=1&pageSize=40&cid=26`（响应 base64
+  AES-CBC：key `NHboMHZerxFQ401E` / iv `i7JeCEIMVrj2W9xN`，实测可解出 `data.records`）。
+  ⇒ 两条路：**A** 源侧改写成「`java.ajax` 拉 API + `Packages.javax.crypto.Cipher` 解密」的 `ruleArticles`
+  （⚠️ 需 L1 同步 HTTP，本机 curl 下载器不稳）；**B** 内核加「RSS 列表 0 条时回落 `ctx.webRenderer`
+  渲染一次再解析」（通用但改动面大）。**待用户选 A/B**。

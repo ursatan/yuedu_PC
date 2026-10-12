@@ -897,3 +897,29 @@ query 歧义）。
   新列表里的旧 cur、再取首条。
 - **锁**：html-live-bridge **14/14**（切线路=清空重载 · 内嵌播放页无集列表时 iframe 兜底 ·
   切集跟随改替换语义）。
+
+---
+
+## AF. 2026-10-11 ~ 10-12（RSS 闭环 · 登录/闸页 · 导入层叠 · Lofter 归零）
+
+> 逐日过程见 `../logs/agent-changelog-2026-10-11*.md` 与 `-10-12*.md`。提交号「见 logs」= 原文在该 changelog。
+
+| 编号 | 一句话 | 提交号 | 回到主线 |
+|---|---|---|---|
+| **`#399`** | **RSS 阅读模式**：卡片直达正文（`readFirstDirect`）、关闭/返回整关回列表（`closeTopLayer`）+ 正文页按订阅源**精简工具栏**（只留「刷新正文」，无目录/更多/按钮显示设置） | 见 logs | `#335`/`#356` |
+| **`#400`** | `hexDecodeToString` 判据统一（worker 静默→抛错） | 见 logs | `#408` |
+| **`#401`/`#402`** | 嗅探上限 60→999 · 移除阅读器浮动进度条 | 见 logs | `#383` |
+| **`#403`** | `{{@@rule}}` 被当 JS 求值 ⇒ 模板串内 `##` 截断脚本（秀人集v26）；修：对齐上游 `isRule` 分流 | 见 logs | `#247` |
+| **`#404`** | **RSS 启动页**（`startHtml`）：引擎 `start` 动作 + `hasStartPage` + 发现页 iframe + `java` 桥（`open('sort')`/base64/toast） | 见 logs | `#335` |
+| **`#405`** | 咚漫发现页：卡片无封面/塌缩 + 分类加载全量(2425)不分页；③全量属站点侧（需 WebView），用户 10-12 确认目录/正文正常 | 见 logs | `#335` |
+| **`#406`** | 快看漫画目录 **0 章** ⇒ 内核修复：规则桥 `java.getElements` 的 JSON 列表跨 worker 边界丢形状（L1=176 / worker=0）；源侧 `chapterList` 需以 `result;` 结尾 | `67626b0` | `#380` |
+| **`#407`** | 漫神/永远漫画(优) 正文只有一章 ⇒ 源侧修（boodo `POST /api/comic/read/pics` 分页），只出占位图时回落原规则 | 见 logs | `#347` |
+| **`#408`** | 18AV WebView 型 RSS 收尾：`data:;base64,…` 分类 URL（URL 选项 `type` ⇒ 字节 hex）+ `ruleContent` 整页 JS 页桥 | 见 logs | `#404` |
+| **`#409`** | `StrResponse.headers()` 缺 okhttp 方法面（`values/get/names`）；语料 3 处/2 源 | `4d9e939` | `#387` |
+| **`#410`** | `cookie.setWebCookie` 未实现 ⇒ 静默兜底（违反铁律 4）；顺带 cookie 未知方法不再静默 | `ff3f41a` | `#387` |
+| **`#411`** | `java.importScript` 等四个 key 未实现 ⇒ 18AV `loginUi` 全空；修：core `selector/js-file.ts` + `parseLoginUiText` 走 GSON 宽松 ⇒ 真源 16 个字段 | `07681f5`/`0167c4f`/`44fc800` | `#387` |
+| **`D11`** | 闸页过闸选型 ⇒ 用户选 **C**（静默过闸优先、失败回落人工弹窗）；core `net/gate-pass.ts` 三出口 + 空 Cookie 不遮蔽 + 元素描述符判据 | `5c5ce51`/`be8ef2c`/`c50054c` | `#387` |
+| **`#412`** | 登录按钮 toast 不显示（只显「动作已执行」）⇒ `hub.login` 没建 `ctx.toastSink`（`engine-rss/env.ts` 的 `onToast` 只写该槽） | `80cadac` | `#399` |
+| **`#413`** | 链接唤起导入时源导入对话框被阅读浮层遮盖 ⇒ 两个导入对话框 mask `z-index` 90→**1400**、ToastHost→**1500** | `0ec4b3d` | `#343` |
+| **`#414`** | RSS 网页型订阅源（XH发布页/源仓库）点卡片落**书籍阅读页** ⇒ `openWeb` 未置 `rssArticle`（工具栏回落书籍版）；与 `readFirstDirect` 同置 | `a74522d` | `#399` |
+| **`#415`** | LOFTER 分类 `SELECTOR_MISS@parse` + 卡片无正文 ⇒ **两条内核缺陷**：① engine-rss `fetchText` 缺 Legado POST 默认 `Content-Type`（`domainPosts.api` 缺头 200 但 `data.list` 空；正文 `detail.api` 缺头空白）；② core `jsonGetStringList` 的 `||` 短路把「命中空串」当命中 ⇒ `ruleTitle` 长链不落到 `digest` ⇒ 逐条丢弃。真源端到端 6/6 分类出卡片、正文 46–50k 字 | `a74522d` | `#399` |
