@@ -104,12 +104,65 @@
 - 但 `data/sources/book-482/*.json` 已被改动（`#406` 由用户改、`#407` 由本批写入）⇒
   **必须重启 3000**（源在启动时加载）+ 刷新页面。
 
+## 第四十一批（同日追加）：`#406` **内核修复** —— 规则桥 JSON 列表跨 worker 边界丢形状（`67626b0`）
+
+### 为什么上一轮的源侧改法没生效（两次误判的纠正）
+1. 第一次：用户改的 `chapterList` **结尾是 `cache.delete('kkmh');`** ⇒ `<js>` 的返回值 = `true`
+   ⇒ `java.getElements` 得到 1 个布尔元素 ⇒ `$.title` 全空 ⇒ 0 章。（补 `result;` 后 core 探针 = 176 ✅）
+2. 第二次（补了 `result;` 仍 0 章）：**不是源的问题**。用 legado 引擎 + 真 HTTP 同一份源文件对照：
+   - **L1（无 worker 池）→ chapters = 176** ✅
+   - **真 worker 池（生产路径）→ chapters = 0** ❌
+   `YUEDU_DEBUG_DETAIL=1` 显示 worker 侧 `[toc] els=1`（L1 为 `els=176`），且那 1 个元素是
+   「第一个对象的 JSON 字符串」⇒ 定位到**跨 postMessage 那一步**。
+
+### 真因
+`makeRuleBridge` 的 `op='elements'` **一律**把元素 `describeRuleNode` 成
+`{outerHTML: JSON.stringify(x), …}`。对 Json 段的 JSON 对象列表是错的，两重后果：
+- ① 字段被塞进 `outerHTML` 的 JSON 串 ⇒ 两侧都取不到 `title`；
+- ② 描述符元素带**可枚举函数**（worker `mkList` 挂的 `html/text/attr/select…`）⇒ `structuredClone`
+  失败 ⇒ `__yueduSendable` 退化为 `String(v)`（元素 `toString` = outerHTML，逗号 join）
+  ⇒ 宿主 `getElements` **只拿到 1 个字符串** ⇒ `chapterName` 全空 ⇒ 目录 0 章。
+
+### 修法（对齐 L1，两侧逐字等价）
+- `rule-bridge.ts`：`op='elements'` 判定「元素全非 DOM 节点（无 `outerHTML`）」⇒ 回
+  `{kind:'values', list}`（**纯值下发**）。
+- `worker-pool.ts`：`getElements` 收到 `kind:'values'` ⇒ 原样给回 JSON 数组，
+  方法用 `__yueduAttachJsonMap` 挂（非枚举 ⇒ 可克隆），与 `java.getElement` 纯值分支同路。
+- `js.ts`：新增类型 `RuleBridgeValueList`。
+- ⚠️ 编辑 `worker-pool.ts` 时又踩「模板串内 `${`」：注释里写 `$.…[*]` 直接被当插值 ⇒ esbuild
+  `Expected ";" but found "$"`。**worker-pool 的注释里禁止出现 `${` 与反引号**。
+
+### 回归锁
+`java-rule-bridge.test.ts` 新增 `#406` 用例：断言**跨回宿主的那个值**仍是数组、条数与字段都对，
+并加 L1/worker 同形对偶。**旧锁 `#108` 只验了 worker 内部 `.size()`**，恰好漏掉「返回值形状」这一步
+—— 这就是它能一直绿着的原因（新锁的注释里写明了这一点）。
+
+### 验证
+core **667/667**（新锁 14/14）· `pnpm -r typecheck` 0 · engine-rss 100 · web 439 ·
+server 118/120（2 例环境/抖动：`login-window` 需真开 Chromium 调试端口（单跑必过）、
+`#208 同步` flaky（复跑过）—— 已各自单独复跑确认与本次改动无关）。
+bundle 已重打（补丁 **3/3**，含 `kind === 'values'` 新分支）⇒ **需重启 3000**。
+
+### 快看漫画：用户侧还需保证（源侧）
+`ruleToc.chapterList` 必须**以 `result;` 结尾**（`cache.delete` 不能放末尾）：
+
+```js
+<js>
+java.setContent(cache.get('kkmh'));
+result = java.getElements('$.data[0].comicList[*]');
+cache.delete('kkmh');
+result;
+</js>
+```
+
 ## 挂账
 
 - `#405③`（咚漫 `genre` 页服务端返回全站、按类过滤只对页面 JS 生效）
   —— 属「站点侧 / 需 WebView」范畴，维持挂账（`#405` 其余两项已结案）。
-- `#406`/`#407` 均已**源侧**解决并本地实测通过（见上）；`#406` 的原始定位
-  （`java.setContent(x)` 后裸 `$` 仍指旧内容）不再需要改求值内核 —— 用户已把源改成
-  `java.getElements(JSONPath 字符串)` 形态绕开 `$`。
-  ⚠️ 保留结论备查：上游 `AnalyzeRule.evalJS` 的 bindings **没有 `$`**（`AnalyzeRule.kt:896-915`），
-  所以在 `<js>` 里裸写 `$.data` 属源侧写法错误（上游同样是 ReferenceError）。
+- `#406`：**内核已修**（`67626b0`，见第四十一批）；`#407`：**源侧已修**（boodo 图片 API）。
+  ⚠️ 保留两条结论备查：
+  ① 上游 `AnalyzeRule.evalJS` 的 bindings **没有 `$`**（`AnalyzeRule.kt:896-915`）⇒ 在 `<js>` 里
+     裸写 `$.data` 属源侧写法错误（上游同样是 ReferenceError）；
+  ② `<js>` 的返回值 = **最后一条表达式** —— `cache.delete('kkmh');` 收尾会把返回值变成 `true`
+     （引擎侧症状就是「目录 0 章且**没有** tocError」：`parseChapters` 对 0 条返回 `undefined`，
+     `engine.ts:2937`；`chapters` 字段直接消失）。

@@ -96,7 +96,7 @@
 | **`#403`** | `{{@@rule}}` 被当 JS 求值 ⇒ 模板串内 `##` 截断脚本（秀人集v26）；修：对齐上游 `isRule` 分流 ⇒ getString | ✅ |
 | **`#404`** | **RSS 启动页**（`startHtml`）：引擎 `start` 动作 + `hasStartPage` + 发现页 iframe + `java` 桥（`open('sort')`/base64） | ✅ |
 | **`#405`** | 咚漫发现页：卡片**无封面/塌缩** + 分类加载**全量**(2425)不分页 + 其余分类「无内容」 | ✅ ①封面 ②分类 已修（`#405①②`）；③全量属站点侧（需 WebView）· 用户 10-12 确认目录/正文正常 |
-| **`#406`** | 快看漫画：目录 **0 章** | ✅ **源侧**已修（`java.getElements('$.data[*].comicList[*]')`）；本地真链路实测 **176 章**（旧裸 `$` 写法 = 0 章对照）· 需重启 3000 生效 |
+| **`#406`** | 快看漫画：目录 **0 章** | ✅ **内核修复**（`67626b0`）：规则桥 `java.getElements` 的 JSON 列表跨 worker 边界丢形状（L1=176 / worker=0 实证）；源侧另需 `chapterList` 以 `result;` 结尾 |
 | **`#407`** | 漫神 / 永远漫画(优)：正文**只有一章** + 加载**占位图** | ✅ **源侧**已修（boodo `POST /api/comic/read/pics` 分页）；漫神实测出真图 · 只出占位图时回落原规则 |
 | **`#408`** | **18AV WebView 型 RSS 收尾**：`data:;base64,…` 分类 URL 方案（URL 选项 `type` ⇒ 响应体字节 hex）+ `ruleContent` 整页 JS 页面桥（`importScriptAwait`/`playu`/`java.openVideoPlayer`） | ✅ 已落地（待真机复验） |
 
