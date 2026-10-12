@@ -25,6 +25,33 @@ function isNode(v: unknown): v is Node {
 }
 
 /**
+ * 本仓 `org.jsoup` 仿真的**元素描述符**（`{outerHTML, innerHTML, text, attrs}`，见
+ * `selector/jsoup-dom.ts`：L1 的 `makeElementList` / worker 的 `mkList` 都是这个形状）。
+ *
+ * ★ **为什么必须有它**（`D11` 实测，18AV）：这东西**语义上是元素**，但不是 DOM 节点（没有 `nodeType`）
+ * ⇒ 旧判据把它当「JSON 对象」⇒ `setContent(item)` 走 JSONPath 分支 ⇒ 逐条 `ruleTitle='.con a@text'`
+ * **恒空** ⇒ 24 条全被丢（title 空白即丢弃）⇒ **列表 0 条**（用户症状「分类下没有内容卡片」）。
+ * 真实形态：18AV `ruleArticles` 是 `<js>… webr.select('.posts>.post') </js>`，返回 24 个描述符；
+ * 页面里 `<div class="posts"><div class="post">` 结构明明是标准的。
+ *
+ * 判据**从严**：非 DOM 节点 + `outerHTML` 是非空字符串。JSON 数据里出现非空 `outerHTML` 字段的概率极低。
+ */
+function isElementDescriptor(v: unknown): boolean {
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    !isNode(v) &&
+    typeof (v as { outerHTML?: unknown }).outerHTML === 'string' &&
+    (v as { outerHTML: string }).outerHTML !== ''
+  );
+}
+
+/** 把元素描述符还原成真 DOM 节点（`outerHTML` 重新 parse，与 `asNodes` 的字符串分支同一语义） */
+function descriptorToNode(v: unknown): Element {
+  return parseHtml(String((v as { outerHTML: string }).outerHTML)).root;
+}
+
+/**
  * `#403` `{{}}` 占位符内容**是不是一条源规则**（而非 JS 表达式）。
  *
  * 逐字对齐上游 `AnalyzeRule.kt:837-842` 的 `isRule()`：
@@ -64,11 +91,11 @@ function isMakeUpRule(expr: string): boolean {
  */
 function isJsonValue(v: unknown): boolean {
   if (v == null) return false;
-  if (isNode(v)) return false;
+  if (isNode(v) || isElementDescriptor(v)) return false; // `D11`：jsoup 元素描述符是**元素**，不是 JSON
   // 字符串包装（bridgeDom / StrResponse）：**按原文判**，不能按 typeof 判
   if (v instanceof String) return isJsonText(String(v));
   // 元素数组不是 JSON（Legado：Elements.toString() = outerHTML，以 `<` 起头）
-  if (Array.isArray(v) && v.some((x) => isNode(x))) return false;
+  if (Array.isArray(v) && v.some((x) => isNode(x) || isElementDescriptor(x))) return false;
   if (typeof v === 'object') return true;
   if (typeof v === 'string') return isJsonText(v);
   return false;
@@ -108,8 +135,12 @@ function asNodes(v: unknown): Element[] {
     }
   }
   if (v == null) return [];
-  if (Array.isArray(v)) return v.filter((x) => isNode(x)) as Element[];
+  // `D11`：jsoup 元素描述符 → 真 DOM 节点（否则会被当 JSON 对象，CSS 规则恒空）
+  if (Array.isArray(v)) {
+    return v.map((x) => (isNode(x) ? (x as Element) : isElementDescriptor(x) ? descriptorToNode(x) : null)).filter((x): x is Element => x !== null);
+  }
   if (isNode(v)) return [v as Element];
+  if (isElementDescriptor(v)) return [descriptorToNode(v)];
   if (typeof v === 'string') {
     if (v.trim().startsWith('<') || /<[a-zA-Z]/.test(v)) {
       return [parseHtml(v).root];
