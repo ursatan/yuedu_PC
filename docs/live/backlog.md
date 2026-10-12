@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#430`**（`#308`~`#429` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 待拍板）。
+> **下一个可用号 = `#433`**（`#308`~`#432` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**）。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -78,15 +78,8 @@
 | **`#217`~`#398`**（除已单列者） | 本地书 · webdav · 判例 · `putConcurrent` · 双栈 DNS · jsoup 仿真 · 4xx 闸门 · jsLib 三形态 · 嗅探 dock · RSS 直达 · AGE Referer · 源变量 · `java.connect` · LIVE 整表 · AIA · proxy 4xx · RSS 登录三修 · 页内浏览器 · 解析云 · LIVE 桥替换 ⇒ **§L~§AL / §AG** | ✅ 原文见 done-index |
 | **`#399`**~**`#411`** + **`D11`** | RSS 阅读模式/启动页 · 18AV 登录页与闸页 · 快看目录 · StrResponse/cookie 桥 · 登录 toast · 导入层叠 · RSS 卡阅读页 · LOFTER 归零 | ✅ 全部结案 ⇒ 原文见 done-index **§AF** |
 | **`#412`**~**`#424`**（除单列者） | 登录 toast · 导入层叠 · RSS 卡阅读页 · LOFTER 归零（POST 默认头 + JSONPath `\|\|` 空串误短路）· 91视频 UA · 七猫 SPA（源侧 API+解密 / 内核渲染回落）· 18AV hex 通道与**打开即渲染** · 嗅探带源头 · `/proxy` 206 起点 · 媒体**流式** ⇒ **§AF** | ✅ 原文见 done-index |
-| **`#418`** | LOFTER 启动页 java 桥缺口（`startJs` 用 `java.ajax/openUrl/androidId/timeFormatUTC`）：垫片补 `ajax`(同步 XHR→`/api/proxy`)·`source.*`·`openUrl`·`androidId`；`/api/proxy` 加 **POST 半边**；`start` 下发源变量 | ✅ `9032a58` |
-| **`#425`** | 18AV 正文取不到 m3u8：站点 token→(随机进制 ⊕ 随机值)→base64→AES-CBC→`play.php`→m3u8；源侧 `jsLib` + `ruleContent` 重写直取（页面 `AV18_M3U8` 优先） | ✅ `9032a58` + 源侧 |
-| **`#419`~`#423`** | 18AV 正文 hex 通道（link 的 `@js:`+`type` 透传）· 嗅探带源头 · `/proxy` 206 起点 · 登录对话框**打开即渲染** | ✅ `76e4010`/`1b60b3d` |
-| **`#426`** | 18AV 启动页「勾了不生效、点击落分类」⇒ `toggle` 行该落 `chars[1]/chars[0]`（Legado 语义），本仓旧实现落 `'true'` ⇒ 源侧 `info['启动页']=='✅'` 恒假 ⇒ `startHtml` 空。新增 `utils/login-toggle.ts`；锁 5/5 | ✅ 见本批 commit |
-| **`#427`** | 18AV 同族源复用取 m3u8 补丁（luoyacheng）；幂等脚本（备份 `.bak6`）。⚠️ 该域当前 DNS 解析失败，未真机复验 | ✅ 源侧 |
-| **`#428`** | `D12`=**A** 落地：**按源**忽略 TLS 校验（core `allowInsecureTls` 单请求级 dispatcher / `SourceState` 唯一默认 false / hub 唯一接线点 / `/api/proxy` 两半边 / 源管理 `TLS` 列 + 二次确认）。真机：AGE `category` 出 10 条 | ✅ 见本批 commit |
-| **`#429`** | 站点逆向勘察沉淀：技能 `site-recon` + 工坊右侧「站点探查」工具 | ✅ 见本批 commit |
-| **`#430`** | **嗅探与源规则展示并行**（用户拍板）：删 `bodySelfPlaying`，`content` 提得到媒体就 `html + media` 并存（自带 hls.js/`<iframe>` 也同样浮现嗅探） | ✅ 见本批 commit |
-| **`#431`** | 91短视频：`cn1.91short.com` DNS 失效，可解析镜像一律 **502 域名白名单**；★ 白名单判据 = **TLS SNI**（`*.x-91short.com` 全拒，`www/apex/m/api` 过但 301→cn8 又落回被拒域）⇒ **纯站点侧** | ⏳ 需用户给 App 用的域 |
+| **`#418`**~**`#431`**（除单列者） | LOFTER 启动页 java 桥 · 18AV 取 m3u8 · 正文 hex 通道 · 嗅探带源头 · `/proxy` 206 起点 · 登录对话框打开即渲染 · 启动页 `toggle` · 18AV 同族复用 · AGE 按源 TLS · 站点勘察沉淀 · 嗅探并行 · 91短视频 ⇒ **§AF/§AM/§AN** | ✅ 原文见 done-index |
+| **`#432`** | LOFTER 分类 0 条（`广场/偏好推荐/综合/好粮榜`）：根因 = 源侧 **7 个 URL 缺 `deviceid` 头**（LOFTER 无此头即返回空列表，实测 0→10~20 条）⇒ 幂等补丁脚本**待授权落盘**；内核：**JSON 接口型 feed 不再回落渲染层**。另修 **91视频嗅探播放**（`unwrapPlayerUrl` 解「播放器页包裹直链」+ `/api/proxy` 按 `#EXTM3U` 实体判清单，**更正 `#431`：是反爬 Cookie 门，非 SNI 白名单**）· **阅读页滚动**（沙箱 iframe 滚轮转发桥 + 浮层打开锁背景滚动） | 见 logs | `#425`/`#431`/`#251` |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
@@ -113,6 +106,7 @@
 > ★ Trae 接手（10-10）：流程见 [handoff-trae](handoff-trae-2026-10-10.md)；编号纪律不变。
 → **10-11/12 Trae 批次**：`#399`~`#425` + `D11` 结案（⇒ done-index **§AF**）；`#418` LOFTER 启动页 java 桥 · `#425` 18AV 取 m3u8。改 core/engine/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
 → **10-12 第四十二批**：`#426`（启动页 toggle 落 chars）· `#427`（18AV 同族复用）· `#428`（AGE 证书=站点侧，挂 **`D12`**）· `#429`（技能 `site-recon` + 工坊「站点探查」）。改 web ⇒ **已重打 web dist + portable.exe**；源侧改 ⇒ 重启 3000。
+→ **10-13 第四十四批**（`#432`）：LOFTER 分类 0 条（源侧 7 处补 `deviceid`，脚本待授权）· 内核「JSON 接口型 feed 不回落渲染层」· 91视频嗅探（包裹直链解包 + 代理按实体判清单）· 阅读页滚动（iframe 滚轮桥 + 锁背景滚动）。改 core/engine/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
 
 ---
 

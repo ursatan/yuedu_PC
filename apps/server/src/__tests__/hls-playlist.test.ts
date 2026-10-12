@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { isHlsPlaylist, rewriteHlsPlaylist } from '../hls';
+import { isHlsPlaylist, looksLikeHlsBody, rewriteHlsPlaylist } from '../hls';
 
 const BASE = 'https://mdcmai4.test/api/v1/m3u8/proxy?path=jpg%2F2026%2Fx.m3u8';
 
@@ -58,4 +58,21 @@ test('识别：pathname 里没有 m3u8、只有 query 带（麻豆形态）也�
   assert.equal(isHlsPlaylist('application/octet-stream', 'https://mdcmai4.test/api/v1/m3u8/proxy?path=x.m3u8'), true);
   assert.equal(isHlsPlaylist('application/vnd.apple.mpegurl', 'https://x.test/whatever'), true);
   assert.equal(isHlsPlaylist('image/png', 'https://x.test/a.png'), false);
+});
+
+/**
+ * `#432` 实体判据：URL 含 `.m3u8` **不等于**实体是播放列表。
+ *
+ * 91视频（2026-10-13 实测）：正文页里播放器 iframe 的地址是
+ * `…/t2player.html?url=https://…/xxx.m3u8` —— `isHlsPlaylist` 粗筛命中，旧实现把
+ * 这个 **HTML 页**逐行当分片地址改写（`https://host/%3Chtml%3E…`）并以
+ * `application/vnd.apple.mpegurl` 回传 ⇒ hls.js `manifestParsingError`。
+ * 现在重写前必须过 `looksLikeHlsBody`，不通过就原样回传（type 也不改）。
+ */
+test('实体判据：真清单通过（含 BOM/前导空行），HTML 播放器页不通过', () => {
+  assert.equal(looksLikeHlsBody('#EXTM3U\n#EXTINF:4.1,\nseg0.ts\n'), true);
+  assert.equal(looksLikeHlsBody('\uFEFF\n\n#EXTM3U\n'), true, 'BOM + 前导空行也算');
+  assert.equal(looksLikeHlsBody('<!doctype html><html><head><title>t2player</title>'), false);
+  assert.equal(looksLikeHlsBody('  \n<html>'), false);
+  assert.equal(looksLikeHlsBody(''), false);
 });

@@ -119,6 +119,52 @@ export function unescapeJsUrl(s: string): string {
 }
 
 /**
+ * `#432` **「播放器页包裹直链」的解包**（`…/t2player.html?url=https://…/x.m3u8`）。
+ *
+ * ## 缺陷（91视频实测，2026-10-13）
+ * 页面脚本写的是**播放器页**的地址，真 m3u8 在 `?url=` 参数里：
+ * ```js
+ * ifa.src = "https://ha2.dd.frcfwb.cn/t2player.html?url=https://ehapp2.dd.frcfwb.cn/cshort/xxx.m3u8"
+ * ```
+ * 旧实现只按「值里含 `.m3u8`」过审 ⇒ 候选[0] = **那个 HTML 播放器页**
+ * ⇒ ① 喂给 hls.js 必然 `manifestParsingError`；② 经 `/api/proxy` 还会因 URL 含
+ * `.m3u8` 被当播放列表逐行改写（连 HTML 一起改坏）。
+ *
+ * ## 判据
+ * **入口必须自身是「网页」**：路径（去掉 query/hash 后）以 `.html/.htm/.php/.asp/.aspx/.jsp/.shtml`
+ * 结尾 —— 一个 `.html` 地址**不可能是**媒体流/清单，它只可能是播放器页。
+ * 再看值里带**直链参数**（`url`/`src`/`u`/`video`/`m3u8`/`path`/`play`/`playurl`/`file`）
+ * 且参数内解出来**确实像媒体**（`MEDIA_EXT_RE` 或 `/m3u8|hls|.mp4|/video/`）⇒ 返回内层地址。
+ * 否则返回 `null`（调用方保留原值，行为同前）。
+ *
+ * ⚠️ **为什么必须限制「入口是网页」**：AGE 动漫的解析页形如
+ * `https://jx.xxx:8443/m3u8/?url=https://s.x.com/a/index.m3u8` —— 它**故意**要作为嗅探候选下发
+ * （前端经 `#394` `/api/media-resolve` 做二级解析，那里可能还要补 Referer/签名），
+ * 路径不是网页扩展名 ⇒ 本函数**不碰它**（`#430` 的产品口径保持不动）。
+ *
+ * ⚠️ 只看**第一个**命中的直链参数（多参数时应是最外层那个）。
+ */
+const WEB_PAGE_EXT_RE = /\.(?:html?|php|asp|aspx|jsp|shtml)$/i;
+const EMBED_PARAM_RE = /[?&](?:url|src|u|video|m3u8|path|play|playurl|file)=([^&\s"'<>\\]+)/i;
+export function unwrapPlayerUrl(u0: string): string | null {
+  const u = unescapeJsUrl(u0);
+  const path = u.split(/[?#]/)[0] ?? '';
+  if (!WEB_PAGE_EXT_RE.test(path)) return null;
+  const m = EMBED_PARAM_RE.exec(u);
+  if (!m) return null;
+  let inner = m[1] ?? '';
+  try {
+    inner = decodeURIComponent(inner);
+  } catch {
+    /* 百分号序列不合法：保持原样 */
+  }
+  inner = inner.trim();
+  if (!/^https?:\/\//i.test(inner)) return null;
+  if (!MEDIA_EXT_RE.test(inner) && !/\/m3u8|hls|\.mp4|\/video\//i.test(inner)) return null;
+  return inner;
+}
+
+/**
  * 媒体直链候选收集（**按可信度排序**）—— 「直链兜底提取」的核心。
  *
  * ## 为什么需要它
@@ -160,7 +206,10 @@ export function collectMediaCandidates(raw: string, literal?: string): string[] 
   for (const m of raw.matchAll(MEDIA_KEY_RE)) {
     const v = m[2] ?? '';
     if (/\.(m?js|css)([?#]|$)/i.test(v.replace(/\\/g, ''))) continue;
-    if (MEDIA_EXT_RE.test(v.replace(/\\/g, '')) || /\/m3u8|hls|\.mp4|\/video\//i.test(v)) push(v);
+    if (MEDIA_EXT_RE.test(v.replace(/\\/g, '')) || /\/m3u8|hls|\.mp4|\/video\//i.test(v)) {
+      // `#432`：值是「播放器页 URL 包着真直链」时，取**内层直链**（否则拿到的是 HTML 页）
+      push(unwrapPlayerUrl(v) ?? v);
+    }
   }
 
   // ③ 规则字面量（调用方明确告知「规则本身就是 URL」）
@@ -169,7 +218,8 @@ export function collectMediaCandidates(raw: string, literal?: string): string[] 
   // ④ 裸的媒体扩展名 URL —— 含 query 里的 `.m3u8`（麻豆 `/api/v1/m3u8/proxy?path=x.m3u8`）
   for (const m of raw.matchAll(/https?:\/\/[^\s"'<>\\]+/gi)) {
     const u = m[0];
-    if (MEDIA_EXT_RE.test(u)) push(u);
+    // `#432`：同 ② —— 裸扫到的也常是「播放器页包直链」，解出内层（无内层则原样）
+    if (MEDIA_EXT_RE.test(u)) push(unwrapPlayerUrl(u) ?? u);
   }
 
   // ⑤ 最后兜底：任意绝对 URL（保持历史行为；只在上面都没命中时才轮到它）

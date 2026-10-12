@@ -1085,6 +1085,7 @@ function onReaderJavaMessage(msg: { m?: unknown; args?: unknown[]; id?: unknown 
 function onHtmlFrameMessage(e: MessageEvent): void {
   const d = e.data as {
     yueduHtmlH?: number;
+    yueduWheel?: number;
     yueduNav?: { url?: string; kind?: string };
     yueduLiveMedia?: unknown;
     yueduLayer?: unknown;
@@ -1094,6 +1095,17 @@ function onHtmlFrameMessage(e: MessageEvent): void {
   if (d?.yueduReaderJava) onReaderJavaMessage(d.yueduReaderJava);
   const h = d?.yueduHtmlH;
   if (typeof h === 'number' && h > 0) htmlFrameH.value = Math.max(240, Math.min(20000, Math.ceil(h)));
+  /**
+   * `#432` **沙箱 iframe 的滚轮转发**（见 `utils/html-shell.ts` 的 `buildWheelBridge`）。
+   *
+   * 不透明 origin 的 iframe 是独立文档 ⇒ iframe 自己滚不动时，滚轮**不会**链到外层
+   * `.se-body`（滚动链不跨文档边界）⇒ 用户「鼠标放正文上滚不动」。
+   * 桥已在子文档侧做过「目标链上有没有可滚祖先」的判定（有则不转发），这里只负责滚。
+   * ⚠️ 分页模式（`isPaged`）横向翻页，纵向不是滚动语义 ⇒ 不接。
+   * ⚠️ 用 `scrollBy` 而非 `scrollTop +=`：与 `scroll-behavior: smooth` 等既有设置一致。
+   */
+  const wh = d?.yueduWheel;
+  if (typeof wh === 'number' && wh && !isPaged.value) pageBodyEl.value?.scrollBy({ top: wh });
   // `#336` 壳层导航桥报上来的跳转（链接点击 / window.open）—— 一律留在页内
   const nav = d?.yueduNav;
   if (nav?.url) {
@@ -2838,8 +2850,44 @@ function toggleReplace(): void {
  *
  * 与 `#218` 那次同源的坑：那里是「关浮层走 `reset()`，`r.open` 仍为 true」，这里是反过来的。
  */
+
+/**
+ * `#432` **阅读浮层打开时锁住背后页面的滚动**。
+ *
+ * ## 缺陷（用户 2026-10-13 实测截图：右缘**两条并排滚动条**、互相「乱跳」）
+ * `.se-mask` 是 `position:fixed; inset:0` 的遮罩，但它**不阻止背后那个长页面**
+ * （书源/分类列表）继续持有**窗口滚动条** ⇒ 视觉上「界面滚动条 + 阅读页滚动条」并排两条；
+ * 且滚轮在正文滚到头之后会**链到背后的页面**把它滚走 ⇒ 观感就是「乱跳 / 无法滚动」。
+ * （`.se-panel` 宽 `min(920px,100%)`，窄窗口下几乎贴满 ⇒ 与窗口滚动条只差几个像素，看得很清楚。）
+ *
+ * ## 处置
+ * 打开时把 `documentElement` / `body` 的 `overflow` **记下原值**再置 `hidden`；
+ * 关闭（或组件卸载）时**还原原值**。
+ * ⚠️ 必须存原值（不能写死回 `''`）—— 其它地方可能已经设过 `overflow`。
+ */
+let savedDocOverflow: { html: string; body: string } | null = null;
+function lockBodyScroll(): void {
+  if (savedDocOverflow) return;
+  savedDocOverflow = {
+    html: document.documentElement.style.overflow,
+    body: document.body.style.overflow,
+  };
+  document.documentElement.style.overflow = 'hidden';
+  document.body.style.overflow = 'hidden';
+}
+function releaseBodyScrollLock(): void {
+  if (!savedDocOverflow) return;
+  document.documentElement.style.overflow = savedDocOverflow.html;
+  document.body.style.overflow = savedDocOverflow.body;
+  savedDocOverflow = null;
+}
+
 watch(() => r.open, (v) => {
-  if (v) return;
+  if (v) {
+    lockBodyScroll();
+    return;
+  }
+  releaseBodyScrollLock();
   moreOpen.value = false;
   toolSettingsOpen.value = false;
   // `#256`：高亮那三个浮层同属「跨关开保留」的 ref 状态 ⇒ 一起收（否则重开时凭空冒出来）
@@ -2993,6 +3041,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   // ★ `#144`：离开阅读 = 结算时长并停表
   r.endReadSession();
+  // `#432`：组件卸载也要解锁背景滚动（否则整站从此滚不动）
+  releaseBodyScrollLock();
   if (tipClockTimer) window.clearInterval(tipClockTimer);
   if (turningTimer) window.clearTimeout(turningTimer);
   pageRO?.disconnect();

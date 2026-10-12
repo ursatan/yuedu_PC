@@ -16,6 +16,7 @@ import {
   toMedia,
   parseMediaCandidate,
   unescapeJsUrl,
+  unwrapPlayerUrl,
   bodyUsesHls,
   bodyHasHlsLib,
 } from '../content/media-extract';
@@ -94,3 +95,51 @@ test('#352 bodyHasHlsLib：自带 <script src=…hls…> 才算', () => {
 
 // `#430`：`bodySelfPlaying` 已删除（用户拍板「嗅探与源规则展示并行」⇒ 不再有嗅探门控）。
 // `bodyUsesHls` / `bodyHasHlsLib` 仍在用（壳层按需注入 hls.js），上面两条锁保留。
+
+// ===================== `#432` 「播放器页包裹直链」（91视频实证） =====================
+
+/**
+ * 91视频（2026-10-13 实测）：正文把**播放器页**当播放地址，真 m3u8 在 `?url=` 参数里：
+ * ```js
+ * ifa.src = "https://ha2.dd.frcfwb.cn/t2player.html?url=https://ehapp2.dd.frcfwb.cn/cshort/xxx.m3u8"
+ * ```
+ * 旧实现只按「值里含 `.m3u8`」过审 ⇒ 候选[0] = 那个 **HTML 播放器页** ⇒ hls.js
+ * `manifestParsingError`（且经 `/api/proxy` 还会被当播放列表改坏）。现在必须解出内层直链。
+ */
+test('#432 播放器页包裹直链：候选取 ?url= 内的真 m3u8，不得含 t2player.html', () => {
+  const html =
+    '<script>var ifa=document.createElement("iframe");' +
+    'ifa.src="https://ha2.dd.frcfwb.cn/t2player.html?url=https://ehapp2.dd.frcfwb.cn/cshort/WeNysCBVtCY.m3u8";' +
+    'document.body.appendChild(ifa);</script>';
+  const cands = collectMediaCandidates(html);
+  assert.equal(
+    cands[0],
+    'https://ehapp2.dd.frcfwb.cn/cshort/WeNysCBVtCY.m3u8',
+    `候选[0] 必须是真直链，实得 ${JSON.stringify(cands)}`,
+  );
+  assert.ok(!cands.some((c) => c.includes('t2player.html')), '不得把播放器页当候选');
+  const m = mediaFromRaw(html, 'https://cn8.x-91short.com/v/1.html');
+  assert.equal(m?.url, 'https://ehapp2.dd.frcfwb.cn/cshort/WeNysCBVtCY.m3u8');
+  assert.equal(m?.format, 'm3u8');
+});
+
+test('#432 百分号编码的 ?url= 同样能解出内层直链', () => {
+  assert.equal(
+    unwrapPlayerUrl('https://p.test/player.html?url=https%3A%2F%2Fcdn.test%2Fv%2Fx.m3u8'),
+    'https://cdn.test/v/x.m3u8',
+  );
+});
+
+test('#432 不带直链参数时不解包（普通带参 URL 原样保留，不误伤）', () => {
+  assert.equal(unwrapPlayerUrl('https://cdn.test/v/x.m3u8?t=1'), null);
+  assert.equal(unwrapPlayerUrl('https://cdn.test/v/a.mp4'), null);
+  // 参数里不是媒体验证也不解（避免把 ?url= 指向的详情页当直链）
+  assert.equal(unwrapPlayerUrl('https://p.test/player.html?url=https://site.test/post/1.html'), null);
+});
+
+test('#432 非网页入口的解析页**不碰**（AGE 动漫口径：前端负责二级解析）', () => {
+  // AGE 的 jx 解析页：路径不是网页扩展名 ⇒ 必须原样保留（`#430` 的产品口径）
+  assert.equal(unwrapPlayerUrl('https://jx.ejtsyc.com:8443/m3u8/?url=https://s.x.com/a/index.m3u8'), null);
+  const html = '<iframe id="ageplayer" src="https://jx.ejtsyc.com:8443/m3u8/?url=https://s.x.com/a/index.m3u8"></iframe>';
+  assert.equal(collectMediaCandidates(html)[0], 'https://jx.ejtsyc.com:8443/m3u8/?url=https://s.x.com/a/index.m3u8');
+});

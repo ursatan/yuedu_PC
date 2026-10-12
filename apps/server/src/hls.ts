@@ -18,6 +18,25 @@ export function isHlsPlaylist(type: string, url: string): boolean {
 }
 
 /**
+ * `#432` **实体判据**：这段文本是不是**真的**播放列表。
+ *
+ * 合法 m3u8 必须以 `#EXTM3U` 起头（允许 BOM 与前导空行）。
+ *
+ * ## 为什么必须与 `isHlsPlaylist` 分开（而不是合并）
+ * `isHlsPlaylist` 是**只看 URL/type 的粗筛**（URL 判定必须含 query —— 麻豆的
+ * `/api/v1/m3u8/proxy?path=x.m3u8` pathname 里没有 m3u8）。但 URL 里含 `.m3u8`
+ * **不代表实体是播放列表**：实测（91视频，2026-10-13）页面把**播放器页**写上
+ * `ifa.src="https://ha2.dd.frcfwb.cn/t2player.html?url=https://…/xxx.m3u8"`
+ * —— 这条 URL 含 `.m3u8` 于是被判成清单，HTML 被逐行当分片地址改写
+ * （`https://ha2.dd.frcfwb.cn/%3Chtml%3E…`）并以 `application/vnd.apple.mpegurl` 回传
+ * ⇒ hls.js `manifestParsingError`（用户症状），且**连原样的 HTML 都没给回去**。
+ * ⇒ 重写前必须用**实体**再确认一次；不是清单就**原样回传**（type 也不改）。
+ */
+export function looksLikeHlsBody(text: string): boolean {
+  return /^\uFEFF?\s*#EXTM3U/.test(text);
+}
+
+/**
  * 把播放列表里的**相对地址改写成绝对地址**（基于上游 URL）。
  *
  * 为什么必须做（2026-09-25，播放器改造的一部分）：

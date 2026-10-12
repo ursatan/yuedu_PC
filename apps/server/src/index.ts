@@ -57,7 +57,7 @@ import { SourceOverlay } from './source-overlay';
 import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStartPage } from './source-caps';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
 import { resolveWebDist, staticCacheControl } from './web-dist';
-import { isHlsPlaylist, rewriteHlsPlaylist } from './hls';
+import { isHlsPlaylist, looksLikeHlsBody, rewriteHlsPlaylist } from './hls';
 // `#394` 解析云二级解析（jx 播放页 → 可播直链）—— 可测模块，index 只做接线
 import { resolveMediaPage } from './media-resolve';
 import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
@@ -3205,12 +3205,22 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
      * 关掉后才能验证「客户端自带重写后，服务端不重写也能播」这条兜底是否真的有效。
      */
     if (!partial && process.env['YUEDU_HLS_REWRITE'] !== '0' && isHlsPlaylist(type, raw)) {
-      try {
-        buf = Buffer.from(rewriteHlsPlaylist(buf.toString('utf8'), raw), 'utf8');
-      } catch {
-        /* 重写失败 → 回传原列表（相对地址能不能用取决于 hls.js，但至少不阻断） */
+      /**
+       * `#432` **实体确认**：URL/type 只是粗筛（91视频的播放器页 `t2player.html?url=…m3u8`
+       * 也含 `.m3u8`）。不是真播放列表（不以 `#EXTM3U` 起头）就**原样回传** —— 既不重写、
+       * 也不改 `content-type`（否则 HTML 会被当清单糟蹋成 `…%3Chtml%3E…` 并以
+       * `application/vnd.apple.mpegurl` 回传 ⇒ hls.js `manifestParsingError`）。
+       * 见 `hls.ts` 的 `looksLikeHlsBody`（同文件，判据唯一处）。
+       */
+      const text = buf.toString('utf8');
+      if (looksLikeHlsBody(text)) {
+        try {
+          buf = Buffer.from(rewriteHlsPlaylist(text, raw), 'utf8');
+        } catch {
+          /* 重写失败 → 回传原列表（相对地址能不能用取决于 hls.js，但至少不阻断） */
+        }
+        type = 'application/vnd.apple.mpegurl';
       }
-      type = 'application/vnd.apple.mpegurl';
     }
     reply.header('content-type', type);
     reply.header('cache-control', 'public, max-age=3600');

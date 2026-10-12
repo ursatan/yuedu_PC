@@ -856,7 +856,51 @@ export function buildLayerViewportBridge(): string {
 
 /** 高度回报脚本（`#308`：iframe 不会自己撑高） */
 const REPORT =
-  "<script>(function(){function p(){try{parent.postMessage({yueduHtmlH:document.documentElement.scrollHeight},'*');}catch(e){}}window.addEventListener('load',p);setInterval(p,800);document.addEventListener('DOMContentLoaded',p);})();<\/script>";
+  "<script>(function(){function m(){try{var d=document.documentElement,b=document.body;return Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0);}catch(e){return 0;}}function p(){try{var h=m();if(h>0)parent.postMessage({yueduHtmlH:h},'*');}catch(e){}}window.addEventListener('load',p);window.addEventListener('resize',p);document.addEventListener('DOMContentLoaded',p);setInterval(p,800);})();<\/script>";
+
+/**
+ * `#432` **滚轮转发桥**（沙箱 iframe → 父页滚 `.se-body`）。
+ *
+ * ## 缺陷（用户 2026-10-13 实测）
+ * 正文 iframe 是 `sandbox="allow-scripts"`（**无** `allow-same-origin`）⇒ 它是不透明 origin 的
+ * **独立文档**。滚轮事件投递给 iframe 自己的文档；而「滚动链（scroll chaining）」**不跨文档边界**
+ * ⇒ iframe 自己没得滚时，外层 `.se-body` 收不到滚轮 ⇒ 用户「鼠标放在正文上滚不动，
+ * 必须放到正文与外层滚动条之间的窄带（`.se-body` 的 16px 内边距）才滚得动」。
+ *
+ * ## 处置
+ * 在 iframe 文档里监听 `wheel`（**非 passive**，才能 `preventDefault`）：
+ *  · 先按标准滚动链语义判断「事件目标那条链上有没有能滚的祖先」——有则**不介入**
+ *    （交给浏览器原生滚：视频页/播放列表这类自带内层滚动条的页面不能被我们抢走）；
+ *  · 都没有 ⇒ `postMessage({yueduWheel: dy})` 交父页滚 `.se-body`，并 `preventDefault()`
+ *    （避免同一次滚轮被「父页 + 浏览器默认」双重消费）。
+ *
+ * `deltaMode` 归一（`1`=行 / `2`=页 ⇒ 换算成像素），否则 Firefox 这类浏览器会「滚一点点就到底」。
+ * ⚠️ 生成的脚本文本里不能出现反引号（srcdoc 拼接纪律）。
+ */
+function buildWheelBridge(): string {
+  return [
+    '(function(){',
+    'function canScroll(el,dy){try{',
+    'if(!el||el.nodeType!==1)return false;',
+    'var oy=getComputedStyle(el).overflowY;',
+    'if(!(oy==="auto"||oy==="scroll"||oy==="overlay"))return false;',
+    'if(dy>0)return el.scrollHeight-el.clientHeight-el.scrollTop>1;',
+    'return el.scrollTop>1;',
+    '}catch(e){return false;}}',
+    'window.addEventListener("wheel",function(e){',
+    'try{',
+    'var dy=e.deltaY||0;if(!dy)return;',
+    'var md=e.deltaMode||0;',
+    'if(md===1)dy=dy*16;else if(md===2)dy=dy*(window.innerHeight||600);',
+    'var t=e.target;',
+    'while(t&&t.nodeType===1){if(canScroll(t,dy))return;if(t===document.documentElement)break;t=t.parentNode;}',
+    "parent.postMessage({yueduWheel:dy},'*');",
+    'e.preventDefault();',
+    '}catch(err){}',
+    '},{passive:false});',
+    '})();',
+  ].join('');
+}
 
 /**
  * `#377①` 站点浮层（layui `layer.open` 等）的**视口内定位**基础样式。
@@ -947,13 +991,15 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   const NAV = '<script>' + buildNavBridge() + '<\/script>';
   // `#377①` 视口居中桥：**无条件注入**（浮层定位与 origin/媒体都无关）
   const LAYERVP = '<script>' + buildLayerViewportBridge() + '<\/script>';
+  // `#432` 滚轮转发桥：**无条件注入**（不透明 origin 的 iframe 里滚轮滚不动外层 `.se-body`）
+  const WHEEL = '<script>' + buildWheelBridge() + '<\/script>';
   // `#376` LIVE 媒体观察桥：**无条件注入**（只依赖 parent.postMessage；观察不到媒体
   // 就不发报文）。判据 source 来自 core media-shape 唯一实现（见 buildLiveMediaBridge 注释）。
   const LIVE = '<script>' + buildLiveMediaBridge(MEDIA_EXT_RE.source, MEDIA_HINT_RE.source) + '<\/script>';
   // hls.js：正文脚本调用 Hls API 但没自带库 ⇒ 注入静态资产（绝对地址，理由见文件头）
   const hlsUrl = opts.hlsAssetUrl ?? '';
   const HLS = origin && hlsUrl && bodyUsesHls(raw) && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
-  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + LAYERVP + LIVE + HLS + RES + NET + RDR + (opts.extraHead ?? '');
+  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + LAYERVP + WHEEL + LIVE + HLS + RES + NET + RDR + (opts.extraHead ?? '');
   const tailInject = (opts.extraBody ?? '') + REPORT;
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后

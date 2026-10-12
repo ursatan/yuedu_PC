@@ -490,8 +490,25 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
        *
        * ★ 只在「已经失败」时触发（当前行为是直接抛 `SELECTOR_MISS`）⇒ **零回归**：
        *   能出结果的源一行都不会多跑。渲染是**可选增强**，失败只留痕、不改变错误语义。
+       *
+       * ★★ `#432` **接口型 feed（响应体是 JSON）不做渲染层回落**。
+       *
+       * 依据（LOFTER 实测 2026-10-13）：这类"feed"其实是**站点 JSON 接口**
+       * （`/recommend/…json`、`/newsearch/…json`、`/newapi/tagPosts.json`…），
+       * 「列表 0 条」的真因在**站点侧**（缺必需请求头 / 未登录 / 站点已下线该榜），
+       * 与「页面是不是 SPA」无关。此时去 `webRenderer` 渲染一个 **JSON 端点**：
+       *   · 无头浏览器只会把 JSON 当纯文本渲染（或直接失败），渲染页 ~196 字；
+       *   · 用户看到的是「渲染层回落已尝试（渲染后仍是 0 条，渲染页 196 字 —— 站点可能对
+       *     无头浏览器另有拦截）」—— **归因指向完全错误的方向**（它根本不是网页）；
+       *   · 且白等一次真实浏览器渲染（桌面端要起 Chromium）。
+       * ⇒ 判据＝响应体首个非空白字符是 `{` / `[`（与 `core` 的 `isJsonText` 同一口径，
+       *   但这里只看**开头**：接口可能返回被截断/带 BOM 的 JSON）。命中则跳过回落并
+       *   在 `SELECTOR_MISS` 的 message 里写明「接口型 feed」。
        */
-      if (!parsed.articles.length && ctx.webRenderer && /^https?:\/\//i.test(feed.url)) {
+      const bodyLooksJson = /^[\s\uFEFF]*[[{]/.test(body);
+      if (!parsed.articles.length && bodyLooksJson) {
+        renderNote = '响应体是 JSON（接口型 feed）⇒ 跳过渲染层回落（渲染 JSON 端点无意义）';
+      } else if (!parsed.articles.length && ctx.webRenderer && /^https?:\/\//i.test(feed.url)) {
         renderNote = '渲染层回落已尝试';
         try {
           const rendered = await ctx.webRenderer(feed.url, {
