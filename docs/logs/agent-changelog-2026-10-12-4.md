@@ -84,3 +84,57 @@
 - **`#418`** LOFTER 启动页 java 桥（`java.ajax` 是同步语义 ⇒ 需离线 RPC 设计）；
 - 若 91视频 复测仍不通 ⇒ 需用户给可用镜像域（`cn1` 本机解析不出）；
 - 代理 `#420` 的**流式化**（去 32MB 缓冲上限）留作后续。`#405③` 咚漫 genre 页（站点侧/需 WebView）维持挂账。
+
+---
+
+# 第四十九批（同日追加）：媒体流式（`#424`）+ 七猫封面/正文（`#417` 补全）+ 18AV 取流定位（`#425`）
+
+> 用户复测三条「仍未修好」：七猫封面/正文 · 18AV 无视频 · 逆次元嗅探仍报 32MB 截断
+> （并直接质询「媒体，流式？边加载边播放？页面内自己就能播，为什么嗅探反而不能？」）。
+
+## `#424` 音视频 `/api/proxy` 改**流式**（`a53856b`）
+
+- **用户质询的答案**：页面内 `<video>` 不经本代理（或其播放器自己按 Range 续取），而嗅探走的
+  `/api/proxy` 是「一次性 arraybuffer 全量」+ 体积护栏（`YUEDU_NET_MAX_BODY_MB`×4 = **32MB**）
+  ⇒ 大 mp4 被**静默截断**（cmd: `[net-guard] 响应体超过上限 32MB，已截断`）⇒ 播不了。
+  **#420 只改对了 content-range 的起点，没解决「缓冲式」这个根**。
+- **修**：core `HttpRequestOptions.responseType` 新增 `'stream'` —— 在 `readBodyLimited` **之前**返回
+  undici 的 web ReadableStream（**不缓冲**）；server `/api/proxy` 对**媒体扩展名**（不含 `.m3u8`）用
+  `Readable.fromWeb` 直接管道给客户端，透传 `content-type/content-length/content-range/accept-ranges`。
+  Referer 阶梯重试保留（错误状态先 `cancel()` 流再重试）。
+- **真机复验**：本地 60MB mp4 上游 + 临时实例 ⇒ 整段 **62914560 字节全量**（旧通路 32MB 截断）、
+  `accept-ranges=bytes`、`Range: bytes=1000000-1999999` → 206 + 正确 `content-range`；无截断日志。
+- **锁**：core `stream-media-424` **3/3**（流式全量 · arraybuffer **对照确实截断**（防空转）· 206 透传）。
+
+## `#417` 七猫高清 封面 + 正文（源侧，真机复验）
+
+- **封面**：`poster` 是 `.txt`，内容是「把 `/` 换成 `\`、且带换行的 `data:image/jpg;base64,…`」
+  （站点 JS 自己反转义）。修：`ruleImage` = `$.poster@js:java.ajax(String(result)).replace(/\\/g,'/').replace(/\s/g,'').replace('data:image/jpg','data:image/jpeg')`。
+  ★ **必须双段式**：单段 `@js:` 里 `result` 是 **item 对象**（`[object Object]`）而不是上一段结果 ——
+  实测第一版就踩了这个（`java.ajax('[object Object]')` 回站点首页 HTML，封面变成一串 HTML 文本）。
+  复验：封面 = `data:image/jpeg;base64,…`（20339 字）。
+- **正文**：补 `ruleContent` —— `java.ajax('/app/movie/getDetail?viewKey=…')`（经 java.ajax 拿到的是**密文**，
+  同 getList 的 AES 键/iv）→ 解密 → `data.sourceInfoListVO[0].playUrl` → 产出 `<video src="…">`。
+  复验：`media={url: …/index.m3u8, format: m3u8}`。
+- （两处都已写入 `data/imported-sources.json`，不入 git；备份 `.bak3`/`.bak4`。）
+
+## `#425` 18AV「抓取 m3u8 失败 srcurl=0」—— 定位完成，待重写源侧提取（挂账）
+
+- **hex 通道与页面抓取都正常**（探针：`uu=/zh/chinese_content/336505/JUR-710.html` · `surl=https://mjv006.com` ·
+  `java.ajax` 回来 **84370 字真页面** —— 说明过闸也通）。
+- **断点**：整页里**没有** `.m3u8` / `.mp4` / `player_aaaa`。真形态是**播放器 iframe**：
+  页面用 `mvarr[...]` 把 `id` 编成 `u` 分隔的字符码，再拼出
+  `//mjv006.com/js/player/play.php?numresolution=1080&lo=on&id=<混淆id>` —— 真正的 m3u8 在那个
+  `play.php` 页面里。源 jsLib 只有 `surl/rrcheck/gets/tkey`，**没有 `playu`** ⇒ 提取逻辑得重写
+  （按混淆 id 拼 `play.php` 再抓 → 或直接渲染该 iframe）。
+- **状态**：`#425` 挂账（源侧逆向一轮，或走 WebView 渲染）。
+
+## 提交 / 基线
+
+`a53856b`（#424 core+server 4 文件）。
+基线：core **695** · engine-rss **112** · engine-legado **236** · facade **76** · web **439** ·
+server **119/120**（`login-window` 那条需真 Chromium —— 单跑 **1/1 通过**，属环境抖动）。tsc 全 0。
+
+## 挂账
+
+- `#425` 18AV 取 m3u8（源侧重写）；`#418` LOFTER 启动页 java 桥；`#416` 91视频待用户复测（本机 node 侧仍白名单拦截）。

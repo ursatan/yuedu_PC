@@ -930,3 +930,5 @@ query 歧义）。
 | **`#421`** | 同 `#417B`（列表 0 条回落渲染层，零回归；失败原因并进 `SELECTOR_MISS` message） | `76e4010` | `#335` |
 | **`#422`** | 嗅探播不了（用户原话「嗅探没有带 header」）⇒ `player.openDirect` 把 `sourceId` 写死 `''` ⇒ `/api/proxy` 不带 `sid` ⇒ 不注入源 Referer/UA/Cookie（正文 iframe 的 NET 桥是带 sid 的 = 「正文能播、嗅探播不了」的分叉） | `76e4010` | `#374` |
 | **`#423`** | 18AV 登录界面「打开就是不渲染」⇒ 脚本型 `loginUi` 的行要**求值脚本**才有，而 `GET /login` 只回静态 `plan.fields`（空）。加 core 伪动作 `LOGIN_UI_RENDER_ACTION`（只渲染、不执行登录脚本，读接口零副作用），GET 用它填 `uiFields` ⇒ 真机 16 行 | `76e4010` | `#411` |
+| **`#424`** | 音视频 `/api/proxy` **缓冲式**（arraybuffer + 32MB 护栏）⇒ 大 mp4 被静默截断、嗅探播不了（用户质询「为什么页面内能播、嗅探不能」）。修：core 新增 `responseType:'stream'`（不缓冲）+ server 媒体管道 `Readable.fromWeb`；真机 60MB 全量、206 正确 | `a53856b` | `#420` |
+| **`#425`** | 18AV 正文取不到 m3u8（srcurl=0）⇒ 定位：hex/过闸/页面抓取**都正常**（84370 字真页面），断点是页面**没有** m3u8 —— 真形态是混淆 id 拼出的 `//…/js/player/play.php?...&id=<u 分隔字符码>` 播放器 iframe，源 jsLib 里没有 `playu` ⇒ 源侧提取需重写。**挂账待做** | — | `#419` |
