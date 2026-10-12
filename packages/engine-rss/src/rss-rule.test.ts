@@ -300,6 +300,56 @@ test('header：源级 JSON header 注入请求', async () => {
   assert.equal(log[0]!.headers['X-Token'], 'abc');
 });
 
+// ---------------------------------------------------------------------------
+// `#415` POST 默认 Content-Type（Legado `AnalyzeUrl.kt:286-289`，与 engine-legado 同一条）
+//
+// 真源取证（LOFTER `https://api.lofter.com/recommend/domainPosts.json`）：
+//   带 `Content-Type: application/x-www-form-urlencoded` ⇒ 200 且 `data.list` 9~10 条；
+//   不带（本引擎旧行为）⇒ 200 但 `data.list: []` ⇒ `SELECTOR_MISS@parse`（用户症状）。
+// ---------------------------------------------------------------------------
+
+test('#415 列表：POST 尾巴未声明 Content-Type ⇒ 补默认表单头（缺头站点静默返回空列表）', async () => {
+  const rule = compile({
+    sortUrl: 'https://api.test/domainPosts.json?product=x,{"method":"POST","body":"domainId=1&offset={{(page-1)*10}}"}',
+    ruleArticles: '.list li',
+    ruleTitle: 'a@title',
+  });
+  const log: Array<{ url: string; headers: Record<string, string> }> = [];
+  await new RssEngine().category(rule, { action: 'category', page: 1 }, makeCtx(makeHttp({ '/domainPosts': LIST_HTML }, log)));
+  assert.equal(log[0]!.headers['content-type'], 'application/x-www-form-urlencoded');
+});
+
+test('#415 正文：link 的 POST 尾巴同样补默认表单头（缺头站点卡片点开正文空白）', async () => {
+  const rule = compile({ ruleContent: '.content@html' });
+  const log: Array<{ url: string; headers: Record<string, string> }> = [];
+  const c = await new RssEngine().content(
+    rule,
+    { action: 'content', id: JSON.stringify({ title: '文章一', link: 'https://api.test/detail.api,{"method":"POST","body":"postid=1"}' }) },
+    makeCtx(makeHttp({ '/detail.api': ART1 }, log)),
+  );
+  assert.match(c.html ?? '', /正文第一段/, '正文必须真的取到（补头后 API 才给内容）');
+  assert.equal(log[0]!.headers['content-type'], 'application/x-www-form-urlencoded');
+});
+
+test('#415 对偶：JSON 体 ⇒ application/json；源已显式声明 ⇒ 原样不覆盖', async () => {
+  const jsonRule = compile({ sortUrl: 'https://api.test/x,{"method":"POST","body":"{\\"a\\":1}"}', ruleArticles: '.list li', ruleTitle: 'a@title' });
+  const log1: Array<{ url: string; headers: Record<string, string> }> = [];
+  await new RssEngine().category(jsonRule, { action: 'category', page: 1 }, makeCtx(makeHttp({ '/x': LIST_HTML }, log1)));
+  assert.equal(log1[0]!.headers['content-type'], 'application/json');
+
+  const explicit = compile({ sortUrl: 'https://api.test/y,{"method":"POST","headers":{"Content-Type":"text/plain"},"body":"a=1"}', ruleArticles: '.list li', ruleTitle: 'a@title' });
+  const log2: Array<{ url: string; headers: Record<string, string> }> = [];
+  await new RssEngine().category(explicit, { action: 'category', page: 1 }, makeCtx(makeHttp({ '/y': LIST_HTML }, log2)));
+  assert.equal(log2[0]!.headers['Content-Type'], 'text/plain', '源显式声明的头不得被默认值覆盖');
+});
+
+test('#415 对偶：GET（无 POST method）不补 content-type', async () => {
+  const rule = compile({ sortUrl: 'https://api.test/feed', ruleArticles: '.list li', ruleTitle: 'a@title' });
+  const log: Array<{ url: string; headers: Record<string, string> }> = [];
+  await new RssEngine().category(rule, { action: 'category', page: 1 }, makeCtx(makeHttp({ '/feed': LIST_HTML }, log)));
+  assert.equal(log[0]!.headers['content-type'], undefined);
+});
+
 test('category：payload 全量带 description（#322 —— content() 第一通路靠它），无 ruleDescription 的源为 null（对偶）', async () => {
   const jsonBody = JSON.stringify({
     list: [

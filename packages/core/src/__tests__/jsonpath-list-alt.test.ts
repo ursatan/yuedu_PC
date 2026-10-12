@@ -25,7 +25,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { jsonGetList } from '../selector/jsonpath';
+import { jsonGetList, jsonGetString, jsonGetStringList } from '../selector/jsonpath';
 import { createVariableStore } from '../store';
 
 const env = { variables: createVariableStore() } as never;
@@ -55,4 +55,40 @@ test('jsonGetList：`&&`/`%%` 组合不因本次收紧而改变（回归）', ()
   const doc = JSON.stringify({ a: [{ t: '1' }], b: [{ t: '2' }] });
   assert.equal(jsonGetList('$.a&&$.b', doc, env).length, 2, '&& 取并集');
   assert.equal(jsonGetList('$.a%%$.b', doc, env).length, 2, '%% 取交集（逐条交替）');
+});
+
+/* ---------------------------------------------------------------------------
+ * `#415` 字符串面同一条纪律：`||` 的短路判据是「首个**非空**备选」。
+ *
+ * 真源取证（LOFTER `ruleTitle`）：图集帖 `postView.title` 命中**空串**，
+ * 真正有正文的是后面的 `postView.digest`。旧实现把「命中空串」当命中并 break
+ * ⇒ title 恒空 ⇒ `parseRssByRule` 逐条丢弃 ⇒ `SELECTOR_MISS@parse · 0 条`。
+ * ------------------------------------------------------------------------- */
+
+test('#415 jsonGetString：`||` 前段命中**空串**时不是命中，必须落到后段', () => {
+  const doc = JSON.stringify({ postData: { postView: { title: '', digest: '<p>正文摘要</p>' } } });
+  assert.equal(jsonGetString('$.postData.postView.title', doc, env), '', '单段：命中空串就是空');
+  assert.equal(
+    jsonGetString('$.postData.postView.title||$.postData.postView.digest', doc, env),
+    '<p>正文摘要</p>',
+    '旧实现被空串短路 ⇒ 恒空（LOFTER 图集帖全部被丢弃）',
+  );
+});
+
+test('#415【对偶】前段**非空**时仍短路在前段，且不拼接后段（无前导换行）', () => {
+  const doc = JSON.stringify({ a: 'AAAA', b: 'BBBB' });
+  assert.equal(jsonGetString('$.a||$.b', doc, env), 'AAAA');
+  assert.deepEqual(jsonGetStringList('$.a||$.b', doc, env), ['AAAA'], '|| 只返回胜出备选，不 flat 累积');
+});
+
+test('#415【对偶】三备选全空 ⇒ 空串（不得把后段真实值漏掉的反向）', () => {
+  const doc = JSON.stringify({ a: '', b: '', c: '第三段' });
+  assert.equal(jsonGetString('$.a||$.b||$.c', doc, env), '第三段');
+  assert.equal(jsonGetString('$.a||$.b', doc, env), '', '全空就是空，不编造');
+});
+
+test('#415【对偶】无 `||` 的单段规则与 `&&`/`%%` 组合不受影响（回归）', () => {
+  const doc = JSON.stringify({ a: ['1', '2'], b: ['3'] });
+  assert.deepEqual(jsonGetStringList('$.a', doc, env), ['1', '2']);
+  assert.equal(jsonGetList('$.a&&$.b', doc, env).length, 3, '&& 取并集');
 });

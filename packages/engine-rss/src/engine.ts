@@ -297,6 +297,24 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         ...this.loginHeaders(ctx),
         ...(r.headers ?? {}),
       };
+      /**
+       * `#415` **POST 体的默认 Content-Type**（Legado `AnalyzeUrl.kt:286-289`，与 `engine-legado`
+       * `engine.ts` 里那条**同一条语义**，此前 RSS 引擎漏了 ⇒ 部分站点静默返回空）。
+       *
+       * 实测（LOFTER 真源 `https://api.lofter.com/recommend/domainPosts.json`）：
+       *   · 带 `Content-Type: application/x-www-form-urlencoded` ⇒ 200 + `data.list` 9~10 条；
+       *   · **不带**（本引擎旧行为）⇒ 200 但 `data.list: []` ⇒ 列表规则解析 0 条 ⇒ `SELECTOR_MISS@parse`。
+       * 同一源的正文 `post/detail.api`（POST）也吃这个默认头 ⇒ 卡片点开正文空白。
+       *
+       * 条件与 Legado 完全一致：**POST** + 体非空 + 源**未显式**声明 Content-Type；
+       * 体以 `{`/`[` 起头 ⇒ JSON，否则按表单。大小写不敏感判定（源里写 `content-type` 也算已声明）。
+       */
+      if (
+        r.method === 'POST' && r.body != null && r.body !== '' &&
+        !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')
+      ) {
+        headers['content-type'] = /^\s*[\{\[]/.test(String(r.body)) ? 'application/json' : 'application/x-www-form-urlencoded';
+      }
       // `#344`：源级 Cookie（登录态 / 反爬挑战会话）自动注入 —— 与 `engine-legado` 同一语义。
       // 此前 RSS 引擎**从不**把 `ctx.cookies` 送上请求，所以「首访下发 cookie、带 cookie 重放」
       // 的整类站点永远拿不到真页面（次元小镇实测 403 挑战页恒返回 ⇒ SELECTOR_MISS@parse）。

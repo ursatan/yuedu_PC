@@ -178,10 +178,32 @@ export function jsonGetStringList(rule: string, valueIn: unknown, _env: AnalyzeE
     } else {
       strs = Array.isArray(r) ? r.map(jsonValueToText) : [jsonValueToText(r)];
     }
-    if (strs.length) {
-      results.push(strs);
-      if (type === '||') break;
+    /**
+     * ★★ `#415` **`||` 的短路判据是「首个非空备选」，不是「首个有产出备选」**。
+     *
+     * 依据（本仓对上游的既定口径，见 `jsonGetList` 的 `#309` 注释与
+     * `docs/archive/01-开发计划-snapshot-20260928.md` §5.4「`||` 首个非空即 break」）：
+     * `||` 必须在**取不到非空文本**时继续试下一个备选。
+     *
+     * 缺陷形态（LOFTER 真源实测，2026-10-12）：`ruleTitle` 是长 `||` 链
+     * `$.postData.postView.title||…||$.postData.postView.digest||…`。图集类帖子的
+     * `postView.title` **命中空串** —— 旧实现把「命中空串」当成命中并 `break`
+     * ⇒ 后面的 `digest`（真正有正文的那条）**永远不被尝试**
+     * ⇒ 每条 item 的 title 都是空 ⇒ `parseRssByRule` 逐条丢弃
+     * ⇒ `SELECTOR_MISS@parse · 列表规则解析为 0 条`（用户症状）。
+     *
+     * 与 `jsonGetList` 的 `#309` 修正**同一条纪律**（那里是「命中对象/标量 ≠ 命中数组」，
+     * 这里是「命中空串 ≠ 命中非空」）——两个 `||` 后端判据必须一致，否则同类缺陷各修一半。
+     *
+     * ⚠️ `||` 分支**只返回胜出备选**（不累积）——若把 `['', digest]` 一起 flat，
+     * `jsonGetString` 会按「多于一条」用 `\n` 拼接，多出一个前导换行。
+     */
+    if (type === '||') {
+      const nonEmpty = strs.filter((s) => s.trim() !== '');
+      if (nonEmpty.length) return nonEmpty;
+      continue; // 命中但全空 ⇒ 视为未命中，继续下一个备选
     }
+    if (strs.length) results.push(strs);
   }
   if (type === '%%' && results.length) {
     const out: string[] = [];

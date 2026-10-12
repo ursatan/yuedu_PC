@@ -2518,6 +2518,16 @@ export const useReaderStore = defineStore('reader', () => {
     it0.value = { title, payload };
     reset();
     webDoc.value = true; // `#370`：reset 复位后重新武装 —— 本会话的「详情」是合成的，关闭语义见 closeTopLayer
+    /**
+     * `#414` 网页型订阅源也要走 **RSS 简化阅读页**（与 `readFirstDirect` 同款工具栏）。
+     *
+     * 症状（用户 2026-10-12 报）：XH发布页 / 源仓库这类 `singleUrl` 源，点卡片走 `openWeb`
+     * 岔路后，`rssArticle` 仍是 `false` ⇒ `ReaderOverlay` 的工具栏回落成**书籍版**
+     * （三目录 / 换源 / 更多 / 按钮显示设置…），而不是订阅源该有的精简版。
+     * 这里补上会话标志：本会话同样**没有真实详情页**（合成的单章），
+     * 语义与 `readFirstDirect` 完全一致 —— 关闭/返回整关回列表（见 closeTopLayer）。
+     */
+    rssArticle.value = true; // `#414`
     detail.value = { title, chapters: [{ title, payload }] };
     chapterIdx.value = 0;
     lastReadIdx.value = 0;
