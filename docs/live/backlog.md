@@ -77,17 +77,16 @@
 |-|-|-|
 | **`#217`~`#398`**（除已单列者） | 本地书 · webdav · 判例 · `putConcurrent` · 双栈 DNS · jsoup 仿真 · 4xx 闸门 · jsLib 三形态 · 嗅探 dock · RSS 直达 · AGE Referer · 源变量 · `java.connect` · LIVE 整表 · AIA · proxy 4xx · RSS 登录三修 · 页内浏览器 · 解析云 · LIVE 桥替换 ⇒ **§L~§AL / §AG** | ✅ 原文见 done-index |
 | **`#399`**~**`#411`** + **`D11`** | RSS 阅读模式/启动页 · 18AV 登录页与闸页 · 快看目录 · StrResponse/cookie 桥 · 登录 toast · 导入层叠 · RSS 卡阅读页 · LOFTER 归零 | ✅ 全部结案 ⇒ 原文见 done-index **§AF** |
-| **`#412`**~**`#415`** | 登录 toast 通道 · 导入层叠 · RSS 卡阅读页 · LOFTER 归零（RSS 缺 POST 默认 Content-Type · JSONPath `\|\|` 空串误短路） | ✅ `80cadac`/`0ec4b3d`/`a74522d` |
-| **`#416`** | 91视频：域名本机 DNS 失败 + 站点白名单拒域 ⇒ 已按用户实测把源 header 换安卓 UA | ✅ `76e4010`（源侧）；域/白名单见 logs |
-| **`#417`** | 七猫高清 `.v-item` 0 条 ⇒ 站点改 SPA：**A** 源侧 rules 重写（list API+解密 · `ruleImage` 反转义 `.txt` data URI · `ruleContent` getDetail→m3u8）· **B** 内核列表 0 条回落 `webRenderer` | ✅ `76e4010` + 源侧 |
+| **`#412`**~**`#424`**（除单列者） | 登录 toast · 导入层叠 · RSS 卡阅读页 · LOFTER 归零（POST 默认头 + JSONPath `\|\|` 空串误短路）· 91视频 UA · 七猫 SPA（源侧 API+解密 / 内核渲染回落）· 18AV hex 通道与**打开即渲染** · 嗅探带源头 · `/proxy` 206 起点 · 媒体**流式** ⇒ **§AF** | ✅ 原文见 done-index |
 | **`#418`** | LOFTER 启动页 java 桥缺口（`startJs` 用 `java.ajax/openUrl/androidId/timeFormatUTC`）：垫片补 `ajax`(同步 XHR→`/api/proxy`)·`source.*`·`openUrl`·`androidId`；`/api/proxy` 加 **POST 半边**；`start` 下发源变量 | ✅ `9032a58` |
 | **`#425`** | 18AV 正文取不到 m3u8：站点 token→(随机进制 ⊕ 随机值)→base64→AES-CBC→`play.php`→m3u8；源侧 `jsLib` + `ruleContent` 重写直取（页面 `AV18_M3U8` 优先） | ✅ `9032a58` + 源侧 |
 | **`#419`~`#423`** | 18AV 正文 hex 通道（link 的 `@js:`+`type` 透传）· 嗅探带源头 · `/proxy` 206 起点 · 登录对话框**打开即渲染** | ✅ `76e4010`/`1b60b3d` |
-| **`#424`** | 音视频 `/api/proxy` 改**流式**（不再被 32MB 体积护栏截断 ⇒ 边下边播）；锁 3/3 | ✅ `a53856b` |
 | **`#426`** | 18AV 启动页「勾了不生效、点击落分类」⇒ `toggle` 行该落 `chars[1]/chars[0]`（Legado 语义），本仓旧实现落 `'true'` ⇒ 源侧 `info['启动页']=='✅'` 恒假 ⇒ `startHtml` 空。新增 `utils/login-toggle.ts`；锁 5/5 | ✅ 见本批 commit |
 | **`#427`** | 18AV 同族源复用取 m3u8 补丁（luoyacheng）；幂等脚本（备份 `.bak6`）。⚠️ 该域当前 DNS 解析失败，未真机复验 | ✅ 源侧 |
-| **`#428`** | AGE 动漫 TLS 证书**今天过期**（叶子 `CN=www.agedm.io`，`api.agedm.io` 同证书）、`http` 不通、无替代域 ⇒ 纯站点侧；唯一绕法「忽略校验」与 `tls-aia.ts` 既有决策冲突 ⇒ 见 **`D12`** | ⏳ 待拍板 `D12` |
-| **`#429`** | **站点逆向勘察沉淀**：技能 `site-recon`（方法论）+ 规则工坊右侧「**站点探查**」工具 | ⏳ 见本批 commit |
+| **`#428`** | `D12`=**A** 落地：**按源**忽略 TLS 校验（core `allowInsecureTls` 单请求级 dispatcher / `SourceState` 唯一默认 false / hub 唯一接线点 / `/api/proxy` 两半边 / 源管理 `TLS` 列 + 二次确认）。真机：AGE `category` 出 10 条 | ✅ 见本批 commit |
+| **`#429`** | 站点逆向勘察沉淀：技能 `site-recon` + 工坊右侧「站点探查」工具 | ✅ 见本批 commit |
+| **`#430`** | **嗅探与源规则展示并行**（用户拍板）：删 `bodySelfPlaying`，`content` 提得到媒体就 `html + media` 并存（自带 hls.js/`<iframe>` 也同样浮现嗅探） | ✅ 见本批 commit |
+| **`#431`** | 91短视频：`cn1.91short.com` DNS 失效，可解析镜像一律 **502 域名白名单**；★ 白名单判据 = **TLS SNI**（`*.x-91short.com` 全拒，`www/apex/m/api` 过但 301→cn8 又落回被拒域）⇒ **纯站点侧** | ⏳ 需用户给 App 用的域 |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
@@ -98,7 +97,7 @@
 | 编号                 | 决断                                                                   | 状态                                          |
 |-|-|-|
 | **`D1`~`D9`** | **全部结案**：`D5`~`D7`=`#208` 三问答 **B/A/A**（`8fe474d`）· `D8`=探针片段外置 **B**（`d25f425`）· `D9`=存源归一 **A**（随 `#303`）· `D1`~`D4` 结案 | ✅ 编号仅防复用；新决断从 **`D12`** 起 |
-| **`D12`** | **过期证书的源要不要开「按源忽略 TLS 校验」**（`#428` AGE 动漫：叶子证书今天过期、http 不通、无替代域）。**A** = 加**按源**开关（仅该源 `rejectUnauthorized:false`，源管理里显式开、界面标风险提示）；**B** = 不做，等站点续期/换域（本仓 `tls-aia.ts` 现状：`CERT_HAS_EXPIRED` 刻意不处理，理由=「关校验是 MITM 风险，不是补全」）；**C** = 只支持「用户手工把源 URL 换成可用镜像」 | ⏳ 待拍板 |
+| **`D12`** | **过期证书的源要不要开「按源忽略 TLS 校验」**（`#428` AGE 动漫）⇒ 用户拍板 **A**：加**按源**开关（单请求级 `rejectUnauthorized:false`，源管理里显式开 + 二次确认 + 警示色），**不碰全局 dispatcher** | ✅ 已落地（`#428`） |
 
 ---
 
@@ -112,9 +111,7 @@
 
 → **10-10 拍板**：`#151`/`#316`/`#385` 结案 · `#332` ✅ 用户侧已修 · `#383` ✅。
 > ★ Trae 接手（10-10）：流程见 [handoff-trae](handoff-trae-2026-10-10.md)；编号纪律不变。
-→ **10-11 Trae 交接**：`#399`~`#404` 已落地（`#400` hex ✅ · `#404` 启动页 ✅）。余 `#405`~`#408`。改 core/server/web ⇒ **重启 3000**。
-→ **10-12 Trae 批次**：`#405`~`#423` + `D11` 全部结案（⇒ done-index **§AF**）。改 core/engine/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
-→ **10-12 续（第四十一批）**：`#418`（LOFTER 启动页 java 桥）· `#425`（18AV 取 m3u8，源侧重写）结案。改 core/engine-rss/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
+→ **10-11/12 Trae 批次**：`#399`~`#425` + `D11` 结案（⇒ done-index **§AF**）；`#418` LOFTER 启动页 java 桥 · `#425` 18AV 取 m3u8。改 core/engine/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
 → **10-12 第四十二批**：`#426`（启动页 toggle 落 chars）· `#427`（18AV 同族复用）· `#428`（AGE 证书=站点侧，挂 **`D12`**）· `#429`（技能 `site-recon` + 工坊「站点探查」）。改 web ⇒ **已重打 web dist + portable.exe**；源侧改 ⇒ 重启 3000。
 
 ---

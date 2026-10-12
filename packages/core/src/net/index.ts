@@ -70,7 +70,7 @@ import { CHAIN_INCOMPLETE_TLS_CODES, aiaAgentFor, cachedAiaAgent } from './tls-a
 import { parseGatekeeperCfg, parseGatekeeperGuide, solveGatekeeperPow } from './gatekeeper';
 // `D11`：闸页（年满18岁声明）静默过闸 —— 判据唯一实现在 ./gate-pass（引擎出口 / java.* 出口共用）
 import { planAgeGatePass } from './gate-pass';
-import { installHardenedDispatcher } from './net-agent';
+import { installHardenedDispatcher, insecureTlsDispatcher } from './net-agent';
 
 /**
  * `#332` 用户侧修复：**模块加载即安装加固 dispatcher**（关 `autoSelectFamily`）。
@@ -453,7 +453,10 @@ async function fetchOnceInner(
     redirect: opts.redirect ?? 'follow',
     signal,
   };
-  if (aiaAgent) init.dispatcher = aiaAgent;
+  // `#428`（`D12`=A）：**按源**忽略 TLS 校验（源侧显式开 `allowInsecureTls` 才会走到这里）。
+  // 优先级最高：过期证书既不受 AIA 补全影响，也不该被 AIA 的 ca 覆盖掉。
+  if (opts.allowInsecureTls) init.dispatcher = insecureTlsDispatcher();
+  else if (aiaAgent) init.dispatcher = aiaAgent;
   return fetch(url, init);
 }
 

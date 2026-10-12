@@ -109,14 +109,28 @@ export interface SourceState {
   searchEnabled?: boolean;
   /** 是否启用发现（home / category），默认 true */
   exploreEnabled?: boolean;
+  /**
+   * `#428`（`D12`=A，用户 2026-10-12 拍板）**该源是否忽略 TLS 校验**。
+   *
+   * ★ **本字段是上面「缺省全开」的唯一例外：缺省 = `false`（保持校验，安全默认）**。
+   * 只为「站点证书过期/自签名，用户仍要用这个源」这一种情形：引擎的规则请求与 `/api/proxy`
+   * 在开启后改用 `rejectUnauthorized:false` 的 dispatcher（core `net-agent.insecureTlsDispatcher`）。
+   *
+   * ⚠️ 开了它 = 该源的请求不再校验服务端身份（可被中间人替换）；**界面必须给风险提示**。
+   * 存在 SourceState（源管理状态）而**不是**源 raw：raw 会随导出/导入到处跑，
+   * 这是「本机行为开关」，不该污染要共享的源文件（同 hub 里置顶名单的取舍理由）。
+   */
+  allowInsecureTls?: boolean;
 }
 
-/** 把任意 SourceState（含 undefined）归一成确定性布尔，缺省全 true */
+/** 把任意 SourceState（含 undefined）归一成确定性布尔。★ `allowInsecureTls` 反着来：缺省 false */
 export function resolveSourceState(s?: SourceState | null): Required<SourceState> {
   return {
     enabled: s?.enabled !== false,
     searchEnabled: s?.searchEnabled !== false,
     exploreEnabled: s?.exploreEnabled !== false,
+    // 安全默认：没显式开就是「校验」（与上面三条相反，见字段注释）
+    allowInsecureTls: s?.allowInsecureTls === true,
   };
 }
 
@@ -345,11 +359,14 @@ export interface UnifiedContent {
   /**
    * 媒体源（音频/视频/文件类书源）：章节即一个可播放/下载的直链。
    *
-   * `#352` **可与 `html` 并存（嗅探语义）**：订阅源正文里提得到媒体直链、但页面又没有
-   * 自带播放通路（`bodySelfPlaying`）时，引擎**同时**下发 `html`（源规则的展示结果，
-   * 原样渲染不许变）与 `media` —— 前端把 `media` 当「嗅探」信息：自动浮现嗅探按钮，
+   * `#352`/`#430` **总是与 `html` 并存（嗅探语义）**：只要正文里提得到像样的媒体候选，
+   * 引擎就**同时**下发 `html`（源规则的展示结果，原样渲染不许变）与 `media` ——
+   * 前端把 `media` 当「嗅探」信息：进页面先提示、**10s 后收缩成悬浮按钮**，
    * 点击才唤起播放浮窗（新开界面、不替换原页面）。不能像旧实现那样只给 `media`
    * （那会丢掉 HTML ⇒ 改变了源规则的结果展示）。
+   *
+   * ⚠️ `#430` 起**去掉了 `bodySelfPlaying` 门控**（用户拍板「嗅探与源规则展示并行，
+   * 也可以忽略嗅探、在页面内播放」）⇒ 页面自带 hls.js / `<iframe>` 播放页**同样**下发 `media`。
    */
   media?: {
     url: string;

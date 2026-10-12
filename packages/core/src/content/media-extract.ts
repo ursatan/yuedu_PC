@@ -205,8 +205,10 @@ export function mediaFromRaw(
   return toMedia(cands[0] ?? '', base, cands.slice(1));
 }
 
-// `#352` 嗅探门控判据（bodyUsesHls / bodyHasHlsLib / bodySelfPlaying）定义在
+// 「页面自带播放通路」判据（bodyUsesHls / bodyHasHlsLib）定义在
 // `./media-shape`（零依赖叶子模块 —— 前端要按窄子路径 `@yuedu/core/media-shape`
 // 导入，不能经 index 把 node 模块拉进浏览器 bundle）。这里转发保持既有导入面。
 // `#376`：MEDIA_EXT_RE / likeMediaUrl 同住 media-shape（见顶部 import 注释）。
-export { bodyUsesHls, bodyHasHlsLib, bodySelfPlaying, likeMediaUrl, MEDIA_EXT_RE } from './media-shape';
+// ⚠️ `#430`：`bodySelfPlaying` **已删除** —— 它曾把「有 `<iframe`/调 Hls API」的页面挡在嗅探之外，
+// 用户拍板「嗅探与源规则展示**并行**」后不再需要该门控（见 engine-rss `content` 的注释）。
+export { bodyUsesHls, bodyHasHlsLib, likeMediaUrl, MEDIA_EXT_RE } from './media-shape';

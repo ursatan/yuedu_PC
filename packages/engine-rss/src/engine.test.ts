@@ -218,8 +218,10 @@ test('engine capabilities：含 login（订阅源登录是一等功能）+ start
 
 // ---------------------------------------------------------------------------
 // `#346` content 媒体分支：订阅源正文里的播放直链 ⇒ media
-// `#352` 嗅探化：**html 与 media 并存**（源规则的展示结果不再被播放器替换），
-//         且正文自带播放通路（hls.js / 内嵌 iframe）⇒ 不附带 media（它自己能播）。
+// `#352` 嗅探化：**html 与 media 并存**（源规则的展示结果不再被播放器替换）。
+// `#430`（用户拍板）**取消嗅探门控**：嗅探与源规则展示**并行** —— 页面自带 hls.js /
+//   内嵌 `<iframe>` 播放页**同样**下发 media（前端进页先提示、10s 收缩成悬浮按钮，
+//   不点就完全不影响页内播放）⇒ 下面两条从「不附带 media」翻成「同样附带」。
 // ---------------------------------------------------------------------------
 
 /** 带 `ruleContent` 的源（媒体分支要求有规则才去抓内容页，见 engine.ts 的守卫） */
@@ -265,7 +267,7 @@ test('#346/#352 content：type 没标对（写 0）但正文是视频 ⇒ 仍按
   assert.match(c.html ?? '', /<video/);
 });
 
-test('#352 content：正文自带 hls.js 播放器 ⇒ **不**附带 media（它自己能播，影视聚合形态）', async () => {
+test('#430 content：正文自带 hls.js 播放器 ⇒ **同样**附带 media（嗅探与源规则展示并行）', async () => {
   const c = await engine.content(
     MEDIA_RULE,
     {
@@ -279,13 +281,14 @@ test('#352 content：正文自带 hls.js 播放器 ⇒ **不**附带 media（它
     },
     ctxWithHttp,
   );
-  assert.equal(c.media, undefined, '自带播放器 ⇒ 不嗅探（否则反而在它上面叠一个按钮）');
-  assert.match(c.html ?? '', /Hls/, 'HTML 原样渲染，壳层会按需注入 hls.js 库');
+  assert.match(c.media?.url ?? '', /index\.m3u8$/, '用户拍板：页面能自播也照样下发 media（嗅探是并行补充能力）');
+  assert.match(c.html ?? '', /Hls/, 'html 与 media 并存：HTML 原样渲染，壳层按需注入 hls.js 库');
 });
 
-test('#352 content：正文内嵌 iframe 播放页 ⇒ **不**附带 media（AGE动漫形态，jx 页面不是直链）', async () => {
-  // AGE动漫实测：ruleContent 产出 <iframe src="https://jx…:8443/m3u8/?url=…"> ——
-  // 旧实现把这个**播放页** URL（路径带 /m3u8/）当 m3u8 直链抽出来 ⇒ manifestParsingError。
+test('#430 content：正文内嵌 iframe 播放页 ⇒ **同样**附带 media（AGE动漫形态）', async () => {
+  // AGE动漫实测：ruleContent 产出 <iframe src="https://jx…:8443/m3u8/?url=…">。
+  // 该 URL 是**解析页**（不是直链）—— 但它照旧可作为嗅探候选下发：
+  // 前端走播放器时会经 `#394` 的 `/api/media-resolve` 做二级解析拿到真直链。
   const c = await engine.content(
     MEDIA_RULE,
     {
@@ -298,8 +301,8 @@ test('#352 content：正文内嵌 iframe 播放页 ⇒ **不**附带 media（AGE
     },
     ctxWithHttp,
   );
-  assert.equal(c.media, undefined, '播放由托管 iframe 完成 ⇒ 该源不该嗅探（用户 2026-10-08 实测）');
-  assert.match(c.html ?? '', /<iframe/, '正常加载规则界面（HTML 原样渲染）');
+  assert.match(c.media?.url ?? '', /^https:\/\/jx\.ejtsyc\.com/, '嗅探候选可以是解析页，前端负责二级解析');
+  assert.match(c.html ?? '', /<iframe/, 'html 与 media 并存：正常加载规则界面（原样渲染）');
 });
 
 test('#346 content：普通图文（无媒体候选）⇒ 保持 HTML 通路（零回归）', async () => {

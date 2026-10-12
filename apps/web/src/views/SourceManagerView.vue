@@ -97,6 +97,22 @@ function toggleAll() {
   else st.shownSources.forEach((x) => s.add(x.id));
   selected.value = s;
 }
+/**
+ * `#428`（`D12`=A）**按源忽略 TLS 校验**：开启前二次确认。
+ *
+ * 为什么必须确认：开了它，该源的请求（引擎规则请求 + `/api/proxy` 的封面/媒体）改用
+ * `rejectUnauthorized:false` —— 不再校验服务端身份，**可被中间人替换**。
+ * 这是用户显式承担的风险，不能一跳而过；关闭不需要确认（往安全方向走）。
+ */
+function toggleInsecureTls(s: SourceInfo): void {
+  const on = !s.state.allowInsecureTls;
+  if (on && !window.confirm(
+    `为「${s.name || s.id}」开启「忽略 TLS 校验」？\n\n` +
+    '该源的所有请求将不再校验服务端证书（不校验对方身份），可能被中间人替换。\n' +
+    '只应在站点证书确已过期/自签名、且你仍要用这个源时开启。',
+  )) return;
+  void st.toggle(s.id, 'allowInsecureTls', on);
+}
 
 // 批量操作下拉
 const batchOpen = ref(false);
@@ -416,6 +432,8 @@ function startEdit(s: SourceInfo) {
             <th style="width: 36px"><input type="checkbox" :checked="allSelected" @change="toggleAll" /></th>
             <th>名称</th><th>分组</th><th>类型</th>
             <th>启用</th><th>搜索</th><th>发现</th>
+            <!-- `#428`（`D12`=A）按源忽略 TLS 校验：站点证书过期/自签名时才开，默认关 -->
+            <th style="width: 56px" title="忽略 TLS 校验（⚠️ 该源的请求不再校验服务端身份，可被中间人替换）：仅在站点证书过期/自签名且你仍要用该源时开启">TLS</th>
             <th>操作</th>
           </tr>
         </thead>
@@ -466,6 +484,26 @@ function startEdit(s: SourceInfo) {
                     ? '该源未配置发现规则（exploreUrl），无法发现'
                     : (s.state.exploreEnabled ? '点击禁用发现（不出现在发现页）' : '点击启用发现')"
                 @click="exploreSwitchEnabled(s) && st.toggle(s.id, 'exploreEnabled', !s.state.exploreEnabled)"
+              ></div>
+            </td>
+            <!--
+              `#428`（`D12`=A，用户 2026-10-12 拍板）**按源忽略 TLS 校验**。
+
+              用例：站点证书过期/自签名（实测 AGE 动漫 `api.agedm.io` 叶子证书当天过期，
+              `http` 不通、无替代域）—— 站点续期前，只有「用户显式承担风险」这一条路。
+
+              ⚠️ **开启要二次确认 + 行内标 ⚠**：开了它，该源的请求（引擎规则请求 + `/api/proxy`
+              的封面/媒体）都不再校验服务端身份 ⇒ 可被中间人替换。默认**关闭**（安全默认，
+              与同表另三个开关的「默认全开」相反 —— 见 core `SourceState.allowInsecureTls`）。
+            -->
+            <td>
+              <div
+                class="switch"
+                :class="{ on: s.state.allowInsecureTls, warn: s.state.allowInsecureTls }"
+                :title="s.state.allowInsecureTls
+                  ? '⚠️ 已忽略 TLS 校验：该源请求不校验服务端身份（证书过期/自签名站点才需要）。点击关闭'
+                  : '忽略 TLS 校验（默认关）：仅当该站证书过期/自签名、且你仍要用这个源时才开 —— 开启后该源请求不校验服务端身份，可能被中间人替换'"
+                @click="toggleInsecureTls(s)"
               ></div>
             </td>
             <td style="white-space: nowrap" class="src-ops">
@@ -547,6 +585,8 @@ function startEdit(s: SourceInfo) {
 .src-count { margin-left: auto; font-size: 12px; color: var(--muted); }
 /* `#293` 无搜索规则的源：搜索滑块显示为「不可用」（半透明 + 禁止光标），不参与切换 */
 .switch.off { opacity: 0.35; cursor: not-allowed; }
+/* `#428` 「已忽略 TLS 校验」的滑块标成警示色 —— 与另三个「正常开关」区分开（风险可见） */
+.switch.warn { box-shadow: 0 0 0 1px var(--gold); }
 /* `#310` 无该开关的源（RSS 的「发现」列）：显示一个淡色破折号占位，保持列宽一致 */
 .switch-na { color: var(--muted); opacity: 0.55; cursor: help; user-select: none; }
 /* `#279`/`#280` 引擎/类型下拉已换 FilterDropdown（样式随组件走，高度 32px 与其余控件一致） */

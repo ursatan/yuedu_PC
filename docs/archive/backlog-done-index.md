@@ -946,3 +946,14 @@ query 歧义）。
 | **`#429`** | **站点逆向勘察能力沉淀**：技能 `.workbuddy/skills/site-recon/SKILL.md`（11 节流程 + 常见误判表：抓页必须走 `/api/proxy` 带 `sid` / 认 SPA / packer 解包 / **同形诱饵**取参判据 / 锚点 / 媒体与中间页 / 逐层解码链 / 真浏览器取证 / 落源侧规则 / 收尾校验）；工具「**站点探查**」入规则工坊右侧调试区（抓页·脚本·全局变量·锚点·媒体·隐藏通道·解码链·API 探测·结论块），纯逻辑下沉 `apps/web/src/utils/site-recon.ts`；锁 16/16 | 见 logs | `#425` |
 
 > ✅ `#418` 复核：18AV-006「未出现嗅探按钮」= **设计如此**（`bodySelfPlaying` = 有 `<iframe` 或调 Hls API ⇒ 不下发 `media` ⇒ 不浮现嗅探 dock，见 `#352`），非缺陷。
+
+## AN. 2026-10-12（第四十三批）：`#428`~`#431` 嗅探并行 · 按源 TLS · 91短视频 · AGE
+
+> 逐日过程见 `../logs/agent-changelog-2026-10-12-7.md`。用户拍板 `D12`=**A**。
+
+| 编号 | 一句话 | 提交号 | 回到主线 |
+|---|---|---|---|
+| **`#430`** | **取消嗅探门控：嗅探与源规则展示并行**（用户原话：「嗅探为补充功能，与页面源规则展示不冲突，以页面源规则展示为主，嗅探并行，可以通过嗅探起播放器播放，也可以忽略嗅探，在页面内播放」）⇒ **删** core `bodySelfPlaying`（及其 re-export 与锁），`engine-rss.content` 只要 `mediaFromRaw` 提得到候选就 `html + media` 并存下发 —— 页面自带 hls.js / `<iframe>` 播放页**同样**浮现嗅探（前端进页先提示、10s 收缩成悬浮按钮）。两条旧锁由「不附带 media」翻成「同样附带」 | 见 logs | `#352`/`#346` |
+| **`#428`** | AGE 动漫证书过期 ⇒ `D12`=**A** 落地：core 新增 `HttpRequestOptions.allowInsecureTls`（`net-agent.insecureTlsDispatcher()` 单请求级 `rejectUnauthorized:false`，**绝不**改全局 dispatcher）+ `SourceState.allowInsecureTls`（**唯一默认 false** 的开关）+ hub `makeContext` **唯一接线点**（与 `concurrentRate` 同手法一处包住 ctx.http）+ `/api/proxy` GET/POST/补发三处 + 源管理表新增 `TLS` 列（开启二次确认 + 警示色）。真机：开启后 `category` 出 **10 条**真数据，日志出现「已启用按源忽略 TLS 校验 dispatcher」 | 见 logs | `#355` |
+| **`#431`** | 91短视频：源 `sourceUrl` 的 `cn1.91short.com` **DNS 已失效**（ENOTFOUND）；可解析镜像（`cn8.x-91short.com`/`www.91short.com`，同 IP 8.140.37.118）一律 **502 +「您的域名并未添加白名单导致无法访问」**。★ 机制查清（裸 TLS 只换 SNI）：白名单判据 = **TLS SNI** —— `*.x-91short.com` 全被拒；`www/apex/m/api.91short.com` **过白名单**但 **301 → cn8.x-91short.com** ⇒ 又落回被拒域。换 UA / 全套浏览器头 / 改 `Host` / 混合 SNI+Host 均无效 ⇒ **纯站点侧**（站点未把自家内容域加进白名单），需站点修复或用户提供 App 实际使用的域 | — | `#416` |
+| **`#418`**（复核更正） | 上一轮我判「18AV-006 无嗅探按钮 = 设计如此」**结论作废** —— 见 `#430`：嗅探与页内播放**并行**，用户拍板要它出现 | 见 logs | `#418` |

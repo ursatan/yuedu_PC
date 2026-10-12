@@ -583,7 +583,20 @@ export class EngineHub {
     //   （引擎把 `ctx.http` 传入求值器的 http 钩子）。等待发生在**占流量闸门槽位之前**，
     //   不会占着全局/域名槽位干等。L1 同步路径（curl）不在此列——见 concurrent-rate.ts 头注释。
     const rawRate = (this.sources.get(sourceId)?.raw as { concurrentRate?: unknown } | undefined)?.concurrentRate;
-    const innerHttp = this.httpFactory(scope);
+    /**
+     * `#428`（`D12`=A，用户 2026-10-12 拍板）**按源忽略 TLS 校验**的**唯一接线点**。
+     *
+     * 源的 `state.allowInsecureTls`（源管理里的开关，缺省 false）为真 ⇒ 给本次 run 的每个请求
+     * 注入该选项（`core` 侧据此换用 `rejectUnauthorized:false` 的 dispatcher，
+     * 见 `net-agent.insecureTlsDispatcher`）。
+     * ★ 在这里接线而不是让引擎各自传：三引擎 + worker `java.ajax` 全部经 `ctx.http`，
+     *   一处包住即全覆盖（与上面的 `concurrentRate` 同一手法）。
+     */
+    const insecureTls = this.sources.get(sourceId)?.state?.allowInsecureTls === true;
+    const baseHttp = this.httpFactory(scope);
+    const innerHttp: HttpClient = insecureTls
+      ? { request: (url, opts) => baseHttp.request(url, { ...opts, allowInsecureTls: true }) }
+      : baseHttp;
     const http: HttpClient = parseConcurrentRate(rawRate)
       ? {
           request: async (url, opts) => {

@@ -66,3 +66,35 @@ export function hardenedDispatcher(): Dispatcher | null {
 export function __resetHardenedDispatcherForTest(): void {
   hardened = null;
 }
+
+let insecure: Dispatcher | null = null;
+
+/**
+ * `#428`（`D12` = **A**，用户 2026-10-12 拍板）**按源忽略 TLS 校验**的 dispatcher —— 唯一实现。
+ *
+ * ## 为什么必须能开这个口子（且只按源开）
+ * AGE 动漫（`api.agedm.io`）的**证书当天过期**（叶子 `CN=www.agedm.io`，2026-10-12 10:03 GMT）：
+ * 站点侧问题，但站点续期前该源**完全不可用**；`http` 端口不通、也没有替代域。
+ * `tls-aia.ts` 的既定决策是「过期证书不补全」（对：补全只解决**链不完整**，解决不了过期），
+ * 所以只能由**用户自己**按源显式承担这个风险。
+ *
+ * ## 安全边界（三条硬约束，改这里必须同时满足）
+ *  · **绝不设成全局默认** —— 只由 `HttpRequestOptions.allowInsecureTls` 单请求传入，
+ *    不碰 `setGlobalDispatcher`（全局关校验 = 给整台机器的所有请求开中间人窗口）；
+ *  · 只在**源侧显式开了 `allowInsecureTls`** 时才传该选项（`hub.makeContext` 的唯一接线点）；
+ *  · 保留 `autoSelectFamily: false`（与加固 dispatcher 一致，否则双栈站点会退化成整体等超时）。
+ *
+ * 进程级单例（一台 host 一个 Agent 太碎，且 undici 的 `connect` 对任意 host 生效）。
+ */
+export function insecureTlsDispatcher(): Dispatcher {
+  if (!insecure) {
+    insecure = new Agent({ autoSelectFamily: false, connect: { rejectUnauthorized: false } });
+    console.warn('[net-agent] ⚠️ 已启用「按源忽略 TLS 校验」dispatcher —— 仅对显式开启该开关的源生效（`D12`=A / `#428`）');
+  }
+  return insecure;
+}
+
+/** 测试专用：丢弃已建 insecure agent */
+export function __resetInsecureTlsDispatcherForTest(): void {
+  insecure = null;
+}

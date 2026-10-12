@@ -107,6 +107,17 @@ export interface HttpRequestOptions {
    * 两池**独立计数、互不抢占** —— 正文抓取再凶也不该把「用户正盯着的详情/目录」挤掉。
    */
   pool?: 'detail' | 'content';
+  /**
+   * `#428`（`D12`=A，用户 2026-10-12 拍板）**按源忽略 TLS 校验**。
+   *
+   * 只为「站点证书过期/自签名，但用户仍要用这个源」这一种情形开的口子：
+   * 单请求级别传 `rejectUnauthorized:false` 的 dispatcher（见 `net-agent.insecureTlsDispatcher`），
+   * **绝不**改全局 dispatcher。接线点**只有** `facade/hub.ts` 的 `makeContext`
+   * （源侧显式开了 `allowInsecureTls` 才传）与 `apps/server` 的 `/api/proxy`。
+   *
+   * ⚠️ 开了它 = 该源的请求不再校验服务端身份（可被中间人替换）—— 界面必须给风险提示。
+   */
+  allowInsecureTls?: boolean;
 }
 
 export interface HttpClient {

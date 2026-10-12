@@ -13,6 +13,11 @@ export interface SrcState {
   enabled: boolean;
   searchEnabled: boolean;
   exploreEnabled: boolean;
+  /**
+   * `#428`（`D12`=A）**该源忽略 TLS 校验**（站点证书过期/自签名时才用）。
+   * ⚠️ 缺省 `false`（与上面三条相反 —— 它是安全开关），开启后该源的请求不再校验服务端身份。
+   */
+  allowInsecureTls: boolean;
 }
 export interface SourceInfo {
   id: string;

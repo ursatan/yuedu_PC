@@ -18,7 +18,6 @@ import {
   unescapeJsUrl,
   bodyUsesHls,
   bodyHasHlsLib,
-  bodySelfPlaying,
 } from '../content/media-extract';
 
 const MADOU_HTML =
@@ -93,12 +92,5 @@ test('#352 bodyHasHlsLib：自带 <script src=…hls…> 才算', () => {
   assert.equal(bodyHasHlsLib('<script>new Hls()</script>'), false);
 });
 
-test('#352 bodySelfPlaying：hls.js 播放器页与内嵌 iframe 播放页都不嗅探', () => {
-  // 影视聚合(资源站)形态：整页 hls.js 播放器
-  assert.equal(bodySelfPlaying('<script>hls.loadSource(u)</script>'), true);
-  // AGE动漫形态：托管播放页 iframe（路径里带 /m3u8/，旧实现误当直链）
-  assert.equal(bodySelfPlaying('<iframe src="https://jx.ejtsyc.com:8443/m3u8/?url=x"></iframe>'), true);
-  // 麻豆形态：<video src=m3u8>，没有自带播放通路 ⇒ 需要嗅探
-  assert.equal(bodySelfPlaying('<video src="https://a.test/x.m3u8" controls></video>'), false);
-  assert.equal(bodySelfPlaying('<p>纯文本</p>'), false);
-});
+// `#430`：`bodySelfPlaying` 已删除（用户拍板「嗅探与源规则展示并行」⇒ 不再有嗅探门控）。
+// `bodyUsesHls` / `bodyHasHlsLib` 仍在用（壳层按需注入 hls.js），上面两条锁保留。

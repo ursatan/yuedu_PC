@@ -2922,6 +2922,19 @@ async function sourceProxyHeaders(sid?: string): Promise<Record<string, string>>
   }
   return out;
 }
+
+/**
+ * `#428`（`D12`=A）该源是否显式开了「按源忽略 TLS 校验」。
+ *
+ * 只读源的 `state.allowInsecureTls`（用户在源管理里显式勾选，界面带风险提示；缺省 false）。
+ * 用在 `/api/proxy` 两条半边（GET/POST）—— 封面/图片/媒体/沙箱页 ajax 与引擎走**同一条**通路，
+ * 不同步的话会出现「列表能出、封面全裂」这类半通状态。
+ */
+function sourceAllowsInsecureTls(sid?: string): boolean {
+  if (!sid) return false;
+  return hub.sources.get(sid)?.state?.allowInsecureTls === true;
+}
+
 /** 已告警过的「脚本型 header」源（每个只报一次） */
 const warnedScriptHeader = new Set<string>();
 
@@ -3034,6 +3047,8 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
     if (ref && /^https?:\/\//i.test(ref)) h['Referer'] = ref;
     res = await proxyHttp.request(raw, {
       headers: h,
+      // `#428`：源侧显式开了「忽略 TLS 校验」⇒ 本代理同源同样放行（否则封面/媒体全裂）
+      ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
       // 媒体整包/区段都可能很慢（长音频首包、大图床），区段请求给更宽的超时
       timeout: range ? 60_000 : 20_000,
       responseType: isMediaUrl ? 'stream' : 'arraybuffer',
@@ -3101,6 +3116,8 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
     if (lastRef && /^https?:\/\//i.test(lastRef)) h['Referer'] = lastRef;
     res = await proxyHttp.request(raw, {
       headers: h,
+      // `#428`：与主请求同一判据（桌面 UA 补发也要放行，否则「补发一次反而失败」）
+      ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
       timeout: 20_000,
       responseType: isMediaUrl ? 'stream' : 'arraybuffer',
       priority: 'low',
@@ -3295,6 +3312,8 @@ app.post<{ Querystring: { u?: string; sid?: string; r?: string } }>('/api/proxy'
       method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8' },
       body,
+      // `#428`：与 GET 半边同一判据
+      ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
       timeout: 20_000,
       responseType: 'arraybuffer',
       priority: 'low',
@@ -3512,7 +3531,11 @@ app.post<{ Params: { id: string }; Body: { info?: Record<string, unknown> } }>(
 );
 
 // 修改单个源的开关（启用/禁用 · 搜索 · 发现）
-app.post<{ Params: { id: string }; Body: { enabled?: boolean; searchEnabled?: boolean; exploreEnabled?: boolean } }>(
+app.post<{
+  Params: { id: string };
+  // `#428`：`allowInsecureTls`（D12=A）与另三个开关同路 —— 关校验是**每源**的显式决定
+  Body: { enabled?: boolean; searchEnabled?: boolean; exploreEnabled?: boolean; allowInsecureTls?: boolean };
+}>(
   '/api/sources/:id/state',
   async (req, reply) => {
     const s = hub.setSourceState(req.params.id, req.body);

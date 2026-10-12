@@ -73,6 +73,62 @@ test('SourceState: 禁用总开关后 search 抛 SOURCE_DISABLED', async () => {
   await assert.rejects(() => hub.search('A', 'x'), (e: Error) => e.message.includes('SOURCE_DISABLED'));
 });
 
+/**
+ * `#428`（`D12`=A，用户 2026-10-12 拍板）**按源忽略 TLS 校验**的接线锁。
+ *
+ * 两半语义都要锁：
+ *  ① `resolveSourceState` 里它是**唯一默认 false 的开关**（安全默认，与另三条相反）；
+ *  ② 开了它 ⇒ `hub.makeContext` **唯一接线点**给每个请求注入 `allowInsecureTls: true`
+ *     （三引擎 + worker `java.ajax` 全经 `ctx.http`，一处包住即全覆盖）。
+ * 只锁①的话，接错层（比如漏包 httpFactory）也能过。
+ */
+test('#428 SourceState.allowInsecureTls：默认关（安全默认）', () => {
+  const hub = makeHub();
+  const a = hub.importSource(RAW_A, { id: 'A' });
+  assert.equal(a.state.allowInsecureTls, false, '没显式开 ⇒ 保持校验');
+  assert.equal(hub.sources.get('A')?.state.allowInsecureTls, false);
+  hub.setSourceState('A', { allowInsecureTls: true });
+  assert.equal(hub.sources.get('A')?.state.allowInsecureTls, true, '显式开 ⇒ 生效');
+  hub.setSourceState('A', { allowInsecureTls: false });
+  assert.equal(hub.sources.get('A')?.state.allowInsecureTls, false, '可关回');
+});
+
+test('#428 ctx.http：源开了 allowInsecureTls ⇒ 每个请求都带上该选项', async () => {
+  const seen: Array<Record<string, unknown> | undefined> = [];
+  const engine: RuleEngine<unknown, unknown> = {
+    kind: 'probe428',
+    version: '0.0.0',
+    capabilities: ['home'],
+    detect: (raw: unknown) => (raw as Record<string, unknown>)?.['__kind'] === 'probe428',
+    compile: (raw: unknown) => ({ ok: true, rule: raw, issues: [] }),
+    async home(_rule: unknown, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+      await ctx.http.request('https://x.test/a', { headers: { A: '1' } });
+      return { items: [], page: { page: req.page ?? 1, pageCount: 1, total: 0, hasMore: false } };
+    },
+  } as unknown as RuleEngine<unknown, unknown>;
+  const hub = new EngineHub({
+    sandbox: noopSandbox,
+    // 记录每次请求的 opts（`httpFactory` 是 hub 造 ctx.http 的入口 ⇒ 正好验证接线层）
+    httpFactory: () => ({
+      async request(_url: string, opts?: Record<string, unknown>) {
+        seen.push(opts);
+        return { status: 200, headers: {}, body: '', url: '' } as never;
+      },
+    }),
+  } as unknown as HubOptions);
+  hub.registerEngine(engine);
+  hub.importSource({ __kind: 'probe428', name: 'p' }, { id: 'P' });
+
+  await hub.home('P');
+  assert.equal(seen.at(-1)?.['allowInsecureTls'], undefined, '默认：不注入（保持严格校验）');
+
+  hub.setSourceState('P', { allowInsecureTls: true });
+  await hub.home('P');
+  assert.equal(seen.at(-1)?.['allowInsecureTls'], true, '开了 ⇒ 该源每个请求都注入');
+  assert.equal((seen.at(-1)?.['headers'] as Record<string, string>)?.['A'], '1', '原有 opts 不能被覆盖掉');
+  assert.equal(seen.length, 2, '两次 home 各发一次请求 —— 必须真的走过 httpFactory（否则本用例空转）');
+});
+
 test('SourceState: 仅禁用搜索但启用发现，search 失败 / home 成功', async () => {
   const hub = makeHub();
   hub.importSource(RAW_A, { id: 'A' });

@@ -55,19 +55,3 @@ export const MEDIA_HINT_RE = /\/m3u8|hls|\/video\//i;
 export function likeMediaUrl(u: string): boolean {
   return MEDIA_EXT_RE.test(u) || MEDIA_HINT_RE.test(u);
 }
-
-/**
- * `#352` **嗅探门控**：正文是否**自带完整的播放通路**（不需要本仓代劳）。
- *
- * 两类「自带播放器」，提得到媒体候选也不能嗅探（否则反而弄坏它）：
- *  · hls.js 播放器页（`bodyUsesHls`）—— 影视聚合(资源站)的 ruleDescription；
- *  · **内嵌 `<iframe>` 播放页** —— AGE动漫的 ruleContent 产出
- *    `<iframe src="https://jx…:8443/m3u8/?url=…">`：播放由托管页完成。
- *    ⚠️ 不挡住它的话，`collectMediaCandidates` 会把 jx **播放页** URL（路径里带 `/m3u8/`）
- *    当成 m3u8 直链抽出来 ⇒ 播放器去 loadSource 一个 HTML 页 ⇒
- *    `manifestParsingError`（用户 2026-10-08 实测「AGE动漫 播放失败」的根因 ——
- *    该源原本不跳播放器时是能正常播的）。
- */
-export function bodySelfPlaying(raw: string): boolean {
-  return bodyUsesHls(raw) || /<iframe[\s>]/i.test(raw);
-}

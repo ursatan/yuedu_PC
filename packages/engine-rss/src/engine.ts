@@ -64,8 +64,6 @@ import {
    * Chromium 无原生 HLS ⇒ 黑屏播放器 0:00（2026-10-08 麻豆传媒实测）。
    */
   mediaFromRaw,
-  /** `#352` 嗅探门控：正文自带播放通路（hls.js 播放器 / 内嵌 iframe 播放页）⇒ 不嗅探 */
-  bodySelfPlaying,
 } from '@yuedu/core';
 import { compileRssSource, detectRssSource, type RssSourceRaw, type RssSourceRule } from './model/rss-source';
 import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
@@ -804,19 +802,20 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
        * `#352`（2026-10-08）**嗅探化：html 与 media 并存，不再丢弃 HTML**。
        *
        * 缺陷类别（用户实测两条）：旧实现 `if (m) return { media: m }` 把源规则的展示结果
-       * （HTML）**整个丢掉**，前端再自动跳播放器 —— ①「改变了源规则的结果展示」；
-       * ② 自带播放器的源被误伤（AGE动漫的 `<iframe src="jx…/?url=…">` 托管播放页，
-       *    媒体提取把 jx **页面** URL 当直链 ⇒ manifestParsingError，原本是能正常播的）。
+       * （HTML）**整个丢掉**，前端再自动跳播放器 ⇒「改变了源规则的结果展示」。
        *
-       * 现在的语义（用户拍板）：
-       *  · 源页面**自带播放通路**（调用 Hls API / 内嵌 iframe 播放页）⇒ 不嗅探，
-       *    HTML 原样渲染（它自己能播，壳层还会按需注入 hls.js 库）；
-       *  · 其余（如麻豆传媒的 `<video src="…m3u8">`，Chromium 无原生 HLS 网页内放不出来）
-       *    ⇒ **html + media 并存**下发：正文 iframe 照常渲染（源规则结果不变），
-       *    `media` 降级为「嗅探」信息 —— 前端自动浮现嗅探按钮，**点击才**唤起播放浮窗
-       *    （新开界面、不替换原页面，关闭返回正文）。
+       * ## `#430`（2026-10-12 用户拍板）**取消嗅探门控：嗅探与源规则展示并行**
+       *
+       * 用户原话：「嗅探为补充功能，与页面源规则展示不冲突，以页面源规则展示为主，嗅探并行，
+       * 可以通过嗅探起播放器播放，也可以忽略嗅探、在页面内播放」。
+       * 因此**不再**用 `bodySelfPlaying`（有 `<iframe` / 调 Hls API）把页面挡在嗅探之外 ——
+       * 该判据与函数已删除：**只要提得到像样的媒体候选，一律 `html + media` 并存下发**。
+       *
+       * 前端语义（早已按此调整）：正文 iframe 照常渲染源规则结果；`media` 只作「嗅探」信息 ——
+       * 进页面先给一条提示，**10s 后收缩成悬浮按钮**（不点就完全不影响页内播放；点了才唤起
+       * 播放浮窗，关闭返回正文）。故「页面自己能播」与「嗅探按钮」不再互斥。
        */
-      if (m && !bodySelfPlaying(src)) {
+      if (m) {
         return {
           title: p.title,
           paragraphs: [],

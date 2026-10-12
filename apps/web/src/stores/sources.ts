@@ -107,7 +107,8 @@ export const useSourcesStore = defineStore('sources', () => {
       id: DRAFT_PREFIX + draft.value.kind,
       kind: draft.value.kind,
       name: String(draft.value.raw[nameKey] ?? ''),
-      state: { enabled: true, searchEnabled: true, exploreEnabled: true },
+      // `#428`：草稿源的开关初值 —— `allowInsecureTls` 是安全开关，初值恒 false
+      state: { enabled: true, searchEnabled: true, exploreEnabled: true, allowInsecureTls: false },
       addedAt: 0,
     };
   });
