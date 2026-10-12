@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#411`**（`#308`~`#410` 已登记）· **下一个可用决断号 = `D11`**。
+> **下一个可用号 = `#412`**（`#308`~`#411` 已登记）· **下一个可用决断号 = `D12`**（`D11` = 闸页过闸选型）。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -101,6 +101,8 @@
 | **`#408`** | **18AV WebView 型 RSS 收尾**：`data:;base64,…` 分类 URL 方案（URL 选项 `type` ⇒ 响应体字节 hex）+ `ruleContent` 整页 JS 页面桥（`importScriptAwait`/`playu`/`java.openVideoPlayer`） | ✅ 落地（真机复验：hex ✅ 生效）· 列表仍 0 条 ⇒ 转 `#409` + 站点侧闸 |
 | **`#409`** | **`StrResponse.headers()` 补 okhttp Headers 方法面**（`values/get/names/size`）：L1 `syncHttp` 与 worker `strResponse` 此前给普通对象 ⇒ `java.connect(u).headers().values('Set-Cookie')` 抛 `is not a function`（18AV `rrcheck` 过 18+ 声明闸即此用法；语料 3 处/2 源） | ✅ `4d9e939` · 锁 3/3（纯函数 + L1 + worker） |
 | **`#410`** | `cookie.setWebCookie(url, ck)` **未实现** ⇒ 静默兜底（违反铁律 4）；18AV `rrcheck` 用到 | ✅ `ff3f41a`：落点=源级 CookieStore（本仓无 WebView，有意超集）· 判据唯一实现含 `@js:` 语义 · **cookie 未知方法不再静默** · 锁 4/4（L1+worker） |
+| **`#411`** | **`java.importScript / cacheFile / readTxtFile / deleteFile` 全未实现**（stub 里 4 个 key 零命中）。18AV `loginUi` 的第一项名就是 `ArtPlayer V${java.importScript('.../artplayer.js').match(/artplayer.js.*v(.+)/i)[1]}` ⇒ `''.match()=null` ⇒ `null[1]` **抛 TypeError** ⇒ **整个 loginUi 求值失败、字段数组为空** ⇒ 登录对话框静默退化成「打开登录窗口」 | ⏳ 待办（上游 `JsExtensions.kt:455-462`：http ⇒ cacheFile 取文本、空内容**抛** NoStackTraceException）· 附带：`loginUi` 求值失败必须留痕 + 在对话框显示原因 |
+| **`D11`** | **闸页（如 18AV「年满18岁声明」）过闸方式选型**：**A** 弹浏览器人工过闸（现有「打开登录窗口」+ Cookie 回传）· **B** 静默过闸（引擎用渲染层自动点「同意」→ 收 Set-Cookie → 重放原请求）· **C** A+B（默认先静默，失败再弹） | ⏳ **等用户拍板** |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
