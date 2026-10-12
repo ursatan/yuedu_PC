@@ -155,6 +155,32 @@ result;
 core **674/674** · core tsc 0；bundle 已重打（补丁 3/3，含 `cookieSetWeb`）⇒ **需重启 3000**。
 （portable.exe 仍含 `#409`；如需把 `#410` 也打进包，再跑一次 `electron-builder --win portable`。）
 
+## 第四十五批（同日追加）：18AV 登录界面全空的根因 = `java.importScript` 未实现（`#411`）
+
+用户真机：App 端登录页是一整套动态表单（网址 / 每日更新日期 / ArtPlayer 版本按钮 / 订阅源版本按钮 /
+5 个 toggle / 3 个 select / 2 个按钮 …），**我们的对话框只有「打开登录窗口」**（静默退化成浏览器登录）。
+
+### 根因（代码级，已核）
+18AV 的 `loginUi` 是 `@js:` 模板串，**第一个字段名**就是：
+
+```js
+name: "ArtPlayer V${java.importScript('https://unpkg.com/artplayer/dist/artplayer.js').match(/artplayer.js.*v(.+)/i)[1]}"
+```
+
+而本仓 java 桩里 **`importScript` / `cacheFile` / `readTxtFile` / `deleteFile` 四个 key 零命中**
+（`grep 'importScript\s*:' packages/core/src/selector/js.ts` = 0）⇒ Proxy 兜底返回 `''`
+⇒ `''.match(/…/)` = `null` ⇒ `null[1]` **抛 TypeError** ⇒ **整个 `loginUi` 求值失败、字段数组为空**
+⇒ 对话框退化成「浏览器登录窗口」。
+
+上游语义（`JsExtensions.kt:455-462`）：`http*` ⇒ `cacheFile(path)`（下载并按缓存保存，**返回文件内容**）；
+否则 `readTxtFile(path)`；**内容为空则抛** `NoStackTraceException`。即上游同样会失败，
+只是 App 里网络通、`artplayer.js` 拿得到，所以 `.match(...)[1]` 能取到版本号。
+
+### 修法（`#411`，待办）
+① 实现 `java.importScript(url)`（同步取文本 + 复用既有 cacheFile 缓存语义；空内容按上游**抛**）
+   与 `cacheFile/readTxtFile/deleteFile`（源里 `bfq()` 动作也用到）；
+② **`loginUi` 求值失败必须留痕并显示在对话框**（现在完全静默 —— 违反铁律 4）。
+
 ## 挂账
 
 - `#405③`（咚漫 `genre` 页服务端返回全站、按类过滤只对页面 JS 生效）
