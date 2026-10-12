@@ -94,8 +94,8 @@
 | **`#412`**~**`#415`** | 登录 toast 通道 · 导入层叠 · RSS 卡阅读页 · LOFTER 归零（RSS 缺 POST 默认 Content-Type · JSONPath `\|\|` 空串误短路） | ✅ `80cadac`/`0ec4b3d`/`a74522d` |
 | **`#416`** | 91视频：域名本机 DNS 失败 + 站点白名单拒域 ⇒ 已按用户实测把源 header 换安卓 UA | ✅ `76e4010`（源侧）；域/白名单见 logs |
 | **`#417`** | 七猫高清 `.v-item` 0 条 ⇒ 站点改 SPA：**A** 源侧 rules 重写（list API+解密 · `ruleImage` 反转义 `.txt` data URI · `ruleContent` getDetail→m3u8）· **B** 内核列表 0 条回落 `webRenderer` | ✅ `76e4010` + 源侧 |
-| **`#418`** | LOFTER 启动页 java 桥缺口（`startJs` 用 `java.ajax/openUrl/androidId/timeFormatUTC`）：垫片补 `ajax`(同步 XHR→`/api/proxy`)·`source.*`·`openUrl`·`androidId`；`/api/proxy` 加 **POST 半边**；`start` 下发源变量 | ✅ 见本批 commit |
-| **`#425`** | 18AV 正文取不到 m3u8：站点 token→(随机进制 ⊕ 随机值)→base64→AES-CBC→`play.php`→m3u8；源侧 `jsLib` + `ruleContent` 重写直取（页面 `AV18_M3U8` 优先） | ✅ 见本批 commit + 源侧 |
+| **`#418`** | LOFTER 启动页 java 桥缺口（`startJs` 用 `java.ajax/openUrl/androidId/timeFormatUTC`）：垫片补 `ajax`(同步 XHR→`/api/proxy`)·`source.*`·`openUrl`·`androidId`；`/api/proxy` 加 **POST 半边**；`start` 下发源变量 | ✅ `9032a58` |
+| **`#425`** | 18AV 正文取不到 m3u8：站点 token→(随机进制 ⊕ 随机值)→base64→AES-CBC→`play.php`→m3u8；源侧 `jsLib` + `ruleContent` 重写直取（页面 `AV18_M3U8` 优先） | ✅ `9032a58` + 源侧 |
 | **`#419`~`#423`** | 18AV 正文 hex 通道（link 的 `@js:`+`type` 透传）· 嗅探带源头 · `/proxy` 206 起点 · 登录对话框**打开即渲染** | ✅ `76e4010`/`1b60b3d` |
 | **`#424`** | 音视频 `/api/proxy` 改**流式**（不再被 32MB 体积护栏截断 ⇒ 边下边播）；锁 3/3 | ✅ `a53856b` |
 
