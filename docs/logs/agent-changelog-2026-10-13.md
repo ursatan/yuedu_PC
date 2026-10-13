@@ -109,6 +109,15 @@ apps/web **477**（+8：滚轮桥 8 条）· facade 78 · engine-legado 236 · e
   非字节/抛错 ⇒ `null`（回原图）并 `warnOnce` 留痕（**不许静默**）。
 - 上游字段 **`coverDecodeJs`** 补进 `RssSourceRule` + `compileRssSource`（源侧工坊 RSS「基本」页**早有该输入框**）。
 - 锁 +2：恒等规则（`result.readAllBytes()`）返回原字节；未声明/抛错/返回字符串 ⇒ `null`。
+- **源侧待贴的规则**（真机端到端验过：`RssEngine.decodeImage` + 91视频**真封面密文**
+  ⇒ 解出 `GIF89a`，204352B；密文是 **raw 二进制**（长度 16 的倍数）、**不是** base64 文本）：
+
+  ```js
+  java.createSymmetricCrypto('AES/ECB/NoPadding','Jui7X#cdleN^3eZb').decrypt(result.readAllBytes())
+  ```
+
+  贴到「源管理 → 编辑源 → RSS『基本』页 → **封面解密 JS (coverDecodeJs)**」。（按项目约定，
+  源文件由用户自行落盘；`.tmp-432/probe-434-decrypt.mjs` / `probe-434-rule.mts` 是验证脚本。）
 
 ### ⑤ 91视频「播放器全黑」= **非沙箱问题**（真机查证）
 
