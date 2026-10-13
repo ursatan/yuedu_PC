@@ -1029,6 +1029,8 @@ const htmlDoc = computed(() =>
       sid: r.sourceId ?? '',
       origin: serverOriginOf(),
       hlsAssetUrl: hlsAssetUrl,
+      // `#444`：站点播放器容器的 `data-config` 可能被引擎吐坏 ⇒ 用引擎已下发的直链兜底
+      fallbackMediaUrl: String(r.chapter?.media?.url ?? ''),
     },
   ),
 );
@@ -1172,6 +1174,16 @@ function onHtmlFrameMessage(e: MessageEvent): void {
     yueduLayer?: unknown;
     yueduReaderJava?: { m?: unknown; args?: unknown[]; id?: unknown };
   } | null;
+  /**
+   * `#444` **必须按报文来源过滤**（缺陷类别：多个 overlay 都把监听器挂在 `window` 上）。
+   *
+   * 症状（用户 2026-10-13 报 千白羽论坛）：「点正文里的 `.json` 链接 ⇒ 阅读页里渲染了 json，
+   * **同时**在阅读页下面又用内置浏览器开了一份」—— 一次点击**两处都动**。
+   * 真因：本监听器（以及 `DiscoverView`/`InAppBrowser` 的两个）都不看 `e.source`
+   * ⇒ 谁家的 iframe 发报文，三个宿主**全都处理**。这里只认**本组件的正文 iframe**。
+   */
+  if (e.source !== htmlFrame.value?.contentWindow) return;
+
   // `#408` WebView 型正文页的 java 垫片报文（与高度/导航同一监听器，少一个全局监听）
   if (d?.yueduReaderJava) onReaderJavaMessage(d.yueduReaderJava);
   /**
@@ -1260,6 +1272,8 @@ const navStack = ref<NavEntry[]>([]);
 const navIdx = ref(0);
 const navLoading = ref(false);
 const navErr = ref('');
+/** `#444` 正文沙箱 iframe —— 只认它的报文（`onHtmlFrameMessage` 的来源过滤，见该函数头注） */
+const htmlFrame = ref<HTMLIFrameElement | null>(null);
 
 /** 实际喂给 iframe 的文档：没跳转过 ⇒ 本章正文；跳转过 ⇒ 栈里当前这一页 */
 const frameDoc = computed(() => navStack.value[navIdx.value]?.doc ?? htmlDoc.value);
@@ -3483,6 +3497,7 @@ watch(
             <!-- `#432` **不再按内容高度撑 iframe**（原因见样式块 `.se-body.se-html` 的注释）：
                  iframe 定高（= 正文格可见高）**自滚**，页面里的 vh/dvh 才有稳定基准。 -->
             <iframe
+              ref="htmlFrame"
               class="rd-html-frame" :srcdoc="frameDoc"
               sandbox="allow-scripts allow-popups allow-forms allow-presentation"
               allowfullscreen referrerpolicy="no-referrer" title="正文"

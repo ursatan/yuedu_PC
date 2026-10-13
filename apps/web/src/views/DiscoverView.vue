@@ -104,6 +104,20 @@ const startDoc = computed(() => {
  */
 function onStartJavaMessage(e: MessageEvent): void {
   /**
+   * `#444` **必须按报文来源过滤**（缺陷类别：多个 overlay 共用 `window` 的 message 监听）。
+   *
+   * 症状（用户 2026-10-13 报 千白羽论坛）：「点击链接会在打开 json 页面（当前阅读页），
+   * 但**又**在阅读页下面用内置浏览器打开了链接」—— 一次点击**两处都动**。
+   * 真因：本监听器挂在 `window` 上且**不看 `e.source`**；而 `ReaderOverlay` 的正文 iframe
+   * （同一窗口的另一个 iframe）里的导航桥 `postMessage` 也发 `{yueduNav}` ⇒ **发现页的
+   * 监听器把它也当「启动页内链接」处理了**：
+   *  · 同站链接 ⇒ 又一次 `readFirstDirect`（`reset()` 把正在读的会话洗掉 ⇒ 渲染残缺/跳变）；
+   *  · 异站（如 `.json` 书源）⇒ `webOpen` 打开**内置浏览器**（用户看到的「多开一个」）。
+   * 修法：只认**启动页自己那个沙箱 iframe** 的报文（`e.source` 与它 `contentWindow` 同一引用；
+   * opaque origin 也能比引用相等）。
+   */
+  if (e.source !== startFrame.value?.contentWindow) return;
+  /**
    * `#437` **启动页存储回写**：沙箱页没有真 `localStorage`（不透明 origin）⇒ 垫片的写入
    * 防抖 400ms 后 postMessage 回来，由宿主按源落盘 ⇒ 下次进这个源时再灌回快照。
    * 不这样做，源作者存在 localStorage 的「书架 / 外观配置」重进就没了（用户实测「书架空」）。
@@ -894,6 +908,8 @@ async function fillViewport() {
 const sentinel = ref<HTMLElement | null>(null);
 /** 内容滚动容器（独立滚动，IO root 指向它） */
 const contentScroll = ref<HTMLElement | null>(null);
+/** `#444` 启动页沙箱 iframe —— 只认它的报文（`onStartJavaMessage` 的来源过滤） */
+const startFrame = ref<HTMLIFrameElement | null>(null);
 let boundScroll: HTMLElement | null = null;
 let observer: IntersectionObserver | null = null;
 
@@ -1169,6 +1185,7 @@ watch(
            ⚠️ 只给 `allow-scripts`，不给 `allow-same-origin`（保持 opaque origin，同正文沙箱纪律）。 -->
       <iframe
         v-if="startDoc"
+        ref="startFrame"
         class="rss-start-frame"
         :srcdoc="startDoc"
         sandbox="allow-scripts allow-forms allow-popups"

@@ -42,6 +42,8 @@ const input = ref('');
 const err = ref('');
 /** 重建 iframe 用（srcdoc 没有「重新加载」，换 key 是唯一可靠办法） */
 const nonce = ref(0);
+/** `#444` 本组件的 iframe —— 只认它的报文（`onMessage` 的来源过滤） */
+const webFrame = ref<HTMLIFrameElement | null>(null);
 
 const cur = computed(() => stack.value[idx.value] ?? '');
 /** `data:` 内联页 ⇒ 解码后的 HTML（null = 走 src 直连） */
@@ -96,6 +98,12 @@ function submitUrl(): void {
  * `dispatchSchemeImport` 投递（`desktop.ts` 走的是同一个派发器）。
  */
 function onMessage(e: MessageEvent): void {
+  /**
+   * `#444` **按报文来源过滤**（与 `DiscoverView.onStartJavaMessage` / `ReaderOverlay.onHtmlFrameMessage`
+   * 同一处缺陷类别）：三个宿主都把监听器挂在 `window` 上、都不看 `e.source` ⇒ 一次点击会被
+   * 多个宿主同时处理（用户实测：阅读页渲染 json 的同时，这里又开了一份，页面白字白底）。
+   */
+  if (e.source !== webFrame.value?.contentWindow) return;
   const n = (e.data as { yueduNav?: { url?: string; kind?: string } } | null)?.yueduNav;
   const u = String(n?.url ?? '');
   if (!u) return;
@@ -155,6 +163,7 @@ watch(
              但**不给** allow-top-navigation ⇒ 站点无法把整个应用导航走。 -->
       <iframe
         v-if="src"
+        ref="webFrame"
         :key="'src-' + nonce"
         class="iab-frame"
         :src="src"
@@ -164,6 +173,7 @@ watch(
       ></iframe>
       <iframe
         v-else-if="doc"
+        ref="webFrame"
         :key="'doc-' + nonce"
         class="iab-frame"
         :srcdoc="doc"

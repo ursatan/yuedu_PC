@@ -70,6 +70,31 @@ function runBridge() {
   return {
     sent,
     clickHref,
+    /**
+     * `#444` 模拟点「一键导入」按钮：站点把它做成 **无 href 的 `span`**，地址写在
+     * `title`（`rn()`）或 `data-u`（`annImp()`）上，点击时自己 `location.href='legado://import/…'`。
+     */
+    clickImport(attrs: { title?: string; dataU?: string }) {
+      prevented = false;
+      const el: { nodeType: number; parentNode: null; onclick: unknown; getAttribute: (n: string) => string | null } = {
+        nodeType: 1,
+        parentNode: null,
+        onclick: 'site-handler',
+        getAttribute: (n: string) =>
+          n === 'data-u' ? (attrs.dataU ?? null) : n === 'title' ? (attrs.title ?? null) : null,
+      };
+      for (const h of handlers) {
+        h({
+          target: el,
+          preventDefault: () => {
+            prevented = true;
+          },
+          stopPropagation: () => {},
+          stopImmediatePropagation: () => {},
+        });
+      }
+      return el;
+    },
     inDocNames,
     wasPrevented: () => prevented,
     open: (u: string) => {
@@ -127,6 +152,37 @@ test('导航桥 · `window.open` 改为上报，且**不再真的开窗**', () =
   assert.equal(r, null, '返回 null = 没拿到真实窗口句柄');
   assert.deepEqual(b.sent, [{ url: 'https://c.com/z', kind: 'http' }]);
   assert.equal(b.realOpen(), null, '底层 window.open 不该被调用');
+});
+
+// ---------------------------------------------------------------------------
+// `#444` `.json` 一键导入按钮（千白羽论坛）—— 站点用 `location.href` 导不出沙箱
+// ---------------------------------------------------------------------------
+
+test('导航桥 · `.json` 一键导入按钮 ⇒ 掐掉站点 onclick 并派发 legado 导入', () => {
+  const b = runBridge();
+  const el = b.clickImport({ title: 'https://dns.jingluo.love/2026/6aca27d896b5e.json' });
+  assert.equal(b.sent.length, 1);
+  assert.equal(b.sent[0]!.kind, 'legado');
+  assert.equal(
+    b.sent[0]!.url,
+    'legado://import/any?src=' + encodeURIComponent('https://dns.jingluo.love/2026/6aca27d896b5e.json'),
+  );
+  assert.equal(b.wasPrevented(), true, '不拦 ⇒ 站点自己的 location.href 仍会跑（导不出去 = 用户看到的「点按钮没反应」）');
+  assert.equal(el.onclick, null, '站点自己的处理器必须先被掐掉');
+});
+
+test('导航桥 · `data-u` 形态的导入按钮同样命中', () => {
+  const b = runBridge();
+  b.clickImport({ dataU: 'https://x.test/a.json?v=1' });
+  assert.equal(b.sent[0]?.kind, 'legado');
+});
+
+test('导航桥 · 非 `.json` 的 title/data-u ⇒ 不误伤（对偶）', () => {
+  const b = runBridge();
+  b.clickImport({ title: 'https://x.test/a.png' });
+  assert.equal(b.sent.length, 0, '图片 title 不该被当导入');
+  b.clickImport({ dataU: 'not-a-url' });
+  assert.equal(b.sent.length, 0);
 });
 
 test('壳 · 导航桥**无条件注入**（不依赖 server origin，也不要求正文含脚本）', () => {
