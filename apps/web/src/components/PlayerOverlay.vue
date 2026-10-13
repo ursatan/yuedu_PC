@@ -257,7 +257,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   border-radius: 50%; background: #fff; transition: left 0.16s;
 }
 .pl-switch.on .pl-knob { left: 17px; }
-.pl-list-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px 12px; }
+/* `#440` ⚠️ **必须 `position: relative`**：`scrollListToCurrent()` 用 `cur.offsetTop` 定位当前集，
+   而 `offsetTop` 是相对**最近的定位祖先**的 —— 这里若为 `static`，offsetParent 会跳到
+   外层的 `.pl-list`（`position:absolute`）⇒ 算出来的 offsetTop 多出「标题行 + 筛选行」那 ~80px
+   ⇒ 每次点选集都会把列表**向上多滚 ~80px**（用户实测「点选集滚动条向上跳动、第 1 集被筛选框遮住」）。
+   自己成为定位祖先 ⇒ offsetTop 与 scrollTop 同坐标系，居中公式才成立。 */
+.pl-list-body { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 8px 10px 12px; }
 .pl-li {
   display: block; width: 100%; text-align: left; margin-top: 3px;
   padding: 7px 9px; border-radius: 7px; cursor: pointer;

@@ -172,16 +172,51 @@ function onStartJavaMessage(e: MessageEvent): void {
   }
 }
 /**
- * `#437` 启动页 `java.openUrl` / `java.startBrowser`：**开应用内浏览器**。
+ * `#437` 启动页 `java.openUrl` / `java.startBrowser` 的出口；`#440` 改为**分流**。
  *
- * 为什么不能再用 `window.open`：源作者的启动页用 `postMessage` 把动作回传宿主，
- * **用户手势在这一跳里丢了** ⇒ Chromium 的弹窗拦截会静默吃掉 `window.open` ⇒
- * 用户实测「启动页里的帖子/链接点击**无响应**」。而且作者的原话就是要**内置浏览器**
- * （其 `x8Open` 注释：「所有外链一律走内置浏览器 … 绝对禁止回退到 window.open / location.href」）。
+ * 用户复测意见（2026-10-13）：「点击其他链接，目前是用内置浏览器打开，能不能像书籍那样
+ * 直接在启动页内打开？或者使用阅读页打开？目前的跳转只是原样打开了链接，**没有使用任何
+ * 源规则做的界面优化**，源规则对页面做的各种布局优化就没有意义了。」
+ *
+ * ## 为什么不能「在启动页内打开」
+ * 启动页是**不透明 origin 的沙箱 iframe**（`srcdoc` + `sandbox` 无 `allow-same-origin`）
+ * ⇒ iframe 自己导航到异站页面会**没有 Cookie / 没有同源**，多数站点直接拒或跳登录页。
+ * 「书籍能页内打开」是因为**作者自己的 JS** 在页内渲染（`xsGet` 拉数据 + 自绘 UI），
+ * 那条路本来就不经过我们。
+ *
+ * ## 分流（`#440`）
+ *  · **同站**（当前源的站点，含子域）⇒ 交**阅读页** `reader.readFirstDirect`：
+ *    与启动页 `java.open('rss')` / 卡片点文章**同一条通路** ⇒ 源的 `ruleContent` / `style` /
+ *    净化全部生效（正是用户要的「源规则做的界面优化」）。
+ *  · **异站**（网址导航 / 源仓库 / 更新页 …）⇒ 保留**应用内浏览器**（源规则对别的站点无意义，
+ *    而且这类页常有「导入书源」按钮，必须内置才能点动）。
  */
 function openStartPageUrl(u: string, title = ''): void {
   if (!/^https?:\/\//i.test(u)) return;
+  if (sameSite(u, sourceSiteUrl())) {
+    // 与启动页 `java.open('rss', link, title)` 同一通路（`#344`/`#399` 的直达阅读页）
+    void reader.readFirstDirect(b.value.sourceId, {
+      id: u, kind: 'article', title, layout: 'text-row', payload: { link: u, title },
+    });
+    return;
+  }
   webOpen.value = { url: u, title };
+}
+/** `#440` 当前源的站地址（`SourceInfo.url` 才是原地址；`id` 是有损规范化形态，反解不出） */
+function sourceSiteUrl(): string {
+  return st.sources.find((s) => s.id === b.value.sourceId)?.url ?? '';
+}
+/** `#440` 同站判定（去掉 `www.` 后比较，且互为子域也算同站） */
+function sameSite(a: string, siteUrl: string): boolean {
+  if (!a || !siteUrl) return false;
+  try {
+    const strip = (h: string): string => h.toLowerCase().replace(/^www\./, '');
+    const ha = strip(new URL(a).host);
+    const hb = strip(new URL(siteUrl).host);
+    return !!ha && !!hb && (ha === hb || ha.endsWith('.' + hb) || hb.endsWith('.' + ha));
+  } catch {
+    return false;
+  }
 }
 /** `#437` 应用内浏览器（启动页外链 / 帖子打开） */
 const webOpen = ref<{ url: string; title: string } | null>(null);

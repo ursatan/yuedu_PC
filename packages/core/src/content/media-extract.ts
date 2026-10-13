@@ -225,7 +225,13 @@ export function collectMediaCandidates(raw: string, literal?: string): string[] 
   // ② 整张选集列表塌成 1 条（用户实测「影视聚合：播放失败 + 选集只嗅探到 1 集」）。
   // 止步于 `#` 后：每条 `https://` 各自成一条候选（集名 `第0N集$` 被正则自然跳过 ——
   // 匹配只从 `https://` 起），反引号排除是为了让末条地址命中 `MEDIA_EXT_RE` 的 `$` 锚。
-  for (const m of raw.matchAll(/https?:\/\/[^\s"'<>\\#`]+/gi)) {
+  //
+  // `#440` **还必须止步于 `$`**（真机实测 4 家 MacCMS 源 + 用户报「第 1 集 HTTP 404」）：
+  // 多线路源的 `vod_play_url` 形如 `线路1集列表$$$线路2集列表`，`$$$` 是**线路分隔符**且
+  // **与 `#` 无关** ⇒ 只排除 `#` 时，第一个 `https://`（第 1 集）会一路吃到 `$$$第1集$`
+  // 再吞进下一条线路的 `https://…/index.m3u8` ⇒ 候选[0] 是坏地址（且经代理必然 **404**）；
+  // 第 2 集起在第一个 `#` 之后 ⇒ 地址干净 ⇒ 能播（**用户症状原样复现**）。
+  for (const m of raw.matchAll(/https?:\/\/[^\s"'<>\\#`$]+/gi)) {
     const u = unescapeJsUrl(m[0]);
     // `#432`：同 ② —— 裸扫到的也常是「播放器页包直链」，解出内层（无内层则原样）
     if (MEDIA_EXT_RE.test(u)) push(unwrapPlayerUrl(u) ?? u);

@@ -174,3 +174,27 @@ test('#438 播放列表串：每条直链各自成候选，不得混入集名/�
   assert.ok(cands.every((c) => !c.includes('第0')), '集名不得混进地址');
   assert.ok(cands.every((c) => !c.includes(bt)), '不得带模板反引号');
 });
+
+/**
+ * `#440` **多线路源**（真机实测 4 家 MacCMS API：subocj / guangsuapi / hhzyapi / hongniuzy2）：
+ * `vod_play_url` 是 `线路1的集列表$$$线路2的集列表` —— 第 1 条线路的每集是**播放页**
+ * （`/play/xxx` 无扩展名），第 2 条线路才是 `.m3u8` 直链；`$$$` 是**线路分隔符且不含 `#`**。
+ * 只排除 `#` 时，第一个 `https://` 会一路吃到 `$$$第1集$` 再吞下第 2 条线路的 `https://…index.m3u8`
+ * ⇒ 候选[0]（= 第 1 集）是坏地址 ⇒ `/api/proxy` 请求它必然 **404**（用户报「第一集播放失败：
+ * 播放列表取不到：HTTP 404」，其余集正常）。修：裸扫同时**止步于 `$`**。
+ */
+test('#440 多线路 `$$$`：候选必须是干净的各集直链（第 1 集尤其不能带 `$$$第1集$`）', () => {
+  const bt = String.fromCharCode(96);
+  const pu =
+    '第1集$https://play.x/play/aaa#第2集$https://play.x/play/bbb' + '$$$' +
+    '第1集$https://play.x/play/aaa/index.m3u8#第2集$https://play.x/play/bbb/index.m3u8';
+  const raw = '<script>\ntplPlayUrl.innerHTML = ' + bt + pu + bt + ';\n</script>\n';
+  const cands = collectMediaCandidates(raw);
+  assert.deepEqual(
+    cands,
+    ['https://play.x/play/aaa/index.m3u8', 'https://play.x/play/bbb/index.m3u8'],
+    `实得 ${JSON.stringify(cands)}`,
+  );
+  const m = mediaFromRaw(raw, 'https://site.test/');
+  assert.equal(m?.url, 'https://play.x/play/aaa/index.m3u8', '第 1 集必须是干净直链（否则代理 404）');
+});

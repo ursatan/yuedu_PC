@@ -39,3 +39,39 @@
 core **706**（+5：`#439` 字符集）· engine-rss **119** · apps/server **126** · apps/web **485** · facade 76 ·
 engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误。
 改 core/engine-rss/server/web + **源侧一处（`imported-sources.json`，备份 `.bak7`）** ⇒ **已重打 web dist + server bundle + prepare-dist，需重启 3000**。
+
+## 第五十一批（`#440`，用户复测三条 + 一条授权）
+
+**① 影视聚合「第一集播放失败：播放列表取不到：HTTP 404」（其余集正常）**
+真机实测 4 家 MacCMS API（subocj / guangsuapi / hhzyapi / hongniuzy2）后看清形态：
+`vod_play_url = 线路1集列表$$$线路2集列表` —— 线路 1 的每集是**播放页**（`https://play.x/play/xxxx`，**无扩展名**），
+线路 2 才是 `.m3u8`（`…/play/xxxx/index.m3u8`）；`$$$` 是**线路分隔符且不含 `#`**。`#438` 只排除 `#` 与反引号 ⇒
+第一个 `https://`（第 1 集）一路吃到 `$$$第1集$` 再吞进线路 2 的 `https://…/index.m3u8` ⇒ 候选[0] 是坏地址 ⇒
+经 `/api/proxy` 请求必 **404**；第 2 集起在第一个 `#` 之后 ⇒ 地址干净 ⇒ 能播（**用户症状逐字复现**）。
+修：裸扫**同时止步于 `$`** ⇒ 四家实测候选都变成干净的 `…/index.m3u8`（第 1 集 `https://play.xluuss.com/play/bo2vZ2za/index.m3u8`）。
+锁 1 条（`packages/core/src/__tests__/media-extract.test.ts` 的 `#440`）。
+
+**② 启动页「点其它链接」不再一律开内置浏览器（产品口径纠正）**
+用户：「目前的跳转只是原样打开了链接，**没有使用任何源规则做的界面优化**，源规则对页面做的各种布局优化就没有意义了。」
+要「像书籍那样页内打开 / 或用阅读页打开」。⚠️ **页内打开做不到**：启动页是**不透明 origin 的沙箱 iframe**
+（`srcdoc` + `sandbox` 无 `allow-same-origin`）⇒ 自己导航异站会**没 Cookie、无同源**；「书籍能页内打开」是
+**作者自己的 JS** 在页内自绘（那条路不经过我们）。改**分流**：**同站**（当前源站点，去 `www.` 后比较且互为子域也算）
+⇒ `reader.readFirstDirect`（与启动页 `java.open('rss')`、卡片点文章**同一条通路** ⇒ `ruleContent`/`style`/净化全生效）；
+**异站**（网址导航 / 源仓库 / 更新页）⇒ 保留应用内浏览器（源规则对别站无意义，且「导入书源」按钮必须内置可点）。
+
+**③ 选集列表「滚动条向上跳动、第 1 集被筛选框遮住」**
+真因：`scrollListToCurrent()` 用 `cur.offsetTop` 定位，而 `.pl-list-body` 是 `position: static` ⇒ `offsetParent`
+跳到外层 `.pl-list`（`position:absolute`）⇒ offsetTop 多算「标题行 + 筛选行」≈80px ⇒ 每次定位**向上多滚 ~80px**。
+修：`.pl-list-body { position: relative }`（自己当定位祖先 ⇒ offsetTop 与 scrollTop 同坐标系）。
+
+**④ 91吃瓜正文规则（用户授权改源 + 指定形态）**
+用户给出结构 `div#post > article > div.post-content`，要「两个 `<blockquote>` 之间所有同级元素的**完整 HTML**」，用 `<js></js>`。
+改源（`data/imported-sources.json`，备份 `.bak8`）：`<js>` 内 `org.jsoup.Jsoup.parse(result).select('#post article .post-content > *')`
+遍历直接子元素、跳过两个 blockquote、收集其间元素的 `outerHtml()`。真站实测 **5233 字**、含 `<p>/<img>/<table>` 全标签
+（对照 `.post-content@html` = 14457 字但含顶部/底部广告块）。注：`>` 子代选择器**整串**写在本仓 CSS 后端可用（以 `>` 开头不可）。
+
+## 基线（第五十一批后）
+
+core **707**（+1：`#440` 多线路候选）· engine-rss 119 · apps/server 126 · apps/web **485** · facade 76 ·
+engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误。
+改 core/web + **源侧两处（`.bak7` / `.bak8`）** ⇒ **已重打 web dist + server bundle + prepare-dist，需重启 3000**。
