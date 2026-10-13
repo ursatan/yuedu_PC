@@ -934,100 +934,6 @@ export function buildLiveMediaBridge(extSource: string, hintSource: string): str
 }
 
 /**
- * `#444` **DPlayer 垫片** —— 站点正文里的播放器是
- * `<div class="dplayer" data-config='{"video":{"url":"…m3u8…","type":"hls"}}'>`，
- * 由站点自己的 `/usr/plugins/DPlayer/assets/player.js` 在页面**末尾**初始化。
- *
- * ## 为什么必须补（真站取证，91 吃瓜）
- * 我们的正文只取 `ruleContent` 指定的区域（`.post-content` 内、两条 blockquote 之间）
- * ⇒ **初始化它的那些 `<script src>` 根本不在正文里** ⇒ `.dplayer` 是个**空盒**（无宽高、
- * 无内容）⇒ 用户「正文有播放器代码，但正文没有渲染，看不懂视频位置」。而引擎的
- * `mediaFromRaw` **已经**从 `data-config` 里提到了 m3u8（嗅探能播）—— 差的就是这个盒子。
- *
- * ## 语义（判据代替「注入整个 DPlayer 库」）
- * 遍历 `.dplayer[data-config]`：`JSON.parse` 取 `video.url` / `video.type` →
- *  · `type==='hls'` 或 URL 含 m3u8 ⇒ 有 `window.Hls` 就用 hls.js，否则直接 `src`；
- *  · 其余直接 `src`；
- *  · 容器给 `min-height` ⇒ **即便还没加载也能看见视频位置**（正是用户要的）。
- *
- * ⚠️ **幂等且让位于站点**：只挂**尚无可视子元素**的 div（站点自己的 DPlayer 若已渲染，
- * 里面会有 `.dplayer-video-wrap` ⇒ 直接跳过）；挂过就打 `data-yuedu-dp` 标记不重复。
- * 挂载时机选 `DOMContentLoaded`（body 里的站点脚本此刻已跑完）⇒ 不抢站点自己的播放器。
- * ⚠️ 生成脚本文本里不能出现反引号与字面的 script 闭合标签（srcdoc 拼接纪律）。
- */
-export function buildDPlayerBridge(fallbackUrl = ''): string {
-  return [
-    '(function(){',
-    'var FB=' + JSON.stringify(String(fallbackUrl || '')) + ';',
-    'function cfgOf(el){',
-    'try{var s=el.getAttribute("data-config");if(!s)return null;return JSON.parse(s);}catch(e){return null;}',
-    '}',
-    'function mount(el){',
-    'try{',
-    'if(!el||el.nodeType!==1)return;',
-    'if(el.getAttribute("data-yuedu-dp"))return;',
-    'if(el.firstElementChild)return;',
-    'var cfg=cfgOf(el);',
-    'var v=cfg&&(cfg.video||cfg.videoUrl);',
-    'var u=v?(v.url||v.video||""):"";',
-    'var type=String((v&&v.type)||"").toLowerCase();',
-    /**
-     * ① 引擎已下发的媒体直链兜底（`chapter.media.url`）—— **最可靠的一条**：
-     * 它由 core 从正文里提取，正是这个容器里那条 m3u8。
-     * ② `data-config` 被引擎吐坏时（属性在第一个内层双引号处截断）再退到「从容器自带文本里刮」。
-     * 详因见函数头注。
-     */
-    'if(!u)u=FB;',
-    'if(!u){',
-    'var raw="";',
-    'try{raw=String(el.outerHTML||"");}catch(e4){raw="";}',
-    // 坏掉的属性会**碎裂成多个属性名/值片段**（`/` 在 HTML 属性名里是分隔符）⇒ 全部拼回来
-    'if(el.getAttributeNames){',
-    'var names=el.getAttributeNames()||[];',
-    'for(var q=0;q<names.length;q++){raw+=" "+names[q]+"="+String(el.getAttribute(names[q])||"");}',
-    '}',
-    'raw=raw.replace(/\\\\\\//g,"/").replace(/\\\\"/g,"");',
-    'var mm=raw.match(/https?:\\/\\/[^\\s"\'<>]+?\\.(?:m3u8|mp4|m4v|flv|webm|mkv)[^\\s"\'<>]*/i);',
-    'if(mm)u=String(mm[0]);',
-    '}',
-    'if(!u)return;',
-    'var isHls=type==="hls"||/m3u8/i.test(u);',
-    'el.setAttribute("data-yuedu-dp","1");',
-    'var video=document.createElement("video");',
-    'video.setAttribute("controls","");',
-    'video.setAttribute("playsinline","");',
-    'video.setAttribute("preload","metadata");',
-    'video.setAttribute("class","yuedu-dplayer-video");',
-    'video.style.cssText="width:100%;min-height:220px;background:#000;display:block";',
-    'el.appendChild(video);',
-    'if(isHls&&window.Hls&&window.Hls.isSupported&&window.Hls.isSupported()){',
-    'try{var h=new window.Hls();h.loadSource(u);h.attachMedia(video);window.__yueduDpHls=h;}catch(e2){video.src=u;}',
-    '}else{video.src=u;}',
-    '}catch(e){}',
-    '}',
-    'function scan(root){',
-    'try{',
-    'if(!root)return;',
-    'if(root.nodeType===1&&root.classList&&root.classList.contains("dplayer"))mount(root);',
-    'var list=root.querySelectorAll?root.querySelectorAll(".dplayer"):[];',
-    'for(var i=0;i<list.length;i++)mount(list[i]);',
-    '}catch(e){}',
-    '}',
-    'try{',
-    'var mo=new MutationObserver(function(muts){',
-    'for(var i=0;i<muts.length;i++){var m=muts[i];',
-    'if(m.type==="childList"){for(var j=0;j<m.addedNodes.length;j++)scan(m.addedNodes[j]);}',
-    '}',
-    '});',
-    'mo.observe(document.documentElement||document,{childList:true,subtree:true});',
-    'document.addEventListener("DOMContentLoaded",function(){scan(document.body||document.documentElement);});',
-    'window.addEventListener("load",function(){scan(document.body||document.documentElement);});',
-    '}catch(e){}',
-    '})();',
-  ].join('');
-}
-
-/**
  * `#377①` **视口居中桥**：把站点浮层（`layer.open` / 自绘浮层）「对齐到父页可见带」。
  *
  * ## 为什么单独一条桥（不合进 LIVE/NET）
@@ -1228,12 +1134,6 @@ export interface HtmlShellOpts {
   /** hls.js 构建产物地址（vite `?url`，形如 /assets/hls.min-<hash>.js） */
   hlsAssetUrl?: string;
   /**
-   * `#444` 引擎已下发的媒体直链（`chapter.media.url`）—— 给 DPlayer 垫片当**兜底地址**：
-   * 站点播放器容器（`.dplayer`）里的 `data-config` 若被引擎序列化吐坏（见 `buildDPlayerBridge`），
-   * 就靠它把视频挂上去。留空则只用容器自带的 config。
-   */
-  fallbackMediaUrl?: string;
-  /**
    * `#404` 追加注入到 `<head>` 末尾的片段（**RSS 启动页**用：`startStyle` + `java` 桥垫片）。
    * 普通正文不传 ⇒ 行为不变。
    */
@@ -1291,16 +1191,8 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   const LIVE = '<script>' + buildLiveMediaBridge(MEDIA_EXT_RE.source, MEDIA_HINT_RE.source) + '<\/script>';
   // hls.js：正文脚本调用 Hls API 但没自带库 ⇒ 注入静态资产（绝对地址，理由见文件头）
   const hlsUrl = opts.hlsAssetUrl ?? '';
-  /**
-   * `#444` DPlayer 垫片：正文含 `.dplayer[data-config]`（站点播放器容器）就注入 ——
-   * 站点初始化它的脚本在页面末尾、**不在我们取的正文里** ⇒ 不补就是空盒（见 buildDPlayerBridge）。
-   * 同时：这类容器里的 `video.url` 是 m3u8 ⇒ **也要 hls.js**（判据并入下面的 HLS 条件）。
-   */
-  const hasDPlayer = /\bdplayer\b/i.test(raw);
-  const DP = hasDPlayer ? '<script>' + buildDPlayerBridge(opts.fallbackMediaUrl ?? '') + '<\/script>' : '';
-  const needsHls = bodyUsesHls(raw) || (hasDPlayer && /m3u8/i.test(raw));
-  const HLS = origin && hlsUrl && needsHls && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
-  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + LAYERVP + WHEEL + LIVE + HLS + RES + NET + RDR + DP + (opts.extraHead ?? '');
+  const HLS = origin && hlsUrl && bodyUsesHls(raw) && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
+  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + LAYERVP + WHEEL + LIVE + HLS + RES + NET + RDR + (opts.extraHead ?? '');
   const tailInject = opts.extraBody ?? '';
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后

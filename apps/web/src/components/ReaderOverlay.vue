@@ -1029,8 +1029,6 @@ const htmlDoc = computed(() =>
       sid: r.sourceId ?? '',
       origin: serverOriginOf(),
       hlsAssetUrl: hlsAssetUrl,
-      // `#444`：站点播放器容器的 `data-config` 可能被引擎吐坏 ⇒ 用引擎已下发的直链兜底
-      fallbackMediaUrl: String(r.chapter?.media?.url ?? ''),
     },
   ),
 );

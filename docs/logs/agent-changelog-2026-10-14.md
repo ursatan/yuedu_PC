@@ -9,7 +9,19 @@
 第 2 次才是完整源规则渲染；③ 该页「一键导入」按钮**点了没反应**，点 `.json` 链接则**同时**在阅读页
 渲染 + 底下又开了一个内置浏览器（白底白字）。
 
-### ① 正文播放器容器是空盒（真站取证）
+### ① 正文播放器容器是空盒（真站取证）—— ★ **垫片已撤销，改判为源侧责任**
+
+**用户拍板（2026-10-14）**：「取消 DPlayer 垫片支持，缺 `player.js` 应由源侧自己去修，我们负责正确解析、
+展示源规则内容就可以；类似的应由源规则负责的，**先告知我**，由我判断是否进行引擎侧修正 —— 引擎侧的
+问题/缺陷/源规则解析问题才是主要责任；缺的 `player.js` 由源侧获取补充。」
+⇒ 本轮**已删除** `buildDPlayerBridge` 与其接线（`HtmlShellOpts.fallbackMediaUrl`、`buildHtmlDoc` 的
+`hasDPlayer`/`needsHls` 分支、`ReaderOverlay` 的兜底传参、`tests/html-dplayer.test.ts`），
+恢复「只解析 + 展示源规则内容」的既有行为；HLS 注入判据回到原样（`bodyUsesHls && !bodyHasHlsLib`）。
+**源侧待补**（不自行改源，仅告知）：该源正文区的播放器容器 `<div class="dplayer" data-config=…>`
+需要配套的初始化脚本（上游是页面末尾的 `/usr/plugins/DPlayer/assets/{hls.min.js,DPlayer.min.js,player.js}`）
+—— 建议在 `ruleContent` 里把这几个 `<script src>` 一起产出，或把那几个文件的内容内联进去。
+
+以下是当初的取证与（已撤销的）做法，保留备查：
 
 91 吃瓜正文里播放器是 `<div class="dplayer" data-config='{"video":{"url":"…m3u8?auth_key=…","type":"hls"}}'>`，
 由站点自己在**页面末尾**加载的 `/usr/plugins/DPlayer/assets/player.js` 初始化；而我们只取
@@ -57,15 +69,14 @@ DPlayer 库）把容器翻译成真 `<video>`：`data-config` → `video.url`/`t
 宿主侧落地不变：三个宿主对 `kind==='legado'` 都走 `dispatchSchemeImport` ⇒ `SchemeImportHost` 抓取 →
 `detectJsonImportType` → 开导入对话框预览。
 
-锁：web **+8** —— `tests/html-dplayer.test.ts`（新建 5 条：注入垫片+hls / 普通正文不注入 / mp4 不拉 hls.js /
-`fallbackMediaUrl` 进壳 / 桥自洽含刮取兜底）；`tests/html-nav.test.ts`（+3：`.json` 导入按钮命中并掐 onclick /
-`data-u` 形态 / 非 `.json` 不误伤）。
+锁：web **+3** —— `tests/html-nav.test.ts`（`.json` 导入按钮命中并掐 onclick / `data-u` 形态 / 非 `.json` 不误伤）。
 
-⚠️ **敏感内容的可视验证交给用户**：本轮 91 吃瓜的「正文播放器是否真的渲染出来」需用户在 App 内实测
-（自动化浏览器截图会命中内容审核）。千白羽论坛的同链接单次打开 / 一键导入也请复测。
+★ 用户复测（2026-10-14）：**千白羽论坛已正常，结案**（单次打开即完整源规则渲染；一键导入/链接单处打开）。
+⚠️ **敏感内容的可视验证交给用户**：91 吃瓜「正文播放器是否渲染」由用户在 App 内实测（自动化浏览器截图会命中内容审核）；
+该项现判定为**源侧责任**（见 ①）。
 
 ## 基线（第五十五批后）
 
-core 707 · engine-rss 119 · apps/server 126 · apps/web **508**（+1 文件 `html-dplayer`，共 +8 锁）· facade 76 ·
+core 707 · engine-rss 119 · apps/server 126 · apps/web **503**（+3 锁）· facade 76 ·
 engine-legado 236 · engine-maccms 40。`vue-tsc` 零错误。改 **web** ⇒ **已重打 web dist + prepare-dist，需重启 3000**；
-内核无改动 ⇒ **server bundle 无需重打**；源侧本轮无改动。留账 **`#445`**（引擎属性引号/实体解码缺陷）。
+内核无改动 ⇒ **server bundle 无需重打**；源侧本轮无改动。留账 **`#445`**（引擎属性引号/实体解码缺陷，引擎侧责任）。
