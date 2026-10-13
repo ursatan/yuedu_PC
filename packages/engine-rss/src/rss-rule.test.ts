@@ -423,10 +423,37 @@ test('category：payload 全量带 description（#322 —— content() 第一通
   assert.equal(p1?.description, '<div class="player">剧A</div>');
   assert.equal(p2?.description, '<div class="player">剧B</div>');
 
+  // `#434`：**卡片 `summary` 必须净化**（与 engine-legado 列表项同一口径）。
+  // payload.description 仍是原 HTML（上面两条锁住），只有卡片字段被剥标签。
+  assert.equal(r1.items[0]?.summary, '剧A');
+
   // 对偶：没配 ruleDescription ⇒ description 恒 null（key 仍在，content() 的 `p.description || ''` 不歧义）
   const noDesc = mk();
   const r2 = await engine.category(noDesc, { action: 'category', page: 1 }, makeCtx(makeHttp({ '/feed': jsonBody }, [])));
   assert.equal((r2.items[0]?.payload as { description?: unknown } | undefined)?.description, null);
+  assert.equal(r2.items[0]?.summary, undefined);
+});
+
+test('category：卡片 summary 剥标签 + 去 HTML 注释（#434），payload.description 仍保原 HTML', async () => {
+  const jsonBody = JSON.stringify({ list: [{ vod_name: '甲', vod_id: 1 }] });
+  const rule = compile({
+    sortUrl: 'https://api.test/feed',
+    ruleArticles: '$.list[*]',
+    ruleTitle: '$.vod_name',
+    ruleLink: 'https://api.test/detail?ids={{$.vod_id}}',
+    // ⚠️ 必须含 `{{}}` 才被当**字面模板**求值（纯 HTML 无占位符会被当 CSS 选择器 ⇒ 恒空，
+    // 与上面 418 行那条用例同因）—— 这里用 `{{$.vod_name}}` 钉住「取得到值」。
+    ruleDescription: '<p>简介一</p><!-- 关闭阅读新版的放大功能 --><div>{{$.vod_name}}第二段</div>',
+  });
+  const r = await new RssEngine().category(rule, { action: 'category', page: 1 }, makeCtx(makeHttp({ '/feed': jsonBody }, [])));
+  const item = r.items[0];
+  // 标签与注释都不许漏进卡片描述（块级标签还原换行）
+  assert.equal(item?.summary, '简介一\n甲第二段');
+  // 正文通路未受影响：payload.description 原样带注释与标签
+  assert.equal(
+    (item?.payload as { description?: string } | undefined)?.description,
+    '<p>简介一</p><!-- 关闭阅读新版的放大功能 --><div>甲第二段</div>',
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -743,4 +770,38 @@ test('buildFeedRequest：中缀 @js: 结果里的 {{}} 在 JS 之后求值（上
   const env = makeRssEnv(ctx, rule, rule.sourceUrl);
   const req = await buildFeedRequest(rule.sortUrl!, rule, env, { page: 3 });
   assert.equal(req.url, 'https://api.test/3/cats/');
+});
+
+// ---------------------------------------------------------------------------
+// `#434` 封面解密（coverDecodeJs）—— 移植自 engine-legado.decodeImage
+//   · `result` 必须是 InputStream 语义（源脚本用 result.readAllBytes()）
+//   · 未声明 / 抛错 / 返回非字节 ⇒ null（调用方回传原图，不让解密失败打断加载）
+// ---------------------------------------------------------------------------
+
+test('#434 decodeImage：coverDecodeJs 恒等规则返回原字节（result 走 InputStream 语义）', async () => {
+  const engine = new RssEngine();
+  const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+  const rule = compile({ coverDecodeJs: 'result.readAllBytes()' });
+  const out = await engine.decodeImage(
+    rule,
+    { url: 'https://img.test/a.jpg', bytes, isCover: true },
+    makeCtx(makeHttp({}, [])),
+  );
+  assert.ok(out, '应返回解密结果');
+  assert.deepEqual(Buffer.from(out), Buffer.from(bytes));
+});
+
+test('#434 decodeImage：未声明 coverDecodeJs / 脚本抛错 / 返回字符串 ⇒ null（回传原图）', async () => {
+  const engine = new RssEngine();
+  const bytes = new Uint8Array([1, 2, 3]);
+  const mkHttp = () => makeCtx(makeHttp({}, []));
+  assert.equal(await engine.decodeImage(compile({}), { url: 'https://img.test/b.jpg', bytes }, mkHttp()), null);
+  assert.equal(
+    await engine.decodeImage(compile({ coverDecodeJs: 'throw new Error("boom")' }), { url: 'https://img.test/c.jpg', bytes }, mkHttp()),
+    null,
+  );
+  assert.equal(
+    await engine.decodeImage(compile({ coverDecodeJs: '"我不是字节"' }), { url: 'https://img.test/d.jpg', bytes }, mkHttp()),
+    null,
+  );
 });

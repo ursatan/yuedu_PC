@@ -1513,23 +1513,45 @@ export const useReaderStore = defineStore('reader', () => {
   const inCurrentShelf = computed(() => hasInShelf(currentKey.value));
 
   /**
-   * 把**当前已加载的详情/目录**写进本地（用户 5-2/5-4）。
+   * 把一本书的**详情 / 目录**本地化（用户 5-2/5-4；`#434` 补「没有就主动拉一次」）。
    *
-   * 触发点：加入书架的那一刻（`toggleShelf` / `addToShelf`）—— 此时详情往往已经在内存里
-   * （用户是"看了详情才决定加入"的），直接落盘零成本；顺带把章节总数记进书架条目，
-   * 封面进度条与未读角标立刻就有数（`noteTocLoaded` 的判据）。
+   * 用户口径（2026-10-13）：**点击加入书架时，详情/目录即缓存本地** —— 之后从书架打开
+   * 应当零等待（本地命中直接铺），不该再联网拉一次，更不该卡在 `NETWORK@request 连接超时`。
+   *
+   * 三种情形（旧实现**只有第 ① 种** ⇒ 从卡片加入的书 / 详情加载失败时加入的书永远没有本地
+   * 目录，之后每次打开书架的书都重新联网 —— 正是用户实测的形态）：
+   *  ① 内存里已有本书目录（用户就是"看了详情才加入"）⇒ **零网络**直接落盘；
+   *  ② 本地索引里已有 ⇒ 幂等跳过（不重复拉）；
+   *  ③ 都没有 ⇒ **主动拉一次**详情再落盘（这是 `#434` 新增的那条）。
+   *
+   * 失败**不抛**（加入书架是本地动作，不该被网络拖挂，也不该让书架条目消失）——
+   * 控制台留痕即可，用户下次从书架打开时会照常按现有回落逻辑重试。
+   * 落盘同时把章节总数写进书架条目（进度条 / 未读角标立刻有数，判据见 `noteTocLoaded`）。
    */
-  function localizeNow(title?: string): void {
-    const chs = detail.value?.chapters ?? [];
-    const key = currentKey.value;
-    if (!key || !chs.length) return;
-    const b = shelf.value.find((x) => x.key === key);
-    if (!b) return;
-    // 首章标题补进 lastChapter 之外的信息不必要；这里只管目录规模与本地化
-    if ((b.totalChapterNum ?? 0) < chs.length) b.totalChapterNum = chs.length;
-    if (!b.title && title) b.title = title;
+  async function localizeBook(b: ShelfBook): Promise<void> {
+    const key = b.key ?? itemKey(b.sourceId, b.payload);
+    let d: ReaderDetail | null = null;
+    if (currentKey.value === key && detail.value?.chapters?.length) {
+      d = detail.value;                                   // ① 内存已有：零网络
+    } else {
+      const cached = await getBookMeta<ReaderDetail>(key);
+      if (cached?.detail?.chapters?.length) return;       // ② 本地已有：幂等跳过
+      try {
+        const r = await fetchDetail(b.sourceId, b.payload, key);   // ③ 主动拉一次
+        if (r?.chapters?.length) d = r;
+      } catch (e) {
+        console.warn('[shelf] 加入书架后拉取详情失败（本地化跳过，不影响书架条目）', e);
+        return;
+      }
+    }
+    if (!d?.chapters?.length) return;
+    if ((b.totalChapterNum ?? 0) < d.chapters.length) b.totalChapterNum = d.chapters.length;
+    if (!b.title && d.title) b.title = d.title;
     saveShelf();
-    void putBookMeta(key, detail.value);
+    await putBookMeta(key, d);
+    // 用户是**先读了几章再收藏**的（当前会话就是这本书）⇒ 立刻按窗口向后预缓存
+    // （默认 20 章，用户 5-5；窗口维护见 `prefetchWindow`）。没在读则等打开时再触发。
+    if (currentKey.value === key) schedulePrefetch();
   }
 
   function toggleShelf() {
@@ -1538,34 +1560,40 @@ export const useReaderStore = defineStore('reader', () => {
     const key = currentKey.value;
     if (hasInShelf(key)) {
       shelf.value = shelf.value.filter((b) => b.key !== key);
-    } else if (shelf.value.some((b) => b.key === key && b.notShelf)) {
-      // `#141`：已有观影历史行（看过没收藏）⇒ **转正**为收藏行（进度/最后观看的集保留）。
-      // 一部剧一行是 D1-B 的前提，新建第二行会「同主键两行互相删」。
-      const b = shelf.value.find((x) => x.key === key)!;
-      b.notShelf = false;
-      b.author = b.author ?? d.author;
-      b.cover = b.cover ?? d.cover;
-      b.updatedAt = Date.now();
       saveShelf();
-      localizeNow(d.title);
-    } else {
-      shelf.value.unshift({
-        key,
-        sourceId: sourceId.value,
-        payload: (it0.value ?? {}).payload ?? {},
-        title: d.title,
-        author: d.author,
-        cover: d.cover,
-        kind: (it0.value?.kind as string) ?? 'book',
-        // `updatedAt` ≈ Legado `durChapterTime`，其默认值就是「当前时间」（`Book.kt:87`）——
-        // 排序（最近阅读）与影视库都靠它，新加入的书不该是 0
-        updatedAt: Date.now(),
-      });
+      return;
     }
+    /**
+     * `#141`：已有观影历史行（看过没收藏）⇒ **转正**为收藏行（进度/最后观看的集保留）。
+     * 一部剧一行是 D1-B 的前提，新建第二行会「同主键两行互相删」。
+     */
+    const hist = shelf.value.find((x) => x.key === key);
+    if (hist) {
+      hist.notShelf = false;
+      hist.author = hist.author ?? d.author;
+      hist.cover = hist.cover ?? d.cover;
+      hist.updatedAt = Date.now();
+      saveShelf();
+      void localizeBook(hist);
+      return;
+    }
+    const b: ShelfBook = {
+      key,
+      sourceId: sourceId.value,
+      payload: (it0.value ?? {}).payload ?? {},
+      title: d.title,
+      author: d.author,
+      cover: d.cover,
+      kind: (it0.value?.kind as string) ?? 'book',
+      // `updatedAt` ≈ Legado `durChapterTime`，其默认值就是「当前时间」（`Book.kt:87`）——
+      // 排序（最近阅读）与影视库都靠它，新加入的书不该是 0
+      updatedAt: Date.now(),
+    };
+    shelf.value.unshift(b);
     saveShelf();
-    // 5-2：**入架当下就把已经拉到的详情/目录本地化**（含章节总数 ⇒ 进度条/未读角标立刻可用）。
+    // 5-2 / `#434`：**入架当下就把详情/目录本地化**（内存没有就主动拉一次，见 {@link localizeBook}）。
     // 不做的话，「加入书架」后第一次打开还得重新拉一次详情，用户反馈的「每次都重新拉」就是这个形态。
-    localizeNow(d.title);
+    void localizeBook(b);
   }
   function removeFromShelf(b: ShelfBook) {
     void removeBooks([b]);
@@ -1605,7 +1633,8 @@ export const useReaderStore = defineStore('reader', () => {
     }
     if (groupId !== undefined) setBookGroup(b, groupId);
     saveShelf();
-    localizeNow(d.title);
+    // `#434`：入架即本地化详情/目录（内存没有就主动拉一次，见 {@link localizeBook}）
+    void localizeBook(b);
   }
 
   /* ------------------------------------------------------------------ *

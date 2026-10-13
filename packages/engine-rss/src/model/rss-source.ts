@@ -115,6 +115,18 @@ export interface RssSourceRule {
   ruleImage: string | null;
   ruleLink: string | null;
   ruleContent: string | null;
+  /**
+   * **封面解密 JS**（上游 `RssSource.coverDecodeJs`，`BaseSource` 字段）。
+   *
+   * `#434` 补齐：订阅源的封面也可以是**密文**（实测 91视频 `image` 是完整绝对 URL、
+   * 经 `/api/proxy` 回 200，但内容是 AES 密文）⇒ 引擎必须能跑这段脚本才有封面。
+   * 语义 = Legado `ImageUtils.decode`：入参 `result`（图片字节，InputStream）/`src`（图片 URL），
+   * 返回解密后的 ByteArray（见 `RssEngine.decodeImage`）。
+   *
+   * ⚠️ 上游 RSS 源**没有**正文图解密字段（那是 BookSource `contentRule.imageDecode`）
+   * ⇒ RSS 侧只有这**一条**解密通路。
+   */
+  coverDecodeJs: string | null;
   /** 正文下一页（保存型字段，运行期 AnalyzeUrl 会写它）——本仓只在正文追页时**读** */
   nextContentUrl: string | null;
   /** 0网页 / 1图片 / 2视频 */
@@ -184,6 +196,8 @@ export function compileRssSource(raw: RssSourceRaw): RssSourceRule {
     ruleImage: raw.ruleImage?.trim() || null,
     ruleLink: raw.ruleLink?.trim() || null,
     ruleContent: raw.ruleContent?.trim() || null,
+    // 封面解密 JS（`#434`）：与 legado 的 `coverDecodeJs` 同名同义
+    coverDecodeJs: raw.coverDecodeJs?.trim() || null,
     nextContentUrl: raw.nextContentUrl?.trim() || null,
     type: typeof raw.type === 'number' ? raw.type : 0,
     searchUrl: raw.searchUrl?.trim() || null,

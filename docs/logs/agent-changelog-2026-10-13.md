@@ -6,71 +6,8 @@
 > ③RSS 91视频 `cn8.x-91short.com` + 安卓 UA 已能出卡片，但**正文嗅探播放**报
 > `networkError`/`manifestParsingError`。
 
-## ① LOFTER 分类 0 条 = 源侧 7 个 URL 缺 `deviceid` 请求头
+> **本批（第四十四批）四条的原文已折叠进** [done-index §AO](../archive/backlog-done-index.md)**（#432 ①LOFTER deviceid / ②JSON feed 不回落渲染 / ③91视频嗅探 / ④阅读页滚动；含 #431 更正）。**
 
-- **复现**：源是 yckceo **`rss/json/id/901`**（`sourceUrl=https://www.lofter.com`，
-  `ruleArticles` 开头是那段 `cleandTags/authors` 过滤 `<js>`，与用户贴的报错**逐字一致**）。
-  用真引擎 `AnalyzeRule` 跑 ruleArticles：源里「发现」这类能拿到真数据的分类 → 8 条 ✓；
-  而报障的 4 个分类拿到的响应是 **HTTP 200 但列表为空**（`{data:{}}` / `{data:{list:[],offset:-1}}`）。
-- **决定性实验**（同一 URL，只差一个请求头，**未登录**状态）：
-  | 端点（分类） | 无 `deviceid` | 带 `deviceid` |
-  |---|---|---|
-  | `newsearch/v2/all.json`（tag·热门，sortUrl） | 0 | **20** |
-  | `newsearch/all/post.json`（综合，buildTag） | 0 | **20** |
-  | `question/tagChatExplore.json`（广场，书馆） | 0 | **10** |
-  | `recommend/bookStoreFeedRecV2.json`（偏好推荐，书馆） | 0 | **10** |
-  | `newweb/bookStore/recommendPost.json`（精选推荐/近期热门/潜力新作） | 0 | **10** |
-  - 排除干扰：`if-modified-since` 单独加无效；`deviceid` 放 **query** 无效 ⇒ 只有**请求头**算数。
-  - ⇒ LOFTER 把 `deviceid` 当「App 请求」标记；**该源其余 URL 早就写了**
-    `"deviceid":"{{java.androidId()}}"`（如「🏷️ tag·发现」「tagPosts】POST」），**只有这 7 条漏了**
-    —— 属源作者遗漏，**与内核无关**（登录与否也无关）。
-- **处置**：按项目约定**不擅自改源文件**；给出**幂等补丁脚本** `.tmp-432/patch-lofter-deviceid.mjs`
-  （干跑/`--write` 落盘 + 备份 `.bak7`；在临时副本上实测 **7/7 命中**、复跑 **0 改动**、
-  改后 `JSON.parse` 自检通过）。**待用户授权落盘。**
-- ⚠️「好粮榜」（`newapi/tagPosts.json` 的 `type=good`）是**站点侧已死**：换 `双女主/手机壁纸/
-  百合/橘气/绘画` 五个 tag、带不带头都返回空（`type=new`/`total` 则可）⇒ 脚本**不动它**，
-  用户可自行改成 `type=new`。
-
-## ② 内核：接口型 feed（响应是 JSON）不再回落渲染层
-
-- 用户贴的报错尾巴那句「渲染层回落已尝试（渲染后仍是 0 条，渲染页 196 字 —— 站点可能对无头浏览器
-  另有拦截）」**归因误导**：这类 feed 是**站点 JSON 接口**，根本不是网页；`#421` 的 SPA 回落
-  渲染一个 JSON 端点只会拿到 196 字的纯文本壳，还白起一次 Chromium。
-- **改法**：`engine-rss` 的回落加判据 —— 响应体首个非空白字符是 `{`/`[`（容忍 BOM）
-  ⇒ 跳过回落，`SELECTOR_MISS` 的 message 写明「响应体是 JSON（接口型 feed）⇒ 跳过渲染层回落」。
-- **零回归**：能出结果的源一行都不多跑；只有「静态解析 0 条」时才会走到这条判据。
-
-## ③ 91视频嗅探播放失败（`manifestParsingError`）——两条根因
-
-- **根因 A（候选取错）**：正文 JS 写的是**播放器页**地址
-  `ifa.src="https://ha2.dd.frcfwb.cn/t2player.html?url=https://ehapp2.dd.frcfwb.cn/cshort/xxx.m3u8"`
-  —— 真 m3u8 在 `?url=` 里。`media-extract` 的 `MEDIA_KEY_RE` 只按「值里含 `.m3u8`」过审 ⇒
-  候选[0] = 那个 **HTML 播放器页**。修：新增 `unwrapPlayerUrl`，**只当入口自身是网页扩展名**
-  （`.html/.htm/.php/.asp/.aspx/.jsp/.shtml`）时解 `?url=`/`?src=`/`?path=`… 内层直链；
-  ⚠️ **AGE 的 `jx…:8443/m3u8/?url=…` 解析页不碰**（路径非网页扩展名）⇒ `#430` 的
-  「解析页候选交前端二级解析」口径**不动**（原锁原样通过）。
-- **根因 B（放大器）**：`/api/proxy` 仅凭 **URL 含 `.m3u8`** 就做 HLS 重写 ⇒ 把那个 HTML 页
-  **逐行当分片地址改写**（`https://ha2…/%3Chtml%3E…`）并以 `application/vnd.apple.mpegurl` 回传
-  （实测复现）。修：`hls.looksLikeHlsBody(text)` = 必须以 `#EXTM3U` 起头（容忍 BOM/空行）；
-  不通过 ⇒ **原样回传**且**不改 `content-type`**（连原样的 HTML 都不给回去正是最坏形态）。
-  ★ 与 `isHlsPlaylist`（只看 URL/type 的粗筛，麻豆形态必须保留）**分成两条**，不合并。
-- 附带更正：`#431` 我判的「白名单 = **TLS SNI**，客户端无解」**作废** —— 实测
-  `cn8.x-91short.com` 裸请求 502、但**带 `Cookie: language=zh` 即 200**（502 自带
-  `Set-Cookie: language=zh`）⇒ 是**反爬 Cookie 门**；源的 `enabledCookieJar:true` 正好让列表能出。
-
-## ④ 阅读页滚动（两条并排滚动条 · 鼠标放正文滚不动）
-
-- **根因 1（两条滚动条）**：阅读浮层 `.se-mask` 是 `position:fixed; inset:0`，但**背后那个长页面
-  （书源/分类列表）的窗口滚动条没有被锁** ⇒ 视觉上「界面滚动条 + 阅读页滚动条」并排
-  （`.se-panel` 宽 `min(920px,100%)`，窄窗口下几乎贴满 ⇒ 只差几像素），滚轮滚到正文尽头还会
-  **链到背后的页面**把它滚走 = 用户说的「乱跳 / 无法滚动」。修：浮层 `open` 时记下
-  `documentElement/body` 的 `overflow` 原值再置 `hidden`，关闭/卸载**还原原值**。
-- **根因 2（滚不动）**：正文 iframe 是 `sandbox="allow-scripts"`（**无** `allow-same-origin`）
-  ⇒ 不透明 origin 的**独立文档**；滚轮投递给它自己的文档，而**滚动链不跨文档边界**
-  ⇒ iframe 没得滚时外层 `.se-body` 收不到 ⇒ 只能在 `.se-body` 的 16px 内边距窄带滚。修：壳层新增
-  `buildWheelBridge`（非 passive；**先按滚动链语义**判「事件目标链上有没有可滚祖先」——有则不介入，
-  视频页/播放列表这类自带内层滚动条的不被抢）+ 父页 `yueduWheel → .se-body.scrollBy`（`deltaMode` 归一）。
-  顺带把高度回报由 `documentElement.scrollHeight` 改成 `max(documentElement, body)` 并补 `resize` 触发。
 
 ## 第四十五批（`#433`）用户复测后的二次修复
 
@@ -124,3 +61,69 @@ apps/web **477**（+8：滚轮桥 8 条）· facade 78 · engine-legado 236 · e
 `tsc`/`vue-tsc` 零错误、`check:docs` 超标 0。
 改 core/engine-rss/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**；
 源侧（LOFTER `deviceid`）已落盘 ⇒ 同样需重启 3000 才生效。
+
+## 第四十六批（`#434`）用户五条
+
+### ① 发现页**列表布局**：按钮浮到封面底部
+
+用户口径：列表布局的「打开」／「详情·阅读/播放」**也应浮现到封面底部**（多按钮**上下排**：上「详情」、
+下「阅读/播放」）；列表封面只有 84×126 ⇒ **鼠标移入整张卡片**即浮现（移入封面太难点中）；
+**多列/横屏保持「移入封面才浮现」**。
+
+- 列表卡片 `CoverImage` 外包一层 `.cover-wrap`（定位上下文 + 裁圆角），复用同一套 `.cover-actions`：
+  `flex-direction:column`、内边距 8→6/间距 6→4、`.cover-btn{flex:0 0 auto}`；RSS 单按钮（`solo`）
+  `align-items:center` + 内边距收到 10px（否则 18px 内边距把按钮挤出 84px 封面）。
+- 触发面 = **整张卡片**（`.item-card:hover .cover-actions`）；多列/横屏那行 `.pcard:hover` **一行未动**。
+- 顺带把列表按钮文案对齐多列视图（`kind==='video'` ⇒ 「播放」，原先恒「阅读」）。
+
+### ② RSS 卡片描述漏 HTML/注释
+
+用户：卡片把 `<p>`、`<!-- 关闭阅读新版的放大功能… -->` 这类**源注释**直接显示在描述里。
+
+- 根因：`engine-rss` 的卡片 `summary` **直接取 `description` 原文**；而 `engine-legado` 列表项早有
+  `summary: formatIntro(...)`（Legado `BookList.kt` 的 `HtmlFormatter.formatIntro`）⇒ 两边口径不一致。
+- 修：`articleToItem` 的 `summary` 走 core `formatIntro`（剥标签 + **去 HTML 注释** + 实体解码 +
+  块级标签还原换行）。**只净化卡片字段**：`payload.description` 仍保原 HTML（正文 `content()` 要用它）。
+- 锁：engine-rss 116/116（新增「剥标签+去注释 ⇒ `简介一\n第二段`」与「payload 原样」两条）。
+
+### ③ 入架即本地化详情/目录 —— 现状 + 缺口
+
+**先如实回答「现在怎么缓存」**：详情/目录本地化在 **IndexedDB `yuedu-offline/books`**（`putBookMeta`）、
+正文在 `yuedu-offline/chapters`；`openShelfBook`/`loadDetail` **本地命中即不联网**（`force` 才重拉并回写）；
+20 章向后预取**早已实现**（`prefetchWindow` + `localStorage:yuedu-precache-count`，默认 20，设置→阅读设置；
+只对书架内书籍生效、真实抓过一章后触发）。
+
+**缺口**（正是用户实测的形态：图 3「详情加载失败：`NETWORK@request` 连接超时 + 目录 0 章」）：
+旧 `localizeNow` **只在「内存里已有目录」时才落盘** ⇒ 从卡片加入 / 详情加载失败时加入的书**永远没有本地目录**，
+之后每次从书架打开都得重新联网。修：改为 `localizeBook`（①内存有 ⇒ 零网络落盘；②本地有 ⇒ 幂等跳过；
+③**都没有 ⇒ 主动拉一次**再落盘），`toggleShelf`/`addToShelf` 入架即调；落盘后若正好在读这本书 ⇒ 立刻触发预取窗口。
+
+### ④ RSS 封面解密（**方案 A**）
+
+91视频封面是**密文**：`image` 是完整绝对 URL、`/api/proxy` 回 200，但 magic `b5fe2522…` ≠ JPEG
+（站点用 `PicWorker.js` 客户端 AES 解：key `Jui7X#cdleN^3eZb`）。而 **`decodeImage` 只有 engine-legado 有** ⇒
+`hub.decodeImage` 对 RSS 恒 `null` ⇒ 代理原样回传密文 ⇒ `<img>` 解不出。
+
+- `decodeImage` 移植到 **engine-rss**：`coverDecodeJs` 为空 ⇒ 原图；否则 `AnalyzeRule.runJs(js, {result, src})`，
+  `result` 用 **`asImageStreamResult`**（InputStream 语义，源脚本用 `result.readAllBytes()`）；
+  非字节/抛错 ⇒ `null`（回原图）并 `warnOnce` 留痕（**不许静默**）。
+- 上游字段 **`coverDecodeJs`** 补进 `RssSourceRule` + `compileRssSource`（源侧工坊 RSS「基本」页**早有该输入框**）。
+- 锁 +2：恒等规则（`result.readAllBytes()`）返回原字节；未声明/抛错/返回字符串 ⇒ `null`。
+
+### ⑤ 91视频「播放器全黑」= **非沙箱问题**（真机查证）
+
+CDP 直读真 Chromium（`.tmp-432/probe-434-cdp.mjs`）：把站点播放器页按**本仓同款结构**嵌进去
+（`sandbox="allow-scripts allow-forms allow-popups"` + `referrerpolicy="no-referrer"` 的 srcdoc → 嵌套 iframe
+→ `t2player.html?url=…m3u8`）⇒ **正常起播**（`Hls.isSupported()=true`、`readyState=4`、`currentTime` 前进、
+`error=null`/MSE）。
+
+排除：①不给 `allow-same-origin` **不影响**（沙箱里 MSE 可用）；②`no-referrer` **不影响**（带/不带 Referer
+字节相同）；③CORS/防盗链 **无碍**（m3u8/key/分片全 `ACAO:*`；key 是根相对 `/keys/…`，经 `/api/proxy`
+由 `rewriteHlsPlaylist` 补成绝对地址）。另：该页**必须被 iframe 内嵌**（顶层直开 302 → `qzone.qq.com/404.html`）。
+⇒ **不是本仓沙箱所致**；页面自播不通时走**嗅探**（`#432` 已修好包裹直链解包）。详见 done-index **§AQ⑤**。
+
+## 基线（第四十六批后）
+
+core **698** · engine-rss **116**（+3）· apps/server **121** · apps/web **477** · facade 76 ·
+engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误、`check:docs` 无超标。
+改 engine-rss/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。

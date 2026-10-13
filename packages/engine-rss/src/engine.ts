@@ -64,6 +64,19 @@ import {
    * Chromium 无原生 HLS ⇒ 黑屏播放器 0:00（2026-10-08 麻豆传媒实测）。
    */
   mediaFromRaw,
+  /**
+   * `#434` **卡片描述净化**（Legado `HtmlFormatter.formatIntro` 的唯一实现）。
+   * 卡片上的 `summary` 是**给卡片看的短文本**，源规则（`ruleDescription` / XML `<description>`）
+   * 常直接返回 HTML 片段 ⇒ 不剥标签就会把 `<p>`、`<!-- 注释 -->` 原样显示在卡片描述里。
+   * 与 `engine-legado` 列表项的 `summary: formatIntro(...)` **同一条语义**（那边早有、RSS 漏了）。
+   */
+  formatIntro,
+  /**
+   * `#434` 封面解密（`coverDecodeJs`）要把图片字节喂给源脚本 —— 上游封面走 `byteStream()`
+   * （**InputStream** 语义，脚本用 `result.readAllBytes()`），只给裸 `Uint8Array` 会
+   * `readAllBytes is not a function`（与 legado 侧同一坑，见 `core/selector/image-bytes.ts`）。
+   */
+  asImageStreamResult,
 } from '@yuedu/core';
 import { compileRssSource, detectRssSource, type RssSourceRaw, type RssSourceRule } from './model/rss-source';
 import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
@@ -378,7 +391,11 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       kind: 'article',
       title: a.title || '(无标题)',
       cover: a.image ?? undefined,
-      summary: a.description ?? undefined,
+      // `#434`：卡片描述必须**剥标签 + 去注释 + 实体解码**（`formatIntro` 唯一实现）——
+      // 源 `ruleDescription` / XML `<description>` 常返回 HTML 片段，原样显示会把
+      // `<p>`、`<!-- 源注释 -->` 漏进卡片（与 engine-legado 列表项同一口径）。
+      // ⚠️ 只净化**卡片字段**；`payload.description` 仍保留原 HTML（正文 `content()` 要用它）。
+      summary: a.description ? formatIntro(a.description) || undefined : undefined,
       subtitle: a.pubDate ?? undefined,
       layout: a.image ? 'wide-card' : 'text-row',
       // ⚠️ payload 必须**全量**带文章字段（#322）：content() 的第一通路读 `p.description`
@@ -1036,6 +1053,61 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   }
 
   /**
+   * `#434` **图片字节二次解密**（Legado `ImageUtils.decode` / `BaseSource.coverDecodeJs`）。
+   *
+   * 移植自 `engine-legado.decodeImage`（判据逐条对齐，不另写一套）：
+   * 源声明 `coverDecodeJs` ⇒ 以 `result`（图片字节）/`src`（图片 URL）为入参跑脚本，
+   * 返回解密后的 ByteArray；规则为空 ⇒ 原图（返回 `null`）；执行/解密失败 ⇒ `null`（调用方回传原图）。
+   *
+   * ★ **为什么 RSS 引擎必须有**：订阅源的封面也可以是**密文** —— 实测 91视频的 `image`
+   * 是完整绝对 URL、经 `/api/proxy` 回 200，但内容是 AES 密文（magic ≠ JPEG）。
+   * 此前 `hub.decodeImage` 对 RSS 源恒 `null` ⇒ 代理原样回传密文 ⇒ `<img>` 解不出
+   * ⇒ 用户看到「内容卡片无封面」。
+   *
+   * `result` 必须用 {@link asImageStreamResult}（**InputStream 语义**）：上游封面走
+   * `byteStream()`、源脚本用 `result.readAllBytes()` —— 只给裸 `Uint8Array` 会
+   * `readAllBytes is not a function` 而静默解密失败。
+   */
+  async decodeImage(
+    rule: RssSourceRule,
+    req: { url: string; bytes: Uint8Array; isCover?: boolean },
+    ctx: EngineContext,
+  ): Promise<Uint8Array | null> {
+    // 上游 RSS 源只有封面一条解密通路（正文图解密是 BookSource 的 `contentRule.imageDecode`）
+    const js = (rule.coverDecodeJs ?? '').trim();
+    if (!js || js === 'null') return null;
+    const env = makeRssEnv(ctx, rule, req.url);
+    try {
+      const out = await new AnalyzeRule(env).runJs(js, {
+        result: asImageStreamResult(req.bytes),
+        src: req.url,
+      });
+      const bytes = toBytesOrNull(out);
+      // 「跑通了但没吐出字节」也是缺陷（症状与「站点图片本来就这样」一样）——必须留痕（铁律 3）
+      if (!bytes || !bytes.length) {
+        warnOnce(
+          `image-decode:${rule.sourceUrl}`,
+          `封面解密脚本未返回字节（回原图）：src=${req.url.slice(0, 120)}`,
+        );
+      }
+      return bytes;
+    } catch (e) {
+      const stack = String((e as Error).stack ?? '')
+        .split('\n')
+        .slice(1, 4)
+        .map((l) => l.trim().replace(/^at /, ''))
+        .join(' <- ');
+      warnOnce(
+        `image-decode:${rule.sourceUrl}`,
+        `封面解密失败，已回退原图（封面可能显示为乱码/空白）：src=${req.url.slice(0, 120)} | ${
+          e instanceof Error ? `${e.name}: ${e.message}` : String(e)
+        } | ${stack}`,
+      );
+      return null;
+    }
+  }
+
+  /**
    * 源登录（对齐 Legado `BaseSource.login()`；订阅源同样带 `loginUrl` / `loginUi`）。
    *
    * 上游依据：`RssSource.kt:40-44` 继承 `loginUrl`/`loginUi`/`loginCheckJs`；
@@ -1205,6 +1277,19 @@ function safeJsonParse(s: string): unknown {
   } catch {
     return null;
   }
+}
+
+/**
+ * `#434` 源脚本返回值 → 图片字节（`null` = 不是字节，调用方回传原图）。
+ * 与 `engine-legado` 的同名函数**逐字相同**：`Uint8Array` 直接用；数组按字节钳位；
+ * **字符串不是图片字节**（返回 null，避免把 base64 串当字节）。
+ */
+function toBytesOrNull(v: unknown): Uint8Array | null {
+  if (v == null) return null;
+  if (v instanceof Uint8Array) return v;
+  if (Array.isArray(v)) return Uint8Array.from(v.map((x) => Number(x) & 0xff));
+  if (typeof v === 'string') return null;
+  return null;
 }
 
 /**

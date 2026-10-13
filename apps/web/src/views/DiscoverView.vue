@@ -1114,17 +1114,24 @@ watch(
              定得太小 ⇒ 卡片被压扁；定得太大 ⇒ 宽屏也只排得下 1 列（正是用户抱怨的空区域）。 -->
       <div v-else-if="viewMode === 'list' && b.items.length" class="result-list">
         <div v-for="(it, i) in b.items" :key="itemIdentity(it)" class="item-card">
-          <!-- `#163`：同上（列表视图）。作者同样取 `payload.author`，不是 `it.author` —— 见上面网格处的注释 -->
-          <CoverImage class="cover" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="authorOf(it)" :index="i" @click="openDetail(it)" />
+          <!-- `#434` 列表布局：按钮**浮到封面底部**（上下排：上「详情」下「阅读/播放」），
+               与多列/横屏同款封面浮层；差别是这里封面只有 84×126 ⇒
+               触发面用**整张卡片** hover（移入封面太难点中），见样式段 `.item-card:hover .cover-actions`。 -->
+          <div class="cover-wrap">
+            <!-- `#163`：同上（列表视图）。作者同样取 `payload.author`，不是 `it.author` —— 见上面网格处的注释 -->
+            <CoverImage class="cover" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="authorOf(it)" :index="i" @click="openDetail(it)" />
+            <!-- `#366` RSS 卡片：去掉「详情」按钮（#335 订阅源没有详情页语义），只留「打开」且居中 -->
+            <div class="cover-actions" :class="{ solo: isRss }">
+              <button v-if="!isRss" class="cover-btn ghost" @click.stop="openDetail(it)">ⓘ 详情</button>
+              <button class="cover-btn primary" @click.stop="readFirst(it)">
+                ▶ {{ isRss ? '打开' : String(it.kind) === 'video' ? '播放' : '阅读' }}
+              </button>
+            </div>
+          </div>
           <div class="body">
             <div class="title" @click="openDetail(it)">{{ it.title }}</div>
             <div class="sub">{{ metaLine(it) }}</div>
             <div class="summary" v-if="it.summary">{{ it.summary }}</div>
-            <div class="foot">
-              <!-- `#366` 列表视图同纪律：RSS 不给「详情」（点了也是直达阅读，只会困惑） -->
-              <button v-if="!isRss" class="btn sm" @click="openDetail(it)">详情</button>
-              <button class="btn sm primary" @click="readFirst(it)">▶ {{ isRss ? '打开' : '阅读' }}</button>
-            </div>
           </div>
         </div>
       </div>
@@ -1298,6 +1305,21 @@ watch(
   opacity: 0; transition: opacity 0.18s;
 }
 .pcard:hover .cover-actions { opacity: 1; }
+/* `#434` **列表布局**：按钮浮到封面底部（与多列/横屏同款浮层）。
+   `.cover` 的尺寸/圆角仍由全局 `.item-card .cover`（theme.css）给 ⇒ 这里只做**定位上下文**，
+   并裁掉浮层溢出封面圆角的角落。 */
+.item-card .cover-wrap { position: relative; flex: none; border-radius: 8px; overflow: hidden; }
+/* 列表布局多按钮**上下排**（用户：上「详情」、下「阅读/播放」）；
+   封面只有 84px 宽 ⇒ 内边距/间距收紧，按钮不被文字挤破。 */
+.item-card .cover-actions { flex-direction: column; gap: 4px; padding: 6px; }
+.item-card .cover-actions .cover-btn { flex: 0 0 auto; }
+/* RSS 只有一个「打开」⇒ 列方向下要**水平居中且不拉伸**（否则 18px 内边距把按钮撑出封面） */
+.item-card .cover-actions.solo { align-items: center; }
+/* 84px 封面里 18px 内边距太宽（「▶ 打开」会被挤到边界）⇒ 收窄到 10px */
+.item-card .cover-actions.solo .cover-btn { padding: 5px 10px; }
+/* ★ 触发面 = **整张卡片**（用户：列表布局封面小，鼠标移入卡片即浮现，无需移入封面）。
+   多列/横屏仍保持「移入封面才浮现」（上面那条 `.pcard:hover`，未动）。 */
+.item-card:hover .cover-actions { opacity: 1; }
 /* `#366` RSS 卡片只留一个「打开」⇒ 居中、不拉伸铺满（用户原话：只保留打开按钮，居中显示） */
 .cover-actions.solo { justify-content: center; }
 .cover-actions.solo .cover-btn { flex: 0 0 auto; padding: 5px 18px; }
