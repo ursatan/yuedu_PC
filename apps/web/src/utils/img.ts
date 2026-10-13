@@ -71,9 +71,19 @@ export function imgSrc(
   const split = splitImageUrlTail(String(url ?? '').trim());
   const u = split.url;
   if (!u) return '';
+  /**
+   * `#441` **`data:image/…` 带源 id 时也走代理**（源可能声明了图片解密规则）。
+   *
+   * 实测（91视频）：封面/正文图片的 `src` 是 `data:image/jpeg;base64,<AES-ECB 密文>`，
+   * 站点靠自己的 JS 解密后才渲染 —— 直连渲染就是裂图。服务端 `/api/proxy` 已支持
+   * `u=data:image/…`（base64 解字节 → 跑源解密规则 → 回图）；这里只负责把它送过去。
+   * ⚠️ 判据必须带 `sourceId`：主题壁纸 / 本地书插图这类**没有源上下文**的内联图保持原样
+   * （不吃这一跳，也不受源规则影响）。
+   */
+  const inlineImage = /^data:image\//i.test(u) && !!opts.sourceId;
   // 内联/本地资源不需要代理
-  if (/^(data:|blob:)/i.test(u) || u.startsWith('/')) return u;
-  if (!/^https?:\/\//i.test(u)) return u;
+  if (!inlineImage && (/^(data:|blob:)/i.test(u) || u.startsWith('/'))) return u;
+  if (!inlineImage && !/^https?:\/\//i.test(u)) return u;
   const p = new URLSearchParams({ u });
   if (opts.sourceId) p.set('sid', opts.sourceId);
   // 显式 referer 优先；否则用选项尾巴里的 Referer（`#405①`：咚漫封面靠它过防盗链）

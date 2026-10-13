@@ -2987,6 +2987,41 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     reply.header('vary', 'origin');
   }
   const raw = req.query.u ?? '';
+  /**
+   * `#441` **内联 `data:image/…` 也要能解密**（91视频：封面与正文图片的 `src` 是
+   * `data:image/jpeg;base64,<AES-ECB 密文>`，站点靠自己的 JS 解密后才渲染 ⇒ 我们直接渲染
+   * 就是一张裂图）。这条通道没有「上游 URL」可抓 ⇒ 就地：base64 解出字节 → 跑源声明的
+   * 图片解密规则（与 http 图片**同一条实现**：`hub.decodeImage`）→ 魔数纠型 → 回传字节。
+   *
+   * 源**没声明**解密规则 ⇒ 原样回传（等价于浏览器直接渲染该 data URL，零行为变化）。
+   * ⚠️ 只认 `data:image/`；其它 `data:`（本地书文本/字体等）不走这里。
+   * ⚠️ 前端只在**带 `sid`** 时才会把 `data:image` 送进来（见 `apps/web/src/utils/img.ts`
+   * 与壳层 RES 桥）—— 没有源上下文的内联图（主题壁纸、本地书插图）保持原样，不吃这一跳。
+   */
+  if (/^data:image\//i.test(raw)) {
+    const m = /^data:image\/([\w.+-]+);base64,([\s\S]*)$/i.exec(raw);
+    if (!m) return reply.code(400).send({ error: 'BAD_DATA_URL' });
+    let bytes = Buffer.from(m[2]!, 'base64');
+    let inlineType = `image/${m[1]}`;
+    const inlineSid = req.query.sid;
+    if (inlineSid) {
+      try {
+        const decoded = await hub.decodeImage(inlineSid, {
+          url: 'inline:data-url',
+          bytes: new Uint8Array(bytes),
+          isCover: req.query.cover === '1',
+        });
+        if (decoded?.length) bytes = Buffer.from(decoded);
+      } catch {
+        /* 解密失败 → 回原图（与 http 图片同语义：不打断渲染） */
+      }
+    }
+    const sniffed = sniffImageType(bytes);
+    if (sniffed) inlineType = sniffed;
+    reply.header('content-type', inlineType);
+    reply.header('cache-control', 'public, max-age=3600');
+    return reply.send(bytes);
+  }
   if (!/^https?:\/\//i.test(raw)) return reply.code(400).send({ error: 'BAD_URL' });
   const sid = req.query.sid;
   /**

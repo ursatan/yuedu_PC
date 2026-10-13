@@ -47,3 +47,28 @@ test('#405① headers 为对象形态（非字符串）也认', () => {
   assert.equal(r.url, 'https://x/y.jpg');
   assert.equal(r.referer, 'https://r/');
 });
+
+// ---------------------------------------------------------------------------
+// `#441` 内联 `data:image/…`（91视频：src 是 AES 密文的 base64 ⇒ 要经服务端解密）
+// ---------------------------------------------------------------------------
+
+const DATA_IMG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==';
+
+test('#441 imgSrc：`data:image/…` **带源 id** ⇒ 走 `/api/proxy`（源可声明解密规则）', () => {
+  const out = imgSrc(DATA_IMG, { sourceId: 'src9', cover: true });
+  assert.ok(out.startsWith('/api/proxy?'), out);
+  const q = new URLSearchParams(out.slice(out.indexOf('?') + 1));
+  assert.equal(q.get('u'), DATA_IMG);
+  assert.equal(q.get('sid'), 'src9');
+  assert.equal(q.get('cover'), '1');
+});
+
+test('#441 对偶：无源 id 的内联图**原样返回**（主题壁纸 / 本地书插图不吃这一跳）', () => {
+  assert.equal(imgSrc(DATA_IMG), DATA_IMG);
+  assert.equal(imgSrc('data:image/png;base64,iVBORw0KGgo=', { cover: true }), 'data:image/png;base64,iVBORw0KGgo=');
+});
+
+test('#441 对偶：非图片的 `data:`（本地书文本/字体）即使带源 id 也不代理', () => {
+  assert.equal(imgSrc('data:text/plain;base64,aGVsbG8=', { sourceId: 'src9' }), 'data:text/plain;base64,aGVsbG8=');
+  assert.equal(imgSrc('blob:http://x/1', { sourceId: 'src9' }), 'blob:http://x/1');
+});

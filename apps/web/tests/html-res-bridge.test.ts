@@ -145,15 +145,40 @@ test('资源桥 · 插入的是**容器**时，其后代 img 也被扫到（quer
   assert.match(inner.attr('src') ?? '', /\/api\/proxy\?u=/, '容器插入也必须递归扫后代');
 });
 
-test('资源桥 · 相对地址 / data: / 已是代理地址 ⇒ **不动**（防重入 + 交给 base href）', () => {
+test('资源桥 · 相对地址 / 非图片 data: / 已是代理地址 ⇒ **不动**（防重入 + 交给 base href）', () => {
   const r = bridgeWithBody(el('body'));
   const rel = el('img', { src: '/LoadImage.ashx/rel.jpg' });
-  const data = el('img', { src: 'data:image/png;base64,AAAA' });
+  const textData = el('img', { src: 'data:text/plain;base64,aGVsbG8=' });
   const already = el('img', { src: 'http://127.0.0.1:3000/api/proxy?u=https%3A%2F%2Fx.com%2Fa.jpg' });
-  r.emit([{ type: 'childList', addedNodes: [rel, data, already] }]);
+  r.emit([{ type: 'childList', addedNodes: [rel, textData, already] }]);
   assert.equal(rel.attr('src'), '/LoadImage.ashx/rel.jpg', '相对地址由 <base href> 解析，桥不该碰');
-  assert.equal(data.attr('src'), 'data:image/png;base64,AAAA');
+  assert.equal(textData.attr('src'), 'data:text/plain;base64,aGVsbG8=', '非图片 data: 不代理');
   assert.equal(already.attr('src'), 'http://127.0.0.1:3000/api/proxy?u=https%3A%2F%2Fx.com%2Fa.jpg', '防重入');
+});
+
+/**
+ * `#441` ⚠️ **口径变更**：`data:image/…` **带 SID 时改为走代理**（旧锁断言它「不动」）。
+ *
+ * 实测（91视频）：正文/封面图片的 `src` 是 `data:image/jpeg;base64,<AES-ECB 密文>`，
+ * 站点靠自己的 JS 解密后才渲染 ⇒ 直连渲染就是裂图。判据**必须有 SID**
+ * （没有源上下文的内联图不吃这一跳，见 `imgSrc` 的对偶锁），且**体积 ≤200KB**
+ * （整串进查询串，超长会被中间层拒）。
+ */
+test('#441 资源桥：带 SID 的 `data:image/…` 走 `/api/proxy`（源可声明图片解密）', () => {
+  const r = bridgeWithBody(el('body'));
+  const inline = el('img', { src: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==' });
+  r.emit([{ type: 'childList', addedNodes: [inline] }]);
+  const src = inline.attr('src') ?? '';
+  assert.match(src, /^http:\/\/127\.0\.0\.1:3000\/api\/proxy\?u=/, '内联图必须经服务端解密');
+  assert.equal(decodeURIComponent(src.split('u=')[1]!.split('&')[0]!), 'data:image/jpeg;base64,/9j/4AAQSkZJRg==');
+  assert.match(src, /sid=sid-1/);
+});
+
+test('#441 对偶：超大内联图（>200KB）不吃这一跳（查询串放不下）', () => {
+  const r = bridgeWithBody(el('body'));
+  const big = el('img', { src: 'data:image/png;base64,' + 'A'.repeat(200001) });
+  r.emit([{ type: 'childList', addedNodes: [big] }]);
+  assert.doesNotMatch(big.attr('src') ?? '', /\/api\/proxy/, '超长 data URL 保持原样');
 });
 
 test('资源桥 · 本服务 /api/ 根相对地址：**原样放行**（`#212` Step2 epub 插图）', () => {

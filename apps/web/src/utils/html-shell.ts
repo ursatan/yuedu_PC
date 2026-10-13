@@ -300,6 +300,17 @@ export function buildResourceBridge(origin: string, sid: string, base: string): 
     'if(!v) continue;',
     // 占位图（grey.gif / blank 等）不动：换掉它会让 lazyload 失效（见上）
     'if(/\\/grey\\.gif|^about:blank$/i.test(v)) continue;',
+    /**
+     * `#441` **内联 `data:image/…` 也走代理解一次**（源可能声明了图片解密规则）。
+     * 实测（91视频）：正文/封面图片的 `src` 是 `data:image/jpeg;base64,<密文>`，站点自己解密后渲染
+     * ⇒ 我们直连渲染就是裂图。判据**必须带 SID**（没有源上下文的内联图不吃这一跳）。
+     * ⚠️ 体积上限 200KB：data URL 会整串进查询串 ⇒ 超长会被中间层拒；封面/插图远小于此。
+     */
+    'if(SID&&v.indexOf("data:image/")===0&&v.length<=200000){',
+    'var dp=ORG+"/api/proxy?u="+encodeURIComponent(v)+"&sid="+encodeURIComponent(SID);',
+    'if(dp!==v) el.setAttribute(a,dp);',
+    'continue;',
+    '}',
     // `#363`：只有 iframe/embed 带正文页 Referer（见 `prox` 的注释）；img/video 保持原样。
     'var ref="";',
     'if(tag==="iframe"||tag==="embed") ref=BASE||(document.baseURI||"");',

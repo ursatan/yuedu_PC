@@ -665,7 +665,23 @@ function openSniffPlayer(): void {
       return false;
     }
   });
-  const episodeLike = !r.webDoc && chapters.length <= 1 && sameOriginAlts.length >= 1;
+  /**
+   * `#441` **判据换成「会话是 RSS/WebView 型正文」**（不再是「只有一章」）。
+   *
+   * 用户实测「12 集只嗅探 2 集」：该会话的详情给了 **2 章** ⇒ 旧判据（`chapters ≤ 1`）为假
+   * ⇒ 没走本分支 ⇒ 选集 = 那 2 章（而不是当前播放页的 12 集）。
+   * 而「当前这一章」的 `content` 结果就是**这一页的播放列表**（`media.alternatives` = 各集直链）
+   * —— 与它有 1 章还是 2 章无关。
+   *
+   * 保护面（用户明确要求不要动）：
+   *  · **书源类影视源「目录即选集」** ⇒ `r.rssArticle === false`（`readFirstDirect`/`openWeb` 才置位）
+   *    ⇒ 判据为假，仍走 `openPlayerAt`（目录即选集）★ 一行未改；
+   *  · **AGE「当前 tab 多集」** ⇒ 那条路走的是 LIVE 观察桥（`liveSniff` 优先级更高，根本不进来）；
+   *    即便走到这里，AGE 的章级 `media` 是**解析页 URL**（无同源备选）⇒ 判据为假。
+   *  · **各线路集数可以不同**（用户原话）⇒ 我们列的是**当前页实际给的那条线路**（引擎只把
+   *    「像媒体」的候选交出来 —— 真机实测 4 家 MacCMS：候选数 == 该源 `*m3u8` 线路的集数）。
+   */
+  const episodeLike = !!r.rssArticle && sameOriginAlts.length >= 1;
   if (episodeLike) {
     const urls = [m.url, ...sameOriginAlts];
     const items = urls.map((u, i) => {

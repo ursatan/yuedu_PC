@@ -75,3 +75,43 @@ engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误。
 core **707**（+1：`#440` 多线路候选）· engine-rss 119 · apps/server 126 · apps/web **485** · facade 76 ·
 engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误。
 改 core/web + **源侧两处（`.bak7` / `.bak8`）** ⇒ **已重打 web dist + server bundle + prepare-dist，需重启 3000**。
+
+## 第五十二批（`#441`，用户复测四条 + 一条 ASK）
+
+**① 影视详情页「总集数」把两条线路累加**（用户图：「追天」各 185 集 ⇒ 头部显示 **370 集**；线路 chip 与筛选框占位却是 185）
+真因：`VDetailOverlay` 的两处「总集数」（头部 `.vd-kind`、选集区 `sub`）都写 `episodes.length`
+（= `detail.chapters.length`，**全部线路之和**），而线路 chip / 筛选框占位用的是**当前线路**（`curLine.episodes.length`）
+⇒ 同一屏里两个数字。用户还指出**各线路集数可以不同**（a 线 7 集、b 线更新快 8 集）⇒ 累加值不是任何线路的集数。
+修：两处改用 `curLine?.episodes.length`（选集网格本就按当前线路渲染，未动）。
+
+**② RSS「影视聚合」嗅探集数与页面不符**（页面 12 集 / 嗅探 11 集；另一条 **12 集只嗅到 2 集**）
+「只嗅 2 集」是真 bug：`#439` 的选集提升判据写的是「**单章会话**（`chapters.length ≤ 1`）」，而该会话详情给了 **2 章**
+⇒ 判据为假 ⇒ 没走提升分支 ⇒ 选集 = 那 2 章。修：判据换成 **`r.rssArticle`**（会话是 RSS/WebView 型正文）——
+与有几章无关；**书源类「目录即选集」仍为假**（`rssArticle` 只有 `readFirstDirect` / `openWeb` 才置位）；
+AGE 那条路走 LIVE 桥（前端优先级更高）且章级 media 无同源备选 ⇒ 同样不受影响。
+「11 vs 12」则属**线路集数差异**（真机实测 4 家 MacCMS API：我们的候选数 == 该源 `*m3u8` 线路的集数），不是漏嗅。
+
+**③ 91视频封面未加载 / 正文图片未加载**（用户：`src=data:image/jpeg;base64,/...`）
+该源 `coverDecodeJs = java.createSymmetricCrypto('AES/ECB/NoPadding','Jui7X#cdleN^3eZb').decrypt(result.readAllBytes())`；
+密文是**内联** data URL ⇒ 走不到 `/api/proxy`（它只认 http）⇒ 浏览器直连渲染密文 = 裂图。三层修：
+① **服务端** `/api/proxy` 新增 `data:image/…` 分支：base64 → 字节 → 复用 `hub.decodeImage`（**同一条解密实现**）
+→ 魔数纠型 → 回图；源无规则 ⇒ 原样回传（等价于原来直连渲染，零行为变化）。
+② **`imgSrc`**：`data:image` **带 `sourceId`** 时走代理（主题壁纸/本地书插图没有源上下文 ⇒ 不吃这一跳）。
+③ **壳层 RES 桥**：`data:image` 带 `SID` ⇒ 改写成 `/api/proxy?u=…&sid=…`（**体积上限 200KB** —— 整串进查询串，
+超长会被中间层拒；封面/插图远小于此）。锁：web +5（`imgSrc` 3 + 桥 2，其中一条是**旧锁的口径变更**：
+原来断言 `data:` 一律不动）。
+
+**ASK：嗅探的切入点 / 应否优先对「处理过的正文」嗅探**
+答：本仓**两条通路并用**，且用户的理解正是第一条 ——
+① **静态快照**：引擎 `mediaFromRaw` 跑在**源规则处理后的正文 HTML** 上（`ruleContent`/`ruleDescription`
+模板已把 `vod_play_url` 填好的那份，即「筛选/处理过的页面数据」）⇒ 产出 `media.url + alternatives`
+（`#438`/`#440` 拆的就是它）；
+② **LIVE 观察桥**：沙箱 iframe 内**运行时 DOM**（站点脚本动态挂载的 `<video>`/集元素）⇒ 产出 `liveSniff`。
+前端优先级：**LIVE（实时）> NAV 快照 > 章级 media**。所以「优先处理过的正文」已成立；
+集数之差来自两种世界的**粒度不同**（静态只有「像媒体」的地址；运行时能看到站点渲染的全部集元素但拿不到 URL）。
+
+## 基线（第五十二批后）
+
+core 707 · engine-rss 119 · apps/server **126**（`login-window.test.ts` 真 Chromium 抖动例，单跑必过）·
+apps/web **490**（+5：`#441`）· facade 76 · engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误。
+改 server/web ⇒ **已重打 web dist + server bundle + prepare-dist，需重启 3000**（源侧本轮无改动）。

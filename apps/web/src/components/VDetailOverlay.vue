@@ -183,7 +183,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
     <div class="vd-panel">
       <div class="vd-head">
         <strong>{{ detail?.title ?? session.title }}</strong>
-        <span class="vd-kind" v-if="episodes.length">{{ episodes.length }} 集</span>
+        <!-- `#441` ⚠️ **总集数 = 当前线路的集数**，不是所有线路累加（`episodes` 是全部章节）。
+             用户实测：「追天」两条线路各 185 集，头部却显示 370 集；且**各线路集数可以不同**
+             （a 线路 7 集、b 线路更新快 8 集）⇒ 累加值既不是任一线路的集数，也无意义。 -->
+        <span class="vd-kind" v-if="curLine?.episodes.length">{{ curLine.episodes.length }} 集</span>
         <span style="flex: 1"></span>
         <button class="btn mini" @click="toggleFav()">{{ inShelf ? '★ 已收藏' : '☆ 收藏' }}</button>
         <!-- ③-2 关闭按钮左侧：重新拉取详情/线路/选集 -->
@@ -230,7 +233,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <!-- 线路 + 选集 -->
           <div class="vd-sec-head">
             <h3>选集</h3>
-            <span class="sub">{{ episodes.length }} 集 · {{ lines.length }} 条线路 · 点选集直接开始播放</span>
+            <span class="sub">{{ curLine?.episodes.length ?? 0 }} 集 · {{ lines.length }} 条线路 · 点选集直接开始播放</span>
             <span style="flex: 1"></span>
             <!-- ③-1 筛选 + 正序/倒序（右侧） -->
             <input
