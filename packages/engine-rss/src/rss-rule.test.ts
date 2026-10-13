@@ -832,7 +832,11 @@ test('#434 decodeImage：未声明 coverDecodeJs / 脚本抛错 / 返回字符�
 });
 
 // ---------------------------------------------------------------------------
-// `#438` 91吃瓜-视频（用户实测两条）
+// `#438` 91吃瓜-视频：正文规则写法（用户拍板：**不支持** `html.` 这种非常规前缀）
+//   · `html.//…` 非规则模式（上游 jsoup 简写只有 children/class/tag/id/text）⇒ 落 CSS ⇒ 恒空；
+//     本仓**不**为它做别名兼容（源侧自行改正）。
+//   · XPath（`//…`）默认只取**文本** ⇒ 标签被丢，这才是「正文不带标签」的原因（**不是**净化）；
+//     要带标签请用 **CSS + `@html`**（`//…@html` 在 XPath 上不被接受、上游语料 0 例）。
 // ---------------------------------------------------------------------------
 
 const CG91_ART = `<html><body><div class="post-content">
@@ -841,15 +845,24 @@ const CG91_ART = `<html><body><div class="post-content">
 <blockquote><p>免责声明</p></blockquote>
 </div></body></html>`;
 
-test('#438 content：`html.//…` 前缀按 XPath 求值（旧实现落 CSS 分支 ⇒ 正文恒空）', async () => {
-  const rule = compile({ ruleContent: 'html.//blockquote/following-sibling::*[following-sibling::blockquote]', type: 0 });
-  const c = await new RssEngine().content(
-    rule,
-    { action: 'content', id: JSON.stringify({ title: 'T', link: 'https://cg.test/archives/1/' }) },
-    makeCtx(makeHttp({ '/archives/1/': CG91_ART }, [])),
-  );
-  assert.match(String(c.html ?? ''), /正文甲/, `实得：${String(c.html ?? '').slice(0, 200)}`);
-  assert.ok(!/91吃瓜最新地址/.test(String(c.html ?? '')), 'blockquote 自身（站内广告）不在选区内');
+test('#438 content：`html.//…` 不是规则模式 ⇒ 恒空（不做别名）；带标签要走 CSS `@html`', async () => {
+  const mk = async (rc: string): Promise<string> => {
+    const c = await new RssEngine().content(
+      compile({ ruleContent: rc, type: 0 }),
+      { action: 'content', id: JSON.stringify({ title: 'T', link: 'https://cg.test/archives/1/' }) },
+      makeCtx(makeHttp({ '/archives/1/': CG91_ART }, [])),
+    );
+    return String(c.html ?? '');
+  };
+  // ① 非常规前缀：按 CSS 解析 `select("html.//…")` ⇒ 空（用户拍板不做兼容）
+  assert.equal(await mk('html.//blockquote/following-sibling::*[following-sibling::blockquote]'), '');
+  // ② XPath 无后缀 ⇒ 只拿到文本（标签被丢 —— 「正文不带标签」的真因，与净化无关）
+  const textOnly = await mk('//blockquote/following-sibling::*[following-sibling::blockquote]');
+  assert.match(textOnly, /正文甲/, `实得 ${JSON.stringify(textOnly)}`);
+  assert.ok(!/<p>|<strong|<img/i.test(textOnly), 'XPath 默认取文本 ⇒ 不应含标签');
+  // ③ 规则后端要带标签：CSS + `@html`（本仓与上游一致的能力面）
+  const withTags = await mk('.post-content@html');
+  assert.match(withTags, /<p>正文甲<\/p>/, `CSS @html 必须带标签，实得 ${JSON.stringify(withTags.slice(0, 120))}`);
 });
 
 test('#438 ruleImage 返回 data:image/… 时原样保留（不得当相对地址补全）', async () => {

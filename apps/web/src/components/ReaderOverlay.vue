@@ -641,7 +641,49 @@ function openSniffPlayer(): void {
   const m = r.chapter?.media;
   if (!m?.url) return;
   const d = r.detail;
-  const canSession = !r.webDoc && !!d && (d.chapters ?? []).some((c) => !c.isVolume);
+  const chapters = (d?.chapters ?? []).filter((c) => !c.isVolume);
+  /**
+   * `#439` **「单篇文章 + 多条备选直链」⇒ 备选就是剧集**（用户实测：影视聚合 / MacCMS 播放页）。
+   *
+   * 引擎侧（`#438`）已把「整页 hls.js 播放器」的 `vod_play_url`（`集名$直链#集名$直链#…`）
+   * 拆成候选：`media.url` = 第 1 集、`media.alternatives` = 第 2…N 集。但前端此前只把
+   * `alternatives` 当**兜底播放链**（一个失败换下一个）⇒ 选集条仍只有「章节数」条
+   * （用户：「单集嗅探已成功，(需) 嗅探播放列表」）。
+   * 这里把备选**提升为可点选集**。
+   *
+   * ⚠️ 判据必须**只落在「单章会话」**上（`chapters.length <= 1`）—— 用户明确要求
+   *   「AGE 的当前 tab 多集进列表、书源类影视源的**目录进选集**都不要动」：
+   *   · 目录型（AGE / 书源类影视源）：`chapters.length > 1` ⇒ 判据为假 ⇒ 仍走
+   *     `openPlayerAt`（目录即选集）★ 一行未改；
+   *   · 多集页（本判据命中）：`alternatives` 与主候选**同源同路径前缀**（MacCMS 同线路的各集），
+   *     与「多线路镜像」形态不同 —— 故再要求与主候选同 `origin`，避免把线路当集。
+   */
+  const sameOriginAlts = (m.alternatives ?? []).filter((u) => {
+    try {
+      return new URL(u).origin === new URL(m.url).origin;
+    } catch {
+      return false;
+    }
+  });
+  const episodeLike = !r.webDoc && chapters.length <= 1 && sameOriginAlts.length >= 1;
+  if (episodeLike) {
+    const urls = [m.url, ...sameOriginAlts];
+    const items = urls.map((u, i) => {
+      const f = inferPlayFormat(u);
+      return { url: u, ...(f && f !== 'unknown' ? { format: f } : {}), title: `第${i + 1}集` };
+    });
+    player.openDirect({
+      title: r.displayTitle,
+      sourceId: r.sourceId, // `#422`
+      url: m.url,
+      ...(m.format ? { format: m.format } : {}),
+      items,
+      index: 0,
+      ...(m.headers?.['Referer'] ? { referer: m.headers['Referer'] } : {}),
+    });
+    return;
+  }
+  const canSession = !r.webDoc && !!d && chapters.length > 0;
   if (!canSession) {
     player.openDirect({
       title: r.displayTitle,

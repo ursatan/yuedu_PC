@@ -120,6 +120,9 @@ import {
   validateProxyUrl,
   // `#423`「只渲染登录界面」伪动作（GET /login 打开对话框时求值脚本型 loginUi）
   LOGIN_UI_RENDER_ACTION,
+  // `#439` 响应字节的字符集判定/解码（core 唯一实现）—— `/api/proxy` 文本通路
+  detectResponseCharset,
+  decodeBytes,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 // `#424`：`/api/proxy` 的媒体流式分支要把 undici 的 web ReadableStream 转成 Node 流管道给客户端
@@ -3196,6 +3199,23 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     }
     /** 区段响应（206）：字节不是完整文件，**一律不做图片解密** */
     const partial = res.status === 206;
+    /**
+     * `#439` **文本类响应：先按上游字符集解码**（`detectCharset`/`decodeBytes` = core 唯一实现）。
+     *
+     * 缺陷类别（用户实测：千白羽小说站经本代理整页 `����`；重启多次无效）：
+     * 本路由取的是 **原始字节**（`responseType:'arraybuffer'`，为解密/`ty=hex`/HLS 重写服务）
+     * ⇒ core 的文本分支**不执行**；而下游的字符串处理（`#435` HTML 文档修补）却写成
+     * `buf.toString('utf8')` ⇒ **GBK 字节被按 UTF-8 解**，每个汉字变 U+FFFD `�`，
+     * 再 `Buffer.from(str,'utf8')` 回写 ⇒ 不可逆损坏；`#437` 的 content-type 改写
+     * （`charset=utf-8`）又让客户端放心按 UTF-8 解 ⇒ 满屏 `�`。
+     * 修法：**先解对**（① `&cs=` 显式 → ② 上游 `Content-Type` charset → ③ `<meta charset>`
+     * 嗅探 → ④ UTF-8），再做字符串处理，最后统一以 UTF-8 回传（见本文件尾部 `#437` 改写）。
+     */
+    const textish = /^text\/|html|json|xml|javascript/i.test(type);
+    let decoded: string | null = null;
+    if (textish && !partial) {
+      decoded = decodeBytes(buf, detectResponseCharset(buf, type, String(req.query.cs ?? '')));
+    }
     // 源声明了图片解密规则 → 服务端跑 JS 解密（失败回落原图，不打断阅读）
     // ⚠️ 206 绝不解密：解密规则面向完整文件（切条/异或等），对切片跑只会产出坏字节
     /**
@@ -3266,24 +3286,34 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
      * 只对 HTML 响应做（清单/图片/206 切片都不受影响）。
      */
     if (!partial && /html/i.test(type)) {
-      buf = Buffer.from(injectProxiedDocPatches(buf.toString('utf8'), raw), 'utf8');
+      // `#439`：用**已按上游字符集解好**的字符串做修补（`decoded` 非空时）——
+      // 旧写法 `buf.toString('utf8')` 会把 GBK 文档整篇毁成 `�`（见上面 `#439` 注释）。
+      buf = Buffer.from(injectProxiedDocPatches(decoded ?? buf.toString('utf8'), raw), 'utf8');
+      decoded = null; // 已编码回字节（下面不再重复编码）
     }
     /**
-     * `#437` **文本响应的 `charset` 必须改写成 `utf-8`**。
+     * `#437` **文本响应的 `charset` 必须改写成 `utf-8`**（`#439` 修正了它的前提）。
      *
-     * 我们回传的 body 是 core http **已解码**的 JS 串（core `net/index.ts:550-569`：
-     * ① 上游 `Content-Type` 的 charset → ② 页面 `<meta charset>` 嗅探 → ③ UTF-8），
-     * 再按 UTF-8 编码成字节。而上游头里的 charset 只对**上游原始字节**成立 ——
-     * 原样透传 `text/html; charset=gb2312` 会让客户端（沙箱页的 `java.ajax`/`fetch`、
-     * 以及任何 `<iframe>` 文档）把 **UTF-8 字节按 GBK 解** ⇒ 整页中文乱码。
-     * 实测（千白羽小说站 www.xiaoxiaoshuo8.com，GBK）：UTF-8 的中文「千白羽的小说站」
-     * 被按 GBK 解成「鍗冪櫧缇界殑灏忚」——正是用户截图里那种乱码。
+     * 本路由回传的文本 body 是**先按上游字符集解对、再按 UTF-8 编码**的字节
+     * （`#439`：`detectCharset`/`decodeBytes`，见上方注释；`#437` 当时的注释误以为
+     *  body 本来就是 core 文本分支解好的串 —— 那条分支在本路由**根本不执行**，
+     *  真实情况是原始字节，所以旧实现既没解对、又改了头，成了满屏 `�`）。
+     * 而上游头里的 charset 只对**上游原始字节**成立 —— 原样透传 `text/html; charset=gb2312`
+     * 会让客户端（沙箱页的 `java.ajax`/`fetch`、任何 `<iframe>` 文档）把 **UTF-8 字节按 GBK 解**
+     * ⇒ 整页中文乱码（实测「千白羽的小说站」→「鍗冪櫧缇界殑灏忚」）。
      *
      * ⚠️ 只改**文本类**（html/xml/json/js/plain）；图片、mpegurl 清单、二进制一律不动。
      */
     if (/^text\/|html|json|xml|javascript/i.test(type)) {
       type = type.replace(/;\s*charset\s*=\s*[^;]*/gi, '').trim() + '; charset=utf-8';
     }
+    /**
+     * `#439` **把「已解对的字符串」重新编码成 UTF-8 字节**回传。
+     * 走到这里 `decoded` 非空的仅两类：① 纯文本类（非 html，没走上面的修补分支）；
+     * ② 万一 html 修补分支因 `partial` 跳过（206 已排除解码 ⇒ 不会命中）。
+     * 一律「字符串 → UTF-8」⇒ 与上面改写后的 `charset=utf-8` 头自洽。
+     */
+    if (decoded !== null) buf = Buffer.from(decoded, 'utf8');
     reply.header('content-type', type);
     reply.header('cache-control', 'public, max-age=3600');
     /**

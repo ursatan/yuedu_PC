@@ -71,6 +71,8 @@ import { parseGatekeeperCfg, parseGatekeeperGuide, solveGatekeeperPow } from './
 // `D11`：闸页（年满18岁声明）静默过闸 —— 判据唯一实现在 ./gate-pass（引擎出口 / java.* 出口共用）
 import { planAgeGatePass } from './gate-pass';
 import { installHardenedDispatcher, insecureTlsDispatcher } from './net-agent';
+/** `#439` 字符集判定/解码的唯一实现（本文件的文本分支与 `/api/proxy` 共用） */
+import { decodeText } from './charset';
 
 /**
  * `#332` 用户侧修复：**模块加载即安装加固 dispatcher**（关 `autoSelectFamily`）。
@@ -547,26 +549,17 @@ async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSig
     };
   }
 
-  let bodyText: string;
-  if (opts.charset && !/utf-?8/i.test(opts.charset)) {
-    bodyText = new TextDecoder(opts.charset).decode(buf);
-  } else {
-    // 字符集自动检测（对齐浏览器/Legado okhttp 语义）：
-    //   ① Content-Type charset → ② 页面 <meta charset>/<meta http-equiv> 嗅探 → ③ UTF-8
-    // 大量中文老站（GBK/GB2312）Content-Type 不带 charset，只在本页 meta 里声明——
-    // 不做检测会整页乱码（选择器/CSS 全失效）。
-    const ctCharset = /charset=["']?([\w-]+)/i.exec(headers['content-type'] ?? '')?.[1];
-    let cs = opts.charset ?? ctCharset;
-    if (!cs) {
-      const head = new TextDecoder('latin1').decode(buf.slice(0, 2048));
-      cs = /<meta[^>]+charset=["']?([\w-]+)/i.exec(head)?.[1] ?? /charset=([\w-]+)/i.exec(head)?.[1];
-    }
-    try {
-      bodyText = new TextDecoder(cs ?? 'utf-8').decode(buf);
-    } catch {
-      bodyText = new TextDecoder('utf-8').decode(buf);
-    }
-  }
+  /**
+   * 字符集自动检测（对齐浏览器/Legado okhttp 语义）：
+   *   ① 显式（`opts.charset`）→ ② Content-Type charset → ③ 页面 `<meta charset>` 嗅探 → ④ UTF-8
+   * 大量中文老站（GBK/GB2312）Content-Type 不带 charset，只在本页 meta 里声明——
+   * 不做检测会整页乱码（选择器/CSS 全失效）。
+   *
+   * `#439`：判据本体下沉到 `./charset.ts`（**唯一实现**），与 `/api/proxy` 的文本通路共用 ——
+   * 代理侧走 `arraybuffer`（要拿原始字节），core 这条文本分支**不执行**，此前那边漏了同一句
+   * 「先按上游字符集解码」⇒ GBK 页经代理整页 `����`（详见 `charset.ts` 头注）。
+   */
+  const bodyText = decodeText(buf, headers['content-type'] ?? '', opts.charset ?? '');
   return { status: res.status, headers, body: bodyText, url: finalUrl, ...(truncated ? { truncated: true } : {}) };
 }
 
@@ -905,6 +898,8 @@ export function createHttpClient(
  * 本文件的 node-only 依赖链），这里 re-export 保持既有导入面不变。
  */
 export { resolveUrl } from './url-resolve';
+/** `#439` 字符集判定/解码（唯一实现）—— `/api/proxy` 的文本通路要用 */
+export { detectResponseCharset, decodeBytes, decodeText } from './charset';
 
 export { findChromium, findFullChromium, isHeadlessShell, buildDumpDomArgs, syncRenderHtml, asyncRenderHtml, renderLayerInfo } from './render';
 
