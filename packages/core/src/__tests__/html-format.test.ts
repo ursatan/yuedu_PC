@@ -73,6 +73,29 @@ test('富文本标记原样保留（② 米读的 useweb 卡片），普通简�
   assert.equal(normalizeIntro('<div>纯文本简介</div>'), '纯文本简介');
 });
 
+test('`#435` `<style>`/`<script>` 的**内容**也必须删（上游只删标签 ⇒ 卡片会直接漏 CSS 源码）', () => {
+  // 用户实测（「影视聚合(资源站)」的 ruleDescription 是整页 HTML）：
+  // 「有非简介信息暴露：CSS？</p>标签？」—— 卡片上直接显示 `*{margin:0;padding:0;box-sizing:border-box;}`
+  const html = '<style>*{margin:0;padding:0;box-sizing:border-box;}\nbody{background:#111;}</style><p>正文</p><script>var a=1;</script>';
+  const out = formatIntro(html);
+  assert.ok(!out.includes('box-sizing'), `CSS 内容不得残留，实际：${JSON.stringify(out)}`);
+  assert.ok(!out.includes('var a=1'), '脚本内容不得残留');
+  assert.equal(out, '正文');
+});
+
+test('`#435` 实测形态：整页 HTML 的简介 ⇒ 注释/style/script 全净，只留正文', () => {
+  const html =
+    '<!-- 关闭阅读新版的放大功能，固定顶部标题为文字而不是链接 -->' +
+    '<head><script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>' +
+    '<style>body{background:#111;color:#fff;padding:8px;}</style></head>' +
+    '<body><p>这是一篇简介</p></body>';
+  const out = formatIntro(html);
+  assert.ok(!out.includes('关闭阅读新版'), 'HTML 注释不得残留');
+  assert.ok(!out.includes('background'), 'CSS 内容不得残留');
+  assert.ok(!out.includes('hls.min.js'), '脚本标签不得残留');
+  assert.equal(out, '这是一篇简介');
+});
+
 test('空值与纯空白不炸、不臆造', () => {
   assert.equal(formatIntro(''), '');
   assert.equal(formatIntro('   \n  '), '');

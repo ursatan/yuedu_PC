@@ -83,6 +83,20 @@ export function unescapeHtml4(input: string): string {
 }
 
 /* ── Legado `HtmlFormatter.kt` 的正则表（逐字对齐，勿"优化"）──────────────────────── */
+/**
+ * `#435` **`<style>` / `<script>` 的「内容」先整段删掉**（本仓**扩展**，上游没有这两条）。
+ *
+ * 为什么必须补：上游 `formatText` 只把 `<style>`/`<script>` 的**标签**删掉
+ * （`otherHtmlRegex`），**块内文本原样留下** ⇒ 当源把 `ruleDescription`/`rulePubDate`
+ * 写成**整页 HTML**（实测「影视聚合(资源站)」：`<style>*{margin:0;padding:0;…}</style>`）
+ * 时，卡片上就会直接显示 CSS 源码 —— 用户实测报障「有非简介信息暴露：CSS？`</p>`标签？」。
+ * ★ 这是**刻意偏离上游**（上游也有同样的脏显示），理由：卡片/简介是**给人看的短文本**，
+ *   把样式表与脚本源码当内容渲染没有任何场景需要；引擎侧 `parser/html-text.ts` 的
+ *   `stripTags` 早就这么做（两处口径现在一致）。
+ * ⚠️ 必须在 `WRAP_HTML_RE`/`OTHER_HTML_RE` **之前**执行：标签一旦先被删掉，块内文本就没法定位了。
+ */
+const STYLE_BLOCK_RE = /<style[\s\S]*?<\/style>/gi;
+const SCRIPT_BLOCK_RE = /<script[\s\S]*?<\/script>/gi;
 /** `(&nbsp;)+` → 空格（连续多个合并成一个） */
 const NBSP_RE = /(&nbsp;)+/g;
 /** `&ensp;`/`&emsp;` → 空格 */
@@ -112,6 +126,8 @@ const LAST_RE = /[\n\s]+$/;
 export function formatText(html: string, paragraphIndent: string, preserveImg = false): string {
   if (!html) return '';
   return html
+    .replace(STYLE_BLOCK_RE, '')      // `#435` 样式表内容整段删（本仓扩展，见常量注释）
+    .replace(SCRIPT_BLOCK_RE, '')     // `#435` 脚本内容整段删（同上）
     .replace(NBSP_RE, ' ')
     .replace(ESP_RE, ' ')
     .replace(NO_PRINT_RE, '')

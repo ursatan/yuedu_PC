@@ -1307,8 +1307,11 @@ watch(
 .pcard:hover .cover-actions { opacity: 1; }
 /* `#434` **列表布局**：按钮浮到封面底部（与多列/横屏同款浮层）。
    `.cover` 的尺寸/圆角仍由全局 `.item-card .cover`（theme.css）给 ⇒ 这里只做**定位上下文**，
-   并裁掉浮层溢出封面圆角的角落。 */
-.item-card .cover-wrap { position: relative; flex: none; border-radius: 8px; overflow: hidden; }
+   并裁掉浮层溢出封面圆角的角落。
+   ★ `#435` **`align-self: flex-start` 不能少**：`.item-card` 是 flex 行且默认 `align-items: stretch`
+   ⇒ 外层包一层以后，`.cover-wrap` 会被**拉伸到整张卡片的高度**（简介越长它越高）
+   ⇒ `bottom:0` 的浮层落到**卡片底部**而不是封面底部（用户实测：「卡片变大时按钮被撑离开封面」）。 */
+.item-card .cover-wrap { position: relative; flex: none; align-self: flex-start; border-radius: 8px; overflow: hidden; }
 /* 列表布局多按钮**上下排**（用户：上「详情」、下「阅读/播放」）；
    封面只有 84px 宽 ⇒ 内边距/间距收紧，按钮不被文字挤破。 */
 .item-card .cover-actions { flex-direction: column; gap: 4px; padding: 6px; }

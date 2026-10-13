@@ -9,58 +9,7 @@
 > **本批（第四十四批）四条的原文已折叠进** [done-index §AO](../archive/backlog-done-index.md)**（#432 ①LOFTER deviceid / ②JSON feed 不回落渲染 / ③91视频嗅探 / ④阅读页滚动；含 #431 更正）。**
 
 
-## 第四十五批（`#433`）用户复测后的二次修复
-
-### ① 源侧 `deviceid` 补丁**已按用户授权落盘**
-
-`node .tmp-432/patch-lofter-deviceid.mjs data/sources/book-482/https___www.lofter.com.json --write`
-⇒ 7/7 命中（`startJs` 6 处 + `sortUrl` 1 处），备份 `…json.bak7`。（另实测启动页「搜索」用的
-`newsearch/post.json` / `newsearch/v2/all.json` 也**同样缺 `deviceid`**（0→20 条）——
-但该源的启动页搜索按钮**已被作者注释掉**，见下。）
-
-### ② 热文文章页「一直跳顶 / 内侧滚动条时隐时现 / 无法滚动」⇒ **HTML 正文 iframe 改定高自滚**
-
-- **真因**：不透明 origin 的 iframe 里 **`vh`/`dvh` 就是 iframe 自己的高度**，而该源正文 CSS
-  大量用它（实测 `style` 字段里：`min-height:60vh`、`max-height:85vh/85dvh/100%`、
-  `.cpop{max-height:90vh}`、`.cpop-list{overflow-y:auto}`、`.cb{max-height:100%;overflow-y:auto}`）。
-  旧机制「内容页报 `scrollHeight` ⇒ 父页设 iframe 高」与之**互为因果**：高度变 ⇒ 60vh 变 ⇒
-  `scrollHeight` 变 ⇒ 高度再变 ⇒ 父页 `scrollTop` 被反复钳位（跳顶）+ 那些 `overflow:auto`
-  区块随高度出现/消失滚动条（时隐时现）+ 滚轮落在哪一层不稳定（滚不动）。
-- **处置**：**iframe 定高 = 正文格可见高、由它自己滚**（与浏览器同构）：
-  · 模板去掉 `:style="{height: htmlFrameH+'px'}"`，`.se-body` 加 `se-html` 类；
-  · CSS `.se-body.se-html{overflow:hidden;display:flex;flex-direction:column}` +
-    `> .rd-html{flex:1;min-height:0;display:flex;flex-direction:column}` + `.rd-html-frame{flex:1;min-height:0}`
-    （正文标题与页内导航条保持自然高度，只有 iframe 吃剩余空间）；
-  · **删掉 `htmlFrameH` 与高度回报 `REPORT`**（唯一消费方就是阅读器；不留死代码）。
-- **滚轮桥同步加固**（否则新形态下正文反而滚不动）：
-  · 先判 **本文档视口**（`document.scrollingElement`，**不看 `overflowY`** —— Chrome 里计算值是
-    `visible` 但视口确实在滚）能不能滚，能滚就**不转发**；
-  · 再走「目标链上的内层滚动容器」；
-  · `clientHeight<=0` 的「假滚动条」不算可滚祖先（LOFTER 正文里有这种 0 高遮罩）。
-
-### ③ 「推荐订阅」弹「暂无推荐合集」= **需要登录**（非缺陷）
-
-`loadSubscrCols()` 打的是 `GET /newapi/subscribeCollection/list.json?offset=0&limit=15`，
-实测（带不带头都一样）返回 **`{"msg":"需要先登录哦～(°ー°〃)","code":401}`** ⇒ `guessLikeList` 空
-⇒ 源码里 `Host.toast('暂无推荐合集')`。源自带说明也写了「未登录也能浏览，但部分**个性化内容**无法显示」。
-⇒ 需在「登录界面 → 添加令牌」保存 `lofter-phone-login-auth`。（可选源侧改进：空列表时改报
-接口返回的 `msg`，但那要改源。）
-
-### ④ 启动页「搜索无反应」= 该源自己把按钮关掉了
-
-该源 `startJs` 里搜索按钮相关三行**全是注释**：
-`// const searchBtn = document.getElementById('searchBtn');` … /
-`// searchBtn.addEventListener('click', ()=>{ Store.flush(); Host.open('search'); });`，
-且 `startHtml` 里 `#searchBtn` 写着 `style="display:none;"` ⇒ 点它本来就不会有反应（作者停用）。
-**应用级搜索（源 `searchUrl`）不受影响**：`newsearch/post.json?key=…` 带 `deviceid` 实测 20 条。
-
-## 基线（第四十五批后）
-
-core **698**（+3）· engine-rss **113** · apps/server **121**（+1 `looksLikeHlsBody`）·
-apps/web **477**（+8：滚轮桥 8 条）· facade 78 · engine-legado 236 · engine-maccms 40。
-`tsc`/`vue-tsc` 零错误、`check:docs` 超标 0。
-改 core/engine-rss/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**；
-源侧（LOFTER `deviceid`）已落盘 ⇒ 同样需重启 3000 才生效。
+> **第四十五批（#433）原文已折叠进** [done-index §AP](../archive/backlog-done-index.md)**（HTML 正文改 iframe 定高自滚 · 滚轮桥加固 · 「推荐订阅」需登录 · 启动页搜索被作者注释）。**
 
 ## 第四十六批（`#434`）用户五条
 
@@ -136,3 +85,81 @@ CDP 直读真 Chromium（`.tmp-432/probe-434-cdp.mjs`）：把站点播放器页
 core **698** · engine-rss **116**（+3）· apps/server **121** · apps/web **477** · facade 76 ·
 engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误、`check:docs` 无超标。
 改 engine-rss/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
+
+## 第四十七批（`#435`）用户四条（含上批的两处纠正）
+
+### ① 列表布局「按钮被撑离开封面」
+
+上批给列表卡片包的 `.cover-wrap` **被 flex 拉伸到了整张卡片的高度**：`.item-card` 是 flex 行、
+默认 `align-items: stretch`，卡片越高（简介越长）`bottom:0` 的浮层越往下掉 ⇒ 用户看到
+「内容卡片变大时，按钮被撑离封面」。修：`.item-card .cover-wrap { align-self: flex-start }`
+（高度回到内容 = 封面 126px）。多列/横屏那套 `.poster-wrap`（自己就是定位容器）本来就没这问题。
+
+### ② 列表卡片暴露非简介信息（CSS / `</p>`）—— 两处根因
+
+用户图 3 是「影视聚合(资源站)」，卡片上直接显示 `*{margin:0;padding:0;box-sizing:border-box;}` 与 `</p>`。
+
+1. **`subtitle` 没净化**：上批只把 `summary` 过了 `formatIntro`，而该源 `rulePubDate` 尾部直接
+   拼 `{{$.vod_content}}`（= **整页简介 HTML**）⇒ 卡片第二行漏出整篇 HTML。修：`summary`/`subtitle`
+   统一走 `cleanCardText`（`detail()` 里那条 `summary: a.pubDate` 同改）；`payload.description/pubDate`
+   **仍保原 HTML**（正文 `content()` 与目录 `tag` 要用）。
+2. **`formatText` 只删标签不删块内容**：core `formatText` 是**逐字对齐上游**的移植，而上游
+   `HtmlFormatter.kt` 的正则表**没有** style/script 块内容那两条 ⇒ CSS 源码当正文显示（上游同样脏）。
+   修：在 `WRAP_HTML_RE` **之前**插 `STYLE_BLOCK_RE`/`SCRIPT_BLOCK_RE` **整段删掉块内容**。
+   ★ **刻意偏离上游**，理由写在常量注释里（卡片/简介是给人看的短文本；引擎侧 `parser/html-text.ts`
+   的 `stripTags` 早就这么做，两处口径现在一致）。
+
+### ③ `/api/proxy`：非图片响应不再跑封面解密
+
+用户日志：`[rss] 封面解密失败 … src=https://ha2…/t2player.html?url=…m3u8 |
+error:1C80006B:Provider routines::wrong final block length`。根因：**播放器页 URL 也经代理取**
+（响应 `text/html`），旧守卫只排除 `audio|video` ⇒ 整页 HTML 被当密文喂给 `coverDecodeJs`。
+修：守卫扩成「明确是文本/标记/媒体流（`text/*`、`json`、`xml`、`javascript`、`xhtml`、`mpegurl`）
+一律跳过」。⚠️ **不能**改成 `/^image\//` 白名单：不少源封面是 `application/octet-stream`
+（见 `apps/web/src/utils/img.ts` 头注），白名单会把它们的解密整块关掉。
+
+### ④ 91视频「播放器全黑」—— 真根因（**上一批我判「非沙箱」只是排除了一半**）
+
+上一批用 CDP 证明沙箱/MSE/referrer 都不是原因 —— 但那组复现里 iframe 的 `src` 是**上游直连**。
+本仓真实路径是**经代理**：正文里的 `<iframe src>` 被壳层资源桥换成 `/api/proxy?u=…`（`#363` 为
+AGE 那个「按 Referer 分流」的解析站加的）⇒ **站点播放器页的文档 URL 变成了我们的代理地址**，
+而该页的两个假设同时被破坏：
+
+- `<script src="hls7.min.js">` / `<link href="./plyr2.css?1.0.2">` 是**相对路径** ⇒ 解析到本服务
+  （`/api/hls7.min.js` 404）⇒ `Hls` undefined ⇒ 页面那句 `if (Hls.isSupported())` 抛错
+  ⇒ **video 永远没有源 = 黑屏**；
+- 页内 `var rawSource = getQueryVariable("url")` 读的是 `window.location.search`
+  （= 我们的 `?u=<编码整串>`）⇒ 取不到 `url=` ⇒ 即使 hls.js 加载成功也拿不到播放地址。
+
+**修法**（新增 `apps/server/src/proxy-doc.ts`，代理回传 **HTML 文档**时注入）：
+`<base href="上游URL">` + `history.replaceState(…, location.origin + location.pathname + 上游search)`。
+
+⚠️ **踩到的坑**（已写进注释与锁）：`replaceState` 的第三个参数按**文档的 base URL** 解析，
+而 `<base>` 刚被我们指到上游 ⇒ 写成相对路径会变成 `https://上游/api/proxy…` ⇒ **跨源**
+⇒ `SecurityError: … cannot be created in a document with origin …` 被 `try{}catch` 静默吞掉，
+症状与「没注入」完全一样（探针里 `search` 还是 `?u=…`）。改用绝对的同源地址后立刻生效。
+
+**真机双组对照**（`.tmp-432/probe-435-base.mjs`，同一真播放器页、同一页两个 iframe）：
+
+| 组 | `typeof Hls` | `document.baseURI` | `location.search` | `<video>` |
+|---|---|---|---|---|
+| 未修（原样回传） | `undefined` | 代理地址 | `?u=https%3A…` | `readyState 0`（黑屏） |
+| 已修（注入两道） | `function` | 上游 URL | `?url=https://…WeNysCBVtCY.m3u8` | **`readyState 4`、`currentTime 16.2s`** |
+
+### ⑤ 书架同名书 = **上游既定行为**（查证，未改代码）
+
+**本项目**：identity = `itemKey(sourceId, payload)`（`reader.ts:265`）= `sourceId\0(bookUrl|vod:id|url|payload)`，
+即 Legado `Book.bookUrl` 主键的等价物 ⇒ 同名**不同源**就是两行（代码注释里记着「早期用书名当键 ⇒
+同名书互相覆盖进度与续读定位」的教训）。
+**上游 Legado**：`Book.kt:41-43` `@PrimaryKey bookUrl`、`equals/hashCode` 均只认 `bookUrl`
+（`:134/:140`）、`Book.save()` 用 `has(bookUrl)` 决定 insert/update（`:467-473`）⇒ **同名不同源两行是上游语义**。
+上游唯一多出的一步：`BookInfoViewModel.addToBookshelf:545` 用 `dao.getBook(name, author)`
+（`BookDao.kt:125`）把**同名同作者**已有书的 `durChapterIndex/durChapterPos/durChapterTitle`
+**搬过来**（进度继承，仍插新行）—— 本仓**没有**这条。用户的实际痛点是「第一次加载详情/目录失败
+（才去跨源搜索重加）」，那是 `#434` 已修的那条。
+
+## 基线（第四十七批后）
+
+core **700**（+2）· engine-rss **117**（+1）· apps/server **126**（+5 `proxy-doc`）· apps/web **477** ·
+facade 76 · engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误、`check:docs` 无超标。
+改 core/engine-rss/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。

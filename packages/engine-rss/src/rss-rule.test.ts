@@ -456,6 +456,31 @@ test('category：卡片 summary 剥标签 + 去 HTML 注释（#434），payload.
   );
 });
 
+test('category：卡片 subtitle（rulePubDate）同样净化 —— 实测该源 pubDate 规则尾部内嵌整页 HTML（#435）', async () => {
+  // 语料：「影视聚合(资源站)」的 rulePubDate 尾部直接拼 `{{$.vod_content}}`（= 整篇简介 + `<style>`）
+  // ⇒ 卡片第二行会漏出 CSS 源码与 `</p>`（用户实测「有非简介信息暴露」）
+  const jsonBody = JSON.stringify({
+    list: [{ vod_name: '意思夫妇', vod_id: 1, vod_score: '5.4', vod_content: '<style>*{margin:0;padding:0;}</style><p>简介如下</p>' }],
+  });
+  const rule = compile({
+    sortUrl: 'https://api.test/feed',
+    ruleArticles: '$.list[*]',
+    ruleTitle: '$.vod_name',
+    ruleLink: 'https://api.test/detail?ids={{$.vod_id}}',
+    rulePubDate: '🔖{{$.vod_score}} &nbsp;📆2026-10-12{{$.vod_content}}',
+  });
+  const r = await new RssEngine().category(rule, { action: 'category', page: 1 }, makeCtx(makeHttp({ '/feed': jsonBody }, [])));
+  const it = r.items[0];
+  const sub = String(it?.subtitle ?? '');
+  assert.ok(sub, 'subtitle 应有值');
+  assert.ok(!sub.includes('margin:0'), `CSS 内容不得漏进卡片副标题，实际：${sub}`);
+  assert.ok(!sub.includes('<p>') && !sub.includes('</p>'), `标签不得漏出，实际：${sub}`);
+  assert.ok(sub.includes('5.4') && sub.includes('2026-10-12'), `日期/评分要留下，实际：${sub}`);
+  assert.ok(sub.includes('简介如下'), `简介正文要留下，实际：${sub}`);
+  // payload 仍保原文（正文 content() 与目录 tag 用得到）
+  assert.match(String((it?.payload as { pubDate?: string } | undefined)?.pubDate ?? ''), /<style>/, 'payload.pubDate 必须保留原 HTML');
+});
+
 // ---------------------------------------------------------------------------
 // 第三批：content 正文规则（ruleContent）+ nextContentUrl 追页
 // ---------------------------------------------------------------------------

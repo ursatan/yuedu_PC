@@ -58,6 +58,8 @@ import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStar
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
 import { resolveWebDist, staticCacheControl } from './web-dist';
 import { isHlsPlaylist, looksLikeHlsBody, rewriteHlsPlaylist } from './hls';
+/** `#435`：代理回传 HTML 文档时的两道修补（`<base>` + 还原 `location.search`）—— 见该文件头注 */
+import { injectProxiedDocPatches } from './proxy-doc';
 // `#394` 解析云二级解析（jx 播放页 → 可播直链）—— 可测模块，index 只做接线
 import { resolveMediaPage } from './media-resolve';
 import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
@@ -3176,7 +3178,19 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
     const partial = res.status === 206;
     // 源声明了图片解密规则 → 服务端跑 JS 解密（失败回落原图，不打断阅读）
     // ⚠️ 206 绝不解密：解密规则面向完整文件（切条/异或等），对切片跑只会产出坏字节
-    if (sid && !partial && !/^audio|^video/i.test(type)) {
+    /**
+     * `#435` **解密只对「像图片」的响应做**：明确是文本/标记/媒体流的响应一律跳过。
+     *
+     * 实测（91视频，用户日志）：**播放器页**的 URL（`ha2…/t2player.html?url=…m3u8`）也会经代理取到
+     * （响应 `text/html`），而旧判据只排除 `audio|video` ⇒ 把整页 HTML 当密文喂给 `coverDecodeJs`
+     * ⇒ `Provider routines::wrong final block length` 刷屏，且这条 warn 与「正片播放」无关，
+     * 会把排查引偏（用户正是拿它来问「播放器全黑」）。
+     * ⚠️ **不能**改成 `/^image\//` 白名单：不少源把封面按 `application/octet-stream` 返回
+     *   （见 `apps/web/src/utils/img.ts` 头注「上游把动图当 octet-stream」），白名单会把它们的解密整块关掉。
+     * `mpegurl`：嗅探到的 m3u8 清单同样带 `sid` 走本路由，也不是密文图片。
+     */
+    const notImageish = /^audio|^video|^text\/|json|xml|javascript|xhtml|mpegurl/i.test(type);
+    if (sid && !partial && !notImageish) {
       try {
         const decoded = await hub.decodeImage(sid, { url: raw, bytes: new Uint8Array(buf), isCover: req.query.cover === '1' });
         if (decoded?.length) {
@@ -3221,6 +3235,18 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
         }
         type = 'application/vnd.apple.mpegurl';
       }
+    }
+    /**
+     * `#435` **被代理的 HTML 文档**：注 `<base href=上游>` + 还原 `location.search`。
+     *
+     * 场景：正文里的 `<iframe src>` 被壳层换成 `/api/proxy?u=…`（`#363`），
+     * 而站点播放器页既用**相对路径**引自己的 JS（`hls7.min.js`），又从
+     * `window.location.search` 读 `url=` ⇒ 文档 URL 变成代理地址后两者同时失效
+     * ⇒ **播放器全黑**（真机 CDP 复现；判据与修法见 `proxy-doc.ts` 头注）。
+     * 只对 HTML 响应做（清单/图片/206 切片都不受影响）。
+     */
+    if (!partial && /html/i.test(type)) {
+      buf = Buffer.from(injectProxiedDocPatches(buf.toString('utf8'), raw), 'utf8');
     }
     reply.header('content-type', type);
     reply.header('cache-control', 'public, max-age=3600');

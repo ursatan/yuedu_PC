@@ -391,12 +391,14 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       kind: 'article',
       title: a.title || '(无标题)',
       cover: a.image ?? undefined,
-      // `#434`：卡片描述必须**剥标签 + 去注释 + 实体解码**（`formatIntro` 唯一实现）——
-      // 源 `ruleDescription` / XML `<description>` 常返回 HTML 片段，原样显示会把
-      // `<p>`、`<!-- 源注释 -->` 漏进卡片（与 engine-legado 列表项同一口径）。
-      // ⚠️ 只净化**卡片字段**；`payload.description` 仍保留原 HTML（正文 `content()` 要用它）。
-      summary: a.description ? formatIntro(a.description) || undefined : undefined,
-      subtitle: a.pubDate ?? undefined,
+      // `#434`/`#435` 卡片字段（描述 + 副标题）必须**剥标签/去注释/去样式表内容**（`formatIntro` 唯一实现）。
+      // · 源 `ruleDescription` / XML `<description>` 常返回 HTML 片段 ⇒ 原样显示会把 `<p>`、
+      //   `<!-- 源注释 -->` 漏进卡片；
+      // · `rulePubDate` 也可能内嵌**整页 HTML**（实测「影视聚合(资源站)」的 pubDate 规则尾部直接
+      //   `{{$.vod_content}}` ⇒ 副标题里带着整篇简介 + `<style>` 全文 ⇒ 用户实测「非简介信息暴露」）。
+      // ⚠️ 只净化**卡片字段**；`payload.description` / `payload.pubDate` 仍保留原文（正文 = 原 HTML）。
+      summary: cleanCardText(a.description),
+      subtitle: cleanCardText(a.pubDate),
       layout: a.image ? 'wide-card' : 'text-row',
       // ⚠️ payload 必须**全量**带文章字段（#322）：content() 的第一通路读 `p.description`
       //（上游 resolveRssReadLoadTarget：description 非空 ⇒ 直接当完整 HTML 用，不抓 link）。
@@ -753,7 +755,8 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         kind: 'article',
         title: a.title || '(无标题)',
         cover: a.image || rule.sourceIcon || undefined,
-        summary: a.pubDate ?? undefined,
+        // `#435`：与列表卡片同一口径净化（pubDate 规则可能内嵌整页 HTML）
+        summary: cleanCardText(a.pubDate),
         meta: { 来源: rule.sourceName || rule.sourceUrl, 分组: rule.sourceGroup ?? '' },
         chapters: [
           {
@@ -1277,6 +1280,18 @@ function safeJsonParse(s: string): unknown {
   } catch {
     return null;
   }
+}
+
+/**
+ * `#434`/`#435` **卡片字段净化**（`summary` / `subtitle` 共用；空 ⇒ `undefined`）。
+ *
+ * 走 core 的 `formatIntro`（Legado `HtmlFormatter.formatIntro` 的唯一实现）：
+ * 剥标签、去 HTML 注释、块级标签还原换行；`#435` 起还会**整段删掉 `<style>`/`<script>` 的内容**
+ * （上游只删标签、留下 CSS 源码 ⇒ 卡片上会直接显示 `*{margin:0;…}`，见 `html-format.ts` 的注释）。
+ */
+function cleanCardText(s: string | null | undefined): string | undefined {
+  if (!s) return undefined;
+  return formatIntro(s) || undefined;
 }
 
 /**
