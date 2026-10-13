@@ -40,11 +40,17 @@ function makeEv(target: unknown, deltaY: number, deltaMode?: number): Ev {
   return e;
 }
 
-function runBridge() {
+function runBridge(opts: { docScrollHeight?: number; docClientHeight?: number } = {}) {
   const msgs: unknown[] = [];
   const parent = { postMessage: (m: unknown) => msgs.push(m) };
   const listeners: ((e: Ev) => void)[] = [];
-  const document = { documentElement: fakeEl({}) };
+  // `document.scrollingElement` = iframe 视口（`#432` 起正文 iframe 是「定高自滚」，能滚的是它）
+  const scrollingElement = fakeEl({
+    overflowY: 'visible',
+    clientHeight: opts.docClientHeight ?? 0,
+    scrollHeight: opts.docScrollHeight ?? 0,
+  });
+  const document = { documentElement: fakeEl({}), scrollingElement };
   const window = {
     innerHeight: 600,
     addEventListener: (type: string, fn: (e: Ev) => void) => {
@@ -125,6 +131,24 @@ test('#432 滚轮桥：deltaY=0 不动（横向滚轮/触控板噪声不转发�
   emit(e);
   assert.deepEqual(msgs, []);
   assert.equal(e.prevented, false);
+});
+
+test('#432 滚轮桥：**本文档视口能滚 ⇒ 不转发**（iframe 定高自滚，正文必须原生滚）', () => {
+  const { msgs, emit } = runBridge({ docScrollHeight: 5000, docClientHeight: 400 });
+  const e = makeEv(fakeEl({}), 120);
+  emit(e);
+  assert.deepEqual(msgs, [], 'iframe 自己滚得动 ⇒ 不得抢走滚轮（否则正文反而滚不动）');
+  assert.equal(e.prevented, false);
+});
+
+test('#432 滚轮桥：0 高的「假滚动条」不吞滚轮（LOFTER 正文里的遮罩层）', () => {
+  const { msgs, emit } = runBridge();
+  const ghost = fakeEl({ overflowY: 'auto', clientHeight: 0, scrollHeight: 900 });
+  const target = fakeEl({});
+  target.parentNode = ghost;
+  const e = makeEv(target, 120);
+  emit(e);
+  assert.deepEqual(msgs, [{ yueduWheel: 120 }], '0 高元素不算可滚祖先 ⇒ 应转发给父页');
 });
 
 test('#432 滚轮桥：脚本里不得出现反引号（srcdoc 拼接纪律）', () => {

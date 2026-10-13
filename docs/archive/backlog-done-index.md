@@ -969,3 +969,15 @@ query 歧义）。
 | **`#432`**③ 91视频嗅探播放失败 | 用户报 `cn8.x-91short.com` + 安卓 UA 已能出卡片，正文**嗅探播放**报 `networkError`/`manifestParsingError`。**两条根因**：①`media-extract` 的 `MEDIA_KEY_RE` 把 `ifa.src="…/t2player.html?url=https://…/x.m3u8"` 整条当候选（真 m3u8 在 `?url=` 里）⇒ 新增 `unwrapPlayerUrl`（**只在入口自身是网页扩展名 `.html/.htm/.php/…` 时解包** ⇒ AGE 的 `jx…/m3u8/?url=` 解析页口径**不动**）；②`/api/proxy` 仅凭 URL 含 `.m3u8` 就把 **HTML 页**逐行当分片改写（`…%3Chtml%3E…`）并以 `application/vnd.apple.mpegurl` 回传 ⇒ 新增 `hls.looksLikeHlsBody`（必须以 `#EXTM3U` 起头），不通过则**原样回传** | 见 logs | `#346`/`#386` |
 | **`#432`**④ 阅读页滚动异常 | 用户报「热文文章页**两条滚动条乱跳、无法滚动**」「其他正文页内容很长但鼠标在内容区滚不动、必须在内容区与滚动条之间的窄带才能滚」。**两条根因**：①阅读浮层 `.se-mask` 是 `fixed inset:0`，但**背后长页面的窗口滚动条没锁** ⇒ 「界面滚动条 + 阅读页滚动条」并排（`.se-panel` 宽 `min(920px,100%)`，窄窗口下几乎贴满）⇒ 新增打开即锁 `documentElement/body` 的 `overflow`（记原值、关闭/卸载还原）；②正文 iframe 是 `sandbox` 不透明 origin 的**独立文档**，滚轮**不跨文档**链到外层 `.se-body`，而壳层没有滚轮桥 ⇒ 新增 `buildWheelBridge`（非 passive；先按滚动链语义判「目标链上有没有可滚祖先」，有则不介入）+ 父页 `yueduWheel → .se-body.scrollBy`；顺带把高度回报改成 `max(documentElement, body).scrollHeight` 并补 `resize` | 见 logs | `#251`/`#308` |
 | **`#431`**（更正） | 上一批我判「域名白名单判据 = **TLS SNI**，客户端无解」**结论作废**：实测 `cn8.x-91short.com` 裸请求 502 但**带 `Cookie: language=zh` 即 200**（该 502 自带 `Set-Cookie: language=zh`）⇒ 是**反爬 Cookie 门**，不是 SNI 白名单；源的 `enabledCookieJar:true` 正好让列表能出 | 见 logs | `#431` |
+
+## AP. 2026-10-13（第四十五批）：`#433` 用户复测后的二次修复（HTML 正文改 iframe 定高自滚）
+
+> 逐日过程见 `../logs/agent-changelog-2026-10-13.md` 的「第四十五批」。
+
+| 编号 | 一句话 | 提交号 | 回到主线 |
+|---|---|---|---|
+| **`#433`**① 热文文章页跳顶/滚动条闪烁/滚不动 | 真因：不透明 origin 的 iframe 里 **`vh`/`dvh` = iframe 自己的高度**，而该源正文 CSS 大量用它（`min-height:60vh`、`.cpop{max-height:90vh}`、`.cpop-list{overflow-y:auto}`…）⇒ 与「父页按 `scrollHeight` 设 iframe 高」**互为因果**：高度变 ⇒ 60vh 变 ⇒ scrollHeight 变 ⇒ 父页 `scrollTop` 被反复钳位（跳顶）+ 内层 `overflow:auto` 区块滚动条时隐时现。处置：**HTML 正文 iframe 定高自滚**（`.se-body.se-html` flex 列 + `.rd-html-frame{flex:1;min-height:0}`），**删 `htmlFrameH` 与高度回报 `REPORT`**（唯一消费方即阅读器，不留死代码） | 见 logs | `#308`/`#251` |
+| **`#433`**② 滚轮桥加固 | 新形态下「能滚的是 iframe 视口」，故桥改成：① 先判 `document.scrollingElement` **能否滚**（**不看 `overflowY`** —— Chrome 里计算值是 `visible` 但视口确实在滚），能滚就不转发；② 再走目标链上的内层容器；③ `clientHeight<=0` 的「假滚动条」不算可滚祖先。锁 8/8 | 见 logs | `#432` |
+| **`#433`**③ 「推荐订阅 → 暂无推荐合集」 | **需登录**（非缺陷）：`GET /newapi/subscribeCollection/list.json` 实测返 `{"msg":"需要先登录哦～","code":401}`（带不带头一样）⇒ `guessLikeList` 空 ⇒ 源码 `Host.toast('暂无推荐合集')`。源自带说明亦写明「未登录…个性化内容无法显示」⇒ 走「登录界面 → 添加令牌」 | 见 logs | `#432` |
+| **`#433`**④ 启动页「搜索无反应」 | 该源 `startJs` 里搜索按钮三行**全是注释**（`// searchBtn.addEventListener('click', …Host.open('search'))`），`startHtml` 的 `#searchBtn` 还写着 `display:none` ⇒ 作者已停用（非本仓缺陷）。**应用级搜索不受影响**：`newsearch/post.json` 带 `deviceid` 实测 20 条 | 见 logs | `#432` |
+| **`#432`**①（补）源侧补丁落盘 | 用户授权后执行幂等脚本 ⇒ `data/sources/book-482/https___www.lofter.com.json` 7/7 补 `deviceid`（备份 `.bak7`） | 源侧 | `#415` |

@@ -854,9 +854,15 @@ export function buildLayerViewportBridge(): string {
   return F;
 }
 
-/** 高度回报脚本（`#308`：iframe 不会自己撑高） */
-const REPORT =
-  "<script>(function(){function m(){try{var d=document.documentElement,b=document.body;return Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0);}catch(e){return 0;}}function p(){try{var h=m();if(h>0)parent.postMessage({yueduHtmlH:h},'*');}catch(e){}}window.addEventListener('load',p);window.addEventListener('resize',p);document.addEventListener('DOMContentLoaded',p);setInterval(p,800);})();<\/script>";
+/**
+ * `#432` **高度回报脚本已删除**（原 `REPORT`）。
+ *
+ * 旧机制：「内容页把 `scrollHeight` 报给父页、父页设 iframe 高度」。唯一消费方是
+ * `ReaderOverlay`，而只要页面 CSS 用了视口单位（`min-height:60vh` 等）就会与「iframe 高度」
+ * 互为因果 ⇒ 高度来回变 ⇒ 父页滚动位置反复被钳位（用户报「文章一直跳顶、内侧滚动条时隐时现」）。
+ * 现改为 **HTML 正文 iframe 定高自滚**（见 `ReaderOverlay.vue` 的 `isHtmlChapter` 注释与
+ * `.se-body.se-html` 样式），父页不再需要这个数字 ⇒ 连同机制一起去掉（不留死代码）。
+ */
 
 /**
  * `#432` **滚轮转发桥**（沙箱 iframe → 父页滚 `.se-body`）。
@@ -880,20 +886,30 @@ const REPORT =
 export function buildWheelBridge(): string {
   return [
     '(function(){',
+    // 「这个盒子在这个方向上还能不能滚」——**不看 overflowY**（给文档视口用：Chrome 里
+    // `getComputedStyle(documentElement).overflowY` 是 `visible`，但视口确实在滚）
+    'function room(el,dy){try{',
+    'if(!el)return false;',
+    'return dy>0?(el.scrollHeight-el.clientHeight-el.scrollTop>1):(el.scrollTop>1);',
+    '}catch(e){return false;}}',
     'function canScroll(el,dy){try{',
     'if(!el||el.nodeType!==1)return false;',
+    'if(!(el.clientHeight>0))return false;', // 0 高的「假滚动条」不算（LOFTER 正文里有这种遮罩层）
     'var oy=getComputedStyle(el).overflowY;',
     'if(!(oy==="auto"||oy==="scroll"||oy==="overlay"))return false;',
-    'if(dy>0)return el.scrollHeight-el.clientHeight-el.scrollTop>1;',
-    'return el.scrollTop>1;',
+    'return room(el,dy);',
     '}catch(e){return false;}}',
     'window.addEventListener("wheel",function(e){',
     'try{',
     'var dy=e.deltaY||0;if(!dy)return;',
     'var md=e.deltaMode||0;',
     'if(md===1)dy=dy*16;else if(md===2)dy=dy*(window.innerHeight||600);',
+    // ① **本文档（iframe 视口）还能滚 ⇒ 原生滚，不转发**。
+    //    `#432` 起正文 iframe 是「定高自滚」，能滚的正是视口 —— 不先判它会把滚轮抢走转给父页。
+    'if(room(document.scrollingElement||document.documentElement,dy))return;',
+    // ② 再按滚动链语义看目标链上的内层滚动容器（有则不介入：视频页/播放列表不能被抢）
     'var t=e.target;',
-    'while(t&&t.nodeType===1){if(canScroll(t,dy))return;if(t===document.documentElement)break;t=t.parentNode;}',
+    'while(t&&t.nodeType===1){if(canScroll(t,dy))return;t=t.parentNode;}',
     "parent.postMessage({yueduWheel:dy},'*');",
     'e.preventDefault();',
     '}catch(err){}',
@@ -1000,7 +1016,7 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   const hlsUrl = opts.hlsAssetUrl ?? '';
   const HLS = origin && hlsUrl && bodyUsesHls(raw) && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
   const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + LAYERVP + WHEEL + LIVE + HLS + RES + NET + RDR + (opts.extraHead ?? '');
-  const tailInject = (opts.extraBody ?? '') + REPORT;
+  const tailInject = opts.extraBody ?? '';
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后
     const withHead = hasHead

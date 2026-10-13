@@ -912,8 +912,22 @@ const comicImgCount = computed(() => (isComic.value ? (r.chapter?.paragraphs?.le
  * ⇒ 这里必须用 `<iframe srcdoc>`；`v-html` 只会插 DOM，**不会执行** `<script>`。
  */
 const isHtmlChapter = computed(() => !!r.chapter?.html);
-/** iframe 高度（收到内容页回报后自适应；默认给一个足够大的初值，避免「一开就一条缝」） */
-const htmlFrameH = ref(720);
+/**
+ * `#432` HTML 正文的 iframe **不再按内容高度撑开**（`htmlFrameH` 已删）。
+ *
+ * ## 为什么（用户 2026-10-13 实测：LOFTER 热文文章页「一直跳顶、内侧滚动条时隐时现、无法滚动」）
+ * 旧做法是「内容页把 `scrollHeight` 报给父页、父页设 `height`」。可**页面自己的 CSS 用了
+ * 视口单位**（LOFTER 那份 `style` 里有 `min-height:60vh`、`max-height:85vh`、
+ * `.cpop{max-height:90vh}`、`.cpop-list{overflow-y:auto}` …）—— 而不透明 origin 的 iframe
+ * 里 **`vh` = iframe 自己的高度**，于是「iframe 高 ⇒ 60vh 高 ⇒ scrollHeight 大 ⇒ iframe 更高」
+ * 成了**自反馈**：高度来回变 ⇒ 父页滚动位置被反复钳位（观感=跳顶）、内层滚动条随高度出现/消失。
+ *
+ * ## 现在的做法（与浏览器一致）
+ * iframe **定高 = 正文格的可见高**、由它**自己滚**（CSS 见 `.se-body.se-html`）：
+ *  · `vh/dvh` 有了稳定基准 ⇒ 自反馈消失；
+ *  · 只有 **一条**滚动条（iframe 自己的），不再与 `.se-body` 并排；
+ *  · 滚轮由 iframe 原生消费（壳层的滚轮桥会先判「本文档能不能滚」，能滚就不转发，见 `buildWheelBridge`）。
+ */
 /**
  * 给 HTML 正文补上「壳」并按需注入一个高度回报脚本。
  *
@@ -1081,10 +1095,9 @@ function onReaderJavaMessage(msg: { m?: unknown; args?: unknown[]; id?: unknown 
   }
 }
 
-/** 内容页回报的高度 ⇒ 设 iframe 高度（小于视口时不留大片空白，大于视口时整页可滚） */
+/** HTML 正文 iframe 的报文入口：滚轮转发 / 页内导航 / LIVE 媒体 / 浮层 / `java` 垫片 */
 function onHtmlFrameMessage(e: MessageEvent): void {
   const d = e.data as {
-    yueduHtmlH?: number;
     yueduWheel?: number;
     yueduNav?: { url?: string; kind?: string };
     yueduLiveMedia?: unknown;
@@ -1093,8 +1106,6 @@ function onHtmlFrameMessage(e: MessageEvent): void {
   } | null;
   // `#408` WebView 型正文页的 java 垫片报文（与高度/导航同一监听器，少一个全局监听）
   if (d?.yueduReaderJava) onReaderJavaMessage(d.yueduReaderJava);
-  const h = d?.yueduHtmlH;
-  if (typeof h === 'number' && h > 0) htmlFrameH.value = Math.max(240, Math.min(20000, Math.ceil(h)));
   /**
    * `#432` **沙箱 iframe 的滚轮转发**（见 `utils/html-shell.ts` 的 `buildWheelBridge`）。
    *
@@ -1305,7 +1316,6 @@ async function navGo(url: string): Promise<void> {
     stack.push({ url, title: url, doc });
     navStack.value = stack;
     navIdx.value = stack.length - 1;
-    htmlFrameH.value = 720;
   } catch (e) {
     // 兜底必须留痕（铁律 3）：跳转失败要让用户看见，而不是「点了没反应」
     navErr.value = String(e instanceof Error ? e.message : e);
@@ -1317,12 +1327,10 @@ async function navGo(url: string): Promise<void> {
 function navBack(): void {
   if (navIdx.value <= 0) return;
   navIdx.value -= 1;
-  htmlFrameH.value = 720;
 }
 function navForward(): void {
   if (navIdx.value >= navStack.value.length - 1) return;
   navIdx.value += 1;
-  htmlFrameH.value = 720;
 }
 async function navReload(): Promise<void> {
   const e = navStack.value[navIdx.value];
@@ -1334,7 +1342,6 @@ async function navReload(): Promise<void> {
     const stack = navStack.value.slice();
     stack[navIdx.value] = { ...e, doc };
     navStack.value = stack;
-    htmlFrameH.value = 720;
   } catch (err2) {
     navErr.value = String(err2 instanceof Error ? err2.message : err2);
     toast('重新加载失败：' + navErr.value, 'error');
@@ -1352,8 +1359,8 @@ async function navReload(): Promise<void> {
  * 判据仍在 `utils/scheme-import.ts` 一份，别在别处重写。
  */
 
-// 换章要复位高度与导航栈，否则会沿用上一章的高度/来路（图集和播放器高度差很多）
-watch(() => r.chapterIdx, () => { htmlFrameH.value = 720; resetNav(); });
+// 换章要复位导航栈，否则会沿用上一章的来路
+watch(() => r.chapterIdx, () => { resetNav(); });
 const totalPct = computed(() => {
   const n = totalCh.value;
   if (!n || !r.chapter) return 0;
@@ -3305,6 +3312,7 @@ watch(
         :ref="setBodyEl"
         :class="{
           'se-paged': isPaged,
+          'se-html': isHtmlChapter,
           turning,
           [`se-paged-${pageAnim}`]: isPaged && pageAnim !== 3,
         }"
@@ -3401,8 +3409,10 @@ watch(
               <span v-else-if="navErr" class="rd-nav-err" :title="navErr">{{ navErr }}</span>
               <button class="rd-nav-btn rd-nav-home" :disabled="navIdx <= 0" title="回到正文" @click="navIdx = 0">正文</button>
             </div>
+            <!-- `#432` **不再按内容高度撑 iframe**（原因见样式块 `.se-body.se-html` 的注释）：
+                 iframe 定高（= 正文格可见高）**自滚**，页面里的 vh/dvh 才有稳定基准。 -->
             <iframe
-              class="rd-html-frame" :srcdoc="frameDoc" :style="{ height: htmlFrameH + 'px' }"
+              class="rd-html-frame" :srcdoc="frameDoc"
               sandbox="allow-scripts allow-popups allow-forms allow-presentation"
               allowfullscreen referrerpolicy="no-referrer" title="正文"
             ></iframe>
@@ -4169,6 +4179,27 @@ watch(
 }
 .rd-sniff-badge:hover { background: rgba(255, 255, 255, 0.2); }
 .rd-html { padding: 0; }
+/**
+ * `#432` **HTML 正文：iframe 定高自滚**（不再按内容高度撑开，`htmlFrameH` 已删）。
+ *
+ * ## 缺陷（用户 2026-10-13：LOFTER 热文文章页「一直跳顶、内侧滚动条时隐时现、无法滚动」）
+ * 旧做法是父页按 `scrollHeight` 设 iframe 高度。但不透明 origin 的 iframe 里
+ * **`vh`/`dvh` 就是 iframe 自己的高度**，而这类正文的 CSS 大量用它
+ * （LOFTER 那份 `style`：`min-height:60vh`、`max-height:85vh`、`.cpop{max-height:90vh}`、
+ * `.cpop-list{overflow-y:auto}`、`.cb{max-height:100%;overflow-y:auto}`）⇒
+ * 「iframe 变高 ⇒ 60vh 变大 ⇒ scrollHeight 变大 ⇒ iframe 更高」互为因果：高度反复变 ⇒
+ * 父页 `scrollTop` 被反复钳位（跳顶）+ 那些 `overflow:auto` 的区块随高度出现/消失滚动条。
+ *
+ * ## 现在
+ * iframe 高度 = 正文格可见高（`.se-body` 是 `flex:1; min-height:0`，高度确定），
+ * 由 **iframe 自己滚**：`vh/dvh` 有稳定基准、只有一条滚动条、滚轮走原生（壳层滚轮桥会先判
+ * 「本文档视口能不能滚」，能滚就不转发，见 `buildWheelBridge`）。
+ * ⚠️ `.se-body` 改成 flex 列：正文标题（`.rd-chapter`）与页内导航条（`.rd-navbar`）
+ * 要保持自然高度，只有 iframe 去吃剩余空间。
+ */
+.se-body.se-html { overflow: hidden; display: flex; flex-direction: column; }
+.se-body.se-html > .rd-html { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.se-body.se-html .rd-html-frame { flex: 1; min-height: 0; }
 .rd-html-frame {
   display: block;
   width: 100%;

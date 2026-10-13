@@ -72,9 +72,55 @@
   视频页/播放列表这类自带内层滚动条的不被抢）+ 父页 `yueduWheel → .se-body.scrollBy`（`deltaMode` 归一）。
   顺带把高度回报由 `documentElement.scrollHeight` 改成 `max(documentElement, body)` 并补 `resize` 触发。
 
-## 基线（第四十四批后）
+## 第四十五批（`#433`）用户复测后的二次修复
 
-core **698**（+3：`#432` 包裹直链/百分号/网页入口锁）· engine-rss **113** · apps/server **121**（+1 `looksLikeHlsBody`）·
-apps/web **475**（+6：`tests/html-wheel-bridge.test.ts` 滚轮桥锁）· facade 78 · engine-legado 236 · engine-maccms 40。
+### ① 源侧 `deviceid` 补丁**已按用户授权落盘**
+
+`node .tmp-432/patch-lofter-deviceid.mjs data/sources/book-482/https___www.lofter.com.json --write`
+⇒ 7/7 命中（`startJs` 6 处 + `sortUrl` 1 处），备份 `…json.bak7`。（另实测启动页「搜索」用的
+`newsearch/post.json` / `newsearch/v2/all.json` 也**同样缺 `deviceid`**（0→20 条）——
+但该源的启动页搜索按钮**已被作者注释掉**，见下。）
+
+### ② 热文文章页「一直跳顶 / 内侧滚动条时隐时现 / 无法滚动」⇒ **HTML 正文 iframe 改定高自滚**
+
+- **真因**：不透明 origin 的 iframe 里 **`vh`/`dvh` 就是 iframe 自己的高度**，而该源正文 CSS
+  大量用它（实测 `style` 字段里：`min-height:60vh`、`max-height:85vh/85dvh/100%`、
+  `.cpop{max-height:90vh}`、`.cpop-list{overflow-y:auto}`、`.cb{max-height:100%;overflow-y:auto}`）。
+  旧机制「内容页报 `scrollHeight` ⇒ 父页设 iframe 高」与之**互为因果**：高度变 ⇒ 60vh 变 ⇒
+  `scrollHeight` 变 ⇒ 高度再变 ⇒ 父页 `scrollTop` 被反复钳位（跳顶）+ 那些 `overflow:auto`
+  区块随高度出现/消失滚动条（时隐时现）+ 滚轮落在哪一层不稳定（滚不动）。
+- **处置**：**iframe 定高 = 正文格可见高、由它自己滚**（与浏览器同构）：
+  · 模板去掉 `:style="{height: htmlFrameH+'px'}"`，`.se-body` 加 `se-html` 类；
+  · CSS `.se-body.se-html{overflow:hidden;display:flex;flex-direction:column}` +
+    `> .rd-html{flex:1;min-height:0;display:flex;flex-direction:column}` + `.rd-html-frame{flex:1;min-height:0}`
+    （正文标题与页内导航条保持自然高度，只有 iframe 吃剩余空间）；
+  · **删掉 `htmlFrameH` 与高度回报 `REPORT`**（唯一消费方就是阅读器；不留死代码）。
+- **滚轮桥同步加固**（否则新形态下正文反而滚不动）：
+  · 先判 **本文档视口**（`document.scrollingElement`，**不看 `overflowY`** —— Chrome 里计算值是
+    `visible` 但视口确实在滚）能不能滚，能滚就**不转发**；
+  · 再走「目标链上的内层滚动容器」；
+  · `clientHeight<=0` 的「假滚动条」不算可滚祖先（LOFTER 正文里有这种 0 高遮罩）。
+
+### ③ 「推荐订阅」弹「暂无推荐合集」= **需要登录**（非缺陷）
+
+`loadSubscrCols()` 打的是 `GET /newapi/subscribeCollection/list.json?offset=0&limit=15`，
+实测（带不带头都一样）返回 **`{"msg":"需要先登录哦～(°ー°〃)","code":401}`** ⇒ `guessLikeList` 空
+⇒ 源码里 `Host.toast('暂无推荐合集')`。源自带说明也写了「未登录也能浏览，但部分**个性化内容**无法显示」。
+⇒ 需在「登录界面 → 添加令牌」保存 `lofter-phone-login-auth`。（可选源侧改进：空列表时改报
+接口返回的 `msg`，但那要改源。）
+
+### ④ 启动页「搜索无反应」= 该源自己把按钮关掉了
+
+该源 `startJs` 里搜索按钮相关三行**全是注释**：
+`// const searchBtn = document.getElementById('searchBtn');` … /
+`// searchBtn.addEventListener('click', ()=>{ Store.flush(); Host.open('search'); });`，
+且 `startHtml` 里 `#searchBtn` 写着 `style="display:none;"` ⇒ 点它本来就不会有反应（作者停用）。
+**应用级搜索（源 `searchUrl`）不受影响**：`newsearch/post.json?key=…` 带 `deviceid` 实测 20 条。
+
+## 基线（第四十五批后）
+
+core **698**（+3）· engine-rss **113** · apps/server **121**（+1 `looksLikeHlsBody`）·
+apps/web **477**（+8：滚轮桥 8 条）· facade 78 · engine-legado 236 · engine-maccms 40。
 `tsc`/`vue-tsc` 零错误、`check:docs` 超标 0。
-改 core/engine-rss/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
+改 core/engine-rss/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**；
+源侧（LOFTER `deviceid`）已落盘 ⇒ 同样需重启 3000 才生效。
