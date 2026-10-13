@@ -42,6 +42,10 @@ class FakeEl {
   removeAttribute(n: string): void {
     delete this.attrs[n];
   }
+  /** `#442`：桥要枚举 `data-*` 找「真图」属性 ⇒ 假 DOM 也要给这个方法 */
+  getAttributeNames(): string[] {
+    return Object.keys(this.attrs);
+  }
   querySelectorAll(_sel: string): FakeEl[] {
     // 桥只用它遍历后代；本测试直接把要断言的子节点当「后代列表」返回。
     return this.children;
@@ -179,6 +183,50 @@ test('#441 对偶：超大内联图（>200KB）不吃这一跳（查询串放不
   const big = el('img', { src: 'data:image/png;base64,' + 'A'.repeat(200001) });
   r.emit([{ type: 'childList', addedNodes: [big] }]);
   assert.doesNotMatch(big.attr('src') ?? '', /\/api\/proxy/, '超长 data URL 保持原样');
+});
+
+/**
+ * `#442` **站点自定义懒加载属性**（91 系列实测）：
+ * ```html
+ * <img src="/usr/plugins/tbxw/zw.png" data-xuid="1"
+ *      data-xkrkllgl="https://pic.hdhwqx.cn/upload_01/xiao/20261013/…jpeg">
+ * ```
+ * 真图在**防爬随机命名**的 `data-*` 里、`src` 只是占位图 ⇒ 只改写 `src`（+ 已知 4 个懒加载名）
+ * 会永远显示占位图（用户实测：正文里全是灰色水印占位图）。判据不能写死名字 ⇒ 用「未知的
+ * `data-*` + 值像图片」识别，并把真图**提升为 `src`**。
+ */
+test('#442 未知 `data-*` 里的真图：写回代理 + 提升为 `src`（占位图被顶替）', () => {
+  const r = bridgeWithBody(el('body'));
+  const img = el('img', {
+    src: '/usr/plugins/tbxw/zw.png',
+    'data-xuid': '1',
+    'data-xkrkllgl': 'https://pic.hdhwqx.cn/upload_01/xiao/a.jpeg',
+  });
+  r.emit([{ type: 'childList', addedNodes: [img] }]);
+  const lazy = img.attr('data-xkrkllgl') ?? '';
+  assert.match(lazy, /\/api\/proxy\?u=/, '真图属性要写回代理地址（站点自己的 lazyload 若在跑也能用）');
+  assert.equal(
+    decodeURIComponent(lazy.split('u=')[1]!.split('&')[0]!),
+    'https://pic.hdhwqx.cn/upload_01/xiao/a.jpeg',
+  );
+  assert.match(img.attr('src') ?? '', /\/api\/proxy\?u=/, '占位 src 必须被真图顶替');
+  assert.equal(decodeURIComponent((img.attr('src') ?? '').split('u=')[1]!.split('&')[0]!), 'https://pic.hdhwqx.cn/upload_01/xiao/a.jpeg');
+});
+
+test('#442 对偶：24 系列那种**已知**懒加载名（`data-original`）**不动 src**', () => {
+  const r = bridgeWithBody(el('body'));
+  const img = el('img', { src: '/grey.gif', 'data-original': 'https://www.myao.cc/LoadImage.ashx/1.jpg' });
+  r.emit([{ type: 'childList', addedNodes: [img] }]);
+  assert.equal(img.attr('src'), '/grey.gif', '★ 已知懒加载名由站点 lazyload 自己换，改 src 会让它认不出占位');
+  assert.match(img.attr('data-original') ?? '', /\/api\/proxy\?u=/, '属性值仍要改写走代理');
+});
+
+test('#442 对偶：未知 `data-*` 但值不是图片 URL ⇒ 不碰（防误伤站点脚本数据）', () => {
+  const r = bridgeWithBody(el('body'));
+  const img = el('img', { src: '/x/p.png', 'data-num': '12345', 'data-json': '{"a":1}' });
+  r.emit([{ type: 'childList', addedNodes: [img] }]);
+  assert.equal(img.attr('src'), '/x/p.png', '相对地址在没有 base 时原样保留（桥不猜）');
+  assert.equal(img.attr('data-json'), '{"a":1}');
 });
 
 test('资源桥 · 本服务 /api/ 根相对地址：**原样放行**（`#212` Step2 epub 插图）', () => {

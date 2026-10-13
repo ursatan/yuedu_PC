@@ -115,3 +115,33 @@ AGE 那条路走 LIVE 桥（前端优先级更高）且章级 media 无同源备
 core 707 · engine-rss 119 · apps/server **126**（`login-window.test.ts` 真 Chromium 抖动例，单跑必过）·
 apps/web **490**（+5：`#441`）· facade 76 · engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误。
 改 server/web ⇒ **已重打 web dist + server bundle + prepare-dist，需重启 3000**（源侧本轮无改动）。
+
+## 第五十三批（`#442`，用户：`#441` ①② 结案；91 系列图片仍未加载）
+
+**正文图片一直显示灰色水印占位图 —— 真因（真站取证）**
+抓 91 系列文章页（`2.bsjtdrxk.cc/archives/…`）后看清形态：正文图片是
+`<img src="/usr/plugins/tbxw/zw.png" data-xuid="1" data-xkrkllgl="https://pic.hdhwqx.cn/upload_01/xiao/…jpeg">`
+—— 真图在**防爬随机命名**的 `data-*` 里，`src` 只是占位图（实测 `zw.png` 本身就是一张 JPEG 占位图
+⇒ **用户截图里那块灰底水印就是它**）。我们的 RES 桥只改写 `src` + 已知 4 个懒加载名
+（`data-original`/`data-src`/`data-lazy`/`data-echo`）⇒ **真图从不被加载**。
+修（**判据代替名单**——那个名字会换，写死必然漂移）：`<img>` 上**未知的** `data-*`、值 `http(s)` 且像图片
+（扩展名或 `/upload`）⇒ ① 该属性写回代理；② `src` 是**占位/相对**时**把真图提升为 `src`**
+（不依赖站点那段混淆 JS 是否跑得起来）。⚠️ 已知懒加载名**不动 src**（24 系列靠站点 lazyload 自己换，
+改 src 会让它认不出占位 —— `#345` 的教训）。锁 web +3（含两条对偶）。
+
+**同一批查清的第二半：真图在 CDN 上是密文**
+实测 `pic.hdhwqx.cn/…jpeg`：**200 / 60800B / `binary/octet-stream` / 头 16 字节非任何图片魔数 /
+长度 %16==0 / 两张不同图首块字节完全相同 ⇒ AES-ECB 密文**。站点用 `zzz.js` 里一段**混淆过**的
+`decryptImage()`（`CryptoJS.AES` + 由 `_` 串 `String.fromCharCode(parseInt(...))` 拼出的 key/iv）在客户端
+解密后写成 `data:image/<ext>;base64,…` 再设回 `src`（这就是上一轮用户看到的 `data:image/jpeg;base64,/...`）。
+⇒ **源侧必须有解密规则**：RSS 只有 `coverDecodeJs` 一条通路（`engine-rss/src/engine.ts:1079` 明写
+「上游 RSS 源只有封面一条解密通路」且**无视 isCover** ⇒ 有规则时**封面与正文图都会解**）。
+91视频**已有**（AES/ECB/NoPadding + `Jui7X#cdleN^3eZb`）；**91吃瓜没有** ⇒ 缺的就是它。
+本轮未能取到 91 系列的 key：它藏在**带自校验旋转**的混淆表里（我按 `arr[i-0x16d]` 直取得到的是错值，
+因为站点先跑 `while(!![]){…push(shift())…}` 旋转到校验通过）。⇒ 留账 **`#443`**（把旋转解出来 + 试解一张真图，
+即可照 91视频 的模板写进源 `coverDecodeJs`）。
+
+## 基线（第五十三批后）
+
+core 707 · engine-rss 119 · apps/server 126 · apps/web **493**（+3：`#442`）· facade 76 · engine-legado 236 ·
+engine-maccms 40。`tsc`/`vue-tsc` 零错误。改 web ⇒ **已重打 web dist + prepare-dist，需重启 3000**。

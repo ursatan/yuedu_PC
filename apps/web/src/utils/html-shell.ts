@@ -294,6 +294,8 @@ export function buildResourceBridge(origin: string, sid: string, base: string): 
     'if(!el||el.nodeType!==1) return;',
     'var tag=(el.tagName||"").toLowerCase();',
     'var attrs=attrsOf(tag);',
+    // `#442`：**原始** src（下面的循环会把它改写成代理地址）—— 判断「src 是不是占位」要用原值
+    'var origSrc=(el.getAttribute&&el.getAttribute("src"))||"";',
     'for(var i=0;i<attrs.length;i++){',
     'var a=attrs[i];',
     'var v=el.getAttribute&&el.getAttribute(a);',
@@ -322,6 +324,41 @@ export function buildResourceBridge(origin: string, sid: string, base: string): 
     'if(p&&p!==v) el.setAttribute(a,p);',
     '}',
     'if(el.getAttribute&&el.getAttribute("srcset")) el.removeAttribute("srcset");',
+    /**
+     * `#442` **站点自定义懒加载属性**（91 系列实测：`<img src="/usr/plugins/tbxw/zw.png"
+     * data-xkrkllgl="https://pic.hdhwqx.cn/…jpeg">` —— 真图在**随机命名的** `data-*` 里，
+     * `src` 只是占位图）。
+     *
+     * 为什么不能只加进上面的固定白名单：那个名字是**站点防爬随机生成**的（今天叫
+     * `data-xkrkllgl`，明天可能换），写死必然漂移。这里用**判据**代替名单：
+     *   `<img>` 上**不在已知名单里**的 `data-*`，其值 `http(s)` 且**看起来是图片**
+     *   （扩展名或 `/upload`）⇒ ① 该属性改写走代理（站点自己的 lazyload 若在跑，换上去也能用）；
+     *   ② 若 `src` 是**占位/相对**（本站点实测 `/usr/…`）⇒ **把真图提升为 `src`**
+     *   （不依赖站点那段（混淆过的）JS 是否跑得起来）。
+     * ⚠️ 已知懒加载名（`data-original`/`data-src`/`data-lazy`/`data-echo`）**不动 src** ——
+     * 24 系列靠 lazyload 自己换，改 src 会让它认不出占位（`#345` 的教训）。
+     */
+    'if(tag==="img"&&el.getAttributeNames){',
+    'var KNOWN={"src":1,"srcset":1,"alt":1,"title":1,"class":1,"id":1,"width":1,"height":1,"loading":1,"decoding":1,"referrerpolicy":1,"crossorigin":1,"sizes":1,"ismap":1,"usemap":1,"data-xuid":1,"no-zoom":1,"data-original":1,"data-src":1,"data-lazy":1,"data-echo":1};',
+    'var names=[];',
+    'try{names=el.getAttributeNames()||[];}catch(e0){names=[];}',
+    'var pickName="";var pickVal="";',
+    'for(var k=0;k<names.length;k++){',
+    'var nm=String(names[k]).toLowerCase();',
+    'if(KNOWN[nm]||nm.indexOf("data-")!==0) continue;',
+    'var vv=el.getAttribute(names[k]);',
+    'if(!vv||vv.indexOf("data:")===0) continue;',
+    'if(!/^https?:\\/\\//i.test(vv)) continue;',
+    'if(!/\\.(jpe?g|png|gif|webp|bmp|avif)(\\?|$)/i.test(vv)&&!/\\/upload/i.test(vv)) continue;',
+    'pickName=String(names[k]);pickVal=vv;break;',
+    '}',
+    'if(pickName){',
+    'var cp=prox(pickVal,"");',
+    'if(cp&&cp!==pickVal) el.setAttribute(pickName,cp);',
+    'var cur=origSrc;',
+    'if(cp&&(!/^https?:\\/\\//i.test(cur))) el.setAttribute("src",cp);',
+    '}',
+    '}',
     '}catch(e){}',
     '}',
     'function scan(root){',
