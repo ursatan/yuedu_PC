@@ -3159,6 +3159,9 @@ watch(
       :style="r.chapter ? [r.readerBackdropVars, r.readerBarVars] : undefined"
       :class="{
         maxed: maximized,
+        /* `#433` HTML 正文：面板给**确定高度**（见样式块 `.se-panel.rd-html-view`）——
+           否则 `height:auto` 的面板与「撑满剩余高度的 iframe」互为依赖，会塌成一条。 */
+        'rd-html-view': isHtmlChapter,
         'se-paged-host': isPaged,
         'se-paged-edge-l': isPaged && edgeFlash === -1,
         'se-paged-edge-r': isPaged && edgeFlash === 1,
@@ -4196,8 +4199,14 @@ watch(
  * 「本文档视口能不能滚」，能滚就不转发，见 `buildWheelBridge`）。
  * ⚠️ `.se-body` 改成 flex 列：正文标题（`.rd-chapter`）与页内导航条（`.rd-navbar`）
  * 要保持自然高度，只有 iframe 去吃剩余空间。
+ *
+ * ⚠️⚠️ **面板必须有确定高度**（`.se-panel.rd-html-view{height:92vh}`），否则会**塌成一条**：
+ * `.se-panel` 平时是 `height:auto`（由内容定高，短章不留大片空白）。而「撑满剩余高度」的
+ * 子项在 auto 高容器里 hypothetical size 就是 `flex-basis:0` ⇒ 容器高 ≈ 0 ⇒ iframe 0 高。
+ * （用户 2026-10-13 实测：改成定高后所有 RSS 源正文只剩「窄窄一横条」，就是这个依赖成环。）
  */
 .se-body.se-html { overflow: hidden; display: flex; flex-direction: column; }
+.se-panel.rd-html-view { height: 92vh; }
 .se-body.se-html > .rd-html { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .se-body.se-html .rd-html-frame { flex: 1; min-height: 0; }
 .rd-html-frame {
