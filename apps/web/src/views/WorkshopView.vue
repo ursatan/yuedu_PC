@@ -15,8 +15,14 @@ import WorkshopEditor from '../WorkshopEditor.vue';
 import {
   analyzeScripts, analyzeAnchors, scanGlobals, findDecodeParams, scanMedia,
   splitHiddenChannel, decodeRadixXor, prettyJson, buildReconMarkdown,
-  base64ToBytes, utf8ToBytes, isLikelyBase64,
+  base64ToBytes, utf8ToBytes, isLikelyBase64, resolveUrl,
 } from '../utils/site-recon';
+// `#443` 图片密文解密规则生成：站点 JS 抽候选 key/iv → 真图试解（魔数判据）→ 产出 coverDecodeJs。
+// 纯逻辑全部在 utils/image-decode.ts（可单测）；这里只做接线 + 渲染。
+import {
+  extractKeyCandidates, detectAesCbcKeyIv, buildCoverDecodeJs, formatCandidates,
+  type KeyCandidate,
+} from '../utils/image-decode';
 
 const route = useRoute();
 const router = useRouter();
@@ -219,7 +225,7 @@ watch(debugSource, (s) => {
   }
 }, { immediate: true });
 
-type ReconTab = 'overview' | 'scripts' | 'globals' | 'anchors' | 'media' | 'hidden' | 'decode' | 'api';
+type ReconTab = 'overview' | 'scripts' | 'globals' | 'anchors' | 'media' | 'hidden' | 'decode' | 'imgdec' | 'api';
 const reconTab = ref<ReconTab>('overview');
 const RECON_TABS: Array<{ id: ReconTab; name: string }> = [
   { id: 'overview', name: '概览' },
@@ -229,6 +235,7 @@ const RECON_TABS: Array<{ id: ReconTab; name: string }> = [
   { id: 'media', name: '媒体' },
   { id: 'hidden', name: '隐藏通道' },
   { id: 'decode', name: '解码链' },
+  { id: 'imgdec', name: '图片解密' },
   { id: 'api', name: 'API 探测' },
 ];
 
@@ -364,6 +371,73 @@ async function copyRecon(): Promise<void> {
     setTimeout(() => { reconCopied.value = false; }, 1500);
   } catch (e) {
     reconError.value = '复制失败：' + (e instanceof Error ? e.message : String(e));
+  }
+}
+
+/* ---------------- `#443` 图片解密规则生成（抽候选 key/iv → 真图试解 → 产出 coverDecodeJs） ---------------- */
+
+const imgJsUrl = ref('');
+const imgCipherUrl = ref('');
+const imgBusy = ref(false);
+const imgErr = ref('');
+const imgCands = ref<KeyCandidate[]>([]);
+const imgHit = ref<{ key: string; iv: string; magic: string } | null>(null);
+const imgRule = ref('');
+const imgCopied = ref(false);
+
+/** 已抓页面的外部脚本绝对地址（给 JS 地址输入框做候选） */
+const reconScriptUrls = computed(() =>
+  reconScripts.value.external.map((u) => resolveUrl(u, reconPageUrl.value)),
+);
+
+/** 分析：抓 JS 抽候选 → 抓密文图 → 试解。全部走既有 /api/proxy（按源注入 Referer/UA/Cookie）。 */
+async function analyzeImage(): Promise<void> {
+  imgBusy.value = true;
+  imgErr.value = '';
+  imgCands.value = [];
+  imgHit.value = null;
+  imgRule.value = '';
+  try {
+    const jsUrl = imgJsUrl.value.trim();
+    const cipherUrl = imgCipherUrl.value.trim();
+    if (!jsUrl || !cipherUrl) throw new Error('请先填 JS 地址与密文图片地址');
+    const sid = debugSourceId.value;
+    const withSid = (u: string): string =>
+      `/api/proxy?u=${encodeURIComponent(u)}${sid ? `&sid=${encodeURIComponent(sid)}` : ''}`;
+
+    const jr = await fetch(withSid(jsUrl), { headers: { accept: 'text/javascript,*/*' } });
+    if (!jr.ok) throw new Error('JS 抓取失败 HTTP ' + jr.status);
+    const js = await jr.text();
+    const cands = extractKeyCandidates(js);
+    imgCands.value = cands;
+    if (!cands.length) throw new Error('JS 里未抽到候选 key/iv（可能不是「字符串表 + charCode 连接」形态）');
+
+    /**
+     * ⚠️ 密文图 **不带 sid** 取：带 sid 时 `/api/proxy` 会用该源已配的 `coverDecodeJs`
+     * 把图**解好再回传** ⇒ 我们拿到明文、试解必然失败（这正是本工具要复现的那条链路）。
+     */
+    const ir = await fetch(`/api/proxy?u=${encodeURIComponent(cipherUrl)}`);
+    if (!ir.ok) throw new Error('图片抓取失败 HTTP ' + ir.status);
+    const cipher = new Uint8Array(await ir.arrayBuffer());
+
+    const hit = await detectAesCbcKeyIv(cipher, cands);
+    if (!hit) throw new Error('全部候选试解失败（可能非 AES-CBC/PKCS7 或 key 不在 JS 里，见技能文档）');
+    imgHit.value = { key: hit.key, iv: hit.iv, magic: hit.magic };
+    imgRule.value = buildCoverDecodeJs(hit.key, hit.iv);
+  } catch (e) {
+    imgErr.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    imgBusy.value = false;
+  }
+}
+
+async function copyImgRule(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(imgRule.value);
+    imgCopied.value = true;
+    setTimeout(() => { imgCopied.value = false; }, 1500);
+  } catch (e) {
+    imgErr.value = '复制失败：' + (e instanceof Error ? e.message : String(e));
   }
 }
 </script>
@@ -649,6 +723,42 @@ async function copyRecon(): Promise<void> {
             <div v-if="aesErr" class="err-text">{{ aesErr }}</div>
           </div>
 
+          <!-- `#443` 图片解密规则生成 -->
+          <div v-else-if="reconTab === 'imgdec'" class="recon-sec">
+            <div class="recon-note">
+              用于「站点把图片加密、靠自己的 JS 解密渲染」的源：从站点 JS 抽 key/iv，
+              拿一张真密文图试解（以图片魔数为判据），产出可直接粘进源
+              <b>coverDecodeJs</b> 的规则（封面与正文图都会走它）。
+            </div>
+            <label class="recon-full">JS 地址
+              <input v-model="imgJsUrl" class="recon-in mono" list="imgJsList" placeholder="https://…/js/zzz.js" />
+            </label>
+            <datalist id="imgJsList">
+              <option v-for="u in reconScriptUrls" :key="u" :value="u"></option>
+            </datalist>
+            <label class="recon-full">密文图片地址
+              <input v-model="imgCipherUrl" class="recon-in mono" placeholder="https://…/xxx.jpeg" />
+            </label>
+            <button class="btn sm primary" :disabled="imgBusy" @click="analyzeImage">
+              {{ imgBusy ? '分析中…' : '分析并生成规则' }}
+            </button>
+            <div v-if="imgErr" class="err-text">{{ imgErr }}</div>
+            <template v-if="imgCands.length">
+              <div class="recon-title">候选 key/iv（⟲ = charCode 串还原）</div>
+              <pre class="recon-pre">{{ formatCandidates(imgCands) }}</pre>
+            </template>
+            <template v-if="imgHit">
+              <div class="recon-kv"><b>命中</b><span>{{ imgHit.magic }} · AES-CBC/PKCS7</span></div>
+              <div class="recon-kv"><b>key</b><span class="mono">{{ imgHit.key }}</span></div>
+              <div class="recon-kv"><b>iv</b><span class="mono">{{ imgHit.iv }}</span></div>
+              <div class="recon-title">
+                生成的 coverDecodeJs
+                <button class="btn sm" style="margin-left: auto" @click="copyImgRule">{{ imgCopied ? '已复制' : '复制' }}</button>
+              </div>
+              <pre class="recon-pre">{{ imgRule }}</pre>
+            </template>
+          </div>
+
           <!-- API 探测 -->
           <div v-else class="recon-sec">
             <input v-model="probeUrl" class="recon-in mono" placeholder="API URL" />
@@ -773,6 +883,11 @@ textarea.recon-in { resize: vertical; line-height: 1.4; }
 .recon-kv b { color: var(--faint); font-weight: 500; flex: 0 0 auto; }
 .recon-kv span { word-break: break-all; }
 .recon-empty { font-size: 11.5px; color: var(--muted); padding: 6px 0; }
+.recon-note {
+  font-size: 11px; line-height: 1.55; color: var(--muted);
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: 7px; padding: 7px 8px;
+}
+.recon-note b { color: var(--cy, #67e8f9); font-weight: 500; }
 .recon-item { display: flex; flex-direction: column; gap: 2px; }
 .recon-meta { font-size: 10.5px; color: var(--faint); font-family: var(--mono); }
 .recon-pre {

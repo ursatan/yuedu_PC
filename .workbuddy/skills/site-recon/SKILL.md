@@ -104,6 +104,7 @@ hcdeedg252=22; hadeEDf252=12; var argdeqweqweqwz='542da5f4b70d7c7e'; ...
 | **data URI** | `data:;base64,<base64>`、`data:image/jpg;base64,…` | `java.base64Decode` / 壳层可直接当 src |
 | **自定义进制 + 异或** | 长串「两字符一组 + 同一小写字母分隔」；页面里有 `parseInt(x, N) ^ M` | `sep = String.fromCharCode(N + 97)`；逐段 `String.fromCharCode(parseInt(p, N) ^ M)` |
 | **AES** | 结果像 base64（长度是 4 的倍数、以 `=` 结尾） | `java.createSymmetricCrypto('AES/CBC/PKCS5Padding', key, iv).decryptStr(b64)`（key/iv 是 **UTF-8 字节**） |
+| **图片字节解密** | 图片回 200 但首字节非图片魔数、`len % 16 == 0`；**两张不同图首块字节相同 ⇒ ECB** | 专精技能 **`image-decode-rule-gen`**（抽 key/iv → 真图试解 → 源 `coverDecodeJs`；入口：工坊「站点探查 → 图片解密」） |
 | **DES/DESede** | `createSymmetricCrypto('DES/…')` | 同上（core 已把单 DES 退化到 3DES） |
 | **JS 侧解码** | 站点自己在浏览器里 `CryptoJS.AES.decrypt` | 用**真浏览器**读它算出来的结果（最快；见第 7 步） |
 
