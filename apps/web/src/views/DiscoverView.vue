@@ -13,6 +13,8 @@ import SourceGroupFilter from '../components/SourceGroupFilter.vue';
 // `#280` 引擎/类型筛选统一组件（弹层样式与 SourceGroupFilter 一致）
 import FilterDropdown from '../components/FilterDropdown.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
+/* `#437` 启动页外链 → **应用内浏览器**（源作者的原话：「所有外链一律走内置浏览器」） */
+import InAppBrowser from '../components/InAppBrowser.vue';
 // `#310` 门控判据唯一实现（与源管理页/聚合搜索/换源搜索同一份，见 utils/source-gate.ts）
 import { searchUsable, isWebViewOnly } from '../utils/source-gate';
 // `#404` RSS 启动页（startHtml）—— 复用正文同一套 HTML 壳（buildHtmlDoc）+ 启动页 java 垫片
@@ -46,6 +48,24 @@ const b = computed(() => disc.bucket(kind.value));
  *  · `startJs` 注入 `</body>` 前。
  * 非启动页源 ⇒ 空串（模板不渲染该 iframe）。
  */
+/**
+ * `#437` 启动页 `localStorage` 的**宿主落盘位**（按源隔离）。
+ * ⚠️ 键必须带 `v1` 版本位：将来结构变了要能整批丢弃，不能让旧快照喂坏新页面。
+ */
+const START_STORAGE_PREFIX = 'yuedu.startpage.v1.';
+function startStorageKey(id: string): string {
+  return id ? START_STORAGE_PREFIX + id : '';
+}
+function readStartStorage(id: string): string {
+  const k = startStorageKey(id);
+  if (!k) return '';
+  try {
+    return localStorage.getItem(k) ?? '';
+  } catch {
+    return '';
+  }
+}
+
 const startDoc = computed(() => {
   const sp = b.value.startPage;
   if (!sp) return '';
@@ -63,6 +83,14 @@ const startDoc = computed(() => {
     origin: serverOriginOf(),
     extraHead,
     extraBody,
+    /**
+     * `#437` **启动页存储持久化**：源作者的启动页把「书架 / 外观配置 / 自定义按钮」
+     * 存在 `localStorage`（沙箱 iframe 是不透明 origin ⇒ 真 localStorage 抛异常 ⇒ 垫片只能内存态
+     * ⇒ **重开源/刷新就清空**，用户实测「加入书架后重进该源，书架空」）。
+     * 这里把宿主落盘的快照灌进去（同步可读），写入侧由 `yueduStartStorage` 报文回传（见下）。
+     */
+    storageSnapshot: readStartStorage(b.value.sourceId),
+    storageKey: startStorageKey(b.value.sourceId),
   });
 });
 /**
@@ -73,6 +101,20 @@ const startDoc = computed(() => {
  *  `putVariable`（`source.setVariable()` 落盘）、`toast`。
  */
 function onStartJavaMessage(e: MessageEvent): void {
+  /**
+   * `#437` **启动页存储回写**：沙箱页没有真 `localStorage`（不透明 origin）⇒ 垫片的写入
+   * 防抖 400ms 后 postMessage 回来，由宿主按源落盘 ⇒ 下次进这个源时再灌回快照。
+   * 不这样做，源作者存在 localStorage 的「书架 / 外观配置」重进就没了（用户实测「书架空」）。
+   */
+  const store = (e.data as { yueduStartStorage?: { key?: unknown; data?: unknown } } | null)?.yueduStartStorage;
+  if (store && typeof store.key === 'string' && store.key.startsWith(START_STORAGE_PREFIX) && typeof store.data === 'string') {
+    try {
+      localStorage.setItem(store.key, store.data);
+    } catch {
+      /* 配额/隐私模式：尽力而为，不影响页面 */
+    }
+    return;
+  }
   const msg = (e.data as { yueduStartJava?: { m?: unknown; args?: unknown[] } } | null)?.yueduStartJava;
   if (!msg) return;
   const m = String(msg.m ?? '');
@@ -103,13 +145,27 @@ function onStartJavaMessage(e: MessageEvent): void {
     // `#418` `source.setVariable()` 落盘（沙箱页闭包里那份已同步更新；这里写服务端持久层）
     void setSourceVariable(b.value.sourceId, String(args[0] ?? ''));
   } else if (m === 'openUrl' || m === 'startBrowser') {
-    openStartPageUrl(String(args[0] ?? ''));
+    // `java.startBrowser(url,title)` 的第 2 参数是标题；`openUrl(url,mode)` 的第 2 个是模式（当标题也无妨）
+    openStartPageUrl(String(args[0] ?? ''), String(args[1] ?? ''));
   }
 }
-/** 启动页 `java.openUrl` / `java.startBrowser`：外部链接交给系统浏览器（与阅读页外链同款） */
-function openStartPageUrl(u: string): void {
+/**
+ * `#437` 启动页 `java.openUrl` / `java.startBrowser`：**开应用内浏览器**。
+ *
+ * 为什么不能再用 `window.open`：源作者的启动页用 `postMessage` 把动作回传宿主，
+ * **用户手势在这一跳里丢了** ⇒ Chromium 的弹窗拦截会静默吃掉 `window.open` ⇒
+ * 用户实测「启动页里的帖子/链接点击**无响应**」。而且作者的原话就是要**内置浏览器**
+ * （其 `x8Open` 注释：「所有外链一律走内置浏览器 … 绝对禁止回退到 window.open / location.href」）。
+ */
+function openStartPageUrl(u: string, title = ''): void {
   if (!/^https?:\/\//i.test(u)) return;
-  window.open(u, '_blank', 'noopener');
+  webOpen.value = { url: u, title };
+}
+/** `#437` 应用内浏览器（启动页外链 / 帖子打开） */
+const webOpen = ref<{ url: string; title: string } | null>(null);
+/** `#437` 应用内浏览器的「↗ 本机浏览器」出口（模板里直接用 window 会取不到） */
+function openExternal(u: string): void {
+  if (/^https?:\/\//i.test(u)) window.open(u, '_blank', 'noopener');
 }
 /**
  * `#239` 把当前 kind 报给 store —— 影院不显示源类型筛选时，store 据此**清掉**已选的值
@@ -1175,6 +1231,14 @@ watch(
       </div>
       </div><!-- /content-scroll -->
     </div>
+  <!-- `#437` 启动页外链（帖子 / 网址导航）→ 应用内浏览器：`window.open` 在丢手势后会被拦掉（用户实测「点了没反应」） -->
+  <InAppBrowser
+    v-if="webOpen"
+    :url="webOpen.url"
+    :title="webOpen.title"
+    @close="webOpen = null"
+    @open-external="openExternal"
+  />
   <SourceLoginDialog
     v-if="loginOpen && b.sourceId"
     :source-id="b.sourceId"

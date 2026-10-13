@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#436`**（`#308`~`#435` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**）。
+> **下一个可用号 = `#438`**（`#308`~`#437` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**）。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -77,8 +77,8 @@
 |-|-|-|
 | **`#217`~`#398`**（除已单列者） | 本地书 · webdav · 判例 · `putConcurrent` · 双栈 DNS · jsoup 仿真 · 4xx 闸门 · jsLib 三形态 · 嗅探 dock · RSS 直达 · AGE Referer · 源变量 · `java.connect` · LIVE 整表 · AIA · proxy 4xx · RSS 登录三修 · 页内浏览器 · 解析云 · LIVE 桥替换 ⇒ **§L~§AL / §AG** | ✅ 原文见 done-index |
 | **`#399`**~**`#411`** + **`D11`** | RSS 阅读模式/启动页 · 18AV 登录页与闸页 · 快看目录 · StrResponse/cookie 桥 · 登录 toast · 导入层叠 · RSS 卡阅读页 · LOFTER 归零 | ✅ 全部结案 ⇒ 原文见 done-index **§AF** |
-| **`#412`**~**`#431`**（除单列者） | LOFTER 归零（POST 默认头 + JSONPath `\|\|` 空串误短路）· 七猫 SPA · 18AV hex/取 m3u8/同族/打开即渲染 · 嗅探带源头 · `/proxy` 206 起点 · 媒体**流式** · LOFTER 启动页 java 桥 · 启动页 `toggle` · AGE 按源 TLS · 嗅探与源规则**并行** ⇒ **§AF/§AM/§AN** | ✅ 原文见 done-index |
-| **`#432`**~**`#435`**（第四十四~四十七批） | LOFTER `deviceid` 头 · JSON 接口型 feed 不回落渲染层 · 91视频嗅探（包裹直链解包 + 按 `#EXTM3U` 实体判清单）· 阅读页滚动（滚轮桥 + 锁背景）· HTML 正文**定高自滚** · 发现页列表布局封面浮层按钮 · 卡片描述/副标题 `formatIntro` 净化（含 **style/script 内容**剔除）· **入架即拉详情/目录并本地化** · RSS `coverDecodeJs` 解密 · **代理回传 HTML 注入 `<base>`+还原 `location.search`**（修 91视频播放器全黑；根因=iframe 被代理后相对 JS/自身 query 全失效）· 书架同名书=上游既定行为（查证） | ✅ 原文见 done-index **§AO~§AR** | `#308`/`#330`/`#346`/`#363` |
+| **`#412`**~**`#431`** | LOFTER 归零（POST 默认头 + JSONPath `\|\|` 误短路）· 七猫 SPA · 18AV hex/取 m3u8/同族 · 嗅探带源头 · `/proxy` 206 起点 · 媒体**流式** · 启动页 java 桥/`toggle` · AGE 按源 TLS · 嗅探**并行** ⇒ **§AF/§AM/§AN** | ✅ 原文见 done-index |
+| **`#432`**~**`#437`**（第四十四~四十八批） | LOFTER `deviceid` · JSON feed 不回落渲染层 · 91视频嗅探/全黑（解包 + 实体判清单 + 代理 HTML 注 `<base>`/还原 `search`）· 滚动桥（纵向 + 横向）· 正文定高自滚 · 卡片按钮/描述净化 · 入架即缓存 + 同名同作者继承进度 · RSS 封面解密 · 代理 charset 改写 · 启动页外链/持久化/`java.ajax` 能力 | ✅ 原文见 done-index **§AO~§AS** | `#308`/`#363`/`#392` |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
@@ -105,10 +105,8 @@
 > ★ Trae 接手（10-10）：流程见 [handoff-trae](handoff-trae-2026-10-10.md)；编号纪律不变。
 → **10-11/12 Trae 批次**：`#399`~`#425` + `D11` 结案（⇒ done-index **§AF**）；`#418` LOFTER 启动页 java 桥 · `#425` 18AV 取 m3u8。改 core/engine/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
 → **10-12 第四十二批**：`#426`（启动页 toggle 落 chars）· `#427`（18AV 同族复用）· `#428`（AGE 证书=站点侧，挂 **`D12`**）· `#429`（技能 `site-recon` + 工坊「站点探查」）。改 web ⇒ **已重打 web dist + portable.exe**；源侧改 ⇒ 重启 3000。
-→ **10-13 第四十四批**（`#432`）：LOFTER 分类 0 条（源侧 7 处补 `deviceid`，**已授权落盘**）· 内核「JSON 接口型 feed 不回落渲染层」· 91视频嗅探（包裹直链解包 + 代理按实体判清单）· 阅读页滚动（iframe 滚轮桥 + 锁背景滚动）。改 core/engine/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
-→ **10-13 第四十五批**（`#433`，用户复测）：**HTML 正文改 iframe 定高自滚**（修热文文章页跳顶/内层滚动条闪烁/滚不动；删高度回报机制）· 「推荐订阅」需登录（源侧，非缺陷）· 启动页搜索被源作者注释掉。改 web ⇒ **已重打 web dist + portable.exe，需重启 3000**。
-→ **10-13 第四十六批**（`#434`，用户五条）：发现页列表布局封面浮层按钮 · RSS 卡片描述 `formatIntro` 净化 · **入架即拉详情/目录并本地化**（旧实现只落「内存已有」）· `decodeImage` 移植 engine-rss + `coverDecodeJs` · 91视频播放器全黑=**非沙箱**（真机 CDP 实测本仓结构下可播）。改 engine-rss/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
-→ **10-13 第四十七批**（`#435`，用户四条）：列表布局**按钮被撑离封面**（`align-self`）· 卡片**副标题**也净化 + `formatText` 剔 `<style>/<script>` **内容** · `/api/proxy` 非图片响应不跑解密 · **91视频播放器全黑真根因**=iframe 被代理后相对 JS 与自身 query 失效 ⇒ 代理 HTML 注入 `<base>`+还原 `location.search` · 书架同名书=上游既定行为（查证）。改 core/engine-rss/server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
+→ **10-13 第四十四~四十七批**（`#432`~`#435`）：LOFTER `deviceid`（源侧已授权落盘）· JSON feed 不回落渲染层 · 91视频嗅探/全黑（解包 + 实体判清单 + 代理 HTML 注 `<base>`/还原 `search`）· 滚动桥 · 正文定高自滚 · 卡片按钮/描述净化 · 入架即缓存 · `decodeImage` 移植 RSS。改 core/engine-rss/server/web ⇒ **已重打产物，需重启 3000**。
+→ **10-13 第四十八批**（`#436`/`#437`，千白羽论坛启动页）：同名同作者继承进度 · 启动页外链改**应用内浏览器** · **代理文本 charset 改写 utf-8**（小说站乱码）+ `java.ajax` 补 `charset`/`hex`/第二参数 · **启动页 localStorage 按源持久化**（重开源书架空）· **横向滚动桥**。改 server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
 
 ---
 

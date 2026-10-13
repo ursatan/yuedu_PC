@@ -2965,7 +2965,7 @@ const PROXY_UA_DESKTOP =
 // ⚠️ **动图（gif/webp/avif）必须原字节透传**：本路由只做「解密（源要求时）+ content-type 纠正」，
 //    不做任何转码/重编码；解密后的类型用**魔数**判定（`sniffImageType` 已覆盖 gif/webp/avif）
 //    —— 这样封面是动图时浏览器拿到的是原始动图，动画照常播。
-app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } }>('/api/proxy', async (req, reply) => {
+app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; cs?: string; ty?: string } }>('/api/proxy', async (req, reply) => {
   // `#326` **本路由唯一的 CORS 例外：回显 `Origin: null`**（`/api/*` 白名单判据不动，见 `cors.ts`）。
   //
   // 为什么需要：RSS 正文里的 `<script>`（源作者写的播放器/加载器，如饭团动漫的
@@ -3054,6 +3054,14 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
       // 媒体整包/区段都可能很慢（长音频首包、大图床），区段请求给更宽的超时
       timeout: range ? 60_000 : 20_000,
       responseType: isMediaUrl ? 'stream' : 'arraybuffer',
+      /**
+       * `#437` **`&cs=` 显式字符集**（沙箱页 `java.ajax(u,',{"charset":"gbk"}')` 走这条）。
+       *
+       * 为什么必须由**服务端**解：同步 XHR 规范上**不允许设 `responseType`**（只能 text），
+       * 所以壳内拿不到原始字节、无法自己按 GBK 解 —— 只有服务端能按指定字符集解对。
+       * 不给 `cs` 时走 core 的自动检测（① Content-Type charset → ② `<meta charset>` → ③ UTF-8）。
+       */
+      ...(req.query.cs ? { charset: req.query.cs } : {}),
       /**
        * **后台资源一律低优先**（2026-09-26，见 `HttpRequestOptions.priority`）。
        *
@@ -3174,6 +3182,18 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
       return reply.send(Readable.fromWeb(res.stream as Parameters<typeof Readable.fromWeb>[0]));
     }
     let buf: Buffer | Uint8Array = Buffer.from(res.body as ArrayBuffer);
+    /**
+     * `#437` **`&ty=hex`：回「原始字节的 hex 串」**（对齐 Legado `AnalyzeUrl.kt:461-463` 的 `type` 分支）。
+     *
+     * 源作者用它做**兜底解码**：`java.bytesToStr(java.hexDecodeToByteArray(hex),'gbk')`
+     * （实测千白羽论坛的 `x8Gbk`）。必须在任何文本处理（解密/`<base>` 注入/charset 改写）**之前**转换，
+     * 否则拿到的就不是原始字节了。
+     */
+    if (String(req.query.ty ?? '').toLowerCase() === 'hex') {
+      reply.header('content-type', 'text/plain; charset=utf-8');
+      reply.header('cache-control', 'public, max-age=3600');
+      return reply.send(Buffer.from(Buffer.from(buf).toString('hex'), 'utf8'));
+    }
     /** 区段响应（206）：字节不是完整文件，**一律不做图片解密** */
     const partial = res.status === 206;
     // 源声明了图片解密规则 → 服务端跑 JS 解密（失败回落原图，不打断阅读）
@@ -3247,6 +3267,22 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string } 
      */
     if (!partial && /html/i.test(type)) {
       buf = Buffer.from(injectProxiedDocPatches(buf.toString('utf8'), raw), 'utf8');
+    }
+    /**
+     * `#437` **文本响应的 `charset` 必须改写成 `utf-8`**。
+     *
+     * 我们回传的 body 是 core http **已解码**的 JS 串（core `net/index.ts:550-569`：
+     * ① 上游 `Content-Type` 的 charset → ② 页面 `<meta charset>` 嗅探 → ③ UTF-8），
+     * 再按 UTF-8 编码成字节。而上游头里的 charset 只对**上游原始字节**成立 ——
+     * 原样透传 `text/html; charset=gb2312` 会让客户端（沙箱页的 `java.ajax`/`fetch`、
+     * 以及任何 `<iframe>` 文档）把 **UTF-8 字节按 GBK 解** ⇒ 整页中文乱码。
+     * 实测（千白羽小说站 www.xiaoxiaoshuo8.com，GBK）：UTF-8 的中文「千白羽的小说站」
+     * 被按 GBK 解成「鍗冪櫧缇界殑灏忚」——正是用户截图里那种乱码。
+     *
+     * ⚠️ 只改**文本类**（html/xml/json/js/plain）；图片、mpegurl 清单、二进制一律不动。
+     */
+    if (/^text\/|html|json|xml|javascript/i.test(type)) {
+      type = type.replace(/;\s*charset\s*=\s*[^;]*/gi, '').trim() + '; charset=utf-8';
     }
     reply.header('content-type', type);
     reply.header('cache-control', 'public, max-age=3600');

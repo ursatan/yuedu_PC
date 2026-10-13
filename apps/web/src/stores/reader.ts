@@ -1554,6 +1554,36 @@ export const useReaderStore = defineStore('reader', () => {
     if (currentKey.value === key) schedulePrefetch();
   }
 
+  /**
+   * `#436` **同名同作者：继承阅读进度**（对齐 Legado `BookInfoViewModel.addToBookshelf:545-549`）。
+   *
+   * 上游语义：`BookDao.kt:125` 的 `getBook(name, author)`（`WHERE name = :name and author = :author`）
+   * —— 加入书架时若库里已有**同名同作者**的书，就把它的
+   * `durChapterIndex/durChapterPos/durChapterTitle` **搬过来**（**仍插新行**：书架主键是 `bookUrl`，
+   * 同名不同源本来就是两行，见 `#435` ⑤ 的查证）。
+   *
+   * 为什么有用：一本书的源加载失败时，用户会去**跨源搜索**里重新加入同名书 ——
+   * 进度不该因此清零（上游同样会继承）。
+   *
+   * ⚠️ **只在目标行还没有进度时**继承：本仓有「观影历史行转正」这条上游没有的路径，
+   * 那种行自带进度，覆盖它是错的。
+   * ⚠️ `lastChapter.payload` 是**源相关**的（换源后对不上），真正起作用的是
+   * {@link resolveProgressIdx} 的 `lastIdx` 兜底与 UI 显示的 `title` —— 照抄即可，不必"修正"。
+   */
+  function inheritProgressByNameAuthor(b: ShelfBook): void {
+    if (!b.title || b.lastIdx !== undefined || b.lastChapter) return;
+    const name = b.title.trim();
+    const author = (b.author ?? '').trim();
+    if (!name || !author) return; // 上游 SQL 要求 name+author 同时相等；作者缺失**不猜**
+    const from = shelf.value.find(
+      (x) => x.key !== b.key && !x.notShelf && x.title.trim() === name &&
+        (x.author ?? '').trim() === author && (x.lastIdx !== undefined || !!x.lastChapter),
+    );
+    if (!from) return;
+    if (from.lastChapter) b.lastChapter = { ...from.lastChapter };
+    if (from.lastIdx !== undefined) b.lastIdx = from.lastIdx;
+  }
+
   function toggleShelf() {
     const d = detail.value;
     if (!d?.title) return;
@@ -1589,6 +1619,8 @@ export const useReaderStore = defineStore('reader', () => {
       // 排序（最近阅读）与影视库都靠它，新加入的书不该是 0
       updatedAt: Date.now(),
     };
+    // `#436`：同名同作者 ⇒ 继承另一本书的阅读进度（对齐上游 addToBookshelf）
+    inheritProgressByNameAuthor(b);
     shelf.value.unshift(b);
     saveShelf();
     // 5-2 / `#434`：**入架当下就把详情/目录本地化**（内存没有就主动拉一次，见 {@link localizeBook}）。
@@ -1628,6 +1660,8 @@ export const useReaderStore = defineStore('reader', () => {
           kind: (it0.value?.kind as string) ?? 'book',
           updatedAt: Date.now(),
         };
+        // `#436`：同名同作者 ⇒ 继承另一本书的阅读进度（对齐上游 `addToBookshelf`）
+        inheritProgressByNameAuthor(b);
         shelf.value.unshift(b);
       }
     }

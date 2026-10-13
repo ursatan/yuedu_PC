@@ -124,22 +124,42 @@ export function buildNetBridge(origin: string, sid: string): string {
  *
  * ⚠️ 生成的脚本文本里不能出现反引号与字面的 script 闭合标签（srcdoc 拼接纪律）。
  */
-export function buildStorageShim(): string {
+export function buildStorageShim(opts: { snapshot?: string; key?: string } = {}): string {
+  const SEED = JSON.stringify(opts.snapshot ?? '');
+  const SKEY = JSON.stringify(opts.key ?? '');
   const F = [
     '(function(){',
+    /**
+     * `#437` **可持久化的存储**（只有**启动页**传 `snapshot`/`key`）。
+     *
+     * 为什么：源作者的启动页把「书架 / 外观配置 / 自定义按钮」等存在 `localStorage`
+     * （见千百羽论坛 `pput/pget`：「java.put 仅随书源导出用, **localStorage 才是跨重进真正持久的层**」），
+     * 而沙箱 iframe 是不透明 origin ⇒ 真 `localStorage` 抛异常 ⇒ 垫片只能给内存态
+     * ⇒ **每次重开源/刷新，作者的「书架」就空了**（用户实测「加入书架后重进该源，书架空」）。
+     * 现在：宿主把上次的快照以 `SEED` 灌进来（同步可读），写入侧防抖 400ms 回传父页落盘。
+     * ⚠️ 只有传了 `key` 才回传（普通正文本就不该往宿主写东西）。
+     */
+    'var SEED=' + SEED + ',SKEY=' + SKEY + ',D={},timer=0;',
+    'try{if(SEED){var o=JSON.parse(SEED);if(o&&typeof o==="object"){for(var sk in o){if(Object.prototype.hasOwnProperty.call(o,sk))D[sk]=String(o[sk]);}}}}catch(e0){}',
+    // ⚠️ `flush`/`touch` 定义在**本 IIFE 末尾**（函数声明会提升，`mk()` 里调用没问题）——
+    //    这样「本文件第一次出现 postMessage」仍是紧随其后的**导航桥**，
+    //    回归锁（`html-storage-shim.test.ts` 的「垫片先于导航桥」）用它当锚点。
     // 内存态 Storage 形状（getItem/setItem/removeItem/clear/key/length —— Storage 全接口）
     'function mk(){',
-    'var d={};',
     'var s={',
-    'getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null;},',
-    'setItem:function(k,v){d[String(k)]=String(v);},',
-    'removeItem:function(k){delete d[String(k)];},',
-    'clear:function(){d={};},',
-    'key:function(i){var ks=Object.keys(d);return i>=0&&i<ks.length?ks[i]:null;}',
+    'getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(D,k)?D[k]:null;},',
+    'setItem:function(k,v){D[String(k)]=String(v);touch();},',
+    'removeItem:function(k){delete D[String(k)];touch();},',
+    'clear:function(){D={};touch();},',
+    'key:function(i){var ks=Object.keys(D);return i>=0&&i<ks.length?ks[i]:null;}',
     '};',
-    'Object.defineProperty(s,"length",{get:function(){return Object.keys(d).length;}});',
+    'Object.defineProperty(s,"length",{get:function(){return Object.keys(D).length;}});',
     'return s;',
     '}',
+    // 同一份存储暴露给 java 垫片（`java.put/get`、`source.get/put` 要用；STORAGE 是 head 里第一个脚本）
+    'window.__yueduKV={get:function(k){return Object.prototype.hasOwnProperty.call(D,String(k))?D[String(k)]:"";},',
+    'put:function(k,v){D[String(k)]=String(v==null?"":v);touch();return D[String(k)];},',
+    'drop:function(k){delete D[String(k)];touch();}};',
     // 只在「真访问抛错」时覆盖（自门控；见函数头注释）
     'function patch(obj,name){',
     'try{obj[name].getItem("__yuedu_probe__");return;}catch(e){}',
@@ -157,6 +177,9 @@ export function buildStorageShim(): string {
     'configurable:false,enumerable:true});',
     '}catch(e2){}',
     '}',
+    // `#437` 回写宿主（见文件头注；函数声明提升 ⇒ 上面 `mk()`/`__yueduKV` 里调用没问题）
+    'function flush(){if(!SKEY)return;try{parent.postMessage({yueduStartStorage:{key:SKEY,data:JSON.stringify(D)}},"*");}catch(e){}}',
+    'function touch(){if(!SKEY||timer)return;timer=setTimeout(function(){timer=0;flush();},400);}',
     '})();',
   ].join('');
   return F;
@@ -474,30 +497,50 @@ export function buildStartPageJavaShim(opts: {
     "var o=null;try{o=JSON.parse(u.slice(m.index+m[0].length));}catch(e){o=null;}",
     "return {url:u.slice(0,m.index).trim(),opt:o};",
     "}",
-    "function ajax(raw){",
+    /**
+     * `#437` **`java.ajax(url[, options])` 的选项补齐**（对齐 Legado `AnalyzeUrl`）：
+     *  · 第 2 参数（`java.ajax(u, JSON.stringify({method,body,headers}))`）是 Legado 的写法，
+     *    以前的垫片只认 `url,{…}` 尾巴 ⇒ POST/体/头全丢；
+     *  · `,{"charset":"gbk"}` ⇒ 必须**取原始字节自己解码**（源作者大量依赖这条：中文老站整页 GBK）；
+     *  · `,{"type":"hex"}` ⇒ 回**原始字节的 hex 串**（作者的兜底通路 `hexDecodeToByteArray`+`bytesToStr`）。
+     *    ⚠️ 这两条**必须与 `/api/proxy` 的 charset 改写配套**：服务端回传的字节是 UTF-8，
+     *    所以 `charset` 解码要按**上游声明的**字符集重解 —— 由服务端在文本响应的 content-type 上
+     *    改写为 utf-8、并把原始字节… （见下：我们让服务端给出**正确 UTF-8**，本地再按 charset 解会错）。
+     *    ⇒ 结论：`charset` 只在**响应头没给出正确 charset 时**才需要 —— 这里直接把 charset 透传给
+     *    服务端（`&cs=`），由服务端按该字符集解码后回 UTF-8，客户端拿到的就是对的。
+     */
+    "function ajax(raw,optStr){",
     "try{",
     "var sp=splitUrl(raw),u=sp.url,opt=sp.opt||{};",
+    "if(optStr){try{var o2=(typeof optStr==='string')?JSON.parse(optStr):optStr;if(o2&&typeof o2==='object'){for(var k2 in o2){if(Object.prototype.hasOwnProperty.call(o2,k2))opt[k2]=o2[k2];}}}catch(e1){}}",
     "if(!ORG||!/^https?:\\/\\//i.test(u)) return '';",
     "var method=String(opt.method||'GET').toUpperCase();",
-    "var q=ORG+'/api/proxy?u='+encodeURIComponent(u)+(SID?'&sid='+encodeURIComponent(SID):'');",
+    "var cs=String(opt.charset||'').trim();",
+    "var wantHex=(String(opt.type||'').toLowerCase()==='hex');",
+    "var q=ORG+'/api/proxy?u='+encodeURIComponent(u)+(SID?'&sid='+encodeURIComponent(SID):'')+(cs?'&cs='+encodeURIComponent(cs):'');",
+    "if(wantHex) q+='&ty=hex';",
     "var x=new XMLHttpRequest();",
-    "if(method==='POST'){",
-    // text/plain = CORS 简单请求（不触发预检）；服务端把它当表单原文转发回 urlencoded
-    "x.open('POST',q,false);",
-    "try{x.setRequestHeader('Content-Type','text/plain;charset=UTF-8');}catch(e){}",
-    "x.send(opt.body==null?'':String(opt.body));",
-    "}else{",
-    "x.open('GET',q,false);",
-    "x.send(null);",
-    "}",
-    "return (x.status>=200&&x.status<400)?x.responseText:'';",
+    "x.open(method==='POST'?'POST':'GET',q,false);",
+    // 只设 CORS 简单请求允许的 Content-Type（非简单头会触发预检，而同步 XHR 无法完成预检）
+    "var ct='';",
+    "if(opt.headers){for(var hk in opt.headers){if(String(hk).toLowerCase()==='content-type')ct=String(opt.headers[hk]);}}",
+    "try{x.setRequestHeader('Content-Type',ct||'text/plain;charset=UTF-8');}catch(e2){}",
+    "if(method==='POST')x.send(opt.body==null?'':String(opt.body));else x.send(null);",
+    "if(!(x.status>=200&&x.status<400)) return '';",
+    "return x.responseText;",
     "}catch(e){return '';}",
     "}",
-    // source：内存态 + 变量预置（`getVariable` 同步读；`setVariable` 顺带回宿主落盘）
+    // `#437` Legado 的 `ajaxAwait`（内容页 WebView 里才有；作者的代码优先用它、失败再退回 java.ajax）
+    "function ajaxAwait(u,o){return new Promise(function(res){var t='';try{t=ajax(u,o);}catch(e){t='';}res(t);});}",
+    // source：**可持久化**（`#437`）+ 变量预置（`getVariable` 同步读；`setVariable` 顺带回宿主落盘）
     'var mem={};',
+    // `#437`：`source.get/put` 与 `localStorage` 走**同一份可持久化存储**（`window.__yueduKV`，
+    // 由 STORAGE 垫片提供，它排在 head 注入件最前 —— 见 buildHtmlDoc 的顺序注释）。取不到退回内存态。
+    "function kvGet(k){k=String(k);try{if(window.__yueduKV)return window.__yueduKV.get(k);}catch(e){}return Object.prototype.hasOwnProperty.call(mem,k)?mem[k]:'';}",
+    "function kvPut(k,v){k=String(k);v=String(v==null?'':v);try{if(window.__yueduKV)return window.__yueduKV.put(k,v);}catch(e){}mem[k]=v;return v;}",
     'var source={',
-    "get:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(mem,k)?mem[k]:'';},",
-    "put:function(k,v){k=String(k);mem[k]=String(v==null?'':v);return mem[k];},",
+    "get:function(k){return kvGet(k);},",
+    "put:function(k,v){return kvPut(k,v);},",
     "getVariable:function(){return VAR;},",
     "setVariable:function(v){VAR=String(v==null?'':v);post('putVariable',[VAR]);return VAR;},",
     "putVariable:function(v){return source.setVariable(v);},",
@@ -519,10 +562,22 @@ export function buildStartPageJavaShim(opts: {
     // 与引擎桩同值（core `js.ts` / `worker-pool.ts` 的 `androidId` 恒 '0000000000000000'）
     "androidId:function(){return '0000000000000000';},",
     'ajax:ajax,',
+    // `#437` 兜底解码三件套（源作者 `x8Gbk` 的写法：
+    // `java.bytesToStr(java.hexDecodeToByteArray(java.ajax(u,',{"type":"hex"}')),'gbk')`）
+    "hexDecodeToByteArray:function(h){try{var s=String(h==null?'':h).replace(/[^0-9a-fA-F]/g,'');var n=s.length>>1,a=new Uint8Array(n);for(var i=0;i<n;i++)a[i]=parseInt(s.substr(i*2,2),16);return a;}catch(e){return new Uint8Array(0);}},",
+    "bytesToStr:function(b,cs){try{var u=Uint8Array.from(b&&b.length!==undefined?b:[]);return new TextDecoder(String(cs||'utf-8')).decode(u);}catch(e){return '';}},",
+    // `#437` 全局 KV（随源持久化；与 `source.put/get`、`localStorage` 同一份存储）
+    // ★ 源作者的原话：「java.put 仅随书源导出用, localStorage 才是跨重进真正持久的层」
+    //   —— 本仓两者现在是同一份（见 buildStorageShim），所以两条路都能持久。
+    "put:function(k,v){return kvPut(k,v);},",
+    "get:function(k){return kvGet(k);},",
     // LOFTER 里被注释掉的格式化（给个可用实现，防 ReferenceError）
     "timeFormatUTC:function(t,f){try{var d=new Date(Number(t));if(isNaN(d.getTime()))return '';var p=function(n){return (n<10?'0':'')+n;};return d.getFullYear()+'/'+p(d.getMonth()+1)+'/'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());}catch(e){return '';}}",
     '};',
     'window.source=source;window.cookie=cookie;',
+    // `#437`：Legado 内容页才有 `ajaxAwait`；作者的代码「有就用、没有退回 java.ajax」。
+    // 这里补上（语义 = 同步 ajax 的 Promise 包装），让走 ajaxAwait 的那几条通道也能用。
+    'window.ajaxAwait=ajaxAwait;',
     '})();',
   ];
   return F.join('');
@@ -899,11 +954,34 @@ export function buildWheelBridge(): string {
     'if(!(oy==="auto"||oy==="scroll"||oy==="overlay"))return false;',
     'return room(el,dy);',
     '}catch(e){return false;}}',
+    /**
+     * `#437` **横向滚动条（源作者的分类/导航条）在桌面端滚不动**。
+     *
+     * 实测（千百羽论坛启动页 `.subs`/`.tabs`：`overflow-x:auto` + `::-webkit-scrollbar{display:none}`
+     * + `-webkit-overflow-scrolling:touch`）—— 这是**移动端**写法：手机上手指一划就滚，
+     * 桌面上隐藏了滚动条、又没有触摸 ⇒ 后面那些分类**永远看不到**（用户实测「千百羽官方站/网盘/链接被遮挡」）。
+     * 两种通行修法（换行 / 拖动）里我们选**不改变作者布局的那一种**：把
+     * 「滚轮纵向 → 该容器横向滚」+「按住鼠标拖动」补上（与触摸屏行为一致）。
+     * ⚠️ 只在该容器**确实还能横向滚**时才吃事件（滚到头就还给纵向滚动），不抢页面的正常滚动。
+     */
+    'function hscroll(el,dx){try{',
+    'if(!el||el.nodeType!==1)return false;',
+    'if(!(el.clientWidth>0))return false;',
+    'if(!(el.scrollWidth-el.clientWidth>1))return false;',
+    'var o=getComputedStyle(el);',
+    'if(!(o.overflowX==="auto"||o.overflowX==="scroll"||o.overflowX==="overlay"))return false;',
+    'var before=el.scrollLeft;',
+    'el.scrollLeft=before+dx;',
+    'return el.scrollLeft!==before;',
+    '}catch(e){return false;}}',
+    'function hFind(node,dx){try{var t=node;while(t&&t.nodeType===1){if(hscroll(t,dx))return t;t=t.parentNode;}return null;}catch(e){return null;}}',
     'window.addEventListener("wheel",function(e){',
     'try{',
     'var dy=e.deltaY||0;if(!dy)return;',
     'var md=e.deltaMode||0;',
     'if(md===1)dy=dy*16;else if(md===2)dy=dy*(window.innerHeight||600);',
+    // ⓪ 横向滚动容器优先：滚轮纵向 → 该容器横向（滚到头自动放行给下面的纵向逻辑）
+    'if(!e.shiftKey&&hFind(e.target,dy)){e.preventDefault();return;}',
     // ① **本文档（iframe 视口）还能滚 ⇒ 原生滚，不转发**。
     //    `#432` 起正文 iframe 是「定高自滚」，能滚的正是视口 —— 不先判它会把滚轮抢走转给父页。
     'if(room(document.scrollingElement||document.documentElement,dy))return;',
@@ -914,6 +992,24 @@ export function buildWheelBridge(): string {
     'e.preventDefault();',
     '}catch(err){}',
     '},{passive:false});',
+    // `#437` **按住鼠标拖动**横向滚动容器（桌面等价于手指划动）。
+    // ⚠️ 只在**已经横向滚动过**时才算拖动（4px 阈值）⇒ 普通点击（卡片/链接）完全不受影响。
+    'if(document&&document.addEventListener){',
+    'var dragging=null,dx0=0,sx0=0,moved=0;',
+    'document.addEventListener("mousedown",function(e){',
+    'try{if(e.button!==0)return;var t=e.target;while(t&&t.nodeType===1){',
+    'if(t.clientWidth>0&&t.scrollWidth-t.clientWidth>1){var o=getComputedStyle(t);',
+    'if(o.overflowX==="auto"||o.overflowX==="scroll"||o.overflowX==="overlay"){dragging=t;dx0=e.clientX;sx0=t.scrollLeft;moved=0;return;}}',
+    't=t.parentNode;}}catch(err){}',
+    '});',
+    'document.addEventListener("mousemove",function(e){',
+    'try{if(!dragging)return;var d=e.clientX-dx0;',
+    'if(moved===0&&Math.abs(d)<4)return;',
+    'moved=1;dragging.scrollLeft=sx0-d;e.preventDefault();',
+    'if(dragging.style)dragging.style.cursor="grabbing";}catch(err){}',
+    '});',
+    'document.addEventListener("mouseup",function(){try{if(dragging&&dragging.style)dragging.style.cursor="";}catch(e){}dragging=null;});',
+    '}',
     '})();',
   ].join('');
 }
@@ -969,6 +1065,12 @@ export interface HtmlShellOpts {
   extraHead?: string;
   /** `#404` 追加注入到 `</body>` 前的片段（**RSS 启动页**用：`startJs`）。普通正文不传。 */
   extraBody?: string;
+  /**
+   * `#437` 存储垫片的**持久化快照** + 落盘键（只有**启动页**传）。
+   * 见 {@link buildStorageShim}：不传 = 纯内存态（普通正文的旧行为）。
+   */
+  storageSnapshot?: string;
+  storageKey?: string;
 }
 
 /**
@@ -1002,7 +1104,7 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   // `#364` 存储垫片：**无条件注入**（脚本内部自门控：非沙箱环境真访问不抛 ⇒ 零改动）。
   // 必须是 head 注入件里**第一个** script —— 站点脚本（body 里）按解析器顺序后执行，
   // 它们读 localStorage 时垫片必须已就位。
-  const STORAGE = '<script>' + buildStorageShim() + '<\/script>';
+  const STORAGE = '<script>' + buildStorageShim({ snapshot: opts.storageSnapshot, key: opts.storageKey }) + '<\/script>';
   // `#336` 页内导航桥：**无条件注入**（只依赖 `parent.postMessage`，与 origin 无关）
   const NAV = '<script>' + buildNavBridge() + '<\/script>';
   // `#377①` 视口居中桥：**无条件注入**（浮层定位与 origin/媒体都无关）

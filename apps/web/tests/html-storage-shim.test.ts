@@ -13,7 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildStorageShim, buildHtmlDoc } from '../src/utils/html-shell';
+import { buildStorageShim, buildHtmlDoc, buildStartPageJavaShim } from '../src/utils/html-shell';
 
 /** 在假环境里跑垫片；`lsThrows`/`ssThrows`/`cookieThrows` 控制三属性的「真访问」行为 */
 function run(opts: { lsThrows?: boolean; ssThrows?: boolean; cookieThrows?: boolean } = {}) {
@@ -111,6 +111,68 @@ test('壳 · 存储垫片**无条件注入**且排在其它注入件之前（先
   // NAV 桥无条件注入；垫片在它前面
   const nav = doc.indexOf('postMessage');
   assert.ok(nav > at, '垫片必须先于导航桥（解析器顺序 ⇒ 先于一切站点脚本）');
+});
+
+test('`#437` 启动页：快照灌入 ⇒ 同步可读；写入 ⇒ 防抖回传宿主（跨重进持久化的关键两半）', async () => {
+  // 作者的书架存在 localStorage（千百羽论坛 `pput/pget`），沙箱里必须由宿主落盘 ——
+  // 少了任何一半，用户看到的就是「加入书架后重进该源，书架空」。
+  const posted: Array<{ key?: string; data?: string }> = [];
+  const parent = { postMessage: (m: { yueduStartStorage?: { key?: string; data?: string } }) => { if (m?.yueduStartStorage) posted.push(m.yueduStartStorage); } };
+  const win = {} as Record<string, unknown>;
+  const secErr = () => {
+    throw new Error('SecurityError: sandboxed');
+  };
+  Object.defineProperty(win, 'localStorage', { get: () => secErr(), configurable: true, enumerable: true });
+  Object.defineProperty(win, 'sessionStorage', { get: () => secErr(), configurable: true, enumerable: true });
+  const doc = { get cookie() { return ''; }, set cookie(_v: string) {} } as unknown as Document;
+
+  const snap = JSON.stringify({ 'x8_shelf': '{"a":1}' });
+  // eslint-disable-next-line no-new-func
+  new Function('window', 'document', 'parent', buildStorageShim({ snapshot: snap, key: 'k1' }))(win, doc, parent);
+  const ls = win['localStorage'] as Storage;
+  assert.equal(ls.getItem('x8_shelf'), '{"a":1}', '快照必须同步可读（首屏就要渲染书架）');
+  ls.setItem('x8_shelf', '{"a":2}');
+  await new Promise((r) => setTimeout(r, 600)); // 防抖 400ms
+  assert.equal(posted.length, 1, '写入必须回传宿主一次（防抖合并）');
+  assert.equal(posted[0]?.key, 'k1');
+  assert.equal(JSON.parse(posted[0]!.data!)['x8_shelf'], '{"a":2}');
+  // `java.put/get` / `source.put/get` 走同一份存储
+  const kv = win['__yueduKV'] as { get: (k: string) => string; put: (k: string, v: string) => string };
+  assert.equal(kv.get('x8_shelf'), '{"a":2}', '同一份存储（java.put 与 localStorage 不分裂）');
+});
+
+test('`#437` 不传 key ⇒ 不回传宿主（普通正文不往宿主写东西）', async () => {
+  const posted: unknown[] = [];
+  const parent = { postMessage: (m: unknown) => posted.push(m) };
+  const win = {} as Record<string, unknown>;
+  const secErr = () => {
+    throw new Error('SecurityError: sandboxed');
+  };
+  Object.defineProperty(win, 'localStorage', { get: () => secErr(), configurable: true, enumerable: true });
+  Object.defineProperty(win, 'sessionStorage', { get: () => secErr(), configurable: true, enumerable: true });
+  const doc = { get cookie() { return ''; }, set cookie(_v: string) {} } as unknown as Document;
+  // eslint-disable-next-line no-new-func
+  new Function('window', 'document', 'parent', buildStorageShim())(win, doc, parent);
+  (win['localStorage'] as Storage).setItem('a', 'b');
+  await new Promise((r) => setTimeout(r, 600));
+  assert.deepEqual(posted, [], '没有 key 就不该回传');
+});
+
+test('`#437` 启动页 java 垫片：能力面（charset / hex / 兜底解码 / ajaxAwait / KV）', () => {
+  const js = buildStartPageJavaShim({ origin: 'http://127.0.0.1:3000', sid: 's' });
+  for (const need of [
+    "opt.charset", // `,{"charset":"gbk"}` ⇒ 透传 `&cs=`（服务端按该字符集解码）
+    "'&cs='", // 同上
+    "'&ty=hex'", // `,{"type":"hex"}` ⇒ 服务端回原始字节的 hex
+    'hexDecodeToByteArray', // 作者的兜底：hex → 字节
+    'bytesToStr', // 兜底：字节 → 指定字符集文本
+    'window.ajaxAwait', // 作者优先用它（Legado 内容页才有）
+    '__yueduKV', // 与 localStorage 同一份存储 ⇒ 跨重进持久
+  ]) {
+    assert.ok(js.includes(need), `启动页垫片必须提供 ${need}`);
+  }
+  assert.doesNotMatch(js, /`/, '生成的脚本不能有反引号（srcdoc 拼接纪律）');
+  assert.doesNotMatch(js, /<\/script/i, '不能出现字面 script 闭合标签');
 });
 
 test('垫片 · 生成的脚本**不能有反引号**（会截断拼接它的模板串）', () => {
