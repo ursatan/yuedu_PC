@@ -154,9 +154,16 @@ Chromium 弹窗拦截静默吃掉 ⇒ 用户看到「点了没反应」。
 判据是**只在该容器确实还能横向滚**时才吃事件、**滚到头自动放行**给纵向/父页；拖动有 4px 阈值，
 阈值内不 `preventDefault` ⇒ 分类条里的点击完全不受影响。
 
-## 基线（第四十八批后）
+## 第四十九批（`#438`，RSS 三个源）
 
-core **700** · engine-rss **117** · apps/server **126**（`login-window.test.ts` 真 Chromium 环境抖动例，
-单跑必过）· apps/web **485**（+8：横向滚动桥 5 + 存储持久化 2 + 启动页垫片能力面 1）· facade 76 ·
-engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误、`check:docs` 无超标。
-改 server/web ⇒ **已重打 bundle + web dist + portable.exe，需重启 3000**。
+**① 影视聚合嗅探**（播放 `networkError/manifestParsingError` + 选集只 1 条）：`ruleDescription` 是整页 hls.js 播放器，MacCMS 的 `vod_play_url`（`集名$直链#…`）原样填进正文 `<script>`；`collectMediaCandidates` 的裸 URL 扫描只排除空白/引号/尖括号/反斜杠 ⇒ 把**整张列表**当一个 URL 抓走（尾带模板反引号）⇒ hls.js 解析失败 + 选集塌成 1 条。修：裸扫**止步于 `#` 与反引号** ⇒ 每条 `https://` 各自成候选（复现脚本 `.tmp-432/probe-438-ysjh.mts`）。
+
+**② 千白羽论坛启动页「帖子点击无响应」**：`buildHtmlDoc` 对**所有**文档（含启动页）注入捕获阶段导航桥（`preventDefault + stopPropagation` 后 postMessage `{yueduNav}`），而只有 ReaderOverlay/InAppBrowser 消费它 ⇒ **发现页不接**、点帖子被桥吞；作者 `x8TrapInit` 又**故意**排除主体列表 ⇒ 两边都不动。修：DiscoverView 接 `yueduNav`（http ⇒ 应用内浏览器；legado: ⇒ 派发导入）。
+
+**③ 91吃瓜正文空**：`ruleContent = html.//blockquote/…` —— `html.` 前缀本仓从不识别（上游 jsoup 简写只有 children/class/tag/id/text）⇒ 落 CSS 分支恒空（同一条 XPath 去掉 `html.` 即出 1447 字）。修：`detectMode` 把 `html.` + `/` 起头当 **XPath 别名**。
+
+**④ 91吃瓜封面 + `ruleImage` 的 `data:image`**：站点封面由页内 JS 设置，静态 `.blog-background` **没有 style** ⇒ 该源 `ruleImage` 抓不到值（**源侧要改规则**）。`data:image` 本仓 `resolveUrl`/`imgSrc` **早已原样放行**（已加锁）。千白羽②乱码：`#437` 的 charset 改写已在 bundle 里，**待重启 3000 后核实**。
+
+## 基线（第四十九批后）
+
+core **701** · engine-rss **119** · apps/server **126**（`login-window.test.ts` 真 Chromium 抖动例，单跑必过）· apps/web **485** · facade 76 · engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误。改 core/engine-rss/web ⇒ **需重打 web dist + 重启 3000**。

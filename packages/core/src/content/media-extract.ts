@@ -216,8 +216,17 @@ export function collectMediaCandidates(raw: string, literal?: string): string[] 
   if (literal) push(literal);
 
   // ④ 裸的媒体扩展名 URL —— 含 query 里的 `.m3u8`（麻豆 `/api/v1/m3u8/proxy?path=x.m3u8`）
-  for (const m of raw.matchAll(/https?:\/\/[^\s"'<>\\]+/gi)) {
-    const u = m[0];
+  //
+  // `#438` **必须止步于 `#` 与反引号**（此前只排除空白/引号/尖括号/反斜杠）：
+  // MacCMS/Legado 的 `vod_play_url` 是「集名$直链#集名$直链#…」一整条**列表串**，
+  // 被源规则原样填进正文 `<script>`（`tplPlayUrl.innerHTML = `集名$url#…``）。旧字符类
+  // 会把整串当一个 URL 抓走 ⇒ 候选 = `https://…/a.m3u8#第02集$https://…/b.m3u8#…``
+  // （**尾巴还带着反引号**）⇒ ① 喂给 hls.js 必然 `networkError/manifestParsingError`；
+  // ② 整张选集列表塌成 1 条（用户实测「影视聚合：播放失败 + 选集只嗅探到 1 集」）。
+  // 止步于 `#` 后：每条 `https://` 各自成一条候选（集名 `第0N集$` 被正则自然跳过 ——
+  // 匹配只从 `https://` 起），反引号排除是为了让末条地址命中 `MEDIA_EXT_RE` 的 `$` 锚。
+  for (const m of raw.matchAll(/https?:\/\/[^\s"'<>\\#`]+/gi)) {
+    const u = unescapeJsUrl(m[0]);
     // `#432`：同 ② —— 裸扫到的也常是「播放器页包直链」，解出内层（无内层则原样）
     if (MEDIA_EXT_RE.test(u)) push(unwrapPlayerUrl(u) ?? u);
   }

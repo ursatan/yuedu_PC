@@ -247,6 +247,18 @@ export function detectMode(
     rule = rule.slice(6);
   } else if (isContentJson || rule.startsWith('$.') || rule.startsWith('$[')) {
     mode = 'Json';
+  } else if (/^html\.\s*\//i.test(rule)) {
+    /**
+     * `#438` **`html.` 前缀 ⇒ XPath**（语料实证：91吃瓜-视频 `ruleContent = html.//blockquote/…`）。
+     *
+     * 上游 jsoup 简写前缀只有 `children`/`class`/`tag`/`id`/`text`（见 docs §5.7），`html.` 不在其中；
+     * 但语料里它被当作「以整篇 HTML 文档为根的 XPath」使用。不识别 ⇒ 落到 CSS 分支
+     * （`select("html.//blockquote…")` 恒空）⇒ 用户实测**正文页全空**。
+     * 这里按**别名**处理：`html.` 后紧跟 `/`（绝对路径）⇒ 剥前缀走 XPath；
+     * 非 `/` 起头的形态**不动**（不猜语义，避免自创）。
+     */
+    mode = 'XPath';
+    rule = rule.replace(/^html\.\s*/i, '');
   } else if (rule.startsWith('/')) {
     mode = 'XPath';
   }

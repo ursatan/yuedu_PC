@@ -830,3 +830,37 @@ test('#434 decodeImage：未声明 coverDecodeJs / 脚本抛错 / 返回字符�
     null,
   );
 });
+
+// ---------------------------------------------------------------------------
+// `#438` 91吃瓜-视频（用户实测两条）
+// ---------------------------------------------------------------------------
+
+const CG91_ART = `<html><body><div class="post-content">
+<blockquote><p>91吃瓜最新地址</p></blockquote>
+<p>正文甲</p><p>正文乙</p>
+<blockquote><p>免责声明</p></blockquote>
+</div></body></html>`;
+
+test('#438 content：`html.//…` 前缀按 XPath 求值（旧实现落 CSS 分支 ⇒ 正文恒空）', async () => {
+  const rule = compile({ ruleContent: 'html.//blockquote/following-sibling::*[following-sibling::blockquote]', type: 0 });
+  const c = await new RssEngine().content(
+    rule,
+    { action: 'content', id: JSON.stringify({ title: 'T', link: 'https://cg.test/archives/1/' }) },
+    makeCtx(makeHttp({ '/archives/1/': CG91_ART }, [])),
+  );
+  assert.match(String(c.html ?? ''), /正文甲/, `实得：${String(c.html ?? '').slice(0, 200)}`);
+  assert.ok(!/91吃瓜最新地址/.test(String(c.html ?? '')), 'blockquote 自身（站内广告）不在选区内');
+});
+
+test('#438 ruleImage 返回 data:image/… 时原样保留（不得当相对地址补全）', async () => {
+  const dataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+  const rule = compile({
+    ruleArticles: '.list li',
+    ruleTitle: 'a@title',
+    ruleLink: 'a@href',
+    ruleImage: '@js:"data:image/jpeg;base64,/9j/4AAQSkZJRg=="',
+  });
+  const env = makeRssEnv(makeCtx(makeHttp({}, [])), rule, 'https://cg.test');
+  const { articles } = await parseRssByRule(LIST_HTML, 'https://cg.test/feed', rule, env, '订阅');
+  assert.equal(articles[0]!.image, dataUrl, `data: 必须原样；实得 ${articles[0]!.image}`);
+});

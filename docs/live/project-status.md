@@ -33,9 +33,9 @@
 
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
-| **10-13 第四十五~四十八批**（`#433`~`#437`） | HTML 正文**定高自滚** · 列表卡片封面浮层按钮 + **横向滚动桥** · 卡片描述/副标题净化 · **入架即拉详情/目录并本地化** + **同名同作者继承进度** · RSS `coverDecodeJs` 解密 · 代理 HTML 注 `<base>`/还原 `location.search`（91视频全黑）· **代理文本 charset 改写 utf-8**（小说站乱码）· **启动页**：外链走应用内浏览器 / localStorage 持久化 / java.ajax 补 charset·hex | 见本批 commit |
-| **10-13 第四十四批**（`#432`） | **LOFTER 分类 0 条**=源侧 7 个 URL 缺 `deviceid` 头（LOFTER 无此头返回空列表；补丁脚本待授权）· 内核**JSON 接口型 feed 不再回落渲染层**（此前报错的「渲染页 196 字」是归因误导）· **91视频嗅探播不了**（`unwrapPlayerUrl` 解「播放器页包裹直链」+ `/api/proxy` 按 `#EXTM3U` 实体判清单）· **阅读页滚动**（iframe 滚轮转发桥 + 浮层打开锁背景滚动） | 见本批 commit |
-| **10-12 第四十三批**（`#428`~`#431`） | **嗅探与页内播放并行**（撤 `bodySelfPlaying` 门控）· **`D12`=A** 按源忽略 TLS（AGE 真机出 10 条）· 91短视频（后经 `#432` 更正：是反爬 Cookie 门，非 SNI 白名单） | 见本批 commit |
+| **10-13 第四十五~四十九批**（`#433`~`#438`） | HTML 正文**定高自滚** · 列表卡片封面浮层按钮 + **横向滚动桥** · 卡片描述/副标题净化 · **入架即拉详情/目录并本地化** + **同名同作者继承进度** · RSS `coverDecodeJs` 解密 · 代理 HTML 注 `<base>`/还原 `location.search` · **代理文本 charset 改写 utf-8** · **启动页**：外链走应用内浏览器 / localStorage 持久化 / java.ajax 补 charset·hex · **`#438`** 影视聚合嗅探候选（`vod_play_url` 串止步 `#`）· 启动页 `yueduNav` 接住 · `html.//` 前缀按 XPath | 见本批 commit |
+| **10-13 第四十四批**（`#432`） | **LOFTER 分类 0 条**=源侧 7 个 URL 缺 `deviceid` 头（LOFTER 无此头返回空列表）· 内核**JSON 接口型 feed 不再回落渲染层** · **91视频嗅探播不了**（`unwrapPlayerUrl` 解「播放器页包裹直链」+ `/api/proxy` 按 `#EXTM3U` 实体判清单）· **阅读页滚动**（iframe 滚轮转发桥 + 浮层打开锁背景滚动） | 见本批 commit |
+| **10-12 第四十三批**（`#428`~`#431`） | **嗅探与页内播放并行**（撤 `bodySelfPlaying` 门控）· **`D12`=A** 按源忽略 TLS（AGE 真机出 10 条）· 91短视频（反爬 Cookie 门） | 见本批 commit |
 | **10-12 第四十一/四十二批**（`#418`~`#429`） | **LOFTER 启动页 java 桥**（垫片补 `ajax`/`source.*` + `/api/proxy` **POST 半边**）· **18AV 取 m3u8** · 启动页 `toggle` 落 `chars` · **技能 `site-recon` + 工坊「站点探查」** | `9032a58` |
 | **10-12 第三十八/三十九批**（`#412`~`#423` + `D11`） | 登录 toast 通道 · 唤起导入层叠 · RSS 卡阅读页 · LOFTER 归零（RSS 缺 POST 默认 Content-Type · JSONPath `\|\|` 空串误短路）· 18AV 正文 hex 通道 · 登录**打开即渲染** · 七猫 SPA · 嗅探带源头 · `/proxy` 206 起点 | `76e4010`/`a74522d` |
 | **10-10 第二十三批**（`#331`/`#379`/`#380`） | putConcurrent 接线 · bzmanga 取证 · worker 规则桥预置 · 详情字段隔离 | logs 第二十三批 |

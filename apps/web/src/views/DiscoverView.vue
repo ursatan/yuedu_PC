@@ -21,6 +21,8 @@ import { searchUsable, isWebViewOnly } from '../utils/source-gate';
 import { buildHtmlDoc, buildStartPageJavaShim, serverOriginOf } from '../utils/html-shell';
 // `#418` 启动页 `source.setVariable()` 的落盘出口（服务端端点早就有，见 api.ts 注释）
 import { setSourceVariable } from '../api';
+/* `#438` 启动页里 `legado:` 导入链接走**统一派发器**（与 ReaderOverlay/InAppBrowser 同一份） */
+import { dispatchSchemeImport } from '../utils/scheme-import';
 // `#287` 搜索浮层（与源管理共用同一组件；范围 = 当前选中的源）
 import SourceSearchDialog from '../components/SourceSearchDialog.vue';
 // 源分组语义的唯一实现（与 stores/sources.ts、views/WorkshopView.vue 共用一份）
@@ -116,6 +118,26 @@ function onStartJavaMessage(e: MessageEvent): void {
     return;
   }
   const msg = (e.data as { yueduStartJava?: { m?: unknown; args?: unknown[] } } | null)?.yueduStartJava;
+  /**
+   * `#438` **启动页里的 `<a href>` 点击**（壳层导航桥 `buildNavBridge` 发的 `{yueduNav}`）。
+   *
+   * 缺陷类别：`buildHtmlDoc` 对**所有**文档（含启动页）都注入导航桥，它在**捕获阶段**
+   * `preventDefault + stopPropagation` 并把跳转 `postMessage` 出来；而此前只有
+   * `ReaderOverlay` / `InAppBrowser` 的监听器消费这个报文 —— 发现页**不接** ⇒
+   * 启动页里点帖子被桥吞掉、宿主零响应（用户实测「帖子点击无响应」）。
+   *
+   * 为什么不靠启动页自己的 `x8TrapInit`：作者的 trap **故意排除**主体列表容器
+   * （`x8InScope` 的白名单只有侧栏/详情/导航等），列表里的 `<a>` 本来靠原生导航；
+   * 我们的桥先跑（head 期注册）把这步也拦了 ⇒ 两边都不动。
+   * 出口与作者意图一致（其 `x8Open` 注释：「所有外链一律走内置浏览器」）⇒ 走 `InAppBrowser`。
+   * ⚠️ 浏览器已打开时不重复处理（`webOpen` 非空 ⇒ 交给 `InAppBrowser` 自己的监听器）。
+   */
+  const nav = (e.data as { yueduNav?: { url?: unknown; kind?: unknown } } | null)?.yueduNav;
+  if (nav && typeof nav.url === 'string' && nav.url && !webOpen.value) {
+    if (nav.kind === 'legado') dispatchSchemeImport(nav.url);
+    else openStartPageUrl(nav.url);
+    return;
+  }
   if (!msg) return;
   const m = String(msg.m ?? '');
   const args = Array.isArray(msg.args) ? msg.args : [];

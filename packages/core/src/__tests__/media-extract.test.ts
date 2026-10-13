@@ -143,3 +143,34 @@ test('#432 非网页入口的解析页**不碰**（AGE 动漫口径：前端负�
   const html = '<iframe id="ageplayer" src="https://jx.ejtsyc.com:8443/m3u8/?url=https://s.x.com/a/index.m3u8"></iframe>';
   assert.equal(collectMediaCandidates(html)[0], 'https://jx.ejtsyc.com:8443/m3u8/?url=https://s.x.com/a/index.m3u8');
 });
+
+// ===================== `#438` MacCMS/Legado「播放列表串」（影视聚合 实证） =====================
+
+/**
+ * 「影视聚合(资源站)」（MacCMS API 壳）的 `ruleDescription` 是整页 hls.js 播放器：站点把
+ * `vod_play_url`（形态 `集名$直链#集名$直链#…`）原样填进正文脚本
+ * （`tplPlayUrl.innerHTML = `集名$直链#…``）。
+ *
+ * 旧字符类（只排除空白/引号/尖括号/反斜杠）会把整串当一个 URL 抓走 ⇒ 候选 =
+ * `https://…/a.m3u8#第02集$https://…/b.m3u8#…``（**尾巴还带着模板反引号**）
+ * ⇒ ① hls.js `networkError` / `manifestParsingError`；② 整张选集列表塌成 **1 条**。
+ * 修法：裸 URL 扫描止步于 `#` 与反引号 ⇒ 匹配只从 `https://` 起、集名自然跳过。
+ */
+test('#438 播放列表串：每条直链各自成候选，不得混入集名/反引号', () => {
+  const bt = String.fromCharCode(96);
+  const raw =
+    '<script>\n' +
+    'tplPlayUrl.innerHTML = ' + bt + '第01集$https://cd.com/a.m3u8#第02集$https://cd.com/b.m3u8#第03集$https://cd.com/c.m3u8' + bt + ';\n' +
+    '</script>\n<video id="myVideo" controls></video>\n';
+  const cands = collectMediaCandidates(raw);
+  assert.deepEqual(
+    cands,
+    ['https://cd.com/a.m3u8', 'https://cd.com/b.m3u8', 'https://cd.com/c.m3u8'],
+    `实得 ${JSON.stringify(cands)}`,
+  );
+  const m = mediaFromRaw(raw, 'https://hongniuzy2.com/');
+  assert.equal(m?.url, 'https://cd.com/a.m3u8');
+  assert.deepEqual(m?.alternatives, ['https://cd.com/b.m3u8', 'https://cd.com/c.m3u8']);
+  assert.ok(cands.every((c) => !c.includes('第0')), '集名不得混进地址');
+  assert.ok(cands.every((c) => !c.includes(bt)), '不得带模板反引号');
+});
