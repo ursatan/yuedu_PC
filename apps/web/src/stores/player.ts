@@ -20,6 +20,8 @@ import { computed, ref } from 'vue';
 import { runAction, resolveMediaPage } from '../api';
 // `#394` 直链判据走 core 唯一实现（窄子路径，同 html-shell 的 bundle 纪律）
 import { MEDIA_EXT_RE } from '@yuedu/core/media-shape';
+// `#433` 播放 API 边界的「播放器页包直链」解包 + 格式推断（与引擎共用 core 唯一实现）
+import { inferPlayFormat, unwrapPlayerUrl } from '@yuedu/core/media-extract';
 import { useReaderStore } from './reader';
 
 /** 一集 / 一章 */
@@ -248,11 +250,27 @@ export const usePlayerStore = defineStore('player', () => {
     alternatives.value = s.alternatives;
     referer.value = s.referer;
     /**
+     * `#433` **播放 API 边界统一解包**「播放器页包直链」。
+     *
+     * 缺陷（91视频实测）：正文页脚本写的是**播放器页**地址
+     * `https://ha2.dd.frcfwb.cn/t2player.html?url=https://ehapp2.dd.frcfwb.cn/cshort/xxx.m3u8`，
+     * 真 m3u8 在 `?url=` 里。而下面那道 `MEDIA_EXT_RE.test(s.url)` **只看整串是否含 `.m3u8`**
+     * （query 里也算，这是麻豆那种 `/api/v1/m3u8/proxy?path=x.m3u8` 的需要）⇒ 播放器页被
+     * 误判成「已是直链」⇒ 跳过二级解析、直接喂给 hls.js ⇒ 拿到 HTML ⇒ `manifestParsingError`。
+     * 解包与引擎共用 core 的唯一实现（`@yuedu/core/media-extract` 的 `unwrapPlayerUrl`，
+     * 只在入口自身是网页扩展名时才解）⇒ 解得出就用真直链，解不出保持原样走下面的二级解析。
+     */
+    const unwrapped = unwrapPlayerUrl(s.url);
+    if (unwrapped) {
+      url.value = unwrapped;
+      format.value = inferPlayFormat(unwrapped);
+    }
+    /**
      * `#394` 初始地址不是直链扩展名（解析页，如 AGE 的 jx 链接）⇒ 后台二级解析，
      * 解析完换上真直链。seq 已在上面 +1 ⇒ 用当前值做竞态标记：期间用户点选集
      * （playAt 再 +1）或关窗都让这次回填作废。
      */
-    if (!MEDIA_EXT_RE.test(s.url)) {
+    if (!unwrapped && !MEDIA_EXT_RE.test(s.url)) {
       const my = seq;
       loading.value = true;
       resolveParsePage(s.url)

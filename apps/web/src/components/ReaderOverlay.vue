@@ -66,7 +66,7 @@ import { emptyHighlightRule } from '@yuedu/core/contract';
 // `#374` NAV 嗅探：媒体直链提取走 core 的**唯一实现**（窄子路径，同上理由——
 // media-extract 自 `#374` 起依赖链已收敛到零依赖叶子，可安全进浏览器 bundle）
 // `#376`：LIVE 桥报文的 format 也用同一实现补（桥内不抄第二份判据）
-import { inferPlayFormat, mediaFromRaw } from '@yuedu/core/media-extract';
+import { inferPlayFormat, mediaFromRaw, unwrapPlayerUrl } from '@yuedu/core/media-extract';
 // `#221`：页眉 / 页脚的模板解析（纯函数在契约层，UI 只负责取值与渲染）
 import {
   readTipDefaultTemplate,
@@ -1003,16 +1003,26 @@ watch(
 function takeLiveMedia(d: unknown): void {
   const lm = d as { items?: { u?: unknown; t?: unknown }[]; cur?: unknown } | null | undefined;
   if (!lm || !Array.isArray(lm.items)) return;
+  /**
+   * `#433` **入口归一化**：LIVE 桥报的是页面里**实际挂载的地址**，而不少站点把它写成
+   * 「播放器页包直链」（91视频：`ifa.src="…/t2player.html?url=https://…/x.m3u8"`）。
+   * 不在这里解包 ⇒ 嗅探条/播放器拿到的是 HTML 播放器页 ⇒ hls.js `manifestParsingError`
+   * （引擎侧的 `unwrapPlayerUrl` 只覆盖 `mediaFromRaw`，管不到 LIVE 桥）。
+   * 解包与引擎共用 core 唯一实现。
+   */
+  const un = (v: string): string => unwrapPlayerUrl(v) ?? v;
   const items: LiveMediaItem[] = [];
   for (const x of lm.items) {
-    const u = typeof x?.u === 'string' ? x.u : '';
-    if (!u) continue;
+    const raw = typeof x?.u === 'string' ? x.u : '';
+    if (!raw) continue;
+    const u = un(raw);
     const f = inferPlayFormat(u);
     // `#377②` 集名（桥从 data-title/title/文本抽）——选集列表用它显示，比序号友好
     const t = typeof x?.t === 'string' ? x.t.trim() : '';
     items.push({ url: u, ...(f && f !== 'unknown' ? { format: f } : {}), ...(t ? { title: t } : {}) });
   }
-  const cur = typeof lm.cur === 'string' ? lm.cur : '';
+  const cur0 = typeof lm.cur === 'string' ? lm.cur : '';
+  const cur = cur0 ? un(cur0) : '';
   liveSniff.value = { items, cur: cur || items[0]?.url || '' };
 }
 
