@@ -185,6 +185,18 @@ export function unwrapPlayerUrl(u0: string): string | null {
  */
 export function collectMediaCandidates(raw: string, literal?: string): string[] {
   const out: string[] = [];
+  /**
+   * `#445` **扫描副本的实体归一**（只影响本函数，不改下游 HTML）。
+   *
+   * 引擎把属性内引号**正确保留成实体**之后（`#445`），JSON 形态的属性值长这样：
+   * `data-config="…&quot;url&quot;:&quot;https:\/\/…m3u8&quot;…"`。而②号判据 `MEDIA_KEY_RE`
+   * **要求引号作定界符** ⇒ 不归一就**一条候选都提不到**（真机实测 91 吃瓜：`media` 从有变无）。
+   * 这里把 `&quot;`/`&#39;` 还原成引号再扫 —— 下游拿到的仍是「保持实体」的标记（那才是对的）。
+   */
+  raw = raw
+    .replace(/&amp;/gi, '&') // 先解一层（`&amp;quot;` 才能继续被下一行解成引号）
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&apos;/gi, "'");
   const push = (u: unknown): void => {
     const v = unescapeJsUrl(String(u ?? '').trim()).replace(/[",;]+$/, '');
     if (v && !out.includes(v)) out.push(v);
@@ -261,13 +273,24 @@ export function mediaFromRaw(
 ): UnifiedContent['media'] {
   const cands = collectMediaCandidates(raw, literal);
   if (!cands.length) return undefined;
-  // 主候选必须先**看起来像媒体**才认——否则会在纯文本正文上把正文里的普通链接当播放地址。
-  // `#376`：门槛谓词下沉为 `media-shape.likeMediaUrl`（判据逐字未动，LIVE 桥共用同一份）。
-  // `#394` 补刀：⑤ 号兜底（任意绝对 URL）放进来的 `.js/.css` 脚本资源（如页面里唯一的
-  //  `<script src="…/hls.js">`）同样能骗过 `hls` 提示词 ⇒ 门槛这里再拦一道。
-  const first = parseMediaCandidate(cands[0] ?? '').url;
-  if (!first || !likeMediaUrl(first) || /\.(m?js|css)([?#]|$)/i.test(first)) return undefined;
-  return toMedia(cands[0] ?? '', base, cands.slice(1));
+  /**
+   * 主候选必须先**看起来像媒体**才认——否则会在纯文本正文上把正文里的普通链接当播放地址。
+   * `#376`：门槛谓词下沉为 `media-shape.likeMediaUrl`（判据逐字未动，LIVE 桥共用同一份）。
+   * `#394` 补刀：⑤ 号兜底（任意绝对 URL）放进来的 `.js/.css` 脚本资源（如页面里唯一的
+   *  `<script src="…/hls.js">`）同样能骗过 `hls` 提示词 ⇒ 门槛这里再拦一道。
+   *
+   * `#445`（真机实测 91 吃瓜）：源在正文**前面**补了 `<script src="…/hls.min.js">` 之后，
+   * **首个候选就成了 `.js`** —— 旧写法「主候选不合规 ⇒ **整条提取放弃**」直接把本来就在
+   * `data-config` 里的 m3u8 一起丢掉了（`media` 从有变无 ⇒ 嗅探少一条章级直链）。
+   * 判据逐字未动，只把「整体放弃」改成「**把坏候选剔掉再看**」：正常源（主候选本就是媒体）
+   * 行为完全不变，而「脚本混在正文前面」的源能正确落到真正的媒体上。
+   */
+  const good = cands.filter((c) => {
+    const u = parseMediaCandidate(c).url;
+    return !!u && likeMediaUrl(u) && !/\.(m?js|css)([?#]|$)/i.test(u);
+  });
+  if (!good.length) return undefined;
+  return toMedia(good[0]!, base, good.slice(1));
 }
 
 // 「页面自带播放通路」判据（bodyUsesHls / bodyHasHlsLib）定义在

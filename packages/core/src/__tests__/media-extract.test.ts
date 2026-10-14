@@ -198,3 +198,22 @@ test('#440 多线路 `$$$`：候选必须是干净的各集直链（第 1 集尤
   const m = mediaFromRaw(raw, 'https://site.test/');
   assert.equal(m?.url, 'https://play.x/play/aaa/index.m3u8', '第 1 集必须是干净直链（否则代理 404）');
 });
+
+test('#445 正文前面混入 `<script src=…hls.min.js>` ⇒ 剔掉坏候选，仍要取到真正的 m3u8', () => {
+  const raw = '<script src="/usr/plugins/DPlayer/plugin/hls.min.js?v=1"></script>'
+    + '<div class="dplayer" data-config=\'{"video":{"url":"https://cdn.test/a/b.m3u8?auth=x","type":"hls"}}\'></div>';
+  const m = mediaFromRaw(raw, 'https://site.test/p/1');
+  assert.equal(m?.url, 'https://cdn.test/a/b.m3u8?auth=x', '首个候选是 .js 不能导致「整条放弃」（实测 91 吃瓜 media 从有变无）');
+  assert.equal(m?.format, 'm3u8');
+});
+
+test('#445 对偶：整篇只有脚本/样式资源 ⇒ 仍然 undefined（不误认）', () => {
+  const raw = '<script src="/a/hls.min.js?v=1"></script><link rel="stylesheet" href="/b/site.css">';
+  assert.equal(mediaFromRaw(raw, 'https://site.test/'), undefined);
+});
+
+test('#445 属性被正确转义（`&quot;` + `&amp;`）时，扫描要归一后仍取到干净直链', () => {
+  const raw = '<div class="dplayer" data-config="{&quot;video&quot;:{&quot;url&quot;:&quot;https://cdn.test/a/b.m3u8?k=v&amp;t=1&quot;,&quot;type&quot;:&quot;hls&quot;}}"></div>';
+  const m = mediaFromRaw(raw, 'https://site.test/p/1');
+  assert.equal(m?.url, 'https://cdn.test/a/b.m3u8?k=v&t=1', '`&amp;` 必须归一成 `&`，否则播放器请求会 404');
+});

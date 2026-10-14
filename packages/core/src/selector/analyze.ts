@@ -218,6 +218,26 @@ function unescapeHtml(s: string): string {
   return unescapeHtml4(s);
 }
 
+/**
+ * `#445` `getString` 收尾的实体解码 —— **结果是 HTML 标记时不做**（留给下游渲染层去解）。
+ *
+ * ## 为什么必须分岔（真站取证：91 吃瓜正文）
+ * `<js>` 段用 `org.jsoup` 的 `el.outerHtml()` 产出片段，属性内引号被**正确**序列化成
+ * `&quot;`；而收尾**无条件** `unescapeHtml4` 又把它还原成**裸 `"`**
+ * ⇒ `data-config="{"live":…}"` 在浏览器侧**属性被第一个内层引号截断**、JSON 取不到
+ * （站点的播放器容器因此渲染不出播放器；同一形态会伤到**一切「属性值自带引号」的节点**）。
+ *
+ * ## 判据与影响面
+ *  · **标记形态**（`<tag` / `</tag` / `<!--`）⇒ 原样返回：HTML 是给 WebView/iframe 的，
+ *    浏览器**自己会解码实体**；提前解码只会把「结构」当成「文本」破坏掉。
+ *  · 其余（标题/简介/URL/数值）⇒ 仍按 Legado `StringEscapeUtils.unescapeHtml4` 语义解码
+ *    （`&nbsp;`/`&lrm;`/数字实体…，见 `html-format.ts`）。
+ *  · URL 里的 `&amp;` 属「其余」⇒ 仍被解开（Legado 同语义，语料依赖此行为）。
+ */
+function decodeResultEntities(out: string): string {
+  return /<[a-zA-Z!/]/.test(out) ? out : unescapeHtml(out);
+}
+
 
 /**
  * 对任意 result 应用 `##替换##`（对齐 Legado AnalyzeRule.kt:263-271）。
@@ -995,7 +1015,7 @@ export class AnalyzeRule {
       if (clean.replaceRegex) result = applyCleanResult(result, clean);
     }
     let out = typeof result === 'string' ? result : asString(result);
-    out = unescapeHtml(out);
+    out = decodeResultEntities(out);
     if (isUrl) return this.absolutize(out);
     return out;
   }
@@ -1380,7 +1400,7 @@ export class AnalyzeRule {
       if (clean.replaceRegex) result = applyCleanResult(result, clean);
     }
     let out = typeof result === 'string' ? result : asString(result);
-    out = unescapeHtml(out);
+    out = decodeResultEntities(out);
     if (isUrl) return this.absolutize(out);
     return out;
   }

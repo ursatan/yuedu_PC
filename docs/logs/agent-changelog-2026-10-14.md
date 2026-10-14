@@ -77,6 +77,59 @@ DPlayer 库）把容器翻译成真 `<video>`：`data-config` → `video.url`/`t
 
 ## 基线（第五十五批后）
 
-core 707 · engine-rss 119 · apps/server 126 · apps/web **503**（+3 锁）· facade 76 ·
+core 707 → 见下批 · engine-rss 119 · apps/server 126 · apps/web **503**（+3 锁）· facade 78 ·
 engine-legado 236 · engine-maccms 40。`vue-tsc` 零错误。改 **web** ⇒ **已重打 web dist + prepare-dist，需重启 3000**；
-内核无改动 ⇒ **server bundle 无需重打**；源侧本轮无改动。留账 **`#445`**（引擎属性引号/实体解码缺陷，引擎侧责任）。
+内核无改动 ⇒ **server bundle 无需重打**；源侧本轮无改动。
+
+## 第五十六批（`#445` 引擎侧：`getString` 收尾无条件实体解码 ⇒ 属性被截断）
+
+**用户复测（2026-10-14）**：① 千白羽论坛**已正常，结案**；② 91 吃瓜的 `ruleContent` **已由源侧补上
+缺失的 `<script src>`**（`hls.min.js` / `hevc-source-selector.js` / `DPlayer.min.js` / `player.js`），
+但**页面仍未加载播放器**，要我查原因。
+
+### 真因：`getString` 收尾把「正确转义的属性」又解回裸字符（`#445`）
+
+`<js>` 段用 `org.jsoup` 的 `el.outerHtml()` 产出片段时，属性内引号被**正确**序列化成 `&quot;`
+（已用 node 直接跑 `JsoupDom` 验证：jsoup/jsdom 这一层没问题）；而 `AnalyzeRule.getString` 的**收尾**
+无条件 `unescapeHtml4` 又把它还原成**裸 `"`** ⇒
+`data-config="{"live":false,…}"` 在浏览器侧**属性于第一个内层引号处被截断** ⇒
+站点 `player.js` 拿 `getAttribute('data-config')` 只得 `{`、`JSON.parse` 抛 ⇒ **播放器初始化失败**
+（用户看到的「页面未加载播放器」）。影响面**不止这只容器**：凡「属性值自带引号」的节点都会中招。
+
+修（`packages/core/src/selector/analyze.ts`）：收尾解码分岔 —— **结果是 HTML 标记**
+（`<tag` / `</tag` / `<!--`）⇒ **原样返回**（HTML 是交给 WebView/iframe 的，浏览器**自己会解实体**，
+提前解只会把结构当文本破坏）；其余（标题/简介/URL/数值）仍按 Legado `unescapeHtml4` 语义解码。
+锁 4 条（`analyze-entities-html-445.test.ts`）：真站形态 `<js>`+带引号属性不解码 / 整段标记不解码 /
+纯文本仍解码（51漫画 `&lrm;` 那条不许回退）/ URL 里的 `&amp;` 仍解开。
+
+### 连带：`media` 从「有」变「无」（同一批修掉）
+
+源补了 `<script src="…/hls.min.js">` **在正文前面**之后，`data-config` 也变成正确转义的实体形态 ——
+`collectMediaCandidates` 的②号判据 `MEDIA_KEY_RE` **要求引号作定界符** ⇒ 一条候选都提不到
+⇒ `media = null`（嗅探少了章级直链）。两处修（`packages/core/src/content/media-extract.ts`）：
+1. **扫描副本实体归一**（只在本函数内，不改下游 HTML）：`&amp;` → `&` → `&quot;` → `"` → `&#39;` → `'`；
+2. `mediaFromRaw` 的「主候选不合规 ⇒ **整条放弃**」改成「**把坏候选剔掉再看**」（判据逐字未动）——
+   脚本混在正文前面时仍能落到真正的媒体上。锁 3 条。
+
+### 播放器为什么之前不渲染 —— 三层隔离验证（非敏感，不涉图片）
+
+为避开内容审核，我**不用浏览器打开该源文章页**（含图片），而是生成三个**中立页**（只有播放器容器 +
+那 4 个 `<script src>`，无图无露骨文案）逐层隔离：
+| 隔离层 | 结果 |
+|---|---|
+| 纯静态页（无壳层） | ✅ `.dplayer-video-wrap`=1、`video`=1、`DPlayer`/`Hls` 均 function、无报错 |
+| 经 `buildHtmlDoc`（含 NET/RES/LIVE 等全部桥） | ✅ 同上，`base` = 文章地址 |
+| **沙箱 `sandbox=allow-scripts…` 的 srcdoc iframe**（＝阅读页同款） | ✅ 同上，内部探针 `errs: []` |
+⇒ 壳层与沙箱**都没问题**；差的只是那一步被解坏的 `data-config`（`#445`）。
+引擎新 bundle 重打 + 重启后复测：`data-config` 已含 `&quot;`、`media` 恢复为该 m3u8（query 里 `&` 已是裸字符）。
+
+### 责任划分（用户 2026-10-14 拍板）
+
+引擎侧问题/缺陷/源规则解析问题 = **我们负责**（本轮 `#445` 与 `media` 两处即属此类）；
+缺 `player.js` 这类**源侧**补齐的，**先告知用户**再动（本轮仅告知，未改源）。
+
+## 基线（第五十六批后）
+
+core **714**（+7 锁）· engine-rss 119 · apps/server 126 · apps/web 503 · facade 78 ·
+engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误。改 **core** ⇒ **已重打 server bundle，
+需重启 3000**（web dist 无改动，无需重打）。
