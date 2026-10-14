@@ -67,7 +67,7 @@
 
 | 编号 | 任务 | 状态 |
 |-|-|-|
-| **`#399`~`#452`**（第三十八~六十二批） | RSS 阅读模式/启动页 · 18AV 登录与过闸 · 七猫 SPA · 按源 TLS · 嗅探并行/91视频 · 代理字符集 · 千白羽 4 按钮 · **同站页面交源规则**（`#448`）· **`shouldOverrideUrlLoading` + 受控 `ajaxAwait`**（`#449`）· **与 Legado 对齐**（`#450`~`#452`） | ✅ 详见 done-index **§AF/§AM/§AN/§AO~§AT** · [logs-14](logs/agent-changelog-2026-10-14.md) | `#398` |
+| **`#399`~`#452`**（第三十八~六十二批） | RSS 阅读模式/启动页 · 18AV 登录与过闸 · 七猫 SPA · 按源 TLS · 嗅探并行/91视频 · 代理字符集 · 千白羽 4 按钮 · 同站页面交源规则（`#448`）· **`shouldOverrideUrlLoading` + 受控 `ajaxAwait`**（`#449`）· **与 Legado 对齐**（`#450`~`#452`） | ✅ 详见 done-index **§AF/§AM/§AN/§AO~§AT** · [logs-14](logs/agent-changelog-2026-10-14.md) | `#398` |
 | **`#453`~`#458`**（第六十三~六十五批 · `D13` = **A+B**） | ① 服务端 `browser-session.ts`（CDP 常驻 + `src:<id>` 隔离 + TTL 5min）· `browser-login` 薄封装 · `renderer` 加 **L3:常驻** · 契约 `sourceId`（`makeContext` **唯一注入点**）；② 桌面 `WebContentsView` 常驻池 + 内嵌导航 IPC；③ 前端 `embedded-webview` + `InAppBrowser` view 模式；④ **`#456` 内嵌 view cookie 回传**（partition → `/login/cookies` 收口 + 对话框「应用内登录」）；⑤ **`#457` 源仓库导入回归**：文档补丁先过 `looksLikeHtmlDocument`；⑥ **`#458`** 发现页切分类超时 = 桌面桥**同键并发打断**+**抢 pinned view** ⇒ 同键串行 + 不抢可见 view；发布包去掉内置源（**只做浏览辅助平台**）。**回落全保留** | [logs-3](logs/agent-changelog-2026-10-14-3.md) · [logs-4](logs/agent-changelog-2026-10-14-4.md) | `#452` |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
