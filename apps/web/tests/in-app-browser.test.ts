@@ -117,6 +117,35 @@ test('#453 内嵌真浏览器：能力探测单一出口 + 组件占位/事件/d
 });
 
 /**
+ * `#456` **内嵌浏览器的 cookie 回传（harvest 通道）**的接线锁。
+ *
+ * 锁的是「谁读、谁判、谁落盘」三层不串位：
+ *  · 主进程只读它自己的 partition（`webviewCookies`）；
+ *  · 渲染进程负责「读出来 + POST 给服务端」，**不重写任何域过滤判据**；
+ *  · 服务端是唯一收口（`/api/sources/:id/login/cookies`，复用 `pickLoginCookies`）。
+ */
+test('#456 内嵌浏览器 cookie 回传：读 partition → 服务端唯一收口（不许重写域判据）', () => {
+  const UTIL = read('src/utils/embedded-webview.ts');
+  assert.match(UTIL, /webviewCookies\(o\)/, '必须只经 preload 的只读出口读 cookie');
+  assert.match(UTIL, /\/api\/sources\/\$\{encodeURIComponent\(id\)\}\/login\/cookies/, '回传必须走服务端唯一收口端点');
+  assert.match(UTIL, /export async function embeddedHarvest\(/, '回传逻辑必须收在这一个函数里');
+  assert.doesNotMatch(UTIL, /hostMatches|endsWith\(`\.\$\{/, '域过滤不许在前端重写（服务端 pickLoginCookies 是唯一实现）');
+
+  // 登录对话框：「应用内登录」入口 + 「完成并保存」先试内嵌通道、再回落服务端窗口
+  assert.match(DIALOG, /import \{ embeddedAvailable, embeddedHarvest \}/, '对话框必须走唯一出口');
+  assert.match(DIALOG, /const inAppAvail = computed\(\(\) => embeddedAvailable\(\)/, '入口只在桌面端（有真 view）出现');
+  assert.match(DIALOG, /应用内登录（真浏览器）/, '必须有「应用内登录」入口（就地过验证码）');
+  assert.match(DIALOG, /const emb = await embeddedHarvest\(props\.sourceId\)/, '「完成并保存」必须先试内嵌通道');
+  assert.match(DIALOG, /\/api\/sources\/\$\{props\.sourceId\}\/login\/harvest/, '内嵌里没 cookie 时必须回落既有服务端 harvest');
+
+  // 服务端：唯一收口端点 + 复用既有域过滤/合并
+  const SRV = read('../../apps/server/src/index.ts');
+  assert.match(SRV, /'\/api\/sources\/:id\/login\/cookies'/, '服务端必须有收口端点');
+  assert.match(SRV, /const \{ picked \} = pickLoginCookies\(all, hosts\)/, '域过滤必须复用既有实现');
+  assert.match(SRV, /hub\.mergeSourceCookies\(req\.params\.id, map\)/, '合并必须复用既有实现（cookie 存储唯一一份）');
+});
+
+/**
  * `#392` **实测挖出的真缺陷**：唤起导入的处理器与对话框原来住在 `ReaderOverlay` 里，
  * 而它的模板根节点是 `<div class="se-mask" v-if="r.open">` —— 阅读页**没打开**时整棵子树
  * 都不渲染 ⇒ 在**登录界面**的内置浏览器里点「导入书源」什么都不会发生

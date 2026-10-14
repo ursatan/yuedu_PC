@@ -97,6 +97,8 @@ import {
   createWorkerSandboxPool,
   createFileKeyValueStore,
   harvestHosts,
+  // `#456` 内嵌真浏览器回传 cookie 的域过滤（与登录窗 harvest 用同一份，别重写）
+  pickLoginCookies,
   openUserStore,
   createBlobStore,
   emptyShelfBook,
@@ -2398,6 +2400,75 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id/login/window', async (r
   await closeLoginWindow(req.params.id);
   return { id: req.params.id, closed: true };
 });
+
+/**
+ * `#456` **内嵌真浏览器回传 Cookie**（PC 端「应用内登录」的收口）。
+ *
+ * 为什么必须单开一条：桌面端内嵌 view 的 cookie 在 Electron 的 `persist:src-<id>` partition 里，
+ * 而服务端的登录窗 cookie 在**另一只 Chromium 进程**的 profile 里 —— `readCookiesViaCdp` 读不到
+ * 桌面端那份，只能由**客户端读出来送过来**。
+ * 与 `/login/harvest` 的差别只有「cookie 从哪来」这一步：域过滤（`pickLoginCookies` 双向后缀匹配）、
+ * 合并（`hub.mergeSourceCookies`）、落盘（`COOKIES_FILE`）**全部复用同一套**，不新写判据。
+ */
+app.post<{ Params: { id: string }; Body: { cookies?: Array<{ name?: string; value?: string; domain?: string; path?: string }>; hosts?: string[] } }>(
+  '/api/sources/:id/login/cookies',
+  async (req, reply) => {
+    const s = hub.sources.get(req.params.id);
+    if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+    const raw = s.raw as Record<string, unknown>;
+    const plan = classifyLoginUrl(raw['loginUrl'], raw['loginUi']);
+    const siteRoot = String(raw['bookSourceUrl'] ?? '').split('#')[0] ?? '';
+    const loginUrl = plan.url || siteRoot;
+    const hosts = req.body?.hosts?.length
+      ? req.body.hosts.map((h) => String(h).trim().toLowerCase()).filter(Boolean)
+      : harvestHosts([loginUrl, String(raw['bookSourceUrl'] ?? '')]);
+    const all = (req.body?.cookies ?? [])
+      .map((c) => ({
+        name: String(c?.name ?? '').trim(),
+        value: String(c?.value ?? ''),
+        domain: String(c?.domain ?? ''),
+        path: String(c?.path ?? '/'),
+      }))
+      .filter((c) => c.name);
+    if (!all.length) {
+      return reply.code(400).send({ ok: false, error: 'NO_COOKIES', message: '没有收到任何 Cookie（内嵌浏览器里可能还没完成登录）' });
+    }
+    /**
+     * ★ 实测踩到的坑（2026-10-14 首次真机验证就中招）：`pickLoginCookies` 的 `hostMatches` 在
+     * **候选为空**时按「全要」处理（那是给「调用方明确要全部」留的口子）。本端点**不能**沿用这个退化：
+     * 候选空 = 推导不出该源的域名（源 `bookSourceUrl` 是 `<js>` 这类）⇒ 一旦按「全要」，
+     * 会把浏览器里**任意站点**的 cookie（广告/统计域的）写进该源并与源站请求一起发出去。
+     * 所以这里显式拒绝：要么由客户端给 `hosts`，要么把源填对域名。
+     */
+    if (!hosts.length) {
+      return reply.code(400).send({
+        ok: false,
+        error: 'NO_HOSTS',
+        message: '推不出该源的域名（登录页与源站地址都取不到 host）——请在请求里显式给 hosts，或先把源的站地址填对',
+      });
+    }
+    const { picked } = pickLoginCookies(all, hosts);
+    const map: Record<string, string> = {};
+    for (const c of picked) map[c.name] = c.value;
+    if (Object.keys(map).length) hub.mergeSourceCookies(req.params.id, map);
+    try {
+      fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+    } catch {
+      /* 落盘失败不影响内存态 */
+    }
+    const cookie = hub.getSourceCookies(req.params.id);
+    return {
+      ok: Object.keys(map).length > 0,
+      count: Object.keys(map).length,
+      picked: picked.map((c) => `${c.name}@${c.domain}`),
+      hosts,
+      total: all.length,
+      from: 'embedded',
+      cookie,
+      ...(Object.keys(map).length ? {} : { message: '内嵌浏览器里的 Cookie 都不匹配该源域名——确认已在页面里登录成功' }),
+    };
+  },
+);
 
 /** 清除该源的浏览器登录数据（删 profile 目录；下次需重新登录） */
 app.delete<{ Params: { id: string } }>('/api/sources/:id/login/browser-data', async (req) => {

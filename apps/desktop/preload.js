@@ -86,6 +86,12 @@ contextBridge.exposeInMainWorld('yuedu', {
   /** 关掉某会话的 view（partition 保留，登录态不丢） */
   webviewClose: (opts) => ipcRenderer.invoke('yuedu:webview-close', opts),
   /**
+   * `#456` **只读**该会话 partition 里的 cookie（`[{name,value,domain,path}]`）。
+   * 桌面端内嵌 view 的 cookie 与服务端 CDP 浏览器**是两个进程**，服务端 harvest 读不到这边
+   * ⇒ 回传由渲染进程做（读出来后 POST `/api/sources/:id/login/cookies`）。
+   */
+  webviewCookies: (opts) => ipcRenderer.invoke('yuedu:webview-cookies', opts),
+  /**
    * 页内事件（**只报不判**）：`{key, type:'navigate'|'open'|'navigated'|'title', url?, disposition?}`。
    * 主进程在 `will-navigate` / 新窗口一律先拦下 —— 同站判据由渲染进程用 `source-site.ts` 的
    * `sameSite()` 回判（同一判据全仓只有一份），判同站再 `webviewNav` 放行。

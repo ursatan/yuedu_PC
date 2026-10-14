@@ -53,6 +53,14 @@ export interface WebviewResult {
   error?: string;
 }
 
+/** 一条 cookie（Electron `session.cookies.get()` 的子集，够服务端 `pickLoginCookies` 用） */
+export interface WebviewCookie {
+  name: string;
+  value: string;
+  domain?: string;
+  path?: string;
+}
+
 /** preload.js 暴露的那几个方法（**唯一事实来源是 `apps/desktop/preload.js`**，改了要同步） */
 interface WebviewBridge {
   webviewOpen(o: { key?: string; sourceId?: string; url: string; bounds?: WebviewBounds }): Promise<WebviewResult>;
@@ -62,6 +70,8 @@ interface WebviewBridge {
   webviewExec(o: { key?: string; sourceId?: string; js: string }): Promise<WebviewResult>;
   webviewStatus(o: { key?: string; sourceId?: string }): Promise<WebviewResult>;
   webviewClose(o: { key?: string; sourceId?: string }): Promise<WebviewResult>;
+  /** `#456` 只读该会话 partition 里的 cookie（桌面端独有；回传服务端由本文件负责） */
+  webviewCookies(o: { key?: string; sourceId?: string }): Promise<WebviewResult & { cookies?: WebviewCookie[] }>;
   onWebviewEvent(cb: (ev: WebviewEvent) => void): () => void;
 }
 
@@ -112,4 +122,67 @@ export const embeddedClose = (o: { sourceId?: string }): Promise<WebviewResult> 
 /** 订阅页内事件（返回退订函数）；浏览器里恒返回一个空退订 */
 export function onEmbeddedEvent(cb: (ev: WebviewEvent) => void): () => void {
   return bridge()?.onWebviewEvent(cb) ?? (() => undefined);
+}
+
+/* ------------------------------------------------------------------ *
+ * `#456` 内嵌 view 的 Cookie → 回传服务端（**harvest 通道**）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 只读该会话 partition 的 cookie（桌面端独有）。
+ * 浏览器里 / 老桌面端 ⇒ `{ ok:false, error:'NOT_SUPPORTED' }`。
+ */
+export const embeddedCookies = (o: { sourceId?: string }): Promise<WebviewResult & { cookies?: WebviewCookie[] }> =>
+  bridge()?.webviewCookies(o) ?? Promise.resolve({ ok: false, error: 'NOT_SUPPORTED' });
+
+export interface HarvestResult {
+  ok: boolean;
+  /** 真正写进源 CookieStore 的条数 */
+  count?: number;
+  /** 被筛掉的域名（诊断用） */
+  total?: number;
+  picked?: string[];
+  error?: string;
+  message?: string;
+}
+
+/**
+ * **PC 端内嵌浏览器 → 服务端 CookieStore** 的唯一通道。
+ *
+ * 为什么必须显式搬一次：桌面端内嵌 view 的 cookie 在 Electron 的 `persist:src-<id>` partition 里，
+ * 服务端的登录窗 cookie 在**另一只 Chromium 进程**的 profile 里 —— 服务端的 `/login/harvest`
+ * 读的是后者，对桌面端这份**看不见**。所以这里「读出 partition → POST 给服务端」，
+ * 域过滤 / 同名去重 / 合并 / 落盘全部在服务端（`pickLoginCookies` + `mergeSourceCookies` + `COOKIES_FILE`），
+ * **本文件不重写任何判据**。
+ *
+ * @param hosts 可选：覆写候选域名（默认由服务端按登录页 + 源站推算，与登录窗 harvest 同一条式子）
+ */
+export async function embeddedHarvest(sourceId: string, hosts: string[] = []): Promise<HarvestResult> {
+  const id = String(sourceId ?? '').trim();
+  if (!id) return { ok: false, error: 'NO_SOURCE' };
+  const read = await embeddedCookies({ sourceId: id });
+  if (!read.ok) return { ok: false, error: read.error ?? 'READ_FAILED' };
+  const cookies = (read.cookies ?? []).filter((c) => c?.name);
+  if (!cookies.length) {
+    return { ok: false, error: 'NO_COOKIES', message: '内嵌浏览器里还没有 Cookie——先在页面里完成登录/验证' };
+  }
+  try {
+    // 同源相对路径：界面本身就是由这台服务提供的（桌面端与浏览器端都一样）
+    const res = await fetch(`/api/sources/${encodeURIComponent(id)}/login/cookies`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cookies, ...(hosts.length ? { hosts } : {}) }),
+    });
+    const j = (await res.json().catch(() => null)) as (HarvestResult & { count?: number }) | null;
+    if (!res.ok || !j) return { ok: false, error: `HTTP_${res.status}`, message: j?.message };
+    return {
+      ok: j.ok === true,
+      ...(typeof j.count === 'number' ? { count: j.count } : {}),
+      ...(typeof j.total === 'number' ? { total: j.total } : {}),
+      ...(j.picked ? { picked: j.picked } : {}),
+      ...(j.message ? { message: j.message } : {}),
+    };
+  } catch (e) {
+    return { ok: false, error: 'NETWORK', message: e instanceof Error ? e.message : String(e) };
+  }
 }

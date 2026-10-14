@@ -59,64 +59,76 @@ jsoup 的 `text()` **不包含它** ⇒ **`script@text` 在 Legado 恒为空** �
 **验证**：core **717**（+3）· engine-legado **236** · `tsc --noEmit` 零错误；已重打 server bundle 并重启 3000（mode=bat）。
 **未做**：无源侧改动（全在内核）；`@text`↔`@html` 差异**不给两端做统一**（`@html` 即通用写法）。
 
-## 第六十三批（`#453`~`#455`）· `D13` = **A+B** 真浏览器常驻会话
+## 第六十三批（`#453`~`#456`）· `D13` = **A+B** 真浏览器常驻会话
 
 > 用户拍板（原话）：「**D13 选 A+B**」。硬要求：**保留现有 web 与 PC 实现**；不改任何源文件（内核侧兼容）。
 > 三个诉求：① cookie 升级为**会话级**；② 人机验证 / 验证码能在应用内**就地过关**；③ 千白羽式「启动页 → 内容页 → 返回 + 各页脚本加载」走真实浏览器原生能力。
-> 两个范围点（计划里已定）：web 端 screencast **不做**（可选增量）；内容页渲染**要**带该源浏览器会话。
+> 两个范围点已定：web 端 screencast **不做**（可选增量）；内容页渲染**要**带该源浏览器会话。
 
 **(A) 服务端常驻会话（`#453`）**
-· 新 `apps/server/src/browser-session.ts`：把 `browser-login` 里的 `CdpClient`（**加事件订阅** `subscribe(method,cb)`，
-  `sourceRegex` 子资源拦截必须靠它）/ `cdpAlive` / `waitForDevToolsPort` / `readActivePort` / `prepareProfile` /
-  `spawnBrowser` / `pickPageTarget` / `closeBlankTabs` / `readCookiesViaCdp` / `killSession` 整体迁出，并新增
-  `acquire(key,{headless,url,cookies,pinned})` / `getSession` / `openTemp` / `release` / `idleReap(TTL 5min)` /
-  `render(url,{js,sourceRegex,delayMs,sourceId})`（**同键串行**复用同一 page target）。
-· 会话键 `sessionKeyOf(sourceId)` = **`'src:' + sourceId`**（匿名 `'anon'`）；`profileDirForKey('src:<id>')` 仍落到
-  `<id>` 目录 ⇒ **与既有磁盘 profile 兼容（老用户不用重登）**。`pinned`（登录窗）不参与 TTL 回收与退出钩子
-  —— 用户可能正在里头做验证（沿用既有纪律）。
-· `browser-login.ts` 改为它的**薄封装**（`acquire` + `pinned:true`），登录专属语义原样保留：
-  `Target.createTarget({url})` 开页 / page 会话读 cookie / **harvest 不关窗** / 关窗保留 profile。
-  `login-window.test.ts` 单跑与整跑**均绿**（11 条真机断言未动）。
-· `renderer.ts`：加 **L3:常驻** 分支（`req.sourceId` 存在就走该源会话；无会话 **立即返回 `''`** ⇒ 无副作用回落
-  playwright ⇒ L2 ⇒ L1），`layer()` 增 `L3:常驻(n)`；L4 桌面桥的 `/render` 查询串**加可选 `sourceId`**（形态不变）。
-· 契约（**唯一注入点**）：`WebRendererHook` / `RenderRequest` 加**可选** `sourceId?`；`hub.ts` 的
-  `makeContext` 那一行包一层 `(url, opts) => webRenderer(url, {...opts, sourceId})` ⇒ 三引擎 / worker 池
-  **一行不改**，聚合/换源各 ctx 自动带上正确 sourceId。
-· 路由：`POST /api/sessions/render`（web/纯服务端按源取页）+ `GET|DELETE /api/sessions/:key`（状态/关闭）。
-· 回归锁：新 `__tests__/browser-session.test.ts` 3 条（键归一 / `src:<id>`→同一 profile / 目录白名单）。
+· 新 `apps/server/src/browser-session.ts`：把 `browser-login` 的底层（`CdpClient`（**加事件订阅** —— `sourceRegex`
+  拦截靠它）/ `cdpAlive` / `DevToolsActivePort` 接管 / `prepareProfile` / `spawnBrowser` / `killSession` 等）整体迁出，
+  新增 `acquire` / `getSession` / `openTemp` / `release` / `idleReap(TTL 5min)` / `render`（**同键串行**）。
+· 会话键 = **`'src:' + sourceId`**（匿名 `'anon'`）；`profileDirForKey('src:<id>')` 仍落 `<id>` 目录 ⇒ **与既有磁盘
+  profile 兼容（老用户不用重登）**。`pinned`（登录窗）不参与 TTL 回收与退出钩子（用户可能正在里头做验证）。
+· `browser-login.ts` 改为**薄封装**（`acquire` + `pinned:true`），登录专属语义原样保留（`createTarget({url})` 开页 /
+  page 会话读 cookie / **harvest 不关窗** / 关窗保留 profile）；`login-window.test.ts` 单跑与整跑**均绿**。
+· `renderer.ts`：加 **L3:常驻**（有会话走它；无会话**立即返回 `''`** ⇒ 无副作用回落）；`layer()` 增 `L3:常驻(n)`；
+  L4 桌面桥查询串加可选 `sourceId`。
+· 契约（**唯一注入点**）：`WebRendererHook` / `RenderRequest` 加**可选** `sourceId?`，`hub.makeContext` 包一层
+  `(url, opts) => webRenderer(url, {...opts, sourceId})` ⇒ 三引擎 / worker **一行不改**。
+· 路由：`POST /api/sessions/render` + `GET|DELETE /api/sessions/:key`；回归锁：新 `browser-session.test.ts` 3 条。
 
 **(B) 桌面 `WebContentsView` 常驻池（`#454`）**
-· 新 `apps/desktop/lib-webview-pool.js`（**纯逻辑、不 require electron**）：`normalizeKey(key,sourceId)`、
-  `partitionFor`（`src:abc` ⇒ `persist:src_abc`）、`clampBounds`（越界夹回容器）、`WebViewPool`
-  （TTL + LRU + **pinned 不回收**，`evictPlan` 只给计划不销毁 ⇒ 可单测）。
-· `main.js`：渲染桥从「每次现起现停一只隐藏 BrowserWindow」改为**按会话键复用 `WebContentsView`**
-  （挂在隐藏 host 窗口上，取 `outerHTML` 的契约不变）；新增内嵌浏览 IPC
-  `webview-open/attach/detach/nav/exec/status/close` + 事件 `yuedu:webview-ev`；
-  `will-navigate` / `setWindowOpenHandler` **只 `preventDefault()` + 上报，绝不自行判同站**
-  （同站判据全仓只有前端 `source-site.ts` 一份）；主窗口 `closed` ⇒ 销毁全部挂在它上面的 view（不留孤儿）。
-  **回落**：`WebContentsView` 不存在（Electron < 30）或无会话键 ⇒ 走原来那只一次性隐藏窗口。
+· 新 `apps/desktop/lib-webview-pool.js`（**纯逻辑，不 require electron**）：`normalizeKey` / `partitionFor`
+  （`src:abc` ⇒ `persist:src_abc`）/ `clampBounds` / `WebViewPool`（TTL + LRU + **pinned 不回收**，只给回收计划）。
+· `main.js`：渲染桥改为**按会话键复用 `WebContentsView`**（挂隐藏 host 窗口，取 `outerHTML` 契约不变）；新增内嵌浏览
+  IPC `webview-open/attach/detach/nav/exec/status/close` + 事件 `yuedu:webview-ev`；`will-navigate` /
+  `setWindowOpenHandler` **只 preventDefault + 上报，不自行判同站**；主窗口 `closed` ⇒ 销毁其上的 view。
+  **回落**：Electron < 30 / 无会话键 ⇒ 原一次性隐藏窗口。
 · `preload.js`：白名单补 7 个方法 + `onWebviewEvent`（`contextIsolation`/`nodeIntegration` 边界不动）。
-· 回归锁：新 `tests/webview-pool.test.mjs` 7 条 + `tests/main-smoke.test.mjs` 补 `WebContentsView`/`contentView`
-  桩与 1 条「开 → 挂 → 导航 → 状态 → 关」的**主进程侧接线**用例（含 bounds 夹取断言）。
+· 回归锁：新 `tests/webview-pool.test.mjs` 7 条 + `main-smoke.test.mjs` 补 `WebContentsView`/`contentView` 桩与
+  1 条「开 → 挂 → 导航 → 状态 → 关」的主进程侧接线用例（含 bounds 夹取断言）。
 
 **(C) 前端接入 + 回落（`#455`）**
-· 新 `apps/web/src/utils/embedded-webview.ts`：能力探测 `webviewAvailable()`（= `window.yuedu.webviewOpen` 在不在）
-  + 全部 IPC 封装 + 事件订阅；**不 import 任何 Electron API**（浏览器里恒「不可用」）。
-· `InAppBrowser.vue` 加 **view 模式**：占位元素量 bounds（`getBoundingClientRect` + ResizeObserver）⇒ 挂真 view；
-  前进/后退/刷新走**浏览器原生历史**；页内事件里 `legado:`/`yuedu:` 深链交 `dispatchSchemeImport`（保住
-  「页面里点导入书源就生效」），其余 http(s) **放行**（它本来就是浏览器）；卸载只 `detach`（**不销毁**，TTL 内重开同一页面）。
+· 新 `apps/web/src/utils/embedded-webview.ts`：能力探测 + 全部 IPC 封装 + 事件订阅；**不 import Electron API**。
+· `InAppBrowser.vue` 加 **view 模式**：占位量 bounds（`getBoundingClientRect` + ResizeObserver）⇒ 挂真 view；
+  前进/后退/刷新走**原生历史**；`legado:`/`yuedu:` 深链交 `dispatchSchemeImport`（保住「页面里点导入书源就生效」），
+  其余 http(s) **放行**；卸载只 `detach`（**不销毁**）。
   **回落**：`src` / `srcdoc` 两份 iframe 原样保留（sandbox 规格一字未改）。
 · 调用点带 `source-id`：`DiscoverView` 启动页外链、`SourceLoginDialog` 的内置浏览器（⇒ 与源登录共用同一 partition）。
-· 取页：`utils/web-doc.ts` 的 `fetchWebDoc` 在**有该源会话**时先试 `POST /api/sessions/render`
-  （真浏览器取页：登录态 / cookie / TLS 指纹都在里面），失败 / 无会话回落既有 `/api/proxy`。
-  ★ 这里**没有**把整页塞进 `WebContentsView`：本会话的显示全靠 `buildHtmlDoc` 壳（正文工具 / 导航桥 /
-  懒加载修正 / 源规则排版），塞进去会把这些全丢掉（`stores/reader.ts:openWeb` 处有同款注释）。
-· 回归锁：`tests/in-app-browser.test.ts` 既有的 sandbox 锁**改认 `v-else-if`**（结构合法变化）+ 新增 1 条 `#453` 接线锁。
+· 取页：`fetchWebDoc` 在**有该源会话**时先试 `POST /api/sessions/render`（登录态/cookie/TLS 指纹都在真浏览器里），
+  失败或无会话回落既有 `/api/proxy`。★ **没有**把整页塞进 `WebContentsView`：本会话显示靠 `buildHtmlDoc` 壳
+  （正文工具/导航桥/懒加载/源规则排版），塞进去会全丢。
+· 回归锁：`tests/in-app-browser.test.ts` 的 sandbox 锁改认 `v-else-if` + 新增 1 条 `#453` 接线锁。
 
 **验证**：core **717** · engine-rss **119** · engine-legado **236** · engine-maccms **40** · facade **78** ·
-server **129**（+3）· web **514**（+1）· desktop **45**（+8）· 六个包 `tsc --noEmit` / `vue-tsc` 零错误 ·
+server **129**（+3）· web **514**（+1）· desktop **45**（+8）· 六个包 `tsc` / `vue-tsc` 零错误 ·
 `node scripts/docs-size.mjs` 超标 **0**。
 **未做（明说）**：web 端「应用内过关」的 CDP `Page.startScreencast` 帧方案**不进本期基线**；
-内嵌 view 的 cookie **回传服务端**（`startBrowserAwait` 型源在 PC 上就地登录后 harvest）留待后续；
 `shouldOverrideUrlLoading` 的字段能力位**未变**（仍 UNSUPPORTED，同站判据兜底）。
-**真机清单（未跑，留给你）**：① 需验证码的源：应用内 view 打开登录页就地过关；② PC：应用内打开目标页 → 点进内容页 → 返回，各页脚本生效；③ 千白羽「启动页 → 内容页 → 返回」；④ web（纯浏览器）同流程确认 iframe 回落可用；⑤ `java.webView` 类源列表仍出数据。
+（内嵌 view 的 cookie 回传已随 `#456` 补上，见下节 (D)。）
+**真机清单（未跑，留给你）**：① 需验证码的源：应用内 view 就地过关；② PC：应用内打开目标页 → 点进内容页 → 返回，各页脚本生效；③ 千白羽「启动页 → 内容页 → 返回」；④ web 端确认 iframe 回落可用；⑤ `java.webView` 类源列表仍出数据。
+
+**(D) `#456` 内嵌 view 的 cookie 回传（harvest 通道）—— 用户 2026-10-14 追加要求**
+
+· **为什么必须显式搬一次**：内嵌 view 的 cookie 在 Electron 的 `persist:src-<id>` partition 里，服务端登录窗的 cookie
+  在**另一只 Chromium 进程**的 profile 里 ⇒ `/login/harvest`（CDP）**看不见**桌面端这份 ⇒ 不搬则「登录完引擎仍是未登录态」。
+· **主进程**：新 IPC `yuedu:webview-cookies`（**只读** `session.fromPartition(partitionFor(key)).cookies.get({})`）
+  —— 桌面外壳只负责「读它自己拥有的 partition」，网络与业务判据不在这里重写。
+· **渲染进程**：`utils/embedded-webview.ts` 加 `embeddedCookies()` + `embeddedHarvest(sourceId, hosts?)`
+  （读 partition → `POST /api/sources/:id/login/cookies`）；**域过滤/去重/合并/落盘全在服务端**。
+· **服务端**：新 `POST /api/sources/:id/login/cookies`（收 cookie → `pickLoginCookies`（双向后缀匹配，与登录窗
+  同一份）→ `hub.mergeSourceCookies` → 落 `COOKIES_FILE`）；与 `/login/harvest` 只差「cookie 从哪来」一步。
+· ★ **首次真机验证就抓到的坑**：`hostMatches` 在**候选为空**时按「全要」处理（那是给「调用方明确要全部」留的口子）
+  ⇒ 该源 `bookSourceUrl` 是 `<js>` 这类推不出 host 时，会把浏览器里**任意站点**的 cookie（广告/统计域）写进源并与
+  源站请求一起发出去（实测中招，已把那条噪声 cookie 从 `data/cookies.json` 清掉）。本端点因此**显式拒绝**
+  （`NO_HOSTS`）：要么客户端给 `hosts`，要么先把源站地址填对 —— 宁可报错也不静默污染。
+· **前端接线**：登录对话框加「**应用内登录（真浏览器）**」入口（仅桌面端有真 view 时显示）⇒ 应用内 view 里就地
+  完成登录/验证码 ⇒ 回来点「✓ 完成并保存 Cookie」；`harvest()` **内嵌通道优先、无内嵌 cookie 自动回落既有
+  服务端窗口通路**（老通路一字未改，web 端行为不变）。
+· **回归锁**：desktop 桩 +1（partition 名 = `persist:src_abc`）；web +1（读/判/落盘三层不串位 + 服务端唯一收口）。
+
+**验证（本轮增量）**：desktop **46**（+1）· web **515**（+1）· server **129** · `tsc` / `vue-tsc` 零错误 ·
+docs-size 超标 **0**。桌面 portable.exe 已重打（80.9MB）。
+⚠️ 打包告警照旧：`extraResources` 的 `book-482` / `cms` 在 `apps/desktop` 下不存在（与本轮无关，但内置源可能因此没进包）。

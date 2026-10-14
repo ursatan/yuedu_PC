@@ -183,7 +183,13 @@ function makeElectronStub(ctx) {
       handle(ch, fn) { handlers.set(ch, fn); },
       on(ch, fn) { push(listeners, 'ipc:' + ch, fn); },
     },
-    session: {},
+    // `#456`：内嵌 view 的 cookie 读口（`session.fromPartition(...).cookies.get({})`）
+    session: {
+      fromPartition(partition) {
+        ctx.partitions.push(partition);
+        return { cookies: { get: async () => ctx.partitionCookies } };
+      },
+    },
     shell: { openExternal() {} },
     Tray: FakeTray,
     Menu: { buildFromTemplate: (template) => ({ items: template, template }) },
@@ -252,6 +258,8 @@ const ctx = {
   repoRoot: path.resolve(import.meta.dirname, '..', '..', '..'),
   windows: [],
   views: [], // `#453` WebContentsView 桩
+  partitions: [], // `#456` session.fromPartition 收到的 partition 名
+  partitionCookies: [{ name: 'sid', value: 'SESSION-42', domain: '.example.com', path: '/' }],
   sends: [],
   balloons: [],
   registerResult: true,
@@ -334,9 +342,10 @@ test('IPC 通道齐备（界面调用前先确认「口子都开着」）', () =
     'yuedu:open-local-book', 'yuedu:file-assoc-set', 'yuedu:auto-launch-set', 'yuedu:toggle-window',
     // `#347` 导入链接协议（注册 + 只读查询）
     'yuedu:protocol-assoc-set', 'yuedu:protocol-assoc-get',
-    // `#453` 内嵌真浏览器（开/挂/收/导航/执行/状态/关）
+    // `#453` 内嵌真浏览器（开/挂/收/导航/执行/状态/关）+ `#456` cookie 读口
     'yuedu:webview-open', 'yuedu:webview-attach', 'yuedu:webview-detach',
     'yuedu:webview-nav', 'yuedu:webview-exec', 'yuedu:webview-status', 'yuedu:webview-close',
+    'yuedu:webview-cookies',
   ];
   for (const ch of need) assert.ok(handlers.has(ch), `缺 IPC handle：${ch}`);
   assert.ok((listeners.get('ipc:yuedu:renderer-ready') || []).length > 0, '缺 yuedu:renderer-ready 的 on 监听');
@@ -397,6 +406,21 @@ test('★ `#453` 内嵌真浏览器：开 → 挂 → 导航 → 状态 → 关�
   assert.equal(view.webContents.closed, true);
   assert.equal((await handlers.get('yuedu:webview-status')(null, { key: 'src:abc' })).exists, false);
   assert.deepEqual(windows[0].contentView.children, [], '关掉后必须从主窗口上摘掉');
+});
+
+/**
+ * `#456` 内嵌浏览器的 cookie 读口。
+ *
+ * 主进程在这里**只做一件事**：读它自己拥有的那个 partition。
+ * 「回传服务端」（POST `/api/sources/:id/login/cookies`）在渲染进程做 —— 因为网络与域过滤判据
+ * 都不该在桌面外壳里重写（`pickLoginCookies` 只有服务端一份）。
+ */
+test('★ `#456` 读内嵌 view 会话的 cookie：partition 名要对得上，且只读不写', async () => {
+  const r = await handlers.get('yuedu:webview-cookies')(null, { sourceId: 'abc' });
+  assert.equal(r.ok, true, `读 cookie 失败：${JSON.stringify(r)}`);
+  assert.equal(r.key, 'src:abc', '键必须与服务端/桌面端同一口径');
+  assert.equal(ctx.partitions.at(-1), 'persist:src_abc', 'partition 必须按会话键推导（每源隔离）');
+  assert.deepEqual(r.cookies, [{ name: 'sid', value: 'SESSION-42', domain: '.example.com', path: '/' }]);
 });
 
 test('★ 双击 txt：argv 里的文件经「渲染进程握手」后真的被送进去（字节原样）', async () => {

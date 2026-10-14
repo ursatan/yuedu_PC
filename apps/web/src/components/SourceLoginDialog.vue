@@ -10,11 +10,13 @@
  *    前端同样引导打开登录页；
  *  · 顶部工具栏等价物：显示登录信息键名 / 清除登录信息（登录信息 + 登录头 + Cookie）。
  */
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { toast } from '../toast';
 import { isLoginRowFull, loginRowStyle } from '../utils/login-layout';
 // toggle 行取值口径（`chars[1]/chars[0]`，不是 'true'/'false'）—— 见 utils/login-toggle.ts
 import { isToggleOn, toggleValueFor } from '../utils/login-toggle';
+// `#456` 内嵌真浏览器：应用内登录 + cookie 回传服务端（harvest 通道）
+import { embeddedAvailable, embeddedHarvest } from '../utils/embedded-webview';
 import InAppBrowser from './InAppBrowser.vue';
 
 const props = defineProps<{ sourceId: string; sourceName?: string; autoWindow?: boolean }>();
@@ -153,6 +155,25 @@ function openInApp(url?: string | null): void {
     return;
   }
   iabUrl.value = u;
+}
+
+/**
+ * `#456` **桌面端「应用内登录」**：用内嵌真浏览器打开登录页 —— 用户在里面就地完成
+ * 登录/验证码（这正是「弹起窗口输入验证码，应用内做不到」的那个缺口）。
+ *
+ * 回传由 `harvest()` 的**内嵌通道**负责（cookie 在 Electron partition 里，服务端读不到，
+ * 见 `utils/embedded-webview.ts` 的 `embeddedHarvest`）。非桌面端 / 老桌面端不显示这个入口。
+ */
+const inAppAvail = computed(() => embeddedAvailable() && !!props.sourceId);
+
+function openInAppLogin(): void {
+  const u = lastUrl.value || plan.value.url || '';
+  if (!u) {
+    toast('该源没有给出可打开的登录地址', 'warn');
+    return;
+  }
+  winMsg.value = '已在内嵌真浏览器里打开登录页：完成登录 / 安全验证后回到这里点「✓ 完成并保存 Cookie」即可回传。';
+  openInApp(u);
 }
 
 /** 内置浏览器里点「本机 ↗」⇒ 换成真浏览器窗口（需要 Cookie 的场景） */
@@ -382,6 +403,25 @@ async function harvest(): Promise<void> {
   winBusy.value = true;
   winMsg.value = '正在读取 Cookie…';
   try {
+    /**
+     * `#456` **内嵌通道优先**：桌面端应用内登录的 cookie 在 Electron 的 `persist:src-<id>`
+     * partition 里，服务端的 `/login/harvest` 读的是**另一只 Chromium 进程** ⇒ 必须先把这边
+     * 的 cookie 送过去（域过滤/合并/落盘都在服务端，见 `embeddedHarvest`）。
+     * 内嵌里没有 cookie（用户走的是服务端登录窗那条路）⇒ 自动回落既有 harvest，行为不变。
+     */
+    if (inAppAvail.value) {
+      const emb = await embeddedHarvest(props.sourceId);
+      if (emb.ok) {
+        harvested.value = emb.count ?? 0;
+        winMsg.value = `✅ 已从内嵌浏览器回传 ${harvested.value} 条 Cookie：${(emb.picked ?? []).slice(0, 6).join('、')}`;
+        toast(`已回传 ${harvested.value} 条 Cookie`, 'ok');
+        emit('changed');
+        void loadPlan();
+        return;
+      }
+      // 「内嵌里还没登录」不算失败（要回落服务端通路）；真失败才说清楚
+      if (emb.error && emb.error !== 'NO_COOKIES' && emb.message) winMsg.value = emb.message;
+    }
     const r = (await (
       await fetch(`/api/sources/${props.sourceId}/login/harvest`, {
         method: 'POST',
@@ -851,7 +891,16 @@ defineExpose({ loadPlan });
             >
               内置浏览器打开
             </button>
-            <button v-if="winOpen" class="btn sm acc" :disabled="winBusy" @click="harvest">✓ 完成并保存 Cookie</button>
+            <!-- `#456` 桌面端「应用内登录」：真浏览器就地过关（验证码不用切窗口），完成后用下面那颗回传 -->
+            <button
+              v-if="inAppAvail && (lastUrl || plan.url)"
+              class="btn sm"
+              title="在应用内用真浏览器打开登录页（就地完成登录/验证码），登录完成后点「✓ 完成并保存 Cookie」回传"
+              @click="openInAppLogin"
+            >
+              应用内登录（真浏览器）
+            </button>
+            <button v-if="winOpen || inAppAvail" class="btn sm acc" :disabled="winBusy" @click="harvest">✓ 完成并保存 Cookie</button>
             <button v-if="winOpen" class="btn sm" :disabled="winBusy" @click="closeWindow(false)">关闭窗口</button>
             <button v-if="!winOpen && hasProfile" class="btn sm" :disabled="winBusy" @click="clearBrowserData">清除浏览器数据</button>
             <span v-if="winOpen" class="tag acc">窗口已打开</span>

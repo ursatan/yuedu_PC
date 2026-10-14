@@ -1370,6 +1370,30 @@ ipcMain.handle('yuedu:webview-close', (_e, payload) => {
   return { ok: true, key: k, closed: destroyView(k) };
 });
 
+/**
+ * `#456` 读内嵌 view 所在 partition 的 cookie（**只读**，不回传服务端）。
+ *
+ * 为什么要单独一条：内嵌 view 的 cookie 在 Electron 的 `persist:src-<id>` partition 里，而服务端
+ * 那只 CDP 浏览器读的**是另一个进程的 profile** —— 服务端的 `harvest` 端点拿不到桌面端这份，
+ * 只能由渲染进程读出来再 `POST /api/sources/:id/login/cookies` 回传（域过滤/合并/落盘都在服务端）。
+ * 所以主进程只负责「读出它自己拥有的 partition」这一件事，网络与业务判据不在这里重写。
+ */
+ipcMain.handle('yuedu:webview-cookies', async (_e, payload) => {
+  if (!VIEW_SUPPORTED || typeof session?.fromPartition !== 'function') return { ok: false, error: 'NOT_SUPPORTED' };
+  const { key, sourceId } = payload || {};
+  const k = webviewKey(key, sourceId);
+  try {
+    const list = await session.fromPartition(viewpoolLib.partitionFor(k)).cookies.get({});
+    return {
+      ok: true,
+      key: k,
+      cookies: list.map((c) => ({ name: c.name, value: c.value, domain: c.domain, path: c.path })),
+    };
+  } catch (e) {
+    return { ok: false, error: msg(e) };
+  }
+});
+
 /* =========================================================================
  * 启动
  * ========================================================================= */

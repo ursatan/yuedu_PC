@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#456`**（`#308`~`#455` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**；`D13` 已落地=**A+B**，见 `#453`~`#455`）。
+> **下一个可用号 = `#457`**（`#308`~`#456` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**；`D13` 已落地=**A+B**，见 `#453`~`#456`）。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -67,9 +67,8 @@
 
 | 编号 | 任务 | 状态 |
 |-|-|-|
-| **`#217`~`#398`**（除已单列者） | 本地书 · webdav · jsoup 仿真 · 嗅探 dock · 源变量 · LIVE 整表/桥 · 页内浏览器 ⇒ **§L~§AL / §AG** | ✅ 原文见 done-index |
-| **`#399`~`#452`**（第三十八~六十二批） | RSS 阅读模式/启动页 · 18AV 登录与过闸 · 七猫 SPA · LOFTER 归零 · `decodeImage` · 按源 TLS · 嗅探并行/91视频 · 滚动桥 · 正文定高自滚 · 入架即缓存 + 继承进度 · 代理字符集 · 内联 `data:image` 解密 · 千白羽 4 按钮 · `java.downloadFile` · **同站页面交源规则**（`#448`）· **`shouldOverrideUrlLoading` + 受控 `ajaxAwait`**（`#449`）· **与 Legado 对齐**（`#450`~`#452`） | ✅ 详见 done-index **§AF/§AM/§AN/§AO~§AT** · [logs-14](logs/agent-changelog-2026-10-14.md) | `#398` |
-| **`#453`~`#455`**（第六十三批 · `D13` = **A+B**） | **真浏览器常驻会话**：① 服务端 `browser-session.ts`（CDP 常驻 + 事件订阅 + 按 `src:<id>` 隔离 + TTL 5min + `render`）· `browser-login` 改薄封装 · `renderer` 加 **L3:常驻** · 契约加可选 `sourceId`（`hub.makeContext` **唯一注入点**）· 新 `/api/sessions/*`；② 桌面 `lib-webview-pool` + `main.js` 按会话键复用 `WebContentsView` + 内嵌导航 IPC（`will-navigate` **只拦不判**）；③ 前端 `embedded-webview` + `InAppBrowser` view 模式 + `fetchWebDoc` 有会话优先真浏览器取页。**回落全保留**（iframe/窗口/`proxy`） | 见 logs | `#452` |
+| **`#399`~`#452`**（第三十八~六十二批） | RSS 阅读模式/启动页 · 18AV 登录与过闸 · 七猫 SPA · LOFTER 归零 · `decodeImage` · 按源 TLS · 嗅探并行/91视频 · 滚动桥 · 正文定高自滚 · 代理字符集 · 内联 `data:image` 解密 · 千白羽 4 按钮 · `java.downloadFile` · **同站页面交源规则**（`#448`）· **`shouldOverrideUrlLoading` + 受控 `ajaxAwait`**（`#449`）· **与 Legado 对齐**（`#450`~`#452`） | ✅ 详见 done-index **§AF/§AM/§AN/§AO~§AT** · [logs-14](logs/agent-changelog-2026-10-14.md) | `#398` |
+| **`#453`~`#456`**（第六十三批 · `D13` = **A+B** 真浏览器常驻会话） | ① 服务端 `browser-session.ts`（CDP 常驻 + 事件订阅 + `src:<id>` 隔离 + TTL 5min）· `browser-login` 薄封装 · `renderer` 加 **L3:常驻** · 契约可选 `sourceId`（`makeContext` **唯一注入点**）· 新 `/api/sessions/*`；② 桌面 `lib-webview-pool` + `main.js` 复用 `WebContentsView` + 内嵌导航 IPC（`will-navigate` 只拦不判）；③ 前端 `embedded-webview` + `InAppBrowser` view 模式 + `fetchWebDoc` 有会话优先真浏览器；④ **`#456` 内嵌 view cookie 回传**（桌面只读 partition → 服务端 `/login/cookies` 收口 + 对话框「应用内登录」）。**回落全保留**（iframe / 一次性窗口 / `/api/proxy`） | 见 logs | `#452` |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
@@ -102,7 +101,7 @@
 
 → **10-14 第六十一/六十二批**（`#450`~`#452`，与 Legado 对齐）：正文跳转 **http/https 默认放行**（源声明才拦）· 封面解密 `result=InputStream`（老安卓 `readAllBytes()` 无效 ⇒ 两端通用 `.decrypt(result)`）· 七猫 `ruleArticles` 明文守卫 · `@text` 在 `<script>` 上恒空（通用写法 `@html`）。详见 [logs-3](logs/agent-changelog-2026-10-14-3.md)。
 
-→ **10-14 第六十三批**（`#453`~`#455`，`D13` = **A+B** 真浏览器常驻会话）：服务端 CDP **常驻会话**（`browser-session.ts` + **L3:常驻** + `sourceId` 契约注入 + `/api/sessions/*`）· 桌面 **`WebContentsView` 常驻池**（渲染桥按会话键复用 + 内嵌导航 IPC + `will-navigate` 只拦不判）· 前端 `embedded-webview` 接入 + `InAppBrowser` view 模式；**web/PC 旧实现全保留**（无 view ⇒ 回落 iframe / 一次性窗口 / `/api/proxy`）。详见 [logs-3 §六十三](logs/agent-changelog-2026-10-14-3.md)。
+→ **10-14 第六十三批**（`#453`~`#456`，`D13` = **A+B**）：服务端 CDP **常驻会话**（`browser-session.ts` + **L3:常驻** + `sourceId` 契约 + `/api/sessions/*`）· 桌面 **`WebContentsView` 常驻池**（按会话键复用 + 内嵌导航 IPC + `will-navigate` 只拦不判）· 前端 `embedded-webview` + `InAppBrowser` view 模式 · **内嵌 view cookie 回传**（`#456`：读 partition → `/login/cookies` 收口 + 对话框「应用内登录」）；**旧实现全保留**。详见 [logs-3 §六十三](logs/agent-changelog-2026-10-14-3.md)。
 
 ---
 
