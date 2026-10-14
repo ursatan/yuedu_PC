@@ -3262,7 +3262,10 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
      */
     if (isRateLimited(res.status, res.headers)) break;
     console.warn(
-      `[proxy] 上游 ${res.status}，换 Referer 重试：${ref || '(无)'} → ${refChain[attemptRef + 1] || '(无)'}（${raw.slice(0, 90)}）`,
+      // `#458`：**把 sid 与阶梯来源一并打出来** —— 用户实测遇到过「换 Referer 重试：A 源站 → B 站」，
+      // 只看两个 Referer 分不清"这是第几档、srcSite 是谁推的"（那次的第一档其实来自该请求的 sid 对应源）。
+      `[proxy] 上游 ${res.status}，换 Referer 重试：${ref || '(无)'} → ${refChain[attemptRef + 1] || '(无)'}` +
+        `（sid=${sid || '(无)'} · srcSite=${srcSite || '(无)'} · 档 ${attemptRef + 1}/${refChain.length}）(${raw.slice(0, 90)})`,
     );
     // `#424`：这一发是流式的错误响应 ⇒ 先丢弃（取消底层流）再重试，别把连接挂住
     if (res.stream) {

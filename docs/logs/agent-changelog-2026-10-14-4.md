@@ -42,3 +42,35 @@
 按用户口径列为待办，不擅自扩大改动。
 **另记待办（用户已提出、等拍板）**：真 view 下的①嗅探（需挂 partition `webRequest` 收流接既有嗅探管线）
 ②规则注入排版的 UI（通道 `webview-exec` 已有）③`openWeb`/启动页是否改「直接 view 显示」。
+
+## 第六十五批（`#458`）· 发现页切分类超时（桌面桥并发/抢 view）+ 发布包不带内置源
+
+**用户报障（原话）**：「RSS源：苹果MCS·影视小说聚合：发现页：切换分类，超时」；
+另问：`[proxy] 上游 403，换 Referer 重试：18av.luoyacheng… → www.susmeat.com` 这两个 Referer 从哪来。
+
+**(A) 桌面桥两处确定性缺陷（`#453` 引入）**
+· **同键并发**：并发闸门是**全局 2**，同一会话键可同时跑两次 `/render` ⇒ 同一只 `WebContentsView` 上
+  后一次 `loadURL` **打断**前一次，而 `did-fail-load` 的 ABORTED(-3) 被按"重定向中"忽略 ⇒ 前一次一直
+  等到 20s 硬超时才回空 —— 用户看到的就是「切分类超时」。修法：**按会话键串行**（`keyChains`；不同键仍并行）。
+· **抢 pinned view**：后台渲染与界面共用同一只 view 时，`attachToHost` 会把它从主窗口摘下再导航 ⇒
+  等于把用户正在看 / 正在登录的页面抢走。修法：`viewPool.peek(k).pinned` 时**另造一次性 view**（只借
+  partition，不借可见的那只），渲染完摘掉 + 关闭。
+· 验证：desktop **46** 全绿（`main-smoke` 的接线用例覆盖池 / 键 / partition 合同）。
+
+**(B) `/api/proxy` 重试日志加自证字段（回答"那两个 Referer 从哪来"）**
+· `refererChain` 是**纯函数**（服务端不存任何"浏览史/上个规则的残留"）：输入只有 `sid→srcSite`、
+  `?r=→explicit`（引用页）、资源自身 origin、源 header 规则里的 Referer；**日志里的第一档 = 该请求 `sid`
+  对应源的站点**。⇒ 要判断"是不是串源"，先看那次请求的 `sid`。
+· 修：日志补 `sid` / `srcSite` / `档 n/m`，下次一眼看出这档是谁推的。
+
+**(C) 发布包不带任何内置源（用户拍板）**
+· 口径：**只提供浏览辅助平台，不提供任何源规则**（PC / web / server 都不带内置书源与 CMS 源）。
+· 动作：删 [package.json](file:///f:/yuedu_PC/apps/desktop/package.json) 的 `extraResources`（`book-482`/`cms`
+  两条 —— 指向 release 下**本就不存在**的目录，正是长期打包告警的来源）。
+· 实测确认：`release/win-unpacked/resources/` 下两者**都不存在**、`apps/desktop/` 下也无残留 ——
+  `prepare-dist.mjs` 的 release 分支本来就「不拷源目录 + 主动删残留」，这次只是把口径写明并消掉告警。
+
+**验证**：desktop **46** · server **131** · `tsc` 零错误 · docs-size 0 超标。
+**待办（用户已拍板，未开工）**：B1 网页型源改真 view 直显（占整个阅读层 + 三步注浆：基础垫片 →
+`ruleContent.webJs`（RSS 再叠源级 `injectJs`）→ `sourceRegex` 交给 B2）· B2 真 view 内嗅探（partition
+`webRequest` 收流 + 既有嗅探管线）。

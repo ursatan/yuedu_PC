@@ -654,13 +654,8 @@ function hookViewEvents(key, view) {
   wc.on('page-title-updated', (_e, title) => reportWebviewEvent({ key, type: 'title', title: String(title || '') }));
 }
 
-function getOrCreateView(key) {
-  const k = webviewKey(key);
-  const cur = webViews.get(k);
-  if (cur && !cur.webContents.isDestroyed()) {
-    viewPool.acquire(k);
-    return cur;
-  }
+/** 造一只新 view（**不带池登记** —— 登记与否由调用方决定） */
+function createView(k) {
   const v = new WebContentsView({
     webPreferences: {
       partition: viewpoolLib.partitionFor(k),
@@ -671,6 +666,17 @@ function getOrCreateView(key) {
   });
   v.webContents.setUserAgent(UA_CHROME);
   hookViewEvents(k, v);
+  return v;
+}
+
+function getOrCreateView(key) {
+  const k = webviewKey(key);
+  const cur = webViews.get(k);
+  if (cur && !cur.webContents.isDestroyed()) {
+    viewPool.acquire(k);
+    return cur;
+  }
+  const v = createView(k);
   webViews.set(k, v);
   viewPool.acquire(k);
   ensureViewReaper();
@@ -731,8 +737,32 @@ const renderQueue = [];
  * 取一页渲染后的 `outerHTML`。
  * `#453`：给了会话键（`sessionKey` / `sourceId`）⇒ 走**常驻 view**（登录态 / cookie 都带得上）；
  * 否则维持既有的一次性隐藏窗口。
+ *
+ * ★ `#458` **同键必须串行**：同一只 view 上并发跑两次 `loadURL`，后一次会**打断**前一次
+ *   （`did-fail-load` 的 ABORTED(-3) 被我们按"重定向中"忽略 ⇒ 前一次一直等到 20s 硬超时才回空）
+ *   —— 用户实测「发现页切换分类超时」正是这个形态；不同键之间仍可并行（各自一只 view）。
  */
+const keyChains = new Map();
+function runForKey(key, job) {
+  const prev = keyChains.get(key) ?? Promise.resolve();
+  const next = prev.then(job, job);
+  keyChains.set(
+    key,
+    next.catch(() => undefined).then(() => {
+      if (keyChains.get(key) === next) keyChains.delete(key);
+    }),
+  );
+  return next;
+}
+
 function renderPage(url, sessionKey) {
+  const key = sessionKey ? viewpoolLib.normalizeKey(sessionKey) : '';
+  const job = () => renderQueued(url, key);
+  return key ? runForKey(key, job) : job();
+}
+
+/** 全局并发闸门（2）+ 单次 20s 硬超时 + 渲染缓冲 1.5s */
+function renderQueued(url, key) {
   return new Promise((resolve) => {
     const run = () => {
       renderActive++;
@@ -750,8 +780,8 @@ function renderPage(url, sessionKey) {
       };
       const timer = setTimeout(() => finish(''), 20000);
       try {
-        cleanup = VIEW_SUPPORTED && sessionKey
-          ? renderPageInView(url, sessionKey, finish)
+        cleanup = VIEW_SUPPORTED && key
+          ? renderPageInView(url, key, finish)
           : renderPageInWindow(url, finish);
       } catch {
         finish('');
@@ -762,9 +792,18 @@ function renderPage(url, sessionKey) {
   });
 }
 
-/** `#453` 路径：常驻 view（partition 隔离 + 同键复用） */
+/**
+ * `#453` 路径：常驻 view（partition 隔离 + 同键复用）。
+ *
+ * ★ `#458` **绝不复用"正给人看"的那只 view**：`attachToHost` 会把 view 从主窗口摘下来再导航 ——
+ *   对 pinned（已挂进主窗口、用户正在看/正在登录）的那只 view 做这件事 = 把用户页面抢走。
+ *   后台渲染只借**同一个 partition**（cookie/登录态照旧），不借可见的那只 view：pinned 时另造一只
+ *   一次性 view，渲染完立刻摘掉+关闭。
+ */
 function renderPageInView(url, sessionKey, done) {
-  const view = getOrCreateView(sessionKey);
+  const k = webviewKey(sessionKey);
+  const pinned = viewPool.peek(k)?.pinned === true;
+  const view = pinned ? createView(k) : getOrCreateView(k);
   const wc = view.webContents;
   attachToHost(view);
   let bufferTimer = null;
@@ -778,10 +817,14 @@ function renderPageInView(url, sessionKey, done) {
   wc.once('did-finish-load', onLoad);
   wc.once('did-fail-load', onFail);
   wc.loadURL(url).catch(() => done(''));
-  // 注意：**只摘监听、不销毁 view** —— 常驻的意义就在这里（下次同源渲染直接复用）
   return () => {
     if (bufferTimer) clearTimeout(bufferTimer);
     try { wc.off('did-finish-load', onLoad); wc.off('did-fail-load', onFail); } catch { /* ignore */ }
+    // 常驻 view **只摘监听、不销毁**（下次同源渲染直接复用）；一次性 view 用完即弃
+    if (pinned) {
+      try { renderHostWin?.contentView?.removeChildView(view); } catch { /* 没挂过 */ }
+      try { wc.close(); } catch { /* ignore */ }
+    }
   };
 }
 

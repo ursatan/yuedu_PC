@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#458`**（`#308`~`#457` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**；`D13` 已落地=**A+B**，见 `#453`~`#456`）。
+> **下一个可用号 = `#459`**（`#308`~`#458` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**；`D13` 已落地=**A+B**，见 `#453`~`#456`）。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -67,8 +67,8 @@
 
 | 编号 | 任务 | 状态 |
 |-|-|-|
-| **`#399`~`#452`**（第三十八~六十二批） | RSS 阅读模式/启动页 · 18AV 登录与过闸 · 七猫 SPA · LOFTER 归零 · 按源 TLS · 嗅探并行/91视频 · 正文定高自滚 · 代理字符集 · 千白羽 4 按钮 · **同站页面交源规则**（`#448`）· **`shouldOverrideUrlLoading` + 受控 `ajaxAwait`**（`#449`）· **与 Legado 对齐**（`#450`~`#452`） | ✅ 详见 done-index **§AF/§AM/§AN/§AO~§AT** · [logs-14](logs/agent-changelog-2026-10-14.md) | `#398` |
-| **`#453`~`#457`**（第六十三/六十四批 · `D13` = **A+B**） | ① 服务端 `browser-session.ts`（CDP 常驻 + `src:<id>` 隔离 + TTL 5min）· `browser-login` 薄封装 · `renderer` 加 **L3:常驻** · 契约 `sourceId`（`makeContext` 唯一注入点）· 新 `/api/sessions/*`；② 桌面 `lib-webview-pool` + `main.js` 复用 `WebContentsView` + 内嵌导航 IPC（只拦不判）；③ 前端 `embedded-webview` + `InAppBrowser` view 模式；④ **`#456` 内嵌 view cookie 回传**（读 partition → `/login/cookies` 收口 + 对话框「应用内登录」）；⑤ **`#457` 源仓库导入回归**：文档补丁先过 `looksLikeHtmlDocument`（纯文本/JSON 不再被 `<base>` 污染）。**回落全保留** | [logs-3](logs/agent-changelog-2026-10-14-3.md) · [logs-4](logs/agent-changelog-2026-10-14-4.md) | `#452` |
+| **`#399`~`#452`**（第三十八~六十二批） | RSS 阅读模式/启动页 · 18AV 登录与过闸 · 七猫 SPA · 按源 TLS · 嗅探并行/91视频 · 代理字符集 · 千白羽 4 按钮 · **同站页面交源规则**（`#448`）· **`shouldOverrideUrlLoading` + 受控 `ajaxAwait`**（`#449`）· **与 Legado 对齐**（`#450`~`#452`） | ✅ 详见 done-index **§AF/§AM/§AN/§AO~§AT** · [logs-14](logs/agent-changelog-2026-10-14.md) | `#398` |
+| **`#453`~`#458`**（第六十三~六十五批 · `D13` = **A+B**） | ① 服务端 `browser-session.ts`（CDP 常驻 + `src:<id>` 隔离 + TTL 5min）· `browser-login` 薄封装 · `renderer` 加 **L3:常驻** · 契约 `sourceId`（`makeContext` **唯一注入点**）；② 桌面 `WebContentsView` 常驻池 + 内嵌导航 IPC；③ 前端 `embedded-webview` + `InAppBrowser` view 模式；④ **`#456` 内嵌 view cookie 回传**（partition → `/login/cookies` 收口 + 对话框「应用内登录」）；⑤ **`#457` 源仓库导入回归**：文档补丁先过 `looksLikeHtmlDocument`；⑥ **`#458`** 发现页切分类超时 = 桌面桥**同键并发打断**+**抢 pinned view** ⇒ 同键串行 + 不抢可见 view；发布包去掉内置源（**只做浏览辅助平台**）。**回落全保留** | [logs-3](logs/agent-changelog-2026-10-14-3.md) · [logs-4](logs/agent-changelog-2026-10-14-4.md) | `#452` |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
@@ -93,15 +93,17 @@
 ## 8. 下一批顺序
 
 → **10-10/12**：`#151`/`#316`/`#385` 结案 · `#399`~`#425` + `D11` 结案 ⇒ done-index **§AF/§AM/§AN/§AO~§AT**（流程见 [handoff-trae](handoff-trae-2026-10-10.md)）。
-→ **10-13 第四十四~五十四批**（`#432`~`#443`）：详见 [logs-10-13](logs/agent-changelog-2026-10-13-2.md) —— LOFTER `deviceid` · 91视频嗅探/全黑 · 滚动桥 · 正文定高自滚 · `decodeImage` 移植/图片密文解密 · 继承进度 · 启动页四修 · 代理字符集 · 内联 `data:image` · 桥认真图。
+→ **10-13 第四十四~五十四批**（`#432`~`#443`）：详见 [logs-10-13](logs/agent-changelog-2026-10-13-2.md)。
 
-→ **10-14 第五十五~六十批**（`#444`~`#449`）：报文按 `e.source` 过滤 · `.json` 一键导入 · 实体收尾 · 千白羽 4 按钮 · 落盘位 `java.downloadFile` · 同站页面交源规则 · 受控 `ajaxAwait` + `shouldOverrideUrlLoading`。详见 [logs-14](logs/agent-changelog-2026-10-14.md) / [logs-14-2](logs/agent-changelog-2026-10-14-2.md)。
+→ **10-14 第五十五~六十批**（`#444`~`#449`）：报文按 `e.source` 过滤 · `.json` 一键导入 · 千白羽 4 按钮 · `java.downloadFile` · 同站交源规则 · 受控 `ajaxAwait`。详见 [logs-14](logs/agent-changelog-2026-10-14.md) / [logs-14-2](logs/agent-changelog-2026-10-14-2.md)。
 
 → **10-14 第六十一/六十二批**（`#450`~`#452`，与 Legado 对齐）：正文跳转 **http/https 默认放行**（源声明才拦）· 封面解密 `result=InputStream`（老安卓 `readAllBytes()` 无效 ⇒ 两端通用 `.decrypt(result)`）· 七猫 `ruleArticles` 明文守卫 · `@text` 在 `<script>` 上恒空（通用写法 `@html`）。详见 [logs-3](logs/agent-changelog-2026-10-14-3.md)。
 
 → **10-14 第六十三批**（`#453`~`#456`，`D13` = **A+B**）：服务端 CDP **常驻会话**（`browser-session.ts` + **L3:常驻** + `sourceId` 契约 + `/api/sessions/*`）· 桌面 **`WebContentsView` 常驻池**（按会话键复用 + 内嵌导航 IPC）· 前端 `embedded-webview` + `InAppBrowser` view 模式 · **内嵌 view cookie 回传**（`#456`）。详见 [logs-3 §六十三](logs/agent-changelog-2026-10-14-3.md)。
 
 → **10-14 第六十四批**（`#457`）：**源仓库导入回归** —— 文档补丁只对**真文档**生效（`looksLikeHtmlDocument`）：站方把「生成地址」接口回成 `text/html` 却只有一行纯文本 ⇒ 补丁污染内容。详见 [logs-4](logs/agent-changelog-2026-10-14-4.md)。
+
+→ **10-14 第六十五批**（`#458`）：**发现页切分类超时** = 桌面桥**同键并发打断** + **抢 pinned view** ⇒ 同键串行 + 不抢可见 view；`/api/proxy` 重试日志补 `sid`/`srcSite` 自证；**发布包去掉内置源**（只做浏览辅助平台）。详见 [logs-4](logs/agent-changelog-2026-10-14-4.md)。
 
 ---
 

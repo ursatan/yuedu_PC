@@ -35,16 +35,6 @@
       "server-bundle.mjs",
       "web-dist/**/*"
     ],
-    "extraResources": [
-      {
-        "from": "book-482",
-        "to": "book-482"
-      },
-      {
-        "from": "cms",
-        "to": "cms"
-      }
-    ],
     "fileAssociations": [
       {
         "ext": "txt",
