@@ -33,7 +33,7 @@
 
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
-| **10-14 第六十三批**（`#453`~`#456`，`D13` = **A+B**） | **真浏览器常驻会话**：服务端 `browser-session`（CDP 常驻 + `src:<id>` 隔离 + TTL 回收 + **L3:常驻** + `sourceId` 契约 + `/api/sessions/*`）· 桌面 **`WebContentsView` 常驻池**（键/partition 隔离 + TTL/LRU/pin + `will-navigate` 只拦不判）· 前端 `embedded-webview` + `InAppBrowser` view 模式 · **内嵌 view cookie 回传**（`#456`：读 partition → 服务端 `/login/cookies` 收口 + 登录对话框「应用内登录」）；**旧通路全保留**（无 view 回落 iframe/窗口/`proxy`） | 见本批 commit |
+| **10-14 第六十三/六十四批**（`#453`~`#457`，`D13` = **A+B**） | **真浏览器常驻会话**：服务端 `browser-session`（CDP 常驻 + `src:<id>` 隔离 + TTL 回收 + **L3:常驻** + `sourceId` 契约 + `/api/sessions/*`）· 桌面 **`WebContentsView` 常驻池**（键/partition 隔离 + TTL/LRU/pin + `will-navigate` 只拦不判）· 前端 `embedded-webview` + `InAppBrowser` view 模式 · **内嵌 view cookie 回传**（`#456`）+ **源仓库导入回归修复**（`#457`：`/api/proxy` 只对真文档打文档补丁）；**旧通路全保留** | 见本批 commit |
 | **10-13/14 第四十五~六十二批**（`#433`~`#452`） | HTML 正文**定高自滚** · **横向滚动桥** · 入架即拉详情/目录 + **继承进度** · RSS `coverDecodeJs` 解密 · 代理 base/字符集（乱码真因）· **启动页**：应用内浏览器 / localStorage / `java.ajax` charset·hex · **MacCMS 多线路 `$$$`** · RSS 选集判据 `rssArticle` · **内联 `data:image` 解密** · **图片密文解密**（技能/工坊）· **报文按 `e.source` 过滤** · **千白羽 4 按钮**（`#446`→`#447`=正文面 `injectJs`）· **`java.downloadFile`** · **同站页面交源规则** · **`shouldOverrideUrlLoading` + 受控 `ajaxAwait`**（`#449`）· **与 Legado 对齐**（`#450`~`#452`） | 见本批 commit |
 | **10-13 第四十四批**（`#432`） | **LOFTER 分类 0 条**=源侧 7 个 URL 缺 `deviceid` 头 · 内核**JSON 接口型 feed 不再回落渲染层** · **91视频嗅探播不了**（解包 + 实体判清单）· **阅读页滚动**（iframe 滚轮转发桥） | 见本批 commit |
 | **10-12 第四十三批**（`#428`~`#431`） | **嗅探与页内播放并行** · **`D12`=A** 按源忽略 TLS · 91短视频（反爬 Cookie 门） | 见本批 commit |

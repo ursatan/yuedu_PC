@@ -8,7 +8,11 @@
  * 代理后它只剩我们的 `u=…` ⇒ 还要 `history.replaceState` 把 search 还原成上游那份。
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
+// `#457`「响应体像不像 HTML 文档」的判据（core 唯一实现，服务端路由与 web 取页共用）
+import { looksLikeHtmlDocument } from '@yuedu/core';
 import { docPatchHead, injectProxiedDocPatches } from '../proxy-doc';
 
 const UP = 'https://ha2.dd.frcfwb.cn/t2player.html?url=https://ehapp2.dd.frcfwb.cn/cshort/x.m3u8';
@@ -59,4 +63,45 @@ test('上游无 query ⇒ 只注 `<base>`（不写无意义的 replaceState）',
 test('属性值转义：上游 URL 里的引号/& 不破坏 `<base>`', () => {
   const p = docPatchHead('https://a.b/c.html?q="x"&y=<z>');
   assert.ok(p.includes('&quot;') && p.includes('&amp;') && p.includes('&lt;'), `实际：${p}`);
+});
+
+/**
+ * `#457` ★ 回归锁：**只看 `content-type` 不够，必须看 body 形状**。
+ *
+ * 用户 2026-10-14 实测（「源仓库导入失败」）：`www.yckceo.com/index/durl/add.html?data=…`
+ * 是 `text/html` 却只回 **一行纯文本 URL**（62 字节）⇒ 补丁被注入到纯文本前 ⇒ 站内脚本
+ * （经壳层 NET 桥 `fetch` 它）拿到 `<base href=…><script>…</script>https://…` ⇒ 弹层里的
+ * "生成地址"被污染 ⇒ 复制到导入框报「请输入 http(s) 开头的地址」。
+ */
+test('#457 判据：纯文本 / JSON / 清单**不算文档**（补丁绝不注入它们）', () => {
+  // ↑ 上面那行是**实测原样**的响应体（一行临时地址）
+  const plainOneLine = 'https://www.yckceo.com/d/e5d4ecc64b4c21055ad6a3f9f5d65c26\n';
+  assert.equal(looksLikeHtmlDocument(plainOneLine), false, '一行纯文本不得当文档（本次回归的根因）');
+  assert.equal(looksLikeHtmlDocument('{"a":1}'), false, 'JSON 不是文档');
+  assert.equal(looksLikeHtmlDocument('  [1,2,3]'), false, 'JSON 数组不是文档');
+  assert.equal(looksLikeHtmlDocument('#EXTM3U\n#EXTINF:10,\nhttps://x/y.ts'), false, 'm3u8 清单不是文档');
+  assert.equal(looksLikeHtmlDocument(''), false);
+  assert.equal(looksLikeHtmlDocument('   \n  '), false, '空白不是文档');
+  // 保守：`<html` 出现在 2KB 之后 ⇒ 不当文档（宁可少注入）
+  assert.equal(looksLikeHtmlDocument('x'.repeat(3000) + '<html>'), false);
+
+  // 真文档必须认（否则 `#435` 的播放器修复会被误伤）
+  for (const doc of [
+    '<!doctype html><html><head><title>t</title></head><body></body></html>',
+    '<HTML><HEAD></HEAD></HTML>',
+    '<head><script src="hls7.min.js"></script></head>',
+    '<html x><body>y</body></html>',
+  ]) {
+    assert.equal(looksLikeHtmlDocument(doc), true, `应认作文档：${doc.slice(0, 40)}`);
+  }
+});
+
+test('#457 接线锁：`/api/proxy` 的文档补丁必须先过这条判据', () => {
+  const src = readFileSync(join(process.cwd(), 'src/index.ts'), 'utf8');
+  assert.match(
+    src,
+    /!partial && \/html\/i\.test\(type\) && looksLikeHtmlDocument\(docText\)/,
+    '补丁的闸门必须是 content-type **且** body 像文档（两根判据一起）',
+  );
+  assert.match(src, /import \{[\s\S]*looksLikeHtmlDocument[\s\S]*\} from '@yuedu\/core'/, '判据必须来自 core（唯一实现）');
 });

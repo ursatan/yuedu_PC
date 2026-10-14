@@ -133,6 +133,8 @@ import {
   // `#439` 响应字节的字符集判定/解码（core 唯一实现）—— `/api/proxy` 文本通路
   detectResponseCharset,
   decodeBytes,
+  // `#457`「响应体像不像 HTML 文档」的唯一判据（文档补丁必须先过它）
+  looksLikeHtmlDocument,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 // `#424`：`/api/proxy` 的媒体流式分支要把 undici 的 web ReadableStream 转成 Node 流管道给客户端
@@ -3460,10 +3462,17 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
      * ⇒ **播放器全黑**（真机 CDP 复现；判据与修法见 `proxy-doc.ts` 头注）。
      * 只对 HTML 响应做（清单/图片/206 切片都不受影响）。
      */
-    if (!partial && /html/i.test(type)) {
+    /**
+     * `#457` 加 `looksLikeHtmlDocument`：**只看 content-type 不够** —— 实测
+     * `www.yckceo.com/index/durl/add.html?data=…` 在 `text/html` 下回的是一行纯文本 URL（62 字节），
+     * 补丁被注入到纯文本前 ⇒ 站内脚本（经壳层 NET 桥 fetch 它）拿到的是 `<base href=…><script>…` 这串
+     * 标记 ⇒ 弹层里"生成地址"被污染 ⇒ 复制到导入框报「请输入 http(s) 开头的地址」（用户 2026-10-14 实测）。
+     */
+    const docText = decoded ?? buf.toString('utf8');
+    if (!partial && /html/i.test(type) && looksLikeHtmlDocument(docText)) {
       // `#439`：用**已按上游字符集解好**的字符串做修补（`decoded` 非空时）——
       // 旧写法 `buf.toString('utf8')` 会把 GBK 文档整篇毁成 `�`（见上面 `#439` 注释）。
-      buf = Buffer.from(injectProxiedDocPatches(decoded ?? buf.toString('utf8'), raw), 'utf8');
+      buf = Buffer.from(injectProxiedDocPatches(docText, raw), 'utf8');
       decoded = null; // 已编码回字节（下面不再重复编码）
     }
     /**
