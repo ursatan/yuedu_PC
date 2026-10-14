@@ -9,7 +9,7 @@
  * 挂在 MainLayout 根部、显隐由 `stores/vod.ts` 的 `detailOpen` 控制，
  * 与 `ReaderOverlay` / `PlayerOverlay` / `AudioPlayer` 同一形态。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { runAction } from '../api';
 import { useVodStore } from '../stores/vod';
 import { usePlayerStore, type PlayItem } from '../stores/player';
@@ -17,6 +17,7 @@ import CoverImage from './CoverImage.vue'; /* `#163` 封面统一出口 */
 import RichIntro from './RichIntro.vue';
 import { useReaderStore, itemKey } from '../stores/reader';
 import { imgSrc } from '../utils/img';
+import { pushEscLayer } from '../utils/esc-layer';
 
 const vod = useVodStore();
 const player = usePlayerStore();
@@ -164,22 +165,25 @@ function metaLine(): string {
 }
 
 /**
- * Esc 关闭 —— 与 `PlayerOverlay` 同一条规矩：**一次 Esc 只关最上面那一层**。
- * 播放浮窗（`.pl-mask`）开着时先让它关（用户从本浮窗点进播放，Esc 的自然预期是「退出播放」）；
- * 阅读浮层（`.se-mask`）更在它上面，同理让位。
+ * Esc 关闭 —— `#459` 改走**共享 Esc 栈**（`utils/esc-layer`），与 `PlayerOverlay` / `ReaderOverlay`
+ * 同一份实现：谁后开谁在栈顶，一次 Esc 只退当前层。
+ * 旧实现靠探测 `.pl-mask` / `.se-mask` 让位，多一层就漏（见 `utils/esc-layer.ts` 的说明）。
  */
-function onKey(e: KeyboardEvent): void {
-  if (e.key !== 'Escape' || !vod.detailOpen) return;
-  if (document.querySelector('.pl-mask') || document.querySelector('.se-mask')) return;
-  e.preventDefault();
-  vod.closeDetail();
-}
-onMounted(() => window.addEventListener('keydown', onKey));
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
+let popEsc: (() => void) | null = null;
+watch(
+  () => vod.detailOpen && !!session.value,
+  (on) => {
+    if (on && !popEsc) popEsc = pushEscLayer(() => vod.closeDetail());
+    else if (!on && popEsc) { popEsc(); popEsc = null; }
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
 </script>
 
 <template>
-  <div v-if="vod.detailOpen && session" class="vd-mask" @click.self="vod.closeDetail()">
+  <!-- `#459`：去掉「点遮罩关闭」—— 只能由「关闭」按钮 / Esc（且只退当前层）关闭 -->
+  <div v-if="vod.detailOpen && session" class="vd-mask">
     <div class="vd-panel">
       <div class="vd-head">
         <strong>{{ detail?.title ?? session.title }}</strong>

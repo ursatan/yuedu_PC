@@ -8,11 +8,12 @@
  *
  * 挂在 MainLayout 根部 ⇒ 跨路由常驻、切换页面不断播。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { usePlayerStore } from '../stores/player';
 import { useReaderStore } from '../stores/reader';
 import MediaPlayer from './MediaPlayer.vue';
 import { imgSrc } from '../utils/img';
+import { pushEscLayer } from '../utils/esc-layer';
 
 const p = usePlayerStore();
 const reader = useReaderStore();
@@ -77,24 +78,28 @@ function onProgress(sec: number, dur: number): void {
 }
 
 /**
- * Esc 关闭。
+ * Esc 关闭 —— `#459` 改走**共享 Esc 栈**（`utils/esc-layer`）。
  *
- * ⚠️ 只有**阅读浮层没开**时才关 —— `ReaderOverlay` 已经占用了 Esc（取消正文 / 关浮层），
- * 那边开着说明用户正在阅读链里（比如从目录跳到本浮窗），此时 Esc 应该先退阅读浮层。
- * 不抢键比「都能关」更符合直觉：一次 Esc 只做一件事。
+ * 旧实现是「只有阅读浮层没开时才关」（靠 `document.querySelector('.se-mask')` 探测 DOM）。
+ * 那只解决了阅读/播放这一对；再叠一层就不灵了。现在按「打开即入栈、关闭即出栈」表达层级：
+ * 本浮窗后开 ⇒ 栈顶 ⇒ 一次 Esc 只关它，阅读浮层留在原位（用户 2026-10-14 的口径：
+ * 「只关闭/退出当前」）。
  */
-function onKey(e: KeyboardEvent): void {
-  if (e.key !== 'Escape' || !p.open) return;
-  if (document.querySelector('.se-mask')) return;
-  e.preventDefault();
-  p.close();
-}
-onMounted(() => window.addEventListener('keydown', onKey));
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
+let popEsc: (() => void) | null = null;
+watch(
+  () => p.open && !!p.session,
+  (on) => {
+    if (on && !popEsc) popEsc = pushEscLayer(() => p.close());
+    else if (!on && popEsc) { popEsc(); popEsc = null; }
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
 </script>
 
 <template>
-  <div v-if="p.open && p.session" class="pl-mask" @click.self="p.close()">
+  <!-- `#459`：去掉「点遮罩关闭」—— 只能由「关闭」按钮 / Esc（且只退当前层）关闭 -->
+  <div v-if="p.open && p.session" class="pl-mask">
     <div class="pl-panel">
       <div class="pl-head">
         <img

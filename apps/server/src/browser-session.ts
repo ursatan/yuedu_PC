@@ -37,8 +37,10 @@ export interface BrowserSession {
   /** 我们 spawn 的进程；**接管**（服务重启后认领已在跑的浏览器）时为 undefined */
   child?: ChildProcess;
   startedAt: number;
-  /** 登录页/渲染页所在的 tab（接管时不另开新 tab，直接 navigate） */
+  /** 登录窗（用户在看的那只）的 tab（接管时不另开新 tab，直接 navigate） */
   pageTargetId?: string;
+  /** `#459` 渲染专用 tab（**绝不**复用 `pageTargetId`：渲染是后台行为，不许抢用户正在看的标签） */
+  renderTargetId?: string;
   /** 常驻（登录窗这类，用户在用的）：不参与 TTL 回收，也不在进程退出时被收掉 */
   pinned: boolean;
   /** 无头实例（渲染/补读 cookie 用） */
@@ -313,7 +315,10 @@ export async function pickPageTarget(
     return { targetId: s.pageTargetId, created: false };
   }
   const r = await cdp.send<{ targetInfos?: Array<{ targetId: string; type: string; url: string }> }>('Target.getTargets');
-  const existing = (r.targetInfos ?? []).find((t) => t.type === 'page' && !/^about:blank$/i.test(t.url));
+  // `#459`：渲染专用 tab（`renderTargetId`）不在候选内 —— 它归渲染用，不该被登录窗认领
+  const existing = (r.targetInfos ?? []).find(
+    (t) => t.type === 'page' && !/^about:blank$/i.test(t.url) && t.targetId !== s.renderTargetId,
+  );
   if (existing) {
     s.pageTargetId = existing.targetId;
     return { targetId: existing.targetId, created: false };
@@ -354,7 +359,7 @@ export async function closeBlankTabs(s: BrowserSession): Promise<void> {
     for (let pass = 0; pass < 10; pass += 1) {
       const r = await cdp.send<{ targetInfos?: Array<{ targetId: string; type: string; url: string }> }>('Target.getTargets');
       const blanks = (r.targetInfos ?? []).filter(
-        (t) => t.type === 'page' && t.targetId !== s.pageTargetId && /^about:blank$/i.test(t.url),
+        (t) => t.type === 'page' && t.targetId !== s.pageTargetId && t.targetId !== s.renderTargetId && /^about:blank$/i.test(t.url),
       );
       if (blanks.length === 0) return;
       for (const t of blanks) {
@@ -654,15 +659,23 @@ startIdleReaper();
  *
  * 没有会话就返回 `''`（由 renderer 回落到 playwright ⇒ L2 ⇒ L1）——**绝不**在这里新建浏览器，
  * 否则每个源都会凭空多出一只常驻进程。
+ *
+ * `#459` 两条硬约束（都不是可选项）：
+ *  ① 渲染走**自己的 tab**（`renderTargetId`），**不碰** `pageTargetId` —— 那是用户在登录窗里
+ *     看的标签页，渲染把它导航走就等于「用户开着登录窗，点别的源，登录页被顶掉」。
+ *  ② 渲染有**调用方预算**（`RENDER_BUDGET_MS`，8s）：到点返回 `''` + 关掉渲染 tab。
+ *     旧实现 25s 且无上限，引擎 12s 早已放弃、它却还占着 CDP 与同键队列位。
  */
 export interface SessionRenderOptions {
   js?: string;
   sourceRegex?: string;
   delayMs?: number;
   sourceId?: string;
+  /** `#459` 调用方预算（缺省 `RENDER_BUDGET_MS`）：到点即放弃并回落下一层 */
+  timeoutMs?: number;
 }
 
-/** 同一键上的渲染串行化（复用同一个 page target，并发互踩会读到对方的页面） */
+/** 同一键上的渲染串行化（同一只浏览器上并发渲染会互相踩；详见 `renderInSession` 的 tab 策略） */
 const renderQueue = new Map<string, Promise<unknown>>();
 
 function enqueue<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -677,7 +690,26 @@ function enqueue<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-const RENDER_TIMEOUT_MS = 25_000;
+/**
+ * `#459` 渲染的**调用方预算**：超过就立刻放弃并回落下一层。
+ *
+ * 为什么从 25s 收到 8s：渲染是引擎某次动作里的**一个环节**，而那次动作的护栏超时只有 12s
+ * （`core/net/traffic.ts` 的 `instant.timeoutMs`）。旧值 25s 意味着「引擎早就放弃了，渲染还占着
+ * CDP 连接与同键队列位 25 秒」—— 连续几次就把服务端拖到 ping 不通（用户报的「服务状态卡离线」）。
+ * 8s 是「本层最多花多久」（`waitForLoad` / `delayMs` 都受它约束）。
+ */
+const RENDER_BUDGET_MS = 8_000;
+
+/** 渲染专用 tab 的创建（`background` 不被支持时回落普通创建）；`#459` 见 `renderTargetId` 的说明 */
+async function createRenderTarget(cdp: CdpClient, url: string): Promise<string> {
+  try {
+    const c = await cdp.send<{ targetId: string }>('Target.createTarget', { url, background: true });
+    return c.targetId;
+  } catch {
+    const c = await cdp.send<{ targetId: string }>('Target.createTarget', { url });
+    return c.targetId;
+  }
+}
 
 async function runtimeEval(cdp: CdpClient, sid: string, expression: string): Promise<string> {
   const r = await cdp.send<{ result?: { value?: unknown; description?: string } }>(
@@ -724,10 +756,28 @@ async function loadedResourceUrls(cdp: CdpClient, sid: string): Promise<string[]
 }
 
 async function renderInSession(s: BrowserSession, url: string, opts: SessionRenderOptions): Promise<string> {
-  const deadline = Date.now() + RENDER_TIMEOUT_MS;
+  const budget = Math.max(1000, opts.timeoutMs ?? RENDER_BUDGET_MS);
+  const deadline = Date.now() + budget;
   const cdp = await CdpClient.connect(s.wsUrl);
-  try {
-    const { targetId, created } = await pickPageTarget(cdp, s, url);
+  let targetId = '';
+  /** 关掉渲染专用 tab（超时/结束时都走这里）：`Target.closeTarget` 会连带停掉还在跑的加载 */
+  const closeRenderTarget = async (): Promise<void> => {
+    if (!targetId) return;
+    const id = targetId;
+    targetId = '';
+    if (s.renderTargetId === id) delete s.renderTargetId;
+    try {
+      await cdp.send('Target.closeTarget', { targetId: id });
+    } catch {
+      /* 已经没了 */
+    }
+  };
+  /** 从「建 tab」到「取 DOM」的**全部**步骤（连 CDP 命令一起受预算约束，见下面的 guard） */
+  const run = async (): Promise<string> => {
+    // `#459`：**渲染专用 tab**（不再复用 `s.pageTargetId`）—— 旧实现会把用户正在看的
+    // 登录页标签导航走（表现：用户开着登录窗点别的源，登录页被顶掉）
+    targetId = await createRenderTarget(cdp, url);
+    s.renderTargetId = targetId;
     const att = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
     const sid = att.sessionId;
 
@@ -750,13 +800,13 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
       : () => {};
     try {
       await cdp.send('Network.enable', {}, sid).catch(() => undefined);
-      if (!created) await cdp.send('Page.navigate', { url }, sid);
-      await waitForLoad(cdp, sid, Math.max(3000, Math.min(15_000, deadline - Date.now())));
+      await waitForLoad(cdp, sid, Math.max(1000, deadline - Date.now()));
       if (opts.js) {
         const v = await runtimeEval(cdp, sid, opts.js);
         if (v) return v;
       }
-      if (opts.delayMs && opts.delayMs > 0) await sleep(Math.min(opts.delayMs, 10_000));
+      // `delayMs` 同样受本层预算约束（旧实现给到 10s ⇒ 单独就能撑爆调用方）
+      if (opts.delayMs && opts.delayMs > 0) await sleep(Math.min(opts.delayMs, Math.max(0, deadline - Date.now())));
       if (re) {
         const first = hits[0] ?? (await loadedResourceUrls(cdp, sid)).find((u) => re && re.test(u));
         return first ?? '';
@@ -765,7 +815,23 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
     } finally {
       unsub();
     }
+  };
+  try {
+    // `#459` 硬预算：到点就返回 `''`（调用方立刻回落下一层），不等页面（或某条卡住的 CDP 命令）慢完。
+    // 超时分支走下面 `finally` 的 `closeRenderTarget()` ⇒ tab 一关，还在跑的加载一并停掉，
+    // 不再占着 CDP 连接与同键队列位（旧实现正是这样把服务端拖到 ping 不通的）。
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const guard = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now()));
+    });
+    try {
+      const out = await Promise.race([run(), guard]);
+      return out ?? '';
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   } finally {
+    await closeRenderTarget();
     cdp.close();
   }
 }

@@ -1260,14 +1260,36 @@ const LAYER_FIX_CSS = [
   '[class*="layer-mask"],[class*="layer-shade"]{top:0 !important;height:100vh !important}',
 ].join('');
 
-const STYLE =
-  // `#212` Step2：`img` 除了「不超宽」，还加「居中 + 不超一屏高」——
-  // epub 插图常见整页大图/竖长图，只限宽会让单张图撑出好几屏（用户得不停滚）。
-  // 对 RSS 文章页无副作用（正文图本来也远小于一屏）。
-  'img{max-width:100% !important;height:auto;max-height:90vh;object-fit:contain;display:block;margin:8px auto}' +
-  'video{max-width:100% !important;height:auto}' +
-  'body{word-wrap:break-word;margin:0;padding:8px;font-size:16px;line-height:1.7;color:#222;background:#fff}' +
-  LAYER_FIX_CSS;
+/**
+ * 图片样式两个档位（`#459`）。
+ *
+ * `#212` Step2 加 `max-height:90vh` 时，理由是「epub 插图常见整页大图/竖长图，只限宽会让单张图
+ * 撑出好几屏」—— 当时 HTML 正文的 iframe 是**按内容高度撑开**的，`vh` ≈ 内容全高（实测 4875px），
+ * 所以这条上限**几乎永不生效**（注释里那句「对 RSS 文章页无副作用」就是这么来的）。
+ *
+ * `#432` 把 iframe 改成**定高自滚**（`vh` = iframe 自身高度 = 正文格可见高）⇒ `90vh` 从
+ * 「永不生效」变成**真实生效**：替换元素（`img`）在 `max-height` 绑定时会**按比例把宽度也压下来**，
+ * 于是竖长图（图集类 RSS 文章的主形态）只渲染出正文格一半的宽度，两侧留黑
+ * （用户 2026-10-14 报「宽图不是 CSS 设置的 100%」，并准确猜到了「是接管滚动的原因」）。
+ *
+ * ⇒ 因此**按调用方分档**：epub 仍用 `capTall`（保留 `#212` 的意图，一屏装得下），
+ *   RSS 文章（图集）用 `noCap`（不设高度上限 ⇒ `max-width:100%` 生效，图按正文格宽铺满）。
+ *   不提权 `width:100%` 是**故意的**：站点常用 1×1 占位 gif（`jquery.lazyload`），
+ *   强拉 100% 会把占位符撑爆版面；只放开高度上限即可满足「大图铺满」。
+ */
+const IMG_CSS = {
+  capTall: 'img{max-width:100% !important;height:auto;max-height:90vh;object-fit:contain;display:block;margin:8px auto}',
+  noCap: 'img{max-width:100% !important;height:auto;display:block;margin:8px auto}',
+} as const;
+
+function buildStyle(capTallImages: boolean): string {
+  return (
+    (capTallImages ? IMG_CSS.capTall : IMG_CSS.noCap) +
+    'video{max-width:100% !important;height:auto}' +
+    'body{word-wrap:break-word;margin:0;padding:8px;font-size:16px;line-height:1.7;color:#222;background:#fff}' +
+    LAYER_FIX_CSS
+  );
+}
 
 export interface HtmlShellOpts {
   /** `<base href>`（= 引擎的 htmlBaseUrl，相对资源补全基准） */
@@ -1291,6 +1313,12 @@ export interface HtmlShellOpts {
    */
   storageSnapshot?: string;
   storageKey?: string;
+  /**
+   * `#459` 是否给图片加「不超一屏高」的上限。**缺省 `true`**（`#212` 的 epub 语义）。
+   * 图集类 RSS 文章传 `false`：见 {@link IMG_CSS} 的说明（`#432` 之后 `90vh` 真的会生效，
+   * 竖长图会被压成半宽）。
+   */
+  capTallImages?: boolean;
 }
 
 /**
@@ -1343,7 +1371,9 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   // hls.js：正文脚本调用 Hls API 但没自带库 ⇒ 注入静态资产（绝对地址，理由见文件头）
   const hlsUrl = opts.hlsAssetUrl ?? '';
   const HLS = origin && hlsUrl && bodyUsesHls(raw) && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
-  const headInject = META + tag + '<style>' + STYLE + '</style>' + STORAGE + NAV + LAYERVP + WHEEL + LIVE + HLS + RES + NET + RDR + (opts.extraHead ?? '');
+  const headInject =
+    META + tag + '<style>' + buildStyle(opts.capTallImages !== false) + '</style>' +
+    STORAGE + NAV + LAYERVP + WHEEL + LIVE + HLS + RES + NET + RDR + (opts.extraHead ?? '');
   const tailInject = opts.extraBody ?? '';
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后

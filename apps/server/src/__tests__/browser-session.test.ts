@@ -8,7 +8,11 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { browserProfileDir, profileDirForKey, sessionKeyOf } from '../browser-session';
+
+const SRC = readFileSync(join(process.cwd(), 'src/browser-session.ts'), 'utf8');
 
 test('会话键：有源身份用 src:<id>，无源身份落 anon', () => {
   assert.equal(sessionKeyOf('abc'), 'src:abc');
@@ -29,4 +33,30 @@ test('会话键 → profile 目录：与既有磁盘 profile 保持同一个目�
 test('profile 目录名做了字符白名单（分隔符 / 冒号不会逃出目录层级）', () => {
   assert.equal(browserProfileDir('a/b'), browserProfileDir('a_b'));
   assert.equal(browserProfileDir('a:b'), browserProfileDir('a_b'));
+});
+
+/* ---------------------------------- `#459` ----------------------------------
+ * 两条硬约束在**源码层**锁住（真起浏览器只能证「能跑」，证不了「不会抢用户的 tab」）。
+ * 用户原话（2026-10-14）：「长时间不加载，服务状态卡离线，一段时间后恢复在线」。
+ */
+test('#459 渲染走自己的 tab，不碰登录窗的 pageTargetId', () => {
+  assert.match(SRC, /renderTargetId\?: string/, '必须有渲染专用 target 字段');
+  // 渲染入口**不许**出现 `pickPageTarget(` 调用（它会把用户的 tab 认领走）
+  const render = SRC.slice(SRC.indexOf('async function renderInSession'));
+  assert.doesNotMatch(render, /await pickPageTarget\(/, 'renderInSession 不得复用/认领用户的 tab');
+  assert.match(render, /createRenderTarget\(cdp, url\)/, '必须为渲染新建自己的 tab');
+  assert.match(render, /await closeRenderTarget\(\);/, '渲染结束（含超时）必须关掉该 tab');
+  // 认领已有标签时也要排除渲染 tab（否则登录窗会把渲染 tab 当自己的）
+  assert.match(SRC, /t\.targetId !== s\.renderTargetId/, 'pickPageTarget 必须排除 renderTargetId');
+  assert.match(SRC, /t\.targetId !== s\.renderTargetId && \/\^about:blank\$\/i/, 'closeBlankTabs 不得收走渲染 tab');
+});
+
+test('#459 渲染有调用方预算：到点返回空串并回落（不再挂 25s）', () => {
+  assert.match(SRC, /const RENDER_BUDGET_MS = 8_000;/, '预算必须是显式常量（旧值 25s 无上限）');
+  assert.doesNotMatch(SRC, /RENDER_TIMEOUT_MS/, '旧的 25s 渲染上限必须消失');
+  assert.match(SRC, /timeoutMs\?: number;/, 'SessionRenderOptions 必须让调用方给时限');
+  // 整个渲染（连 CDP 命令）都在 race 里 —— 否则卡在读 DOM 那一步照样超预算
+  assert.match(SRC, /Promise\.race\(\[run\(\), guard\]\)/, '必须整段 race，而不是只给 waitForLoad 设时限');
+  assert.match(SRC, /waitForLoad\(cdp, sid, Math\.max\(1000, deadline - Date\.now\(\)\)\)/, 'waitForLoad 受同一 deadline 约束');
+  assert.match(SRC, /Math\.min\(opts\.delayMs, Math\.max\(0, deadline - Date\.now\(\)\)\)/, 'delayMs 也受预算约束');
 });

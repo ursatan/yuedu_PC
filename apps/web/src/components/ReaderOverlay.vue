@@ -90,6 +90,8 @@ import {
   visibleHighlightStyle,
   type HighlightStyleView,
 } from '../utils/highlight-style';
+// `#459` Esc 层级栈：一次 Esc 只退最上面那层（阅读/播放/详情三浮层共用一份实现）
+import { pushEscLayer } from '../utils/esc-layer';
 
 const r = useReaderStore();
 const st = useSourcesStore();
@@ -1032,6 +1034,12 @@ const htmlDoc = computed(() =>
       sid: r.sourceId ?? '',
       origin: serverOriginOf(),
       hlsAssetUrl: hlsAssetUrl,
+      // `#459` 图集类 RSS 文章**不加图高上限**（`capTallImages: false`）：
+      // `#432` 把 iframe 改成定高自滚后，壳里那条 `max-height:90vh`（`#212` 为 epub 加的）
+      // 从「几乎不生效」变成真生效 —— 替换元素在高度受限时**宽度会按比例被压下来**，
+      // 于是竖长图只渲染出正文格的一半宽（用户 2026-10-14 报的「宽图不是 100%」）。
+      // 书籍/epub 仍走缺省 `true`（`#212` 意图不变：一屏装得下一张整页插图）。
+      capTallImages: !r.rssArticle,
     },
   ),
 );
@@ -2114,16 +2122,6 @@ function onSelectionChangeThrottled(): void {
   }, 150);
 }
 /**
- * `.se-mask` 的「点背景关闭」：**要求 mousedown 与 click 都落在背景自身**。
- *
- * ★★ 血泪（用户 2026-09-28 报「有时会造成阅读界面误关闭」）：单用 `@click.self` 时，
- * 在正文里**拖选文字**、松开时鼠标落到浮层背景上，浏览器会把 click 的 target 算成
- * mousedown/mouseup 的**公共祖先**（正是 `.se-mask` 自身）⇒ `@click.self` 命中 ⇒ 浮层被关掉。
- * 加一道「mousedown 也得在背景上」的闸门，拖选跨界就不会误关（真点背景仍然关）。
- */
-let maskDownSelf = false;
-function onMaskMouseDown(e: MouseEvent): void { maskDownSelf = e.target === e.currentTarget; }
-/**
  * `#370` **关闭当前最上层**（用户需求：「将详情页/阅读页两个页面进行独立，保留各页面
  * 按钮、功能、布局等不变」；书院/影院 = 点卡片进详情 → 点目录进阅读，两层各自可退）。
  *
@@ -2132,7 +2130,8 @@ function onMaskMouseDown(e: MouseEvent): void { maskDownSelf = e.target === e.cu
  * · 详情层（无正文）⇒ 才是真正整关（`r.close()` → 回发现页）；
  * · `r.webDoc`（`openWeb` 网页即正文，`#370`）⇒ 「详情」是合成的空壳 ⇒ 无层可退，直接整关。
  *
- * 应用到所有「用户想关闭」的入口：关闭按钮 / 点浮层背景 / Esc（详见各处）；
+ * 入口只有**两个**（用户 2026-10-14 的口径：「只能通过关闭按钮、Esc 关闭；点击浮层界面外部不关闭」）：
+ * 工具条上的「关闭」按钮 + Esc（见 `onReaderEsc`）；**点遮罩不再关闭**（`#459` 去掉）。
  * 换书路径（`openDetail`/`openShelfBook` → `reset()`）与「返回详情」工具语义不受影响。
  */
 function closeTopLayer(): void {
@@ -2141,10 +2140,7 @@ function closeTopLayer(): void {
   if (r.chapter && !r.webDoc && !r.rssArticle) r.reset();
   else r.close();
 }
-function onMaskClick(e: MouseEvent): void {
-  if (maskDownSelf && e.target === e.currentTarget) closeTopLayer();
-  maskDownSelf = false;
-}
+
 async function copySelection(): Promise<void> {
   try {
     await navigator.clipboard.writeText(selText.value);
@@ -2838,7 +2834,7 @@ function onDictBodyClick(e: MouseEvent): void {
     playDictGif(gifEl);
   }
 }
-/** 字典浮层的「点遮罩关闭」也要防拖选误关（判据同 `.se-mask`，见 `onMaskMouseDown`） */
+/** 字典浮层的「点遮罩关闭」也要防拖选误关（同 `#459` 之前 `.se-mask` 的判据：拖选松在遮罩上会误关） */
 let dictMaskDownSelf = false;
 function onDictMaskDown(e: MouseEvent): void { dictMaskDownSelf = e.target === e.currentTarget; }
 function onDictMaskClick(e: MouseEvent): void {
@@ -2908,11 +2904,8 @@ function onKey(e: KeyboardEvent) {
     case ' ':
       if (r.chapter && r.chapterIdx < lastIdx) { e.preventDefault(); r.chOffset(1); }
       break;
-    case 'Escape':
-      e.preventDefault();
-      // `#370`：Esc 语义与点背景/关闭按钮一致 —— 退当前最上层（正文层→详情层；详情层→整关）
-      closeTopLayer();
-      break;
+    // `#459`：Escape 不再在这里处理 —— 交给 `utils/esc-layer` 的层级栈（见 `onReaderEsc`）。
+    // 那边是**捕获阶段**的单例监听，本函数（冒泡阶段）根本收不到 Escape。
     case '+':
     case '=':
       if (r.chapter) { e.preventDefault(); r.setFont(Math.min(80, r.readerFont + 1)); }
@@ -2923,17 +2916,45 @@ function onKey(e: KeyboardEvent) {
       break;
   }
 }
-/** 4-4 选中文字 → 菜单：`selectionchange` 只负责「拖拽中收起 / 键盘选择时跟随」，
- *  真正的弹出时机在 `mouseup`（见 `onDocMouseUp` / `showSelMenuFromSelection`）。 */
-const onEscClose = (e: KeyboardEvent): void => {
-  if (e.key !== 'Escape') return;
-  // Esc 一次只关最上面那层：样式浮层 → 字典窗 → 选中菜单 → 目录/书签 → 缓存对话框
+/**
+ * `#459` 阅读浮层的 Esc 处理 —— 一次只退**一层**，从最里往外，最后才轮到正文层/详情层（`closeTopLayer`）。
+ *
+ * ★ 自 `#459` 起本函数**由 `utils/esc-layer` 的层级栈调用**（不再是 `window` 上的独立监听），
+ *   因此只有「本浮层是当前最上层」时才会跑 —— 播放浮层压在它上面时，一次 Esc 只关播放浮层。
+ * ★ 旧实现有**两处**「一次 Esc 关两层」：① `hideSelMenu` / `sidePanel` / `cacheOpen` 三行连着
+ *   执行（不 `return`）；② 本层的子对话框（净化规则 / 高亮样式…）自己没处理，于是只有本层被关掉、
+ *   对话框反而留着。现在逐条 `return` + 代管子层收口。
+ */
+function onReaderEsc(): void {
+  // ① 自带 Esc 的子对话框（它们在 window 上自己处理）：本层收手，免得一次 Esc 关两层
+  if (addShelfOpen.value) return;
+  // ② 由本层代管的子层（全是「整屏遮罩」型），**从里往外**逐层退，一次只退一层
+  if (hlNoteOpen.value) { hlNoteOpen.value = false; return; }
   if (readStyleOpen.value) { readStyleOpen.value = false; return; }
+  if (ruleEditDraft.value) { ruleEditDraft.value = null; return; }
+  if (hrRulesOpen.value) { hrRulesOpen.value = false; return; }
+  if (hlStyleOpen.value) { hlStyleOpen.value = false; return; }
+  if (effReplacesOpen.value) { effReplacesOpen.value = false; return; }
+  if (manualRulesOpen.value) { manualRulesOpen.value = false; return; }
+  if (replaceDraft.value) { cancelQuickReplace(); return; }
+  if (cacheOpen.value) { cacheOpen.value = false; return; }
+  if (switchDlgOpen.value) { switchDlgOpen.value = false; return; }
   if (dict.lookupOpen) { dict.lookupOpen = false; return; }
-  if (selMenuOpen.value) hideSelMenu();
-  if (sidePanel.value) sidePanel.value = false;
-  if (cacheOpen.value) cacheOpen.value = false;
-};
+  if (selMenuOpen.value) { hideSelMenu(); return; }
+  if (sidePanel.value) { sidePanel.value = false; return; }
+  // `#370`：Esc 语义与「关闭」按钮一致 —— 退当前最上层（正文层→详情层；详情层→整关）
+  closeTopLayer();
+}
+/** 打开期间入 Esc 栈；关闭即出栈（组件常驻，不能靠 mounted/unmounted 判开关） */
+let popEsc: (() => void) | null = null;
+watch(
+  () => r.open,
+  (on) => {
+    if (on && !popEsc) popEsc = pushEscLayer(onReaderEsc);
+    else if (!on && popEsc) { popEsc(); popEsc = null; }
+  },
+  { immediate: true },
+);
 /* ---------------- `#221` 页眉 / 页脚 ----------------
  * 三段信息位（左/中/右）各一个模板，取值靠 `ReaderInfoValues`；
  * 语义逐条对齐上游 `ReadTipConfig.kt` + `ReaderInfoTemplate.kt`（契约里有出处注释）。
@@ -3205,7 +3226,6 @@ onMounted(() => {
     }
   })();
   window.addEventListener('keydown', onKey);
-  window.addEventListener('keydown', onEscClose);
   document.addEventListener('selectionchange', onSelectionChangeThrottled);
   // ★ 捕获阶段监听：子元素 stopPropagation 也拦不住（选区/菜单的收放必须可靠）
   document.addEventListener('mousedown', onDocMouseDown, true);
@@ -3243,7 +3263,9 @@ onBeforeUnmount(() => {
   pageRO?.disconnect();
   pageRO = null;
   window.removeEventListener('keydown', onKey);
-  window.removeEventListener('keydown', onEscClose);
+  // `#459`：Esc 的监听在 esc-layer 里（组件卸载时一并出栈，避免悬空回调）
+  popEsc?.();
+  popEsc = null;
   document.removeEventListener('selectionchange', onSelectionChangeThrottled);
   document.removeEventListener('mousedown', onDocMouseDown, true);
   document.removeEventListener('mouseup', onDocMouseUp, true);
@@ -3334,7 +3356,8 @@ watch(
 </script>
 
 <template>
-  <div class="se-mask" v-if="r.open" :class="{ maxed: maximized, 'rd-view': !!r.chapter }" @mousedown="onMaskMouseDown" @click="onMaskClick">
+  <!-- `#459`：去掉「点遮罩关闭」—— 只能由「关闭」按钮 / Esc（且只退当前层）关闭 -->
+  <div class="se-mask" v-if="r.open" :class="{ maxed: maximized, 'rd-view': !!r.chapter }">
     <!-- ★ `#270` 样式作用域隔离（用户 2026-10-04）：详情态与阅读态共用这个浮层面板，
          而阅读底色/背景图/栏位色是**内联**铺在 .se-panel 上 ⇒ 改阅读样式详情页跟着变。
          现在只在**阅读态**（r.chapter 非空）挂载；详情态回落到 CSS 的 background: var(--bg-1)
