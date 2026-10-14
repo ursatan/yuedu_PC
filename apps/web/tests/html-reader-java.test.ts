@@ -22,22 +22,30 @@ interface Msg {
 }
 
 /** 在假沙箱里执行垫片；返回 win / 发往父页的报文 / 触发 message 的入口 / 定时器记录 */
-function run() {
+function run(org = '', sid = '') {
   const toParent: Msg[] = [];
   const listeners: Array<(e: { data?: unknown }) => void> = [];
   const timers: Array<{ ms: number }> = [];
+  const fetches: string[] = [];
+  /** 打桩 fetch 的返回是否 ok（`#449` ajaxAwait 依赖 `r.ok` 判成败） */
+  const state = { ok: true };
   const win = { addEventListener: (_t: string, f: (e: { data?: unknown }) => void) => listeners.push(f) } as Record<
     string,
     unknown
   >;
   const parent = { postMessage: (m: Msg) => toParent.push(m) };
-  const fetchFn = async (u: string) => ({ text: async () => 'SCRIPT:' + String(u) });
+  const fetchFn = async (u: string) => {
+    fetches.push(String(u));
+    return { ok: state.ok, status: state.ok ? 200 : 403, text: async () => 'SCRIPT:' + String(u) };
+  };
   const setTimeoutStub = (_fn: () => void, ms: number) => {
     timers.push({ ms });
     return 0;
   };
   /** `#446` 垫片会接管 `history.back`（宿主出口）⇒ 必须给一个可写对象 */
   const history: { back?: () => void; length: number } = { length: 1 };
+  /** `#449` `ajaxAwait` 用 `document.baseURI` 把相对 URL 解析成绝对 */
+  const documentStub = { baseURI: 'https://bbs.xiaoxiaoshuo8.com/forum.php?mod=viewthread&tid=348' };
   // eslint-disable-next-line no-new-func
   const fn = new Function(
     'window',
@@ -51,7 +59,8 @@ function run() {
     'escape',
     'navigator',
     'history',
-    buildContentJavaShim(),
+    'document',
+    buildContentJavaShim({ origin: org, sid }),
   );
   fn(
     win,
@@ -65,9 +74,10 @@ function run() {
     escape,
     { userAgent: 'UA-test' },
     history,
+    documentStub,
   );
   const fire = (data: unknown) => listeners.forEach((f) => f({ data }));
-  return { win, toParent, fire, timers, history };
+  return { win, toParent, fire, timers, history, fetches, state };
 }
 
 test('#408(b) java.openVideoPlayer/openUrl/toast/base64 ⇒ 按规定形状 postMessage 给宿主', () => {
@@ -205,6 +215,32 @@ test('#446 门控放宽：页内只出现 `java.某方法`（无播放器符号�
 // ---------------------------------------------------------------------------
 // `#448` ② 「下载 HTML」的落盘位（用户复测：①③④ 通了、② 仍不出文件）
 // ---------------------------------------------------------------------------
+
+test('#449② window.ajaxAwait 由垫片提供（源「有就用」）⇒ 受控走 /api/proxy，失败要 reject + 留痕', async () => {
+  const { win, toParent, fetches, state } = run('http://127.0.0.1:3000', 'sid1');
+  const aw = win['ajaxAwait'] as (u: string, m?: string, b?: string, h?: unknown) => Promise<string>;
+  assert.equal(typeof aw, 'function', '必须垫上（否则源自己装坏包装，退回依赖 NET 桥的 fetch）');
+  // 相对 URL 按 document.baseURI 解析成绝对，再打代理（源抓楼层就是这种相对 URL）
+  const txt = await aw('forum.php?mod=viewthread&tid=348&page=2&mobile=2');
+  assert.equal(fetches.length, 1);
+  assert.equal(
+    fetches[0],
+    'http://127.0.0.1:3000/api/proxy?u=' +
+      encodeURIComponent('https://bbs.xiaoxiaoshuo8.com/forum.php?mod=viewthread&tid=348&page=2&mobile=2') +
+      '&sid=sid1',
+  );
+  assert.match(txt, /^SCRIPT:/);
+  // 非 2xx ⇒ **必须 reject**（返回空串会让源把「空响应」当成功、不再退回）+ toast 留痕
+  state.ok = false;
+  await assert.rejects(() => aw('forum.php?mod=viewthread&tid=348&page=3&mobile=2'), /HTTP 403/);
+  const last = toParent.at(-1)!.yueduReaderJava;
+  assert.equal(last.m, 'toast');
+  assert.match(String(last.args[0]), /页面数据请求失败：HTTP 403/);
+  // ORG 为空（file:// 态）⇒ 明确 reject，不静默直连
+  const bare = run('', '');
+  const aw2 = bare.win['ajaxAwait'] as (u: string) => Promise<string>;
+  await assert.rejects(() => aw2('https://x.test/a'), /bad url/);
+});
 
 test('#448② java.downloadFile ⇒ 就地解码（hex / data:base64）并报文给宿主顶层落盘', () => {
   const { win, toParent } = run();

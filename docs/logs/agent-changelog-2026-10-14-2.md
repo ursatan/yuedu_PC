@@ -44,10 +44,61 @@
 「像页面」判据（`looksLikePageUrl`）**必需**：论坛的附件链接（千白羽 `<a class="att" …>`）与图集原图
 都是同站资源，一律送去「按源规则解析成正文」会让用户点附件得到一张解析失败的空页（新引入的回归）。
 
-**待用户确认的口径**：同站是**默认**判据（不区分 URL 模式）；若你要更精确（只让源声明的那些 URL 走
-源规则），那属于 `D13`（真 WebView 常驻会话里跑源自己的 `shouldOverrideUrlLoading`）。
+**待用户确认的口径**：同站是**默认**判据（不区分 URL 模式）。⇒ **已在第六十批补上更精确的一层**：
+源自己声明的 `shouldOverrideUrlLoading` **优先**，同站判据退为兜底（91吃瓜等未声明该字段的源仍靠它）。
 
-## 基线（第五十九批后）
-core 714 · engine-rss 119 · apps/server 126（`login-window.test.ts` 真 Chromium 抖动例）· **apps/web 510**（+4）·
-facade 78 · engine-legado 236 · engine-maccms 40 · `tsc`/`vue-tsc` 零错误。
-本轮**只改 web** ⇒ **已重打 web dist + portable.exe**；内核无改动 ⇒ server bundle 无需重打、**无需重启 3000**。
+## 第六十批（`#449`：② 真因在「源的取数通道」· `shouldOverrideUrlLoading` 现在就支持）
+
+**用户复测**：①③④ 已成功；② 仍失败，提示是 **「✘ 未获取到楼层内容」**（不是「页面未就绪」——
+说明按钮**过了** `Gt` 那道闸、抓楼层真的跑起来了，只是**一个字节都没进来**）。
+另（口径质疑）：「完成 `shouldOverrideUrlLoading` 支持；**为什么是 D13 的事？现在不能支持么？**」——答：可以，已做（§2）。
+
+### §1 ② 抓楼层全空的真因（**不是**解析、也不是 CORS 头）
+
+先用可执行探针把嫌疑逐个排除（都不打印正文，只看长度/结构/错误）：
+· `window.parse`（= 源的 `_t`，导出在 window 上）对「第 1 页当初解析成功的 `SRC` 原文」与
+  「抓楼层时经 `/api/proxy` 拿回的 HTML」**结果完全一致**（`tid=348`、`items.len=2`）⇒ **解析没坏**、
+  proxy 注入的 `<base>` 也不影响；
+· `/api/system/errors` 为空 ⇒ 那几次抓取**在服务端没报错**；
+· 源的 `downloadThread()` 收集条件要求 `items[].pid` 存在且非 `'0'` ⇒ 只要解析成功就该有楼层。
+⇒ 只剩「**客户端这次 fetch 根本没成功**」。
+
+真因是**我们自己把它带偏的**：源脚本取数走 `Dt()`/`Wt()`，语义是「**有 `window.ajaxAwait` 就用它**、
+没有才退回 `fetch`」；而 `#446` 起壳层垫了 `window.java` ⇒ 源自己的初始化顺手装了一个**坏包装**
+（`window.ajaxAwait=function(j){return window.java.ajaxAwait(j)}`，而 `java.ajaxAwait` 并不存在）
+⇒ 调用即抛 ⇒ 退回 `fetch(u,{credentials:'include'})`，那条路**依赖 NET 桥把 URL 改写到 `/api/proxy`**
+（任何一环没接住就是**直连源站** ⇒ 不透明 origin 下 CORS 必失败、且服务端看不到请求）⇒ 抓楼层全空。
+
+**修**：`window.ajaxAwait` / `window.postAwait` **改由垫片自己实现一条受控通道**（不依赖 NET 桥）：
+相对 URL 先按 `document.baseURI` 解析成绝对，再打 `/api/proxy`（服务端补源 header/Referer/Cookie）；
+**失败必须 reject**（返回空串会让源把「空响应」当成功、不再退回）并把原因 `toast` 出来
+（铁律 3：兜底留痕）。`buildHtmlDoc` 把 `origin`/`sid` 传给垫片（两边本来就在作用域里）。
+锁：`html-reader-java.test.ts` +1（相对 URL → 绝对化 → 代理地址 · 非 2xx ⇒ reject + toast · ORG 空 ⇒ reject）。
+
+### §2 `shouldOverrideUrlLoading` 现在就支持（**它不是 D13 的内容**）
+
+用户说得对：D13 是「桌面端 Chromium 做**常驻 WebView 会话**」（真 Cookie/真 history/`loginUi`）；
+而 `shouldOverrideUrlLoading` 只是**一段源自己写的 JS 判定**（`url` 在作用域，返回 true = 拦截），
+**现在就能支持**。语料 240 源里 9 个声明了它（千白羽那个 1424 字，特判 `mod=viewthread|forumdisplay` /
+`mod=post&action=edit` / `webnote.cc/p/<id>` / `mod=attachment`）。实现三层：
+
+1. **引擎下发**（`contentHtml()`）：`window.__yueduShouldOverride=function(url){try{return eval(<字段原文>)}catch(e){return false;}}`
+   —— 用 `eval` 是为**两种形态都容**：表达式形态（千白羽，返回值即判定）与纯语句列表形态（靠副作用）。
+2. **导航桥优先询问**（`buildNavBridge` 的 `shouldOverride(u)`）：判 true ⇒ **拦原生跳转**；
+   同时用**探针接管 `java.open`**、求值后**原样重放** ⇒ 「源要接管」与「报文给宿主」两件事都成立，
+   且**不会重复处理**（探针期间不报文）。`hit()`（点击）与 `window.open` 覆写**两个入口**都走它。
+3. **分层**：源声明优先；源没声明或判 false ⇒ 才用 `#448` 的「同站且像页面 ⇒ 交源规则」兜底
+   （**必需**：用户报的 91吃瓜**没有**声明该字段，靠的就是这条兜底）。
+   `java.showPhoto`（附件分支）**未实现** ⇒ 那类链接回落到兜底判据（留账）。
+
+★ **踩坑（值得记）**：`shouldOverride` 一开始被我写在 `hit()` **内部** ⇒ `window.open` 覆写里
+**引用不到它**、又被外层 `try{}catch{}` 吞掉 ⇒ **静默回落到原生 open**（两条既有测试抓到了：
+「`window.open` 改为上报」与「`html.reader` in-doc name 放行」）。函数声明必须放在 **IIFE 顶层**。
+
+## 基线（第六十批后）
+core 714 · engine-rss 119 · apps/server 126 · **apps/web 513**（+3）· facade 78 · engine-legado 236 ·
+engine-maccms 40 · `tsc`/`vue-tsc` 零错误。改 **engine-rss + web** ⇒ **已重打 server bundle + web dist +
+portable.exe + 重启 3000**；线上实证内容 HTML 含 `window.__yueduShouldOverride=function(url)` ✓。
+
+**待用户复测**：② 下载 HTML（真落文件）· 91吃瓜「相关推荐」链接（交源规则渲染）· 千白羽详情页
+站内帖/板块链接（现在由源自己的 `shouldOverrideUrlLoading` 主导）。

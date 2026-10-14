@@ -17,8 +17,10 @@ import assert from 'node:assert/strict';
 import { buildNavBridge, buildHtmlDoc } from '../src/utils/html-shell';
 
 /** 在最小假 DOM 里跑桥脚本，返回「报上去的跳转」与「默认行为是否被拦」 */
-function runBridge() {
+function runBridge(opts: { shouldOverride?: (url: string) => boolean; javaOpen?: (...a: unknown[]) => void } = {}) {
   const sent: Array<{ url: string; kind: string }> = [];
+  /** `#449` `shouldOverride` 探针重放出来的 `java.open` 参数 */
+  const replayed: unknown[][] = [];
   /** `#391`：文档内「有名字」的元素（`<iframe name>` / `<form name>`）—— 由用例按需登记 */
   const inDocNames = new Set<string>();
   const parent = {
@@ -43,6 +45,10 @@ function runBridge() {
       realOpenName = n ?? null;
       return null;
     },
+    ...(opts.shouldOverride ? { __yueduShouldOverride: opts.shouldOverride } : {}),
+    ...(opts.javaOpen
+      ? { java: { open: (...a: unknown[]) => { replayed.push(a); opts.javaOpen?.(...a); } } }
+      : {}),
   };
   // eslint-disable-next-line no-new-func
   const fn = new Function('window', 'document', 'parent', 'URL', buildNavBridge());
@@ -111,8 +117,52 @@ function runBridge() {
     },
     realOpen: () => realOpen,
     realOpenName: () => realOpenName,
+    /** `#449` 探针要用：让用例在「求值期间」去调 `window.java.open`（此时它已被探针接管） */
+    win: window,
+    /** `#449` 探针重放出来的 `java.open` 参数（每元素一项） */
+    replayed,
   };
 }
+
+/**
+ * `#449` **源的 `shouldOverrideUrlLoading` 优先**（用户口径：「为什么是 D13 的事？现在不能支持么？」）。
+ *
+ * 上游语义 = 导航前跑源那行 JS（`url` 在作用域），**true 就拦下来**、由源自己 `java.open('rss',url)`
+ * 交源规则重新解析。锁三条语义：
+ *  · 判 true（表达式形态）⇒ **拦原生跳转**（不 preventDefault 就会真的换页）+ 不进 `yueduNav`；
+ *  · 判 true 且源自己调了 `java.open`（语句形态）⇒ **原样重放一次**（探针期间不报文 ⇒ 不重复处理）；
+ *  · 判 false（或源没声明）⇒ 完全回落到通用分流（`yueduNav` 照发）。
+ */
+test('导航桥 · 源 shouldOverrideUrlLoading 判 true ⇒ 拦截并交出路由（不重复报文）', () => {
+  const opened: unknown[][] = [];
+  const b = runBridge({
+    javaOpen: (...a: unknown[]) => opened.push(a),
+    shouldOverride: (u) => u.includes('mod=viewthread'),
+  });
+  b.clickHref('https://a.com/forum.php?mod=viewthread&tid=1');
+  assert.equal(b.wasPrevented(), true, '源说接管就必须拦下原生跳转');
+  assert.deepEqual(b.sent, [], '不再发 yueduNav（路由由源自己的 java.open 报文负责）');
+  assert.deepEqual(opened, [], '这条源只是返回 true、没调 java.open ⇒ 不该凭空重放');
+  // 判 false ⇒ 回落通用分流（照旧上报）
+  b.clickHref('https://b.com/x');
+  assert.deepEqual(b.sent, [{ url: 'https://b.com/x', kind: 'http' }]);
+});
+
+test('导航桥 · 源写成「语句列表」形态（只调 java.open、无返回值）⇒ 也算接管且原样重放一次', () => {
+  const opened: unknown[][] = [];
+  const b = runBridge({
+    javaOpen: (...a: unknown[]) => opened.push(a),
+    // 复刻「纯副作用」源：求值期间调 java.open，返回 undefined（`#449` 的 eval 对两形态都容）
+    shouldOverride: ((u: string) => {
+      (b.win as { java?: { open?: (...a: unknown[]) => void } }).java?.open?.('rss', u, '');
+      return undefined;
+    }) as unknown as (u: string) => boolean,
+  });
+  b.clickHref('https://a.com/x');
+  assert.equal(b.wasPrevented(), true, '副作用已发生 ⇒ 也算源接管');
+  assert.deepEqual(b.sent, []);
+  assert.deepEqual(opened, [['rss', 'https://a.com/x', '']], '探针记录到的调用必须**原样重放**一次（路由不变）');
+});
 
 test('导航桥 · 绝对 http(s) 链接 ⇒ 拦住默认行为并上报（不再跳新标签）', () => {
   const b = runBridge();

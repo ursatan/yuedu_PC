@@ -933,9 +933,35 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
    */
   private contentHtml(rule: RssSourceRule, src: string): string {
     const html = injectSourceStyle(src, rule.raw.style);
+    const parts: string[] = [];
+    /**
+     * `#449` **`shouldOverrideUrlLoading` 下发到页面**（用户口径：「为什么是 D13 的事？现在不能支持么？」）。
+     *
+     * 上游：WebView 每次导航前调这段 JS（`url` 在作用域里），**返回 true = 拦截**、由源自己
+     * `java.open('rss',url)` 交源规则重新解析。它是**源作者自己写的 URL 模式判据**，比壳层的
+     * 「同站」启发式精确得多（语料 240 源里 9 个声明了它，千白羽那个还特判 `mod=attachment`
+     * 与 `webnote.cc/p/<id>`）。
+     *
+     * 形态必须**两种都容**：语料里既有「自执行 IIFE 表达式」（千白羽，返回值即判定），
+     * 也有「纯语句列表」（靠副作用调 `java.open`）。⇒ 用 `eval(源码)` 求值：
+     *  · 表达式形态 ⇒ 返回值直接当判定；
+     *  · 语句形态 ⇒ 返回值是 undefined，但**副作用已发生** ⇒ 由壳层导航桥的 `java.open` 探针兜住
+     *    （两者取「或」，见 `buildNavBridge` 的 `shouldOverride`）。
+     * 这样既不吃掉任一形态，也不会把纯语句源码塞进 `return ` 里造成整段语法错误。
+     *
+     * ⚠️ 位置与 `injectJs` 同一处（`</body>` 前）：页面自身脚本之后、DOM 就绪。
+     */
+    const sou = (rule.raw.shouldOverrideUrlLoading ?? '').trim();
+    if (sou) {
+      const lit = JSON.stringify(sou).replace(/<\//g, '<\\/');
+      parts.push(
+        '<script>window.__yueduShouldOverride=function(url){try{return eval(' + lit + ');}catch(e){return false;}};<\/script>',
+      );
+    }
     const js = (rule.raw.injectJs ?? '').trim();
-    if (!js) return html;
-    const tag = '<script>' + js + '<\/script>';
+    if (js) parts.push('<script>' + js + '<\/script>');
+    if (!parts.length) return html;
+    const tag = parts.join('');
     const i = html.toLowerCase().lastIndexOf('</body>');
     return i < 0 ? html + tag : html.slice(0, i) + tag + html.slice(i);
   }

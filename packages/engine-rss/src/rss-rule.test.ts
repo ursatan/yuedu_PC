@@ -749,7 +749,12 @@ function makeRenderCtx(calls: Array<{ url: string; opts?: Record<string, unknown
 
 test('content：无内嵌正文 + 无 ruleContent + 有渲染层 ⇒ 渲染 link 读正文', async () => {
   const calls: Array<{ url: string; opts?: Record<string, unknown> }> = [];
-  const rule = compile({ style: '.content{color:#333}', injectJs: 'window.x=1' });
+  const rule = compile({
+    style: '.content{color:#333}',
+    injectJs: 'window.x=1',
+    // `#449` 源的页面内跳转判定（语料 240 源里 9 个声明了它）
+    shouldOverrideUrlLoading: '(function(){return url.indexOf("mod=viewthread")>=0})()',
+  });
   const engine = new RssEngine();
   const c = await engine.content(
     rule,
@@ -773,6 +778,12 @@ test('content：无内嵌正文 + 无 ruleContent + 有渲染层 ⇒ 渲染 link
     (c.html ?? '').indexOf('<script>window.x=1</script>') < (c.html ?? '').indexOf('</body>'),
     'injectJs 必须落在 `</body>` 之前（= 页面自身脚本之后，与上游 onPageFinished 同序）',
   );
+  /**
+   * `#449` **`shouldOverrideUrlLoading` 也要下发到页面**（用户口径：「为什么是 D13 的事？现在不能支持么？」）。
+   * 上游是 WebView 导航前跑它（`url` 在作用域）⇒ 壳层导航桥按它决定「拦下来交源规则 / 放行通用分流」。
+   */
+  assert.match(c.html ?? '', /window\.__yueduShouldOverride=function\(url\)/, '源字段必须下发成页面内判定函数');
+  assert.match(c.html ?? '', /eval\("\(function\(\)\{return url\.indexOf/, '字段原文要原样进 eval（两种形态都容）');
 });
 
 test('content：无渲染层 ⇒ 显式 UNSUPPORTED（不静默返回空正文）', async () => {

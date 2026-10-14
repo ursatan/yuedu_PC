@@ -463,10 +463,36 @@ export function buildNavBridge(): string {
     "if(/^#/.test(href)) return false;",
     'var u=abs(href);',
     'if(!u) return false;',
+    'if(shouldOverride(u)) return true;',
     'var k=kind(u);',
     'if(!k) return false;',
     'send(u,k);',
     'return true;',
+    '}',
+    /**
+     * `#449` **源的 `shouldOverrideUrlLoading` 优先**（用户口径：「为什么是 D13 的事？现在不能支持么？」）。
+     *
+     * 上游 WebView 每次导航前跑这段 JS（`url` 在作用域里），**返回 true = 拦截**、由源自己
+     * `java.open('rss',url)` 把这次跳转交给源规则重新解析。⇒ 这比壳层「同站」启发式精确
+     * （源作者写的是 URL 模式），所以**先问源**；源没声明或判 false 才走下面的通用分流。
+     *
+     * 两种求值信号取「或」：
+     *  · **返回值**（源写成自执行 IIFE 表达式时）；
+     *  · **`java.open` 被调用过**（源写成纯语句列表时，返回值是 undefined）——
+     *    这里先用探针接管 `java.open`、把参数记下来，求值完再**原样重放**，
+     *    于是「拦截」与「报文给宿主」两件事都成立，且**不会重复**（探针期间不报文）。
+     * ⚠️ 必须在 **IIFE 顶层**声明：`hit()`（点击）与 `window.open` 覆写**两个入口**都要用它，
+     * 放进 `hit` 里就变成「只有点击看得到、`window.open` 看不到」⇒ 后者被外层 try 吞掉、
+     * 静默回落到原生 open（实测过这个坑）。
+     */
+    'function shouldOverride(u){',
+    'var f=window.__yueduShouldOverride;if(typeof f!=="function")return false;',
+    'var j=window.java,args=null,saved=j&&j.open;',
+    'try{if(saved)j.open=function(){args=Array.prototype.slice.call(arguments);};}catch(e){}',
+    'var ret=false;try{ret=f(u)===true;}catch(e){}',
+    'try{if(saved)j.open=saved;}catch(e){}',
+    'if(args&&saved){try{saved.apply(j,args);}catch(e){}}',
+    'return !!(args||ret);',
     '}',
     'document.addEventListener("click",function(e){',
     'var t=e.target;',
@@ -515,7 +541,7 @@ export function buildNavBridge(): string {
     'try{',
     'if(inDoc(String(n||""))) return _open.apply(window,arguments);', // 同上（`window.open(u,"ageplayer")`）
     'var s=String(u||"");',
-    'if(s){var a=abs(s);if(a){var k=kind(a);if(k){send(a,k);return null;}}}',
+    'if(s){var a=abs(s);if(a){if(shouldOverride(a)) return null;var k=kind(a);if(k){send(a,k);return null;}}}',
     '}catch(e){}',
     'try{return _open.apply(window,arguments);}catch(e){return null;}',
     '};',
@@ -706,11 +732,43 @@ export function buildStartPageJavaShim(opts: {
  *
  * ⚠️ 生成的脚本文本里不能出现反引号与字面的 script 闭合标签（srcdoc 拼接纪律）。
  */
-export function buildContentJavaShim(): string {
+export function buildContentJavaShim(opts: { origin?: string; sid?: string } = {}): string {
   const F = [
     '(function(){',
     'var P={};var N=0;',
+    'var ORG=' + JSON.stringify(opts.origin ?? '') + ',SID=' + JSON.stringify(opts.sid ?? '') + ';',
     "function post(m,a,id){try{parent.postMessage({yueduReaderJava:{m:m,args:a||[],id:id||0}},'*');}catch(e){}}",
+    /**
+     * `#449` **`window.ajaxAwait` 改由我们提供**（用户复测 ②「✘ 未获取到楼层内容」⇒ 抓楼层一个字节都没进来）。
+     *
+     * 缺陷类别：源脚本里取数走 `Dt()`/`Wt()`，而它们是「**有 `ajaxAwait` 就用它**、没有才退回 `fetch`」；
+     * `window.java` 一被壳层垫上（我们垫了），源自己的初始化就会装一个**坏包装**
+     * （`window.ajaxAwait=function(j){return window.java.ajaxAwait(j)}` —— 而 `java.ajaxAwait` 不存在）
+     * ⇒ 调用即抛 ⇒ 退回 `fetch(u,{credentials:'include'})`，那条路要 NET 桥把 URL 改写到 `/api/proxy`，
+     * 任何一环没接住就变成**直连源站**（不透明 origin 下 CORS 必失败）⇒ 抓楼层全空、`finish()` 报「未获取到楼层内容」。
+     *
+     * ⇒ 自己实现一条**受控通道**（不依赖 NET 桥）：相对 URL 先按 `document.baseURI` 解析成绝对，再打
+     * `/api/proxy`（服务端补源 header / Referer / Cookie）。与 NET 桥那版的关键差别：**失败必须 reject**
+     * （返回空串会让源把「空响应」当成功、不再退回），并把失败 `post('toast')` 出来
+     * （铁律 3：兜底要留痕，否则用户只看到「点了没反应」）。
+     */
+    'function ajaxAwait(u,m,b,h){',
+    'try{',
+    "u=String(u==null?'':u);",
+    'if(!u)return Promise.reject(new Error("empty url"));',
+    'if(!/^https?:\\/\\//i.test(u)){try{u=new URL(u,document.baseURI||location.href).href;}catch(e){}}',
+    "if(!ORG||!/^https?:\\/\\//i.test(u))return Promise.reject(new Error('bad url'));",
+    "var q=ORG+'/api/proxy?u='+encodeURIComponent(u)+(SID?'&sid='+encodeURIComponent(SID):'');",
+    'var init={};',
+    "var mm=String(m==null?'':m).toUpperCase();",
+    "if(mm&&mm!=='GET'){init.method=mm;if(b!=null)init.body=String(b);}",
+    'if(h&&typeof h==="object")init.headers=h;',
+    'return fetch(q,init).then(function(r){',
+    "if(!r||!r.ok){var st=r?r.status:'?';try{post('toast',['页面数据请求失败：HTTP '+st+' '+u.slice(0,50),false]);}catch(e2){}throw new Error('HTTP '+st);}",
+    'return r.text();',
+    '});',
+    '}catch(e){return Promise.reject(e);}',
+    '}',
     "function b64(s){try{return btoa(unescape(encodeURIComponent(String(s==null?'':s))));}catch(e){return '';}}",
     "function unb64(s){try{return decodeURIComponent(escape(atob(String(s==null?'':s))));}catch(e){return '';}}",
     // RPC：宿主回 `{yueduReaderJavaResult:{id,value}}`；超时按「没拿到」返回空串（不挂住页面）
@@ -794,6 +852,13 @@ export function buildContentJavaShim(): string {
      * ⚠️ `history.length <= 1` 时源不会调它、直接走 `java.open('rss',…)` ⇒ 不冲突。
      */
     "try{history.back=function(){post('back',[]);};}catch(e0){}",
+    /**
+     * `#449` 暴露 `ajaxAwait`（源脚本「有就用」它）+ `postAwait` 别名。
+     * ⚠️ 必须在源自己的初始化**之前**就位（本垫片在 head 注入、源脚本在 body）⇒ 源的
+     * `window.ajaxAwait||(...)` 那一行会认我们这份，不再装坏包装。
+     */
+    'window.ajaxAwait=ajaxAwait;',
+    'window.postAwait=function(u,b,h){return ajaxAwait(u,"POST",b,h);};',
     'window.source=source;',
     'window.cache=cache;',
     "window.run=function(){return Promise.resolve('');};",
@@ -1260,7 +1325,7 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
    */
   const RDR = /(?:importScriptAwait|webViewGetSourceAwait|openVideoPlayer|playu)\s*\(/.test(raw)
     || /\bjava\s*\.\s*[A-Za-z_$]/.test(raw)
-    ? '<script>' + buildContentJavaShim() + '<\/script>'
+    ? '<script>' + buildContentJavaShim({ origin, sid }) + '<\/script>'
     : '';
   // `#364` 存储垫片：**无条件注入**（脚本内部自门控：非沙箱环境真访问不抛 ⇒ 零改动）。
   // 必须是 head 注入件里**第一个** script —— 站点脚本（body 里）按解析器顺序后执行，
