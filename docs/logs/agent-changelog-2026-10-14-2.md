@@ -102,3 +102,40 @@ portable.exe + 重启 3000**；线上实证内容 HTML 含 `window.__yueduShould
 
 **待用户复测**：② 下载 HTML（真落文件）· 91吃瓜「相关推荐」链接（交源规则渲染）· 千白羽详情页
 站内帖/板块链接（现在由源自己的 `shouldOverrideUrlLoading` 主导）。
+
+## 第六十一批（`#450`：与 Legado 对齐 —— 两个「为什么不一样」的诊断 · 本地源码为准）
+
+**用户复测**：② 下载 HTML **正常生成**（`#449` 结案）；另提两问 + 一条硬证据，并纠正我「不该去 GitHub 核契约」
+（本机 `F:\yuedu_PC\legado` 就是完整源码）。
+
+### §1 「正文页链接响应为什么不一样」—— **已结案：两边默认都会跳**
+
+本地源码 `ui/rss/read/ReadRssActivity.kt:769-790`：**源声明 `shouldOverrideUrlLoading` 且求值判 true 才拦截**；
+否则落到 `handleCommonSchemes` ⇒ `http/https → false`（**放行 WebView 自身导航**）、`legado|yuedu → 导入页`。
+⇒ 91吃瓜 没声明该字段 ⇒ **Legado 点「相关推荐」= 加载原页面**；我们同样会跳。用户重新导入后复测一致 ✓。
+我们额外的一层（`#448`）是「**同站且像页面 ⇒ 交源规则重渲染**」——**比 Legado 默认更贴合源规则**；
+若要两端逐字一致 ⇒ 源里补 `shouldOverrideUrlLoading`（两端都执行：Legado :775-778 / 我们 `#449` 导航桥）。
+
+### §2 「解密规则在安卓无效 —— 我们和 Legado 的解密引擎不一样？」
+
+**不一样的不是算法，是「用了哪个 Java API 的版本面」。** 上游契约（本地源码）：
+`utils/ImageUtils.kt:38-55` —— `coverDecodeJs` 的 `result` = **`java.io.InputStream`**（另有 `src`），
+**返回值必须是 `ByteArray`**，且失败只 `AppLog.putDebug`（**不提示** ⇒ 用户只看到「无效」）。
+`help/JsEncodeUtils.kt:32-76` —— `java.createSymmetricCrypto(transformation,key,iv)`（key/iv 有 String 重载）✓。
+
+语料 91吃瓜 写的是 `result.readAllBytes()` —— `InputStream.readAllBytes()` 是 **Java 9+/Android 13(API 33)+**
+才有的方法 ⇒ 老安卓 `NoSuchMethodError`。我们这边能跑是因为 `result` 是**挂了流方法的 `Uint8Array`**
+（`core/src/selector/image-bytes.ts`：`readAllBytes/available/readBytes/close` 非枚举挂载；
+`createSymmetricCrypto` 的 `toBytes` 见 `instanceof Uint8Array` 直接收）⇒ **同一写法在我们这边有实现**。
+**两端都认的写法**：`.decrypt(result)`（Legado 走 hutool `SymmetricCrypto.decrypt(InputStream)`）。
+
+### §3 七猫高清 `wrong final block length` = 「把明文当密文解」
+
+实测证据链：① 经 `/api/proxy`（带 sid）取 `getList` ⇒ **合法密文**（14232 字符 base64 → 10672 字节，`%16=0`）；
+② 我们引擎跑 `category` ⇒ `SELECTOR_MISS@parse`（JS 抛错被吞成 0 条），workshop 里能看到真错 `1C80006B`；
+③ **同源 `ruleContent` 早就有 `if (txt.charAt(0) !== '{')` 的「明文直放行」守卫** —— 它的存在本身就证明
+「同一站点对同一 UA 会回明文」；`ruleArticles` **没有**同款守卫、无条件 AES ⇒ 明文当 base64 解 ⇒ OpenSSL 报错。
+⇒ **属源侧**：把 `ruleArticles` 与 `ruleContent` 对齐（补守卫）。
+
+**本轮无内核改动**（结论均为源侧写法/契约差异）⇒ 未重打 bundle、未重启 3000。诊断脚本与改法已交用户。
+

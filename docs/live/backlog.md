@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#450`**（`#308`~`#449` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**）。
+> **下一个可用号 = `#451`**（`#308`~`#450` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**）。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -101,6 +101,8 @@
 → **10-14 第五十五~五十八批**（`#444`~`#447`）：报文按 `e.source` 过滤 · `.json` 一键导入按钮 · 引擎 `getString` 收尾不再无条件解实体（`#445`）+ `mediaFromRaw` 坏候选不整体放弃 · 千白羽详情页 4 枚按钮（`#446` 壳层出口 ⇒ 复测推翻 ⇒ `#447` 真根因 = 正文面执行 `injectJs` · proxy 补 `ACAC` · `back` 栈底回列表）。改 core/engine-rss/server/web ⇒ **详见** [logs/…-10-14](logs/agent-changelog-2026-10-14.md)（已重打 bundle + web dist + portable.exe + 重启 3000）。
 
 → **10-14 第五十九/六十批**（`#448`/`#449`）：② 落盘位 **`java.downloadFile`**（hex/`data:base64` 解码 + 顶层文档导出）· **同站页面交源规则**（判据抽到 `utils/source-site.ts` 共用）· ② 抓楼层真因 = 源的取数通道被坏包装 `ajaxAwait` 带偏 ⇒ **垫片自实现受控 `ajaxAwait`**（走 `/api/proxy`、失败 reject + toast）· **`shouldOverrideUrlLoading` 现在支持**（引擎 `eval` 下发 + 导航桥优先询问 + `java.open` 探针重放；源码判据优先、同站兜底）。改 engine/web/server ⇒ **已重打 bundle + web dist + portable.exe + 重启 3000**。详见 [logs/…-10-14-2](logs/agent-changelog-2026-10-14-2.md)。
+
+→ **10-14 第六十一批**（`#450`，与 Legado 对齐的诊断，**无内核改动**）：查本地 `legado` 源码定契约 —— 正文跳转 `ReadRssActivity.kt:769-790`（源声明 `shouldOverrideUrlLoading` 判 true 才拦，否则 `http/https → false` 放行）；封面解密 `ImageUtils.kt:38-55`（`result` = `java.io.InputStream`，须返回 `ByteArray`）⇒ 91吃瓜 的 `result.readAllBytes()` 是 **Java 9+/Android 13+** API、老安卓无效，两端通用写法 = `.decrypt(result)`；七猫 `wrong final block length` = `ruleArticles` 缺「明文直放行」守卫（`ruleContent` 早就有）。结论已交用户改源。
 
 ---
 
