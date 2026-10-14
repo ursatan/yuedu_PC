@@ -133,3 +133,54 @@ engine-legado 236 · engine-maccms 40。`vue-tsc` 零错误。改 **web** ⇒ **
 core **714**（+7 锁）· engine-rss 119 · apps/server 126 · apps/web 503 · facade 78 ·
 engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误。改 **core** ⇒ **已重打 server bundle，
 需重启 3000**（web dist 无改动，无需重打）。
+
+## 第五十七批（`#446`：千白羽论坛详情页 4 枚按钮 —— 源自绘 UI 的动作类出口）
+
+**用户指令**：「先跳过 `D13`，→ 修复 1,2,3,4；然后再回到 `D13` 决断。」1~4 = 该源帖子详情页里
+**源自己画的** 4 枚浮动按钮：① 返回 ② 其下方「下载 HTML」③ 返回顶端 ④ 外观设置。
+
+### 抠源（探针扫源各字段，拿到每枚按钮的**真实**处理代码）
+
+UI 由 `ruleContent`（45KB `@js`）+ **`style` 字段（136KB，其实是整页脚本**：值以 `</style><script>`
+开头，**借 `injectSourceStyle` 的包裹标签破出**，内含 `window.__p8page` 主脚本）产出。
+
+| 按钮 | 真实现 | 需要的 WebView 能力 |
+|---|---|---|
+| ① 返回 | `goBack()`：`history.length>1 → history.back();` 否则 `java.open('rss',Rr)`；再退 `location.href=Rr` | `history.back` + `java.open` |
+| ② 下载 HTML | `downloadThread()` → `dlSave()` → ① `java.downloadFile(hex,url)` ② `data:` ③ `<a download>`（Blob） | 下载通道 |
+| ③ 返回顶端 | `topInit()` 造 `#fabtop`（`⬆`）→ `window.scrollTo(0,0)` | 无（`#432` 起 iframe 定高自滚） |
+| ④ 外观设置 | `.fab` → `bgPanel()` 开面板（源自绘 + 本地存储） | 无 |
+
+### 真因（三处缺口，全在**我们**这侧）
+
+1. **垫片注入门控太窄**（`buildHtmlDoc` 的 `RDR`）：只认 4 个播放器符号，而本源整页 UI 只用
+   **动作类** `java.open`/`java.startBrowser`/`java.openUrl` ⇒ 门控恒假 ⇒ 页内 `java` **根本没垫**；
+   `goBack()` 三条兜底全失败，最后 `location.href=Rr` 把 iframe **甩到站点原始页**（源规则全失效）。
+2. **垫片缺 `open` / `startBrowser`**：即便垫了 `java` 也没有这两个方法。
+3. **正文 iframe 沙箱缺 `allow-downloads`**：`dlSave` 落到第 ③ 兜底时 Chrome **静默丢弃**下载
+   （不报错、源侧仍判 `ok=true`）⇒ 用户「看到『✔ 已生成 HTML』弹窗却没有文件」。
+
+### 修法（改 `apps/web` 两文件）
+
+· `utils/html-shell.ts`：垫片补 **`java.open(kind,url,title)`** / **`java.startBrowser(url,title)`**
+  + **接管 `history.back`**（→ 报文 `back`）—— 后者必须接管：`srcdoc` 每换一页算一次新导航 ⇒
+  页内跳转后 `history.length>1`，浏览器原生 back 只回退它自己那份 iframe 历史，宿主 `navStack`
+  **一无所知** ⇒ 画面与栈脱同步。`RDR` 门控**放宽一条**：页内出现 `java.某方法` **也注入**。
+· `components/ReaderOverlay.vue`：`onReaderJavaMessage` 新增三个出口 —— `open('rss',url)` ⇒
+  `r.readFirstDirect`（Legado 语义 = **交订阅源重新解析**，与卡片点文章同一通路）；其它 kind /
+  `startBrowser` ⇒ 页内浏览器 `navGo`（不再 `window.open('_blank')`）；`back` ⇒ `navBack()`。
+  正文 iframe `sandbox` 补 **`allow-downloads`**。
+
+### 判据与验证
+
+· 锁 web **+3**（`tests/html-reader-java.test.ts`）：`open`/`startBrowser` 报文形状 · `history.back`
+  被接管并报 `back` · 门控放宽后「只含 `java.` 的页面」也注入、普通正文仍**不**注入（对偶）。
+· ③④ 两枚**按设计本就有效**，未改代码 —— 请用户实测确认（源头页含图片，截图会命中内容审核）。
+· **`D13` 仍待拍板**（桌面 Chromium 照 Legado WebView 语义做常驻会话：`shouldOverrideUrlLoading` /
+  启动页改真 WebView / `loginUi`+`loginCheckJs` / `webJs`+`sourceRegex`+`callBackJs`）。
+
+## 基线（第五十七批后）
+
+core 714 · engine-rss 119 · apps/server 126 · **apps/web 506**（+3）· facade 78 ·
+engine-legado 236 · engine-maccms 40。`vue-tsc` 零错误。改 **web** ⇒ **已重打 web dist + prepare-dist
++ portable.exe**；内核无改动 ⇒ server bundle 无需重打；源侧无改动。

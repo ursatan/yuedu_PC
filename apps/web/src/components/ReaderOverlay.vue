@@ -1129,6 +1129,9 @@ const layerSeen = ref(false);
  * 用 `java.openVideoPlayer` / `playu` 这类**页面全局符号**播放，本仓把它们接回宿主：
  *  · `openVideoPlayer` → 开本仓播放器（HLS 由我们处理，不依赖页面自带 Artplayer）；
  *  · `openUrl` → 新标签打开（源的「外部播放器」档）；
+ *  · `open` / `startBrowser` / `back`（`#446`）→ 源自绘 UI 的动作类出口：
+ *    `open('rss',url)` 交订阅源重新解析（同 `readFirstDirect`）、`startBrowser` 走页内
+ *    浏览器、`back` 走页内导航栈后退（见 `onReaderJavaMessage` 内注）；
  *  · `toast` → 全局提示；
  *  · `resolve`（= `playu`/`webViewGetSourceAwait`）→ 走 `#394` 的解析页二级解析，**回填** RPC。
  * 回填目标必须锁定**本组件的正文 iframe**（`contentWindow`），不能广播（避免与其它 iframe 串）。
@@ -1152,6 +1155,42 @@ function onReaderJavaMessage(msg: { m?: unknown; args?: unknown[]; id?: unknown 
   } else if (m === 'openUrl') {
     const u = String(args[0] ?? '');
     if (u) window.open(u, '_blank', 'noopener');
+  } else if (m === 'open') {
+    /**
+     * `#446`① `java.open(kind,url,title)` —— 「用本订阅源重新解析这个 URL」。
+     *
+     * 千白羽论坛的**返回**按钮（`goBack()`）就是它：源里写死回论坛首页
+     * （`index.php?mobile=2`）。Legado 语义 = 交给订阅源重新解析该地址 ⇒ 与发现页
+     * 「卡片点文章」**同一条通路**（`readFirstDirect`：`ruleContent`/`style`/净化全部生效），
+     * 而不是把 iframe 甩到站点原始页（那样源规则全失效，正是用户抱怨的点）。
+     * `kind` 非 `rss`（如 `web`）⇒ 属于「另一张网页」⇒ 交给页内浏览器。
+     */
+    const kind = String(args[0] ?? '');
+    const u = String(args[1] ?? '');
+    if (!/^https?:\/\//i.test(u)) return;
+    if (kind === 'rss') {
+      const title = String(args[2] ?? '');
+      void r.readFirstDirect(String(r.sourceId ?? ''), {
+        id: u, kind: 'article', title, layout: 'text-row', payload: { link: u, title },
+      });
+    } else {
+      void navGo(u);
+    }
+  } else if (m === 'startBrowser') {
+    /**
+     * `#446`① `java.startBrowser(url,title)` —— 源作者的注释：「详情页链接统一『一键跳转』……
+     * 一律走**内置浏览器**」。⇒ 页内导航（本仓 `navGo` = 阅读页自带的「极简浏览器」，
+     * 带 ←/→/⟳ 与「正文」），不再 `window.open` 把人甩出阅读页。
+     */
+    const u = String(args[0] ?? '');
+    if (u) void navGo(u);
+  } else if (m === 'back') {
+    /**
+     * `#446`① `history.back()` 的出口（垫片已接管，见 `buildContentJavaShim`）。
+     * 与页内导航条（`←`）**同一个动作**；栈底（= 本章正文）时不动 —— 源在
+     * `history.length<=1` 时不会调它，会自己走 `java.open('rss',…)`。
+     */
+    navBack();
   } else if (m === 'toast') {
     toast(String(args[0] ?? ''), 'info');
   } else if (m === 'resolve') {
@@ -3475,7 +3514,10 @@ watch(
                必须是 `<iframe srcdoc>` —— `v-html` 只插 DOM、**不执行 `<script>`**，
                而这类正文的播放器/图集逻辑全在脚本里（上游也是交给 WebView 执行）。
                `sandbox` 给到 `allow-scripts`（要跑脚本）但**不给** `allow-same-origin`
-               ⇒ 内容页拿不到本仓的 localStorage/cookie，也不碰得到父窗口（源站内容不受信）。 -->
+               ⇒ 内容页拿不到本仓的 localStorage/cookie，也不碰得到父窗口（源站内容不受信）。
+               `#446` 追加 `allow-downloads`：源自绘的「生成 HTML」（⬇️）按钮在缺这个 flag 时
+               会被 Chrome **静默丢弃**下载（不报错、源侧仍判成功，用户看到弹窗却没文件）。
+               位置与 `InAppBrowser` 的同名授权一致。 -->
           <div v-else-if="isHtmlChapter" class="rd-content rd-html" :key="'ch-' + r.chapterIdx">
             <!-- `#355` **嗅探条已挪到面板底部**（常驻浮条，不随正文滚动）—— 见模板末尾的
                  `.rd-sniff-dock`。正文 iframe 照常渲染（源规则的展示结果**不变**）；
@@ -3497,7 +3539,7 @@ watch(
             <iframe
               ref="htmlFrame"
               class="rd-html-frame" :srcdoc="frameDoc"
-              sandbox="allow-scripts allow-popups allow-forms allow-presentation"
+              sandbox="allow-scripts allow-popups allow-forms allow-presentation allow-downloads"
               allowfullscreen referrerpolicy="no-referrer" title="正文"
             ></iframe>
           </div>

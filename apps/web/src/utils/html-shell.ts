@@ -683,6 +683,27 @@ export function buildStartPageJavaShim(opts: {
  *  · `source.get/put`、`cache.get/put/delete` ⇒ **壳内内存态**（opaque origin 无持久存储；
  *    语义 = 本次页面内一致，与上游 WebView 单次会话近似）。
  *
+ * ## `#446`（2026-10-14）千白羽论坛：**源创作页面顶部的 4 枚按钮**
+ *
+ * 用户语料：详情页自绘的 4 枚按钮 —— ① 返回（`‹ 返回`）② 其下方「下载 HTML」（⬇️，
+ * `downloadThread()`）③ 返回顶端（`⬆`，`topInit()` 造的 `#fabtop`）④ 外观设置（🎨，
+ * `.fab` → `bgPanel()`）。它们全部由**源自己的脚本**（`style` 字段里的 `__p8page` 主脚本）
+ * 产出，故「按钮点了没反应」= 我们缺它调用的那几个 WebView 能力。逐条对照：
+ *
+ *  ① **返回**：`onclick="goBack()"` → 源里是
+ *     `if(history.length>1){history.back();return} → java.open('rss',Rr) → location.href=Rr`。
+ *     沙箱 iframe 里 `history.length` 恒 1（`srcdoc` 只算一次）、`java` 未垫 ⇒ 只剩
+ *     `location.href=Rr`（**把 iframe 甩到站点原始页**，源规则全失效）。⇒ 两处补齐：
+ *     `java.open` 垫片 + `history.back` 宿主出口（后端返回实为「页内返回」，见
+ *     ReaderOverlay 的 `back` 分支）。
+ *  ② **下载 HTML**：`downloadThread()` → `dlSave()` → `java.downloadFile(hex,url)`；
+ *     我们**不**实现 `downloadFile`（那是 Android 缓存目录语义），而是让 `dlSave` 的第 ③
+ *     兜底 `<a download>` 真正生效 —— 沙箱若没有 `allow-downloads`，Chrome 会**静默丢弃**
+ *     这次下载（不报错、`dlSave` 仍判 `ok=true`，用户看到弹窗却没有文件）。⇒ 见
+ *     `ReaderOverlay` 正文 iframe 的 `sandbox`。
+ *  ③ **返回顶端**：`window.scrollTo(0,0)`；`#432` 起正文 iframe **定高自滚**，这条本就有效。
+ *  ④ **外观设置**：纯页内 JS + 本地存储垫片，本就有效。
+ *
  * ⚠️ 生成的脚本文本里不能出现反引号与字面的 script 闭合标签（srcdoc 拼接纪律）。
  */
 export function buildContentJavaShim(): string {
@@ -707,6 +728,19 @@ export function buildContentJavaShim(): string {
     "var cache={get:function(){return '';},put:function(){},delete:function(){},getFromMemory:function(){return '';},putMemory:function(){},deleteMemory:function(){}};",
     "function getText(u){return fetch(String(u)).then(function(r){return r.text();});}",
     'window.java={',
+    /**
+     * `#446`① `java.open(kind,url,title)` —— Legado 的「用本订阅源重新解析这个 URL」。
+     * 千白羽的「返回」按钮（`goBack()`）在 `history.back()` 之后就走它；
+     * `shouldOverrideUrlLoading`（本仓引擎标记 UNSUPPORTED）也用它把站内帖子/板块链接
+     * 拉回源规则。宿主按 kind 分流：`rss`⇒阅读页（同 `readFirstDirect`），其余⇒页内浏览器。
+     */
+    "open:function(t,p,x){post('open',[String(t==null?'':t),String(p==null?'':p),String(x==null?'':x)]);},",
+    /**
+     * `#446`① `java.startBrowser(url,title)` —— 源作者的注释原话：「详情页链接统一
+     * 『一键跳转』……出口与首页侧边栏文章容器一致: 一律走**内置浏览器** java.startBrowser」。
+     * ⇒ 这是「应用内浏览器」语义（**不是**系统外跳），宿主接 `startBrowser` 走页内导航。
+     */
+    "startBrowser:function(u,t){post('startBrowser',[String(u==null?'':u),String(t==null?'':t)]);},",
     "openVideoPlayer:function(u,t,a){post('openVideoPlayer',[String(u==null?'':u),String(t==null?'':t),!!a]);},",
     "openUrl:function(u,m){post('openUrl',[String(u==null?'':u),String(m==null?'':m)]);},",
     "longToast:function(m){post('toast',[String(m==null?'':m),true]);},",
@@ -714,6 +748,17 @@ export function buildContentJavaShim(): string {
     'base64Encode:b64,base64Decode:unb64,',
     'getWebViewUA:function(){return navigator.userAgent;}',
     '};',
+    /**
+     * `#446`① **`history.back` 的宿主出口**。
+     *
+     * 为什么必须接管：沙箱 iframe 的 `srcdoc` 每换一页就算一次**新导航** ⇒ 用户「页内跳转」
+     * 之后 `history.length > 1`，源里的 `goBack()` 就会走这条 —— 而浏览器原生 back 只回退
+     * **自己那份 iframe 历史**，宿主（Vue）的 `navStack` 一无所知 ⇒ 画面与栈**脱同步**，
+     * 下一次渲染又会被 Vue 拉回新页（按钮看着时好时坏）。接管后交给宿主 `navBack()`，
+     * 与页内导航条（`←`）走**同一条**判据。
+     * ⚠️ `history.length <= 1` 时源不会调它、直接走 `java.open('rss',…)` ⇒ 不冲突。
+     */
+    "try{history.back=function(){post('back',[]);};}catch(e0){}",
     'window.source=source;',
     'window.cache=cache;',
     "window.run=function(){return Promise.resolve('');};",
@@ -1169,11 +1214,17 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   const RES = origin ? '<script>' + buildResourceBridge(origin, sid, base) + '<\/script>' : '';
   /**
    * `#408` 正文页 `java` 垫片：**按内容特征自门控**（与 `bodyUsesHls` 同一思路）——
-   * 只有页面脚本真的调用 WebView 型符号（`importScriptAwait` / `playu` /
-   * `webViewGetSourceAwait` / `java.openVideoPlayer`）时才注入，普通正文一字不改。
+   * 只有页面脚本真的调用 WebView 型符号时才注入，普通正文一字不改。
    * 位置在 `NET` 之后：`importScriptAwait` 的 `fetch` 依赖 NET 桥的 `/api/proxy` 改写。
+   *
+   * `#446`（2026-10-14）**门控放宽一条**：除那 4 个播放器符号外，**页内出现 `java.某方法`
+   * 也注入**。理由（千白羽论坛实测）：这类源的整页 UI 是源脚本自绘的，它们只用
+   * `java.open` / `java.startBrowser` / `java.openUrl` 这类**动作类**能力（取返回/分类/
+   * 一键跳转），一个播放器符号都没有 ⇒ 旧门控恒假 ⇒ 源里所有 `java.*` 全落空
+   * （`goBack()` 三条兜底全失败，最后 `location.href` 把 iframe 甩到站点原始页）。
    */
   const RDR = /(?:importScriptAwait|webViewGetSourceAwait|openVideoPlayer|playu)\s*\(/.test(raw)
+    || /\bjava\s*\.\s*[A-Za-z_$]/.test(raw)
     ? '<script>' + buildContentJavaShim() + '<\/script>'
     : '';
   // `#364` 存储垫片：**无条件注入**（脚本内部自门控：非沙箱环境真访问不抛 ⇒ 零改动）。

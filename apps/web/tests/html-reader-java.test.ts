@@ -36,6 +36,8 @@ function run() {
     timers.push({ ms });
     return 0;
   };
+  /** `#446` 垫片会接管 `history.back`（宿主出口）⇒ 必须给一个可写对象 */
+  const history: { back?: () => void; length: number } = { length: 1 };
   // eslint-disable-next-line no-new-func
   const fn = new Function(
     'window',
@@ -48,11 +50,24 @@ function run() {
     'unescape',
     'escape',
     'navigator',
+    'history',
     buildContentJavaShim(),
   );
-  fn(win, parent, fetchFn, Promise, setTimeoutStub, btoa, atob, unescape, escape, { userAgent: 'UA-test' });
+  fn(
+    win,
+    parent,
+    fetchFn,
+    Promise,
+    setTimeoutStub,
+    btoa,
+    atob,
+    unescape,
+    escape,
+    { userAgent: 'UA-test' },
+    history,
+  );
   const fire = (data: unknown) => listeners.forEach((f) => f({ data }));
-  return { win, toParent, fire, timers };
+  return { win, toParent, fire, timers, history };
 }
 
 test('#408(b) java.openVideoPlayer/openUrl/toast/base64 ⇒ 按规定形状 postMessage 给宿主', () => {
@@ -143,4 +158,46 @@ test('#408(b) buildHtmlDoc：含 WebView 型符号的正文才注入垫片；普
 test('#408(b) 垫片生成文本不含反引号 / 字面 script 闭合标签（srcdoc 拼接纪律）', () => {
   assert.doesNotMatch(buildContentJavaShim(), /`/);
   assert.doesNotMatch(buildContentJavaShim(), /<\/script/i);
+});
+
+// ---------------------------------------------------------------------------
+// `#446`（2026-10-14）千白羽论坛：源自绘 UI 的动作类出口（返回 / 一键跳转）
+// ---------------------------------------------------------------------------
+
+test('#446 java.open / startBrowser ⇒ 动作类报文（宿主据此走源解析 / 页内浏览器）', () => {
+  const { win, toParent } = run();
+  const java = win['java'] as {
+    open: (t: string, u: string, x: string) => void;
+    startBrowser: (u: string, t: string) => void;
+  };
+  java.open('rss', 'https://bbs.test/index.php?mobile=2', '论坛');
+  java.startBrowser('https://other.test/a', '一键跳转');
+  assert.deepEqual(toParent[0], {
+    yueduReaderJava: {
+      m: 'open',
+      args: ['rss', 'https://bbs.test/index.php?mobile=2', '论坛'],
+      id: 0,
+    },
+  });
+  assert.deepEqual(toParent[1], {
+    yueduReaderJava: { m: 'startBrowser', args: ['https://other.test/a', '一键跳转'], id: 0 },
+  });
+});
+
+test('#446 history.back 必须被垫片接管 ⇒ 报给宿主（否则与 Vue 的 navStack 脱同步）', () => {
+  const { history, toParent } = run();
+  assert.equal(typeof history.back, 'function', '垫片必须接管 history.back');
+  history.back!();
+  assert.deepEqual(toParent.at(-1)!.yueduReaderJava, { m: 'back', args: [], id: 0 });
+});
+
+test('#446 门控放宽：页内只出现 `java.某方法`（无播放器符号）也要注入垫片', () => {
+  const withJava = buildHtmlDoc('<body><script>java.open("rss","https://x.test/")</script></body>', {
+    origin: 'http://127.0.0.1:3000',
+    sid: 's',
+  });
+  assert.ok(withJava.includes('yueduReaderJava'), '源自绘 UI 的动作类页面必须注入垫片');
+
+  const plain = buildHtmlDoc('<p>普通正文，没有脚本</p>', { origin: 'http://127.0.0.1:3000', sid: 's' });
+  assert.ok(!plain.includes('yueduReaderJava'), '普通正文不得注入（零回归面）');
 });
