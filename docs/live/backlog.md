@@ -102,7 +102,7 @@
 
 → **10-14 第五十九/六十批**（`#448`/`#449`）：② 落盘位 **`java.downloadFile`**（hex/`data:base64` 解码 + 顶层文档导出）· **同站页面交源规则**（判据抽到 `utils/source-site.ts` 共用）· ② 抓楼层真因 = 源的取数通道被坏包装 `ajaxAwait` 带偏 ⇒ **垫片自实现受控 `ajaxAwait`**（走 `/api/proxy`、失败 reject + toast）· **`shouldOverrideUrlLoading` 现在支持**（引擎 `eval` 下发 + 导航桥优先询问 + `java.open` 探针重放；源码判据优先、同站兜底）。改 engine/web/server ⇒ **已重打 bundle + web dist + portable.exe + 重启 3000**。详见 [logs/…-10-14-2](logs/agent-changelog-2026-10-14-2.md)。
 
-→ **10-14 第六十一批**（`#450`，与 Legado 对齐的诊断，**无内核改动**）：查本地 `legado` 源码定契约 —— 正文跳转 `ReadRssActivity.kt:769-790`（源声明 `shouldOverrideUrlLoading` 判 true 才拦，否则 `http/https → false` 放行）；封面解密 `ImageUtils.kt:38-55`（`result` = `java.io.InputStream`，须返回 `ByteArray`）⇒ 91吃瓜 的 `result.readAllBytes()` 是 **Java 9+/Android 13+** API、老安卓无效，两端通用写法 = `.decrypt(result)`；七猫 `wrong final block length` = `ruleArticles` 缺「明文直放行」守卫（`ruleContent` 早就有）。结论已交用户改源。
+→ **10-14 第六十一批**（`#450`，与 Legado 对齐诊断，**无内核改动**）：本地源码定契约 ⇒ ① 正文跳转 `ReadRssActivity` 对 http/https **默认放行**（源声明 `shouldOverrideUrlLoading` 才拦）；② 封面解密 `ImageUtils` 的 `result` = **`InputStream`** 且须返回 `ByteArray` ⇒ 91吃瓜 用 `result.readAllBytes()`（Java 9+/Android 13+）老安卓无效，两端通用写法 `.decrypt(result)`；③ 七猫 `wrong final block length` = `ruleArticles` 缺「明文直放行」守卫（`ruleContent` 已有）。详见 [logs-2 §六十一](logs/agent-changelog-2026-10-14-2.md)。
 
 ---
 
