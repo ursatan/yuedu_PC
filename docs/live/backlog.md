@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#459`**（`#308`~`#458` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**；`D13` 已落地=**A+B**，见 `#453`~`#456`）。
+> **下一个可用号 = `#460`**（`#308`~`#459` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**；`D13` 已落地=**A+B**，见 `#453`~`#456`）。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -39,9 +39,7 @@
 
 > ★ **Phase 1~8 全部交付**（10-06 走完）。已交付明细见 [done-index](../archive/backlog-done-index.md) §G/§J/§K 与 [`project-status.md`](project-status.md)「已完成」表。
 
-| 编号         | 任务                                                                                                                 | 状态            | 归属         |
-|-|-|-|-|
-| **`#212`** | **本地书增强**：epub 内嵌图/封面 · umd/pdf/mobi/azw3 · 压缩包批量导入 · 每章字数 · 超长拆章 · txt `tocUrl` JS 净化（★ **刻意不执行外来脚本**） | ✅ 全步完成（Step1-4） | Phase4 |
+> ✅ **`#212`**（本地书增强 Step1-4：epub 内嵌图 · umd/pdf/mobi/azw3 · 压缩包批量导入 · 每章字数 · 超长拆章 · txt `tocUrl` JS 净化）已交付 ⇒ 原文见 [done-index](../archive/backlog-done-index.md)。
 > 引擎字段缺口 ⇒ 改看 [`capability-inventory.md`](capability-inventory.md)（含机器核对 `pnpm check:caps`）。
 
 ---
@@ -67,10 +65,10 @@
 
 | 编号 | 任务 | 状态 |
 |-|-|-|
-| **`#399`~`#452`**（第三十八~六十二批） | RSS 阅读模式/启动页 · 18AV 登录与过闸 · 七猫 SPA · 按源 TLS · 嗅探并行/91视频 · 代理字符集 · 千白羽 4 按钮 · 同站页面交源规则（`#448`）· **`shouldOverrideUrlLoading` + 受控 `ajaxAwait`**（`#449`）· **与 Legado 对齐**（`#450`~`#452`） | ✅ 详见 done-index **§AF/§AM/§AN/§AO~§AT** · [logs-14](logs/agent-changelog-2026-10-14.md) | `#398` |
-| **`#453`~`#458`**（第六十三~六十五批 · `D13` = **A+B**） | ① 服务端 `browser-session.ts`（CDP 常驻 + `src:<id>` 隔离 + TTL 5min）· `browser-login` 薄封装 · `renderer` 加 **L3:常驻** · 契约 `sourceId`（`makeContext` **唯一注入点**）；② 桌面 `WebContentsView` 常驻池 + 内嵌导航 IPC；③ 前端 `embedded-webview` + `InAppBrowser` view 模式；④ **`#456` 内嵌 view cookie 回传**（partition → `/login/cookies` 收口 + 对话框「应用内登录」）；⑤ **`#457` 源仓库导入回归**：文档补丁先过 `looksLikeHtmlDocument`；⑥ **`#458`** 发现页切分类超时 = 桌面桥**同键并发打断**+**抢 pinned view** ⇒ 同键串行 + 不抢可见 view；发布包去掉内置源（**只做浏览辅助平台**）。**回落全保留** | [logs-3](logs/agent-changelog-2026-10-14-3.md) · [logs-4](logs/agent-changelog-2026-10-14-4.md) | `#452` |
+| **`#453`~`#459`**（第六十三~六十六批 · `D13` = **A+B**） | 真浏览器**常驻会话**全链（服务端 CDP + `L3:常驻` + `sourceId` 契约 · 桌面 `WebContentsView` 池 · 前端内嵌 view · **内嵌 cookie 回传**）· 源仓库导入回归 · 发现页切分类超时 · **`#459`** 渲染**专用后台 tab + 8s 预算** · **三浮层 Esc 层级栈**（点外部不再关闭）· **RSS 图集放开图高上限**。**旧通路全保留** | [logs-3](logs/agent-changelog-2026-10-14-3.md) · [logs-4](logs/agent-changelog-2026-10-14-4.md) | `#452` |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
+> ✅ **`#399`~`#452`**（第三十八~六十二批：RSS 阅读模式/启动页 · 18AV 登录过闸 · 七猫 SPA · 按源 TLS · 嗅探并行 · 代理字符集 · 千白羽 4 按钮 · 同站交源规则 · 受控 `ajaxAwait` · 与 Legado 对齐）已归档 ⇒ done-index **§AF/§AM/§AN/§AO~§AT**。
 
 ---
 
@@ -104,6 +102,8 @@
 → **10-14 第六十四批**（`#457`）：**源仓库导入回归** —— 文档补丁只对**真文档**生效（`looksLikeHtmlDocument`）：站方把「生成地址」接口回成 `text/html` 却只有一行纯文本 ⇒ 补丁污染内容。详见 [logs-4](logs/agent-changelog-2026-10-14-4.md)。
 
 → **10-14 第六十五批**（`#458`）：**发现页切分类超时** = 桌面桥**同键并发打断** + **抢 pinned view** ⇒ 同键串行 + 不抢可见 view；`/api/proxy` 重试日志补 `sid`/`srcSite` 自证；**发布包去掉内置源**（只做浏览辅助平台）。详见 [logs-4](logs/agent-changelog-2026-10-14-4.md)。
+
+→ **10-14 第六十六批**（`#459`）：渲染**专用后台 tab + 8s 预算** · 三浮层**去「点外部关闭」+ Esc 层级栈** · RSS 图集**放开图高上限**；同时**归因**：多源 `分类/正文 请求超时` = **本机到 Cloudflare 边缘 IP 的链路抖动**（同域名不同 IP 差 9s+；`#332` 加固后当前实测三源全通）。详见 [logs-4](logs/agent-changelog-2026-10-14-4.md)。
 
 ---
 

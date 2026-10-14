@@ -33,14 +33,12 @@
 
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
+| **10-14 第六十六批**（`#459`） | **渲染专用后台 tab + 8s 调用方预算**（旧实现会抢用户正开着的登录 tab，且 25s 无上限 ⇒ 引擎 12s 早放弃它仍占 CDP/队列）· **阅读/播放/详情三浮层去「点遮罩关闭」+ Esc 层级栈**（点外部不关，一次 Esc 只退最上层）· **RSS 图集放开图高上限**（`#212` 的 `90vh` 在 `#432` 定高自滚后真生效 ⇒ 竖长图被压半宽）；**归因留档**：多源 `分类/正文 请求超时` = 本机→Cloudflare 边缘 IP 链路抖动（非源/非引擎；`#332` 加固后实测三源全通） | 见本批 commit |
 | **10-14 第六十三~六十五批**（`#453`~`#458`，`D13` = **A+B**） | **真浏览器常驻会话**：服务端 `browser-session`（CDP 常驻 + `src:<id>` 隔离 + TTL 回收 + **L3:常驻** + `sourceId` 契约 + `/api/sessions/*`）· 桌面 **`WebContentsView` 常驻池**（键/partition 隔离 + TTL/LRU/pin + `will-navigate` 只拦不判）· 前端 `embedded-webview` + `InAppBrowser` view 模式 · **内嵌 view cookie 回传**（`#456`）+ **源仓库导入回归修复**（`#457`：`/api/proxy` 只对真文档打文档补丁）+ **发现页切分类超时修复**（`#458`：桌面桥同键串行 + 不抢 pinned view）+ **发布包去掉内置源**；**旧通路全保留** | 见本批 commit |
 | **10-13/14 第四十五~六十二批**（`#433`~`#452`） | HTML 正文**定高自滚** · 入架即拉详情/目录 + **继承进度** · RSS `coverDecodeJs` 解密 · 代理 base/字符集（乱码真因）· **启动页**：应用内浏览器 / localStorage / `java.ajax` charset·hex · **MacCMS 多线路 `$$$`** · **内联 `data:image` 解密** · **图片密文解密**（技能/工坊）· **报文按 `e.source` 过滤** · **千白羽 4 按钮**（`#446`→`#447`=正文面 `injectJs`）· **`java.downloadFile`** · **同站页面交源规则** · **`shouldOverrideUrlLoading` + 受控 `ajaxAwait`**（`#449`）· **与 Legado 对齐**（`#450`~`#452`） | 见本批 commit |
 | **10-13 第四十四批**（`#432`） | **LOFTER 分类 0 条**=源侧 7 个 URL 缺 `deviceid` 头 · 内核**JSON 接口型 feed 不再回落渲染层** · **91视频嗅探播不了**（解包 + 实体判清单）· **阅读页滚动**（iframe 滚轮转发桥） | 见本批 commit |
 | **10-12 第四十三批**（`#428`~`#431`） | **嗅探与页内播放并行** · **`D12`=A** 按源忽略 TLS · 91短视频（反爬 Cookie 门） | 见本批 commit |
-| **10-12 第四十一/四十二批**（`#418`~`#429`） | **LOFTER 启动页 java 桥**（垫片补 `ajax`/`source.*` + `/api/proxy` **POST 半边**）· **18AV 取 m3u8** · 启动页 `toggle` 落 `chars` · **技能 `site-recon` + 工坊「站点探查」** | `9032a58` |
-| **10-12 第三十八/三十九批**（`#412`~`#423` + `D11`） | 登录 toast 通道 · 唤起导入层叠 · RSS 卡阅读页 · LOFTER 归零（RSS 缺 POST 默认 Content-Type · JSONPath `\|\|` 空串误短路）· 18AV 正文 hex 通道 · 登录**打开即渲染** · 七猫 SPA · 嗅探带源头 · `/proxy` 206 起点 | `76e4010`/`a74522d` |
-| **10-10 第二十~二十三批**（`#331`/`#379`/`#380`/`#315`/`#228`/`#151`半） | putConcurrent 接线 · bzmanga 取证 · worker 规则桥预置 · 详情字段隔离 · 登录流程下沉 core · 本地书重开取正文 · gatekeeper PoW 自动解证 | §Y~§AC |
-| **10-09 第十一~十九批**（`#212`/`#217`/`#372`~`#378`） | AIA 补中间证书/递归追链 · 120s 超时闸 · 嗅探播放融合 · 源仓库 NET 桥 · 页内切集嗅探 · 浮层落父页 · `/proxy` 4xx 透传 · 本地书 Step1~4 · `originName` 自洽 | §R~§X |
+| **10-12 及更早支线**（`#212`/`#217`/`#331`/`#372`~`#429` + `D11`） | 本地书 Step1~4 · AIA 补中间证书 · 源仓库 NET 桥 · 嗅探播放融合 · LOFTER 启动页桥/归零 · 18AV 取 m3u8 · 登录打开即渲染 · 七猫 SPA · 嗅探带源头 · `/proxy` 206 · 技能 `site-recon` · putConcurrent · bzmanga · gatekeeper PoW —— **明细已整体外移** | done-index §R~§X |
 | **10-08 及更早**（`#141`~`#371`） | `java.connect` · AGE Referer · 壳层垫片 · jsoup 仿真 · m3u8 嗅探化 · 跨源搜索 · 高亮/净化/替换 · 本地书导入 —— **明细已整体外移** | done-index |
 
 > ★ **10-05 及更早全部批次原文**见 [backlog-done-index](../archive/backlog-done-index.md) 与
