@@ -80,3 +80,54 @@ web dist + `server-bundle.mjs` 已重打、3000 已重启（`mode=bat`）。
 ② 阅读浮层**内层面板**（阅读样式/缓存/字典）仍保留「点遮罩关闭」（本轮只按用户点名的三个整屏浮层改）；
 ③ V6 的**后端修法**等看门狗拿到的现场（同步阻塞则堵那一处；异步饿死则查护栏槽位/熔断等待）；
 ④ B1/B2 仍排队。
+
+## 第六十八批（`#461`）· 新建 legado 书源草稿同款补齐 · `YueDu-portable.exe` 重打 · MCS 双线路嗅探取证
+
+**(A) `#461` 新建 legado 书源：与 RSS 同一个缺陷、同一处方**
+
+用户点名：「新建 legado 书源 JSON 是否核查？主构造器顺序，数据项 / 数据值 / 数据顺序？没有的话也进行。」
+· 真因同 `#460`：legado 兜底模板原先只有 `bookSourceName / bookSourceUrl / bookSourceGroup / ruleSearch` 四个键
+  ⇒ 表单填 `true`/`0` 被 setter 写成字符串，`bookSourceType`/`customOrder`/`weight` 连键都没有。
+  后果同样是功能级的：`importSource` 读 `enabled` / `enabledExplore` 走 `typeof … === 'boolean'`，字符串**直接不生效**。
+· 修：字段集与**顺序**照上游 `BookSource.kt:34-103` 主构造器（只取「非 null 默认值」的字段）——
+  `bookSourceUrl → bookSourceName → bookSourceType → customOrder → enabled → enabledExplore →
+  enabledCookieJar → lastUpdateTime → weight → eventListener → customButton → ruleSearch`；
+  `TYPED_FIELDS` 补 `eventListener`/`customButton`；保留 `ruleSearch: {}`（detect 判据靠它）。
+  ⚠️ **刻意不收 `respondTime: 180000`**：那是**运行期度量**（响应耗时），不是源作者字段。
+· 锁：`rss-draft-json.test.ts` 加 legado 一条（项 / 值 / 序三件套 + 不得收 `respondTime`）。
+
+**(B) `YueDu-portable.exe` 确实没重打（用户实测时间戳 19:06）—— 已重打**
+
+· 用户的纠正成立：我此前「已重打」的口径只覆盖了 **web dist + server-bundle.mjs**，
+  `apps/desktop/release/YueDu-portable.exe` 停在 2026-10-14 19:06（77MB）。
+· 本轮按 `#461` 的代码改动重打：`apps/desktop` 的 `npm run dist`（= `prepare-dist.mjs` +
+  `electron-builder --win portable`），走国内镜像（`ELECTRON_BUILDER_BINARIES_MIRROR` / `ELECTRON_MIRROR` = npmmirror）。
+· 口径修正（写进本节，避免再犯）：**「重打产物」= dist + bundle + portable exe 三件**；
+  只报前两件就等于没打给用户用的那一件。
+
+**(C) MCS 双线路嗅探不对称（subyun 1 集 / subm3u8 15 集）—— 已取证，判据如下（**待用户选项**）**
+
+用户原话：「苹果MCS·影视小说聚合：发现页，分类大陆剧，播放页嗅探，两条线路，一条线路 subyun：只嗅探 1 集，
+另一个 subm3u8 线路，嗅探 15 集。」
+· **取证**（真机，`?ac=detail&ids=161254` 蒸蒸日上）：
+  `vod_play_from = "subyun$$$subm3u8"`（`$$$` = 线路分隔符），**两条线路各 12 集**：
+  · `subyun` 线：`https://play.xluuss.com/play/bo2Oplka` —— **播放器页**（**无扩展名**）；
+  · `subm3u8` 线：`https://play.xluuss.com/play/bo2Oplka/index.m3u8` —— **直链**。
+· **引擎侧实测**（`POST /api/run action=content`）：`media.url` = m3u8 线第 1 集 +
+  **11 个 `alternatives`**（共 12）⇒ **m3u8 线被整条列出**。
+· **判据**（`core/src/content/media-extract.ts` 的 `collectMediaCandidates` ④）：
+  裸 URL 扫描**要求命中 `MEDIA_EXT_RE`**（有扩展名 / `m3u8|hls|.mp4|/video/` 提示词）。
+  于是 `subyun` 线的「播放器页 URL」**整条被丢**（`unwrapPlayerUrl` 也解不出内层——它只在
+  URL **自带**内层直链时有效）⇒ 该线路静态候选 **0 条**，dock 里只剩 LIVE 桥看到的那**正在播放的 1 条**。
+  ⇒ 「1 集 vs 15 集」**不是计数 bug，而是「播放器页 vs 直链」两种形态**在现有启发式下的必然结果。
+· **行为取舍（三种做法，各有代价，需用户拍板）**：
+  A. **保持现状 + 明确文案**：subyun 这类线路只列「正在播放的那一条」（要换集请在页面自己的线路/选集里点）——
+     零成本、零误伤；代价是 dock 在该线路下不像 m3u8 线路那样能直接选集。
+  B. **把整条线路的播放器页也列进 dock**：点开时才解开（`resolveMediaPage`）。代价 = N 次页面解析、
+     且「播放器页」混进媒体列表容易误导（点一下要等解析、失败率也高）。
+  C. 维持 `MEDIA_EXT_RE` 判据不变，但**在 dock 里显式标注**「此线路为播放器页，共 N 集，仅列当前播放」，
+     并把页面内的选集交给源页面自身（对齐 `#430`「嗅探与页内展示并行」的口径）。
+· 本轮**不动代码**（改的是嗅探管线的判据，属行为变更，按用户口径「先解释再改」）⇒ 记 **`#462`** 等选项。
+
+**验证**：web **526**（+1）· `tsc` 零错误 · docs-size 超标 **0**；`YueDu-portable.exe` 已重打（见 (B)）。
+**未做（明说）**：`#462`（MCS 双线路嗅探的三种做法待拍板）；V6 后端修法仍等看门狗现场；V7/V8 仍待用户复测；B1/B2 排队。

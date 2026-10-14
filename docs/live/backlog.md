@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#461`**（`#308`~`#460` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**；`D13` 已落地=**A+B**，见 `#453`~`#456`）。
+> **下一个可用号 = `#462`**（`#308`~`#461` 已登记）· **下一个可用决断号 = `D14`**（`D11`=**C**；`D12`=**A**；`D13`=**A+B**）。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -65,8 +65,9 @@
 
 | 编号 | 任务 | 状态 |
 |-|-|-|
-| **`#453`~`#459`**（`D13` = **A+B**） | 真浏览器**常驻会话**全链（服务端 CDP + `L3:常驻` + `sourceId` 契约 · 桌面 `WebContentsView` 池 · 前端内嵌 view · **内嵌 cookie 回传**）· 源仓库导入回归 · 发现页切分类超时 · **`#459`** 渲染**专用后台 tab + 8s 预算** · **三浮层 Esc 层级栈**（点外部不再关闭）· **RSS 图集放开图高上限**。**旧通路全保留** | [logs-3](logs/agent-changelog-2026-10-14-3.md) · [logs-4](logs/agent-changelog-2026-10-14-4.md) | `#452` |
-| **`#460`** | ① 工坊**新建 RSS 源 JSON 保真**（草稿按上游 `RssSource` 给足默认值 + 真类型；原先 3 个字符串键 ⇒ `true`/`0` 变字符串、`type` 没键 ⇒ `singleUrl === true` 等判据静默失效）+ setter 加 `TYPED_FIELDS`；② **卡死取证看门狗**（独立线程量主线程心跳 ⇒ `[stall] stall/slow` 落 cmd + `data/stall-report.log`）；③ `#459` 复测 **V1~V5 结案**、V6 仍复现（**本地做不出复现**⇒先交判据设施） | [logs-15](logs/agent-changelog-2026-10-15.md) | `#452` |
+| **`#453`~`#459`**（`D13` = **A+B**） | 真浏览器**常驻会话**全链（CDP + `WebContentsView` 池 + 内嵌 view + cookie 回传）· 渲染专用 tab/8s 预算 · 三浮层 **Esc 层级栈** · RSS 图集放开图高上限 | [logs-3](logs/agent-changelog-2026-10-14-3.md) · [logs-4](logs/agent-changelog-2026-10-14-4.md) | `#452` |
+| **`#460`** | ① 工坊**新建 RSS 源 JSON 保真**（草稿给足默认值 + 真类型、setter 加 `TYPED_FIELDS`；原先 `true`/`0` 变字符串、`type` 没键 ⇒ 判据静默失效）；② **卡死取证看门狗**（主线程心跳 + 在飞动作 ⇒ `[stall]` 落 cmd 与 `data/stall-report.log`）；③ `#459` 复测 **V1~V5 结案**、V6 仍复现（本地做不出复现⇒先交判据设施） | [logs-15](logs/agent-changelog-2026-10-15.md) | `#452` |
+| **`#461`** | 新建 **legado 书源**同款补齐（照上游 `BookSource.kt` 主构造器给足非 null 默认值 + 真类型 + 契约序，不收运行期度量 `respondTime`）· **`YueDu-portable.exe` 重打**（重打 = dist+bundle+exe 三件） | [logs-15](logs/agent-changelog-2026-10-15.md) | `#460` |
 
 > ✅ 已归档：`#333`~`#343`（页内导航/封面 grid/唤起导入，§M）· `#399`~`#452`（RSS 阅读模式 · 18AV · 七猫 SPA · 按源 TLS · 嗅探并行 · 千白羽 4 按钮 · 与 Legado 对齐，§AF/§AM/§AN/§AO~§AT）。
 
@@ -79,6 +80,7 @@
 | **`D1`~`D9`** | **全部结案**：`D5`~`D7`=`#208` 三问答 **B/A/A**（`8fe474d`）· `D8`=探针片段外置 **B**（`d25f425`）· `D9`=存源归一 **A**（随 `#303`）· `D1`~`D4` 结案 | ✅ 编号仅防复用；新决断从 **`D12`** 起 |
 | **`D12`** | **过期证书的源要不要开「按源忽略 TLS 校验」**（`#428` AGE 动漫）⇒ 用户拍板 **A**：加**按源**开关（单请求级 `rejectUnauthorized:false`，源管理里显式开 + 二次确认 + 警示色），**不碰全局 dispatcher** | ✅ 已落地（`#428`） |
 | **`D13`** | 桌面端自带 Chromium（L4 渲染桥）⇒ 是否照 Legado WebView 语义做**常驻会话**：`shouldOverrideUrlLoading` 拦截 · 启动页改真 WebView · `loginUi/loginCheckJs` · `webJs/sourceRegex/callBackJs` ⇒ **A** 仅桌面增强 / **B** 服务端也上 CDP / **C** 不做 | ✅ 已落地 = **A+B**（`#453`~`#455`）：PC 内嵌 `WebContentsView` 常驻池 + 服务端 CDP 常驻会话（**web 端与 PC 实现全保留**，无 view 一律回落）；web 端「应用内过关」= CDP screencast 列为可选增量，**不进本期基线** |
+| **`D14`** | **播放器页线路的嗅探口径**（`#462`；subyun 线列 1 / subm3u8 线列 12）：**A** 现状（只列当前那条）+ dock 写明 · **B** 整条线路的播放器页也列进 dock（点开才解开，代价 N 次解析）· **C** 现状 + 标注「此线路为播放器页，共 N 集」 | ⏳ **待拍板**（判据见 [logs-15](logs/agent-changelog-2026-10-15.md) §六十八 (C)） |
 
 ---
 
