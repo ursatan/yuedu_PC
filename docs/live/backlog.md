@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#448`**（`#308`~`#447` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**）。
+> **下一个可用号 = `#449`**（`#308`~`#448` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**）。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -69,7 +69,7 @@
 |-|-|-|
 | **`#217`~`#398`**（除已单列者） | 本地书 · webdav · jsoup 仿真 · 嗅探 dock · 源变量 · LIVE 整表/桥 · 页内浏览器 ⇒ **§L~§AL / §AG** | ✅ 原文见 done-index |
 | **`#399`~`#438`**（第三十八~四十九批） | RSS 阅读模式/启动页 · 18AV 登录与闸页静默过闸 · 快看目录 0 章 · 七猫 SPA · LOFTER 归零 · `decodeImage` 移植 · `/proxy` 206 起点 · 按源 TLS · 嗅探**并行** · 91视频嗅探/全黑 · 滚动桥 · 正文定高自滚 · 入架即缓存 + 同名同作者继承进度 · 影视聚合嗅探候选 · `ruleImage` 的 `data:image` | ✅ 原文见 done-index **§AF/§AM/§AN/§AO~§AT** | `#398` |
-| **`#439`~`#447`**（第五十~五十八批） | 代理文本字符集 · 选集/总集数按线路 · 内联 `data:image` 解密 · 桥认「未知 `data-*` 真图」 · 91 系列图片密文解密（`coverDecodeJs`）· 报文按 `e.source` 过滤 · **引擎收尾无条件实体解码**（`#445`）· `mediaFromRaw` 坏候选不整体放弃 · 91吃瓜播放器缺 `player.js` ⇒ **源侧补** · **千白羽详情页 4 枚按钮**（`#446` 壳层门控 → `#447` 真根因：**正文面执行 `injectJs`** · **proxy 补 `ACAC`** · `back` 栈底回列表） | 见 logs | `#438` |
+| **`#439`~`#448`**（第五十~五十九批） | 代理文本字符集 · 选集/总集数按线路 · 内联 `data:image` 解密 · 桥认「未知 `data-*` 真图」 · 91 系列图片密文解密（`coverDecodeJs`）· 报文按 `e.source` 过滤 · **引擎收尾无条件实体解码**（`#445`）· `mediaFromRaw` 坏候选不整体放弃 · 91吃瓜播放器缺 `player.js` ⇒ **源侧补** · **千白羽详情页 4 枚按钮**（`#446` 壳层门控 → `#447` 真根因：**正文面执行 `injectJs`** · **proxy 补 `ACAC`** · `back` 栈底回列表 → `#448` ② 落盘位 **`java.downloadFile`**） · **同站页面交源规则**（`#448`，`shouldOverrideUrlLoading` 的判据默认实现） | 见 logs | `#438` |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
@@ -96,14 +96,11 @@
 → **10-10 拍板**：`#151`/`#316`/`#385` 结案 · `#332` ✅ 用户侧已修 · `#383` ✅。
 > ★ Trae 接手（10-10）：流程见 [handoff-trae](handoff-trae-2026-10-10.md)；编号纪律不变。
 → **10-11/12 Trae 批次**：`#399`~`#425` + `D11` 结案 ⇒ done-index **§AF**（`#426`~`#429` ⇒ **§AM**；`#432`~`#438` ⇒ **§AN/§AO~§AT**）。
-→ **10-13 第四十四~四十九批**（`#432`~`#438`）：LOFTER `deviceid` · JSON feed 不回落渲染层 · 91视频嗅探/全黑 · 滚动桥 · 正文定高自滚 · 入架即缓存 · `decodeImage` 移植 RSS · 同名同作者继承进度 · 启动页四修 · 影视聚合嗅探候选 · `ruleImage` 的 `data:image`。改 core/engine-rss/server/web ⇒ **需重启 3000**。
-→ **10-13 第五十~五十二批**（`#439`~`#441`）：代理文本按上游字符集解码 · 影视聚合选集 · 91吃瓜封面源规则 · 撤销 `html.` 别名 · MacCMS 多线路 `$$$` 候选 · 启动页同站→阅读页 · 选集滚动定位 · 91吃瓜正文 `<js>` · 总集数按线路 · RSS 选集判据 · 内联 `data:image` 解密。改 core/engine-rss/server/web + 源侧 ⇒ **需重启 3000**。
-→ **10-13 第五十三/五十四批**（`#442`/`#443`）：桥认「未知 `data-*` 里的真图」· 91 吃瓜图片解密（AES-CBC/PKCS7）⇒ 源 `coverDecodeJs` + 技能 `image-decode-rule-gen` + 工坊「图片解密」入口。改 web + 源侧 ⇒ **需重启 3000**。
-→ **10-14 第五十五批**（`#444`）：**报文按 `e.source` 过滤** · **`.json` 一键导入按钮**（`location.href='legado://…'` 沙箱里导航不出去）。★ 正文播放器垫片**已按用户拍板撤销**（缺 `player.js` 属源侧）。改 web ⇒ **需重启 3000**。
+→ **10-13 第四十四~五十四批**（`#432`~`#443`）：LOFTER `deviceid` · JSON feed 不回落渲染层 · 91视频嗅探/全黑 · 滚动桥 · 正文定高自滚 · 入架即缓存 · `decodeImage` 移植 RSS · 同名同作者继承进度 · 启动页四修 · 影视聚合嗅探候选 · `ruleImage` 的 `data:image` · 代理文本字符集 · 选集/总集数按线路 · 内联 `data:image` 解密 · 桥认「未知 `data-*` 真图」 · 91吃瓜图片密文解密。改 core/engine-rss/server/web + 源侧 ⇒ **详见** [logs/…-10-13](logs/agent-changelog-2026-10-13-2.md) 与 done-index **§AO~§AX**。
 
-→ **10-14 第五十六批**（`#445`，引擎侧）：`getString` 收尾**无条件实体解码** ⇒ 转义属性被还原成裸字符、浏览器截断属性（91吃瓜播放器取不到 `data-config`）⇒ **HTML 标记结果不再解码**；另修 `mediaFromRaw` 坏候选不整体放弃。改 core ⇒ **需重打 bundle + 重启 3000**。
+→ **10-14 第五十五~五十八批**（`#444`~`#447`）：报文按 `e.source` 过滤 · `.json` 一键导入按钮 · 引擎 `getString` 收尾不再无条件解实体（`#445`）+ `mediaFromRaw` 坏候选不整体放弃 · 千白羽详情页 4 枚按钮（`#446` 壳层出口 ⇒ 复测推翻 ⇒ `#447` 真根因 = 正文面执行 `injectJs` · proxy 补 `ACAC` · `back` 栈底回列表）。改 core/engine-rss/server/web ⇒ **详见** [logs/…-10-14](logs/agent-changelog-2026-10-14.md)（已重打 bundle + web dist + portable.exe + 重启 3000）。
 
-→ **10-14 第五十七/五十八批**（`#446`/`#447`，千白羽详情页 4 枚按钮 ①/②轮）：①轮补 `java.open`/`startBrowser`/`history.back` 三个宿主出口 + 垫片门控放宽 + `sandbox` 补 `allow-downloads`（**复测后两条结论被推翻**）；②轮用**可执行隔离探针**（jsdom 跑源 136KB `style` + 真实正文 HTML，只看布尔值）定位真根因 —— ④ 源的面板构造函数住在 **`injectJs`** 而**正文面从不执行它**（`window.detailBuildPanel is not a function`）· ① `history.length` 从第一屏起就 >1 ⇒ 源永远走 `history.back()` 且宿主只 `navBack()` = 空转 · ② `/api/proxy` 缺 **`ACAC`** ⇒ 源里 `credentials:'include'` 的抓楼层请求被判 CORS 失败。修：引擎新增 `contentHtml()`（`injectJs` 落在 `</body>` 前，对齐 `onPageFinished`）· proxy 补 ACAC · `back` 栈底改 `r.close()`。改 engine/web/server ⇒ **已重打 bundle + web dist + portable.exe + 重启 3000**。
+→ **10-14 第五十九批**（`#448`）：②「下载 HTML」最后一段 —— 垫片实现 **`java.downloadFile`**（hex/`data:base64` 就地解码、同步返回文件名）+ 宿主**顶层文档**落盘 · **同站页面交源规则**（正文内跳转的分流判据，与启动页同站判据抽到 `utils/source-site.ts` **共用一份**；`shouldOverrideUrlLoading` 的判据默认实现）。只改 web ⇒ **已重打 web dist + portable.exe**，**无需重启 3000**。
 
 ---
 

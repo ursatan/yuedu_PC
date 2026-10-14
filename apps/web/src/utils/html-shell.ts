@@ -745,6 +745,41 @@ export function buildContentJavaShim(): string {
     "openUrl:function(u,m){post('openUrl',[String(u==null?'':u),String(m==null?'':m)]);},",
     "longToast:function(m){post('toast',[String(m==null?'':m),true]);},",
     "toast:function(m){post('toast',[String(m==null?'':m),false]);},",
+    /**
+     * `#448`② `java.downloadFile(content[, url])` —— Legado 的「把字节写到 App 的下载目录」。
+     *
+     * ## 为什么要垫它（用户复测：`#447` 后 ①③④ 通了，② 「下载 HTML」仍不出文件）
+     * 千白羽的 ⬇️ 按钮 → `dlSave()` 三条通道：① `java.downloadFile(hex,url)` ② `data:base64`
+     * 也走 `downloadFile` ③ `<a download>`（Blob，源作者注明「Legado 内置 WebView 不支持 blob:」）。
+     * 我们既不实现① ⇒ 落到第 ③ 条，而**沙箱 iframe 里的 `<a download>` 会被 Chrome 丢弃**
+     * （即便给了 `allow-downloads`，不透明 origin 的下载仍不可靠）⇒ 用户看到「已生成 HTML」弹窗
+     * 却没有文件。⇒ 实现 ① 即可：**由宿主顶层文档落盘**（顶层不在 sandbox 里，Web/桌面同一份实现）。
+     *
+     * ## 形状（与 Legado 对齐）
+     * · `content`：源给的是**十六进制字节**（`_dlHex(html)`）或 `data:text/html;base64,…`；
+     *   这里就地解成文本（hex → `Uint8Array` → `TextDecoder('utf-8')`）再报文，宿主只管落盘。
+     * · `url`：只用来推文件名（源把 tid 编进去：`…/_x8dl_<tid>.html,{"type":"html"}`，尾部的
+     *   `,{…}` 是 Legado 的选项串，要切掉）。
+     * · **必须同步返回非空**：源判 `if(rel) ok=true`，返回空会让它继续走第 ③ 条（又白干一场）。
+     */
+    "downloadFile:function(c,u){",
+    "try{",
+    "c=String(c==null?'':c);u=String(u==null?'':u);",
+    "var w=c.lastIndexOf(',{');if(w>=0)c=c.slice(0,w);", // Legado 的选项尾同时对内容生效（源第②通道就带尾巴）
+    "var q=u.lastIndexOf(',{');if(q>=0)u=u.slice(0,q);",
+    "var s=u.split('?')[0],k=s.lastIndexOf('/'),nm=k>=0?s.slice(k+1):s;",
+    "try{nm=decodeURIComponent(nm);}catch(e1){}",
+    "nm=String(nm||'').replace(/[\\\\/:*?\"<>|\\s]+/g,'_').slice(0,80);",
+    "if(!/\\.html?$/i.test(nm))nm=(nm||'download')+'.html';",
+    "var txt='';",
+    "if(/^data:/i.test(c)){var z=c.indexOf('base64,');txt=unb64(z>=0?c.slice(z+7):c.slice(c.indexOf(',')+1));}",
+    "else{var h=c.replace(/[^0-9a-fA-F]/g,''),n=h.length>>1,b=new Uint8Array(n),p;",
+    "for(p=0;p<n;p++)b[p]=parseInt(h.substr(p*2,2),16);",
+    "try{txt=new TextDecoder('utf-8').decode(b);}catch(e3){txt='';}}",
+    "post('downloadFile',[nm,txt]);",
+    "return nm;",
+    "}catch(e){return '';}",
+    "},",
     'base64Encode:b64,base64Decode:unb64,',
     'getWebViewUA:function(){return navigator.userAgent;}',
     '};',

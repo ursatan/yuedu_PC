@@ -17,6 +17,8 @@ import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 import InAppBrowser from '../components/InAppBrowser.vue';
 // `#310` 门控判据唯一实现（与源管理页/聚合搜索/换源搜索同一份，见 utils/source-gate.ts）
 import { searchUsable, isWebViewOnly } from '../utils/source-gate';
+/* `#448` 站地址 / 同站判定 / 「像不像页面」—— 与阅读页正文内跳转共用**同一份**判据 */
+import { sameSite, sourceSiteUrlOf } from '../utils/source-site';
 // `#404` RSS 启动页（startHtml）—— 复用正文同一套 HTML 壳（buildHtmlDoc）+ 启动页 java 垫片
 import { buildHtmlDoc, buildStartPageJavaShim, serverOriginOf } from '../utils/html-shell';
 // `#418` 启动页 `source.setVariable()` 的落盘出口（服务端端点早就有，见 api.ts 注释）
@@ -216,21 +218,9 @@ function openStartPageUrl(u: string, title = ''): void {
   }
   webOpen.value = { url: u, title };
 }
-/** `#440` 当前源的站地址（`SourceInfo.url` 才是原地址；`id` 是有损规范化形态，反解不出） */
+/** `#440` 当前源的站地址 · `#448` 同站判定的**唯一实现**已抽到 `utils/source-site.ts` */
 function sourceSiteUrl(): string {
-  return st.sources.find((s) => s.id === b.value.sourceId)?.url ?? '';
-}
-/** `#440` 同站判定（去掉 `www.` 后比较，且互为子域也算同站） */
-function sameSite(a: string, siteUrl: string): boolean {
-  if (!a || !siteUrl) return false;
-  try {
-    const strip = (h: string): string => h.toLowerCase().replace(/^www\./, '');
-    const ha = strip(new URL(a).host);
-    const hb = strip(new URL(siteUrl).host);
-    return !!ha && !!hb && (ha === hb || ha.endsWith('.' + hb) || hb.endsWith('.' + ha));
-  } catch {
-    return false;
-  }
+  return sourceSiteUrlOf(st.sources, b.value.sourceId);
 }
 /** `#437` 应用内浏览器（启动页外链 / 帖子打开） */
 const webOpen = ref<{ url: string; title: string } | null>(null);

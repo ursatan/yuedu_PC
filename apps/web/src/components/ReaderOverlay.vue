@@ -52,6 +52,8 @@ import EffectiveReplacesDialog from './EffectiveReplacesDialog.vue';
 import ManualReplaceRulesDialog from './ManualReplaceRulesDialog.vue';
 // `#343` 唤起导入链接（legado:// 与 yuedu://）归类/判型的唯一实现
 import { dispatchSchemeImport } from '../utils/scheme-import';
+/* `#448` 正文内跳转的「同站 / 像不像页面」判据 —— 与发现页启动页分流**共用同一份**（utils/source-site.ts） */
+import { sameSite, sourceSiteUrlOf, looksLikePageUrl } from '../utils/source-site';
 // `#343` 源导入对话框（书源/订阅源唤起导入 ⇒ 走预览，不静默）
 import SourceSwitchDialog from './SourceSwitchDialog.vue';
 // `#256` 高亮样式对话框（点已有高亮 → 动作栏「样式」）
@@ -90,6 +92,7 @@ import {
 } from '../utils/highlight-style';
 
 const r = useReaderStore();
+const st = useSourcesStore();
 const dl = useDownloadsStore();
 const audio = useAudioStore();
 const player = usePlayerStore();
@@ -1201,6 +1204,42 @@ function onReaderJavaMessage(msg: { m?: unknown; args?: unknown[]; id?: unknown 
      */
     if (navIdx.value > 0) navBack();
     else r.close();
+  } else if (m === 'downloadFile') {
+    /**
+     * `#448`② 「下载 HTML」的**真正落盘位**（用户复测：`#447` 后 ①③④ 通了，② 仍不出文件）。
+     *
+     * 链路：源自绘的 ⬇️ 按钮 → `downloadThread()` → `dlSave()` → 第 ① 分支
+     * `java.downloadFile(hex, url)`（Legado 的「把字节写进 App 下载目录」）。垫片把它解好
+     * （hex / `data:base64` → 文本）后报文上来，**由宿主顶层文档落盘**：
+     *  · 顶层文档**不在 sandbox 里** ⇒ 不受 `allow-downloads` / 不透明 origin 的下载限制
+     *    （源自己那条 `<a download>` 兜底在沙箱 iframe 里会被 Chrome 丢弃）；
+     *  · Web 端与桌面端同一份实现（桌面端由 Electron 的下载流程接管 → 存到下载目录/弹保存框）。
+     * `args[0]` = 文件名（源用 tid 编好，垫片从 url 尾巴推出来），`args[1]` = 已解码的文本。
+     */
+    const name = String(args[0] ?? '') || 'download.html';
+    const text = String(args[1] ?? '');
+    try {
+      const blob = new Blob([text], { type: 'text/html;charset=utf-8' });
+      const u = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = u;
+      a.download = name;
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      window.setTimeout(() => {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          /* 已撤销/已卸载：静默 */
+        }
+        a.remove();
+      }, 8000);
+      toast(`已导出文件：${name}`, 'info');
+    } catch (e) {
+      toast(`导出失败：${e instanceof Error ? e.message : String(e)}`, 'error');
+    }
   } else if (m === 'toast') {
     toast(String(args[0] ?? ''), 'info');
   } else if (m === 'resolve') {
@@ -1272,6 +1311,26 @@ function onHtmlFrameMessage(e: MessageEvent): void {
           }
         }
         // 点到「当前正在看的那一集」⇒ 什么都不做（不重载、不跳转）
+        return;
+      }
+      /**
+       * `#448` **同站页面 ⇒ 交源规则重渲染**（用户实测 91吃瓜：正文下方的「相关推荐」链接点开
+       * 只加载了**原页面**，源的正文规则完全没生效）。
+       *
+       * 判据（与上游 `shouldOverrideUrlLoading` 的**意图**对齐）：同站（当前源的站，含子域）
+       * **且像页面**（排除图片/媒体/压缩包/附件）⇒ 走 `readFirstDirect`：它落到 RSS 引擎的
+       * `detail` ① 形态（`req.id` 是带 `link` 的 payload）⇒ 返回**单章目录** ⇒ 再由
+       * `content()` 跑源的 `ruleContent` 渲染 ⇒ 与「发现页卡片点文章」**同一条通路**。
+       *  · 源的正文页规则（论坛帖/板块页、WordPress 文章、图集文章）因此全部生效；
+       *  · 附带把源作者写的 `shouldOverrideUrlLoading`（`java.open('rss',url)`）的落点补齐
+       *    —— 本仓该字段仍 UNSUPPORTED，这里是**按判据的默认实现**（精确到 URL 模式的那层留 `D13`）。
+       * 其余（异站 / 附件等资源）⇒ 页内浏览器 `navGo`，**与原行为一致**。
+       */
+      const siteUrl = sourceSiteUrlOf(st.sources, String(r.sourceId ?? ''));
+      if (sameSite(nav.url, siteUrl) && looksLikePageUrl(nav.url)) {
+        void r.readFirstDirect(String(r.sourceId ?? ''), {
+          id: nav.url, kind: 'article', title: '', layout: 'text-row', payload: { link: nav.url, title: '' },
+        });
         return;
       }
       void navGo(nav.url);

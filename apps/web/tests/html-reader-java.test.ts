@@ -201,3 +201,24 @@ test('#446 门控放宽：页内只出现 `java.某方法`（无播放器符号�
   const plain = buildHtmlDoc('<p>普通正文，没有脚本</p>', { origin: 'http://127.0.0.1:3000', sid: 's' });
   assert.ok(!plain.includes('yueduReaderJava'), '普通正文不得注入（零回归面）');
 });
+
+// ---------------------------------------------------------------------------
+// `#448` ② 「下载 HTML」的落盘位（用户复测：①③④ 通了、② 仍不出文件）
+// ---------------------------------------------------------------------------
+
+test('#448② java.downloadFile ⇒ 就地解码（hex / data:base64）并报文给宿主顶层落盘', () => {
+  const { win, toParent } = run();
+  const java = win['java'] as { downloadFile: (c: string, u?: string) => string };
+  // 源第①通道：`java.downloadFile(_dlHex(html), 'https://…/_x8dl_<tid>.html,{"type":"html"}')`
+  // '帖子' 的 UTF-8 字节 = e5 b8 96 e5 ad 90
+  const rel = java.downloadFile('e5b896e5ad90', 'https://bbs.test/_x8dl_348.html,{"type":"html"}');
+  assert.equal(rel, '_x8dl_348.html', '必须**同步**返回非空文件名（源据此判 `if(rel) ok=true`）');
+  assert.deepEqual(toParent.at(-1), {
+    yueduReaderJava: { m: 'downloadFile', args: ['_x8dl_348.html', '帖子'], id: 0 },
+  });
+  // 源第②通道：`java.downloadFile('data:text/html;base64,<b64>,{"type":"html"}')`（注意：内容就是第 1 参）
+  const b64 = btoa(unescape(encodeURIComponent('<p>你好</p>'))); // 与源 `_dlB64` 同口径（UTF-8 字节的 base64）
+  const rel2 = java.downloadFile(`data:text/html;base64,${b64},{"type":"html"}`);
+  assert.equal(rel2, 'download.html', '取不到 url 时给默认名（仍非空）');
+  assert.equal((toParent.at(-1)!.yueduReaderJava.args as string[])[1], '<p>你好</p>');
+});
