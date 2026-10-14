@@ -11,8 +11,17 @@
  * 上游是源自己通过 `shouldOverrideUrlLoading` 决定「哪些 URL 拦截下来重新按源规则解析」
  * （语料实证：命中的源里都是 `java.open('rss', url)` + `return true`）。本仓该字段仍标
  * **UNSUPPORTED**（见 `engine-rss/engine.ts` 的能力位），所以这里用**同站**做默认判据 ——
- * 对「源自绘 UI」的源（论坛帖/板块、WordPress 文章）与源作者意图一致；精确到 URL 模式的
- * 那一层留给 `D13`（真 WebView 常驻会话）。
+ * 对「源自绘 UI」的源（论坛帖/板块、WordPress 文章）与源作者意图一致。
+ *
+ * ## `#453`（D13 = A+B）之后本判据仍在，且**只有这一份**
+ * 精确到 URL 模式的那一层确实由真 WebView 的常驻会话承接了，但「这个网址算不算本源的站内页面」
+ * 仍由本文件回答，只是**判定的位置**变了：
+ *  · 主进程只 `preventDefault()` 并**上报**页内导航（`#453` 的 `will-navigate`）——
+ *    **不自行判同站**（`apps/desktop/main.js` 的文件头明写）；
+ *  · 内嵌真浏览器里的页内跳转一律**放行**（它本来就是浏览器，`InAppBrowser` 负责）；
+ *  · 「同站 ⇒ 交源规则渲染 / 异站 ⇒ 应用内浏览器」这条分流仍在
+ *    `DiscoverView.openStartPageUrl` 与 `ReaderOverlay` 的正文内跳转上使用 `sameSite()`。
+ * ⇒ 真 view 承接的是**能力**（cookie / TLS 指纹 / 原生历史），不是这条判据。
  */
 
 /** 源记录里与本判据相关的最小形状（`stores/sources.ts` 的 `SourceInfo` 是它的超集，`url` 可缺） */

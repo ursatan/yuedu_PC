@@ -1295,11 +1295,14 @@ watch(
       </div>
       </div><!-- /content-scroll -->
     </div>
-  <!-- `#437` 启动页外链（帖子 / 网址导航）→ 应用内浏览器：`window.open` 在丢手势后会被拦掉（用户实测「点了没反应」） -->
+  <!-- `#437` 启动页外链（帖子 / 网址导航）→ 应用内浏览器：`window.open` 在丢手势后会被拦掉（用户实测「点了没反应」）
+       `#453`：带上 `source-id` —— 桌面端有真 view 时由它渲染（页内跳转 / 返回走 Chromium 原生能力），
+       否则维持既有 iframe 通路（行为不变）。 -->
   <InAppBrowser
     v-if="webOpen"
     :url="webOpen.url"
     :title="webOpen.title"
+    :source-id="b.sourceId"
     @close="webOpen = null"
     @open-external="openExternal"
   />

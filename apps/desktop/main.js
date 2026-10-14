@@ -14,6 +14,13 @@
  *   `./desktop-lib.js`，由 `tests/desktop-lib.test.mjs` 真跑（`node --test`）。
  *   原因：本机（Agent 沙箱）**起不了 Electron**（无桌面会话，进程秒退无输出）⇒
  *   把「能证的部分」与「只能靠真机证的部分」分开，别把前者也变成不可验证的黑盒。
+ *
+ * ## `#453`（D13 = A+B）在本文件里加的一件事：**内嵌真浏览器**
+ * · 常驻 `WebContentsView` 池（按会话键 / partition 隔离）：渲染桥不再「每次现起现停」，
+ *   登录态与 cookie 留得住；界面还能把它挂进主窗口当内嵌浏览器用（跳转 / 返回走 Chromium 原生）。
+ * · 池的**决策**（键归一 / partition 命名 / TTL+LRU / bounds 夹取）在 `./lib-webview-pool.js`（可单测）。
+ * · 拿不到 `WebContentsView`（Electron < 30）⇒ 全部回落（前端 iframe + 此处一次性窗口渲染）。
+ * · `will-navigate` / `setWindowOpenHandler` **只拦不判**：同站判据只有前端 `source-site.ts` 一份。
  */
 const os = require('node:os');
 const path = require('node:path');
@@ -21,8 +28,11 @@ const fs = require('node:fs');
 const {
   app, BrowserWindow, ipcMain, session, shell,
   Tray, Menu, nativeImage, globalShortcut, dialog,
+  // `#453`：内嵌真浏览器（Electron ≥30 才有；老版本为 undefined ⇒ 一律走回落分支）
+  WebContentsView,
 } = require('electron');
 const lib = require('./desktop-lib');
+const viewpoolLib = require('./lib-webview-pool');
 // 启动期崩溃落盘（桌面端黑屏时排查用）
 process.on('uncaughtException', (e) => {
   try { require('node:fs').appendFileSync(path.join(os.tmpdir(), 'yuedu-main-crash.log'), new Date().toISOString() + ' ' + String(e && e.stack || e) + String.fromCharCode(10)); } catch { /* ignore */ }
@@ -570,6 +580,144 @@ if (singleInstance.lost) {
 }
 
 /* =========================================================================
+ * `#453` 内嵌真浏览器（WebContentsView 常驻池）
+ *
+ * 为什么需要：桌面端之前的「渲染」是**每次现起现停**一只隐藏 BrowserWindow（见下方回落分支），
+ * 登录态、cookie、TLS 指纹一概留不下来，页内跳转/返回也无从谈起。
+ *
+ * 分工：
+ *  · **渲染桥**（服务端子进程请求）：按会话键复用同一只 `WebContentsView`（partition 隔离），
+ *    落到隐藏 host 窗口上跑，取 `outerHTML` 回给服务端；
+ *  · **内嵌浏览**（界面自己用）：把同一只 view 挂到主窗口 `contentView` 上并给 bounds，
+ *    启动页 → 内容页 → 返回全走 Chromium 原生能力；
+ *  · **回落**：`WebContentsView` 不存在（Electron < 30）或无会话键时，维持既有的一次性窗口渲染；
+ *    前端在拿不到 view 时也维持既有 iframe 通路。
+ *
+ * ★ 只拦不判：`will-navigate` / `setWindowOpenHandler` 一律 `preventDefault()` 并**上报**给渲染进程，
+ *   同站判据由渲染进程用 `source-site.ts` 的 `sameSite()` 回判 —— 同一判据全仓只有一份。
+ * ========================================================================= */
+const VIEW_SUPPORTED = typeof WebContentsView === 'function';
+const UA_CHROME = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
+/** 会话键 → 真 view（元数据 / 回收决策在 lib-webview-pool 里） */
+const webViews = new Map();
+const viewPool = new viewpoolLib.WebViewPool({ ttlMs: 5 * 60_000, max: 6 });
+/** 渲染用隐藏 host 窗口（view 必须挂在某个窗口上才谈得上渲染 / 执行 JS） */
+let renderHostWin = null;
+let viewReaper = null;
+
+/** 会话键归一（与 lib 同一实现；界面可能只给 sourceId） */
+function webviewKey(key, sourceId) {
+  return viewpoolLib.normalizeKey(key, sourceId);
+}
+
+function ensureViewReaper() {
+  if (viewReaper) return;
+  viewReaper = setInterval(() => {
+    for (const k of viewPool.evictPlan()) destroyView(k);
+  }, 60_000);
+  viewReaper.unref?.();
+}
+
+/** 隐藏 host 窗口：只为了让「挂在某窗口上」成立（`show:false` + 不节流 ⇒ JS 照跑） */
+function renderHost() {
+  if (renderHostWin && !renderHostWin.isDestroyed()) return renderHostWin;
+  renderHostWin = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    show: false,
+    webPreferences: { contextIsolation: true, backgroundThrottling: false },
+  });
+  renderHostWin.on('closed', () => { renderHostWin = null; });
+  return renderHostWin;
+}
+
+/** 事件上报：真浏览器里的导航 / 新窗口一律「先拦下、再交给渲染进程判」 */
+function reportWebviewEvent(payload) {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('yuedu:webview-ev', payload);
+  } catch { /* 界面没起来就不上报 */ }
+}
+
+function hookViewEvents(key, view) {
+  const wc = view.webContents;
+  wc.on('will-navigate', (e, url) => {
+    e.preventDefault();
+    reportWebviewEvent({ key, type: 'navigate', url: String(url || '') });
+  });
+  wc.setWindowOpenHandler(({ url, disposition }) => {
+    reportWebviewEvent({ key, type: 'open', url: String(url || ''), disposition });
+    return { action: 'deny' };
+  });
+  const nav = (_e, url) => reportWebviewEvent({ key, type: 'navigated', url: String(url || '') });
+  wc.on('did-navigate', nav);
+  wc.on('did-navigate-in-page', nav);
+  wc.on('page-title-updated', (_e, title) => reportWebviewEvent({ key, type: 'title', title: String(title || '') }));
+}
+
+function getOrCreateView(key) {
+  const k = webviewKey(key);
+  const cur = webViews.get(k);
+  if (cur && !cur.webContents.isDestroyed()) {
+    viewPool.acquire(k);
+    return cur;
+  }
+  const v = new WebContentsView({
+    webPreferences: {
+      partition: viewpoolLib.partitionFor(k),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+  v.webContents.setUserAgent(UA_CHROME);
+  hookViewEvents(k, v);
+  webViews.set(k, v);
+  viewPool.acquire(k);
+  ensureViewReaper();
+  return v;
+}
+
+/** 从任何父窗口上摘下（同一个 view 只能挂在一个窗口上） */
+function detachView(view) {
+  try { mainWindow?.contentView?.removeChildView(view); } catch { /* 没挂过 */ }
+  try { renderHostWin?.contentView?.removeChildView(view); } catch { /* 没挂过 */ }
+}
+
+/** 挂到隐藏 host 上（渲染桥用；**不 pin**：渲染完就该让位给 TTL / LRU） */
+function attachToHost(view) {
+  detachView(view);
+  const host = renderHost();
+  try { host.contentView.addChildView(view); } catch { /* 已挂 */ }
+  try { view.setBounds({ x: 0, y: 0, width: 1280, height: 800 }); } catch { /* 老版本无此方法 */ }
+}
+
+/** 挂到主窗口上（界面内嵌浏览用；`pinned`：用户正看着，不许被回收） */
+function attachToMain(key, view, bounds) {
+  detachView(view);
+  try { mainWindow?.contentView?.addChildView(view); } catch { /* 已挂 */ }
+  let box = null;
+  try { box = mainWindow?.getContentBounds?.() ?? null; } catch { box = null; }
+  try { view.setBounds(viewpoolLib.clampBounds(bounds, box)); } catch { /* ignore */ }
+  viewPool.setPinned(key, true);
+}
+
+function destroyView(key) {
+  const k = webviewKey(key);
+  const v = webViews.get(k);
+  webViews.delete(k);
+  viewPool.forget(k);
+  if (!v) return false;
+  detachView(v);
+  try { v.webContents.close(); } catch { /* ignore */ }
+  return true;
+}
+
+/** 主窗口没了 ⇒ 挂在上面的 view 全销毁（否则窗口一关就留下一堆孤儿） */
+function destroyAllViews() {
+  for (const k of [...webViews.keys()]) destroyView(k);
+}
+
+/* =========================================================================
  * WebViewProvider 渲染桥：server（子进程）经本地 HTTP 口请求真渲染。
  * java.webView 类源在此获得 JS 渲染后的 HTML（Legado 安卓侧等价系统 WebView）。
  * 并发限流 2 + 单次 20s 硬超时 + 渲染缓冲 1.5s（JS 拉数据后取 HTML）。
@@ -579,47 +727,95 @@ let renderPort = 0;
 let renderActive = 0;
 const renderQueue = [];
 
-function renderPage(url) {
+/**
+ * 取一页渲染后的 `outerHTML`。
+ * `#453`：给了会话键（`sessionKey` / `sourceId`）⇒ 走**常驻 view**（登录态 / cookie 都带得上）；
+ * 否则维持既有的一次性隐藏窗口。
+ */
+function renderPage(url, sessionKey) {
   return new Promise((resolve) => {
     const run = () => {
       renderActive++;
       let settled = false;
-      const win = new BrowserWindow({
-        width: 1280,
-        height: 800,
-        show: false,
-        webPreferences: { contextIsolation: true, backgroundThrottling: false },
-      });
+      let cleanup = () => {};
       const finish = (html) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        try { win.destroy(); } catch { /* already gone */ }
+        try { cleanup(); } catch { /* ignore */ }
         renderActive--;
         const next = renderQueue.shift();
         if (next) next();
         resolve(html || '');
       };
       const timer = setTimeout(() => finish(''), 20000);
-      win.webContents.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36');
-      win.webContents.once('did-finish-load', () => {
-        // JS 渲染缓冲：SPA/异步拉数据的页面常见 0.5~1.5s 才出内容
-        setTimeout(() => {
-          win.webContents
-            .executeJavaScript('document.documentElement.outerHTML')
-            .then((html) => finish(html))
-            .catch(() => finish(''));
-        }, 1500);
-      });
-      win.webContents.once('did-fail-load', (_e, code, desc) => {
-        if (code === -3) return; // ABORTED：重定向中触发，等 did-finish-load
+      try {
+        cleanup = VIEW_SUPPORTED && sessionKey
+          ? renderPageInView(url, sessionKey, finish)
+          : renderPageInWindow(url, finish);
+      } catch {
         finish('');
-      });
-      win.loadURL(url).catch(() => finish(''));
+      }
     };
     if (renderActive < RENDER_CONCURRENCY) run();
     else renderQueue.push(run);
   });
+}
+
+/** `#453` 路径：常驻 view（partition 隔离 + 同键复用） */
+function renderPageInView(url, sessionKey, done) {
+  const view = getOrCreateView(sessionKey);
+  const wc = view.webContents;
+  attachToHost(view);
+  let bufferTimer = null;
+  const onLoad = () => {
+    // JS 渲染缓冲：SPA / 异步拉数据的页面常见 0.5~1.5s 才出内容
+    bufferTimer = setTimeout(() => {
+      wc.executeJavaScript('document.documentElement.outerHTML').then((html) => done(html)).catch(() => done(''));
+    }, 1500);
+  };
+  const onFail = (_e, code) => { if (code === -3) return; done(''); }; // ABORTED：重定向中触发
+  wc.once('did-finish-load', onLoad);
+  wc.once('did-fail-load', onFail);
+  wc.loadURL(url).catch(() => done(''));
+  // 注意：**只摘监听、不销毁 view** —— 常驻的意义就在这里（下次同源渲染直接复用）
+  return () => {
+    if (bufferTimer) clearTimeout(bufferTimer);
+    try { wc.off('did-finish-load', onLoad); wc.off('did-fail-load', onFail); } catch { /* ignore */ }
+  };
+}
+
+/** 回落路径（`WebContentsView` 不存在，或调用方没给会话键）：一次性隐藏窗口 */
+function renderPageInWindow(url, done) {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    show: false,
+    webPreferences: { contextIsolation: true, backgroundThrottling: false },
+  });
+  let finished = false;
+  const end = (html) => {
+    if (finished) return;
+    finished = true;
+    try { win.destroy(); } catch { /* already gone */ }
+    done(html);
+  };
+  win.webContents.setUserAgent(UA_CHROME);
+  win.webContents.once('did-finish-load', () => {
+    // JS 渲染缓冲：SPA/异步拉数据的页面常见 0.5~1.5s 才出内容
+    setTimeout(() => {
+      win.webContents
+        .executeJavaScript('document.documentElement.outerHTML')
+        .then((html) => end(html))
+        .catch(() => end(''));
+    }, 1500);
+  });
+  win.webContents.once('did-fail-load', (_e, code) => {
+    if (code === -3) return; // ABORTED：重定向中触发，等 did-finish-load
+    end('');
+  });
+  win.loadURL(url).catch(() => end(''));
+  return () => { try { if (!finished) win.destroy(); } catch { /* ignore */ } };
 }
 
 /** 返回 Promise<port|null>：调用方要 `await` 它 —— 服务端子进程靠 `YUEDU_RENDER_PORT` 才拿得到端口 */
@@ -632,7 +828,10 @@ function startRenderBridge() {
         res.writeHead(400).end('bad url');
         return;
       }
-      renderPage(target)
+      // `#453`：可选会话键（服务端的 /api/sessions/render 与 renderer.ts 的 L4 都会带上）——
+      // 有它就走常驻 view，登录态/cookie 复用；请求/响应形态不变。
+      const sessionKey = u.searchParams.get('sessionKey') || u.searchParams.get('sourceId') || '';
+      renderPage(target, sessionKey)
         .then((html) => {
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
           res.end(html);
@@ -878,7 +1077,13 @@ function createWindow() {
   mainWindow.on('hide', rebuildTrayMenu);
   // 窗口重新加载（含离线页换回应用）后渲染进程要重新握手，否则「双击打开」会一直攒着
   mainWindow.webContents.on('did-navigate', () => { rendererReady = false; });
-  mainWindow.on('closed', () => { mainWindow = null; rendererReady = false; if (offlineWatch) { clearInterval(offlineWatch); offlineWatch = null; } });
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+    rendererReady = false;
+    if (offlineWatch) { clearInterval(offlineWatch); offlineWatch = null; }
+    // `#453`：主窗口没了 ⇒ 挂在上面的内嵌 view 全销毁（否则窗口一关留下一堆孤儿）
+    try { destroyAllViews(); } catch { /* ignore */ }
+  });
 }
 
 // 登录窗：打开源的 loginUrl，用户手动登录后点「完成」→ 收集该域 Cookie 返回
@@ -1027,6 +1232,142 @@ ipcMain.handle('yuedu:toggle-window', (_e, visible) => {
   if (visible === false) hideMainWindow(false);
   else showMainWindow();
   return { ok: true, visible: !!(mainWindow && mainWindow.isVisible()) };
+});
+
+/* =========================================================================
+ * `#453` 内嵌真浏览器 IPC（`WebContentsView` 常驻池）
+ *
+ * 与「登录窗」那套（`yuedu:login`）分开：登录窗是**一次性把 cookie 拿回来**；
+ * 这里是**把真浏览器嵌进界面**——页面在里头自己跳转 / 返回，各页脚本照常执行。
+ * 拿不到 `WebContentsView`（Electron < 30）时统一回 `{ok:false, error:'NOT_SUPPORTED'}` ⇒
+ * 前端维持既有 iframe 通路（回落）。
+ * ========================================================================= */
+
+/** Electron 32+ 把历史判定搬到了 navigationHistory，旧版仍是 webContents.canGoBack —— 两形态都认 */
+function canGo(wc, dir) {
+  try {
+    const h = wc.navigationHistory;
+    if (h && typeof h.canGoBack === 'function') return dir === 'back' ? h.canGoBack() : h.canGoForward();
+    return dir === 'back' ? wc.canGoBack() : wc.canGoForward();
+  } catch {
+    return false;
+  }
+}
+
+function goHistory(wc, dir) {
+  const h = wc.navigationHistory;
+  if (h && typeof h.goBack === 'function') return dir === 'back' ? h.goBack() : h.goForward();
+  return dir === 'back' ? wc.goBack() : wc.goForward();
+}
+
+function safeUrl(wc) {
+  try { return wc.getURL(); } catch { return ''; }
+}
+
+/** 把 view 挂进主窗口（内嵌显示）。bounds 是**相对窗口内容区**的 CSS 像素 */
+ipcMain.handle('yuedu:webview-open', async (_e, payload) => {
+  if (!VIEW_SUPPORTED) return { ok: false, error: 'NOT_SUPPORTED' };
+  const { key, sourceId, url, bounds } = payload || {};
+  const target = String(url || '').trim();
+  if (!/^https?:\/\//i.test(target)) return { ok: false, error: 'BAD_URL' };
+  const k = webviewKey(key, sourceId);
+  try {
+    const view = getOrCreateView(k);
+    attachToMain(k, view, bounds);
+    view.webContents.loadURL(target).catch((e) => log('[webview] 加载失败：', msg(e)));
+    return { ok: true, key: k, url: target };
+  } catch (e) {
+    return { ok: false, error: msg(e) };
+  }
+});
+
+/** 只调整位置 / 尺寸（窗口缩放或布局变化时调，不重新加载） */
+ipcMain.handle('yuedu:webview-attach', (_e, payload) => {
+  if (!VIEW_SUPPORTED) return { ok: false, error: 'NOT_SUPPORTED' };
+  const { key, sourceId, bounds } = payload || {};
+  const k = webviewKey(key, sourceId);
+  const view = webViews.get(k);
+  if (!view) return { ok: false, error: 'NO_VIEW' };
+  attachToMain(k, view, bounds);
+  return { ok: true, key: k };
+});
+
+/** 收起来（挂回隐藏 host，**不销毁**：TTL 内再打开还是同一个页面 / 同一份登录态） */
+ipcMain.handle('yuedu:webview-detach', (_e, payload) => {
+  if (!VIEW_SUPPORTED) return { ok: false, error: 'NOT_SUPPORTED' };
+  const { key, sourceId } = payload || {};
+  const k = webviewKey(key, sourceId);
+  const view = webViews.get(k);
+  if (!view) return { ok: false, error: 'NO_VIEW' };
+  attachToHost(view);
+  viewPool.setPinned(k, false);
+  return { ok: true, key: k };
+});
+
+/** 导航：`{url}` 走新地址；`{action:'back'|'forward'|'reload'}` 走原生历史 */
+ipcMain.handle('yuedu:webview-nav', async (_e, payload) => {
+  if (!VIEW_SUPPORTED) return { ok: false, error: 'NOT_SUPPORTED' };
+  const { key, sourceId, url, action } = payload || {};
+  const k = webviewKey(key, sourceId);
+  const view = webViews.get(k);
+  if (!view) return { ok: false, error: 'NO_VIEW' };
+  const wc = view.webContents;
+  viewPool.acquire(k); // 用户操作也算「使用」⇒ 刷新 TTL
+  try {
+    if (url && /^https?:\/\//i.test(String(url))) {
+      await wc.loadURL(String(url));
+    } else if (action === 'back' || action === 'forward') {
+      if (!canGo(wc, action)) return { ok: false, error: 'NO_HISTORY' };
+      goHistory(wc, action);
+    } else if (action === 'reload') {
+      wc.reload();
+    }
+    return { ok: true, key: k, url: safeUrl(wc), canGoBack: canGo(wc, 'back'), canGoForward: canGo(wc, 'forward') };
+  } catch (e) {
+    return { ok: false, error: msg(e) };
+  }
+});
+
+/** 页面内执行脚本（源侧要「代点按钮 / 取数据」时用；返回值必须可序列化） */
+ipcMain.handle('yuedu:webview-exec', async (_e, payload) => {
+  if (!VIEW_SUPPORTED) return { ok: false, error: 'NOT_SUPPORTED' };
+  const { key, sourceId, js } = payload || {};
+  const k = webviewKey(key, sourceId);
+  const view = webViews.get(k);
+  if (!view) return { ok: false, error: 'NO_VIEW' };
+  try {
+    const value = await view.webContents.executeJavaScript(String(js || ''));
+    return { ok: true, key: k, value };
+  } catch (e) {
+    return { ok: false, error: msg(e) };
+  }
+});
+
+/** 只读状态（能否进退 / 当前 URL / 是否已挂进主窗口） */
+ipcMain.handle('yuedu:webview-status', (_e, payload) => {
+  if (!VIEW_SUPPORTED) return { ok: false, error: 'NOT_SUPPORTED' };
+  const { key, sourceId } = payload || {};
+  const k = webviewKey(key, sourceId);
+  const view = webViews.get(k);
+  if (!view) return { ok: true, key: k, exists: false };
+  const rec = viewPool.peek(k);
+  return {
+    ok: true,
+    key: k,
+    exists: true,
+    url: safeUrl(view.webContents),
+    pinned: !!(rec && rec.pinned),
+    canGoBack: canGo(view.webContents, 'back'),
+    canGoForward: canGo(view.webContents, 'forward'),
+  };
+});
+
+/** 关掉某会话的 view（**不删 partition**：登录态在磁盘上，重开即复用） */
+ipcMain.handle('yuedu:webview-close', (_e, payload) => {
+  if (!VIEW_SUPPORTED) return { ok: false, error: 'NOT_SUPPORTED' };
+  const { key, sourceId } = payload || {};
+  const k = webviewKey(key, sourceId);
+  return { ok: true, key: k, closed: destroyView(k) };
 });
 
 /* =========================================================================

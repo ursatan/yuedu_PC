@@ -61,7 +61,8 @@ test('#392 内置浏览器必须接住「导入书源」：data: 内联页走壳
 });
 
 test('#392 两种 sandbox 有意不同：源内联 html **不给** allow-same-origin（可读本应用 DOM）', () => {
-  const srcFrame = /v-if="src"[\s\S]*?sandbox="([^"]+)"/.exec(IAB);
+  // `#453`：src 那份 iframe 现在排在真 view 的占位之后（从 `v-if` 变成 `v-else-if`），故两形态都认
+  const srcFrame = /v-(?:else-)?if="src"[\s\S]*?sandbox="([^"]+)"/.exec(IAB);
   const docFrame = /v-else-if="doc"[\s\S]*?sandbox="([^"]+)"/.exec(IAB);
   assert.ok(srcFrame, '必须能找到 src（真实站点）那份 iframe');
   assert.ok(docFrame, '必须能找到 srcdoc（源内联页）那份 iframe');
@@ -73,6 +74,46 @@ test('#392 两种 sandbox 有意不同：源内联 html **不给** allow-same-or
     '源作者可控的 HTML 绝不能拿到本应用同源权限（与阅读页壳层同规格）',
   );
   assert.match(docFrame![1]!, /allow-scripts/, '内联页自己的脚本（switchTab 等）要能跑');
+});
+
+/**
+ * `#453`（D13 = A+B）**内嵌真浏览器**的接线锁（三端：出口工具 / 组件 / 两个调用点）。
+ *
+ * 锁的是「**有 view 走 view、没有就维持现状**」这条纪律真的被接线了：
+ *  · 能力探测只在 `utils/embedded-webview.ts`（**不许**在组件里 import Electron API）；
+ *  · 组件侧：真 view 的占位、页内事件订阅（深链必须接住）、卸载必须 detach；
+ *  · 回落通路（src / srcdoc 两份 iframe）**原样保留** —— 这是「保留现有 web 实现」的判据；
+ *  · 取页侧：`fetchWebDoc` 有会话先试真浏览器，失败回落 `/api/proxy`（不许把整页塞进 view）。
+ */
+test('#453 内嵌真浏览器：能力探测单一出口 + 组件占位/事件/detach + 回落通路原样', () => {
+  const UTIL = read('src/utils/embedded-webview.ts');
+  // ① 出口工具：不 import Electron API，能力探测只看 window.yuedu 上的方法
+  assert.doesNotMatch(UTIL, /from 'electron'|require\('electron'\)/, '不许在渲染进程里 import Electron API');
+  assert.match(UTIL, /typeof w\.webviewOpen === 'function'/, '能力判据 = preload 上那个方法在不在');
+  assert.match(UTIL, /export function embeddedAvailable\(/, '必须给出唯一的能力探测');
+  assert.match(UTIL, /onWebviewEvent\(cb\)/, '事件订阅必须收在这里');
+
+  // ② 组件：占位 + 事件 + 卸载 detach（**不销毁**：TTL 内重开还是同一个页面与登录态）
+  assert.match(IAB, /embeddedAvailable\(\)/, '走不走真 view 必须由能力探测决定（浏览器里恒 false）');
+  assert.match(IAB, /v-if="useView"[\s\S]*?ref="host"/, '真 view 必须有占位元素（bounds 从它量出来）');
+  assert.match(IAB, /getBoundingClientRect\(\)/, 'bounds 必须从占位元素实测（不许写死）');
+  assert.match(IAB, /onEmbeddedEvent\(onViewEvent\)/, '必须订阅主进程上报的页内事件');
+  assert.match(IAB, /dispatchSchemeImport\(u\)/, '真浏览器里的 legado: 深链也必须接住（否则「导入书源」在 view 里点不动）');
+  assert.match(IAB, /embeddedDetach\(/, '卸载必须 detach（挂回后台、不销毁）');
+  assert.match(IAB, /action: 'back'/, '后退/前进必须走浏览器原生历史（真 view 模式下）');
+  // 回落通路必须原样保留（「保留现有 web 实现」）
+  assert.match(IAB, /v-else-if="src"/, 'src 直连通路必须保留 = 回落');
+  assert.match(IAB, /v-else-if="doc"/, 'srcdoc 通路必须保留 = 回落');
+
+  // ③ 两个调用点都把源身份带上（真 view 按 src:<id> 隔离 ⇒ 与源登录共用同一 partition）
+  assert.match(DIALOG, /<InAppBrowser[\s\S]*?:source-id="sourceId"/, '登录对话框的内置浏览器必须带 source-id');
+  assert.match(read('src/views/DiscoverView.vue'), /<InAppBrowser[\s\S]*?:source-id="b\.sourceId"/, '启动页外链的内置浏览器必须带 source-id');
+
+  // ④ 取页：有该源会话先试真浏览器（`/api/sessions/render`），失败回落既有 /api/proxy
+  const WEBDOC = read('src/utils/web-doc.ts');
+  assert.match(WEBDOC, /\/api\/sessions\/render/, '有会话的源优先用真浏览器取页（登录态/cookie/TLS 指纹）');
+  assert.match(WEBDOC, /\/api\/proxy\?u=/, '回落通路必须原样保留');
+  assert.match(WEBDOC, /if \(sid && origin\)/, '没有源身份 / 拿不到服务端 origin 时不试会话通路（直接走代理）');
 });
 
 /**

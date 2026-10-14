@@ -22,12 +22,43 @@ import { buildHtmlDoc, serverOriginOf } from './html-shell';
 import hlsAssetUrl from 'hls.js/dist/hls.min.js?url';
 
 /**
+ * `#453`（D13 = A+B）该源**有常驻浏览器会话**时，优先用真浏览器把这一页取回来。
+ *
+ * 为什么放在「取页」这一层，而不是把整个网页塞进一块 `WebContentsView`：
+ *  · 取页的下游是 `buildHtmlDoc` 的壳（资源桥 / 懒加载修正 / 正文工具 / 导航桥）——
+ *    **源规则的排版与阅读器工具栏都建立在这层壳上**，把整页塞进真 view 会把它们全部丢掉；
+ *  · 而本条要的只是「**用真浏览器取页**」：登录态、cookie、TLS 指纹都在那只浏览器里 ——
+ *    正是 `#428`（证书/白名单）、`#431`（SNI 白名单）那类站点过不去的原因。
+ * 没有会话（没登录过 / web 端 / 老桌面端）⇒ 回落既有 `/api/proxy`，行为与 `#453` 之前一致。
+ */
+async function fetchViaSession(url: string, sid: string, origin: string): Promise<string | null> {
+  try {
+    const r = await fetch(`${origin}/api/sessions/render`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourceId: sid, url }),
+    });
+    if (!r.ok) return null;
+    const j = (await r.json()) as { ok?: boolean; html?: string };
+    if (!j?.ok || !j.html) return null;
+    return buildHtmlDoc(j.html, { base: url, sid, origin, hlsAssetUrl });
+  } catch {
+    return null; // 服务端没这个口 / 网络异常 ⇒ 回落
+  }
+}
+
+/**
  * 取一个地址并补壳。
  * @returns 补好壳的 HTML 文档；失败抛 Error（调用方负责提示）
  */
 export async function fetchWebDoc(url: string, sid = ''): Promise<string> {
   if (!/^https?:\/\//i.test(url)) throw new Error('只支持 http(s) 地址');
   const origin = serverOriginOf();
+  // `#453`：有该源的浏览器会话就先试真浏览器（失败/没有 ⇒ 落到既有的 /api/proxy）
+  if (sid && origin) {
+    const viaSession = await fetchViaSession(url, sid, origin);
+    if (viaSession != null) return viaSession;
+  }
   const q = `/api/proxy?u=${encodeURIComponent(url)}${sid ? `&sid=${encodeURIComponent(sid)}` : ''}`;
   const res = await fetch(q, { headers: { accept: 'text/html,application/xhtml+xml,*/*' } });
   if (!res.ok) throw new Error(`取页失败 HTTP ${res.status}（${url}）`);

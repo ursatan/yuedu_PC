@@ -889,11 +889,13 @@ defineExpose({ loadPlan });
       </template>
     </div>
 
-    <!-- `#392` 应用内极简浏览器（自带遮罩 + 更高 z-index ⇒ 盖在登录对话框之上） -->
+    <!-- `#392` 应用内极简浏览器（自带遮罩 + 更高 z-index ⇒ 盖在登录对话框之上）
+         `#453`：带上 `source-id` —— 桌面端有真 view 时用它渲染（与源的登录态共用同一 partition） -->
     <InAppBrowser
       v-if="iabUrl"
       :url="iabUrl"
       :title="sourceName"
+      :source-id="sourceId"
       @close="iabUrl = ''"
       @open-external="onOpenExternal"
     />

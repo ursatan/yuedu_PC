@@ -25,6 +25,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { buildDumpDomArgs, findChromium } from '@yuedu/core';
+// `#453`（D13 = A+B）：常驻浏览器会话 —— 有该源的会话就用真浏览器渲染（登录态/cookie/TLS 指纹都带得上）
+import { liveSessionCount, render as renderWithSession } from './browser-session';
 
 export interface RenderRequest {
   /** 在页面里注入执行的 JS（Legado webJs / jsStr）——仅 L3/L4 支持 */
@@ -35,6 +37,11 @@ export interface RenderRequest {
   delayMs?: number;
   /** 附加请求头（L3/L4 支持） */
   headers?: Record<string, string>;
+  /**
+   * 源身份（`#453`）：有值时优先走**该源的常驻会话**（L3:常驻），
+   * 否则沿用原有分层。由 hub 的 `makeContext` 统一注入，引擎侧零改动。
+   */
+  sourceId?: string;
 }
 
 export interface WebRenderer {
@@ -203,6 +210,8 @@ export function createLayeredRenderer(opts: RendererOptions = {}): WebRenderer {
         const qs = new URLSearchParams({ url });
         if (req.js) qs.set('js', req.js);
         if (req.sourceRegex) qs.set('sourceRegex', req.sourceRegex);
+        // `#453`：把源身份带给桌面桥 —— 桌面端据此选中该源的常驻 WebContentsView（登录态/cookie 复用）
+        if (req.sourceId) qs.set('sourceId', req.sourceId);
         const r = await fetch(`http://127.0.0.1:${port}/render?${qs.toString()}`, {
           signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
         });
@@ -210,6 +219,21 @@ export function createLayeredRenderer(opts: RendererOptions = {}): WebRenderer {
           const text = await r.text();
           if (text) return text;
         }
+      } catch {
+        /* 落到下一层 */
+      }
+    }
+    // L3：常驻会话（`#453`）——该源已有真浏览器会话时**优先**：登录态 / cookie / TLS 指纹都在里面，
+    // 这正是「过 JS challenge / 人机验证 / 防盗链」的关键。没有会话时它立刻返回 '' ⇒ 无副作用回落。
+    if (req.sourceId) {
+      try {
+        const out = await renderWithSession(url, {
+          sourceId: req.sourceId,
+          ...(req.js ? { js: req.js } : {}),
+          ...(req.sourceRegex ? { sourceRegex: req.sourceRegex } : {}),
+          ...(req.delayMs ? { delayMs: req.delayMs } : {}),
+        });
+        if (out) return out;
       } catch {
         /* 落到下一层 */
       }
@@ -241,15 +265,18 @@ export function createLayeredRenderer(opts: RendererOptions = {}): WebRenderer {
 
   const fn = render as WebRenderer;
   Object.defineProperty(fn, 'layer', {
-    value: () =>
-      [
+    value: () => {
+      const live = liveSessionCount();
+      return [
         remoteUrl ? 'R:远端' : '',
         bridgePort() > 0 ? 'L4:桌面桥' : '',
+        live > 0 ? `L3:常驻(${live})` : '',
         chromium ? `L2:无头(${chromium.split(/[\\/]/).slice(-2).join('/')})` : '',
         'L1:静态',
       ]
         .filter(Boolean)
-        .join(' + '),
+        .join(' + ');
+    },
   });
   return fn;
 }

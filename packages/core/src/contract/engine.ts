@@ -170,10 +170,12 @@ export interface KeyValueStore {
 }
 
 /** 渲染器钩子（WebView 替代）：url → 渲染后的 HTML。
- *  分层实现见 `apps/server/src/renderer.ts`（远端服务 / 桌面桥 / 无头 Chromium / 静态抓取）。 */
+ *  分层实现见 `apps/server/src/renderer.ts`（远端服务 / 桌面桥 / 常驻会话 / 无头 Chromium / 静态抓取）。
+ *  `#453`：`opts.sourceId` 由 hub 的 `makeContext` 统一注入 —— 渲染层据此优先用**该源的常驻浏览器会话**
+ *  （登录态 / cookie / TLS 指纹都在里面），引擎侧调用点无需改动。 */
 export type WebRendererHook = (
   url: string,
-  opts?: { js?: string; sourceRegex?: string; delayMs?: number; headers?: Record<string, string> },
+  opts?: { js?: string; sourceRegex?: string; delayMs?: number; headers?: Record<string, string>; sourceId?: string },
 ) => Promise<string>;
 
 /** 流式事件（多源聚合搜索时，先返回的先推给前端） */

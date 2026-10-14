@@ -48,9 +48,17 @@ import {
   loginWindowStatus,
   closeLoginWindow,
   clearLoginBrowserData,
-  setBrowserProfileRoot,
-  browserProfileDir,
 } from './browser-login';
+// `#453`（D13 = A+B）：常驻浏览器会话（按 `src:<sourceId>` 隔离，登录窗与内容页渲染共用同一实例）
+import {
+  browserProfileDir,
+  getSession,
+  hasLiveSession,
+  release,
+  render as renderWithSession,
+  sessionKeyOf,
+  setBrowserProfileRoot,
+} from './browser-session';
 import { createLayeredRenderer } from './renderer';
 import { SourceOverlay } from './source-overlay';
 // `#310` 能力事实（hasSearch / hasExplore）—— 抽成纯函数以便单测（见 src/source-caps.ts）
@@ -2395,6 +2403,57 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id/login/window', async (r
 app.delete<{ Params: { id: string } }>('/api/sources/:id/login/browser-data', async (req) => {
   const removed = await clearLoginBrowserData(req.params.id);
   return { id: req.params.id, removed, profileDir: browserProfileDir(req.params.id) };
+});
+
+/**
+ * `#453` 常驻浏览器会话 API（web / 纯服务端用；桌面端有自己的 `/render` 桥，不必经这里）。
+ *
+ * 为什么单开一组：登录窗那组端点（`/api/sources/:id/login/*`）只关心「人工登录 + 回传 cookie」，
+ * 而这一组是**通用会话**——同一个会话键（`src:<sourceId>`）既给登录窗用、也给内容页渲染用，
+ * 所以「登录过的 cookie 与后续抓取共用一只浏览器」这件事才成立。
+ *
+ * `key` 的写法：`src:<sourceId>` 或 `anon`（匿名渲染）。不传 `key` 时按 `sourceId` 推。
+ */
+function keyToSourceId(key: string, sourceId?: string): string {
+  const k = String(key ?? '').trim();
+  if (!k) return String(sourceId ?? '').trim();
+  if (k === 'anon') return '';
+  return k.startsWith('src:') ? k.slice(4) : k;
+}
+
+app.post<{ Body: { key?: string; sourceId?: string; url?: string; js?: string; sourceRegex?: string; delayMs?: number } }>(
+  '/api/sessions/render',
+  async (req, reply) => {
+    const url = String(req.body?.url ?? '').trim();
+    if (!/^https?:\/\//i.test(url)) return reply.code(400).send({ ok: false, error: 'BAD_URL' });
+    const sourceId = keyToSourceId(String(req.body?.key ?? ''), req.body?.sourceId);
+    const html = await renderWithSession(url, {
+      sourceId,
+      ...(req.body?.js ? { js: req.body.js } : {}),
+      ...(req.body?.sourceRegex ? { sourceRegex: req.body.sourceRegex } : {}),
+      ...(typeof req.body?.delayMs === 'number' ? { delayMs: req.body.delayMs } : {}),
+    });
+    return { ok: !!html, key: sessionKeyOf(sourceId), html };
+  },
+);
+
+/** 会话状态（前端轮询/诊断用）；服务重启后靠 `DevToolsActivePort` 接管，返回的仍是同一只浏览器 */
+app.get<{ Params: { key: string } }>('/api/sessions/:key', async (req) => {
+  const key = req.params.key;
+  const s = await getSession(key);
+  return {
+    key,
+    open: !!s,
+    live: hasLiveSession(key),
+    ...(s ? { url: s.url, startedAt: s.startedAt, pinned: s.pinned, headless: s.headless, profileDir: s.profileDir } : {}),
+  };
+});
+
+/** 关闭某会话（**保留 profile**：登录态在磁盘上，重开即复用） */
+app.delete<{ Params: { key: string } }>('/api/sessions/:key', async (req) => {
+  const key = req.params.key;
+  await release(key, { keepProfile: true });
+  return { key, closed: true };
 });
 
 // 清除登录态（Legado 登录对话框「清除登录信息」）：登录信息 + 登录头 + Cookie 一起清

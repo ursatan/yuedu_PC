@@ -64,4 +64,31 @@ contextBridge.exposeInMainWorld('yuedu', {
   onSchemeUrl: (cb) => subscribe('yuedu:scheme-url', cb),
   /** 主进程要求界面跳到某个路由（托盘菜单「桌面端设置…」） */
   onNavigate: (cb) => subscribe('yuedu:navigate', cb),
+
+  /* ---- `#453` 内嵌真浏览器（WebContentsView 常驻池） ---- */
+
+  /**
+   * 把真浏览器嵌进界面：`{ key|sourceId, url, bounds }`。
+   * `bounds` 是**相对窗口内容区**的 CSS 像素（主进程会再夹一次，越界也不会跑到看不见的地方）。
+   * 拿不到 `WebContentsView`（Electron < 30）时回 `{ok:false, error:'NOT_SUPPORTED'}` ⇒ 界面走 iframe 回落。
+   */
+  webviewOpen: (opts) => ipcRenderer.invoke('yuedu:webview-open', opts),
+  /** 只调位置/尺寸（窗口缩放、布局变化时调；不重新加载） */
+  webviewAttach: (opts) => ipcRenderer.invoke('yuedu:webview-attach', opts),
+  /** 收起（挂回后台，**不销毁**：TTL 内再打开仍是同一个页面与登录态） */
+  webviewDetach: (opts) => ipcRenderer.invoke('yuedu:webview-detach', opts),
+  /** 导航：`{url}` 或 `{action:'back'|'forward'|'reload'}` */
+  webviewNav: (opts) => ipcRenderer.invoke('yuedu:webview-nav', opts),
+  /** 页面内执行脚本（代点按钮 / 取数据） */
+  webviewExec: (opts) => ipcRenderer.invoke('yuedu:webview-exec', opts),
+  /** 只读状态：能否进退 / 当前 URL / 是否已挂进主窗口 */
+  webviewStatus: (opts) => ipcRenderer.invoke('yuedu:webview-status', opts),
+  /** 关掉某会话的 view（partition 保留，登录态不丢） */
+  webviewClose: (opts) => ipcRenderer.invoke('yuedu:webview-close', opts),
+  /**
+   * 页内事件（**只报不判**）：`{key, type:'navigate'|'open'|'navigated'|'title', url?, disposition?}`。
+   * 主进程在 `will-navigate` / 新窗口一律先拦下 —— 同站判据由渲染进程用 `source-site.ts` 的
+   * `sameSite()` 回判（同一判据全仓只有一份），判同站再 `webviewNav` 放行。
+   */
+  onWebviewEvent: (cb) => subscribe('yuedu:webview-ev', cb),
 });

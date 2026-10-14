@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#453`**（`#308`~`#452` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**）。
+> **下一个可用号 = `#456`**（`#308`~`#455` 已登记）· **下一个可用决断号 = `D13`**（`D11` 已结案=**C**；`D12` 已落地=**A**；`D13` 已落地=**A+B**，见 `#453`~`#455`）。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md) / [full-20261006](../archive/backlog-full-20261006.md)。
 
@@ -68,8 +68,8 @@
 | 编号 | 任务 | 状态 |
 |-|-|-|
 | **`#217`~`#398`**（除已单列者） | 本地书 · webdav · jsoup 仿真 · 嗅探 dock · 源变量 · LIVE 整表/桥 · 页内浏览器 ⇒ **§L~§AL / §AG** | ✅ 原文见 done-index |
-| **`#399`~`#438`**（第三十八~四十九批） | RSS 阅读模式/启动页 · 18AV 登录与闸页静默过闸 · 快看目录 0 章 · 七猫 SPA · LOFTER 归零 · `decodeImage` 移植 · `/proxy` 206 起点 · 按源 TLS · 嗅探**并行** · 91视频嗅探/全黑 · 滚动桥 · 正文定高自滚 · 入架即缓存 + 同名同作者继承进度 · 影视聚合嗅探候选 · `ruleImage` 的 `data:image` | ✅ 原文见 done-index **§AF/§AM/§AN/§AO~§AT** | `#398` |
-| **`#439`~`#452`**（第五十~六十二批） | 代理文本字符集 · 选集/总集数按线路 · 内联 `data:image` 解密 · 桥认「未知 `data-*` 真图」 · 91 系列图片密文解密 · 报文按 `e.source` 过滤 · **引擎收尾无条件实体解码**（`#445`）· 91吃瓜播放器缺 `player.js` ⇒ **源侧补** · **千白羽详情页 4 枚按钮**（`#446` 壳层门控 → `#447` 真根因：**正文面执行 `injectJs`** · **proxy 补 `ACAC`** · `back` 栈底回列表 → `#448` ② 落盘位 **`java.downloadFile`**）· **同站页面交源规则**（`#448`）· **`shouldOverrideUrlLoading` 支持 + `ajaxAwait` 受控通道**（`#449`）· **与 Legado 对齐**（`#450`~`#452`）：正文跳转默认放行 / 封面 `result=InputStream` / 七猫列表明文守卫 / `@text`↔`@html` 差异；**内核兼容 Legado 图片解密写法**（`read/skip/readNBytes` + `decrypt(String/流对象)`） | 见 logs | `#438` |
+| **`#399`~`#452`**（第三十八~六十二批） | RSS 阅读模式/启动页 · 18AV 登录与过闸 · 七猫 SPA · LOFTER 归零 · `decodeImage` · 按源 TLS · 嗅探并行/91视频 · 滚动桥 · 正文定高自滚 · 入架即缓存 + 继承进度 · 代理字符集 · 内联 `data:image` 解密 · 千白羽 4 按钮 · `java.downloadFile` · **同站页面交源规则**（`#448`）· **`shouldOverrideUrlLoading` + 受控 `ajaxAwait`**（`#449`）· **与 Legado 对齐**（`#450`~`#452`） | ✅ 详见 done-index **§AF/§AM/§AN/§AO~§AT** · [logs-14](logs/agent-changelog-2026-10-14.md) | `#398` |
+| **`#453`~`#455`**（第六十三批 · `D13` = **A+B**） | **真浏览器常驻会话**：① 服务端 `browser-session.ts`（CDP 常驻 + 事件订阅 + 按 `src:<id>` 隔离 + TTL 5min + `render`）· `browser-login` 改薄封装 · `renderer` 加 **L3:常驻** · 契约加可选 `sourceId`（`hub.makeContext` **唯一注入点**）· 新 `/api/sessions/*`；② 桌面 `lib-webview-pool` + `main.js` 按会话键复用 `WebContentsView` + 内嵌导航 IPC（`will-navigate` **只拦不判**）；③ 前端 `embedded-webview` + `InAppBrowser` view 模式 + `fetchWebDoc` 有会话优先真浏览器取页。**回落全保留**（iframe/窗口/`proxy`） | 见 logs | `#452` |
 
 > ✅ **`#333`~`#343` 深夜批已归档**（`#335`/`#336` 页内导航 · `#337` 封面 grid · `#343` 唤起导入）⇒ 原文见 done-index §M。
 
@@ -81,7 +81,7 @@
 |-|-|-|
 | **`D1`~`D9`** | **全部结案**：`D5`~`D7`=`#208` 三问答 **B/A/A**（`8fe474d`）· `D8`=探针片段外置 **B**（`d25f425`）· `D9`=存源归一 **A**（随 `#303`）· `D1`~`D4` 结案 | ✅ 编号仅防复用；新决断从 **`D12`** 起 |
 | **`D12`** | **过期证书的源要不要开「按源忽略 TLS 校验」**（`#428` AGE 动漫）⇒ 用户拍板 **A**：加**按源**开关（单请求级 `rejectUnauthorized:false`，源管理里显式开 + 二次确认 + 警示色），**不碰全局 dispatcher** | ✅ 已落地（`#428`） |
-| **`D13`** | 桌面端自带 Chromium（L4 渲染桥）⇒ 是否照 Legado WebView 语义做**常驻会话**：`shouldOverrideUrlLoading` 拦截 · 启动页改真 WebView · `loginUi/loginCheckJs` · `webJs/sourceRegex/callBackJs` ⇒ **A** 仅桌面增强 / **B** 服务端也上 CDP / **C** 不做 | ⏳ 待拍板 |
+| **`D13`** | 桌面端自带 Chromium（L4 渲染桥）⇒ 是否照 Legado WebView 语义做**常驻会话**：`shouldOverrideUrlLoading` 拦截 · 启动页改真 WebView · `loginUi/loginCheckJs` · `webJs/sourceRegex/callBackJs` ⇒ **A** 仅桌面增强 / **B** 服务端也上 CDP / **C** 不做 | ✅ 已落地 = **A+B**（`#453`~`#455`）：PC 内嵌 `WebContentsView` 常驻池 + 服务端 CDP 常驻会话（**web 端与 PC 实现全保留**，无 view 一律回落）；web 端「应用内过关」= CDP screencast 列为可选增量，**不进本期基线** |
 
 ---
 
@@ -96,13 +96,13 @@
 → **10-10 拍板**：`#151`/`#316`/`#385` 结案 · `#332` ✅ 用户侧已修 · `#383` ✅。
 > ★ Trae 接手（10-10）：流程见 [handoff-trae](handoff-trae-2026-10-10.md)；编号纪律不变。
 → **10-11/12 Trae 批次**：`#399`~`#425` + `D11` 结案 ⇒ done-index **§AF**（`#426`~`#429` ⇒ **§AM**；`#432`~`#438` ⇒ **§AN/§AO~§AT**）。
-→ **10-13 第四十四~五十四批**（`#432`~`#443`）：LOFTER `deviceid` · 91视频嗅探/全黑 · 滚动桥 · 正文定高自滚 · 入架即缓存 · `decodeImage` 移植/图片密文解密 · 继承进度 · 启动页四修 · 嗅探候选/选集 · 代理字符集 · 内联 `data:image` · 桥认真图 ⇒ **详见** [logs-10-13](logs/agent-changelog-2026-10-13-2.md) 与 done-index **§AO~§AX**。
+→ **10-13 第四十四~五十四批**（`#432`~`#443`）：LOFTER `deviceid` · 91视频嗅探/全黑 · 滚动桥 · 正文定高自滚 · 入架即缓存 · `decodeImage` 移植/图片密文解密 · 继承进度 · 启动页四修 · 嗅探候选/选集 · 代理字符集 · 内联 `data:image` · 桥认真图 ⇒ 详见 [logs-10-13](logs/agent-changelog-2026-10-13-2.md)。
 
-→ **10-14 第五十五~五十八批**（`#444`~`#447`）：报文按 `e.source` 过滤 · `.json` 一键导入 · 实体收尾（`#445`）· 千白羽 4 按钮（`#446` 壳层 ⇒ `#447` 真根因=正文面 `injectJs` · proxy 补 `ACAC` · `back` 回列表）。详见 [logs-10-14](logs/agent-changelog-2026-10-14.md)。
+→ **10-14 第五十五~六十批**（`#444`~`#449`）：报文按 `e.source` 过滤 · `.json` 一键导入 · 实体收尾 · 千白羽 4 按钮 · 落盘位 `java.downloadFile` · 同站页面交源规则 · 受控 `ajaxAwait` + `shouldOverrideUrlLoading`。详见 [logs-14](logs/agent-changelog-2026-10-14.md) / [logs-14-2](logs/agent-changelog-2026-10-14-2.md)。
 
-→ **10-14 第五十九/六十批**（`#448`/`#449`）：落盘位 **`java.downloadFile`** · **同站页面交源规则**（判据抽 `utils/source-site.ts`）· 抓楼层真因 = 坏包装 `ajaxAwait` 带偏 ⇒ **垫片自实现受控 `ajaxAwait`** · **`shouldOverrideUrlLoading` 支持**（源码判据优先、同站兜底）。改 engine/web/server ⇒ 已重打 bundle + web dist + portable.exe + 重启 3000。详见 [logs-10-14-2](logs/agent-changelog-2026-10-14-2.md)。
+→ **10-14 第六十一/六十二批**（`#450`~`#452`，与 Legado 对齐）：正文跳转 **http/https 默认放行**（源声明才拦）· 封面解密 `result=InputStream`（老安卓 `readAllBytes()` 无效 ⇒ 两端通用 `.decrypt(result)`）· 七猫 `ruleArticles` 明文守卫 · `@text` 在 `<script>` 上恒空（通用写法 `@html`）。详见 [logs-3](logs/agent-changelog-2026-10-14-3.md)。
 
-→ **10-14 第六十一/六十二批**（`#450`~`#452`，与 Legado 对齐）：① 正文跳转 `ReadRssActivity` 对 http/https **默认放行**（源声明 `shouldOverrideUrlLoading` 才拦）；② 封面解密 `ImageUtils` 的 `result` = **`InputStream`**（老安卓 `readAllBytes()` 无效 ⇒ 两端通用 `.decrypt(result)`）；③ 七猫 `wrong final block length` = `ruleArticles` 缺「明文直放行」守卫；④ `@text` 在 `<script>` 上 Legado 恒空（通用写法 `@html`）。**内核兼容 Legado 写法**：图片解密补 `read/skip/readNBytes()` + `decrypt(String→hex/base64 · 流对象)`；图片链接正则 `##匹配##替换` 本已兼容。详见 [logs-2 §六十一](logs/agent-changelog-2026-10-14-2.md) / [logs-3](logs/agent-changelog-2026-10-14-3.md)。
+→ **10-14 第六十三批**（`#453`~`#455`，`D13` = **A+B** 真浏览器常驻会话）：服务端 CDP **常驻会话**（`browser-session.ts` + **L3:常驻** + `sourceId` 契约注入 + `/api/sessions/*`）· 桌面 **`WebContentsView` 常驻池**（渲染桥按会话键复用 + 内嵌导航 IPC + `will-navigate` 只拦不判）· 前端 `embedded-webview` 接入 + `InAppBrowser` view 模式；**web/PC 旧实现全保留**（无 view ⇒ 回落 iframe / 一次性窗口 / `/api/proxy`）。详见 [logs-3 §六十三](logs/agent-changelog-2026-10-14-3.md)。
 
 ---
 

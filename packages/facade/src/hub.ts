@@ -41,6 +41,7 @@ import {
   type SourceState,
   type EngineAction,
   type UnifiedLoginResult,
+  type WebRendererHook,
 } from '@yuedu/core';
 import {
   deriveId,
@@ -59,8 +60,9 @@ import { noopSandbox } from './sandbox';
 export interface HubOptions {
   /** JS 沙箱，默认 noop（M4 替换 worker 池） */
   sandbox?: JsSandboxPool;
-  /** JS 渲染器（可选）：Electron 桥接时注入，java.webView 走真渲染 */
-  webRenderer?: (url: string) => Promise<string>;
+  /** JS 渲染器（可选）：Electron 桥接时注入，java.webView 走真渲染。
+   *  `#453`：可接收 `opts.sourceId`（渲染层据此选该源的常驻浏览器会话）；只写 `(url) => …` 也可赋值。 */
+  webRenderer?: WebRendererHook;
   /** 注入到每次请求的默认 HTTP 头（UA 等） */
   httpHeaders?: Record<string, string>;
   /** 单次请求超时毫秒 */
@@ -169,7 +171,7 @@ export class EngineHub {
   readonly registry = new EngineRegistry();
   readonly sources = new SourceStore();
   private sandbox: JsSandboxPool;
-  private webRenderer?: (url: string) => Promise<string>;
+  private webRenderer?: WebRendererHook;
   private httpHeaders: Record<string, string>;
   private timeoutMs: number;
   private httpFactory: (opts?: HttpClientScopeOptions) => HttpClient;
@@ -613,7 +615,10 @@ export class EngineHub {
       deadlineAt: Date.now() + this.timeoutMs,
       http,
       sandbox: this.sandbox,
-      webRenderer: this.webRenderer,
+      // `#453`（D13 = A+B）：把**源身份**随渲染请求下发 —— 渲染层据此选中该源的常驻浏览器会话。
+      // ★ 这里是唯一注入点：`sourceId` 本就在作用域里，三引擎 / worker 池的 `webRenderer(url, opts)`
+      //   调用一个字都不用改（聚合 / 换源各自的 ctx 也会自动带上正确的 sourceId）。
+      webRenderer: this.webRenderer ? (url, opts) => this.webRenderer!(url, { ...opts, sourceId }) : undefined,
       trace: createTraceSink(),
       variables,
       // ★ 共享同一个 storage 实例：源变量 / 发现页输入（infoMap）等「按源状态」必须跨请求存活。

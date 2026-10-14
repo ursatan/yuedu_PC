@@ -16,22 +16,33 @@
  *               内置 iframe 做不到 —— 这不是实现取舍，是浏览器安全模型。
  *               ⇒ 本组件保留「本机浏览器 ↗」出口，让这两种需求都能走通。
  *
- * ## 两种渲染路径
- *  · `data:text/html[;base64],…`（源作者内联的整页 HTML）⇒ 我们**自己解码**后交 `buildHtmlDoc`
- *    （无条件注入壳层导航桥 + 存储垫片）再 `srcdoc` 渲染 ⇒ 导入链接可点（见 `utils/data-url.ts`）。
- *  · `http(s)://…` ⇒ `src` 直连（cookie/存储按站点原生走，只加 sandbox 去掉 top 导航权）。
+ * ## 三条渲染路径（`#453` 起按可用性自上而下）
+ *  ① **真浏览器 view**（桌面端 Electron ≥30，`window.yuedu.webviewOpen` 可用）：把 `WebContentsView`
+ *     挂到本组件的占位元素上 —— 页内跳转/返回走 Chromium **原生**能力，cookie 按 partition 隔离。
+ *     这就是「启动页 → 内容页 → 返回 + 各页脚本照常执行」那条诉求的落点。
+ *  ② `data:text/html[;base64],…`（源作者内联的整页 HTML）⇒ 我们**自己解码**后交 `buildHtmlDoc`
+ *     （无条件注入壳层导航桥 + 存储垫片）再 `srcdoc` 渲染 ⇒ 导入链接可点（见 `utils/data-url.ts`）。
+ *  ③ `http(s)://…` ⇒ `src` 直连（cookie/存储按站点原生走，只加 sandbox 去掉 top 导航权）。
+ * ②③ 是**回落**：拿不到真 view（web 端 / 老桌面端）时行为与 `#453` 之前**完全一致**。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { buildHtmlDoc } from '../utils/html-shell';
 import { dataUrlHtml } from '../utils/data-url';
 import { dispatchSchemeImport } from '../utils/scheme-import';
+// `#453` 内嵌真浏览器出口（**不 import Electron API**，能力探测由它负责）
+import {
+  embeddedAvailable, embeddedAttach, embeddedDetach, embeddedKeyOf, embeddedNav, embeddedOpen, embeddedStatus,
+  onEmbeddedEvent, type WebviewBounds, type WebviewEvent,
+} from '../utils/embedded-webview';
 
 const props = defineProps<{
   /** 初始地址（父组件用 `v-if` 控制挂载 ⇒ 挂载即打开） */
   url?: string;
   /** 标题（显示在工具条左侧） */
   title?: string;
+  /** 源身份（`#453`）：真 view 按 `src:<id>` 会话键隔离 ⇒ 与源登录共用一个 partition */
+  sourceId?: string;
 }>();
 
 const emit = defineEmits<{ (e: 'close'): void; (e: 'open-external', url: string): void }>();
@@ -45,15 +56,120 @@ const nonce = ref(0);
 /** `#444` 本组件的 iframe —— 只认它的报文（`onMessage` 的来源过滤） */
 const webFrame = ref<HTMLIFrameElement | null>(null);
 
-const cur = computed(() => stack.value[idx.value] ?? '');
+/* ---------------- `#453` 真 view 模式 ---------------- */
+
+/** 走真浏览器 view（拿不到就 false ⇒ 回落 iframe 通路） */
+const useView = ref(false);
+/** 真 view 的占位元素（bounds 从它量） */
+const host = ref<HTMLDivElement | null>(null);
+/** 真 view 的当前地址（iframe 模式下用本地栈，view 模式下用原生历史） */
+const viewUrl = ref('');
+const viewTitle = ref('');
+/** view 的原生历史状态（前进/后退按钮的禁用判据） */
+const vstate = ref<{ canGoBack: boolean; canGoForward: boolean }>({ canGoBack: false, canGoForward: false });
+let offEvent: (() => void) | null = null;
+let boundsObserver: ResizeObserver | null = null;
+
+const cur = computed(() => (useView.value ? viewUrl.value : (stack.value[idx.value] ?? '')));
+const shownTitle = computed(() => props.title || viewTitle.value || '');
 /** `data:` 内联页 ⇒ 解码后的 HTML（null = 走 src 直连） */
 const inlineHtml = computed(() => dataUrlHtml(cur.value));
 const doc = computed(() => (inlineHtml.value == null ? '' : buildHtmlDoc(inlineHtml.value)));
 const src = computed(() => (inlineHtml.value != null ? '' : cur.value));
 
+function syncBounds(): void {
+  const el = host.value;
+  if (!el || !useView.value) return;
+  const r = el.getBoundingClientRect();
+  const bounds: WebviewBounds = {
+    x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height),
+  };
+  void embeddedAttach({ sourceId: props.sourceId, bounds });
+}
+
+/** 真浏览器里发出的页内事件（**只报不判**：主进程先拦下，判据在渲染进程） */
+function onViewEvent(ev: WebviewEvent): void {
+  if (ev.key !== embeddedKeyOf(props.sourceId)) return;
+  const u = String(ev.url ?? '');
+  if (ev.type === 'navigate' || ev.type === 'open') {
+    // 深链（导入书源 / 换源）必须由宿主接住 —— 这正是「外部浏览器点了没用」的那件事（见文件头）
+    if (/^(legado|yuedu):/i.test(u)) { dispatchSchemeImport(u); return; }
+    // 真浏览器里就该像浏览器一样跳（`will-navigate` 已被主进程拦下 ⇒ 这里放行）
+    if (/^https?:\/\//i.test(u)) void navTo(u);
+    return;
+  }
+  if (ev.type === 'navigated' && u) {
+    viewUrl.value = u;
+    input.value = u;
+    void refreshStatus();
+  }
+  if (ev.type === 'title' && ev.title) viewTitle.value = ev.title;
+}
+
+async function refreshStatus(): Promise<void> {
+  if (!useView.value) return;
+  const s = await embeddedStatus({ sourceId: props.sourceId });
+  if (!s.ok || !s.exists) return;
+  vstate.value = { canGoBack: !!s.canGoBack, canGoForward: !!s.canGoForward };
+  if (s.url) {
+    viewUrl.value = s.url;
+    input.value = s.url;
+  }
+}
+
+async function navTo(u: string): Promise<void> {
+  const r = await embeddedNav({ sourceId: props.sourceId, url: u });
+  if (r.ok) {
+    viewUrl.value = r.url || u;
+    input.value = viewUrl.value;
+    vstate.value = { canGoBack: !!r.canGoBack, canGoForward: !!r.canGoForward };
+    err.value = '';
+    return;
+  }
+  if (r.error === 'NO_VIEW' || r.error === 'NOT_SUPPORTED') {
+    // view 没了（被回收/老版本）⇒ 回落 iframe，并说清原因（不静默空转）
+    useView.value = false;
+    err.value = `内嵌真浏览器不可用（${r.error}），已回落到内置框架`;
+    goTo(u);
+    return;
+  }
+  err.value = `打开失败：${r.error}`;
+}
+
+/** 建立/复用真 view 并挂到占位元素上；拿不到就回落（**不静默**） */
+async function openView(u: string): Promise<void> {
+  const el = host.value;
+  const rect = el ? el.getBoundingClientRect() : null;
+  const bounds: WebviewBounds | undefined = rect
+    ? { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
+    : undefined;
+  const r = await embeddedOpen({ sourceId: props.sourceId, url: u, ...(bounds ? { bounds } : {}) });
+  if (r.ok) {
+    viewUrl.value = r.url || u;
+    input.value = viewUrl.value;
+    void refreshStatus();
+    return;
+  }
+  useView.value = false;
+  err.value = `内嵌真浏览器不可用（${r.error || '未知'}），已回落到内置框架`;
+  goTo(u);
+}
+
+function startBoundsSync(): void {
+  const onResize = (): void => syncBounds();
+  window.addEventListener('resize', onResize);
+  if (typeof ResizeObserver !== 'undefined' && host.value) {
+    boundsObserver = new ResizeObserver(() => syncBounds());
+    boundsObserver.observe(host.value);
+  }
+}
+
+/* ---------------- iframe / srcdoc 通路（回落，行为不变） ---------------- */
+
 function goTo(url: string, push = true): void {
   const u = String(url ?? '').trim();
   if (!u) return;
+  if (useView.value && /^https?:\/\//i.test(u)) { void navTo(u); return; }
   const supported = /^https?:\/\//i.test(u) || dataUrlHtml(u) != null;
   if (!supported) {
     err.value = `这里只能打开 http(s) 网页或源内联的 data: 页面：${u.slice(0, 90)}` +
@@ -72,6 +188,7 @@ function goTo(url: string, push = true): void {
 }
 
 function back(): void {
+  if (useView.value) { void embeddedNav({ sourceId: props.sourceId, action: 'back' }).then(refreshStatus); return; }
   if (idx.value > 0) {
     idx.value--;
     input.value = cur.value;
@@ -79,6 +196,7 @@ function back(): void {
   }
 }
 function forward(): void {
+  if (useView.value) { void embeddedNav({ sourceId: props.sourceId, action: 'forward' }).then(refreshStatus); return; }
   if (idx.value < stack.value.length - 1) {
     idx.value++;
     input.value = cur.value;
@@ -86,6 +204,7 @@ function forward(): void {
   }
 }
 function reload(): void {
+  if (useView.value) { void embeddedNav({ sourceId: props.sourceId, action: 'reload' }).then(refreshStatus); return; }
   if (cur.value) nonce.value++;
 }
 function submitUrl(): void {
@@ -117,20 +236,40 @@ function onKey(e: KeyboardEvent): void {
   if (e.key === 'Escape') emit('close');
 }
 
-onMounted(() => {
+onMounted(async () => {
   window.addEventListener('message', onMessage);
   window.addEventListener('keydown', onKey);
-  goTo(String(props.url ?? ''));
+  const u = String(props.url ?? '');
+  // `#453`：桌面端有真 view 且地址是 http(s) ⇒ 走真浏览器（页内跳转/返回用 Chromium 原生能力）
+  if (u && /^https?:\/\//i.test(u) && embeddedAvailable()) {
+    useView.value = true;
+    viewUrl.value = u;
+    input.value = u;
+    offEvent = onEmbeddedEvent(onViewEvent);
+    await nextTick();
+    await openView(u);
+    if (useView.value) startBoundsSync();
+    return;
+  }
+  goTo(u);
 });
 onBeforeUnmount(() => {
   window.removeEventListener('message', onMessage);
   window.removeEventListener('keydown', onKey);
+  offEvent?.();
+  offEvent = null;
+  boundsObserver?.disconnect();
+  boundsObserver = null;
+  // ⚠️ 只 **detach**（挂回后台、**不销毁**）：TTL 内重新打开还是同一个页面、同一份登录态
+  if (useView.value) void embeddedDetach({ sourceId: props.sourceId });
 });
 // 同一会话内父组件换地址（如再点另一个按钮）
 watch(
   () => props.url,
   (u) => {
-    if (u && u !== cur.value) goTo(u);
+    const v = String(u ?? '');
+    if (!v || v === cur.value) return;
+    goTo(v);
   },
 );
 </script>
@@ -139,9 +278,9 @@ watch(
   <div class="iab-mask">
     <div class="iab">
       <div class="iab-bar">
-        <span v-if="title" class="iab-title" :title="title">{{ title }}</span>
-        <button class="iab-btn" :disabled="idx <= 0" title="后退" @click="back">←</button>
-        <button class="iab-btn" :disabled="idx >= stack.length - 1" title="前进" @click="forward">→</button>
+        <span v-if="shownTitle" class="iab-title" :title="shownTitle">{{ shownTitle }}</span>
+        <button class="iab-btn" :disabled="useView ? !vstate.canGoBack : idx <= 0" title="后退" @click="back">←</button>
+        <button class="iab-btn" :disabled="useView ? !vstate.canGoForward : idx >= stack.length - 1" title="前进" @click="forward">→</button>
         <button class="iab-btn" :disabled="!cur" title="重新加载本页" @click="reload">⟳</button>
         <input
           v-model="input"
@@ -156,13 +295,15 @@ watch(
         <button class="iab-btn" title="关闭（Esc）" @click="emit('close')">关闭</button>
       </div>
       <div v-if="err" class="iab-err">{{ err }}</div>
-      <!-- ⚠️ 两种 sandbox 是有意不同的：
+      <!-- `#453` 真浏览器 view：占位元素只提供位置与尺寸，真浏览器由主进程挂在这块区域上 -->
+      <div v-if="useView" ref="host" class="iab-frame iab-host"></div>
+      <!-- ⚠️ 两种 sandbox 是有意不同的（回落通路，行为与 #453 之前一致）：
            · srcdoc（**源作者可控的 HTML**）⇒ 不能给 allow-same-origin，否则它能读到本应用的
              DOM/localStorage（正文壳层同理，见 ReaderOverlay 的 `.rd-html-frame`）；
            · src（真实站点）⇒ 给 allow-same-origin 让 cookie/存储按站点原生走，
              但**不给** allow-top-navigation ⇒ 站点无法把整个应用导航走。 -->
       <iframe
-        v-if="src"
+        v-else-if="src"
         ref="webFrame"
         :key="'src-' + nonce"
         class="iab-frame"
@@ -187,6 +328,7 @@ watch(
         <b>导入书源</b> 按钮点了就生效（外部浏览器点了没用）。<br />
         需要<b>浏览器 Cookie</b> 的登录（源用 `startBrowserAwait` / 登录页型）请点「本机 ↗」：
         跨域站点的 Cookie 取不回服务端，只能由本机真浏览器登录后自动回传。
+        <template v-if="useView"><br />（当前由<b>内嵌真浏览器</b>渲染：页内跳转 / 返回走浏览器原生能力）</template>
       </div>
     </div>
   </div>
@@ -215,6 +357,8 @@ watch(
 }
 .iab-err { padding: 8px 12px; color: #e06c75; font-size: 12.5px; }
 .iab-frame { flex: 1 1 auto; width: 100%; border: 0; background: #fff; }
+/* 真 view 的占位：透明即可 —— 真浏览器由主进程画在这块区域上 */
+.iab-host { min-height: 0; background: transparent; }
 .iab-empty { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 13px; }
 .iab-tip { flex: 0 0 auto; padding: 8px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.6; }
 </style>

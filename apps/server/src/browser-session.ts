@@ -1,0 +1,787 @@
+/**
+ * 常驻浏览器会话管理器（`D13` = A+B 的服务端地基）
+ *
+ * 为什么需要它：`browser-login.ts` 里那套「手写 CDP 客户端 + 按源持久 profile + `DevToolsActivePort`
+ * 接管」本来只服务**登录窗**，会话一旦建好就随用随弃；而「过 JS challenge / 人机验证 / 带登录态抓
+ * 内容页」要的是**同一只浏览器、同一份 cookie、长期复用**。于是把底层能力整体迁到这里，并按
+ * `sessionKey` 统一管理生命周期 —— 登录窗与内容页渲染共用同一实例、同一 profile。
+ *
+ * 三层分工：
+ *   · 会话层（本文件）：`sessionKey` → `BrowserSession`（cookie / storage / profile 按键隔离）。
+ *   · 登录窗（`browser-login.ts`）：本文件的**薄封装**，语义（多标签、接管、harvest 不关窗）原样保留。
+ *   · 渲染（`renderer.ts` 的 L3:常驻）：有会话就用它渲染，没有就回落 playwright/puppeteer ⇒ L2 ⇒ L1。
+ *
+ * ⚠️ 四条实测踩过的坑（都从 browser-login 迁来，别再踩）：
+ *  a. **命令行 URL 打开页面不可靠**：`--new-window <url>` 之后 CDP 侧那个 page target 仍是
+ *     `about:blank` ——页面**必须**用 `Target.createTarget({url})` 打开。
+ *  b. **browser target 上没有 Network 域**：必须 `Target.attachToTarget(flatten)` 拿 page 会话。
+ *  c. **harvest 不许顺手关窗**：读写与生命周期必须解耦（关窗只由显式动作触发）。
+ *  d. **关窗必须等进程真的退出**：先 `Browser.close` 再等 exit，超时才 `kill()`，否则持久 cookie
+ *     没落盘，「关窗后仍能补读」失效。
+ */
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { findFullChromium } from '@yuedu/core';
+
+export interface BrowserSession {
+  /** 会话键（`'src:' + sourceId`；匿名渲染为 `'anon'`） */
+  key: string;
+  url: string;
+  exe: string;
+  port: number;
+  wsPath: string;
+  wsUrl: string;
+  profileDir: string;
+  /** 我们 spawn 的进程；**接管**（服务重启后认领已在跑的浏览器）时为 undefined */
+  child?: ChildProcess;
+  startedAt: number;
+  /** 登录页/渲染页所在的 tab（接管时不另开新 tab，直接 navigate） */
+  pageTargetId?: string;
+  /** 常驻（登录窗这类，用户在用的）：不参与 TTL 回收，也不在进程退出时被收掉 */
+  pinned: boolean;
+  /** 无头实例（渲染/补读 cookie 用） */
+  headless: boolean;
+  /** 最近一次使用时刻（TTL 回收判据） */
+  lastUsedAt: number;
+}
+
+const sessions = new Map<string, BrowserSession>();
+
+/** 浏览器 profile 根目录（每个会话一个子目录）；服务端启动时用 `setBrowserProfileRoot` 指向数据目录 */
+let profileRoot = join(tmpdir(), 'yuedu-login-profiles');
+
+export function setBrowserProfileRoot(dir: string): void {
+  profileRoot = resolve(dir);
+}
+
+/** 源 → 其专属 profile 目录（持久：关窗/重启服务都不丢登录态） */
+export function browserProfileDir(sourceId: string): string {
+  const safe = String(sourceId ?? '').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'source';
+  return join(profileRoot, safe);
+}
+
+/** 会话键 → profile 目录（`'src:<id>'` 仍落到 `<id>` 目录 ⇒ 与既有磁盘 profile 兼容，不重登） */
+export function profileDirForKey(key: string): string {
+  const k = String(key ?? '').trim() || 'anon';
+  return browserProfileDir(k.startsWith('src:') ? k.slice(4) : k);
+}
+
+/** 源身份 → 会话键（唯一实现；无源身份用 `'anon'`） */
+export function sessionKeyOf(sourceId?: string | null): string {
+  const id = String(sourceId ?? '').trim();
+  return id ? `src:${id}` : 'anon';
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 极简 CDP 客户端：命令应答多路复用 + **可选事件订阅**（`Network.requestWillBeSent` 等）。
+ * 事件订阅是 `#453` 新加的一小步——`sourceRegex` 的子资源拦截必须靠它。
+ */
+export class CdpClient {
+  private ws: WebSocket;
+  private seq = 0;
+  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private subs = new Map<string, Set<(params: unknown, sessionId?: string) => void>>();
+
+  private constructor(ws: WebSocket) {
+    this.ws = ws;
+    ws.addEventListener('message', (ev: MessageEvent) => {
+      let msg: { id?: number; method?: string; params?: unknown; sessionId?: string; result?: unknown; error?: { message?: string } };
+      try {
+        msg = JSON.parse(String(ev.data)) as typeof msg;
+      } catch {
+        return;
+      }
+      if (msg.id == null) {
+        // 事件（无 id）：派发给订阅者
+        if (msg.method) for (const cb of this.subs.get(msg.method) ?? []) cb(msg.params, msg.sessionId);
+        return;
+      }
+      const p = this.pending.get(msg.id);
+      if (!p) return;
+      this.pending.delete(msg.id);
+      if (msg.error) p.reject(new Error(msg.error.message ?? 'CDP error'));
+      else p.resolve(msg.result);
+    });
+  }
+
+  static async connect(wsUrl: string, timeoutMs = 8000): Promise<CdpClient> {
+    const ws = new WebSocket(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('CDP 连接超时')), timeoutMs);
+      ws.addEventListener('open', () => {
+        clearTimeout(t);
+        resolve();
+      });
+      ws.addEventListener('error', () => {
+        clearTimeout(t);
+        reject(new Error('CDP 连接失败'));
+      });
+    });
+    return new CdpClient(ws);
+  }
+
+  send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<T> {
+    const id = ++this.seq;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) reject(new Error(`CDP ${method} 超时`));
+      }, 10_000);
+      this.pending.set(id, {
+        resolve: (v: unknown) => {
+          clearTimeout(timer);
+          resolve(v as T);
+        },
+        reject: (e: Error) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+      const payload: Record<string, unknown> = { id, method, params };
+      if (sessionId) payload['sessionId'] = sessionId;
+      this.ws.send(JSON.stringify(payload));
+    });
+  }
+
+  /** 订阅 CDP 事件；返回退订函数 */
+  subscribe(method: string, cb: (params: unknown, sessionId?: string) => void): () => void {
+    const set = this.subs.get(method) ?? new Set();
+    set.add(cb);
+    this.subs.set(method, set);
+    return () => {
+      set.delete(cb);
+      if (!set.size) this.subs.delete(method);
+    };
+  }
+
+  close(): void {
+    try {
+      this.ws.close();
+    } catch {
+      /* 已关闭 */
+    }
+  }
+}
+
+/** 调试端口是否仍然活着（HTTP `/json/version` 探活；进程已退出则失败） */
+export async function cdpAlive(port: number, timeoutMs = 800): Promise<boolean> {
+  if (!(port > 0)) return false;
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeoutMs) });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 等待 `DevToolsActivePort` 出现（Chromium 用 `--remote-debugging-port=0` 时把实际端口写这里）。
+ * 必须**同时探活**：文件可能是上一次运行留下的（陈旧端口）。
+ */
+export async function waitForDevToolsPort(profileDir: string, timeoutMs = 20_000): Promise<{ port: number; wsPath: string }> {
+  const file = join(profileDir, 'DevToolsActivePort');
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (existsSync(file)) {
+      try {
+        const [portLine, pathLine] = readFileSync(file, 'utf-8').split(/\r?\n/);
+        const port = Number(portLine);
+        if (port > 0 && (await cdpAlive(port))) {
+          return { port, wsPath: (pathLine ?? '').trim() || '/devtools/browser/' };
+        }
+      } catch {
+        /* 文件正在写，下一轮再读 */
+      }
+    }
+    await sleep(250);
+  }
+  throw new Error('浏览器未在预期时间内开启调试端口');
+}
+
+/** 该 profile 是否已有**在跑的**浏览器实例（服务重启后靠它重新接管，不重开新窗口） */
+export async function readActivePort(profileDir: string): Promise<{ port: number; wsPath: string } | null> {
+  const file = join(profileDir, 'DevToolsActivePort');
+  if (!existsSync(file)) return null;
+  try {
+    const [portLine, pathLine] = readFileSync(file, 'utf-8').split(/\r?\n/);
+    const port = Number(portLine);
+    if (port > 0 && (await cdpAlive(port))) {
+      return { port, wsPath: (pathLine ?? '').trim() || '/devtools/browser/' };
+    }
+  } catch {
+    /* 读失败按“没有实例”处理 */
+  }
+  return null;
+}
+
+/**
+ * 打开前规整 profile：**关掉「恢复上次会话」**。
+ *
+ * 为什么必须做：我们关窗走 `Browser.close`（正常路径），但开发期重启/异常退出时可能是硬杀。
+ * Chromium 一旦认为上次是异常退出，下次启动就会把**上次所有标签页恢复出来**。
+ * 做法是写 `Default/Preferences` 的两处（`profile.exit_type=Normal` + `session.restore_on_startup=5`），
+ * 再顺手删掉上次会话的标签记录（best-effort，被占用就跳过）。
+ */
+export function prepareProfile(profileDir: string): void {
+  const def = join(profileDir, 'Default');
+  try {
+    mkdirSync(def, { recursive: true });
+  } catch {
+    /* 已存在 */
+  }
+  const prefFile = join(def, 'Preferences');
+  let pref: Record<string, unknown> = {};
+  try {
+    if (existsSync(prefFile)) pref = JSON.parse(readFileSync(prefFile, 'utf-8')) as Record<string, unknown>;
+  } catch {
+    pref = {};
+  }
+  pref['profile'] = { ...(pref['profile'] as Record<string, unknown> | undefined), exit_type: 'Normal', exited_cleanly: true };
+  pref['session'] = { ...(pref['session'] as Record<string, unknown> | undefined), restore_on_startup: 5, startup_urls: [] };
+  try {
+    writeFileSync(prefFile, JSON.stringify(pref));
+  } catch {
+    /* 写不进就靠下面的命令行开关兜底 */
+  }
+  for (const rel of ['Current Session', 'Current Tabs', 'Last Session', 'Last Tabs']) {
+    try {
+      rmSync(join(def, rel), { force: true });
+    } catch {
+      /* 被占用忽略 */
+    }
+  }
+  try {
+    rmSync(join(def, 'Sessions'), { recursive: true, force: true });
+  } catch {
+    /* 被占用忽略 */
+  }
+}
+
+/**
+ * 拉起一只浏览器（有头=登录窗口；无头=渲染/只读 cookie）。
+ * 页面统一由 CDP `Target.createTarget` 打开（见文件头 a 条），这里只开 `about:blank`。
+ */
+export async function spawnBrowser(
+  exe: string,
+  profileDir: string,
+  opts: { headless: boolean },
+): Promise<{ child: ChildProcess; port: number; wsPath: string }> {
+  prepareProfile(profileDir);
+  const args = [
+    '--remote-debugging-port=0',
+    `--user-data-dir=${profileDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    // 关掉「上次异常退出」气泡与自动恢复会话（配合 prepareProfile 里的 Preferences）
+    '--disable-session-crashed-bubble',
+    '--hide-crash-restore-bubble',
+    '--disable-features=Translate,MediaRouter',
+  ];
+  if (opts.headless) args.push('--headless=new', '--disable-gpu');
+  args.push('about:blank');
+  const child = spawn(exe, args, { stdio: 'ignore', windowsHide: opts.headless });
+  const { port, wsPath } = await waitForDevToolsPort(profileDir);
+  return { child, port, wsPath };
+}
+
+/** target 是否还在（复用 tab 前确认，避免对着已关闭的 target 发命令） */
+export async function targetAlive(cdp: CdpClient, targetId: string): Promise<boolean> {
+  try {
+    const r = await cdp.send<{ targetInfos?: Array<{ targetId: string }> }>('Target.getTargets');
+    return (r.targetInfos ?? []).some((t) => t.targetId === targetId);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 挑一个页面 target 给本次用，优先级：
+ *  ① 记着的 `pageTargetId`（还活着）；
+ *  ② profile 里**已有的非 about:blank 标签** —— 服务重启后内存里的 `pageTargetId` 会丢，
+ *     不认领已有标签就会「每点一次开一个」；
+ *  ③ 都不行才新建（需要页面时直接用 `createUrl` 建，比先建 about:blank 再 navigate 可靠）。
+ */
+export async function pickPageTarget(
+  cdp: CdpClient,
+  s: BrowserSession,
+  createUrl?: string,
+): Promise<{ targetId: string; created: boolean }> {
+  if (s.pageTargetId && (await targetAlive(cdp, s.pageTargetId))) {
+    return { targetId: s.pageTargetId, created: false };
+  }
+  const r = await cdp.send<{ targetInfos?: Array<{ targetId: string; type: string; url: string }> }>('Target.getTargets');
+  const existing = (r.targetInfos ?? []).find((t) => t.type === 'page' && !/^about:blank$/i.test(t.url));
+  if (existing) {
+    s.pageTargetId = existing.targetId;
+    return { targetId: existing.targetId, created: false };
+  }
+  const c = await cdp.send<{ targetId: string }>('Target.createTarget', { url: createUrl ?? 'about:blank' });
+  s.pageTargetId = c.targetId;
+  return { targetId: c.targetId, created: true };
+}
+
+/**
+ * 在**页面会话**里执行一段 CDP 命令（没有页面就建一个）。
+ * 回调第三个参数 = 这个 target 是不是**本次刚建的**（刚建说明它已经带了目标 URL，不必再 navigate）。
+ */
+export async function withPageSession<T>(
+  s: BrowserSession,
+  fn: (cdp: CdpClient, sessionId: string, created: boolean) => Promise<T>,
+  opts: { createUrl?: string } = {},
+): Promise<T> {
+  const cdp = await CdpClient.connect(s.wsUrl);
+  try {
+    const { targetId, created } = await pickPageTarget(cdp, s, opts.createUrl);
+    const att = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
+    return await fn(cdp, att.sessionId, created);
+  } finally {
+    cdp.close();
+  }
+}
+
+/**
+ * 收掉多余的空标签（首次启动 Chromium 会自带一个 about:blank）。
+ *
+ * ★★ `#167` 收尾：**必须等到它真的从 target 列表里消失再返回**（`Target.closeTarget` 是异步的）。
+ */
+export async function closeBlankTabs(s: BrowserSession): Promise<void> {
+  const cdp = await CdpClient.connect(s.wsUrl);
+  try {
+    // 最多 10 轮 × 60ms ≈ 600ms（实测 1~2 轮就收敛）；轮空即返回，稳态零开销。
+    for (let pass = 0; pass < 10; pass += 1) {
+      const r = await cdp.send<{ targetInfos?: Array<{ targetId: string; type: string; url: string }> }>('Target.getTargets');
+      const blanks = (r.targetInfos ?? []).filter(
+        (t) => t.type === 'page' && t.targetId !== s.pageTargetId && /^about:blank$/i.test(t.url),
+      );
+      if (blanks.length === 0) return;
+      for (const t of blanks) {
+        try {
+          await cdp.send('Target.closeTarget', { targetId: t.targetId });
+        } catch {
+          /* 关不掉无所谓 */
+        }
+      }
+      await sleep(60);
+    }
+    console.warn('[yuedu] 浏览器会话仍有未收掉的空白标签（已重试 10 轮）');
+  } finally {
+    cdp.close();
+  }
+}
+
+/** 读回全部 cookie（页面会话级；`Network.enable` 后 `Network.getAllCookies`，再退 `Storage.getCookies`） */
+export async function readCookiesViaCdp(s: BrowserSession): Promise<Array<Record<string, unknown>>> {
+  return withPageSession(s, async (cdp, sid) => {
+    try {
+      await cdp.send('Network.enable', {}, sid);
+    } catch {
+      /* 部分版本不需要显式 enable */
+    }
+    try {
+      const r = await cdp.send<{ cookies?: Array<Record<string, unknown>> }>('Network.getAllCookies', {}, sid);
+      if (r.cookies?.length) return r.cookies;
+    } catch {
+      /* 退到 Storage 域 */
+    }
+    const s2 = await cdp.send<{ cookies?: Array<Record<string, unknown>> }>('Storage.getCookies', {}, sid);
+    return s2.cookies ?? [];
+  });
+}
+
+/** 在页面会话里预置 cookie（“换账号”场景带上已有会话；best-effort） */
+export async function setCookiesViaCdp(s: BrowserSession, cookies: Array<Record<string, unknown>>): Promise<void> {
+  await withPageSession(s, async (cdp, sid) => {
+    await cdp.send('Network.setCookies', { cookies }, sid);
+    try {
+      await cdp.send('Page.reload', {}, sid);
+    } catch {
+      /* 刷新失败不影响已写入的 cookie */
+    }
+  });
+}
+
+/**
+ * 关闭某会话的浏览器进程（profile 默认保留）。
+ *
+ * ⚠️ 必须**等进程真的退出**再谈“关完了”：先 `Browser.close`（优雅关停，Chromium 借此把
+ * cookie DB 落盘），再等 exit；超时才 `kill()`。
+ */
+export async function killSession(s: BrowserSession, opts: { keepProfile?: boolean } = {}): Promise<void> {
+  const child = s.child;
+  const exited = new Promise<void>((resolve) => {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return resolve();
+    child.once('exit', () => resolve());
+  });
+  try {
+    const cdp = await CdpClient.connect(s.wsUrl, 2000);
+    await cdp.send('Browser.close');
+    cdp.close();
+  } catch {
+    /* 连不上就直接杀进程 */
+  }
+  // 给浏览器时间做优雅退出（落盘 cookie/清理锁文件），不要在它写盘写到一半时开杀
+  await Promise.race([exited, sleep(4000)]);
+  if (child && child.exitCode === null && child.signalCode === null) {
+    try {
+      child.kill();
+    } catch {
+      /* ignore */
+    }
+    await Promise.race([exited, sleep(1500)]);
+  }
+  if (!opts.keepProfile) {
+    await sleep(300);
+    try {
+      rmSync(s.profileDir, { recursive: true, force: true });
+    } catch {
+      /* Windows 句柄占用忽略（下次开机自动清理临时目录） */
+    }
+  }
+}
+
+/**
+ * 取（必要时按 profile 里的活动端口**接管**）某会话；只复用/接管，**不新建**。
+ * 接管是关键词：服务重启后内存空，但用户那只浏览器还在跑（`DevToolsActivePort`），必须认领回来。
+ */
+export async function getSession(key: string): Promise<BrowserSession | null> {
+  const cur = sessions.get(key);
+  if (cur) {
+    if (await cdpAlive(cur.port)) {
+      cur.lastUsedAt = Date.now();
+      return cur;
+    }
+    sessions.delete(key);
+  }
+  const profileDir = profileDirForKey(key);
+  const act = await readActivePort(profileDir);
+  if (!act) return null;
+  const s: BrowserSession = {
+    key,
+    url: cur?.url ?? '',
+    exe: findFullChromium() ?? '',
+    port: act.port,
+    wsPath: act.wsPath,
+    wsUrl: `ws://127.0.0.1:${act.port}${act.wsPath}`,
+    profileDir,
+    startedAt: Date.now(),
+    pinned: cur?.pinned === true,
+    headless: false,
+    lastUsedAt: Date.now(),
+    ...(cur?.pageTargetId ? { pageTargetId: cur.pageTargetId } : {}),
+  };
+  sessions.set(key, s);
+  return s;
+}
+
+export interface AcquireOptions {
+  /** 浏览器可执行文件；不传则 `findFullChromium()` */
+  exe?: string;
+  /** 无头启动（渲染 / 只读 cookie 用；登录窗默认有头） */
+  headless?: boolean;
+  /** 会话就绪后要导航到的 URL */
+  url?: string;
+  /** 导航后预置的 cookie（best-effort） */
+  cookies?: Array<Record<string, unknown>>;
+  /** **常驻**（登录窗这类用户在用的）：不参与 TTL 回收，也不在进程退出时被收掉 */
+  pinned?: boolean;
+}
+
+/**
+ * 取会话，没有就拉起一只（可顺带导航 / 预置 cookie）。
+ *
+ * `reused` 的语义：**本次调用前该键已有在跑的浏览器**（前端用它区分「新开」与「回到原窗口」）。
+ */
+export async function acquire(key: string, opts: AcquireOptions = {}): Promise<{ session: BrowserSession; reused: boolean }> {
+  const profileDir = profileDirForKey(key);
+  try {
+    mkdirSync(profileDir, { recursive: true });
+  } catch {
+    /* 已存在 */
+  }
+  let s = await getSession(key);
+  const reused = !!s;
+  if (!s) {
+    const exe = String(opts.exe ?? '').trim() || findFullChromium() || '';
+    if (!exe) throw new Error('未找到可用的完整浏览器（Chrome/Chromium/Edge）；可设 YUEDU_CHROMIUM_PATH_FULL 指定');
+    const l = await spawnBrowser(exe, profileDir, { headless: opts.headless === true });
+    s = {
+      key,
+      url: '',
+      exe,
+      port: l.port,
+      wsPath: l.wsPath,
+      wsUrl: `ws://127.0.0.1:${l.port}${l.wsPath}`,
+      profileDir,
+      child: l.child,
+      startedAt: Date.now(),
+      pinned: opts.pinned === true,
+      headless: opts.headless === true,
+      lastUsedAt: Date.now(),
+    };
+    sessions.set(key, s);
+  }
+  s.pinned = s.pinned || opts.pinned === true;
+  s.lastUsedAt = Date.now();
+
+  const url = String(opts.url ?? '').trim();
+  if (url) {
+    s.url = url;
+    await withPageSession(
+      s,
+      async (cdp, sid, created) => {
+        if (created) return;
+        const nav = await cdp.send<{ errorText?: string }>('Page.navigate', { url }, sid);
+        if (nav.errorText) {
+          console.warn(`[yuedu] 导航被拒（${nav.errorText}），改为新开标签打开：${url}`);
+          const c = await cdp.send<{ targetId: string }>('Target.createTarget', { url });
+          s!.pageTargetId = c.targetId;
+          return;
+        }
+        try {
+          await cdp.send('Page.bringToFront', {}, sid);
+        } catch {
+          /* 部分版本无此命令，忽略 */
+        }
+      },
+      { createUrl: url },
+    );
+    // 首次启动 Chromium 会自带一个 about:blank 空标签，收掉（用户只该看到目标页）
+    await closeBlankTabs(s).catch(() => undefined);
+  }
+  if (opts.cookies?.length) {
+    try {
+      await setCookiesViaCdp(s, opts.cookies);
+    } catch {
+      /* 预置失败不影响打开窗口 */
+    }
+  }
+  return { session: s, reused };
+}
+
+/**
+ * 拉起一只**临时**实例（不进会话表 ⇒ 不出现在「窗口是否开着」的判定里）。
+ * 用途：窗口已关时用同一 profile 补读一次持久 cookie。
+ */
+export async function openTemp(profileDir: string, opts: { headless?: boolean } = {}): Promise<BrowserSession> {
+  const exe = findFullChromium() || '';
+  const l = await spawnBrowser(exe, profileDir, { headless: opts.headless !== false });
+  return {
+    key: 'temp',
+    url: '',
+    exe,
+    port: l.port,
+    wsPath: l.wsPath,
+    wsUrl: `ws://127.0.0.1:${l.port}${l.wsPath}`,
+    profileDir,
+    child: l.child,
+    startedAt: Date.now(),
+    pinned: false,
+    headless: true,
+    lastUsedAt: Date.now(),
+  };
+}
+
+/** 关掉并忘掉某会话（profile 默认保留） */
+export async function release(key: string, opts: { keepProfile?: boolean } = {}): Promise<void> {
+  const s = sessions.get(key) ?? (await getSession(key));
+  if (!s) return;
+  sessions.delete(key);
+  await killSession(s, { keepProfile: opts.keepProfile !== false });
+}
+
+/** 内存里活着的会话数（渲染器 `layer()` 用） */
+export function liveSessionCount(): number {
+  return sessions.size;
+}
+
+/** 该键当前是否持有会话（内存态，供同步判据用） */
+export function hasLiveSession(key: string): boolean {
+  return sessions.has(key);
+}
+
+/** 常驻（登录窗）会话的键列表 */
+export function pinnedSessionKeys(): string[] {
+  return [...sessions.values()].filter((s) => s.pinned).map((s) => s.key);
+}
+
+/**
+ * 回收「闲着」的**非常驻**会话（TTL 默认 5min）。
+ *
+ * 为什么必须回收：渲染会话是**无头**的，用完不关就会在用户机器上留下常驻进程（还占着 profile 锁）。
+ * 常驻（`pinned`，即登录窗）**不回收** —— 用户可能正在里面做验证。
+ */
+export async function idleReap(ttlMs = 5 * 60_000): Promise<number> {
+  const now = Date.now();
+  let n = 0;
+  for (const [key, s] of [...sessions.entries()]) {
+    if (s.pinned) continue;
+    if (now - s.lastUsedAt < ttlMs) continue;
+    sessions.delete(key);
+    n += 1;
+    await killSession(s, { keepProfile: true });
+  }
+  return n;
+}
+
+/** 启动 TTL 回收（幂等；`unref` 过 ⇒ 不会拖住进程退出） */
+let reaperStarted = false;
+export function startIdleReaper(): void {
+  if (reaperStarted) return;
+  reaperStarted = true;
+  const t = setInterval(() => void idleReap().catch(() => undefined), 60_000);
+  t.unref?.();
+}
+
+// 进程退出只回收**临时**会话（同步 kill；登录窗要留给用户，服务重启后靠接管继续用）
+process.on('exit', () => {
+  for (const s of sessions.values()) {
+    if (s.pinned) continue;
+    try {
+      s.child?.kill();
+    } catch {
+      /* ignore */
+    }
+  }
+});
+
+startIdleReaper();
+
+/**
+ * 渲染层（L3:常驻）：用**该源已有的浏览器会话**打开页面、可选注入 JS / 拦子资源。
+ *
+ * 没有会话就返回 `''`（由 renderer 回落到 playwright ⇒ L2 ⇒ L1）——**绝不**在这里新建浏览器，
+ * 否则每个源都会凭空多出一只常驻进程。
+ */
+export interface SessionRenderOptions {
+  js?: string;
+  sourceRegex?: string;
+  delayMs?: number;
+  sourceId?: string;
+}
+
+/** 同一键上的渲染串行化（复用同一个 page target，并发互踩会读到对方的页面） */
+const renderQueue = new Map<string, Promise<unknown>>();
+
+function enqueue<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = renderQueue.get(key) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  renderQueue.set(
+    key,
+    next.catch(() => undefined).then(() => {
+      if (renderQueue.get(key) === next) renderQueue.delete(key);
+    }),
+  );
+  return next;
+}
+
+const RENDER_TIMEOUT_MS = 25_000;
+
+async function runtimeEval(cdp: CdpClient, sid: string, expression: string): Promise<string> {
+  const r = await cdp.send<{ result?: { value?: unknown; description?: string } }>(
+    'Runtime.evaluate',
+    { expression, returnByValue: true, awaitPromise: true },
+    sid,
+  );
+  const v = r.result?.value;
+  if (typeof v === 'string') return v;
+  if (v === undefined || v === null) return r.result?.description ?? '';
+  try {
+    return JSON.stringify(v);
+  } catch {
+    return String(v);
+  }
+}
+
+/** 等页面加载完（轮询 `readyState`；`Runtime.evaluate` 在加载中不应答，所以只能轮询） */
+async function waitForLoad(cdp: CdpClient, sid: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const st = await runtimeEval(cdp, sid, 'document.readyState');
+      if (st === 'complete') return;
+    } catch {
+      /* 页面还在切，重试 */
+    }
+    await sleep(200);
+  }
+}
+
+/** 该页面已加载的子资源 URL（`sourceRegex` 拦截没命中时的兜底） */
+async function loadedResourceUrls(cdp: CdpClient, sid: string): Promise<string[]> {
+  try {
+    const joined = await runtimeEval(
+      cdp,
+      sid,
+      "Array.from(performance.getEntriesByType('resource')).map(function(e){return e.name}).join('\\n')",
+    );
+    return joined ? joined.split('\n').filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function renderInSession(s: BrowserSession, url: string, opts: SessionRenderOptions): Promise<string> {
+  const deadline = Date.now() + RENDER_TIMEOUT_MS;
+  const cdp = await CdpClient.connect(s.wsUrl);
+  try {
+    const { targetId, created } = await pickPageTarget(cdp, s, url);
+    const att = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
+    const sid = att.sessionId;
+
+    let re: RegExp | null = null;
+    if (opts.sourceRegex) {
+      try {
+        re = new RegExp(opts.sourceRegex);
+      } catch {
+        re = null;
+      }
+    }
+    const hits: string[] = [];
+    // 订阅必须**早于**导航（否则子资源请求早已发出）
+    const unsub = re
+      ? cdp.subscribe('Network.requestWillBeSent', (params, evSid) => {
+          if (evSid && evSid !== sid) return;
+          const u = (params as { request?: { url?: unknown } } | undefined)?.request?.url;
+          if (typeof u === 'string' && re && re.test(u) && hits.length < 50) hits.push(u);
+        })
+      : () => {};
+    try {
+      await cdp.send('Network.enable', {}, sid).catch(() => undefined);
+      if (!created) await cdp.send('Page.navigate', { url }, sid);
+      await waitForLoad(cdp, sid, Math.max(3000, Math.min(15_000, deadline - Date.now())));
+      if (opts.js) {
+        const v = await runtimeEval(cdp, sid, opts.js);
+        if (v) return v;
+      }
+      if (opts.delayMs && opts.delayMs > 0) await sleep(Math.min(opts.delayMs, 10_000));
+      if (re) {
+        const first = hits[0] ?? (await loadedResourceUrls(cdp, sid)).find((u) => re && re.test(u));
+        return first ?? '';
+      }
+      return await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
+    } finally {
+      unsub();
+    }
+  } finally {
+    cdp.close();
+  }
+}
+
+/**
+ * 用该源（或匿名）的**已有**浏览器会话渲染页面。
+ * @returns 渲染结果；**没有会话 / 失败**时返回 `''` ⇒ 调用方回落下一层。
+ */
+export async function render(url: string, opts: SessionRenderOptions = {}): Promise<string> {
+  const key = sessionKeyOf(opts.sourceId);
+  const s = await getSession(key);
+  if (!s) return '';
+  s.lastUsedAt = Date.now();
+  try {
+    return await enqueue(key, () => renderInSession(s, url, opts));
+  } catch {
+    return '';
+  }
+}

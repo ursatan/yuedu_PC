@@ -66,6 +66,7 @@ function makeElectronStub(ctx) {
     }
     on(...a) { this.em.on(...a); return this; }
     once(...a) { this.em.once(...a); return this; }
+    off(...a) { this.em.off(...a); return this; }
     emit(...a) { this.em.emit(...a); }
     send(channel, ...args) {
       this.sent.push({ channel, args });
@@ -76,6 +77,28 @@ function makeElectronStub(ctx) {
     executeJavaScript() { return Promise.resolve('<html></html>'); }
     getURL() { return this.win.url || 'about:blank'; }
     get session() { return {}; }
+    // `#453` 内嵌 view 用到的面（渲染桥路径才会走到；桩测试里由新加的用例覆盖）
+    loadURL(url) { this.win.url = url; return Promise.resolve(); }
+    isDestroyed() { return false; }
+    reload() { this.reloaded = true; }
+    close() { this.closed = true; }
+    /** 真实 Electron 在用 navigationHistory（32+）；桩返回 null ⇒ main.js 走旧 canGoBack 分支 */
+    get navigationHistory() { return null; }
+  }
+
+  /**
+   * `#453`：`WebContentsView` 的最小桩（真 Electron ≥30 才有）。
+   * 与 BrowserWindow **分开**：view 不进 `windows` 列表，否则「正常启动应恰好 1 个窗口」那条会红。
+   */
+  class FakeWebContentsView {
+    constructor(opts = {}) {
+      this.opts = opts;
+      this.webContents = new FakeWebContents({ url: '' });
+      this.bounds = null;
+      ctx.views.push(this);
+    }
+    setBounds(b) { this.bounds = b; }
+    getBounds() { return this.bounds; }
   }
 
   class FakeBrowserWindow {
@@ -99,6 +122,20 @@ function makeElectronStub(ctx) {
     hide() { this._visible = false; this.em.emit('hide'); }
     isVisible() { return this._visible; }
     isMinimized() { return false; }
+    isDestroyed() { return this.destroyed; }
+    getContentBounds() { return { x: 0, y: 0, width: this.opts.width || 1280, height: this.opts.height || 860 }; }
+    /** `#453`：WebContentsView 的父容器（addChildView / removeChildView） */
+    get contentView() {
+      if (!this._cv) {
+        const children = [];
+        this._cv = {
+          children,
+          addChildView(v) { if (!children.includes(v)) children.push(v); },
+          removeChildView(v) { const i = children.indexOf(v); if (i >= 0) children.splice(i, 1); },
+        };
+      }
+      return this._cv;
+    }
     restore() {}
     focus() {}
     destroy() { this.destroyed = true; }
@@ -141,6 +178,7 @@ function makeElectronStub(ctx) {
   const electron = {
     app,
     BrowserWindow: FakeBrowserWindow,
+    WebContentsView: FakeWebContentsView, // `#453` 内嵌真浏览器
     ipcMain: {
       handle(ch, fn) { handlers.set(ch, fn); },
       on(ch, fn) { push(listeners, 'ipc:' + ch, fn); },
@@ -213,6 +251,7 @@ const ctx = {
   paths: { userData: path.join(tmp, 'userData'), exe: 'C:\\fake\\electron.exe' },
   repoRoot: path.resolve(import.meta.dirname, '..', '..', '..'),
   windows: [],
+  views: [], // `#453` WebContentsView 桩
   sends: [],
   balloons: [],
   registerResult: true,
@@ -295,9 +334,69 @@ test('IPC 通道齐备（界面调用前先确认「口子都开着」）', () =
     'yuedu:open-local-book', 'yuedu:file-assoc-set', 'yuedu:auto-launch-set', 'yuedu:toggle-window',
     // `#347` 导入链接协议（注册 + 只读查询）
     'yuedu:protocol-assoc-set', 'yuedu:protocol-assoc-get',
+    // `#453` 内嵌真浏览器（开/挂/收/导航/执行/状态/关）
+    'yuedu:webview-open', 'yuedu:webview-attach', 'yuedu:webview-detach',
+    'yuedu:webview-nav', 'yuedu:webview-exec', 'yuedu:webview-status', 'yuedu:webview-close',
   ];
   for (const ch of need) assert.ok(handlers.has(ch), `缺 IPC handle：${ch}`);
   assert.ok((listeners.get('ipc:yuedu:renderer-ready') || []).length > 0, '缺 yuedu:renderer-ready 的 on 监听');
+});
+
+/**
+ * `#453` 内嵌真浏览器：走一遍「开 → 挂进主窗口 → 导航 → 关」的**主进程侧**接线。
+ *
+ * 桩能证明的：键归一（裸源 id ⇒ `src:<id>`）、bounds 经夹取后交给 view、view 真的进了主窗口
+ * 的 contentView、没有该会话时如实报错（不静默）、关掉后资源真的收掉。
+ * 桩**证明不了**的：view 真的画出来了 / 焦点与输入法对不对 —— 那只能真机手测。
+ */
+test('★ `#453` 内嵌真浏览器：开 → 挂 → 导航 → 状态 → 关（主进程侧接线）', async () => {
+  // 没给合法 URL ⇒ 明确拒（不许拿一个半成品去开浏览器）
+  const bad = await handlers.get('yuedu:webview-open')(null, { sourceId: 'abc', url: 'not-a-url' });
+  assert.deepEqual(bad, { ok: false, error: 'BAD_URL' });
+  assert.equal(ctx.views.length, 0, 'URL 不合法时不许建 view');
+
+  // 没有该会话的 view ⇒ 如实报 NO_VIEW（而不是假装成功）
+  assert.deepEqual(await handlers.get('yuedu:webview-attach')(null, { sourceId: 'nope' }), { ok: false, error: 'NO_VIEW' });
+  assert.equal((await handlers.get('yuedu:webview-status')(null, { sourceId: 'nope' })).exists, false);
+
+  // 开：裸源 id 必须被归一成 `src:abc`（与服务端会话键同一口径）
+  const op = await handlers.get('yuedu:webview-open')(null, {
+    sourceId: 'abc', url: 'https://example.com/a', bounds: { x: 10, y: 20, width: 300, height: 400 },
+  });
+  assert.equal(op.ok, true, `开 view 失败：${JSON.stringify(op)}`);
+  assert.equal(op.key, 'src:abc');
+  assert.equal(ctx.views.length, 1, '应恰好建 1 个 view');
+  const view = ctx.views[0];
+  assert.ok(view.opts.webPreferences.partition.startsWith('persist:'), '必须带持久 partition（登录态才留得住）');
+  assert.equal(view.webContents.win.url, 'https://example.com/a', '地址应真的交给 view 的 webContents');
+  // 挂进主窗口的 contentView + bounds 夹取（主窗口内容区 1280×860）
+  assert.deepEqual(windows[0].contentView.children, [view], 'view 必须真的挂进了主窗口');
+  assert.deepEqual(view.bounds, { x: 10, y: 20, width: 300, height: 400 });
+  // 越界的 bounds 要被夹回窗口内（x=1200 + width=500 ⇒ 只剩 80）
+  await handlers.get('yuedu:webview-attach')(null, { sourceId: 'abc', bounds: { x: 1200, y: 850, width: 500, height: 500 } });
+  assert.deepEqual(view.bounds, { x: 1200, y: 850, width: 80, height: 10 });
+
+  // 状态：已挂进主窗口 ⇒ pinned（不许被 TTL/LRU 回收）
+  const st = await handlers.get('yuedu:webview-status')(null, { sourceId: 'abc' });
+  assert.equal(st.exists, true);
+  assert.equal(st.pinned, true, '挂在主窗口上的 view 必须是 pinned');
+
+  // 收起来 ⇒ 回到后台（仍存在，只是 unpin）
+  assert.equal((await handlers.get('yuedu:webview-detach')(null, { key: 'src:abc' })).ok, true);
+  assert.equal((await handlers.get('yuedu:webview-status')(null, { key: 'src:abc' })).pinned, false);
+
+  // 历史为空 ⇒ back/forward 明确回 NO_HISTORY（桩的 navigationHistory 为 null ⇒ 走旧分支，且恒 false）
+  const nav = await handlers.get('yuedu:webview-nav')(null, { key: 'src:abc', action: 'back' });
+  assert.deepEqual(nav, { ok: false, error: 'NO_HISTORY' });
+  assert.equal((await handlers.get('yuedu:webview-nav')(null, { key: 'src:abc', url: 'https://example.com/b' })).ok, true);
+  assert.equal(view.webContents.win.url, 'https://example.com/b');
+  assert.equal((await handlers.get('yuedu:webview-exec')(null, { key: 'src:abc', js: '1+1' })).value, '<html></html>');
+
+  // 关：webContents 真的关掉，元数据也从池里清掉（否则残留记录会一直被 TTL 扫）
+  assert.equal((await handlers.get('yuedu:webview-close')(null, { key: 'src:abc' })).closed, true);
+  assert.equal(view.webContents.closed, true);
+  assert.equal((await handlers.get('yuedu:webview-status')(null, { key: 'src:abc' })).exists, false);
+  assert.deepEqual(windows[0].contentView.children, [], '关掉后必须从主窗口上摘掉');
 });
 
 test('★ 双击 txt：argv 里的文件经「渲染进程握手」后真的被送进去（字节原样）', async () => {

@@ -2597,6 +2597,15 @@ export const useReaderStore = defineStore('reader', () => {
     contentLoading.value = true;
     detailErr.value = '';
     try {
+      /**
+       * `#453`（D13 = A+B）「有 view 走 view」的本会话落点：**取页优先走该源的真浏览器会话**
+       * （`fetchWebDoc` 内部先试 `POST /api/sessions/render`，没有会话 / 失败再回落 `/api/proxy`）。
+       *
+       * 为什么不改成「把整页塞进 `WebContentsView`」：本会话的显示全靠 `buildHtmlDoc` 的壳
+       * （正文工具、导航桥、懒加载修正、源规则排版），整页塞进真 view 会把这些**全部丢掉**；
+       * 而这里真正要的只是「**用真浏览器取页**」—— 登录态 / cookie / TLS 指纹都在那只浏览器里。
+       * 真 view 的「打开一个 URL 给人自己点」由 `InAppBrowser` 的 view 模式承接（启动页外链、登录页）。
+       */
       const doc = await fetchWebDoc(url, src);
       chapter.value = { title, paragraphs: [], html: doc, htmlBaseUrl: url };
     } catch (e) {
