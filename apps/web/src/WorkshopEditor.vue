@@ -74,8 +74,9 @@ function setPath(path: string, val: unknown) {
  *    `customOrder`/`type`/`articleStyle`/`lastUpdateTime` 是 Int，`weight`（书源）也是 Int。
  */
 const TYPED_FIELDS: Record<string, 'boolean' | 'number'> = {
-  // 书源
+  // 书源（`BookSource.kt:34-103` 的非 null 默认值字段）
   enabled: 'boolean', enabledExplore: 'boolean', enabledCookieJar: 'boolean',
+  eventListener: 'boolean', customButton: 'boolean',
   customOrder: 'number', weight: 'number', bookSourceType: 'number',
   // 订阅源（RssSource）—— WebView 区四个开关 + 列表样式/类型/排序
   singleUrl: 'boolean', enableJs: 'boolean', loadWithBaseUrl: 'boolean',

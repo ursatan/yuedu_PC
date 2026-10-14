@@ -116,12 +116,40 @@ export const useSourcesStore = defineStore('sources', () => {
           }
       : {
           kind,
+          /**
+           * `#268` 新建 legado 书源占位模板（`#461` 补齐**类型与字段序**，与 RSS 同一条口径）。
+           *
+           * ★ 必须带一个规则对象：`detectBookSource`（含本仓 `#312` 收紧后的判据）要求
+           *   `bookSourceUrl` 之外还有 searchUrl / ruleSearch / ruleBookInfo / ruleToc 之一，
+           *   否则整条判「不是 Legado 书源」⇒ 保存被 RULE_PARSE 拦下（`#268` 探针 N4 实测）。
+           *   空 `ruleSearch` 只是 warn「缺少搜索入口」，不挡保存。
+           *
+           * ★★ `#461` 与 RSS 草稿同一个缺陷、同一处方：原先模板只有**三个字符串键**
+           *   ⇒ 表单里填 `true`/`0` 被 setter 写成字符串（`"true"` / `"0"`）、
+           *   `bookSourceType`/`customOrder`/`weight` 等**连键都没有**。
+           *   类型污染的后果同样是功能级的：`enabled` / `enabledExplore` 在
+           *   `importSource` 里被读成 state（`typeof rawEnabled === 'boolean'`，字符串直接不生效）。
+           *
+           * ⇒ 字段集与**顺序**照上游 `BookSource.kt` 主构造器（只取「非 null 默认值」的字段；
+           *   `F:\yuedu_PC\legado\...\data\entities\BookSource.kt:34-103`）：
+           *   bookSourceUrl → bookSourceName → bookSourceType → customOrder → enabled →
+           *   enabledExplore → enabledCookieJar → lastUpdateTime → weight → eventListener →
+           *   customButton → ruleSearch。
+           *   ⚠️ **刻意不收 `respondTime: 180000`**：上游那个默认值是**运行期度量**（响应耗时），
+           *   不是源作者字段 —— 新建源带它只会误导（要收就是「发明」）。
+           */
           raw: {
-            bookSourceName: '·legado 新建源', bookSourceUrl: '', bookSourceGroup: '',
-            // ★ 必须带一个规则对象：`detectBookSource` 要求 bookSourceUrl 之外还有
-            //   searchUrl / ruleSearch / ruleBookInfo / ruleToc 之一，否则整条判
-            //   「不是 Legado 书源」⇒ 保存被 RULE_PARSE 拦下（`#268` 探针 N4 实测）。
-            //   空 `ruleSearch` 只是 warn「缺少搜索入口」，不挡保存。
+            bookSourceUrl: '',
+            bookSourceName: '·legado 新建源',
+            bookSourceType: 0,
+            customOrder: 0,
+            enabled: true,
+            enabledExplore: true,
+            enabledCookieJar: true,
+            lastUpdateTime: 0,
+            weight: 0,
+            eventListener: false,
+            customButton: false,
             ruleSearch: {},
           },
         };
