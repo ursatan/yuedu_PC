@@ -137,5 +137,14 @@ portable.exe + 重启 3000**；线上实证内容 HTML 含 `window.__yueduShould
 「同一站点对同一 UA 会回明文」；`ruleArticles` **没有**同款守卫、无条件 AES ⇒ 明文当 base64 解 ⇒ OpenSSL 报错。
 ⇒ **属源侧**：把 `ruleArticles` 与 `ruleContent` 对齐（补守卫）。
 
+**★ 补正（同日，用户粘贴完整规则后复测）**：补了守卫就不再抛 OpenSSL 错，但变成 `SELECTOR_MISS@parse`（0 条）。
+实测（只打长度/结构）三路对照：经 `/api/proxy`（带 sid）与**用源 header 的 UA 直连**取 `getList` —— **两者字节完全一致**
+（14232 字符 → 解密得到 **40 条**）⇒ 引擎这条路**本来就通**；真因在**最后那行选择器**：
+解密后的 JSON 是**顶层** `page,pageCount,pageSize,records,total`（**没有 `data` 包裹**），而规则写 `$.data.records[*]` ⇒ **恒 0 条**。
+另：站点 `index.htm` / `list.html` 都只回 **3315 字**的 uniapp 空壳（正文与「请点击这里进入本网站」按钮都是**前端画的**）
+⇒ **任何 HTML/渲染类规则注定 0 条**，「渲染层回落已尝试仍是 0 条」正是这个原因；只有 `/app/movie/getList` 这条 API 路可行 ✓。
+⇒ 改法：末行 `$.data.records[*]` → **`$.records[*]`**（顺带：`rulePubDate=$.releaseDate` 应改 `$.updateTime` —— 首条字段名实测为
+`viewKey,title,poster,duration,updateTime,cid`）。
+
 **本轮无内核改动**（结论均为源侧写法/契约差异）⇒ 未重打 bundle、未重启 3000。诊断脚本与改法已交用户。
 
