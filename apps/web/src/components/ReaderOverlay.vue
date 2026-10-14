@@ -1187,10 +1187,20 @@ function onReaderJavaMessage(msg: { m?: unknown; args?: unknown[]; id?: unknown 
   } else if (m === 'back') {
     /**
      * `#446`① `history.back()` 的出口（垫片已接管，见 `buildContentJavaShim`）。
-     * 与页内导航条（`←`）**同一个动作**；栈底（= 本章正文）时不动 —— 源在
-     * `history.length<=1` 时不会调它，会自己走 `java.open('rss',…)`。
+     *
+     * ⚠️ 用户实测「返回按钮无效」的真因就在这条：沙箱 iframe 的 `srcdoc` 是一整次导航 ⇒
+     * **`history.length` 从第一屏起就 > 1**，源里的 `goBack()`
+     * （`if(history.length>1){history.back(); return}`）**立刻走这一支并 return** ⇒ 永远到不了
+     * 它自己的 `java.open('rss',Rr)` 兜底。此时若宿主只是 `navBack()`，而页内导航栈还是栈底
+     * （`navIdx=0`，用户根本没在页内跳过）⇒ **空转 = 用户看到的「点了没反应」**。
+     *
+     * ⇒ 分岔判据（与本组件页内导航条同一个「能不能后退」的口径）：
+     *  · 栈里真有来路（`navIdx>0`，即用户页内跳过）⇒ `navBack()`（与 `←` 完全同一动作）；
+     *  · 栈底（本章正文自己）⇒ `r.close()` —— RSS 直达阅读会话的「返回」语义就是**整关回列表**
+     *    （`#399`/`#414`：订阅源没有真实详情页中间态），落点与源的意图（回它的列表页）一致。
      */
-    navBack();
+    if (navIdx.value > 0) navBack();
+    else r.close();
   } else if (m === 'toast') {
     toast(String(args[0] ?? ''), 'info');
   } else if (m === 'resolve') {

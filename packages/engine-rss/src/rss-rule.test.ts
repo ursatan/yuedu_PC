@@ -762,6 +762,17 @@ test('content：无内嵌正文 + 无 ruleContent + 有渲染层 ⇒ 渲染 link
   assert.equal(calls[0]?.url, 'https://api.test/p1');
   // injectJs 透传给渲染层；style 塞进 HTML（渲染层只接受 js，不接受 CSS）
   assert.equal(calls[0]?.opts?.js, 'window.x=1');
+  /**
+   * `#446` **正文面也必须执行 `injectJs`**（对齐上游 `onPageFinished` 的 evaluateJavascript）。
+   * 用户实测千白羽详情页「外观设置」按钮死的真因：源把面板构造函数 `window.detailBuildPanel`
+   * 放在 `injectJs` 里，而详情页脚本的 `bgPanel()` 调它 —— 我们不跑 `injectJs` ⇒
+   * `TypeError: window.detailBuildPanel is not a function` ⇒ 按钮全无反应。
+   */
+  assert.match(c.html ?? '', /<script>window\.x=1<\/script>/, 'injectJs 必须作为脚本进正文 HTML');
+  assert.ok(
+    (c.html ?? '').indexOf('<script>window.x=1</script>') < (c.html ?? '').indexOf('</body>'),
+    'injectJs 必须落在 `</body>` 之前（= 页面自身脚本之后，与上游 onPageFinished 同序）',
+  );
 });
 
 test('content：无渲染层 ⇒ 显式 UNSUPPORTED（不静默返回空正文）', async () => {

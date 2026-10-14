@@ -2985,6 +2985,16 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
   if (req.headers.origin === 'null') {
     reply.header('access-control-allow-origin', 'null');
     reply.header('vary', 'origin');
+    /**
+     * `#446` **必须是 `credentials: include` 的那一半**：源作者的页面脚本常用
+     * `fetch(u, { credentials: 'include' })` 抓下一页/楼层（千白羽详情页的
+     * 「生成 HTML」`downloadThread()` → `Re()` 就是它）。CORS 规范：凭据模式下 **ACAO 不能是
+     * `*`**（这里回 `null` ✓）**且必须有 `ACAC: true`**；缺后者时浏览器**直接判 CORS 失败**
+     * （字节读不到、`fetch` 抛 TypeError）⇒ 用户看到的「下载 HTML 点了没反应」。
+     * 安全性同上面这段：本路由无用户数据，源站 Cookie 由服务端按 `sid` 注入，客户端带不带
+     * 凭据都不改变「取到什么」。
+     */
+    reply.header('access-control-allow-credentials', 'true');
   }
   const raw = req.query.u ?? '';
   /**
@@ -3428,6 +3438,8 @@ app.post<{ Querystring: { u?: string; sid?: string; r?: string } }>('/api/proxy'
   if (req.headers.origin === 'null') {
     reply.header('access-control-allow-origin', 'null');
     reply.header('vary', 'origin');
+    // `#446` 同 GET 半边：源脚本的 `fetch(...,{credentials:'include'})` 要 `ACAC: true` 才不被判 CORS 失败
+    reply.header('access-control-allow-credentials', 'true');
   }
   const raw = (req.query.u ?? '').trim();
   if (!/^https?:\/\//i.test(raw)) return reply.code(400).send({ error: 'BAD_URL' });

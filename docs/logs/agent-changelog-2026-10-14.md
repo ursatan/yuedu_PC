@@ -9,40 +9,17 @@
 第 2 次才是完整源规则渲染；③ 该页「一键导入」按钮**点了没反应**，点 `.json` 链接则**同时**在阅读页
 渲染 + 底下又开了一个内置浏览器（白底白字）。
 
-### ① 正文播放器容器是空盒（真站取证）—— ★ **垫片已撤销，改判为源侧责任**
+### ① 正文播放器容器是空盒 —— ★ **垫片已撤销，改判为源侧责任**
 
 **用户拍板（2026-10-14）**：「取消 DPlayer 垫片支持，缺 `player.js` 应由源侧自己去修，我们负责正确解析、
 展示源规则内容就可以；类似的应由源规则负责的，**先告知我**，由我判断是否进行引擎侧修正 —— 引擎侧的
 问题/缺陷/源规则解析问题才是主要责任；缺的 `player.js` 由源侧获取补充。」
-⇒ 本轮**已删除** `buildDPlayerBridge` 与其接线（`HtmlShellOpts.fallbackMediaUrl`、`buildHtmlDoc` 的
-`hasDPlayer`/`needsHls` 分支、`ReaderOverlay` 的兜底传参、`tests/html-dplayer.test.ts`），
-恢复「只解析 + 展示源规则内容」的既有行为；HLS 注入判据回到原样（`bodyUsesHls && !bodyHasHlsLib`）。
-**源侧待补**（不自行改源，仅告知）：该源正文区的播放器容器 `<div class="dplayer" data-config=…>`
-需要配套的初始化脚本（上游是页面末尾的 `/usr/plugins/DPlayer/assets/{hls.min.js,DPlayer.min.js,player.js}`）
-—— 建议在 `ruleContent` 里把这几个 `<script src>` 一起产出，或把那几个文件的内容内联进去。
-
-以下是当初的取证与（已撤销的）做法，保留备查：
-
-91 吃瓜正文里播放器是 `<div class="dplayer" data-config='{"video":{"url":"…m3u8?auth_key=…","type":"hls"}}'>`，
-由站点自己在**页面末尾**加载的 `/usr/plugins/DPlayer/assets/player.js` 初始化；而我们只取
-`ruleContent` 指定的正文区（`.post-content` 内、两条 blockquote 之间）⇒ **那些 `<script src>` 不在正文里**
-⇒ `.dplayer` 是**无宽高的空盒**。引擎的 `mediaFromRaw` 早已从同一份 HTML 提到 m3u8（嗅探能播）——
-差的只是这个盒子。
-
-修（**新增壳层能力** `buildDPlayerBridge`，`apps/web/src/utils/html-shell.ts`）：按**判据**（不是注入整个
-DPlayer 库）把容器翻译成真 `<video>`：`data-config` → `video.url`/`type`；`hls` 或 URL 含 `m3u8` ⇒
-有 `window.Hls` 就 hls.js、否则直接 `src`；容器给 `min-height:220px` 黑底 ⇒ **即便未加载也能看见视频位置**
-（正是用户要的）。判据并入 HLS 注入条件（这类容器本就要 hls.js）。幂等且**让位于站点**（有子元素即跳过；
-挂载时机 `DOMContentLoaded`，站点脚本此时已跑完）。
-
-★ **二次修（同一批）**：真机发现该源正文里 `data-config` **被引擎吐坏了**——
-原页是**单引号**包裹的 JSON（`data-config='{"live":…}'`），引擎输出成 `data-config="{"live":…}"`
-（内层双引号**未转义**，属性在第一个内层双引号处被截断；且 `&quot;`/`&amp;` 被**解码成裸字符**）
-⇒ 浏览器侧 `getAttribute` 只剩 `{`、`JSON.parse` 必炸、容器自带的地址**取不到**。
-已用 `JsoupDom` 在 node 侧直接验证：**jsoup/jsdom 这一层是正确转义的**（`&quot;`/`&amp;` 都在），
-故断点不在 jsoup ⇒ 判为**引擎侧缺陷**，留账 **`#445`**（本次未能定位到具体那一步）。
-⇒ 垫片加**两级兜底**：① `opts.fallbackMediaUrl` = 引擎已下发的 `chapter.media.url`（**最可靠**，
-`ReaderOverlay` 传 `String(r.chapter?.media?.url ?? '')`）；② 从容器碎裂的属性名/值里刮（`\/`→`/`、去 `\"`）。
+⇒ 本轮**已删除** `buildDPlayerBridge` 与其全部接线（`HtmlShellOpts.fallbackMediaUrl`、`buildDoc` 的
+`hasDPlayer`/`needsHls` 分支、`ReaderOverlay` 兜底传参、`tests/html-dplayer.test.ts`），恢复「只解析 +
+展示源规则内容」的既有行为；HLS 注入判据回到 `bodyUsesHls && !bodyHasHlsLib`。
+**源侧待补**（仅告知，不自行改源）：正文区 `<div class="dplayer" data-config=…>` 需要配套初始化脚本 ——
+建议在 `ruleContent` 里一并产出那 4 个 `<script src>`（上游在页面末尾 `/usr/plugins/DPlayer/assets/`）。
+（当初的取证与已撤销做法见 git 历史；`data-config` 被解坏的根因另记为 **`#445`**，已修。）
 
 ### ②③ 三个宿主共用一个 `window` message 监听 ⇒ 互相串（真因）
 
@@ -141,8 +118,8 @@ engine-legado 236 · engine-maccms 40。`tsc`/`vue-tsc` 零错误。改 **core**
 
 ### 抠源（探针扫源各字段，拿到每枚按钮的**真实**处理代码）
 
-UI 由 `ruleContent`（45KB `@js`）+ **`style` 字段（136KB，其实是整页脚本**：值以 `</style><script>`
-开头，**借 `injectSourceStyle` 的包裹标签破出**，内含 `window.__p8page` 主脚本）产出。
+UI 由 `ruleContent`（45KB `@js`）+ **`style` 字段**承载 —— 后者 136KB **其实是整页脚本**
+（值以 `</style><script>` 开头，借 `injectSourceStyle` 的包裹标签破出，内含 `window.__p8page`）。
 
 | 按钮 | 真实现 | 需要的 WebView 能力 |
 |---|---|---|
@@ -151,36 +128,54 @@ UI 由 `ruleContent`（45KB `@js`）+ **`style` 字段（136KB，其实是整页
 | ③ 返回顶端 | `topInit()` 造 `#fabtop`（`⬆`）→ `window.scrollTo(0,0)` | 无（`#432` 起 iframe 定高自滚） |
 | ④ 外观设置 | `.fab` → `bgPanel()` 开面板（源自绘 + 本地存储） | 无 |
 
-### 真因（三处缺口，全在**我们**这侧）
+### 真因（**本批的判断已被下批推翻**，只留结论备查）
 
-1. **垫片注入门控太窄**（`buildHtmlDoc` 的 `RDR`）：只认 4 个播放器符号，而本源整页 UI 只用
-   **动作类** `java.open`/`java.startBrowser`/`java.openUrl` ⇒ 门控恒假 ⇒ 页内 `java` **根本没垫**；
-   `goBack()` 三条兜底全失败，最后 `location.href=Rr` 把 iframe **甩到站点原始页**（源规则全失效）。
-2. **垫片缺 `open` / `startBrowser`**：即便垫了 `java` 也没有这两个方法。
-3. **正文 iframe 沙箱缺 `allow-downloads`**：`dlSave` 落到第 ③ 兜底时 Chrome **静默丢弃**下载
-   （不报错、源侧仍判 `ok=true`）⇒ 用户「看到『✔ 已生成 HTML』弹窗却没有文件」。
+本批判「垫片注入门控太窄 + 垫片缺 `open`/`startBrowser` + 沙箱缺 `allow-downloads`」三处。
+⇒ **下批用可执行探针证伪**：门控/垫片本就生效（`goBack()` 确实发出了 `java.open` 报文），
+真正死的是 ④（`injectJs` 未执行）、①（`history.length` 恒 >1）、②（proxy 缺 `ACAC`）。
 
-### 修法（改 `apps/web` 两文件）
+### 修法（改 `apps/web` 两文件 —— 这部分**保留有效**）
 
 · `utils/html-shell.ts`：垫片补 **`java.open(kind,url,title)`** / **`java.startBrowser(url,title)`**
-  + **接管 `history.back`**（→ 报文 `back`）—— 后者必须接管：`srcdoc` 每换一页算一次新导航 ⇒
-  页内跳转后 `history.length>1`，浏览器原生 back 只回退它自己那份 iframe 历史，宿主 `navStack`
-  **一无所知** ⇒ 画面与栈脱同步。`RDR` 门控**放宽一条**：页内出现 `java.某方法` **也注入**。
+  + **接管 `history.back`**（→ 报文 `back`）；`RDR` 门控**放宽一条**：页内出现 `java.某方法` **也注入**。
 · `components/ReaderOverlay.vue`：`onReaderJavaMessage` 新增三个出口 —— `open('rss',url)` ⇒
-  `r.readFirstDirect`（Legado 语义 = **交订阅源重新解析**，与卡片点文章同一通路）；其它 kind /
-  `startBrowser` ⇒ 页内浏览器 `navGo`（不再 `window.open('_blank')`）；`back` ⇒ `navBack()`。
-  正文 iframe `sandbox` 补 **`allow-downloads`**。
+  `r.readFirstDirect`（Legado 语义 = **交订阅源重新解析**）；其它 kind / `startBrowser` ⇒ 页内浏览器 `navGo`；
+  `back` ⇒ `navBack()`。正文 iframe `sandbox` 补 **`allow-downloads`**。锁：`html-reader-java.test.ts` +3。
 
-### 判据与验证
-
-· 锁 web **+3**（`tests/html-reader-java.test.ts`）：`open`/`startBrowser` 报文形状 · `history.back`
-  被接管并报 `back` · 门控放宽后「只含 `java.` 的页面」也注入、普通正文仍**不**注入（对偶）。
-· ③④ 两枚**按设计本就有效**，未改代码 —— 请用户实测确认（源头页含图片，截图会命中内容审核）。
-· **`D13` 仍待拍板**（桌面 Chromium 照 Legado WebView 语义做常驻会话：`shouldOverrideUrlLoading` /
-  启动页改真 WebView / `loginUi`+`loginCheckJs` / `webJs`+`sourceRegex`+`callBackJs`）。
+★ **下批推翻本批两条结论**：「③④ 按设计本就有效」「①②只需补垫片」—— 真根因见第五十八批。
 
 ## 基线（第五十七批后）
 
 core 714 · engine-rss 119 · apps/server 126 · **apps/web 506**（+3）· facade 78 ·
 engine-legado 236 · engine-maccms 40。`vue-tsc` 零错误。改 **web** ⇒ **已重打 web dist + prepare-dist
 + portable.exe**；内核无改动 ⇒ server bundle 无需重打；源侧无改动。
+
+## 第五十八批（`#447`：千白羽详情页 4 枚按钮 —— 三条真根因 · ★ 更正第五十七批）
+
+**用户复测**：`重启 3000` + 重启浏览器刷新 ⇒ ① 返回**无效** · ② 下载 HTML**无效** · ③ 返回顶端**成功** ·
+④ 外观设置**无效**。★ **更正第五十七批的两条结论**：那里「③④ 按设计本就有效、①②只需补垫片」**两条都错**。
+
+**方法换轨**：不再读源码推断，改用**可执行隔离探针** —— 源 `style`（136KB 整页脚本）与**真实正文 HTML**
+（`/api/run action=content`）分别在 jsdom 里真跑，**只看布尔值与错误消息、不打印正文**（避开内容审核）。
+
+| # | 真根因 |
+|---|---|
+| ④ | 源把面板构造函数放进 **`injectJs`**（作者原注释「BUGFIX 2026-09：详情页外观面板专用桥接函数。必须使用 `window.detailBuildPanel`…」），详情页脚本 `bgPanel()` 调它 —— 而**正文面从不执行 `injectJs`** ⇒ `TypeError: window.detailBuildPanel is not a function`。探针：点 `.fab` 前 `#bp=modal\|33`、点后 `modal\|33` **一字未变**；补上后 `modal on\|58813`。 |
+| ① | `goBack()` = `if(history.length>1){history.back();return}` → `java.open('rss',Rr)` → `location.href`。沙箱 `srcdoc` 是**一整次导航** ⇒ `history.length` 从第一屏起就 >1 ⇒ **永远走 history.back() 并 return**；我们接管后宿主只 `navBack()`，栈底 ⇒ **空转**（=「没反应」）。 |
+| ② | `downloadThread()` 先要**抓全部楼层**（源 `Re()` = `fetch(u,{credentials:'include'})`），而 `/api/proxy` 只回 `ACAO: null`、**没有 `ACAC: true`** ⇒ 浏览器按 CORS 规范**直接判失败** ⇒ 抓不到楼层 ⇒ 不落文件（探针实测：命令发出、无文件）。 |
+
+**修（三处）**：
+· `packages/engine-rss/src/engine.ts` 增 `contentHtml()`：`style` 注入 ∩ **`injectJs` 插在最后一个 `</body>` 之前**
+（= 页面自身脚本之后，与上游 `onPageFinished` 同序）；正文面 4 个返回点统一走它。锁：`rss-rule.test.ts` +2 断言。
+· `apps/server/src/index.ts`：`/api/proxy` GET/POST 的 `Origin: null` 分支补
+**`access-control-allow-credentials: true`**（凭据模式 CORS 的另一半；本路由无用户数据，安全性不变）。
+· `apps/web/src/components/ReaderOverlay.vue`：`back` 报文分岔 —— `navIdx>0` ⇒ `navBack()`；栈底 ⇒ `r.close()`
+（RSS 直达阅读的「返回」= **整关回列表**，`#399`/`#414` 口径）。
+
+**线上实证**（新 bundle + 重启 3000 后）：`ACAC=true · ACAO=null`；`html 251231 字 · window.detailBuildPanel @93497
+· </body>@251217 ⇒ 位置正确`。
+
+## 基线（第五十八批后）
+core 714 · engine-rss 119 · apps/server **125/126**（`login-window.test.ts` 真 Chromium 抖动例，单跑通过）·
+apps/web 506 · facade 78 · engine-legado 236 · engine-maccms 40 · `tsc`/`vue-tsc` 零错误。
+改 engine-rss/server/web ⇒ **已重打 server bundle + web dist + portable.exe + 重启 3000**。

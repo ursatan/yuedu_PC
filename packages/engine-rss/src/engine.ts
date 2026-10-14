@@ -856,7 +856,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         return {
           title: p.title,
           paragraphs: [],
-          html: injectSourceStyle(src, rule.raw.style),
+          html: this.contentHtml(rule, src),
           media: m,
           ...this.htmlBase(rule, p),
         };
@@ -878,7 +878,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     //   `{{@@…}}` 模板 + `atob()` 拼 `<img>` 的 `<script>`。走 `htmlToParagraphs` 会把
     //   标签/样式/脚本全丢掉 ⇒ 用户看到乱码文本（用户原话：「没有正确处理，加载，显示」）。
     if (body) {
-      return { title: p.title, paragraphs: [], html: injectSourceStyle(body, rule.raw.style), ...this.htmlBase(rule, p) };
+      return { title: p.title, paragraphs: [], html: this.contentHtml(rule, body), ...this.htmlBase(rule, p) };
     }
     // 无内嵌正文 + ruleContent 为空 ⇒ 上游 webView 渲染 link（`resolveRssReadLoadTarget` 的 Url 分支）。
     // `#305`：本仓渲染层（`ctx.webRenderer`）存在时**真去渲染**；不存在（纯服务端无头环境）才显式报。
@@ -896,7 +896,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         if (p.image && !imgs.includes(p.image)) imgs.unshift(p.image);
         return { title: p.title, paragraphs: imgs, imageStyle: 'FULL' };
       }
-      return { title: p.title, paragraphs: [], html: injectSourceStyle(html, rule.raw.style), ...this.htmlBase(rule, p) };
+      return { title: p.title, paragraphs: [], html: this.contentHtml(rule, html), ...this.htmlBase(rule, p) };
     }
     if (!p.link) {
       throw err('RULE_PARSE', 'parse', rule.sourceUrl, '文章缺少 link，无法抓取内容页');
@@ -908,7 +908,36 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       if (p.image && !imgs.includes(p.image)) imgs.unshift(p.image);
       return { title: p.title, paragraphs: imgs, imageStyle: 'FULL' };
     }
-    return { title: p.title, paragraphs: [], html: injectSourceStyle(src, rule.raw.style), ...this.htmlBase(rule, p) };
+    return { title: p.title, paragraphs: [], html: this.contentHtml(rule, src), ...this.htmlBase(rule, p) };
+  }
+
+  /**
+   * `#446` **正文 HTML 的拼装**：`style` 注入 ∩ `injectJs` 在 `</body>` 前执行。
+   *
+   * ## 为什么要执行 `injectJs`（用户实测：千白羽详情页「外观设置」按钮点了没反应）
+   * 上游 `ReadRssActivity` 在 **`onPageFinished`** 里 `evaluateJavascript(injectJs)` ——
+   * 即「DOM 已就绪、规则页脚本已跑完」时执行源作者的后处理脚本。语料实证：千白羽把
+   * **详情页面板的构造函数**放在 `injectJs` 里（作者原注释：
+   * 「BUGFIX 2026-09：详情页外观面板专用桥接函数。必须使用 `window.detailBuildPanel`，
+   * 避免与启动页 `startJs` 的 `buildPanel()` 全局同名冲突」），而详情页脚本里的
+   * `bgPanel()` 就是调 `window.detailBuildPanel()`。
+   *
+   * 旧实现只把 `injectJs` 交给**列表渲染层**（`renderArticle`），正文面**从不执行**它 ⇒
+   * `bgPanel()` 一调就 `TypeError: window.detailBuildPanel is not a function` ⇒ 按钮全死
+   * （用 jsdom 跑真实正文 HTML 复现：`#bp` 面板 className/innerHTML 点前点后完全不变）。
+   *
+   * ## 位置（判据唯一，别写两处）
+   * 插在**最后一个 `</body>` 之前** = 页面自身脚本（含 `ruleContent` 里那句 `__p8page()`）
+   * 之后 ⇒ 与上游 `onPageFinished` 的先后关系一致（`injectJs` 里那句「`__p8page` 缺失时
+   * 给可见提示」正是靠这个顺序才成立）。无 `</body>` 的片段形态直接追加到末尾。
+   */
+  private contentHtml(rule: RssSourceRule, src: string): string {
+    const html = injectSourceStyle(src, rule.raw.style);
+    const js = (rule.raw.injectJs ?? '').trim();
+    if (!js) return html;
+    const tag = '<script>' + js + '<\/script>';
+    const i = html.toLowerCase().lastIndexOf('</body>');
+    return i < 0 ? html + tag : html.slice(0, i) + tag + html.slice(i);
   }
 
   /**
