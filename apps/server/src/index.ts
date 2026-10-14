@@ -60,6 +60,8 @@ import {
   setBrowserProfileRoot,
 } from './browser-session';
 import { createLayeredRenderer } from './renderer';
+// `#460` 卡死取证看门狗（独立线程量主线程心跳；用户报「卡离线 + cmd 无信息」的判据设施）
+import { startStallWatch, trackStart } from './stall-watch';
 import { SourceOverlay } from './source-overlay';
 // `#310` 能力事实（hasSearch / hasExplore）—— 抽成纯函数以便单测（见 src/source-caps.ts）
 import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStartPage } from './source-caps';
@@ -189,6 +191,12 @@ const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
 // 登录窗口的浏览器 profile 根目录（每个源一个持久子目录：关窗/重启服务都不丢登录态）
 setBrowserProfileRoot(path.join(DATA_DIR, 'browser-profiles'));
 const PORT = Number(process.env.PORT ?? 3000);
+/**
+ * `#460` 起卡死看门狗：主线程停摆（同步阻塞）⇒ **cmd 窗口会直接打出 `[stall] stall ms=…`**，
+ * 同时追写 `DATA_DIR/stall-report.log`（带「卡死前在飞的源与动作」）。
+ * 关掉：`YUEDU_STALL_WATCH=0`。
+ */
+startStallWatch({ reportFile: path.join(DATA_DIR, 'stall-report.log') });
 
 // ---------------------------------------------------------------------------
 // 用户数据存储（Phase 1.2）：结构化 → SQLite（DATA_DIR/yuedu.db）；二进制 → 文件 blob
@@ -3909,6 +3917,8 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
     const act = action as EngineAction;
     if (!sourceId || !act) return reply.code(400).send({ error: 'BAD_BODY' });
     const uReq: UnifiedRequest = { action: act, keyword, page, filters, id, extra, nextUrl };
+    // `#460`：登记在飞动作 —— 卡死时看门狗会把「卡死前在飞的是哪个源的哪个动作」写进报告
+    const endTrack = trackStart(`src:${sourceId} ${act}`);
     try {
       const r = await hub.run(act, sourceId, uReq);
       return r;
@@ -3934,6 +3944,8 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
           stack: stack.split('\n').slice(1, 6).join('\n'),
         },
       });
+    } finally {
+      endTrack();
     }
   },
 );

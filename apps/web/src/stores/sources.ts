@@ -75,13 +75,45 @@ export const useSourcesStore = defineStore('sources', () => {
     draft.value = kind === 'maccms'
       ? { kind, raw: { name: '·maccms 新建源', apiUrl: '', api: '' } }
       : kind === 'rss'
-        // `#365` 新建 RSS 订阅源占位模板。字段名对照上游 `RssSource`（本仓
-        // `engine-rss/src/model/rss-source.ts` compile 同口径）：sourceName / sourceUrl。
-        // ★ 带 `ruleArticles: ''`（空串）—— `detectRssSource` 判据 = sourceUrl 非空 +
-        //   特征字段之一（ruleArticles/sortUrl/articleStyle/singleUrl/...），空串也算
-        //   特征命中；`saveAsNew` 走 `createSource(raw)` **不带 preferred**，没这条
-        //   特征会被自动识别判「不是 RSS」拒收。
-        ? { kind, raw: { sourceName: '·rss 新建源', sourceUrl: '', ruleArticles: '' } }
+        /**
+         * `#365` 新建 RSS 订阅源占位模板（`#460` 补齐**类型与字段序**）。
+         *
+         * ★ 带 `ruleArticles: ''`（空串）—— `detectRssSource` 判据 = sourceUrl 非空 +
+         *   特征字段之一（ruleArticles/sortUrl/articleStyle/singleUrl/...），空串也算
+         *   特征命中；`saveAsNew` 走 `createSource(raw)` **不带 preferred**，没这条
+         *   特征会被自动识别判「不是 RSS」拒收。
+         *
+         * ★★ `#460` 用户实测（2026-10-15）：「新建 RSS 源，生成的 JSON 和导入的
+         *   『源仓库(官方纯净)』不一样 —— 我设了源类型 0 但（默认）JSON 里没这项，
+         *   而且 true/false 变成了字符串」。
+         *   真因：模板**只有 3 个字符串键** ⇒ 表单里填 `true`/`0` 时 `field()` 的 setter
+         *   看到「字段原本不存在」就按字符串写回（见 `WorkshopEditor.vue` 的 `#330` 注释）。
+         *   类型污染的后果是**功能级**的（不是观感）：`rss-source.ts` 编译读
+         *   `raw.singleUrl === true`（字符串 `"true"` ⇒ false，能力位失效）、
+         *   `typeof raw.articleStyle === 'number'`（`"2"` ⇒ 静默回落 0）、`type` 同理。
+         *   ⇒ 模板按 **上游 `RssSource` 主构造器顺序**给足「有默认值的字段」且**类型正确**，
+         *     新建源从第一步起就与正式源同形（`legado` 的 `RssSource.kt` = 唯一口径）。
+         */
+        ? {
+            kind,
+            raw: {
+              sourceUrl: '',
+              sourceName: '·rss 新建源',
+              enabled: true,
+              enabledCookieJar: true,
+              singleUrl: false,
+              articleStyle: 0,
+              ruleArticles: '',
+              enableJs: true,
+              loadWithBaseUrl: true,
+              showWebLog: false,
+              lastUpdateTime: 0,
+              customOrder: 0,
+              type: 0,
+              preload: false,
+              cacheFirst: false,
+            },
+          }
       : {
           kind,
           raw: {

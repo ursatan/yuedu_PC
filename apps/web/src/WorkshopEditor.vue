@@ -60,6 +60,29 @@ function setPath(path: string, val: unknown) {
   }
   o[keys[keys.length - 1] as string] = val;
 }
+/**
+ * `#460` **契约里本来就是布尔/数字的字段**（路径 → 类型）—— 与字段「当前是否存在」无关地归一。
+ *
+ * 为什么必须有一张表（而不是只看当前值）：`#330` 的写法是「按**原值类型**写回」，
+ * 于是「字段原本不存在」时只能按字符串落盘 ⇒ 新建源（占位模板里没有这些键、用户又在
+ * JSON 视图里删过键）仍会被污染。用户 2026-10-15 实测报的就是这一条。
+ * 类型污染的后果是**功能级**的：`rss-source.ts` 读 `raw.singleUrl === true` /
+ * `typeof raw.articleStyle === 'number'` —— 字符串 `"true"`/`"2"` 会让能力位静默失效、数值静默回落 0。
+ *
+ * 口径来源：`engine-rss/src/model/rss-source.ts` 的 `RssSourceRaw`（= 上游 `RssSource.kt`）。
+ * ⚠️ 只收「契约里确实是 Boolean / Int」的字段：`concurrentRate` 上游是 **String**（"1000/5"），
+ *    `customOrder`/`type`/`articleStyle`/`lastUpdateTime` 是 Int，`weight`（书源）也是 Int。
+ */
+const TYPED_FIELDS: Record<string, 'boolean' | 'number'> = {
+  // 书源
+  enabled: 'boolean', enabledExplore: 'boolean', enabledCookieJar: 'boolean',
+  customOrder: 'number', weight: 'number', bookSourceType: 'number',
+  // 订阅源（RssSource）—— WebView 区四个开关 + 列表样式/类型/排序
+  singleUrl: 'boolean', enableJs: 'boolean', loadWithBaseUrl: 'boolean',
+  showWebLog: 'boolean', cacheFirst: 'boolean', preload: 'boolean',
+  articleStyle: 'number', type: 'number', lastUpdateTime: 'number',
+};
+
 function field(path: string) {
   return computed<string>({
     get: () => {
@@ -67,13 +90,15 @@ function field(path: string) {
       return v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v);
     },
     set: (v: string) => {
-      // ★ `#330`：布尔/数字字段按**原类型**写回。表单只能出字符串，直接 setPath 会把
+      // ★ `#330`/`#460`：布尔/数字字段按**原类型**写回。表单只能出字符串，直接 setPath 会把
       //   `true` 改写成 `"true"`（数字同理）——保存后引擎读 `raw.singleUrl === true`
-      //   之类判据全部失效（类型污染且无报错）。字段原本不存在时保持字符串不动。
+      //   之类判据全部失效（类型污染且无报错）。
       const cur = getPath(path);
-      if (typeof cur === 'boolean') { setPath(path, v.trim() === 'true'); return; }
-      if (typeof cur === 'number') {
+      const want = TYPED_FIELDS[path] ?? (typeof cur === 'boolean' ? 'boolean' : typeof cur === 'number' ? 'number' : '');
+      if (want === 'boolean') { setPath(path, v.trim() === 'true'); return; }
+      if (want === 'number') {
         const n = Number(v);
+        // 空串 / 非数字：**照原文保留**（让用户在 JSON 视图里能看到自己写了什么错值），不静默塞 0
         setPath(path, v.trim() !== '' && Number.isFinite(n) ? n : v);
         return;
       }
