@@ -53,7 +53,7 @@ export function asImageStreamResult(bytes: Uint8Array): Uint8Array {
    * 「拿副本再切片」写法与上游一致（若返回 `this`，`view` 与 `result` 同源，
    * 某些源对 `view` 做 `reverse()` 之类原地操作时会连`result` 一起改掉）。
    */
-  const def = (name: string, fn: () => unknown): void => {
+  const def = (name: string, fn: (...args: unknown[]) => unknown): void => {
     Object.defineProperty(b, name, { value: fn, enumerable: false, writable: false, configurable: true });
   };
   def('readAllBytes', () => b.slice());
@@ -63,5 +63,29 @@ export function asImageStreamResult(bytes: Uint8Array): Uint8Array {
   def('readBytes', (n?: unknown) => b.slice(0, Math.max(0, Number(n) || 0)));
   /** 内存字节没有「关闭」，给个空实现让 `try/finally` 结构的源脚本能跑完 */
   def('close', () => undefined);
+  /**
+   * `#452` **补齐 `InputStream` 的游标方法**（用户口径：「图片解密的规则方面，我们要兼容 legado 写法」）。
+   * 语料里常见的 Legado 写法是「按字节读」：
+   * `var b=[];for(var x=result.read();x!==-1;x=result.read())b.push(x&255);`
+   * —— 没有 `read()/skip()/readNBytes()` 时这类脚本直接 TypeError（症状与「站点图片本来就没加密」无法分辨）。
+   *
+   * ⚠️ **与上游的一处已知差异**（刻意保留）：`readAllBytes()` 依然**非破坏性**——语料实证源常写
+   * `var view=result.readAllBytes(); …view.slice(0,16)…` 之后**还要用 result**；故这里的 `read()`
+   * 走**独立游标**，不与 `readAllBytes()` 共享读写位置。
+   */
+  let cursor = 0;
+  def('read', () => (cursor < b.length ? b[cursor++] : -1));
+  def('skip', (n?: unknown) => {
+    const want = Math.max(0, Number(n) || 0);
+    const moved = Math.min(want, b.length - cursor);
+    cursor += moved;
+    return moved;
+  });
+  def('readNBytes', (n?: unknown) => {
+    const want = Math.max(0, Number(n) || 0);
+    const out = b.slice(cursor, cursor + want);
+    cursor += out.length;
+    return out;
+  });
   return b;
 }

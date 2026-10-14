@@ -1095,14 +1095,47 @@ function makeJavaStub(
         if (pad === 'nopadding') d.setAutoPadding(false);
         return Buffer.concat([d.update(data), d.final()]);
       };
+      /**
+       * `#452` **流对象也要能进 `toBytes`**（用户口径：「图片解密的规则方面，我们要兼容 legado 写法」）。
+       * Legado 的 `coverDecodeJs` 里 `result` 是**真 `java.io.InputStream`**，源的标准写法是
+       * `java.createSymmetricCrypto(…).decrypt(result)`（hutool 有 `decrypt(InputStream)` 重载）。
+       * 本仓 `result` 是「挂了流方法的 `Uint8Array`」⇒ `instanceof Uint8Array` 那条已经接住；
+       * 这里再兜一层「任何带 `readAllBytes()`/`read()` 的对象」，保证**同一个 Legado 写法**在两条路都成立。
+       */
+      const streamBytes = (d: unknown): Buffer | null => {
+        if (!d || typeof d !== 'object' || d instanceof Uint8Array) return null;
+        const o = d as { readAllBytes?: () => unknown; read?: () => unknown };
+        if (typeof o.readAllBytes === 'function') {
+          const v = o.readAllBytes();
+          if (v instanceof Uint8Array) return Buffer.from(v);
+          if (Array.isArray(v)) return Buffer.from(v as number[]);
+        }
+        if (typeof o.read === 'function') {
+          const out: number[] = [];
+          for (let i = 0; i < 8 * 1024 * 1024; i++) {
+            const x = Number(o.read());
+            if (!(x >= 0)) break;
+            out.push(x & 255);
+          }
+          if (out.length) return Buffer.from(out);
+        }
+        return null;
+      };
       const toBytes = (d: unknown): Buffer => {
         if (d instanceof Uint8Array) return Buffer.from(d);
         if (Array.isArray(d)) return Buffer.from(d as number[]);
+        const sb = streamBytes(d);
+        if (sb) return sb;
         return Buffer.from(String(d), 'utf-8');
       };
       return {
         encrypt: (d: unknown) => Array.from(enc(toBytes(d))),
-        decrypt: (d: unknown) => Array.from(dec(toBytes(d))),
+        /**
+         * hutool `SymmetricCrypto.decrypt(data)`：`data` 可以是 byte[] / InputStream / **String**，
+         * 其中 **String 走 `SecureUtil.decode`（全 hex 按 hex，否则按 base64）** —— 老实现把字符串
+         * 当 UTF-8 明文再解密 ⇒ Legado 写法 `cipher.decrypt(base64串)` 在本仓解出垃圾（`#452` 兼容项）。
+         */
+        decrypt: (d: unknown) => Array.from(dec(typeof d === 'string' ? decodeAutoCipher(d) : toBytes(d))),
         encryptStr: (d: unknown) => enc(toBytes(d)).toString('utf-8'),
         // hutool `SymmetricCrypto.decryptStr(data)`：byte[] 直解（源常传
         // java.hexDecodeToByteArray(x) 的 Uint8Array——String() 会拼成 "18,52,…" 炸掉）；

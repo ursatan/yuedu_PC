@@ -33,3 +33,28 @@ jsoup 的 `text()` **不包含它** ⇒ **`script@text` 在 Legado 恒为空** �
 另实测：每张卡 **img=0 / script=1**（17 张全同）⇒ 图片只能从脚本取，且**每卡 1 个 script** ⇒ 正常不会「多匹配」多行。
 
 **本轮无内核改动**（结论均为源侧写法/契约差异）⇒ 未重打 bundle、未重启 3000。诊断脚本与改法已交用户。
+
+## 第六十二批（`#452`）· 图片链接正则 & 图片解密「兼容 Legado 写法」
+
+> 用户口径（原话）：「以上关于图片链接正则和图片解密的规则方面，**我们要兼容 legado 写法**」= 改**内核**，不再让源迁就我们。
+
+**(A) 图片链接正则 / 选择器 —— 本仓本已兼容，无需改动**
+· `##匹配##替换`：`packages/core/src/selector/analyze.ts` 的 `applyClean` 已按 Legado `replaceRegex/replacement/replaceFirst`
+  实现（默认 replaceAll、`replaceFirst` 才只替首个；正则走 `compileKotlinRegex`）⇒ 与 Legado 逐字同语义。
+· 取值名：`selector/css.ts` 支持 `text/textNodes/ownText/all/outerHtml` ⇒ **`@html`/`@all` 是两端通用写法**。
+· 唯一差异（超集，不破坏任何 Legado 写法）：`@text` 对 `<script>` —— Legado 的 jsoup `text()` **不含 DataNode** ⇒ 恒空；
+  本仓 jsoup 仿真返回脚本体 ⇒ 能匹配。故脚本取图应写 `@html`（见本卷「补正 3」）。
+
+**(B) 图片解密 —— 补齐 Legado 的 Hutool 方法面**
+`coverDecodeJs` 的 `result` 上游是 **`java.io.InputStream`**（`ImageUtils.decode`），源用 hutool `SymmetricCrypto`
+（`help/JsEncodeUtils.kt`），其 `decrypt(data)` 的 data 可为 **byte[] / InputStream / String**（String 走 `SecureUtil.decode`：
+全 hex 按 hex，否则 base64）。本仓原先只接 `Uint8Array`、且把字符串当 UTF-8 明文 ⇒ 两类 Legado 写法都解出垃圾。
+· `packages/core/src/selector/image-bytes.ts`：新增 **非枚举** `read()`（独立游标，读到尾 -1）/ `skip(n)` / `readNBytes(n)`
+  （`readAllBytes()` 仍**非破坏性** —— 语料实证源常先取副本再切片、之后还要用 `result`）。
+· `packages/core/src/selector/js.ts`（`createSymmetricCrypto` 内）：`toBytes` 增「任何带 `readAllBytes()`/`read()` 的对象」兜底；
+  `decrypt(d)` 改为**字符串走 `decodeAutoCipher`（全 hex 按 hex，否则 base64）**。
+· 回归锁：`__tests__/image-bytes.test.ts` ⑥（read/skip/readNBytes + 与 readAllBytes 独立）+ ③ 扩列；
+  `__tests__/java-bridge.test.ts` 新增 2 条（`decrypt(String)` 的 base64/hex 两分支 · `decrypt(流对象)` 的 readAllBytes/read 两路）。
+
+**验证**：core **717**（+3）· engine-legado **236** · `tsc --noEmit` 零错误；已重打 server bundle 并重启 3000（mode=bat）。
+**未做**：无源侧改动（全在内核）；`@text`↔`@html` 差异**不给两端做统一**（`@html` 即通用写法）。

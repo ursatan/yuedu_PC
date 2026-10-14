@@ -40,7 +40,7 @@ test('图片解密②: 下标写法（ByteArray 语义）照旧可用', () => {
 
 test('图片解密③: 挂的方法必须非枚举（不得新增可枚举面）', () => {
   const r = asImageStreamResult(BYTES) as unknown as Record<string, unknown>;
-  for (const m of ['readAllBytes', 'available', 'readBytes', 'close']) {
+  for (const m of ['readAllBytes', 'available', 'readBytes', 'close', 'read', 'skip', 'readNBytes']) {
     assert.equal(typeof r[m], 'function', `${m} 存在`);
     assert.ok(!Object.keys(r).includes(m), `${m} 不可枚举（Object.keys 不得出现）`);
     assert.ok(!Object.values(r).includes(r[m]), `${m} 不可枚举（Object.values 不得出现）`);
@@ -74,4 +74,27 @@ test('图片解密⑤: 不改动调用方传入的那个数组（真源只应改
   assert.equal(r, src, '就是同一个数组（避免多一次拷贝）');
   (r as unknown as { readAllBytes: () => Uint8Array }).readAllBytes();
   assert.deepEqual([...src], [1, 2, 3], '调用流方法不会改动原字节');
+});
+
+/**
+ * `#452`（用户口径：「图片解密的规则方面，我们要兼容 legado 写法」）：
+ * 语料里常见的封面/正文解密源按**字节游标**读流：
+ * `var b=[]; for(var x=result.read(); x!==-1; x=result.read()) b.push(x&255);`
+ * —— 缺 `read()/skip()/readNBytes()` 直接 TypeError（症状与「站点本来没加密」无法分辨）。
+ */
+test('图片解密⑥: InputStream 游标方法 read/skip/readNBytes（Legado「按字节读」写法）', () => {
+  const r = asImageStreamResult(Uint8Array.from([1, 2, 3, 4, 5])) as unknown as {
+    read: () => number;
+    skip: (n: number) => number;
+    readNBytes: (n: number) => Uint8Array;
+    readAllBytes: () => Uint8Array;
+  };
+  assert.equal(r.read(), 1, 'read() 返回当前字节并前进游标');
+  assert.equal(r.read(), 2);
+  assert.equal(r.skip(1), 1, 'skip(n) 返回实际跳过数');
+  assert.deepEqual([...r.readNBytes(2)], [4, 5], 'readNBytes(n) 连续取 n 字节');
+  assert.equal(r.read(), -1, '读到尾返回 -1（Java InputStream 语义）');
+  assert.equal(r.skip(10), 0, '已在末尾时 skip 返回 0');
+  assert.deepEqual([...r.readNBytes(2)], [], '末尾 readNBytes 返回空数组');
+  assert.deepEqual([...r.readAllBytes()], [1, 2, 3, 4, 5], '游标读到尾后 readAllBytes() 仍返回全长副本（独立，不共享位置）');
 });

@@ -257,3 +257,37 @@ test('createSymmetricCrypto 非法 key 长度报错信息含「hex/base64」提�
   const ev = ctor();
   assert.throws(() => ev('java.createSymmetricCrypto("AES/ECB/PKCS5Padding", "short")', {}), /hex\/base64/);
 });
+
+// ---- `#452` 图片解密：`decrypt(data)` 的入参形态对齐 hutool/Legado ----
+// 用户口径：「图片解密的规则方面，我们要兼容 legado 写法」。
+// 上游 `help/JsEncodeUtils.kt` 取 hutool `SymmetricCrypto`，其 `decrypt(data)` 的 data
+// 可为 **byte[] / InputStream / String**（String 走 `SecureUtil.decode`：全 hex 按 hex，否则 base64）。
+// 本仓原先只接 Uint8Array、且把字符串当 UTF-8 明文 ⇒ 两种 Legado 写法都会解出垃圾。
+
+test('decrypt(String): 密文串按 hutool SecureUtil.decode（全 base64 / 全 hex 各一）', () => {
+  const ev = ctor();
+  const b64 = `
+var c = java.createSymmetricCrypto("AES/CBC/PKCS5Padding", "0123456789abcdef", "abcdef9876543210");
+java.bytesToStr(c.decrypt(c.encryptBase64("hello-世界")), "utf-8")`;
+  assert.equal(ev(b64, {}) as string, 'hello-世界', 'base64 串走 base64 分支');
+  const hex = `
+var c = java.createSymmetricCrypto("AES/ECB/PKCS5Padding", "0123456789abcdef");
+java.bytesToStr(c.decrypt(c.encryptHex("hello-hex")), "utf-8")`;
+  assert.equal(ev(hex, {}) as string, 'hello-hex', '全 hex 串走 hex 分支（不是 base64）');
+});
+
+test('decrypt(InputStream 语义对象): 带 readAllBytes()/read() 的流也能解（封面那种写法）', () => {
+  const ev = ctor();
+  const byAll = `
+var c = java.createSymmetricCrypto("AES/ECB/PKCS5Padding", "0123456789abcdef");
+var raw = java.base64DecodeToByteArray(c.encryptBase64("stream-bytes"));
+var stream = { readAllBytes: function () { return raw; } };
+java.bytesToStr(c.decrypt(stream), "utf-8")`;
+  assert.equal(ev(byAll, {}) as string, 'stream-bytes', 'readAllBytes() 兜底');
+  const byRead = `
+var c = java.createSymmetricCrypto("AES/ECB/PKCS5Padding", "0123456789abcdef");
+var raw = java.base64DecodeToByteArray(c.encryptBase64("cursor-read"));
+var stream = { pos: 0, read: function () { return this.pos < raw.length ? raw[this.pos++] : -1; } };
+java.bytesToStr(c.decrypt(stream), "utf-8")`;
+  assert.equal(ev(byRead, {}) as string, 'cursor-read', 'read() 到 -1 的字节循环兜底');
+});
