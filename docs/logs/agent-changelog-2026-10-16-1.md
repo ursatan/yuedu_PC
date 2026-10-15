@@ -105,7 +105,7 @@ Trae 本批**代码已成型、文档已写到 `#477`，但整批未提交**（�
 |-|-|
 | ① 提交含 `#编号` · 工作树干净（data/ 除外） | ❌ ⇒ ✅ **修正提交**：24 个已改文件 + 4 个新增（`log-sink.ts`/`log-sink.test.ts` ×2、`source-headers.ts`/测试 ×2）从未入库 ⇒ 已按 `#476` 提交；`data/` · `tmp/` · `.tmp-*/` · `.trae/` · `*.bak*` 全部排除 |
 | ② backlog 条目状态同步 · 未完成挂账 · §8 有交接行 | ✅ 条目齐（`#476` 已修 · `#472` 在办 · `#473`/`#475`/`#477` 待办/待查）；§8 **交接行缺失** ⇒ 已补「Trae 交接回来」行 |
-| ③ 改动包 typecheck + 单包隔离复跑 · 服务端 bundle 重建 | ✅ core / legado / rss / facade / server **tsc** 与 web **vue-tsc** 全 **0 错**；legado **229/229** · rss **125/125** · facade **78/78** · server **135/137**（2 例均为**负载敏感**：`login-window` 真 Chromium 例、`stall-watch` 心跳计时例，与 core 全量并行跑必抖 ⇒ 需空闲单跑复核）；bundle + web dist 于验收后重建 |
+| ③ 改动包 typecheck + 单包隔离复跑 · 服务端 bundle 重建 | ✅ core / legado / rss / facade / server **tsc** 与 web **vue-tsc** 全 **0 错**；legado **229/229** · rss **125/125** · facade **78/78** · server 全量 **135/137**、**空闲隔离复跑 137/137**（`login-window` 真 Chromium 1/1 · `stall-watch` 2/2 ⇒ 两例确为**负载抖动**，非回归）；core 全量被中止 ⇒ 只跑改动相关用例隔离 **48/48**（`gatekeeper`+`net-guard`+`source-headers` 32 · `java-bridge`+`jsoup-worker-bridge` 16）；**`#476` 临时实例冒烟 5/5**（3226：启动正常 · 日志落盘 33KB · 无回环 · `/api/diag` 200）；bundle + web dist 于验收后重建，桌面 `web-dist` 已同步 |
 | ④ 当日 memory「Trae 交接」段 | ❌ ⇒ ✅ **修正**：`.workbuddy/memory/` **只到 2026-10-12**（10-13~10-15 当日记录未写，协议第 4 条未执行；内容不可事后补造）⇒ 已建 10-16 并记录「缺失」事实 + 本批交接段 |
 | ⑤ changelog / project-status | ⚠️ 本文（10-16 卷 1）已由 Trae 写好 ⇒ 验收方**删掉自己补的重复卷**，改为在本文件追加本节；`project-status` 缺 10-16 行 ⇒ 已补 |
 
