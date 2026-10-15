@@ -19,6 +19,17 @@ Android 专属**不照抄**：`launcherIcon` / `welcomeStyle` / `transparentStat
 `barElevation` / `fontScale` / `bottomBarSkin` / `wallpaperColorFollow`。
 归属：主题与阅读样式全字段 = **Phase 3**（`#163` / `#164`）；`#145` 只交付了「主题模式 + 9 项阅读样式」。
 
+## 浏览边界（用户 2026-10-15 口径）：**能在 Web 内就近留 Web，只有 cookie / 验证码才起登录窗口**
+
+★ 判据（用户原话）：「**Web 端的所有浏览应尽量限制在 Web 内，仅当需要登录 cookie、验证码时才起登录窗口**」。
+⇒ 分工：① 源作者的「更新 / 发布页 / 仓库」这类**看**的页面 → `InAppBrowser`（应用内，`browserKind='show'`）；
+② 需要**浏览器 Cookie** 的登录（`startBrowserAwait` / 登录页型）→ 本机真浏览器（`browserKind='cookie'`，
+跨域 cookie 取不回服务端，是浏览器安全模型不是实现取舍）；③ 桌面端有 `WebContentsView` 时优先真 view（原生历史）。
+★ 由此两条硬约束：**内嵌 iframe 的 `sandbox` 不许给 `allow-popups` / `allow-popups-to-escape-sandbox`**
+（跨域 iframe 的 DOM 读不到，站点 `<a target="_blank">` / `window.open` 只能由浏览器开 ⇒ 把用户甩出应用；
+代价是这类链接点了没反应，需要在提示里写明 + 保留「本机 ↗」出口）；**能自播的页面也要并行下发 `media`**
+（`#430`：嗅探与源规则展示是并行关系，不拿「页面能自播」当不嗅探的理由）。
+
 ## 发现页内容区布局三态：`grid` / `list` / `wide`
 
 持久化在 `utils/discover-view-mode.ts`（`#184`）：`list` 用

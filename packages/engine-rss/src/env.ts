@@ -40,6 +40,8 @@ import {
   makeSourceLoginStub,
   // `#331`：source.putConcurrent → 运行期改限频（上游 updateConcurrentRate 同名语义）
   updateConcurrentRate,
+  // 源 `header` 的 `@js:`/`<js>` 形态识别（与 loginUrl / loginUi 同一份唯一实现）
+  extractInlineJs,
 } from '@yuedu/core';
 import type { RssSourceRule } from './model/rss-source';
 
@@ -118,7 +120,7 @@ export async function primeJsLib(ctx: EngineContext, rule: RssSourceRule): Promi
   );
 }
 
-/** 源级默认请求头：RSS 源的 header 97/131 是纯 JSON；非 JSON 的本批不解析（留痕，请求退回引擎默认头） */
+/** 源级默认请求头（**纯 JSON** 形态）：RSS 源的 header 97/131 是纯 JSON。脚本形态见 `resolveSourceHeaders`。 */
 export function parseSourceHeaders(rule: RssSourceRule): Record<string, string> {
   const raw = rule.header?.trim();
   if (!raw) return {};
@@ -134,6 +136,99 @@ export function parseSourceHeaders(rule: RssSourceRule): Record<string, string> 
   }
   warnOnce(`header:${rule.sourceUrl}`, `源 ${rule.sourceName}(${rule.sourceUrl}) 的 header 非 JSON，本引擎暂不解析（按无自定义头请求）`);
   return {};
+}
+
+/** 源级请求头在 `ctx.variables` 里的**每请求**落点（请求出口复用同一份，不重复求值） */
+const SRC_HEADERS_KEY = '__srcHeaders';
+
+/** 把一份 header map 归一成 `Record<string,string>`（丢空键/空值，与上游 GSON 解析后 `putAll` 同义） */
+function normalizeHeaderMap(o: unknown): Record<string, string> | null {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(o as Record<string, unknown>)) if (k && v != null) out[k] = String(v);
+  return out;
+}
+
+/**
+ * 源级请求头的**唯一解析入口**（对齐上游 `BaseSource.getHeaderMap`：
+ * `extractInlineJs(header)?.let { evalJS(it) } ?: header` 再 GSON 解析）。
+ *
+ * ## 为什么必须有这条（用户 2026-10-15 实测 ˃̶͈ ꇴ ˂̶͈ 正文 403）
+ * 该源的 `header` 是 `@js:` 型，求值结果里带 `Authorization: "Bearer " + token`
+ * —— 站点**没有这个头就回 403「访问被拒绝」**（curl 对照：无 Authorization → 403、带 → 200/46KB）。
+ * 本引擎此前只认纯 JSON 形态（`parseSourceHeaders`）⇒ 头被整条丢掉 ⇒ 正文 403。
+ * `engine-legado` 早有这条（`engine.ts` 的 `getSourceHeaders` + `ajax-source-headers.test.ts`
+ * 锁着 `@js:` 形态），RSS 侧漏了 —— 同一判据两处实现必然漂移（`#247`）的老路。
+ *
+ * 求值由调用方注入（`evalJs`）：引擎侧用 `jsEvalSync`（与 JS 规则段同一求值器，含 jsLib 前导），
+ * 这样源里 `getUrl()` / `getKey()` / `token` 这些 **jsLib 全局**才拿得到。
+ */
+export function parseHeaderRule(
+  rule: RssSourceRule,
+  evalJs: (code: string) => unknown,
+): Record<string, string> {
+  const raw = rule.header?.trim();
+  if (!raw) return {};
+  const inline = extractInlineJs(raw);
+  // 非脚本形态 ⇒ 纯 JSON（保留既有留痕）
+  if (!inline) return parseSourceHeaders(rule);
+  try {
+    const v = evalJs(inline);
+    const parsed = typeof v === 'string' ? (JSON.parse(v) as unknown) : v;
+    const out = normalizeHeaderMap(parsed);
+    if (out) return out;
+    warnOnce(`header-shape:${rule.sourceUrl}`,
+      `源 ${rule.sourceName}(${rule.sourceUrl}) 的 header 脚本返回值不是对象（按无自定义头请求）`);
+  } catch (e) {
+    // header 求值失败**不阻断请求**（与上游 runCatching 同义），但必须留痕
+    warnOnce(`header-eval:${rule.sourceUrl}`,
+      `源 ${rule.sourceName}(${rule.sourceUrl}) 的 header 脚本求值失败（按无自定义头请求）：${e instanceof Error ? e.message : String(e)}`);
+  }
+  return {};
+}
+
+/**
+ * 解析并把结果记进 `ctx.variables`（**每请求一次**，各请求出口共用）。
+ * 已是第二次调用 ⇒ 直接用记下的那份（不重复跑脚本，避免重复的 `java.toast` / 同步 sleep）。
+ */
+export function resolveSourceHeaders(
+  ctx: EngineContext,
+  rule: RssSourceRule,
+  evalJs: (code: string) => unknown,
+): Record<string, string> {
+  const memo = ctx.variables.get(SRC_HEADERS_KEY);
+  if (typeof memo === 'string' && memo) {
+    try {
+      const parsed = normalizeHeaderMap(JSON.parse(memo));
+      if (parsed) return parsed;
+    } catch {
+      /* memo 坏了 → 重新解析 */
+    }
+  }
+  const out = parseHeaderRule(rule, evalJs);
+  try {
+    ctx.variables.set(SRC_HEADERS_KEY, JSON.stringify(out));
+  } catch {
+    /* 落不下就每次重算（语义不变） */
+  }
+  return out;
+}
+
+/**
+ * 请求出口用的源级头（**同步**读 memo；没有 memo 时回落纯 JSON 解析 —— 即旧行为）。
+ * `fetchText` / 渲染层等出口都从这里取，保证与求值路径同一份。
+ */
+export function sourceHeadersFromCtx(ctx: EngineContext, rule: RssSourceRule): Record<string, string> {
+  const memo = ctx.variables.get(SRC_HEADERS_KEY);
+  if (typeof memo === 'string' && memo) {
+    try {
+      const parsed = normalizeHeaderMap(JSON.parse(memo));
+      if (parsed) return parsed;
+    } catch {
+      /* fallthrough */
+    }
+  }
+  return parseSourceHeaders(rule);
 }
 
 /**
@@ -225,7 +320,39 @@ export function makeRssEnv(
    */
   rssData?: Record<string, unknown>,
 ): AnalyzeEnv {
-  const sourceHeaders = () => parseSourceHeaders(rule);
+  /**
+   * 源级请求头（源 `header` 规则 ⊕ `@js:` 求值）——**每请求只求值一次**（memo 在 `ctx.variables`，
+   * 见 `resolveSourceHeaders`），并有**防重入**：header 脚本内部若再触发取头（`java.ajax` /
+   * `this.getHeaderMap()`）先拿到空表，而不是无限递归（与 `engine-legado` 同一条纪律）。
+   *
+   * 求值器**延迟创建**：它由 `syncEvalOpts` 建，而 `syncEvalOpts` 又引用本函数 ⇒ 建早了就循环。
+   */
+  let syncEvalLazy: ReturnType<typeof createJsEvaluator> | null = null;
+  let headersRunning = false;
+  const sourceHeaders = (): Record<string, string> => {
+    const memo = ctx.variables.get(SRC_HEADERS_KEY);
+    if (typeof memo === 'string' && memo) {
+      try {
+        const parsed = normalizeHeaderMap(JSON.parse(memo));
+        if (parsed) return parsed;
+      } catch {
+        /* memo 坏了 → 重新解析 */
+      }
+    }
+    if (headersRunning) return {};
+    headersRunning = true;
+    try {
+      return resolveSourceHeaders(ctx, rule, (code) => {
+        if (!syncEvalLazy) syncEvalLazy = createJsEvaluator(syncEvalOpts);
+        return syncEvalLazy(code, {
+          baseUrl: rule.sourceUrl,
+          ...(envRef?.sourceData ? { source: envRef.sourceData } : {}),
+        });
+      });
+    } finally {
+      headersRunning = false;
+    }
+  };
   const javaExtra: Record<string, unknown> = {
     putVariable: (k: string, v: string) => ctx.variables.set(k, v),
   };
@@ -329,6 +456,13 @@ export function makeRssEnv(
     putVariable: (k, v) => ctx.variables.set(k, v),
   };
   envRef = env;
+  /**
+   * ★ **请求出口在规则求值之前就要用源级头**（`fetchText` 发请求、渲染层回落），
+   * 所以这里先解析一次并落进 `ctx.variables` —— 等第一次规则求值再触发就晚了
+   * （旧行为：`header` 是 `@js:` 的源**永远**不带自定义头 ⇒ 正文 403）。
+   * 纯 JSON 形态这里只是一次 `JSON.parse`，零额外开销。
+   */
+  sourceHeaders();
   return env;
 }
 

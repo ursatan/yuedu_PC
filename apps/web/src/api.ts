@@ -416,10 +416,20 @@ function showNetTruncatedNotice(j: unknown): void {
 function showRunToasts(j: unknown): void {
   const list = (j as { toasts?: unknown } | null)?.toasts;
   if (!Array.isArray(list)) return;
-  for (const t of list) {
-    const s = String(t ?? '').trim();
-    if (s) androidToast(s);
-  }
+  /**
+   * ★ **一批只弹最后一条**（对齐上游 Legado `ToastUtils.toastOnUi` 的 `toast?.cancel()`：
+   * 每弹一条先取消上一条 ⇒ 上级作用域里**同屏永远只有一条** toast）。
+   *
+   * 用户实测（2026-10-15，˃̶͈ ꇴ ˂̶͈）：点登录界面的「发布页」，一下弹出**多条** toast
+   * —— 源脚本（`getUrl()` 的校验段 + header 段）一次运行会连打 3~4 条，服务端把它们
+   * 一次性收集在 `toasts` 里回传，前端**逐条 push** ⇒ 右上角同时挂了 3~4 个卡片。
+   * 上游是「后者取消前者」，所以最终留下的是**最后一条**（也就是信息量最大的那条结论）。
+   * 服务端这一批把时序压掉了（脚本里的 `Thread.sleep` 不在返回里），逐条排队重放还会
+   * 让最后那条迟到好几秒 ⇒ 只弹最后一条才是「最终可见状态」的等价物。
+   */
+  const said = list.map((t) => String(t ?? '').trim()).filter(Boolean);
+  const last = said.at(-1);
+  if (last) androidToast(last);
 }
 
 export async function createSource(

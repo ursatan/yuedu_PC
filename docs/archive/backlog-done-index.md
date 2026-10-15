@@ -1071,3 +1071,15 @@ query 歧义）。
 |---|---|---|---|
 | **`#442`** 正文图片一直显示**灰色水印占位图**（用户截图：正文里整块灰底 + 站点水印，内容文字正常） | 真因（**真站取证**，91 系列 `2.bsjtdrxk.cc/archives/…`）：正文图片是 `<img src="/usr/plugins/tbxw/zw.png" data-xuid="1" data-xkrkllgl="https://pic.hdhwqx.cn/upload_01/xiao/…jpeg">` —— 真图在**防爬随机命名**的 `data-*` 里，`src` 只是占位图（实测 `zw.png` 其实是一张 JPEG 占位图 ⇒ **你看到的就是它**）。我们 RES 桥只改写 `src` + 已知 4 个懒加载名（`data-original`/`data-src`/`data-lazy`/`data-echo`）⇒ 真图**从不被加载**。修（**判据代替名单**，名字会换不能写死）：`<img>` 上**未知的** `data-*`、其值 `http(s)` 且像图片（扩展名或 `/upload`）⇒ ① 该属性写回代理；② `src` 是**占位/相对**时**把真图提升为 `src`**。⚠️ 已知懒加载名**不动 src**（24 系列靠站点 lazyload 自己换，`#345` 的教训）。锁 web +3 | 见 logs | `#345` |
 | **附：真图在 CDN 上是密文**（这决定了「提升为 src 之后能不能显示」） | 实测 `pic.hdhwqx.cn/…jpeg`：200 / 60800B / `binary/octet-stream` / 头 16 字节**非任何图片魔数** / 长度 %16==0 / **两张不同图首块字节相同** ⇒ **AES-ECB 密文**。站点用 `zzz.js` 里一段**混淆过**的 `decryptImage()`（`CryptoJS.AES` + 由 `_` 串 `String.fromCharCode(parseInt)` 拼出的 key/iv）在客户端解密后写成 `data:image/…`。⇒ 源侧必须有解密规则（RSS 只有 `coverDecodeJs` 一条通路，`engine-rss/src/engine.ts` 明写「上游 RSS 源只有封面一条解密通路」且**无视 isCover** ⇒ 有规则时**封面与正文图都会解**）。**91视频**已有规则（AES/ECB/NoPadding + `Jui7X#cdleN^3eZb`）；**91吃瓜没有** ⇒ 需补。密钥在混淆表的**旋转**之后才可解出（本轮未取到）—— 留账 **`#443`** | 见 logs | `#439` |
+
+## AY. 2026-10-14~15（`#453`~`#462`，第五十五~六十九批）：常驻浏览器会话 · 工坊 JSON 保真 · 卡死看门狗
+
+> 逐日过程见 `../logs/agent-changelog-2026-10-14.md` / `-2.md` / `-3.md` / `-4.md` / `../logs/agent-changelog-2026-10-15.md`。
+
+| 批次 | 一句话 | 回到主线 |
+|---|---|---|
+| **`#444`~`#449`**（55~60） | 报文按 `e.source` 过滤（三宿主同缺陷类）· `.json` 一键导入 · 千白羽 4 按钮 · `java.downloadFile` · 同站交源规则 · 受控 `ajaxAwait` | `#443` |
+| **`#450`~`#452`**（61~62，与 Legado 对齐） | 正文跳转 **http/https 默认放行**（源声明才拦）· 封面解密 `result=InputStream`（两端通用 `.decrypt(result)`）· 七猫 `ruleArticles` 明文守卫 · `@text` 在 `<script>` 上恒空 | `#449` |
+| **`#453`~`#456`**（63，`D13`=**A+B**） | 服务端 CDP **常驻会话**（`browser-session.ts` + L3:常驻 + `sourceId` 契约 + `/api/sessions/*`）· 桌面 `WebContentsView` 常驻池 · 前端 `embedded-webview` + `InAppBrowser` view 模式 · **内嵌 view cookie 回传** | `#452` |
+| **`#457`~`#459`**（64~66） | 源仓库导入回归（补丁只对真文档生效）· 发现页切分类超时（桌面桥同键串行 + 不抢 pinned view）· 渲染**专用后台 tab + 8s 预算** · 三浮层 **Esc 层级栈** · RSS 图集放开图高上限 | `#456` |
+| **`#460`~`#462`**（67~69） | 工坊**新建源 JSON 保真**（RSS 类型/布尔 · legado 契约序 · `TYPED_FIELDS`）· **卡死看门狗**（独立线程心跳 ⇒ `[stall]` 落 cmd 与 `stall-report.log`）· **`YueDu-portable.exe` 打包清单修复**（漏 `lib-webview-pool.js` ⇒ 启动即崩）+ 打包清单锁 · dock「播放器页线路」写明（`D14`=A）· 离线判据补时间门槛（3 次 **且** ≥30s） | `#459` |

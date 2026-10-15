@@ -301,14 +301,21 @@ watch(
            · srcdoc（**源作者可控的 HTML**）⇒ 不能给 allow-same-origin，否则它能读到本应用的
              DOM/localStorage（正文壳层同理，见 ReaderOverlay 的 `.rd-html-frame`）；
            · src（真实站点）⇒ 给 allow-same-origin 让 cookie/存储按站点原生走，
-             但**不给** allow-top-navigation ⇒ 站点无法把整个应用导航走。 -->
+             但**不给** allow-top-navigation ⇒ 站点无法把整个应用导航走。
+           ★ **也不给 allow-popups / allow-popups-to-escape-sandbox**（用户 2026-10-15 报障）：
+             跨域 iframe 的 DOM 我们读不到 ⇒ 站点的 `<a target="_blank">` / `window.open`
+             （如 ˃̶͈ ꇴ ˂̶͈ 发布页里的跳转）**只能由浏览器自己开**，`allow-popups-to-escape-sandbox`
+             更把它放进用户的日常浏览器标签页 —— 与「Web 端所有浏览尽量留在 Web 内」直接冲突。
+             ⚠️ 代价：这类链接**点了不再有任何反应**（浏览器静默拦下）—— 需要真浏览器请用「本机 ↗」。
+             真正「页内跳转」需把抓取改写成同源壳层渲染（本仓 `html-shell` 的导航桥），
+             那会牺牲站点的原生 JS/接口环境（GitHub 这类重 JS 站点），见 backlog。 -->
       <iframe
         v-else-if="src"
         ref="webFrame"
         :key="'src-' + nonce"
         class="iab-frame"
         :src="src"
-        sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-same-origin"
+        sandbox="allow-scripts allow-forms allow-downloads allow-modals allow-same-origin"
         referrerpolicy="no-referrer"
         title="内置浏览器"
       ></iframe>
@@ -327,7 +334,9 @@ watch(
         应用内浏览器：源作者的「更新 / 发布页 / 仓库」这类页面在这里打开 —— 页面里的
         <b>导入书源</b> 按钮点了就生效（外部浏览器点了没用）。<br />
         需要<b>浏览器 Cookie</b> 的登录（源用 `startBrowserAwait` / 登录页型）请点「本机 ↗」：
-        跨域站点的 Cookie 取不回服务端，只能由本机真浏览器登录后自动回传。
+        跨域站点的 Cookie 取不回服务端，只能由本机真浏览器登录后自动回传。<br />
+        <b>页内新窗口链接（`target="_blank"` / `window.open`）在本应用内不弹出</b> ——
+        免得把您甩到浏览器标签页；需要真浏览器请点上面的「本机 ↗」。
         <template v-if="useView"><br />（当前由<b>内嵌真浏览器</b>渲染：页内跳转 / 返回走浏览器原生能力）</template>
       </div>
     </div>

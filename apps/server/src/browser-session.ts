@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 常驻浏览器会话管理器（`D13` = A+B 的服务端地基）
  *
  * 为什么需要它：`browser-login.ts` 里那套「手写 CDP 客户端 + 按源持久 profile + `DevToolsActivePort`
@@ -498,8 +498,31 @@ export interface AcquireOptions {
  * 取会话，没有就拉起一只（可顺带导航 / 预置 cookie）。
  *
  * `reused` 的语义：**本次调用前该键已有在跑的浏览器**（前端用它区分「新开」与「回到原窗口」）。
+ *
+ * ★★ **同一会话键上的 `acquire` 必须串行**（用户 2026-10-15 实测：「打开登录窗口」提示失败、
+ * 多次尝试才能打开）。真因：两个并发调用（如「打开登录窗口」与同键的内容页渲染会话，
+ * `#453` 起登录窗与渲染**共用同一只浏览器、同一份 profile**）同时走到 `getSession() === null`
+ * ⇒ **双双 `spawnBrowser` 同一个 `--user-data-dir`** ⇒ Chromium 的 profile 进程级单例锁把后来者
+ * 顶掉（新进程立刻退出 / 调试端口永不就绪）⇒ `waitForDevToolsPort` 20s 超时 ⇒ 报「打开登录页失败」。
+ * 第二次点击时第一只已经起来了（`getSession` 命中）⇒ 表现为「多试几次才能开」。
+ *
+ * 串行化 + 入口处的 `getSession` 复查 = 后来者直接复用前一只；下面的 `spawnBrowser` 失败分支
+ * 再复查一次（覆盖「上一步刚被判死、其实已被别人拉起来」的窗口）。
  */
+const acquireLocks = new Map<string, Promise<unknown>>();
+
 export async function acquire(key: string, opts: AcquireOptions = {}): Promise<{ session: BrowserSession; reused: boolean }> {
+  const prev = acquireLocks.get(key) ?? Promise.resolve();
+  const run = prev.then(
+    () => acquireLocked(key, opts),
+    () => acquireLocked(key, opts),
+  );
+  // 尾链只用于串行化：失败也不许把后续调用带崩
+  acquireLocks.set(key, run.then(() => undefined, () => undefined));
+  return run;
+}
+
+async function acquireLocked(key: string, opts: AcquireOptions = {}): Promise<{ session: BrowserSession; reused: boolean }> {
   const profileDir = profileDirForKey(key);
   try {
     mkdirSync(profileDir, { recursive: true });
@@ -511,7 +534,15 @@ export async function acquire(key: string, opts: AcquireOptions = {}): Promise<{
   if (!s) {
     const exe = String(opts.exe ?? '').trim() || findFullChromium() || '';
     if (!exe) throw new Error('未找到可用的完整浏览器（Chrome/Chromium/Edge）；可设 YUEDU_CHROMIUM_PATH_FULL 指定');
-    const l = await spawnBrowser(exe, profileDir, { headless: opts.headless === true });
+    let l: { child: ChildProcess; port: number; wsPath: string };
+    try {
+      l = await spawnBrowser(exe, profileDir, { headless: opts.headless === true });
+    } catch (e) {
+      // 并发/上一只正在退出时 profile 被占用 ⇒ 复查一次：别人已经拉起来了就直接复用
+      const again = await getSession(key);
+      if (!again) throw e;
+      return finishAcquire(again, reused, opts);
+    }
     s = {
       key,
       url: '',
@@ -528,6 +559,16 @@ export async function acquire(key: string, opts: AcquireOptions = {}): Promise<{
     };
     sessions.set(key, s);
   }
+  return finishAcquire(s, reused, opts);
+}
+
+/** `acquireLocked` 的后半段：导航 / 预置 cookie（拆出来供「失败后复查复用」那条分支共用） */
+async function finishAcquire(
+  session: BrowserSession,
+  reused: boolean,
+  opts: AcquireOptions,
+): Promise<{ session: BrowserSession; reused: boolean }> {
+  const s = session;
   s.pinned = s.pinned || opts.pinned === true;
   s.lastUsedAt = Date.now();
 

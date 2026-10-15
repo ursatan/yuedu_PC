@@ -82,7 +82,10 @@ import { compileRssSource, detectRssSource, type RssSourceRaw, type RssSourceRul
 import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
 import { parseRssByRule } from './parser/rss-rule';
 import { extractImageUrls } from './parser/html-text';
-import { buildFeedRequest, buildFeedUrl, makeRssEnv, parseSourceHeaders, primeJsLib, warnOnce, type FeedRequest } from './env';
+import {
+  buildFeedRequest, buildFeedUrl, makeRssEnv, primeJsLib, sourceHeadersFromCtx, warnOnce,
+  type FeedRequest,
+} from './env';
 import { parseRssSortUrls, rssSortScript } from './sorts';
 
 /**
@@ -308,7 +311,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     const buildHeaders = (): Record<string, string> => {
       const headers: Record<string, string> = {
         'User-Agent': 'Mozilla/5.0 (compatible; EngineHub/0.1)',
-        ...parseSourceHeaders(rule),
+        ...sourceHeadersFromCtx(ctx, rule),
         ...this.loginHeaders(ctx),
         ...(r.headers ?? {}),
       };
@@ -532,7 +535,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         try {
           const rendered = await ctx.webRenderer(feed.url, {
             ...(rule.raw.injectJs ? { js: rule.raw.injectJs } : {}),
-            headers: parseSourceHeaders(rule),
+            headers: sourceHeadersFromCtx(ctx, rule),
           });
           if (rendered && rendered !== body) {
             const parsedRendered = await parseRssByRule(rendered, feed.url, rule, env, sortName);
@@ -1034,7 +1037,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     if (!ctx.webRenderer) return '';
     const html = await ctx.webRenderer(link, {
       ...(rule.raw.injectJs ? { js: rule.raw.injectJs } : {}),
-      headers: parseSourceHeaders(rule),
+      headers: sourceHeadersFromCtx(ctx, rule),
     });
     // 走与正文同一套注入（位置对齐上游 clHtml）—— 旧实现是把 `<style>` **拼在 `<!doctype>` 前面**，
     // 浏览器能容忍但位置不对（`#308` 统一到 `injectSourceStyle`）

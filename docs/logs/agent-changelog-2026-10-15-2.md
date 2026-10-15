@@ -59,3 +59,53 @@
 **验证**：web **527**（+1）· server **134** · desktop **48**（+2）· `tsc` 零错误 · docs-size 超标 **0**；
 dist + bundle + **exe** 三件已重打（exe 以 `asar list` 核对含 `lib-webview-pool.js`）。
 **未做（明说）**：`#463` 三项（治本 + splash + 协议拦截）；V7/V8 仍待复测；B1/B2 排队。
+
+## 第七十批（`#464`，用户 4 条报障）：`@js:` 源 header 求值（修正文 403）· toast 一批只留最后一条 · 内嵌浏览器不再逃出到标签页 · 登录窗同键串行
+
+用户报（web 端 RSS 源 ˃̶͈ ꇴ ˂̶͈）：① 登录界面点「发布页」一下弹**多条** toast；页内链接**跳到浏览器新标签页**；
+② 发现页「书源发布页」卡片点开 ⇒ `NETWORK@request · 正文页 HTTP 403`，而 **App 端能正常浏览**（用户的对照）；
+③ 点「打开登录窗口」提示失败、**多次尝试**才行。另问一句：不是有常驻 CDP 了，登录为什么还要起 Chrome 窗口？
+
+### (A) 正文 403 的**真因**：RSS 引擎把 `@js:` 形态的源 `header` 整条丢了
+
+· 证据链：① curl 对照（同 URL、同 UA，只差一个头）：**不带 `Authorization` → 403「访问被拒绝」(4087B)；
+带 `Bearer <token>` → 200 / 46186B**；② 该源 `header` 正是 `@js:` 型（`'Authorization': "Bearer "+token`，
+`token` 来自 jsLib、`getUrl()` 走 AES 解 `variableComment`）；③ `engine-rss/src/env.ts:parseSourceHeaders`
+**只认纯 JSON**，脚本形态直接 `warnOnce` 后返回 `{}`（同文件头注写着「本批不解析」）。
+· 判据：`engine-legado` **早有这条**（`getSourceHeaders` 用 `jsEvalSync` 求值 + `ajax-source-headers.test.ts`
+锁着 `@js:` 形态）⇒ 这是「同一判据只做一条路径」的老缺陷类（与 `#341`/`#419` 同族）。
+· 修（`packages/engine-rss/src/env.ts`）：`parseHeaderRule`（`extractInlineJs` → 求值 → 字符串 `JSON.parse` /
+对象直接用）+ `resolveSourceHeaders`（结果落 `ctx.variables['__srcHeaders']`，**每请求一次** + 防重入）
++ `sourceHeadersFromCtx`（请求出口同步读 memo）；`makeRssEnv` 建 env 时**先解析一次**（请求出口在规则求值前就要用）。
+真源实测：求值出完整 5 个头（含 Authorization），耗时 **888ms**（`Thread.sleep` 在 L1 被截断到 200ms）。
+· 锁 5 条（`source-header.test.ts`）：`@js:` 求值成头 · 纯 JSON 不受影响 · 求值失败降级空头不抛 · 每请求只求一次 · `source.getVariable()` 可用。
+
+### (B) toast：一批只弹**最后一条**（对齐上游 `ToastUtils.toastOnUi` 的 `toast?.cancel()`）
+
+· 真因：该源 `getUrl()` 的校验段（藏在 `variableComment` 里，AES 解出）会在**一次运行里连打 3~4 条** toast
+（`java.toast`/`longToast`）；服务端把它们一次性收进 `toasts` 回传，前端旧实现**逐条 push** ⇒ 右上角同屏挂 3~4 张卡片。
+· 上游语义：`toast?.cancel()` 先取消上一条 ⇒ **同屏永远只有一条**（最终可见 = 最后一条）。
+· 修：`apps/web/src/api.ts:showRunToasts` 与 `SourceLoginDialog.post` 都改成**只弹最后一条**（`said.at(-1)`）。
+SSE 通路（聚合搜索）保持逐条（它**带时序**，与上游一致）。
+
+### (C) 内嵌浏览器不再把用户甩到浏览器标签页
+
+· 真因：web 端回落通路的 `src` iframe 带着 `allow-popups` + **`allow-popups-to-escape-sandbox`** ⇒
+站点的 `<a target="_blank">` / `window.open` 直接开在用户的日常浏览器标签页（跨域 iframe 的 DOM 读不到，
+我们**无法**接管点击 —— 这是浏览器安全模型）。
+· 修（`InAppBrowser.vue`）：`sandbox` 去掉 `allow-popups` / `allow-popups-to-escape-sandbox`（保留 scripts / forms /
+same-origin / downloads / modals）⇒ 新窗口链接被浏览器拦下、**留在 Web 内**；提示区写明并要求真浏览器时用「本机 ↗」。
+· 代价（明说）：这类链接**点了没反应**。真正「页内跳转」需把 http(s) 改成**同源壳层渲染**（`html-shell` 导航桥），
+但那会牺牲站点的原生 JS/接口环境（GitHub 这类重 JS 站退化）⇒ 记 **`#465`** 等用户拍板，不在本轮改。
+
+### (D) 「打开登录窗口失败、多次才成功」＝ 同键 `acquire` 并发抢同一个 profile
+
+· 真因：`#453` 起登录窗与内容页渲染**共用同一只浏览器/同一份 profile**（同会话键）⇒ 两个并发 `acquire` 同时
+走到 `getSession() === null` ⇒ **双双 `spawnBrowser` 同一个 `--user-data-dir`** ⇒ Chromium profile 单例锁把后来者顶掉
+（新进程立刻退出 / 调试端口不就绪）⇒ `waitForDevToolsPort` 20s 超时 ⇒ 报失败；第二次点第一只已起来 ⇒ 表现为「多试几次才行」。
+· 修（`apps/server/src/browser-session.ts`）：`acquire` 按会话键**串行**（`acquireLocks`）+ 真实实现搬进 `acquireLocked`
++ `spawnBrowser` 失败**复查一次** `getSession`（别人已拉起来就直接复用）。锁 1 条（源码层，真起浏览器证不了并发）。
+**验证**：engine-rss **124/124** · server **135/136**（唯一失败例 = `login-window.test.ts`，**单跑必过**的已知环境抖动）·
+web `vue-tsc` 零错误 · `tsc`（server/engine-rss）零错误 · docs-size 超标 **0**。
+**未做（明说）**：`#465`（内嵌浏览器真正页内跳转 + `/api/proxy` 支持脚本型源 header）· `#463` 三条仍挂（RSS `@js:` 挪 worker ·
+启动欢迎界面 · web 端自定义协议转应用内导入）· V7/V8 待用户复测。

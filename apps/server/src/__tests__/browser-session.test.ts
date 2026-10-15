@@ -60,3 +60,22 @@ test('#459 渲染有调用方预算：到点返回空串并回落（不再挂 25
   assert.match(SRC, /waitForLoad\(cdp, sid, Math\.max\(1000, deadline - Date\.now\(\)\)\)/, 'waitForLoad 受同一 deadline 约束');
   assert.match(SRC, /Math\.min\(opts\.delayMs, Math\.max\(0, deadline - Date\.now\(\)\)\)/, 'delayMs 也受预算约束');
 });
+
+/* ------------------------------ 2026-10-15 开窗失败 ------------------------------
+ * 用户实测：「登录界面点【打开登录窗口】提示打开登录窗口失败，多次尝试可打开」。
+ * 真因＝同一会话键上的 `acquire` 并发（登录窗与同键渲染会话共用一个 profile）⇒ 双双 spawn
+ * 同一个 `--user-data-dir`，被 Chromium 的 profile 单例锁顶掉 ⇒ 调试端口 20s 不就绪。
+ * 只能靠源码层锁（真起浏览器的测试只能证「能开」，证不了「并发不会两个进程抢 profile」）。
+ */
+test('开窗失败：同键 acquire 必须串行，且 spawn 失败要复查一次', () => {
+  assert.match(SRC, /const acquireLocks = new Map<string, Promise<unknown>>\(\);/,
+    '必须有按会话键的串行锁（否则并发 spawn 抢同一 profile）');
+  // 真实实现搬进 acquireLocked，acquire 只剩串行壳
+  assert.match(SRC, /async function acquireLocked\(key: string, opts: AcquireOptions = \{\}\)/,
+    'acquire 必须只做串行 + 委托');
+  const acquireFn = SRC.slice(SRC.indexOf('export async function acquire('), SRC.indexOf('async function acquireLocked('));
+  assert.doesNotMatch(acquireFn, /spawnBrowser\(/, 'acquire 本身不得直接 spawn（必须走 acquireLocked）');
+  assert.match(SRC, /const again = await getSession\(key\);\s*\n\s*if \(!again\) throw e;/,
+    'spawn 失败必须复查一次会话（别人已拉起来就直接复用）');
+});
+

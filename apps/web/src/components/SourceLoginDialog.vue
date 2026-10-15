@@ -656,9 +656,13 @@ async function post(body: Record<string, unknown>): Promise<void> {
       fieldErrors.value = r.fieldErrors ?? {};
       if (r.hasLoginInfo) v2LoggedIn.value = true;
     }
-    // 脚本自己弹的 toast：逐条弹（源作者写的中文提示，信息量最大）
-    const said = (r.toasts ?? []).filter((t) => String(t ?? '').trim());
-    for (const t of said) toast(t, 'info');
+    // 脚本自己弹的 toast：**一批只弹最后一条**（对齐上游 `ToastUtils.toastOnUi` 的
+    // `toast?.cancel()` —— 每弹一条先取消上一条，同屏永远只有一条；服务端把一批的时序压掉了，
+    // 只弹最后一条 = 「最终可见状态」的等价物）。用户实测（2026-10-15，˃̶͈ ꇴ ˂̶͈）：
+    // 点「发布页」一次会连打 3~4 条（`getUrl()` 的校验段），旧实现逐条 push ⇒ 同屏挂着 3~4 张卡片。
+    const said = (r.toasts ?? []).map((t) => String(t ?? '').trim()).filter(Boolean);
+    const saidLast = said.at(-1);
+    if (saidLast) toast(saidLast, 'info');
     // ── LoginUiV2：结果由**命令**决定（state/error/login/close），不是「跑完就成功」 ──
     if (r.uiV2) {
       if (r.close) {

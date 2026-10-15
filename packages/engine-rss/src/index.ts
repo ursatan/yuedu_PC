@@ -5,6 +5,9 @@ export { RssEngine } from './engine';
 export { detectRssSource, compileRssSource, type RssSourceRaw, type RssSourceRule } from './model/rss-source';
 export { parseRssDefaultXml, firstImageUrl, type RssArticle } from './parser/rss-xml';
 export { parseRssByRule, type RssRuleParseResult } from './parser/rss-rule';
-export { buildFeedRequest, buildFeedUrl, makeRssEnv, parseSourceHeaders, warnOnce, type FeedRequest } from './env';
+export {
+  buildFeedRequest, buildFeedUrl, makeRssEnv, parseSourceHeaders, parseHeaderRule, resolveSourceHeaders,
+  sourceHeadersFromCtx, warnOnce, type FeedRequest,
+} from './env';
 export { parseRssSortUrls, rssSortScript, hasConfiguredSortUrl } from './sorts';
 export { htmlToParagraphs, extractImageUrls, fillUrlTemplate } from './parser/html-text';
