@@ -33,13 +33,12 @@
 
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
+| **10-15 第六十九批**（`#462`） | ★ **portable 包漏带 `lib-webview-pool.js` ⇒ exe 启动即崩**（`#453` 加 `require` 没同步 `build.files`）⇒ 补清单 + **打包清单锁**（解析 `main.js` 的本地 `require` 逐个断言在 `build.files`）· 看门狗**抓到 V6 真现场**（`recover ms=47015` = 主线程被同步阻塞 47s，在飞全是 `24凹凸/凹凸/七猫/麻豆` 的 category ⇒ L1 `java.ajax`）· 离线判据补**时间门槛**（3 次 **且** ≥30s，止住 5s 停摆造成的误报）· `D14`=A dock 写明 | 见本批 commit |
 | **10-15 第六十八批**（`#461`） | 新建 **legado 书源**同款补齐（照上游 `BookSource.kt` 主构造器给足非 null 默认值 + 真类型 + 契约序；原先只有 4 个字符串键 ⇒ `enabled` 等**判据不生效**）· **`YueDu-portable.exe` 重打**（口径更正：重打 = dist + bundle + **exe** 三件）· MCS 双线路嗅探取证（**`D14` 待拍板**：subyun 线是播放器页形态，`MEDIA_EXT_RE` 判据必然只列当前播放那条） | 见本批 commit |
 | **10-15 第六十七批**（`#460`） | 工坊**新建 RSS 源 JSON 保真**（草稿给足默认值 + 真类型、setter 加 `TYPED_FIELDS`；原先 `true`/`0` 被写成字符串、`type` 没键 ⇒ **判据静默失效**）· **卡死取证看门狗**（独立线程量主线程心跳，`[stall] stall/slow` 落 cmd + `data/stall-report.log`）；`#459` 复测 **V1~V5 结案**、V6 仍复现（**本地做不出复现**⇒先交判据设施） | 见本批 commit |
 | **10-14 第六十六批**（`#459`） | **渲染专用后台 tab + 8s 调用方预算**（旧实现会抢用户正开着的登录 tab，且 25s 无上限 ⇒ 引擎 12s 早放弃它仍占 CDP/队列）· **阅读/播放/详情三浮层去「点遮罩关闭」+ Esc 层级栈**（点外部不关，一次 Esc 只退最上层）· **RSS 图集放开图高上限**（`#212` 的 `90vh` 在 `#432` 定高自滚后真生效 ⇒ 竖长图被压半宽）；**归因留档**：多源 `分类/正文 请求超时` = 本机→Cloudflare 边缘 IP 链路抖动（非源/非引擎；`#332` 加固后实测三源全通） | 见本批 commit |
 | **10-14 第六十三~六十五批**（`#453`~`#458`，`D13` = **A+B**） | **真浏览器常驻会话**：服务端 `browser-session`（CDP 常驻 + `src:<id>` 隔离 + TTL 回收 + **L3:常驻** + `sourceId` 契约 + `/api/sessions/*`）· 桌面 **`WebContentsView` 常驻池**（键/partition 隔离 + TTL/LRU）· 前端 `embedded-webview` + `InAppBrowser` view 模式 · **内嵌 view cookie 回传**（`#456`）+ **源仓库导入回归修复**（`#457`：`/api/proxy` 只对真文档打文档补丁）+ **发现页切分类超时修复**（`#458`：桌面桥同键串行 + 不抢 pinned view）+ **发布包去掉内置源**；**旧通路全保留** | 见本批 commit |
-| **10-13/14 第四十五~六十二批**（`#433`~`#452`） | HTML 正文定高自滚 · 入架即拉详情目录 · 启动页四件套 · MacCMS `$$$` 多线路 · 图片密文解密 · 千白羽 4 按钮 · `java.downloadFile` · 同站交源规则 · 受控 `ajaxAwait` · 与 Legado 对齐 —— **明细已整体外移** | done-index §AU |
-| **10-12/13 第四十三/四十四批**（`#428`~`#432`） | 嗅探与页内播放并行 · `D12`=A 按源忽略 TLS · 91短视频反爬门 · LOFTER 分类 0 条 · JSON 接口型 feed 不回落渲染 · 91视频嗅探解包 · 阅读页 iframe 滚轮转发桥 —— **明细已外移** | done-index §AT |
-| **10-12 及更早支线**（`#212`/`#217`/`#331`/`#372`~`#429` + `D11`） | 本地书 Step1~4 · AIA 补中间证书 · 源仓库 NET 桥 · 嗅探播放融合 · LOFTER 启动页桥/归零 · 18AV 取 m3u8 · 登录打开即渲染 · 七猫 SPA · 嗅探带源头 · `/proxy` 206 · 技能 `site-recon` · putConcurrent · bzmanga · gatekeeper PoW —— **明细已整体外移** | done-index §R~§X |
+| **10-12/13 第四十三~六十二批及更早**（`#212`/`#217`/`#331`/`#372`~`#452` + `D11`） | 嗅探与页内播放并行 · `D12`=A 按源忽略 TLS · 91系列反爬/嗅探解包 · 阅读页滚轮转发 · 启动页四件套 · MacCMS `$$$` 多线路 · 图片密文解密 · 千白羽 4 按钮 · 同站交源规则 · 与 Legado 对齐 · AIA 补链 · 本地书 Step1~4 · gatekeeper PoW —— **明细已整体外移** | done-index §AT/§AU/§R~§X |
 | **10-08 及更早**（`#141`~`#371`） | `java.connect` · AGE Referer · 壳层垫片 · jsoup 仿真 · m3u8 嗅探化 · 跨源搜索 · 高亮/净化/替换 · 本地书导入 —— **明细已整体外移** | done-index |
 
 > ★ **10-05 及更早全部批次原文**见 [backlog-done-index](../archive/backlog-done-index.md) 与
