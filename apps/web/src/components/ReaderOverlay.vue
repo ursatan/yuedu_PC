@@ -4252,6 +4252,14 @@ watch(
    容器一变宽列宽就变全屏宽 ⇒ 分页模式**维持窄格居中**，一字不动。
    ⚠️ flex 链另补 `min-width:0`（见下方 `.rd-html` 与 `.rd-html-frame` 规则）。 */
 .se-body:not(.se-paged) > .rd-content {
+  /* ★ `#468b`（2026-10-16 用户截图回归）：必须显式 `width:100%` —— HTML 正文分支的
+     `.se-body.se-html` 是 **column flex**，flex 子项上 `margin-left/right:auto` 会**取消
+     默认的 `align-self:stretch`**（auto 外边距在交叉轴优先级高于 stretch）⇒ 交叉轴尺寸
+     退化为 fit-content ⇒ `.rd-content` 塌缩到最小内容宽（≈300px 窄条，最大化/非最大化都塌，
+     用户实测「RSS 阅读界面内容都是较窄的一条」）。显式给满宽后 auto margin 只做居中：
+     · 未最大化：面板 920px ⇒ .se-body 内容盒 886px < 918 ⇒ **充满阅读界面**（= 改动前行为）；
+     · 最大化：容器全宽 ⇒ 被 max-width 压到 **918px 居中**（`#468①` 口径不变）。 */
+  width: 100%;
   max-width: 918px;
   margin-left: auto;
   margin-right: auto;

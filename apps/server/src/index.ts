@@ -396,6 +396,24 @@ app.addHook('onRequest', async (req, reply) => {
   if (req.method === 'OPTIONS') reply.code(204).send();
 });
 
+/* `#477`（2026-10-16）：**全请求埋点** —— TTY 日志之外仍有 5~70s 同步停摆
+   （`recover ms=17367/62313/70562`），`diag.blocks` 只对得上 `data-persist`(912ms) ⇒
+   还有一条**未埋点的同步路径**，发生在 listen 后 / 首次请求。
+   把**每个请求**都变成一个可追踪动作：停摆发生时，看门狗快照（`inflightSnapshot`）
+   就能直接点名「卡死时在飞的是哪个请求」—— 首要嫌疑是静态文件服务的
+   `fs.readFileSync`（server-bundle 18MB / web dist assets，首访 + Defender 扫描），
+   但**先取证再定罪**。收尾走 onSend + onResponse 双保险（trackEnd 幂等，重复调用无害）。 */
+type StallEnd = { __stallEnd?: () => void };
+app.addHook('onRequest', async (req) => {
+  (req as unknown as StallEnd).__stallEnd = trackStart(`req ${req.method} ${String(req.url).slice(0, 90)}`);
+});
+app.addHook('onSend', async (req) => {
+  (req as unknown as StallEnd).__stallEnd?.();
+});
+app.addHook('onResponse', async (req) => {
+  (req as unknown as StallEnd).__stallEnd?.();
+});
+
 function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
   const raw = (s.raw ?? {}) as Record<string, unknown>;
   const str = (k: string) => (typeof raw[k] === 'string' ? (raw[k] as string) : undefined);
@@ -4149,10 +4167,19 @@ async function run(){
 }
 </script></body></html>`;
 
-app.listen({ port: PORT, host: '127.0.0.1' }).then(() => {
-  console.log(`[yuedu] server listening on http://127.0.0.1:${PORT}`);
-  writePidFile();
-});
+/* `#477`：listen 段本身也纳入埋点 —— 端口绑定与 fastify 就绪之间的同步停摆
+   （曾见「启动后第一次可读就 recover 70s」）以前没有任何动作可归因。 */
+const endBootListen = trackStart('boot:listen');
+app.listen({ port: PORT, host: '127.0.0.1' })
+  .then(() => {
+    endBootListen();
+    console.log(`[yuedu] server listening on http://127.0.0.1:${PORT}`);
+    writePidFile();
+  })
+  .catch((e: unknown) => {
+    endBootListen();
+    throw e;
+  });
 
 /**
  * `#242` **PID 文件**（`data/server.pid`）—— 让「端口被占」这件事能被说清楚。

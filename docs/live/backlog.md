@@ -67,12 +67,12 @@
 |-|-|-|
 | **`#466`** | ★ **CDP screencast 进本期基线**（`D13` 改判）：服务端 `Page.startScreencast` + `Input.dispatch*` + 帧通路（WS/SSE）· web 端 screencast 模式 · 复用 `browser-session` 常驻会话 | ⏳ 待开工 |
 | **`#465`** | 内嵌浏览器**真正页内跳转/完整加载站点**（同源壳层渲染）· **并入原 `#463③`** | ⏳ 待开工 |
-| **`#468`** | ① 最大化正文窄 · ② AGE动漫播放器 iframe 高度 · ① 底部条带铺满 | ② ✅（壳加 `iframe` 尺寸规则）· ① ✅ 定案（`.rd-content` 无条件 918px + flex 链补 `min-width:0`），**待复测** |
+| **`#468`** | ① 最大化正文窄 · ② AGE动漫播放器 iframe 高度 · ① 底部条带铺满 · ③ **`#468b` RSS 正文窄条回归**（auto margin 在 column flex 里取消 stretch ⇒ 塌缩 fit-content；补 `width:100%`：未最大化充满 / 最大化 918px） | ② ✅ · ① ✅ · ③ ✅ 10-16 修复，**待复测** |
 | **`#472`** | **全量基线**（内置 + 用户导入源）—— 两链 `搜索/发现→详情→目录→正文` + 分段跑 + 按错误类聚合 + **站点侧源 CSV**（UTF-8 BOM） | ⏳ **在办**（facade `checkDiscoveryDeep` · runner 增量落盘 · aggregate 就绪；首轮与 :3000 同机挤到用户 ⇒ 已停，续跑照 `notes-ops.md` Runbook：独立端口 + `YUEDU_DATA_DIR` 副本 + 并发≤4） |
 | **`#473`** | `#463①` 后续（**V6 未闭环**）：含 `Packages.`/`JavaImporter` 的脚本被 `needsJavaBridgeL1` 强留 L1，`java.ajax` 走 `execFileSync(curl)` 阻塞循环 | ⏳ 待开工 |
 | **`#475`** | 爱奇小说网 `-class.chapter@li` 目录规则「不支持」 | ⚠️ 取证（10-15）：语法**全支持**（探针 count=2）；该源在 6 份副本 + live 710 源里**全不存在**（`aqxsw` 只在 4 个合集源规则内 ⇒ 从未落盘）· **待用户给确切 id/名称** |
 | **`#476`** | 服务卡 5s~71s：Windows 控制台 TTY **同步写阻塞主线程** | ✅ **已修**（`log-sink.ts` 日志卸到 worker + 落 `server.log`；回环事故与 `fs.writeSync` 见 changelog 10-16）· 副作用乱码 ⇒ `start-server.bat` 加 `chcp 65001` |
-| **`#477`** | **TTY 之外仍周期卡 5~70s**（重启后仍见 `recover 17367/62313/70562`） | ⏳ **待查**：stall 常无 `inflight`、`diag.blocks` 只对上 data-persist(912ms) ⇒ **又一处未埋点同步路径**（listen 后触发）；勿并入 `#476` |
+| **`#477`** | **TTY 之外仍周期卡 5~70s**（重启后仍见 `recover 17367/62313/70562`） | 🔄 **埋点就位（10-16 `#477①`）**：全请求 `trackStart('req …')` + `boot:listen` ⇒ 停摆复现时快照点名在飞请求（首要嫌疑：静态服务 `readFileSync` 18MB bundle）；**待用户复现取证**，勿并入 `#476` |
 > ✅ 已归档：`#469` 四季书屋登录语义 · `#470` 枫叶代理流式+点歌（真根因 `#470c`）· `#471` 听友M ChaCha20 · `#474` `Packages.org` · `#463`/`#464`/`#467`（§AZ）。更早见 done-index §M / §AF~§AY。
 
 ---

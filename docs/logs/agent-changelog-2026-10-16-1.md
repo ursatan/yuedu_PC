@@ -120,3 +120,27 @@ Trae 本批**代码已成型、文档已写到 `#477`，但整批未提交**（�
 3. **`#475` 待用户给确切源 id/名称**：`-class.chapter@li` 语法我们支持（探针 count=2），但用户报的源从未落盘。
 4. **`#468①` 待用户打包复测**、**`#476` 乱码修正待重启验证**（`start-server.bat` 加 `chcp 65001`）。
 5. **两例负载敏感测试**（`login-window` / `stall-watch`）与批量测试并行必抖 ⇒ 判失败前必须空闲单跑。
+
+---
+
+## 第三十五批（`#468b` + `#477①`，2026-10-16 WorkBuddy）：RSS 正文窄条回归修复 · #477 埋点就位
+
+### ① `#468b` `.rd-content` 塌缩窄条（用户截图回归）
+- **症状**：RSS 阅读界面（影视聚合播放器正文）无论最大化与否，内容区都是 ~300px 窄条。
+- **根因**：`#468①` 给 `.se-body:not(.se-paged) > .rd-content` 加了
+  `margin-left/right: auto` —— HTML 正文分支的 `.se-body.se-html` 是 **column flex**，
+  flex 子项上 auto 外边距**取代默认的 `align-self: stretch`**（交叉轴 auto margin 优先）
+  ⇒ `.rd-content` 尺寸退化为 fit-content ⇒ 塌缩到最小内容宽。最大化/非最大化同塌。
+- **修**：补 `width: 100%` —— 未最大化：面板 920px ⇒ 内容盒 886px < 918 ⇒ **充满**（=改动前）；
+  最大化：被 max-width 压到 **918px 居中**（`#468①` 口径不变）。文字/漫画/PDF 分支同规则无害
+  （块级本就满宽；全局 border-box）。
+- 用户要求口径钉死：**未最大化=充满阅读界面；最大化=918px**。
+
+### ② `#477①` 全请求埋点（只埋点，不定罪不修行为）
+- `index.ts` 加 3 个全局钩子：`onRequest` ⇒ `trackStart('req <method> <url>')`，
+  `onSend` + `onResponse` 双保险收尾（trackEnd 幂等）；`app.listen` 段包 `trackStart('boot:listen')`。
+- 停摆再发生时，看门狗快照直接点名「卡死时在飞的请求」。首要嫌疑：静态服务 `fs.readFileSync`
+  （server-bundle 18MB / assets，首访 + Defender），**等用户复现取证**。
+- **锁**：server 全量 137（1 例 `login-window` 负载抖动，隔离 1/1）· 冒烟 6/6
+  （`tmp/smoke-477-track.mjs`，3227：就绪/静态/重复请求无 slow 误报/无停摆误报）。
+- bundle + web dist + 桌面 web-dist 均重建 ⇒ **需重启 3000**。
