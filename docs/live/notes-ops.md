@@ -65,14 +65,13 @@
 ⑤ **护栏对照**（真回归样本在限流实例下复跑，实测 `0/24 → 22/24` ⇒ 归因自伤型）。
 
 ### 一眼判（`/api/diag`）
-`curl -s 127.0.0.1:3000/api/diag | python -m json.tool` → `guard`（生效护栏）/ `env`（代理事实）/
-`net`（requests / peakInFlight / bytes / truncated / throttledMs / retries / err*）/ `blocks`（事件循环阻塞点）。
-幂等 GET 在**连接阶段瞬时失败**会自动重试一次（`YUEDU_NET_RETRY`，**不重试** POST / `ENOTFOUND` / 证书错）。
+`curl -s 127.0.0.1:3000/api/diag | python -m json.tool` → `guard` / `env` / `net` / `blocks`（阻塞点）。
+幂等 GET 在连接阶段瞬时失败自动重试一次（`YUEDU_NET_RETRY`；**不重试** POST / `ENOTFOUND` / 证书错）。
 
 ## ★★ 全量基线 Runbook（怎么跑全线 · 2026-10-15 `#472` 成文）
 
-> **背景**：`#472` 之前「怎么跑全线」只散在纪律里，没有成文流程 ⇒ 2026-10-15 我用 :3000 同机的临时实例跑，
-> 用户实测 Web 端被挤到「卡片全拉不到」。本节把这套流程钉死，**下次照抄，不要再即兴**。
+> **背景**：`#472` 之前「怎么跑全线」不成文 ⇒ 2026-10-15 我用 :3000 同机实例跑，用户 Web 端被挤到
+> 「卡片全拉不到」。本节把流程钉死，**下次照抄，别即兴**。
 
 ### 铁律（先读，违反必出事）
 1. **绝不占用 :3000 的实例与数据目录去跑批量**。:3000 是用户实测 Web 端的口子；
@@ -83,8 +82,11 @@
    （用户在 UI 上保存的源修复最容易这样丢）。
 3. **同一台机器只跑一份批量**：即使端口不同，出站带宽 / DNS / TCP 仍共享 ⇒
    用户侧表现为「内容卡片拉不到」「偶发 12s 超时」。批量与用户实测**不要并行**。
-4. **并发 ≤4**（两条链路 ⇒ 在飞 ≤8）、单段 60s、单源 240s 看门狗；
-   沿用上文「批量分段（每 ~50 源换新实例）+ 低并发」的既有纪律。
+4. ★★ **2026-10-16 用户改口径（以本条为准）**：**100 源一个实例 + 并发 12**，目标 30 分钟内
+   跑完 700 源。单实例连跑 700 源**多次长时间无响应/卡死** ⇒ 单实例寿命按源数封顶（≤100 源
+   ≈6 分钟），由分段驱动器 `.tmp-472/run-segments.mjs` 自动换新实例续跑。并发 4→12 是用户为
+   赶时间明确要求的（代价：与 :3000 抢带宽更明显）⇒ **用户实测期间仍照铁律 3 避让**；
+   单段 60s、单源 240s 看门狗不变。
 
 ### 标准流程（照抄）
 ```powershell
@@ -92,22 +94,26 @@
 $ts = Get-Date -Format 'yyyyMMdd-HHmmss'
 Copy-Item f:\yuedu_PC\data\* "f:\yuedu_PC\.tmp-472\datacopy-$ts\" -Recurse
 
-# ② 另起实例：独立端口 + 独立数据目录（源码直跑，bin 用 pnpm/tsx）
+# ②③④**一步到位（推荐）**：驱动器自己起实例 / 跑 100 源 / 换新实例 / 最后聚合
+$env:SEG_DATA="f:\yuedu_PC\.tmp-472\datacopy-$ts"
+$env:SEG_SIZE='100'; $env:BASELINE_CONC='12'; $env:SEG_BASE_PORT='3220'
+node .tmp-472\run-segments.mjs                 # → .tmp-472/summary.md + site-side.csv
+
+# 手动单段（只在重现某段时用）：驱动器之外记得自己按 PID 杀实例
+# （**绝不用 taskkill node.exe** —— :3000 是用户的）
 $env:PORT='3210'; $env:YUEDU_DATA_DIR="f:\yuedu_PC\.tmp-472\datacopy-$ts"
-node --import tsx apps/server/src/index.ts      # 后台跑，别占前台
+node --import tsx apps/server/src/index.ts     # 后台跑
+$env:BASELINE_CONC='12'; $env:BASELINE_TAKE='100'
+node .tmp-472\run-baseline.mjs --base=http://127.0.0.1:3210   # 两链，增量落盘可续跑
+node .tmp-472\aggregate.mjs                    # 聚合（驱动器已自动跑过）
 
-# ③ 跑两条链路（搜索→详情→目录→正文 / 发现→详情→目录→正文），增量落盘可续跑
-node .tmp-472\run-baseline.mjs --base=http://127.0.0.1:3210
-
-# ④ 聚合（错误类分类 + 站点侧 CSV，UTF-8 带 BOM）
-node .tmp-472\aggregate.mjs      # → .tmp-472/summary.md + .tmp-472/site-side.csv
-
-# ⑤ 收工：杀批量实例（它不回写源状态），交给用户实测 :3000
-```
+> ⚠️ **`sourceUrl` 列曾全员空**（2026-10-16 修）：runner 只取 `raw.bookSourceUrl/sourceUrl`，而
+> `/api/sources` 源对象**顶层就有 `url`**、`raw` 常不下发 ⇒ CSV 退化成 `id:…`。现 runner 改顶层
+> `url` 优先；aggregate 另按 `.tmp-472/srcs3210.json` **按 id 反查补齐**（旧结果也能救）。
+> `<<js></js>` / `<js>` 是源自己的形态（JS 型源），如实记。
 
 ### 判据与口径（避免误判）
-- **不走 `/verify`**：它的门控是 legado 形状，RSS/maccms 会被误判「搜索链接规则为空」；
-  批量直驱 `/api/run`（facade 归一化动作，三引擎同形）。
+- **不走 `/verify`**（门控是 legado 形状，RSS/maccms 会被误判）；直驱 `/api/run`（三引擎同形）。
 - **「搜索 0 条」≠ 故障**（上节口径 1）；**RSS 源无 `searchUrl`** ⇒ 扩展 `UNSUPPORTED_ACTION` 记 **n/a**。
 - **非 RSS 源 `detail` 0 章** = 「目录 0 章」故障；RSS 源 0 章属正常（卡片即正文）。
 - **站点侧判据**（交用户实测清理）：DNS/域名失效 · 连接拒绝重置 · TLS 证书 · 5xx · 403 · 404 · 超时 · 429。
