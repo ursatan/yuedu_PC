@@ -109,3 +109,4 @@ same-origin / downloads / modals）⇒ 新窗口链接被浏览器拦下、**留
 web `vue-tsc` 零错误 · `tsc`（server/engine-rss）零错误 · docs-size 超标 **0**。
 **未做（明说）**：`#465`（内嵌浏览器真正页内跳转 + `/api/proxy` 支持脚本型源 header）· `#463` 三条仍挂（RSS `@js:` 挪 worker ·
 启动欢迎界面 · web 端自定义协议转应用内导入）· V7/V8 待用户复测。
+

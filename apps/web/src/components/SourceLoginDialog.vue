@@ -12,6 +12,8 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { toast } from '../toast';
+// 源脚本的 java.toast / longToast 只走这一条通道（底部居中 Android 形态）—— 与应用反馈（右上角）分开
+import { androidToast } from '../android-toast';
 import { isLoginRowFull, loginRowStyle } from '../utils/login-layout';
 // toggle 行取值口径（`chars[1]/chars[0]`，不是 'true'/'false'）—— 见 utils/login-toggle.ts
 import { isToggleOn, toggleValueFor } from '../utils/login-toggle';
@@ -111,11 +113,41 @@ interface LoginResult {
   error?: string;
   /** 登录脚本执行期间 `java.toast` / `java.longToast` 弹出的文本（服务端收集回传） */
   toasts?: string[];
+  /**
+   * `java.upLoginData(map)`：脚本要求**实时更新界面字段值**（键 = 行的 `name`）。
+   * 上游只改 UI、不落库（`SourceLoginJsExtensions.kt:35-37`）。用户 2026-10-15 实测 18AV
+   * 「🌐获取网址」：toast 说「已填写最新网址」而输入框仍空 —— 前端必须把它回填进 `info`。
+   */
+  loginData?: Record<string, string>;
 }
 
 const plan = ref<Plan>({});
 const fields = ref<LoginField[]>([]);
 const info = ref<Record<string, string>>({});
+/**
+ * `java.upLoginData` 的**界面覆盖值**（键 = 行 `name`）。
+ * 它只是「界面值」，不是登录信息：服务端不落库（上游同）⇒ 必须由前端记住，
+ * 否则每次 `loadPlan()` 用服务端 `loginInfo` 重写 `info` 就把它冲掉了。
+ */
+const upLoginData = ref<Record<string, string> | null>(null);
+
+/** 把 `upLoginData` 覆盖到表单（只认确实是 text/password 的行键；不认识的键不动） */
+function applyUpLoginData(): void {
+  const src = upLoginData.value;
+  if (!src) return;
+  // 行键用 `fieldKey`（v1 = `name`；**v2 = `key`**）—— 与模板 `v-model="info[fieldKey(f)]"` 同一口径，
+  // 否则 v2 源的 `java.upLoginData({'k':…})` 会因键对不上而静默不回填。
+  const names = new Set(fields.value.filter((f) => f.type === 'text' || f.type === 'password').map((f) => fieldKey(f)));
+  const next = { ...info.value };
+  let hit = 0;
+  for (const [k, v] of Object.entries(src)) {
+    if (names.has(k)) {
+      next[k] = String(v ?? '');
+      hit += 1;
+    }
+  }
+  if (hit) info.value = next;
+}
 /** 服务端「有值但不下发真值」的敏感字段键（用于 placeholder 提示 + 「留空＝不修改」判定） */
 const savedSecretKeys = ref<Set<string>>(new Set());
 /** LoginUiV2：源脚本的会话状态（原样存、原样回传） */
@@ -209,6 +241,9 @@ async function loadPlan(): Promise<void> {
     for (const f of fields.value) if (f.default != null && f.default !== '') init[f.name] = f.default;
     for (const [k, v] of Object.entries(r.loginInfo ?? {})) init[k] = v;
     info.value = init;
+    // 服务端 `loginInfo` 刚重写了整个 `info` ⇒ 把 `upLoginData` 的界面覆盖值再叠回来
+    // （否则「脚本已填好的网址」会被这次重载清掉）
+    applyUpLoginData();
     savedSecretKeys.value = new Set(r.loginInfoMasked ?? []);
     lastUrl.value = r.url ?? '';
     isV2.value = r.uiV2 === true;
@@ -227,6 +262,7 @@ async function loadPlan(): Promise<void> {
 }
 
 onMounted(async () => {
+  window.addEventListener('keydown', onKeydown);
   await loadPlan();
   // 已在窗口中的会话要能回显；窗口已关但 profile 里有登录数据时也要提示（可复用，不必重新登录）
   try {
@@ -270,7 +306,32 @@ onMounted(async () => {
   }
 });
 
-onBeforeUnmount(stopWinPoll);
+/**
+ * `Esc` 关闭本对话框 —— 与 `#459` 的三浮层同一条用户口径：
+ * **点击浮层外部不关闭，只认「关闭按钮 + Esc」**。
+ *
+ * 为什么要与 `#459` 的 `pushEscLayer` 分开写而不是入那套栈：本对话框**不是**整屏浮层的层叠成员
+ * （它的三个宿主 = 发现页 / 源管理 / 规则工坊，都不是 `ReaderOverlay`/`PlayerOverlay`/`VDetailOverlay`），
+ * 而且它下面还挂着**子层**——内置浏览器（`InAppBrowser` 自带 Esc 处理）。
+ * 入栈会让「Esc 关子层还是关本层」的判据分裂成两处 ⇒ 这里用**子层开着就让位**的显式守卫
+ * （`iabUrl` 非空 = 内置浏览器开着 ⇒ 不关本层），与 `esc-layer.ts` 头注里「子对话框各自处理 Esc」
+ * 的同一条纪律一致。
+ */
+function onKeydown(e: KeyboardEvent): void {
+  if (e.key !== 'Escape') return;
+  // 子层（内置浏览器）开着 ⇒ 让给它（它有自己的 Esc 监听；否则一次 Esc 关两层）
+  if (iabUrl.value) return;
+  // 焦点在输入框里 ⇒ 让给输入框自己（与 `esc-layer.ts` 的判据一致）
+  const el = e.target as HTMLElement | null;
+  const tag = el?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || el?.isContentEditable) return;
+  emit('close');
+}
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown);
+  stopWinPoll();
+});
 watch(
   () => props.sourceId,
   () => {
@@ -656,13 +717,27 @@ async function post(body: Record<string, unknown>): Promise<void> {
       fieldErrors.value = r.fieldErrors ?? {};
       if (r.hasLoginInfo) v2LoggedIn.value = true;
     }
-    // 脚本自己弹的 toast：**一批只弹最后一条**（对齐上游 `ToastUtils.toastOnUi` 的
-    // `toast?.cancel()` —— 每弹一条先取消上一条，同屏永远只有一条；服务端把一批的时序压掉了，
-    // 只弹最后一条 = 「最终可见状态」的等价物）。用户实测（2026-10-15，˃̶͈ ꇴ ˂̶͈）：
-    // 点「发布页」一次会连打 3~4 条（`getUrl()` 的校验段），旧实现逐条 push ⇒ 同屏挂着 3~4 张卡片。
+    /**
+     * 脚本自己弹的 toast：**逐条**弹，并且走**底部 Android 通道**（`androidToast`）——
+     * 这就是用户 2026-10-15 追问「为什么有时候在屏幕中间下方、有时候在右上角」的答案：
+     *  · 源脚本的 `java.toast` / `java.longToast`（发现页/搜索/正文/聚合搜索走 `runAction` 与 SSE）
+     *    一律落 `android-toast.ts` → `<AndroidToastHost>`（**页面底部居中、向下渐隐**，用户当初点名的 Android 形态）；
+     *  · `toast.ts` → `<ToastHost>`（右上角卡片）是**应用自己**的反馈（保存成功 / Cookie 已回传 …）。
+     * 本对话框此前把脚本 toast 混进了「应用反馈」通道 ⇒ 同一个源脚本的话在这里右上角、在发现页底部
+     * ⇒ 已按同一口径归位（脚本 toast 只走 Android 通道；应用反馈仍走右上角）。
+     *
+     * ⚠️ 不再做「一批只弹最后一条」：那会吞掉错误信息（用户明确否决，按原正常 toast 通路逐条走）。
+     */
     const said = (r.toasts ?? []).map((t) => String(t ?? '').trim()).filter(Boolean);
-    const saidLast = said.at(-1);
-    if (saidLast) toast(saidLast, 'info');
+    for (const t of said) androidToast(t);
+    // `java.upLoginData` **实时回填**（上游 `handleUpUiData`：只改 UI、不落库）。
+    // ⚠️ 必须记下来：`post()` 走完后还会 `loadPlan()` 重新拉一次 plan，而它会用服务端
+    // `loginInfo` 重写整个 `info` ⇒ 不记住这份「UI 值」就会被重载冲掉（用户实测「toast 说已填写、
+    // 重新检测后输入框又空了」）。见 `loadPlan()` 末尾的二次回填。
+    if (r.loginData) {
+      upLoginData.value = { ...(upLoginData.value ?? {}), ...r.loginData };
+      applyUpLoginData();
+    }
     // ── LoginUiV2：结果由**命令**决定（state/error/login/close），不是「跑完就成功」 ──
     if (r.uiV2) {
       if (r.close) {
@@ -779,7 +854,7 @@ defineExpose({ loadPlan });
 </script>
 
 <template>
-  <div class="lg-mask" @click.self="emit('close')">
+  <div class="lg-mask">
     <div class="lg-panel card">
       <div class="lg-head">
         <h4>登录 · {{ sourceName || sourceId }}</h4>

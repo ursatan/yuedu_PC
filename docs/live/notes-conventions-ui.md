@@ -30,6 +30,16 @@ Android 专属**不照抄**：`launcherIcon` / `welcomeStyle` / `transparentStat
 代价是这类链接点了没反应，需要在提示里写明 + 保留「本机 ↗」出口）；**能自播的页面也要并行下发 `media`**
 （`#430`：嗅探与源规则展示是并行关系，不拿「页面能自播」当不嗅探的理由）。
 
+## toast 是**两条通道**（用户 2026-10-15 追问「为什么有时在底部居中、有时在右上角」）
+
+★ 判据：**谁说的话，用谁的通道**，混着用会让同一个源脚本的话在两个位置出现。
+ · `android-toast.ts` → `<AndroidToastHost>`（**页面底部居中、深色半透明、向下渐隐**）承载
+   **源脚本的 `java.toast` / `java.longToast`**（`runAction` / SSE 聚合搜索 / **登录对话框**都归这里；
+   用户当初点名的就是 Android 形态）；
+ · `toast.ts` → `<ToastHost>`（右上角卡片）承载**应用自己的反馈**（保存成功、Cookie 已回传、切换线路…）。
+★ `java.toast` 的批到达**逐条弹**（用户 2026-10-15 口径：「按原正常 toast 通路走」——「只弹最后一条」
+会吞掉错误信息，已回滚）；`android-toast` 自带连续重复去重 + 同屏最多 3 条，足够防刷屏。
+
 ## 发现页内容区布局三态：`grid` / `list` / `wide`
 
 持久化在 `utils/discover-view-mode.ts`（`#184`）：`list` 用

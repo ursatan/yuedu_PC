@@ -1226,6 +1226,22 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     const beforeCookie = ctx.cookies?.header() ?? '';
     // toast 由 `makeRssEnv` 的 onToast 收进 ctx.toastSink（源脚本的按钮动作常只靠 toast 反馈）
     const toasts = (): string[] => (ctx.toastSink ?? []).slice();
+    /**
+     * `java.upLoginData(data)` 的收集结果 —— **脚本要求实时更新登录界面字段值**
+     * （上游 `SourceLoginJsExtensions.kt:35-37` → 对话框 `handleUpUiData`；只改 UI、不落库）。
+     * 服务端没有 UI ⇒ 随登录结果回传 `loginData`，由前端回填到表单（用户 2026-10-15 实测
+     * 18AV「🌐获取网址」：脚本写了值、界面没回填 —— 真因是 core 此前**整条 API 未实现**）。
+     */
+    const loginDataUpdate = (): Record<string, string> => {
+      const raw = String(ctx.variables.get('__upLoginData') ?? '');
+      if (!raw) return {};
+      try {
+        const o = JSON.parse(raw) as unknown;
+        return o && typeof o === 'object' && !Array.isArray(o) ? (o as Record<string, string>) : {};
+      } catch {
+        return {};
+      }
+    };
 
     // ① 只有表单、没有 loginUrl 脚本 → 「保存即完成」（表单值供规则里的 getLoginInfo() 使用）
     if (!plan.js) {
@@ -1252,11 +1268,13 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       const browserBlocked = needBrowserFromError(msg);
+      const upd = loginDataUpdate();
       return {
         ok: false,
         action: 'server',
         needBrowser: browserBlocked,
         ...(fields.length ? { fields } : {}),
+        ...(Object.keys(upd).length ? { loginData: upd } : {}),
         ...(toasts().length ? { toasts: toasts() } : {}),
         hasLoginInfo: Object.keys(existing).length > 0,
         message: withUiNote(
@@ -1283,6 +1301,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
      */
     const browserUrl = String(ctx.variables.get('__browserUrl') ?? '');
     if (browserUrl) {
+      const upd = loginDataUpdate();
       return {
         ok: false,
         action: 'browser',
@@ -1291,6 +1310,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         // `#393` 目的：'show'（startBrowser，打开给人看）⇒ 应用内浏览器；'cookie' ⇒ 本机真浏览器。
         browserKind: ctx.variables.get('__browserNeedCookie') ? 'cookie' : 'show',
         ...(fields.length ? { fields } : {}),
+        ...(Object.keys(upd).length ? { loginData: upd } : {}),
         ...(toasts().length ? { toasts: toasts() } : {}),
         hasLoginInfo: Object.keys(existing).length > 0,
         message: '登录脚本要求打开浏览器（人工登录 / 拿密钥 / 安全验证）：请在打开的页面完成后再回来',
@@ -1313,10 +1333,12 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     // 「按钮动作」= 跑通即算完成：源脚本的 button 行常常只改**源变量**，既不写 Cookie 也不写登录头，
     // 按「登录态有没有变」判会把它们永远判失败（对齐 legado 引擎的同款结论）。
     const ok = !!loginAction || headerChanged || cookie !== beforeCookie || Object.keys(afterInfo).length > 0;
+    const upd = loginDataUpdate();
     return {
       ok,
       action: 'server',
       ...(fields.length ? { fields } : {}),
+      ...(Object.keys(upd).length ? { loginData: upd } : {}),
       ...(cookie ? { cookie, count: cookie.split(';').filter((x) => x.trim()).length } : {}),
       ...(toasts().length ? { toasts: toasts() } : {}),
       hasLoginInfo: Object.keys(afterInfo).length > 0,

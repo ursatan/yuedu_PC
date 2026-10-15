@@ -592,8 +592,34 @@ function syncHttpSpec(
     }
   }
   const spec = prepareRequest(String(raw ?? ''), fallback);
+  // `#464` 坏地址**必须抛**（与上游 `Jsoup.connect` 同语义）——见 assertHttpUrl 的说明
+  assertHttpUrl(spec.url);
   // spec.headers 已含 URL 自带的 `,{headers}`（覆盖 fallback）；再叠源级默认头（最低优先级）
   return syncHttp(spec.method, spec.url, spec.body, spec.headers, defaultHeaders, extra);
+}
+
+/**
+ * `#464` **`java.head/get/post/ajax/**connect` 的地址闸门**：不是绝对 `http(s)://` 就抛。
+ *
+ * ## 为什么必须抛（用户 2026-10-15 实测 18AV「🌐获取网址」按钮完全失效）
+ * 上游这几个 API 都是 `Jsoup.connect(urlStr)`（`JsExtensions.kt:526-620`），jsoup 对
+ * **空串 / 相对地址 / 未知 scheme** 一律抛 `IllegalArgumentException("Malformed URL…")`
+ * —— 源作者正是靠它做**兜底分支**：
+ * ```js
+ * let fbyu = source.get('fbyu')+'';        // 首次运行 ⇒ ''（上游 get 也是空串）
+ * try { java.head(fbyu, headers, 6000); }  // 空地址 ⇒ 上游抛 ⇒ 进 catch
+ * catch(e) { fbyu='https://mm18vd.com'; }  // ← 默认域名在这里才被写上
+ * ```
+ * 我们此前**静默返回一个假响应**（不抛）⇒ catch 永不触发 ⇒ `fbyu` 恒空 ⇒
+ * `startBrowserAwait('')`（空地址守卫直接返回空、也不通知宿主）⇒ **窗口不弹、正文为空、
+ * 还被源脚本误报「已填写最新网址」**（用户看到的就是这个）。
+ *
+ * ⚠️ 刻意**只**卡住这几个 java API 出口，**不**动 `renderOrFetch` 的静态兜底抓取 ——
+ * 那里合法地会收 `data:` 地址（源作者的 `startBrowser('data:text/html;base64,…')` 内联更新页）。
+ */
+function assertHttpUrl(url: string): void {
+  if (/^https?:\/\//i.test(String(url ?? ''))) return;
+  throw new Error(`Malformed URL: ${String(url ?? '')}`);
 }
 
 // ---- StrResponse 兼容对象（Legado `io.legado.app.help.http.StrResponse` 的 JS 视图） ----
@@ -834,6 +860,15 @@ function makeJavaStub(
      * 服务端拿得到渲染结果，但**人工登录/验证码**必须真浏览器 —— 登录流程据此把 URL 交给前端打开。
      */
     onBrowserOpen?: (url: string, kind?: BrowserOpenKind) => void;
+    /**
+     * Legado `java.upLoginData(data)` 回调（`SourceLoginJsExtensions.kt:35-37` → 对话框 `handleUpUiData`）。
+     *
+     * 语义：**脚本要求实时更新登录界面的字段值**（如 18AV `fabuye()` 取到最新站点域名后
+     * `java.upLoginData({'网址': surl})` —— 用户要看到输入框被填上）。它不是「保存登录信息」：
+     * 上游只改 UI，落库仍要用户点 ✓（`jsHelp.md`:「文本类输入需用户主动打勾保存，或调用 java.upLoginData 更新」）。
+     * 服务端没有 UI ⇒ 交给宿主（引擎把这份 map 随登录结果回传，前端回填到表单）。
+     */
+    onUpLoginData?: (data: unknown) => void;
     /**
      * 源级默认请求头（源 `header` 规则 + 登录头 + 源 Cookie）。
      * `java.ajax/connect/post/get/getStrResponse/ajaxAll` 全部以它为基底发请求
@@ -1187,6 +1222,20 @@ function makeJavaStub(
     startBrowser: (url: unknown) => {
       hooks.onBrowserOpen?.(String(url), 'show'); // `#393` fire-and-forget「打开给人看」⇒ 应用内浏览器即可
       return ''; // Rhino 里真实返回 undefined；给 '' 更安全（有源把它当字符串拼，见 兽人小说站 return startBrowser(...)）
+    },
+    /**
+     * Legado `java.upLoginData(data: Map)`（`SourceLoginJsExtensions.kt:35-37`）——
+     * **实时更新登录界面的字段值**（不是保存）。服务端无 UI ⇒ 回调宿主随登录结果回传前端回填。
+     * ⚠️ 曾**完全未实现**：Proxy 兜底返回空函数 ⇒ 脚本写了 `java.upLoginData({'网址': …})` 是**静默空转**
+     * （用户 2026-10-15 实测 18AV「🌐获取网址」：toast 说「已填写最新网址」而输入框仍空）。
+     */
+    upLoginData: (data: unknown) => {
+      try {
+        hooks.onUpLoginData?.(data);
+      } catch {
+        /* 宿主回调不得影响脚本执行 */
+      }
+      return '';
     },
     // java.webViewGetSource(html?, url?, js?, sourceRegex)（JsExtensions.kt:261-289）：
     // Legado 用后台 WebView 打开页面并拦截**子资源**（命中 sourceRegex 的资源 URL 即返回）。
@@ -1612,6 +1661,11 @@ export interface JsEvalOptions {
   /** java.toast / java.longToast 回调（宿主收集；见 makeJavaStub 的 onToast 说明） */
   onToast?: (msg: string, long: boolean) => void;
   /**
+   * `java.upLoginData(data)` 回调（脚本要求**实时更新登录界面字段值**）。
+   * 见 `makeJavaStub` 的 `upLoginData` 说明；引擎在登录流程里把它收成一份 map 随结果回传前端。
+   */
+  onUpLoginData?: (data: unknown) => void;
+  /**
    * `#196` 源身份标签（形如 `源名(https___x.com)`）—— 给 java-bridge 的「未实现的 Java 类」
    * 这类留痕用，便于定位是哪个源触发的静默空值。不传则不显示（测试场景）。
    */
@@ -1947,6 +2001,7 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
   const java = makeJavaStub(opts.variables, {
     evalRule: opts.evalRule,
     ...(opts.onBrowserOpen ? { onBrowserOpen: opts.onBrowserOpen } : {}),
+    ...(opts.onUpLoginData ? { onUpLoginData: opts.onUpLoginData } : {}),
     ...(opts.onToast ? { onToast: opts.onToast } : {}),
     baseHeaders,
     sync,
@@ -2253,6 +2308,8 @@ function attachExtendedJavaApi(
     // Legado `head(url, headers, timeout)` 的 timeout 单位是 ms，缺省 15s
     const timeoutMs = typeof timeout === 'number' && timeout > 0 ? timeout : SYNC_HTTP_TIMEOUT_DEFAULT_MS;
     const spec = prepareRequest(String(url), { method: 'HEAD', headers: headers as Record<string, unknown> });
+    // `#464` 坏地址必须抛（上游 `Jsoup.connect` 语义）—— 18AV「获取网址」靠这个 catch 写默认域名
+    assertHttpUrl(spec.url);
     // 优先级：源级默认头（最低）< 调用方 headers < URL 自带 `,{headers}`（spec.headers，最高）
     const plain: Record<string, string> = {};
     for (const [k, v] of Object.entries({
@@ -3020,6 +3077,19 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
           } catch {
             /* 宿主回调不得影响脚本执行 */
           }
+        }
+        return '';
+      }
+      /**
+       * worker 的 `java.upLoginData(data)` 回宿主（与 L1 的 `makeJavaStub.upLoginData` 同一条回调）。
+       * 必须在这里短路：hostRpc 没有 `upLoginData` 分支，落末尾会当未实现返回 undefined（白跑一趟）。
+       */
+      if (method === 'upLoginData') {
+        const a = (args ?? {}) as { data?: unknown };
+        try {
+          opts.onUpLoginData?.(a.data);
+        } catch {
+          /* 宿主回调不得影响脚本执行 */
         }
         return '';
       }

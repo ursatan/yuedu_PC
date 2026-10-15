@@ -457,6 +457,19 @@ function makeEnv(
     console.log(`[legado-toast]${long ? '(long)' : ''} · 源 ${sourceLabel} ${text}`);
   };
   /**
+   * `java.upLoginData(data)` → 记进 `ctx.variables`，登录流程随结果回传前端回填表单。
+   * 与 `engine-rss` **同一条**语义与落点（上游 `SourceLoginJsExtensions.kt:35-37` →
+   * `SourceLoginDialog.handleUpUiData`：只实时改 UI、不落库）。
+   */
+  const onUpLoginData = (data: unknown): void => {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+      if (k && v != null) out[k] = String(v);
+    }
+    if (Object.keys(out).length) ctx.variables.set('__upLoginData', JSON.stringify(out));
+  };
+  /**
    * 源级默认请求头 —— `java.ajax/connect/post/get/getStrResponse/ajaxAll` 的基底。
    *
    * 对齐 Legado `AnalyzeUrl(url, baseUrl, source)`：请求头 = **源 `header` 规则** ⊕ **登录头**
@@ -560,6 +573,7 @@ function makeEnv(
     evalRule: evalRuleFull,
     onBrowserOpen,
     onToast,
+    onUpLoginData,
     getSourceHeaders,
     sourceLabel,
   };
@@ -591,6 +605,8 @@ function makeEnv(
       onBrowserOpen,
       // java.toast / java.longToast 收集（登录按钮的反馈通路；L1 回落路径同样生效）
       onToast,
+      // java.upLoginData —— 登录脚本要求实时更新界面字段值（随登录结果回传前端回填）
+      onUpLoginData,
       // java.ajax 等的源级默认请求头（源 header 规则 ⊕ 登录头；Cookie 由 core 补）
       getSourceHeaders,
       /**
@@ -1126,6 +1142,21 @@ function countCookies(header: string): number {
     .split(';')
     .map((s) => s.trim())
     .filter((s) => s.includes('=')).length;
+}
+
+/**
+ * `java.upLoginData(map)` 的收集结果（键 = 登录界面行 `name`）—— 随登录结果回传前端回填表单。
+ * 落点与语义见 `makeEnv` 的 `onUpLoginData`；`engine-rss` 用同一条判据（两引擎同一上游 API）。
+ */
+function loginDataUpdate(ctx: EngineContext): Record<string, string> {
+  const raw = String(ctx.variables.get('__upLoginData') ?? '');
+  if (!raw) return {};
+  try {
+    const o = JSON.parse(raw) as unknown;
+    return o && typeof o === 'object' && !Array.isArray(o) ? (o as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
 }
 
 /** 字节数组归一（图片解密返回值可能是 Array/Uint8Array/Buffer；其它类型视为无效） */
@@ -3398,6 +3429,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     //    （人工登录 / 验证码）。服务端渲染只能拿到静态结果，所以把 URL 交回前端打开。
     const browserUrl = String(ctx.variables.get('__browserUrl') ?? '');
     if (browserUrl) {
+      const upd = loginDataUpdate(ctx);
       return {
         ok: false,
         action: 'browser',
@@ -3406,6 +3438,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         // `#393` 目的：'show'（startBrowser，打开给人看）⇒ 应用内浏览器；'cookie' ⇒ 本机真浏览器。
         browserKind: ctx.variables.get('__browserNeedCookie') ? 'cookie' : 'show',
         ...(fields.length ? { fields } : {}),
+        ...(Object.keys(upd).length ? { loginData: upd } : {}),
         ...(toasts.length ? { toasts } : {}),
         message: '登录脚本要求打开浏览器（人工登录 / 安全验证）：已提供登录页地址，请在浏览器完成后再回来「重新检测」',
       };
@@ -3433,11 +3466,13 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       Object.keys(info).sort().map((k) => `${k}\u0001${info[k]}`).join('\u0002');
     const infoChanged = fpInfo(afterInfo) !== fpInfo(existing);
     const wroteLoginState = cookieChanged || headerChanged || infoChanged;
+    const upd = loginDataUpdate(ctx);
     return {
       ok,
       action: 'server',
       needBrowser: plan.needBrowser && !ok && buttonFields.length === 0 && loginAction === '',
       ...(fields.length ? { fields } : {}),
+      ...(Object.keys(upd).length ? { loginData: upd } : {}),
       ...(cookie ? { cookie, count } : {}),
       ...(Object.keys(loginHeader).length ? { loginHeader: JSON.stringify(loginHeader) } : {}),
       ...(toasts.length ? { toasts } : {}),

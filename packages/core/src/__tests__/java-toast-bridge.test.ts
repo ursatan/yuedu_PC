@@ -92,3 +92,65 @@ test('空文本 / null 不得产生 toast（源脚本常 toast 变量，可能�
   String(ev('java.toast(""); java.toast(null); java.longToast(undefined); 1;', {}));
   assert.deepEqual(seen, [], '空/未定义文本应被过滤，避免弹出空气泡');
 });
+
+/* ---------------------- `java.upLoginData`（同一类宿主回调桥） ----------------------
+ * 上游 `SourceLoginJsExtensions.kt:35-37` → 对话框 `handleUpUiData`：脚本要求**实时更新登录界面
+ * 字段值**（只改 UI、不落库）。此前 core **整条 API 未实现**（Proxy 兜底 `() => ''`）⇒ 静默空转。
+ * 用户 2026-10-15 实测 18AV「🌐获取网址」：`java.upLoginData({'网址': surl})` 之后 toast 说
+ * 「已填写最新网址」而输入框仍空 —— 就是这条断了。
+ */
+test('L1 路径：java.upLoginData 回调宿主（拿到脚本给的那份 map）', () => {
+  const seen: unknown[] = [];
+  const ev = createJsEvaluator({
+    variables: createVariableStore(),
+    onUpLoginData: (d) => {
+      seen.push(d);
+    },
+  });
+  const out = String(ev('let i={}; i["网址"]="https://new.site/"; java.upLoginData(i); 1;', {}));
+  assert.equal(out, '1');
+  assert.deepEqual(seen, [{ 网址: 'https://new.site/' }], '脚本给的 map 必须原样到宿主');
+});
+
+test('worker 路径：java.upLoginData 经同步 RPC 回宿主', async () => {
+  const pool = createWorkerSandboxPool({ size: 1 });
+  const seen: unknown[] = [];
+  const httpCalls: string[] = [];
+  const ev = createHybridJsEvaluator({
+    variables: createVariableStore(),
+    pool,
+    onUpLoginData: (d) => {
+      seen.push(d);
+    },
+    http: async (r) => {
+      httpCalls.push(r.url);
+      return { status: 200, headers: {}, body: '{}' };
+    },
+  }) as (code: string, bindings: Record<string, unknown>) => unknown | Promise<unknown>;
+  const code = ['java.ajax("https://api.test/up-login-rpc");', 'java.upLoginData({ 网址: "https://w.site/" });', '1;'].join('\n');
+  const out = String(await Promise.resolve(ev(code, {})));
+  assert.equal(out, '1');
+  assert.equal(httpCalls.length, 1, 'java.ajax 走注入的宿主 HTTP ⇒ 证明脚本确实在 worker 里跑');
+  assert.deepEqual(seen, [{ 网址: 'https://w.site/' }], 'worker 的 upLoginData 必须经 RPC 回宿主');
+});
+
+/* ---------------------- `java.head/get/...` 的坏地址闸门 ----------------------
+ * 上游 `Jsoup.connect(urlStr)`（`JsExtensions.kt:526-620`）对空串/相对地址/未知 scheme 一律抛
+ * `IllegalArgumentException`，源作者靠它做**兜底分支**（18AV `fabuye()`：head 抛了才写默认域名）。
+ * 我们此前静默返回假响应 ⇒ catch 永不触发（用户实测「点击未打开页面」）。
+ */
+test('坏地址必须抛（上游 Jsoup.connect 语义）：空串 / 相对路径 / data:', () => {
+  const ev = createJsEvaluator({ variables: createVariableStore() });
+  for (const bad of ['', 'undefined', '/relative/path', 'data:text/html,<p>x</p>']) {
+    assert.throws(
+      () => ev(`java.head(${JSON.stringify(bad)}, {}, 1000)`, {}),
+      /Malformed URL/,
+      `java.head(${JSON.stringify(bad)}) 必须抛（源脚本的 catch 兜底依赖它）`,
+    );
+    assert.throws(
+      () => ev(`java.get(${JSON.stringify(bad)}, {})`, {}),
+      /Malformed URL/,
+      `java.get(${JSON.stringify(bad)}) 必须抛`,
+    );
+  }
+});

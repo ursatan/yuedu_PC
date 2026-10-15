@@ -378,6 +378,21 @@ export function makeRssEnv(
     console.log(`[rss-toast] · 源 ${rule.sourceName}(${ctx.sourceId}) ${text}`);
   };
   /**
+   * `java.upLoginData(data)` → 记进 `ctx.variables`，登录流程再随结果回传给前端的登录表单。
+   *
+   * 上游语义（`SourceLoginJsExtensions.kt:35-37` → `handleUpUiData`）：**只实时更新登录界面字段值**，
+   * 不落库（18AV「🌐获取网址」`fabuye()` 取到最新域名后 `java.upLoginData({'网址': surl})`）。
+   * 此前 core **整条 API 未实现**（Proxy 兜底空函数）⇒ 脚本静默空转，用户看到「toast 说已填写、输入框仍空」。
+   */
+  const onUpLoginData = (data: unknown): void => {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+      if (k && v != null) out[k] = String(v);
+    }
+    if (Object.keys(out).length) ctx.variables.set('__upLoginData', JSON.stringify(out));
+  };
+  /**
    * 「脚本要求打开浏览器」记录（`java.startBrowser` / `startBrowserAwait` / `webView`）。
    *
    * ★ 为什么 RSS 侧必须有（`#387`，用户实测 ˃̶͈ ꇴ ˂̶͈）：订阅源 `loginUi` 的**按钮行**
@@ -416,6 +431,7 @@ export function makeRssEnv(
     javaExtra,
     evalRule: evalRuleFull,
     onToast,
+    onUpLoginData,
     onBrowserOpen,
     getSourceHeaders: sourceHeaders,
     sourceLabel: `${rule.sourceName || '(无名)'}(${ctx.sourceId})`,

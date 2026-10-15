@@ -107,6 +107,13 @@ function __yueduSymCrypto(transformation, key, iv) {
 
 function httpRpcSpec(raw, fallback) {
   const p = __yueduPrepareUrl(String(raw == null ? '' : raw));
+  // #464 坏地址必须抛（与宿主 L1 的 assertHttpUrl 同语义、同理由）：
+  // 上游 java.head/get/post 都是 Jsoup.connect ⇒ 空串/相对地址抛 IllegalArgumentException，
+  // 源作者靠它做兜底（18AV「获取网址」：head 抛了才写默认域名）。
+  // 注意：本注释位于模板串内，禁反引号与美元花括号。
+  if (!/^https?:\/\//i.test(String(p.url == null ? '' : p.url))) {
+    throw new Error('Malformed URL: ' + String(p.url == null ? '' : p.url));
+  }
   const r = __yueduOptionRequest(
     p.option,
     (fallback && fallback.method) || 'GET',
@@ -868,6 +875,9 @@ async function handle(msg) {
       connect: (url) => httpRpcSpec(url),
       // 上游 JsExtensions.kt:645 java.post = followRedirects(false)（#387c）
       post: (url, body, headers) => httpRpcSpec(url, { method: 'POST', body: body === undefined ? undefined : String(body), headers: headers, noRedirect: true }),
+      // java.upLoginData(data)：脚本要求实时更新登录界面字段值（Legado SourceLoginJsExtensions.kt:35-37）。
+      // 本线程无 UI，回宿主（宿主把它收成 map 随登录结果回传前端回填）——与 L1 走同一条 onUpLoginData。
+      upLoginData: (data) => rpc('upLoginData', { data: data === undefined ? null : data }),
       ajaxAll: (urls) => {
         var arr = Array.isArray(urls) ? urls : [];
         // 与 L1 同形态：同序 StrResponse 数组（Legado JsExtensions.ajaxAll :154-168）

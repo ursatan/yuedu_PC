@@ -431,6 +431,19 @@ export interface UnifiedLoginResult {
   /** loginUi 表单行（action=form 时；type=text/password 需填写，button/toggle 是动作） */
   fields?: LoginField[];
   /**
+   * `java.upLoginData(map)` 要求**实时更新登录界面字段值**（键 = 行 name）——
+   * 前端把它回填进对应的输入框（**只改 UI，不落库**，与上游 `handleUpUiData` 同义）。
+   *
+   * 上游语义：`SourceLoginJsExtensions.kt:35-37` → `SourceLoginDialog.handleUpUiData`。
+   * 实测用例（用户 2026-10-15，18AV 订阅源「🌐获取网址」）：
+   * ```js
+   * java.longToast('已填写最新网址\n'+surl);
+   * let Info={}; Info['网址'] = surl; java.upLoginData(Info);
+   * ```
+   * 此前 core 未实现该 API（Proxy 兜底空函数）⇒ 用户看到「toast 说已填写、输入框仍空」。
+   */
+  loginData?: Record<string, string>;
+  /**
    * 本次结果是否来自 **LoginUiV2**（`loginUi = {"version":2}`）。
    * v2 的 `fields` 是**每次渲染**由源脚本 `loginUi(state)` 产出的行，前端据此整表重绘。
    */

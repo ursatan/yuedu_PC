@@ -1078,6 +1078,74 @@ function showOffline() {
   startOfflineWatch();
 }
 
+/* ---- `#463②` 启动欢迎界面（splash）----
+ * 用户原话（2026-10-14）：「软件启动加载很慢，打开过程无任何显示/提示，直至打开；增加启动欢迎界面，
+ * 简要显示加载信息、进度」。
+ *
+ * ★ 为什么必须**在 `ensureServer()` 之前**就开：主窗口是 `bootstrap()` 的最后一步才 `createWindow()`，
+ *   而前面那几步（渲染桥 / **拉起 bundled server** / 托盘 / 快捷键）要好几秒 ⇒ 旧实现这段
+ *   时间**屏幕上什么都没有**（用户看到的就是「双击了，半天没反应」；离线页只在窗口建好后才顶用）。
+ *
+ * ★ 数据用 `data:` URL **内联**（不新增 assets 文件）：主进程一份，`build.files` 无需改动，
+ *   也不会因为打包漏文件而白屏（`#462` 的教训正来自打包清单）。
+ */
+let splashWin = null;
+const SPLASH_HTML =
+  'data:text/html;charset=utf-8,' +
+  encodeURIComponent(
+    `<!doctype html><html><head><meta charset="utf-8"><title>悦读 · EngineHub</title>
+<style>html,body{height:100%}body{font-family:system-ui,"Microsoft YaHei";background:#0f172a;color:#e2e8f0;
+display:flex;align-items:center;justify-content:center;margin:0;-webkit-user-select:none;user-select:none}
+.box{text-align:center;padding:0 18px}.t{font-size:15px;font-weight:600;letter-spacing:.5px}
+.bar{width:232px;height:4px;background:#334155;border-radius:2px;margin:14px auto 10px;overflow:hidden}
+.bar i{display:block;width:38%;height:100%;background:#6366f1;border-radius:2px;animation:s 1.2s infinite linear}
+@keyframes s{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
+small{color:#94a3b8;font-size:12px}</style></head>
+<body><div class="box"><div class="t">悦读 · EngineHub</div><div class="bar"><i></i></div>
+<small id="step">正在启动…</small></div>
+<script>window.__step=function(t){document.getElementById('step').textContent=t;};</script></body></html>`,
+  );
+
+/** 开 splash（自检/显式关闭时不开） */
+function createSplash() {
+  if (process.env.YUEDU_SELFCHECK || process.env.YUEDU_NO_SPLASH) return;
+  try {
+    splashWin = new BrowserWindow({
+      width: 360,
+      height: 148,
+      frame: false,
+      resizable: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      show: true,
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    });
+    splashWin.loadURL(SPLASH_HTML).catch(() => { /* 白屏也别把启动链带断 */ });
+    splashWin.once('closed', () => { splashWin = null; });
+  } catch (e) {
+    splashWin = null;
+    log('[splash] 创建失败（忽略）：', msg(e));
+  }
+}
+
+/** 更新 splash 上那行「加载信息」（窗口已关/未开 ⇒ 静默跳过） */
+function splashStep(text) {
+  try {
+    if (!splashWin || splashWin.isDestroyed()) return;
+    void splashWin.webContents
+      .executeJavaScript(`window.__step&&window.__step(${JSON.stringify(String(text))})`)
+      .catch(() => { /* ignore */ });
+  } catch {
+    /* ignore */
+  }
+}
+
+function closeSplash() {
+  const w = splashWin;
+  splashWin = null;
+  try { w?.close(); } catch { /* ignore */ }
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -1088,7 +1156,7 @@ function createWindow() {
     webPreferences: { contextIsolation: true, preload: path.join(__dirname, 'preload.js') },
   });
   mainWindow.loadURL(URL_BASE).catch(() => showOffline());
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.once('ready-to-show', () => { mainWindow.show(); closeSplash(); });
   // 加载失败（服务中途挂掉）→ 离线页轮询，服务恢复自动回到应用
   mainWindow.webContents.on('did-fail-load', (_e, code, desc, url, isMain) => {
     // ★ `#155`：file:// 离线页自身的加载失败不得再触发重载（防循环）
@@ -1448,12 +1516,19 @@ ipcMain.handle('yuedu:webview-cookies', async (_e, payload) => {
  *   未定义就属于这一类：它把整条启动链打断在开窗之前）。
  */
 async function bootstrap() {
+  // `#463②`：**先给用户一个可见的窗口**，再去做那些要几秒的启动步骤（旧实现这段全黑）
+  createSplash();
   try { loadPrefs(); } catch (e) { log('[desktop-prefs] 读取异常：', msg(e)); }
+  splashStep('正在启动渲染桥…');
   try { await startRenderBridge(); } catch (e) { log('[render-bridge] 启动异常：', msg(e)); }
+  splashStep('正在启动本地服务…');
   try { await ensureServer(); } catch (e) { log('[server] 启动异常：', msg(e)); }
+  splashStep('正在注册渲染桥…');
   try { await registerRenderer(); } catch (e) { log('[render-bridge] 注册异常：', msg(e)); }
+  splashStep('正在准备托盘与快捷键…');
   try { createTray(); } catch (e) { trayError = msg(e); log('[tray] 创建异常：', trayError); }
   try { applyShortcut(); } catch (e) { log('[shortcut] 应用异常：', msg(e)); }
+  splashStep('正在打开界面…');
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

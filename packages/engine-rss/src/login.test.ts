@@ -262,6 +262,42 @@ test('#387：登录按钮的 java.startBrowser 必须回 action=browser（此前
 });
 
 /**
+ * `#464`（用户 2026-10-15 实测 18AV「🌐获取网址」）：
+ * ```
+ * let Info={}; Info['网址'] = surl; java.upLoginData(Info);
+ * ```
+ * 脚本把新域名写进 `java.upLoginData` ⇒ 登录结果必须带 `loginData`（前端据此**回填输入框**）。
+ * 此前 core 整条 API 未实现（Proxy 兜底空函数）⇒ 静默空转 ⇒ 用户看到「toast 说已填写、输入框仍空」。
+ *
+ * 对偶（防空转）：**没调** upLoginData 的动作不得多带 `loginData`（否则前端会乱回填）。
+ */
+test('#464：java.upLoginData 的值必须随登录结果回传（前端回填登录表单）', async () => {
+  const engine = new RssEngine();
+  const rule = compileRssSource({
+    sourceUrl: 'https://a.test/feed',
+    sourceName: '订阅登录按钮',
+    loginUrl: [
+      'function login(){ return true; }',
+      // 语料 `fabuye()` 的同形：算出一个新域名 → upLoginData 填进「网址」行
+      "fabu = () => { let Info={}; Info['网址']='https://new.site/'; java.upLoginData(Info); java.longToast('已填写最新网址'); };",
+      'O = () => { java.toast("这个按钮是用来看的"); };',
+    ].join('\n'),
+    loginUi: JSON.stringify([
+      { name: '网址', type: 'text' },
+      { name: '🌐获取网址', type: 'button', action: 'fabu()' },
+      { name: '点我', type: 'button', action: 'O()' },
+    ]),
+  } as RssSourceRaw);
+  const loginReq = (a: string) => ({ action: 'login', loginAction: a }) as unknown as UnifiedRequest;
+
+  const r = await engine.login(rule, loginReq('fabu()'), makeCtx().ctx);
+  assert.deepEqual(r.loginData, { 网址: 'https://new.site/' }, `upLoginData 的值必须回传，实际：${JSON.stringify(r)}`);
+  // 对偶：同源另一个按钮不调 upLoginData ⇒ 不得多带
+  const r2 = await engine.login(rule, loginReq('O()'), makeCtx().ctx);
+  assert.equal(r2.loginData, undefined, '没调 upLoginData 的动作不得带 loginData');
+});
+
+/**
  * `#393` 用户实测追问：「登录界面打开的网页，能否像 RSS 源打开源仓库那样用**应用内浏览器**，
  * 而不是跳转 Chrome？」—— 关键在于**打开它是为了什么**：
  *
