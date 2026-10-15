@@ -144,3 +144,13 @@ Trae 本批**代码已成型、文档已写到 `#477`，但整批未提交**（�
 - **锁**：server 全量 137（1 例 `login-window` 负载抖动，隔离 1/1）· 冒烟 6/6
   （`tmp/smoke-477-track.mjs`，3227：就绪/静态/重复请求无 slow 误报/无停摆误报）。
 - bundle + web dist + 桌面 web-dist 均重建 ⇒ **需重启 3000**。
+
+### ③ `#477①` 埋点首战告捷（基线实例 3210，跑批 2 分钟内）
+```
+[stall] stall ms=5117 inflight=req POST /api/run@45s, src:…category@45s, req POST /api/run@44s,
+        src:…content@44s, req POST /api/run@40s, src:…content@40s
+[stall] recover ms=8651 / 14102（后一例 inflight 为空 ⇒ 还有未被 track 的在飞动作）
+```
+- 快照按预期点名「停摆时在飞的请求」⇒ 下一步对照 `src:` 标签的慢动作定位同步点；
+- `recover` 无 inflight 的那类 ⇒ 快照写入发生在停摆**前**、停摆期间新动作进不来，
+  或动作起点在 worker 内部（L1 `Atomics.wait` 已知设计）⇒ 待多攒几例再定罪。
