@@ -20,6 +20,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  configureOfflineDebounce,
   isServerOffline,
   onSyncStateChange,
   reportServerReachable,
@@ -43,7 +44,13 @@ const serial = { concurrency: false };
  *   —— 那样返回的是**数值副本**，回调自增的是另一个变量，断言永远读到 0。
  *   （首版就这么写的，7 条里挂 2 条，现象极像「状态机没生效」，实际是测试自己写错了。）
  */
+/**
+ * `#462` 起判据是**双条**（次数 + 持续时长）。
+ * 本文件这些用例测的是**次数**那一半 ⇒ 把时长门槛设成 0（否则要真等 30s）。
+ * 时长那一半由下方 `★ 短停摆不许翻面` 用例单独覆盖。
+ */
 function fresh(): { count: () => number; un: () => void } {
+  configureOfflineDebounce({ minSpanMs: 0 });
   resetReachabilityStreak();
   reportServerReachableNow(true);   // 先确保在线（这一步本身不计数）
   const box = { n: 0 };
@@ -89,6 +96,23 @@ test('★ 中间成功会清零计数（失败-成功-失败 不该累计成离�
     reportServerReachable(false);
     reportServerReachable(false);
     assert.equal(isServerOffline(), false, '清零后再失败 2 次仍不该离线（总共 4 次失败但分成两段）');
+  } finally { un(); }
+}, serial);
+
+test('★ `#462` 短停摆不许翻面；持续够久照样翻（时间判据那一半）', async () => {
+  const { un } = fresh(); // fresh 里把时长门槛设为 0 了，这里换成 60ms 以便真跑
+  try {
+    configureOfflineDebounce({ afterFailures: 3, minSpanMs: 60 });
+    resetReachabilityStreak();
+    reportServerReachable(true);
+    reportServerReachable(false);
+    reportServerReachable(false);
+    reportServerReachable(false); // 三次几乎同时 ⇒ 首失距今 ~0ms
+    assert.equal(isServerOffline(), false,
+      '★ 连失 3 次但首失距今不足门槛 ⇒ 仍显示在线（正对用户那批 [stall] stall ms=5xxx 的整秒级停摆）');
+    await new Promise((r) => setTimeout(r, 80));
+    reportServerReachable(false); // 已过 60ms ⇒ 判据满足
+    assert.equal(isServerOffline(), true, '持续够久后必须翻面 —— 真掉线不能因为这条时间判据而被漏掉');
   } finally { un(); }
 }, serial);
 

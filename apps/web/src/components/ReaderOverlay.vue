@@ -1455,6 +1455,23 @@ const sniffUrl = computed(() =>
     ? ''
     // `#376` 三级优先：LIVE（页内**实时**挂载，切集即变）> NAV 静态快照提取 > 章级 media
     : (liveSniff.value?.cur || navSniffMedia.value?.url || String(r.chapter?.media?.url ?? '')));
+/**
+ * `#462`（`D14` = **A**）**「播放器页」线路的写明** —— 用户 2026-10-15 拍板：保持现状 + dock 写明。
+ *
+ * 背景（真机取证，见 logs-15 §六十八 (C)）：MacCMS 类源的一集可能有两种形态 ——
+ *  · **直链**（`…/play/<token>/index.m3u8`）⇒ 整条线路都能被静态抽出，dock 能直接选集；
+ *  · **播放器页**（`…/play/<token>`，**无扩展名**）⇒ `MEDIA_EXT_RE` 判据**故意**不收它
+ *    （它不是媒体流，喂给 hls.js 必 `manifestParsingError`），于是 dock 只剩
+ *    LIVE 桥看到的**正在播放的那一条**。
+ * 用户实测两条线路因此「一条 1 条、一条 12 条」看着像 bug —— 拍板 **A**：不改判据，
+ * 但要**把这件事写明**，别让用户以为是漏抽。
+ */
+const sniffIsPlayerPage = computed(() => {
+  const u = sniffUrl.value;
+  if (!u) return false;
+  const bare = u.replace(/\?.*$/, '');
+  return !/\.(m3u8|mp4|flv|mkv|ts|webm|mov)$/i.test(bare) && !/\/m3u8|hls|\.mp4|\/video\//i.test(bare);
+});
 const sniffCollapsed = ref(false);
 let sniffTimer: ReturnType<typeof setTimeout> | null = null;
 /** 重新计 10s（展开 / 换章都调它） */
@@ -3882,6 +3899,9 @@ watch(
       <div v-if="sniffUrl" class="rd-sniff-dock" :class="{ collapsed: sniffCollapsed }" data-sniff-dock>
         <template v-if="!sniffCollapsed">
           <span class="rd-sniff-txt">🎬 检测到视频直链（网页内放不出来，如 m3u8）</span>
+          <!-- `#462`（`D14`=A）：播放器页形态的线路只列「正在播放的那一条」——写明原因，
+               否则用户会以为「这条线路只嗅到 1 集」是漏抽（换集请走页面自身的线路/选集） -->
+          <span v-if="sniffIsPlayerPage" class="rd-sniff-note" data-sniff-note title="本条是源站播放器页（不是直链本身），只能列出你正在播放的那一集；同线路其它集请在页面里的线路/选集处点">ⓘ 该线路为播放器页，仅列当前播放</span>
           <button class="btn mini primary" data-sniff-play @click="openSniffPlayer()">▶ 唤起播放器</button>
           <button class="rd-sniff-fold" title="收起" @click="collapseSniff()">›</button>
         </template>
@@ -4370,6 +4390,20 @@ watch(
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* `#462`（`D14`=A）播放器页线路的写明：次要信息，弱化但可读（不抢主文案与按钮的视线） */
+.rd-sniff-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #cfd3d8;
+  font-size: 11.5px;
+  cursor: help;
 }
 .rd-sniff-fold {
   flex: 0 0 auto;

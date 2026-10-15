@@ -3138,6 +3138,15 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
   }
   const raw = req.query.u ?? '';
   /**
+   * `#462` **把代理请求也登记进「在飞动作」**：用户实测的 stall 报告里第一条 `[stall] stall ms=5235`
+   * **没有 inflight**（因为此前只有 `/api/run` 登记）⇒ 现场缺了一半。这里用 `res.on('close')`
+   * 收尾（不改流程结构）：响应结束或客户端断开都会触发，天然幂等。
+   */
+  {
+    const endTrack = trackStart(`proxy:${String(raw).slice(0, 90)}`);
+    reply.raw.on('close', endTrack);
+  }
+  /**
    * `#441` **内联 `data:image/…` 也要能解密**（91视频：封面与正文图片的 `src` 是
    * `data:image/jpeg;base64,<AES-ECB 密文>`，站点靠自己的 JS 解密后才渲染 ⇒ 我们直接渲染
    * 就是一张裂图）。这条通道没有「上游 URL」可抓 ⇒ 就地：base64 解出字节 → 跑源声明的
@@ -3593,6 +3602,11 @@ app.post<{ Querystring: { u?: string; sid?: string; r?: string } }>('/api/proxy'
   }
   const raw = (req.query.u ?? '').trim();
   if (!/^https?:\/\//i.test(raw)) return reply.code(400).send({ error: 'BAD_URL' });
+  // `#462` 与 GET 半边同款：登记在飞（收尾用 `res.on('close')`，见 GET 半边的注释）
+  {
+    const endTrack = trackStart(`proxyPOST:${String(raw).slice(0, 84)}`);
+    reply.raw.on('close', endTrack);
+  }
   const sid = req.query.sid;
   const srcHeaders = await sourceProxyHeaders(sid);
   const headers: Record<string, string> = { 'User-Agent': PROXY_UA_MOBILE, Accept: '*/*', ...srcHeaders };
@@ -3984,6 +3998,9 @@ app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?:
     const send = (ev: EngineEvent) => {
       if (!closed) res.write(`data: ${JSON.stringify(ev)}\n\n`);
     };
+    // `#462` 聚合搜索也登记在飞（它并发跑很多源，是「卡住时到底在忙什么」的关键现场）
+    const endTrack = trackStart(`aggregate:${String(keyword).slice(0, 60)}`);
+    res.on('close', endTrack);
 
     try {
       for await (const ev of hub.aggregateSearch(keyword, { kinds, groups, limit, concurrency, sourceIds, page, signal: ac.signal })) {

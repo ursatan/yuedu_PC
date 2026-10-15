@@ -112,12 +112,39 @@ const stateListeners = new Set<() => void>();
  * ## 为什么去抖**只挡「失败」不挡「恢复」
  * 误报的代价全在「显示离线」这一侧 —— 用户看到会以为改动没存上、
  * 会去检查数据、甚至重做一遍操作。所以：
- * · 失败要**连续 {@link OFFLINE_AFTER_FAILURES} 次**才对外翻面；
+ * · 失败要**连续 3 次、且持续 ≥30s**（`#462` 加的时间判据）才对外翻面；
  * · 恢复**一次成功就立刻**翻回在线（宁可偶尔多显示一次在线）。
  */
-const OFFLINE_AFTER_FAILURES = 3;
+let offlineAfterFailures = 3;
+/**
+ * `#462` **失败还必须「持续这么久」才翻面**（与次数**双判据**）。
+ *
+ * 为什么要加时间判据（用户 2026-10-15 实测的 stall 日志）：
+ * 服务端是单进程 Node，而**本仓有若干源会在主线程做同步 HTTP**（L1 `java.ajax` 走
+ * `Atomics.wait`）⇒ 一忙就是**整秒级**心跳停摆：`[stall] stall ms=5235 / 5045 / 5256 …`
+ * （当天十余次），其中一次 `recover ms=47015`。这类停摆里心跳连失 3 次是**常态**，
+ * 只按次数判 ⇒ 侧栏「服务离线」在一天里反复闪现（用户报的「出现离线」）。
+ * 而只要循环一恢复，一次成功就立刻翻回在线 —— 属于**误报**那一侧的代价。
+ *
+ * ⇒ 判据补一条：**从第一次失败起至少已过 {@link OFFLINE_MIN_SPAN_MS}**。
+ *   短停摆（几秒）不再翻面；真掉线（请求持续打不通）照样会翻。
+ */
+let offlineMinSpanMs = 30_000;
 /** 连续失败计数（任何来源的失败都累加它 —— 心跳与业务请求共享同一个「服务端忙」事实） */
 let failStreak = 0;
+/** 本轮连续失败里**第一次**失败的时刻（0 = 当前没有失败串） */
+let failStreakStartedAt = 0;
+
+/**
+ * 覆盖「翻面判据」（**测试用**；与 `configureTraffic` / `configureNetGuard` 同一条路子）。
+ * 传 `null` 回到默认（`3` 次 + `30s`）。
+ */
+export function configureOfflineDebounce(next: { afterFailures?: number; minSpanMs?: number } | null): void {
+  offlineAfterFailures = next?.afterFailures ?? 3;
+  offlineMinSpanMs = next?.minSpanMs ?? 30_000;
+  failStreak = 0;
+  failStreakStartedAt = 0;
+}
 
 export function isServerOffline(): boolean {
   return serverOffline;
@@ -133,14 +160,18 @@ export function reportServerReachable(reachable: boolean): void {
   if (reachable) {
     // 恢复：一次成功立刻翻回（去抖只挡失败）
     failStreak = 0;
+    failStreakStartedAt = 0;
     if (serverOffline) {
       serverOffline = false;
       notifySyncChange();
     }
     return;
   }
+  const now = Date.now();
+  if (!failStreak) failStreakStartedAt = now;
   failStreak += 1;
-  if (failStreak < OFFLINE_AFTER_FAILURES) return;  // 还没到阈值 ⇒ 不翻面
+  if (failStreak < offlineAfterFailures) return;  // 还没到次数阈值 ⇒ 不翻面
+  if (now - failStreakStartedAt < offlineMinSpanMs) return; // `#462` 也没持续够久 ⇒ 不翻面
   if (serverOffline) return;                        // 已经离线了
   serverOffline = true;
   notifySyncChange();
@@ -163,6 +194,7 @@ export function reportServerReachableNow(reachable: boolean): void {
 /** 仅供测试/探针：把连续失败计数清零（不要在业务代码里用） */
 export function resetReachabilityStreak(): void {
   failStreak = 0;
+  failStreakStartedAt = 0; // `#462`：时间判据的起点也要清，否则「上一轮的起点」会把新的失败串算成持续很久
 }
 
 /** 订阅状态变化（离线标记 / 待同步标记发生变化时回调）。返回取消订阅。 */
