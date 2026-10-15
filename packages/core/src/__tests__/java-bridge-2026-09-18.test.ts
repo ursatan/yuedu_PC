@@ -182,3 +182,30 @@ test('路由守卫：桥只写在 jsLib 里（规则代码零字面量）也必�
   assert.ok(l1.length > 0, 'jsLib 含 Java 桥时必须走 L1（否则 worker 类桩缺失 → 静默失败）');
   await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
 });
+
+/**
+ * `ChaCha20-Poly1305`（2026-10-15 补，听友M 发现页分类条 0 卡片）。
+ *
+ * 真因：源脚本 `Cipher.getInstance("ChaCha20-Poly1305")` —— 变换串**没有 `/mode/padding` 段**，
+ * 旧 `parseTransformation` 的正则只认 `AES/xxx/xxx` ⇒ 直接抛「不支持的变换」⇒ 解密链断 ⇒ 列表恒空。
+ * JDK 语义：密钥 32 字节、IV 12 字节、密文 = `ct || tag(16)`（与 GCM 同形）；
+ * 密文用 node crypto 按同参数生成 —— 断言的是「解密出原文」，不是桩的自洽。
+ */
+test('ChaCha20-Poly1305：AEAD 解密链路（听友M 0 卡片真因）', async () => {
+  const ev = makeL1();
+  const key = Buffer.from('A'.repeat(32), 'utf-8');
+  assert.equal(key.length, 32, 'ChaCha20 密钥须 32 字节');
+  const iv = randomBytes(12);
+  const c = createCipheriv('chacha20-poly1305', key, iv, { authTagLength: 16 });
+  const blob = Buffer.concat([iv, c.update(Buffer.from(PLAIN, 'utf-8')), c.final(), c.getAuthTag()]).toString('base64');
+  const code = [
+    'var raw = Packages.android.util.Base64.decode(String(blob));',
+    'var key = new Packages.javax.crypto.spec.SecretKeySpec(new Packages.java.lang.String("' + key.toString('utf-8') + '").getBytes("UTF-8"), "ChaCha20-Poly1305");',
+    'var ivSpec = new Packages.javax.crypto.spec.IvParameterSpec(Packages.java.util.Arrays.copyOfRange(raw, 0, 12));',
+    'var cipher = Packages.javax.crypto.Cipher.getInstance("ChaCha20-Poly1305");',
+    'cipher.init(2, key, ivSpec);',
+    'String(new Packages.java.lang.String(cipher.doFinal(Packages.java.util.Arrays.copyOfRange(raw, 12, raw.length)), "UTF-8"));',
+  ].join('\n');
+  const out = await Promise.resolve(ev(code, { blob }));
+  assert.equal(String(out), PLAIN, `ChaCha20-Poly1305 必须还原原文：${String(out).slice(0, 60)}`);
+});

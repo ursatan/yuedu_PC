@@ -1282,10 +1282,27 @@ const IMG_CSS = {
   noCap: 'img{max-width:100% !important;height:auto;display:block;margin:8px auto}',
 } as const;
 
+/**
+ * `#468` **播放器 iframe 的高度规则**（用户 2026-10-15 实测：视频区域高度低、画面小）。
+ *
+ * 真因：源 `ruleContent` 常产出 `<iframe src="https://jx.…/m3u8/?url=…">`，**只给 `width="100%"` 不给高度**
+ * （AGE动漫 即是此形态）。浏览器对 iframe（replaced element）的缺省尺寸是 **300×150** ⇒ 宽度被源拉满、
+ * **高度恒为 150px** ⇒ 播放器页被压成一条，画面又小又带黑边。
+ * 而 {@link buildStyle} 此前只注入了 `video{…}`、**没有 iframe 规则** ⇒ 这条默认高一直生效。
+ *
+ * 定 16:9（播放器页的主流比例）+ `height:auto`（让源里写死的高度让位给比例）+ `min-height` 兜底。
+ * ⚠️ `width:100% !important` 会顺带放大文章里的小部件 iframe（如分享/统计框）—— 已权衡：
+ * 正文 iframe 里这类元素罕见，而「播放器太矮」是每篇都中的主症状。
+ */
+const IFRAME_CSS =
+  'iframe{display:block;width:100% !important;max-width:100% !important;height:auto !important;aspect-ratio:16/9;min-height:200px;margin:8px auto}' +
+  'embed,object{max-width:100% !important}';
+
 function buildStyle(capTallImages: boolean): string {
   return (
     (capTallImages ? IMG_CSS.capTall : IMG_CSS.noCap) +
     'video{max-width:100% !important;height:auto}' +
+    IFRAME_CSS +
     'body{word-wrap:break-word;margin:0;padding:8px;font-size:16px;line-height:1.7;color:#222;background:#fff}' +
     LAYER_FIX_CSS
   );

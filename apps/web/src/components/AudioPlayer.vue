@@ -49,7 +49,10 @@ const layerStyle = computed(() => ({ zIndex: a.onTop ? 1200 : 500 }));
 function dragStart(e: PointerEvent): void {
   const t = e.target as HTMLElement | null;
   // 面板/按钮/输入控件上按下时**不拖动**（否则控件点不动）
-  if (t?.closest('button, input, select, a')) return;
+  // `#470` 补 `.ap-li`（播放列表歌曲行）：div 不在旧排除表里 ⇒ pointerdown 即被
+  // `setPointerCapture` 抢走 ⇒ 后续 click 落在浮窗根元素 ⇒ 歌曲行的 @click 永远不触发
+  // （用户实测「播放列表点歌无效、不切换」）。列表容器整体排除，行内未来加控件也不怕。
+  if (t?.closest('button, input, select, a, .ap-list')) return;
   const el = wrapEl.value;
   if (!el) return;
   const r = el.getBoundingClientRect();

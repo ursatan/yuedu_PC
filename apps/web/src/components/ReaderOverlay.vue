@@ -4208,25 +4208,55 @@ watch(
    ⚠️ 一开始是给 `.se-body` 的**子元素**限宽（884/896px），但实测差了 17px：非最大化时
      `.se-body` 有 **15px 竖向滚动条占宽**（内容 882 → 正文 867），限宽子元素反而让滚动条"消失"
      变成 884。所以限制**容器**而不是它的内容 —— 滚动条仍在原位置，宽度逐像素一致。 */
-.se-mask.maxed { padding: 0; }
+/* `#468①`：最大化必须**真的铺满窗口（含底部）** —— 用户实测「面板底部没到窗口底边，
+   下层『RSS 订阅发现』列表从缝隙里透出来」。静态排查已排除竞争 padding 规则 / `Transition`
+   / `will-change` / `filter` 祖先 / `--bg-1` 半透明（详见下方 `.se-panel.maxed` 的说明），
+   本地无法复现（浏览器代理三次未能打开阅读浮层）⇒ 按「未知规则抢权 / 视口高度未定」做保守加固：
+   三件套提到 `!important` + 显式视口高。 */
+.se-mask.maxed { padding: 0 !important; height: 100vh !important; }
 /* `#222`：正文视图下去掉遮罩的**左右**内边距 —— 它是「浮层离窗口边 16px」用的，
    留着的话滚动容器就永远差 16px 到不了窗口右缘（实测 1440 窗口下容器 1406px）。
    ★ 只清左右：上下那 4vh 是为了让浮层不顶到窗口最上沿，保留。 */
 /* ★ `#230`：`#222` 曾加过 `.se-mask.rd-view { padding-left/right: 0 }`（把浮层顶到窗口边好让滚动条贴右缘），
    按用户 2026-10-03 的要求**已撤回** —— 阅读界面恢复窄卡片 + 四周留白。 */
-.se-panel.maxed { width: 100%; max-width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
+.se-panel.maxed { width: 100% !important; max-width: 100% !important; height: 100% !important; max-height: 100% !important; border-radius: 0; }
 /* ===== `#300`（用户 2026-10-06，截图划红框）：最大化滚动模式的滚动条要贴窗口右缘 =====
    用户 2026-09-28 要过「阅读区域不扩张」，但全屏看正文时**滚动条贴在 918px 正文格右缘**，
    离窗口边一大截（用户：「视觉上不好看」）⇒ 口径改为：
    · 页眉 / 页脚：`.se-panel.maxed` 已全宽，它们无 max-width ⇒ 本来就贴边（用户认可的「目前页眉页脚的做法」）；
    · 正文格 `.se-body`：**拉满容器** ⇒ 它是滚动容器，滚动条自然贴窗口右缘；
-   · **内容**：直接子元素限宽 918px 居中 ⇒ 文字排版宽度与之前逐像素一致。
+   · **文字正文**（`.rd-content`）：限宽 918px 居中 ⇒ 文字排版宽度与之前逐像素一致；
+   · **HTML 正文 / 图集 / 视频等非文字内容**：**不限宽（铺满）** —— `#468①` 用户实测：
+     装正文的 iframe 在最大化下高度被 `flex:1` 撑满（`#432` 定高自滚），若同时被 918px 限宽，
+     就成了「又窄又高的一列」（用户：「正文区域还是窄的，iframe 占据整个高度所以宽度缩小了」）。
+     ⚠️ 旧写法 `> *`（无差别限所有直接子元素）**正是这个 bug 的来源**；别再改回去。
+   ★★ **2026-10-16 更新（以本文为准）**：#468① 二次修正后**已改为「所有 `.rd-content` 统一限 918px」**
+     （见下方 `.se-body:not(.se-paged) > .rd-content` 规则）⇒ 上面这条「HTML/图集铺满」**作废**。
+     iframe 定高已由 `#432`（`.se-body.se-html` flex 链）解决，918px 限宽不再产生「又窄又高」。
    ⚠️ 3311 的旧教训（「限子元素差 17px」）场景不同：那是**非最大化**下想让滚动条留在 918 容器上；
    这里滚动条**本来就该出去**，正文视觉宽度 = 918（相对除去滚动条的内容区居中，偏左 ≈7px，可接受）。
    ⚠️ `:not(.se-paged)`：分页模式的列宽由 `.se-body` 自身量出（`pageBodyEl` === `.se-body`），
    容器一变宽列宽就变全屏宽 ⇒ 分页模式**维持窄格居中**，一字不动。 */
-.se-panel.maxed .se-body:not(.se-paged) { max-width: none; }
-.se-panel.maxed .se-body:not(.se-paged) > * { max-width: 918px; margin-left: auto; margin-right: auto; }
+/* `#468①`（2026-10-16）：正文 918px 限宽居中**与 maximized 解耦**，且**覆盖所有 `.rd-content`**。
+   · 旧写法只在 `.se-panel.maxed` 下生效 ⇒ 用户实测最大化后 `maxed` 类在其场景下丢失时限宽整条失效；
+   · HTML 正文那条嵌套 flex 链
+     （`.se-body.se-html`(flex) → `.rd-content.rd-html`(flex:1) → `.rd-html-frame` → iframe）
+     的 flex 子项默认 `min-width:auto`（最小内容宽度保护 ≈ 300px）⇒ 盒子被反向压窄。
+   ★★ 2026-10-16 **二次修正**（用户实测回执）：`.rd-content` 是**所有正文分支的公共类**，
+   `.rd-html`/`.rd-comic`/`.rd-pdf` 都是**同一个元素上的附加类**。上一版误加
+   `:not(.rd-html)` 恰好把「装 iframe 的容器」排除在外 ⇒ 用户报「最大化后 iframe 的父容器
+   `.rd-content` 也跟随最大化、宽度没限制在 918px」。现按用户**字面方案 A**：**无条件**给
+   所有 `.rd-content` 限宽 918px 居中（文字 / HTML / 图集 / PDF 统一口径）。
+   ⚠️ **`#468①` 已取代上方 `#300`（2026-10-06）「HTML/图集铺满」的旧口径** —— 别再改回 `:not(...)`。
+   ⚠️ `:not(.se-paged)`：分页模式的列宽由 `.se-body` 自身量出（`pageBodyEl` === `.se-body`），
+   容器一变宽列宽就变全屏宽 ⇒ 分页模式**维持窄格居中**，一字不动。
+   ⚠️ flex 链另补 `min-width:0`（见下方 `.rd-html` 与 `.rd-html-frame` 规则）。 */
+.se-body:not(.se-paged) > .rd-content {
+  max-width: 918px;
+  margin-left: auto;
+  margin-right: auto;
+  min-width: 0;
+}
 /* 分页模式（最大化）：维持 `#222` 之前的窄格居中（见上 —— 列宽几何不能动） */
 .se-panel.maxed .se-body.se-paged { max-width: min(918px, 100%); margin-left: auto; margin-right: auto; }
 .se-kind { font-size: 12px; color: var(--muted); }
@@ -4456,11 +4486,14 @@ watch(
  */
 .se-body.se-html { overflow: hidden; display: flex; flex-direction: column; }
 .se-panel.rd-html-view { height: 92vh; }
-.se-body.se-html > .rd-html { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.se-body.se-html .rd-html-frame { flex: 1; min-height: 0; }
+/* `#468①`：横向同样必须 `min-width:0` —— flex 子项默认 `min-width:auto`（= 最小内容宽度），
+   iframe 内不可断行内容会把弹性项顶到 ~300px 再也压不动，表现为「最大化后正文只剩窄一条」。 */
+.se-body.se-html > .rd-html { flex: 1 1 0; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.se-body.se-html .rd-html-frame { flex: 1 1 0; min-height: 0; min-width: 0; }
 .rd-html-frame {
   display: block;
   width: 100%;
+  min-width: 0;
   border: 0;
   border-radius: 8px;
   background: #fff; /* 源页面多为浅色底，深色主题下不留一圈突兀的深色边框 */

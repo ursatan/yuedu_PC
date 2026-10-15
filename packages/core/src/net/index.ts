@@ -67,10 +67,13 @@ import {
 import { recordTruncatedFetch } from './truncated-log';
 // `#372`：TLS 证书链 AIA 自动补全（缺中间证书的站点，浏览器能开、Node 默认打不开）
 import { CHAIN_INCOMPLETE_TLS_CODES, aiaAgentFor, cachedAiaAgent } from './tls-aia';
-import { parseGatekeeperCfg, parseGatekeeperGuide, solveGatekeeperPow } from './gatekeeper';
+import { parseGatekeeperCfg, parseGatekeeperGuide, solveGatekeeperPowAsync } from './gatekeeper';
 // `D11`：闸页（年满18岁声明）静默过闸 —— 判据唯一实现在 ./gate-pass（引擎出口 / java.* 出口共用）
 import { planAgeGatePass } from './gate-pass';
 import { installHardenedDispatcher, insecureTlsDispatcher } from './net-agent';
+// `#476`：同步阻塞埋点（`/api/diag` 的 `blocks` 直接点名）——PoW 求解此前**没有**埋点，
+// 是「stall 有、blocks 无」的盲区之一（2026-10-15 用户实测排查踩到）
+import { recordBlock } from '../diag/block-stats';
 /** `#439` 字符集判定/解码的唯一实现（本文件的文本分支与 `/api/proxy` 共用） */
 import { decodeText } from './charset';
 
@@ -380,11 +383,32 @@ function warnOnce(key: string, msg: string): void {
   console.warn(`[net-guard] ${msg}`);
 }
 
-/** 读响应体：**流式**读取 + 令牌桶限速 + 体积上限（替代直接 arrayBuffer()） */
-async function readBodyLimited(res: Response, maxBodyBytes: number, url: string): Promise<{ buf: Uint8Array; truncated: boolean }> {
-  const body = res.body;
-  if (!body) return { buf: new Uint8Array(0), truncated: false };
-  const reader = (body as ReadableStream<Uint8Array>).getReader();
+/**
+ * `#470c` 留痕：媒体响应体被**主动丢弃**（不按文本读，见 `fetchOnce` 里的 `#470c` 闸门）。
+ * 按 **host** 去重（一个 CDN 只报一次），否则每首歌/每个分片都会刷一行。
+ */
+function warnMediaBodySkip(url: string, ctype: string): void {
+  // ⚠️ 刻意**不用 `new URL(...)`**：本函数会被 L1 求值链间接调用，而 L1 期间 `globalThis.URL`
+  // 会被换成 Rhino 垫片（自递归抛 RangeError）——见仓库纪律「会被 eval 内调用的模块别用全局构造器」。
+  // 去重只需要 host，字符串切一下足够。
+  const host = url.replace(/^[a-z]+:\/\//i, '').split('/')[0] || url;
+  warnOnce(`media-body-skip:${host}`, `媒体响应体不按文本读取（已主动丢弃，避免拉整包撞体积护栏）：${ctype} @ ${url.slice(0, 100)}`);
+}
+
+/**
+ * 读响应体：**流式**读取 + 令牌桶限速 + 体积上限。
+ *
+ * `#470` 抽出为独立导出：`/api/proxy` 改为「先拿响应头、再按 Content-Type 分岔」——
+ * 音视频（`audio/*|video/*`，上游说了算，不再依赖 URL 扩展名）直接管道；
+ * 其余（图片/文本/HLS 清单）在**服务端**把流转回缓冲，必须走这同一份护栏
+ * （令牌桶限速 + 8/32MB 截断 + `netStats` 计数），否则代理流量就逃逸出护栏了。
+ */
+export async function readStreamLimited(
+  body: ReadableStream<Uint8Array>,
+  maxBodyBytes: number,
+  url: string,
+): Promise<{ buf: Uint8Array; truncated: boolean }> {
+  const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   let truncated = false;
@@ -435,6 +459,13 @@ async function readBodyLimited(res: Response, maxBodyBytes: number, url: string)
     off += c.length;
   }
   return { buf: out, truncated };
+}
+
+/** Response 便捷封装：无 body（204/HEAD 等）直接空缓冲，否则走 `readStreamLimited` */
+async function readBodyLimited(res: Response, maxBodyBytes: number, url: string): Promise<{ buf: Uint8Array; truncated: boolean }> {
+  const body = res.body;
+  if (!body) return { buf: new Uint8Array(0), truncated: false };
+  return readStreamLimited(body, maxBodyBytes, url);
 }
 
 /**
@@ -530,6 +561,35 @@ async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSig
       url: finalUrl,
       stream: res.body as ReadableStream<Uint8Array>,
     };
+  }
+  /**
+   * ★ `#470c` **媒体二进制一律不按文本读**（唯一闸门，2026-10-15 用户第 3 次实测后定位）。
+   *
+   * 实证：枫叶音乐盒的**章节地址本身就是** `fy-musicbox-api.mu-jie.cc/meting/?server=netease&type=url&id=…`，
+   * 它回 **302**（body 268B，`Location` 指向 CDN mp3）；而 **content 阶段的主抓取**（`fetchRuleUrl`）
+   * 默认**跟随重定向** ⇒ 把整首音频（实测 10.85MB）当**文本**拉回来 ⇒ 撞文本通道 8MB 护栏
+   * （用户可见 `[net-guard] 响应体超过上限 8MB，已截断` + `[legado] 首个被截断 URL：…/meting/…`）。
+   *
+   * `#470①` 只改了 `/api/proxy`、`#470②` 只改了 `followPlayPage`（该源不调 `startBrowser`，
+   * `__browserUrls` 为空 ⇒ **根本不在那条链路上**）——两处都没覆盖这条主抓取，所以症状复现。
+   *
+   * 判据与处置：**最终** `Content-Type` 是 `audio/*|video/*` 且**非** `mpegurl`
+   * （`audio/mpegurl`、`application/vnd.apple.mpegurl` 是 HLS **文本清单**，必须照常读）
+   * ⇒ 立刻 `cancel()` 丢掉响应体，返回**空 body + 保留 status/headers/url**。
+   * 语义安全性：媒体二进制当文本读本来就毫无用处（`java.get(meting)` 只用 `header("Location")`），
+   * 空 body 只会让「拿二进制去 JSON.parse / 选择器」这类无意义用法不再产出垃圾，且不再触发 8MB 告警。
+   */
+  if (opts.responseType !== 'arraybuffer' && res.status < 400) {
+    const finalType = String(headers['content-type'] ?? '');
+    if (/^(audio|video)\//i.test(finalType) && !/mpegurl/i.test(finalType)) {
+      try {
+        await (res.body as ReadableStream<Uint8Array> | null)?.cancel();
+      } catch {
+        /* 已断开 ⇒ 忽略 */
+      }
+      warnMediaBodySkip(finalUrl, finalType);
+      return { status: res.status, headers, body: '', url: finalUrl };
+    }
   }
   // 体积上限：`arraybuffer`（媒体/二进制）场景给足 4 倍（但要**显式** opt-in），文本类用默认
   const maxBody = opts.maxBodyBytes ?? (opts.responseType === 'arraybuffer' ? cfg.maxBodyBytes * 4 : cfg.maxBodyBytes);
@@ -646,8 +706,10 @@ async function maybeSolveGatekeeper(
     const cfg = parseGatekeeperCfg(pageText);
     if (!cfg) return fail('挑战页里解析不出求解配置（形态可能已变）');
 
-    // ② 本地解 PoW（同步 SHA-256，16bit 实测 <1s）
-    const pow = solveGatekeeperPow(cfg);
+    // ② 本地解 PoW（`#476`：**让出版** —— 旧同步紧循环会把主线程冻住数秒，见 solveGatekeeperPowAsync 注释）
+    const pow = await solveGatekeeperPowAsync(cfg);
+    // 埋点记的是**单次最长连续哈希块**（不是总耗时）⇒ 若这一条仍出现数秒，说明让出链断了
+    recordBlock('gk-pow', pow?.maxChunkMs ?? 0, `bits=${cfg.difficultyBits} attempts=${pow?.attempts ?? '-'}`);
     if (!pow) return fail(`PoW ${cfg.difficultyBits}bit 未在预算内解出`);
 
     // ③ POST verify —— ★ 必须带 same-origin 的 Origin + Referer（缺 ⇒ binding_mismatch，实测）
@@ -948,6 +1010,7 @@ export {
   parseGatekeeperCfg,
   parseGatekeeperGuide,
   solveGatekeeperPow,
+  solveGatekeeperPowAsync,
 } from './gatekeeper';
 export type { GatekeeperCfg, GatekeeperGuide, GatekeeperPow } from './gatekeeper';
 export { applySystemProxy, systemProxyState, validateProxyUrl, __resetSystemProxyForTest } from './system-proxy';
@@ -956,3 +1019,17 @@ export { planAgeGatePass, isAgeGatePage, sessionCookieOverride, applySessionCook
 export type { AgeGatePlan } from './gate-pass';
 /** `#332`：默认 dispatcher 加固（关 autoSelectFamily ⇒ 双栈环境快速回落 IPv4） */
 export { installHardenedDispatcher, hardenedDispatcher, __resetHardenedDispatcherForTest } from './net-agent';
+/** `#467`：源 header 规则求值（extractInlineJs + 求值 + 归一 + memo/防重入）唯一实现，两引擎 + /api/proxy 共用 */
+export {
+  SOURCE_HEADERS_VAR_KEY,
+  SOURCE_HEADERS_RUNNING_KEY,
+  normalizeHeaderMap,
+  parseStaticSourceHeader,
+  isScriptSourceHeader,
+  evaluateSourceHeaderRule,
+  evaluateSourceHeaderRuleAsync,
+  readSourceHeaderMemo,
+  writeSourceHeaderMemo,
+  createSourceHeaderResolver,
+} from './source-headers';
+export type { EvaluateSourceHeaderOptions, SourceHeaderResolver, SourceHeaderResolverOptions } from './source-headers';

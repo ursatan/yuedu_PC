@@ -7,7 +7,7 @@
  *   ③ 凭据走 `source.getLoginInfoMap()`（ctx.loginInfo 注入）
  *   ④ 依赖 WebView → 明确返回 needBrowser（不假装成功）
  *   ⑤ 登录页 URL → action='browser' + url
- *   ⑥ 脚本没实现 login() → 报错文案对齐 Legado（Function login not implements!!!）
+ *   ⑥ 脚本没实现 login() → `#469①`（用户拍板）改判为「已保存并关闭」：ok + 友好文案（不再抛错）
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -191,13 +191,19 @@ test('⑤ 登录页 URL：返回 action=browser + url（交给桌面端开登录
 });
 
 // ---------------------------------------------------------------- ⑥ 未实现 login()
-test('⑥ 脚本没有 login() 函数 → 报错文案对齐 Legado', async () => {
+test('⑥ 脚本没有 login() 函数 → 「保存并关闭」语义（`#469①`，用户 2026-10-15 拍板）', async () => {
   const rule = makeSrc({ loginUrl: 'function notLogin(){ return 1; }' });
   const { ctx } = makeCtx();
   const r = await new LegadoEngine().login(rule as never, { action: 'detail' }, ctx);
-  assert.equal(r.ok, false);
+  /**
+   * 语义变更（用户明确要求）：**有数据存数据、有登录就存 Cookie，然后关登录界面**。
+   * 「保存并登录」不该因为源里没写 `login()` 就抛 `Function login not implements!!!`、
+   * 把对话框卡成错误态（四季书屋实测）。⇒ 引擎把这条特定错误改判为「已保存并关闭」：
+   * `ok:true` + 友好文案（前端「无 action 的成功」分支据此关窗）。
+   */
+  assert.equal(r.ok, true);
   assert.equal(r.action, 'server');
-  assert.match(String(r.message), /Function login not implements/);
+  assert.match(String(r.message), /没有 login\(\)/);
 });
 
 // ---------------------------------------------------------------- ⑦ 未配置

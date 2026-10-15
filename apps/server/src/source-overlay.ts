@@ -19,6 +19,10 @@ import path from 'node:path';
 import type { EngineHub } from '@yuedu/facade';
 import { safeSourceId } from '@yuedu/facade';
 import type { SourceState } from '@yuedu/core';
+// `#476`：同步落盘埋点（`/api/diag` 的 `blocks` 直接点名）——本模块每次 `persist()` 都要
+// `JSON.stringify(null,1)` 出 ~6.8MB 再 `copyFileSync` + `writeFileSync`，**全同步**，
+// 是「stall 有、blocks 无」的候选盲区之一
+import { recordBlock } from '@yuedu/core';
 
 interface OverlayEntry {
   id: string;
@@ -259,6 +263,7 @@ export class SourceOverlay {
       states[id] = st;
     }
     this.states = new Map(Object.entries(states));
+    const t0 = Date.now();
     try {
       if (alive.length > CHUNK_SIZE) {
         // 分块写：**先写块、最后写主文件**（主文件是提交点 —— 崩在中间最多多一个新块，读取端按 id 去重兜住）
@@ -289,6 +294,9 @@ export class SourceOverlay {
       }
     } catch (e) {
       console.error('[yuedu] 用户源落盘失败：', e instanceof Error ? e.message : e);
+    } finally {
+      // `#476`：**全同步**的 stringify + 备份拷贝 + 写盘，单次可达数十~数百 ms。留痕供 `/api/diag` 判读。
+      recordBlock('data-persist', Date.now() - t0, `用户源 sources=${alive.length}`);
     }
   }
 }

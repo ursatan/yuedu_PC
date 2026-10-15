@@ -137,23 +137,86 @@ export function makeSpecNs(): Record<string, unknown> {
 /* ---- javax.crypto.Cipher ---- */
 interface CipherSpec {
   algo: string;
-  mode: 'cbc' | 'ecb' | 'gcm';
+  mode: 'cbc' | 'ecb' | 'gcm' | 'chacha20';
   padding: boolean;
+  /** AEAD 认证标签字节数（`ChaCha20-Poly1305` = 16）；0/缺省 = 无标签 */
+  tagLen?: number;
 }
 function parseTransformation(t: unknown): CipherSpec {
   const s = String(t ?? 'AES/CBC/PKCS5Padding');
   const m = /^(AES|DES|DESede|RSA)\/(CBC|ECB|GCM|CTR)\/(NoPadding|PKCS5Padding|ISO10126Padding)$/i.exec(s.trim());
-  if (!m) throw new Error(`Cipher.getInstance: 不支持的变换 ${s}（已实现 AES/CBC|ECB|GCM + PKCS5/NoPadding）`);
-  return {
-    algo: m[1] === 'DESede' ? 'des-ede3' : m[1]!.toLowerCase(),
-    mode: m[2]!.toLowerCase() as CipherSpec['mode'],
-    padding: !/NoPadding/i.test(m[3]!),
-  };
+  if (m) {
+    return {
+      algo: m[1] === 'DESede' ? 'des-ede3' : m[1]!.toLowerCase(),
+      mode: m[2]!.toLowerCase() as CipherSpec['mode'],
+      padding: !/NoPadding/i.test(m[3]!),
+    };
+  }
+  /**
+   * `ChaCha20-Poly1305`（JDK 11 起的 AEAD 变换；**变换串只有算法名，没有 `/mode/padding` 段**）。
+   * 实测（听友M 发现页分类条 0 卡片）：源脚本 `Cipher.getInstance("ChaCha20-Poly1305")` 此前直接抛
+   * 「不支持的变换」⇒ 整条解密链断 ⇒ 列表恒空。对齐 JDK 语义：
+   *   · 密钥 32 字节、IV 12 字节；AEAD 密文 = ciphertext || tag(16)（与 GCM 同形）；
+   *   · `ChaCha20`（无认证）也一并接受：Node 的 `chacha20` 要 16 字节 IV ⇒ 12 字节 nonce 前补 4 字节计数器。
+   */
+  const c = /^(ChaCha20-Poly1305|ChaCha20)$/i.exec(s.trim());
+  if (c) {
+    const aead = /poly1305/i.test(c[1]!);
+    return { algo: 'chacha20', mode: 'chacha20', padding: false, ...(aead ? { tagLen: 16 } : {}) };
+  }
+  throw new Error(
+    `Cipher.getInstance: 不支持的变换 ${s}（已实现 AES/CBC|ECB|GCM + PKCS5/NoPadding、ChaCha20-Poly1305）`,
+  );
 }
 function aesVariant(key: Uint8Array): string {
   const bits = key.length * 8;
   if (bits === 128 || bits === 192 || bits === 256) return `aes-${bits}`;
   throw new Error(`Cipher: AES 密钥长度须为 16/24/32 字节，实际 ${key.length}`);
+}
+
+/**
+ * `ChaCha20` / `ChaCha20-Poly1305` 的 `doFinal`。
+ * JDK AEAD 的密文形状与 GCM 相同（`ciphertext || tag`）；无认证的 `ChaCha20` 是流密码，无标签。
+ */
+function chacha20Final(
+  mode: number,
+  keyBytes: Uint8Array,
+  ivBytes: Uint8Array | undefined,
+  spec: CipherSpec,
+  data: Uint8Array,
+): Uint8Array {
+  const tagLen = spec.tagLen ?? 0;
+  const key = Buffer.from(keyBytes);
+  const iv = Buffer.from(ivBytes ?? new Uint8Array(12));
+  // Node 的 `chacha20` 要 16 字节 IV（4 字节计数器 ‖ 12 字节 nonce）；JDK 给的是 12 字节
+  const iv16 = iv.length === 16 ? iv : Buffer.concat([Buffer.alloc(4), iv]);
+  type Aead = {
+    setAuthTag: (t: Buffer) => void;
+    getAuthTag: () => Buffer;
+    update: (b: Buffer) => Buffer;
+    final: () => Buffer;
+  };
+  if (tagLen > 0) {
+    if (mode === 2) {
+      const ct = data.subarray(0, data.length - tagLen);
+      const tag = data.subarray(data.length - tagLen);
+      const d = nodeCrypto.createDecipheriv('chacha20-poly1305', key, iv, {
+        authTagLength: tagLen,
+      }) as unknown as Aead;
+      d.setAuthTag(Buffer.from(tag));
+      return asBytes(Buffer.concat([d.update(Buffer.from(ct)), d.final()]));
+    }
+    const e = nodeCrypto.createCipheriv('chacha20-poly1305', key, iv, {
+      authTagLength: tagLen,
+    }) as unknown as Aead;
+    const ct = Buffer.concat([e.update(Buffer.from(data)), e.final()]);
+    return asBytes(Buffer.concat([ct, e.getAuthTag()]));
+  }
+  const d =
+    mode === 2
+      ? nodeCrypto.createDecipheriv('chacha20', key, iv16)
+      : nodeCrypto.createCipheriv('chacha20', key, iv16);
+  return asBytes(Buffer.concat([d.update(Buffer.from(data)), d.final()]));
 }
 
 function makeCipherInstance(spec: CipherSpec): Record<string, unknown> {
@@ -175,6 +238,8 @@ function makeCipherInstance(spec: CipherSpec): Record<string, unknown> {
     },
     doFinal(input?: unknown): Uint8Array {
       const data = input == null ? new Uint8Array(0) : toJavaBytes(input);
+      // ChaCha20 分支不走 AES 密钥长度判据（32 字节才对，AES 只认 16/24/32）
+      if (spec.mode === 'chacha20') return chacha20Final(mode, keyBytes, ivBytes, spec, data);
       const variant = aesVariant(keyBytes);
       if (spec.mode === 'gcm') {
         // Java GCM：密文 = ct || tag（tag 由 GCMParameterSpec.getTLen 指定位数）
@@ -382,8 +447,12 @@ function nest(path = ''): unknown {
  *     （`Packages.cn.hutool.definitely.not.implemented()` → `Cannot read properties of undefined`）
  *     —— 与「未实现的能力一律兜底成空串」的历史语义不一致，会把「静默空」变成「硬报错」。
  * 做法：Proxy 转发真实属性（ownKeys/描述符也转发），未命中则回落到 `nest()` 并留痕。
+ *
+ * `#474b` 导出：`org` 命名空间同款（js.ts 的 `makeOrgStub` 结果必须经此包装 ——
+ * 否则 `Packages.org.test196.p1` 这类**未知子命名空间**取到 undefined 再往下点就
+ * TypeError（#196 回归锁当场抓获）。worker 模板里同语义的 nestOrg 已自带，无需引这里。
  */
-function nsProxy(obj: Record<string, unknown>, path = ''): Record<string, unknown> {
+export function nsProxy(obj: Record<string, unknown>, path = ''): Record<string, unknown> {
   return new Proxy(obj, {
     get: (t, prop: string | symbol) => {
       if (typeof prop === 'symbol') return undefined;

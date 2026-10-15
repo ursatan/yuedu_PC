@@ -84,6 +84,7 @@ import { parseRssByRule } from './parser/rss-rule';
 import { extractImageUrls } from './parser/html-text';
 import {
   buildFeedRequest, buildFeedUrl, makeRssEnv, primeJsLib, sourceHeadersFromCtx, warnOnce,
+  whenSourceHeadersPrimed,
   type FeedRequest,
 } from './env';
 import { parseRssSortUrls, rssSortScript } from './sorts';
@@ -358,6 +359,9 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         ...(bodyAsHex ? { responseType: 'arraybuffer' as const } : {}),
         headers: buildHeaders(),
       });
+    // `#463①`：发请求前等源级头的 worker 池预求值落地（脚本型 header 不再占主线程；
+    // 纯 JSON/无 header 这里是已 resolve 的微任务链，零实质开销）。
+    await whenSourceHeadersPrimed(ctx);
     const beforeCookie = ctx.cookies?.header() ?? '';
     let res = await doRequest();
     // `#344`：响应 Set-Cookie 回收进源 CookieStore —— 反爬挑战页「首访下发 cookie、带 cookie 重放」
@@ -533,6 +537,9 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       } else if (!parsed.articles.length && ctx.webRenderer && /^https?:\/\//i.test(feed.url)) {
         renderNote = '渲染层回落已尝试';
         try {
+          // `#463①`：脚本型 header 的 prime 在 worker 池异步跑；正常通路 fetchText 已 await 过，
+          // 这里再 await 一次兜住「首请求失败/短路」边界（成本 = 已落 memo 时一次微任务）
+          await whenSourceHeadersPrimed(ctx);
           const rendered = await ctx.webRenderer(feed.url, {
             ...(rule.raw.injectJs ? { js: rule.raw.injectJs } : {}),
             headers: sourceHeadersFromCtx(ctx, rule),
@@ -1035,6 +1042,8 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
    */
   private async renderArticle(ctx: EngineContext, rule: RssSourceRule, link: string): Promise<string> {
     if (!ctx.webRenderer) return '';
+    // `#463①`：等脚本型 header 的异步 prime 落地（独立 getContent / 前置请求短路的兜底）
+    await whenSourceHeadersPrimed(ctx);
     const html = await ctx.webRenderer(link, {
       ...(rule.raw.injectJs ? { js: rule.raw.injectJs } : {}),
       headers: sourceHeadersFromCtx(ctx, rule),
@@ -1267,6 +1276,27 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       await new AnalyzeRule(env).runJs(code, { result: { ...existing } });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
+      /**
+       * `#469①`：源**没有 `login()` 函数**时，core 的 `buildLoginScript` 抛
+       * `Function login not implements!!!`（与上游 Legado 一致）。但用户 2026-10-15 明确语义：
+       * **有数据存数据、有登录就存 Cookie，然后关登录界面** —— 「保存并登录」不该因为源里
+       * 没写 `login()` 就报错、把对话框卡住（四季书屋实测）。
+       * ⇒ 把这条**特定错误**当「保存并关闭」：返回 `ok` + 友好文案
+       * （前端在「无 action 的成功」分支会据此关窗，见 `SourceLoginDialog.post`）。
+       */
+      if (!loginAction && /login not implements/i.test(msg)) {
+        const upd0 = loginDataUpdate();
+        return {
+          ok: true,
+          action: 'server',
+          ...(fields.length ? { fields } : {}),
+          ...(Object.keys(upd0).length ? { loginData: upd0 } : {}),
+          ...(toasts().length ? { toasts: toasts() } : {}),
+          hasLoginInfo: Object.keys(existing).length > 0,
+          wroteLoginState: false,
+          message: withUiNote('该源没有 login() 登录脚本：已保存现有登录信息（如有）并关闭'),
+        };
+      }
       const browserBlocked = needBrowserFromError(msg);
       const upd = loginDataUpdate();
       return {

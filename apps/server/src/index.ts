@@ -62,6 +62,8 @@ import {
 import { createLayeredRenderer } from './renderer';
 // `#460` 卡死取证看门狗（独立线程量主线程心跳；用户报「卡离线 + cmd 无信息」的判据设施）
 import { startStallWatch, trackStart } from './stall-watch';
+// `#476` TTY 日志卸载：控制台写挪到 worker 线程（Windows conhost 同步写是 5s stall 真因）
+import { installOffloadedLogSink } from './log-sink';
 import { SourceOverlay } from './source-overlay';
 // `#310` 能力事实（hasSearch / hasExplore）—— 抽成纯函数以便单测（见 src/source-caps.ts）
 import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStartPage } from './source-caps';
@@ -135,8 +137,13 @@ import {
   // `#439` 响应字节的字符集判定/解码（core 唯一实现）—— `/api/proxy` 文本通路
   detectResponseCharset,
   decodeBytes,
+  // `#470` 非媒体响应在服务端转缓冲：与 core 同一份令牌桶限速 + 体积护栏 + netStats 计数
+  readStreamLimited,
   // `#457`「响应体像不像 HTML 文档」的唯一判据（文档补丁必须先过它）
   looksLikeHtmlDocument,
+  // `#467` 源 header 规则解析的唯一实现（与两引擎同一份；代理侧只走静态 JSON 形态）
+  parseStaticSourceHeader,
+  isScriptSourceHeader,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 // `#424`：`/api/proxy` 的媒体流式分支要把 undici 的 web ReadableStream 转成 Node 流管道给客户端
@@ -196,6 +203,13 @@ const PORT = Number(process.env.PORT ?? 3000);
  * 同时追写 `DATA_DIR/stall-report.log`（带「卡死前在飞的源与动作」）。
  * 关掉：`YUEDU_STALL_WATCH=0`。
  */
+/**
+ * `#476` **先装日志卸载，再装看门狗**：服务跑在可见 cmd 窗口（stdout=TTY）时，
+ * 主线程直写 conhost 会随日志刷屏/QuickEdit 拖选阻塞数秒到 71 秒（stall 报告实证）。
+ * 卸载后控制台写在专用 worker 线程，全量日志异步落 `DATA_DIR/server.log`。
+ * 非 TTY（electron/管道）自动 no-op。关闭：`YUEDU_LOG_SINK=0`。
+ */
+installOffloadedLogSink({ file: path.join(DATA_DIR, 'server.log') });
 startStallWatch({ reportFile: path.join(DATA_DIR, 'stall-report.log') });
 
 // ---------------------------------------------------------------------------
@@ -2621,7 +2635,7 @@ app.post<{ Params: { id: string }; Body: { value?: string } }>('/api/sources/:id
 });
 
 // 在线校验（复刻 Legado 书源校验：搜索→发现→详情→目录→正文）
-app.post<{ Params: { id: string }; Body: { keyword?: string; checkDomain?: boolean; checkContent?: boolean; markOnError?: boolean } }>(
+app.post<{ Params: { id: string }; Body: { keyword?: string; checkDomain?: boolean; checkContent?: boolean; markOnError?: boolean; checkDiscoveryDeep?: boolean } }>(
   '/api/sources/:id/verify',
   async (req, reply) => {
     try {
@@ -2630,6 +2644,7 @@ app.post<{ Params: { id: string }; Body: { keyword?: string; checkDomain?: boole
         checkDomain: req.body?.checkDomain,
         checkContent: req.body?.checkContent,
         markOnError: req.body?.markOnError,
+        checkDiscoveryDeep: req.body?.checkDiscoveryDeep,
       });
       if (req.body?.markOnError) persistSource(req.params.id); // 打标/清标都落盘
       return r;
@@ -2666,7 +2681,7 @@ let verifyJobSeq = 0;
 
 function enqueueVerifyJob(
   ids: string[],
-  opts: { keyword?: string; concurrency?: number; markOnError?: boolean },
+  opts: { keyword?: string; concurrency?: number; markOnError?: boolean; checkDiscoveryDeep?: boolean },
 ): VerifyJob {
   const job: VerifyJob = {
     id: `v${Date.now().toString(36)}${(verifyJobSeq++).toString(36)}`,
@@ -2711,17 +2726,17 @@ function enqueueVerifyJob(
 // `wait=0` ⇒ 异步：立即返回 jobId，用 /api/sources/verify-jobs/:id 轮询（不占 HTTP 线程）
 app.post<{
   Querystring: { wait?: string };
-  Body: { limit?: number; concurrency?: number; keyword?: string; kind?: string; markOnError?: boolean };
+  Body: { limit?: number; concurrency?: number; keyword?: string; kind?: string; markOnError?: boolean; checkDiscoveryDeep?: boolean };
 }>('/api/sources/verify-batch', async (req) => {
-  const { limit = 20, concurrency = 3, keyword, kind, markOnError } = req.body ?? {};
+  const { limit = 20, concurrency = 3, keyword, kind, markOnError, checkDiscoveryDeep } = req.body ?? {};
   const ids = hub.listSources({ kind, enabled: true })
     .slice(0, Math.min(50, Math.max(1, limit)))
     .map((s) => s.id);
   if (req.query?.wait === '0') {
-    const job = enqueueVerifyJob(ids, { keyword, concurrency, markOnError });
+    const job = enqueueVerifyJob(ids, { keyword, concurrency, markOnError, checkDiscoveryDeep });
     return { total: ids.length, jobId: job.id, async: true };
   }
-  const job = enqueueVerifyJob(ids, { keyword, concurrency, markOnError });
+  const job = enqueueVerifyJob(ids, { keyword, concurrency, markOnError, checkDiscoveryDeep });
   await verifyQueueTail;
   return { total: ids.length, jobId: job.id, results: job.results, ...(job.error ? { error: job.error } : {}) };
 });
@@ -3034,20 +3049,15 @@ async function sourceProxyHeaders(sid?: string): Promise<Record<string, string>>
   const rawHeader = (hub.sources.get(sid)?.raw as Record<string, unknown> | undefined)?.['header'];
   if (typeof rawHeader === 'string' && rawHeader.trim()) {
     const t = rawHeader.trim();
-    if (/^@js:|^<js>/.test(t)) {
+    if (isScriptSourceHeader(t)) {
       if (!warnedScriptHeader.has(sid)) {
         warnedScriptHeader.add(sid);
         console.warn(`[proxy] 源 ${sid} 的 header 是脚本型 —— 取图代理只支持静态 JSON header，本次不带源头`);
       }
     } else {
-      try {
-        const o = JSON.parse(t) as unknown;
-        if (o && typeof o === 'object' && !Array.isArray(o)) {
-          for (const [k, v] of Object.entries(o as Record<string, unknown>)) if (v != null) out[k] = String(v);
-        }
-      } catch {
-        /* 非 JSON：忽略（与引擎的宽松解析不同，取图代理宁可少带头也不要发错头） */
-      }
+      // `#467`：与两引擎同一份静态解析（core 唯一实现）；解析不出就少带头，不发错头
+      const parsed = parseStaticSourceHeader(t);
+      if (parsed) Object.assign(out, parsed);
     }
   }
   try {
@@ -3232,12 +3242,18 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
    * 为什么嗅探反而不能？」）。
    *
    * 根因：页面内 `<video>` 的地址**不经本代理**（或经 NET 桥但播放器自己按 Range 续取），
-   * 而嗅探走的 `/api/proxy` 是**一次性 arraybuffer 全量** + 32MB 体积护栏
+   * 而嗅探走的 `/api/proxy` 是**一次性 arraybuffer 全量** + 体积护栏
    * ⇒ 大 mp4 被截断（`[net-guard] 响应体超过上限 32MB，已截断`）⇒ 播不了。
-   * 修法：URL 形如媒体（按扩展名判，**不含 `.m3u8`** —— 播放列表要做 HLS 重写，必须缓冲）
-   * 时用 `responseType:'stream'`：不缓冲、直接管道回客户端，边下边播。
-   * 仍照常注入源 header（Referer/UA/Cookie）与 Range。
+   *
+   * `#470` **升级：全部 GET 先按流式拿响应头，收到头之后按上游 `Content-Type` 分岔**——
+   * 旧实现只能在**发请求前**靠 URL 扩展名猜（`isMediaUrl`），而枫叶音乐盒等源的直链
+   * （`m801.music.126.net/…/c077/4c933979b7d7aa`）**没有扩展名** ⇒ 猜不中 ⇒ 落回
+   * arraybuffer 整包（实测歌单第二首 12.4MB：整包拉完才开始播 = 用户看到的 stall；
+   * 超过护栏还会被截断）。现在**上游说了算**：`audio/*|video/*` 一律管道，
+   * 其余（图片/文本/HLS 清单）再在服务端转缓冲（见下方 `readStreamLimited`）。
    */
+  // `#424`：扩展名判媒体（**不含 `.m3u8`** —— 播放列表要做 HLS 重写，必须缓冲）。
+  // `#470` 后这只是**兜底**（上游漏给 Content-Type 的老 CDN），主判据是响应头 MIME。
   const isMediaUrl = /\.(mp4|m4v|mov|webm|mkv|flv|avi|f4v|ts|m4s|mp3|m4a|aac|flac|wav|ogg|opus|mpd)(\?|#|$)/i.test(raw);
   for (let attemptRef = 0; attemptRef < refChain.length; attemptRef++) {
     const h: Record<string, string> = { ...headers };
@@ -3250,7 +3266,8 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
       ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
       // 媒体整包/区段都可能很慢（长音频首包、大图床），区段请求给更宽的超时
       timeout: range ? 60_000 : 20_000,
-      responseType: isMediaUrl ? 'stream' : 'arraybuffer',
+      // `#470`：一律流式拿响应（头到了 core 就返回、并发槽即释放），MIME 分岔在下方
+      responseType: 'stream',
       /**
        * `#437` **`&cs=` 显式字符集**（沙箱页 `java.ajax(u,',{"charset":"gbk"}')` 走这条）。
        *
@@ -3322,6 +3339,14 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     UA_RETRY_STATUS.has(res.status) &&
     headers['User-Agent'] === PROXY_UA_MOBILE
   ) {
+    // `#470`：响应体现在是流——补发前必须**丢弃旧流**（否则上游连接被挂住不释放）
+    if (res.stream) {
+      try {
+        await res.stream.cancel();
+      } catch {
+        /* 已断开 ⇒ 忽略 */
+      }
+    }
     const h: Record<string, string> = { ...headers, 'User-Agent': PROXY_UA_DESKTOP };
     if (lastRef && /^https?:\/\//i.test(lastRef)) h['Referer'] = lastRef;
     res = await proxyHttp.request(raw, {
@@ -3329,7 +3354,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
       // `#428`：与主请求同一判据（桌面 UA 补发也要放行，否则「补发一次反而失败」）
       ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
       timeout: 20_000,
-      responseType: isMediaUrl ? 'stream' : 'arraybuffer',
+      responseType: 'stream',
       priority: 'low',
     });
   }
@@ -3344,6 +3369,14 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
      */
     const action = proxyStatusAction(res.status);
     if (action === 'gateway-502') {
+      // `#470`：流式响应的错误分支要**丢弃流**（否则上游连接挂住）
+      if (res.stream) {
+        try {
+          await res.stream.cancel();
+        } catch {
+          /* 已断开 ⇒ 忽略 */
+        }
+      }
       return reply.code(502).send({ error: `UPSTREAM_${res.status}` });
     }
     if (action === 'passthrough-4xx') {
@@ -3354,11 +3387,16 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
       if (rl) {
         reply.header('x-ratelimit-remaining', String(rl));
         const rlReset = res.headers['x-ratelimit-reset'];
-        if (rlReset) reply.header('x-ratelimit-reset', String(rlReset));
+        if (rlReset) {
+          reply.header('x-ratelimit-reset', String(rlReset));
+        }
       }
       // 上游 4xx 的正文一并回传（GitHub 会给 `{"message":"API rate limit exceeded..."}`，
-      // 比我们的信封更有诊断价值；站点脚本若读 body 也能拿到）
-      const errBody: Buffer | Uint8Array = Buffer.from((res.body as ArrayBuffer) ?? new ArrayBuffer(0));
+      // 比我们的信封更有诊断价值；站点脚本若读 body 也能拿到）。
+      // `#470`：响应体现在是流 ⇒ 错误正文从流里读（错误体都很小，护栏按文本 8MB 足够）
+      const errBody: Buffer | Uint8Array = res.stream
+        ? Buffer.from((await readStreamLimited(res.stream, netGuardConfig().maxBodyBytes, raw)).buf)
+        : Buffer.from((res.body as ArrayBuffer) ?? new ArrayBuffer(0));
       return reply
         .code(res.status)
         .header('content-type', res.headers['content-type'] ?? 'application/json; charset=utf-8')
@@ -3366,13 +3404,16 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     }
     let type = res.headers['content-type'] ?? 'application/octet-stream';
     /**
-     * `#424` **媒体：直接管道回客户端**（不缓冲、不过体积护栏 ⇒ 边下边播）。
+     * `#424`/`#470` **媒体：直接管道回客户端**（不缓冲、不过体积护栏 ⇒ 边下边播）。
      *
-     * 走到这里说明状态码已是 2xx/3xx（4xx/5xx 上面已分流）。流式分支**不做**图片解密、
-     * 魔数纠型、HLS 重写（那三件都要看整包/文本）—— 只透传状态 + 头 + 字节。
-     * `content-length`/`content-range`/`accept-ranges` 原样给播放器（206 才能续取/拖动）。
+     * 判据（`#470` 改为**响应头说了算**）：上游 `Content-Type` 是 `audio/*|video/*`，
+     * 或兜底的 URL 扩展名命中（老 CDN 不给准 MIME）。走到这里状态码已是 2xx/3xx。
+     * 流式分支**不做**图片解密、魔数纠型、HLS 重写（那三件都要看整包/文本）——
+     * 只透传状态 + 头 + 字节。`content-length`/`content-range`/`accept-ranges`
+     * 原样给播放器（206 才能续取/拖动）。
      */
-    if (isMediaUrl && res.stream) {
+    const isMediaMime = /^(audio|video)\//i.test(type);
+    if (res.stream && (isMediaUrl || isMediaMime)) {
       reply.code(res.status);
       reply.header('content-type', type);
       if (res.headers['content-length']) reply.header('content-length', res.headers['content-length']);
@@ -3381,7 +3422,23 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
       reply.header('cache-control', 'public, max-age=3600');
       return reply.send(Readable.fromWeb(res.stream as Parameters<typeof Readable.fromWeb>[0]));
     }
-    let buf: Buffer | Uint8Array = Buffer.from(res.body as ArrayBuffer);
+    /**
+     * `#470` **非媒体：服务端把流转回缓冲**（旧实现靠请求期 `responseType:'arraybuffer'`
+     * 在 core 里缓冲；现在统一流式拿头，这里补读）。护栏与旧路径**完全一致**：
+     * arraybuffer 档 = 8MB×4 = 32MB、令牌桶限速、`netStats` 计数（`readStreamLimited`）。
+     * `truncated` 从读取结果拿（流式响应的 `res.truncated` 恒 undefined）——
+     * 206 截断改写（`#420`）靠它。
+     */
+    let truncatedBody = false;
+    let buf: Buffer | Uint8Array;
+    if (res.stream) {
+      const got = await readStreamLimited(res.stream, netGuardConfig().maxBodyBytes * 4, raw);
+      truncatedBody = got.truncated;
+      buf = Buffer.from(got.buf);
+    } else {
+      buf = Buffer.from(res.body as ArrayBuffer);
+      truncatedBody = res.truncated === true;
+    }
     /**
      * `#437` **`&ty=hex`：回「原始字节的 hex 串」**（对齐 Legado `AnalyzeUrl.kt:461-463` 的 `type` 分支）。
      *
@@ -3541,7 +3598,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
        */
       reply.code(206);
       const cr = res.headers['content-range'] ?? '';
-      if (res.truncated) {
+      if (truncatedBody) {
         const len = buf.byteLength;
         /**
          * `#420` **起点不能写死 0**。

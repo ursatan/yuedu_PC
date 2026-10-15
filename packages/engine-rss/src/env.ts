@@ -40,8 +40,12 @@ import {
   makeSourceLoginStub,
   // `#331`：source.putConcurrent → 运行期改限频（上游 updateConcurrentRate 同名语义）
   updateConcurrentRate,
-  // 源 `header` 的 `@js:`/`<js>` 形态识别（与 loginUrl / loginUi 同一份唯一实现）
-  extractInlineJs,
+  // `#467`：源 header 规则求值（脚本形态 + 归一 + memo/防重入）的唯一实现（两引擎 + /api/proxy 共用）
+  createSourceHeaderResolver,
+  evaluateSourceHeaderRule,
+  parseStaticSourceHeader,
+  readSourceHeaderMemo,
+  type SourceHeaderResolver,
 } from '@yuedu/core';
 import type { RssSourceRule } from './model/rss-source';
 
@@ -120,45 +124,34 @@ export async function primeJsLib(ctx: EngineContext, rule: RssSourceRule): Promi
   );
 }
 
-/** 源级默认请求头（**纯 JSON** 形态）：RSS 源的 header 97/131 是纯 JSON。脚本形态见 `resolveSourceHeaders`。 */
+/** 源 header 留痕：channel（core 给）→ 带源身份的一行（同 key 只打一次）。 */
+function headerWarn(rule: RssSourceRule): (channel: 'shape' | 'eval' | 'static', detail: string) => void {
+  const who = `源 ${rule.sourceName}(${rule.sourceUrl})`;
+  return (channel, detail) => {
+    if (channel === 'static') {
+      warnOnce(`header:${rule.sourceUrl}`, `${who} 的 ${detail}，本引擎暂不解析（按无自定义头请求）`);
+    } else if (channel === 'shape') {
+      warnOnce(`header-shape:${rule.sourceUrl}`, `${who} 的 ${detail}（按无自定义头请求）`);
+    } else {
+      warnOnce(`header-eval:${rule.sourceUrl}`, `${who} 的 ${detail}（按无自定义头请求）`);
+    }
+  };
+}
+
+/** 源级默认请求头（**纯 JSON** 形态）：RSS 源的 header 97/131 是纯 JSON。脚本形态见 `parseHeaderRule`。 */
 export function parseSourceHeaders(rule: RssSourceRule): Record<string, string> {
   const raw = rule.header?.trim();
   if (!raw) return {};
-  try {
-    const o = JSON.parse(raw) as unknown;
-    if (o && typeof o === 'object' && !Array.isArray(o)) {
-      const out: Record<string, string> = {};
-      for (const [k, v] of Object.entries(o as Record<string, unknown>)) out[k] = String(v ?? '');
-      return out;
-    }
-  } catch {
-    /* 非 JSON（可能 @js: 型）—— 留痕后按空处理 */
-  }
+  const parsed = parseStaticSourceHeader(raw);
+  if (parsed) return parsed;
+  // 注：脚本形态（@js:/<js>）在「无 memo 的出口回落」里也会走这条留痕 —— 保持 #464 前既有口径
   warnOnce(`header:${rule.sourceUrl}`, `源 ${rule.sourceName}(${rule.sourceUrl}) 的 header 非 JSON，本引擎暂不解析（按无自定义头请求）`);
   return {};
 }
 
-/** 源级请求头在 `ctx.variables` 里的**每请求**落点（请求出口复用同一份，不重复求值） */
-const SRC_HEADERS_KEY = '__srcHeaders';
-
-/** 把一份 header map 归一成 `Record<string,string>`（丢空键/空值，与上游 GSON 解析后 `putAll` 同义） */
-function normalizeHeaderMap(o: unknown): Record<string, string> | null {
-  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(o as Record<string, unknown>)) if (k && v != null) out[k] = String(v);
-  return out;
-}
-
 /**
- * 源级请求头的**唯一解析入口**（对齐上游 `BaseSource.getHeaderMap`：
- * `extractInlineJs(header)?.let { evalJS(it) } ?: header` 再 GSON 解析）。
- *
- * ## 为什么必须有这条（用户 2026-10-15 实测 ˃̶͈ ꇴ ˂̶͈ 正文 403）
- * 该源的 `header` 是 `@js:` 型，求值结果里带 `Authorization: "Bearer " + token`
- * —— 站点**没有这个头就回 403「访问被拒绝」**（curl 对照：无 Authorization → 403、带 → 200/46KB）。
- * 本引擎此前只认纯 JSON 形态（`parseSourceHeaders`）⇒ 头被整条丢掉 ⇒ 正文 403。
- * `engine-legado` 早有这条（`engine.ts` 的 `getSourceHeaders` + `ajax-source-headers.test.ts`
- * 锁着 `@js:` 形态），RSS 侧漏了 —— 同一判据两处实现必然漂移（`#247`）的老路。
+ * 源级请求头的**解析入口**（`#467` 起判据本体在 core `evaluateSourceHeaderRule`，
+ * 对齐上游 `BaseSource.getHeaderMap`：`extractInlineJs(header)?.let { evalJS(it) } ?: header`）。
  *
  * 求值由调用方注入（`evalJs`）：引擎侧用 `jsEvalSync`（与 JS 规则段同一求值器，含 jsLib 前导），
  * 这样源里 `getUrl()` / `getKey()` / `token` 这些 **jsLib 全局**才拿得到。
@@ -167,68 +160,30 @@ export function parseHeaderRule(
   rule: RssSourceRule,
   evalJs: (code: string) => unknown,
 ): Record<string, string> {
-  const raw = rule.header?.trim();
-  if (!raw) return {};
-  const inline = extractInlineJs(raw);
-  // 非脚本形态 ⇒ 纯 JSON（保留既有留痕）
-  if (!inline) return parseSourceHeaders(rule);
-  try {
-    const v = evalJs(inline);
-    const parsed = typeof v === 'string' ? (JSON.parse(v) as unknown) : v;
-    const out = normalizeHeaderMap(parsed);
-    if (out) return out;
-    warnOnce(`header-shape:${rule.sourceUrl}`,
-      `源 ${rule.sourceName}(${rule.sourceUrl}) 的 header 脚本返回值不是对象（按无自定义头请求）`);
-  } catch (e) {
-    // header 求值失败**不阻断请求**（与上游 runCatching 同义），但必须留痕
-    warnOnce(`header-eval:${rule.sourceUrl}`,
-      `源 ${rule.sourceName}(${rule.sourceUrl}) 的 header 脚本求值失败（按无自定义头请求）：${e instanceof Error ? e.message : String(e)}`);
-  }
-  return {};
+  return evaluateSourceHeaderRule({ raw: rule.header, evalJs, warn: headerWarn(rule) });
 }
 
-/**
- * 解析并把结果记进 `ctx.variables`（**每请求一次**，各请求出口共用）。
- * 已是第二次调用 ⇒ 直接用记下的那份（不重复跑脚本，避免重复的 `java.toast` / 同步 sleep）。
- */
-export function resolveSourceHeaders(
+/** 绑到一次请求（ctx.variables）的取头器：memo + 防重入 + 同步/异步两路径（core 唯一实现）。 */
+function makeHeaderResolver(
   ctx: EngineContext,
   rule: RssSourceRule,
+  /** 同步求值器（L1，安全网）；通常延迟创建（见 makeRssEnv）。 */
   evalJs: (code: string) => unknown,
-): Record<string, string> {
-  const memo = ctx.variables.get(SRC_HEADERS_KEY);
-  if (typeof memo === 'string' && memo) {
-    try {
-      const parsed = normalizeHeaderMap(JSON.parse(memo));
-      if (parsed) return parsed;
-    } catch {
-      /* memo 坏了 → 重新解析 */
-    }
-  }
-  const out = parseHeaderRule(rule, evalJs);
-  try {
-    ctx.variables.set(SRC_HEADERS_KEY, JSON.stringify(out));
-  } catch {
-    /* 落不下就每次重算（语义不变） */
-  }
-  return out;
+): SourceHeaderResolver {
+  return createSourceHeaderResolver({
+    variables: ctx.variables,
+    getRaw: () => rule.header,
+    evalJs,
+    warn: headerWarn(rule),
+  });
 }
 
 /**
- * 请求出口用的源级头（**同步**读 memo；没有 memo 时回落纯 JSON 解析 —— 即旧行为）。
- * `fetchText` / 渲染层等出口都从这里取，保证与求值路径同一份。
+ * 请求出口用的源级头（**同步**读 memo；没有 memo 时回落纯 JSON 解析 —— **绝不跑脚本**，
+ * 否则 header 脚本里的 `java.ajax` 会在请求出口递归）。`fetchText` / 渲染层出口都从这里取。
  */
 export function sourceHeadersFromCtx(ctx: EngineContext, rule: RssSourceRule): Record<string, string> {
-  const memo = ctx.variables.get(SRC_HEADERS_KEY);
-  if (typeof memo === 'string' && memo) {
-    try {
-      const parsed = normalizeHeaderMap(JSON.parse(memo));
-      if (parsed) return parsed;
-    } catch {
-      /* fallthrough */
-    }
-  }
-  return parseSourceHeaders(rule);
+  return readSourceHeaderMemo(ctx.variables) ?? parseSourceHeaders(rule);
 }
 
 /**
@@ -303,6 +258,24 @@ export function makeRssSourceStub(
   };
 }
 
+/**
+ * `#463①` 每个在飞请求的源级头**异步预求值** promise（worker 池路径）。
+ * WeakMap ⇒ ctx 销毁即回收，无泄漏。多个 env（如 resolveSingleUrl 先建一个）按序串成链：
+ * 后一个 prime 等前一个落地（无论成败都写 memo）再读 memo —— 不会把「别人求值中」误判成重入。
+ */
+const headerPrimes = new WeakMap<EngineContext, Promise<void>>();
+
+function trackHeaderPrime(ctx: EngineContext, run: Promise<Record<string, string>>): void {
+  const prev = headerPrimes.get(ctx) ?? Promise.resolve();
+  const next = prev.then(() => run, () => run).then(() => undefined);
+  headerPrimes.set(ctx, next);
+}
+
+/** 请求出口发请求前 await：等源级头异步预求值落地（无 prime ⇒ 立即过）。 */
+export function whenSourceHeadersPrimed(ctx: EngineContext): Promise<void> {
+  return headerPrimes.get(ctx) ?? Promise.resolve();
+}
+
 // `describeRuleNode` 已移到 `@yuedu/core` 的 `selector/rule-bridge.ts`（`#313`）：
 // 它此前在本文件与 `engine-legado/engine.ts` 各写一遍（**逐字相同**的重复）。
 
@@ -321,38 +294,26 @@ export function makeRssEnv(
   rssData?: Record<string, unknown>,
 ): AnalyzeEnv {
   /**
-   * 源级请求头（源 `header` 规则 ⊕ `@js:` 求值）——**每请求只求值一次**（memo 在 `ctx.variables`，
-   * 见 `resolveSourceHeaders`），并有**防重入**：header 脚本内部若再触发取头（`java.ajax` /
-   * `this.getHeaderMap()`）先拿到空表，而不是无限递归（与 `engine-legado` 同一条纪律）。
+   * 源级请求头（源 `header` 规则 ⊕ `@js:` 求值）——memo/防重入的判据本体在 core
+   * （`createSourceHeaderResolver`，`#467`），并有两条求值路径：
+   *   · **异步 prime**（`#463①`，V6 治本）：env 建成后用 **hybrid（worker 池）**求值器跑一次，
+   *     请求出口 `await whenSourceHeadersPrimed(ctx)` 后读 memo ⇒ 主线程零脚本开销；
+   *   · **同步安全网**：同步上下文（规则脚本内 `source.getHeaderMap()`）在 prime 落地前
+   *     首次取用时，用 L1 求值器延迟求值（与 `#464` 行为一致）。
+   * 防重入：header 脚本内部若再触发取头（`java.ajax` / `this.getHeaderMap()`）⇒ 空表，
+   * 不无限递归（标志在 `ctx.variables`，worker 经 RPC 回宿主取头时也同一份）。
    *
    * 求值器**延迟创建**：它由 `syncEvalOpts` 建，而 `syncEvalOpts` 又引用本函数 ⇒ 建早了就循环。
    */
   let syncEvalLazy: ReturnType<typeof createJsEvaluator> | null = null;
-  let headersRunning = false;
-  const sourceHeaders = (): Record<string, string> => {
-    const memo = ctx.variables.get(SRC_HEADERS_KEY);
-    if (typeof memo === 'string' && memo) {
-      try {
-        const parsed = normalizeHeaderMap(JSON.parse(memo));
-        if (parsed) return parsed;
-      } catch {
-        /* memo 坏了 → 重新解析 */
-      }
-    }
-    if (headersRunning) return {};
-    headersRunning = true;
-    try {
-      return resolveSourceHeaders(ctx, rule, (code) => {
-        if (!syncEvalLazy) syncEvalLazy = createJsEvaluator(syncEvalOpts);
-        return syncEvalLazy(code, {
-          baseUrl: rule.sourceUrl,
-          ...(envRef?.sourceData ? { source: envRef.sourceData } : {}),
-        });
-      });
-    } finally {
-      headersRunning = false;
-    }
-  };
+  const headerResolver = makeHeaderResolver(ctx, rule, (code) => {
+    if (!syncEvalLazy) syncEvalLazy = createJsEvaluator(syncEvalOpts);
+    return syncEvalLazy(code, {
+      baseUrl: rule.sourceUrl,
+      ...(envRef?.sourceData ? { source: envRef.sourceData } : {}),
+    });
+  });
+  const sourceHeaders = (): Record<string, string> => headerResolver.get();
   const javaExtra: Record<string, unknown> = {
     putVariable: (k: string, v: string) => ctx.variables.set(k, v),
   };
@@ -473,12 +434,24 @@ export function makeRssEnv(
   };
   envRef = env;
   /**
-   * ★ **请求出口在规则求值之前就要用源级头**（`fetchText` 发请求、渲染层回落），
-   * 所以这里先解析一次并落进 `ctx.variables` —— 等第一次规则求值再触发就晚了
-   * （旧行为：`header` 是 `@js:` 的源**永远**不带自定义头 ⇒ 正文 403）。
-   * 纯 JSON 形态这里只是一次 `JSON.parse`，零额外开销。
+   * ★ **请求出口在规则求值之前就要用源级头**（`fetchText` 发请求、渲染层回落）。
+   *
+   * `#463①`（V6 看门狗治本）：这里改为**异步预求值** —— 用 hybrid 求值器（worker 池）
+   * 跑 header 脚本并落 memo，`fetchText` 发请求前 `await whenSourceHeadersPrimed(ctx)`。
+   * 旧实现是在**主线程同步**跑这条脚本（L1）：header 脚本里的 `java.ajax` 是同步语义，
+   * 看门狗实测过 47s 的主线程阻塞（`recover ms=47015`，在飞全是 category）⇒ 整条 UI 停摆。
+   * 纯 JSON/空头形态在 core prime 里只落一个 memo 微任务，零实质开销；
+   * worker 池不可用时 hybrid 自动回落 L1（语义与 `#464` 一致，只是换成异步时机）。
    */
-  sourceHeaders();
+  trackHeaderPrime(
+    ctx,
+    headerResolver.prime((code) =>
+      env.jsEval(code, {
+        baseUrl: rule.sourceUrl,
+        ...(env.sourceData ? { source: env.sourceData } : {}),
+      }),
+    ),
+  );
   return env;
 }
 

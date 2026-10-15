@@ -227,8 +227,15 @@ let winPoll: ReturnType<typeof setInterval> | null = null;
 
 const isAbsUrl = (s: string): boolean => /^https?:\/\//i.test(String(s ?? '').trim());
 
-async function loadPlan(): Promise<void> {
-  loading.value = true;
+async function loadPlan(opts: { silent?: boolean } = {}): Promise<void> {
+  /**
+   * `#469②`（用户实测「点按钮，登录界面都会关闭一下再打开」）：模板里 `v-if="loading"` 的
+   * 「读取登录方案…」与 `v-else` 的**整个登录体**（状态标签 + 全部 loginUi 行）是互斥的，
+   * 所以每次重载只要把 `loading=true`，界面就会整体变成一行提示、再变回来 —— 视觉上就是
+   * 「关一下又开一下」。动作完成后的**重载**（见下方 `void loadPlan({ silent: true })`）
+   * 走 `silent`：不切 loading，直接在原地把新 plan / 新行贴上去（无闪断）。
+   */
+  if (!opts.silent) loading.value = true;
   try {
     const r = (await (await fetch(`/api/sources/${props.sourceId}/login`)).json()) as Plan;
     plan.value = r;
@@ -805,12 +812,17 @@ async function post(body: Record<string, unknown>): Promise<void> {
       const onlySourceVars = !!String(body['action'] ?? '').trim() && !wrote;
       msg.value = onlySourceVars
         ? (said.at(-1) ?? '按钮动作已执行')
-        : `✅ 登录成功${r.count ? `（Cookie ${r.count} 条）` : ''}`;
+        : /**
+           * `#469①`：无 `action`（=「保存并登录」）且本次**没有真的写登录态**时，引擎可能带回
+           * 明确文案（如「该源没有 login() 登录脚本：已保存现有登录信息（如有）并关闭」）——
+           * 这时不要套用「✅ 登录成功」误导用户（那只有真登进去才该说）。
+           */
+          (r.message && !wrote ? r.message : `✅ 登录成功${r.count ? `（Cookie ${r.count} 条）` : ''}`);
       // 有脚本 toast 时不再重复弹结论（避免「已切换分流」+「✅ 登录成功」两条并存造成误解）
       if (!said.length) toast(msg.value, 'ok');
       // 只改源变量的按钮动作：宿主（发现页）据此重算分类 —— 用户「返回」即见新线路的分类
       emit('changed');
-      void loadPlan();
+      void loadPlan({ silent: true }); // `#469②`：原地重贴新 plan（不切 loading ⇒ 不再「关一下又开一下」）
       /**
        * ★ **「✓ 保存并登录」成功即关窗**（对齐上游 `SourceLoginDialog.kt:832-862` 的 `login()`）：
        * ```
@@ -996,7 +1008,7 @@ defineExpose({ loadPlan });
           </button>
           <span v-else class="tag">该源用「登录UI v2」：请按上面的按钮/开关操作</span>
           <button v-if="lastUrl" class="btn sm" @click="openPage(lastUrl)">登录页在登录窗口打开 ↗</button>
-          <button class="btn sm" :disabled="busy" @click="loadPlan">重新检测</button>
+          <button class="btn sm" :disabled="busy" @click="loadPlan()">重新检测</button>
           <button class="btn sm" :disabled="busy" @click="clearLogin">清除登录</button>
         </div>
 

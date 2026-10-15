@@ -15,7 +15,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, needsJavaBridgeL1, setJavaBridgeSourceLabel } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
+import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, needsJavaBridgeL1, setJavaBridgeSourceLabel, nsProxy } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
 // #160：缺省同步 HTTP 改为 worker 版（不依赖子进程），curl 保留为兜底。见 net/sync-fetch-worker.ts
 import { defaultSyncFetch } from '../net/sync-fetch-worker';
 import { recordTruncatedFetch } from '../net/truncated-log';
@@ -196,6 +196,19 @@ function makeOrgStub(dom: JsoupDom): Record<string, unknown> {
 }
 function defAll(o: Record<string, unknown>): void {
   Object.defineProperty(o, 'size', { value: () => 1 });
+}
+
+/**
+ * `#474`：把 `org` 补进 `Packages` 命名空间（源里 `Packages.org.jsoup.Jsoup.parse(html)` 的写法）。
+ *
+ * 与裸全局 `org` 共用**同一个** `orgNs`（**不写第二份实现**，`#467`/`#313` 的教训）；
+ * 其余键原样透传给 `makeJavaPackages()`（它的 Proxy 负责对未知包留痕兜底）。
+ * worker 侧同款见 `sandbox/worker-pool.ts` 的 `orgNs` + `Packages` proxy。
+ */
+function withOrgPackage(pkgs: Record<string, unknown>, orgNs: Record<string, unknown>): Record<string, unknown> {
+  return new Proxy(pkgs, {
+    get: (t, prop: string | symbol) => (prop === 'org' ? orgNs : (t as Record<string, unknown>)[prop as string]),
+  });
 }
 
 /**
@@ -2027,6 +2040,14 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
   if (opts.lib) scanDecls(opts.lib, libFns, libVarsTmp);
   const l1Eval = (code: string, bindings: Record<string, unknown>): unknown => {
     ctxHolder.value = bindings?.['$'];
+    /**
+     * `#474`：本次求值的 `org.jsoup` 桥实例（**与下面 `org` / `Packages.org` 共用同一份**）。
+     * 源脚本两种写法都有：裸全局 `org.jsoup.Jsoup.parse(...)` 与 `Packages.org.jsoup.Jsoup.parse(...)`；
+     * `makeJavaPackages()` 的 `Packages` 只挂了 java/javax/android/io/cn ⇒ 后者落 nest() 空桩
+     * （爱丽丝书屋 `doc.selectFirst is not a function` ⇒ 目录 0 章）。worker 同款见
+     * `sandbox/worker-pool.ts` 的 `orgNs`。
+     */
+    const orgNs = nsProxy(makeOrgStub(new JsoupDom()), 'org');
     const full: Record<string, unknown> = {
       ...thisScope, // this.M / this.get / this.put / this.setHeaders / this.encode
       java,
@@ -2045,14 +2066,14 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       page: undefined,
       key: undefined,
       // Rhino Java 桥桩：源脚本可能引用 Packages.xxx
-      Packages: javaPackages, // Rhino Java 类桥（#77：String.getBytes/javax.crypto/Arrays/Thread…）
+      Packages: withOrgPackage(javaPackages, orgNs), // Rhino Java 类桥（#77：String.getBytes/javax.crypto/Arrays/Thread…）
       JavaImporter: javaImporterCtor, // with(importer){ 裸类名 } 语义（七猫官方/茄子/星空）
       // URL(...) 函数式调用 shim（Rhino 允许无 new 调用构造器；返回真 URL 实例，instanceof 仍成立）
       URL: Object.assign(function (u: unknown) { return new URL(String(u)); }, { prototype: URL.prototype }),
       // Rhino 默认全局可见的 Java 顶层包名（源脚本直接写 org.jsoup.xxx / com.xxx 等）
       // org 单独给 jsoup 桥（org.jsoup.Jsoup.parse 是 Legado 源 exploreUrl 高频用法）。
       // `#333`：每次求值新建一份 JsoupDom（活节点表随本次求值回收，不跨请求驻留）。
-      org: makeOrgStub(new JsoupDom()),
+      org: orgNs,
       com: javaPkgStub,
       net: javaPkgStub,
       javax: javaPkgStub,

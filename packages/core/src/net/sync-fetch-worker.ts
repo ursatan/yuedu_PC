@@ -30,6 +30,8 @@
 import { Worker } from 'node:worker_threads';
 import type { SyncHttpRequest, SyncHttpResponse } from '../selector/js';
 import { curlSyncFetch } from '../selector/js';
+// `#476`：`Atomics.wait` 主线程同步阻塞的埋点（见本文件 wait 处注释）
+import { recordBlock } from '../diag/block-stats';
 
 /** SAB 布局：`[0..255]` 元数据 · `[4096..+64K)` 头部 JSON · 其后为响应体 */
 const META_BYTES = 256;
@@ -186,7 +188,12 @@ export function workerSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
     ...(req.noRedirect ? { noRedirect: true } : {}),
   });
   // 等 worker 发布结果（+5s 余量：worker 内自己有 timeoutMs 的 abort，正常不会先到）
+  // `#476` 埋点：这条 `Atomics.wait` 是**主线程同步阻塞**、时长 = 该 HTTP 请求的时长
+  // （最长 `timeoutMs + 5s`，即十几秒）——此前**没有埋点**，是「有 stall、没 blocks」的盲区。
+  // 记 kind `sync-http`（与 curl 路径的 `curl` 区分：那条是子进程、这条是主线程 wait）。
+  const waitT0 = Date.now();
   const wait = Atomics.wait(s.meta, M_FLAG, 0, Math.max(1000, req.timeoutMs) + 5000);
+  recordBlock('sync-http', Date.now() - waitT0, `${req.method} ${req.url.slice(0, 90)}`);
   if (wait === 'timed-out' || Atomics.load(s.meta, M_FLAG) !== 1) {
     cleanup(); // 作废，避免读到上一次的数据
     if (process.env.YUEDU_DEBUG_SYNCFETCH) {

@@ -44,6 +44,13 @@ interface CtxOpts {
   playHtml?: string;
   /** 命中统计，用于断言「不该跟随时不发请求」 */
   hits?: string[];
+  /**
+   * `#470②` 探测响应表（按 URL）——**仅当请求带 `responseType:'stream'`** 时生效，
+   * 用来复刻「候选无扩展名」时的两种真实形态：3xx + `Location` 是媒体、或自身 `audio/*`。
+   */
+  probeResponses?: Record<string, { status: number; headers: Record<string, string> }>;
+  /** 被 `cancel()` 掉的探测 URL —— 断言「探测不缓冲响应体」（`#470②` 的核心约束） */
+  cancelled?: string[];
 }
 
 function makeCtx(opts: CtxOpts = {}): EngineContext {
@@ -54,8 +61,23 @@ function makeCtx(opts: CtxOpts = {}): EngineContext {
     sourceId: 'test',
     signal: new AbortController().signal,
     http: {
-      async request(url: string): Promise<HttpResponse> {
+      async request(url: string, reqOpts?: { responseType?: string }): Promise<HttpResponse> {
         opts.hits?.push(url);
+        // `#470②` 探测：只给头 + 一个可 cancel 的流（**绝不带 body**）
+        const spec = opts.probeResponses?.[url];
+        if (spec && reqOpts?.responseType === 'stream') {
+          return {
+            status: spec.status,
+            headers: spec.headers,
+            body: '',
+            url,
+            stream: {
+              async cancel() {
+                opts.cancelled?.push(url);
+              },
+            },
+          } as unknown as HttpResponse;
+        }
         const body = /\/(chapter|play)\//.test(url) && url.includes('/play/') ? (opts.playHtml ?? PLAY_HTML) : CHAPTER_HTML;
         return { status: 200, headers: { 'content-type': 'text/html' }, body, url };
       },
@@ -188,4 +210,77 @@ test('`#374` 直链候选优先于「当页面抓」：直链在前时命中即�
   );
   assert.equal(r.media?.url, 'https://cdn.test/real/index.mp4');
   assert.equal(hits.filter((u) => u.includes('/play/')).length, 0, '直链命中后不得再抓后续播放页候选');
+});
+
+/**
+ * `#470②`（2026-10-15，用户实测枫叶音乐盒）：**无扩展名候选先轻探测**。
+ *
+ * 缺陷形态：`meting/?server=netease&type=url&id=…` 这类地址**没有媒体扩展名**，旧逻辑把它
+ * 当「播放页」用 `fetchRuleUrl` 整包抓 ⇒ 跟随 302 把 **10.85MB 音频**当文本拉回来
+ * ⇒ 撞文本通道 8MB 护栏（用户可见 `[net-guard] 响应体超过上限 8MB，已截断` +
+ * `[legado] … 首个被截断 URL：…/meting/…`）。实测 `meting` 302 只 268B，
+ * `redirect:follow` 后才 200 / `audio/mpeg` / 10.85MB。
+ * 修法：探测用 `redirect:'manual'` + `responseType:'stream'`（core 在 `readBodyLimited`
+ * 之前早退）⇒ **只看头、一个字节都不缓冲**，命中即直取媒体、不再整包抓。
+ */
+test('`#470②` 无扩展名候选 302 → `Location` 是媒体：直取且**不缓冲**（不抓整包）', async () => {
+  const hits: string[] = [];
+  const cancelled: string[] = [];
+  const meting = 'https://api.test/meting/?server=netease&type=url&id=29722351';
+  const cdn = 'https://cdn.test/a/b/da77d1d623bb.mp3';
+  const r = await runRule(
+    makeRule(),
+    makeCtx({
+      browserUrls: [meting],
+      hits,
+      cancelled,
+      probeResponses: { [meting]: { status: 302, headers: { location: cdn } } },
+    }),
+  );
+  assert.equal(r.media?.url, cdn, '302 的 Location 是媒体直链 ⇒ 必须直取');
+  assert.ok(cancelled.includes(meting), '探测必须 cancel 响应流（证明不缓冲响应体）');
+  assert.equal(hits.filter((u) => u === cdn).length, 0, '不得再抓媒体直链本身（那会拉整包 ⇒ 8MB 截断）');
+  assert.equal(hits.filter((u) => u === meting).length, 1, '候选只探测一次，不该再走整包抓取');
+});
+
+test('`#470②` 无扩展名候选自身是 `audio/*`：直取（无扩展名 CDN 直链形态）', async () => {
+  const cdn = 'https://m801.music.126.net/20261015/jdymusic/obj/wo3DlMOGwrbDjj7DisKw/60929864023';
+  const r = await runRule(
+    makeRule(),
+    makeCtx({
+      browserUrls: [cdn],
+      probeResponses: { [cdn]: { status: 200, headers: { 'content-type': 'audio/mpeg' } } },
+    }),
+  );
+  assert.equal(r.media?.url, cdn);
+});
+
+test('`#470②` 302 → 非媒体（HTML 页）时**回落**原路径，不误判为直链', async () => {
+  const hits: string[] = [];
+  const cand = 'https://api.test/redirect-page';
+  const r = await runRule(
+    makeRule(),
+    makeCtx({
+      browserUrls: [cand],
+      hits,
+      probeResponses: { [cand]: { status: 302, headers: { location: 'https://site.test/real-page.html' } } },
+    }),
+  );
+  assert.equal(r.media?.url, undefined, '302 目标是 HTML 页 ⇒ 不得直取');
+  assert.equal(hits.filter((u) => u === cand).length, 2, '探测 1 次 + 回落原路径 1 次（原行为不变）');
+});
+
+test('`#470②` HLS 清单（`audio/mpegurl`）**不**被探测直取（否则 m3u8 文本规则会被跳过）', async () => {
+  const hits: string[] = [];
+  const cand = 'https://api.test/playlist/m3u';
+  const r = await runRule(
+    makeRule(),
+    makeCtx({
+      browserUrls: [cand],
+      hits,
+      probeResponses: { [cand]: { status: 200, headers: { 'content-type': 'audio/mpegurl' } } },
+    }),
+  );
+  assert.equal(r.media?.url, undefined, 'mpegurl 是播放列表文本 ⇒ 必须留给原路径抓正文');
+  assert.equal(hits.filter((u) => u === cand).length, 2, '探测 1 次 + 原路径 1 次');
 });

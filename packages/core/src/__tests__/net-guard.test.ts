@@ -226,3 +226,46 @@ test('⑨ netEnvFacts：暴露"有代理 env 但 Node 的 fetch 不读它"的易
   assert.equal(none.proxyMismatch, false);
   assert.deepEqual(none.proxyEnv, {});
 });
+
+/**
+ * ★ `#470c`（2026-10-15 用户第 3 次实测）：**媒体二进制不按文本读**。
+ *
+ * 实证：枫叶音乐盒的章节地址 = `…/meting/?server=netease&type=url&id=…`，回 **302** 指向 CDN mp3；
+ * content 阶段的主抓取默认跟随重定向 ⇒ 整首音频（10.85MB）当**文本**拉 ⇒ 撞文本通道 8MB 护栏
+ * （`[net-guard] 响应体超过上限 8MB，已截断`）。`#470①`（代理）与 `#470②`（followPlayPage）
+ * 都不在这条链路上 ⇒ 症状复现。本闸门放在 `fetchOnce`：**最终** `Content-Type` 是
+ * `audio/*|video/*` 且非 `mpegurl` ⇒ 主动丢弃响应体（返回空 body，保留 status/headers/url）。
+ */
+test('`#470c` 媒体响应体不按文本读：返回空 body 且不触发截断告警', async () => {
+  const media = createServer((_req, res) => {
+    // 30MB 音频（远超文本通道 8MB 上限）：旧实现必然截断 + 告警
+    res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': String(30 * 1024 * 1024) });
+    res.end(Buffer.alloc(30 * 1024 * 1024, 0x00));
+  });
+  await new Promise<void>((r) => media.listen(0, '127.0.0.1', r));
+  const port = (media.address() as { port: number }).port;
+  try {
+    const c = createHttpClient();
+    const res = await c.request(`http://127.0.0.1:${port}/song`, {});
+    assert.equal(res.body, '', '音频体必须被主动丢弃（空 body）');
+    assert.equal(res.truncated, undefined, '不得走 8MB 截断通道（那正是用户看到的告警）');
+    assert.equal(res.headers['content-type'], 'audio/mpeg', 'headers 必须保留（脚本靠它判类型）');
+    assert.equal(res.status, 200);
+
+    // 对偶①：HLS **文本清单**必须照常读回（`mpegurl` 是文本，不能当媒体二进制丢掉）
+    const hls = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+      res.end('#EXTM3U\n#EXTINF:5,\nseg0.ts\n');
+    });
+    await new Promise<void>((r) => hls.listen(0, '127.0.0.1', r));
+    const hp = (hls.address() as { port: number }).port;
+    try {
+      const r2 = await c.request(`http://127.0.0.1:${hp}/index.m3u8`, {});
+      assert.ok(String(r2.body).includes('#EXTM3U'), `m3u8 清单必须照常返回文本（实得 ${JSON.stringify(r2.body)}）`);
+    } finally {
+      hls.close();
+    }
+  } finally {
+    media.close();
+  }
+});

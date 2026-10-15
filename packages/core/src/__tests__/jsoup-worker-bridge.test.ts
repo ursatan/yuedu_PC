@@ -185,6 +185,43 @@ test('#333 jsoup Elements.remove()：回写 doc，两条路径后续 html()/sele
   await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
 });
 
+// ---------------------------------------------------------------------------
+// `#474` 回归锁：`Packages.org.jsoup.Jsoup.parse`（与裸全局 `org` 同一份桥）
+//
+// 真因（爱丽丝书屋目录 0 章）：源脚本写 `Packages.org.jsoup.Jsoup.parse(html)` ——
+//   L1 的 `Packages`（makeJavaPackages）与 worker 的 `Packages` proxy 都只挂了 java/android，
+//   `org` 只挂在**裸全局**上 ⇒ 该写法落 nest() 空桩（留痕「未实现的 Java 类/成员：Packages.org」），
+//   `doc.selectFirst is not a function` ⇒ 目录恒空。
+// 修法：两处 `Packages` 都补 `org`，且**共用同一个** org 桥实例（不写第二份实现）。
+// ---------------------------------------------------------------------------
+
+const PKG_ORG_CODE_L1 = [
+  "var doc = Packages.org.jsoup.Jsoup.parse(" + JSON.stringify(CITY_HTML) + ");",
+  "var c = doc.selectFirst('.content_left');",
+  "JSON.stringify({ hit: c == null ? null : c.html(), bare: typeof org.jsoup.Jsoup.parse('').selectFirst, same: Packages.org === org });",
+].join('\n');
+
+/**
+ * ⚠️ 这条**只测 L1**：含 `Packages.` 的脚本被 `needsJavaBridgeL1` 强制留 L1
+ * （worker 侧 `Packages.org` 只是**对偶补齐**，防将来路由改动后两边不一致）。
+ * 所以不能像 `#333` 那样用 `java.ajax` 去逼 worker 路径 —— 那反而会退回 L1，
+ * 而 L1 的 `java.ajax` 走 `execFileSync(curl)`，本机沙箱里恒返回空串。
+ */
+test('#474 Packages.org.jsoup.Jsoup.parse 可用，且与裸全局 org 共用同一份桥', async () => {
+  const ev = createHybridJsEvaluator({ variables: createVariableStore() }) as (
+    code: string,
+    bindings: Record<string, unknown>,
+  ) => unknown | Promise<unknown>;
+  const out = JSON.parse(String(await Promise.resolve(ev(PKG_ORG_CODE_L1, {})))) as {
+    hit: string | null;
+    bare: string;
+    same: boolean;
+  };
+  assert.ok(out.hit && out.hit.includes('正文甲'), `Packages.org.jsoup 应解析并 selectFirst：${JSON.stringify(out)}`);
+  assert.equal(out.bare, 'function', `裸全局 org 的 selectFirst 也必须是函数：${JSON.stringify(out)}`);
+  assert.equal(out.same, true, 'Packages.org 必须与裸全局 org 是**同一个实例**（不许第二份实现）');
+});
+
 const REMOVE_ONE_L1 = [
   "var doc = org.jsoup.Jsoup.parse(" + JSON.stringify(CITY_HTML) + ");",
   "doc.selectFirst('.ad').remove();",

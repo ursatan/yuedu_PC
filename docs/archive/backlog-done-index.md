@@ -1083,3 +1083,12 @@ query 歧义）。
 | **`#453`~`#456`**（63，`D13`=**A+B**） | 服务端 CDP **常驻会话**（`browser-session.ts` + L3:常驻 + `sourceId` 契约 + `/api/sessions/*`）· 桌面 `WebContentsView` 常驻池 · 前端 `embedded-webview` + `InAppBrowser` view 模式 · **内嵌 view cookie 回传** | `#452` |
 | **`#457`~`#459`**（64~66） | 源仓库导入回归（补丁只对真文档生效）· 发现页切分类超时（桌面桥同键串行 + 不抢 pinned view）· 渲染**专用后台 tab + 8s 预算** · 三浮层 **Esc 层级栈** · RSS 图集放开图高上限 | `#456` |
 | **`#460`~`#462`**（67~69） | 工坊**新建源 JSON 保真**（RSS 类型/布尔 · legado 契约序 · `TYPED_FIELDS`）· **卡死看门狗**（独立线程心跳 ⇒ `[stall]` 落 cmd 与 `stall-report.log`）· **`YueDu-portable.exe` 打包清单修复**（漏 `lib-webview-pool.js` ⇒ 启动即崩）+ 打包清单锁 · dock「播放器页线路」写明（`D14`=A）· 离线判据补时间门槛（3 次 **且** ≥30s） | `#459` |
+
+## AZ. 2026-10-15（`#463`/`#464`/`#467`，第七十一~七十二批）：toast/浮层口径 · 源 header 求值 core 单一实现 · RSS `@js:` 挪 worker 池
+
+> 逐日过程见 `../logs/agent-changelog-2026-10-15-3.md`（卷 3，第七十一批）/ `-4.md`（卷 4，第七十二批）。
+
+| 批次 | 一句话 | 回到主线 |
+|---|---|---|
+| **`#463②` + `#464`**（71） | toast 回**逐条弹** + 源脚本 toast 归 Android 底部通道（登录对话框不再混应用反馈）· V7 登录浮层去 `@click.self` + 补 Esc 层级 · **`java.upLoginData` 通道全链路**（core L1/worker/桩 ⇒ 引擎回传 ⇒ 前端 loadPlan 后二次回填；18AV「获取网址」真因①）· **`java.head/get/post` 坏地址必须抛**（对齐 `Jsoup.connect`；真因②）· 桌面**启动 splash**（`ensureServer` 前开窗 + `splashStep`，主窗 ready-to-show 关） | `#462` |
+| **`#467` + `#463①`**（72） | **源 header 求值抽 core 唯一实现** `net/source-headers.ts`（`extractInlineJs` 形态判别 + 同步/异步求值 + 归一 + 落 `ctx.variables` 的 memo/防重入 + `prime`/`readStatic` 两路径）⇒ RSS env、legado `getSourceHeaders` **与主抓取 `resolveHeaders`（第四份副本）**、`/api/proxy`（修掉不认大写 `<JS>` 的漂移）全部删副本改共用 · **RSS `@js:` header prime 挪 hybrid worker 池**（V6 看门狗实测 47s 主线程阻塞治本）：`trackHeaderPrime` WeakMap 同 ctx 串行链 + `whenSourceHeadersPrimed`，`fetchText` 发请求前与两处渲染出口 await；失败也落空头 memo；worker 池不可用自动回落 L1 | `#464` |

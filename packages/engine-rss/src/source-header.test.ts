@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 
 import { createTraceSink, createVariableStore, type EngineContext } from '@yuedu/core';
 
-import { makeRssEnv, parseHeaderRule, sourceHeadersFromCtx } from './env';
+import { makeRssEnv, parseHeaderRule, sourceHeadersFromCtx, whenSourceHeadersPrimed } from './env';
 import { compileRssSource, type RssSourceRaw } from './model/rss-source';
 
 function makeCtx(): EngineContext {
@@ -46,17 +46,18 @@ const jsRule = compileRssSource({
   jsLib: 'var token="TK123";\nfunction getUrl(){return "gedem"}',
 } as RssSourceRaw);
 
-test('① `@js:` 形态的 source header 求值后成为请求头（分隔线：旧实现这里恒空）', () => {
+test('① `@js:` 形态的 source header 求值后成为请求头（分隔线：旧实现这里恒空）', async () => {
   const ctx = makeCtx();
   const env = makeRssEnv(ctx, jsRule, jsRule.sourceUrl);
   void env;
-  // makeRssEnv 会**先解析一次**源级头（请求出口在规则求值之前就要用）
+  // `#463①`：makeRssEnv 改为**异步 prime**（worker 池）；请求出口 await 后读 memo
+  await whenSourceHeadersPrimed(ctx);
   const h = sourceHeadersFromCtx(ctx, jsRule);
   assert.equal(h['Authorization'], 'Bearer TK123', 'jsLib 里的 token 必须参与求值');
   assert.ok(String(h['User-Agent'] ?? '').length > 0, 'java.getWebViewUA() 必须有值');
 });
 
-test('② 纯 JSON 形态不受影响（与旧行为逐字一致）', () => {
+test('② 纯 JSON 形态不受影响（与旧行为逐字一致）', async () => {
   const jsonRule = compileRssSource({
     sourceUrl: 'https://json.demo',
     sourceName: 'JSON头源',
@@ -64,6 +65,7 @@ test('② 纯 JSON 形态不受影响（与旧行为逐字一致）', () => {
   } as RssSourceRaw);
   const ctx = makeCtx();
   makeRssEnv(ctx, jsonRule, jsonRule.sourceUrl);
+  await whenSourceHeadersPrimed(ctx);
   assert.equal(sourceHeadersFromCtx(ctx, jsonRule)['X-From-Rule'], 'yes-json');
 });
 
@@ -77,17 +79,18 @@ test('③ header 脚本求值失败 ⇒ 降级空头，**不抛**（与上游 ru
   assert.equal(calls, 1);
 });
 
-test('④ 每请求只求值一次（memo 在 ctx.variables）—— 防重复 toast / 同步 sleep', () => {
+test('④ 每请求只求值一次（memo 在 ctx.variables）—— 防重复 toast / 同步 sleep', async () => {
   const ctx = makeCtx();
   makeRssEnv(ctx, jsRule, jsRule.sourceUrl);
+  await whenSourceHeadersPrimed(ctx);
   const first = sourceHeadersFromCtx(ctx, jsRule);
-  // 清掉 memo 再解析一次会走「重新求值」分支；不清就命中 memo ⇒ 两次一致且不再跑脚本
+  // 命中 memo ⇒ 两次一致且不再跑脚本
   const second = sourceHeadersFromCtx(ctx, jsRule);
   assert.equal(first['Authorization'], second['Authorization']);
   assert.equal(typeof ctx.variables.get('__srcHeaders'), 'string', '解析结果必须落在 ctx.variables 供各请求出口复用');
 });
 
-test('⑤ 头里 `source.getVariable()` 取到源变量（脚本型 header 的实际用法）', () => {
+test('⑤ 头里 `source.getVariable()` 取到源变量（脚本型 header 的实际用法）', async () => {
   const rule = compileRssSource({
     sourceUrl: 'https://var.demo',
     sourceName: '变量头源',
@@ -96,5 +99,6 @@ test('⑤ 头里 `source.getVariable()` 取到源变量（脚本型 header 的�
   const ctx = makeCtx();
   ctx.variables.set('sourceVariable', '美丽');
   makeRssEnv(ctx, rule, rule.sourceUrl);
+  await whenSourceHeadersPrimed(ctx);
   assert.equal(sourceHeadersFromCtx(ctx, rule)['X-Tag'], '美丽');
 });

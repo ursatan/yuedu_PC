@@ -1,4 +1,9 @@
 @echo off
+rem #476: console code page -> UTF-8. The log sink (apps/server/src/log-sink.ts) writes
+rem raw UTF-8 bytes via fs.writeSync(fd) in a worker thread (to avoid blocking the event
+rem loop). Without this, conhost decodes those bytes as cp936(GBK) => garbled Chinese.
+rem Pure ASCII line, safe for cmd.exe ANSI parsing.
+chcp 65001 >nul
 rem ============================================================
 rem  YueDu EngineHub - backend server only (no desktop window)
 rem  Open http://127.0.0.1:3000 in a browser when it is up.

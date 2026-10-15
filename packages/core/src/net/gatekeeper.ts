@@ -107,6 +107,8 @@ export function leadingZeroBits(buf: Uint8Array): number {
 export interface GatekeeperPow {
   nonce: string;
   attempts: number;
+  /** `#476` 让出版：**单次最长连续哈希块**的毫秒数（判「是否还冻主线程」的判据，非总耗时） */
+  maxChunkMs?: number;
 }
 
 /**
@@ -125,6 +127,42 @@ export function solveGatekeeperPow(cfg: GatekeeperCfg): GatekeeperPow | null {
     const digest = crypto.createHash('sha256').update(prefix).update(Buffer.from(nonce, 'utf8')).digest();
     if (leadingZeroBits(digest) >= cfg.difficultyBits) {
       return { nonce, attempts: i + 1 };
+    }
+  }
+  return null;
+}
+
+/**
+ * `#476` **让出版本的 PoW 求解**（生产唯一入口）。
+ *
+ * 背景（2026-10-15 用户实测「卡得没法用」）：`solveGatekeeperPow` 是**主线程紧循环**，
+ * 一次求解动辄上万次 SHA-256（实测日志 `PoW 25163 次通过`）——期间事件循环完全停摆
+ * （`/api/diag` 的 `blocks` **没有**这一项埋点，所以此前一直看不到真凶）。
+ * 这里每 `yieldEvery` 次尝试 `await setImmediate` 让出一次 ⇒ 单次阻塞被切到毫秒级，
+ * 求解总时长几乎不变（`setImmediate` 开销可忽略），但主线程保持可响应。
+ *
+ * 同步版 `solveGatekeeperPow` 保留：回归锁直接测它的语义（不依赖事件循环）。
+ */
+export async function solveGatekeeperPowAsync(
+  cfg: GatekeeperCfg,
+  yieldEvery = 2000,
+): Promise<GatekeeperPow | null> {
+  const PREFIX = 'gatekeeper-pow-v1:';
+  const prefix = Buffer.from(PREFIX + cfg.challengeId + ':', 'utf8');
+  const maxAttempts = 1 << 24;
+  const step = Math.max(100, Math.trunc(yieldEvery) || 2000);
+  let chunkStart = Date.now();
+  let maxChunkMs = 0;
+  for (let i = 0; i < maxAttempts; i++) {
+    const nonce = String(i);
+    const digest = crypto.createHash('sha256').update(prefix).update(Buffer.from(nonce, 'utf8')).digest();
+    if (leadingZeroBits(digest) >= cfg.difficultyBits) {
+      return { nonce, attempts: i + 1, maxChunkMs: Math.max(maxChunkMs, Date.now() - chunkStart) };
+    }
+    if (i > 0 && i % step === 0) {
+      maxChunkMs = Math.max(maxChunkMs, Date.now() - chunkStart);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      chunkStart = Date.now();
     }
   }
   return null;

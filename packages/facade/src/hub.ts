@@ -125,7 +125,13 @@ export interface VerifyOutcome {
   message: string;
   /** 响应耗时毫秒（Legado respondTime） */
   respondTime: number;
-  stages: Partial<Record<'domain' | 'search' | 'explore' | 'info' | 'toc' | 'content', VerifyStage>>;
+  /**
+   * 分段结果。`#472` 新增 `exploreInfo/exploreToc/exploreContent`（**发现链路深校验**：
+   * 发现卡片 → 详情 → 目录 → 正文，与搜索链路对偶；旧实现发现只到「分类有卡片」为止）。
+   */
+  stages: Partial<
+    Record<'domain' | 'search' | 'explore' | 'exploreInfo' | 'exploreToc' | 'exploreContent' | 'info' | 'toc' | 'content', VerifyStage>
+  >;
 }
 
 /** 字典查词用的占位 sourceId（字典不属于任何书源；见 `dictLookup`） */
@@ -924,6 +930,12 @@ export class EngineHub {
       checkInfo?: boolean;
       checkCategory?: boolean;
       checkContent?: boolean;
+      /**
+       * `#472` **发现链路深校验**：发现分类出卡片后继续 详情→目录→正文（对偶搜索链路）。
+       * 默认关（保持既有语义：发现只验到「分类有卡片」）。开了以后
+       * `exploreInfo/exploreToc/exploreContent` 三段分别落结果。
+       */
+      checkDiscoveryDeep?: boolean;
       /** 校验失败时：源注释追加 //error 信息 + 分组追加「校验失败」标签（用于筛选） */
       markOnError?: boolean;
       /** `#200` 走哪一档流量限额：单个校验 = instant（默认）；批量校验 = batch */
@@ -1031,10 +1043,13 @@ export class EngineHub {
       //   （`filters[].options[]`，items 为空）⇒ 发现页好用的源被误判「校验失败」，
       //   再被 `markOnError` 打上「//error」注释 + 分组标签。
       if ((opts.checkDiscovery ?? true) && typeof rule['exploreUrl'] === 'string' && rule['exploreUrl'] !== '') {
+        // `#472` 深校验用卡：home 直接给卡片 > 分类第一张
+        let deepExploreCard: { payload?: unknown } | undefined;
         try {
           const r = await this.home(sourceId, 1, scope);
           if (r.items.length > 0) {
             pass('explore');
+            deepExploreCard = r.items[0] as { payload?: unknown } | undefined;
           } else {
             // 挑第一个「url 类」分类（跳过 header 标题项与 toggle/select 控件，
             // 与上游 `!it.url.isNullOrBlank()` 同一口径）
@@ -1044,11 +1059,53 @@ export class EngineHub {
             } else {
               const c = await this.category(sourceId, { [picked.key]: picked.value }, 1, scope);
               if (c.items.length === 0) fail('explore', '发现失效');
-              else pass('explore');
+              else {
+                pass('explore');
+                deepExploreCard = c.items[0] as { payload?: unknown } | undefined;
+              }
             }
           }
         } catch (e) {
           if (!isSkippable(e)) fail('explore', '发现失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
+        }
+
+        /**
+         * `#472` **发现链路深校验**（对偶搜索链路的 info/toc/content）：
+         * 从 `category` 拿到卡片后，第一张卡 → 详情 → 目录 → 正文逐段落结果。
+         * 每段独立 try/catch —— 目录失败不该掩盖「详情其实通了」。
+         * 卡片来源优先级：`home.items`（home 直接给卡片的源，如部分 RSS 聚合）> 上面的
+         * `category.items`（正常走分类的源）。两处都没有 ⇒ 不落 exploreInfo 段（浅校验已记 explore 失败）。
+         */
+        if (opts.checkDiscoveryDeep === true && (opts.checkInfo ?? true)) {
+          const deepCard: unknown = deepExploreCard?.payload;
+          if (deepCard !== undefined && deepCard !== null) {
+            try {
+              const d = (await this.detail(sourceId, JSON.stringify(deepCard), undefined, scope)) as {
+                chapters?: unknown[];
+              };
+              pass('exploreInfo');
+              if (opts.checkCategory ?? true) {
+                if (!d.chapters || d.chapters.length === 0) fail('exploreToc', '发现目录失效');
+                else {
+                  pass('exploreToc');
+                  if (opts.checkContent ?? true) {
+                    try {
+                      const ch = d.chapters[0] as { payload?: unknown } | undefined;
+                      const c2 = (await this.content(sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope)) as {
+                        paragraphs?: unknown[];
+                      };
+                      if (!c2.paragraphs || c2.paragraphs.length === 0) fail('exploreContent', '发现正文失效');
+                      else pass('exploreContent');
+                    } catch (e) {
+                      if (!isSkippable(e)) fail('exploreContent', '发现正文失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
+                    }
+                  }
+                }
+              }
+            } catch (e) {
+              if (!isSkippable(e)) fail('exploreInfo', '发现详情失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
+            }
+          }
         }
       }
     } catch (e) {

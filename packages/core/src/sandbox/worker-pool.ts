@@ -980,6 +980,30 @@ async function handle(msg) {
     },
     { get: (t, p) => (p in t ? t[p] : () => '') },
   );
+  /**
+   * org.jsoup 桥（worker 侧，**唯一实现在此**；L1 同款见 selector/js.ts 的 makeOrgStub）。
+   *
+   * ★ 必须**同时**挂到裸全局 org 与 Packages.org —— 源脚本两种写法都有
+   *   （org.jsoup.Jsoup.parse 与 Packages.org.jsoup.Jsoup.parse）。此前 Packages 只挂了
+   *   java/android ⇒ 后者落 nest() 空桩 ⇒ doc 的 select/selectFirst 全缺
+   *   （爱丽丝书屋 doc.selectFirst is not a function ⇒ 目录 0 章）。
+   *
+   * ⚠️ 本段位于 String.raw 模板内：注释里禁反引号与美元花括号（已踩四次）。
+   */
+  const orgNs = (function () {
+    function nestOrg() {
+      var f = function () { return ''; };
+      return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nestOrg(); }, apply: function () { return ''; } });
+    }
+    var jsoupNs = { Jsoup: __yueduJsoup() };
+    return new Proxy(function () { return ''; }, {
+      get: function (_t, prop) {
+        if (prop === 'jsoup') return jsoupNs;
+        return typeof prop === 'symbol' || prop === 'then' ? undefined : nestOrg();
+      },
+      apply: function () { return ''; },
+    });
+  })();
   const full = {
     // this.M / this.get / this.put / this.setHeaders / this.encode / this.getHeaderMap
     // ——与 L1 的 makeThisScope 逐项一致（此前后者定义了却没接上，导致 worker 里 this.* 全缺）
@@ -999,21 +1023,7 @@ async function handle(msg) {
     fromBookInfo: false,
     page: undefined,
     key: undefined,
-    org: (function () {
-      function nest() {
-        var f = function () { return ''; };
-        return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } });
-      }
-      // org.jsoup.Jsoup 走真实现（其余 org.* 仍是空桩）；见 __yueduJsoup
-      var jsoupNs = { Jsoup: __yueduJsoup() };
-      return new Proxy(function () { return ''; }, {
-        get: function (_t, prop) {
-          if (prop === 'jsoup') return jsoupNs;
-          return typeof prop === 'symbol' || prop === 'then' ? undefined : nest();
-        },
-        apply: function () { return ''; },
-      });
-    })(),
+    org: orgNs,
     com: (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })(),
     net: (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })(),
     javax: (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })(),
@@ -1090,7 +1100,7 @@ async function handle(msg) {
         var f = function () { return ''; };
         return new Proxy(f, { get: function (_t, prop) { return prop === 'prototype' ? undefined : nest(); }, apply: function () { return ''; } });
       }
-      return new Proxy({ java: javaNs, android: androidNs }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
+      return new Proxy({ java: javaNs, android: androidNs, org: orgNs }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
     })(),
     ...__yueduPrepareBindings(bindings),
   };

@@ -90,6 +90,9 @@ import {
   stripOptionalUrlSegments,
   /** `D11`：闸页（年满18岁声明）识别 —— 过闸失败时给「为什么空」的可操作线索 */
   isAgeGatePage,
+  /** `#467`：源 header 规则求值唯一实现（memo/防重入；RSS 引擎与 /api/proxy 同一份） */
+  createSourceHeaderResolver,
+  evaluateSourceHeaderRuleAsync,
 } from '@yuedu/core';
 import { execFileSync } from 'node:child_process';
 import * as iconv from 'iconv-lite';
@@ -485,66 +488,51 @@ function makeEnv(
    *  · **同步求值**——`@js:` 用 jsEvalSync（与 JS 规则段同一求值器）；
    *  · **防重入**——header 规则里若自己调了 `java.ajax`，内层返回空头而不是无限递归。
    */
-  let srcHeadersMemo: Record<string, string> | null = null;
-  let srcHeadersRunning = false;
-  const getSourceHeaders = (): Record<string, string> => {
-    if (srcHeadersMemo) return srcHeadersMemo;
-    if (srcHeadersRunning) return {};
-    srcHeadersRunning = true;
-    const out: Record<string, string> = { 'User-Agent': UA };
-    try {
-      const raw = typeof src?.['header'] === 'string' ? String(src['header']).trim() : '';
-      if (raw) {
-        const isJs = raw.startsWith('@js:') || raw.startsWith('<js>');
-        let parsed: unknown;
-        if (isJs) {
-          const code = raw.startsWith('@js:') ? raw.slice(4) : raw.slice(4, -5);
-          /**
-           * ⚠️ **必须绑定 `source`**（2026-09-27 修，缺陷类BN）。
-           *
-           * 这里此前只绑了 `baseUrl` ⇒ 求值器落到 core 的**默认 source 桩**（`getKey() → ''`）。
-           * 后果不是「某个头少了个值」，而是**整条 header 脚本炸**：源普遍写成
-           * ```js
-           * if(/xmxsapp/.test(source.getKey())){ application = "com.xm.freader"; }
-           * else if(/zonghengxiaoshuo/.test(source.getKey())){ application = "com.xk.qreader"; }
-           * ...
-           * headers = { "application-id": application, ... }   // ← 读一个从没被赋值的名字
-           * ```
-           * `getKey()` 恒空 ⇒ 三个分支全不命中 ⇒ `application` 从未赋值 ⇒ **读它就 ReferenceError**
-           * （赋值才会隐式建全局；读取未声明变量在 Rhino 与 JS 里**都**报错）。
-           *
-           * 实测（⚡📂星空小说）：header 整条失败 → 退回默认 UA → 站点回 **401 `{"Status":"Unauthorized"}`**
-           * → `exploreUrl` 脚本里 `JSON.parse(html).data.category_list` 取 `data` 为 undefined
-           * → 发现页只剩一个 `ERROR:` 选项。**用户看到的是"exploreUrl 脚本失败"，真因在 header**。
-           * 语料受影响：2 源（`⚡📂星空小说` / `🏷长佩文学`，即 header 是 JS 且引用 `source.*` 的全部）。
-           */
-          const e = envRef;
-          const v = e?.jsEvalSync?.(code, {
-            baseUrl: e.baseUrl,
-            ...(e.sourceData ? { source: e.sourceData } : {}),
-          });
-          parsed = typeof v === 'string' ? JSON.parse(v) : v;
-        } else {
-          parsed = JSON.parse(raw);
-        }
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-            if (k && v != null) out[k] = String(v);
-          }
-        }
-      }
-    } catch (e) {
-      /* header 规则求值失败 → 只用默认 UA（与 resolveHeaders 的兜底一致）；但必须留痕 */
+  /**
+   * 源级头的 memo/防重入/脚本求值判据本体在 core（`#467` 唯一实现，两引擎 + `/api/proxy`
+   * 共用）；本处只保留 Legado 书源的**装配差异**：默认 UA 基底 + 登录头覆盖。
+   */
+  const headerResolver = createSourceHeaderResolver({
+    variables: ctx.variables,
+    getRaw: () => (typeof src?.['header'] === 'string' ? String(src['header']).trim() : ''),
+    evalJs: (code) => {
+      /**
+       * ⚠️ **必须绑定 `source`**（2026-09-27 修，缺陷类BN）。
+       *
+       * 只绑 `baseUrl` 时求值器落到 core 的**默认 source 桩**（`getKey() → ''`）。
+       * 后果不是「某个头少了个值」，而是**整条 header 脚本炸**：源普遍写成
+       * ```js
+       * if(/xmxsapp/.test(source.getKey())){ application = "com.xm.freader"; }
+       * headers = { "application-id": application, ... }   // ← 读一个从没被赋值的名字
+       * ```
+       * `getKey()` 恒空 ⇒ 分支全不命中 ⇒ `application` 从未赋值 ⇒ **读它就 ReferenceError**
+       * （赋值才会隐式建全局；读取未声明变量在 Rhino 与 JS 里**都**报错）。
+       * 实测（⚡📂星空小说）：header 整条失败 → 默认 UA → 站点 **401** →
+       * 发现页只剩一个 `ERROR:` 选项（用户看到的是"exploreUrl 脚本失败"，真因在 header）。
+       */
+      const e = envRef;
+      return e?.jsEvalSync?.(code, {
+        baseUrl: e.baseUrl,
+        ...(e.sourceData ? { source: e.sourceData } : {}),
+      });
+    },
+    warn: (channel, detail, cause) => {
+      // 旧实现口径：求值抛错 / 静态 JSON 畸形 ⇒ 留痕；脚本返回值非对象（shape）⇒ 静默。
+      if (channel === 'shape') return;
       // 附首个栈帧：源 header 脚本常调 jsLib 里的函数，只有 message 时无法定位是哪一层
       // （实测：晋江文学 header 失败只报 "this.getHeaderMap is not a function"，看不出调用链）
-      const frame = (e instanceof Error ? (e.stack ?? '').split('\n').find((l) => /\bat\b/.test(l)) : undefined) ?? '';
+      const frame =
+        (cause instanceof Error ? (cause.stack ?? '').split('\n').find((l) => /\bat\b/.test(l)) : undefined) ?? '';
       warnOnce(
         'header',
         `${baseUrl}`,
-        `源 header 规则求值失败（java.ajax 源级请求头），已退化为默认 UA：${errText(e)}${frame ? ` |${frame.trim()}` : ''}`,
+        `源 header 规则异常（java.ajax 源级请求头），已退化为默认 UA：${detail}${frame ? ` |${frame.trim()}` : ''}`,
       );
-    }
-    // 登录头覆盖源 header 同名项（与 engine 正常请求路径的顺序保持一致）
+    },
+  });
+  const getSourceHeaders = (): Record<string, string> => {
+    // ① 默认 UA 基底 → ② 源 header 规则（memo，防重入时为 {}）→ ③ 登录头覆盖同名项
+    const out: Record<string, string> = { 'User-Agent': UA, ...headerResolver.get() };
     const lh = ctx.variables.get('__loginHeader');
     if (typeof lh === 'string' && lh) {
       try {
@@ -554,8 +542,6 @@ function makeEnv(
         /* 非 JSON 忽略 */
       }
     }
-    srcHeadersRunning = false;
-    srcHeadersMemo = out;
     return out;
   };
   /**
@@ -923,25 +909,26 @@ function baseBindings(env: AnalyzeEnv, extra?: Record<string, unknown>): Record<
   };
 }
 
+/**
+ * 主抓取通路的源级头解析（**异步 hybrid 求值器**）——`#467` 起判据本体在 core
+ * （`evaluateSourceHeaderRuleAsync`，与 RSS prime / `/api/proxy` 同一份）。
+ * 与 {@link getSourceHeaders}（java.ajax 的同步面）共用 memo 落点（`ctx.variables`），
+ * 但这条通路不读 memo —— 每次请求都重新求值（上游主通路本就每次构造 AnalyzeUrl）。
+ */
 async function resolveHeaders(header: string | undefined, env: AnalyzeEnv): Promise<Record<string, string>> {
   const base: Record<string, string> = { 'User-Agent': UA };
   if (!header) return base;
-  if (header.startsWith('@js:') || header.startsWith('<js>')) {
-    const code = header.startsWith('@js:') ? header.slice(4) : header.slice(4, -5);
-    try {
-      // 绑定 baseUrl + **source**（对齐 Legado AnalyzeUrl initBind）
-      const o = await env.jsEval(code, baseBindings(env, { result: {} }));
-      return { ...base, ...cleanHeaders(typeof o === 'string' ? (JSON.parse(o) as object) : (o as object)) };
-    } catch (e) {
-      warnOnce('header', env.baseUrl ?? '', `源 header 规则求值失败，已退化为默认 UA：${errText(e)}`);
-      return base;
-    }
-  }
-  try {
-    return { ...base, ...cleanHeaders(JSON.parse(header) as object) };
-  } catch {
-    return base;
-  }
+  const ruleHeaders = await evaluateSourceHeaderRuleAsync({
+    raw: header,
+    // 绑定 baseUrl + **source**（对齐 Legado AnalyzeUrl initBind）
+    evalJs: (code) => env.jsEval(code, baseBindings(env, { result: {} })),
+    warn: (channel, detail) => {
+      // 旧口径：只对脚本求值抛错留痕；形状/静态不符静默退化为 UA
+      if (channel !== 'eval') return;
+      warnOnce('header', env.baseUrl ?? '', `源 header 规则求值失败，已退化为默认 UA：${detail}`);
+    },
+  });
+  return { ...base, ...cleanHeaders(ruleHeaders) };
 }
 
 /** 插值 URL 模板：{{key}} / {{page}} 等（含 JS 求值） */
@@ -2068,6 +2055,46 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         warnOnce('follow-play', u, `播放页候选即媒体直链，直接采用：${u.slice(0, 110)}`);
         return toMedia(u, u);
       }
+      /**
+       * `#470②`：**无扩展名候选先轻探测**（只看响应头、不拉响应体）。
+       * 命中任一即**直接采用**，不再 `fetchRuleUrl` 整包抓（旧行为会跟随 302 把整首音频
+       * 当文本拉回来 ⇒ 撞文本通道 8MB 护栏，用户可见 `[net-guard] … 已截断`）：
+       *   ① 3xx 且 `Location` 是媒体直链（`meting?type=url` 的形态）；
+       *   ② 候选自身 `Content-Type` 是 `audio/*|video/*`（无扩展名的 CDN 直链形态）。
+       * ⚠️ `mpegurl` 类（`audio/mpegurl` / `vnd.apple.mpegurl`）**故意排除**：那是 HLS
+       * 播放列表文本，必须留给原路径抓回正文（否则会把 m3u8 当媒体直链跳过文本规则）。
+       * 探测失败（网络异常）静默回退原路径 ⇒ 零回归。
+       */
+      try {
+        const pb = await this.fetchRuleUrl(ctx, env, rule, u, { content, probe: true });
+        const hdr = (k: string): string => {
+          for (const [hk, hv] of Object.entries(pb.resp.headers ?? {})) {
+            if (hk.toLowerCase() === k) return String(hv ?? '');
+          }
+          return '';
+        };
+        const code = pb.resp.status;
+        const ctype = hdr('content-type');
+        const loc = hdr('location');
+        if (code >= 300 && code < 400 && loc) {
+          const abs = (() => {
+            try {
+              return new URL(loc, u).toString();
+            } catch {
+              return loc;
+            }
+          })();
+          if (MEDIA_EXT_RE.test(unescapeJsUrl(abs)) || /\/m3u8|\.mp4|\.m3u8|\.mp3|\.m4a/i.test(abs)) {
+            warnOnce('follow-play', u, `候选 3xx(${code}) → 媒体直链，直接采用：${abs.slice(0, 110)}`);
+            return toMedia(abs, u);
+          }
+        } else if (/^(audio|video)\//i.test(ctype) && !/mpegurl/i.test(ctype)) {
+          warnOnce('follow-play', u, `候选本身即媒体（${ctype}），直接采用：${u.slice(0, 110)}`);
+          return toMedia(u, u);
+        }
+      } catch {
+        /* 探测失败 ⇒ 静默回退到下方原路径 */
+      }
       try {
         const built = await this.fetchRuleUrl(ctx, env, rule, u, { content });
         const html = String(parseResponse(built.resp).content ?? '');
@@ -2091,10 +2118,22 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     env: AnalyzeEnv,
     rule: CompiledBookSource,
     rawUrl: string,
-    interp: { keyword?: string; page?: number; content?: unknown } = {},
+    interp: { keyword?: string; page?: number; content?: unknown; probe?: boolean } = {},
   ) {
     const keyword = interp.keyword ?? '';
     const page = interp.page ?? 1;
+    /**
+     * `#470②` **探测模式**（唯一调用方 = `followPlayPage`）：**只看响应头、不拉响应体**。
+     *
+     * 要解决的实证缺陷：无扩展名的音频直链（netease `m*.music.126.net/…/da77d1d623bb`）
+     * 与 `meting?type=url` 这种「302 到 CDN」的地址，被 `followPlayPage` 当「播放页」用
+     * 普通 `fetchRuleUrl` 抓 ⇒ **跟随 302 把 10.85MB 音频当文本拉回来**（实测
+     * `meting` 302 只 268B，follow 后 200 / `audio/mpeg` / 10.85MB）⇒ 撞文本通道 8MB 护栏
+     * ⇒ `[net-guard] 响应体超过上限 8MB，已截断` + `[legado] … 首个被截断 URL：…/meting/…`。
+     * 探测用 `redirect:'manual'`（拿 3xx 与 `Location`）+ `responseType:'stream'`
+     * （core 在 `readBodyLimited` **之前**早退 ⇒ 一个字节都不缓冲），拿到头后立刻 `cancel()`。
+     */
+    const probe = interp.probe === true;
     // {{$.x}} 内嵌规则的内容载体：字符串 JSON 先解析成对象
     let contentObj: unknown = interp.content;
     if (typeof contentObj === 'string') {
@@ -2409,6 +2448,8 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       ...(optBody !== undefined ? { body: optBody } : {}),
       ...(reqCharset ? { charset: reqCharset } : {}),
       ...(bodyAsHex ? { responseType: 'arraybuffer' as const } : {}),
+      // `#470②`：探测模式 = 「不跟随重定向（拿真实 3xx + Location）+ 不缓冲响应体」
+      ...(probe ? { redirect: 'manual' as const, responseType: 'stream' as const } : {}),
       // 60s 上限（Legado callTimeout，HttpHelper.kt:62）+ 源选项 timeout 派生值，
       // 且**不得超过本次行动的剩余预算** —— 否则客户端先超时、服务端还在跑（见 EngineContext.deadlineAt）
       timeout: requestTimeout(ctx, reqOpts?.['timeout']),
@@ -2443,12 +2484,24 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       const ok = resp.status >= 200 && resp.status < 400;
       if (ok || attempt >= retryTimes) break;
     }
+    // `#470②` 探测模式：头已到手，立刻丢弃上游流（否则连接挂着不释放），只留 status/headers
+    if (probe && resp.stream) {
+      try {
+        await resp.stream.cancel();
+      } catch {
+        /* 已断开 ⇒ 忽略 */
+      }
+      const rest = { ...resp } as Record<string, unknown>;
+      delete rest['stream'];
+      resp = { ...rest, body: '' } as unknown as HttpResponse;
+    }
     // `type` 分支的正文：原始字节的 hex 串（Legado `HexUtil.encodeHexStr(bytes)`）
     if (bodyAsHex && typeof resp.body !== 'string') {
       resp = { ...resp, body: Buffer.from(resp.body as ArrayBuffer).toString('hex') };
     }
     // Legado WebBook：每个请求出口都跑 loginCheckJs（「检测书源是否已登录」）
-    resp = await this.applyLoginCheck(ctx, env, rule, resp, url);
+    // `#470②` 探测模式**跳过**：探测只为看响应头，不该重复触发源脚本副作用（loginCheckJs 可能发请求）
+    if (!probe) resp = await this.applyLoginCheck(ctx, env, rule, resp, url);
     // 网络护栏把超大响应体截断了 → **必须留痕**（缺陷类T）：否则上层只会看到
     // 「JSON.parse 失败 / 选择器取空」这类看不出原因的症状，被误判成站点或规则问题。
     if (resp.truncated) {
@@ -3400,6 +3453,26 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       const cookie = ctx.cookies?.header() ?? '';
       const gained = cookie && cookie !== before;
       const errMsg = e instanceof Error ? e.message : String(e);
+      /**
+       * `#469①`：源**没有 `login()` 函数**时，core 的 `buildLoginScript` 抛
+       * `Function login not implements!!!`（与上游 Legado 一致）。用户 2026-10-15 定了语义：
+       * **有数据存数据、有登录就存 Cookie，然后关登录界面** —— 「保存并登录」不该因为源里
+       * 没写 `login()` 就报错卡住对话框（四季书屋实测）。
+       * ⇒ 这条**特定错误**改判为「保存并关闭」：返回 `ok` + 友好文案
+       * （前端「无 action 的成功」分支会据此关窗，见 `SourceLoginDialog.post`）。
+       */
+      if (!loginAction && /login not implements/i.test(errMsg)) {
+        return {
+          ok: true,
+          action: 'server',
+          ...(fields.length ? { fields } : {}),
+          ...(toasts.length ? { toasts } : {}),
+          hasLoginInfo: Object.keys(existing).length > 0,
+          ...(cookie ? { cookie, count: countCookies(cookie) } : {}),
+          wroteLoginState: false,
+          message: withUiNote('该源没有 login() 登录脚本：已保存现有登录信息（如有）并关闭'),
+        };
+      }
       // ⚠️ 「需浏览器」只在**错误本身**指向 WebView/浏览器 API 时成立（`#315` core 共享件）。
       const browserBlocked = needBrowserFromError(errMsg);
       const notAFunction = notAFunctionFromError(errMsg);

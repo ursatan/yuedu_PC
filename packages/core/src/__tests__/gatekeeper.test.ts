@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import { createServer } from 'node:http';
 
 import {
-  leadingZeroBits, parseGatekeeperCfg, parseGatekeeperGuide, solveGatekeeperPow,
+  leadingZeroBits, parseGatekeeperCfg, parseGatekeeperGuide, solveGatekeeperPow, solveGatekeeperPowAsync,
 } from '../net/gatekeeper';
 
 /** 真实 403 指引（实测原样） */
@@ -151,4 +151,29 @@ test('#384 跨主机 302：origin 取 resp.url + 重试打 resp.url（clearance 
     b.close();
     a.close();
   }
+});
+
+/**
+ * `#476`（2026-10-15 用户实测「卡得没法用」）：**PoW 必须在求解期间让出主线程**。
+ *
+ * 病根：`solveGatekeeperPow` 是主线程紧循环（实测日志 `PoW 25163 次通过`），期间事件循环
+ * 完全停摆 —— 而 `/api/diag` 的 `blocks` 里**没有**这一项，所以此前一直看不到真凶。
+ * 这条锁**用「定时器能不能在求解过程中触发」当判据**（不看求解耗时，看是否让出）：
+ * 旧同步版必然 `ticks === 0`（定时器根本没机会跑）。
+ */
+test('`#476` 让出版 PoW：求解期间定时器仍能触发（主线程未被冻住）', async () => {
+  const cfg = { ...parseGatekeeperCfg(CFG_SNIPPET)!, difficultyBits: 18 };
+  let ticks = 0;
+  const timer = setInterval(() => {
+    ticks++;
+  }, 5);
+  const t0 = Date.now();
+  const pow = await solveGatekeeperPowAsync(cfg, 2000);
+  clearInterval(timer);
+  assert.ok(pow, 'difficultyBits=18 应在预算内解出');
+  assert.ok(pow.attempts > 2000, `应发生多次让出（attempts=${pow.attempts}）`);
+  assert.ok(
+    ticks >= 2,
+    `求解期间定时器必须能触发（ticks=${ticks}，耗时 ${Date.now() - t0}ms）—— 旧同步版会冻住主线程`,
+  );
 });
