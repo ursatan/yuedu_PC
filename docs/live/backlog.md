@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#485`**（`#308`~`#484` 已登记，#480/#482 以 a/b/c 子阶段推进）· **下一个可用决断号 = `D15`**（`D11`=**C**；`D12`=**A**；`D13`=**A+B**；`D14`=**A**）。
+> **下一个可用号 = `#486`**（`#308`~`#485` 已登记，#480/#482 以 a/b/c 子阶段推进）· **下一个可用决断号 = `D15`**（`D11`=**C**；`D12`=**A**；`D13`=**A+B**；`D14`=**A**）。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md)。
 
@@ -79,6 +79,7 @@
 | **`#481`** | **引擎遇反爬自动转常驻会话渲染重放并回收 cookie**（用户 2026-10-16 拍板）：browse 撞反爬 ⇒ 自动用 CDP 常驻会话渲染重放，会话 cookie 回收进源 CookieJar —— 三件套从「登录工具」变「引擎能力」。接线点 = `makeContext` 的 ctx.http 包装层（与 `allowInsecureTls` 同手法，三引擎+worker 全覆盖） | ✅ **完成（10-16 43545ae）**：403/503 + WAF 特征页（cloudflare 挑战/人机验证/请开 JS）⇒ 常驻会话渲染重放 + pickLoginCookies 回收落 COOKIES_FILE；护栏 = 每 URL 10 分钟一次/上限 500/`YUEDU_ANTIBOT_REPLAY=0` 可关。**待真站实测**（需找一个 403 WAF 站观察重放日志）|；**10-17 增强**：判据放宽（403/503+弱特征 或 任意状态+CF 强特征）· 每URL 10 分钟去重 · catch 留痕（首版静默吞渲染失败=「点击无响应」真因之一）· 会话惰性 ⇒ acquire 拉有头 Chrome · `delayMs:6500` 同渲染内等 CF 跳转（分两次渲染无效，实测 39 字节空白页）· `activate:true` 渲染 tab 前台（后台 tab 被 Chrome 节流）· closeBlankTabs 收空白 tab。**实测：138阅读网 13txt.net 60 卡打通**（首渲 39 字节空白 → 修 delayMs 后自动过 CF）
 | **`#483`** | **反爬重放「一次清关、后续静默」**（13txt.net 实测四处缺陷）：① cookie 恢复早于源注册 ⇒ 静默 false；② `makeCookieStore` 抓快照 ⇒ 回收的 cookie 用不上；③ 收尾关掉最后一个标签页 ⇒ Chromium 整只退出（反复弹窗真因）；④ 每 URL 都走 6.5s CF 等待 | ✅ **完成（10-17 1455857）**：① 挪到 `overlay.apply()` 后 + warn；② 惰性登记实时 map（单测 35/35 锁）；③ 恒留 ≥1 标签页 + 反节流三件套（⇒ 不必 activate）；④ 清关记忆 30min ⇒ `delayMs` 1200。**实测：第二次起 13.4s → 1.2~2.4s / 60 卡 / 不弹窗**。附带：CF 放行绑 UA+TLS 指纹 ⇒ 清关 cookie 救不了直连（见 logs 10-17）|
 | **`#484`** | **worker 求值「命名空间常量外提」**（`#480-b` 未达 <2s 的定向下一步）：单次 eval 固定开销 ~0.5ms 里编译只 0.005ms、全局快照 0.044ms，大头 = 每次重建 `javaNs`/`orgNs`（含 jsoup 桩 ~50 闭包）/`androidNs` + bindings 克隆 | ⏳ 待开工：与绑定**无关**的命名空间提到 worker 模块级只建一次（stateful 的 getString/setContent/cache/cookie 仍按求值构造 + Proxy 兜底）；判据 = `bench-ipc`（1310×2）1.41s → <0.6s ⇒ 爱淘 detail 才有望 <2s |
+| **`#485`** | **live 文档体积回落到口径内**（`check:docs`）：`backlog.md` **7735**、`project-status.md` **5212**（口径 5000；backlog 在本轮前就已 6945 超标）⇒ 压缩**已归档**行（搬 `../archive/backlog-done-index.md` + 留指针），不动在办条目 | ⏳ 待开工 |
 | **`#482`** | **Web 端内嵌验证窗**（用户 2026-10-17 口径：过 Cloudflare/验证码不要弹独立 Chrome，要在 Web 端内弹页面）：通路 = 常驻会话 CDP **screencast 帧** 经 WebSocket 推前端 canvas + 输入事件回传；接线：antibot-replay 需人工时响应/查询端点带 `needVerification` ⇒ 前端弹内嵌验证浮层 ⇒ 完成回调后自动重试原请求。桌面端已有 WebContentsView 内嵌（embedded-webview），**Web 纯浏览器端没有**（iframe 被 CF X-Frame-Options 拒） | ⏳ 拆阶段：**a** 服务端 screencast 帧推送（ws 端点 + `needVerification` 状态）；**b** 前端验证浮层（canvas + 输入回传 CDP Input）；**c** 接线（发现页 0 卡 ⇒ 弹浮层 ⇒ 完成回调自动重试）|
 > ✅ 已归档：`#469` 四季书屋登录语义 · `#470` 枫叶代理流式+点歌（真根因 `#470c`）· `#471` 听友M ChaCha20 · `#474` `Packages.org` · `#463`/`#464`/`#467`（§AZ）。更早见 done-index §M / §AF~§AY。
 
