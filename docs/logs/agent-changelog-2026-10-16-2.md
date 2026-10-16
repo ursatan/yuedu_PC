@@ -71,3 +71,61 @@
 - ★ **未达 <2s**：JS 求值段只 1.6s→~1.4s。微基准显示单次 eval 固定开销里 **编译仅 0.005ms**（可忽略）、
   全局快照 `Reflect.ownKeys` 0.044ms，其余 ≈ 每次重建 `javaNs`/`orgNs`/`androidNs` + bindings 克隆
   ⇒ 挂 **`#484`**（命名空间常量外提）。
+
+---
+
+# 2026-10-17（`#482` 内嵌验证窗 + `#480-c` 抽查回归）— commit `545cd61`
+
+## ① `#482` Web 端内嵌验证窗（用户口径：过 CF/验证码**不要弹独立 Chrome**）
+
+### 选型：为什么是 SSE + 服务端抓屏，而不是 iframe / WebSocket
+- `<iframe>`：CF 带 `X-Frame-Options: DENY` / `frame-ancestors 'none'` ⇒ **必然被拒**，这条路是死的。
+- **WebSocket**：仓库**没有 ws 依赖**（`CdpClient` 用的是 Node 内置客户端）。SSE 与现有
+  `/api/aggregate/search` 的流式聚合**同一套机制** ⇒ 零新依赖、代理友好；输入是低频事件，走 POST 即可。
+
+### 实现（三处）
+- **a** `apps/server/src/verification.ts`（新）：`openVerification` **只登记会话就返回**（拉一只
+  Chromium 要 3~8s，同步等会把每个撞 CF 的 URL 都拖进长尾）；同一 `sourceId` 复用同一只浏览器；
+  帧流订阅即起 screencast、退订即停；`Page.screencastFrameAck` **必须回**（不回 Chrome 就停发后续帧）；
+  输入走 `Input.dispatchMouseEvent/insertText/dispatchKeyEvent`（坐标 = 页面 CSS 像素）；
+  每 900ms 轮询 `document.documentElement.outerHTML.slice(0,3000)` 判「清关」（挑战页 <2KB 且带特征词）。
+- **b** `VerificationOverlay.vue`（帧画面 + 点击/滚轮/填字 + 状态条）+ `utils/verification-gate.ts`
+  （**按源去重**：分类页/详情页/目录页连撞 CF 会同时回来好几个 `needVerification`，不去重就叠好几个浮层）。
+- **c** 接线：`/api/run` 的**成功与失败** body 都带 `needVerification` ⇒ `api.ts` 的 `runAction`
+  等浮层 ⇒ 通过后**自动重跑一次**（`noVerifyRetry` 防无限重放）；`App.vue` 挂全局宿主。
+
+### 两处实测踩到的坑
+1. **★★「不弹窗」的真招是启动参数，不是 CDP**：`Browser.getWindowForTarget` 常因窗口还没创建完
+   拿不到 `windowId` ⇒ `moveOffscreen` 静默返回 false ⇒ **窗口真的弹在用户眼前**（首次冒烟
+   `offscreen=false`，进程命令行里也没有位置参数）。修：`AcquireOptions.extraArgs`
+   ⇒ 验证会话传 `--window-position=-3200,-2400`（**新建进程即屏幕外**），CDP 兜底只管「复用已有浏览器」。
+   判据：`offscreen = moved || !reused`（只有「复用 + CDP 也失败」才算真会弹）。
+2. **screencast 早订阅竞态**：前端在 `boot` 完成前就连帧流 ⇒ `subscribeVerification → setCasting`
+   时 `live.cdp` 还是 undefined ⇒ `Cannot read properties of undefined (reading 'send')`。
+   修：`setCasting` 见 `!live.cdp` 直接返回（`boot` 末尾按 `subs.size` 补启）。
+
+### 实测（隔离实例 3885，13txt.net，自有 `YUEDU_DATA_DIR`）
+start **81ms 不阻塞** · 首帧 **2.9s** · 97KB/帧 · 输入 5 类（move/click/wheel/text/key）全 200 ·
+harvest 回收 4 条含 `cf_clearance` · `close` ok · **`offscreen=true`**（并核对进程命令行确带 `--window-position=-3200,-2400`）。
+★ 判 `offscreen` 必须读**实时** meta（`GET /api/sources/:id/verify`）：SSE 的 `hello` 是浏览器就绪
+**之前**的快照，拿它判会误判成 false。
+
+## ② `#480-c` 基线抽查回归：**无回归**
+
+方法（关键在「样本怎么选」与「怎么排除站点抖动」）：
+- **样本**：从 10-02 全量基线（`fb1~fb11`，627 源）里挑**改动前 toc/content 通过**的源，均匀抽 100
+  ⇒ 对「由通过变失败」最敏感（若样本含本来就失败的源，diff 会被噪声淹没）。
+- 结果：search 88% · detail 100% · **toc 100%** · content 83% · home 85%
+  （10-02 全量口径 68 / 99 / 100 / 85 / 67 ⇒ **无下降面**，toc/detail 持平）。
+- diff 出 **8 处**疑似 ⇒ 两道排除：
+  ① **低并发复检**（conc=1，新实例）⇒ 8 处仍在（1 处「轻小说」转好 = 并发抖动）；
+  ② **关掉批量 IPC 对照**（`YUEDU_SANDBOX_BATCH=1`，即退回 `#480-b` 之前的逐条发送）
+     ⇒ 与开启时**结果逐字相同**（`--diff` 报「回归 0 / 转好 0」）⇒ 与 `#480-b` 无关。
+- 归因（全部站点侧，有据）：DNS 解析失败 1（`来读读小说`）· 正文接口 HTTP 403 付费 1（`宜搜小说（优）`）·
+  `HTML_AS_JSON` 1（`番茄小说聚合API`）· 「需要登录才能继续使用」1（`懒人听书`）·
+  空响应 1（`言情港吧（优）`）· 规则失效/站点改版 3。
+- ★ 另一条旁证：回归**集中在 search 段（7/8）**，而 `#480-a` 只动 `parseChapters`（目录段）、
+  `#480-b` 只动 worker 合批（且对照已证伪）⇒ 改动面与失败面不重叠。
+
+环境纪律：三个隔离实例（3881 基线 / 3883 复检 / 3884 对照）全部独立端口 + 独立 `YUEDU_DATA_DIR`
+副本，**不碰 3000**；收尾按 PID 停进程 + 清掉冒烟遗留的 Chromium（只杀命令行含 `tmp-483` 的）。

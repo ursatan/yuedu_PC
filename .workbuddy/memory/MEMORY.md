@@ -61,12 +61,16 @@
 - ★★★ **Chromium 关掉最后一个标签页 = 整只退出** ⇒ 重放收尾（关渲染 tab + closeBlankTabs）必须**恒留 ≥1 标签页**，否则每次动作重新拉浏览器（「弹一下又关」）。加 `--disable-background-timer-throttling`/`--disable-backgrounding-occluded-windows`/`--disable-renderer-backgrounding` ⇒ 后台 tab 跑得动 CF timer 挑战，**不必 activate 抢前台**。
 - ★★ 两个静默陷阱：`setSourceCookies` 源未注册直接 return false ⇒ **cookie 恢复必须排在源加载之后**；`makeCookieStore` 别抓 `?? {}` 快照（与 mergeSourceCookies 不是同一对象 ⇒ 回收的 cookie 用不上）。
 - ★★ CF 挑战页**不带 Set-Cookie**（只有 `cf-mitigated: challenge`）⇒ 不会污染 jar；渲染 <500 字节 = 没渲出来（不是挑战页，判据抓不到）⇒ 要兜底重试。
+- ★★★ **让浏览器「不弹窗」靠启动参数，不靠 CDP**（#482 实测）：`Browser.getWindowForTarget` 常因窗口未创建完拿不到 `windowId` ⇒ `Browser.setWindowBounds` 静默失败、窗口真弹在用户眼前；正解 = `AcquireOptions.extraArgs` 传 `--window-position=-3200,-2400`（**新建进程即屏幕外**，参数必须在 URL 参数 `about:blank` **之前**），CDP 只作「复用已有浏览器」的兜底；判据 `offscreen = moved || !reused`。
+- ★★★ **screencast 三条**（#482）：① **`Page.screencastFrameAck` 必须回**，不回 Chrome 就停发后续帧（表现为「只有 1~2 帧」）；② 帧流用 **SSE**（仓库无 ws 依赖，与聚合搜索同机制），订阅即 `startScreencast`、退订即停；③ 判 `offscreen/phase` 要读**实时** meta 端点 —— SSE 的 `hello` 是浏览器就绪**前**的快照，拿它判会误判。
+- ★★ 验证浮层必须**按源去重**（`utils/verification-gate.ts`）：分类页/详情页/目录页会**同时**回来好几个 `needVerification`，不去重就叠好几个浮层（背后是同一只浏览器、同一份验证）。
 
 ### 基线 / 量具（#472）
 - ★★★ **先验量具再信结果**：① 终段动作按引擎能力走 —— maccms **没有 `content`**，终段是 `play`（`extra.playRaw`）；一律发 `content` ⇒ 52 个 CMS 100% 假失败。② 正文判空必须认 `html`（`UnifiedContent.html` 与 `paragraphs` **互斥**）⇒ RSS 真有正文也判空。③ **能力缺失 ≠ 故障**（用户关的 `exploreEnabled` / 无 `exploreUrl`）记 n/a，不进清单。④ 引擎网络错误是**中文描述**（连接被重置/证书已过期/DNS 解析失败/正文页 HTTP 403），只认 errno 会整类漏判。
 - ★★ 源 id 是 `safeSourceId` **有损**压出来的（`:` 与 `/` 同形）⇒ 从 id 逆推 URL 不可逆；maccms 的 `sourceUrl` 要读数据副本 `imported-sources.json` 的 `raw.apiUrl`。
 - ★★ 并发压测出的超时**必须低并发抽样复检**才能写进清理清单（#472 实测 30 抽样：仍超时 20 · 通过 2 ⇒ 清单可信）。
 - 批量口径：**100 源/实例**换新端口（单实例长跑必卡）；结果分文件存、聚合按「可信度从低到高」合并（旧口径行不得盖新口径行）。
+- ★★★ **抽查回归的样本要选「改动前通过」的源**（#480-c）：从旧全量基线里挑通过项抽 100 ⇒ 对「由通过变失败」最敏感；样本若含本就失败的源，diff 全是噪声。排除站点抖动两道：**低并发复检**（conc=1）+ **关掉被测特性的开关对照**（如 `YUEDU_SANDBOX_BATCH=1` 退回逐条 IPC）⇒ 结果逐字相同即可判「与改动无关」（8 处疑似 ⇒ 0 处真回归）。
 
 ### 探针 / 环境
 - ★★★ **手起隔离实例必须传 `YUEDU_DATA_DIR`**（+`YUEDU_BOOK_DIR`/`YUEDU_KV_FILE`）—— `SEG_DATA` 只是
