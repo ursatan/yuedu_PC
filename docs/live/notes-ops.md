@@ -112,10 +112,29 @@ node .tmp-472\aggregate.mjs                    # 聚合（驱动器已自动跑�
 > `url` 优先；aggregate 另按 `.tmp-472/srcs3210.json` **按 id 反查补齐**（旧结果也能救）。
 > `<<js></js>` / `<js>` 是源自己的形态（JS 型源），如实记。
 
+### ★★★ 终段动作 / 正文字段：按引擎能力走，不能一律 `content`（2026-10-16 修）
+> 首轮 700 源基线出来「CMS 52 个全灭、RSS 只活 5 个」，看着像源烂，**实则是量具错**：
+
+| 类型 | 首轮口径 | 真相（引擎侧事实） | 修法 |
+| --- | --- | --- | --- |
+| `maccms` | 链路终段发 `action=content` | **maccms 引擎没有 `content`**（只有 home/category/search/detail/**play**，见 `packages/engine-maccms/src/engine.ts`）⇒ 52 个 100% 撞 `UNSUPPORTED_ACTION@validate: content` | 终段改发 **`play`**，入参 `extra.playRaw = chapters[0].payload.raw`（`play` 契约 `{url,format}`，有 url 即通） |
+| `rss` | 正文判 `paragraphs.length>0` | 订阅源正文**一律是完整 HTML 文档**，`UnifiedContent.html` 与 `paragraphs` **互斥**（`packages/core/src/contract/types.ts:309`）⇒ 真有内容也说「正文空」 | 判据加 `html` 非空 |
+| `legado` | 同上 | legado 的 `content` 只回 `paragraphs`（+`media`），不产 `html` ⇒ 口径不受影响 | 无需重跑 |
+
+- ⇒ **修完 runner 必须按 kind 整批重跑**（`node .tmp-472/rerun-kinds.mjs`，`KINDS=rss,maccms`），
+  并用**多文件优先级合并**（`results.jsonl` → `results-recheck.jsonl` → `results-kind.jsonl`，后者覆盖前者），
+  否则会用过期口径的行盖掉对的行。
+- 同理，**聚合必须按 kind 分组出通率**：三类源混在一个总数里，某类量具错会稀释到看不见。
+
 ### 判据与口径（避免误判）
 - **不走 `/verify`**（门控是 legado 形状，RSS/maccms 会被误判）；直驱 `/api/run`（三引擎同形）。
 - **「搜索 0 条」≠ 故障**（上节口径 1）；**RSS 源无 `searchUrl`** ⇒ 扩展 `UNSUPPORTED_ACTION` 记 **n/a**。
 - **非 RSS 源 `detail` 0 章** = 「目录 0 章」故障；RSS 源 0 章属正常（卡片即正文）。
+- ★★ **能力缺失 ≠ 故障**（2026-10-16 修，aggregate 层实现）：
+  `SOURCE_DISABLED@validate: exploreEnabled`（**用户自己关的发现开关**，实测 130 个源）与
+  `发现规则为空（无可请求分类）`（源本来没有 `exploreUrl`，38 个）必须与「RSS 无 `searchUrl`」
+  同族记 **n/a**：不进站点侧 CSV、不算规则侧缺陷、不拉低该源的通率。
+  否则清理清单里会混进一大批「只是没开开关 / 只是没有这功能」的好源。
 - **站点侧判据**（交用户实测清理）：DNS/域名失效 · 连接拒绝重置 · TLS 证书 · 5xx · 403 · 404 · 超时 · 429。
   规则侧（选择器/RULE_PARSE/正文空）由我们修，**不要混进站点侧 CSV**。
 - 错误文本要带 **cause 真码**，否则 `NETWORK@request` 无法归 DNS/超时类（runner 已提取）。

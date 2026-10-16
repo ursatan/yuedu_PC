@@ -49,6 +49,12 @@
 - ★★★ **{{}} 替换对齐上游分路径**（#398）：makeUpRule 只在 getString/getStringList/getElement；**getElements 列表规则 Js 段整段不替换**（`{{TD()}}` 按嵌套块跑副作用、值丢弃）。**Rhino fork 无 let-TDZ** ⇒ `let x=x()` 解析 jsLib 全局函数 ⇒ fixRhinoLetSelfRef 窄改写（仅 jsLib 全局名）。登录「真登录」判据 = 引擎 `wroteLoginState`（本次 delta），hasLoginInfo/count 是状态会误报。
 - ★★ 「只改源变量」的按钮 actionOk=true ≠ 真登录；改源变量回写两通路（persist + hub 内存）。
 
+### 基线 / 量具（#472）
+- ★★★ **先验量具再信结果**：① 终段动作按引擎能力走 —— maccms **没有 `content`**，终段是 `play`（`extra.playRaw`）；一律发 `content` ⇒ 52 个 CMS 100% 假失败。② 正文判空必须认 `html`（`UnifiedContent.html` 与 `paragraphs` **互斥**）⇒ RSS 真有正文也判空。③ **能力缺失 ≠ 故障**（用户关的 `exploreEnabled` / 无 `exploreUrl`）记 n/a，不进清单。④ 引擎网络错误是**中文描述**（连接被重置/证书已过期/DNS 解析失败/正文页 HTTP 403），只认 errno 会整类漏判。
+- ★★ 源 id 是 `safeSourceId` **有损**压出来的（`:` 与 `/` 同形）⇒ 从 id 逆推 URL 不可逆；maccms 的 `sourceUrl` 要读数据副本 `imported-sources.json` 的 `raw.apiUrl`。
+- ★★ 并发压测出的超时**必须低并发抽样复检**才能写进清理清单（#472 实测 30 抽样：仍超时 20 · 通过 2 ⇒ 清单可信）。
+- 批量口径：**100 源/实例**换新端口（单实例长跑必卡）；结果分文件存、聚合按「可信度从低到高」合并（旧口径行不得盖新口径行）。
+
 ### 探针 / 环境
 - ★★★ 探针禁并行；别用假值验真机制；同源宿主页+iframe 最省事（宿主 .html 放 dist/）；选择器限定容器；srcdoc iframe = OOPIF 独立 target（#375）。
 - ★★ 沙箱限制：起不了 Electron（#209 验证阶梯）、拦批量删除；L1 java.ajax 恒空=环境非缺陷。
