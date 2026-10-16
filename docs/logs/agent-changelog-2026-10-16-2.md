@@ -129,3 +129,41 @@ harvest 回收 4 条含 `cf_clearance` · `close` ok · **`offscreen=true`**（�
 
 环境纪律：三个隔离实例（3881 基线 / 3883 复检 / 3884 对照）全部独立端口 + 独立 `YUEDU_DATA_DIR`
 副本，**不碰 3000**；收尾按 PID 停进程 + 清掉冒烟遗留的 Chromium（只杀命令行含 `tmp-483` 的）。
+
+---
+
+# 2026-10-17（`#484` 命名空间常量外提 · 部分完成 + `#487` 挂账）
+
+## 做了什么
+worker 侧把**五个无状态命名空间**提到模块级只建一次（`__ORG_NS` / `__COM_NS` / `__NET_NS` /
+`__JAVAX_NS` / `__PACKAGES_NS` / `__JSOUP_NS`），`full` 里改引用；`java.getElements/getElement`
+里的 `__yueduJsoup().list(...)` 也改复用 `__JSOUP_NS.list(...)`。
+stateful 的 `java`（ruleState.content / localVars）、`cookie`、`cache` **仍按求值构造**。
+
+## 实测（A/B 同负载交替 3 轮取最小，1310 章 × 2 次 JS，size=4 conc=8）
+| 版本 | 墙钟 | ms/eval |
+|---|---|---|
+| 外提前（git stash 对照） | 4.05s | 1.547 |
+| **外提后** | **3.60s** | **1.374** |
+
+⇒ 省 **0.17ms/eval**（装配段 0.51 → 0.34ms/次）。**未达 #484 的 <0.6s 判据。**
+
+## ★ 分段计时定位了真大头（临时插桩，测完已撤）
+size=1 串行跑 90 次求值，worker 内分段累计：
+- **IPC / 排队 = 3.34ms/次（88%，串行口径）**
+- 装配 = 0.338ms/次（9%）· 求值 = 0.078ms/次（2%）· 结果与恢复 = 0.025ms/次（1%）
+
+并发口径（conc=8）折算：IPC/排队 ≈ **0.95ms/eval（68%）**、装配 0.34ms（32%）、求值仅 0.078ms（6%）。
+⇒ **编译/装配早就不是瓶颈，跨线程往返才是** ⇒ 挂 **`#487`**（候选：runEval 同步路径 /
+合流窗口提前 / 去程回程再合流 / SAB 直回），判据 = 空脚本 0.66ms/eval → <0.35ms/eval。
+
+## 两个工程坑（都记进 MEMORY）
+1. **`WORKER_SRC` 是 `String.raw` 模板，注释里写反引号会截断模板**（TS1127）—— 本轮又踩一次
+   （第 6 次）。清理时**别把起始的那个反引号也换掉**（第一版清理脚本就这么干 ⇒ 整文件报 39 行 Invalid character）。
+2. 用「按锚点切片」删代码时，**endMark 也会被消费**：删 `const orgNs = (function(){...})();` 段时
+   把后面的 `const full = {` 一起吃掉 ⇒ `...thisScope` 报 Rest parameter must be last formal parameter。
+   诊断法：把 `WORKER_SRC` dump 成 .js（占位符换成合法值）再 `node --check`，比看 tsc 报错行快得多。
+
+## 回归
+- core 全量 **737/737**（外提版）
+- 沙箱相关单测 38/38 · engine-legado 全量（跑完见提交信息）
