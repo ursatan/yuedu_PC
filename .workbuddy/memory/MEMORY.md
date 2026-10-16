@@ -13,6 +13,11 @@
 ## 交付纪律
 - 改服务端：改码 → `sh apps/desktop/build-server.sh` → 临时实例冒烟 → **告知重启 3000**（无热更新）；只改前端：`pnpm --filter @yuedu/web build` 重建 dist 不用重启（曾两度写反）。
 - 编号唯一源 = backlog.md；每轮小步提交；行尾自检 `git diff --numstat`；收尾同步五处：backlog · changelog · project-status · daily memory · 本文件。
+- ★★★ **「用户提的每个需求 / 我规划安排的每个任务」都必须进 backlog 挂账编号**（做了、没做、待做都记），
+  便于用户用编号指定任务 —— 2026-10-16 用户重申（起因：blackId 与 getCheckKeyword 漏挂账）。
+- ★★★ **改服务端必须重打 bundle 再让用户重启**：start-server.bat 跑 `apps/desktop/server-bundle.mjs`，
+  只改 `apps/server/src` 不 `sh apps/desktop/build-server.sh` ⇒ 重启跑的仍是旧代码（10-16 踩过：
+  tocUrl 修复后用户重启仍目录 0，二轮才发现）。判据：grep bundle 里本轮新符号。
 - 3000 归用户：冒烟一律临时实例（换端口+数据目录副本+BOOK_DIR/CMS_DIR 全带）；禁 taskkill node.exe；副本冒烟 finally 别 rmSync。
 - check:docs 口径=非空白字符，live 容忍 5000；超标就压缩已归档行。
 
@@ -21,6 +26,8 @@
 - ★★★ 同一判据写两处必然漂移 ⇒ 抽唯一实现；「bundle 已重打」≠「含最新改动」⇒ grep 本轮新符号；判失败以单包隔离复跑为准（root test 嵌套双跑）。
 - ★★ 模板串/源码注释禁反引号与字面 script 闭合标签（SFC 提前切断）；setInterval 在 node 测试宿主必须 unref；禁 spawnSync（EBUSY）；保留原行尾（判据 `git show HEAD:<f> | od -c`）。
 - ★★ index.ts 是单体不导出 ⇒ 端点逻辑住可 import 的模块才测得着；锁契约而非返回值；有兜底的函数不能反推判据；`/api/run` 白名单外新字段静默丢弃；502 先读响应体。
+- ★★ worker 池求值开销构成（#480-b 实测）：**编译只 0.005ms**（缓存编译没用）、全局快照 `Reflect.ownKeys` 0.044ms、大头是每次重建 javaNs/orgNs/androidNs + bindings 克隆；**加池大小无效**（4→16 只 1.80→1.65s），要降得靠**合批减消息条数**（32/批 ⇒ conc=32 1.72→1.36s）与**命名空间常量外提**（#484）。
+- ★★ `WORKER_SRC` 是 `String.raw` 模板 ⇒ 其内部（含 handle/handleBatch 等 worker 侧函数）注释**禁反引号**（tsc 报 TS1127；已踩第 5 次）；`PUT /api/sources/:id` 的 body 是 **raw 本身**不是 `{raw}`。
 
 ### 数据 / 契约
 - 类型放 `@yuedu/core/contract`；源唯一键 id=bookSourceUrl 规范化；RSS 站点在 `sourceUrl`（#369 双读）。
@@ -49,6 +56,12 @@
 - ★★★ **{{}} 替换对齐上游分路径**（#398）：makeUpRule 只在 getString/getStringList/getElement；**getElements 列表规则 Js 段整段不替换**（`{{TD()}}` 按嵌套块跑副作用、值丢弃）。**Rhino fork 无 let-TDZ** ⇒ `let x=x()` 解析 jsLib 全局函数 ⇒ fixRhinoLetSelfRef 窄改写（仅 jsLib 全局名）。登录「真登录」判据 = 引擎 `wroteLoginState`（本次 delta），hasLoginInfo/count 是状态会误报。
 - ★★ 「只改源变量」的按钮 actionOk=true ≠ 真登录；改源变量回写两通路（persist + hub 内存）。
 
+### 反爬重放 / 常驻会话（#481/#483）
+- ★★★ **CF 放行绑 UA + TLS 指纹**：`EngineHub/0.1` + clearance → 200；源自带 Android Chrome + 同一 cookie → 403；中性 UA 直连部分分页 → 404+挑战页 ⇒ **清关 cookie 救不了 http 直连**，这类站每请求都得走渲染；通路 = **热会话重放**（主机级清关记忆 30min ⇒ 后续 delayMs 1200、不 activate）。
+- ★★★ **Chromium 关掉最后一个标签页 = 整只退出** ⇒ 重放收尾（关渲染 tab + closeBlankTabs）必须**恒留 ≥1 标签页**，否则每次动作重新拉浏览器（「弹一下又关」）。加 `--disable-background-timer-throttling`/`--disable-backgrounding-occluded-windows`/`--disable-renderer-backgrounding` ⇒ 后台 tab 跑得动 CF timer 挑战，**不必 activate 抢前台**。
+- ★★ 两个静默陷阱：`setSourceCookies` 源未注册直接 return false ⇒ **cookie 恢复必须排在源加载之后**；`makeCookieStore` 别抓 `?? {}` 快照（与 mergeSourceCookies 不是同一对象 ⇒ 回收的 cookie 用不上）。
+- ★★ CF 挑战页**不带 Set-Cookie**（只有 `cf-mitigated: challenge`）⇒ 不会污染 jar；渲染 <500 字节 = 没渲出来（不是挑战页，判据抓不到）⇒ 要兜底重试。
+
 ### 基线 / 量具（#472）
 - ★★★ **先验量具再信结果**：① 终段动作按引擎能力走 —— maccms **没有 `content`**，终段是 `play`（`extra.playRaw`）；一律发 `content` ⇒ 52 个 CMS 100% 假失败。② 正文判空必须认 `html`（`UnifiedContent.html` 与 `paragraphs` **互斥**）⇒ RSS 真有正文也判空。③ **能力缺失 ≠ 故障**（用户关的 `exploreEnabled` / 无 `exploreUrl`）记 n/a，不进清单。④ 引擎网络错误是**中文描述**（连接被重置/证书已过期/DNS 解析失败/正文页 HTTP 403），只认 errno 会整类漏判。
 - ★★ 源 id 是 `safeSourceId` **有损**压出来的（`:` 与 `/` 同形）⇒ 从 id 逆推 URL 不可逆；maccms 的 `sourceUrl` 要读数据副本 `imported-sources.json` 的 `raw.apiUrl`。
@@ -56,6 +69,14 @@
 - 批量口径：**100 源/实例**换新端口（单实例长跑必卡）；结果分文件存、聚合按「可信度从低到高」合并（旧口径行不得盖新口径行）。
 
 ### 探针 / 环境
+- ★★★ **手起隔离实例必须传 `YUEDU_DATA_DIR`**（+`YUEDU_BOOK_DIR`/`YUEDU_KV_FILE`）—— `SEG_DATA` 只是
+  `run-segments.mjs` 自己的变量名，**服务端不读它**；不传 ⇒ 静默共用真实 `data/`（2026-10-16 踩过：
+  三个实例跑在用户数据上，只读没写，但违反批量隔离铁律）。杀实例**按 PID**（netstat 找），绝不 taskkill node.exe。
+- ★★★ **改源走 `PUT /api/sources/:id`（传完整 raw）** ⇒ 立即生效 + 自动落盘，**免重启**；直接改
+  `data/imported-sources.json` 会被运行中实例的内存态在下次 persist 时覆盖（修复白丢）。
+- ★★ 「目录 0 章」先查 `ruleBookInfo.tocUrl`：它**非空且 ≠ bookUrl 时引擎会单独抓它当目录页**
+  （对齐 Legado）⇒ 指向首页/过期页就 0 章（语料：爱奇小说网_ST `tocUrl=/index.html`，删掉即恢复 361 章）。
+  选择器前导 `-` 是**倒序**、不是排除，别误判成语法不支持。
 - ★★★ 探针禁并行；别用假值验真机制；同源宿主页+iframe 最省事（宿主 .html 放 dist/）；选择器限定容器；srcdoc iframe = OOPIF 独立 target（#375）。
 - ★★ 沙箱限制：起不了 Electron（#209 验证阶梯）、拦批量删除；L1 java.ajax 恒空=环境非缺陷。
 

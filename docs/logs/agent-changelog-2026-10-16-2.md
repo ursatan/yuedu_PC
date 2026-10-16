@@ -36,3 +36,38 @@
 - **`sourceUrl` 曾全员空 / 剩 23 行**：`/api/sources` 对 maccms 既不下发顶层 `url` 也不下发 `raw`，
   而 id 是 `safeSourceId` **有损**压出来的（`[^\w.-]`→`_`，`:` 与 `/` 同形 ⇒ 不可逆）
   ⇒ 直接读数据副本 `imported-sources.json` 的 `raw.apiUrl` 补齐（现 **0 行缺失**）。
+
+---
+
+# 2026-10-17（`#483` 反爬重放收尾 + `#480-b` 真批量 IPC）— commit `1455857`
+
+### ① `#483` 138阅读网（13txt.net）真站实测四处缺陷
+用户报：「发现页点源弹一次浏览器，切分类又弹、点卡片又弹、点目录也弹」+ 每步 `[stall] 9s`。
+
+- **① cookie 恢复早于源注册**：`hub.setSourceCookies()` 首行 `if (!sources.has(id)) return false`
+  —— 恢复块原本排在 `hub.loadDir()` **之前** ⇒ 重启后 `cf_clearance` **静默全丢**（无任何 warn）。
+  修：挪到 `overlay.apply()` 之后 + 未注册源 warn。冒烟日志由「0 个源」变「已恢复 1 个源」。
+- **② cookie store 抓快照**：`makeCookieStore` 用 `sourceCookies.get(id) ?? {}` 抓到**游离** `{}`；
+  `mergeSourceCookies` 写进**另一个**对象 ⇒ 重放中途回收的 cookie 本次/后续请求都看不见
+  （日志一直「回收 cookie 4 条」，但每个 URL 依旧撞 CF）。修：惰性登记实时 map；加单测锁（hub 35/35）。
+- **③ 收尾关掉最后一个标签页**：反爬重放收尾 = 关渲染 tab + `closeBlankTabs` ⇒ 标签页归零
+  ⇒ **Chromium 整只退出** ⇒ 下次动作重新拉起浏览器（用户看到的「弹一下又关」）。
+  修：两处恒留 ≥1 标签页；启动加 `--disable-background-timer-throttling` 等反节流三件套
+  ⇒ 后台 tab 也跑得动 CF 的 timer 挑战，**不必再 `activate` 抢前台**。
+- **④ 每 URL 都走 6.5s 完整 CF 等待**：加主机级「已清关」记忆（30min）⇒ 后续 `delayMs` 1200 +
+  不 activate + 短页面（<500 字节）兜底重试。
+- **实测**（隔离实例 3871，自有 `YUEDU_DATA_DIR`）：首次 13.4s/60 卡，之后 **1.2~2.4s/60 卡，全程不弹窗**。
+
+### ② 附带实测结论：CF 放行绑 UA/TLS 指纹，cookie 救不了直连
+矩阵（`probe*.mjs`）：`EngineHub/0.1` + clearance → **200**；源自带 Android Chrome 120 + 同一 cookie
+→ **403**；中性 UA 直连某些分页 → **404 + CF 挑战页**。⇒ 这个站**每个请求都必须走渲染**，
+「清关后 http 直连」不成立 ⇒ 保留「热会话短等待重放」作为通路。
+
+### ③ `#480-b` 真批量 IPC（`bench-ipc`，真 worker 池，1310 章 × 2 次 JS）
+- **纠偏**：池 4→8→16 **几乎无效**（1.80→1.65s）⇒ 卡的是**消息条数**，不是并行度。
+- 批量合流（`setImmediate` 合批，默认 32/批，`YUEDU_SANDBOX_BATCH` 可调；批内顺序执行、
+  RPC 按 `job` 路由、预算按批计且同 timeout 才合批）⇒ conc=8 1.72→**1.54s**、conc=32 1.72→**1.36s**；
+  `TOC_EVAL_CONC` 8→16（16 最优 1.41s，24 回退 1.67s）。core 全量 **737/737**。
+- ★ **未达 <2s**：JS 求值段只 1.6s→~1.4s。微基准显示单次 eval 固定开销里 **编译仅 0.005ms**（可忽略）、
+  全局快照 `Reflect.ownKeys` 0.044ms，其余 ≈ 每次重建 `javaNs`/`orgNs`/`androidNs` + bindings 克隆
+  ⇒ 挂 **`#484`**（命名空间常量外提）。
