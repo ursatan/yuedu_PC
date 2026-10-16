@@ -172,6 +172,108 @@ const thisScope = {
   getHeaderMap: () => rpc('getSourceHeaders', {}) || {},
 };
 
+/**
+ * 「#484「 **命名空间常量外提**（worker 侧）。
+ *
+ * 实测依据（#480-b 的 bench-ipc，1310 章 × 2 次 JS）：单次 eval 的固定开销里
+ * **编译只占 0.005ms**（做编译缓存没用），大头是**每次求值重建命名空间** ——
+ * 其中 Packages 一口气造 ArrayList/HashMap 两套原型 + javaNs/androidNs 两棵树，
+ * org 还要调一次 __yueduJsoup()（约 50 个闭包）。
+ *
+ * org / com / net / javax / Packages 都是**无状态常量**（只用全局 rpc 与纯函数，
+ * 不引用 ruleState / localVars / cookie / cache）⇒ 提到模块级只建一次。
+ * ⚠️ stateful 的 java（ruleState.content / localVars）与 cookie、cache 仍按求值构造。
+ *
+ * ⚠️ 本段位于 String.raw 模板内：注释禁反引号与美元花括号（这个坑已踩五次）。
+ */
+const __JSOUP_NS = __yueduJsoup();
+const __ORG_NS = (function () {
+  function nestOrg() {
+    var f = function () { return ''; };
+    return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nestOrg(); }, apply: function () { return ''; } });
+  }
+  var jsoupNs = { Jsoup: __JSOUP_NS };
+  return new Proxy(function () { return ''; }, {
+    get: function (_t, prop) {
+      if (prop === 'jsoup') return jsoupNs;
+      return typeof prop === 'symbol' || prop === 'then' ? undefined : nestOrg();
+    },
+    apply: function () { return ''; },
+  });
+})();
+const __COM_NS = (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })();
+const __NET_NS = (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })();
+const __JAVAX_NS = (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })();
+const __PACKAGES_NS = (function () {
+  function ArrayList() { this.a = []; }
+  ArrayList.prototype.add = function (x) { this.a.push(x); return true; };
+  ArrayList.prototype.push = function (x) { this.a.push(x); };
+  ArrayList.prototype.size = function () { return this.a.length; };
+  ArrayList.prototype.get = function (i) { return this.a[i]; };
+  ArrayList.prototype.isEmpty = function () { return this.a.length === 0; };
+  ArrayList.prototype.toArray = function () { return this.a.slice(); };
+  ArrayList.prototype.clear = function () { this.a = []; };
+  ArrayList.prototype.toString = function () { return String(this.a); };
+  function HashMap() { this.m = {}; }
+  HashMap.prototype.put = function (k, v) { var p = this.m[String(k)]; this.m[String(k)] = v; return p; };
+  HashMap.prototype.get = function (k) { return this.m[String(k)]; };
+  HashMap.prototype.containsKey = function (k) { return String(k) in this.m; };
+  HashMap.prototype.remove = function (k) { var p = this.m[String(k)]; delete this.m[String(k)]; return p; };
+  HashMap.prototype.size = function () { return Object.keys(this.m).length; };
+  HashMap.prototype.isEmpty = function () { return Object.keys(this.m).length === 0; };
+  HashMap.prototype.keySet = function () { return Object.keys(this.m); };
+  var javaNs = {
+    util: {
+      ArrayList: ArrayList, HashMap: HashMap, List: ArrayList, Map: HashMap,
+      Arrays: { asList: function (a) { return Array.isArray(a) ? a : [a]; }, toString: function (a) { return String(a); } },
+      UUID: { randomUUID: function () { return (require('node:crypto').randomUUID ? require('node:crypto').randomUUID() : Math.random().toString(36).slice(2)); } },
+      Base64: {
+        getEncoder: function () { return { encodeToString: function (s) { return Buffer.from(String(s || ''), 'utf-8').toString('base64'); } }; },
+        getDecoder: function () { return { decode: function (s) { return Buffer.from(String(s || ''), 'base64').toString('utf-8'); } }; },
+      },
+    },
+    lang: {
+      // new Packages.java.lang.String(bytes, 'UTF-8') → String 包装
+      String: function (a, b) { void b; var bytes = Buffer.isBuffer(a) || a instanceof Uint8Array ? Buffer.from(a) : Buffer.from(String(a || ''), 'base64'); return new String(bytes.toString('utf-8')); },
+      Integer: { parseInt: function (s) { return parseInt(String(s), 10) || 0; } },
+      System: {
+        currentTimeMillis: function () { return Date.now(); },
+        nanoTime: function () { return Number(process.hrtime.bigint()); },
+        lineSeparator: function () { return '\n'; },
+        getProperty: function (k) { return ({ 'line.separator': '\n', 'file.separator': '/', 'os.name': 'Linux' })[String(k)]; },
+      },
+      /**
+       * Packages.java.lang.Thread.sleep(ms)。
+       *
+       * 语义与 L1 的 threadNs() 一致：worker 内真睡（只阻塞本脚本），上限 3s。
+       */
+      Thread: {
+        sleep: function (ms) {
+          var raw = Math.max(0, Number(ms) || 0);
+          var ms2 = Math.min(raw, 3000);
+          if (ms2 > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms2);
+        },
+        currentThread: function () { return { getName: function () { return 'worker'; } }; },
+      },
+    },
+  };
+  var androidNs = {
+    util: {
+      Base64: {
+        decode: function (input, flags) { void flags; return Buffer.from(String(input || ''), 'base64'); },
+        encode: function (input, flags) { void flags; return Buffer.from(String(input || '')).toString('base64'); },
+        encodeToString: function (input, flags) { void flags; return Buffer.from(String(input || '')).toString('base64'); },
+        NO_WRAP: 2, DEFAULT: 0,
+      },
+    },
+  };
+  function nest() {
+    var f = function () { return ''; };
+    return new Proxy(f, { get: function (_t, prop) { return prop === 'prototype' ? undefined : nest(); }, apply: function () { return ''; } });
+  }
+  return new Proxy({ java: javaNs, android: androidNs, org: __ORG_NS }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
+})();
+
 // ---- 同步 RPC：java.ajax 等在脚本里是同步语义（Legado 源如此）。
 // 机制：postMessage 发请求 → Atomics.wait 同步阻塞本 worker（不阻塞宿主）→
 //       宿主异步执行后把结果写入 SharedArrayBuffer 并 Atomics.notify → 本 worker 醒来读结果。
@@ -760,7 +862,7 @@ async function runEval(msg) {
          */
         if (r && r.kind === 'values') return __yueduAttachJsonMap(r.list || []);
         var list = r || [];
-        return __yueduJsoup().list(list, null, '');
+        return __JSOUP_NS.list(list, null, '');
       },
       getElement: (rule, mContent) => {
         var c = mContent === undefined || mContent === null ? ruleState.content : String(mContent);
@@ -776,7 +878,7 @@ async function runEval(msg) {
          * ⚠️ 本注释位于**模板串**内：禁反引号（写它会提前闭合模板串，且只报 Invalid character）。
          */
         var r = rpc('rule', { op: 'object', rule: String(rule == null ? '' : rule), content: String(c) });
-        if (r && r.kind === 'nodes') return __yueduJsoup().list(r.list, null, '');
+        if (r && r.kind === 'nodes') return __JSOUP_NS.list(r.list, null, '');
         // JSON 单值：挂 Java Map/List 方法（与宿主 attachJsonMapMethods **同一份注入源码**）——
         // 上游 Json 分支给脚本的是 fastjson 的 JSONArray/JSONObject，脚本会写 .size() / .get(k)；
         // 而 Map 方法是非枚举的、过不了 structuredClone，所以两侧各自挂一次。
@@ -1020,20 +1122,6 @@ async function runEval(msg) {
    *
    * ⚠️ 本段位于 String.raw 模板内：注释里禁反引号与美元花括号（已踩四次）。
    */
-  const orgNs = (function () {
-    function nestOrg() {
-      var f = function () { return ''; };
-      return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nestOrg(); }, apply: function () { return ''; } });
-    }
-    var jsoupNs = { Jsoup: __yueduJsoup() };
-    return new Proxy(function () { return ''; }, {
-      get: function (_t, prop) {
-        if (prop === 'jsoup') return jsoupNs;
-        return typeof prop === 'symbol' || prop === 'then' ? undefined : nestOrg();
-      },
-      apply: function () { return ''; },
-    });
-  })();
   const full = {
     // this.M / this.get / this.put / this.setHeaders / this.encode / this.getHeaderMap
     // ——与 L1 的 makeThisScope 逐项一致（此前后者定义了却没接上，导致 worker 里 this.* 全缺）
@@ -1053,85 +1141,11 @@ async function runEval(msg) {
     fromBookInfo: false,
     page: undefined,
     key: undefined,
-    org: orgNs,
-    com: (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })(),
-    net: (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })(),
-    javax: (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })(),
-    Packages: (function () {
-      function ArrayList() { this.a = []; }
-      ArrayList.prototype.add = function (x) { this.a.push(x); return true; };
-      ArrayList.prototype.push = function (x) { this.a.push(x); };
-      ArrayList.prototype.size = function () { return this.a.length; };
-      ArrayList.prototype.get = function (i) { return this.a[i]; };
-      ArrayList.prototype.isEmpty = function () { return this.a.length === 0; };
-      ArrayList.prototype.toArray = function () { return this.a.slice(); };
-      ArrayList.prototype.clear = function () { this.a = []; };
-      ArrayList.prototype.toString = function () { return String(this.a); };
-      function HashMap() { this.m = {}; }
-      HashMap.prototype.put = function (k, v) { var p = this.m[String(k)]; this.m[String(k)] = v; return p; };
-      HashMap.prototype.get = function (k) { return this.m[String(k)]; };
-      HashMap.prototype.containsKey = function (k) { return String(k) in this.m; };
-      HashMap.prototype.remove = function (k) { var p = this.m[String(k)]; delete this.m[String(k)]; return p; };
-      HashMap.prototype.size = function () { return Object.keys(this.m).length; };
-      HashMap.prototype.isEmpty = function () { return Object.keys(this.m).length === 0; };
-      HashMap.prototype.keySet = function () { return Object.keys(this.m); };
-      var javaNs = {
-        util: {
-          ArrayList: ArrayList, HashMap: HashMap, List: ArrayList, Map: HashMap,
-          Arrays: { asList: function (a) { return Array.isArray(a) ? a : [a]; }, toString: function (a) { return String(a); } },
-          UUID: { randomUUID: function () { return (require('node:crypto').randomUUID ? require('node:crypto').randomUUID() : Math.random().toString(36).slice(2)); } },
-          Base64: {
-            getEncoder: function () { return { encodeToString: function (s) { return Buffer.from(String(s || ''), 'utf-8').toString('base64'); } }; },
-            getDecoder: function () { return { decode: function (s) { return Buffer.from(String(s || ''), 'base64').toString('utf-8'); } }; },
-          },
-        },
-        lang: {
-          // new Packages.java.lang.String(bytes, 'UTF-8') → String 包装
-          String: function (a, b) { void b; var bytes = Buffer.isBuffer(a) || a instanceof Uint8Array ? Buffer.from(a) : Buffer.from(String(a || ''), 'base64'); return new String(bytes.toString('utf-8')); },
-          Integer: { parseInt: function (s) { return parseInt(String(s), 10) || 0; } },
-          System: {
-            currentTimeMillis: function () { return Date.now(); },
-            nanoTime: function () { return Number(process.hrtime.bigint()); },
-            lineSeparator: function () { return '\n'; },
-            getProperty: function (k) { return ({ 'line.separator': '\n', 'file.separator': '/', 'os.name': 'Linux' })[String(k)]; },
-          },
-          /**
-           * Packages.java.lang.Thread.sleep(ms)（注意：本段是 String.raw 模板内，
-           * 注释里一律不能出现反引号，否则会把模板截断 —— 已踩过两次）。
-           *
-           * ⚠️ 此前 worker 的 javaNs.lang 只有 String/Integer（L1 有 Thread/System）——
-           * 两处实现漂移，导致「登录脚本里 Thread.sleep(500)」在 worker 路径炸
-           * Cannot read properties of undefined (reading 'sleep')。
-           * 实测（⚡📂️独阅读网）：鉴权刚修好（表单编码）就撞上这一层 → 搜索 0 条。
-           *
-           * 语义与 L1 的 threadNs() 一致：worker 内真睡（只阻塞本脚本），上限 3s。
-           */
-          Thread: {
-            sleep: function (ms) {
-              var raw = Math.max(0, Number(ms) || 0);
-              var ms2 = Math.min(raw, 3000);
-              if (ms2 > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms2);
-            },
-            currentThread: function () { return { getName: function () { return 'worker'; } }; },
-          },
-        },
-      };
-      var androidNs = {
-        util: {
-          Base64: {
-            decode: function (input, flags) { void flags; return Buffer.from(String(input || ''), 'base64'); },
-            encode: function (input, flags) { void flags; return Buffer.from(String(input || '')).toString('base64'); },
-            encodeToString: function (input, flags) { void flags; return Buffer.from(String(input || '')).toString('base64'); },
-            NO_WRAP: 2, DEFAULT: 0,
-          },
-        },
-      };
-      function nest() {
-        var f = function () { return ''; };
-        return new Proxy(f, { get: function (_t, prop) { return prop === 'prototype' ? undefined : nest(); }, apply: function () { return ''; } });
-      }
-      return new Proxy({ java: javaNs, android: androidNs, org: orgNs }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
-    })(),
+    org: __ORG_NS,
+    com: __COM_NS,
+    net: __NET_NS,
+    javax: __JAVAX_NS,
+    Packages: __PACKAGES_NS,
     ...__yueduPrepareBindings(bindings),
   };
   // ★ Rhino 全局作用域仿真：绑定挂 worker 的 globalThis 再 eval（this=globalThis
