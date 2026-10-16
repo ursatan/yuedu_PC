@@ -82,11 +82,9 @@
    （用户在 UI 上保存的源修复最容易这样丢）。
 3. **同一台机器只跑一份批量**：即使端口不同，出站带宽 / DNS / TCP 仍共享 ⇒
    用户侧表现为「内容卡片拉不到」「偶发 12s 超时」。批量与用户实测**不要并行**。
-4. ★★ **2026-10-16 用户改口径（以本条为准）**：**100 源一个实例 + 并发 12**，目标 30 分钟内
-   跑完 700 源。单实例连跑 700 源**多次长时间无响应/卡死** ⇒ 单实例寿命按源数封顶（≤100 源
-   ≈6 分钟），由分段驱动器 `.tmp-472/run-segments.mjs` 自动换新实例续跑。并发 4→12 是用户为
-   赶时间明确要求的（代价：与 :3000 抢带宽更明显）⇒ **用户实测期间仍照铁律 3 避让**；
-   单段 60s、单源 240s 看门狗不变。
+4. ★★ **2026-10-16 用户改口径（以本条为准）**：**100 源一个实例 + 并发 20**（700 源实测 38 分钟）。
+   单实例连跑 700 源**多次卡死** ⇒ 由分段驱动器 `.tmp-472/run-segments.mjs` 自动换新实例续跑；
+   并发为赶时间而提 ⇒ **用户实测期间仍照铁律 3 避让**；单段 60s、单源 240s 看门狗不变。
 
 ### 标准流程（照抄）
 ```powershell
@@ -96,45 +94,27 @@ Copy-Item f:\yuedu_PC\data\* "f:\yuedu_PC\.tmp-472\datacopy-$ts\" -Recurse
 
 # ②③④**一步到位（推荐）**：驱动器自己起实例 / 跑 100 源 / 换新实例 / 最后聚合
 $env:SEG_DATA="f:\yuedu_PC\.tmp-472\datacopy-$ts"
-$env:SEG_SIZE='100'; $env:BASELINE_CONC='12'; $env:SEG_BASE_PORT='3220'
+$env:SEG_SIZE='100'; $env:BASELINE_CONC='20'; $env:SEG_BASE_PORT='3220'
 node .tmp-472\run-segments.mjs                 # → .tmp-472/summary.md + site-side.csv
 
-# 手动单段（只在重现某段时用）：驱动器之外记得自己按 PID 杀实例
-# （**绝不用 taskkill node.exe** —— :3000 是用户的）
-$env:PORT='3210'; $env:YUEDU_DATA_DIR="f:\yuedu_PC\.tmp-472\datacopy-$ts"
-node --import tsx apps/server/src/index.ts     # 后台跑
-$env:BASELINE_CONC='12'; $env:BASELINE_TAKE='100'
-node .tmp-472\run-baseline.mjs --base=http://127.0.0.1:3210   # 两链，增量落盘可续跑
-node .tmp-472\aggregate.mjs                    # 聚合（驱动器已自动跑过）
+# 修正口径后按类整批重跑（如 KINDS=rss,maccms）／超时抽样低并发复检
+node .tmp-472\rerun-kinds.mjs                  # KR_CONC=10，结果落 results-kind.jsonl
+node .tmp-472\recheck.mjs                      # RECHECK_CONC=6，结果落 results-recheck.jsonl
+node .tmp-472\aggregate.mjs                    # 按可信度合并三个结果文件
+# 手动单段（只在重现某段时用）：**绝不用 taskkill node.exe**（:3000 是用户的），按 PID 杀
 
-> ⚠️ **`sourceUrl` 列曾全员空**（2026-10-16 修）：runner 只取 `raw.bookSourceUrl/sourceUrl`，而
-> `/api/sources` 源对象**顶层就有 `url`**、`raw` 常不下发 ⇒ CSV 退化成 `id:…`。现 runner 改顶层
-> `url` 优先；aggregate 另按 `.tmp-472/srcs3210.json` **按 id 反查补齐**（旧结果也能救）。
-> `<<js></js>` / `<js>` 是源自己的形态（JS 型源），如实记。
+> ⚠️ **`sourceUrl` 列曾全员空**：runner 取 `raw.*`，而 `/api/sources` **顶层就有 `url`** ⇒ 改顶层优先；
+> maccms 连 `raw` 都不下发且 id 有损不可逆 ⇒ 读数据副本 `imported-sources.json` 的 `raw.apiUrl`。
 
-### ★★★ 终段动作 / 正文字段：按引擎能力走，不能一律 `content`（2026-10-16 修）
-> 首轮 700 源基线出来「CMS 52 个全灭、RSS 只活 5 个」，看着像源烂，**实则是量具错**：
-
-| 类型 | 首轮口径 | 真相（引擎侧事实） | 修法 |
-| --- | --- | --- | --- |
-| `maccms` | 链路终段发 `action=content` | **maccms 引擎没有 `content`**（只有 home/category/search/detail/**play**，见 `packages/engine-maccms/src/engine.ts`）⇒ 52 个 100% 撞 `UNSUPPORTED_ACTION@validate: content` | 终段改发 **`play`**，入参 `extra.playRaw = chapters[0].payload.raw`（`play` 契约 `{url,format}`，有 url 即通） |
-| `rss` | 正文判 `paragraphs.length>0` | 订阅源正文**一律是完整 HTML 文档**，`UnifiedContent.html` 与 `paragraphs` **互斥**（`packages/core/src/contract/types.ts:309`）⇒ 真有内容也说「正文空」 | 判据加 `html` 非空 |
-| `legado` | 同上 | legado 的 `content` 只回 `paragraphs`（+`media`），不产 `html` ⇒ 口径不受影响 | 无需重跑 |
-
-- ⇒ **修完 runner 必须按 kind 整批重跑**（`node .tmp-472/rerun-kinds.mjs`，`KINDS=rss,maccms`），
-  并用**多文件优先级合并**（`results.jsonl` → `results-recheck.jsonl` → `results-kind.jsonl`，后者覆盖前者），
-  否则会用过期口径的行盖掉对的行。
-- 同理，**聚合必须按 kind 分组出通率**：三类源混在一个总数里，某类量具错会稀释到看不见。
+### ★★★ 量具口径（2026-10-16 修，论证见 [基线结论页 §四](baseline-472.md)）
+- **终段动作按引擎能力走**：`maccms` = **`play`**（无 `content`）；订阅源正文 = **`html`**（与 `paragraphs`
+  互斥）；legado 不受影响 ⇒ 修完按 kind 整批重跑 + 结果文件**按可信度合并**（旧口径行不得盖新口径行）。
 
 ### 判据与口径（避免误判）
 - **不走 `/verify`**（门控是 legado 形状，RSS/maccms 会被误判）；直驱 `/api/run`（三引擎同形）。
-- **「搜索 0 条」≠ 故障**（上节口径 1）；**RSS 源无 `searchUrl`** ⇒ 扩展 `UNSUPPORTED_ACTION` 记 **n/a**。
-- **非 RSS 源 `detail` 0 章** = 「目录 0 章」故障；RSS 源 0 章属正常（卡片即正文）。
-- ★★ **能力缺失 ≠ 故障**（2026-10-16 修，aggregate 层实现）：
-  `SOURCE_DISABLED@validate: exploreEnabled`（**用户自己关的发现开关**，实测 130 个源）与
-  `发现规则为空（无可请求分类）`（源本来没有 `exploreUrl`，38 个）必须与「RSS 无 `searchUrl`」
-  同族记 **n/a**：不进站点侧 CSV、不算规则侧缺陷、不拉低该源的通率。
-  否则清理清单里会混进一大批「只是没开开关 / 只是没有这功能」的好源。
-- **站点侧判据**（交用户实测清理）：DNS/域名失效 · 连接拒绝重置 · TLS 证书 · 5xx · 403 · 404 · 超时 · 429。
-  规则侧（选择器/RULE_PARSE/正文空）由我们修，**不要混进站点侧 CSV**。
-- 错误文本要带 **cause 真码**，否则 `NETWORK@request` 无法归 DNS/超时类（runner 已提取）。
+- **能力缺失记 n/a**（不进清单）：用户关的 `exploreEnabled` / 无 `exploreUrl` / RSS 无 `searchUrl`；
+  「搜索 0 条」≠ 故障（关键词「我的」是上游默认词）；非 RSS 源 `detail` 0 章 = 目录故障。
+- **站点侧判据**：DNS 失效 · 连接拒绝重置 · TLS · 5xx · 403 · 404 · 超时 · 429；规则侧（选择器/RULE_PARSE/
+  正文空）由我们修，**不要混进站点侧 CSV**。★ **网络错误是中文描述**（连接被重置 / 证书已过期 /
+  DNS 解析失败 / `正文页 HTTP 403`），判据只认 errno ⇒ 整类漏判（#472 漏了 90 条真站点侧）。
+- 错误文本要带 **cause 真码**（否则 `NETWORK@request` 无法归类）。

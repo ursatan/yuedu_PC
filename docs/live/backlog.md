@@ -67,8 +67,8 @@
 |-|-|-|
 | **`#466`** | ★ **CDP screencast 进本期基线**（`D13` 改判）：服务端 `Page.startScreencast` + `Input.dispatch*` + 帧通路（WS/SSE）· web 端 screencast 模式 · 复用 `browser-session` 常驻会话 | ⏳ 待开工 |
 | **`#465`** | 内嵌浏览器**真正页内跳转/完整加载站点**（同源壳层渲染）· **并入原 `#463③`** | ⏳ 待开工 |
-| **`#468`** | ① 最大化正文窄 · ② AGE动漫播放器 iframe 高度 · ① 底部条带铺满 · ③ **`#468b` RSS 正文窄条回归**（auto margin 在 column flex 里取消 stretch ⇒ 塌缩 fit-content；补 `width:100%`：未最大化充满 / 最大化 918px） | ② ✅ · ① ✅ · ③ ✅ 10-16 修复，**待复测** |
-| **`#472`** | **全量基线**（内置 + 用户导入源 **700 源**：书源 600 / RSS 48 / CMS 52）—— 两链 `搜索/发现→详情→目录→正文` + 分段跑（100 源/实例）+ 按错误类聚合 + **站点侧源 CSV** | ✅ **已交付 10-16**：[汇总](baseline-472-summary.md) · [站点侧 CSV **263 行**](baseline-472-site-side.csv) · [并发复检](baseline-472-recheck.md)。两链全通 **235/700**（书源 202/600 · RSS 10/48 · CMS 23/52）；站点侧 388 条 · 规则侧 10 类（TOP：搜索 0 结果 96 / 分类 0 卡片 57 / 目录 0 章 47）。★ **三轮口径修正（不修则数字全反）**：① CMS 终段 = **`play`** 非 `content`（引擎无 `content`）⇒ 52 个 CMS 由 0 通 → 23 通 ② RSS 正文 = **`html`** 非 `paragraphs`（契约互斥）⇒ 5 → 10 通 ③ 用户关的发现开关 / 无 `exploreUrl` 记 **n/a 168 段次**（不进清单）· ④ 中文网络错误（连接被重置/证书过期/DNS 失效/403/404）此前一条都认不出 ⇒ 90 条真站点侧被当规则侧。并发 20 **不是**超时主因（抽样 30 低并发复检：仍超时 20 · 通过 2） |
+| **`#468`** | ① 最大化正文窄 + 底部条带铺满 · ② AGE 动漫播放器 iframe 高度 · ③ **`#468b` RSS 正文窄条回归**（`margin:auto` 在 column flex 取消 stretch ⇒ 补 `width:100%`：未最大化充满 / 最大化 918px） | ①② ✅ · ③ ✅ 10-16 修复，**待复测** |
+| **`#472`** | **全量基线 700 源**（书源 600 / RSS 48 / CMS 52）· 两链 + 分段（100 源/实例）+ 按错误类聚合 + **站点侧源 CSV** | ✅ **已交付 10-16**（[结论页](baseline-472.md) · [明细](../archive/baseline-472-summary.md) · [CSV 263 行](../archive/baseline-472-site-side.csv)）：通 **235/700** · ★ **四轮量具口径修正**（见结论页 §四）· 并发 20 非超时主因 |
 | **`#473`** | `#463①` 后续（**V6 未闭环**）：含 `Packages.`/`JavaImporter` 的脚本被 `needsJavaBridgeL1` 强留 L1，`java.ajax` 走 `execFileSync(curl)` 阻塞循环 | ⏳ 待开工 |
 | **`#475`** | 爱奇小说网 `-class.chapter@li` 目录规则「不支持」 | ⚠️ 取证（10-15）：语法**全支持**（探针 count=2）；该源在 6 份副本 + live 710 源里**全不存在**（`aqxsw` 只在 4 个合集源规则内 ⇒ 从未落盘）· **待用户给确切 id/名称** |
 | **`#476`** | 服务卡 5s~71s：Windows 控制台 TTY **同步写阻塞主线程** | ✅ **已修**（`log-sink.ts` 日志卸到 worker + 落 `server.log`；回环事故与 `fs.writeSync` 见 changelog 10-16）· 副作用乱码 ⇒ `start-server.bat` 加 `chcp 65001` |
