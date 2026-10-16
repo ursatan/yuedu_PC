@@ -188,10 +188,12 @@ var SAB_HEAD_I32 = 8;
 var SAB_DATA_OFF_BYTES = 32;
 let SAB = null;
 let rpcSeq = 0;
+/** '#480-b' 批量求值：当前跑到批里的第几个作业（宿主据此把 RPC 路由回正确的作业） */
+var CUR_JOB = 0;
 function rpc(method, args) {
   const callId = ++rpcSeq;
   try {
-    parentPort.postMessage({ kind: 'rpc', callId, method, args });
+    parentPort.postMessage({ kind: 'rpc', callId, method, args, job: CUR_JOB });
   } catch (e) {
     // 参数不可结构化克隆（源脚本把带方法的对象塞进 RPC 参数）——报出方法名便于定位
     throw new Error('rpc ' + String(method) + ' 参数不可克隆: ' + (e && e.message ? e.message : String(e)));
@@ -243,7 +245,7 @@ function rpcReadChunked(i32) {
  */
 function rpcNoWait(method, args) {
   try {
-    parentPort.postMessage({ kind: 'rpc', noReply: true, method, args });
+    parentPort.postMessage({ kind: 'rpc', noReply: true, method, args, job: CUR_JOB });
   } catch (e) {
     /* 参数不可克隆 / 通道关闭 —— 忽略 */
   }
@@ -638,8 +640,36 @@ function __yueduSendable(v) {
   }
 }
 
+/**
+ * '#480-b' 批量入口：一条消息带 N 个作业 ⇒ **只有一次消息往返**（原先 N 次）。
+ *
+ * 为什么值得做：实测（1310 章 × 每章 2 次 JS）单次 eval 的**固定开销约 0.65ms**，
+ * 而脚本本身只占其中极小一部分 —— 加池大小（4→8/16）完全没用（1.80s→1.65s），
+ * 因为卡的是「消息条数 × 主线程收发」，不是并行度。合成批后条数降到 1/N。
+ */
+async function handleBatch(msg) {
+  var values = [];
+  for (var i = 0; i < msg.jobs.length; i++) {
+    CUR_JOB = i; // RPC 回宿主时要能找到是哪个作业发起的
+    try {
+      values.push(await runEval({ id: msg.id, ...msg.jobs[i] }));
+    } catch (e) {
+      values.push({ ok: false, error: String(e && e.message ? e.message : e) });
+    }
+  }
+  CUR_JOB = 0;
+  parentPort.postMessage({ id: msg.id, ok: true, batch: true, values });
+}
+
 async function handle(msg) {
-  const { id, code, bindings = {}, hoistFns = [], hoistVars = [] } = msg;
+  CUR_JOB = 0;
+  const r = await runEval(msg);
+  parentPort.postMessage({ id: msg.id, ok: r.ok, ...(r.ok ? { value: r.value } : { error: r.error }) });
+}
+
+/** 跑**一个**作业（不发包）：返回 '{ok:true,value}' | '{ok:false,error}'，供单发与批量共用 */
+async function runEval(msg) {
+  const { code, bindings = {}, hoistFns = [], hoistVars = [] } = msg;
   // 规则桥预置内容（见 core selector/types.ts 的 RULE_CONTENT_KEY 注释）：
   // 上游 java.getElements() 无 mContent 读 AnalyzeRule 实例当前 content；
   // 宿主把当前 content 挂在 __yueduRuleContent 里随 bindings 送来 —— 在这里弹出，
@@ -1134,13 +1164,13 @@ async function handle(msg) {
     let payload;
     try {
       payload = __yueduSendable(value);
-      parentPort.postMessage({ id, ok: true, value: payload });
+      return { ok: true, value: payload };
     } catch (e) {
       // 兜底：结果仍不可克隆（极少数嵌套函数对象）→ 退化为字符串，绝不让规则因克隆失败而打挂
-      parentPort.postMessage({ id, ok: true, value: value == null ? '' : String(value) });
+      return { ok: true, value: value == null ? '' : String(value) };
     }
   } catch (e) {
-    parentPort.postMessage({ id, ok: false, error: __yueduExplainJsError(e instanceof Error ? e.message : String(e), prepared, e instanceof Error ? e.stack : '') });
+    return { ok: false, error: __yueduExplainJsError(e instanceof Error ? e.message : String(e), prepared, e instanceof Error ? e.stack : '') };
   } finally {
     for (const k of Reflect.ownKeys(g)) if (!before.has(k)) { try { delete g[k]; } catch { /* non-configurable */ } }
     for (const [k, v] of saved) { try { if (g[k] !== v) g[k] = v; } catch { /* read-only global */ } }
@@ -1148,7 +1178,9 @@ async function handle(msg) {
 }
 parentPort.on('message', (msg) => {
   if (msg && msg.kind === 'init' && msg.sab) { SAB = msg.sab; return; }
-  if (msg && msg.id && msg.code !== undefined) void handle(msg);
+  // '#480-b'：批量优先（jobs 数组）⇒ 一条消息跑 N 个作业
+  if (msg && msg.id && Array.isArray(msg.jobs)) void handleBatch(msg);
+  else if (msg && msg.id && msg.code !== undefined) void handle(msg);
 });
 `;
 
@@ -1263,7 +1295,6 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
   const size = Math.max(1, opts.size ?? 4);
   const defaultTimeoutMs = opts.defaultTimeoutMs ?? 10_000;
   const pool: PooledWorker[] = [];
-  const waiters: Array<() => void> = [];
 
   function spawn(): PooledWorker {
     const t0 = Date.now();
@@ -1288,21 +1319,210 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
    */
   const RECYCLE_AFTER_EVALS = 100;
 
-  function release(pw: PooledWorker): void {
-    pw.evals++;
+  function release(pw: PooledWorker, count = 1): void {
+    pw.evals += count;
     if (pw.evals >= RECYCLE_AFTER_EVALS) {
       terminate(pw); // 从池中移除并杀掉；refill() 在下次取用时补位
+      refill();
+      flush(); // 池里可能还有排队作业，别等下次 eval 才发
       return;
     }
     pw.busy = false;
-    const next = waiters.shift();
-    if (next) next();
+    // `#480-b`：worker 空出来了 ⇒ 立刻把排队作业发下去（原先靠 waiters 逐个唤醒）
+    flush();
   }
 
   function terminate(pw: PooledWorker): void {
     const i = pool.indexOf(pw);
     if (i >= 0) pool.splice(i, 1);
     void pw.worker.terminate();
+  }
+
+  /**
+   * `#480-b` **批量合流队列**：`eval()` 不再「来一个发一条」，而是先入队、
+   * 在本轮 `setImmediate` 里把**排队中的作业合成一条消息**发给同一个 worker。
+   *
+   * 实测依据（1310 章 × 2 次 JS，`bench-ipc`）：单次 eval 固定开销 ~0.65ms，
+   * 池 4→16 只从 1.80s 降到 1.65s ⇒ 卡的是**消息条数**，不是并行度。
+   *
+   * ★ 对调用方**完全透明**（`eval()` 签名与语义不变）：
+   *   · 批内作业仍**顺序执行**（worker 单线程），语义与逐条发送一致；
+   *   · 纯计算预算按批计时（RPC 等待照旧扣除）；批内 timeoutMs 相同才合批；
+   *   · 单作业时就是「一条消息一个作业」，只多一次 ~1ms 的合流等待。
+   */
+  interface QueuedJob {
+    code: string;
+    bindings: Record<string, unknown>;
+    hoistFns: string[];
+    hoistVars: string[];
+    timeoutMs: number;
+    rpc?: (method: string, args: unknown) => Promise<unknown>;
+    resolve: (v: unknown) => void;
+    reject: (e: unknown) => void;
+  }
+  const queue: QueuedJob[] = [];
+  let flushArmed = false;
+  /** 单批上限（够大以摊薄往返，够小以免一个慢作业拖住整批太久） */
+  const BATCH_MAX = Math.max(1, Number(process.env['YUEDU_SANDBOX_BATCH'] ?? 32) || 32);
+
+  function armFlush(): void {
+    if (flushArmed) return;
+    flushArmed = true;
+    // `setImmediate`：本轮 I/O 回调结束后立刻发，排队窗口 ≈ 0~1ms（不给单次求值添可感延迟）
+    setImmediate(() => {
+      flushArmed = false;
+      flush();
+    });
+  }
+
+  function flush(): void {
+    refill();
+    if (queue.length === 0) return;
+    for (const pw of pool) {
+      if (pw.busy || queue.length === 0) continue;
+      // 只与队首**同超时**的作业合批（预算语义必须一致，见上）
+      const timeoutMs = queue[0]!.timeoutMs;
+      const chunk: QueuedJob[] = [];
+      for (let i = 0; i < queue.length && chunk.length < BATCH_MAX; ) {
+        if (queue[i]!.timeoutMs !== timeoutMs) {
+          i += 1;
+          continue;
+        }
+        chunk.push(queue.splice(i, 1)[0]!);
+      }
+      if (chunk.length) runChunk(pw, chunk, timeoutMs);
+    }
+  }
+
+  function runChunk(pw: PooledWorker, jobs: QueuedJob[], timeoutMs: number): void {
+    pw.busy = true;
+    const id = randomUUID();
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    /** 批预算 = 各作业截止时刻的**最大值**（同批 timeoutMs 相同，差值只有入队先后） */
+    let deadline = Date.now() + timeoutMs;
+    let pausedAt = 0;
+
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      worker.off('message', onMessage);
+      worker.off('error', onError);
+      worker.off('exit', onExit);
+    };
+    const failAll = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      for (const j of jobs) j.reject(err);
+    };
+    const onBudgetExhausted = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      terminate(pw);
+      for (const j of jobs) {
+        j.reject(
+          new EngineError('JS_TIMEOUT', 'parse', {
+            engine: 'sandbox',
+            sourceId: '-',
+            rule: j.code.slice(0, 60),
+            input: { timeoutMs, note: '纯计算超时（宿主 RPC 等待时间已扣除）' },
+            trace: [],
+            retryable: false,
+          }),
+        );
+      }
+    };
+    const armTimer = () => {
+      if (timer) clearTimeout(timer);
+      if (pausedAt) return; // 宿主工作中：暂停计时（与单发同语义）
+      timer = setTimeout(onBudgetExhausted, Math.max(0, deadline - Date.now()));
+    };
+    const beginHostWork = () => {
+      if (settled || pausedAt) return;
+      pausedAt = Date.now();
+      if (timer) clearTimeout(timer);
+    };
+    const endHostWork = () => {
+      if (settled || !pausedAt) return;
+      deadline += Date.now() - pausedAt; // 把宿主耗时「还」给预算
+      pausedAt = 0;
+      armTimer();
+    };
+    const onMessage = (m: { id?: string; kind?: string; callId?: number; job?: number; method?: string; args?: unknown; noReply?: boolean; ok?: boolean; value?: unknown; batch?: boolean; values?: unknown; error?: string }) => {
+      // worker 的 RPC 请求：按 `job` 路由回发起它的那个作业（批内顺序执行 ⇒ 一一对应）
+      if (m.kind === 'rpc') {
+        const callId = Number(m.callId);
+        const owner = jobs[Number(m.job ?? 0) || 0] ?? jobs[0];
+        const handler = owner?.rpc;
+        if (!handler) {
+          if (!m.noReply) void sabReply(pw, callId, { ok: false, error: 'no rpc handler on host' });
+          return;
+        }
+        beginHostWork();
+        void Promise.resolve()
+          .then(() => handler(String(m.method), m.args))
+          .then((v) => {
+            endHostWork();
+            if (!m.noReply) void sabReply(pw, callId, { ok: true, value: v ?? null });
+          })
+          .catch((err: unknown) => {
+            endHostWork();
+            if (!m.noReply) void sabReply(pw, callId, { ok: false, error: String(err instanceof Error ? err.message : err) });
+          });
+        return;
+      }
+      if (m.id !== id || settled) return;
+      settled = true;
+      cleanup();
+      if (m.ok && m.batch && Array.isArray(m.values)) {
+        // 批量回包：逐作业兑现（每项形如 {ok:true,value} / {ok:false,error}）
+        const vals = m.values as Array<{ ok?: boolean; value?: unknown; error?: string }>;
+        for (let i = 0; i < jobs.length; i += 1) {
+          const r = vals[i];
+          if (r && r.ok) jobs[i]!.resolve(r.value as unknown);
+          else jobs[i]!.reject(new Error(r?.error ?? 'sandbox eval failed'));
+        }
+      } else if (m.ok) {
+        for (const j of jobs) j.resolve(m.value as unknown);
+      } else {
+        for (const j of jobs) j.reject(new Error(m.error ?? 'sandbox eval failed'));
+      }
+      release(pw, jobs.length);
+    };
+    const onError = (e: Error) => failAll(e);
+    const onExit = () => failAll(new Error('sandbox worker 意外退出'));
+    const worker = pw.worker;
+
+    worker.on('message', onMessage);
+    worker.on('error', onError);
+    worker.on('exit', onExit);
+    armTimer();
+    try {
+      worker.postMessage({
+        id,
+        jobs: jobs.map((j) => ({ code: j.code, bindings: j.bindings, hoistFns: j.hoistFns, hoistVars: j.hoistVars })),
+      });
+    } catch (e) {
+      // 绑定里混进了不可克隆的值（函数/Proxy/DOM）——报出**键名**，便于定位是谁
+      const bad: string[] = [];
+      for (const j of jobs) {
+        for (const [k, v] of Object.entries(j.bindings ?? {})) {
+          try {
+            structuredClone(v);
+          } catch {
+            bad.push(k);
+          }
+        }
+      }
+      cleanup();
+      for (const j of jobs) {
+        j.reject(
+          new Error(`worker 绑定不可克隆（键：${bad.join(',') || '未知'}）：${e instanceof Error ? e.message : String(e)}`),
+        );
+      }
+      terminate(pw);
+    }
   }
 
   const poolApi = {
@@ -1316,164 +1536,20 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
       hoistFns?: string[];
       hoistVars?: string[];
     }): Promise<T> {
-      // 逐个获取空闲 worker（保持 FIFO 公平）
-      let pw: PooledWorker | undefined;
-      while (!pw) {
-        refill();
-        pw = pool.find((p) => !p.busy);
-        if (pw) {
-          pw.busy = true;
-          break;
-        }
-        // 等待任意一个 release
-        await new Promise<void>((res) => waiters.push(res));
-      }
-
       const timeoutMs = evalOpts.timeoutMs ?? defaultTimeoutMs;
-      const worker = pw.worker;
-
-      try {
-        return await new Promise<T>((resolve, reject) => {
-          const id = randomUUID();
-          let settled = false;
-
-          const cleanup = () => {
-            clearTimeout(timer);
-            worker.off('message', onMessage);
-            worker.off('error', onError);
-            worker.off('exit', onExit);
-          };
-
-          /**
-           * 硬超时 = **纯计算预算**，而不是墙上时钟。
-           *
-           * 为什么必须这样：Legado 用 Rhino 跑脚本，**没有 CPU 上限**；源脚本里
-           * `java.ajax` / 渲染（`startBrowserAwait`）是**正常且可能很慢**的一步
-           * （语料：startBrowserAwait 66 次 / 18 源，分布在 ruleSearch/ruleToc/ruleBookInfo…）。
-           * 若把宿主 RPC 的等待时间算进 10s 预算，「站点慢」就会被误报成
-           * `JS_TIMEOUT`（实测：麻豆传媒AI 正文、武芊漫画（优+）详情）。
-           *
-           * 我们的超时存在的**唯一目的**是打断死循环 —— 而死循环永远不会发起 RPC
-           * （worker 是单线程同步执行的），所以「RPC 在飞时暂停计时」既保住这个目的，
-           * 又不会把网络等待算成 CPU 时间。
-           */
-          let deadline = Date.now() + timeoutMs;
-          let pausedAt = 0;
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const armTimer = () => {
-            if (timer) clearTimeout(timer);
-            if (pausedAt) return; // 宿主工作中：暂停
-            timer = setTimeout(onBudgetExhausted, Math.max(0, deadline - Date.now()));
-          };
-          const onBudgetExhausted = () => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            terminate(pw!); // 硬中断：杀掉超时 worker（release 由 refill 补位）
-            reject(
-              new EngineError('JS_TIMEOUT', 'parse', {
-                engine: 'sandbox',
-                sourceId: '-',
-                rule: evalOpts.code.slice(0, 60),
-                input: { timeoutMs, note: '纯计算超时（宿主 RPC 等待时间已扣除）' },
-                trace: [],
-                retryable: false,
-              }),
-            );
-          };
-          const beginHostWork = () => {
-            if (settled || pausedAt) return;
-            pausedAt = Date.now();
-            if (timer) clearTimeout(timer);
-          };
-          const endHostWork = () => {
-            if (settled || !pausedAt) return;
-            deadline += Date.now() - pausedAt; // 把宿主耗时「还」给预算
-            pausedAt = 0;
-            armTimer();
-          };
-          armTimer();
-
-          const onMessage = (m: { id?: string; callId?: string; kind?: string; ok?: boolean; value?: unknown; error?: string; method?: string; args?: unknown; noReply?: boolean }) => {
-            // worker 的 RPC 请求：宿主异步执行后回帖（不占用 eval 结果通道）
-            if (m.kind === 'rpc') {
-              const callId = Number(m.callId);
-              const handler = evalOpts.rpc;
-              if (!handler) {
-                if (!m.noReply) void sabReply(pw!, callId, { ok: false, error: 'no rpc handler on host' });
-                return;
-              }
-              // fire-and-forget（java.startBrowser 等）：执行但不回包、不占用 JS 预算
-              if (m.noReply) {
-                void Promise.resolve()
-                  .then(() => handler(m.method as string, m.args))
-                  .catch(() => undefined);
-                return;
-              }
-              beginHostWork();
-              handler(m.method as string, m.args)
-                .then((value) => sabReply(pw!, callId, { ok: true, value }))
-                .catch((err: unknown) => sabReply(pw!, callId, { ok: false, error: String(err instanceof Error ? err.message : err) }))
-                .finally(() => endHostWork());
-              return;
-            }
-            const mm = m as { id: string; ok: boolean; value?: unknown; error?: string };
-            if (mm.id !== id || settled) return;
-            settled = true;
-            cleanup();
-            release(pw!);
-            if (mm.ok) resolve(mm.value as T);
-            else reject(new Error(mm.error ?? 'sandbox eval failed'));
-          };
-          const onError = (e: Error) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            terminate(pw!);
-            reject(e);
-          };
-          const onExit = () => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            terminate(pw!);
-            reject(new Error('sandbox worker 意外退出'));
-          };
-
-          worker.on('message', onMessage);
-          worker.on('error', onError);
-          worker.on('exit', onExit);
-          try {
-            worker.postMessage({
-              id,
-              code: evalOpts.code,
-              bindings: evalOpts.bindings ?? {},
-              hoistFns: evalOpts.hoistFns ?? [],
-              hoistVars: evalOpts.hoistVars ?? [],
-            });
-          } catch (e) {
-            // 绑定里混进了不可克隆的值（函数/Proxy/DOM）——报出**键名**，便于定位是谁
-            const bad: string[] = [];
-            for (const [k, v] of Object.entries(evalOpts.bindings ?? {})) {
-              try {
-                structuredClone(v);
-              } catch {
-                bad.push(k);
-              }
-            }
-            cleanup();
-            reject(
-              new Error(
-                `worker 绑定不可克隆（键：${bad.join(',') || '未知'}）：${e instanceof Error ? e.message : String(e)}`,
-              ),
-            );
-            return;
-          }
+      return new Promise<T>((resolve, reject) => {
+        queue.push({
+          code: evalOpts.code,
+          bindings: evalOpts.bindings ?? {},
+          hoistFns: evalOpts.hoistFns ?? [],
+          hoistVars: evalOpts.hoistVars ?? [],
+          timeoutMs,
+          ...(evalOpts.rpc ? { rpc: evalOpts.rpc } : {}),
+          resolve: resolve as (v: unknown) => void,
+          reject,
         });
-      } catch (e) {
-        // 超时/错误路径已在内部 terminate；这里不再 release，避免复用坏 worker
-        throw e;
-      }
+        armFlush();
+      });
     },
   };
   // 品牌标记：createHybridJsEvaluator 据此区分「真 worker 池」与测试桩

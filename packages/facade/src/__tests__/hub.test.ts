@@ -132,6 +132,56 @@ test('`#481` ctx.http：403+WAF 特征页 ⇒ antibotReplay 重放，渲染 HTML
   assert.equal(calls.length, 1, '同 URL 10 分钟内只重放一次（去重生效）');
 });
 
+test('`#483` 反爬重放**中途回收**的 cookie：本次 run 的后续请求必须带上（cookie store 不许抓快照）', async () => {
+  const seen: string[] = [];
+  const engine: RuleEngine<unknown, unknown> = {
+    kind: 'probe483',
+    version: '0.0.0',
+    capabilities: ['home'],
+    detect: (raw: unknown) => (raw as Record<string, unknown>)?.['__kind'] === 'probe483',
+    compile: (raw: unknown) => ({ ok: true, rule: raw, issues: [] }),
+    async home(_rule: unknown, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+      // 与 engine-legado 同一手法：请求头里的 Cookie 取自 `ctx.cookies.header()`
+      const h = (): Record<string, string> => {
+        const ck = ctx.cookies?.header?.() ?? '';
+        return ck ? { Cookie: ck } : {};
+      };
+      await ctx.http.request('https://waf.test/list/1', { headers: h() });
+      await ctx.http.request('https://waf.test/list/2', { headers: h() });
+      return { items: [], page: { page: req.page ?? 1, pageCount: 1, total: 0, hasMore: false } };
+    },
+  } as unknown as RuleEngine<unknown, unknown>;
+  let hub2: EngineHub;
+  const hub2Ref = () => hub2;
+  hub2 = new EngineHub({
+    sandbox: noopSandbox,
+    httpFactory: () => ({
+      async request(url: string, opts?: Record<string, unknown>) {
+        const headers = (opts?.['headers'] ?? {}) as Record<string, string>;
+        seen.push(`${url} :: ${JSON.stringify(headers)}`);
+        // 恒返回 CF 挑战页 ⇒ 每个 URL 都会触发一次重放（真站就是这么表现的）
+        return { status: 403, headers: {}, body: '<!DOCTYPE html><title>Just a moment...</title>', url: '' } as never;
+      },
+    }),
+    antibotReplay: async (_url: string, sourceId: string) => {
+      // 模拟 server 侧的 cookie 回收（`hub.mergeSourceCookies`）
+      hub2Ref().mergeSourceCookies(sourceId, { cf_clearance: 'TOKEN-483' });
+      return { html: '<html>ok</html>' };
+    },
+  } as unknown as HubOptions);
+  hub2.registerEngine(engine);
+  hub2.importSource({ __kind: 'probe483', name: 'p' }, { id: 'P' });
+  await hub2.run('home', 'P', { action: 'home' });
+  assert.equal(seen.length, 2, '两次请求都发出去了');
+  assert.doesNotMatch(seen[0]!, /cf_clearance/, '第一次请求时还没有 cookie（此时才刚撞挑战）');
+  /**
+   * ★ 修前这里是 `{}`：makeCookieStore 在源尚无 cookie 时抓到一个**游离**的 `{}`，
+   *   而 mergeSourceCookies 把 cookie 写进了另一个对象 ⇒ 后续请求一个都看不到
+   *   ⇒ 真站表现：日志一直「回收 cookie 4 条」，但每个 URL 依旧撞 CF、每次都弹浏览器。
+   */
+  assert.match(seen[1]!, /cf_clearance=TOKEN-483/, '第二次请求必须带上刚回收的 cookie');
+});
+
 test('`#481` ctx.http：403 但无 WAF 特征 ⇒ 不重放，原响应返回', async () => {
   let called = 0;
   const engine: RuleEngine<unknown, unknown> = {

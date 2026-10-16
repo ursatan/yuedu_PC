@@ -747,24 +747,38 @@ export class EngineHub {
 
   /** 源级 Cookie 存储（引擎请求头注入 + java cookie 桩透传） */
   private makeCookieStore(sourceId: string): CookieStore {
-    const map = this.sourceCookies.get(sourceId) ?? {};
+    /**
+     * ★★ `#483`：**每次取实时 map，不在闭包里抓快照**。
+     *
+     * 旧实现 `const map = this.sourceCookies.get(sourceId) ?? {}` 在「该源还没有 cookie」时抓到
+     * 一个**游离**的 `{}`（未登记进 `sourceCookies`）；随后 `#481` 反爬重放回收的 cookie 走
+     * `mergeSourceCookies` ⇒ 那里也 `?? {}` 拿到**另一个**对象并登记 ⇒ 本 store 永远看不到它
+     * （137 阅读网实测：日志「回收 cookie 4 条」一直在打，但下一次请求依旧撞 CF 挑战页）。
+     * 改成惰性登记：一进来就确保 `sourceCookies` 里有该源的对象，之后所有写入都落在它上面。
+     */
+    const live = (): Record<string, string> => {
+      let m = this.sourceCookies.get(sourceId);
+      if (!m) {
+        m = {};
+        this.sourceCookies.set(sourceId, m);
+      }
+      return m;
+    };
     return {
-      get: (k: string) => map[k] ?? '',
+      get: (k: string) => live()[k] ?? '',
       set: (k: string, v: string) => {
-        map[k] = v;
-        this.sourceCookies.set(sourceId, map);
+        live()[k] = v;
       },
       remove: (k: string) => {
-        delete map[k];
-        this.sourceCookies.set(sourceId, map);
+        delete live()[k];
       },
       clear: () => {
         // 对齐 Legado CookieStore.removeCookie(sourceKey)：整体清空（source.removeLoginHeader())
-        for (const k of Object.keys(map)) delete map[k];
-        this.sourceCookies.set(sourceId, map);
+        const m = live();
+        for (const k of Object.keys(m)) delete m[k];
       },
       header: () =>
-        Object.entries(map)
+        Object.entries(live())
           .map(([k, v]) => `${k}=${v}`)
           .join('; '),
     };
@@ -945,6 +959,8 @@ export class EngineHub {
   exportSourceCookies(): Record<string, string> {
     const out: Record<string, string> = {};
     for (const [id, map] of this.sourceCookies) {
+      // `#483`：空 jar 不落盘（makeCookieStore 会惰性登记 `{}`，别把空串写进 cookies.json）
+      if (!map || Object.keys(map).length === 0) continue;
       out[id] = Object.entries(map)
         .map(([k, v]) => `${k}=${v}`)
         .join('; ');

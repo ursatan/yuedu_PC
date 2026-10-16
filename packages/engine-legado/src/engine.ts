@@ -2968,7 +2968,12 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
            * （JS_TIMEOUT + 拖死后续 category 120s）。有界 8 in-flight 滚动补位：
            * 池 4 worker 吃满、排队深度 ≤8、单 eval 预算不受影响。
            */
-          const TOC_EVAL_CONC = 8;
+          /**
+           * `#480-b` 8 → 16：实测（真 worker 池基准，1310 章 × 2 次 JS）并发度在 **16** 时最优
+           * （1.54s → 1.41s）；24 反而回退（1.67s）——队列过深把 eval 的排队时间又堆回去。
+           * 仍必须**有界**（教训见上：无界 Promise.all 会假超时雪崩）。
+           */
+          const TOC_EVAL_CONC = 16;
           const perChapter: Array<{ ct: string; volRaw: string; urlRaw: string; tagRaw: string; vipRaw: string; payRaw: string }> = new Array(els.length);
           let tocCursor = 0;
           const tocEvalWorker = async (): Promise<void> => {

@@ -281,6 +281,14 @@ export async function spawnBrowser(
     '--disable-session-crashed-bubble',
     '--hide-crash-restore-bubble',
     '--disable-features=Translate,MediaRouter',
+    /**
+     * `#483` **反节流三件套**：CF 的 JS 挑战靠 `setTimeout` 驱动，而 Chromium 对**后台/被遮挡**
+     * 的标签页会节流定时器 ⇒ 旧实现只能靠 `activate:true` 把窗口抢到前台（用户每次切分类都
+     * 看到浏览器弹一下）。加上这三个开关后，后台标签页的定时器照常跑 ⇒ 重放可以全程后台进行。
+     */
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
   ];
   if (opts.headless) args.push('--headless=new', '--disable-gpu');
   args.push('about:blank');
@@ -358,11 +366,21 @@ export async function closeBlankTabs(s: BrowserSession): Promise<void> {
     // 最多 10 轮 × 60ms ≈ 600ms（实测 1~2 轮就收敛）；轮空即返回，稳态零开销。
     for (let pass = 0; pass < 10; pass += 1) {
       const r = await cdp.send<{ targetInfos?: Array<{ targetId: string; type: string; url: string }> }>('Target.getTargets');
-      const blanks = (r.targetInfos ?? []).filter(
-        (t) => t.type === 'page' && t.targetId !== s.pageTargetId && t.targetId !== s.renderTargetId && /^about:blank$/i.test(t.url),
+      const pages = (r.targetInfos ?? []).filter((t) => t.type === 'page');
+      const blanks = pages.filter(
+        (t) => t.targetId !== s.pageTargetId && t.targetId !== s.renderTargetId && /^about:blank$/i.test(t.url),
       );
       if (blanks.length === 0) return;
-      for (const t of blanks) {
+      /**
+       * ★★ `#483`：**永远留至少一个标签页**（`blanks.length === pages.length` ⇒ 关掉就一个不剩）。
+       *
+       * Chromium 在最后一个标签页关闭时会**直接退出进程** —— 而反爬重放的收尾恰好是
+       * 「关渲染 tab → 收空白 tab」⇒ 浏览器每次用完就死 ⇒ 下一次切分类/点卡片又要重新拉起
+       * 一只（用户看到的就是「每次都弹一次浏览器、闪一下又关」）。
+       */
+      const closable = blanks.length === pages.length ? blanks.slice(1) : blanks;
+      if (closable.length === 0) return;
+      for (const t of closable) {
         try {
           await cdp.send('Target.closeTarget', { targetId: t.targetId });
         } catch {
@@ -815,6 +833,16 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
     targetId = '';
     if (s.renderTargetId === id) delete s.renderTargetId;
     try {
+      /**
+       * ★★ `#483`：关之前先确认「关完还有标签页」——渲染 tab 常常是**唯一**的标签页，
+       * 一关 Chromium 就整只退出（⇒ 下一次反爬重放又要重新拉起浏览器，用户看到反复弹窗）。
+       * 与 `closeBlankTabs` 同一条纪律：常驻会话必须始终留至少一个标签页。
+       */
+      const r = await cdp.send<{ targetInfos?: Array<{ targetId: string; type: string }> }>('Target.getTargets');
+      const pages = (r.targetInfos ?? []).filter((t) => t.type === 'page');
+      if (pages.length <= 1) {
+        await cdp.send('Target.createTarget', { url: 'about:blank' }).catch(() => undefined);
+      }
       await cdp.send('Target.closeTarget', { targetId: id });
     } catch {
       /* 已经没了 */

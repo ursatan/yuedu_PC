@@ -248,6 +248,17 @@ const webRenderer = createLayeredRenderer({ bridgePort: () => renderBridgePort }
 console.log(`[yuedu] 渲染层：${webRenderer.layer()}`);
 
 
+/** `#483` 主机级「已过 CF」记忆：host → 上次成功重放时刻（见下面 antibotReplay 的说明） */
+const clearedHosts = new Map<string, number>();
+const CLEARED_TTL_MS = 30 * 60_000;
+function hostOfUrl(u: string): string {
+  try {
+    return new URL(String(u)).host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 const hub = new EngineHub({
   timeoutMs: 60_000, // Legado callTimeout（HttpHelper.kt:62）
   // M4：worker 池沙箱 —— ctx.sandbox 的 JS 在独立线程执行，硬超时自动 terminate
@@ -268,13 +279,37 @@ const hub = new EngineHub({
           const isChallengePage = (h: string) =>
             /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(h.slice(0, 2048));
           /**
+           * `#483` **主机级「已清关」记忆**（138阅读网实测：每个 URL 都从 6.5s 完整挑战等待走一遍
+           * ⇒ 每次动作都 9s+ [stall] 告警，且每次都把浏览器窗口抢到前台闪一下）。
+           *
+           * 同一只常驻会话一旦过了 CF，后续导航**不会再撞挑战**（clearance cookie 已在会话里）
+           * ⇒ 等待从 6.5s 缩到 1.2s，并且**不再 activate**（配合浏览器启动的反节流开关，
+           * 后台标签页照样跑得动 CF 的定时器挑战）⇒ 用户全程看不到窗口。
+           * 只有「首次」或「记忆过期」才走完整等待 + 抢前台（需要人工过验证时用户看得见）。
+           */
+          const host = hostOfUrl(url);
+          const warm = host ? Date.now() - (clearedHosts.get(host) ?? 0) < CLEARED_TTL_MS : false;
+          const waitMs = warm ? 1200 : 6500;
+          /**
            * CF 的 JS 挑战在页面 load 事件**之后**还要跑 3~8s 才自动跳转 ⇒ 必须**在同一次渲染里**
            * 用 `delayMs` 等（load → 停 6.5s → 再取 DOM）；分两次渲染无效——每次都是新 tab、
            * 从挑战页从头开始（实测 39 字节空白页就是这个坑）。预算同步放宽到 20s。
            */
-          let html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: true });
-          if (html && isChallengePage(html)) {
-            await new Promise((r2) => setTimeout(r2, 6000));
+          let html = await renderWithSession(url, {
+            sourceId,
+            delayMs: waitMs,
+            timeoutMs: warm ? 12_000 : 20_000,
+            activate: !warm,
+          });
+          /**
+           * 热会话的**短页面兜底**：1.2s 不够时可能取到半截/空白 DOM（实测出现过 87 字节），
+           * 它不是挑战页（特征词没有）⇒ 上面的判据抓不到，会被当成成功 ⇒ 前端 0 卡。
+           * 真页面不可能只有几十字节 ⇒ 视为「没渲出来」，按冷启动再来一次。
+           */
+          const tooSmall = (h: string): boolean => !h || h.length < 500;
+          if (html && (isChallengePage(html) || (warm && tooSmall(html)))) {
+            // 热会话居然还撞挑战/渲出半截 ⇒ 按冷启动再来一次（完整等待 + 抢前台，人工可介入）
+            await new Promise((r2) => setTimeout(r2, warm ? 3000 : 6000));
             html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: true });
           }
           // 收掉 acquire 拉起浏览器时自带的 about:blank 空白 tab（用户看到「焦点在空白页」的来源）
@@ -285,12 +320,16 @@ const hub = new EngineHub({
             /* 收不收都不影响重放结果 */
           }
           if (!html || isChallengePage(html)) {
+            // `#483`：热会话也没渲出来 ⇒ 清关记忆作废（下次直接走冷启动，别再浪费一轮 1.2s）
+            if (host) clearedHosts.delete(host);
             console.warn(
               `[hub] antibot-replay 渲染后仍是挑战页（需人工：到源管理对该源点「登录」，在弹出的浏览器里完成验证）：` +
                 `${sourceId} · ${String(url).slice(0, 100)}`,
             );
             return null;
           }
+          // `#483`：本主机已清关 ⇒ 记下来，本会话后续 URL 走「短等待 + 后台」快路径
+          if (host) clearedHosts.set(host, Date.now());
           try {
             const s = await getSession(sessionKeyOf(sourceId));
             if (s) {
@@ -342,13 +381,28 @@ hub.importSource(
 );
 
 const COOKIES_FILE = process.env.YUEDU_COOKIES_FILE ?? path.join(DATA_DIR, 'cookies.json');
-if (fs.existsSync(COOKIES_FILE)) {
+
+/**
+ * ★★ `#483`：**Cookie 恢复必须排在源加载之后**（原来在 `hub.loadDir` 之前 ⇒ 全军覆没）。
+ *
+ * `hub.setSourceCookies()` 的第一行是 `if (!this.sources.has(sourceId)) return false` —— 源还没
+ * 注册时它**静默失败**。实测（138阅读网）：`cookies.json` 里明明存着 `cf_clearance`，重启后
+ * 每一个 URL 依旧撞 CF 挑战页 ⇒ 又走一遍反爬重放（每切一次分类弹一次浏览器）。
+ * 现在挪到 `overlay.apply()` 之后，并给「源不存在」补一条 warn（铁律 3：兜底必须留痕）。
+ */
+function restoreSourceCookies(): void {
+  if (!fs.existsSync(COOKIES_FILE)) return;
   try {
     const saved = JSON.parse(fs.readFileSync(COOKIES_FILE, 'utf-8')) as Record<string, string>;
-    for (const [id, cookie] of Object.entries(saved)) hub.setSourceCookies(id, cookie);
-    console.log(`[yuedu] 已恢复 ${Object.keys(saved).length} 个源的登录 Cookie`);
+    let ok = 0;
+    let missed = 0;
+    for (const [id, cookie] of Object.entries(saved)) {
+      if (hub.setSourceCookies(id, cookie)) ok += 1;
+      else missed += 1;
+    }
+    console.log(`[yuedu] 已恢复 ${ok} 个源的登录 Cookie${missed ? `（${missed} 个源未注册，已跳过）` : ''}`);
   } catch {
-    /* 忽略坏文件 */
+    console.warn(`[yuedu] Cookie 文件解析失败，已跳过恢复：${COOKIES_FILE}`);
   }
 }
 
@@ -421,6 +475,9 @@ const IMPORTED_FILE = process.env.YUEDU_IMPORTED_FILE ?? path.join(DATA_DIR, 'im
 const isFileBacked = (id: string): boolean => !!fileForSource(id);
 const overlay = new SourceOverlay(IMPORTED_FILE, hub, isFileBacked);
 const ov = overlay.apply();
+
+// `#483`：源都注册完了才恢复 Cookie（顺序错了会静默全丢，见上面 restoreSourceCookies 的说明）
+restoreSourceCookies();
 
 console.log(
   `[yuedu] 已加载源：${loadedBook.length} 书源 + ${loadedCms.length} CMS 源；` +
