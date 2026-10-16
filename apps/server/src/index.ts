@@ -4008,8 +4008,19 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
     const uReq: UnifiedRequest = { action: act, keyword, page, filters, id, extra, nextUrl };
     // `#460`：登记在飞动作 —— 卡死时看门狗会把「卡死前在飞的是哪个源的哪个动作」写进报告
     const endTrack = trackStart(`src:${sourceId} ${act}`);
+    /**
+     * `#480`（2026-10-16）**客户端断连 ⇒ abort 引擎**。
+     * 用户在 Web 端切源/切分类时前端会 abort 旧请求（#241 abort+seq），但**服务端此前不知道**——
+     * 引擎把整条抓取跑完（12s×重试），流量槽/带宽/域名池全被死请求占着 ⇒ 用户日志里
+     * 「inflight 4 个 /api/run 互相踩、8s→10s→17s 一路累加」的主因之一。
+     * 接法：响应流 close 且**尚未正常写完** ⇒ 客户端已断 ⇒ abort，signal 直达引擎 HttpClient。
+     */
+    const clientAbort = new AbortController();
+    reply.raw.on('close', () => {
+      if (!reply.raw.writableEnded) clientAbort.abort();
+    });
     try {
-      const r = await hub.run(act, sourceId, uReq);
+      const r = await hub.run(act, sourceId, uReq, undefined, { signal: clientAbort.signal });
       return r;
     } catch (e) {
       const detail = (e as { detail?: { input?: unknown; rule?: unknown; cause?: unknown } })?.detail;

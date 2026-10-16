@@ -176,6 +176,15 @@ export function pickFirstExploreUrl(
 export class EngineHub {
   readonly registry = new EngineRegistry();
   readonly sources = new SourceStore();
+  /**
+   * `#480` **浏览类结果缓存**（home / category）：TTL 120s · 容量 800（超限整表清）。
+   * key = `action|sourceId|page|filters`；失效 = 源编辑 / 删除时整表清（低频，简单可靠）。
+   */
+  private browseCache = new Map<string, { at: number; data: unknown }>();
+  /** 清空浏览缓存（源编辑 / 删除 / 导入覆盖时调 —— 规则变了旧结果不能再用） */
+  private invalidateBrowseCache(): void {
+    this.browseCache.clear();
+  }
   private sandbox: JsSandboxPool;
   private webRenderer?: WebRendererHook;
   private httpHeaders: Record<string, string>;
@@ -504,12 +513,15 @@ export class EngineHub {
       ?? (raw as Record<string, unknown>)['apiUrl']
       ?? old.name;
     this.sources.replace(id, raw, result.rule, engine.kind, name as string | undefined);
+    this.invalidateBrowseCache(); // `#480` 规则变了，旧浏览结果不能再命中
     return { id, kind: engine.kind, name: name as string | undefined, state: old.state };
   }
 
   /** 删除源（M5 源管理） */
   removeSource(id: string): boolean {
-    return this.sources.remove(id);
+    const ok = this.sources.remove(id);
+    if (ok) this.invalidateBrowseCache(); // `#480`
+    return ok;
   }
 
   /**
@@ -577,7 +589,7 @@ export class EngineHub {
     };
   }
 
-  private makeContext(sourceId: string, scope?: HttpClientScopeOptions): EngineContext {
+  private makeContext(sourceId: string, scope?: HttpClientScopeOptions, externalSignal?: AbortSignal): EngineContext {
     const variables = createVariableStore();
     // 注入源变量（Legado source.getVariable() 读取）
     const sv = this.sourceVariables.get(sourceId);
@@ -616,7 +628,9 @@ export class EngineHub {
     return {
       reqId: `${sourceId}@${Date.now()}`,
       sourceId,
-      signal: AbortSignal.timeout(this.timeoutMs),
+      // ★ `#480`：ctx.signal = 「行动预算超时 ∪ 外部中断」—— 客户端断连（用户切走）时引擎在途
+      //   抓取立即停止（HttpClient 全部接 signal，见 net/index.ts）。AbortSignal.any 是 Node ≥20。
+      signal: externalSignal ? AbortSignal.any([AbortSignal.timeout(this.timeoutMs), externalSignal]) : AbortSignal.timeout(this.timeoutMs),
       // 行动预算的**绝对截止时刻**：引擎据此把每个请求的超时压进剩余预算（见 EngineContext.deadlineAt）
       deadlineAt: Date.now() + this.timeoutMs,
       http,
@@ -1232,8 +1246,13 @@ export class EngineHub {
     /**
      * `#200` 流量护栏作用域：`taskClass` 决定用哪一档限额（即时 30 并发/RPS 5 ；
      * 后台批量 45 并发/RPS 8）；并发池由 action 推导（`content` ⇒ 正文池，其余 ⇒ 详情池）。
+     * @param external `#480`（2026-10-16）**外部中断信号**：服务端把「HTTP 客户端已断连」
+     *   （用户在 Web 端切源/切分类，前端 abort 了旧请求）传进来 ⇒ ctx.signal 变成
+     *   「预算超时 ∪ 外部中断」——在途的引擎抓取**立即停止**。此前客户端断连后服务端仍把
+     *   整条抓取跑完（12s 超时×重试），流量槽/带宽/域名池全被死请求占着 ⇒「请求越堆越多」。
      */
     scope?: { taskClass?: TaskClass },
+    external?: { signal?: AbortSignal },
   ): Promise<UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay> {
     const s = this.sources.get(sourceId);
     if (!s) throw new EngineError('SOURCE_NOT_FOUND', 'validate', { engine: '-', sourceId, trace: [] });
@@ -1252,15 +1271,38 @@ export class EngineHub {
     const engine = this.registry.get(s.kind);
     if (!engine) throw new EngineError('SOURCE_INVALID', 'validate', { engine: s.kind, sourceId, trace: [] });
 
+    /**
+     * `#480` **浏览类结果缓存**（home / category，GET 语义）：用户在发现页来回切分类、切源回看，
+     * 同一 (源, 分类, 页) 在 TTL 内重复请求直接命中 —— 远程调用量砍掉一大半，回看秒出。
+     *  · TTL 120s：站点内容变化节奏远慢于浏览操作；命中后 `page.hasMore` 等翻页语义不变。
+     *  · 失效：`replaceSource` / `removeSource` / 源导入时整表清空（低频操作，简单可靠）。
+     *  · 不缓存 search/detail/content/play：search 有源变量副作用，detail/content payload 大
+     *    且正文/目录常带时效（最新章节），play 与清晰度选择交互。
+     */
+    const cacheKey =
+      action === 'home' || action === 'category'
+        ? `${action}|${sourceId}|${req.page ?? 1}|${JSON.stringify(req.filters ?? {})}`
+        : null;
+    if (cacheKey) {
+      const hit = this.browseCache.get(cacheKey);
+      if (hit && Date.now() - hit.at < 120_000) {
+        return hit.data as UnifiedListResult;
+      }
+    }
+
     const fn = (engine as unknown as Record<string, unknown>)[action];
     if (typeof fn !== 'function') {
       throw new EngineError('UNSUPPORTED_ACTION', 'validate', { engine: s.kind, sourceId, rule: action, trace: [] });
     }
     // `#200`：正文走正文池、其余走详情池 —— 两池独立计数，正文洪峰不挤掉交互请求
-    const ctx = this.makeContext(sourceId, {
-      taskClass: scope?.taskClass ?? 'instant',
-      pool: action === 'content' ? 'content' : 'detail',
-    });
+    const ctx = this.makeContext(
+      sourceId,
+      {
+        taskClass: scope?.taskClass ?? 'instant',
+        pool: action === 'content' ? 'content' : 'detail',
+      },
+      external?.signal,
+    );
     /**
      * `java.toast` / `java.longToast` 的**原话收集槽**。
      *
@@ -1323,6 +1365,11 @@ export class EngineHub {
     }
     // 只在本轮真有脚本原话时附加字段（不给所有响应都挂一个空数组）
     if (toasts.length) (res as { toasts?: string[] }).toasts = toasts;
+    // `#480` 浏览类结果入缓存（成功结果；命中判定见 run 开头）。容量超限整表清（LRU 简化）。
+    if (cacheKey) {
+      if (this.browseCache.size >= 800) this.browseCache.clear();
+      this.browseCache.set(cacheKey, { at: Date.now(), data: res });
+    }
     /**
      * `#152`：本轮期间「文本响应被体积护栏截断」的汇总。
      *
