@@ -2818,12 +2818,22 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       //        ⇒ 解出 `/chapter/7788/` ✅（这条原本也被误判成「纯 URL」）
       //    语料合计 **3 源**（`tmp/scan-149-candidates.mjs` 按此形态筛）。
       //    对照仍成立：纯 URL（无这些标记）走 `getString` 依旧是空串 ⇒ **不进本分支**。
+      //
+      // ★★ **2026-10-16 对齐上游（爱奇小说网_ST「App 能取目录、我们不能」）**：
+      //    上游 `AnalyzeRule.kt:672` —— **`/` 开头的规则一律是 XPath**（「特征很明显，无需识别标头」），
+      //    `tocUrl=/index.html` 走 XPath 求值 ⇒ 根下无该子元素 ⇒ **空** ⇒
+      //    `getString(isUrl=true)` 的回退（`AnalyzeRule.kt:387` `str.isBlank() ⇒ baseUrl`）⇒
+      //    `book.tocUrl = baseUrl`（详情页）+ `book.tocHtml = body`（BookInfo.kt:159 直接拿详情页取目录）
+      //    ⇒ **App 能拿到目录**。我们此前把「`/` 开头且无占位标记」当**纯 URL** 原样请求了站点首页
+      //    ⇒ 目录 0 章。⇒ 把 `/` 开头从「纯 URL」判据中移除（它进规则链；求值空 ⇒ 用详情页，
+      //    与上游 `if (book.tocUrl.isEmpty()) book.tocUrl = baseUrl` 同语义，代码下方已实现）。
       const tocUrlNeedsRuleChain =
         /^(https?:\/\/|\/)/.test(tocUrlRule) && /@get:\{|@put:\{|@js:|<js>/i.test(tocUrlRule);
       const tocUrlIsRuleText =
         tocUrlRule.includes('##') ||
         tocUrlNeedsRuleChain ||
-        !/^(https?:\/\/|\/|\{\{)/.test(tocUrlRule);
+        tocUrlRule.startsWith('/') || // ★ 上游：`/` 开头 = XPath 规则，不是 URL 字面量
+        !/^(https?:\/\/|\{\{)/.test(tocUrlRule);
       if (tocUrlRule && tocUrlRule !== 'null' && tocUrlIsRuleText) {
         try {
           tocUrlResolved = (await ar.getString(tocUrlRule, false)).trim();

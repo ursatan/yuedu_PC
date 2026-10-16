@@ -19,10 +19,38 @@ import path from 'node:path';
 import type { EngineHub } from '@yuedu/facade';
 import { safeSourceId } from '@yuedu/facade';
 import type { SourceState } from '@yuedu/core';
-// `#476`：同步落盘埋点（`/api/diag` 的 `blocks` 直接点名）——本模块每次 `persist()` 都要
-// `JSON.stringify(null,1)` 出 ~6.8MB 再 `copyFileSync` + `writeFileSync`，**全同步**，
-// 是「stall 有、blocks 无」的候选盲区之一
-import { recordBlock } from '@yuedu/core';
+
+/**
+ * `#478`（2026-10-16）**异步串行落盘**。
+ *
+ * 背景（用户报「卡顿太多」+ `/api/diag` blocks 实测）：旧 `persist()` **全同步** ——
+ * `JSON.stringify(null,1)` 出 ~6.8MB + `copyFileSync`(.bak) + `writeFileSync`，
+ * **单次实测主线程阻塞 3302ms**（`data-persist` maxMs=3302）；「源能力治理」这类
+ * 每源一次 state POST 的批量写会把它乘上几百次 ⇒ 服务卡死分钟级。
+ *
+ * 新语义：
+ *  · **内存态即时更新**（`remember`/`forget`/`setSourceState` 本来就同步改 hub），persist 只负责持久化；
+ *  · `persist()` 同步做**快照收集 + stringify**（6.8MB 约 100~300ms，可接受），**写盘放后台**；
+ *  · 写盘期间再进来 persist ⇒ 只标 `dirtyAgain`，写完这轮后**串行补一轮**（不丢最后一次改动）；
+ *  · 写盘 = 写 `.tmp` + `rename` **原子提交** —— 崩溃时文件要么旧要么新，**不会写坏一半**
+ *    （旧同步版崩在 writeFileSync 中间才是真损坏风险；.bak 依旧保留兜底）。
+ *
+ * ⚠️ `recordBlock('data-persist')` **随之移除**：block-stats 只统计「主线程同步阻塞」，
+ * 异步写盘不再阻塞 ⇒ 继续记会误导 diag 判读（本文件顶部的注释就是当年埋它的理由，一并作废）。
+ */
+
+/** 异步写 + 写前备份 + 原子提交（旧文件 ⇒ .bak；新内容先落 .tmp 再 rename） */
+async function writeWithBakAsync(file: string, data: string): Promise<void> {
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  try {
+    await fs.promises.copyFile(file, file + '.bak');
+  } catch {
+    /* 没有旧文件（首次写）不阻断 */
+  }
+  const tmp = file + '.tmp';
+  await fs.promises.writeFile(tmp, data);
+  await fs.promises.rename(tmp, file);
+}
 
 interface OverlayEntry {
   id: string;
@@ -58,18 +86,10 @@ const MAX_ENTRIES = 20000;
 const CHUNK_SIZE = 1000;
 
 /**
- * 写前备份（D9 附加要求）：把旧内容复制成 `<file>.bak` 再写新内容。
- * 崩溃 / 断电 / 写坏时用户手里永远有上一版可手工救回。
+ * 写前备份（D9 附加要求）：写盘前把旧内容留成 `<file>.bak`。
+ * ⚠️ `#478` 起同步版 `writeWithBak` 废弃（copyFileSync + writeFileSync 是 3.3s 主线程阻塞的组成），
+ * 统一走 `writeWithBakAsync`（写 .tmp + rename 原子提交）。
  */
-function writeWithBak(file: string, data: string): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  try {
-    if (fs.existsSync(file)) fs.copyFileSync(file, file + '.bak');
-  } catch {
-    /* 备份失败不阻断主写入 */
-  }
-  fs.writeFileSync(file, data);
-}
 
 export class SourceOverlay {
   private entries = new Map<string, OverlayEntry>();
@@ -238,8 +258,16 @@ export class SourceOverlay {
     }
   }
 
-  /** 落盘：只保留「仍在 hub 里 且 没有文件」的条目；**超 1000 条自动分块**（D9） */
+  /**
+   * 落盘（异步串行，见文件头 `#478`）：只保留「仍在 hub 里 且 没有文件」的条目；**超 1000 条自动分块**（D9）。
+   * ⚠️ 收集 + stringify 仍同步（要保证快照一致性），但**写盘在后台** —— 调用方（每源一次的
+   * state POST / PUT 源编辑）不再承受 3s 级主线程阻塞。
+   */
   persist(): void {
+    if (this.persisting) {
+      this.dirtyAgain = true;
+      return;
+    }
     const alive: OverlayEntry[] = [];
     for (const [id, e] of this.entries) {
       const s = this.hub.sources.get(id);
@@ -263,8 +291,10 @@ export class SourceOverlay {
       states[id] = st;
     }
     this.states = new Map(Object.entries(states));
+
+    this.persisting = true;
     const t0 = Date.now();
-    try {
+    const write = async (): Promise<void> => {
       if (alive.length > CHUNK_SIZE) {
         // 分块写：**先写块、最后写主文件**（主文件是提交点 —— 崩在中间最多多一个新块，读取端按 id 去重兜住）
         const n = Math.ceil(alive.length / CHUNK_SIZE);
@@ -275,7 +305,7 @@ export class SourceOverlay {
             removed: [],
             states: {},
           };
-          writeWithBak(this.chunkFile(i + 1), JSON.stringify(part, null, 1));
+          await writeWithBakAsync(this.chunkFile(i + 1), JSON.stringify(part, null, 1));
         }
         this.removeChunksFrom(n + 1);
         const payload: OverlayFile = {
@@ -285,18 +315,43 @@ export class SourceOverlay {
           removed,
           states,
         };
-        writeWithBak(this.file, JSON.stringify(payload, null, 1));
+        await writeWithBakAsync(this.file, JSON.stringify(payload, null, 1));
       } else {
         // 单文件态：清掉历史分块（库缩回阈值内）
         this.removeChunksFrom(1);
         const payload: OverlayFile = { version: 1, sources: alive, removed, states };
-        writeWithBak(this.file, JSON.stringify(payload, null, 1));
+        await writeWithBakAsync(this.file, JSON.stringify(payload, null, 1));
       }
-    } catch (e) {
-      console.error('[yuedu] 用户源落盘失败：', e instanceof Error ? e.message : e);
-    } finally {
-      // `#476`：**全同步**的 stringify + 备份拷贝 + 写盘，单次可达数十~数百 ms。留痕供 `/api/diag` 判读。
-      recordBlock('data-persist', Date.now() - t0, `用户源 sources=${alive.length}`);
-    }
+    };
+    void write()
+      .catch((e: unknown) => {
+        console.error('[yuedu] 用户源落盘失败：', e instanceof Error ? e.message : e);
+      })
+      .finally(() => {
+        this.persisting = false;
+        // 落盘期间又有源改动 ⇒ 补一轮（串行，不并发写同一组文件）
+        if (this.dirtyAgain) {
+          this.dirtyAgain = false;
+          this.persist();
+        } else if (Date.now() - t0 > 1500) {
+          console.log(`[yuedu] 用户源落盘完成（sources=${alive.length}，耗时 ${Date.now() - t0}ms，后台线程）`);
+        }
+      });
+  }
+
+  /** `#478` 落盘去重：写盘进行中又有 persist 进来 ⇒ 只标脏，写完补一轮 */
+  private persisting = false;
+  private dirtyAgain = false;
+
+  /** 测试 / 优雅关闭用：等落盘队列清空（含 dirtyAgain 的补轮） */
+  whenIdle(): Promise<void> {
+    if (!this.persisting) return Promise.resolve();
+    return new Promise((resolve) => {
+      const check = (): void => {
+        if (!this.persisting) resolve();
+        else setTimeout(check, 20);
+      };
+      setTimeout(check, 20);
+    });
   }
 }

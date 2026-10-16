@@ -48,6 +48,7 @@ test('#303 小库：单文件落盘，第二次起产生 .bak', async () => {
   for (const id of map.keys()) ov.remember(id);
 
   ov.persist();
+  await ov.whenIdle();
   assert.ok(existsSync(file));
   assert.ok(!existsSync(file + '.bak'), '首次写没有旧内容，不应有 .bak');
 
@@ -56,6 +57,7 @@ test('#303 小库：单文件落盘，第二次起产生 .bak', async () => {
   assert.ok(!j1.chunked, '小库不分块');
 
   ov.persist();
+  await ov.whenIdle();
   assert.ok(existsSync(file + '.bak'), '第二次写必须留 .bak');
   const bak = JSON.parse(readFileSync(file + '.bak', 'utf-8'));
   assert.equal(bak.sources.length, 3, '.bak 是上一版内容');
@@ -69,6 +71,7 @@ test('#303 大库（1200）：自动分块，主文件只留元数据', async ()
   for (const id of map.keys()) ov.remember(id);
 
   ov.persist();
+  await ov.whenIdle();
 
   const main = JSON.parse(readFileSync(file, 'utf-8'));
   assert.equal(main.chunked.count, 2, '1200 条 ⇒ 2 块');
@@ -93,6 +96,7 @@ test('#303 库缩回阈值内：旧分块被清、回到单文件', async () => 
   const ov = new SourceOverlay(file, hub, () => false);
   for (const id of map.keys()) ov.remember(id);
   ov.persist();
+  await ov.whenIdle();
   assert.ok(existsSync(join(dir, 'imported-sources-2.json')));
 
   // 模拟删源：hub 里只剩 600 个（persist 只保留 hub 里还活着的）
@@ -101,6 +105,7 @@ test('#303 库缩回阈值内：旧分块被清、回到单文件', async () => 
     if (++n > 600) map.delete(id);
   }
   ov.persist();
+  await ov.whenIdle();
 
   assert.ok(!existsSync(join(dir, 'imported-sources-1.json')), '缩回单文件后分块全清');
   assert.ok(!existsSync(join(dir, 'imported-sources-2.json')));
@@ -142,6 +147,7 @@ test('#303 分块 + 墓碑共存：删掉的文件源重启后仍被压住、用
     ov.forget(id);
   }
   ov.persist();
+  await ov.whenIdle();
 
   // 重启：loadDir 把 100 个文件源拉回来（用户源不在 hub —— 只活在 overlay）
   const map2 = new Map<string, Record<string, unknown>>();
