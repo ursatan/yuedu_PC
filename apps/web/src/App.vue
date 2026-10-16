@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { watchEffect } from 'vue';
+import { onBeforeUnmount, onMounted, ref, watchEffect } from 'vue';
 import { useReaderStore } from './stores/reader';
 // 全局 Toast 宿主（源登录按钮等操作的反馈出口，见 src/toast.ts）
 import ToastHost from './components/ToastHost.vue';
@@ -7,8 +7,34 @@ import ToastHost from './components/ToastHost.vue';
 import AndroidToastHost from './components/AndroidToastHost.vue';
 // 全局文本 Tooltip（`data-tip` 驱动；长章节名/集数名被截断时悬停看全名，见组件注释）
 import HoverTip from './components/HoverTip.vue';
+// `#482` 内嵌验证浮层（撞 CF/验证码时不弹独立 Chrome，在页面里过）
+import VerificationOverlay from './components/VerificationOverlay.vue';
+import { registerVerificationOpener, type VerificationRequest } from './utils/verification-gate';
 
 const reader = useReaderStore();
+
+/**
+ * `#482` 验证浮层的**全局宿主**。
+ *
+ * 为什么挂在这里（而不是发现页/阅读页各自弹）：撞 CF 的不止发现页 —— 详情页、目录页、
+ * 正文页都会撞（`antibot-replay` 是引擎的**每一跳**都过）。放在 App 上任何 `runAction`
+ * 都能用同一扇门（去重见 `utils/verification-gate.ts`），不必在每个页面重复接一遍。
+ */
+const vfReq = ref<VerificationRequest | null>(null);
+let vfDone: ((ok: boolean) => void) | null = null;
+onMounted(() => {
+  registerVerificationOpener((req, done) => {
+    vfReq.value = req;
+    vfDone = done;
+  });
+});
+onBeforeUnmount(() => registerVerificationOpener(null));
+function settleVerification(ok: boolean): void {
+  const done = vfDone;
+  vfDone = null;
+  vfReq.value = null;
+  done?.(ok);
+}
 
 /**
  * `#163`：把**界面主题**的 CSS 变量写到 `<html>`（inline style ⇒ 覆盖 `theme.css` 的 `:root` 字面值）。
@@ -41,4 +67,13 @@ watchEffect(() => {
   <ToastHost />
   <AndroidToastHost />
   <HoverTip />
+  <VerificationOverlay
+    v-if="vfReq"
+    :source-id="vfReq.sourceId"
+    :session-id="vfReq.sessionId"
+    :url="vfReq.url"
+    :title="vfReq.title"
+    @cleared="settleVerification(true)"
+    @close="settleVerification(false)"
+  />
 </template>

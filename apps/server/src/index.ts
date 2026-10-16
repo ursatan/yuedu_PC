@@ -62,6 +62,16 @@ import {
   sessionKeyOf,
   setBrowserProfileRoot,
 } from './browser-session';
+// `#482` Web 端内嵌验证窗（服务端半边：screencast 帧 + 输入回灌 + 清关判据）
+import {
+  closeVerification,
+  getVerification,
+  navigateVerification,
+  openVerification,
+  subscribeVerification,
+  verificationForSource,
+  verificationInput,
+} from './verification';
 import { createLayeredRenderer } from './renderer';
 // `#460` 卡死取证看门狗（独立线程量主线程心跳；用户报「卡离线 + cmd 无信息」的判据设施）
 import { startStallWatch, trackStart } from './stall-watch';
@@ -323,9 +333,23 @@ const hub = new EngineHub({
             // `#483`：热会话也没渲出来 ⇒ 清关记忆作废（下次直接走冷启动，别再浪费一轮 1.2s）
             if (host) clearedHosts.delete(host);
             console.warn(
-              `[hub] antibot-replay 渲染后仍是挑战页（需人工：到源管理对该源点「登录」，在弹出的浏览器里完成验证）：` +
-                `${sourceId} · ${String(url).slice(0, 100)}`,
+              `[hub] antibot-replay 渲染后仍是挑战页（需人工过验证）：${sourceId} · ${String(url).slice(0, 100)}`,
             );
+            /**
+             * `#482` **自动开内嵌验证窗**（Web 端浮层，不再要求用户去找那只独立 Chrome）。
+             *
+             * ★ 为什么不 `await` 浏览器就绪：`openVerification` 只登记会话就返回（拉一只
+             *   Chromium 要 3~8s，在后台跑）。同步等 ⇒ 每个撞 CF 的 URL 都把 `/api/run`
+             *   拖进长尾，正是用户报的「每步 9s」。
+             * ★ 同一 `sourceId` 复用同一只浏览器（`bySource`）⇒ 分类页/详情页/目录页连撞
+             *   CF 也只开一次，不会叠出多只 Chromium 抢同一个 profile（`#453` 的老坑）。
+             */
+            try {
+              const v = await openVerification({ sourceId, url });
+              console.warn(`[hub] antibot-replay ⇒ 已开内嵌验证窗 ${v.id}（前端弹浮层让用户在页内过验证）`);
+            } catch (e) {
+              console.warn(`[hub] antibot-replay ⇒ 开内嵌验证窗失败：${e instanceof Error ? e.message : String(e)}`);
+            }
             return null;
           }
           // `#483`：本主机已清关 ⇒ 记下来，本会话后续 URL 走「短等待 + 后台」快路径
@@ -2645,6 +2669,156 @@ app.post<{ Params: { id: string }; Body: { cookies?: Array<{ name?: string; valu
   },
 );
 
+// ---------------------------------------------------------------------------
+// `#482` Web 端内嵌验证窗（Cloudflare / 验证码：不弹独立 Chrome，在 Web 端浮层里过）
+// ---------------------------------------------------------------------------
+// 通路：服务端那只**常驻会话浏览器**抓 CDP screencast 帧 → SSE 推前端 canvas；
+// 前端鼠标/键盘 → `/input` → CDP `Input.*` 回灌；页面判「已清关」→ `phase` 事件 → 前端自动重试。
+// 浏览器本身被 `Browser.setWindowBounds` 移到屏幕外（保住有头指纹，用户看不到弹窗）。
+
+/** 开一个验证会话（同一源复用；浏览器启动在后台跑，本端点**不阻塞**） */
+app.post<{ Params: { id: string }; Body: { url?: string; offscreen?: boolean } }>(
+  '/api/sources/:id/verify/start',
+  async (req, reply) => {
+    const src = hub.sources.get(req.params.id);
+    const raw = (src?.raw ?? {}) as Record<string, unknown>;
+    const siteRoot = String(raw['bookSourceUrl'] ?? '').split('#')[0] ?? '';
+    const url = String(req.body?.url ?? '').trim() || siteRoot;
+    if (!/^https?:\/\//i.test(url)) {
+      return reply
+        .code(400)
+        .send({ ok: false, error: 'BAD_URL', message: '需要一个 http/https 地址（可传 url，或让源自带 bookSourceUrl）' });
+    }
+    const meta = await openVerification({
+      sourceId: req.params.id,
+      url,
+      ...(req.body?.offscreen === false ? { offscreen: false } : {}),
+    });
+    return { ok: true, ...meta };
+  },
+);
+
+/** 该源当前有没有在跑的验证会话（前端据此决定是否弹浮层） */
+app.get<{ Params: { id: string } }>('/api/sources/:id/verify', async (req) => {
+  return { id: req.params.id, session: verificationForSource(req.params.id) };
+});
+
+/** 帧流（SSE）：`frame` 事件带 JPEG base64（前端直接塞 `<img>` / canvas），`phase` 事件带验证进度 */
+app.get<{ Params: { id: string } }>('/api/verify/:id/stream', async (req, reply) => {
+  const meta = getVerification(req.params.id);
+  if (!meta) return reply.code(404).send({ error: 'VERIFY_NOT_FOUND' });
+  const res = reply.raw;
+  reply.hijack();
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+  });
+  let closed = false;
+  let unsub: (() => void) | undefined;
+  res.on('close', () => {
+    closed = true;
+    try {
+      unsub?.();
+    } catch {
+      /* 忽略 */
+    }
+  });
+  const send = (e: unknown): void => {
+    if (!closed) res.write(`data: ${JSON.stringify(e)}\n\n`);
+  };
+  send({ type: 'hello', ...meta });
+  /**
+   * ★ 订阅即起 screencast、退订即停（`subscribeVerification` 内部按订阅者计数）：
+   * 浮层一关就停帧，不把带宽与 Chrome 的编码开销白烧在没人看的画面上。
+   */
+  unsub = subscribeVerification(req.params.id, (e) => {
+    send(e);
+    if (e.type === 'closed') {
+      closed = true;
+      try {
+        res.end();
+      } catch {
+        /* 忽略 */
+      }
+    }
+  });
+});
+
+/** 输入回灌：鼠标（click/move/wheel）· 文本 · 按键；坐标是**页面 CSS 像素**（前端按显示尺寸换算） */
+app.post<{
+  Params: { id: string };
+  Body: { type?: string; x?: number; y?: number; text?: string; key?: string; code?: string; deltaY?: number };
+}>('/api/verify/:id/input', async (req, reply) => {
+  const t = String(req.body?.type ?? '');
+  if (!['click', 'move', 'wheel', 'text', 'key'].includes(t)) {
+    return reply.code(400).send({ ok: false, error: 'BAD_INPUT_TYPE' });
+  }
+  const ok = await verificationInput(req.params.id, {
+    type: t as 'click' | 'move' | 'wheel' | 'text' | 'key',
+    ...(req.body?.x !== undefined ? { x: Number(req.body.x) } : {}),
+    ...(req.body?.y !== undefined ? { y: Number(req.body.y) } : {}),
+    ...(req.body?.text !== undefined ? { text: String(req.body.text) } : {}),
+    ...(req.body?.key !== undefined ? { key: String(req.body.key) } : {}),
+    ...(req.body?.code !== undefined ? { code: String(req.body.code) } : {}),
+    ...(req.body?.deltaY !== undefined ? { deltaY: Number(req.body.deltaY) } : {}),
+  });
+  if (!ok) {
+    return reply.code(400).send({ ok: false, error: 'VERIFY_INPUT_FAILED', message: '验证会话已结束或浏览器不可用' });
+  }
+  return { ok: true };
+});
+
+/** 换一个 URL（同一源切分类/点卡片时复用同一只浏览器，不重开进程） */
+app.post<{ Params: { id: string }; Body: { url?: string } }>('/api/verify/:id/navigate', async (req, reply) => {
+  const ok = await navigateVerification(req.params.id, String(req.body?.url ?? ''));
+  if (!ok) return reply.code(400).send({ ok: false, error: 'VERIFY_NAV_FAILED' });
+  return { ok: true };
+});
+
+/** 收尾抓 Cookie（**与登录窗同一套**过滤/合并/落盘，不新写判据）⇒ 抓完重放就能带上清关凭据 */
+app.post<{ Params: { id: string }; Body: { hosts?: string[]; close?: boolean } }>(
+  '/api/verify/:id/harvest',
+  async (req, reply) => {
+    const meta = getVerification(req.params.id);
+    if (!meta) return reply.code(404).send({ ok: false, error: 'VERIFY_NOT_FOUND' });
+    const sourceId = meta.sourceId;
+    const src = hub.sources.get(sourceId);
+    const raw = (src?.raw ?? {}) as Record<string, unknown>;
+    const siteRoot = String(raw['bookSourceUrl'] ?? '').split('#')[0] ?? '';
+    const hosts = req.body?.hosts?.length
+      ? req.body.hosts.map((h) => String(h).trim().toLowerCase()).filter(Boolean)
+      : harvestHosts([siteRoot, meta.url]);
+    const h = await harvestLoginCookies(sourceId, hosts, {});
+    if (!h.ok) return reply.code(400).send({ ok: false, error: h.error });
+    const map: Record<string, string> = {};
+    for (const c of h.cookies) map[c.name] = c.value;
+    if (Object.keys(map).length) {
+      hub.mergeSourceCookies(sourceId, map);
+      try {
+        fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+      } catch {
+        /* 落盘失败不影响内存态 */
+      }
+    }
+    if (req.body?.close === true) await closeVerification(req.params.id);
+    return {
+      ok: Object.keys(map).length > 0,
+      count: Object.keys(map).length,
+      picked: h.cookies.map((c) => `${c.name}@${c.domain}`),
+      hosts,
+      total: h.total,
+      phase: meta.phase,
+    };
+  },
+);
+
+/** 关闭验证会话（**保留浏览器进程与 profile**：后续反爬重放还要用同一只） */
+app.delete<{ Params: { id: string } }>('/api/verify/:id', async (req) => {
+  const closed = await closeVerification(req.params.id);
+  return { id: req.params.id, closed };
+});
+
 /** 清除该源的浏览器登录数据（删 profile 目录；下次需重新登录） */
 app.delete<{ Params: { id: string } }>('/api/sources/:id/login/browser-data', async (req) => {
   const removed = await clearLoginBrowserData(req.params.id);
@@ -4152,8 +4326,21 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
     reply.raw.on('close', () => {
       if (!reply.raw.writableEnded) clientAbort.abort();
     });
+    /**
+     * `#482` **把「需要人工过验证」带回给前端**：antibot-replay 撞 CF 且渲染仍失败时，
+     * 服务端已经自动开了内嵌验证会话（见上面 antibotReplay 的说明），这里把会话信息挂在
+     * 响应上 ⇒ 前端据此弹浮层（用户在同一只浏览器的画面里点验证），`phase` 变 `cleared` 后自动重试。
+     *
+     * ★ 只在**确实有**验证会话时挂字段：没有就不动响应形状（不污染既有契约）。
+     */
+    const needVerification = () => {
+      const v = verificationForSource(String(sourceId ?? ''));
+      return v ? { sessionId: v.id, url: v.url, phase: v.phase } : undefined;
+    };
     try {
       const r = await hub.run(act, sourceId, uReq, undefined, { signal: clientAbort.signal });
+      const need = needVerification();
+      if (need) (r as unknown as Record<string, unknown>)['needVerification'] = need;
       return r;
     } catch (e) {
       const detail = (e as { detail?: { input?: unknown; rule?: unknown; cause?: unknown } })?.detail;
@@ -4166,9 +4353,12 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
         runErrLogged.add(logKey);
         console.error(`[run] 源 ${source.name || '(无名)'} · id=${source.id}${source.url ? ` · ${source.url}` : ''} · ${act} 失败：${msg}`);
       }
+      const need = needVerification();
       return reply.code(502).send({
         error: msg,
         source,
+        // `#482`：失败同样可能只是「还没过 CF」⇒ 带上验证会话，让前端弹浮层而不是干报错
+        ...(need ? { needVerification: need } : {}),
         detail: {
           input: detail?.input,
           rule: detail?.rule,

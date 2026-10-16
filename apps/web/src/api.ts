@@ -1,6 +1,8 @@
 // 与 Fastify 服务通信的薄封装（REST + SSE 流式聚合）
 
 import { androidToast } from './android-toast';
+// `#482` 验证门：拿到 `needVerification` 时等人工在浮层里过验证，通过后自动重跑一次
+import { requestVerification } from './utils/verification-gate';
 // `#208` ⑤ UI 集成：口令解码与直链规则类型来自契约层（深路径入口，见 `core/contract/index.ts` 的「两处放行」）
 import type { DirectLinkUploadRule, ImportResult as SnapshotImportResult } from '@yuedu/core/contract';
 
@@ -331,6 +333,14 @@ export async function runAction(
     /** `#306` 跨页通道：上一页结果给的下一页 URL，原样回传（与页码无关的那类源） */
     nextUrl?: string;
     /**
+     * `#482` **不要再为同一条请求弹第二次验证浮层**（内部重试用）。
+     *
+     * 撞 CF 时服务端已自动开好内嵌验证会话；`runAction` 会等用户在浮层里过完验证，
+     * 然后**自动重跑一次**。重跑必须带这个标记，否则「过不了验证的源」会变成
+     * 「浮层关不掉 + 请求无限重放」。
+     */
+    noVerifyRetry?: boolean;
+    /**
      * `#241` **中断上一次请求**。
      *
      * 为什么要它：发现页切分类 / 切源时，旧请求还在飞（有的源单次 home 要 2~5s）。
@@ -346,18 +356,150 @@ export async function runAction(
   } = {},
 ): Promise<unknown> {
   // ★ `signal` 只给 fetch 用，**不能**进 body（JSON.stringify 会把它序列化成 `{}` 发给服务端）
-  const { signal, ...bodyOpts } = opts;
+  const { signal, noVerifyRetry, ...bodyOpts } = opts;
   const r = await fetch(`${BASE}/run`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sourceId, action, ...bodyOpts }),
     signal,
   });
-  const j = await r.json();
+  const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  /**
+   * `#482` **撞 CF / 验证码 ⇒ 在页面内的浮层里过验证，过完自动重跑一次**。
+   *
+   * 之前这类请求只是干报错（「HTTP 403」/「0 张卡片」），用户得自己跑到源管理里点「登录」、
+   * 再去找那只弹出的独立 Chrome —— 现在服务端已经在响应里带回了开好的验证会话，
+   * 这里等用户过完（`requestVerification` 内部按源去重，多个动作只弹一次），通过后重跑。
+   *
+   * ★ 客户端已 abort（切源/关页面）时**不等待**：门一开就是几十秒，挂着一个没人看的浮层没意义。
+   */
+  const need = pickNeedVerification(j);
+  if (need && !noVerifyRetry && !signal?.aborted) {
+    const passed = await requestVerification({ sourceId, sessionId: need.sessionId, url: need.url });
+    if (passed) return runAction(sourceId, action, { ...opts, noVerifyRetry: true });
+  }
   if (!r.ok) throw new Error(describeRunError(j, r.status));
   showRunToasts(j);
   showNetTruncatedNotice(j);
   return j;
+}
+
+// ---------------------------------------------------------------------------
+// `#482` 内嵌验证窗（Cloudflare / 验证码：不弹独立 Chrome，在页面里的浮层内过）
+// ---------------------------------------------------------------------------
+
+/** `/api/run` 响应里「需要人工过验证」的提示（服务端已自动开好会话） */
+export interface NeedVerification {
+  sessionId: string;
+  url: string;
+  phase: string;
+}
+
+/** 从 `/api/run` 的响应里取验证提示（**成功与失败 body 都可能带**）；没有则 `null` */
+export function pickNeedVerification(j: unknown): NeedVerification | null {
+  const v = (j ?? ({} as Record<string, unknown>)) as Record<string, unknown>;
+  const n = v['needVerification'] as Record<string, unknown> | undefined;
+  if (!n || typeof n['sessionId'] !== 'string') return null;
+  return { sessionId: String(n['sessionId']), url: String(n['url'] ?? ''), phase: String(n['phase'] ?? '') };
+}
+
+async function verifyCall(path: string, method: 'GET' | 'POST' | 'DELETE', body?: unknown): Promise<Record<string, unknown>> {
+  const r = await fetch(`${BASE}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!r.ok) throw new Error(String(j['message'] ?? j['error'] ?? `${method} ${path} 失败（${r.status}）`));
+  return j;
+}
+
+/** 开验证会话（同一源复用；服务端浏览器在后台启动，本调用不阻塞到就绪） */
+export async function startVerification(sourceId: string, url?: string): Promise<NeedVerification> {
+  const j = await verifyCall(`/sources/${encodeURIComponent(sourceId)}/verify/start`, 'POST', { ...(url ? { url } : {}) });
+  return { sessionId: String(j['id'] ?? ''), url: String(j['url'] ?? url ?? ''), phase: String(j['phase'] ?? 'starting') };
+}
+
+/** 该源当前有没有在跑的验证会话 */
+export async function verificationStatus(sourceId: string): Promise<NeedVerification | null> {
+  const j = await verifyCall(`/sources/${encodeURIComponent(sourceId)}/verify`, 'GET');
+  const s = j['session'] as Record<string, unknown> | null | undefined;
+  return s && typeof s['id'] === 'string'
+    ? { sessionId: String(s['id']), url: String(s['url'] ?? ''), phase: String(s['phase'] ?? '') }
+    : null;
+}
+
+/** 帧流（SSE）：与聚合搜索同一套 `fetch + reader` 解析（项目里不用 `EventSource`） */
+export async function verificationStream(
+  sessionId: string,
+  onEvent: (ev: Record<string, unknown>) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const r = await fetch(`${BASE}/verify/${encodeURIComponent(sessionId)}/stream`, { signal });
+  if (!r.body) return;
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i: number;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 2);
+        if (!line.startsWith('data: ')) continue;
+        try {
+          onEvent(JSON.parse(line.slice(6)) as Record<string, unknown>);
+        } catch {
+          /* 坏帧跳过 */
+        }
+      }
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      /* 忽略 */
+    }
+  }
+}
+
+/** 输入回灌：`type` = click / move / wheel / text / key；`x,y` 为**页面 CSS 像素** */
+export async function verificationInput(
+  sessionId: string,
+  ev: {
+    type: 'click' | 'move' | 'wheel' | 'text' | 'key';
+    x?: number;
+    y?: number;
+    text?: string;
+    key?: string;
+    /** `key` 的物理键位（`Input.dispatchKeyEvent` 的 `code`；缺省由服务端按 `key` 推） */
+    code?: string;
+    deltaY?: number;
+  },
+): Promise<void> {
+  await verifyCall(`/verify/${encodeURIComponent(sessionId)}/input`, 'POST', ev);
+}
+
+/** 换地址（同一只浏览器，不重开进程） */
+export async function verificationNavigate(sessionId: string, url: string): Promise<void> {
+  await verifyCall(`/verify/${encodeURIComponent(sessionId)}/navigate`, 'POST', { url });
+}
+
+/** 抓 Cookie 写入该源（与登录窗同一套过滤/落盘）⇒ 后续重放能带上清关凭据 */
+export async function verificationHarvest(
+  sessionId: string,
+  opts: { close?: boolean } = {},
+): Promise<{ ok: boolean; count: number; picked: string[] }> {
+  const j = await verifyCall(`/verify/${encodeURIComponent(sessionId)}/harvest`, 'POST', opts);
+  return { ok: j['ok'] === true, count: Number(j['count'] ?? 0), picked: (j['picked'] as string[]) ?? [] };
+}
+
+/** 关闭验证会话（保留浏览器进程与 profile，后续重放还要用） */
+export async function verificationClose(sessionId: string): Promise<void> {
+  await verifyCall(`/verify/${encodeURIComponent(sessionId)}`, 'DELETE');
 }
 
 /**

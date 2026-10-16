@@ -269,7 +269,7 @@ export function prepareProfile(profileDir: string): void {
 export async function spawnBrowser(
   exe: string,
   profileDir: string,
-  opts: { headless: boolean },
+  opts: { headless: boolean; extraArgs?: string[] },
 ): Promise<{ child: ChildProcess; port: number; wsPath: string }> {
   prepareProfile(profileDir);
   const args = [
@@ -291,6 +291,11 @@ export async function spawnBrowser(
     '--disable-renderer-backgrounding',
   ];
   if (opts.headless) args.push('--headless=new', '--disable-gpu');
+  /**
+   * `#482` 额外启动参数（验证会话用它把窗口**生在屏幕外**）。
+   * ★ 必须在 `about:blank`（URL 参数）**之前**：命令行里 URL 之后的东西不再是开关。
+   */
+  if (opts.extraArgs?.length) args.push(...opts.extraArgs.filter((a) => typeof a === 'string' && a));
   args.push('about:blank');
   const child = spawn(exe, args, { stdio: 'ignore', windowsHide: opts.headless });
   const { port, wsPath } = await waitForDevToolsPort(profileDir);
@@ -340,16 +345,36 @@ export async function pickPageTarget(
  * 在**页面会话**里执行一段 CDP 命令（没有页面就建一个）。
  * 回调第三个参数 = 这个 target 是不是**本次刚建的**（刚建说明它已经带了目标 URL，不必再 navigate）。
  */
+/**
+ * 附加到该会话的页面 target，**不接管 CDP 连接的生命周期**（调用方负责 `cdp.close()`）。
+ *
+ * `#482` 为什么要它：`withPageSession` 结束就 `cdp.close()`，而 screencast 是**长订阅**
+ * （帧事件要在回调结束后继续流过来）⇒ 必须拿到一条能一直活着的连接。
+ * 与 `withPageSession` **共用** `pickPageTarget`（页面选派的唯一实现，不许抄第二份）。
+ */
+export async function attachPageSession(
+  s: BrowserSession,
+  opts: { createUrl?: string } = {},
+): Promise<{ cdp: CdpClient; sessionId: string; targetId: string; created: boolean }> {
+  const cdp = await CdpClient.connect(s.wsUrl);
+  try {
+    const { targetId, created } = await pickPageTarget(cdp, s, opts.createUrl);
+    const att = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
+    return { cdp, sessionId: att.sessionId, targetId, created };
+  } catch (e) {
+    cdp.close();
+    throw e;
+  }
+}
+
 export async function withPageSession<T>(
   s: BrowserSession,
   fn: (cdp: CdpClient, sessionId: string, created: boolean) => Promise<T>,
   opts: { createUrl?: string } = {},
 ): Promise<T> {
-  const cdp = await CdpClient.connect(s.wsUrl);
+  const { cdp, sessionId, created } = await attachPageSession(s, opts);
   try {
-    const { targetId, created } = await pickPageTarget(cdp, s, opts.createUrl);
-    const att = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
-    return await fn(cdp, att.sessionId, created);
+    return await fn(cdp, sessionId, created);
   } finally {
     cdp.close();
   }
@@ -510,6 +535,12 @@ export interface AcquireOptions {
   cookies?: Array<Record<string, unknown>>;
   /** **常驻**（登录窗这类用户在用的）：不参与 TTL 回收，也不在进程退出时被收掉 */
   pinned?: boolean;
+  /**
+   * `#482` 额外启动参数（**仅新建进程时生效**；复用已有浏览器时不重开进程 ⇒ 参数无效）。
+   * 验证会话用它把窗口生在屏幕外（`--window-position=-3200,-2400`）——比 CDP
+   * `Browser.setWindowBounds` 稳：后者依赖窗口已创建，常因时序拿不到 `windowId`。
+   */
+  extraArgs?: string[];
 }
 
 /**
@@ -554,7 +585,10 @@ async function acquireLocked(key: string, opts: AcquireOptions = {}): Promise<{ 
     if (!exe) throw new Error('未找到可用的完整浏览器（Chrome/Chromium/Edge）；可设 YUEDU_CHROMIUM_PATH_FULL 指定');
     let l: { child: ChildProcess; port: number; wsPath: string };
     try {
-      l = await spawnBrowser(exe, profileDir, { headless: opts.headless === true });
+      l = await spawnBrowser(exe, profileDir, {
+        headless: opts.headless === true,
+        ...(opts.extraArgs?.length ? { extraArgs: opts.extraArgs } : {}),
+      });
     } catch (e) {
       // 并发/上一只正在退出时 profile 被占用 ⇒ 复查一次：别人已经拉起来了就直接复用
       const again = await getSession(key);
