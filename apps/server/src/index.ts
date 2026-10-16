@@ -52,8 +52,10 @@ import {
 // `#453`（D13 = A+B）：常驻浏览器会话（按 `src:<sourceId>` 隔离，登录窗与内容页渲染共用同一实例）
 import {
   browserProfileDir,
+  closeBlankTabs,
   getSession,
   hasLiveSession,
+  acquire as acquireSession,
   readCookiesViaCdp,
   release,
   render as renderWithSession,
@@ -260,8 +262,35 @@ const hub = new EngineHub({
     String(process.env.YUEDU_ANTIBOT_REPLAY ?? '').toLowerCase() === '0'
       ? undefined
       : async (url, sourceId) => {
-          const html = await renderWithSession(url, { sourceId });
-          if (!html) return null;
+          // 会话是**惰性**的（getSession 只查不建）⇒ 浏览时第一次撞 WAF 需要先拉起
+          // 该源的有头常驻 Chrome（`headless:false`，完整指纹 ⇒ CF 的 JS 挑战多数能自动过）
+          await acquireSession(sessionKeyOf(sourceId));
+          const isChallengePage = (h: string) =>
+            /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(h.slice(0, 2048));
+          /**
+           * CF 的 JS 挑战在页面 load 事件**之后**还要跑 3~8s 才自动跳转 ⇒ 必须**在同一次渲染里**
+           * 用 `delayMs` 等（load → 停 6.5s → 再取 DOM）；分两次渲染无效——每次都是新 tab、
+           * 从挑战页从头开始（实测 39 字节空白页就是这个坑）。预算同步放宽到 20s。
+           */
+          let html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: true });
+          if (html && isChallengePage(html)) {
+            await new Promise((r2) => setTimeout(r2, 6000));
+            html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: true });
+          }
+          // 收掉 acquire 拉起浏览器时自带的 about:blank 空白 tab（用户看到「焦点在空白页」的来源）
+          try {
+            const sBlank = await getSession(sessionKeyOf(sourceId));
+            if (sBlank) await closeBlankTabs(sBlank);
+          } catch {
+            /* 收不收都不影响重放结果 */
+          }
+          if (!html || isChallengePage(html)) {
+            console.warn(
+              `[hub] antibot-replay 渲染后仍是挑战页（需人工：到源管理对该源点「登录」，在弹出的浏览器里完成验证）：` +
+                `${sourceId} · ${String(url).slice(0, 100)}`,
+            );
+            return null;
+          }
           try {
             const s = await getSession(sessionKeyOf(sourceId));
             if (s) {

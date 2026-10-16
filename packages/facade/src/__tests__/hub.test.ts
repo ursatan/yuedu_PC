@@ -93,6 +93,77 @@ test('#428 SourceState.allowInsecureTls：默认关（安全默认）', () => {
   assert.equal(hub.sources.get('A')?.state.allowInsecureTls, false, '可关回');
 });
 
+test('`#481` ctx.http：403+WAF 特征页 ⇒ antibotReplay 重放，渲染 HTML 当作响应', async () => {
+  const calls: string[] = [];
+  const engine: RuleEngine<unknown, unknown> = {
+    kind: 'probe481',
+    version: '0.0.0',
+    capabilities: ['home'],
+    detect: (raw: unknown) => (raw as Record<string, unknown>)?.['__kind'] === 'probe481',
+    compile: (raw: unknown) => ({ ok: true, rule: raw, issues: [] }),
+    async home(_rule: unknown, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+      const r1 = await ctx.http.request('https://x.test/list/1');
+      const r2 = await ctx.http.request('https://x.test/list/1'); // 同 URL 第二次 ⇒ 10 分钟内不再重放
+      return {
+        items: [
+          { id: 'x', kind: 'book', title: `b1=${String(r1.body).length} b2=${String(r2.body).length}`, layout: 'grid-card', payload: {} },
+        ],
+        page: { page: req.page ?? 1, pageCount: 1, total: 0, hasMore: false },
+      };
+    },
+  } as unknown as RuleEngine<unknown, unknown>;
+  const hub = new EngineHub({
+    sandbox: noopSandbox,
+    httpFactory: () => ({
+      async request() {
+        // WAF 挑战页：403 + 特征文本（title 在前 2048 字内）
+        return { status: 403, headers: {}, body: '<!DOCTYPE html><title>Just a moment...</title>cloudflare challenge', url: '' } as never;
+      },
+    }),
+    antibotReplay: async (url: string, sourceId: string) => {
+      calls.push(`${sourceId}|${url}`);
+      return { html: '<html>真页面内容</html>' };
+    },
+  } as unknown as HubOptions);
+  hub.registerEngine(engine);
+  hub.importSource({ __kind: 'probe481', name: 'p' }, { id: 'P' });
+  const r = (await hub.run('home', 'P', { action: 'home', page: 9 })) as UnifiedListResult;
+    assert.equal(r.items[0]!.title, 'b1=18 b2=66', '第一次重放（18 字真页面），第二次同 URL 命中 10 分钟去重拿原 403');
+  assert.equal(calls.length, 1, '同 URL 10 分钟内只重放一次（去重生效）');
+});
+
+test('`#481` ctx.http：403 但无 WAF 特征 ⇒ 不重放，原响应返回', async () => {
+  let called = 0;
+  const engine: RuleEngine<unknown, unknown> = {
+    kind: 'probe481b',
+    version: '0.0.0',
+    capabilities: ['home'],
+    detect: (raw: unknown) => (raw as Record<string, unknown>)?.['__kind'] === 'probe481b',
+    compile: (raw: unknown) => ({ ok: true, rule: raw, issues: [] }),
+    async home(_rule: unknown, _req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+      const r = await ctx.http.request('https://x.test/plain403');
+      assert.equal(r.status, 403);
+      return { items: [], page: { page: 1, pageCount: 1, total: 0, hasMore: false } };
+    },
+  } as unknown as RuleEngine<unknown, unknown>;
+  const hub = new EngineHub({
+    sandbox: noopSandbox,
+    httpFactory: () => ({
+      async request() {
+        return { status: 403, headers: {}, body: '普通 403 页（无特征词）', url: '' } as never;
+      },
+    }),
+    antibotReplay: async () => {
+      called++;
+      return { html: '<html>x</html>' };
+    },
+  } as unknown as HubOptions);
+  hub.registerEngine(engine);
+  hub.importSource({ __kind: 'probe481b', name: 'p' }, { id: 'P' });
+  await hub.run('home', 'P', { action: 'home', page: 9 });
+  assert.equal(called, 0, '无特征词不重放');
+});
+
 test('#428 ctx.http：源开了 allowInsecureTls ⇒ 每个请求都带上该选项', async () => {
   const seen: Array<Record<string, unknown> | undefined> = [];
   const engine: RuleEngine<unknown, unknown> = {

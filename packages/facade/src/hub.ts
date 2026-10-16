@@ -649,16 +649,24 @@ export class EngineHub {
       : {
           request: async (url, opts) => {
             const resp = await http0.request(url, opts);
-            const wafHit = resp.status === 403 || resp.status === 503;
-            if (!wafHit) return resp;
-            const head = String(resp.body ?? '').slice(0, 2048);
-            if (
-              !/just a moment|cloudflare|cf-browser-verification|cf_chl|安全验证|人机验证|请开启.?javascript|访问验证|captcha/i.test(
-                head,
-              )
-            ) {
-              return resp;
+            if (process.env['YUEDU_ANTIBOT_DEBUG']) {
+              console.log(
+                `[antibot-check] ${resp.status} bodyLen=${typeof resp.body === 'string' ? resp.body.length : typeof resp.body} stream=${resp.stream ? 'y' : 'n'} url=${String(url).slice(0, 80)}`,
+              );
             }
+            /**
+             * 判据（`#481`，13txt.net 实测校准）：CF 挑战页有三种形态 —— 403 / 503 / **200+JS 关卡**
+             * （同一站点不同 UA/头下状态会漂）。判定分两档：
+             *  · 403/503 + 弱特征（captcha/安全验证等普通词也认）⇒ 重放；
+             *  · 任意状态 + **CF 专属强特征**（Just a moment / cf_chl / challenge-platform ——
+             *    正常页面正文不可能出现）⇒ 重放。
+             * 只看前 2KB（挑战页特征都在头部；正文里偶尔出现「验证码」一词的普通页不受影响）。
+             */
+            const head = String(resp.body ?? '').slice(0, 2048);
+            const weak = /just a moment|cloudflare|安全验证|人机验证|请开启.?javascript|访问验证|captcha/i.test(head);
+            const strong = /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(head);
+            const wafHit = head.length > 0 && (((resp.status === 403 || resp.status === 503) && weak) || strong);
+            if (!wafHit) return resp;
             const key = `${sourceId}|${url}`;
             const last = this.antibotTried.get(key);
             if (last && Date.now() - last < 600_000) return resp;
@@ -666,11 +674,18 @@ export class EngineHub {
             if (this.antibotTried.size > 500) this.antibotTried.clear();
             try {
               const hit = await antibot(url, sourceId);
-              if (!hit?.html) return resp;
+              if (!hit?.html) {
+                console.warn(`[hub] antibot-replay 无结果（渲染返回空）：${sourceId} · ${String(url).slice(0, 100)}`);
+                return resp;
+              }
               // 低频事件（每 URL 10 分钟最多一次）⇒ 直接留痕到日志（铁律 3：兜底必须留痕）
               console.log(`[hub] antibot-replay：${sourceId} · ${String(url).slice(0, 120)} · 渲染 ${hit.html.length} 字节`);
               return { ...resp, status: 200, headers: {}, body: hit.html, stream: undefined } as typeof resp;
-            } catch {
+            } catch (e) {
+              // ⚠️ 不能静默：首版 catch{} 吞掉了渲染失败（Chrome 启动失败/超时），表现为「点击源没有任何响应」
+              console.warn(
+                `[hub] antibot-replay 失败：${sourceId} · ${String(url).slice(0, 100)} · ${e instanceof Error ? e.message : e}`,
+              );
               return resp;
             }
           },

@@ -714,6 +714,12 @@ export interface SessionRenderOptions {
   sourceId?: string;
   /** `#459` 调用方预算（缺省 `RENDER_BUDGET_MS`）：到点即放弃并回落下一层 */
   timeoutMs?: number;
+  /**
+   * `#481` **渲染 tab 带到前台**：后台 tab 会被 Chrome 节流（timer throttling）——
+   * Cloudflare 的 JS 挑战恰恰靠 timer 驱动，后台跑会显著变慢甚至挂起。
+   * 「过验证」场景（antibotReplay）传 true：用户也能亲眼看到挑战进度。
+   */
+  activate?: boolean;
 }
 
 /** 同一键上的渲染串行化（同一只浏览器上并发渲染会互相踩；详见 `renderInSession` 的 tab 策略） */
@@ -742,9 +748,10 @@ function enqueue<T>(key: string, fn: () => Promise<T>): Promise<T> {
 const RENDER_BUDGET_MS = 8_000;
 
 /** 渲染专用 tab 的创建（`background` 不被支持时回落普通创建）；`#459` 见 `renderTargetId` 的说明 */
-async function createRenderTarget(cdp: CdpClient, url: string): Promise<string> {
+async function createRenderTarget(cdp: CdpClient, url: string, activate = false): Promise<string> {
   try {
-    const c = await cdp.send<{ targetId: string }>('Target.createTarget', { url, background: true });
+    const c = await cdp.send<{ targetId: string }>('Target.createTarget', { url, background: !activate });
+    if (activate) await cdp.send('Target.activateTarget', { targetId: c.targetId }).catch(() => undefined);
     return c.targetId;
   } catch {
     const c = await cdp.send<{ targetId: string }>('Target.createTarget', { url });
@@ -817,7 +824,7 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
   const run = async (): Promise<string> => {
     // `#459`：**渲染专用 tab**（不再复用 `s.pageTargetId`）—— 旧实现会把用户正在看的
     // 登录页标签导航走（表现：用户开着登录窗点别的源，登录页被顶掉）
-    targetId = await createRenderTarget(cdp, url);
+    targetId = await createRenderTarget(cdp, url, opts.activate === true);
     s.renderTargetId = targetId;
     const att = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
     const sid = att.sessionId;
