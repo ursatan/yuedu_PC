@@ -2,7 +2,7 @@
 
 > ★ **所有未完成事项的唯一编号源**（报编号即可：`做 #209` / `D9 选 A`）；其它 live 文档**只放指针** —— 两份清单必然漂移。
 >
-> **下一个可用号 = `#483`**（`#308`~`#482` 已登记）· **下一个可用决断号 = `D15`**（`D11`=**C**；`D12`=**A**；`D13`=**A+B**；`D14`=**A**）。
+> **下一个可用号 = `#483`**（`#308`~`#482` 已登记，#480/#482 以 a/b/c 子阶段推进）· **下一个可用决断号 = `D15`**（`D11`=**C**；`D12`=**A**；`D13`=**A+B**；`D14`=**A**）。
 >
 > ★ 口径 = 目标 4500、**容忍 5000**；条目未删 —— 原文见 [done-index](../archive/backlog-done-index.md)。
 
@@ -75,9 +75,9 @@
 | **`#477`** | **TTY 之外仍周期卡 5~70s**（重启后仍见 `recover 17367/62313/70562`） | 🔄 **埋点就位（10-16 `#477①`）**：全请求 `trackStart('req …')` + `boot:listen` ⇒ 停摆复现时快照点名在飞请求（首要嫌疑：静态服务 `readFileSync` 18MB bundle）；**待用户复现取证**，勿并入 `#476` |
 | **`#478`** | **每源校验关键词**：对齐上游 `source.getCheckKeyword()`（`CheckSourceService` 校验时源可自带关键词）——基线 96 个「搜索 0 结果」待复核（关键词「我的」不适用每源） | ⏳ 待开工 |
 | **`#479`** | **CMS 分类黑名单（blackId）**：引擎按黑名单屏蔽获取的分类；规则工坊 CMS 源编辑页-**进阶 tab** 加入口；参考 `others/zyfun` 的黑名单逻辑 | ✅ **完成（10-16 43545ae）**：`blacklist`（数组/逗号串，兼容 zyfun `categories`）命中 type_id/type_name ⇒ home 分类 + category 卡片同步屏蔽；工坊进阶 tab 入口；单测 32/32 |
-| **`#480`** | **Web 端浏览流畅度**（用户实测：发现页→卡片→详情→目录→正文每步都慢，legado App 秒开；含 CMS 源也不顺滑）：先测量归因（两跳架构 / 前端串行瀑布 / 引擎开销 / 缓存缺失），再按因施治 | 🔄 **进行中（10-16）**：✅断连 abort 引擎 + home/category TTL 缓存（冷 1454ms→命中 15-20ms）+ data-persist 异步化（3.3s→276ms）。**微基准定位**（`engine-legado/src/__tests__/bench-toc.mts`，爱淘 1310 章）：L1 求值全程仅 **0.6s**（构造 0.001ms/章 · 纯 JSON 0.06ms/章）⇒ 7.2s 大头 = **每章 JS 经 L2 worker 的 IPC 往返**（chapterUrl 签名脚本 + updateTime 模板，1310×2 次）⇒ **下一靶 = worker 批量求值接口**（一次 IPC 循环执行同模板 N 章，省往返保执行）/ 脚本编译缓存 |
+| **`#480`** | **Web 端浏览流畅度**（用户实测：发现页→卡片→详情→目录→正文每步都慢，legado App 秒开；含 CMS 源也不顺滑）：先测量归因（两跳架构 / 前端串行瀑布 / 引擎开销 / 缓存缺失），再按因施治 | 🔄 **进行中（10-16）**：✅断连 abort 引擎 + home/category TTL 缓存（冷 1454ms→命中 15-20ms）+ data-persist 异步化（3.3s→276ms）。**微基准定位**（`engine-legado/src/__tests__/bench-toc.mts`，爱淘 1310 章）：L1 求值全程仅 **0.6s**（构造 0.001ms/章 · 纯 JSON 0.06ms/章）⇒ 7.2s 大头 = **每章 JS 经 L2 worker 的 IPC 往返**（chapterUrl 签名脚本 + updateTime 模板，1310×2 次）⇒ **拆阶段推进**：**a** 目录章节循环**有限并发流水线**（逐章串行 await → 8 路并发，池 4 worker 吃满，不改 worker 协议低风险）；**b** 视效果决定是否加真批量 IPC（worker 一次循环执行 N 章）/脚本编译缓存；**c** 爱淘实测（7.2s → 目标 <2s）+ 基线抽查回归 |
 | **`#481`** | **引擎遇反爬自动转常驻会话渲染重放并回收 cookie**（用户 2026-10-16 拍板）：browse 撞反爬 ⇒ 自动用 CDP 常驻会话渲染重放，会话 cookie 回收进源 CookieJar —— 三件套从「登录工具」变「引擎能力」。接线点 = `makeContext` 的 ctx.http 包装层（与 `allowInsecureTls` 同手法，三引擎+worker 全覆盖） | ✅ **完成（10-16 43545ae）**：403/503 + WAF 特征页（cloudflare 挑战/人机验证/请开 JS）⇒ 常驻会话渲染重放 + pickLoginCookies 回收落 COOKIES_FILE；护栏 = 每 URL 10 分钟一次/上限 500/`YUEDU_ANTIBOT_REPLAY=0` 可关。**待真站实测**（需找一个 403 WAF 站观察重放日志）|；**10-17 增强**：判据放宽（403/503+弱特征 或 任意状态+CF 强特征）· 每URL 10 分钟去重 · catch 留痕（首版静默吞渲染失败=「点击无响应」真因之一）· 会话惰性 ⇒ acquire 拉有头 Chrome · `delayMs:6500` 同渲染内等 CF 跳转（分两次渲染无效，实测 39 字节空白页）· `activate:true` 渲染 tab 前台（后台 tab 被 Chrome 节流）· closeBlankTabs 收空白 tab。**实测：138阅读网 13txt.net 60 卡打通**（首渲 39 字节空白 → 修 delayMs 后自动过 CF）
-| **`#482`** | **Web 端内嵌验证窗**（用户 2026-10-17 口径：过 Cloudflare/验证码不要弹独立 Chrome，要在 Web 端内弹页面）：通路 = 常驻会话 CDP **screencast 帧** 经 WebSocket 推前端 canvas + 输入事件回传；接线：antibot-replay 需人工时响应/查询端点带 `needVerification` ⇒ 前端弹内嵌验证浮层 ⇒ 完成回调后自动重试原请求。桌面端已有 WebContentsView 内嵌（embedded-webview），**Web 纯浏览器端没有**（iframe 被 CF X-Frame-Options 拒） | ⏳ 待开工（大特性：服务端 ws 帧推送 + 前端浮层 + 重试回调） |
+| **`#482`** | **Web 端内嵌验证窗**（用户 2026-10-17 口径：过 Cloudflare/验证码不要弹独立 Chrome，要在 Web 端内弹页面）：通路 = 常驻会话 CDP **screencast 帧** 经 WebSocket 推前端 canvas + 输入事件回传；接线：antibot-replay 需人工时响应/查询端点带 `needVerification` ⇒ 前端弹内嵌验证浮层 ⇒ 完成回调后自动重试原请求。桌面端已有 WebContentsView 内嵌（embedded-webview），**Web 纯浏览器端没有**（iframe 被 CF X-Frame-Options 拒） | ⏳ 拆阶段：**a** 服务端 screencast 帧推送（ws 端点 + `needVerification` 状态）；**b** 前端验证浮层（canvas + 输入回传 CDP Input）；**c** 接线（发现页 0 卡 ⇒ 弹浮层 ⇒ 完成回调自动重试）|
 > ✅ 已归档：`#469` 四季书屋登录语义 · `#470` 枫叶代理流式+点歌（真根因 `#470c`）· `#471` 听友M ChaCha20 · `#474` `Packages.org` · `#463`/`#464`/`#467`（§AZ）。更早见 done-index §M / §AF~§AY。
 
 ---

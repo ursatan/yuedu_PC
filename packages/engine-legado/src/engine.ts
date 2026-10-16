@@ -2957,18 +2957,48 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
               `[toc] els=${els.length} base=${String(pageBase).slice(0, 90)} rule=${listRule.replace(/\s+/g, ' ').slice(0, 110)}`,
             );
           }
-          for (const el of els) {
-            const ea = new AnalyzeRule(env).setContent(el, pageBase);
-            const ct = await ea.getString(toc.chapterName ?? '');
+          /**
+           * `#480-a` 目录章节求值**有界并发流水线**（2026-10-17）。
+           *
+           * 为什么：逐章串行 `await` 每章 2~5 次 worker 往返（爱淘 1310 章 ≈ 7.2s）；
+           * 微基准证明单次求值本身极便宜（0.06~0.43ms），大头是**串行等待**。
+           *
+           * ⚠️ 并发必须有界（实测教训）：第一版 `Promise.all` 把 1310×6 个 eval 全量入队，
+           * eval 的 10s「纯计算」预算**从提交时刻计时**，池排队等待被算进去 ⇒ 假超时雪崩
+           * （JS_TIMEOUT + 拖死后续 category 120s）。有界 8 in-flight 滚动补位：
+           * 池 4 worker 吃满、排队深度 ≤8、单 eval 预算不受影响。
+           */
+          const TOC_EVAL_CONC = 8;
+          const perChapter: Array<{ ct: string; volRaw: string; urlRaw: string; tagRaw: string; vipRaw: string; payRaw: string }> = new Array(els.length);
+          let tocCursor = 0;
+          const tocEvalWorker = async (): Promise<void> => {
+            for (;;) {
+              const i = tocCursor++;
+              if (i >= els.length) return;
+              const ea = new AnalyzeRule(env).setContent(els[i] as object, pageBase);
+              const [ct, volRaw, urlRaw, tagRaw, vipRaw, payRaw] = await Promise.all([
+                ea.getString(toc.chapterName ?? ''),
+                ea.getString(toc.isVolume ?? ''),
+                ea.getString(toc.chapterUrl ?? ''),
+                ea.getString(toc.updateTime ?? ''),
+                ea.getString(toc.isVip ?? ''),
+                ea.getString(toc.isPay ?? ''),
+              ] as const);
+              perChapter[i] = { ct, volRaw, urlRaw, tagRaw, vipRaw, payRaw };
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(TOC_EVAL_CONC, els.length) }, tocEvalWorker));
+          for (const r of perChapter) {
+            const ct = r.ct;
             if (!ct) {
               if (process.env['YUEDU_DEBUG_DETAIL']) {
                 // eslint-disable-next-line no-console
                 console.log(
                   `[toc] 元素 title 为空被滤掉 | nameRule=${String(toc.chapterName ?? '')} | el=${(() => {
                     try {
-                      return JSON.stringify(el);
+                      return JSON.stringify(r);
                     } catch {
-                      return String(el);
+                      return String(r);
                     }
                   })()
                     .replace(/\s+/g, ' ')
@@ -2978,10 +3008,10 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
               continue;
             }
             // 卷判定要先于 url（Legado：卷没有真实 url，用 title+index 占位）
-            const isVolume = legadoIsTrue(await ea.getString(toc.isVolume ?? ''));
+            const isVolume = legadoIsTrue(r.volRaw);
             // Legado BookChapterList: bookChapter.url = getString(urlRule)（isUrl=false 取**原始**值，
             // 空值判断才成立）；绝对化统一在抓取时按 redirectUrl 解析 → 这里用当前目录页 pageBase
-            let rawUrl = (await ea.getString(toc.chapterUrl ?? '')).trim();
+            let rawUrl = r.urlRaw.trim();
             let chapterUrl: string;
             if (!rawUrl) {
               // Legado BookChapterList.kt:262-276：url 缺失时卷用「标题+序号」占位（Legado 靠
@@ -2990,15 +3020,15 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
             } else {
               chapterUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : (resolveUrl(pageBase, rawUrl) ?? rawUrl);
             }
-            const tag = (await ea.getString(toc.updateTime ?? '')).trim();
+            const tag = r.tagRaw.trim();
             out.push({
               title: ct,
               // payload 带上 title：content 阶段 `chapter.title` / `title` 绑定（Legado AnalyzeRule.kt:902-903）
               payload: { chapterUrl, title: ct, ...(isVolume ? { isVolume: true } : {}) },
               order: out.length + 1,
               ...(isVolume ? { isVolume: true } : {}),
-              ...(legadoIsTrue(await ea.getString(toc.isVip ?? '')) ? { isVip: true } : {}),
-              ...(legadoIsTrue(await ea.getString(toc.isPay ?? '')) ? { isPay: true } : {}),
+              ...(legadoIsTrue(r.vipRaw) ? { isVip: true } : {}),
+              ...(legadoIsTrue(r.payRaw) ? { isPay: true } : {}),
               ...(tag ? { tag } : {}),
             });
           }
