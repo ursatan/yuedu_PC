@@ -125,6 +125,42 @@ test('category：ac=videolist&t=1', async () => {
   assert.equal(r.page.hasMore, true);
 });
 
+test('`#479` 黑名单：home 分类与 category 卡片按 type_id/type_name 屏蔽', async () => {
+  const http = mockHttp({
+    'ac=class': {
+      code: 1,
+      class: [
+        { type_id: '1', type_name: '电影' },
+        { type_id: '2', type_name: '电视剧' },
+        { type_id: '3', type_name: '福利' },
+      ],
+      list: [{ vod_id: 100, vod_name: '推荐片', vod_pic: 'https://p/1.jpg' }],
+    },
+    'ac=videolist&pg=1&t=1': {
+      code: 1,
+      page: 1,
+      pagecount: 1,
+      total: 2,
+      list: [
+        { vod_id: 1, vod_name: '电影A', vod_pic: 'https://p/a.jpg', type_id: 1 },
+        { vod_id: 9, vod_name: '屏蔽片', vod_pic: 'https://p/x.jpg', type_id: 3 },
+      ],
+    },
+  });
+  // 黑名单：id 3 与名字「电视剧」都命中（数组形态 + zyfun 兼容 categories 同法）
+  const rule = engine.compile({ ...SOURCE, blacklist: ['3', '电视剧'] }).rule!;
+  const h = await engine.home(rule, { action: 'home' }, makeCtx(http));
+  const names = (h.filters?.[0]!.options ?? []).map((o) => o.name);
+  assert.deepEqual(names, ['电影'], 'id=3 与「电视剧」都应被屏蔽');
+  const c = await engine.category(rule, { action: 'category', filters: { t: '1' }, page: 1 }, makeCtx(http));
+  assert.equal(c.items.length, 1, 'type_id=3 的卡片应被过滤');
+  assert.equal(c.items[0]!.title, '电影A');
+  // 字符串形态（工坊表单逗号分隔）+ zyfun 兼容字段 categories
+  const rule2 = engine.compile({ ...SOURCE, categories: '3,电视剧' }).rule!;
+  const h2 = await engine.home(rule2, { action: 'home' }, makeCtx(http));
+  assert.equal(h2.filters?.[0]!.options.length, 1);
+});
+
 test('search：ac=videolist&wd=关键词', async () => {
   const http = mockHttp({
     'ac=videolist&wd=': {

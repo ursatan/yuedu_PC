@@ -237,6 +237,12 @@ const MACCMS_TABS: TabDef[] = [
     { path: 'playUrl', label: '播放解析 (playUrl)', long: true },
     { path: 'encode', label: '编码 (encode)' },
     { path: 'header', label: '请求头 (header)', long: true },
+    /**
+     * `#479` 分类黑名单（对齐 zyfun 的 `categories` 按名排除）：
+     * 逗号/换行分隔的 **分类 id 或分类名**，命中的分类从发现页分类里屏蔽、
+     * 分类卡片列表同步过滤。引擎读 `blacklist`（兼容 `categories` 字段名）。
+     */
+    { path: 'blacklist', label: '分类黑名单 (blackId)：逗号分隔 分类id 或 分类名，命中即屏蔽', long: true },
   ]},
 ];
 

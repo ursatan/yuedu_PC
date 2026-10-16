@@ -97,6 +97,20 @@ function emptyList(page = 1): UnifiedListResult {
   return { items: [], page: { page, pageCount: 0, total: 0, hasMore: false } };
 }
 
+/**
+ * `#479` 解析分类黑名单为 Set（`blacklist` 数组/逗号分隔串；兼容 zyfun 的 `categories`）。
+ * 空名单返回空 Set —— 过滤点 `black.size` 短路，零开销。
+ */
+function blacklistOf(rule: CmsSource): Set<string> {
+  const raw = (rule as { blacklist?: unknown; categories?: unknown }).blacklist ?? (rule as { categories?: unknown }).categories;
+  const items: string[] = Array.isArray(raw)
+    ? raw.map((s) => String(s).trim())
+    : typeof raw === 'string'
+      ? raw.split(/[,，\n]+/)
+      : [];
+  return new Set(items.map((s) => s.trim()).filter(Boolean));
+}
+
 export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
   readonly kind = 'maccms';
   readonly version = '0.1.0';
@@ -319,12 +333,20 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
     if (!state.enabled || !state.exploreEnabled) return emptyList();
     const resp = await this.fetchClassList(ctx, rule);
     const n = normalizeCmsList(resp);
+    /**
+     * `#479` **分类黑名单**（对齐 zyfun `source.categories` 按名排除）：条目命中
+     * `type_id` 或 `type_name` 的分类**不出现**在发现分类里；`category` 同步过滤卡片。
+     * 输入兼容：数组（zyfun 形态）或逗号分隔字符串（工坊表单）。
+     */
+    const black = blacklistOf(rule);
     const filters: FilterGroup[] | undefined = n.classes.length
       ? [
           {
             name: '分类',
             key: 't',
-            options: n.classes.map((c) => ({ name: String(c.type_name), value: String(c.type_id) })),
+            options: n.classes
+              .map((c) => ({ name: String(c.type_name), value: String(c.type_id) }))
+              .filter((o) => !black.has(o.name) && !black.has(o.value)),
           },
         ]
       : undefined;
@@ -355,7 +377,10 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
       { ac: rule.acList || 'list', t: String(tid), pg: String(page) },
     );
     const n = normalizeCmsList(resp);
-    const items = await this.mapList(ctx, rule, n.list);
+    // `#479` 黑名单同步过滤卡片（type_id 命中即弃；黑名单为空零开销）
+    const black = blacklistOf(rule);
+    const list = black.size ? n.list.filter((v) => !black.has(String(v.type_id ?? ''))) : n.list;
+    const items = await this.mapList(ctx, rule, list);
     return { items, page: this.pageInfo(n, page) };
   }
 

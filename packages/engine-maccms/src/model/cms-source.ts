@@ -81,6 +81,12 @@ export interface CmsSource {
   acClass?: string;
   /** 选集分隔方案，默认 'dollar-hash'（可改 crlf/colon） */
   playSplit?: 'dollar-hash' | 'crlf' | 'colon';
+  /**
+   * `#479` **分类黑名单**（对齐 zyfun：`source.categories` 按名排除站点分类）。
+   * 数组或逗号分隔字符串均可；条目命中 **type_id 或 type_name** 即从发现分类（filters）与
+   * 分类卡片列表里屏蔽。兼容 zyfun 的 `categories` 字段名。
+   */
+  blacklist?: string[] | string;
   /** 额外透传参数（如 h=24、with_play=1） */
   extraParams?: Record<string, string>;
   /** 启用状态（启用/禁用、搜索、发现）—— 见 @yuedu/core SourceState */
@@ -151,6 +157,16 @@ export function compileCmsSource(raw: unknown): CompileOutcome {
     acDetail: typeof src['acDetail'] === 'string' ? (src['acDetail'] as string) : undefined,
     acClass: typeof src['acClass'] === 'string' ? (src['acClass'] as string) : undefined,
     playSplit: src['playSplit'] === 'crlf' || src['playSplit'] === 'colon' ? src['playSplit'] : undefined,
+    // `#479` 分类黑名单：数组/字符串原样带过（引擎 blacklistOf 兼容两种形态）
+    blacklist: Array.isArray(src['blacklist'])
+      ? (src['blacklist'] as unknown[]).map((s) => String(s))
+      : typeof src['blacklist'] === 'string'
+        ? (src['blacklist'] as string)
+        : Array.isArray(src['categories'])
+          ? (src['categories'] as unknown[]).map((s) => String(s))
+          : typeof src['categories'] === 'string'
+            ? (src['categories'] as string)
+            : undefined,
     extraParams:
       src['extraParams'] && typeof src['extraParams'] === 'object'
         ? (src['extraParams'] as Record<string, string>)

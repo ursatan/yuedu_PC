@@ -119,11 +119,12 @@ test('#428 ctx.http：源开了 allowInsecureTls ⇒ 每个请求都带上该选
   hub.registerEngine(engine);
   hub.importSource({ __kind: 'probe428', name: 'p' }, { id: 'P' });
 
+  //  浏览缓存后：两次 home 需不同 page 才会真发请求
   await hub.home('P');
   assert.equal(seen.at(-1)?.['allowInsecureTls'], undefined, '默认：不注入（保持严格校验）');
 
   hub.setSourceState('P', { allowInsecureTls: true });
-  await hub.home('P');
+  await hub.home('P', 2);
   assert.equal(seen.at(-1)?.['allowInsecureTls'], true, '开了 ⇒ 该源每个请求都注入');
   assert.equal((seen.at(-1)?.['headers'] as Record<string, string>)?.['A'], '1', '原有 opts 不能被覆盖掉');
   assert.equal(seen.length, 2, '两次 home 各发一次请求 —— 必须真的走过 httpFactory（否则本用例空转）');
@@ -369,7 +370,8 @@ test('storage 跨请求存活：源变量写入后下次请求可读到（七猫
   const id = (hub as unknown as { __id: string }).__id;
   const first = (await hub.run('home', id, { action: 'home' })) as UnifiedListResult;
   assert.equal(first.items[0]?.title, 'hits=1');
-  const second = (await hub.run('home', id, { action: 'home' })) as UnifiedListResult;
+  //  浏览缓存后：同 key 二次 home 会命中缓存，用 page:2 绕开（验证语义不变：任一次真发请求都能读到上次写入的源变量）
+  const second = (await hub.run('home', id, { action: 'home', page: 2 })) as UnifiedListResult;
   assert.equal(second.items[0]?.title, 'hits=2', '第二次请求读到上次写入的源变量');
   const third = (await hub.run('search', id, { action: 'search' })) as UnifiedListResult;
   assert.equal(third.items[0]?.title, 'read:{"hits":"2"}', '无关 action 也能读到持久值');
@@ -380,7 +382,7 @@ test('storage 按源隔离：不同源互不影响', async () => {
   const idA = (hub as unknown as { __id: string }).__id;
   const { id: idB } = hub.importSource({ __kind: 'varprobe', name: '变量源2', bookSourceUrl: 'https://b.test' });
   await hub.run('home', idA, { action: 'home' });
-  await hub.run('home', idA, { action: 'home' });
+  await hub.run('home', idA, { action: 'home', page: 2 });
   const b1 = (await hub.run('home', idB, { action: 'home' })) as UnifiedListResult;
   assert.equal(b1.items[0]?.title, 'hits=1', 'B 源有自己的计数，不受 A 源影响');
 });
@@ -389,7 +391,7 @@ test('sourceVariable 写回：引擎在 variables 里改的源变量会同步回
   const hub = makeVarHub();
   const id = (hub as unknown as { __id: string }).__id;
   await hub.run('home', id, { action: 'home' });
-  await hub.run('home', id, { action: 'home' });
+  await hub.run('home', id, { action: 'home', page: 2 });
   assert.equal(hub.getSourceVariable(id), '{"hits":"2"}', 'hub.getSourceVariable 与引擎写入一致');
 });
 

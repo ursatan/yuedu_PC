@@ -54,6 +54,7 @@ import {
   browserProfileDir,
   getSession,
   hasLiveSession,
+  readCookiesViaCdp,
   release,
   render as renderWithSession,
   sessionKeyOf,
@@ -250,6 +251,52 @@ const hub = new EngineHub({
   // M4：worker 池沙箱 —— ctx.sandbox 的 JS 在独立线程执行，硬超时自动 terminate
   sandbox: createWorkerSandboxPool({ size: 4, defaultTimeoutMs: 10_000 }),
   webRenderer,
+  /**
+   * `#481` **反爬自动重放**：引擎请求撞 403/503 + WAF 特征页 ⇒ 用该源的 CDP 常驻会话
+   * 渲染重放（同一会话 = 带着登录态/已过的人机验证），并把会话 cookie 回收进源 CookieJar
+   * （best-effort，落 COOKIES_FILE）。环境开关：`YUEDU_ANTIBOT_REPLAY=0` 关闭。
+   */
+  antibotReplay:
+    String(process.env.YUEDU_ANTIBOT_REPLAY ?? '').toLowerCase() === '0'
+      ? undefined
+      : async (url, sourceId) => {
+          const html = await renderWithSession(url, { sourceId });
+          if (!html) return null;
+          try {
+            const s = await getSession(sessionKeyOf(sourceId));
+            if (s) {
+              const all = await readCookiesViaCdp(s);
+              const src = hub.sources.get(sourceId);
+              const siteRoot = String(
+                (src?.raw as Record<string, unknown> | undefined)?.['bookSourceUrl'] ?? '',
+              ).split('#')[0] ?? url;
+              const hosts = harvestHosts([siteRoot, url]).filter(Boolean);
+              const { picked } = pickLoginCookies(
+                all.map((c) => ({
+                  name: String(c.name ?? '').trim(),
+                  value: String(c.value ?? ''),
+                  domain: String(c.domain ?? ''),
+                  path: '/',
+                })),
+                hosts,
+              );
+              const map: Record<string, string> = {};
+              for (const c of picked) map[c.name] = c.value;
+              if (Object.keys(map).length) {
+                hub.mergeSourceCookies(sourceId, map);
+                try {
+                  fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+                } catch {
+                  /* 落盘失败不影响重放 */
+                }
+                console.log(`[hub] antibot-replay 回收 cookie ${Object.keys(map).length} 条 → ${sourceId}`);
+              }
+            }
+          } catch {
+            /* 回收失败不影响重放 */
+          }
+          return { html };
+        },
   // 共享存储（落盘）：源变量（七猫分组）、发现页输入（infoMap）等按源状态必须跨请求存活。
   // 路径统一走 DATA_DIR（= REPO_ROOT/data，可用 YUEDU_DATA_DIR 覆盖）——REPO_ROOT 由
   // findRepoRoot 按 pnpm-workspace.yaml 定位，不再靠 __dirname 上跳层数（曾落到盘根）。

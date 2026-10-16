@@ -63,6 +63,13 @@ export interface HubOptions {
   /** JS 渲染器（可选）：Electron 桥接时注入，java.webView 走真渲染。
    *  `#453`：可接收 `opts.sourceId`（渲染层据此选该源的常驻浏览器会话）；只写 `(url) => …` 也可赋值。 */
   webRenderer?: WebRendererHook;
+  /**
+   * `#481` **反爬自动重放**（可选）：引擎请求撞 403/503 且响应体带 WAF 特征时，
+   * hub 用它（通常 = CDP 常驻会话渲染）重放该 URL，把渲染 HTML 当作本次响应；
+   * 返回的 cookies 由实现方回收进源 CookieJar（hub 不管持久化）。
+   * 返回 null = 重放失败/不可用（原响应原样返回）。
+   */
+  antibotReplay?: (url: string, sourceId: string) => Promise<{ html: string } | null>;
   /** 注入到每次请求的默认 HTTP 头（UA 等） */
   httpHeaders?: Record<string, string>;
   /** 单次请求超时毫秒 */
@@ -187,6 +194,10 @@ export class EngineHub {
   }
   private sandbox: JsSandboxPool;
   private webRenderer?: WebRendererHook;
+  /** `#481` 反爬自动重放 hook（实现方注入，见 HubOptions.antibotReplay） */
+  private antibotReplay?: (url: string, sourceId: string) => Promise<{ html: string } | null>;
+  /** `#481` 每 URL 重放去重（10 分钟内同一 URL 只重放一次 —— 防 WAF 页把渲染额度打爆） */
+  private antibotTried = new Map<string, number>();
   private httpHeaders: Record<string, string>;
   private timeoutMs: number;
   private httpFactory: (opts?: HttpClientScopeOptions) => HttpClient;
@@ -218,6 +229,7 @@ export class EngineHub {
   constructor(opts: HubOptions = {}) {
     this.sandbox = opts.sandbox ?? noopSandbox;
     this.webRenderer = opts.webRenderer;
+    this.antibotReplay = opts.antibotReplay;
     this.httpHeaders = opts.httpHeaders ?? {};
     this.timeoutMs = opts.timeoutMs ?? 60_000; // 对齐 Legado callTimeout=60s（HttpHelper.kt:62；30s 曾把慢站判死）
     this.httpFactory = opts.httpFactory ?? ((o) => createHttpClient(this.httpHeaders, o));
@@ -617,7 +629,7 @@ export class EngineHub {
     const innerHttp: HttpClient = insecureTls
       ? { request: (url, opts) => baseHttp.request(url, { ...opts, allowInsecureTls: true }) }
       : baseHttp;
-    const http: HttpClient = parseConcurrentRate(rawRate)
+    const http0: HttpClient = parseConcurrentRate(rawRate)
       ? {
           request: async (url, opts) => {
             await acquireConcurrentSlot(sourceId, rawRate);
@@ -625,6 +637,44 @@ export class EngineHub {
           },
         }
       : innerHttp;
+    /**
+     * `#481` **反爬自动重放**：撞 403/503 且响应体带 WAF 特征（cloudflare 挑战页 /
+     * 人机验证 / 请开启 JavaScript…）⇒ 调宿主注入的 `antibotReplay`（= CDP 常驻会话渲染）
+     * 把渲染 HTML 当作本次响应；cookie 回收由 hook 实现方负责（server 侧 merge 进源 CookieJar）。
+     * 护栏：每 URL 10 分钟只重放一次（防 WAF 页打爆渲染额度）；重放失败/不可用 ⇒ 原响应原样返回。
+     */
+    const antibot = this.antibotReplay;
+    const http: HttpClient = !antibot
+      ? http0
+      : {
+          request: async (url, opts) => {
+            const resp = await http0.request(url, opts);
+            const wafHit = resp.status === 403 || resp.status === 503;
+            if (!wafHit) return resp;
+            const head = String(resp.body ?? '').slice(0, 2048);
+            if (
+              !/just a moment|cloudflare|cf-browser-verification|cf_chl|安全验证|人机验证|请开启.?javascript|访问验证|captcha/i.test(
+                head,
+              )
+            ) {
+              return resp;
+            }
+            const key = `${sourceId}|${url}`;
+            const last = this.antibotTried.get(key);
+            if (last && Date.now() - last < 600_000) return resp;
+            this.antibotTried.set(key, Date.now());
+            if (this.antibotTried.size > 500) this.antibotTried.clear();
+            try {
+              const hit = await antibot(url, sourceId);
+              if (!hit?.html) return resp;
+              // 低频事件（每 URL 10 分钟最多一次）⇒ 直接留痕到日志（铁律 3：兜底必须留痕）
+              console.log(`[hub] antibot-replay：${sourceId} · ${String(url).slice(0, 120)} · 渲染 ${hit.html.length} 字节`);
+              return { ...resp, status: 200, headers: {}, body: hit.html, stream: undefined } as typeof resp;
+            } catch {
+              return resp;
+            }
+          },
+        };
     return {
       reqId: `${sourceId}@${Date.now()}`,
       sourceId,
