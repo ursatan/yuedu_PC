@@ -90,3 +90,5 @@ npm-debug.log*
 # `#344`~`#347` 临时诊断目录与 dist 备份（一次性产物，不入库）
 .tmp-diag*/
 apps/web/dist.bak-*/
+apps/desktop/server-bundle.mjs.bak-*
+apps/desktop/*.bak-*

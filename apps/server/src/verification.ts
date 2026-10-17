@@ -26,6 +26,7 @@ import {
   attachPageSession,
   closeBlankTabs,
   getSession,
+  moveWindowOffscreen,
   sessionKeyOf,
   type BrowserSession,
 } from './browser-session';
@@ -67,6 +68,13 @@ interface Live {
   timer?: ReturnType<typeof setInterval>;
   /** screencast 是否正在跑（订阅者归零时停，省流量；有人订阅再起） */
   casting: boolean;
+  /**
+   * `#488` **boot 完成门**：前端在浏览器就绪前就会连帧流、点「刷新」/「填入」
+   * （那时 `cdp` 还是 undefined）⇒ 老实现立刻返回 false，浮层上表现为
+   * `VERIFY_NAV_FAILED` + 永远空白的画面。现在所有依赖 `cdp` 的操作都先等这扇门。
+   */
+  ready: Promise<void>;
+  markReady: () => void;
 }
 
 const lives = new Map<string, Live>();
@@ -172,44 +180,6 @@ function startProbe(live: Live): void {
   void tick();
 }
 
-/**
- * 把浏览器窗口挪出可视区（保住有头指纹，但用户看不到弹窗）。
- *
- * ★★ **主路径其实在启动参数里**（`--window-position=-3200,-2400`，见 `boot` 的 `extraArgs`）：
- * CDP 这条是**兜底**（复用已有浏览器时不会重新 spawn，参数就传不进去）。实测首次冒烟
- * `Browser.getWindowForTarget` 拿不到 `windowId`（窗口刚创建、时序未稳）⇒ 静默返回 false，
- * 窗口就真的弹在用户眼前 —— 现在改为「先移出屏幕，失败再最小化」，并且都留 warn。
- */
-async function moveOffscreen(cdp: CdpClient, targetId: string): Promise<boolean> {
-  try {
-    const w = await cdp.send<{ windowId?: number; bounds?: Record<string, unknown> }>('Browser.getWindowForTarget', { targetId });
-    if (!w.windowId) {
-      // 拿不到 windowId 也别静默：让用户/日志知道「这一只会弹出来」
-      console.warn(`[verify] Browser.getWindowForTarget 未返回 windowId（窗口可能还没创建完）⇒ 依赖启动参数把窗口生在屏幕外`);
-      return false;
-    }
-    await cdp.send('Browser.setWindowBounds', {
-      windowId: w.windowId,
-      bounds: { left: -3200, top: -2400, width: 960, height: 720, windowState: 'normal' },
-    });
-    return true;
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    // 兜底的兜底：移不动就最小化（至少不抢前台）
-    try {
-      const w2 = await cdp.send<{ windowId?: number }>('Browser.getWindowForTarget', { targetId });
-      if (w2.windowId) {
-        await cdp.send('Browser.setWindowBounds', { windowId: w2.windowId, bounds: { windowState: 'minimized' } });
-        console.warn(`[verify] 窗口移到屏幕外失败（${msg}）⇒ 已最小化兜底`);
-        return true;
-      }
-    } catch {
-      /* 两条路都断了，认了 */
-    }
-    console.warn(`[verify] 窗口移出屏幕失败（仍会弹窗，功能不受影响）：${msg}`);
-    return false;
-  }
-}
 
 /**
  * 开一个验证会话（同一源复用；已存在则导航到新 URL）。
@@ -244,17 +214,26 @@ export async function openVerification(opts: {
     height: 720,
     offscreen: false,
   };
+  let markReady = (): void => undefined;
+  const ready = new Promise<void>((r) => {
+    markReady = r;
+  });
   // 占位：让 `verificationForSource` / `getVerification` 在浏览器就绪前就有答案（接线用）
-  const shell = { meta, subs: new Set(), unsub: [] } as unknown as Live;
+  const shell = { meta, subs: new Set(), unsub: [], ready, markReady } as unknown as Live;
   lives.set(id, shell);
   bySource.set(sourceId, id);
 
-  void boot(id, { sourceId, url, offscreen: opts.offscreen !== false }).catch((e: unknown) => {
-    const msg = e instanceof Error ? e.message : String(e);
-    meta.phase = 'failed';
-    meta.error = msg;
-    broadcast(shell, { type: 'phase', phase: 'failed', error: msg });
-  });
+  void boot(id, { sourceId, url, offscreen: opts.offscreen !== false })
+    .catch((e: unknown) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      meta.phase = 'failed';
+      meta.error = msg;
+      broadcast(shell, { type: 'phase', phase: 'failed', error: msg });
+    })
+    .finally(() => {
+      // 成功/失败都要开门：否则前端会永远等在这扇门上（表现为浮层一直转圈）
+      markReady();
+    });
 
   return meta;
 }
@@ -273,9 +252,13 @@ async function boot(id: string, opts: { sourceId: string; url: string; offscreen
     pinned: true,
     /**
      * `#482` 窗口**生在屏幕外**（用户口径：不要弹独立 Chrome）。
-     * ⚠️ 只在**新建进程**时生效（复用已有浏览器不会重开）⇒ CDP 兜底见 `moveOffscreen`。
+     * ⚠️ 只在**新建进程**时生效（复用已有浏览器不会重开）⇒ CDP 兜底见 `moveWindowOffscreen`。
+     *
+     * `#488` `bringToFront:false`：不抢前台（抢了会让屏幕外的窗口闪出来）；
+     * 用户要看画面时看 screencast 帧，不是看这只窗口。
      */
     ...(opts.offscreen ? { extraArgs: ['--window-position=-3200,-2400'] } : {}),
+    bringToFront: false,
   });
   const att = await attachPageSession(session, { createUrl: opts.url });
   const { cdp, sessionId: cdpSession, targetId, created } = att;
@@ -292,7 +275,7 @@ async function boot(id: string, opts: { sourceId: string; url: string; offscreen
   await cdp.send('Runtime.enable', {}, cdpSession).catch(() => undefined);
 
   if (opts.offscreen) {
-    const moved = await moveOffscreen(cdp, targetId);
+    const moved = await moveWindowOffscreen(session);
     /**
      * 判据：CDP 移成功 ⇒ true；CDP 没成功但**本次是新建进程** ⇒ 启动参数已把窗口生在屏幕外，
      * 同样算 true。只有「复用已有浏览器 + CDP 也失败」才是真的会弹窗（记为 false）。
@@ -350,9 +333,16 @@ export function subscribeVerification(id: string, cb: (e: VerifyEvent) => void):
 /** 导航到另一个 URL（同一源切分类/点卡片时复用同一只浏览器，不重开） */
 export async function navigateVerification(id: string, url: string): Promise<boolean> {
   const live = lives.get(id);
-  if (!live || !live.cdp) return false;
+  if (!live) return false;
   const u = String(url ?? '').trim();
   if (!/^https?:\/\//i.test(u)) return false;
+  /**
+   * `#488` **等 boot 完成**：用户常常在浏览器还没拉起（3~8s）时就点了「刷新」，
+   * 老实现在 `live.cdp` 还是 undefined 时直接 return false ⇒ 浮层报 `VERIFY_NAV_FAILED`
+   * 且画面永远空白。boot 失败时这扇门也会开（`markReady` 在 finally）⇒ 不会永久挂住。
+   */
+  await live.ready.catch(() => undefined);
+  if (!live.cdp) return false;
   live.meta.url = u;
   live.meta.phase = 'starting';
   delete live.meta.clearedAt;
@@ -361,7 +351,8 @@ export async function navigateVerification(id: string, url: string): Promise<boo
     await live.cdp.send('Page.navigate', { url: u }, live.cdpSession);
     startProbe(live);
     return true;
-  } catch {
+  } catch (e) {
+    console.warn(`[verify] 导航失败（${u.slice(0, 80)}）：${e instanceof Error ? e.message : String(e)}`);
     return false;
   }
 }
@@ -379,7 +370,10 @@ export interface VerifyInput {
 /** 前端输入回灌（坐标为**页面 CSS 像素**，与 screencast 的 deviceWidth/Height 同坐标系） */
 export async function verificationInput(id: string, ev: VerifyInput): Promise<boolean> {
   const live = lives.get(id);
-  if (!live || !live.cdp) return false;
+  if (!live) return false;
+  // `#488` 同 `navigateVerification`：boot 未完成时等待，别让早期点击静默失败
+  await live.ready.catch(() => undefined);
+  if (!live.cdp) return false;
   const x = Number(ev.x ?? 0);
   const y = Number(ev.y ?? 0);
   const send = (method: string, params: Record<string, unknown>): Promise<unknown> =>

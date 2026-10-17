@@ -367,6 +367,53 @@ export async function attachPageSession(
   }
 }
 
+/**
+ * `#488` **把浏览器窗口挪出可视区**（保住有头指纹，但用户看不到弹窗）。
+ *
+ * ★★ 主路径其实是**启动参数** `--window-position=-3200,-2400`（新建进程即屏幕外，见
+ *   `AcquireOptions.extraArgs`）；本函数是**兜底**：复用已有浏览器时参数传不进去
+ *   （典型：修复前拉起的可见窗口，服务重启后会按 `DevToolsActivePort` 接管它）。
+ *   实测 CDP 这条路常因窗口未创建完拿不到 `windowId` ⇒ 只靠它会静默失败。
+ *
+ * @returns 是否确实挪动了（false = 窗口可能还在屏幕上，调用方应留痕）
+ */
+export async function moveWindowOffscreen(s: BrowserSession): Promise<boolean> {
+  let cdp: CdpClient | undefined;
+  try {
+    const att = await attachPageSession(s);
+    cdp = att.cdp;
+    const w = await cdp.send<{ windowId?: number }>('Browser.getWindowForTarget', { targetId: att.targetId });
+    if (!w.windowId) {
+      console.warn('[yuedu] Browser.getWindowForTarget 未返回 windowId（窗口可能还没创建完）⇒ 挪不出屏幕');
+      return false;
+    }
+    await cdp.send('Browser.setWindowBounds', {
+      windowId: w.windowId,
+      bounds: { left: -3200, top: -2400, width: 960, height: 720, windowState: 'normal' },
+    });
+    return true;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    // 兜底的兜底：移不动就最小化（至少不抢前台）
+    try {
+      if (cdp) {
+        const w2 = await cdp.send<{ windowId?: number }>('Browser.getWindowForTarget', { targetId: s.pageTargetId ?? '' });
+        if (w2.windowId) {
+          await cdp.send('Browser.setWindowBounds', { windowId: w2.windowId, bounds: { windowState: 'minimized' } });
+          console.warn(`[yuedu] 窗口移到屏幕外失败（${msg}）⇒ 已最小化兜底`);
+          return true;
+        }
+      }
+    } catch {
+      /* 两条路都断了，认了 */
+    }
+    console.warn(`[yuedu] 窗口移出屏幕失败（仍会弹窗，功能不受影响）：${msg}`);
+    return false;
+  } finally {
+    cdp?.close();
+  }
+}
+
 export async function withPageSession<T>(
   s: BrowserSession,
   fn: (cdp: CdpClient, sessionId: string, created: boolean) => Promise<T>,
@@ -536,11 +583,16 @@ export interface AcquireOptions {
   /** **常驻**（登录窗这类用户在用的）：不参与 TTL 回收，也不在进程退出时被收掉 */
   pinned?: boolean;
   /**
-   * `#482` 额外启动参数（**仅新建进程时生效**；复用已有浏览器时不重开进程 ⇒ 参数无效）。
+   * `#488` 额外启动参数（**仅新建进程时生效**；复用已有浏览器时不重开进程 ⇒ 参数无效）。
    * 验证会话用它把窗口生在屏幕外（`--window-position=-3200,-2400`）——比 CDP
    * `Browser.setWindowBounds` 稳：后者依赖窗口已创建，常因时序拿不到 `windowId`。
    */
   extraArgs?: string[];
+  /**
+   * `#488` 导航后是否 `Page.bringToFront`（默认 **true** = 老行为，登录窗需要）。
+   * 反爬重放 / 内嵌验证窗传 `false`：窗口在屏幕外，抢前台只会让它闪出来。
+   */
+  bringToFront?: boolean;
 }
 
 /**
@@ -639,7 +691,13 @@ async function finishAcquire(
           return;
         }
         try {
-          await cdp.send('Page.bringToFront', {}, sid);
+          /**
+           * `#488` **默认才抢前台**：`Page.bringToFront` 会把窗口带到前台 —— 登录窗
+           * （用户要看着操作）需要它；而**反爬重放 / 内嵌验证窗**不需要（画面经
+           * screencast 推给前端，窗口本就该在屏幕外）⇒ 调用方传 `bringToFront:false` 关掉。
+           * 之前是无条件执行，这就是「弹一下又关 / 窗口反复弹出」的直接原因。
+           */
+          if (opts.bringToFront !== false) await cdp.send('Page.bringToFront', {}, sid);
         } catch {
           /* 部分版本无此命令，忽略 */
         }

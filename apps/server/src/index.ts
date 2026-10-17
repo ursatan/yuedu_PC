@@ -56,6 +56,7 @@ import {
   getSession,
   hasLiveSession,
   acquire as acquireSession,
+  moveWindowOffscreen,
   readCookiesViaCdp,
   release,
   render as renderWithSession,
@@ -285,7 +286,37 @@ const hub = new EngineHub({
       : async (url, sourceId) => {
           // 会话是**惰性**的（getSession 只查不建）⇒ 浏览时第一次撞 WAF 需要先拉起
           // 该源的有头常驻 Chrome（`headless:false`，完整指纹 ⇒ CF 的 JS 挑战多数能自动过）
-          await acquireSession(sessionKeyOf(sourceId));
+          /**
+           * `#488` 真机实测（138阅读网）暴露的两个**静默**缺陷，都是这条 acquire 少传了参数：
+           *  ① **没传 `extraArgs`** ⇒ 窗口不在屏幕外 ⇒ 用户每次切分类/点卡片都看到 Chrome
+           *     弹出来（#482 只给内嵌验证窗传了 `--window-position`，这条通路忘了）。
+           *  ② **没传 `pinned`** ⇒ 会话参与 TTL 回收，闲置 5min 被 `idleReap` 杀掉；
+           *     而 `cf_clearance` 是**会话级 cookie**（进程退出即失效）⇒ 下次又要重新过 CF
+           *     —— 这就是用户问的「不是拿到 cookie 了么，为什么每次都弹验证」的真因：
+           *     cookie 确实回收了（落盘 4 条），但**渲染通路复用的是浏览器进程内的会话**，
+           *     进程一死，磁盘上那份对渲染没用（http 直连又因 UA/TLS 指纹绑定不可用）。
+           */
+          await acquireSession(sessionKeyOf(sourceId), {
+            // `#488` 带上要渲染的 URL：不传 ⇒ `finishAcquire` 不会建/不导航 pageTarget
+            // ⇒ 用户看到「窗口里只剩 about:blank」（截图里的空标签就是这个）。
+            url,
+            extraArgs: ['--window-position=-3200,-2400'],
+            pinned: true,
+            // `#488` 不带 `bringToFront`：抢前台会让（屏幕外的）窗口闪出来，
+            // 而画面该由 screencast 浮层呈现（见下面「需人工」分支的 openVerification）。
+            bringToFront: false,
+          });
+          /**
+           * `#488` **接管旧进程也立刻挪出屏幕**：修复前拉起的可见窗口会被服务端按
+           * `DevToolsActivePort` 接管（`reused:true`），此时启动参数传不进去
+           * ⇒ 用 CDP 兜底挪一次。否则「重启后第一次仍然弹窗」。
+           */
+          try {
+            const sOff = await getSession(sessionKeyOf(sourceId));
+            if (sOff) await moveWindowOffscreen(sOff);
+          } catch {
+            /* 挪不动不影响重放结果（最差就是看得见窗口） */
+          }
           const isChallengePage = (h: string) =>
             /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(h.slice(0, 2048));
           /**
@@ -295,7 +326,11 @@ const hub = new EngineHub({
            * 同一只常驻会话一旦过了 CF，后续导航**不会再撞挑战**（clearance cookie 已在会话里）
            * ⇒ 等待从 6.5s 缩到 1.2s，并且**不再 activate**（配合浏览器启动的反节流开关，
            * 后台标签页照样跑得动 CF 的定时器挑战）⇒ 用户全程看不到窗口。
-           * 只有「首次」或「记忆过期」才走完整等待 + 抢前台（需要人工过验证时用户看得见）。
+           * 只有「兜底重试」才抢前台（那时基本需要人工过验证，用户必须看得见）。
+           *
+           * `#488`：**第一次渲染也一律不 activate** —— 真机实测：窗口本就在屏幕外，
+           * activate 会把它**带到前台**（用户看到「弹一下」的正是这个），而后台 tab
+           * 有反节流三件套照常跑 CF timer。真跑不动时由下面那次兜底（activate:true）补救。
            */
           const host = hostOfUrl(url);
           const warm = host ? Date.now() - (clearedHosts.get(host) ?? 0) < CLEARED_TTL_MS : false;
@@ -309,7 +344,7 @@ const hub = new EngineHub({
             sourceId,
             delayMs: waitMs,
             timeoutMs: warm ? 12_000 : 20_000,
-            activate: !warm,
+            activate: false,
           });
           /**
            * 热会话的**短页面兜底**：1.2s 不够时可能取到半截/空白 DOM（实测出现过 87 字节），
