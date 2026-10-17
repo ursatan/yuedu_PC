@@ -26,6 +26,7 @@ import {
   attachPageSession,
   closeBlankTabs,
   getSession,
+  minimizeWindow,
   moveWindowOffscreen,
   sessionKeyOf,
   type BrowserSession,
@@ -449,6 +450,18 @@ export async function closeVerification(id: string): Promise<boolean> {
     live.cdp.close();
   } catch {
     /* 忽略 */
+  }
+  /**
+   * `#489` **收尾把窗口最小化**：验证完成后窗口仍留着（进程与 profile 要给后续反爬重放用，
+   * 见 `#483`），但用户真机复测发现「过了验证窗口也不关、一直存在」⇒ 这里补一道保险：
+   * 即便 `--window-position` / `moveWindowOffscreen` 都没生效（典型：复用旧进程且 CDP
+   * 拿不到 windowId），最小化也能让它不再占屏幕。用户要看的画面在 screencast 浮层里。
+   */
+  try {
+    const s = await getSession(sessionKeyOf(live.meta.sourceId));
+    if (s) await minimizeWindow(s);
+  } catch {
+    /* 最小化失败不影响收尾 */
   }
   live.meta.phase = 'closed';
   broadcast(live, { type: 'closed' });

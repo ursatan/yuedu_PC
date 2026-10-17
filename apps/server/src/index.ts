@@ -353,9 +353,14 @@ const hub = new EngineHub({
            */
           const tooSmall = (h: string): boolean => !h || h.length < 500;
           if (html && (isChallengePage(html) || (warm && tooSmall(html)))) {
-            // 热会话居然还撞挑战/渲出半截 ⇒ 按冷启动再来一次（完整等待 + 抢前台，人工可介入）
+            // 热会话居然还撞挑战/渲出半截 ⇒ 按冷启动再来一次（完整等待）。
+            /**
+             * `#489` **兜底这次也不再 activate**：用户真机复测（10-17）发现兜底一 activate
+             * 就把（屏幕外的）窗口带到前台，而人工过验证看的是 **screencast 浮层**、不是这只窗口
+             * ⇒ 抢前台只会暴露窗口，没有任何收益。浮层里点「刷新」即可推动页面继续跑。
+             */
             await new Promise((r2) => setTimeout(r2, warm ? 3000 : 6000));
-            html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: true });
+            html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: false });
           }
           // 收掉 acquire 拉起浏览器时自带的 about:blank 空白 tab（用户看到「焦点在空白页」的来源）
           try {

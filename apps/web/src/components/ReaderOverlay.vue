@@ -36,6 +36,8 @@ import { buildHtmlDoc, serverOriginOf } from '../utils/html-shell';
 // `#408`：WebView 型正文页（`ruleContent` 合成页）的 `playu` RPC 走「解析页 → 直链」同一实现
 import { resolveMediaPage } from '../api';
 import { findChapterIndexByUrl } from '../utils/chapter-link';
+// `#489` 目录「未缓存」云朵标记：一次游标扫出该书已缓存的章节键（见 utils/chapter-cache.ts）
+import { cachedChapterKeys, chapterKey } from '../utils/chapter-cache';
 // 阅读主题档位表（`#145`：4 档，照抄上游 arrays.xml 的 theme_mode）
 import { READER_THEME_MODES } from '../styles/reader-theme';
 // `#146` 划线高亮：正文偏移坐标系（**只此一份**，说明见该文件顶部）
@@ -803,6 +805,48 @@ function onTocClick(ch: { title?: string; payload?: unknown } | null | undefined
  */
 const tocFilter = ref('');
 const tocDesc = ref(false);
+/**
+ * `#489` **目录「未缓存」云朵标记**（用户口径：区分章节是否已缓存到本地）。
+ *
+ * - 判据与「全书搜索只搜已缓存章」**同一份**：`utils/chapter-cache.ts` 的
+ *   `cachedChapterKeys(sourceId)`（一次 IndexedDB 游标扫出 key 集合，不逐章查）。
+ * - 刷新时机：详情/目录到手时全量刷一次；读过的章（`openChapter` 会写缓存）增量补，
+ *   免得每次翻页都全表扫。
+ */
+const cachedKeys = ref<Set<string>>(new Set());
+async function refreshCachedKeys(): Promise<void> {
+  const sid = r.sourceId;
+  if (!sid) return;
+  try {
+    cachedKeys.value = await cachedChapterKeys(sid);
+  } catch {
+    /* 缓存不可用（隐私模式/配额满）⇒ 不显示云朵，别把目录卡住 */
+  }
+}
+const isChapterCached = (ch: { payload: unknown }): boolean => {
+  const sid = r.sourceId;
+  return !!sid && cachedKeys.value.has(chapterKey(sid, ch.payload));
+};
+// 详情/目录换书 ⇒ 全量重扫；当前章变化 ⇒ 只增量补（读过的章刚被写进缓存）
+watch(
+  () => r.detail?.chapters?.length,
+  () => void refreshCachedKeys(),
+);
+watch(
+  () => [r.chapterIdx, r.chapter?.title] as const,
+  () => {
+    const chs = r.detail?.chapters ?? [];
+    const ch = chs[r.chapterIdx];
+    const sid = r.sourceId;
+    if (!ch || !sid) return;
+    const k = chapterKey(sid, ch.payload);
+    if (!cachedKeys.value.has(k)) {
+      const next = new Set(cachedKeys.value);
+      next.add(k);
+      cachedKeys.value = next;
+    }
+  },
+);
 const tocList = computed(() => {
   const chs = r.detail?.chapters ?? [];
   const kw = tocFilter.value.trim().toLowerCase();
@@ -3748,6 +3792,7 @@ watch(
                 :class="{ 'is-cur': isCurChapter(i) }"
                 :disabled="!isAudio && r.contentLoading" :data-tip="r.tocTitleAt(i)" @click="onTocClick(ch, i)"
               >
+                <svg v-if="!isChapterCached(ch)" class="ic-cloud" viewBox="0 0 24 24" aria-hidden="true"><title>未缓存</title><path d="M17.5 18.5a4 4 0 0 0 .4-7.97 5.5 5.5 0 0 0-11.3-.93A4.5 4.5 0 0 0 7 18.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 <span class="t">{{ r.tocTitleAt(i) }}</span>
                 <span v-if="ch.tag" class="tag">{{ ch.tag }}</span>
                 <span v-if="ch.isVip" class="badge vip">VIP</span>
@@ -3815,6 +3860,7 @@ watch(
                   :data-tip="r.tocTitleAt(i)"
                   @click="onTocClick(ch, i); sidePanel = false"
                 >
+                  <svg v-if="!isChapterCached(ch)" class="ic-cloud" viewBox="0 0 24 24" aria-hidden="true"><title>未缓存</title><path d="M17.5 18.5a4 4 0 0 0 .4-7.97 5.5 5.5 0 0 0-11.3-.93A4.5 4.5 0 0 0 7 18.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
                   <span class="t">{{ r.tocTitleAt(i) }}</span>
                   <span v-if="ch.tag" class="tag">{{ ch.tag }}</span>
                   <span v-if="ch.isVip" class="badge vip">VIP</span>
@@ -4789,6 +4835,11 @@ watch(
 .rd-ch.rd-vol { color: var(--muted, #8a8f98); font-weight: 600; text-align: left; cursor: default; background: transparent; border-left: 3px solid var(--line, #2a2d34); padding: 6px 8px; }
 /* flex 行内的省略：`.t` 必须 `min-width:0`，否则 flex 项不会小于内容宽度、ellipsis 失效 */
 .rd-ch .t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* `#489` 未缓存章节的云朵标记（line 风格、弱色：不抢标题，扫一眼能看出哪些还没落地） */
+.rd-ch .ic-cloud {
+  flex: 0 0 auto; width: 13px; height: 13px; color: var(--muted, #8a8f98); opacity: 0.8;
+}
+.rd-ch.is-cur .ic-cloud { color: var(--text-1); opacity: 0.9; }
 /* tag（源可给「字数/更新时间」这类附加信息）**最多占 42%**，超了自己省略，绝不挤掉标题 */
 .rd-ch .tag {
   flex: 0 1 auto; max-width: 30%; min-width: 0;

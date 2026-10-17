@@ -2394,6 +2394,12 @@ export const useReaderStore = defineStore('reader', () => {
 
   const PRECACHE_KEY = 'yuedu-precache-count';
   const PRECACHE_DEFAULT = 20;
+  /**
+   * `#489` **未进书架、只是点开阅读的书**的预缓存窗口（章）。
+   * 用户口径：「方便阅读」——顺着读下去时后面几章已经在了，不必每次现抓；
+   * 但既然没进书架，就不该按书架那 20 章占空间。取 **3** 章（当前章之后）。
+   */
+  const PRECACHE_GUEST = 3;
   const clampPrecache = (n: number): number =>
     (Number.isFinite(n) ? Math.max(0, Math.min(200, Math.floor(n))) : PRECACHE_DEFAULT);
 
@@ -2427,11 +2433,19 @@ export const useReaderStore = defineStore('reader', () => {
    * 只在**书架里的书**上跑（用户明确说「书架内书籍」）。
    */
   async function prefetchWindow(): Promise<void> {
-    const n = precacheCount.value;
     const chs = detail.value?.chapters ?? [];
-    if (n <= 0 || !chs.length || chapterIdx.value < 0) return;
+    if (!chs.length || chapterIdx.value < 0) return;
     const key = currentKey.value;
-    if (!key || !shelf.value.some((x) => x.key === key)) return;
+    if (!key) return;
+    // 用户在设置里关掉了预缓存（0）⇒ 书架书与非书架书都不再后台抓
+    if (precacheCount.value <= 0) return;
+    /**
+     * `#489` 书架里的书按用户设置的窗口（默认 20）；**没进书架、只是点开阅读的**按
+     * `PRECACHE_GUEST`（3 章）小窗口跟随。判据复用 `hasInShelf`（**同一判据只写一处**，
+     * 它还负责排除 `notShelf` 的观影历史行）。
+     */
+    const inShelf = hasInShelf(key);
+    const n = inShelf ? precacheCount.value : PRECACHE_GUEST;
 
     const cur = chapterIdx.value;
     const win = chs

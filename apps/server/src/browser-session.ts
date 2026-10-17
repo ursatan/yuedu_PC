@@ -414,6 +414,29 @@ export async function moveWindowOffscreen(s: BrowserSession): Promise<boolean> {
   }
 }
 
+/**
+ * `#489` **把窗口最小化**（验证收尾用：进程要留着给反爬重放，但不能再占屏幕）。
+ *
+ * 与 `moveWindowOffscreen` 的分工：那个负责「移到屏幕外」（新建进程时其实由启动参数保证），
+ * 这个负责「收尾后彻底不占屏幕」—— 两条都失败时（复用时序差）最小化通常还能成。
+ */
+export async function minimizeWindow(s: BrowserSession): Promise<boolean> {
+  try {
+    const att = await attachPageSession(s);
+    try {
+      const w = await att.cdp.send<{ windowId?: number }>('Browser.getWindowForTarget', { targetId: att.targetId });
+      if (!w.windowId) return false;
+      await att.cdp.send('Browser.setWindowBounds', { windowId: w.windowId, bounds: { windowState: 'minimized' } });
+      return true;
+    } finally {
+      att.cdp.close();
+    }
+  } catch (e) {
+    console.warn(`[yuedu] 窗口最小化失败（不影响功能）：${e instanceof Error ? e.message : String(e)}`);
+    return false;
+  }
+}
+
 export async function withPageSession<T>(
   s: BrowserSession,
   fn: (cdp: CdpClient, sessionId: string, created: boolean) => Promise<T>,
