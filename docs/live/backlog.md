@@ -22,15 +22,15 @@
 
 ### 0.2 工作流约定（**全文 [`notes-collab.md`](notes-collab.md)**）
 
-完成即三步归档（project-status 加行 ⇒ 移 done-index ⇒ logs 追加），写明回主线编号。
+完成即三步归档（project-status ⇒ done-index ⇒ logs），写明回主线编号。
 
-> ★ **长度纪律**（`#263`）：一行 ≤ ~120 字；护栏 `pnpm check:docs`。
+> ★ 长度纪律：一行 ≤ ~120 字；护栏 `pnpm check:docs`。
 
 ---
 
 ## 1. 当前主线
 
-**Phase 1~8 + `#263` + `#299` 全部交付**；用户拍板顺序见 §8。
+**Phase 1~8 + `#263` + `#299` 全部交付**；拍板顺序见 §8。
 
 ---
 
@@ -61,17 +61,17 @@
 
 | 编号 | 任务 | 状态 |
 |-|-|-|
-| **`#466`** | ★ **CDP screencast 进本期基线**（`D13` 改判）：服务端 `Page.startScreencast` + `Input.dispatch*` + 帧通路（WS/SSE）· web 端 screencast 模式 · 复用 `browser-session` 常驻会话 | ⏳ 待开工 |
+| **`#466`** | ★ **CDP screencast 进本期基线**（`D13` 改判）：服务端 `Page.startScreencast` + `Input.dispatch*` + 帧通路（WS/SSE）· web 端 screencast 模式 · 复用 `browser-session` 常驻会话 | ⏳ 抓帧已由 `#482` 交付 ⇒ 剩「基线脚本用帧图取证」 |
 | **`#465`** | 内嵌浏览器**真正页内跳转/完整加载站点**（同源壳层渲染）· **并入原 `#463③`** | ⏳ 待开工 |
-| **`#468`** | ① 最大化正文窄 + 底部条带铺满 · ② AGE 动漫播放器 iframe 高度 · ③ **`#468b` RSS 正文窄条回归**（`margin:auto` 在 column flex 取消 stretch ⇒ 补 `width:100%`：未最大化充满 / 最大化 918px） | ①② ✅ · ③ ✅ 10-16，**待复测** |
-| **`#473`** | `#463①` 后续（**V6 未闭环**）：含 `Packages.`/`JavaImporter` 的脚本被 `needsJavaBridgeL1` 强留 L1，`java.ajax` 走 `execFileSync(curl)` 阻塞循环 | ⏳ 待开工：`#463①` 后续 V6 收尾（含 `Packages.`/`JavaImporter` 的脚本走规则桥） |
-| **`#475`** | 爱奇小说网 `-class.chapter@li` 目录规则「不支持」 | ⚠️ 取证（10-15）：语法全支持；该源在 live 710 源里**不存在**（从未落盘）· 待用户给 id |
-| **`#477`** | **TTY 之外仍周期卡 5~70s** | 🔄 **埋点就位（10-16）**：全请求 `trackStart` + `boot:listen` ⇒ 停摆复现时快照点名在飞请求（首要嫌疑：静态服务 `readFileSync`）· **待复现定位** |
-| **`#478`** | **每源校验关键词**：对齐上游 `source.getCheckKeyword()`（`CheckSourceService` 校验时源可自带关键词）——基线 96 个「搜索 0 结果」待复核（关键词「我的」不适用每源） | ⏳ 待开工 |
-| **`#480`** | **Web 端浏览流畅度**（用户实测：每步都慢，legado App 秒开）：先测量归因，再按因施治 | 🔄 **进行中（#484/#487 收尾）**：✅断连 abort + home/category TTL 缓存（冷 1454ms→命中 15~20ms）+ data-persist 异步化（3.3s→276ms）+ `#480-a` 目录有界并发（爱淘 detail 7.2→4.07s）+ `#480-b` 真批量 IPC（合批 32/批）+ `#480-c` 抽查回归**无回归**（100 源 toc/detail 100%）+ `#484` 命名空间外提（省 0.17ms/eval）。**未达 <2s**：分段计时显示 IPC/排队占 68% ⇒ 挂 `#487` |
-| **`#487`** | **worker 求值 IPC/排队优化**（`#484` 定位）：单次 eval 1.4ms 里 **IPC/排队 0.95ms（68%）**。候选：① `runEval` 无 Promise 时走同步路径（省每作业 microtask）；② 合流窗口比 `setImmediate` 更早；③ 去程/回程再合流；④ 评估 SAB 直回 | ⏳ 待开工：单次 eval 1.4ms 里 IPC/排队 0.95ms。候选：① `runEval` 无 Promise 走同步路径；② 合流窗口比 `setImmediate` 更早；③ 去程/回程再合流；④ SAB 直回。判据 = 空脚本 0.66ms/eval → <0.35ms/eval |
-| **`#486`** | **`#482` 真机 UI 验证 + 桌面端通路判据**（本轮只验到了服务端与前端构建：SSE 帧流/输入回灌/harvest/`offscreen=true` 全过，但**浮层在真浏览器里的观感与交互没验**） | ⏳ 待开工：① 真机跑「撞 CF ⇒ 浮层 ⇒ 点验证 ⇒ 自动重试」；② 桌面端判「内嵌 view」还是「统一走浮层」 |
-| **`#484`** | **worker 求值「命名空间常量外提」**（`#480-b` 定向下一步）：单次 eval 固定开销里编译只 0.005ms，大头 = 每次重建各命名空间 + bindings 克隆 | 🔄 **部分完成（10-17 80f9aa7）**：五个无状态命名空间已外提（`__ORG_NS`/`__PACKAGES_NS`/`__JSOUP_NS`…）；A/B 实测省 0.17ms/eval（4.05→3.60s）。★ **未达 <0.6s**：分段计时 = IPC/排队 68% · 装配 32% · 求值 6% ⇒ 挂 `#487` |
+| **`#468`** | ① 最大化正文窄 + 底部条带铺满 · ② AGE 动漫播放器 iframe 高度 · ③ **`#468b` RSS 正文窄条回归**（`margin:auto` 在 column flex 取消 stretch ⇒ 补 `width:100%`：未最大化充满 / 最大化 918px） | ①②③ ✅ 10-16，**待复测** |
+| **`#473`** | `#463①` 后续（**V6 未闭环**）：含 `Packages.`/`JavaImporter` 的脚本被 `needsJavaBridgeL1` 强留 L1，`java.ajax` 走 `execFileSync(curl)` 阻塞循环 | ⏳ 待开工：`#463①` V6 收尾（含 `Packages.` 的脚本走规则桥） |
+| **`#475`** | 爱奇小说网 `-class.chapter@li` 目录规则「不支持」 | ⚠️ 取证（10-15）：语法全支持；该源在 live 710 源里**不存在** · 待用户给 id |
+| **`#477`** | **TTY 之外仍周期卡 5~70s** | 🔄 **埋点就位（10-16）**：全请求 `trackStart` + `boot:listen` ⇒ 停摆时点名在飞请求 · 待复现定位 |
+| **`#478`** | **每源校验关键词**：对齐上游 `source.getCheckKeyword()`（`CheckSourceService` 校验时源可自带关键词）——基线 96 个「搜索 0 结果」待复核（关键词「我的」不适用每源） | ✅ **完成（10-17）**：实现早在（`hub.verifySource` + `baseline.mjs` 均按上游 `getCheckKeyword` 语义用源自带 `checkKeyWord`，过滤 `http/::/++/--`）；本轮补**复核**：199 个 search 失败源重跑 ⇒ **转好 42**，但仅 **4 个**归因关键词（自带非默认词）、36 个是站点侧恢复 ⇒ 分布：站点侧 59% · 能力缺失 16% · 关键词 2% |
+| **`#480`** | **Web 端浏览流畅度**（用户实测：每步都慢，legado App 秒开）：先测量归因，再按因施治 | 🔄 **进行中（`#487` 收尾）**：✅断连 abort · home/category TTL 缓存（冷 1454ms→15~20ms）· data-persist 异步化（3.3s→276ms）· `#480-a` 目录有界并发（爱淘 7.2→4.07s）· `#480-b` 批量 IPC · `#480-c` 抽查**无回归** · `#484` 命名空间外提（省 0.17ms/eval）。**未达 <2s**：IPC/排队占 68% ⇒ `#487` |
+| **`#487`** | **worker 求值 IPC/排队优化**（`#484` 定位）：单次 eval 1.4ms 里 **IPC/排队 0.95ms（68%）**。候选：① `runEval` 无 Promise 时走同步路径（省每作业 microtask）；② 合流窗口比 `setImmediate` 更早；③ 去程/回程再合流；④ 评估 SAB 直回 | ⏳ 待开工：单次 eval 1.4ms 里 IPC/排队 0.95ms。候选：① `runEval` 同步路径 ② 合流窗口提前 ③ 去程/回程再合流 ④ SAB 直回。判据 = 空脚本 0.66 → <0.35ms/eval |
+| **`#486`** | **`#482` 真机 UI 验证 + 桌面端通路判据**（本轮只验到了服务端与前端构建：SSE 帧流/输入回灌/harvest/`offscreen=true` 全过，但**浮层在真浏览器里的观感与交互没验**） | ⏳ ① 真机 UI 验证待用户 · ② **判据已定**：桌面端走 `WebContentsView` 内嵌、Web 端走 `#482` screencast 浮层；共用 cookie 回传端点（Electron partition 的 cookie 取不回服务端 = 安全模型） |
+| **`#484`** | **worker 求值「命名空间常量外提」**（`#480-b` 定向下一步）：单次 eval 固定开销里编译只 0.005ms，大头 = 每次重建各命名空间 + bindings 克隆 | 🔄 **部分完成（80f9aa7）**：五个无状态命名空间已外提；A/B 实测省 0.17ms/eval（4.05→3.60s）。★ **未达 <0.6s**：分段计时 IPC/排队 68% · 装配 32% · 求值 6% ⇒ `#487` |
 | ``#485`` | **live 文档体积回落到口径内**（check:docs） | ✅ **完成（10-17）**：backlog 8702 → <5000（6 个已完成条目移 done-index §BB + 说明段/状态段压缩）· project-status 6014 → <5000（早期批次行压成一行摘要）· **check:docs 超标 0 个** |
 > ✅ 已归档：`#469` 四季书屋登录语义 · `#470` 枫叶代理流式+点歌（真根因 `#470c`）· `#471` 听友M ChaCha20 · `#474` `Packages.org` · `#463`/`#464`/`#467`（§AZ）。更早见 done-index §M / §AF~§AY。
 
