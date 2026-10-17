@@ -260,6 +260,16 @@ const webRenderer = createLayeredRenderer({ bridgePort: () => renderBridgePort }
 console.log(`[yuedu] 渲染层：${webRenderer.layer()}`);
 
 
+/**
+ * `#495` **反爬触发来源留痕**：`/api/run` 记下「最近一次是哪个客户端（UA/来源页）在访问这个源」，
+ * antibot 撞 CF 时把它打出来。
+ *
+ * 为什么需要：用户报「重启 3000 后没多久任务栏弹起 Chromium（预览是 138阅读网），可我根本没开发现页/搜索」
+ * —— 说明有**某个页面/客户端**在后台发请求，但旧日志只记了源 id，定位不到是谁。
+ * 只在撞 CF（低频）时输出，不刷屏。
+ */
+const lastClientOf = new Map<string, { ua: string; ref: string; act: string; at: number }>();
+
 /** `#483` 主机级「已过 CF」记忆：host → 上次成功重放时刻（见下面 antibotReplay 的说明） */
 const clearedHosts = new Map<string, number>();
 const CLEARED_TTL_MS = 30 * 60_000;
@@ -324,6 +334,15 @@ const hub = new EngineHub({
            * 重放不经过 `acquire` ⇒ 这里手动续，**连着读书就不会被误回收**。
            */
           touchSession(sessionKeyOf(sourceId));
+          // `#495` 撞 CF 时把「谁在访问这个源」打出来（用户报过「没用也弹窗」，靠这行定位）
+          {
+            const c = lastClientOf.get(String(sourceId));
+            if (c) {
+              console.warn(
+                `[hub] antibot 触发来源：${sourceId} · act=${c.act} · ua=${c.ua || "(无)"} · ref=${c.ref || "(无)"}` ,
+              );
+            }
+          }
           const isChallengePage = (h: string) =>
             /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(h.slice(0, 2048));
           /**
@@ -4362,6 +4381,14 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
     const uReq: UnifiedRequest = { action: act, keyword, page, filters, id, extra, nextUrl };
     // `#460`：登记在飞动作 —— 卡死时看门狗会把「卡死前在飞的是哪个源的哪个动作」写进报告
     const endTrack = trackStart(`src:${sourceId} ${act}`);
+    // `#495` 记客户端身份（供 antibot 留痕；Map 有界，防长跑泄漏）
+    lastClientOf.set(String(sourceId), {
+      ua: String(req.headers['user-agent'] ?? '').slice(0, 70),
+      ref: String(req.headers['referer'] ?? req.headers['origin'] ?? '').slice(0, 90),
+      act,
+      at: Date.now(),
+    });
+    if (lastClientOf.size > 300) lastClientOf.clear();
     /**
      * `#480`（2026-10-16）**客户端断连 ⇒ abort 引擎**。
      * 用户在 Web 端切源/切分类时前端会 abort 旧请求（#241 abort+seq），但**服务端此前不知道**——
