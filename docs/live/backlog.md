@@ -63,10 +63,10 @@
 |-|-|-|
 | **`#466`** | ★ **CDP screencast 进本期基线**（`D13` 改判）：服务端 `Page.startScreencast` + `Input.dispatch*` + 帧通路（WS/SSE）· web 端 screencast 模式 · 复用 `browser-session` 常驻会话 | ⏳ 抓帧已由 `#482` 交付 ⇒ 剩「基线脚本用帧图取证」 |
 | **`#465`** | 内嵌浏览器**真正页内跳转/完整加载站点**（同源壳层渲染）· **并入原 `#463③`** | ⏳ 待开工 |
-| **`#468`** | ① 最大化正文窄 + 底部条带铺满 · ② AGE 动漫播放器 iframe 高度 · ③ **`#468b` RSS 正文窄条回归**（`margin:auto` 在 column flex 取消 stretch ⇒ 补 `width:100%`：未最大化充满 / 最大化 918px） | ①②③ ✅ 10-16，**待复测** |
+| **`#468`** | ① 最大化正文窄 + 底部条带铺满 · ② AGE 动漫播放器 iframe 高度 · ③ **`#468b` RSS 正文窄条回归**（`margin:auto` 在 column flex 取消 stretch ⇒ 补 `width:100%`：未最大化充满 / 最大化 918px） | ✅ **完成（10-17 用户复测正常）** |
 | **`#473`** | `#463①` 后续（**V6 未闭环**）：含 `Packages.`/`JavaImporter` 的脚本被 `needsJavaBridgeL1` 强留 L1，`java.ajax` 走 `execFileSync(curl)` 阻塞循环 | ⏳ 待开工：`#463①` V6 收尾（含 `Packages.` 的脚本走规则桥） |
-| **`#475`** | 爱奇小说网 `-class.chapter@li` 目录规则「不支持」 | ⚠️ 取证（10-15）：语法全支持；该源在 live 710 源里**不存在** · 待用户给 id |
-| **`#477`** | **TTY 之外仍周期卡 5~70s** | 🔄 **埋点就位（10-16）**：全请求 `trackStart` + `boot:listen` ⇒ 停摆时点名在飞请求 · 待复现定位 |
+| **`#475`** | 爱奇小说网 `-class.chapter@li` 目录规则「不支持」 | ✅ **完成（10-17 用户确认已正常解析）**：该源不在 live 710 源内 ⇒ 是合集源规则里的历史条目，现网已正常 |
+| **`#477`** | **TTY 之外仍周期卡 5~70s** | 🔄 **待取证（10-17 用户已给一段 stall 5.2s 现场）**：在飞的是 `__js___js_`（6 并发 category 9-10s）+ 红牛（>12s 超时）⇒ 都是站点侧；主线程秒级阻塞的唯一候选仍是 **L1 `java.ajax`（`execFileSync curl`）**（PoW 已异步，排除）。**下次卡顿时请给**：① cmd 里带 `inflight=` 的 stall 行，或 ② 同时刻开 `http://127.0.0.1:3000/api/diag` 的 `blocks` 段 |
 | **`#478`** | **每源校验关键词**：对齐上游 `source.getCheckKeyword()`（`CheckSourceService` 校验时源可自带关键词）——基线 96 个「搜索 0 结果」待复核（关键词「我的」不适用每源） | ✅ **完成（10-17）**：实现早在（`hub.verifySource` + `baseline.mjs` 均按上游 `getCheckKeyword` 语义用源自带 `checkKeyWord`，过滤 `http/::/++/--`）；本轮补**复核**：199 个 search 失败源重跑 ⇒ **转好 42**，但仅 **4 个**归因关键词（自带非默认词）、36 个是站点侧恢复 ⇒ 分布：站点侧 59% · 能力缺失 16% · 关键词 2% |
 | **`#480`** | **Web 端浏览流畅度**（用户实测：每步都慢，legado App 秒开）：先测量归因，再按因施治 | 🔄 **进行中（`#487` 收尾）**：✅断连 abort · home/category TTL 缓存（冷 1454ms→15~20ms）· data-persist 异步化（3.3s→276ms）· `#480-a` 目录有界并发（爱淘 7.2→4.07s）· `#480-b` 批量 IPC · `#480-c` 抽查**无回归** · `#484` 命名空间外提（省 0.17ms/eval）。**未达 <2s**：IPC/排队占 68% ⇒ `#487` |
 | **`#487`** | **worker 求值 IPC/排队优化**（`#484` 定位）：单次 eval 1.4ms 里 **IPC/排队 0.95ms（68%）**。候选：① `runEval` 无 Promise 时走同步路径（省每作业 microtask）；② 合流窗口比 `setImmediate` 更早；③ 去程/回程再合流；④ 评估 SAB 直回 | ⏳ 待开工：单次 eval 1.4ms 里 IPC/排队 0.95ms。候选：① `runEval` 同步路径 ② 合流窗口提前 ③ 去程/回程再合流 ④ SAB 直回。判据 = 空脚本 0.66 → <0.35ms/eval |
