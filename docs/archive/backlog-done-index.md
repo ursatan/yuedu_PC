@@ -1106,3 +1106,24 @@ query 歧义）。
 | **`#483`** | **反爬重放「一次清关、后续静默」**（13txt.net 实测四处缺陷）：① cookie 恢复早于源注册 ⇒ 静默 false；② `makeCookieStore` 抓快照 ⇒ 回收的 cookie 用不上；③ 收尾关掉最后一个标签页 ⇒ Chromium 整只退出（反复弹窗真因）；④ 每 URL 都走 6.5s CF 等待 | ✅ **完成（10-17 1455857）**：① 挪到 `overlay.apply()` 后 + warn；② 惰性登记实时 map（单测 35/35 锁）；③ 恒留 ≥1 标签页 + 反节流三件套（⇒ 不必 activate）；④ 清关记忆 30min ⇒ `delayMs` 1200。**实测：第二次起 13.4s → 1.2~2.4s / 60 卡 / 不弹窗**。附带：CF 放行绑 UA+TLS 指纹 ⇒ 清关 cookie 救不了直连（见 logs 10-17）|
 | **`#482`** | **Web 端内嵌验证窗**（用户 2026-10-17 口径：过 Cloudflare/验证码不要弹独立 Chrome，要在 Web 端内弹页面；`<iframe>` 被 CF 的 `X-Frame-Options` 拒 ⇒ 只能**服务端抓屏回传**。桌面端已有 `WebContentsView` 内嵌，**Web 纯浏览器端没有** | ✅ **完成（10-17 545cd61）**：**a** `verification.ts`（screencast 帧走 **SSE**（无 ws 依赖）+ `Input.*` 回灌 + 轮询前 3KB 判清关 + harvest）；**b** `VerificationOverlay.vue` + `verification-gate.ts`（按源去重）；**c** `/api/run` 带 `needVerification` ⇒ `runAction` 等浮层 ⇒ 自动重跑一次。★★ 不弹窗靠**启动参数** `--window-position=-3200,-2400`（CDP 常拿不到 `windowId` ⇒ 只靠它窗口真会弹）。实测（3885/13txt）：首帧 2.9s · 97KB/帧 · 输入 5 类全 200 · 回收 4 条含 `cf_clearance` · `offscreen=true`
 | **`#480-a~c` + `#484`**（76~78） | 目录有界并发（7.2→4.07s）· 真批量 IPC（合批 32/批）· 抽查回归**无回归** · 命名空间外提（省 0.17ms/eval，未达 <0.6s ⇒ `#487`） | #480 |
+
+## BC. 2026-10-17~10-18（`#492`~`#497`）：回滚批次登记 · 反爬来源取证 · 后台不弹窗 · 方向评估
+
+> `#492`~`#494` 于 10-17 21:54 随批回滚（备份分支 `backup-before-rollback-2110` = 9d5889e，含 11297dc「有头 Chromium 不常驻」；想恢复随时 cherry-pick）。教训：架构级重构（换 Browser 拓扑）先给「开关+对照数据」再落地，不直接改默认路径。
+> `#497` 详版见 [`direction-eval-2026-10-18.md`](../ref/direction-eval-2026-10-18.md)。本节同时收纳自 backlog §5 移入的 10-17 已结案条目。
+
+| 编号 | 一句话 | 状态 |
+|---|---|---|
+| `#468`①②③ | 最大化正文窄+底部条带铺满 · AGE 播放器 iframe 高度 · RSS 正文窄条回归（`margin:auto` 补 `width:100%`） | ✅ 10-17 复测结案 |
+| `#475` | 爱奇小说网 `-class.chapter@li` 目录（`-` 前导=倒序非排除） | ✅ 10-17 确认 |
+| `#478` | 每源校验关键词（对齐 `getCheckKeyword`）：实现早在；复核 199 search 失败源 ⇒ 转好 42，仅 4 个归因关键词 ⇒ 分布：站点侧 59% · 能力 16% · 关键词 2% | ✅ 10-17 |
+| `#484` | worker 命名空间常量外提（省 0.17ms/eval；剩余 IPC 大头归 `#487`） | ✅ 80f9aa7 |
+| `#485` | live 文档体积回落（backlog 8702→<5000 · project-status 6014→<5000 · check:docs 超标 0） | ✅ 10-17 |
+| `#486` | `#482` 真机 UI 验证 + 桌面端通路判据（桌面=WebContentsView 内嵌，Web=screencast 浮层，共用 cookie 回传端点） | ✅ 10-17 确认结案 |
+| `#488` | `#482`/`#483` 真机缺陷修复：acquire 补 offscreen/pinned/bringToFront/url · 渲染不 activate · 验证窗 ready 门 | ✅ 10-17 977a1ae |
+| `#489` | 验证/重放窗口用完即消失（兜底不 activate+`minimizeWindow`）· 目录未缓存云朵 · 非书架书 3 章预缓存 | ✅ 10-17 20d02c1 |
+| `#490` | 反爬浏览器 3min 长 TTL 回收（`idleReapPinned`+antibot 续期）· 退出未进书架的书弹「是否加入书架」 | ✅ 10-17 3d02800 |
+| `#492`~`#494` | 有头 Chromium 不常驻等（13:30 批）随 21:54 回滚抛弃 | 🗑 备份分支可恢复 |
+| `#495` | 反爬触发来源留痕：`/api/run` 记 `lastClientOf`（上限 300）· antibot 撞 CF 打印触发来源（ua/ref=页面 URL）。修正错误结论：ShelfUpdater 曾被误判真凶，但书架无 13txt 书 ⇒ 不可能请求该源（教训：判触发者先验证它能否碰到该源） | ✅ 2a94b81，实测可用 |
+| `#496` | 后台任务撞 WAF 不弹有头：`hub.run` external 加 `background` ⇒ `antibotReplay({background})` 服务端不起有头直接跳过；`ShelfUpdater.fetchDetail` 标 background | ✅ ce68233；**待真机确证**（冒烟轮未撞 CF） |
+| `#497` | 方向评估：stall 实证归因（272 次/4 天全为主线程同步停摆；category 占 74%；37/246 源强留 L1 ⇒ 主因 = L1 `execFileSync(curl)`/`spawnSync` 家族；legado 对照 = `Dispatchers.IO`）· 重写评估 = **不重写**（结构级迭代）· 路线 P0~P4（L1 worker 化 / 拓扑+反检测+凭证 / AI 源医生 / 站点定制层）待拍板 | ✅ 10-18 |

@@ -23,6 +23,7 @@
 
 ## 高频坑速查
 ### 通用 / 工程
+- ★★★ stall 实证（#497）：「发现页切源卡」= **主线程同步停摆**（L1 求值里 `execFileSync(curl)` / `spawnSync` 渲染家族；37/246 源被 `needsJavaBridgeL1` 强留 L1）；legado 同款阻塞靠 `Dispatchers.IO` 隔离 ⇒ 修整类 = **L1 求值下 worker 线程**（不是逐源修）。看门狗 stall ms 是 5s 截断值，真时长看 recover。bundle 是未压缩产物（`true` 不变 `!0`）且中文字符串被 esbuild `\u` 转义 ⇒ grep 用 ASCII 稳定符号。
 - ★★★ 同一判据写两处必然漂移 ⇒ 抽唯一实现；「bundle 已重打」≠「含最新改动」⇒ grep 本轮新符号；判失败以单包隔离复跑为准（root test 嵌套双跑）。
 - ★★ 模板串/源码注释禁反引号与字面 script 闭合标签（SFC 提前切断）；setInterval 在 node 测试宿主必须 unref；禁 spawnSync（EBUSY）；保留原行尾（判据 `git show HEAD:<f> | od -c`）。
 - ★★ index.ts 是单体不导出 ⇒ 端点逻辑住可 import 的模块才测得着；锁契约而非返回值；有兜底的函数不能反推判据；`/api/run` 白名单外新字段静默丢弃；502 先读响应体。
