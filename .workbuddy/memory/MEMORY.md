@@ -86,3 +86,11 @@
 
 ## 索引
 `docs/live/agent-notes.md` → 14 个 notes-* · `memory/topics/` 主题长文 · 技能（10-11 已放入本仓 `.workbuddy/skills/`，未 git 跟踪）：legado-source-triage ★ · yuedu-batch-baseline · yuedu-ui-probe · legado-entity-contract · numbered-backlog-workflow · tool-echo-integrity · pnpm-symlink-doctor。
+
+## 架构决策（2026-10-17 用户拍板 + 论证，详见 docs/ref/architecture-audit-2026-10-17.md）
+- **PC 端保留 WebContentsView**（真内嵌浏览器），不改成 screencast 投屏。
+- **富客户端不动**：阅读体验上富客户端全面占优（投屏多一层编解码+传输、离线不可用）；Legado/Readest/Koreader 均是「原生 UI + 真浏览器组件」。
+- **Playwright 不引入**（+80~150MB、丢本机 Chrome 优势），但其三能力要用 CDP 原生实现：① context 隔离（`Target.createBrowserContext`）② storageState（`Storage.getCookies`）③ 反检测补丁。
+- **WebSocket 暂缓**：本地回环 POST 已 1~5ms；先量验证浮层级延迟，>150ms 才做。
+- **共存不二选一**：PC 检测到 3000 已占时询问「复用/独立」+ 设置开关；独立模式 3001 起探测 + 独立数据目录。
+- 改造排期（#491）：P1 全局单 Browser+按源 context（2~3d，前置 2h CF 探针）→ P3 凭证标准化+反检测（1~2d）；P2 共存选择权（1d）可插空；P4 视延迟；P5 明确不做（瘦客户端/PC 投屏/引 Playwright）。
