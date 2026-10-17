@@ -69,7 +69,11 @@ export interface HubOptions {
    * 返回的 cookies 由实现方回收进源 CookieJar（hub 不管持久化）。
    * 返回 null = 重放失败/不可用（原响应原样返回）。
    */
-  antibotReplay?: (url: string, sourceId: string) => Promise<{ html: string } | null>;
+  /**
+   * `#496` 第三参 `ctx.background`：**后台任务**（书架定时更新等，用户没在操作）发起的请求。
+   * 实现方据此**不要拉起有头浏览器**（后台不该弹窗），直接返回 null 让本轮静默跳过。
+   */
+  antibotReplay?: (url: string, sourceId: string, ctx?: { background?: boolean }) => Promise<{ html: string } | null>;
   /** 注入到每次请求的默认 HTTP 头（UA 等） */
   httpHeaders?: Record<string, string>;
   /** 单次请求超时毫秒 */
@@ -195,7 +199,7 @@ export class EngineHub {
   private sandbox: JsSandboxPool;
   private webRenderer?: WebRendererHook;
   /** `#481` 反爬自动重放 hook（实现方注入，见 HubOptions.antibotReplay） */
-  private antibotReplay?: (url: string, sourceId: string) => Promise<{ html: string } | null>;
+  private antibotReplay?: (url: string, sourceId: string, ctx?: { background?: boolean }) => Promise<{ html: string } | null>;
   /** `#481` 每 URL 重放去重（10 分钟内同一 URL 只重放一次 —— 防 WAF 页把渲染额度打爆） */
   private antibotTried = new Map<string, number>();
   private httpHeaders: Record<string, string>;
@@ -601,7 +605,16 @@ export class EngineHub {
     };
   }
 
-  private makeContext(sourceId: string, scope?: HttpClientScopeOptions, externalSignal?: AbortSignal): EngineContext {
+  /**
+   * @param background `#496` 后台任务标记（书架定时更新等）⇒ 撞 WAF 时**不起有头**，
+   *   由 `antibotReplay(url, sourceId, { background })` 透传给实现方。
+   */
+  private makeContext(
+    sourceId: string,
+    scope?: HttpClientScopeOptions,
+    externalSignal?: AbortSignal,
+    background = false,
+  ): EngineContext {
     const variables = createVariableStore();
     // 注入源变量（Legado source.getVariable() 读取）
     const sv = this.sourceVariables.get(sourceId);
@@ -673,7 +686,7 @@ export class EngineHub {
             this.antibotTried.set(key, Date.now());
             if (this.antibotTried.size > 500) this.antibotTried.clear();
             try {
-              const hit = await antibot(url, sourceId);
+              const hit = await antibot(url, sourceId, { background });
               if (!hit?.html) {
                 console.warn(`[hub] antibot-replay 无结果（渲染返回空）：${sourceId} · ${String(url).slice(0, 100)}`);
                 return resp;
@@ -1333,7 +1346,8 @@ export class EngineHub {
      *   整条抓取跑完（12s 超时×重试），流量槽/带宽/域名池全被死请求占着 ⇒「请求越堆越多」。
      */
     scope?: { taskClass?: TaskClass },
-    external?: { signal?: AbortSignal },
+    /** `#496` `background`：后台任务标记（书架定时更新等）⇒ 撞 WAF 时**不起有头** */
+    external?: { signal?: AbortSignal; background?: boolean },
   ): Promise<UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay> {
     const s = this.sources.get(sourceId);
     if (!s) throw new EngineError('SOURCE_NOT_FOUND', 'validate', { engine: '-', sourceId, trace: [] });
@@ -1383,6 +1397,7 @@ export class EngineHub {
         pool: action === 'content' ? 'content' : 'detail',
       },
       external?.signal,
+      external?.background === true,
     );
     /**
      * `java.toast` / `java.longToast` 的**原话收集槽**。

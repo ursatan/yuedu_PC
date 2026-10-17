@@ -294,7 +294,18 @@ const hub = new EngineHub({
   antibotReplay:
     String(process.env.YUEDU_ANTIBOT_REPLAY ?? '').toLowerCase() === '0'
       ? undefined
-      : async (url, sourceId) => {
+      : async (url, sourceId, ctx) => {
+          /**
+           * `#496` **后台任务撞 CF ⇒ 不起有头、静默跳过**（用户实测的真凶：`#210 定时更新书架`
+           * 每 60min 遍历书架逐本拉 detail，13txt 那本一撞 CF 就弹出 Chromium —— 而用户根本没在操作）。
+           * 后台任务拿到的是「本轮这源没有新内容」，用户主动访问时才会起有头 + 弹验证浮层。
+           */
+          if (ctx?.background) {
+            console.warn(
+              `[hub] antibot: 后台任务撞 WAF ⇒ 跳过（不起有头）· ${sourceId} · ${String(url).slice(0, 90)}`,
+            );
+            return null;
+          }
           // 会话是**惰性**的（getSession 只查不建）⇒ 浏览时第一次撞 WAF 需要先拉起
           // 该源的有头常驻 Chrome（`headless:false`，完整指纹 ⇒ CF 的 JS 挑战多数能自动过）
           /**
@@ -862,10 +873,17 @@ const shelfUpdater = new ShelfUpdater({
   },
   // detail 走 hub（护栏/池/trace/超时全部在那层生效）——这里只把「detail 的 id = bookUrl」钉死
   fetchDetail: async (sourceId, bookUrl) =>
-    (await hub.run('detail', sourceId, {
-      action: 'detail',
-      id: detailIdFromBookUrl(bookUrl),
-    })) as UnifiedDetail,
+    (await hub.run(
+      'detail',
+      sourceId,
+      {
+        action: 'detail',
+        id: detailIdFromBookUrl(bookUrl),
+      },
+      undefined,
+      // `#496` 书架定时更新是**后台任务** ⇒ 撞 WAF 时不要起有头（用户没在操作）
+      { background: true },
+    )) as UnifiedDetail,
   recordCrash: (message) => void recordCrash('record', new Error(message), CRASH_LOG_DIR),
 });
 shelfUpdater.loadConfig(); // 启动即读配置并起 60s 懒时钟（读不到文件 = 默认开 / 60 分钟）

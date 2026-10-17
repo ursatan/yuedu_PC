@@ -108,3 +108,32 @@
    ⇒ `Identifier 'cachedChapterKeys' has already been declared`。**重打补丁前先 `git log`/`git diff`
    确认哪些改动已在提交里**，脚本只补增量。
 3. `s.indexOf('</template>')` 命中**内部** `<template v-for>` 的闭合 ⇒ 要用 `lastIndexOf`。
+
+---
+
+# 2026-10-17（`#495`/`#496` 反爬触发的来源取证与后台不弹窗）
+
+## 现象与排查
+用户：「没开发现页/搜索，重启 3000 后不久任务栏弹起 Chromium（预览是 138阅读网）」+
+「服务端还有 chromium？」。日志片段：`antibot-replay → 13txt /418/418068/`（**详情页**）与
+`__js___js_ category` 并发、`/api/proxy` 在拉影视封面。
+
+排查（都已排除或核实）：
+1. **服务端没有抓源的定时任务** —— 唯一的 `setInterval` 是内存采样（`unref`）。
+2. **前端没有「重启后自动重拉」** —— `server-sync` 只做可达性标记。
+3. 服务端内部只有 **两处** 会调 `hub.run`：`/api/run` 端点与 `ShelfUpdater`（`#210 定时更新书架`）。
+4. ★ **一度把 `ShelfUpdater` 当成真凶，后被推翻**：查 `yuedu.db` 的 books 表（52 本）**没有一本属于 13txt**
+   ⇒ 书架更新不可能请求 `/418/418068/`。**结论作废，已修正**（教训：先验证「触发者有没有可能碰这个源」）。
+
+## `#495` 反爬触发来源留痕
+- `/api/run` 记 `lastClientOf`（sourceId → ua/referer/action，上限 300 条）；
+- antibot 撞 CF 时打印 `[hub] antibot 触发来源：… ua=… ref=…`（**低频**，只在撞 WAF 时输出）。
+- **实测可用**（本机 4002）：`ua=ProbeTest/1.0 · ref=http://127.0.0.1:4002/#/reader` —— `ref` 就是发请求的页面 URL。
+- 用户上次没看到这行 ⇒ 最可能是**那次重启用的是 22:11 之前的 bundle**（取证是 22:11 才重打的）。
+
+## `#496` 后台任务撞 WAF 不再弹有头
+- `hub.run` 的 `external` 增加 `background?: boolean`；`antibotReplay(url, sourceId, { background })` 透传到实现方。
+- 服务端 hook：`ctx.background === true` ⇒ **不起有头、直接返回 null**（日志「后台任务撞 WAF ⇒ 跳过（不起有头）」）。
+- `ShelfUpdater.fetchDetail` 标 `background: true` ⇒ 书架定时更新撞 CF 时静默跳过，用户主动访问时才起有头。
+- 冒烟：跑一轮书架更新（151s）全程 **顶层 chrome = 0**；但该轮**没撞到 CF**，所以这轮不能证明 #496 生效
+  （真正的证明要等下次书架里有 CF 站的书时看日志）。
