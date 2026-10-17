@@ -4,7 +4,7 @@
 >
 > **下一个可用号 = `#488`**（`#308`~`#487` 已登记，#480/#482 以 a/b/c 子阶段推进）· **下一个可用决断号 = `D15`**。
 >
-> ★ 口径 = 4500 / 容忍 5000；原文见 [done-index](../archive/backlog-done-index.md)。
+> ★ 口径容忍 5000；原文见 [done-index](../archive/backlog-done-index.md)。
 
 ---
 
@@ -61,20 +61,20 @@
 
 | 编号 | 任务 | 状态 |
 |-|-|-|
-| **`#466`** | ★ **CDP screencast 进本期基线**（`D13` 改判）：服务端 `Page.startScreencast` + `Input.dispatch*` + 帧通路（WS/SSE）· web 端 screencast 模式 · 复用 `browser-session` 常驻会话 | ⏳ 空闲再做：基线脚本对失败源抓 screencast 帧图存档（归因硬证据） |
+| **`#466`** | ★ **CDP screencast 进本期基线**（`D13` 改判）：服务端 `Page.startScreencast` + `Input.dispatch*` + 帧通路（WS/SSE）· web 端 screencast 模式 · 复用 `browser-session` 常驻会话 | ⏳ 空闲再做：基线脚本对失败源抓 screencast 帧图存档 |
 | **`#465`** | 内嵌浏览器**真正页内跳转/完整加载站点**（同源壳层渲染）· **并入原 `#463③`** | ⏳ 待开工 |
-| **`#468`** | ① 最大化正文窄 + 底部条带铺满 · ② AGE 动漫播放器 iframe 高度 · ③ **`#468b` RSS 正文窄条回归**（`margin:auto` 在 column flex 取消 stretch ⇒ 补 `width:100%`：未最大化充满 / 最大化 918px） | ✅ **完成（10-17 用户复测正常）** |
-| **`#473`** | `#463①` 后续（**V6 未闭环**）：含 `Packages.`/`JavaImporter` 的脚本被 `needsJavaBridgeL1` 强留 L1，`java.ajax` 走 `execFileSync(curl)` 阻塞循环 | ⏳ 待语料：`#463①` V6 收尾（含 `Packages.` 的脚本走规则桥） |
-| **`#475`** | 爱奇小说网 `-class.chapter@li` 目录规则「不支持」 | ✅ **完成（10-17 用户确认）** |
+| **`#468`** | ① 最大化正文窄 + 底部条带铺满 · ② AGE 动漫播放器 iframe 高度 · ③ **`#468b` RSS 正文窄条回归**（`margin:auto` 在 column flex 取消 stretch ⇒ 补 `width:100%`：未最大化充满 / 最大化 918px） | ✅ **完成（10-17 复测正常）** |
+| **`#473`** | `#463①` 后续（**V6 未闭环**）：含 `Packages.`/`JavaImporter` 的脚本被 `needsJavaBridgeL1` 强留 L1，`java.ajax` 走 `execFileSync(curl)` 阻塞循环 | ⏳ 待语料：`#463①` V6 收尾 |
+| **`#475`** | 爱奇小说网 `-class.chapter@li` 目录规则「不支持」 | ✅ **完成（10-17 确认）** |
 | **`#477`** | **TTY 之外仍周期卡 5~70s** | 🔄 **待取证**：stall 5.2s 现场已给（在飞全是站点侧）；秒级阻塞唯一候选仍是 L1 `java.ajax`。要带 `inflight=` 的 stall 行或 `/api/diag` 的 `blocks` |
 | **`#478`** | **每源校验关键词**：对齐上游 `source.getCheckKeyword()`（`CheckSourceService` 校验时源可自带关键词）——基线 96 个「搜索 0 结果」待复核（关键词「我的」不适用每源） | ✅ **完成（10-17）**：实现早在（`hub.verifySource` + `baseline.mjs` 均按上游 `getCheckKeyword` 语义用源自带 `checkKeyWord`，过滤 `http/::/++/--`）；本轮补**复核**：199 个 search 失败源重跑 ⇒ **转好 42**，但仅 **4 个**归因关键词（自带非默认词）、36 个是站点侧恢复 ⇒ 分布：站点侧 59% · 能力缺失 16% · 关键词 2% |
-| **`#480`** | **Web 端浏览流畅度**（用户实测：每步都慢，legado App 秒开）：先测量归因，再按因施治 | 🔄 **进行中（`#487` 收尾）**：✅断连 abort · TTL 缓存（冷 1454ms→15~20ms）· data-persist 异步化 · 目录有界并发（爱淘 7.2→4.07s）· 批量 IPC · 抽查**无回归** · 命名空间外提。**未达 <2s**：IPC/排队占 68% |
-| **`#487`** | **worker 求值 IPC/排队优化**（`#484` 定位）：单次 eval 1.4ms 里 **IPC/排队 0.95ms（68%）**。候选：① `runEval` 无 Promise 时走同步路径（省每作业 microtask）；② 合流窗口比 `setImmediate` 更早；③ 去程/回程再合流；④ 评估 SAB 直回 | ⏳ 待开工：单次 eval 1.4ms 里 IPC/排队 0.95ms。候选：① `runEval` 同步路径 ② 合流窗口提前 ③ 去程/回程再合流 ④ SAB 直回。判据 = 空脚本 0.66 → <0.35ms/eval |
-| **`#486`** | **`#482` 真机 UI 验证 + 桌面端通路判据**（本轮只验到了服务端与前端构建：SSE 帧流/输入回灌/harvest/`offscreen=true` · 真机暴露的弹窗/每次验证缺陷见 `#488`（已修） 全过，但**浮层在真浏览器里的观感与交互没验**） | ✅ **完成（10-17 用户确认结案）** |
-| **`#488`** | **`#482`/`#483` 真机缺陷修复**（138阅读网实测：仍弹 Chrome + 每次都要过验证 + 浮层 `VERIFY_NAV_FAILED` + 多个 about:blank） | ✅ **完成（10-17）**：antibot acquire 补 offscreen/pinned/bringToFront:false/url；渲染不再 activate；验证窗加 ready 门 |
-| **`#491`** | **架构改造：全局单 Browser + 按源 BrowserContext**（对照参考方案；当前是「按源一进程」，10 活跃源 ≈1.5~3GB） | ⏳ **待拍板**：**A**（3~5 人日：资源降一个数量级、体验零损失；未知 = CF 的 context 级指纹，需先 2h 探针）· **B**（PC 独立 3001 + 数据分离，1~2 人日）· **C**（WS+瘦客户端，**不建议**）。全文见 `docs/ref/architecture-audit-2026-10-17.md` |
-| **`#490`** | **用户 10-17 新增两条**：① 反爬/验证浏览器「过完验证还一直开着」（用户已切到别的源）；② 未进书架但读了正文的书，退出阅读时问一句「是否加入书架」 | ✅ **完成（10-17）**：① `idleReapPinned`（pinned 也收，3min 长 TTL、保留 profile）+ antibot `touchSession` 续期；② 退出未进书架的书弹「是否加入书架」（复用 `closeTopLayer`，三判据） |
-| **`#489`** | **用户 10-17 新增三条**：① 验证/重放窗口仍可见且验证后不消失；② 目录列表标出「未缓存」章节；③ 未进书架的书按小窗口（3 章）预缓存 | ✅ **完成（10-17）**：① 兜底渲染不 activate + 收尾 `minimizeWindow`；② 目录 line 云朵（复用 `cachedChapterKeys`）；③ 非书架书预缓存 3 章（`hasInShelf` 分流） |
+| **`#480`** | **Web 端浏览流畅度**（用户实测：每步都慢，legado App 秒开）：先测量归因，再按因施治 | 🔄 **进行中（`#487` 收尾）**：✅断连 abort · TTL 缓存（1454ms→15~20ms）· data-persist 异步化 · 目录有界并发（爱淘 7.2→4.07s）· 批量 IPC · 抽查**无回归** · 命名空间外提。**未达 <2s**：IPC/排队 68% |
+| **`#487`** | **worker 求值 IPC/排队优化**（`#484` 定位）：单次 eval 1.4ms 里 **IPC/排队 0.95ms（68%）**。候选：① `runEval` 无 Promise 时走同步路径（省每作业 microtask）；② 合流窗口比 `setImmediate` 更早；③ 去程/回程再合流；④ 评估 SAB 直回 | ⏳ 待开工：单次 eval 1.4ms 里 IPC/排队 0.95ms。候选：① `runEval` 同步路径 ② 合流窗口提前 ③ 再合流 ④ SAB 直回。判据 = 空脚本 0.66 → <0.35ms/eval |
+| **`#486`** | **`#482` 真机 UI 验证 + 桌面端通路判据**（本轮只验到了服务端与前端构建：SSE 帧流/输入回灌/harvest/`offscreen=true` · 真机暴露的弹窗/每次验证缺陷见 `#488`（已修） 全过，但**浮层在真浏览器里的观感与交互没验**） | ✅ **完成（10-17 确认结案）** |
+| **`#488`** | **`#482`/`#483` 真机缺陷修复**（138阅读网实测：仍弹 Chrome + 每次都要过验证 + 浮层 `VERIFY_NAV_FAILED` + 多个 about:blank） | ✅ **完成（10-17）**：antibot acquire 补 offscreen/pinned/bringToFront/url；渲染不 activate；验证窗 ready 门 |
+| **`#491`** | **架构改造：全局单 Browser + 按源 BrowserContext**（对照参考方案；当前是「按源一进程」，10 活跃源 ≈1.5~3GB） | ⏳ **规划已定（10-17）**：**P1** 全局单 Browser + 按源 context（CDP 原生 `Target.createBrowserContext`，**不引 Playwright**；前置 2h 探针：CF clearance 不互染，不过就不做）· **P2** 共存选择权给用户（询问复用/独立 + 3001 探测 + 独立数据）· **P3** 凭证标准化 + 反检测补丁 · **P4** WS 增值层（延迟 >150ms 才做）· **P5 不做**：瘦客户端 / PC 改 screencast / 引 Playwright。**拍板：PC 保留 `WebContentsView`** · 全文 `docs/ref/architecture-audit-2026-10-17.md` |
+| **`#490`** | **用户 10-17 新增两条**：① 反爬/验证浏览器「过完验证还一直开着」（用户已切到别的源）；② 未进书架但读了正文的书，退出阅读时问一句「是否加入书架」 | ✅ **完成（10-17）**：① `idleReapPinned`（3min TTL）+ antibot 续期；② 退出未进书架的书弹「是否加入书架」 |
+| **`#489`** | **用户 10-17 新增三条**：① 验证/重放窗口仍可见且验证后不消失；② 目录列表标出「未缓存」章节；③ 未进书架的书按小窗口（3 章）预缓存 | ✅ **完成（10-17）**：① 兜底渲染不 activate + 收尾 `minimizeWindow`；② 目录 line 云朵；③ 非书架书预缓存 3 章 |
 | **`#484`** | **worker 求值「命名空间常量外提」**（`#480-b` 定向下一步）：单次 eval 固定开销里编译只 0.005ms，大头 = 每次重建各命名空间 + bindings 克隆 | ✅ **完成（80f9aa7）**：命名空间外提省 0.17ms/eval；剩余 IPC 大头归 `#487` |
 | ``#485`` | **live 文档体积回落到口径内**（check:docs） | ✅ **完成（10-17）**：backlog 8702 → <5000（6 个已完成条目移 done-index §BB + 说明段/状态段压缩）· project-status 6014 → <5000（早期批次行压成一行摘要）· **check:docs 超标 0 个** |
 > ✅ 已归档：`#469` 四季书屋登录语义 · `#470` 枫叶代理流式+点歌（真根因 `#470c`）· `#471` 听友M ChaCha20 · `#474` `Packages.org` · `#463`/`#464`/`#467`（§AZ）。更早见 done-index §M / §AF~§AY。
@@ -101,7 +101,7 @@
 ## 8. 下一批顺序
 
 → **10-10~10-15**：`#151`/`#316`/`#385` 与 `#399`~`#473` ⇒ done-index §AF~§AZ（逐日见 logs/）。
-→ **下一批（在办）**：`#468`（待复测）· `#477`（TTY 之外周期卡顿，埋点就位）· `#473` V6 收尾 · `#466` screencast 取证 · `#484`/`#487` 求值开销 · `#488` 已修（待用户复测）。
+→ **下一批（在办）**：`#477`（周期卡顿待取证）· `#473` V6 收尾 · `#466` screencast 取证 · `#491` P1 探针（全局单 Browser + 按源 context）· `#487` 求值 IPC 优化 · `#484` 已收口。
 > ★ **Trae 交接回来（10-16 已验收）**：`#464`~`#476` ⇒ done-index §AY~§AZ。
 
 ---
