@@ -58,6 +58,7 @@ import {
   acquire as acquireSession,
   moveWindowOffscreen,
   readCookiesViaCdp,
+  touchSession,
   release,
   render as renderWithSession,
   sessionKeyOf,
@@ -317,6 +318,12 @@ const hub = new EngineHub({
           } catch {
             /* 挪不动不影响重放结果（最差就是看得见窗口） */
           }
+          /**
+           * `#490` **续期**：反爬/验证会话虽 `pinned`（防 5min 回收丢会话级 cookie），
+           * 但有 3min 长 TTL 兜底（用户口径：切到别的源后不该一直开着）。
+           * 重放不经过 `acquire` ⇒ 这里手动续，**连着读书就不会被误回收**。
+           */
+          touchSession(sessionKeyOf(sourceId));
           const isChallengePage = (h: string) =>
             /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(h.slice(0, 2048));
           /**

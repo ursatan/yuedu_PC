@@ -805,12 +805,51 @@ export async function idleReap(ttlMs = 5 * 60_000): Promise<number> {
   return n;
 }
 
+/** 刷新某会话的「最近使用」时刻（ antibot 重放不经过 `acquire`，得手动续期） */
+export function touchSession(key: string): void {
+  const s = sessions.get(key);
+  if (s) s.lastUsedAt = Date.now();
+}
+
+/**
+ * `#490` **反爬/验证会话的长 TTL 回收**（连 `pinned` 一起收）。
+ *
+ * 用户口径（2026-10-17）：「过了验证、cookie 也拿到了，后续就不该再触发验证；我都转到其他源
+ * 开始阅读了，这只 Chromium 还在」—— 留着它的唯一价值是「同一只浏览器 + 同一份会话 ⇒ 后续
+ * 渲染不再人工过验证」，但用户离开后继续占着进程没有意义。
+ *
+ * 为什么不用 `idleReap` 直接收： antibot/验证会话是 `pinned:true` 的（防 5min TTL 把进程杀掉
+ * 导致 `cf_clearance` 这类**会话级** cookie 丢失、又要重新人工过验证）⇒ 需要一条**更长**的
+ * 兜底：默认 3min，够覆盖「过完验证后紧接着的几次抓取」，又不会在用户切走后还开着。
+ * TTL 到了就 `release`（杀进程、**保留 profile** ⇒ 重新拉起时登录态/持久 cookie 还在）。
+ *
+ * ⚠️ 判「闲置」用的是 `lastUsedAt`，而 antibot 重放**不经过 acquire** ⇒ 调用方每次重放前要
+ * `touchSession`（见 `index.ts` 的 antibotReplay），否则连着读书也会被误回收。
+ */
+export async function idleReapPinned(ttlMs = 3 * 60_000): Promise<number> {
+  const now = Date.now();
+  let n = 0;
+  for (const [key, s] of [...sessions.entries()]) {
+    if (!s.pinned) continue;
+    if (now - s.lastUsedAt < ttlMs) continue;
+    sessions.delete(key);
+    n += 1;
+    await killSession(s, { keepProfile: true });
+    console.log(`[yuedu] 反爬/验证会话闲置超过 ${Math.round(ttlMs / 1000)}s ⇒ 已回收（保留 profile）：${key}`);
+  }
+  return n;
+}
+
 /** 启动 TTL 回收（幂等；`unref` 过 ⇒ 不会拖住进程退出） */
 let reaperStarted = false;
 export function startIdleReaper(): void {
   if (reaperStarted) return;
   reaperStarted = true;
-  const t = setInterval(() => void idleReap().catch(() => undefined), 60_000);
+  const t = setInterval(() => {
+    void idleReap().catch(() => undefined);
+    // `#490` 反爬/验证会话（pinned）的长 TTL 兜底：用户切走后不该一直开着
+    void idleReapPinned().catch(() => undefined);
+  }, 60_000);
   t.unref?.();
 }
 

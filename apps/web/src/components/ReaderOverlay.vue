@@ -2196,10 +2196,42 @@ function onSelectionChangeThrottled(): void {
  * 换书路径（`openDetail`/`openShelfBook` → `reset()`）与「返回详情」工具语义不受影响。
  */
 function closeTopLayer(): void {
-  // `#399`：RSS 文章直达（`rssArticle`）与「网页即正文」（`webDoc`）一样**没有真实详情页**
-  // ⇒ 关闭/返回整关回列表，不能落到合成详情页（旧行为 reset ⇒ 用户看到「返回详情页」）。
+  // #490 读过正文但没进书架的书，退出时先问一句「是否加入书架」（问过就记，不重复问）
+  if (maybeAskShelf()) return;
+  finishClose();
+}
+
+/** 收尾：与旧 closeTopLayer 一致（详情层 ⇒ reset 回详情；否则整关）
+ *  （#399：RSS 直达 rssArticle 与 webDoc 没有真实详情页 ⇒ 整关回列表） */
+function finishClose(): void {
   if (r.chapter && !r.webDoc && !r.rssArticle) r.reset();
   else r.close();
+}
+
+/**
+ * #490 用户口径：「未加入书架，但是点开阅读了正文的书籍，关闭/退出阅读界面时弹出是否加入书架」。
+ * 三条判据全满足才问：① 读过正文（r.chapter 在）② 不在书架（store 的 hasInShelf，
+ * 它已排除 notShelf 的观影历史行）③ 本次会话没问过这本（避免「返回详情再关」问第二次）。
+ */
+const askShelf = ref<{ key: string; title: string } | null>(null);
+const askedShelfKeys = new Set<string>();
+function maybeAskShelf(): boolean {
+  const key = r.currentKey;
+  if (!key || !r.chapter) return false;
+  if (r.hasInShelf(key)) return false;
+  if (askedShelfKeys.has(key)) return false;
+  askedShelfKeys.add(key);
+  askShelf.value = { key, title: r.detail?.title || '这本书' };
+  return true;
+}
+function onAskShelfYes(): void {
+  askShelf.value = null;
+  r.addToShelf();
+  finishClose();
+}
+function onAskShelfNo(): void {
+  askShelf.value = null;
+  finishClose();
 }
 
 async function copySelection(): Promise<void> {
@@ -4219,7 +4251,18 @@ watch(
       @update:open="alOpen = $event"
       @follow="followReadAloud"
     />
-  </div>
+      <!-- #490 退出「读过正文但没进书架」的书：问一句要不要加入书架 -->
+    <div v-if="askShelf" class="rd-ask-mask" @click.self="onAskShelfNo">
+      <div class="rd-ask" role="dialog" aria-modal="true">
+        <p class="rd-ask-t">把《{{ askShelf.title }}》加入书架？</p>
+        <p class="rd-ask-s">加入后可自动缓存后续章节，并能从书架继续读</p>
+        <div class="rd-ask-btns">
+          <button class="btn mini" @click="onAskShelfNo">否</button>
+          <button class="btn mini primary" @click="onAskShelfYes">确定</button>
+        </div>
+      </div>
+    </div>
+</div>
 </template>
 
 <style scoped>
@@ -4840,6 +4883,13 @@ watch(
   flex: 0 0 auto; width: 13px; height: 13px; color: var(--muted, #8a8f98); opacity: 0.8;
 }
 .rd-ch.is-cur .ic-cloud { color: var(--text-1); opacity: 0.9; }
+/* #490 退出未进书架书籍时的「是否加入书架」确认条 */
+.rd-ask-mask { position: absolute; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45); }
+.rd-ask { width: min(360px, 86%); padding: 18px 20px 14px; background: var(--bg2, #1b1e26); color: var(--text-0, #e8ecf1); border: 1px solid var(--border, #2a2d34); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4); }
+.rd-ask-t { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+.rd-ask-s { margin: 0 0 14px; font-size: 12.5px; color: var(--muted, #8a8f98); line-height: 1.6; }
+.rd-ask-btns { display: flex; justify-content: flex-end; gap: 8px; }
+.rd-ask-btns .primary { border-color: var(--acc-dim, #4f8cff); color: var(--acc, #4f8cff); }
 /* tag（源可给「字数/更新时间」这类附加信息）**最多占 42%**，超了自己省略，绝不挤掉标题 */
 .rd-ch .tag {
   flex: 0 1 auto; max-width: 30%; min-width: 0;
