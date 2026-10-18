@@ -134,6 +134,47 @@ test('`#481`/`#518` ctx.http：403+WAF ⇒ 重放；**同一 URL 第二次命中
   assert.equal(calls.length, 1, '同 URL 只渲染一次（第二次命中成功缓存，不重复消耗渲染额度）');
 });
 
+test('`#519` preflight 命中 ⇒ **跳过 HTTP 直连**，直接走重放', async () => {
+  let httpCalls = 0;
+  let replayCalls = 0;
+  const engine: RuleEngine<unknown, unknown> = {
+    kind: 'probe519',
+    version: '0.0.0',
+    capabilities: ['home'],
+    detect: (raw: unknown) => (raw as Record<string, unknown>)?.['__kind'] === 'probe519',
+    compile: (raw: unknown) => ({ ok: true, rule: raw, issues: [] }),
+    async home(_rule: unknown, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+      const r = await ctx.http.request('https://waf.test/chapter/1');
+      return {
+        items: [
+          { id: 'x', kind: 'book', title: `body=${String(r.body)}`, layout: 'grid-card', payload: {} },
+        ],
+        page: { page: req.page ?? 1, pageCount: 1, total: 0, hasMore: false },
+      };
+    },
+  } as unknown as RuleEngine<unknown, unknown>;
+  const hub = new EngineHub({
+    sandbox: noopSandbox,
+    httpFactory: () => ({
+      async request() {
+        httpCalls += 1;
+        return { status: 403, headers: {}, body: '<title>Just a moment...</title>', url: '' } as never;
+      },
+    }),
+    antibotReplay: async () => {
+      replayCalls += 1;
+      return { html: '<html>rendered</html>' };
+    },
+    antibotPreflight: () => true,
+  } as unknown as HubOptions);
+  hub.registerEngine(engine);
+  hub.importSource({ __kind: 'probe519', name: 'p519' }, { id: 'P519' });
+  const r = (await hub.run('home', 'P519', { action: 'home', page: 1 })) as UnifiedListResult;
+  assert.equal(r.items[0]!.title, 'body=<html>rendered</html>', '直接返回渲染结果');
+  assert.equal(httpCalls, 0, '命中 preflight ⇒ 一次 HTTP 都不该发');
+  assert.equal(replayCalls, 1, '只渲染一次');
+});
+
 test('`#518` 重放**失败**仍进 10 分钟冷却（防打爆渲染额度，语义不能丢）', async () => {
   let calls = 0;
   const engine: RuleEngine<unknown, unknown> = {

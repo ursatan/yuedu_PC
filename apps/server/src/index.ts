@@ -493,6 +493,15 @@ const hub = new EngineHub({
           }
           return { html };
         },
+  /**
+   * `#519` **已清关 host 直接渲染**：`clearedHosts` 记录「该 host 最近一次渲染成功」，
+   * 30 分钟内对该 host 的新 URL 不再先发一次注定 403 的 HTTP（实测 Node fetch 对 13txt
+   * 恒 403，curl 同期 200 —— 差异是 TLS 指纹），直接进重放，省一次往返。
+   */
+  antibotPreflight: (url: string) => {
+    const h = hostOfUrl(url);
+    return !!h && Date.now() - (clearedHosts.get(h) ?? 0) < CLEARED_TTL_MS;
+  },
   // 共享存储（落盘）：源变量（七猫分组）、发现页输入（infoMap）等按源状态必须跨请求存活。
   // 路径统一走 DATA_DIR（= REPO_ROOT/data，可用 YUEDU_DATA_DIR 覆盖）——REPO_ROOT 由
   // findRepoRoot 按 pnpm-workspace.yaml 定位，不再靠 __dirname 上跳层数（曾落到盘根）。

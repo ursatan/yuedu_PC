@@ -28,6 +28,7 @@ import {
   type CookieStore,
   type EngineContext,
   type HttpClient,
+  type HttpResponse,
   type KeyValueStore,
   LOGIN_HEADER_PREFIX,
   LOGIN_INFO_PREFIX,
@@ -74,6 +75,12 @@ export interface HubOptions {
    * 实现方据此**不要拉起有头浏览器**（后台不该弹窗），直接返回 null 让本轮静默跳过。
    */
   antibotReplay?: (url: string, sourceId: string, ctx?: { background?: boolean }) => Promise<{ html: string } | null>;
+  /**
+   * `#519` **预判「这个 URL 直连必被 WAF 拦」**（实现方注入；server 侧用「该 host 最近
+   * 成功渲染过」作判据）。返回 true ⇒ 跳过那次注定 403 的 HTTP 往返，直接走重放。
+   * 不注入 = 行为不变（先请求、撞 WAF 再重放）。
+   */
+  antibotPreflight?: (url: string, sourceId: string) => boolean;
   /** 注入到每次请求的默认 HTTP 头（UA 等） */
   httpHeaders?: Record<string, string>;
   /** 单次请求超时毫秒 */
@@ -207,6 +214,8 @@ export class EngineHub {
   private webRenderer?: WebRendererHook;
   /** `#481` 反爬自动重放 hook（实现方注入，见 HubOptions.antibotReplay） */
   private antibotReplay?: (url: string, sourceId: string, ctx?: { background?: boolean }) => Promise<{ html: string } | null>;
+  /** `#519` 预判 hook（见 HubOptions.antibotPreflight） */
+  private antibotPreflight?: (url: string, sourceId: string) => boolean;
   /** `#481` 每 URL 重放去重（10 分钟内同一 URL 只重放一次 —— 防 WAF 页把渲染额度打爆） */
   private antibotTried = new Map<string, number>();
   /**
@@ -251,6 +260,7 @@ export class EngineHub {
     this.sandbox = opts.sandbox ?? noopSandbox;
     this.webRenderer = opts.webRenderer;
     this.antibotReplay = opts.antibotReplay;
+    this.antibotPreflight = opts.antibotPreflight;
     this.httpHeaders = opts.httpHeaders ?? {};
     this.timeoutMs = opts.timeoutMs ?? 60_000; // 对齐 Legado callTimeout=60s（HttpHelper.kt:62；30s 曾把慢站判死）
     this.httpFactory = opts.httpFactory ?? ((o) => createHttpClient(this.httpHeaders, o));
@@ -674,10 +684,76 @@ export class EngineHub {
      * 护栏：每 URL 10 分钟只重放一次（防 WAF 页打爆渲染额度）；重放失败/不可用 ⇒ 原响应原样返回。
      */
     const antibot = this.antibotReplay;
+    /** `#519` 见 HubOptions.antibotPreflight */
+    const preflight = this.antibotPreflight;
     const http: HttpClient = !antibot
       ? http0
       : {
           request: async (url, opts) => {
+            /**
+             * **重放 + 成功缓存 + 失败冷却**（`#481` / `#518` / `#519` 的唯一实现）。
+             * `fallback` = 没有重放机会时要返回的「原响应」（preflight 分支下是合成的 403 占位）。
+             */
+            const tryReplay = async (fallback: HttpResponse): Promise<HttpResponse> => {
+              const key = `${sourceId}|${url}`;
+              /**
+               * `#518` **先查成功缓存**：同一章节页在 TTL 内再次被请求（回看 / 刷新正文）时，
+               * 直接返回上次渲染好的 HTML —— 不再被「只重放一次」挡成 403，也不用再等
+               * 6.5s 的 CF 挑战。
+               */
+              const cached = this.antibotHtml.get(key);
+              if (cached) {
+                if (Date.now() - cached.at < ANTIBOT_HTML_TTL_MS) {
+                  return { ...fallback, status: 200, headers: {}, body: cached.html, stream: undefined } as HttpResponse;
+                }
+                this.antibotHtml.delete(key);
+              }
+              const last = this.antibotTried.get(key);
+              if (last && Date.now() - last < ANTIBOT_RETRY_COOLDOWN_MS) return fallback;
+              // 占位：同一 URL 的并发请求不要各起一次渲染（成功后立刻删除，语义见下）
+              this.antibotTried.set(key, Date.now());
+              if (this.antibotTried.size > 500) this.antibotTried.clear();
+              try {
+                const hit = await antibot(url, sourceId, { background });
+                if (!hit?.html) {
+                  console.warn(`[hub] antibot-replay 无结果（渲染返回空）：${sourceId} · ${String(url).slice(0, 100)}`);
+                  return fallback;
+                }
+                // 低频事件 ⇒ 直接留痕到日志（铁律 3：兜底必须留痕）
+                console.log(`[hub] antibot-replay：${sourceId} · ${String(url).slice(0, 120)} · 渲染 ${hit.html.length} 字节`);
+                /**
+                 * ★ **成功 ⇒ 解除失败冷却 + 写成功缓存**（`#518`）。
+                 * 旧实现把成功也留在 `antibotTried` 里 ⇒ 「成功过的 URL 10 分钟内不许再渲染」
+                 * ⇒ 回看/刷新必 403。
+                 */
+                this.antibotTried.delete(key);
+                this.antibotHtml.set(key, { html: hit.html, at: Date.now() });
+                if (this.antibotHtml.size > ANTIBOT_HTML_MAX) {
+                  const oldest = this.antibotHtml.keys().next().value;
+                  if (oldest !== undefined) this.antibotHtml.delete(oldest);
+                }
+                return { ...fallback, status: 200, headers: {}, body: hit.html, stream: undefined } as HttpResponse;
+              } catch (e) {
+                // ⚠️ 不能静默：首版 catch{} 吞掉了渲染失败，表现为「点击源没有任何响应」
+                console.warn(
+                  `[hub] antibot-replay 失败：${sourceId} · ${String(url).slice(0, 100)} · ${e instanceof Error ? e.message : e}`,
+                );
+                return fallback;
+              }
+            };
+
+            /**
+             * `#519` **已清关 host 直接渲染**：跳过那次必然 403 的 HTTP 往返。
+             * 实证（13txt）：Node `fetch` 与 curl 同 URL/UA/Cookie 时前者恒 403（TLS 指纹）
+             * ⇒ 对这类 host，先发 HTTP 只是白付 ~200ms。
+             */
+            if (preflight?.(String(url), sourceId) === true) {
+              if (process.env['YUEDU_ANTIBOT_DEBUG']) {
+                console.log(`[antibot-preflight] 跳过 HTTP 直连：${String(url).slice(0, 100)}`);
+              }
+              return tryReplay({ status: 403, headers: {}, body: '', url: String(url) });
+            }
+
             const resp = await http0.request(url, opts);
             if (process.env['YUEDU_ANTIBOT_DEBUG']) {
               console.log(
@@ -685,63 +761,17 @@ export class EngineHub {
               );
             }
             /**
-             * 判据（`#481`，13txt.net 实测校准）：CF 挑战页有三种形态 —— 403 / 503 / **200+JS 关卡**
-             * （同一站点不同 UA/头下状态会漂）。判定分两档：
+             * 判据（`#481`，13txt.net 实测校准）：CF 挑战页有三种形态 —— 403 / 503 / **200+JS 关卡**。
              *  · 403/503 + 弱特征（captcha/安全验证等普通词也认）⇒ 重放；
-             *  · 任意状态 + **CF 专属强特征**（Just a moment / cf_chl / challenge-platform ——
-             *    正常页面正文不可能出现）⇒ 重放。
-             * 只看前 2KB（挑战页特征都在头部；正文里偶尔出现「验证码」一词的普通页不受影响）。
+             *  · 任意状态 + **CF 专属强特征** ⇒ 重放。
+             * 只看前 2KB（挑战页特征都在头部）。
              */
-            const head = String(resp.body ?? '').slice(0, 2048);
-            const weak = /just a moment|cloudflare|安全验证|人机验证|请开启.?javascript|访问验证|captcha/i.test(head);
-            const strong = /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(head);
-            const wafHit = head.length > 0 && (((resp.status === 403 || resp.status === 503) && weak) || strong);
+            const headText = String(resp.body ?? '').slice(0, 2048);
+            const weak = /just a moment|cloudflare|安全验证|人机验证|请开启.?javascript|访问验证|captcha/i.test(headText);
+            const strong = /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(headText);
+            const wafHit = headText.length > 0 && (((resp.status === 403 || resp.status === 503) && weak) || strong);
             if (!wafHit) return resp;
-            const key = `${sourceId}|${url}`;
-            /**
-             * `#518` **先查成功缓存**：同一章节页在 TTL 内再次被请求（回看 / 刷新正文）时，
-             * 直接返回上次渲染好的 HTML —— 不再被「只重放一次」挡成 403，也不用再等
-             * 6.5s 的 CF 挑战。这是「回看已读章节必 403」的直接修复点。
-             */
-            const cached = this.antibotHtml.get(key);
-            if (cached) {
-              if (Date.now() - cached.at < ANTIBOT_HTML_TTL_MS) {
-                return { ...resp, status: 200, headers: {}, body: cached.html, stream: undefined } as typeof resp;
-              }
-              this.antibotHtml.delete(key);
-            }
-            const last = this.antibotTried.get(key);
-            if (last && Date.now() - last < ANTIBOT_RETRY_COOLDOWN_MS) return resp;
-            // 占位：同一 URL 的并发请求不要各起一次渲染（成功后立刻删除，语义见下）
-            this.antibotTried.set(key, Date.now());
-            if (this.antibotTried.size > 500) this.antibotTried.clear();
-            try {
-              const hit = await antibot(url, sourceId, { background });
-              if (!hit?.html) {
-                console.warn(`[hub] antibot-replay 无结果（渲染返回空）：${sourceId} · ${String(url).slice(0, 100)}`);
-                return resp;
-              }
-              // 低频事件（每 URL 10 分钟最多一次）⇒ 直接留痕到日志（铁律 3：兜底必须留痕）
-              console.log(`[hub] antibot-replay：${sourceId} · ${String(url).slice(0, 120)} · 渲染 ${hit.html.length} 字节`);
-              /**
-               * ★ **成功 ⇒ 解除失败冷却 + 写成功缓存**。
-               * 旧实现把成功也留在 `antibotTried` 里，等于「成功过的 URL 10 分钟内不许再渲染」
-               * ⇒ 回看/刷新必 403。现在成功不再占冷却位，改为缓存 HTML（回看直接命中）。
-               */
-              this.antibotTried.delete(key);
-              this.antibotHtml.set(key, { html: hit.html, at: Date.now() });
-              if (this.antibotHtml.size > ANTIBOT_HTML_MAX) {
-                const oldest = this.antibotHtml.keys().next().value;
-                if (oldest !== undefined) this.antibotHtml.delete(oldest);
-              }
-              return { ...resp, status: 200, headers: {}, body: hit.html, stream: undefined } as typeof resp;
-            } catch (e) {
-              // ⚠️ 不能静默：首版 catch{} 吞掉了渲染失败（Chrome 启动失败/超时），表现为「点击源没有任何响应」
-              console.warn(
-                `[hub] antibot-replay 失败：${sourceId} · ${String(url).slice(0, 100)} · ${e instanceof Error ? e.message : e}`,
-              );
-              return resp;
-            }
+            return tryReplay(resp);
           },
         };
     return {

@@ -409,9 +409,14 @@ export async function pickPageTarget(
    * `#514` **必须按 context 过滤**：`Target.getTargets` 返回**所有** context 的 target，
    * 不过滤就会认领别的源的标签（共享宿主下设成「串会话」，比不隔离更糟）。
    * 非 context 模式也加上这条：默认 context 的 target 才归它。
+   *
+   * ★ `#519` 修正：**默认模式下不能再按 `!browserContextId` 判**——实测 Chromium 的
+   * `Target.getTargets` 对默认 context 的 target 也带 `browserContextId` 字段 ⇒ 过滤后
+   * 恒为空集 ⇒ ①认领不到已有标签（重启后每操作一次就新开一个）②空白页永远收不掉
+   * ③渲染收尾误判「只剩自己」而每次补一个 about:blank。默认模式直接不过滤。
    */
   const inScope = (r.targetInfos ?? []).filter((t) =>
-    s.browserContextId ? t.browserContextId === s.browserContextId : !t.browserContextId,
+    s.browserContextId ? t.browserContextId === s.browserContextId : true,
   );
   // `#459`：渲染专用 tab（`renderTargetId`）不在候选内 —— 它归渲染用，不该被登录窗认领
   const existing = inScope.find(
@@ -553,7 +558,7 @@ export async function closeBlankTabs(s: BrowserSession): Promise<void> {
       }>('Target.getTargets');
       // `#514` 只看**本 context** 的 target（否则会把别的源的空白页当自己的收掉）
       const pages = (r.targetInfos ?? []).filter(
-        (t) => t.type === 'page' && (s.browserContextId ? t.browserContextId === s.browserContextId : !t.browserContextId),
+        (t) => t.type === 'page' && (s.browserContextId ? t.browserContextId === s.browserContextId : true),
       );
       const blanks = pages.filter(
         (t) => t.targetId !== s.pageTargetId && t.targetId !== s.renderTargetId && /^about:blank$/i.test(t.url),
@@ -1224,12 +1229,19 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
       }>('Target.getTargets');
       // `#514` 同 context 口径（避免把别的源的标签算成自己的）
       const pages = (r.targetInfos ?? []).filter(
-        (t) => t.type === 'page' && (s.browserContextId ? t.browserContextId === s.browserContextId : !t.browserContextId),
+        (t) => t.type === 'page' && (s.browserContextId ? t.browserContextId === s.browserContextId : true),
       );
+      if (process.env['YUEDU_TABS_DEBUG']) {
+        const allPages = (r.targetInfos ?? []).filter((t) => t.type === 'page');
+        console.log(
+          `[tabs] close id=${id.slice(0, 8)} scoped=${pages.length} all=${allPages.length} ctx=${String(s.browserContextId ?? '(默认)')}`,
+        );
+      }
       if (pages.length <= 1) {
         await cdp.send('Target.createTarget', targetParams(s, { url: 'about:blank' })).catch(() => undefined);
       }
-      await cdp.send('Target.closeTarget', { targetId: id });
+      const cr = await cdp.send<{ success?: boolean }>('Target.closeTarget', { targetId: id });
+      if (process.env['YUEDU_TABS_DEBUG']) console.log(`[tabs] closeTarget ${id.slice(0, 8)} → success=${String(cr?.success)}`);
     } catch {
       /* 已经没了 */
     }
