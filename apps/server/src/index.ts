@@ -63,6 +63,8 @@ import {
   render as renderWithSession,
   sessionKeyOf,
   setBrowserProfileRoot,
+  setBrowserContextMode,
+  browserContextEnabled,
 } from './browser-session';
 // `#482` Web 端内嵌验证窗（服务端半边：screencast 帧 + 输入回灌 + 清关判据）
 import {
@@ -212,6 +214,31 @@ const CMS_DIR = process.env.YUEDU_CMS_DIR ?? path.join(REPO_ROOT, 'apps/server/s
 const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
 // 登录窗口的浏览器 profile 根目录（每个源一个持久子目录：关窗/重启服务都不丢登录态）
 setBrowserProfileRoot(path.join(DATA_DIR, 'browser-profiles'));
+
+/**
+ * `#515` **服务端设置**（目前只有一项）：渲染是否共享宿主浏览器。
+ *
+ * 为什么不用环境变量：设置页要能直接开关、且重启后保持 ⇒ 必须落盘 + 运行时生效。
+ * 文件独立（`data/browser-config.json`），不污染引擎 kv（`data/kv.json` 是源变量）。
+ */
+const BROWSER_CFG_FILE = path.join(DATA_DIR, 'browser-config.json');
+function readBrowserCfg(): { context?: boolean } {
+  try {
+    return JSON.parse(fs.readFileSync(BROWSER_CFG_FILE, 'utf-8')) as { context?: boolean };
+  } catch {
+    return {};
+  }
+}
+function writeBrowserCfg(patch: { context?: boolean }): void {
+  const next = { ...readBrowserCfg(), ...patch };
+  fs.mkdirSync(path.dirname(BROWSER_CFG_FILE), { recursive: true });
+  fs.writeFileSync(BROWSER_CFG_FILE, JSON.stringify(next, null, 2));
+}
+{
+  const cfg0 = readBrowserCfg();
+  // 只在配置里有明确布尔值时才覆盖环境变量（否则让 env 决定）
+  if (typeof cfg0.context === 'boolean') setBrowserContextMode(cfg0.context);
+}
 const PORT = Number(process.env.PORT ?? 3000);
 /**
  * `#460` 起卡死看门狗：主线程停摆（同步阻塞）⇒ **cmd 窗口会直接打出 `[stall] stall ms=…`**，
@@ -4485,7 +4512,27 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
 );
 
 /**
+ * `#515` 渲染是否共享宿主浏览器（设置页开关；默认关）。
+ * 返回 `enabled`（当前生效值）、`persisted`（落盘值，null = 未设置）、`env`（环境变量是否为 1）。
+ */
+app.get('/api/browser/context', async () => ({
+  enabled: browserContextEnabled(),
+  persisted: readBrowserCfg().context ?? null,
+  env: process.env['YUEDU_BROWSER_CONTEXT'] === '1',
+}));
+app.put<{ Body: { enabled?: boolean } }>('/api/browser/context', async (req, reply) => {
+  const v = req.body?.enabled;
+  if (typeof v !== 'boolean') return reply.code(400).send({ error: 'ENABLED_BOOLEAN_REQUIRED' });
+  writeBrowserCfg({ context: v });
+  setBrowserContextMode(v);
+  // 只对新会话生效（已在跑的会话不受影响，下次 TTL 回收后自然切换）
+  console.log(`[yuedu] 渲染共享宿主：${v ? '开' : '关'}（设置已落盘，对新渲染会话生效）`);
+  return { enabled: v };
+});
+
+/**
  * `#512` **详情分阶段（SSE）**：`info` 事件先到（书籍信息，无目录），`done` 带完整结果。
+
  *
  * 用户建议：目录解析最耗时，详情拿到了就该渲染。`engine.detail` 在 info 求值完、
  * 目录开始前回调 `ctx.onPartial` ⇒ 这里立刻推一帧，前端先渲染详情头部，目录随后补齐。

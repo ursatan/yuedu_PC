@@ -77,8 +77,20 @@ const sessions = new Map<string, BrowserSession>();
  * 只接管 **`src:` 键 + 无头 + 未被 pin** 的会话（即渲染/抓取）。登录窗（有头、用户在操作）
  * 仍走独立进程 —— 它要落盘 profile、要能接管、要让用户看见窗口，不该被共享宿主拖累。
  */
+/**
+ * `#515` 设置页开关的**运行时覆盖**（`null` = 跟随环境变量）。
+ * 设置页写的就是它 —— 不用重启、不用设 env。
+ */
+let ctxModeOverride: boolean | null = null;
+export function setBrowserContextMode(v: boolean | null): void {
+  ctxModeOverride = v;
+}
+/** 当前是否启用共享宿主（设置页与路由都用这个判据，避免两处口径漂移） */
+export function browserContextEnabled(): boolean {
+  return ctxModeOverride ?? process.env['YUEDU_BROWSER_CONTEXT'] === '1';
+}
 function browserContextMode(): boolean {
-  return process.env['YUEDU_BROWSER_CONTEXT'] === '1';
+  return browserContextEnabled();
 }
 /** 这个键是否属于 context 模式该接管的那一类（见上） */
 function isContextKey(key: string, opts: { headless?: boolean; pinned?: boolean }): boolean {
@@ -590,6 +602,72 @@ export async function readCookiesViaCdp(s: BrowserSession): Promise<Array<Record
   });
 }
 
+/**
+ * `#515` **context 凭证持久化**（P1-3 的核心）：cookie 不随进程/context 丢。
+ *
+ * 背景：`BrowserContext` 的 cookie **只在内存**（进程退出即丢），而独立 profile 是落盘的
+ * ⇒ 共享宿主模式下，渲染期拿到的 `cf_clearance` 等挑战凭证不能跨重启复用，撞 CF 的源
+ * 每次都要重新过挑战。这是 `#514` 保持默认关的唯一原因。
+ *
+ * 做法：**存在 profileDir 下的 JSON**（不是源 CookieStore —— 那个只存 `name=value`
+ * 并且会被拼进 Cookie 请求头，塞完整 cookie 对象会污染请求）。
+ *  · 回收前 `Storage.getCookies({browserContextId})` → `ctx-cookies.json`；
+ *  · 下次建 context 时 `Storage.setCookies({cookies, browserContextId})` 灌回去。
+ *
+ * ⚠️ 只回传 CDP 认得的字段：`partitionKey`/`size`/`session` 这类返回字段塞回去会报错。
+ */
+const CTX_COOKIE_FILE = 'ctx-cookies.json';
+const COOKIE_FIELDS = new Set([
+  'name', 'value', 'domain', 'path', 'expires', 'httpOnly', 'secure', 'sameSite',
+  'priority', 'sameParty', 'sourceScheme', 'sourcePort',
+]);
+function pickCookieFields(list: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return list.map((c) => {
+    const out: Record<string, unknown> = {};
+    for (const k of COOKIE_FIELDS) if (c[k] !== undefined) out[k] = c[k];
+    return out;
+  }).filter((c) => typeof c['name'] === 'string' && String(c['name']));
+}
+
+/** 回收前落盘（best-effort：存不下也要让回收继续） */
+async function saveContextCookies(s: BrowserSession): Promise<void> {
+  if (!s.browserContextId) return;
+  try {
+    const cdp = await CdpClient.connect(s.wsUrl, 2000);
+    try {
+      const r = await cdp.send<{ cookies?: Array<Record<string, unknown>> }>('Storage.getCookies', {
+        browserContextId: s.browserContextId,
+      });
+      const list = pickCookieFields(r.cookies ?? []);
+      mkdirSync(s.profileDir, { recursive: true });
+      writeFileSync(join(s.profileDir, CTX_COOKIE_FILE), JSON.stringify(list));
+    } finally {
+      cdp.close();
+    }
+  } catch {
+    /* 宿主已关 / context 已失效：都算「没东西可存」 */
+  }
+}
+
+/** 建 context 后灌回上次的 cookie（在导航**之前**调用，页面首次加载就带登录态/clearance） */
+async function restoreContextCookies(s: BrowserSession): Promise<void> {
+  if (!s.browserContextId) return;
+  const f = join(s.profileDir, CTX_COOKIE_FILE);
+  if (!existsSync(f)) return;
+  try {
+    const list = JSON.parse(readFileSync(f, 'utf8')) as Array<Record<string, unknown>>;
+    if (!Array.isArray(list) || !list.length) return;
+    const cdp = await CdpClient.connect(s.wsUrl, 2000);
+    try {
+      await cdp.send('Storage.setCookies', { cookies: pickCookieFields(list), browserContextId: s.browserContextId });
+    } finally {
+      cdp.close();
+    }
+  } catch {
+    /* 文件损坏 / 字段不兼容 ⇒ 当作没有（不影响新建 context） */
+  }
+}
+
 /** 在页面会话里预置 cookie（“换账号”场景带上已有会话；best-effort） */
 export async function setCookiesViaCdp(s: BrowserSession, cookies: Array<Record<string, unknown>>): Promise<void> {
   await withPageSession(s, async (cdp, sid) => {
@@ -616,6 +694,8 @@ export async function killSession(s: BrowserSession, opts: { keepProfile?: boole
    * 「清掉这个源的 cookie / storage 并关掉它的页面」，宿主进程与别人的 context 毫发无损）。
    */
   if (s.browserContextId) {
+    // `#515` 先落盘 cookie 再销毁 context（否则 cf_clearance 等挑战凭证跟着一起没）
+    await saveContextCookies(s);
     try {
       const cdp = await CdpClient.connect(s.wsUrl, 2000);
       try {
@@ -798,6 +878,8 @@ async function acquireLocked(key: string, opts: AcquireOptions = {}): Promise<{ 
         browserContextId: contextId,
       };
       sessions.set(key, s);
+      // `#515` 先把上次落盘的 cookie 灌回这个新 context（在 finishAcquire 导航之前）
+      await restoreContextCookies(s);
       return finishAcquire(s, reused, opts);
     }
     let l: { child: ChildProcess; port: number; wsPath: string };

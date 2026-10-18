@@ -393,6 +393,26 @@ export async function runAction(
  * ⚠️ 任何异常（老服务端没有该路由 / 流中断）都向上抛 ⇒ 调用方回退普通 `runAction`，
  * 从而保留验证重试、toast、截断提示等既有语义。
  */
+/**
+ * `#515` 渲染是否共享宿主浏览器（设置页开关，服务端持久化到 `data/browser-config.json`）。
+ *
+ * `persisted` = 落盘值（null 表示从未设置过），`env` = 环境变量是否开启了它 ——
+ * 设置页据此展示「跟随环境变量 / 已显式设置」的区别。
+ */
+export async function getBrowserContextMode(): Promise<{ enabled: boolean; persisted: boolean | null; env: boolean }> {
+  const r = await fetch(`${BASE}/browser/context`);
+  if (!r.ok) throw new Error(`browser/context ${r.status}`);
+  return (await r.json()) as { enabled: boolean; persisted: boolean | null; env: boolean };
+}
+export async function setBrowserContextMode(enabled: boolean): Promise<void> {
+  const r = await fetch(`${BASE}/browser/context`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!r.ok) throw new Error(`browser/context ${r.status}`);
+}
+
 export async function runDetailStream(
   sourceId: string,
   id: string,

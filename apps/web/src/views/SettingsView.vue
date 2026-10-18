@@ -27,6 +27,8 @@ import {
   type DirectLinkState, type DirectLinkTestOutcome,
   getNetworkProxy,
   putNetworkProxy,
+  getBrowserContextMode,
+  setBrowserContextMode,
 } from '../api';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
@@ -504,10 +506,34 @@ function fmtIso(iso: string | null | undefined): string {
   return `${d.getMonth() + 1}-${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/**
+ * `#515` 渲染共享宿主开关（服务端持久化；对新渲染会话生效，已在跑的不受影响）。
+ * 默认关 —— 打开后所有源的渲染共用一只 Chromium（内存约 -67%，后续源冷启快 ~10 倍）。
+ */
+const ctxMode = ref(false);
+async function loadCtxMode(): Promise<void> {
+  try {
+    ctxMode.value = (await getBrowserContextMode()).enabled;
+  } catch {
+    /* 老服务端没有该接口：保持关 */
+  }
+}
+async function toggleCtxMode(): Promise<void> {
+  const next = !ctxMode.value;
+  ctxMode.value = next; // 乐观更新，失败回滚
+  try {
+    await setBrowserContextMode(next);
+  } catch {
+    ctxMode.value = !next;
+    themeXferMsg.value = '渲染共享宿主：开关保存失败（服务端未更新）';
+  }
+}
+
 onMounted(async () => {
   void st.loadMeta();
   void ping();
   void loadProxy(); // `#386` 系统代理回显
+  void loadCtxMode(); // `#515` 渲染共享宿主回显
   // `#209`：桌面端状态只在桌面端外壳里有意义（浏览器下 `desk` 保持 null，分区也不渲染）
   if (isDesktop()) void refreshDesktop();
 });
@@ -1324,6 +1350,17 @@ watch(section, (s) => {
           <div class="setting-info"><b>Cookie / 登录态</b><span>按源隔离，服务端持久化（data/cookies.json）</span></div>
           <span class="tag">{{ st.sources.length }} 源</span>
         </div>
+        <!-- `#515` P1-2/P1-3 收尾：渲染共享宿主（默认关，开关落盘，对新渲染会话生效）。
+             打开后所有源的渲染共用一只 Chromium；凭证（含 cf_clearance）持久化在 profile 目录，
+             撞 CF 的源仍能复用 clearance，不必反复过挑战。 -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>渲染共享宿主浏览器</b>
+            <span>所有源的渲染共用一只 Chromium：内存约 -67%、后续源冷启约快 10 倍。凭证已持久化（含 cf_clearance），撞 CF 的源可复用。开关对新渲染会话生效</span>
+          </div>
+          <div class="switch" :class="{ on: ctxMode }" title="开启 / 关闭渲染共享宿主" @click="toggleCtxMode()"></div>
+        </div>
+
         <!-- `#386` 引擎系统代理：引擎（undici）默认不吃系统代理，直连被运营商阻断的站点
              （如 Cloudflare 104.26 段）需要借代理出网。保存即生效，不用重启。 -->
         <div class="setting-row" style="align-items: flex-start">
