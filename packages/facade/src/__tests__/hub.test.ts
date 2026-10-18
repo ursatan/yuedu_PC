@@ -93,7 +93,7 @@ test('#428 SourceState.allowInsecureTls：默认关（安全默认）', () => {
   assert.equal(hub.sources.get('A')?.state.allowInsecureTls, false, '可关回');
 });
 
-test('`#481` ctx.http：403+WAF 特征页 ⇒ antibotReplay 重放，渲染 HTML 当作响应', async () => {
+test('`#481`/`#518` ctx.http：403+WAF ⇒ 重放；**同一 URL 第二次命中成功缓存（不再 403）**', async () => {
   const calls: string[] = [];
   const engine: RuleEngine<unknown, unknown> = {
     kind: 'probe481',
@@ -103,7 +103,9 @@ test('`#481` ctx.http：403+WAF 特征页 ⇒ antibotReplay 重放，渲染 HTML
     compile: (raw: unknown) => ({ ok: true, rule: raw, issues: [] }),
     async home(_rule: unknown, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
       const r1 = await ctx.http.request('https://x.test/list/1');
-      const r2 = await ctx.http.request('https://x.test/list/1'); // 同 URL 第二次 ⇒ 10 分钟内不再重放
+      // `#518` 同 URL 第二次（= 用户回看已读章节 / 点刷新正文）必须仍拿到真页面，
+      // 不能因为「重放过的 URL 进冷却」而返回 403 —— 这正是用户实测立案的缺陷。
+      const r2 = await ctx.http.request('https://x.test/list/1');
       return {
         items: [
           { id: 'x', kind: 'book', title: `b1=${String(r1.body).length} b2=${String(r2.body).length}`, layout: 'grid-card', payload: {} },
@@ -128,8 +130,52 @@ test('`#481` ctx.http：403+WAF 特征页 ⇒ antibotReplay 重放，渲染 HTML
   hub.registerEngine(engine);
   hub.importSource({ __kind: 'probe481', name: 'p' }, { id: 'P' });
   const r = (await hub.run('home', 'P', { action: 'home', page: 9 })) as UnifiedListResult;
-    assert.equal(r.items[0]!.title, 'b1=18 b2=66', '第一次重放（18 字真页面），第二次同 URL 命中 10 分钟去重拿原 403');
-  assert.equal(calls.length, 1, '同 URL 10 分钟内只重放一次（去重生效）');
+    assert.equal(r.items[0]!.title, 'b1=18 b2=18', '两次都拿到 18 字真页面（修复前第二次是 403 挑战页 66 字）');
+  assert.equal(calls.length, 1, '同 URL 只渲染一次（第二次命中成功缓存，不重复消耗渲染额度）');
+});
+
+test('`#518` 重放**失败**仍进 10 分钟冷却（防打爆渲染额度，语义不能丢）', async () => {
+  let calls = 0;
+  const engine: RuleEngine<unknown, unknown> = {
+    kind: 'probe518',
+    version: '0.0.0',
+    capabilities: ['home'],
+    detect: (raw: unknown) => (raw as Record<string, unknown>)?.['__kind'] === 'probe518',
+    compile: (raw: unknown) => ({ ok: true, rule: raw, issues: [] }),
+    async home(_rule: unknown, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+      const r1 = await ctx.http.request('https://x.test/fail/1');
+      const r2 = await ctx.http.request('https://x.test/fail/1');
+      return {
+        items: [
+          {
+            id: 'x',
+            kind: 'book',
+            title: `s1=${r1.status} s2=${r2.status}`,
+            layout: 'grid-card',
+            payload: {},
+          },
+        ],
+        page: { page: req.page ?? 1, pageCount: 1, total: 0, hasMore: false },
+      };
+    },
+  } as unknown as RuleEngine<unknown, unknown>;
+  const hub = new EngineHub({
+    sandbox: noopSandbox,
+    httpFactory: () => ({
+      async request() {
+        return { status: 403, headers: {}, body: '<title>Just a moment...</title>cloudflare', url: '' } as never;
+      },
+    }),
+    antibotReplay: async () => {
+      calls += 1;
+      return null; // 渲染也过不了 ⇒ 失败
+    },
+  } as unknown as HubOptions);
+  hub.registerEngine(engine);
+  hub.importSource({ __kind: 'probe518', name: 'p518' }, { id: 'P518' });
+  const r = (await hub.run('home', 'P518', { action: 'home', page: 1 })) as UnifiedListResult;
+  assert.equal(r.items[0]!.title, 's1=403 s2=403', '失败时两次都是原 403（不伪造成功）');
+  assert.equal(calls, 1, '失败后进冷却：同一 URL 10 分钟内只尝试渲染一次');
 });
 
 test('`#483` 反爬重放**中途回收**的 cookie：本次 run 的后续请求必须带上（cookie store 不许抓快照）', async () => {

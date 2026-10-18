@@ -184,6 +184,13 @@ export function pickFirstExploreUrl(
   return null;
 }
 
+/** `#518` 成功重放 HTML 的缓存时长（与失败冷却同量级；正文页内容不会分钟级变化） */
+const ANTIBOT_HTML_TTL_MS = 10 * 60_000;
+/** 成功缓存条目上限（正文页 ~20KB ⇒ 200 条约 4MB，足够覆盖一本书的回看） */
+const ANTIBOT_HTML_MAX = 200;
+/** 失败冷却：同一 URL 重放失败后 10 分钟内不再尝试（防打爆渲染额度） */
+const ANTIBOT_RETRY_COOLDOWN_MS = 10 * 60_000;
+
 export class EngineHub {
   readonly registry = new EngineRegistry();
   readonly sources = new SourceStore();
@@ -202,6 +209,16 @@ export class EngineHub {
   private antibotReplay?: (url: string, sourceId: string, ctx?: { background?: boolean }) => Promise<{ html: string } | null>;
   /** `#481` 每 URL 重放去重（10 分钟内同一 URL 只重放一次 —— 防 WAF 页把渲染额度打爆） */
   private antibotTried = new Map<string, number>();
+  /**
+   * `#518` **成功重放的 HTML 缓存**（key = `sourceId|url`）。
+   *
+   * 为什么必须有它（用户真机实测立案）：旧实现只有 `antibotTried` 这一道
+   * 「每 URL 10 分钟最多重放一次」的护栏，而它把**成功**的那次也记了进去 ⇒
+   * 同一章节页的**第二次**请求（回看已读章节 / 点「刷新正文」）直接返回原始 403，
+   * 连渲染都不再尝试。表现就是「往后读新章节一路正常，往回读同一章必 403，刷新也没用」——
+   * 用户据此怀疑「为什么新章节能拉、旧章节不能」，质疑完全正确：不是源站，是我们自己的闸门。
+   */
+  private antibotHtml = new Map<string, { html: string; at: number }>();
   private httpHeaders: Record<string, string>;
   private timeoutMs: number;
   private httpFactory: (opts?: HttpClientScopeOptions) => HttpClient;
@@ -681,8 +698,21 @@ export class EngineHub {
             const wafHit = head.length > 0 && (((resp.status === 403 || resp.status === 503) && weak) || strong);
             if (!wafHit) return resp;
             const key = `${sourceId}|${url}`;
+            /**
+             * `#518` **先查成功缓存**：同一章节页在 TTL 内再次被请求（回看 / 刷新正文）时，
+             * 直接返回上次渲染好的 HTML —— 不再被「只重放一次」挡成 403，也不用再等
+             * 6.5s 的 CF 挑战。这是「回看已读章节必 403」的直接修复点。
+             */
+            const cached = this.antibotHtml.get(key);
+            if (cached) {
+              if (Date.now() - cached.at < ANTIBOT_HTML_TTL_MS) {
+                return { ...resp, status: 200, headers: {}, body: cached.html, stream: undefined } as typeof resp;
+              }
+              this.antibotHtml.delete(key);
+            }
             const last = this.antibotTried.get(key);
-            if (last && Date.now() - last < 600_000) return resp;
+            if (last && Date.now() - last < ANTIBOT_RETRY_COOLDOWN_MS) return resp;
+            // 占位：同一 URL 的并发请求不要各起一次渲染（成功后立刻删除，语义见下）
             this.antibotTried.set(key, Date.now());
             if (this.antibotTried.size > 500) this.antibotTried.clear();
             try {
@@ -693,6 +723,17 @@ export class EngineHub {
               }
               // 低频事件（每 URL 10 分钟最多一次）⇒ 直接留痕到日志（铁律 3：兜底必须留痕）
               console.log(`[hub] antibot-replay：${sourceId} · ${String(url).slice(0, 120)} · 渲染 ${hit.html.length} 字节`);
+              /**
+               * ★ **成功 ⇒ 解除失败冷却 + 写成功缓存**。
+               * 旧实现把成功也留在 `antibotTried` 里，等于「成功过的 URL 10 分钟内不许再渲染」
+               * ⇒ 回看/刷新必 403。现在成功不再占冷却位，改为缓存 HTML（回看直接命中）。
+               */
+              this.antibotTried.delete(key);
+              this.antibotHtml.set(key, { html: hit.html, at: Date.now() });
+              if (this.antibotHtml.size > ANTIBOT_HTML_MAX) {
+                const oldest = this.antibotHtml.keys().next().value;
+                if (oldest !== undefined) this.antibotHtml.delete(oldest);
+              }
               return { ...resp, status: 200, headers: {}, body: hit.html, stream: undefined } as typeof resp;
             } catch (e) {
               // ⚠️ 不能静默：首版 catch{} 吞掉了渲染失败（Chrome 启动失败/超时），表现为「点击源没有任何响应」
