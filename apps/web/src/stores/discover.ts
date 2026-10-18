@@ -107,6 +107,65 @@ function blank(): DiscState {
 }
 
 /** 发现页状态：home 拉首页 / category 按筛选组拉分类。按 kind 分桶互不干扰、跨路由保留。 */
+/**
+ * `#505` P0-3 **发现页结果缓存**（切回看过的源/分类不再全量重拉）。
+ *
+ * 用户口径：「发现页切源卡顿」的另一半是「慢」——`#497` 实证 272 次 stall 之外，切回看过的源
+ * 每次都全量重拉（2~5s），体感与卡死接近。这里按（源, 动作, 筛选组）做 TTL 缓存：
+ *  · 命中 ⇒ 直接把上次结果写回状态（<200ms，判据见 roadmap P0）；
+ *  · `refreshContent`（右栏刷新按钮）**不读缓存**，天然绕过并更新缓存；
+ *  · TTL 10 分钟（首页/分类的内容变动没那么快；换源/换分类不冲突，因为是不同 key）。
+ *
+ * ⚠️ 只在 `load()`（切源 / ensureLoaded / 改筛选）生效；`loadMore` 翻页不缓存（用户已经在往下读）。
+ */
+type DiscoverCacheEntry = {
+  at: number;
+  items: DiscState['items'];
+  filters: DiscState['filters'];
+  hint: string;
+  page: number;
+  hasMore: boolean;
+  nextUrl: string;
+  startPage: DiscState['startPage'];
+};
+const DISCOVER_CACHE = new Map<string, DiscoverCacheEntry>();
+const DISCOVER_TTL_MS = 10 * 60_000;
+const DISCOVER_CACHE_MAX = 80;
+function discoverCacheKey(sourceId: string, act: string, f: Record<string, string> | undefined): string {
+  // key 必须含筛选组：切分类 / 改 $input / 控件 $action 都是不同结果集
+  return [sourceId, act, JSON.stringify(f ?? {})].join('|');
+}
+function discoverCacheGet(key: string): DiscoverCacheEntry | null {
+  const hit = DISCOVER_CACHE.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > DISCOVER_TTL_MS) {
+    DISCOVER_CACHE.delete(key);
+    return null;
+  }
+  return hit;
+}
+function discoverCachePut(key: string, entry: DiscoverCacheEntry): void {
+  // 简单 LRU：超上限删最早的（Map 保持插入序；命中不重排——够用）
+  if (DISCOVER_CACHE.size >= DISCOVER_CACHE_MAX) {
+    const oldest = DISCOVER_CACHE.keys().next().value;
+    if (oldest !== undefined) DISCOVER_CACHE.delete(oldest);
+  }
+  DISCOVER_CACHE.set(key, entry);
+}
+/** 缓存命中的写回（`active` 保持调用方现值——key 已含筛选组） */
+function applyCachedDiscover(b: DiscState, hit: DiscoverCacheEntry): void {
+  b.items = hit.items.map((it) => ({ ...it }));
+  b.filters = hit.filters;
+  b.hint = hit.hint;
+  b.page = hit.page;
+  b.hasMore = hit.hasMore;
+  b.nextUrl = hit.nextUrl;
+  b.startPage = hit.startPage;
+  b.loadedAt = hit.at;
+  b.err = '';
+  b.loading = false;
+}
+
 export const useDiscoverStore = defineStore('discover', () => {
   const buckets = ref<Record<string, DiscState>>({});
 
@@ -172,6 +231,21 @@ export const useDiscoverStore = defineStore('discover', () => {
     try {
       const act = b.active ? 'category' : 'home';
       const f = buildFilters(b, action);
+      // `#505` 命中缓存 ⇒ 直接恢复快照（<200ms），不发请求；finally 会把 loading 复位
+      const ck = discoverCacheKey(b.sourceId, act, f);
+      const cached = discoverCacheGet(ck);
+      if (cached) {
+        applyCachedDiscover(b, cached);
+        if (opts.autoPickFirst && act === 'home' && !b.active && cached.filters.length) {
+          const g = cached.filters[0];
+          const first = g?.options.find((o) => o.value && !o.header && (!o.kind || o.kind === 'url'));
+          if (g && first?.value) {
+            b.active = { key: g.key, value: first.value };
+            await load(kind);
+          }
+        }
+        return;
+      }
       const r = (await runAction(b.sourceId, act, { filters: f, signal: ctrl.signal })) as {
         items?: Array<Record<string, unknown>>;
         filters?: DiscState['filters'];
@@ -209,6 +283,17 @@ export const useDiscoverStore = defineStore('discover', () => {
         }
       }
       b.loadedAt = Date.now();
+      // `#505` 写缓存（只缓存首屏；loadMore 翻页不进缓存）
+      discoverCachePut(ck, {
+        at: b.loadedAt,
+        items: b.items.map((it) => ({ ...it })),
+        filters: b.filters,
+        hint: b.hint,
+        page: b.page,
+        hasMore: b.hasMore,
+        nextUrl: b.nextUrl,
+        startPage: b.startPage,
+      });
       // （分页状态已在 items 之前写入，见上方注释）
     } catch (e) {
       // 被中断的请求不算错误（用户主动改了分类/源，旧响应没价值）
@@ -280,6 +365,17 @@ export const useDiscoverStore = defineStore('discover', () => {
       b.nextUrl = r.page?.nextUrl ?? '';
       b.items = (r.items ?? []).map((it) => ({ ...it, sourceId: b.sourceId }));
       b.loadedAt = Date.now();
+      // `#505` 刷新成功后同步更新缓存（否则切回来又看到旧数据）
+      discoverCachePut(discoverCacheKey(b.sourceId, act, b.active ? buildFilters(b) : undefined), {
+        at: b.loadedAt,
+        items: b.items.map((it) => ({ ...it })),
+        filters: b.filters,
+        hint: b.hint,
+        page: b.page,
+        hasMore: b.hasMore,
+        nextUrl: b.nextUrl,
+        startPage: b.startPage,
+      });
       // filters 刻意不更新——分类只在「刷新分类」时重建
     } catch (e) {
       if (ctrl.signal.aborted || seq !== b.seq) return;
