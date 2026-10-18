@@ -2572,6 +2572,22 @@ export const useReaderStore = defineStore('reader', () => {
     lastReadIdx.value = -1; // `#294` 换书必须一并清（否则目录高亮串到上一本的进度章）
   }
   function close() {
+    /**
+     * `#520` **未入书架的书籍：关闭详情页即清掉它的本地缓存**。
+     *
+     * 用户口径：从发现页随手翻的书（没加书架）不该长期占着 IndexedDB —— 「30 分钟/1 小时超时」
+     * 或「关闭详情页直接清」都可以。这里选**立即清**：零定时器、零额外状态、行为确定。
+     *
+     * 判定：书架键（`key ?? itemKey(sourceId, payload)`）与当前书键相同 ⇒ 在书架 ⇒ **保留**
+     * （书架书籍有默认 20 章预取，属于「要长期用」的）。不在书架 ⇒ 清正文缓存 + 目录元数据。
+     *
+     * ⚠️ 取舍（已与用户确认）：立即清 ⇒ 重新打开这本**未入书架**的书要重新拉目录/正文。
+     * 在书架的书不受影响；「返回详情」（`reset()`）也不触发（不是关闭详情页）。
+     */
+    const closingKey = currentKey.value;
+    const closingSourceId = sourceId.value;
+    const closingPayload = (it0.value?.payload ?? {}) as unknown;
+    const inShelf = !!closingKey && shelf.value.some((b) => (b.key ?? itemKey(b.sourceId, b.payload)) === closingKey);
     open.value = false;
     chapter.value = null;
     detail.value = null;
@@ -2580,6 +2596,14 @@ export const useReaderStore = defineStore('reader', () => {
     rssArticle.value = false; // `#399`
     chapterIdx.value = -1;
     lastReadIdx.value = -1;
+    if (closingKey && !inShelf) {
+      // fire-and-forget：清理是后台 IndexedDB 事务，不阻塞关闭动画
+      void clearBookCache({
+        key: closingKey,
+        sourceId: closingSourceId,
+        payload: closingPayload,
+      } as unknown as ShelfBook).catch(() => undefined);
+    }
   }
 
   /**
