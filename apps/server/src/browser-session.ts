@@ -45,11 +45,62 @@ export interface BrowserSession {
   pinned: boolean;
   /** 无头实例（渲染/补读 cookie 用） */
   headless: boolean;
+  /**
+   * `#514` **共享宿主时的浏览器上下文 ID**（`Target.createBrowserContext` 的产物）。
+   *
+   * 有值 ⇒ 本会话**没有自己的 Chromium 进程**：`port/wsUrl` 指向宿主（`__host`），
+   * cookie / storage 隔离靠这个 context。所有 `Target.createTarget` 与 `Target.getTargets`
+   * **必须**带上它（否则会串到默认 context，源之间共享 cookie —— 比不隔离更糟）。
+   */
+  browserContextId?: string;
   /** 最近一次使用时刻（TTL 回收判据） */
   lastUsedAt: number;
 }
 
 const sessions = new Map<string, BrowserSession>();
+
+/**
+ * `#514` **浏览器拓扑 context 化**开关（P1-2）。
+ *
+ * ## 为什么需要它（而不是直接改默认）
+ * `#491` P1-a 曾经实现过「宿主 + 按源 context」并冒烟通过，但因为**直接改默认路径**被用户
+ * 整体回滚（`backup-before-rollback-2110`）。教训写进了纪律：架构级改动必须
+ * **设置开关 + 隔离实例 A/B 对照**，数据达标才改默认。
+ *
+ * ## 收益与代价（A/B 要量化的就是这两项）
+ * · 收益：N 个渲染源从 N 个 Chromium 进程 → 1 个（内存 -50% 以上，冷启动只付一次）；
+ * · 代价：`BrowserContext` 的 cookie **只在内存**（进程退出即丢），而独立 profile 是落盘的
+ *   ⇒ 渲染期拿到的 `cf_clearance` 等挑战凭证不能跨重启复用。P1-3「凭证标准化」
+ *   （`Storage.getCookies` 持久化 + 下次 `setCookies`）就是为此准备的。
+ *
+ * ## 作用范围（有意收窄）
+ * 只接管 **`src:` 键 + 无头 + 未被 pin** 的会话（即渲染/抓取）。登录窗（有头、用户在操作）
+ * 仍走独立进程 —— 它要落盘 profile、要能接管、要让用户看见窗口，不该被共享宿主拖累。
+ */
+function browserContextMode(): boolean {
+  return process.env['YUEDU_BROWSER_CONTEXT'] === '1';
+}
+/** 这个键是否属于 context 模式该接管的那一类（见上） */
+function isContextKey(key: string, opts: { headless?: boolean; pinned?: boolean }): boolean {
+  return key.startsWith('src:') && opts.headless === true && opts.pinned !== true;
+}
+/**
+ * `#514` 统一构造 `Target.createTarget` 的参数。
+ *
+ * **唯一入口**：漏掉任何一处，那个 target 会落到默认 context ⇒ 源之间共享 cookie。
+ * 非 context 模式下按 `browserContextId` 缺省（行为与旧实现一致）。
+ */
+function targetParams(s: BrowserSession | undefined, extra: Record<string, unknown>): Record<string, unknown> {
+  return s?.browserContextId ? { ...extra, browserContextId: s.browserContextId } : extra;
+}
+/**
+ * `#514` 取（必要时拉起）**共享宿主**浏览器 —— 所有 context 会话都挂在它下面。
+ * 用 `acquire` 自身拿锁（`__host` 不满足 `isContextKey` ⇒ 不会再进 context 分支，无递归）。
+ */
+async function acquireHostBrowser(exe: string): Promise<BrowserSession> {
+  const { session } = await acquire('__host', { headless: true, exe, pinned: true });
+  return session;
+}
 
 /** 浏览器 profile 根目录（每个会话一个子目录）；服务端启动时用 `setBrowserProfileRoot` 指向数据目录 */
 let profileRoot = join(tmpdir(), 'yuedu-login-profiles');
@@ -339,16 +390,29 @@ export async function pickPageTarget(
   if (s.pageTargetId && (await targetAlive(cdp, s.pageTargetId))) {
     return { targetId: s.pageTargetId, created: false };
   }
-  const r = await cdp.send<{ targetInfos?: Array<{ targetId: string; type: string; url: string }> }>('Target.getTargets');
+  const r = await cdp.send<{ targetInfos?: Array<{ targetId: string; type: string; url: string; browserContextId?: string }> }>(
+    'Target.getTargets',
+  );
+  /**
+   * `#514` **必须按 context 过滤**：`Target.getTargets` 返回**所有** context 的 target，
+   * 不过滤就会认领别的源的标签（共享宿主下设成「串会话」，比不隔离更糟）。
+   * 非 context 模式也加上这条：默认 context 的 target 才归它。
+   */
+  const inScope = (r.targetInfos ?? []).filter((t) =>
+    s.browserContextId ? t.browserContextId === s.browserContextId : !t.browserContextId,
+  );
   // `#459`：渲染专用 tab（`renderTargetId`）不在候选内 —— 它归渲染用，不该被登录窗认领
-  const existing = (r.targetInfos ?? []).find(
+  const existing = inScope.find(
     (t) => t.type === 'page' && !/^about:blank$/i.test(t.url) && t.targetId !== s.renderTargetId,
   );
   if (existing) {
     s.pageTargetId = existing.targetId;
     return { targetId: existing.targetId, created: false };
   }
-  const c = await cdp.send<{ targetId: string }>('Target.createTarget', { url: createUrl ?? 'about:blank' });
+  const c = await cdp.send<{ targetId: string }>(
+    'Target.createTarget',
+    targetParams(s, { url: createUrl ?? 'about:blank' }),
+  );
   s.pageTargetId = c.targetId;
   return { targetId: c.targetId, created: true };
 }
@@ -472,8 +536,13 @@ export async function closeBlankTabs(s: BrowserSession): Promise<void> {
   try {
     // 最多 10 轮 × 60ms ≈ 600ms（实测 1~2 轮就收敛）；轮空即返回，稳态零开销。
     for (let pass = 0; pass < 10; pass += 1) {
-      const r = await cdp.send<{ targetInfos?: Array<{ targetId: string; type: string; url: string }> }>('Target.getTargets');
-      const pages = (r.targetInfos ?? []).filter((t) => t.type === 'page');
+      const r = await cdp.send<{
+        targetInfos?: Array<{ targetId: string; type: string; url: string; browserContextId?: string }>;
+      }>('Target.getTargets');
+      // `#514` 只看**本 context** 的 target（否则会把别的源的空白页当自己的收掉）
+      const pages = (r.targetInfos ?? []).filter(
+        (t) => t.type === 'page' && (s.browserContextId ? t.browserContextId === s.browserContextId : !t.browserContextId),
+      );
       const blanks = pages.filter(
         (t) => t.targetId !== s.pageTargetId && t.targetId !== s.renderTargetId && /^about:blank$/i.test(t.url),
       );
@@ -540,7 +609,28 @@ export async function setCookiesViaCdp(s: BrowserSession, cookies: Array<Record<
  * cookie DB 落盘），再等 exit；超时才 `kill()`。
  */
 export async function killSession(s: BrowserSession, opts: { keepProfile?: boolean } = {}): Promise<void> {
+  /**
+   * `#514` **共享宿主的会话只能收自己的 context**：
+   * `s.child` 是 undefined ⇒ 走下面的逻辑会执行 `Browser.close`，那是**把宿主整个关掉**
+   * （其他源的 context 全部失效）。这里改成 `Target.disposeBrowserContext`（等价于
+   * 「清掉这个源的 cookie / storage 并关掉它的页面」，宿主进程与别人的 context 毫发无损）。
+   */
+  if (s.browserContextId) {
+    try {
+      const cdp = await CdpClient.connect(s.wsUrl, 2000);
+      try {
+        await cdp.send('Target.disposeBrowserContext', { browserContextId: s.browserContextId });
+      } finally {
+        cdp.close();
+      }
+    } catch {
+      /* 宿主已经没了 / context 已被回收：都算「已经关了」 */
+    }
+    sessions.delete(s.key);
+    return;
+  }
   const child = s.child;
+
   const exited = new Promise<void>((resolve) => {
     if (!child || child.exitCode !== null || child.signalCode !== null) return resolve();
     child.once('exit', () => resolve());
@@ -585,6 +675,13 @@ export async function getSession(key: string): Promise<BrowserSession | null> {
     }
     sessions.delete(key);
   }
+  /**
+   * `#514` context 回话**不做接管**：它没有自己的进程与 `DevToolsActivePort`，
+   * 内存里丢了就是没了（宿主还在，重建一个 context 即可）。
+   * ⚠️ 若继续走下面的 `readActivePort(profileDir)`，会读到**上一次独立进程**遗留的端口文件
+   * ⇒ 认领到一个已经不对应任何 context 的旧浏览器（串 cookie 的隐患）。
+   */
+  if (browserContextMode() && isContextKey(key, { headless: true })) return null;
   const profileDir = profileDirForKey(key);
   const act = await readActivePort(profileDir);
   if (!act) return null;
@@ -670,6 +767,39 @@ async function acquireLocked(key: string, opts: AcquireOptions = {}): Promise<{ 
   if (!s) {
     const exe = String(opts.exe ?? '').trim() || findFullChromium() || '';
     if (!exe) throw new Error('未找到可用的完整浏览器（Chrome/Chromium/Edge）；可设 YUEDU_CHROMIUM_PATH_FULL 指定');
+    /**
+     * `#514` **context 模式**（开关默认关）：渲染类会话不再各起一只 Chromium，
+     * 而是挂在共享宿主下、按源开一个 `BrowserContext`（cookie/storage 隔离）。
+     * 见 `browserContextMode()` 的收益/代价说明。
+     */
+    if (browserContextMode() && isContextKey(key, opts)) {
+      const host = await acquireHostBrowser(exe);
+      const cdp = await CdpClient.connect(host.wsUrl);
+      let contextId = '';
+      try {
+        const r = await cdp.send<{ browserContextId: string }>('Target.createBrowserContext');
+        contextId = r.browserContextId;
+      } finally {
+        cdp.close();
+      }
+      s = {
+        key,
+        url: '',
+        exe,
+        port: host.port,
+        wsPath: host.wsPath,
+        wsUrl: host.wsUrl,
+        profileDir,
+        startedAt: Date.now(),
+        // 不 pin：渲染会话该被 TTL 回收（回收时只 disposeContext，不动宿主进程）
+        pinned: false,
+        headless: true,
+        lastUsedAt: Date.now(),
+        browserContextId: contextId,
+      };
+      sessions.set(key, s);
+      return finishAcquire(s, reused, opts);
+    }
     let l: { child: ChildProcess; port: number; wsPath: string };
     try {
       l = await spawnBrowser(exe, profileDir, {
@@ -932,13 +1062,16 @@ function enqueue<T>(key: string, fn: () => Promise<T>): Promise<T> {
 const RENDER_BUDGET_MS = 8_000;
 
 /** 渲染专用 tab 的创建（`background` 不被支持时回落普通创建）；`#459` 见 `renderTargetId` 的说明 */
-async function createRenderTarget(cdp: CdpClient, url: string, activate = false): Promise<string> {
+async function createRenderTarget(s: BrowserSession, cdp: CdpClient, url: string, activate = false): Promise<string> {
   try {
-    const c = await cdp.send<{ targetId: string }>('Target.createTarget', { url, background: !activate });
+    const c = await cdp.send<{ targetId: string }>(
+      'Target.createTarget',
+      targetParams(s, { url, background: !activate }),
+    );
     if (activate) await cdp.send('Target.activateTarget', { targetId: c.targetId }).catch(() => undefined);
     return c.targetId;
   } catch {
-    const c = await cdp.send<{ targetId: string }>('Target.createTarget', { url });
+    const c = await cdp.send<{ targetId: string }>('Target.createTarget', targetParams(s, { url }));
     return c.targetId;
   }
 }
@@ -1004,10 +1137,15 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
        * 一关 Chromium 就整只退出（⇒ 下一次反爬重放又要重新拉起浏览器，用户看到反复弹窗）。
        * 与 `closeBlankTabs` 同一条纪律：常驻会话必须始终留至少一个标签页。
        */
-      const r = await cdp.send<{ targetInfos?: Array<{ targetId: string; type: string }> }>('Target.getTargets');
-      const pages = (r.targetInfos ?? []).filter((t) => t.type === 'page');
+      const r = await cdp.send<{
+        targetInfos?: Array<{ targetId: string; type: string; browserContextId?: string }>;
+      }>('Target.getTargets');
+      // `#514` 同 context 口径（避免把别的源的标签算成自己的）
+      const pages = (r.targetInfos ?? []).filter(
+        (t) => t.type === 'page' && (s.browserContextId ? t.browserContextId === s.browserContextId : !t.browserContextId),
+      );
       if (pages.length <= 1) {
-        await cdp.send('Target.createTarget', { url: 'about:blank' }).catch(() => undefined);
+        await cdp.send('Target.createTarget', targetParams(s, { url: 'about:blank' })).catch(() => undefined);
       }
       await cdp.send('Target.closeTarget', { targetId: id });
     } catch {
@@ -1018,7 +1156,7 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
   const run = async (): Promise<string> => {
     // `#459`：**渲染专用 tab**（不再复用 `s.pageTargetId`）—— 旧实现会把用户正在看的
     // 登录页标签导航走（表现：用户开着登录窗点别的源，登录页被顶掉）
-    targetId = await createRenderTarget(cdp, url, opts.activate === true);
+    targetId = await createRenderTarget(s, cdp, url, opts.activate === true);
     s.renderTargetId = targetId;
     const att = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
     const sid = att.sessionId;
