@@ -61,7 +61,7 @@
 
 | 编号 | 任务 | 状态 |
 |-|-|-|
-| **`#473`** | **V6 未闭环**：含 `Packages.`/`JavaImporter` 脚本被 `needsJavaBridgeL1` 强留 L1，`java.ajax` 走 `execFileSync(curl)` 阻塞 | ⏳ 待语料：`#463①` V6 收尾；**短期整类修 = L1 求值下 worker（P0，见 `#497` 文档）** |
+| **`#473`** | V6 未闭环（含 `Packages.`/`JavaImporter` 脚本强留 L1） | 🔁 **并入 `#523`**：实测 29 源（JavaImporter 13 · org.jsoup 10 · StrResponse 4 · okhttp3 4 · Bitmap 4），worker 硬桥补齐后自然收口 |
 | **`#477`** | TTY 之外仍周期卡 5~70s | 🔄 取证已到（`#497`）：stall 272 次/4 天 · category 占 74% ⇒ 主因 = L1 同步阻塞家族；修复已随 P0 落地，待连续 3 天观察 |
 | **`#487`** | worker 求值 IPC 优化（并入原 `#480` 的 <2s 目标） | ⏳ **可选（降级）**：目录 CPU 2.75s/712 章（≈1.93ms/次，其中 IPC ~0.95ms）；优化到 0.3ms ⇒ 目录 -0.9s（-35%）。但真实 detail 6.37s 主要是站点 PoW ⇒ 体感收益 ~15%，排在 P2 之后 |
 | **`#498`~`#521`** | P0/P1 + 缺陷修复共 24 项 | ✅ **全部完成（10-18~19）**：stall 埋点 · L1 worker 化 · 发现页缓存 · 反检测 · 拓扑 context 化（-67% 内存）· 凭证持久化 · 落盘修复 · 七猫正文 · 搜索页 5 缺陷 · 详情分阶段（首屏 0.29s）· 回看 403 · 标签页泄漏 · 未入书架清缓存 · 源医生离线诊断。逐项见 `logs/agent-changelog-2026-10-18*.md` / `-19*.md` |
@@ -69,9 +69,7 @@
 | **`#523`** | **worker 侧 `JavaImporter` + `document`** | ⬜ 待办：宿主已实现、worker 无 ⇒ 13 源仍留 L1（主线程同步）。worker eval 非严格模式，`with`+`importPackage` 可做；解析层与 `#522` 共用 |
 | **`#524`** | **P2 调研报告（三项目）** | ✅ 完成（10-19）：A `legado-book-source-skill` 价值最高（`js-api.md` 可转能力对照、`troubleshoot.md` 可转失败分类）；B `legado-source-generator` 可借鉴列表交集算法与搜索捕获；C IMA 本次工具未暴露需重连。见 `ref/p2-research-2026-10-19.md` |
 | **`#525`** | **context 化改默认（观察 2 天）** | ⏳ 待办（10-21）：保持现状再观察 2 天；无异常 ⇒ 默认改为开（`browserContextEnabled()` 缺省 true，设置页仍可关） |
-| **`#495`** | 反爬触发来源留痕（`lastClientOf` + antibot 触发来源日志，ref=页面 URL 一眼定位） | ✅ 完成（2a94b81，实测可用） |
 | **`#496`** | 后台任务撞 WAF 不弹有头：`external.background` 透传 + `ShelfUpdater` 标 background | ✅ 完成（ce68233）；**待真机确证**（书架含 CF 站书时看「后台任务撞 WAF ⇒ 跳过」日志） |
-| **`#497`** | 方向评估：stall 实证归因（主因 = L1 同步阻塞家族，37/246 源强留 L1）· 重写评估（**不重写**，结构级迭代）· 路线 P0~P4 | ✅ 完成；**P0~P4 待拍板** ⇒ `docs/ref/direction-eval-2026-10-18.md` |
 > ✅ 已归档：`#469` 四季书屋登录语义 · `#470` 枫叶代理流式+点歌（真根因 `#470c`）· `#471` 听友M ChaCha20 · `#474` `Packages.org` · `#463`/`#464`/`#467`（§AZ）；**10-17~10-18 移 §BC**：`#468`/`#475`/`#478`/`#484`/`#485`/`#486`/`#488`/`#489`/`#490` · `#492`~`#497`。更早见 done-index §M / §AF~§AY。
 
 ---
