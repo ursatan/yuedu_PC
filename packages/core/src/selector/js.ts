@@ -2038,6 +2038,55 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
   const libFns = new Set<string>();
   const libVarsTmp = new Set<string>();
   if (opts.lib) scanDecls(opts.lib, libFns, libVarsTmp);
+  /**
+   * `#509` **jsLib 只编译一次**（L1 求值第二刀；用户实测：七猫 712 章目录 → stall 34s）。
+   *
+   * ## 问题（bench + CPU profile 双证，见 `.tmp-510/`）
+   * 旧实现每次 eval 都 `new Function(\`${lib}${hoist}${preassign}eval(prepared)\`)`，而 lib 是
+   * **55KB 级**文本。V8 对 `new Function(src)` 有编译缓存，但键是**整个 src** —— 真实目录解析里
+   * 每章的 code 都不同（`{{$.id}}`/`{{$.content_md5}}`）⇒ 缓存 100% miss ⇒ **每次重编译 55KB**。
+   * 实测：固定 code 1.09ms / 变化 code 5.88ms（差值 4.79ms 全在 lib 编译）；
+   * profile 也印证：85% self time 在 `l1Eval` 本体（编译发生在 native，不计入子函数）。
+   *
+   * ## 做法
+   * lib **编译一次**成 factory（返回「lib 顶层声明」的作用域对象），每次 eval 只编译 code：
+   *   `scope = factory.call(g)` + `new Function('__s','__c','with(__s){ eval(__c) }')`。
+   * **注意 `factory.call(g)` 是每次执行的** —— lib 顶层照常跑（含 `var token = java.xxx()`
+   * 这类依赖 bindings 的赋值），所以语义与旧路径一致，只省掉重复编译。
+   * 标识符解析顺序也与旧路径一致：先 lib 声明（with 作用域）→ 再全局（bindings 已注入）。
+   *
+   * ## 为什么不缓存 scope（更快 0.11ms vs 0.21ms）
+   * 源库实测有 **16 个源**的 jsLib 顶层引用了 `java`/`source`/`cookie`/`cache`（见 `#509` 记录），
+   * 只建一次会让它们读到 stale 值。每次重建只贵 0.1ms，不值得为此冒险。
+   *
+   * ## 回退
+   * `YUEDU_JS_LIBSCOPE=0` 走旧路径（对齐 `#491` 纪律：核心 eval 路径必须可回退）。
+   * lib 构建失败（源本身语法错）也自动回退，让旧路径按原样报错（错误信息带源码行号，更贴近源）。
+   */
+  const libScopeFactory: (() => Record<string, unknown>) | null = (() => {
+    if (!opts.lib || !lib) return null;
+    if (process.env['YUEDU_JS_LIBSCOPE'] === '0') return null;
+    const names = [...new Set([...libFns, ...libVarsTmp])].filter(
+      (n) => /^[A-Za-z_$][\w$]*$/.test(n) && !JS_RESERVED.has(n),
+    );
+    if (!names.length) return null;
+    const collect = names
+      .map(
+        (n) =>
+          `try{ if (typeof ${n} !== 'undefined') __yueduLibScope[${JSON.stringify(n)}] =` +
+          ` typeof ${n} === 'function' ? ${n}.bind(globalThis) : ${n}; }catch(e){}`,
+      )
+      .join('\n');
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      return new Function(
+        `${lib}${hoistStmts(libFns)}\nvar __yueduLibScope = {};\n${collect}\nreturn __yueduLibScope;`,
+      ) as unknown as () => Record<string, unknown>;
+    } catch (e) {
+      console.warn('[js] jsLib 预编译失败，回退逐次编译路径：', e instanceof Error ? e.message : e);
+      return null;
+    }
+  })();
   const l1Eval = (code: string, bindings: Record<string, unknown>): unknown => {
     ctxHolder.value = bindings?.['$'];
     /**
@@ -2158,12 +2207,25 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       const preassign = shadowed.length
         ? `var ${shadowed.map((n) => `${n}=globalThis[${JSON.stringify(n)}]`).join(',')};`
         : '';
+      // `#509`：lib 已预编译 ⇒ 本次只编译 code（不再把 55KB lib 放进每次的 new Function 源码）
+      if (libScopeFactory) {
+        const scope = libScopeFactory.call(g);
+        // eslint-disable-next-line @typescript-eslint/no-implied-eval
+        const fnWithLib = new Function(
+          '__yueduScope',
+          '__yueduCode',
+          `${preassign}with(__yueduScope){\nvar __yueduRet=eval(__yueduCode);\n}` +
+            `${hoistStmts(codeVars)}return __yueduRet;`,
+        );
+        return fnWithLib.call(g, scope, prepared);
+      }
       // eslint-disable-next-line @typescript-eslint/no-implied-eval
       const fn = new Function(
         `${lib}${hoistStmts(libFns)}${preassign}var __yueduRet=eval(${JSON.stringify(prepared)});` +
           `${hoistStmts(codeVars)}return __yueduRet;`,
       );
       return fn.call(g);
+
     } catch (e) {
       // 语法错补「出错位置 + 片段」（两条路径同逻辑，见 selector/js-error.ts）——
       // 原来只有一句 "Invalid or unexpected token"，看不出是哪条规则/哪一行
