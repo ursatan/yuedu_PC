@@ -632,9 +632,35 @@ function onCatInput(p: { name: string; value: string; action?: string }) {
 async function onCatAction(c: ToolbarOption) {
   const action = c.action ?? '';
   if (/searchBook/.test(action)) {
-    const kw = Object.values(b.value.inputs).find((v) => v && v.trim())?.trim() ?? '';
+    /**
+     * `#510-①` **关键词的权威来源 = action 自己声明的那个 infoMap 键**。
+     *
+     * 实测源（七猫 3.9.61）的按钮 action 是：
+     *   `java.searchBook(infoMap['☃关键词:书名/作者🔖'] || '', \`${source.bookSourceName}::${source.getKey()}\`)`
+     * ⇒ Legado 的惯例是「action 里显式引用哪个控件，就用哪个控件的值」。旧实现
+     * `Object.values(inputs).find(有值)` 取「任意一个有值的 input」，于是同组下拉（select）/
+     * 开关（toggle）的当前项（用户看到的「不选」）被当成关键词搜了出去。
+     *
+     * 兜底顺序：action 显式引用的 infoMap 键 → 同组第一个有值的 **text** 控件 → 不跳转。
+     */
+    const keyRefs = [...action.matchAll(/infoMap\[\s*['"]([^'"]+)['"]\s*\]/g)].map((m) => m[1] as string);
+    const fromAction = keyRefs.map((k) => (b.value.inputs[k] ?? '').trim()).find((v) => v) ?? '';
+    const textNames = toolbarInteractives.value
+      .filter((o) => o.kind === 'text')
+      .map((o) => o.rawLabel ?? o.label);
+    const kw = fromAction || textNames.map((n) => (b.value.inputs[n] ?? '').trim()).find((v) => v) || '';
     if (kw) {
-      void router.push({ name: 'search', query: { q: kw } });
+      /**
+       * `#510-②` **是否只搜当前源，由 action 的第二参决定**（Legado `java.searchBook(key, sourceKey)`）：
+       *  - 带 `source.getKey()`（`'源名::key'`）⇒ 用户语义是「只在这个源里搜」；
+       *  - 只有 `searchBook(key)` ⇒ Legado 语义是**跨源搜索**，不该收窄。
+       * 旧实现两种情况都只传 `q` ⇒ 前者的「单源」被放大成全库扫描（用户实测：对全部候选源发起）。
+       */
+      const onlyThisSource = /getKey\s*\(\s*\)/.test(action);
+      void router.push({
+        name: 'search',
+        query: onlyThisSource ? { q: kw, source: b.value.sourceId } : { q: kw },
+      });
       return;
     }
   }

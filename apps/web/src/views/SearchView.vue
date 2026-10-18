@@ -26,8 +26,17 @@ const st = useSourcesStore();
 const reader = useReaderStore();
 const vod = useVodStore();
 
+/** `#510-②` 处理「从发现页带 source 跳进来」：先收窄到该单源，再进行搜索 */
+function applyQuerySource(): void {
+  const src = route.query.source;
+  if (typeof src !== 'string' || !src) return;
+  // 只在「首次落地」时消费：用户随后自己改选源时不要再被 query 拽回去
+  if (ss.pickedSourceId && ss.pickedSourceId !== src) return;
+  ss.pickedSourceId = src;
+}
 onMounted(() => {
   void st.loadMeta();
+  applyQuerySource();
   const q = route.query.q as string;
   if (q && q !== ss.keyword && !ss.viewHitCount) void ss.doSearch(q);
   nextTick(setupObserver);
@@ -494,7 +503,11 @@ onBeforeUnmount(() => io?.disconnect());
         </div>
         <!-- 滚动到底自动翻页哨兵（IntersectionObserver） -->
         <div ref="sentinelEl" class="load-sentinel">
-          <span v-if="ss.busySourceIds.has(ss.viewSourceId)">⏳ 正在加载下一页…</span>
+          <!-- `#510-④` 首屏搜索（还没有任何数据）时**不叫「加载下一页」**——那时上方正在显示
+               「⏳ 正在搜索该源…」，两行同时出现会让用户以为翻页逻辑在乱跑。
+               判据加上 `flatPages.length`：只有已经有数据、再拉下一页时才说「加载下一页」。 -->
+          <span v-if="ss.busySourceIds.has(ss.viewSourceId) && flatPages.length">⏳ 正在加载下一页…</span>
+
           <span v-else-if="singleScope?.noMore">— 已加载全部 —</span>
           <span v-else-if="flatPages.length">下拉加载更多</span>
         </div>

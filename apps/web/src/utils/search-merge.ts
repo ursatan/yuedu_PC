@@ -36,6 +36,38 @@ export interface MergedHit {
   tags: string[];
   sources: SourceHitRef[];
   updatedAt: number;
+  /** `#511` 作者（引擎写在 `payload.author`）——匹配度评分用（作者命中也是相关性信号） */
+  author?: string;
+}
+
+/**
+ * `#511` **搜索匹配度评分**（对齐 Legado `SearchModel.getSort` 的档位语义）。
+ *
+ * Legado 在拿到各源结果后按「书名与关键词的贴合程度」给每条打 sort 分，再降序展示：
+ *   完全相等 > 前缀 > 包含 > 被包含 > 都不沾；作者相等/包含再加分；标题离关键词越远扣分。
+ * 我们此前只按「来源数 + 更新时间」排 —— 于是「只有一个源命中的最佳匹配」会被
+ * 「几个源都有、但标题只是擦边」的结果压到后面（用户实测：搜「夜无疆」时最佳匹配置不了顶）。
+ *
+ * 用**归一化标题**比较（`normalizeTitleForDedup`：去空格/标点/集号），
+ * 避免「斗罗大陆 1」和「斗罗大陆」因为空格/符号落到不同档位。
+ * 长度惩罚封顶 99：只做同档位内的微调，**不跨越档位**（否则长标题会挤掉前缀命中）。
+ */
+export function searchRelevance(title: string, author: string, keyword: string): number {
+  const kw = normalizeTitleForDedup(keyword);
+  const t = normalizeTitleForDedup(title);
+  if (!kw || !t) return 0;
+  let score = 0;
+  if (t === kw) score += 1000;
+  else if (t.startsWith(kw)) score += 800;
+  else if (t.includes(kw)) score += 600;
+  else if (kw.includes(t)) score += 400;
+  const a = normalizeTitleForDedup(author);
+  if (a) {
+    if (a === kw) score += 300;
+    else if (a.includes(kw)) score += 200;
+  }
+  score -= Math.min(Math.abs(t.length - kw.length), 99);
+  return score;
 }
 
 /** 单源原始条目 = 引擎 `UnifiedItem`（这里只声明用到的字段，其余原样保留在 payload 引用里） */
@@ -120,7 +152,7 @@ export function rawCountByKind(
 export function aggregatePerSrc(
   perSrc: Record<string, { pages?: RawSearchItem[][] } | RawSearchItem[]>,
   maxHits = 200,
-  opts: { authorAware?: boolean } = {},
+  opts: { authorAware?: boolean; keyword?: string } = {},
 ): MergedHit[] {
   const merges = new Map<string, MergedHit>();
   for (const [sourceId, scope] of Object.entries(perSrc)) {
@@ -139,6 +171,7 @@ export function aggregatePerSrc(
             dedupId: id,
             title,
             kind,
+            author: itemAuthorKey(it) || undefined,
             cover: ref.cover,
             summary: it['summary'] ? String(it['summary']) : undefined,
             tags: Array.isArray(it['tags']) ? [...new Set((it['tags'] as unknown[]).map((t) => String(t)))] : [],
@@ -155,8 +188,19 @@ export function aggregatePerSrc(
       }
     }
   }
+  /**
+   * `#511` 排序键：**匹配度优先** → 来源数 → 更新时间。
+   *
+   * 为什么匹配度必须首位：用户搜「夜无疆」时，只有 1 个源有这本书（最佳匹配），
+   * 但「来源数优先」会让 3 个源都擦边命中的无关条目压到它上面 —— 那正是用户报的
+   * 「最佳匹配应排首位」。来源数仍然是「同分时的可信度信号」，所以留作次级。
+   */
+  const kw = opts.keyword ?? '';
   const hits = [...merges.values()].sort(
-    (a, b) => b.sources.length - a.sources.length || b.updatedAt - a.updatedAt,
+    (a, b) =>
+      (kw ? searchRelevance(b.title, b.author ?? '', kw) - searchRelevance(a.title, a.author ?? '', kw) : 0) ||
+      b.sources.length - a.sources.length ||
+      b.updatedAt - a.updatedAt,
   );
   return hits.length > maxHits ? hits.slice(0, maxHits) : hits;
 }

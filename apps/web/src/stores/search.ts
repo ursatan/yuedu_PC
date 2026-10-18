@@ -101,7 +101,11 @@ export const useSearchStore = defineStore('search', () => {
 
   // —— getters ——
   /** 聚合视图 hits：各源各页 flat → dedupId 合并 → 排序 → 截断（`utils/search-merge.ts`） */
-  const mergedHits = computed<MergedHit[]>(() => aggregatePerSrc(perSrc.value));
+  const mergedHits = computed<MergedHit[]>(() =>
+    // `#511` 传「已落地的搜索词」（不是正在输入的 keyword）做匹配度评分
+    aggregatePerSrc(perSrc.value, 200, { keyword: searchedKeyword.value }),
+  );
+
   /**
    * `#275`：聚合结果**按 kind 分组展示在视图层**（「书籍 共N组「kw」」），
    * store 不再做 kind 过滤 —— 旧的 scopeKind 过滤已由三级筛选（引擎维度）取代。
@@ -126,13 +130,23 @@ export const useSearchStore = defineStore('search', () => {
 
   /** 把第 `page` 页原始 items 写进该源自己的 scope（**不污染其它源**） */
   function writePage(sid: string, page: number, items: RawSearchItem[]): void {
+    /**
+     * `#510-③` **补齐 `sourceId`**（用户实测：筛单源后结果的卡片，「详情/阅读/封面」点击无响应，
+     * 其他单源同样，而聚合结果可点）。
+     *
+     * 真因：服务端 `items` **不带 `sourceId`** —— 它在 SSE 事件的 `ev.sourceId` 上。聚合视图靠
+     * `search-merge.refOf(sourceId, it)` 显式注入所以正常；单源视图的 `openRaw/readFirst` 直接读
+     * `it.sourceId` ⇒ 拿到**空串** ⇒ `reader.openDetail('')` 什么也打不开（表观就是点了没反应）。
+     * 在唯一写入点统一注入（服务端将来若自带则以它为准），顺带修好卡片上「源名/耗时」的显示。
+     */
+    const rows = items.map((it) => (it['sourceId'] ? it : { ...it, sourceId: sid }));
     const scope = perSrc.value[sid] ?? (perSrc.value[sid] = newScope());
     if (page === 1) {
-      scope.pages[0] = items;
+      scope.pages[0] = rows;
       scope.cursor = 1;
-      if (!items.length) scope.noMore = true; // 首页空 = 该源到底（合法空，不重试）
-    } else if (items.length) {
-      scope.pages[page - 1] = items;
+      if (!rows.length) scope.noMore = true; // 首页空 = 该源到底（合法空，不重试）
+    } else if (rows.length) {
+      scope.pages[page - 1] = rows;
       scope.cursor = page;
       scope.failCount = 0; // 成功清零（OmniFlow `_writePerSrcPage` 同规则）
       scope.lastError = undefined;
