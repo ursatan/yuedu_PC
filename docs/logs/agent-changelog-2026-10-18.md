@@ -150,3 +150,40 @@ recover ms=34372 blocks=[{k:l1-eval, n:1216, t:38625ms}, …]
 不是「单次长阻塞」，而是**次数太多**（七猫 712 章 × 每章 title/url 各一次 ≈ 1400 次）。
 ⇒ 这是 `#497` 没覆盖的第二类：**目录规则逐章求值**。优化方向 = 整表一次求值（Legado 的
 `@js` 对**整个 result** 求值的语义），挂 `#509`。
+
+---
+
+# 2026-10-18（`#509` 第一刀：目录求值并发 16→4，stall 34s→15s）
+
+## 依据（`#499` 埋点 + bench 对照）
+
+用户日志：`recover ms=34372` / `l1-eval n=1216 t=38625ms max=379ms`（七猫 712 章目录）。
+bench（`.tmp-509/bench.mts`）：同一条 2KB 正文规则 L1 单次 **3.05ms**（空脚本 1.2ms）——
+**线上单次 31ms，差 10 倍**。
+
+## 判断
+
+`#480-b` 的 `TOC_EVAL_CONC=16` 是按 **worker 源**测的（真并行 1.54s→1.41s）。但 **L1 求值是同步的**
+（`new Function` + `execFileSync` 当场跑完）⇒ 16 章 × 最多 6 字段 ≈ **96 个 in-flight 的 Promise
+根本不会并行**，只是在同一根主线程排队，额外付出闭包/微任务/排队记账开销。
+
+## 改动
+
+`engine.ts`：`TOC_EVAL_CONC` 16 → **4**（`YUEDU_TOC_CONC` 可覆盖）；worker 源仍保留 4 路并行。
+
+## 实测（隔离实例 4013，同一本书 712 章）
+
+| 指标 | 修复前 | 修复后 |
+|---|---|---|
+| stall 停摆 | 34.4s | **15.4s**（-55%） |
+| l1-eval 次数 | 1216 | 740（-39%） |
+| 单次 max | 379ms | 187ms（-51%） |
+| detail 总耗时 | ≈34s+ | 21.3s |
+
+## 未达标（下一步 = `#509` 第二刀）
+
+单次仍 26ms（bench 3ms）⇒ 目标 <5s 需把单次成本或次数再降一个量级。候选方向：
+① 在 `AnalyzeRule.getString` 内部打点（`splitSourceRule` / `resolvePlaceholders` / jsEval 三段分别计时）；
+② L1 eval 的 `prepared` 拼接与 `new Function` 编译缓存（lib 56KB + code 2KB）；
+③ 目录 `chapterName`/`chapterUrl` 求值合并（Legado 逐字段，但我们可对「同一元素」的多个字段共享一次
+   `AnalyzeRule` 分段结果）。

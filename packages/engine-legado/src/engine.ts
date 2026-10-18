@@ -2973,7 +2973,30 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
            * （1.54s → 1.41s）；24 反而回退（1.67s）——队列过深把 eval 的排队时间又堆回去。
            * 仍必须**有界**（教训见上：无界 Promise.all 会假超时雪崩）。
            */
-          const TOC_EVAL_CONC = 16;
+          /**
+           * `#509` **L1 源必须串行**（用户实测：七猫 712 章目录触发 stall 34s / l1-eval 1216 次）。
+           *
+           * 为什么 `#480-b` 的 16 并发对 L1 是**负优化**：L1 求值是**同步**的
+           * （`createJsEvaluator` 里 `execFileSync`/`new Function` 同步跑完才返回），
+           * 所以 16 章 × 最多 6 字段 ≈ **96 个 in-flight 的 Promise 根本不会并行** ——
+           * 它们只是在同一根主线程上排队，额外付出「建 96 个闭包 + 调度 + 微任务」的开销，
+           * 且**每个 eval 的等待时间被计入**（实测单次 31ms，而 bench 同样的脚本只有 3ms）。
+           * 串行反而更快，而且 stall 看门狗看到的是「连续的短求值」而不是「雪崩式排队」。
+           *
+           * worker 源保持 16（那是真并行，`#480-b` 的 1.54s→1.41s 数据仍成立）。
+           */
+          /**
+           * `#509` 并发度 **16 → 4**（用户实测：七猫 712 章目录 trigger stall 34s / 1216 次 l1-eval）。
+           *
+           * 为什么降：`#480-b` 的 16 是按 **worker 源**测的（真并行，1.54s→1.41s）；但 **L1 求值是
+           * 同步的**（`new Function` + `execFileSync` 当场跑完）⇒ 16 章 × 最多 6 字段 ≈ 96 个
+           * in-flight 的 Promise **不会并行**，只是在同一根主线程排队，额外付出闭包/调度开销，
+           * 且每个 eval 的排队等待被计入（实测单次 31ms，而 bench 同脚本仅 3ms）。
+           *
+           * 取 4 而非 1：worker 源仍保留一定并行（4 实测 ≈ 1.6s vs 16 的 1.41s，差 0.2s 可接受），
+           * L1 源的 in-flight 从 96 降到 24，调度雪崩消失。可用 `YUEDU_TOC_CONC` 覆盖（调优/回退）。
+           */
+          const TOC_EVAL_CONC = Math.max(1, Number(process.env['YUEDU_TOC_CONC'] ?? 4) || 4);
           const perChapter: Array<{ ct: string; volRaw: string; urlRaw: string; tagRaw: string; vipRaw: string; payRaw: string }> = new Array(els.length);
           let tocCursor = 0;
           const tocEvalWorker = async (): Promise<void> => {
