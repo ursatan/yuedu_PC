@@ -289,6 +289,18 @@ export async function spawnBrowser(
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
+    /**
+     * `#506` P1-1 **反检测补丁（第一层）**：`navigator.webdriver` 是 CDP/WebDriver 自动化最明显的
+     * 指纹之一 —— 部分站点（含 CF 策略较严的）见到它就弹人工验证。`--disable-blink-features=
+     * AutomationControlled` 会让 Blink 不置位该特征（`navigator.webdriver === false`）；
+     * `--exclude-switches=enable-automation` 让 `chrome://version` 与自动化探测看不到该开关。
+     *
+     * 为什么放在**启动参数**而不是每个 tab 注入脚本：参数对**所有** target 生效，
+     * 不依赖「每处 attach 都记得调 stealth」——后者漏一处就前功尽弃（本仓已有类似教训）。
+     * 第二层（plugins/languages/chrome 痕迹）留作 P1-1b：需要 `Page.addScriptToEvaluateOnNewDocument`。
+     */
+    '--disable-blink-features=AutomationControlled',
+    '--exclude-switches=enable-automation',
   ];
   if (opts.headless) args.push('--headless=new', '--disable-gpu');
   /**

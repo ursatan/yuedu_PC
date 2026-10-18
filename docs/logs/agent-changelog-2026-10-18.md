@@ -33,3 +33,29 @@
 - TTL 10 分钟 · 上限 80 条（简单 LRU）。
 
 ⚠️ 前端改动只需 `pnpm --filter @yuedu/web build`（dist 已重建），**不用重启 3000**。
+
+---
+
+# 2026-10-18（`#506` P1-1 反检测补丁第一层：`navigator.webdriver` 归零）
+
+## 做了什么
+
+`apps/server/src/browser-session.ts` 的 Chromium 启动参数加两条：
+
+```
+--disable-blink-features=AutomationControlled   // Blink 不置位自动化特征 ⇒ navigator.webdriver === false
+--exclude-switches=enable-automation            // chrome://version 与自动化探测看不到该开关
+```
+
+**为什么放启动参数而不是逐 tab 注入**：参数对**所有** target 生效，不依赖「每处 attach 都记得
+调 stealth」——本仓已经有过「漏一处就前功尽弃」的教训（`#483` 的四处静默缺陷）。
+
+## 对照验证（`.tmp-506/verify-stealth.mts`，Node 22 自带 WebSocket 直连 CDP）
+
+```
+A 仅 --enable-automation（模拟 playwright/puppeteer 的默认标记）  => webdriver = true
+B 再加 --disable-blink-features=AutomationControlled              => webdriver = false
+```
+
+⇒ 判据达成。第二层（`navigator.plugins` / `languages` / `window.chrome` 痕迹，需
+`Page.addScriptToEvaluateOnNewDocument`）留作 **P1-1b**。
