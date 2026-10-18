@@ -23,18 +23,30 @@ test('① 只用到 Packages.java.lang.Thread / System ⇒ **不进 L1**（走 w
   assert.equal(needsJavaBridgeL1('var t = Packages.java.lang.System.nanoTime();'), false);
 });
 
-test('② 其余 Packages.* 一律**仍留 L1**（成员集与 L1 不一致，放行会静默失效）', () => {
+/**
+ * `#500` 名单随 worker 覆盖面前进而更新（判据始终是「worker 覆盖且语义一致才放行」）：
+ *  · javax.crypto / Arrays.copyOfRange / Base64（含 getUrlEncoder）—— worker 已补齐 ⇒ **放行**；
+ *  · String / Integer / UUID / ArrayList —— 仍未逐项对齐 ⇒ **仍留 L1**（防静默失效）。
+ */
+test('② 未对齐的 Packages.* 仍留 L1；已对齐的放行（#500）', () => {
   const mustStayL1: Array<[label: string, code: string]> = [
-    ['javax.crypto', 'Packages.javax.crypto.Cipher.getInstance("AES")'], // worker 侧落到 nest() 空桩 ⇒ 静默
+    ['String', 'new Packages.java.lang.String(bytes, "UTF-8")'], // 语义不同（worker 是 base64→文本）
     ['Integer.valueOf', 'Packages.java.lang.Integer.valueOf("1")'], // worker 只有 parseInt
-    ['String', 'new Packages.java.lang.String(bytes, "UTF-8")'], // 语义不同（L1 是完整类）
-    ['Base64.getUrlEncoder', 'Packages.java.util.Base64.getUrlEncoder().encodeToString(b)'], // worker 没有
-    ['Arrays.copyOfRange', 'Packages.java.util.Arrays.copyOfRange(b, 0, 4)'], // worker 没有
-    ['UUID', 'Packages.java.util.UUID.randomUUID()'], // 返回类型不同
+    ['UUID', 'Packages.java.util.UUID.randomUUID()'], // 返回类型不同（对象 vs string）
     ['ArrayList', 'var l = new Packages.java.util.ArrayList()'], // 成员集未逐项对齐
   ];
   for (const [label, code] of mustStayL1) {
     assert.equal(needsJavaBridgeL1(code), true, `${label} 必须留 L1`);
+  }
+  // 已对齐 ⇒ 放去 worker
+  const mayGoWorker: Array<[label: string, code: string]> = [
+    ['javax.crypto', 'Packages.javax.crypto.Cipher.getInstance("AES")'],
+    ['Arrays.copyOfRange', 'Packages.java.util.Arrays.copyOfRange(b, 0, 4)'],
+    ['Base64.getUrlEncoder', 'Packages.java.util.Base64.getUrlEncoder().encodeToString(b)'],
+    ['hutool md5', 'Packages.cn.hutool.crypto.digest.DigestUtil.md5Hex(v)'],
+  ];
+  for (const [label, code] of mayGoWorker) {
+    assert.equal(needsJavaBridgeL1(code), false, `${label} 应放去 worker`);
   }
 });
 
@@ -59,9 +71,10 @@ test('⑤ 完全不用 Java 桥 ⇒ 不进 L1（否则判定退化成「永远 L
 });
 
 test('⑥ 防空转：必须**同时**存在 true 与 false 两类结果', () => {
+  // #500：javax.crypto 已放行（worker 补齐）⇒ 换一个仍未对齐的（ArrayList）作 true 侧
   const results = new Set([
     needsJavaBridgeL1('Packages.java.lang.Thread.sleep(1)'),
-    needsJavaBridgeL1('Packages.javax.crypto.Cipher.getInstance("AES")'),
+    needsJavaBridgeL1('var l = new Packages.java.util.ArrayList()'),
   ]);
   assert.equal(results.size, 2, '判定退化成常量了（要么全 L1、要么全 worker）');
 });

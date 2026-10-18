@@ -63,3 +63,56 @@ block 计数器在**主线程**，而主线程停摆时**任何 JS 都不会跑*
 4. 分期：**P0-1a** worker 内补 `Packages` 惰性命名空间（覆盖 hutool-digest / java.util.Base64 /
    java.lang.String.getBytes / javax.crypto.Cipher）+ 相应放宽 `needsJavaBridgeL1`（未知包 warn+空，
    与 L1 同语义）⇒ **P0-1b** `JavaImporter` + `document`(jsdom) ⇒ P0-1c 共享单例审计 + 全量回归。
+
+---
+
+# 2026-10-18（`#500` P0-1a：worker 的 `Packages` 覆盖面扩展 + 路由判据数据化）· P0 第二交付
+
+## 做了什么（`packages/core`，无服务端行为变化）
+
+1. **`needsJavaBridgeL1` 数据化**（`selector/java-bridge.ts`）：新增 `WORKER_PACKAGES_PREFIXES`
+   （worker 已实现的 Packages 路径前缀表）+ `packagesPaths()`（提取脚本里的全部 `Packages.<路径>`
+   字面量）。判据从「出现 `Packages.` 就锁 L1」改为「**路径全部命中前缀表 ⇒ 放去 worker**」——
+   未命中任何一条 ⇒ 仍整体留 L1（保守，避免半残功能）。
+2. **worker 侧扩面**（`sandbox/worker-pool.ts` 的 `__PACKAGES_NS`，**不是新造轮子**）：
+   补 `cn.hutool.{crypto.digest,core.codec,core.util}` · `javax.crypto.{Cipher,spec}` ·
+   `java.util.Arrays.copyOfRange/copyOf` · `Base64.getUrlEncoder/getUrlDecoder` ·
+   `java.net.URLEncoder/URLDecoder` · `toBytes/hexOf` helpers；
+   `nest()` 未知路径兜底**加一次性 warn**（铁律 4：兜底必须留痕）。
+3. **测试**：`java-*` + `hybrid-*` + `worker*` **113/113**；core 全量 **737/737**。
+
+## ★★ 一个必须先说的数据（改变了 P0-1a 的后续打法）
+
+`.tmp-500/stats.mts` 对真实源库（246 个有脚本的源）统计：
+
+| 指标 | 值 |
+|---|---|
+| 旧判据锁 L1 | **23 源**（9.3%，不是 `#497` 估的 37/15% —— 口径差异：只算 jsLib+四规则字段） |
+| 新判据锁 L1 | 20 源 |
+| 我的前缀表**实际放行** | **3 源，且全部只是既有的 `java.lang.Thread.sleep` 豁免** |
+
+⇒ **P0-1a 对当前库的即时收益 ≈ 0**：当前库没有源用到我补的 hutool/javax.crypto 路径组合。
+
+**但仍锁 L1 的源真实在用的路径**（top，三级粒度）才是真正的补表清单：
+
+```
+20 × javax.crypto.Cipher      19 × java.security.MessageDigest   13 × java.math.BigInteger
+10 × android.util.Base64       9 × java.nio.charset               8 × java.util.UUID
+ 7 × java.io.BufferedReader    7 × java.io.InputStreamReader     7 × java.util.zip
+ 7 × java.io.ByteArrayOutputStream  6 × java.security.SecureRandom  5 × java.lang.StringBuilder
+ 4 × javax.net.ssl              4 × java.net.InetAddress          4 × java.net.URL
+```
+
+⇒ **P0-1a-2 按这张表补 worker**（多数有 Node 平替：MessageDigest→crypto、BigInteger→BigInt、
+zip→zlib、SecureRandom→randomBytes、io.*→Buffer 行读、StringBuilder→数组 join）——
+补到「全命中」的源从 20 降到个位数，P0-1a 才算真正见效。**这就是铁律 2「按类别修、数据驱动」的样子。**
+
+## 踩坑记录（三条，都已修）
+
+1. ★ **worker 里早就有一套 `Packages`**（`__PACKAGES_NS`：java/android/org 三棵树 + nest 兜底，
+   经 bindings 注入）—— 我第一版另起炉灶写 `packages-ns.ts` 注入 `globalThis.Packages`，
+   **被 bindings 每次 eval 覆盖**，白干一轮。改「扩展既有」后立刻通过。
+2. ★ `java.lang.String` 两路**语义不一致**（worker 既有 = base64→文本；宿主 makeJString = 字符串语义）
+   ⇒ 这正是旧测试「不许放行」的真实原因。处理：前缀表**先不放行** `java.lang.*`，留待专项对齐（P0-1a-3）。
+3. ★ 老坑连踩：`String.raw` 模板里写反引号（注释也不行）／对象字面量内 `key: function(){};` 尾随分号
+   在 node 下不合法／`/dev/null` 在 Git Bash 被解析成 `F:/dev/null`。

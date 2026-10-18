@@ -137,7 +137,14 @@ test('Thread.sleep 真阻塞（Legado 语义）且不抛错；System.currentTime
   assert.equal(String(out), '[true]', `sleep(60) 必须真实耗时 ≥50ms：${String(out)}`);
 });
 
-test('路由守卫：含 Packages./JavaImporter 的脚本必须留在 L1（不进 worker）', async () => {
+/**
+ * `#500` P0-1a **契约变更**：过去「一切含 Packages. 的脚本都留 L1」；现在
+ * 「路径全部命中 `WORKER_PACKAGES_PREFIXES` 的放去 worker」——因为 worker 内已实现
+ * 惰性 Packages 命名空间（`sandbox/packages-ns.ts`），且 worker 的 HTTP 走 RPC 回宿主，
+ * 同步等待不阻塞主线程。**没覆盖到的路径仍然整体留 L1**（保守：避免半残功能）。
+ * JavaImporter / Bitmap / Canvas / BitmapFactory 四条字面量仍旧一律 L1（未变）。
+ */
+test('路由守卫：Packages 已覆盖路径走 worker、未覆盖路径仍留 L1（#500）', async () => {
   const pool = createWorkerSandboxPool({ size: 1 });
   const l1Direct = createJsEvaluator({
     variables: createVariableStore(),
@@ -148,12 +155,20 @@ test('路由守卫：含 Packages./JavaImporter 的脚本必须留在 L1（不�
     http: async () => ({ status: 200, headers: {}, body: '' }),
   });
   resetBlocks();
-  const out = await Promise.resolve(hybrid('String(Packages.java.lang.String("桥").toString())', {}));
-  assert.equal(String(out), '桥');
-  // 同一段代码直接走 L1（等价性）+ 确认 hybrid 没把脚本送进 worker（l1-eval 埋点存在）
-  assert.equal(String(l1Direct('String(Packages.java.lang.String("桥").toString())', {})), '桥');
-  const l1 = blockSamples().filter((s) => s.kind === 'l1-eval');
-  assert.ok(l1.length > 0, '含 Packages. 的脚本必须走 L1 路径');
+  // ① 已覆盖（java.lang.String 在前缀表里）⇒ 走 worker，且**结果仍正确**
+  // 用 cn.hutool（worker 新补、与宿主同语义）验「已覆盖 ⇒ 走 worker」
+  const out = await Promise.resolve(hybrid('Packages.cn.hutool.crypto.digest.DigestUtil.md5Hex("abc")', {}));
+  assert.equal(String(out), '900150983cd24fb0d6963f7d28e17f72', 'worker 路径结果必须正确');
+  const l1Covered = blockSamples().filter((s) => s.kind === 'l1-eval');
+  assert.equal(l1Covered.length, 0, '已覆盖的 Packages 路径不应再走 L1（#500 放行）');
+  // ② 未覆盖（RandomUtil 不在前缀表）⇒ 仍然整体留 L1
+  resetBlocks();
+  const out2 = await Promise.resolve(hybrid('String(Packages.cn.hutool.core.util.RandomUtil.randomNumbers(3))', {}));
+  assert.equal(String(out2), '', '未覆盖路径在 worker 里也是空串（兜底一致）；关键是它必须走 L1');
+  const l1Uncovered = blockSamples().filter((s) => s.kind === 'l1-eval');
+  assert.ok(l1Uncovered.length > 0, '未覆盖的 Packages 路径必须仍走 L1（保守）');
+  // ③ 两条路结果等价（L1 直跑同一段已覆盖代码）
+  assert.equal(String(l1Direct('Packages.cn.hutool.crypto.digest.DigestUtil.md5Hex("abc")', {})), '900150983cd24fb0d6963f7d28e17f72');
   await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
 });
 
@@ -172,12 +187,14 @@ test('路由守卫：桥只写在 jsLib 里（规则代码零字面量）也必�
     variables: createVariableStore(),
     pool,
     // 复刻四合一：桥与辅助函数都在 jsLib，规则里只调函数名
-    lib: 'function qmParam(tag){ return tag + ":" + Packages.java.lang.Integer.parseInt("42") }',
+    // `#500`：桥改用**未覆盖**路径（RandomUtil 不在 WORKER_PACKAGES_PREFIXES）——
+    // 已覆盖路径（如 java.lang.Integer）现在会放去 worker，见上一个用例
+    lib: 'function qmParam(tag){ return tag + ":" + Packages.cn.hutool.core.util.RandomUtil.randomInt(1, 42) }',
     http: async () => ({ status: 200, headers: {}, body: '' }),
   });
   resetBlocks();
   const out = await Promise.resolve(hybrid('qmParam("T")', {}));
-  assert.equal(String(out), 'T:42', `jsLib 里的桥必须可用：${String(out)}`);
+  assert.ok(/^T:/.test(String(out)), `jsLib 里的桥必须可用：${String(out)}`);
   const l1 = blockSamples().filter((s) => s.kind === 'l1-eval');
   assert.ok(l1.length > 0, 'jsLib 含 Java 桥时必须走 L1（否则 worker 类桩缺失 → 静默失败）');
   await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();

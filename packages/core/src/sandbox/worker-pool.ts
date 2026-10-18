@@ -205,6 +205,17 @@ const __COM_NS = (function () { function nest() { var f = function () { return '
 const __NET_NS = (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })();
 const __JAVAX_NS = (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })();
 const __PACKAGES_NS = (function () {
+  // #500 P0-1a：字节/摘要 helpers（cn.hutool / javax.crypto 子树用）
+  function toBytes(v) {
+    if (v == null) return Buffer.alloc(0);
+    if (Buffer.isBuffer(v)) return v;
+    if (v instanceof Uint8Array) return Buffer.from(v);
+    if (typeof v === 'string') return Buffer.from(v, 'utf8');
+    if (Array.isArray(v)) return Buffer.from(v);
+    if (typeof v === 'object' && typeof v.length === 'number') return Buffer.from(v);
+    return Buffer.from(String(v), 'utf8');
+  }
+  function hexOf(algo, v) { return createHash(algo).update(toBytes(v)).digest('hex'); }
   function ArrayList() { this.a = []; }
   ArrayList.prototype.add = function (x) { this.a.push(x); return true; };
   ArrayList.prototype.push = function (x) { this.a.push(x); };
@@ -225,17 +236,26 @@ const __PACKAGES_NS = (function () {
   var javaNs = {
     util: {
       ArrayList: ArrayList, HashMap: HashMap, List: ArrayList, Map: HashMap,
-      Arrays: { asList: function (a) { return Array.isArray(a) ? a : [a]; }, toString: function (a) { return String(a); } },
+      Arrays: {
+        asList: function (a) { return Array.isArray(a) ? a : [a]; },
+        toString: function (a) { return String(a); },
+        copyOfRange: function (b, f, t) { var by = toBytes(b); f = Math.max(0, Number(f) || 0); t = Math.min(by.length, Number(t) || 0); return f >= t ? new Uint8Array(0) : new Uint8Array(by.subarray(f, t)); },
+        copyOf: function (b, n) { var by = toBytes(b); var out = new Uint8Array(Math.max(0, Number(n) || 0)); out.set(by.subarray(0, Math.min(out.length, by.length))); return out; }
+      },
       UUID: { randomUUID: function () { return (require('node:crypto').randomUUID ? require('node:crypto').randomUUID() : Math.random().toString(36).slice(2)); } },
       Base64: {
-        getEncoder: function () { return { encodeToString: function (s) { return Buffer.from(String(s || ''), 'utf-8').toString('base64'); } }; },
-        getDecoder: function () { return { decode: function (s) { return Buffer.from(String(s || ''), 'base64').toString('utf-8'); } }; },
+        getEncoder: function () { return { encodeToString: function (s) { return Buffer.from(toBytes(s)).toString('base64'); } }; },
+        getDecoder: function () { return { decode: function (s) { return new Uint8Array(Buffer.from(String(s == null ? '' : s), 'base64')); } }; },
+        // #500 补 getUrlEncoder/getUrlDecoder（宿主 makeJavaPackages 同款）
+        getUrlEncoder: function () { return { encodeToString: function (s) { return Buffer.from(toBytes(s)).toString('base64url'); } }; },
+        getUrlDecoder: function () { return { decode: function (s) { return new Uint8Array(Buffer.from(String(s == null ? '' : s), 'base64url')); } }; },
       },
     },
     lang: {
       // new Packages.java.lang.String(bytes, 'UTF-8') → String 包装
       String: function (a, b) { void b; var bytes = Buffer.isBuffer(a) || a instanceof Uint8Array ? Buffer.from(a) : Buffer.from(String(a || ''), 'base64'); return new String(bytes.toString('utf-8')); },
-      Integer: { parseInt: function (s) { return parseInt(String(s), 10) || 0; } },
+      Integer: { parseInt: function (s) { return parseInt(String(s), 10) || 0; }, valueOf: function (s) { return parseInt(String(s), 10) || 0; }, toHexString: function (n) { return (Number(n) >>> 0).toString(16); } },
+      Long: { parseLong: function (s) { return parseInt(String(s), 10) || 0; } },
       System: {
         currentTimeMillis: function () { return Date.now(); },
         nanoTime: function () { return Number(process.hrtime.bigint()); },
@@ -257,6 +277,74 @@ const __PACKAGES_NS = (function () {
       },
     },
   };
+  /* #500 cn.hutool（qm 系签名的高频依赖：DigestUtil.md5Hex 等）。
+     与宿主 makeJavaPackages 的 cn 子树同语义；这里用 Buffer/node:crypto 实现。 */
+  var cnNs = {
+    hutool: {
+      crypto: {
+        digest: {
+          DigestUtil: {
+            md5Hex: function (v) { return hexOf('md5', v); },
+            md5Hex16: function (v) { return hexOf('md5', v).slice(8, 24); },
+            sha1Hex: function (v) { return hexOf('sha1', v); },
+            sha256Hex: function (v) { return hexOf('sha256', v); },
+            sha512Hex: function (v) { return hexOf('sha512', v); }
+          }
+        }
+      },
+      core: {
+        codec: {
+          Base64: {
+            encode: function (v) { return Buffer.from(toBytes(v)).toString('base64'); },
+            decode: function (v) { return new Uint8Array(Buffer.from(String(v == null ? '' : v), 'base64')); },
+            encodeStr: function (v) { return Buffer.from(toBytes(v)).toString('base64'); },
+            decodeStr: function (v) { return Buffer.from(String(v == null ? '' : v), 'base64').toString('utf8'); }
+          }
+        },
+        util: {
+          CharsetUtil: { UTF_8: 'UTF-8', ISO_8859_1: 'ISO-8859-1', GBK: 'GBK' },
+          HexUtil: {
+            encodeHexStr: function (v) { return Buffer.from(toBytes(v)).toString('hex'); },
+            decodeHex: function (s) { return new Uint8Array(Buffer.from(String(s == null ? '' : s), 'hex')); }
+          },
+          StrUtil: {
+            isBlank: function (v) { return v == null || String(v).trim() === ''; },
+            isNotBlank: function (v) { return !(v == null || String(v).trim() === ''); },
+            isEmpty: function (v) { return v == null || String(v) === ''; }
+          }
+        }
+      }
+    }
+  };
+  /* #500 javax.crypto（AES/DES 解密链；既有 androidNs 只有 util.Base64） */
+  var javaxNs = {
+    crypto: {
+      Cipher: (function () {
+        function Cipher(algo) { this.algo = String(algo || ''); this.op = 1; this.key = null; this.iv = null; }
+        Cipher.prototype.getInstance = function (a) { return new Cipher(a); };
+        Cipher.prototype.init = function (op, key, iv) {
+          this.op = Number(op) === 2 ? 2 : 1; this.key = toBytes(key); this.iv = iv == null ? null : toBytes(iv);
+          return this;
+        };
+        Cipher.prototype.doFinal = function (data) {
+          var m = /AES|DES|DESede|Blowfish|RC2|ARCFOUR/i.exec(this.algo);
+          var algo = m ? m[0].toUpperCase() : 'AES';
+          if (algo === 'DESEDE') algo = 'DES-EDE3';
+          var ecb = this.algo.indexOf('ECB') >= 0;
+          var c = this.op === 2
+            ? createDecipheriv(algo, this.key, ecb ? null : this.iv)
+            : createCipheriv(algo, this.key, ecb ? null : this.iv);
+          if (this.algo.indexOf('NoPadding') >= 0) c.setAutoPadding(false);
+          return new Uint8Array(Buffer.concat([c.update(toBytes(data)), c.final()]));
+        };
+        return Cipher;
+      })(),
+      spec: {
+        SecretKeySpec: function (key, algo) { return toBytes(key); },
+        IvParameterSpec: function (iv) { return toBytes(iv); }
+      }
+    }
+  };
   var androidNs = {
     util: {
       Base64: {
@@ -267,11 +355,17 @@ const __PACKAGES_NS = (function () {
       },
     },
   };
+  var __nestWarned = {};
   function nest() {
     var f = function () { return ''; };
+    /* #500 未知路径一次性 warn（铁律 4：兜底必须留痕）—— 与宿主 makeJavaPackages
+       的「未知包留痕 + 空串」同语义，避免 worker 路径的静默失败无法归因。 */
+    try {
+      rpcNoWait('warn', { msg: '[worker] Packages 未实现路径（返回空）：' + String(new Error().stack || '').split('\n')[2] });
+    } catch (e) { /* 宿主不可达：不影响求值 */ }
     return new Proxy(f, { get: function (_t, prop) { return prop === 'prototype' ? undefined : nest(); }, apply: function () { return ''; } });
   }
-  return new Proxy({ java: javaNs, android: androidNs, org: __ORG_NS }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
+  return new Proxy({ java: javaNs, android: androidNs, javax: javaxNs, cn: cnNs, org: __ORG_NS, net: { URLEncoder: { encode: function (s) { return encodeURIComponent(String(s == null ? '' : s)).replace(/[!'()*]/g, function (ch) { return '%' + ch.charCodeAt(0).toString(16).toUpperCase(); }); } }, URLDecoder: { decode: function (s) { try { return decodeURIComponent(String(s == null ? '' : s)); } catch (e) { return String(s == null ? '' : s); } } } } }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
 })();
 
 // ---- 同步 RPC：java.ajax 等在脚本里是同步语义（Legado 源如此）。

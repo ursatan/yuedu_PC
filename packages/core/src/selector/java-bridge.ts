@@ -779,7 +779,62 @@ const WORKER_EQUIVALENT_NS_RE = /Packages\s*\.\s*java\s*\.\s*lang\s*\.\s*(?:Thre
  * ⚠️ 替换成 `'__worker_ok__'`（**不带 `Packages.`**）—— 若替换成含 `Packages.` 的字样，
  * 后面的检查会立刻又命中自己（这个坑很隐蔽）。
  */
+/**
+ * `#500` **worker 已实现的 `Packages.` 路径前缀表**。
+ *
+ * ⚠️ 必须与 `sandbox/packages-ns.ts` 的 `IMPL` 表**同步维护**：这里放行的源会进 worker 求值，
+ * 那边没实现 ⇒ 静默空串（有 warn 留痕，但功能等于坏）。加路径时两边一起加，并注明是哪个源的需要。
+ * 覆盖范围按「语料高频」选：hutool 摘要/编码（qm 系签名）· java.lang/util 常用 ·
+ * javax.crypto（AES/DES）· android.util.Base64 · Uri/URL 编解码。
+ */
+export const WORKER_PACKAGES_PREFIXES: readonly string[] = [
+  'cn.hutool.crypto.digest.DigestUtil',
+  'cn.hutool.core.codec.Base64',
+  'cn.hutool.core.util.CharsetUtil',
+  'cn.hutool.core.util.HexUtil',
+  'cn.hutool.core.util.StrUtil',
+  /* ⚠️ java.lang.String/Integer/Long/System **故意不在表内**：worker 既有的实现与宿主
+     makeJavaPackages 语义有分歧（如 String：worker 是 base64→文本、宿主是字符串语义），
+     放行会造成「同一脚本两路结果不同」的隐性 bug。对齐后（P0-1a-2）再逐个加。 */
+  'java.util.Base64',
+  'java.util.Arrays',
+  // java.util.UUID 故意不在表内：L1 返回 {toString()} 对象、worker 返回 string ⇒ 保守
+  'javax.crypto.Cipher',
+  'javax.crypto.spec.SecretKeySpec',
+  'javax.crypto.spec.IvParameterSpec',
+  'android.util.Base64',
+  'android.net.Uri',
+  'java.net.URLEncoder',
+  'java.net.URLDecoder',
+];
+
+/**
+ * `#500` 脚本里出现的全部 `Packages.<路径>` 字面量（去空白）。
+ * 只认**字面量**——动态拼接（`Packages[xxx]`）不在此列，那种源继续留 L1（保守）。
+ */
+function packagesPaths(libPlusCode: string): string[] {
+  const out: string[] = [];
+  const re = /\bPackages\s*\.\s*([\w$]+(?:\s*\.\s*[\w$]+)*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(libPlusCode)) !== null) out.push((m[1] ?? '').replace(/\s+/g, ''));
+  return out;
+}
+
 export function needsJavaBridgeL1(libPlusCode: string): boolean {
   if (/\bJavaImporter\b|\bBitmapFactory\b|\bCanvas\b|\bBitmap\b/.test(libPlusCode)) return true;
+  /**
+   * `#500` **纯 `Packages.` 且路径全部命中 worker 前缀表 ⇒ 放去 worker**。
+   * 这类源此前全被强留主线程 L1（37 源 = 15%），而 L1 的 `execFileSync(curl)` /
+   * `spawnSync(Chromium)` 正是 `#497` 实证的 stall 主因。worker 的 HTTP 走 RPC 回宿主，
+   * 同步等待不阻塞主线程 ⇒ 搬过去语义不变、 stall 归零（这一类里）。
+   * 判据取「全部命中」：只要有一条路径没实现就整体留 L1（保守，避免半残功能）。
+   */
+  const paths = packagesPaths(libPlusCode);
+  if (paths.length > 0) {
+    const allCovered = paths.every((p) =>
+      WORKER_PACKAGES_PREFIXES.some((pre) => p === pre || p.startsWith(pre + '.')),
+    );
+    if (allCovered) return false;
+  }
   return /\bPackages\s*\./.test(libPlusCode.replace(WORKER_EQUIVALENT_NS_RE, '__worker_ok__'));
 }
