@@ -472,24 +472,80 @@ const __PACKAGES_NS = (function () {
   /* #500 javax.crypto（AES/DES 解密链；既有 androidNs 只有 util.Base64） */
   var javaxNs = {
     crypto: {
+      /* #504 Cipher 完整对齐宿主 makeCipherNs / makeCipherInstance：
+         · 静态工厂 getInstance（Java 语义）+ 原型 init/doFinal；
+         · 算法名按 node 要求拼（aes-128-cbc / aes-256-gcm / des-ede3-cbc…）——
+           此前直接传 'AES' ⇒ node 报 Unknown cipher ⇒ 七猫正文全挂；
+         · GCM：密文 = ct || tag（tag 位数取 GCMParameterSpec.getTLen）；
+         · ChaCha20-Poly1305 / ChaCha20 一并支持。 */
       Cipher: (function () {
-        function Cipher(algo) { this.algo = String(algo || ''); this.op = 1; this.key = null; this.iv = null; }
+        function Cipher(algo) { this.algo = String(algo || ''); this.op = 1; this.key = null; this.iv = null; this.tagLen = 128; }
         Cipher.prototype.getInstance = function (a) { return new Cipher(a); };
         Cipher.prototype.init = function (op, key, iv) {
-          this.op = Number(op) === 2 ? 2 : 1; this.key = toBytes(key); this.iv = iv == null ? null : toBytes(iv);
+          this.op = Number(op) === 2 ? 2 : 1;
+          this.key = toBytes(key);
+          if (iv == null) { this.iv = null; }
+          else if (iv.iv != null) { this.iv = toBytes(iv.iv); if (iv.tagLength != null) this.tagLen = Number(iv.tagLength); }
+          else { this.iv = toBytes(iv); }
           return this;
         };
         Cipher.prototype.doFinal = function (data) {
-          var m = /AES|DES|DESede|Blowfish|RC2|ARCFOUR/i.exec(this.algo);
-          var algo = m ? m[0].toUpperCase() : 'AES';
-          if (algo === 'DESEDE') algo = 'DES-EDE3';
-          var ecb = this.algo.indexOf('ECB') >= 0;
-          var c = this.op === 2
-            ? createDecipheriv(algo, this.key, ecb ? null : this.iv)
-            : createCipheriv(algo, this.key, ecb ? null : this.iv);
-          if (this.algo.indexOf('NoPadding') >= 0) c.setAutoPadding(false);
-          return new Uint8Array(Buffer.concat([c.update(toBytes(data)), c.final()]));
+          var t = String(this.algo || 'AES/CBC/PKCS5Padding').trim();
+          var m = /^(AES|DES|DESede|RSA)\/(CBC|ECB|GCM|CTR)\/(NoPadding|PKCS5Padding|ISO10126Padding)$/i.exec(t);
+          var chacha = /^(ChaCha20-Poly1305|ChaCha20)$/i.exec(t);
+          var input = toBytes(data);
+          if (chacha) {
+            var aead = /poly1305/i.test(chacha[1]);
+            var opts = aead ? { authTagLength: 16 } : undefined;
+            var nonce = this.iv || Buffer.alloc(12);
+            if (!aead && nonce.length === 12) nonce = Buffer.concat([Buffer.alloc(4), Buffer.from(nonce)]);
+            if (this.op === 2) {
+              var tagLen = aead ? 16 : 0;
+              var ct = aead ? input.subarray(0, input.length - tagLen) : input;
+              var d = createDecipheriv('chacha20', this.key, nonce, opts || {});
+              if (aead) d.setAuthTag(Buffer.from(input.subarray(input.length - tagLen)));
+              return new Uint8Array(Buffer.concat([d.update(Buffer.from(ct)), d.final()]));
+            }
+            var e = createCipheriv('chacha20', this.key, nonce, opts || {});
+            var out2 = Buffer.concat([e.update(Buffer.from(input)), e.final()]);
+            return aead ? new Uint8Array(Buffer.concat([out2, e.getAuthTag()])) : new Uint8Array(out2);
+          }
+          if (!m) return new Uint8Array(0);
+          var base = m[1].toLowerCase();
+          if (base === 'desede') base = 'des-ede3';
+          var mode = m[2].toLowerCase();
+          var pad = !/NoPadding/i.test(m[3]);
+          var variant = base;
+          if (base === 'aes') {
+            var bits = this.key.length * 8;
+            if (bits !== 128 && bits !== 192 && bits !== 256) {
+              throw new Error('Cipher: AES 密钥长度须为 16/24/32 字节，实际 ' + this.key.length);
+            }
+            variant = 'aes-' + bits;
+          }
+          if (mode === 'gcm') {
+            var tl = Math.floor((this.tagLen || 128) / 8);
+            var ivg = this.iv || Buffer.alloc(12);
+            if (this.op === 2) {
+              var c2 = input.subarray(0, input.length - tl);
+              var tag = input.subarray(input.length - tl);
+              var dg = createDecipheriv(variant + '-gcm', this.key, ivg);
+              dg.setAuthTag(Buffer.from(tag));
+              return new Uint8Array(Buffer.concat([dg.update(Buffer.from(c2)), dg.final()]));
+            }
+            var eg = createCipheriv(variant + '-gcm', this.key, ivg);
+            var ctg = Buffer.concat([eg.update(Buffer.from(input)), eg.final()]);
+            return new Uint8Array(Buffer.concat([ctg, eg.getAuthTag()]));
+          }
+          var algo = mode === 'ecb' ? variant + '-ecb' : variant + '-cbc';
+          var ivv = mode === 'ecb' ? null : (this.iv || null);
+          var cc = this.op === 2 ? createDecipheriv(algo, this.key, ivv) : createCipheriv(algo, this.key, ivv);
+          if (!pad) cc.setAutoPadding(false);
+          return new Uint8Array(Buffer.concat([cc.update(Buffer.from(input)), cc.final()]));
         };
+        Cipher.getInstance = function (a) { return new Cipher(a); };
+        Cipher.ENCRYPT_MODE = 1;
+        Cipher.DECRYPT_MODE = 2;
         return Cipher;
       })(),
       spec: {
