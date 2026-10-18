@@ -234,127 +234,6 @@ const __PACKAGES_NS = (function () {
   HashMap.prototype.size = function () { return Object.keys(this.m).length; };
   HashMap.prototype.isEmpty = function () { return Object.keys(this.m).length === 0; };
   HashMap.prototype.keySet = function () { return Object.keys(this.m); };
-  var javaNs = {
-    util: {
-      ArrayList: ArrayList, HashMap: HashMap, List: ArrayList, Map: HashMap,
-      Arrays: {
-        asList: function (a) { return Array.isArray(a) ? a : [a]; },
-        toString: function (a) { return String(a); },
-        copyOfRange: function (b, f, t) { var by = toBytes(b); f = Math.max(0, Number(f) || 0); t = Math.min(by.length, Number(t) || 0); return f >= t ? new Uint8Array(0) : new Uint8Array(by.subarray(f, t)); },
-        copyOf: function (b, n) { var by = toBytes(b); var out = new Uint8Array(Math.max(0, Number(n) || 0)); out.set(by.subarray(0, Math.min(out.length, by.length))); return out; }
-      },
-      // #501 对齐宿主 makeJavaPackages：返回带 toString() 的对象（源里常写 .toString() 取串）
-      UUID: { randomUUID: function () { return { toString: function () { return (globalThis.crypto && globalThis.crypto.randomUUID) ? globalThis.crypto.randomUUID() : Math.random().toString(36).slice(2); } }; } },
-      Base64: {
-        getEncoder: function () { return { encodeToString: function (s) { return Buffer.from(toBytes(s)).toString('base64'); } }; },
-        getDecoder: function () { return { decode: function (s) { return new Uint8Array(Buffer.from(String(s == null ? '' : s), 'base64')); } }; },
-        // #500 补 getUrlEncoder/getUrlDecoder（宿主 makeJavaPackages 同款）
-        getUrlEncoder: function () { return { encodeToString: function (s) { return Buffer.from(toBytes(s)).toString('base64url'); } }; },
-        getUrlDecoder: function () { return { decode: function (s) { return new Uint8Array(Buffer.from(String(s == null ? '' : s), 'base64url')); } }; },
-      },
-    },
-    lang: {
-      // new Packages.java.lang.String(bytes, 'UTF-8') → String 包装
-      // #501 换成宿主 makeJString 同款（字节解码 / 字符串原样；第二参区分语义）
-      String: JStringImpl,
-      Integer: { parseInt: function (s) { return parseInt(String(s), 10) || 0; }, valueOf: function (s) { return parseInt(String(s), 10) || 0; }, toHexString: function (n) { return (Number(n) >>> 0).toString(16); } },
-      Long: { parseLong: function (s) { return parseInt(String(s), 10) || 0; } },
-      StringBuilder: JStringBuilder,
-      System: {
-        currentTimeMillis: function () { return Date.now(); },
-        nanoTime: function () { return Number(process.hrtime.bigint()); },
-        lineSeparator: function () { return '\n'; },
-        getProperty: function (k) { return ({ 'line.separator': '\n', 'file.separator': '/', 'os.name': 'Linux' })[String(k)]; },
-      },
-      /**
-       * Packages.java.lang.Thread.sleep(ms)。
-       *
-       * 语义与 L1 的 threadNs() 一致：worker 内真睡（只阻塞本脚本），上限 3s。
-       */
-      Thread: {
-        sleep: function (ms) {
-          var raw = Math.max(0, Number(ms) || 0);
-          var ms2 = Math.min(raw, 3000);
-          if (ms2 > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms2);
-        },
-        currentThread: function () { return { getName: function () { return 'worker'; } }; },
-      },
-    },
-  };
-  /* #500 cn.hutool（qm 系签名的高频依赖：DigestUtil.md5Hex 等）。
-     与宿主 makeJavaPackages 的 cn 子树同语义；这里用 Buffer/node:crypto 实现。 */
-  var cnNs = {
-    hutool: {
-      crypto: {
-        digest: {
-          DigestUtil: {
-            md5Hex: function (v) { return hexOf('md5', v); },
-            md5Hex16: function (v) { return hexOf('md5', v).slice(8, 24); },
-            sha1Hex: function (v) { return hexOf('sha1', v); },
-            sha256Hex: function (v) { return hexOf('sha256', v); },
-            sha512Hex: function (v) { return hexOf('sha512', v); }
-          }
-        }
-      },
-      core: {
-        codec: {
-          Base64: {
-            encode: function (v) { return Buffer.from(toBytes(v)).toString('base64'); },
-            decode: function (v) { return new Uint8Array(Buffer.from(String(v == null ? '' : v), 'base64')); },
-            encodeStr: function (v) { return Buffer.from(toBytes(v)).toString('base64'); },
-            decodeStr: function (v) { return Buffer.from(String(v == null ? '' : v), 'base64').toString('utf8'); }
-          }
-        },
-        util: {
-          CharsetUtil: { UTF_8: 'UTF-8', ISO_8859_1: 'ISO-8859-1', GBK: 'GBK' },
-          HexUtil: {
-            encodeHexStr: function (v) { return Buffer.from(toBytes(v)).toString('hex'); },
-            decodeHex: function (s) { return new Uint8Array(Buffer.from(String(s == null ? '' : s), 'hex')); }
-          },
-          StrUtil: {
-            isBlank: function (v) { return v == null || String(v).trim() === ''; },
-            isNotBlank: function (v) { return !(v == null || String(v).trim() === ''); },
-            isEmpty: function (v) { return v == null || String(v) === ''; }
-          }
-        }
-      }
-    }
-  };
-  /* #500 javax.crypto（AES/DES 解密链；既有 androidNs 只有 util.Base64） */
-  javaNs.security = javaSecurityNs;
-  javaNs.math = javaMathNs;
-  javaNs.nio = javaNioNs;
-  javaNs.net = javaNetNs;
-  javaNs.io = { ByteArrayOutputStream: JByteArrayOutputStream, ByteArrayInputStream: JByteArrayInputStream, BufferedReader: JBufferedReader, InputStreamReader: JInputStreamReader };
-  javaNs.util.zip = javaUtilZipNs;
-  var javaxNs = {
-    crypto: {
-      Cipher: (function () {
-        function Cipher(algo) { this.algo = String(algo || ''); this.op = 1; this.key = null; this.iv = null; }
-        Cipher.prototype.getInstance = function (a) { return new Cipher(a); };
-        Cipher.prototype.init = function (op, key, iv) {
-          this.op = Number(op) === 2 ? 2 : 1; this.key = toBytes(key); this.iv = iv == null ? null : toBytes(iv);
-          return this;
-        };
-        Cipher.prototype.doFinal = function (data) {
-          var m = /AES|DES|DESede|Blowfish|RC2|ARCFOUR/i.exec(this.algo);
-          var algo = m ? m[0].toUpperCase() : 'AES';
-          if (algo === 'DESEDE') algo = 'DES-EDE3';
-          var ecb = this.algo.indexOf('ECB') >= 0;
-          var c = this.op === 2
-            ? createDecipheriv(algo, this.key, ecb ? null : this.iv)
-            : createCipheriv(algo, this.key, ecb ? null : this.iv);
-          if (this.algo.indexOf('NoPadding') >= 0) c.setAutoPadding(false);
-          return new Uint8Array(Buffer.concat([c.update(toBytes(data)), c.final()]));
-        };
-        return Cipher;
-      })(),
-      spec: {
-        SecretKeySpec: function (key, algo) { return toBytes(key); },
-        IvParameterSpec: function (iv) { return toBytes(iv); }
-      }
-    }
-  };
   /* #501 P0-1a-2：按逐源缺口分析补（补一个路径能解放 N 个源）。
      原则：宿主 L1 已实现的（String/MessageDigest/UUID）严格对齐宿主语义；
      宿主也没有的（io/zip/BigInteger/charset/SecureRandom）按 Java 语义实现 ——
@@ -496,6 +375,128 @@ const __PACKAGES_NS = (function () {
   };
   var kazusaNs = {
     utils: { TimeoutCancellationException: function () { this.message = 'timeout'; } },
+  };
+  var javaNs = {
+    // #501 P0-1a-2：直接内联（后赋值在该模板里不可靠，内联如 String: JStringImpl 验证可用）
+    security: javaSecurityNs,
+    math: javaMathNs,
+    nio: javaNioNs,
+    net: javaNetNs,
+    io: { ByteArrayOutputStream: JByteArrayOutputStream, ByteArrayInputStream: JByteArrayInputStream, BufferedReader: JBufferedReader, InputStreamReader: JInputStreamReader },
+    util: {
+      ArrayList: ArrayList, HashMap: HashMap, List: ArrayList, Map: HashMap,
+      Arrays: {
+        asList: function (a) { return Array.isArray(a) ? a : [a]; },
+        toString: function (a) { return String(a); },
+        copyOfRange: function (b, f, t) { var by = toBytes(b); f = Math.max(0, Number(f) || 0); t = Math.min(by.length, Number(t) || 0); return f >= t ? new Uint8Array(0) : new Uint8Array(by.subarray(f, t)); },
+        copyOf: function (b, n) { var by = toBytes(b); var out = new Uint8Array(Math.max(0, Number(n) || 0)); out.set(by.subarray(0, Math.min(out.length, by.length))); return out; }
+      },
+      // #501 对齐宿主 makeJavaPackages：返回带 toString() 的对象（源里常写 .toString() 取串）
+      UUID: { randomUUID: function () { return { toString: function () { return (globalThis.crypto && globalThis.crypto.randomUUID) ? globalThis.crypto.randomUUID() : Math.random().toString(36).slice(2); } }; } },
+      zip: javaUtilZipNs,
+      Base64: {
+        getEncoder: function () { return { encodeToString: function (s) { return Buffer.from(toBytes(s)).toString('base64'); } }; },
+        getDecoder: function () { return { decode: function (s) { return new Uint8Array(Buffer.from(String(s == null ? '' : s), 'base64')); } }; },
+        // #500 补 getUrlEncoder/getUrlDecoder（宿主 makeJavaPackages 同款）
+        getUrlEncoder: function () { return { encodeToString: function (s) { return Buffer.from(toBytes(s)).toString('base64url'); } }; },
+        getUrlDecoder: function () { return { decode: function (s) { return new Uint8Array(Buffer.from(String(s == null ? '' : s), 'base64url')); } }; },
+      },
+    },
+    lang: {
+      // new Packages.java.lang.String(bytes, 'UTF-8') → String 包装
+      // #501 换成宿主 makeJString 同款（字节解码 / 字符串原样；第二参区分语义）
+      String: JStringImpl,
+      Integer: { parseInt: function (s) { return parseInt(String(s), 10) || 0; }, valueOf: function (s) { return parseInt(String(s), 10) || 0; }, toHexString: function (n) { return (Number(n) >>> 0).toString(16); } },
+      Long: { parseLong: function (s) { return parseInt(String(s), 10) || 0; } },
+      StringBuilder: JStringBuilder,
+      System: {
+        currentTimeMillis: function () { return Date.now(); },
+        nanoTime: function () { return Number(process.hrtime.bigint()); },
+        lineSeparator: function () { return '\n'; },
+        getProperty: function (k) { return ({ 'line.separator': '\n', 'file.separator': '/', 'os.name': 'Linux' })[String(k)]; },
+      },
+      /**
+       * Packages.java.lang.Thread.sleep(ms)。
+       *
+       * 语义与 L1 的 threadNs() 一致：worker 内真睡（只阻塞本脚本），上限 3s。
+       */
+      Thread: {
+        sleep: function (ms) {
+          var raw = Math.max(0, Number(ms) || 0);
+          var ms2 = Math.min(raw, 3000);
+          if (ms2 > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms2);
+        },
+        currentThread: function () { return { getName: function () { return 'worker'; } }; },
+      },
+    },
+  };
+  /* #500 cn.hutool（qm 系签名的高频依赖：DigestUtil.md5Hex 等）。
+     与宿主 makeJavaPackages 的 cn 子树同语义；这里用 Buffer/node:crypto 实现。 */
+  var cnNs = {
+    hutool: {
+      crypto: {
+        digest: {
+          DigestUtil: {
+            md5Hex: function (v) { return hexOf('md5', v); },
+            md5Hex16: function (v) { return hexOf('md5', v).slice(8, 24); },
+            sha1Hex: function (v) { return hexOf('sha1', v); },
+            sha256Hex: function (v) { return hexOf('sha256', v); },
+            sha512Hex: function (v) { return hexOf('sha512', v); }
+          }
+        }
+      },
+      core: {
+        codec: {
+          Base64: {
+            encode: function (v) { return Buffer.from(toBytes(v)).toString('base64'); },
+            decode: function (v) { return new Uint8Array(Buffer.from(String(v == null ? '' : v), 'base64')); },
+            encodeStr: function (v) { return Buffer.from(toBytes(v)).toString('base64'); },
+            decodeStr: function (v) { return Buffer.from(String(v == null ? '' : v), 'base64').toString('utf8'); }
+          }
+        },
+        util: {
+          CharsetUtil: { UTF_8: 'UTF-8', ISO_8859_1: 'ISO-8859-1', GBK: 'GBK' },
+          HexUtil: {
+            encodeHexStr: function (v) { return Buffer.from(toBytes(v)).toString('hex'); },
+            decodeHex: function (s) { return new Uint8Array(Buffer.from(String(s == null ? '' : s), 'hex')); }
+          },
+          StrUtil: {
+            isBlank: function (v) { return v == null || String(v).trim() === ''; },
+            isNotBlank: function (v) { return !(v == null || String(v).trim() === ''); },
+            isEmpty: function (v) { return v == null || String(v) === ''; }
+          }
+        }
+      }
+    }
+  };
+  /* #500 javax.crypto（AES/DES 解密链；既有 androidNs 只有 util.Base64） */
+  var javaxNs = {
+    crypto: {
+      Cipher: (function () {
+        function Cipher(algo) { this.algo = String(algo || ''); this.op = 1; this.key = null; this.iv = null; }
+        Cipher.prototype.getInstance = function (a) { return new Cipher(a); };
+        Cipher.prototype.init = function (op, key, iv) {
+          this.op = Number(op) === 2 ? 2 : 1; this.key = toBytes(key); this.iv = iv == null ? null : toBytes(iv);
+          return this;
+        };
+        Cipher.prototype.doFinal = function (data) {
+          var m = /AES|DES|DESede|Blowfish|RC2|ARCFOUR/i.exec(this.algo);
+          var algo = m ? m[0].toUpperCase() : 'AES';
+          if (algo === 'DESEDE') algo = 'DES-EDE3';
+          var ecb = this.algo.indexOf('ECB') >= 0;
+          var c = this.op === 2
+            ? createDecipheriv(algo, this.key, ecb ? null : this.iv)
+            : createCipheriv(algo, this.key, ecb ? null : this.iv);
+          if (this.algo.indexOf('NoPadding') >= 0) c.setAutoPadding(false);
+          return new Uint8Array(Buffer.concat([c.update(toBytes(data)), c.final()]));
+        };
+        return Cipher;
+      })(),
+      spec: {
+        SecretKeySpec: function (key, algo) { return toBytes(key); },
+        IvParameterSpec: function (iv) { return toBytes(iv); }
+      }
+    }
   };
   var androidNs = {
     util: {

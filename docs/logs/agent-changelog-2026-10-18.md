@@ -20,103 +20,27 @@
 
 ---
 
-# 2026-10-18（`#499` P0-2：stall 埋点闭合归因回路）· P0 开工第一交付
+# 2026-10-18（`#499` P0-2：stall 埋点闭合归因回路）· P0 第一交付
 
-## 做了什么（`apps/server/src/stall-watch.ts`，只加观测、不改业务）
-
-- SAB 布局扩展：在「在飞清单」之后增加 **block 摘要区**（`BLK_LEN_OFF` / `BLK_OFF` / `BLK_CAP=4KB`）；
-- 主线程**心跳 ticker 每 250ms** 顺手把 `blockCounters()`（分类 + n + totalMs + maxMs，最多 24 类）
-  刷进这块共享内存（零额外定时器；失败静默——取证设施不拖累业务）；
-- 看门狗 worker 判定 stall / recover 时，在报告行末尾追加 `blocks=[{k,n,t,m},…]`。
-
-## 为什么这样做（而不是 stall 时再算）
-
-block 计数器在**主线程**，而主线程停摆时**任何 JS 都不会跑**—— stall 当场算摘要等于算不出来。
-只有「主线程健康时持续刷新 + 独立线程的看门狗读取最后一份快照」能拿到卡死前现场
-（与既有的 inflight 快照同一套路，见 `stall-watch.ts` 头注释）。
-
-## 实测（`.tmp-499/verify-p02.mts`，模拟 l1-eval/curl-sync 后忙等 6s）
-
-```
-[stall] stall ms=5185 inflight=src:fake-test category@0s blocks=[{"k":"l1-eval","n":2,"t":3920,"m":3800},{"k":"curl-sync","n":1,"t":260,"m":260}]
-[stall] recover ms=1032 blocks=[{…同上…}]
-```
-
-✅ 判据达成：以后每次 stall **一行就能看出是哪类 block 干的、累计多久、单次最大多久**
-⇒ 闭合了 `#497` 指出的归因缺口（风暴时段 block 计数器随重启丢失，只能靠推断）。
-
-## P0-1 的现状结论（下一轮开工，设计已定）
-
-侦查后的关键发现（推翻了「L1 要整体搬进 worker」的直觉）：
-
-1. **worker 池早已存在且能力很全**：`packages/core/src/sandbox/worker-pool.ts` 有独立 worker_threads、
-   硬超时 terminate、`java.*` 全量桩（log/toast/base64/md5/sha1/put/get/setContent/getElements…）、
-   URL 构造 / JSON-Map / ok-Headers / 对称加密**与宿主共用同一份源码注入**。
-2. ★ **worker 的 HTTP 是 RPC 回宿主**（`httpRpcSpec`）⇒ worker 内同步等待**不阻塞宿主主线程** ——
-   这正是 L1 worker 化的收益来源，也意味着 `java.ajax` 搬进 worker 后**语义天然正确**。
-3. 真正的缺口只有四个（都不是「搬运行时」）：
-   ① `Packages.*` 命名空间（37 源强留 L1 的主因；`makeJavaPackages` 依赖十几个互相引用的工厂函数，
-     **不能整段注入**，要在 worker 内按「惰性命名空间树 + 映射到已有能力」重写，~80 行）；
-   ② `JavaImporter`（`with` 语法，需确认 worker eval 非严格模式）；
-   ③ `document`（jsdom，HTML 串传 worker 内建）；
-   ④ 图片类（`Bitmap`/`Canvas`/`BitmapFactory`，依赖原生编解码）——**继续留 L1**。
-4. 分期：**P0-1a** worker 内补 `Packages` 惰性命名空间（覆盖 hutool-digest / java.util.Base64 /
-   java.lang.String.getBytes / javax.crypto.Cipher）+ 相应放宽 `needsJavaBridgeL1`（未知包 warn+空，
-   与 L1 同语义）⇒ **P0-1b** `JavaImporter` + `document`(jsdom) ⇒ P0-1c 共享单例审计 + 全量回归。
-
+`stall-watch.ts` 的 SAB 增加 block 摘要区（4KB），主线程心跳每 250ms 刷 `blockCounters()`，
+看门狗 stall/recover 行末尾追加 `blocks=[{k,n,t,m},…]`。**为什么走 SAB**：block 计数器在主线程，
+而主线程停摆时任何 JS 都不跑 ⇒ 只有「主线程健康时持续刷新 + 独立线程看门狗读最后一份快照」
+能拿到卡死前现场。实测：`stall ms=5185 … blocks=[{"k":"l1-eval","n":2,"t":3920,"m":3800}…]`
+⇒ 闭合 `#497` 指出的归因缺口。只加观测、零业务风险。
 ---
 
-# 2026-10-18（`#500` P0-1a：worker 的 `Packages` 覆盖面扩展 + 路由判据数据化）· P0 第二交付
+# 2026-10-18（`#500` P0-1a：worker `Packages` 扩面 + 路由判据数据化）· P0 第二交付
 
-## 做了什么（`packages/core`，无服务端行为变化）
-
-1. **`needsJavaBridgeL1` 数据化**（`selector/java-bridge.ts`）：新增 `WORKER_PACKAGES_PREFIXES`
-   （worker 已实现的 Packages 路径前缀表）+ `packagesPaths()`（提取脚本里的全部 `Packages.<路径>`
-   字面量）。判据从「出现 `Packages.` 就锁 L1」改为「**路径全部命中前缀表 ⇒ 放去 worker**」——
-   未命中任何一条 ⇒ 仍整体留 L1（保守，避免半残功能）。
-2. **worker 侧扩面**（`sandbox/worker-pool.ts` 的 `__PACKAGES_NS`，**不是新造轮子**）：
-   补 `cn.hutool.{crypto.digest,core.codec,core.util}` · `javax.crypto.{Cipher,spec}` ·
-   `java.util.Arrays.copyOfRange/copyOf` · `Base64.getUrlEncoder/getUrlDecoder` ·
-   `java.net.URLEncoder/URLDecoder` · `toBytes/hexOf` helpers；
-   `nest()` 未知路径兜底**加一次性 warn**（铁律 4：兜底必须留痕）。
-3. **测试**：`java-*` + `hybrid-*` + `worker*` **113/113**；core 全量 **737/737**。
-
-## ★★ 一个必须先说的数据（改变了 P0-1a 的后续打法）
-
-`.tmp-500/stats.mts` 对真实源库（246 个有脚本的源）统计：
-
-| 指标 | 值 |
-|---|---|
-| 旧判据锁 L1 | **23 源**（9.3%，不是 `#497` 估的 37/15% —— 口径差异：只算 jsLib+四规则字段） |
-| 新判据锁 L1 | 20 源 |
-| 我的前缀表**实际放行** | **3 源，且全部只是既有的 `java.lang.Thread.sleep` 豁免** |
-
-⇒ **P0-1a 对当前库的即时收益 ≈ 0**：当前库没有源用到我补的 hutool/javax.crypto 路径组合。
-
-**但仍锁 L1 的源真实在用的路径**（top，三级粒度）才是真正的补表清单：
-
-```
-20 × javax.crypto.Cipher      19 × java.security.MessageDigest   13 × java.math.BigInteger
-10 × android.util.Base64       9 × java.nio.charset               8 × java.util.UUID
- 7 × java.io.BufferedReader    7 × java.io.InputStreamReader     7 × java.util.zip
- 7 × java.io.ByteArrayOutputStream  6 × java.security.SecureRandom  5 × java.lang.StringBuilder
- 4 × javax.net.ssl              4 × java.net.InetAddress          4 × java.net.URL
-```
-
-⇒ **P0-1a-2 按这张表补 worker**（多数有 Node 平替：MessageDigest→crypto、BigInteger→BigInt、
-zip→zlib、SecureRandom→randomBytes、io.*→Buffer 行读、StringBuilder→数组 join）——
-补到「全命中」的源从 20 降到个位数，P0-1a 才算真正见效。**这就是铁律 2「按类别修、数据驱动」的样子。**
-
-## 踩坑记录（三条，都已修）
-
-1. ★ **worker 里早就有一套 `Packages`**（`__PACKAGES_NS`：java/android/org 三棵树 + nest 兜底，
-   经 bindings 注入）—— 我第一版另起炉灶写 `packages-ns.ts` 注入 `globalThis.Packages`，
-   **被 bindings 每次 eval 覆盖**，白干一轮。改「扩展既有」后立刻通过。
-2. ★ `java.lang.String` 两路**语义不一致**（worker 既有 = base64→文本；宿主 makeJString = 字符串语义）
-   ⇒ 这正是旧测试「不许放行」的真实原因。处理：前缀表**先不放行** `java.lang.*`，留待专项对齐（P0-1a-3）。
-3. ★ 老坑连踩：`String.raw` 模板里写反引号（注释也不行）／对象字面量内 `key: function(){};` 尾随分号
-   在 node 下不合法／`/dev/null` 在 Git Bash 被解析成 `F:/dev/null`。
-
+- `needsJavaBridgeL1` 数据化：新增 `WORKER_PACKAGES_PREFIXES` + `packagesPaths()`，
+  判据从「出现 `Packages.` 就锁 L1」改为「路径全部命中前缀表 ⇒ 放去 worker」（未命中任何一条
+  仍整体留 L1，保守）。
+- worker 扩面（**扩展既有 `__PACKAGES_NS`，不是新造轮子**）：补 cn.hutool 三组 ·
+  javax.crypto{Cipher,spec} · Arrays.copyOfRange/copyOf · Base64.getUrlEncoder/getUrlDecoder ·
+  java.net.URLEncoder/URLDecoder · nest() 未知路径一次性 warn（铁律 4）。
+- 测试 113/113 · core 737/737。
+- ★ 收益数据（246 源统计，改写后续打法）：旧判据锁 L1 23 源 · 本表实际放行 3 个且都是既有
+  Thread.sleep 豁免 ⇒ **即时收益≈0** ⇒ 催生 P0-1a-2 的「逐源缺口分析」打法。
+- 坑：worker 早有 `__PACKAGES_NS`（bindings 注入，会覆盖 globalThis）—— 另起炉灶被覆盖，白干一轮。
 ---
 
 # 2026-10-18（`#501` P0-1a-2：按真实使用补表，锁 L1 的源 27 → 7）· P0 第三交付
@@ -182,3 +106,45 @@ zip→zlib、SecureRandom→randomBytes、io.*→Buffer 行读、StringBuilder�
    之后所有 patch 都走这条路。
 2. **`okhttp3` 本就不锁 L1**（不匹配 `Packages.`，旧判据 `JAVA_BRIDGE_RE` 也一样）⇒ 我测试里
    想当然把它列进「必须留 L1」⇒ 修正。**教训：测试的期望值也要先验证再写。**
+
+---
+
+# 2026-10-18（`#502` 修复 `#501` 引入的回归：`Packages.java.security` undefined）· P0 第四交付
+
+## 用户日志暴露的回归（真机实测）
+
+```
+[legado] 详情字段「intro」求值失败：Error: Cannot read properties of undefined (reading 'MessageDigest')
+  运行期 7:36 | var b = Packages.java.security.MessageDigest.getInstance('MD5')
+```
+
+⇒ `Packages.java.security` 是 undefined ⇒ `#501` P0-1a-2 **引入的功能回归**（七猫系签名链断）。
+
+## 真因（与表面症状不同，值得记住）
+
+提交时的 bundle 里，挂载语句 `javaNs.security = javaSecurityNs;` 被插在 `var javaxNs = {` 之前，
+而各命名空间**定义**在大补丁里（插在 `var androidNs` 之前 ⇒ 实际在 javaxNs **之后**）⇒
+**赋值先于定义执行**，`var` 提升使等式右边是 `undefined` ⇒ `javaNs.security = undefined`
+（`Object.keys` 直接不显示该键 —— 所以症状是「键消失」而不是「值为 undefined」）。
+
+## 修法
+
+1. 把整段命名空间定义移到 `var javaNs = {` **之前**（与 `String: JStringImpl` 同一模式）；
+2. 挂载方式从「后赋值」改为 **javaNs 定义处直接内联**（`security: javaSecurityNs` 等）。
+3. 教训：**该模板（String.raw 内的 worker 源码）里「后赋值」极容易因插入位置变化而踩 var 提升** ⇒
+   一律用「定义处内联」，与既有的 `String: JStringImpl` / `UUID` 保持一致。
+
+## 验证
+
+- bundle 重打后 grep 确认含 `math: javaMathNs` / `zip: javaUtilZipNs` / `security: javaSecurityNs`；
+- **隔离实例（4003）实测**：跑 hhzyapi detail ⇒ 日志 **MessageDigest 报错 0 条**（修复前每条详情/目录都报）；
+- 测试：java+hybrid+worker 113/113。
+- ⚠️ 诊断陷阱：`tsx` 直跑源码时存在**编译缓存**，同一次修复先后两次诊断结果不一致 ⇒
+  涉及 worker 源码的验证**一律以 bundle + 隔离实例为准**（已记 memory）。
+
+## 同时从用户日志确认的两件事（正向）
+
+1. **`#496` 已生效**：`[hub] antibot: 后台任务撞 WAF ⇒ 跳过（不起有头）· 13txt · /404/404362/`
+   —— 书架定时更新撞 CF 不再拉有头（「无结果」是站点侧 CF 变严，可接受：后台静默失败）。
+2. `hhzyapi category 请求超时（>12000ms）` 伴随 `PoW 8320 次通过 ⇒ 200` ⇒ 站点侧 PoW 防护慢，
+   属「慢」不属「卡」（stall 看门狗的 slow 行也在说「循环仍活」）。
