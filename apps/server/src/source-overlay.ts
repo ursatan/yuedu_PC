@@ -343,6 +343,51 @@ export class SourceOverlay {
   private persisting = false;
   private dirtyAgain = false;
 
+  /**
+   * `#507` **退出路径的同步兜底**（用户实测：导入/编辑后重启服务，改动全丢）。
+   *
+   * ## 为什么必须有它（`#478` 的副作用）
+   * `#478` 为治「单次 3.3s 主线程阻塞」把落盘改成**异步写**（`persist()` 立即返回、写盘在后台）。
+   * 稳态下这是对的，但**进程退出时不等待**：用户在「保存后几百毫秒内重启」正好落在窗口里 ⇒
+   * 快照还在内存/写到一半 ⇒ `imported-sources.json` 仍是旧内容 ⇒ 刷新页面源消失。
+   *
+   * `exit` 事件里**不能 await** ⇒ 这里全同步写（copyFileSync + writeFileSync + renameSync）。
+   * 只在「还有未落盘改动」时才写（`persisting || dirtyAgain`），稳态退出零开销。
+   * 分块态存疑时按单文件写（退出路径罕见、正确性优先；下次正常 persist 会重建分块）。
+   */
+  flushSync(): void {
+    if (!this.persisting && !this.dirtyAgain) return;
+    try {
+      const alive: OverlayEntry[] = [];
+      for (const [id, e] of this.entries) {
+        const src = this.hub.sources.get(id);
+        if (!src || this.isFileBacked(id)) continue;
+        alive.push({ ...e, kind: src.kind, name: src.name, raw: src.raw, state: src.state });
+      }
+      const removed = [...this.removed].filter((id) => !this.hub.sources.has(id));
+      const states: Record<string, SourceState> = {};
+      for (const [id, st] of this.states) {
+        if (!this.hub.sources.has(id) || !this.isFileBacked(id)) continue;
+        if (st.enabled && st.searchEnabled && st.exploreEnabled) continue;
+        states[id] = st;
+      }
+      const payload: OverlayFile = { version: 1, sources: alive, removed, states };
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      try {
+        fs.copyFileSync(this.file, this.file + '.bak');
+      } catch {
+        /* 首次写无旧文件 */
+      }
+      const tmp = this.file + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(payload, null, 1));
+      fs.renameSync(tmp, this.file);
+      this.dirtyAgain = false;
+      console.log('[yuedu] 退出前同步落盘完成（sources=' + alive.length + '）');
+    } catch (e) {
+      console.error('[yuedu] 退出前同步落盘失败：', e instanceof Error ? e.message : e);
+    }
+  }
+
   /** 测试 / 优雅关闭用：等落盘队列清空（含 dirtyAgain 的补轮） */
   whenIdle(): Promise<void> {
     if (!this.persisting) return Promise.resolve();

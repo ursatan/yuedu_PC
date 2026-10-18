@@ -2429,8 +2429,25 @@ app.post<{
     dedupe: req.body?.dedupe ?? 'skip',
     ...(selectedRows ? { onlyIndexes: selectedRows } : {}),
   });
-  for (const r of res.results) if (r.ok && r.action !== 'skipped') overlay.remember(r.id);
+  /**
+   * `#507` **导入必须分两条路落盘**（用户实测：导入 v3.9.61 后重启即丢，回到旧版）。
+   *
+   * 真因：当导入的源 id **与已有「文件源」相同**（`dedupe: overwrite` 判定 `updated`）时，
+   * `importRows` 只改了 hub 内存；而 overlay 的 `persist()` 里有
+   * `if (isFileBacked(id)) continue`（文件源不重复进覆盖层，这是对的）⇒
+   * **没有任何代码把改动写回那个文件** ⇒ 内存态有效、磁盘还是旧内容 ⇒ 重启/刷新即还原。
+   *
+   * 文件源 ⇒ `persistRaw`（写回同名文件）；用户源 ⇒ `overlay.remember`（进覆盖层）。
+   * 两者都要，且只 `persist()` 一次（批量导入 N 个源时不重复写 6.8MB 快照）。
+   */
+  for (const r of res.results) {
+    if (!r.ok || r.action === 'skipped') continue;
+    persistRaw(r.id);
+    overlay.remember(r.id);
+  }
   overlay.persist();
+  // 等落盘完成再响应：否则「导入成功」的提示与磁盘状态不一致（用户重启即丢）
+  await overlay.whenIdle();
   return {
     format: parsed.format,
     parsedTotal: parsed.parsedTotal,
@@ -2445,7 +2462,9 @@ app.put<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
   if (!raw || typeof raw !== 'object') return reply.code(400).send({ error: 'BAD_BODY' });
   try {
     const r = hub.replaceSource(req.params.id, raw);
-    persistSource(req.params.id); // 编辑落盘
+    persistSource(req.params.id); // 编辑落盘（异步）
+    // `#507` 等落盘完成再响应：保存按钮返回即代表「已进磁盘」，重启不丢
+    await overlay.whenIdle();
     return r;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -4662,6 +4681,9 @@ for (const sig of ['SIGINT', 'SIGTERM', 'exit'] as const) {
   process.on(sig, () => {
     // 关库：SQLite 实现的 close() 体内全是同步操作（checkpoint + db.close()），
     // 所以在 'exit' 事件里调用也能跑完；JSON 实现同理（flush 索引）。
+    // `#507`：源覆盖层是**异步落盘**（`#478` 为治 3.3s 阻塞改的）⇒ 退出前必须同步补一次，
+    // 否则「保存后立刻重启」会丢掉导入/编辑（用户实测：v3.9.61 导入后重启即消失）。
+    try { overlay.flushSync(); } catch (e) { console.error('[yuedu] overlay.flushSync 失败：', e); }
     if (userStoreRef) void userStoreRef.close();
     blobStore.close();
     // `#242`：顺手清掉自己的 PID 文件（重启端点 spawn 出来的那个进程退出时，
