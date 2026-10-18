@@ -788,25 +788,52 @@ const WORKER_EQUIVALENT_NS_RE = /Packages\s*\.\s*java\s*\.\s*lang\s*\.\s*(?:Thre
  * javax.crypto（AES/DES）· android.util.Base64 · Uri/URL 编解码。
  */
 export const WORKER_PACKAGES_PREFIXES: readonly string[] = [
+  /* —— `#501` P0-1a-2：按「逐源缺口分析」扩展（每行注释 = 该路径能解放几个源）—— */
   'cn.hutool.crypto.digest.DigestUtil',
   'cn.hutool.core.codec.Base64',
   'cn.hutool.core.util.CharsetUtil',
   'cn.hutool.core.util.HexUtil',
   'cn.hutool.core.util.StrUtil',
-  /* ⚠️ java.lang.String/Integer/Long/System **故意不在表内**：worker 既有的实现与宿主
-     makeJavaPackages 语义有分歧（如 String：worker 是 base64→文本、宿主是字符串语义），
-     放行会造成「同一脚本两路结果不同」的隐性 bug。对齐后（P0-1a-2）再逐个加。 */
+  /* java.lang.*（#501 已与宿主对齐：String 双语义 / Integer / Long / System / Thread / StringBuilder） */
+  'java.lang.String', // +16 源
+  'java.lang.Integer',
+  'java.lang.Long',
+  'java.lang.System',
+  'java.lang.Thread',
+  'java.lang.StringBuilder', // +5 源
   'java.util.Base64',
   'java.util.Arrays',
-  // java.util.UUID 故意不在表内：L1 返回 {toString()} 对象、worker 返回 string ⇒ 保守
+  'java.util.HashMap',
+  'java.util.UUID', // #501 worker 已改为返回 {toString()} 对象（对齐宿主）
+  'java.util.zip.GZIPInputStream',
+  'java.util.zip.GZIPOutputStream',
+  'java.util.zip.Inflater',
+  'java.util.zip.InflaterInputStream',
+  'java.security.MessageDigest', // +12 源
+  'java.security.SecureRandom', // +5 源
+  'java.math.BigInteger', // +4 源
+  'java.nio.charset.Charset',
+  'java.nio.ByteBuffer',
+  'java.io.ByteArrayOutputStream', // +7 源
+  'java.io.ByteArrayInputStream',
+  'java.io.BufferedReader', // +7 源
+  'java.io.InputStreamReader', // +7 源
+  'java.net.URL', // +4 源
+  'java.net.InetAddress', // +4 源
+  'java.net.Socket',
+  'java.net.InetSocketAddress',
+  'java.net.URLEncoder',
+  'java.net.URLDecoder',
   'javax.crypto.Cipher',
   'javax.crypto.spec.SecretKeySpec',
   'javax.crypto.spec.IvParameterSpec',
+  'javax.net.ssl.SSLSocketFactory', // +4 源
   'android.util.Base64',
   'android.net.Uri',
-  'java.net.URLEncoder',
-  'java.net.URLDecoder',
+  'android.text.TextUtils',
+  'io.legato.kazusa.utils.TimeoutCancellationException', // +5 源（Legado 内部异常类）
 ];
+
 
 /**
  * `#500` 脚本里出现的全部 `Packages.<路径>` 字面量（去空白）。

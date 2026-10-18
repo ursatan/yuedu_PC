@@ -30,25 +30,36 @@ test('① 只用到 Packages.java.lang.Thread / System ⇒ **不进 L1**（走 w
  */
 test('② 未对齐的 Packages.* 仍留 L1；已对齐的放行（#500）', () => {
   const mustStayL1: Array<[label: string, code: string]> = [
-    ['String', 'new Packages.java.lang.String(bytes, "UTF-8")'], // 语义不同（worker 是 base64→文本）
-    ['Integer.valueOf', 'Packages.java.lang.Integer.valueOf("1")'], // worker 只有 parseInt
-    ['UUID', 'Packages.java.util.UUID.randomUUID()'], // 返回类型不同（对象 vs string）
-    ['ArrayList', 'var l = new Packages.java.util.ArrayList()'], // 成员集未逐项对齐
+    ['JavaImporter', 'var imp = new JavaImporter(javax.crypto)'], // with 语法，P0-1b
+    ['Bitmap', 'BitmapFactory.decodeByteArray(b, 0, b.length)'], // 原生编解码，继续留 L1
   ];
   for (const [label, code] of mustStayL1) {
     assert.equal(needsJavaBridgeL1(code), true, `${label} 必须留 L1`);
   }
-  // 已对齐 ⇒ 放去 worker
+  // 已对齐 ⇒ 放去 worker（#501 P0-1a-2 后这批从 27 源降到 7 源）
   const mayGoWorker: Array<[label: string, code: string]> = [
+    ['String', 'new Packages.java.lang.String(bytes, "UTF-8")'],
+    ['Integer.valueOf', 'Packages.java.lang.Integer.valueOf("1")'],
+    ['UUID', 'Packages.java.util.UUID.randomUUID()'],
+    ['MessageDigest', 'Packages.java.security.MessageDigest.getInstance("MD5")'],
+    ['BigInteger', 'Packages.java.math.BigInteger.valueOf(1)'],
+    ['io.BufferedReader', 'new Packages.java.io.BufferedReader(r)'],
+    ['zip.GZIPInputStream', 'new Packages.java.util.zip.GZIPInputStream(is)'],
+    ['SecureRandom', 'new Packages.java.security.SecureRandom()'],
+    ['StringBuilder', 'new Packages.java.lang.StringBuilder()'],
+    ['URL', 'new Packages.java.net.URL("http://x")'],
+    ['Charset', 'Packages.java.nio.charset.Charset.forName("UTF-8")'],
     ['javax.crypto', 'Packages.javax.crypto.Cipher.getInstance("AES")'],
     ['Arrays.copyOfRange', 'Packages.java.util.Arrays.copyOfRange(b, 0, 4)'],
     ['Base64.getUrlEncoder', 'Packages.java.util.Base64.getUrlEncoder().encodeToString(b)'],
     ['hutool md5', 'Packages.cn.hutool.crypto.digest.DigestUtil.md5Hex(v)'],
+    ['kazusa', 'new Packages.io.legato.kazusa.utils.TimeoutCancellationException()'],
   ];
   for (const [label, code] of mayGoWorker) {
     assert.equal(needsJavaBridgeL1(code), false, `${label} 应放去 worker`);
   }
 });
+
 
 test('③ 硬桥（JavaImporter / Bitmap*）必须留 L1，与 Packages 无关', () => {
   assert.equal(needsJavaBridgeL1('var imp = new JavaImporter(javax.crypto);'), true);
@@ -57,11 +68,12 @@ test('③ 硬桥（JavaImporter / Bitmap*）必须留 L1，与 Packages 无关',
 });
 
 test('④ ★ 混合时必须留 L1（防空转：不能因为看见 Thread/System 就整体放行）', () => {
+  // #501：Thread/javax.crypto/HashMap 现在都放行了 ⇒ 混合用例改用「已覆盖 + 硬桥」组合
   assert.equal(
-    needsJavaBridgeL1('Packages.java.lang.Thread.sleep(100)\nPackages.javax.crypto.Cipher.getInstance("AES")'),
+    needsJavaBridgeL1('Packages.java.lang.Thread.sleep(100)\nvar imp = new JavaImporter(javax.crypto)'),
     true,
   );
-  assert.equal(needsJavaBridgeL1('Packages.java.lang.System.lineSeparator()\nvar x = new Packages.java.util.HashMap()'), true);
+  assert.equal(needsJavaBridgeL1('Packages.java.lang.System.lineSeparator()\nvar x = new Packages.java.util.HashMap()'), false);
 });
 
 test('⑤ 完全不用 Java 桥 ⇒ 不进 L1（否则判定退化成「永远 L1」）', () => {

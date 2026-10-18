@@ -38,7 +38,8 @@ import { recordBlock } from '../diag/block-stats';
  */
 const WORKER_SRC = String.raw`
 const { parentPort } = require('node:worker_threads');
-const { createHash, createHmac, createCipheriv, createDecipheriv } = require('node:crypto');
+const { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes } = require('node:crypto');
+const { gzipSync, gunzipSync, inflateSync, deflateSync } = require('node:zlib');
 
 // —— URL 构造（Legado AnalyzeUrl 等价）——与宿主 L1 共用同一份源码 ——
 ${URL_PREP_SOURCE}
@@ -242,7 +243,8 @@ const __PACKAGES_NS = (function () {
         copyOfRange: function (b, f, t) { var by = toBytes(b); f = Math.max(0, Number(f) || 0); t = Math.min(by.length, Number(t) || 0); return f >= t ? new Uint8Array(0) : new Uint8Array(by.subarray(f, t)); },
         copyOf: function (b, n) { var by = toBytes(b); var out = new Uint8Array(Math.max(0, Number(n) || 0)); out.set(by.subarray(0, Math.min(out.length, by.length))); return out; }
       },
-      UUID: { randomUUID: function () { return (require('node:crypto').randomUUID ? require('node:crypto').randomUUID() : Math.random().toString(36).slice(2)); } },
+      // #501 对齐宿主 makeJavaPackages：返回带 toString() 的对象（源里常写 .toString() 取串）
+      UUID: { randomUUID: function () { return { toString: function () { return (globalThis.crypto && globalThis.crypto.randomUUID) ? globalThis.crypto.randomUUID() : Math.random().toString(36).slice(2); } }; } },
       Base64: {
         getEncoder: function () { return { encodeToString: function (s) { return Buffer.from(toBytes(s)).toString('base64'); } }; },
         getDecoder: function () { return { decode: function (s) { return new Uint8Array(Buffer.from(String(s == null ? '' : s), 'base64')); } }; },
@@ -253,9 +255,11 @@ const __PACKAGES_NS = (function () {
     },
     lang: {
       // new Packages.java.lang.String(bytes, 'UTF-8') → String 包装
-      String: function (a, b) { void b; var bytes = Buffer.isBuffer(a) || a instanceof Uint8Array ? Buffer.from(a) : Buffer.from(String(a || ''), 'base64'); return new String(bytes.toString('utf-8')); },
+      // #501 换成宿主 makeJString 同款（字节解码 / 字符串原样；第二参区分语义）
+      String: JStringImpl,
       Integer: { parseInt: function (s) { return parseInt(String(s), 10) || 0; }, valueOf: function (s) { return parseInt(String(s), 10) || 0; }, toHexString: function (n) { return (Number(n) >>> 0).toString(16); } },
       Long: { parseLong: function (s) { return parseInt(String(s), 10) || 0; } },
+      StringBuilder: JStringBuilder,
       System: {
         currentTimeMillis: function () { return Date.now(); },
         nanoTime: function () { return Number(process.hrtime.bigint()); },
@@ -317,6 +321,12 @@ const __PACKAGES_NS = (function () {
     }
   };
   /* #500 javax.crypto（AES/DES 解密链；既有 androidNs 只有 util.Base64） */
+  javaNs.security = javaSecurityNs;
+  javaNs.math = javaMathNs;
+  javaNs.nio = javaNioNs;
+  javaNs.net = javaNetNs;
+  javaNs.io = { ByteArrayOutputStream: JByteArrayOutputStream, ByteArrayInputStream: JByteArrayInputStream, BufferedReader: JBufferedReader, InputStreamReader: JInputStreamReader };
+  javaNs.util.zip = javaUtilZipNs;
   var javaxNs = {
     crypto: {
       Cipher: (function () {
@@ -345,6 +355,148 @@ const __PACKAGES_NS = (function () {
       }
     }
   };
+  /* #501 P0-1a-2：按逐源缺口分析补（补一个路径能解放 N 个源）。
+     原则：宿主 L1 已实现的（String/MessageDigest/UUID）严格对齐宿主语义；
+     宿主也没有的（io/zip/BigInteger/charset/SecureRandom）按 Java 语义实现 ——
+     那些路径在 L1 下本来就是 nest() 空串兜底，补上属纯增强、不破坏兼容。 */
+  var JStringImpl = function (a, b) {
+    if (a instanceof Uint8Array || Buffer.isBuffer(a) || a instanceof ArrayBuffer) { this.text = Buffer.from(a).toString('utf8'); }
+    else { this.text = a == null ? '' : String(a); }
+  };
+  JStringImpl.prototype.getBytes = function () { return new Uint8Array(Buffer.from(this.text, 'utf8')); };
+  JStringImpl.prototype.length = function () { return this.text.length; };
+  JStringImpl.prototype.charAt = function (i) { return this.text.charAt(Number(i) || 0); };
+  JStringImpl.prototype.substring = function (a, b) { return this.text.substring(Number(a) || 0, b === undefined ? undefined : Number(b)); };
+  JStringImpl.prototype.indexOf = function (x) { return this.text.indexOf(String(x)); };
+  JStringImpl.prototype.split = function (x) { return this.text.split(x); };
+  JStringImpl.prototype.replace = function (a, b) { return this.text.replace(a, b); };
+  JStringImpl.prototype.trim = function () { return this.text.trim(); };
+  JStringImpl.prototype.toString = function () { return this.text; };
+  JStringImpl.prototype.equals = function (o) { return String(o) === this.text; };
+  var JStringBuilder = function () { this.parts = []; };
+  JStringBuilder.prototype.append = function (x) { this.parts.push(x == null ? 'null' : String(x)); return this; };
+  JStringBuilder.prototype.toString = function () { return this.parts.join(''); };
+  JStringBuilder.prototype.length = function () { return this.parts.join('').length; };
+  var JByteArrayOutputStream = function () { this.buf = []; };
+  JByteArrayOutputStream.prototype.write = function (b) { if (b instanceof Uint8Array || Buffer.isBuffer(b)) { for (var i = 0; i < b.length; i++) this.buf.push(b[i]); } else { this.buf.push(Number(b) & 0xff); } return this; };
+  JByteArrayOutputStream.prototype.toByteArray = function () { return new Uint8Array(this.buf); };
+  JByteArrayOutputStream.prototype.toString = function () { return Buffer.from(this.buf).toString('utf8'); };
+  JByteArrayOutputStream.prototype.size = function () { return this.buf.length; };
+  JByteArrayOutputStream.prototype.reset = function () { this.buf = []; };
+  var JByteArrayInputStream = function (b) { this.b = b == null ? new Uint8Array(0) : (b instanceof Uint8Array ? b : new Uint8Array(Buffer.from(String(b), 'binary'))); this.i = 0; };
+  JByteArrayInputStream.prototype.read = function () { return this.i < this.b.length ? this.b[this.i++] : -1; };
+  JByteArrayInputStream.prototype.readBytes = function (n) { var out = this.b.subarray(this.i, this.i + n); this.i += out.length; return new Uint8Array(out); };
+  JByteArrayInputStream.prototype.available = function () { return this.b.length - this.i; };
+  JByteArrayInputStream.prototype.close = function () { return undefined; };
+  var JBufferedReader = function (r) {
+    var t = r && r.__text != null ? String(r.__text) : (r == null ? '' : String(r));
+    this.lines = t.length ? t.split(/\r?\n/) : [];
+    this.i = 0;
+  };
+  JBufferedReader.prototype.readLine = function () { return this.i < this.lines.length ? this.lines[this.i++] : null; };
+  JBufferedReader.prototype.close = function () { return undefined; };
+  var JInputStreamReader = function (is) { this.__text = is && is.__text != null ? String(is.__text) : (is == null ? '' : String(is)); };
+  var javaSecurityNs = {
+    MessageDigest: {
+      getInstance: function (algo) {
+        var norm = String(algo == null ? '' : algo).toUpperCase().replace('-', '');
+        var map = { MD5: 'md5', SHA1: 'sha1', SHA256: 'sha256', SHA512: 'sha512' };
+        var impl = map[norm];
+        if (!impl) return { digest: function () { return new Uint8Array(0); } };
+        return {
+          digest: function (input) {
+            var d = input == null ? Buffer.alloc(0) : Buffer.from(toBytes(input));
+            return new Uint8Array(createHash(impl).update(d).digest());
+          }
+        };
+      }
+    },
+    SecureRandom: function () {
+      this.nextBytes = function (n) { return new Uint8Array(randomBytes(Math.max(0, Number(n) || 0))); };
+      this.nextInt = function (b) { return Math.floor(Math.random() * (Number(b) || 1)); };
+    },
+  };
+  var javaMathNs = {
+    BigInteger: (function () {
+      function BI(v) { this.v = typeof v === 'bigint' ? v : BigInt(String(v == null ? 0 : v).replace(/[^0-9-]/g, '') || 0); }
+      BI.prototype.toString = function (r) { return this.v.toString(r === 16 || r === '16' ? 16 : 10); };
+      BI.prototype.add = function (o) { return new BI(this.v + (o instanceof BI ? o.v : BigInt(String(o)))); };
+      BI.prototype.subtract = function (o) { return new BI(this.v - (o instanceof BI ? o.v : BigInt(String(o)))); };
+      BI.prototype.multiply = function (o) { return new BI(this.v * (o instanceof BI ? o.v : BigInt(String(o)))); };
+      BI.prototype.mod = function (o) { return new BI(this.v % (o instanceof BI ? o.v : BigInt(String(o)))); };
+      BI.prototype.compareTo = function (o) { var x = o instanceof BI ? o.v : BigInt(String(o)); return this.v < x ? -1 : this.v > x ? 1 : 0; };
+      BI.prototype.equals = function (o) { return String(o) === this.toString(); };
+      BI.ONE = new BI(1);
+      BI.ZERO = new BI(0);
+      BI.valueOf = function (v) { return new BI(v); };
+      return BI;
+    })(),
+  };
+  var javaNioNs = {
+    charset: { Charset: { forName: function (n) { return String(n == null ? 'UTF-8' : n); } } },
+    ByteBuffer: {
+      allocate: function (n) {
+        var b = new Uint8Array(Math.max(0, Number(n) || 0));
+        return {
+          put: function (x) { if (x instanceof Uint8Array) { for (var i = 0; i < x.length; i++) b[i] = x[i]; } else { b[0] = Number(x) & 0xff; } return this; },
+          array: function () { return b; },
+          toString: function () { return Buffer.from(b).toString('utf8'); }
+        };
+      }
+    },
+  };
+  var javaUtilZipNs = {
+    GZIPInputStream: function (is) {
+      this.__text = is && is.__text != null ? String(is.__text) : '';
+      this.read = function () { return -1; };
+      this.readBytes = function (n) { return new Uint8Array(gunzipSync(Buffer.from(this.__text, 'binary')).subarray(0, n)); };
+      this.available = function () { return 0; };
+      this.close = function () { return undefined; };
+    },
+    GZIPOutputStream: function () {
+      this.buf = [];
+      this.write = function (b) { if (b instanceof Uint8Array) { for (var i = 0; i < b.length; i++) this.buf.push(b[i]); } else { this.buf.push(Number(b) & 0xff); } return this; };
+      this.toByteArray = function () { return new Uint8Array(gzipSync(Buffer.from(this.buf))); };
+      this.toString = function () { return Buffer.from(gzipSync(Buffer.from(this.buf))).toString('base64'); };
+      this.close = function () { return undefined; };
+    },
+    Inflater: function (n) { this.nowrap = n === true; },
+    InflaterInputStream: function (is) {
+      this.__text = is && is.__text != null ? String(is.__text) : '';
+      this.readBytes = function (n) { return new Uint8Array(inflateSync(Buffer.from(this.__text, 'binary')).subarray(0, n)); };
+      this.read = function () { return -1; };
+      this.close = function () { return undefined; };
+    },
+  };
+  var javaNetNs = {
+    URL: function (u) { this.u = String(u == null ? '' : u);
+      this.toString = function () { return this.u; };
+      this.getProtocol = function () { return (this.u.match(/^([a-z0-9+.-]+):/i) || [])[1] || ''; };
+      this.getHost = function () { return (this.u.match(/^[a-z0-9+.-]+:\/\/([^/:]+)/i) || [])[1] || ''; };
+      this.getPath = function () { return (this.u.replace(/^[a-z0-9+.-]+:\/\/[^/]+/i, '').match(/^[^?#]*/) || [''])[0]; };
+      this.getQuery = function () { return (this.u.match(/\?([^#]*)/) || [])[1] || ''; };
+    },
+    InetAddress: {
+      getByName: function (h) { return { getHostAddress: function () { return '127.0.0.1'; }, getHostName: function () { return String(h == null ? '' : h); } }; }
+    },
+    Socket: function () {
+      this.getInputStream = function () { return new JInputStreamReader({ __text: '' }); };
+      this.getOutputStream = function () { return new JByteArrayOutputStream(); };
+      this.close = function () { return undefined; };
+    },
+    InetSocketAddress: function (h, p) { this.host = String(h == null ? '' : h); this.port = Number(p) || 0;
+      this.toString = function () { return this.host + ':' + this.port; };
+    },
+  };
+  var javaxNetNs = {
+    ssl: { SSLSocketFactory: { getDefault: function () { return { createSocket: function () { return new javaNetNs.Socket(); } }; } } },
+  };
+  var androidTextNs = {
+    TextUtils: { isEmpty: function (s) { return s == null || String(s).length === 0; } },
+  };
+  var kazusaNs = {
+    utils: { TimeoutCancellationException: function () { this.message = 'timeout'; } },
+  };
   var androidNs = {
     util: {
       Base64: {
@@ -365,7 +517,14 @@ const __PACKAGES_NS = (function () {
     } catch (e) { /* 宿主不可达：不影响求值 */ }
     return new Proxy(f, { get: function (_t, prop) { return prop === 'prototype' ? undefined : nest(); }, apply: function () { return ''; } });
   }
-  return new Proxy({ java: javaNs, android: androidNs, javax: javaxNs, cn: cnNs, org: __ORG_NS, net: { URLEncoder: { encode: function (s) { return encodeURIComponent(String(s == null ? '' : s)).replace(/[!'()*]/g, function (ch) { return '%' + ch.charCodeAt(0).toString(16).toUpperCase(); }); } }, URLDecoder: { decode: function (s) { try { return decodeURIComponent(String(s == null ? '' : s)); } catch (e) { return String(s == null ? '' : s); } } } } }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
+  var javaTopNs = {
+    URLEncoder: { encode: function (s) { return encodeURIComponent(String(s == null ? '' : s)).replace(/[!'()*]/g, function (ch) { return '%' + ch.charCodeAt(0).toString(16).toUpperCase(); }); } },
+    URLDecoder: { decode: function (s) { try { return decodeURIComponent(String(s == null ? '' : s)); } catch (e) { return String(s == null ? '' : s); } } }
+  };
+  var javaxTopNs = { crypto: javaxNs.crypto, net: javaxNetNs };
+  var androidTopNs = { util: androidNs.util, graphics: androidNs.graphics, text: androidTextNs };
+  return new Proxy({ java: javaNs, javax: javaxTopNs, android: androidTopNs, cn: cnNs, org: __ORG_NS, io: { legato: { kazusa: kazusaNs } }, net: javaTopNs }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
+
 })();
 
 // ---- 同步 RPC：java.ajax 等在脚本里是同步语义（Legado 源如此）。

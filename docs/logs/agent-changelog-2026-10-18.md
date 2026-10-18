@@ -116,3 +116,69 @@ zip→zlib、SecureRandom→randomBytes、io.*→Buffer 行读、StringBuilder�
    ⇒ 这正是旧测试「不许放行」的真实原因。处理：前缀表**先不放行** `java.lang.*`，留待专项对齐（P0-1a-3）。
 3. ★ 老坑连踩：`String.raw` 模板里写反引号（注释也不行）／对象字面量内 `key: function(){};` 尾随分号
    在 node 下不合法／`/dev/null` 在 Git Bash 被解析成 `F:/dev/null`。
+
+---
+
+# 2026-10-18（`#501` P0-1a-2：按真实使用补表，锁 L1 的源 27 → 7）· P0 第三交付
+
+## 用户口径落地：「把我导入的源也作为真实源库语料」
+
+**发现此前统计漏了一套源库**：`data/imported-sources.json`（246，UI 导入层）之外，还有
+`data/sources/book-482/*.json`（**485 个 Legado 原始格式**，与前者按 id **零重合**）⇒
+真实语料 = **731 源去重**（131 个有脚本）。此后所有统计都以两者并集为准。
+
+## 逐源缺口分析（`.tmp-501/gap.mts`）—— 数据驱动的补表顺序
+
+对仍锁 L1 的源，列出「用到但 worker 未覆盖」的路径，按「补一个路径能解放几个源」排序：
+
+```
++16 源 java.lang.String · +12 java.security.MessageDigest · +7×3 java.io.{BufferedReader,InputStreamReader,ByteArrayOutputStream}
++5 UUID · +5 io.legato.kazusa.utils.TimeoutCancellationException · +5 StringBuilder · +5 SecureRandom
++4 javax.net.ssl.SSLSocketFactory · +4 java.net.{URL,InetAddress} · +4 BigInteger · +3 charset · +3 zip …
+```
+
+## 做了什么
+
+1. **worker 侧**（`sandbox/worker-pool.ts` 的 `__PACKAGES_NS`）新增/对齐：
+   - `java.lang.String` **换成宿主 `makeJString` 同款**（第二参区分字节/字符串语义——这是它此前
+     被钉住不放行的真实原因）；
+   - `java.security.{MessageDigest,SecureRandom}` · `java.math.BigInteger`（BigInt）·
+   `java.nio.{charset.Charset,ByteBuffer}` · `java.io.{ByteArrayOutputStream,ByteArrayInputStream,
+   BufferedReader,InputStreamReader}` · `java.util.zip.{GZIPInputStream,GZIPOutputStream,
+   Inflater,InflaterInputStream}`（zlib）· `java.net.{URL,InetAddress,Socket,InetSocketAddress}` ·
+   `javax.net.ssl.SSLSocketFactory` · `android.text.TextUtils` ·
+   `io.legato.kazusa.utils.TimeoutCancellationException` · `java.lang.StringBuilder`；
+   - `java.util.UUID.randomUUID` 改为返回 `{toString()}` 对象（**对齐宿主**）。
+   - 原则：宿主已实现的严格对齐语义；宿主也没有的按 Java 语义实现（那些路径在 L1 下本来就是
+     `nest()` 空串兜底 ⇒ 纯增强、不破坏兼容）。
+2. **前缀表**（`WORKER_PACKAGES_PREFIXES`）从 14 条扩到 ~40 条，**每行注释标注能解放几个源**。
+3. **测试**：java+hybrid+worker 113/113 · core 全量 **737/737**。
+
+## ★ 收益（真实源库实测）
+
+| 指标 | P0-1a | **P0-1a-2** |
+|---|---|---|
+| 锁 L1 的源 | 27 | **7** |
+| 解放去 worker | 3（都是既有 Thread 豁免） | **+20 源（74%）** |
+
+⇒ 这 20 个源的 `java.ajax`/`java.webView` 从「主线程 `execFileSync`/`spawnSync` 阻塞」
+变成「worker 内 RPC 回宿主」——**正是 `#497` 实证的 stall 主因**。
+
+## 剩余 7 源的缺口（P0-1a-3 清单）
+
+```
+2 源 okhttp3（Legado 的 okhttp 桥，大工程，单独轮次）
+2 源 javax.crypto.spec.GCMParameterSpec（简单）
+1 源 javax.crypto.Mac.getInstance（HMAC，简单）
+1 源 cn.hutool.* 某几个类（木里聚合，需查具体类名）
+1 源 io.legato.kazusa…（墨阅，写法待查）
+2 源 硬桥（JavaImporter/Bitmap）—— 本来就要留 L1（P0-1b）
+```
+
+## 踩坑（两条）
+
+1. **沙箱文件层读取不一致**：`node` 两次 `readFileSync` 同一文件得到不同结果 ⇒ 大段文本替换
+   **改用 python + 外部 snippet 文件**（`===A<n>===`/`===B<n>===` 格式），彻底避开转义与读取问题，
+   之后所有 patch 都走这条路。
+2. **`okhttp3` 本就不锁 L1**（不匹配 `Packages.`，旧判据 `JAVA_BRIDGE_RE` 也一样）⇒ 我测试里
+   想当然把它列进「必须留 L1」⇒ 修正。**教训：测试的期望值也要先验证再写。**
