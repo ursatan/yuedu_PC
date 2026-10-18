@@ -83,10 +83,10 @@ test('⑤ 完全不用 Java 桥 ⇒ 不进 L1（否则判定退化成「永远 L
 });
 
 test('⑥ 防空转：必须**同时**存在 true 与 false 两类结果', () => {
-  // #500：javax.crypto 已放行（worker 补齐）⇒ 换一个仍未对齐的（ArrayList）作 true 侧
+  // #503：java.* / javax.crypto.* 均已放行 ⇒ 用硬桥（Bitmap）作 true 侧
   const results = new Set([
     needsJavaBridgeL1('Packages.java.lang.Thread.sleep(1)'),
-    needsJavaBridgeL1('var l = new Packages.java.util.ArrayList()'),
+    needsJavaBridgeL1('Packages.android.graphics.Bitmap.createBitmap(1, 1)'),
   ]);
   assert.equal(results.size, 2, '判定退化成常量了（要么全 L1、要么全 worker）');
 });

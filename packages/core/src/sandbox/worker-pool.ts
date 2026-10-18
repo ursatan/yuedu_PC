@@ -494,7 +494,22 @@ const __PACKAGES_NS = (function () {
       })(),
       spec: {
         SecretKeySpec: function (key, algo) { return toBytes(key); },
-        IvParameterSpec: function (iv) { return toBytes(iv); }
+        IvParameterSpec: function (iv) { return toBytes(iv); },
+        // #503 GCM 参数（tagLen, iv）—— 听友M/纸间 的 AEAD 链需要
+        GCMParameterSpec: function (tagLen, iv) { return { tagLength: Number(tagLen) || 128, iv: toBytes(iv) }; }
+      },
+      // #503 HmacMD5/HmacSHA1…：Mac.getInstance(algo).init(key).doFinal(data)
+      Mac: {
+        getInstance: function (algo) {
+          var m = /hmac\s*([\w-]+)/i.exec(String(algo == null ? '' : algo));
+          var impl = m ? m[1].toLowerCase().replace('-', '') : 'md5';
+          var map = { md5: 'md5', sha1: 'sha1', sha256: 'sha256', sha512: 'sha512' };
+          var a = map[impl] || 'md5';
+          return {
+            init: function (key) { this.key = toBytes(key); return this; },
+            doFinal: function (data) { return new Uint8Array(createHmac(a, this.key || Buffer.alloc(0)).update(toBytes(data)).digest()); }
+          };
+        }
       }
     }
   };
@@ -524,7 +539,8 @@ const __PACKAGES_NS = (function () {
   };
   var javaxTopNs = { crypto: javaxNs.crypto, net: javaxNetNs };
   var androidTopNs = { util: androidNs.util, graphics: androidNs.graphics, text: androidTextNs };
-  return new Proxy({ java: javaNs, javax: javaxTopNs, android: androidTopNs, cn: cnNs, org: __ORG_NS, io: { legato: { kazusa: kazusaNs } }, net: javaTopNs }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
+  return new Proxy({ java: javaNs, javax: javaxTopNs, android: androidTopNs, cn: cnNs, org: __ORG_NS, io: { legado: { kazusa: kazusaNs }, legato: { kazusa: kazusaNs } }, net: javaTopNs }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
+
 
 })();
 

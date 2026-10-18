@@ -163,7 +163,7 @@ test('路由守卫：Packages 已覆盖路径走 worker、未覆盖路径仍留 
   assert.equal(l1Covered.length, 0, '已覆盖的 Packages 路径不应再走 L1（#500 放行）');
   // ② 未覆盖（RandomUtil 不在前缀表）⇒ 仍然整体留 L1
   resetBlocks();
-  const out2 = await Promise.resolve(hybrid('String(Packages.cn.hutool.core.util.RandomUtil.randomNumbers(3))', {}));
+  const out2 = await Promise.resolve(hybrid('String(Packages.cn.hutool.core.date.DateUtil.today())', {}));
   assert.equal(String(out2), '', '未覆盖路径在 worker 里也是空串（兜底一致）；关键是它必须走 L1');
   const l1Uncovered = blockSamples().filter((s) => s.kind === 'l1-eval');
   assert.ok(l1Uncovered.length > 0, '未覆盖的 Packages 路径必须仍走 L1（保守）');
@@ -187,9 +187,8 @@ test('路由守卫：桥只写在 jsLib 里（规则代码零字面量）也必�
     variables: createVariableStore(),
     pool,
     // 复刻四合一：桥与辅助函数都在 jsLib，规则里只调函数名
-    // `#500`：桥改用**未覆盖**路径（RandomUtil 不在 WORKER_PACKAGES_PREFIXES）——
-    // 已覆盖路径（如 java.lang.Integer）现在会放去 worker，见上一个用例
-    lib: 'function qmParam(tag){ return tag + ":" + Packages.cn.hutool.core.util.RandomUtil.randomInt(1, 42) }',
+    // `#503`：桥改用**未覆盖**路径（Bitmap 硬桥）——java.* / cn.hutool.* 包级现已放行
+    lib: 'function qmParam(tag){ return tag + ":" + Packages.cn.hutool.core.date.DateUtil.today() }',
     http: async () => ({ status: 200, headers: {}, body: '' }),
   });
   resetBlocks();

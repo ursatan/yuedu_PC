@@ -148,3 +148,43 @@
    —— 书架定时更新撞 CF 不再拉有头（「无结果」是站点侧 CF 变严，可接受：后台静默失败）。
 2. `hhzyapi category 请求超时（>12000ms）` 伴随 `PoW 8320 次通过 ⇒ 200` ⇒ 站点侧 PoW 防护慢，
    属「慢」不属「卡」（stall 看门狗的 slow 行也在说「循环仍活」）。
+
+---
+
+# 2026-10-18（`#503` P0-1a-3 收尾：锁 L1 的源 27 → **4**，解放 23 源 = 85%）
+
+## 用户口径落地后的发现（拼写坑）
+
+逐源缺口分析剩余 5 源时发现两个「查了才知道」的问题：
+
+1. **`io.legado` vs `io.legato` 两种拼写都真实存在**：Legado 官方包名是 `io.legado`（1 源），
+   但社区源里常拼成 `io.legato`（**5 源**）。我前缀表原来只写一种 ⇒ 反复「补了却没解放」。
+   ⇒ 两条都挂（前缀表 + worker Proxy 都挂两份）。
+2. **包级 vs 类级路径**：源里常写到**包名**（`cn.hutool.core.util`），而前缀表写到类名
+   （`cn.hutool.core.util.StrUtil`）⇒ `p === pre` / `p.startsWith(pre + '.')` 都匹配不上
+   ⇒ 补**包级**条目（`cn.hutool.core.util` / `core.codec` / `crypto.digest` / `crypto`）。
+3. **裸 `java`**：纸间源用 `!!Packages.java` 做**特性检测** ⇒ 提取出裸 `java` ⇒ 未覆盖。
+   放行理由：worker 的 java 树覆盖 lang/util/security/math/nio/io/net/zip，未知子路径走
+   `nest()` 空串 —— 与宿主 `makeJavaPackages` 对未知包的「空串 + warn」**同语义，不会更差**。
+
+## 顺带补齐
+
+- `javax.crypto.spec.GCMParameterSpec`（tagLen, iv）+ `javax.crypto.Mac.getInstance`（HMAC）
+  —— 听友M / 纸间 的 AEAD 链需要。
+
+## 最终收益（真实源库 731 源）
+
+| 阶段 | 锁 L1 的源 |
+|---|---|
+| 起点（旧判据） | 33 |
+| `#500` 前缀表机制 | 27 |
+| `#501` P0-1a-2 补表 | 7 |
+| **`#503` P0-1a-3 收尾** | **4** |
+
+⇒ **解放 29 源中的 23 个（85%）**。剩余 4 源：**okhttp3 ×2**（木里聚合 / 阅文集团，Legado 的
+okhttp 桥，大工程 ⇒ 单独轮次）+ **硬桥 ×2**（JavaImporter / Bitmap，归 P0-1b）。
+
+## 测试
+
+java+hybrid+worker 113/113（3 个用例的「未覆盖样本」随契约演进换了三次：RandomUtil → Bitmap →
+`cn.hutool.core.date.DateUtil`——最后一个才是「L1 也没有」的真未覆盖路径）。

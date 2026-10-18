@@ -795,6 +795,10 @@ export const WORKER_PACKAGES_PREFIXES: readonly string[] = [
   'cn.hutool.core.util.HexUtil',
   'cn.hutool.core.util.StrUtil',
   /* java.lang.*（#501 已与宿主对齐：String 双语义 / Integer / Long / System / Thread / StringBuilder） */
+  // ⚠️ 裸 'java' 也要放行：源里常见特性检测 `!!Packages.java`（纸间）；worker 的 java 树覆盖
+  //    lang/util/security/math/nio/io/net/zip，未知子路径走 nest() 空串 —— 与宿主 makeJavaPackages
+  //    对未知包的「空串 + warn」同语义，不会更差。
+  'java',
   'java.lang.String', // +16 源
   'java.lang.Integer',
   'java.lang.Long',
@@ -826,12 +830,21 @@ export const WORKER_PACKAGES_PREFIXES: readonly string[] = [
   'java.net.URLDecoder',
   'javax.crypto.Cipher',
   'javax.crypto.spec.SecretKeySpec',
+  'javax.crypto.spec.GCMParameterSpec', // +2 源（AEAD）
   'javax.crypto.spec.IvParameterSpec',
   'javax.net.ssl.SSLSocketFactory', // +4 源
   'android.util.Base64',
   'android.net.Uri',
   'android.text.TextUtils',
-  'io.legato.kazusa.utils.TimeoutCancellationException', // +5 源（Legado 内部异常类）
+  // ⚠️ 两种拼写都真实存在：io.legado（官方，1 源）+ io.legato（社区常见拼错，5 源）⇒ 两条都挂
+  'io.legado.kazusa.utils.TimeoutCancellationException',
+  'io.legato.kazusa.utils.TimeoutCancellationException',
+  // 包级条目：源里常写到「包名」而非类名（如 cn.hutool.core.util），类级前缀匹配不上
+  'cn.hutool.core.util',
+  'cn.hutool.core.codec',
+  'cn.hutool.crypto.digest',
+  'cn.hutool.crypto',
+  'javax.crypto.Mac', // +1 源（HMAC）
 ];
 
 
