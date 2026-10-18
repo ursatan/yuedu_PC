@@ -247,11 +247,28 @@ const __PACKAGES_NS = (function () {
   JStringImpl.prototype.charAt = function (i) { return this.text.charAt(Number(i) || 0); };
   JStringImpl.prototype.substring = function (a, b) { return this.text.substring(Number(a) || 0, b === undefined ? undefined : Number(b)); };
   JStringImpl.prototype.indexOf = function (x) { return this.text.indexOf(String(x)); };
-  JStringImpl.prototype.split = function (x) { return this.text.split(x); };
+  // （旧的 split(x) 已并入下方 #508 的完整版：支持正则与 limit）
   JStringImpl.prototype.replace = function (a, b) { return this.text.replace(a, b); };
   JStringImpl.prototype.trim = function () { return this.text.trim(); };
   JStringImpl.prototype.toString = function () { return this.text; };
   JStringImpl.prototype.equals = function (o) { return String(o) === this.text; };
+  // #508 与宿主同步补齐（java.lang.String 常用子集；with(JavaImporter) 下 String(x) 走这里）
+  JStringImpl.prototype.indexOf = function (s, from) { return this.text.indexOf(String(s == null ? '' : s), from == null ? 0 : Number(from)); };
+  JStringImpl.prototype.lastIndexOf = function (s) { return this.text.lastIndexOf(String(s == null ? '' : s)); };
+  JStringImpl.prototype.startsWith = function (s, pos) { return this.text.startsWith(String(s == null ? '' : s), pos == null ? 0 : Number(pos)); };
+  JStringImpl.prototype.endsWith = function (s) { return this.text.endsWith(String(s == null ? '' : s)); };
+  JStringImpl.prototype.contains = function (s) { return this.text.indexOf(String(s == null ? '' : s)) >= 0; };
+  JStringImpl.prototype.equalsIgnoreCase = function (o) { return this.text.toLowerCase() === String(o == null ? '' : o).toLowerCase(); };
+  JStringImpl.prototype.isEmpty = function () { return this.text.length === 0; };
+  JStringImpl.prototype.replace = function (a, b) { return this.text.split(String(a == null ? '' : a)).join(String(b == null ? '' : b)); };
+  JStringImpl.prototype.replaceAll = function (re, b) { return this.text.replace(new RegExp(String(re == null ? '' : re), 'g'), String(b == null ? '' : b)); };
+  JStringImpl.prototype.split = function (re, limit) { var out = this.text.split(new RegExp(String(re == null ? '' : re))); return limit == null ? out : out.slice(0, Number(limit)); };
+  JStringImpl.prototype.toUpperCase = function () { return this.text.toUpperCase(); };
+  JStringImpl.prototype.toLowerCase = function () { return this.text.toLowerCase(); };
+  JStringImpl.prototype.concat = function (s) { return this.text + String(s == null ? '' : s); };
+  JStringImpl.prototype.matches = function (re) { return new RegExp(String(re == null ? '' : re)).test(this.text); };
+  JStringImpl.prototype.valueOf = function () { return this.text; };
+  JStringImpl.prototype[Symbol.toPrimitive] = function () { return this.text; };
   var JStringBuilder = function () { this.parts = []; };
   JStringBuilder.prototype.append = function (x) { this.parts.push(x == null ? 'null' : String(x)); return this; };
   JStringBuilder.prototype.toString = function () { return this.parts.join(''); };

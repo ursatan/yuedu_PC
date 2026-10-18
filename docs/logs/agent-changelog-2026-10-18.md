@@ -99,3 +99,54 @@ Web 端导入 `⭐七猫[官方]v3.9.61✨`（对 `七猫[官方]v3.1` 做更新
 
 修好的版本上**重新导入一次**那个源（覆盖 v3.1），之后重启/刷新都不会丢。
 ⚠️ 我测试用的是隔离副本，**没有动你的真实 `data/sources/book-482/`**（已核对：该文件仍是 v3.1）。
+
+---
+
+# 2026-10-18（`#508` 七猫 3.9.61 正文失败：`java.lang.String` 缺方法）· 用户真机立案
+
+## 症状
+
+`⭐七猫[官方]v3.9.61✨`：目录能加载，**点目录不进正文**（停在目录页）。服务端：
+`content 失败：RULE_PARSE@parse`（无细节）。
+
+## 定位（三步，靠把 `EngineError.detail.input` 打出来才看到真相）
+
+1. 先补可观测性：`/api/run` 的错误响应里其实**有** `detail.input`（真实 JS 错误 + 出错行 + 片段），
+   只是 console 日志只打了 `code@stage` ⇒ 用 curl 取完整响应才看到：
+   `qmText.indexOf is not a function｜运行期 46:12 | if (qmText.indexOf('PK') === 0)`
+2. 看规则：正文是 `@js` + `new JavaImporter()` + `with (javaImporter) { … }`，
+   `qmText = decode(content)`，`decode` 返回 `String(chipher.doFinal(...))`。
+3. **真相**：`importPackage(Packages.java.lang, …)` 会把 **`String`** 也复制进 `with` 作用域
+   ⇒ 脚本里的 `String(x)` 被解析成 **`java.lang.String(x)`**（Java 语义，返回对象）而不是 JS 原生 String。
+   Legado（Rhino）里那是**真 Java String**（全套方法）；我们的 `JStringImpl` 只实现了 6 个
+   （getBytes/length/charAt/substring/trim/toString）⇒ `.indexOf` 不存在 ⇒ 整条解密链断。
+
+## 修法（类级，宿主 + worker 同步）
+
+`makeJString()` 的 `JStringImpl` 补齐 java.lang.String 常用子集：
+`indexOf / lastIndexOf / startsWith / endsWith / contains / equals / equalsIgnoreCase / isEmpty /
+replace（字面量全替换，Java 语义）/ replaceAll（正则）/ split（正则+limit）/ toUpperCase /
+toLowerCase / concat / matches / valueOf / [Symbol.toPrimitive]`，另加静态 `String.valueOf` / `String.join`。
+worker 侧 `JStringImpl` **同步补齐同一批**（避免再次出现「有方法 ≠ 形态对」）。
+`[Symbol.toPrimitive]` 让 `qmText == 'x'`、`+` 拼接、模板串都按 Java String 的值走。
+
+## 实测（隔离实例 4012，真实 book-482 只读）
+
+```
+content ⇒ 39 段 / 2525 字 / 首段「巴蜀，历来有天府之国的美誉，其中，最有名的门派莫过于唐门。」  ✅
+测试：java+hybrid+worker 113/113
+```
+
+## 顺带发现（`#509` 挂账）：stall 的新形态 = 海量小求值
+
+用户日志（`#499` 埋点的第一份真实战报）：
+
+```
+stall  ms=5119  blocks=[{k:l1-eval, n:31,   t:693ms}, …]
+recover ms=34372 blocks=[{k:l1-eval, n:1216, t:38625ms}, …]
+```
+
+⇒ **34 秒停摆里跑了 1216 次 L1 求值**（平均 31ms/次、单次 max 379ms）——
+不是「单次长阻塞」，而是**次数太多**（七猫 712 章 × 每章 title/url 各一次 ≈ 1400 次）。
+⇒ 这是 `#497` 没覆盖的第二类：**目录规则逐章求值**。优化方向 = 整表一次求值（Legado 的
+`@js` 对**整个 result** 求值的语义），挂 `#509`。

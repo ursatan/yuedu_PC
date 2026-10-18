@@ -79,6 +79,70 @@ export function makeJString(): (...a: unknown[]) => unknown {
     charAt(i: unknown): string {
       return this.text.charAt(Number(i) || 0);
     }
+    /**
+     * `#508` **补齐 java.lang.String 的常用方法**（3.9.61 的正文解密链踩出来的）。
+     *
+     * 为什么必须有：源脚本写 `with (new JavaImporter()) { importPackage(Packages.java.lang) … }`
+     * 时，`String` 被 importPackage 复制进 with 作用域 ⇒ 脚本里的 `String(x)` 解析成
+     * **`java.lang.String(x)`**（Java 语义，返回对象）而不是 JS 原生 String。
+     * Legado 里那是真 Java String（有全套方法），我们只实现了 6 个 ⇒ 脚本调 `.indexOf` 就炸
+     * （七猫 3.9.61 正文：`qmText.indexOf("PK")` ⇒ RULE_PARSE@parse）。
+     * ⇒ 按 java.lang.String 的常用子集补齐（只读方法，不改 `text`）。
+     */
+    indexOf(s: unknown, from?: unknown): number {
+      return this.text.indexOf(String(s ?? ''), from == null ? 0 : Number(from));
+    }
+    lastIndexOf(s: unknown, from?: unknown): number {
+      return from == null ? this.text.lastIndexOf(String(s ?? '')) : this.text.lastIndexOf(String(s ?? ''), Number(from));
+    }
+    startsWith(s: unknown, pos?: unknown): boolean {
+      return this.text.startsWith(String(s ?? ''), pos == null ? 0 : Number(pos));
+    }
+    endsWith(s: unknown): boolean {
+      return this.text.endsWith(String(s ?? ''));
+    }
+    contains(s: unknown): boolean {
+      return this.text.includes(String(s ?? ''));
+    }
+    equals(o: unknown): boolean {
+      return this.text === (o instanceof JStringImpl ? o.text : String(o ?? ''));
+    }
+    equalsIgnoreCase(o: unknown): boolean {
+      return this.text.toLowerCase() === String(o ?? '').toLowerCase();
+    }
+    isEmpty(): boolean {
+      return this.text.length === 0;
+    }
+    /** Java 的 `replace` 是**字面量全替换**（不是正则，与 JS 不同） */
+    replace(a: unknown, b: unknown): string {
+      return this.text.split(String(a ?? '')).join(String(b ?? ''));
+    }
+    replaceAll(re: unknown, b: unknown): string {
+      return this.text.replace(new RegExp(String(re ?? ''), 'g'), String(b ?? ''));
+    }
+    split(re: unknown, limit?: unknown): string[] {
+      const out = this.text.split(new RegExp(String(re ?? '')));
+      return limit == null ? out : out.slice(0, Number(limit));
+    }
+    toUpperCase(): string {
+      return this.text.toUpperCase();
+    }
+    toLowerCase(): string {
+      return this.text.toLowerCase();
+    }
+    concat(s: unknown): string {
+      return this.text + String(s ?? '');
+    }
+    matches(re: unknown): boolean {
+      return new RegExp(String(re ?? '')).test(this.text);
+    }
+    /** 隐式转换：`qmText == "x"` / 模板拼接 / `+` 都按 Java String 的值走 */
+    valueOf(): string {
+      return this.text;
+    }
+    [Symbol.toPrimitive](): string {
+      return this.text;
+    }
     substring(a?: unknown, b?: unknown): string {
       return this.text.substring(Number(a) || 0, b == null ? undefined : Number(b));
     }
@@ -89,9 +153,14 @@ export function makeJString(): (...a: unknown[]) => unknown {
       return this.text;
     }
   }
-  return function JString(a?: unknown, b?: unknown) {
+  const ctor = function JString(a?: unknown, b?: unknown) {
     return new JStringImpl(a, b); // new / 无 new 都返回实例（Rhino 允许无 new 调构造器）
-  };
+  } as unknown as ((a?: unknown, b?: unknown) => unknown) & Record<string, unknown>;
+  // `#508` 静态方法（与 java.lang.String 同名同义）。⚠️ 用 Record 断言：`valueOf` 与 Object 原型签名冲突
+  const ctorStatic = ctor as unknown as Record<string, unknown>;
+  ctorStatic['valueOf'] = (x: unknown): string => (x == null ? 'null' : String(x));
+  ctorStatic['join'] = (sep: unknown, ...items: unknown[]): string => items.map((i) => String(i ?? '')).join(String(sep ?? ''));
+  return ctor;
 }
 
 /* ---- javax.crypto.spec ---- */
