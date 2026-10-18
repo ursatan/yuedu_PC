@@ -17,3 +17,49 @@
 - backlog：下一可用号 #488→**#498**（#492~#494 随 10-17 回滚作废）；§5 补 #492~#497；9 个已完成条目移 done-index §BC；§8 加交接行。
 - project-status：补 #495/#496（第八十三批）与 #497（第八十四批）行。
 - 遗留：#496 待真机确证；#497 P0~P4 待用户拍板（未开工）。
+
+---
+
+# 2026-10-18（`#499` P0-2：stall 埋点闭合归因回路）· P0 开工第一交付
+
+## 做了什么（`apps/server/src/stall-watch.ts`，只加观测、不改业务）
+
+- SAB 布局扩展：在「在飞清单」之后增加 **block 摘要区**（`BLK_LEN_OFF` / `BLK_OFF` / `BLK_CAP=4KB`）；
+- 主线程**心跳 ticker 每 250ms** 顺手把 `blockCounters()`（分类 + n + totalMs + maxMs，最多 24 类）
+  刷进这块共享内存（零额外定时器；失败静默——取证设施不拖累业务）；
+- 看门狗 worker 判定 stall / recover 时，在报告行末尾追加 `blocks=[{k,n,t,m},…]`。
+
+## 为什么这样做（而不是 stall 时再算）
+
+block 计数器在**主线程**，而主线程停摆时**任何 JS 都不会跑**—— stall 当场算摘要等于算不出来。
+只有「主线程健康时持续刷新 + 独立线程的看门狗读取最后一份快照」能拿到卡死前现场
+（与既有的 inflight 快照同一套路，见 `stall-watch.ts` 头注释）。
+
+## 实测（`.tmp-499/verify-p02.mts`，模拟 l1-eval/curl-sync 后忙等 6s）
+
+```
+[stall] stall ms=5185 inflight=src:fake-test category@0s blocks=[{"k":"l1-eval","n":2,"t":3920,"m":3800},{"k":"curl-sync","n":1,"t":260,"m":260}]
+[stall] recover ms=1032 blocks=[{…同上…}]
+```
+
+✅ 判据达成：以后每次 stall **一行就能看出是哪类 block 干的、累计多久、单次最大多久**
+⇒ 闭合了 `#497` 指出的归因缺口（风暴时段 block 计数器随重启丢失，只能靠推断）。
+
+## P0-1 的现状结论（下一轮开工，设计已定）
+
+侦查后的关键发现（推翻了「L1 要整体搬进 worker」的直觉）：
+
+1. **worker 池早已存在且能力很全**：`packages/core/src/sandbox/worker-pool.ts` 有独立 worker_threads、
+   硬超时 terminate、`java.*` 全量桩（log/toast/base64/md5/sha1/put/get/setContent/getElements…）、
+   URL 构造 / JSON-Map / ok-Headers / 对称加密**与宿主共用同一份源码注入**。
+2. ★ **worker 的 HTTP 是 RPC 回宿主**（`httpRpcSpec`）⇒ worker 内同步等待**不阻塞宿主主线程** ——
+   这正是 L1 worker 化的收益来源，也意味着 `java.ajax` 搬进 worker 后**语义天然正确**。
+3. 真正的缺口只有四个（都不是「搬运行时」）：
+   ① `Packages.*` 命名空间（37 源强留 L1 的主因；`makeJavaPackages` 依赖十几个互相引用的工厂函数，
+     **不能整段注入**，要在 worker 内按「惰性命名空间树 + 映射到已有能力」重写，~80 行）；
+   ② `JavaImporter`（`with` 语法，需确认 worker eval 非严格模式）；
+   ③ `document`（jsdom，HTML 串传 worker 内建）；
+   ④ 图片类（`Bitmap`/`Canvas`/`BitmapFactory`，依赖原生编解码）——**继续留 L1**。
+4. 分期：**P0-1a** worker 内补 `Packages` 惰性命名空间（覆盖 hutool-digest / java.util.Base64 /
+   java.lang.String.getBytes / javax.crypto.Cipher）+ 相应放宽 `needsJavaBridgeL1`（未知包 warn+空，
+   与 L1 同语义）⇒ **P0-1b** `JavaImporter` + `document`(jsdom) ⇒ P0-1c 共享单例审计 + 全量回归。

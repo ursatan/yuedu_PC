@@ -24,11 +24,23 @@
  * 关闭：`YUEDU_STALL_WATCH=0`。
  */
 import { Worker } from 'node:worker_threads';
+import { blockCounters } from '@yuedu/core';
 
 const HB_OFF = 0;
 const LEN_OFF = 8; // Int32
 const SNAP_OFF = 16;
 const SNAP_CAP = 12 * 1024;
+/**
+ * `#499` P0-2 **block 摘要区**：主线程每 250ms 把 `blockCounters()`（各类阻塞调用的
+ * n/totalMs/maxMs）写进这块共享内存 ⇒ 看门狗判定 stall 时一并写进报告。
+ *
+ * 为什么必须走 SAB：block 计数器在**主线程**，而主线程停摆时**任何 JS 都不会跑**——
+ * 只有独立线程的看门狗能读到「卡死前最后一次更新」的摘要，这正是我们要的现场。
+ * （`#497` 实证归因的缺口：风暴时段 block 计数器随重启丢失，归因只能靠推断。）
+ */
+const BLK_LEN_OFF = SNAP_OFF + SNAP_CAP; // Int32
+const BLK_OFF = BLK_LEN_OFF + 4;
+const BLK_CAP = 4 * 1024;
 
 /**
  * 看门狗线程源码。⚠️ 模板串承载 ⇒ 注释里不能出现反引号；且它是**独立线程**，
@@ -41,6 +53,8 @@ const sab = workerData.sab;
 const hb = new BigInt64Array(sab, ${HB_OFF}, 1);
 const len = new Int32Array(sab, ${LEN_OFF}, 1);
 const snap = new Uint8Array(sab, ${SNAP_OFF}, ${SNAP_CAP});
+const blen = new Int32Array(sab, ${BLK_LEN_OFF}, 1);
+const blk = new Uint8Array(sab, ${BLK_OFF}, ${BLK_CAP});
 const staleMs = workerData.staleMs;
 const file = workerData.reportFile || '';
 const TICK = 250;
@@ -54,6 +68,13 @@ setInterval(() => {
   const silent = now - last;
   if (!stalledSince && silent >= staleMs) { stalledSince = now; emit('stall', silent, snapshot()); }
 }, TICK);
+function blocks() {
+  try {
+    const n = Atomics.load(blen, 0);
+    if (!(n > 0)) return '';
+    return Buffer.from(blk.subarray(0, Math.min(n, blk.length))).toString('utf8');
+  } catch (e) { return ''; }
+}
 function snapshot() {
   try {
     const n = Atomics.load(len, 0);
@@ -62,8 +83,9 @@ function snapshot() {
   } catch (e) { return ''; }
 }
 function emit(kind, ms, snap) {
+  const b = blocks();
   const line = '[' + new Date().toISOString() + '] [stall] ' + kind + ' ms=' + Math.round(ms) +
-    (snap ? ' inflight=' + snap : '');
+    (snap ? ' inflight=' + snap : '') + (b ? ' blocks=' + b : '');
   try { process.stderr.write(line + String.fromCharCode(10)); } catch (e) {}
   if (file) { try { appendFileSync(file, line + String.fromCharCode(10)); } catch (e) {} }
 }
@@ -80,6 +102,8 @@ let seq = 0;
 let hbArr: BigInt64Array | null = null;
 let lenArr: Int32Array | null = null;
 let snapArr: Uint8Array | null = null;
+let blkLenArr: Int32Array | null = null;
+let blkArr: Uint8Array | null = null;
 let worker: Worker | null = null;
 let ticker: NodeJS.Timeout | null = null;
 let slowTicker: NodeJS.Timeout | null = null;
@@ -99,6 +123,28 @@ function writeSnapshot(): void {
   const n = Math.min(txt.length, snapArr.length);
   snapArr.set(txt.subarray(0, n));
   Atomics.store(lenArr, 0, n);
+}
+
+/**
+ * `#499` 把 block 计数器摘要写进 SAB（心跳 ticker 每 250ms 调一次）。
+ * 摘要只取「分类 + n + totalMs + maxMs」，控制在 4KB 内；失败静默（取证设施不拖累业务）。
+ */
+function writeBlocks(): void {
+  if (!blkArr || !blkLenArr) return;
+  try {
+    const rows = blockCounters().slice(0, 24).map((r) => ({
+      k: r.kind,
+      n: r.n,
+      t: r.totalMs,
+      m: r.maxMs,
+    }));
+    const txt = Buffer.from(JSON.stringify(rows), 'utf8');
+    const n = Math.min(txt.length, blkArr.length);
+    blkArr.set(txt.subarray(0, n));
+    Atomics.store(blkLenArr, 0, n);
+  } catch {
+    /* 取证设施：任何失败都不许影响业务 */
+  }
 }
 
 /**
@@ -122,10 +168,12 @@ export function trackStart(label: string): () => void {
 export function startStallWatch(opts: { reportFile?: string; staleMs?: number; slowMs?: number } = {}): void {
   if (process.env['YUEDU_STALL_WATCH'] === '0') return;
   if (!worker) {
-    const sab = new SharedArrayBuffer(SNAP_OFF + SNAP_CAP);
+    const sab = new SharedArrayBuffer(BLK_OFF + BLK_CAP);
     hbArr = new BigInt64Array(sab, HB_OFF, 1);
     lenArr = new Int32Array(sab, LEN_OFF, 1);
     snapArr = new Uint8Array(sab, SNAP_OFF, SNAP_CAP);
+    blkLenArr = new Int32Array(sab, BLK_LEN_OFF, 1);
+    blkArr = new Uint8Array(sab, BLK_OFF, BLK_CAP);
     Atomics.store(hbArr, 0, BigInt(Date.now()));
     writeSnapshot();
     try {
@@ -148,6 +196,8 @@ export function startStallWatch(opts: { reportFile?: string; staleMs?: number; s
     // 心跳：主线程每 250ms 打一次（阻塞期间自然停 ⇒ 看门狗据此判定停摆）
     ticker = setInterval(() => {
       if (hbArr) Atomics.store(hbArr, 0, BigInt(Date.now()));
+      // `#499` 顺手把 block 摘要刷进去（与心跳同频，零额外定时器）
+      writeBlocks();
     }, 250);
     ticker.unref?.();
   }
