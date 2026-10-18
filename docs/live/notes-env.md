@@ -20,7 +20,7 @@
   ⇒ 归因**蓝牙 HID 连接掉线**。
 - ★★ **本仓行尾是「混的」，改文件必须保留原样**（2026-09-30 踩过）：474 个被跟踪源码文件里
   **72 个纯 CRLF**（`apps/web/src/stores/reader.ts` 381 行、`apps/web/src/App.vue`、`apps/server/src/*.ts`…）、
-  **398 个纯 LF**（`ReaderOverlay.vue`、`SettingsView.vue`、`.workbuddy/memory/*.md`…）、**4 个混用**。
+  **398 个纯 LF**（`ReaderOverlay.vue`、`SettingsView.vue`、`memory/*.md`…）、**4 个混用**。
   ⇒ **用脚本（python/sed）改写文件时必须 `newline=''` 不翻译**，否则整文件行尾翻转 ⇒
   **一次提交里出现 1500+ 行的假改动**（我那次的 `git show --stat` 是 `1878 增 / 1528 删`，真实只有 `362 / 12`）。
   ⇒ **改完立刻 `git diff --stat <file>` 核规模**；数字远超预期就是行尾翻了。

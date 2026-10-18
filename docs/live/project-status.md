@@ -34,6 +34,7 @@
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
 | **10-17 第八十三批**（`#495`/`#496`） | 反爬触发来源留痕（`lastClientOf` + antibot 来源日志，ref=页面 URL；修正 ShelfUpdater 误判）· 后台任务撞 WAF 不弹有头（`external.background`，ShelfUpdater 标记；待真机确证） | 2a94b81 / ce68233 |
+| **10-18 第八十五批**（迁移 · 交接 · `#498`） | `memory/`+`skills/` 迁仓库根作**公共目录** · `docs/live/handover/README.md` 统一交接入口 + Trae 归档 · [`roadmap-2026-10-18.md`](../ref/roadmap-2026-10-18.md)（P0 治卡顿待拍板） | 见 git log |
 | **10-18 第八十四批**（`#497`） | **方向评估**：stall 实证归因（272 次/4 天全为主线程同步停摆 · category 74% · L1 强留源 15% ⇒ 主因 = L1 `execFileSync(curl)`/`spawnSync` 家族；legado 对照 `Dispatchers.IO`）⇒ **不重写**，P0~P4 待拍板（L1 worker 化/拓扑/AI 源医生/定制层）；backlog 补账 #492~#497 | — |
 | **10-17 第七十六批**（`#483`+`#480-b`） | **`#483` 反爬重放「一次清关、后续静默」**：13txt.net 四处静默缺陷（cookie 恢复早于源注册 · store 抓快照 · 收尾关掉最后一个标签页 ⇒ Chromium 退出 = 反复弹窗真因 · 每 URL 走 6.5s 等待）⇒ 第二次起 **13.4s → 1.2~2.4s / 60 卡 / 不弹窗**。**`#480-b` 真批量 IPC**：池 4→16 无效（卡消息条数）⇒ 合批 32/批；未达 <2s ⇒ `#484`/`#487` | 1455857 |
 | **10-17 第八十一~八十二批**（`#489` · `#490`） | 验证窗用完即消失（兜底不 activate + `minimizeWindow`）· 目录未缓存云朵 · 非书架 3 章缓存 · 反爬浏览器 3min 长 TTL 回收 + antibot 续期 · 退出未进书架的书弹「是否加入书架」 | 20d02c1 / 见 git log |

@@ -14,9 +14,9 @@
   并**写明回到主线的哪一条编号**。
 - ★ **每轮都要小步提交**（用户 2026-10-01 强调：为的是**避免 429 突然截断后回不到正确的开发进程**）——
   一个需求一次提交，别攒到最后。提交前 `git diff --numstat` 自检行尾未翻转。
-- ★ **收尾必须同步五处**（用户点名 `docs/` + `.workbuddy/memory/`）：
+- ★ **收尾必须同步五处**（用户点名 `docs/` + `memory/`）：
   `backlog.md` · `docs/logs/agent-changelog-<日期>.md` · `project-status.md` ·
-  `.workbuddy/memory/YYYY-MM-DD.md`（追加）· `.workbuddy/memory/MEMORY.md`（只放稳定约束）。
+  `memory/YYYY-MM-DD.md`（追加）· `memory/MEMORY.md`（只放稳定约束）。
   ⚠️ **阈值口径 = 非空白字符**（文档写「字」，实测按非空白统计；中文一字算 1）：
   **live 单文件目标 4500、容忍 5000**（`#185`：±500 内算达标，**完整性优先、不为达标而压缩，确需再拆分**）；
   **logs 单文件 8000**。⇒ 超阈值的**先快照进 `docs/archive/` 再精简**。

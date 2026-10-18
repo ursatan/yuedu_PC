@@ -1,7 +1,8 @@
 # Agent-Handover 跨账号交接（换 WorkBuddy 账号继续开发）
 
+> ★ **多平台统一入口**：[`handover/README.md`](handover/README.md)（3 分钟上手 · 文档地图 · 硬约束）。
+>
 > 让**任何账号**在不依赖对话上下文的前提下接手 `yuedu_PC`；换账号后把 §1 的台词粘给新账号即可。
-> 分工：**交接 / 协议**看本文，**跑起来 / 工具箱 / 环境陷阱 / SOP** 看 [`handover-manual.md`](handover-manual.md)。
 > ⚠️ 2026-10-06（`#263`）瘦身：全文快照 → `../archive/agent-handover-full-20261006.md`（**内容一条未丢**）。
 
 ---
@@ -65,7 +66,7 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 |-|-|-|
 | 代码仓库 | `F:\yuedu_PC`（本地 git，**无远端**） | 从备份/上一账号所在磁盘复制整个目录 |
 | 参考源码（只读） | `F:\legado`（Kotlin 上游，**语义以它为准**） | 克隆 `LegadoTeam/legado`。⚠️ 上游源码**不入库** |
-| 语料 · 文档 · 记忆 | `data/sources/book-482/` · `docs/{live,logs,archive,ref}` · `.workbuddy/memory/` | **都在仓库内 ✓**（记忆随 git 走） |
+| 语料 · 文档 · 记忆 | `data/sources/book-482/` · `docs/{live,logs,archive,ref}` · `memory/` | **都在仓库内 ✓**（记忆随 git 走） |
 | **待办与编号** | ★ [`docs/live/backlog.md`](backlog.md)（**编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起） | **「下一步做什么」只看它** |
 | **引擎字段缺口** | [`docs/live/capability-inventory.md`](capability-inventory.md)（`#317` 起；`pnpm check:caps` 对不上 exit 1） | 改引擎字段/能力位前先跑一遍 |
 | 探针 | `tmp/probe-*`（**不在 git 里！**） | 换机器打包拷走（清单 `ref/probe-inventory-20260928.md`） |

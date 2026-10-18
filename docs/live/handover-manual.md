@@ -1,9 +1,10 @@
 # Handover-Manual 自举手册（跑起来 / 工具箱 / 环境陷阱 / SOP）
 
-> 读完这一篇就能开工，不需要任何对话上下文。**交接与协议**看 [`agent-handover.md`](agent-handover.md)；
+> ★ **多平台统一入口**：[`handover/README.md`](handover/README.md)（3 分钟上手 · 文档地图 · 硬约束）。
+>
+> 读完就能开工，无需对话上下文。**交接协议**看 [`agent-handover.md`](agent-handover.md)；
 > **铁律 / 偏好 / 常量**看 [`memory.md`](memory.md)；**环境硬约束**看 [`notes-env.md`](notes-env.md)；
-> **文档总索引**看 [`../README.md`](../README.md)。
-> ⚠️ 2026-10-06（`#263`）瘦身：全文快照 → `../archive/handover-manual-full-20261006.md`（**内容一条未丢**）。
+> ⚠️ 全文快照（10-06 `#263`）→ `../archive/handover-manual-full-20261006.md`。
 
 ---
 

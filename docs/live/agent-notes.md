@@ -1,6 +1,6 @@
 # Agent 经验笔记（索引）
 
-> **定位**：`.workbuddy/memory/MEMORY.md`（该文件注入上下文中带**大小上限**）对应的**详细版**。
+> **定位**：`memory/MEMORY.md`（该文件注入上下文中带**大小上限**）对应的**详细版**。
 > 2026-10-02 由单文件按主题**拆分**（`#213`）—— 拆分前实测 **1.78 万非空白字符**，远超 `docs/README.md`
 > 的 live 阈值（目标 3000~4500、容忍 5000）；拆分为**原文搬运、零信息丢失**，本文件只留索引。
 > 2026-10-06（`#263`）二次瘦身：三个分册再按主题细分（`notes-probe*` / `notes-conventions-{ui,cover,highlight}` /
@@ -29,7 +29,7 @@
 | **源登录 · `{{}}` 拼值** | [`notes-387-rss-login.md`](notes-387-rss-login.md) | `#387` RSS 登录「要浏览器」通道（`onBrowserOpen`/`__browserUrl`）· `java.get/post` 必须 `followRedirects(false)` · **`{{expr}}` 只在字符串字面量里成立、写在语句位必然非法**（含源侧改法） |
 | 桌面端 | [`notes-desktop.md`](notes-desktop.md) | `#209` Electron：托盘 / 全局快捷键双判据 / 文件关联 HKCU / 开机自启 / 偏好落盘 / 自检阶梯 |
 
-## 长期记忆分册（`.workbuddy/memory/topics/`）
+## 长期记忆分册（`memory/topics/`）
 
 `00` 铁律与沟通偏好 · `10` 架构/Phase/git · `20` **RULE_PARSE 第一查证点** · `30` 沙箱/worker/java.* 桥 ·
 `40` **反爬与鉴权清单**/登录/Cookie · `50` jsdom 泄漏与 DOM 分流 · `60` SQLite/源导入 overlay ·

@@ -86,7 +86,7 @@
 - ★★ 沙箱限制：起不了 Electron（#209 验证阶梯）、拦批量删除；L1 java.ajax 恒空=环境非缺陷。
 
 ## 索引
-`docs/live/agent-notes.md` → 14 个 notes-* · `memory/topics/` 主题长文 · 技能（10-11 已放入本仓 `.workbuddy/skills/`，未 git 跟踪）：legado-source-triage ★ · yuedu-batch-baseline · yuedu-ui-probe · legado-entity-contract · numbered-backlog-workflow · tool-echo-integrity · pnpm-symlink-doctor。
+`docs/live/agent-notes.md` → 14 个 notes-* · `memory/topics/` 主题长文 · 技能（10-11 已放入本仓 `skills/`，未 git 跟踪）：legado-source-triage ★ · yuedu-batch-baseline · yuedu-ui-probe · legado-entity-contract · numbered-backlog-workflow · tool-echo-integrity · pnpm-symlink-doctor。
 
 ## 架构决策（2026-10-17 用户拍板 + 论证，详见 docs/ref/architecture-audit-2026-10-17.md）
 - **PC 端保留 WebContentsView**（真内嵌浏览器），不改成 screencast 投屏。

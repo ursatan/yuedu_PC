@@ -2,7 +2,7 @@
 
 > 本文件由 `docs/live/agent-notes.md` 于 2026-10-02 按主题拆出（`#213`）。
 > 索引见 [`agent-notes.md`](agent-notes.md)；纪律总纲见 [`memory.md`](memory.md)；工具/命令见 [`handover-manual.md`](handover-manual.md)。
-> ★ **各格式的完整判据 / 踩坑长文已移到 [`.workbuddy/memory/topics/60-存储-用户数据-导入持久化.md`](../../.workbuddy/memory/topics/60-存储-用户数据-导入持久化.md)**（本文件只留结论与防线）。
+> ★ **各格式的完整判据 / 踩坑长文已移到 [`memory/topics/60-存储-用户数据-导入持久化.md`](../../memory/topics/60-存储-用户数据-导入持久化.md)**（本文件只留结论与防线）。
 
 **分层**：`core/local-book`（纯解析，可单测）· 服务端端点 · 书架导入入口 · 阅读器取数口。
 
