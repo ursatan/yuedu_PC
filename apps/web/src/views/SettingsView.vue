@@ -29,7 +29,10 @@ import {
   putNetworkProxy,
   getBrowserContextMode,
   setBrowserContextMode,
+  clearAllCookies,
 } from '../api';
+import { clearAllCache } from '../utils/chapter-cache';
+import { toast } from '../toast';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
 import {
@@ -510,6 +513,22 @@ function fmtIso(iso: string | null | undefined): string {
  * `#515` 渲染共享宿主开关（服务端持久化；对新渲染会话生效，已在跑的不受影响）。
  * 默认关 —— 打开后所有源的渲染共用一只 Chromium（内存约 -67%，后续源冷启快 ~10 倍）。
  */
+/** `#516` 清理全部缓存与 Cookie（设置页） */
+const cacheClearing = ref(false);
+async function clearEverything(): Promise<void> {
+  if (!confirm('清空所有缓存与 Cookie？\n\n会清掉：离线正文、书籍详情/目录本地化、下载任务，以及所有源的 Cookie（含渲染凭证）。\n已下载的内容需要重新下载。')) return;
+  cacheClearing.value = true;
+  try {
+    const r = await clearAllCache();
+    const c = await clearAllCookies();
+    toast(`已清理：正文 ${r.chapters} 章 · 书籍 ${r.books} 本 · 下载任务 ${r.downloads} 条 · Cookie ${c.cleared} 个源`, 'info');
+  } catch (e) {
+    toast('清理失败：' + String(e instanceof Error ? e.message : e), 'error');
+  } finally {
+    cacheClearing.value = false;
+  }
+}
+
 const ctxMode = ref(false);
 async function loadCtxMode(): Promise<void> {
   try {
@@ -1359,6 +1378,16 @@ watch(section, (s) => {
             <span>所有源的渲染共用一只 Chromium：内存约 -67%、后续源冷启约快 10 倍。凭证已持久化（含 cf_clearance），撞 CF 的源可复用。开关对新渲染会话生效</span>
           </div>
           <div class="switch" :class="{ on: ctxMode }" title="开启 / 关闭渲染共享宿主" @click="toggleCtxMode()"></div>
+        </div>
+        <!-- `#516` 清理入口（用户要求：「设置 → 服务与网络」加一个清理所有） -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>清理缓存与 Cookie</b>
+            <span>清空离线正文缓存、书籍详情/目录本地化、下载任务，并清掉所有源的 Cookie（含渲染凭证）。清理后已下载内容需要重新下载</span>
+          </div>
+          <button class="btn sm danger" :disabled="cacheClearing" @click="clearEverything()">
+            {{ cacheClearing ? '清理中…' : '清理全部' }}
+          </button>
         </div>
 
         <!-- `#386` 引擎系统代理：引擎（undici）默认不吃系统代理，直连被运营商阻断的站点

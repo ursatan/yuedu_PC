@@ -2480,8 +2480,20 @@ export const useReaderStore = defineStore('reader', () => {
       .map((c) => ({ ch: c, k: chapterKey(sourceId.value, c.payload) }));
     const winSet = new Set(win.map((x) => x.k));
 
+    /**
+     * `#516` **已读章节不删**（用户 2026-10-19 实测报障）：
+     * 旧口径是 `prev - winSet` 全删 —— 而窗口本身只含「当前章之后 N 章」，于是**每翻一章，
+     * 刚读过的章节就掉出窗口被删掉**。用户读到第 8 章、缓存了 9/10/11，回看第 8 章时
+     * 8 已经没了 ⇒ 只能重新网络拉取 ⇒ 撞 13txt 的 CF（HTTP 403）⇒「正文加载失败」。
+     *
+     * 用户口径：**已读的不清**（有缓存读缓存，没有才重新拉）。
+     * 所以删除时排除「已读章节」（目录里 `cur` 之前的部分）。
+     */
+    const readKeys = new Set(
+      chs.slice(0, cur + 1).filter((c) => !c.isVolume).map((c) => chapterKey(sourceId.value, c.payload)),
+    );
     const prev = windowKeys.get(key) ?? (await getBookMeta(key))?.precacheKeys ?? [];
-    const drop = prev.filter((k) => !winSet.has(k));
+    const drop = prev.filter((k) => !winSet.has(k) && !readKeys.has(k));
     if (drop.length) await deleteCachedByKeys(drop);
     windowKeys.set(key, [...winSet]);
     void setPrecacheKeys(key, [...winSet]);
@@ -2861,12 +2873,40 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   /** 清掉某本书的**本地化缓存**（详情/目录 + 预缓存窗口持有的正文；不碰用户手动「⬇ 缓存」的那批） */
-  async function clearBookCache(b: ShelfBook): Promise<void> {
+  /**
+   * `#516` 清掉**这本书**的全部本地缓存（详情/目录 + 正文）。
+   *
+   * 旧实现只删 `precacheKeys`（预取窗口持有的那批）—— 漏了两类：
+   *  · 用户点「⬇ 缓存」手动下的章节（不在这份集合里）；
+   *  · **已读章节**（修好预取窗口后它们会长期留着，见 `prefetchWindow`）。
+   * 新口径：用**目录里的每章 payload 算键**逐个删（键 = `sourceId|payload`），
+   * 有则删、无则跳过 —— 这才是「清理该书籍缓存」的语义。
+   */
+  async function clearBookCache(b: ShelfBook): Promise<number> {
     const key = b.key ?? itemKey(b.sourceId, b.payload);
-    const keys = windowKeys.get(key) ?? (await getBookMeta(key))?.precacheKeys ?? [];
-    if (keys.length) await deleteCachedByKeys(keys);
+    const meta = await getBookMeta<ReaderDetail>(key);
+    const chs = (meta?.detail?.chapters ?? []) as Array<{ payload: unknown; isVolume?: boolean }>;
+    const keys = new Set<string>([
+      ...(windowKeys.get(key) ?? []),
+      ...(meta?.precacheKeys ?? []),
+      ...chs.filter((c) => !c.isVolume).map((c) => chapterKey(b.sourceId, c.payload)),
+    ]);
+    const removed = keys.size ? await deleteCachedByKeys([...keys]) : 0;
     windowKeys.delete(key);
     await deleteBookMeta(key);
+    return removed;
+  }
+
+  /** `#516` 详情页「清理本书缓存」按钮：按当前书清（返回清掉的章节数，0 = 本来就没缓存） */
+  async function clearCurrentBookCache(): Promise<number> {
+    const key = currentKey.value;
+    if (!key) return 0;
+    const b = {
+      key,
+      sourceId: sourceId.value,
+      payload: (it0.value?.payload ?? {}) as unknown,
+    } as unknown as ShelfBook;
+    return clearBookCache(b);
   }
 
   /** 批量移出书架（顺带清本地化缓存，不留残渣） */
@@ -3112,6 +3152,8 @@ export const useReaderStore = defineStore('reader', () => {
     openChapter, chOffset, switchBookSource, close, reset,
     // `#207`：离线缓存 / 整本下载 → 统一由 `stores/downloads.ts` 承载（见文件内注释）
     countCached, clearCached,
+    // `#516` 详情页「清理本书缓存」
+    clearCurrentBookCache,
     // 书签（4-4）
     bookmarks, currentBookmarks, addBookmark, removeBookmark, hasBookmarkAt,
     // 划线高亮/笔记（`#146`；与书签同构：本地缓存 + 服务端，见 HIGHLIGHTS_PLAN）

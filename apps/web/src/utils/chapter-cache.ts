@@ -102,6 +102,39 @@ export async function putCachedChapter(sourceId: string, payload: unknown, data:
 }
 
 /** 已缓存章节数（按 sourceId 前缀统计） */
+/**
+ * `#516` **清空全部本地缓存**（设置页「清理缓存与 Cookie」用）：
+ * 正文 / 书籍详情目录 / 整本下载任务三个 store 一起清。
+ * 返回各类被清的条数，便于给用户一个「清了 N 章」的回执。
+ */
+export async function clearAllCache(): Promise<{ chapters: number; books: number; downloads: number }> {
+  const clearStore = async (name: string): Promise<number> => {
+    try {
+      const db = await openDb();
+      return await new Promise<number>((resolve) => {
+        const tx = db.transaction(name, 'readwrite');
+        const store = tx.objectStore(name);
+        const req = store.count();
+        let n = 0;
+        req.onsuccess = () => {
+          n = Number(req.result) || 0;
+          store.clear();
+        };
+        tx.oncomplete = () => resolve(n);
+        tx.onerror = () => resolve(n);
+        tx.onabort = () => resolve(n);
+      });
+    } catch {
+      return 0;
+    }
+  };
+  return {
+    chapters: await clearStore(STORE),
+    books: await clearStore(STORE_BOOKS),
+    downloads: await clearStore(STORE_DOWNLOADS),
+  };
+}
+
 export async function countCached(sourceId: string): Promise<number> {
   try {
     const db = await openDb();

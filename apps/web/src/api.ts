@@ -399,6 +399,12 @@ export async function runAction(
  * `persisted` = 落盘值（null 表示从未设置过），`env` = 环境变量是否开启了它 ——
  * 设置页据此展示「跟随环境变量 / 已显式设置」的区别。
  */
+/** `#516` 清空所有源 Cookie（含渲染凭证）；返回被清的源数与删掉的 context 凭证文件数 */
+export async function clearAllCookies(): Promise<{ cleared: number; ctxFiles: number }> {
+  const r = await fetch(`${BASE}/cookies`, { method: 'DELETE' });
+  if (!r.ok) throw new Error(`cookies ${r.status}`);
+  return (await r.json()) as { cleared: number; ctxFiles: number };
+}
 export async function getBrowserContextMode(): Promise<{ enabled: boolean; persisted: boolean | null; env: boolean }> {
   const r = await fetch(`${BASE}/browser/context`);
   if (!r.ok) throw new Error(`browser/context ${r.status}`);

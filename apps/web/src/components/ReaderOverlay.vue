@@ -118,6 +118,11 @@ function openSourceWorkshop(): void {
   r.close();
   void router.push({ name: 'workshop', query: { id } });
 }
+/** `#516` 详情页「清理本书缓存」：有则清、无则提示跳过（用户要求） */
+async function onClearBookCache(): Promise<void> {
+  const n = await r.clearCurrentBookCache();
+  toast(n > 0 ? `已清理本书 ${n} 章缓存` : '本地没有这本书的缓存，已跳过', 'info');
+}
 const dl = useDownloadsStore();
 const audio = useAudioStore();
 const player = usePlayerStore();
@@ -3527,6 +3532,13 @@ watch(
             class="btn mini" data-tool-detail="refreshDetail" :title="refreshDetailHint"
             :disabled="refreshing || r.detailLoading" @click="onRefreshDetail()"
           >{{ refreshDetailLabel }}</button>
+          <!-- `#516` 只清这本书（正文 + 目录本地化），不影响其它书 -->
+          <button
+            class="btn mini" data-tool-detail="clearCache"
+            title="清理本书的本地缓存（正文 + 目录本地化）；没有缓存时跳过"
+            @click="onClearBookCache()"
+          >🧹 清缓存</button>
+
         </template>
         <!-- 可配置的按钮（**仅正文页**；哪些常显由「更多 → 按钮显示设置」决定，没常显的仍在「更多」里） -->
         <template v-else>

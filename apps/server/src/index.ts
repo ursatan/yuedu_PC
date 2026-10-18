@@ -4184,7 +4184,49 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string } }>('/api/media-r
   return reply.send(out);
 });
 
+/**
+ * `#516` **清空所有源的 Cookie**（设置页「清理缓存与 Cookie」的服务端一半）。
+ *
+ * 为什么要连渲染凭证一起清：`data/browser-profiles/<profile>/ctx-cookies.json`（`#515` 的 context
+ * 凭证）也是「登录态 / CF clearance」的一部分 —— 只清 `cookies.json` 会留下**已经过期的**
+ * clearance，下次渲染反而拿它去撞墙。
+ */
+app.delete('/api/cookies', async () => {
+  let cleared = 0;
+  // 用导出表遍历（SourceStore 不是 Map，只暴露 get/has/export）
+  for (const id of Object.keys(hub.exportSourceCookies())) {
+    if (hub.getSourceCookies(id)) {
+      hub.setSourceCookies(id, '');
+      cleared += 1;
+    }
+  }
+  try {
+    fs.mkdirSync(path.dirname(COOKIES_FILE), { recursive: true });
+    fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+  } catch {
+    /* 持久化失败不影响内存态 */
+  }
+  // 渲染上下文里的凭证（`#515`）：逐个删掉，避免残留过期 clearance
+  let ctxFiles = 0;
+  try {
+    const root = path.join(DATA_DIR, 'browser-profiles');
+    if (fs.existsSync(root)) {
+      for (const d of fs.readdirSync(root)) {
+        const f = path.join(root, d, 'ctx-cookies.json');
+        if (fs.existsSync(f)) {
+          fs.rmSync(f, { force: true });
+          ctxFiles += 1;
+        }
+      }
+    }
+  } catch {
+    /* 目录被占用等：跳过的只是清理力度，不是正确性 */
+  }
+  return { cleared, ctxFiles };
+});
+
 // 源登录 Cookie（GET 读取 / POST 导入 "a=b; c=d" 或 JSON；持久化 data/cookies.json）
+
 app.get<{ Params: { id: string } }>('/api/sources/:id/cookies', async (req, reply) => {
   if (!hub.sources.has(req.params.id)) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
   return { id: req.params.id, cookie: hub.getSourceCookies(req.params.id) };
