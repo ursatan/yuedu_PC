@@ -14,6 +14,7 @@
     "check:release": "node scripts/check-release-clean.mjs",
     "check:probes": "node scripts/check-script-syntax.mjs",
     "check:docs": "node scripts/docs-size.mjs",
+    "check:doctor": "tsx scripts/source-doctor.mts",
     "check:caps": "node scripts/check-capabilities.mjs"
   },
   "devDependencies": {
