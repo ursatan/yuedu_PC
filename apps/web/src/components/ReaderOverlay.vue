@@ -3548,15 +3548,6 @@ watch(
             @click="runTool(t.id)"
           >{{ toolLabel(t) }}</button>
         </template>
-        <!-- `#513` 正文页也显示当前源（用户要求：阅读界面能看到源名；太长截断 + 悬浮全名）。
-             常显、不参与「按钮显示设置」的显隐 —— 它是信息不是动作。 -->
-        <button
-          v-if="r.chapter && curSourceName"
-          class="btn mini"
-          :title="`书源：${curSourceName}（点击打开规则工坊）`"
-          style="max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
-          @click="openSourceWorkshop()"
-        >{{ curSourceName }}</button>
         <!-- 固定（不支持显隐）：目录 / 最大化 / 关闭（**「更多」只属于正文页**） -->
         <button
           class="btn mini" v-if="r.chapter && !r.rssArticle"
@@ -3600,6 +3591,17 @@ watch(
             <button class="rd-more-item rd-more-setting" @click="moreOpen = false; toolSettingsOpen = true">
               <span class="rd-more-icon">⚙</span><span>按钮显示设置</span>
             </button>
+            <!-- `#513b` 用户指定位置：源名称在「更多」菜单里「按钮显示设置」的**下方**
+                 （不是点开设置面板后的最下面）。太长自动截断，悬浮显示完整；点击跳规则工坊。 -->
+            <button
+              v-if="curSourceName"
+              class="rd-more-item"
+              :title="`书源：${curSourceName}（点击打开规则工坊）`"
+              @click="moreOpen = false; openSourceWorkshop()"
+            >
+              <span class="rd-more-icon">📚</span>
+              <span style="max-width: 11em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ curSourceName }}</span>
+            </button>
           </div>
         </span>
         <!-- `#370`：关闭 = 退当前最上层（正文层开着 → 回详情页；详情页 → 整关回发现页）。
@@ -3625,17 +3627,6 @@ watch(
               @click="toggleToolPin(t.id)"
             ><span class="rd-knob"></span></button>
           </label>
-          <!-- `#513` 用户要求的位置：「更多 → 按钮显示设置」列表**下方**显示当前源
-               （源名太长自动截断，悬浮显示完整；点击跳规则工坊）。 -->
-          <div v-if="curSourceName" class="rd-toolset-row rd-toolset-src">
-            <span>📚 当前源</span>
-            <button
-              class="btn mini"
-              :title="`${curSourceName}（点击打开规则工坊）`"
-              style="max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
-              @click="openSourceWorkshop()"
-            >{{ curSourceName }}</button>
-          </div>
         </div>
       </div>
       <!-- ★ `#230` 滚动容器 = 「页眉 + 正文 + 页脚」这一段（**标题栏在它外面，不参与滚动**）。
