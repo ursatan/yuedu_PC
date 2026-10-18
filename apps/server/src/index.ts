@@ -4484,6 +4484,86 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
   },
 );
 
+/**
+ * `#512` **详情分阶段（SSE）**：`info` 事件先到（书籍信息，无目录），`done` 带完整结果。
+ *
+ * 用户建议：目录解析最耗时，详情拿到了就该渲染。`engine.detail` 在 info 求值完、
+ * 目录开始前回调 `ctx.onPartial` ⇒ 这里立刻推一帧，前端先渲染详情头部，目录随后补齐。
+ *
+ * 失败语义：`error` 事件带上 `code/message/detail`（与 `/api/run` 的错误形状一致）；
+ * 前端收到任何异常都会回退普通 `/api/run`（保留验证重试等既有语义）。
+ */
+app.post<{ Body: { sourceId: string; action?: string; id?: string } }>('/api/run/stream', async (req, reply) => {
+  const { sourceId, action, id } = req.body ?? ({} as { sourceId?: string; action?: string; id?: string });
+  if (!sourceId || action !== 'detail' || !id) return reply.code(400).send({ error: 'BAD_BODY' });
+  const res = reply.raw;
+  reply.hijack();
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+  });
+  const t0 = Date.now();
+  /**
+   * `#512` **逐帧立即送达，但绝不能调 `flushHeaders()`**（实测踩坑，值得记住）：
+   *
+   *  · 只 `write` 不处理 ⇒ info 帧被攒到下一次写才发（客户端 1.84s 才收到 350ms 就产生的 info）；
+   *  · 加 `flushHeaders()` ⇒ info 立刻到达，**但客户端随后判定 body 结束**：chunked 编码下
+   *    `flushHeaders()` 会先写一个 **0 长度 chunk**，而 `0
+
+` 正是「chunked 结束」的信号
+   *    ⇒ 客户端读完 info 就 EOF，后面的 done 永远收不到（curl 与 undici 表现一致）。
+   *  · 正解 = `setNoDelay(true)`（关 Nagle，小帧不再等合并）+ `write` + `uncork`。
+   */
+  res.socket?.setNoDelay?.(true);
+  if (process.env['YUEDU_SSE_DEBUG']) {
+    res.on('close', () => console.log(`[sse] +${Date.now() - t0}ms close ended=${res.writableEnded}`));
+    res.on('finish', () => console.log(`[sse] +${Date.now() - t0}ms finish`));
+    res.on('error', (e) => console.log(`[sse] error ${String(e)}`));
+  }
+  const send = (event: string, data: unknown): void => {
+    if (res.writableEnded) return;
+    if (process.env['YUEDU_SSE_DEBUG']) console.log(`[sse] +${Date.now() - t0}ms ${event}`);
+    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    /**
+     * ★ 末帧必须用 `end(frame)`：实测「write(done) 之后紧接 end()」在 Windows/Node 下
+     * **会把最后一帧丢掉**（客户端只收到 info，服务端日志却打了 done）。`end(chunk)`
+     * 把「写数据」与「关闭」合成一次调用，数据不会随连接关闭丢失。
+     */
+    if (event === 'done' || event === 'error') {
+      res.end(frame);
+      return;
+    }
+    /**
+     * ★ **`cork()` 与 `uncork()` 必须配对**（`#512` 实测结论）：
+     *  · 只 `write` ⇒ 帧被 Node 的 cork 缓冲攒着，要等下一次写/end 才发（info 从 374ms 拖到 1.8s）；
+     *  · 单调 `uncork()`（未 cork）⇒ chunked 下会补一个 **0 长度块**，`0\r\n\r\n` 即「响应结束」
+     *    ⇒ 客户端读完 info 就 EOF，done 永远收不到（curl / undici 表现一致）；
+     *  · 配对 `cork→write→uncork` ⇒ 只冲这一个帧，不产生空块。
+     */
+    res.cork();
+    res.write(frame);
+    res.uncork();
+  };
+  const endTrack = trackStart(`src:${sourceId} detail(stream)`);
+  try {
+    const out = await hub.run(
+      'detail',
+      sourceId,
+      { action: 'detail', id },
+      undefined,
+      { onPartial: (d) => send('info', d) },
+    );
+    send('done', out);
+  } catch (e) {
+    const err = e as { code?: string; message?: string; detail?: unknown };
+    send('error', { error: err.code ?? 'DETAIL_FAILED', message: err.message ?? String(e), detail: err.detail });
+  } finally {
+    endTrack();
+    if (!res.writableEnded) res.end();
+  }
+});
+
 // 多源聚合搜索（SSE 逐源流式返回）
 app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?: number; concurrency?: number; sourceIds?: string[]; page?: number } }>(
   '/api/aggregate/search',

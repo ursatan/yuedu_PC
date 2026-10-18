@@ -9,14 +9,30 @@
  * 挂在 MainLayout 根部 ⇒ 跨路由常驻、切换页面不断播。
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 import { usePlayerStore } from '../stores/player';
 import { useReaderStore } from '../stores/reader';
+import { useSourcesStore } from '../stores/sources';
 import MediaPlayer from './MediaPlayer.vue';
 import { imgSrc } from '../utils/img';
 import { pushEscLayer } from '../utils/esc-layer';
 
 const p = usePlayerStore();
 const reader = useReaderStore();
+const st = useSourcesStore();
+const router = useRouter();
+/** `#513` 当前视频源名称（播放页「上一集」前展示，点击跳规则工坊） */
+const playerSourceName = computed(() => {
+  const id = p.session?.sourceId;
+  if (!id) return '';
+  return st.sources.find((x) => x.id === id)?.name || id;
+});
+function openSourceWorkshop(): void {
+  const id = p.session?.sourceId;
+  if (!id) return;
+  p.close();
+  void router.push({ name: 'workshop', query: { id } });
+}
 /** 播放器自身报错（与 store 的解析错误分开显示，便于定位是「拿不到地址」还是「地址放不出来」） */
 const playerErr = computed(() => p.err);
 
@@ -119,7 +135,16 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
         <span style="flex: 1"></span>
         <!-- `#352` direct（嗅探）会话没有选集语义 ⇒ 整组按钮不渲染（只有一个播放器 + 关闭） -->
         <template v-if="p.total">
+          <!-- `#513` 当前视频源（用户要求：「上一集」按钮前；太长截断 + 悬浮全名；点击跳规则工坊） -->
+          <button
+            v-if="playerSourceName"
+            class="btn mini"
+            :title="`视频源：${playerSourceName}（点击打开规则工坊）`"
+            style="max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+            @click="openSourceWorkshop()"
+          >{{ playerSourceName }}</button>
           <button class="btn mini" :disabled="!p.hasPrev" @click="p.prev()">‹ 上一集</button>
+
           <button class="btn mini" :disabled="!p.hasNext" @click="p.next()">下一集 ›</button>
           <button class="btn mini" :class="{ on: p.listOpen }" @click="toggleList()">
             选集（{{ p.total }}）

@@ -97,6 +97,27 @@ import { pushEscLayer } from '../utils/esc-layer';
 
 const r = useReaderStore();
 const st = useSourcesStore();
+/**
+ * `#513` **当前书源名称**（详情页 / 正文页 / 播放页展示，点击跳规则工坊）。
+ *
+ * 取 `sources` store（发现页/搜索页打开详情时已 loadMeta）；拿不到时回退 sourceId ——
+ * 宁可显示 id 也不显示空白，用户至少能看出「这本书来自哪个源」。
+ */
+const curSourceName = computed(() => {
+  const id = r.sourceId;
+  if (!id) return '';
+  return st.sources.find((x) => x.id === id)?.name || id;
+});
+/**
+ * `#513` 跳规则工坊并打开该源编辑页（`/workshop?id=<sourceId>`）。
+ * 先关阅读浮层：它是 overlay，不关会盖住工坊页面。
+ */
+function openSourceWorkshop(): void {
+  const id = r.sourceId;
+  if (!id) return;
+  r.close();
+  void router.push({ name: 'workshop', query: { id } });
+}
 const dl = useDownloadsStore();
 const audio = useAudioStore();
 const player = usePlayerStore();
@@ -3491,6 +3512,16 @@ watch(
         <!-- ★ `#227` 详情页专属按钮：**不参与**显隐配置、**不收进「更多」**。
              换源保持两页共用：详情页固定显示，正文页那枚由「按钮显示设置」管（默认收进「更多」）。 -->
         <template v-if="!r.chapter && !r.rssArticle">
+          <!-- `#513` 当前源（书籍/影视详情共用）：太长自动截断，悬浮看全名；点击跳规则工坊该源编辑页。
+               放在「⇄ 换源」之前 —— 用户要求的位置。 -->
+          <button
+            v-if="curSourceName"
+            class="btn mini"
+            data-tool-detail="sourceName"
+            :title="`书源：${curSourceName}（点击打开规则工坊）`"
+            style="max-width: 10em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+            @click="openSourceWorkshop()"
+          >{{ curSourceName }}</button>
           <button class="btn mini" data-tool-detail="switch" title="换一个源来看这本书" @click="switchDlgOpen = true">⇄ 换源</button>
           <button
             class="btn mini" data-tool-detail="refreshDetail" :title="refreshDetailHint"
@@ -3517,6 +3548,15 @@ watch(
             @click="runTool(t.id)"
           >{{ toolLabel(t) }}</button>
         </template>
+        <!-- `#513` 正文页也显示当前源（用户要求：阅读界面能看到源名；太长截断 + 悬浮全名）。
+             常显、不参与「按钮显示设置」的显隐 —— 它是信息不是动作。 -->
+        <button
+          v-if="r.chapter && curSourceName"
+          class="btn mini"
+          :title="`书源：${curSourceName}（点击打开规则工坊）`"
+          style="max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+          @click="openSourceWorkshop()"
+        >{{ curSourceName }}</button>
         <!-- 固定（不支持显隐）：目录 / 最大化 / 关闭（**「更多」只属于正文页**） -->
         <button
           class="btn mini" v-if="r.chapter && !r.rssArticle"
@@ -3585,6 +3625,17 @@ watch(
               @click="toggleToolPin(t.id)"
             ><span class="rd-knob"></span></button>
           </label>
+          <!-- `#513` 用户要求的位置：「更多 → 按钮显示设置」列表**下方**显示当前源
+               （源名太长自动截断，悬浮显示完整；点击跳规则工坊）。 -->
+          <div v-if="curSourceName" class="rd-toolset-row rd-toolset-src">
+            <span>📚 当前源</span>
+            <button
+              class="btn mini"
+              :title="`${curSourceName}（点击打开规则工坊）`"
+              style="max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+              @click="openSourceWorkshop()"
+            >{{ curSourceName }}</button>
+          </div>
         </div>
       </div>
       <!-- ★ `#230` 滚动容器 = 「页眉 + 正文 + 页脚」这一段（**标题栏在它外面，不参与滚动**）。

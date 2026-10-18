@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref, watch } from 'vue';
-import { runAction } from '../api';
+import { runAction, runDetailStream } from '../api';
+
 // `#207`：取数统一口（下载中心与阅读器共用同一份，见文件头说明）
 import { fetchBookContent, isLocalBookSource } from '../utils/book-fetch';
 // 离线缓存（IndexedDB）：章节正文的读写 + 详情/目录本地化，见 utils/chapter-cache.ts 的语义说明
@@ -2157,9 +2158,27 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   /** 详情取数统一口：本地书 → 本地通道；其余 → 引擎 */
-  async function fetchDetail(src: string, payload: unknown, key?: string): Promise<ReaderDetail> {
+  /**
+   * `#512` **分阶段取详情**：优先走流式（`info` 先到 ⇒ 详情头部立即渲染，目录随后补齐）；
+   * 流式不可用（老服务端 / 流中断 / 需要人工验证）**自动回退**普通 `runAction`，
+   * 保留验证浮层重试、toast、截断提示等既有语义。
+   */
+  async function fetchDetail(
+    src: string,
+    payload: unknown,
+    key?: string,
+    onInfo?: (d: ReaderDetail) => void,
+  ): Promise<ReaderDetail> {
     if (isLocalBookSource(src)) return fetchLocalBookDetail(src, payload, key);
-    return (await runAction(src, 'detail', { id: JSON.stringify(payload) })) as ReaderDetail;
+    const id = JSON.stringify(payload);
+    if (onInfo) {
+      try {
+        return (await runDetailStream(src, id, (d) => onInfo(d as ReaderDetail))) as ReaderDetail;
+      } catch {
+        /* 回退：走普通请求（语义与旧实现完全一致） */
+      }
+    }
+    return (await runAction(src, 'detail', { id })) as ReaderDetail;
   }
 
   /**
@@ -2206,7 +2225,14 @@ export const useReaderStore = defineStore('reader', () => {
           return;
         }
       }
-      const r = await fetchDetail(sourceId.value, payload);
+      /**
+       * `#512` **info 先渲染**：`onInfo` 在目录还在解析时就到（服务端 `ctx.onPartial`）。
+       * 此时只更新详情头部（标题/作者/简介/封面），目录为空 ⇒ 章节列表继续显示加载中
+       * （`detailLoading` 仍为 true，最后由 finally 复位）。
+       */
+      const r = await fetchDetail(sourceId.value, payload, undefined, (partial) => {
+        detail.value = mergeDetail(detail.value, partial);
+      });
       detail.value = mergeDetail(detail.value, r);
       detailFromCache.value = false;
       // 目录到位 → 记「更新时间」与章节总数（只对已在书架的书生效，见 noteTocLoaded）

@@ -1347,7 +1347,12 @@ export class EngineHub {
      */
     scope?: { taskClass?: TaskClass },
     /** `#496` `background`：后台任务标记（书架定时更新等）⇒ 撞 WAF 时**不起有头** */
-    external?: { signal?: AbortSignal; background?: boolean },
+    external?: {
+      signal?: AbortSignal;
+      background?: boolean;
+      /** `#512` 详情分阶段回调（SSE 用）：info 就绪即回调，目录随后才返回 */
+      onPartial?: (d: UnifiedDetail) => void;
+    },
   ): Promise<UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay> {
     const s = this.sources.get(sourceId);
     if (!s) throw new EngineError('SOURCE_NOT_FOUND', 'validate', { engine: '-', sourceId, trace: [] });
@@ -1409,6 +1414,8 @@ export class EngineHub {
      */
     const toasts: string[] = [];
     ctx.toastSink = toasts;
+    // `#512` 详情分阶段回调透传给引擎（只有 SSE 请求会带；普通请求零影响）
+    if (external?.onPartial) ctx.onPartial = external.onPartial;
     // ★ `#152` 水位：必须在引擎开跑**之前**取（运行期间的截断才算「本次」的）
     const runMark = truncatedMark();
     const out = (fn as (rule: unknown, r: UnifiedRequest, c: EngineContext) => Promise<unknown>).call(engine, s.rule, req, ctx) as

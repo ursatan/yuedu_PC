@@ -3167,23 +3167,19 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         });
         return out;
       };
-      // ── 目录失败隔离（`#161`，理由见上方注释块）──────────────────────────────
-      let chapters: UnifiedChapter[] | undefined;
-      let tocError = '';
-      try {
-        chapters = await parseChapters();
-      } catch (e) {
-        tocError = errText(e);
-        chapters = [];
-        warnOnce(
-          'toc:detail',
-          ctx.sourceId,
-          `目录阶段失败，已保留书籍信息并返回空目录（Legado 里 BookInfo 与 BookChapterList 是两次独立调用，` +
-            `目录失败不该抹掉详情字段）：${tocError}`,
-        );
-      }
-
-      const result: UnifiedDetail = {
+      /**
+       * `#512` **info 先落地**（用户建议：目录最耗时，详情拿到就渲染）。
+       *
+       * 上面 2716-2775 已把 `title / coverStr / introStr / kindStr / lastChapterStr / wordCountStr`
+       * 全部求值完毕；目录是**之后的独立阶段**（另建 AnalyzeRule、另抓 tocUrl）。所以这里先把
+       * 「只有 info」的详情推给调用方，再继续跑目录 —— SSE 场景前端可立即渲染详情头部。
+       *
+       * ⚠️ `subtitle`（作者）原先在 return 里 `await`，现在提前到目录之前：它用的 `ar` 是
+       * **详情页那份** AnalyzeRule，目录阶段另建实例（见 parseChapters 内注释），不会被改写，
+       * 求值结果与旧实现一致。
+       * `onPartial` 为 undefined 时这里只多一次对象构造，行为完全不变。
+       */
+      const baseDetail: UnifiedDetail = {
         id: bookUrl,
         kind: mapKind(rule.bookSourceType),
         // 书名回落链（对齐 Legado BookInfo.kt:68-73）：ruleBookInfo.name 为空**不覆盖**已有书名。
@@ -3200,15 +3196,43 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           ...(lastChapterStr ? { 最新章节: lastChapterStr } : {}),
           ...(wordCountStr ? { 字数: wordCountStr } : {}),
         },
-        chapters,
-        // 目录阶段失败原因（`#161`）：**仅失败时出现**。目录为空时 UI 必须展示它，
-        // 否则用户仍分不清「源没配目录规则（静默空）」和「目录解析炸了（有原因）」。
-        ...(tocError ? { tocError } : {}),
         // 封面二次解密（Legado coverDecodeJs）：前端需走服务端代理
         ...(typeof rule.coverDecodeJs === 'string' && rule.coverDecodeJs.trim() && rule.coverDecodeJs.trim() !== 'null'
           ? { coverDecode: true }
           : {}),
         raw: content,
+      };
+      if (ctx.onPartial) {
+        try {
+          ctx.onPartial(baseDetail);
+        } catch {
+          /* 推送失败（SSE 已断）不影响主流程：目录该算还是算，完整结果照常返回 */
+        }
+      }
+
+      // ── 目录失败隔离（`#161`，理由见上方注释块）──────────────────────────────
+      let chapters: UnifiedChapter[] | undefined;
+      let tocError = '';
+      try {
+        chapters = await parseChapters();
+      } catch (e) {
+        tocError = errText(e);
+        chapters = [];
+        warnOnce(
+          'toc:detail',
+          ctx.sourceId,
+          `目录阶段失败，已保留书籍信息并返回空目录（Legado 里 BookInfo 与 BookChapterList 是两次独立调用，` +
+            `目录失败不该抹掉详情字段）：${tocError}`,
+        );
+      }
+
+      // `#512` 完整结果 = 已推送的 info + 目录（结构不变，普通 JSON 请求与旧实现一致）
+      const result: UnifiedDetail = {
+        ...baseDetail,
+        chapters,
+        // 目录阶段失败原因（`#161`）：**仅失败时出现**。目录为空时 UI 必须展示它，
+        // 否则用户仍分不清「源没配目录规则（静默空）」和「目录解析炸了（有原因）」。
+        ...(tocError ? { tocError } : {}),
       };
       /**
        * 落盘源状态（**含 `@put:{k:v}` / `java.put(k,v)` / `source.setVariable` 的写入**）。

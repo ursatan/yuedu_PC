@@ -384,6 +384,58 @@ export async function runAction(
   return j;
 }
 
+/**
+ * `#512` **详情流式**（SSE）：`info` 事件先到（书籍信息，无目录），`done` 带完整结果。
+ *
+ * 为什么要有它：目录是详情页最耗时的一段（一次额外抓取 + 数百上千章逐章求值），而书名/作者/
+ * 简介/封面早就求值完了。走流式后前端可以先渲染详情头部，目录到了再补列表。
+ *
+ * ⚠️ 任何异常（老服务端没有该路由 / 流中断）都向上抛 ⇒ 调用方回退普通 `runAction`，
+ * 从而保留验证重试、toast、截断提示等既有语义。
+ */
+export async function runDetailStream(
+  sourceId: string,
+  id: string,
+  onInfo: (d: Record<string, unknown>) => void,
+): Promise<Record<string, unknown>> {
+  const r = await fetch(`${BASE}/run/stream`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sourceId, action: 'detail', id }),
+  });
+  if (!r.ok || !r.body) throw new Error(`detail stream unavailable (${r.status})`);
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let result: Record<string, unknown> | null = null;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (value) buf += dec.decode(value, { stream: true });
+    // SSE 帧以空行分隔；一次 read 可能带多帧
+    let cut = buf.indexOf('\n\n');
+    while (cut >= 0) {
+      const frame = buf.slice(0, cut);
+      buf = buf.slice(cut + 2);
+      let event = 'message';
+      let data = '';
+      for (const line of frame.split('\n')) {
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) data += line.slice(5).trim();
+      }
+      if (data) {
+        const j = JSON.parse(data) as Record<string, unknown>;
+        if (event === 'info') onInfo(j);
+        else if (event === 'done') result = j;
+        else if (event === 'error') throw new Error(String(j['message'] ?? j['error'] ?? 'detail failed'));
+      }
+      cut = buf.indexOf('\n\n');
+    }
+    if (done) break;
+  }
+  if (!result) throw new Error('detail stream ended without done');
+  return result;
+}
+
 // ---------------------------------------------------------------------------
 // `#482` 内嵌验证窗（Cloudflare / 验证码：不弹独立 Chrome，在页面里的浮层内过）
 // ---------------------------------------------------------------------------
