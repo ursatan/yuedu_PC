@@ -1127,4 +1127,24 @@ query 歧义）。
 | `#495` | 反爬触发来源留痕：`/api/run` 记 `lastClientOf`（上限 300）· antibot 撞 CF 打印触发来源（ua/ref=页面 URL）。修正错误结论：ShelfUpdater 曾被误判真凶，但书架无 13txt 书 ⇒ 不可能请求该源（教训：判触发者先验证它能否碰到该源） | ✅ 2a94b81，实测可用 |
 | `#496` | 后台任务撞 WAF 不弹有头：`hub.run` external 加 `background` ⇒ `antibotReplay({background})` 服务端不起有头直接跳过；`ShelfUpdater.fetchDetail` 标 background | ✅ ce68233；**待真机确证**（冒烟轮未撞 CF） |
 | `#497` | 方向评估：stall 实证归因（272 次/4 天全为主线程同步停摆；category 占 74%；37/246 源强留 L1 ⇒ 主因 = L1 `execFileSync(curl)`/`spawnSync` 家族；legado 对照 = `Dispatchers.IO`）· 重写评估 = **不重写**（结构级迭代）· 路线 P0~P4（L1 worker 化 / 拓扑+反检测+凭证 / AI 源医生 / 站点定制层）待拍板 | ✅ 10-18 |
-| `#526` | **P0-1b 硬桥 + P1-1b 指纹第二层**：worker 侧 `JavaImporter`（with 作用域；`java.lang.String` 改 new/无 new 均可，否则七猫正文 `String(doFinal())` 拿到 `undefined`）+ `Bitmap/Canvas`（**不重写**：worker 只持句柄，`rpc("bitmap")` 回宿主用 `android-graphics` 同一份实现）；路由按 `importPackage` 命名空间逐个放行（前缀白名单 + `unsafe` 硬否决 + deny 名单**只在 `with` 正文**判），`YUEDU_WORKER_HARDBRIDGE=0` 回退 ⇒ 语料翻转 4 源（茄子 / 七猫3.9.61 / 星空 / 禁漫天堂）。P1-1b = `Page.addScriptToEvaluateOnNewDocument` 补 `plugins/mimeTypes/languages/window.chrome`（**只补缺失项，不改写已有值**），`YUEDU_STEALTH=0` 关 ⇒ 对照实测 `languages` 1→4、`plugins/chrome` 未动 | ✅ 10-19；core 741 测试全绿 |
+## BD. 2026-10-19（`#522` / `#527` / `#528` / `#529` / `#531`）：P2-a 能力补齐 → 找书啦目录闭环
+
+> 自 backlog §5 折叠移入（10-19）；逐批原文见 [`logs/`](../logs/)（`agent-changelog-2026-10-19-8~10.md`）。
+
+| 编号 | 一句话 | 状态 |
+|---|---|---|
+| `#522` | **P2-a 能力补齐**（`Packages.org.jsoup` 10 源 + `io.legado…StrResponse` 4 源）：`Parser.unescapeEntities` 两侧（worker 走 `rpc('dom')` 回宿主 commons-text 表）· worker `StrResponse` · `makeStrResponse` 补 `statusCode()` · 路由放行 ⇒ **锁 L1 22→9**；回归锁 4/4 对拍。★ 教训：报告「两侧都没实现」被源码证伪 —— **实现早有、缺的是路由前缀表** | ✅ 10-19 |
+| `#527` | 「开源阅读助手」材料实读（167 文件/24.9MB）⇒ 补 [`ref/p2-research-2026-10-19.md`](../ref/p2-research-2026-10-19.md)；P2-c 升级为「可执行规则 lint 表」· P2-a 扩到全 API 清单 | ✅ 10-19 |
+| `#528` | org.jsoup 剩余 API（`select.Elements`+`add` · `Element.clone()` · `text(写)` · `child(i)` · `parseBodyFragment`）：两侧齐全（`clone`/`setText`/`child` 落 `JsoupDom` + worker `rpc('dom')`）⇒ 锁 L1 **9→8**（放行 找书啦）；回归锁 6/6 对拍 | ✅ 10-19 |
+| `#529` | `org.jsoup.Jsoup.connect`（构建器 + `execute()` → `Response`）：两侧实现，传输**复用** `syncHttp`/`httpRpc` 同一条出口；`SyncHttpRequest.method` 放宽到 DELETE/PUT；坏地址抛同款 `Malformed URL` | ✅ 10-19 |
+| `#531` | 找书啦·求书互助**目录 0 章**：真因 = worker 回流 `structuredClone` 必失败（`mkList` 元素包装方法是**可枚举函数**）⇒ 退化成 `String(v)`（`Elements.toString()` = 全表 outerHTML 拼接）⇒ N 元素塌成 1 字符串 + 阶段二 `result` 变纯字符串（`e.hasClass is not a function`）。修：worker 改送 `__desc` 描述符 + 宿主按 **nid** 重建活元素（`rehydrateWorkerJsoup`）；L1 桥面同补 `clone`/`child`/`attr`(写)/`text`(写)（第三处元素面）。真机 2 章 · URL 带 `#reply-403`；锁 3/3 + core 750/750 | ✅ 10-19 |
+
+## BE. 2026-10-19（`#523` / `#530` / `#532`）：worker `document` 放行 · 能力全清单核对 · 七猫正文结案
+
+> 自 backlog §5 折叠移入（10-19）。`#532` 顺带修掉 `#531` 遗留的一个 worker 引用错。
+
+| 编号 | 一句话 | 状态 |
+|---|---|---|
+| `#523` | **worker 侧 `JavaImporter` + `document`**：补 worker `document`（只读 DOM facade：documentElement/body/head/title/getElementsByTagName/getElementById/querySelector(All) + 元素 property 面；活节点仍走 `rpc('dom')`）与 `window`（= 全局对象）；路由守卫由「文本暴匹配 `document.`」改为**成员白名单** ⇒ 实测**释放 7 源**（含 `java.ajax`，不再主线程同步阻塞）；锁 3/3 对拍 + core 753/753 | ✅ 10-19 |
+| `#530` | **`pnpm check:caps` 扩到全 API 清单**：`check-capabilities.mjs` 增 `JAVA_API_LIST`（100 项，来源 IMA 开源阅读助手 `方法-JS扩展类.md`/`方法-加密解密.md`/`方法-登录检查JS.md`）+ `checkJavaApiCoverage()`；45 项缺失 API 逐条登记进 [`capability-inventory.md`](../live/capability-inventory.md) §3b（8 类处置与理由）⇒ 核对器 **100/100**（55 实现 + 45 登记） | ✅ 10-19 |
+| `#532` | 七猫[官方]v3.9.61「山海经密码（全集）同名动漫原著」正文报「部分出版书籍 epub/zip 无法解密」：实证**不可复现**（bid=207157 全部 32 章均纯文本、0 PK；引擎链 `content` 正常返回 `paragraphs`）⇒ 用户 10-19 清除缓存后复测正常，**结案**。★ 顺手修 `__yueduSendable` 的 JStringImpl 判据：`v instanceof __JStringImpl` 引用的是 `__PACKAGES_NS` IIFE 内的**局部变量** ⇒ 全局作用域下恒抛 `ReferenceError`，被外层 `try` 吞掉后整表退化成 `String(v)`（= `#531` 同族症状复发，且让 `#406` 回归锁由 753 掉到 748）⇒ 改用原型非枚举标记 `__isJString` 做鸭子判断 | ✅ 10-19 |

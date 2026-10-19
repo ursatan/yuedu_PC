@@ -20,17 +20,19 @@
   "author": "$.data[*].topicInfo.user.nickname",
   "coverUrl": "$.data[0].topicInfo.vertical_image_url",
   "init": "<js>\na=eval(result.match(/__NUXT__[^<]*/)[0]);\nresult=JSON.stringify(__NUXT__);\ncache.put(\"kkmh\",result);\nresult;\n</js>",
-  "intro": "&nbsp;\n📖 书名：{{book.name}}\n👤 作者：{{book.author}}\n🔖 标签：{{book.kind}}\n🕰 最新：{{$.data[0].topicInfo.topic_intro##(\\d+)##$1章###}}\n🏷 简介：{{$.data[0].topicInfo.description}}",
-  "kind": "$.data[*].topicInfo.category##\\[|\\]|\\\"",
+  "intro": " \n📖 书名：{{book.name}}\n👤 作者：{{book.author}}\n🔖 标签：{{book.kind}}\n🕰 最新：{{$.data[0].topicInfo.topic_intro##(\\d+)##$1章###}}\n🏷 简介：{{$.data[0].topicInfo.description}}",
+  "kind": "$.data[0].topicInfo.category##\\[|\\]|\\\"",
   "lastChapter": "$.data[0].topicInfo.topic_intro##(\\d+)##$1章###",
   "name": "$.data[0].topicInfo.title",
-  "wordCount": "@js:\neval(result.match(/__NUXT__[^<]*/)[0]);\n__NUXT__.data[0].topicInfo.update_status.replace(/^.*?已更/,\"\")"
+  "wordCount": ""
  },
  "ruleContent": {
-  "content": "img@data-src\n<js>\nlet headers = JSON.stringify({\"headers\":{\"Referer\":baseUrl}});\nresult.split('\\n').map(x=>`<img src=\"${x},${headers}\">`).join('\\n');\n</js>",
+  "content": "<js>\nlet h = String(src);\nlet i = h.indexOf('images:');\nlet out = [];\nif (i >= 0) {\n  let rest = h.slice(i);\n  let a = rest.indexOf('[');\n  let b = rest.indexOf(']');\n  if (a >= 0 && b > a) {\n    let seg = rest.slice(a + 1, b).replace(/\\\\u002F/g, '/').replace(/&amp;/g, '&');\n    let mm = seg.match(/https?:\\/\\/[^\"',\\s\\\\]+/g) || [];\n    mm.forEach(function (u) { if (out.indexOf(u) < 0) out.push(u); });\n  }\n}\nlet headers = JSON.stringify({ headers: { Referer: baseUrl } });\nresult = out.map(function (x) { return '<img src=\"' + x + ',' + headers + '\">'; }).join('\\n');\nresult;\n</js>",
   "imageStyle": "FULL"
  },
- "ruleExplore": {},
+ "ruleExplore": {
+  "bookUrl": ""
+ },
  "ruleSearch": {
   "author": "$.author_name",
   "bookList": "$.data.topics||$.data.cards||$.hits.topicMessageList||$.hits",
@@ -43,9 +45,9 @@
   "name": "$.title.text||$.title"
  },
  "ruleToc": {
-  "chapterList": "<js>\njava.setContent(cache.get('kkmh'));\ncache.delete('kkmh');\nresult=java.getElements('$.data[*].comicList[*]')\n</js>",
+  "chapterList": "<js>\njava. setContent (cache. get ( 'kkmh' ));\nresult = java. getElements ( '$.data[0].comicList[*]' );\ncache.delete('kkmh');\nresult;\n</js>",
   "chapterName": "$.title",
-  "chapterUrl": "$.id\n@js:\"https://m.kuaikanmanhua.com/mobile/comics/\"+result+\"/\"",
+  "chapterUrl": "$.id\n@js:result=\"https://m.kuaikanmanhua.com/mobile/comics/\"+result+\"/\"",
   "isVip": "$.is_free\n@js:result=='true'?false:true",
   "updateTime": "@js:java.timeFormat({{$.updated_at}})"
  },

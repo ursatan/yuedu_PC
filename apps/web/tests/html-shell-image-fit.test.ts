@@ -35,8 +35,14 @@ test('#459 传 capTallImages:false ⇒ 只放开高度上限，不额外提权 w
   assert.ok(!doc.includes('object-fit:contain'), 'contain 是配合上限用的，一并去掉');
   // ★ 关键取舍：**不提权 `width:100%`** —— 站点常用 1×1 占位 gif，强拉 100% 会撑爆版面
   // 注意：`max-width:100%` 里也含 `width:100%` 子串 ⇒ 只看「声明开头」（`{` 或 `;` 之后）
-  assert.ok(!/(;|\{)width:100%/.test(doc), '不得把 img 宽度强拉到 100%');
-  assert.ok(/img\{[^}]*max-width:100% !important/.test(doc), '仍要限「不超宽」（大图铺满正文格）');
+  //
+  // ⚠️ 断言必须**只看 `img` 规则**：`iframe{…width:100% !important…}` 是**故意**的
+  //    （小部件 iframe 要铺满，见 `html-shell.ts` 的 IMG_CSS 旁注），笼统扫全文会把那条一并判失败。
+  //    本条锁因此长期误红（与 `#459` 的 img 语义无关）—— 修锁只收窄判据，不改任何产品行为。
+  const imgRules = [...doc.matchAll(/img\{([^}]*)\}/g)].map((m) => m[1]!);
+  assert.ok(imgRules.length > 0, '必须存在 img 规则');
+  assert.ok(!imgRules.some((r) => /(;|\{)width:100%/.test(r)), '不得把 img 宽度强拉到 100%');
+  assert.ok(imgRules.some((r) => /max-width:100% !important/.test(r)), '仍要限「不超宽」（大图铺满正文格）');
 });
 
 test('#459 阅读浮层按会话类型分档：RSS 文章 false、书籍走缺省 true', () => {

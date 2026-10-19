@@ -70,7 +70,7 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 | **待办与编号** | ★ [`docs/live/backlog.md`](backlog.md)（**编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起） | **「下一步做什么」只看它** |
 | **引擎字段缺口** | [`docs/live/capability-inventory.md`](capability-inventory.md)（`#317` 起；`pnpm check:caps` 对不上 exit 1） | 改引擎字段/能力位前先跑一遍 |
 | 探针 | `tmp/probe-*`（**不在 git 里！**） | 换机器打包拷走（清单 `ref/probe-inventory-20260928.md`） |
-| 技能（Skill） | `C:\Users\SATAN\.workbuddy\skills\` | 换 Windows 用户就把整个 `skills` 目录拷过去（见 §2.4） |
+| 技能（Skill） | `F:\yuedu_PC\skills` | 换 Windows 用户就把整个 `skills` 目录拷过去（见 §2.4） |
 
 ### 2.4 技能清单
 
@@ -133,5 +133,5 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 3. 环境复查：§2.2 三条命令 + `pnpm --filter web build`（确认 3000 上跑的是最新产物）；与用户确认「上次停在哪」，
    再按 `backlog.md` §8 的原则继续。
 
-> **别丢的东西**：`tmp/` 探针（不入库）、`C:\Users\SATAN\.workbuddy\skills\` 技能。
+> **别丢的东西**：`tmp/` 探针（不入库）、`F:\yuedu_PC\skills\` 技能。
 > 若新账号把 `docs/live/*` 精简过，本文档提到的路径仍应存在（旧路径会保留为指针文件）。

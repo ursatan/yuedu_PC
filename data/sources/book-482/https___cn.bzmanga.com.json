@@ -3,7 +3,7 @@
  "bookSourceGroup": "漫画书源 🎨,校验失败",
  "bookSourceName": "🎨包子漫画",
  "bookSourceType": 2,
- "bookSourceUrl": "https://cn.bzmanga.com",
+ "bookSourceUrl": "https://cn.dzmanga.com",
  "customButton": false,
  "customOrder": 84,
  "enabled": true,
@@ -23,7 +23,7 @@
   "tocUrl": "class.comics-chapters@tag.span@href"
  },
  "ruleContent": {
-  "content": "class.comic-contain@img@html##cdn##mh",
+  "content": "@js:\nlet n =java.getElements('class.comic-contain@amp-img')\nlet c=[];\n    Array.from(n).forEach(x=>{\n    c.push({\n    link:x.attr('data-src')\n})    \n}) \nvar imgTags = c.map(item => `<img src=\"${item.link}\">`).join('\\n');\n    imgTags;",
   "nextContentUrl": "class.next_chapter@text.下一页@href"
  },
  "ruleExplore": {},

@@ -194,6 +194,13 @@ const __ORG_NS = (function () {
     return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nestOrg(); }, apply: function () { return ''; } });
   }
   var jsoupNs = { Jsoup: __JSOUP_NS };
+  /* #522 org.jsoup.parser.Parser.unescapeEntities 回宿主解码：worker 模板里没有 commons-text 实体表，
+     按铁律「同一判据只留一处」不再写第二份。语料 7 处调用（存书啦/格格党网 等）。 */
+  jsoupNs.parser = { Parser: { unescapeEntities: function (text) { return rpc('dom', { op: 'unescapeEntities', text: String(text == null ? '' : text) }); } } };
+  /* #528 org.jsoup.select.Elements：new Elements() 造空列表，逐条 add(el)（找书啦 ruleToc） */
+  jsoupNs.select = { Elements: function Elements() { return __JSOUP_NS.list([]); } };
+  /* #529 org.jsoup.Connection.Method.*（源里 org.jsoup.Connection.Method.DELETE；字符串常量对齐 String(Method)） */
+  jsoupNs.Connection = { Method: { GET: 'GET', POST: 'POST', DELETE: 'DELETE', PUT: 'PUT', HEAD: 'HEAD', OPTIONS: 'OPTIONS', PATCH: 'PATCH', TRACE: 'TRACE' } };
   return new Proxy(function () { return ''; }, {
     get: function (_t, prop) {
       if (prop === 'jsoup') return jsoupNs;
@@ -256,6 +263,10 @@ const __PACKAGES_NS = (function () {
     if (a instanceof Uint8Array || Buffer.isBuffer(a) || a instanceof ArrayBuffer) { this.text = __yueduBytesText(a, b); }
     else { this.text = a == null ? '' : String(a); }
   };
+  /* [#532] 原型标记（非枚举，不影响 structuredClone）——
+     __yueduSendable 在全局作用域，读不到本 IIFE 内的 __JStringImpl 局部变量，
+     instanceof 会抛 ReferenceError。用原型标记做鸭子判断代替。 */
+  __JStringImpl.prototype.__isJString = true;
   var JStringImpl = function (a, b) { return new __JStringImpl(a, b); };
   JStringImpl.prototype = __JStringImpl.prototype;
   JStringImpl.valueOf = function (x) { return x == null ? 'null' : String(x); };
@@ -711,7 +722,14 @@ const __PACKAGES_NS = (function () {
   };
   var javaxTopNs = { crypto: javaxNs.crypto, net: javaxNetNs };
   var androidTopNs = { util: androidNs.util, graphics: androidNs.graphics, text: androidTextNs };
-  return new Proxy({ java: javaNs, javax: javaxTopNs, android: androidTopNs, cn: cnNs, org: __ORG_NS, io: { legado: { kazusa: kazusaNs }, legato: { kazusa: kazusaNs } }, net: javaTopNs }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
+  /* #522 io.legado.app.help.http.StrResponse（语料 4 源：爱丽丝书屋×3 / 点众阅读 / 聚合书库）——
+     与宿主 makeJavaPackages 的 StrResponseCtor 同语义：new StrResponse(url, body, code) 造可链式响应；
+     worker 侧复用本文件的 strResponse（与 java.ajax 走同一条 HTTP 语义），不再写第二份实现。 */
+  var strResponseCtor = function StrResponse(u, b, c) {
+    return strResponse(b == null ? '' : String(b), {}, typeof c === 'number' ? c : 200, { url: String(u == null ? '' : u) });
+  };
+  var ioNs = { legado: { kazusa: kazusaNs, app: { help: { http: { StrResponse: strResponseCtor, StrResponseKt: strResponseCtor } } } }, legato: { kazusa: kazusaNs } };
+  return new Proxy({ java: javaNs, javax: javaxTopNs, android: androidTopNs, cn: cnNs, org: __ORG_NS, io: ioNs, net: javaTopNs }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
 
 
 })();
@@ -875,7 +893,12 @@ function __yueduJsoup() {
         toString: function () { return nid == null ? e.outerHTML : call('html', { kind: 'outer' }); },
         html: function () { return nid == null ? e.innerHTML : call('html', { kind: 'inner' }); },
         outerHtml: function () { return nid == null ? e.outerHTML : call('html', { kind: 'outer' }); },
-        text: function () { return nid == null ? e.text : call('text'); },
+        /* #528 jsoup Element.text() 两形态：无参读 / 有参 text(String) 写（返回自身便于链式） */
+        text: function (v) {
+          if (v === undefined) return nid == null ? e.text : call('text');
+          if (nid != null) call('setText', { text: String(v) });
+          return el;
+        },
         ownText: function () { return nid == null ? e.text : call('ownText'); },
         tagName: function () { return String(e.attrs && e.attrs.tagName ? e.attrs.tagName : ''); },
         data: function (k) { return e.attrs['data-' + String(k)] === undefined ? '' : e.attrs['data-' + String(k)]; },
@@ -888,11 +911,28 @@ function __yueduJsoup() {
           if (nid != null) call('setAttr', { name: String(n), value: String(v) });
           return el;
         },
+        /* #528 jsoup Element.clone()：深拷贝 → 独立元素（宿主回描述符，这里再包成可链式元素） */
+        clone: function () {
+          if (nid == null) return mkList([{ nid: null, outerHTML: e.outerHTML, innerHTML: e.innerHTML, text: e.text, attrs: e.attrs }])[0];
+          var d = rpc('dom', { op: 'clone', nid: nid });
+          return d ? mkList([d])[0] : null;
+        },
+        /* #528 jsoup Element.child(index)：第 index 个子元素（越界 null） */
+        child: function (i) {
+          if (nid == null) return null;
+          var d = rpc('dom', { op: 'child', nid: nid, idx: Number(i) });
+          return d ? mkList([d])[0] : null;
+        },
         select: function (s) { return mkList(pick(s) || []); },
         selectFirst: function (s) { var r = pick(s) || []; return r.length ? mkList(r)[0] : null; },
         getAllElements: function () { return mkList(nid == null ? [] : call('selectAll') || []); },
         remove: function () { if (nid != null) call('remove', { nids: [nid] }); return el; },
       };
+      /* #528 内部身份：Elements.add(el) / 列表级 select() 要按 nid 继续查，故留非枚举引用 */
+      try {
+        Object.defineProperty(el, '__nid', { value: nid });
+        Object.defineProperty(el, '__desc', { value: e });
+      } catch (_e) { /* 极老引擎无 defineProperty：退化为不参与 add（不影响原有方法） */ }
       return el;
     });
     function def(k, fn) { Object.defineProperty(arr, k, { value: fn }); }
@@ -937,6 +977,14 @@ function __yueduJsoup() {
       if (ids.length) rpc('dom', { op: 'remove', nids: ids });
       return arr;
     });
+    /* #528 jsoup Elements.add(Element)：new Elements() 后逐条追加（返回 true）。
+       必须同时维护 arr（索引/长度）与 list（text/attr/select 等列表级方法的数据源）。 */
+    def('add', function (x) {
+      var d = x && x.__desc;
+      if (d) list.push(d);
+      arr.push(x);
+      return true;
+    });
     return arr;
   }
   return {
@@ -948,40 +996,160 @@ function __yueduJsoup() {
      * 这类极难定位的静默失败（'NOT_A_FUNCTION' 只在日志里一闪而过）。
      */
     list: mkList,
-    parse: function (html) {
-      var nid = rpc('dom', { op: 'parse', html: String(html == null ? '' : html) });
-      var doc = {
-        select: function (sel) { return mkList(rpc('dom', { op: 'select', nid: nid, sel: String(sel) }) || []); },
-        selectFirst: function (sel) {
-          var r = rpc('dom', { op: 'select', nid: nid, sel: String(sel) }) || [];
-          return r.length ? mkList(r)[0] : null;
-        },
-        getAllElements: function () { return mkList(rpc('dom', { op: 'selectAll', nid: nid }) || []); },
-        body: function () {
-          var r = rpc('dom', { op: 'select', nid: nid, sel: 'body' }) || [];
-          return r.length ? mkList(r)[0] : null;
-        },
-        head: function () {
-          var r = rpc('dom', { op: 'select', nid: nid, sel: 'head' }) || [];
-          return r.length ? mkList(r)[0] : null;
-        },
-        title: function () {
-          var r = rpc('dom', { op: 'select', nid: nid, sel: 'title' }) || [];
-          return r.length ? r[0].text : '';
-        },
-        attr: function (n, v) {
-          if (v === undefined) return rpc('dom', { op: 'attr', nid: nid, name: String(n) });
-          rpc('dom', { op: 'setAttr', nid: nid, name: String(n), value: String(v) });
-          return doc;
-        },
-        toString: function () { return rpc('dom', { op: 'html', nid: nid, kind: 'outer' }); },
-        html: function () { return rpc('dom', { op: 'html', nid: nid, kind: 'outer' }); },
-        text: function () { return rpc('dom', { op: 'text', nid: nid }); },
-      };
-      Object.defineProperty(doc, 'size', { value: function () { return 1; } });
-      return doc;
+    parse: parseDoc,
+    /* #528 Jsoup.parseBodyFragment(html)：与 parse 同一形态（jsoup 里按 body 片段解析；jsdom 会把
+       片段补成完整文档，'.body().child(0)' 取到的正是片段首个元素，与上游一致）。 */
+    parseBodyFragment: parseDoc,
+    /* #529 Jsoup.connect(url)：HTTP 客户端构建器（传输复用本文件的同步 httpRpc，与 java.ajax 同一条出口） */
+    connect: makeWorkerJsoupConnection,
+  };
+  function parseDoc(html) {
+    var nid = rpc('dom', { op: 'parse', html: String(html == null ? '' : html) });
+    var doc = {
+      select: function (sel) { return mkList(rpc('dom', { op: 'select', nid: nid, sel: String(sel) }) || []); },
+      selectFirst: function (sel) {
+        var r = rpc('dom', { op: 'select', nid: nid, sel: String(sel) }) || [];
+        return r.length ? mkList(r)[0] : null;
+      },
+      getAllElements: function () { return mkList(rpc('dom', { op: 'selectAll', nid: nid }) || []); },
+      body: function () {
+        var r = rpc('dom', { op: 'select', nid: nid, sel: 'body' }) || [];
+        return r.length ? mkList(r)[0] : null;
+      },
+      head: function () {
+        var r = rpc('dom', { op: 'select', nid: nid, sel: 'head' }) || [];
+        return r.length ? mkList(r)[0] : null;
+      },
+      title: function () {
+        var r = rpc('dom', { op: 'select', nid: nid, sel: 'title' }) || [];
+        return r.length ? r[0].text : '';
+      },
+      attr: function (n, v) {
+        if (v === undefined) return rpc('dom', { op: 'attr', nid: nid, name: String(n) });
+        rpc('dom', { op: 'setAttr', nid: nid, name: String(n), value: String(v) });
+        return doc;
+      },
+      /* #528 Document.child(index)（Document extends Element）—— 找书啦 ruleToc 用它取片段首元素 */
+      child: function (i) {
+        var d = rpc('dom', { op: 'child', nid: nid, idx: Number(i) });
+        return d ? mkList([d])[0] : null;
+      },
+      toString: function () { return rpc('dom', { op: 'html', nid: nid, kind: 'outer' }); },
+      html: function () { return rpc('dom', { op: 'html', nid: nid, kind: 'outer' }); },
+      /* #528 Document.text() 两形态（读 / 写） */
+      text: function (v) {
+        if (v === undefined) return rpc('dom', { op: 'text', nid: nid });
+        rpc('dom', { op: 'setText', nid: nid, text: String(v) });
+        return doc;
+      },
+    };
+    Object.defineProperty(doc, 'size', { value: function () { return 1; } });
+    return doc;
+  }
+}
+
+/**
+ * #523 **worker 侧 document** —— 只读的 DOM facade（活节点在宿主，方法经 rpc('dom')）。
+ *
+ * ## 为什么需要
+ * 宿主（L1）的 document 是当前内容**真实的 jsdom Document**（挂账 #92）：腾讯漫画正文页会
+ * 把浏览器探针 eval("!!document.getElementsByTagName('html')") 算进 nonce —— 没有 document
+ * 就 ReferenceError ⇒ 整条正文规则崩（「非确定性失败」的真因）。worker 里既无 DOM 也无 jsdom，
+ * 此前由 js.ts 的 HOST_DOCUMENT_RE（**文本暴匹配**）把这类源一律强留 L1 —— 代价是它们的
+ * java.ajax 继续在主线程 execFileSync 同步阻塞（#497 实证的 stall 家族）。
+ *
+ * ## 面（与宿主的 jsdom 语义对齐的**只读**子集）
+ *   · document：documentElement · body · head · title · getElementsByTagName ·
+ *     getElementById · querySelector · querySelectorAll
+ *   · element：nodeType · nodeName · tagName · id · className · outerHTML ·
+ *     innerHTML · textContent · getAttribute · hasAttribute · querySelector ·
+ *     querySelectorAll · getElementsByTagName
+ *   · 集合：**真数组** + length + item(i)（对齐 HTMLCollection 的两条常用读法）
+ *
+ * ⚠️ **白名单纪律**：只实现上面这些。其余成员（createElement / addEventListener / execCommand /
+ * fonts / visibilityState / select 等）**刻意不实现** ⇒ 由 js.ts 的路由守卫继续留 L1
+ * （宁留也不静默半残）。宿主侧守卫与这里必须**同一张名单**（同一判据只留一处：守卫读
+ * DOCUMENT_WORKER_MEMBERS，注释见 js.ts）。
+ *
+ * ⚠️ getElementsByTagName 必须**含根自身**：宿主 JsoupDom.parse 的根就是 documentElement
+ * （html），而 dom.select 是 jsoup 语义（**不含自身**）⇒ 不补根会让
+ * getElementsByTagName('html') 恒空 ⇒ 探针取到 false（与浏览器/L1 不一致 ⇒ nonce 错）。
+ *
+ * ⚠️ 本段位于 String.raw 模板内：注释与代码里都不得出现反引号与美元花括号。
+ */
+function __yueduDomElement(desc) {
+  var nid = desc && desc.nid != null ? desc.nid : null;
+  var html = String(desc && desc.outerHTML != null ? desc.outerHTML : '');
+  var m = /^<\s*([A-Za-z][\w-]*)/.exec(html);
+  var tag = m ? m[1].toUpperCase() : '';
+  var el = {
+    nodeType: 1,
+    nodeName: tag,
+    tagName: tag,
+    id: String((desc && desc.attrs && desc.attrs.id) || ''),
+    className: String((desc && desc.attrs && desc.attrs.class) || ''),
+    /* 三个随 DOM 变更的读法走**实时** RPC（对齐 L1：jsdom 活节点） */
+    get outerHTML() { return nid == null ? html : String(rpc('dom', { op: 'html', nid: nid, kind: 'outer' })); },
+    get innerHTML() { return nid == null ? String((desc && desc.innerHTML) || '') : String(rpc('dom', { op: 'html', nid: nid, kind: 'inner' })); },
+    get textContent() { return nid == null ? String((desc && desc.text) || '') : String(rpc('dom', { op: 'text', nid: nid })); },
+    getAttribute: function (n) {
+      var k = String(n);
+      if (nid != null) return String(rpc('dom', { op: 'attr', nid: nid, name: k }) || '');
+      return desc && desc.attrs && desc.attrs[k] != null ? String(desc.attrs[k]) : '';
+    },
+    hasAttribute: function (n) { return el.getAttribute(n) !== ''; },
+    querySelector: function (s) { var r = __yueduDomPick(nid, s); return r.length ? __yueduDomElement(r[0]) : null; },
+    querySelectorAll: function (s) { return __yueduDomCollection(__yueduDomPick(nid, s)); },
+    getElementsByTagName: function (t) {
+      var want = String(t).toUpperCase();
+      var r = __yueduDomPick(nid, t);
+      var self = want === '*' || tag === want;
+      if (self) r = [desc].concat(r);
+      return __yueduDomCollection(r);
     },
   };
+  return el;
+}
+
+/** nid 下的**后代**元素描述符（jsoup select 语义：不含自身） */
+function __yueduDomPick(nid, sel) {
+  if (nid == null) return [];
+  return rpc('dom', { op: 'select', nid: nid, sel: String(sel) }) || [];
+}
+
+/** 描述符数组 → 集合（真数组 + item(i)；对齐 HTMLCollection 的常用读法） */
+function __yueduDomCollection(descs) {
+  var arr = [];
+  for (var i = 0; i < descs.length; i++) arr.push(__yueduDomElement(descs[i]));
+  arr.item = function (i) { return arr[Number(i)] || null; };
+  return arr;
+}
+
+/**
+ * #523 造 document（惰性：只有脚本真读 document 时才调用一次；调用点见 runEval 的 getter）。
+ * 以**内容 HTML** 为准（与 L1 的 AnalyzeRule.documentOf(running) 同源 —— 那边解析的就是 running）。
+ */
+function __yueduDocument(rootNid, rootDesc) {
+  function pick(sel) { return rpc('dom', { op: 'select', nid: rootNid, sel: String(sel) }) || []; }
+  var doc = {
+    nodeType: 9,
+    nodeName: '#document',
+    get documentElement() { return rootDesc ? __yueduDomElement(rootDesc) : null; },
+    get body() { var r = pick('body'); return r.length ? __yueduDomElement(r[0]) : null; },
+    get head() { var r = pick('head'); return r.length ? __yueduDomElement(r[0]) : null; },
+    get title() { var r = pick('title'); return r.length ? String(r[0].text || '') : ''; },
+    /* 含根语义见头注：宿主 parse 的根就是 documentElement，而 select 不含自身 */
+    getElementsByTagName: function (t) {
+      var want = String(t).toUpperCase();
+      var r = pick(String(t));
+      if (rootDesc && (want === '*' || __yueduDomElement(rootDesc).tagName === want)) r = [rootDesc].concat(r);
+      return __yueduDomCollection(r);
+    },
+    getElementById: function (id) { var r = pick('#' + String(id)); return r.length ? __yueduDomElement(r[0]) : null; },
+    querySelector: function (s) { var r = pick(s); return r.length ? __yueduDomElement(r[0]) : null; },
+    querySelectorAll: function (s) { return __yueduDomCollection(pick(s)); },
+  };
+  return doc;
 }
 
 /**
@@ -1170,6 +1338,48 @@ function httpRpc(method, url, body, headers, noRedirect) {
   return strResponse(r.body, r.headers || {}, r.code || 0, { url: String(url), method, body: body === undefined ? '' : String(body), headers: headers || {} });
 }
 
+/**
+ * #529 org.jsoup.Jsoup.connect(url) 的 worker 版：构建器 + execute()（传输复用本文件的 httpRpc，
+ * 与 java.ajax 同一条同步出口 ⇒ 源级头/闸页/预算语义自动一致）。bodyAsBytes() 与宿主**同面**
+ * 返回 Uint8Array（本仓 decryptStr 认字节数组）。注意：本注释位于模板串内，禁反引号。
+ */
+function makeWorkerJsoupConnection(rawUrl) {
+  var cfg = { url: String(rawUrl == null ? '' : rawUrl), method: 'GET', headers: {}, body: undefined };
+  function kv(k, v) { return encodeURIComponent(String(k)) + '=' + encodeURIComponent(String(v == null ? '' : v)); }
+  function hget(hs, n) { return hs && hs.get ? hs.get(String(n)) : (hs ? hs[String(n).toLowerCase()] : ''); }
+  var conn = {
+    method: function (m, k, v) { cfg.method = String(m == null ? 'GET' : m).toUpperCase(); if (k !== undefined) cfg.body = kv(k, v); return conn; },
+    header: function (k, v) { cfg.headers[String(k)] = String(v == null ? '' : v); return conn; },
+    userAgent: function (s) { cfg.headers['User-Agent'] = String(s == null ? '' : s); return conn; },
+    referrer: function (s) { cfg.headers['Referer'] = String(s == null ? '' : s); return conn; },
+    cookie: function (k, v) { var c = String(k) + '=' + String(v == null ? '' : v); cfg.headers['Cookie'] = cfg.headers['Cookie'] ? cfg.headers['Cookie'] + '; ' + c : c; return conn; },
+    data: function (k, v) { var x = kv(k, v); cfg.body = cfg.body ? cfg.body + '&' + x : x; return conn; },
+    timeout: function () { return conn; },
+    ignoreContentType: function () { return conn; },
+    ignoreHttpErrors: function () { return conn; },
+    execute: function () {
+      /* #464 坏地址必须抛（与宿主 assertHttpUrl 同语义/同文案：源靠它做兜底分支） */
+      if (!/^https?:\/\//i.test(cfg.url)) { throw new Error('Malformed URL: ' + cfg.url); }
+      var r = httpRpc(cfg.method, cfg.url, cfg.body, cfg.headers, false);
+      var body = String(r && r.body ? r.body() : '');
+      var code = r && r.code ? r.code() : 0;
+      var hs = r && r.headers ? (r.headers() || {}) : {};
+      return {
+        body: function () { return body; },
+        bodyAsBytes: function () { return Uint8Array.from(Buffer.from(body, 'utf8')); },
+        statusCode: function () { return code; },
+        code: function () { return code; },
+        status: function () { return code; },
+        headers: function () { return hs; },
+        header: function (n) { var v = hget(hs, n); return v == null ? '' : String(v); },
+        contentType: function () { var v = hget(hs, 'content-type'); return v == null ? '' : String(v); },
+        toString: function () { return body; },
+      };
+    },
+  };
+  return conn;
+}
+
 // 时间格式化（对齐宿主 javaTimeFormat）
 function timeFmt(ms, pattern) {
   if (!Number.isFinite(ms)) return '';
@@ -1214,6 +1424,36 @@ function __yueduHoist(names) {
 function __yueduSendable(v) {
   if (v == null) return v;
   if (typeof v === 'function' || typeof v === 'symbol') return '';
+  /**
+   * [#531] **jsoup 元素包装走「描述符回流」**（与规则桥 getElements 同一条通道）。
+   *
+   * 为什么必须有这一支：mkList 造的元素包装，其 outerHTML/html/text/attr/select 等方法都是
+   * **可枚举函数属性** ⇒ structuredClone 必失败 ⇒ 旧行为退化成 String(v)，而 jsoup
+   * Elements.toString() = 全表 outerHTML 拼接 ⇒ **N 个元素塌成 1 个字符串**。
+   * 实测（找书啦·求书互助 ruleToc）：
+   *   ① chapterList 返回 new Elements() 包装的 2 个元素 ⇒ 宿主只拿到 1 个字符串（els.length = 1）；
+   *   ② 阶段二 chapterName 里 result 变成纯字符串（worker 内 typeof result.hasClass 不再是 function）
+   *      ⇒ 脚本抛 e.hasClass is not a function ⇒ 目录 0 章（tocError）。
+   * 修法：元素包装内部持有的 __desc（含 nid/outerHTML/innerHTML/text/attrs，均可克隆）直接回宿主，
+   * 宿主用 worker 自己那份 JsoupDom 按 nid 重建活元素 ⇒ 身份不丢，worker 里 attr(k,v) 的写入
+   * 宿主后续阶段读得到。宿主端重建见 selector/js.ts 的 rehydrateWorkerJsoup。
+   * 注意：本函数体位于 String.raw 模板串内 —— 注释里不能出现反引号与美元花括号。
+   */
+  if (v && typeof v === 'object' && v.__desc && typeof v.__desc.outerHTML === 'string') return v.__desc;
+  if (Array.isArray(v) && v.length && v[0] && typeof v[0] === 'object' && v[0].__desc) {
+    var descs = [];
+    for (var i0 = 0; i0 < v.length; i0++) {
+      var it = v[i0];
+      descs.push(it && typeof it === 'object' && it.__desc ? it.__desc : it);
+    }
+    return descs;
+  }
+  /* [#532] JStringImpl 跨 structuredClone 只留 own 属性 {text}、丢原型 ⇒
+     宿主拿到纯对象后 String(obj) 变 [object Object]（七猫 3.9.61 正文
+     decode() 的 String(doFinal(...)) 就踩在这里）。提前还成纯字符串。
+     注意：不能用 instanceof __JStringImpl（它在 __PACKAGES_NS 的 IIFE 内，
+     全局不可见 ⇒ ReferenceError）。改用原型上的非枚举标记 __isJString 做鸭子判断。 */
+  if (v && typeof v === 'object' && v.__isJString === true && typeof v.text === 'string') return v.text;
   try {
     structuredClone(v);
     return v;
@@ -1602,6 +1842,8 @@ async function runEval(msg) {
    *
    * ⚠️ 本段位于 String.raw 模板内：注释里禁反引号与美元花括号（已踩四次）。
    */
+  /** #523 window 的取值目标（= 本 worker 的全局对象，见下方 full.window 注释） */
+  const g0 = globalThis;
   const full = {
     // this.M / this.get / this.put / this.setHeaders / this.encode / this.getHeaderMap
     // ——与 L1 的 makeThisScope 逐项一致（此前后者定义了却没接上，导致 worker 里 this.* 全缺）
@@ -1632,12 +1874,44 @@ async function runEval(msg) {
     importClass: __yueduImportPackage,
     ...__yueduPrepareBindings(bindings),
   };
+  /**
+   * #523 window = **全局对象本身**（与宿主 L1 同语义：浏览器里 window 就是 globalThis，
+   * window.Array / window.java / window.document 都取得到）。此前 worker 里没有 window
+   * ⇒ 引用它的脚本在本应走 worker 的路径上直接 ReferenceError（宿主那份守卫只管 document，
+   * window 无人管）。赋值也一致：window.x = 1 落在 globalThis（求值结束由 finally 还原）。
+   */
+  full.window = g0;
   // ★ Rhino 全局作用域仿真：绑定挂 worker 的 globalThis 再 eval（this=globalThis
   //   含全部绑定；jsLib 函数/隐式全局一致）。快照/恢复防跨调用泄漏。
   const g = globalThis;
   const before = new Set(Reflect.ownKeys(g));
   const saved = new Map();
   for (const k of Object.keys(full)) { saved.set(k, g[k]); g[k] = full[k]; }
+  /**
+   * #523 document 的**惰性** getter（对齐 L1：只有脚本真读 document 才解析内容）。
+   *
+   * 内容取 __ruleContentPreset —— 宿主随 __yueduRuleContent 下发的 String(this.content)，
+   * 与 L1 AnalyzeRule.documentOf(running) 解析的**是同一份字符串**（那边解析的就是 running），
+   * 且**零额外 parse**（脚本不读 document 就不 parse，与挂账 #92 的「惰性」不变量一致）。
+   * ⚠️ 取不到内容（元素 / JSON 内容的脚本、或内容为空）⇒ **不定义** document：
+   *    宁可 ReferenceError（显式失败）也不给假文档（假文档会把 nonce 算错 = 静默错值）。
+   *    路由守卫（js.ts）已按「内容须是字符串」把这类脚本留 L1。
+   * ⚠️ 本注释位于模板串内：禁反引号与美元花括号。
+   */
+  if (__ruleContentPreset) {
+    var __docCache = null;
+    Object.defineProperty(g, 'document', {
+      configurable: true,
+      enumerable: false,
+      get: function () {
+        if (__docCache) return __docCache;
+        var __rootNid = rpc('dom', { op: 'parse', html: __ruleContentPreset });
+        var __rootDesc = rpc('dom', { op: 'desc', nid: __rootNid }) || null;
+        __docCache = __yueduDocument(__rootNid, __rootDesc);
+        return __docCache;
+      },
+    });
+  }
   // 求值源码（catch 里靠它给出「出错行 + 片段」，所以提到 try 外）
   let prepared = '';
   try {

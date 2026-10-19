@@ -22,6 +22,8 @@ import { AndroidBitmap, makeAndroidGraphicsNs } from './android-graphics';
 import { defaultSyncFetch } from '../net/sync-fetch-worker';
 import { recordTruncatedFetch } from '../net/truncated-log';
 import { explainJsError } from './js-error';
+// `#522` `org.jsoup.parser.Parser.unescapeEntities` 的权威实体解码（commons-text 表，与 Legado 同源）
+import { unescapeHtml4 } from './html-format';
 // opencc-js：简繁转换（pnpm hoist 到根 node_modules，运行时 require 即可——装不上时降级为原文）
 let OpenCC: any = null;
 try { OpenCC = require('opencc-js'); } catch { /* 降级 */ }
@@ -57,7 +59,7 @@ import {
   importScriptEnsure,
 } from './js-file';
 import type { JsEvaluator } from './types';
-import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY, DOCUMENT_THUNK } from './types';
+import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY, DOCUMENT_THUNK, RULE_CONTENT_KEY } from './types';
 
 /**
  * org.jsoup.Jsoup 仿真：parse(html).select(css) → 元素 POJO 数组（带 size/get/text/attr/html/
@@ -85,50 +87,78 @@ export function jsoupSelect(html: string, selector: string): Array<{ outerHTML: 
  * 旧实现是「字符串快照 + 选择器/索引回写」，跨不过删除后的身份变化（详见 jsoup-dom.ts 头注）；
  * 现在 L1 与 worker 共用 `JsoupDom` 那份**唯一实现**，这里只负责把方法名映射到它。
  */
+/**
+ * `#528` 造一个可链式**单个元素**（jsoup `Element`）。
+ *
+ * 从 `makeElementList` 里提出来，因为 `Element.clone()` / `Element.child(i)` / `Document.child(i)`
+ * 都要能**单独**造元素（不是列表）。与 `Elements`（列表）共用这一份 `buildEl` 语义 —— 同一判据只留一处。
+ */
+function makeJsoupElement(dom: JsoupDom, e: JsoupDesc): Record<string, unknown> {
+  const el: Record<string, unknown> = {
+    // 兼容旧字段（有脚本直接读 `.outerHTML`）
+    outerHTML: e.outerHTML,
+    innerHTML: e.innerHTML,
+    attrs: e.attrs,
+    toString: () => dom.html(e.nid as number, 'outer'),
+    html: () => dom.html(e.nid as number, 'inner'),
+    outerHtml: () => dom.html(e.nid as number, 'outer'),
+    /** `#528` jsoup `Element.text()` 两形态：无参读 / 有参 `text(String)` 写（返回自身便于链式） */
+    text: (v?: unknown) => {
+      if (v === undefined) return dom.text(e.nid as number);
+      dom.setText(e.nid as number, String(v));
+      return el;
+    },
+    /** jsoup `Element.ownText()`：只看直接子文本节点（次元小镇判付费关键词就用它） */
+    ownText: () => dom.ownText(e.nid as number),
+    tagName: () => String(e.attrs?.['tagName'] ?? ''),
+    data: (k: unknown) => e.attrs[`data-${String(k)}`] ?? '',
+    hasClass: (c: unknown) => ` ${String(e.attrs?.['class'] ?? '')} `.includes(` ${String(c)} `),
+    isEmpty: () => String(dom.html(e.nid as number, 'inner')).trim() === '',
+    /** 读：attr(k)；写：attr(k, v)（jsoup 两形态；返回自身便于链式） */
+    attr: (n: unknown, v?: unknown) => {
+      if (v === undefined) return dom.attr(e.nid as number, String(n));
+      dom.setAttr(e.nid as number, String(n), String(v));
+      return el;
+    },
+    /** `#528` jsoup `Element.clone()`：深拷贝，返回**独立元素**（不插父树）—— 找书啦 ruleToc 的净化套路 */
+    clone: () => {
+      const d = dom.descById(dom.clone(e.nid as number));
+      return d ? makeJsoupElement(dom, d) : null;
+    },
+    /** `#528` jsoup `Element.child(index)`：第 index 个**子元素**（越界 null） */
+    child: (i: unknown) => {
+      const d = dom.child(e.nid as number, Number(i));
+      return d ? makeJsoupElement(dom, d) : null;
+    },
+    select: (s: unknown) => makeElementList(dom, dom.select(e.nid as number, String(s))),
+    /** jsoup `Element.selectFirst`：命中返回元素，否则 null（次元小镇就是栽在它上面） */
+    selectFirst: (s: unknown) => firstElementOf(dom, dom.select(e.nid as number, String(s))),
+    /** jsoup `Element.getAllElements()`：自身 + 全部后代 */
+    getAllElements: () => makeElementList(dom, dom.selectAll(e.nid as number)),
+    remove: () => {
+      dom.remove([e.nid as number]);
+      return el;
+    },
+  };
+  // `#528` 内部身份：`Elements.add(el)` / 列表级 `select()` 要按 nid 继续查，故留非枚举引用
+  Object.defineProperty(el, '__nid', { value: e.nid, enumerable: false });
+  Object.defineProperty(el, '__desc', { value: e, enumerable: false });
+  return el;
+}
+
 function makeElementList(dom: JsoupDom, list: JsoupDesc[]): unknown {
-  const arr = list.map((e) => {
-    const el: Record<string, unknown> = {
-      // 兼容旧字段（有脚本直接读 `.outerHTML`）
-      outerHTML: e.outerHTML,
-      innerHTML: e.innerHTML,
-      attrs: e.attrs,
-      toString: () => dom.html(e.nid as number, 'outer'),
-      html: () => dom.html(e.nid as number, 'inner'),
-      outerHtml: () => dom.html(e.nid as number, 'outer'),
-      text: () => dom.text(e.nid as number),
-      /** jsoup `Element.ownText()`：只看直接子文本节点（次元小镇判付费关键词就用它） */
-      ownText: () => dom.ownText(e.nid as number),
-      tagName: () => String(e.attrs?.['tagName'] ?? ''),
-      data: (k: unknown) => e.attrs[`data-${String(k)}`] ?? '',
-      hasClass: (c: unknown) => ` ${String(e.attrs?.['class'] ?? '')} `.includes(` ${String(c)} `),
-      isEmpty: () => String(dom.html(e.nid as number, 'inner')).trim() === '',
-      /** 读：attr(k)；写：attr(k, v)（jsoup 两形态；返回自身便于链式） */
-      attr: (n: unknown, v?: unknown) => {
-        if (v === undefined) return dom.attr(e.nid as number, String(n));
-        dom.setAttr(e.nid as number, String(n), String(v));
-        return el;
-      },
-      select: (s: unknown) => makeElementList(dom, dom.select(e.nid as number, String(s))),
-      /** jsoup `Element.selectFirst`：命中返回元素，否则 null（次元小镇就是栽在它上面） */
-      selectFirst: (s: unknown) => firstElementOf(dom, dom.select(e.nid as number, String(s))),
-      /** jsoup `Element.getAllElements()`：自身 + 全部后代 */
-      getAllElements: () => makeElementList(dom, dom.selectAll(e.nid as number)),
-      remove: () => {
-        dom.remove([e.nid as number]);
-        return el;
-      },
-    };
-    return el;
-  });
+  /** 造一个可链式元素（`Element`）；`list` 级方法是另一个面（`Elements`）。实现见模块级 `makeJsoupElement` */
+  const buildEl = (e: JsoupDesc): Record<string, unknown> => makeJsoupElement(dom, e);
+  const arr = list.map((e) => buildEl(e));
   const def = Object.defineProperty;
-  const nids = () => list.map((e) => e.nid as number);
-  def(arr, 'size', { value: () => list.length });
+  const nids = () => arr.map((e) => (e as Record<string, unknown>)['__nid']).filter((x): x is number => typeof x === 'number');
+  def(arr, 'size', { value: () => arr.length });
   def(arr, 'get', { value: (i: unknown) => arr[Number(i)] });
   def(arr, 'eq', { value: (i: unknown) => arr[Number(i)] });
   def(arr, 'first', { value: () => arr[0] });
-  def(arr, 'last', { value: () => arr[list.length - 1] });
-  def(arr, 'eachText', { value: () => list.map((e) => e.text) });
-  def(arr, 'text', { value: () => list.map((e) => e.text).join('\n') });
+  def(arr, 'last', { value: () => arr[arr.length - 1] });
+  def(arr, 'eachText', { value: () => arr.map((e) => (e as { text: () => string }).text()) });
+  def(arr, 'text', { value: () => arr.map((e) => (e as { text: () => string }).text()).join('\n') });
   def(arr, 'attr', {
     value: (n: unknown, v?: unknown) => {
       const head = list[0];
@@ -139,7 +169,7 @@ function makeElementList(dom: JsoupDom, list: JsoupDesc[]): unknown {
     },
   });
   def(arr, 'toArray', { value: () => arr.slice() });
-  def(arr, 'isEmpty', { value: () => list.length === 0 });
+  def(arr, 'isEmpty', { value: () => arr.length === 0 });
   def(arr, 'html', { value: () => (list[0] ? dom.html(list[0].nid as number, 'inner') : '') });
   def(arr, 'outerHtml', { value: () => (list[0] ? dom.html(list[0].nid as number, 'outer') : '') });
   /** jsoup `Elements.select`：各元素子查询并集 */
@@ -153,8 +183,62 @@ function makeElementList(dom: JsoupDom, list: JsoupDesc[]): unknown {
       return arr;
     },
   });
-  def(arr, 'toString', { value: () => list.map((e) => e.outerHTML).join('') });
+  def(arr, 'toString', { value: () => arr.map((e) => (e as { outerHTML: string }).outerHTML).join('') });
+  /**
+   * `#528` jsoup `Elements.add(Element)`（构造 `new Elements()` 后逐条追加；返回 `true`）。
+   * 必须**同时**维护 `arr`（索引/长度）与 `list`（`text/attr/select` 等列表级方法的数据源）——
+   * 找书啦 ruleToc 就是「`out = new Elements()` → `out.add(...)` 若干次 → `return out`」。
+   */
+  def(arr, 'add', {
+    value: (el: unknown) => {
+      const d = (el as Record<string, unknown> | null)?.['__desc'] as JsoupDesc | undefined;
+      if (d) list.push(d);
+      arr.push(el as Record<string, unknown>);
+      return true;
+    },
+  });
   return arr;
+}
+
+/**
+ * `#531` **worker 侧 jsoup 元素的回流重建**（宿主端；worker 那一半见 sandbox/worker-pool.ts 的
+ * `__yueduSendable`）。
+ *
+ * 为什么需要：worker 求值结果跨 postMessage 前要过 `__yueduSendable` —— 元素包装带**可枚举
+ * 函数属性**，结构化克隆必失败，旧行为退化成 `String(v)`，而 jsoup 的 `Elements.toString()`
+ * 正是**全表 outerHTML 拼接** ⇒ N 个元素塌成 1 个字符串。实测（找书啦·求书互助 ruleToc 目录）：
+ *   ① 阶段一 `chapterList`（`new Packages.org.jsoup.select.Elements()` 逐条 `add` 后 `return out`）
+ *      的 2 个元素只回来 1 个字符串 ⇒ `els.length = 1`；
+ *   ② 阶段二 `chapterName` 拿到的 `result` 是纯字符串（worker 里 `typeof result.hasClass`
+ *      也不再是 function）⇒ 脚本 `e.hasClass(...)` 抛 ⇒ `tocError`、目录 0 章。
+ *   （与 `#406` 的「整表被 join 成 1 个字符串」是**同一形状**的另一处。）
+ *
+ * 修法：worker 改送**描述符**（`__desc`：nid/outerHTML/innerHTML/text/attrs 全可克隆），
+ * 宿主用 **worker 自己那份 `JsoupDom`**（活节点本来就在宿主）按 nid 重建活元素 —— 与规则桥
+ * `java.getElements` 的「描述符回流 → mkList 重建」是**同一条通道**，只是方向相反。
+ * ★ 收益是**身份不丢**：worker 里对节点做的 `attr(k,v)` 写入，宿主后续阶段（chapterName /
+ *   chapterUrl）读得到 —— 找书啦的 `data-rid` 就是这么在阶段间传递的。
+ *
+ * ⚠️ 只认 **nid 是数字** 的描述符（`mkList` 元素的描述符来自 `rpc('dom')`，必有身份）；
+ * 规则桥那种无身份的旧描述符（`nid == null`，靠 `jsoupSelect` 重解析 html）原样放过 ——
+ * 重建出来的元素方法全都指不到节点，反而比字符串更坏。
+ */
+function isJsoupDesc(v: unknown): v is JsoupDesc {
+  if (v == null || typeof v !== 'object') return false;
+  const d = v as Partial<JsoupDesc>;
+  return typeof d.nid === 'number' && typeof d.outerHTML === 'string';
+}
+
+/** 见 `isJsoupDesc` 头注：把 worker 回来的描述符重建为**活元素**（列表 / 单元素 / 原样放行） */
+function rehydrateWorkerJsoup(v: unknown, dom: JsoupDom): unknown {
+  if (Array.isArray(v)) {
+    return v.length > 0 && v.every(isJsoupDesc) ? makeElementList(dom, v as JsoupDesc[]) : v;
+  }
+  if (isJsoupDesc(v)) {
+    const one = makeElementList(dom, [v as JsoupDesc]) as unknown[];
+    return one[0] ?? null;
+  }
+  return v;
 }
 
 /** `selectFirst` 的公共收尾：有命中返回**元素**（不是列表），否则 null */
@@ -164,33 +248,148 @@ function firstElementOf(dom: JsoupDom, descs: JsoupDesc[]): unknown {
   return r.length ? r[0] : null;
 }
 
+/**
+ * `#529` `org.jsoup.Connection.Method.*`。jsoup 里是 Kotlin/Java 枚举；源脚本只把它当值传给
+ * `connection.method(...)`，故用**字符串常量**对齐（`String(Method.DELETE)` === `'DELETE'`）。
+ */
+const JSOUP_CONNECTION_METHOD: Record<string, string> = {
+  GET: 'GET', POST: 'POST', DELETE: 'DELETE', PUT: 'PUT', HEAD: 'HEAD',
+  OPTIONS: 'OPTIONS', PATCH: 'PATCH', TRACE: 'TRACE',
+};
+
+/**
+ * `#529` `org.jsoup.Jsoup.connect(url)` —— jsoup 的 HTTP 客户端**构建器**（语料 2 源：
+ * Aff 的 DELETE 写操作 · novelapi.baidu 的正文 `bodyAsBytes()` 解密）。
+ *
+ * ## 设计
+ * · 只实现语料用到的面：`method(Method[,k,v])` · `header(k,v)` · `data(k,v)` · `userAgent(s)` ·
+ *   `referrer(s)` · `cookie(k,v)` · `timeout(ms)` · `ignoreContentType(b)` · `ignoreHttpErrors(b)` ·
+ *   `execute()` → `Response{body() bodyAsBytes() statusCode() headers() contentType()}`；
+ * · **传输复用 L1 的 `syncHttp`**（与 `java.ajax` 同一条 HTTP 出口）⇒ 源级默认头 / 闸页静默过闸 /
+ *   同步预算 / 超时语义**自动一致**，不另起第二条通道（本仓「同一判据只留一处」的纪律）；
+ * · `bodyAsBytes()` 返回 **`Uint8Array`**（本仓 `decryptStr` 认字节数组；与 worker 侧同面）。
+ *   ⚠️ 已知边界：同步出口拿到的是**已解码字符串**，故二进制响应（图片等）再转字节可能失真；
+ *   语料两处都是 base64/ASCII 正文，不受影响。
+ */
+function makeJsoupConnection(rawUrl: unknown): Record<string, unknown> {
+  const cfg: { url: string; method: SyncHttpRequest['method']; headers: Record<string, string>; body?: string; timeoutMs?: number } = {
+    url: String(rawUrl ?? ''),
+    method: 'GET',
+    headers: {},
+  };
+  const formKv = (k: unknown, v: unknown) => `${encodeURIComponent(String(k ?? ''))}=${encodeURIComponent(String(v ?? ''))}`;
+  const conn: Record<string, unknown> = {};
+  conn['method'] = (m: unknown, k?: unknown, v?: unknown) => {
+    cfg.method = String(m ?? 'GET').toUpperCase() as SyncHttpRequest['method'];
+    if (k !== undefined) cfg.body = formKv(k, v);
+    return conn;
+  };
+  conn['header'] = (k: unknown, v: unknown) => { cfg.headers[String(k)] = String(v ?? ''); return conn; };
+  conn['userAgent'] = (s: unknown) => { cfg.headers['User-Agent'] = String(s ?? ''); return conn; };
+  conn['referrer'] = (s: unknown) => { cfg.headers['Referer'] = String(s ?? ''); return conn; };
+  conn['cookie'] = (k: unknown, v: unknown) => {
+    const c = `${String(k)}=${String(v ?? '')}`;
+    cfg.headers['Cookie'] = cfg.headers['Cookie'] ? `${cfg.headers['Cookie']}; ${c}` : c;
+    return conn;
+  };
+  conn['data'] = (k: unknown, v: unknown) => { const kv = formKv(k, v); cfg.body = cfg.body ? `${cfg.body}&${kv}` : kv; return conn; };
+  conn['timeout'] = (ms: unknown) => { const n = Number(ms); if (Number.isFinite(n) && n > 0) cfg.timeoutMs = n; return conn; };
+  // jsoup 里这两项只放宽**客户端**校验；我们的 HTTP 出口本就不校验 content-type / 不因 4xx 抛错，故为 no-op（保留以便链式）
+  conn['ignoreContentType'] = () => conn;
+  conn['ignoreHttpErrors'] = () => conn;
+  conn['execute'] = () => {
+    assertHttpUrl(cfg.url); // `#464`：坏地址必须抛（与上游 `Jsoup.connect` 同语义）
+    const res = syncHttp(cfg.method, cfg.url, cfg.body, cfg.headers, undefined, cfg.timeoutMs ? { timeoutMs: cfg.timeoutMs } : undefined);
+    const r = res as unknown as {
+      body?: () => string;
+      statusCode?: () => number;
+      code?: () => number;
+      headers?: () => Record<string, string>;
+    };
+    const body = typeof r?.body === 'function' ? String(r.body()) : String(res ?? '');
+    const status = typeof r?.statusCode === 'function' ? r.statusCode() : typeof r?.code === 'function' ? r.code() : 200;
+    const headers = typeof r?.headers === 'function' ? (r.headers() ?? {}) : {};
+    return {
+      body: () => body,
+      bodyAsBytes: () => Uint8Array.from(Buffer.from(body, 'utf8')),
+      statusCode: () => status,
+      code: () => status,
+      status: () => status,
+      headers: () => headers,
+      header: (n: unknown) => headers[String(n ?? '').toLowerCase()] ?? '',
+      contentType: () => headers['content-type'] ?? '',
+      toString: () => body,
+    };
+  };
+  return conn;
+}
+
 /** org 命名空间桥（Legado：org.jsoup.Jsoup.parse(html).select(css)） */
 function makeOrgStub(dom: JsoupDom): Record<string, unknown> {
+  /** `Jsoup.parse` 与 `Jsoup.parseBodyFragment` 共用：都产出可链式 `Document`（jsoup 语义相近） */
+  const parseDoc = (html: unknown): Record<string, unknown> => {
+    const nid = dom.parse(String(html ?? ''));
+    const doc: Record<string, unknown> = {
+      select: (sel: unknown) => makeElementList(dom, dom.select(nid, String(sel))),
+      // ★ Document extends Element ⇒ doc 上也有 selectFirst / getAllElements / child（次元小镇 / 找书啦）
+      selectFirst: (sel: unknown) => firstElementOf(dom, dom.select(nid, String(sel))),
+      getAllElements: () => makeElementList(dom, dom.selectAll(nid)),
+      // ★ Document.body() / head()（jsoup Document 特有）
+      body: () => firstElementOf(dom, dom.select(nid, 'body')),
+      head: () => firstElementOf(dom, dom.select(nid, 'head')),
+      title: () => dom.select(nid, 'title')[0]?.text ?? '',
+      attr: (n: unknown, v?: unknown) => {
+        if (v === undefined) return dom.attr(nid, String(n));
+        dom.setAttr(nid, String(n), String(v));
+        return doc;
+      },
+      /** `#528` `Document.child(index)`（Document extends Element）—— 找书啦 `parseBodyFragment(…).body().child(0)` */
+      child: (i: unknown) => {
+        const d = dom.child(nid, Number(i));
+        return d ? makeJsoupElement(dom, d) : null;
+      },
+      toString: () => dom.html(nid, 'outer'),
+      html: () => dom.html(nid, 'outer'),
+      /** `#528` `Document.text()` 两形态（读 / 写） */
+      text: (v?: unknown) => {
+        if (v === undefined) return dom.text(nid);
+        dom.setText(nid, String(v));
+        return doc;
+      },
+    };
+    defAll(doc);
+    return doc;
+  };
   return {
     jsoup: {
       Jsoup: {
-        parse: (html: unknown) => {
-          const nid = dom.parse(String(html ?? ''));
-          const doc: Record<string, unknown> = {
-            select: (sel: unknown) => makeElementList(dom, dom.select(nid, String(sel))),
-            // ★ Document extends Element ⇒ doc 上也有 selectFirst / getAllElements（次元小镇）
-            selectFirst: (sel: unknown) => firstElementOf(dom, dom.select(nid, String(sel))),
-            getAllElements: () => makeElementList(dom, dom.selectAll(nid)),
-            // ★ Document.body() / head()（jsoup Document 特有）
-            body: () => firstElementOf(dom, dom.select(nid, 'body')),
-            head: () => firstElementOf(dom, dom.select(nid, 'head')),
-            title: () => dom.select(nid, 'title')[0]?.text ?? '',
-            attr: (n: unknown, v?: unknown) => {
-              if (v === undefined) return dom.attr(nid, String(n));
-              dom.setAttr(nid, String(n), String(v));
-              return doc;
-            },
-            toString: () => dom.html(nid, 'outer'),
-            html: () => dom.html(nid, 'outer'),
-            text: () => dom.text(nid),
-          };
-          defAll(doc);
-          return doc;
+        parse: parseDoc,
+        /**
+         * `#528` `Jsoup.parseBodyFragment(html)`：jsoup 里是「按 body 片段解析」。本仓复用同一 `parse`
+         * （jsdom 会把片段补成完整文档，`.body().child(0)` 取到的正是片段首个元素，与上游结果一致）。
+         */
+        parseBodyFragment: parseDoc,
+        /** `#529` `Jsoup.connect(url)`（HTTP 客户端构建器；实现与设计见 `makeJsoupConnection` 头注） */
+        connect: makeJsoupConnection,
+      },
+      /** `#529` `org.jsoup.Connection.Method.*`（源里 `org.jsoup.Connection.Method.DELETE`） */
+      Connection: { Method: JSOUP_CONNECTION_METHOD },
+      /** `#528` `org.jsoup.select.Elements`：`new Elements()` 造空列表，逐条 `add(el)`（找书啦 ruleToc） */
+      select: {
+        Elements: function Elements() {
+          return makeElementList(dom, []);
+        },
+      },
+      /**
+       * `#522` `org.jsoup.parser.Parser.unescapeEntities(text, inAttribute)` —— 语料高频（7 处）：
+       * 存书啦 / 格格党网 等用它把 HTML 实体统一解码（注释原文：「实体统一交 jsoup Parser.unescapeEntities
+       * 解码（String.replace 只换首个的坑已避）」）。语义 = **commons-text `unescapeHtml4`**
+       * （253 命名实体 + 数字实体，与本仓 `getString` 收尾、Legado `StringEscapeUtils` 同一张表）。
+       * `inAttribute` 参数对齐上游签名但**不影响结果**（我们按整串解码，语料两种调用结果一致）。
+       */
+      parser: {
+        Parser: {
+          unescapeEntities: (text: unknown) => unescapeHtml4(String(text ?? '')),
         },
       },
     },
@@ -248,7 +447,8 @@ let syncBudgetUsed = 0;
 
 /** 同步 HTTP 请求（`syncFetch` 注入点的形状） */
 export interface SyncHttpRequest {
-  method: 'GET' | 'POST' | 'HEAD';
+  /** `#529`：jsoup `Connection.Method` 全集（传输层原样交 `fetch`，见 `syncHttp` 同处注释） */
+  method: 'GET' | 'POST' | 'HEAD' | 'DELETE' | 'PUT' | 'PATCH' | 'OPTIONS';
   url: string;
   body?: string;
   headers: Record<string, string>;
@@ -419,7 +619,11 @@ export function curlSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
  * application-id / 签名头）**完全没发出去** → 带签名校验的源（星空小说那类）必失败。
  */
 function syncHttp(
-  method: 'GET' | 'POST' | 'HEAD',
+  /**
+   * `#529`：放宽到 jsoup `Connection.Method` 的常用全集。传输层（`sync-fetch-worker`）本就把
+   * method 原样交给 `fetch(url, { method })` ⇒ `DELETE`/`PUT` 一直可用，此前只是**类型**收窄了。
+   */
+  method: 'GET' | 'POST' | 'HEAD' | 'DELETE' | 'PUT' | 'PATCH' | 'OPTIONS',
   url: string,
   body?: string,
   headers?: Record<string, unknown>,
@@ -677,6 +881,10 @@ export function makeStrResponse(
     url: asValue(url),
     body: asValue(body),
     code: () => code,
+    /** `#522`：worker 侧 `strResponse` 与 L1 `syncHttp` 返回值都有 `statusCode()`，本函数此前**缺**它 ⇒
+     *  `new Packages.io.legado.app.help.http.StrResponse(url,body,code)` 这条要跨两侧的路会 NOT_A_FUNCTION。
+     *  补上以对齐（同一份响应视图不该两处不同）。 */
+    statusCode: () => code,
     message: () => message,
     headers: () => headerView,
     isSuccessful: () => code >= 200 && code < 300,
@@ -2696,18 +2904,35 @@ async function hostRpc(
       kind?: string;
       name?: string;
       value?: string;
+      text?: string;
     };
     const t0 = Date.now();
     try {
       if (!dom) return [];
       const op = String(a.op ?? '');
       if (op === 'parse') return dom.parse(String(a.html ?? ''));
+      /**
+       * `#522` worker 侧 `org.jsoup.parser.Parser.unescapeEntities` 回宿主解码
+       * （worker 模板里没有 commons-text 实体表，且不该再写第二份 ⇒ 走这条 RPC）。
+       */
+      if (op === 'unescapeEntities') return unescapeHtml4(String(a.text ?? ''));
       if (op === 'select') {
         return a.nid == null
           ? jsoupSelect(String(a.html ?? ''), String(a.sel ?? ''))
           : dom.select(Number(a.nid), String(a.sel ?? ''));
       }
       if (op === 'selectAll') return dom.selectAll(Number(a.nid));
+      /** `#528` `Element.clone()` → **新元素描述符**（worker 侧 `mkList([d])[0]` 直接包成元素） */
+      if (op === 'clone') return dom.descById(dom.clone(Number(a.nid))) ?? null;
+      /** `#528` `Element.text(String)` 设值形态 */
+      if (op === 'setText') { dom.setText(Number(a.nid), String(a.text ?? '')); return ''; }
+      /** `#528` `Element.child(index)` → 描述符（越界 null） */
+      if (op === 'child') return dom.child(Number(a.nid), Number(a.idx)) ?? null;
+      /**
+       * `#523` **按 nid 取单个描述符**（worker 侧 `document.documentElement` / `getElementsByTagName`
+       * 需要「解析根自身」的描述符 —— `select` 是 jsoup 语义**不含自身**，取不到根）。
+       */
+      if (op === 'desc') return dom.descById(Number(a.nid)) ?? null;
       if (op === 'html') return dom.html(Number(a.nid), a.kind === 'inner' ? 'inner' : 'outer');
       if (op === 'text') return dom.text(Number(a.nid));
       if (op === 'ownText') return dom.ownText(Number(a.nid));
@@ -3150,27 +3375,40 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
    * 回归锁：`java-rule-bridge.test.ts` 的 `#108` 用例（断言**真的进了 worker**且结果正确）。
    */
   /**
-   * **脚本引用 `document`** ⇒ 必须留 L1（挂账 `#92`）。
+   * `#523` **`document` 的路由守卫**（替代原先的 `HOST_DOCUMENT_RE` 文本暴匹配）。
    *
-   * 为什么：`document` 只有宿主进程能给（当前内容的 jsdom Document，见 `AnalyzeRule.documentOf`）；
-   * worker 内既无 DOM 也无 jsdom，跨 postMessage 又传不了 Document ⇒ 落 worker 会退化成
-   * `document is not defined`。实测（🏷🎨腾讯漫画 正文）：站点把
-   * `eval("!!document.getElementsByTagName('html')")` 塞进 nonce 表达式，**15 次抓取里 3 次**会出现
-   * ⇒ 走 L1 的请求正常、走 worker 的必崩（症状是「非确定性失败」）。
+   * 原先只要脚本文本里出现 `document.` 就强留 L1 ⇒ **25 个源**（其中多数含 `java.ajax`）
+   * 继续在主线程 `execFileSync` 同步阻塞 —— `#497` 实证的 stall 家族。而语料里绝大多数
+   * `document` 其实写在 **webView/webJs 的 HTML 载荷字符串**里（那段代码在渲染页里跑，
+   * 我们这边的求值器根本不碰它）。
    *
-   * 注意它判的是**脚本文本**：腾讯漫画那句 `document.…` 是写在 `eval("…")` 的**字符串**里的，
-   * 文本正则照样能命中（这正是我们要的）。
-   * 代价可控：语料里出现 `document` 的脚本很少，且这些脚本本就不发 `java.ajax`（阻塞风险小）。
+   * 现在改为「**成员白名单**」（名单与 worker facade **同一张**，见 worker-pool 的
+   * `__yueduDocument` 头注）：
+   *   · 用到的 `document.<成员>` 全在名单内 ⇒ 放去 worker（worker 里那份 facade 语义对齐 jsdom）；
+   *   · 名单外成员（`createElement` / `addEventListener` / `execCommand` / `fonts` / `select`…）
+   *     或**裸 `document`**（可能被赋给别名后乱用）⇒ 仍留 L1（宁留也不静默半残）；
+   *   · 另需**内容是可下发的字符串**：worker 的 `document` 以宿主下发的 `String(content)` 为根
+   *     （`RULE_CONTENT_KEY`），元素 / JSON 内容没有这一份 ⇒ 留 L1（不给假文档 ⇒ nonce 不会算错）。
    */
-  const HOST_DOCUMENT_RE = /\bdocument\s*[.[(]/;
+  const DOCUMENT_WORKER_MEMBERS =
+    'documentElement|body|head|title|getElementsByTagName|getElementById|querySelector|querySelectorAll';
+  const DOCUMENT_WORKER_RE = new RegExp(`\\bdocument\\s*\\.\\s*(?:${DOCUMENT_WORKER_MEMBERS})\\b`, 'g');
+  const documentNeedsL1 = (code: string, hasContentString: boolean): boolean => {
+    if (!/\bdocument\b/.test(code)) return false;
+    if (!hasContentString) return true;
+    // 把**白名单内**的访问整体抹掉；剩下的任何 `document` 都意味着名单外用法 ⇒ 留 L1
+    return /\bdocument\b/.test(code.replace(DOCUMENT_WORKER_RE, ' '));
+  };
   return (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
     const src = bindings ?? {};
     // Java 类桥（JavaImporter / Packages.）：**lib + code 一起判** —— 四合一/聚合类源把
     // `JavaImporter`、`Packages.javax.crypto.*` 写在 jsLib，规则代码里只有 `qmXxx.call(this,…)`
     // （语料 11 源桥在 jsLib、7 源代码里零字面量）。只看 code 会判漏 → 落 worker → 类桩缺失 → 静默失败。
     if (needsJavaBridgeL1(lib + code)) return l1(code, bindings);
-    // 引用 `document`（宿主 DOM）—— 见 HOST_DOCUMENT_RE 注释
-    if (HOST_DOCUMENT_RE.test(lib + code)) return l1(code, bindings);
+    // 引用 `document` 且用到 worker facade 撑不起的成员（或内容不是可下发字符串）⇒ 留 L1。
+    // 见 `documentNeedsL1` 注释：改为**成员白名单**后，`document` 只写在 webView 载荷字符串里的源
+    // （以及只读白名单成员的源）可落 worker ⇒ 其 `java.ajax` 不再阻塞主线程。
+    if (documentNeedsL1(lib + code, typeof src[RULE_CONTENT_KEY] === 'string')) return l1(code, bindings);
     const hostDomBound = (['$', 'result', 'src'] as const).some((k) => {
       const v = src[k];
       return v != null && typeof v !== 'string';
@@ -3350,14 +3588,22 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
      * 纯计算脚本不给 → 仍受池默认值（10s）的硬超时保护，避免死循环脚本长期占用 worker。
      */
     const httpTimeoutMs = opts.syncTimeoutMs ?? SYNC_HTTP_TIMEOUT_DEFAULT_MS;
-    return pool.eval<string>({
-      code: inlineVarFnHoist(normalized),
-      bindings: workerBindings,
-      hoistFns: [...hoistFns],
-      hoistVars: [...hoistVars],
-      rpc,
-      ...(HTTP_API_RE.test(code) ? { timeoutMs: httpTimeoutMs + 5_000 } : {}),
-    });
+    /**
+     * `#531` 结果回流后**立刻重建 jsoup 元素**（见 `rehydrateWorkerJsoup` 头注）：
+     * worker 把 `mkList` 元素包装降级成描述符发回来（否则会退化成整表 join 成 1 个字符串），
+     * 宿主用**同一份** `jsoupDom` 按 nid 重建活元素 ⇒ 方法面与身份都在，
+     * 后续阶段（`setContent(els[i])` → chapterName/chapterUrl）才能正常求值。
+     */
+    return pool
+      .eval<unknown>({
+        code: inlineVarFnHoist(normalized),
+        bindings: workerBindings,
+        hoistFns: [...hoistFns],
+        hoistVars: [...hoistVars],
+        rpc,
+        ...(HTTP_API_RE.test(code) ? { timeoutMs: httpTimeoutMs + 5_000 } : {}),
+      })
+      .then((v) => rehydrateWorkerJsoup(v, jsoupDom));
   };
 }
 

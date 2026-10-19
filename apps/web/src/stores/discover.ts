@@ -152,6 +152,23 @@ function discoverCachePut(key: string, entry: DiscoverCacheEntry): void {
   }
   DISCOVER_CACHE.set(key, entry);
 }
+/**
+ * `#533` **作废某个源的全部发现页快照**。
+ *
+ * 用户实测：在规则工坊给源加了 `blacklist`（分类黑名单 blackId）并保存，回到影院发现页点
+ * 「↻ 刷新分类」——分类**毫无变化**，只是跳转选中第一个分类；**刷新整页**才生效。
+ *
+ * 根因不在服务端（整页刷新能生效 ⇒ 服务端已拿到新定义），而在本缓存的 key **不含源定义版本**：
+ * `刷新分类` 走的 `onSourceChange → load('home')` 与本页首次进入是同一条 key
+ * （`<源>|home|{}`）⇒ 命中 10 分钟 TTL 内的旧快照（含**改 blackId 之前**的 filters）
+ * ⇒ 直接回放，连一个请求都没发。整页刷新会清空这个模块级 Map，所以才"好了"。
+ */
+function discoverCacheClearSource(sourceId: string): void {
+  const prefix = sourceId + '|';
+  for (const k of [...DISCOVER_CACHE.keys()]) {
+    if (k.startsWith(prefix)) DISCOVER_CACHE.delete(k);
+  }
+}
 /** 缓存命中的写回（`active` 保持调用方现值——key 已含筛选组） */
 function applyCachedDiscover(b: DiscState, hit: DiscoverCacheEntry): void {
   b.items = hit.items.map((it) => ({ ...it }));
@@ -195,7 +212,7 @@ export const useDiscoverStore = defineStore('discover', () => {
     saveViewMode(mode);
   }
 
-  async function load(kind: string, action?: string, opts: { autoPickFirst?: boolean } = {}) {
+  async function load(kind: string, action?: string, opts: { autoPickFirst?: boolean; force?: boolean } = {}) {
     const b = bucket(kind);
     if (!b.sourceId) return;
     /**
@@ -226,6 +243,15 @@ export const useDiscoverStore = defineStore('discover', () => {
     b.ctrl = ctrl;
     const seq = ++b.seq;
     b.loading = true;
+    /**
+     * `#534` **本次 load 作废在途的右栏刷新** ⇒ 顺手把 `refreshing` 复位。
+     *
+     * 为什么必须在这里复位：`refreshContent` 的 finally 只在 `seq === b.seq` 时清 `refreshing`
+     * （否则旧响应会把新请求的转圈取消掉）。而 `load` 一旦自增 `seq`，那次刷新的 finally
+     * **永远不满足条件** ⇒ `refreshing` 卡在 true ⇒ 刷新按钮被 `:disabled` 永久禁用
+     * （用户症状：「刷新按钮一直处于『刷新中』」）。刷新态只可能由「当次」负责，作废它的 load 负责复位。
+     */
+    b.refreshing = false;
     b.err = '';
     let autoPicked = false;
     try {
@@ -233,7 +259,16 @@ export const useDiscoverStore = defineStore('discover', () => {
       const f = buildFilters(b, action);
       // `#505` 命中缓存 ⇒ 直接恢复快照（<200ms），不发请求；finally 会把 loading 复位
       const ck = discoverCacheKey(b.sourceId, act, f);
-      const cached = discoverCacheGet(ck);
+      /**
+       * `#533` **显式刷新（刷新分类 / 重算分类）必须真拉**。
+       *
+       * 这两个入口要的正是「源侧定义可能变了（用户在规则工坊改了 blackId 等）⇒ 重跑 exploreUrl」，
+       * 而命中 `#505` 缓存会直接回放**改动之前**的 filters ⇒ 分类纹丝不动。
+       * 非显式路径（首次进入 / 切源）仍吃缓存（那正是 `#505` 要的提速）。
+       * 注意要**先删**再读：只跳过读取的话，这条旧快照会一直躺在 Map 里（TTL 内还会被别的路径命中）。
+       */
+      if (opts.force) discoverCacheClearSource(b.sourceId);
+      const cached = opts.force ? null : discoverCacheGet(ck);
       if (cached) {
         applyCachedDiscover(b, cached);
         if (opts.autoPickFirst && act === 'home' && !b.active && cached.filters.length) {
@@ -456,7 +491,9 @@ export const useDiscoverStore = defineStore('discover', () => {
     b.startPage = null; // `#404` 切源先清启动页（有启动页的源由 pickSource 分支重设）
     b.err = '';
     b.inputs = {}; // 切源/刷新分类：交互输入态重置（Legado 按源独立存 infoMap）
-    void load(kind, undefined, { autoPickFirst: true });
+    // `#533`：同一个函数还兼任「↻ 刷新分类」按钮 ⇒ 必须 force（否则命中 `#505` 快照，
+    // 源侧刚改的 blackId / exploreUrl 不生效）。切源时 force 也无害：新源本就没有缓存。
+    void load(kind, undefined, { autoPickFirst: true, force: true });
   }
 
   /**
@@ -578,7 +615,8 @@ export const useDiscoverStore = defineStore('discover', () => {
     const b = bucket(kind);
     if (!b.sourceId) return;
     b.active = null; // 置空 → load 走 home 语义（重跑 exploreUrl），而不是 category
-    await load(kind);
+    // `#533`：CatToolbar「↻ 重算分类」与左栏「↻ 刷新分类」是同一条诉求（源定义可能已变）⇒ 同样 force
+    await load(kind, undefined, { force: true });
   }
 
   /** 首次进入某发现页：按 kind 选默认源（仅「具备发现能力 + 未禁用发现」的源）并加载 */

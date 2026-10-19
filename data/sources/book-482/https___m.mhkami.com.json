@@ -17,7 +17,7 @@
   "kind": "#detail > div > div.book-name > div > ul.types > li:nth-child(3) > a@text&&\n#detail > div > div.book-name > div > ul.types > li:nth-child(4) > a@text"
  },
  "ruleContent": {
-  "content": "#imgsec@all"
+  "content": "<js>\nlet origin = String(baseUrl).replace(/^(https?:\\/\\/[^\\/]+).*$/, '$1');\nlet id = java.getString('.reader-pic-slot@data-chapter-id') + '';\nlet aid = java.getString('.reader-pic-slot@data-aid') + '';\nlet out = [];\nif (id) {\n  let off = 0;\n  for (let i = 0; i < 80; i++) {\n    let r = java.post(origin + '/api/comic/read/pics', 'id=' + id + '&aid=' + aid + '&offset=' + off + '&limit=10', { 'X-Requested-With': 'XMLHttpRequest' });\n    let j = JSON.parse(String(r));\n    if (!j || j.code !== 1 || !j.data || !j.data.pic || !j.data.pic.length) break;\n    j.data.pic.forEach(function (p) { out.push(p.pic); });\n    off += j.data.pic.length;\n    if (off >= j.data.total) break;\n  }\n}\nresult = out.length ? out.map(function (u) { return '<img src=\"' + u + '\">'; }).join('\\n') : java.getString('#imgsec@all');\nresult;\n</js>"
  },
  "ruleExplore": {},
  "ruleSearch": {

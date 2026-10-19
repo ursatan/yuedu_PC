@@ -170,4 +170,42 @@ export class JsoupDom {
       (n as unknown as { remove?: () => void }).remove?.();
     }
   }
+
+  /**
+   * `#528` `Element.clone()`：**深拷贝**，返回**新身份**（脱离原树）。
+   *
+   * jsoup 语义：`clone()` 得到一份独立副本（不插入任何父节点）。源里常见
+   * 「克隆一份 → 在副本上删掉某些子节点 → 读 text」的净化套路（找书啦 ruleToc 用它去掉徽标）。
+   */
+  clone(id: number): number {
+    const n = this.node(id);
+    if (!n) return 0;
+    const c = (n as unknown as { cloneNode: (deep: boolean) => Element }).cloneNode(true);
+    return this.keep(c);
+  }
+
+  /**
+   * `#528` `Element.text(String)` 的**设值形态**（此前只有 getter ⇒ 静默失效）。
+   * jsoup 会清空子节点再放入一个文本节点；用 `textContent =` 等价（纯文本场景逐字一致）。
+   */
+  setText(id: number, text: string): void {
+    const n = this.node(id);
+    if (!n) return;
+    n.textContent = String(text ?? '');
+  }
+
+  /** `#528` `Element.child(index)`：第 index 个**子元素**（跳过文本节点）；越界返回 null */
+  child(id: number, index: number): JsoupDesc | null {
+    const n = this.node(id);
+    if (!n) return null;
+    const kids = Array.from((n as unknown as { children?: ArrayLike<Element> }).children ?? []);
+    const k = kids[Number(index)];
+    return k ? this.descOf(k) : null;
+  }
+
+  /** `#528` 按 nid 取描述符（`Element.clone()` 造出的新元素要能立刻包装成可链式对象） */
+  descById(id: number): JsoupDesc | undefined {
+    const n = this.node(id);
+    return n ? this.descOf(n) : undefined;
+  }
 }

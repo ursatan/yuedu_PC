@@ -60,6 +60,57 @@ Legado `build.gradle` pin **jsoup 1.16.2**（注释：不要升级，有破坏�
 | `BookSource.variableComment` | ✅ 前端消费 | 源变量提示文案：`apps/web/src/WorkshopEditor.vue` |
 | `RssSource.*`（45 字段） | ✅ 全覆盖 | `#314`（登录族）/ `#318`（singleUrl）后无缺口 |
 
+## 3b. `java.*` API 登记表（`#530`；核对器豁免名单）
+
+> 清单来源 = IMA 开源阅读助手 `方法-JS扩展类.md` / `方法-加密解密.md` / `方法-登录检查JS.md`（100 项）。
+> 已实现 55 项（见 `js.ts` / `worker-pool.ts`），以下 45 项逐条登记处置与理由。
+
+### 已废弃对称加密（16 项）—— 上游 deprecated，推荐 `createSymmetricCrypto`
+
+| API | 处置 | 理由 |
+|---|---|---|
+| `aesDecodeToByteArray`/`aesDecodeToString`/`aesBase64DecodeToByteArray`/`aesBase64DecodeToString`/`aesEncodeToByteArray`/`aesEncodeToString`/`aesEncodeToBase64ByteArray`/`aesEncodeToBase64String`/`desDecodeToString`/`desBase64DecodeToString`/`desEncodeToString`/`desEncodeToBase64String`/`tripleDESDecodeStr`/`tripleDESDecodeArgsBase64Str`/`tripleDESEncodeBase64Str`/`tripleDESEncodeArgsBase64Str` | ⏸ 暂不实现 | 上游 deprecated（`JsEncodeUtils.kt` 注释建议用 `createSymmetricCrypto`）；后者已实现且语料覆盖全 |
+
+### 文件操作（10 项）—— 服务端无本地文件系统
+
+| API | 处置 | 理由 |
+|---|---|---|
+| `downloadFile`/`getFile`/`readFile`/`unzipFile`/`un7zFile`/`unrarFile`/`unArchiveFile`/`getTxtInFolder` | ❌ 不实现 | 本地文件路径/解压/遍历；服务端不适用 |
+| `getZipStringContent`/`getZipByteArrayContent` | ⏸ 暂缓 | 出版书 zip/epub 内文提取（`#532` 关联）；需先实现「hex→zip→entry」管道；语料 0 源触发 |
+| `getRarStringContent`/`get7zStringContent`/`getRarByteArrayContent`/`get7zByteArrayContent` | ❌ 不实现 | rar/7z 无纯 JS 库可安全集成；上游也仅 Android 原生支持 |
+
+### WebView 专属（1 项）
+
+| API | 处置 | 理由 |
+|---|---|---|
+| `webViewGetOverrideUrl` | ❌ 不实现 | Android WebView `shouldOverrideUrlLoading` 拦截；服务端无 WebView |
+
+### 字体/编码/非对称加密（6 项）—— 语料 0 覆盖
+
+| API | 处置 | 理由 |
+|---|---|---|
+| `queryBase64TTF`/`queryTTF`/`replaceFont` | ⏸ 暂缓 | 字体反爬；语料 486 源 **0 覆盖**；出现时再实现 |
+| `utf8ToGbk` | ⏸ 暂缓 | UTF-8→GBK 转码；Node 无 GBK 编码器，需 `iconv-lite` 依赖；语料 0 源触发 |
+| `createAsymmetricCrypto`/`createSign` | ⏸ 暂缓 | RSA/ECC 非对称加密与签名；语料 0 源触发；出现时可用 Node `crypto` 实现 |
+
+### 订阅源异步（4 项）—— AnalyzeUrl 内部方法
+
+| API | 处置 | 理由 |
+|---|---|---|
+| `getStrResponseAwait`/`getResponseAwait`/`getByteArrayAwait`/`getInputStreamAwait` | N/A | 上游 `AnalyzeUrl` 内部请求方法（非 `java.*` 桥）；本仓 RSS 引擎已有等价实现 |
+
+### 内部/平台专属（5 项）
+
+| API | 处置 | 理由 |
+|---|---|---|
+| `getSource`/`toURL`/`logType`/`searchBook`/`openUrl` | N/A | 上游内部对象/平台专属；本仓等价物已存在或由前端交互层处理 |
+
+### HTML 格式化（1 项）
+
+| API | 处置 | 理由 |
+|---|---|---|
+| `htmlFormat` | ⏸ 暂缓 | 上游清理 HTML 保留图片；语料 0 源触发；出现时可用 jsdom 实现 |
+
 ## 4. 维护规矩
 
 1. **动引擎/契约 ⇒ 先跑核对器**；出现新缺口 ⇒ 要么实现、要么在本表登记（带理由与编号）。

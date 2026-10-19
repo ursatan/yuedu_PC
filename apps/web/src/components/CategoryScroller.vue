@@ -303,13 +303,19 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
     </button>
 
     <transition name="fade">
-      <ul v-if="popVisible" class="cs-popup" @mouseleave="popVisible = false">
+      <!-- ⚠️ `#535` **不要挂 `@mouseleave` 关闭**。
+           用户实测：「下拉里的筛选框输入中文，下拉界面会失焦收回」。
+           根因是 IME 候选窗（Windows 拼音等）是**独立的顶层窗口**：它一出现，指针就被系统判为
+           离开了本元素 ⇒ 浏览器补发 `mouseleave` ⇒ 输入到一半弹层自己收回。
+           本项目浮层约定是「只由关闭按钮 / ESC 关闭，点浮层外不关」（见 handover 约定），
+           所以这里直接去掉 hover 关闭，并在输入框上补 ESC（`@keydown.esc`）。 -->
+      <ul v-if="popVisible" class="cs-popup">
         <li class="pop-head">
           <div><b>{{ popTitle ? popTitle + ' · ' : '' }}{{ categories.length }} 项</b></div>
           <span class="pop-close" @click="popVisible = false">×</span>
         </li>
         <li v-if="searchable" class="pop-search">
-          <input v-model="search" placeholder="筛选…" />
+          <input v-model="search" placeholder="筛选…" @keydown.esc="popVisible = false" />
         </li>
         <li class="pop-list-wrap">
           <div class="pop-list">

@@ -920,6 +920,30 @@ export const WORKER_PACKAGES_PREFIXES: readonly string[] = [
   'cn.hutool.crypto.digest',
   'cn.hutool.crypto',
   'javax.crypto.Mac', // +1 源（HMAC）
+  /* `#522` **org.jsoup**（语料 10 源）：worker 侧早有 `__ORG_NS` / `__yueduJsoup`（与 L1 同一份 Jsoup
+     语义，DOM 经 `rpc('dom')` 回宿主），此前**前缀表缺这几条** ⇒ 源白锁 L1（主线程同步）。
+     只放行**已实现/已对齐**的路径：`Jsoup.parse` · `Jsoup` · `nodes.Document` · `nodes.Element` ·
+     `parser.Parser`（`unescapeEntities` 经 `rpc('dom','unescapeEntities')` 回宿主用 commons-text 表解码）。
+     ⚠️ **`Jsoup.connect` 刻意不放**（HTTP 客户端语义，两侧都未实现）—— 相关源继续留 L1（保守：宁留也不静默半残）。
+     ⚠️ 已核语料：无 `Packages.org.jsoup.Jsoup.connect` / `.parseBodyFragment` 写法 ⇒ 放行裸 `org.jsoup.Jsoup`
+     不会把 connect 源误送进 worker。 */
+  'org.jsoup.Jsoup.parse',
+  'org.jsoup.Jsoup',
+  'org.jsoup.nodes.Document',
+  'org.jsoup.nodes.Element',
+  'org.jsoup.parser.Parser',
+  /* `#528` `org.jsoup.select.Elements`（找书啦·求书互助）：两侧均已实现
+     （`new Elements()` + `add(el)`；`Element.clone()`/`text(写)`/`child(i)`/`Jsoup.parseBodyFragment` 同批补齐）。 */
+  'org.jsoup.select.Elements',
+  /* `#529` `org.jsoup.Connection.Method.*`（Aff：`connect(...).method(Connection.Method.DELETE)`）。
+     `Jsoup.connect` 本身已被 `org.jsoup.Jsoup` 前缀覆盖；两侧实现见 `makeJsoupConnection` / `makeWorkerJsoupConnection`。 */
+  'org.jsoup.Connection',
+  /* `#522` **io.legado.app.help.http.StrResponse**（语料 4 源：爱丽丝书屋×3 / 点众阅读 / 聚合书库）：
+     worker 侧已补 ctor（复用本文件的 `strResponse`，与 `java.ajax` 同一条 HTTP 语义），
+     与宿主 `StrResponseCtor` 同面。⚠️ **只放行 StrResponse**：`…http.CookieStore.setCookie`
+     等其它子路径仍未实现 ⇒ 前缀不覆盖它们，用它们的源继续留 L1。 */
+  'io.legado.app.help.http.StrResponse',
+  'io.legado.app.help.http.StrResponseKt',
 ];
 
 

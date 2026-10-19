@@ -439,8 +439,27 @@ function attachJsoupMethods<T extends Record<string, unknown>>(
   };
   // jsoup 专有伪类（:eq/:gt/:lt/:contains/:matches）由兼容层接管（nwsapi 对 :contains 恒不匹配）
   const q = (sel: unknown): Element[] => selectJsoupFrom(els(), String(sel));
-  def('attr', (n: unknown) => els()[0]?.getAttribute(String(n)) ?? '');
-  def('text', () => els().map((e) => (e.textContent ?? '').trim()).join('\n'));
+  /**
+   * `#531` **`attr` / `text` 的写形态**（jsoup `Element.attr(k,v)` / `Element.text(String)`）。
+   *
+   * 为什么必须补：这里是「`result` / `$` 字符串包装 + 桥接出的 jsdom 节点」这一面，
+   * 此前只实现了**读**形态 ⇒ 源脚本的写操作被**静默丢弃**。实测（找书啦·求书互助 `ruleToc`）：
+   * 阶段一 `r.attr('data-rid', …) / r.attr('data-no', …)` 全被丢掉，阶段二 `chapterUrl`
+   * 的 `result.attr('data-rid')` 恒为空 ⇒ 章节目录每个 URL 都退化成 `…#reply-`。
+   * 与 `#528` 给 `JsoupDom` 侧补的写形态是同一个 API 面（本文件是**第三处**实现，故必须同补）。
+   */
+  def('attr', (n: unknown, v?: unknown) => {
+    if (v === undefined) return els()[0]?.getAttribute(String(n)) ?? '';
+    markDomTouched(); // 改了 DOM ⇒ 本请求内停用共享（与 removeAttr/addClass 同一条纪律）
+    for (const e of els()) e.setAttribute(String(n), String(v));
+    return target;
+  });
+  def('text', (v?: unknown) => {
+    if (v === undefined) return els().map((e) => (e.textContent ?? '').trim()).join('\n');
+    markDomTouched();
+    for (const e of els()) e.textContent = String(v);
+    return target;
+  });
   def('eachText', () => els().map((e) => (e.textContent ?? '').trim()));
   def('html', () => els()[0]?.innerHTML ?? '');
   def('outerHtml', () => els()[0]?.outerHTML ?? '');
@@ -449,6 +468,27 @@ function attachJsoupMethods<T extends Record<string, unknown>>(
   def('selectFirst', (sel: unknown) => bridgeDom(q(sel)[0]));
   def('get', (i: unknown) => bridgeDom(els()[Number(i)]));
   def('eq', (i: unknown) => bridgeDom(els()[Number(i)]));
+  /**
+   * `#531` jsoup `Element.clone()` / `child(index)` —— 与 `#528` 在 `JsoupDom` 侧补的两条**同名同义**。
+   *
+   * `clone()`：深拷贝出**独立元素**（不插回父树）—— 找书啦 `ruleToc` 的净化套路就是
+   * 「`h1.clone()` → 在**副本**上删徽标 → 读副本文本」（不能删原节点）。
+   * `child(i)`：第 `i` 个**子元素**（越界 null）—— `Jsoup.parseBodyFragment(...).body().child(0)`。
+   *
+   * 为什么这条必须补：本面此前没有这两条 ⇒ 找书啦整条目录规则在 L1 直接抛
+   * `h1.clone is not a function`（目录 0 章）。worker 路径同面见 worker-pool.ts 的 `mkList`。
+   */
+  def('clone', () => {
+    const e0 = els()[0];
+    return e0 ? bridgeDom(e0.cloneNode(true)) : null;
+  });
+  def('child', (i: unknown) => {
+    const e0 = els()[0];
+    if (!e0) return null;
+    // ⚠️ `children` 是**子元素**集合（不含文本节点），越界返回 null（jsoup 语义）
+    const c = (e0.children as HTMLCollection | undefined)?.[Number(i)] ?? null;
+    return c ? bridgeDom(c) : null;
+  });
   def('size', () => els().length);
   def('isEmpty', () => els().length === 0);
   def('parents', () => bridgeDom(els().map((e) => e.parentElement).filter((e): e is HTMLElement => !!e)));
