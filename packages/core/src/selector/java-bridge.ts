@@ -901,10 +901,16 @@ export const WORKER_PACKAGES_PREFIXES: readonly string[] = [
   'javax.crypto.spec.SecretKeySpec',
   'javax.crypto.spec.GCMParameterSpec', // +2 源（AEAD）
   'javax.crypto.spec.IvParameterSpec',
+  // #526 包级条目：`with(JavaImporter)` 里常写「包名」而非类名（七猫/茄子/星空都用
+  // `importPackage(Packages.javax.crypto.spec)`），类级前缀匹配不上 ⇒ 会白锁 L1。
+  'javax.crypto.spec',
+  'javax.crypto',
   'javax.net.ssl.SSLSocketFactory', // +4 源
   'android.util.Base64',
   'android.net.Uri',
   'android.text.TextUtils',
+  // #526 worker 侧 android.graphics 已由 rpc('bitmap') 回宿主实现（与 L1 同一份像素代码）
+  'android.graphics',
   // ⚠️ 两种拼写都真实存在：io.legado（官方，1 源）+ io.legato（社区常见拼错，5 源）⇒ 两条都挂
   'io.legado.kazusa.utils.TimeoutCancellationException',
   'io.legato.kazusa.utils.TimeoutCancellationException',
@@ -929,8 +935,182 @@ function packagesPaths(libPlusCode: string): string[] {
   return out;
 }
 
+/**
+ * `#526` **硬桥开关**（回退用）：`YUEDU_WORKER_HARDBRIDGE=0` ⇒ 退回「JavaImporter / Bitmap 一律 L1」。
+ * 口径同 `#509` 的 `YUEDU_JS_LIBSCOPE`：架构级改动必须带一键回退，且默认值是**新行为**。
+ */
+function workerHardBridgeOff(): boolean {
+  return String(process.env.YUEDU_WORKER_HARDBRIDGE ?? '1') === '0';
+}
+
+/**
+ * `#526` **`with (JavaImporter)` 作用域可安全放行的命名空间**。
+ *
+ * 判据仍是老规矩「worker 覆盖 L1 的全部成员且语义相同」，只是一个能静态判定的近似：
+ * `importPackage` 之后裸类名走 with 作用域，静态看不到用了哪个类 ⇒ 只能按**命名空间**兜。
+ * 因此名单刻意只收「worker 侧是完整实现、缺成员概率极低」的包：
+ *
+ * | 命名空间 | worker 侧实现 |
+ * |---|---|
+ * | `java.lang` | String / Integer / Long / StringBuilder / System / Thread（#508 已与宿主逐项对齐） |
+ * | `java.util` | Base64 / Arrays / ArrayList / HashMap / List / Map / UUID / zip（**不全**，故配下方 deny 名单） |
+ * | `java.io` | ByteArrayOutputStream / ByteArrayInputStream / BufferedReader / InputStreamReader |
+ * | `java.security` | MessageDigest / SecureRandom |
+ * | `javax.crypto`(+`.spec`) | Cipher（AES/DES/ChaCha）+ SecretKeySpec / IvParameterSpec / GCMParameterSpec |
+ * | `android.util` / `android.text` | Base64 / TextUtils |
+ * | `android.graphics` | #526 起由 rpc('bitmap') 回宿主，与 L1 同一份实现 |
+ * | `cn.hutool.*` | digest.DigestUtil / codec.Base64 / util.{CharsetUtil,HexUtil,StrUtil} |
+ *
+ * **刻意不收**：`java.util.concurrent` / `java.security.spec` / `java.security.interfaces` /
+ * `java.net`（成员集不全）/ `okhttp3`（整层 HTTP 客户端语义，挂账待排）。
+ * 语料实测：海棠搜书（concurrent）、西瓜小说（security.spec）、乐读（security.interfaces）、
+ * 阅文/木里（okhttp3）因此**继续留 L1** —— 这不是漏做，是「宁留 L1 也不静默半残」。
+ */
+const WORKER_WITH_SAFE_NS: readonly string[] = [
+  'java.lang',
+  'java.util',
+  'java.io',
+  'java.security',
+  'javax.crypto',
+  'javax.crypto.spec',
+  'android.util',
+  'android.text',
+  'android.graphics',
+  'cn.hutool.core.codec',
+  'cn.hutool.core.util',
+  'cn.hutool.crypto',
+];
+
+/**
+ * `#526` **显式黑名单**：安全名单是**前缀**匹配（`java.util` 会顺带放行 `java.util.zip` 这类
+ * 真子包），但下面这些是**独立的 Java 包**、worker 里没有实现 ⇒ 必须先一步否掉，
+ * 否则 `java.util.concurrent` 会被 `java.util` 顺带放行（源从「L1 能跑」变成 worker 里报错）。
+ */
+const WORKER_WITH_UNSAFE_NS: readonly string[] = [
+  'java.util.concurrent',
+  'java.util.concurrent.atomic',
+  'java.util.concurrent.locks',
+  'java.util.stream',
+  'java.security.spec',
+  'java.security.interfaces',
+  'java.security.cert',
+  'javax.crypto.interfaces',
+  'okhttp3',
+  'okio',
+];
+
+/**
+ * `#526` 抽出 `with (importer) { … }` 的**花括号正文**（可能多段）。
+ *
+ * 为什么必须限定作用域：反向安全网（下面的 deny 名单）若在**整段脚本**上跑会被
+ * `new Date()` / `Math.random()` 这类**纯 JS 写法**误伤（七猫 3.9.61 的 jsLib 里就有
+ * `new Date().getTime()`）⇒ 源被一条不成立理由锁在 L1（正是 `#158` 修过的那类问题）。
+ * 只有落在 with 正文里的裸名才可能被 with 作用域解析成 Java 类。
+ */
+function withBodies(src: string): string {
+  // 跳过字符串字面量再找 "with (" —— 免得把正则/字符串里的 with 当真
+  const lines: string[] = [];
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const q = ch;
+      i += 1;
+      while (i < src.length && src[i] !== q) i += src[i] === '\\' ? 2 : 1;
+      i += 1;
+      continue;
+    }
+    if (src.startsWith('with', i) && /^with\s*\(/.test(src.slice(i))) {
+      const open = src.indexOf('(', i);
+      let depth = 0;
+      let bodyStart = -1;
+      for (let j = open; j < src.length; j += 1) {
+        const c = src[j]!;
+        if (c === '(') depth += 1;
+        else if (c === ')') {
+          depth -= 1;
+          if (depth === 0) {
+            const k = src.indexOf('{', j);
+            if (k > 0) bodyStart = k;
+            break;
+          }
+        }
+      }
+      if (bodyStart > 0) {
+        let d = 0;
+        let end = -1;
+        for (let j = bodyStart; j < src.length; j += 1) {
+          const c = src[j]!;
+          if (c === '{') d += 1;
+          else if (c === '}') {
+            d -= 1;
+            if (d === 0) {
+              end = j;
+              break;
+            }
+          }
+        }
+        if (end > 0) lines.push(src.slice(bodyStart, end + 1));
+        i = end > 0 ? end + 1 : open + 1;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return lines.join('\n');
+}
+
+/**
+ * `#526` **反向安全网**：`java.util` 在 worker 里只有子集，脚本若在 with 正文里用到这些类名就必须留 L1。
+ * 命中即留 —— 宁可牺牲一点性能，也不让源从「L1 能跑」变成 worker 里 `Collections is not defined`。
+ */
+const WORKER_WITH_DENY_RE =
+  /\b(?:Collections|Iterator|ListIterator|HashSet|TreeSet|LinkedHashSet|LinkedList|TreeMap|Hashtable|Vector|Stack|Date|Calendar|Random|Scanner|Properties|Enumeration|Comparator|Collectors|StringTokenizer)\b/;
+
+/**
+ * `#526` 从脚本里提取 `JavaImporter` 的导入命名空间。
+ *
+ * 三种写法都认：`new JavaImporter(Packages.a, …)`、`ji.importPackage(Packages.a, …)`、
+ * `importClass(Packages.a.B)`。返回 `null` = **没找到可判定的导入**（动态拼接 / 空导入）⇒ 调用方留 L1。
+ */
+function importerNamespaces(src: string): string[] | null {
+  const re = /\b(?:JavaImporter|importPackage|importClass)\s*\(([^)]*)\)/g;
+  const out = new Set<string>();
+  let m: RegExpExecArray | null;
+  let seen = false;
+  while ((m = re.exec(src)) !== null) {
+    seen = true;
+    const inner = m[1] ?? '';
+    const pkgRe = /\bPackages\s*\.\s*([\w$]+(?:\s*\.\s*[\w$]+)*)/g;
+    let p: RegExpExecArray | null;
+    while ((p = pkgRe.exec(inner)) !== null) out.add((p[1] ?? '').replace(/\s+/g, ''));
+  }
+  if (!seen || out.size === 0) return null;
+  return [...out];
+}
+
 export function needsJavaBridgeL1(libPlusCode: string): boolean {
-  if (/\bJavaImporter\b|\bBitmapFactory\b|\bCanvas\b|\bBitmap\b/.test(libPlusCode)) return true;
+  const hardBridgeOff = workerHardBridgeOff();
+  /**
+   * `#526` 硬桥（JavaImporter / Bitmap / Canvas）**不再无条件留 L1**：
+   *  · `JavaImporter`：worker 侧已实现 ctor + with 作用域（worker-pool 的 __yueduJavaImporterCtor），
+   *    这里只按 importPackage 的命名空间逐个判「worker 有没有全套实现」；
+   *  · `Bitmap/Canvas`：worker 侧走 rpc('bitmap') 回宿主，与 L1 **同一份像素实现**
+   *    （android-graphics.ts）⇒ 语义零差异。
+   * 判不准（动态导入 / 空导入 / 命中 deny 名单）仍然留 L1。
+   */
+  if (/\bJavaImporter\b/.test(libPlusCode)) {
+    if (hardBridgeOff) return true;
+    const nss = importerNamespaces(libPlusCode);
+    if (!nss) return true;
+    const unsafe = nss.some((ns) => WORKER_WITH_UNSAFE_NS.some((bad) => ns === bad || ns.startsWith(bad + '.')));
+    if (unsafe) return true;
+    const allSafe = nss.every((ns) => WORKER_WITH_SAFE_NS.some((safe) => ns === safe || ns.startsWith(safe + '.')));
+    if (!allSafe) return true;
+    // 只在 with 正文里判 deny（整段脚本上的 new Date() 是纯 JS，会误伤）
+    if (WORKER_WITH_DENY_RE.test(withBodies(libPlusCode))) return true;
+  }
+  if (/\bBitmapFactory\b|\bCanvas\b|\bBitmap\b/.test(libPlusCode) && hardBridgeOff) return true;
   /**
    * `#500` **纯 `Packages.` 且路径全部命中 worker 前缀表 ⇒ 放去 worker**。
    * 这类源此前全被强留主线程 L1（37 源 = 15%），而 L1 的 `execFileSync(curl)` /

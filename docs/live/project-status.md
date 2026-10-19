@@ -34,13 +34,13 @@
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
 | **10-17 第八十三批**（`#495`/`#496`） | 反爬触发来源留痕（`lastClientOf` + antibot 来源日志，ref=页面 URL；修正 ShelfUpdater 误判）· 后台任务撞 WAF 不弹有头（`external.background`，ShelfUpdater 标记；待真机确证） | 2a94b81 / ce68233 |
+| **10-19 第八十六批**（`#526`） | **P0-1b 硬桥 + P1-1b 指纹第二层**：worker 侧 `JavaImporter` + `Bitmap/Canvas`（句柄＋`rpc('bitmap')` 回宿主同一份实现）⇒ 放行 4 源（茄子/七猫3.9.61/星空/禁漫天堂），`YUEDU_WORKER_HARDBRIDGE=0` 回退；注入式补 `plugins/mimeTypes/languages/chrome`（只补缺失，`YUEDU_STEALTH=0` 关）⇒ `languages` 1→4。core 741 测试全绿 | — |
 | **10-18 第八十五批**（迁移 · 交接 · `#498`） | `memory/`+`skills/` 迁仓库根作**公共目录** · `docs/live/handover/README.md` 统一交接入口 + Trae 归档 · [`roadmap-2026-10-18.md`](../ref/roadmap-2026-10-18.md)（P0 治卡顿待拍板） | 见 git log |
 | **10-18 第八十四批**（`#497`） | **方向评估**：stall 实证归因（272 次/4 天全为主线程同步停摆 · category 74% · L1 强留源 15% ⇒ 主因 = L1 `execFileSync(curl)`/`spawnSync` 家族；legado 对照 `Dispatchers.IO`）⇒ **不重写**，P0~P4 待拍板（L1 worker 化/拓扑/AI 源医生/定制层）；backlog 补账 #492~#497 | — |
-| **10-17 第七十六批**（`#483`+`#480-b`） | **`#483` 反爬重放「一次清关、后续静默」**：13txt.net 四处静默缺陷（cookie 恢复早于源注册 · store 抓快照 · 收尾关掉最后一个标签页 ⇒ Chromium 退出 = 反复弹窗真因 · 每 URL 走 6.5s 等待）⇒ 第二次起 **13.4s → 1.2~2.4s / 60 卡 / 不弹窗**。**`#480-b` 真批量 IPC**：池 4→16 无效（卡消息条数）⇒ 合批 32/批；未达 <2s ⇒ `#484`/`#487` | 1455857 |
+| **10-17 第七十六批**（`#483`+`#480-b`） | **`#483` 反爬重放「一次清关、后续静默」**：13txt.net 四处静默缺陷（cookie 恢复早于源注册 · store 抓快照 · 收尾关掉最后一个标签页 ⇒ Chromium 退出 = 反复弹窗真因 · 每 URL 走 6.5s 等待）⇒ 第二次起 **13.4s → 1.2~2.4s / 60 卡 / 不弹窗** | 1455857 |
 | **10-17 第八十一~八十二批**（`#489` · `#490`） | 验证窗用完即消失（兜底不 activate + `minimizeWindow`）· 目录未缓存云朵 · 非书架 3 章缓存 · 反爬浏览器 3min 长 TTL 回收 + antibot 续期 · 退出未进书架的书弹「是否加入书架」 | 20d02c1 / 见 git log |
 | **10-17 第七十七~八十批**（`#482`+`#480-c` · `#484`+`#487` · `#478`+`#485` · `#488`） | 内嵌验证窗（screencast 帧 SSE + `Input.*` 回灌 + 判清关 + harvest）· 抽查回归**无回归** · 命名空间外提省 0.17ms/eval（真大头 IPC 挂 `#487`）· 每源关键词复核（只解释 2%）· 文档体积回落（check:docs 全绿）· 真机缺陷修复（offscreen/pinned/bringToFront/ready 门） | 545cd61 / 80f9aa7 / 27bcb91 / 977a1ae |
 | **10-17 第七十九批**（`#478` 复核 + `#485` + `#486②`） | **`#478` 每源校验关键词复核**：199 个 search 失败源重跑 ⇒ 转好 42，但仅 4 个归因「关键词不适用」、36 个是站点侧恢复 ⇒ 分布：站点侧 59% · 能力缺失 16% · 关键词 2%。**`#485` 文档体积回落**：backlog 8702→<5000 · project-status 6014→<5000 · check:docs 超标 0。**`#486②` 桌面端判据已定**：桌面走内嵌 view、Web 走 screencast 浮层，共用 cookie 回传端点 | — |
-| **10-17 第七十七批**（`#482`+`#480-c`） | **`#482` 内嵌验证窗**（过 CF 不弹独立 Chrome）：`verification.ts`（screencast 帧走 SSE + `Input.*` 回灌 + 判清关 + harvest）+ 前端浮层/按源去重 + `/api/run` 带 `needVerification` ⇒ 自动重跑；★★ 不弹窗靠**启动参数** `--window-position`（CDP 常拿不到 `windowId`）。**`#480-c`**：100 源抽查 toc/detail 100% · search 88% 无下降；diff 8 处 ⇒ 关批量对照逐字相同 ⇒ 全归站点侧 | 545cd61 |
 | **10-15 第七十二批**（`#467` + `#463①`） | 源 header 求值抽 core 唯一实现 `net/source-headers.ts` ⇒ 明细见 done-index | — |
 | **10-14/15 第六十六~七十批**（`#459`~`#464`） | RSS `@js:` 源 header 求值 · 常驻会话渲染 tab 隔离 · 规则桥预置内容 ⇒ 明细见 done-index | — |
 | **10-14 第六十三~六十五批**（`#453`~`#458`，`D13` = A+B） | **真浏览器常驻会话**：登录窗与内容页渲染共用同一只 Chromium/同一份 cookie；渲染走独立 tab + 调用方预算 8s ⇒ 明细见 done-index | — |

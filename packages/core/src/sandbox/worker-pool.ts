@@ -238,11 +238,37 @@ const __PACKAGES_NS = (function () {
      原则：宿主 L1 已实现的（String/MessageDigest/UUID）严格对齐宿主语义；
      宿主也没有的（io/zip/BigInteger/charset/SecureRandom）按 Java 语义实现 ——
      那些路径在 L1 下本来就是 nest() 空串兜底，补上属纯增强、不破坏兼容。 */
-  var JStringImpl = function (a, b) {
-    if (a instanceof Uint8Array || Buffer.isBuffer(a) || a instanceof ArrayBuffer) { this.text = Buffer.from(a).toString('utf8'); }
+  /* #526：字节 → 文本（charset 感知，与宿主 bytesToText 同语义 —— 未知 charset 退 UTF-8，不抛） */
+  function __yueduBytesText(a, cs) {
+    try {
+      var name = cs == null ? 'utf-8' : String(cs);
+      if (/^iso-?8859-1$/i.test(name)) name = 'latin1';
+      return Buffer.from(a).toString(name);
+    } catch (e) { return Buffer.from(a).toString('utf8'); }
+  }
+  /* #526 java.lang.String 必须「new / 无 new 均可调」—— 对齐宿主 makeJString。
+     为什么：with(new JavaImporter()) 把 String 复制进 with 作用域后，脚本里的 String(x)
+     解析成 java.lang.String(x)（Java 语义，返回对象）。旧实现是普通构造器：无 new 调用时
+     赋值落到 globalThis（sloppy）或直接抛 TypeError ⇒ 七猫 3.9.61 正文
+     String(chipher.doFinal(...)) 拿到 undefined ⇒ 整章空。
+     （本段在 String.raw 模板内：注释禁反引号与美元花括号） */
+  var __JStringImpl = function (a, b) {
+    if (a instanceof Uint8Array || Buffer.isBuffer(a) || a instanceof ArrayBuffer) { this.text = __yueduBytesText(a, b); }
     else { this.text = a == null ? '' : String(a); }
   };
-  JStringImpl.prototype.getBytes = function () { return new Uint8Array(Buffer.from(this.text, 'utf8')); };
+  var JStringImpl = function (a, b) { return new __JStringImpl(a, b); };
+  JStringImpl.prototype = __JStringImpl.prototype;
+  JStringImpl.valueOf = function (x) { return x == null ? 'null' : String(x); };
+  JStringImpl.join = function (sep) {
+    var out = [];
+    for (var i = 1; i < arguments.length; i++) out.push(String(arguments[i] == null ? '' : arguments[i]));
+    return out.join(String(sep == null ? '' : sep));
+  };
+  JStringImpl.prototype.getBytes = function (cs) {
+    var name = cs == null ? 'utf-8' : String(cs);
+    if (/^iso-?8859-1$/i.test(name)) name = 'latin1';
+    try { return new Uint8Array(Buffer.from(this.text, name)); } catch (e) { return new Uint8Array(Buffer.from(this.text, 'utf8')); }
+  };
   JStringImpl.prototype.length = function () { return this.text.length; };
   JStringImpl.prototype.charAt = function (i) { return this.text.charAt(Number(i) || 0); };
   JStringImpl.prototype.substring = function (a, b) { return this.text.substring(Number(a) || 0, b === undefined ? undefined : Number(b)); };
@@ -595,6 +621,79 @@ const __PACKAGES_NS = (function () {
         NO_WRAP: 2, DEFAULT: 0,
       },
     },
+    /**
+     * #526 android.graphics（worker 版）：**不在这里做像素运算**，而是把位图存在宿主、
+     * worker 只持句柄（整数 id），每次操作 rpc('bitmap', …) 回宿主用
+     * selector/android-graphics.ts 的**唯一实现**执行。
+     *
+     * 为什么这么绕：编解码器（jpeg-js / pngjs / libwebp wasm）只在宿主 bundle 里，
+     * 在 worker 内重写一份必然漂移（本仓已有「两处各写一份 → 静默不一致」的教训）。
+     * 走 RPC 后，worker 与 L1 是**同一份像素实现**，语义零差异。
+     *
+     * 代价：每张图多一次同步 RPC（worker 内 Atomics.wait，不阻塞宿主事件循环），
+     * 禁漫天堂一页 ~4 次调用，实测可接受。真正贵的是「整源留 L1 ⇒ 阻塞主线程」。
+     */
+    graphics: (function () {
+      function op(payload) { return rpc('bitmap', payload); }
+      function wrap(meta) {
+        if (!meta || meta.id == null) throw new Error('Bitmap: 宿主未返回位图句柄');
+        var id = meta.id;
+        var w = Number(meta.width) || 0;
+        var h = Number(meta.height) || 0;
+        return {
+          __bitmapId: id,
+          getWidth: function () { return w; },
+          getHeight: function () { return h; },
+          getConfig: function () { return 'ARGB_8888'; },
+          getByteCount: function () { return w * h * 4; },
+          isRecycled: function () { return false; },
+          recycle: function () { try { op({ op: 'release', id: id }); } catch (e) { /* 已回收 */ } },
+          getPixels: function () { return undefined; },
+          compress: function (format, quality, stream) {
+            var r = op({ op: 'compress', id: id, format: String(format == null ? 'PNG' : format), quality: Number(quality) || 100 });
+            var bytes = new Uint8Array(Buffer.from(String((r && r.b64) || ''), 'base64'));
+            if (!stream || typeof stream.write !== 'function') {
+              throw new Error('Bitmap.compress: 第 3 个参数必须是 ByteArrayOutputStream');
+            }
+            stream.write(bytes);
+            return true;
+          },
+        };
+      }
+      var BitmapFactory = {
+        decodeByteArray: function (bytes, off, len) {
+          var u8 = bytes instanceof Uint8Array ? bytes
+            : (bytes instanceof ArrayBuffer ? new Uint8Array(bytes)
+              : (bytes && bytes.length != null ? new Uint8Array(bytes) : new Uint8Array(0)));
+          var s = off == null ? 0 : (Number(off) | 0);
+          var e = (len == null || Number(len) <= 0) ? u8.length : s + (Number(len) | 0);
+          return wrap(op({ op: 'decode', bytes: u8.subarray(s, e) }));
+        },
+        decodeFile: function () { throw new Error('BitmapFactory.decodeFile: worker 侧不支持（无本地文件句柄）'); },
+      };
+      var Bitmap = {
+        createBitmap: function (a, b, c, d, e) {
+          if (a && a.__bitmapId != null) {
+            return wrap(op({ op: 'crop', src: a.__bitmapId, x: Number(b) || 0, y: Number(c) || 0, w: Number(d) || 0, h: Number(e) || 0 }));
+          }
+          return wrap(op({ op: 'create', w: Number(a) || 0, h: Number(b) || 0 }));
+        },
+        Config: { ARGB_8888: 'ARGB_8888', RGB_565: 'RGB_565', ALPHA_8: 'ALPHA_8', RGBA_F16: 'RGBA_F16' },
+        CompressFormat: { PNG: 'PNG', JPEG: 'JPEG', WEBP: 'WEBP' },
+      };
+      function Canvas(target) {
+        if (!target || target.__bitmapId == null) {
+          throw new Error('Canvas: 构造参数必须是 Bitmap（本实现只支持位图画布）');
+        }
+        this.__canvasId = target.__bitmapId;
+        this.drawBitmap = function (src, left, top) {
+          if (!src || src.__bitmapId == null) throw new Error('Canvas.drawBitmap: 第 1 个参数必须是 Bitmap');
+          op({ op: 'draw', dst: target.__bitmapId, src: src.__bitmapId, left: Number(left) || 0, top: Number(top) || 0 });
+        };
+        this.drawColor = function (color) { op({ op: 'fill', id: target.__bitmapId, color: Number(color) >>> 0 }); };
+      }
+      return { BitmapFactory: BitmapFactory, Bitmap: Bitmap, Canvas: Canvas };
+    })(),
   };
   var __nestWarned = {};
   function nest() {
@@ -616,6 +715,44 @@ const __PACKAGES_NS = (function () {
 
 
 })();
+
+/* #526 JavaImporter（worker 版）：与宿主 makeJavaImporterCtor 同语义 ——
+   importPackage(pkg) 把包对象的 own 属性挂到 importer 自身，with(importer) 便经
+   with 作用域解析到裸类名（Rhino 语义）；new / 无 new 均可调。
+   为什么要有：语料 10 个源用 JavaImporter（七猫 3.9.61 / 茄子 / 星空 / 禁漫天堂 …），
+   此前一律被 needsJavaBridgeL1 强制留 L1 ⇒ L1 的 execFileSync(curl) 阻塞主线程
+   （#497 实证的 stall 主因家族）。worker 是非严格模式，with + 动态属性可用。
+   （本段在 String.raw 模板内：注释禁反引号与美元花括号） */
+var __yueduJavaImporterCtor = (function () {
+  function attachTo(target, pkg) {
+    if (pkg == null || typeof pkg !== 'object') return;
+    var keys = Object.keys(pkg);
+    for (var i = 0; i < keys.length; i++) { var k = keys[i]; if (target[k] == null) target[k] = pkg[k]; }
+  }
+  function JavaImporter() {
+    var self = this instanceof JavaImporter ? this : {}; /* eslint-disable-line */
+    self.importPackage = function () {
+      for (var i = 0; i < arguments.length; i++) attachTo(self, arguments[i]);
+    };
+    self.importClass = self.importPackage;
+    for (var i = 0; i < arguments.length; i++) attachTo(self, arguments[i]);
+    return self;
+  }
+  return JavaImporter;
+})();
+/* Rhino 全局 importPackage(pkg)：挂到当前全局作用域。只补缺不覆盖原生全局
+   （String/Array 等原生名不会被换掉）。runCode 的快照/恢复会删掉本作业新增的键。 */
+function __yueduImportPackage() {
+  for (var i = 0; i < arguments.length; i++) {
+    var pkg = arguments[i];
+    if (pkg == null || typeof pkg !== 'object') continue;
+    var keys = Object.keys(pkg);
+    for (var j = 0; j < keys.length; j++) {
+      var k = keys[j];
+      if (globalThis[k] == null) { try { globalThis[k] = pkg[k]; } catch (e) { /* 只读全局 */ } }
+    }
+  }
+}
 
 // ---- 同步 RPC：java.ajax 等在脚本里是同步语义（Legado 源如此）。
 // 机制：postMessage 发请求 → Atomics.wait 同步阻塞本 worker（不阻塞宿主）→
@@ -1489,6 +1626,10 @@ async function runEval(msg) {
     net: __NET_NS,
     javax: __JAVAX_NS,
     Packages: __PACKAGES_NS,
+    // #526 硬桥：JavaImporter / 全局 importPackage 在 worker 内可用（见上方 ctor 注释）
+    JavaImporter: __yueduJavaImporterCtor,
+    importPackage: __yueduImportPackage,
+    importClass: __yueduImportPackage,
     ...__yueduPrepareBindings(bindings),
   };
   // ★ Rhino 全局作用域仿真：绑定挂 worker 的 globalThis 再 eval（this=globalThis

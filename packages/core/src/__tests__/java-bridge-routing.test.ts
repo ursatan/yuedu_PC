@@ -30,8 +30,10 @@ test('① 只用到 Packages.java.lang.Thread / System ⇒ **不进 L1**（走 w
  */
 test('② 未对齐的 Packages.* 仍留 L1；已对齐的放行（#500）', () => {
   const mustStayL1: Array<[label: string, code: string]> = [
-    ['JavaImporter', 'var imp = new JavaImporter(javax.crypto)'], // with 语法，P0-1b
-    ['Bitmap', 'BitmapFactory.decodeByteArray(b, 0, b.length)'], // 原生编解码，继续留 L1
+    // #526：JavaImporter 本身已能在 worker 跑，但「构造参数不是 Packages.* 字面量」判不准 ⇒ 仍留 L1
+    ['JavaImporter（导入判不准）', 'var imp = new JavaImporter(javax.crypto)'],
+    // #526：okhttp3 整层未实现（挂账待排）⇒ 留 L1
+    ['JavaImporter + okhttp3', 'var j = new JavaImporter(); j.importPackage(Packages.okhttp3);'],
   ];
   for (const [label, code] of mustStayL1) {
     assert.equal(needsJavaBridgeL1(code), true, `${label} 必须留 L1`);
@@ -61,16 +63,56 @@ test('② 未对齐的 Packages.* 仍留 L1；已对齐的放行（#500）', () 
 });
 
 
-test('③ 硬桥（JavaImporter / Bitmap*）必须留 L1，与 Packages 无关', () => {
-  assert.equal(needsJavaBridgeL1('var imp = new JavaImporter(javax.crypto);'), true);
-  assert.equal(needsJavaBridgeL1('BitmapFactory.decodeByteArray(b, 0, b.length)'), true);
-  assert.equal(needsJavaBridgeL1('new Canvas(100, 100)'), true);
+test('③ `#526` 硬桥：worker 已实现 ⇒ 放行；判不准/未实现 ⇒ 留 L1', () => {
+  // 七猫 3.9.61 正文的真实形态（importPackage 全是 worker 有全套实现的命名空间）
+  assert.equal(
+    needsJavaBridgeL1(
+      'var ji = new JavaImporter();\n' +
+        'ji.importPackage(Packages.java.lang, Packages.javax.crypto.spec, Packages.javax.crypto, Packages.java.util);\n' +
+        'with (ji) { var k = SecretKeySpec(String("x").getBytes(), "AES"); }',
+    ),
+    false,
+  );
+  // 禁漫天堂 imageDecode 的真实形态（android.graphics 由 rpc('bitmap') 回宿主实现）
+  assert.equal(
+    needsJavaBridgeL1(
+      'var Magua = new JavaImporter();\n' +
+        'Magua.importPackage(Packages.java.io, Packages.android.graphics);\n' +
+        'with(Magua){ var img = BitmapFactory.decodeByteArray(result, 0, result.length); }',
+    ),
+    false,
+  );
+  // 裸 Bitmap / Canvas（不走 with）现在也能进 worker
+  assert.equal(needsJavaBridgeL1('BitmapFactory.decodeByteArray(b, 0, b.length)'), false);
+  assert.equal(needsJavaBridgeL1('new Canvas(100, 100)'), false);
+  // 但 worker 未实现的命名空间仍然留 L1
+  assert.equal(needsJavaBridgeL1('var j = new JavaImporter(); j.importPackage(Packages.java.util.concurrent);'), true);
+  assert.equal(needsJavaBridgeL1('var j = new JavaImporter(); j.importPackage(Packages.java.security.spec);'), true);
+  assert.equal(needsJavaBridgeL1('var j = new JavaImporter(); j.importPackage(Packages.okhttp3);'), true);
+});
+
+test('③b `#526` 反向安全网：java.util 只放行 worker 真实现了的那部分', () => {
+  // 用了 Collections ⇒ 留 L1（worker 的 java.util 没有它，静默 ReferenceError 更糟）
+  assert.equal(needsJavaBridgeL1('var j = new JavaImporter(Packages.java.util); with(j){ Collections.emptyList() }'), true);
+  assert.equal(needsJavaBridgeL1('var j = new JavaImporter(Packages.java.util); with(j){ Base64.getEncoder() }'), false);
+});
+
+test('③c `#526` 回退开关：YUEDU_WORKER_HARDBRIDGE=0 退回旧行为', () => {
+  const prev = process.env.YUEDU_WORKER_HARDBRIDGE;
+  process.env.YUEDU_WORKER_HARDBRIDGE = '0';
+  try {
+    assert.equal(needsJavaBridgeL1('var j = new JavaImporter(Packages.java.lang);'), true);
+    assert.equal(needsJavaBridgeL1('BitmapFactory.decodeByteArray(b, 0, b.length)'), true);
+  } finally {
+    if (prev === undefined) delete process.env.YUEDU_WORKER_HARDBRIDGE;
+    else process.env.YUEDU_WORKER_HARDBRIDGE = prev;
+  }
 });
 
 test('④ ★ 混合时必须留 L1（防空转：不能因为看见 Thread/System 就整体放行）', () => {
-  // #501：Thread/javax.crypto/HashMap 现在都放行了 ⇒ 混合用例改用「已覆盖 + 硬桥」组合
+  // 硬桥里含未实现命名空间 ⇒ 即使其余全放行也必须留 L1
   assert.equal(
-    needsJavaBridgeL1('Packages.java.lang.Thread.sleep(100)\nvar imp = new JavaImporter(javax.crypto)'),
+    needsJavaBridgeL1('Packages.java.lang.Thread.sleep(100)\nvar imp = new JavaImporter(Packages.java.util.concurrent)'),
     true,
   );
   assert.equal(needsJavaBridgeL1('Packages.java.lang.System.lineSeparator()\nvar x = new Packages.java.util.HashMap()'), false);
@@ -83,9 +125,8 @@ test('⑤ 完全不用 Java 桥 ⇒ 不进 L1（否则判定退化成「永远 L
 });
 
 test('⑥ 防空转：必须**同时**存在 true 与 false 两类结果', () => {
-  // #503：java.* / javax.crypto.* 均已放行 ⇒ 用硬桥（Bitmap）作 true 侧
   const results = new Set([
-    needsJavaBridgeL1('Packages.java.lang.Thread.sleep(1)'),
+    needsJavaBridgeL1('var j = new JavaImporter(Packages.java.util.concurrent);'),
     needsJavaBridgeL1('Packages.android.graphics.Bitmap.createBitmap(1, 1)'),
   ]);
   assert.equal(results.size, 2, '判定退化成常量了（要么全 L1、要么全 worker）');

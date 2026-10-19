@@ -16,6 +16,8 @@
 
 import { execFileSync } from 'node:child_process';
 import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, needsJavaBridgeL1, setJavaBridgeSourceLabel, nsProxy } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
+// #526 worker 侧 android.graphics 的宿主执行端（唯一一份像素实现，worker 只持句柄）
+import { AndroidBitmap, makeAndroidGraphicsNs } from './android-graphics';
 // #160：缺省同步 HTTP 改为 worker 版（不依赖子进程），curl 保留为兜底。见 net/sync-fetch-worker.ts
 import { defaultSyncFetch } from '../net/sync-fetch-worker';
 import { recordTruncatedFetch } from '../net/truncated-log';
@@ -2562,6 +2564,46 @@ export interface RuleBridgeValueList {
 /** 规则桥返回值（三个 op 的并集） */
 export type RuleBridgeResult = RuleNodeDescriptor[] | string[] | RuleBridgeObjectResult | RuleBridgeValueList;
 
+/**
+ * `#526` worker 侧 `android.graphics` 的**宿主位图句柄表**。
+ *
+ * worker 只持整数 id（见 worker-pool 的 graphics 注释），像素全在宿主、由
+ * `android-graphics.ts` 的唯一实现运算 ⇒ worker/L1 零漂移。
+ *
+ * 容量：句柄不随作业结束自动释放（worker 侧没有 GC 回调），故设硬上限
+ * （24 张 / 128MB，按插入顺序淘汰）—— 禁漫天堂一类脚本单页只用 2~20 张，
+ * 超限只会在**极多张**的极端脚本上淘汰旧句柄（下一次引用会明确报错，不静默）。
+ */
+const bitmapHandles = new Map<number, AndroidBitmap>();
+let bitmapNextId = 1;
+let bitmapHandleBytes = 0;
+const BITMAP_MAX_COUNT = 24;
+const BITMAP_MAX_BYTES = 128 * 1024 * 1024;
+/** `android.graphics` 唯一实现（懒建：只有真用到位图的进程才付这份开销） */
+let androidGfxNs: Record<string, unknown> | null = null;
+function androidGfx(): Record<string, unknown> {
+  if (!androidGfxNs) androidGfxNs = makeAndroidGraphicsNs();
+  return androidGfxNs;
+}
+function bitmapHold(b: AndroidBitmap): { id: number; width: number; height: number } {
+  const id = bitmapNextId++;
+  bitmapHandles.set(id, b);
+  bitmapHandleBytes += b.data.length;
+  while (bitmapHandles.size > BITMAP_MAX_COUNT || bitmapHandleBytes > BITMAP_MAX_BYTES) {
+    const first = bitmapHandles.keys().next();
+    if (first.done) break;
+    const old = bitmapHandles.get(first.value);
+    bitmapHandles.delete(first.value);
+    if (old) bitmapHandleBytes -= old.data.length;
+  }
+  return { id, width: b.width, height: b.height };
+}
+function bitmapGet(id: unknown): AndroidBitmap {
+  const b = bitmapHandles.get(Number(id));
+  if (!b) throw new Error(`Bitmap 句柄失效（id=${String(id)}）——已超上限被淘汰，或脚本跨作业持有`);
+  return b;
+}
+
 /** 宿主侧 RPC 处理：worker 的 java.ajax/webView → 全局 fetch（异步非阻塞）；getString → 规则桥 */
 async function hostRpc(
   evalRule: ((rule: string, value: unknown) => string) | undefined,
@@ -2682,6 +2724,77 @@ async function hostRpc(
     } finally {
       // 埋点：jsoupSelect 内部走 jsdom，是**同步 CPU**（宿主直接阻塞）—— 量出来才好判断要不要再优化。
       recordBlock('dom-select', Date.now() - t0, `${String(a.op ?? '')} ${String(a.sel ?? '')}`);
+    }
+  }
+  if (method === 'bitmap') {
+    const a = (args ?? {}) as {
+      op?: string;
+      id?: number;
+      src?: number;
+      dst?: number;
+      bytes?: Uint8Array;
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+      left?: number;
+      top?: number;
+      color?: number;
+      format?: string;
+      quality?: number;
+    };
+    const t0 = Date.now();
+    const op = String(a.op ?? '');
+    try {
+      const gfx = androidGfx();
+      const BitmapApi = gfx['Bitmap'] as { createBitmap: (...args: unknown[]) => AndroidBitmap };
+      const CanvasCtor = gfx['Canvas'] as new (t: unknown) => {
+        drawBitmap: (...args: unknown[]) => void;
+        drawColor: (c: unknown) => void;
+      };
+      const Factory = gfx['BitmapFactory'] as {
+        decodeByteArray: (b: Uint8Array, o: number, l: number) => AndroidBitmap;
+      };
+      if (op === 'decode') {
+        const bytes = a.bytes instanceof Uint8Array ? a.bytes : new Uint8Array(0);
+        return bitmapHold(Factory.decodeByteArray(bytes, 0, bytes.length));
+      }
+      if (op === 'create') return bitmapHold(BitmapApi.createBitmap(Number(a.w) || 0, Number(a.h) || 0, 'ARGB_8888'));
+      if (op === 'crop') {
+        return bitmapHold(
+          BitmapApi.createBitmap(bitmapGet(a.src), Number(a.x) || 0, Number(a.y) || 0, Number(a.w) || 0, Number(a.h) || 0),
+        );
+      }
+      if (op === 'draw') {
+        new CanvasCtor(bitmapGet(a.dst)).drawBitmap(bitmapGet(a.src), Number(a.left) || 0, Number(a.top) || 0, null);
+        return '';
+      }
+      if (op === 'fill') {
+        new CanvasCtor(bitmapGet(a.id)).drawColor(a.color);
+        return '';
+      }
+      if (op === 'compress') {
+        let out: Uint8Array = new Uint8Array(0);
+        bitmapGet(a.id).compress(a.format ?? 'PNG', a.quality ?? 100, {
+          write: (b: unknown) => {
+            out = b instanceof Uint8Array ? b : new Uint8Array(0);
+          },
+        });
+        // 二进制不能过 JSON（SAB 回包是 JSON）⇒ base64 回传，worker 侧再解回字节
+        return { b64: Buffer.from(out).toString('base64') };
+      }
+      if (op === 'release') {
+        const b = bitmapHandles.get(Number(a.id));
+        if (b) {
+          bitmapHandleBytes -= b.data.length;
+          bitmapHandles.delete(Number(a.id));
+        }
+        return '';
+      }
+      throw new Error(`bitmap: 未知 op「${op}」`);
+    } finally {
+      // 解码/编码是同步 CPU —— 埋点进 block-stats，否则 stall 追因时看不见它
+      recordBlock(`bitmap-${op || '?'}`, Date.now() - t0, `${String(a.format ?? '')} ${Number(a.w) || 0}x${Number(a.h) || 0}`);
     }
   }
   if (method === 'render') {

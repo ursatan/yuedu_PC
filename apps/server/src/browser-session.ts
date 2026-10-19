@@ -55,6 +55,12 @@ export interface BrowserSession {
   browserContextId?: string;
   /** 最近一次使用时刻（TTL 回收判据） */
   lastUsedAt: number;
+  /**
+   * `#526` 已注入过反检测脚本（第二层）的 targetId 集合。
+   * `Page.addScriptToEvaluateOnNewDocument` 是**按 page 累积**的注入，重复调用会叠加；
+   * 而同一个 page 每次 attach 都会拿到新 sessionId ⇒ 只能靠 targetId 去重。
+   */
+  stealthTargets?: Set<string>;
 }
 
 const sessions = new Map<string, BrowserSession>();
@@ -105,6 +111,107 @@ function isContextKey(key: string, opts: { headless?: boolean; pinned?: boolean 
 function targetParams(s: BrowserSession | undefined, extra: Record<string, unknown>): Record<string, unknown> {
   return s?.browserContextId ? { ...extra, browserContextId: s.browserContextId } : extra;
 }
+/**
+ * `#526` **P1-1b 指纹第二层**（`Page.addScriptToEvaluateOnNewDocument`）。
+ *
+ * 第一层（`#506`）是启动参数：让 `navigator.webdriver === false`。那只解决**一个**信号，
+ * 无头/自动化环境还有三个系统性缺口：
+ *   ① `navigator.plugins` / `mimeTypes` 为空（真 Chrome 恒有 5 个内置 PDF 插件）；
+ *   ② `navigator.languages` 可能只剩一项；
+ *   ③ `window.chrome` 缺失。
+ * CF / Akamai / reCAPTCHA 这类会对这几个信号**交叉校验**，缺一项就判「不是普通浏览器」。
+ *
+ * ★ 与常见 stealth 插件最大的不同：**只补缺失项，绝不篡改已有值**。
+ * 为什么要这么保守：硬造一个与真实环境矛盾的指纹（比如 plugins 个数与 UA 不符、
+ * languages 与 OS locale 不符）会把「本可放行」的站点变成**必弹验证** —— 这里优先保的是
+ * **一致性**，不是「像另一款浏览器」。
+ *
+ * 开关：`YUEDU_STEALTH=0` 关（排障对照用）；默认开。
+ */
+function stealthEnabled(): boolean {
+  return process.env['YUEDU_STEALTH'] !== '0';
+}
+
+const STEALTH_SCRIPT = [
+  '(function () {',
+  '  var added = [];',
+  '  try {',
+  '    var nav = navigator;',
+  '    var proto = nav ? Object.getPrototypeOf(nav) : null;',
+  '    if (proto && nav.webdriver !== false) {',
+  "      Object.defineProperty(proto, 'webdriver', { get: function () { return false; }, configurable: true });",
+  "      added.push('webdriver');",
+  '    }',
+  '    if (nav && (!nav.languages || nav.languages.length < 2)) {',
+  "      Object.defineProperty(nav, 'languages', { get: function () { return ['zh-CN', 'zh', 'en-US', 'en']; }, configurable: true });",
+  "      added.push('languages');",
+  '    }',
+  '    if (nav && (!nav.plugins || nav.plugins.length === 0)) {',
+  '      function mkPlugin(name, desc) {',
+  "        var p = { name: name, filename: 'internal-pdf-viewer', description: desc, length: 1 };",
+  "        p[0] = { type: 'application/pdf', suffixes: 'pdf', description: desc, enabledPlugin: p };",
+  '        return p;',
+  '      }',
+  "      var pdfDesc = 'Portable Document Format';",
+  '      var plugins = [',
+  "        mkPlugin('PDF Viewer', pdfDesc),",
+  "        mkPlugin('Chrome PDF Viewer', pdfDesc),",
+  "        mkPlugin('Chromium PDF Viewer', pdfDesc),",
+  "        mkPlugin('Microsoft Edge PDF Viewer', pdfDesc),",
+  "        mkPlugin('WebKit built-in PDF', pdfDesc),",
+  '      ];',
+  '      plugins.item = function (i) { return plugins[i] || null; };',
+  '      plugins.namedItem = function (n) {',
+  '        for (var i = 0; i < plugins.length; i++) { if (plugins[i].name === n) return plugins[i]; }',
+  '        return null;',
+  '      };',
+  '      plugins.refresh = function () {};',
+  '      var mimeTypes = { length: 1 };',
+  "      mimeTypes[0] = { type: 'application/pdf', suffixes: 'pdf', description: pdfDesc, enabledPlugin: plugins[0] };",
+  '      mimeTypes.item = function (i) { return mimeTypes[i] || null; };',
+  '      mimeTypes.namedItem = function () { return mimeTypes[0]; };',
+  "      Object.defineProperty(nav, 'plugins', { get: function () { return plugins; }, configurable: true });",
+  "      Object.defineProperty(nav, 'mimeTypes', { get: function () { return mimeTypes; }, configurable: true });",
+  "      added.push('plugins');",
+  '    }',
+  "    if (typeof window.chrome === 'undefined') {",
+  '      window.chrome = {',
+  '        runtime: {},',
+  '        app: { isInstalled: false, InstallState: {}, RunningState: {} },',
+  '        csi: function () { return { pageT: 1, tran: 15 }; },',
+  '        loadTimes: function () {',
+  '          var t = Date.now() / 1000;',
+  '          return { requestTime: t, startLoadTime: t, commitLoadTime: t, finishDocumentLoadTime: t, finishLoadTime: t,',
+  "            firstPaintTime: t, navigationType: 'Other', wasFetchedViaSpdy: false, wasNpnNegotiated: true,",
+  "            npnNegotiatedProtocol: 'h2', connectionInfo: 'h2' };",
+  '        },',
+  '      };',
+  "      added.push('chrome');",
+  '    }',
+  '  } catch (e) { /* 补不了也不能影响加载 */ }',
+  "  if (added.length) { window.__yueduStealth = added.join(','); }",
+  '})();',
+].join('\n');
+
+/**
+ * 给某个 page target 注入第二层反检测脚本（**幂等**：按 targetId 只做一次）。
+ *
+ * 为什么放在 attach 之后而不是 Spawn 时：这个值对所有 future navigation 生效，
+ * 而我们常常接管的本来就是**已存在的页面**（服务重启认领），那时早该注入了。
+ * 失败一律吞掉 —— 反检测是「加分项」，不能拖累登录/渲染主链路。
+ */
+async function installPageStealth(s: BrowserSession, cdp: CdpClient, targetId: string, sid: string): Promise<void> {
+  if (!stealthEnabled()) return;
+  if (s.stealthTargets?.has(targetId)) return;
+  try {
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: STEALTH_SCRIPT }, sid);
+    if (!s.stealthTargets) s.stealthTargets = new Set<string>();
+    s.stealthTargets.add(targetId);
+  } catch {
+    /* 老 Chromium / 该 target 已关闭 */
+  }
+}
+
 /**
  * `#514` 取（必要时拉起）**共享宿主**浏览器 —— 所有 context 会话都挂在它下面。
  * 用 `acquire` 自身拿锁（`__host` 不满足 `isContextKey` ⇒ 不会再进 context 分支，无递归）。
@@ -453,6 +560,8 @@ export async function attachPageSession(
   try {
     const { targetId, created } = await pickPageTarget(cdp, s, opts.createUrl);
     const att = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
+    // `#526` P1-1b 指纹第二层（幂等、失败不影响主链路）—— see installPageStealth
+    await installPageStealth(s, cdp, targetId, att.sessionId);
     return { cdp, sessionId: att.sessionId, targetId, created };
   } catch (e) {
     cdp.close();
@@ -1254,6 +1363,8 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
     s.renderTargetId = targetId;
     const att = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
     const sid = att.sessionId;
+    // `#526` P1-1b 指纹第二层（渲染 tab 也要：站点正是在这一步做 bot 判定）
+    await installPageStealth(s, cdp, targetId, sid);
 
     let re: RegExp | null = null;
     if (opts.sourceRegex) {

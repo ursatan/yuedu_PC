@@ -2,7 +2,7 @@
 
 > ★ **未完成事项的唯一编号源**（报编号即可：`做 #209`）；其它 live 文档只放指针。
 >
-> **下一个可用号 = `#526`**（`#308`~`#497` 已登记；`#492`~`#494` 随 10-17 21:54 回滚作废，号已消耗不复用）· **下一个可用决断号 = `D15`**。
+> **下一个可用号 = `#527`**（`#308`~`#526` 已登记；`#492`~`#494` 随 10-17 21:54 回滚作废，号已消耗不复用）· **下一个可用决断号 = `D15`**。
 >
 > ★ 口径容忍 5000；原文见 [done-index](../archive/backlog-done-index.md)。
 
@@ -69,6 +69,7 @@
 | **`#523`** | **worker 侧 `JavaImporter` + `document`** | ⬜ 待办：宿主已实现、worker 无 ⇒ 13 源仍留 L1（主线程同步）。worker eval 非严格模式，`with`+`importPackage` 可做；解析层与 `#522` 共用 |
 | **`#524`** | **P2 调研报告（三项目）** | ✅ 完成（10-19）：A `legado-book-source-skill` 价值最高（`js-api.md` 可转能力对照、`troubleshoot.md` 可转失败分类）；B `legado-source-generator` 可借鉴列表交集算法与搜索捕获；C IMA 本次工具未暴露需重连。见 `ref/p2-research-2026-10-19.md` |
 | **`#525`** | **context 化改默认（观察 2 天）** | ⏳ 待办（10-21）：保持现状再观察 2 天；无异常 ⇒ 默认改为开（`browserContextEnabled()` 缺省 true，设置页仍可关） |
+| **`#526`** | **P0-1b 硬桥 + P1-1b 指纹第二层** | ✅ 完成（10-19）：worker 侧 `JavaImporter`（with 作用域，`String` 改 new/无 new 均可）+ `Bitmap/Canvas`（**不重写**：句柄 + `rpc('bitmap')` 回宿主同一份 `android-graphics`）；路由按 `importPackage` 命名空间逐个放行（带 unsafe 硬否决 + deny 名单只在 `with` 正文判），`YUEDU_WORKER_HARDBRIDGE=0` 回退 ⇒ 语料翻转 4 源（茄子/七猫3.9.61/星空/禁漫天堂）。· P1-1b = `Page.addScriptToEvaluateOnNewDocument` 补 `plugins/mimeTypes/languages/window.chrome`（**只补缺失项**），`YUEDU_STEALTH=0` 关 ⇒ 实测 `languages` 1→4、其余不动。明细 `logs/agent-changelog-2026-10-19-7.md`。⚠️ 需重打 bundle + 重启才生效 |
 | **`#496`** | 后台任务撞 WAF 不弹有头：`external.background` 透传 + `ShelfUpdater` 标 background | ✅ 完成（ce68233）；**待真机确证**（书架含 CF 站书时看「后台任务撞 WAF ⇒ 跳过」日志） |
 > ✅ 已归档：`#469` 四季书屋登录语义 · `#470` 枫叶代理流式+点歌（真根因 `#470c`）· `#471` 听友M ChaCha20 · `#474` `Packages.org` · `#463`/`#464`/`#467`（§AZ）；**10-17~10-18 移 §BC**：`#468`/`#475`/`#478`/`#484`/`#485`/`#486`/`#488`/`#489`/`#490` · `#492`~`#497`。更早见 done-index §M / §AF~§AY。
 
@@ -93,7 +94,8 @@
 
 ## 8. 下一批顺序
 
-→ **P0 / P1 ✅（10-18）**：`#499`~`#506`（stall 埋点 · L1 worker 化 · 发现页缓存 · 反检测）+ `#514`/`#515`（拓扑 context + 凭证 · 设置页开关）。
+→ **P0 / P1 ✅（10-18~19）**：`#499`~`#506`（stall 埋点 · L1 worker 化 · 发现页缓存 · 反检测）+ `#514`/`#515`（拓扑 context + 凭证 · 设置页开关）+ **`#526`（10-19 收尾：worker 硬桥 `JavaImporter`/`Bitmap` · P1-1b 指纹第二层）**。
+→ **P0/P1 残余观察项**：`#477`（连续 3 天 0 stall，`10-21` 结案）·`#496`（待真机确证）·`#487`（降级可选，`#480` 已并入）·`#525`（`10-21` 评估 context 改默认）。**okhttp3（2~4 源）按用户判断保持挂账**，随 P2-a 一起排。
 → **P2 源医生（在办）四刀**：a 能力补齐（`#522` org.jsoup/StrResponse）→ b worker 硬桥（`#523` JavaImporter/document）→ c 规则模板补丁（`#521` 的 28 个语法错）→ d LLM 兜底（**待拍板 LLM 通道**）。调研见 `ref/p2-research-2026-10-19.md`。
 > ★ **Trae 交接回来（10-16 已验收）**：`#464`~`#476` ⇒ done-index §AY~§AZ。
 > ★ **10-17 21:54 用户回滚**：13:30 后 4 提交（含 `#491` P1-a）进备份分支 `backup-before-rollback-2110`；教训 = 架构级重构先给「开关+对照数据」。
