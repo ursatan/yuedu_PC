@@ -198,6 +198,24 @@ export type EngineEvent =
 // 引擎上下文
 // ---------------------------------------------------------------------------
 
+/**
+ * 源桩（`bindings["source"]`）需要的**最小**上下文（`#553`）。
+ *
+ * 为什么单独抽出来、而不是要求完整 `EngineContext`：源桩只需要「变量 / 登录信息 / Cookie」，
+ * 而**试跑探针**（`diag/probe.ts`）没有 http / sandbox / trace —— 若签名要完整上下文，
+ * 探针只能 `as unknown as` 硬塞，之后谁在桩里用 `ctx.http` 就会在探针里静默 `undefined`
+ * （正是「假装有」的典型形态）。给最小接口 ⇒ 缺什么编译期就报什么。
+ *
+ * `EngineContext` 结构性满足本接口（无需转换）。
+ */
+export interface SourceStubCtx {
+  variables: VariableStore;
+  /** 登录信息（`getLoginInfoMap()` 的覆盖层，优先于 `variables['__loginInfo']`） */
+  loginInfo?: Map<string, string>;
+  /** 源级 Cookie（`putLoginHeader` 会把 Cookie 落进来） */
+  cookies?: CookieStore;
+}
+
 /** 源级 Cookie 存储（登录态） */
 export interface CookieStore {
   get(key: string): string;

@@ -38,6 +38,8 @@ export * from './user-store';
 export * from './login-model';
 export * from './login-flow';
 export * from './source-login';
+// `#553` source 桩（Legado `bindings["source"]`）的**唯一实现** —— 引擎与试跑探针共用
+export * from './source-stub';
 // `#262` 高亮规则匹配器（浏览器侧走 package.json 深路径 `./highlight-rule-matcher` 导入 ——
 // 根出口连着 user-store 的 node:*，进浏览器 bundle 会炸 vite build）
 export * from './highlight-rule-matcher';

@@ -13,6 +13,10 @@
  *    JS 走 `createHybridJsEvaluator`（同一条 L1/worker 分流），规则桥走 `makeRuleBridge` 的唯一实现。
  *    ⇒ 探针对同一条规则给出的结果，与真跑引擎时**必然一致**（否则就是 bug，不是「探针近似」）。
  *    （旧教训：`#158`「两处各写一份后来漂了」锁住 6 个源；`#313` 三处规则桥类型对不上。）
+ *  · **源桩也只有一份**（`#553`）：`source.getKey()` / `getVariable()` / `get`/`put` /
+ *    `getLoginInfoMap()` 全部走 `core/source-stub.ts` 的 `makeSourceStub` —— 与引擎
+ *    `bindings["source"]` 同一个函数。`#551` 曾在这里另写「字段快照 + 自补 getKey」，
+ *    结果 `source.getVariable()` 之类静默回落空串（`entityStub` 的可下钻空桩）。
  *  · **0 命中必须可见**：命中数 0 时给 `SELECTOR_MISS` 码 + 候选列表，绝不静默返回空串。
  *  · **一份内容只解析一次**：候选用**同一个 AnalyzeRule 实例**逐个试（`domCache` 只留一槽，
  *    换实例 = 每候选重新 parse 一次；实测 6.19MB 目录页单次 parse 常驻 530MB，多解析会 OOM）。
@@ -23,7 +27,9 @@
 import { createVariableStore } from '../store';
 import { resolveUrl } from '../net/url-resolve';
 import { AnalyzeRule } from '../selector/analyze';
-import { createHybridJsEvaluator } from '../selector/js';
+// `#553` 源桩唯一实现 + 可克隆字段快照（引擎同一份，探针不再自建半套）
+import { makeSourceStub } from '../source-stub';
+import { cloneableFieldsOf, createHybridJsEvaluator } from '../selector/js';
 import { makeRuleBridge } from '../selector/rule-bridge';
 import { diagnoseFailure } from './diagnose';
 import type { AnalyzeEnv, JsEvaluator } from '../selector/types';
@@ -52,7 +58,11 @@ export interface ProbeRequest {
   isUrl?: boolean;
   /** 源 jsLib（每次求值前置注入，Legado `AnalyzeRule.getJSLib` 语义） */
   lib?: string;
-  /** 源字段快照（`source.bookSourceUrl` / `source.getKey()` 等绑定） */
+  /**
+   * **源的原始 JSON**（未桩化）—— 桩由本模块用 `makeSourceStub` 建（`#553`，与引擎同一份）。
+   * 传「已经桩好的对象」也不会坏（方法会被 `...rule` 覆盖），但那等于调用方自己再造一份桩，
+   * 正是 `#553` 要消灭的东西。
+   */
   source?: Record<string, unknown>;
   /** book 实体桩（目录/正文规则常读 `book.bookUrl`） */
   book?: Record<string, unknown>;
@@ -98,6 +108,7 @@ export interface SelectorProbeRequest {
   content: string;
   baseUrl?: string;
   lib?: string;
+  /** 源的**原始 JSON**（同上，桩由 `makeSourceStub` 内部建） */
   source?: Record<string, unknown>;
   pool?: JsSandboxPool & { __yueduWorkerPool?: boolean };
   /** 候选上限（默认 8） */
@@ -159,6 +170,7 @@ function isBlankContent(c: unknown): boolean {
 function makeProbeEnv(req: {
   baseUrl?: string;
   lib?: string;
+  /** 源的**原始 JSON**（桩由 `makeSourceStub` 内部建，见 `#553`） */
   source?: Record<string, unknown>;
   book?: Record<string, unknown>;
   chapter?: Record<string, unknown>;
@@ -174,11 +186,26 @@ function makeProbeEnv(req: {
    * （不是「两套实现」：占位只在构造期存在，构造完成后 `jsEvalImpl` 立刻换成真的。）
    */
   let jsEvalImpl: JsEvaluator = () => '';
+  /**
+   * `#553` **源桩唯一实现**：这里吃的是**源原始 JSON**（未桩化），桩由 `makeSourceStub` 建 ——
+   * 与引擎 `bindings["source"]` 同一份（`core/source-stub.ts`）。
+   *
+   * 为什么不能像 `#551` 那样只给字段快照：`source.getKey()` / `getVariable()` / `get/put` /
+   * `getLoginInfoMap()` 全是**方法**，字段快照里没有 ⇒ 只能靠 `entityStub` 的「可下钻空桩」兜底，
+   * 于是 `source.getKey()` **静默返回空串**（`#551` 实测踩到，才临时补了 `getKey`/
+   * 那半套就是第二份实现，必然漂移）。
+   *
+   * 两处副作用被**有意隔离**（见 `source-stub.ts` 头注）：
+   *  · 不注入 `onPutConcurrent` ⇒ 试跑**不改本进程限频表**；
+   *  · 不注入 `sourceHeaders` ⇒ `getHeaderMap()` 给 `{}`（探针没有请求上下文，诚实边界）。
+   */
+  const srcStub = req.source ? makeSourceStub({ variables }, req.source) : undefined;
   const env: AnalyzeEnv = {
     variables,
     javaExtra,
     ...(base ? { baseUrl: base } : {}),
-    ...(req.source ? { sourceData: req.source, sourceFields: req.source } : {}),
+    // 与引擎同形：活对象（含方法）给 sourceData，可克隆字段快照给 sourceFields（worker 重建用）
+    ...(srcStub ? { sourceData: srcStub, sourceFields: cloneableFieldsOf(srcStub) ?? undefined } : {}),
     ...(req.book ? { bookData: req.book } : {}),
     ...(req.chapter ? { chapterData: req.chapter } : {}),
     toAbsolute: (u) => resolveUrl(base, u),

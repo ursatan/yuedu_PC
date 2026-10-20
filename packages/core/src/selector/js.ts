@@ -2176,8 +2176,15 @@ export function normalizeRhinoSyntax(code: string): string {
   return out.join('');
 }
 
-/** 缺省 source 桩：jsLib 等未显式绑定 source 的场景。
- *  必须是实体方法对象（不能用 Proxy）—— this 合并依赖对象展开。 */
+/**
+ * 缺省 source 桩：jsLib 等未显式绑定 source 的场景。
+ * 必须是实体方法对象（不能用 Proxy）—— this 合并依赖对象展开。
+ *
+ * ⚠️ `#553` 之后这里**不是**「第二份源桩」：真桩只有一份（`core/source-stub.ts` 的
+ * `makeSourceStub`，引擎与试跑探针共用）。本对象只负责「**根本没有源**」时的兜底形态
+ * （无 variables 可读、无登录态），随后会被调用方传入的 `bindings.source` 整体覆盖。
+ * 想给桩加方法 ⇒ 改 `source-stub.ts`，别往这里加 —— 加在这里等于「只在无源时才有的能力」。
+ */
 const defaultSourceStub: Record<string, unknown> = {
   // Legado `BaseSource.getKey()` 的 JavaBean 属性视图（源里 `source.key` 与 `source.getKey()` 并存）
   key: '',

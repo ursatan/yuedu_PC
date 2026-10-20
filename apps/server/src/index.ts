@@ -3687,27 +3687,6 @@ async function fetchProbePage(
   }
 }
 
-/** 源字段快照 → 探针的 `source` 绑定（**只有字段，没有方法**，见路由注释的边界说明） */
-function probeSourceOf(raw: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-  if (!raw) return undefined;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v == null) out[k] = v;
-  }
-  /**
-   * Legado `BaseSource.getKey()` ≡ `bookSourceUrl`（上游定义如此，不是我们推的）。
-   *
-   * 为什么必须自己给：core 的 `entityStub` 对**取不到的方法**会回落成「调用返回空串」的
-   * 嵌套桩（`analyze.ts:608`）⇒ 不给 `getKey` 时 `source.getKey()` **静默返回空串**
-   * （`#551` 实测：`typeof source.getKey === 'function'`，值却是 `''`）。
-   * 引擎侧不会踩这个坑（它的 `makeSourceStub` 定义了 `getKey`）；探针用字段快照 ⇒ 必须补上。
-   * 后续若要彻底消除这份重复，应把 `makeSourceStub` 提到 core（已登记 `#553`）。
-   */
-  out['key'] = String(raw['bookSourceUrl'] ?? '');
-  out['getKey'] = () => String(raw['bookSourceUrl'] ?? '');
-  return out;
-}
-
 /**
  * **`#551` B：单字段试跑** —— 一条字段规则 + 一份内容 ⇒ 解出的值 / 命中数 / 耗时 / 失败码。
  *
@@ -3715,9 +3694,9 @@ function probeSourceOf(raw: Record<string, unknown> | undefined): Record<string,
  * 判据全部在 core（`diag/probe.ts`），**与引擎同一个 `AnalyzeRule`** ⇒ 试跑结果 = 真跑结果。
  *
  * ⚠️ 诚实边界（别吹成「等于真跑」）：
- *   · `source` 绑定只有**字段**，没有方法（`source.getKey()` / `source.getVariable()` 会报 UNSUPPORTED）。
- *     完整源桩在 engine-legado 内部（`makeSourceStub`，未导出），接过来要连带 EngineContext，
- *     本轮不做（登记为后续项）。字段规则里用到它的比例很低，且失败是**可见**的。
+ *   · `source` 绑定是**真桩**（`#553`：与引擎同一份 `makeSourceStub`），但两处**有意隔离**：
+ *     `putConcurrent` 不改本进程限频表 · `getHeaderMap()` 给 `{}`（探针没有源 header/登录头上下文）。
+ *     依赖 `this.getHeaderMap()` 里签名字段的脚本，试跑结果可能与真跑不同。
  *   · 脚本里的 `java.ajax` 走 L1 缺省同步 HTTP（探针不注入 ctx.http）⇒ 慢且会阻塞。
  */
 app.post<{
@@ -3754,7 +3733,8 @@ app.post<{
     ...(b.mode ? { mode: b.mode } : {}),
     ...(b.isUrl ? { isUrl: true } : {}),
     ...(typeof raw?.['jsLib'] === 'string' ? { lib: raw['jsLib'] as string } : {}),
-    ...(probeSourceOf(raw) ? { source: probeSourceOf(raw) } : {}),
+    // `#553`：交**原始 JSON** 即可，桩由 core 的 makeSourceStub 建（与引擎同一份）
+    ...(raw ? { source: raw } : {}),
     ...(b.field ? { field: b.field } : {}),
   });
   // ⚠️ 不要再套一层 `ok:true` —— `r.ok` 就是试跑结论（「规则跑通了吗」），覆盖它等于撒谎

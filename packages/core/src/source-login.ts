@@ -23,7 +23,7 @@
  * 落盘：`LOGIN_INFO_PREFIX` / `LOGIN_HEADER_PREFIX` 在契约层（`contract/types.ts`），两引擎共用。
  */
 
-import { LOGIN_HEADER_PREFIX, LOGIN_INFO_PREFIX, type EngineContext } from './contract';
+import { LOGIN_HEADER_PREFIX, LOGIN_INFO_PREFIX, type EngineContext, type SourceStubCtx } from './contract';
 import { attachJsonMapMethods } from './selector/json-map';
 
 /**
@@ -32,7 +32,7 @@ import { attachJsonMapMethods } from './selector/json-map';
  * 为什么 ctx 优先：hub 的 `sourceLoginInfo` 是内存真值（UI 刚提交的值立刻在这里），
  * storage 那份是持久层。两者本应一致，但 UI 刚保存、尚未 await 落盘的窗口内只有 ctx 是最新的。
  */
-export function readLoginInfo(ctx: EngineContext): Record<string, string> {
+export function readLoginInfo(ctx: SourceStubCtx): Record<string, string> {
   const out: Record<string, string> = {};
   const raw = ctx.variables.get('__loginInfo');
   if (typeof raw === 'string' && raw) {
@@ -55,12 +55,12 @@ export function readLoginInfo(ctx: EngineContext): Record<string, string> {
  * 源脚本看到的 `getLoginInfoMap()` 返回值 —— 方括号与 `.get()` 都能用（见头注 ②）。
  * 返回**普通对象**（可 `JSON.stringify`、可结构化克隆），Map 方法用非枚举方式挂。
  */
-export function loginInfoMapForJs(ctx: EngineContext): Record<string, unknown> {
+export function loginInfoMapForJs(ctx: SourceStubCtx): Record<string, unknown> {
   return attachJsonMapMethods({ ...readLoginInfo(ctx) });
 }
 
 /** 读登录头 map（Legado `BaseSource.getLoginHeaderMap()` 返回 Map 或 null） */
-export function loginHeaderMapForJs(ctx: EngineContext): Record<string, unknown> | null {
+export function loginHeaderMapForJs(ctx: SourceStubCtx): Record<string, unknown> | null {
   const raw = String(ctx.variables.get('__loginHeader') ?? '');
   if (!raw) return null;
   try {
@@ -80,7 +80,7 @@ export function loginHeaderMapForJs(ctx: EngineContext): Record<string, unknown>
  * 读写落点都是引擎上下文的 `variables`（脚本内是同步 API，不能 await storage）；
  * 由调用方在动作收尾时用 `persistSourceLogin()` 落盘（对齐 Legado putLoginInfo 即持久化）。
  */
-export function makeSourceLoginStub(ctx: EngineContext): Record<string, unknown> {
+export function makeSourceLoginStub(ctx: SourceStubCtx): Record<string, unknown> {
   return {
     getLoginInfoMap: () => loginInfoMapForJs(ctx),
     /** Legado `getLoginInfo(): String` —— JSON 串；给**合并后**的值，否则只读变量会返回 `{}` */
