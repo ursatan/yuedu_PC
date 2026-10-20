@@ -60,5 +60,5 @@
 ## 验证
 
 - `pnpm --filter @yuedu/core typecheck` 干净 · `rule-lint-542` **9/9** · `pnpm check:lint` 可复跑（5~8s）。
-- 全量 core 套件待回填（后台运行中）。
+- **core 全量 773/773**（764 + 新增 lint 锁 9 条）。
 - `package.json` 增：`check:lint` / `check:lint:write`。
