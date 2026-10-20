@@ -1148,3 +1148,10 @@ query 歧义）。
 | `#523` | **worker 侧 `JavaImporter` + `document`**：补 worker `document`（只读 DOM facade：documentElement/body/head/title/getElementsByTagName/getElementById/querySelector(All) + 元素 property 面；活节点仍走 `rpc('dom')`）与 `window`（= 全局对象）；路由守卫由「文本暴匹配 `document.`」改为**成员白名单** ⇒ 实测**释放 7 源**（含 `java.ajax`，不再主线程同步阻塞）；锁 3/3 对拍 + core 753/753 | ✅ 10-19 |
 | `#530` | **`pnpm check:caps` 扩到全 API 清单**：`check-capabilities.mjs` 增 `JAVA_API_LIST`（100 项，来源 IMA 开源阅读助手 `方法-JS扩展类.md`/`方法-加密解密.md`/`方法-登录检查JS.md`）+ `checkJavaApiCoverage()`；45 项缺失 API 逐条登记进 [`capability-inventory.md`](../live/capability-inventory.md) §3b（8 类处置与理由）⇒ 核对器 **100/100**（55 实现 + 45 登记） | ✅ 10-19 |
 | `#532` | 七猫[官方]v3.9.61「山海经密码（全集）同名动漫原著」正文报「部分出版书籍 epub/zip 无法解密」：实证**不可复现**（bid=207157 全部 32 章均纯文本、0 PK；引擎链 `content` 正常返回 `paragraphs`）⇒ 用户 10-19 清除缓存后复测正常，**结案**。★ 顺手修 `__yueduSendable` 的 JStringImpl 判据：`v instanceof __JStringImpl` 引用的是 `__PACKAGES_NS` IIFE 内的**局部变量** ⇒ 全局作用域下恒抛 `ReferenceError`，被外层 `try` 吞掉后整表退化成 `String(v)`（= `#531` 同族症状复发，且让 `#406` 回归锁由 753 掉到 748）⇒ 改用原型非枚举标记 `__isJString` 做鸭子判断 | ✅ 10-19 |
+
+## BF. 2026-10-20（`#487` / `#496` 结案 · 用户逐条拍板）
+
+| 编号 | 一句话 | 状态 |
+|-|-|-|
+| `#487` | **worker 求值 IPC 优化结案（该方向无效）**：用户 10-20 判定「是否已在 `#536` 四方向实测中」⇒ **是**。`#536` 方向②计时埋点实测 worker 往返 ~10ms/次 ⇒ 「CPU 密集的小求值不该迁 worker」；方向③「每章 6 次 getString 合 1」⇒ engine 已对每章 6 字段 `Promise.all`、池自动合批 ⇒ **不需要**。IPC 优化的两个前提假设均被实测否定 | ✅ 10-20 |
+| `#496` | **后台任务撞 WAF 不弹有头结案**：用户 10-20 拍板免真机确证（`external.background` 透传 + `ShelfUpdater` 标 background，代码已完成于 `ce68233`） | ✅ 10-20 |
