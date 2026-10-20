@@ -19,7 +19,7 @@
 - **core `diagnose-550` 4/4**：13 个错误串逐条对拍（表里每行都要能命中）· 结果形状 6 例 · 健康结果/空输入**不报**（防「永远报警」）· 未知错误兜底。
 - **端到端**（临时 `PORT=3100` + 独立 `YUEDU_DATA_DIR`，不动用户的 `:3000`）：
   POST 一个坏源 → `counts={error:2,warn:0,info:3}`，`L002:ruleContent.content:FIX`（零宽字符带补丁）、`L008`（语法错）、`L009`×3（必填）。
-- `vue-tsc --noEmit` 干净 · `pnpm --filter web build` ✓（32.3s）· core/server typecheck 干净。
+- **core 全量 777/777**（773 + 新增 4）· `vue-tsc --noEmit` 干净 · `pnpm --filter web build` ✓（32.3s）· core/server typecheck 干净。
 - 产物：`server-bundle.mjs` 重打（含 `/api/doctor/inspect`）+ `apps/web/dist` 重建 ⇒ **`:3000` 需重启**。
 
 ## 3. 设计取舍（写进代码注释）
