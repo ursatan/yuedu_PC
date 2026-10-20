@@ -15,7 +15,9 @@
     "check:probes": "node scripts/check-script-syntax.mjs",
     "check:docs": "node scripts/docs-size.mjs",
     "check:doctor": "tsx scripts/source-doctor.mts",
-    "check:caps": "node scripts/check-capabilities.mjs"
+    "check:caps": "node scripts/check-capabilities.mjs",
+    "check:lint": "tsx scripts/rule-lint.mts",
+    "check:lint:write": "tsx scripts/rule-lint.mts --write --fix-plan"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
