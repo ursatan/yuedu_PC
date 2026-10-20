@@ -84,6 +84,125 @@ function applyFix(f: InspectorFinding) {
   setPath(fix.field, next);
   void runInspect();
 }
+/* ---------------- `#551` 源医生 · 单字段试跑 + 选择器探针（无 LLM） ---------------- */
+interface ProbeCandidate {
+  selector: string;
+  hitCount: number;
+  why: string;
+}
+interface ProbeOut {
+  ok: boolean;
+  value: string;
+  hitCount: number | null;
+  length: number;
+  ms: number;
+  error?: string;
+  code?: string;
+  hints?: string[];
+  candidates?: ProbeCandidate[];
+}
+/** 试跑物料：粘贴的 HTML/JSON，或从 URL 取回的页面（**不入库**，只在本次编辑会话里） */
+const probeContent = ref('');
+const probeUrl = ref('');
+const probeOpen = ref(false);
+const fetchingPage = ref(false);
+const probeMsg = ref('');
+/** 每个字段一份试跑结果（键 = 字段 path） */
+const probeResults = ref<Record<string, ProbeOut>>({});
+const probing = ref<Record<string, boolean>>({});
+
+/** 取页：走 `/api/proxy`（与图片/媒体同一条通路，源头/Cookie 都在） */
+async function fetchProbePage() {
+  const u = probeUrl.value.trim();
+  if (!u) return;
+  fetchingPage.value = true;
+  probeMsg.value = '';
+  try {
+    const q = `/api/proxy?u=${encodeURIComponent(u)}${isDraft.value ? '' : `&sid=${encodeURIComponent(props.source.id)}`}`;
+    const r = await fetch(q);
+    if (!r.ok) {
+      probeMsg.value = `取页失败 HTTP ${r.status}`;
+      return;
+    }
+    probeContent.value = await r.text();
+    probeMsg.value = `已取到 ${probeContent.value.length} 字符`;
+  } catch {
+    probeMsg.value = '取页失败（服务端没起或网络不通）';
+  } finally {
+    fetchingPage.value = false;
+  }
+}
+/**
+ * **试跑一条字段**：先 B（解出什么），0 命中再自动接 C（候选）。
+ *
+ * 为什么合并成一个按钮：用户要的是「这条字段对不对」，不是「先选 B 还是 C」。
+ * 候选是有成本的（每个候选都要真跑一次）⇒ 只在 0 命中时才做。
+ */
+async function runProbe(path: string) {
+  const rule = getPath(path);
+  if (typeof rule !== 'string' || !rule.trim()) {
+    probeMsg.value = '该字段不是文本规则（或为空），无法试跑';
+    return;
+  }
+  if (!probeContent.value.trim()) {
+    probeMsg.value = '先给试跑物料（粘贴内容或从 URL 取页）';
+    probeOpen.value = true;
+    return;
+  }
+  probing.value = { ...probing.value, [path]: true };
+  probeMsg.value = '';
+  try {
+    const body: Record<string, unknown> = {
+      rule,
+      content: probeContent.value,
+      field: path,
+      ...(isDraft.value ? {} : { sourceId: props.source.id }),
+      ...(probeUrl.value.trim() ? { baseUrl: probeUrl.value.trim() } : {}),
+    };
+    const r = await fetch('/api/doctor/probe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) {
+      probeMsg.value = `试跑失败 HTTP ${r.status}`;
+      return;
+    }
+    const j = (await r.json()) as ProbeOut;
+    // 0 命中 ⇒ 接 C：把能命中的候选跑出来（服务端只在 0 命中时给）
+    if (!j.ok && j.hitCount === 0) {
+      try {
+        const r2 = await fetch('/api/doctor/selector-probe', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ selector: rule, content: probeContent.value, ...(isDraft.value ? {} : { sourceId: props.source.id }) }),
+        });
+        if (r2.ok) {
+          const j2 = (await r2.json()) as { candidates?: ProbeCandidate[] };
+          j.candidates = j2.candidates ?? [];
+        }
+      } catch {
+        /* 候选失败不影响试跑结论 */
+      }
+    }
+    probeResults.value = { ...probeResults.value, [path]: j };
+  } catch {
+    probeMsg.value = '试跑失败（服务端没起或网络不通）';
+  } finally {
+    probing.value = { ...probing.value, [path]: false };
+  }
+}
+/** 采用候选：把字段规则换成候选选择器，并立刻复跑一次 */
+function adoptCandidate(path: string, sel: string) {
+  setPath(path, sel);
+  void runProbe(path);
+}
+/** 试跑结论的一行摘要（命中数 null = 纯 JS 规则，没有命中数这回事） */
+function probeLine(r: ProbeOut): string {
+  const hit = r.hitCount === null ? '命中数不适用（纯 JS）' : `命中 ${r.hitCount}`;
+  return `${r.ok ? '✅' : '❌'} ${r.ok ? `解出 ${r.length} 字` : (r.error ?? '失败')} · ${hit} · ${r.ms}ms`;
+}
+
 /** 编辑器 raw 变化 → 防抖 700ms 体检；打开时先体检一次 */
 watch(
   raw,
@@ -701,6 +820,24 @@ defineExpose({ syncJsonToRaw });
       <div class="we-hint we-hint-top">
         所有字段均支持 JS 规则；双击编辑区进入增强编辑（语法高亮 / 补全 / 字号 / 快捷符号 / 格式化）。
       </div>
+      <!-- `#551` 试跑物料：给一条字段规则一份「页面」，才能单条试跑 -->
+      <div v-if="curTab" class="we-probe-src">
+        <div class="we-probe-head">
+          <button class="btn sm" @click="probeOpen = !probeOpen">{{ probeOpen ? '收起试跑物料' : '🧪 试跑物料' }}</button>
+          <span class="we-probe-tip">给下面的字段一份页面（粘贴或从 URL 取），就能逐条试跑</span>
+          <span style="flex: 1"></span>
+          <span v-if="probeMsg" class="we-msg" :class="{ err: probeMsg.includes('失败') }">{{ probeMsg }}</span>
+        </div>
+        <div v-if="probeOpen" class="we-probe-body">
+          <div class="we-probe-row">
+            <input v-model="probeUrl" class="we-input" placeholder="页面 URL（留空则不绝对化相对链接）" />
+            <button class="btn sm" :disabled="fetchingPage" @click="fetchProbePage">{{ fetchingPage ? '取页中…' : '取页' }}</button>
+            <button class="btn sm ghost" @click="probeContent = ''">清空</button>
+          </div>
+          <textarea v-model="probeContent" class="we-input we-probe-area" rows="5" placeholder="粘贴 HTML / JSON（不入库，仅本次编辑会话可见）"></textarea>
+          <div class="we-probe-tip">物料 {{ probeContent.length }} 字符 · 需要 JS 渲染的页面请在「站点探查」里取到后粘贴进来</div>
+        </div>
+      </div>
       <template v-if="tab === 'json'">
         <!-- `#162`：JSON 源码 tab 单独走 JSON 语法（含折叠 + `jsonParseLinter`），
              不再拿 JS 语法去糊 JSON；`pos-key` 让它切 tab 回来时接着上次的光标 -->
@@ -719,10 +856,30 @@ defineExpose({ syncJsonToRaw });
               :class="severityOf(f.path)"
               :title="findingsFor(f.path).map((x) => `${x.ruleId}：${x.message}`).join('\n')"
             ></span>
+            <span style="flex: 1"></span>
+            <!-- `#551`：单字段试跑（0 命中会自动带出候选） -->
+            <button class="btn sm ghost we-probe-btn" :disabled="probing[f.path]" @click="runProbe(f.path)">
+              {{ probing[f.path] ? '试跑中…' : '▶ 试跑' }}
+            </button>
           </label>
           <!-- ⚠️ 不再传 `:rows`：高度已统一为「初始 2 行 / 最多 9 行」（见 FieldDef 的注释） -->
           <!-- `#162`：`pos-key` 用字段的 `path`（**不能用下标**：切 tab 后字段集合不同会串） -->
           <RuleFieldEditor v-model="field(f.path).value" :label="f.label" :pos-key="f.path" />
+          <!-- `#551`：试跑结论（值 / 命中数 / 耗时 / 候选） -->
+          <div v-if="probeResults[f.path]" class="we-probe-out" :class="{ bad: !probeResults[f.path].ok }">
+            <div class="we-probe-line">{{ probeLine(probeResults[f.path]) }}</div>
+            <div v-if="probeResults[f.path].ok && probeResults[f.path].value" class="we-probe-val">解出：{{ probeResults[f.path].value.slice(0, 300) }}</div>
+            <div v-for="(h, i) in probeResults[f.path].hints ?? []" :key="`h${i}`" class="we-probe-hint">{{ h }}</div>
+            <div v-if="probeResults[f.path].candidates?.length" class="we-probe-cands">
+              <div class="we-probe-tip">0 命中 —— 下面是这份物料里能命中的写法：</div>
+              <div v-for="(c, i) in probeResults[f.path].candidates" :key="i" class="we-probe-cand">
+                <code>{{ c.selector }}</code>
+                <span class="we-probe-hit">命中 {{ c.hitCount }}</span>
+                <span class="we-probe-why">{{ c.why }}</span>
+                <button class="btn sm" @click="adoptCandidate(f.path, c.selector)">采用</button>
+              </div>
+            </div>
+          </div>
           <!-- `#550`：该字段的问题与一键修复 -->
           <div v-if="findingsFor(f.path).length" class="we-findings">
             <div v-for="(x, i) in findingsFor(f.path)" :key="i" class="we-finding" :class="x.severity">
@@ -794,7 +951,32 @@ defineExpose({ syncJsonToRaw });
 .we-tab.on { color: var(--text-0); border-bottom-color: var(--acc); background: var(--bg-2); }
 .we-body { padding: 14px; overflow: auto; flex: 1; }
 .we-field { margin-bottom: 10px; }
-.we-field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+/* `#551`：label 行改成 flex，试跑按钮靠右（诊断点在标题后） */
+.we-field label { display: flex; align-items: center; gap: 0; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+.we-probe-btn { padding: 1px 6px; font-size: 11px; line-height: 1.4; }
+/* `#551` 试跑物料区 */
+.we-probe-src { margin: 0 0 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-2); }
+.we-probe-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px; }
+.we-probe-body { display: flex; flex-direction: column; gap: 6px; padding: 0 8px 8px; }
+.we-probe-row { display: flex; gap: 6px; align-items: center; }
+.we-input {
+  flex: 1; min-width: 0; font-family: var(--font); font-size: 12px; color: var(--text-0);
+  background: var(--bg-1); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px;
+}
+.we-probe-area { width: 100%; resize: vertical; font-size: 11.5px; line-height: 1.5; }
+.we-probe-tip { font-size: 11px; color: var(--faint); }
+/* `#551` 试跑结论 */
+.we-probe-out { margin-top: 4px; padding: 6px 8px; border-radius: 6px; background: var(--bg-2); border: 1px solid var(--border); }
+.we-probe-out.bad { border-color: var(--red); }
+.we-probe-line { font-size: 11.5px; color: var(--green); }
+.we-probe-out.bad .we-probe-line { color: var(--red); }
+.we-probe-val { margin-top: 3px; font-size: 11px; color: var(--muted); word-break: break-all; white-space: pre-wrap; max-height: 90px; overflow: auto; }
+.we-probe-hint { margin-top: 3px; font-size: 11px; color: var(--orange); }
+.we-probe-cands { margin-top: 5px; display: flex; flex-direction: column; gap: 3px; }
+.we-probe-cand { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
+.we-probe-cand code { font-size: 11px; color: var(--acc); background: var(--bg-1); padding: 1px 5px; border-radius: 4px; }
+.we-probe-hit { color: var(--green); }
+.we-probe-why { color: var(--faint); flex: 1; }
 .we-hint { font-size: 12px; color: var(--faint); margin-top: 4px; }
 /* 顶部那条唯一提示（②-a）：贴住内容顶、与下面第一个字段拉开一点距离，别和 label 粘在一起 */
 .we-hint-top {

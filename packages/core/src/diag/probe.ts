@@ -1,0 +1,540 @@
+/**
+ * `#551` **源医生 v2-B/C：单字段试跑 + 选择器探针**（无 LLM）。
+ *
+ * 背景（`#550` 之后缺的那一环）：`#542` 的 lint 能判「规则**像**写错了」，`#550` 的归因表能说
+ * 「运行时为什么坏」——但用户在编辑器里改一条字段时，**不知道这条字段解出什么**。
+ * 现在的做法只能「整源跑一个 action」，坏了也不知道是 6 条字段里的哪一条。
+ *
+ * 本模块补的就是「**写一条、验一条**」：给一条字段规则 + 一份内容 → 报
+ * **解出的值 / 命中数 / 耗时 / 错误码**；0 命中时再给**启发式候选**（纯规则，不调 LLM）。
+ *
+ * 纪律（与 `#542`/`#550` 同一套）：
+ *  · **不写第二份求值**：规则求值一律走引擎同一份 `AnalyzeRule`（`selector/analyze.ts`），
+ *    JS 走 `createHybridJsEvaluator`（同一条 L1/worker 分流），规则桥走 `makeRuleBridge` 的唯一实现。
+ *    ⇒ 探针对同一条规则给出的结果，与真跑引擎时**必然一致**（否则就是 bug，不是「探针近似」）。
+ *    （旧教训：`#158`「两处各写一份后来漂了」锁住 6 个源；`#313` 三处规则桥类型对不上。）
+ *  · **0 命中必须可见**：命中数 0 时给 `SELECTOR_MISS` 码 + 候选列表，绝不静默返回空串。
+ *  · **一份内容只解析一次**：候选用**同一个 AnalyzeRule 实例**逐个试（`domCache` 只留一槽，
+ *    换实例 = 每候选重新 parse 一次；实测 6.19MB 目录页单次 parse 常驻 530MB，多解析会 OOM）。
+ *  · **探针不发网络请求**：内容由调用方给（粘贴的 HTML/JSON，或服务端取好页再传进来）。
+ *    core 侧没有 HttpClient，也不该有。
+ */
+
+import { createVariableStore } from '../store';
+import { resolveUrl } from '../net/url-resolve';
+import { AnalyzeRule } from '../selector/analyze';
+import { createHybridJsEvaluator } from '../selector/js';
+import { makeRuleBridge } from '../selector/rule-bridge';
+import { diagnoseFailure } from './diagnose';
+import type { AnalyzeEnv, JsEvaluator } from '../selector/types';
+import type { JsSandboxPool } from '../contract/engine';
+
+/** 试跑取值形态：单值 / 字符串列表 / 元素列表（覆盖 Legado 的 getString/getStringList/getElements） */
+export type ProbeMode = 'string' | 'list' | 'elements';
+
+/** 探针链路自己的失败码（与 `diagnose.ts` 的 `DIAGNOSE_CODES` 互补，不重叠） */
+export const PROBE_CODES = {
+  /** 没给规则（空串 / 字段不存在） */
+  NO_RULE: 'NO_RULE',
+  /** 没给试跑内容 */
+  NO_CONTENT: 'NO_CONTENT',
+} as const;
+
+export interface ProbeRequest {
+  /** 字段规则串（如 `.book-name@text` / `$.data.title` / `@js: ...`） */
+  rule: string;
+  /** 试跑内容：HTML / JSON 文本（也可直接给已解析的对象/元素） */
+  content?: unknown;
+  /** 绝对化基准（`@href`/`@src` 会用到）；给 URL 试跑时必填，否则相对链接原样返回 */
+  baseUrl?: string;
+  mode?: ProbeMode;
+  /** `getString(rule, isUrl)` 的第二参：该字段产出的是 URL ⇒ 走 URL 绝对化 */
+  isUrl?: boolean;
+  /** 源 jsLib（每次求值前置注入，Legado `AnalyzeRule.getJSLib` 语义） */
+  lib?: string;
+  /** 源字段快照（`source.bookSourceUrl` / `source.getKey()` 等绑定） */
+  source?: Record<string, unknown>;
+  /** book 实体桩（目录/正文规则常读 `book.bookUrl`） */
+  book?: Record<string, unknown>;
+  /** chapter 实体桩 */
+  chapter?: Record<string, unknown>;
+  /** 预置变量（`@get:` / `{{}}` 会读到） */
+  vars?: Record<string, unknown>;
+  /** worker 池（带品牌标记才生效；不传则全走 L1 —— 与引擎同一条分流） */
+  pool?: JsSandboxPool & { __yueduWorkerPool?: boolean };
+  /** 字段路径（仅回显，不构成判据） */
+  field?: string;
+}
+
+export interface ProbeResult {
+  ok: boolean;
+  mode: ProbeMode;
+  /** 解出的值（超长截断，见 `VALUE_MAX`） */
+  value: string;
+  /** `mode='list'` 时的完整列表（每项超长截断） */
+  values: string[];
+  /** 命中元素数；**纯 JS 规则不适用 ⇒ null**（诚实：不给假数字） */
+  hitCount: number | null;
+  /** 元素样本（outerHTML 截断 ×3），`mode='elements'` 时给 */
+  samples: string[];
+  /** 解出值的原始长度（截断前的真实长度） */
+  length: number;
+  ms: number;
+  /** 失败信息（人类可读） */
+  error?: string;
+  /** 失败码（`diagnose.ts` 的码 + `PROBE_CODES`） */
+  code?: string;
+  truncated?: boolean;
+  field?: string;
+  /**
+   * **规则写的提示**（纯判据，不是 LLM 建议）：例如「单值字段却命中了 N 个元素」。
+   * 与 `code` 的区别：code 是「这次试跑失败了」，hints 是「跑通了但形状可疑」。
+   */
+  hints?: string[];
+}
+
+export interface SelectorProbeRequest {
+  selector: string;
+  content: string;
+  baseUrl?: string;
+  lib?: string;
+  source?: Record<string, unknown>;
+  pool?: JsSandboxPool & { __yueduWorkerPool?: boolean };
+  /** 候选上限（默认 8） */
+  maxCandidates?: number;
+}
+
+export interface SelectorCandidate {
+  selector: string;
+  hitCount: number;
+  /** 这个候选是怎么想到的（变体规则 / 页面统计），人审用 */
+  why: string;
+}
+
+export interface SelectorProbeResult {
+  ok: boolean;
+  hitCount: number;
+  samples: string[];
+  /** 0 命中时的启发式候选（按命中数降序）；命中时为空数组 */
+  candidates: SelectorCandidate[];
+  ms: number;
+  error?: string;
+  code?: string;
+}
+
+/** 单值展示上限（超长只回前缀，避免把 6MB 页面回灌给前端） */
+export const VALUE_MAX = 2_000;
+/** 元素样本 outerHTML 截断长度 */
+export const SAMPLE_MAX = 220;
+/** 样本条数 */
+export const SAMPLE_N = 3;
+
+/** 整条规则就是 JS（`<js>…</js>` 全包 / 整字段 `@js:`）⇒ 没有「命中数」可言 */
+const JS_ONLY_RE = /^(?:@js:[\w\W]*|<js>[\w\W]*<\/js>)$/;
+
+function nowMs(): number {
+  return Number(process.hrtime.bigint() / 1_000_000n);
+}
+
+function truncate(s: string, max: number): { text: string; truncated: boolean } {
+  if (s.length <= max) return { text: s, truncated: false };
+  return { text: s.slice(0, max), truncated: true };
+}
+
+function isBlankContent(c: unknown): boolean {
+  if (c == null) return true;
+  if (typeof c === 'string') return c.trim() === '';
+  if (Array.isArray(c)) return c.length === 0;
+  if (typeof c === 'object') return Object.keys(c as Record<string, unknown>).length === 0;
+  return false;
+}
+
+/**
+ * 造一份**与引擎同构**的求值环境。
+ *
+ * 差异只有「能力弱一些」：探针没有 CookieStore / 登录头 / WebView（这些要服务端注入，
+ * core 侧不该有），所以脚本里 `java.ajax` 会走 L1 的缺省同步 HTTP、`java.webView` 走静态抓取。
+ * ⚠️ 这是**能力边界**，不是「另一套实现」——需要完整能力的场景请走 `/api/run` 真跑。
+ */
+function makeProbeEnv(req: {
+  baseUrl?: string;
+  lib?: string;
+  source?: Record<string, unknown>;
+  book?: Record<string, unknown>;
+  chapter?: Record<string, unknown>;
+  vars?: Record<string, unknown>;
+  pool?: JsSandboxPool & { __yueduWorkerPool?: boolean };
+}): { env: AnalyzeEnv; javaExtra: Record<string, unknown> } {
+  const variables = createVariableStore(req.vars ?? {});
+  const javaExtra: Record<string, unknown> = {};
+  const base = req.baseUrl;
+  /**
+   * 求值器**先占个位**再换真的：规则桥与 `javaExtra` 都要在 `AnalyzeRule` 构造时就拿到 env，
+   * 而 `createHybridJsEvaluator` 又要拿 env 去装规则桥 —— 两者互相依赖，只能靠这层间接。
+   * （不是「两套实现」：占位只在构造期存在，构造完成后 `jsEvalImpl` 立刻换成真的。）
+   */
+  let jsEvalImpl: JsEvaluator = () => '';
+  const env: AnalyzeEnv = {
+    variables,
+    javaExtra,
+    ...(base ? { baseUrl: base } : {}),
+    ...(req.source ? { sourceData: req.source, sourceFields: req.source } : {}),
+    ...(req.book ? { bookData: req.book } : {}),
+    ...(req.chapter ? { chapterData: req.chapter } : {}),
+    toAbsolute: (u) => resolveUrl(base, u),
+    jsEval: (code, bindings) => jsEvalImpl(code, bindings),
+    jsEvalSync: (code, bindings) => jsEvalImpl(code, bindings),
+  };
+  jsEvalImpl = createHybridJsEvaluator({
+    variables,
+    javaExtra,
+    ...(req.lib ? { lib: req.lib } : {}),
+    ...(req.pool ? { pool: req.pool } : {}),
+    // 规则桥：worker 里 java.getElements/getStringList/setContent 经 RPC 回到这里
+    // —— 与引擎同一份实现（`#313`），避免「探针与真跑两套口径」
+    ruleBridge: makeRuleBridge({ env: () => env, baseUrl: base ?? '', warn: () => {} }),
+  });
+  return { env, javaExtra };
+}
+
+/** 元素 → 样本文本（HTML 元素取 outerHTML；JSON 值取 JSON 串），超长截断 */
+function sampleOf(el: unknown): string {
+  if (el == null) return '';
+  const o = el as { outerHTML?: unknown; outerHtml?: unknown };
+  if (typeof o.outerHTML === 'string') return truncate(o.outerHTML, SAMPLE_MAX).text;
+  if (typeof o.outerHtml === 'string') return truncate(o.outerHtml, SAMPLE_MAX).text;
+  try {
+    return truncate(JSON.stringify(el) ?? '', SAMPLE_MAX).text;
+  } catch {
+    return truncate(String(el), SAMPLE_MAX).text;
+  }
+}
+
+function samplesOf(els: unknown[]): string[] {
+  return els.slice(0, SAMPLE_N).map(sampleOf);
+}
+
+/**
+ * **B. 单字段试跑**：一条字段规则 + 一份内容 → 解出的值 / 命中数 / 耗时。
+ *
+ * 语义与引擎完全一致：`mode='string'` 就是 `getString`（URL 字段传 `isUrl: true`），
+ * `list` 是 `getStringList`，`elements` 是 `getElements`。
+ */
+export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
+  const t0 = nowMs();
+  const mode: ProbeMode = req.mode ?? 'string';
+  const field = req.field;
+  const base = {
+    ok: false,
+    mode,
+    value: '',
+    values: [] as string[],
+    hitCount: null as number | null,
+    samples: [] as string[],
+    length: 0,
+    ms: 0,
+    ...(field ? { field } : {}),
+  };
+
+  const rule = typeof req.rule === 'string' ? req.rule : '';
+  if (!rule.trim()) {
+    return { ...base, ms: nowMs() - t0, code: PROBE_CODES.NO_RULE, error: '规则为空（先填规则再试跑）' };
+  }
+  if (isBlankContent(req.content)) {
+    return { ...base, ms: nowMs() - t0, code: PROBE_CODES.NO_CONTENT, error: '试跑内容为空（粘贴 HTML/JSON，或先取一次页面）' };
+  }
+
+  const { env } = makeProbeEnv(req);
+  try {
+    const ar = new AnalyzeRule(env).setContent(req.content, req.baseUrl);
+    if (mode === 'elements') {
+      const els = (await ar.getElements(rule)) as unknown[];
+      const arr = Array.isArray(els) ? els : [els];
+      const items = arr.filter((x) => x != null);
+      return {
+        ...base,
+        ok: true,
+        hitCount: items.length,
+        samples: samplesOf(items),
+        value: items.length ? sampleOf(items[0]) : '',
+        length: items.length,
+        ...(items.length ? {} : { code: 'SELECTOR_MISS', error: '0 命中：该选择器在给定内容里没有匹配到元素' }),
+        ms: nowMs() - t0,
+      };
+    }
+    if (mode === 'list') {
+      const list = await ar.getStringList(rule);
+      const arr = Array.isArray(list) ? list : [];
+      const joined = arr.join('\n');
+      const { text, truncated } = truncate(joined, VALUE_MAX);
+      return {
+        ...base,
+        ok: true,
+        hitCount: arr.length,
+        values: arr.map((s) => truncate(String(s ?? ''), VALUE_MAX).text),
+        value: text,
+        length: joined.length,
+        ...(truncated ? { truncated } : {}),
+        ...(arr.length ? {} : { code: 'SELECTOR_MISS', error: '0 命中：列表规则没有取到任何字符串' }),
+        ms: nowMs() - t0,
+      };
+    }
+    // ---- mode = 'string'（默认） ----
+    // 命中数**另跑一次 getElements**：同一实例 ⇒ 复用同一份 DOM 解析（零额外 parse）。
+    // 纯 JS 规则不给命中数（它本来就没有「选中了几个元素」这回事，给 0 会误导）。
+    let hitCount: number | null = null;
+    if (!JS_ONLY_RE.test(rule.trim())) {
+      try {
+        const els = (await ar.getElements(rule)) as unknown[];
+        hitCount = (Array.isArray(els) ? els : [els]).filter((x) => x != null).length;
+      } catch {
+        hitCount = null; // 求值失败由下面的 getString 统一报，命中数留空即可
+      }
+    }
+    const raw = await ar.getString(rule, req.isUrl === true);
+    const s = typeof raw === 'string' ? raw : raw == null ? '' : String(raw);
+    const { text, truncated } = truncate(s, VALUE_MAX);
+    const empty = s.trim() === '';
+    /**
+     * **单值字段却命中多个元素** —— 这是写规则时最常栽的形状：
+     * Legado `getString` = `getStringList().join("\n")`（实测：`.name` 在含 2 个 .name 的页上
+     * 解出 `雪中悍刀行\n雪中悍刀行2`），于是「选择器写宽了」不会报错，而是**静默给出拼接串**
+     * ⇒ 详情页书名变成一大坨。这里把它显式说出来（`#551` 的判据，不是猜测）。
+     */
+    const hints: string[] = [];
+    if (!empty && mode === 'string' && (hitCount ?? 0) > 1 && s.includes('\n')) {
+      hints.push(`命中 ${hitCount} 个元素但这是单值字段：Legado 会按 \\n 拼成一串 —— 选择器大概率写宽了（应收敛到 1 个）`);
+    }
+    return {
+      ...base,
+      ok: !empty,
+      hitCount,
+      value: text,
+      length: s.length,
+      ...(truncated ? { truncated } : {}),
+      ...(hints.length ? { hints } : {}),
+      ...(empty
+        ? {
+            code: hitCount === 0 ? 'SELECTOR_MISS' : 'EMPTY_CONTENT',
+            error: hitCount === 0 ? '0 命中：选择器没匹配到元素，解出空串' : '解出空串（规则跑通了，但没取到文本）',
+          }
+        : {}),
+      ms: nowMs() - t0,
+    };
+  } catch (e) {
+    // 复用 `#550` 的归因表：探针不自己编一套「这可能是什么原因」。
+    // ⚠️ `diagnoseFailure` 只吃**字符串**（非字符串一律当空 ⇒ 返回 null）——这里必须自己转成消息串。
+    const d = diagnoseFailure({ error: e instanceof Error ? e.message : String(e) });
+    return {
+      ...base,
+      ms: nowMs() - t0,
+      code: d?.code ?? 'UNKNOWN',
+      error: `${d?.title ?? '试跑失败'}：${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* C. 选择器探针                                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * **0 命中的变体候选**（纯规则，无 LLM）。
+ *
+ * 每条都写清「为什么想到它」——用户看到的不是「AI 猜的」，而是可复核的启发式。
+ * ⚠️ 只做**语法变体**（同一语义、不同写法），不做语义重写（那属于 `#543` 的人审补丁）。
+ */
+function variantsOf(sel: string): { selector: string; why: string }[] {
+  const s = sel.trim();
+  const out: { selector: string; why: string }[] = [];
+  const push = (selector: string, why: string) => {
+    const t = selector.trim();
+    if (t && t !== s && !out.some((x) => x.selector === t)) out.push({ selector: t, why });
+  };
+
+  // ① 去掉末尾的 `@attr`（`.a@href` ⇒ `.a`）：Legado 里 @attr 只是「取属性」，
+  //    选择器本身写错时，剥掉它才能看清「到底选中了没」。
+  if (!s.startsWith('@@')) {
+    const m = /@([\w:.-]+)$/.exec(s);
+    if (m) push(s.slice(0, m.index), `去掉末尾的 @${m[1]}（先看选择器本身命不命中）`);
+    // ② 换属性：@text ↔ @ownText ↔ @html（站点把文本塞进子节点时 @text 会取到拼接值）
+    if (/@text$/.test(s)) push(s.replace(/@text$/, '@ownText'), '换 @ownText（只取本节点直接文本，不含子节点）');
+    if (/@text$/.test(s)) push(s.replace(/@text$/, '@html'), '换 @html（看该节点的原始 HTML）');
+  }
+  // ③ 去掉 `##正则` 段（正则写错是 0 命中的常见原因，且它会掩盖选择器是否命中）
+  const hash = s.indexOf('##');
+  if (hash > 0) push(s.slice(0, hash), '去掉 ## 之后的正则段（先看选择器本身命不命中）');
+  // ④ `class.x` ⇄ `.x`（Legado 两种写法等价，手写时常混）
+  const cm = /^class\.([\w-]+)$/.exec(s);
+  if (cm) push(`.${cm[1]}`, '等价写法：class.x ⇒ .x');
+  else if (/^\.[\w-]+$/.test(s)) push(`class.${s.slice(1)}`, '等价写法：.x ⇒ class.x');
+  // ⑤ `#id` ⇄ `id.x`
+  const im = /^id\.([\w-]+)$/.exec(s);
+  if (im) push(`#${im[1]}`, '等价写法：id.x ⇒ #x');
+  else if (/^#[\w-]+$/.test(s)) push(`id.${s.slice(1)}`, '等价写法：#x ⇒ id.x');
+  // ⑥ 去掉末尾索引（`.0` / `!0`）：索引越界会让「能命中」变成「0 命中」
+  if (/\.\d+$/.test(s)) push(s.replace(/\.\d+$/, ''), '去掉末尾的位置索引（先看有没有命中）');
+  if (/![-\d!]+$/.test(s)) push(s.replace(/![-\d!]+$/, ''), '去掉末尾的排除/索引段');
+  return out;
+}
+
+/** 页面里出现频次最高的 class（正则扫描，不额外 parse —— 大页面 parse 一次常驻 530MB） */
+function topClasses(html: string, n: number): string[] {
+  const freq = new Map<string, number>();
+  // 只看前 512KB：候选是启发式，尾部内容对「哪个 class 常见」影响极小，
+  // 但能省掉对 6MB 页做整串正则（实测单次 ~30ms，试跑是交互路径，不能卡）。
+  const src = html.slice(0, 524_288);
+  const re = /class\s*=\s*["']([^"']{1,80})["']/gi;
+  let m: RegExpExecArray | null;
+  let guard = 0;
+  while ((m = re.exec(src)) !== null && guard++ < 20_000) {
+    for (const c of m[1]!.split(/\s+/)) {
+      const k = c.trim();
+      // 跳过明显是模板/哈希噪声的名（对选书源字段没有意义）
+      if (!k || k.length > 40 || /^\d|^_$/.test(k)) continue;
+      freq.set(k, (freq.get(k) ?? 0) + 1);
+    }
+  }
+  return [...freq.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, n)
+    .map(([k]) => k);
+}
+
+/**
+ * JSON 页 ⇒ 键路径候选（`$.k` / `$.k[*]` / `$.k.child`）。
+ *
+ * 为什么必须专门做一条：JSON 内容上 CSS 选择器**必然** 0 命中，此时给用户列「页面里的 class 名」
+ * 是纯粹的噪音；而 JSON 的键名是**页面上真实存在的**，列出来就是可直接抄的答案。
+ * 下钻规则只走两层（`$.k` → 数组加 `[*]` → 对象加子键）——再深就是替用户写规则了（那是 `#543` 的人审范围）。
+ */
+function jsonKeysOf(text: string, n: number): string[] {
+  const t = text.trim();
+  if (!t.startsWith('{') && !t.startsWith('[')) return [];
+  let o: unknown;
+  try {
+    o = JSON.parse(t) as unknown;
+  } catch {
+    return []; // 不是合法 JSON ⇒ 不给候选（不猜）
+  }
+  const out: string[] = [];
+  if (Array.isArray(o)) return o.length ? ['$[*]', '$[0]'] : [];
+  if (!o || typeof o !== 'object') return [];
+  const obj = o as Record<string, unknown>;
+  for (const k of Object.keys(obj)) {
+    out.push(`$.${k}`);
+    const v = obj[k];
+    if (Array.isArray(v)) {
+      if (v.length) out.push(`$.${k}[*]`);
+    } else if (v && typeof v === 'object') {
+      const sub = v as Record<string, unknown>;
+      for (const c of Object.keys(sub).slice(0, 3)) {
+        out.push(`$.${k}.${c}`);
+        // 子键是数组 ⇒ 顺带给 `[*]`（列表字段的惯用写法，用户抄了就能用）
+        if (Array.isArray(sub[c]) && (sub[c] as unknown[]).length) out.push(`$.${k}.${c}[*]`);
+      }
+    }
+    if (out.length >= n * 3) break;
+  }
+  return out.slice(0, n * 3);
+}
+
+/** JSON 规则（`$.…` / `$[…]` / `@json:`）——命中数口径与 CSS 不同，见 `hitOf` 注释 */
+const JSON_RULE_RE = /^(?:\$|@json:)/i;
+
+/**
+ * **C. 选择器探针**：命中数 + 样本 + 0 命中的启发式候选。
+ *
+ * 顺序：① 原选择器 → ② 语法变体（每个都报真实命中数）→ ③ 仍 0 ⇒ 页面统计候选
+ * （HTML 给 class 频次 top N；JSON 给顶层键 `$.key`）。
+ */
+export async function probeSelector(req: SelectorProbeRequest): Promise<SelectorProbeResult> {
+  const t0 = nowMs();
+  const sel = typeof req.selector === 'string' ? req.selector : '';
+  if (!sel.trim()) return { ok: false, hitCount: 0, samples: [], candidates: [], ms: nowMs() - t0, code: PROBE_CODES.NO_RULE, error: '选择器为空' };
+  if (isBlankContent(req.content)) {
+    return { ok: false, hitCount: 0, samples: [], candidates: [], ms: nowMs() - t0, code: PROBE_CODES.NO_CONTENT, error: '内容为空（粘贴 HTML/JSON，或先取一次页面）' };
+  }
+
+  const { env } = makeProbeEnv({ ...req, vars: {} });
+  // ★ 一个实例跑到底：候选用同一个 AnalyzeRule ⇒ 整轮只 parse 一次 DOM
+  const ar = new AnalyzeRule(env).setContent(req.content, req.baseUrl);
+  /**
+   * 命中数。
+   *
+   * **CSS/XPath**：选中几个元素就是几（与引擎 `getElements` 完全同口径）。
+   * **JSON**：`getElements` 只在值**是数组**时给个数（`$.data` 是个对象 ⇒ 回 `[]`），
+   * 于是「键存在」会被误报成 0 命中 —— 实测 `{"data":{…}}` 上 `$.data` 的
+   * `getElements` = `[]` 但 `getElement` = 该对象。故 JSON 规则先数元素、
+   * 元素数为 0 时再退到 `getElement` 的**存在性**（非 null ⇒ 1）。
+   * 这不是两套判据，是「JSON 没有元素概念」这件事本身要求的口径。
+   */
+  const hitOf = async (rule: string): Promise<number> => {
+    try {
+      const els = (await ar.getElements(rule)) as unknown[];
+      const n = (Array.isArray(els) ? els : [els]).filter((x) => x != null).length;
+      if (n > 0) return n;
+      if (JSON_RULE_RE.test(rule.trim())) {
+        const v = await ar.getElement(rule);
+        return v === undefined || v === null ? 0 : 1;
+      }
+      return 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  try {
+    const els = (await ar.getElements(sel)) as unknown[];
+    const arr = (Array.isArray(els) ? els : [els]).filter((x) => x != null);
+    const main = arr.length > 0 ? arr.length : JSON_RULE_RE.test(sel.trim()) ? await hitOf(sel) : 0;
+    if (main > 0) {
+      // JSON 命中「一个值」时 arr 可能是空的（对象/标量不是元素）⇒ 样本从 getElement 取，别给空样本
+      const samples = arr.length ? samplesOf(arr) : [sampleOf(await ar.getElement(sel))];
+      return { ok: true, hitCount: main, samples, candidates: [], ms: nowMs() - t0 };
+    }
+    // ---- 0 命中：给候选 ----
+    const max = Math.max(1, Math.min(20, req.maxCandidates ?? 8));
+    const cands: SelectorCandidate[] = [];
+    for (const v of variantsOf(sel)) {
+      const n = await hitOf(v.selector);
+      if (n > 0) cands.push({ selector: v.selector, hitCount: n, why: v.why });
+    }
+    if (!cands.length) {
+      const text = typeof req.content === 'string' ? req.content : '';
+      const keys = text ? jsonKeysOf(text, max) : [];
+      if (keys.length) {
+        for (const k of keys) {
+          const n = await hitOf(k);
+          if (n > 0) cands.push({ selector: k, hitCount: n, why: '内容是 JSON：这是页面上真实存在的键路径' });
+        }
+      } else if (text) {
+        for (const c of topClasses(text, max)) {
+          const r = `.${c}`;
+          cands.push({ selector: r, hitCount: await hitOf(r), why: '页面里出现频次最高的 class（按文档出现次数排序）' });
+        }
+      }
+    }
+    cands.sort((a, b) => b.hitCount - a.hitCount);
+    return {
+      ok: false,
+      hitCount: 0,
+      samples: [],
+      candidates: cands.slice(0, max),
+      ms: nowMs() - t0,
+      code: 'SELECTOR_MISS',
+      error: '0 命中（下面是能命中的候选）',
+    };
+  } catch (e) {
+    const d = diagnoseFailure({ error: e instanceof Error ? e.message : String(e) });
+    return {
+      ok: false,
+      hitCount: 0,
+      samples: [],
+      candidates: [],
+      ms: nowMs() - t0,
+      code: d?.code ?? 'UNKNOWN',
+      error: `${d?.title ?? '探针失败'}：${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+}

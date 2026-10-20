@@ -162,6 +162,9 @@ import {
   // `#467` 源 header 规则解析的唯一实现（与两引擎同一份；代理侧只走静态 JSON 形态）
   parseStaticSourceHeader,
   isScriptSourceHeader,
+  // `#551` 源医生 v2-B/C：单字段试跑 + 选择器探针（复用引擎同一份 AnalyzeRule）
+  probeField,
+  probeSelector,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 // `#424`：`/api/proxy` 的媒体流式分支要把 undici 的 web ReadableStream 转成 Node 流管道给客户端
@@ -3592,6 +3595,153 @@ const PROXY_UA_MOBILE =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 const PROXY_UA_DESKTOP =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+/* ------------------------------------------------------------------ */
+/* `#551` 源医生 v2-B/C：单字段试跑 + 选择器探针                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 试跑物料：**给 URL 就取页面**，走 `proxyHttp` + `sourceProxyHeaders`
+ * —— 与 `/api/proxy` **同一条网络通路**（护栏/源头/Cookie/字符集解码全一致）。
+ *
+ * 为什么不另开一条裸 fetch：裸 fetch 正是「一页 60 张封面打满 NAT」这类自伤的来源，
+ * 而且不带头 ⇒ 拿到的很可能是过闸页，试跑结果会指向完全错误的结论。
+ *
+ * ⚠️ **不渲染 JS**（`/api/sessions/render` 那档）：试跑是秒级交互，渲染是秒级~十秒级且要开浏览器。
+ *    需要渲染后 DOM 的页面，请用户在「站点探查」里取到页面后**粘贴内容**进来。
+ */
+async function fetchProbePage(
+  url: string,
+  sid?: string,
+  cs?: string,
+): Promise<{ content?: string; baseUrl?: string; status?: number; error?: string }> {
+  if (!/^https?:\/\//i.test(url)) return { error: 'BAD_URL（只支持 http/https）' };
+  try {
+    const srcHeaders = await sourceProxyHeaders(sid);
+    const res = await proxyHttp.request(url, {
+      headers: { 'User-Agent': PROXY_UA_MOBILE, Accept: '*/*', ...srcHeaders },
+      // `#428`：与主请求同一判据（源显式开了忽略 TLS ⇒ 探针同样放行）
+      ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
+      timeout: 20_000,
+      // `#470`：一次性 arraybuffer（试跑要把整页喂给选择器，流式没有意义）
+      responseType: 'arraybuffer',
+      priority: 'low',
+    });
+    const buf = Buffer.from(res.body as ArrayBuffer);
+    const type = String(res.headers?.['content-type'] ?? '');
+    // `#439`：字符集判定/解码走 core 唯一实现（否则 GBK 页会整页變成 U+FFFD，试跑结论全错）
+    const text = decodeBytes(buf, detectResponseCharset(buf, type, cs ?? ''));
+    return { content: text, baseUrl: res.url || url, status: res.status };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** 源字段快照 → 探针的 `source` 绑定（**只有字段，没有方法**，见路由注释的边界说明） */
+function probeSourceOf(raw: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!raw) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v == null) out[k] = v;
+  }
+  /**
+   * Legado `BaseSource.getKey()` ≡ `bookSourceUrl`（上游定义如此，不是我们推的）。
+   *
+   * 为什么必须自己给：core 的 `entityStub` 对**取不到的方法**会回落成「调用返回空串」的
+   * 嵌套桩（`analyze.ts:608`）⇒ 不给 `getKey` 时 `source.getKey()` **静默返回空串**
+   * （`#551` 实测：`typeof source.getKey === 'function'`，值却是 `''`）。
+   * 引擎侧不会踩这个坑（它的 `makeSourceStub` 定义了 `getKey`）；探针用字段快照 ⇒ 必须补上。
+   * 后续若要彻底消除这份重复，应把 `makeSourceStub` 提到 core（已登记 `#553`）。
+   */
+  out['key'] = String(raw['bookSourceUrl'] ?? '');
+  out['getKey'] = () => String(raw['bookSourceUrl'] ?? '');
+  return out;
+}
+
+/**
+ * **`#551` B：单字段试跑** —— 一条字段规则 + 一份内容 ⇒ 解出的值 / 命中数 / 耗时 / 失败码。
+ *
+ * 内容两条来路：`content`（前端粘贴，或「站点探查」取到的页面）优先；没有则 `url`（服务端代取，带源头）。
+ * 判据全部在 core（`diag/probe.ts`），**与引擎同一个 `AnalyzeRule`** ⇒ 试跑结果 = 真跑结果。
+ *
+ * ⚠️ 诚实边界（别吹成「等于真跑」）：
+ *   · `source` 绑定只有**字段**，没有方法（`source.getKey()` / `source.getVariable()` 会报 UNSUPPORTED）。
+ *     完整源桩在 engine-legado 内部（`makeSourceStub`，未导出），接过来要连带 EngineContext，
+ *     本轮不做（登记为后续项）。字段规则里用到它的比例很低，且失败是**可见**的。
+ *   · 脚本里的 `java.ajax` 走 L1 缺省同步 HTTP（探针不注入 ctx.http）⇒ 慢且会阻塞。
+ */
+app.post<{
+  Body: {
+    sourceId?: string;
+    field?: string;
+    rule?: string;
+    content?: string;
+    url?: string;
+    cs?: string;
+    baseUrl?: string;
+    mode?: 'string' | 'list' | 'elements';
+    isUrl?: boolean;
+  };
+}>('/api/doctor/probe', async (req, reply) => {
+  const b = req.body ?? {};
+  const rule = typeof b.rule === 'string' ? b.rule : '';
+  if (!rule.trim()) return reply.code(400).send({ error: 'RULE_REQUIRED' });
+  let content: string | undefined = typeof b.content === 'string' && b.content ? b.content : undefined;
+  let baseUrl = typeof b.baseUrl === 'string' ? b.baseUrl : undefined;
+  let fetched: { status?: number; error?: string } = {};
+  if (!content && typeof b.url === 'string' && b.url.trim()) {
+    const got = await fetchProbePage(b.url.trim(), b.sourceId, b.cs);
+    if (got.error) return reply.code(502).send({ error: `FETCH_FAILED: ${got.error}` });
+    content = got.content;
+    baseUrl = got.baseUrl ?? b.url.trim();
+    fetched = { status: got.status };
+  }
+  const raw = b.sourceId ? (hub.sources.get(b.sourceId)?.raw as Record<string, unknown> | undefined) : undefined;
+  const r = await probeField({
+    rule,
+    content,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(b.mode ? { mode: b.mode } : {}),
+    ...(b.isUrl ? { isUrl: true } : {}),
+    ...(typeof raw?.['jsLib'] === 'string' ? { lib: raw['jsLib'] as string } : {}),
+    ...(probeSourceOf(raw) ? { source: probeSourceOf(raw) } : {}),
+    ...(b.field ? { field: b.field } : {}),
+  });
+  // ⚠️ 不要再套一层 `ok:true` —— `r.ok` 就是试跑结论（「规则跑通了吗」），覆盖它等于撒谎
+  return { ...r, ...(fetched.status !== undefined ? { fetchedStatus: fetched.status } : {}) };
+});
+
+/**
+ * **`#551` C：选择器探针** —— 命中数 + 元素样本 + **0 命中时的启发式候选**（纯规则，无 LLM）。
+ *
+ * 候选怎么来的（都写在返回值的 `why` 里，可复核）：
+ *  ① 语法变体（去掉 `@attr` / 去 `##正则` / `class.x`⇄`.x` / 去索引）逐个真跑，报各自命中数；
+ *  ② 仍 0 命中 ⇒ 页面统计：HTML 给 class 频次 top N，JSON 给键路径 `$.k` / `$.k[*]`。
+ */
+app.post<{
+  Body: { sourceId?: string; selector?: string; content?: string; url?: string; cs?: string; baseUrl?: string; maxCandidates?: number };
+}>('/api/doctor/selector-probe', async (req, reply) => {
+  const b = req.body ?? {};
+  const selector = typeof b.selector === 'string' ? b.selector : '';
+  if (!selector.trim()) return reply.code(400).send({ error: 'SELECTOR_REQUIRED' });
+  let content: string | undefined = typeof b.content === 'string' && b.content ? b.content : undefined;
+  let baseUrl = typeof b.baseUrl === 'string' ? b.baseUrl : undefined;
+  if (!content && typeof b.url === 'string' && b.url.trim()) {
+    const got = await fetchProbePage(b.url.trim(), b.sourceId, b.cs);
+    if (got.error) return reply.code(502).send({ error: `FETCH_FAILED: ${got.error}` });
+    content = got.content;
+    baseUrl = got.baseUrl ?? b.url.trim();
+  }
+  const raw = b.sourceId ? (hub.sources.get(b.sourceId)?.raw as Record<string, unknown> | undefined) : undefined;
+  const r = await probeSelector({
+    selector,
+    content: content ?? '',
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(typeof raw?.['jsLib'] === 'string' ? { lib: raw['jsLib'] as string } : {}),
+    ...(typeof b.maxCandidates === 'number' ? { maxCandidates: b.maxCandidates } : {}),
+  });
+  return { ...r };
+});
 
 // 媒体/图片代理：带 Referer/UA 拉取防盗链资源（漫画图、音频直链、封面）并流式回传
 // 用法：/api/proxy?u=<encodeURIComponent(url)>&r=<referer(可选)>&sid=<源 id>&cover=1

@@ -75,6 +75,26 @@ const RULES: readonly Rule[] = [
     severity: 'error',
   },
   {
+    /**
+     * **选择器本身解析不了**（XPath/CSS 语法错），如 `//h1@text` 报
+     * `Position 9: Unparsed tokens: @ text`（`#551` 实测）。
+     *
+     * 归到 `SELECTOR_MISS`（表里没有更贴切的码）：它**确实是 0 命中**，只是原因是「选择器不成立」
+     * 而不是「页面结构变了」——`cause` 里两种情况都写了，下一步不变（先看页面、再单独试跑）。
+     *
+     * 为什么值得单独一条：这类错误此前落到 `UNKNOWN`（「未识别的错误」+ 去看 trace），
+     * 而用户看到的是「我的 XPath 写错了」这种一眼能改的东西，不该被推去翻 trace。
+     * ⚠️ 语料实测：真实书源里 `//…@text` 这种写法 **0 例**（`//script[@src]` 是 XPath 谓词，
+     *    不是 `@attr` 后缀）⇒ 它几乎总是用户手写时的笔误，报出来是纯收益。
+     */
+    re: /Unparsed tokens|Invalid XPath|XPath.*(syntax|invalid)|Invalid selector|bad selector/i,
+    code: 'SELECTOR_MISS',
+    title: '选择器本身不成立（解析不了）',
+    cause: 'XPath/CSS 表达式语法错 ⇒ 一个元素都选不到（XPath 取文本要写 /text()、取属性要写 /@href，不能写 @text）',
+    next: ['XPath：取文本用 `//h1/text()`、取属性用 `//a/@href`', 'CSS：属性后缀是 `.a@href`，不是 `.a/@href`', '把该条规则单独试跑，看命中数'],
+    severity: 'error',
+  },
+  {
     re: /EMPTY_CONTENT|正文为空|EMPTY_BODY/i,
     code: 'EMPTY_CONTENT',
     title: '正文解出来是空的',
