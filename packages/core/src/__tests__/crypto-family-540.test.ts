@@ -55,8 +55,10 @@ test('② createAsymmetricCrypto：私钥解 / 公钥解 / PKCS1 自动包装，
   const pubSpki = publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
   const plain = 'hello-rsa-段评对齐';
   // 期望密文：Node 默认 OAEP，而实现（与上游 hutool）是 PKCS1 ⇒ 必须显式指定
-  const encByPub = publicEncrypt(publicKey as KeyObject, Buffer.from(plain, 'utf8'), { padding: constants.RSA_PKCS1_PADDING });
-  const encByPriv = privateEncrypt(privateKey as KeyObject, Buffer.from(plain, 'utf8'), { padding: constants.RSA_PKCS1_PADDING });
+  const rsaPubEnc = publicEncrypt as unknown as (k: unknown, b: Buffer, o?: { padding: number }) => Buffer;
+  const rsaPrivEnc = privateEncrypt as unknown as (k: unknown, b: Buffer, o?: { padding: number }) => Buffer;
+  const encByPub = rsaPubEnc(publicKey as KeyObject, Buffer.from(plain, 'utf8'), { padding: constants.RSA_PKCS1_PADDING });
+  const encByPriv = rsaPrivEnc(privateKey as KeyObject, Buffer.from(plain, 'utf8'), { padding: constants.RSA_PKCS1_PADDING });
 
   const { l1, wk } = evaluators();
   const code = [

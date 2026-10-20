@@ -2661,6 +2661,12 @@ function attachExtendedJavaApi(
       return (c.encryptBase64 as (d: string) => string)(String(data));
     } catch { return ''; }
   };
+  base.tripleDESEncodeArgsBase64Str = (data: unknown, key: unknown, mode: unknown, padding: unknown, iv: unknown) => {
+    try {
+      const c = symOf(`DESede/${String(mode)}/${String(padding)}`, b64Bytes(key), b64Bytes(iv));
+      return (c.encryptBase64 as (d: string) => string)(String(data));
+    } catch { return ''; }
+  };
   /**
    * `#540` **htmlFormat**（上游 `JsExtensions.kt:770` = `HtmlFormatter.formatKeepImg`）。
    * 重探 733 源：**6 源在用**（红牛/U酷 从播放页 HTML 抠 JSON · pixiv 系清简介）。
@@ -2686,6 +2692,12 @@ function attachExtendedJavaApi(
     const padding: 1 | 3 | 4 = padName.includes('OAEP') ? 4 : padName.includes('NOPADDING') ? 3 : 1;
     let priv: ReturnType<typeof createPrivateKey> | null = null;
     let pub: ReturnType<typeof createPublicKey> | null = null;
+    // Node 的运行时签名是 (key, buffer, options?)；本仓 @types/node 只声明了 2 参 ⇒ 显式别名
+    type RsaOp = (k: unknown, b: Buffer, o?: { padding: number }) => Buffer;
+    const rsaPrivDec = privateDecrypt as unknown as RsaOp;
+    const rsaPubDec = publicDecrypt as unknown as RsaOp;
+    const rsaPrivEnc = privateEncrypt as unknown as RsaOp;
+    const rsaPubEnc = publicEncrypt as unknown as RsaOp;
     const toBuf = (v: unknown): Buffer =>
       v instanceof Uint8Array ? Buffer.from(v) : Buffer.isBuffer(v) ? v : Buffer.from(String(v ?? ''), 'utf-8');
     const self: Record<string, unknown> = {
@@ -2711,10 +2723,10 @@ function attachExtendedJavaApi(
         const buf = toBuf(data);
         if (usePublicKey === false || usePublicKey === 'false') {
           if (!priv) throw new Error('createAsymmetricCrypto: usePublicKey=false 但未 setPrivateKey');
-          return new Uint8Array(privateDecrypt(priv, buf, { padding }));
+          return new Uint8Array(rsaPrivDec(priv, buf, { padding }));
         }
         if (!pub) throw new Error('createAsymmetricCrypto: usePublicKey=true 但未 setPublicKey');
-        return new Uint8Array(publicDecrypt(pub, buf, { padding }));
+        return new Uint8Array(rsaPubDec(pub, buf, { padding }));
       },
       decryptStr: (data: unknown, usePublicKey: unknown = true) =>
         Buffer.from((self.decrypt as (d: unknown, u?: unknown) => Uint8Array)(data, usePublicKey)).toString('utf-8'),
@@ -2722,10 +2734,10 @@ function attachExtendedJavaApi(
         const buf = toBuf(data);
         if (usePublicKey === false || usePublicKey === 'false') {
           if (!priv) throw new Error('createAsymmetricCrypto: usePublicKey=false 但未 setPrivateKey');
-          return new Uint8Array(privateEncrypt(priv, buf, { padding }));
+          return new Uint8Array(rsaPrivEnc(priv, buf, { padding }));
         }
         if (!pub) throw new Error('createAsymmetricCrypto: usePublicKey=true 但未 setPublicKey');
-        return new Uint8Array(publicEncrypt(pub, buf, { padding }));
+        return new Uint8Array(rsaPubEnc(pub, buf, { padding }));
       },
       encryptBase64: (data: unknown, usePublicKey: unknown = true) =>
         Buffer.from((self.encrypt as (d: unknown, u?: unknown) => Uint8Array)(data, usePublicKey)).toString('base64'),

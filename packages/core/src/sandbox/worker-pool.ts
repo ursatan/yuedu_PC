@@ -1975,6 +1975,11 @@ async function runEval(msg) {
           return __yueduSymCrypto('DESede/' + String(mode) + '/' + String(padding), key, symIv(iv)).encryptBase64(String(data));
         } catch { return ''; }
       },
+      tripleDESEncodeArgsBase64Str: (data, key, mode, padding, iv) => {
+        try {
+          return __yueduSymCrypto('DESede/' + String(mode) + '/' + String(padding), b64Bytes(key), b64Bytes(iv)).encryptBase64(String(data));
+        } catch { return ''; }
+      },
       /**
        * #540 htmlFormat（上游 JsExtensions.kt:770 = HtmlFormatter.formatKeepImg）。
        * 走 convert 通道回宿主（与 t2s/s2t 同一条）⇒ formatText 正则链只有宿主一份，不漂移。
