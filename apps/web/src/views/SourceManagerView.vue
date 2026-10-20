@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useSourcesStore } from '../stores/sources';
 import SourcePinButton from '../components/SourcePinButton.vue';
 import SourceGroupFilter from '../components/SourceGroupFilter.vue';
@@ -30,6 +30,7 @@ import {
 } from '../utils/source-gate';
 
 const router = useRouter();
+const route = useRoute();
 const st = useSourcesStore();
 
 /**
@@ -43,6 +44,37 @@ const loginFor = ref<{ id: string; name: string } | null>(null);
 const varFor = ref<{ id: string; name: string } | null>(null);
 /** `#287` 行内搜索按钮 → 搜索浮层（范围 = 该源）；null = 关闭 */
 const searchFor = ref<SourceInfo | null>(null);
+
+/* ---------------- `#552` 源医生：只显示巡检异常的源 ---------------- */
+/**
+ * 从巡检播报的 toast 点「详情」进来（`/source-mgr?doctor=1`）⇒ 只列异常源。
+ *
+ * 为什么**不**改 store 的筛选：`st.shownSources` 是全局筛选的产出，
+ * 往里塞一个「医生筛选」会污染其它页面共用的口径；这里只是**在显示层加一层局部过滤**，
+ * 且给一条显眼的提示条 + 一键清除 —— 用户不会困在「源怎么少了」。
+ */
+const doctorIds = ref<Set<string>>(new Set());
+const doctorOn = computed(() => doctorIds.value.size > 0);
+/** 显示列表：医生筛选开时只留异常源，否则原样（**所见即所选**：全选也基于它） */
+const shownList = computed(() =>
+  doctorOn.value ? st.shownSources.filter((s) => doctorIds.value.has(s.id)) : st.shownSources,
+);
+function clearDoctorFilter(): void {
+  doctorIds.value = new Set();
+  void router.replace({ name: 'source-mgr' });
+}
+/** 拉巡检快照拿异常源 id（toast 只报了个数字，具体是哪几个要问服务端） */
+async function loadDoctorIds(): Promise<void> {
+  try {
+    const r = await fetch('/api/doctor/patrol');
+    if (!r.ok) return;
+    const j = (await r.json()) as { snapshot?: { issues?: Array<{ id: string }> } | null };
+    const ids = (j.snapshot?.issues ?? []).map((i) => i.id);
+    if (ids.length) doctorIds.value = new Set(ids);
+  } catch {
+    /* 拿不到就不筛选（不能因为巡检挂了就看不到源列表） */
+  }
+}
 /** 该源是否显示「登录」项（与发现页同判据：源配了 loginUrl/loginUi ⇒ 服务端 loginKind ≠ none） */
 function hasLogin(s: SourceInfo): boolean {
   return !!s.hasLoginInfo || (!!s.loginKind && s.loginKind !== 'none');
@@ -60,7 +92,11 @@ function hasLogin(s: SourceInfo): boolean {
 function onDocClickForOps(): void {
   opsMenuFor.value = '';
 }
-onMounted(() => document.addEventListener('click', onDocClickForOps));
+onMounted(() => {
+  document.addEventListener('click', onDocClickForOps);
+  // `#552`：从巡检 toast 的「详情」进来（?doctor=1）⇒ 拉异常源 id 做局部筛选
+  if (route.query['doctor'] === '1') void loadDoctorIds();
+});
 onBeforeUnmount(() => document.removeEventListener('click', onDocClickForOps));
 
 /** `#279` 源类型计数（同工坊规则：池子 = 该引擎下的源 `srcGroupPool`，不受其它筛选影响 —— 计数与过滤必须同池） */
@@ -84,7 +120,7 @@ const batchVerifying = ref(false);
 
 // 选中项（复选框）
 const selected = ref<Set<string>>(new Set());
-const allSelected = computed(() => st.shownSources.length > 0 && st.shownSources.every((s) => selected.value.has(s.id)));
+const allSelected = computed(() => shownList.value.length > 0 && shownList.value.every((s) => selected.value.has(s.id)));
 function toggleSel(id: string) {
   const s = new Set(selected.value);
   if (s.has(id)) s.delete(id);
@@ -93,8 +129,8 @@ function toggleSel(id: string) {
 }
 function toggleAll() {
   const s = new Set(selected.value);
-  if (allSelected.value) st.shownSources.forEach((x) => s.delete(x.id));
-  else st.shownSources.forEach((x) => s.add(x.id));
+  if (allSelected.value) shownList.value.forEach((x) => s.delete(x.id));
+  else shownList.value.forEach((x) => s.add(x.id));
   selected.value = s;
 }
 /**
@@ -309,9 +345,16 @@ function startEdit(s: SourceInfo) {
         <button class="btn sm" @click="st.exportSources('failed')">↧ 导出失败</button>
         <div class="src-count">
           共 <b>{{ st.sources.length }}</b> 源 · 可搜索 <b style="color: var(--green)">{{ st.eligible }}</b>
-          · 显示 <b style="color: var(--cy)">{{ st.shownSources.length }}</b>
+          · 显示 <b style="color: var(--cy)">{{ shownList.length }}</b>
           <template v-if="selected.size"> · 已选 <b style="color: var(--acc)">{{ selected.size }}</b></template>
         </div>
+      </div>
+
+      <!-- `#552` 巡检筛选态的提示条：不给它，用户会以为「源怎么少了」 -->
+      <div v-if="doctorOn" class="sm-doctor-bar">
+        🩺 源医生：只显示规则异常的 <b>{{ doctorIds.size }}</b> 个源（共检出 {{ st.sources.length }} 源）
+        <button class="btn sm" @click="clearDoctorFilter">清除筛选</button>
+        <span class="sm-doctor-tip">修完可在规则工坊逐字段「▶ 试跑」验证</span>
       </div>
 
       <!--
@@ -345,7 +388,7 @@ function startEdit(s: SourceInfo) {
             v-model="st.srcGroup"
             :options="st.srcGroupOptions"
             :all-count="st.srcGroupPool.length"
-            :shown-count="st.shownSources.length"
+            :shown-count="shownList.length"
             label="源"
             empty-text="该分类下暂无分组"
           />
@@ -438,7 +481,7 @@ function startEdit(s: SourceInfo) {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="s in st.shownSources" :key="s.id" :title="(s.comment || '') + '\n' + s.id">
+          <tr v-for="s in shownList" :key="s.id" :title="(s.comment || '') + '\n' + s.id">
             <td><input type="checkbox" :checked="selected.has(s.id)" @change="toggleSel(s.id)" /></td>
             <td>{{ s.name || s.id }}<span v-if="(s.comment || '').includes('//error')" class="src-err" title="校验失败标记">⚠</span></td>
             <td class="src-group" :title="s.group">{{ s.group || '—' }}</td>
@@ -576,13 +619,21 @@ function startEdit(s: SourceInfo) {
           </tr>
         </tbody>
       </table>
-      <div v-if="!st.shownSources.length" class="empty">没有匹配的源。</div>
+      <div v-if="!shownList.length" class="empty">没有匹配的源。</div>
     </div>
   </div>
 </template>
 
 <style scoped>
 .src-count { margin-left: auto; font-size: 12px; color: var(--muted); }
+/* `#552` 巡检筛选提示条：橙色左边框 + 浅底，与「筛选生效中」的语义对齐 */
+.sm-doctor-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 8px 0 2px; padding: 7px 10px; border-radius: 7px;
+  background: var(--bg-2); border: 1px solid var(--border); border-left: 3px solid var(--orange);
+  font-size: 12px; color: var(--text-0);
+}
+.sm-doctor-tip { font-size: 11px; color: var(--faint); margin-left: auto; }
 /* `#293` 无搜索规则的源：搜索滑块显示为「不可用」（半透明 + 禁止光标），不参与切换 */
 .switch.off { opacity: 0.35; cursor: not-allowed; }
 /* `#428` 「已忽略 TLS 校验」的滑块标成警示色 —— 与另三个「正常开关」区分开（风险可见） */

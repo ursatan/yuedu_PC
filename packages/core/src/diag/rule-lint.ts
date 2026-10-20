@@ -332,6 +332,22 @@ function checkRequiredFields(raw: Record<string, unknown>, kind: SourceKind): Li
   return out;
 }
 
+/**
+ * `#552` **源形态判定的唯一实现**（`/api/doctor/inspect` 与离线巡检共用）。
+ *
+ * 为什么必须抽出来：巡检要按源跑 lint，而 kind 判定此前只写在 `inspect` 路由里 ——
+ * 抄一份到巡检侧就是「两处各写一份后来漂了」（`#158` 那类）。
+ * 判据（与 `#369` 的「RSS 站点在 sourceUrl」同源）：
+ *  · `apiUrl` ⇒ MacCMS 影视源；
+ *  · `sourceUrl` + 文章规则 ⇒ RSS；
+ *  · 其余 ⇒ 书源。
+ */
+export function sourceKindOf(raw: Record<string, unknown>): SourceKind {
+  if (raw['apiUrl']) return 'vod';
+  if (raw['sourceUrl'] && (raw['ruleArticles'] || raw['ruleTitle'])) return 'rss';
+  return 'legado';
+}
+
 /** 整源 lint 入口 */
 export function lintSource(raw: Record<string, unknown>, kind: SourceKind = 'legado'): LintFinding[] {
   const findings: LintFinding[] = [];

@@ -15,6 +15,7 @@ import { getHeapStatistics } from 'node:v8';
 import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
 import { EngineHub } from '@yuedu/facade';
+import { createDoctorPatrol } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
 import { LegadoEngine } from '@yuedu/engine-legado';
 import { classifyLoginUrl } from '@yuedu/engine-legado';
 import { sourceStorageKeys } from '@yuedu/engine-legado';
@@ -140,6 +141,8 @@ import {
   blockCounters,
   formatBlocks,
   lintSource, // #550 源医生·编辑器内联诊断（与 #542 同一判据）
+  sourceKindOf, // #552 源形态判定的唯一实现（inspect 与离线巡检共用）
+  type ValidationIssue,
   concurrentRateSnapshot, // `#321` 源级限频记录快照（/api/diag）
   // `#208` 源分享：直链上传规则的字段级校验 + 解析粘贴配置（内置规则表由 getState() 带出）
   validateDirectLinkUploadRule,
@@ -3102,11 +3105,58 @@ app.post<{ Body: { raw?: Record<string, unknown> } }>('/api/doctor/inspect', asy
   const raw = req.body?.raw;
   if (!raw || typeof raw !== 'object') return reply.code(400).send({ error: 'RAW_REQUIRED' });
   const o = raw as Record<string, unknown>;
-  const kind = o['apiUrl'] ? 'vod' : o['sourceUrl'] && (o['ruleArticles'] || o['ruleTitle']) ? 'rss' : 'legado';
+  // `#552`：kind 判定收敛到 core 的 `sourceKindOf`（离线巡检共用同一份，防两处漂移）
+  const kind = sourceKindOf(o);
   const findings = lintSource(o, kind);
   const counts = { error: 0, warn: 0, info: 0 } as Record<'error' | 'warn' | 'info', number>;
   for (const f of findings) counts[f.severity] += 1;
   return { ok: true, kind, counts, findings };
+});
+
+/* ------------------------------------------------------------------ */
+/* `#552` 源医生 v2-F：离线巡检（定时 + 落盘 + 播报出口）                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 巡检实例：判据与差分在 core，这里只给它「怎么取全量源」。
+ *
+ * ⚠️ lint 跑 **raw**（磁盘/导入时的原始 JSON），不是 `rule`（编译后）——
+ * lint 判的是**规则写法**（缺括号、零宽字符、语法错），编译会把这些规范化掉，
+ * 跑编译后的对象等于「看不到用户实际写了什么」（与 `pnpm check:lint` 同一口径）。
+ */
+const doctorPatrol = createDoctorPatrol({
+  collect: () => {
+    const v = hub.validateAll();
+    const structById = new Map(v.results.map((r) => [r.id, r.issues as ValidationIssue[]]));
+    return hub.sources.list().map((s) => ({
+      id: s.id,
+      kind: s.kind,
+      ...(s.name ? { name: s.name } : {}),
+      raw: (s.raw ?? {}) as Record<string, unknown>,
+      issues: structById.get(s.id) ?? [],
+    }));
+  },
+  dataDir: DATA_DIR,
+  log: (m) => console.log(`[doctor] ${m}`),
+});
+
+/**
+ * **巡检结果出口**（前端轮询用）。
+ *
+ * `?since=<ms>` = 前端「已消费到哪一轮」的游标 ⇒ 只有 `at > since` 才带 `toast`，
+ * 否则同一条播报会每 5 分钟弹一次（这正是「轮询方案」必须解决的唯一问题）。
+ * 关掉开关时显式回 `disabled` —— 「没有数据」不能看起来像「坏了」。
+ */
+app.get<{ Querystring: { since?: string } }>('/api/doctor/patrol', async (req) => {
+  const n = Number(req.query.since ?? '');
+  return doctorPatrol.view(Number.isFinite(n) && n > 0 ? n : undefined);
+});
+
+/** 手动触发一轮（用户不想等 6h；也用于验证巡检本身有没有在工作） */
+app.post('/api/doctor/patrol/run', async () => {
+  const snap = await doctorPatrol.run();
+  if (!snap) return { ok: false, error: 'PATROL_FAILED（看服务端日志）' };
+  return { ok: true, ...doctorPatrol.view() };
 });
 
 // 源变量（Legado「设置源变量」：聚合类源靠它注入 JSON 配置）
@@ -4967,6 +5017,15 @@ app.listen({ port: PORT, host: '127.0.0.1' })
     endBootListen();
     console.log(`[yuedu] server listening on http://127.0.0.1:${PORT}`);
     writePidFile();
+    /**
+     * `#552` **源医生离线巡检**：listen 之后才排期（默认 30s 后首轮）。
+     *
+     * 为什么不在模块顶层就跑：巡检要遍历全源 + lint（实测 733 源 ≈ 247ms），
+     * 与启动期的源加载/SQLite 打开挤在一起只会把首轮拖长；且 `hub` 必须已就绪。
+     * 首轮**只建基线、不播报**（那几十个 error 源是存量，弹它等于念一遍存量），
+     * 之后每 6h 一轮，只播「相对上一轮新增 / 恢复」的。`YUEDU_DOCTOR_PATROL=0` 关。
+     */
+    doctorPatrol.start();
   })
   .catch((e: unknown) => {
     endBootListen();
