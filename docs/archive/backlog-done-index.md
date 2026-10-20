@@ -1176,6 +1176,12 @@ query 歧义）。
 | 编号 | 一句话 | 状态 |
 |-|-|-|
 | `#542` | **P2-c 规则 lint 表**：把 `#521` 的「按源计数」升级为「按缺陷判定」——`packages/core/src/diag/rule-lint.ts`（11 条：解构箭头缺括号 / 不可见字符 / `@js:` 后缀 / 列表带属性 / `{{}}` 缺闭合 / POST body 非 String / JS 语法错 / 严格模式必填 / L1 强留 / searchUrl 无占位），`pnpm check:lint`（`--write` 报告 · `--fix-plan` 补丁清单 · `--json`）。语料 733 源 → **151 条**；补丁 **35 条**（L001 26 + L002 9，逐条回查原字段：28 精确 + 7 需全局 ⇒ 35/35 可安全应用，**未自动改源**，等用户人审）。**三个误报教训**（写进注释+反例锁）：`@js:` 后接 `##regex` 合法 · 单个 `##` 合法（首版报 1212 条假阳性，整条撤销）· 纯 JS 的 `{{` 是大括号。锁 9/9 | ✅ 10-20 |
+## BM. 2026-10-21（`#553` 源桩收敛：`makeSourceStub` 提到 core）
+
+| 编号 | 一句话 | 状态 |
+|-|-|-|
+| `#553` | **源桩唯一实现**：`packages/core/src/source-stub.ts`（新）的 `makeSourceStub` / `SourceStubOpts` / `SOURCE_KV_SLOT` / `readSourceKv` / `sourceKvGet` / `sourceKvPut` —— 从 `engine-legado/src/engine.ts` 整块搬来（删本地 141 行）并导出；参数用最小 `SourceStubCtx`（`variables`/`loginInfo`/`cookies`，定义在 `contract/engine.ts`，`EngineContext` 结构性满足）。**探针**（`diag/probe.ts`）`source` 语义改为**原始 JSON**、内部建桩，`sourceFields` 用 `cloneableFieldsOf(stub)` 与引擎同形；服务端删掉 `probeSourceOf` 半套桩。三处有意隔离：`putConcurrent` 落点注入（探针不注入 ⇒ **不改限频表**）· `getHeaderMap()` 缺省 `{}` · `defaultSourceStub` 加注「是『无源』兜底，非第二份桩」。★ 实测发现 **无 source 时 `typeof source.getKey` 也是 `'function'`**（可下钻空桩）⇒ 用 typeof 判桩在不在必然判错，这正是 `#551` 静默空串没被抓到的原因。锁 16/16（含探针端到端：`put+get` 从 `''` → `'v-553'`）· core 818/818 · engine 232/232 | ✅ 10-21 |
+
 ## BL. 2026-10-21（`#552` 源医生 v2-F：离线巡检 + toast 播报）
 
 | 编号 | 一句话 | 状态 |
