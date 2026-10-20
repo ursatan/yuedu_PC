@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { browserProfileDir, profileDirForKey, sessionKeyOf } from '../browser-session';
+import { browserProfileDir, profileDirForKey, sessionKeyOf, navGuardEnabled, navHostOf, installNavGuard, type BrowserSession } from '../browser-session';
 
 const SRC = readFileSync(join(process.cwd(), 'src/browser-session.ts'), 'utf8');
 
@@ -44,7 +44,7 @@ test('#459 渲染走自己的 tab，不碰登录窗的 pageTargetId', () => {
   // 渲染入口**不许**出现 `pickPageTarget(` 调用（它会把用户的 tab 认领走）
   const render = SRC.slice(SRC.indexOf('async function renderInSession'));
   assert.doesNotMatch(render, /await pickPageTarget\(/, 'renderInSession 不得复用/认领用户的 tab');
-  assert.match(render, /createRenderTarget\(cdp, url\)/, '必须为渲染新建自己的 tab');
+  assert.match(render, /createRenderTarget\(s, cdp, url,/, '必须为渲染新建自己的 tab');
   assert.match(render, /await closeRenderTarget\(\);/, '渲染结束（含超时）必须关掉该 tab');
   // 认领已有标签时也要排除渲染 tab（否则登录窗会把渲染 tab 当自己的）
   assert.match(SRC, /t\.targetId !== s\.renderTargetId/, 'pickPageTarget 必须排除 renderTargetId');
@@ -77,5 +77,101 @@ test('开窗失败：同键 acquire 必须串行，且 spawn 失败要复查一�
   assert.doesNotMatch(acquireFn, /spawnBrowser\(/, 'acquire 本身不得直接 spawn（必须走 acquireLocked）');
   assert.match(SRC, /const again = await getSession\(key\);\s*\n\s*if \(!again\) throw e;/,
     'spawn 失败必须复查一次会话（别人已拉起来就直接复用）');
+});
+
+/* ---------------------------------- `#465` 跳转拦截 ---------------------------------- */
+
+test('#465 开关矩阵：缺省只护无头非 pin；env 可强制全开/全关', () => {
+  const mk = (headless: boolean, pinned: boolean): BrowserSession =>
+    ({ key: 'k', url: 'https://a.com/', headless, pinned, startedAt: 0, lastUsedAt: 0 } as unknown as BrowserSession);
+  const prev = process.env.YUEDU_NAV_GUARD;
+  try {
+    delete process.env.YUEDU_NAV_GUARD;
+    assert.equal(navGuardEnabled(mk(true, false)), true, '无头渲染会话默认要护');
+    assert.equal(navGuardEnabled(mk(true, true)), false, 'pin 住的（登录窗）不拦');
+    assert.equal(navGuardEnabled(mk(false, false)), false, '有头非 pin 也不拦（可能是用户在看的）');
+    process.env.YUEDU_NAV_GUARD = '1';
+    assert.equal(navGuardEnabled(mk(false, true)), true, '=1 强制全会话拦');
+    process.env.YUEDU_NAV_GUARD = '0';
+    assert.equal(navGuardEnabled(mk(true, false)), false, '=0 全关');
+  } finally {
+    if (prev === undefined) delete process.env.YUEDU_NAV_GUARD;
+    else process.env.YUEDU_NAV_GUARD = prev;
+  }
+});
+
+test('#465 主机判据：忽略 scheme/port/userinfo，取不到主机名返回空（空=放行）', () => {
+  assert.equal(navHostOf('https://www.Example.com:8080/a?b=1'), 'www.example.com');
+  assert.equal(navHostOf('http://u:p@sub.host.cn/x'), 'sub.host.cn');
+  assert.equal(navHostOf('about:blank'), '');
+  assert.equal(navHostOf(''), '');
+  assert.equal(navHostOf(undefined), '');
+  // 判据是主机名：http→https 同站跳转**不**算跨主机（不会误拦）
+  assert.equal(navHostOf('https://a.com/x'), navHostOf('http://a.com:80/x'));
+});
+
+test('#465 拦截决策：跨主机顶栏拦、同主机放、iframe 放、非 Document 放、弹窗跨主机关', async () => {
+  const sent: Array<{ method: string; params: Record<string, unknown>; sid?: string }> = [];
+  const handlers = new Map<string, Array<(p: unknown, sid?: string) => void>>();
+  const fake = {
+    send: (method: string, params: Record<string, unknown> = {}, sid?: string) => {
+      sent.push({ method, params, ...(sid ? { sid } : {}) });
+      if (method === 'Page.getFrameTree') return Promise.resolve({ frameTree: { frame: { id: 'MAIN' } } });
+      return Promise.resolve({});
+    },
+    subscribe: (method: string, cb: (p: unknown, sid?: string) => void) => {
+      const arr = handlers.get(method) ?? [];
+      arr.push(cb);
+      handlers.set(method, arr);
+      return () => undefined;
+    },
+  };
+  const s = { key: 'k', url: 'https://src.com/book/1', headless: true, pinned: false, startedAt: 0, lastUsedAt: 0 } as unknown as BrowserSession;
+  await installNavGuard(s, fake as never, 'SID1');
+
+  // Fetch.enable 只暂停 Document
+  const fe = sent.find((x) => x.method === 'Fetch.enable');
+  assert.ok(fe, '必须启用 Fetch');
+  assert.deepEqual((fe!.params as { patterns: Array<{ resourceType: string }> }).patterns[0]!.resourceType, 'Document', '只拦文档导航');
+  assert.equal(fe!.sid, 'SID1', 'Fetch 必须开在页面会话上');
+
+  const fire = (method: string, params: unknown, sid: string | undefined): void => {
+    for (const cb of handlers.get(method) ?? []) cb(params, sid);
+  };
+  const failOrContinue = (): { method: string; errorReason?: string } => {
+    const last = sent.filter((x) => x.method === 'Fetch.failRequest' || x.method === 'Fetch.continueRequest').pop();
+    return { method: last!.method, errorReason: (last!.params as { errorReason?: string }).errorReason };
+  };
+
+  // ① 跨主机顶栏导航 ⇒ 拦
+  fire('Fetch.requestPaused', { requestId: 'r1', resourceType: 'Document', frameId: 'MAIN', request: { url: 'https://evil.com/x' } }, 'SID1');
+  assert.deepEqual(failOrContinue(), { method: 'Fetch.failRequest', errorReason: 'BlockedByClient' }, '跨主机顶栏导航必须拦');
+  // ② 同主机导航 ⇒ 放
+  fire('Fetch.requestPaused', { requestId: 'r2', resourceType: 'Document', frameId: 'MAIN', request: { url: 'https://src.com/book/2' } }, 'SID1');
+  assert.equal(failOrContinue().method, 'Fetch.continueRequest', '同主机导航必须放');
+  // ③ 跨主机 **iframe** ⇒ 放（跨域嵌入是常态）
+  fire('Fetch.requestPaused', { requestId: 'r3', resourceType: 'Document', frameId: 'IFRAME', request: { url: 'https://ads.com/x' } }, 'SID1');
+  assert.equal(failOrContinue().method, 'Fetch.continueRequest', 'iframe 的文档请求不拦');
+  // ④ 非 Document（XHR/媒体）⇒ 放
+  fire('Fetch.requestPaused', { requestId: 'r4', resourceType: 'XHR', frameId: 'MAIN', request: { url: 'https://api.com/x' } }, 'SID1');
+  assert.equal(failOrContinue().method, 'Fetch.continueRequest', '非文档资源不拦');
+  // ⑤ 别的会话的事件 ⇒ 完全不理
+  const before = sent.length;
+  fire('Fetch.requestPaused', { requestId: 'r5', resourceType: 'Document', frameId: 'MAIN', request: { url: 'https://evil.com/x' } }, 'OTHER');
+  assert.equal(sent.length, before, '别会话的 requestPaused 不得处理');
+  // ⑥ window.open 跨主机弹窗 ⇒ 关；同主机 ⇒ 不关
+  fire('Target.targetCreated', { targetInfo: { targetId: 'T1', type: 'page', url: 'https://popup.com/' } }, undefined);
+  assert.ok(sent.some((x) => x.method === 'Target.closeTarget' && x.params['targetId'] === 'T1'), '跨主机弹窗必须关');
+  fire('Target.targetCreated', { targetInfo: { targetId: 'T2', type: 'page', url: 'https://src.com/verify' } }, undefined);
+  assert.ok(!sent.some((x) => x.method === 'Target.closeTarget' && x.params['targetId'] === 'T2'), '同主机弹窗不关（合法验证流）');
+  fire('Target.targetCreated', { targetInfo: { targetId: 'T3', type: 'page', url: 'about:blank' } }, undefined);
+  assert.ok(!sent.some((x) => x.method === 'Target.closeTarget' && x.params['targetId'] === 'T3'), 'about:blank 弹窗留给 closeBlankTabs');
+});
+
+test('#465 装挂点：主路 attach 与渲染 tab attach 都装（源码层锁）', () => {
+  assert.match(SRC, /await installNavGuard\(s, cdp, att\.sessionId\);/, 'attachPageSession 必须装跳转拦截');
+  assert.match(SRC, /await installNavGuard\(s, cdp, sid\);/, '渲染 tab attach 必须装跳转拦截');
+  // 只拦 Document：媒体/XHR 不能被暂停（否则渲染页直接残）
+  assert.match(SRC, /resourceType: 'Document', requestStage: 'Request'/, 'Fetch 模式必须收窄到 Document');
 });
 

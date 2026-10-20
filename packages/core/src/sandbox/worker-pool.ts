@@ -38,7 +38,7 @@ import { recordBlock } from '../diag/block-stats';
  */
 const WORKER_SRC = String.raw`
 const { parentPort } = require('node:worker_threads');
-const { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes } = require('node:crypto');
+const { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes, createPrivateKey, createPublicKey, privateDecrypt, publicDecrypt, privateEncrypt, publicEncrypt } = require('node:crypto');
 const { gzipSync, gunzipSync, inflateSync, deflateSync } = require('node:zlib');
 
 // —— URL 构造（Legado AnalyzeUrl 等价）——与宿主 L1 共用同一份源码 ——
@@ -128,6 +128,28 @@ function httpRpcSpec(raw, fallback) {
 // 「当前在 worker 线程里」标记：java.lang.Thread.sleep 据此决定能否长阻塞
 // （worker 里阻塞只影响本脚本；**L1/主线程里阻塞会把整个事件循环拖住 → 其它源全部超时**）
 globalThis.__yueduInWorker = true;
+
+// #540 aes/des 旧 API 家族的小助手（与 L1 侧同语义：iv 空串视为无 iv；base64 串先解成字节）
+// #540 iv 原样透传：ArgsBase64 变体传 Uint8Array（String() 会拼成 "18,52,..." 炸掉）
+function symIv(iv) { return iv === undefined || iv === null || iv === '' ? undefined : iv; }
+function b64Bytes(s) { return new Uint8Array(Buffer.from(String(s == null ? '' : s), 'base64')); }
+// #540 createAsymmetricCrypto 的 DER 包装（hutool KeyUtil 收 PKCS1，Node 只认 PKCS8/SPKI）
+function derLen(n) {
+  if (n < 0x80) return Buffer.from([n]);
+  var bytes = [];
+  for (var x = n; x > 0; x >>>= 8) bytes.unshift(x & 0xff);
+  return Buffer.from([0x80 | bytes.length].concat(bytes));
+}
+var RSA_ALG_ID = Buffer.from('300d06092a864886f70d0101010500', 'hex');
+function wrapPkcs1Private(pkcs1) {
+  var inner = Buffer.concat([Buffer.from([0x02, 0x01, 0x00]), RSA_ALG_ID, Buffer.from([0x04]), derLen(pkcs1.length), pkcs1]);
+  return Buffer.concat([Buffer.from([0x30]), derLen(inner.length), inner]);
+}
+function wrapPkcs1Public(pkcs1) {
+  var bits = Buffer.concat([Buffer.from([0x03]), derLen(pkcs1.length + 1), Buffer.from([0x00]), pkcs1]);
+  var inner = Buffer.concat([RSA_ALG_ID, bits]);
+  return Buffer.concat([Buffer.from([0x30]), derLen(inner.length), inner]);
+}
 
 // —— 与宿主 L1（core/selector/js.ts）同名的工具函数：两处需同步维护 ——
 // key/iv 归一：ByteArray（Uint8Array/number[]）直用；字符串按 UTF-8
@@ -626,9 +648,11 @@ const __PACKAGES_NS = (function () {
   var androidNs = {
     util: {
       Base64: {
-        decode: function (input, flags) { void flags; return Buffer.from(String(input || ''), 'base64'); },
-        encode: function (input, flags) { void flags; return Buffer.from(String(input || '')).toString('base64'); },
-        encodeToString: function (input, flags) { void flags; return Buffer.from(String(input || '')).toString('base64'); },
+        decode: function (input, flags) { void flags; return Buffer.from(String(input == null ? '' : input), 'base64'); },
+        // #537：对齐 L1 的 toJavaBytes 语义 —— 字节数组输入**不能**走 String()（Buffer 会被
+        // 变成 "255,216,…" 十进制串再被 base64，禁漫天堂 compress 回包即复现过这条）
+        encode: function (input, flags) { void flags; return new Uint8Array(Buffer.from(Buffer.from(toBytes(input)).toString('base64'), 'base64')); },
+        encodeToString: function (input, flags) { void flags; return Buffer.from(toBytes(input)).toString('base64'); },
         NO_WRAP: 2, DEFAULT: 0,
       },
     },
@@ -643,6 +667,10 @@ const __PACKAGES_NS = (function () {
      *
      * 代价：每张图多一次同步 RPC（worker 内 Atomics.wait，不阻塞宿主事件循环），
      * 禁漫天堂一页 ~4 次调用，实测可接受。真正贵的是「整源留 L1 ⇒ 阻塞主线程」。
+     *
+     * #537：compress 改**二进制回包**（SAB status=3，免 base64/JSON 化）；draw/fill/release
+     * 是免回复 op ⇒ 并入**有序**非阻塞通道（postMessage 同端口保序，后续同步 op 天然看得到），
+     * 不再各等一次往返；句柄空闲 30s 由宿主自动回收（TTL）。
      */
     graphics: (function () {
       function op(payload) { return rpc('bitmap', payload); }
@@ -658,11 +686,12 @@ const __PACKAGES_NS = (function () {
           getConfig: function () { return 'ARGB_8888'; },
           getByteCount: function () { return w * h * 4; },
           isRecycled: function () { return false; },
-          recycle: function () { try { op({ op: 'release', id: id }); } catch (e) { /* 已回收 */ } },
+          recycle: function () { rpcNoWait('bitmap', { op: 'release', id: id }); },
           getPixels: function () { return undefined; },
           compress: function (format, quality, stream) {
-            var r = op({ op: 'compress', id: id, format: String(format == null ? 'PNG' : format), quality: Number(quality) || 100 });
-            var bytes = new Uint8Array(Buffer.from(String((r && r.b64) || ''), 'base64'));
+            // #537 ②：原始字节回包（SAB status=3）；大图宿主会自动退回 base64 JSON ⇒ 两条路都通
+            var r = rpcBinary('bitmap', { op: 'compress', id: id, format: String(format == null ? 'PNG' : format), quality: Number(quality) || 100 });
+            var bytes = (r instanceof Uint8Array) ? r : new Uint8Array(Buffer.from(String((r && r.b64) || ''), 'base64'));
             if (!stream || typeof stream.write !== 'function') {
               throw new Error('Bitmap.compress: 第 3 个参数必须是 ByteArrayOutputStream');
             }
@@ -699,13 +728,143 @@ const __PACKAGES_NS = (function () {
         this.__canvasId = target.__bitmapId;
         this.drawBitmap = function (src, left, top) {
           if (!src || src.__bitmapId == null) throw new Error('Canvas.drawBitmap: 第 1 个参数必须是 Bitmap');
-          op({ op: 'draw', dst: target.__bitmapId, src: src.__bitmapId, left: Number(left) || 0, top: Number(top) || 0 });
+          // #537 ③：免回复 op 并入**有序**非阻塞通道 —— postMessage 同端口保序 ⇒
+          // 宿主按序处理，后续同步 op（compress）天然看得到这次绘制；省一次往返等待。
+          rpcNoWait('bitmap', { op: 'draw', dst: target.__bitmapId, src: src.__bitmapId, left: Number(left) || 0, top: Number(top) || 0 });
         };
-        this.drawColor = function (color) { op({ op: 'fill', id: target.__bitmapId, color: Number(color) >>> 0 }); };
+        this.drawColor = function (color) { rpcNoWait('bitmap', { op: 'fill', id: target.__bitmapId, color: Number(color) >>> 0 }); };
       }
       return { BitmapFactory: BitmapFactory, Bitmap: Bitmap, Canvas: Canvas };
     })(),
   };
+  /**
+   * #538 okhttp3 桥（收口 #473 剩余 3 源：阅文集团 / 大灰狼聚合 / 木里聚合）。
+   *
+   * 面 = 语料实测最小集（不是完整 okhttp 移植）：
+   *  · 阅文 / 木里：new OkHttpClient() → new Request.Builder().url(u).get()/post(body)
+   *    .addHeader(k,v)…build() → client.newCall(req).execute() → resp.body().bytes()|string()
+   *  · 大灰狼：HttpUrl.parse(u).topPrivateDomain()（hasJavaClass 守卫 + importClass 形态）
+   *
+   * 传输：execute() 走 httpRpcRaw（raw 模式，base64 回传真实字节）—— 与 java.ajax
+   * 同一条同步出口 ⇒ 源级默认头 / 会话 Cookie / 同步预算 / 超时自动一致，不另起第二条
+   * HTTP 通道（#529 Jsoup.connect 同纪律）。为什么必须 raw：阅文正文密文是二进制帧
+   * （8B 头 + 16B 尾），utf8 文本往返会把 ≥0x80 的字节熔成 U+FFFD ⇒ 解密必失败。
+   * ⚠️ 本注释位于模板串内：禁反引号。
+   */
+  var okhttp3Ns = (function () {
+    function MediaType() {}
+    MediaType.parse = function (s) { return { __mediaType: String(s == null ? '' : s) }; };
+
+    function RequestBody(content, contentType) {
+      this.__content = content == null ? '' : content;
+      this.__contentType = contentType && contentType.__mediaType != null ? contentType.__mediaType : String(contentType == null ? '' : contentType);
+    }
+    RequestBody.create = function (content, contentType) { return new RequestBody(content, contentType); };
+
+    function Request(u) { this.__url = String(u == null ? '' : u); this.__method = 'GET'; this.__body = null; this.__headers = {}; }
+    function RequestBuilder() { this.__r = new Request(''); }
+    RequestBuilder.prototype.url = function (u) { this.__r.__url = String(u == null ? '' : u); return this; };
+    RequestBuilder.prototype.get = function () { this.__r.__method = 'GET'; this.__r.__body = null; return this; };
+    RequestBuilder.prototype.post = function (body) {
+      this.__r.__method = 'POST';
+      this.__r.__body = body instanceof RequestBody ? body : new RequestBody(body, null);
+      return this;
+    };
+    RequestBuilder.prototype.put = function (body) {
+      this.__r.__method = 'PUT';
+      this.__r.__body = body instanceof RequestBody ? body : new RequestBody(body, null);
+      return this;
+    };
+    RequestBuilder.prototype.addHeader = function (k, v) { this.__r.__headers[String(k)] = String(v == null ? '' : v); return this; };
+    RequestBuilder.prototype.header = function (k, v) { return this.addHeader(k, v); };
+    RequestBuilder.prototype.headers = function (m) { if (m) { for (var k in m) this.__r.__headers[k] = String(m[k]); } return this; };
+    RequestBuilder.prototype.build = function () { return this.__r; };
+    Request.Builder = RequestBuilder;
+
+    function ResponseBody(bytes) { this.__bytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(0); }
+    ResponseBody.prototype.bytes = function () { return this.__bytes; };
+    ResponseBody.prototype.string = function () { return Buffer.from(this.__bytes).toString('utf8'); };
+    ResponseBody.prototype.contentType = function () { return null; };
+
+    function Response(code, headers, bytes) {
+      this.__code = Number(code) || 0;
+      this.__headers = headers || {};
+      this.__body = new ResponseBody(bytes);
+    }
+    Response.prototype.code = function () { return this.__code; };
+    Response.prototype.message = function () { return ''; };
+    Response.prototype.isSuccessful = function () { return this.__code >= 200 && this.__code < 300; };
+    Response.prototype.body = function () { return this.__body; };
+    Response.prototype.header = function (name) {
+      var hs = this.__headers || {};
+      var lower = String(name == null ? '' : name).toLowerCase();
+      for (var k in hs) { if (k.toLowerCase() === lower) return hs[k]; }
+      return null;
+    };
+    Response.prototype.headers = function () { return this.__headers || {}; };
+
+    function Call(request) { this.__req = request; }
+    Call.prototype.execute = function () {
+      var req = this.__req;
+      var headers = {};
+      for (var k in req.__headers) headers[k] = req.__headers[k];
+      var body = req.__body;
+      if (body && body.__contentType && !headers['Content-Type'] && !headers['content-type']) headers['Content-Type'] = body.__contentType;
+      var r = httpRpcRaw(req.__method, req.__url, body ? body.__content : undefined, headers, false);
+      return new Response(r.code, r.headers, r.bytes);
+    };
+    function OkHttpClient() {}
+    OkHttpClient.prototype.newCall = function (request) { return new Call(request); };
+
+    // HttpUrl：eTLD+1 启发式（小后缀表 + 默认末二段）—— 只服务 getSubDomain 一类用法
+    var MULTI_SUFFIX = ['com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'ac.cn', 'co.uk', 'org.uk', 'ac.uk', 'co.jp', 'com.jp', 'com.hk', 'com.tw', 'com.au', 'co.kr'];
+    function topPrivateDomain(host) {
+      var h = String(host == null ? '' : host).toLowerCase().replace(/\.$/, '');
+      if (!h) return '';
+      var parts = h.split('.');
+      if (parts.length <= 2) return h;
+      var last2 = parts.slice(-2).join('.');
+      var last3 = parts.slice(-3).join('.');
+      if (MULTI_SUFFIX.indexOf(last2) >= 0) return parts.length >= 3 ? last3 : h;
+      if (MULTI_SUFFIX.indexOf(last3) >= 0 && parts.length >= 4) return parts.slice(-4).join('.');
+      return last2;
+    }
+    function HttpUrl(u) { this.__u = String(u == null ? '' : u); this.__host = ''; }
+    HttpUrl.parse = function (u) {
+      var s = String(u == null ? '' : u);
+      var m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(s);
+      var o = new HttpUrl(s);
+      o.__host = m ? m[1].split('@').pop().split(':')[0] : '';
+      return o;
+    };
+    HttpUrl.prototype.host = function () { return this.__host; };
+    HttpUrl.prototype.topPrivateDomain = function () { return topPrivateDomain(this.__host); };
+    HttpUrl.prototype.scheme = function () { var m = /^([a-z][a-z0-9+.-]*):\/\//i.exec(this.__u); return m ? m[1].toLowerCase() : ''; };
+    HttpUrl.prototype.queryParameter = function (name) {
+      var q = /\?([^#]*)/.exec(this.__u);
+      if (!q) return null;
+      var pairs = q[1].split('&');
+      for (var i = 0; i < pairs.length; i++) {
+        var kv = pairs[i].split('=');
+        if (decodeURIComponent(kv[0].replace(/\+/g, ' ')) === String(name)) {
+          return kv.length > 1 ? decodeURIComponent(kv.slice(1).join('=').replace(/\+/g, ' ')) : '';
+        }
+      }
+      return null;
+    };
+    HttpUrl.prototype.toString = function () { return this.__u; };
+
+    return {
+      OkHttpClient: OkHttpClient,
+      Request: Request,
+      RequestBody: RequestBody,
+      MediaType: MediaType,
+      Response: Response,
+      ResponseBody: ResponseBody,
+      Call: Call,
+      HttpUrl: HttpUrl,
+    };
+  })();
   var __nestWarned = {};
   function nest() {
     var f = function () { return ''; };
@@ -729,7 +888,7 @@ const __PACKAGES_NS = (function () {
     return strResponse(b == null ? '' : String(b), {}, typeof c === 'number' ? c : 200, { url: String(u == null ? '' : u) });
   };
   var ioNs = { legado: { kazusa: kazusaNs, app: { help: { http: { StrResponse: strResponseCtor, StrResponseKt: strResponseCtor } } } }, legato: { kazusa: kazusaNs } };
-  return new Proxy({ java: javaNs, javax: javaxTopNs, android: androidTopNs, cn: cnNs, org: __ORG_NS, io: ioNs, net: javaTopNs }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
+  return new Proxy({ java: javaNs, javax: javaxTopNs, android: androidTopNs, okhttp3: okhttp3Ns, cn: cnNs, org: __ORG_NS, io: ioNs, net: javaTopNs }, { get: function (t, prop) { return prop in t ? t[prop] : nest(); } });
 
 
 })();
@@ -809,7 +968,38 @@ function rpc(method, args) {
 }
 
 /**
+ * #537 ② 二进制版同步 RPC：宿主可回 **status=3 原始字节**（免 base64/JSON 化）。
+ * 其余状态与 rpc 逐字同语义（1=单片 JSON / 2=分片 JSON）⇒ 老调用方行为不变。
+ * ⚠️ status=3 的数据区必须**复制**出来：SAB 会被下一次 RPC 覆盖。
+ */
+function rpcBinary(method, args) {
+  const callId = ++rpcSeq;
+  try {
+    parentPort.postMessage({ kind: 'rpc', callId, method, args, job: CUR_JOB });
+  } catch (e) {
+    throw new Error('rpc ' + String(method) + ' 参数不可克隆: ' + (e && e.message ? e.message : String(e)));
+  }
+  const i32 = new Int32Array(SAB, 0, SAB_HEAD_I32);
+  Atomics.wait(i32, 1, 0);
+  const status = Atomics.load(i32, 1);
+  if (status === 3) {
+    const len = Atomics.load(i32, 2);
+    const bytes = new Uint8Array(len);
+    bytes.set(new Uint8Array(SAB, SAB_DATA_OFF_BYTES, len)); // 复制：SAB 下一拍就被覆盖
+    Atomics.store(i32, 1, 0);
+    return bytes;
+  }
+  if (status === 2) return rpcReadChunked(i32);
+  const len = Atomics.load(i32, 2);
+  Atomics.store(i32, 1, 0);
+  const obj = JSON.parse(new TextDecoder().decode(new Uint8Array(SAB, SAB_DATA_OFF_BYTES, len)));
+  if (obj.ok) return obj.value;
+  throw new Error(obj.error || 'rpc failed');
+}
+
+/**
  * 分片模式的读取循环（宿主已置 status=2）。
+ *
  * 握手顺序：宿主写片 + notify i32[1] → 本函数读片 → 还有下一片就置 i32[3]=1 + notify i32[3]
  * → (宿主 waitAsync 醒来写下一片) → 本函数再 wait i32[1]。
  */
@@ -1339,6 +1529,27 @@ function httpRpc(method, url, body, headers, noRedirect) {
 }
 
 /**
+ * #538 **原始字节模式**同步 RPC（okhttp3 body().bytes() 用）：宿主绕开 utf8 解码，
+ * 以 base64 回传真实字节 ⇒ 二进制响应（密文帧）零失真。文本响应同样正确
+ * （bytes 再 toString('utf8') 即正文）。与 httpRpc 同一条出口、同一套头/预算语义。
+ */
+function httpRpcRaw(method, url, body, headers, noRedirect) {
+  const r = rpc('http', {
+    method,
+    url: String(url),
+    body: body === undefined ? '' : String(body),
+    headers: headers || {},
+    raw: true,
+    ...(noRedirect ? { noRedirect: true } : {}),
+  });
+  return {
+    code: Number(r.code) || 0,
+    headers: r.headers || {},
+    bytes: new Uint8Array(Buffer.from(String(r.bodyB64 || ''), 'base64')),
+  };
+}
+
+/**
  * #529 org.jsoup.Jsoup.connect(url) 的 worker 版：构建器 + execute()（传输复用本文件的 httpRpc，
  * 与 java.ajax 同一条同步出口 ⇒ 源级头/闸页/预算语义自动一致）。bodyAsBytes() 与宿主**同面**
  * 返回 Uint8Array（本仓 decryptStr 认字节数组）。注意：本注释位于模板串内，禁反引号。
@@ -1696,6 +1907,142 @@ async function runEval(msg) {
           return c.decryptStr(String(data));
         } catch { return ''; }
       },
+      /**
+       * #540 aes/des 旧 API 家族补全（上游 JsEncodeUtils.kt deprecated 组，「web 需要调用」）。
+       * 与 L1（selector/js.ts 同批）逐条同面：全部委托 __yueduSymCrypto，不另写加解密。
+       * 重探 733 源：11 源在调；阅文的 tripleDESEncodeBase64Str 是 #538 okhttp3 闭链一环。
+       * ArgsBase64 变体的 key/iv 先 base64 解成字节再进工厂。本段禁反引号（String.raw 模板内）。
+       */
+      aesDecodeToByteArray: (str, key, transformation, iv) => {
+        try { return new Uint8Array(__yueduSymCrypto(String(transformation), key, symIv(iv)).decrypt(String(str))); }
+        catch { return new Uint8Array(0); }
+      },
+      aesDecodeToString: (str, key, transformation, iv) => {
+        try { return __yueduSymCrypto(String(transformation), key, symIv(iv)).decryptStr(String(str)); } catch { return ''; }
+      },
+      aesDecodeArgsBase64Str: (data, key, mode, padding, iv) => {
+        try {
+          return __yueduSymCrypto('AES/' + String(mode) + '/' + String(padding), b64Bytes(key), b64Bytes(iv)).decryptStr(String(data));
+        } catch { return ''; }
+      },
+      aesBase64DecodeToByteArray: (str, key, transformation, iv) => {
+        try { return new Uint8Array(__yueduSymCrypto(String(transformation), key, symIv(iv)).decrypt(String(str))); }
+        catch { return new Uint8Array(0); }
+      },
+      desDecodeToString: (data, key, transformation, iv) => {
+        try { return __yueduSymCrypto(String(transformation), key, symIv(iv)).decryptStr(String(data)); } catch { return ''; }
+      },
+      desBase64DecodeToString: (data, key, transformation, iv) => {
+        try { return __yueduSymCrypto(String(transformation), key, symIv(iv)).decryptStr(String(data)); } catch { return ''; }
+      },
+      tripleDESDecodeStr: (data, key, mode, padding, iv) => {
+        try {
+          return __yueduSymCrypto('DESede/' + String(mode) + '/' + String(padding), key, symIv(iv)).decryptStr(String(data));
+        } catch { return ''; }
+      },
+      tripleDESDecodeArgsBase64Str: (data, key, mode, padding, iv) => {
+        try {
+          return __yueduSymCrypto('DESede/' + String(mode) + '/' + String(padding), b64Bytes(key), b64Bytes(iv)).decryptStr(String(data));
+        } catch { return ''; }
+      },
+      aesEncodeToByteArray: (data, key, transformation, iv) => {
+        try { return new Uint8Array(__yueduSymCrypto(String(transformation), key, symIv(iv)).encrypt(String(data))); }
+        catch { return new Uint8Array(0); }
+      },
+      aesEncodeToString: (data, key, transformation, iv) => {
+        try { return String(__yueduSymCrypto(String(transformation), key, symIv(iv)).encrypt(String(data))); } catch { return ''; }
+      },
+      aesEncodeToBase64ByteArray: (data, key, transformation, iv) => {
+        try { return new Uint8Array(Buffer.from(__yueduSymCrypto(String(transformation), key, symIv(iv)).encryptBase64(String(data)), 'base64')); }
+        catch { return new Uint8Array(0); }
+      },
+      aesEncodeToBase64String: (data, key, transformation, iv) => {
+        try { return __yueduSymCrypto(String(transformation), key, symIv(iv)).encryptBase64(String(data)); } catch { return ''; }
+      },
+      aesEncodeArgsBase64Str: (data, key, mode, padding, iv) => {
+        try {
+          return __yueduSymCrypto('AES/' + String(mode) + '/' + String(padding), b64Bytes(key), b64Bytes(iv)).encryptBase64(String(data));
+        } catch { return ''; }
+      },
+      desEncodeToString: (data, key, transformation, iv) => {
+        try { return String(__yueduSymCrypto(String(transformation), key, symIv(iv)).encrypt(String(data))); } catch { return ''; }
+      },
+      desEncodeToBase64String: (data, key, transformation, iv) => {
+        try { return __yueduSymCrypto(String(transformation), key, symIv(iv)).encryptBase64(String(data)); } catch { return ''; }
+      },
+      tripleDESEncodeBase64Str: (data, key, mode, padding, iv) => {
+        try {
+          return __yueduSymCrypto('DESede/' + String(mode) + '/' + String(padding), key, symIv(iv)).encryptBase64(String(data));
+        } catch { return ''; }
+      },
+      /**
+       * #540 htmlFormat（上游 JsExtensions.kt:770 = HtmlFormatter.formatKeepImg）。
+       * 走 convert 通道回宿主（与 t2s/s2t 同一条）⇒ formatText 正则链只有宿主一份，不漂移。
+       * 重探 733 源：6 源在用（红牛/U酷/pixiv 系）。
+       */
+      htmlFormat: (html) => rpc('convert', { dir: 'htmlFormat', text: String(html == null ? '' : html) }),
+      /**
+       * #540 createAsymmetricCrypto（上游 JsEncodeUtils.kt:80 + help/crypto/AsymmetricCrypto.kt）。
+       * 与 L1（selector/js.ts 同批）逐条同面：setPrivateKey/setPublicKey 链式 + decrypt/decryptStr/
+       * encrypt/encryptBase64/encryptHex，usePublicKey 默认 true（照抄 hutool 怪默认）。
+       * 密钥 = hutool KeyUtil 口径（PKCS8 私 / SPKI 公；PKCS1 自动包一层）。重探 3 源在用。
+       * 本段在 String.raw 模板内 —— 注释禁反引号。
+       */
+      createAsymmetricCrypto: (transformation) => {
+        var parts = String(transformation == null ? '' : transformation).split('/');
+        var alg = (parts[0] || 'RSA').toUpperCase();
+        if (alg !== 'RSA') throw new Error('createAsymmetricCrypto: 仅支持 RSA（上游 hutool 同限），当前 ' + alg);
+        var padName = (parts[2] || 'PKCS1Padding').toUpperCase();
+        var padding = padName.indexOf('OAEP') >= 0 ? 4 : padName.indexOf('NOPADDING') >= 0 ? 3 : 1; // 1=PKCS1 3=NO 4=OAEP
+        var priv = null, pub = null;
+        function toBuf(v) {
+          if (v instanceof Uint8Array) return Buffer.from(v);
+          if (Buffer.isBuffer(v)) return v;
+          return Buffer.from(String(v == null ? '' : v), 'utf-8');
+        }
+        var self = {
+          setPrivateKey: function (k) {
+            var der = toBuf(k);
+            try { priv = createPrivateKey({ key: der, format: 'der', type: 'pkcs8' }); }
+            catch (e) { priv = createPrivateKey({ key: wrapPkcs1Private(der), format: 'der', type: 'pkcs8' }); }
+            return self;
+          },
+          setPublicKey: function (k) {
+            var der = toBuf(k);
+            try { pub = createPublicKey({ key: der, format: 'der', type: 'spki' }); }
+            catch (e) { pub = createPublicKey({ key: wrapPkcs1Public(der), format: 'der', type: 'pkcs8' }); }
+            return self;
+          },
+          decrypt: function (data, usePublicKey) {
+            var buf = toBuf(data);
+            if (usePublicKey === false || usePublicKey === 'false') {
+              if (!priv) throw new Error('createAsymmetricCrypto: usePublicKey=false 但未 setPrivateKey');
+              return new Uint8Array(privateDecrypt(priv, buf, { padding }));
+            }
+            if (!pub) throw new Error('createAsymmetricCrypto: usePublicKey=true 但未 setPublicKey');
+            return new Uint8Array(publicDecrypt(pub, buf, { padding }));
+          },
+          decryptStr: function (data, usePublicKey) {
+            return Buffer.from(self.decrypt(data, usePublicKey)).toString('utf-8');
+          },
+          encrypt: function (data, usePublicKey) {
+            var buf = toBuf(data);
+            if (usePublicKey === false || usePublicKey === 'false') {
+              if (!priv) throw new Error('createAsymmetricCrypto: usePublicKey=false 但未 setPrivateKey');
+              return new Uint8Array(privateEncrypt(priv, buf, { padding }));
+            }
+            if (!pub) throw new Error('createAsymmetricCrypto: usePublicKey=true 但未 setPublicKey');
+            return new Uint8Array(publicEncrypt(pub, buf, { padding }));
+          },
+          encryptBase64: function (data, usePublicKey) {
+            return Buffer.from(self.encrypt(data, usePublicKey)).toString('base64');
+          },
+          encryptHex: function (data, usePublicKey) {
+            return Buffer.from(self.encrypt(data, usePublicKey)).toString('hex');
+          },
+        };
+        return self;
+      },
       androidId: () => '0000000000000000',
       timeFormat: (t, fmt) => timeFmt(Number(t), typeof fmt === 'string' ? fmt : 'yyyy/MM/dd HH:mm'),
       timeFormatUTC: (t, fmt, sh) => timeFmt(Number(t) + Number(sh ?? 0) * 3600000, typeof fmt === 'string' ? fmt : 'yyyy-MM-dd'),
@@ -1971,6 +2318,12 @@ const SAB_SIZE = 4 * 1024 * 1024;
 const SAB_HEAD_I32 = 8;
 const SAB_DATA_OFF = 32;
 /**
+ * `#537` ② **原始字节回包**标记字段名：宿主 RPC 返回值带这个字段（`Uint8Array`）时，
+ * 分发器走 `sabReplyRaw`（SAB status=3）而不是 JSON —— 免 base64 编解码 + JSON 字符串膨胀。
+ * 超过单片容量时 `sabReplyRaw` 自动退回 base64 JSON（分片通道已有）⇒ 两条路都通。
+ */
+export const RAW_REPLY_FIELD = '__yueduRawReply';
+/**
  * 单次 RPC 回传的**硬上限**（超过就直接报错，不再分片）。
  *
  * 为什么要有：分片解决了 4MB 天花板，但**没有**解决「一个脚本要求宿主回传 1GB」这种情况 ——
@@ -2000,6 +2353,31 @@ const SAB_MAX_TOTAL = (() => {
  *
  * 分片只在**超过容量时**触发；小结果走原来那条单片路径（行为逐字不变，零回归风险）。
  */
+/**
+ * `#537` ② **原始字节回包**（SAB status=3）：把 `bytes` 原样写进数据区，worker 侧
+ * `rpcBinary` 直接取字节 —— 免 base64 编解码与 JSON 字符串化（compress 一类大二进制）。
+ *
+ * 超过单片容量 ⇒ 自动退回 base64 JSON（复用 `sabReply` 的分片通道），调用方无感。
+ * 错误回包仍走 JSON（`sabReply`）—— 协议上 status=3 恒为成功。
+ */
+async function sabReplyRaw(pw: PooledWorker, callId: number, bytes: Uint8Array): Promise<void> {
+  const i32 = new Int32Array(pw.sab, 0, SAB_HEAD_I32);
+  const capacity = SAB_SIZE - SAB_DATA_OFF;
+  if (bytes.length > capacity) {
+    await sabReply(pw, callId, { ok: true, value: { b64: Buffer.from(bytes).toString('base64') } });
+    return;
+  }
+  new Uint8Array(pw.sab, SAB_DATA_OFF).set(bytes);
+  Atomics.store(i32, 2, bytes.length);
+  Atomics.store(i32, 3, 0);
+  Atomics.store(i32, 4, 0);
+  Atomics.store(i32, 5, 1);
+  Atomics.store(i32, 6, bytes.length);
+  Atomics.store(i32, 0, callId);
+  Atomics.store(i32, 1, 3);
+  Atomics.notify(i32, 1);
+}
+
 async function sabReply(
   pw: PooledWorker,
   callId: number,
@@ -2236,7 +2614,12 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
           .then(() => handler(String(m.method), m.args))
           .then((v) => {
             endHostWork();
-            if (!m.noReply) void sabReply(pw, callId, { ok: true, value: v ?? null });
+            if (!m.noReply) {
+              // `#537` ②：宿主标记了原始字节 ⇒ 走 status=3 直传（免 base64/JSON 化）
+              const raw = v && typeof v === 'object' ? (v as Record<string, unknown>)[RAW_REPLY_FIELD] : undefined;
+              if (raw instanceof Uint8Array) void sabReplyRaw(pw, callId, raw);
+              else void sabReply(pw, callId, { ok: true, value: v ?? null });
+            }
           })
           .catch((err: unknown) => {
             endHostWork();

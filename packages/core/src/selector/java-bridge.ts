@@ -743,7 +743,7 @@ export function makeJavaPackages(): Record<string, unknown> {
   };
   const cnNs: Record<string, unknown> = deepNsProxy(makeHutoolNs(), 'cn');
   return new Proxy(
-    { java: javaNs, javax: javaxNs, android: androidNs, io: ioLegadoNs, cn: cnNs } as Record<string, unknown>,
+    { java: javaNs, javax: javaxNs, android: androidNs, okhttp3: makeOkhttp3Ns(), io: ioLegadoNs, cn: cnNs } as Record<string, unknown>,
     // 顶级未实现包（`Packages.xxx`）同样留痕兜底
     { get: (t, prop: string) => (prop in t ? t[prop] : (warnMissingJavaClass(prop), nest(prop))) },
   );
@@ -753,6 +753,188 @@ export function makeJavaPackages(): Record<string, unknown> {
 export let strResponseFactory: ((url: string, body: string, code: number) => unknown) | null = null;
 export function wireStrResponseFactory(f: (url: string, body: string, code: number) => unknown): void {
   strResponseFactory = f;
+}
+
+/**
+ * `#538` okhttp3 桥的**同步传输**注入点（由 js.ts wire）。
+ * 复用 L1 唯一同步出口 `syncHttp` ⇒ 与 `java.ajax` 同一条：源级默认头 / 闸页静默过闸 /
+ * 同步预算 / 超时自动一致，不另起第二条 HTTP 通道（`#529` jsoup 桥同纪律）。
+ *
+ * ⚠️ 字节保真边界：`syncHttp` 是**字符串契约**（utf8 解码）⇒ L1 侧 `body().bytes()`
+ * 对二进制响应是 best-effort；生产路径（worker）走 raw 模式**字节保真**
+ * （见 `sandbox/worker-pool.ts` 的 `#538`）。文本响应两条路逐字一致。
+ */
+export type OkhttpTransport = (
+  method: string,
+  url: string,
+  body: string | undefined,
+  headers: Record<string, string>,
+) => { body: string; code: number; headers: Record<string, string> };
+let okhttpTransport: OkhttpTransport | null = null;
+export function wireOkhttpTransport(f: OkhttpTransport): void {
+  okhttpTransport = f;
+}
+
+/**
+ * `#538` okhttp3 桥（L1 侧；收口 `#473` 剩余 3 源：阅文集团 / 大灰狼聚合 / 木里聚合）。
+ * API 面 = 语料实测最小集，与 worker 侧（`sandbox/worker-pool.ts` 的 `okhttp3Ns`）逐项对齐。
+ */
+export function makeOkhttp3Ns(): Record<string, unknown> {
+  function transport(method: string, url: string, body: string | undefined, headers: Record<string, string>) {
+    if (!okhttpTransport) throw new Error('okhttp3: 同步传输未注入（wireOkhttpTransport 未被调用）');
+    return okhttpTransport(method, url, body, headers);
+  }
+  const MediaType = {
+    parse: (s: unknown) => ({ __mediaType: String(s ?? '') }),
+  };
+  function RequestBody(this: Record<string, unknown>, content: unknown, contentType: unknown) {
+    const self = this instanceof RequestBody ? this : ({} as Record<string, unknown>);
+    self.__content = content == null ? '' : content;
+    self.__contentType =
+      contentType && typeof contentType === 'object' && '__mediaType' in contentType
+        ? String((contentType as { __mediaType?: unknown }).__mediaType ?? '')
+        : String(contentType ?? '');
+    return self;
+  }
+  RequestBody.create = (content: unknown, contentType: unknown) => new (RequestBody as unknown as new (c: unknown, t: unknown) => Record<string, unknown>)(content, contentType);
+
+  function Request(this: Record<string, unknown>, u: unknown) {
+    const self = this instanceof Request ? this : ({} as Record<string, unknown>);
+    self.__url = String(u ?? '');
+    self.__method = 'GET';
+    self.__body = null as Record<string, unknown> | null;
+    self.__headers = {} as Record<string, string>;
+    return self;
+  }
+  function RequestBuilder(this: Record<string, unknown>) {
+    const self = this instanceof RequestBuilder ? this : ({} as Record<string, unknown>);
+    self.__r = new (Request as unknown as new (u: unknown) => Record<string, unknown>)('');
+    return self;
+  }
+  const rp = (b: Record<string, unknown>): Record<string, unknown> => b.__r as Record<string, unknown>;
+  RequestBuilder.prototype.url = function (this: Record<string, unknown>, u: unknown) { rp(this).__url = String(u ?? ''); return this; };
+  RequestBuilder.prototype.get = function (this: Record<string, unknown>) { const r = rp(this); r.__method = 'GET'; r.__body = null; return this; };
+  RequestBuilder.prototype.post = function (this: Record<string, unknown>, body: unknown) {
+    const r = rp(this);
+    r.__method = 'POST';
+    r.__body = body instanceof RequestBody ? (body as unknown as Record<string, unknown>) : (RequestBody as unknown as { create: (c: unknown, t: unknown) => Record<string, unknown> }).create(body, null);
+    return this;
+  };
+  RequestBuilder.prototype.put = function (this: Record<string, unknown>, body: unknown) {
+    const r = rp(this);
+    r.__method = 'PUT';
+    r.__body = body instanceof RequestBody ? (body as unknown as Record<string, unknown>) : (RequestBody as unknown as { create: (c: unknown, t: unknown) => Record<string, unknown> }).create(body, null);
+    return this;
+  };
+  RequestBuilder.prototype.addHeader = function (this: Record<string, unknown>, k: unknown, v: unknown) {
+    (rp(this).__headers as Record<string, string>)[String(k)] = String(v ?? '');
+    return this;
+  };
+  RequestBuilder.prototype.header = function (this: Record<string, unknown>, k: unknown, v: unknown) { return (this as unknown as { addHeader: (a: unknown, b: unknown) => unknown }).addHeader(k, v); };
+  RequestBuilder.prototype.headers = function (this: Record<string, unknown>, m: unknown) {
+    if (m && typeof m === 'object') for (const [k, v] of Object.entries(m as Record<string, unknown>)) (rp(this).__headers as Record<string, string>)[k] = String(v ?? '');
+    return this;
+  };
+  RequestBuilder.prototype.build = function (this: Record<string, unknown>) { return rp(this); };
+  (Request as unknown as { Builder: unknown }).Builder = RequestBuilder;
+
+  function ResponseBody(this: Record<string, unknown>, text: string) {
+    const self = this instanceof ResponseBody ? this : ({} as Record<string, unknown>);
+    self.__text = text == null ? '' : String(text);
+    return self;
+  }
+  ResponseBody.prototype.string = function (this: Record<string, unknown>) { return this.__text; };
+  ResponseBody.prototype.bytes = function (this: Record<string, unknown>) {
+    // L1 字符串契约：utf8 文本的字节视图（二进制响应保真见 worker 侧 raw 模式）
+    return new Uint8Array(Buffer.from(String(this.__text), 'utf8'));
+  };
+
+  function Response(this: Record<string, unknown>, code: number, headers: Record<string, string>, text: string) {
+    const self = this instanceof Response ? this : ({} as Record<string, unknown>);
+    self.__code = Number(code) || 0;
+    self.__headers = headers || {};
+    self.__body = new (ResponseBody as unknown as new (t: string) => Record<string, unknown>)(text);
+    return self;
+  }
+  Response.prototype.code = function (this: Record<string, unknown>) { return this.__code; };
+  Response.prototype.message = function () { return ''; };
+  Response.prototype.isSuccessful = function (this: Record<string, unknown>) { const c = Number(this.__code) || 0; return c >= 200 && c < 300; };
+  Response.prototype.body = function (this: Record<string, unknown>) { return this.__body; };
+  Response.prototype.header = function (this: Record<string, unknown>, name: unknown) {
+    const hs = (this.__headers || {}) as Record<string, string>;
+    const lower = String(name ?? '').toLowerCase();
+    for (const k of Object.keys(hs)) if (k.toLowerCase() === lower) return hs[k];
+    return null;
+  };
+
+  function Call(this: Record<string, unknown>, request: Record<string, unknown>) {
+    const self = this instanceof Call ? this : ({} as Record<string, unknown>);
+    self.__req = request;
+    return self;
+  }
+  Call.prototype.execute = function (this: Record<string, unknown>) {
+    const req = this.__req as Record<string, unknown>;
+    const headers = { ...(req.__headers as Record<string, string>) };
+    const body = req.__body as Record<string, unknown> | null;
+    if (body && body.__contentType && !headers['Content-Type'] && !headers['content-type']) headers['Content-Type'] = String(body.__contentType);
+    const r = transport(String(req.__method), String(req.__url), body ? (body.__content == null ? '' : String(body.__content)) : undefined, headers);
+    return new (Response as unknown as new (c: number, h: Record<string, string>, t: string) => Record<string, unknown>)(r.code, r.headers, r.body);
+  };
+  function OkHttpClient(this: Record<string, unknown>) { return this instanceof OkHttpClient ? this : {}; }
+  OkHttpClient.prototype.newCall = function (this: Record<string, unknown>, request: unknown) {
+    return new (Call as unknown as new (r: unknown) => Record<string, unknown>)(request);
+  };
+
+  // HttpUrl：eTLD+1 启发式（小后缀表 + 默认末二段）—— 与 worker 侧同一张表
+  const MULTI_SUFFIX = ['com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'ac.cn', 'co.uk', 'org.uk', 'ac.uk', 'co.jp', 'com.jp', 'com.hk', 'com.tw', 'com.au', 'co.kr'];
+  const topPrivateDomain = (host: unknown): string => {
+    const h = String(host ?? '').toLowerCase().replace(/\.$/, '');
+    if (!h) return '';
+    const parts = h.split('.');
+    if (parts.length <= 2) return h;
+    const last2 = parts.slice(-2).join('.');
+    const last3 = parts.slice(-3).join('.');
+    if (MULTI_SUFFIX.includes(last2)) return parts.length >= 3 ? last3 : h;
+    if (MULTI_SUFFIX.includes(last3) && parts.length >= 4) return parts.slice(-4).join('.');
+    return last2;
+  };
+  function HttpUrl(this: Record<string, unknown>, u: unknown) {
+    const self = this instanceof HttpUrl ? this : ({} as Record<string, unknown>);
+    const s = String(u ?? '');
+    const m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(s);
+    const authority = m && m[1] ? m[1] : '';
+    self.__u = s;
+    self.__host = authority ? (authority.split('@').pop() ?? '').split(':')[0] ?? '' : '';
+    return self;
+  }
+  HttpUrl.parse = (u: unknown) => new (HttpUrl as unknown as new (u: unknown) => Record<string, unknown>)(u);
+  HttpUrl.prototype.host = function (this: Record<string, unknown>) { return this.__host; };
+  HttpUrl.prototype.topPrivateDomain = function (this: Record<string, unknown>) { return topPrivateDomain(this.__host); };
+  HttpUrl.prototype.scheme = function (this: Record<string, unknown>) { const m = /^([a-z][a-z0-9+.-]*):\/\//i.exec(String(this.__u)); return m && m[1] ? m[1].toLowerCase() : ''; };
+  HttpUrl.prototype.queryParameter = function (this: Record<string, unknown>, name: unknown) {
+    const q = /\?([^#]*)/.exec(String(this.__u));
+    const qs = q && q[1] ? q[1] : '';
+    if (!qs) return null;
+    for (const pair of qs.split('&')) {
+      const kv = pair.split('=');
+      if (kv[0] !== undefined && decodeURIComponent(kv[0].replace(/\+/g, ' ')) === String(name)) {
+        return kv.length > 1 ? decodeURIComponent(kv.slice(1).join('=').replace(/\+/g, ' ')) : '';
+      }
+    }
+    return null;
+  };
+  HttpUrl.prototype.toString = function (this: Record<string, unknown>) { return String(this.__u); };
+
+  return {
+    OkHttpClient,
+    Request,
+    RequestBody,
+    MediaType,
+    Response,
+    ResponseBody,
+    Call,
+    HttpUrl,
+  };
 }
 
 /**
@@ -944,6 +1126,11 @@ export const WORKER_PACKAGES_PREFIXES: readonly string[] = [
      等其它子路径仍未实现 ⇒ 前缀不覆盖它们，用它们的源继续留 L1。 */
   'io.legado.app.help.http.StrResponse',
   'io.legado.app.help.http.StrResponseKt',
+  /* `#538` **okhttp3**（收口 #473 剩余 3 源：阅文集团 / 大灰狼聚合 / 木里聚合）：
+     worker 侧 `okhttp3Ns` + L1 侧 `makeOkhttp3Ns()` 同面（传输各复用本侧同步 HTTP 出口）。
+     覆盖 `importPackage(Packages.okhttp3)`（阅文/木里）与 `eval('Packages.okhttp3.HttpUrl')`
+     （大灰狼的 hasJavaClass 守卫形态）两种写法。 */
+  'okhttp3',
 ];
 
 
@@ -1003,6 +1190,8 @@ const WORKER_WITH_SAFE_NS: readonly string[] = [
   'cn.hutool.core.codec',
   'cn.hutool.core.util',
   'cn.hutool.crypto',
+  // `#538` okhttp3 桥（worker/L1 两侧同面）⇒ 收口 #473 剩余 3 源（阅文/大灰狼/木里）
+  'okhttp3',
 ];
 
 /**
@@ -1019,7 +1208,6 @@ const WORKER_WITH_UNSAFE_NS: readonly string[] = [
   'java.security.interfaces',
   'java.security.cert',
   'javax.crypto.interfaces',
-  'okhttp3',
   'okio',
 ];
 

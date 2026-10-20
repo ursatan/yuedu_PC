@@ -86,6 +86,59 @@ export interface RuleContent {
   [k: string]: string | undefined;
 }
 
+/**
+ * 段评规则（`#539` 字段对齐上游 `ReviewRule.kt`，2026-10-20 对差）。
+ *
+ * 上游口径：`data/entities/rule/ReviewRule.kt` —— 30 个可选字段，分四组：
+ *  · 基础：reviewUrl / avatarRule / contentRule / postTimeRule / reviewQuoteUrl
+ *  · 互动：voteUpUrl / voteDownUrl / postReviewUrl / postQuoteUrl / deleteUrl
+ *  · 摘要：reviewSummaryUrl / summaryListRule / summaryParagraphIndexRule /
+ *    summaryParagraphDataRule / summaryCountRule
+ *  · 详情+回复：reviewDetailUrl / reviewDetailNextPageUrl / detailListRule / detailIdRule /
+ *    detailAvatarRule / detailNameRule / detailBadgeRule / detailContentRule /
+ *    replyListRule / replyIdRule / replyAvatarRule / replyNameRule / replyBadgeRule /
+ *    replyContentRule
+ *
+ * ⚠️ 只做**字段对齐**（导入/编辑/导出不丢数据）；段评的引擎求值与 UI **未实现**
+ *    （语料 0 覆盖；上游自己的注释也写「这些功能将在以上功能完成以后实现」）⇒
+ *    处置记录见 `docs/live/capability-inventory.md`。
+ *
+ * 上游 `jsonDeserializer` 兼容**字符串旧格式**（整个值就是 reviewUrl）⇒ 编译时规范化成对象。
+ */
+export interface ReviewRule {
+  reviewUrl?: string;
+  avatarRule?: string;
+  contentRule?: string;
+  postTimeRule?: string;
+  reviewQuoteUrl?: string;
+  voteUpUrl?: string;
+  voteDownUrl?: string;
+  postReviewUrl?: string;
+  postQuoteUrl?: string;
+  deleteUrl?: string;
+  enabled?: boolean;
+  reviewSummaryUrl?: string;
+  summaryListRule?: string;
+  summaryParagraphIndexRule?: string;
+  summaryParagraphDataRule?: string;
+  summaryCountRule?: string;
+  reviewDetailUrl?: string;
+  reviewDetailNextPageUrl?: string;
+  detailListRule?: string;
+  detailIdRule?: string;
+  detailAvatarRule?: string;
+  detailNameRule?: string;
+  detailBadgeRule?: string;
+  detailContentRule?: string;
+  replyListRule?: string;
+  replyIdRule?: string;
+  replyAvatarRule?: string;
+  replyNameRule?: string;
+  replyBadgeRule?: string;
+  replyContentRule?: string;
+  [k: string]: unknown;
+}
+
 export interface BookSource {
   bookSourceName?: string;
   /** 封面图片二次解密 JS（Legado BaseSource.coverDecodeJs，ImageUtils.getRuleJs） */
@@ -106,6 +159,8 @@ export interface BookSource {
   ruleBookInfo?: RuleBookInfo;
   ruleToc?: RuleToc;
   ruleContent?: RuleContent;
+  /** `#539` 段评规则（字段对齐上游 ReviewRule.kt；功能未实现，仅保数据不丢） */
+  ruleReview?: ReviewRule;
   // 其余 117 字段容错：允许任意附加字段
   [k: string]: unknown;
 }
@@ -216,6 +271,10 @@ export function compileBookSource(raw: unknown): CompileOutcome {
   // 规范化数字
   if (src.bookSourceType != null && typeof src.bookSourceType === 'string') {
     src.bookSourceType = Number(src.bookSourceType);
+  }
+  // `#539` 段评字符串旧格式规范化（上游 jsonDeserializer 同语义：整个值就是 reviewUrl）
+  if (typeof src.ruleReview === 'string') {
+    src.ruleReview = { reviewUrl: src.ruleReview };
   }
   // 校验：搜索至少需要一个入口
   const hasSearch = !!(src.searchUrl || src.ruleSearch?.searchUrl || src.ruleSearch?.bookList);

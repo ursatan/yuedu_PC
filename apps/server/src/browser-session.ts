@@ -546,6 +546,93 @@ export async function pickPageTarget(
  * 回调第三个参数 = 这个 target 是不是**本次刚建的**（刚建说明它已经带了目标 URL，不必再 navigate）。
  */
 /**
+ * `#465` **跳转拦截**（`D13` 结案时留下的功能项；属 `#465` 壳层渲染的 P3 子集）。
+ *
+ * 是什么：渲染/抓取会话里，把**顶栏跨主机导航**与 **跨主机 `window.open` 弹窗**拦在
+ * CDP 层 —— 站点过闸/验证途中被跳去外域（广告落地页、第三方登录）会**丢掉会话与
+ * 验证态**（`#483` 的反爬重放正是靠「一次清关、后续静默」续命）。
+ *
+ * 实现（三条，都挂在 `attachPageSession` / 渲染 tab attach 两处，随会话生灭）：
+ *  ① `Fetch.enable` 只暂停 **Document** 请求（媒体/XHR 不碰 ⇒ 开销近零）；
+ *  ② 主框架（`Page.getFrameTree` + `frameNavigated` 维护）跨主机 ⇒ `Fetch.failRequest
+ *     (BlockedByClient)`；iframe 的 Document 不拦（跨域嵌入是常态，拦了会打破页面）；
+ *  ③ `Target.targetCreated` 里跨主机新 target 直接 `closeTarget`（同主机验证流不碰；
+ *     about:blank 留给 `closeBlankTabs` 收）。
+ *
+ * 开关：`YUEDU_NAV_GUARD=1` 全开会话都拦 / `=0` 全关；**缺省只护无头非 pin 会话**
+ * （登录窗是用户在操作，拦他的跳转=帮倒忙）。判据 = **主机名**（忽略 scheme/port，
+ * 避免 http→https 这种同站跳转被误拦）。
+ */
+export function navGuardEnabled(s: BrowserSession): boolean {
+  const v = process.env.YUEDU_NAV_GUARD;
+  if (v === '0') return false;
+  if (v === '1') return true;
+  return s.headless && !s.pinned;
+}
+/** 取 URL 的主机名（取不到返回空串 —— 空串一律放行，宁放过不误杀） */
+export function navHostOf(u: unknown): string {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(String(u ?? ''));
+  if (!m || !m[1]) return '';
+  const host = m[1].split('@').pop() ?? '';
+  return host.split(':')[0]?.toLowerCase() ?? '';
+}
+export async function installNavGuard(s: BrowserSession, cdp: CdpClient, sid: string): Promise<void> {
+  if (!navGuardEnabled(s)) return;
+  const baseHost = navHostOf(s.url);
+  if (!baseHost) return; // 会话没有源 URL（匿名渲染）⇒ 无从判定，不装
+  try {
+    // ② 主框架 id：只拦顶栏导航（iframe 的 Document 请求放行）
+    let mainFrameId = '';
+    try {
+      const tree = await cdp.send<{ frameTree?: { frame?: { id?: string } } }>('Page.getFrameTree', {}, sid);
+      mainFrameId = tree.frameTree?.frame?.id ?? '';
+    } catch {
+      /* Page 域未启用也能跑：frameNavigated 会补上 */
+    }
+    cdp.subscribe('Page.frameNavigated', (params, evSid) => {
+      if (evSid !== sid) return;
+      const f = (params as { frame?: { id?: string; parentId?: string } }).frame;
+      if (f && !f.parentId && f.id) mainFrameId = f.id;
+    });
+    // ① 只暂停 Document 请求
+    await cdp.send(
+      'Fetch.enable',
+      { patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }] },
+      sid,
+    );
+    cdp.subscribe('Fetch.requestPaused', (params, evSid) => {
+      if (evSid !== sid) return;
+      const p = params as { requestId?: string; resourceType?: string; frameId?: string; request?: { url?: string } };
+      const rid = p.requestId;
+      if (!rid) return;
+      const settle = (allow: boolean): void => {
+        if (allow) void cdp.send('Fetch.continueRequest', { requestId: rid }, sid).catch(() => undefined);
+        else void cdp.send('Fetch.failRequest', { requestId: rid, errorReason: 'BlockedByClient' }, sid).catch(() => undefined);
+      };
+      if (p.resourceType && p.resourceType !== 'Document') { settle(true); return; }
+      if (mainFrameId && p.frameId && p.frameId !== mainFrameId) { settle(true); return; }
+      const toHost = navHostOf(p.request?.url);
+      settle(!(toHost && toHost !== baseHost));
+    });
+    // ③ window.open 弹窗：跨主机 target 直接关
+    try {
+      await cdp.send('Target.setDiscoverTargets', { discover: true });
+    } catch {
+      /* 老 Chromium 没这个域 ⇒ 弹窗防护静默不生效（导航拦截不受影响） */
+    }
+    cdp.subscribe('Target.targetCreated', (params) => {
+      const info = (params as { targetInfo?: { targetId?: string; type?: string; url?: string; browserContextId?: string } }).targetInfo;
+      if (!info || !info.targetId || info.type !== 'page') return;
+      if (s.browserContextId && info.browserContextId && info.browserContextId !== s.browserContextId) return;
+      const h = navHostOf(info.url);
+      if (h && h !== baseHost) void cdp.send('Target.closeTarget', { targetId: info.targetId }).catch(() => undefined);
+    });
+  } catch (e) {
+    console.warn(`[yuedu] 跳转拦截安装失败（不影响渲染）：${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/**
  * 附加到该会话的页面 target，**不接管 CDP 连接的生命周期**（调用方负责 `cdp.close()`）。
  *
  * `#482` 为什么要它：`withPageSession` 结束就 `cdp.close()`，而 screencast 是**长订阅**
@@ -562,6 +649,8 @@ export async function attachPageSession(
     const att = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
     // `#526` P1-1b 指纹第二层（幂等、失败不影响主链路）—— see installPageStealth
     await installPageStealth(s, cdp, targetId, att.sessionId);
+    // `#465` 跳转拦截（随会话生灭；缺省只护无头渲染会话，见 installNavGuard）
+    await installNavGuard(s, cdp, att.sessionId);
     return { cdp, sessionId: att.sessionId, targetId, created };
   } catch (e) {
     cdp.close();
@@ -1365,6 +1454,8 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
     const sid = att.sessionId;
     // `#526` P1-1b 指纹第二层（渲染 tab 也要：站点正是在这一步做 bot 判定）
     await installPageStealth(s, cdp, targetId, sid);
+    // `#465` 跳转拦截（渲染 tab 同装：过闸途中被跳走 = 丢会话）
+    await installNavGuard(s, cdp, sid);
 
     let re: RegExp | null = null;
     if (opts.sourceRegex) {

@@ -32,8 +32,7 @@ test('② 未对齐的 Packages.* 仍留 L1；已对齐的放行（#500）', () 
   const mustStayL1: Array<[label: string, code: string]> = [
     // #526：JavaImporter 本身已能在 worker 跑，但「构造参数不是 Packages.* 字面量」判不准 ⇒ 仍留 L1
     ['JavaImporter（导入判不准）', 'var imp = new JavaImporter(javax.crypto)'],
-    // #526：okhttp3 整层未实现（挂账待排）⇒ 留 L1
-    ['JavaImporter + okhttp3', 'var j = new JavaImporter(); j.importPackage(Packages.okhttp3);'],
+    // #538：okhttp3 桥两侧已实现 ⇒ **从留 L1 移到放行**（见下方 mayGoWorker）
   ];
   for (const [label, code] of mustStayL1) {
     assert.equal(needsJavaBridgeL1(code), true, `${label} 必须留 L1`);
@@ -56,6 +55,9 @@ test('② 未对齐的 Packages.* 仍留 L1；已对齐的放行（#500）', () 
     ['Base64.getUrlEncoder', 'Packages.java.util.Base64.getUrlEncoder().encodeToString(b)'],
     ['hutool md5', 'Packages.cn.hutool.crypto.digest.DigestUtil.md5Hex(v)'],
     ['kazusa', 'new Packages.io.legato.kazusa.utils.TimeoutCancellationException()'],
+    // #538：okhttp3 桥（收口 #473 剩余 3 源）
+    ['okhttp3 前缀', 'var j = new JavaImporter(); j.importPackage(Packages.okhttp3);'],
+    ['okhttp3 字面量', 'Packages.okhttp3.HttpUrl.parse(u).topPrivateDomain()'],
   ];
   for (const [label, code] of mayGoWorker) {
     assert.equal(needsJavaBridgeL1(code), false, `${label} 应放去 worker`);
@@ -88,7 +90,8 @@ test('③ `#526` 硬桥：worker 已实现 ⇒ 放行；判不准/未实现 ⇒ 
   // 但 worker 未实现的命名空间仍然留 L1
   assert.equal(needsJavaBridgeL1('var j = new JavaImporter(); j.importPackage(Packages.java.util.concurrent);'), true);
   assert.equal(needsJavaBridgeL1('var j = new JavaImporter(); j.importPackage(Packages.java.security.spec);'), true);
-  assert.equal(needsJavaBridgeL1('var j = new JavaImporter(); j.importPackage(Packages.okhttp3);'), true);
+  // #538：okhttp3 桥两侧实现 ⇒ 放行（收口 #473 剩余 3 源）
+  assert.equal(needsJavaBridgeL1('var j = new JavaImporter(); j.importPackage(Packages.okhttp3);'), false);
 });
 
 test('③b `#526` 反向安全网：java.util 只放行 worker 真实现了的那部分', () => {

@@ -1155,3 +1155,13 @@ query 歧义）。
 |-|-|-|
 | `#487` | **worker 求值 IPC 优化结案（该方向无效）**：用户 10-20 判定「是否已在 `#536` 四方向实测中」⇒ **是**。`#536` 方向②计时埋点实测 worker 往返 ~10ms/次 ⇒ 「CPU 密集的小求值不该迁 worker」；方向③「每章 6 次 getString 合 1」⇒ engine 已对每章 6 字段 `Promise.all`、池自动合批 ⇒ **不需要**。IPC 优化的两个前提假设均被实测否定 | ✅ 10-20 |
 | `#496` | **后台任务撞 WAF 不弹有头结案**：用户 10-20 拍板免真机确证（`external.background` 透传 + `ShelfUpdater` 标 background，代码已完成于 `ce68233`） | ✅ 10-20 |
+
+## BG. 2026-10-20（`#538` / `#539` / `#540` / `#465` / `#473` 收口 · 用户 10-20 逐条指示）
+
+| 编号 | 一句话 | 状态 |
+|-|-|-|
+| `#538` | **okhttp3 桥（收口 `#473` 剩余 3 源）**：worker `okhttp3Ns` + L1 `makeOkhttp3Ns` 同面（OkHttpClient / Request.Builder / RequestBody / MediaType / Response / ResponseBody / Call / HttpUrl）；传输复用各侧同步 HTTP 出口（不另起第二条通道）；worker `execute()` 走 **raw 模式**（arrayBuffer→base64，字节保真）⇒ 阅文正文的二进制帧不再被 utf8 熔成 U+FFFD。路由：`okhttp3` 进 PACKAGES_PREFIXES + SAFE_NS、移出 UNSAFE_NS ⇒ 阅文/木里放行；大灰狼的 `eval('Packages.'+x)` 动态形态**按设计保守留 L1**（L1 侧现已真实现）。锁 4/4：路由 / GET·POST 双路径逐字对拍（本地 http 服务器）/ 二进制逐字节 / HttpUrl eTLD+1 | ✅ 10-20 |
+| `#539` | **段评字段对齐**：上游 `ReviewRule.kt` 30 字段全部上契约（`engine-legado/model/book-source.ts`），字符串旧格式编译时规范化成 `{reviewUrl}`（上游 jsonDeserializer 同语义），导入/编辑/导出不丢（编辑器路径式原地改，不重建对象）。锁 3/3。⚠️ 引擎求值与 UI 仍未实现（733 源 0 功能覆盖） | ✅ 10-20 |
+| `#540` | **733 源（482 内置 + 248 导入）能力重探与补齐**：① aes/des 旧 API 16 项 —— **11 源在调** ⇒ 两侧补齐（薄包装 createSymmetricCrypto；阅文 `tripleDESEncodeBase64Str` 是 `#538` 闭链一环）；② `createAsymmetricCrypto` —— **3 源** ⇒ Node crypto RSA（set*Key 链式 + decrypt/Str/encrypt/Base64/Hex，`usePublicKey` 默认 true 照抄 hutool；PKCS1 自动包 PKCS8/SPKI）；③ `htmlFormat` —— **6 源** ⇒ 复用 `html-format.ts` formatText（preserveImg）+ worker 走 convert 通道回宿主；④ queryTTF（1 源、try/catch 容错、上游 1055 行）与 createSign（0 调用）、utf8ToGbk/zip（0 源）⇒ 维持暂缓并留证据。锁 3/3 | ✅ 10-20 |
+| `#465` | **跳转拦截**（`#465` 壳层渲染的 P3 子项，`D13` 遗留）：CDP `Fetch.enable` 只暂停 **Document**（媒体/XHR 零开销）+ 主框架跨主机 `Fetch.failRequest(BlockedByClient)`；`Target.targetCreated` 跨主机新 target 直接关；iframe / 同主机 / about:blank 全放行。`YUEDU_NAV_GUARD=1` 全开 / `=0` 全关，**缺省只护无头非 pin 会话**（不拦用户在登录窗里的跳转）。锁 4/4（开关矩阵 / 主机判据 / 拦截决策 / 装挂点） | ✅ 10-20 |
+| `#473` | **V6 未闭环 —— 收口**：29 源全部落地（JavaImporter 13 · org.jsoup 10 · StrResponse 4 · Bitmap 4 随 `#522`/`#523`/`#526` 收口；**okhttp3 3 源随 `#538` 收口**） | ✅ 10-20 |
