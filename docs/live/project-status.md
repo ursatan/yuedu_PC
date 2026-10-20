@@ -33,6 +33,7 @@
 
 | 批次 | 一句话 | 提交号 |
 |-|-|-|
+| **10-21 第九十三批**（`#552`） | **源医生 v2 最后一刀（F 离线巡检 + 播报）**：`core/diag/patrol.ts` 的 `buildSnapshot`/`diffSnapshots`/`patrolToastText`（纯函数）+ `apps/server/src/doctor-patrol.ts` 调度落盘（启动 30s + 每 6h，`YUEDU_DOCTOR_PATROL=0` 关；基线落 `DATA_DIR/doctor-patrol.json`）+ `GET /api/doctor/patrol?since=` / `POST …/run` + toast 可点「详情」直达 `?doctor=1`。★ 首轮**只建基线不播报**（501 源实测 error 33 源/65 条是长期存量）· 基线**跨重启**（否则每次重启都首轮 ⇒ 永久静默）· 分片 64 源/片让出事件循环（cpu 291~351ms / 单片最长 50~65ms）。锁 core 8/8 · server 10/10 ⇒ **源医生 v2 六件事 A~F 全部落地** | — |
 | **10-20 第九十二批**（`#550`/`#551`） | **源医生 v2（无 LLM）前两刀**：`#550` 编辑器内联诊断 + 失败归因表 + 调试诊断卡；`#551` **单字段试跑**（`POST /api/doctor/probe`，复用引擎同一份 `AnalyzeRule`，无第二套求值）+ **选择器探针**（`/api/doctor/selector-probe`，0 命中给可复核候选）+ 编辑器「▶ 试跑」与候选一键采用 ⇒ 补上「写一条、验一条」闭环。锁 17/17 · 热路径 11~206ms · 归因表加 XPath/CSS 解析错判据 · 顺带修 `source.getKey()` 静默空串（登记 `#553` 收敛源桩） | — |
 | **10-20 第九十一批**（`#536` 调研 + 全量回退） | 七猫目录四方向实测**全无收益** ⇒ **整批回退到 10-19 20:27**（方向1 11× 但 toc 零收益 · 方向3 不需要 · 重放剥离否决）；★ 附「本机 CPU 饱和 ⇒ 实测 3× 噪声」判据。明细见 [`../logs/agent-changelog-2026-10-20.md`](../logs/agent-changelog-2026-10-20.md) | — |
 | **10-19 第九十批**（`#523`） | worker `document`/`window` + 守卫改**成员白名单**：只读 DOM facade（活节点走 `rpc('dom')`）＋ `window`=全局对象；守卫不再「见 `document.` 就留 L1」⇒ **释放 7 源**（全带 `java.ajax`）。锁 3/3 + core **753/753** | — |

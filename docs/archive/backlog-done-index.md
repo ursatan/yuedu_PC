@@ -1176,6 +1176,12 @@ query 歧义）。
 | 编号 | 一句话 | 状态 |
 |-|-|-|
 | `#542` | **P2-c 规则 lint 表**：把 `#521` 的「按源计数」升级为「按缺陷判定」——`packages/core/src/diag/rule-lint.ts`（11 条：解构箭头缺括号 / 不可见字符 / `@js:` 后缀 / 列表带属性 / `{{}}` 缺闭合 / POST body 非 String / JS 语法错 / 严格模式必填 / L1 强留 / searchUrl 无占位），`pnpm check:lint`（`--write` 报告 · `--fix-plan` 补丁清单 · `--json`）。语料 733 源 → **151 条**；补丁 **35 条**（L001 26 + L002 9，逐条回查原字段：28 精确 + 7 需全局 ⇒ 35/35 可安全应用，**未自动改源**，等用户人审）。**三个误报教训**（写进注释+反例锁）：`@js:` 后接 `##regex` 合法 · 单个 `##` 合法（首版报 1212 条假阳性，整条撤销）· 纯 JS 的 `{{` 是大括号。锁 9/9 | ✅ 10-20 |
+## BL. 2026-10-21（`#552` 源医生 v2-F：离线巡检 + toast 播报）
+
+| 编号 | 一句话 | 状态 |
+|-|-|-|
+| `#552` | **判据与差分**：`core/diag/patrol.ts`（新）的 `buildSnapshot` / `diffSnapshots` / `patrolToastText`（纯函数）。**调度·落盘**：`apps/server/src/doctor-patrol.ts`（新）—— 启动后 30s + 每 6h（`YUEDU_DOCTOR_PATROL=0` 关）· 基线落 `DATA_DIR/doctor-patrol.json`（**跨重启读回**）· 按 64 源/片 `setImmediate` 让出事件循环。**接口**：`GET /api/doctor/patrol?since=` · `POST /api/doctor/patrol/run`。**播报**：`web/toast.ts` 加可选 `action`（带动作至少停 8s）+ `App.vue` 挂载取一次/每 5 分钟轮询 + `since` 记 localStorage 防重弹 + `SourceManagerView` 的 `?doctor=1` 只看异常源。★ 两条判据：**首轮只建基线不播报**（501 源实测 error 33 源/65 条是长期存量，开机念一遍会训练用户忽略）· **基线必须跨重启**（否则每次重启都首轮 ⇒ 永久静默）。顺带把 `sourceKindOf` 收敛进 core（inspect 与巡检共用）。锁 core 8/8 · server 10/10 · 实测 501 源 cpu 291~351ms / **单片最长 50~65ms** / 墙钟 348~620ms | ✅ 10-21 |
+
 ## BK. 2026-10-20（`#551` 源医生 v2-B/C：单字段试跑 + 选择器探针）
 
 | 编号 | 一句话 | 状态 |
