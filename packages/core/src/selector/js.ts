@@ -3658,11 +3658,101 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
   const DOCUMENT_WORKER_MEMBERS =
     'documentElement|body|head|title|getElementsByTagName|getElementById|querySelector|querySelectorAll';
   const DOCUMENT_WORKER_RE = new RegExp(`\\bdocument\\s*\\.\\s*(?:${DOCUMENT_WORKER_MEMBERS})\\b`, 'g');
-  const documentNeedsL1 = (code: string, hasContentString: boolean): boolean => {
-    if (!/\bdocument\b/.test(code)) return false;
+  /**
+   * `#536b` **lib 内 document 用法的可达性判定**（`#523` 成员白名单之后的第二道细化）。
+   *
+   * 案例（七猫 3.9.61，本次实测）：jsLib 56KB 里 87 个函数，其中 `paint()` 用
+   * `document.createElement/...` 渲染**书评页 UI**（那段代码在 WebView 里跑，evaluator 从不执行）。
+   * 但旧守卫扫 `lib + code` ⇒ 一个字把**整个源**锁死在 L1 ⇒ category/detail 全部走同步 HTTP
+   * （日志实测单次 `sync-http m=1004`，一次分类加载 ~1.8s 阻塞主线程）。
+   *
+   * 做法：给 lib 建**函数级调用图**（`function NAME(` + 花括号配对，跳过字符串/注释），
+   * 从「规则代码引用到的 lib 函数名」做可达闭包；只有**可达函数**里的名单外 document 用法
+   * 才留 L1。解析失败（配不上括号等）一律按「可达」保守处理。
+   *
+   * 回退：`YUEDU_DOC_REACH=0` 恢复旧行为（lib 有任何名单外 document ⇒ 留 L1）。
+   */
+  const matchBrace = (src: string, open: number): number => {
+    let depth = 0;
+    for (let i = open; i < src.length; i++) {
+      const c = src[i];
+      if (c === '"' || c === "'" || c === '`') {
+        const q = c;
+        i++;
+        while (i < src.length && src[i] !== q) {
+          if (src[i] === '\\') i++;
+          i++;
+        }
+        continue;
+      }
+      if (c === '/' && src[i + 1] === '/') {
+        while (i < src.length && src[i] !== '\n') i++;
+        continue;
+      }
+      if (c === '/' && src[i + 1] === '*') {
+        i += 2;
+        while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++;
+        i++;
+        continue;
+      }
+      if (c === '{') depth++;
+      else if (c === '}') {
+        depth--;
+        if (depth === 0) return i;
+      }
+    }
+    return -1;
+  };
+  const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  /** lib 里的名单外 document 用法是否**对当前规则不可达**（true = 可忽略，不锁 L1） */
+  const libDocUsageUnreachable = (libText: string, ruleCode: string): boolean => {
+    const fns: Array<{ name: string; body: string }> = [];
+    const re = /\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(libText)) !== null) {
+      const open = libText.indexOf('{', m.index);
+      if (open < 0) return false;
+      const close = matchBrace(libText, open);
+      if (close < 0) return false;
+      fns.push({ name: m[1]!, body: libText.slice(open + 1, close) });
+    }
+    if (!fns.length) return false;
+    const names = new Set(fns.map((f) => f.name));
+    const stripDoc = (s: string): string => s.replace(DOCUMENT_WORKER_RE, ' ');
+    const docFns = new Set(fns.filter((f) => /\bdocument\b/.test(stripDoc(f.body))).map((f) => f.name));
+    if (!docFns.size) return true; // lib 里没有名单外用法（调用方已判过，双保险）
+    const edges = new Map<string, Set<string>>();
+    for (const f of fns) {
+      const refs = new Set<string>();
+      for (const n of names) {
+        if (n === f.name) continue;
+        if (new RegExp(`\\b${escapeRe(n)}\\b`).test(f.body)) refs.add(n);
+      }
+      edges.set(f.name, refs);
+    }
+    const seed = [...names].filter((n) => new RegExp(`\\b${escapeRe(n)}\\b`).test(ruleCode));
+    const seen = new Set(seed);
+    const q = [...seed];
+    while (q.length) {
+      const cur = q.shift()!;
+      for (const nxt of edges.get(cur) ?? []) {
+        if (!seen.has(nxt)) {
+          seen.add(nxt);
+          q.push(nxt);
+        }
+      }
+    }
+    return ![...docFns].some((n) => seen.has(n));
+  };
+  const documentNeedsL1 = (libText: string, code: string, hasContentString: boolean): boolean => {
+    if (!/\bdocument\b/.test(libText + code)) return false;
     if (!hasContentString) return true;
-    // 把**白名单内**的访问整体抹掉；剩下的任何 `document` 都意味着名单外用法 ⇒ 留 L1
-    return /\bdocument\b/.test(code.replace(DOCUMENT_WORKER_RE, ' '));
+    // 规则代码自身用了名单外成员 ⇒ 留 L1（这条不变）
+    if (/\bdocument\b/.test(code.replace(DOCUMENT_WORKER_RE, ' '))) return true;
+    const libLeft = /\bdocument\b/.test(libText.replace(DOCUMENT_WORKER_RE, ' '));
+    if (!libLeft) return false;
+    if (process.env['YUEDU_DOC_REACH'] === '0') return true; // 回退：旧行为
+    return !libDocUsageUnreachable(libText, code);
   };
   return (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
     const src = bindings ?? {};
@@ -3673,7 +3763,7 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     // 引用 `document` 且用到 worker facade 撑不起的成员（或内容不是可下发字符串）⇒ 留 L1。
     // 见 `documentNeedsL1` 注释：改为**成员白名单**后，`document` 只写在 webView 载荷字符串里的源
     // （以及只读白名单成员的源）可落 worker ⇒ 其 `java.ajax` 不再阻塞主线程。
-    if (documentNeedsL1(lib + code, typeof src[RULE_CONTENT_KEY] === 'string')) return l1(code, bindings);
+    if (documentNeedsL1(lib, code, typeof src[RULE_CONTENT_KEY] === 'string')) return l1(code, bindings);
     const hostDomBound = (['$', 'result', 'src'] as const).some((k) => {
       const v = src[k];
       return v != null && typeof v !== 'string';

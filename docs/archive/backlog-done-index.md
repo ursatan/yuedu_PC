@@ -1165,3 +1165,9 @@ query 歧义）。
 | `#540` | **733 源（482 内置 + 248 导入）能力重探与补齐**：① aes/des 旧 API 16 项 —— **11 源在调** ⇒ 两侧补齐（薄包装 createSymmetricCrypto；阅文 `tripleDESEncodeBase64Str` 是 `#538` 闭链一环）；② `createAsymmetricCrypto` —— **3 源** ⇒ Node crypto RSA（set*Key 链式 + decrypt/Str/encrypt/Base64/Hex，`usePublicKey` 默认 true 照抄 hutool；PKCS1 自动包 PKCS8/SPKI）；③ `htmlFormat` —— **6 源** ⇒ 复用 `html-format.ts` formatText（preserveImg）+ worker 走 convert 通道回宿主；④ queryTTF（1 源、try/catch 容错、上游 1055 行）与 createSign（0 调用）、utf8ToGbk/zip（0 源）⇒ 维持暂缓并留证据。锁 3/3 | ✅ 10-20 |
 | `#465` | **跳转拦截**（`#465` 壳层渲染的 P3 子项，`D13` 遗留）：CDP `Fetch.enable` 只暂停 **Document**（媒体/XHR 零开销）+ 主框架跨主机 `Fetch.failRequest(BlockedByClient)`；`Target.targetCreated` 跨主机新 target 直接关；iframe / 同主机 / about:blank 全放行。`YUEDU_NAV_GUARD=1` 全开 / `=0` 全关，**缺省只护无头非 pin 会话**（不拦用户在登录窗里的跳转）。锁 4/4（开关矩阵 / 主机判据 / 拦截决策 / 装挂点） | ✅ 10-20 |
 | `#473` | **V6 未闭环 —— 收口**：29 源全部落地（JavaImporter 13 · org.jsoup 10 · StrResponse 4 · Bitmap 4 随 `#522`/`#523`/`#526` 收口；**okhttp3 3 源随 `#538` 收口**） | ✅ 10-20 |
+## BH. 2026-10-20（`#536` 结案 · `#541` document 守卫可达性）
+
+| 编号 | 一句话 | 状态 |
+|-|-|-|
+| `#536` | **七猫 detail(stream)「3351 次 L1 eval」—— 结案**：① 3351 是**进程级累计计数器被误读**（`blockCounters` 从不按请求重置；18 段进程各自单调），进程内实测 712 章 = **717 次**（每章 1 次 `chapterUrl`@js:）；② 真正的阻塞源是 L1 同步 HTTP（日志 `sync-http m=1004`）；③ 随 `#541` 修复守卫后七猫**全链落 worker**（exploreUrl/ruleExplore/ruleToc/ruleContent）⇒ 该 stall 家族消失 | ✅ 10-20 |
+| `#541` | **document 守卫可达性**（`#523` 成员白名单的第二道细化）：lib 里「规则代码不可达」的 `document` 用法不再锁 L1。案例 = 七猫 jsLib 的 `paint()`（书评页 UI，WebView 用）；做法 = lib 函数调用图 + 从规则引用名做可达闭包（跳过字符串/注释的花括号配对；解析失败按可达保守），`YUEDU_DOC_REACH=0` 回退。**13 源放行**（七猫全链/晋江/起点/pixiv×4/乐读…）；实测 300ms 忙等期间 L1 tick=0 vs worker tick=11（主线程保持响应，代价 +46ms/次）；锁 5 条 + core 764/764 | ✅ 10-20 |

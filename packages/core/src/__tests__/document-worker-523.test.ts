@@ -136,3 +136,47 @@ test('#523 路由守卫：名单外成员 / 非字符串内容 ⇒ 仍留 L1（�
   await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
 });
 
+
+/**
+ * `#536b` **lib 内 document 用法的可达性**（`#523` 成员白名单的第二道细化）。
+ *
+ * 真实案例：七猫 jsLib 56KB 里 `paint()` 用 `document.createElement` 渲染**书评页 UI**
+ * （在 WebView 里跑，evaluator 从不执行），但旧守卫扫 lib+code ⇒ 整个源锁 L1 ⇒
+ * category/detail 全走同步 HTTP（单次 1s）。现在只有「规则代码可达」的函数才锁 L1。
+ */
+test('#536b document 守卫：lib 里不可达的用法不锁 L1；可达（含 2 跳）仍锁', async () => {
+  const pool = createWorkerSandboxPool({ size: 1 });
+  const LIB_DEAD = 'function paint(){ document.createElement("button"); }\nfunction dataFn(a){ return String(a).length; }';
+  const LIB_LIVE = 'function build(){ document.createElement("b"); }\nfunction entry(){ build(); }';
+  const mk = (lib: string) =>
+    createHybridJsEvaluator({ variables: createVariableStore(), pool, lib, http: async () => ({ status: 200, headers: {}, body: '' }) });
+  const run = async (lib: string, code: string): Promise<number> => {
+    const ev = mk(lib);
+    resetBlocks();
+    await new AnalyzeRule(envOf(ev) as never).setContent(PAGE).getString(`@js:${code}`);
+    return blockSamples().filter((s) => s.kind === 'l1-eval').length;
+  };
+
+  // ① lib 有 paint（不可达）+ 规则只调 dataFn ⇒ worker（0 次 L1）
+  assert.equal(await run(LIB_DEAD, 'dataFn("abc")'), 0, '不可达的 document 用法不该锁 L1');
+
+  // ② 规则直接引用 paint ⇒ 可达 ⇒ L1
+  assert.equal(await run(LIB_DEAD, 'typeof paint'), 1, '规则可达的 document 用法必须留 L1');
+
+  // ③ 2 跳可达（entry → build → document）⇒ L1
+  assert.equal(await run(LIB_LIVE, 'entry()'), 1, '经 2 跳调用的 document 用法必须留 L1');
+
+  // ④ 规则代码自己用名单外成员 ⇒ L1（原有判据不变）
+  assert.equal(await run(LIB_DEAD, 'typeof document.createElement'), 1, '规则自身名单外用法仍留 L1');
+
+  // ⑤ 回退开关：YUEDU_DOC_REACH=0 ⇒ 恢复旧行为（lib 有任何名单外 document 就 L1）
+  const prev = process.env.YUEDU_DOC_REACH;
+  process.env.YUEDU_DOC_REACH = '0';
+  try {
+    assert.equal(await run(LIB_DEAD, 'dataFn("abc")'), 1, 'REACH=0 必须回到旧行为');
+  } finally {
+    if (prev === undefined) delete process.env.YUEDU_DOC_REACH;
+    else process.env.YUEDU_DOC_REACH = prev;
+  }
+  await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+});
