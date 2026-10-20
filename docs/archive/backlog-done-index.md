@@ -1176,6 +1176,12 @@ query 歧义）。
 | 编号 | 一句话 | 状态 |
 |-|-|-|
 | `#542` | **P2-c 规则 lint 表**：把 `#521` 的「按源计数」升级为「按缺陷判定」——`packages/core/src/diag/rule-lint.ts`（11 条：解构箭头缺括号 / 不可见字符 / `@js:` 后缀 / 列表带属性 / `{{}}` 缺闭合 / POST body 非 String / JS 语法错 / 严格模式必填 / L1 强留 / searchUrl 无占位），`pnpm check:lint`（`--write` 报告 · `--fix-plan` 补丁清单 · `--json`）。语料 733 源 → **151 条**；补丁 **35 条**（L001 26 + L002 9，逐条回查原字段：28 精确 + 7 需全局 ⇒ 35/35 可安全应用，**未自动改源**，等用户人审）。**三个误报教训**（写进注释+反例锁）：`@js:` 后接 `##regex` 合法 · 单个 `##` 合法（首版报 1212 条假阳性，整条撤销）· 纯 JS 的 `{{` 是大括号。锁 9/9 | ✅ 10-20 |
+## BK. 2026-10-20（`#551` 源医生 v2-B/C：单字段试跑 + 选择器探针）
+
+| 编号 | 一句话 | 状态 |
+|-|-|-|
+| `#551` | **B 单字段试跑**：`core/diag/probe.ts` 的 `probeField`（**复用引擎同一份 `AnalyzeRule`**，无第二套求值）+ `POST /api/doctor/probe`（`content` 粘贴或 `url` 走 `proxyHttp`+源头）→ 值/命中数/`ms`/失败码/`hints`。**C 选择器探针**：`POST /api/doctor/selector-probe` → 命中数 + outerHTML 样本 ×3 + 0 命中候选（变体逐个真跑 + 页面统计：HTML class 频次 / JSON 键路径，每条带 `why`）。**编辑器**：试跑物料区（不入库）+ 每字段「▶ 试跑」+ 候选一键采用。判据：整轮只 parse 一次 DOM（一实例跑完所有候选）· 纯 JS 规则 `hitCount=null` 不给假 0 · Legado `getString=getStringList().join("\n")` 锁住并给「单值字段命中多个」hints。归因表加 1 条（XPath/CSS 解析错 ⇒ `SELECTOR_MISS`，原落 `UNKNOWN`；语料 `//…@text` 实测 0 例）。锁 17/17 · 端到端（临时 3100 + 独立 DATA_DIR）热路径 11~206ms · web build ✓ · 顺带修 `source.getKey()` 静默空串（`entityStub` 嵌套桩 ⇒ 服务端自补 `getKey`，**登记 `#553` 收敛源桩**） | ✅ 10-20 |
+
 ## BJ. 2026-10-20（`#550` 源医生 v2 第一刀：内联诊断 + 归因表 + 诊断卡）
 
 | 编号 | 一句话 | 状态 |
