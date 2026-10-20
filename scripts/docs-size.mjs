@@ -21,8 +21,9 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DOCS = path.join(ROOT, 'docs');
 
-export const LIMIT_LIVE = 5000;
-export const LIMIT_LOGS = 8000;
+// 用户 2026-10-20 拍板：全部放宽 ×1.5（5000→7500 · 8000→12000）
+export const LIMIT_LIVE = 7500;
+export const LIMIT_LOGS = 12000;
 
 /** 非空白字符数 —— 本仓统一口径 */
 export function nonWsChars(s) {
