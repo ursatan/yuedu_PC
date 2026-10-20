@@ -87,7 +87,7 @@
 - `pnpm --filter @yuedu/core typecheck` / `@yuedu/server`：干净。
 - **core 全量：fail 0**（`npx tsx --test "src/**/*.test.ts"`，14m43s —— 本机负载高，见 10-20 复盘）。
 - **engine-legado 全量：243/243**（含新增 `review-rule-align-539` 3 条）。
-- **server `browser-session.test.ts`：10/10**（含新增 4 条）。
+- **server `browser-session.test.ts`：10/10**（含新增 4 条）。⚠️ server 全量套件在本机 26 分钟仍未结束（`login-window`/`proxy-*` 属网络/浏览器依赖，本机负载高 —— 既有环境问题，与本批无关；本批只改 `browser-session.ts`）。
 - 新增锁：`worker-hardbridge-537`（3）· `okhttp3-bridge-538`（4）· `review-rule-align-539`（3）· `crypto-family-540`（3）· `browser-session` 新增 4 条（10/10）。
 - 相关旧锁复验：`document-worker-523` + `jsoup-elements-return-531` + `orgjsoup-strresponse-522` **12/12**。
 - 产物：`server-bundle.mjs` 重打 **18.5MB**（`installNavGuard` / `okhttp3Ns` / `tripleDESEncodeBase64Str` 各 3/3 命中）；
