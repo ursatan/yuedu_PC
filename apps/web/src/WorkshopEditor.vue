@@ -29,6 +29,71 @@ const saveMsg = ref('');
 /** `#268`：占位源（`draft:` 前缀）—— 新建源还没入库，没有可 GET 的 id */
 const isDraft = computed(() => props.source.id.startsWith('draft:'));
 
+/* ---------------- `#550` 源医生 · 内联诊断（无 LLM） ---------------- */
+interface InspectorFinding {
+  ruleId: string;
+  severity: 'error' | 'warn' | 'info';
+  field: string;
+  message: string;
+  line?: number;
+  snippet?: string;
+  fix?: { field: string; search: string; replace: string; all?: boolean };
+}
+const inspectFindings = ref<InspectorFinding[]>([]);
+const inspectCounts = ref({ error: 0, warn: 0, info: 0 });
+const inspecting = ref(false);
+let inspectTimer: ReturnType<typeof setTimeout> | null = null;
+let inspectSeq = 0;
+/** 体检当前编辑器里的 raw（**未保存**版）；失败静默（诊断不能打扰编辑） */
+async function runInspect() {
+  const seq = ++inspectSeq;
+  inspecting.value = true;
+  try {
+    const r = await fetch('/api/doctor/inspect', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ raw: raw.value }),
+    });
+    if (!r.ok) return;
+    const j = (await r.json()) as { findings?: InspectorFinding[]; counts?: { error: number; warn: number; info: number } };
+    if (seq !== inspectSeq) return; // 过期回包丢弃（连续打字时）
+    inspectFindings.value = j.findings ?? [];
+    inspectCounts.value = j.counts ?? { error: 0, warn: 0, info: 0 };
+  } catch {
+    /* 服务端没起 / 超时 —— 不打扰 */
+  } finally {
+    if (seq === inspectSeq) inspecting.value = false;
+  }
+}
+const SEV_ORDER: Record<string, number> = { error: 3, warn: 2, info: 1 };
+const findingsFor = (path: string): InspectorFinding[] => inspectFindings.value.filter((x) => x.field === path);
+/** 该字段的最高级别（'' = 没问题） */
+function severityOf(path: string): '' | 'error' | 'warn' | 'info' {
+  let best: '' | 'error' | 'warn' | 'info' = '';
+  for (const f of findingsFor(path)) if ((SEV_ORDER[f.severity] ?? 0) > (SEV_ORDER[best] ?? 0)) best = f.severity;
+  return best;
+}
+/** 一键应用字节级补丁（`all` = 全局替换），改完立刻复检 */
+function applyFix(f: InspectorFinding) {
+  const fix = f.fix;
+  if (!fix) return;
+  const cur = getPath(fix.field);
+  if (typeof cur !== 'string') return;
+  const next = fix.all ? cur.split(fix.search).join(fix.replace) : cur.replace(fix.search, fix.replace);
+  if (next === cur) return;
+  setPath(fix.field, next);
+  void runInspect();
+}
+/** 编辑器 raw 变化 → 防抖 700ms 体检；打开时先体检一次 */
+watch(
+  raw,
+  () => {
+    if (inspectTimer) clearTimeout(inspectTimer);
+    inspectTimer = setTimeout(() => void runInspect(), 700);
+  },
+  { deep: true },
+);
+
 onMounted(async () => {
   if (isDraft.value) {
     // 新建：用占位模板起步（不含任何服务端交互）
@@ -44,6 +109,7 @@ onMounted(async () => {
   }
   snapshot.value = JSON.stringify(raw.value, null, 2);
   jsonText.value = snapshot.value;
+  void runInspect(); // `#550` 打开即体检一次
 });
 
 // ---- path 读写（支持 ruleSearch.bookList 等嵌套） ----
@@ -644,10 +710,26 @@ defineExpose({ syncJsonToRaw });
       <template v-else-if="curTab">
         <div v-if="curTab.note" class="card empty">{{ curTab.note }}</div>
         <div v-for="f in curTab.fields" :key="f.path" class="we-field">
-          <label>{{ f.label }}</label>
+          <label>
+            {{ f.label }}
+            <!-- `#550` 内联诊断：红/黄/蓝点（hover 出全部消息） -->
+            <span
+              v-if="severityOf(f.path)"
+              class="we-dot"
+              :class="severityOf(f.path)"
+              :title="findingsFor(f.path).map((x) => `${x.ruleId}：${x.message}`).join('\n')"
+            ></span>
+          </label>
           <!-- ⚠️ 不再传 `:rows`：高度已统一为「初始 2 行 / 最多 9 行」（见 FieldDef 的注释） -->
           <!-- `#162`：`pos-key` 用字段的 `path`（**不能用下标**：切 tab 后字段集合不同会串） -->
           <RuleFieldEditor v-model="field(f.path).value" :label="f.label" :pos-key="f.path" />
+          <!-- `#550`：该字段的问题与一键修复 -->
+          <div v-if="findingsFor(f.path).length" class="we-findings">
+            <div v-for="(x, i) in findingsFor(f.path)" :key="i" class="we-finding" :class="x.severity">
+              <span class="we-finding-msg">{{ x.ruleId }} · {{ x.message }}</span>
+              <button v-if="x.fix" class="btn sm" @click="applyFix(x)">修复</button>
+            </div>
+          </div>
         </div>
       </template>
     </div>
@@ -664,6 +746,19 @@ defineExpose({ syncJsonToRaw });
       <button class="btn sm ghost" @click="pasteSource">粘贴源</button>
       <button class="btn sm" :disabled="verifying" @click="doVerify">{{ verifying ? '校验中…' : '✓ 校验' }}</button>
       <span style="flex: 1"></span>
+      <!-- `#550` 源医生体检汇总 -->
+      <span v-if="inspecting" class="we-msg">🩺 体检中…</span>
+      <span
+        v-else-if="inspectCounts.error || inspectCounts.warn || inspectCounts.info"
+        class="we-msg"
+        :class="{ err: inspectCounts.error > 0 }"
+        title="源医生：规则 lint（与 pnpm check:lint 同一判据）"
+      >
+        🩺
+        <template v-if="inspectCounts.error">{{ inspectCounts.error }} 错</template>
+        <template v-if="inspectCounts.warn"> / {{ inspectCounts.warn }} 警</template>
+        <template v-if="inspectCounts.info"> / {{ inspectCounts.info }} 提示</template>
+      </span>
       <span v-if="saveMsg" class="we-msg" :class="{ err: saveMsg.includes('失败') }">{{ saveMsg }}</span>
       <span v-if="verifyMsg" class="we-msg" :class="{ err: verifyMsg.startsWith('❌') }">{{ verifyMsg }}</span>
     </div>
@@ -717,5 +812,15 @@ defineExpose({ syncJsonToRaw });
 }
 .v-sep { width: 1px; height: 18px; background: var(--border-strong); }
 .we-msg { font-size: 12px; color: var(--green); }
+/* `#550` 内联诊断 */
+.we-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-left: 6px; vertical-align: 1px; cursor: help; }
+.we-dot.error { background: var(--red); }
+.we-dot.warn { background: var(--orange); }
+.we-dot.info { background: var(--acc); }
+.we-findings { margin-top: 4px; display: flex; flex-direction: column; gap: 3px; }
+.we-finding { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); }
+.we-finding.error .we-finding-msg { color: var(--red); }
+.we-finding.warn .we-finding-msg { color: var(--orange); }
+.we-finding.info .we-finding-msg { color: var(--acc); }
 .we-msg.err { color: var(--red); }
 </style>

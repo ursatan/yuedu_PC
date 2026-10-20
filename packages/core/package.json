@@ -14,7 +14,8 @@
     "./webdav": "./src/webdav.ts",
     "./book-progress": "./src/book-progress.ts",
     "./media-shape": "./src/content/media-shape.ts",
-    "./media-extract": "./src/content/media-extract.ts"
+    "./media-extract": "./src/content/media-extract.ts",
+    "./diagnose": "./src/diag/diagnose.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

@@ -11,6 +11,8 @@ export * from './contract/engine';
 export * from './contract/user-data';
 export * from './contract/login-v2';
 export * from './diag/block-stats';
+export * from './diag/rule-lint'; // #542 规则 lint 表（源医生/工坊共用）
+export * from './diag/diagnose'; // #550 失败归因表（调试诊断卡）
 export { createTraceSink } from './trace';
 export type { TraceEntry, TraceSink, TraceTimer } from './trace';
 export { EngineRegistry, registry } from './registry';

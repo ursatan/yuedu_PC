@@ -24,10 +24,26 @@ import {
   type KeyCandidate,
 } from '../utils/image-decode';
 
+// `#550` 失败归因表（与源医生同一份判据；纯字符串匹配，无 LLM、无网络）
+import { diagnoseFailure } from '@yuedu/core/diagnose'; // 纯字符串匹配，**不走 core 全量**（否则 jsdom/node:vm 进浏览器包）
+
 const route = useRoute();
 const router = useRouter();
 const st = useSourcesStore();
 const ss = useSearchStore();
+
+/** `#550` 调试诊断卡：把 dbgError / 结果形状（tocError、0 章…）翻成「原因 + 下一步」 */
+const debugDiagnosis = computed(() => {
+  let result: unknown;
+  if (ss.dbgOutput) {
+    try {
+      result = JSON.parse(ss.dbgOutput);
+    } catch {
+      result = undefined;
+    }
+  }
+  return diagnoseFailure({ error: ss.dbgError, result });
+});
 
 const pickedId = computed(() => (route.query.id as string) || '');
 const picked = computed(() => st.sources.find((s) => s.id === pickedId.value) ?? st.draftInfo);
@@ -577,6 +593,17 @@ async function copyImgRule(): Promise<void> {
           <span class="cat-label">通道</span>
           <span class="tag" v-for="a in st.allActions" :key="a">{{ a }}</span>
         </div>
+        <!-- `#550` 诊断卡：错误码 → 原因 → 下一步（无 LLM） -->
+        <div v-if="debugDiagnosis" class="diag-card" :class="debugDiagnosis.severity">
+          <div class="diag-head">
+            <span class="diag-code">{{ debugDiagnosis.code }}</span>
+            <span class="diag-title">{{ debugDiagnosis.title }}</span>
+          </div>
+          <div class="diag-cause">{{ debugDiagnosis.cause }}</div>
+          <ol v-if="debugDiagnosis.next.length" class="diag-next">
+            <li v-for="(s, i) in debugDiagnosis.next" :key="i">{{ s }}</li>
+          </ol>
+        </div>
         <div v-if="ss.dbgError" class="err-text">{{ ss.dbgError }}</div>
         <pre v-if="ss.dbgOutput" class="dbg-out">{{ ss.dbgOutput }}</pre>
       </div>
@@ -923,4 +950,13 @@ textarea.recon-in { resize: vertical; line-height: 1.4; }
   .workshop { grid-template-columns: 220px minmax(0, 1fr); }
   .ws-right { grid-column: 1 / -1; position: static; max-height: none; }
 }
+/* `#550` 调试诊断卡 */
+.diag-card { border: 1px solid var(--border); border-left: 3px solid var(--acc); border-radius: 8px; padding: 9px 11px; background: var(--bg-2); font-size: 12px; }
+.diag-card.error { border-left-color: var(--red); }
+.diag-card.warn { border-left-color: var(--orange); }
+.diag-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+.diag-code { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.diag-title { font-weight: 600; color: var(--text-0); }
+.diag-cause { color: var(--muted); line-height: 1.6; }
+.diag-next { margin: 6px 0 0; padding-left: 18px; color: var(--text-0); line-height: 1.7; }
 </style>

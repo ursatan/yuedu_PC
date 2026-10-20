@@ -139,6 +139,7 @@ import {
   trafficSnapshot,
   blockCounters,
   formatBlocks,
+  lintSource, // #550 源医生·编辑器内联诊断（与 #542 同一判据）
   concurrentRateSnapshot, // `#321` 源级限频记录快照（/api/diag）
   // `#208` 源分享：直链上传规则的字段级校验 + 解析粘贴配置（内置规则表由 getState() 带出）
   validateDirectLinkUploadRule,
@@ -3086,6 +3087,24 @@ app.post('/api/sources/clear-removed', async () => {
 
 // 批量静态校验（M5）
 app.post('/api/sources/validate-all', async () => hub.validateAll());
+
+/**
+ * `#550` **源医生 · 编辑器内联诊断**（无 LLM、纯离线）。
+ *
+ * 吃**编辑器里未保存的 raw**（不是磁盘版）⇒ 改一个字就能看到规则有没有问题。
+ * 判据来自 core 的 lint 表（`#542`，与 `pnpm check:lint` 同一实现），不复制。
+ * 返回的 `fix` 是**字节级补丁**（`search`/`replace`，可选 `all`）⇒ 前端一键应用。
+ */
+app.post<{ Body: { raw?: Record<string, unknown> } }>('/api/doctor/inspect', async (req, reply) => {
+  const raw = req.body?.raw;
+  if (!raw || typeof raw !== 'object') return reply.code(400).send({ error: 'RAW_REQUIRED' });
+  const o = raw as Record<string, unknown>;
+  const kind = o['apiUrl'] ? 'vod' : o['sourceUrl'] && (o['ruleArticles'] || o['ruleTitle']) ? 'rss' : 'legado';
+  const findings = lintSource(o, kind);
+  const counts = { error: 0, warn: 0, info: 0 } as Record<'error' | 'warn' | 'info', number>;
+  for (const f of findings) counts[f.severity] += 1;
+  return { ok: true, kind, counts, findings };
+});
 
 // 源变量（Legado「设置源变量」：聚合类源靠它注入 JSON 配置）
 app.get<{ Params: { id: string } }>('/api/sources/:id/variable', async (req, reply) => {
