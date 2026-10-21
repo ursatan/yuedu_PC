@@ -232,7 +232,7 @@ server `tsc` 0 · web `vue-tsc` 0 · `vite build` ✓ 32s · 桌面 bundle 18.6M
 |---|---|---|
 | ① | 探针求值器**只接了 `ruleBridge`，没接 `evalRule`** ⇒ `java.getString(rule)`（不传第二参）恒走 `hooks.evalRule ? … : ''` 的 else | `$.score` 直接当规则 = `8.4`；`@js:java.getString('$.score')` = `''` |
 | ② | `original_alias_title` **这个键不存在**（真实键 `original_title`）；而探针按 CSS 措辞报「选择器在项内 0 命中…标签名差一个字符」 | 项内键清单里只有 `original_title` |
-| ③ | 七猫发现分类 `/hall-of-fame?...` 返回的正文就是 `404 page not found`，被当成页面 ⇒ 后续全 0 命中 | 直连 `api/v1|v4|v5` 全 404，`/search/v1/words` 无签名 200 |
+| ③ | 七猫发现分类 `/hall-of-fame?...` 返回的正文就是 `404 page not found`，被当成页面 ⇒ 后续全 0 命中（**但该源的列表规则是自取数 `<js>`，页面 404 属正常形态**，见 §15.6 更正） | 页面直连 404；`ruleExplore.bookList` 里拼的是 `/api/v1/h5/hall-of-fame/list?gender=1` + `java.ajax`，该接口实测 **200** |
 | ④ | `itemTargetOf()` **没有 `ruleToc` 分支**，落到 `searchList \|\| exploreList` ⇒ 章节字段在 `.item` 推荐卡片上求值 | 用 `.item` 当作用域解出 `'光阴之外\n作者：耳根\n番外二…'`；用 `#list ul li` 解出 `第1章 活着` |
 
 ### 15.3 改法
@@ -263,3 +263,24 @@ server `tsc` 0 · web `vue-tsc` 0 · `vite build` ✓ 32s · 桌面 bundle 18.6M
 | 七猫 `lastChapter = original_alias_title` | 「选择器 0 命中…标签名差一个字符」 | `JSON_KEY_MISS` + 「最接近的是 `original_title`」 |
 | 七猫发现取页 | 把 `404 page not found` 当页面 | `FETCH_HTTP_ERROR`，`page` 为空 |
 | 速读谷目录 `chapterName`（作用域 `.item` → `#list ul li`） | `'光阴之外\n作者：耳根\n番外二…'` | `第1章 活着`（999 项逐项一个章节名） |
+
+### 15.6 更正（同日晚，用户拿 App 截图反驳）
+
+我上面的两条判断有错，一并更正并落到代码：
+
+**（1）「七猫官方源被换成 v3.1」——错。** 你导入的 v3.9.61 一直在用；我这边 `3000` 端口上跑的是
+**开发用的 dev 服务**，读的是仓库里的内置源（`tests/fixtures/sources/book/7698.json` 恰好就是内置
+的 `七猫[官方]v3.1`）+ 仓库覆盖层 `data/imported-sources.json`（248 条，其中没有 v3.9.61）。
+桌面包的数据目录是 `userData/yuedu-data`（`main.js:974`），**和 dev 不是同一份**。
+我把自己 dev 实例的当前状态当成「你的源被覆盖了」，没做交叉验证 —— 这是我的判断错误，不是数据被改。
+（顺带：为了腾端口我 kill 过监听 3000 的进程，若你 App 有页面加载异常，重启 App 即可。）
+
+**（2）「该源发现路由整体失效」——错。** 页面 404 是**正常形态**：`ruleExplore.bookList` 是 `<js>`，
+它拼真实接口 `https://api-bc.wtzw.com/api/v1/h5/hall-of-fame/list?gender=1` 再 `java.ajax`，
+页面 url 只是路由提示（JS 里正是用 `base.indexOf('hall-of-fame')` 判断走哪个分支）。
+App 能出 24 张卡片就是因为引擎跑了这段 JS。
+
+**改法**：`core` 新增 `isSelfFetchingRule(rule)`（`<js>`/`@js:` + `java.ajax|get|post|connect|fetch`）；
+`explore-probe` 在页面 4xx 时按形态分流 —— 自取数 ⇒ 不报错、写 `pageNote`、**直接执行列表规则**
+回 `selfFetch{count,samples}`（七猫实测 **50 项**）；否则才 `FETCH_HTTP_ERROR`，且文案改成
+「先换分类看是否只有它坏」，不再断言「整体失效」。物料链仍把 4xx 当失败（那是页面级链路，正确）。
