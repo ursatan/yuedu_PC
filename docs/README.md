@@ -38,7 +38,8 @@
 | [`live/notes-replace-scope.md`](live/notes-replace-scope.md) | 分册·净化·范围：手动规则集 · 设置页 vs 阅读界面 · 本仓落地 · 为何不做 `manualReplaceRuleIds`/`scopeSource` | 同上 |
 | [`live/notes-replace-js.md`](live/notes-replace-js.md) | 分册·净化·JS：`@js:` 八要点 · 沙箱 `with(Proxy)` 套 IIFE · `$N` Java 展开 · `\b`/`\B` ICU 折算 | 改 `@js:` / 正则时 |
 | [`live/notes-desktop.md`](live/notes-desktop.md) | 分册·桌面端（`#209`）：托盘 · 全局快捷键双判据 · 文件关联 HKCU · 开机自启 · 偏好落盘 · 自检阶梯 | 动 Electron 外壳时 |
-| [`live/notes-doctor.md`](live/notes-doctor.md) | **源医生使用说明**（无 LLM）：判/验/报三条链路 · 源管理 `?doctor=1` · 工坊内联诊断/试跑/探针/诊断卡 · 三个剧本 · 开关与边界 | **用医生或改医生前**（`#550`~`#553`） |
+| [`live/notes-doctor.md`](live/notes-doctor.md) | **源医生使用说明**（无 LLM）：判/验/报三条链路 · 源管理 `?doctor=1` · 工坊内联诊断 · 试跑决策表（取页 vs 动态取页 · 物料按 tab） · 诊断卡 · 开关与边界 | **用医生或改医生前**（`#550`~`#556`） |
+| [`live/notes-doctor-probe.md`](live/notes-doctor-probe.md) | 分册·源医生·试跑深水区：发现试跑（三形态 + 自动纠正）· 搜索试跑（`{{page}}` 判据）· 列表容器给元素 · 登录三件套联动 | 改试跑/探针时 |
 | [`live/backlog.md`](live/backlog.md) | ★ **挂账任务清单 = 编号唯一源** + **§1 当前主线状态表**（主线定义在 [`ref/roadmap-2026-10-18.md`](ref/roadmap-2026-10-18.md)）：任务 `#141` 起 / 待拍板 `D1` 起 | **决定「做哪一项」或要指定编号时** —— 报编号即可 |
 | [`live/project-status.md`](live/project-status.md) | 当前目标、阻塞与风险、**已完成**、里程碑（**待办清单已移出到 `backlog.md`**） | 想知道「现在到哪一步了」时 |
 | [`live/dev-plan.md`](live/dev-plan.md) | 当前开发计划：范围 / 不在范围 / 任务拆解 / 验收标准 | 规划新功能时 |

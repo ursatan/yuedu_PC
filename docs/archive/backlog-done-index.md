@@ -1176,6 +1176,12 @@ query 歧义）。
 | 编号 | 一句话 | 状态 |
 |-|-|-|
 | `#542` | **P2-c 规则 lint 表**：把 `#521` 的「按源计数」升级为「按缺陷判定」——`packages/core/src/diag/rule-lint.ts`（11 条：解构箭头缺括号 / 不可见字符 / `@js:` 后缀 / 列表带属性 / `{{}}` 缺闭合 / POST body 非 String / JS 语法错 / 严格模式必填 / L1 强留 / searchUrl 无占位），`pnpm check:lint`（`--write` 报告 · `--fix-plan` 补丁清单 · `--json`）。语料 733 源 → **151 条**；补丁 **35 条**（L001 26 + L002 9，逐条回查原字段：28 精确 + 7 需全局 ⇒ 35/35 可安全应用，**未自动改源**，等用户人审）。**三个误报教训**（写进注释+反例锁）：`@js:` 后接 `##regex` 合法 · 单个 `##` 合法（首版报 1212 条假阳性，整条撤销）· 纯 JS 的 `{{` 是大括号。锁 9/9 | ✅ 10-20 |
+## BO. 2026-10-21（`#556` 工坊试跑 v3：动态取页 · 物料按 tab · 发现试跑 · 列表容器给元素）
+
+| 编号 | 内容 | 状态 |
+|---|---|---|
+| `#556` | **四条深化（用户第二轮）**：① **动态渲染取页排进来**：`WorkshopEditor` 取页旁新增「🖥 动态取页」⇒ `POST /api/doctor/fetch-page` 走 `webRenderer(url,{sourceId,js,delayMs})`，回 `{ok,rendered,url,ms,bytes,title,html,truncated,layers,hints}`；空壳判据 `textLen<200 && /id=["'](?:app\|root)["']\|__NUXT__\|__NEXT_DATA__\|__INITIAL_STATE__/`，`ms>8000` 给慢提示。★ **引擎本就支持动态渲染**（`,{"webView":true}` / `,{"webJs":…}` ⇒ `ctx.webRenderer`，分层 R 远端→L4 桌面桥→L3 常驻会话/CDP→L2 无头 Chromium →L1 静态兜底），探针调的是**同一份** ⇒ 能命中即真跑能命中；实测 mock 站静态 0 命中 vs 动态 2 命中（`<div class="item">…`），example.com 17722ms/1994 字/`L2+L1`。② **物料按 tab 各一份**（`materials` 按 tab id 存），`JSON 源码`/`基本` 不提供（那里没有「字段在某份页面上求值」）。③ **发现试跑** `core/diag/explore-probe.ts`（新）：`classifyExploreRule` 判 `js`/`json`/`text`（与引擎 `parseExploreKinds` 同序）；js 走 `makeProbeEnv` 同一源桩、**故意不给 `host`**（Legado 也无，报 `host is not defined` 是真错）；json 先 `JSON.parse` 再回落按 JS 字面量 eval（单引号/无引号键合法）；**自动纠正** `autoCorrectExploreRule(raw,mode)`：全角标点→键名后 `::`→尾逗号→漏逗号（`}{`/`}"`/`值{`）→括号补齐（跳过字符串内部，`bracketBalance`），`text` 模式**只修 `：：`**（否则 `完结::url` 被改成 `完结: url`——端点实测抓到的真 bug）。④ **列表容器给元素**：`probe.ts` 加 `ELEMENT_SAMPLE_N=30`/`ELEMENT_SAMPLE_MAX=4000`（旧 3×220 连一个卡片都装不下），`elements` 分支回 `samplesOf` 逐条 + 截断 hints；「单值」提示改为「按单值取（getString）命中了 N 个元素：Legado 会用 `\n` 拼成一串 —— 单值字段说明写宽了；列表容器改用「▶ 匹配」」（`bookList` 本来就是 `getElements`，「命中 10 个」正常）。⑤ **发现侧回落口径**：上游 `BookList.kt:85-87` —— `ruleExplore.bookList` 空 ⇒ **整个 `ruleExplore` 被 `ruleSearch` 取代**（非逐字段回落），非空则只用 `ruleExplore`；`itemTargetOf()` 按此跑并在结论首行注明用哪边。锁 15（`explore-556`）+ 2（`probe-551` 新增 B-⑨/B-⑩）· core **850/850** · server `tsc` 0 · web `vue-tsc` 0 + build ✓ · 桌面 bundle 重打 18.5MB。文档：`notes-doctor.md` 拆出 `notes-doctor-probe.md`（试跑深水区），`check:docs` 158 文件 0 超标 | ✅ 10-21 |
+
 ## BN. 2026-10-21（`#555` 工坊试跑分级：先分清「跑什么」，再决定按钮）
 
 | 编号 | 内容 | 状态 |

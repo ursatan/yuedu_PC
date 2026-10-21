@@ -276,3 +276,5 @@ P0 ✅（`#499` 埋点 · `#500`/`#501`/`#503` L1 worker 化）· P1 ✅（`#505
 **踩坑**：Vue 模板里写 `'含 {{page}}'` 会被当成插值表达式 ⇒ 编译报 `Property 'page' does not exist`；
 改为脚本常量 `PAGE_TPL_ON/OFF`。另一处：`/api/doctor/probe` 路由**没有转发** `scopeRule`（端点测出来才发现，
 单测只测了 core）—— 铁律「探针 ≠ 端点」再验一次。
+
+> ## 12 起移至 `agent-changelog-2026-10-21-3.md`（本文件已达 12000 字上限，拆卷而不是删内容）。
