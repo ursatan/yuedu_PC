@@ -96,6 +96,11 @@
 |---|---|---|---|
 | **取页** | 服务端直接请求到的**原始响应**（带源 header / Cookie / 字符集检测），**不执行 JS** | 毫秒级 | 绝大多数传统站点 |
 | **🖥 动态取页** | **JS 执行后的 DOM**（懒加载列表、`document.write`、SPA 空壳、`<template>` 渲染出来的卡片） | 秒级~十秒级（要开浏览器） | 静态取到的是空壳时 |
+| **🔗 自动取详情/目录/正文页**（`#558`） | 不用填地址：按「详情←发现/搜索 · 目录←详情 · 正文←目录」顺着链自己找（首个有地址的分类 → 首个 `bookUrl`；`tocUrl` 为空共用详情页；目录里首章） | 2~6 秒（要连着取 2~4 页） | 不知道 ISBN 式的「该看哪一页」时 |
+| **🧹 格式化**（`#558`） | 把物料排成人能读的样子（自动识别 JSON/HTML；HTML 跳过 `<script>`/`<pre>` 区块） | 毫秒级 | 粘贴进来的一坨压缩 HTML |
+
+> 「自动取」的每一步都会列在「这一页的来路」里（用了哪条规则、解出什么值、HTTP 几）——
+> 自动取错了，光看页面是看不出来的。详见 [`notes-doctor-probe.md`](notes-doctor-probe.md) §6。
 
 > **引擎本来就支持动态渲染**，不是探针另造的能力：Legado 的 `,{"webView":true}` / `,{"webJs":"…"}`
 > 在引擎里走 `ctx.webRenderer`（`renderer.ts` 分层：R 远端 → L4 桌面桥 → L3 常驻会话/CDP →
@@ -149,7 +154,7 @@ JSON 的 `$.k`/`$[*]`），每条带命中数与「为什么」⇒ 点 **「采�
 | 关巡检 | 环境变量 `YUEDU_DOCTOR_PATROL=0`（关掉时接口回 `disabled`，前端安静） |
 | 巡检时机 | 启动后 30s 一次，之后每 6h；前端每 5 分钟取一次 |
 | 手动一轮 | `POST /api/doctor/patrol/run` |
-| 接口 | `inspect`（诊断）· `probe`（单字段/按项）· `selector-probe`（选择器）· `reach`（连通）· `search-probe`（搜索）· `explore-probe`（发现）· `fetch-page`（动态取页）· `login-ui`（登录界面）· `patrol`（结果/游标） |
+| 接口 | `inspect`（诊断）· `probe`（单字段/按项）· `selector-probe`（选择器）· `reach`（连通）· `search-probe`（搜索）· `explore-probe`（发现）· `fetch-page`（动态取页）· `login-ui`（登录界面）· `material`（物料取页链）· `format`（物料格式化）· `patrol`（结果/游标）· `patrol/config`（巡检间隔） |
 | 基线 | `data/doctor-patrol.json` |
 | CLI | `pnpm check:lint`（11 条）· `pnpm check:doctor`（9 类分类） |
 | 判据源码 | `packages/core/src/diag/{rule-lint,probe,url-probe,explore-probe,patrol,diagnose}.ts` · `apps/server/src/{doctor-patrol,renderer}.ts` |

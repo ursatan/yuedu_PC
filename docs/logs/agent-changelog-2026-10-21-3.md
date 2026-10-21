@@ -156,3 +156,62 @@ server `tsc` 0 · web `vue-tsc` 0 · `vite build` ✓ 32s · 桌面 bundle 18.6M
 
 > `search-probe` 的 `ok=false` 是**如实**：mock 页里没有列表规则命中，`problems` 给
 > 「两页都取到了，但没法比较翻页：列表规则没命中内容」。地址解析本身是对的。
+
+## 14 `#558` 工坊试跑 v5：物料取页链 · 物料格式化 · 0 命中分态 · 巡检间隔
+
+### 14.1 症状（用户第四轮）
+
+- 详情/目录/正文三个 tab 的物料全靠手粘：详情页、目录页、正文页**各不相同**，粘错一页就全是 0 命中。
+- 用户报三条规则「试跑匹配不到，第 1 项：（空）」，而探针只回**同一句**
+  「作用域 10 项，每项都解出空串（规则跑通但取不到文本）」—— 拿着这句话改不动任何一处。
+- 巡检默认 6h（一天 4 轮），结论几乎不变 ⇒ 用户要求「设置页提供接口，可设 24h/3天/7天/30天，默认 7 天」。
+
+### 14.2 真因
+
+**三条报错是不同的三件事，被压成了一句话：**
+
+| 用户写的 | 真因 | 实测 |
+|---|---|---|
+| `@css:.item a img@src` | 行内规则**自带列表容器选择器** | 项内没有嵌套 `.item` ⇒ 0；改 `a img@src` ✅ |
+| `@css:.itemtxt p:eq(1) a@text##作者：` | `:eq(n)` 是**父元素兄弟序号**（jsoup `elementSiblingIndex`），此页 `h3` 占 0、三个 `p` 占 1/2/3 ⇒ `p:eq(1)` 是**第一个 p**（只有「已完结/仙侠」，没有 `<a>`） | `p:eq(2) a@text` / `p.1@a@text` / `p:has(a)@text` 均 ✅ |
+| `p.1 a@text##作者：` | `.N` 段末索引只在**该段末尾**生效，`.1` 后面还有选择器 ⇒ 被当类名 | `p.1@a@text` ✅（引擎本来就支持，不是缺口） |
+
+### 14.3 改法
+
+- `core/diag/material-chain.ts`（新）：`resolveMaterial()` 走「详情←发现/搜索、目录←详情、正文←目录」，
+  判据全在 core，服务端注 `fetch`（`fetchProbePage`，带源 header/Cookie/字符集）。回 `chain[]` 逐步说明。
+- `core/diag/material-format.ts`（新）：`formatMaterial()`；JSON 只重排缩进；HTML 只断块级标签 + **跳过保护区块**。
+- `core/diag/probe.ts`：新增 `explainItemRule()`，在 `nonEmpty===0` 时**再钻一层**（第一项里单独求一次选择器拿元素数）。
+- `apps/server/src/doctor-patrol.ts`：`patrolHours/setPatrolHours` + 实例 `everyMs/setEveryMs`，默认 6h → **7 天**。
+- 端点：`/api/doctor/material`、`/api/doctor/format`、`/api/doctor/patrol/config`（GET/POST）。
+- 编辑器：物料面板加「🔗 自动取详情/目录/正文页」「🧹 格式化」+「这一页的来路」；
+  取页 / 动态取页 / 自动取物料后**自动格式化**。设置页「运维」分区加巡检间隔下拉。
+
+### 14.4 踩坑
+
+- **`split` 带两层捕获组 ⇒ 保护区块被复制一份**：`new RegExp('(' + PROTECT_RE.source + ')')` 里
+  `PROTECT_RE` 自己已有 `(…)`，于是脚本被输出两次（`<script>…</script><script>…</script>`）。
+  更阴的是**「包含」式断言照样绿** ⇒ 测试改成数 `<script>` 出现次数。
+- **`:eq` 的「顺手建议」会取错值**：第一版按 `head`（`.itemtxt`）拼出 `.itemtxt@a@text`，
+  那是**书名链接**不是作者 —— 看着能跑、值错，比 0 命中更坏。改成只给两条不会取错的改法。
+- **用户给的 `exploreUrl` 规则不能直接塞 JSON**：`{{page == 1 ? "" : page + ".html"}}` 里含双引号，
+  用双引号包字符串就不是 JSON（真实源是在 `<js>` 里用**单引号**拼的）。测试 fixture 第一版就栽在这。
+- **后台服务会被会话回收**：`server-bundle.mjs` 用后台任务起，会话结束就被终止；
+  再次启动会撞 `EADDRINUSE`（旧的其实还活着，只是任务包装器报了 failed）。用 `netstat` 确认 PID 再动手。
+
+### 14.5 数字
+
+`item-diag-558` 7/7 · `material-558` 14/14 · 全仓 `tsc`/`vue-tsc` 0 · `vite build` ✓ · bundle 18.6MB（补丁 3/3）。
+
+端点实测（速读谷真实源 `https___www.suduguu.com_`，`http://127.0.0.1:3000`）：
+
+| 用例 | 结果 |
+|---|---|
+| `material` target=detail（不给地址） | `explore`（完结小说首页）→ 列表 10 项 → `h3@a@href` = `/1640/` → 详情页 **200 / 74278 字节 / 5325ms** |
+| `material` target=toc | 详情页**没写 `tocUrl`** ⇒ 共用详情页地址（74278 字节，未重复取页） |
+| `material` target=content | 目录命中 **999 章** → 首章 `/1640/368801.html` **200 / 8492 字节** |
+| `probe` 用户三条规则 | 分别回 `CONTAINER_IN_RULE` / `:eq` 兄弟序号说明 / `.N` 不在段末说明，各带可执行改法 |
+| `format` `{"a":1,…}` | → 2 空格缩进 JSON；`{'a':'b'}` → 原样 + 「GSON 宽松语法，不是 JSON」 |
+| `format` 含 `<script>` 的 HTML | `<script>` 出现 **1 次**（修好复制 bug 后），区块原样 |
+| `patrol/config` GET | `{hours:168, options:[24,72,168,720], everyMs:604800000, pinned:false}` |
+| `patrol/config` POST 5 | **400** `BAD_HOURS`（只认四档） |

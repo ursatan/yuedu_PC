@@ -1176,6 +1176,12 @@ query 歧义）。
 | 编号 | 一句话 | 状态 |
 |-|-|-|
 | `#542` | **P2-c 规则 lint 表**：把 `#521` 的「按源计数」升级为「按缺陷判定」——`packages/core/src/diag/rule-lint.ts`（11 条：解构箭头缺括号 / 不可见字符 / `@js:` 后缀 / 列表带属性 / `{{}}` 缺闭合 / POST body 非 String / JS 语法错 / 严格模式必填 / L1 强留 / searchUrl 无占位），`pnpm check:lint`（`--write` 报告 · `--fix-plan` 补丁清单 · `--json`）。语料 733 源 → **151 条**；补丁 **35 条**（L001 26 + L002 9，逐条回查原字段：28 精确 + 7 需全局 ⇒ 35/35 可安全应用，**未自动改源**，等用户人审）。**三个误报教训**（写进注释+反例锁）：`@js:` 后接 `##regex` 合法 · 单个 `##` 合法（首版报 1212 条假阳性，整条撤销）· 纯 JS 的 `{{` 是大括号。锁 9/9 | ✅ 10-20 |
+## BQ. 2026-10-21（`#558` 工坊试跑 v5：物料取页链 · 物料格式化 · 0 命中分态诊断 · 巡检间隔）
+
+| 编号 | 内容 | 状态 |
+|---|---|---|
+| `#558` | **用户第四轮四条**：① **详情/目录/正文自动取物料** —— 新增 `core/diag/material-chain.ts` 的 `resolveMaterial()`（判据在 core，服务端只做 IO）：详情 = 用户给地址 → 发现页**首个有地址分类**的首页（`{{page}}` 表达式已求值）→ 首个 `bookUrl` → 取详情页；没有发现规则 ⇒ 自动搜一次（默认 key `的`，第 1 页）；目录 = 用户给地址 → 详情页 `tocUrl`，**为空则共用详情页地址**（不重复取页，与引擎同口径）；正文 = 用户给地址 → 目录**首章** `chapterUrl` → 取页。相对地址一律 `resolveUrl` 补全。每种目标回 `chain[]`（用了哪条规则 / 解出什么值 / HTTP 几），**两处「退一步」必须在 `errors` 里说清**（列表页取不到 bookUrl ⇒ 退回列表页；正文取不到首章 ⇒ 退回目录页）。`POST /api/doctor/material`。② **物料格式化** —— `core/diag/material-format.ts`：`detectMaterialKind`（html/json/text）+ `formatMaterial`；JSON 只 `parse→stringify(2)`，**看着像 JSON 但解析不了（GSON 单引号/裸标识符）原样不动并说明**；HTML 只在**块级标签**前断行，且 `<script>/<style>/<pre>/<textarea>` 区块**一个字符都不动**（往里插换行会打断 JS 字符串 = 真损坏）。取页/动态取页/自动取物料后**自动格式化**，另加「🧹 格式化」按钮处理粘贴内容。`POST /api/doctor/format`。★ 踩坑：`split` 用「再包一层捕获组」的正则会让保护区块**被复制一份**（实测脚本输出两次），且「包含」式断言照样绿 ⇒ 测试改为数出现次数。③ **行内字段 0 命中分态诊断** —— `probe.ts` 新增 `explainItemRule()`：`CONTAINER_IN_RULE`（规则自带列表容器选择器，如 `@css:.item a img@src` ⇒ 项内没有嵌套 `.item`，永远 0 命中）/ `:eq` 兄弟序号语义（jsoup 按父元素兄弟序号，非「第 n 个同名标签」）/ `.N` 不在段末（`p.1 a` 的 `.1` 被当类名，Legado 上游同口径）/ `PROP_EMPTY`（元素命中但取不到该属性）。**只在 `nonEmpty===0` 时**在第一项里再求一次选择器拿命中数；量不出来（异常）就说「没量到」，不编。★ 明确**不改引擎**：`p.1@a@text` 实测能用，`.N` 已支持，只是不在段末不生效。④ **巡检间隔可配** —— `doctor-patrol.ts` 新增 `patrolHours/setPatrolHours/PATROL_HOUR_OPTIONS=[24,72,168,720]`、实例 `everyMs/setEveryMs`（改后**立即重排**，但不动首轮那个 setTimeout）；落盘 `DATA_DIR/doctor-config.json`；默认从 **6h 改 7 天**。`GET/POST /api/doctor/patrol/config`（非法档位 400、环境变量钉死 409），设置页「运维」分区加下拉框（钉死时置灰并说明）。锁 `item-diag-558` 7 + `material-558` 14 = **21** 例 · core 全量见 §数字 · tsc 0 错。★ 实测（速读谷真实源）：详情 `/1640/`（74KB，发现→wanjie→首个 bookUrl）、目录共用详情页（该源没写 `tocUrl`）、正文首章 `/1640/368801.html`（8.5KB，目录命中 999 章） | ✅ 10-21 |
+
 ## BP. 2026-10-21（`#557` 工坊试跑 v4：URL 真求值 · loginUi 规则校验 · bookUrlPattern 正则结果）
 
 | 编号 | 内容 | 状态 |
