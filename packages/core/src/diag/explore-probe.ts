@@ -82,6 +82,32 @@ export interface ExploreProbeResult {
   ms: number;
   /** 可点分类数（引擎拿第一个可点分类的 url 去取页） */
   clickable: number;
+  /**
+   * `#559` **列表规则是不是「自取数」**（`<js>`/`@js:` 里自己 `java.ajax` 请求接口）。
+   *
+   * 七猫官方这类 API 源：分类 url（`/hall-of-fame?gender=1&page=1`）只是个**路由提示**，
+   * 页面本身 404 是正常的 —— 数据由 `bookList` 里的 JS 拼真实接口
+   * （`/api/v1/h5/hall-of-fame/list?gender=1`）再 `java.ajax` 取。
+   * 所以「页面打不开」不能当成源坏了（那是 `#559` 之前的误判）。
+   */
+  selfFetching?: boolean;
+  /** 自取数列表**实跑结果**（页面拿不到时也能看到列表项） */
+  selfFetch?: { rule: string; ok: boolean; count: number; samples: string[]; error?: string };
+  /** 页面这一层的说明（404 但自取数 / 动态渲染成功等），与 problems 分开 */
+  pageNote?: string;
+}
+
+/**
+ * `#559` 判定「自取数列表规则」：JS 形态 + 出现网络调用。
+ *
+ * 判据故意宽松：`java.ajax` / `java.get` / `java.post` / `java.connect` / `java.base64Decode`
+ * 之外还认 `fetch(`/`XMLHttpRequest`（极少数源这么写）。**只用于文案与「要不要继续跑」**，
+ * 不用于决定语义 —— 真跑永远走引擎同一份 `AnalyzeRule`。
+ */
+export function isSelfFetchingRule(rule: string): boolean {
+  const r = String(rule ?? '');
+  if (!/^\s*(<js>|@js:)/i.test(r)) return false;
+  return /java\.(?:ajax|get|post|connect)\s*\(|\bfetch\s*\(|XMLHttpRequest/.test(r);
 }
 
 /* ------------------------------------------------------------------ */

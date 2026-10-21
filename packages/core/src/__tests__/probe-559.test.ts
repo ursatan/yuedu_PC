@@ -13,6 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { probeField } from '../diag/probe';
 import { resolveMaterial } from '../diag/material-chain';
+import { isSelfFetchingRule } from '../diag/explore-probe';
 
 /** 七猫搜索结果的最小真实形状（键按实抓 2026-10-21 保留，取值截断） */
 const QM_JSON = JSON.stringify({
@@ -96,4 +97,18 @@ test('Q-③ 4xx 错误页不能当物料：material 链要报错而不是返回�
   assert.equal(r.content, '');
   assert.match(r.errors.join('\n'), /HTTP 404/);
   assert.doesNotMatch(r.content, /404 page not found/);
+});
+
+/* ------------------- 自取数列表：页面 404 不等于源坏了 ------------------- */
+
+test('Q-④ 自取数列表判定：`<js>` + java.ajax / fetch 才算，纯 JS 拼接不算', () => {
+  // 七猫真实形态（v3.9.61 与 v3.1 都是这样：拼真实接口再 java.ajax）
+  assert.equal(isSelfFetchingRule(`<js>\nvar u='https://api.test/api/v1/h5/x';\nresult = java.ajax(u + ',' + java.get('headers'));\n</js>`), true);
+  assert.equal(isSelfFetchingRule(`@js: java.post('https://api.test/x', 'a=1')`), true);
+  assert.equal(isSelfFetchingRule(`<js> var r = fetch('https://api.test/x'); </js>`), true);
+  // 只做字符串拼装、不发请求 ⇒ 不是自取数（页面 404 就是真 404）
+  assert.equal(isSelfFetchingRule(`<js> result = baseUrl + '&page=' + page; </js>`), false);
+  // CSS 选择器规则
+  assert.equal(isSelfFetchingRule('@css:.item'), false);
+  assert.equal(isSelfFetchingRule(''), false);
 });

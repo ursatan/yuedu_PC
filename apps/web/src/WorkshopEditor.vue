@@ -836,6 +836,12 @@ interface ExploreOut {
   /** `#557` 每个可点分类算出来的 page=1 / page=2 地址（`{{page == 1 ? …}}` 这类要真求值） */
   computed?: { title: string; raw: string; page1: string; page2: string; errors: string[] }[];
   page?: { url: string; status: number; bytes: number; title: string; html: string; rendered: boolean; ms: number };
+  /** `#559` 列表规则是「自取数」（`<js>` + `java.ajax`）—— 页面 404 属正常形态 */
+  selfFetching?: boolean;
+  /** 自取数列表实跑结果（页面拿不到也能看到项） */
+  selfFetch?: { rule: string; ok: boolean; count: number; samples: string[]; error?: string };
+  /** 页面这一层的说明（404 但自取数等） */
+  pageNote?: string;
 }
 const exploreResult = ref<ExploreOut | null>(null);
 /** 发现页需要渲染（懒加载/SPA）时勾上：首个分类的页面走动态取页 */
@@ -1824,6 +1830,14 @@ defineExpose({ syncJsonToRaw });
               <template v-if="exploreResult.page.rendered"> · 已渲染</template>
               <template v-if="exploreResult.page.title"> · 标题「{{ exploreResult.page.title }}」</template>
             </div>
+            <!-- `#559` 页面 404 但列表规则自取数：这不是故障，页面本来就不需要能打开 -->
+            <div v-if="exploreResult.pageNote" class="we-probe-hint">{{ exploreResult.pageNote }}</div>
+            <div v-if="exploreResult.selfFetch" class="we-probe-val">
+              列表规则自取数（`&lt;js&gt;` + java.ajax）已直接执行：
+              {{ exploreResult.selfFetch.ok ? `✅ 命中 ${exploreResult.selfFetch.count} 项` : `❌ 失败${exploreResult.selfFetch.error ? '：' + exploreResult.selfFetch.error : ''}` }}
+              · 规则 {{ exploreResult.selfFetch.rule }}…
+            </div>
+            <div v-for="(s, i) in exploreResult.selfFetch?.samples ?? []" :key="`sf${i}`" class="we-probe-val">{{ s }}</div>
             <div v-if="exploreResult.page?.html" class="we-probe-tip">
               这一页已作为本 tab 的试跑物料 ⇒ 下面「书籍列表 / 书籍名 / 作者…」就在它上面匹配
             </div>

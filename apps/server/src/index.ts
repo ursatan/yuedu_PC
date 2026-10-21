@@ -172,6 +172,8 @@ import {
   isScriptSourceHeader,
   // `#551` 源医生 v2-B/C：单字段试跑 + 选择器探针（复用引擎同一份 AnalyzeRule）
   probeField,
+  // `#559` 自取数列表判定（`<js>` + java.ajax）：决定「页面 404」是正常形态还是真故障
+  isSelfFetchingRule,
   probeSelector,
   // `#555` 试跑前置判定：搜索关键词口径（URL 求值已改为 `#557` 的 `evalUrlTemplate`）
   defaultSearchKeyword,
@@ -4425,6 +4427,14 @@ app.post<{
     });
   }
   let page: { url: string; status: number; bytes: number; title: string; html: string; rendered: boolean; ms: number } | undefined;
+  /** `#559` 列表规则是否「自取数」（`<js>` + `java.ajax`）—— 决定「页面 404」怎么解释 */
+  const exploreListRule = String((raw?.['ruleExplore'] as Record<string, unknown> | undefined)?.['bookList'] ?? '')
+    || String((raw?.['ruleSearch'] as Record<string, unknown> | undefined)?.['bookList'] ?? '');
+  const selfFetching = isSelfFetchingRule(exploreListRule);
+  let pageNote: string | undefined;
+  let selfFetch: { rule: string; ok: boolean; count: number; samples: string[]; error?: string } | undefined;
+  /** 4xx 的响应体（**只给自取数规则当占位**：那条 JS 不看页面内容，但探针不接受空内容） */
+  let pageErrorBody = '';
   const firstComputed = computed.find((c) => c.page1 && c.errors.length === 0) ?? computed[0];
   if (b.fetch !== false && firstComputed?.page1) {
     if (firstComputed.errors.length) {
@@ -4444,21 +4454,31 @@ app.post<{
           problems.push({ code: 'FETCH_FAILED', message: `「${firstComputed.title}」取页失败：${got.error}（可试「动态取页」）`, fixable: false });
         } else if (got.content && (got.status ?? 0) >= 400) {
           /**
-           * `#559` **HTTP 4xx/5xx 的响应体不能当物料**。
+           * `#559` **HTTP 4xx/5xx 的响应体不能当物料**（七猫的发现页正文就是 `404 page not found`，
+           * 拿它当页面 ⇒ 书籍列表在错误文本上试跑，全 0 命中还以为是规则错）。
            *
-           * 用户实测七猫官方源：发现分类 `/hall-of-fame?gender=1&page=1` 返回的正文是
-           * `404 page not found`，此前这段会把它当成「取到的页面」⇒ 下面的书籍列表试跑在
-           * 一行错误文本上跑 ⇒ 全 0 命中，人以为是规则写错。错误页冒充页面是**最坏的一种静默**。
+           * ★ 但「页面 404」有两种完全不同的含义，必须分开（`#559` 修过一次误判）：
+           *   · 列表规则是**自取数**（`<js>` + `java.ajax`）⇒ 页面 404 **正常**：七猫的分类 url
+           *     只是路由提示，数据由 bookList 自己拼 `/api/v1/h5/hall-of-fame/list?gender=1` 取回来。
+           *     这时**不能**说源坏了，改为直接跑那条列表规则，把拿到的项摆出来。
+           *   · 否则 ⇒ 地址确实打不开，如实报。
            */
-          problems.push({
-            code: 'FETCH_HTTP_ERROR',
-            message:
-              `「${firstComputed.title}」取页 HTTP ${got.status}（地址 ${firstComputed.page1}）：` +
-              '这是**路由/地址**层面的 404，不是签名、Cookie 或渲染的问题。' +
-              '换一个分类也 404 ⇒ 这组发现地址整体失效（源可能改了路由）；' +
-              '这时改用「搜索」试跑，或手动粘/取一页当物料。',
-            fixable: false,
-          });
+          if (selfFetching) {
+            pageErrorBody = got.content;
+            pageNote =
+              `基础页 HTTP ${got.status}，但本源的列表规则是**自取数 JS**（\`java.ajax\` 直连接口）：` +
+              '页面本来就不需要能打开，下面是直接执行列表规则的结果。';
+          } else {
+            problems.push({
+              code: 'FETCH_HTTP_ERROR',
+              message:
+                `「${firstComputed.title}」取页 HTTP ${got.status}（地址 ${firstComputed.page1}）：` +
+                '这份地址打不开（路由/参数层面，不是签名或渲染）。' +
+                '先换一个分类看是否只有它坏；若换几个都这样，再怀疑源里这组分类地址失效。' +
+                '也可以手动取/粘一页当物料。',
+              fixable: false,
+            });
+          }
         } else if (got.content) {
           page = {
             url: got.baseUrl ?? firstComputed.page1,
@@ -4474,12 +4494,52 @@ app.post<{
     }
   }
 
+  /**
+   * `#559` **自取数列表：直接跑那条规则**。
+   *
+   * 页面拿不到（404）而列表规则自己会发请求时，「取页当物料」这条路对它是无意义的 ——
+   * 但试跑仍然有用：把 `bookList` 当规则真跑一次，就能看到「命中几项、每项长什么样」，
+   * 用户接着对项内字段试跑（name/author/kind）也能对上。七猫实测：10 项、字段全对得上。
+   */
+  if (selfFetching && exploreListRule.trim() && !page) {
+    try {
+      const r = await probeField({
+        rule: exploreListRule,
+        /** 自取数规则不看页面内容，但探针不接受空内容 ⇒ 用 4xx 正文或占位符 */
+        content: pageErrorBody || '<!-- self-fetch: 本规则自行请求接口，页面内容不参与求值 -->',
+        ...(firstComputed?.page1 ? { baseUrl: firstComputed.page1 } : {}),
+        ...(b.sourceId ? { sourceId: b.sourceId } : {}),
+        ...(typeof raw?.['jsLib'] === 'string' && raw['jsLib'] ? { lib: raw['jsLib'] as string } : {}),
+        mode: 'elements',
+        sampleLimit: 3,
+      });
+      selfFetch = {
+        rule: exploreListRule.slice(0, 120),
+        ok: r.ok,
+        count: r.hitCount ?? 0,
+        samples: (r.samples ?? []).slice(0, 3),
+        ...(r.error ? { error: r.error } : {}),
+      };
+    } catch (e) {
+      selfFetch = {
+        rule: exploreListRule.slice(0, 120),
+        ok: false,
+        count: 0,
+        samples: [],
+        error: e instanceof Error ? e.message : String(e),
+      };
+    }
+  }
+
   return {
     ok: pr.ok,
     kind: pr.kind,
     kinds: pr.kinds,
     clickable: pr.clickable,
     problems,
+    ...(selfFetching ? { selfFetching: true } : {}),
+    ...(selfFetch ? { selfFetch } : {}),
+    ...(pageNote ? { pageNote } : {}),
     ...(fixed ? { fixed } : {}),
     ...(fixable && corrected.fixes.length ? { fixes: corrected.fixes } : {}),
     ...(pr.error ? { error: pr.error } : {}),
