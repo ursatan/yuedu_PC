@@ -64,7 +64,8 @@ JS 源码位（`@js:` / `<js>` 段）的 `{{}}` 求值为**非原始值**（函�
 
 ```bash
 # 语料面：@js:/<js> 段内含 {{}} 的规则数
-node tmp/scan-js-brace.mjs                      # 183 处 / 109 源
+node tmp/scan-js-brace.mjs
+#   09-28 原版：183 处 / 109 源（脚本 10-21 重建，口径不可考：现版纯 JS 段 81 处/39 源、整条规则 119 处/60 源）
 # 真机（换端口起第二实例，别动 3000）
 PORT=3256 YUEDU_KV_FILE=.tmp-388/kv.json node --max-old-space-size=4096 apps/desktop/server-bundle.mjs
 curl -s -X POST localhost:3256/api/sources/data__base64______type_____/login \

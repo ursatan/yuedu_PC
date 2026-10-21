@@ -145,3 +145,36 @@ P0 ✅（`#499` 埋点 · `#500`/`#501`/`#503` L1 worker 化）· P1 ✅（`#505
 下次再有人问「主线到哪」，先读那份，再读 §1 —— 别从 `project-status` 的里程碑表往下推。
 
 **护栏**：`pnpm check:docs` 156 个 md **0 超标**；`git diff` 38 增 / 13 删（无行尾噪声）。
+
+---
+
+## 9. 事故恢复：tmp/ 里 10-08 前的脚本被误删（用户按清理清单执行后反问）
+
+**症状**：用户说「把 10-08 以前的都删掉了」——而 `CLEANUP-2026-10-21.md` 里 A 级只让删 `tmp/` 的**一次性产物**，
+并明确「脚本（`*.mjs`/`*.mts`/`*.py`/`*.sh`）保留」。实际连脚本一起删了，问「有影响吗，能找回吗」。
+
+**先定性：有没有影响？**
+- **功能面零影响**：无任何代码 `import` tmp/，`package.json` 里没有 tmp 脚本，服务端/测试/typecheck 都不碰它。
+- **受影响的是「可复现性」**：`skills/` 与 `docs/live`、`docs/ref` 里把 tmp 脚本当**标准工具**引用
+  （`probe-chain.mts` 10 处、`diag-sources.mjs` 4 处、`scan-br-attr-case.mjs`、`scan-js-brace.mjs` 等）。
+- **回收站无货**：`F:/$RECYCLE.BIN` 里 `yuedu_PC\tmp` 命中 **0 条** ⇒ 是永久删除（`Remove-Item`/`rm` 不入回收站）。
+
+**恢复手段与结果**：
+- 关键事实：`.gitignore` 第 73~77 行专门给 tmp 开了三条例外 —— `tmp/*` 忽略，但 `!tmp/*.mjs` `!tmp/*.mts` `!tmp/*.py`
+  ⇒ **脚本一直是入库的**。`git status` 显示 tmp 下 **239 个 `D`**（114 `.mjs` + 102 `.mts` + 17 `.py` + 3 `.md` + 2 `.log` + 1 `.json`）。
+- `git restore -- tmp/` ⇒ 239 个全部回来，`git status -- tmp/` 中 `D` 归零，`.mjs/.mts` 由 78 → **288**。
+- **永久丢失 ~128 个未入库脚本**（`.js`/`.cjs`/`.sh` 不在三条例外内；另有些 `.mjs` 从未 commit）。
+  逐个核对引用后，**只有 2 个仍在被当前文档/skill 引用**：
+  `tmp/scan-br-attr-case.mjs`（skill 0d3）· `tmp/scan-js-brace.mjs`（`notes-387-rss-login.md` §5）。
+
+**重建这 2 个（并诚实标注口径差异，不伪造等价）**：
+- `scan-br-attr-case.mjs`：485 源 ✓、值需 trim 1 处 ✓；但全量口径 **971 处 / 大写 17 处·7 源** vs 原记录 834 / 11 处·7 源
+  ⇒ 比例 1.75% vs 1.3%，**「语料可观测面极小、不值得动手」的结论不变**。
+- `scan-js-brace.mjs`：**复现不出** 183/109。现版给两个口径：纯 JS 段 81 处/39 源、整条规则 119 处/60 源
+  ⇒ 文件头与 `notes-387` 均写明「183/109 为 09-28 原版记录，口径不可考，勿拿新数字推比例」。
+- 教训写进 skill：**重建脚本 ≠ 原脚本**，数字对不上先怀疑口径，别改文档去迁就脚本。
+
+**防复发建议（未擅自改）**：`.gitignore` 的 tmp 例外只覆盖 `.mjs/.mts/.py`，`.sh`/`.cjs`/`.js` 仍会被静默删除且不可恢复；
+清理清单里「脚本保留」这条也应从「按扩展名说」改成「先 `git status -- tmp/` 看有没有 `D`」。
+
+**护栏**：`pnpm check:docs` 156 个 md 0 超标；`skills`/`docs/live`/`docs/ref` 引用的 tmp 脚本 **缺失 = 0**。
