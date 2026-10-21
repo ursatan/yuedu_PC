@@ -85,6 +85,16 @@ export interface ProbeRequest {
   scopeRule?: string;
   /** 作用域取前 N 项（默认 3，上限 10）—— 只影响回显条数，不影响 `itemCount` */
   scopeLimit?: number;
+  /**
+   * `#556` **列表容器回显条数**（`mode='elements'`）：默认 `ELEMENT_SAMPLE_N`（30），上限 30。
+   *
+   * 为什么单独给：列表容器（`bookList`/`chapterList`）的价值就在「**看到真正的列表项 HTML**」——
+   * 用户拿它去对照站点结构写行内规则。只给 3 条 220 字（`SAMPLE_MAX`，为候选预览定的）
+   * 经常连一个完整 item 都装不下，等于没给。
+   */
+  sampleLimit?: number;
+  /** 列表容器每个样本的字符上限（默认 `ELEMENT_SAMPLE_MAX` = 4000） */
+  sampleMax?: number;
 }
 
 export interface ProbeResult {
@@ -96,7 +106,7 @@ export interface ProbeResult {
   values: string[];
   /** 命中元素数；**纯 JS 规则不适用 ⇒ null**（诚实：不给假数字） */
   hitCount: number | null;
-  /** 元素样本（outerHTML 截断 ×3），`mode='elements'` 时给 */
+  /** 元素样本（outerHTML 截断）：`mode='elements'` 时按 `sampleLimit`/`sampleMax` 给（默认 30 条 × 4000 字） */
   samples: string[];
   /** 解出值的原始长度（截断前的真实长度） */
   length: number;
@@ -153,10 +163,25 @@ export interface SelectorProbeResult {
 
 /** 单值展示上限（超长只回前缀，避免把 6MB 页面回灌给前端） */
 export const VALUE_MAX = 2_000;
-/** 元素样本 outerHTML 截断长度 */
+/** 元素样本 outerHTML 截断长度（选择器探针的候选预览用） */
 export const SAMPLE_MAX = 220;
-/** 样本条数 */
+/** 样本条数（选择器探针的候选预览用） */
 export const SAMPLE_N = 3;
+/**
+ * `#556` **列表容器**的样本上限：4000 字 / 30 条。
+ *
+ * 与 `SAMPLE_MAX` 分开的理由：选择器候选是「一眼看命中没命中」，220 字够；
+ * 而 `bookList` 的样本是**用户照着写行内规则的实物**（一个 `<div class="item">` 里含封面、
+ * 书名、作者、三个章节链接和两个 `<span>`），220 字连第一个 `<li>` 都没到，等于没给。
+ * 上限 4000 是「一个典型卡片 + 少量富余」，超过这个长度说明选择器把整页当成了一个 item，
+ * 那正是要报错的情形，不该靠文本回显解决。
+ *
+ * 条数取 30：搜索/发现页一屏通常 10~30 条，**列全**才谈得上「逐行核对」；
+ * 超过 30 的（目录页几百章）再多也没人逐条看，直接截断并提示。
+ */
+export const ELEMENT_SAMPLE_MAX = 4_000;
+/** 列表容器默认回显条数（超过则截断并在 `hints` 里说明） */
+export const ELEMENT_SAMPLE_N = 30;
 
 /** 整条规则就是 JS（`<js>…</js>` 全包 / 整字段 `@js:`）⇒ 没有「命中数」可言 */
 const JS_ONLY_RE = /^(?:@js:[\w\W]*|<js>[\w\W]*<\/js>)$/;
@@ -184,8 +209,12 @@ function isBlankContent(c: unknown): boolean {
  * 差异只有「能力弱一些」：探针没有 CookieStore / 登录头 / WebView（这些要服务端注入，
  * core 侧不该有），所以脚本里 `java.ajax` 会走 L1 的缺省同步 HTTP、`java.webView` 走静态抓取。
  * ⚠️ 这是**能力边界**，不是「另一套实现」——需要完整能力的场景请走 `/api/run` 真跑。
+ *
+ * `#556` 起对 `diag/explore-probe.ts` 公开：`exploreUrl` 也要在**同一个环境**里跑 JS
+ * （同一个源桩、同一套 `java.*` 桩），否则「发现试跑」与「字段试跑」会给出两套口径。
+ * ⚠️ 它是 **diag 内部**的共享点，不是对外稳定 API（签名随探针演进）。
  */
-function makeProbeEnv(req: {
+export function makeProbeEnv(req: {
   baseUrl?: string;
   lib?: string;
   /** 源的**原始 JSON**（桩由 `makeSourceStub` 内部建，见 `#553`） */
@@ -243,20 +272,20 @@ function makeProbeEnv(req: {
 }
 
 /** 元素 → 样本文本（HTML 元素取 outerHTML；JSON 值取 JSON 串），超长截断 */
-function sampleOf(el: unknown): string {
+function sampleOf(el: unknown, max: number = SAMPLE_MAX): string {
   if (el == null) return '';
   const o = el as { outerHTML?: unknown; outerHtml?: unknown };
-  if (typeof o.outerHTML === 'string') return truncate(o.outerHTML, SAMPLE_MAX).text;
-  if (typeof o.outerHtml === 'string') return truncate(o.outerHtml, SAMPLE_MAX).text;
+  if (typeof o.outerHTML === 'string') return truncate(o.outerHTML, max).text;
+  if (typeof o.outerHtml === 'string') return truncate(o.outerHtml, max).text;
   try {
-    return truncate(JSON.stringify(el) ?? '', SAMPLE_MAX).text;
+    return truncate(JSON.stringify(el) ?? '', max).text;
   } catch {
-    return truncate(String(el), SAMPLE_MAX).text;
+    return truncate(String(el), max).text;
   }
 }
 
-function samplesOf(els: unknown[]): string[] {
-  return els.slice(0, SAMPLE_N).map(sampleOf);
+function samplesOf(els: unknown[], n: number = SAMPLE_N, max: number = SAMPLE_MAX): string[] {
+  return els.slice(0, n).map((el) => sampleOf(el, max));
 }
 
 /**
@@ -352,13 +381,24 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
       const els = (await ar.getElements(rule)) as unknown[];
       const arr = Array.isArray(els) ? els : [els];
       const items = arr.filter((x) => x != null);
+      /**
+       * `#556` 列表容器的样本**放大**（4000 字 / 8 条，可用 `sampleLimit`/`sampleMax` 覆盖）：
+       * 用户要的是「命中元素逐行列出**元素本身**」，而不是把整页文本拼成一串。
+       * ⚠️ 这里**只给元素，不给元素的文本**：文本是行内字段（name/author…）的活，
+       * 在容器上给文本，恰好就会得到用户报的那一大坨「书名已完结仙侠作者：…」。
+       */
+      const lim = Math.min(Math.max(Math.trunc(req.sampleLimit ?? ELEMENT_SAMPLE_N), 1), 30);
+      const maxChars = Math.min(Math.max(Math.trunc(req.sampleMax ?? ELEMENT_SAMPLE_MAX), 200), 20_000);
       return {
         ...base,
-        ok: true,
+        ok: items.length > 0,
         hitCount: items.length,
-        samples: samplesOf(items),
-        value: items.length ? sampleOf(items[0]) : '',
+        samples: samplesOf(items, lim, maxChars),
+        value: items.length ? sampleOf(items[0], maxChars) : '',
         length: items.length,
+        ...(items.length > lim
+          ? { hints: [`命中 ${items.length} 项，只回了前 ${lim} 个元素（逐条核对时够用；要更多请缩小列表规则）`] }
+          : {}),
         ...(items.length ? {} : { code: 'SELECTOR_MISS', error: '0 命中：该选择器在给定内容里没有匹配到元素' }),
         ms: nowMs() - t0,
       };
@@ -397,14 +437,20 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
     const { text, truncated } = truncate(s, VALUE_MAX);
     const empty = s.trim() === '';
     /**
-     * **单值字段却命中多个元素** —— 这是写规则时最常栽的形状：
+     * **单值取值命中多个元素** —— 这是写规则时最常栽的形状：
      * Legado `getString` = `getStringList().join("\n")`（实测：`.name` 在含 2 个 .name 的页上
      * 解出 `雪中悍刀行\n雪中悍刀行2`），于是「选择器写宽了」不会报错，而是**静默给出拼接串**
      * ⇒ 详情页书名变成一大坨。这里把它显式说出来（`#551` 的判据，不是猜测）。
+     *
+     * ⚠️ `#556` 措辞要点明「**单值取值**」：列表容器（`bookList`/`chapterList`）命中多个才是对的，
+     * 用 `mode='elements'` 跑。同一句话在容器上出现，只会让人以为「列表写宽了」。
      */
     const hints: string[] = [];
     if (!empty && mode === 'string' && (hitCount ?? 0) > 1 && s.includes('\n')) {
-      hints.push(`命中 ${hitCount} 个元素但这是单值字段：Legado 会按 \\n 拼成一串 —— 选择器大概率写宽了（应收敛到 1 个）`);
+      hints.push(
+        `按单值取（getString）命中了 ${hitCount} 个元素：Legado 会用 \\n 把它们拼成一串 —— ` +
+          `若这是单值字段（书名/作者…）说明选择器写宽了；若这是列表容器（bookList/chapterList），改用「▶ 匹配」看元素本身`,
+      );
     }
     return {
       ...base,

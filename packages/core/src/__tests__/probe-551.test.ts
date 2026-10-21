@@ -32,7 +32,9 @@ test('B-①b 单值字段却命中多个 ⇒ 给 hints（否则「选择器写�
   assert.equal(r.ok, true, '跑通了（有值），但形状可疑 ⇒ 靠 hints 而不是 code 报');
   assert.equal(r.code, undefined);
   assert.equal(r.hints?.length, 1);
-  assert.match(r.hints?.[0] ?? '', /命中 2 个元素但这是单值字段/);
+  // `#556` 措辞改成「按单值取（getString）命中了 N 个元素」：同一句话在列表容器上出现时，
+  // 用户会误以为「列表写宽了」（实际列表命中多个才是对的，见 explore-556 的 elements 用例）。
+  assert.match(r.hints?.[0] ?? '', /按单值取（getString）命中了 2 个元素/);
   // 命中 1 个时不该报（正常形状）
   const one = await probeField({ rule: '.author@text', content: HTML, field: 'ruleBookInfo.author' });
   assert.equal(one.hints, undefined);
@@ -167,4 +169,35 @@ test('C-⑤ 空选择器 / 空内容 ⇒ 各自的码，且候选为空', async 
   assert.deepEqual(a.candidates, []);
   const b = await probeSelector({ selector: '.box', content: '' });
   assert.equal(b.code, PROBE_CODES.NO_CONTENT);
+});
+
+/* ------------------------------------------------------------------ */
+/* `#556` 列表容器：给元素本身，且不能套「单值字段」的判据              */
+/* ------------------------------------------------------------------ */
+
+test('B-⑨ 列表容器（elements）：逐条给命中元素的完整 HTML，且**不**报「单值」提示', async () => {
+  // 一个接近真实书卡的元素（带封面/书名/作者/章节链接），刻意超过旧的 220 字截断
+  const card = (i: number) =>
+    `<div class="item"><a href="/${i}/"><img src="c${i}.jpg" /></a><div class="itemtxt">` +
+    `<h3><a href="/${i}/">书${i}</a></h3><p><span>连载中</span><span>都市</span></p>` +
+    `<p><a href="/zuozhe/?tag=x">作者：某${i}</a></p><p><i>更新时间</i>最新三章节</p>` +
+    `<ul><li><i>10-1${i}</i><a href="/${i}/1.html">第${i}章</a></li><li><i>10-0${i}</i><a>第${i - 1}章</a></li></ul>` +
+    `</div></div>`;
+  const html = `<html><body>${Array.from({ length: 10 }, (_, i) => card(i)).join('')}</body></html>`;
+  const r = await probeField({ rule: '.item', content: html, mode: 'elements', field: 'ruleSearch.bookList' });
+  assert.equal(r.ok, true);
+  assert.equal(r.hitCount, 10, '列表命中 10 项是**正常**的（Legado getElements）');
+  assert.equal(r.samples.length, 10, '默认给全（上限 30）');
+  assert.ok((r.samples[0] ?? '').length > 220, '单个元素要完整，不能被 220 字截断');
+  assert.match(r.samples[0] ?? '', /<\/div>$/);
+  // ★ 关键回归：列表容器上绝不能出现「单值字段」那句提示（用户 2026-10-21 的原始困惑）
+  assert.equal(r.hints, undefined);
+});
+
+test('B-⑩ 列表容器：命中数超过回显上限时截断，并在 hints 里说明', async () => {
+  const html = `<html><body>${Array.from({ length: 35 }, (_, i) => `<div class="item">书${i}</div>`).join('')}</body></html>`;
+  const r = await probeField({ rule: '.item', content: html, mode: 'elements' });
+  assert.equal(r.hitCount, 35);
+  assert.equal(r.samples.length, 30);
+  assert.match(r.hints?.[0] ?? '', /只回了前 30 个/);
 });

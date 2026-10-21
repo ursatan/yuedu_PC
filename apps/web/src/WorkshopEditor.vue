@@ -108,22 +108,56 @@ interface ProbeOut {
   /** `#555`：elements 模式的元素片段（bookList / chapterList） */
   samples?: string[];
 }
-/** 试跑物料：粘贴的 HTML/JSON，或从 URL 取回的页面（**不入库**，只在本次编辑会话里） */
-const probeContent = ref('');
-const probeUrl = ref('');
+/**
+ * `#556` **试跑物料按 tab 隔离**（用户 2026-10-21：「对于 JSON 源码 tab、基本 tab 都无需提供；
+ * 其余 tab 的可以单独提供」）。
+ *
+ * 为什么必须隔离：三个 tab 的页面根本不是一张 —— 搜索页、发现页、详情页、目录页、正文页
+ * 各自结构不同。以前只有一份全局物料 ⇒ 在「搜索」取了一页，切到「正文」试跑时
+ * 用的还是搜索页 ⇒ 结论必然「0 命中」，而人以为是规则写错了。
+ */
+interface ProbeMaterial { url: string; content: string }
+const materials = ref<Record<string, ProbeMaterial>>({});
+function materialOf(id: string): ProbeMaterial {
+  let m = materials.value[id];
+  if (!m) {
+    m = { url: '', content: '' };
+    materials.value[id] = m;
+  }
+  return m;
+}
+/** 当前 tab 的物料（读写都落到该 tab 自己那份） */
+const probeContent = computed<string>({
+  get: () => materialOf(tab.value).content,
+  set: (v: string) => {
+    materialOf(tab.value).content = v;
+  },
+});
+const probeUrl = computed<string>({
+  get: () => materialOf(tab.value).url,
+  set: (v: string) => {
+    materialOf(tab.value).url = v;
+  },
+});
 const probeOpen = ref(false);
 const fetchingPage = ref(false);
+const renderingPage = ref(false);
 const probeMsg = ref('');
+/** 动态取页的结论（渲染层 / 耗时 / 字节 / 是否空壳） */
+const renderInfo = ref<{ layers: string; ms: number; bytes: number; hints: string[] } | null>(null);
 /** 每个字段一份试跑结果（键 = 字段 path） */
 const probeResults = ref<Record<string, ProbeOut>>({});
 const probing = ref<Record<string, boolean>>({});
+/** 每个字段这次试跑的「作用域说明」（发现侧回落 / 用哪个列表），显示在结论第一行下面 */
+const probeNotes = ref<Record<string, string>>({});
 
-/** 取页：走 `/api/proxy`（与图片/媒体同一条通路，源头/Cookie 都在） */
+/** 取页：走 `/api/proxy`（与图片/媒体同一条通路，源头/Cookie 都在）——拿的是**原始响应** */
 async function fetchProbePage() {
   const u = probeUrl.value.trim();
   if (!u) return;
   fetchingPage.value = true;
   probeMsg.value = '';
+  renderInfo.value = null;
   try {
     const q = `/api/proxy?u=${encodeURIComponent(u)}${isDraft.value ? '' : `&sid=${encodeURIComponent(props.source.id)}`}`;
     const r = await fetch(q);
@@ -132,11 +166,77 @@ async function fetchProbePage() {
       return;
     }
     probeContent.value = await r.text();
-    probeMsg.value = `已取到 ${probeContent.value.length} 字符`;
+    probeMsg.value = `已取到 ${probeContent.value.length} 字符（静态）`;
+    // 静态取页拿到空壳 ⇒ 直接提示改用动态取页（否则用户会以为是规则写错）
+    if (looksLikeShell(probeContent.value)) {
+      probeMsg.value = `已取到 ${probeContent.value.length} 字符，但**像是空壳页**（几乎无可见文本）⇒ 点「动态取页」取渲染后的 DOM`;
+    }
   } catch {
     probeMsg.value = '取页失败（服务端没起或网络不通）';
   } finally {
     fetchingPage.value = false;
+  }
+}
+
+/**
+ * 「这份 HTML 是不是空壳」—— 静态抓取最常见的失败形状。
+ * 判据（两条同时满足才算）：可见文本 < 200 字 **且** 含 SPA 挂载点/框架标记。
+ * 只看字数的会误判（有些页面正文全在 JSON 里），只看挂载点的会误判（Nuxt 站也可能已 SSR 出内容）。
+ */
+function looksLikeShell(html: string): boolean {
+  const text = html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.length < 200 && /id=["'](?:app|root)["']|__NUXT__|__NEXT_DATA__|window\.__INITIAL_STATE__/.test(html);
+}
+
+/**
+ * **`#556` 动态取页**：让服务端走**引擎同一份渲染器**取「JS 执行后的 DOM」。
+ *
+ * 为什么需要：「取页」拿的是原始响应；懒加载列表 / `document.write` / SPA 空壳取不到内容，
+ * 这时规则怎么改都是 0 命中。引擎侧本来就有这条路（URL 尾巴 `,{"webView":true}`），
+ * 这里只是把它单独做成一个按钮 —— 所以「动态取页能命中」就等于「真跑能命中」。
+ * ⚠️ 慢（开浏览器，秒级~十秒级），不要拿它做逐字段试跑的常规手段。
+ */
+async function fetchProbePageRendered() {
+  const u = probeUrl.value.trim();
+  if (!u) return;
+  renderingPage.value = true;
+  probeMsg.value = '';
+  renderInfo.value = null;
+  try {
+    const r = await fetch('/api/doctor/fetch-page', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: u, ...(isDraft.value ? {} : { sourceId: props.source.id }) }),
+    });
+    if (!r.ok) {
+      probeMsg.value = `动态取页失败 HTTP ${r.status}`;
+      return;
+    }
+    const j = (await r.json()) as {
+      ok: boolean;
+      html: string;
+      ms: number;
+      bytes: number;
+      layers: string;
+      hints: string[];
+      error?: string;
+    };
+    if (!j.ok || !j.html) {
+      probeMsg.value = `动态取页失败：${j.error ?? '渲染层没有返回内容（这台机器没有可用 Chromium？）'}`;
+      return;
+    }
+    probeContent.value = j.html;
+    renderInfo.value = { layers: j.layers, ms: j.ms, bytes: j.bytes, hints: j.hints ?? [] };
+    probeMsg.value = `已取到渲染后的 ${j.html.length} 字符（${j.ms}ms）`;
+  } catch {
+    probeMsg.value = '动态取页失败（服务端没起或网络不通）';
+  } finally {
+    renderingPage.value = false;
   }
 }
 /**
@@ -145,19 +245,23 @@ async function fetchProbePage() {
  * 为什么合并成一个按钮：用户要的是「这条字段对不对」，不是「先选 B 还是 C」。
  * 候选是有成本的（每个候选都要真跑一次）⇒ 只在 0 命中时才做。
  */
-async function runProbe(path: string, opts?: { mode?: 'string' | 'list' | 'elements'; scopeRule?: string }) {
-  const rule = getPath(path);
+async function runProbe(
+  path: string,
+  opts?: { mode?: 'string' | 'list' | 'elements'; scopeRule?: string; ruleOverride?: string; scopeNote?: string },
+) {
+  const rule = opts?.ruleOverride ?? getPath(path);
   if (typeof rule !== 'string' || !rule.trim()) {
-    probeMsg.value = '该字段不是文本规则（或为空），无法试跑';
+    probeMsg.value = opts?.scopeNote ? `该字段与其回落字段都为空 —— ${opts.scopeNote}` : '该字段不是文本规则（或为空），无法试跑';
     return;
   }
   if (!probeContent.value.trim()) {
-    probeMsg.value = '先给试跑物料（粘贴内容或从 URL 取页）';
+    probeMsg.value = '先给试跑物料（粘贴内容 / 从 URL 取页 / 动态取页）';
     probeOpen.value = true;
     return;
   }
   probing.value = { ...probing.value, [path]: true };
   probeMsg.value = '';
+  probeNotes.value = { ...probeNotes.value, [path]: opts?.scopeNote ?? '' };
   try {
     const body: Record<string, unknown> = {
       rule,
@@ -229,7 +333,7 @@ function probeLine(r: ProbeOut): string {
  *
  * 判据集中在这一个函数里（不在模板里散落），新增字段只改它。
  */
-type ProbeKind = 'rule' | 'elements' | 'item' | 'js' | 'url' | 'login' | 'login-ui' | 'search' | 'none';
+type ProbeKind = 'rule' | 'elements' | 'item' | 'js' | 'url' | 'login' | 'login-ui' | 'search' | 'explore' | 'none';
 
 /** 明确「无规则可匹配」的字段（纯文本/枚举/数字/JSON 配置）——列出来而不是靠猜 */
 const PLAIN_PATHS = new Set([
@@ -250,12 +354,38 @@ const PLAIN_PATHS = new Set([
 /** 列表容器字段（试跑要报「命中几个列表项 + 每项片段」，不是整页文本） */
 const LIST_PATHS = new Set([
   'ruleSearch.bookList', 'ruleExplore.bookList', 'ruleToc.chapterList',
-  'ruleArticles', 'exploreUrl',
+  'ruleArticles',
 ]);
 
 /**
- * 行内字段 → 它的作用域（列表容器）
+ * 行内字段 → 它的作用域（列表容器）。
+ *
+ * ⚠️ `#556` 起**按引擎口径**算，不按字段名猜（`engine.ts` BookList 段）：
+ *  · 搜索：`bookList` 取 `ruleSearch.bookList || ruleExplore.bookList`；
+ *  · 发现：`ruleExplore.bookList` **为空 ⇒ 整个 ruleExplore 被 ruleSearch 取代**（不是逐字段回落）；
+ *    非空 ⇒ 只用 `ruleExplore`（其中留空的字段就是空，**不会**回落到搜索的同名字段）。
+ * 这一点与用户的直觉（「发现页字段空就复用搜索页」）不同，所以要在结论里写明用的是哪一边。
  */
+function itemTargetOf(path: string): { rule: string; scopeRule: string; note?: string } {
+  const ruleOf = (p: string) => (typeof getPath(p) === 'string' ? String(getPath(p)) : '');
+  const rule = ruleOf(path);
+  const searchList = ruleOf('ruleSearch.bookList').trim();
+  const exploreList = ruleOf('ruleExplore.bookList').trim();
+  const leaf = path.slice(path.lastIndexOf('.') + 1);
+  if (path.startsWith('ruleExplore.')) {
+    if (!exploreList) {
+      return {
+        rule: ruleOf(`ruleSearch.${leaf}`) || rule,
+        scopeRule: searchList,
+        note: '发现书籍列表为空 ⇒ 引擎整体回落到搜索规则（这里按搜索侧规则试跑）',
+      };
+    }
+    return { rule, scopeRule: exploreList };
+  }
+  return { rule, scopeRule: searchList || exploreList };
+}
+
+/** 行内字段 → 它的作用域（列表容器）——RSS 是扁平路径，单独一条 */
 function scopeForPath(path: string): string | undefined {
   // RSS 订阅源的列表规则是**扁平路径**（`ruleTitle` 等，没有点号）
   if (/^rule(Title|Link|Image|PubDate|Description)$/.test(path)) return 'ruleArticles';
@@ -263,13 +393,15 @@ function scopeForPath(path: string): string | undefined {
   if (dot < 0) return undefined;
   const prefix = path.slice(0, dot);
   const leaf = path.slice(dot + 1);
+  /**
+   * ⚠️ **只有列表类前缀**才按项求值。`ruleBookInfo.*`（详情页）是**页级**规则 ——
+   * 它对着详情页整页求值才对；给它套一个「列表项作用域」会把详情页拆散（`#555` 的教训）。
+   */
+  if (!/^rule(Search|Explore|Toc|Articles)$/.test(prefix)) return undefined;
+  if (!/^(name|author|kind|intro|lastChapter|updateTime|bookUrl|coverUrl|wordCount|chapterName|chapterUrl|isVolume|isVip|isPay)$/.test(leaf)) return undefined;
+  if (prefix === 'ruleToc') return 'ruleToc.chapterList';
   if (prefix === 'ruleArticles') return 'ruleArticles';
-  if (/^(name|author|kind|intro|lastChapter|updateTime|bookUrl|coverUrl|wordCount|chapterName|chapterUrl|isVolume|isVip|isPay|ruleTitle|ruleLink|ruleImage|rulePubDate|ruleDescription)$/.test(leaf)) {
-    // 列表容器路径：`ruleSearch.bookList` 等
-    const listLeaf = prefix === 'ruleToc' ? 'chapterList' : 'bookList';
-    return `${prefix}.${listLeaf}`;
-  }
-  return undefined;
+  return itemTargetOf(path).scopeRule || `${prefix}.bookList`;
 }
 
 function probeKindOf(path: string): ProbeKind {
@@ -278,6 +410,11 @@ function probeKindOf(path: string): ProbeKind {
   if (path === 'loginUi') return 'login-ui';
   if (path === 'loginCheckJs') return 'js';
   if (path === 'searchUrl') return 'search';
+  /**
+   * `exploreUrl` 单独一种：它既不匹配页面、也不是「纯 JS 一段」，
+   * 而是**产出一张分类表**（`@js:`/JSON/`名称::URL` 三种形态）⇒ 走 `probeExplore`。
+   */
+  if (path === 'exploreUrl') return 'explore';
   if (LIST_PATHS.has(path)) return 'elements';
   // RSS 扁平行内规则（`ruleTitle` 等）在 `ruleArticles` 的每一项内求值
   if (/^rule(Title|Link|Image|PubDate|Description)$/.test(path)) return 'item';
@@ -296,6 +433,7 @@ function probeLabel(kind: ProbeKind): string {
     case 'js': return '▶ 跑 JS';
     case 'elements': return '▶ 匹配';
     case 'search': return '▶ 搜索试跑';
+    case 'explore': return '▶ 发现试跑';
     case 'item': return '▶ 试跑（按项）';
     default: return '▶ 试跑';
   }
@@ -443,10 +581,86 @@ async function runLoginUi() {
   }
 }
 
+/* ---- `#556` 发现试跑：exploreUrl 不是选择器，它得「产出」一张分类表 ---- */
+interface ExploreKindItem {
+  title: string;
+  url?: string;
+  type?: string;
+  header?: boolean;
+  note?: string;
+}
+interface ExploreProblemOut {
+  code: string;
+  message: string;
+  fixable: boolean;
+}
+interface ExploreOut {
+  ok: boolean;
+  kind: 'js' | 'json' | 'text' | 'empty';
+  kinds: ExploreKindItem[];
+  clickable: number;
+  problems: ExploreProblemOut[];
+  fixes?: { code: string; detail: string; count: number }[];
+  /** 自动纠正后的全文（有可修项才给） */
+  fixed?: string;
+  error?: string;
+  ms: number;
+  layers: string;
+  page?: { url: string; status: number; bytes: number; title: string; html: string; rendered: boolean; ms: number };
+}
+const exploreResult = ref<ExploreOut | null>(null);
+/** 发现页需要渲染（懒加载/SPA）时勾上：首个分类的页面走动态取页 */
+const exploreRender = ref(false);
+
+async function runExploreProbe() {
+  const path = 'exploreUrl';
+  probing.value = { ...probing.value, [path]: true };
+  probeMsg.value = '';
+  exploreResult.value = null;
+  try {
+    const r = await fetch('/api/doctor/explore-probe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        exploreUrl: getPath('exploreUrl'),
+        render: exploreRender.value,
+        ...(isDraft.value ? {} : { sourceId: props.source.id }),
+      }),
+    });
+    if (!r.ok) {
+      probeMsg.value = `发现试跑失败 HTTP ${r.status}`;
+      return;
+    }
+    const j = (await r.json()) as ExploreOut;
+    exploreResult.value = j;
+    /**
+     * 首个分类的页面**直接当本 tab 的试跑物料** ⇒ 接下来点「书籍列表 / 书籍名…」
+     * 就是在**这张发现页**上匹配（用户 2026-10-21：「bookList 是对发现地址的首个地址页面进行匹配」）。
+     */
+    if (j.page?.html) {
+      probeContent.value = j.page.html;
+      probeUrl.value = j.page.url;
+      probeMsg.value = `已用首个分类「${j.kinds.find((k) => k.url)?.title ?? ''}」第 1 页作为试跑物料（${j.page.html.length} 字符）`;
+    }
+  } catch {
+    probeMsg.value = '发现试跑失败（服务端没起或网络不通）';
+  } finally {
+    probing.value = { ...probing.value, [path]: false };
+  }
+}
+
+/** 一键自动纠正：把 `fixed` 回填到 exploreUrl 并立刻复跑（改完就能看到结论） */
+function adoptExploreFix() {
+  const f = exploreResult.value?.fixed;
+  if (!f) return;
+  setPath('exploreUrl', f);
+  void runExploreProbe();
+}
+
 /**
  * **统一入口**：按字段形态决定跑什么（模板只调这一个函数，判据在 `probeKindOf`）。
  *
- * ⚠️ 「试跑」这个词只保留给**规则匹配**；其余分别是连通测试 / 跑 JS / 搜索试跑 / 界面预览。
+ * ⚠️ 「试跑」这个词只保留给**规则匹配**；其余分别是连通测试 / 跑 JS / 搜索试跑 / 发现试跑 / 界面预览。
  * 用户 2026-10-21 的评审原话：「都去试跑，匹配是没有意义的」。
  */
 function runField(f: FieldDef) {
@@ -486,12 +700,27 @@ function runField(f: FieldDef) {
     void runSearchProbe();
     return;
   }
+  if (kind === 'explore') {
+    void runExploreProbe();
+    return;
+  }
   if (kind === 'elements') {
     void runProbe(f.path, { mode: 'elements' });
     return;
   }
   if (kind === 'item') {
-    void runProbe(f.path, { scopeRule: scopeForPath(f.path) });
+    // RSS 扁平行内规则：作用域恒为 `ruleArticles`（没有 search/explore 之分）
+    if (/^rule(Title|Link|Image|PubDate|Description)$/.test(f.path)) {
+      void runProbe(f.path, { scopeRule: 'ruleArticles' });
+      return;
+    }
+    // `#556`：作用域与规则**都按引擎口径算**（发现侧 bookList 为空 ⇒ 整体回落搜索规则）
+    const t = itemTargetOf(f.path);
+    void runProbe(f.path, {
+      scopeRule: t.scopeRule || undefined,
+      ruleOverride: t.rule,
+      ...(t.note ? { scopeNote: t.note } : {}),
+    });
     return;
   }
   void runProbe(f.path);
@@ -818,6 +1047,13 @@ const tabs = computed<TabDef[]>(() =>
   ),
 );
 const curTab = computed(() => tabs.value.find((t) => t.id === tab.value));
+/**
+ * `#556` 哪些 tab 值得给「试跑物料」：
+ *  · `JSON 源码` —— 整篇编辑，没有「字段在某份页面上求值」这回事；
+ *  · `基本` —— 源名称/分组/类型/请求头/JS 库/登录三件套…**都不需要页面**（连通测试与跑 JS 自成一路）。
+ * 其余 tab（搜索/发现/详情/目录/正文、RSS 列表/WEB_VIEW、MacCMS 进阶）各自一份物料。
+ */
+const probeAvailable = computed(() => tab.value !== 'json' && tab.value !== 'basic' && (curTab.value?.fields.length ?? 0) > 0);
 
 // ---- 设置栏开关（SourceState，走 API 实时生效） ----
 async function toggleState(field: keyof SrcState, val: boolean) {
@@ -1136,22 +1372,39 @@ defineExpose({ syncJsonToRaw });
       <div class="we-hint we-hint-top">
         所有字段均支持 JS 规则；双击编辑区进入增强编辑（语法高亮 / 补全 / 字号 / 快捷符号 / 格式化）。
       </div>
-      <!-- `#551` 试跑物料：给一条字段规则一份「页面」，才能单条试跑 -->
-      <div v-if="curTab" class="we-probe-src">
+      <!--
+        `#551` 试跑物料：给一条字段规则一份「页面」，才能单条试跑。
+        `#556`：**按 tab 各自一份**；`JSON 源码` / `基本` 两个 tab 不提供（那里没有需要页面的规则）。
+      -->
+      <div v-if="probeAvailable" class="we-probe-src">
         <div class="we-probe-head">
           <button class="btn sm" @click="probeOpen = !probeOpen">{{ probeOpen ? '收起试跑物料' : '🧪 试跑物料' }}</button>
-          <span class="we-probe-tip">给下面的字段一份页面（粘贴或从 URL 取），就能逐条试跑</span>
+          <span class="we-probe-tip">本 tab 自己的页面（粘贴或从 URL 取），下面的字段就在它上面求值</span>
           <span style="flex: 1"></span>
           <span v-if="probeMsg" class="we-msg" :class="{ err: probeMsg.includes('失败') }">{{ probeMsg }}</span>
         </div>
         <div v-if="probeOpen" class="we-probe-body">
           <div class="we-probe-row">
             <input v-model="probeUrl" class="we-input" placeholder="页面 URL（留空则不绝对化相对链接）" />
-            <button class="btn sm" :disabled="fetchingPage" @click="fetchProbePage">{{ fetchingPage ? '取页中…' : '取页' }}</button>
+            <button class="btn sm" :disabled="fetchingPage || renderingPage" @click="fetchProbePage">{{ fetchingPage ? '取页中…' : '取页' }}</button>
+            <!-- `#556` 静态取不到目标结果时用这个：走引擎同一份渲染器取「JS 执行后的 DOM」 -->
+            <button
+              class="btn sm"
+              :disabled="fetchingPage || renderingPage"
+              :title="'走引擎同一条渲染通路取渲染后的 DOM（懒加载 / document.write / SPA 空壳都靠它）；慢，秒级~十秒级'"
+              @click="fetchProbePageRendered"
+            >{{ renderingPage ? '渲染中…' : '🖥 动态取页' }}</button>
             <button class="btn sm ghost" @click="probeContent = ''">清空</button>
           </div>
           <textarea v-model="probeContent" class="we-input we-probe-area" rows="5" placeholder="粘贴 HTML / JSON（不入库，仅本次编辑会话可见）"></textarea>
-          <div class="we-probe-tip">物料 {{ probeContent.length }} 字符 · 需要 JS 渲染的页面请在「站点探查」里取到后粘贴进来</div>
+          <div class="we-probe-tip">
+            物料 {{ probeContent.length }} 字符 · 静态取页拿的是「原始响应」（不执行 JS）；
+            懒加载 / SPA 页面取不到内容时点「动态取页」
+          </div>
+          <div v-if="renderInfo" class="we-probe-tip">
+            已用渲染层取页：{{ renderInfo.ms }}ms · {{ renderInfo.bytes }} 字节 · 可用层 {{ renderInfo.layers }}
+          </div>
+          <div v-for="(h, i) in renderInfo?.hints ?? []" :key="`ri${i}`" class="we-probe-hint">{{ h }}</div>
         </div>
       </div>
       <template v-if="tab === 'json'">
@@ -1184,6 +1437,10 @@ defineExpose({ syncJsonToRaw });
                 class="we-input we-kw"
                 :placeholder="`关键词（留空 = 校验关键词 / 我的）`"
               />
+              <!-- `#556` 发现页本身是懒加载/SPA 时，首个分类的页面要动态取 -->
+              <label v-if="probeKindOf(f.path) === 'explore'" class="we-probe-tip" style="display: flex; align-items: center; gap: 3px; margin-right: 4px">
+                <input v-model="exploreRender" type="checkbox" />首个分类动态取页
+              </label>
               <button class="btn sm ghost we-probe-btn" :disabled="probing[f.path]" @click="runField(f)">
                 {{ probing[f.path] ? '跑…' : probeLabel(probeKindOf(f.path)) }}
               </button>
@@ -1230,6 +1487,46 @@ defineExpose({ syncJsonToRaw });
               第 1 页已作为试跑物料 ⇒ 下面「书籍列表 / 书籍名 / 作者…」可以直接逐条试跑
             </div>
           </div>
+          <!--
+            `#556` 发现试跑结论：exploreUrl 不是选择器，产出的是**分类表**。
+            这里把「跑出几个分类 / 每个的 title→url / 语法问题 / 自动纠正」一次摊开。
+          -->
+          <div v-if="f.path === 'exploreUrl' && exploreResult" class="we-probe-out" :class="{ bad: !exploreResult.ok }">
+            <div class="we-ex-head">
+              <span class="we-ex-kind">
+                {{ exploreResult.kind === 'js' ? '脚本(@js)' : exploreResult.kind === 'json' ? 'JSON / 对象数组' : '名称::URL 文本' }}
+              </span>
+              <span class="we-probe-line" style="margin: 0">
+                {{ exploreResult.ok ? '✅' : '❌' }}
+                分类 {{ exploreResult.kinds.length }} 个（可点 {{ exploreResult.clickable }}） · {{ exploreResult.ms }}ms
+              </span>
+            </div>
+            <div v-if="exploreResult.error" class="we-probe-hint">{{ exploreResult.error }}</div>
+            <div v-if="exploreResult.kinds.length" class="we-ex-list">
+              <div v-for="(k, i) in exploreResult.kinds" :key="`ek${i}`" class="we-ex-item">
+                <span class="t">{{ k.title || '(无 title)' }}</span>
+                <span v-if="k.url" class="u">{{ k.url }}</span>
+                <span v-else class="h">{{ k.note || '不可点（无 url）' }}</span>
+              </div>
+            </div>
+            <div v-for="(p, i) in exploreResult.problems" :key="`ep${i}`" class="we-probe-hint">
+              {{ p.fixable ? '🛠' : '⚠️' }} {{ p.message }}
+            </div>
+            <div v-if="exploreResult.fixes?.length" class="we-ex-fix">
+              <span class="we-probe-tip">
+                可自动纠正：{{ exploreResult.fixes.map((x) => x.detail).join('；') }}
+              </span>
+              <button class="btn sm" @click="adoptExploreFix">🛠 自动纠正并复跑</button>
+            </div>
+            <div v-if="exploreResult.page" class="we-probe-val">
+              首个分类第 1 页：HTTP {{ exploreResult.page.status || '—' }} · {{ exploreResult.page.bytes }} 字节
+              <template v-if="exploreResult.page.rendered"> · 已渲染</template>
+              <template v-if="exploreResult.page.title"> · 标题「{{ exploreResult.page.title }}」</template>
+            </div>
+            <div v-if="exploreResult.page?.html" class="we-probe-tip">
+              这一页已作为本 tab 的试跑物料 ⇒ 下面「书籍列表 / 书籍名 / 作者…」就在它上面匹配
+            </div>
+          </div>
           <!-- `#555` 登录界面静态解析（按钮 / action / 输入框 + 三件套联动检查） -->
           <div v-if="f.path === 'loginUi' && loginUiResult" class="we-probe-out" :class="{ bad: !loginUiResult.ok }">
             <div class="we-probe-line">
@@ -1266,6 +1563,7 @@ defineExpose({ syncJsonToRaw });
             <div class="we-probe-line">{{ probeLine(probeResults[f.path]) }}</div>
             <!-- `#555` 作用域模式：逐项给值（行内字段的真实语义） -->
             <template v-if="probeResults[f.path].itemCount != null">
+              <div v-if="probeNotes[f.path]" class="we-probe-hint">{{ probeNotes[f.path] }}</div>
               <div class="we-probe-val">
                 列表 {{ probeResults[f.path].itemCount }} 项（在 <code>{{ probeResults[f.path].scopeRule }}</code> 内求值）
               </div>
@@ -1273,9 +1571,20 @@ defineExpose({ syncJsonToRaw });
                 第 {{ i + 1 }} 项：{{ v || '（空）' }}
               </div>
             </template>
-            <!-- `#555` 列表容器：给元素片段，而不是整页文字拼成的一坨 -->
+            <!--
+              `#556` 列表容器：给**命中元素本身**（逐行、完整 HTML），不是元素里的文字。
+              用户 2026-10-21 的原始症状：拿「元素文本」当结果显示 ⇒ 一屏「书名已完结仙侠作者：…」糊在一起，
+              完全没法照着写行内规则。元素 HTML 才是能对照的东西。
+            -->
             <template v-else-if="probeResults[f.path].samples?.length">
-              <div v-for="(s, i) in probeResults[f.path].samples" :key="`ps${i}`" class="we-probe-sample">{{ s }}</div>
+              <div class="we-probe-val">
+                命中 {{ probeResults[f.path].hitCount ?? probeResults[f.path].samples?.length ?? 0 }} 项 · 下面是前
+                {{ probeResults[f.path].samples?.length ?? 0 }} 个元素的 HTML（可滚动）
+              </div>
+              <div v-for="(s, i) in probeResults[f.path].samples" :key="`ps${i}`">
+                <div class="we-probe-sample-idx">#{{ i + 1 }}</div>
+                <div class="we-probe-sample">{{ s }}</div>
+              </div>
             </template>
             <div v-else-if="probeResults[f.path].ok && probeResults[f.path].value" class="we-probe-val">解出：{{ probeResults[f.path].value.slice(0, 300) }}</div>
             <div v-for="(h, i) in probeResults[f.path].hints ?? []" :key="`h${i}`" class="we-probe-hint">{{ h }}</div>
@@ -1367,11 +1676,23 @@ defineExpose({ syncJsonToRaw });
 .we-kw { width: 180px; padding: 1px 6px; font-size: 11px; height: 20px; }
 /* `#555` 请求头预设按钮行 */
 .we-hdr-presets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
-/* `#555` 列表元素片段（bookList / chapterList 的命中项） */.we-probe-sample {
+/* `#555`/`#556` 列表元素片段（bookList / chapterList 的命中项）——
+   用户要的是「逐行列出命中元素本身」，所以每条给一块可滚动的等宽区，不用 90px 掐死。 */
+.we-probe-sample {
   font-family: var(--mono, monospace); font-size: 11px; color: var(--text-1);
-  background: var(--bg-3); border-radius: 4px; padding: 3px 6px; margin-top: 3px;
-  white-space: pre-wrap; word-break: break-all; max-height: 90px; overflow: auto;
+  background: var(--bg-3); border-radius: 4px; padding: 4px 6px; margin-top: 4px;
+  white-space: pre-wrap; word-break: break-all; max-height: 260px; overflow: auto;
 }
+.we-probe-sample-idx { font-size: 10px; color: var(--faint); margin-top: 4px; }
+/* `#556` 发现试跑：分类表 / 语法纠正 */
+.we-ex-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.we-ex-kind { font-size: 10.5px; color: var(--acc); background: var(--bg-1); border-radius: 4px; padding: 1px 5px; }
+.we-ex-list { margin-top: 4px; display: flex; flex-direction: column; gap: 2px; max-height: 200px; overflow: auto; }
+.we-ex-item { display: flex; gap: 6px; font-size: 11px; color: var(--muted); align-items: baseline; }
+.we-ex-item .t { color: var(--text-1); min-width: 88px; flex-shrink: 0; }
+.we-ex-item .u { color: var(--acc); word-break: break-all; }
+.we-ex-item .h { color: var(--faint); }
+.we-ex-fix { margin-top: 5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 /* `#555` loginUi 排版预览（沙箱 iframe，脚本全禁） */
 .we-lu-preview { margin-top: 6px; }
 .we-lu-preview summary { font-size: 11px; color: var(--muted); cursor: pointer; }
