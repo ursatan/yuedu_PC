@@ -168,15 +168,16 @@ import {
   // `#551` 源医生 v2-B/C：单字段试跑 + 选择器探针（复用引擎同一份 AnalyzeRule）
   probeField,
   probeSelector,
-  // `#555` 试跑前置判定：URL 模板插值 / 登录界面静态解析（纯函数，判据只此一份）
-  analyzeLoginUi,
+  // `#555` 试跑前置判定：搜索关键词口径（URL 求值已改为 `#557` 的 `evalUrlTemplate`）
   defaultSearchKeyword,
-  interpSearchUrl,
-  loginUrlKind,
-  parseUrlOptions,
   // `#556` 发现规则探针：形态判定 / 真跑分类表 / 语法自动纠正（纯逻辑在 core，端点只做取页）
   autoCorrectExploreRule,
   probeExplore,
+  // `#557` URL 模板求值（引擎同一套求值器）+ loginUi 规则校验
+  evalUrlTemplate,
+  checkLoginUi,
+  makeProbeEnv,
+  extractInlineJs,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 // `#424`：`/api/proxy` 的媒体流式分支要把 undici 的 web ReadableStream 转成 Node 流管道给客户端
@@ -3875,26 +3876,33 @@ app.post<{ Body: { url?: string; sourceId?: string; cs?: string } }>('/api/docto
 interface SearchProbePage {
   page: number;
   status: number;
+  /** 最终地址（跟过重定向之后） */
   url: string;
+  /** 实际请求的地址（`#557`：求值后的 URL，和 `url` 区分开才看得出跳转） */
+  requestUrl: string;
+  method: string;
   bytes: number;
   title: string;
   /** 列表规则命中数（没给 bookList 则为 null） */
   listCount: number | null;
   /** 第一个列表项解出的书名（判断翻页是否真的换了内容） */
   firstItem: string;
-  /** 页面文本（截断后给前端继续做字段试跑） */
+  /** 是否作为「试跑物料」返回正文（`#557`：只有第 1 页给） */
+  material: boolean;
+  /** 页面文本（第 2 页起为空 —— 只验翻页，不作物料） */
   html: string;
 }
 
 /**
  * **搜索试跑**（用户 2026-10-21：默认关键词「我的」/ 有 checkKeyWord 用它；有 `{{page}}` 要能验翻页）。
  *
- * 只做**能静态构造的那一层**（`interpSearchUrl` 认 `{{key}}`/`{{page}}`）：
- *  · 构造得出 ⇒ 真取页，并在页面上跑 `bookList` 数命中、取第一项书名；
- *  · 有 `{{page}}` ⇒ 再跑第 2 页，**比第一项是否变了** ⇒ 「翻页是否真的生效」有了客观判据
- *    （只比 HTML 是否相同会误报：很多站第 2 页 HTML 结构全同、只有内容变）。
- *  · 构造不出（`{{$.id}}` / `,{…}` 里的 JS body）⇒ 回 `NEED_REAL_RUN`，让用户走「▶ 调试」真跑，
- *    **不猜 URL**（猜出来的 404 会被误读成「站点坏了」）。
+ * `#557` 起 URL **不再靠探针自己拼**：走 `evalUrlTemplate`（引擎同一套求值器，见该函数头注），
+ * 所以这四种源写法都能真跑：`,{charset/method/body}` 尾巴、`<js>…</js>` 段、
+ * `{{page}}` 表达式、相对路径。求不出来才回 `NEED_REAL_RUN`（**不猜 URL**）。
+ *
+ *  · 第 1 页：取页 + 在页面上跑 `bookList` 数命中、取第一项书名 ⇒ **正文作为后续试跑物料**；
+ *  · 第 2 页：只验「能不能正常返回」（状态/字节/列表命中/首项是否与第 1 页不同）⇒ **不回正文**
+ *    （用户 2026-10-21：「page=2 的页面只检测是否正确返回，不返回页面作为物料」）。
  */
 app.post<{
   Body: {
@@ -3904,6 +3912,8 @@ app.post<{
     pages?: number;
     cs?: string;
     bookList?: string;
+    /** 未保存草稿的源 URL（`sourceId` 缺省时用它做相对路径基准与 `{{baseUrl}}`） */
+    bookSourceUrl?: string;
   };
 }>('/api/doctor/search-probe', async (req, reply) => {
   const b = req.body ?? {};
@@ -3915,38 +3925,61 @@ app.post<{
   const bookList = (typeof b.bookList === 'string' && b.bookList.trim()) || String(ruleSearch['bookList'] ?? '');
   const maxPages = Math.min(Math.max(Math.trunc(b.pages ?? 2), 1), 3);
 
-  const opt = parseUrlOptions(searchUrl);
-  const method = String(opt.options['method'] ?? 'GET').toUpperCase();
-  const optCharset = typeof opt.options['charset'] === 'string' ? (opt.options['charset'] as string) : undefined;
-  const optHeaders = (opt.options['headers'] ?? {}) as Record<string, string>;
-  const hasPageTpl = /\{\{\s*page\s*(\+\s*1\s*)?\}\}/i.test(searchUrl);
+  /**
+   * `#557` 求值器：**引擎同一套**（`makeProbeEnv().env.jsEval` + `applyUrlRuleJs`）。
+   * 用户 2026-10-21 报的四种 URL 之前都跑不了，根因是探针只做「静态三写法替换」：
+   *  · `,{"charset":"gbk","method":"post","body":"…"}` —— 现在切尾巴 + body 也插值；
+   *  · `<js>result = getServerHost() + "…"</js>` —— 现在真跑 JS 段（jsLib 的 `getServerHost` 可见）；
+   *  · `{{page}}` —— 现在按 JS 表达式求值（`{{page == 1 ? "" : page + ".html"}}` 也算得出来）；
+   *  · `page/{{page}}?s={{key}}` —— 现在按源 URL 绝对化。
+   */
+  const envBundle = makeProbeEnv({
+    ...(String(raw?.['bookSourceUrl'] ?? b.bookSourceUrl ?? '').trim()
+      ? { baseUrl: String(raw?.['bookSourceUrl'] ?? b.bookSourceUrl) }
+      : {}),
+    ...(typeof raw?.['jsLib'] === 'string' && raw['jsLib'] ? { lib: raw['jsLib'] as string } : {}),
+    ...(raw ? { source: raw } : {}),
+    vars: {},
+  });
+  const env = envBundle.env;
+  const srcUrl = String(raw?.['bookSourceUrl'] ?? b.bookSourceUrl ?? '').trim();
+  const bindOf = (p: number) => ({ $: '', result: '', key: keyword, page: p, baseUrl: srcUrl, ...(raw ? { source: raw } : {}) });
+  const evalExpr = async (expr: string, b: { page: number; key: string }): Promise<unknown> =>
+    env.jsEval(expr, { ...bindOf(b.page), key: b.key });
+  const evalJsSegment = async (code: string, current: string): Promise<string | null> => {
+    const v = await env.jsEval(code, { ...bindOf(1), result: current });
+    return v == null ? null : String(v);
+  };
+
+  const hasPageTpl = /\{\{[^}]*\bpage\b[^}]*\}\}/i.test(searchUrl) || /<[^<>]*,[^<>]*>/.test(searchUrl);
+  const optCharsetOf = (o: Record<string, unknown>): string | undefined =>
+    typeof o['charset'] === 'string' ? (o['charset'] as string) : undefined;
 
   const pages: SearchProbePage[] = [];
   const problems: string[] = [];
+  const resolved: { page: number; url: string; method: string; body?: string; charset?: string }[] = [];
   for (let p = 1; p <= Math.min(maxPages, hasPageTpl ? 2 : 1); p++) {
-    const urlInterp = interpSearchUrl(opt.url, { keyword, page: p });
-    if (urlInterp.unsupported) {
+    const ev = await evalUrlTemplate(searchUrl, { keyword, page: p, baseUrl: srcUrl, evalExpr, evalJsSegment });
+    if (ev.unresolved) {
       return {
         ok: false,
         code: 'NEED_REAL_RUN',
-        message: urlInterp.unsupported,
+        message: `URL 构造失败：${ev.errors.join('；') || '含求值不了的占位符'}`,
         keyword,
         pageTemplate: hasPageTpl,
         pages: [],
+        resolved,
       };
     }
-    const bodyTpl = typeof opt.options['body'] === 'string' ? (opt.options['body'] as string) : undefined;
-    let reqBody: string | undefined;
-    if (bodyTpl) {
-      const bodyInterp = interpSearchUrl(bodyTpl, { keyword, page: p });
-      if (bodyInterp.unsupported) {
-        return { ok: false, code: 'NEED_REAL_RUN', message: `请求体里${bodyInterp.unsupported}`, keyword, pageTemplate: hasPageTpl, pages: [] };
-      }
-      reqBody = bodyInterp.url;
-    }
+    for (const e of ev.errors) problems.push(`第 ${p} 页：${e}`);
+    const method = ev.method;
+    const optCharset = optCharsetOf(ev.options);
+    const optHeaders = (ev.options['headers'] ?? {}) as Record<string, string>;
+    const reqBody = ev.body;
+    resolved.push({ page: p, url: ev.url, method, ...(reqBody !== undefined ? { body: reqBody } : {}), ...(optCharset ? { charset: optCharset } : {}) });
     const srcHeaders = await sourceProxyHeaders(b.sourceId);
     try {
-      const res = await proxyHttp.request(urlInterp.url, {
+      const res = await proxyHttp.request(ev.url, {
         method: method as 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD',
         ...(reqBody !== undefined ? { body: reqBody } : {}),
         headers: {
@@ -3972,7 +4005,7 @@ app.post<{
         const pr = await probeField({
           rule: bookList,
           content: text,
-          baseUrl: urlInterp.url,
+          baseUrl: ev.url,
           mode: 'elements',
           ...(typeof raw?.['jsLib'] === 'string' ? { lib: raw['jsLib'] as string } : {}),
           ...(raw ? { source: raw } : {}),
@@ -3985,7 +4018,7 @@ app.post<{
             const nr = await probeField({
               rule: nameRule,
               content: text,
-              baseUrl: urlInterp.url,
+              baseUrl: ev.url,
               scopeRule: bookList,
               scopeLimit: 1,
               ...(typeof raw?.['jsLib'] === 'string' ? { lib: raw['jsLib'] as string } : {}),
@@ -4004,24 +4037,32 @@ app.post<{
           }
         }
       }
-      // 页面文本给前端继续做字段试跑：截到 1.5MB（够覆盖绝大多数搜索页，又不至于把前端撑爆）
+      /**
+       * `#557` **只有第 1 页回正文**：它是「后续试跑物料」。
+       * 第 2 页只用来验翻页（状态/字节/列表命中/首项），回 HTML 只会白撑前端内存 ——
+       * 用户 2026-10-21 明说「page=2 的页面只检测是否正确返回，不返回页面作为物料」。
+       */
       const CAP = 1_500_000;
-      const html = text.length > CAP ? text.slice(0, CAP) : text;
+      const material = p === 1;
+      const html = material ? (text.length > CAP ? text.slice(0, CAP) : text) : '';
       pages.push({
         page: p,
         status: res.status,
-        url: res.url || urlInterp.url,
+        url: res.url || ev.url,
+        requestUrl: ev.url,
+        method,
         bytes: buf.length,
         title: titleOfHtml(text),
         listCount,
         firstItem,
+        material,
         html,
       });
       if (res.status >= 400) problems.push(`第 ${p} 页 HTTP ${res.status}`);
       if (listCount === 0) problems.push(`第 ${p} 页列表规则 0 命中（搜索页取回来了但规则没匹配上）`);
     } catch (e) {
       problems.push(`第 ${p} 页请求失败：${e instanceof Error ? e.message : String(e)}`);
-      pages.push({ page: p, status: 0, url: urlInterp.url, bytes: 0, title: '', listCount: null, firstItem: '', html: '' });
+      pages.push({ page: p, status: 0, url: ev.url, requestUrl: ev.url, method, bytes: 0, title: '', listCount: null, firstItem: '', material: p === 1, html: '' });
     }
   }
 
@@ -4042,51 +4083,80 @@ app.post<{
   return {
     ok: pages.some((p) => p.status > 0 && p.status < 400) && problems.length === 0,
     keyword,
-    method,
+    method: resolved[0]?.method ?? 'GET',
     pageTemplate: hasPageTpl,
     paging,
     pages,
     problems,
+    /** `#557` 每页实际请求的地址/方法/请求体 —— 「构造出来的是什么」要看得到，否则没法判断规则对错 */
+    resolved,
   };
 });
 
 /**
- * **登录界面静态解析**（用户 2026-10-21：`loginUrl` / `loginUi` / `loginCheckJs` 是联动的）。
+ * **`loginUi` 规则校验**（`#557`；`#555` 的「静态解析 + 排版预览」已被它取代）。
  *
- * 三个字段各管一段，这里把它们摆在一起看接线是否完整：
- *  · `loginUrl`：纯网址 ⇒ 能打开登录页；含 JS ⇒ 能跑登录脚本；混写 ⇒ 两者都有；
- *  · `loginUi`：自定义登录界面的 HTML —— 静态解析出按钮/输入框/`action` 指向
- *    （`action` 指向 `loginUrl` 里的 JS 函数，**这就是三者的联动点**）；
- *  · `loginCheckJs`：登录后校验脚本。空 ⇒ 登录成不成功无法判定（引擎只认 Cookie）。
- * ⚠️ 这里**不渲染、不执行**（真渲染要 Chromium，走「登录」按钮那条路）。
+ * 用户 2026-10-21 的第二轮要求：预览**只给代码 + 校验**，要能回答
+ *  「能不能按规则预期显示 / 有没有括号逗号问题 / 按钮 action 的函数在不在」；
+ *  渲染一遍反而看不出该改哪里。判据全在 core `checkLoginUi`（JSON v1 数组是主流形态，
+ *  语料 37 个 loginUi 里 28 个是 JSON 数组 —— 旧实现只解析 HTML，等于对这 28 个什么都没说）。
+ *
+ *  `loginUrl` / `loginCheckJs` 不单独给按钮（用户明说移除）：它们的源码在这里只当
+ *  「action 函数定义的来源」用，取回来做静态检查。
  */
-app.post<{ Body: { sourceId?: string; loginUi?: string } }>('/api/doctor/login-ui', async (req) => {
+app.post<{
+  Body: { sourceId?: string; loginUi?: string; loginUrl?: string; loginCheckJs?: string; jsLib?: string };
+}>('/api/doctor/login-ui', async (req) => {
   const b = req.body ?? {};
   const raw = b.sourceId ? (hub.sources.get(b.sourceId)?.raw as Record<string, unknown> | undefined) : undefined;
-  const uiRaw = typeof b.loginUi === 'string' && b.loginUi.trim() ? b.loginUi : String(raw?.['loginUi'] ?? '');
-  const ui = analyzeLoginUi(uiRaw);
-  const loginUrl = raw?.['loginUrl'];
-  const checkJs = raw?.['loginCheckJs'];
-  const linked = {
-    urlKind: loginUrlKind(loginUrl),
-    hasUi: !!String(raw?.['loginUi'] ?? '').trim(),
-    hasCheckJs: !!String(checkJs ?? '').trim(),
-  };
-  const hints: string[] = [];
-  if (linked.urlKind === 'empty') hints.push('没填登录地址：这个源不需要登录（或登录逻辑写在别处）');
-  if (linked.urlKind !== 'empty' && !linked.hasUi && linked.urlKind !== 'url') {
-    hints.push('登录地址是 JS 但没有 loginUi：Legado 会直接跑 JS（通常用于 cookie 注入），属正常形态');
+  const pick = (key: string, given?: string): string =>
+    typeof given === 'string' && given.trim() ? given : String(raw?.[key] ?? '');
+  const uiRaw = pick('loginUi', b.loginUi);
+  const loginJs = pick('loginUrl', b.loginUrl);
+  const checkJs = pick('loginCheckJs', b.loginCheckJs);
+  const jsLib = pick('jsLib', b.jsLib);
+  const srcUrl = String(raw?.['bookSourceUrl'] ?? '').trim();
+
+  let check = checkLoginUi({ raw: uiRaw, loginJs, checkJs, jsLib });
+
+  /**
+   * 脚本形态（`@js:`/`<js>`）：行由脚本产出，静态一行也看不到 ⇒ **代跑一次**再校验。
+   * 用的是字段试跑同一个源桩（`makeProbeEnv`），binding 与引擎 `loginUi(state)` 同面。
+   */
+  if (check.needEval && check.kind === 'script') {
+    const code = extractInlineJs(uiRaw);
+    if (!code) {
+      check.problems.push({ code: 'LOGINUI_SCRIPT', message: '脚本形态但取不出脚本内容（`@js:`/`<js>` 包裹不完整）', fixable: false });
+    } else {
+      try {
+        const { env } = makeProbeEnv({
+          ...(srcUrl ? { baseUrl: srcUrl } : {}),
+          ...(jsLib ? { lib: jsLib } : {}),
+          ...(raw ? { source: raw } : {}),
+          vars: {},
+        });
+        const v = await env.jsEval(code, { $: '', infoMap: {}, key: '', page: 1, ...(raw ? { source: raw } : {}) });
+        const text = typeof v === 'string' ? v : v == null ? '' : JSON.stringify(v);
+        if (!text.trim()) {
+          check.problems.push({ code: 'LOGINUI_SCRIPT_EMPTY', message: '脚本跑完了但没返回内容（应返回 JSON 数组文本）', fixable: false });
+        } else {
+          const inner = checkLoginUi({ raw: text, loginJs, checkJs, jsLib });
+          check = { ...inner, kind: 'script', raw: uiRaw, evaluated: text, needEval: true };
+        }
+      } catch (e) {
+        check.problems.push({
+          code: 'LOGINUI_SCRIPT_ERR',
+          message: `脚本求值失败：${e instanceof Error ? e.message : String(e)}（真跑同样会失败，除非它依赖登录态）`,
+          fixable: false,
+        });
+      }
+    }
   }
-  if (linked.hasUi && !ui.buttons.length) {
-    hints.push('有 loginUi 但解析不到按钮：界面可能靠 JS 生成，静态视图看不到');
-  }
-  if (ui.buttons.length && linked.urlKind === 'url') {
-    hints.push('界面有按钮但登录地址只是网址：按钮的 action 无处可调（Legado 要求 action 指向 loginUrl 里的 JS）');
-  }
-  if (!linked.hasCheckJs) {
-    hints.push('没有登录校验 JS：登录是否成功只能看 Cookie 有没有变化（引擎不判成功与否）');
-  }
-  return { ...ui, ok: ui.ok, linked, hints };
+
+  const hints = [...check.hints];
+  if (!loginJs.trim()) hints.push('这个源没有 loginUrl 脚本：按钮的 action 无处可调（只能用绝对 URL 那种 action）');
+  if (!checkJs.trim()) hints.push('没有登录校验 JS：登录是否成功只能看 Cookie 有没有变化（引擎不判成功与否）');
+  return { ...check, hints };
 });
 
 /**
@@ -4186,13 +4256,15 @@ app.post<{
     /** 发现页需要渲染时（懒加载/SPA）给 true，走 `webRenderer` */
     render?: boolean;
     cs?: string;
+    /** 未保存草稿的源 URL（`sourceId` 缺省时用它绝对化分类地址） */
+    bookSourceUrl?: string;
   };
 }>('/api/doctor/explore-probe', async (req, reply) => {
   const b = req.body ?? {};
   const raw = b.sourceId ? (hub.sources.get(b.sourceId)?.raw as Record<string, unknown> | undefined) : undefined;
   const exploreRaw = (typeof b.exploreUrl === 'string' && b.exploreUrl.trim() ? b.exploreUrl : String(raw?.['exploreUrl'] ?? '')).trim();
   if (!exploreRaw) return reply.code(400).send({ error: 'NO_EXPLORE_URL', message: '这个源没有发现地址（不是错误，是没有发现页）' });
-  const srcUrl = String(raw?.['bookSourceUrl'] ?? '').trim();
+  const srcUrl = String(raw?.['bookSourceUrl'] ?? b.bookSourceUrl ?? '').trim();
 
   const pr = await probeExplore({
     raw: exploreRaw,
@@ -4209,29 +4281,66 @@ app.post<{
   const fixed = fixable && corrected.fixes.length && corrected.text !== exploreRaw ? corrected.text : undefined;
 
   const problems = [...pr.problems];
+  /**
+   * `#557` 分类 url 的**求值结果**：`exploreUrl` 的分类地址里也带表达式
+   * （`https://…/wanjie/{{page == 1 ? "" : page + ".html"}}`）——
+   * 之前只做静态插值 ⇒ 首页地址原样带着 `{{…}}`，看着像「没运算」。
+   * 这里对每个可点分类算 page=1 / page=2 两个地址，
+   * 并**用 page=1 的那个地址取页**当物料（引擎就是这么取首个分类页的）。
+   */
+  const evalCtx = (() => {
+    const bundle = makeProbeEnv({
+      ...(srcUrl ? { baseUrl: srcUrl } : {}),
+      ...(typeof raw?.['jsLib'] === 'string' && raw['jsLib'] ? { lib: raw['jsLib'] as string } : {}),
+      ...(raw ? { source: raw } : {}),
+      vars: {},
+    });
+    const env = bundle.env;
+    const bind = (p: number) => ({ $: '', result: '', key: '', page: p, baseUrl: srcUrl, ...(raw ? { source: raw } : {}) });
+    return {
+      evalExpr: async (expr: string, bb: { page: number }): Promise<unknown> => env.jsEval(expr, bind(bb.page)),
+      evalJsSegment: async (code: string, current: string): Promise<string | null> => {
+        const v = await env.jsEval(code, { ...bind(1), result: current });
+        return v == null ? null : String(v);
+      },
+    };
+  })();
+  const computed: { title: string; raw: string; page1: string; page2: string; errors: string[] }[] = [];
+  // 逐条算**所有**可点分类：求值是本地 JS，不发请求，19 个分类也就几十毫秒；
+  // 只算前几个会让后几行在界面上仍显示原文 `{{…}}`，又变成「没运算」。
+  for (const k of pr.kinds.filter((x) => x.url).slice(0, 60)) {
+    const u = String(k.url ?? '');
+    const p1 = await evalUrlTemplate(u, { keyword: '', page: 1, baseUrl: srcUrl, ...evalCtx });
+    const p2 = await evalUrlTemplate(u, { keyword: '', page: 2, baseUrl: srcUrl, ...evalCtx });
+    computed.push({
+      title: k.title,
+      raw: u,
+      page1: p1.url,
+      page2: p2.url,
+      errors: [...new Set([...p1.errors, ...p2.errors])],
+    });
+  }
   let page: { url: string; status: number; bytes: number; title: string; html: string; rendered: boolean; ms: number } | undefined;
-  const first = pr.kinds.find((k) => k.url);
-  if (b.fetch !== false && first?.url) {
-    const abs = /^https?:\/\//i.test(first.url) ? first.url : srcUrl ? new URL(first.url, srcUrl).toString() : first.url;
-    const interp = interpSearchUrl(abs, { keyword: '', page: 1 });
-    if (interp.unsupported) {
-      problems.push({ code: 'NEED_REAL_RUN', message: `首个分类「${first.title}」的 url ${interp.unsupported}`, fixable: false });
+  const firstComputed = computed.find((c) => c.page1 && c.errors.length === 0) ?? computed[0];
+  if (b.fetch !== false && firstComputed?.page1) {
+    if (firstComputed.errors.length) {
+      problems.push({ code: 'NEED_REAL_RUN', message: `首个分类「${firstComputed.title}」的地址算不出来：${firstComputed.errors.join('；')}`, fixable: false });
     } else {
       const t0 = Date.now();
       if (b.render) {
-        const html = await webRenderer(interp.url, { ...(b.sourceId ? { sourceId: b.sourceId } : {}) }).catch(() => '');
+        const html = await webRenderer(firstComputed.page1, { ...(b.sourceId ? { sourceId: b.sourceId } : {}) }).catch(() => '');
         if (html) {
-          page = { url: interp.url, status: 200, bytes: Buffer.byteLength(html, 'utf8'), title: titleOfHtml(html), html: html.slice(0, 3_000_000), rendered: true, ms: Date.now() - t0 };
+          page = { url: firstComputed.page1, status: 200, bytes: Buffer.byteLength(html, 'utf8'), title: titleOfHtml(html), html: html.slice(0, 3_000_000), rendered: true, ms: Date.now() - t0 };
         } else {
-          problems.push({ code: 'RENDER_EMPTY', message: `「${first.title}」动态取页返回空（没有可用渲染层）`, fixable: false });
+          problems.push({ code: 'RENDER_EMPTY', message: `「${firstComputed.title}」动态取页返回空（没有可用渲染层）`, fixable: false });
         }
       } else {
-        const got = await fetchProbePage(interp.url, b.sourceId, b.cs);
+        const got = await fetchProbePage(firstComputed.page1, b.sourceId, b.cs);
         if (got.error) {
-          problems.push({ code: 'FETCH_FAILED', message: `「${first.title}」取页失败：${got.error}（可试「动态取页」）`, fixable: false });
+          problems.push({ code: 'FETCH_FAILED', message: `「${firstComputed.title}」取页失败：${got.error}（可试「动态取页」）`, fixable: false });
         } else if (got.content) {
           page = {
-            url: got.baseUrl ?? interp.url,
+            url: got.baseUrl ?? firstComputed.page1,
             status: got.status ?? 0,
             bytes: Buffer.byteLength(got.content, 'utf8'),
             title: titleOfHtml(got.content),
@@ -4256,6 +4365,8 @@ app.post<{
     ms: pr.ms,
     raw: pr.raw,
     ...(page ? { page } : {}),
+    /** `#557` 每个可点分类算出来的 page=1 / page=2 地址（看得到「运算后的首页/次页」） */
+    computed,
     layers: webRenderer.layer(),
   };
 });

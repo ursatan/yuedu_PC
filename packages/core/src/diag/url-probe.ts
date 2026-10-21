@@ -8,13 +8,16 @@
  *
  * 所以「点一下」这件事必须先分类，再决定跑什么。分类判据只写在这一处：
  *  · `classifyRuleField()` —— 一条规则串到底是 HTML/JSON 规则、纯 JS、还是 URL；
- *  · `parseUrlOptions()` / `interpSearchUrl()` —— Legado `AnalyzeUrl` 的 `,{…}` 选项与 `{{key}}`/`{{page}}` 插值；
- *  · `analyzeLoginUi()` —— `loginUi` 的 HTML 里有哪些按钮/输入框、action 指向什么（**只做静态解析，不执行**）。
+ *  · `evalUrlTemplate()` —— Legado `AnalyzeUrl` 的完整构造链（`#557` 起：**真求值**，见下）；
+ *  · `interpSearchUrl()` —— 旧版**纯静态**插值，只认 `{{key}}`/`{{page}}`（保留给不需要求值的调用方）；
+ *  · `analyzeLoginUi()` —— 旧 HTML 形态 `loginUi` 的静态解析（JSON 形态见 `login-ui-check.ts`）。
  *
- * ⚠️ 纪律：这里**不做网络请求**，也**不自己解释规则语义**。插值只认 `{{key}}`/`{{page}}`；
- * 其余 `{{…}}`（JS 表达式 / 规则）一律如实报「静态构造不了」，交给真跑（`/api/run`）——
- * 宁可说「这条得真跑」，也不猜一个 URL 出来给你看。
+ * ⚠️ 纪律：这里**不做网络请求**，也**不自己解释规则语义**（求值器由调用方按引擎同款注入）。
  */
+
+import { applyUrlRuleJs, splitUrlOptions, stripOptionalUrlSegments } from '../net/url-prep';
+import { resolveUrl } from '../net/url-resolve';
+
 
 /** 一条字段的「可跑形态」——决定前端给哪个按钮、服务端跑哪条通路 */
 export type RuleFieldKind =
@@ -123,9 +126,216 @@ export function interpSearchUrl(
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* `#557` URL 模板**真求值**（与引擎 `AnalyzeUrl.initUrl` 同序）          */
+/* ------------------------------------------------------------------ */
+
+/** `{{}}` / `@js:` 求值时脚本能看到的绑定（与 `AnalyzeUrl.evalJS` 同面） */
+export interface UrlTemplateBindings {
+  key: string;
+  page: number;
+  baseUrl: string;
+}
+
+export interface UrlTemplateCtx {
+  keyword?: string;
+  page?: number;
+  baseUrl?: string;
+  /**
+   * `{{表达式}}` 求值 —— **必须**由调用方注入引擎同一套 JS 求值器
+   * （`makeProbeEnv().env.jsEval`），bindings 里 `key`/`page`/`baseUrl` 已给好。
+   * 不注入 ⇒ 退化成「只认 key/page/纯算术」的静态插值（旧行为）。
+   */
+  evalExpr?: (expr: string, b: UrlTemplateBindings) => Promise<unknown> | unknown;
+  /** `<js>…</js>` / `@js:` 段求值（引擎 `applyUrlRuleJs` 的回调形态，`result` 即当前累积值） */
+  evalJsSegment?: (code: string, current: string) => Promise<string | null> | string | null;
+}
+
+export interface UrlTemplateOut {
+  /** 求值 + 绝对化后的 URL（不含 `,{options}` 尾巴） */
+  url: string;
+  options: Record<string, unknown>;
+  method: 'GET' | 'POST' | 'HEAD';
+  body?: string;
+  /** 真被求值替换掉的占位符（诊断用，别拿它当「所有占位符」） */
+  replaced: string[];
+  /** 求值失败 / 静态算不出来的项（人话，直接可展示） */
+  errors: string[];
+  /** 用过 `<js>`/`@js:` 段 */
+  jsSegment: boolean;
+  /** 用过 `<1,2,3>` 页码模式 */
+  pagePattern: boolean;
+  /** 有算不出来的占位符 ⇒ 这个 URL 不能当结论（要么真跑，要么修规则） */
+  unresolved: boolean;
+}
+
+/** `<1,2,3>` 页码模式的取值（Legado `pagePattern`，越界取最后一档） */
+function pickPagePattern(s: string, page: number): { s: string; used: boolean } {
+  if (!s.includes('<') || !s.includes('>')) return { s, used: false };
+  let used = false;
+  const out = s.replace(/<([^<>]+)>/g, (_m, inner: string) => {
+    const parts = String(inner).split(',');
+    if (parts.length < 2) return '<' + inner + '>'; // 不是页码模式（单个值），原样留
+    used = true;
+    const pick = page < parts.length ? parts[page - 1] : parts[parts.length - 1];
+    return String(pick ?? '').trim();
+  });
+  return { s: out, used };
+}
+
+/**
+ * **按引擎语义求值一条 URL 模板**（`#557`）。
+ *
+ * 用户 2026-10-21 报的四种「无法正确执行」，根因都是探针自己在算（`interpSearchUrl`
+ * 只认 `{{key}}`/`{{page}}`/`{{page+1}}`），而引擎是**真跑 JS**：
+ *  1. `/s.php,{"charset":"gbk","method":"post","body":"…s={{key}}"}` —— 选项尾巴要切、body 要插值；
+ *  2. `<js>result = getServerHost() + "/i/sor.aspx?key=" + encodeURIComponent(key);</js>` —— JS 段；
+ *  3. `/search.php?q={{key}}&p={{page}}` —— 能算（旧版也行，但 p=2 没人验）；
+ *  4. `page/{{page}}?s={{key}}` —— 相对路径要按源 URL 绝对化。
+ *  外加发现页的 `{{page == 1 ? "" : page + ".html"}}` —— 是**表达式**，不是"页码占位符"。
+ *
+ * 求值顺序逐条对齐引擎（`engine.ts` 的 searchUrl 分支）：
+ *  `@js:`/`<js>` 段 → `{{}}` → `,{options}` 切分（**切在求值之后**：JS 结果本身可能带尾巴）
+ *  → body 里的 `{{}}` → 选项 `js`（改写 URL）→ `<1,2,3>` 页码 → 相对路径绝对化。
+ *
+ * ⚠️ 失败不猜：算不出来的 `{{…}}` **原样留在 URL 里**并记 `errors` —— 宁可给「这里没算出来」，
+ * 也不悄悄换成空串（那会请求一个假 URL，然后被误读成「站点 404」）。
+ */
+export async function evalUrlTemplate(raw: string, ctx: UrlTemplateCtx = {}): Promise<UrlTemplateOut> {
+  const keyword = ctx.keyword ?? '';
+  const page = Number.isFinite(ctx.page) && (ctx.page as number) > 0 ? Math.trunc(ctx.page as number) : 1;
+  const baseUrl = String(ctx.baseUrl ?? '');
+  const bind: UrlTemplateBindings = { key: keyword, page, baseUrl };
+  const out: UrlTemplateOut = {
+    url: '',
+    options: {},
+    method: 'GET',
+    replaced: [],
+    errors: [],
+    jsSegment: false,
+    pagePattern: false,
+    unresolved: false,
+  };
+
+  let s = stripOptionalUrlSegments(String(raw ?? '').trim());
+
+  /** `{{}}` 替换（body / URL 共用一份，判据只在这里） */
+  const interpBraces = async (text: string): Promise<string> => {
+    if (!text.includes('{{') || !text.includes('}}')) return text;
+    const matches = [...text.matchAll(/\{\{([\w\W]*?)\}\}/g)];
+    let acc = '';
+    let last = 0;
+    for (const m of matches) {
+      const idx = m.index ?? 0;
+      acc += text.slice(last, idx);
+      last = idx + m[0].length;
+      const expr = String(m[1] ?? '').trim();
+      // ① `{{key}}`：关键词要**百分号编码**（与旧行为一致；源里写 `{{key}}` 就是让引擎替它编）
+      if (/^key(word)?$/i.test(expr)) {
+        out.replaced.push(`{{${expr}}}`);
+        acc += encodeURIComponent(keyword);
+        continue;
+      }
+      // ② `{{page}}`
+      if (/^page$/i.test(expr)) {
+        out.replaced.push('{{page}}');
+        acc += String(page);
+        continue;
+      }
+      // ③ 有求值器 ⇒ 按引擎走真 JS（`page == 1 ? "" : page + ".html"` 这类表达式靠它）
+      if (ctx.evalExpr) {
+        try {
+          const v = await ctx.evalExpr(expr, bind);
+          out.replaced.push(`{{${expr}}}`);
+          acc += v == null ? '' : String(v);
+        } catch (e) {
+          out.errors.push(`{{${expr}}} 求值失败：${e instanceof Error ? e.message : String(e)}`);
+          out.unresolved = true;
+          acc += m[0];
+        }
+        continue;
+      }
+      // ④ 没有求值器：纯算术可以算（`{{page+1}}` 之类），其余如实报「算不出来」
+      const arith = /^page\s*([+\-*/])\s*(\d+)$/i.exec(expr);
+      if (arith) {
+        const n = Number(arith[2]);
+        const v = arith[1] === '+' ? page + n : arith[1] === '-' ? page - n : arith[1] === '*' ? page * n : page / n;
+        out.replaced.push(`{{${expr}}}`);
+        acc += String(Number.isInteger(v) ? v : Math.round(v * 100) / 100);
+        continue;
+      }
+      out.errors.push(`{{${expr}}} 需要真跑 JS 求值（探针没拿到求值器）`);
+      out.unresolved = true;
+      acc += m[0];
+    }
+    return acc + text.slice(last);
+  };
+
+  // ① JS 段（`@js:` / `<js>`）：URL 里任意位置都触发，结果整体替换
+  if (/@js:|<js>/i.test(s)) {
+    out.jsSegment = true;
+    if (!ctx.evalJsSegment) {
+      out.errors.push('URL 里有 `<js>`/`@js:` 段，但没拿到 JS 求值器 ⇒ 无法构造 URL');
+      out.unresolved = true;
+      return { ...out, url: s };
+    }
+    try {
+      s = await applyUrlRuleJs(s, ctx.evalJsSegment);
+    } catch (e) {
+      out.errors.push(`\`<js>\` 段求值失败：${e instanceof Error ? e.message : String(e)}`);
+      out.unresolved = true;
+      return { ...out, url: s };
+    }
+  }
+
+  // ② `{{}}`（在切尾巴之前 —— JS 求值结果可能自带 `,{options}`）
+  s = await interpBraces(s);
+
+  // ③ 切 `,{options}` 尾巴（宽松 JSON：单引号/无引号键/GSON 语义）
+  const split = splitUrlOptions(s);
+  s = split.url;
+  if (split.option) out.options = { ...(split.option as Record<string, unknown>) };
+  out.method = String(out.options['method'] ?? 'GET').toUpperCase() === 'POST'
+    ? 'POST'
+    : String(out.options['method'] ?? 'GET').toUpperCase() === 'HEAD'
+      ? 'HEAD'
+      : 'GET';
+
+  // ④ body 里的 `{{}}`（引擎对 body 也跑 interpUrl）
+  if (typeof out.options['body'] === 'string' && out.options['body']) {
+    out.body = await interpBraces(out.options['body'] as string);
+    out.options = { ...out.options, body: out.body };
+  }
+
+  // ⑤ 选项 `js`：改写/构造 URL（Legado `AnalyzeUrl.kt:274-278`）；返回空则保持原 URL
+  const optJs = typeof out.options['js'] === 'string' ? String(out.options['js']).trim() : '';
+  if (optJs && optJs !== 'null') {
+    if (!ctx.evalJsSegment) {
+      out.errors.push('URL 选项里有 `js`（用脚本改写 URL），但没拿到 JS 求值器 ⇒ 无法构造 URL');
+      out.unresolved = true;
+    } else {
+      try {
+        const v = await ctx.evalJsSegment(optJs, s);
+        if (v != null && String(v).trim()) s = String(v).trim();
+      } catch (e) {
+        out.errors.push(`URL 选项 \`js\` 求值失败：${e instanceof Error ? e.message : String(e)}`);
+        out.unresolved = true;
+      }
+    }
+  }
+
+  // ⑥ `<1,2,3>` 页码模式
+  const pp = pickPagePattern(s, page);
+  s = pp.s;
+  out.pagePattern = pp.used;
+
+  // ⑦ 绝对化（引擎 `NetworkUtils.getAbsoluteURL` 同口径：相对路径按源 URL 补）
+  out.url = resolveUrl(baseUrl || undefined, s);
+  return out;
+}
+
 /** 「默认关键词」取法：有 `checkKeyWord` 用它（用户定的），否则用 `我的`（语料里最通用的写法） */
-export const DEFAULT_SEARCH_KEYWORD = '我的';
-export function defaultSearchKeyword(checkKeyWord?: unknown): string {
+export const DEFAULT_SEARCH_KEYWORD = '我的';export function defaultSearchKeyword(checkKeyWord?: unknown): string {
   const s = typeof checkKeyWord === 'string' ? checkKeyWord.trim() : '';
   return s || DEFAULT_SEARCH_KEYWORD;
 }
