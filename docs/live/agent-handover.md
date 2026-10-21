@@ -119,8 +119,9 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 
 - [ ] ★ **做过 §2.1「查残留」**，能说出「上一个账号有没有留下未提交 / 未验证的半成品」（**最重要**）
 - [ ] `git log --oneline -3` 有历史 · `node -v` ≥ 22 · 健康检查 `HTTP 200` · `pnpm -r typecheck` 无输出
-- [ ] 读完 `README.md` + `handover-manual.md` + `backlog.md` + `project-status.md`
+- [ ] 读完 `README.md` + `handover-manual.md` + `backlog.md` §1 + `project-status.md` + **`../ref/roadmap-2026-10-18.md`**
 - [ ] 能说出「四条铁律」与「改了服务端代码要做的四步」；能说清编号规则（`#141` 起 / `D1` 起，源 = `backlog.md`）
+- [ ] ★ 能说出**当前主线是路线图的 P0~P4**（不是 `Phase 1~8` —— 那是历史阶段，10-06 就走完了）
 - [ ] 至少跑通一个探针（如 `APP=http://127.0.0.1:3000 node tmp/probe-dict-html-unit.mts`）
 
 ---

@@ -39,10 +39,10 @@
 | [`live/notes-replace-js.md`](live/notes-replace-js.md) | 分册·净化·JS：`@js:` 八要点 · 沙箱 `with(Proxy)` 套 IIFE · `$N` Java 展开 · `\b`/`\B` ICU 折算 | 改 `@js:` / 正则时 |
 | [`live/notes-desktop.md`](live/notes-desktop.md) | 分册·桌面端（`#209`）：托盘 · 全局快捷键双判据 · 文件关联 HKCU · 开机自启 · 偏好落盘 · 自检阶梯 | 动 Electron 外壳时 |
 | [`live/notes-doctor.md`](live/notes-doctor.md) | **源医生使用说明**（无 LLM）：判/验/报三条链路 · 源管理 `?doctor=1` · 工坊内联诊断/试跑/探针/诊断卡 · 三个剧本 · 开关与边界 | **用医生或改医生前**（`#550`~`#553`） |
-| [`live/backlog.md`](live/backlog.md) | ★ **挂账任务清单 = 编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起 + 工作流约定（不建分支、完成即归档、回归主线） | **决定「做哪一项」或要指定编号时** —— 报编号即可 |
+| [`live/backlog.md`](live/backlog.md) | ★ **挂账任务清单 = 编号唯一源** + **§1 当前主线状态表**（主线定义在 [`ref/roadmap-2026-10-18.md`](ref/roadmap-2026-10-18.md)）：任务 `#141` 起 / 待拍板 `D1` 起 | **决定「做哪一项」或要指定编号时** —— 报编号即可 |
 | [`live/project-status.md`](live/project-status.md) | 当前目标、阻塞与风险、**已完成**、里程碑（**待办清单已移出到 `backlog.md`**） | 想知道「现在到哪一步了」时 |
 | [`live/dev-plan.md`](live/dev-plan.md) | 当前开发计划：范围 / 不在范围 / 任务拆解 / 验收标准 | 规划新功能时 |
-| [`live/porting-roadmap.md`](live/porting-roadmap.md) | 移植阶段路线、兼容性策略、**回滚方案** | 讨论「移植到哪一步了 / 出问题怎么退」时 |
+| [`live/porting-roadmap.md`](live/porting-roadmap.md) | **历史**移植阶段路线（Phase 1~8，已交付）、兼容性策略、**回滚方案** —— ★ 当前主线不在这里，见 [`ref/roadmap-2026-10-18.md`](ref/roadmap-2026-10-18.md) | 讨论「历史上移植到哪一步 / 出问题怎么退」时 |
 | [`live/legado-capability-matrix.md`](live/legado-capability-matrix.md) | Legado 能力对照摘要 + 当前缺口 | 判断「某个能力实现了没」时 |
 | [`live/engine-integration-spec.md`](live/engine-integration-spec.md) | 新引擎接入契约（`RuleEngine` 最小面 / 统一数据模型 / 筛选发现语义 / 接入 checklist） | 新增引擎或改共享层时 |
 | [`live/engine-integration-impl.md`](live/engine-integration-impl.md) | 引擎适配落地（WebView 分层渲染 / 脚本内 URL 构造 / 空结果 hint / 源登录 / Rhino 兼容 / 用户源持久化） | 同上 |
@@ -51,7 +51,11 @@
 
 | 文档 | 内容 |
 |---|---|
+| [`ref/roadmap-2026-10-18.md`](ref/roadmap-2026-10-18.md) | ★★ **当前主线唯一路线图**（10-18 拍板）：A 流畅 P0 / B 省心 P1 / D 源医生 P2 / C 定制层 P3 / P4 远期；含判据与「明确不做」。**先看它，别拿 Phase 1~8 当主线** |
+| [`ref/direction-eval-2026-10-18.md`](ref/direction-eval-2026-10-18.md) | 上文的论证与取证：stall 实证归因（272 次/4 天）· 重写与否 · AI/定制化路线 |
+| [`ref/doctor-editor-assist-2026-10-20.md`](ref/doctor-editor-assist-2026-10-20.md) | 源医生 v2 设计（无 LLM）+ 现状能力盘点；**用法看 [`live/notes-doctor.md`](live/notes-doctor.md)** |
 | [`ref/legado-capability-matrix-full-20260928.md`](ref/legado-capability-matrix-full-20260928.md) | 能力矩阵**全表**：27+11+12+13+2+1 字段逐条、74 个 Java API、34 个 `AnalyzeRule` 方法 |
+
 | [`ref/phase0-baseline-20260928.md`](ref/phase0-baseline-20260928.md) | Phase 0 实测基线 + 滚动修复记录（过程数据，查证据用） |
 | [`ref/probe-inventory-20260928.md`](ref/probe-inventory-20260928.md) | 探针**完整清单**（20+ 个前端 CDP 探针与取证脚本，常用项说明见 [`live/handover-manual.md`](live/handover-manual.md) §3） |
 > 上游源码**不入库**（2026-09-28 用户要求）：`docs/ref/legado-src/` 曾放过 6 个常用 `.kt` 摘录，
