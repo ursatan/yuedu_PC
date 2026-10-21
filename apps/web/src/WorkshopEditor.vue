@@ -1251,6 +1251,15 @@ defineExpose({ syncJsonToRaw });
             </div>
             <div v-for="(w, i) in loginUiResult.warnings" :key="`w${i}`" class="we-probe-hint">{{ w }}</div>
             <div v-for="(h, i) in loginUiResult.hints" :key="`lh${i}`" class="we-probe-hint">{{ h }}</div>
+            <!--
+              `#555` 真·排版预览：把 loginUi 原样塞进沙箱 iframe（`sandbox=""` 全禁脚本）。
+              用户要的就是「能不能正常加载、排版对不对」——结构列表看不出排版，这里才看得出。
+              ⚠️ 插值（双花括号 / @js:）**保持原样**，所以预览的是「模板长相」而不是登录页最终长相。
+            -->
+            <details v-if="loginUiResult.html" class="we-lu-preview">
+              <summary>👁 排版预览（沙箱渲染，脚本不执行；插值保持原样）</summary>
+              <iframe class="we-lu-frame" :srcdoc="loginUiResult.html" sandbox="" referrerpolicy="no-referrer"></iframe>
+            </details>
           </div>
           <!-- `#551`：试跑结论（值 / 命中数 / 耗时 / 候选） -->
           <div v-if="probeResults[f.path]" class="we-probe-out" :class="{ bad: !probeResults[f.path].ok }">
@@ -1358,11 +1367,17 @@ defineExpose({ syncJsonToRaw });
 .we-kw { width: 180px; padding: 1px 6px; font-size: 11px; height: 20px; }
 /* `#555` 请求头预设按钮行 */
 .we-hdr-presets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
-/* `#555` 列表元素片段（bookList / chapterList 的命中项） */
-.we-probe-sample {
+/* `#555` 列表元素片段（bookList / chapterList 的命中项） */.we-probe-sample {
   font-family: var(--mono, monospace); font-size: 11px; color: var(--text-1);
   background: var(--bg-3); border-radius: 4px; padding: 3px 6px; margin-top: 3px;
   white-space: pre-wrap; word-break: break-all; max-height: 90px; overflow: auto;
+}
+/* `#555` loginUi 排版预览（沙箱 iframe，脚本全禁） */
+.we-lu-preview { margin-top: 6px; }
+.we-lu-preview summary { font-size: 11px; color: var(--muted); cursor: pointer; }
+.we-lu-frame {
+  width: 100%; height: 300px; margin-top: 4px; border: 1px solid var(--border);
+  border-radius: 6px; background: #fff; /* 登录界面多是白底，用白底才看得出真实排版 */
 }
 /* `#551` 试跑物料区 */
 .we-probe-src { margin: 0 0 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-2); }

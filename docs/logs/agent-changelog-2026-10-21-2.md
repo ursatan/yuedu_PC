@@ -238,7 +238,7 @@ P0 ✅（`#499` 埋点 · `#500`/`#501`/`#503` L1 worker 化）· P1 ✅（`#505
 | 匹配元素 | `bookList` / `chapterList` / `exploreUrl` / `ruleArticles` | `probeField(mode='elements')` ⇒ 命中数 + 3 个元素片段 |
 | 按项试跑 | 行内字段（`name`/`author`/`intro`/`lastChapter`/`bookUrl`/`coverUrl`/`wordCount`、`chapterName`…） | `probeField(scopeRule=bookList/chapterList)` ⇒ 逐项值 |
 | 跑 JS | `loginCheckJs`、`*Js` 结尾 | 原样跑一次 |
-| 界面预览 | `loginUi` | `POST /api/doctor/login-ui`：按钮/action/输入框 + 三件套联动检查 |
+| 界面预览 | `loginUi` | `POST /api/doctor/login-ui`：按钮/action/输入框 + 三件套联动检查 + **沙箱 iframe 排版预览**（sandbox="" 禁脚本） |
 | **无按钮** | 源名称/分组/类型/注释/权重/并发率/请求头/JS 库/变量说明/排除正则… | 没有规则可匹配，给按钮只会误导 |
 
 `tmp/` 侧新增 `packages/core/src/diag/url-probe.ts`（纯函数，无网络）：`classifyRuleField` · `parseUrlOptions`
