@@ -112,8 +112,10 @@
 | 书籍列表 `bookList` / 目录列表 `chapterList` | **▶ 匹配** | 给**命中元素数 + 元素本身**（逐条，默认前 30 条 × 每条约 4000 字）→ 拆册 §3 |
 | 行内字段（`name`/`author`/`kind`/`intro`/`lastChapter`/`updateTime`/`bookUrl`/`coverUrl`/`wordCount`、`chapterName`/`chapterUrl`/`isVolume`…） | **▶ 试跑（按项）** | 先按 `bookList`/`chapterList` 取项，**在每一项内**求值 ⇒ 报「列表 N 项 + 每项解出什么」 |
 | 详情页字段（`ruleBookInfo.*`） | **▶ 试跑** | 对着整页求值（详情页本来就是单本书，无需按项） |
-| 纯 JS（`loginCheckJs`、`*Js` 结尾） | **▶ 跑 JS** | 真跑一次，看能不能执行、解出什么 |
-| 登录三件套（`loginUrl`/`loginUi`/`loginCheckJs`） | **🔌/▶/👁 各按形态** | 三者联动，单看一个看不出断线 → 拆册 §4 |
+| 纯 JS（`*Js` 结尾，如 `coverDecodeJs`） | **▶ 跑 JS** | 真跑一次，看能不能执行、解出什么 |
+| 登录界面 `loginUi` | **🧾 校验规则** | 规则校验（JSON v1/脚本/v2/HTML）+ **预期排版** + action 函数是否定义 → 拆册 §4 |
+| 登录地址 `loginUrl` / 登录校验 `loginCheckJs` | **无按钮**（`#557` 移除） | 与「登录」窗口重复，且**单跑必然误判**（缺登录态）；源码只用来查 action 定义在哪 |
+| 书籍 URL 正则 `bookUrlPattern` | **🧾 正则结果** | 对一个样本 URL 试正则（**引擎当前不消费该字段**）→ 拆册 §5 |
 | 源名称/分组/类型/注释/权重/并发率/请求头/JS 库/变量说明/排除规则… | **无按钮** | 没有规则可匹配，给了按钮只会误导 |
 
 **请求头**：`header` 下方有 **PC Chrome / Android Chrome / iOS Safari / Referer 占位** 四个按钮，

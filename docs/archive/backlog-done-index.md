@@ -1176,6 +1176,12 @@ query 歧义）。
 | 编号 | 一句话 | 状态 |
 |-|-|-|
 | `#542` | **P2-c 规则 lint 表**：把 `#521` 的「按源计数」升级为「按缺陷判定」——`packages/core/src/diag/rule-lint.ts`（11 条：解构箭头缺括号 / 不可见字符 / `@js:` 后缀 / 列表带属性 / `{{}}` 缺闭合 / POST body 非 String / JS 语法错 / 严格模式必填 / L1 强留 / searchUrl 无占位），`pnpm check:lint`（`--write` 报告 · `--fix-plan` 补丁清单 · `--json`）。语料 733 源 → **151 条**；补丁 **35 条**（L001 26 + L002 9，逐条回查原字段：28 精确 + 7 需全局 ⇒ 35/35 可安全应用，**未自动改源**，等用户人审）。**三个误报教训**（写进注释+反例锁）：`@js:` 后接 `##regex` 合法 · 单个 `##` 合法（首版报 1212 条假阳性，整条撤销）· 纯 JS 的 `{{` 是大括号。锁 9/9 | ✅ 10-20 |
+## BP. 2026-10-21（`#557` 工坊试跑 v4：URL 真求值 · loginUi 规则校验 · bookUrlPattern 正则结果）
+
+| 编号 | 内容 | 状态 |
+|---|---|---|
+| `#557` | **用户第三轮四条**：① `searchUrl` **真求值** —— 新增 `core/diag/url-probe.ts` 的 `evalUrlTemplate(raw,ctx)`，与引擎同序：`<js>`/`@js:` 段（`applyUrlRuleJs`）→ `{{表达式}}`（注入 `env.jsEval`，bindings `key/page/baseUrl/result/source`）→ `,{options}` 尾巴（`splitUrlOptions`，宽松 JSON）→ body 再插值 → 选项 `js` 改写 URL → `<1,2,3>` 页码 → `resolveUrl` 绝对化。用户报的四种写法全通：`,{charset/method/body}`、`<js>result = getServerHost()+…</js>`、`{{key}}&p={{page}}`、`page/{{page}}?s={{key}}`；发现页 `{{page == 1 ? "" : page + ".html"}}` 也能算。**算不出来的原样保留 + 报错**（不猜、不换空串）。② 搜索试跑：第 1 页正文作物料，**第 2 页只验返回**（`material:false`、`html:''`），逐页回 `requestUrl/method/body/charset`。③ `explore-probe` 回 `computed[]`（每个可点分类 page=1/page=2 的运算结果），首个分类用 page=1 取页当物料。④ `loginUi` 从「渲染预览」改为**规则校验** `core/diag/login-ui-check.ts`（新）：`classifyLoginUi` 四形态（JSON v1=语料 28/37 的主流、脚本=服务端代跑后校验、v2 标记、旧 HTML）；`rows` 逐行给 `type/action/widthPercent/chars`；`layout` 按 `style.layout_flexBasisPercent×100` 累加成行（= 「按规则预期显示」）；`actions[].defined` 用 `definedNames` 静态扫 `loginUrl/loginCheckJs/jsLib`（查不到就报「点了会 `xxx is not defined`」）；语法纠正复用 `autoCorrectExploreRule`，**纠正后仍解析不了就不给 `fixed`**（纠正器不处理全角花括号 `｛｝`）。⑤ **移除** `loginUrl`「🔌 连通/跑 JS」与 `loginCheckJs`「▶ 跑 JS」及 `probeKindOf`/`probeLabel`/`runField` 的相关分支；源码改为只当 action 定义来源。⑥ `bookUrlPattern` 加「🧾 正则结果」（浏览器 `RegExp` 编译 + 样本 URL 命中 + 分组；面板写明**本仓引擎不消费该字段**，只有 legacy 迁移与编辑器字段表，见能力矩阵 ❌）。★ 回答「能执行 action 的 JS 吗」= **预览不执行**：action 常是 `java.post`/`java.startBrowserAwait` 或依赖登录 Cookie，代跑会给假结论；真执行走「登录」窗口。锁 `url-557` **17/17** · 三套探针测试 52 · core 853/854（`url-prep` 单跑 14/14，全量那次是被沙箱拒读 undici 常量）· server `tsc` 0 · web `vue-tsc` 0 · `vite build` ✓ | ✅ 10-21 |
+
 ## BO. 2026-10-21（`#556` 工坊试跑 v3：动态取页 · 物料按 tab · 发现试跑 · 列表容器给元素）
 
 | 编号 | 内容 | 状态 |
