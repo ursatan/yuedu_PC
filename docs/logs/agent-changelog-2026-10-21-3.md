@@ -215,3 +215,51 @@ server `tsc` 0 · web `vue-tsc` 0 · `vite build` ✓ 32s · 桌面 bundle 18.6M
 | `format` 含 `<script>` 的 HTML | `<script>` 出现 **1 次**（修好复制 bug 后），区块原样 |
 | `patrol/config` GET | `{hours:168, options:[24,72,168,720], everyMs:604800000, pinned:false}` |
 | `patrol/config` POST 5 | **400** `BAD_HOURS`（只认四档） |
+
+## 15 `#559` 源实测三修（七猫官方 / 速读谷）
+
+### 15.1 症状（用户实测）
+
+- 七猫官方（v3.9.61）：`分类 kind` 的 `@js:[…].map(function(k){return java.getString(k)})` **每项都空**；
+  `最新章节 lastChapter = original_alias_title` 也空。
+- 七猫官方：「发现试跑成功，但物料页获取失败：404 page not found；换其他发现地址也失败」。
+- 速读谷自制：目录 tab 的 `chapterName/chapterUrl` 试跑**多匹配了**（一个值里拼了书名/作者/章节名）；
+  并问「目录匹配项是否加了 999 限制」（有 2000+/3000+ 章的书写）。
+
+### 15.2 真因（四条，互不相关）
+
+| # | 真因 | 证据 |
+|---|---|---|
+| ① | 探针求值器**只接了 `ruleBridge`，没接 `evalRule`** ⇒ `java.getString(rule)`（不传第二参）恒走 `hooks.evalRule ? … : ''` 的 else | `$.score` 直接当规则 = `8.4`；`@js:java.getString('$.score')` = `''` |
+| ② | `original_alias_title` **这个键不存在**（真实键 `original_title`）；而探针按 CSS 措辞报「选择器在项内 0 命中…标签名差一个字符」 | 项内键清单里只有 `original_title` |
+| ③ | 七猫发现分类 `/hall-of-fame?...` 返回的正文就是 `404 page not found`，被当成页面 ⇒ 后续全 0 命中 | 直连 `api/v1|v4|v5` 全 404，`/search/v1/words` 无签名 200 |
+| ④ | `itemTargetOf()` **没有 `ruleToc` 分支**，落到 `searchList \|\| exploreList` ⇒ 章节字段在 `.item` 推荐卡片上求值 | 用 `.item` 当作用域解出 `'光阴之外\n作者：耳根\n番外二…'`；用 `#list ul li` 解出 `第1章 活着` |
+
+### 15.3 改法
+
+- `core/diag/probe.ts`：`makeProbeEnv` 的 `createHybridJsEvaluator` 补 `evalRule`（照引擎 `evalRuleFull`：
+  对 `bindings.$` 的当前值建临时 `AnalyzeRule`，复用同一 `env`，脚本里再写 `java.*` 不断桥）。
+- `core/diag/probe.ts`：`explainItemRule` 加 `jsonKeys` —— 第一项是纯对象时按**键**说事，
+  缺键报 `JSON_KEY_MISS` + 编辑距离最近的键；数组少 `[*]` 单独提示；CSS 措辞不再用于 JSON 项。
+- `apps/server/src/index.ts` + `core/diag/material-chain.ts`：`status >= 400` ⇒ 不当物料
+  （发现试跑报 `FETCH_HTTP_ERROR`，物料链在 `fetchPage` 里报「HTTP 404：地址/路由不对」）。
+- `apps/web/src/WorkshopEditor.vue`：`itemTargetOf` 加 `ruleToc` 分支（`ruleToc.chapterList`）；
+  `scopeForPath` → `hasItemScope()`（只回答布尔，避免把「路径字符串」当规则传出去）。
+
+### 15.4 踩坑
+
+- **源会变**：复验时七猫官方已从 v3.9.61 变成 v3.1（id 从 `https___api-bc.wtzw.com_____API` 变成 `7698`，
+  规则全不同）。所以回归锁用**保存下来的那份 JSON + 用户报的规则原文**做内容级断言，不依赖源版本。
+- **`semantics` 分叉**：`java.getString` 有两条路（有第二参 → 规则桥；没第二参 → `evalRule`+`contextValue`），
+  只接一条就是「探针与引擎两套口径」。这类 bug 只有拿「同一个 `$.score` 两种写法对比」才测得出来。
+
+### 15.5 数字
+
+`probe-559` **5/5** · 真实端点复验（内容级 + 当前源）：
+
+| 用例 | 修前 | 修后 |
+|---|---|---|
+| 七猫 `kind`（`java.getString` 版） | 每项 `''` | `8.4,科幻,未来世界,・科幻・完结・365万字` |
+| 七猫 `lastChapter = original_alias_title` | 「选择器 0 命中…标签名差一个字符」 | `JSON_KEY_MISS` + 「最接近的是 `original_title`」 |
+| 七猫发现取页 | 把 `404 page not found` 当页面 | `FETCH_HTTP_ERROR`，`page` 为空 |
+| 速读谷目录 `chapterName`（作用域 `.item` → `#list ul li`） | `'光阴之外\n作者：耳根\n番外二…'` | `第1章 活着`（999 项逐项一个章节名） |

@@ -1176,6 +1176,12 @@ query 歧义）。
 | 编号 | 一句话 | 状态 |
 |-|-|-|
 | `#542` | **P2-c 规则 lint 表**：把 `#521` 的「按源计数」升级为「按缺陷判定」——`packages/core/src/diag/rule-lint.ts`（11 条：解构箭头缺括号 / 不可见字符 / `@js:` 后缀 / 列表带属性 / `{{}}` 缺闭合 / POST body 非 String / JS 语法错 / 严格模式必填 / L1 强留 / searchUrl 无占位），`pnpm check:lint`（`--write` 报告 · `--fix-plan` 补丁清单 · `--json`）。语料 733 源 → **151 条**；补丁 **35 条**（L001 26 + L002 9，逐条回查原字段：28 精确 + 7 需全局 ⇒ 35/35 可安全应用，**未自动改源**，等用户人审）。**三个误报教训**（写进注释+反例锁）：`@js:` 后接 `##regex` 合法 · 单个 `##` 合法（首版报 1212 条假阳性，整条撤销）· 纯 JS 的 `{{` 是大括号。锁 9/9 | ✅ 10-20 |
+## BR. 2026-10-21（`#559` 源实测三修：`evalRule` 接线 · JSON 键诊断 · 4xx 不作物料 · 目录作用域）
+
+| 编号 | 内容 | 状态 |
+|---|---|---|
+| `#559` | **用户实测反馈（七猫官方 v3.9.61 / 速读谷自制）**：① **`java.getString(rule)` 在项内恒空** —— `makeProbeEnv` 的求值器**只接了 `ruleBridge`，没接 `evalRule`**，于是 `java.getString('$.score')` 走 `hooks.evalRule ? … : ''` 的 else 分支；同一个 `$.score` 直接当规则写却能解出 `8.4`。七猫 `kind`（`@js:[…].map(function(k){return java.getString(k)})`）因此每项都空。修法是照引擎 `evalRuleFull` 的语义补上：对**当前上下文值**（`bindings.$`）建临时 `AnalyzeRule` 求值，复用同一个 `env`。★ 这是「探针与引擎两套接线」的又一个实例（`#158`/`#553` 同族）。② **JSON 项 0 命中说「选择器」是误导** —— `explainItemRule` 新增 `jsonKeys`：第一项是普通对象（无 `nodeType`/`outerHTML`）时按**键**说事；缺键给 `JSON_KEY_MISS` + **编辑距离最接近的真实键**（`original_alias_title` → `original_title`），并列出已有键；数组少 `[*]` 另给提示。③ **4xx 错误页冒充物料** —— 七猫发现分类 `/hall-of-fame?gender=1&page=1` 正文就是 `404 page not found`，此前被当成「取到的页面」⇒ 书籍列表在错误文本上试跑全 0 命中。现在 `status>=400` ⇒ `FETCH_HTTP_ERROR`（说明是**路由**层面，不是签名/Cookie/渲染），**不把响应体当物料**；物料链 `resolveMaterial.fetchPage` 同样处理。实测 `/hall-of-fame` 在 `api/v1\|v4\|v5` 下均 404，而 `/search/v1/words` 无签名即 200 ⇒ 该源发现路由整体失效（源侧问题，只判不改）。④ **目录字段作用域串项** —— `itemTargetOf()` 没有 `ruleToc` 分支，落到 `searchList \|\| exploreList`，于是速读谷 `chapterName`（`@css:a@text`）在 `.item` 推荐卡片上求值，解出 `'光阴之外\n作者：耳根\n番外二 花开故…'`。改用 `ruleToc.chapterList` 后每项正好一个章节名（999 项）。顺带把 `scopeForPath`（返回**路径字符串**，容易被当规则传出去）收成 `hasItemScope()` 布尔。★ 回答用户「是否有 999 上限」：**没有** —— 该页 `#list` 内恰好 999 个 `<li>`（整页 1024 个），是这一页的章数，其余在 `#pages`→`p-2.html#dir`（`nextTocUrl`）；探针的 `ELEMENT_SAMPLE_N=30`/`scopeLimit=3` 只限制回显条数。锁 `probe-559` **5/5** | ✅ 10-21 |
+
 ## BQ. 2026-10-21（`#558` 工坊试跑 v5：物料取页链 · 物料格式化 · 0 命中分态诊断 · 巡检间隔）
 
 | 编号 | 内容 | 状态 |
