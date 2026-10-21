@@ -1,0 +1,58 @@
+/**
+ * `#561`/`#562` **自取数规则与挑战页判据** —— 零依赖叶子模块。
+ *
+ * 为什么是叶子：`isSelfFetchingRule` 原在 `diag/explore-probe.ts`（它拖着一整条 probe 链：
+ * AnalyzeRule / jsdom / worker），而 **Web 前端**（规则工坊）也要用同一份判据
+ * —— 前端只能 import 窄子路径（主出口连着 `node:*`，进浏览器 bundle 会炸 build，
+ * 见 `HighlightRuleEditDialog.vue` 对 `@yuedu/core/highlight-rule-matcher` 的同款处理）。
+ * 判据写两处必然漂移（`#158`/`#313` 的老教训）⇒ 拆叶子，两端共用。
+ */
+
+/**
+ * `#559` 判定「自取数列表规则」：JS 形态 + 出现网络调用。
+ *
+ * 判据故意宽松：`java.ajax` / `java.get` / `java.post` / `java.connect` 之外还认
+ * `fetch(`/`XMLHttpRequest`（极少数源这么写）。**只用于文案与「要不要继续跑」**，
+ * 不用于决定语义 —— 真跑永远走引擎同一份 `AnalyzeRule`。
+ */
+export function isSelfFetchingRule(rule: string): boolean {
+  const r = String(rule ?? '');
+  if (!/^\s*(<js>|@js:)/i.test(r)) return false;
+  return /java\.(?:ajax|get|post|connect)\s*\(|\bfetch\s*\(|XMLHttpRequest/.test(r);
+}
+
+/**
+ * `#561` **自取数规则的试跑占位内容**。
+ *
+ * 自取数 JS 不读页面内容（它自己发请求），但探针不接受空内容（空 = 「没给物料」）。
+ * 三处消费方（字段试跑 / 发现试跑 / 物料链）必须用**同一份**占位，否则日志里
+ * 分不清「用户粘的一页」和「自取数占位」。
+ */
+export const SELF_FETCH_PLACEHOLDER = '<!-- self-fetch: 本规则自行请求接口，页面内容不参与求值 -->';
+
+/** 挑战页特征（按可辨识度排序；命中即算，不追求全） */
+const CHALLENGE_SIGNATURES: { via: string; re: RegExp }[] = [
+  { via: '__sc_clearance（网站安全校验）', re: /__sc_clearance/i },
+  { via: '「正在检查您的浏览器」', re: /正在检查您的浏览器|checking your browser/i },
+  { via: 'Cloudflare（Just a moment）', re: /just a moment|cf-browser-verification|cf_chl_|turnstile/i },
+  { via: 'DDoS-Guard / captcha 拦截页', re: /ddos-guard|ddos guard|_ddg_|captcha-delivery|challenge-platform/i },
+  { via: '验证码 / 人机校验页', re: /verify you are human|verify that you are human|人机验证|安全验证/i },
+];
+
+/**
+ * `#562` **挑战页 / 安全校验页判定**。
+ *
+ * 场景：138阅读网、黄金屋这类站点，静态取页拿回来的不是正文而是「浏览器校验页」——
+ * 页面特征是**体积很小、含挑战脚本、没有正文选择器**。此前探针把它当普通页面：
+ * 规则在它上面匹配必然 0 命中，用户看到的是「规则全错」的假象，实际是「页面没拿到」。
+ *
+ * ★ 判据只看**内容特征**，不看状态码 —— 挑战页可能回 200、403、503。
+ */
+export function isChallengePage(html: string): { challenge: boolean; via?: string } {
+  const h = String(html ?? '');
+  if (!h) return { challenge: false };
+  for (const { via, re } of CHALLENGE_SIGNATURES) {
+    if (re.test(h)) return { challenge: true, via };
+  }
+  return { challenge: false };
+}

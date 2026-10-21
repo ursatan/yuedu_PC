@@ -25,6 +25,8 @@ import { makeProbeEnv } from './probe';
 import { evalUrlTemplate } from './url-probe';
 import { probeExplore } from './explore-probe';
 import { detectMaterialKind } from './material-format';
+// `#561`/`#562` 自取数占位与挑战页判定（与字段试跑/发现试跑同一份判据）
+import { isSelfFetchingRule, isChallengePage, SELF_FETCH_PLACEHOLDER } from './self-fetch';
 
 export type MaterialTarget = 'detail' | 'toc' | 'content';
 
@@ -159,8 +161,16 @@ export async function resolveMaterial(req: MaterialRequest): Promise<MaterialRes
      * 七猫那种接口站，路由不对时正文就是 `404 page not found`，拿它当详情页会让后面全空。
      */
     if ((got.status ?? 0) >= 400) {
-      errors.push(`${why}取页 HTTP ${got.status}（${url}）：地址/路由不对，错误页不能当物料`);
-      chain.push({ step: 'fetch', detail: `${why} HTTP ${got.status}`, url, status: got.status });
+      // `#561` 不同状态码的**含义不同**，别一律说成「地址不对」（401/403 是鉴权，404 才是路由）
+      const st = got.status ?? 0;
+      const why2 =
+        st === 401 || st === 403
+          ? '站点要鉴权/签名（试跑用的是本机直连，没有 app 的会话令牌），不是地址写错'
+          : st >= 500
+            ? '站点侧错误（5xx），不是地址写错'
+            : '地址/路由不对';
+      errors.push(`${why}取页 HTTP ${st}（${url}）：${why2}，错误页不能当物料`);
+      chain.push({ step: 'fetch', detail: `${why} HTTP ${st}（${why2}）`, url, status: st });
       return null;
     }
     const finalUrl = got.baseUrl ?? url;
@@ -220,7 +230,15 @@ export async function resolveMaterial(req: MaterialRequest): Promise<MaterialRes
     return ev.url;
   };
 
-  /** 在「列表页」上取首个书籍地址（发现侧与搜索侧的列表规则不同口径，见下） */
+  /**
+   * 在「列表页」上取首个书籍地址（发现侧与搜索侧的列表规则不同口径，见下）。
+   *
+   * `#561` `page.content` 允许是**自取数占位**（页面 4xx / 网络错拿不到正文时）：
+   * 自取数 JS 不读页面内容（自己发请求），`baseUrl` 仍要给真 —— 七猫的 JS 从
+   * `baseUrl` 里解析 `gender=` / `hall-of-fame` 等路由参数。
+   * `#562` 页面内容是**挑战页**时规则照跑（规则里自带过盾逻辑的源，如黄金屋种
+   * `__sc_clearance` 后重抓，能自愈）；0 命中的报错文案按「挑战页」说事，不再误导成规则错。
+   */
   const firstBookUrl = async (page: { url: string; content: string }, from: 'explore' | 'search'): Promise<string> => {
     const exploreList = ruleOf(src, 'ruleExplore.bookList');
     const searchList = ruleOf(src, 'ruleSearch.bookList');
@@ -235,11 +253,23 @@ export async function resolveMaterial(req: MaterialRequest): Promise<MaterialRes
       errors.push(`${from === 'explore' ? '发现' : '搜索'}侧没有列表规则（bookList），取不到书籍地址`);
       return '';
     }
-    const ar = new AnalyzeRule(env).setContent(page.content, page.url);
+    // `#561` 页面没拿到正文（4xx/网络错）但列表规则自己会发请求 ⇒ 占位继续跑；否则就别白跑
+    const selfFetch = !page.content && isSelfFetchingRule(listRule);
+    if (!page.content && !selfFetch) {
+      errors.push(`${from === 'explore' ? '发现' : '搜索'}页没有正文，且列表规则不是自取数 JS —— 取不到书籍地址`);
+      return '';
+    }
+    const ar = new AnalyzeRule(env).setContent(selfFetch ? SELF_FETCH_PLACEHOLDER : page.content, page.url);
     const got = (await ar.getElements(listRule)) as unknown;
     const items = (Array.isArray(got) ? got : got == null ? [] : [got]) as unknown[];
     if (!items.length) {
-      errors.push(`列表规则 ${listRule} 在${from === 'explore' ? '发现' : '搜索'}页 0 命中`);
+      const chal = isChallengePage(page.content);
+      errors.push(
+        chal.challenge
+          ? `列表规则 ${listRule} 在页面上 0 命中 —— 拿到的是**挑战/校验页**（${chal.via}），不是正文。` +
+            `可勾选「动态取页」让浏览器过盾后重取，或用「登录」窗口过一次盾再试。`
+          : `列表规则 ${listRule} 在${from === 'explore' ? '发现' : '搜索'}页 0 命中`,
+      );
       return '';
     }
     if (!bookUrlRule) {
@@ -257,7 +287,9 @@ export async function resolveMaterial(req: MaterialRequest): Promise<MaterialRes
     const abs = /^https?:\/\//i.test(v) ? v : resolveUrl(baseUrl, v);
     chain.push({
       step: 'bookUrl',
-      detail: `第 1 项（共 ${items.length} 项）的书籍地址`,
+      detail: selfFetch
+        ? `页面没拿到正文，列表规则为**自取数 JS** 已直接执行 —— 第 1 项（共 ${items.length} 项）的书籍地址`
+        : `第 1 项（共 ${items.length} 项）的书籍地址`,
       rule: bookUrlRule,
       value: abs,
       url: abs,
@@ -270,7 +302,21 @@ export async function resolveMaterial(req: MaterialRequest): Promise<MaterialRes
     if (!entryUrl) entryUrl = await entryFromExploreOrSearch();
     if (!entryUrl) return done('', '');
     const entry = await fetchPage(entryUrl, '详情页');
-    if (!entry) return done('', '');
+    if (!entry) {
+      /**
+       * `#561` **页面拿不到 ≠ 链就断了**：列表规则是自取数 JS 时（七猫这类 API 源，
+       * 分类页 404 是正常形态），直接执行列表规则拿第 1 项的书籍地址，照样能取到详情物料 ——
+       * 否则详情/目录/正文三个 tab 全部连锁拿不到物料。
+       */
+      if (!req.url) {
+        const bu = await firstBookUrl({ url: entryUrl, content: '' }, String(src['exploreUrl'] ?? '').trim() ? 'explore' : 'search');
+        if (bu) {
+          const dp = await fetchPage(bu, '详情页（自取数列表第 1 项）');
+          if (dp) return done(dp.url, dp.content, 200);
+        }
+      }
+      return done('', '');
+    }
     const isListPage = !req.url; // 只有「从列表页自动取」时才需要在页面上再抽 bookUrl
     if (isListPage) {
       const bu = await firstBookUrl(entry, String(src['exploreUrl'] ?? '').trim() ? 'explore' : 'search');

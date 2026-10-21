@@ -328,8 +328,9 @@ function makeJsoupConnection(rawUrl: unknown): Record<string, unknown> {
 /** org 命名空间桥（Legado：org.jsoup.Jsoup.parse(html).select(css)） */
 function makeOrgStub(dom: JsoupDom): Record<string, unknown> {
   /** `Jsoup.parse` 与 `Jsoup.parseBodyFragment` 共用：都产出可链式 `Document`（jsoup 语义相近） */
-  const parseDoc = (html: unknown): Record<string, unknown> => {
-    const nid = dom.parse(String(html ?? ''));
+  const parseDoc = (html: unknown, baseUri?: unknown): Record<string, unknown> => {
+    // `#563` 第二参是**文档基址**（abs:href 靠它绝对化），必须收下传给 JsoupDom
+    const nid = dom.parse(String(html ?? ''), typeof baseUri === 'string' && baseUri.trim() ? baseUri.trim() : undefined);
     const doc: Record<string, unknown> = {
       select: (sel: unknown) => makeElementList(dom, dom.select(nid, String(sel))),
       // ★ Document extends Element ⇒ doc 上也有 selectFirst / getAllElements / child（次元小镇 / 找书啦）
@@ -3144,6 +3145,8 @@ export async function hostRpc(
     const a = (args ?? {}) as {
       op?: string;
       html?: string;
+      /** `#563` Jsoup.parse 的文档基址（abs:href 的绝对化用） */
+      baseUri?: string;
       sel?: string;
       idx?: number;
       nid?: number;
@@ -3157,7 +3160,8 @@ export async function hostRpc(
     try {
       if (!dom) return [];
       const op = String(a.op ?? '');
-      if (op === 'parse') return dom.parse(String(a.html ?? ''));
+      // `#563` baseUri 一并传给 JsoupDom（abs:href 的绝对化基址）
+      if (op === 'parse') return dom.parse(String(a.html ?? ''), typeof a.baseUri === 'string' && a.baseUri.trim() ? a.baseUri.trim() : undefined);
       /**
        * `#522` worker 侧 `org.jsoup.parser.Parser.unescapeEntities` 回宿主解码
        * （worker 模板里没有 commons-text 实体表，且不该再写第二份 ⇒ 走这条 RPC）。

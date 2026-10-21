@@ -107,6 +107,8 @@ interface ProbeOut {
   scopeRule?: string;
   /** `#555`：elements 模式的元素片段（bookList / chapterList） */
   samples?: string[];
+  /** `#561`：本次是「自取数 JS 直接执行」（服务端用占位内容放行的，页面物料不参与） */
+  selfFetch?: boolean;
 }
 /**
  * `#556` **试跑物料按 tab 隔离**（用户 2026-10-21：「对于 JSON 源码 tab、基本 tab 都无需提供；
@@ -380,11 +382,17 @@ async function runProbe(
     probeMsg.value = opts?.scopeNote ? `该字段与其回落字段都为空 —— ${opts.scopeNote}` : '该字段不是文本规则（或为空），无法试跑';
     return;
   }
-  if (!probeContent.value.trim()) {
-    probeMsg.value = '先给试跑物料（粘贴内容 / 从 URL 取页 / 动态取页）';
-    probeOpen.value = true;
-    return;
-  }
+  /**
+   * `#561` **物料为空不再前端挡死**：服务端是「自取数规则不需要物料」的唯一裁判
+   * （判据唯一实现 = core `self-fetch.ts` 的 `isSelfFetchingRule`，前端不抄一份）。
+   * 规则/作用域是自取数 JS（七猫这类 API 源的 bookList：自己 `java.ajax` 请求接口，
+   * 分类页 404 是正常形态）⇒ 服务端用占位内容直接执行规则；否则回 `NO_CONTENT`，
+   * 这里照旧提示并弹出物料面板。过去在这里挡死 ⇒ 用户看到「点击没有响应」，
+   * 且 bookList 不出结果 ⇒ 后续所有行内字段、详情/目录/正文物料**全部连锁没法试跑**。
+   * baseUrl 用发现试跑算出的首个分类地址（自取数 JS 常从 baseUrl 解析路由参数，如七猫的 `gender=`）。
+   */
+  const noMaterial = !probeContent.value.trim();
+  const baseForProbe = probeUrl.value.trim() || (noMaterial ? (exploreResult.value?.computed?.[0]?.page1 ?? '') : '');
   probing.value = { ...probing.value, [path]: true };
   probeMsg.value = '';
   probeNotes.value = { ...probeNotes.value, [path]: opts?.scopeNote ?? '' };
@@ -396,7 +404,7 @@ async function runProbe(
       ...(opts?.mode ? { mode: opts.mode } : {}),
       ...(opts?.scopeRule ? { scopeRule: opts.scopeRule } : {}),
       ...(isDraft.value ? {} : { sourceId: props.source.id }),
-      ...(probeUrl.value.trim() ? { baseUrl: probeUrl.value.trim() } : {}),
+      ...(baseForProbe ? { baseUrl: baseForProbe } : {}),
     };
     const r = await fetch('/api/doctor/probe', {
       method: 'POST',
@@ -408,6 +416,18 @@ async function runProbe(
       return;
     }
     const j = (await r.json()) as ProbeOut;
+    // `#561` 服务端判「真没物料」⇒ 与旧行为一致（提示 + 弹物料面板）
+    if (j.code === 'NO_CONTENT') {
+      probeMsg.value = '先给试跑物料（粘贴内容 / 从 URL 取页 / 动态取页）';
+      probeOpen.value = true;
+      return;
+    }
+    if (j.selfFetch) {
+      probeNotes.value = {
+        ...probeNotes.value,
+        [path]: '本规则是**自取数 JS**（规则里自己 `java.ajax` 请求接口）：不需要页面物料，以上是直接执行规则的结果。',
+      };
+    }
     // 0 命中 ⇒ 接 C：把能命中的候选跑出来（服务端只在 0 命中时给）
     if (!j.ok && j.hitCount === 0) {
       try {

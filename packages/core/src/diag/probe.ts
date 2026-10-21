@@ -32,6 +32,8 @@ import { makeSourceStub } from '../source-stub';
 import { cloneableFieldsOf, createHybridJsEvaluator } from '../selector/js';
 import { makeRuleBridge } from '../selector/rule-bridge';
 import { diagnoseFailure } from './diagnose';
+// `#562` 挑战页判定（叶子判据，与发现试跑/物料链同一份）
+import { isChallengePage } from './self-fetch';
 import type { AnalyzeEnv, JsEvaluator } from '../selector/types';
 import type { JsSandboxPool } from '../contract/engine';
 
@@ -510,6 +512,8 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
   }
 
   const { env } = makeProbeEnv(req);
+  /** `#562` 物料本身是挑战/校验页吗？—— 0 命中的报错必须按这个说事，否则用户会去改本没错的规则 */
+  const chal = isChallengePage(typeof req.content === 'string' ? req.content : '');
   try {
     const ar = new AnalyzeRule(env).setContent(req.content, req.baseUrl);
     /**
@@ -530,7 +534,9 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
           itemCount: 0,
           scopeRule,
           code: 'SELECTOR_MISS',
-          error: `作用域规则 0 命中（${scopeRule}）—— 先修列表规则，行内字段才有意义`,
+          error: chal.challenge
+            ? `作用域规则 0 命中 —— 试跑物料是**挑战/校验页**（${chal.via}），不是正文：先过盾再取页（动态取页/登录窗口），规则多半没错`
+            : `作用域规则 0 命中（${scopeRule}）—— 先修列表规则，行内字段才有意义`,
           ms: nowMs() - t0,
         };
       }
@@ -637,7 +643,12 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
         ...(items.length > lim
           ? { hints: [`命中 ${items.length} 项，只回了前 ${lim} 个元素（逐条核对时够用；要更多请缩小列表规则）`] }
           : {}),
-        ...(items.length ? {} : { code: 'SELECTOR_MISS', error: '0 命中：该选择器在给定内容里没有匹配到元素' }),
+        ...(items.length ? {} : {
+          code: 'SELECTOR_MISS',
+          error: chal.challenge
+            ? `0 命中：试跑物料是**挑战/校验页**（${chal.via}），不是正文 —— 先过盾再取页（动态取页/登录窗口），规则多半没错`
+            : '0 命中：该选择器在给定内容里没有匹配到元素',
+        }),
         ms: nowMs() - t0,
       };
     }
@@ -701,7 +712,12 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
       ...(empty
         ? {
             code: hitCount === 0 ? 'SELECTOR_MISS' : 'EMPTY_CONTENT',
-            error: hitCount === 0 ? '0 命中：选择器没匹配到元素，解出空串' : '解出空串（规则跑通了，但没取到文本）',
+            error:
+              hitCount === 0
+                ? chal.challenge
+                  ? `0 命中：试跑物料是**挑战/校验页**（${chal.via}），不是正文 —— 先过盾再取页，规则多半没错`
+                  : '0 命中：选择器没匹配到元素，解出空串'
+                : '解出空串（规则跑通了，但没取到文本）',
           }
         : {}),
       ms: nowMs() - t0,

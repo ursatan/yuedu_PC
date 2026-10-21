@@ -176,6 +176,9 @@ import {
   probeField,
   // `#559` 自取数列表判定（`<js>` + java.ajax）：决定「页面 404」是正常形态还是真故障
   isSelfFetchingRule,
+  // `#561`/`#562` 自取数占位内容 + 挑战页判定（与字段试跑/物料链同一份判据）
+  SELF_FETCH_PLACEHOLDER,
+  isChallengePage,
   probeSelector,
   // `#555` 试跑前置判定：搜索关键词口径（URL 求值已改为 `#557` 的 `evalUrlTemplate`）
   defaultSearchKeyword,
@@ -3813,6 +3816,23 @@ app.post<{
     baseUrl = got.baseUrl ?? b.url.trim();
     fetched = { status: got.status };
   }
+  /**
+   * `#561` **自取数规则不需要页面物料** —— 服务端是这条判据的唯一裁判。
+   *
+   * 七猫官方这类 API 源：`bookList` 是 `<js>` + `java.ajax`（自己请求接口），分类页本身 404。
+   * 前端没有物料时过去直接被「先给试跑物料」挡死 ⇒ 用户看到「点击没有响应」，
+   * 且**后续所有行内字段**（name/author…作用域 = bookList）全部连锁没法试跑。
+   * 现在：没有物料且（规则或作用域）是自取数 JS ⇒ 服务端放行，用统一占位内容真跑
+   * （那条 JS 不读页面内容，占位只为了让探针放行）；否则维持原判（NO_CONTENT）。
+   */
+  let selfFetch = false;
+  if (!content) {
+    const scopeRule = typeof b.scopeRule === 'string' ? b.scopeRule : '';
+    if (isSelfFetchingRule(rule) || (scopeRule.trim() && isSelfFetchingRule(scopeRule))) {
+      content = SELF_FETCH_PLACEHOLDER;
+      selfFetch = true;
+    }
+  }
   const raw = b.sourceId ? (hub.sources.get(b.sourceId)?.raw as Record<string, unknown> | undefined) : undefined;
   const r = await probeField({
     rule,
@@ -3828,7 +3848,11 @@ app.post<{
     ...(b.field ? { field: b.field } : {}),
   });
   // ⚠️ 不要再套一层 `ok:true` —— `r.ok` 就是试跑结论（「规则跑通了吗」），覆盖它等于撒谎
-  return { ...r, ...(fetched.status !== undefined ? { fetchedStatus: fetched.status } : {}) };
+  return {
+    ...r,
+    ...(fetched.status !== undefined ? { fetchedStatus: fetched.status } : {}),
+    ...(selfFetch ? { selfFetch: true } : {}),
+  };
 });
 
 /**
@@ -4207,6 +4231,17 @@ app.post<{
     // 取页带源上下文（header / cookie / 字符集），与「取页」按钮同一条通路
     fetch: async (url: string) => {
       const got = await fetchProbePage(url, b.sourceId, b.cs);
+      /**
+       * `#562` **取到挑战页 ⇒ 自动拉一次浏览器渲染**：详情/目录/正文的物料同样可能撞盾
+       * （138阅读网这类），过去只能拿到「0 命中」这种误导结论。渲染过盾成功就用渲染后的正文；
+       * 失败如实回挑战页（物料链会按挑战页措辞报错，不甩锅给规则）。
+       */
+      if (got.content && isChallengePage(got.content).challenge) {
+        const html = await webRenderer(url, { ...(b.sourceId ? { sourceId: b.sourceId } : {}) }).catch(() => '');
+        if (html && !isChallengePage(html).challenge) {
+          return { content: html, status: 200, baseUrl: got.baseUrl ?? url };
+        }
+      }
       return { content: got.content, status: got.status, error: got.error, baseUrl: got.baseUrl };
     },
   });
@@ -4491,6 +4526,39 @@ app.post<{
         const got = await fetchProbePage(firstComputed.page1, b.sourceId, b.cs);
         if (got.error) {
           problems.push({ code: 'FETCH_FAILED', message: `「${firstComputed.title}」取页失败：${got.error}（可试「动态取页」）`, fixable: false });
+        } else if (got.content && isChallengePage(got.content).challenge && !selfFetching) {
+          /**
+           * `#562` **挑战页 ≠ 规则错**，且**与状态码无关**（138阅读网回 403、不少站点回 200）。
+           * 用户问「遇到校验页，也拉起 chromium？」—— 对：这里自动走一次浏览器渲染层
+           * （L4 桌面桥 → L3 常驻会话 → L2 无头 → L1 静态），拿回来不再是挑战页就用它当物料。
+           * 列表规则自取数的源（黄金屋：规则里自己种 cookie 重抓）不走这条 —— 交给下面那条自取数分支。
+           */
+          const via = isChallengePage(got.content).via ?? '站点安全校验';
+          const t1 = Date.now();
+          const html = await webRenderer(firstComputed.page1, { ...(b.sourceId ? { sourceId: b.sourceId } : {}) }).catch(() => '');
+          if (html && !isChallengePage(html).challenge) {
+            page = {
+              url: firstComputed.page1,
+              status: 200,
+              bytes: Buffer.byteLength(html, 'utf8'),
+              title: titleOfHtml(html),
+              html: html.slice(0, 3_000_000),
+              rendered: true,
+              ms: Date.now() - t1,
+            };
+            pageNote =
+              `静态取页（HTTP ${got.status ?? '?'}）被挑战页拦截（${via}），已**自动用浏览器渲染**过盾拿页（${page.ms}ms）` +
+              ' —— 这份页面是过盾后的正文。';
+          } else {
+            problems.push({
+              code: 'CHALLENGE_PAGE',
+              message:
+                `「${firstComputed.title}」取到的是**挑战/校验页**（${via}，HTTP ${got.status ?? '?'}）：` +
+                '静态请求过不了盾，浏览器渲染层也没能过（这台机器没有可用 Chromium，或该盾需要真人交互）。' +
+                '可勾选「动态取页」重试；仍不行就用「登录」窗口开一次这个站点（过了盾 cookie 会存下来），再回来试跑。',
+              fixable: false,
+            });
+          }
         } else if (got.content && (got.status ?? 0) >= 400) {
           /**
            * `#559` **HTTP 4xx/5xx 的响应体不能当物料**（七猫的发现页正文就是 `404 page not found`，
@@ -4508,16 +4576,27 @@ app.post<{
               `基础页 HTTP ${got.status}，但本源的列表规则是**自取数 JS**（\`java.ajax\` 直连接口）：` +
               '页面本来就不需要能打开，下面是直接执行列表规则的结果。';
           } else {
+            const chal = isChallengePage(got.content);
             problems.push({
               code: 'FETCH_HTTP_ERROR',
               message:
                 `「${firstComputed.title}」取页 HTTP ${got.status}（地址 ${firstComputed.page1}）：` +
-                '这份地址打不开（路由/参数层面，不是签名或渲染）。' +
+                (chal.challenge
+                  ? `拿到的是**挑战/校验页**（${chal.via}）—— 站点要求过盾，静态请求给不出正文。`
+                  : '这份地址打不开（路由/参数层面，不是签名或渲染）。') +
                 '先换一个分类看是否只有它坏；若换几个都这样，再怀疑源里这组分类地址失效。' +
                 '也可以手动取/粘一页当物料。',
               fixable: false,
             });
           }
+        } else if (got.content && isChallengePage(got.content).challenge) {
+          // 上一分支已处理「挑战页 + 非自取数」（自动拉浏览器）；这里只剩**自取数**这一路：
+          // 规则里自带过盾逻辑（黄金屋种 `__sc_clearance` 后重抓）⇒ 直接执行列表规则。
+          const via = isChallengePage(got.content).via ?? '站点安全校验';
+          pageErrorBody = got.content;
+          pageNote =
+            `基础页是**挑战/校验页**（${via}，HTTP ${got.status ?? '?'}），但本源的列表规则是**自取数 JS**：` +
+            '规则里自带过盾逻辑（种 cookie 后重抓），下面是直接执行列表规则的结果。';
         } else if (got.content) {
           page = {
             url: got.baseUrl ?? firstComputed.page1,

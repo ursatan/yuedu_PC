@@ -17,6 +17,8 @@ export * from './diag/probe'; // #551 单字段试跑 + 选择器探针（复用
 export * from './diag/url-probe'; // #555 试跑前置判定：URL 模板 / 登录界面静态解析（纯函数，无网络）
 export * from './diag/patrol'; // #552 离线巡检的汇总与差分（判据复用 #542 lint + 引擎 validate）
 export * from './diag/explore-probe'; // #556 发现规则探针：形态判定 / 真跑分类表 / 语法自动纠正
+// `#561`/`#562` 自取数占位 + 挑战页判定（isSelfFetchingRule 随 explore-probe 的 star 出）
+export { isChallengePage, SELF_FETCH_PLACEHOLDER } from './diag/self-fetch';
 export * from './diag/login-ui-check'; // #557 loginUi 规则校验（JSON v1/v2/脚本/HTML + 预期排版 + action 定义）
 export * from './diag/material-chain'; // #558 试跑物料取页链（详情←发现/搜索，目录←详情，正文←目录）
 export * from './diag/material-format'; // #558 物料格式化（json 重排缩进 / html 断行且跳过 script/pre）

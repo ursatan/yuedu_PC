@@ -1193,8 +1193,9 @@ function __yueduJsoup() {
     /* #529 Jsoup.connect(url)：HTTP 客户端构建器（传输复用本文件的同步 httpRpc，与 java.ajax 同一条出口） */
     connect: makeWorkerJsoupConnection,
   };
-  function parseDoc(html) {
-    var nid = rpc('dom', { op: 'parse', html: String(html == null ? '' : html) });
+  function parseDoc(html, baseUri) {
+    /* #563 baseUri（Jsoup.parse 第二参）必须回传宿主：abs:href 的绝对化基址 */
+    var nid = rpc('dom', { op: 'parse', html: String(html == null ? '' : html), baseUri: typeof baseUri === 'string' && baseUri.trim() ? baseUri.trim() : undefined });
     var doc = {
       select: function (sel) { return mkList(rpc('dom', { op: 'select', nid: nid, sel: String(sel) }) || []); },
       selectFirst: function (sel) {

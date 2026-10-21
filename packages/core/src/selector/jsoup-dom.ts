@@ -23,6 +23,8 @@
  */
 import { parseHtml } from '../dom';
 import { selectJsoup } from './jsoup-select';
+// `#563` abs:href 的绝对化用仓库唯一实现（铁律：同一判据不写两处）
+import { resolveUrl } from '../net/url-resolve';
 
 /** 一个 jsoup 元素的可序列化快照 + 身份（worker 侧只拿得到这个） */
 export interface JsoupDesc {
@@ -67,10 +69,18 @@ export class JsoupDom {
     return this.nodes.get(Number(id));
   }
 
-  /** `org.jsoup.Jsoup.parse(html)` ⇒ 返回根 nid */
-  parse(html: string): number {
+  /**
+   * `org.jsoup.Jsoup.parse(html[, baseUri])` ⇒ 返回根 nid。
+   *
+   * `#563` **baseUri 必须收下**：真 jsoup 的第二参是**文档基址**，`attr('abs:href')` 靠它
+   * 把相对地址解成绝对地址。旧实现把它扔掉 ⇒ 所有 `abs:` 取值恒空串 —— 黄金屋的
+   * bookList JS 里 `if(!u) continue` 于是每项都跳过，「手机 App 正常、PC 0 卡片」
+   * （App 用真 jsoup，PC 用本仿真）。
+   */
+  parse(html: string, baseUri?: string): number {
     const h = String(html ?? '');
-    const id = this.keep(parseHtml(h).root);
+    const base = String(baseUri ?? '').trim();
+    const id = this.keep(parseHtml(h, base || undefined).root);
     this.orig.set(id, h);
     return id;
   }
@@ -151,7 +161,24 @@ export class JsoupDom {
   attr(id: number, name: string): string {
     const n = this.node(id);
     if (!n) return '';
-    const v = (n as unknown as { getAttribute?: (k: string) => string | null }).getAttribute?.(String(name ?? ''));
+    const raw = String(name ?? '');
+    /**
+     * `#563` jsoup 的 **`abs:` 属性协议**（`Element.absUrl`，`attr('abs:href')` 即它）：
+     * 把属性值按**文档基址**解成绝对地址 —— 基址来自 `Jsoup.parse(html, baseUri)` 的第二参
+     * （jsdom 侧由 `parseHtml(h, base)` 写进 `document.baseURI`，`<base href>` 标签也由 jsdom 一并处理，
+     * 与真 jsoup 的 `Document.baseUri` 语义一致）。属性为空 / 基址缺失 / 解析失败 ⇒ 如实返回 `''`
+     * （真 jsoup 的 `absUrl` 同样返回空串）。
+     */
+    if (/^abs:/i.test(raw)) {
+      const v = ((n as unknown as { getAttribute?: (k: string) => string | null }).getAttribute?.(raw.slice(4)) ?? '').trim();
+      if (!v) return '';
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) return v; // 已是绝对地址：原样（resolveUrl 同判据）
+      const doc = (n as unknown as { ownerDocument?: { baseURI?: string } }).ownerDocument;
+      const base = String(doc?.baseURI ?? '');
+      if (!base || base === 'about:blank') return '';
+      return resolveUrl(base, v);
+    }
+    const v = (n as unknown as { getAttribute?: (k: string) => string | null }).getAttribute?.(raw);
     return v ?? '';
   }
 

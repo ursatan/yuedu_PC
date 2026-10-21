@@ -19,6 +19,10 @@
 
 import { makeProbeEnv } from './probe';
 import type { JsSandboxPool } from '../contract/engine';
+// `#561` 判据外移到叶子模块（Web 前端也要用同一份；此处 re-export 保持既有导入面）
+import { isSelfFetchingRule as _isSelfFetchingRule } from './self-fetch';
+export { isSelfFetchingRule } from './self-fetch';
+void _isSelfFetchingRule;
 
 /** `exploreUrl` 的三种形态 + 空 */
 export type ExploreRuleKind =
@@ -98,17 +102,9 @@ export interface ExploreProbeResult {
 }
 
 /**
- * `#559` 判定「自取数列表规则」：JS 形态 + 出现网络调用。
- *
- * 判据故意宽松：`java.ajax` / `java.get` / `java.post` / `java.connect` / `java.base64Decode`
- * 之外还认 `fetch(`/`XMLHttpRequest`（极少数源这么写）。**只用于文案与「要不要继续跑」**，
- * 不用于决定语义 —— 真跑永远走引擎同一份 `AnalyzeRule`。
+ * `#559` 判定「自取数列表规则」的实现**已外移**到 `diag/self-fetch.ts`（叶子模块，
+ * Web 前端共用同一份判据 —— `#561`）；上面 re-export 保持既有导入面。
  */
-export function isSelfFetchingRule(rule: string): boolean {
-  const r = String(rule ?? '');
-  if (!/^\s*(<js>|@js:)/i.test(r)) return false;
-  return /java\.(?:ajax|get|post|connect)\s*\(|\bfetch\s*\(|XMLHttpRequest/.test(r);
-}
 
 /* ------------------------------------------------------------------ */
 /* 语法扫描与自动纠正                                                   */
