@@ -16,6 +16,8 @@ import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
 import { EngineHub } from '@yuedu/facade';
 import { createDoctorPatrol } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
+// `#560` 书源目录解析（默认值不再指向测试夹具；带来源与告警）
+import { resolveBookDir } from './source-dirs';
 // `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
 import { patrolHours, setPatrolHours, PATROL_HOUR_OPTIONS, PATROL_DEFAULT_HOURS } from './doctor-patrol';
 import { LegadoEngine } from '@yuedu/engine-legado';
@@ -232,7 +234,12 @@ function findRepoRoot(start: string): string {
   return process.cwd();
 }
 const REPO_ROOT = findRepoRoot(__dirname);
-const BOOK_DIR = process.env.YUEDU_BOOK_DIR ?? path.join(REPO_ROOT, 'tests/fixtures/sources/book');
+/**
+ * `#560` 书源目录：**默认值不再悄悄指向测试夹具**。
+ * 事故与判据见 `source-dirs.ts` 头注（用户报「id 变成数字、导入的源没了」）。
+ */
+const BOOK_DIR_INFO = resolveBookDir({ repoRoot: REPO_ROOT, ...(process.env.YUEDU_BOOK_DIR ? { envBookDir: process.env.YUEDU_BOOK_DIR } : {}) });
+const BOOK_DIR = BOOK_DIR_INFO.dir;
 const CMS_DIR = process.env.YUEDU_CMS_DIR ?? path.join(REPO_ROOT, 'apps/server/sources/cms');
 /** 运行期数据目录（cookies / 用户源覆盖层 / kv）：可用 YUEDU_DATA_DIR 覆盖 */
 const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
@@ -639,6 +646,20 @@ const ov = overlay.apply();
 
 // `#483`：源都注册完了才恢复 Cookie（顺序错了会静默全丢，见上面 restoreSourceCookies 的说明）
 restoreSourceCookies();
+
+/**
+ * `#560` **起服务第一件事：把「读的是哪个源目录」喊出来**。
+ *
+ * 事故现场是「源 id 突然全变数字、导入的 v3.9.61 不见了」—— 根因是直接 `node server-bundle.mjs`
+ * 起服务时 `BOOK_DIR` 落到了 `tests/fixtures/sources/book`（夹具，499/502 是数字文件名），
+ * 而 .bat 里那行 `YUEDU_BOOK_DIR` 遮盖了默认值，于是「走 .bat 正常、手动起就错」且**零提示**。
+ * 现在无论走哪条路，启动日志第一行就写明目录、来源与条数；落夹具时额外打一条醒目告警。
+ */
+console.log(
+  `[yuedu] 书源目录：${BOOK_DIR}（${BOOK_DIR_INFO.count} 个 .json · 来源 ` +
+    `${BOOK_DIR_INFO.origin === 'env' ? 'YUEDU_BOOK_DIR' : BOOK_DIR_INFO.origin === 'data' ? 'data/sources 最新批次' : '**测试夹具**'}）`,
+);
+if (BOOK_DIR_INFO.warning) console.warn(`[yuedu] ⚠️ ${BOOK_DIR_INFO.warning}`);
 
 console.log(
   `[yuedu] 已加载源：${loadedBook.length} 书源 + ${loadedCms.length} CMS 源；` +
@@ -2118,6 +2139,24 @@ app.get('/api/diag', async (req) => {
   const mb = (n: number) => Math.round(n / 1048576);
   return {
     guard: netGuardConfig(),
+    /**
+     * `#560` **这个进程到底在读哪些目录** —— 之前「源 id 变数字 / 导入源消失」的排查全靠猜，
+     * 因为接口里看不出实例用的是夹具还是源库。给前端一个能显示的判据。
+     */
+    paths: {
+      bookDir: BOOK_DIR,
+      bookDirOrigin: BOOK_DIR_INFO.origin,
+      bookDirCount: BOOK_DIR_INFO.count,
+      ...(BOOK_DIR_INFO.batches?.length ? { batches: BOOK_DIR_INFO.batches } : {}),
+      dataDir: DATA_DIR,
+      cmsDir: CMS_DIR,
+      importedFile: IMPORTED_FILE,
+      // 注意：SourceStore#size 是**方法**（`size(): number`），不是 Map 的 size 属性。
+      // 写成 `hub.sources.size` 会序列化出一个函数（JSON 里被丢掉）⇒ 前端拿到 undefined，
+      // 「服务到底读进多少源」这个判据直接失效 —— #560 刚需，别退化。
+      sourceCount: hub.sources.size(),
+      ...(BOOK_DIR_INFO.warning ? { warning: BOOK_DIR_INFO.warning } : {}),
+    },
     // 进程内存（2026-09-23 加）：定位「跑全量基线到一半 OOM」这类问题。
     // heapUsedMB 贴近 heapLimitMB = 堆触顶前兆；externalMB 是 Buffer / jsdom 之类堆外持有；
     // rssMB 含 worker 线程之外的一切。用法：跑批期间每 30s 采一次，看它随源数是否线性增长。

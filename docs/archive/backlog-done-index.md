@@ -1176,6 +1176,12 @@ query 歧义）。
 | 编号 | 一句话 | 状态 |
 |-|-|-|
 | `#542` | **P2-c 规则 lint 表**：把 `#521` 的「按源计数」升级为「按缺陷判定」——`packages/core/src/diag/rule-lint.ts`（11 条：解构箭头缺括号 / 不可见字符 / `@js:` 后缀 / 列表带属性 / `{{}}` 缺闭合 / POST body 非 String / JS 语法错 / 严格模式必填 / L1 强留 / searchUrl 无占位），`pnpm check:lint`（`--write` 报告 · `--fix-plan` 补丁清单 · `--json`）。语料 733 源 → **151 条**；补丁 **35 条**（L001 26 + L002 9，逐条回查原字段：28 精确 + 7 需全局 ⇒ 35/35 可安全应用，**未自动改源**，等用户人审）。**三个误报教训**（写进注释+反例锁）：`@js:` 后接 `##regex` 合法 · 单个 `##` 合法（首版报 1212 条假阳性，整条撤销）· 纯 JS 的 `{{` 是大括号。锁 9/9 | ✅ 10-20 |
+## BS. 2026-10-22（`#560` 书源目录解析：默认值不再悄悄指向测试夹具）
+
+| 编号 | 内容 | 状态 |
+|---|---|---|
+| `#560` | **用户报「源 ID 从 URL 变成数字编号、导入的七猫 v3.9.61 突然没了」，并追问「我只在浏览器用 Web 端导入，为何说在桌面 App 数据目录」「Web 端到底加载哪的数据」「为何 start-server.bat 启动也加载不通位置的源」「这种问题已第 2/3 次出现」**。★ **这次是 agent 自己造成的**：整天裸 `node apps/desktop/server-bundle.mjs` 起服务（用户浏览器访问的 `:3000` 就是这个进程），而 `start-server.bat` 里有一行硬编码 `set YUEDU_BOOK_DIR=…\data\sources\book-482` 盖住了默认值 ⇒ 两条启动路径读**两份不同的源库**。默认值 `tests/fixtures/sources/book`（502 文件里 499 个数字文件名 ⇒ id 就是数字）；用户的源在 `data/sources/book-482`（URL 派生 id，v3.9.61 在内），夹具里恰好也有一个内置 `七猫[官方]v3.1`（`7698.json`）⇒ 看着像「被换成旧版」。与 `#559` §15.6 **同病根**：我查的实例 ≠ 用户在用的实例。**修法**：① 新 `apps/server/src/source-dirs.ts` 的 `resolveBookDir()` —— 判据唯一一处：`YUEDU_BOOK_DIR` 显式给（env）⇒ 扫 `data/sources/book-*` 取**批号最大且有源**那批（data）⇒ 退 `data/sources/book` ⇒ 都没有才用夹具且**必须带 warning**（fixtures）；批号只在选目录时用一次，**不硬编码 482**。② `index.ts`：`BOOK_DIR` 走 `resolveBookDir`，启动日志打印目录与来源，`/api/diag` 新增 `paths`（`bookDir/bookDirOrigin/bookDirCount/batches/dataDir/cmsDir/importedFile/sourceCount/warning`）——「这个进程读的是哪」从靠猜变成可显示判据。③ `start-server.bat` **删掉硬编码 set 行**（注释说明这就是两路加载不同源库的原因）。④ `SourceManagerView.vue` 源管理页横幅：夹具 ⇒ 红字告警（含目录/文件数/实际读进源数/批次/修法），其他 warning 也展示。★ 踩坑：`sourceCount: hub.sources.size` —— `SourceStore#size` 是**方法**不是 Map 属性，JSON 序列化把函数直接丢掉 ⇒ 前端拿到 `undefined`，判据静默失效（TS 不报错，只有看接口回体才发现）；改 `size()` 并注释钉死。**顺手修**：`webdav-sync.test.ts` 既有抖动（连跑 3 次过/败/败）—— `emptyShelfBook()` 的 `durChapterTime` 默认 `Date.now()`，两本书差 1ms 就让 `lastRead` 倒序排序反转 `uploaded` 断言；该用例显式给同一 `durChapterTime`（平局+稳定排序=确定性），修后 5/5。**数字**：裸起（无环境变量）解析到 `data/sources/book-482`（484 json）⇒ 479 书源+1 CMS · 巡检 715 源 · `bookDirOrigin:"data"` · 0 数字 id · v3.9.61 在位；`source-dirs-560` 5/5 · server 全量 155/156（唯一失败 = 挂账中的 `#554` login-window 真 Chromium 抖动，单跑 1/1，与本次无关联）· server tsc 0 · web vue-tsc 0 | ✅ 10-22 |
+
 ## BR. 2026-10-21（`#559` 源实测三修：`evalRule` 接线 · JSON 键诊断 · 4xx 不作物料 · 目录作用域）
 
 | 编号 | 内容 | 状态 |

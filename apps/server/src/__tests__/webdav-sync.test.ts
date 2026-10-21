@@ -146,9 +146,12 @@ test('#208 配置：del 清空；文件坏掉 ⇒ 当作未配置（不抛不崩
 /* ── 进度同步 ────────────────────────────────────────────────────── */
 
 test('#208 同步：远端为空 ⇒ 全部上传（首次同步把本地进度铺上去）', async () => {
+  // ★ `durChapterTime` 必须显式给成同一个值：`emptyShelfBook()` 默认取 `Date.now()`，
+  // 两本书创建差 1ms 就会让 `listBooks` 的默认排序（lastRead = durChapterTime 倒序）反转，
+  // 下面的 `uploaded` 断言变成「时有时无」的抖动（连跑 3 次：过/败/败）。平局 + 稳定排序 = 确定性。
   const store = await memStore([
-    book({ bookUrl: 'a', name: '甲', author: '乙', durChapterIndex: 3, durChapterPos: 5 }),
-    book({ bookUrl: 'b', name: '丙', author: '丁', durChapterIndex: 1, durChapterPos: 0 }),
+    book({ bookUrl: 'a', name: '甲', author: '乙', durChapterIndex: 3, durChapterPos: 5, durChapterTime: T0 }),
+    book({ bookUrl: 'b', name: '丙', author: '丁', durChapterIndex: 1, durChapterPos: 0, durChapterTime: T0 }),
   ]);
   const cfgStore = new WebDavConfigStore(tmpFile('first'));
   cfgStore.put({ ...CFG });

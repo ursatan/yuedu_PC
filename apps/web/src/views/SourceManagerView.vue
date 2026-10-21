@@ -18,6 +18,8 @@ import SharePassphraseDialog from '../components/SharePassphraseDialog.vue';
 import PassphraseImportDialog from '../components/PassphraseImportDialog.vue';
 // `#280` 筛选框占位文案（名称/URL/注释/分组，四处同一句）
 import { SOURCE_QUERY_PLACEHOLDER } from '../utils/source-query';
+// `#560` 「这个服务实例读的是哪」的判据来源（`/api/diag` 的 `paths`）
+import { getDiag } from '../ops-api';
 /**
  * `#310` 门控判据**唯一实现**（源管理页 / 发现页 / 聚合搜索 / 换源搜索共用，见 `utils/source-gate.ts`）。
  * 本页用到四个：
@@ -241,6 +243,22 @@ const shareFor = ref<{ id: string; name: string } | null>(null);
 
 onMounted(() => void st.loadMeta());
 
+/**
+ * `#560` 服务实例的源目录：`origin === 'fixtures'` ⇒ 界面上的数字 id 是**测试源**，
+ * 用户的源库根本没被读进来。必须显眼提示，否则用户只会以为「我的源丢了」。
+ */
+const srcPaths = ref<{ bookDir: string; bookDirOrigin: string; bookDirCount: number; sourceCount?: number; batches?: string[]; warning?: string } | null>(null);
+onMounted(() => {
+  void getDiag()
+    .then((d) => {
+      const p = (d as { paths?: typeof srcPaths.value }).paths;
+      if (p) srcPaths.value = p;
+    })
+    .catch(() => {
+      srcPaths.value = null;
+    });
+});
+
 /** 导入完成 → 提示 + 刷新源列表（「导入源」与「口令导入」共用一套收尾） */
 async function onImported(r: { inserted: number; updated: number; skipped: number; failed: number }) {
   importOpen.value = false;
@@ -304,6 +322,26 @@ function startEdit(s: SourceInfo) {
 
 <template>
   <div>
+    <!-- `#560` 加载了测试夹具源（数字 id）——这是「源突然消失/id 变数字」的唯一成因，必须喊出来 -->
+    <div v-if="srcPaths?.bookDirOrigin === 'fixtures'" class="card src-paths-warn" data-src-fixtures style="margin-bottom: 14px">
+      <b>⚠️ 当前服务加载的是「测试夹具」源，不是你的源库</b>
+      <div style="margin-top: 4px; font-size: 12px; line-height: 1.6">
+        目录 <code>{{ srcPaths.bookDir }}</code>（{{ srcPaths.bookDirCount }} 个，文件名多为数字 ⇒ 列表里的 id 就是数字编号；
+        服务实际读进 <b>{{ srcPaths.sourceCount ?? '—' }}</b> 个源）。
+        你导入的源在 <code>data/sources/book-*</code>，没被读进来，所以看起来「消失了」。
+        <template v-if="srcPaths.batches?.length"><br />检测到的批次：<code>{{ srcPaths.batches.join(' / ') }}</code>。</template>
+        <br />修法：用根目录 <code>start-server.bat</code> 起服务（它会设 <code>YUEDU_BOOK_DIR</code>），
+        或给进程设 <code>YUEDU_BOOK_DIR</code> 指向 <code>data/sources/book-*</code> 后重启。
+      </div>
+    </div>
+    <!-- `#560` 其他来源告警（如 env 指了空目录）也要响 -->
+    <div v-else-if="srcPaths?.warning" class="card src-paths-warn" data-src-paths-warn style="margin-bottom: 14px">
+      <b>⚠️ 书源目录有异常</b>
+      <div style="margin-top: 4px; font-size: 12px; line-height: 1.6">
+        {{ srcPaths.warning }}<br />
+        当前目录 <code>{{ srcPaths.bookDir }}</code>（{{ srcPaths.bookDirCount }} 个 · 服务读进 <b>{{ srcPaths.sourceCount ?? '—' }}</b> 个源）。
+      </div>
+    </div>
     <!-- 工具栏 -->
     <div class="card" style="padding: 14px 16px; margin-bottom: 14px">
       <div class="toolbar">
@@ -675,6 +713,7 @@ function startEdit(s: SourceInfo) {
 .src-ops-mi:disabled { opacity: 0.45; cursor: default; }
 .src-group { font-size: 12px; color: var(--muted); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .src-msg { display: flex; align-items: center; gap: 10px; padding: 10px 14px; font-size: 12.5px; color: var(--green); }
+.src-paths-warn { padding: 10px 14px; font-size: 12.5px; color: var(--orange); border-left: 3px solid var(--orange); }
 .edit-area {
   width: 100%; font-family: var(--mono); font-size: 12px;
   background: var(--bg-0); color: var(--text);
