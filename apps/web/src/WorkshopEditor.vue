@@ -502,6 +502,22 @@ const LIST_PATHS = new Set([
 function itemTargetOf(path: string): { rule: string; scopeRule: string; note?: string } {
   const ruleOf = (p: string) => (typeof getPath(p) === 'string' ? String(getPath(p)) : '');
   const rule = ruleOf(path);
+  /**
+   * `#559` **目录字段必须在「章节列表」里求值**。
+   *
+   * 用户实测速读谷：`ruleToc.chapterName = @css:a@text` 在目录 tab 试跑，解出
+   * `'光阴之外\n作者：耳根\n番外二 花开故…'`（一个值里拼了书名/作者/章节名）—— 因为此前这个函数
+   * **没有 ruleToc 分支**，落到了最后一行 `searchList || exploreList`，于是拿**搜索的书籍列表**
+   * （`.item` 推荐卡片）当作用域。用 `ruleToc.chapterList` 后每项正好一个章节名。
+   */
+  if (path.startsWith('ruleToc.')) {
+    const list = ruleOf('ruleToc.chapterList');
+    return {
+      rule,
+      scopeRule: list,
+      ...(list ? {} : { note: '目录列表（chapterList）为空：章节字段没有可用的作用域，引擎侧同样取不到章节' }),
+    };
+  }
   const searchList = ruleOf('ruleSearch.bookList').trim();
   const exploreList = ruleOf('ruleExplore.bookList').trim();
   const leaf = path.slice(path.lastIndexOf('.') + 1);
@@ -518,23 +534,24 @@ function itemTargetOf(path: string): { rule: string; scopeRule: string; note?: s
   return { rule, scopeRule: searchList || exploreList };
 }
 
-/** 行内字段 → 它的作用域（列表容器）——RSS 是扁平路径，单独一条 */
-function scopeForPath(path: string): string | undefined {
+/**
+ * 行内字段 → 是否有「列表项作用域」——**只回答布尔**，具体用哪条规则由 `itemTargetOf` 给。
+ * （`#559` 起两个问题分开：这里曾返回 `'ruleToc.chapterList'` 这种**路径字符串**，
+ *  调用方一不小心就会把它当**规则**传给探针 ⇒ 0 命中。）
+ */
+function hasItemScope(path: string): boolean {
   // RSS 订阅源的列表规则是**扁平路径**（`ruleTitle` 等，没有点号）
-  if (/^rule(Title|Link|Image|PubDate|Description)$/.test(path)) return 'ruleArticles';
+  if (/^rule(Title|Link|Image|PubDate|Description)$/.test(path)) return true;
   const dot = path.lastIndexOf('.');
-  if (dot < 0) return undefined;
+  if (dot < 0) return false;
   const prefix = path.slice(0, dot);
   const leaf = path.slice(dot + 1);
   /**
    * ⚠️ **只有列表类前缀**才按项求值。`ruleBookInfo.*`（详情页）是**页级**规则 ——
    * 它对着详情页整页求值才对；给它套一个「列表项作用域」会把详情页拆散（`#555` 的教训）。
    */
-  if (!/^rule(Search|Explore|Toc|Articles)$/.test(prefix)) return undefined;
-  if (!/^(name|author|kind|intro|lastChapter|updateTime|bookUrl|coverUrl|wordCount|chapterName|chapterUrl|isVolume|isVip|isPay)$/.test(leaf)) return undefined;
-  if (prefix === 'ruleToc') return 'ruleToc.chapterList';
-  if (prefix === 'ruleArticles') return 'ruleArticles';
-  return itemTargetOf(path).scopeRule || `${prefix}.bookList`;
+  if (!/^rule(Search|Explore|Toc|Articles)$/.test(prefix)) return false;
+  return /^(name|author|kind|intro|lastChapter|updateTime|bookUrl|coverUrl|wordCount|chapterName|chapterUrl|isVolume|isVip|isPay)$/.test(leaf);
 }
 
 function probeKindOf(path: string): ProbeKind {
@@ -552,7 +569,7 @@ function probeKindOf(path: string): ProbeKind {
   // RSS 扁平行内规则（`ruleTitle` 等）在 `ruleArticles` 的每一项内求值
   if (/^rule(Title|Link|Image|PubDate|Description)$/.test(path)) return 'item';
   if (PLAIN_PATHS.has(path)) return 'none';
-  if (scopeForPath(path)) return 'item';
+  if (hasItemScope(path)) return 'item';
   if (/Js$/.test(path) || /^ruleToc\.preUpdateJs$/.test(path)) return 'js';
   return 'rule';
 }

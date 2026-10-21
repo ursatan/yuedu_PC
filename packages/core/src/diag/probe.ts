@@ -264,6 +264,28 @@ export function makeProbeEnv(req: {
     javaExtra,
     ...(req.lib ? { lib: req.lib } : {}),
     ...(req.pool ? { pool: req.pool } : {}),
+    /**
+     * `#559` **`java.getString(rule)`（不传第二参）必须能求值**。
+     *
+     * 用户实测七猫官方源：`kind` 规则是
+     * `@js:["$.score",…].map(function(k){return java.getString(k)})…` ——
+     * 以前探针这里**没接 `evalRule`**，于是 `java.getString(...)` 恒走
+     * `hooks.evalRule ? … : ''` 的 else 分支 ⇒ **每一项都返回空串**，而同一个 `$.score`
+     * 直接当规则写却能解出 `8.4`。这不是源的问题，是「探针少了引擎有的一半接线」。
+     *
+     * 语义对齐引擎 `evalRuleFull`（`engine.ts`）：对**当前上下文值**（`bindings.$`，
+     * 由 `makeJavaStub` 的 `contextValue` 从 `$` 取）建一个临时 `AnalyzeRule` 再求值。
+     * 复用同一个 `env` ⇒ 脚本里继续写 `java.*` 也不会断桥。
+     */
+    evalRule: (rule: string, value: unknown): string => {
+      const r = String(rule ?? '').trim();
+      if (!r || value == null || value === '') return '';
+      try {
+        return new AnalyzeRule(env).setContent(value, base).syncGetString(r);
+      } catch {
+        return '';
+      }
+    },
     // 规则桥：worker 里 java.getElements/getStringList/setContent 经 RPC 回到这里
     // —— 与引擎同一份实现（`#313`），避免「探针与真跑两套口径」
     ruleBridge: makeRuleBridge({ env: () => env, baseUrl: base ?? '', warn: () => {} }),
@@ -288,6 +310,25 @@ function samplesOf(els: unknown[], n: number = SAMPLE_N, max: number = SAMPLE_MA
   return els.slice(0, n).map((el) => sampleOf(el, max));
 }
 
+/** 编辑距离（只用于「键名拼错了吗」的近似建议，上限截断，不追求性能） */
+function editDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length || !b.length) return Math.max(a.length, b.length);
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(
+        (prev[j] ?? 0) + 1,
+        (cur[j - 1] ?? 0) + 1,
+        (prev[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+    prev = cur;
+  }
+  return prev[b.length] ?? Math.max(a.length, b.length);
+}
+
 /**
  * `#558` **0 命中时往下钻一层：到底是「选择器没选中元素」还是「选中了但取不到文本」**。
  *
@@ -310,6 +351,14 @@ export function explainItemRule(opts: {
   elCount: number;
   /** 取的是哪个指令（text / href / src …），写进提示里 */
   prop: string;
+  /**
+   * `#559` 第一项是 **JSON 对象**时给它的键名清单。
+   *
+   * 为什么必须传：七猫官方源的 `lastChapter = 'original_alias_title'`，而这个键根本不存在
+   * （真实键是 `original_title`）。老提示说「选择器在项内 0 命中（`original_alias_title`）…
+   * 标签名/类名差一个字符」，对 JSON 项是**完全的误导** —— 用户会去找 CSS 标签。
+   */
+  jsonKeys?: string[];
 }): { code: string; error: string; hints: string[] } | null {
   const raw = opts.rule.trim();
   const isCss = /^@css:/i.test(raw);
@@ -322,6 +371,36 @@ export function explainItemRule(opts: {
   const hints: string[] = [];
   let code = 'EMPTY_CONTENT';
   let reason = '';
+
+  /* ---------- ⓿ JSON 项：说的是「键」，不是「选择器」 ---------- */
+  if (opts.jsonKeys?.length) {
+    const keys = opts.jsonKeys;
+    /**
+     * 取规则里的「叶子键」：`original_alias_title` / `$.original_alias_title` /
+     * `$.data.title` 都归到最后一个标识符。含 `[` `(` `@` 的（JSONPath 过滤、函数、JS）不猜。
+     */
+    const leaf = (sel.match(/[A-Za-z_$][\w$]*\s*$/) ?? [])[0];
+    const isPathy = /[$[\](){}]/.test(sel.replace(/^\$\./, '').replace(/^[A-Za-z_$][\w$]*$/, ''));
+    const hit = leaf ? keys.find((k) => k === leaf) : undefined;
+    if (leaf && !isPathy && !hit) {
+      const near = keys
+        .map((k) => ({ k, d: editDistance(k.toLowerCase(), leaf.toLowerCase()) }))
+        .filter((x) => x.d <= Math.max(2, Math.floor(leaf.length / 3)))
+        .sort((a, b) => a.d - b.d)
+        .slice(0, 3)
+        .map((x) => x.k);
+      code = 'JSON_KEY_MISS';
+      reason = `JSON 项里没有键 \`${leaf}\``;
+      hints.push(
+        `这一项是 **JSON 对象**，规则取的是**键名**（不是 CSS 选择器、不是标签名）。` +
+          `项里没有 \`${leaf}\` 这个键。` +
+          (near.length
+            ? `最接近的是 ${near.map((k) => `\`${k}\``).join(' / ')} —— 是不是拼错了？`
+            : `已有的键：${keys.slice(0, 12).map((k) => `\`${k}\``).join('、')}${keys.length > 12 ? ` …共 ${keys.length} 个` : ''}。`),
+      );
+      return { code, error: `每项都解出空：${reason}（不是「规则语法错」，是「取不到」）`, hints };
+    }
+  }
 
   // ① 行内规则自带列表容器选择器（最常见的「看着对、永远空」）
   const scope = opts.scopeRule.replace(/^@css:/i, '').trim();
@@ -376,11 +455,20 @@ export function explainItemRule(opts: {
     if (!reason) reason = `元素命中 ${opts.elCount} 个，但 \`@${prop}\` 取不到值`;
     code = 'PROP_EMPTY';
   } else if (opts.elCount === 0 && !reason) {
-    reason = `选择器在项内 0 命中（\`${sel}\`）`;
-    hints.push(
-      `\`${sel}\` 在这个项里找不到任何节点。对照左边界面的「书籍列表」样本看项内真实结构 —— ` +
-        '标签名/类名差一个字符就是 0 命中，而 0 命中不会报错。',
-    );
+    // JSON 项的措辞要跟 CSS 项分开：说「选择器/节点」会让用户去翻标签
+    if (opts.jsonKeys?.length) {
+      reason = `JSON 路径 \`${sel}\` 在项里取不到值`;
+      hints.push(
+        `这一项是 **JSON 对象**，\`${sel}\` 这条路径没命中。键名大小写敏感，` +
+          `数组要写 \`[*]\`（如 \`$.list[*].name\`）。`,
+      );
+    } else {
+      reason = `选择器在项内 0 命中（\`${sel}\`）`;
+      hints.push(
+        `\`${sel}\` 在这个项里找不到任何节点。对照左边界面的「书籍列表」样本看项内真实结构 —— ` +
+          '标签名/类名差一个字符就是 0 命中，而 0 命中不会报错。',
+      );
+    }
   }
 
   if (!reason) return null;
@@ -471,8 +559,22 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
       let diag: { code: string; error: string; hints: string[] } | null = null;
       if (nonEmpty === 0) {
         let elCount = -1;
+        let jsonKeys: string[] | undefined;
         try {
           const firstItem = items[0];
+          /**
+           * `#559` 第一项是 **JSON 对象**吗？是就把键名带上 —— 提示要说「键」而不是「选择器」。
+           * 判据：普通对象且没有 DOM 特征（`nodeType`/`outerHTML`）。
+           */
+          if (
+            firstItem &&
+            typeof firstItem === 'object' &&
+            !Array.isArray(firstItem) &&
+            typeof (firstItem as { nodeType?: unknown }).nodeType !== 'number' &&
+            typeof (firstItem as { outerHTML?: unknown }).outerHTML !== 'string'
+          ) {
+            jsonKeys = Object.keys(firstItem as Record<string, unknown>);
+          }
           const subEls = new AnalyzeRule(env).setContent(firstItem);
           const body = /^@css:/i.test(rule) ? rule.slice(5).trim() : rule.trim();
           const at = body.lastIndexOf('@');
@@ -491,6 +593,7 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
           scopeRule,
           elCount,
           prop: at === -1 ? 'text' : body.slice(at + 1).trim(),
+          ...(jsonKeys ? { jsonKeys } : {}),
         });
       }
       return {

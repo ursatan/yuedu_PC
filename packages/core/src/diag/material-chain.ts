@@ -154,6 +154,15 @@ export async function resolveMaterial(req: MaterialRequest): Promise<MaterialRes
       chain.push({ step: 'fetch', detail: `${why}取页失败`, url, ...(got.error ? { value: got.error } : {}) });
       return null;
     }
+    /**
+     * `#559` **4xx/5xx 的响应体不能当物料**（错误页冒充页面 = 最坏的静默）。
+     * 七猫那种接口站，路由不对时正文就是 `404 page not found`，拿它当详情页会让后面全空。
+     */
+    if ((got.status ?? 0) >= 400) {
+      errors.push(`${why}取页 HTTP ${got.status}（${url}）：地址/路由不对，错误页不能当物料`);
+      chain.push({ step: 'fetch', detail: `${why} HTTP ${got.status}`, url, status: got.status });
+      return null;
+    }
     const finalUrl = got.baseUrl ?? url;
     chain.push({ step: 'fetch', detail: why, url: finalUrl, ...(got.status != null ? { status: got.status } : {}) });
     return { url: finalUrl, content: got.content };

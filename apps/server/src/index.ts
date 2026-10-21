@@ -4442,6 +4442,23 @@ app.post<{
         const got = await fetchProbePage(firstComputed.page1, b.sourceId, b.cs);
         if (got.error) {
           problems.push({ code: 'FETCH_FAILED', message: `「${firstComputed.title}」取页失败：${got.error}（可试「动态取页」）`, fixable: false });
+        } else if (got.content && (got.status ?? 0) >= 400) {
+          /**
+           * `#559` **HTTP 4xx/5xx 的响应体不能当物料**。
+           *
+           * 用户实测七猫官方源：发现分类 `/hall-of-fame?gender=1&page=1` 返回的正文是
+           * `404 page not found`，此前这段会把它当成「取到的页面」⇒ 下面的书籍列表试跑在
+           * 一行错误文本上跑 ⇒ 全 0 命中，人以为是规则写错。错误页冒充页面是**最坏的一种静默**。
+           */
+          problems.push({
+            code: 'FETCH_HTTP_ERROR',
+            message:
+              `「${firstComputed.title}」取页 HTTP ${got.status}（地址 ${firstComputed.page1}）：` +
+              '这是**路由/地址**层面的 404，不是签名、Cookie 或渲染的问题。' +
+              '换一个分类也 404 ⇒ 这组发现地址整体失效（源可能改了路由）；' +
+              '这时改用「搜索」试跑，或手动粘/取一页当物料。',
+            fixable: false,
+          });
         } else if (got.content) {
           page = {
             url: got.baseUrl ?? firstComputed.page1,
