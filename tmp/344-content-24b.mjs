@@ -1,0 +1,15 @@
+const BASE = 'http://127.0.0.1:3000';
+const SID = 'https___www.24ao.cc_';
+const cat = await (await fetch(`${BASE}/api/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sourceId: SID, action: 'category', page: 1 }) })).json();
+const it = cat.items?.[0];
+const r = await (await fetch(`${BASE}/api/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sourceId: SID, action: 'content', id: JSON.stringify(it.payload) }) })).json();
+const h = String(r.html||'');
+console.log('html len', h.length);
+console.log('含 <img src= 次数:', (h.match(/<img\s+src=/gi)||[]).length);
+console.log('含 atob:', h.includes('atob'));
+console.log('含 imgData:', h.includes('imgData'));
+console.log('含 script:', h.includes('<script'));
+const idx = h.indexOf('gallery-section');
+console.log('gallery 段:', JSON.stringify(h.slice(idx, idx+400)));
+const imgIdx = h.indexOf('<img');
+console.log('首个 img:', JSON.stringify(h.slice(Math.max(0,imgIdx-40), imgIdx+200)));

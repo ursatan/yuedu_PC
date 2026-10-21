@@ -87,8 +87,9 @@ npm-debug.log*
 # vite 构建临时文件（vite.config.ts 被改动时会生成 *.timestamp-*.mjs，别提交）
 *.timestamp-*.mjs
 
-# `#344`~`#347` 临时诊断目录与 dist 备份（一次性产物，不入库）
-.tmp-diag*/
+# ── 临时工作目录 / 文件：`.tmp-<编号>-<随机>/` 任务现场 · `.tmp-dbg7.mts` · `.tmp-data-backup/` ──
+# 通用规则（任意层级都命中；`.tmp-diag*/` 等具体写法已被它覆盖）—— 一次性产物，一律不入库
+.tmp-*
 apps/web/dist.bak-*/
 apps/desktop/server-bundle.mjs.bak-*
 apps/desktop/*.bak-*

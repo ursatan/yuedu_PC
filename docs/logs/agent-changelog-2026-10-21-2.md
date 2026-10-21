@@ -178,3 +178,38 @@ P0 ✅（`#499` 埋点 · `#500`/`#501`/`#503` L1 worker 化）· P1 ✅（`#505
 清理清单里「脚本保留」这条也应从「按扩展名说」改成「先 `git status -- tmp/` 看有没有 `D`」。
 
 **护栏**：`pnpm check:docs` 156 个 md 0 超标；`skills`/`docs/live`/`docs/ref` 引用的 tmp 脚本 **缺失 = 0**。
+
+---
+
+## 10. 用户拍板的两条防复发措施（`.gitignore` 通用化 + 收尾清理工具）
+
+### 10.1 `.gitignore`：`.tmp-diag*/` → 通用 `.tmp-*`
+
+- 改前只有 `.tmp-diag*/` 一条，实际有 `.tmp-332-*`、`.tmp-472`、`.tmp-r3`、`.tmp-dbg8.mts`、
+  `.tmp-data-backup/` 等一堆形态 ⇒ `git status` 长期被 14 行 `?? .tmp-*/` 污染（91 行 → 79 行，`.tmp-*` 匹配归 0）。
+- 用一条 `.tmp-*`（无前导 `/`，任意层级生效，文件与目录都盖）替换；`git check-ignore` 验证
+  `packages/core/.tmp-dbg8.mts`、`.tmp-data-backup` 均命中第 92 行。
+- 顺带清掉历史脏数据：`packages/core/.tmp-332-*/probe.mts` **7 个文件曾被误提交**（382 B 的一次性探针副本），
+  `git rm --cached` 取消跟踪、磁盘保留 ⇒ 现在才真正「忽略得住」。
+
+### 10.2 `pnpm clean:probes`：当轮 probe 现场收尾
+
+- 新增 `scripts/clean-tmp-probes.mjs`（≈150 行）+ `package.json` 一条 `clean:probes`。
+- **默认 dry-run**，`--force` 才真删；`--days N` 只清 N 天前（参数可直接透传，实测 `pnpm clean:probes --days 99` 生效）。
+- 安全边界（这次误删的教训直接写进判据）：**只删目录**（名匹配 `^probe-?\d+`，如 `probe352` / `probe-451-xxxx`）
+  和 `probe-*.log`；`tmp/probe-chain.mts`、`tmp/probe-header.mts` 这类**文件永不删** —— 它们名字同样以 `probe-` 开头，
+  靠「只处理目录」区分。不跟随符号链接，不越出 `tmp/`。
+- 实测：目录已被用户清过一轮，仍扫出 `probe352`（**30.1 MB / 294 文件**）+ `probe-551-server.log` ⇒ 删 2/2，
+  释放 30.1 MB；再跑一次输出「干净」。
+- 接进两个 skill 的收尾位：`yuedu-batch-baseline` 新增 §9（并在 §8 验收清单加一条「收尾已清」）、
+  `yuedu-ui-probe` 新增 §6。两处都写明「别 `rm -rf tmp/*`」。
+
+### 10.3 顺手补的：73 个未入库脚本入 git
+
+- 用户问「128 个找不回的脚本还需不需要」。查下来 `tmp/` 还躺着 **73 个 10-08 之后新建、从未 commit 的脚本**
+  （53 `.mjs` + 20 `.mts`，339 KB）——**它们和那 128 个是同一类风险**，下次任何「按目录清」都会再丢一遍。
+- 已全部入库（`.gitignore` 本来就写着「tmp/ 只保留可复用脚本」，只是没人执行过）。
+- 验证：`pnpm check:probes`（= `scripts/check-script-syntax.mjs`）**exit 0**，290 个脚本语法全绿，耗时 2m59s。
+
+**遗留建议（未做）**：`.trae/`、`.workbuddy/` 仍未忽略（各 1 行 `??`，不影响使用）；`.tmp-data-backup` 已被忽略但仍是
+唯一数据回滚点，别当垃圾删。

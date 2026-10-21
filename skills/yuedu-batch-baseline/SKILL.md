@@ -129,3 +129,21 @@ node scripts/faulty-sources.mjs $FB --only-net --out tmp/faulty-sources-2   # �
 - [ ] 两条链的通过率都算出来（别只报搜索链）
 - [ ] 清单里「✅ 可删」数量 + 独立复核抽样结果
 - [ ] 用户 3000 全程未受影响（`netstat | grep :3000` 仍在）
+- [ ] **收尾已清**：`pnpm clean:probes` 预览 → 确认后 `--force`（见 §9）
+
+## 9. 收尾清理（跑完必做，别省）
+
+每轮批量实测都会在 `tmp/` 留下 `probe-<编号>-<随机>/`，**每个约 16 MB / 560 文件**。
+2026-10-21 实测：三周没人清 ⇒ `tmp/` 攒到 **3.48 GB / 97,911 文件**，占全项目体积 **54%**。
+
+```bash
+pnpm clean:probes                       # 默认 dry-run：只列「要删什么/多大」，不删
+pnpm clean:probes --force               # 真删当轮全部 probe 目录 + probe-*.log
+pnpm clean:probes --days 3 --force      # 只清 3 天前（多轮并行时用；参数能直接透传，不必写 `--`）
+```
+
+- 只删 **目录**（名匹配 `^probe-?\d+`，如 `probe352`/`probe-451-xxxx`）与 `probe-*.log`；
+  `tmp/probe-chain.mts`、`tmp/probe-header.mts` 这类**脚本文件永不删** —— 它们名字也以 `probe-` 开头，
+  靠「只处理目录」区分，所以别把这套判断改成「按前缀删文件」。
+- `tmp/*` 在 `.gitignore` 里 ⇒ 这些产物**从不入库**，清了不减任何提交内容。
+- **别手工 `rm -rf tmp/*`**：239 个入库脚本就躺在同一层（10-21 已因此误删一次，靠 `git restore -- tmp/` 救回）。

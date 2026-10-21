@@ -1,0 +1,10 @@
+const BASE = 'http://127.0.0.1:3000';
+const SID = 'https___www.24ao.cc_';
+const cat = await (await fetch(`${BASE}/api/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sourceId: SID, action: 'category', page: 1 }) })).json();
+const it = cat.items?.[0];
+const r = await (await fetch(`${BASE}/api/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sourceId: SID, action: 'content', id: JSON.stringify(it.payload) }) })).json();
+const h = String(r.html||'');
+const i = h.indexOf('data=');
+console.log('data= 行:', JSON.stringify(h.slice(i, i+260)));
+const j = h.indexOf('<script');
+console.log('script 全段:', JSON.stringify(h.slice(j, j+500)));

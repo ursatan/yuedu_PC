@@ -793,3 +793,16 @@ await evalJs(pageSrc(PG.fragOpsOpen, '分享源甲'));
 `data-pp-unsupported` **嵌在** `data-pp-decoded` 里（解码**成功**、只是类型没有导入通道）
 ⇒ 第一版断言写 `decoded === ''` **必红**。纠正这条后浮出的正是真缺陷 `#298c`
 （`disabled` 没把能力门控算进去）—— **假失败修对了才会露出真缺陷**。
+
+## 6. 收尾：清掉当轮 probe 现场（每次写完探针跑完就做）
+
+CDP 探针每跑一轮都会在 `tmp/` 留下 `probe-<编号>-<随机>/`（快照 HTML、截图、profile 副本，
+**每个约 16 MB / 560 文件**）。不清的话三周就是 3.5 GB（2026-10-21 实测 `tmp/` 97,911 文件）。
+
+```bash
+pnpm clean:probes              # 默认 dry-run，先看清单
+pnpm clean:probes --force      # 确认后删
+```
+
+只删目录（`^probe-?\d+`）与 `probe-*.log`；`tmp/probe-*.mjs` / `.mts` **是脚本，不会被删**。
+⚠️ 别 `rm -rf tmp/*` —— 同层还躺着 239 个入库探针脚本（10-21 误删过一次，`git restore -- tmp/` 才救回）。
