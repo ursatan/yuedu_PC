@@ -168,6 +168,12 @@ import {
   // `#551` 源医生 v2-B/C：单字段试跑 + 选择器探针（复用引擎同一份 AnalyzeRule）
   probeField,
   probeSelector,
+  // `#555` 试跑前置判定：URL 模板插值 / 登录界面静态解析（纯函数，判据只此一份）
+  analyzeLoginUi,
+  defaultSearchKeyword,
+  interpSearchUrl,
+  loginUrlKind,
+  parseUrlOptions,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 // `#424`：`/api/proxy` 的媒体流式分支要把 undici 的 web ReadableStream 转成 Node 流管道给客户端
@@ -3710,6 +3716,9 @@ app.post<{
     baseUrl?: string;
     mode?: 'string' | 'list' | 'elements';
     isUrl?: boolean;
+    /** `#555` 列表项作用域（行内字段：先取列表项，再逐项求值） */
+    scopeRule?: string;
+    scopeLimit?: number;
   };
 }>('/api/doctor/probe', async (req, reply) => {
   const b = req.body ?? {};
@@ -3732,6 +3741,8 @@ app.post<{
     ...(baseUrl ? { baseUrl } : {}),
     ...(b.mode ? { mode: b.mode } : {}),
     ...(b.isUrl ? { isUrl: true } : {}),
+    ...(typeof b.scopeRule === 'string' && b.scopeRule.trim() ? { scopeRule: b.scopeRule } : {}),
+    ...(typeof b.scopeLimit === 'number' ? { scopeLimit: b.scopeLimit } : {}),
     ...(typeof raw?.['jsLib'] === 'string' ? { lib: raw['jsLib'] as string } : {}),
     // `#553`：交**原始 JSON** 即可，桩由 core 的 makeSourceStub 建（与引擎同一份）
     ...(raw ? { source: raw } : {}),
@@ -3771,6 +3782,308 @@ app.post<{
     ...(typeof b.maxCandidates === 'number' ? { maxCandidates: b.maxCandidates } : {}),
   });
   return { ...r };
+});
+
+/* ------------------------------------------------------------------ */
+/* `#555` 试跑前置：连通测试 / 搜索试跑 / 登录界面静态解析               */
+/* ------------------------------------------------------------------ */
+
+/** 从 HTML 头 8KB 里取 `<title>`（探活回显用，取不到就空串） */
+function titleOfHtml(html: string): string {
+  const m = html.slice(0, 8192).match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  return m ? String(m[1]).replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+}
+
+/**
+ * 「这个页面像不像**被挡在门外**」的静态判据（只判形态，不下结论）。
+ * 用户要的是「站点能通」，而通 ≠ 能用：反爬页/登录墙也是 200。
+ */
+function reachHints(html: string, status: number, finalUrl: string): string[] {
+  const hints: string[] = [];
+  if (status >= 400) hints.push(`HTTP ${status}：站点拒绝或页面不存在`);
+  if (status >= 300 && status < 400) hints.push(`HTTP ${status}：被重定向（最终到 ${finalUrl}）`);
+  const head = html.slice(0, 4096).toLowerCase();
+  if (/just a moment|cf-challenge|__cf_chl|attention required/.test(head)) {
+    hints.push('疑似 Cloudflare 挑战页（浏览器能过、服务端直取过不去）');
+  }
+  if (/请先登录|请登录后|登录后查看|需要登录/.test(html.slice(0, 20000))) {
+    hints.push('页面含「请登录」字样：可能是登录墙，匿名访问取不到内容');
+  }
+  if (/验证码|captcha|人机验证/.test(html.slice(0, 20000))) {
+    hints.push('页面含验证码/人机验证：直取会被拦');
+  }
+  if (/访问过于频繁|请求过于频繁|rate limit/i.test(html.slice(0, 20000))) {
+    hints.push('页面提示访问频繁：限流中');
+  }
+  return hints;
+}
+
+/**
+ * **连通测试**（用户 2026-10-21：`bookSourceUrl` 只是网址，只需要「站点能通」）。
+ *
+ * 与「试跑」的区别：这里**不做任何规则匹配**，只回答：状态码 / 最终 URL / 耗时 / 大小 /
+ * 页面标题 / 是否疑似被挡（反爬页、登录墙、限流也可能是 200）。
+ * 走与取页同一条通路（源 header + Cookie + 忽略 TLS 开关）⇒ 通不通的结论与真跑一致。
+ */
+app.post<{ Body: { url?: string; sourceId?: string; cs?: string } }>('/api/doctor/reach', async (req, reply) => {
+  const url = String(req.body?.url ?? '').trim();
+  if (!/^https?:\/\//i.test(url)) return reply.code(400).send({ error: 'BAD_URL（只支持 http/https）' });
+  const sid = req.body?.sourceId;
+  const t0 = Date.now();
+  const srcHeaders = await sourceProxyHeaders(sid);
+  try {
+    const res = await proxyHttp.request(url, {
+      headers: { 'User-Agent': PROXY_UA_MOBILE, Accept: 'text/html,application/xhtml+xml,*/*', ...srcHeaders },
+      ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
+      timeout: 20_000,
+      responseType: 'arraybuffer',
+      priority: 'low',
+    });
+    const buf = Buffer.from(res.body as ArrayBuffer);
+    const type = String(res.headers?.['content-type'] ?? '');
+    const text = decodeBytes(buf, detectResponseCharset(buf, type, req.body?.cs ?? ''));
+    const finalUrl = res.url || url;
+    return {
+      ok: res.status < 400,
+      status: res.status,
+      finalUrl,
+      ms: Date.now() - t0,
+      bytes: buf.length,
+      contentType: type,
+      title: titleOfHtml(text),
+      hints: reachHints(text, res.status, finalUrl),
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      status: 0,
+      finalUrl: url,
+      ms: Date.now() - t0,
+      bytes: 0,
+      contentType: '',
+      title: '',
+      error: e instanceof Error ? e.message : String(e),
+      hints: ['请求本身失败（DNS / 连接 / TLS / 超时）—— 这不是规则问题'],
+    };
+  }
+});
+
+/** 搜索试跑返回的单页 */
+interface SearchProbePage {
+  page: number;
+  status: number;
+  url: string;
+  bytes: number;
+  title: string;
+  /** 列表规则命中数（没给 bookList 则为 null） */
+  listCount: number | null;
+  /** 第一个列表项解出的书名（判断翻页是否真的换了内容） */
+  firstItem: string;
+  /** 页面文本（截断后给前端继续做字段试跑） */
+  html: string;
+}
+
+/**
+ * **搜索试跑**（用户 2026-10-21：默认关键词「我的」/ 有 checkKeyWord 用它；有 `{{page}}` 要能验翻页）。
+ *
+ * 只做**能静态构造的那一层**（`interpSearchUrl` 认 `{{key}}`/`{{page}}`）：
+ *  · 构造得出 ⇒ 真取页，并在页面上跑 `bookList` 数命中、取第一项书名；
+ *  · 有 `{{page}}` ⇒ 再跑第 2 页，**比第一项是否变了** ⇒ 「翻页是否真的生效」有了客观判据
+ *    （只比 HTML 是否相同会误报：很多站第 2 页 HTML 结构全同、只有内容变）。
+ *  · 构造不出（`{{$.id}}` / `,{…}` 里的 JS body）⇒ 回 `NEED_REAL_RUN`，让用户走「▶ 调试」真跑，
+ *    **不猜 URL**（猜出来的 404 会被误读成「站点坏了」）。
+ */
+app.post<{
+  Body: {
+    sourceId?: string;
+    searchUrl?: string;
+    keyword?: string;
+    pages?: number;
+    cs?: string;
+    bookList?: string;
+  };
+}>('/api/doctor/search-probe', async (req, reply) => {
+  const b = req.body ?? {};
+  const raw = b.sourceId ? (hub.sources.get(b.sourceId)?.raw as Record<string, unknown> | undefined) : undefined;
+  const searchUrl = (typeof b.searchUrl === 'string' && b.searchUrl.trim()) || String(raw?.['searchUrl'] ?? '');
+  if (!searchUrl.trim()) return reply.code(400).send({ error: 'NO_SEARCH_URL', message: '这个源没有搜索地址' });
+  const ruleSearch = (raw?.['ruleSearch'] ?? {}) as Record<string, unknown>;
+  const keyword = (typeof b.keyword === 'string' && b.keyword.trim()) || defaultSearchKeyword(ruleSearch['checkKeyWord']);
+  const bookList = (typeof b.bookList === 'string' && b.bookList.trim()) || String(ruleSearch['bookList'] ?? '');
+  const maxPages = Math.min(Math.max(Math.trunc(b.pages ?? 2), 1), 3);
+
+  const opt = parseUrlOptions(searchUrl);
+  const method = String(opt.options['method'] ?? 'GET').toUpperCase();
+  const optCharset = typeof opt.options['charset'] === 'string' ? (opt.options['charset'] as string) : undefined;
+  const optHeaders = (opt.options['headers'] ?? {}) as Record<string, string>;
+  const hasPageTpl = /\{\{\s*page\s*(\+\s*1\s*)?\}\}/i.test(searchUrl);
+
+  const pages: SearchProbePage[] = [];
+  const problems: string[] = [];
+  for (let p = 1; p <= Math.min(maxPages, hasPageTpl ? 2 : 1); p++) {
+    const urlInterp = interpSearchUrl(opt.url, { keyword, page: p });
+    if (urlInterp.unsupported) {
+      return {
+        ok: false,
+        code: 'NEED_REAL_RUN',
+        message: urlInterp.unsupported,
+        keyword,
+        pageTemplate: hasPageTpl,
+        pages: [],
+      };
+    }
+    const bodyTpl = typeof opt.options['body'] === 'string' ? (opt.options['body'] as string) : undefined;
+    let reqBody: string | undefined;
+    if (bodyTpl) {
+      const bodyInterp = interpSearchUrl(bodyTpl, { keyword, page: p });
+      if (bodyInterp.unsupported) {
+        return { ok: false, code: 'NEED_REAL_RUN', message: `请求体里${bodyInterp.unsupported}`, keyword, pageTemplate: hasPageTpl, pages: [] };
+      }
+      reqBody = bodyInterp.url;
+    }
+    const srcHeaders = await sourceProxyHeaders(b.sourceId);
+    try {
+      const res = await proxyHttp.request(urlInterp.url, {
+        method: method as 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD',
+        ...(reqBody !== undefined ? { body: reqBody } : {}),
+        headers: {
+          'User-Agent': PROXY_UA_MOBILE,
+          Accept: 'text/html,application/xhtml+xml,*/*',
+          ...(reqBody !== undefined && !Object.keys(optHeaders).some((k) => k.toLowerCase() === 'content-type')
+            ? { 'content-type': 'application/x-www-form-urlencoded' }
+            : {}),
+          ...srcHeaders,
+          ...optHeaders,
+        },
+        ...(sourceAllowsInsecureTls(b.sourceId) ? { allowInsecureTls: true } : {}),
+        timeout: 20_000,
+        responseType: 'arraybuffer',
+        priority: 'low',
+      });
+      const buf = Buffer.from(res.body as ArrayBuffer);
+      const type = String(res.headers?.['content-type'] ?? '');
+      const text = decodeBytes(buf, detectResponseCharset(buf, type, b.cs ?? optCharset ?? ''));
+      let listCount: number | null = null;
+      let firstItem = '';
+      if (bookList.trim()) {
+        const pr = await probeField({
+          rule: bookList,
+          content: text,
+          baseUrl: urlInterp.url,
+          mode: 'elements',
+          ...(typeof raw?.['jsLib'] === 'string' ? { lib: raw['jsLib'] as string } : {}),
+          ...(raw ? { source: raw } : {}),
+        });
+        listCount = pr.hitCount;
+        if (pr.hitCount && pr.hitCount > 0) {
+          // 第一项解出的书名：用它判「第 2 页是不是真的换了内容」
+          const nameRule = String(ruleSearch['name'] ?? '');
+          if (nameRule.trim()) {
+            const nr = await probeField({
+              rule: nameRule,
+              content: text,
+              baseUrl: urlInterp.url,
+              scopeRule: bookList,
+              scopeLimit: 1,
+              ...(typeof raw?.['jsLib'] === 'string' ? { lib: raw['jsLib'] as string } : {}),
+              ...(raw ? { source: raw } : {}),
+            });
+            firstItem = nr.values[0] ?? '';
+          }
+          /**
+           * 没有书名规则（未绑源 / 源没写 `name`）时，用**第一个列表项的元素片段**当身份：
+           * 翻页判据只需要「两页首项不是一个东西」，不需要它是书名。
+           * 前面加 `[片段]` 是为了让人一眼看出这不是书名（诚实标注来源）。
+           */
+          if (!firstItem) {
+            const s0 = pr.samples[0] ?? '';
+            if (s0) firstItem = `[片段] ${s0.replace(/\s+/g, ' ').slice(0, 60)}`;
+          }
+        }
+      }
+      // 页面文本给前端继续做字段试跑：截到 1.5MB（够覆盖绝大多数搜索页，又不至于把前端撑爆）
+      const CAP = 1_500_000;
+      const html = text.length > CAP ? text.slice(0, CAP) : text;
+      pages.push({
+        page: p,
+        status: res.status,
+        url: res.url || urlInterp.url,
+        bytes: buf.length,
+        title: titleOfHtml(text),
+        listCount,
+        firstItem,
+        html,
+      });
+      if (res.status >= 400) problems.push(`第 ${p} 页 HTTP ${res.status}`);
+      if (listCount === 0) problems.push(`第 ${p} 页列表规则 0 命中（搜索页取回来了但规则没匹配上）`);
+    } catch (e) {
+      problems.push(`第 ${p} 页请求失败：${e instanceof Error ? e.message : String(e)}`);
+      pages.push({ page: p, status: 0, url: urlInterp.url, bytes: 0, title: '', listCount: null, firstItem: '', html: '' });
+    }
+  }
+
+  let paging: 'n/a' | 'advanced' | 'same' | 'unknown' = 'n/a';
+  if (hasPageTpl && pages.length >= 2) {
+    const a = pages[0];
+    const c = pages[1];
+    if (!a || !c || !a.status || !c.status) {
+      // 有一页没取到 ⇒ 翻页**无法判定**（别说「一样」，也别默认「有效」）
+      paging = 'unknown';
+      problems.push('第 2 页没取到，翻页是否生效无法判定');
+    } else {
+      paging = a.firstItem && c.firstItem ? (a.firstItem === c.firstItem ? 'same' : 'advanced') : 'unknown';
+      if (paging === 'same') problems.push('第 2 页首项与第 1 页相同：`{{page}}` 可能没生效（或站点忽略页码）');
+      if (paging === 'unknown') problems.push('两页都取到了，但没法比较翻页：列表规则没命中内容');
+    }
+  }
+  return {
+    ok: pages.some((p) => p.status > 0 && p.status < 400) && problems.length === 0,
+    keyword,
+    method,
+    pageTemplate: hasPageTpl,
+    paging,
+    pages,
+    problems,
+  };
+});
+
+/**
+ * **登录界面静态解析**（用户 2026-10-21：`loginUrl` / `loginUi` / `loginCheckJs` 是联动的）。
+ *
+ * 三个字段各管一段，这里把它们摆在一起看接线是否完整：
+ *  · `loginUrl`：纯网址 ⇒ 能打开登录页；含 JS ⇒ 能跑登录脚本；混写 ⇒ 两者都有；
+ *  · `loginUi`：自定义登录界面的 HTML —— 静态解析出按钮/输入框/`action` 指向
+ *    （`action` 指向 `loginUrl` 里的 JS 函数，**这就是三者的联动点**）；
+ *  · `loginCheckJs`：登录后校验脚本。空 ⇒ 登录成不成功无法判定（引擎只认 Cookie）。
+ * ⚠️ 这里**不渲染、不执行**（真渲染要 Chromium，走「登录」按钮那条路）。
+ */
+app.post<{ Body: { sourceId?: string; loginUi?: string } }>('/api/doctor/login-ui', async (req) => {
+  const b = req.body ?? {};
+  const raw = b.sourceId ? (hub.sources.get(b.sourceId)?.raw as Record<string, unknown> | undefined) : undefined;
+  const uiRaw = typeof b.loginUi === 'string' && b.loginUi.trim() ? b.loginUi : String(raw?.['loginUi'] ?? '');
+  const ui = analyzeLoginUi(uiRaw);
+  const loginUrl = raw?.['loginUrl'];
+  const checkJs = raw?.['loginCheckJs'];
+  const linked = {
+    urlKind: loginUrlKind(loginUrl),
+    hasUi: !!String(raw?.['loginUi'] ?? '').trim(),
+    hasCheckJs: !!String(checkJs ?? '').trim(),
+  };
+  const hints: string[] = [];
+  if (linked.urlKind === 'empty') hints.push('没填登录地址：这个源不需要登录（或登录逻辑写在别处）');
+  if (linked.urlKind !== 'empty' && !linked.hasUi && linked.urlKind !== 'url') {
+    hints.push('登录地址是 JS 但没有 loginUi：Legado 会直接跑 JS（通常用于 cookie 注入），属正常形态');
+  }
+  if (linked.hasUi && !ui.buttons.length) {
+    hints.push('有 loginUi 但解析不到按钮：界面可能靠 JS 生成，静态视图看不到');
+  }
+  if (ui.buttons.length && linked.urlKind === 'url') {
+    hints.push('界面有按钮但登录地址只是网址：按钮的 action 无处可调（Legado 要求 action 指向 loginUrl 里的 JS）');
+  }
+  if (!linked.hasCheckJs) {
+    hints.push('没有登录校验 JS：登录是否成功只能看 Cookie 有没有变化（引擎不判成功与否）');
+  }
+  return { ...ui, ok: ui.ok, linked, hints };
 });
 
 // 媒体/图片代理：带 Referer/UA 拉取防盗链资源（漫画图、音频直链、封面）并流式回传

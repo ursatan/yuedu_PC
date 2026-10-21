@@ -14,6 +14,7 @@ export * from './diag/block-stats';
 export * from './diag/rule-lint'; // #542 规则 lint 表（源医生/工坊共用）
 export * from './diag/diagnose'; // #550 失败归因表（调试诊断卡）
 export * from './diag/probe'; // #551 单字段试跑 + 选择器探针（复用引擎同一份 AnalyzeRule）
+export * from './diag/url-probe'; // #555 试跑前置判定：URL 模板 / 登录界面静态解析（纯函数，无网络）
 export * from './diag/patrol'; // #552 离线巡检的汇总与差分（判据复用 #542 lint + 引擎 validate）
 export { createTraceSink } from './trace';
 export type { TraceEntry, TraceSink, TraceTimer } from './trace';

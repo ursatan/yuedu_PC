@@ -213,3 +213,66 @@ P0 ✅（`#499` 埋点 · `#500`/`#501`/`#503` L1 worker 化）· P1 ✅（`#505
 
 **遗留建议（未做）**：`.trae/`、`.workbuddy/` 仍未忽略（各 1 行 `??`，不影响使用）；`.tmp-data-backup` 已被忽略但仍是
 唯一数据回滚点，别当垃圾删。
+
+---
+
+## 11. `#555` 规则工坊试跑分级：先分清「跑什么」，再决定按钮（用户评审四条）
+
+**用户四条评审**：① 取页是静态还是渲染后？② 所有字段都挂试跑，但源名称/分组/类型/注释等**没有规则可匹配**；
+③ 基本 tab 里源 URL 只需**连通测试**，JS 要跑 JS，纯文字跑匹配没意义；④ 搜索 tab：默认关键词（有 checkKeyWord 用
+它）、`{{page}}` 要能验翻页；书籍列表该给**匹配到的目标 HTML**而不是整页文字；行内字段该**在列表项内**匹配。
+
+### 11.1 先回答问题①：取页 = **静态 HTML**
+
+`/api/proxy` → `proxyHttp.request` 直接拿**原始响应**（源 header / Cookie / 字符集检测齐全），
+**不执行 JS、不渲染**（`probe.ts` 的能力边界注释也写明「探针没有 WebView，`java.webView` 走静态抓取」）。
+⇒ 懒加载列表、`document.write`、CF 挑战页由 JS 生成的内容取不到；这类页面要先去站点探查复制渲染后 DOM 再粘贴。
+文档 §4.2 已把这个边界写成显式提示，而不是藏在代码注释里。
+
+### 11.2 能力矩阵（判据集中一处 `probeKindOf()`，不在模板里散落）
+
+| 形态 | 字段 | 动作 |
+|---|---|---|
+| 连通测试 | `bookSourceUrl`、`loginUrl`（纯网址） | `POST /api/doctor/reach`：状态码/最终 URL/耗时/字节/`<title>`/疑似被挡 |
+| 搜索试跑 | `searchUrl` | `POST /api/doctor/search-probe`：默认关键词 + 第 1/2 页对比 |
+| 匹配元素 | `bookList` / `chapterList` / `exploreUrl` / `ruleArticles` | `probeField(mode='elements')` ⇒ 命中数 + 3 个元素片段 |
+| 按项试跑 | 行内字段（`name`/`author`/`intro`/`lastChapter`/`bookUrl`/`coverUrl`/`wordCount`、`chapterName`…） | `probeField(scopeRule=bookList/chapterList)` ⇒ 逐项值 |
+| 跑 JS | `loginCheckJs`、`*Js` 结尾 | 原样跑一次 |
+| 界面预览 | `loginUi` | `POST /api/doctor/login-ui`：按钮/action/输入框 + 三件套联动检查 |
+| **无按钮** | 源名称/分组/类型/注释/权重/并发率/请求头/JS 库/变量说明/排除正则… | 没有规则可匹配，给按钮只会误导 |
+
+`tmp/` 侧新增 `packages/core/src/diag/url-probe.ts`（纯函数，无网络）：`classifyRuleField` · `parseUrlOptions`
+（Legado `,{…}` 选项）· `interpSearchUrl`（只认 `{{key}}`/`{{page}}`/`{{page+1}}`，其余**如实报需要真跑**）·
+`loginUrlKind` · `analyzeLoginUi`（静态解析，不执行）。
+
+### 11.3 列表项作用域：这次真正修掉的「一大坨」
+
+`probeField` 新增 `scopeRule` / `scopeLimit`：先取列表项，再**逐项**求值（`Element` 直接入参，零额外解析）。
+返回 `itemCount` + `values[]`（每项一条），不再把整页同类节点用 `\n` 拼成用户看到的那段糊在一起的书名。
+作用域 0 命中 ⇒ `SELECTOR_MISS` 并提示「先修列表规则」；只命中 1 项 ⇒ 提示「列表规则可能写窄了」；
+部分项为空 ⇒ 报「N 项里有 M 项空」。
+
+### 11.4 搜索试跑：翻页判据是「首项是否变了」
+
+- 默认关键词：`checkKeyWord` 有就用它，否则「我的」（`defaultSearchKeyword`，core 单测锁定）。
+- 有 `{{page}}` 才跑第 2 页；**比第 2 页首项与第 1 页首项**（比 HTML 会误报：很多站两页结构全同）。
+- 没书名规则时用**第一个列表项元素片段**当身份，并加 `[片段]` 前缀（诚实标注，不冒充书名）。
+- 第 2 页取不到 ⇒ `paging='unknown'` + 明确 problem（不默认「有效」也不说「一样」）。
+- 取回的第 1 页自动填进「试跑物料」⇒ 紧接着就能逐条试行内字段。
+- 静态构造不出的插值（`{{$.id}}`、URL 选项里的 JS body）⇒ 回 `NEED_REAL_RUN`，**不猜 URL**。
+
+### 11.5 实测（真跑，不是推断）
+
+- `POST /api/doctor/reach`（qidian 首页）：`ok:true` · `status:202` · `1791ms` · `209 B` · `content-type:text/html`
+- `POST /api/doctor/login-ui`（手工 loginUi）：解析出 2 个按钮（`doLogin()` → `fn`，另一个 `none`）+ 1 个输入框 +
+  `multi:true`，并给出「1 个按钮没写 action」与「没填登录地址」两条联动提示
+- `POST /api/doctor/search-probe`（本地 mock 站，可复现）：`ok:true` · 两页 `listCount:2` ·
+  `paging:'advanced'`（`书1-1` vs `书2-1`）· `firstItem` 带 `[片段]` 前缀
+- 真实站 51acgs：第 1 页 200/212KB、第 2 页超时 ⇒ 如实报 `unknown` + 「第 2 页没取到」（网络抖动不改结论）
+- `POST /api/doctor/probe` + `scopeRule`：`itemCount:2` · `values:['书1-A','书1-B']` ✅
+
+**护栏**：server `tsc` 0 错 · web `vue-tsc` 0 错 · core `probe-551`+`probe-555` **32/32** · core 全量 **833/833**（9m5s）。
+
+**踩坑**：Vue 模板里写 `'含 {{page}}'` 会被当成插值表达式 ⇒ 编译报 `Property 'page' does not exist`；
+改为脚本常量 `PAGE_TPL_ON/OFF`。另一处：`/api/doctor/probe` 路由**没有转发** `scopeRule`（端点测出来才发现，
+单测只测了 core）—— 铁律「探针 ≠ 端点」再验一次。

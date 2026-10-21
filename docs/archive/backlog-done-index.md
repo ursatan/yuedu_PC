@@ -1176,6 +1176,12 @@ query 歧义）。
 | 编号 | 一句话 | 状态 |
 |-|-|-|
 | `#542` | **P2-c 规则 lint 表**：把 `#521` 的「按源计数」升级为「按缺陷判定」——`packages/core/src/diag/rule-lint.ts`（11 条：解构箭头缺括号 / 不可见字符 / `@js:` 后缀 / 列表带属性 / `{{}}` 缺闭合 / POST body 非 String / JS 语法错 / 严格模式必填 / L1 强留 / searchUrl 无占位），`pnpm check:lint`（`--write` 报告 · `--fix-plan` 补丁清单 · `--json`）。语料 733 源 → **151 条**；补丁 **35 条**（L001 26 + L002 9，逐条回查原字段：28 精确 + 7 需全局 ⇒ 35/35 可安全应用，**未自动改源**，等用户人审）。**三个误报教训**（写进注释+反例锁）：`@js:` 后接 `##regex` 合法 · 单个 `##` 合法（首版报 1212 条假阳性，整条撤销）· 纯 JS 的 `{{` 是大括号。锁 9/9 | ✅ 10-20 |
+## BN. 2026-10-21（`#555` 工坊试跑分级：先分清「跑什么」，再决定按钮）
+
+| 编号 | 内容 | 状态 |
+|---|---|---|
+| `#555` | **试跑分级（用户评审四条：静态/动态取页 · 元数据不该有试跑 · 源 URL 只做连通 · 列表项内匹配）**：① **取页是静态 HTML**（`proxyHttp` 原始响应，不执行 JS；JS 渲染页要粘贴渲染后 DOM）写进文档 §4.2。② 判据集中 `apps/web/src/WorkshopEditor.vue` 的 `probeKindOf()`：`bookSourceUrl` ⇒ 连通测试（新 `POST /api/doctor/reach`）· `searchUrl` ⇒ 搜索试跑（新 `POST /api/doctor/search-probe`，`checkKeyWord` 优先否则「我的」）· `bookList`/`chapterList`/`exploreUrl` ⇒ `mode:'elements'`（命中数 + 3 片段，不再整页文本）· 行内字段 ⇒ `scopeRule` 按项求值 · `*Js` ⇒ 跑 JS · `loginUi` ⇒ 界面预览（新 `POST /api/doctor/login-ui`）· 元数据/请求头/JS 库**不挂按钮**；`header` 给 PC/Android/iOS/Referer 预设一键合并。③ `core/diag/probe.ts` 新增 `scopeRule`/`scopeLimit` ⇒ `itemCount`+`values[]`；0 命中 `SELECTOR_MISS`、只中 1 项提示「列表写窄了」、部分空报「N 项里 M 项空」。④ 新 `core/diag/url-probe.ts`（纯函数）：`classifyRuleField`/`parseUrlOptions`/`interpSearchUrl`（只认 `{{key}}`/`{{page}}`/`{{page+1}}`，其余报 `NEED_REAL_RUN`，**不猜 URL**）/`loginUrlKind`/`analyzeLoginUi`。★ 翻页判据 = **第 2 页首项是否与第 1 页不同**（比 HTML 会误报）；无书名规则时用元素片段并标 `[片段]`。实测：reach qidian 202/1791ms/209B · login-ui 解析 2 按钮 + 联动提示 · mock 站 `paging:advanced` · scope 端点 `itemCount:2`。锁 15/15 · core 833/833 · server/web `tsc` 0 错。踩坑：Vue 模板 `'含 {{page}}'` 被当插值 ⇒ 用常量；`/api/doctor/probe` 路由漏转发 `scopeRule`（端点测出来的） | ✅ 10-21 |
+
 ## BM. 2026-10-21（`#553` 源桩收敛：`makeSourceStub` 提到 core）
 
 | 编号 | 一句话 | 状态 |

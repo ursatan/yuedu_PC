@@ -100,6 +100,13 @@ interface ProbeOut {
   code?: string;
   hints?: string[];
   candidates?: ProbeCandidate[];
+  /** `#555`：作用域模式（行内字段）逐项解出的值 */
+  values?: string[];
+  /** `#555`：列表项数（给了 scopeRule 才有） */
+  itemCount?: number;
+  scopeRule?: string;
+  /** `#555`：elements 模式的元素片段（bookList / chapterList） */
+  samples?: string[];
 }
 /** 试跑物料：粘贴的 HTML/JSON，或从 URL 取回的页面（**不入库**，只在本次编辑会话里） */
 const probeContent = ref('');
@@ -138,7 +145,7 @@ async function fetchProbePage() {
  * 为什么合并成一个按钮：用户要的是「这条字段对不对」，不是「先选 B 还是 C」。
  * 候选是有成本的（每个候选都要真跑一次）⇒ 只在 0 命中时才做。
  */
-async function runProbe(path: string) {
+async function runProbe(path: string, opts?: { mode?: 'string' | 'list' | 'elements'; scopeRule?: string }) {
   const rule = getPath(path);
   if (typeof rule !== 'string' || !rule.trim()) {
     probeMsg.value = '该字段不是文本规则（或为空），无法试跑';
@@ -156,6 +163,8 @@ async function runProbe(path: string) {
       rule,
       content: probeContent.value,
       field: path,
+      ...(opts?.mode ? { mode: opts.mode } : {}),
+      ...(opts?.scopeRule ? { scopeRule: opts.scopeRule } : {}),
       ...(isDraft.value ? {} : { sourceId: props.source.id }),
       ...(probeUrl.value.trim() ? { baseUrl: probeUrl.value.trim() } : {}),
     };
@@ -199,8 +208,315 @@ function adoptCandidate(path: string, sel: string) {
 }
 /** 试跑结论的一行摘要（命中数 null = 纯 JS 规则，没有命中数这回事） */
 function probeLine(r: ProbeOut): string {
+  if (r.itemCount != null) {
+    const first = (r.values ?? [])[0] ?? '';
+    return `${r.ok ? '✅' : '❌'} 列表 ${r.itemCount} 项 · 第 1 项${first ? `解出 ${first.length} 字` : '为空'} · ${r.ms}ms`;
+  }
+  if (r.samples?.length) return `${r.ok ? '✅' : '❌'} 命中 ${r.hitCount ?? 0} 项 · 下面 ${r.samples.length} 个片段 · ${r.ms}ms`;
   const hit = r.hitCount === null ? '命中数不适用（纯 JS）' : `命中 ${r.hitCount}`;
   return `${r.ok ? '✅' : '❌'} ${r.ok ? `解出 ${r.length} 字` : (r.error ?? '失败')} · ${hit} · ${r.ms}ms`;
+}
+
+/* ---------------- `#555` 试跑能力矩阵：点一下之前先分清「跑什么」 ----------------
+ *
+ * 用户 2026-10-21 的评审把「所有字段都挂一个试跑按钮」判为错：
+ *  · 源名称/分组/类型/注释/权重/并发率/请求头/JS 库/变量说明…**没有规则可匹配**，试跑无意义；
+ *  · 源 URL 只是一个网址 ⇒ 该做的是**连通测试**（站点能不能开），不是拿规则去匹配；
+ *  · 纯 JS 字段（loginCheckJs / *Js）要**真跑 JS**；
+ *  · 登录三件套（loginUrl / loginUi / loginCheckJs）是**联动**的：URL 走连通、UI 走预览、Check 跑 JS；
+ *  · 列表类字段（bookList / chapterList）要给出**匹配到的元素**，而不是整页文字拼成一大坨；
+ *  · 行内字段（name/author/…）必须在**列表项内**求值，而不是对着整页求值。
+ *
+ * 判据集中在这一个函数里（不在模板里散落），新增字段只改它。
+ */
+type ProbeKind = 'rule' | 'elements' | 'item' | 'js' | 'url' | 'login' | 'login-ui' | 'search' | 'none';
+
+/** 明确「无规则可匹配」的字段（纯文本/枚举/数字/JSON 配置）——列出来而不是靠猜 */
+const PLAIN_PATHS = new Set([
+  'bookSourceName', 'bookSourceGroup', 'bookSourceType', 'bookSourceComment',
+  'bookUrlPattern', 'customOrder', 'weight', 'concurrentRate', 'header', 'headers',
+  'jsLib', 'coverDecodeJs', 'variableComment', 'exploreScreen', 'enabledCookieJar',
+  'ruleSearch.checkKeyWord',
+  'ruleContent.imageStyle', 'ruleContent.payAction', 'ruleContent.sourceRegex',
+  'ruleContent.replaceRegex', 'ruleContent.imageDecode', 'ruleContent.callBackJs',
+  'ruleBookInfo.canReName', 'ruleBookInfo.downloadUrls',
+  'sourceName', 'sourceUrl', 'sourceIcon', 'sourceGroup', 'sourceComment', 'sortUrl',
+  'singleUrl', 'type', 'articleStyle', 'startStyle', 'style',
+  'enableJs', 'loadWithBaseUrl', 'showWebLog', 'cacheFirst', 'nextContentUrl',
+  'name', 'group', 'format', 'acClass', 'acList', 'acDetail', 'pgParam', 'playUrl',
+  'encode', 'blacklist', 'apiUrl',
+]);
+
+/** 列表容器字段（试跑要报「命中几个列表项 + 每项片段」，不是整页文本） */
+const LIST_PATHS = new Set([
+  'ruleSearch.bookList', 'ruleExplore.bookList', 'ruleToc.chapterList',
+  'ruleArticles', 'exploreUrl',
+]);
+
+/**
+ * 行内字段 → 它的作用域（列表容器）
+ */
+function scopeForPath(path: string): string | undefined {
+  // RSS 订阅源的列表规则是**扁平路径**（`ruleTitle` 等，没有点号）
+  if (/^rule(Title|Link|Image|PubDate|Description)$/.test(path)) return 'ruleArticles';
+  const dot = path.lastIndexOf('.');
+  if (dot < 0) return undefined;
+  const prefix = path.slice(0, dot);
+  const leaf = path.slice(dot + 1);
+  if (prefix === 'ruleArticles') return 'ruleArticles';
+  if (/^(name|author|kind|intro|lastChapter|updateTime|bookUrl|coverUrl|wordCount|chapterName|chapterUrl|isVolume|isVip|isPay|ruleTitle|ruleLink|ruleImage|rulePubDate|ruleDescription)$/.test(leaf)) {
+    // 列表容器路径：`ruleSearch.bookList` 等
+    const listLeaf = prefix === 'ruleToc' ? 'chapterList' : 'bookList';
+    return `${prefix}.${listLeaf}`;
+  }
+  return undefined;
+}
+
+function probeKindOf(path: string): ProbeKind {
+  if (path === 'bookSourceUrl') return 'url';
+  if (path === 'loginUrl') return 'login';
+  if (path === 'loginUi') return 'login-ui';
+  if (path === 'loginCheckJs') return 'js';
+  if (path === 'searchUrl') return 'search';
+  if (LIST_PATHS.has(path)) return 'elements';
+  // RSS 扁平行内规则（`ruleTitle` 等）在 `ruleArticles` 的每一项内求值
+  if (/^rule(Title|Link|Image|PubDate|Description)$/.test(path)) return 'item';
+  if (PLAIN_PATHS.has(path)) return 'none';
+  if (scopeForPath(path)) return 'item';
+  if (/Js$/.test(path) || /^ruleToc\.preUpdateJs$/.test(path)) return 'js';
+  return 'rule';
+}
+
+/** 按钮文案：不同形态给不同动词（「试跑」只属于规则匹配） */
+function probeLabel(kind: ProbeKind): string {
+  switch (kind) {
+    case 'url': return '🔌 连通测试';
+    case 'login': return '🔌 连通 / 跑 JS';
+    case 'login-ui': return '👁 预览界面';
+    case 'js': return '▶ 跑 JS';
+    case 'elements': return '▶ 匹配';
+    case 'search': return '▶ 搜索试跑';
+    case 'item': return '▶ 试跑（按项）';
+    default: return '▶ 试跑';
+  }
+}
+
+/* ---- 连通测试（`bookSourceUrl` / 登录地址是纯网址时） ---- */
+interface ReachOut {
+  ok: boolean;
+  status: number;
+  finalUrl: string;
+  ms: number;
+  bytes: number;
+  contentType: string;
+  title: string;
+  error?: string;
+  hints: string[];
+}
+const reachResults = ref<Record<string, ReachOut>>({});
+
+async function runReach(path: string, url: string) {
+  reachResults.value = { ...reachResults.value, [path]: undefined as unknown as ReachOut };
+  probing.value = { ...probing.value, [path]: true };
+  probeMsg.value = '';
+  try {
+    const r = await fetch('/api/doctor/reach', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url, ...(isDraft.value ? {} : { sourceId: props.source.id }) }),
+    });
+    if (!r.ok) {
+      probeMsg.value = `连通测试失败 HTTP ${r.status}`;
+      return;
+    }
+    reachResults.value = { ...reachResults.value, [path]: (await r.json()) as ReachOut };
+  } catch {
+    probeMsg.value = '连通测试失败（服务端没起或网络不通）';
+  } finally {
+    probing.value = { ...probing.value, [path]: false };
+  }
+}
+
+/* ---- 搜索试跑（默认关键词 / 翻页） ---- */
+interface SearchPageOut {
+  page: number;
+  status: number;
+  url: string;
+  bytes: number;
+  title: string;
+  listCount: number | null;
+  firstItem: string;
+  html: string;
+}
+interface SearchOut {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  keyword: string;
+  method?: string;
+  pageTemplate: boolean;
+  paging: 'n/a' | 'advanced' | 'same' | 'unknown';
+  problems: string[];
+  pages: SearchPageOut[];
+}
+const searchResult = ref<SearchOut | null>(null);
+const searchKeyword = ref('');
+/**
+ * ⚠️ 模板里**不能**直接写 `'含 {{page}}'`：Vue 会把中间的 `{{page}}` 当成插值表达式，
+ * 于是编译期报 `Property 'page' does not exist`。这两个常量就是为了把花括号挡在模板外。
+ */
+const PAGE_TPL_ON = '含 {{page}}';
+const PAGE_TPL_OFF = '无 {{page}}（不需要翻页）';
+
+async function runSearchProbe() {
+  const path = 'searchUrl';
+  probing.value = { ...probing.value, [path]: true };
+  probeMsg.value = '';
+  searchResult.value = null;
+  try {
+    const r = await fetch('/api/doctor/search-probe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        searchUrl: getPath('searchUrl'),
+        bookList: getPath('ruleSearch.bookList'),
+        ...(searchKeyword.value.trim() ? { keyword: searchKeyword.value.trim() } : {}),
+        ...(isDraft.value ? {} : { sourceId: props.source.id }),
+      }),
+    });
+    if (!r.ok) {
+      probeMsg.value = `搜索试跑失败 HTTP ${r.status}`;
+      return;
+    }
+    const j = (await r.json()) as SearchOut;
+    searchResult.value = j;
+    // 取回的页面直接当「试跑物料」⇒ 下面的书籍列表/书名等字段立刻可逐条试跑
+    const first = j.pages[0];
+    if (first?.html) {
+      probeContent.value = first.html;
+      probeUrl.value = first.url;
+      probeOpen.value = true;
+      probeMsg.value = `已用第 1 页作为试跑物料（${first.html.length} 字符）`;
+    }
+  } catch {
+    probeMsg.value = '搜索试跑失败（服务端没起或网络不通）';
+  } finally {
+    probing.value = { ...probing.value, [path]: false };
+  }
+}
+
+/* ---- 登录界面静态解析 ---- */
+interface LoginUiOut {
+  ok: boolean;
+  error?: string;
+  html: string;
+  buttons: { label: string; action: string; actionKind: 'fn' | 'inline' | 'none' }[];
+  fields: { name: string; type: string; placeholder: string }[];
+  multi: boolean;
+  post: boolean;
+  warnings: string[];
+  linked: { urlKind: 'empty' | 'url' | 'js' | 'mixed'; hasUi: boolean; hasCheckJs: boolean };
+  hints: string[];
+}
+const loginUiResult = ref<LoginUiOut | null>(null);
+
+async function runLoginUi() {
+  const path = 'loginUi';
+  probing.value = { ...probing.value, [path]: true };
+  probeMsg.value = '';
+  loginUiResult.value = null;
+  try {
+    const r = await fetch('/api/doctor/login-ui', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ loginUi: getPath('loginUi'), ...(isDraft.value ? {} : { sourceId: props.source.id }) }),
+    });
+    if (!r.ok) {
+      probeMsg.value = `登录界面解析失败 HTTP ${r.status}`;
+      return;
+    }
+    loginUiResult.value = (await r.json()) as LoginUiOut;
+  } catch {
+    probeMsg.value = '登录界面解析失败（服务端没起或网络不通）';
+  } finally {
+    probing.value = { ...probing.value, [path]: false };
+  }
+}
+
+/**
+ * **统一入口**：按字段形态决定跑什么（模板只调这一个函数，判据在 `probeKindOf`）。
+ *
+ * ⚠️ 「试跑」这个词只保留给**规则匹配**；其余分别是连通测试 / 跑 JS / 搜索试跑 / 界面预览。
+ * 用户 2026-10-21 的评审原话：「都去试跑，匹配是没有意义的」。
+ */
+function runField(f: FieldDef) {
+  const kind = probeKindOf(f.path);
+  const v = getPath(f.path);
+  const s = typeof v === 'string' ? v.trim() : '';
+  if (kind === 'none') {
+    probeMsg.value = '这个字段是元数据/配置，没有规则可匹配 —— 不需要试跑';
+    return;
+  }
+  if (kind === 'url') {
+    if (!/^https?:\/\//i.test(s)) {
+      probeMsg.value = '源 URL 不是 http/https 网址，无法做连通测试';
+      return;
+    }
+    void runReach(f.path, s);
+    return;
+  }
+  if (kind === 'login') {
+    if (!s) {
+      probeMsg.value = '登录地址为空：这个源不需要登录';
+      return;
+    }
+    if (/^https?:\/\//i.test(s) && !/[\n;]|@js:|<js>/.test(s)) {
+      void runReach(f.path, s);
+      return;
+    }
+    // 含 JS（或 URL+JS 混写）：直接当 JS 跑，看它能不能正常执行
+    void runProbe(f.path);
+    return;
+  }
+  if (kind === 'login-ui') {
+    void runLoginUi();
+    return;
+  }
+  if (kind === 'search') {
+    void runSearchProbe();
+    return;
+  }
+  if (kind === 'elements') {
+    void runProbe(f.path, { mode: 'elements' });
+    return;
+  }
+  if (kind === 'item') {
+    void runProbe(f.path, { scopeRule: scopeForPath(f.path) });
+    return;
+  }
+  void runProbe(f.path);
+}
+
+/* ---- 常见请求头一键插入（用户 2026-10-21：请求头后面给几个常见 UA） ---- */
+const HEADER_PRESETS: { name: string; headers: Record<string, string> }[] = [
+  { name: 'PC Chrome', headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' } },
+  { name: 'Android Chrome', headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36' } },
+  { name: 'iOS Safari', headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' } },
+  { name: 'Referer 占位', headers: { Referer: 'https://example.com/' } },
+];
+function insertHeaderPreset(path: string, preset: (typeof HEADER_PRESETS)[number]) {
+  const cur = getPath(path);
+  let base: Record<string, string> = {};
+  if (typeof cur === 'string' && cur.trim()) {
+    try {
+      const o = JSON.parse(cur) as unknown;
+      if (o && typeof o === 'object' && !Array.isArray(o)) base = o as Record<string, string>;
+    } catch {
+      /* 现有内容不是 JSON：保留原文，插入后由用户自行整理 */
+      probeMsg.value = '现有请求头不是 JSON，已覆盖为预设（请自行补回需要的键）';
+    }
+  }
+  setPath(path, JSON.stringify({ ...base, ...preset.headers }, null, 0));
 }
 
 /** 编辑器 raw 变化 → 防抖 700ms 体检；打开时先体检一次 */
@@ -857,18 +1173,102 @@ defineExpose({ syncJsonToRaw });
               :title="findingsFor(f.path).map((x) => `${x.ruleId}：${x.message}`).join('\n')"
             ></span>
             <span style="flex: 1"></span>
-            <!-- `#551`：单字段试跑（0 命中会自动带出候选） -->
-            <button class="btn sm ghost we-probe-btn" :disabled="probing[f.path]" @click="runProbe(f.path)">
-              {{ probing[f.path] ? '试跑中…' : '▶ 试跑' }}
-            </button>
+            <!--
+              `#555` 按字段形态给不同动作（用户 2026-10-21：元数据字段不该有试跑；
+              源 URL 该做连通测试；JS 要跑 JS；搜索地址要真搜一次）
+            -->
+            <template v-if="probeKindOf(f.path) !== 'none'">
+              <input
+                v-if="probeKindOf(f.path) === 'search'"
+                v-model="searchKeyword"
+                class="we-input we-kw"
+                :placeholder="`关键词（留空 = 校验关键词 / 我的）`"
+              />
+              <button class="btn sm ghost we-probe-btn" :disabled="probing[f.path]" @click="runField(f)">
+                {{ probing[f.path] ? '跑…' : probeLabel(probeKindOf(f.path)) }}
+              </button>
+            </template>
           </label>
           <!-- ⚠️ 不再传 `:rows`：高度已统一为「初始 2 行 / 最多 9 行」（见 FieldDef 的注释） -->
           <!-- `#162`：`pos-key` 用字段的 `path`（**不能用下标**：切 tab 后字段集合不同会串） -->
           <RuleFieldEditor v-model="field(f.path).value" :label="f.label" :pos-key="f.path" />
+          <!-- `#555` 请求头：常见 UA 一键插入（PC / Android / iOS） -->
+          <div v-if="f.path === 'header' || f.path === 'headers'" class="we-hdr-presets">
+            <span class="we-probe-tip">常见请求头：</span>
+            <button v-for="p in HEADER_PRESETS" :key="p.name" class="btn sm ghost" @click="insertHeaderPreset(f.path, p)">
+              {{ p.name }}
+            </button>
+          </div>
+          <!-- `#555` 连通测试结论（源 URL / 登录地址是纯网址时） -->
+          <div v-if="reachResults[f.path]" class="we-probe-out" :class="{ bad: !reachResults[f.path].ok }">
+            <div class="we-probe-line">
+              {{ reachResults[f.path].ok ? '✅' : '❌' }} HTTP {{ reachResults[f.path].status || '—' }} ·
+              {{ reachResults[f.path].bytes }} 字节 · {{ reachResults[f.path].ms }}ms
+            </div>
+            <div v-if="reachResults[f.path].title" class="we-probe-val">标题：{{ reachResults[f.path].title }}</div>
+            <div class="we-probe-val">最终地址：{{ reachResults[f.path].finalUrl }}</div>
+            <div v-if="reachResults[f.path].error" class="we-probe-hint">请求失败：{{ reachResults[f.path].error }}</div>
+            <div v-for="(h, i) in reachResults[f.path].hints" :key="`r${i}`" class="we-probe-hint">{{ h }}</div>
+          </div>
+          <!-- `#555` 搜索试跑结论（关键词 / 每页状态 / 翻页是否真的生效） -->
+          <div v-if="f.path === 'searchUrl' && searchResult" class="we-probe-out" :class="{ bad: !searchResult.ok }">
+            <div class="we-probe-line">
+              🔎 关键词「{{ searchResult.keyword }}」· {{ searchResult.method || 'GET' }} ·
+              {{ searchResult.pageTemplate ? PAGE_TPL_ON : PAGE_TPL_OFF }}
+              <template v-if="searchResult.pageTemplate">
+                · 翻页：{{ searchResult.paging === 'advanced' ? '✅ 第 2 页内容不同' : searchResult.paging === 'same' ? '❌ 两页首项相同' : '无法判定' }}
+              </template>
+            </div>
+            <div v-if="searchResult.message" class="we-probe-hint">{{ searchResult.message }}</div>
+            <div v-for="p in searchResult.pages" :key="`sp${p.page}`" class="we-probe-val">
+              第 {{ p.page }} 页：HTTP {{ p.status || '—' }} · {{ p.bytes }} 字节
+              <template v-if="p.listCount !== null"> · 列表命中 {{ p.listCount }}</template>
+              <template v-if="p.firstItem"> · 首项「{{ p.firstItem }}」</template>
+            </div>
+            <div v-for="(h, i) in searchResult.problems" :key="`spb${i}`" class="we-probe-hint">{{ h }}</div>
+            <div v-if="searchResult.pages[0]?.html" class="we-probe-tip">
+              第 1 页已作为试跑物料 ⇒ 下面「书籍列表 / 书籍名 / 作者…」可以直接逐条试跑
+            </div>
+          </div>
+          <!-- `#555` 登录界面静态解析（按钮 / action / 输入框 + 三件套联动检查） -->
+          <div v-if="f.path === 'loginUi' && loginUiResult" class="we-probe-out" :class="{ bad: !loginUiResult.ok }">
+            <div class="we-probe-line">
+              🧩 按钮 {{ loginUiResult.buttons.length }} 个 · 输入框 {{ loginUiResult.fields.length }} 个
+              <template v-if="loginUiResult.multi"> · multi</template>
+              <template v-if="loginUiResult.post"> · post</template>
+            </div>
+            <div v-if="loginUiResult.error" class="we-probe-hint">{{ loginUiResult.error }}</div>
+            <div v-for="(b, i) in loginUiResult.buttons" :key="`b${i}`" class="we-probe-val">
+              按钮「{{ b.label || '(无文字)' }}」→
+              <code>{{ b.action || '(未写 action)' }}</code>
+              <span class="we-probe-why">{{ b.actionKind === 'fn' ? '函数调用' : b.actionKind === 'inline' ? '内联语句' : '没接线' }}</span>
+            </div>
+            <div v-if="loginUiResult.fields.length" class="we-probe-val">
+              输入框：{{ loginUiResult.fields.map((x) => x.name || x.type).join(' · ') }}
+            </div>
+            <div class="we-probe-val">
+              联动：登录地址 = {{ loginUiResult.linked.urlKind }} · 有界面 = {{ loginUiResult.linked.hasUi ? '是' : '否' }} · 有校验 JS = {{ loginUiResult.linked.hasCheckJs ? '是' : '否' }}
+            </div>
+            <div v-for="(w, i) in loginUiResult.warnings" :key="`w${i}`" class="we-probe-hint">{{ w }}</div>
+            <div v-for="(h, i) in loginUiResult.hints" :key="`lh${i}`" class="we-probe-hint">{{ h }}</div>
+          </div>
           <!-- `#551`：试跑结论（值 / 命中数 / 耗时 / 候选） -->
           <div v-if="probeResults[f.path]" class="we-probe-out" :class="{ bad: !probeResults[f.path].ok }">
             <div class="we-probe-line">{{ probeLine(probeResults[f.path]) }}</div>
-            <div v-if="probeResults[f.path].ok && probeResults[f.path].value" class="we-probe-val">解出：{{ probeResults[f.path].value.slice(0, 300) }}</div>
+            <!-- `#555` 作用域模式：逐项给值（行内字段的真实语义） -->
+            <template v-if="probeResults[f.path].itemCount != null">
+              <div class="we-probe-val">
+                列表 {{ probeResults[f.path].itemCount }} 项（在 <code>{{ probeResults[f.path].scopeRule }}</code> 内求值）
+              </div>
+              <div v-for="(v, i) in probeResults[f.path].values" :key="`pv${i}`" class="we-probe-val">
+                第 {{ i + 1 }} 项：{{ v || '（空）' }}
+              </div>
+            </template>
+            <!-- `#555` 列表容器：给元素片段，而不是整页文字拼成的一坨 -->
+            <template v-else-if="probeResults[f.path].samples?.length">
+              <div v-for="(s, i) in probeResults[f.path].samples" :key="`ps${i}`" class="we-probe-sample">{{ s }}</div>
+            </template>
+            <div v-else-if="probeResults[f.path].ok && probeResults[f.path].value" class="we-probe-val">解出：{{ probeResults[f.path].value.slice(0, 300) }}</div>
             <div v-for="(h, i) in probeResults[f.path].hints ?? []" :key="`h${i}`" class="we-probe-hint">{{ h }}</div>
             <div v-if="probeResults[f.path].candidates?.length" class="we-probe-cands">
               <div class="we-probe-tip">0 命中 —— 下面是这份物料里能命中的写法：</div>
@@ -954,6 +1354,16 @@ defineExpose({ syncJsonToRaw });
 /* `#551`：label 行改成 flex，试跑按钮靠右（诊断点在标题后） */
 .we-field label { display: flex; align-items: center; gap: 0; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
 .we-probe-btn { padding: 1px 6px; font-size: 11px; line-height: 1.4; }
+/* `#555` 搜索试跑的关键词输入（只挂在搜索地址那一行） */
+.we-kw { width: 180px; padding: 1px 6px; font-size: 11px; height: 20px; }
+/* `#555` 请求头预设按钮行 */
+.we-hdr-presets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+/* `#555` 列表元素片段（bookList / chapterList 的命中项） */
+.we-probe-sample {
+  font-family: var(--mono, monospace); font-size: 11px; color: var(--text-1);
+  background: var(--bg-3); border-radius: 4px; padding: 3px 6px; margin-top: 3px;
+  white-space: pre-wrap; word-break: break-all; max-height: 90px; overflow: auto;
+}
 /* `#551` 试跑物料区 */
 .we-probe-src { margin: 0 0 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-2); }
 .we-probe-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px; }

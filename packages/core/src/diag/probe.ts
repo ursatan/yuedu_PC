@@ -74,6 +74,17 @@ export interface ProbeRequest {
   pool?: JsSandboxPool & { __yueduWorkerPool?: boolean };
   /** 字段路径（仅回显，不构成判据） */
   field?: string;
+  /**
+   * **列表项作用域**（`#555`）：先按这条规则取列表项，再**在每个项内**求值 `rule`。
+   *
+   * 为什么需要：`ruleSearch.name` / `ruleToc.chapterName` 这类字段的语义是
+   * 「在**一个列表项**里取书名/章节名」，而此前试跑把它们直接对着**整页**求值 ⇒
+   * 命中的是页面上所有同类节点，`getString` 按 `\n` 拼成一大坨（用户实测反馈的原始症状）。
+   * 传了 `scopeRule`（如 `ruleSearch.bookList`）后，结果变成「列表 10 项 → 每项解出什么」。
+   */
+  scopeRule?: string;
+  /** 作用域取前 N 项（默认 3，上限 10）—— 只影响回显条数，不影响 `itemCount` */
+  scopeLimit?: number;
 }
 
 export interface ProbeResult {
@@ -101,6 +112,13 @@ export interface ProbeResult {
    * 与 `code` 的区别：code 是「这次试跑失败了」，hints 是「跑通了但形状可疑」。
    */
   hints?: string[];
+  /**
+   * 列表项数（只在给了 `scopeRule` 时有值）；此时 `values` = 各项解出的值，
+   * `hitCount` 同样表示**列表项数**（不是元素命中数——作用域模式下一个字段本来就没有这个数）。
+   */
+  itemCount?: number;
+  /** 作用域规则原文（回显，便于前端写清「在什么范围内求值」） */
+  scopeRule?: string;
 }
 
 export interface SelectorProbeRequest {
@@ -274,6 +292,62 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
   const { env } = makeProbeEnv(req);
   try {
     const ar = new AnalyzeRule(env).setContent(req.content, req.baseUrl);
+    /**
+     * ---- 作用域模式（`#555`）----
+     * 先把列表项取出来，再**逐项**求值 —— 这才是 `ruleSearch.name` / `ruleToc.chapterName`
+     * 这类「行内字段」的真实语义（对着整页求值必然把页面上所有同类节点拼成一坨）。
+     * ⚠️ 逐项求值用的是**同一份 Element**（零解析），不是把单项 HTML 重新 parse 一遍。
+     */
+    if (req.scopeRule && req.scopeRule.trim()) {
+      const scopeRule = req.scopeRule.trim();
+      const got = (await ar.getElements(scopeRule)) as unknown;
+      const items = (Array.isArray(got) ? got : [got]).filter((x) => x != null);
+      if (!items.length) {
+        return {
+          ...base,
+          ok: false,
+          hitCount: 0,
+          itemCount: 0,
+          scopeRule,
+          code: 'SELECTOR_MISS',
+          error: `作用域规则 0 命中（${scopeRule}）—— 先修列表规则，行内字段才有意义`,
+          ms: nowMs() - t0,
+        };
+      }
+      const limit = Math.min(Math.max(Math.trunc(req.scopeLimit ?? 3), 1), 10);
+      const per: string[] = [];
+      for (const item of items.slice(0, limit)) {
+        // 每项一个实例：内容不同，`domCache` 单槽会互相挤掉，但元素入参本就零解析
+        const sub = new AnalyzeRule(env).setContent(item);
+        const v = await sub.getString(rule, req.isUrl === true);
+        const s = typeof v === 'string' ? v : v == null ? '' : String(v);
+        per.push(truncate(s, VALUE_MAX).text);
+      }
+      const nonEmpty = per.filter((s) => s.trim() !== '').length;
+      const joined = per.join('\n');
+      const hints: string[] = [];
+      if (nonEmpty < per.length) {
+        hints.push(`${per.length} 项里有 ${per.length - nonEmpty} 项解出空 —— 列表项若本身正常，多半是该规则只对部分结构生效`);
+      }
+      if (items.length === 1) {
+        hints.push('作用域只命中 1 个列表项：搜索/发现页通常应命中多条，列表规则可能写窄了');
+      }
+      return {
+        ...base,
+        ok: nonEmpty > 0,
+        hitCount: items.length,
+        itemCount: items.length,
+        scopeRule,
+        values: per,
+        value: truncate(joined, VALUE_MAX).text,
+        length: joined.length,
+        ...(nonEmpty
+          ? {}
+          : { code: 'EMPTY_CONTENT', error: `作用域 ${items.length} 项，每项都解出空串（规则跑通但取不到文本）` }),
+        ...(hints.length ? { hints } : {}),
+        ms: nowMs() - t0,
+      };
+    }
     if (mode === 'elements') {
       const els = (await ar.getElements(rule)) as unknown[];
       const arr = Array.isArray(els) ? els : [els];
