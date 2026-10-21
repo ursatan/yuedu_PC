@@ -61,6 +61,27 @@ export const saveShelfUpdateConfig = (patch: { enabled?: boolean; intervalMin?: 
 export const runShelfUpdate = () =>
   json<{ ok: true; status: ShelfUpdateStatus }>('/api/shelf-update/run', { method: 'POST', body: '{}' });
 
+/* ---------------- `#558` /api/doctor/patrol/config ---------------- */
+
+/**
+ * 巡检间隔配置。用户口径：**只给四档**（24h / 3天 / 7天 / 30天），默认 7 天。
+ * 档位由服务端给（`options`），前端不硬编码 —— 否则两处漂移。
+ */
+export interface PatrolConfig {
+  hours: number;
+  options: number[];
+  defaultHours: number;
+  everyMs: number;
+  /** 被环境变量钉死 ⇒ 改不了（UI 要置灰并说明，不能让人白点） */
+  pinned?: boolean;
+}
+export const getPatrolConfig = () => json<PatrolConfig>('/api/doctor/patrol/config');
+export const savePatrolConfig = (hours: number) =>
+  json<{ ok: true; hours: number; everyMs: number }>('/api/doctor/patrol/config', {
+    method: 'POST',
+    body: JSON.stringify({ hours }),
+  });
+
 /* ---------------- /api/diag ---------------- */
 
 export interface DiagInfo {

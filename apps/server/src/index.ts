@@ -16,6 +16,8 @@ import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
 import { EngineHub } from '@yuedu/facade';
 import { createDoctorPatrol } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
+// `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
+import { patrolHours, setPatrolHours, PATROL_HOUR_OPTIONS, PATROL_DEFAULT_HOURS } from './doctor-patrol';
 import { LegadoEngine } from '@yuedu/engine-legado';
 import { classifyLoginUrl } from '@yuedu/engine-legado';
 import { sourceStorageKeys } from '@yuedu/engine-legado';
@@ -36,6 +38,9 @@ import {
   readLocalBookContent,
   readMobiCover,
   normalizeLocalBookOriginName,
+  // `#558` 试跑物料取页链（详情←发现/搜索、目录←详情、正文←目录）+ 物料格式化
+  resolveMaterial,
+  formatMaterial,
 } from '@yuedu/core';
 import type { LocalBookImport, UnifiedDetail } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
@@ -3162,11 +3167,40 @@ app.get<{ Querystring: { since?: string } }>('/api/doctor/patrol', async (req) =
   return doctorPatrol.view(Number.isFinite(n) && n > 0 ? n : undefined);
 });
 
-/** 手动触发一轮（用户不想等 6h；也用于验证巡检本身有没有在工作） */
+/** 手动触发一轮（用户不想等下一个间隔；也用于验证巡检本身有没有在工作） */
 app.post('/api/doctor/patrol/run', async () => {
   const snap = await doctorPatrol.run();
   if (!snap) return { ok: false, error: 'PATROL_FAILED（看服务端日志）' };
   return { ok: true, ...doctorPatrol.view() };
+});
+
+/**
+ * `#558` **巡检间隔**（用户：「巡检频率太高，设置页提供接口」）。
+ *
+ * 只给四档：24h / 3天 / 7天 / 30天，默认 7 天。取回的值里同时带「当前生效」与「选项」，
+ * 前端不必自己算 —— 也避免前端硬编码一份档位、后端另一份（两处漂移）。
+ */
+app.get('/api/doctor/patrol/config', async () => ({
+  hours: patrolHours(DATA_DIR),
+  options: PATROL_HOUR_OPTIONS,
+  defaultHours: PATROL_DEFAULT_HOURS,
+  everyMs: doctorPatrol.everyMs(),
+  /** 环境变量钉死了就不让改（改了也不生效，说清楚比让人白点一次好） */
+  pinned: Number(process.env['YUEDU_DOCTOR_PATROL_EVERY_MS'] ?? '') > 0,
+}));
+
+app.post<{ Body: { hours?: number } }>('/api/doctor/patrol/config', async (req, reply) => {
+  if (Number(process.env['YUEDU_DOCTOR_PATROL_EVERY_MS'] ?? '') > 0) {
+    return reply.code(409).send({
+      error: 'PINNED_BY_ENV',
+      detail: '巡检间隔被环境变量 YUEDU_DOCTOR_PATROL_EVERY_MS 钉住了，改设置不会生效',
+    });
+  }
+  const hours = Number(req.body?.hours);
+  const w = setPatrolHours(DATA_DIR, hours);
+  if (!w.ok) return reply.code(400).send({ error: 'BAD_HOURS', detail: w.error });
+  const ms = doctorPatrol.setEveryMs(hours * 3_600_000);
+  return { ok: true, hours, options: PATROL_HOUR_OPTIONS, everyMs: ms };
 });
 
 // 源变量（Legado「设置源变量」：聚合类源靠它注入 JSON 配置）
@@ -4091,6 +4125,76 @@ app.post<{
     /** `#557` 每页实际请求的地址/方法/请求体 —— 「构造出来的是什么」要看得到，否则没法判断规则对错 */
     resolved,
   };
+});
+
+/**
+ * **`#558` 试跑物料**：详情 / 目录 / 正文三 tab 的「不给地址就自动往上找」。
+ *
+ * 链条（用户口径，判据在 core `resolveMaterial`）：
+ *   详情 ← 发现首个**有地址**的分类首页 → 首个 bookUrl；没有发现规则 ← 搜索（默认 key，第 1 页）
+ *   目录 ← 详情页 tocUrl（没写就共用详情页地址） · 正文 ← 目录首章地址
+ *
+ * 服务端只做 IO：取页走 `fetchProbePage`（带源 header / Cookie / 字符集），其它全在 core。
+ * 返回 `chain` 让人看清「这一页到底是怎么来的」—— 自动取错了，猜是猜不出来的。
+ */
+app.post<{
+  Body: {
+    sourceId?: string;
+    source?: Record<string, unknown>;
+    target?: 'detail' | 'toc' | 'content';
+    url?: string;
+    keyword?: string;
+    bookSourceUrl?: string;
+    cs?: string;
+  };
+}>('/api/doctor/material', async (req, reply) => {
+  const b = req.body ?? {};
+  const raw = b.sourceId ? (hub.sources.get(b.sourceId)?.raw as Record<string, unknown> | undefined) : b.source;
+  if (!raw) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND', detail: '没有这个源，也没给 source' });
+  const target = b.target ?? 'detail';
+  if (!['detail', 'toc', 'content'].includes(target)) {
+    return reply.code(400).send({ error: 'BAD_TARGET', detail: 'target 只支持 detail / toc / content' });
+  }
+  const srcUrl = String(raw['bookSourceUrl'] ?? b.bookSourceUrl ?? '').trim();
+  const r = await resolveMaterial({
+    target,
+    ...(typeof b.url === 'string' && b.url.trim() ? { url: b.url.trim() } : {}),
+    ...(typeof b.keyword === 'string' && b.keyword.trim() ? { keyword: b.keyword } : {}),
+    ...(typeof raw['jsLib'] === 'string' && raw['jsLib'] ? { lib: raw['jsLib'] as string } : {}),
+    ...(srcUrl ? { baseUrl: srcUrl } : {}),
+    source: raw,
+    // 取页带源上下文（header / cookie / 字符集），与「取页」按钮同一条通路
+    fetch: async (url: string) => {
+      const got = await fetchProbePage(url, b.sourceId, b.cs);
+      return { content: got.content, status: got.status, error: got.error, baseUrl: got.baseUrl };
+    },
+  });
+  return {
+    ok: r.ok,
+    target: r.target,
+    url: r.url,
+    /** 物料正文（未格式化；前端拿到后自己决定要不要美化 —— 美化会动空白，得是用户的动作） */
+    content: r.content,
+    bytes: Buffer.byteLength(r.content, 'utf8'),
+    kind: r.kind,
+    chain: r.chain,
+    errors: r.errors,
+    ...(r.keyword ? { keyword: r.keyword } : {}),
+    ms: r.ms,
+  };
+});
+
+/**
+ * **`#558` 物料格式化**：自动识别 json / html / 文本。
+ *
+ * 放服务端而不是前端各写一份：判据只有 core 一份（`formatMaterial`）——
+ * 「JSON 只重排缩进」「HTML 跳过 script/pre」这两条一旦前端自己实现就会漂移，
+ * 而漂移的后果是**改坏物料**（往 `<script>` 里插换行会打断 JS 字符串）。
+ */
+app.post<{ Body: { text?: string; kind?: 'html' | 'json' | 'text' } }>('/api/doctor/format', async (req) => {
+  const b = req.body ?? {};
+  const r = formatMaterial(String(b.text ?? ''), b.kind);
+  return { ok: true, text: r.text, kind: r.kind, changed: r.changed, ...(r.note ? { note: r.note } : {}) };
 });
 
 /**

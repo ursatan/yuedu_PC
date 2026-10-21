@@ -16,8 +16,16 @@ import { useDictStore } from '../stores/dict';
 import { getSnapshot, importSnapshot } from '../user-data';
 import type { ImportResult } from '@yuedu/core/contract';
 // `#210` 运维分区：端点薄封装统一在这（URL 与方法只有这一份）
-import { getDiag, getShelfUpdate, getSystemErrors, runShelfUpdate, saveShelfUpdateConfig } from '../ops-api';
-import type { DiagInfo, ShelfUpdateStatus } from '../ops-api';
+import {
+  getDiag,
+  getPatrolConfig,
+  getShelfUpdate,
+  getSystemErrors,
+  runShelfUpdate,
+  savePatrolConfig,
+  saveShelfUpdateConfig,
+} from '../ops-api';
+import type { DiagInfo, PatrolConfig, ShelfUpdateStatus } from '../ops-api';
 // `#208` ⑤ UI 集成：WebDAV 同步 + 源分享（直链上传规则）
 import {
   getWebDav, putWebDav, deleteWebDav, testWebDav, syncWebDav,
@@ -425,6 +433,37 @@ const opsBusy = ref<'' | 'run' | 'save'>('');
 const intervalDraft = ref(60);
 let opsTimer: ReturnType<typeof setInterval> | null = null;
 
+/* `#558` 源医生巡检间隔（四档，默认 7 天）。配置不随 5s 轮询刷 —— 它只在用户改时才变 */
+const patrolCfg = ref<PatrolConfig | null>(null);
+const patrolMsg = ref<{ kind: 'ok' | 'err' | 'warn'; text: string } | null>(null);
+const patrolHoursDraft = ref<number>(168);
+
+async function loadPatrolCfg() {
+  try {
+    const c = await getPatrolConfig();
+    patrolCfg.value = c;
+    patrolHoursDraft.value = c.hours;
+  } catch {
+    patrolCfg.value = null; // 服务端没起就不显示这块的断言式文案
+  }
+}
+
+async function savePatrolCfg() {
+  patrolMsg.value = null;
+  try {
+    const r = await savePatrolConfig(Number(patrolHoursDraft.value));
+    patrolCfg.value = patrolCfg.value ? { ...patrolCfg.value, hours: r.hours, everyMs: r.everyMs } : null;
+    patrolMsg.value = { kind: 'ok', text: `已改为每 ${patrolLabel(r.hours)} 巡检一轮（立即生效，不用重启）` };
+  } catch (e) {
+    patrolMsg.value = { kind: 'err', text: `保存失败：${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+/** 168 → 「7 天」；不进位到月（30 天就写 30 天） */
+function patrolLabel(h: number): string {
+  return h % 24 === 0 && h >= 24 ? `${h / 24} 天` : `${h} 小时`;
+}
+
 /** 三个端点各拉各的；任何一个挂了只在面板里标一句，不连坐其它面板 */
 async function refreshOps() {
   const jobs: Promise<void>[] = [
@@ -447,6 +486,7 @@ watch(section, (s) => {
   if (opsTimer) { clearInterval(opsTimer); opsTimer = null; }
   if (s === 'ops') {
     void refreshOps();
+    void loadPatrolCfg();
     opsTimer = setInterval(() => void refreshOps(), 5000);
   }
 });
@@ -1626,7 +1666,33 @@ watch(section, (s) => {
 
       <!-- `#210` 运维：定时更新书架 / 性能面板 / 崩溃日志（数据全部来自服务端，浏览器桌面端都能用） -->
       <template v-else-if="section === 'ops'">
-        <h3>定时更新书架</h3>
+        <!-- `#558` 源医生巡检间隔（用户：频率太高，给接口） -->
+        <h3>源医生巡检</h3>
+        <div class="sh-sub">
+          服务端定时把全部源过一遍规则结构检查（不联网）：只播报「相对上一轮新增 / 恢复」的问题。
+          巡检本身很便宜（几百源 ≈ 亚秒级），但结论不会分钟级变化，<b>默认 7 天一轮</b>。
+        </div>
+        <div class="wd-actions" data-patrol-controls>
+          <label class="hint" style="display:flex;align-items:center;gap:6px">
+            巡检间隔
+            <select v-model.number="patrolHoursDraft" class="ops-input" data-patrol-hours :disabled="patrolCfg?.pinned">
+              <option v-for="h in patrolCfg?.options ?? [24, 72, 168, 720]" :key="h" :value="h">
+                {{ patrolLabel(h) }}{{ h === (patrolCfg?.defaultHours ?? 168) ? '（默认）' : '' }}
+              </option>
+            </select>
+          </label>
+          <button class="btn sm" data-patrol-save :disabled="!!patrolCfg?.pinned" @click="savePatrolCfg">保存</button>
+          <span v-if="patrolCfg?.pinned" class="hint" data-patrol-pinned>
+            被环境变量 YUEDU_DOCTOR_PATROL_EVERY_MS 钉住，这里改不了
+          </span>
+        </div>
+        <div v-if="patrolCfg" class="hint" data-patrol-meta>
+          当前生效：每 {{ patrolLabel(patrolCfg.hours) }} 一轮（{{ Math.round(patrolCfg.everyMs / 3600000) }} 小时）
+        </div>
+        <div v-else class="hint">读不到巡检配置（服务端没起？）</div>
+        <div v-if="patrolMsg" class="wd-msg" :class="patrolMsg.kind" data-patrol-msg>{{ patrolMsg.text }}</div>
+
+        <h3 style="margin-top: 26px">定时更新书架</h3>
         <div class="sh-sub">
           服务端每隔一段时间把书架里的在线书逐本重查一次目录：有新章节就在这里记下来。
           本地书和「关闭更新」的书不查。整个过程串行、带间隔，走与服务端其它请求相同的流量护栏。

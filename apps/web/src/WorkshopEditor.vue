@@ -165,7 +165,7 @@ async function fetchProbePage() {
       probeMsg.value = `取页失败 HTTP ${r.status}`;
       return;
     }
-    probeContent.value = await r.text();
+    probeContent.value = await autoFormat(await r.text());
     probeMsg.value = `已取到 ${probeContent.value.length} 字符（静态）`;
     // 静态取页拿到空壳 ⇒ 直接提示改用动态取页（否则用户会以为是规则写错）
     if (looksLikeShell(probeContent.value)) {
@@ -177,6 +177,132 @@ async function fetchProbePage() {
     fetchingPage.value = false;
   }
 }
+
+/* ---------------- `#558` 物料：自动取页链 + 格式化 ---------------- */
+
+interface MaterialStepOut {
+  step: string;
+  detail: string;
+  url?: string;
+  rule?: string;
+  status?: number;
+  value?: string;
+}
+interface MaterialInfo {
+  url: string;
+  kind: string;
+  chain: MaterialStepOut[];
+  errors: string[];
+  keyword?: string;
+}
+/** 每个 tab 一份「这一页是怎么来的」（自动取物料后填） */
+const materialInfo = ref<Record<string, MaterialInfo>>({});
+const materialBusy = ref(false);
+const formatting = ref(false);
+/**
+ * 哪些 tab 能「自动取物料」：只有详情/目录/正文。
+ * 搜索、发现自己就是**入口**（它们的按钮是「试跑」，物料该怎么来由它们自己算）。
+ */
+const materialTargetOf = computed<'detail' | 'toc' | 'content' | null>(() =>
+  tab.value === 'detail' ? 'detail' : tab.value === 'toc' ? 'toc' : tab.value === 'content' ? 'content' : null,
+);
+
+/** 自动格式化（走服务端同一份 core 判据；失败就原样返回，绝不吞内容） */
+async function autoFormat(text: string): Promise<string> {
+  if (!text.trim()) return text;
+  try {
+    const r = await fetch('/api/doctor/format', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    if (!r.ok) return text;
+    const j = (await r.json()) as { text?: string };
+    return typeof j.text === 'string' && j.text ? j.text : text;
+  } catch {
+    return text;
+  }
+}
+
+/** 手动「🧹 格式化」：用户粘贴的内容也能用（自动识别 html/json） */
+async function formatNow() {
+  if (!probeContent.value.trim()) return;
+  formatting.value = true;
+  try {
+    const r = await fetch('/api/doctor/format', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: probeContent.value }),
+    });
+    if (!r.ok) {
+      probeMsg.value = `格式化失败 HTTP ${r.status}`;
+      return;
+    }
+    const j = (await r.json()) as { text: string; kind: string; changed: boolean; note?: string };
+    probeContent.value = j.text;
+    probeMsg.value = j.changed
+      ? `已格式化（识别为 ${j.kind}）${j.note ? ` · ${j.note}` : ''}`
+      : `已经是整齐的 ${j.kind}，没改动${j.note ? ` · ${j.note}` : ''}`;
+  } catch {
+    probeMsg.value = '格式化失败（服务端没起或网络不通）';
+  } finally {
+    formatting.value = false;
+  }
+}
+
+/**
+ * **自动取物料**：详情 ← 发现/搜索，目录 ← 详情，正文 ← 目录（判据在 core `resolveMaterial`）。
+ * 取回后立刻格式化，并把「这一页是怎么来的」记下来 —— 自动取错了，光看页面是看不出来的。
+ */
+async function autoMaterial() {
+  const target = materialTargetOf.value;
+  if (!target) return;
+  materialBusy.value = true;
+  probeMsg.value = '';
+  renderInfo.value = null;
+  try {
+    const r = await fetch('/api/doctor/material', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        target,
+        ...(isDraft.value ? {} : { sourceId: props.source.id }),
+        ...(isDraft.value ? { source: raw.value } : {}),
+        ...(probeUrl.value.trim() ? { url: probeUrl.value.trim() } : {}),
+      }),
+    });
+    if (!r.ok) {
+      probeMsg.value = `自动取物料失败 HTTP ${r.status}`;
+      return;
+    }
+    const j = (await r.json()) as {
+      ok: boolean;
+      url: string;
+      content: string;
+      kind: string;
+      chain: MaterialStepOut[];
+      errors: string[];
+      keyword?: string;
+    };
+    materialInfo.value = {
+      ...materialInfo.value,
+      [tab.value]: { url: j.url, kind: j.kind, chain: j.chain ?? [], errors: j.errors ?? [], ...(j.keyword ? { keyword: j.keyword } : {}) },
+    };
+    if (j.content) {
+      // 地址先记下来：后面「取页」要按它补全相对链接
+      probeUrl.value = j.url;
+      probeContent.value = await autoFormat(j.content);
+      probeMsg.value = `已自动取到 ${tab.value === 'detail' ? '详情' : tab.value === 'toc' ? '目录' : '正文'}页 ${probeContent.value.length} 字符`;
+    } else {
+      probeMsg.value = '自动取物料失败：没取到页面（看下面的链条说明）';
+    }
+  } catch {
+    probeMsg.value = '自动取物料失败（服务端没起或网络不通）';
+  } finally {
+    materialBusy.value = false;
+  }
+}
+
 
 /**
  * 「这份 HTML 是不是空壳」—— 静态抓取最常见的失败形状。
@@ -230,7 +356,7 @@ async function fetchProbePageRendered() {
       probeMsg.value = `动态取页失败：${j.error ?? '渲染层没有返回内容（这台机器没有可用 Chromium？）'}`;
       return;
     }
-    probeContent.value = j.html;
+    probeContent.value = await autoFormat(j.html);
     renderInfo.value = { layers: j.layers, ms: j.ms, bytes: j.bytes, hints: j.hints ?? [] };
     probeMsg.value = `已取到渲染后的 ${j.html.length} 字符（${j.ms}ms）`;
   } catch {
@@ -1498,7 +1624,42 @@ defineExpose({ syncJsonToRaw });
             >{{ renderingPage ? '渲染中…' : '🖥 动态取页' }}</button>
             <button class="btn sm ghost" @click="probeContent = ''">清空</button>
           </div>
+          <!-- `#558` 自动取物料：不填地址也能拿到本 tab 该看的那一页 -->
+          <div v-if="materialTargetOf" class="we-probe-row">
+            <button class="btn sm" :disabled="materialBusy" @click="autoMaterial">
+              {{ materialBusy ? '自动取…' : `🔗 自动取${materialTargetOf === 'detail' ? '详情' : materialTargetOf === 'toc' ? '目录' : '正文'}页` }}
+            </button>
+            <span class="we-probe-tip">
+              留空地址也行：{{
+                materialTargetOf === 'detail'
+                  ? '详情页 ← 发现首个分类首页 → 首个书籍地址（没有发现规则就自动搜一次）'
+                  : materialTargetOf === 'toc'
+                    ? '目录页 ← 详情页的「目录地址」，没写就共用详情页'
+                    : '正文页 ← 目录里的首章地址'
+              }}
+            </span>
+          </div>
           <textarea v-model="probeContent" class="we-input we-probe-area" rows="5" placeholder="粘贴 HTML / JSON（不入库，仅本次编辑会话可见）"></textarea>
+          <div class="we-probe-row">
+            <!-- 用户粘贴的内容也能格式化（自动识别 html/json） -->
+            <button class="btn sm ghost" :disabled="formatting || !probeContent.trim()" @click="formatNow">
+              {{ formatting ? '格式化…' : '🧹 格式化' }}
+            </button>
+            <span class="we-probe-tip">自动识别 HTML / JSON：JSON 只重排缩进；HTML 只在块级标签前断行，`&lt;script&gt;`/`&lt;pre&gt;` 原样不动</span>
+          </div>
+          <!-- `#558` 自动取物料的链条：这一页到底是怎么来的（自动取错了靠这个才看得出来） -->
+          <div v-if="materialInfo[tab]" class="we-probe-chain">
+            <div class="we-probe-tip">
+              这一页的来路（{{ materialInfo[tab].kind }}<template v-if="materialInfo[tab].keyword"> · 搜索 key={{ materialInfo[tab].keyword }}</template>）：
+            </div>
+            <div v-for="(s, i) in materialInfo[tab].chain" :key="`ms${i}`" class="we-probe-val">
+              <span class="we-chain-step">{{ s.step }}</span> {{ s.detail }}
+              <template v-if="s.rule"> · 规则 <code>{{ s.rule }}</code></template>
+              <template v-if="s.value"> · 值 <code>{{ s.value }}</code></template>
+              <template v-if="s.status"> · HTTP {{ s.status }}</template>
+            </div>
+            <div v-for="(e, i) in materialInfo[tab].errors" :key="`me${i}`" class="we-probe-hint">⚠️ {{ e }}</div>
+          </div>
           <div class="we-probe-tip">
             物料 {{ probeContent.length }} 字符 · 静态取页拿的是「原始响应」（不执行 JS）；
             懒加载 / SPA 页面取不到内容时点「动态取页」
@@ -1895,6 +2056,12 @@ defineExpose({ syncJsonToRaw });
 .we-probe-out.bad .we-probe-line { color: var(--red); }
 .we-probe-val { margin-top: 3px; font-size: 11px; color: var(--muted); word-break: break-all; white-space: pre-wrap; max-height: 90px; overflow: auto; }
 .we-probe-hint { margin-top: 3px; font-size: 11px; color: var(--orange); }
+/* `#558` 物料取页链：每一步一行，步骤名做成小标签，扫一眼就能看出「卡在哪一步」 */
+.we-probe-chain { margin-top: 6px; border-left: 2px solid var(--line); padding-left: 8px; }
+.we-chain-step {
+  display: inline-block; min-width: 62px; font-size: 10.5px; color: var(--acc);
+  background: var(--bg-1); border-radius: 4px; padding: 0 5px; margin-right: 4px;
+}
 .we-probe-cands { margin-top: 5px; display: flex; flex-direction: column; gap: 3px; }
 .we-probe-cand { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
 .we-probe-cand code { font-size: 11px; color: var(--acc); background: var(--bg-1); padding: 1px 5px; border-radius: 4px; }

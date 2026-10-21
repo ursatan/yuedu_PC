@@ -289,6 +289,109 @@ function samplesOf(els: unknown[], n: number = SAMPLE_N, max: number = SAMPLE_MA
 }
 
 /**
+ * `#558` **0 命中时往下钻一层：到底是「选择器没选中元素」还是「选中了但取不到文本」**。
+ *
+ * 用户实测三例（速读谷自制源）都被旧提示挡在门外 —— 旧提示只有一句
+ * 「作用域 10 项，每项都解出空串（规则跑通但取不到文本）」，同一句话对应三种完全不同的改法：
+ *
+ * | 用户写的 | 真因 | 正确写法 |
+ * |---|---|---|
+ * | `@css:.item a img@src` | 行内规则**自带列表容器选择器** —— 行内字段在**项内**求值，项里没有嵌套的 `.item` | `a img@src` |
+ * | `@css:.itemtxt p:eq(1) a@text` | jsoup `:eq(n)` 是**父元素下的元素兄弟序号**（0 基），不是「第 n 个同名标签」；此页 `h3` 占 0、三个 `p` 占 1/2/3，`p:eq(1)` 是第一个 p（无 `<a>`） | `p:eq(2) a@text` 或 `p@a@text` |
+ * | `p.1 a@text` | `.N` 段末索引：`.N` 只在**该段末尾**生效（`p.1`=第 2 个 p）；后面还有选择器时被当类名 | `p.1@a@text` |
+ *
+ * 三条都不是引擎 bug（与 Legado 上游同口径：`AnalyzeByJSoup.getElementsSingle` 只对整段做
+ * `findIndexSet`，`.N` 不在末尾就落到 `temp.select(beforeRule)`）—— 所以这里**只解释、不改规则**。
+ */
+export function explainItemRule(opts: {
+  rule: string;
+  scopeRule: string;
+  /** 选择器部分在「第一项」内命中的元素数（-1 = 没测出来） */
+  elCount: number;
+  /** 取的是哪个指令（text / href / src …），写进提示里 */
+  prop: string;
+}): { code: string; error: string; hints: string[] } | null {
+  const raw = opts.rule.trim();
+  const isCss = /^@css:/i.test(raw);
+  const body = isCss ? raw.slice(5).trim() : raw;
+  const at = body.lastIndexOf('@');
+  const sel = (at === -1 ? body : body.slice(0, at)).trim();
+  const prop = at === -1 ? 'text' : body.slice(at + 1).trim();
+  if (!sel) return null;
+
+  const hints: string[] = [];
+  let code = 'EMPTY_CONTENT';
+  let reason = '';
+
+  // ① 行内规则自带列表容器选择器（最常见的「看着对、永远空」）
+  const scope = opts.scopeRule.replace(/^@css:/i, '').trim();
+  const head = sel.split(/[\s>+~]+/)[0] ?? '';
+  if (scope && head && (head === scope || scope.endsWith(head) || head.endsWith(scope))) {
+    const rest = sel.slice(sel.indexOf(head) + head.length).trim().replace(/^[>+~]\s*/, '');
+    const fix = rest ? `${rest}@${prop}` : `a img@${prop}`;
+    code = 'CONTAINER_IN_RULE';
+    reason = `规则里带了列表容器选择器「${head}」`;
+    hints.push(
+      `行内字段是在**列表项内部**求值的：项里没有嵌套的「${head}」，所以这条永远 0 命中。` +
+        `把容器前缀去掉 —— 改成 \`${fix}\`（左边界面的「书籍列表」命中样本就是项内结构）。`,
+    );
+  }
+
+  // ② :eq/:gt/:lt —— jsoup 语义是「父元素下的元素兄弟序号」，不是「第几个同类标签」
+  const eq = sel.match(/:(?:eq|gt|lt)\(\s*(-?\d+)\s*\)/i);
+  if (eq) {
+    /**
+     * ⚠️ 这里**不要**按 `head` 拼一个「去掉伪类」的写法当建议：`p:eq(1) a` 去掉 `:eq` 变成
+     * `p a`，取到的是**第一个 p 里的 a**（往往是书名链接），看着能跑、值却是错的 ——
+     * 比 0 命中更坏。只给两条不会取错值的改法：按序号数对，或换成语义锚定。
+     */
+    hints.push(
+      `\`:eq(${eq[1]})\` 的判据是**父元素下的元素兄弟序号**（0 基，中间夹着别的标签也算一位），` +
+        `不是「第 ${Number(eq[1]) + 1} 个同名标签」。两种改法：① 照兄弟顺序数对，把序号改成真正的位数；` +
+        `② 换成不依赖序号的写法 —— \`p:has(a)@text\`（要「含链接的那个 p」时最稳）或 \`p.1@a@text\`（\`.1\` = 匹配集里第 2 个）。`,
+    );
+    if (!reason) reason = `:eq(${eq[1]}) 的序号对不上`;
+  }
+
+  // ③ `.N` 索引只在段末生效（`p.1 a` 里的 `.1` 会被当类名）
+  if (!isCss) {
+    const mid = sel.match(/([A-Za-z][\w-]*)\.(\d+)(?=[\s>+~])/);
+    if (mid) {
+      hints.push(
+        `\`.N\` 段末索引只在**该段末尾**生效（\`${mid[1]}.${mid[2]}\` = 第 ${Number(mid[2]) + 1} 个 ${mid[1]}）；` +
+          `\`${sel}\` 里的 \`.${mid[2]}\` 后面还有选择器，会被当成 class ⇒ 0 命中。` +
+          `按序号取再往下走要**分段**：\`${mid[1]}.${mid[2]}@a@${prop}\`。`,
+      );
+      if (!reason) reason = `\`.${mid[2]}\` 不在段末，被当成类名`;
+    }
+  }
+
+  // ④ 元素命中了但取不到值（选择器没错，是指令选错了）
+  if (opts.elCount > 0) {
+    hints.push(
+      `选择器在项内命中 ${opts.elCount} 个元素，但取 \`@${prop}\` 得到空：` +
+        `这些元素没有该属性（例如对 \`div\` 取 \`@src\`），或文本在子节点里（\`@text\` 是包含子孙的文本，` +
+        `只想要本节点文字用 \`@ownText\`）。`,
+    );
+    if (!reason) reason = `元素命中 ${opts.elCount} 个，但 \`@${prop}\` 取不到值`;
+    code = 'PROP_EMPTY';
+  } else if (opts.elCount === 0 && !reason) {
+    reason = `选择器在项内 0 命中（\`${sel}\`）`;
+    hints.push(
+      `\`${sel}\` 在这个项里找不到任何节点。对照左边界面的「书籍列表」样本看项内真实结构 —— ` +
+        '标签名/类名差一个字符就是 0 命中，而 0 命中不会报错。',
+    );
+  }
+
+  if (!reason) return null;
+  return {
+    code,
+    error: `每项都解出空：${reason}（不是「规则语法错」，是「取不到」）`,
+    hints,
+  };
+}
+
+/**
  * **B. 单字段试跑**：一条字段规则 + 一份内容 → 解出的值 / 命中数 / 耗时。
  *
  * 语义与引擎完全一致：`mode='string'` 就是 `getString`（URL 字段传 `isUrl: true`），
@@ -361,6 +464,35 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
       if (items.length === 1) {
         hints.push('作用域只命中 1 个列表项：搜索/发现页通常应命中多条，列表规则可能写窄了');
       }
+      /**
+       * `#558` 全空时**往下钻一层**：先在「第一项」内单独求一次选择器，看是 0 元素还是
+       * 「元素有了但取不到值」—— 这两种情况的改法完全不同，旧提示把它们混成一句。
+       */
+      let diag: { code: string; error: string; hints: string[] } | null = null;
+      if (nonEmpty === 0) {
+        let elCount = -1;
+        try {
+          const firstItem = items[0];
+          const subEls = new AnalyzeRule(env).setContent(firstItem);
+          const body = /^@css:/i.test(rule) ? rule.slice(5).trim() : rule.trim();
+          const at = body.lastIndexOf('@');
+          const selOnly = at === -1 ? body : body.slice(0, at).trim();
+          if (selOnly) {
+            const hit = (await subEls.getElements(selOnly)) as unknown;
+            elCount = (Array.isArray(hit) ? hit : hit == null ? [] : [hit]).length;
+          }
+        } catch {
+          elCount = -1; // 量不出来就不说数量，别编
+        }
+        const body = /^@css:/i.test(rule) ? rule.slice(5).trim() : rule.trim();
+        const at = body.lastIndexOf('@');
+        diag = explainItemRule({
+          rule,
+          scopeRule,
+          elCount,
+          prop: at === -1 ? 'text' : body.slice(at + 1).trim(),
+        });
+      }
       return {
         ...base,
         ok: nonEmpty > 0,
@@ -372,8 +504,11 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
         length: joined.length,
         ...(nonEmpty
           ? {}
-          : { code: 'EMPTY_CONTENT', error: `作用域 ${items.length} 项，每项都解出空串（规则跑通但取不到文本）` }),
-        ...(hints.length ? { hints } : {}),
+          : {
+              code: diag?.code ?? 'EMPTY_CONTENT',
+              error: diag?.error ?? `作用域 ${items.length} 项，每项都解出空串（规则跑通但取不到文本）`,
+            }),
+        ...(diag?.hints.length || hints.length ? { hints: [...(diag?.hints ?? []), ...hints] } : {}),
         ms: nowMs() - t0,
       };
     }

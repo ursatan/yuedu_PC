@@ -73,6 +73,10 @@ export interface DoctorPatrol {
   view(since?: number): PatrolView;
   /** 启动定时（返回停止句柄，便于测试与优雅退出） */
   start(): { stop(): void };
+  /** `#558` 当前生效的间隔（ms） */
+  everyMs(): number;
+  /** `#558` 改间隔并立即重排（设置页保存后调；不传则按配置文件重读） */
+  setEveryMs(ms?: number): number;
   /** 当前是否已跑过至少一轮 */
   readonly ready: boolean;
 }
@@ -87,10 +91,69 @@ export function patrolDelayMs(): number {
   return Number.isFinite(n) && n >= 0 ? n : 30_000;
 }
 
-/** 巡检间隔（默认 6h） */
-export function patrolEveryMs(): number {
-  const n = Number(process.env['YUEDU_DOCTOR_PATROL_EVERY_MS'] ?? 6 * 60 * 60 * 1000);
-  return Number.isFinite(n) && n > 0 ? n : 6 * 60 * 60 * 1000;
+/**
+ * `#558` **巡检间隔可配**（用户 2026-10-21：「巡检频率太高，设置页提供接口」）。
+ *
+ * 可选档位只有四档，**不让用户填任意值**：巡检要遍历全源 + lint，间隔太短等于持续占 CPU，
+ * 而它的结论（规则结构问题）本来就不会分钟级变化。默认 **7 天**（此前硬编码 6h —— 一天跑 4 轮，
+ * 每轮结论几乎一样，纯浪费）。
+ *
+ * 优先级：环境变量（测试/CI 要能钉死）> 配置文件 > 默认 7 天。
+ */
+export const PATROL_HOUR_OPTIONS = [24, 72, 168, 720] as const;
+export const PATROL_DEFAULT_HOURS = 168;
+export const PATROL_CONFIG_FILE = 'doctor-config.json';
+
+interface PatrolConfig {
+  /** 巡检间隔（小时） */
+  patrolHours?: number;
+}
+
+function configPath(dataDir: string): string {
+  return join(dataDir, PATROL_CONFIG_FILE);
+}
+
+/** 读配置（坏文件当没有 —— 不能因为一个坏 JSON 让服务起不来） */
+function readConfig(dataDir: string): PatrolConfig {
+  try {
+    const p = configPath(dataDir);
+    if (!existsSync(p)) return {};
+    const j = JSON.parse(readFileSync(p, 'utf-8')) as PatrolConfig;
+    return j && typeof j === 'object' ? j : {};
+  } catch {
+    return {};
+  }
+}
+
+/** 当前生效的巡检间隔（小时） */
+export function patrolHours(dataDir?: string): number {
+  const envN = Number(process.env['YUEDU_DOCTOR_PATROL_EVERY_MS']);
+  if (Number.isFinite(envN) && envN > 0) return envN / 3_600_000;
+  if (dataDir) {
+    const h = readConfig(dataDir).patrolHours;
+    if (typeof h === 'number' && (PATROL_HOUR_OPTIONS as readonly number[]).includes(h)) return h;
+  }
+  return PATROL_DEFAULT_HOURS;
+}
+
+/** 写配置；只接受四档之一（越界直接拒绝，不悄悄纠正） */
+export function setPatrolHours(dataDir: string, hours: number): { ok: boolean; error?: string } {
+  if (!(PATROL_HOUR_OPTIONS as readonly number[]).includes(hours)) {
+    return { ok: false, error: `巡检间隔只支持 ${PATROL_HOUR_OPTIONS.join(' / ')} 小时这四档` };
+  }
+  try {
+    if (!existsSync(dataDir)) mkdirSync(dataDir, { recursive: true });
+    const next: PatrolConfig = { ...readConfig(dataDir), patrolHours: hours };
+    writeFileSync(configPath(dataDir), JSON.stringify(next, null, 2), 'utf-8');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: `写配置失败：${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+/** 巡检间隔（ms）。`dataDir` 给了才读用户配置；不给走环境变量/默认值。 */
+export function patrolEveryMs(dataDir?: string): number {
+  return Math.round(patrolHours(dataDir) * 3_600_000);
 }
 
 export function createDoctorPatrol(deps: DoctorPatrolDeps): DoctorPatrol {
@@ -106,6 +169,10 @@ export function createDoctorPatrol(deps: DoctorPatrolDeps): DoctorPatrol {
   let running = false;
   let runs = 0;
   let timer: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval> | null = null;
+  /** `#558` 生效中的间隔（ms）—— 启动时从配置读一次，设置页改了就重排 */
+  let everyMs = patrolEveryMs(deps.dataDir);
+  /** 定时是否已进入「按间隔循环」阶段（首轮的 setTimeout 不算） */
+  let cycling = false;
 
   function load(): PatrolSnapshot | null {
     try {
@@ -222,6 +289,24 @@ export function createDoctorPatrol(deps: DoctorPatrolDeps): DoctorPatrol {
   return {
     run,
     view,
+    everyMs() {
+      return everyMs;
+    },
+    /**
+     * 改间隔：清掉现有循环、按新值重排。
+     * ⚠️ 只重排 `setInterval` 那一段；首轮那个 `setTimeout` 若还在等，**不要**动它
+     * （否则「设置页点一下保存」就等于把首轮巡检推迟一整个间隔）。
+     */
+    setEveryMs(ms?: number) {
+      everyMs = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : patrolEveryMs(deps.dataDir);
+      if (cycling && timer) {
+        clearInterval(timer as ReturnType<typeof setInterval>);
+        timer = setInterval(() => void run(), everyMs);
+        (timer as ReturnType<typeof setInterval>).unref?.();
+      }
+      log(`巡检间隔已改为每 ${Math.round(everyMs / 3_600_000)}h 一轮`);
+      return everyMs;
+    },
     start() {
       if (!patrolEnabled()) {
         log('巡检已关闭（YUEDU_DOCTOR_PATROL=0）');
@@ -232,7 +317,8 @@ export function createDoctorPatrol(deps: DoctorPatrolDeps): DoctorPatrol {
       };
       timer = setTimeout(() => {
         tick();
-        timer = setInterval(tick, patrolEveryMs());
+        timer = setInterval(tick, everyMs);
+        cycling = true;
         // `unref`：巡检是后台任务，不该因为它而让进程（或测试）退不出去
         (timer as ReturnType<typeof setInterval>).unref?.();
       }, patrolDelayMs());
@@ -241,13 +327,14 @@ export function createDoctorPatrol(deps: DoctorPatrolDeps): DoctorPatrol {
       log(
         `巡检已启动：${patrolDelayMs()}ms 后跑一轮（` +
           `${prev ? '与磁盘基线对比，只报新增' : '**首轮建基线，不播报**'}），` +
-          `之后每 ${Math.round(patrolEveryMs() / 3_600_000)}h 一轮`,
+          `之后每 ${Math.round(everyMs / 3_600_000)}h 一轮`,
       );
       return {
         stop() {
           if (timer) clearTimeout(timer as ReturnType<typeof setTimeout>);
           if (timer) clearInterval(timer as ReturnType<typeof setInterval>);
           timer = null;
+          cycling = false;
         },
       };
     },
