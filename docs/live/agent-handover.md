@@ -57,8 +57,9 @@ node -e "fetch('http://127.0.0.1:3000/api/sources').then(r=>console.log('HTTP',r
 cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 ```
 
-> 想跑测试：`pnpm -r test` 期望 **1377 条全绿 0 失败**（10-07 实测；分包与已知抖动 `#316` 见 manual §2.2）。
-> ⚠️ core 失败会让 pnpm 提前退出 ⇒ 按包分别跑。
+> 想跑测试：`pnpm -r test --no-bail` —— **core 一失败 pnpm 就提前退出**（10-22 实测：后面的包直接不跑），
+> 所以看全貌必须加 `--no-bail`。10-22 实测 core **913** 条；已知抖动两条，**单跑必过、都不是回归**：
+> `#554`（server 真 Chromium）· core 全量偶发 1 条（`#557` 起：沙箱拒读 undici 常量）。分包口径见 manual §2.2。
 
 ### 2.3 先确认「东西都在」
 
