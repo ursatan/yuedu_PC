@@ -342,6 +342,109 @@ function hostOfUrl(u: string): string {
   }
 }
 
+/** 挑战页特征的**服务端**判据（与 core `isChallengePage` 同一语义，这里只扫开头 2KB 够快） */
+const looksLikeChallengePage = (h: string): boolean =>
+  /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(String(h ?? '').slice(0, 2048));
+
+/**
+ * `#564` **有头浏览器过盾（唯一实现）** —— 引擎的 antibot 重放与试跑探针共用这一份。
+ *
+ * ★ 为什么必须**有头**（`acquireSession` 默认 `headless:false` + `findFullChromium()`）：
+ *   用户实测（138阅读网🌟，2026-10-22）：无头（`chrome-headless-shell` 的 `--dump-dom`）
+ *   拿回来永远是被 CF 认出来的挑战页；**有头完整 Chrome** 才能跑完 CF 的 JS 挑战拿到正文。
+ *   窗口用 `--window-position=-3200,-2400` 挪到屏幕外 + `bringToFront:false` + `activate:false`
+ *   ⇒ 用户全程看不到窗口（`#488` 实测口径），看得见的是真正需要人工时的**内嵌验证窗**浮层。
+ *
+ * 流程：拉起/接管该源的常驻有头会话 → 同一次渲染里 `delayMs` 等挑战跑完（CF 的定时器挑战
+ *   在 load 之后还要 3~8s；分两次渲染无效，每次都是新 tab 从头开始）→ 仍是挑战页 ⇒ 冷启动
+ *   再等一轮 → 成功则回收会话 cookie 进源 CookieJar → 仍失败则（可选）开内嵌验证窗让用户人工过。
+ */
+async function antibotPassPage(
+  url: string,
+  sourceId: string,
+  opts: { openVerification?: boolean; background?: boolean } = {},
+): Promise<{ html: string; via?: string; cleared?: boolean }> {
+  if (opts.background) return { html: '', via: '后台任务（不起有头）' };
+  await acquireSession(sessionKeyOf(sourceId), {
+    // `#488` 带上要渲染的 URL：不传 ⇒ `finishAcquire` 不会建/不导航 pageTarget ⇒ 窗口里只剩 about:blank
+    url,
+    extraArgs: ['--window-position=-3200,-2400'],
+    pinned: true,
+    bringToFront: false,
+  });
+  // 接管旧进程也要立刻挪出屏幕（启动参数传不进已存在的进程，用 CDP 兜底挪一次）
+  try {
+    const sOff = await getSession(sessionKeyOf(sourceId));
+    if (sOff) await moveWindowOffscreen(sOff);
+  } catch {
+    /* 挪不动不影响结果 */
+  }
+  touchSession(sessionKeyOf(sourceId)); // `#490` 重放不经过 acquire ⇒ 手动续期
+  {
+    const c = lastClientOf.get(String(sourceId));
+    if (c) {
+      console.warn(`[hub] antibot 触发来源：${sourceId} · act=${c.act} · ua=${c.ua || '(无)'} · ref=${c.ref || '(无)'}`);
+    }
+  }
+  const host = hostOfUrl(url);
+  const warm = host ? Date.now() - (clearedHosts.get(host) ?? 0) < CLEARED_TTL_MS : false;
+  const waitMs = warm ? 1200 : 6500;
+  let html = await renderWithSession(url, { sourceId, delayMs: waitMs, timeoutMs: warm ? 12_000 : 20_000, activate: false });
+  const tooSmall = (h: string): boolean => !h || h.length < 500;
+  if (html && (looksLikeChallengePage(html) || (warm && tooSmall(html)))) {
+    await new Promise((r2) => setTimeout(r2, warm ? 3000 : 6000));
+    html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: false });
+  }
+  try {
+    const sBlank = await getSession(sessionKeyOf(sourceId));
+    if (sBlank) await closeBlankTabs(sBlank);
+  } catch {
+    /* 收不收都不影响结果 */
+  }
+  if (!html || looksLikeChallengePage(html)) {
+    if (host) clearedHosts.delete(host);
+    console.warn(`[hub] antibot-replay 渲染后仍是挑战页（需人工过验证）：${sourceId} · ${String(url).slice(0, 100)}`);
+    if (opts.openVerification) {
+      try {
+        const v = await openVerification({ sourceId, url });
+        console.warn(`[hub] antibot-replay ⇒ 已开内嵌验证窗 ${v.id}（前端弹浮层让用户在页内过验证）`);
+      } catch (e) {
+        console.warn(`[hub] antibot-replay ⇒ 开内嵌验证窗失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return { html: '', via: '有头也未过盾' };
+  }
+  if (host) clearedHosts.set(host, Date.now());
+  // 回收会话 cookie 进源 CookieJar（best-effort）：下次静态请求也带得上
+  try {
+    const s = await getSession(sessionKeyOf(sourceId));
+    if (s) {
+      const all = await readCookiesViaCdp(s);
+      const src = hub.sources.get(sourceId);
+      const siteRoot = String((src?.raw as Record<string, unknown> | undefined)?.['bookSourceUrl'] ?? '').split('#')[0] ?? url;
+      const hosts = harvestHosts([siteRoot, url]).filter(Boolean);
+      const { picked } = pickLoginCookies(
+        all.map((c) => ({ name: String(c.name ?? '').trim(), value: String(c.value ?? ''), domain: String(c.domain ?? ''), path: '/' })),
+        hosts,
+      );
+      const map: Record<string, string> = {};
+      for (const c of picked) map[c.name] = c.value;
+      if (Object.keys(map).length) {
+        hub.mergeSourceCookies(sourceId, map);
+        try {
+          fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+        } catch {
+          /* 落盘失败不影响 */
+        }
+        console.log(`[hub] antibot-replay 回收 cookie ${Object.keys(map).length} 条 → ${sourceId}`);
+      }
+    }
+  } catch {
+    /* 回收失败不影响 */
+  }
+  return { html, via: warm ? '有头会话（已清关快路径）' : '有头 Chromium 过盾', cleared: true };
+}
+
 const hub = new EngineHub({
   timeoutMs: 60_000, // Legado callTimeout（HttpHelper.kt:62）
   // M4：worker 池沙箱 —— ctx.sandbox 的 JS 在独立线程执行，硬超时自动 terminate
@@ -357,7 +460,7 @@ const hub = new EngineHub({
       ? undefined
       : async (url, sourceId, ctx) => {
           /**
-           * `#496` **后台任务撞 CF ⇒ 不起有头、静默跳过**（用户实测的真凶：`#210 定时更新书架`
+           *  **后台任务撞 CF ⇒ 不起有头、静默跳过**（用户实测的真凶：
            * 每 60min 遍历书架逐本拉 detail，13txt 那本一撞 CF 就弹出 Chromium —— 而用户根本没在操作）。
            * 后台任务拿到的是「本轮这源没有新内容」，用户主动访问时才会起有头 + 弹验证浮层。
            */
@@ -367,166 +470,14 @@ const hub = new EngineHub({
             );
             return null;
           }
-          // 会话是**惰性**的（getSession 只查不建）⇒ 浏览时第一次撞 WAF 需要先拉起
-          // 该源的有头常驻 Chrome（`headless:false`，完整指纹 ⇒ CF 的 JS 挑战多数能自动过）
           /**
-           * `#488` 真机实测（138阅读网）暴露的两个**静默**缺陷，都是这条 acquire 少传了参数：
-           *  ① **没传 `extraArgs`** ⇒ 窗口不在屏幕外 ⇒ 用户每次切分类/点卡片都看到 Chrome
-           *     弹出来（#482 只给内嵌验证窗传了 `--window-position`，这条通路忘了）。
-           *  ② **没传 `pinned`** ⇒ 会话参与 TTL 回收，闲置 5min 被 `idleReap` 杀掉；
-           *     而 `cf_clearance` 是**会话级 cookie**（进程退出即失效）⇒ 下次又要重新过 CF
-           *     —— 这就是用户问的「不是拿到 cookie 了么，为什么每次都弹验证」的真因：
-           *     cookie 确实回收了（落盘 4 条），但**渲染通路复用的是浏览器进程内的会话**，
-           *     进程一死，磁盘上那份对渲染没用（http 直连又因 UA/TLS 指纹绑定不可用）。
+           *  实现**只留一份**：有头过盾的完整流程在 ；
+           * 这里只补「撞盾后要不要开内嵌验证窗」这一条调用方差异。
            */
-          await acquireSession(sessionKeyOf(sourceId), {
-            // `#488` 带上要渲染的 URL：不传 ⇒ `finishAcquire` 不会建/不导航 pageTarget
-            // ⇒ 用户看到「窗口里只剩 about:blank」（截图里的空标签就是这个）。
-            url,
-            extraArgs: ['--window-position=-3200,-2400'],
-            pinned: true,
-            // `#488` 不带 `bringToFront`：抢前台会让（屏幕外的）窗口闪出来，
-            // 而画面该由 screencast 浮层呈现（见下面「需人工」分支的 openVerification）。
-            bringToFront: false,
-          });
-          /**
-           * `#488` **接管旧进程也立刻挪出屏幕**：修复前拉起的可见窗口会被服务端按
-           * `DevToolsActivePort` 接管（`reused:true`），此时启动参数传不进去
-           * ⇒ 用 CDP 兜底挪一次。否则「重启后第一次仍然弹窗」。
-           */
-          try {
-            const sOff = await getSession(sessionKeyOf(sourceId));
-            if (sOff) await moveWindowOffscreen(sOff);
-          } catch {
-            /* 挪不动不影响重放结果（最差就是看得见窗口） */
-          }
-          /**
-           * `#490` **续期**：反爬/验证会话虽 `pinned`（防 5min 回收丢会话级 cookie），
-           * 但有 3min 长 TTL 兜底（用户口径：切到别的源后不该一直开着）。
-           * 重放不经过 `acquire` ⇒ 这里手动续，**连着读书就不会被误回收**。
-           */
-          touchSession(sessionKeyOf(sourceId));
-          // `#495` 撞 CF 时把「谁在访问这个源」打出来（用户报过「没用也弹窗」，靠这行定位）
-          {
-            const c = lastClientOf.get(String(sourceId));
-            if (c) {
-              console.warn(
-                `[hub] antibot 触发来源：${sourceId} · act=${c.act} · ua=${c.ua || "(无)"} · ref=${c.ref || "(无)"}` ,
-              );
-            }
-          }
-          const isChallengePage = (h: string) =>
-            /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(h.slice(0, 2048));
-          /**
-           * `#483` **主机级「已清关」记忆**（138阅读网实测：每个 URL 都从 6.5s 完整挑战等待走一遍
-           * ⇒ 每次动作都 9s+ [stall] 告警，且每次都把浏览器窗口抢到前台闪一下）。
-           *
-           * 同一只常驻会话一旦过了 CF，后续导航**不会再撞挑战**（clearance cookie 已在会话里）
-           * ⇒ 等待从 6.5s 缩到 1.2s，并且**不再 activate**（配合浏览器启动的反节流开关，
-           * 后台标签页照样跑得动 CF 的定时器挑战）⇒ 用户全程看不到窗口。
-           * 只有「兜底重试」才抢前台（那时基本需要人工过验证，用户必须看得见）。
-           *
-           * `#488`：**第一次渲染也一律不 activate** —— 真机实测：窗口本就在屏幕外，
-           * activate 会把它**带到前台**（用户看到「弹一下」的正是这个），而后台 tab
-           * 有反节流三件套照常跑 CF timer。真跑不动时由下面那次兜底（activate:true）补救。
-           */
-          const host = hostOfUrl(url);
-          const warm = host ? Date.now() - (clearedHosts.get(host) ?? 0) < CLEARED_TTL_MS : false;
-          const waitMs = warm ? 1200 : 6500;
-          /**
-           * CF 的 JS 挑战在页面 load 事件**之后**还要跑 3~8s 才自动跳转 ⇒ 必须**在同一次渲染里**
-           * 用 `delayMs` 等（load → 停 6.5s → 再取 DOM）；分两次渲染无效——每次都是新 tab、
-           * 从挑战页从头开始（实测 39 字节空白页就是这个坑）。预算同步放宽到 20s。
-           */
-          let html = await renderWithSession(url, {
-            sourceId,
-            delayMs: waitMs,
-            timeoutMs: warm ? 12_000 : 20_000,
-            activate: false,
-          });
-          /**
-           * 热会话的**短页面兜底**：1.2s 不够时可能取到半截/空白 DOM（实测出现过 87 字节），
-           * 它不是挑战页（特征词没有）⇒ 上面的判据抓不到，会被当成成功 ⇒ 前端 0 卡。
-           * 真页面不可能只有几十字节 ⇒ 视为「没渲出来」，按冷启动再来一次。
-           */
-          const tooSmall = (h: string): boolean => !h || h.length < 500;
-          if (html && (isChallengePage(html) || (warm && tooSmall(html)))) {
-            // 热会话居然还撞挑战/渲出半截 ⇒ 按冷启动再来一次（完整等待）。
-            /**
-             * `#489` **兜底这次也不再 activate**：用户真机复测（10-17）发现兜底一 activate
-             * 就把（屏幕外的）窗口带到前台，而人工过验证看的是 **screencast 浮层**、不是这只窗口
-             * ⇒ 抢前台只会暴露窗口，没有任何收益。浮层里点「刷新」即可推动页面继续跑。
-             */
-            await new Promise((r2) => setTimeout(r2, warm ? 3000 : 6000));
-            html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: false });
-          }
-          // 收掉 acquire 拉起浏览器时自带的 about:blank 空白 tab（用户看到「焦点在空白页」的来源）
-          try {
-            const sBlank = await getSession(sessionKeyOf(sourceId));
-            if (sBlank) await closeBlankTabs(sBlank);
-          } catch {
-            /* 收不收都不影响重放结果 */
-          }
-          if (!html || isChallengePage(html)) {
-            // `#483`：热会话也没渲出来 ⇒ 清关记忆作废（下次直接走冷启动，别再浪费一轮 1.2s）
-            if (host) clearedHosts.delete(host);
-            console.warn(
-              `[hub] antibot-replay 渲染后仍是挑战页（需人工过验证）：${sourceId} · ${String(url).slice(0, 100)}`,
-            );
-            /**
-             * `#482` **自动开内嵌验证窗**（Web 端浮层，不再要求用户去找那只独立 Chrome）。
-             *
-             * ★ 为什么不 `await` 浏览器就绪：`openVerification` 只登记会话就返回（拉一只
-             *   Chromium 要 3~8s，在后台跑）。同步等 ⇒ 每个撞 CF 的 URL 都把 `/api/run`
-             *   拖进长尾，正是用户报的「每步 9s」。
-             * ★ 同一 `sourceId` 复用同一只浏览器（`bySource`）⇒ 分类页/详情页/目录页连撞
-             *   CF 也只开一次，不会叠出多只 Chromium 抢同一个 profile（`#453` 的老坑）。
-             */
-            try {
-              const v = await openVerification({ sourceId, url });
-              console.warn(`[hub] antibot-replay ⇒ 已开内嵌验证窗 ${v.id}（前端弹浮层让用户在页内过验证）`);
-            } catch (e) {
-              console.warn(`[hub] antibot-replay ⇒ 开内嵌验证窗失败：${e instanceof Error ? e.message : String(e)}`);
-            }
-            return null;
-          }
-          // `#483`：本主机已清关 ⇒ 记下来，本会话后续 URL 走「短等待 + 后台」快路径
-          if (host) clearedHosts.set(host, Date.now());
-          try {
-            const s = await getSession(sessionKeyOf(sourceId));
-            if (s) {
-              const all = await readCookiesViaCdp(s);
-              const src = hub.sources.get(sourceId);
-              const siteRoot = String(
-                (src?.raw as Record<string, unknown> | undefined)?.['bookSourceUrl'] ?? '',
-              ).split('#')[0] ?? url;
-              const hosts = harvestHosts([siteRoot, url]).filter(Boolean);
-              const { picked } = pickLoginCookies(
-                all.map((c) => ({
-                  name: String(c.name ?? '').trim(),
-                  value: String(c.value ?? ''),
-                  domain: String(c.domain ?? ''),
-                  path: '/',
-                })),
-                hosts,
-              );
-              const map: Record<string, string> = {};
-              for (const c of picked) map[c.name] = c.value;
-              if (Object.keys(map).length) {
-                hub.mergeSourceCookies(sourceId, map);
-                try {
-                  fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
-                } catch {
-                  /* 落盘失败不影响重放 */
-                }
-                console.log(`[hub] antibot-replay 回收 cookie ${Object.keys(map).length} 条 → ${sourceId}`);
-              }
-            }
-          } catch {
-            /* 回收失败不影响重放 */
-          }
-          return { html };
+          const r = await antibotPassPage(url, sourceId, { openVerification: true });
+          return r.html ? { html: r.html } : null;
         },
+
   /**
    * `#519` **已清关 host 直接渲染**：`clearedHosts` 记录「该 host 最近一次渲染成功」，
    * 30 分钟内对该 host 的新 URL 不再先发一次注定 403 的 HTTP（实测 Node fetch 对 13txt
@@ -4236,10 +4187,16 @@ app.post<{
        * （138阅读网这类），过去只能拿到「0 命中」这种误导结论。渲染过盾成功就用渲染后的正文；
        * 失败如实回挑战页（物料链会按挑战页措辞报错，不甩锅给规则）。
        */
-      if (got.content && isChallengePage(got.content).challenge) {
+      const chalVia = isChallengePage(got.content ?? '').via;
+      if (got.content && chalVia) {
+        // `#564` 先无头、仍挑战页则上**有头**常驻会话（138阅读网这类 CF 盾只有有头过得去）；
+        // 复查只认**最初那条特征**（过盾后的正文里可能残留盾方脚本引用）
         const html = await webRenderer(url, { ...(b.sourceId ? { sourceId: b.sourceId } : {}) }).catch(() => '');
-        if (html && !isChallengePage(html).challenge) {
-          return { content: html, status: 200, baseUrl: got.baseUrl ?? url };
+        const ok = (h: string): boolean => !!h && !isChallengePage(h, chalVia).challenge && h.length >= 500;
+        if (ok(html)) return { content: html, status: 200, baseUrl: got.baseUrl ?? url };
+        if (b.sourceId) {
+          const pass = await antibotPassPage(url, b.sourceId, { openVerification: true }).catch(() => ({ html: '', via: '' }));
+          if (ok(pass.html)) return { content: pass.html, status: 200, baseUrl: got.baseUrl ?? url };
         }
       }
       return { content: got.content, status: got.status, error: got.error, baseUrl: got.baseUrl };
@@ -4535,8 +4492,28 @@ app.post<{
            */
           const via = isChallengePage(got.content).via ?? '站点安全校验';
           const t1 = Date.now();
-          const html = await webRenderer(firstComputed.page1, { ...(b.sourceId ? { sourceId: b.sourceId } : {}) }).catch(() => '');
-          if (html && !isChallengePage(html).challenge) {
+          /**
+           * `#564` **先无头（便宜、看不见），再**有头**兜底**：
+           * 无头 `chrome-headless-shell` 的 `--dump-dom` 会被 CF 认出来（138阅读网实测恒挑战页），
+           * 而该源的**有头常驻会话**（完整 Chrome + 真实指纹）能跑完 CF 的 JS 挑战拿到正文
+           * ⇒ 无头仍是挑战页时，走 `antibotPassPage()`（窗口在屏幕外，用户看不见）。
+           */
+          let html = await webRenderer(firstComputed.page1, { ...(b.sourceId ? { sourceId: b.sourceId } : {}) }).catch(() => '');
+          let passVia = '';
+          /**
+           * `#564` **「太短」也是没渲出来**：清关会话的 1.2s 快路径实测会取到 39 字节的半截 DOM
+           * —— 它不是挑战页（没有盾方特征词）⇒ 只按特征复查就会**把半截页当成功** ⇒ 前端 0 卡。
+           * 判据与引擎 antibot 同一条：`!h || h.length < 500` 视为没渲出来，按冷启动重来。
+           */
+          const tooSmall = (h: string): boolean => !h || h.length < 500;
+          if ((!html || isChallengePage(html, via).challenge || tooSmall(html)) && b.sourceId) {
+            const pass = await antibotPassPage(firstComputed.page1, b.sourceId, { openVerification: true }).catch(() => ({ html: '', via: '' }));
+            if (pass.html && !isChallengePage(pass.html, via).challenge && !tooSmall(pass.html)) {
+              html = pass.html;
+              passVia = pass.via ?? '有头 Chromium 过盾';
+            }
+          }
+          if (html && !isChallengePage(html, via).challenge && !tooSmall(html)) {
             page = {
               url: firstComputed.page1,
               status: 200,
@@ -4547,15 +4524,15 @@ app.post<{
               ms: Date.now() - t1,
             };
             pageNote =
-              `静态取页（HTTP ${got.status ?? '?'}）被挑战页拦截（${via}），已**自动用浏览器渲染**过盾拿页（${page.ms}ms）` +
+              `静态取页（HTTP ${got.status ?? '?'}）被挑战页拦截（${via}），已**自动${passVia ? '用' + passVia : '用浏览器渲染'}**拿到正文（${page.ms}ms）` +
               ' —— 这份页面是过盾后的正文。';
           } else {
             problems.push({
               code: 'CHALLENGE_PAGE',
               message:
                 `「${firstComputed.title}」取到的是**挑战/校验页**（${via}，HTTP ${got.status ?? '?'}）：` +
-                '静态请求过不了盾，浏览器渲染层也没能过（这台机器没有可用 Chromium，或该盾需要真人交互）。' +
-                '可勾选「动态取页」重试；仍不行就用「登录」窗口开一次这个站点（过了盾 cookie 会存下来），再回来试跑。',
+                '静态请求过不了盾，无头与有头浏览器层也都没过（这台机器没有完整 Chromium，或该盾需要真人交互）。' +
+                '已尝试开内嵌验证窗 —— 在浮层里过一次验证（cookie 会存下来），再回来试跑；或勾选「动态取页」重试。',
               fixable: false,
             });
           }

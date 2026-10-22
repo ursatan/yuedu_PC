@@ -30,13 +30,19 @@ export function isSelfFetchingRule(rule: string): boolean {
  */
 export const SELF_FETCH_PLACEHOLDER = '<!-- self-fetch: 本规则自行请求接口，页面内容不参与求值 -->';
 
-/** 挑战页特征（按可辨识度排序；命中即算，不追求全） */
+/**
+ * 挑战页特征（按可辨识度排序；命中即算，不追求全）。
+ *
+ * ⚠️ 只收**足够特异**的特征：泛化的中文词（「安全验证」「人机验证」）在普通站点
+ * （登录页的验证码输入框、安全中心文案）里到处都是 ⇒ 收进来会让「已经过盾的正文」
+ * 被误判成挑战页 —— 138阅读网实测踩过：过盾后的正文里仍残留 CF 的脚本引用。
+ */
 const CHALLENGE_SIGNATURES: { via: string; re: RegExp }[] = [
   { via: '__sc_clearance（网站安全校验）', re: /__sc_clearance/i },
   { via: '「正在检查您的浏览器」', re: /正在检查您的浏览器|checking your browser/i },
   { via: 'Cloudflare（Just a moment）', re: /just a moment|cf-browser-verification|cf_chl_|turnstile/i },
   { via: 'DDoS-Guard / captcha 拦截页', re: /ddos-guard|ddos guard|_ddg_|captcha-delivery|challenge-platform/i },
-  { via: '验证码 / 人机校验页', re: /verify you are human|verify that you are human|人机验证|安全验证/i },
+  { via: '人机校验页', re: /verify you are human|verify that you are human/i },
 ];
 
 /**
@@ -48,10 +54,18 @@ const CHALLENGE_SIGNATURES: { via: string; re: RegExp }[] = [
  *
  * ★ 判据只看**内容特征**，不看状态码 —— 挑战页可能回 200、403、503。
  */
-export function isChallengePage(html: string): { challenge: boolean; via?: string } {
+export function isChallengePage(html: string, onlyVia?: string): { challenge: boolean; via?: string } {
   const h = String(html ?? '');
   if (!h) return { challenge: false };
-  for (const { via, re } of CHALLENGE_SIGNATURES) {
+  /**
+   * `onlyVia`：**只复查最初命中的那一条特征**（过盾成功判定用）。
+   *
+   * 为什么必须能收窄：过盾后的正文里往往仍残留盾方的脚本引用（Cloudflare 的
+   * `challenge-platform` 之类）⇒ 用「全部特征」复查会把**成功的结果判成失败**。
+   * 判据 = 「当初那一条还在不在」，而不是「页面里还有没有别的盾方字样」。
+   */
+  const list = onlyVia ? CHALLENGE_SIGNATURES.filter((s) => s.via === onlyVia) : CHALLENGE_SIGNATURES;
+  for (const { via, re } of list) {
     if (re.test(h)) return { challenge: true, via };
   }
   return { challenge: false };

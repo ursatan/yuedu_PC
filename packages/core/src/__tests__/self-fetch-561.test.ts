@@ -32,10 +32,23 @@ test('S-② 七猫/黄金屋真实判例（内容级断言，不依赖源版本�
 test('S-③ isChallengePage：按内容特征判定，不看状态码', () => {
   assert.deepEqual(isChallengePage('<html>正在检查您的浏览器，请稍候…__sc_clearance</html>'), { challenge: true, via: '__sc_clearance（网站安全校验）' });
   assert.equal(isChallengePage('<html>Just a moment...</html>').challenge, true);
-  assert.equal(isChallengePage('<html>请完成人机验证</html>').challenge, true);
-  // 普通页面：哪怕提到「验证」字样的正文也不误报（判据是完整签名，不是单词）
+  assert.equal(isChallengePage('<html>verify you are human</html>').challenge, true);
+  // 普通页面：哪怕提到「验证」字样的正文也不误报（判据是盾方**特征**，不是「验证」这个词）
   assert.equal(isChallengePage('<html><title>总点击榜榜单-热门小说推荐-黄金屋</title><div class="book-card">开局一座神秘岛</div></html>').challenge, false);
   assert.equal(isChallengePage('').challenge, false);
+});
+
+test('S-③b `#564` 复查只认最初那条特征（过盾后的正文残留盾方脚本也要算成功）', () => {
+  const chal = isChallengePage('<html>Just a moment...</html>');
+  assert.equal(chal.challenge, true);
+  // 过盾后的真实正文：没有 Just a moment，但残留 CF 的 challenge-platform 脚本引用
+  const passed =
+    '<html><head><script src="/cdn-cgi/challenge-platform/h/b/orchestrate/jsch/v1"></script>' +
+    '</head><body><div class="book-card">开局一座神秘岛</div></body></html>';
+  // 全量复查：会被残留脚本命中（误判成仍未过盾）
+  assert.equal(isChallengePage(passed).challenge, true, '全量复查会被残留脚本命中 —— 所以复查必须收窄');
+  // 只复查最初那条（Cloudflare）⇒ 不在 ⇒ 判定过盾成功
+  assert.equal(isChallengePage(passed, chal.via).challenge, false, '只复查最初那条特征时应判为已过盾');
 });
 
 test('S-④ 占位内容：三处消费方必须同一份（含「自取数」字样，日志可辨）', () => {

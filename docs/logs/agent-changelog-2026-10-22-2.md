@@ -81,7 +81,47 @@
 - 锁：core 全量 **902/902** · 新增 `jsoup-abs-href-563` 4 + `jsoup-abs-href-worker-563` 1 + `self-fetch-561` 4 + 引擎 `huangjinwu-explore-563` 1；
   core/server `tsc` 0 · web `vue-tsc` 0 · bundle & dist 已重建。
 
-## 5. 踩坑
+---
+
+## 5. `#564` 挑战页改走**有头**浏览器（用户 2026-10-22 拍板：138阅读网就是这么过的）
+
+我上一版写的是「自动拉浏览器（无头）→ 过不去 → 诚实报 CHALLENGE_PAGE」。
+用户指出：**有头** Chromium 才过得去 —— 138阅读网的发现页正是靠它出正文。
+查了一圈发现仓里早就有这条成熟通路（引擎的 `antibotReplay`：`acquireSession` 有头常驻会话 +
+`renderWithSession` 等 CF 的 JS 挑战跑完 + 回收会话 cookie），只是**试跑探针没接上**。
+
+### 6.1 改法（实现只留一份）
+
+- 把 `antibotReplay` 的 175 行主体抽成 `antibotPassPage(url, sourceId, opts)`（模块级唯一实现）；
+  hub 的 `antibotReplay` 退化成薄封装（只补「撞盾后要不要开内嵌验证窗」这一条差异）。
+- 试跑探针的挑战页分支：**先无头**（便宜、看不见）⇒ 仍是挑战页则**上有头** `antibotPassPage()`
+  （`--window-position=-3200,-2400` + `bringToFront:false` + `activate:false` ⇒ 用户全程看不见窗口）。
+- `/api/doctor/material` 的取页同样接这一条 ⇒ 详情/目录/正文物料也过得了盾。
+
+### 6.2 两个「过盾成功却被判失败」的坑（都是静默的）
+
+| # | 现象 | 真因 | 改法 |
+|---|---|---|---|
+| ① | 日志里明明已回收 4 条 cookie（过盾成功），界面仍报 `CHALLENGE_PAGE` | 过盾后的正文里**残留盾方脚本引用**（CF `challenge-platform`）⇒ 用「全量特征」复查把它判回挑战页 | `isChallengePage(html, onlyVia?)`：**只复查最初命中那一条**特征 |
+| ② | 热路径拿到 **39 字节**的半截 DOM，被当成成功 ⇒ 前端 0 卡 | 清关会话 1.2s 快路径渲出半截页，**它不是挑战页**（无特征词）⇒ 只按特征复查抓不到 | 与引擎 antibot 同一判据：`!h \|\| h.length < 500` 视为没渲出来 ⇒ 按冷启动重来 |
+
+顺带把 `isChallengePage` 里过于宽泛的「人机验证 / 安全验证」降掉（普通站点的验证码输入框、
+安全中心文案里到处都是 ⇒ 误报代价远大于漏报）。
+
+### 6.3 实测（138阅读网🌟，`https___www.13txt.net_`）
+
+| 场景 | 改前 | 改后 |
+|---|---|---|
+| 发现试跑（冷启动，无会话） | `CHALLENGE_PAGE`，0 物料 | **33624 字节正文**，26.1s（有头过盾） |
+| 发现试跑（热，同主机已清关） | 39 字节半截页 | **32489 字节**，3.9s |
+| 物料链 详情 | 链断 | **31977 字节**（`/420/420069/`） |
+| 物料链 目录 | 链断 | **98106 字节**（`/416/416615/`） |
+| 物料链 正文 | 链断 | **22874 字节**（`/413/413498/134243007.html`） |
+
+★ 用户口径（本次新增，写进判据）：**无头（chrome-headless-shell 的 `--dump-dom`）会被 CF 认出来；
+有头完整 Chrome 才跑得完 CF 的 JS 挑战。** 以后遇盾先想「有头能不能过」，别急着报不可达。
+
+## 6. 踩坑
 
 - **我的 `/api/run` 调用姿势错了**（用 `extra:{explore}`）。引擎契约是 `filters:{explore:...}`
   （见 `engine-legado/src/__tests__/explore.test.ts`）⇒ 姿势错 ⇒ 一次 HTTP 都没发 ⇒ 假的「0 项」。
