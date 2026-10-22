@@ -57,9 +57,11 @@ node -e "fetch('http://127.0.0.1:3000/api/sources').then(r=>console.log('HTTP',r
 cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 ```
 
-> 想跑测试：`pnpm -r test --no-bail` —— **core 一失败 pnpm 就提前退出**（10-22 实测：后面的包直接不跑），
-> 所以看全貌必须加 `--no-bail`。10-22 实测 core **913** 条；已知抖动两条，**单跑必过、都不是回归**：
-> `#554`（server 真 Chromium）· core 全量偶发 1 条（`#557` 起：沙箱拒读 undici 常量）。分包口径见 manual §2.2。
+> 想跑测试：`pnpm -r --no-bail test`。★ `--no-bail` 必须在命令**前**：写成 `pnpm -r test --no-bail`
+> 会被 pnpm 原样转交给脚本（日志里变成 `tsx --test … "--no-bail"`），pnpm 自己照样在第一个失败包处
+> 停跑、后面的包直接不跑（10-22 实测两种写法都中过招）。10-22 实测 core **913** 条；
+> 已知抖动两条，**单跑必过、都不是回归**：`#554`（server 真 Chromium）· core 全量偶发 1 条
+> （`#557` 起：沙箱拒读 undici 常量）。分包口径见 manual §2.2。
 
 ### 2.3 先确认「东西都在」
 

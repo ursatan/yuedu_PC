@@ -203,3 +203,47 @@ explore-probe / fetch-page **三处同调**，口径只有一份：
 
 `probe-565` 9/9 · material-558 + self-fetch-561 + probe-551/555/559 共 59/59 ·
 server tsc 0 · web vue-tsc 0 · bundle 18.6MB（补丁 3/3）· web dist 与服务资产哈希一致。
+
+
+---
+
+## 8. `#554` 登录窗进程竞态 + `#566` 引擎锁自包含化（全量验证暴露，当轮闭环）
+
+### 8.1 #554：三种失败形态，一个病根
+
+10-20 `#551` 回归时首报「`clearLoginBrowserData` 返回 `removed=true` 间歇失败」；
+本日复跑 `login-window.test.ts` 5 连 **4 败**，失败形态三种：
+① 复开失败（`浏览器未在预期时间内开启调试端口`）② 关窗后补读失败（同左）
+③ `Preferences.exit_type='Crashed'`（硬杀标记泄到下一步）。
+
+插桩实况（killSession 末尾按 profile 路径查 CIM 拿占锁 PID）：**两条路径都留占锁进程** ——
+① 优雅退出（`Browser.close` 后 exitCode=0）：storage/utility 子进程慢半拍，仍开着 leveldb 句柄
+（`Default/Collaboration/MessageDB`、`commerce_subscription_db/LOCK` 等）；
+② 硬杀（4s race 超时 → `child.kill()`）：只终结父进程，renderer 被孤儿化。
+这些进程多数几秒内自灭，但「下一秒」就是雷区：同 profile 重开抢不到 Chromium 单例锁
+⇒ 20s 等不到端口；删 profile 撞 EPERM ⇒ `removed=false`。
+
+修法：`reapProfileProcesses(profileDir)`（browser-session.ts）—— 按 **profile 路径**匹配
+命令行拿 PID → `taskkill /T /F` 逐个收 → 循环到清零（有界 6s；非 Windows / 查询失败
+best-effort 退回原行为）。两处调用：`killSession` 收尾（覆盖优雅/硬杀/接管三条路，
+原来只有硬杀路有动作）+ `spawnBrowser` 起前（3s 有界，覆盖服务重启后外来残留）。
+按 profile 匹配而非 PID ⇒ 无复用误伤。
+
+防空转：修复前 5 连 4 败（三种形态都见过）⇒ 修复后 **5/5 全绿**（skipped=0，非假绿）；
+server 全量 **155/156 ⇒ 156/156**。
+
+### 8.2 #566：#563 的引擎锁在读两个不入库的文件
+
+`huangjinwu-explore-563.test.ts` 读 `.tmp-hj-page.html`（`.tmp-*` 忽略）+
+`data/imported-sources.json`（`data/*.json` 忽略）⇒ 清理/新克隆即假失败
+（10-22 全量中招：快照已被 10-21 清理删掉）。修法：`fixtures/` 两份自包含快照
+（当日实拉榜单页 30 卡 + 当日源规则）+ `import.meta.url` 相对路径；断言随快照稳定；
+补 `payload.bookUrl` 的 `abs:href` 显式断言（旧版只数 30 条，没直接锁 URL）。
+
+### 8.3 顺带纠正的两个误判（都值得记住）
+
+- ★ **`--no-bail` 的写法**：`pnpm -r test --no-bail` 会被 pnpm 原样转交给脚本
+  （日志里变成 `tsx --test … "--no-bail"`），pnpm 自己照样在第一个失败包处停跑
+  ⇒ 正确写法 `pnpm -r --no-bail test`（flag 在命令**前**；两种写法今天都实测过）。
+- 曾据「release 后 11 个 chrome 进程」误判 `taskkill /T /F` 无效 —— 它有效，
+  但管不了**别的路径**（优雅退出）留下的进程；按 profile 收割才覆盖全路径。
