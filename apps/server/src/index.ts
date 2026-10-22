@@ -44,7 +44,7 @@ import {
   resolveMaterial,
   formatMaterial,
 } from '@yuedu/core';
-import type { LocalBookImport, UnifiedDetail } from '@yuedu/core';
+import type { LocalBookImport, SiteCustomize, UnifiedDetail } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 // ★ `#228` / `#217`：本地书「文件名 → 磁盘路径」的唯一实现（可单测，见 local-book-file.ts 头）
 import {
@@ -85,6 +85,8 @@ import {
   verificationInput,
 } from './verification';
 import { createLayeredRenderer } from './renderer';
+// `#568` P3 站点定制：本地配置存储（per-site CSS/JS · 阅读模式开关）
+import { createSiteCustomizeStore } from './site-customize-store';
 // `#460` 卡死取证看门狗（独立线程量主线程心跳；用户报「卡离线 + cmd 无信息」的判据设施）
 import { startStallWatch, trackStart } from './stall-watch';
 // `#476` TTY 日志卸载：控制台写挪到 worker 线程（Windows conhost 同步写是 5s stall 真因）
@@ -317,7 +319,16 @@ userStoreReady
 // java.webView 经此走真渲染；无桌面端时走**分层渲染器**（远端渲染服务 / 无头 Chromium
 // dump-dom / 静态抓取兜底）——见 apps/server/src/renderer.ts。
 let renderBridgePort = Number(process.env.YUEDU_RENDER_PORT ?? 0);
-const webRenderer = createLayeredRenderer({ bridgePort: () => renderBridgePort });
+/**
+ * `#568` P3 站点定制（per-site CSS/JS · 阅读模式开关）的**本地配置存储**。
+ * 独立文件（见 `site-customize-store.ts` 头注）；渲染器与阅读壳读同一份。
+ */
+const siteCustomizeStore = createSiteCustomizeStore(path.join(DATA_DIR, 'site-customize.json'));
+const webRenderer = createLayeredRenderer({
+  bridgePort: () => renderBridgePort,
+  // `#568` 渲染输出按站点补注入（唯一注入点在 renderer.ts 的 withCustomize）
+  customizeFor: (url) => siteCustomizeStore.match(url),
+});
 console.log(`[yuedu] 渲染层：${webRenderer.layer()}`);
 
 
@@ -5781,6 +5792,33 @@ app.put<{ Body: { enabled?: boolean } }>('/api/browser/context', async (req, rep
   // 只对新会话生效（已在跑的会话不受影响，下次 TTL 回收后自然切换）
   console.log(`[yuedu] 渲染共享宿主：${v ? '开' : '关'}（设置已落盘，对新渲染会话生效）`);
   return { enabled: v };
+});
+
+/**
+ * `#568` **P3 站点定制配置 API**（本地独立配置，按域名）。
+ *
+ * 语义要点：
+ *  · `GET` 不带 `url` = 设置页列表；带 `url` = 阅读器打开某页时**一次拿到命中规则**
+ *    （前端不必自己拉全表再匹配 —— 匹配口径只在 core 一份）。
+ *  · `PUT` 空内容 = **删除**（UI「清空并保存」与「恢复默认」同义，见 store 注释）。
+ *  · 写入成功后**无需重启**：阅读壳每次打开页面都读这份表。
+ */
+app.get<{ Querystring: { url?: string } }>('/api/site-customize', async (req) => {
+  const url = String(req.query?.url ?? '').trim();
+  return {
+    items: siteCustomizeStore.list(),
+    ...(url ? { match: siteCustomizeStore.match(url) } : {}),
+  };
+});
+app.put<{ Body: Partial<SiteCustomize> }>('/api/site-customize', async (req, reply) => {
+  const r = siteCustomizeStore.upsert(req.body ?? {});
+  if (!r.ok) return reply.code(400).send({ error: r.error });
+  console.log(`[yuedu] 站点定制已保存：${String(req.body?.host ?? '')}${r.item ? '' : '（空 ⇒ 已删除）'}`);
+  return { ok: true, item: r.item };
+});
+app.delete<{ Querystring: { host?: string } }>('/api/site-customize', async (req) => {
+  const ok = siteCustomizeStore.remove(req.query?.host);
+  return { ok };
 });
 
 /**

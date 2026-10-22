@@ -79,6 +79,11 @@ import {
 } from '@yuedu/core/contract';
 import ReaderTipBar from './ReaderTipBar.vue';
 import PdfPages from './PdfPages.vue';
+// `#568`/`#569` P3 站点定制 + 阅读模式
+import SiteCustomizeDialog from './SiteCustomizeDialog.vue';
+import { readerModeDocument, extractReaderContent } from '../utils/reader-mode';
+import { fetchSiteCustomize, onSiteCustomizeChange } from '../site-customize';
+import { hostOfUrl, readerModeAppliesTo, siteCustomizeHeadHtml, type SiteCustomize } from '@yuedu/core/site-customize';
 import {
   READER_TOOLS,
   loadToolPins,
@@ -1092,18 +1097,62 @@ const isHtmlChapter = computed(() => !!r.chapter?.html);
  *
  * ⚠️ 注入的脚本里不能出现反引号（整段是 TS 模板串，反引号会提前结束字符串）。
  */
+/* ── `#568`/`#569` 站点定制（per-site CSS/JS）+ 阅读模式 ─────────────────────
+ *
+ * 配置来源 = 服务端本地表（`data/site-customize.json`，按域名）；前端只按**当前页地址**取命中项。
+ * 页面地址取 `chapter.htmlBaseUrl`（正文真实来源页）—— 不是书源 URL：同一源可能跨镜像域。
+ * 变更广播（保存/删除后）⇒ 重新取一次 ⇒ `htmlDoc` 重算 ⇒ iframe 用新文档重建。
+ */
+const pageUrl = computed(() => String(r.chapter?.htmlBaseUrl ?? ''));
+const siteHost = computed(() => hostOfUrl(pageUrl.value));
+const siteCfg = ref<SiteCustomize | null>(null);
+const siteDlgOpen = ref(false);
+let siteSeq = 0;
+async function reloadSiteCfg(): Promise<void> {
+  const seq = ++siteSeq;
+  const u = pageUrl.value;
+  if (!u) {
+    siteCfg.value = null;
+    return;
+  }
+  const hit = await fetchSiteCustomize(u);
+  if (seq === siteSeq) siteCfg.value = hit;
+}
+watch(pageUrl, () => {
+  siteCfg.value = null;
+  void reloadSiteCfg();
+}, { immediate: true });
+onBeforeUnmount(onSiteCustomizeChange(() => void reloadSiteCfg()));
+
 const htmlDoc = computed(() =>
   buildHtmlDoc(
     // ⚠️ `#349`（2026-10-08）**撤销 `#345` 在这里的 `decorateRssHtml`**：真浏览器 A/B 实测
     // （24 系列文章页）「带 decorate」**0/13** 图、 「不带」**9/13** —— 装饰期改 `src` 会破坏
     // 站点自己的 `jquery.lazyload`（占位 `src` 被换掉 ⇒ 真图 `data-original` 永不换上）。
     // 资源改写统一交给壳里的 `buildResourceBridge`（运行时、能同时看 `src`/`data-original`/相对地址）。
-    r.chapter?.html ?? '',
+    //
+    // `#569` 阅读模式：先把整页抽成正文（去导航/侧栏/广告），再交给壳层补样式与桥。
+    // ⚠️ 只对「网页即正文」（`r.webDoc`，openWeb 会话）生效 —— 书籍正文暂不启用（用户 10-22
+    //    拍板 + `readerModeAppliesTo('book') === false` 的挂账闸门）。
+    (() => {
+      const raw = r.chapter?.html ?? '';
+      const cfg = siteCfg.value;
+      if (!cfg?.readerMode || !r.webDoc || !readerModeAppliesTo('web') || typeof raw !== 'string') return raw;
+      try {
+        const ex = extractReaderContent(raw);
+        return ex ? readerModeDocument(ex) : raw; // 抽不出 ⇒ 回落原文，绝不给空白正文
+      } catch {
+        return raw;
+      }
+    })(),
     {
       base: r.chapter?.htmlBaseUrl,
       sid: r.sourceId ?? '',
       origin: serverOriginOf(),
       hlsAssetUrl: hlsAssetUrl,
+      // `#568` 站点定制：CSS/JS 走壳层已有的 `extraHead` 槽（与 `injectSiteCustomize` 同一份转义实现）。
+      // 放在壳层脚本之后 ⇒ 用户 JS 可以读/改已注入的桥与样式。
+      extraHead: siteCustomizeHeadHtml(siteCfg.value),
       // `#459` 图集类 RSS 文章**不加图高上限**（`capTallImages: false`）：
       // `#432` 把 iframe 改成定高自滚后，壳里那条 `max-height:90vh`（`#212` 为 epub 加的）
       // 从「几乎不生效」变成真生效 —— 替换元素在高度受限时**宽度会按比例被压下来**，
@@ -3565,6 +3614,15 @@ watch(
           class="btn mini" v-if="r.chapter && !r.rssArticle"
           title="目录 / 书签（从右侧滑入，含正倒序与筛选）" @click="openSide('toc')"
         >☰ 目录</button>
+        <!-- `#568` 站点定制：只在「当前正文有真实来源页」时出现（纯本地书/JSON 内容没有域名可配）。
+             放在「最大化」之前 —— 与「刷新正文」同属「针对当前这一页」的动作区。 -->
+        <button
+          v-if="siteHost"
+          class="btn mini" data-tool-site
+          :class="{ primary: !!siteCfg && (siteCfg.css || siteCfg.js || siteCfg.readerMode) }"
+          :title="siteCfg ? `站点定制（已生效：${siteHost}）` : `给 ${siteHost} 加 CSS/JS 与阅读模式`"
+          @click="siteDlgOpen = true"
+        >🎨 定制</button>
         <!-- 最大化（用户 2026-09-28）：浮层铺满整个界面（不是全屏 API），正文宽度不变 -->
         <button
           class="btn mini" :title="maximized ? '还原窗口大小' : '最大化：铺满整个界面（正文宽度不变）'"
@@ -4155,6 +4213,16 @@ watch(
     <ReplaceRuleDialog
       v-if="replaceDraft" :rule="replaceDraft" creating
       @close="cancelQuickReplace()" @save="onSelectionReplaceSave"
+    />
+
+    <!-- `#568` 站点定制编辑器（per-site CSS/JS + 阅读模式） -->
+    <SiteCustomizeDialog
+      v-if="siteDlgOpen"
+      :url="pageUrl"
+      :current="siteCfg"
+      :title="r.chapter?.title ? String(r.chapter.title) : ''"
+      @close="siteDlgOpen = false"
+      @saved="siteCfg = $event"
     />
 
     <!-- `#260` 起效的替换规则（对齐上游 `EffectiveReplacesDialog`） -->

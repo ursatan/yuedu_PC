@@ -1454,6 +1454,32 @@ ipcMain.handle('yuedu:webview-exec', async (_e, payload) => {
   }
 });
 
+/**
+ * `#568` P3 站点定制：给当前 view 注入 CSS/JS。
+ *
+ * 为什么是**独立 IPC** 而不是塞进 `webview-open`：页面内跳转（点链接）走 Chromium 原生导航，
+ * 前端只能收到 `navigated` 事件 —— 那时地址变了，必须**按新地址重新解析**定制再注入。
+ * `insertCSS` 是**追加**语义（不覆盖之前注入的），重复调用会叠加 ⇒ 每次导航只注入一次
+ * （前端在 `navigated` 后调本接口；文档销毁时旧样式自然失效）。
+ */
+ipcMain.handle('yuedu:webview-inject', async (_e, payload) => {
+  if (!VIEW_SUPPORTED) return { ok: false, error: 'NOT_SUPPORTED' };
+  const { key, sourceId, css, js } = payload || {};
+  const k = webviewKey(key, sourceId);
+  const view = webViews.get(k);
+  if (!view) return { ok: false, error: 'NO_VIEW' };
+  const wc = view.webContents;
+  try {
+    const c = String(css || '');
+    const j = String(js || '');
+    if (c) await wc.insertCSS(c);
+    if (j) await wc.executeJavaScript(j);
+    return { ok: true, key: k };
+  } catch (e) {
+    return { ok: false, error: msg(e) };
+  }
+});
+
 /** 只读状态（能否进退 / 当前 URL / 是否已挂进主窗口） */
 ipcMain.handle('yuedu:webview-status', (_e, payload) => {
   if (!VIEW_SUPPORTED) return { ok: false, error: 'NOT_SUPPORTED' };

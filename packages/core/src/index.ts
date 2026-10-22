@@ -52,6 +52,8 @@ export * from './source-stub';
 export * from './highlight-rule-matcher';
 // `#202` 本地书（txt/epub）解析与取正文
 export * from './local-book';
+// `#567` P3 站点定制层：配置模型 / 域名匹配 / CSS·JS 注入（唯一实现，浏览器与 Node 共用）
+export * from './site-customize';
 export { createWorkerSandboxPool } from './sandbox/worker-pool';
 export type { WorkerSandboxOptions } from './sandbox/worker-pool';
 

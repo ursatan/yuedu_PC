@@ -68,6 +68,8 @@ interface WebviewBridge {
   webviewDetach(o: { key?: string; sourceId?: string }): Promise<WebviewResult>;
   webviewNav(o: { key?: string; sourceId?: string; url?: string; action?: 'back' | 'forward' | 'reload' }): Promise<WebviewResult>;
   webviewExec(o: { key?: string; sourceId?: string; js: string }): Promise<WebviewResult>;
+  /** `#568` P3 站点定制：给当前 view 注入 CSS/JS（每次导航后由前端按新地址重新解析后调用） */
+  webviewInject(o: { key?: string; sourceId?: string; css?: string; js?: string }): Promise<WebviewResult>;
   webviewStatus(o: { key?: string; sourceId?: string }): Promise<WebviewResult>;
   webviewClose(o: { key?: string; sourceId?: string }): Promise<WebviewResult>;
   /** `#456` 只读该会话 partition 里的 cookie（桌面端独有；回传服务端由本文件负责） */
@@ -111,6 +113,14 @@ export const embeddedNav = (o: { sourceId?: string; url?: string; action?: 'back
 /** 页面内执行脚本（代点按钮 / 取数据） */
 export const embeddedExec = (o: { sourceId?: string; js: string }): Promise<WebviewResult> =>
   bridge()?.webviewExec(o) ?? Promise.resolve({ ok: false, error: 'NOT_SUPPORTED' });
+
+/**
+ * `#568` 站点定制：给真 view 注入 CSS/JS。
+ * 每次**导航完成后**都要再调一次（页面换了，旧的样式/脚本随文档销毁）。
+ * 拿不到 `webviewInject`（老桌面端）⇒ 静默跳过：iframe 通路仍会注入，不是功能缺失。
+ */
+export const embeddedInject = (o: { sourceId?: string; css?: string; js?: string }): Promise<WebviewResult> =>
+  bridge()?.webviewInject?.(o) ?? Promise.resolve({ ok: true, key: '' });
 
 export const embeddedStatus = (o: { sourceId?: string }): Promise<WebviewResult> =>
   bridge()?.webviewStatus(o) ?? Promise.resolve({ ok: false, error: 'NOT_SUPPORTED' });

@@ -25,6 +25,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { buildDumpDomArgs, findChromium } from '@yuedu/core';
+// `#568` P3 站点定制：渲染输出补注入（与 Web 阅读壳 `injectSiteCustomize` **同一份实现**）
+import { injectSiteCustomize, type SiteCustomize } from '@yuedu/core';
 // `#453`（D13 = A+B）：常驻浏览器会话 —— 有该源的会话就用真浏览器渲染（登录态/cookie/TLS 指纹都带得上）
 import { liveSessionCount, render as renderWithSession } from './browser-session';
 
@@ -176,6 +178,16 @@ async function fetchStatic(url: string, req: RenderRequest): Promise<string> {
 export interface RendererOptions {
   /** 桌面端注册的渲染桥端口（行时注册会覆盖） */
   bridgePort?: () => number;
+  /**
+   * `#568` 站点定制解析器：给 URL 返回该站的 CSS/JS（无 ⇒ null）。
+   * 由 `index.ts` 注入（读本地配置），渲染器本身**不持有**配置，避免两处真相源。
+   */
+  customizeFor?: (url: string) => SiteCustomize | null;
+}
+
+/** 结果像 HTML 才补注入（`sourceRegex` 命中的是 URL，不能往里塞标签）。 */
+function looksLikeHtml(s: string): boolean {
+  return /<(?:!doctype|html|head|body|div|article|p)\b/i.test(s);
 }
 
 /** 组装分层渲染器（返回的函数签名与 hub 的 webRenderer 兼容，额外接受 RenderRequest） */
@@ -185,7 +197,19 @@ export function createLayeredRenderer(opts: RendererOptions = {}): WebRenderer {
   const bridgePort = opts.bridgePort ?? (() => Number(process.env.YUEDU_RENDER_PORT ?? 0));
   const remoteUrl = (process.env.YUEDU_RENDER_URL ?? '').trim();
 
-  const render = async (url: string, req: RenderRequest = {}): Promise<string> => {
+  /**
+   * `#568` **注入点只有这一处**：所有层返回后统一补 —— 分层多、逐层改必漏
+   * （本仓「同一语义只做一条路径」踩过多次：`#341`/`#419`）。
+   * 只对 HTML 注入；URL/纯文本原样返回。
+   */
+  const withCustomize = (url: string, out: string): string => {
+    if (!out || !opts.customizeFor) return out;
+    if (!looksLikeHtml(out)) return out;
+    const cfg = opts.customizeFor(url);
+    return cfg ? injectSiteCustomize(out, cfg) : out;
+  };
+
+  const renderRaw = async (url: string, req: RenderRequest = {}): Promise<string> => {
     // R：远端渲染服务（自建 browserless / puppeteer 服务）
     if (remoteUrl) {
       try {
@@ -262,6 +286,10 @@ export function createLayeredRenderer(opts: RendererOptions = {}): WebRenderer {
     // L1：静态抓取
     return fetchStatic(url, req);
   };
+
+  /** `#568` 对外入口：所有分层结果统一过定制注入（见 `withCustomize` 头注）。 */
+  const render = async (url: string, req: RenderRequest = {}): Promise<string> =>
+    withCustomize(url, await renderRaw(url, req));
 
   const fn = render as WebRenderer;
   Object.defineProperty(fn, 'layer', {

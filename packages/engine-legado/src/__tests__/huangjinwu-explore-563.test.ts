@@ -59,7 +59,7 @@ test('引擎 category（mock 页面 = fixtures 里的真实榜单页快照）应
     const ctx = makeCtx(http);
     ctx.sandbox = pool;
     const out = await engine.category(r.rule!, { action: 'category', page: 1, filters: { explore: '/rank/allvisit/{{page}}.html' } }, ctx);
-    assert.equal(out.items.length, 30, `应命中 30 项，实际 ${out.items.length}；error=${JSON.stringify(out.error ?? '')}`);
+    assert.equal(out.items.length, 30, `应命中 30 项，实际 ${out.items.length}；hint=${JSON.stringify(out.hint ?? '')}`);
     // 引擎把 name 归一成 `title`（卡片上显示的就是它）；以前这里是空串 ⇒ 卡片一片空白
     assert.match(String(out.items[0]?.title ?? ''), /从五禽拳开始肉身成圣/);
     // ★ abs:href 回归锁：bookUrl 来自 `e.attr('abs:href')` —— 缺基址时它恒空串，

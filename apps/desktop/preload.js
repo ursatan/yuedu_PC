@@ -81,6 +81,8 @@ contextBridge.exposeInMainWorld('yuedu', {
   webviewNav: (opts) => ipcRenderer.invoke('yuedu:webview-nav', opts),
   /** 页面内执行脚本（代点按钮 / 取数据） */
   webviewExec: (opts) => ipcRenderer.invoke('yuedu:webview-exec', opts),
+  /** `#568` P3 站点定制：给当前 view 注入 CSS/JS（每次导航后由前端重新解析地址再调） */
+  webviewInject: (opts) => ipcRenderer.invoke('yuedu:webview-inject', opts),
   /** 只读状态：能否进退 / 当前 URL / 是否已挂进主窗口 */
   webviewStatus: (opts) => ipcRenderer.invoke('yuedu:webview-status', opts),
   /** 关掉某会话的 view（partition 保留，登录态不丢） */

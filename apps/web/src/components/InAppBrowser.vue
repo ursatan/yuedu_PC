@@ -32,9 +32,13 @@ import { dataUrlHtml } from '../utils/data-url';
 import { dispatchSchemeImport } from '../utils/scheme-import';
 // `#453` 内嵌真浏览器出口（**不 import Electron API**，能力探测由它负责）
 import {
-  embeddedAvailable, embeddedAttach, embeddedDetach, embeddedKeyOf, embeddedNav, embeddedOpen, embeddedStatus,
+  embeddedAvailable, embeddedAttach, embeddedDetach, embeddedInject, embeddedKeyOf, embeddedNav, embeddedOpen, embeddedStatus,
   onEmbeddedEvent, type WebviewBounds, type WebviewEvent,
 } from '../utils/embedded-webview';
+// `#568` P3 站点定制：iframe 通路走壳层注入；真 view 通路走 `webviewInject`
+import { fetchSiteCustomize, onSiteCustomizeChange } from '../site-customize';
+import { hostOfUrl, siteCustomizeHeadHtml, siteCustomizePayload, type SiteCustomize } from '@yuedu/core/site-customize';
+import SiteCustomizeDialog from './SiteCustomizeDialog.vue';
 
 const props = defineProps<{
   /** 初始地址（父组件用 `v-if` 控制挂载 ⇒ 挂载即打开） */
@@ -74,8 +78,41 @@ const cur = computed(() => (useView.value ? viewUrl.value : (stack.value[idx.val
 const shownTitle = computed(() => props.title || viewTitle.value || '');
 /** `data:` 内联页 ⇒ 解码后的 HTML（null = 走 src 直连） */
 const inlineHtml = computed(() => dataUrlHtml(cur.value));
-const doc = computed(() => (inlineHtml.value == null ? '' : buildHtmlDoc(inlineHtml.value)));
+
+/* ── `#568` 站点定制（按当前地址的域名） ──────────────────────────────
+ * iframe 通路：注入 `extraHead`（与阅读器同一份 `siteCustomizeHeadHtml`）；
+ * 真 view 通路：`navigated` 后调 `webviewInject`（见 `applyCustomizeToView`）。
+ */
+const siteCfg = ref<SiteCustomize | null>(null);
+const siteDlgOpen = ref(false);
+const siteHost = computed(() => hostOfUrl(cur.value));
+let siteSeq = 0;
+async function resolveSiteCfg(u: string): Promise<SiteCustomize | null> {
+  const seq = ++siteSeq;
+  const hit = u ? await fetchSiteCustomize(u) : null;
+  if (seq === siteSeq) siteCfg.value = hit;
+  return hit;
+}
+/** 真 view：注入当前地址命中的定制（无命中 ⇒ 什么都不做） */
+async function applyCustomizeToView(u: string): Promise<void> {
+  if (!useView.value || !u) return;
+  const cfg = await resolveSiteCfg(u);
+  if (!cfg) return;
+  const p = siteCustomizePayload(cfg);
+  if (!p.css && !p.js) return;
+  await embeddedInject({ sourceId: props.sourceId, ...p });
+}
+
+const doc = computed(() =>
+  inlineHtml.value == null
+    ? ''
+    : buildHtmlDoc(inlineHtml.value, { extraHead: siteCustomizeHeadHtml(siteCfg.value) }),
+);
 const src = computed(() => (inlineHtml.value != null ? '' : cur.value));
+onBeforeUnmount(onSiteCustomizeChange(() => {
+  if (useView.value) void applyCustomizeToView(viewUrl.value);
+  else void resolveSiteCfg(cur.value);
+}));
 
 function syncBounds(): void {
   const el = host.value;
@@ -102,6 +139,8 @@ function onViewEvent(ev: WebviewEvent): void {
     viewUrl.value = u;
     input.value = u;
     void refreshStatus();
+    // `#568` 页面换了 ⇒ 按新地址重新解析站点定制再注入（旧文档已销毁，旧样式随之失效）
+    void applyCustomizeToView(u);
   }
   if (ev.type === 'title' && ev.title) viewTitle.value = ev.title;
 }
@@ -240,6 +279,8 @@ onMounted(async () => {
   window.addEventListener('message', onMessage);
   window.addEventListener('keydown', onKey);
   const u = String(props.url ?? '');
+  // `#568` iframe 通路：先把定制解析出来（`doc` computed 依赖它；真 view 走 navigated 事件）
+  if (!(u && /^https?:\/\//i.test(u) && embeddedAvailable())) void resolveSiteCfg(u);
   // `#453`：桌面端有真 view 且地址是 http(s) ⇒ 走真浏览器（页内跳转/返回用 Chromium 原生能力）
   if (u && /^https?:\/\//i.test(u) && embeddedAvailable()) {
     useView.value = true;
@@ -272,6 +313,10 @@ watch(
     goTo(v);
   },
 );
+// `#568` iframe 通路：地址一变就按新域名解析定制（真 view 由 `navigated` 事件驱动）
+watch(cur, (u) => {
+  if (!useView.value) void resolveSiteCfg(u);
+});
 </script>
 
 <template>
@@ -289,12 +334,22 @@ watch(
           placeholder="http(s):// 或源内联的 data: 页面"
           @keydown.enter="submitUrl"
         />
+        <button v-if="cur && siteHost" class="iab-btn" data-iab-site title="站点定制（CSS/JS · 阅读模式）" @click="siteDlgOpen = true">🎨</button>
         <button v-if="cur" class="iab-btn" title="用本机真浏览器打开（需要浏览器 Cookie 的源用这个）" @click="emit('open-external', cur)">
           本机 ↗
         </button>
         <button class="iab-btn" title="关闭（Esc）" @click="emit('close')">关闭</button>
       </div>
       <div v-if="err" class="iab-err">{{ err }}</div>
+      <!-- `#568` 站点定制编辑器（与本组件同一页面地址） -->
+      <SiteCustomizeDialog
+        v-if="siteDlgOpen"
+        :url="cur"
+        :current="siteCfg"
+        :title="shownTitle"
+        @close="siteDlgOpen = false"
+        @saved="siteCfg = $event"
+      />
       <!-- `#453` 真浏览器 view：占位元素只提供位置与尺寸，真浏览器由主进程挂在这块区域上 -->
       <div v-if="useView" ref="host" class="iab-frame iab-host"></div>
       <!-- ⚠️ 两种 sandbox 是有意不同的（回落通路，行为与 #453 之前一致）：
