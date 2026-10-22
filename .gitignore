@@ -93,3 +93,17 @@ npm-debug.log*
 apps/web/dist.bak-*/
 apps/desktop/server-bundle.mjs.bak-*
 apps/desktop/*.bak-*
+
+# ── 编辑器 / Agent 本地数据（与 .vscode/ · .idea/ 同性质；handover §2.1 已列为排除项）──
+.trae/
+.workbuddy/
+
+# ── 根级一次性探针产物（hjw-*.tmp.json · m138*.tmp.json/.tmp.html；正式探针脚本在 tmp/）─
+/*.tmp.json
+/*.tmp.html
+
+# ── 源库运行时备份（`data/*.bak` 只盖住 data 根级；书源目录里的 `.bak7` 等在这）─────────
+data/sources/**/*.bak*
+
+# ── 一次性清理/体检报告（文件头自带声明「看完即可删除，不入库」）───────────────────────
+/CLEANUP-*.md
