@@ -88,6 +88,16 @@ export interface ProbeRequest {
   /** 作用域取前 N 项（默认 3，上限 10）—— 只影响回显条数，不影响 `itemCount` */
   scopeLimit?: number;
   /**
+   * **预处理规则**（`#565`：`ruleBookInfo.init`）—— 先它在**物料**上求值，其结果
+   * **替换**后续字段的求值内容（引擎 `BookInfo.kt:58`：`setContent(analyzeRule.getElement(it))`）。
+   *
+   * 为什么必须接：黄金屋这类源的详情字段全是 `@js:JSON.parse(result).x`，而 `result`
+   * 是 **init 从详情页 og:meta 挖出来又 stringify 的 JSON**。不先跑 init 就试跑这些字段，
+   * 等于对整页 HTML 做 `JSON.parse` ⇒ 必抛错 ⇒ 用户看到「规则错」的假象。
+   * ⚠️ 只在 `field` 属于 `ruleBookInfo.*`（且不是 init 自己）时由调用方给出。
+   */
+  initRule?: string;
+  /**
    * `#556` **列表容器回显条数**（`mode='elements'`）：默认 `ELEMENT_SAMPLE_N`（30），上限 30。
    *
    * 为什么单独给：列表容器（`bookList`/`chapterList`）的价值就在「**看到真正的列表项 HTML**」——
@@ -131,6 +141,10 @@ export interface ProbeResult {
   itemCount?: number;
   /** 作用域规则原文（回显，便于前端写清「在什么范围内求值」） */
   scopeRule?: string;
+  /** `#565` 这次试跑**先跑过预处理 init**（字段实际在 init 的结果上求值） */
+  initApplied?: boolean;
+  /** init 规则原文（回显；超长截断） */
+  initRule?: string;
 }
 
 export interface SelectorProbeRequest {
@@ -517,6 +531,43 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
   try {
     const ar = new AnalyzeRule(env).setContent(req.content, req.baseUrl);
     /**
+     * `#565` **预处理（init）链**：`ruleBookInfo.init` 先跑，其结果**替换**后续字段的求值内容
+     * （引擎 `BookInfo.kt:58`：`setContent(analyzeRule.getElement(it))`）。
+     *
+     * 黄金屋实测：`init` 从详情页 og:meta 挖出书名/作者/简介并 stringify 成 JSON 返回，
+     * 而 name/author/intro/lastChapter/coverUrl 全是 `@js:JSON.parse(result).x` ——
+     * 不先跑 init，这些字段试跑就是对整页 HTML 做 JSON.parse ⇒ 抛错 ⇒ 「规则错」假象。
+     *
+     * 口径与引擎逐条对齐（见 engine.ts 详情段）：
+     *  · 走 **`getElement`**（不是 `getElements()[0]`）—— 对象/标量都能命中；
+     *  · **String/String 包装**才取字符串内容；**真正的对象**（JS 规则返回的）原样保留；
+     *  · init 抛错 ⇒ **沿用原内容**（引擎同口径：`(抛错，沿用原内容)`）。
+     */
+    let arUse = ar;
+    const initRule = typeof req.initRule === 'string' ? req.initRule.trim() : '';
+    if (initRule) {
+      try {
+        const initRaw = await ar.getElement(initRule);
+        const initVal: unknown =
+          initRaw == null
+            ? ''
+            : typeof initRaw === 'string' || initRaw instanceof String
+              ? String(initRaw)
+              : initRaw;
+        const initEmpty = typeof initVal === 'string' && initVal.trim() === '';
+        if (!initEmpty) {
+          arUse = new AnalyzeRule(env).setContent(initVal, req.baseUrl);
+        }
+      } catch {
+        /* init 抛错 ⇒ 沿用原内容（与引擎同口径，不报错） */
+      }
+    }
+    const initApplied = !!initRule && arUse !== ar;
+    /** 回显 init 链（前端据此标注「字段实际在 init 的结果上求值」） */
+    const initEcho = initApplied
+      ? { initApplied: true as const, initRule: truncate(initRule, 120).text }
+      : {};
+    /**
      * ---- 作用域模式（`#555`）----
      * 先把列表项取出来，再**逐项**求值 —— 这才是 `ruleSearch.name` / `ruleToc.chapterName`
      * 这类「行内字段」的真实语义（对着整页求值必然把页面上所有同类节点拼成一坨）。
@@ -524,7 +575,7 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
      */
     if (req.scopeRule && req.scopeRule.trim()) {
       const scopeRule = req.scopeRule.trim();
-      const got = (await ar.getElements(scopeRule)) as unknown;
+      const got = (await arUse.getElements(scopeRule)) as unknown;
       const items = (Array.isArray(got) ? got : [got]).filter((x) => x != null);
       if (!items.length) {
         return {
@@ -618,11 +669,12 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
               error: diag?.error ?? `作用域 ${items.length} 项，每项都解出空串（规则跑通但取不到文本）`,
             }),
         ...(diag?.hints.length || hints.length ? { hints: [...(diag?.hints ?? []), ...hints] } : {}),
+        ...initEcho,
         ms: nowMs() - t0,
       };
     }
     if (mode === 'elements') {
-      const els = (await ar.getElements(rule)) as unknown[];
+      const els = (await arUse.getElements(rule)) as unknown[];
       const arr = Array.isArray(els) ? els : [els];
       const items = arr.filter((x) => x != null);
       /**
@@ -649,11 +701,12 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
             ? `0 命中：试跑物料是**挑战/校验页**（${chal.via}），不是正文 —— 先过盾再取页（动态取页/登录窗口），规则多半没错`
             : '0 命中：该选择器在给定内容里没有匹配到元素',
         }),
+        ...initEcho,
         ms: nowMs() - t0,
       };
     }
     if (mode === 'list') {
-      const list = await ar.getStringList(rule);
+      const list = await arUse.getStringList(rule);
       const arr = Array.isArray(list) ? list : [];
       const joined = arr.join('\n');
       const { text, truncated } = truncate(joined, VALUE_MAX);
@@ -666,6 +719,7 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
         length: joined.length,
         ...(truncated ? { truncated } : {}),
         ...(arr.length ? {} : { code: 'SELECTOR_MISS', error: '0 命中：列表规则没有取到任何字符串' }),
+        ...initEcho,
         ms: nowMs() - t0,
       };
     }
@@ -675,13 +729,13 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
     let hitCount: number | null = null;
     if (!JS_ONLY_RE.test(rule.trim())) {
       try {
-        const els = (await ar.getElements(rule)) as unknown[];
+        const els = (await arUse.getElements(rule)) as unknown[];
         hitCount = (Array.isArray(els) ? els : [els]).filter((x) => x != null).length;
       } catch {
         hitCount = null; // 求值失败由下面的 getString 统一报，命中数留空即可
       }
     }
-    const raw = await ar.getString(rule, req.isUrl === true);
+    const raw = await arUse.getString(rule, req.isUrl === true);
     const s = typeof raw === 'string' ? raw : raw == null ? '' : String(raw);
     const { text, truncated } = truncate(s, VALUE_MAX);
     const empty = s.trim() === '';
@@ -720,6 +774,7 @@ export async function probeField(req: ProbeRequest): Promise<ProbeResult> {
                 : '解出空串（规则跑通了，但没取到文本）',
           }
         : {}),
+      ...initEcho,
       ms: nowMs() - t0,
     };
   } catch (e) {

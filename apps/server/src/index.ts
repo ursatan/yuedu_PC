@@ -391,7 +391,14 @@ async function antibotPassPage(
   const waitMs = warm ? 1200 : 6500;
   let html = await renderWithSession(url, { sourceId, delayMs: waitMs, timeoutMs: warm ? 12_000 : 20_000, activate: false });
   const tooSmall = (h: string): boolean => !h || h.length < 500;
-  if (html && (looksLikeChallengePage(html) || (warm && tooSmall(html)))) {
+  /**
+   * `#565` **「太短」也是没渲出来**（判据与引擎 antibot 同一条：`!h || h.length < 500`）：
+   * 清关会话的 1.2s 快路径实测会取到 **39 字节的半截 DOM**（`<html><head></head><body></body></html>`）
+   * —— 它不是挑战页（没有盾方特征词）⇒ 只按特征复查就会**把半截页当成功**：
+   * 前端拿到 0 卡物料、搜索试跑「过了盾」却列不出东西（黄金屋实测踩到）。
+   * 旧代码只在 warm 时重试；冷路径同样可能半截 ⇒ 一并重试一轮再判。
+   */
+  if (html && (looksLikeChallengePage(html) || tooSmall(html))) {
     await new Promise((r2) => setTimeout(r2, warm ? 3000 : 6000));
     html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: false });
   }
@@ -401,7 +408,7 @@ async function antibotPassPage(
   } catch {
     /* 收不收都不影响结果 */
   }
-  if (!html || looksLikeChallengePage(html)) {
+  if (!html || looksLikeChallengePage(html) || tooSmall(html)) {
     if (host) clearedHosts.delete(host);
     console.warn(`[hub] antibot-replay 渲染后仍是挑战页（需人工过验证）：${sourceId} · ${String(url).slice(0, 100)}`);
     if (opts.openVerification) {
@@ -3727,6 +3734,47 @@ async function fetchProbePage(
 }
 
 /**
+ * `#565` **撞盾后的浏览器过盾链**（无头 ⇒ 有头）—— 搜索试跑 / 动态取页共用一份。
+ *
+ * 为什么提出来：发现试跑（`#562`/`#564`）里已内联过同一套链，而**搜索试跑与取页没有**
+ * ⇒ 用户实测 138阅读网「搜索试跑不过盾、发现试跑能过」——同一台机器两条路，说不通。
+ * 提出来后发现试跑那两处也改调它（口径只有一份，不复制）。
+ *
+ * 口径与发现试跑逐条对齐：
+ *  · 判据只看内容特征（`isChallengePage`），不看状态码（挑战页可能回 200/403/503）；
+ *  · 先无头 `webRenderer`（便宜、看不见），无头仍挑战页/太短 ⇒ 有头 `antibotPassPage`
+ *    （窗口在屏幕外，用户看不见；成功会把 cookie 回收进源 CookieJar ⇒ 后续静态直连）；
+ *  · 成功判据用 `onlyVia` **收窄复查**（过盾后正文残留盾方脚本不算失败，`self-fetch.ts` 头注）；
+ *  · 「太短」（<500 字）也算没渲出来（`#564`：清关会话 1.2s 快路径会给 39 字节半截 DOM）。
+ *
+ * @param via 最初静态页命中的盾特征（收窄复查用，见 `isChallengePage` 第二参）
+ * @returns 过盾后的正文 + 途径；没过盾回 `{ html: '' }`（调用方按挑战页口径自己报）
+ */
+async function passChallengeViaBrowser(
+  url: string,
+  via: string,
+  sid?: string,
+): Promise<{ html: string; passVia: string }> {
+  const tooSmall = (h: string): boolean => !h || h.length < 500;
+  let html = await webRenderer(url, { ...(sid ? { sourceId: sid } : {}) }).catch(() => '');
+  let passVia = '';
+  if ((!html || isChallengePage(html, via).challenge || tooSmall(html)) && sid) {
+    const pass = await antibotPassPage(url, sid, { openVerification: true }).catch(() => ({ html: '', via: '' }));
+    if (pass.html && !isChallengePage(pass.html, via).challenge && !tooSmall(pass.html)) {
+      html = pass.html;
+      passVia = pass.via ?? '有头 Chromium 过盾';
+    }
+  }
+  if (html && !isChallengePage(html, via).challenge && !tooSmall(html)) {
+    // `#565` 标签别写死「无头」：webRenderer 命中 L3 常驻（**有头**会话，带着已回收的
+    // 过盾 cookie）时也是这条路出来的 —— 138阅读网搜索试跑实测正是 L3 出的 115KB 正文。
+    // 诊断文字要对得上真实来路，否则用户按提示去排查一个不存在的「无头」问题。
+    return { html, passVia: passVia || '浏览器渲染层' };
+  }
+  return { html: '', passVia: '' };
+}
+
+/**
  * **`#551` B：单字段试跑** —— 一条字段规则 + 一份内容 ⇒ 解出的值 / 命中数 / 耗时 / 失败码。
  *
  * 内容两条来路：`content`（前端粘贴，或「站点探查」取到的页面）优先；没有则 `url`（服务端代取，带源头）。
@@ -3752,6 +3800,12 @@ app.post<{
     /** `#555` 列表项作用域（行内字段：先取列表项，再逐项求值） */
     scopeRule?: string;
     scopeLimit?: number;
+    /**
+     * `#565` **预处理 init 规则**（`ruleBookInfo.init`）：详情字段的求值内容**先被 init 的
+     * 结果替换**（引擎 `BookInfo.kt:58` 语义）。前端草稿态显式传；已存源可由服务端从
+     * raw 自动补（见下方 field 前缀判定），老前端不传也不坏。
+     */
+    initRule?: string;
   };
 }>('/api/doctor/probe', async (req, reply) => {
   const b = req.body ?? {};
@@ -3785,6 +3839,19 @@ app.post<{
     }
   }
   const raw = b.sourceId ? (hub.sources.get(b.sourceId)?.raw as Record<string, unknown> | undefined) : undefined;
+  /**
+   * `#565` **init 预处理链自动接线**：`ruleBookInfo.*`（非 init 自己）的求值内容先被
+   * `ruleBookInfo.init` 的结果替换（引擎同口径）。优先级：
+   *   ① 前端显式传的 `initRule`（草稿态 —— 源还没存，服务端没有 raw）；
+   *   ② 已存源从 `raw.ruleBookInfo.init` 补（老前端不传也能对上）。
+   * init 自身不需要（它就是第一棒），空 init 等于没有。
+   */
+  const fieldPath = typeof b.field === 'string' ? b.field : '';
+  let initRule = typeof b.initRule === 'string' ? b.initRule.trim() : '';
+  if (!initRule && fieldPath.startsWith('ruleBookInfo.') && fieldPath !== 'ruleBookInfo.init') {
+    const rawInit = raw?.['ruleBookInfo'] as { init?: unknown } | undefined;
+    if (typeof rawInit?.init === 'string') initRule = rawInit.init.trim();
+  }
   const r = await probeField({
     rule,
     content,
@@ -3793,6 +3860,7 @@ app.post<{
     ...(b.isUrl ? { isUrl: true } : {}),
     ...(typeof b.scopeRule === 'string' && b.scopeRule.trim() ? { scopeRule: b.scopeRule } : {}),
     ...(typeof b.scopeLimit === 'number' ? { scopeLimit: b.scopeLimit } : {}),
+    ...(initRule ? { initRule } : {}),
     ...(typeof raw?.['jsLib'] === 'string' ? { lib: raw['jsLib'] as string } : {}),
     // `#553`：交**原始 JSON** 即可，桩由 core 的 makeSourceStub 建（与引擎同一份）
     ...(raw ? { source: raw } : {}),
@@ -3941,6 +4009,8 @@ interface SearchProbePage {
   material: boolean;
   /** 页面文本（第 2 页起为空 —— 只验翻页，不作物料） */
   html: string;
+  /** `#565` 这份内容是怎么取得的：`静态` / `无头浏览器渲染` / `有头 Chromium 过盾`（撞盾时区分） */
+  via?: string;
 }
 
 /**
@@ -3964,10 +4034,18 @@ app.post<{
     bookList?: string;
     /** 未保存草稿的源 URL（`sourceId` 缺省时用它做相对路径基准与 `{{baseUrl}}`） */
     bookSourceUrl?: string;
+    /**
+     * `#565` 未保存草稿的**源原始 JSON**（与 `material` 端点同款）：草稿没有 `sourceId` ⇒
+     * 服务端拿不到 `jsLib` ⇒ 规则里的 `HJ_B` 之类直接 ReferenceError（黄金屋实测）。
+     * 已存源仍走 `sourceId`（raw 以库里为准，防篡改）。
+     */
+    source?: Record<string, unknown>;
   };
 }>('/api/doctor/search-probe', async (req, reply) => {
   const b = req.body ?? {};
-  const raw = b.sourceId ? (hub.sources.get(b.sourceId)?.raw as Record<string, unknown> | undefined) : undefined;
+  const raw = (b.sourceId
+    ? (hub.sources.get(b.sourceId)?.raw as Record<string, unknown> | undefined)
+    : undefined) ?? (b.source as Record<string, unknown> | undefined);
   const searchUrl = (typeof b.searchUrl === 'string' && b.searchUrl.trim()) || String(raw?.['searchUrl'] ?? '');
   if (!searchUrl.trim()) return reply.code(400).send({ error: 'NO_SEARCH_URL', message: '这个源没有搜索地址' });
   const ruleSearch = (raw?.['ruleSearch'] ?? {}) as Record<string, unknown>;
@@ -4008,6 +4086,12 @@ app.post<{
   const pages: SearchProbePage[] = [];
   const problems: string[] = [];
   const resolved: { page: number; url: string; method: string; body?: string; charset?: string }[] = [];
+  /**
+   * `#565` 列表规则是否「自取数」—— 决定撞盾时**失败口径**：
+   * 自取数源（黄金屋：规则里自己种 `__sc_clearance` 重抓）即使静态页是挑战页也能跑出列表，
+   * 浏览器没过盾也不该判「源坏」；非自取数源（138阅读网）则必须过盾才有物料。
+   */
+  const selfFetchingBookList = isSelfFetchingRule(bookList);
   for (let p = 1; p <= Math.min(maxPages, hasPageTpl ? 2 : 1); p++) {
     const ev = await evalUrlTemplate(searchUrl, { keyword, page: p, baseUrl: srcUrl, evalExpr, evalJsSegment });
     if (ev.unresolved) {
@@ -4048,7 +4132,37 @@ app.post<{
       });
       const buf = Buffer.from(res.body as ArrayBuffer);
       const type = String(res.headers?.['content-type'] ?? '');
-      const text = decodeBytes(buf, detectResponseCharset(buf, type, b.cs ?? optCharset ?? ''));
+      let text = decodeBytes(buf, detectResponseCharset(buf, type, b.cs ?? optCharset ?? ''));
+      /**
+       * `#565` **撞盾 ⇒ 浏览器过盾链**（与发现试跑同一套 `passChallengeViaBrowser`）。
+       * 用户实测 138阅读网：搜索试跑静态取页撞 CF 盾 ⇒ 挑战页当物料 ⇒ 列表 0 命中，
+       * 而「发现」tab 已能自动过盾 —— 补上这条链，两侧口径一致。
+       * 自取数源（黄金屋）即使没过盾也保留静态页：列表规则自己种 cookie 重抓，照样跑得出。
+       */
+      let pageVia = '静态';
+      let pageStatus = res.status;
+      let pageBytes = buf.length;
+      const chal0 = isChallengePage(text);
+      if (chal0.challenge) {
+        const pass = await passChallengeViaBrowser(ev.url, chal0.via ?? '站点安全校验', b.sourceId);
+        if (pass.html) {
+          text = pass.html;
+          pageVia = pass.passVia;
+          pageStatus = 200;
+          pageBytes = Buffer.byteLength(text, 'utf8');
+        } else {
+          pageVia = `静态（挑战页：${chal0.via ?? '站点安全校验'}）`;
+          if (selfFetchingBookList) {
+            pageVia += '；浏览器未过盾，但列表规则自取数可自行过盾';
+          } else {
+            problems.push(
+              `第 ${p} 页取到的是**挑战/校验页**（${chal0.via ?? '站点安全校验'}，HTTP ${res.status}）：` +
+                '静态请求过不了盾，无头与有头浏览器层也都没过（这台机器没有完整 Chromium，或该盾需要真人交互）。' +
+                '已尝试开内嵌验证窗 —— 在浮层里过一次验证（cookie 会存下来），再回来试跑；或勾选「动态取页」重试。',
+            );
+          }
+        }
+      }
       let listCount: number | null = null;
       let firstItem = '';
       if (bookList.trim()) {
@@ -4097,18 +4211,19 @@ app.post<{
       const html = material ? (text.length > CAP ? text.slice(0, CAP) : text) : '';
       pages.push({
         page: p,
-        status: res.status,
+        status: pageStatus,
         url: res.url || ev.url,
         requestUrl: ev.url,
         method,
-        bytes: buf.length,
+        bytes: pageBytes,
         title: titleOfHtml(text),
         listCount,
         firstItem,
         material,
         html,
+        via: pageVia,
       });
-      if (res.status >= 400) problems.push(`第 ${p} 页 HTTP ${res.status}`);
+      if (pageStatus >= 400) problems.push(`第 ${p} 页 HTTP ${pageStatus}`);
       if (listCount === 0) problems.push(`第 ${p} 页列表规则 0 命中（搜索页取回来了但规则没匹配上）`);
     } catch (e) {
       problems.push(`第 ${p} 页请求失败：${e instanceof Error ? e.message : String(e)}`);
@@ -4326,17 +4441,44 @@ app.post<{
   if (!/^https?:\/\//i.test(url)) return reply.code(400).send({ error: 'BAD_URL（只支持 http/https）' });
   const t0 = Date.now();
   let html = '';
+  /** `#565` 最终内容是经哪条路拿到的（空 = 无头渲染层；有头兜底成功时标注） */
+  let passedVia = '';
+  /** `#565` 两层都没过盾时的说明（进 hints） */
+  let challengeNote = '';
   try {
     html = await webRenderer(url, {
       ...(b.sourceId ? { sourceId: b.sourceId } : {}),
       ...(b.webJs ? { js: b.webJs } : {}),
       ...(typeof b.delayMs === 'number' ? { delayMs: Math.min(Math.max(b.delayMs, 0), 15_000) } : {}),
     });
+    /**
+     * `#565` **无头仍是挑战页 / 太短 ⇒ 有头兜底**（与搜索试跑、发现试跑同一套链）。
+     * 用户实测 138阅读网：无头 `chrome-headless-shell` 的 `--dump-dom` 会被 CF 认出来
+     * （恒挑战页），而**有头常驻会话**（完整 Chrome + 真实指纹）能跑完 CF 的 JS 挑战
+     * ⇒ 「动态取页」只有无头一层时，用户点完拿到的还是过盾页面 —— 补上兜底。
+     * 口径与 `passChallengeViaBrowser` 一致：太短（<500 字）也算没渲出来；
+     * 原页命中过盾特征时**只收窄复查那一条**（过盾正文残留盾方脚本不算失败）。
+     */
+    const chal = isChallengePage(html);
+    const tooSmall = (h: string): boolean => !h || h.length < 500;
+    if ((!html || chal.challenge || tooSmall(html)) && b.sourceId) {
+      const pass = await antibotPassPage(url, b.sourceId, { openVerification: true }).catch(() => ({ html: '', via: '' }));
+      const stillBad = (h: string): boolean =>
+        !h || tooSmall(h) || (chal.via ? isChallengePage(h, chal.via).challenge : isChallengePage(h).challenge);
+      if (pass.html && !stillBad(pass.html)) {
+        html = pass.html;
+        passedVia = pass.via ?? '有头 Chromium 过盾';
+      } else if (chal.challenge) {
+        // 两层都没过：把「已开过验证窗」说清，别让用户以为按钮没生效
+        challengeNote = `无头层被挑战页拦截（${chal.via ?? '站点安全校验'}），有头层也没过（该盾可能需要真人交互）`;
+      }
+    }
   } catch (e) {
     return { ok: false, rendered: false, ms: Date.now() - t0, layers: webRenderer.layer(), error: e instanceof Error ? e.message : String(e), hints: [] };
   }
   const ms = Date.now() - t0;
   const hints: string[] = [];
+  if (challengeNote) hints.push(challengeNote);
   if (!html) {
     hints.push('渲染层返回空：这台机器上没有可用的 Chromium（L2），也没有桌面桥（L4）/ 远端渲染服务（R）');
   } else {
@@ -4361,6 +4503,7 @@ app.post<{
     html: html.length > 3_000_000 ? html.slice(0, 3_000_000) : html,
     truncated: html.length > 3_000_000,
     layers: webRenderer.layer(),
+    ...(passedVia ? { passedVia } : {}),
     hints,
     ...(b.selector && b.selector.trim() && html
       ? { selectorProbe: await probeSelector({ selector: b.selector.trim(), content: html, ...(b.sourceId ? { source: (hub.sources.get(b.sourceId)?.raw ?? undefined) as Record<string, unknown> } : {}) }) }
@@ -4395,10 +4538,14 @@ app.post<{
     cs?: string;
     /** 未保存草稿的源 URL（`sourceId` 缺省时用它绝对化分类地址） */
     bookSourceUrl?: string;
+    /** `#565` 未保存草稿的源原始 JSON（同 search-probe：草稿没有 sourceId，jsLib 会丢） */
+    source?: Record<string, unknown>;
   };
 }>('/api/doctor/explore-probe', async (req, reply) => {
   const b = req.body ?? {};
-  const raw = b.sourceId ? (hub.sources.get(b.sourceId)?.raw as Record<string, unknown> | undefined) : undefined;
+  const raw = (b.sourceId
+    ? (hub.sources.get(b.sourceId)?.raw as Record<string, unknown> | undefined)
+    : undefined) ?? (b.source as Record<string, unknown> | undefined);
   const exploreRaw = (typeof b.exploreUrl === 'string' && b.exploreUrl.trim() ? b.exploreUrl : String(raw?.['exploreUrl'] ?? '')).trim();
   if (!exploreRaw) return reply.code(400).send({ error: 'NO_EXPLORE_URL', message: '这个源没有发现地址（不是错误，是没有发现页）' });
   const srcUrl = String(raw?.['bookSourceUrl'] ?? b.bookSourceUrl ?? '').trim();
@@ -4487,33 +4634,15 @@ app.post<{
           /**
            * `#562` **挑战页 ≠ 规则错**，且**与状态码无关**（138阅读网回 403、不少站点回 200）。
            * 用户问「遇到校验页，也拉起 chromium？」—— 对：这里自动走一次浏览器渲染层
-           * （L4 桌面桥 → L3 常驻会话 → L2 无头 → L1 静态），拿回来不再是挑战页就用它当物料。
+           * （无头 ⇒ 有头，`#565` 起提为共用的 `passChallengeViaBrowser`），
+           * 拿回来不再是挑战页就用它当物料。
            * 列表规则自取数的源（黄金屋：规则里自己种 cookie 重抓）不走这条 —— 交给下面那条自取数分支。
            */
           const via = isChallengePage(got.content).via ?? '站点安全校验';
           const t1 = Date.now();
-          /**
-           * `#564` **先无头（便宜、看不见），再**有头**兜底**：
-           * 无头 `chrome-headless-shell` 的 `--dump-dom` 会被 CF 认出来（138阅读网实测恒挑战页），
-           * 而该源的**有头常驻会话**（完整 Chrome + 真实指纹）能跑完 CF 的 JS 挑战拿到正文
-           * ⇒ 无头仍是挑战页时，走 `antibotPassPage()`（窗口在屏幕外，用户看不见）。
-           */
-          let html = await webRenderer(firstComputed.page1, { ...(b.sourceId ? { sourceId: b.sourceId } : {}) }).catch(() => '');
-          let passVia = '';
-          /**
-           * `#564` **「太短」也是没渲出来**：清关会话的 1.2s 快路径实测会取到 39 字节的半截 DOM
-           * —— 它不是挑战页（没有盾方特征词）⇒ 只按特征复查就会**把半截页当成功** ⇒ 前端 0 卡。
-           * 判据与引擎 antibot 同一条：`!h || h.length < 500` 视为没渲出来，按冷启动重来。
-           */
-          const tooSmall = (h: string): boolean => !h || h.length < 500;
-          if ((!html || isChallengePage(html, via).challenge || tooSmall(html)) && b.sourceId) {
-            const pass = await antibotPassPage(firstComputed.page1, b.sourceId, { openVerification: true }).catch(() => ({ html: '', via: '' }));
-            if (pass.html && !isChallengePage(pass.html, via).challenge && !tooSmall(pass.html)) {
-              html = pass.html;
-              passVia = pass.via ?? '有头 Chromium 过盾';
-            }
-          }
-          if (html && !isChallengePage(html, via).challenge && !tooSmall(html)) {
+          const pass = await passChallengeViaBrowser(firstComputed.page1, via, b.sourceId);
+          if (pass.html) {
+            const html = pass.html;
             page = {
               url: firstComputed.page1,
               status: 200,
@@ -4524,7 +4653,7 @@ app.post<{
               ms: Date.now() - t1,
             };
             pageNote =
-              `静态取页（HTTP ${got.status ?? '?'}）被挑战页拦截（${via}），已**自动${passVia ? '用' + passVia : '用浏览器渲染'}**拿到正文（${page.ms}ms）` +
+              `静态取页（HTTP ${got.status ?? '?'}）被挑战页拦截（${via}），已**自动${pass.passVia ? '用' + pass.passVia : '用浏览器渲染'}**拿到正文（${page.ms}ms）` +
               ' —— 这份页面是过盾后的正文。';
           } else {
             problems.push({

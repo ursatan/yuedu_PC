@@ -129,3 +129,77 @@
 - **worker 模板改了宿主也要改**：`Jsoup.parse` 的第二参在 L1 / worker 两条路都要传，漏一条就是
   「工坊能跑、真跑不行」这类半通状态。
 - `#563` 的判例提醒：**用户报「App 正常、PC 不行」时，优先怀疑我们这侧的仿真缺口**，而不是源/站点。
+
+---
+
+## 7. `#565` 工坊试跑收尾：搜索/取页接过盾 · init 链 · 空 bookList 回落
+
+用户本轮三条反馈（138阅读网 + 🄼黄金屋 -），逐条闭环：
+
+### 7.1 「搜索试跑撞 CF 盾不过，发现试跑能过」——同机两路，说不通
+
+**真因**：`#562`/`#564` 只把过盾链接进了**发现试跑**与 `/api/doctor/material`，
+**搜索试跑与取页没接** ⇒ 同源同机，发现能过、搜索不能。
+
+**改法**：把过盾链提为模块级共用 `passChallengeViaBrowser(url, via, sid?)`
+（静态撞盾 ⇒ 无头 `webRenderer` ⇒ 有头 `antibotPassPage`），search-probe /
+explore-probe / fetch-page **三处同调**，口径只有一份：
+
+- 自取数源（黄金屋 `bookList` 自带内联过盾）浏览器没过盾时**不报错**，给软文案
+  「浏览器未过盾，但列表规则自取数可自行过盾」——它自己种 cookie 重抓，照样跑得出；
+- 前端「取页 / 动态取页」：静态撞盾 ⇒ 自动 POST `/api/doctor/fetch-page` 换物料，
+  成功/失败都有文案；fetch-page 加有头兜底，回 `passedVia` 标明真实来路。
+
+### 7.2 「过盾后能否直接访问？」——能，cookie 回收进源 CookieJar 并落盘
+
+有头过盾成功即 `readCookiesViaCdp` ⇒ `hub.mergeSourceCookies` ⇒ 写 `COOKIES_FILE`
+⇒ 后续请求（静态 / L3 常驻会话）直接带上。实测（本轮，新 bundle）：
+
+| 源 | 场景 | 结果 |
+|---|---|---|
+| 黄金屋 | 搜索试跑 | `via: 静态` · 30391 字节 · 13 条 · 首条「补天记」 |
+| 138阅读网 | 搜索试跑 | `via: 有头 Chromium 过盾` · 128370 字节 · 50 条 |
+| 黄金屋 | 物料链详情 | 33145 字节（`/novel/13378`《以神通之名》） |
+
+★ 标签诚实性：`passChallengeViaBrowser` 里 webRenderer 成功时原写死「无头浏览器渲染」，
+但它实际可能命中 **L3 常驻（有头会话，带着已回收的过盾 cookie）** —— 138 搜索正是这条路
+出的 115KB 正文 ⇒ 改成中性的「浏览器渲染层」，别让用户按提示排查一个不存在的「无头」问题。
+
+### 7.3 黄金屋搜索试跑「过了盾却 0 卡」的真因：39 字节半截 DOM 被当成功
+
+`antibotPassPage` 的清关会话 1.2s 快路径会渲出 **39 字节的半截 DOM**
+（`<html><head></head><body></body></html>`）—— 它**不是**挑战页（无盾方特征词），
+只按特征复查就会当成功 ⇒ 回收了 cookie 却给出空壳 ⇒ 前端 0 卡。
+**改法**：`tooSmall`（`!h || h.length < 500`，与引擎 antibot 同口径）进入**重试条件与最终判败**。
+
+### 7.4 详情字段 init 链（黄金屋 `@js:JSON.parse(result).x`）
+
+该源 `ruleBookInfo.name/author/intro/lastChapter/coverUrl` 全是 `@js:JSON.parse(result).x`，
+而 `result` 是 **init 从详情页 og:meta 挖出来又 stringify 的 JSON**（引擎
+`BookInfo.kt:58`：`setContent(analyzeUrl.getElement(it))`）。探针此前没有 init 棒
+⇒ 这些字段对着**整页 HTML** 做 `JSON.parse` ⇒ 必抛错 ⇒ 用户看到「规则错」的假象。
+
+- `probeField` 加 `initRule`：init 先跑，结果**替换**后续字段的求值内容；
+  抛错 / 解出空 ⇒ **沿用原内容**（引擎同口径，不报错）；
+- 服务端 `/api/doctor/probe`：`ruleBookInfo.*`（非 init 自己）缺省从 `raw.ruleBookInfo.init` 补
+  （老前端不传也能对上）；草稿态前端显式传；
+- 四个返回分支都回显 `initApplied` + `initRule`（截断 120 字）；
+- 锁 `probe-565.test.ts` 9/9（含「没有 init 链时同一条规则必失败」的反证用例）。
+
+实测：`ruleBookInfo.name` ⇒ **以神通之名**（`initApplied: true`）。
+
+### 7.5 空 bookList 点匹配无响应（黄金屋发现 tab）
+
+`listTargetOf`：`ruleExplore.bookList` 空 ⇒ 回落 `ruleSearch.bookList` + note 说明
+「发现页没写列表规则，先用搜索页的」，不再无响应。
+
+### 7.6 物料链口径（回答「详情/目录/正文物料从哪来」）
+
+**链式，不是各自重跑**：详情 ← 发现首个分类首页 → 首个 `bookUrl`（无发现规则 ← 搜索第 1 页）；
+目录 ← 详情 `tocUrl`（空则共用详情页）；正文 ← 目录首章。要不到时按 tab 指路上游 tab
++ 提示可粘地址/内容。
+
+### 7.7 数字
+
+`probe-565` 9/9 · material-558 + self-fetch-561 + probe-551/555/559 共 59/59 ·
+server tsc 0 · web vue-tsc 0 · bundle 18.6MB（补丁 3/3）· web dist 与服务资产哈希一致。

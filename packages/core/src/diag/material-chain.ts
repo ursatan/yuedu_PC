@@ -163,8 +163,15 @@ export async function resolveMaterial(req: MaterialRequest): Promise<MaterialRes
     if ((got.status ?? 0) >= 400) {
       // `#561` 不同状态码的**含义不同**，别一律说成「地址不对」（401/403 是鉴权，404 才是路由）
       const st = got.status ?? 0;
-      const why2 =
-        st === 401 || st === 403
+      /**
+       * `#565` **403 的响应体是挑战页时，先说盾**（138阅读网实测：冷路径回 403「正在检查
+       * 您的浏览器」，旧文案说成「站点要鉴权/签名」——把用户引去找令牌，而真因是没过 CF）。
+       * 判据与发现试跑同一份（`isChallengePage`，只看内容特征）。
+       */
+      const chal = isChallengePage(got.content ?? '');
+      const why2 = chal.challenge
+        ? `拿到的是**挑战/校验页**（${chal.via ?? '站点安全校验'}）—— 站点要过盾，不是地址写错、也不是缺令牌（服务端会自动拉浏览器重试）`
+        : st === 401 || st === 403
           ? '站点要鉴权/签名（试跑用的是本机直连，没有 app 的会话令牌），不是地址写错'
           : st >= 500
             ? '站点侧错误（5xx），不是地址写错'

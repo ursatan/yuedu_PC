@@ -14,6 +14,9 @@ import { updateSource, setSourceState, verifySource, createSource, type SourceIn
 import CodeField from './CodeField.vue';
 import RuleFieldEditor from './RuleFieldEditor.vue';
 import SourceLoginDialog from './components/SourceLoginDialog.vue';
+// `#565` 挑战页判据（`#562` 同一份叶子实现，只看内容特征不看状态码）——
+// 窄子路径引入：主出口连着 node:* 依赖，进浏览器 bundle 会炸 build
+import { isChallengePage } from '@yuedu/core/self-fetch';
 
 const props = defineProps<{ source: SourceInfo; initialRaw?: Record<string, unknown>; tab?: string }>();
 const emit = defineEmits<{ (e: 'saved'): void; (e: 'debug'): void; (e: 'renamed', id: string): void }>();
@@ -109,6 +112,10 @@ interface ProbeOut {
   samples?: string[];
   /** `#561`：本次是「自取数 JS 直接执行」（服务端用占位内容放行的，页面物料不参与） */
   selfFetch?: boolean;
+  /** `#565`：本次先跑了 `ruleBookInfo.init`，字段实际在 init 的结果上求值 */
+  initApplied?: boolean;
+  /** init 规则原文（回显，超长截断） */
+  initRule?: string;
 }
 /**
  * `#556` **试跑物料按 tab 隔离**（用户 2026-10-21：「对于 JSON 源码 tab、基本 tab 都无需提供；
@@ -167,7 +174,37 @@ async function fetchProbePage() {
       probeMsg.value = `取页失败 HTTP ${r.status}`;
       return;
     }
-    probeContent.value = await autoFormat(await r.text());
+    let text = await r.text();
+    /**
+     * `#565` **静态取页撞盾 ⇒ 自动接浏览器**（与搜索试跑 / 发现试跑同一套链）。
+     * 用户实测 138阅读网：「取页」点完回来的还是过盾页面 —— 静态层过不了 CF。
+     * 判据用 core 的 `isChallengePage`（`#562` 同一份：只看内容特征，不看状态码）。
+     */
+    const chal = isChallengePage(text);
+    if (chal.challenge) {
+      renderingPage.value = true;
+      try {
+        const r2 = await fetch('/api/doctor/fetch-page', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ url: u, ...(isDraft.value ? {} : { sourceId: props.source.id }) }),
+        });
+        const j2 = (await r2.json()) as { ok: boolean; html?: string; passedVia?: string; error?: string };
+        if (j2.ok && j2.html && !isChallengePage(j2.html, chal.via).challenge) {
+          text = j2.html;
+          probeMsg.value = `静态取页被**挑战页**拦截（${chal.via ?? '站点安全校验'}），已自动用${j2.passedVia ?? '浏览器渲染'}拿到正文`;
+        } else {
+          probeMsg.value = `静态取页拿到的是**挑战/校验页**（${chal.via ?? '站点安全校验'}），浏览器层也没过：在浮层里过一次验证再取，或手动粘贴页面`;
+        }
+      } catch {
+        probeMsg.value = `静态取页拿到的是**挑战/校验页**（${chal.via ?? '站点安全校验'}），自动取渲染页失败（服务端没起或网络不通）`;
+      } finally {
+        renderingPage.value = false;
+      }
+      probeContent.value = await autoFormat(text);
+      return;
+    }
+    probeContent.value = await autoFormat(text);
     probeMsg.value = `已取到 ${probeContent.value.length} 字符（静态）`;
     // 静态取页拿到空壳 ⇒ 直接提示改用动态取页（否则用户会以为是规则写错）
     if (looksLikeShell(probeContent.value)) {
@@ -296,7 +333,18 @@ async function autoMaterial() {
       probeContent.value = await autoFormat(j.content);
       probeMsg.value = `已自动取到 ${tab.value === 'detail' ? '详情' : tab.value === 'toc' ? '目录' : '正文'}页 ${probeContent.value.length} 字符`;
     } else {
-      probeMsg.value = '自动取物料失败：没取到页面（看下面的链条说明）';
+      /**
+       * `#565` **取不到时说清下一步**（用户原话：「要不到提示输入物料地址，或者先跑通前面 tab」）。
+       * 链条说明在下面，但一行结论要能直接指路：详情链要「发现/搜索」先通，
+       * 目录/正文链要「详情」先通；任何时候都可以直接粘一页当物料。
+       */
+      const upstream =
+        tab.value === 'detail'
+          ? '详情链从「发现/搜索」取页 —— 先在「搜索 / 发现」tab 把试跑跑通（那里能直接看到取页结论）'
+          : tab.value === 'toc'
+            ? '目录链从「详情」取 tocUrl —— 先在「详情」tab 拿到详情页物料'
+            : '正文链从「目录」取首章地址 —— 先在「目录」tab 拿到目录页物料';
+      probeMsg.value = `自动取物料失败：${upstream}；也可以在「物料地址」里直接粘一个页面地址，或粘贴页面内容`;
     }
   } catch {
     probeMsg.value = '自动取物料失败（服务端没起或网络不通）';
@@ -353,6 +401,8 @@ async function fetchProbePageRendered() {
       layers: string;
       hints: string[];
       error?: string;
+      /** `#565` 有头过盾兜底成功时标注途径（无头层被 CF 认出来时走的这条） */
+      passedVia?: string;
     };
     if (!j.ok || !j.html) {
       probeMsg.value = `动态取页失败：${j.error ?? '渲染层没有返回内容（这台机器没有可用 Chromium？）'}`;
@@ -360,7 +410,7 @@ async function fetchProbePageRendered() {
     }
     probeContent.value = await autoFormat(j.html);
     renderInfo.value = { layers: j.layers, ms: j.ms, bytes: j.bytes, hints: j.hints ?? [] };
-    probeMsg.value = `已取到渲染后的 ${j.html.length} 字符（${j.ms}ms）`;
+    probeMsg.value = `已取到渲染后的 ${j.html.length} 字符（${j.ms}ms）` + (j.passedVia ? ` · 经${j.passedVia}` : '');
   } catch {
     probeMsg.value = '动态取页失败（服务端没起或网络不通）';
   } finally {
@@ -379,7 +429,9 @@ async function runProbe(
 ) {
   const rule = opts?.ruleOverride ?? getPath(path);
   if (typeof rule !== 'string' || !rule.trim()) {
-    probeMsg.value = opts?.scopeNote ? `该字段与其回落字段都为空 —— ${opts.scopeNote}` : '该字段不是文本规则（或为空），无法试跑';
+    probeMsg.value = opts?.scopeNote
+      ? `该字段与其回落字段都为空 —— ${opts.scopeNote}`
+      : '该字段为空（或不是文本规则）—— 留空有时是引擎的有意行为（如 tocUrl 空 = 共用详情页）；要试跑就先填一条规则';
     return;
   }
   /**
@@ -397,12 +449,21 @@ async function runProbe(
   probeMsg.value = '';
   probeNotes.value = { ...probeNotes.value, [path]: opts?.scopeNote ?? '' };
   try {
+    /**
+     * `#565` **init 预处理链**：`ruleBookInfo.*`（非 init 自己）的求值内容先被
+     * `ruleBookInfo.init` 的结果替换（引擎 `BookInfo.kt:58` 同口径）。
+     * 黄金屋这类源的详情字段全是 `@js:JSON.parse(result).x`，`result` 是 init 从
+     * og:meta 挖出来又 stringify 的 JSON —— 不先跑 init 就是对整页 HTML 做 JSON.parse。
+     * 服务端对已存源会自动补，这里显式传一份 ⇒ 草稿态（源未存）也走同一条链。
+     */
+    const initRule = path.startsWith('ruleBookInfo.') && path !== 'ruleBookInfo.init' ? getPath('ruleBookInfo.init') : undefined;
     const body: Record<string, unknown> = {
       rule,
       content: probeContent.value,
       field: path,
       ...(opts?.mode ? { mode: opts.mode } : {}),
       ...(opts?.scopeRule ? { scopeRule: opts.scopeRule } : {}),
+      ...(typeof initRule === 'string' && initRule.trim() ? { initRule: initRule.trim() } : {}),
       ...(isDraft.value ? {} : { sourceId: props.source.id }),
       ...(baseForProbe ? { baseUrl: baseForProbe } : {}),
     };
@@ -426,6 +487,16 @@ async function runProbe(
       probeNotes.value = {
         ...probeNotes.value,
         [path]: '本规则是**自取数 JS**（规则里自己 `java.ajax` 请求接口）：不需要页面物料，以上是直接执行规则的结果。',
+      };
+    }
+    // `#565` init 链回显：让用户知道「详情字段的 result 来自 init，不是整页 HTML」
+    if (j.initApplied) {
+      const initNote =
+        '本字段按引擎口径**先跑「预处理 (init)」再求值**：详情字段的 `result` 来自 init 的结果（从 og:meta 等挖出的 JSON），不是整页 HTML';
+      const prev = probeNotes.value[path] ?? '';
+      probeNotes.value = {
+        ...probeNotes.value,
+        [path]: prev ? `${prev}；${initNote}` : initNote,
       };
     }
     // 0 命中 ⇒ 接 C：把能命中的候选跑出来（服务端只在 0 命中时给）
@@ -552,6 +623,28 @@ function itemTargetOf(path: string): { rule: string; scopeRule: string; note?: s
     return { rule, scopeRule: exploreList };
   }
   return { rule, scopeRule: searchList || exploreList };
+}
+
+/**
+ * 列表容器字段 → 实际生效的规则（`#565` 用户实测：发现 tab 的 bookList 空着点「匹配」没反应）。
+ *
+ * 引擎口径与 `itemTargetOf` 同源：`ruleExplore.bookList` 为空 ⇒ **整个 ruleExplore 被
+ * ruleSearch 取代**。此时「发现」tab 的「▶ 匹配」应拿 `ruleSearch.bookList` 跑，
+ * 并在结论里写明「发现侧为空，用的是搜索侧规则」—— 不是没响应，也不是让用户自己去复制。
+ */
+function listTargetOf(path: string): { rule: string; note?: string } {
+  const ruleOf = (p: string) => (typeof getPath(p) === 'string' ? String(getPath(p)) : '');
+  const own = ruleOf(path).trim();
+  if (path === 'ruleExplore.bookList' && !own) {
+    const searchList = ruleOf('ruleSearch.bookList').trim();
+    return {
+      rule: searchList,
+      note: searchList
+        ? '发现书籍列表为空 ⇒ 引擎整体回落到搜索规则（这里按搜索侧 bookList 试跑）'
+        : '发现书籍列表为空，搜索书籍列表也为空 —— 两边都没有列表规则，引擎同样取不到书籍',
+    };
+  }
+  return { rule: own };
 }
 
 /**
@@ -700,6 +793,8 @@ interface SearchPageOut {
   /** 只有第 1 页为 true（它的正文会作为试跑物料回传） */
   material: boolean;
   html: string;
+  /** `#565` 这份内容怎么取得的：静态 / 无头浏览器渲染 / 有头 Chromium 过盾 */
+  via?: string;
 }
 interface SearchOut {
   ok: boolean;
@@ -738,7 +833,7 @@ async function runSearchProbe() {
         // 未保存草稿也要能绝对化相对地址（`page/{{page}}` 这类）—— 把编辑器里的源 URL 一起送
         bookSourceUrl: getPath('bookSourceUrl'),
         ...(searchKeyword.value.trim() ? { keyword: searchKeyword.value.trim() } : {}),
-        ...(isDraft.value ? {} : { sourceId: props.source.id }),
+        ...(isDraft.value ? { source: raw.value } : { sourceId: props.source.id }),
       }),
     });
     if (!r.ok) {
@@ -904,7 +999,8 @@ async function runExploreProbe() {
         exploreUrl: getPath('exploreUrl'),
         bookSourceUrl: getPath('bookSourceUrl'),
         render: exploreRender.value,
-        ...(isDraft.value ? {} : { sourceId: props.source.id }),
+        // `#565` 草稿态把编辑器里的源 JSON 一起送（服务端没有 sourceId ⇒ jsLib 会丢）
+        ...(isDraft.value ? { source: raw.value } : { sourceId: props.source.id }),
       }),
     });
     if (!r.ok) {
@@ -976,7 +1072,20 @@ function runField(f: FieldDef) {
     return;
   }
   if (kind === 'elements') {
-    void runProbe(f.path, { mode: 'elements' });
+    /**
+     * `#565` 列表容器也按引擎口径回落：`ruleExplore.bookList` 为空 ⇒ 整个 ruleExplore 被
+     * ruleSearch 取代 ⇒ 「匹配」拿搜索侧 bookList 跑（旧行为：空规则早退 ⇒ 点击没反应）。
+     */
+    const t = listTargetOf(f.path);
+    if (!t.rule.trim()) {
+      probeMsg.value = t.note ?? '该字段为空，无法匹配';
+      return;
+    }
+    void runProbe(f.path, {
+      mode: 'elements',
+      ...(t.rule !== s ? { ruleOverride: t.rule } : {}),
+      ...(t.note ? { scopeNote: t.note } : {}),
+    });
     return;
   }
   if (kind === 'item') {
@@ -1791,6 +1900,7 @@ defineExpose({ syncJsonToRaw });
             </div>
             <div v-for="p in searchResult.pages" :key="`sp${p.page}`" class="we-probe-val">
               第 {{ p.page }} 页：HTTP {{ p.status || '—' }} · {{ p.bytes }} 字节
+              <template v-if="p.via && p.via !== '静态'"> · 经{{ p.via }}取得</template>
               <template v-if="p.listCount !== null"> · 列表命中 {{ p.listCount }}</template>
               <template v-if="p.firstItem"> · 首项「{{ p.firstItem }}」</template>
               <template v-if="!p.material"> · 仅验返回（不作物料）</template>
