@@ -102,7 +102,7 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
   继续入库**（便于回归），**发布正式版才清**（`YUEDU_RELEASE=1` + `pnpm check:release`，判据见 `dev-plan.md` §7）。
 - **已关闭的历史工单别再当待办**（`#66`/`#131`/`#129`/`#95`/`#69`/`#140`）→ `backlog.md` §9。
 
-### 3.2 三条工具侧陷阱
+### 3.2 四条工具侧陷阱
 
 - ★ **模型用量 429**：它是**模型侧配额**（有重置时间、**可换模型继续**），真正的风险是**在任意时刻留下一个
   「改到一半 / 没提交」的工作区**。规避（小步提交 · 文档锚点即时更新 · 长任务后台落盘）见
@@ -112,6 +112,11 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
   （`cmd > tmp/x.txt 2>&1` 再 Read）；**绝不从被截断的回显里「补全」内容** → 技能 `tool-echo-integrity`。
 - ★ **后台探针的孤儿 chrome**：探针被 `timeout` 杀掉时 `finally` 的 `chrome.kill()` 不执行 ⇒ 孤儿
   `chrome-headless-shell` 占调试端口 ⇒ 下次连到**陈旧页面**（挂死 + 日志空白）→ [`notes-probe-ui.md`](notes-probe-ui.md) §六。
+- ★ **工具改写造成的 BOM 倍增 / 整文件假 diff**（10-22 实测 7 个文件中招）：编辑器保存时给已有 BOM 的文件
+  **再补一个 BOM**（`ef bb bf ef bb bf`），或把 CRLF 文件**整文件转成 LF** ⇒ `git diff` 像「整文件改了」
+  实际内容零变化，**真改动被噪声埋掉**。判据：`git ls-files --eol` 看行尾属性；`git diff --stat` 出现
+  「1 个文件 88 行」先疑 EOL。处置：**只还原不硬扛**（`git checkout -- <路径>`）；改文档前先探行尾，
+  本仓部分 changelog 是 CRLF/mixed，按原样续写（技能 `numbered-backlog-workflow` 同训）。
 
 ---
 

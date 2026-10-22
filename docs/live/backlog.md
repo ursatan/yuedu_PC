@@ -120,6 +120,7 @@
 → **10-20 用户指示 ✅ 已交付**：`#538` okhttp3 桥（收口 `#473`）· `#539` 段评 30 字段对齐 · `#540` 733 源重探补齐（aes/des 16 项 + RSA + htmlFormat）· `#465` 跳转拦截 ⇒ done-index §BG；`#537` bitmap 三优化挂账后续迭代。
 → **10-20 下午**：`#541` document 守卫可达性（13 源放行，七猫全链落 worker）· `#536` 结案 ⇒ done-index §BH；文档阈值放宽 ×1.5（live 7500 / logs 12000）。
 → **源医生 v2（无 LLM，用户 10-20 定）**：`#550` 内联诊断+归因表+诊断卡 **✅ 10-20**（⇒ done-index §BJ）→ **`#551` 单字段试跑+选择器探针 ✅ 10-20**（⇒ done-index §BK：`/api/doctor/probe` + `/api/doctor/selector-probe` + 编辑器「▶ 试跑」，core 17/17）→ **`#552` 巡检+toast ✅ 10-21**（⇒ done-index §BL：`GET /api/doctor/patrol?since=` + 基线落盘 + 首轮只建基线；core 8/8 · server 10/10）→ **源医生 v2 六件事 A~F 全部落地**。→ **`#553` 源桩收敛到 core ✅ 10-21**（⇒ done-index §BM：`core/source-stub.ts` 唯一实现 + `SourceStubCtx` 最小上下文；探针 `put+get` 从 `''` 变 `'v-553'`；core 16/16 · 全量 818/818）。
+→ **10-22 工坊试跑 v7+收尾 ✅**：`#560` 书源目录 `resolveBookDir()`（默认值不再指向夹具）· `#561`~`#563`（jsoup `abs:` · 自取数链 · 挑战页拉浏览器）· `#564` 有头过盾 · `#565` 搜索/取页接过盾 + init 链 + 空 bookList 回落 ⇒ done-index §BS/§BT。
 → ⏸ **AI 管家：另立项目**（用户 10-20 拍板，本仓不排期）——评估与规划已存档 [`archive/ai-steward-plan-2026-10-20.md`](../archive/ai-steward-plan-2026-10-20.md)；原 `#544`~`#549` 挂账已移除，号已消耗不复用。**P2-d（LLM 兜底）不开**。
 → **`#543` 挂账**：`#542` 的 35 条 lint 补丁，用户定「暂不应用」。
 → **P2 源医生四刀**：a 能力补齐（`#522`）✅ → b worker 硬桥（`#523`）✅ → **c 规则 lint 表（`#542`）✅ 10-20**（`pnpm check:lint`：151 条发现 / 35 条补丁待应用，见 `ref/rule-lint-2026-10-20.md`）→ d LLM 兜底（**待拍板通道**）。
