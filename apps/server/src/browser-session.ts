@@ -442,6 +442,12 @@ export async function spawnBrowser(
   opts: { headless: boolean; extraArgs?: string[] },
 ): Promise<{ child: ChildProcess; port: number; wsPath: string }> {
   prepareProfile(profileDir);
+  /**
+   * `#554` **起前先清扫**：上次异常退出（服务重启 / 硬杀 / 崩溃）可能残留占着这个 profile 的
+   * 浏览器进程 ⇒ 新进程抢不到单例锁、`waitForDevToolsPort` 20s 超时（登录窗「关窗后重开 /
+   * 补读 cookie」间歇失败的直接现场）。3s 有界：起浏览器在用户操作的临界路径上，不能久等。
+   */
+  await reapProfileProcesses(profileDir, 3000);
   const args = [
     '--remote-debugging-port=0',
     `--user-data-dir=${profileDir}`,
@@ -884,6 +890,90 @@ export async function setCookiesViaCdp(s: BrowserSession, cookies: Array<Record<
 }
 
 /**
+ * `#554` 杀掉**命令行里还带着这个 profile** 的浏览器进程，等到一个不剩（有界）。
+ *
+ * 为什么 killSession 里「等 exit + child.kill()」不够：Chromium 的 storage/utility 子进程
+ * 会在父进程（无论优雅退出还是被硬杀）之后仍占着 profile 的 leveldb 句柄与单例锁几秒。
+ * 这几秒就是全部病根：同 profile 重开浏览器 ⇒ 抢不到锁、20s 等不到调试端口；
+ * 删 profile ⇒ EPERM（`clearLoginBrowserData` 间歇 false）。
+ *
+ * 按 **profile 路径**匹配 PID 再杀 ⇒ 不存在 PID 复用误伤（命令行里带着我们的 profile 才动）；
+ * 非 Windows 直接返回 0（POSIX 子进程随父进程俱退，无此竞态）；
+ * 查询/击杀一律 best-effort + 超时 ⇒ 杀不净也不卡死关闭/启动流程（退回改动前的行为）。
+ */
+async function reapProfileProcesses(profileDir: string, timeoutMs = 6000): Promise<number> {
+  if (process.platform !== 'win32') return 0;
+  const deadline = Date.now() + timeoutMs;
+  let killed = 0;
+  for (;;) {
+    const pids = await pidsUsingProfile(profileDir);
+    if (pids.length === 0) return killed;
+    if (Date.now() >= deadline) return killed;
+    for (const pid of pids) {
+      await killPid(pid);
+      killed += 1;
+    }
+    await sleep(250); // 刚杀的进程可能还在退出中，缓半拍再复查
+  }
+}
+
+/** 命令行里带该 profile 的浏览器进程 PID（Windows CIM；非 Windows / 查询失败 ⇒ 空数组） */
+async function pidsUsingProfile(profileDir: string): Promise<number[]> {
+  const ps =
+    `Get-CimInstance Win32_Process -Filter "Name='chrome.exe' or Name='msedge.exe'" ` +
+    `| Where-Object { $_.CommandLine -like '*${profileDir}*' } | ForEach-Object { $_.ProcessId }`;
+  return new Promise((resolve) => {
+    let out = '';
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      resolve(
+        out
+          .split(/\r?\n/)
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isInteger(n) && n > 0),
+      );
+    };
+    try {
+      const p = spawn('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true });
+      p.stdout?.on('data', (d) => {
+        out += String(d);
+      });
+      p.on('error', finish);
+      p.on('close', finish);
+      setTimeout(() => {
+        try {
+          p.kill();
+        } catch {
+          /* ignore */
+        }
+        finish();
+      }, 5000).unref();
+    } catch {
+      finish();
+    }
+  });
+}
+
+/** taskkill 强杀单个 PID（带 /T 收其子树；best-effort，3s 超时） */
+async function killPid(pid: number): Promise<void> {
+  await new Promise<void>((resolve) => {
+    try {
+      const p = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      p.on('error', () => resolve());
+      p.on('exit', () => resolve());
+      setTimeout(() => resolve(), 3000).unref();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
  * 关闭某会话的浏览器进程（profile 默认保留）。
  *
  * ⚠️ 必须**等进程真的退出**再谈“关完了”：先 `Browser.close`（优雅关停，Chromium 借此把
@@ -935,6 +1025,19 @@ export async function killSession(s: BrowserSession, opts: { keepProfile?: boole
     }
     await Promise.race([exited, sleep(1500)]);
   }
+  /**
+   * `#554` **收尾清扫：等到一个占着这个 profile 的 chrome 进程都不剩**（有界 6s）。
+   *
+   * 上面两条路都可能留下占锁进程（10-22 插桩实测，两条都抓到过现行）：
+   *  · 优雅退出（`Browser.close` 后 exitCode=0）：storage/utility 子进程慢半拍，
+   *    仍开着 leveldb 句柄（`Default/Collaboration/MessageDB`、`commerce_subscription_db/LOCK` 等）；
+   *  · 硬杀：`child.kill()` 只终结父进程，renderer 子进程被孤儿化。
+   * 这些进程多数几秒内自灭，但**下一秒**就可能撞上：同 profile 重开浏览器抢不到单例锁
+   * ⇒ 20s 等不到调试端口（登录窗「关窗后重开/补读」间歇失败，连跑 4/5）；删 profile 撞
+   * EPERM ⇒ `clearLoginBrowserData` 间歇返回 false。按 **profile 路径**匹配 PID 再杀，
+   * 不存在 PID 复用误伤（命令行里带着我们的 profile 才动手）。
+   */
+  await reapProfileProcesses(s.profileDir);
   if (!opts.keepProfile) {
     await sleep(300);
     try {
