@@ -1,7 +1,22 @@
-/** `#563` 引擎级对照：黄金屋 bookList（`<js>` + `Jsoup.parse(h, base)` + `abs:href`）在引擎里也应出 30 项 */
+/**
+ * `#563` 引擎级对照锁：黄金屋 bookList（`<js>` + `Jsoup.parse(h, base)` + `abs:href`）
+ * 在**引擎**里也应出 30 项 —— 探针修好不代表引擎好，两边都必须锁。
+ *
+ * ★ `#566` 自包含化：旧版读 `F:/yuedu_PC/.tmp-hj-page.html`（根级一次性探针产物，
+ * 被 `.gitignore` 的 `.tmp-*` 规则忽略）与 `data/imported-sources.json`（`data/*.json`
+ * 同样不入库）⇒ 这两个文件任一被清理/在新克隆缺失，本锁就整文件 ENOENT 假失败
+ * （10-22 全量实测中招：`.tmp-hj-page.html` 已被 10-21 清理删掉）。现改为读**同目录
+ * fixtures/** 的两份快照（均在 git 内）：
+ *   · `hj-rank-allvisit-1.html` —— 2026-10-22 实拉的真实榜单页（30 张 `a.book-card`）；
+ *   · `hj-source.json` —— 当日 `imported-sources.json` 里的黄金屋源规则快照。
+ * 快照的意义：断言值随快照稳定（线上排行榜会变，快照不会）；本锁锁的是**引擎的
+ * abs:/baseUri 行为**，不是源的时效 —— 改源要同步改快照，别让锁去追线上。
+ */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { LegadoEngine } from '../index';
 import {
   createTraceSink,
@@ -10,10 +25,12 @@ import {
   createWorkerSandboxPool,
   type EngineContext,
   type HttpClient,
-  type UnifiedRequest,
 } from '@yuedu/core';
 
-const PAGE = fs.readFileSync('F:/yuedu_PC/.tmp-hj-page.html', 'utf8');
+const here = path.dirname(fileURLToPath(import.meta.url));
+const fixture = (name: string): string => fs.readFileSync(path.join(here, 'fixtures', name), 'utf8');
+const PAGE = fixture('hj-rank-allvisit-1.html');
+const raw = JSON.parse(fixture('hj-source.json')) as Record<string, unknown>;
 
 const http: HttpClient = {
   async request(url: string) {
@@ -32,13 +49,7 @@ function makeCtx(h: HttpClient): EngineContext {
   };
 }
 
-const hj = JSON.parse(fs.readFileSync('F:/yuedu_PC/data/imported-sources.json', 'utf8'));
-const rows: Array<{ raw: Record<string, unknown> }> = Array.isArray(hj.rows ?? hj.sources)
-  ? (hj.rows ?? hj.sources)
-  : Object.values(hj.rows ?? hj.sources ?? {});
-const raw = rows.filter((r) => JSON.stringify(r).includes('黄金屋'))[0]!.raw;
-
-test('引擎 category（mock 页面 = 真实榜单页）应命中 30 项', async () => {
+test('引擎 category（mock 页面 = fixtures 里的真实榜单页快照）应命中 30 项', async () => {
   const engine = new LegadoEngine();
   const r = engine.compile(raw);
   assert.ok(r.ok && r.rule !== undefined, 'compile 应通过');
@@ -50,7 +61,12 @@ test('引擎 category（mock 页面 = 真实榜单页）应命中 30 项', async
     const out = await engine.category(r.rule!, { action: 'category', page: 1, filters: { explore: '/rank/allvisit/{{page}}.html' } }, ctx);
     assert.equal(out.items.length, 30, `应命中 30 项，实际 ${out.items.length}；error=${JSON.stringify(out.error ?? '')}`);
     // 引擎把 name 归一成 `title`（卡片上显示的就是它）；以前这里是空串 ⇒ 卡片一片空白
-    assert.match(String(out.items[0]?.title ?? ''), /开局一座神秘岛/);
+    assert.match(String(out.items[0]?.title ?? ''), /从五禽拳开始肉身成圣/);
+    // ★ abs:href 回归锁：bookUrl 来自 `e.attr('abs:href')` —— 缺基址时它恒空串，
+    // 规则里 `if(!u) continue` 把每项跳过（#563 的病根：0 项）。
+    const bookUrl = String((out.items[0]?.payload as { bookUrl?: string } | undefined)?.bookUrl ?? '');
+    assert.match(bookUrl, /^https:\/\/www\.huangjinwu\.org\/novel\/\d+$/, `bookUrl 应解出绝对地址，实际：${bookUrl}`);
+    // 封面由 jsLib 的 HJ_B（绝对基址）拼出 ⇒ 同样必须是绝对地址
     assert.match(String(out.items[0]?.cover ?? ''), /^https:\/\/www\.huangjinwu\.org\//, `封面也应解出绝对地址：${out.items[0]?.cover}`);
   } finally {
     await (pool as { destroy?: () => Promise<void> }).destroy?.();
