@@ -10,6 +10,8 @@ import { usePlayerStore } from '../stores/player';
 // 用 vite 的 ?url 导入拿到构建产物地址（带内容 hash，进 dist/assets）。
 import hlsAssetUrl from 'hls.js/dist/hls.min.js?url';
 import RichIntro from './RichIntro.vue';
+// `#584+` 详情页封面：与发现页/书架同一份「占位 / 真图 / 加载失败」逻辑
+import CoverImage from './CoverImage.vue';
 // `#352`：内嵌 MediaPlayer 已移除 —— 媒体统一「嗅探按钮 → 播放浮窗」（stores/player.ts），
 // 不再在正文里内嵌小播放器，也不再自动跳转（那会替换掉源规则的展示结果）。
 // 「加入书架」对话框（用户实测 ①-3：选现有分组 / 就地新建分组）
@@ -632,7 +634,6 @@ const detailLatest = computed(() => {
   const chs = r.detail?.chapters ?? [];
   return chs.length ? String(chs[chs.length - 1]?.title ?? '') : '';
 });
-const detailCategory = computed(() => (r.detail?.tags?.length ? r.detail.tags.join(' / ') : ''));
 /**
  * 简介折叠：默认最多 200 字符；右下角「展开 / 收起」。
  * ⚠️ 富文本简介（`<useweb>`/`<usehtml>`）**不能按字符切**（会切坏标签）⇒ 用高度钳制，
@@ -652,6 +653,23 @@ watch(
     introExpanded.value = false;
   },
 );
+/**
+ * `#584+` 详情页「开始阅读 / 继续阅读」：
+ * · 有阅读进度（`lastReadIdx`）且该章不是卷标题 ⇒ 继续阅读；
+ * · 否则从第一个非卷章节开始（`firstReadableIndex()`，与卡片「阅读」同一判据）。
+ */
+const canContinueReading = computed(() => {
+  const chs = r.detail?.chapters ?? [];
+  const i = r.lastReadIdx;
+  return i >= 0 && i < chs.length && !chs[i]?.isVolume;
+});
+const readStartLabel = computed(() => (canContinueReading.value ? '继续阅读' : '开始阅读'));
+function startReading(): void {
+  const chs = r.detail?.chapters ?? [];
+  const i = canContinueReading.value ? r.lastReadIdx : r.firstReadableIndex();
+  const ch = chs[i];
+  if (ch) void r.openChapter(ch);
+}
 
 /**
  * 用当前详情的**目录**打开视频播放浮窗（目录 ⇒ 播放列表）。
@@ -4099,16 +4117,28 @@ watch(
              避免「卡片 → 详情页 → 阅读页」的两跳观感。 -->
         <template v-else-if="r.detail && !r.directRead">
           <!-- `#583+` 详情页三区布局（用户 2026-10-23）：
-               上区 = 封面(1) : 信息(2)；中区 = 简介（默认 200 字，可展开）；下区 = 目录（结构不变）。 -->
+               上区 = 封面(1) : 信息(2)；中区 = 简介（默认 200 字，可展开，宽 70% 居中）；下区 = 目录。
+               `det-wrap` 让三区整体再向中间收 10px（用户要求离界面边缘更远一点）。 -->
+          <div class="det-wrap">
           <div class="det-top">
-            <img
-              v-if="r.detail.cover"
-              :src="imgSrc(r.detail.cover, { sourceId: r.sourceId, cover: true })"
-              class="rd-cover det-cover" alt="" loading="lazy" decoding="async"
-              @error="($event.target as HTMLImageElement).style.display = 'none'"
-            />
+            <div class="det-cover">
+              <CoverImage
+                :cover="r.detail.cover"
+                :source-id="r.sourceId"
+                :title="r.detail.title"
+                :author="detailAuthor"
+              />
+            </div>
             <div class="det-fields">
-              <div class="det-name">{{ r.detail.title }}</div>
+              <div class="det-name-row">
+                <div class="det-name">{{ r.detail.title }}</div>
+                <!-- `#583` 源的 customButton：源脚本的自定义动作（七猫：书评）；用户要求回到书名右侧 -->
+                <button
+                  v-if="sourceUiCustomButton" class="btn mini det-review" :disabled="sourceUiBusy"
+                  title="源脚本的定制按钮（Legado customButton；七猫为书评）"
+                  @click="openSourceUi({ event: 'clickCustomButton', title: '书评' })"
+                >📌 书评</button>
+              </div>
               <div class="det-row"><b>作者：</b><span>{{ detailAuthor }}</span></div>
               <div class="det-row">
                 <b>来源：</b>
@@ -4118,25 +4148,31 @@ watch(
                 >{{ curSourceName }}</button>
                 <span v-else>—</span>
                 <button class="btn mini" title="换一个源来看这本书" @click="switchDlgOpen = true">⇄ 换源</button>
-                <!-- `#583` 源的 customButton：源脚本的自定义动作（七猫：书评） -->
-                <button
-                  v-if="sourceUiCustomButton" class="btn mini" :disabled="sourceUiBusy"
-                  title="源脚本的定制按钮（Legado customButton；七猫为书评）"
-                  @click="openSourceUi({ event: 'clickCustomButton', title: '书评' })"
-                >📌 书评</button>
               </div>
               <div class="det-row"><b>最新：</b><span class="det-ellipsis" :title="detailLatest">{{ detailLatest || '—' }}</span></div>
               <div class="det-row">
                 <b>分组：</b><span>{{ curGroupName }}</span>
                 <button class="btn mini" title="选择书架分组（未加入书架时确认后自动加入）" @click="openShelfDialog('group')">设置分组</button>
               </div>
-              <div class="det-row"><b>分类：</b><span class="det-ellipsis" :title="detailCategory">{{ detailCategory || '—' }}</span></div>
+              <div class="det-row">
+                <b>分类：</b>
+                <div v-if="r.detail.tags?.length" class="tag-row det-tags">
+                  <span v-for="t in r.detail.tags" :key="t" class="tag">{{ t }}</span>
+                </div>
+                <span v-else>—</span>
+              </div>
+              <!-- 用户要求：「加入书架/删除书籍」「开始阅读/继续阅读」一行，放在分类行下方 -->
+              <div class="det-actions">
+                <button class="btn mini primary" :disabled="!r.detail.chapters?.length" @click="startReading()">{{ readStartLabel }}</button>
+                <button v-if="!r.inCurrentShelf" class="btn mini" @click="openShelfDialog('add')">加入书架</button>
+                <button v-else class="btn mini" @click="r.toggleShelf()">删除书籍</button>
+              </div>
             </div>
           </div>
-          <!-- 中区：简介。纯文本按 200 字符截断；富文本（`<useweb>`）按高度折叠，避免切坏标签。 -->
+          <!-- 中区：简介（宽 70% 居中）。纯文本按 200 字符截断；富文本（`<useweb>`）按高度折叠。 -->
           <div v-if="introRaw" class="det-intro">
             <div class="det-intro-body" :class="{ clamped: introRich && !introExpanded }">
-              <RichIntro :text="introShown" />
+              <RichIntro :text="introShown" indent />
             </div>
             <button
               v-if="introNeedToggle"
@@ -4190,6 +4226,7 @@ watch(
               {{ tocEmptyHint }}
             </div>
           </div>
+          </div><!-- /det-wrap -->
         </template>
 
         <div v-if="r.contentLoading || r.detailLoading" class="empty">加载中…</div>
@@ -4757,23 +4794,33 @@ watch(
 .meta-grid { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
 .meta-item { font-size: 12px; color: var(--muted); }
 .meta-item b { color: var(--faint); margin-right: 4px; font-weight: 500; }
-.rd-cover { width: 96px; height: 130px; object-fit: cover; border-radius: 8px; background: var(--bg3); flex: none; }
-/* ── `#583+` 详情页顶部信息区（用户 2026-10-23：左右 1:2，封面 ×2）──────────── */
-.det-top { display: flex; gap: 16px; margin-bottom: 12px; align-items: flex-start; }
-.det-cover { width: 192px; height: 260px; }
-.det-fields { flex: 2 1 0; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
-.det-name { font-weight: 700; font-size: 21px; line-height: 1.35; }
-.det-row { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; }
+/* ── `#583+` 详情页顶部信息区（用户 2026-10-23：左右 1:2，封面 ×2，两边再收 10px）── */
+.det-wrap { padding: 0 10px; }
+.det-top { display: flex; gap: 16px; margin-bottom: 12px; align-items: stretch; }
+.det-cover { width: 192px; height: 260px; border-radius: 8px; overflow: hidden; flex: none; background: var(--bg3); }
+.det-fields {
+  flex: 2 1 0; min-width: 0; min-height: 260px;
+  display: flex; flex-direction: column; gap: 4px; justify-content: space-between;
+  font-size: 19.5px; /* 用户要求信息区字号 ×1.5（13 → 19.5） */
+}
+.det-name-row { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.det-name { flex: 1 1 auto; min-width: 0; font-weight: 700; font-size: 31px; line-height: 1.3; } /* 21 × 1.5 */
+.det-review { flex: none; margin-top: 6px; }
+.det-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .det-row > b { flex: none; color: var(--faint); font-weight: 500; }
 .det-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.det-row .btn.mini { font-size: 15px; padding: 2px 10px; } /* 按钮比正文小一档，避免撑破行 */
+.det-tags { margin-top: 0 !important; gap: 6px; }
+.det-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 2px; }
+.det-actions .btn.mini { font-size: 15px; padding: 5px 16px; }
 .det-link {
   min-width: 0; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   background: none; border: 0; padding: 0; color: var(--brand, #4c8bf5);
-  font-size: 13px; cursor: pointer; text-decoration: underline dotted;
+  font-size: 19.5px; cursor: pointer; text-decoration: underline dotted;
 }
 .det-ellipsis { max-width: 100%; }
-/* ── 中区：简介（默认 200 字 / 富文本按高度折叠）────────────────────────── */
-.det-intro { position: relative; margin: 2px 0 6px; }
+/* ── 中区：简介（默认 200 字 / 富文本按高度折叠 / 宽 70% 居中）────────────── */
+.det-intro { width: 70%; margin: 2px auto 6px; }
 .det-intro-body.clamped { max-height: 168px; overflow: hidden; }
 .det-intro-toggle {
   display: block; margin: 4px 0 0 auto; background: none; border: 0;

@@ -23,7 +23,14 @@
  */
 import { computed, onMounted, nextTick, ref, watch } from 'vue';
 
-const props = withDefaults(defineProps<{ text?: string; fallback?: string }>(), { fallback: '' });
+const props = withDefaults(defineProps<{ text?: string; fallback?: string; indent?: boolean }>(), {
+  fallback: '',
+  /**
+   * `#584+` 详情页简介：按行拆成段落并首行缩进 2em（保住原文的分行/缩进观感）。
+   * 其它调用方不传 ⇒ 行为与旧版一致（`pre-wrap` 单块）。
+   */
+  indent: false,
+});
 
 const raw = computed(() => String(props.text ?? props.fallback ?? ''));
 /** `<useweb>` / `<usehtml>`：整段是 HTML（Legado 用 WebView 渲染） */
@@ -38,6 +45,8 @@ const htmlBody = computed(() => {
 
 /** 纯文本（或 `<md>` 退化）分支的内容：去掉 `<md>` 标记 */
 const textBody = computed(() => (isMarkdown.value ? raw.value.trimStart().replace(/^<md>\s*/i, '') : raw.value));
+/** `indent` 模式：按行拆段（空行保留为段间距，不吞掉原文的分行结构） */
+const plainLines = computed(() => textBody.value.split('\n'));
 
 const frame = ref<HTMLIFrameElement | null>(null);
 const frameHeight = ref(40);
@@ -77,8 +86,14 @@ watch(srcdoc, () => void fit());
 </script>
 
 <template>
-  <!-- 纯文本：`pre-wrap` 保住 formatIntro 还原出来的换行（⑤） -->
-  <div v-if="!isHtmlBlock" class="intro-text">{{ textBody }}</div>
+  <!-- 纯文本：`pre-wrap` 保住 formatIntro 还原出来的换行（⑤）；
+       `indent`（详情页）：按行拆成段落 + 首行缩进，保住原文的分段/缩进观感。 -->
+  <div v-if="!isHtmlBlock" class="intro-text" :class="{ indented: indent }">
+    <template v-if="indent">
+      <p v-for="(line, i) in plainLines" :key="i" class="intro-line">{{ line }}</p>
+    </template>
+    <template v-else>{{ textBody }}</template>
+  </div>
   <!-- `<useweb>`/`<usehtml>`：沙箱 iframe 渲染 HTML 卡片（②），禁脚本 -->
   <iframe
     v-else
@@ -104,6 +119,10 @@ watch(srcdoc, () => void fit());
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* `indent` 模式：逐行成段 + 首行缩进 2em（`pre-wrap` 交给行距/段距处理） */
+.intro-text.indented { white-space: normal; }
+.intro-line { margin: 0 0 0.35em; text-indent: 2em; }
+.intro-line:last-child { margin-bottom: 0; }
 .intro-html {
   width: 100%;
   margin-top: 8px;
