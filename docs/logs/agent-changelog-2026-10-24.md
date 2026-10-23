@@ -1,0 +1,91 @@
+# 2026-10-24 开发日志
+
+## 1. 概览（用户 10-24 实测三项，`#591`~`#593` 当轮闭环）
+
+| 编号 | 用户反馈 | 修法 | 验证 |
+|---|---|---|---|
+| `#591` | 七猫[官方]v3.9.61 详情页书名三点 | 删提示文案行 · hover 改 `dotted` · 可点区收到文字本身 | web 544/544 |
+| `#592` | 书院发现页 📷🔞HentaiCosplay「本话图片加载为空」 | `content` 补 `book.type`（照抄 `BookSource.getBookType()`） | 端到端 0 ⇒ **116 张**；engine-legado 257/257 |
+| `#593` | 详情页上部区域（封面等高 · 截断 · 字号） | 封面跟随信息区实高 · 各行不换行截断 + tooltip · 书名 31⇒29 | web 544/544 |
+
+## 2. `#591` 书名可点区域：为什么原来「整条空白都能点」
+
+`#585` 把点击绑定挂在外层 `.det-name` 上，而它是 `flex: 1 1 auto`
+（要占满「书名 → 📌 书评按钮」之间的剩余宽度，才能做超长截断）⇒ 点击区 = 整行宽，
+连书名与按钮之间的空档都能点。
+
+修法：点击/hover 挪到**内层 `.det-name-text`** —— `display: inline-block` ⇒ 盒宽 =
+文字实宽；外层继续 `flex: 1 1 auto` 只管占位与截断。这样「可点 = 看得见的字」，
+同时超长截断照旧（`max-width: 100%` + 三件套）。
+
+顺带两点：提示行「💡 点击书名、定制按钮可查看书友评价」按用户要求删除（书名的
+hover tooltip 已足够）；hover 下划线从实线改 `dotted`。
+
+## 3. `#592` 取证路径（值得复用：`book.type` 位标记）
+
+### 3.1 病征：图片为空，且**没有任何报错**
+
+用户的形状是「本话图片加载为空」，没有 toast、没有 error——最难分的一类。
+
+### 3.2 定位：从正文规则的分流条件反查
+
+源 `ruleContent.content` 原文：
+
+```js
+if (book.type == 64 || book.type == 1088) { …抠 <amp-img> 拼成 <img src="…">… }
+else { java.startBrowser(path, book.name); path }
+```
+
+`64` = `BookType.image`，`1088` = `image(64) | notShelf(1024)` ⇒ 这个条件就是
+「图片书（不管入没入书架）」。而本仓**只有 `detail` 设过 `env.bookData`**，
+`content` 从未设过 ⇒ `book.type` 恒 `undefined` ⇒ 恒走 else ⇒ 交回一个
+`result.indexOf("source")` 为 -1 时切出来的垃圾串（连 URL 都不是）⇒ 图片全空。
+
+★ 两套编号别混：`bookSourceType`（0 文本/1 音频/2 图片/3 文件/4 视频）是**源**
+的属性；`Book.type`（`BookType.kt`：video 4 / text 8 / audio 32 / image 64 /
+webFile 128 / notShelf 1024）是**书**的位标记，由 `BookSource.getBookType()`
+从前者推出（`BookSourceExtensions.kt:131-139`）：
+
+```
+file(3) → text|webFile = 136 · image(2) → 64 · audio(1) → 32 · video(4) → 4 · 其余 → 8
+```
+
+### 3.3 端到端验证（真源 + 当日真页）
+
+★ 正文页不是「看书的那个 `/image/...` 页」，而是目录脚本拼出来的
+`/story/...`（`source.getKey() + "story" + hexDecodeToString(result).slice(6)`）
+—— 第一次取证时我 curl 的是 `/image/` 页（0 个 `amp-img`），差点误判成
+「站点改版、源规则已过期」。
+
+真页（`/story/byoru-brazilian-miku-1`，**不带尾斜杠**；带尾斜杠会超时）抓下来
+有 **117 个 `<amp-img class="auto-style" src="…">`，而脚本里写死的 `+25` 偏移
+正好对上 `<amp-img class="auto-style" src="` 的属性段长度 ⇒ 源规则未过期**。
+修复前 paragraphs 是垃圾串 ⇒ 修复后 **116 张图片 URL**（跳步 `+200` 会漏掉个别）。
+
+### 3.4 锁
+
+`content-booktype-592.test.ts` 4/4：图片源 `type=64`（content 与 detail 两条路都读）·
+同形态脚本抠图 ⇒ 拿到三张 URL · **防空转对偶**（文本源 `type=8` ⇒ 必须走 else）·
+其余类型取值（32 / 4 / 136 / 8）。
+
+⚠️ 读 `book.type` 的值**不能让脚本直接返回 `String(book.type)`**：图片源的正文结果
+会再走一遍「图片抽取」，纯数字文本会被抽没（实测拿到 `''`）。把值编进
+`<img src="t…">` 里才读得到。
+
+## 4. `#593` 详情页上部区域
+
+- **封面高度 = 右栏信息区实高**：`.det-cover` 从钉死 `260px` 改 `height: auto` +
+  `min-height` 下限，靠 `.det-top` 的 `align-items: stretch` 跟随（`CoverImage`
+  内部 `height:100%` + `object-fit:cover` ⇒ 比例变化由裁切吸收，不会拉变形）。
+- **书名 / 信息区每行不换行 + 超长截断 + 原生 tooltip**：书名 · 作者 · 分组 · 分类
+  全量补 `title`。分类行原本继承 `.tag-row` 的 `flex-wrap: wrap`，标签多时会挤成
+  两行、把右栏撑高（封面跟着变高）⇒ 改 `nowrap` + 裁切，完整分类走容器 `title`。
+- 书名字号 -2（31 ⇒ 29）。
+
+## 5. 验证与产物
+
+core 931 · engine-legado **257/257**（253 + 4 新锁）· web **544/544** ·
+typecheck 0 · check:docs 0 超标（backlog 压 `#583` 流水行 + 新三行；status 压旧记录）。
+提交：`27a079d`（web `#591`/`#593`）· `08ba55a`（engine `#592`）。
+
+⚠️ 网页改动刷新即生效；`#592` 在服务端 ⇒ 需重启 `:3000`（或跑桌面端新 bundle）。
