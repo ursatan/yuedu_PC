@@ -31,7 +31,19 @@ import hlsAssetUrl from 'hls.js/dist/hls.min.js?url';
  *    正是 `#428`（证书/白名单）、`#431`（SNI 白名单）那类站点过不去的原因。
  * 没有会话（没登录过 / web 端 / 老桌面端）⇒ 回落既有 `/api/proxy`，行为与 `#453` 之前一致。
  */
-async function fetchViaSession(url: string, sid: string, origin: string): Promise<string | null> {
+/**
+ * 取页结果：`raw` = 站点原始 HTML（站点定制弹窗的「HTML 源码」栏要看这个），
+ * `doc` = 补好壳的文档（喂给 `<iframe srcdoc>`）。
+ *
+ * 为什么不分开取两次：两条路都可能是「真浏览器会话」或 `/api/proxy`，
+ * 分开写会**取两遍**（慢且容易取到不同版本）。一次取、两个出口。
+ */
+export interface WebPage {
+  raw: string;
+  doc: string;
+}
+
+async function fetchViaSession(url: string, sid: string, origin: string): Promise<WebPage | null> {
   try {
     const r = await fetch(`${origin}/api/sessions/render`, {
       method: 'POST',
@@ -41,17 +53,17 @@ async function fetchViaSession(url: string, sid: string, origin: string): Promis
     if (!r.ok) return null;
     const j = (await r.json()) as { ok?: boolean; html?: string };
     if (!j?.ok || !j.html) return null;
-    return buildHtmlDoc(j.html, { base: url, sid, origin, hlsAssetUrl });
+    return { raw: j.html, doc: buildHtmlDoc(j.html, { base: url, sid, origin, hlsAssetUrl }) };
   } catch {
     return null; // 服务端没这个口 / 网络异常 ⇒ 回落
   }
 }
 
 /**
- * 取一个地址并补壳。
- * @returns 补好壳的 HTML 文档；失败抛 Error（调用方负责提示）
+ * 取一个地址（原始 HTML + 补壳文档）。
+ * @throws 取页失败 / 二进制资源 / 空页时抛 Error（调用方负责提示）
  */
-export async function fetchWebDoc(url: string, sid = ''): Promise<string> {
+export async function fetchWebPage(url: string, sid = ''): Promise<WebPage> {
   if (!/^https?:\/\//i.test(url)) throw new Error('只支持 http(s) 地址');
   const origin = serverOriginOf();
   // `#453`：有该源的浏览器会话就先试真浏览器（失败/没有 ⇒ 落到既有的 /api/proxy）
@@ -74,5 +86,23 @@ export async function fetchWebDoc(url: string, sid = ''): Promise<string> {
   // 会让 lazyload **认不出占位符**（它按 `src` 判「是否已加载」）⇒ 真图永不换上 ⇒ 整页图全破。
   // 正确的改写位置是**壳里的 `buildResourceBridge`**（内容侧、运行时、能同时看 `src`/`data-original`），
   // 见 `html-shell.ts` 注释。取页就是取页，不再做装饰期猜测。
-  return buildHtmlDoc(text, { base: url, sid, origin, hlsAssetUrl });
+  return { raw: text, doc: buildHtmlDoc(text, { base: url, sid, origin, hlsAssetUrl }) };
+}
+
+/**
+ * 取一个地址并补壳。
+ * @returns 补好壳的 HTML 文档；失败抛 Error（调用方负责提示）
+ */
+export async function fetchWebDoc(url: string, sid = ''): Promise<string> {
+  return (await fetchWebPage(url, sid)).doc;
+}
+
+/**
+ * 取一个地址的**原始 HTML**（不补壳）。
+ *
+ * `#574` 站点定制弹窗的「HTML 源码」栏用它：用户要按真实 DOM 写 CSS 选择器，
+ * 看到壳层注入的脚本/样式只会干扰判断。
+ */
+export async function fetchWebSource(url: string, sid = ''): Promise<string> {
+  return (await fetchWebPage(url, sid)).raw;
 }

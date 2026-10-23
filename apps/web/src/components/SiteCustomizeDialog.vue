@@ -1,20 +1,33 @@
 <script setup lang="ts">
 /**
  * `#568` **P3 站点定制编辑器**（per-site CSS / JS / 阅读模式）。
+ * `#574` 三栏改造：**左只读 HTML 源码 · 中 CSS · 右 JS**，加宽 + CodeField 双击增强编辑。
  *
  * 入口：阅读器标题栏「🎨 定制」· 应用内浏览器工具条「🎨 定制」。
  * 配置落**本地独立文件**（`data/site-customize.json`，按域名）——用户 2026-10-22 拍板，
  * 不进书源定义（源要能干净导入导出、升级不覆盖定制）。
+ *
+ * ## 为什么要「HTML 源码」栏（用户 2026-10-23 原话）
+ * 「不能看源码，目前 CSS，JS 等于盲写，或者还要切出去看源码。」
+ * ⇒ 左栏显示**当前页面原始 HTML**（不显示我们壳层注入的脚本/样式，否则选择器判断被干扰）。
+ *   · 阅读器把 `chapter.html` / 页内导航栈里的 `raw` 直接传进来；
+ *   · 内置浏览器跨域页读不到 DOM ⇒ 传空，本组件用 `fetchWebSource` 走 `/api/proxy` 取一份原页。
+ *
+ * ## CSS / JS 用 CodeField
+ * 与规则工坊源编辑区**同一个组件**：双击放大、放大态 Ctrl+F 搜索、补全、格式化。
+ * ⚠️ 紧凑态**不绑搜索键**（`#573`）—— 一屏两个实例时 Ctrl+F 不会抢到下层。
  *
  * 交互纪律：只通过「关闭 / ESC」退出（与本仓浮层约定一致，点浮层外不关）。
  *
  * ⚠️ 示例按钮填的是**保守通用选择器**（`[class*=ad]` 这类）：真实站点 class 名千奇百怪，
  *    用户按站点微调即可；示例只用来「一眼看到生效」，不是万能规则。
  */
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import type { SiteCustomize } from '@yuedu/core/site-customize';
 import { hostOfUrl } from '@yuedu/core/site-customize';
 import { removeSiteCustomize, saveSiteCustomize } from '../site-customize';
+import { fetchWebSource } from '../utils/web-doc';
+import CodeField from '../CodeField.vue';
 
 const props = defineProps<{
   /** 当前页面地址（决定默认域名） */
@@ -23,6 +36,10 @@ const props = defineProps<{
   current?: SiteCustomize | null;
   /** 标题（哪个页面在定制） */
   title?: string;
+  /** `#574` 当前页面**原始 HTML**（阅读器手里已有；内置浏览器跨域页可为空） */
+  html?: string;
+  /** `#574` 取页用的源身份（`/api/proxy` 要带 sid 才带得上 Referer/UA/Cookie） */
+  sourceId?: string;
 }>();
 const emit = defineEmits<{ close: []; saved: [SiteCustomize | null] }>();
 
@@ -32,6 +49,39 @@ const js = ref('');
 const readerMode = ref(false);
 const busy = ref(false);
 const err = ref('');
+
+/* ---------------- `#574` HTML 源码（只读） ---------------- */
+const htmlView = ref('');
+const htmlBusy = ref(false);
+const htmlErr = ref('');
+const htmlSize = computed(() => (htmlView.value ? `${htmlView.value.length} 字符` : ''));
+
+/**
+ * 取源码：优先用父组件给的（阅读器 = 当前章/当前导航页的原始 HTML），
+ * 没有才自己取（内置浏览器的跨域页 / 设置页里按域名编辑）。
+ */
+async function loadSource(): Promise<void> {
+  htmlErr.value = '';
+  const given = String(props.html ?? '');
+  if (given.trim()) {
+    htmlView.value = given;
+    return;
+  }
+  const u = String(props.url ?? '');
+  if (!/^https?:\/\//i.test(u)) {
+    htmlView.value = '';
+    return;
+  }
+  htmlBusy.value = true;
+  htmlView.value = '';
+  try {
+    htmlView.value = await fetchWebSource(u, String(props.sourceId ?? ''));
+  } catch (e) {
+    htmlErr.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    htmlBusy.value = false;
+  }
+}
 
 watch(
   () => [props.url, props.current] as const,
@@ -45,6 +95,8 @@ watch(
   },
   { immediate: true },
 );
+watch(() => [props.url, props.html] as const, () => void loadSource(), { immediate: false });
+onMounted(() => { void loadSource(); });
 
 const canSave = computed(() => hostOfUrl(`https://${host.value.replace(/^\*\./, '')}`) !== '' && !busy.value);
 
@@ -119,46 +171,76 @@ async function onReset(): Promise<void> {
     <div class="sc-dlg" role="dialog" aria-modal="true" data-site-customize-dlg>
       <div class="sc-head">
         <strong>🎨 站点定制</strong>
-        <span class="sc-sub">{{ title || url }}</span>
+        <span class="sc-sub" :title="url">{{ title || url }}</span>
+        <span class="sc-host">
+          域名
+          <input v-model="host" class="sc-input" data-sc-host spellcheck="false" placeholder="example.com 或 *.example.com" />
+        </span>
         <span style="flex: 1"></span>
         <button class="btn mini" data-sc-close @click="emit('close')">关闭</button>
       </div>
+      <p class="sc-hint sc-hint-bar">裸域名同时作用于其子域；`*.example.com` 只作用于子域。配置只存本地。CSS/JS 编辑区双击放大（放大后 Ctrl+F 搜索）。</p>
 
       <div class="sc-body">
-        <label class="sc-row">
-          <span class="sc-label">域名</span>
-          <input v-model="host" class="sc-input" data-sc-host spellcheck="false" placeholder="example.com 或 *.example.com" />
-        </label>
-        <p class="sc-hint">裸域名同时作用于其子域；`*.example.com` 只作用于子域。配置只存本地。</p>
+        <div class="sc-cols">
+          <!-- ① 左：当前页面原始 HTML（只读） -->
+          <section class="sc-col">
+            <div class="sc-col-head">
+              <strong>HTML 源码</strong>
+              <span class="sc-dim">{{ htmlBusy ? '取页中…' : htmlSize }}</span>
+              <span style="flex: 1"></span>
+              <button class="btn mini" :disabled="htmlBusy" data-sc-src-reload @click="loadSource()">↻ 重新取页</button>
+            </div>
+            <div v-if="htmlErr" class="sc-err" data-sc-src-err>{{ htmlErr }}</div>
+            <pre v-else-if="htmlView" class="sc-src" data-sc-src>{{ htmlView }}</pre>
+            <div v-else class="sc-empty">{{ htmlBusy ? '正在取当前页面源码…' : '没有可显示的源码（本地书 / 纯文本正文没有网页源码）' }}</div>
+          </section>
 
-        <div class="sc-row sc-row-top">
-          <span class="sc-label">CSS</span>
-          <textarea v-model="css" class="sc-area" data-sc-css spellcheck="false" placeholder="/* 注入到该站页面的样式 */"></textarea>
-        </div>
-        <div class="sc-presets">
-          <span class="sc-hint">示例：</span>
-          <button v-for="(p, i) in PRESETS" :key="p.label" class="btn mini" :data-sc-preset="p.label" @click="applyPreset(i)">{{ p.label }}</button>
-        </div>
+          <!-- ② 中：CSS -->
+          <section class="sc-col">
+            <div class="sc-col-head">
+              <strong>CSS</strong>
+              <span class="sc-dim">注入到该站页面</span>
+            </div>
+            <div class="sc-presets">
+              <span class="sc-dim">示例</span>
+              <button v-for="(p, i) in PRESETS" :key="p.label" class="btn mini" :data-sc-preset="p.label" @click="applyPreset(i)">{{ p.label }}</button>
+            </div>
+            <div class="sc-editor">
+              <CodeField
+                v-model="css" fill-h :rows="14" data-sc-css
+                zoom-title="站点定制 · CSS" pos-key="site-customize-css"
+              />
+            </div>
+          </section>
 
-        <div class="sc-row sc-row-top">
-          <span class="sc-label">JS</span>
-          <textarea v-model="js" class="sc-area sc-area-sm" data-sc-js spellcheck="false" placeholder="// 在页面里执行（沙箱 iframe，无 Node 权限）"></textarea>
+          <!-- ③ 右：JS -->
+          <section class="sc-col">
+            <div class="sc-col-head">
+              <strong>JS</strong>
+              <span class="sc-dim">在页面里执行（沙箱 iframe，无 Node 权限）</span>
+            </div>
+            <div class="sc-editor sc-editor-js">
+              <CodeField
+                v-model="js" fill-h :rows="14" data-sc-js
+                zoom-title="站点定制 · JS" pos-key="site-customize-js"
+              />
+            </div>
+          </section>
         </div>
+      </div>
 
+      <div class="sc-foot">
         <label class="sc-check">
           <input v-model="readerMode" type="checkbox" data-sc-readermode />
           <span>阅读模式：自动抽正文（去导航/侧栏/广告后重排）</span>
         </label>
-        <p class="sc-hint">阅读模式当前只作用于「网页即正文」会话；书籍正文暂不启用（已挂账）。</p>
-
-        <p v-if="err" class="sc-err" data-sc-err>{{ err }}</p>
-      </div>
-
-      <div class="sc-foot">
-        <button class="btn mini" :disabled="busy" data-sc-reset @click="onReset()">恢复默认（删除该站配置）</button>
+        <span class="sc-hint">当前只作用于「网页即正文」会话；书籍正文暂不启用（已挂账）。</span>
         <span style="flex: 1"></span>
+        <button class="btn mini" :disabled="busy" data-sc-reset @click="onReset()">恢复默认（删除该站配置）</button>
         <button class="btn mini primary" :disabled="!canSave" data-sc-save @click="onSave()">{{ busy ? '保存中…' : '保存' }}</button>
       </div>
+      <p v-if="err" class="sc-err sc-err-foot" data-sc-err>{{ err }}</p>
     </div>
   </div>
 </template>
@@ -166,30 +248,47 @@ async function onReset(): Promise<void> {
 <style scoped>
 .sc-mask {
   position: fixed; inset: 0; z-index: 1300; background: rgba(0, 0, 0, 0.5);
-  display: flex; align-items: flex-start; justify-content: center; padding: 6vh 16px;
+  display: flex; align-items: flex-start; justify-content: center; padding: 3vh 16px;
 }
+/* `#574` 加宽：三栏并排（HTML / CSS / JS），高度固定以便三栏各自滚动 */
 .sc-dlg {
-  width: min(680px, 96vw); max-height: 88vh; display: flex; flex-direction: column;
+  width: min(1500px, 97vw); height: 92vh; display: flex; flex-direction: column;
   background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); box-shadow: var(--shadow);
 }
-.sc-head { display: flex; gap: 10px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--border); }
-.sc-sub { font-size: 12px; color: var(--text-2); max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sc-body { padding: 12px 14px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
-.sc-row { display: flex; gap: 10px; align-items: center; }
-.sc-row-top { align-items: flex-start; }
-.sc-label { width: 4.5em; flex: none; font-size: 12px; color: var(--text-2); padding-top: 6px; }
+.sc-head { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.sc-sub { font-size: 12px; color: var(--text-2); max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-host { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--text-2); }
+.sc-hint-bar { padding: 6px 14px; margin: 0; border-bottom: 1px solid var(--border); }
+.sc-body { flex: 1; min-height: 0; padding: 10px 14px; }
+.sc-cols {
+  height: 100%; min-height: 0;
+  display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 0.9fr); gap: 12px;
+}
+.sc-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.sc-col-head { display: flex; gap: 8px; align-items: center; font-size: 12px; padding: 2px 0 6px; }
+.sc-dim { font-size: 11px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-input {
-  flex: 1; min-width: 0; padding: 6px 8px; background: var(--bg-0); color: var(--text-0);
-  border: 1px solid var(--border-strong); border-radius: 6px; font-family: ui-monospace, monospace; font-size: 13px;
+  width: 230px; padding: 5px 8px; background: var(--bg-0); color: var(--text-0);
+  border: 1px solid var(--border-strong); border-radius: 6px; font-family: ui-monospace, monospace; font-size: 12px;
 }
-.sc-area {
-  flex: 1; min-width: 0; min-height: 180px; resize: vertical; padding: 8px; background: var(--bg-0); color: var(--text-0);
-  border: 1px solid var(--border-strong); border-radius: 6px; font-family: ui-monospace, monospace; font-size: 13px; line-height: 1.6;
+.sc-src {
+  flex: 1; min-height: 0; margin: 0; overflow: auto; padding: 8px; background: var(--bg-0); color: var(--text-1);
+  border: 1px solid var(--border-strong); border-radius: 6px;
+  font-family: ui-monospace, monospace; font-size: 11.5px; line-height: 1.55; white-space: pre;
 }
-.sc-area-sm { min-height: 90px; }
-.sc-presets { display: flex; gap: 6px; align-items: center; padding-left: calc(4.5em + 10px); flex-wrap: wrap; }
-.sc-check { display: flex; gap: 8px; align-items: center; font-size: 13px; }
-.sc-hint { margin: 0; font-size: 12px; color: var(--text-2); }
-.sc-err { margin: 0; font-size: 12px; color: var(--danger, #f66); }
-.sc-foot { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--border); }
+.sc-empty {
+  flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 12px;
+  border: 1px dashed var(--border-strong); border-radius: 6px; color: var(--text-2); font-size: 12px; text-align: center;
+}
+.sc-presets { display: flex; gap: 6px; align-items: center; padding-bottom: 6px; flex-wrap: wrap; }
+/* CodeField 的 `fill-h` 需要父容器给出确定高度；这里由 grid 行撑满 */
+.sc-editor { flex: 1; min-height: 0; overflow: hidden; }
+/* 弹窗顶部已写明「双击放大」⇒ 不重复占一行（也避免挤掉编辑区高度） */
+.sc-editor :deep(.cf-tip) { display: none; }
+.sc-editor-js { padding-top: 0; }
+.sc-check { display: flex; gap: 8px; align-items: center; font-size: 12.5px; }
+.sc-hint { margin: 0; font-size: 11.5px; color: var(--text-2); }
+.sc-err { margin: 0 0 6px; font-size: 12px; color: var(--danger, #f66); }
+.sc-err-foot { padding: 0 14px 8px; }
+.sc-foot { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--border); flex-wrap: wrap; }
 </style>

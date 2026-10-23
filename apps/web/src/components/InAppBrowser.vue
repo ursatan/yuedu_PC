@@ -347,6 +347,8 @@ watch(cur, (u) => {
         :url="cur"
         :current="siteCfg"
         :title="shownTitle"
+        :html="inlineHtml ?? ''"
+        :source-id="props.sourceId ?? ''"
         @close="siteDlgOpen = false"
         @saved="siteCfg = $event"
       />

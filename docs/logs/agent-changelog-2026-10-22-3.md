@@ -53,3 +53,72 @@
 - **书籍正文的阅读模式**：`readerModeAppliesTo('book')` 闸门已留，未启用（用户 10-22 拍板）。
 - **设置页的定制管理列表**：当前只能逐站（在阅读器/内置浏览器里）编辑；批量管理未做。
 - 桌面 `webviewInject` 需要**重打桌面端**才生效（Web 端已生效）；旧桌面端会静默跳过（iframe 通路仍注入）。
+
+---
+
+# 2026-10-23 续（`#571`~`#573`：白屏 · RSS 路由统一 · Ctrl+F）
+
+> 用户 10-23 真机报障：① 阅读界面加载 `https://www.163.com` 「闪一下全白」；② 同一个 RSS 单网址源
+> 有的卡片直达阅读、有的先出详情→目录选中态→阅读；③ 站点定制弹窗只到 CSS/JS 两列，要求加只读 HTML 列、
+> 加宽、双击增强编辑，并修正 Ctrl+F 抢焦点。
+
+| 编号 | 内容 |
+|-|-|
+| `#571` | **文档写保护（白屏）**：`buildHtmlDoc` 壳层最前垫 `buildWriteGuard()` —— 解析结束后 `document.write/writeln` 静默丢弃、`document.open` 返回 `this` |
+| `#572` | **RSS 文章「直达阅读」路由统一**：`SearchView` / `SourceSearchDialog` 的 `kind === 'article'` 一律 `readFirstDirect`（原只有发现页修过 `#356`） |
+| `#573` | **Ctrl+F 只属于增强编辑器**：`CodeField` 紧凑态不挂 `searchKeymap`；放大态挂 `search({top:true})` 并在打开时聚焦 |
+
+## 白屏真因（CDP 运行时取证，非猜测）
+
+- 时间线：0.8s 正文 2071 字、`documentElement` 正常；3.3s `document.childNodes=0` / `documentElement=null`。
+- 用 `Page.addScriptToEvaluateOnNewDocument` 挂钩 `Document.prototype.write/open` 抓到调用栈：
+  `HOOK document.write ← eval at ./src/js/utils/redirect.js (…/main.<hash>.js)`。
+- 机理：`document.write()` 在**解析结束后**调用会隐式 `document.open()` 清空文档（HTML 规范行为）。
+  真站点上它跑在解析期（追加，无害）；进我们壳后（`<base>` + 资源桥 + 脚本时序）落到解析后 ⇒ 白屏。
+  判据用 `readyState !== 'loading' || body.childElementCount > 0`：实测 163 被外部脚本拖住，6.8s 仍是
+  `loading` 但 body 已有 2000+ 字，光看 readyState 会漏。
+- 验证：同一页面 6.8s 仍有 7226 字 / 29 个 body 子节点 / 标题「网易」。锁 `html-shell-write-guard-571.test.ts` **4/4**。
+
+## ★ 踩坑：临时探针服务器占住了用户的前端端口
+
+- 白屏复现用的 `tmp/569-serve.mjs` 默认监听 **5178**，恰好是用户此前 dev 会话的地址 ⇒ 用户打开
+  `http://127.0.0.1:5178/` 看到的其实是**复现页（163 外壳）**，不是应用；再点页面上的入口自然白屏。
+- 处置：停止该 node 进程（PID 25916）并删除 `tmp/569-*`。**教训：临时静态服务器一律用高位随机端口，
+  起完立刻 `Stop-Process`；发现端口被占先查 `Get-CimInstance Win32_Process` 的命令行。**
+
+## 验证
+
+- web typecheck 干净；`#571` 锁 4/4。
+- RSS 路由：发现页（`#356`）、搜索页（`#572`）、源内搜索浮层（`#572`）三处同一判据 `kind === 'article'`。
+
+---
+
+# 2026-10-23 续 2（`#574`/`#575`：站点定制三栏 · 设置页批量列表 · 链接页内跳转）
+
+| 编号 | 内容 |
+|-|-|
+| `#574` | **站点定制弹窗三栏**：左「HTML 源码」只读 + 中 CSS + 右 JS（CodeField 双击增强）；宽度 `min(1500px, 97vw)`；**设置页新增「站点定制」批量列表**（新增/编辑/删除，编辑复用同一弹窗） |
+| `#575` | **网页即正文会话的同站链接 ⇒ 页内跳转**：不再 `readFirstDirect` 重开会话（那会 reset 整个阅读会话，观感 = 重新加载阅读页） |
+
+## 关键判断
+
+- **HTML 栏要「原始 HTML」，不是补壳后的文档**：`frameDoc` 里有我们注入的桥/样式，用户按它写选择器会被误导。
+  阅读器直接传 `r.chapter.html` / 导航栈的 `raw`；内置浏览器跨域页读不到 DOM ⇒ 弹窗自己用
+  `fetchWebSource` 走 `/api/proxy`（带 sid）取一份。
+- **取页只取一次**：`fetchWebPage` 一次返回 `{raw, doc}`，`fetchWebDoc` / `fetchWebSource` 是它的两个出口
+  （分开实现必然取两遍，且可能取到不同版本）。
+- **CodeField 多实例串台**：旧实现 `id="cf-zoom-host"` + `getElementById` ⇒ 一屏两个实例永远抢第一个宿主，
+  第二个实例的放大编辑器会画进第一个的浮层。改为组件内 `ref="zoomHost"`。
+- **`#448` 的同站重渲染只适用于 RSS 文章会话**：`r.webDoc`（网页型订阅源/极简浏览器）正文就是网页本身，
+  同站链接应是浏览器式前进（`navGo`），否则每点一次都重建阅读会话。
+
+## 验证
+
+- 新锁 `site-customize-dialog-574.test.ts` **5/5**（三栏顺序、只读 `<pre>`、两处 CodeField、zoomHost ref、
+  阅读器传 raw、设置页列表/编辑/删除接线）。
+- 真浏览器探针（临时，已删）：设置页出现「站点定制」分区 → 列表 1 行 → 编辑打开弹窗
+  **3 栏 / 2 个 CodeMirror / HTML 源码 243,628 字符** → 双击 JS 栏放大 → 放大浮层挂在**第二个** wrap 里
+  → Ctrl+F 只在放大态弹出搜索（紧凑态 0）→ console 0 错误。
+- web typecheck 干净 · 相关测试 27/27 · dist 重建成功。
+
+

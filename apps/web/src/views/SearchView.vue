@@ -151,6 +151,18 @@ function openRef(ref0: SourceHitRef, kind: string) {
     vod.openDetail({ sourceId: ref0.sourceId, payload: ref0.payload, title: ref0.title, cover: ref0.cover });
     return;
   }
+  /**
+   * `#572` **文章类（RSS 单网址源）与发现页统一为「直达阅读」**。
+   *
+   * 症状（用户 2026-10-23）：同一类源，从发现页点卡片直达阅读器，从搜索结果点却先出详情页
+   * →（自动选目录）→阅读器。根因是**两个入口两套路由**（`#356` 只修了发现页）。
+   * 判据：`kind === 'article'` 就是订阅源文章（`UnifiedItem.kind` 枚举），它没有「详情页」这个中间态
+   * （上游 `ReadRssActivity` 点文章就是直接进正文）。
+   */
+  if (kind === 'article') {
+    void reader.readFirstDirect(ref0.sourceId, it);
+    return;
+  }
   reader.openDetail(ref0.sourceId, it);
 }
 function openMerged(hit: MergedHit, ref0?: SourceHitRef) {
@@ -162,10 +174,16 @@ function openRaw(it: RawSearchItem) {
     vod.openDetail({ sourceId: String(it.sourceId ?? ''), payload: it.payload ?? {}, title: String(it.title ?? ''), cover: it.cover ? String(it.cover) : undefined });
     return;
   }
+  if (kind === 'article') {
+    void reader.readFirstDirect(String(it.sourceId ?? ''), it);
+    return;
+  }
   reader.openDetail(String(it.sourceId ?? ''), it);
 }
 function readFirst(it: RawSearchItem) {
   if (String(it.kind) === 'video') { openRaw(it); return; }
+  // `#572` 文章类同样直达（与发现页同一口径）
+  if (String(it.kind) === 'article') { void reader.readFirstDirect(String(it.sourceId ?? ''), it); return; }
   void reader.readFirst(String(it.sourceId ?? ''), it);
 }
 /** 封面悬浮「开始阅读/播放」：进入**第一个来源**的正文 */
@@ -173,6 +191,10 @@ function readMergedFirst(hit: MergedHit) {
   const r = hit.sources[0];
   if (!r) return;
   if (hit.kind === 'video') { openRef(r, hit.kind); return; }
+  if (hit.kind === 'article') {
+    void reader.readFirstDirect(r.sourceId, { sourceId: r.sourceId, payload: r.payload, title: r.title, cover: r.cover, kind: hit.kind });
+    return;
+  }
   void reader.readFirst(r.sourceId, { sourceId: r.sourceId, payload: r.payload, title: r.title, cover: r.cover, kind: hit.kind });
 }
 

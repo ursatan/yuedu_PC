@@ -23,7 +23,8 @@ import { useReadAloudStore } from '../stores/read-aloud';
 import { toast } from '../toast';
 import { useSourcesStore } from '../stores/sources';
 // `#335` 页内导航：取一个 http(s) 地址并补壳（极简浏览器的「取页」唯一实现）
-import { fetchWebDoc } from '../utils/web-doc';
+// `#574`：顺带拿**原始 HTML**（站点定制弹窗的左栏要显示它，不重复取页）
+import { fetchWebPage } from '../utils/web-doc';
 // `#207` 整本下载中心：阅读器的「⬇ 缓存」与书架的「⬇ 下载整本」是**同一个任务**
 import { useDownloadsStore } from '../stores/downloads';
 // 字典（4-5）：规则 + 查词（执行在服务端 `/api/dict/query`，见 stores/dict.ts）
@@ -1124,6 +1125,16 @@ watch(pageUrl, () => {
 }, { immediate: true });
 onBeforeUnmount(onSiteCustomizeChange(() => void reloadSiteCfg()));
 
+/**
+ * `#574` 当前章正文的**原始 HTML**（未做阅读模式变换）。
+ * 站点定制弹窗的「HTML 源码」栏要看它 —— 用户按真实 DOM 写选择器；
+ * 看壳层注入的脚本/样式或被阅读模式重排过的正文都会误导判断。
+ */
+const rawChapterHtml = computed(() => {
+  const raw = r.chapter?.html;
+  return typeof raw === 'string' ? raw : '';
+});
+
 const htmlDoc = computed(() =>
   buildHtmlDoc(
     // ⚠️ `#349`（2026-10-08）**撤销 `#345` 在这里的 `decorateRssHtml`**：真浏览器 A/B 实测
@@ -1135,7 +1146,7 @@ const htmlDoc = computed(() =>
     // ⚠️ 只对「网页即正文」（`r.webDoc`，openWeb 会话）生效 —— 书籍正文暂不启用（用户 10-22
     //    拍板 + `readerModeAppliesTo('book') === false` 的挂账闸门）。
     (() => {
-      const raw = r.chapter?.html ?? '';
+      const raw = rawChapterHtml.value;
       const cfg = siteCfg.value;
       if (!cfg?.readerMode || !r.webDoc || !readerModeAppliesTo('web') || typeof raw !== 'string') return raw;
       try {
@@ -1454,7 +1465,17 @@ function onHtmlFrameMessage(e: MessageEvent): void {
        * 其余（异站 / 附件等资源）⇒ 页内浏览器 `navGo`，**与原行为一致**。
        */
       const siteUrl = sourceSiteUrlOf(st.sources, String(r.sourceId ?? ''));
-      if (sameSite(nav.url, siteUrl) && looksLikePageUrl(nav.url)) {
+      /**
+       * `#575` **「网页即正文」会话里的同站链接 ⇒ 页内跳转，不重开会话**。
+       *
+       * 用户 2026-10-23 复测：「点击链接不是界面内跳转，而是又重新加载了阅读界面/加载页面」。
+       * 真因：这里对同站页面一律 `readFirstDirect` —— 它会 `openDetail + reset + 重拉正文`，
+       * 整个阅读会话被重建（工具栏/目录/滚动全重置），观感就是「重新加载阅读页」。
+       * 但 `r.webDoc`（`openWeb`：网页型订阅源 / 极简浏览器）**正文就是网页本身**，
+       * 同站链接的正确语义 = 浏览器式前进（`navGo` 更换 srcdoc，阅读器外壳不动）。
+       * `#448` 的「同站交源规则重渲染」只适用于**RSS 文章会话**（`ruleContent` 要把页面变成正文）。
+       */
+      if (!r.webDoc && sameSite(nav.url, siteUrl) && looksLikePageUrl(nav.url)) {
         void r.readFirstDirect(String(r.sourceId ?? ''), {
           id: nav.url, kind: 'article', title: '', layout: 'text-row', payload: { link: nav.url, title: '' },
         });
@@ -1500,7 +1521,17 @@ onBeforeUnmount(() => window.removeEventListener('message', onHtmlFrameMessage))
  *
  * ★ 栈的第 0 项是**本章正文自身**（不是一次跳转）⇒ 返回到底就是回到文章本身。
  */
-interface NavEntry { url: string; title: string; doc: string }
+interface NavEntry {
+  url: string;
+  title: string;
+  /** 补好壳的文档（喂 iframe） */
+  doc: string;
+  /**
+   * `#574` 站点原始 HTML（不补壳）—— 站点定制弹窗的「HTML 源码」栏用它。
+   * 与 `doc` 同一次取页拿到（见 `fetchWebPage`），不额外再请求一遍。
+   */
+  raw: string;
+}
 const navStack = ref<NavEntry[]>([]);
 const navIdx = ref(0);
 const navLoading = ref(false);
@@ -1512,6 +1543,15 @@ const htmlFrame = ref<HTMLIFrameElement | null>(null);
 const frameDoc = computed(() => navStack.value[navIdx.value]?.doc ?? htmlDoc.value);
 /** 当前页地址（第 0 项可能是正文，没有 url ⇒ 这时不显示地址、也不给「重新加载」） */
 const curNavUrl = computed(() => String(navStack.value[navIdx.value]?.url ?? ''));
+/**
+ * `#574` 站点定制弹窗左栏显示的源码：
+ *  · 页内导航过（`navIdx > 0`）⇒ 当前那一页的**原始 HTML**（`navGo` 同一次取页带回来的 `raw`）；
+ *  · 栈底 / 没导航过 ⇒ 本章正文的原始 HTML。
+ * ⚠️ 不能用 `frameDoc`：那是**补过壳**的文档（含我们注入的脚本与样式）。
+ */
+const customizeHtml = computed(() =>
+  navIdx.value > 0 ? String(navStack.value[navIdx.value]?.raw ?? '') : rawChapterHtml.value,
+);
 
 /* ── `#355` 嗅探条（底部固定 · 半透明 · 10s 自动收缩为「嗅」）────────────────
  *
@@ -1633,7 +1673,12 @@ function resetNav(): void {
 /** 首次跳转前把「本章正文」压成第 0 项（它是返回链的终点，不能是空栈） */
 function seedNav(): void {
   if (navStack.value.length) return;
-  navStack.value = [{ url: String(r.chapter?.htmlBaseUrl ?? ''), title: String(r.chapter?.title ?? ''), doc: htmlDoc.value }];
+  navStack.value = [{
+    url: String(r.chapter?.htmlBaseUrl ?? ''),
+    title: String(r.chapter?.title ?? ''),
+    doc: htmlDoc.value,
+    raw: rawChapterHtml.value,
+  }];
   navIdx.value = 0;
 }
 
@@ -1642,10 +1687,10 @@ async function navGo(url: string): Promise<void> {
   navLoading.value = true;
   navErr.value = '';
   try {
-    const doc = await fetchWebDoc(url, String(r.sourceId ?? ''));
+    const page = await fetchWebPage(url, String(r.sourceId ?? ''));
     seedNav();
     const stack = navStack.value.slice(0, navIdx.value + 1);
-    stack.push({ url, title: url, doc });
+    stack.push({ url, title: url, doc: page.doc, raw: page.raw });
     navStack.value = stack;
     navIdx.value = stack.length - 1;
   } catch (e) {
@@ -1670,9 +1715,9 @@ async function navReload(): Promise<void> {
   navLoading.value = true;
   navErr.value = '';
   try {
-    const doc = await fetchWebDoc(e.url, String(r.sourceId ?? ''));
+    const page = await fetchWebPage(e.url, String(r.sourceId ?? ''));
     const stack = navStack.value.slice();
-    stack[navIdx.value] = { ...e, doc };
+    stack[navIdx.value] = { ...e, doc: page.doc, raw: page.raw };
     navStack.value = stack;
   } catch (err2) {
     navErr.value = String(err2 instanceof Error ? err2.message : err2);
@@ -4221,6 +4266,8 @@ watch(
       :url="pageUrl"
       :current="siteCfg"
       :title="r.chapter?.title ? String(r.chapter.title) : ''"
+      :html="customizeHtml"
+      :source-id="r.sourceId ?? ''"
       @close="siteDlgOpen = false"
       @saved="siteCfg = $event"
     />

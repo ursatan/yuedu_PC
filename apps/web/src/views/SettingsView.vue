@@ -10,6 +10,10 @@ import { themeBundleFileName, parseThemeInput } from '../utils/theme-transfer';
 import { UI_THEME_PRESETS } from '@yuedu/core/contract';
 // `#144`：用户全局净化（替换）规则面板
 import ReplaceRulesPanel from '../components/ReplaceRulesPanel.vue';
+// `#574` 站点定制批量管理：与阅读器/内置浏览器用**同一个编辑器**、**同一份本地配置**
+import SiteCustomizeDialog from '../components/SiteCustomizeDialog.vue';
+import { listSiteCustomize, removeSiteCustomize, onSiteCustomizeChange } from '../site-customize';
+import type { SiteCustomize } from '@yuedu/core/site-customize';
 // `#201`：用户数据导出/导入（导入后要重新对齐这些 store）
 import { useReplaceRulesStore } from '../stores/replaceRules';
 import { useDictStore } from '../stores/dict';
@@ -227,6 +231,8 @@ const SECTIONS = [
   // `#144`：用户全局净化规则（端点与契约早就封好，本轮才接上界面与引擎应用点）
   { id: 'purify', name: '净化' },
   { id: 'playback', name: '播放' },
+  // `#574` 站点定制（per-site CSS/JS + 阅读模式）的批量管理：列表/编辑/删除
+  { id: 'site', name: '站点定制' },
   { id: 'network', name: '服务与网络' },
   { id: 'backup', name: '数据备份' },
   // `#208` ⑤：源分享（直链上传规则 —— 决定「分享口令」把源文件传到哪个网盘）
@@ -490,6 +496,58 @@ watch(section, (s) => {
     opsTimer = setInterval(() => void refreshOps(), 5000);
   }
 });
+
+/* ---------------- `#574` 站点定制批量管理（设置页） ----------------
+ * 需求原话：「补设置页的批量管理列表」。
+ * 编辑复用 `SiteCustomizeDialog`（同一份编辑器、同一套校验），这里只负责列表与删除。
+ */
+const siteList = ref<SiteCustomize[]>([]);
+const siteBusy = ref(false);
+const siteErr = ref('');
+const siteMsg = ref('');
+/** 正在编辑的条目：`url` 决定默认域名；`current=null` = 新增 */
+const siteEdit = ref<{ url: string; current: SiteCustomize | null; title: string } | null>(null);
+let offSiteChange: (() => void) | null = null;
+
+async function refreshSiteList(): Promise<void> {
+  siteBusy.value = true;
+  siteErr.value = '';
+  try {
+    siteList.value = await listSiteCustomize();
+  } catch (e) {
+    siteErr.value = `读取站点定制失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    siteBusy.value = false;
+  }
+}
+function addSite(): void {
+  siteEdit.value = { url: '', current: null, title: '新增站点定制' };
+}
+function editSite(c: SiteCustomize): void {
+  siteEdit.value = { url: `https://${c.host.replace(/^\*\./, '')}`, current: c, title: c.host };
+}
+async function deleteSite(c: SiteCustomize): Promise<void> {
+  if (!window.confirm(`删除 ${c.host} 的站点定制？（CSS/JS/阅读模式一并删除，站点本身不受影响）`)) return;
+  const ok = await removeSiteCustomize(c.host);
+  siteMsg.value = ok ? `已删除 ${c.host}` : `删除 ${c.host} 失败（服务端不可达？）`;
+  await refreshSiteList();
+}
+function onSiteSaved(item: SiteCustomize | null): void {
+  siteEdit.value = null;
+  siteMsg.value = item ? `已保存 ${item.host}` : '已删除该站配置';
+  void refreshSiteList();
+}
+/** 只在停在「站点定制」分区时拉列表（避免设置页一打开就打请求） */
+watch(section, (s) => {
+  if (s === 'site') void refreshSiteList();
+});
+onMounted(() => {
+  // 别处（阅读器/内置浏览器）改了配置 ⇒ 列表跟着刷新
+  offSiteChange = onSiteCustomizeChange(() => {
+    if (section.value === 'site') void refreshSiteList();
+  });
+});
+onBeforeUnmount(() => offSiteChange?.());
 
 async function saveUpConfig() {
   opsBusy.value = 'save';
@@ -1970,6 +2028,51 @@ watch(section, (s) => {
         </template>
       </template>
 
+      <!-- `#574` 站点定制批量管理 -->
+      <template v-else-if="section === 'site'">
+        <h3>站点定制</h3>
+        <div class="sh-sub">
+          按域名为网页添加 CSS / JS 与阅读模式。配置只存本机
+          <code class="mono">data/site-customize.json</code>，不随书源导入导出；
+          阅读器 / 内置浏览器标题栏里的「🎨 定制」与本列表操作的是同一份配置。
+        </div>
+        <div class="site-bar">
+          <button class="btn sm" data-site-add @click="addSite()">＋ 新增站点</button>
+          <button class="btn sm" :disabled="siteBusy" data-site-refresh @click="refreshSiteList()">↻ 刷新</button>
+          <span class="hint">{{ siteBusy ? '读取中…' : `共 ${siteList.length} 条` }}</span>
+          <span v-if="siteMsg" class="hint" data-site-msg>{{ siteMsg }}</span>
+        </div>
+        <div v-if="siteErr" class="wd-msg err" data-site-err>{{ siteErr }}</div>
+        <div v-else-if="!siteBusy && !siteList.length" class="hint" data-site-empty>
+          还没有任何站点定制。点「＋ 新增站点」填域名与 CSS/JS；也可以在阅读器里打开网页后点「🎨 定制」。
+        </div>
+        <table v-else class="kv-table" data-site-table>
+          <thead>
+            <tr><th>域名</th><th>CSS</th><th>JS</th><th>阅读模式</th><th style="width: 110px">操作</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="c in siteList" :key="c.host" :data-site-row="c.host">
+              <td class="mono">{{ c.host }}</td>
+              <td>{{ c.css ? `${c.css.length} 字符` : '—' }}</td>
+              <td>{{ c.js ? `${c.js.length} 字符` : '—' }}</td>
+              <td>{{ c.readerMode ? '开' : '关' }}</td>
+              <td class="site-acts">
+                <button class="btn mini" :data-site-edit="c.host" @click="editSite(c)">编辑</button>
+                <button class="btn mini site-del" :data-site-del="c.host" @click="deleteSite(c)">删除</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <SiteCustomizeDialog
+          v-if="siteEdit"
+          :url="siteEdit.url"
+          :current="siteEdit.current"
+          :title="siteEdit.title"
+          @close="siteEdit = null"
+          @saved="onSiteSaved"
+        />
+      </template>
+
       <!-- 关于 -->
       <template v-else>
         <div class="about-box">
@@ -2066,6 +2169,11 @@ watch(section, (s) => {
   font-family: var(--mono); font-size: 11px;
   background: var(--bg-3); border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px;
 }
+/* `#574` 站点定制批量管理 */
+.site-bar { display: flex; gap: 8px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
+.site-acts { white-space: nowrap; }
+.site-del { color: var(--red); }
+.site-del:hover { border-color: var(--red); }
 .wd-grid {
   display: grid; grid-template-columns: 76px 1fr; gap: 8px 12px;
   align-items: center; margin: 10px 0 12px;

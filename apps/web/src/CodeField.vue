@@ -62,6 +62,15 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>();
 
 const host = ref<HTMLElement | null>(null);
+/**
+ * `#574` 增强编辑器的宿主。
+ *
+ * 以前是 `id="cf-zoom-host"` + `document.getElementById` —— 一屏里放**多个** `CodeField`
+ * （站点定制弹窗的 CSS / JS 两栏）时，`getElementById` 永远拿到**第一个**实例的节点
+ * ⇒ 第二个实例的放大编辑器会把 DOM 挂进第一个实例的浮层里（串台/乱画）。
+ * 改成组件内 ref：每个实例只认自己的宿主。
+ */
+const zoomHost = ref<HTMLElement | null>(null);
 const zoomed = ref(false);
 const fontSize = ref(13);
 const fontComp = new Compartment();
@@ -143,7 +152,15 @@ function langExtension(): unknown[] {
     : [javascript(), jsBracketLinter, lintGutter()];
 }
 
-function makeExtensions() {
+/**
+ * 编辑器扩展。
+ *
+ * `#573`（用户 2026-10-23）**Ctrl+F 只属于增强编辑器**：
+ * 紧凑态（字段下的编辑区）不再挂 `searchKeymap` —— 以前它也会响应 Ctrl+F，
+ * 而增强浮层打开但焦点不在里面时，Ctrl+F 会唤起**下层紧凑编辑器**的搜索面板，
+ * 面板浮在增强浮层上方（用户实测的错位）。现在只有放大态绑搜索；打开时顺便聚焦放大态。
+ */
+function makeExtensions(opts: { withSearch: boolean }) {
   return [
     lineNumbers(),
     history(),
@@ -151,10 +168,10 @@ function makeExtensions() {
     indentOnInput(),
     bracketMatching(),
     highlightSelectionMatches(),
-    search({ top: true }),
+    ...(opts.withSearch ? [search({ top: true }), keymap.of([...searchKeymap])] : []),
     autocompletion({ override: [legadoCompletions] }),
     langComp.of(langExtension() as never),
-    keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap, ...completionKeymap]),
+    keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...completionKeymap]),
     fontComp.of(EditorView.theme({ '&': { fontSize: fontSize.value + 'px' } })),
     themeComp.of(themeExt(themeId.value)),
     EditorView.lineWrapping,
@@ -291,7 +308,7 @@ const compactTheme = EditorView.theme({
 
 onMounted(() => {
   view = new EditorView({
-    state: EditorState.create({ doc: props.modelValue ?? '', extensions: [compactTheme, makeExtensions()] }),
+    state: EditorState.create({ doc: props.modelValue ?? '', extensions: [compactTheme, makeExtensions({ withSearch: false })] }),
     parent: host.value as HTMLElement,
   });
   // `#162`：切 tab 回来时恢复上次的光标 / 滚动位置（见 restoreCursor 注释）
@@ -330,15 +347,17 @@ watch(fontSize, (s) => {
 function openZoom() {
   zoomed.value = true;
   requestAnimationFrame(() => {
-    const zhost = document.getElementById('cf-zoom-host');
+    const zhost = zoomHost.value;
     if (!zhost) return;
     zoomView?.destroy();
     zoomView = new EditorView({
-      state: EditorState.create({ doc: props.modelValue ?? '', extensions: [makeExtensions()] }),
+      state: EditorState.create({ doc: props.modelValue ?? '', extensions: [makeExtensions({ withSearch: true })] }),
       parent: zhost,
     });
     // 放大态也接着紧凑态的编辑位置（否则「双击放大」会把光标甩回开头）
     restoreCursor(zoomView);
+    // `#573`：打开即聚焦 —— 这样 Ctrl+F 直接落在增强编辑器上（紧凑态已不绑搜索键）
+    zoomView?.focus();
   });
 }
 function closeZoom() {
@@ -437,7 +456,7 @@ const wrapVars = computed(() => ({
           <span style="flex: 1"></span>
           <button class="mini" title="js-beautify 格式化" @click="formatCode">⌗ 格式化</button>
         </div>
-        <div id="cf-zoom-host" class="cf-zoom-host"></div>
+        <div ref="zoomHost" class="cf-zoom-host"></div>
       </div>
     </div>
   </div>

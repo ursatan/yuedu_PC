@@ -365,6 +365,18 @@ function openRef(r: MergedHit['sources'][number], kind: string): void {
     vod.openDetail({ sourceId: r.sourceId, payload: r.payload, title: r.title, cover: r.cover });
     return;
   }
+  /**
+   * `#572` **文章类（RSS 单网址源）与发现页/搜索页统一为「直达阅读」**。
+   *
+   * 用户 2026-10-23 报「同一类源两套行为」：本浮层（发现页右栏的「⌕ 搜索」）此前用
+   * `reader.openDetail` ⇒ 先铺详情页（自动选中目录项）再切正文；而发现页卡片走
+   * `readFirstDirect` 直达。订阅源没有「详情页」这个中间态（上游 `ReadRssActivity`
+   * 点文章就是直接进正文）⇒ 与 `#356`/`#572` 同一判据：`kind === 'article'` 直达。
+   */
+  if (kind === 'article') {
+    void reader.readFirstDirect(r.sourceId, it);
+    return;
+  }
   reader.openDetail(r.sourceId, it);
 }
 function openMerged(hit: MergedHit, ref0?: MergedHit['sources'][number]): void {
@@ -375,6 +387,11 @@ function readMergedFirst(hit: MergedHit): void {
   const r = hit.sources[0];
   if (!r) return;
   if (hit.kind === 'video') { openRef(r, hit.kind); return; }
+  // `#572` 文章类直达（与 `openRef` 同一口径：订阅源没有详情页中间态）
+  if (hit.kind === 'article') {
+    void reader.readFirstDirect(r.sourceId, { sourceId: r.sourceId, payload: r.payload, title: r.title, cover: r.cover, kind: hit.kind });
+    return;
+  }
   void reader.readFirst(r.sourceId, { sourceId: r.sourceId, payload: r.payload, title: r.title, cover: r.cover, kind: hit.kind });
 }
 </script>

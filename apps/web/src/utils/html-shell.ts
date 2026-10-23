@@ -97,6 +97,60 @@ export function buildNetBridge(origin: string, sid: string): string {
 }
 
 /**
+ * `#571` **文档写保护**（白屏修复）：禁止「页面加载完成后」的 `document.write/open` 清空文档。
+ *
+ * ## 真因（2026-10-23 运行时取证，非猜测）
+ * 打开 `https://www.163.com` 进阅读壳：0.8s 时正文 2071 字、`documentElement` 正常；
+ * 3.3s 时 `document.childNodes=0` / `documentElement=null` ⇒ **整篇文档被清空**（用户看到「闪一下全白」）。
+ * CDP 在 `Document.prototype.open/write` 上挂钩后抓到调用栈：
+ * `HOOK document.write ← eval at ./src/js/utils/redirect.js (…/main.<hash>.js)`
+ *
+ * 机理：`document.write()` 在**解析结束后**调用会**隐式执行 `document.open()`**（HTML 规范行为）
+ * ⇒ 清空现有文档并从零写。真站点上这段脚本在**解析期**同步跑（write 追加，无害）；
+ * 进我们的壳后（`<base>` + 资源桥 + 脚本时序变化）它落到了解析后 ⇒ 白屏。
+ * 这不是 163 独有：老式广告/跳转脚本普遍这么写，属**站点脚本缺陷的通用兜底**。
+ *
+ * ## 做法
+ * 在**壳层最前面**（早于站点任何脚本）垫一层守卫：
+ *  · 解析期（`readyState === 'loading'`）**原样放行** —— 站点正常的 `write` 不受影响；
+ *  · 解析结束后：`write/writeln` **静默丢弃**、`open` 返回 `this`（不清空）。
+ * 判据用 `readyState` 而不是只听 DOMContentLoaded：`DOMContentLoaded` 可能因站点脚本抛错而不触发。
+ *
+ * ⚠️ 生成脚本里不能出现反引号与字面 script 闭合标签（srcdoc 拼接纪律）。
+ */
+export function buildWriteGuard(): string {
+  return [
+    '(function(){',
+    /**
+     * 从 `document` 自身向上找**声明 `write` 的那个原型**，而不是直接用全局 `Document`：
+     * 跨 realm（iframe）与某些仿真环境里全局构造器不一定可见；顺着原型链找是唯一稳妥写法。
+     */
+    "  var p = Object.getPrototypeOf(document);",
+    "  while (p && !Object.prototype.hasOwnProperty.call(p, 'write')) p = Object.getPrototypeOf(p);",
+    '  if (!p) return;',
+    '  var w = p.write, wl = p.writeln, op = p.open;',
+    /**
+     * 「此刻写会清空文档吗」的判据：
+     *  · `readyState !== 'loading'` ⇒ 解析已结束 ⇒ 规范会隐式 open（清空）；
+     *  · **body 已经有子元素** ⇒ 解析早已越过正文开头 —— 此时写同样会 open/覆盖。
+     *    ★ 实测（163）光看 readyState 不够：页面被外部脚本拖住，6.8s 仍是 `loading`，
+     *      但 body 已有 2000+ 字 ⇒ 旧判据全部放行 ⇒ 整页被清空。
+     * 代价：解析中「正文出现后再 document.write 追加广告」会被一起拦掉 —— 在阅读壳里可接受
+     * （这类 write 基本都是广告/统计；正文已经在返回的 HTML 里）。
+     */
+    "  function destructive(){ try {",
+    "    if (document.readyState !== 'loading') return true;",
+    '    var b = document.body;',
+    '    return !!(b && b.childElementCount > 0);',
+    '  } catch(e){ return true; } }',
+    '  p.write = function(){ if (destructive()) { return; } return w.apply(this, arguments); };',
+    '  p.writeln = function(){ if (destructive()) { return; } return wl.apply(this, arguments); };',
+    '  p.open = function(){ if (destructive()) { return this; } return op.apply(this, arguments); };',
+    '})();',
+  ].join('\n');
+}
+
+/**
  * `#364` **存储垫片（STORAGE）**：沙箱 iframe（opaque origin，无 `allow-same-origin`）里
  * 访问 `window.localStorage` / `window.sessionStorage` / `document.cookie` 直接抛
  * `SecurityError: Failed to read the 'localStorage' property from 'Window': The document
@@ -1372,8 +1426,11 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
     || /\bjava\s*\.\s*[A-Za-z_$]/.test(raw)
     ? '<script>' + buildContentJavaShim({ origin, sid }) + '<\/script>'
     : '';
+  // `#571` 文档写保护：**必须排在所有注入件与站点脚本之前**（见 `buildWriteGuard` 头注：
+  // 163 的 redirect.js 在解析后 `document.write` ⇒ 隐式 open ⇒ 整页清空）。
+  const WRITE_GUARD = '<script>' + buildWriteGuard() + '<\/script>';
   // `#364` 存储垫片：**无条件注入**（脚本内部自门控：非沙箱环境真访问不抛 ⇒ 零改动）。
-  // 必须是 head 注入件里**第一个** script —— 站点脚本（body 里）按解析器顺序后执行，
+  // 紧跟写保护之后 —— 站点脚本（body 里）按解析器顺序后执行，
   // 它们读 localStorage 时垫片必须已就位。
   const STORAGE = '<script>' + buildStorageShim({ snapshot: opts.storageSnapshot, key: opts.storageKey }) + '<\/script>';
   // `#336` 页内导航桥：**无条件注入**（只依赖 `parent.postMessage`，与 origin 无关）
@@ -1389,7 +1446,7 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   const hlsUrl = opts.hlsAssetUrl ?? '';
   const HLS = origin && hlsUrl && bodyUsesHls(raw) && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
   const headInject =
-    META + tag + '<style>' + buildStyle(opts.capTallImages !== false) + '</style>' +
+    WRITE_GUARD + META + tag + '<style>' + buildStyle(opts.capTallImages !== false) + '</style>' +
     STORAGE + NAV + LAYERVP + WHEEL + LIVE + HLS + RES + NET + RDR + (opts.extraHead ?? '');
   const tailInject = opts.extraBody ?? '';
   if (/<html[\s>]/i.test(raw)) {
