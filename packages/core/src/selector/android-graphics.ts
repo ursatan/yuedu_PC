@@ -310,6 +310,52 @@ function makeCanvasCtor(): unknown {
 }
 
 /**
+ * `Paint`（`#577`）：只做**状态容器**，不做抗锯齿/滤镜的真实渲染。
+ *
+ * 为什么必须有：新版禁漫天堂系 `imageDecode` 会写
+ *   `var paint = new Paint(); paint.setAntiAlias(false); canvas.drawBitmap(bmp, x, y, paint);`
+ * 我们此前 `android.graphics` 只有 BitmapFactory/Bitmap/Canvas ⇒ `Packages.android.graphics.Paint`
+ * 是 `undefined` ⇒ `new undefined` 抛「Paint is not a constructor」⇒ 整段解密被 try 吞掉
+ * ⇒ 用户看到「图片按横向条分割」。像素搬运不依赖抗锯齿（脚本自己传 false），状态存着即可。
+ */
+function makePaintCtor(): unknown {
+  class Paint {
+    antiAlias = false;
+    filterBitmap = false;
+    dither = false;
+    color = 0xff000000;
+    alpha = 255;
+    style = 'FILL';
+    strokeWidth = 0;
+
+    setAntiAlias(v: unknown): void { this.antiAlias = !!v; }
+    isAntiAlias(): boolean { return this.antiAlias; }
+    setFilterBitmap(v: unknown): void { this.filterBitmap = !!v; }
+    isFilterBitmap(): boolean { return this.filterBitmap; }
+    setDither(v: unknown): void { this.dither = !!v; }
+    isDither(): boolean { return this.dither; }
+    setColor(c: unknown): void { this.color = Number(c) >>> 0; }
+    getColor(): number { return this.color; }
+    setAlpha(a: unknown): void { this.alpha = Math.max(0, Math.min(255, Number(a) || 0)); }
+    getAlpha(): number { return this.alpha; }
+    setStyle(s: unknown): void { this.style = String(s ?? 'FILL'); }
+    getStyle(): string { return this.style; }
+    setStrokeWidth(w: unknown): void { this.strokeWidth = Number(w) || 0; }
+    getStrokeWidth(): number { return this.strokeWidth; }
+    reset(): void {
+      this.antiAlias = false;
+      this.filterBitmap = false;
+      this.dither = false;
+      this.color = 0xff000000;
+      this.alpha = 255;
+      this.style = 'FILL';
+      this.strokeWidth = 0;
+    }
+  }
+  return Paint;
+}
+
+/**
  * `Packages.android.graphics` 命名空间。
  *
  * ⚠️ 必须是**真对象**（不是 Proxy）：`JavaImporter.importPackage()` 靠 `Object.keys(pkg)`
@@ -318,6 +364,7 @@ function makeCanvasCtor(): unknown {
 export function makeAndroidGraphicsNs(): Record<string, unknown> {
   const BitmapFactory = makeBitmapFactory();
   const Canvas = makeCanvasCtor();
+  const Paint = makePaintCtor();
   /** `Bitmap` 既被当工厂用（`Bitmap.createBitmap`），也承载两个常量表 */
   const Bitmap = {
     /**
@@ -345,5 +392,5 @@ export function makeAndroidGraphicsNs(): Record<string, unknown> {
     Config: { ARGB_8888: 'ARGB_8888', RGB_565: 'RGB_565', ALPHA_8: 'ALPHA_8', RGBA_F16: 'RGBA_F16' },
     CompressFormat: { PNG: 'PNG', JPEG: 'JPEG', WEBP: 'WEBP' },
   };
-  return { BitmapFactory, Bitmap, Canvas };
+  return { BitmapFactory, Bitmap, Canvas, Paint };
 }

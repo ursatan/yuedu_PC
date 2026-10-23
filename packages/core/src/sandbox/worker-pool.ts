@@ -367,8 +367,21 @@ const __PACKAGES_NS = (function () {
       }
     },
     SecureRandom: function () {
-      this.nextBytes = function (n) { return new Uint8Array(randomBytes(Math.max(0, Number(n) || 0))); };
-      this.nextInt = function (b) { return Math.floor(Math.random() * (Number(b) || 1)); };
+      /**
+       * #577：对齐宿主 / Java 语义 —— nextBytes(bytes) 是**就地填充**传入的 byte[]（不是返回长度）。
+       * 旧实现把参数当「字节数」处理，源脚本写 random.nextBytes(arr) 会拿到一个新数组、
+       * 原数组仍是全 0（设备号变 0 ⇒ 登录接口判无效）。
+       * ⚠️ 本注释位于模板串内：禁止反引号。
+       */
+      this.nextInt = function (b) { var n = Math.floor(Number(b)); return (isFinite(n) && n > 0) ? Math.floor(Math.random() * n) : Math.floor(Math.random() * 0x7fffffff); };
+      this.nextLong = function () { return Math.floor(Math.random() * Number.MAX_SAFE_INTEGER); };
+      this.nextDouble = function () { return Math.random(); };
+      this.nextBytes = function (bytes) {
+        var len = (bytes && bytes.length != null) ? bytes.length : -1;
+        if (len < 0) throw new Error('SecureRandom.nextBytes: 参数必须是 byte[]');
+        var rnd = randomBytes(len);
+        for (var i = 0; i < len; i++) bytes[i] = rnd[i];
+      };
     },
   };
   var javaMathNs = {
@@ -734,7 +747,34 @@ const __PACKAGES_NS = (function () {
         };
         this.drawColor = function (color) { rpcNoWait('bitmap', { op: 'fill', id: target.__bitmapId, color: Number(color) >>> 0 }); };
       }
-      return { BitmapFactory: BitmapFactory, Bitmap: Bitmap, Canvas: Canvas };
+      /**
+       * #577 Paint：只做状态容器（与宿主 android-graphics.ts 的 makePaintCtor 同一语义）。
+       * 新版禁漫系 imageDecode 会 new Paint() → 缺它整段解密抛错 → 图片保持横条。
+       * ⚠️ 本注释位于模板串内：禁止反引号。
+       */
+      function Paint() {
+        this.antiAlias = false; this.filterBitmap = false; this.dither = false;
+        this.color = 0xff000000; this.alpha = 255; this.style = 'FILL'; this.strokeWidth = 0;
+        this.setAntiAlias = function (v) { this.antiAlias = !!v; };
+        this.isAntiAlias = function () { return this.antiAlias; };
+        this.setFilterBitmap = function (v) { this.filterBitmap = !!v; };
+        this.isFilterBitmap = function () { return this.filterBitmap; };
+        this.setDither = function (v) { this.dither = !!v; };
+        this.isDither = function () { return this.dither; };
+        this.setColor = function (c) { this.color = Number(c) >>> 0; };
+        this.getColor = function () { return this.color; };
+        this.setAlpha = function (a) { this.alpha = Math.max(0, Math.min(255, Number(a) || 0)); };
+        this.getAlpha = function () { return this.alpha; };
+        this.setStyle = function (s) { this.style = String(s == null ? 'FILL' : s); };
+        this.getStyle = function () { return this.style; };
+        this.setStrokeWidth = function (w) { this.strokeWidth = Number(w) || 0; };
+        this.getStrokeWidth = function () { return this.strokeWidth; };
+        this.reset = function () {
+          this.antiAlias = false; this.filterBitmap = false; this.dither = false;
+          this.color = 0xff000000; this.alpha = 255; this.style = 'FILL'; this.strokeWidth = 0;
+        };
+      }
+      return { BitmapFactory: BitmapFactory, Bitmap: Bitmap, Canvas: Canvas, Paint: Paint };
     })(),
   };
   /**

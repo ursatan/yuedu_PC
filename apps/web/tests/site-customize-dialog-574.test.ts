@@ -30,6 +30,9 @@ test('#574 站点定制弹窗：左 HTML 只读 + 中 CSS + 右 JS（CodeField�
   assert.match(DLG, /import \{ fetchWebSource \} from '\.\.\/utils\/web-doc'/, '跨域页源码必须走唯一的取页出口');
   assert.match(DLG, /html\?: string/, '必须接收父组件传入的当前页原始 HTML');
   assert.match(DLG, /width: min\(1500px, 97vw\)/, '弹窗必须加宽（三栏并排）');
+  // `#576` 动态取页：与规则工坊同一个端点（懒加载 / SPA 空壳的 DOM 只有它看得到）
+  assert.match(DLG, /\/api\/doctor\/fetch-page/, '动态取页必须复用规则工坊的同一端点');
+  assert.match(DLG, /data-sc-src-render/, '「重新取页」右边必须有「🖥 动态取页」');
 });
 
 test('#574 CodeField：放大宿主改为组件内 ref（多实例不串台）', () => {

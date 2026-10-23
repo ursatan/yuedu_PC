@@ -359,6 +359,48 @@ export function makeMessageDigestNs(): Record<string, unknown> {
   };
 }
 
+/* ---- java.security.SecureRandom（`#577`） ---- */
+/**
+ * `new Packages.java.security.SecureRandom()` + `nextInt(bound)` / `nextBytes(bytes)`。
+ *
+ * 为什么必须有：🏷微信读书二合一本地源的登录脚本（`wrDeviceState`）用
+ * `new Packages.java.security.SecureRandom()` 生成 28~38 位设备号；宿主 `security` 命名空间
+ * 此前**只有 MessageDigest** ⇒ 属性落到 `nest()` 兜底（不是构造函数）⇒ 游客登录 / 微信扫码
+ * 都抛「SecureRandom is not a constructor」，登录界面两个按钮全部无效。
+ *
+ * 语义对齐 Java：`nextInt(bound)` ∈ [0, bound)；`nextBytes(bytes)` **就地填充**传入数组
+ * （返回 undefined）。用 `crypto.randomInt/randomBytes`（真随机源，不是 Math.random）。
+ */
+export function makeSecureRandomCtor(): unknown {
+  class SecureRandom {
+    nextInt(bound?: unknown): number {
+      const n = Math.floor(Number(bound));
+      if (!Number.isFinite(n) || n <= 0) return nodeCrypto.randomInt(0, 0x7fffffff);
+      return nodeCrypto.randomInt(0, n);
+    }
+    nextLong(): number {
+      // Java 是 64 位；JS number 安全整数范围内取值即可满足源脚本（常见用于拼 ID）
+      return nodeCrypto.randomInt(0, Number.MAX_SAFE_INTEGER);
+    }
+    nextDouble(): number {
+      return nodeCrypto.randomInt(0, 2 ** 48) / 2 ** 48;
+    }
+    nextBytes(bytes: unknown): void {
+      const len = Array.isArray(bytes)
+        ? bytes.length
+        : (bytes instanceof Uint8Array ? bytes.length : -1);
+      if (len < 0) throw new Error('SecureRandom.nextBytes: 参数必须是 byte[]');
+      const rnd = nodeCrypto.randomBytes(len);
+      if (Array.isArray(bytes)) {
+        for (let i = 0; i < len; i++) bytes[i] = rnd[i]!;
+      } else {
+        (bytes as Uint8Array).set(rnd);
+      }
+    }
+  }
+  return SecureRandom;
+}
+
 /* ---- cn.hutool（2026-09-23 补，缺陷类AO） ---- */
 
 /** hutool 摘要算法名 → Node 名（与 `makeMessageDigestNs` 同一张表） */
@@ -699,6 +741,7 @@ export function makeJavaPackages(): Record<string, unknown> {
     },
     security: {
       MessageDigest: makeMessageDigestNs(),
+      SecureRandom: makeSecureRandomCtor(),
     },
     io: makeIoNs(),
     nio: {

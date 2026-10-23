@@ -53,6 +53,7 @@ const err = ref('');
 /* ---------------- `#574` HTML 源码（只读） ---------------- */
 const htmlView = ref('');
 const htmlBusy = ref(false);
+const htmlRendering = ref(false);
 const htmlErr = ref('');
 const htmlSize = computed(() => (htmlView.value ? `${htmlView.value.length} 字符` : ''));
 
@@ -97,6 +98,36 @@ watch(
 );
 watch(() => [props.url, props.html] as const, () => void loadSource(), { immediate: false });
 onMounted(() => { void loadSource(); });
+
+/**
+ * `#576` **动态取页**（与规则工坊「试跑物料 → 🖥 动态取页」同一个出口）。
+ *
+ * 为什么放在这里：站点定制是**按页面 DOM 写选择器**，而静态取页拿到的是原始响应 ——
+ * 懒加载列表 / `document.write` / SPA 空壳在源码里根本看不到目标节点，
+ * 用户只能对着空壳写 CSS，注定不生效。走引擎同一份渲染器取「JS 执行后的 DOM」，
+ * 才能看到真实结构。端点唯一：`POST /api/doctor/fetch-page`（见 `#556`）。
+ */
+async function loadRenderedSource(): Promise<void> {
+  const u = String(props.url ?? '');
+  if (!/^https?:\/\//i.test(u)) return;
+  htmlRendering.value = true;
+  htmlErr.value = '';
+  try {
+    const r = await fetch('/api/doctor/fetch-page', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: u, ...(props.sourceId ? { sourceId: props.sourceId } : {}) }),
+    });
+    if (!r.ok) throw new Error(`动态取页失败 HTTP ${r.status}`);
+    const j = (await r.json()) as { ok?: boolean; html?: string; error?: string };
+    if (!j?.ok || !j.html) throw new Error(j?.error || '渲染层没有返回内容（这台机器没有可用 Chromium？）');
+    htmlView.value = j.html;
+  } catch (e) {
+    htmlErr.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    htmlRendering.value = false;
+  }
+}
 
 const canSave = computed(() => hostOfUrl(`https://${host.value.replace(/^\*\./, '')}`) !== '' && !busy.value);
 
@@ -187,9 +218,15 @@ async function onReset(): Promise<void> {
           <section class="sc-col">
             <div class="sc-col-head">
               <strong>HTML 源码</strong>
-              <span class="sc-dim">{{ htmlBusy ? '取页中…' : htmlSize }}</span>
+              <span class="sc-dim">{{ htmlBusy ? '取页中…' : htmlRendering ? '渲染中…' : htmlSize }}</span>
               <span style="flex: 1"></span>
-              <button class="btn mini" :disabled="htmlBusy" data-sc-src-reload @click="loadSource()">↻ 重新取页</button>
+              <button class="btn mini" :disabled="htmlBusy || htmlRendering" data-sc-src-reload @click="loadSource()">↻ 重新取页</button>
+              <!-- `#576` 与规则工坊同一个端点：懒加载 / SPA 空壳要看渲染后的 DOM -->
+              <button
+                class="btn mini" :disabled="htmlBusy || htmlRendering" data-sc-src-render
+                title="走引擎同一条渲染通路取 JS 执行后的 DOM（懒加载 / document.write / SPA 空壳都靠它）；慢，秒级~十秒级"
+                @click="loadRenderedSource()"
+              >{{ htmlRendering ? '渲染中…' : '🖥 动态取页' }}</button>
             </div>
             <div v-if="htmlErr" class="sc-err" data-sc-src-err>{{ htmlErr }}</div>
             <pre v-else-if="htmlView" class="sc-src" data-sc-src>{{ htmlView }}</pre>
