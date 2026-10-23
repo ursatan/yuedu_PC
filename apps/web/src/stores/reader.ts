@@ -86,6 +86,7 @@ import {
   type UiCoverConfig,
   type UiThemeConfig,
   type UnifiedChapter,
+  type ContentUiMark,
 } from '@yuedu/core/contract';
 import {
   convertChinese,
@@ -357,6 +358,11 @@ export const useReaderStore = defineStore('reader', () => {
     html?: string;
     /** `#308` `html` 的相对地址基准 */
     htmlBaseUrl?: string;
+    /**
+     * `#583` 正文里的「源脚本 UI 按钮」（段评 / 本章说 / 神评 / 书评）——
+     * 与 `paragraphs` 并存：正文仍按段落渲染，按钮挂在对应段落末尾（`para: -1` = 章末）。
+     */
+    uiMarks?: ContentUiMark[];
     /** `#152`：本次正文请求有文本响应被截断（可能缺后半段） */
     netTruncated?: { count: number; urls: string[] };
     /**
@@ -2191,7 +2197,7 @@ export const useReaderStore = defineStore('reader', () => {
     src: string,
     bookPayload: unknown,
     ch: { title?: string; payload: unknown },
-  ): Promise<{ title?: string; paragraphs?: string[]; html?: string; htmlBaseUrl?: string; subContent?: string; imageStyle?: string; imageDecode?: boolean; media?: { url: string; format?: string; alternatives?: string[]; headers?: Record<string, string> } }> {
+  ): Promise<{ title?: string; paragraphs?: string[]; html?: string; htmlBaseUrl?: string; uiMarks?: ContentUiMark[]; subContent?: string; imageStyle?: string; imageDecode?: boolean; media?: { url: string; format?: string; alternatives?: string[]; headers?: Record<string, string> } }> {
     return fetchBookContent(
       src, bookPayload, ch,
       isLocalBookSource(src) ? { localBookUrl: encodeItemKey(itemKey(src, bookPayload)) } : {},
@@ -2280,6 +2286,7 @@ export const useReaderStore = defineStore('reader', () => {
         chapter.value = {
           title: p.title, paragraphs: p.paragraphs,
           html: hit.html, htmlBaseUrl: hit.htmlBaseUrl, // `#308` 缓存的 HTML 正文（订阅源/组装型）
+          uiMarks: hit.uiMarks, // `#583` 源按钮（缓存命中也要保留）
           subContent: hit.subContent,
           imageStyle: hit.imageStyle, imageDecode: hit.imageDecode, media: hit.media,
         };
@@ -2299,6 +2306,7 @@ export const useReaderStore = defineStore('reader', () => {
       chapter.value = {
         title: p.title, paragraphs: p.paragraphs,
         html: r.html, htmlBaseUrl: r.htmlBaseUrl, // `#308` HTML 正文（订阅源 / 组装型）
+        uiMarks: r.uiMarks, // `#583` 源按钮（段评 / 本章说 / 神评 / 书评）
         subContent: r.subContent, imageStyle: r.imageStyle, imageDecode: r.imageDecode, media: r.media,
       };
       directRead.value = false; // `#344` 首章到位 ⇒ 退出「直达阅读」过渡态（浮层已切正文）
@@ -2324,6 +2332,7 @@ export const useReaderStore = defineStore('reader', () => {
           // `#308`：HTML 正文一并落缓存（离线再读也能出播放器/图集）
           ...(r.html ? { html: r.html } : {}),
           ...(r.htmlBaseUrl ? { htmlBaseUrl: r.htmlBaseUrl } : {}),
+          ...(r.uiMarks ? { uiMarks: r.uiMarks } : {}),
           ...(r.subContent ? { subContent: r.subContent } : {}),
           ...(r.imageStyle ? { imageStyle: r.imageStyle } : {}),
           ...(r.imageDecode !== undefined ? { imageDecode: r.imageDecode } : {}),

@@ -16,6 +16,7 @@
  */
 import { runAction } from '../api';
 import { LOCAL_TAG } from '@yuedu/core/contract';
+import type { ContentUiMark } from '@yuedu/core/contract';
 import { getLocalBookContent } from '../user-data';
 
 /** 这本书是不是本地书（`origin === LOCAL_TAG`） */
@@ -34,6 +35,8 @@ export interface BookContent {
   html?: string;
   /** `#308` `html` 的相对地址基准 */
   htmlBaseUrl?: string;
+  /** `#583` 正文源按钮（段评 / 本章说 / 神评 / 书评），与 `paragraphs` 并存 */
+  uiMarks?: ContentUiMark[];
   subContent?: string;
   imageStyle?: string;
   imageDecode?: boolean;

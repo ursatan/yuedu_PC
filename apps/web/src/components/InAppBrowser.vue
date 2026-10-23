@@ -49,6 +49,11 @@ const props = defineProps<{
   title?: string;
   /** 源身份（`#453`）：真 view 按 `src:<id>` 会话键隔离 ⇒ 与源登录共用一个 partition */
   sourceId?: string;
+  /**
+   * `#583` **半宽面板**：源脚本 `showBrowser` 弹出的评论/段评面板（Legado 是半屏弹层）。
+   * 默认宽度 920px 对这类内容太宽（用户 2026-10-23 复测）⇒ 传 `compact` 收一半。
+   */
+  compact?: boolean;
 }>();
 
 const emit = defineEmits<{ (e: 'close'): void; (e: 'open-external', url: string): void }>();
@@ -358,7 +363,7 @@ watch(cur, (u) => {
 
 <template>
   <div class="iab-mask">
-    <div class="iab">
+    <div class="iab" :class="{ 'iab-compact': props.compact }">
       <div class="iab-bar">
         <span v-if="shownTitle" class="iab-title" :title="shownTitle">{{ shownTitle }}</span>
         <button class="iab-btn" :disabled="useView ? !vstate.canGoBack : idx <= 0" title="后退" @click="back">←</button>
@@ -446,6 +451,8 @@ watch(cur, (u) => {
   width: min(920px, 94vw); height: min(84vh, 760px); background: var(--bg);
   display: flex; flex-direction: column; overflow: hidden;
 }
+/* `#583` 源面板半宽（920 → 460；窄屏仍按 94vw 自适应） */
+.iab.iab-compact { width: min(460px, 94vw); }
 .iab-bar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .iab-title { flex: 0 0 auto; font-size: 12.5px; color: var(--muted); max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .iab-btn {

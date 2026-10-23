@@ -21,43 +21,51 @@
 
 | 段 | 落点 | 内容 |
 |-|-|-|
-| ① 内容渲染 | `engine-legado` 的 `optionImagesHtml` / `parseOptionImageSrc` | 文本正文命中「选项图片」时**额外**下发 `UnifiedContent.html`（`paragraphs` 照旧 ⇒ TTS / 缓存 / 字数都不受影响）；把源给的**裸引号**标签重写成合法标签：`src`（纯 data URL）+ `data-yuedu-ui`（HTML 转义后的选项 JSON）。不命中 ⇒ 返回空串，普通文本源零回归面 |
-| ② 壳层桥 | `apps/web/src/utils/html-shell.buildImageOptionBridge` | 读 `data-yuedu-ui`，按 `style` 加 `yuedu-opt-text`（行内 1.25em）/ `yuedu-opt-full`（整宽条）；打 `data-yuedu-optimg` 标记；点击 `postMessage {yueduSourceUi:{click,type}}`。**必须注入在资源改写桥之前**（否则 data URL 会被送去做「图片解密」= 裂图） |
+| ① 内容 | `engine-legado` 的 `extractFromRaw` / `parseOptionImageSrc` | 先把选项图换成哨兵，再做文本清理：正文仍是 `paragraphs`（**不发 html**），选项图抽成 `uiMarks[{para,img,click,type,style,label}]`；普通插图照旧 `[图]`，普通文本源 `uiMarks` 为空 ⇒ 零回归面 |
+| ② 正文渲染 | `ReaderOverlay` | 段评气泡（`style:'text'`）放进 `<p>` 末尾、神评/本章说/书评（`full`）放段后或章末；`<img>` **没有文本节点** ⇒ 划词/高亮的字符偏移与 `paragraphs` 一字不差。气泡 1.05em、整宽条 `max-height:36px`（用户 2026-10-23：太大太高 ⇒ 收一半） |
 | ③ 点击回引擎 | `POST /api/source-ui/eval` → `hub.evalUiAction` → `LegadoEngine.evalUiAction` | 在**该源的真实环境**里求值（同一份 `makeEnv`：jsLib / 源桩 / 登录头 / 请求栈）；返回 `java.showBrowser` 记录的 `browserUrl`（data URL）+ 脚本返回值 + toasts |
 
-前端：`ReaderOverlay` 收 `yueduSourceUi` → 调端点 → `InAppBrowser` 打开面板；详情页按源的
-`customButton` / `eventListener` 出「📌 源按钮 / 可点书名」（`event` 交服务端取 `ruleContent.callBackJs`，
-前端**不持有源 raw**）。面板里的 `qmRun`（加载更多 / 回复）由 `buildSourceRunBridge` 定义成 Promise，
-经 `InAppBrowser` 的 `yueduSourceRun` RPC 回引擎求值（Legado `showBrowser` 第三参 `run` 的等价物）。
+前端：正文按钮点击 → 调端点 → **半宽** `InAppBrowser`（`compact`，920 → 460px）打开面板；
+详情页按源的 `customButton` / `eventListener` 出「📌 源按钮 / 可点书名」（`event` 交服务端取
+`ruleContent.callBackJs`，前端**不持有源 raw**）。面板里的 `qmRun`（加载更多 / 回复）由
+`buildSourceRunBridge` 定义成 Promise，经 `InAppBrowser` 的 `yueduSourceRun` RPC 回引擎求值
+（Legado `showBrowser` 第三参 `run` 的等价物）。
+
+> ★ **第一版被否决后的返工**（用户 2026-10-23 复测）：
+> 第一版让引擎在选项图出现时额外下发 `html`，前端走 `<iframe srcdoc>` ⇒ 书籍正文**丢了
+> 阅读样式（间距/排版/字号/背景）、划词工具、高亮、分页**。用户只要「正文照旧 + 评论按钮」
+> ⇒ 改为 `uiMarks` 文本模式（上面的 ①②）。`buildImageOptionBridge` 保留，只服务
+> 「订阅源/组装型的真 HTML 正文」里的同类选项图（七猫书籍正文不经过它）。
 
 ## 关键判断（防复发）
 
-- **裸引号必须重写**：`JSON.stringify` 的选项 JSON 里是全角引号 `"`，浏览器 HTML 解析会在 `{` 后第一个引号处
-  把 `src` 截断 ⇒ 选项全丢。引擎侧按字符串索引切（正则 `"([\s\S]*?)"` 会在第一个内部引号收尾，贪婪版又跨标签）。
+- **不要为几个按钮把整章切 iframe**：书籍正文的阅读体验（样式/划词/高亮/分页）优先级更高；
+  只有**源自己给的就是 HTML 文档**（订阅源/播放器）才走 `<iframe>`。
+- **按钮必须是 `<img>`，不能是 `<span>`**：`<span>` 的 label 会成为文本节点 ⇒ 划词区间与
+  `paragraphs` 偏移错位（高亮/搜索定位全歪）。
+- **裸引号必须按字符串索引切**：`JSON.stringify` 的选项 JSON 里是裸 `"`，正则
+  `"([\s\S]*?)"` 会在第一个内部引号收尾，贪婪版又会跨多个 `<img>` ⇒ 只能扫标签边界。
 - **不绑 `java: env.javaExtra`**：`javaExtra` 只是几个 hook，覆盖求值器的完整 `java` 桩会让
   `java.showBrowser` / `java.ajax` 消失（七猫点击第一跳 `typeof java.showBrowser === 'function'` 直接 false）。
-- **`htmlBaseUrl` 只给 http(s)**：七猫章节 URL 是 `data:;base64,<cid/cmd5>,{"type":"qm"}`，当 `<base href>`
-  毫无意义，还会把站点定制的「当前页地址」变成 data URL。
-- **面板 RPC 不能塞进正文宿主**：面板由 `InAppBrowser` 承载（认识 data URL），它的 `onMessage` 已按
-  `webFrame` 过滤来源 ⇒ RPC 回填不会串到其它 iframe。
+- **面板 RPC 只认 data URL 页面**：`InAppBrowser` 也会打开真实站点；对 http 源放行
+  `yueduSourceRun` 等于给任意网站一个「在源引擎里执行 JS」的入口。
 
 ## 验证
 
-- 新锁：engine-legado `ui-render-583.test.ts` **4/4** · web `html-ui-bridge-583.test.ts` **3/3**。
+- 新锁：engine-legado `ui-render-583.test.ts` **4/4**（含「不发 html / 段落干净 / uiMarks 归属」）·
+  web `html-ui-bridge-583.test.ts` **3/3**。
 - 回归：core **929/929** · engine-legado **251/251** · web **544/544** · facade **83/83** · server **160/160**；
   `pnpm -r typecheck` 干净。
 - 真机（真实网络，七猫 `search→detail→content`）：
-  - 正文 `paragraphs` 41 段、`html` 4,335 字（含 `data-yuedu-ui` 按钮）；
-  - 点「本章说」 ⇒ `value=true`，面板 data URL **11,138** 字（`api-cmnt.wtzw.com` 真实评论已进 HTML）；
-  - 详情页「源按钮」（`clickCustomButton`） ⇒ 书评面板 **11,102** 字。
-- jsdom 真跑壳层桥：`data-yuedu-optimg=1`、`class=yuedu-opt-text`、`src` 已剥离选项、点击上报
-  `{"yueduSourceUi":{"click":"qmC_OpenComment(\"chapter\",\"1\")","type":"qmpl"}}`。
+  - 正文 `paragraphs` **40 段、`html` 为空**（本章说不再变成 `[图]` 段落）；
+  - `uiMarks` 1 条：`{para:-1, style:'full', type:'qmpl-chapter-preview', label:'本章说', img 810 字}`；
+  - 点「本章说」 ⇒ `value=true`，面板 data URL **11,138** 字；书评面板 **11,102** 字。
 - 临时端口（3199）+ 重打的 bundle 冒烟：`/api/sources` 带出 `customButton/eventListener=true`；
   `POST /api/source-ui/eval` 两条入参（`code` / `event`）均返回面板地址。
 - 产物：web dist 重建并同步 `apps/desktop/web-dist`；`apps/desktop/server-bundle.mjs` 重打（18.6MB，补丁 3/3）。
 
 ## 留账
 
-- 带选项图的章节走 `html`（`<iframe srcdoc>`）⇒ 该章**不支持划线高亮 / 分页模式**；
-  TTS 用 `paragraphs`，仍可用。若要两者兼得，需要把「标记」机制下沉到纯文本渲染器（另立项）。
 - 面板里的 `qmRun` 只能覆盖「七猫这套约定」（`window.qmRun`/`window.run`）；别的源若换名，需要再抽象。
+- `qmpl-god` 的 `click` 会内嵌段落原文；若原文含 `>`，标签扫描会提前收尾（该按钮退化为 `[图]`）。
+  中文正文极少命中，暂不为此加宽判据。

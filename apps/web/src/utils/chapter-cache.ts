@@ -18,6 +18,8 @@
  *    payload 是源给的标识（含 chapterUrl/nid/sort 等），换章/换书天然不冲突；
  *    不用数组下标（那会在目录更新后串位）。
  */
+import type { ContentUiMark } from '@yuedu/core/contract';
+
 const DB_NAME = 'yuedu-offline';
 /** ⚠️ 升版本必须同时在建库回调里建新 store（v2 加 `books`；v3 加 `downloads`） */
 const DB_VERSION = 3;
@@ -37,6 +39,8 @@ export interface CachedChapter {
   html?: string;
   /** `#308` `html` 的相对地址基准（上游 `loadWithBaseUrl` 语义） */
   htmlBaseUrl?: string;
+  /** `#583` 正文里的源按钮（段评 / 本章说 / 神评 / 书评）—— 离线阅读也要保留 */
+  uiMarks?: ContentUiMark[];
   subContent?: string;
   imageStyle?: string;
   imageDecode?: boolean;

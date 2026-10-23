@@ -352,6 +352,11 @@ export interface UnifiedContent {
   /** `#152`：本次请求有文本响应被截断（正文可能缺后半段）⇒ 前端要与「正文本身就这么短」区分显示 */
   netTruncated?: NetTruncatedInfo;
   /**
+   * `#583` **源脚本 UI 按钮**（段评 / 本章说 / 神评 / 书评）。
+   * 与 `paragraphs` **并存**：正文仍按段落渲染，按钮挂在对应段落末尾（见 {@link ContentUiMark}）。
+   */
+  uiMarks?: ContentUiMark[];
+  /**
    * 该源的图片声明了二次解密规则（Legado ContentRule.imageDecode）。
    * 浏览器无法执行源 JS → 前端必须走服务端 `/api/proxy?u=…&sid=…` 拉图（服务端解密后再回传）。
    */
@@ -542,6 +547,38 @@ export interface UiActionResult {
   value?: string;
   /** 脚本执行期间的 toast（源常用 toast 作为唯一反馈） */
   toasts?: string[];
+}
+
+/**
+ * `#583` **正文里的「源脚本 UI 按钮」**（七猫：段评气泡 / 本章说 / 神评 / 书评）。
+ *
+ * ## 为什么不是 `html`（用户 2026-10-23 复测否决了第一版）
+ * 第一版遇到选项图就下发 `UnifiedContent.html`，前端走 `<iframe srcdoc>`——
+ * 书籍正文因此**丢掉了阅读样式、划词工具、高亮、分页**。源只是想在正文里插几个按钮，
+ * 不该把整章降级成网页。
+ *
+ * 现在只把「按钮」抽出来：正文仍是 `paragraphs`（阅读器原样渲染），按钮以本结构随内容下发，
+ * 前端在对应段落末尾渲染成图片（`img` 无文本节点 ⇒ 划词/高亮的字符偏移**一字不差**）。
+ *
+ * 与 `paragraphs` 的关系：`para` 是段落下标；`-1` = **章末**（本章说 / 书评这类独立条目）。
+ */
+export interface ContentUiMark {
+  /** 归属段落下标（`paragraphs` 下标）；`-1` = 章末 */
+  para: number;
+  /** 按钮图片（源给的 data URL，已去掉 `,{…}` 选项尾巴） */
+  img: string;
+  /** 点击要执行的源脚本（选项 JSON 里的 `click`） */
+  click: string;
+  /** 源约定类型（`qmpl` / `qmpl-chapter-preview` / `qmpl-god` / `qm-review` …） */
+  type?: string;
+  /**
+   * 图片版式（源选项 `style`）：
+   * · `text` = 行内小图（段评气泡，跟在段落末尾）；
+   * · `full` = 整宽条（本章说 / 神评 / 书评，段后独立一行）。
+   */
+  style?: 'text' | 'full';
+  /** 可读标签（`title` / 无障碍；源没给类型时为空） */
+  label?: string;
 }
 
 export interface UnifiedPlay {

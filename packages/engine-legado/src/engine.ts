@@ -50,6 +50,7 @@ import {
   type UnifiedPlay,
   type UiActionRequest,
   type UiActionResult,
+  type ContentUiMark,
   recordBlock,
   normalizeIntro,
   formatIntro,
@@ -964,45 +965,20 @@ function mapImgTags(raw: string, fn: (tag: string, src: string) => string | null
   return { out, hits };
 }
 
-/**
- * `#583` 正文「源自绘图片按钮」→ HTML 正文（`UnifiedContent.html`）。
- *
- * 为什么走 `html` 而不是继续留在 `paragraphs`：这些按钮是**图片**，纯文本渲染器只能给 `[图]`；
- * 而点击需要前端壳层解析选项 JSON（见 `apps/web/src/utils/html-shell.ts`）。返回 HTML 后
- * 前端走 `<iframe srcdoc>`，按钮原样渲染并可点。
- *
- * ⚠️ **必须重写成合法标签**：源给的原串是
- * `<img src="data:…,{&quot;style&quot;:…}">` 的**裸引号**形态（`JSON.stringify` 没转义），
- * 浏览器解析时会在 `{` 后第一个引号处把属性截断 ⇒ 选项全丢、点击不可能命中。
- * 这里拆成两个属性：`src`（纯地址）+ `data-yuedu-ui`（HTML 转义后的选项 JSON），
- * 壳层桥按 `data-yuedu-ui` 读（同一判据的浏览器侧实现）。
- *
- * 文本部分**逐字保留**（含换行），只转义 `& < >`。
- * 没有这类按钮 ⇒ 返回空串（调用方保持旧的 `paragraphs` 行为，零回归面）。
- */
-export function optionImagesHtml(raw: string): string {
-  if (!/<img\b/i.test(raw)) return '';
-  const tags: string[] = [];
-  let uiHits = 0;
-  const attr = (s: string): string => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-  const { out: marked } = mapImgTags(raw, (_tag, src) => {
-    const p = parseOptionImageSrc(src);
-    // 普通插图原样留下（否则会被一起转义成字面文本）；只有选项按钮需要重写成合法标签
-    if (!p) {
-      tags.push(_tag);
-      return `\u0000${tags.length - 1}\u0000`;
-    }
-    uiHits++;
-    tags.push('<img src="' + attr(p.src) + '" data-yuedu-ui="' + attr(JSON.stringify(p.opt)) + '">');
-    return `\u0000${tags.length - 1}\u0000`;
-  });
-  if (!uiHits) return '';
-  const esc = marked.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const body = esc.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => tags[Number(i)] ?? '');
-  return '<div style="white-space:pre-wrap;word-wrap:break-word;line-height:1.8">' + body + '</div>';
-}
+/** `#583` 选项 `type` → 可读标签（源作者约定；未知类型给空串，前端只显示图片） */
+const UI_MARK_LABELS: Record<string, string> = {
+  qmpl: '段评',
+  'qmpl-chapter-preview': '本章说',
+  'qmpl-god': '神评',
+  'qm-review': '书评',
+};
 
-function extractFromRaw(raw: string, base: string, kind: ContentKind, literal?: string): { paragraphs: string[]; media?: UnifiedContent['media'] } {
+function extractFromRaw(
+  raw: string,
+  base: string,
+  kind: ContentKind,
+  literal?: string,
+): { paragraphs: string[]; media?: UnifiedContent['media']; uiMarks?: ContentUiMark[] } {
   if (kind === 'image') {
     const urls = new Set<string>();
     // 逐个 `<img …>` 标签抽取（属性优先级见 IMG_ATTR_RES），而不是在整段上找「第一个出现的属性」
@@ -1044,16 +1020,73 @@ function extractFromRaw(raw: string, base: string, kind: ContentKind, literal?: 
   // ⚠️ **开标签也要算边界**（不只闭标签）：HTML 允许块级元素省略闭合标签，站点正文里
   // `…。<p>街上…<p>当今…` 这种「裸 `<p>` 分隔」非常常见（实测绿柠小说 `downloadchapter` 的
   // `Content` 解密后就是这种形态）—— 只认 `</p>` 会让整章被并成**一段**（前端显示成一坨）。
-  const readable = raw
+  /**
+   * `#583` **先摘出「选项图按钮」，再做文本清理**：
+   *  · 选项图（`<img …,{…click…}>`）替换成**哨兵** `\u0001<idx>\u0001` ⇒ 不会被下面的
+   *    `<img>`→`[图]` 吃掉，也不会污染正文（按钮改由 `uiMarks` 下发，仍是文本阅读模式）；
+   *  · 普通插图照旧走 `[图]`（既有行为不变）。
+   *
+   * ⚠️ 为什么不用 `html`（第一版方案已被用户 2026-10-23 复测否决）：下发 html 会把整章切到
+   * `<iframe srcdoc>`，阅读样式/划词工具/高亮/分页全部失效。用户只要「正文照旧 + 评论按钮」。
+   */
+  const uiButtons: Array<{ img: string; click: string; type: string; style: 'text' | 'full'; label: string }> = [];
+  let textRaw = raw;
+  if (/<img\b/i.test(raw)) {
+    textRaw = mapImgTags(raw, (_tag, src) => {
+      const p = parseOptionImageSrc(src);
+      if (!p) return null; // 普通插图不在这里处理
+      const type = String(p.opt['type'] ?? '');
+      const style = String(p.opt['style'] ?? '').toLowerCase() === 'text' ? 'text' : 'full';
+      uiButtons.push({ img: p.src, click: String(p.opt['click'] ?? ''), type, style, label: UI_MARK_LABELS[type] ?? '' });
+      return `\u0001${uiButtons.length - 1}\u0001`;
+    }).out;
+  }
+  const readable = textRaw
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/?(?:p|div|section|article|h[1-6]|li|blockquote|dd|dt)\b[^>]*>/gi, '\n')
     .replace(/<img[^>]*?alt=["']([^"']*)["'][^>]*>/gi, (_m, alt: string) => `[图:${alt}]`)
     .replace(/<img[^>]*>/gi, '[图]')
     .replace(/<[^>]+>/g, '');
-  const paragraphs = readable
-    .split('\n')
-    .map((s) => s.replace(/\u00a0/g, ' ').trim())
-    .filter(Boolean);
+  const paragraphs: string[] = [];
+  const uiMarks: ContentUiMark[] = [];
+  /** 把一个哨兵按钮记到段落下标（`-1` = 章末） */
+  const pushMark = (idx: number, para: number): void => {
+    const b = uiButtons[idx];
+    if (!b) return;
+    uiMarks.push({
+      para,
+      img: b.img,
+      click: b.click,
+      ...(b.type ? { type: b.type } : {}),
+      style: b.style,
+      ...(b.label ? { label: b.label } : {}),
+    });
+  };
+  for (const rawLine of readable.split('\n')) {
+    const line = rawLine.replace(/\u00a0/g, ' ').trim();
+    if (!line) continue;
+    const ids: number[] = [];
+    const text = line.replace(/\u0001(\d+)\u0001/g, (_m, i: string) => {
+      ids.push(Number(i));
+      return '';
+    }).trim();
+    /**
+     * **整行只有按钮**（源把整宽条单独 push 成一行）：
+     *  · 本章说 / 书评 ⇒ 挂在**章末**（`-1`）；
+     *  · 神评 ⇒ 跟在**上一段**后面（源写法是 `lines[i] += '\n' + god`）。
+     */
+    if (!text) {
+      for (const id of ids) {
+        const type = uiButtons[id]?.type ?? '';
+        const atEnd = type === 'qmpl-chapter-preview' || type === 'qm-review';
+        pushMark(id, atEnd ? -1 : paragraphs.length ? paragraphs.length - 1 : -1);
+      }
+      continue;
+    }
+    paragraphs.push(text);
+    const para = paragraphs.length - 1;
+    for (const id of ids) pushMark(id, para);
+  }
   /**
    * ★ **文本源里的「裸媒体直链」→ 升级为 `media`**（2026-09-24，B 项）。
    *
@@ -1074,7 +1107,7 @@ function extractFromRaw(raw: string, base: string, kind: ContentKind, literal?: 
       if (media) return { paragraphs: [], media };
     }
   }
-  return { paragraphs };
+  return { paragraphs, ...(uiMarks.length ? { uiMarks } : {}) };
 }
 
 /** 分页上限（目录/正文）：防源规则异常导致无限追页 */
@@ -4028,21 +4061,12 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
 
       /**
        * `#583` **源自绘 UI 按钮**（七猫段评气泡 / 本章说 / 神评 / 书评）：正文文本里带
-       * `<img …,{…click…}>` ⇒ 额外下发 `html`，前端走 `<iframe srcdoc>` 原样渲染并可点。
+       * `<img …,{…click…}>` ⇒ 由 `extractFromRaw` 抽成 `uiMarks` 随内容下发（段落文本不变）。
        *
-       * 边界：只对**文本源**、且**没有追页**（`nextContentUrl` 会把后续页的文本追加到
-       * `paragraphs`，而 html 只覆盖第一页的 raw —— 宁可不给 html，也不给残缺正文）。
-       * 没有这类按钮时 `optionImagesHtml` 返回空串 ⇒ `paragraphs` 行为一字不变。
+       * ⚠️ 第一版是「额外下发 `html` 走 iframe」，被用户 2026-10-23 复测否决：
+       * 书籍正文因此丢了阅读样式 / 划词工具 / 高亮 / 分页。现在正文仍是 `paragraphs`，
+       * 按钮只在对应段落末尾渲染。
        */
-      const uiHtml =
-        kind === 'text' && !nextContentRule ? optionImagesHtml(raw) : '';
-      /**
-       * `htmlBaseUrl` 只在**真的是网页地址**时给：七猫的章节 URL 是
-       * `data:;base64,<cid/cmd5>,{"type":"qm"}`（源编码通道），拿它当 `<base href>`
-       * 毫无意义（还会让站点定制的「当前页地址」变成 data URL）。正文里也没有相对资源。
-       */
-      const uiBase = scriptUrl ?? resp.url;
-
       const result: UnifiedContent = {
         paragraphs,
         nextPayload: undefined,
@@ -4051,9 +4075,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         ...(subContent ? { subContent } : {}),
         ...(imageStyle ? { imageStyle } : {}),
         ...(needsDecode ? { imageDecode: true } : {}),
-        ...(uiHtml
-          ? { html: uiHtml, ...(/^https?:\/\//i.test(uiBase) ? { htmlBaseUrl: uiBase } : {}) }
-          : {}),
+        ...(first.uiMarks ? { uiMarks: first.uiMarks } : {}),
       };
       /**
        * 落盘源状态（**含 `@put:{k:v}` / `java.put(k,v)` / `source.setVariable` 的写入**）。

@@ -48,7 +48,7 @@ import {
 } from '../utils/chapter-text';
 // `#144` 净化规则：选区菜单「替换」直接新建一条规则（对齐 Legado 的菜单 Replace 项）
 import { useReplaceRulesStore } from '../stores/replaceRules';
-import type { ReplaceRule, HighlightRule } from '@yuedu/core/contract';
+import type { ReplaceRule, HighlightRule, ContentUiMark } from '@yuedu/core/contract';
 // `#260`：**三处共用的**替换规则编辑对话框（设置页 / 选区「替换」/ 起效列表点击，唯一一份字段表）
 import ReplaceRuleDialog from './ReplaceRuleDialog.vue';
 // `#260`：起效的替换规则列表（对齐上游 `EffectiveReplacesDialog`）
@@ -1395,17 +1395,51 @@ function onReaderJavaMessage(msg: { m?: unknown; args?: unknown[]; id?: unknown 
 /* ── `#583` **源脚本自绘 UI**（七猫：段评 / 本章说 / 神评 / 书评）──────────────────
  *
  * ## 链路（三段，缺一不可）
- *  ① 引擎：正文文本里带「选项图片」（`img` + `,{…click…}`）时改下发 `html`（见
- *     `engine-legado` 的 `optionImagesHtml`），并把它重写成合法标签（`src` + `data-yuedu-ui`）。
- *  ② 壳层：`buildImageOptionBridge` 按选项 `style` 设版式、点图 `postMessage {yueduSourceUi}`。
- *  ③ 本处：把 `click` 原文交 `POST /api/source-ui/eval` 在**源的真实 JS 环境**里求值
- *     （jsLib + 签名请求），拿回 `java.showBrowser` 的面板地址 ⇒ `InAppBrowser` 打开。
+ *  ① 引擎：正文文本里带「选项图片」（`img` + `,{…click…}`）时抽成 `uiMarks`（**不发 html**，
+ *     见 `engine-legado` 的 `extractFromRaw`）——正文仍是 `paragraphs`，阅读样式/划词/高亮全部保留。
+ *  ② 本处：按 `uiMarks` 在段落末尾渲染按钮图片（`img` 无文本节点 ⇒ 字符偏移不变），点击取 `click`。
+ *  ③ `POST /api/source-ui/eval` 在**源的真实 JS 环境**里求值（jsLib + 签名请求），
+ *     拿回 `java.showBrowser` 的面板地址 ⇒ 半宽 `InAppBrowser` 打开。
+ *
+ * ⚠️ 订阅源/组装型的**真 HTML 正文**仍走 iframe；`buildImageOptionBridge` 只为那种页面里的
+ * 选项图保留（七猫这类书籍正文不经过它）。
  *
  * 详情页的「源按钮 / 书名」走同一条通道（`event` 由服务端取源 `ruleContent.callBackJs`）——
  * 前端**不持有源 raw**，也不需要知道源脚本长什么样。
  */
 const sourceUiOpen = ref<{ url: string; title: string } | null>(null);
 const sourceUiBusy = ref(false);
+/**
+ * `#583` 正文里的源按钮（`uiMarks`）。按段落分组：`-1` = 章末（本章说 / 书评）。
+ *
+ * 渲染位置：`style:'text'` 的行内小图（段评）**放进 `<p>` 末尾**（跟在文字后，与原 App 一致）；
+ * 整宽条（本章说 / 神评 / 书评）放在**段后**或**章末**。
+ * ⚠️ `<img>` 没有文本节点 ⇒ 划词/高亮的字符偏移与 `paragraphs` **一字不差**（不能用 `<span>` 代替）。
+ */
+const uiMarksAt = computed(() => {
+  const map = new Map<number, ContentUiMark[]>();
+  for (const m of r.chapter?.uiMarks ?? []) {
+    const list = map.get(m.para) ?? [];
+    list.push(m);
+    map.set(m.para, list);
+  }
+  return map;
+});
+/** 段内行内小图（段评气泡） */
+function textMarksAt(para: number): ContentUiMark[] {
+  return (uiMarksAt.value.get(para) ?? []).filter((m) => m.style === 'text');
+}
+/** 段后整宽条（神评这类挂在段落上的条目） */
+function fullMarksAt(para: number): ContentUiMark[] {
+  return (uiMarksAt.value.get(para) ?? []).filter((m) => m.style !== 'text');
+}
+/** 章末条目（本章说 / 书评） */
+const endUiMarks = computed(() => uiMarksAt.value.get(-1) ?? []);
+function onUiMarkClick(m: ContentUiMark): void {
+  if (!m.click) return;
+  void openSourceUi({ code: m.click, title: m.label || '源界面' });
+}
+
 /** 当前源记录（`customButton` / `eventListener` 两个开关由服务端 `publicSource` 下发） */
 const curSource = computed(() => st.sources.find((s) => s.id === String(r.sourceId ?? '')));
 const sourceUiCustomButton = computed(() => !!curSource.value?.customButton);
@@ -3959,7 +3993,22 @@ watch(
           <div v-else class="rd-content" :class="['rd-theme-' + r.readerColorSetName, pageAnimClass]" :key="'ch-' + r.chapterIdx" :style="r.readerStyleVars">
             <!-- `#146`：正文按「普通/高亮」交替分段渲染（`data-p` 是选区 → 偏移的寻址依据）；
                  该段没有高亮时走 `plain`，输出纯文本、不多包 span -->
-            <p v-for="seg in hlSegments" :key="seg.para" :data-p="seg.para"><template v-if="seg.plain !== null">{{ seg.plain }}</template><template v-else><template v-for="(s, j) in seg.items" :key="j"><span v-if="!s.hl">{{ s.text }}</span><span v-else class="rd-hl" :class="[...highlightClass(s.st), { 'rd-hl-flash': s.flash }]" :style="highlightStyleVars(s.st)" @click.stop="onHighlightClick(s.h, $event)">{{ s.text }}</span></template></template></p>
+            <!-- `#583`：段落里的源按钮（段评气泡）放在 `<p>` **末尾**——没有文本节点，不影响划词偏移；
+                 整宽条（神评）在段后，本章说/书评在章末。 -->
+            <template v-for="seg in hlSegments" :key="seg.para">
+              <p :data-p="seg.para"><template v-if="seg.plain !== null">{{ seg.plain }}</template><template v-else><template v-for="(s, j) in seg.items" :key="j"><span v-if="!s.hl">{{ s.text }}</span><span v-else class="rd-hl" :class="[...highlightClass(s.st), { 'rd-hl-flash': s.flash }]" :style="highlightStyleVars(s.st)" @click.stop="onHighlightClick(s.h, $event)">{{ s.text }}</span></template></template><img
+                v-for="(m, mi) in textMarksAt(seg.para)" :key="'ui-t' + seg.para + '-' + mi"
+                :src="m.img" class="rd-ui-bubble" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
+              /></p>
+              <img
+                v-for="(m, mi) in fullMarksAt(seg.para)" :key="'ui-f' + seg.para + '-' + mi"
+                :src="m.img" class="rd-ui-bar" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
+              />
+            </template>
+            <img
+              v-for="(m, mi) in endUiMarks" :key="'ui-e' + mi"
+              :src="m.img" class="rd-ui-bar rd-ui-end" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
+            />
             <!-- 副内容（ContentRule.subContent）：歌词 / 弹幕 / 附加段落 -->
             <details v-if="r.chapter.subContent" class="rd-sub">
               <summary>附加内容</summary>
@@ -4517,6 +4566,7 @@ watch(
          用 `InAppBrowser` 承载（它认识 data URL，并给面板里的 `qmRun` RPC 提供宿主）。 -->
     <InAppBrowser
       v-if="sourceUiOpen"
+      compact
       :url="sourceUiOpen.url"
       :title="sourceUiOpen.title"
       :source-id="r.sourceId"
@@ -5176,6 +5226,28 @@ watch(
 .rd-sub { margin-top: 14px; opacity: .85; }
 .rd-sub summary { cursor: pointer; font-size: 12px; }
 .rd-sub-body { white-space: pre-wrap; font-size: .9em; line-height: 1.7; }
+/* `#583` 源按钮（正文里的段评气泡 / 本章说 / 神评 / 书评）
+   · 气泡：行内小图，高度跟随字号（不撑行高）；
+   · 整宽条：源图是 1000×120，按高度收一半左右（用户 2026-10-23：太大太高 ⇒ 收一半、文字相应缩小）。 */
+.rd-ui-bubble {
+  display: inline-block;
+  height: 1.05em;
+  width: auto;
+  max-width: none;
+  vertical-align: -0.18em;
+  margin: 0 3px;
+  cursor: pointer;
+}
+.rd-ui-bar {
+  display: block;
+  height: auto;
+  max-height: 36px;
+  width: auto;
+  max-width: 100%;
+  margin: 6px auto;
+  cursor: pointer;
+}
+.rd-ui-end { margin-top: 10px; }
 .rd-media { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
 /* gap:0 + 图片 display:block —— 逐图之间不留任何细缝（此前 2px 会看到一条线） */
 .rd-comic { display: flex; flex-direction: column; gap: 0; line-height: 0; font-size: 0; }
