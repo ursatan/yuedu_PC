@@ -3212,6 +3212,25 @@ watch(
     if (!v) maximized.value = false;
   },
 );
+/**
+ * `#589` 阅读界面**从详情页打开**时，界外遮罩保持详情页样式（`.5` 黑 + 10px 高斯模糊）——
+ * 用户 10-23 实测「点目录开阅读界面，遮罩又变透明了」（详情页是 `se-mask-detail`，
+ * 阅读态是 `rd-view` 基样式 `.6` 黑无模糊，一切换就「透」了）。
+ * 判据 = 开章前一刻详情页正在显示（`r.detail` 已加载 ∧ 非 `directRead` 直达阅读）。
+ * `#590` 同源 bug：阅读最大化态**传染回详情页**（返回详情时 `maximized` 没复位）——
+ * 详情页标题栏本就没有最大化按钮（`#584`），状态却留着 ⇒ 一并在此复位。
+ */
+const readerFromDetail = ref(false);
+watch(
+  () => r.chapter,
+  (ch, prev) => {
+    if (ch && !prev) readerFromDetail.value = !!r.detail && !r.directRead;
+    else if (!ch) {
+      readerFromDetail.value = false;
+      maximized.value = false;
+    }
+  },
+);
 
 /** 字典正文里的发音按钮（汉典 `<button data-audio>`）：站点自己的 JS 我们跑不了 ⇒ 自己接管点击 */
 function onDictBodyClick(e: MouseEvent): void {
@@ -3752,7 +3771,7 @@ watch(
 
 <template>
   <!-- `#459`：去掉「点遮罩关闭」—— 只能由「关闭」按钮 / Esc（且只退当前层）关闭 -->
-  <div class="se-mask" v-if="r.open" :class="{ maxed: maximized, 'rd-view': !!r.chapter, 'se-mask-detail': !r.chapter }">
+  <div class="se-mask" v-if="r.open" :class="{ maxed: maximized, 'rd-view': !!r.chapter, 'se-mask-detail': !r.chapter || readerFromDetail }">
     <!-- ★ `#270` 样式作用域隔离（用户 2026-10-04）：详情态与阅读态共用这个浮层面板，
          而阅读底色/背景图/栏位色是**内联**铺在 .se-panel 上 ⇒ 改阅读样式详情页跟着变。
          现在只在**阅读态**（r.chapter 非空）挂载；详情态回落到 CSS 的 background: var(--bg-1)
@@ -4131,7 +4150,15 @@ watch(
             </div>
             <div class="det-fields">
               <div class="det-name-row">
-                <div class="det-name">{{ r.detail.title }}</div>
+                <!-- `#585` 书名也可点（Legado 约定 `clickBookName`；服务端从源 `ruleContent.callBackJs`
+                     取脚本，前端不持有源 raw）。提示文案与 📌 按钮同在，但**书名的绑定漏做了**——
+                     用户 10-23 实测报的。 gate 与 📌 按钮同一个（源有 customButton 才有意义）。 -->
+                <div
+                  class="det-name"
+                  :class="{ 'det-name-link': sourceUiCustomButton }"
+                  :title="sourceUiCustomButton ? '点击查看书友评价' : undefined"
+                  @click="sourceUiCustomButton && openSourceUi({ event: 'clickBookName', title: '书评' })"
+                >{{ r.detail.title }}</div>
                 <!-- `#583` 源的 customButton：源脚本的自定义动作（七猫：书评）；用户要求回到书名右侧 -->
                 <button
                   v-if="sourceUiCustomButton" class="btn mini det-review" :disabled="sourceUiBusy"
@@ -4139,6 +4166,7 @@ watch(
                   @click="openSourceUi({ event: 'clickCustomButton', title: '书评' })"
                 >📌 书评</button>
               </div>
+              <div v-if="sourceUiCustomButton" class="det-hint">💡 点击书名、定制按钮可查看书友评价</div>
               <div class="det-row"><b>作者：</b><span>{{ detailAuthor }}</span></div>
               <div class="det-row">
                 <b>来源：</b>
@@ -4169,7 +4197,7 @@ watch(
               </div>
             </div>
           </div>
-          <!-- 中区：简介（宽 70% 居中）。纯文本按 200 字符截断；富文本（`<useweb>`）按高度折叠。 -->
+          <!-- 中区：简介（`#586` 用户 10-23：宽 70% ⇒ 80% 居中）。纯文本按 200 字符截断；富文本（`<useweb>`）按高度折叠。 -->
           <div v-if="introRaw" class="det-intro">
             <div class="det-intro-body" :class="{ clamped: introRich && !introExpanded }">
               <RichIntro :text="introShown" indent />
@@ -4696,6 +4724,11 @@ watch(
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
 }
+/* `#590` 详情页面板「直接最大高度」：不再因内容少（目录短）就缩高；
+   窗口高度变小仍自适应（92vh 随视口）。`:not(.rd-view)` = 纯详情态 ——
+   从详情页进阅读时（readerFromDetail）遮罩虽是详情样式，面板不钉高，
+   阅读区有自己的高度逻辑（最大化另说）。 */
+.se-mask.se-mask-detail:not(.rd-view) .se-panel { height: 92vh; }
 .se-panel {
   /* `position: relative`：**侧滑目录/缓存对话框都是本浮层的子浮层**，绝对定位以这里为边界
      （用户 A：目录不再从窗口右侧滑入，而是从阅读浮层右侧滑入） */
@@ -4805,6 +4838,10 @@ watch(
 }
 .det-name-row { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
 .det-name { flex: 1 1 auto; min-width: 0; font-weight: 700; font-size: 31px; line-height: 1.3; } /* 21 × 1.5 */
+.det-name-link { cursor: pointer; }
+.det-name-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+/* `#585` 书名/定制按钮的提示文案（与 📌 按钮同一 gate） */
+.det-hint { font-size: 11.5px; color: var(--muted); margin: 1px 0 5px; }
 .det-review { flex: none; margin-top: 6px; }
 .det-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .det-row > b { flex: none; color: var(--faint); font-weight: 500; }
@@ -4820,7 +4857,7 @@ watch(
 }
 .det-ellipsis { max-width: 100%; }
 /* ── 中区：简介（默认 200 字 / 富文本按高度折叠 / 宽 70% 居中）────────────── */
-.det-intro { width: 70%; margin: 2px auto 6px; }
+.det-intro { width: 80%; margin: 2px auto 6px; }
 .det-intro-body.clamped { max-height: 168px; overflow: hidden; }
 .det-intro-toggle {
   display: block; margin: 4px 0 0 auto; background: none; border: 0;
