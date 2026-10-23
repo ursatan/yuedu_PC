@@ -59,6 +59,12 @@ export interface SourceInfo {
    */
   hasStartPage?: boolean;
   /**
+   * `#583` **源的自绘 UI 开关**（Legado `customButton` / `eventListener`）。
+   * 详情页据此决定是否渲染「源按钮」——按钮点击走 `POST /api/source-ui/eval`（event 由服务端取源脚本）。
+   */
+  customButton?: boolean;
+  eventListener?: boolean;
+  /**
    * `#307` **源图标 URL**（服务端 `publicSource` 取上游 `RssSource.sourceIcon`；
    * 书源没有图标字段 ⇒ 恒空）。前端「有就显示、加载失败或为空回落首字母头像」。
    */
@@ -278,6 +284,30 @@ export async function getSourceVariable(id: string): Promise<string> {
   const j = (await r.json()) as { value?: string };
   return typeof j.value === 'string' ? j.value : '';
 }
+/**
+ * `#583` **源脚本 UI 动作**（Legado 图片选项 `click` / `ruleContent.callBackJs`）。
+ *
+ * 浏览器不能跑源 jsLib（那是引擎侧的 JS 环境）⇒ 这段 JS 一律交服务端在**该源的真实环境**里
+ * 求值，返回它要弹出的面板地址（`java.showBrowser` 记录的 data URL）。
+ *
+ * 两种入参：
+ *  · 正文图片按钮：`{ code }`（选项 JSON 里的 `click` 原文）；
+ *  · 详情页「源按钮」：`{ event }`（服务端从源的 `ruleContent.callBackJs` 取脚本）。
+ */
+export async function evalSourceUi(
+  sourceId: string,
+  opts: { code?: string; event?: string; bookUrl?: string; bookName?: string; chapterUrl?: string },
+): Promise<{ value?: string; browserUrl?: string; toasts?: string[] }> {
+  const r = await fetch(`${BASE}/source-ui/eval`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sourceId, ...opts }),
+  });
+  const j = (await r.json()) as { error?: string; value?: string; browserUrl?: string; toasts?: string[] };
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j;
+}
+
 export async function setSourceVariable(id: string, value: string): Promise<string> {
   const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/variable`, {
     method: 'POST',

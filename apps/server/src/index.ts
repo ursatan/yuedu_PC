@@ -772,6 +772,15 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
      */
     hasStartPage: computeHasStartPage(s.kind, raw),
     /**
+     * `#583` **源自绘 UI 的两个开关**（Legado `BookSource.customButton` / `eventListener`）：
+     *  · `customButton`   ⇒ 详情页应显示一枚「源按钮」，点击发 `clickCustomButton`；
+     *  · `eventListener`  ⇒ 源会处理 `callBackJs`（七猫：点书名/按钮弹书评面板）。
+     *
+     * 前端据此决定是否渲染按钮 —— 没有这两个开关的源一个像素都不多。
+     */
+    customButton: raw['customButton'] === true,
+    eventListener: raw['eventListener'] === true,
+    /**
      * `#237` **源类型**（文本 / 音频 / 图片 / 文件 / 视频）—— 发现页与规则工坊的筛选下拉要用。
      *
      * ## 数据来源：上游 `BookSource.bookSourceType`（`BookSource.kt:41`，默认 0）
@@ -5774,6 +5783,57 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
     }
   },
 );
+
+/**
+ * `#583` **源脚本 UI 动作**（Legado 图片选项 `click` / `ruleContent.callBackJs`）。
+ *
+ * 请求体：
+ *  · `{ sourceId, code }` —— 正文里图片选项的 `click` 原文（七猫段评气泡 / 本章说 / 神评）；
+ *  · `{ sourceId, event }` —— 详情页「源按钮」：服务端从源 `ruleContent.callBackJs` 取脚本
+ *    （前端不需要、也不应该持有源 raw），`event` = `clickCustomButton` / `clickBookName`。
+ *
+ * 响应：`{ value, browserUrl?, toasts? }` —— `browserUrl` 是脚本里 `java.showBrowser`
+ * 记录的面板地址（data URL），前端用页内浏览器打开；`value` 供面板里的 `qmRun` RPC 回填。
+ *
+ * ⚠️ 这是**本机内部端点**（与 `/api/run` 同级），不做远程来源校验；但脚本长度设上限，
+ *    防止前端误把整章正文当 code 发上来。
+ */
+app.post<{
+  Body: {
+    sourceId?: string;
+    code?: string;
+    event?: string;
+    bookUrl?: string;
+    bookName?: string;
+    chapterUrl?: string;
+  };
+}>('/api/source-ui/eval', async (req, reply) => {
+  const b = req.body ?? {};
+  const sourceId = String(b.sourceId ?? '').trim();
+  if (!sourceId) return reply.code(400).send({ error: 'BAD_BODY' });
+  const event = String(b.event ?? '').trim() || undefined;
+  let code = String(b.code ?? '').trim();
+  if (!code && event) {
+    const raw = (hub.sources.get(sourceId)?.raw ?? {}) as Record<string, unknown>;
+    const rc = (raw['ruleContent'] ?? {}) as Record<string, unknown>;
+    code = String(rc['callBackJs'] ?? '').trim();
+  }
+  if (!code) return reply.code(400).send({ error: 'NO_UI_CODE' });
+  if (code.length > 200_000) return reply.code(400).send({ error: 'UI_CODE_TOO_LONG' });
+  try {
+    return await hub.evalUiAction(sourceId, {
+      code,
+      ...(event ? { event } : {}),
+      ...(b.bookUrl ? { bookUrl: String(b.bookUrl) } : {}),
+      ...(b.bookName ? { bookName: String(b.bookName) } : {}),
+      ...(b.chapterUrl ? { chapterUrl: String(b.chapterUrl) } : {}),
+    });
+  } catch (e) {
+    const msg = String(e instanceof Error ? e.message : e);
+    console.error(`[ui] 源 ${sourceIdentity(sourceId).name || '(无名)'} · UI 动作失败：${msg}`);
+    return reply.code(502).send({ error: msg, source: sourceIdentity(sourceId) });
+  }
+});
 
 /**
  * `#515` 渲染是否共享宿主浏览器（设置页开关；默认关）。

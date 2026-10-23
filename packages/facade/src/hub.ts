@@ -42,6 +42,8 @@ import {
   type SourceState,
   type EngineAction,
   type UnifiedLoginResult,
+  type UiActionRequest,
+  type UiActionResult,
   type WebRendererHook,
 } from '@yuedu/core';
 import {
@@ -1369,6 +1371,38 @@ export class EngineHub {
       | undefined;
     if (!engine?.decodeImage) return null;
     return engine.decodeImage(s.rule, opts, this.makeContext(sourceId));
+  }
+
+  /**
+   * `#583` **源脚本 UI 动作求值**（Legado 图片选项 `click` / `callBackJs`）。
+   *
+   * 与 `run` 的区别：这里**不抓页面、不解析规则**，只把一段源脚本放进**该源的真实环境**
+   * （jsLib / 源变量 / 登录头 / Cookie / 请求栈）里跑；返回它要弹出的面板地址。
+   *
+   * 为什么不复用 `run`：`run` 的动作白名单是 `EngineAction`，而这条通道的入参是
+   * 「一段 JS + 事件名」，与列表/详情/正文的语义无关（硬塞进 `content` 会重抓整章正文）。
+   */
+  async evalUiAction(sourceId: string, req: UiActionRequest): Promise<UiActionResult> {
+    const s = this.sources.get(sourceId);
+    if (!s) throw new EngineError('SOURCE_NOT_FOUND', 'validate', { engine: '-', sourceId, trace: [] });
+    if (!resolveSourceState(s.state).enabled) {
+      throw new EngineError('SOURCE_DISABLED', 'validate', { engine: s.kind, sourceId, rule: 'enabled', trace: [] });
+    }
+    const engine = this.registry.get(s.kind);
+    if (!engine?.evalUiAction) {
+      throw new EngineError('UNSUPPORTED_ACTION', 'validate', {
+        engine: s.kind,
+        sourceId,
+        rule: 'evalUiAction',
+        trace: [],
+      });
+    }
+    const ctx = this.makeContext(sourceId, { taskClass: 'instant', pool: 'detail' });
+    const toasts: string[] = [];
+    ctx.toastSink = toasts;
+    const out = await engine.evalUiAction(s.rule, req, ctx);
+    this.syncSourceStateFrom(ctx, sourceId);
+    return out;
   }
 
   /**

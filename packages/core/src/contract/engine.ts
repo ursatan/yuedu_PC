@@ -19,6 +19,8 @@ import type {
   UnifiedContent,
   UnifiedPlay,
   UnifiedLoginResult,
+  UiActionRequest,
+  UiActionResult,
 } from './types';
 import type { TraceSink } from '../trace';
 
@@ -347,6 +349,17 @@ export interface RuleEngine<TRule = unknown, TRaw = unknown> {
     req: { url: string; bytes: Uint8Array; isCover?: boolean },
     ctx: EngineContext,
   ): Promise<Uint8Array | null>;
+
+  /**
+   * `#583` **源脚本 UI 动作**（Legado 图片选项 `click` / `ruleContent.callBackJs` 的宿主出口）。
+   *
+   * 为什么必须在引擎里跑：`click` 片段调的是**源 jsLib 的函数**（`qmC_OpenComment` …），
+   * 里面还有 `java.ajax` 签名请求与 `source.get/put`。浏览器侧没有这套环境。
+   * 实现见 `engine-legado`：与 `detail/content` 共用同一份 `makeEnv`（同一套 jsLib / 源桩 / 请求头）。
+   *
+   * 返回的 `browserUrl` 来自 `java.showBrowser` / `startBrowser` —— 即「源要求打开的页面」。
+   */
+  evalUiAction?(rule: TRule, req: UiActionRequest, ctx: EngineContext): Promise<UiActionResult>;
 
   dispose?(): void;
 }

@@ -346,6 +346,12 @@ export function buildResourceBridge(origin: string, sid: string, base: string): 
     'function fixEl(el){',
     'try{',
     'if(!el||el.nodeType!==1) return;',
+    /**
+     * `#583` **源自绘图片按钮**由 `buildImageOptionBridge` 接管：它的 `src` 是内联 SVG data URL，
+     * 走 `/api/proxy` 的「图片解密」通道只会拿到裂图（而且选项 JSON 已经不在 src 里）。
+     * 标记判据与那个桥同一份（`data-yuedu-optimg`）。
+     */
+    "if(el.getAttribute&&el.getAttribute('data-yuedu-optimg')) return;",
     'var tag=(el.tagName||"").toLowerCase();',
     'var attrs=attrsOf(tag);',
     // `#442`：**原始** src（下面的循环会把它改写成代理地址）—— 判断「src 是不是占位」要用原值
@@ -444,6 +450,105 @@ export function buildResourceBridge(origin: string, sid: string, base: string): 
     '})();',
   ].join('');
   return F;
+}
+
+/* `#583` ── 源自绘 UI：图片选项 `click` + 面板里的 `qmRun` RPC ───────────────────
+ *
+ * 七猫把段评/本章说/神评/书评做成**正文里的图片按钮**：图片 `src` 尾巴挂一段
+ * `,{"style":"text","type":"qmpl","click":"qmC_OpenComment(…)"}`。Legado 的 WebView
+ * 会解析这段选项、按 `style` 决定行内小图/整宽条、点了执行 `click`。浏览器没有这套机制
+ * ⇒ 壳层补上第一半（解析 + 点击上报），引擎补第二半（点击回的脚本求值，见
+ * `POST /api/source-ui/eval`）。
+ *
+ * ⚠️ 生成的脚本文本里不能出现反引号与字面的 script 闭合标签（srcdoc 拼接纪律）。
+ */
+export function buildImageOptionBridge(): string {
+  return [
+    '(function(){',
+    /**
+     * 兼容分支：直接吃「src 里带 `,{…}`」的旧形态（引擎侧正常会给 `data-yuedu-ui`，见下）。
+     * 按**最后一个** `,{` 切分（data URL 自己也有逗号）。
+     */
+    'function opt(s){var i=s.lastIndexOf(\',{\');if(i<0)return null;try{var o=JSON.parse(s.slice(i+1));if(!o||typeof o!==\'object\')return null;return {src:s.slice(0,i),opt:o};}catch(e){return null;}}',
+    /**
+     * ⚠️ 引擎侧（`#583`）把按钮重写成 **合法标签**：`src`（纯 data URL）+ `data-yuedu-ui`
+     * （HTML 转义后的选项 JSON）。源给的裸引号形态在 HTML 解析时属性会被截断，不能依赖。
+     * 兼容分支 `opt()` 留给「没有引擎重写、直接喂进壳的 HTML」。
+     */
+    'function fix(img){',
+    'try{',
+    'if(!img||img.nodeType!==1)return;',
+    // 处理过就跳过：既防重复绑 click，也让资源改写桥（RES）不再代理 data URL（见那里的 marker 判据）
+    "if(img.getAttribute&&img.getAttribute('data-yuedu-optimg'))return;",
+    "var s=(img.getAttribute&&img.getAttribute('src'))||'';",
+    "var raw=(img.getAttribute&&img.getAttribute('data-yuedu-ui'))||'';",
+    'var o=null,real=s;',
+    'if(raw){try{o=JSON.parse(raw);}catch(e0){o=null;}}',
+    'if(!o){var p=opt(s);if(!p)return;o=p.opt;real=p.src;}',
+    'if(!o||typeof o!==\'object\')return;',
+    "img.setAttribute('data-yuedu-optimg','1');",
+    "if(real!==s)img.setAttribute('src',real);",
+    "var st=String(o.style||'').toLowerCase();",
+    "img.className=(img.className?img.className+' ':'')+(st==='full'?'yuedu-opt-full':'yuedu-opt-text');",
+    'if(o.click){',
+    "img.style.cursor='pointer';",
+    "img.addEventListener('click',function(ev){",
+    'try{ev.preventDefault();ev.stopPropagation();}catch(e){}',
+    // 宿主收到后交服务端在源环境里求值（见 utils/html-shell 头注 / api.evalSourceUi）
+    "try{parent.postMessage({yueduSourceUi:{click:String(o.click),type:String(o.type||'')}},'*');}catch(e){}",
+    '});',
+    '}',
+    '}catch(e){}',
+    '}',
+    'function scan(){try{var l=document.querySelectorAll(\'img[src]\');for(var i=0;i<l.length;i++)fix(l[i]);}catch(e){}}',
+    /**
+     * 必须在**资源改写桥之前**跑完（见 `buildHtmlDoc` 的注入顺序）：改写桥会把 `data:image/…`
+     * 送去 `/api/proxy`（那是给「图片解密」开的通道），带着选项 JSON 的 data URL 会解析失败。
+     */
+    'document.addEventListener(\'DOMContentLoaded\',function(){',
+    'scan();',
+    'try{var mo=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){var m=ms[i];',
+    "if(m.type==='attributes'){fix(m.target);}else{for(var j=0;j<m.addedNodes.length;j++){var n=m.addedNodes[j];if(n&&n.nodeType===1){fix(n);var l=n.querySelectorAll?n.querySelectorAll('img[src]'):[];for(var k=0;k<l.length;k++)fix(l[k]);}}}}",
+    "});mo.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});}catch(e){}",
+    '});',
+    'scan();',
+    '})();',
+  ].join('');
+}
+
+/**
+ * `#583` **面板里的 `qmRun` RPC 桥**（Legado `java.showBrowser(url, html, js)` 第三参的等价物）。
+ *
+ * 七猫评论面板的 HTML 自带脚本，靠 `window.qmRun('<脚本片段>').then(JSON.parse)` 继续拉
+ * 「更多评论 / 回复」。上游把这个 `run` 作为 WebView 的 JS 接口注入；我们这里同样注入，
+ * 只是 RPC 走 `postMessage` → 宿主 → `/api/source-ui/eval`。
+ *
+ * 只对**真的用到了 `qmRun`** 的页面注入（判据在 `buildHtmlDoc`；普通正文一字不改）。
+ *
+ * ⚠️ 生成的脚本文本里不能出现反引号与字面的 script 闭合标签（srcdoc 拼接纪律）。
+ */
+export function buildSourceRunBridge(): string {
+  return [
+    '(function(){',
+    'var SEQ=0,PEND={};',
+    'function run(code){',
+    'return new Promise(function(resolve){',
+    'var id=++SEQ;',
+    'PEND[id]=resolve;',
+    "try{parent.postMessage({yueduSourceRun:{code:String(code==null?'':code),id:id}},'*');}catch(e){resolve('');}",
+    '});',
+    '}',
+    // 上游第三参写的是 `window.qmRun=run` —— 两个名字都给，源换个名字也能接住（七猫用 qmRun）
+    'window.qmRun=run;window.run=run;',
+    "window.addEventListener('message',function(e){",
+    'var d=e.data||{};var r=d.yueduSourceRunResult;',
+    'if(!r)return;',
+    'var f=PEND[r.id];if(!f)return;',
+    'delete PEND[r.id];',
+    "f(String(r.value==null?'':r.value));",
+    '});',
+    '})();',
+  ].join('');
 }
 
 /**
@@ -1369,6 +1474,15 @@ function buildStyle(capTallImages: boolean): string {
     (capTallImages ? IMG_CSS.capTall : IMG_CSS.noCap) +
     'video{max-width:100% !important;height:auto}' +
     IFRAME_CSS +
+    /**
+     * `#583` 源自绘图片按钮的两种版式（选项 `style`：`text` 行内小图 / 其它整宽条）。
+     * ⚠️ 必须带 `!important`：上面 `IMG_CSS` 的 `img{display:block;margin:8px auto}` 会把
+     * 行内小图撑成整行。
+     */
+    '.yuedu-opt-text{display:inline-block !important;height:1.25em !important;width:auto !important;' +
+    'max-width:none !important;max-height:none !important;vertical-align:-0.22em;margin:0 4px !important}' +
+    '.yuedu-opt-full{display:block !important;width:100% !important;height:auto !important;' +
+    'max-height:none !important;margin:10px auto !important;cursor:pointer}' +
     'body{word-wrap:break-word;margin:0;padding:8px;font-size:16px;line-height:1.7;color:#222;background:#fff}' +
     LAYER_FIX_CSS
   );
@@ -1454,12 +1568,20 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   // `#376` LIVE 媒体观察桥：**无条件注入**（只依赖 parent.postMessage；观察不到媒体
   // 就不发报文）。判据 source 来自 core media-shape 唯一实现（见 buildLiveMediaBridge 注释）。
   const LIVE = '<script>' + buildLiveMediaBridge(MEDIA_EXT_RE.source, MEDIA_HINT_RE.source) + '<\/script>';
+  /**
+   * `#583` 源自绘 UI：
+   *  · `OPTIMG` **无条件注入**（内部只对带选项 JSON 的图片动手，普通图集/正文零影响）；
+   *    必须排在 `RES` **之前** —— 它给按钮打标记，资源改写桥按标记跳过（见 `fixEl`）。
+   *  · `SRUN` 只在页面真的调用 `qmRun`（评论面板的「加载更多 / 回复」）时注入。
+   */
+  const OPTIMG = '<script>' + buildImageOptionBridge() + '<\/script>';
+  const SRUN = /\bqmRun\b/.test(raw) ? '<script>' + buildSourceRunBridge() + '<\/script>' : '';
   // hls.js：正文脚本调用 Hls API 但没自带库 ⇒ 注入静态资产（绝对地址，理由见文件头）
   const hlsUrl = opts.hlsAssetUrl ?? '';
   const HLS = origin && hlsUrl && bodyUsesHls(raw) && !bodyHasHlsLib(raw) ? '<script src="' + origin + hlsUrl + '"><\/script>' : '';
   const headInject =
     WRITE_GUARD + META + tag + '<style>' + buildStyle(opts.capTallImages !== false) + '</style>' +
-    STORAGE + NAV + LAYERVP + WHEEL + LIVE + HLS + RES + NET + RDR + (opts.extraHead ?? '');
+    STORAGE + NAV + LAYERVP + WHEEL + LIVE + HLS + SRUN + OPTIMG + RES + NET + RDR + (opts.extraHead ?? '');
   const tailInject = opts.extraBody ?? '';
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后

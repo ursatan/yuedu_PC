@@ -35,7 +35,8 @@ import { decorateDictHtml, dictResultIsPlain, playDictAudio, playDictGif } from 
 // `#326` 正文 iframe 壳拼装唯一实现（跨域通路桥 + hls.js 注入；探针也用这一份，防复制漂移）
 import { buildHtmlDoc, serverOriginOf } from '../utils/html-shell';
 // `#408`：WebView 型正文页（`ruleContent` 合成页）的 `playu` RPC 走「解析页 → 直链」同一实现
-import { resolveMediaPage } from '../api';
+// `#583`：源自绘 UI 的点击动作（图片选项 click / callBackJs）在**引擎侧**求值
+import { resolveMediaPage, evalSourceUi } from '../api';
 import { findChapterIndexByUrl } from '../utils/chapter-link';
 // `#489` 目录「未缓存」云朵标记：一次游标扫出该书已缓存的章节键（见 utils/chapter-cache.ts）
 import { cachedChapterKeys, chapterKey } from '../utils/chapter-cache';
@@ -59,6 +60,8 @@ import { dispatchSchemeImport } from '../utils/scheme-import';
 import { sameSite, sourceSiteUrlOf, looksLikePageUrl } from '../utils/source-site';
 // `#343` 源导入对话框（书源/订阅源唤起导入 ⇒ 走预览，不静默）
 import SourceSwitchDialog from './SourceSwitchDialog.vue';
+// `#583` 源脚本要求打开的面板（`java.showBrowser` 的 data URL）用应用内浏览器承载
+import InAppBrowser from './InAppBrowser.vue';
 // `#256` 高亮样式对话框（点已有高亮 → 动作栏「样式」）
 import HighlightStyleDialog from './HighlightStyleDialog.vue';
 // `#262` 高亮规则：管理列表 + 编辑器（上游 HighlightRuleActivity / HighlightRuleEditDialog）
@@ -1389,6 +1392,67 @@ function onReaderJavaMessage(msg: { m?: unknown; args?: unknown[]; id?: unknown 
   }
 }
 
+/* ── `#583` **源脚本自绘 UI**（七猫：段评 / 本章说 / 神评 / 书评）──────────────────
+ *
+ * ## 链路（三段，缺一不可）
+ *  ① 引擎：正文文本里带「选项图片」（`img` + `,{…click…}`）时改下发 `html`（见
+ *     `engine-legado` 的 `optionImagesHtml`），并把它重写成合法标签（`src` + `data-yuedu-ui`）。
+ *  ② 壳层：`buildImageOptionBridge` 按选项 `style` 设版式、点图 `postMessage {yueduSourceUi}`。
+ *  ③ 本处：把 `click` 原文交 `POST /api/source-ui/eval` 在**源的真实 JS 环境**里求值
+ *     （jsLib + 签名请求），拿回 `java.showBrowser` 的面板地址 ⇒ `InAppBrowser` 打开。
+ *
+ * 详情页的「源按钮 / 书名」走同一条通道（`event` 由服务端取源 `ruleContent.callBackJs`）——
+ * 前端**不持有源 raw**，也不需要知道源脚本长什么样。
+ */
+const sourceUiOpen = ref<{ url: string; title: string } | null>(null);
+const sourceUiBusy = ref(false);
+/** 当前源记录（`customButton` / `eventListener` 两个开关由服务端 `publicSource` 下发） */
+const curSource = computed(() => st.sources.find((s) => s.id === String(r.sourceId ?? '')));
+const sourceUiCustomButton = computed(() => !!curSource.value?.customButton);
+const sourceUiClickableTitle = computed(() => !!curSource.value?.eventListener);
+/** 选项 `type` → 面板标题（源作者约定的类型名；未知类型给中性标题） */
+const SOURCE_UI_TITLES: Record<string, string> = {
+  qmpl: '段评',
+  'qmpl-chapter-preview': '本章说',
+  'qmpl-god': '神评',
+  'qm-review': '书评',
+};
+/** 当前章节地址（`callBackJs` 的 `chapter` 绑定用；取不到给空串，源脚本自己有兜底） */
+function chapterUrlForUi(): string {
+  const ch = r.detail?.chapters?.[r.chapterIdx ?? 0];
+  const p = ch?.payload as { chapterUrl?: unknown; url?: unknown } | undefined;
+  return String(p?.chapterUrl ?? p?.url ?? r.chapter?.htmlBaseUrl ?? '');
+}
+/** `InAppBrowser` 的「本机 ↗」出口（模板里直接用 `window` 会被当成 store 的属性） */
+function openSourceUiExternal(u: string): void {
+  if (/^https?:\/\//i.test(u)) window.open(u, '_blank', 'noopener');
+}
+async function openSourceUi(opts: { code?: string; event?: string; title?: string }): Promise<void> {
+  const sid = String(r.sourceId ?? '');
+  if (!sid || sourceUiBusy.value) return;
+  sourceUiBusy.value = true;
+  try {
+    const payload = r.it0?.payload as { bookUrl?: unknown } | undefined;
+    const res = await evalSourceUi(sid, {
+      ...(opts.code ? { code: opts.code } : {}),
+      ...(opts.event ? { event: opts.event } : {}),
+      bookUrl: String(payload?.bookUrl ?? ''),
+      bookName: String(r.detail?.title ?? ''),
+      chapterUrl: chapterUrlForUi(),
+    });
+    for (const t of res.toasts ?? []) toast(t, 'info');
+    if (res.browserUrl) {
+      sourceUiOpen.value = { url: res.browserUrl, title: opts.title || '源界面' };
+    } else if (!res.toasts?.length) {
+      toast('源没有返回可显示的界面', 'warn');
+    }
+  } catch (e) {
+    toast(`源界面打开失败：${String(e instanceof Error ? e.message : e)}`, 'warn');
+  } finally {
+    sourceUiBusy.value = false;
+  }
+}
+
 /** HTML 正文 iframe 的报文入口：滚轮转发 / 页内导航 / LIVE 媒体 / 浮层 / `java` 垫片 */
 function onHtmlFrameMessage(e: MessageEvent): void {
   const d = e.data as {
@@ -1397,6 +1461,7 @@ function onHtmlFrameMessage(e: MessageEvent): void {
     yueduLiveMedia?: unknown;
     yueduLayer?: unknown;
     yueduReaderJava?: { m?: unknown; args?: unknown[]; id?: unknown };
+    yueduSourceUi?: { click?: unknown; type?: unknown };
   } | null;
   /**
    * `#444` **必须按报文来源过滤**（缺陷类别：多个 overlay 都把监听器挂在 `window` 上）。
@@ -1410,6 +1475,11 @@ function onHtmlFrameMessage(e: MessageEvent): void {
 
   // `#408` WebView 型正文页的 java 垫片报文（与高度/导航同一监听器，少一个全局监听）
   if (d?.yueduReaderJava) onReaderJavaMessage(d.yueduReaderJava);
+  // `#583` 正文里的「源自绘按钮」（段评气泡 / 本章说 / 神评 / 书评）被点击
+  if (d?.yueduSourceUi && typeof d.yueduSourceUi.click === 'string' && d.yueduSourceUi.click) {
+    const type = String(d.yueduSourceUi.type ?? '');
+    void openSourceUi({ code: d.yueduSourceUi.click, title: SOURCE_UI_TITLES[type] ?? '源界面' });
+  }
   /**
    * `#432` **沙箱 iframe 的滚轮转发**（见 `utils/html-shell.ts` 的 `buildWheelBridge`）。
    *
@@ -3934,7 +4004,18 @@ watch(
               @error="($event.target as HTMLImageElement).style.display = 'none'"
             />
             <div style="min-width: 0">
-              <div class="rd-title">{{ r.detail.title }}</div>
+              <!-- `#583` 源的 `eventListener`：点击书名发 `clickBookName`（七猫书评的入口之一，
+                   源规则里的提示原文就是「点击书名、定制按钮可查看书友评价」）。 -->
+              <div class="rd-title" :class="{ 'rd-src-link': sourceUiClickableTitle }"
+                :title="sourceUiClickableTitle ? '源脚本：点击书名（clickBookName）' : ''"
+                @click="sourceUiClickableTitle ? openSourceUi({ event: 'clickBookName', title: '书评' }) : undefined"
+              >{{ r.detail.title }}</div>
+              <!-- `#583` 源的 `customButton`：Legado 详情页的「自定义按钮」⇒ clickCustomButton -->
+              <button
+                v-if="sourceUiCustomButton" class="btn mini rd-src-btn" :disabled="sourceUiBusy"
+                title="源脚本的自定义按钮（Legado customButton → clickCustomButton）"
+                @click="openSourceUi({ event: 'clickCustomButton', title: '源按钮' })"
+              >📌 源按钮</button>
               <div class="sub" v-if="r.detail.subtitle || r.detail.author">{{ r.detail.subtitle || r.detail.author }}</div>
               <div class="meta-grid" v-if="r.detail.meta && Object.keys(r.detail.meta).length">
                 <span v-for="(v, k) in r.detail.meta" :key="k" class="meta-item" v-show="v"><b>{{ k }}</b>{{ v }}</span>
@@ -4431,6 +4512,17 @@ watch(
         </div>
       </div>
     </div>
+    <!-- `#583` 源脚本要求打开的面板（`java.showBrowser` 的 data URL：段评/本章说/书评）。
+         与「页内导航」区分：那是把正文换掉，这里是一层**面板**，关掉就回到原文。
+         用 `InAppBrowser` 承载（它认识 data URL，并给面板里的 `qmRun` RPC 提供宿主）。 -->
+    <InAppBrowser
+      v-if="sourceUiOpen"
+      :url="sourceUiOpen.url"
+      :title="sourceUiOpen.title"
+      :source-id="r.sourceId"
+      @close="sourceUiOpen = null"
+      @open-external="openSourceUiExternal"
+    />
 </div>
 </template>
 
@@ -4534,6 +4626,10 @@ watch(
 .se-body { padding: 14px 16px; overflow: auto; flex: 1; min-height: 0; }
 .rd-head { display: flex; gap: 14px; margin-bottom: 12px; }
 .rd-title { font-weight: 700; font-size: 17px; }
+/* `#583` 源 `eventListener`：书名可点（源脚本的 clickBookName 动作，七猫书评入口） */
+.rd-title.rd-src-link { cursor: pointer; text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
+.rd-title.rd-src-link:hover { color: var(--accent, #0f766e); }
+.rd-src-btn { margin-top: 6px; }
 .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
 /* 简介的样式已移入 RichIntro（需要 pre-wrap 与 iframe 两种形态）；本类不再使用 */
 

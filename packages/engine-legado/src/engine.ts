@@ -48,6 +48,8 @@ import {
   type HttpResponse,
   type UnifiedLoginResult,
   type UnifiedPlay,
+  type UiActionRequest,
+  type UiActionResult,
   recordBlock,
   normalizeIntro,
   formatIntro,
@@ -891,6 +893,113 @@ function extractImgUrl(tag: string): string {
     if (m && m[1]) return m[1];
   }
   return '';
+}
+
+/**
+ * `#583` **源自绘图片按钮**：`<img src="data:image/svg+xml;base64,<svg>,{"style":"text","type":"qmpl","click":"…"}"`
+ *
+ * 七猫 jsLib 的 `qmC_AppendComments` 在每段末尾追加这样一张图（`style:"text"` = 行内小图，
+ * `FULL` = 整宽条），点它要跑源 jsLib 里的 `qmC_OpenComment`。这类图**不是正文插图**——
+ * 旧路径把它当普通图片换成 `[图]`，于是用户「段评/本章说/神评/书评一个都看不到」。
+ *
+ * 判据只用「src 尾巴是不是 `,{…}` 且 JSON 里有 click/type/style」：
+ * 普通插图（含 data URL 插图）不带这段选项 JSON，不会误判（`#583` 不影响其它源）。
+ *
+ * ⚠️ src 里的选项 JSON 用的是**裸双引号**（`JSON.stringify` 没转义）⇒ 属性在解析器眼里
+ * 会在 `{` 后第一个引号处断开。所以这里**不能用 DOM 解析**，按「整段 `<img …>` 到最后一个
+ * `>`」抓取、再按**最后一个 `,{`** 切分（与前端壳层 `buildImageOptionBridge` 同一判据）。
+ */
+export function parseOptionImageSrc(src: string): { src: string; opt: Record<string, unknown> } | null {
+  const at = String(src ?? '').lastIndexOf(',{');
+  if (at < 0) return null;
+  const head = src.slice(0, at);
+  if (!head.trim()) return null;
+  let opt: unknown;
+  try {
+    opt = JSON.parse(src.slice(at + 1));
+  } catch {
+    return null;
+  }
+  if (!opt || typeof opt !== 'object' || Array.isArray(opt)) return null;
+  const o = opt as Record<string, unknown>;
+  if (!o['click'] && !o['type'] && !o['style']) return null;
+  return { src: head, opt: o };
+}
+
+/**
+ * 逐个扫 `<img …>`：回调返回替换文本，返回 null 表示「保持原样」。
+ *
+ * 不用正则的理由（`#583` 实测）：选项 JSON 是**裸引号**，任何 `"([\s\S]*?)"` 都会在第一个内部
+ * 引号处提前收尾；而贪婪版又会跨多个 `<img>` 一路吃到最后一个标签。按**字符串索引**扫最稳。
+ */
+function mapImgTags(raw: string, fn: (tag: string, src: string) => string | null): { out: string; hits: number } {
+  let out = '';
+  let i = 0;
+  let hits = 0;
+  const lower = raw.toLowerCase();
+  for (;;) {
+    const start = lower.indexOf('<img', i);
+    if (start < 0) {
+      out += raw.slice(i);
+      break;
+    }
+    const end = raw.indexOf('>', start);
+    if (end < 0) {
+      out += raw.slice(i);
+      break;
+    }
+    const tag = raw.slice(start, end + 1);
+    const m = /\bsrc\s*=\s*"/i.exec(tag);
+    let src = '';
+    if (m) {
+      const q1 = (m.index ?? 0) + m[0].length;
+      const q2 = tag.lastIndexOf('"');
+      if (q2 > q1) src = tag.slice(q1, q2);
+    }
+    const rep = fn(tag, src);
+    if (rep != null) hits++;
+    out += raw.slice(i, start) + (rep ?? tag);
+    i = end + 1;
+  }
+  return { out, hits };
+}
+
+/**
+ * `#583` 正文「源自绘图片按钮」→ HTML 正文（`UnifiedContent.html`）。
+ *
+ * 为什么走 `html` 而不是继续留在 `paragraphs`：这些按钮是**图片**，纯文本渲染器只能给 `[图]`；
+ * 而点击需要前端壳层解析选项 JSON（见 `apps/web/src/utils/html-shell.ts`）。返回 HTML 后
+ * 前端走 `<iframe srcdoc>`，按钮原样渲染并可点。
+ *
+ * ⚠️ **必须重写成合法标签**：源给的原串是
+ * `<img src="data:…,{&quot;style&quot;:…}">` 的**裸引号**形态（`JSON.stringify` 没转义），
+ * 浏览器解析时会在 `{` 后第一个引号处把属性截断 ⇒ 选项全丢、点击不可能命中。
+ * 这里拆成两个属性：`src`（纯地址）+ `data-yuedu-ui`（HTML 转义后的选项 JSON），
+ * 壳层桥按 `data-yuedu-ui` 读（同一判据的浏览器侧实现）。
+ *
+ * 文本部分**逐字保留**（含换行），只转义 `& < >`。
+ * 没有这类按钮 ⇒ 返回空串（调用方保持旧的 `paragraphs` 行为，零回归面）。
+ */
+export function optionImagesHtml(raw: string): string {
+  if (!/<img\b/i.test(raw)) return '';
+  const tags: string[] = [];
+  let uiHits = 0;
+  const attr = (s: string): string => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  const { out: marked } = mapImgTags(raw, (_tag, src) => {
+    const p = parseOptionImageSrc(src);
+    // 普通插图原样留下（否则会被一起转义成字面文本）；只有选项按钮需要重写成合法标签
+    if (!p) {
+      tags.push(_tag);
+      return `\u0000${tags.length - 1}\u0000`;
+    }
+    uiHits++;
+    tags.push('<img src="' + attr(p.src) + '" data-yuedu-ui="' + attr(JSON.stringify(p.opt)) + '">');
+    return `\u0000${tags.length - 1}\u0000`;
+  });
+  if (!uiHits) return '';
+  const esc = marked.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const body = esc.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => tags[Number(i)] ?? '');
+  return '<div style="white-space:pre-wrap;word-wrap:break-word;line-height:1.8">' + body + '</div>';
 }
 
 function extractFromRaw(raw: string, base: string, kind: ContentKind, literal?: string): { paragraphs: string[]; media?: UnifiedContent['media'] } {
@@ -3917,6 +4026,23 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       // 图片二次解密（Legado ContentRule.imageDecode）：浏览器无法跑源 JS → 前端需走服务端代理
       const needsDecode = !!(typeof c.imageDecode === 'string' && c.imageDecode.trim() && c.imageDecode.trim() !== 'null');
 
+      /**
+       * `#583` **源自绘 UI 按钮**（七猫段评气泡 / 本章说 / 神评 / 书评）：正文文本里带
+       * `<img …,{…click…}>` ⇒ 额外下发 `html`，前端走 `<iframe srcdoc>` 原样渲染并可点。
+       *
+       * 边界：只对**文本源**、且**没有追页**（`nextContentUrl` 会把后续页的文本追加到
+       * `paragraphs`，而 html 只覆盖第一页的 raw —— 宁可不给 html，也不给残缺正文）。
+       * 没有这类按钮时 `optionImagesHtml` 返回空串 ⇒ `paragraphs` 行为一字不变。
+       */
+      const uiHtml =
+        kind === 'text' && !nextContentRule ? optionImagesHtml(raw) : '';
+      /**
+       * `htmlBaseUrl` 只在**真的是网页地址**时给：七猫的章节 URL 是
+       * `data:;base64,<cid/cmd5>,{"type":"qm"}`（源编码通道），拿它当 `<base href>`
+       * 毫无意义（还会让站点定制的「当前页地址」变成 data URL）。正文里也没有相对资源。
+       */
+      const uiBase = scriptUrl ?? resp.url;
+
       const result: UnifiedContent = {
         paragraphs,
         nextPayload: undefined,
@@ -3925,6 +4051,9 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         ...(subContent ? { subContent } : {}),
         ...(imageStyle ? { imageStyle } : {}),
         ...(needsDecode ? { imageDecode: true } : {}),
+        ...(uiHtml
+          ? { html: uiHtml, ...(/^https?:\/\//i.test(uiBase) ? { htmlBaseUrl: uiBase } : {}) }
+          : {}),
       };
       /**
        * 落盘源状态（**含 `@put:{k:v}` / `java.put(k,v)` / `source.setVariable` 的写入**）。
@@ -3975,6 +4104,91 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           retryable: true,
         });
       }
+      throw new EngineError('RULE_PARSE', 'parse', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        input: String(e instanceof Error ? e.message : e),
+        trace: ctx.trace.tail(20),
+        cause: causeOf(e),
+        retryable: false,
+      });
+    }
+  }
+
+  /**
+   * `#583` **源脚本 UI 动作求值**（Legado 图片选项 `click` / `ruleContent.callBackJs`）。
+   *
+   * ## 为什么需要（缺陷类别）
+   * 七猫把段评/本章说/书评做成**正文里的图片按钮**：图片的 `src` 尾巴挂一段
+   * `{"style":"text","type":"qmpl","click":"qmC_OpenComment(…)"}`。点击要执行的是
+   * **源 jsLib 的函数**（内部再 `java.ajax` 拉评论、`java.showBrowser` 弹面板）——
+   * 浏览器侧没有这套环境，只能在引擎里跑。
+   *
+   * ## 实现纪律
+   * · **同一份环境**：与 `detail/content` 共用 `makeEnv` + `makeSourceStub`
+   *   （jsLib / 源变量 / 登录头 / 请求头 / worker 分流全部一致，不另写半套）。
+   * · **bindings 对齐上游**（Legado `WebView` 里执行源 JS 的绑定）：`java` / `source` /
+   *   `book` / `chapter` / `baseUrl` / `result` / `event`（`callBackJs` 按它分支）。
+   * · `java.showBrowser` 的出口是 `onBrowserOpen`（`__browserUrl`）—— 与登录流程同一记录点，
+   *   `browserUrl` 原样回传前端（data URL 或 http）。
+   * · 脚本里的 `source.put / java.put` **要落盘**（`qm_c_device` / token 缓存靠它），故 persist。
+   */
+  async evalUiAction(
+    rule: CompiledBookSource,
+    req: UiActionRequest,
+    ctx: EngineContext,
+  ): Promise<UiActionResult> {
+    const code = String(req.code ?? '').trim();
+    if (!code) throw new EngineError('RULE_PARSE', 'validate', {
+      engine: this.kind,
+      sourceId: ctx.sourceId,
+      input: 'code',
+      trace: [],
+      retryable: false,
+    });
+    const timer = ctx.trace.begin('parse', 'uiAction', req.event ?? 'click');
+    try {
+      await primeSourceState(ctx);
+      ctx.variables.delete('__browserUrl');
+      const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+      const srcStub = makeSourceStub(ctx, rule as unknown as Record<string, unknown>);
+      /**
+       * ⚠️ **不要在这里绑 `java`**：`env.javaExtra` 只是几个 hook（putVariable / refreshExplore…），
+       * 拿它覆盖求值器的完整 `java` 桩会让 `java.showBrowser` / `java.ajax` 全消失
+       * （七猫点击动作的第一跳就是 `typeof java.showBrowser === 'function'`，直接 false）。
+       * 求值器默认给的 `java` 桩已经合并了 `javaExtra`（core `makeJavaStub` 的 Proxy）。
+       */
+      const bindings: Record<string, unknown> = {
+        source: srcStub,
+        baseUrl: rule.bookSourceUrl,
+        result: '',
+        event: String(req.event ?? ''),
+        title: String(req.bookName ?? ''),
+        book: { bookUrl: String(req.bookUrl ?? ''), name: String(req.bookName ?? '') },
+        chapter: { url: String(req.chapterUrl ?? ''), title: '' },
+      };
+      // worker 侧重建 source 需要**可克隆字段快照**（同 runList 的控件脚本路径）
+      const srcFields = cloneableFieldsOf(srcStub);
+      if (srcFields) bindings[SOURCE_FIELDS_KEY] = srcFields;
+      const value = await env.jsEval(code, bindings);
+      // 源脚本常把设备指纹/令牌缓存在 source.put 里 ⇒ 必须落盘，否则下次点击重新注册
+      try {
+        await persistSourceState(ctx);
+      } catch {
+        /* 落盘失败不影响本次动作 */
+      }
+      const out: UiActionResult = {
+        value: value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value),
+        ...(String(ctx.variables.get('__browserUrl') ?? '')
+          ? { browserUrl: String(ctx.variables.get('__browserUrl')) }
+          : {}),
+        ...(ctx.toastSink?.length ? { toasts: [...ctx.toastSink] } : {}),
+      };
+      timer.end(out);
+      return out;
+    } catch (e) {
+      timer.end(undefined, e);
+      if (e instanceof EngineError) throw e;
       throw new EngineError('RULE_PARSE', 'parse', {
         engine: this.kind,
         sourceId: ctx.sourceId,

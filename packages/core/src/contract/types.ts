@@ -504,6 +504,46 @@ export interface LoginField {
   style?: { flexGrow?: number; flexBasisPercent?: number };
 }
 
+/**
+ * `#583` **源脚本 UI 动作求值**（Legado `java.showBrowser` / 正文图片选项 `click` / `callBackJs`）。
+ *
+ * ## 为什么要专门一个契约
+ * 有一类源把界面**自己画进正文**：七猫在每段末尾追加
+ * `<img src="data:image/svg+xml;base64,…,{\"type\":\"qmpl\",\"click\":\"qmC_OpenComment(…)\"}">`
+ * —— 图片只是「按钮皮」，点它要跑**源 jsLib 里的函数**（该函数再 `java.ajax` 拉评论、
+ * 最后 `java.showBrowser(base, html)` 弹面板）。
+ *
+ * 浏览器侧不能执行源 jsLib（那是引擎侧的 JS 环境），所以链路必须是：
+ *   前端收到点击 → 把 `click` 片段交服务端 → 引擎在**源真实环境**里求值 →
+ *   把 `java.showBrowser` 记录的地址回传前端 → 前端用页内浏览器打开。
+ * 这正是 Legado「图片选项 click」的等价物；本契约描述中间那一步。
+ */
+export interface UiActionRequest {
+  /** 要执行的源脚本片段（`click` 的 JS 原文；或 `callBackJs` 全文） */
+  code: string;
+  /**
+   * Legado `eventListener` 的事件名（`clickBookName` / `clickCustomButton`）。
+   * 只有 `callBackJs` 需要它（源脚本靠 `event == …` 分支）。
+   */
+  event?: string;
+  /** 书籍身份（`book.bookUrl`；callBackJs 会用它在 URI 里找 `id`） */
+  bookUrl?: string;
+  /** 书名（`book.name`；书评面板标题用） */
+  bookName?: string;
+  /** 章节地址（`chapter.url`） */
+  chapterUrl?: string;
+}
+
+/** `#583` 源脚本 UI 动作的求值结果 */
+export interface UiActionResult {
+  /** 脚本要求打开的地址（`java.showBrowser` / `startBrowser`；data URL 或 http） */
+  browserUrl?: string;
+  /** 脚本最后一个表达式的值（`qmRun` 的 RPC 回填用） */
+  value?: string;
+  /** 脚本执行期间的 toast（源常用 toast 作为唯一反馈） */
+  toasts?: string[];
+}
+
 export interface UnifiedPlay {
   /** 解析后的直链 */
   url: string;

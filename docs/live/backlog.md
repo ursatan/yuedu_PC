@@ -2,12 +2,7 @@
 
 > ★ **未完成事项的唯一编号源**（报编号即可：`做 #209`）；其它 live 文档只放指针。
 >
-> **下一个可用号 = `#571`**（`#308`~`#570` 已登记；`#492`~`#494` 随 10-17 21:54 回滚作废，号已消耗不复用）· **下一个可用决断号 = `D15`**。
-| ~~#561~~ | ~~自取数列表规则被「先给物料」挡死（bookList 点匹配没响应，后续字段与详情/目录/正文物料连锁断链）~~ | ✅ 10-22（⇒ done-index §BT） |
-| ~~#562~~ | ~~试跑撞挑战/校验页：自动拉浏览器过盾，过不去如实报~~ | ✅ 10-22（⇒ done-index §BT） |
-| ~~#563~~ | ~~🄼黄金屋 - 发现页 0 卡片（App 正常）：jsoup 仿真缺 `abs:` 属性协议与 `Jsoup.parse` 基址~~ | ✅ 10-22（⇒ done-index §BT） |
-| ~~#564~~ | ~~挑战页改走「有头」浏览器过盾（138阅读网发现页）：抽 `antibotPassPage()` 唯一实现，探针与物料链共用~~ | ✅ 10-22（⇒ done-index §BT） |
-| ~~#565~~ | ~~工坊试跑收尾：搜索试跑/取页接过盾（与发现试跑同一链）· 过盾后 cookie 回收 ⇒ 后续直连 · 空 bookList 回落 search · 详情字段 init 链（黄金屋 `@js:JSON.parse(result).x`）~~ | ✅ 10-22（⇒ done-index §BT） |
+> **下一个可用号 = `#584`**（`#308`~`#583` 已登记；`#492`~`#494` 随 10-17 21:54 回滚作废，号已消耗不复用）· **下一个可用决断号 = `D15`**。
 >
 > ★ 口径容忍 5000；原文见 [done-index](../archive/backlog-done-index.md)。
 
@@ -84,11 +79,6 @@
 |-|-|-|
 | **`#477`** | TTY 之外仍周期卡 5~70s | 🔄 取证已到（`#497`）：stall 272 次/4 天 · category 占 74% ⇒ 主因 = L1 同步阻塞家族；修复已随 P0 落地，待连续 3 天观察 |
 | **`#498`~`#521`** | P0/P1 + 缺陷修复共 24 项 | ✅ **全部完成（10-18~19）**：stall 埋点 · L1 worker 化 · 发现页缓存 · 反检测 · 拓扑 context 化 · 凭证持久化 · 七猫正文 · 搜索页 5 缺陷 · 详情分阶段 · 回看 403 · 源医生；逐项见 `logs/` |
-| ~~`#552`~~ | ~~源医生 v2-F：离线巡检 + toast 播报~~ | ✅ 10-21（⇒ done-index §BL） |
-| ~~`#553`~~ | ~~`makeSourceStub` 提到 core（消除探针/引擎两份源桩）~~ | ✅ 10-21（⇒ done-index §BM） |
-| ~~`#560`~~ | ~~书源目录默认值悄悄指向测试夹具（「源 id 变数字 / 导入的源消失」，agent 裸起 node 与 .bat 两路加载不同源库）~~ | ✅ 10-22（⇒ done-index §BS：`resolveBookDir()` 判据唯一一处 · `/api/diag` 回 `paths` · 源管理页夹具告警横幅） |
-| ~~`#554`~~ | ~~**`login-window.test.ts` 抖动**（真 Chromium）：三种失败形态（复开/补读 20s 端口超时 · `Preferences.exit_type='Crashed'` · `removed=false`）；真因 = 优雅退出与硬杀**都**会留下占锁子进程 ⇒ 按 profile 收割（`reapProfileProcesses`，killSession 收尾 + spawnBrowser 起前）~~ | ✅ 10-22（⇒ done-index §BU） |
-| ~~`#566`~~ | ~~`huangjinwu-explore-563` 锁读两个**不入库**文件（`.tmp-hj-page.html` · `data/imported-sources.json`）⇒ 被清理即整文件 ENOENT 假失败；改 `fixtures/` 自包含快照 + 补 `abs:href` 显式断言~~ | ✅ 10-22（⇒ done-index §BU） |
 | **`#543`** | **35 条 lint 机械补丁挂账**（`#542` 产出，用户 10-20 定「暂不应用」） | ⬜ 挂账：L001 26 + L002 9，逐条回查 35/35 可安全应用；应用须「只替换字段片段、不重排全文件」+ 备份 |
 | **`#537`** | `#526` bitmap 桥三条优化（用户 10-20 定「后续迭代」）：① 句柄空闲 30s 自动回收 ② 大图 SAB 二进制通道替 base64 ③ 批量合并 RPC | ⬜ 挂账（有实测开销再排） |
 | **`#525`** | **context 化改默认（观察 2 天）** | ⏳ 待办（10-21）：保持现状再观察 2 天；无异常 ⇒ 默认改为开（`browserContextEnabled()` 缺省 true，设置页仍可关） |
@@ -133,6 +123,7 @@
 → **10-23 续 ✅（`#571`~`#575`）**：`#571` 壳层 `document.write/open` 写保护（163 白屏真因）· `#572` RSS 文章直达阅读路由统一（搜索页 + 源内搜索浮层）· `#573` Ctrl+F 只属增强编辑器 · `#574` 站点定制弹窗三栏（只读 HTML 源码 + CSS/JS CodeField）+ 设置页批量列表 · `#575` 网页即正文会话同站链接改页内跳转（不再重开阅读会话）。
 → **10-23 续 3（`#576`/`#577`）**：`#576` 站点定制加「🖥 动态取页」（复用 `/api/doctor/fetch-page`）· `#577` 垫片补 `android.graphics.Paint` + `java.security.SecureRandom`（禁漫图解码 / 微信读书登录）。
 → **10-23 续 4 ✅（`#578`~`#582`）**：`#578` 显式空 type 也走 hex（HentaiCosplay 目录）· `#579` 发现页 `baseUrl` 绑定 + `<1,2,3>` 页码模式（聚合书库 / 苦瓜书盘）· `#580` webView 裸 JSON 包成 `<pre>`（Linpx）· `#581` 元素按 outerHTML 序列化（笔趣漫画正文）· `#582` `java.showBrowser` 三处补齐（七猫评论面板）。**留账**：七猫评论气泡渲染 + `callBackJs` 动作通道。
+→ **10-23 续 5 ✅（`#583`）「源自绘 UI 渲染通道」**：源把段评/本章说/神评/书评画进正文（`img` + `,{…click…}` 选项），三段一次补齐 —— ① **内容渲染**：文本正文里出现选项图 ⇒ 引擎额外下发 `html`（`paragraphs` 照旧，TTS/缓存不受影响），并把裸引号源串重写成合法标签（`src` + `data-yuedu-ui`，否则 HTML 解析会在第一个引号处截断）；② **壳层桥**（`html-shell.buildImageOptionBridge`）：按 `style` 分行内/整宽、点图 `postMessage {yueduSourceUi}`，并打 `data-yuedu-optimg` 让资源桥跳过 data URL；③ **点击回引擎**（`POST /api/source-ui/eval` → `hub.evalUiAction` → 引擎 `evalUiAction`）：在源真实环境（jsLib + 签名请求 + 源桩）里求值，`java.showBrowser` 的面板地址回前端用 `InAppBrowser` 打开；详情页按源 `customButton` / `eventListener` 出「源按钮 / 可点书名」（`callBackJs` 由服务端取，前端不持有源 raw）。面板里的 `qmRun`（加载更多/回复）走 `buildSourceRunBridge` + `InAppBrowser` 的 RPC 回填。真机验收：七猫 search→detail→content，本章说面板 11138 字 data URL、书评 11102 字；jsdom 真跑点击桥（标记/版式/上报全通）。**留账**：选项图章节走 iframe ⇒ 该章不支持划线高亮/分页（TTS 用 `paragraphs` 仍可用）。
 
 ---
 

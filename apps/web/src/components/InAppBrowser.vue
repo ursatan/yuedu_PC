@@ -39,6 +39,8 @@ import {
 import { fetchSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 import { hostOfUrl, siteCustomizeHeadHtml, siteCustomizePayload, type SiteCustomize } from '@yuedu/core/site-customize';
 import SiteCustomizeDialog from './SiteCustomizeDialog.vue';
+/** `#583` 面板里的 `qmRun` RPC：脚本求值仍在**引擎侧**（源 jsLib 只有服务端有） */
+import { evalSourceUi } from '../api';
 
 const props = defineProps<{
   /** 初始地址（父组件用 `v-if` 控制挂载 ⇒ 挂载即打开） */
@@ -262,7 +264,42 @@ function onMessage(e: MessageEvent): void {
    * 多个宿主同时处理（用户实测：阅读页渲染 json 的同时，这里又开了一份，页面白字白底）。
    */
   if (e.source !== webFrame.value?.contentWindow) return;
-  const n = (e.data as { yueduNav?: { url?: string; kind?: string } } | null)?.yueduNav;
+  const d = e.data as {
+    yueduNav?: { url?: string; kind?: string };
+    yueduSourceRun?: { code?: unknown; id?: unknown };
+  } | null;
+  /**
+   * `#583` 源面板里的 `qmRun('<脚本片段>')`（Legado `showBrowser` 第三参 `run` 的等价物）。
+   * 七猫评论面板靠它加载「更多评论 / 回复」——脚本只能在**引擎侧**（源 jsLib）跑，这里做转发。
+   */
+  const sr = d?.yueduSourceRun;
+  if (sr && sr.code != null) {
+    /**
+     * ⚠️ **只接受「源内联面板」（data URL）的 RPC**：`InAppBrowser` 也会打开**真实站点**
+     * （登录页 / 发布页）。若对 http 源也放行，任何被打开的站点都能 `postMessage` 一段 JS
+     * ⇒ 在源引擎里执行（有 `java.*` / `source` / 网络）＝任意代码执行入口。
+     * 判据与渲染分支同一份：`inlineHtml != null` ⇔ 当前是 srcdoc 面板。
+     */
+    if (inlineHtml.value == null) return;
+    const id = Number(sr.id ?? 0) || 0;
+    const reply = (value: string): void => {
+      try {
+        webFrame.value?.contentWindow?.postMessage({ yueduSourceRunResult: { id, value } }, '*');
+      } catch {
+        /* 已卸载：面板那边 Promise 会一直挂着，但不影响其它功能 */
+      }
+    };
+    const sid = String(props.sourceId ?? '');
+    if (!sid) {
+      reply('');
+      return;
+    }
+    evalSourceUi(sid, { code: String(sr.code) })
+      .then((r) => reply(String(r.value ?? '')))
+      .catch(() => reply(''));
+    return;
+  }
+  const n = d?.yueduNav;
   const u = String(n?.url ?? '');
   if (!u) return;
   if (n?.kind === 'legado') {
