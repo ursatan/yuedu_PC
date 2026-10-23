@@ -122,3 +122,22 @@
 - web typecheck 干净 · 相关测试 27/27 · dist 重建成功。
 
 
+
+---
+
+# 2026-10-23 续 3（`#576`/`#577`：站点定制动态取页 · java/android 垫片补齐）
+
+| 编号 | 内容 |
+|-|-|
+| `#576` | 站点定制「HTML 源码」栏在「↻ 重新取页」右边新增 **🖥 动态取页**，复用规则工坊同一个端点 `POST /api/doctor/fetch-page`（懒加载 / `document.write` / SPA 空壳只有它能看到真实 DOM） |
+| `#577` | **`android.graphics.Paint`**（只做状态容器）与 **`java.security.SecureRandom`**（`nextInt/nextBytes/nextLong/nextDouble`）补齐；worker 侧同名实现同步（`nextBytes` 改为 Java 语义的就地填充） |
+
+## 真因（用户报障原文）
+
+- 🔞禁漫天堂API：`🖼 图解码失败: TypeError: Packages.android.graphics.Paint is not a constructor` ⇒ 新版 imageDecode 写 `new Paint(); canvas.drawBitmap(..., paint)`，我们 `android.graphics` 只有 BitmapFactory/Bitmap/Canvas ⇒ 整段解密抛错被兜底回原图 ⇒ 图片保持横向条。
+- 🏷微信读书二合一：`游客登录失败 / 微信扫码登录失败：Packages.java.security.SecureRandom is not a constructor` ⇒ 登录脚本 `wrDeviceState` 用 `new Packages.java.security.SecureRandom().nextInt(10)` 生成 28~38 位设备号；宿主 `security` 命名空间此前只有 MessageDigest ⇒ 属性落 `nest()` 兜底（不是构造函数）⇒ 两个登录按钮全废。
+
+## 验证
+
+- `java-shims-577.test.ts` 3/3；最小探针实测 `new Paint()` 可用、`SecureRandom.nextInt(10)` 正常。
+- core typecheck 干净（★ 踩坑：`sandbox/worker-pool.ts` 是模板串，注释里写反引号会把字符串提前截断）。
