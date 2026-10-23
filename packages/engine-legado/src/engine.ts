@@ -1203,6 +1203,38 @@ function mapKind(t: number | undefined): UnifiedItem['kind'] {
   }
 }
 
+/**
+ * `#592` **Legado `Book.type` 位标记**（`BookType.kt`）—— 与本仓的 `bookSourceType`（0~4）是
+ * **两套编号**，别混用。源脚本大量用它做正文分流（典型写法 `book.type == 64`）。
+ */
+const BOOK_TYPE = { video: 4, text: 8, audio: 32, image: 64, webFile: 128 } as const;
+/**
+ * `#592` 源类型 ⇒ `Book.type`，照抄 `BookSource.getBookType()`
+ * （`BookSourceExtensions.kt:131-139`）：
+ * `file -> text or webFile`(136) · `image -> 64` · `audio -> 32` · `video -> 4` · 其余 `text`(8)。
+ *
+ * 为什么必须有：Legado 的 `content` 请求带的是**完整 Book**，`type` 早在「加入书架/搜索」
+ * 时就按源类型写好并落库；本仓的 `content` 是独立 action，此前**从未设过 `env.bookData`**
+ * ⇒ 源脚本里的 `book.type` 恒为 `undefined` ⇒ 分流判断全部落进 else 支。
+ * 实测 📷🔞HentaiCosplay：正文规则 `if(book.type==64||book.type==1088){ 抽 <amp-img> }
+ * else { java.startBrowser(path, book.name); path }` ⇒ 恒走 else ⇒ 只返回一个（还是
+ * `indexOf("source")` 为 -1 时切出来的）垃圾 URL ⇒ 用户看到「本话图片加载为空」。
+ */
+function bookTypeOf(rule: { bookSourceType?: unknown }): number {
+  switch (Number(rule.bookSourceType ?? 0)) {
+    case 1:
+      return BOOK_TYPE.audio;
+    case 2:
+      return BOOK_TYPE.image;
+    case 3:
+      return BOOK_TYPE.text | BOOK_TYPE.webFile;
+    case 4:
+      return BOOK_TYPE.video;
+    default:
+      return BOOK_TYPE.text;
+  }
+}
+
 /** 从文本里找媒体直链（视频源的播放地址可能出现在正文文本/JS 片段里） */
 const MEDIA_URL_RE = /https?:\/\/[^\s"'<>\\]+?\.(?:m3u8|mp4|mpd|flv|mkv)(?:\?[^\s"'<>]*)?/i;
 function findMediaUrl(text: string): string {
@@ -2620,7 +2652,8 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
             ? String((payload as { title: string }).title)
             : undefined;
       // book 实体桩（源脚本 book.bookUrl 拼章节链接依赖；Legado bindings["book"] = book）
-      env.bookData = { bookUrl, name: (req as { title?: string }).title ?? payloadBookName };
+      // `#592` 带上 `type`（见 {@link bookTypeOf}）：目录脚本里读 `book.type` 的源也靠它。
+      env.bookData = { bookUrl, name: (req as { title?: string }).title ?? payloadBookName, type: bookTypeOf(rule) };
 
       // Legado WebBook.kt:281-293 runPreUpdateJs：目录更新前脚本。
       // 该 AnalyzeRule 实例**不带 content**（Legado 新建 AnalyzeRule(book, source, preUpdateJs=true)），
@@ -3862,6 +3895,19 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       // ContentRule.title 用 `title`、正文规则用 `chapter.title` 都靠它。
       // 放在请求**之前**：loginCheckJs 也吃 chapter 绑定（Legado AnalyzeUrl(..., chapter = bookChapter)）
       env.chapterData = { ...(payload as Record<string, unknown>), title: (payload.title as string) ?? '', url: chapterUrl };
+
+      /**
+       * `#592` **book 实体桩在 `content` 里也必须存在**（Legado 传的是完整 Book）。
+       * 此前本仓只有 `detail` 设过 `env.bookData` ⇒ `content` 的源脚本里 `book` 是空的，
+       * `book.type` ⇒ `undefined` ⇒ 按 `book.type` 分流的正文规则**恒走 else 支**
+       * （📷🔞HentaiCosplay 的图片因此全空，详见 {@link bookTypeOf} 的说明）。
+       * 值照 Legado：类型由源类型推出，其余字段取 payload（书架/搜索都会带）。
+       */
+      env.bookData = {
+        bookUrl: typeof payload.bookUrl === 'string' && payload.bookUrl ? payload.bookUrl : (rule.bookSourceUrl ?? ''),
+        name: String(payload.name ?? payload.title ?? ''),
+        type: bookTypeOf(rule),
+      };
 
       // 源类型分流（原本在抓取之后才算，提前到这里：「正文规则为空」分支要用）
       const srcType = Number(rule.bookSourceType ?? 0);
