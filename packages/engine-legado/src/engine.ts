@@ -2265,7 +2265,18 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     // `Illegal hexadecimal character`（我们旧实现是 Node 的「遇非法字符截断」，更隐蔽）。
     // 语料 17 源使用 URL 选项 `type`（qm/qtqd/jjwx/ywc/gycatalog…）。
     const typeOptRaw = reqOpts?.['type'];
-    const bodyAsHex = typeOptRaw != null && String(typeOptRaw).trim() !== '';
+    /**
+     * `#578` **判据是「`type` 出现过」而不是「非空串」**（对齐上游 `if (type != null)`）。
+     *
+     * 用户报障 📷🔞HentaiCosplay「目录解析失败：Illegal hexadecimal character "/" at index 0」：
+     * 源把 tocUrl 造成 `data:;base64,<url>,{"type":""}`（**显式空 type**）。
+     * 上游 `type != null` 对空串成立 ⇒ 仍走「字节→hex」⇒ 脚本 `java.hexDecodeToString(result)` 可解；
+     * 我们旧判据 `trim() !== ''` 把空串当「无 type」⇒ 按文本返回解码后的 URL
+     * （以 `/` 开头）⇒ hex 解码必然在首字符抛错。
+     * 全库 3 个 `"type":""` 源都是 Legado 源（hentai-cosplay / porn-images 同族 / 起点 explore），
+     * 上游行为就是 hex，本改动是**向 App 对齐**，不影响非空 type 与无 type 两条路。
+     */
+    const bodyAsHex = typeOptRaw != null;
     /**
      * `YUEDU_DEBUG_DETAIL=1`：**所有规则驱动请求**的留痕（method / url / header 键 / body 头部）。
      *

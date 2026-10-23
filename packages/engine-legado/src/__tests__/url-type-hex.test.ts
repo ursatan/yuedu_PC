@@ -86,6 +86,30 @@ test('type 选项：响应体按「字节 hex」给出，规则 hexDecodeToStrin
   assert.equal(out.paragraphs[0], CID_PAYLOAD, `hex 还原失败：${JSON.stringify(out.paragraphs.slice(0, 2))}`);
 });
 
+test('`type:""`（显式空串）也按 hex 处理 —— 与上游 `type != null` 对齐', async () => {
+  /**
+   * `#578` HentaiCosplay 目录：tocUrl = `data:;base64,<url>,{"type":""}`，
+   * 脚本 `java.hexDecodeToString(result).slice(6)`。旧判据把空串当「无 type」⇒ result 是
+   * 解码后的 URL（以 `/` 开头）⇒ hex 解码首字符即抛 `Illegal hexadecimal character "/"`。
+   */
+  const rule = makeSrc({ ruleContent: { content: '@js: java.hexDecodeToString(result)' } });
+  const raw = Buffer.from(CID_PAYLOAD, 'utf-8');
+  const { ctx, reqs } = makeCtx(() => ({
+    status: 200,
+    headers: {},
+    body: raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer,
+    url: `${BASE}/c`,
+  }));
+  const url = `data:;base64,${b64(CID_PAYLOAD)},{"type":""}`;
+  const out = await new LegadoEngine().content(
+    rule,
+    { action: 'content', id: JSON.stringify({ chapterUrl: url, title: '第1章' }) },
+    ctx,
+  );
+  assert.equal(reqs[0]?.responseType, 'arraybuffer', '显式空 type 也必须取二进制（上游 type != null）');
+  assert.equal(out.paragraphs[0], CID_PAYLOAD);
+});
+
 test('无 type 选项：按文本处理，绝不 hex（否则普通源正文会变成十六进制串）', async () => {
   const rule = makeSrc({ ruleContent: { content: '@js: result' } });
   const { ctx, reqs } = makeCtx(() => ({ status: 200, headers: {}, body: '第一章 正文', url: `${BASE}/c` }));
