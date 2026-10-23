@@ -739,14 +739,43 @@ const __PACKAGES_NS = (function () {
           throw new Error('Canvas: 构造参数必须是 Bitmap（本实现只支持位图画布）');
         }
         this.__canvasId = target.__bitmapId;
-        this.drawBitmap = function (src, left, top) {
+        this.drawBitmap = function (src, a, b) {
           if (!src || src.__bitmapId == null) throw new Error('Canvas.drawBitmap: 第 1 个参数必须是 Bitmap');
+          // #587 六参形态：(bmp, srcRect, dstRect, paint) —— Rect 按鸭子类型认
+          //（四个 int 字段齐了就当 Rect；跨 realm 也不能靠 instanceof）
+          var r1 = a && typeof a.left === 'number' && typeof a.top === 'number' && typeof a.right === 'number' && typeof a.bottom === 'number' ? a : null;
+          var r2 = b && typeof b.left === 'number' && typeof b.top === 'number' && typeof b.right === 'number' && typeof b.bottom === 'number' ? b : null;
+          if (r1 && r2) {
+            rpcNoWait('bitmap', { op: 'drawRegion', dst: target.__bitmapId, src: src.__bitmapId,
+              sl: r1.left, st: r1.top, sr: r1.right, sb: r1.bottom,
+              dl: r2.left, dt: r2.top, dr: r2.right, db: r2.bottom });
+            return;
+          }
           // #537 ③：免回复 op 并入**有序**非阻塞通道 —— postMessage 同端口保序 ⇒
           // 宿主按序处理，后续同步 op（compress）天然看得到这次绘制；省一次往返等待。
-          rpcNoWait('bitmap', { op: 'draw', dst: target.__bitmapId, src: src.__bitmapId, left: Number(left) || 0, top: Number(top) || 0 });
+          rpcNoWait('bitmap', { op: 'draw', dst: target.__bitmapId, src: src.__bitmapId, left: Number(a) || 0, top: Number(b) || 0 });
         };
         this.drawColor = function (color) { rpcNoWait('bitmap', { op: 'fill', id: target.__bitmapId, color: Number(color) >>> 0 }); };
       }
+      /**
+       * #587 Rect：新版禁漫天堂系 imageDecode 的 drawBitmap(bmp, src, dst, paint) 指定区域用
+       *（canvas.drawBitmap(bmp, new Rect(0,ys,w,ys+m2), new Rect(0,yd,w,yd+m2), pt)）。
+       * 缺它 ⇒ new undefined 抛「Rect is not a constructor」⇒ 解密被 try 吞掉 ⇒ 回原图。
+       * Android 的 Rect 是**公共 int 字段**；worker 侧只做数据持有，区域搬运回宿主
+       * android-graphics.ts 的唯一实现执行（op: 'drawRegion'）。
+       * ⚠️ 本注释位于模板串内：禁止反引号。
+       */
+      function Rect(left, top, right, bottom) {
+        this.left = Math.floor(Number(left) || 0);
+        this.top = Math.floor(Number(top) || 0);
+        this.right = Math.floor(Number(right) || 0);
+        this.bottom = Math.floor(Number(bottom) || 0);
+      }
+      Rect.prototype.width = function () { return this.right - this.left; };
+      Rect.prototype.height = function () { return this.bottom - this.top; };
+      Rect.prototype.isEmpty = function () { return this.left >= this.right || this.top >= this.bottom; };
+      Rect.prototype.contains = function (x, y) { return x >= this.left && x < this.right && y >= this.top && y < this.bottom; };
+      Rect.prototype.toString = function () { return 'Rect(' + this.left + ', ' + this.top + ' - ' + this.right + ', ' + this.bottom + ')'; };
       /**
        * #577 Paint：只做状态容器（与宿主 android-graphics.ts 的 makePaintCtor 同一语义）。
        * 新版禁漫系 imageDecode 会 new Paint() → 缺它整段解密抛错 → 图片保持横条。
@@ -774,7 +803,7 @@ const __PACKAGES_NS = (function () {
           this.color = 0xff000000; this.alpha = 255; this.style = 'FILL'; this.strokeWidth = 0;
         };
       }
-      return { BitmapFactory: BitmapFactory, Bitmap: Bitmap, Canvas: Canvas, Paint: Paint };
+      return { BitmapFactory: BitmapFactory, Bitmap: Bitmap, Canvas: Canvas, Paint: Paint, Rect: Rect };
     })(),
   };
   /**

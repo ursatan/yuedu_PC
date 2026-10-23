@@ -2597,8 +2597,30 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           retryable: false,
         });
       }
+      /**
+       * `#588` **book.name 必须能回落到 payload 里的书名**（HentaiCosplay「目录 0」的根治点）。
+       *
+       * 病征链（用户 10-23 实测「未取到目录（源没有产出章节）」、无 tocError）：
+       * 该源搜索规则把 bookUrl 造成 `data:;base64,<href>,{"type":""}` ⇒ detail 抓到的是
+       * href 的 hex（#578 已对齐上游 `type != null` 语义）⇒ `init` 的
+       * `baseUrl.slice(0,4)==="http"` 不成立 ⇒ 走 else 返回**空** ⇒ 书名/封面/tocUrl 全空；
+       * 目录脚本 `[{name: book.name, url: …}]` 的章名于是为空 ⇒ 被
+       * `if (!ct) continue` 静默滤掉 ⇒ **0 章且不报错**（正是最难分的形状）。
+       *
+       * 上游语义：Legado 的 `Book.name` 来自**搜索结果**，详情 init 只在非空时覆盖
+       * （`BookInfo.kt:68-73`）；而我们前端 `runAction(src,'detail',{id})` **从不传
+       * `req.title`**（只传 id 里的 payload）⇒ `book.name` 恒 undefined。
+       * 修法：`req.title` 优先，回落 **payload.name/title**（搜索/发现组装的 payload 一直
+       * 带着 `name`；书架流的 payload 也是从搜索沉淀的）⇒ 与上游「书名来自搜索」对齐。
+       */
+      const payloadBookName =
+        typeof (payload as { name?: unknown }).name === 'string'
+          ? String((payload as { name: string }).name)
+          : typeof (payload as { title?: unknown }).title === 'string'
+            ? String((payload as { title: string }).title)
+            : undefined;
       // book 实体桩（源脚本 book.bookUrl 拼章节链接依赖；Legado bindings["book"] = book）
-      env.bookData = { bookUrl, name: (req as { title?: string }).title };
+      env.bookData = { bookUrl, name: (req as { title?: string }).title ?? payloadBookName };
 
       // Legado WebBook.kt:281-293 runPreUpdateJs：目录更新前脚本。
       // 该 AnalyzeRule 实例**不带 content**（Legado 新建 AnalyzeRule(book, source, preUpdateJs=true)），

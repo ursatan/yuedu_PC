@@ -29,6 +29,7 @@ import { decode as jpegDecode } from 'jpeg-js';
 
 import { AnalyzeRule, createJsEvaluator, createVariableStore } from '../index';
 import { decodeWebp } from '../selector/webp';
+import { AndroidBitmap, makeAndroidGraphicsNs } from '../selector/android-graphics';
 
 /**
  * 用例 ①②⑤ 断言的是**像素级保真**（与参照实现逐字节比对）⇒ 显式要求无损 PNG 输出。
@@ -176,6 +177,14 @@ async function runScript(bytes: Uint8Array, src: string): Promise<unknown> {
   return new AnalyzeRule(env).runJs(JM_SCRIPT, { result: bytes, src });
 }
 
+/** `#587`：同 harness，但跑新版 cdngwc 脚本（Rect + 六参 drawBitmap 形态） */
+async function runCdngwcScript(bytes: Uint8Array, src: string): Promise<unknown> {
+  const variables = createVariableStore();
+  const jsEval = createJsEvaluator({ variables });
+  const env = { baseUrl: src, variables, jsEval, jsEvalSync: jsEval } as never;
+  return new AnalyzeRule(env).runJs(CDNGWC_SCRIPT, { result: bytes, src });
+}
+
 const W = 6;
 
 test('① 保真度：脚本产出与独立参照实现逐字节一致（含 remainder≠0 的错位情形）', async () => {
@@ -307,4 +316,155 @@ test('⑥ 体积策略：默认 compress(PNG) 实际输出 JPEG，体积显著�
 
   // 开关能切回无损（排障路径必须可用）
   assert.equal(pngOut[1], 0x50, 'PNG 应以 0x50（P）开头');
+});
+
+/**
+ * `#587` 新版禁漫天堂系 `imageDecode`（2026-10-23 用户实测报「图解码失败:
+ * TypeError: Packages.android.graphics.Rect is not a constructor」）。
+ *
+ * 与上面 JM_SCRIPT 的差别：区域搬运从「`Bitmap.createBitmap(img,x,y,w,h)` 裁出子图 +
+ * 四参 drawBitmap」换成 **`new Rect(l,t,r,b)` 源/目标双矩形 + 六参 drawBitmap**
+ * （`canvas.drawBitmap(bmp, new Rect(0,ys,w,ys+m2), new Rect(0,yd,w,yd+m2), pt)`）。
+ * 我们彼时 `android.graphics` 没有 Rect ⇒ `new undefined` ⇒ 整段被源脚本 try 吞掉 ⇒ 回原图。
+ * 修法：宿主与 worker 两侧都补 `Rect`（宿主 android-graphics.ts / worker 模板）+ 六参重载
+ * （宿主按 Android 语义把 srcRect 区域**缩放**铺进 dstRect；worker 鸭子类型认形后走
+ * `op:'drawRegion'` RPC 回宿主唯一实现）。
+ *
+ * 本锁两层：⑦ 脚本级（走 L1 桥跑**与线上同形态**的脚本，对独立参照实现逐字节比对）；
+ * ⑧ 垫片级（直接调 `makeAndroidGraphicsNs`，锁 Rect 字段/宽高与六参搬运落点）。
+ */
+const CDNGWC_SCRIPT = `
+(function(){
+ try{
+  var U=String(src||'');
+  var i=U.indexOf('/media/photos/');
+  if(i<0)return result;
+  var t=U.substring(i+14);var ps=t.split('/');
+  if(ps.length<2)return result;
+  var pid=parseInt(ps[0].split('?')[0],10)||0;
+  var f=ps[1];if(f==null)return result;
+  var fn=f.split('?')[0].split('.')[0];
+  var ext='';
+  if(f.indexOf('.')>=0)ext=f.split('?')[0].split('.').pop();
+  ext=String(ext).toLowerCase();
+  if(ext==='gif')return result;
+  var n=0;
+  if(pid<220980){n=0;}
+  else if(pid<268850){n=10;}
+  else{var x=pid<421926?10:8;var h=String(java.md5Encode(String(pid)+String(fn)));var c=h.charCodeAt(h.length-1);n=(c%x)*2+2;}
+  if(n<=1)return result;
+  var bmp=Packages.android.graphics.BitmapFactory.decodeByteArray(result,0,result.length);
+  var w=bmp.getWidth(),h=bmp.getHeight();
+  var dst=Packages.android.graphics.Bitmap.createBitmap(w,h,Packages.android.graphics.Bitmap.Config.ARGB_8888);
+  var cv=new Packages.android.graphics.Canvas(dst);
+  var pt=new Packages.android.graphics.Paint();
+  var over=h%n;var move=Math.floor(h/n);
+  for(var ii=0;ii<n;ii++){
+   var m2=move;var ys=h-move*(ii+1)-over;var yd=move*ii;
+   if(ii===0){m2+=over;}else{yd+=over;}
+   if(ys<0)ys=0;if(ys+m2>h)m2=h-ys;
+   if(yd<0)yd=0;if(yd+m2>h)m2=h-yd;
+   cv.drawBitmap(bmp,new Packages.android.graphics.Rect(0,ys,w,ys+m2),new Packages.android.graphics.Rect(0,yd,w,yd+m2),pt);
+  }
+  var bos=new Packages.java.io.ByteArrayOutputStream();
+  dst.compress(Packages.android.graphics.Bitmap.CompressFormat.PNG,100,bos);
+  return bos.toByteArray();
+ }catch(e){
+  return result;
+ }
+})()
+`;
+
+/** 复算 cdngwc 脚本的 `n`（pid > 421926 走 md5 分支） */
+function cdngwcNumOf(pid: number, fn: string): number {
+  const md5 = createHash('md5').update(String(pid) + String(fn)).digest('hex');
+  return (md5.slice(-1).charCodeAt(0) % 8) * 2 + 2;
+}
+
+/** 参照实现：完全按 cdngwc 脚本的条带数学搬运 RGBA 行（含 clamp） */
+function referenceCdngwc(rgba: Uint8Array, W: number, H: number, n: number): Uint8Array {
+  const out = new Uint8Array(W * H * 4);
+  const over = H % n;
+  const move = Math.floor(H / n);
+  for (let ii = 0; ii < n; ii++) {
+    let m2 = move;
+    let ys = H - move * (ii + 1) - over;
+    let yd = move * ii;
+    if (ii === 0) m2 += over;
+    else yd += over;
+    if (ys < 0) ys = 0;
+    if (ys + m2 > H) m2 = H - ys;
+    if (yd < 0) yd = 0;
+    if (yd + m2 > H) m2 = H - yd;
+    for (let row = 0; row < m2; row++) {
+      const s = (ys + row) * W * 4;
+      const d = (yd + row) * W * 4;
+      out.set(rgba.subarray(s, s + W * 4), d);
+    }
+  }
+  return out;
+}
+
+test('⑦ #587 脚本级：Rect + 六参 drawBitmap 的切条还原与参照实现逐字节一致', async () => {
+  const pid = 500000; // > 421926 ⇒ md5 分支
+  const fn = '00001';
+  const n = cdngwcNumOf(pid, fn);
+  assert.ok(n >= 2, `n 应 ≥ 2，实际 ${n}`);
+  const H = n * 5 + 3; // 故意留余数：夹紧逻辑必须被走到
+  const input = makeImage(W, H);
+
+  const out = (await runCdngwcScript(encodePng(input, W, H), `https://cdn-msp.example.com/media/photos/${pid}/${fn}.webp`)) as Uint8Array;
+  assert.ok(out && out.length, '脚本应返回字节');
+  const got = decodePng(out);
+  const want = referenceCdngwc(input, W, H, n);
+
+  assert.equal(got.w, W, '宽度必须保持');
+  assert.equal(got.h, H, '高度必须保持');
+  assert.deepEqual(Array.from(got.data), Array.from(want), '像素必须与参照实现完全一致');
+  // 防空转：Rect 再缺失 ⇒ 脚本 catch 后原图直返 ⇒ 这条必红（#587 的病态）
+  assert.notDeepEqual(Array.from(got.data), Array.from(input), '输出不应与输入相同（说明 Rect 六参路径真的干活了）');
+});
+
+test('⑧ #587 垫片级：Rect 字段/宽高 + drawBitmap(bmp, src, dst, paint) 区域搬运落点', () => {
+  const gfx = makeAndroidGraphicsNs() as unknown as {
+    Rect: new (l?: number, t?: number, r?: number, b?: number) => {
+      left: number; top: number; right: number; bottom: number;
+      width(): number; height(): number; isEmpty(): boolean;
+    };
+    Bitmap: { createBitmap: (w: number, h: number) => AndroidBitmap };
+    Canvas: new (t: unknown) => { drawBitmap: (...args: unknown[]) => void };
+  };
+
+  const r = new gfx.Rect(2, 3, 9, 7);
+  assert.equal(r.left, 2, 'left 字段');
+  assert.equal(r.top, 3, 'top 字段');
+  assert.equal(r.right, 9, 'right 字段');
+  assert.equal(r.bottom, 7, 'bottom 字段');
+  assert.equal(r.width(), 7, 'width()');
+  assert.equal(r.height(), 4, 'height()');
+  assert.equal(r.isEmpty(), false, '非空矩形');
+
+  // 源图 4×4：每行一个标记色（R = 行号 × 10）
+  const src = gfx.Bitmap.createBitmap(4, 4);
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 4; x++) {
+      const o = (y * 4 + x) * 4;
+      src.data[o] = y * 10;
+      src.data[o + 1] = 100;
+      src.data[o + 2] = 100;
+      src.data[o + 3] = 255;
+    }
+  }
+  // 目标：新建空白 4×4（透明）
+  const dst = gfx.Bitmap.createBitmap(4, 4);
+  const cv = new gfx.Canvas(dst);
+  // 把源第 1~2 行（Rect(0,1,4,3)）搬到目标第 2 行起（Rect(0,2,4,4)）
+  cv.drawBitmap(src, new gfx.Rect(0, 1, 4, 3), new gfx.Rect(0, 2, 4, 4), null);
+  for (let x = 0; x < 4; x++) {
+    assert.equal(dst.data[(2 * 4 + x) * 4], 10, `目标第 3 行第 ${x} 列应来自源第 2 行`);
+    assert.equal(dst.data[(3 * 4 + x) * 4], 20, `目标第 4 行第 ${x} 列应来自源第 3 行`);
+  }
+  // 未写区域不被碰（Android 语义：只画 srcRect∩dstRect）
+  assert.equal(dst.data[3], 0, '目标第 1 行必须保持透明（没写过）');
+  assert.equal(dst.data[7], 0, '目标第 2 行必须保持透明（没写过）');
 });

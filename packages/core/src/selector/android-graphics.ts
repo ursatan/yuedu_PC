@@ -251,6 +251,105 @@ function makeBitmapFactory(): Record<string, unknown> {
   };
 }
 
+/**
+ * `Rect`（`#587`）：新版禁漫天堂系 `imageDecode` 的切条乱序还原写
+ *   `canvas.drawBitmap(bmp, new Rect(0, ys, w, ys + m2), new Rect(0, yd, w, yd + m2), paint)`
+ * 我们此前 `android.graphics` 没有 `Rect` ⇒ `new undefined` 抛
+ * 「Rect is not a constructor」⇒ 整段解密被源脚本的 try 吞掉 ⇒ 回原图
+ * （用户实测「🖼 图解码失败: TypeError: Packages.android.graphics.Rect is not a constructor」）。
+ *
+ * Android 的 `Rect` 是**公共 int 字段**（left/top/right/bottom）而非 getter；源脚本两种
+ * 写法都可能出现（字段直读 / `width()`/`height()`），这里都实现。构造**不做归一**
+ * （与 Android 一致；要归一显式调 `sort()`）。
+ */
+function makeRectCtor(): unknown {
+  class Rect {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    constructor(left = 0, top = 0, right = 0, bottom = 0) {
+      this.left = Math.floor(Number(left) || 0);
+      this.top = Math.floor(Number(top) || 0);
+      this.right = Math.floor(Number(right) || 0);
+      this.bottom = Math.floor(Number(bottom) || 0);
+    }
+    /** Android 语义：right/bottom 必须 ≥ left/top */
+    sort(): void {
+      if (this.left > this.right) {
+        const t = this.left;
+        this.left = this.right;
+        this.right = t;
+      }
+      if (this.top > this.bottom) {
+        const t = this.top;
+        this.top = this.bottom;
+        this.bottom = t;
+      }
+    }
+    set(left: number, top: number, right: number, bottom: number): void {
+      this.left = Math.floor(Number(left) || 0);
+      this.top = Math.floor(Number(top) || 0);
+      this.right = Math.floor(Number(right) || 0);
+      this.bottom = Math.floor(Number(bottom) || 0);
+    }
+    width(): number {
+      return this.right - this.left;
+    }
+    height(): number {
+      return this.bottom - this.top;
+    }
+    centerX(): number {
+      return (this.left + this.right) >> 1;
+    }
+    centerY(): number {
+      return (this.top + this.bottom) >> 1;
+    }
+    isEmpty(): boolean {
+      return this.left >= this.right || this.top >= this.bottom;
+    }
+    contains(x: number, y: number): boolean {
+      return x >= this.left && x < this.right && y >= this.top && y < this.bottom;
+    }
+    intersect(other: Rect): boolean {
+      this.left = Math.max(this.left, other.left);
+      this.top = Math.max(this.top, other.top);
+      this.right = Math.min(this.right, other.right);
+      this.bottom = Math.min(this.bottom, other.bottom);
+      return !this.isEmpty();
+    }
+    /** `inset(dx, dy)`：四边向内收（Android 语义） */
+    inset(dx: number, dy: number): void {
+      this.left += Math.floor(Number(dx) || 0);
+      this.top += Math.floor(Number(dy) || 0);
+      this.right -= Math.floor(Number(dx) || 0);
+      this.bottom -= Math.floor(Number(dy) || 0);
+    }
+    offset(dx: number, dy: number): void {
+      this.left += Math.floor(Number(dx) || 0);
+      this.right += Math.floor(Number(dx) || 0);
+      this.top += Math.floor(Number(dy) || 0);
+      this.bottom += Math.floor(Number(dy) || 0);
+    }
+    toString(): string {
+      return `Rect(${this.left}, ${this.top} - ${this.right}, ${this.bottom})`;
+    }
+  }
+  return Rect;
+}
+
+/** 鸭子类型判 Rect（跨 realm 也可能传来；四个 int 字段齐了就当 Rect） */
+function isRectLike(x: unknown): x is { left: number; top: number; right: number; bottom: number } {
+  if (!x || typeof x !== 'object') return false;
+  const r = x as Record<string, unknown>;
+  return (
+    typeof r.left === 'number' &&
+    typeof r.top === 'number' &&
+    typeof r.right === 'number' &&
+    typeof r.bottom === 'number'
+  );
+}
+
 /** `Canvas`：只支持「构造于 Bitmap + drawBitmap」，够还原切条乱序 */
 function makeCanvasCtor(): unknown {
   class Canvas {
@@ -261,32 +360,70 @@ function makeCanvasCtor(): unknown {
       }
       this.target = target;
     }
-    /** `drawBitmap(bmp, left, top, paint)`；paint=null ⇒ SRC_OVER（与 Android 一致） */
-    drawBitmap(src: unknown, left?: unknown, top?: unknown, _paint?: unknown): void {
+    /**
+     * `drawBitmap` 两种形态（Android 都有）：
+     *  ① `(bmp, left, top, paint)` —— 整图贴到 (left, top)；
+     *  ② `(bmp, srcRect, dstRect, paint)`（`#587`）—— srcRect 区域**缩放**铺进 dstRect
+     *     （禁漫天堂传等大矩形 ⇒ 1:1；最近邻缩放，无滤镜，与源脚本 setAntiAlias(false) 一致）。
+     */
+    drawBitmap(src: unknown, a?: unknown, b?: unknown, _paint?: unknown): void {
       if (!(src instanceof AndroidBitmap)) throw new Error('Canvas.drawBitmap: 第 1 个参数必须是 Bitmap');
-      const dx = Math.floor(Number(left) || 0);
-      const dy = Math.floor(Number(top) || 0);
-      const { width: tw, height: th, data: td } = this.target;
+      if (isRectLike(a) && isRectLike(b)) {
+        this.drawRegion(src, a, b);
+        return;
+      }
+      const dx = Math.floor(Number(a) || 0);
+      const dy = Math.floor(Number(b) || 0);
+      const { width: tw, height: th } = this.target;
       for (let y = 0; y < src.height; y++) {
         const ty = dy + y;
         if (ty < 0 || ty >= th) continue;
         for (let x = 0; x < src.width; x++) {
           const tx = dx + x;
           if (tx < 0 || tx >= tw) continue;
-          const s = (y * src.width + x) * 4;
-          const d = (ty * tw + tx) * 4;
-          const sa = (src.data[s + 3] ?? 255) / 255;
-          if (sa >= 1) {
-            td[d] = src.data[s]!;
-            td[d + 1] = src.data[s + 1]!;
-            td[d + 2] = src.data[s + 2]!;
-            td[d + 3] = 255;
-          } else if (sa > 0) {
-            td[d] = Math.round((src.data[s]! * sa) + (td[d]! * (1 - sa)));
-            td[d + 1] = Math.round((src.data[s + 1]! * sa) + (td[d + 1]! * (1 - sa)));
-            td[d + 2] = Math.round((src.data[s + 2]! * sa) + (td[d + 2]! * (1 - sa)));
-            td[d + 3] = Math.max(td[d + 3]!, Math.round(sa * 255));
-          }
+          this.blend(src, x, y, tx, ty);
+        }
+      }
+    }
+    /** 把源图像素 (sx,sy) 混写到目标 (tx,ty)（SRC_OVER；调用方已做边界检查） */
+    private blend(src: AndroidBitmap, sx: number, sy: number, tx: number, ty: number): void {
+      const { width: tw, data: td } = this.target;
+      const s = (sy * src.width + sx) * 4;
+      const d = (ty * tw + tx) * 4;
+      const sa = (src.data[s + 3] ?? 255) / 255;
+      if (sa >= 1) {
+        td[d] = src.data[s]!;
+        td[d + 1] = src.data[s + 1]!;
+        td[d + 2] = src.data[s + 2]!;
+        td[d + 3] = 255;
+      } else if (sa > 0) {
+        td[d] = Math.round(src.data[s]! * sa + td[d]! * (1 - sa));
+        td[d + 1] = Math.round(src.data[s + 1]! * sa + td[d + 1]! * (1 - sa));
+        td[d + 2] = Math.round(src.data[s + 2]! * sa + td[d + 2]! * (1 - sa));
+        td[d + 3] = Math.max(td[d + 3]!, Math.round(sa * 255));
+      }
+    }
+    /** `#587` 六参形态的区域搬运：srcRect 区域按**最近邻**缩放进 dstRect */
+    private drawRegion(
+      src: AndroidBitmap,
+      srcRect: { left: number; top: number; right: number; bottom: number },
+      dstRect: { left: number; top: number; right: number; bottom: number },
+    ): void {
+      const sw = Math.max(0, srcRect.right - srcRect.left);
+      const sh = Math.max(0, srcRect.bottom - srcRect.top);
+      const dw = Math.max(0, dstRect.right - dstRect.left);
+      const dh = Math.max(0, dstRect.bottom - dstRect.top);
+      if (sw === 0 || sh === 0 || dw === 0 || dh === 0) return;
+      const { width: tw, height: th } = this.target;
+      for (let y = 0; y < dh; y++) {
+        const ty = dstRect.top + y;
+        if (ty < 0 || ty >= th) continue;
+        const sy = srcRect.top + Math.min(sh - 1, Math.floor((y * sh) / dh));
+        for (let x = 0; x < dw; x++) {
+          const tx = dstRect.left + x;
+          if (tx < 0 || tx >= tw) continue;
+          const sx = srcRect.left + Math.min(sw - 1, Math.floor((x * sw) / dw));
+          this.blend(src, sx, sy, tx, ty);
         }
       }
     }
@@ -365,6 +502,7 @@ export function makeAndroidGraphicsNs(): Record<string, unknown> {
   const BitmapFactory = makeBitmapFactory();
   const Canvas = makeCanvasCtor();
   const Paint = makePaintCtor();
+  const Rect = makeRectCtor();
   /** `Bitmap` 既被当工厂用（`Bitmap.createBitmap`），也承载两个常量表 */
   const Bitmap = {
     /**
@@ -392,5 +530,5 @@ export function makeAndroidGraphicsNs(): Record<string, unknown> {
     Config: { ARGB_8888: 'ARGB_8888', RGB_565: 'RGB_565', ALPHA_8: 'ALPHA_8', RGBA_F16: 'RGBA_F16' },
     CompressFormat: { PNG: 'PNG', JPEG: 'JPEG', WEBP: 'WEBP' },
   };
-  return { BitmapFactory, Bitmap, Canvas, Paint };
+  return { BitmapFactory, Bitmap, Canvas, Paint, Rect };
 }

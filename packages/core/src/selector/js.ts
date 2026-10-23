@@ -3275,6 +3275,15 @@ export async function hostRpc(
       color?: number;
       format?: string;
       quality?: number;
+      // `#587` 六参 drawBitmap 的区域坐标（src/dst 各四个）
+      sl?: number;
+      st?: number;
+      sr?: number;
+      sb?: number;
+      dl?: number;
+      dt?: number;
+      dr?: number;
+      db?: number;
     };
     const t0 = Date.now();
     const op = String(a.op ?? '');
@@ -3300,6 +3309,16 @@ export async function hostRpc(
       }
       if (op === 'draw') {
         new CanvasCtor(bitmapGet(a.dst)).drawBitmap(bitmapGet(a.src), Number(a.left) || 0, Number(a.top) || 0, null);
+        return '';
+      }
+      // `#587` 六参 drawBitmap 的区域形态（worker 侧 Rect 鸭子类型已认过形，这里按数值取）
+      if (op === 'drawRegion') {
+        new CanvasCtor(bitmapGet(a.dst)).drawBitmap(
+          bitmapGet(a.src),
+          { left: Number(a.sl) || 0, top: Number(a.st) || 0, right: Number(a.sr) || 0, bottom: Number(a.sb) || 0 },
+          { left: Number(a.dl) || 0, top: Number(a.dt) || 0, right: Number(a.dr) || 0, bottom: Number(a.db) || 0 },
+          null,
+        );
         return '';
       }
       if (op === 'fill') {
