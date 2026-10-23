@@ -4151,14 +4151,22 @@ watch(
             <div class="det-fields">
               <div class="det-name-row">
                 <!-- `#585` 书名也可点（Legado 约定 `clickBookName`；服务端从源 `ruleContent.callBackJs`
-                     取脚本，前端不持有源 raw）。提示文案与 📌 按钮同在，但**书名的绑定漏做了**——
-                     用户 10-23 实测报的。 gate 与 📌 按钮同一个（源有 customButton 才有意义）。 -->
-                <div
-                  class="det-name"
-                  :class="{ 'det-name-link': sourceUiCustomButton }"
-                  :title="sourceUiCustomButton ? '点击查看书友评价' : undefined"
-                  @click="sourceUiCustomButton && openSourceUi({ event: 'clickBookName', title: '书评' })"
-                >{{ r.detail.title }}</div>
+                     取脚本，前端不持有源 raw）。原实现**书名的绑定漏做了**，用户 10-23 实测报的。
+                     `#591` 用户 10-24 复测三点：① 提示文案那一行删掉（书名的 hover tooltip 已足够）；
+                     ② hover 下划线改 **dotted**（实下划线太重）；
+                     ③ ★ **可点区域不许扩充到文字以外** —— 所以点击/hover 挂在**内层
+                     `.det-name-text`**（`inline-block` ⇒ 盒宽 = 文字实宽）上，外层 `.det-name`
+                     只负责占满剩余宽度并做超长截断（原来两者是同一个元素 ⇒
+                     `flex:1 1 auto` 让「书名与 📌 按钮之间的整条空白」都可点）。 -->
+                <div class="det-name">
+                  <!-- `#593` 完整书名走原生 tooltip（书名不换行、超长截断 ⇒ 必须有回看途径） -->
+                  <span
+                    class="det-name-text"
+                    :class="{ 'det-name-link': sourceUiCustomButton }"
+                    :title="r.detail.title"
+                    @click="sourceUiCustomButton && openSourceUi({ event: 'clickBookName', title: '书评' })"
+                  >{{ r.detail.title }}</span>
+                </div>
                 <!-- `#583` 源的 customButton：源脚本的自定义动作（七猫：书评）；用户要求回到书名右侧 -->
                 <button
                   v-if="sourceUiCustomButton" class="btn mini det-review" :disabled="sourceUiBusy"
@@ -4166,8 +4174,7 @@ watch(
                   @click="openSourceUi({ event: 'clickCustomButton', title: '书评' })"
                 >📌 书评</button>
               </div>
-              <div v-if="sourceUiCustomButton" class="det-hint">💡 点击书名、定制按钮可查看书友评价</div>
-              <div class="det-row"><b>作者：</b><span>{{ detailAuthor }}</span></div>
+              <div class="det-row"><b>作者：</b><span :title="detailAuthor">{{ detailAuthor }}</span></div>
               <div class="det-row">
                 <b>来源：</b>
                 <button
@@ -4179,12 +4186,12 @@ watch(
               </div>
               <div class="det-row"><b>最新：</b><span class="det-ellipsis" :title="detailLatest">{{ detailLatest || '—' }}</span></div>
               <div class="det-row">
-                <b>分组：</b><span>{{ curGroupName }}</span>
+                <b>分组：</b><span :title="curGroupName">{{ curGroupName }}</span>
                 <button class="btn mini" title="选择书架分组（未加入书架时确认后自动加入）" @click="openShelfDialog('group')">设置分组</button>
               </div>
               <div class="det-row">
                 <b>分类：</b>
-                <div v-if="r.detail.tags?.length" class="tag-row det-tags">
+                <div v-if="r.detail.tags?.length" class="tag-row det-tags" :title="r.detail.tags.join('、')">
                   <span v-for="t in r.detail.tags" :key="t" class="tag">{{ t }}</span>
                 </div>
                 <span v-else>—</span>
@@ -4830,24 +4837,33 @@ watch(
 /* ── `#583+` 详情页顶部信息区（用户 2026-10-23：左右 1:2，封面 ×2，两边再收 10px）── */
 .det-wrap { padding: 0 10px; }
 .det-top { display: flex; gap: 16px; margin-bottom: 12px; align-items: stretch; }
-.det-cover { width: 192px; height: 260px; border-radius: 8px; overflow: hidden; flex: none; background: var(--bg3); }
+/* `#593` 封面高度 = **右栏信息区的实高**（从书名到「开始阅读」按钮），不再钉死 260px：
+   `align-items: stretch` + `height: auto` ⇒ 跟着信息区走（信息区内容多/少都对齐）；
+   `min-height` 只是下限（信息区本身也有 `min-height: 260px`）。
+   `CoverImage` 内部是 `height:100%` + `object-fit:cover` ⇒ 比例变化靠裁切吸收，不会拉变形。 */
+.det-cover { width: 192px; height: auto; min-height: 260px; border-radius: 8px; overflow: hidden; flex: none; background: var(--bg3); }
 .det-fields {
   flex: 2 1 0; min-width: 0; min-height: 260px;
   display: flex; flex-direction: column; gap: 4px; justify-content: space-between;
   font-size: 19.5px; /* 用户要求信息区字号 ×1.5（13 → 19.5） */
 }
 .det-name-row { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
-.det-name { flex: 1 1 auto; min-width: 0; font-weight: 700; font-size: 31px; line-height: 1.3; } /* 21 × 1.5 */
+.det-name { flex: 1 1 auto; min-width: 0; font-weight: 700; font-size: 29px; line-height: 1.3; } /* `#593` 用户要 -2（31 ⇒ 29） */
+/* `#591` ★ 可点/hover 只作用于**文字**：`inline-block` ⇒ 盒宽 = 文字实宽，
+   不会跟着外层 `flex:1 1 auto` 撑到「书名与 📌 按钮之间的空白」上。
+   `max-width:100%` + 三件套 ⇒ 超长书名截断（完整书名走外层 `.det-name` 的 title）。 */
+.det-name-text { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .det-name-link { cursor: pointer; }
-.det-name-link:hover { text-decoration: underline; text-underline-offset: 3px; }
-/* `#585` 书名/定制按钮的提示文案（与 📌 按钮同一 gate） */
-.det-hint { font-size: 11.5px; color: var(--muted); margin: 1px 0 5px; }
+/* `#591` 用户要 dotted（实下划线在这个字号下太重） */
+.det-name-link:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
 .det-review { flex: none; margin-top: 6px; }
 .det-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .det-row > b { flex: none; color: var(--faint); font-weight: 500; }
 .det-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .det-row .btn.mini { font-size: 15px; padding: 2px 10px; } /* 按钮比正文小一档，避免撑破行 */
-.det-tags { margin-top: 0 !important; gap: 6px; }
+/* `#593` 信息区**每行都不换行**：分类行原本 `flex-wrap: wrap`（`.tag-row` 全局）⇒ 标签多了会被
+   挤成两行、把右栏撑高（封面跟着变高）。改 nowrap + 裁掉溢出，完整分类走容器 title。 */
+.det-tags { margin-top: 0 !important; gap: 6px; flex-wrap: nowrap; overflow: hidden; }
 .det-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 2px; }
 .det-actions .btn.mini { font-size: 15px; padding: 5px 16px; }
 .det-link {
