@@ -109,3 +109,52 @@
 - **留白**：三区加 `det-wrap`，左右各再收 10px。
 - **简介**：中区宽 70% 居中；`RichIntro` 新增 `indent` 模式（按行成段 + 首行缩进 2em），不再丢分行/缩进观感；富文本仍按高度折叠。
 - 验证：web typecheck 干净 · 544/544；web dist 已重建同步 `web-dist`。
+
+---
+
+## 9. `#525` + `#585`~`#590`（用户 10-23 晚间实测七项，当轮闭环）
+
+### 9.1 #525：context 化改默认（观察期满）
+
+10-21 起观察 2 天无异常 ⇒ 按挂账约定执行「无异常 ⇒ 默认改为开」：
+`browserContextEnabled()` = `ctxModeOverride ?? env !== '0'`（缺省 **true**；
+`YUEDU_BROWSER_CONTEXT=0` 钉死关，设置页 override 优先）。同步 4 处写着
+「默认关」的过期注释。本机配置观察期已是 `context:true` ⇒ 无行为突变。
+新锁「三途径优先级」防默认值被静默改回。browser-session 11/11。
+
+### 9.2 #585~#590：六项实测反馈（两笔提交）
+
+**详情页/web（`cf15142`）**：
+- `#585` 书名可点开书评 —— `clickBookName` 事件服务端早支持、前端漏绑；
+  同 gate 下补提示文案「💡 点击书名、定制按钮可查看书友评价」。
+- `#586` 简介区宽 70% ⇒ **80%**。
+- `#589` 从详情页开阅读界面时，界外遮罩保持 `.5` 黑 + 10px 高斯模糊
+  （`readerFromDetail`：开章前一刻详情页在显示 ⇒ 不换 `rd-view` 基样式）。
+- `#590` 外壳两 bug：最大化态不再传染回详情页（chapter 转空复位）；
+  详情面板钉 92vh，不因目录少就缩高（窗口变小仍自适应）。
+
+**引擎（`aac9a49`）**：
+- `#587` `Packages.android.graphics.Rect` 垫片：宿主 `makeRectCtor()` +
+  `drawBitmap` 六参重载（srcRect 区域按 Android 语义缩放进 dstRect）；
+  worker 模板 Rect + `op:'drawRegion'` RPC 回宿主唯一实现。两层锁
+  （脚本级保真 + 垫片级落点）。
+- `#588` HentaiCosplay 目录 0 根治：`bookData.name` 回落 payload.name
+  （前端从不传 `req.title`；Legado 的书名来自搜索结果、init 非空才覆盖）。
+
+### 9.3 #588 取证路径（「目录 0 且无 tocError」的排查法，值得复用）
+
+1. 探针链：L1 通 → 换真 worker 池通 → 换 **data URL bookUrl**（应用真实入参）
+   ⇒ 复现（只发一个请求、chapters 空、无 tocError）；
+2. 排除真实 client 嫌疑：Node fetch 原生支持 `data:` URL（hex/文本都对）；
+3. `YUEDU_DEBUG_DETAIL=1` 一句话定位：`[toc] 元素 title 为空被滤掉 | ct=""`；
+4. 对照上游 `BookInfo.kt:68-73` + 前端 `runAction` 不传 title ⇒ 根因是
+   `book.name` 无来源。
+
+★ 教训：「目录 0 且没有 tocError」**≠** 源没产出 —— 先查章名是否被
+`if (!ct) continue` 静默滤掉（这条滤除路径以前没有留痕，本次一并补了
+`[toc] 元素 title 为空被滤掉` 的 debug 输出）。
+
+### 9.4 顺带修正
+
+`#577` 的 worker 源码级锁钉死了 `android.graphics` 命名空间的 return 语句，
+`#587` 加 `Rect` 后不再匹配 ⇒ 锁同步更新（源码锁随 feature 演进，不是回归）。
