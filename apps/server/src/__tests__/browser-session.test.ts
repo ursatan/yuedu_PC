@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { browserProfileDir, profileDirForKey, sessionKeyOf, navGuardEnabled, navHostOf, installNavGuard, type BrowserSession } from '../browser-session';
+import { browserProfileDir, profileDirForKey, sessionKeyOf, navGuardEnabled, navHostOf, installNavGuard, browserContextEnabled, setBrowserContextMode, type BrowserSession } from '../browser-session';
 
 const SRC = readFileSync(join(process.cwd(), 'src/browser-session.ts'), 'utf8');
 
@@ -175,3 +175,25 @@ test('#465 装挂点：主路 attach 与渲染 tab attach 都装（源码层锁�
   assert.match(SRC, /resourceType: 'Document', requestStage: 'Request'/, 'Fetch 模式必须收窄到 Document');
 });
 
+
+test('#525 context 模式默认开（观察期满改默认；三种途径的优先级锁）', () => {
+  const env0 = process.env['YUEDU_BROWSER_CONTEXT'];
+  try {
+    // ① 无 override、无 env ⇒ 默认开（#525：10-21 起观察 2 天，10-23 期满无异常）
+    setBrowserContextMode(null);
+    delete process.env['YUEDU_BROWSER_CONTEXT'];
+    assert.equal(browserContextEnabled(), true, '默认必须为开（#525 观察期满改默认）');
+    // ② env=0 钉死关（CI / 排障用）
+    process.env['YUEDU_BROWSER_CONTEXT'] = '0';
+    assert.equal(browserContextEnabled(), false, 'YUEDU_BROWSER_CONTEXT=0 必须能钉死关');
+    // ③ 设置页 override 优先级最高：盖过 env、也盖过默认
+    setBrowserContextMode(true);
+    assert.equal(browserContextEnabled(), true, '设置页开必须盖过 env=0');
+    setBrowserContextMode(false);
+    assert.equal(browserContextEnabled(), false, '设置页关必须盖过默认开');
+  } finally {
+    setBrowserContextMode(null);
+    if (env0 === undefined) delete process.env['YUEDU_BROWSER_CONTEXT'];
+    else process.env['YUEDU_BROWSER_CONTEXT'] = env0;
+  }
+});

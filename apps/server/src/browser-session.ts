@@ -93,7 +93,12 @@ export function setBrowserContextMode(v: boolean | null): void {
 }
 /** 当前是否启用共享宿主（设置页与路由都用这个判据，避免两处口径漂移） */
 export function browserContextEnabled(): boolean {
-  return ctxModeOverride ?? process.env['YUEDU_BROWSER_CONTEXT'] === '1';
+  /**
+   * `#525`（10-21 起观察 2 天，10-23 期满无异常 ⇒ 改默认）：缺省**开**。
+   * 关的两种途径：设置页开关（`ctxModeOverride`，优先级最高）或
+   * `YUEDU_BROWSER_CONTEXT=0` 钉死（CI / 排障用）。
+   */
+  return ctxModeOverride ?? process.env['YUEDU_BROWSER_CONTEXT'] !== '0';
 }
 function browserContextMode(): boolean {
   return browserContextEnabled();
@@ -816,7 +821,8 @@ export async function readCookiesViaCdp(s: BrowserSession): Promise<Array<Record
  *
  * 背景：`BrowserContext` 的 cookie **只在内存**（进程退出即丢），而独立 profile 是落盘的
  * ⇒ 共享宿主模式下，渲染期拿到的 `cf_clearance` 等挑战凭证不能跨重启复用，撞 CF 的源
- * 每次都要重新过挑战。这是 `#514` 保持默认关的唯一原因。
+ * 每次都要重新过挑战。这是 `#514` 初期保持默认关的唯一原因（`#515` 已修：凭证落盘，
+ * `#525` 10-23 观察期满据此改默认开）。
  *
  * 做法：**存在 profileDir 下的 JSON**（不是源 CookieStore —— 那个只存 `name=value`
  * 并且会被拼进 Cookie 请求头，塞完整 cookie 对象会污染请求）。
@@ -1154,7 +1160,7 @@ async function acquireLocked(key: string, opts: AcquireOptions = {}): Promise<{ 
     const exe = String(opts.exe ?? '').trim() || findFullChromium() || '';
     if (!exe) throw new Error('未找到可用的完整浏览器（Chrome/Chromium/Edge）；可设 YUEDU_CHROMIUM_PATH_FULL 指定');
     /**
-     * `#514` **context 模式**（开关默认关）：渲染类会话不再各起一只 Chromium，
+     * `#514` **context 模式**（`#525` 10-23 起默认开）：渲染类会话不再各起一只 Chromium，
      * 而是挂在共享宿主下、按源开一个 `BrowserContext`（cookie/storage 隔离）。
      * 见 `browserContextMode()` 的收益/代价说明。
      */

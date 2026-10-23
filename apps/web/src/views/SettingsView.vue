@@ -609,7 +609,8 @@ function fmtIso(iso: string | null | undefined): string {
 
 /**
  * `#515` 渲染共享宿主开关（服务端持久化；对新渲染会话生效，已在跑的不受影响）。
- * 默认关 —— 打开后所有源的渲染共用一只 Chromium（内存约 -67%，后续源冷启快 ~10 倍）。
+ * `#525` 10-23 观察期满起**默认开** —— 所有源的渲染共用一只 Chromium（内存约 -67%，
+ * 后续源冷启快 ~10 倍）。设置页可关；`YUEDU_BROWSER_CONTEXT=0` 可钉死关。
  */
 /** `#516` 清理全部缓存与 Cookie（设置页） */
 const cacheClearing = ref(false);
@@ -1467,9 +1468,10 @@ watch(section, (s) => {
           <div class="setting-info"><b>Cookie / 登录态</b><span>按源隔离，服务端持久化（data/cookies.json）</span></div>
           <span class="tag">{{ st.sources.length }} 源</span>
         </div>
-        <!-- `#515` P1-2/P1-3 收尾：渲染共享宿主（默认关，开关落盘，对新渲染会话生效）。
-             打开后所有源的渲染共用一只 Chromium；凭证（含 cf_clearance）持久化在 profile 目录，
-             撞 CF 的源仍能复用 clearance，不必反复过挑战。 -->
+        <!-- `#515` P1-2/P1-3 收尾：渲染共享宿主（`#525` 10-23 观察期满改**默认开**，
+             开关落盘，对新渲染会话生效）。打开后所有源的渲染共用一只 Chromium；
+             凭证（含 cf_clearance）持久化在 profile 目录，撞 CF 的源仍能复用 clearance，
+             不必反复过挑战。`YUEDU_BROWSER_CONTEXT=0` 可钉死关。 -->
         <div class="setting-row">
           <div class="setting-info">
             <b>渲染共享宿主浏览器</b>
