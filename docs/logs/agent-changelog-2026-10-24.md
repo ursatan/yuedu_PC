@@ -101,3 +101,32 @@ typecheck 0 · check:docs 0 超标（backlog 压 `#583` 流水行 + 新三行；
 
 产物：bundle 与 web dist 已重建（bundle 含 、dist 含 ）；
  未跑（桌面打包副本，上轮被沙箱批量删除护栏拦下，本轮同样跳过）。
+
+
+---
+
+## 10 · 全量基线 2026-10-24（737 源 · 闲时档）
+
+**跑法**：`PROFILE=night TAGPREFIX=bn SEG_START=n MAX_SEG=1 bash scripts/baseline-segmented.sh`，
+8 段（100×7 + 37）= **737 源**（内置语料 + 导入）。临时实例端口 3571~3578、
+独立 `YUEDU_DATA_DIR=tmp/e2e-bn`（kv/overlay/cookies 副本），**未碰用户 3000**。
+
+**结果**：至少一条链通到正文 **359/737（49%）** · 搜索链四段全通 303/381 · 发现链 263/361；
+失败 419 = 引擎侧 133 · 站点侧 104 · 非故障 182。
+文档 → `docs/live/baseline-2026-10-24.md`（新脚本 `scripts/baseline-report.mjs`）。
+
+**脚本改造（`#594`）**：链 `auto` 按源能力选 · 发现链首分类无卡片就依次再试（最多 6 个）·
+两档护栏 `day/night` · 每批 100 · `SEG_START/MAX_SEG` 跨调用续跑 · 护栏读数改读服务端 `/api/diag`
+（原来读脚本自己的 env，恒打印默认值假象）。
+
+**引擎侧 Top3**：
+- `#595` NULL_DEREF **65 源**：`source` 在脚本作用域为 undefined。已在 L1 `full` /
+  jsLib 预编译 `scope` / worker `full` **三处**加兜底；core **935/935**、engine-legado **257/257**、
+  4 条回归锁。⚠️ **实机复跑 65 源：全通 3 · 仍同错 55 · 其它 7 ⇒ 未结案**，还有第四条路径没定位。
+- `#596` 影视源 `content` → `play`（`engine-maccms` 只有 `play`，前端 `stores/player.ts` 同源）⇒ **33 → 0** ✅。
+- `#597` `result.toArray()`（Java List 语义，宿主 + worker 同判据）✅。
+- `#598` 顶层 `return`、`#599` `doc.createElement` 挂账（后者属 document 白名单有意不实现）。
+
+**踩坑**：① 段计数变量 `n` 被就绪循环里的 `n=$(curl…)` 覆盖 ⇒ 段预算失效（改名 `cnt`）；
+② 一次调用跑 2 段会被 10 分钟上限截断，改每段一次调用；
+③ `new Function` **允许**顶层 return ⇒「编译预检再包 IIFE」的写法判不出 `Illegal return statement`。

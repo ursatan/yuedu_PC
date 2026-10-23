@@ -2312,6 +2312,29 @@ async function runEval(msg) {
     ...__yueduPrepareBindings(bindings),
   };
   /**
+   * ★ source 兜底（与宿主 L1 selector/js.ts 同一条，两边别漂移）：
+   * __yueduPrepareBindings 只有在宿主下发 __yueduSourceFields 时才重建 source；
+   * 没下发（或调用方显式传 source 为 undefined，后展开后胜）⇒ 脚本里
+   * source.getLoginInfoMap() 直接 TypeError（全量基线 2026-10-24：65 个源挂在
+   * Cannot read properties of undefined (reading getLoginInfoMap)）。
+   * ⇒ 无源时挂一个「方法齐全、无登录态」的桩：可以读不到登录信息，但不能没有 source。
+   * ⚠️ 本段位于模板字符串内：注释里禁反引号与美元花括号（已踩四次）。
+   */
+  if (full.source == null) {
+    full.source = Object.assign({
+      getKey: function () { return ''; },
+      get: function () { return ''; },
+      put: function (k, v) { return v; },
+      set: function () { return undefined; },
+      getVariable: function () { return ''; },
+      setVariable: function () { return undefined; },
+      getLoginInfoMap: function () { return __yueduAttachJsonMap({}); },
+      getHeaderMap: function () { return {}; },
+      getComment: function () { return ''; },
+      putLoginHeader: function () { return undefined; },
+    });
+  }
+  /**
    * #523 window = **全局对象本身**（与宿主 L1 同语义：浏览器里 window 就是 globalThis，
    * window.Array / window.java / window.document 都取得到）。此前 worker 里没有 window
    * ⇒ 引用它的脚本在本应走 worker 的路径上直接 ReferenceError（宿主那份守卫只管 document，

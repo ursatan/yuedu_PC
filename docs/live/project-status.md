@@ -56,7 +56,7 @@
 | **10-20 第九十一批**（`#536` 调研 + 全量回退） | 七猫目录四方向实测**全无收益** ⇒ **整批回退到 10-19 20:27**（方向1 11× 但 toc 零收益 · 方向3 不需要 · 重放剥离否决）；★ 附「本机 CPU 饱和 ⇒ 实测 3× 噪声」判据。明细见 [`../logs/agent-changelog-2026-10-20.md`](../logs/agent-changelog-2026-10-20.md) | — |
 | **10-19 第九十批**（`#523`） | worker `document`/`window` + 守卫改**成员白名单**：只读 DOM facade（活节点走 `rpc('dom')`）＋ `window`=全局对象；守卫不再「见 `document.` 就留 L1」⇒ **释放 7 源**（全带 `java.ajax`）。锁 3/3 + core **753/753** | — |
 | **10-19 第八十九批**（`#531`） | 找书啦·求书互助**目录 0 章**：worker 回流把 jsoup `Elements` 退化成 `String(v)` ⇒ N 元素塌成 1。修：worker 送描述符 + 宿主按 nid 重建活元素；L1 桥面同补 `clone`/`child`/`attr`(写)/`text`(写)。真机 2 章；core **750/750** | — |
-| **10-19 第八十七~八十八批**（`#522`/`#527`/`#528`/`#529`） | **P2-a 能力补齐**：`unescapeEntities` · worker `StrResponse` · `Elements/clone/text写/child/parseBodyFragment` · `Jsoup.connect`（两侧）⇒ **锁 L1 22→8**；锁 6/6 + core 747/747 · `#527` 补调研报告 | — |
+| **10-19 第八十七~八十八批**（`#522`/`#527`~`#529`） | **P2-a 能力补齐**：`un` 族与 DOM 补齐 ⇒ done-index §AU | — |
 | **10-17 第八十三批**（`#495`/`#496`） | 反爬来源留痕（`lastClientOf` + ref=页面 URL；修正 ShelfUpdater 误判）· 后台撞 WAF 不弹有头（`external.background`；待真机确证） | 2a94b81 / ce68233 |
 | **10-19 第八十六批**（`#526`） | **P0-1b 硬桥 + P1-1b 指纹第二层**：worker `JavaImporter` + `Bitmap/Canvas`（句柄＋`rpc('bitmap')`）⇒ 放行 4 源；注入式补 `plugins/mimeTypes/languages/chrome`（只补缺失）。core 741 全绿 | — |
 | **10-18 第八十五批**（迁移 · 交接 · `#498`） | `memory/`+`skills/` 迁仓库根作**公共目录** · `docs/live/handover/README.md` 统一交接入口 + Trae 归档 · `roadmap-2026-10-18`（P0 治卡顿待拍板） | 见 git log |
@@ -99,5 +99,7 @@
 | **`#386` 引擎接入系统代理** | ✅ 10-10（core system-proxy + `/api/network-proxy` + 设置页开关） |
 | **引擎网络·登录**（`#332`/`#354`/`#383`/`#387`） | ✅ 10-10（dispatcher 加固 · URL 接 `applyUrlRuleJs` · 登录链路三修） |
 | **10-11~10-12 第三十一~四十三批**（`#388`~`#431` + `D11`） | 登录关窗 · 应用内浏览器+导入宿主 · 解析云 · RSS 阅读模式 · 咚漫/快看 ⇒ done-index §AI~§AL | — |
+
+| **10-24 第一百一十二批**（`#594`~`#599`） | 全量基线 737 源（闲时档 · 链 auto · 每批 100）+ 基线文档；Top3：NULL_DEREF 未结案 · play 33→0 · toArray ⇒ `baseline-2026-10-24.md` | — |
 
 > 历史快照 `../archive/` · 变更 `../logs/` · 待办 [`backlog.md`](backlog.md)。

@@ -30,6 +30,8 @@ export function attachJsonMapMethods<T>(v: T): T {
     def('get', (i: unknown) => o[Number(i)]);
     def('size', () => (v as unknown[]).length);
     def('isEmpty', () => (v as unknown[]).length === 0);
+    // Java List.toArray()（全量基线 2026-10-24：`result.toArray is not a function`）
+    def('toArray', () => (v as unknown[]).slice());
     return v;
   }
   const keys = (): string[] => Object.keys(o);
@@ -69,6 +71,7 @@ function __yueduAttachJsonMap(v) {
     def('get', function (i) { return v[Number(i)]; });
     def('size', function () { return v.length; });
     def('isEmpty', function () { return v.length === 0; });
+    def('toArray', function () { return v.slice(); });
     return v;
   }
   var keys = function () { return Object.keys(v); };

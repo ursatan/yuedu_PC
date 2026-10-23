@@ -2140,6 +2140,16 @@ export function fixRhinoLetSelfRef(codeText: string, globalFns: Set<string>): st
   );
 }
 
+/**
+ * ⚠️ **挂账**：顶层 `return` 的 Rhino 兼容（全量基线 2026-10-24 第三类，**3 个源**挂在
+ * `Illegal return statement`）。
+ *
+ * 上游 Rhino 把 `@js:`/`<js>` 规则**当函数体**编译 ⇒ 顶层 `return` 合法；
+ * 本仓那条抛错发生在**间接 eval**（globalThis 上求值）路径 —— 而 `new Function(src)`
+ * 对 `return "ok";` **是能编译通过的**（V8 把 Function 构造器的 body 当函数体），
+ * 所以「编译期预检再包 IIFE」这条路**判不出来**（已实测，别再试）。
+ * ⇒ 要修得先定位那条间接 eval 的调用点，再决定包裹时机；**本轮不做**（无证据不动手）。
+ */
 export function normalizeRhinoSyntax(code: string): string {
   if (!code.includes('=>')) return code;
   const out: string[] = [];
@@ -2429,6 +2439,20 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       // `this.getHeaderMap()` 由 makeThisScope 提供（与 worker 同一份定义，防两处漂移）
       ...bindings,
     };
+    /**
+     * ★ **`source` 兜底**（全量基线 2026-10-24 Top1，**65 个源**挂在
+     *   `Cannot read properties of undefined (reading 'getLoginInfoMap')`）：
+     *
+     * 上面 `...bindings` 是**后展开、后胜** —— 调用方只要显式传了 `source: undefined`
+     * （如 `engine-rss` 的 `source: env.sourceData` 而 sourceData 缺失），
+     * 就会把 `source: defaultSourceStub` **覆盖成 undefined**，脚本里
+     * `source.getLoginInfoMap()` 立刻 TypeError，整条规则链崩。
+     *
+     * ⇒ 展开后统一兜底：**可以没有登录态，但不能没有 `source` 这个对象**
+     * （上游 Rhino 里 `source` 是永远存在的 binding，缺失即我方缺陷）。
+     * 调用方给了真桩 ⇒ 不动；没给 ⇒ 用无登录态兜底桩。
+     */
+    if (full['source'] == null) full['source'] = defaultSourceStub;
     // ★ Rhino 全局作用域仿真：把绑定直接挂到 globalThis 上再 eval——
     //   1) jsLib 的顶层函数声明成为全局函数，调用时 this = globalThis（含全部绑定），
     //      `function Map(e){ this.getHeaderMap() }` / `const {java,source} = this` 均成立；
@@ -2509,6 +2533,15 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       // `#509`：lib 已预编译 ⇒ 本次只编译 code（不再把 55KB lib 放进每次的 new Function 源码）
       if (libScopeFactory) {
         const scope = libScopeFactory.call(g);
+        /**
+         * ★ **`source` 兜底（第二条路径）**：`scope` 是 **jsLib 预编译时缓存**的作用域对象，
+         *   它持有的是**那一次**的 bindings —— 若那次 `source` 就是 undefined，
+         *   `with(__yueduScope)` 会拿它**遮蔽** globalThis 上本次注入的真桩
+         *   （`with` 的属性查找先走作用域对象）⇒ 脚本里 `source.getLoginInfoMap()` 照样
+         *   `Cannot read properties of undefined`（全量基线 2026-10-24：**65 个源**挂在这）。
+         *   ⇒ 这里也要兜：缓存里没有 ⇒ 用本次的（或默认桩）。
+         */
+        if (scope['source'] == null) scope['source'] = full['source'] ?? defaultSourceStub;
         // eslint-disable-next-line @typescript-eslint/no-implied-eval
         const fnWithLib = new Function(
           '__yueduScope',

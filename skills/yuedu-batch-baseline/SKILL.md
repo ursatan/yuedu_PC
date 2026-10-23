@@ -21,10 +21,22 @@ agent_created: true
 ## 1. 一条命令跑全量（推荐）
 
 ```bash
-bash scripts/baseline-segmented.sh                     # 全量、双链、每段 60 源、并发 2
-PER=40 CONC=1 TAGPREFIX=x bash scripts/baseline-segmented.sh
+bash scripts/baseline-segmented.sh                     # 日常档（默认）：全量、auto 链、每段 100 源
+PROFILE=night bash scripts/baseline-segmented.sh        # 闲时档：带宽 60% · 并发更高 · 更快
+SEG_START=3 MAX_SEG=1 bash scripts/baseline-segmented.sh  # **只跑第 3 段**（跨调用续跑）
 ONLY_FILE=tmp/ids.txt bash scripts/baseline-segmented.sh   # 只复跑清单里的源
 ```
+
+★ **两档护栏**（2026-10-24 用户定，脚本里 `PROFILE`）：
+
+| 档位 | 带宽占比 | 客户端并发 | 服务端并发上限 | 单主机 | 目标耗时 |
+|---|---|---|---|---|---|
+| `day` 日常档 | 40%（100Mbps ≈ 5.0MB/s） | 4（可调 4~8） | 8 | 2 | ~45 分钟 |
+| `night` 闲时档 | 60%（≈ 7.5MB/s） | 12（可调 8~16） | 16 | 3 | ~30 分钟 |
+
+★ **跨调用续跑**：本机后台进程会随工具调用结束被回收，一次 Bash 调用最长 10 分钟 ⇒
+45 分钟的全量跑不完。用 `SEG_START=n MAX_SEG=1` 一段一段接着跑（offset 由段号算出、
+端口由段号决定 ⇒ 可复现、不串台）。
 
 脚本已内置本文件所有纪律（分段 / 就绪门 / 心跳 / 停滞续跑 / 护栏 env / 副本种数据）。
 产物：`data/baseline/<前缀>N.json`（每段一份）+ `tmp/baseline-<tag>.log` + `tmp/srv-<tag>.log`。
@@ -33,16 +45,37 @@ ONLY_FILE=tmp/ids.txt bash scripts/baseline-segmented.sh   # 只复跑清单里�
 先 `sh apps/desktop/build-server.sh`）；`data/kv.json`（源变量）与 `data/imported-sources.json`
 （导入源覆盖层）存在 —— 脚本会把它们**复制**进临时目录。
 
-## 2. 两个链，都要跑（`--chain both`）
+## 2. 两个链，都要跑（`--chain auto`）
+
+★ **2026-10-24 起默认 `auto` —— 按源自身的入口能力选链**（用户拍板），不再「不管有没有入口都打一遍」：
+
+| 源有 searchUrl | 源有 exploreUrl | 实际跑 |
+|---|---|---|
+| ✅ | ✅ | **双链** |
+| ✅ | ❌ | 只搜索链 |
+| ❌ | ✅ | 只发现链 |
+| ❌ | ❌ | 不跑，记 `chain:'-'`（**非故障**，汇总单列） |
+
+能力判据**直接用 `/api/sources` 下发的 `hasSearch` / `hasExplore`**（服务端 `source-caps.ts`
+的唯一实现，已覆盖 legado 的 `ruleSearch.searchUrl` 嵌套写法与 rss 订阅源）——
+基线里**不要**自己再读一遍源文件判（同一判据写两处必然漂移）。
 
 | 链 | 步骤 | 何时用 |
 |---|---|---|
 | **搜索链** | `search → detail → toc → content` | 有 `searchUrl` 的源 |
 | **发现链** | `发现 → detail → toc → content` | 有 `exploreUrl` 的源（`searchUrl` 为空的源**只能**这么测） |
 
+> ⚠️ **影视/CMS 源（`kind=maccms`）没有 `content`，只有 `play`**（前端 `stores/player.ts`
+> 同样走 `play`）。基线按 kind 走 `play` 并带 `extra.playRaw`；一刀切发 `content` 会把
+> 能正常播放的源判成 `UNSUPPORTED_ACTION`（2026-10-24：33 个源就这么被误判的）。
+
 **★ 发现链必须两步**（2026-10-02 实测，只做一步会把好源判死）：
 1. `action: 'home'` —— 多数源返回的是**分类清单**（`filters[].options[]`），**`items` 是空的**；
 2. `action: 'category'`，`filters: { explore: <选中分类的 value> }` —— 这才是真正的第一页列表。
+
+   ★★ **首分类下可能没有内容卡片**（2026-10-24 用户实测点名）⇒ 不要「只取第一个分类就下结论」：
+   依次尝试**最多 `--max-cats` 个（默认 6）**，直到拿到**有效内容卡片**（`items>0 且至少一张带 payload`，
+   没 payload 的卡片进不了 detail）；出现**真错误**就停止换分类（换也救不回来）。
 
 判据：只打 `home` 就断言 `items>0` ⇒ 观察到的发现链通过率是 **0/2**；补上 `category` 后 **4/4**。
 （前端 `apps/web/src/stores/discover.ts` 就是这么做的，别自己发明。）
