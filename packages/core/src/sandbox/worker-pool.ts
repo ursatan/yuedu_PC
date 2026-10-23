@@ -1869,6 +1869,21 @@ async function runEval(msg) {
       // 必须用 rpcNoWait：用同步 rpc 去等渲染会把 10s JS 预算吃光（实测麻豆传媒AI 正文）。
       // #393：kind='show' —— 上游 startBrowser 是 fire-and-forget「打开给人看」（前端用应用内浏览器）
       startBrowser: (url) => { rpcNoWait('browser', { url: String(url), kind: 'show' }); return ''; },
+      /**
+       * #582 java.showBrowser(url, html)：把一段 HTML 交给浏览器（七猫评论面板 jsLib 自绘）。
+       * 与宿主 selector/js.ts 同语义：html 转 data URL，http base 补 <base href>，kind='show'。
+       * ⚠️ 本段位于模板串内：禁止反引号。
+       */
+      showBrowser: (url, html) => {
+        var u = String(url == null ? '' : url).trim();
+        var h = html == null ? '' : String(html);
+        if (h.trim()) {
+          if (/^https?:\/\//i.test(u) && !/<base\s/i.test(h)) h = '<base href="' + u.replace(/"/g, '&quot;') + '">' + h;
+          u = 'data:text/html;base64,' + Buffer.from(h, 'utf8').toString('base64');
+        }
+        if (u) rpcNoWait('browser', { url: u, kind: 'show' });
+        return '';
+      },
       // java.webViewGetSource(html?, url?, js?, sourceRegex)（JsExtensions.kt:261-289）
       // → 宿主 renderSource 通道：渲染 + js 注入（CDP 层）+ sourceRegex 取资源 URL
       webViewGetSource: (html, url, js, sourceRegex) => {

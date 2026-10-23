@@ -710,6 +710,12 @@ export function buildStartPageJavaShim(opts: {
     "open:function(t,p,x){post('open',[String(t==null?'':t),String(p==null?'':p),String(x==null?'':x)]);},",
     "openUrl:function(u,m){post('openUrl',[String(u==null?'':u),String(m==null?'':m)]);},",
     "startBrowser:function(u,t){post('startBrowser',[String(u==null?'':u),String(t==null?'':t)]);},",
+    /**
+     * `#582` `java.showBrowser(url, html)` —— 把**一段 HTML** 交给内置浏览器显示。
+     * 七猫评论面板（段评/本章评）是 jsLib 自绘：气泡图点击后调它；缺这个 API 就静默无反应。
+     * 与引擎侧 `selector/js.ts` 同语义：html 转 data URL，http base 补 `<base href>`。
+     */
+    "showBrowser:function(u,h){var t=String(h==null?'':h),b=String(u==null?'':u);if(t){if(/^https?:\\/\\//i.test(b)&&!/<base\\s/i.test(t))t='<base href=\"'+b.replace(/\"/g,'&quot;')+'\">'+t;try{b='data:text/html;base64,'+btoa(unescape(encodeURIComponent(t)));}catch(e){}}post('startBrowser',[b,'']);},",
     'base64Encode:b64,base64Decode:unb64,',
     "toast:function(m){post('toast',[String(m==null?'':m),false]);},",
     "longToast:function(m){post('toast',[String(m==null?'':m),true]);},",
@@ -853,6 +859,12 @@ export function buildContentJavaShim(opts: { origin?: string; sid?: string } = {
      * ⇒ 这是「应用内浏览器」语义（**不是**系统外跳），宿主接 `startBrowser` 走页内导航。
      */
     "startBrowser:function(u,t){post('startBrowser',[String(u==null?'':u),String(t==null?'':t)]);},",
+    /**
+     * `#582` `java.showBrowser(url, html)` —— 把**一段 HTML** 交给内置浏览器显示。
+     * 七猫评论面板（段评/本章评）是 jsLib 自绘：气泡图点击后调它；缺这个 API 就静默无反应。
+     * 与引擎侧 `selector/js.ts` 同语义：html 转 data URL，http base 补 `<base href>`。
+     */
+    "showBrowser:function(u,h){var t=String(h==null?'':h),b=String(u==null?'':u);if(t){if(/^https?:\\/\\//i.test(b)&&!/<base\\s/i.test(t))t='<base href=\"'+b.replace(/\"/g,'&quot;')+'\">'+t;try{b='data:text/html;base64,'+btoa(unescape(encodeURIComponent(t)));}catch(e){}}post('startBrowser',[b,'']);},",
     "openVideoPlayer:function(u,t,a){post('openVideoPlayer',[String(u==null?'':u),String(t==null?'':t),!!a]);},",
     "openUrl:function(u,m){post('openUrl',[String(u==null?'':u),String(m==null?'':m)]);},",
     "longToast:function(m){post('toast',[String(m==null?'':m),true]);},",

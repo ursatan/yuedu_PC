@@ -20,6 +20,8 @@ import {
   // `#344` jsLib 三形态归一（JSON 映射表 / 单 URL / 内联 JS）—— core 唯一实现
   resolveJsLibText,
   resolveUrl,
+  // `#579` `<1,2,3>` 页码模式（与规则工坊 URL 探针同一份实现）
+  pickPagePattern,
   jsonGetString,
   EngineError,
   resolveSourceState,
@@ -1183,6 +1185,12 @@ async function parseExploreKinds(
         [INFOMAP_ENTRIES_KEY]: Object.fromEntries(infoMap),
         key: '',
         page: 1,
+        /**
+         * `#579` Legado `BookSourceExtensions.exploreKinds` 的 bindings 里**一定有 `baseUrl`**。
+         * 缺它时源脚本 `java.connect(baseUrl, header)` 拿到 `undefined` ⇒ core `assertHttpUrl`
+         * 抛 `Malformed URL:` ⇒ 用户看到分类只有一条 `ERROR:Malformed URL:`（📚聚合书库）。
+         */
+        baseUrl: env.baseUrl ?? '',
       };
       if (srcStub) {
         bindings['source'] = srcStub;
@@ -2132,6 +2140,12 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         warnOnce('url-js', url, `URL 选项 js 求值失败（保留原 URL）：${errText(e)}`);
       }
     }
+    /**
+     * `#579` `<1,2,3>` 页码模式（Legado `pagePattern`）—— 必须在**相对地址绝对化之前**替换，
+     * 否则 `new URL()` 会把 `<,index_1.html>` 编码成 `%3C,index_1.html%3E` ⇒ 站点 404。
+     * 与规则工坊 URL 探针共用 `core` 的 `pickPagePattern`（唯一实现）。
+     */
+    url = pickPagePattern(url, page).s;
     /**
      * `#405②` **剥离 `{,...}` 可选段**（非 Legado 语法，源作者约定）——必须在 baseUrl 补全**之前**，
      * 否则整段被当成路径一部分。咚漫 `exploreUrl`：`https://…/genre{,/error.html}#LOVE`。

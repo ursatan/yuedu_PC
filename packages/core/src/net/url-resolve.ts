@@ -38,3 +38,28 @@ export function resolveUrl(base: string | undefined, url: string): string {
     return u;
   }
 }
+
+/**
+ * `#579` **`<1,2,3>` 页码模式**（Legado `AnalyzeUrl.pagePattern`）—— 唯一实现。
+ *
+ * 语义：`<a,b,c>` 按 `page` 取第 N 项（1 起），**越界取最后一项**；`<单个值>` 不是页码模式，原样保留。
+ *
+ * 为什么必须抽成共享叶子：规则工坊的 URL 探针（`diag/url-probe.ts`）早就实现了它，
+ * 但**引擎真跑**（`engine.ts` 的 `fetchRuleUrl`）没实现 ⇒ 同一条源出现
+ * 「工坊试跑全通、发现页该分类没有内容」（用户实测 📥苦瓜书盘）：
+ * 真跑把 `/index_1.html` 的 `<,index_1.html>` 当成路径交给 `new URL()`
+ * ⇒ 编码成 `%3C,index_1.html%3E` ⇒ 站点 404。
+ */
+export function pickPagePattern(s: string, page: number): { s: string; used: boolean } {
+  if (!s.includes('<') || !s.includes('>')) return { s, used: false };
+  const p = Number.isFinite(page) && page > 0 ? Math.trunc(page) : 1;
+  let used = false;
+  const out = s.replace(/<([^<>]+)>/g, (_m, inner: string) => {
+    const parts = String(inner).split(',');
+    if (parts.length < 2) return '<' + inner + '>';
+    used = true;
+    const pick = p < parts.length ? parts[p - 1] : parts[parts.length - 1];
+    return String(pick ?? '').trim();
+  });
+  return { s: out, used };
+}

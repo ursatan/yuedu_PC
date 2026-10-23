@@ -334,13 +334,14 @@ export async function probeExplore(req: ExploreProbeRequest): Promise<ExplorePro
         vars: {},
       });
       /**
-       * bindings **与引擎 `parseExploreKinds` 同一组**：`$` / `infoMap` / `key` / `page` / `source`。
+       * bindings **与引擎 `parseExploreKinds` 同一组**：`$` / `infoMap` / `key` / `page` / `source` / `baseUrl`。
        * 特别注意**没有** `host`：语料里 `url: host + '/wanjie/'` 这种写法在真跑里同样是
        * `ReferenceError: host is not defined`（Legado 不注入 host）。探针照实报错，不替它补个 host
        * 让它「试跑通过、真跑失败」。
+       * `#579`：`baseUrl` 是 Legado 必带项（`java.connect(baseUrl, header)` 的源都靠它）。
        */
       const infoMap = req.infoMap ?? {};
-      const value = await env.jsEval(code, { $: '', infoMap, key: '', page: 1, ...(req.source ? { source: req.source } : {}) });
+      const value = await env.jsEval(code, { $: '', infoMap, key: '', page: 1, baseUrl: req.baseUrl ?? '', ...(req.source ? { source: req.source } : {}) });
       return finishFromValue(value, syntax, finish);
     }
     if (kind === 'json') {
@@ -353,7 +354,7 @@ export async function probeExplore(req: ExploreProbeRequest): Promise<ExplorePro
         // JS 对象字面量回落（与引擎同序）：单引号/无引号键/尾逗号都只有 eval 吃得下
         try {
           const { env } = makeProbeEnv({ vars: {}, ...(req.source ? { source: req.source } : {}) });
-          value = await env.jsEval(`(${raw})`, { $: '', infoMap: {}, key: '', page: 1 });
+          value = await env.jsEval(`(${raw})`, { $: '', infoMap: {}, key: '', page: 1, baseUrl: req.baseUrl ?? '' });
         } catch (e2) {
           const m = e2 instanceof Error ? e2.message : String(e2);
           const msg = parseErr instanceof Error ? parseErr.message : String(parseErr);

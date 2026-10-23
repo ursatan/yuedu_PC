@@ -141,3 +141,30 @@
 
 - `java-shims-577.test.ts` 3/3；最小探针实测 `new Paint()` 可用、`SecureRandom.nextInt(10)` 正常。
 - core typecheck 干净（★ 踩坑：`sandbox/worker-pool.ts` 是模板串，注释里写反引号会把字符串提前截断）。
+---
+
+# 2026-10-23 续 4（`#578`~`#582`：书院发现页/正文的五个引擎缺口）
+
+> 用户口径：「接下来重点放在引擎能力的优化，补全上来，以下均为书院→发现页-书源实际使用情况」。
+> 每条都先复现、再定位到我们自己的判据（不是「站点改版」），并补回归锁。
+
+| 编号 | 源 / 症状 | 真因 | 修法 |
+|-|-|-|-|
+| `#578` | 📷🔞HentaiCosplay：目录 `Illegal hexadecimal character "/" at index 0` | 源把 tocUrl 写成 `data:;base64,<url>,{"type":""}`；上游判据是 `type != null`（空串也算），我们写成 `trim() !== ''` ⇒ 按文本返回 URL，`hexDecodeToString` 必炸 | `engine.ts` 改 `bodyAsHex = typeOptRaw != null`（url-type-hex 锁 4/4） |
+| `#579` | 📚聚合书库：分类 `ERROR：Malformed URL` | `parseExploreKinds` 的 JS bindings 缺 Legado 必带的 `baseUrl` ⇒ `java.connect(baseUrl,…)` 拿到 undefined | 补 `baseUrl: env.baseUrl`（工坊探针同步） |
+| `#579` | 📥苦瓜书盘：分类「没有内容」，工坊试跑全通 | 真跑 `fetchRuleUrl` 没实现 `<1,2,3>` 页码模式 ⇒ `<,index_1.html>` 被 `new URL()` 编码成 `%3C,…%3E` ⇒ 404 | 把 `pickPagePattern` 提为 core 叶子（唯一实现），引擎在绝对化前替换 |
+| `#580` | 🔞Linpx：发现页无卡片 `Cannot read properties of null (reading '0')` | `java.webView` 静态兜底返回**裸 JSON**，源 jsLib 期望浏览器 JSON viewer 的 `<pre>[{…}]</pre>` | `asWebViewDocument()`：裸 JSON 包 `<pre>`；渲染失败回落静态抓取（js.ts 两处） |
+| `#581` | 🎨笔趣漫画：正文「本话图片加载为空」 | `asString` 对元素取 `textContent`，`<img>` 的 textContent 为空（worker 侧还是 `[object Object]`）⇒ raw 没有被抽的 `<img>` | 元素 / 元素描述符按 Legado `result.toString()` 取 `outerHTML` |
+| `#582` | ⭐七猫[官方]：段评/本章说/神评/书评不显示 | 源无 `ruleReview`，评论面板由 jsLib 自绘，点击调 `java.showBrowser(url, html)`；该 API 缺失（Proxy 空函数） | L1 / worker / 页面内 java 垫片三处补 `showBrowser`（html→data URL，http base 补 `<base href>`，走 `browser` 通道） |
+
+## 验证
+
+- core **926/926** · engine-legado **247/247**（含新增 `explore-url-579` 2 条）· web 541/541 · 三包 typecheck 干净。
+- 新增锁：`page-pattern-webview-579` 2/2 · `java-showbrowser-582` 3/3 · `url-type-hex` 4/4。
+- ★ 模板串纪律：`sandbox/worker-pool.ts` 注释里写反引号会把模板串提前截断（本轮踩过，已记入）。
+
+## 留账
+
+- 七猫评论面板的**气泡图渲染与 `callBackJs`**：`showBrowser` 已就位，但正文文本抽取仍把 `<img>` 归一为 `[图]`，
+  且 `ruleContent.callBackJs` 尚未接成用户动作 ⇒ 段评气泡不可见、书评入口点不到。属**源自绘 UI 渲染通道**，
+  需单独立项（沙箱渲染 + 点击回调），不在本轮范围。

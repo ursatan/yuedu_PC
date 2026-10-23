@@ -169,19 +169,9 @@ export interface UrlTemplateOut {
   unresolved: boolean;
 }
 
-/** `<1,2,3>` 页码模式的取值（Legado `pagePattern`，越界取最后一档） */
-function pickPagePattern(s: string, page: number): { s: string; used: boolean } {
-  if (!s.includes('<') || !s.includes('>')) return { s, used: false };
-  let used = false;
-  const out = s.replace(/<([^<>]+)>/g, (_m, inner: string) => {
-    const parts = String(inner).split(',');
-    if (parts.length < 2) return '<' + inner + '>'; // 不是页码模式（单个值），原样留
-    used = true;
-    const pick = page < parts.length ? parts[page - 1] : parts[parts.length - 1];
-    return String(pick ?? '').trim();
-  });
-  return { s: out, used };
-}
+/** `<1,2,3>` 页码模式的取值（Legado `pagePattern`，越界取最后一档）——`#579` 起统一在 core 叶子里 */
+import { pickPagePattern } from '../net/url-resolve';
+export { pickPagePattern };
 
 /**
  * **按引擎语义求值一条 URL 模板**（`#557`）。

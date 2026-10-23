@@ -199,7 +199,24 @@ function asJson(v: unknown): unknown {
 function asString(v: unknown): string {
   if (v == null) return '';
   if (typeof v === 'string') return v;
-  if (isNode(v)) return (v as Element).textContent ?? '';
+  /**
+   * `#581` **元素按 Legado `result.toString()` = `outerHtml`**（不是 textContent）。
+   *
+   * 用户报障 🎨笔趣漫画「正文加载失败：本话图片加载为空」：源 `ruleContent` 是
+   * `java.getElements(".rd-article-wr img")` 返回**元素集合**（并就地改 `src`）。
+   * 旧实现节点取 `textContent` —— `<img>` 的 textContent 是空串 ⇒ raw 变成 `"\n"`×N
+   * （worker 路径则是 `[object Object]`×N）⇒ 正文抽不到 `<img>` ⇒ 0 段。
+   * Legado 的 `getString` 走 `result.toString()`，jsoup 元素 = outerHtml；对齐后
+   * raw 直接是 `<img src="…">` 串，`extractFromRaw` 的 `IMG_ATTR_RES` 能取到 `data-original`。
+   *
+   * ⚠️ 元素描述符（worker 跨线程返回的 `{outerHTML,…}`，无 nodeType）必须同款处理，
+   * 否则 worker 路径仍会 `String(obj)` → `[object Object]`。
+   */
+  if (isNode(v)) return (v as Element).outerHTML ?? '';
+  if (isElementDescriptor(v)) {
+    const html = (v as { outerHTML?: unknown }).outerHTML;
+    return typeof html === 'string' ? html : '';
+  }
   // JS 段返回数组（Legado getStringList 语义：nextTocUrl 等处常见 URL 数组）→ 逐项连接
   if (Array.isArray(v)) return v.map((x) => asString(x)).join('\n');
   return String(v);

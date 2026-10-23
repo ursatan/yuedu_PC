@@ -963,6 +963,36 @@ export function syncRenderEnabled(): boolean {
  */
 export type BrowserOpenKind = 'show' | 'cookie';
 
+/**
+ * `#580` **把「裸 JSON 响应」包装成 WebView 会看到的文档**（Legado `java.webView` 语义）。
+ *
+ * 真浏览器打开 `application/json` 时，Chromium 会自动渲染成 `<pre>[{…}]</pre>`
+ * （默认 JSON viewer）。源作者正是依赖这个形态：🔞Linpx 的 jsLib
+ * `getWebviewJson()` 写 `html.match(/>\[\{.*?}]</)[0]` —— 浏览器里必命中。
+ *
+ * 我们的静态兜底抓取返回的是**裸 JSON**（`[{` 开头、没有 `<`）⇒ `match` 为 null
+ * ⇒ `Cannot read properties of null (reading '0')`，用户看到发现页无内容卡片。
+ * 只在「看起来是裸 JSON」时包装；HTML / 空串原样返回（零回归面）。
+ */
+export function asWebViewDocument(body: string): string {
+  const s = String(body ?? '');
+  const t = s.trimStart();
+  if (!t || !/^[[{]/.test(t)) return s;
+  // 已经带标签（站点返回的 JSONP/HTML 混排）⇒ 不重复包装
+  if (t.includes('<')) return s;
+  const esc = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return '<html><head></head><body><pre>' + esc + '</pre></body></html>';
+}
+
+/** `showBrowser` 用：把 HTML 包成 data URL（可带 base；`<base>` 只补一次） */
+function htmlToDataUrl(html: string, base: string): string {
+  let body = html;
+  if (/^https?:\/\//i.test(base) && !/<base\s/i.test(body)) {
+    body = '<base href="' + base.replace(/"/g, '&quot;') + '">' + body;
+  }
+  return 'data:text/html;base64,' + Buffer.from(body, 'utf8').toString('base64');
+}
+
 function renderOrFetch(
   url: string,
   hooks: {
@@ -984,12 +1014,20 @@ function renderOrFetch(
   // 用户点开正文就是十几秒卡顿且一无所获。空地址立即返回空（Legado startActivity 空意图也是空转）。
   if (!url.trim()) return '';
   hooks.onBrowserOpen?.(url, kind); // 记录「脚本想打开浏览器」及其**目的**（`#393`）——登录流程据此选浏览器
-  if (hooks.renderHtml) return hooks.renderHtml(url);
+  /**
+   * `#580` 渲染结果为空 ⇒ **回落静态抓取**（旧实现拿到空串就直接返回，源脚本看到的是空文档）。
+   * 渲染失败不应比「不渲染」更差。
+   */
+  if (hooks.renderHtml) {
+    const html = hooks.renderHtml(url);
+    if (html) return html;
+  }
   if (syncRenderEnabled()) {
     const html = syncRenderHtml(url);
     if (html) return html;
   }
-  return syncHttp('GET', url, undefined, undefined, hooks.baseHeaders, hooks.sync);
+  // `#580` 静态兜底拿到裸 JSON 时，按浏览器 JSON viewer 的形态包成 `<pre>…</pre>`
+  return asWebViewDocument(syncHttp('GET', url, undefined, undefined, hooks.baseHeaders, hooks.sync));
 }
 
 /** `#411` 文件 API 的未命中留痕（铁律 4：静默空值会被误判成「源侧规则写错」） */
@@ -1470,6 +1508,25 @@ function makeJavaStub(
     startBrowser: (url: unknown) => {
       hooks.onBrowserOpen?.(String(url), 'show'); // `#393` fire-and-forget「打开给人看」⇒ 应用内浏览器即可
       return ''; // Rhino 里真实返回 undefined；给 '' 更安全（有源把它当字符串拼，见 兽人小说站 return startBrowser(...)）
+    },
+    /**
+     * Legado `java.showBrowser(url, html, tag?)` —— **把一段 HTML 交给浏览器显示**。
+     *
+     * 用户报障 ⭐七猫[官方]：「段评/本章说/神评/书评」点不开。该源没有 `ruleReview`，
+     * 评论面板是 jsLib **自绘**：内容里的 SVG 气泡图带 `{"click":"qmC_OpenComment(...)"}`
+     * 选项，`qmC_OpenComment` 调 `java.showBrowser('https://api-cmnt.wtzw.com/', html, …)`。
+     * 我们此前没有这个 API（未知属性落 Proxy 兜底的空函数）⇒ 点击静默无反应。
+     *
+     * 实现：把 html 转成 `data:text/html;base64,…`（若给了 http base 且在 html 里补 `<base href>`，
+     * 让面板里的相对请求/接口仍打到正确域），走与 `startBrowser` 相同的 `browser` 通道
+     * （`kind='show'` ⇒ 应用内浏览器）。不返回内容（上游是 fire-and-forget）。
+     */
+    showBrowser: (url: unknown, html: unknown) => {
+      const base = String(url ?? '').trim();
+      const body = html == null ? '' : String(html);
+      const target = body.trim() ? htmlToDataUrl(body, base) : base;
+      if (target) hooks.onBrowserOpen?.(target, 'show');
+      return '';
     },
     /**
      * Legado `java.upLoginData(data: Map)`（`SourceLoginJsExtensions.kt:35-37`）——
@@ -3279,12 +3336,17 @@ export async function hostRpc(
     if (renderer) {
       try {
         return { body: await renderer(a.url, a.js ? { js: a.js } : undefined), headers: {}, code: 200 };
-      } catch (e) {
-        return { body: '', headers: {}, code: 0 };
+      } catch {
+        // `#580` 渲染失败 ⇒ 落到下面的静态抓取，不要直接给空文档
       }
     }
-    // 无渲染器：降级静态抓取（复用 http 分支语义）
-    return hostRpc(evalRule, 'http', { url: a.url });
+    // 无渲染器 / 渲染失败：降级静态抓取（复用 http 分支语义）；裸 JSON 按浏览器形态包成 <pre>
+    const r = (await hostRpc(evalRule, 'http', { url: a.url })) as { body?: unknown; headers?: Record<string, string>; code?: number } | null;
+    return {
+      body: asWebViewDocument(typeof r?.body === 'string' ? r.body : String(r?.body ?? '')),
+      headers: r?.headers ?? {},
+      code: r?.code ?? 0,
+    };
   }
   // java.webViewGetSource → 渲染 + js 注入 + sourceRegex 取资源 URL（Legado JsExtensions.kt:261-289）
   if (method === 'renderSource') {
