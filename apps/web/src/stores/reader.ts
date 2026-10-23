@@ -2276,7 +2276,13 @@ export const useReaderStore = defineStore('reader', () => {
     const mode = opts.cache ?? 'read';
     if (mode === 'read') {
       const hit = await getCachedChapter(sourceId.value, ch.payload);
-      if (hit) {
+      /**
+       * `#583` **旧缓存自愈**：`uiMarks` 是 10-23 才加的字段，之前写入的章节没有它。
+       * 若照旧直接命中 ⇒ 「目录点进去的第一章有本章说，切到第二章就没了」（用户实测）。
+       * 判据：**只有字段存在**（哪怕是空数组）才算「这份缓存知道按钮的事」；
+       * 缺字段 ⇒ 当作未命中，走网络重拉；该章之后由预缓存 / 显式缓存回写（`read` 模式本身不写盘）。
+       */
+      if (hit && hit.uiMarks !== undefined) {
         /**
          * `#144`：缓存里存的是**原文**（净化只在展示时做，见 `utils/replace-rules.ts` 文件头）
          * ⇒ **读缓存这条路径也必须过一遍净化**，否则会变成「第一次读净化了、再读就没有」——
@@ -2332,7 +2338,8 @@ export const useReaderStore = defineStore('reader', () => {
           // `#308`：HTML 正文一并落缓存（离线再读也能出播放器/图集）
           ...(r.html ? { html: r.html } : {}),
           ...(r.htmlBaseUrl ? { htmlBaseUrl: r.htmlBaseUrl } : {}),
-          ...(r.uiMarks ? { uiMarks: r.uiMarks } : {}),
+          // `#583` **必须写**（空数组也算已知）——旧缓存自愈靠这个字段是否存在
+          uiMarks: r.uiMarks ?? [],
           ...(r.subContent ? { subContent: r.subContent } : {}),
           ...(r.imageStyle ? { imageStyle: r.imageStyle } : {}),
           ...(r.imageDecode !== undefined ? { imageDecode: r.imageDecode } : {}),
@@ -2418,6 +2425,8 @@ export const useReaderStore = defineStore('reader', () => {
       // `#308`：HTML 正文同 `openChapter`，一并落缓存
       ...(r.html ? { html: r.html } : {}),
       ...(r.htmlBaseUrl ? { htmlBaseUrl: r.htmlBaseUrl } : {}),
+      // `#583` **必须写**（空数组也算已知）：否则预缓存的章节缺字段 ⇒ 切章后评论按钮消失
+      uiMarks: r.uiMarks ?? [],
       ...(r.subContent ? { subContent: r.subContent } : {}),
       ...(r.imageStyle ? { imageStyle: r.imageStyle } : {}),
       ...(r.imageDecode !== undefined ? { imageDecode: r.imageDecode } : {}),

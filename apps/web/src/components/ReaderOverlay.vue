@@ -22,6 +22,8 @@ import { useReadAloudStore } from '../stores/read-aloud';
 // 全局 Toast（操作反馈：已加书签 / 目录已更新 / 缓存进度…）
 import { toast } from '../toast';
 import { useSourcesStore } from '../stores/sources';
+// `#583+` 详情页「分组」行：书架位掩码判据的唯一实现
+import { isInGroup } from '../shelf-groups';
 // `#335` 页内导航：取一个 http(s) 地址并补壳（极简浏览器的「取页」唯一实现）
 // `#574`：顺带拿**原始 HTML**（站点定制弹窗的左栏要显示它，不重复取页）
 import { fetchWebPage } from '../utils/web-doc';
@@ -587,10 +589,69 @@ const isMedia = computed(
  * 已在书架 → 保持原来的「移出书架」一键行为（改分组请到书架卡片的「⇄ 分组」）。
  */
 const addShelfOpen = ref(false);
+/**
+ * `#583+` 详情页改版：同一个对话框承担两种入口 ——
+ *  · `add`  ：正文标题栏「加入书架」（原有语义）；
+ *  · `group`：详情页「分组」行的「设置分组」（未入架时确认后自动入架，已在架时只改分组）。
+ * 落地动作仍是 `r.addToShelf(groupId)`（它自身就兼容「已在架只更新分组」）。
+ */
+const shelfDlgMode = ref<'add' | 'group'>('add');
+function openShelfDialog(mode: 'add' | 'group'): void {
+  shelfDlgMode.value = mode;
+  addShelfOpen.value = true;
+}
+const shelfDlgTitle = computed(() => {
+  if (shelfDlgMode.value === 'add') return '加入书架';
+  return curShelfBook.value ? '修改分组' : '设置分组';
+});
+const shelfDlgConfirm = computed(() => (shelfDlgMode.value === 'add' || curShelfBook.value ? '保存' : '加入书架'));
 function onAddToShelf(groupId: number): void {
   r.addToShelf(groupId);
   addShelfOpen.value = false;
 }
+
+/* ── `#583+` 详情页信息区 / 简介折叠（用户 2026-10-23 改版）──────────────── */
+/** 当前书在书架里的记录（`notShelf` 的观影历史行不算） */
+const curShelfBook = computed(() => r.shelf.find((b) => b.key === r.currentKey && !b.notShelf));
+/** 分组名（默认「未分组」；一本书可同时属于多个组，全部列出） */
+const curGroupName = computed(() => {
+  const mask = curShelfBook.value?.group ?? 0;
+  const names = r.groups.filter((g) => isInGroup(mask, g.groupId)).map((g) => g.groupName);
+  return names.length ? names.join(' / ') : '未分组';
+});
+/** 设置分组对话框的预选值（取第一个命中组） */
+const curGroupId = computed(() => {
+  const mask = curShelfBook.value?.group ?? 0;
+  return r.groups.find((g) => isInGroup(mask, g.groupId))?.groupId ?? 0;
+});
+const detailAuthor = computed(() => String(r.detail?.author ?? ''));
+const detailLatest = computed(() => {
+  const m = r.detail?.meta ?? {};
+  const v = m['最新章节'] ?? m['更新至'] ?? m['最新'];
+  if (v) return String(v);
+  const chs = r.detail?.chapters ?? [];
+  return chs.length ? String(chs[chs.length - 1]?.title ?? '') : '';
+});
+const detailCategory = computed(() => (r.detail?.tags?.length ? r.detail.tags.join(' / ') : ''));
+/**
+ * 简介折叠：默认最多 200 字符；右下角「展开 / 收起」。
+ * ⚠️ 富文本简介（`<useweb>`/`<usehtml>`）**不能按字符切**（会切坏标签）⇒ 用高度钳制，
+ * 展开时恢复 `RichIntro` 的自适应高度。
+ */
+const introExpanded = ref(false);
+const introRaw = computed(() => String(r.detail?.summary ?? r.detail?.intro ?? ''));
+const introRich = computed(() => /^\s*<(useweb|usehtml)>/i.test(introRaw.value));
+const introNeedToggle = computed(() => introRich.value || introRaw.value.length > 200);
+const introShown = computed(() => {
+  if (introExpanded.value || introRich.value) return introRaw.value;
+  return introRaw.value.length > 200 ? introRaw.value.slice(0, 200) + '…' : introRaw.value;
+});
+watch(
+  () => r.currentKey,
+  () => {
+    introExpanded.value = false;
+  },
+);
 
 /**
  * 用当前详情的**目录**打开视频播放浮窗（目录 ⇒ 播放列表）。
@@ -979,7 +1040,7 @@ async function onRefreshContent(): Promise<void> {
   if (!r.chapter) return;
   await reloadChapter();
 }
-const refreshDetailLabel = computed(() => (refreshing.value ? '⟳ 刷新中…' : '↻ 刷新详情'));
+const refreshDetailLabel = computed(() => (refreshing.value ? '刷新中…' : '刷新'));
 const refreshDetailHint = computed(() => '重新加载详情与目录（不动阅读位置）');
 const refreshContentLabel = computed(() => (refreshing.value ? '⟳ 刷新中…' : '↻ 刷新正文'));
 const refreshContentHint = computed(() => '重新加载当前章正文（不动目录与阅读位置）');
@@ -1443,7 +1504,6 @@ function onUiMarkClick(m: ContentUiMark): void {
 /** 当前源记录（`customButton` / `eventListener` 两个开关由服务端 `publicSource` 下发） */
 const curSource = computed(() => st.sources.find((s) => s.id === String(r.sourceId ?? '')));
 const sourceUiCustomButton = computed(() => !!curSource.value?.customButton);
-const sourceUiClickableTitle = computed(() => !!curSource.value?.eventListener);
 /** 选项 `type` → 面板标题（源作者约定的类型名；未知类型给中性标题） */
 const SOURCE_UI_TITLES: Record<string, string> = {
   qmpl: '段评',
@@ -3674,7 +3734,7 @@ watch(
 
 <template>
   <!-- `#459`：去掉「点遮罩关闭」—— 只能由「关闭」按钮 / Esc（且只退当前层）关闭 -->
-  <div class="se-mask" v-if="r.open" :class="{ maxed: maximized, 'rd-view': !!r.chapter }">
+  <div class="se-mask" v-if="r.open" :class="{ maxed: maximized, 'rd-view': !!r.chapter, 'se-mask-detail': !r.chapter }">
     <!-- ★ `#270` 样式作用域隔离（用户 2026-10-04）：详情态与阅读态共用这个浮层面板，
          而阅读底色/背景图/栏位色是**内联**铺在 .se-panel 上 ⇒ 改阅读样式详情页跟着变。
          现在只在**阅读态**（r.chapter 非空）挂载；详情态回落到 CSS 的 background: var(--bg-1)
@@ -3696,16 +3756,18 @@ watch(
       }"
     >
       <div class="se-head">
-        <!-- 顶部左上角：正文视图时**不放章节标题**（用户 2026-09-30 Add），详情视图保留书名/作者 -->
+        <!-- 顶部左上角：正文视图**不放章节标题**；详情视图用固定文案「书籍详情」
+             （用户 2026-10-23：原「书名-作者」去掉，书名/作者在信息区各占一行）。 -->
         <template v-if="!r.chapter">
-          <strong>{{ r.detail?.title || (r.detailLoading ? '加载中…' : '详情') }}</strong>
-          <span class="se-kind" v-if="r.detail?.subtitle || r.detail?.author">{{ r.detail?.subtitle || r.detail?.author }}</span>
+          <strong>书籍详情</strong>
         </template>
         <!-- 5-4：书架里的书优先读**本地化**的详情/目录 ⇒ 明确告诉用户"这是本地数据、点刷新可重拉" -->
-        <span v-if="r.detailFromCache" class="se-cachechip" title="详情与目录来自本地缓存；点「↻ 刷新详情」才会重新拉取">💾 本地数据</span>
-        <!-- 加入书架：**固定**（不支持显隐）—— 用户 2026-10-03 定的：左侧只留这一枚 -->
-        <button v-if="!r.inCurrentShelf" class="btn mini" @click="addShelfOpen = true">加入书架</button>
-        <button v-else class="btn mini" @click="r.toggleShelf()">移出书架</button>
+        <span v-if="r.detailFromCache" class="se-cachechip" title="详情与目录来自本地缓存；点「刷新」才会重新拉取">💾 本地数据</span>
+        <!-- 加入书架：详情页已移到「分组」行（用户 2026-10-23）；正文页标题栏保留 -->
+        <template v-if="r.chapter">
+          <button v-if="!r.inCurrentShelf" class="btn mini" @click="openShelfDialog('add')">加入书架</button>
+          <button v-else class="btn mini" @click="r.toggleShelf()">移出书架</button>
+        </template>
         <span style="flex: 1"></span>
         <!-- 缓存进度（4-3 → `#207`）：后台跑，不挡阅读；任务统一由**下载中心**承载 -->
         <span v-if="cacheJob && (cacheJob.state === 'running' || cacheJob.state === 'queued')" class="rd-cachechip">
@@ -3713,19 +3775,9 @@ watch(
           <button class="rd-cachechip-stop" title="停止缓存" @click="dl.cancel(cacheJob.key)">✕</button>
         </span>
         <!-- ★ `#227` 详情页专属按钮：**不参与**显隐配置、**不收进「更多」**。
-             换源保持两页共用：详情页固定显示，正文页那枚由「按钮显示设置」管（默认收进「更多」）。 -->
+             `#583+` 用户 2026-10-23 改版：源名称 / 换源 / 加入书架 / 最大化 已移出标题栏
+             （源与换源进信息区「来源」行；加入书架并进「分组」行），这里只留刷新 / 清缓存。 -->
         <template v-if="!r.chapter && !r.rssArticle">
-          <!-- `#513` 当前源（书籍/影视详情共用）：太长自动截断，悬浮看全名；点击跳规则工坊该源编辑页。
-               放在「⇄ 换源」之前 —— 用户要求的位置。 -->
-          <button
-            v-if="curSourceName"
-            class="btn mini"
-            data-tool-detail="sourceName"
-            :title="`书源：${curSourceName}（点击打开规则工坊）`"
-            style="max-width: 10em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
-            @click="openSourceWorkshop()"
-          >{{ curSourceName }}</button>
-          <button class="btn mini" data-tool-detail="switch" title="换一个源来看这本书" @click="switchDlgOpen = true">⇄ 换源</button>
           <button
             class="btn mini" data-tool-detail="refreshDetail" :title="refreshDetailHint"
             :disabled="refreshing || r.detailLoading" @click="onRefreshDetail()"
@@ -3736,7 +3788,6 @@ watch(
             title="清理本书的本地缓存（正文 + 目录本地化）；没有缓存时跳过"
             @click="onClearBookCache()"
           >🧹 清缓存</button>
-
         </template>
         <!-- 可配置的按钮（**仅正文页**；哪些常显由「更多 → 按钮显示设置」决定，没常显的仍在「更多」里） -->
         <template v-else>
@@ -3772,8 +3823,10 @@ watch(
           :title="siteCfg ? `站点定制（已生效：${siteHost}）` : `给 ${siteHost} 加 CSS/JS 与阅读模式`"
           @click="siteDlgOpen = true"
         >🎨 定制</button>
-        <!-- 最大化（用户 2026-09-28）：浮层铺满整个界面（不是全屏 API），正文宽度不变 -->
+        <!-- 最大化（用户 2026-09-28）：浮层铺满整个界面（不是全屏 API），正文宽度不变。
+             `#583+`：详情页标题栏不再提供（用户 2026-10-23），阅读界面保留。 -->
         <button
+          v-if="r.chapter"
           class="btn mini" :title="maximized ? '还原窗口大小' : '最大化：铺满整个界面（正文宽度不变）'"
           @click="toggleMax()"
         >{{ maximized ? '⧉ 还原' : '⛶ 最大化' }}</button>
@@ -4045,38 +4098,52 @@ watch(
              （下面的 `v-if="r.contentLoading || r.detailLoading"` 那条），首章到位即切正文，
              避免「卡片 → 详情页 → 阅读页」的两跳观感。 -->
         <template v-else-if="r.detail && !r.directRead">
-          <div class="rd-head">
+          <!-- `#583+` 详情页三区布局（用户 2026-10-23）：
+               上区 = 封面(1) : 信息(2)；中区 = 简介（默认 200 字，可展开）；下区 = 目录（结构不变）。 -->
+          <div class="det-top">
             <img
               v-if="r.detail.cover"
               :src="imgSrc(r.detail.cover, { sourceId: r.sourceId, cover: true })"
-              class="rd-cover" alt="" loading="lazy" decoding="async"
+              class="rd-cover det-cover" alt="" loading="lazy" decoding="async"
               @error="($event.target as HTMLImageElement).style.display = 'none'"
             />
-            <div style="min-width: 0">
-              <!-- `#583` 源的 `eventListener`：点击书名发 `clickBookName`（七猫书评的入口之一，
-                   源规则里的提示原文就是「点击书名、定制按钮可查看书友评价」）。 -->
-              <div class="rd-title" :class="{ 'rd-src-link': sourceUiClickableTitle }"
-                :title="sourceUiClickableTitle ? '源脚本：点击书名（clickBookName）' : ''"
-                @click="sourceUiClickableTitle ? openSourceUi({ event: 'clickBookName', title: '书评' }) : undefined"
-              >{{ r.detail.title }}</div>
-              <!-- `#583` 源的 `customButton`：Legado 详情页的「自定义按钮」⇒ clickCustomButton -->
-              <button
-                v-if="sourceUiCustomButton" class="btn mini rd-src-btn" :disabled="sourceUiBusy"
-                title="源脚本的自定义按钮（Legado customButton → clickCustomButton）"
-                @click="openSourceUi({ event: 'clickCustomButton', title: '源按钮' })"
-              >📌 源按钮</button>
-              <div class="sub" v-if="r.detail.subtitle || r.detail.author">{{ r.detail.subtitle || r.detail.author }}</div>
-              <div class="meta-grid" v-if="r.detail.meta && Object.keys(r.detail.meta).length">
-                <span v-for="(v, k) in r.detail.meta" :key="k" class="meta-item" v-show="v"><b>{{ k }}</b>{{ v }}</span>
+            <div class="det-fields">
+              <div class="det-name">{{ r.detail.title }}</div>
+              <div class="det-row"><b>作者：</b><span>{{ detailAuthor }}</span></div>
+              <div class="det-row">
+                <b>来源：</b>
+                <button
+                  v-if="curSourceName" class="det-link" :title="`书源：${curSourceName}（点击打开规则工坊）`"
+                  @click="openSourceWorkshop()"
+                >{{ curSourceName }}</button>
+                <span v-else>—</span>
+                <button class="btn mini" title="换一个源来看这本书" @click="switchDlgOpen = true">⇄ 换源</button>
+                <!-- `#583` 源的 customButton：源脚本的自定义动作（七猫：书评） -->
+                <button
+                  v-if="sourceUiCustomButton" class="btn mini" :disabled="sourceUiBusy"
+                  title="源脚本的定制按钮（Legado customButton；七猫为书评）"
+                  @click="openSourceUi({ event: 'clickCustomButton', title: '书评' })"
+                >📌 书评</button>
               </div>
-              <div class="tag-row" v-if="r.detail.tags && r.detail.tags.length">
-                <span v-for="t in r.detail.tags" :key="t" class="tag">{{ t }}</span>
+              <div class="det-row"><b>最新：</b><span class="det-ellipsis" :title="detailLatest">{{ detailLatest || '—' }}</span></div>
+              <div class="det-row">
+                <b>分组：</b><span>{{ curGroupName }}</span>
+                <button class="btn mini" title="选择书架分组（未加入书架时确认后自动加入）" @click="openShelfDialog('group')">设置分组</button>
               </div>
-              <!-- 简介：引擎契约字段是 summary（历史别名 intro）——曾经只读 intro → 简介永不显示。
-                   渲染交给 RichIntro：普通简介走「纯文本 + pre-wrap」（保住 formatIntro 还原的换行，⑤）；
-                   以 `<useweb>`/`<usehtml>` 开头的富文本走沙箱 iframe（对齐 Legado 的 WebView，②）。 -->
-              <RichIntro v-if="r.detail.summary || r.detail.intro" :text="r.detail.summary || r.detail.intro" />
+              <div class="det-row"><b>分类：</b><span class="det-ellipsis" :title="detailCategory">{{ detailCategory || '—' }}</span></div>
             </div>
+          </div>
+          <!-- 中区：简介。纯文本按 200 字符截断；富文本（`<useweb>`）按高度折叠，避免切坏标签。 -->
+          <div v-if="introRaw" class="det-intro">
+            <div class="det-intro-body" :class="{ clamped: introRich && !introExpanded }">
+              <RichIntro :text="introShown" />
+            </div>
+            <button
+              v-if="introNeedToggle"
+              class="det-intro-toggle" data-intro-toggle
+              :title="introExpanded ? '收起简介' : '展开全部简介'"
+              @click="introExpanded = !introExpanded"
+            >{{ introExpanded ? '收起' : '展开' }}</button>
           </div>
           <div class="rd-toc-head">
             <h3 class="rd-chapter">目录（{{ r.detail.chapters?.length ?? 0 }} 章）</h3>
@@ -4294,7 +4361,9 @@ watch(
     <!-- 加入书架：选分组 / 就地新建分组（①-3） -->
     <AddToShelfDialog
       v-if="addShelfOpen"
-      title="加入书架"
+      :title="shelfDlgTitle"
+      :initial-group-id="curGroupId"
+      :confirm-text="shelfDlgConfirm"
       :book-title="r.detail?.title"
       @confirm="onAddToShelf"
       @close="addShelfOpen = false"
@@ -4583,6 +4652,13 @@ watch(
   display: flex; align-items: flex-start; justify-content: center;
   padding: 4vh 16px;
 }
+/* `#583+` 详情页遮罩（用户 2026-10-23）：原来是纯透明压暗、能看清下面的页面；
+   改为 50% 压暗 + 高斯模糊（`backdrop-filter` 只作用于遮罩**背后**，面板本身清晰）。 */
+.se-mask.se-mask-detail {
+  background: rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
 .se-panel {
   /* `position: relative`：**侧滑目录/缓存对话框都是本浮层的子浮层**，绝对定位以这里为边界
      （用户 A：目录不再从窗口右侧滑入，而是从阅读浮层右侧滑入） */
@@ -4674,12 +4750,7 @@ watch(
    的 16）一致 —— 否则页眉文字与正文文字的左右边缘差 4px，视觉上「页眉没跟正文对齐」。
    `flex:1; min-height:0` 不能少（下方追加的朗读浮条会被顶出浮层外，`#203` 踩过）。 */
 .se-body { padding: 14px 16px; overflow: auto; flex: 1; min-height: 0; }
-.rd-head { display: flex; gap: 14px; margin-bottom: 12px; }
 .rd-title { font-weight: 700; font-size: 17px; }
-/* `#583` 源 `eventListener`：书名可点（源脚本的 clickBookName 动作，七猫书评入口） */
-.rd-title.rd-src-link { cursor: pointer; text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
-.rd-title.rd-src-link:hover { color: var(--accent, #0f766e); }
-.rd-src-btn { margin-top: 6px; }
 .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
 /* 简介的样式已移入 RichIntro（需要 pre-wrap 与 iframe 两种形态）；本类不再使用 */
 
@@ -4687,6 +4758,27 @@ watch(
 .meta-item { font-size: 12px; color: var(--muted); }
 .meta-item b { color: var(--faint); margin-right: 4px; font-weight: 500; }
 .rd-cover { width: 96px; height: 130px; object-fit: cover; border-radius: 8px; background: var(--bg3); flex: none; }
+/* ── `#583+` 详情页顶部信息区（用户 2026-10-23：左右 1:2，封面 ×2）──────────── */
+.det-top { display: flex; gap: 16px; margin-bottom: 12px; align-items: flex-start; }
+.det-cover { width: 192px; height: 260px; }
+.det-fields { flex: 2 1 0; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.det-name { font-weight: 700; font-size: 21px; line-height: 1.35; }
+.det-row { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; }
+.det-row > b { flex: none; color: var(--faint); font-weight: 500; }
+.det-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.det-link {
+  min-width: 0; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  background: none; border: 0; padding: 0; color: var(--brand, #4c8bf5);
+  font-size: 13px; cursor: pointer; text-decoration: underline dotted;
+}
+.det-ellipsis { max-width: 100%; }
+/* ── 中区：简介（默认 200 字 / 富文本按高度折叠）────────────────────────── */
+.det-intro { position: relative; margin: 2px 0 6px; }
+.det-intro-body.clamped { max-height: 168px; overflow: hidden; }
+.det-intro-toggle {
+  display: block; margin: 4px 0 0 auto; background: none; border: 0;
+  color: var(--brand, #4c8bf5); font-size: 12px; cursor: pointer; padding: 2px 0;
+}
 .rd-chapter { font-size: 13px; color: var(--muted); margin: 14px 0 8px; }
 /* 目录标题行 + 音频源操作（播放全部 / 正在播放提示） */
 .rd-toc-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

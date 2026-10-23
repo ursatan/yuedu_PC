@@ -2,7 +2,7 @@
 
 > ★ **未完成事项的唯一编号源**（报编号即可：`做 #209`）；其它 live 文档只放指针。
 >
-> **下一个可用号 = `#584`**（`#308`~`#583` 已登记；`#492`~`#494` 随 10-17 21:54 回滚作废，号已消耗不复用）· **下一个可用决断号 = `D15`**。
+> **下一个可用号 = `#585`**（`#308`~`#584` 已登记；`#492`~`#494` 随 10-17 21:54 回滚作废，号已消耗不复用）· **下一个可用决断号 = `D15`**。
 >
 > ★ 口径容忍 5000；原文见 [done-index](../archive/backlog-done-index.md)。
 
@@ -123,7 +123,8 @@
 → **10-23 续 ✅（`#571`~`#575`）**：`#571` 壳层 `document.write/open` 写保护（163 白屏真因）· `#572` RSS 文章直达阅读路由统一（搜索页 + 源内搜索浮层）· `#573` Ctrl+F 只属增强编辑器 · `#574` 站点定制弹窗三栏（只读 HTML 源码 + CSS/JS CodeField）+ 设置页批量列表 · `#575` 网页即正文会话同站链接改页内跳转（不再重开阅读会话）。
 → **10-23 续 3（`#576`/`#577`）**：`#576` 站点定制加「🖥 动态取页」（复用 `/api/doctor/fetch-page`）· `#577` 垫片补 `android.graphics.Paint` + `java.security.SecureRandom`（禁漫图解码 / 微信读书登录）。
 → **10-23 续 4 ✅（`#578`~`#582`）**：`#578` 显式空 type 也走 hex（HentaiCosplay 目录）· `#579` 发现页 `baseUrl` 绑定 + `<1,2,3>` 页码模式（聚合书库 / 苦瓜书盘）· `#580` webView 裸 JSON 包成 `<pre>`（Linpx）· `#581` 元素按 outerHTML 序列化（笔趣漫画正文）· `#582` `java.showBrowser` 三处补齐（七猫评论面板）。**留账**：七猫评论气泡渲染 + `callBackJs` 动作通道。
-→ **10-23 续 5 ✅（`#583`）「源自绘 UI 渲染通道」**：源把段评/本章说/神评/书评画进正文（`img` + `,{…click…}` 选项），**正文仍是文本阅读模式**（第一版下发 html 走 iframe 被用户否决：丢阅读样式/划词/高亮/分页）—— ① 引擎 `extractFromRaw` 先把选项图换哨兵再清理，正文照旧 `paragraphs`，按钮抽成 `uiMarks`（`para/img/click/type/style/label`）；② 阅读器把段评气泡放进 `<p>` 末尾、整宽条放段后/章末（`<img>` 无文本节点 ⇒ 划词偏移不变；气泡 1.05em、整宽条 `max-height:36px`）；③ 点击 → `POST /api/source-ui/eval` → `hub.evalUiAction` 在源真实环境求值 ⇒ `showBrowser` 面板用**半宽** `InAppBrowser`（920→460px）打开；详情页按 `customButton`/`eventListener` 出「源按钮 / 可点书名」；面板 `qmRun` 走 `buildSourceRunBridge` + InAppBrowser RPC 回填。真机：七猫正文 40 段 / 无 html / 本章说 mark 1 条；面板 11,138 字、书评 11,102 字。
+→ **10-23 续 5 ✅（`#583`）「源自绘 UI 渲染通道」**：源把段评/本章说/神评/书评画进正文（`img` + `,{…click…}` 选项），**正文仍是文本阅读模式**（第一版下发 html 走 iframe 被用户否决：丢阅读样式/划词/高亮/分页）—— ① 引擎 `extractFromRaw` 先把选项图换哨兵再清理，正文照旧 `paragraphs`，按钮抽成 `uiMarks`（`para/img/click/type/style/label`）；② 阅读器把段评气泡放进 `<p>` 末尾、整宽条放段后/章末（`<img>` 无文本节点 ⇒ 划词偏移不变；气泡 1.05em、整宽条 `max-height:36px`）；③ 点击 → `POST /api/source-ui/eval` → `hub.evalUiAction` 在源真实环境求值 ⇒ `showBrowser` 面板用**半宽** `InAppBrowser`（920→460px）打开；详情页按 `customButton`/`eventListener` 出「源按钮 / 可点书名」；面板 `qmRun` 走 `buildSourceRunBridge` + InAppBrowser RPC 回填。真机：七猫正文 40 段 / 无 html / 本章说 mark 1 条；面板 11,138 字、书评 11,102 字。**同日修复**：预缓存 `fetchAndCacheChapter` 漏写 `uiMarks` ⇒ 切章后按钮消失；旧缓存缺字段时按未命中重拉（自愈）。
+→ **10-23 续 6 ✅（`#584`）详情页三区改版**：标题栏固定「书籍详情」+ 只留 刷新/清缓存/关闭；上区 封面(×2) : 信息(1:2)（书名/作者/来源+换源+书评/最新/分组/分类）；中区简介 200 字截断 + 收起/展开（富文本按高度折叠）；下区目录不变；详情遮罩 50% 压暗 + `backdrop-filter: blur(10px)`。加入书架并入「分组」行（设置分组即入架）。
 
 ---
 
