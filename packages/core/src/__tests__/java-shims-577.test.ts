@@ -62,6 +62,11 @@ test('#577 java.security.SecureRandom：nextInt 范围正确、nextBytes 就地�
 
 test('#577 worker 侧同步实现：graphics.Paint 与 SecureRandom 的 Java 语义', () => {
   const src = readFileSync(new URL('../sandbox/worker-pool.ts', import.meta.url), 'utf8');
-  assert.match(src, /return \{ BitmapFactory: BitmapFactory, Bitmap: Bitmap, Canvas: Canvas, Paint: Paint \}/, 'worker 的 android.graphics 必须暴露 Paint');
+  // `#587` 补 Rect（禁漫天堂六参 drawBitmap 的 src/dst 矩形）；锁同步带上它
+  assert.match(
+    src,
+    /return \{ BitmapFactory: BitmapFactory, Bitmap: Bitmap, Canvas: Canvas, Paint: Paint, Rect: Rect \}/,
+    'worker 的 android.graphics 必须暴露 Paint/Rect',
+  );
   assert.match(src, /this\.nextBytes = function \(bytes\) \{[\s\S]*?for \(var i = 0; i < len; i\+\+\) bytes\[i\] = rnd\[i\]/, 'worker 的 nextBytes 必须就地填充（不能把参数当长度）');
 });
