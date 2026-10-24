@@ -2106,37 +2106,55 @@ const BUILTIN_GLOBAL_NAMES = new Set([
   'queueMicrotask', 'structuredClone', 'console', 'globalThis',
 ]);
 
-function hoistStmts(names: Iterable<string>, allowBuiltin?: ReadonlySet<string>): string {
-  const list = [...names].filter((n) => !BUILTIN_GLOBAL_NAMES.has(n) || allowBuiltin?.has(n) === true);
+/**
+ * **原生全局快照**（模块加载时一次；此后永不被源库覆盖）。
+ * 用途见 {@link hoistStmts}：内置名要做「`new Map()` 落原生、`Map(x)` 落源库」的双语义 shim。
+ */
+const NATIVE_GLOBALS: Record<string, unknown> = (() => {
+  const out: Record<string, unknown> = {};
+  for (const n of BUILTIN_GLOBAL_NAMES) {
+    const v = (globalThis as Record<string, unknown>)[n];
+    if (typeof v === 'function') out[n] = v;
+  }
+  return out;
+})();
+
+/**
+ * 把声明挂到 `globalThis`（Rhino「函数声明即全局」仿真）。
+ *
+ * ★ **内置名一律用 `new.target` 双语义 shim**（`#595` 的残留 + `#601`，2026-10-24）：
+ * 源库 jsLib 里普遍自己写 `function Map(e){ … }`（qyyuapi 系聚合源、🏷晋江文学都有），
+ * 而 L1 为了让 Rhino「函数声明即全局」把 jsLib 每个函数 `globalThis[n]=n` ——
+ * **Node 内置 `Map` 被顶掉**。求值**期间**宿主自己的代码被回调（`source.getLoginInfoMap()`
+ * 的桩里 `new Map([...])`）就调到了源库版（其 `this` 是新实例、没有 `getHeaderMap`/`source`）
+ * ⇒ `Cannot read properties of undefined (reading 'getLoginInfoMap')` /
+ * `this.getHeaderMap is not a function`（取证栈：`at new Map (jsLib 定义处) ← 宿主桩`）。
+ *
+ * 两种写法源库**同时**在用，所以既不能一律覆盖、也不能一律不挂：
+ *  · `Map(x)` / `this.Map(x)` ⇒ 源库版（普通调用分支）
+ *  · `new Map(x)`          ⇒ **原生**（`new.target` 非空分支）—— 宿主桩与把 Map 当数据结构的代码都靠它
+ * ⇒ 既不破坏源库语义，也不会污染宿主。原生引用来自 {@link NATIVE_GLOBALS}（加载时快照）。
+ *
+ * ⚠️ 已知边界：源库**在自己的函数体里** `new Map(...)` 时，`Map` 走的是它自己的函数声明
+ * （词法作用域，不经 `globalThis`）⇒ 仍是源库版。那是源自身矛盾（上游 Rhino 同样如此），不修。
+ */
+function hoistStmts(names: Iterable<string>): string {
+  const list = [...names];
   if (!list.length) return '';
   return (
-    list.map((n) => `try{if(typeof ${n}!=="undefined") globalThis[${JSON.stringify(n)}]=${n};}catch(e){}`).join('') + '\n'
+    list
+      .map((n) =>
+        NATIVE_GLOBALS[n]
+          ? `try{if(typeof ${n}!=="undefined")globalThis[${JSON.stringify(n)}]=(function(){var __f=${n};` +
+            `var __N=(globalThis.__yueduNativeGlobals||{})[${JSON.stringify(n)}];if(!__N)return __f;` +
+            `var __w=function(){return new.target?new __N(...arguments):__f.apply(this,arguments);};` +
+            `try{__w.prototype=__N.prototype;}catch(e){}return __w;})();}catch(e){}`
+          : `try{if(typeof ${n}!=="undefined") globalThis[${JSON.stringify(n)}]=${n};}catch(e){}`,
+      )
+      .join('') + '\n'
   );
 }
 
-/**
- * 源**明确**依赖 `this.<内置名>(…)` 的内置名（语料唯一例：🏷晋江文学的 jsLib 写
- * `this.Map("fl")` 调它自己定义的 `function Map`）。
- *
- * 只有这种源才**允许**把同名函数 hoist 到 `globalThis`（即接受「求值期间宿主 Map 被顶掉」的旧行为）——
- * 否则宁可让这一句 `this.Map()` 失效，也不能污染宿主（见 {@link BUILTIN_GLOBAL_NAMES} 的事故说明）。
- * 取舍依据：语料 737 源里 `this.<内置名>(` **只有 1 例**，而内置名被覆盖导致的 NULL_DEREF 是 **65 源**。
- */
-const THIS_CALL_BUILTIN_RE = /this\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
-
-function builtinsCalledViaThis(...texts: Array<string | undefined>): Set<string> {
-  const out = new Set<string>();
-  for (const t of texts) {
-    if (!t) continue;
-    THIS_CALL_BUILTIN_RE.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = THIS_CALL_BUILTIN_RE.exec(t)) !== null) {
-      const n = m[1] as string;
-      if (BUILTIN_GLOBAL_NAMES.has(n)) out.add(n);
-    }
-  }
-  return out;
-}
 
 /** 扫描脚本里的声明名：函数声明（可提升，前置挂）与 var 声明（语句赋值，后置挂）分开 */
 function scanDecls(code: string, fns: Set<string>, vars: Set<string>): void {
@@ -2404,8 +2422,6 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
     headers: () => opts.getSourceHeaders?.() ?? {},
   });
   const lib = opts.lib ? `${opts.lib}\n` : '';
-  /** 本求值器允许 hoist 到 globalThis 的**内置名**（只有源真写 `this.<内置名>(` 才算，见 builtinsCalledViaThis） */
-  const allowBuiltin = builtinsCalledViaThis(opts.lib);
   // lib（jsLib）里的函数声明提升到 fn 体顶部 → 前置挂到 globalThis 供 `this.foo()` 使用
   const libFns = new Set<string>();
   const libVarsTmp = new Set<string>();
@@ -2442,17 +2458,28 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       (n) => /^[A-Za-z_$][\w$]*$/.test(n) && !JS_RESERVED.has(n),
     );
     if (!names.length) return null;
+    /**
+     * 把 lib 的顶层声明收集进 scope（`with(scope)` 用）。
+     *
+     * ★ **内置名要收 `globalThis[n]`（= 上面刚 hoist 的 shim），不能 bind 原函数**（`#601`）：
+     * 这条 collect 执行时，`${n}` 在工厂作用域里解析到的是**源库自己的** `function Map`；
+     * 若直接 `Map.bind(globalThis)` 放进 scope，`with` 里 `new Map(...)` 就会 `new` 源库版
+     * ⇒ `this` 是新实例、没有 `getHeaderMap`/`source` ⇒ `#595`/`#601` 的现象照旧。
+     * 收 shim（`new.target` 已分流）才能让「`new Map` 走原生、`Map(x)` 走源库」同时对。
+     */
     const collect = names
-      .map(
-        (n) =>
+      .map((n) => {
+        const pick = NATIVE_GLOBALS[n] ? `globalThis[${JSON.stringify(n)}]` : `${n}.bind(globalThis)`;
+        return (
           `try{ if (typeof ${n} !== 'undefined') __yueduLibScope[${JSON.stringify(n)}] =` +
-          ` typeof ${n} === 'function' ? ${n}.bind(globalThis) : ${n}; }catch(e){}`,
-      )
+          ` typeof ${n} === 'function' ? ${pick} : ${n}; }catch(e){}`
+        );
+      })
       .join('\n');
     try {
       // eslint-disable-next-line @typescript-eslint/no-implied-eval
       return new Function(
-        `${lib}${hoistStmts(libFns, allowBuiltin)}\nvar __yueduLibScope = {};\n${collect}\nreturn __yueduLibScope;`,
+        `${lib}${hoistStmts(libFns)}\nvar __yueduLibScope = {};\n${collect}\nreturn __yueduLibScope;`,
       ) as unknown as () => Record<string, unknown>;
     } catch (e) {
       console.warn('[js] jsLib 预编译失败，回退逐次编译路径：', e instanceof Error ? e.message : e);
@@ -2461,12 +2488,6 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
   })();
   const l1Eval = (code: string, bindings: Record<string, unknown>, retried = false): unknown => {
     ctxHolder.value = bindings?.['$'];
-    /**
-     * 本次求值的内置名放行名单 = 创建时（lib 里 `this.Map()`）∪ 本次 code 里出现的。
-     * 合并而非替换：`this.Map()` 可能只写在 jsLib 的某个函数里，而 code 只调那个函数。
-     */
-    const allowNow = builtinsCalledViaThis(code);
-    for (const n of allowBuiltin) allowNow.add(n);
     /**
      * `#474`：本次求值的 `org.jsoup` 桥实例（**与下面 `org` / `Packages.org` 共用同一份**）。
      * 源脚本两种写法都有：裸全局 `org.jsoup.Jsoup.parse(...)` 与 `Packages.org.jsoup.Jsoup.parse(...)`；
@@ -2477,6 +2498,8 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
     const orgNs = nsProxy(makeOrgStub(new JsoupDom()), 'org');
     const full: Record<string, unknown> = {
       ...thisScope, // this.M / this.get / this.put / this.setHeaders / this.encode
+      /** 原生全局快照（hoistStmts 的 shim 靠它回落，见该函数注释） */
+      __yueduNativeGlobals: NATIVE_GLOBALS,
       java,
       cookie,
       cache,
@@ -2594,8 +2617,8 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
        * ⇒ 能跑的脚本**零额外开销**（热路径不多编译一次），也不会误伤函数体内部的 return。
        */
       prepared = retried
-        ? `${hoistStmts(codeFns, allowNow)}${hoistStmts(codeVars, allowNow)}(function(){\n${body}\n})()`
-        : `${hoistStmts(codeFns, allowNow)}${body}`;
+        ? `${hoistStmts(codeFns)}${hoistStmts(codeVars)}(function(){\n${body}\n})()`
+        : `${hoistStmts(codeFns)}${body}`;
       /**
        * ★ **同名 `var` 预置**（否则注入的绑定会被静默遮蔽成 undefined）。
        *
@@ -2632,14 +2655,14 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
           '__yueduScope',
           '__yueduCode',
           `${preassign}with(__yueduScope){\nvar __yueduRet=eval(__yueduCode);\n}` +
-            `${hoistStmts(codeVars, allowNow)}return __yueduRet;`,
+            `${hoistStmts(codeVars)}return __yueduRet;`,
         );
         return fnWithLib.call(g, scope, prepared);
       }
       // eslint-disable-next-line @typescript-eslint/no-implied-eval
       const fn = new Function(
-        `${lib}${hoistStmts(libFns, allowNow)}${preassign}var __yueduRet=eval(${JSON.stringify(prepared)});` +
-          `${hoistStmts(codeVars, allowNow)}return __yueduRet;`,
+        `${lib}${hoistStmts(libFns)}${preassign}var __yueduRet=eval(${JSON.stringify(prepared)});` +
+          `${hoistStmts(codeVars)}return __yueduRet;`,
       );
       return fn.call(g);
 
@@ -4143,8 +4166,6 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     const hoistFns = new Set<string>();
     const hoistVars = new Set<string>();
     scanDecls(normalized, hoistFns, hoistVars);
-    /** 内置名放行名单（见 hoistFns 下发处注释）：lib 与 code 都要看（`this.Map()` 可能写在任一处） */
-    const allowBuiltinW = builtinsCalledViaThis(lib, code);
     /**
      * ⚠️ **含同步 HTTP 的脚本必须给更大的求值超时**，否则「把同步 HTTP 超时调到 15s」这条改动
      * 在 worker 路径上**完全无效** —— worker 的默认求值超时（池的 `defaultTimeoutMs`，10s）会先炸，
@@ -4167,10 +4188,10 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
       .eval<unknown>({
         code: inlineVarFnHoist(normalized),
         bindings: workerBindings,
-        // ★ 与 L1 同一条判据：内置名默认不 hoist（否则源库的 `function Map` 会顶掉 worker 的
-        //   `Map`，见 BUILTIN_GLOBAL_NAMES 的事故说明）。只有源真写 `this.<内置名>(` 才放行。
-        hoistFns: [...hoistFns].filter((n) => !BUILTIN_GLOBAL_NAMES.has(n) || allowBuiltinW.has(n)),
-        hoistVars: [...hoistVars].filter((n) => !BUILTIN_GLOBAL_NAMES.has(n) || allowBuiltinW.has(n)),
+        // 内置名由 worker 侧 __yueduHoist 用「new.target 双语义 shim」挂（见该函数注释），
+        // 所以这里**不过滤**：名字全量下发，是否 shim 由 worker 按原生快照判断。
+        hoistFns: [...hoistFns],
+        hoistVars: [...hoistVars],
         rpc,
         ...(HTTP_API_RE.test(code) ? { timeoutMs: httpTimeoutMs + 5_000 } : {}),
       })

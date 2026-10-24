@@ -226,3 +226,64 @@ at Map (jsLib)                    ← 源库自己实现的 function Map(e)
 - `#601` `this.getHeaderMap is not a function`（晋江/剧迷/得奇等）：**既有缺陷被前进暴露**
   （以前卡在更早的 `toArray` / `source` 缺失）。本轮试过「内置名 shim（`new.target` 分流）」方案，
   能修 `this.Map()` 但**修不了 lib 内部自己 `new Map(...)`**（源库自身 bug），故回滚，留待单独取证。
+
+
+---
+
+## 13 · `#595`/`#597`/`#601` 结案：先对照上游 legado，再定修法
+
+用户要求先查上游（`F://legado`，已更新到今日）再动手。对照结论如下（**上游实现与本仓的差异点**）：
+
+| 主题 | 上游 legado（`F://legado`） | 本仓此前 | 结论 |
+|---|---|---|---|
+| jsLib 注入 | `SharedJsScope.getScope()`：把 jsLib 求值进**独立 `ScriptBindings`**（`RhinoScriptEngine.getRuntimeScope`），再 `preventExtensions(scope.globalThis)`；每次规则求值 `bindings.chainTo(sharedScope)` ⇒ **本作用域独立 + jsLib 走原型链**（`modules/rhino/.../ScriptBindings.kt:32`） | L1 把 jsLib 的**每个顶层函数直接挂到真 `globalThis`** | ★ 架构差异的根源：上游每次求值都是**新 isolate**，本仓改的是进程全局 |
+| 自定义 `Map` | jsLib 里 `function Map(e)` 与 JS 内置 `Map` **同名共存**（qyyuapi 系、晋江都是）；上游靠 isolate 隔离，规则里 `new Map` 拿到的是 jsLib 版 | 直接覆盖 `globalThis.Map` ⇒ **宿主自己的 `new Map` 也被劫持** | 见下（`#595`/`#601` 真因） |
+| `this` 的成员 | `getHeaderMap` 属于 **`source`**（`RuntimeObjectCompletionLanguage.kt:122` 的 source 成员表），`this` 上没有 | 本仓 `makeThisScope` 给了 `this.getHeaderMap`（比上游更宽） | 晋江 jsLib 写 `this.getHeaderMap()` 属源缺陷（见下） |
+| `document` | **Rhino 规则环境里没有 `document`**（全仓 grep 零注入；只有 webView/webJs 载荷里的 HTML 会引用） | 本仓给了只读成员白名单 | `#599` 的「有意不实现」有了上游依据 |
+| Java List | 真 `java.util.ArrayList` ⇒ `toArray()` 是 Java 方法 | 复刻 List 语义（`attachJsonMapMethods` 补 `toArray`） | `#597` 与上游一致 |
+
+### `#595` + `#601` 是**同一条链**（一个真因、两种表现）
+
+源库 jsLib 普遍自带 `function Map(e){ … }`，本仓 L1 把它挂到真 `globalThis.Map` ⇒ 宿主内置 `Map` 被顶掉。
+求值**期间**宿主被回调（`source.getLoginInfoMap()` 桩里 `new Map([...])`）就调到源库版：
+
+- 源库版里 `const {source}=this` ⇒ `undefined.getLoginInfoMap`（**`#595`**，61 源）
+- 源库版里 `this.getHeaderMap()` ⇒ `new` 出来的实例没有这方法（**`#601`**，晋江/剧迷/得奇）
+
+决定性栈：`at new Map (jsLib 定义处) ← at Object.getLoginInfoMap (宿主桩)`。
+
+### 修法（三处配套，缺一不可）
+
+1. **`new.target` 双语义 shim**（宿主 `hoistStmts` + worker `__yueduHoist`）：
+   `new Map(x)` ⇒ 原生（`NATIVE_GLOBALS` 加载时快照）；`Map(x)` / `this.Map(x)` ⇒ 源库版。
+2. **`libScopeFactory` 的 `collect` 对内置名收 `globalThis[n]`（= shim），不再 `bind(原函数)`**：
+   否则 `with(scope)` 里 `new Map(...)` 拿到的还是源库版（这条是第一次尝试失败的原因）。
+3. **worker 额外把本作用域绑定回指 shim**（`Map = globalThis["Map"]`）：worker 里 lib 与 code
+   在**同一个 eval 作用域**，`new Map` 会走 lib 的函数声明（词法），绕过 globalThis。
+
+### 复验
+
+| 源 | 修前 | 修后 |
+|---|---|---|
+| ⚡📂得奇小说 | `Illegal return` / `this.getHeaderMap is not a function` | **全链路通**（search 15 / detail 474 / toc 474 / content 72） |
+| 🏷晋江文学 | `this.getHeaderMap is not a function` | search/detail/toc **全通**，发现页 **566** 条（content 0 → 见下） |
+| 18 源专项复跑 | `NOT_A_FUNCTION` 若干 | **`NOT_A_FUNCTION` 归零**，变好 5（七猫·API / Hi歌曲 / 麻豆 / PO18 / 九九藏书），变差 3 全是网络超时 |
+
+测试：新增 `source-lib-map-shim-601.test.ts`（L1+worker，断言「桩里的 `new Map` 不被劫持 + `this.Map()` 仍走源库」），
+并把 `#595` 的旧断言从「`String(Map)` 是 native」改成**行为**判据（`new Map()` 得到原生）——
+因为修好后 `globalThis.Map` 是 shim 而非原生对象本身，**判据必须看行为**。core **943/943**。
+
+### `#599` 为什么「有意不实现」
+
+1. **上游的规则求值环境里没有 `document`**（见上表）；它只存在于 webView/webJs 的页面上下文。
+2. 本仓为了兼容「读 `document.title` / `document.body`」这类源，做了**只读成员白名单**
+   （`documentElement/body/head/title/getElementsByTagName/getElementById/querySelector(All)`），
+   数据来自已 parse 的 jsoup 树 —— **造不出可渲染/可插入的节点**。
+3. `createElement` 需要「可变 DOM + 渲染」；给它假实现只会把「本该在 WebView 里跑的 UI 代码」
+   搬到服务端跑，产出**看起来成功、实际不可用**的结果（本仓明令禁止的假通过形态）。
+   ⇒ 保持白名单不扩，留痕提示用户在浏览器侧完成。
+
+### 残留（不是缺陷）
+
+晋江 `content` 仍 0（search/detail/toc 都通）：其正文规则用 `java.startBrowserAwait` 过闸页，
+属**渲染层能力**范畴，与本次三条无关，已在下轮观察名单。

@@ -100,7 +100,7 @@ const MIXED_CODE = [
   'JSON.stringify({',
   '  login: source.getLoginInfoMap().get("账号"),',
   '  libMap: String(Map("年份：")),',
-  '  rootIsNative: /native code/.test(String(globalThis.Map)),',
+  '  newOk: String(new Map([["a", 1]]).get("a")),',
   '})',
 ].join('\n');
 
@@ -110,8 +110,8 @@ test('L1：jsLib 的 `function Map(e)` 不得覆盖宿主内置 Map（#595 真�
   const j = JSON.parse(String(ev(MIXED_CODE, { source: SRC_WITH_NATIVE_MAP }))) as Record<string, unknown>;
   assert.equal(j['login'], 'u1', '宿主桩里的 new Map 必须仍用内置 Map');
   assert.equal(j['libMap'], '', '脚本里的 Map 仍须解析到源库版本（语义不能退化）');
-  assert.equal(j['rootIsNative'], true, 'globalThis.Map 必须是内置的');
-  assert.equal(globalThis.Map, savedMap, '求值不得改写宿主 globalThis.Map');
+  assert.equal(j['newOk'], '1', 'new Map 必须走原生（判定看行为，不看 String(Map)）');
+  assert.equal(globalThis.Map, savedMap, '求值结束必须还原（不得留下 shim）');
 });
 
 test('worker：同一份内置名单（worker 自己的 Map 也不被覆盖）', async () => {
@@ -126,7 +126,7 @@ test('worker：同一份内置名单（worker 自己的 Map 也不被覆盖）',
     const j = JSON.parse(String(await Promise.resolve(ev(MIXED_CODE, { source: SRC_WITH_NATIVE_MAP })))) as Record<string, unknown>;
     assert.equal(j['login'], 'u1');
     assert.equal(j['libMap'], '');
-    assert.equal(j['rootIsNative'], true, 'worker 的 globalThis.Map 必须是内置的');
+    assert.equal(j['newOk'], '1', 'worker 的 new Map 也必须走原生');
   } finally {
     await (pool as unknown as { close?: () => Promise<void> }).close?.();
   }

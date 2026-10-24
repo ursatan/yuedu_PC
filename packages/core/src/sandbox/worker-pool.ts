@@ -1676,6 +1676,25 @@ function timeFmt(ms, pattern) {
 }
 
 /**
+ * 原生全局快照（worker 启动时一次，早于任何作业，故不会被源库污染）。
+ * 用途同宿主 selector/js.ts 的 NATIVE_GLOBALS：内置名要做「new Map() 落原生、Map(x) 落源库」的 shim。
+ * 本段在模板串内：禁反引号与美元花括号。
+ */
+var __yueduNativeGlobals = (function () {
+  var names = (',Array,Object,Function,String,Number,Boolean,Date,RegExp,Error,TypeError,Map,Set,' +
+    'WeakMap,WeakSet,Promise,JSON,Math,ArrayBuffer,DataView,parseInt,parseFloat,isNaN,isFinite,' +
+    'encodeURIComponent,decodeURIComponent,setTimeout,setInterval,console,').split(',');
+  var o = {};
+  for (var i = 0; i < names.length; i++) {
+    var n = names[i];
+    if (!n) continue;
+    var v = globalThis[n];
+    if (typeof v === 'function') o[n] = v;
+  }
+  return o;
+})();
+
+/**
  * 顶层声明提升（对齐 L1 的 hoistStmts）：把脚本里的顶层声明挂到 globalThis。
  *
  * 为什么必须：Legado 用 Rhino，**函数声明即全局属性** → 源脚本大量写 this.foo()，
@@ -1690,6 +1709,22 @@ function __yueduHoist(names) {
   for (var i = 0; i < names.length; i++) {
     var n = names[i];
     if (typeof n !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n)) continue;
+    var N = __yueduNativeGlobals[n];
+    if (typeof N === 'function') {
+      // 内置名：new.target 双语义 shim（new 走原生、普通调用走源库版）。与宿主 hoistStmts 同判据。
+      //
+      // ⚠️ worker 与 L1 的差异：这里 lib 与 code 在**同一个 eval 作用域**里（宿主把 lib 拼进 code），
+      // 所以 code 里的 new Map(...) 会解析到 **lib 的函数声明**（词法作用域），绕过 globalThis 的 shim
+      // ⇒ 仍然 new 源库版。故除了挂 globalThis，还要把**本作用域的绑定**回指 shim：
+      // Map = globalThis["Map"]（函数声明绑定在 sloppy 下可赋值）。
+      // 这样 lib 内部的 Map(x) 也走 shim 的普通分支（→ 源库版），语义不变。
+      const key = JSON.stringify(n);
+      out += 'try{if(typeof ' + n + '!=="undefined"){globalThis[' + key + ']=(function(){var __f=' + n +
+        ';var __N=(globalThis.__yueduNativeGlobals||{})[' + key + '];if(!__N)return __f;' +
+        'var __w=function(){return new.target?new __N(...arguments):__f.apply(this,arguments);};' +
+        'try{__w.prototype=__N.prototype;}catch(e){}return __w;})();' + n + '=globalThis[' + key + '];}}catch(e){}';
+      continue;
+    }
     out += 'try{if(typeof ' + n + '!=="undefined") globalThis[' + JSON.stringify(n) + ']=' + n + ';}catch(e){}';
   }
   return out;
@@ -2285,6 +2320,8 @@ async function runEval(msg, retried) {
     // this.M / this.get / this.put / this.setHeaders / this.encode / this.getHeaderMap
     // ——与 L1 的 makeThisScope 逐项一致（此前后者定义了却没接上，导致 worker 里 this.* 全缺）
     ...thisScope,
+    // 原生全局快照（__yueduHoist 的 shim 靠它回落）
+    __yueduNativeGlobals: __yueduNativeGlobals,
     java,
     cookie,
     cache,
