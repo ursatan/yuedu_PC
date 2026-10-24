@@ -18,6 +18,8 @@ import { execFileSync } from 'node:child_process';
 import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, wireOkhttpTransport, needsJavaBridgeL1, setJavaBridgeSourceLabel, nsProxy } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
 // #526 worker 侧 android.graphics 的宿主执行端（唯一一份像素实现，worker 只持句柄）
 import { AndroidBitmap, makeAndroidGraphicsNs } from './android-graphics';
+// `#613`/`#615` java 文件面（getFile/readFile/getTxtInFolder/unzipFile/getZip*Content）
+import { makeJavaFileApi } from './java-file';
 // #160：缺省同步 HTTP 改为 worker 版（不依赖子进程），curl 保留为兜底。见 net/sync-fetch-worker.ts
 import { defaultSyncFetch } from '../net/sync-fetch-worker';
 import { recordTruncatedFetch } from '../net/truncated-log';
@@ -1236,6 +1238,15 @@ function makeJavaStub(
 ): Record<string, unknown> {
   // `#411` 文件 API（同一份判据给 java.importScript/cacheFile/readTxtFile/deleteFile 四个键）
   const readTxtFileImpl = makeScriptFileApi(variables, hooks);
+  /**
+   * `#613`/`#615`：`getFile` / `readFile` / `getTxtInFolder` / `unzipFile` / `getZip*Content`。
+   * 与 `makeScriptFileApi` **共用同一份文件层**（`makeCacheOps(variables)`）⇒ `downloadFile`
+   * 落的东西 `readFile` 就能读到。真文件系统部分限制在 `YUEDU_JAVA_FILE_DIR` 内（越界抛错）。
+   */
+  const javaFileImpl = makeJavaFileApi(makeCacheOps(variables), {
+    fetchText: (url) => syncHttpSpec(url, {}, hooks.baseHeaders, hooks.sync),
+    warn: (tag, msg) => fileWarn(tag, msg),
+  });
   const base: Record<string, unknown> = {
     log: (...a: unknown[]) => console.log('[legado-js]', ...a),
     // Legado JsExtensions.kt:60-70 —— java.toast / java.longToast 都是「弹给用户看」的反馈。
@@ -1415,10 +1426,25 @@ function makeJavaStub(
      * 详细语义与「为什么必须实现」见 `selector/js-file.ts` 的头注（18AV 登录页整段求值失败）。
      */
     cacheFile: readTxtFileImpl.cacheFile,
-    readTxtFile: readTxtFileImpl.readTxtFile,
+    /**
+     * `readTxtFile(path[, charset])`：`#613` 起**先文件层、再真文件系统**（上游是
+     * `externalCache` 目录里的真文件；本仓两层合一，文件层不回退）。
+     */
+    readTxtFile: (p: unknown, charset?: unknown) => readTxtFileImpl.readTxtFile(p) || javaFileImpl.readTxtFile(p, charset),
     deleteFile: readTxtFileImpl.deleteFile,
     importScript: readTxtFileImpl.importScript,
     downloadFile: readTxtFileImpl.downloadFile,
+    // `#613`：getFile / readFile / getTxtInFolder（上游 JsExtensions.kt:802-925）
+    getFile: javaFileImpl.getFile,
+    readFile: javaFileImpl.readFile,
+    getTxtInFolder: javaFileImpl.getTxtInFolder,
+    // `#615`：zip（上游 JsExtensions.kt:877-995）
+    unzipFile: javaFileImpl.unzipFile,
+    unArchiveFile: javaFileImpl.unArchiveFile,
+    un7zFile: javaFileImpl.un7zFile,
+    unrarFile: javaFileImpl.unrarFile,
+    getZipStringContent: javaFileImpl.getZipStringContent,
+    getZipByteArrayContent: javaFileImpl.getZipByteArrayContent,
     // 对称加密（Legado java.createSymmetricCrypto —— AES/CBC/ECB，key/iv 取 UTF-8 字节）
     createSymmetricCrypto: (transformation: string, key: unknown, iv?: unknown) => {
       const parts = String(transformation).split('/');
@@ -2558,7 +2584,7 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
    * lib 构建失败（源本身语法错）也自动回退，让旧路径按原样报错（错误信息带源码行号，更贴近源）。
    */
   /**
-   * `#611` **step 1：求值作用域「chainTo」化**（默认关，`YUEDU_JS_CHAINSCOPE=1` 开启）。
+   * `#611` **求值作用域「chainTo」化**（step 1 落地 + step 2 翻默认；`YUEDU_JS_CHAINSCOPE=0` 可关）。
    *
    * ★ 上游依据：`modules/rhino/.../ScriptBindings.kt:32-46` 的 `chainTo` ——
    *   jsLib 求值进**独立 bindings**，每次规则求值 `bindings.chainTo(sharedScope)`
@@ -2572,10 +2598,17 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
    * 规则求值层再 `Object.create(libScope)` 作为本层（写落本层、读走原型链），
    * 与上游 `chainTo` 的「父可读 / 写落本层」逐条对齐。
    *
-   * ⚠️ **默认关**：核心 eval 路径必须可回退（`#491` 纪律）。本轮只保证「开与关两套测试都绿」，
-   *    真源码验收通过后再翻默认（step 2 起做 worker 侧 + 翻默认）。
+   * ## step 2（2026-10-25）：真源码验收后**翻为默认开**
+   *  · 护栏一：core 全量「开 / 关」两种模式**各跑一遍全绿**（977）；
+   *  · 护栏二：**真源码验收** —— 482 源里 **32 个带内联 jsLib 的真实源**逐条对拍两条路径，
+   *    结果 **32/32 完全一致**（含源库自带 `function Map` 的晋江，即 `#601` 那条链），
+   *    探针 `tmp/probe-611-real-sources.mts`（离线、不发网络，只测本改动的三件事）。
+   * 回退：`YUEDU_JS_CHAINSCOPE=0`（`#491` 纪律：核心 eval 路径必须可回退）。
+   *
+   * ⚠️ 未覆盖：**worker 侧**仍是「lib 与 code 同一 eval 作用域」（宿主把 lib 拼进 code）
+   * ⇒ 带 `java.ajax` 的规则走 worker 时仍是旧语义 ⇒ 记 `#611` step3。
    */
-  const chainScope = process.env['YUEDU_JS_CHAINSCOPE'] === '1';
+  const chainScope = process.env['YUEDU_JS_CHAINSCOPE'] !== '0';
   const libScopeFactory: (() => Record<string, unknown>) | null = (() => {
     if (!opts.lib || !lib) return null;
     if (process.env['YUEDU_JS_LIBSCOPE'] === '0') return null;
@@ -4006,6 +4039,47 @@ export async function hostRpc(
     const a = (args ?? {}) as { k?: unknown; v?: unknown };
     javaScope?.put?.(String(a.k ?? ''), String(a.v ?? ''));
     return '';
+  }
+  /**
+   * `#613`/`#615` —— worker 的**新文件面**（`getFile`/`readFile`/`getTxtInFolder`/
+   * `unzipFile`/`getZip*Content`）回流宿主 —— 与 `downloadFile` 同手法（判据全在宿主，
+   * worker 只搬运参数），宿主实现见 `selector/java-file.ts`。
+   *
+   * ⚠️ `getFile` 在 L1 返回的是**带方法的 File 形态对象**，**不可结构化克隆**（postMessage 传不过去）
+   * ⇒ worker 路径退化成「绝对路径字符串」（等价 `String(f)`）；`f.getAbsolutePath()` 这类调用
+   * 在 worker 里拿不到。语料 0 命中（口径见 `java-file.ts` 头注），故接受这个退化并写明。
+   */
+  if (
+    method === 'getFile' ||
+    method === 'readFile' ||
+    method === 'getTxtInFolder' ||
+    method === 'unzipFile' ||
+    method === 'unArchiveFile' ||
+    method === 'un7zFile' ||
+    method === 'unrarFile' ||
+    method === 'getZipStringContent' ||
+    method === 'getZipByteArrayContent'
+  ) {
+    const a = (args ?? {}) as { path?: unknown; url?: unknown; charset?: unknown };
+    const impl = javaScope as Record<string, unknown> | undefined;
+    const fn = impl?.[method];
+    if (typeof fn !== 'function') return method === 'readFile' || method === 'getZipByteArrayContent' ? null : '';
+    try {
+      if (method === 'getFile') {
+        const f = (fn as (p: unknown) => { getAbsolutePath?: () => string })(a.path);
+        return String(f?.getAbsolutePath?.() ?? '');
+      }
+      if (method === 'getZipStringContent') {
+        return (fn as (u: unknown, p: unknown, c?: unknown) => string)(a.url, a.path, a.charset);
+      }
+      if (method === 'getZipByteArrayContent') {
+        return (fn as (u: unknown, p: unknown) => Uint8Array | null)(a.url, a.path);
+      }
+      return (fn as (p: unknown) => unknown)(a.path);
+    } catch (e) {
+      fileWarn(`worker:${method}`, `java.${method} 失败：${e instanceof Error ? e.message : String(e)}`);
+      return method === 'readFile' || method === 'getZipByteArrayContent' ? null : '';
+    }
   }
   /**
    * `#411` —— worker 的 `java.importScript / cacheFile / readTxtFile / deleteFile`。

@@ -2373,6 +2373,18 @@ async function runEval(msg, retried) {
         typeof url === 'undefined' && !/^data:/i.test(String(content == null ? '' : content))
           ? rpc('downloadFile', { url: String(content == null ? '' : content) })
           : rpc('downloadFile', { content: content == null ? '' : String(content), url: String(url == null ? '' : url) }),
+      /* #613 java 文件面（宿主实现，判据同源）：getFile 在 worker 里退化为绝对路径字符串
+         （File 形态对象带方法，不可结构化克隆），readFile 返回 Uint8Array 或 null。 */
+      getFile: (p) => rpc('getFile', { path: String(p == null ? '' : p) }),
+      readFile: (p) => rpc('readFile', { path: String(p == null ? '' : p) }),
+      getTxtInFolder: (p) => rpc('getTxtInFolder', { path: String(p == null ? '' : p) }),
+      /* #615 zip（宿主实现）：unzipFile 返回相对路径；getZip* 走宿主解码 */
+      unzipFile: (p) => rpc('unzipFile', { path: String(p == null ? '' : p) }),
+      unArchiveFile: (p) => rpc('unArchiveFile', { path: String(p == null ? '' : p) }),
+      un7zFile: (p) => rpc('un7zFile', { path: String(p == null ? '' : p) }),
+      unrarFile: (p) => rpc('unrarFile', { path: String(p == null ? '' : p) }),
+      getZipStringContent: (u, p, c) => rpc('getZipStringContent', { url: String(u == null ? '' : u), path: String(p == null ? '' : p), charset: c == null ? '' : String(c) }),
+      getZipByteArrayContent: (u, p) => rpc('getZipByteArrayContent', { url: String(u == null ? '' : u), path: String(p == null ? '' : p) }),
       // —— 摘要（node crypto 自足；算法名归一对齐 L1 digestAlgoName）——
       digestHex: (data, algorithm) => {
         try { return createHash(digestAlgoName(algorithm)).update(String(data ?? ''), 'utf-8').digest('hex'); }

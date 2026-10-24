@@ -6,7 +6,8 @@
  *
  * step 1 只做最小一步：**jsLib 的顶层声明不再写到真 `globalThis`**（旧行为的架构性缺陷，
  * 是 `#595`/`#601` 两条事故链的根），规则求值层用 `Object.create(libScope)` 当本层。
- * 默认**关**（`YUEDU_JS_CHAINSCOPE=1` 开启）—— 核心 eval 路径必须可回退（`#491` 纪律），
+ * step 2（2026-10-25）真源码验收（32 个真实 jsLib 对拍 32/32 一致）后 **翻为默认开**，
+ * 关 = `YUEDU_JS_CHAINSCOPE=0`（`#491` 纪律：核心 eval 路径必须可回退）。
  * 所以本文件**两种模式都测**：关 = 锁旧行为不倒退，开 = 锁新语义成立。
  */
 import { test } from 'node:test';
@@ -24,8 +25,8 @@ const LIB = [
 
 function makeEval(chain: boolean) {
   const prev = process.env['YUEDU_JS_CHAINSCOPE'];
-  if (chain) process.env['YUEDU_JS_CHAINSCOPE'] = '1';
-  else delete process.env['YUEDU_JS_CHAINSCOPE'];
+  // step 2 之后**默认是开** ⇒ 关必须显式给 '0'
+  process.env['YUEDU_JS_CHAINSCOPE'] = chain ? '1' : '0';
   try {
     return createJsEvaluator({ variables: createVariableStore(), lib: LIB }) as (
       code: string,
