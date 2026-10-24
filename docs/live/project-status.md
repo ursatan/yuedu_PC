@@ -112,4 +112,6 @@
 
 | **10-24 第一百一十七批**（`#606`/`#604`） | `#606` qyyuapi 五层缺陷（未编码/超时/静默/不落盘）· `#604` `openUrl`/`downloadFile`/`ajaxTestAll` ⇒ 兽人小说站 detail 0→全链路通；core 963 | — |
 
+| **10-24 第一百一十八批**（`#605`） | `java.net.URL`+`HttpURLConnection`（JDK 四条硬语义）· 类桥对表（缺 33）⇒ 花花短剧全链路通 | — |
+
 > 历史快照 `../archive/` · 变更 `../logs/` · 待办 [`backlog.md`](backlog.md)。

@@ -731,7 +731,7 @@ export function makeIoNs(): Record<string, unknown> {
       return this.buf.length - this.pos;
     }
   }
-  return { ByteArrayOutputStream, ByteArrayInputStream };
+  return { ByteArrayOutputStream, ByteArrayInputStream, ...makeJavaIoStreamNs() };
 }
 
 /* ---- java.util 集合（原 js.ts 实现迁移，避免两处漂移） ---- */
@@ -772,6 +772,8 @@ export function makeJavaPackages(): Record<string, unknown> {
       HashMap: JavaHashMap,
       List: JavaArrayList,
       Map: JavaHashMap,
+      /** `#605`：`java.util.zip.GZIPInputStream`（番茄系 hpost 解压；见 java-net.ts） */
+      zip: makeJavaZipNs(),
       Arrays: {
         asList: (a: unknown) => (Array.isArray(a) ? a : [a]),
         toString: (a: unknown) => String(a),
@@ -803,6 +805,8 @@ export function makeJavaPackages(): Record<string, unknown> {
       SecureRandom: makeSecureRandomCtor(),
     },
     io: makeIoNs(),
+    /** `#605`：`new Packages.java.net.URL(u).openConnection()`（番茄系 / 花花短剧 6 源） */
+    net: makeJavaNetNs(nest),
     nio: {
       ByteBuffer: {
         allocate: (n: unknown) => {
@@ -850,6 +854,12 @@ export function makeJavaPackages(): Record<string, unknown> {
     { get: (t, prop: string) => (prop in t ? t[prop] : (warnMissingJavaClass(prop), nest(prop))) },
   );
 }
+
+/**
+ * `#605` `java.net.URL` / `HttpURLConnection` 与配套流（`BufferedReader` 等）。
+ * 实现见 `java-net.ts`（上游是真 JDK 类；番茄系手写 HTTP 客户端整条链都压在这几个类上）。
+ */
+import { makeJavaNetNs, makeJavaIoStreamNs, makeJavaZipNs } from './java-net';
 
 /** StrResponse 工厂注入点（由 js.ts wire，避免循环 import） */
 export let strResponseFactory: ((url: string, body: string, code: number) => unknown) | null = null;

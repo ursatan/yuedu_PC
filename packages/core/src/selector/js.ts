@@ -47,6 +47,7 @@ import { prepareRequest } from '../net/url-prep';
 import { getVarValue } from './rule-analyzer';
 import { withFormEncodedBody } from '../net/form-body';
 import { encodeUrlForCurl } from '../net/url-resolve';
+import { wireJavaNetTransport } from './java-net';
 // `D11`：闸页（年满18岁声明）静默过闸 —— 判据唯一实现在 net/gate-pass.ts（L1 与 worker 宿主同源）
 import { planAgeGatePass, applySessionCookie } from '../net/gate-pass';
 import { selectJsoup } from './jsoup-select';
@@ -2828,6 +2829,33 @@ const javaImporterCtor = makeJavaImporterCtor();
 wireStrResponseFactory(makeStrResponse);
 // `#538` okhttp3 桥（L1 侧）的同步传输：复用 syncHttp（= java.ajax 同一条出口）。
 // 与 `#529` jsoup 桥同款防御式取值（syncHttp 正常返回字符串；个别 transport 返回富对象）。
+/**
+ * `#605` **`java.net.URL(...).openConnection()` 的同步传输**（L1 侧）。
+ *
+ * 复用 `syncHttp`（= `java.ajax` 的同一条出口：URL 选项解析 + 源级默认头 + Cookie + 同步传输），
+ * 不另开 fetch 通道。两点有意处理：
+ *  ① **强制 `Accept-Encoding: identity`**：本仓同步传输只有**文本**面（curl / SAB worker 都回字符串），
+ *     让站点压缩等于把二进制塞进 utf8 解码器 ⇒ 必然损坏。源里 `GZIPInputStream` 的分支因此不会触发
+ *     （`Content-Encoding` 不含 gzip），解压类仍实现着（防御 + 有源无条件包一层）。
+ *  ② body 用 `Buffer.from(bytes).toString('utf-8')`：语料里 hpost 的 body 都是 JSON 文本/表单串。
+ */
+wireJavaNetTransport((req) => {
+  const headers: Record<string, string> = { ...(req.headers ?? {}), 'Accept-Encoding': 'identity' };
+  const bodyText = req.body && req.body.length ? Buffer.from(req.body).toString('utf-8') : undefined;
+  const res = syncHttp(req.method as 'GET', req.url, bodyText, headers as Record<string, unknown>);
+  const r = res as unknown as {
+    body?: () => string;
+    statusCode?: () => number;
+    headers?: () => Record<string, string>;
+  };
+  const text = typeof r?.body === 'function' ? String(r.body()) : String(res ?? '');
+  const code = typeof r?.statusCode === 'function' ? r.statusCode() : 200;
+  const hs = typeof r?.headers === 'function' ? (r.headers() ?? {}) : {};
+  const lower: Record<string, string> = {};
+  for (const [k, v] of Object.entries(hs)) lower[String(k).toLowerCase()] = String(v);
+  return { code, headers: lower, body: new Uint8Array(Buffer.from(text, 'utf-8')) };
+});
+
 wireOkhttpTransport((method, url, body, headers) => {
   const res = syncHttp(method as 'GET', url, body, headers as Record<string, unknown>);
   const r = res as unknown as { body?: () => string; statusCode?: () => number; headers?: () => Record<string, string> };

@@ -473,13 +473,113 @@ const __PACKAGES_NS = (function () {
       this.close = function () { return undefined; };
     },
   };
+  /**
+   * #605 new Packages.java.net.URL(u).openConnection()：番茄系/花花短剧的手写 HTTP 客户端整条链
+   * 压在这上面（setRequestMethod / setRequestProperty / getOutputStream().write / getResponseCode /
+   * getHeaderField / getInputStream|getErrorStream → GZIPInputStream → BufferedReader.readLine）。
+   *
+   * 传输复用 rpc('http')（与 java.ajax 同一条宿主出口：源级默认头 / Cookie / 表单体编码 / 超时一致）。
+   * 时序照 JDK：openConnection 不发请求，getResponseCode/getInputStream/connect 才发。
+   * 语义照 JDK：>=400 时 getInputStream 抛，错误体只能走 getErrorStream。
+   * 本段位于模板串内：禁止反引号。
+   */
+  function __yueduOpenConnection(urlStr) {
+    // 强制不压缩：本仓的流是**文本**面（rpc('http') 回来的是已解码字符串），
+    // 让站点 gzip 等于把二进制塞进 utf8 解码器。脚本若显式设了 Accept-Encoding 会覆盖这里。
+    var headers = { 'Accept-Encoding': 'identity' };
+    var chunks = [];
+    var bodyLen = 0;
+    var method = 'GET';
+    var resp = null;
+    var fire = function () {
+      if (resp) return resp;
+      var bodyText = '';
+      if (chunks.length) {
+        var all = new Uint8Array(bodyLen);
+        var off = 0;
+        for (var ci = 0; ci < chunks.length; ci++) { all.set(chunks[ci], off); off += chunks[ci].length; }
+        bodyText = Buffer.from(all).toString('utf-8');
+      }
+      var args = { url: urlStr, headers: headers };
+      if (method && method !== 'GET') args.method = method;
+      if (bodyText) args.body = bodyText;
+      try {
+        var r = rpc('http', args);
+        resp = { code: r && r.code ? r.code : 0, headers: (r && r.headers) || {}, text: r && r.body != null ? String(r.body) : '' };
+      } catch (e) {
+        resp = { code: 0, headers: {}, text: '' };
+      }
+      return resp;
+    };
+    var mkStream = function (text) {
+      var bytes = Buffer.from(String(text == null ? '' : text), 'utf-8');
+      return { __text: String(text == null ? '' : text), _bytes: new Uint8Array(bytes) };
+    };
+    return {
+      setRequestMethod: function (m) { method = String(m == null ? 'GET' : m).toUpperCase(); },
+      getRequestMethod: function () { return method; },
+      setDoOutput: function () { return undefined; },
+      setDoInput: function () { return undefined; },
+      setUseCaches: function () { return undefined; },
+      setRequestProperty: function (k, v) { headers[String(k)] = String(v == null ? '' : v); },
+      addRequestProperty: function (k, v) { headers[String(k)] = String(v == null ? '' : v); },
+      getRequestProperty: function (k) { return headers[String(k)] != null ? headers[String(k)] : null; },
+      setConnectTimeout: function () { return undefined; },
+      setReadTimeout: function () { return undefined; },
+      setInstanceFollowRedirects: function () { return undefined; },
+      getOutputStream: function () {
+        return {
+          write: function (buf, off, len) {
+            var src = toBytes(buf);
+            var o = Number(off) || 0;
+            var n = len == null ? src.length - o : Number(len) || 0;
+            var slice = new Uint8Array(src.subarray(o, o + n));
+            chunks.push(slice);
+            bodyLen += slice.length;
+          },
+          flush: function () { return undefined; },
+          close: function () { return undefined; },
+          writeBytes: function (buf) { var src = toBytes(buf); chunks.push(new Uint8Array(src)); bodyLen += src.length; }
+        };
+      },
+      connect: function () { fire(); },
+      getResponseCode: function () { return fire().code; },
+      getResponseMessage: function () { return fire().code >= 400 ? 'Error' : 'OK'; },
+      getHeaderField: function (n) {
+        var k = String(n == null ? '' : n).toLowerCase();
+        var h = fire().headers;
+        for (var key in h) { if (String(key).toLowerCase() === k) return String(h[key]); }
+        return null;
+      },
+      getHeaderFields: function () { return fire().headers; },
+      getContentLength: function () { return Buffer.from(fire().text, 'utf-8').length; },
+      getContentType: function () { return this.getHeaderField('content-type'); },
+      getInputStream: function () {
+        var r = fire();
+        if (r.code >= 400) throw new Error('getInputStream: HTTP ' + r.code);
+        return mkStream(r.text);
+      },
+      getErrorStream: function () {
+        var r = fire();
+        return r.code >= 400 ? mkStream(r.text) : null;
+      },
+      disconnect: function () { return undefined; }
+    };
+  }
   var javaNetNs = {
     URL: function (u) { this.u = String(u == null ? '' : u);
       this.toString = function () { return this.u; };
+      this.toExternalForm = function () { return this.u; };
       this.getProtocol = function () { return (this.u.match(/^([a-z0-9+.-]+):/i) || [])[1] || ''; };
       this.getHost = function () { return (this.u.match(/^[a-z0-9+.-]+:\/\/([^/:]+)/i) || [])[1] || ''; };
       this.getPath = function () { return (this.u.replace(/^[a-z0-9+.-]+:\/\/[^/]+/i, '').match(/^[^?#]*/) || [''])[0]; };
       this.getQuery = function () { return (this.u.match(/\?([^#]*)/) || [])[1] || ''; };
+      this.getRef = function () { return (this.u.match(/#(.*)$/) || [])[1] || null; };
+      this.getFile = function () { return this.getPath() + (this.getQuery() ? '?' + this.getQuery() : ''); };
+      this.getPort = function () { var m = this.u.match(/^[a-z0-9+.-]+:\/\/[^/:]+:(\d+)/i); return m ? Number(m[1]) : -1; };
+      this.getDefaultPort = function () { var p = this.getProtocol().toLowerCase(); return p === 'https' ? 443 : (p === 'http' ? 80 : -1); };
+      this.openConnection = function () { return __yueduOpenConnection(this.u); };
+      this.openStream = function () { return __yueduOpenConnection(this.u).getInputStream(); };
     },
     InetAddress: {
       getByName: function (h) { return { getHostAddress: function () { return '127.0.0.1'; }, getHostName: function () { return String(h == null ? '' : h); } }; }

@@ -54,3 +54,69 @@
 （二次编码 ⇒ 打到不存在的地址）。语料里两种形态同时存在，所以必须**按 `HttpUrl.canonicalize`
 逐字符处理**：合法 `%XX` 原样保留（只统一大写），其余非 ASCII/空格才编码。
 `curl-url-encode-606.test.ts` 5 条锁住这条（含「同一 URL 过两遍结果不变」）。
+
+
+---
+
+## 16 · `#605` `java.net.URL` + `HttpURLConnection`（含类桥对表）
+
+### 先对表：语料类名 × 已实现类
+
+方法（可复用）：从 `data/sources/book-482` + `imported-sources.json` 抓全部 `Packages.<pkg>.<Class>`，
+截到「类」这一级；再用**运行时遍历** `makeJavaPackages()` 的 own keys 得到「真实现」集合
+（走 Proxy 兜底的假类不会出现在 own keys 里）⇒ 差集即缺口，按「涉及源数」排序。
+
+结果：本仓 128 条已实现路径、语料引用 72 个类、**缺口 33**。Top（源数）：
+
+| 类 | 源数 | 结论 |
+|---|---|---|
+| `org.jsoup.Jsoup` | 12 | **误判**（jsoup 桥由 `withOrgPackage` 挂，不在 `makeJavaPackages` 里） |
+| `java.io.BufferedReader` / `InputStreamReader` | 7 | 宿主有（`makeIoNs` 之前没合并流面）→ 本轮补上；worker 本来就有 |
+| **`java.net.URL`** | 6 | ★ 本轮主角（`openConnection`） |
+| `java.lang.StringBuilder` | 5 | 上游有，但语料里只做字符串拼接 ⇒ 不优先 |
+| `java.math.BigInteger` | 4 | 上游有；语料用于 RSA 分块，收益低（已有 `BigInteger` 的替代路径） |
+| `javax.net.ssl.SSLSocketFactory` / `java.net.InetAddress` / `Socket` | 4 | 同步 TCP 在服务端做不了（Node 的 net 是异步）⇒ **有意不实现**（不编造「延迟 0ms、ok=true」） |
+| `cn.hutool.*` / `io.legato.kazusa.*` | 4/5 | 第三方 App 的库，**上游也没有** ⇒ 不实现 |
+
+> 另有 33 个里的 `java.net` / `java.util.concurrent`（2 源）是正则截断产生的命名空间误报。
+
+### `java.net.URL` + `HttpURLConnection`（上游是真 JDK 类）
+
+番茄系与花花短剧**不用 `java.ajax`**，而是手写 HTTP 客户端：
+
+```js
+var c = new Packages.java.net.URL(url).openConnection();
+c.setRequestMethod('POST'); c.setDoOutput(true);
+for (var k in headers) c.setRequestProperty(k, headers[k]);
+c.setConnectTimeout(20000); c.setReadTimeout(25000);
+var os = c.getOutputStream(); os.write(bytes, 0, bytes.length); os.flush(); os.close();
+var code = c.getResponseCode();
+var is = (code >= 400) ? c.getErrorStream() : c.getInputStream();
+var enc = String(c.getHeaderField('Content-Encoding') || '');
+if (enc.indexOf('gzip') >= 0) is = new Packages.java.util.zip.GZIPInputStream(is);
+var rd = new Packages.java.io.BufferedReader(new Packages.java.io.InputStreamReader(is, 'UTF-8'));
+while ((line = rd.readLine()) != null) sb += String(line);
+```
+
+本仓此前 `java.net` 整棵树落兜底 Proxy ⇒ `openConnection is not a function`。
+
+新增 `selector/java-net.ts`（宿主，`wireJavaNetTransport` 注入传输）+ worker 侧 `__yueduOpenConnection`
+（走 `rpc('http')`）。**四条 JDK 硬语义**都照做并锁进测试：
+
+1. `openConnection()` **不发请求**，`getResponseCode()/getInputStream()/connect()` 才发（否则 set 系列无意义）；
+2. **≥400 时 `getInputStream()` 抛**，错误体只能从 `getErrorStream()` 取；
+3. `getPort()` 未显式给时 **-1**，`getDefaultPort()` 才是 80/443；
+4. `BufferedReader.readLine()` 末尾返回 **null**，且 CRLF 可切、以换行结尾不多给空行。
+
+另：两侧都**强制 `Accept-Encoding: identity`** —— 本仓的流是**文本**面（curl / SAB worker / rpc 回来的都是
+已解码字符串），让站点压缩等于把二进制塞进 utf8 解码器。`GZIPInputStream` 仍实现（非 gzip 原样透传），
+因为源会**无条件包一层**（`enc.indexOf('gzip')>=0` 只是它的判断，写的源未必靠得住）。
+
+**实机（`v661.json`）**
+| 源 | r2 | 现在 |
+|---|---|---|
+| 花花短剧APP | `.openConnection is not a function` | **全链路通**（search 50 / detail 45 / toc 45） |
+| 🍅番茄漫画(APP) | 同上 | 该错消失，前进到源自己的业务错误「设备池为空」（设备注册被风控，非 API 缺失） |
+| 🍅番茄小说(APP) | `NOT_A_FUNCTION` | search 10；detail 仍是 `NULL_DEREF`（源内另一处，未定位） |
+
+测试：`java-net-605.test.ts` **5/5**（URL getter / 惰性发送 + POST body + header / ≥400 抛 / gzip / readLine）。
