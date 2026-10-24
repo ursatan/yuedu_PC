@@ -2459,7 +2459,7 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       return null;
     }
   })();
-  const l1Eval = (code: string, bindings: Record<string, unknown>): unknown => {
+  const l1Eval = (code: string, bindings: Record<string, unknown>, retried = false): unknown => {
     ctxHolder.value = bindings?.['$'];
     /**
      * 本次求值的内置名放行名单 = 创建时（lib 里 `this.Map()`）∪ 本次 code 里出现的。
@@ -2579,7 +2579,23 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       // 先做 Rhino→V8 语法兼容（`[a,b]=>` → `([a,b])=>`），再做 `#398b` let 自引用窄改写
       // （判据 = jsLib 提升的全局函数名 libFns；两条 eval 路径共用同一份实现，防漂移），
       // 最后挂提升语句
-      prepared = `${hoistStmts(codeFns, allowNow)}${inlineVarFnHoist(fixRhinoLetSelfRef(normalizeRhinoSyntax(code), libFns))}`;
+      const body = inlineVarFnHoist(fixRhinoLetSelfRef(normalizeRhinoSyntax(code), libFns));
+      /**
+       * ★ **顶层 `return` 兼容**（`#598`，全量基线 2026-10-24：可乐小说 / 得奇小说）。
+       *
+       * 上游 Rhino 把 `<js>` / `@js:` 规则**当函数体**编译 ⇒ 顶层 `return` 合法（源里很常见，
+       * 如 `{ let token = …; return {…} }`）；而我们的 code 是放进 `eval(...)` 执行的，
+       * V8 的 **eval 是 Script 上下文 ⇒ 顶层 `return` 直接 SyntaxError**
+       * （`Illegal return statement｜运行期 3:16 | return {`）。
+       *
+       * 判据不能用 `new Function(src)` 预检 —— 函数体上下文**允许**顶层 return（实测过），
+       * 只有 `vm.Script`/eval 才会报。所以改成**失败后重试**：
+       *   首次照常执行；只有真的抛 `Illegal return statement` 才把整段包一层 IIFE 重跑。
+       * ⇒ 能跑的脚本**零额外开销**（热路径不多编译一次），也不会误伤函数体内部的 return。
+       */
+      prepared = retried
+        ? `${hoistStmts(codeFns, allowNow)}${hoistStmts(codeVars, allowNow)}(function(){\n${body}\n})()`
+        : `${hoistStmts(codeFns, allowNow)}${body}`;
       /**
        * ★ **同名 `var` 预置**（否则注入的绑定会被静默遮蔽成 undefined）。
        *
@@ -2631,6 +2647,8 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       // 语法错补「出错位置 + 片段」（两条路径同逻辑，见 selector/js-error.ts）——
       // 原来只有一句 "Invalid or unexpected token"，看不出是哪条规则/哪一行
       const rawMsg = String(e instanceof Error ? e.message : e);
+      /** `#598`：顶层 `return` 只在 eval（Script 上下文）里非法 ⇒ 包 IIFE 重试一次（见 prepared 处注释） */
+      if (!retried && /Illegal return statement/.test(rawMsg)) return l1Eval(code, bindings, true);
       const msg = explainJsError(rawMsg, prepared, e instanceof Error ? e.stack : undefined);
       // 调试钩子（YUEDU_DEBUG_JS_FAIL=1 时开启）：脚本报错无栈帧，落盘原文便于定位
       if (process.env.YUEDU_DEBUG_JS_FAIL) {

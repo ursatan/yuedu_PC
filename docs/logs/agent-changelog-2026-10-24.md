@@ -174,3 +174,55 @@ at Map (jsLib)                    ← 源库自己实现的 function Map(e)
 **方法论**：这类「求值器污染宿主」的问题，**服务端日志抓不到栈**（Error 跨 worker 后只剩宿主帧），
 可用的三条路：① 拿真实 jsLib 写最小复现（本次决定性的那条）；② `YUEDU_DEBUG_JS_FAIL=1` 落 L1 现场；
 ③ 临时给 bundle 的 catch 打 `e.stack`（记得跑完还原）。
+
+
+---
+
+## 12 · `#598` 顶层 `return` + `#600` RSS 源变量 + 第二轮全量
+
+### `#598` 顶层 `return`（可乐小说 / 得奇小说，2 源）
+
+真因：code 是 `eval(...)` 执行的，**eval 是 Script 上下文 ⇒ 顶层 `return` 非法**
+（`Illegal return statement｜运行期 3:16 | return {`）。
+之前判「无法修」是因为用 `new Function(src)` 做编译预检 —— 那是**函数体**上下文，允许顶层 return，
+所以永远判不出来（已实测）。
+
+修法改成**失败后重试**：首次照常执行，只有真抛 `Illegal return statement` 才把整段包一层 IIFE 重跑
+（L1 `l1Eval(code, bindings, retried)` + worker `runEval(msg, retried)` 两处同一判据）。
+⇒ 能跑的脚本零额外开销，也不会误伤函数体内部的 `return`。core **941/941**、3 条回归锁。
+
+### `#600` RSS 源变量（qyyuapi 系 9 源）
+
+两层原因叠在一起：
+1. **RSS 引擎根本没有源变量的持久层** —— `source-var:<id>` 的 prime/persist 只写在 `engine-legado`
+   里（包内私有）。所以 `source.getVariable()` **恒为空串**，磁盘上有值也读不到；
+2. 源变量的唯一初始化入口是 `loginUrl`（`eval(String(Reload('.../loginUrl.js')))` 里的 `put($$$)`），
+   而它从来没被自动跑过。⇒ `JSON.parse('')` ⇒ header/sortUrl 全崩。
+
+修法（`engine-rss/env.ts` 新增 `primeSourceVariable`，`prepare` 里 await，并与 header prime 串行）：
+① 读持久层 `source-var:<id>`（与 legado **同一个键**，两引擎共用数据）→ ② 仍空且 `loginUrl` 是
+**语句**形态才跑一次（定义 `function login()` 的表单式**不自动跑**，那要用户填的账号密码）→
+③ 拿到值就**落盘**。3 条回归锁（含「已有值不重跑」「表单式不跑」两条对偶）。
+
+实机验证：剧迷源的 `source-var:___js____Get__url_____` 已写入 `$$$`（`original` 对象含 url）。
+
+### 第二轮全量（8 段 · 737 源 · `PROFILE=night`）
+
+| 指标 | 首轮 `bn` | 二轮 `r2` |
+|---|---|---|
+| 至少一条链通到正文 | 359（49%） | **395（54%）** |
+| NULL_DEREF | 61 | **2** |
+| ILLEGAL_RETURN | 3 | **0** |
+| 逐源 | — | 变好 69 / 变差 33 / 不变 635 |
+
+变差 33 里 **26 是 60s 网络超时**（跑批期间本机 DNS 抖过）；抽 4 个变差源单发复跑（`wk1.json`）
+**3 个恢复全通**，只剩 qyyuapi 系的「影视聚合(资源站)」仍 12s 超时 —— 那是 `#600` 首次初始化
+（下载 loginUrl + put）的一次性成本，落盘后第二次就快。
+
+### 挂账（本轮不动）
+
+- `#599` `document.createElement`（话本小说，1 源）：属 document **成员白名单有意不实现**
+  （那段代码在 WebView 里跑，我方 evaluator 不碰），给了显式留痕，不是缺陷。
+- `#601` `this.getHeaderMap is not a function`（晋江/剧迷/得奇等）：**既有缺陷被前进暴露**
+  （以前卡在更早的 `toArray` / `source` 缺失）。本轮试过「内置名 shim（`new.target` 分流）」方案，
+  能修 `this.Map()` 但**修不了 lib 内部自己 `new Map(...)`**（源库自身 bug），故回滚，留待单独取证。

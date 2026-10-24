@@ -83,7 +83,7 @@ import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
 import { parseRssByRule } from './parser/rss-rule';
 import { extractImageUrls } from './parser/html-text';
 import {
-  buildFeedRequest, buildFeedUrl, makeRssEnv, primeJsLib, sourceHeadersFromCtx, warnOnce,
+  buildFeedRequest, buildFeedUrl, makeRssEnv, primeJsLib, primeSourceVariable, sourceHeadersFromCtx, warnOnce,
   whenSourceHeadersPrimed,
   type FeedRequest,
 } from './env';
@@ -255,6 +255,12 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     // makeRssEnv —— 同步求值面的 jsLib 下载器是 curl 子进程（本机 EBUSY 恒失败），
     // 不预下载则 qyyuapi 系源 `Get`/`Reload` 未定义 ⇒ 分类退化 RULE_PARSE。
     await primeJsLib(ctx, rule);
+    /**
+     * `#600` 源变量初始化：`loginUrl` 里的 `put($$$)` 是**源变量**的唯一初始化点，
+     * 而 jsLib 的 `Get()/Map()` 全靠它。必须早于任何 `makeRssEnv` 之外的 URL 求值
+     * （`buildFeedRequest` 里的 `{{Get('url')}}`）；`prepare` 是每个 action 的统一前置。
+     */
+    await primeSourceVariable(ctx, rule);
     // `#317`：这里**不再**做整源门控（旧 `assertSupported` 会把带 webView 字段的源整源拒掉，
     // 含带 `startHtml` 的完整列表源）。能力边界改为注记（见 `compile` 的 `issues`）。
     try {

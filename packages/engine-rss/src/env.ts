@@ -276,6 +276,84 @@ export function whenSourceHeadersPrimed(ctx: EngineContext): Promise<void> {
   return headerPrimes.get(ctx) ?? Promise.resolve();
 }
 
+/**
+ * `#600` **源变量就绪**（幂等：每个 ctx 只做一次）。
+ *
+ * ## 为什么需要（两层原因叠在一起）
+ * ① **RSS 引擎此前根本没有源变量的持久层** —— `source-var:<id>` 的 prime/persist 只写在
+ *    `engine-legado` 里（`primeSourceState`/`persistSourceState`，包内私有）。所以本引擎
+ *    `source.getVariable()` **恒为空串**，哪怕磁盘上早就有值。
+ * ② 聚合类源（qyyuapi 系 9 个）的 jsLib / header / sortUrl 全靠 `Get()` ——
+ *    `Get()` 的实现就是 `JSON.parse(source.getVariable())`。空串 ⇒ `JSON.parse('')` 抛
+ *    ⇒ header 与分类脚本全崩（全量基线 2026-10-24：`#600`）。
+ * 而源变量的唯一初始化入口是 `loginUrl` 那段脚本（`eval(String(Reload('.../loginUrl.js')))`，
+ * 内部 `$$$ = JSON.parse(source.getVariable()); catch { $$$ = original; put($$$); }`）。
+ *
+ * ## 三步（顺序不能反）
+ * ① 读持久层 `source-var:<id>`（与 legado **同一个键**，两引擎共用一份数据）；
+ * ② 仍为空 且 `loginUrl` 是**语句**形态 ⇒ 跑一次（表单式见下）；
+ * ③ 拿到值就**落盘**，否则下次又是空的。
+ *
+ * ## 为什么「表单式」不自动跑
+ * `loginUrl` 定义了 `function login(` 的是「表单 + 用户点登录」形态（Legado `SourceLogin` 由 UI
+ * 触发），且常依赖 `getLoginInfo()` 里用户填的账号密码 —— 自动跑只会写进一份空登录态。
+ */
+const SOURCE_VAR_KEY = (sourceId: string): string => `source-var:${sourceId}`;
+
+const varInitPrimed = new WeakMap<EngineContext, Promise<void>>();
+
+export function primeSourceVariable(ctx: EngineContext, rule: RssSourceRule): Promise<void> {
+  const memo = varInitPrimed.get(ctx);
+  if (memo) return memo;
+  const run = (async (): Promise<void> => {
+    const who = `源 ${rule.sourceName}(${rule.sourceUrl})`;
+    // ① 持久层
+    let cur = String(ctx.variables.get('sourceVariable') ?? '');
+    if (!cur.trim()) {
+      try {
+        const stored = await ctx.storage.get(SOURCE_VAR_KEY(ctx.sourceId));
+        if (stored) {
+          ctx.variables.set('sourceVariable', stored);
+          cur = stored;
+        }
+      } catch {
+        /* 存储失败按「没有」处理（不阻断请求） */
+      }
+    }
+    if (cur.trim()) return;
+    // ② loginUrl 初始化（仅语句形态）
+    const code = String(rule.loginUrl ?? '').trim();
+    if (!code) return;
+    if (/function\s+login\s*\(/.test(code)) return;
+    const env = makeRssEnv(ctx, rule, rule.sourceUrl, undefined, { noHeaderPrime: true });
+    try {
+      await env.jsEval(code, { source: env.sourceData ?? {}, baseUrl: rule.sourceUrl });
+    } catch (e) {
+      warnOnce(
+        `varinit:${rule.sourceUrl}`,
+        `${who} 的 loginUrl 初始化失败：${e instanceof Error ? e.message : String(e)}（源变量仍为空，Get() 会缺值）`,
+      );
+      return;
+    }
+    // ③ 落盘
+    const v = String(ctx.variables.get('sourceVariable') ?? '');
+    if (!v.trim()) {
+      warnOnce(
+        `varinit-empty:${rule.sourceUrl}`,
+        `${who} 的 loginUrl 跑完仍没写源变量（Get() 会缺值；该源可能需要先手动登录一次）`,
+      );
+      return;
+    }
+    try {
+      await ctx.storage.set(SOURCE_VAR_KEY(ctx.sourceId), v);
+    } catch {
+      /* 落盘失败不影响本次结果，只是下次要重跑 loginUrl */
+    }
+  })();
+  varInitPrimed.set(ctx, run);
+  return run;
+}
+
 // `describeRuleNode` 已移到 `@yuedu/core` 的 `selector/rule-bridge.ts`（`#313`）：
 // 它此前在本文件与 `engine-legado/engine.ts` 各写一遍（**逐字相同**的重复）。
 
@@ -292,6 +370,14 @@ export function makeRssEnv(
    * 只在正文阶段有值（列表阶段还没有单篇文章）。
    */
   rssData?: Record<string, unknown>,
+  /**
+   * `#600`：**不启动**源级头的异步 prime。
+   *
+   * 只给 {@link primeSourceVariable} 用 —— 它要「先把源变量初始化好，再让 header 脚本求值」，
+   * 而初始化本身需要建一个 env 来跑 loginUrl。若这个 env 也去 prime header，就会形成
+   * 「primeSourceVariable → makeRssEnv → primeSourceVariable」的自我递归。
+   */
+  opts?: { noHeaderPrime?: boolean },
 ): AnalyzeEnv {
   /**
    * 源级请求头（源 `header` 规则 ⊕ `@js:` 求值）——memo/防重入的判据本体在 core
@@ -443,15 +529,28 @@ export function makeRssEnv(
    * 纯 JSON/空头形态在 core prime 里只落一个 memo 微任务，零实质开销；
    * worker 池不可用时 hybrid 自动回落 L1（语义与 `#464` 一致，只是换成异步时机）。
    */
-  trackHeaderPrime(
-    ctx,
-    headerResolver.prime((code) =>
-      env.jsEval(code, {
-        baseUrl: rule.sourceUrl,
-        ...(env.sourceData ? { source: env.sourceData } : {}),
-      }),
-    ),
-  );
+  /**
+   * `#600`：**源变量初始化必须早于 header 求值**。
+   *
+   * 聚合类源（qyyuapi 系 9 个）的 header 脚本里写 `{{Get('url')}}`/`Cache.get(Get('url')+'ck')`，
+   * 而 `Get()` 读的是**源变量**（`source.getVariable()` ⇒ `$$$`）；源变量只在 `loginUrl`
+   * 那段脚本里 `put($$$)` 初始化。此前 header prime 先跑 ⇒ `$$$` 还是空串 ⇒
+   * `JSON.parse('')` 抛 ⇒ 整条 header/sortUrl 链崩（`#600`）。
+   * ⇒ 用 `primeSourceVariable` 把两者串起来（它幂等，prepare 里也会先 await 一次）。
+   */
+  if (!opts?.noHeaderPrime) {
+    trackHeaderPrime(
+      ctx,
+      primeSourceVariable(ctx, rule).then(() =>
+        headerResolver.prime((code) =>
+          env.jsEval(code, {
+            baseUrl: rule.sourceUrl,
+            ...(env.sourceData ? { source: env.sourceData } : {}),
+          }),
+        ),
+      ),
+    );
+  }
   return env;
 }
 

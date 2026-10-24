@@ -1771,7 +1771,7 @@ async function handle(msg) {
 }
 
 /** 跑**一个**作业（不发包）：返回 '{ok:true,value}' | '{ok:false,error}'，供单发与批量共用 */
-async function runEval(msg) {
+async function runEval(msg, retried) {
   const { code, bindings = {}, hoistFns = [], hoistVars = [] } = msg;
   // 规则桥预置内容（见 core selector/types.ts 的 RULE_CONTENT_KEY 注释）：
   // 上游 java.getElements() 无 mContent 读 AnalyzeRule 实例当前 content；
@@ -2378,7 +2378,12 @@ async function runEval(msg) {
     // 顶层声明提升（对齐 L1）：函数声明**置于 eval 源码内**（它们只在 eval 作用域里）、
     // var 在 eval 之后挂（sloppy 模式下 var 会泄漏到本函数作用域）。
     // ⚠️ code 由宿主做过 Rhino→V8 语法兼容与「var f = function」改写（见 createHybridJsEvaluator）。
-    prepared = __yueduHoist(hoistFns) + String(code);
+    /**
+     * #598 顶层 return：eval 是 Script 上下文不允许，包一层 IIFE 重试（与宿主 selector/js.ts 同判据）。
+     * 只有首次真抛 Illegal return statement 才会走到这里（retried），正常脚本零额外开销。
+     * 本段在模板串内：禁反引号与美元花括号。
+     */
+    prepared = __yueduHoist(hoistFns) + (retried ? '(function(){' + String(code) + '\n})()' : String(code));
     // 同名 var 预置（与 L1 同逻辑，见 selector/js.ts 的注释）：脚本里写 var result = ... 时
     // V8 会把它提升成 fn 作用域本地变量 → 遮蔽注入的绑定 → 读到 undefined
     // （实测 ⚡📂书荒小说 正文 result.match(...) → Cannot read properties of undefined）。
@@ -2402,6 +2407,10 @@ async function runEval(msg) {
       return { ok: true, value: value == null ? '' : String(value) };
     }
   } catch (e) {
+    // #598：顶层 return 在 eval 里非法 ⇒ 包 IIFE 重试一次（见 prepared 处注释）
+    if (!retried && /Illegal return statement/.test(String(e && e.message ? e.message : e))) {
+      return runEval(msg, true);
+    }
     return { ok: false, error: __yueduExplainJsError(e instanceof Error ? e.message : String(e), prepared, e instanceof Error ? e.stack : '') };
   } finally {
     for (const k of Reflect.ownKeys(g)) if (!before.has(k)) { try { delete g[k]; } catch { /* non-configurable */ } }
