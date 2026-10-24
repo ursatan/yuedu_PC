@@ -959,7 +959,7 @@ export function createHttpClient(
  * `#374`：实现拆到零依赖叶子 `./url-resolve`（media-extract 前端复用需要绕开
  * 本文件的 node-only 依赖链），这里 re-export 保持既有导入面不变。
  */
-export { resolveUrl } from './url-resolve';
+export { resolveUrl, encodeUrlForCurl } from './url-resolve';
 /** `#439` 字符集判定/解码（唯一实现）—— `/api/proxy` 的文本通路要用 */
 export { detectResponseCharset, decodeBytes, decodeText } from './charset';
 

@@ -90,3 +90,84 @@ export function importScriptEnsure(text: string, path: string): string {
   if (!String(text ?? '').trim()) throw new Error(`${path} 内容获取失败或者为空`);
   return text;
 }
+
+/**
+ * `downloadFile` 的文件后缀（上游 `AnalyzeUrl.type ?: UrlUtil.getSuffix(url)`）。
+ *
+ * 三处来源，按优先级：
+ *  ① url 尾部选项 `,{"type":"html"}` 的 `type`（千白羽/番茄短剧都靠它，**不是**靠后缀）；
+ *  ② `data:` URI 的 mime 子类型（`data:text/html;base64,…` ⇒ `html`）；
+ *  ③ 路径后缀（去掉 query/fragment 后最后一个 `.xxx`）。
+ * 都没有 ⇒ `bin`（上游此时给空串，会让文件名变成 `md5.` —— 反而不如 `bin` 可用）。
+ */
+export function downloadFileType(url: string): string {
+  const u = String(url ?? '');
+  const opt = /,\s*(\{[\s\S]*\})\s*$/.exec(u);
+  if (opt) {
+    try {
+      const o = JSON.parse(opt[1] as string) as { type?: unknown };
+      const t = String(o.type ?? '').trim().replace(/^\./, '');
+      if (t) return t;
+    } catch {
+      /* 选项不是合法 JSON（源里手写常见）→ 退回后缀 */
+    }
+  }
+  if (/^data:/i.test(u)) {
+    const meta = u.slice(5, Math.max(5, u.indexOf(',')));
+    const sub = /^[a-z]+\/([A-Za-z0-9.+-]+)/i.exec(meta)?.[1];
+    if (sub) return sub.toLowerCase().replace(/^x-/, '');
+  }
+  const base = u.replace(/,\s*\{[\s\S]*$/, '').split('?')[0]!.split('#')[0]!;
+  const dot = /\.([A-Za-z0-9]{1,8})$/.exec(base);
+  return dot ? (dot[1] as string).toLowerCase() : 'bin';
+}
+
+/** 后缀 → mime（只覆盖语料出现的；其余 octet-stream，与上游 FileUtils 的粗粒度一致） */
+const MIME_BY_TYPE: Record<string, string> = {
+  html: 'text/html',
+  htm: 'text/html',
+  txt: 'text/plain',
+  json: 'application/json',
+  js: 'application/javascript',
+  css: 'text/css',
+  mp4: 'video/mp4',
+  m4a: 'audio/mp4',
+  mp3: 'audio/mpeg',
+  m3u8: 'application/vnd.apple.mpegurl',
+  ts: 'video/mp2t',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+};
+
+export function mimeOfType(type: string): string {
+  return MIME_BY_TYPE[String(type ?? '').toLowerCase()] ?? 'application/octet-stream';
+}
+
+/**
+ * `downloadFile` 的**内容载荷**解码 —— 上游第一个参数既可以是十六进制字符串，
+ * 也可以是 `data:` URI（千白羽论坛的兜底分支就写 `downloadFile('data:text/html;base64,'+b64+',{...}')`）。
+ *
+ * · `data:` ⇒ 按 `;base64` 与否分别 base64 / URL 解码；
+ * · 纯十六进制（含空白）⇒ hex 解码（奇数长度截掉末位，与源作者「精确 hex」的预期一致）；
+ * · 其余 ⇒ 当 UTF-8 文本（源偶尔直接传文本；上游 `HexUtil.decodeHex` 会抛，这里更宽松，
+ *   因为本仓的失败面已经够大，不值得为这种形态再打挂整段规则）。
+ */
+export function decodeDownloadPayload(payload: unknown): Buffer {
+  const s = String(payload ?? '');
+  if (/^data:/i.test(s)) {
+    const comma = s.indexOf(',');
+    if (comma < 0) return Buffer.from('', 'utf-8');
+    const meta = s.slice(5, comma);
+    const data = s.slice(comma + 1);
+    return /;base64/i.test(meta) ? Buffer.from(data, 'base64') : Buffer.from(decodeURIComponent(data), 'utf-8');
+  }
+  const hex = s.replace(/\s+/g, '');
+  if (hex && /^[0-9A-Fa-f]+$/.test(hex)) {
+    return Buffer.from(hex.length % 2 ? hex.slice(0, -1) : hex, 'hex');
+  }
+  return Buffer.from(s, 'utf-8');
+}

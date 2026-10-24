@@ -1991,6 +1991,19 @@ async function runEval(msg, retried) {
         if (u) rpcNoWait('browser', { url: u, kind: 'show' });
         return '';
       },
+      /**
+       * Legado java.openUrl(url, mimeType?)（JsExtensions.kt:1239-1269）：
+       * 交给系统打开（legado://import/addToBookshelf 一键加书架、lofter:// 深链、http 浏览器）。
+       * 与宿主 selector/js.ts 同语义：超长抛错；UI 不可用静默返回（源普遍 try/catch 改文案）；
+       * 返回 Unit → 给空串。走 rpcNoWait 的 browser 通道（fire-and-forget，不占 JS 预算）。
+       * ⚠️ 本段位于模板串内：禁止反引号。
+       */
+      openUrl: (url, mimeType) => {
+        var u = String(url == null ? '' : url);
+        if (u.length >= 65536) throw new Error('java.openUrl: parameter url too long');
+        if (u) rpcNoWait('browser', { url: u, kind: 'show' });
+        return '';
+      },
       // java.webViewGetSource(html?, url?, js?, sourceRegex)（JsExtensions.kt:261-289）
       // → 宿主 renderSource 通道：渲染 + js 注入（CDP 层）+ sourceRegex 取资源 URL
       webViewGetSource: (html, url, js, sourceRegex) => {
@@ -2228,6 +2241,17 @@ async function runEval(msg, retried) {
       readTxtFile: (path) => rpc('readTxtFile', { path: String(path == null ? '' : path) }),
       deleteFile: (path) => rpc('deleteFile', { path: String(path == null ? '' : path) }),
       importScript: (path) => rpc('importScript', { path: String(path == null ? '' : path) }),
+      /**
+       * Legado java.downloadFile(hexContent, url) / downloadFile(url)（#604）：
+       * 内容可以是十六进制或 data: URI；返回 <md5Encode16(url)>.<type> 形式的相对路径。
+       * 判据全在宿主（与 L1 同一份 js-file.ts），这里只搬运参数。
+       * 单参形态把 url 放在 url 位（宿主据此判断是「下载」还是「内联 data:」）。
+       * 本段位于模板串内：禁止反引号。
+       */
+      downloadFile: (content, url) =>
+        typeof url === 'undefined' && !/^data:/i.test(String(content == null ? '' : content))
+          ? rpc('downloadFile', { url: String(content == null ? '' : content) })
+          : rpc('downloadFile', { content: content == null ? '' : String(content), url: String(url == null ? '' : url) }),
       // —— 摘要（node crypto 自足；算法名归一对齐 L1 digestAlgoName）——
       digestHex: (data, algorithm) => {
         try { return createHash(digestAlgoName(algorithm)).update(String(data ?? ''), 'utf-8').digest('hex'); }
@@ -2237,6 +2261,29 @@ async function runEval(msg, retried) {
       //    与 L1 的 java.head 同一实现（httpRpcSpec 内含 AnalyzeUrl 语义的 URL/选项解析）
       head: (url, headers) => httpRpcSpec(url, { method: 'HEAD', headers: headers, noRedirect: true }),
       getStrResponse: (url, headers) => httpRpcSpec(url, { headers: headers }),
+      /**
+       * Legado java.ajaxTestAll(urlList, timeout, skipRateLimit?)（#604）：
+       * 并发抓一组 URL 返回 StrResponse 数组。上游正式版有它，且兽人小说站/Linpx 用它做
+       * 「是否 Sigma 版」的特性探测（typeof java.ajaxTestAll === function）。
+       * worker 里逐个走 rpc 的 http 通道（宿主侧已对齐 60s 超时）；单项失败仍返回空响应项，
+       * 保持数组下标语义与上游一致。
+       * 本段位于模板串内：禁止反引号。
+       */
+      ajaxTestAll: (urlList, timeout) => {
+        var list = Object.prototype.toString.call(urlList) === '[object Array]' ? urlList : [urlList];
+        var out = [];
+        for (var i = 0; i < list.length; i++) {
+          var u = String(list[i] == null ? '' : list[i]);
+          var one;
+          try {
+            one = rpc('http', { url: u });
+            out.push(strResponse(one.body, one.headers || {}, one.code || 0, { url: u, method: 'GET', body: '', headers: {} }));
+          } catch (e) {
+            out.push(strResponse('', {}, 0, { url: u, method: 'GET', body: '', headers: {} }));
+          }
+        }
+        return out;
+      },
       // java.ajax/connect 一律经 httpRpcSpec（AnalyzeUrl 语义，**跟随**重定向 —— 与上游 AnalyzeUrl 一致）
       ajax: (url) => httpRpcSpec(url),
       connect: (url) => httpRpcSpec(url),

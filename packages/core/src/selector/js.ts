@@ -46,6 +46,7 @@ import { syncRenderHtml } from '../net/render';
 import { prepareRequest } from '../net/url-prep';
 import { getVarValue } from './rule-analyzer';
 import { withFormEncodedBody } from '../net/form-body';
+import { encodeUrlForCurl } from '../net/url-resolve';
 // `D11`：闸页（年满18岁声明）静默过闸 —— 判据唯一实现在 net/gate-pass.ts（L1 与 worker 宿主同源）
 import { planAgeGatePass, applySessionCookie } from '../net/gate-pass';
 import { selectJsoup } from './jsoup-select';
@@ -58,6 +59,9 @@ import {
   writeScriptFile,
   deleteScriptFile,
   importScriptEnsure,
+  downloadFileType,
+  decodeDownloadPayload,
+  mimeOfType,
 } from './js-file';
 import type { JsEvaluator } from './types';
 import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY, DOCUMENT_THUNK, RULE_CONTENT_KEY } from './types';
@@ -552,7 +556,16 @@ export function curlSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
     args.push('-H', val === '' ? `${k};` : `${k}: ${val}`);
   }
   if (req.body !== undefined && req.body !== '') args.push('--data-binary', req.body);
-  args.push(req.url);
+  /**
+   * ★ **URL 必须 percent-encode 再交给 curl**（`#606`，2026-10-24）。
+   *
+   * curl 不像 okHttp（上游 `Request.url(String)` → `HttpUrl.get()`）那样把非 ASCII 自动
+   * UTF-8 编码：原始中文 URL 给 curl ⇒ `http_code=000`（0 字节）；编码后 ⇒ 200。
+   * 语料里常见（`https://qyyuapi.com/sy/js/G站漫画/jsLib.js`、`…/dy/js/剧迷/loginUrl.js`），
+   * 不编码的表现是「请求恒空」，极易误判成站点/规则问题。
+   * 判据在 `net/url-resolve.ts` 的 `encodeUrlForCurl`（与 engine-legado 的 jsLib 下载同一份）。
+   */
+  args.push(encodeUrlForCurl(req.url));
   let body = '';
   const t0 = Date.now();
   try {
@@ -1039,6 +1052,17 @@ function fileWarn(tag: string, msg: string): void {
   console.warn(`[js-file] ${msg}`);
 }
 
+const ajaxTestWarned = new Set<string>();
+/** `java.ajaxTestAll` 单项失败的留痕（同 URL 只报一次）—— 失败项仍会出现在返回数组里 */
+function ajaxTestWarn(url: string, e: unknown): void {
+  const key = url.slice(0, 120);
+  if (ajaxTestWarned.has(key)) return;
+  if (ajaxTestWarned.size > 100) ajaxTestWarned.clear();
+  ajaxTestWarned.add(key);
+  // eslint-disable-next-line no-console
+  console.warn(`[ajaxTestAll] ${key} 失败（仍返回空响应项）：${e instanceof Error ? e.message : String(e)}`);
+}
+
 /** `D11` 闸页过闸的留痕（同 key 只打一次；成功与失败都要可见 —— 否则「过了闸却没内容」无从归因） */
 const gateWarned = new Set<string>();
 function gateWarn(tag: string, msg: string): void {
@@ -1075,6 +1099,50 @@ function makeScriptFileApi(variables: VariableStore, hooks: NonNullable<Paramete
       return text;
     },
     deleteFile: (path: unknown) => deleteScriptFile(layer, String(path ?? '')),
+    /**
+     * Legado `java.downloadFile(...)`（`JsExtensions.kt:518-570`）—— **两个重载**：
+     *   · `downloadFile(hexContent, url)`：把 hex 内容写到「缓存文件名」，返回**相对路径**
+     *   · `downloadFile(url)`：下载 URL 内容后同上（上游 getInputStream 直落文件）
+     * 文件名 = `<md5Encode16(url)>.<type>`，`type` 取 url 尾部 `,{"type":"html"}` 选项、否则取后缀。
+     *
+     * ## 语料用法（4 源，形态高度一致）
+     * 千白羽论坛导出帖子为 HTML、番茄短剧落 mp4 —— 都是**两参**形态，且源自己拼缓存目录前缀：
+     * `rel = java.downloadFile(hex, 'https://x/名字.html,{"type":"html"}'); 完整路径 = DLPKG + rel`
+     * ⇒ 只要**返回非空文件名**脚本就 `ok=true`；返回空则源会走 data: URI 兜底（不会崩）。
+     *
+     * ## 本仓的落地（有意近似，注释写清）
+     * 服务端没有「用户能打开的本地文件系统」，所以：内容写进**文件层**（文本层存 data URL，
+     * 二进制不丢），键统一 `md5Encode16(url)`；并额外按返回路径再写一份别名键，
+     * 让随后的 `java.readTxtFile(rel)` 也能命中同一份内容。
+     * 返回值为上游形态的相对路径，**不是**本机真实路径 —— 前端要展示需自行转 data URL。
+     */
+    downloadFile: (a: unknown, b?: unknown) => {
+      /**
+       * 形态判定（三种，语料都有）：
+       *  · 两参 `(hexContent|data:, url)` —— 内容已给定（千白羽 / 番茄短剧）
+       *  · 一参且是 `data:` URI        —— 内容内联（千白羽的兜底分支）
+       *  · 一参且是 http URL           —— 需要下载
+       */
+      const twoArg = b !== undefined;
+      const argA = String(a ?? '');
+      const inlineData = /^data:/i.test(argA);
+      const urlStr = String(twoArg ? b : argA);
+      const type = downloadFileType(urlStr);
+      const key = fileCacheKey(urlStr);
+      let bytes: Buffer;
+      if (twoArg || inlineData) {
+        bytes = decodeDownloadPayload(argA);
+      } else {
+        // 一参：同步取文本（二进制会被 utf8 解码损伤 —— 语料里没有这种用法，留痕说明）
+        fileWarn(`dl:1arg:${urlStr.slice(0, 80)}`, `java.downloadFile('${urlStr.slice(0, 120)}') 单参形态按文本下载（本仓同步传输只有文本面）`);
+        bytes = Buffer.from(fetchText(urlStr), 'utf-8');
+      }
+      const stored = `data:${mimeOfType(type)};base64,${bytes.toString('base64')}`;
+      const rel = `${key}.${type}`;
+      layer.putFile(key, stored, 0);
+      layer.putFile(fileCacheKey(rel), stored, 0); // 别名：readTxtFile(rel) 可命中
+      return rel;
+    },
     importScript: (path: unknown) => {
       const p = String(path ?? '');
       if (/^http/i.test(p)) {
@@ -1349,6 +1417,7 @@ function makeJavaStub(
     readTxtFile: readTxtFileImpl.readTxtFile,
     deleteFile: readTxtFileImpl.deleteFile,
     importScript: readTxtFileImpl.importScript,
+    downloadFile: readTxtFileImpl.downloadFile,
     // 对称加密（Legado java.createSymmetricCrypto —— AES/CBC/ECB，key/iv 取 UTF-8 字节）
     createSymmetricCrypto: (transformation: string, key: unknown, iv?: unknown) => {
       const parts = String(transformation).split('/');
@@ -1526,6 +1595,33 @@ function makeJavaStub(
       const body = html == null ? '' : String(html);
       const target = body.trim() ? htmlToDataUrl(body, base) : base;
       if (target) hooks.onBrowserOpen?.(target, 'show');
+      return '';
+    },
+    /**
+     * Legado `java.openUrl(url, mimeType?)`（`JsExtensions.kt:1239-1269`）——
+     * **把链接交给系统打开**（App 里是 `OpenUrlConfirmActivity` 确认框后再 `startActivity`）。
+     *
+     * 语料 22 源在用，主流形态是两类：
+     *  · `java.openUrl('legado://import/addToBookshelf?src=' + 编码后的 bookUrl + origin)` ——
+     *    「🔗 一键开书」按钮（🔍找书啦）；`yuedu://` 同义（本仓自己的 scheme）。
+     *  · `java.openUrl('lofter://…')` / 普通 http —— 跳到 App 深链或浏览器（📖Lofter / 📖微博）。
+     *
+     * ## 语义要点（照上游，不自己发明）
+     * 1. **超长直接抛**：上游 `require(url.length < 64 * 1024)`，不是截断；
+     * 2. **UI 不可用 ⇒ 静默 return**（上游 `if (!canOpenSourceUi()) return`）——
+     *    所以服务端不能因为「没有系统浏览器」就抛错：源普遍写成
+     *    `try{ java.openUrl(u); ok='✅ 已调起' }catch(e){ ok='⚠️ 调起失败:'+e.message }`，
+     *    抛错会把按钮文案变成失败（找书啦就是这样显式 catch 的）；
+     * 3. 返回 Unit ⇒ 这里给 `''`（有源把它当字符串拼）。
+     *
+     * 落地：走与 `startBrowser` 相同的 `browser` 通道（`kind='show'`），宿主/前端决定怎么处理
+     * ——`legado://` / `yuedu://` 由客户端做导入，http 用应用内浏览器。
+     * `mimeType` 上游只用于「按类型挑外部 App」，服务端没有这一层，故忽略（不编造行为）。
+     */
+    openUrl: (url: unknown, _mimeType?: unknown) => {
+      const u = String(url ?? '');
+      if (u.length >= 64 * 1024) throw new Error('java.openUrl: parameter url too long');
+      if (u) hooks.onBrowserOpen?.(u, 'show');
       return '';
     },
     /**
@@ -3043,6 +3139,40 @@ function attachExtendedJavaApi(
     out.url = () => String(url);
     return out;
   };
+  /**
+   * Legado `java.ajaxTestAll(urlList, timeout, skipRateLimit?)`（`JsExtensions.kt:219-234`）——
+   * **并发**抓一组 URL，返回 `StrResponse[]`（每项带 body/headers/code，供脚本挑最快的那个）。
+   *
+   * ## 语料实况：它是「版本特性探测」而不是真的测速
+   * 🔞兽人小说站 / 🔞Linpx 的 jsLib 里写着
+   * `function isLegadoSigma(){ return typeof java.ajaxTestAll === "function" }`，
+   * 用来判断「这是 Sigma 版阅读」并把结果写进 `u.environment.IS_LEGADO_SIGMA` 缓存。
+   * 上游正式版**确实有这个函数**（就在 `JsExtensions.kt`），所以实现它才是「与上游一致」；
+   * 不实现反而让这两个源误判环境（它们会走「非 Sigma」分支，丢掉一批只在 Sigma 下可用的逻辑）。
+   *
+   * ⚠️ 上游是并发（`mapAsync(AppConfig.threadCount)`）；本仓 L1 求值面是**同步**的，
+   * 这里按顺序逐个发（`timeout` 单位是**毫秒**，对齐上游 `callTimeout = timeout.toLong()`）。
+   * 单项失败**不抛**、也不从数组里剔除 —— 上游同样返回带错误状态的 StrResponse，
+   * 脚本按 `code`/`body` 自己挑（剔除会改变数组下标语义）。
+   */
+  base.ajaxTestAll = (urlList: unknown, timeout?: unknown, _skipRateLimit?: unknown) => {
+    const list = Array.isArray(urlList) ? urlList : [urlList];
+    const timeoutMs = typeof timeout === 'number' && timeout > 0 ? timeout : SYNC_HTTP_TIMEOUT_DEFAULT_MS;
+    const transport = sync?.transport ?? defaultSyncFetch;
+    return list.map((item) => {
+      const raw = String(item ?? '');
+      const spec = prepareRequest(raw, { method: 'GET', headers: (baseHeaders?.() ?? {}) as Record<string, unknown> });
+      try {
+        const res = transport({ method: 'GET', url: spec.url, headers: spec.headers, timeoutMs, noRedirect: false });
+        const body = typeof res.body === 'string' ? res.body : Buffer.from(res.body ?? []).toString('utf-8');
+        return makeStrResponse(spec.url, body, res.status, res.headers);
+      } catch (e) {
+        // 失败项照旧返回（上游也是给一个带错误信息的响应），但留痕一次，避免「全是 0 却没人知道」
+        ajaxTestWarn(spec.url, e);
+        return makeStrResponse(spec.url, '', 0, {}, String(e instanceof Error ? e.message : e).slice(0, 120));
+      }
+    });
+  };
   // —— getStrResponse：带 headers 的 GET（同样走 URL 选项解析）——
   base.getStrResponse = (url: unknown, headers?: unknown) =>
     syncHttpSpec(url, { headers: headers as Record<string, unknown> }, baseHeaders, sync);
@@ -3259,6 +3389,28 @@ function bitmapGet(id: unknown): AndroidBitmap {
   if (!h) throw new Error(`Bitmap 句柄失效（id=${String(id)}）——已超上限/空闲 ${BITMAP_IDLE_MS / 1000}s 被回收，或脚本跨作业持有`);
   h.at = Date.now();
   return h.b;
+}
+
+/**
+ * 宿主 http rpc 失败留痕的去重表（每个 URL 只报一次；`#606`）。
+ * 上限 200 条：批量跑时避免无限增长，超了整表清空（重新开始去重，不丢信息量）。
+ */
+const hostHttpFailWarned = new Set<string>();
+
+/**
+ * 网络异常的一句话摘要（undici / AbortController / TLS 三类各自的判据字段不同）：
+ *  · 超时：`name === 'AbortError'` 或 `cause.code === 'UND_ERR_CONNECT_TIMEOUT'`
+ *  · DNS / 连接：`cause.code`（`ENOTFOUND` / `ECONNREFUSED` / `ECONNRESET` / `CERT_*`）
+ *  · 其余：`message`
+ * 只取 `message` 会把 `fetch failed` 这种无信息量的话打出来（`#606` 排查时踩过）。
+ */
+function summarizeHttpError(e: unknown): string {
+  if (!(e instanceof Error)) return String(e).slice(0, 200);
+  const cause = (e as { cause?: { code?: unknown; message?: unknown } }).cause;
+  const bits = [e.name, e.message];
+  if (cause?.code != null) bits.push(`code=${String(cause.code)}`);
+  else if (cause?.message != null) bits.push(String(cause.message).slice(0, 120));
+  return bits.filter(Boolean).join(' | ').slice(0, 240);
 }
 
 /** 宿主侧 RPC 处理：worker 的 java.ajax/webView → 全局 fetch（异步非阻塞）；getString → 规则桥；bitmap → 句柄表 */
@@ -3541,7 +3693,19 @@ export async function hostRpc(
       raw?: boolean;
     };
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000); // worker eval 默认 10s 超时内完成
+    /**
+     * 宿主侧 http rpc 的超时（`#606` 第 3 层，2026-10-24）：**60s，对齐上游 okHttp**
+     * （`HttpHelper.kt:61-62` 的 `readTimeout(60)/callTimeout(60)`；原本写 8s）。
+     *
+     * 为什么 8s 不够：qyyuapi 系的大体积 js（`common.js` 180KB / `de.js`）在本机网络下
+     * 实测要 25~30s 才吐完 ⇒ 8s 必判死 ⇒ `java.importScript` 拿到空 ⇒
+     * `Reload(...) 内容获取失败或者为空`（G站/MYCOMIC/包子漫画）。
+     *
+     * 为什么不担心撑爆 worker 的 eval 预算：宿主 RPC 期间 worker 侧会**暂停计时**并把
+     * 耗时「还」给预算（`worker-pool.ts` 的 `beginHostWork/endHostWork`），
+     * 所以这里等多久都不会让 eval 误报 `JS_TIMEOUT`。
+     */
+    const timer = setTimeout(() => controller.abort(), 60_000);
     // 源级默认头（源 header 规则 + 登录头）为基底；worker 传来的 URL 自带头覆盖同名项；
     // Cookie 从源 CookieStore 补（worker 里拿不到宿主 cookie jar）。
     const merged: Record<string, string> = { ...(defaultHeaders?.() ?? {}), ...(a.headers ?? {}) };
@@ -3676,7 +3840,24 @@ export async function hostRpc(
         }
       }
       return first;
-    } catch {
+    } catch (e) {
+      /**
+       * 网络失败 → 空 body（对齐 L1 容错语义），但**不再静默**（`#606`，2026-10-24）。
+       *
+       * 为什么必须留痕：这条分支是 worker 侧 `java.ajax` / `java.importScript` 的**唯一出口**，
+       * 它把异常压成 `body:''` 后，上层只能看到「内容获取失败或者为空」/「解析 0 条」这类
+       * 二次症状 —— 排查 jsLib 拉不到时完全看不到「是超时、DNS 还是 TLS」（`#606` 卡了很久）。
+       * 每个 URL 只报一次（批量时同一地址会请求多次）。
+       */
+      const key = String(a.url ?? '');
+      if (!hostHttpFailWarned.has(key)) {
+        if (hostHttpFailWarned.size > 200) hostHttpFailWarned.clear();
+        hostHttpFailWarned.add(key);
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[rpc-http] ⚠️ ${httpMethod} ${key.slice(0, 140)} 失败（已按空 body 继续）：${summarizeHttpError(e)}`,
+        );
+      }
       return { body: '', headers: {}, code: 0 }; // 对齐 L1 容错语义：网络失败 → 空 body
     } finally {
       clearTimeout(timer);
@@ -3737,8 +3918,30 @@ export async function hostRpc(
    * 传输**复用 `hostRpc('http')`**（递归调用）：源级默认头 / Cookie / 表单体编码 / 超时 / 调试留痕
    * 全部与 `java.ajax` 一致 —— 不另开一条 fetch 通道，避免「同一 URL 两种取法」的漂移。
    */
-  if (method === 'importScript' || method === 'cacheFile' || method === 'readTxtFile' || method === 'deleteFile') {
-    const a = (args ?? {}) as { path?: unknown; url?: unknown; saveTime?: unknown };
+  if (
+    method === 'importScript' ||
+    method === 'cacheFile' ||
+    method === 'readTxtFile' ||
+    method === 'deleteFile' ||
+    method === 'downloadFile'
+  ) {
+    const a = (args ?? {}) as { path?: unknown; url?: unknown; saveTime?: unknown; content?: unknown };
+    /**
+     * `downloadFile`（`#604`）：worker 里只做参数搬运，**判据全部在宿主**的同名实现里
+     * （`makeScriptFileApi.downloadFile`，与 L1 共用 `js-file.ts` 的 type/mime/载荷解码三件套）。
+     * 返回值是上游形态的「相对路径」字符串（`<md5Encode16>.<type>`）。
+     */
+    if (method === 'downloadFile') {
+      const dl = javaScope as { downloadFile?: (x: unknown, y?: unknown) => string } | undefined;
+      /* 宿主 javaScope 上**没有**单独的 downloadFile 时退回文件层直存（保持可用，不静默返回空） */
+      if (typeof dl?.downloadFile === 'function') return dl.downloadFile(a.content, a.url);
+      const layerDl = javaScope?.cache;
+      const u = String(a.url ?? '');
+      const keyDl = fileCacheKey(u);
+      const payload = String(a.content ?? '');
+      layerDl?.putFile(keyDl, payload, 0);
+      return `${keyDl}.${/,\s*\{[\s\S]*"type"\s*:\s*"([^"]+)"/.exec(u)?.[1] ?? 'bin'}`;
+    }
     const layer = javaScope?.cache;
     const path = String((method === 'cacheFile' ? a.url : a.path) ?? '');
     if (method === 'deleteFile') return deleteScriptFile(layer, path);

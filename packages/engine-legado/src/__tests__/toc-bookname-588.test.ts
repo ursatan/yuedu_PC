@@ -68,7 +68,7 @@ function makeCtx() {
         reqs.push({ url, ...(o.responseType ? { responseType: o.responseType } : {}) });
         const m = /^data:;base64,([^,]+)/.exec(url);
         if (m) {
-          const bytes = Buffer.from(m[1], 'base64');
+          const bytes = Buffer.from(m[1] ?? '', 'base64');
           if (o.responseType === 'arraybuffer') {
             return {
               status: 200,

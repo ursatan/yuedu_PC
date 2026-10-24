@@ -104,6 +104,8 @@ import {
   /** `#467`：源 header 规则求值唯一实现（memo/防重入；RSS 引擎与 /api/proxy 同一份） */
   createSourceHeaderResolver,
   evaluateSourceHeaderRuleAsync,
+  /** `#606`：交给 curl 之前的 URL percent-encode（非 ASCII → UTF-8，对齐 okHttp `HttpUrl`） */
+  encodeUrlForCurl,
 } from '@yuedu/core';
 import { execFileSync } from 'node:child_process';
 import * as iconv from 'iconv-lite';
@@ -156,6 +158,44 @@ function emptyList(page = 1): UnifiedListResult {
 const jsLibCache = new Map<string, string>();
 
 /**
+ * jsLib 下载**失败**的负缓存（URL → 失败时刻）。
+ *
+ * 为什么需要（`#606` 第 2 层，2026-10-24）：成功才写 `jsLibCache`，所以失败的 URL 每次
+ * `resolveLib` 都会重新下载 —— 而 `resolveLib` 在一次请求里会被调多次（`makeEnv` 4 次，
+ * 埋点实测 `jsLib-curl n=4 t=76112ms`）：两个 URL × 20s × 多次 ⇒ **单请求阻塞 40~76 秒**，
+ * 把整个 worker/eval 拖到超时。上游失败也只影响当次（ACache 未命中就再下），但它
+ * 没有本仓这种「一次请求内重复建 env」的放大。
+ *
+ * 有效期 5 分钟：既挡住放大，又能在站点恢复后自动重试（不做永久负缓存）。
+ */
+const jsLibFailedAt = new Map<string, number>();
+const JSLIB_FAIL_TTL_MS = 5 * 60_000;
+
+/**
+ * curl 失败原因的**一句摘要**（`#606` 排查用）。
+ *
+ * `execFileSync` 的错误只看 `message` 等于没信息（永远是 `Command failed: curl …`）：
+ * 真正的判据在 `status`（curl 退出码：**28 = 超时**、6 = DNS 解析失败、7 = 连接被拒）
+ * 与 `stderr`。把它们摘出来，下次「jsLib 拉不到」就能一眼分清是网络慢还是地址错。
+ */
+function summarizeCurlError(e: unknown): string {
+  const err = e as { status?: unknown; stderr?: unknown; code?: unknown; message?: unknown } | null;
+  const parts: string[] = [];
+  if (typeof err?.status === 'number') parts.push(`curl exit=${err.status}（28=超时 6=DNS 7=连接失败）`);
+  else if (err?.code != null) parts.push(`spawn ${String(err.code)}`);
+  const rawErr = err?.stderr;
+  const errText =
+    typeof rawErr === 'string'
+      ? rawErr.trim()
+      : Buffer.isBuffer(rawErr)
+        ? rawErr.toString('utf-8').trim()
+        : '';
+  if (errText) parts.push(errText.slice(-220));
+  if (!parts.length) parts.push(String(err?.message ?? e).slice(0, 200));
+  return parts.join(' | ');
+}
+
+/**
  * jsLib 归一（`#344` 收敛到 core 唯一实现 `resolveJsLibText`）。
  *
  * 支持三种形态（上游 `SharedJsScope.kt:231-276`）：
@@ -172,18 +212,55 @@ function resolveLib(lib?: string): string | undefined {
   const fetchJs = (url: string): string | null => {
     const hit0 = jsLibCache.get(url);
     if (hit0 !== undefined) return hit0;
+    const failedAt = jsLibFailedAt.get(url);
+    if (failedAt !== undefined && Date.now() - failedAt < JSLIB_FAIL_TTL_MS) return null;
     const t0 = Date.now();
+    /**
+     * ★ **URL 必须 percent-encode 再交给 curl**（`#606`，2026-10-24）。
+     *
+     * qyyuapi 系源的 jsLib 映射表里路径带**中文**：
+     * `{"G站漫画":"https://qyyuapi.com/sy/js/G站漫画/jsLib.js","通用":"https://qyyuapi.com/js/common.js"}`。
+     * 上游 `SharedJsScope.evaluateJsLib` 用 okHttp 下载，而 okHttp 的 `Request.url(String)` 走
+     * `HttpUrl.get()` —— **非 ASCII 一律按 UTF-8 percent-encode**，所以上游天然能取到。
+     * curl 不会自动编码：实测同一条 URL 原样给 curl ⇒ `http_code=000`（0 字节）；
+     * `encodeURI` 之后 ⇒ 200 / 42618 字节。不编码的后果是**两个库都拉空**
+     * ⇒ jsLib 里的 `Get`/`Map`/`Reload` 全未定义 ⇒ `Reload is not defined`（G站漫画等 4 源）。
+     *
+     * 判据本身在 `net/url-resolve.ts` 的 `encodeUrlForCurl`（与 `curlSyncFetch` 同一份）：
+     * 按 okHttp `HttpUrl.canonicalize` 走 —— 保留合法 `%XX`、编码非 ASCII 与空格。
+     */
+    const target = encodeUrlForCurl(url);
     try {
-      // 同步下载（curl）：jsEval 构造是同步的，Legado 里也是阻塞式下载缓存
+      /**
+       * 超时 **60s**，对齐上游 okHttp 的 `readTimeout(60)/callTimeout(60)`
+       * （`app/src/main/java/io/legado/app/help/http/HttpHelper.kt:61-62`）。
+       *
+       * 原本是 20s：实测 qyyuapi 站点在**本机网络下会慢到 25~30s 才吐完 body**
+       * （curl 实测 `common.js` 三次分别 7.9s / 5.4s / 30s+，最后一次 body 被截断），
+       * 20s 必然判死 ⇒ jsLib 两个库全丢 ⇒ `Reload is not defined`（`#606` 第 2 层）。
+       * jsLib 是**一次性**下载（成功后进程内缓存），慢这一次比整个源长期不可用划算。
+       */
       const body = execFileSync(
         'curl',
-        ['-s', '-L', '--max-time', '20', '-A', 'Mozilla/5.0 (compatible; yuedu/0.1)', url],
+        ['-sS', '-L', '--max-time', '60', '-A', 'Mozilla/5.0 (compatible; yuedu/0.1)', target],
         { encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024, windowsHide: true },
       );
       jsLibCache.set(url, body);
+      jsLibFailedAt.delete(url);
       return body;
-    } catch {
-      return null; // 下载失败：跳过该库，不让单个源拖死
+    } catch (e) {
+      /**
+       * 下载失败**不静默**（铁律 4）：jsLib 拉空会让该源所有 js 规则「函数未定义」，
+       * 症状长得像规则写错，排查成本极高（`#606` 就是这样被误判成源缺陷的）。
+       */
+      jsLibFailedAt.set(url, Date.now()); // 负缓存：5 分钟内不再重试（挡住一次请求内的重复下载）
+      warnOnce(
+        'jslib-fetch',
+        url,
+        `jsLib 远端下载失败（按无该库继续，源内 Get/Map/Reload 等会未定义）：${url.slice(0, 120)}` +
+          ` · 耗时 ${Date.now() - t0}ms · ${summarizeCurlError(e)}`,
+      );
+      return null; // 跳过该库，不让单个源拖死
     } finally {
       // 埋点：jsLib 远程下载也是同步 curl，会阻塞事件循环（仅首次）
       recordBlock('jsLib-curl', Date.now() - t0, url);
@@ -2013,6 +2090,21 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       return result;
     } catch (e) {
       timer.end(undefined, e);
+      /**
+       * ★ **失败路径也要落盘「按源状态」**（`#606` 第 4 层，2026-10-24）。
+       *
+       * 这里包含 `source-cache:{源}`（`__srcCache`）—— 也就是 `java.importScript` /
+       * `cacheFile` 下载到的**远端 js 文本**（qyyuapi 系的 `common.js` 180KB / `jsLib.js` 42KB /
+       * `searchUrl.js`）。上游把这些放在 **ACache 磁盘缓存**里，下载即写，**与业务成败无关**；
+       * 本仓旧实现在成功 return 前才 `persistSourceState` ⇒ 一次 RULE_PARSE 就让刚下好的几万字全丢，
+       * 下次请求从零再下（实测单请求 60~76s，绝大部分是重复下载）。
+       * 落盘失败不能掩盖原始错误 ⇒ 单独 try/catch。
+       */
+      try {
+        await persistSourceState(ctx);
+      } catch {
+        /* 存储失败不改变本次错误的定性 */
+      }
       if (e instanceof EngineError) throw e;
       if (isNetworkError(e)) {
         throw new EngineError('NETWORK', 'request', {
@@ -3806,6 +3898,21 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       return out;
     } catch (e) {
       timer.end(undefined, e);
+      /**
+       * ★ **失败路径也要落盘「按源状态」**（`#606` 第 4 层，2026-10-24）。
+       *
+       * 这里包含 `source-cache:{源}`（`__srcCache`）—— 也就是 `java.importScript` /
+       * `cacheFile` 下载到的**远端 js 文本**（qyyuapi 系的 `common.js` 180KB / `jsLib.js` 42KB /
+       * `searchUrl.js`）。上游把这些放在 **ACache 磁盘缓存**里，下载即写，**与业务成败无关**；
+       * 本仓旧实现在成功 return 前才 `persistSourceState` ⇒ 一次 RULE_PARSE 就让刚下好的几万字全丢，
+       * 下次请求从零再下（实测单请求 60~76s，绝大部分是重复下载）。
+       * 落盘失败不能掩盖原始错误 ⇒ 单独 try/catch。
+       */
+      try {
+        await persistSourceState(ctx);
+      } catch {
+        /* 存储失败不改变本次错误的定性 */
+      }
       if (e instanceof EngineError) throw e;
       throw new EngineError('RULE_PARSE', 'parse', {
         engine: this.kind,
@@ -4278,6 +4385,21 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       return out;
     } catch (e) {
       timer.end(undefined, e);
+      /**
+       * ★ **失败路径也要落盘「按源状态」**（`#606` 第 4 层，2026-10-24）。
+       *
+       * 这里包含 `source-cache:{源}`（`__srcCache`）—— 也就是 `java.importScript` /
+       * `cacheFile` 下载到的**远端 js 文本**（qyyuapi 系的 `common.js` 180KB / `jsLib.js` 42KB /
+       * `searchUrl.js`）。上游把这些放在 **ACache 磁盘缓存**里，下载即写，**与业务成败无关**；
+       * 本仓旧实现在成功 return 前才 `persistSourceState` ⇒ 一次 RULE_PARSE 就让刚下好的几万字全丢，
+       * 下次请求从零再下（实测单请求 60~76s，绝大部分是重复下载）。
+       * 落盘失败不能掩盖原始错误 ⇒ 单独 try/catch。
+       */
+      try {
+        await persistSourceState(ctx);
+      } catch {
+        /* 存储失败不改变本次错误的定性 */
+      }
       if (e instanceof EngineError) throw e;
       throw new EngineError('RULE_PARSE', 'parse', {
         engine: this.kind,

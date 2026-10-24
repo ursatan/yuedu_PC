@@ -63,3 +63,57 @@ export function pickPagePattern(s: string, page: number): { s: string; used: boo
   });
   return { s: out, used };
 }
+
+/**
+ * 交给 **curl 子进程** 之前必须做的 URL 规范化：非 ASCII（含中文路径/参数）→ UTF-8 percent-encode。
+ *
+ * ## 上游依据
+ * Legado 的 http 栈是 okHttp：`Request.Builder.url(String)` → `HttpUrl.get()`，
+ * **非 ASCII 一律按 UTF-8 percent-encode**（`HttpUrl.canonicalize`）。所以上游拿到
+ * `https://qyyuapi.com/sy/js/G站漫画/jsLib.js` 这种 URL 能直接下到东西。
+ *
+ * ## 为什么本仓必须显式做（`#606`，2026-10-24）
+ * 本仓有两条路走 curl（`selector/js.ts` 的 `curlSyncFetch` 兜底、`engine-legado` 的 jsLib 下载），
+ * curl **不会**自己编码：同一条中文 URL 原样给 curl ⇒ `http_code=000`（0 字节，等满超时）；
+ * `encodeURI` 之后 ⇒ `200` / 42618 字节。不编码的症状是「请求恒空」——
+ * 表现为 jsLib 拉空 ⇒ 源里的 `Get/Map/Reload` 全未定义（`Reload is not defined`，4 源）。
+ *
+ * ## 与 okHttp 的差异（可接受）
+ * 实现按 `HttpUrl.canonicalize` 的判据走：**已是合法 `%XX` 的原样保留**（大写化），
+ * 非 ASCII 与空格按 UTF-8 percent-encode，RFC 3986 的保留字符（`: / ? # [ ] @ ! $ & ' ( ) * + , ; =`）
+ * 与 unreserved（`A-Z a-z 0-9 - . _ ~`）不编码。
+ *
+ * ⚠️ **不能用裸 `encodeURI`**：它会把已经编码的 `%E7` 变成 `%25E7`（二次编码）——
+ * 语料里两种形态同时存在（源作者手写 `%20`、以及脚本 `encodeURI` 过的参数），
+ * 二次编码会让请求打到不存在的地址。第一版就是这样写错的，被回归测试 `curl-url-encode-606` 抓住。
+ */
+export function encodeUrlForCurl(url: string): string {
+  const u = String(url ?? '');
+  if (!u) return u;
+  /** RFC 3986 unreserved + gen-delims + sub-delims：这些字符不需要编码 */
+  const SAFE = /^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=]$/;
+  try {
+    let out = '';
+    let i = 0;
+    while (i < u.length) {
+      const ch = String.fromCodePoint(u.codePointAt(i) as number);
+      if (ch === '%') {
+        const hex = u.slice(i + 1, i + 3);
+        if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+          out += `%${hex.toUpperCase()}`; // 已是合法转义 ⇒ 保留（只统一大小写）
+          i += 3;
+          continue;
+        }
+        out += '%25'; // 孤立 `%`：它本身必须被编码
+        i += 1;
+        continue;
+      }
+      out += SAFE.test(ch) ? ch : encodeURIComponent(ch);
+      i += ch.length;
+    }
+    return out;
+  } catch {
+    // 孤立代理对（`\uD800` 之类）会让 encodeURIComponent 抛 URIError：原样交给 curl，让失败可见
+    return u;
+  }
+}
