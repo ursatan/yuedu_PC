@@ -133,10 +133,10 @@
 → **10-23 续 ✅（`#571`~`#575`）**：`#571` 壳层 `document.write/open` 写保护（163 白屏真因）· `#572` RSS 文章直达阅读路由统一（搜索页 + 源内搜索浮层）· `#573` Ctrl+F 只属增强编辑器 · `#574` 站点定制弹窗三栏（只读 HTML 源码 + CSS/JS CodeField）+ 设置页批量列表 · `#575` 网页即正文会话同站链接改页内跳转（不再重开阅读会话）。
 → **10-23 续 3（`#576`/`#577`）**：`#576` 站点定制加「🖥 动态取页」（复用 `/api/doctor/fetch-page`）· `#577` 垫片补 `android.graphics.Paint` + `java.security.SecureRandom`（禁漫图解码 / 微信读书登录）。
 → **10-23 续 4 ✅（`#578`~`#582`）**：`#578` 空 type 走 hex · `#579` 发现页 `baseUrl` + `<1,2,3>` 页码 · `#580` webView 裸 JSON 包 `<pre>` · `#581` outerHTML 序列化 · `#582` `java.showBrowser` 补齐。**留账**：七猫评论气泡 + `callBackJs`。
-→ **10-23 续 5 ✅（`#583`）源自绘 UI 通道**：源把段评/本章说画进正文（正文仍是文本模式）。① 引擎抽 `uiMarks`（`para/img/click/type/style/label`）；② 阅读器把气泡放 `<p>` 末尾、整宽条放段后/章末；③ 点击 → `/api/source-ui/eval` → `hub.evalUiAction` ⇒ 半宽 `InAppBrowser` 打开；详情页按 `customButton`/`eventListener` 出「源按钮 / 可点书名」。同日修：预缓存漏写 `uiMarks` ⇒ 切章按钮消失。
+→ **10-23 续 5 ✅（`#583`）源自绘 UI 通道**：源把段评/本章说画进正文（正文仍是文本模式）。① 引擎抽 `uiMarks`；② 阅读器把气泡放 `<p>` 末尾、整宽条放段后/章末；③ 点击 → `/api/source-ui/eval` → `hub.evalUiAction` ⇒ 半宽 `InAppBrowser`。同日修：预缓存漏写 `uiMarks` ⇒ 切章按钮消失。
 → **10-23 续 6 ✅（`#584`）详情页三区改版**：标题栏固定「书籍详情」只留 刷新/清缓存/关闭；上区 封面(×2):信息(1:2)（书名+书评/作者/来源+换源/最新/分组/分类胶囊）；中区简介 200 字 + 收起/展开 + 宽 70% 居中；下区目录不变；遮罩 50% 压暗 + `blur(10px)`；加入书架并入「分组」行；封面走 `CoverImage`；信息区字号 ×1.5、封面 192×260 与右栏等高。
 
-→ **10-24 全量基线（737 源）✅（`#594`~`#599`）**：`#594` 跑法改造（链 `auto` · 发现链首分类无卡片则再试 · 两档护栏 `day/night` · 每批 100 · `SEG_START/MAX_SEG` 续跑）⇒ `bn1..bn8.json` + `baseline-2026-10-24.md`。Top3：`#595` NULL_DEREF 65 源（三处 `source` 兜底）⚠️ **实机仅 3/65 转好 ⇒ 未结案**；`#596` 影视源 `content`→`play` ⇒ **33→0** ✅；`#597` `toArray()` ✅。`#598` 顶层 `return`、`#599` `doc.createElement` 挂账。
+→ **10-24 全量基线（737 源）✅（`#594`~`#597`）**：`#594` 跑法改造（链 `auto` · 两档护栏 `day/night` · 每批 100 · 跨调用续跑）⇒ `bn1..bn8.json` + `baseline-2026-10-24.md`。`#595` NULL_DEREF 65 源 ✅（真因＝源库 jsLib 的 `function Map` 顶掉宿主内置 `Map`，宿主桩 `new Map` 中招；修法＝内置名不 hoist、仅 `this.<内置名>(` 放行 ⇒ 全链路 2→25、NULL_DEREF 57→2）；`#596` 影视 `content`→`play` 33→0 ✅；`#597` `toArray()` ✅；`#598`/`#599` 挂账。`#600` 挂账 qyyuapi 系 9 源 `getVariable()` 空（`loginUrl` 未执行）；`#601` 挂账晋江 `this.getHeaderMap` 缺失。
 
 ---
 

@@ -130,3 +130,47 @@ typecheck 0 · check:docs 0 超标（backlog 压 `#583` 流水行 + 新三行；
 **踩坑**：① 段计数变量 `n` 被就绪循环里的 `n=$(curl…)` 覆盖 ⇒ 段预算失效（改名 `cnt`）；
 ② 一次调用跑 2 段会被 10 分钟上限截断，改每段一次调用；
 ③ `new Function` **允许**顶层 return ⇒「编译预检再包 IIFE」的写法判不出 `Illegal return statement`。
+
+
+---
+
+## 11 · `#595` 结案：真因是「源库 jsLib 顶掉宿主内置 `Map`」
+
+**之前的判断是错的**：三处 `source` 兜底只让「不崩」，实机 65 源只转好 3 个。这次换成
+**最小复现**（拿真实远端 jsLib 直接喂 L1/worker 两条求值器），一次定案：
+
+```text
+at new Map (js.ts …)              ← 宿主桩里的 new Map([['账号','u1']])
+at Object.getLoginInfoMap (宿主桩)
+at Map (jsLib)                    ← 源库自己实现的 function Map(e)
+```
+
+- 聚合类源（qyyuapi 系）的 jsLib 普遍自带 `function Map(e){ const {source}=this; … }`；
+- L1 为仿真 Rhino「函数声明即全局」把 jsLib 每个函数 `globalThis[n]=n` ⇒ **Node 内置 `Map` 被顶掉**；
+- 求值**期间**宿主的桩被回调，桩里 `new Map([...])` 调到源库版（`this` 是新实例、没有 `source`）
+  ⇒ `undefined.getLoginInfoMap`。`finally` 的还原救不了（污染发生在求值中）。
+- 同一段 jsLib 在 **worker** 里正常 —— 因为 worker 的 `__yueduAttachJsonMap` 不用 `new Map`，
+  所以「脏目录/单发」和「干净目录/并发」表现不同，把排查带偏过一轮。
+
+**修法**：`hoistStmts`（宿主 `selector/js.ts`）与 `__yueduHoist`（worker）**跳过内置全局名**
+（`BUILTIN_GLOBAL_NAMES` 68 个：`Map/Set/Date/String/Number/JSON/Math/…`）。
+语义不退化：jsLib 函数本来就在求值作用域里可见（`with(__yueduScope)` / `fn` 作用域）。
+**放行口**：源真写 `this.<内置名>(` 时仍照旧 hoist —— 语料里只有晋江文学 1 例（`this.Map("fl")`），
+不为治 65 源而打挂它。
+
+**复验**（新 bundle + 干净数据目录，`PROFILE=night`）：
+| 指标 | 修复前 | 修复后 |
+|---|---|---|
+| 65 源「至少一条链通到正文」 | 2 | **25** |
+| 其中 `RULE_PARSE:NULL_DEREF` | 57 | **2** |
+| 晋江文学 | `toArray` 报错（第 1 步） | 前进到 `getHeaderMap`（既有缺陷 `#601`） |
+
+测试：`source-binding-594.test.ts` **7/7**（新增「jsLib 的 `function Map` 不得覆盖宿主 Map」L1+worker 两条，
+以及「`this.Map()` 放行」反向守卫）；core **938/938**、typecheck 0。
+
+**新挂账**：`#600` qyyuapi 系 9 源 `source.getVariable()` 空 ⇒ `JSON.parse('')`（`loginUrl` 从未执行，
+源变量没初始化）；`#601` 晋江 `this.getHeaderMap` 缺失。
+
+**方法论**：这类「求值器污染宿主」的问题，**服务端日志抓不到栈**（Error 跨 worker 后只剩宿主帧），
+可用的三条路：① 拿真实 jsLib 写最小复现（本次决定性的那条）；② `YUEDU_DEBUG_JS_FAIL=1` 落 L1 现场；
+③ 临时给 bundle 的 catch 打 `e.stack`（记得跑完还原）。

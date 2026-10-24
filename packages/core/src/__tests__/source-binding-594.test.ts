@@ -63,3 +63,91 @@ test('JSON 列表绑定：toArray() 可用（Java List 语义）', () => {
   const arr = attachJsonMapMethods(['a', 'b']) as unknown as { toArray: () => unknown[] };
   assert.deepEqual(arr.toArray(), ['a', 'b']);
 });
+
+/**
+ * ★★ **真因（2026-10-24 二次取证，上面三条兜底只是「别崩」不是「修好」）**
+ *
+ * `tmp/repro-595.ts` 的最小复现栈（决定性）：
+ * ```text
+ * at new Map (js.ts …)            ← **宿主桩里的** `new Map([['账号','u1']])`
+ * at Object.getLoginInfoMap (宿主桩)
+ * at Map (jsLib)                  ← 源库自己实现的 `function Map(e)`
+ * ```
+ * ⇒ 报错的 `undefined` 不是 `source`，而是**宿主自己的 `Map` 被源库函数顶掉了**：
+ *   聚合类源的 jsLib 普遍自带 `function Map(e){ const {source}=this; … }`（qyyuapi 系都有），
+ *   而 L1 为了让 Rhino「函数声明即全局」把 jsLib 的每个函数 `globalThis[n]=n`，
+ *   **`Map` 正好是 Node 的内置构造器** ⇒ 求值期间宿主被回调的桩代码 `new Map(...)`
+ *   调到源库版 ⇒ 源库版里 `this` 是新实例、没有 `source` ⇒ `undefined.getLoginInfoMap`。
+ *   `finally` 的还原**救不了**（污染发生在求值过程中，宿主的回调正是那时跑的）。
+ *
+ * ⇒ 修复：`hoistStmts`（宿主）与 `__yueduHoist`（worker）**跳过内置全局名**。
+ *   语义不退化：jsLib 函数本来就在求值作用域里可见（`with(__yueduScope)` / fn 作用域）。
+ */
+const LIB_WITH_MAP = [
+  'function Map(e) {',
+  '  var src = this && this.source;',
+  '  var infomap = src.getLoginInfoMap();',
+  '  return String(infomap && infomap.get(e) ? infomap.get(e) : "");',
+  '}',
+].join('\n');
+
+/** 宿主桩：**故意**用 `new Map(...)` —— 这正是被源库 `Map` 杀掉的那一行 */
+const SRC_WITH_NATIVE_MAP = {
+  getLoginInfoMap: () => new Map<string, string>([['账号', 'u1']]),
+};
+
+const MIXED_CODE = [
+  'JSON.stringify({',
+  '  login: source.getLoginInfoMap().get("账号"),',
+  '  libMap: String(Map("年份：")),',
+  '  rootIsNative: /native code/.test(String(globalThis.Map)),',
+  '})',
+].join('\n');
+
+test('L1：jsLib 的 `function Map(e)` 不得覆盖宿主内置 Map（#595 真因）', () => {
+  const savedMap = globalThis.Map;
+  const ev = createJsEvaluator({ variables: createVariableStore(), lib: LIB_WITH_MAP });
+  const j = JSON.parse(String(ev(MIXED_CODE, { source: SRC_WITH_NATIVE_MAP }))) as Record<string, unknown>;
+  assert.equal(j['login'], 'u1', '宿主桩里的 new Map 必须仍用内置 Map');
+  assert.equal(j['libMap'], '', '脚本里的 Map 仍须解析到源库版本（语义不能退化）');
+  assert.equal(j['rootIsNative'], true, 'globalThis.Map 必须是内置的');
+  assert.equal(globalThis.Map, savedMap, '求值不得改写宿主 globalThis.Map');
+});
+
+test('worker：同一份内置名单（worker 自己的 Map 也不被覆盖）', async () => {
+  const pool = createWorkerSandboxPool({ size: 1 });
+  try {
+    const ev = createHybridJsEvaluator({
+      variables: createVariableStore(),
+      pool,
+      lib: LIB_WITH_MAP,
+      http: async () => ({ status: 200, headers: {}, body: '{}' }),
+    }) as (code: string, bindings: Record<string, unknown>) => unknown | Promise<unknown>;
+    const j = JSON.parse(String(await Promise.resolve(ev(MIXED_CODE, { source: SRC_WITH_NATIVE_MAP })))) as Record<string, unknown>;
+    assert.equal(j['login'], 'u1');
+    assert.equal(j['libMap'], '');
+    assert.equal(j['rootIsNative'], true, 'worker 的 globalThis.Map 必须是内置的');
+  } finally {
+    await (pool as unknown as { close?: () => Promise<void> }).close?.();
+  }
+});
+
+/**
+ * 反向守卫：源**明确**写 `this.<内置名>(…)` 时才放行 hoist。
+ * 语料唯一例（🏷晋江文学）：jsLib 定义 `function Map`，另一个 jsLib 函数里 `this.Map("fl")`。
+ * 放行 ⇒ 允许覆盖宿主 `Map`（旧行为），不能为了治 65 源而把这一源打挂。
+ */
+const LIB_THIS_MAP = [
+  'function Map(e) { return "lib-" + e; }',
+  'function callIt() { return String(this.Map("fl")); }',
+].join('\n');
+
+test('源写 this.Map() ⇒ 放行 hoist（晋江文学那 1 例不牺牲），且求值后仍还原内置 Map', () => {
+  const savedMap = globalThis.Map;
+  const ev = createJsEvaluator({ variables: createVariableStore(), lib: LIB_THIS_MAP });
+  assert.equal(String(ev('String(this.Map("fl"))', { source: SRC_WITH_NATIVE_MAP })), 'lib-fl');
+  assert.equal(String(ev('callIt()', { source: SRC_WITH_NATIVE_MAP })), 'lib-fl', 'jsLib 内部的 this.Map() 同样要能用');
+  assert.equal(globalThis.Map, savedMap, '求值结束必须还原宿主 Map');
+});
+
+
