@@ -136,8 +136,9 @@
 → **10-23 续 5 ✅（`#583`）源自绘 UI 通道**：源把段评/本章说画进正文（正文仍是文本模式）。① 引擎抽 `uiMarks`；② 阅读器把气泡放 `<p>` 末尾、整宽条放段后/章末；③ 点击 → `/api/source-ui/eval` → `hub.evalUiAction` ⇒ 半宽 `InAppBrowser`。同日修：预缓存漏写 `uiMarks` ⇒ 切章按钮消失。
 → **10-23 续 6 ✅（`#584`）详情页三区改版**：标题栏固定「书籍详情」只留 刷新/清缓存/关闭；上区 封面(×2):信息(1:2)（书名+书评/作者/来源/最新/分组/分类）；中区简介 200 字 + 展开；下区目录；遮罩 50% + `blur(10px)`。
 
-→ **10-24 全量基线（737 源×2）✅（`#594`~`#601`）**：`#594` 跑法改造（链 `auto` · 两档护栏 · 每批 100）⇒ 两轮产物。`#595`+`#601` ✅ **同一真因**：源库 `function Map` 顶掉宿主 `Map` ⇒ 宿主桩 `new Map` 被劫持（`getLoginInfoMap` 未定义 / `getHeaderMap` 不是函数）；修法＝`new.target` 双语义 shim（new 走原生、调用走源库）+ collect 收 shim + worker 回指 ⇒ 得奇全链路通、晋江发现页 566 条。`#596` 影视 `play` 33→0 ✅；`#597` `toArray` ✅；`#598` 顶层 `return` ✅（包 IIFE 重试）；`#600` RSS 源变量 ✅（持久层 + loginUrl 初始化）。**二轮 395/737（54%）· NULL_DEREF 61→2**。`#599` `doc.createElement` 挂账（上游 Rhino 无 document，白名单不扩）。
-→ **10-24 引擎欠账 ✅**：`#607` jsLib **落盘**（对齐上游 ACache：异步 prime + 磁盘 + 失败显式化）· `#608` 行动预算可配（`YUEDU_RUN_TIMEOUT_MS`）+ 错误可读。`#605` `java.net.URL`。**全功能比对**见 `legado-parity-2026-10-24.md`（12 节 · 13 个编号任务 · 上游 130 函数对照）。下一步＝`#611` 求值 isolate 化 · `#612` 敏感类审计 · `#616` 登录态加密。
+→ **10-24 全量基线（737 源×2）✅（`#594`~`#601`）**：`#594` 跑法改造（链 auto · 两档护栏 · 每批 100）。`#595`+`#601` ✅ 同一真因：源库 `function Map` 顶掉宿主 `Map` ⇒ 宿主桩 `new Map` 被劫持；修法＝`new.target` 双语义 shim + collect 收 shim + worker 回指 ⇒ 得奇全链路通、晋江发现页 566 条。`#596` 影视 play 33→0 · `#597` toArray · `#598` 顶层 return（包 IIFE）· `#600` RSS 源变量。**二轮 395/737（54%）· NULL_DEREF 61→2**。`#599` doc.createElement 挂账。
+→ **10-24 第一百二十批 ✅**：`#611`step1 chainTo 化（jsLib 声明不再写真 globalThis，开关默认关）· `#612` ClassShutter 黑名单（宿主+worker，审计见 [java-shutter-audit](java-shutter-audit-2026-10-24.md)，残留挂 `#624`）· `#616` 登录态 AES 落盘
+→ **10-24 引擎欠账 ✅**：`#607` jsLib 落盘（对齐上游 ACache）· `#608` 行动预算可配 `YUEDU_RUN_TIMEOUT_MS` + 错误可读 · `#605` `java.net.URL`。**全功能比对**见 `legado-parity-2026-10-24.md`（12 节 · 13 个编号任务）。
 
 ---
 

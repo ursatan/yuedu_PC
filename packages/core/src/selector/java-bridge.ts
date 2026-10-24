@@ -23,6 +23,8 @@ import * as nodeCrypto from 'node:crypto';
 import { recordBlock } from '../diag/block-stats';
 // `Packages.android.graphics` 的位图实现（图片切条还原，禁漫天堂等）——只在 L1 生效
 import { makeAndroidGraphicsNs } from './android-graphics';
+// `#612` 上游 ClassShutter 黑名单（RhinoClassShutter.kt:47-191）
+import { isShutteredJavaPath, JAVA_SYSTEM_PROTECTED } from './java-shutter';
 
 function asBytes(buf: Buffer): Uint8Array {
   const out = new Uint8Array(buf.byteLength);
@@ -578,17 +580,28 @@ const JAVA_NEST_SKIP = new Set<string | symbol>([
   'toJSON', 'length', 'name', 'call', 'apply', 'bind', 'nodeType', 'hasOwnProperty',
 ]);
 
-/** 缺失 Java 类/成员的统一留痕入口（每路径一次） */
-function warnMissingJavaClass(path: string): void {
-  if (warnedJavaClasses.has(path)) return;
+/**
+ * 缺失 Java 类/成员的统一留痕入口（每路径一次）。
+ *
+ * `#612`：返回 `true` = 该路径被**上游 ClassShutter 拒绝**（`RhinoClassShutter.kt:47-191`），
+ * 调用方必须返回 `undefined`（= 类不可见）而**不是**「调用返回空串」的兜底桩 ——
+ * 上游 Rhino 的语义就是「取不到」，继续往下点会 TypeError，我们逐字对齐。
+ */
+function warnMissingJavaClass(path: string): boolean {
+  const shuttered = isShutteredJavaPath(path);
+  if (warnedJavaClasses.has(path)) return shuttered;
   warnedJavaClasses.add(path);
   // eslint-disable-next-line no-console
   // `#196`：带上「是哪个源」—— 重名源靠 id 区分（id = bookSourceUrl 的规范化形态）
   const src = javaBridgeSourceLabel ? ` · 源 ${javaBridgeSourceLabel}` : '';
   console.warn(
-    `[java-bridge]${src} 未实现的 Java 类/成员：Packages.${path} —— 访问被兜底成空串` +
-      `（源脚本若依赖它，症状是**静默空值**，不是报错；需要时在 makeJavaPackages 里补实现）`,
+    shuttered
+      ? `[java-bridge]${src} ClassShutter 拒绝访问：Packages.${path}` +
+          `（上游 RhinoClassShutter.kt 黑名单 ⇒ 对脚本不可见，与上游一致返回 undefined）`
+      : `[java-bridge]${src} 未实现的 Java 类/成员：Packages.${path} —— 访问被兜底成空串` +
+          `（源脚本若依赖它，症状是**静默空值**，不是报错；需要时在 makeJavaPackages 里补实现）`,
   );
+  return shuttered;
 }
 
 /** 未知包/类的兜底 Proxy（任何路径都存在、调用一律返回空串），带路径留痕 */
@@ -598,7 +611,7 @@ function nest(path = ''): unknown {
       if (prop === 'prototype') return undefined;
       if (typeof prop === 'string' && !JAVA_NEST_SKIP.has(prop)) {
         const full = path ? `${path}.${prop}` : prop;
-        warnMissingJavaClass(full);
+        if (warnMissingJavaClass(full)) return undefined;
         return nest(full);
       }
       return undefined;
@@ -629,7 +642,7 @@ export function nsProxy(obj: Record<string, unknown>, path = ''): Record<string,
       if (Object.prototype.hasOwnProperty.call(t, prop)) return (t as Record<string, unknown>)[prop];
       if (prop === 'prototype' || JAVA_NEST_SKIP.has(prop)) return undefined;
       const full = path ? `${path}.${prop}` : prop;
-      warnMissingJavaClass(full);
+      if (warnMissingJavaClass(full)) return undefined;
       return nest(full);
     },
   });
@@ -685,12 +698,25 @@ function threadNs(): Record<string, unknown> {
   };
 }
 function systemNs(): Record<string, unknown> {
-  return {
+  /**
+   * `#612` 上游 `systemClassProtectedName`（`RhinoClassShutter.kt:122`）：
+   * `System` 只额外挡 `load`/`loadLibrary`/`exit` 三个方法 —— 其余（currentTimeMillis 等）照常。
+   * 这里给它们显式桩：**抛错**（而不是「不是函数」的 TypeError），错误信息指明依据，便于归因。
+   */
+  const out: Record<string, unknown> = {};
+  for (const name of JAVA_SYSTEM_PROTECTED) {
+    out[name] = (): never => {
+      throw new Error(
+        `java.lang.System.${name} 被禁止：上游 RhinoClassShutter.kt:122 systemClassProtectedName`,
+      );
+    };
+  }
+  return Object.assign(out, {
     currentTimeMillis: (): number => Date.now(),
     nanoTime: (): number => Number(process.hrtime.bigint()),
     lineSeparator: (): string => '\n',
     getProperty: (k: unknown) => ({ 'line.separator': '\n', 'file.separator': '/', 'os.name': 'Linux' }[String(k)] as string | undefined),
-  };
+  });
 }
 
 /* ---- java.io 字节流（语料 3 源） ---- */

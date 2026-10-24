@@ -188,3 +188,70 @@ while ((line = rd.readLine()) != null) sb += String(line);
 - **端能力做不了**：前台服务/通知、SAF、ContentProvider（已转 REST）、系统 TTS（已用 Web Speech/HTTP TTS）。
 - **13 个编号任务**（`#611`~`#623`）按「一处修带多个源 + 安全优先 + 端匹配」排序，
   详见比对文档 §8。下一轮建议从 `#611`（架构根）与 `#612`/`#616`（安全）开工。
+
+## 19 · `#611` step1：求值作用域 chainTo 化（架构根，第一步）
+
+**上游依据**：`modules/rhino/.../ScriptBindings.kt:32-46` 的 `chainTo` —— jsLib 求值进**独立 bindings**，
+规则求值 `bindings.chainTo(sharedScope)` ⇒ **父层可读（jsLib 走原型链）+ 写只落本层**。
+本仓旧行为是「jsLib 顶层声明直接写**真 `globalThis`**」，这正是 `#595`/`#601`（65 源）的架构性根因；
+现在的 `new.target` 双语义 shim 只是把「顶掉」换成「挂影子」，**污染仍在**。
+
+**step 1 只做最小可回退的一步**（按文档 §12 的建议顺序）：
+1. `hoistStmts(names, target='globalThis')` 新增挂点参数 ⇒ jsLib 的声明改挂它自己的 `__yueduLibScope`；
+2. 规则求值层 `Object.create(libScope)` 当**本层**（写落本层、读走原型链），并把绑定 `Object.assign` 进本层
+   —— 因为 `this` 从 `globalThis` 换成本层对象后，`this.getHeaderMap()` 走的是**属性查找**，
+   不查作用域链，少了这一步 `this.*` 全 undefined（这一步是踩出来的）；
+3. `collect` 里内置名改收 `__yueduLibScope[n]`（本次刚挂的 shim），保住「`new Map` 原生 / `Map(x)` 源库」双语义。
+
+**开关**：`YUEDU_JS_CHAINSCOPE=1`，**默认关**（`#491` 纪律：核心 eval 路径必须可回退）。
+护栏＝core 全量在「开 / 关」两种模式**各跑一遍**（`chain-scope-611.test.ts` 4 条：旧行为不倒退 · 新语义成立 ·
+`Map` 双语义 · 绑定可见）。step 2 = worker 侧同语义 + 真源码验收后翻默认。
+
+## 20 · `#612` ClassShutter 敏感类可达面审计（含一份探针取证）
+
+不靠读代码猜，写探针用**真求值器**问「脚本能碰到什么」（`tmp/probe-612-reach.mts`）。两个结论：
+
+- **`Packages.*` 侧没有可利用面**：`Runtime`/`ProcessBuilder`/`Class`/`File`/`nio.file`/`javax.script`/`dao`
+  全部 `undefined`（与上游「不可见」一致）。唯一**偏离**是 `Packages.com.script.ScriptEngine` ——
+  上游整包被挡，本仓因为「未知路径兜底成空串」变成**可调用**。
+- **Node 宿主侧才是真缺口**：`process` / `Buffer` / `Function` / `globalThis` / `global` **可达**；
+  但 `require` / `module` / `__dirname` / `process.mainModule` **全不可达** ⇒ `child_process` 拿不到 ⇒ **无 RCE**。
+  残留：`process.exit()`（打挂宿主进程，DoS）、`process.env`（读环境变量）。
+
+修法＝把上游 `RhinoClassShutter.kt:47-191` 的 **49 个全名 + 16 个包前缀**移植成
+`packages/core/src/selector/java-shutter.ts`（单一来源），宿主 `java-bridge` 与 worker `worker-pool`
+**两侧都接**（worker 源码是字符串 ⇒ 用 `shutterLiterals()` 内联成字面量，与 `JSON_MAP_METHODS_SOURCE` 同手法）；
+`System` 的 `load`/`loadLibrary`/`exit` 挂**显式抛错桩**（原来只是 `is not a function`，归因时看不出是「被禁」）。
+
+残留面立 **`#624`**：在 `with(__s)` 仿真沙箱里做名字遮蔽是打地鼠（`globalThis.process`、
+`Function('return process')()` 都绕得开），真关死必须 `node:vm` 独立上下文 —— 与 `#611` 同族。
+当前缓解＝书源默认跑 worker（`process.exit()` 只杀 worker，池会补位）。
+完整审计：`docs/live/java-shutter-audit-2026-10-24.md`。
+
+> ⚠️ 坑：`WORKER_SRC` 是 `String.raw` 模板，**注释里不能出现反引号或美元花括号**（会提前终止模板），
+> 第一次改就踩了，esbuild 报 `Syntax error "6"` 定位在注释行。
+
+## 21 · `#616` 登录态落盘加密
+
+**上游依据**：`BaseSource.kt:255-325` —— 账号密码用 `AES(androidId[0..16])` 加密后存 `userInfo_{key}`
+（密钥是**设备本地**，不随备份迁移）。本仓此前 `data/cookies.json` 与 `kv.json` 里的 `login-info:*` 全是明文。
+
+做法：**包在存储层**（`createVaultStore`），不是逐点改 —— 登录信息/登录头有 **6 处**读写点
+（`engine-legado`×4、`engine-rss`×2、`core/source-login`、`facade/hub`），全都走 `ctx.storage` 这一个接口，
+在接口上做透明加解密才不会漏。算法用 **AES-256-GCM**（上游 CBC 无 MAC、可篡改 ⇒ 有意偏离，安全强度更高）；
+密钥 = `data/vault.key`（随机 32B，0600，首次启动生成）或 `YUEDU_VAULT_KEY`；
+`cookies.json` 改成信封 `{vault:1, data:"<b64>"}`（9 处散落的 `writeFileSync` 收口成 `persistSourceCookies()`）。
+
+兼容：读路径吃旧明文（读到就地加密回写一次），换机/密钥丢失 ⇒ 按空登录态处理并 **warn**（铁律 3）。
+`cookies.json` 加密属**本仓自有加固**（上游 `CookieStore` 是明文落 Room），已在文档标注「上游无对应」。
+
+### `#611` step1 补记：两个踩坑（都是实测抓出来的，不是推导）
+
+1. **`this` 从 `globalThis` 换成本层对象后，jsLib 的**裸调用**（`readFl()`）拿不到本层** ——
+   V8 非严格模式下裸调用的 `this` 恒为 `globalThis`，而 chain 模式下我们**不再**往 `globalThis` 写 shim
+   ⇒ `this.Map(...)` 取到宿主原生 `Map` ⇒ `Constructor Map requires 'new'`
+   （`source-lib-map-shim-601.test.ts` / `source-binding-594.test.ts` 当场抓获）。
+   修法＝求值前把 jsLib 的每个函数**重绑**到本次作用域对象（上游 Rhino 里顶层 `this` 就是绑定作用域）。
+2. **绑定过的函数不能二次 bind**：`collect` 里原本是 `${n}.bind(globalThis)`，
+   再 `v.bind(scope)` 时 `this` 仍是 `globalThis`（bound function 忽略后续 bind 的 thisArg）
+   ⇒ chain 模式下 `collect` 必须**不 bind**，统一交给重绑那一步。

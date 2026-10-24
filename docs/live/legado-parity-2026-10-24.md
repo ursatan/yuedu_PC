@@ -183,12 +183,12 @@
 
 | 编号 | 任务 | 上游依据 | 本仓现状 | 端 | 工作量 | 验收标准 |
 |---|---|---|---|---|---|---|
-| `#611` | **求值器「每次独立 isolate」**：jsLib 在独立 bindings 求值，规则求值 `chainTo` 到它（父可读、写落本层），替代现在的 shim/内置名名单止血 | `ScriptBindings.kt:32-46` + `SharedJsScope.getScope()` + `preventExtensions` | L1 `with(__yueduScope)`；worker lib 与 code 同 eval 作用域；`#595/#601/#602/#606` 全靠 shim | 💻 | 大 | ① 源库 `function Map` 不再需要 shim 也不污染宿主；② `#594`/`#601` 两条旧锁改为「结构性不可污染」仍全绿；③ core 全量不回归 |
-| `#612` | **ClassShutter 敏感类可达面审计**：反射/`ProcessBuilder`/`Runtime`/`File*`/`nio.file`/`System.exit`/`com.script`/dao 在 `java.*` 桩的暴露面 | `RhinoClassShutter.kt:47-191` | `JAVA_NEST_SKIP` 只挡了一部分；未做系统性审计 | 💻 | 中 | 产出「可达面清单」文档 + 对每个可达类给出「实现/挡掉」结论；补 3 条断言「危险类调用抛错而非返回空串」 |
+| `#611` | **求值器「每次独立 isolate」**（step1 已落地，见 §11）：jsLib 在独立 bindings 求值，规则求值 `chainTo` 到它（父可读、写落本层），替代现在的 shim/内置名名单止血 | `ScriptBindings.kt:32-46` + `SharedJsScope.getScope()` + `preventExtensions` | L1 `with(__yueduScope)`；worker lib 与 code 同 eval 作用域；`#595/#601/#602/#606` 全靠 shim | 💻 | 大 | ① 源库 `function Map` 不再需要 shim 也不污染宿主；② `#594`/`#601` 两条旧锁改为「结构性不可污染」仍全绿；③ core 全量不回归 |
+| `#612` | **ClassShutter 敏感类可达面审计**（已落地，见 §11）：反射/`ProcessBuilder`/`Runtime`/`File*`/`nio.file`/`System.exit`/`com.script`/dao 在 `java.*` 桩的暴露面 | `RhinoClassShutter.kt:47-191` | `JAVA_NEST_SKIP` 只挡了一部分；未做系统性审计 | 💻 | 中 | 产出「可达面清单」文档 + 对每个可达类给出「实现/挡掉」结论；补 3 条断言「危险类调用抛错而非返回空串」 |
 | `#613` | `java.getFile/readFile/getTxtInFolder`：接上 `core/local-book` 与文件层 | `JsExtensions.kt:802-903` | 只有 `importScript/cacheFile/readTxtFile/deleteFile/downloadFile` | 💻 | 小 | 单测覆盖「读本地书 txt/epub」；语料里用到这三个 API 的源从 `is not a function` 前进 |
 | `#614` | 字体三件套 `queryTTF/queryBase64TTF/replaceFont` | `JsExtensions.kt:1052-1166` | 无（漫画源字体反爬现在静默失败） | 🌐 | 中 | 单测「TTF → base64 → 解密映射」；漫画源正文不再静默乱码 |
 | `#615` | `java.unzipFile/getZipStringContent/getZipByteArrayContent`（+ rar/7z 视语料） | `JsExtensions.kt:859-1051` | `core/local-book/{zip,archive}` 已有能力但没暴露到 java 面 | 💻 | 小 | 单测覆盖 zip 内文本/字节读取；语料命中源前进 |
-| `#616` | **登录态落盘加密**（cookies.json 明文 ⇒ AES） | `BaseSource.kt:258-325`（AES 加密存 `userInfo_{key}`） | server `cookies.json` 明文 | 💻 | 中 | ① 落盘内容不再含可读账号/密码；② 兼容读旧明文（迁移一次）；③ 单测「加密→解密往返」 |
+| `#616` | **登录态落盘加密**（已落地，见 §11） | `BaseSource.kt:258-325`（AES 加密存 `userInfo_{key}`） | server `cookies.json` 明文 | 💻 | 中 | ① 落盘内容不再含可读账号/密码；② 兼容读旧明文（迁移一次）；③ 单测「加密→解密往返」 |
 | `#617` | 精确搜索（书名+作者） | `WebBook.kt:536-556` | 无 | 🌐 | 小 | 书源开启 `bookUrlPattern` 时按精确匹配走；命中率有对照数据 |
 | `#618` | 多源聚合搜索去重/分级 | `SearchModel.kt:37-56` | 并发已有，去重分级未对齐 | 🌐 | 中 | 同名书多源结果合并；单测覆盖「同书名不同作者不合并」 |
 | `#619` | 缓存正文全文搜索 | `SearchContent*` | 无 | 💻 | 小 | 能在缓存正文里搜关键词并跳章 |
@@ -198,6 +198,19 @@
 | `#623` | 书源/搜索调试 WebSocket | `web/socket/*` | 无 | 💻 | 中 | PC 端可实时看单源规则求值日志（替代上游 PC 调试体验） |
 
 **依赖关系**：`#611` 完成后，`#612` 的审计面会变简单（isolate 内可达面天然变小）；`#616` 与 `#621` 共用同一套 AES 工具，建议一起做。
+
+**本轮已开工三项（`2026-10-24` 当晚）**：
+
+| 编号 | 进展 | 开关 / 回退 | 护栏 |
+|---|---|---|---|
+| `#611` | **step 1 落地**：jsLib 顶层声明改挂**自己的作用域对象**（`Object.create` 原型链 = 上游 `chainTo`），不再写真 `globalThis` | `YUEDU_JS_CHAINSCOPE=1`（**默认关**，`#491` 纪律） | core 977 在「开 / 关」两种模式**各跑一遍全绿** |
+| `#612` | 已落地：上游 49 全名 + 16 包前缀黑名单（`java-shutter.ts`，宿主 + worker 双侧）+ `System` 三个受保护名抛错 | 无开关（纯补齐语义） | core `java-shutter-612.test.ts` 5/5；完整审计见 `java-shutter-audit-2026-10-24.md` |
+| `#616` | 已落地：`login-info:`/`login-header:` 存 AES-256-GCM（透明加解密包在存储层，引擎 6 处读写点零改动）+ `cookies.json` 信封；兼容旧明文迁移一次 | `YUEDU_VAULT_KEY` / `YUEDU_VAULT_KEY_FILE`；拿不到密钥 fail-open + warn | facade `secret-vault-616.test.ts` 7/7 |
+
+> `#612` 审计另立 **`#624`**：Node 宿主全局（`process` / `Function` / `globalThis`）在 `with(__s)` 仿真沙箱里
+> **仍可达**（实测 `require`/`module`/`process.mainModule` 不可达 ⇒ 无 RCE，但 `process.exit()` = DoS、
+> `process.env` = 读环境变量）；名字遮蔽挡不住 `Function('return process')()` 逃逸 ⇒ 必须随 `#611` 的
+> 真 isolate 一起做（`node:vm` 独立上下文）。当前缓解 = 书源默认跑 worker（`process.exit` 只杀 worker）。
 
 ---
 

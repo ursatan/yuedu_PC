@@ -10,6 +10,18 @@ export {
   type VerifyStage,
 } from './hub';
 export { SourceStore, type HubSource } from './source-store';
+// `#616` 登录态落盘加密（对齐上游 `BaseSource.kt:255-325` 的 AES `userInfo`）
+export {
+  createVaultStore,
+  sealSecret,
+  openSecret,
+  isSealed,
+  sealJsonFile,
+  openJsonFile,
+  vaultKey,
+  VAULT_PREFIX,
+  VAULT_KEY_PREFIXES,
+} from './secret-vault';
 export {
   deriveId,
   safeSourceId,

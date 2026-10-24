@@ -27,6 +27,8 @@ import { JSON_MAP_METHODS_SOURCE, JSON_MAP_BINDING_KEYS } from '../selector/json
 import { JS_ERROR_EXPLAIN_SOURCE } from '../selector/js-error';
 // `#409`：okhttp `Headers` 视图的唯一实现（与宿主 L1 共用同一份源码）
 import { OK_HEADERS_SOURCE } from '../selector/ok-headers';
+// `#612` 上游 ClassShutter 黑名单（宿主与 worker 同一来源）
+import { shutterLiterals } from '../selector/java-shutter';
 import { recordBlock } from '../diag/block-stats';
 
 /**
@@ -54,6 +56,24 @@ const __YUEDU_JSON_MAP_KEYS = ${JSON.stringify([...JSON_MAP_BINDING_KEYS])};
 
 // —— okhttp Headers 视图（与宿主 L1 共用同一份源码，#409）——
 ${OK_HEADERS_SOURCE}
+
+// —— #612 上游 ClassShutter 黑名单（与宿主 selector/java-shutter.ts 同一来源，
+//    这里内联成字面量：worker 源码是字符串，import 不进来）。
+//    语义：RhinoClassShutter.kt:47-191 的类/包 ⇒ 对脚本不可见（返回 undefined），
+//    不再是「未实现 ⇒ 调用返回空串」的兜底桩 —— 否则 Packages.com.script 这类
+//    上游被挡的路径在本仓变成「可调用」，与上游不一致。
+//    （本段在 String.raw 模板内：注释禁反引号与美元花括号）
+const __SHUTTER_EXACT = ${JSON.stringify([...shutterLiterals().exact])};
+const __SHUTTER_PREFIX = ${JSON.stringify([...shutterLiterals().prefix])};
+function __yueduShuttered(p) {
+  if (!p) return false;
+  for (var i = 0; i < __SHUTTER_EXACT.length; i++) { if (p === __SHUTTER_EXACT[i]) return true; }
+  for (var j = 0; j < __SHUTTER_PREFIX.length; j++) {
+    var q = __SHUTTER_PREFIX[j];
+    if (p.indexOf(q) === 0 && p.charAt(q.length) === '.') return true;
+  }
+  return false;
+}
 
 /* 对称加密工厂（Legado JsEncodeUtils.kt:45-75 / hutool SymmetricCrypto 的等价物）。
    抽成顶层函数：createSymmetricCrypto 与 aesBase64DecodeToString 都要用它，
@@ -211,9 +231,9 @@ const thisScope = {
  */
 const __JSOUP_NS = __yueduJsoup();
 const __ORG_NS = (function () {
-  function nestOrg() {
+  function nestOrg(path) {
     var f = function () { return ''; };
-    return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nestOrg(); }, apply: function () { return ''; } });
+    return new Proxy(f, { get: function (_t, prop) { if (typeof prop === 'symbol' || prop === 'then') return undefined; var full = path ? path + '.' + String(prop) : String(prop); if (__yueduShuttered(full)) return undefined; return nestOrg(full); }, apply: function () { return ''; } });
   }
   var jsoupNs = { Jsoup: __JSOUP_NS };
   /* #522 org.jsoup.parser.Parser.unescapeEntities 回宿主解码：worker 模板里没有 commons-text 实体表，
@@ -226,14 +246,14 @@ const __ORG_NS = (function () {
   return new Proxy(function () { return ''; }, {
     get: function (_t, prop) {
       if (prop === 'jsoup') return jsoupNs;
-      return typeof prop === 'symbol' || prop === 'then' ? undefined : nestOrg();
+      return typeof prop === 'symbol' || prop === 'then' ? undefined : nestOrg('org');
     },
     apply: function () { return ''; },
   });
 })();
-const __COM_NS = (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })();
-const __NET_NS = (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })();
-const __JAVAX_NS = (function () { function nest() { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { return typeof prop === 'symbol' || prop === 'then' ? undefined : nest(); }, apply: function () { return ''; } }); } return nest(); })();
+const __COM_NS = (function () { function nest(path) { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { if (typeof prop === 'symbol' || prop === 'then') return undefined; var full = path ? path + '.' + String(prop) : String(prop); if (__yueduShuttered(full)) return undefined; return nest(full); }, apply: function () { return ''; } }); } return nest('com'); })();
+const __NET_NS = (function () { function nest(path) { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { if (typeof prop === 'symbol' || prop === 'then') return undefined; var full = path ? path + '.' + String(prop) : String(prop); if (__yueduShuttered(full)) return undefined; return nest(full); }, apply: function () { return ''; } }); } return nest('net'); })();
+const __JAVAX_NS = (function () { function nest(path) { var f = function () { return ''; }; return new Proxy(f, { get: function (_t, prop) { if (typeof prop === 'symbol' || prop === 'then') return undefined; var full = path ? path + '.' + String(prop) : String(prop); if (__yueduShuttered(full)) return undefined; return nest(full); }, apply: function () { return ''; } }); } return nest('javax'); })();
 const __PACKAGES_NS = (function () {
   // #500 P0-1a：字节/摘要 helpers（cn.hutool / javax.crypto 子树用）
   function toBytes(v) {
@@ -1072,14 +1092,15 @@ const __PACKAGES_NS = (function () {
     };
   })();
   var __nestWarned = {};
-  function nest() {
+  function nest(path) {
     var f = function () { return ''; };
     /* #500 未知路径一次性 warn（铁律 4：兜底必须留痕）—— 与宿主 makeJavaPackages
-       的「未知包留痕 + 空串」同语义，避免 worker 路径的静默失败无法归因。 */
+       的「未知包留痕 + 空串」同语义，避免 worker 路径的静默失败无法归因。
+       #612：被上游 ClassShutter 挡掉的路径返回 undefined（类不可见），与宿主同判据。 */
     try {
-      rpcNoWait('warn', { msg: '[worker] Packages 未实现路径（返回空）：' + String(new Error().stack || '').split('\n')[2] });
+      rpcNoWait('warn', { msg: '[worker] Packages 未实现路径（返回空）：' + String(path || '') + ' ' + String(new Error().stack || '').split('\n')[2] });
     } catch (e) { /* 宿主不可达：不影响求值 */ }
-    return new Proxy(f, { get: function (_t, prop) { return prop === 'prototype' ? undefined : nest(); }, apply: function () { return ''; } });
+    return new Proxy(f, { get: function (_t, prop) { if (prop === 'prototype') return undefined; var full = path ? path + '.' + String(prop) : String(prop); if (__yueduShuttered(full)) return undefined; return nest(full); }, apply: function () { return ''; } });
   }
   var javaTopNs = {
     URLEncoder: { encode: function (s) { return encodeURIComponent(String(s == null ? '' : s)).replace(/[!'()*]/g, function (ch) { return '%' + ch.charCodeAt(0).toString(16).toUpperCase(); }); } },

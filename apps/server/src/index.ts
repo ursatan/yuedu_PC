@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
 import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
-import { EngineHub } from '@yuedu/facade';
+import { EngineHub, createVaultStore, sealJsonFile, openJsonFile } from '@yuedu/facade';
 import { createDoctorPatrol } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
 // `#560` 书源目录解析（默认值不再指向测试夹具；带来源与告警）
 import { resolveBookDir } from './source-dirs';
@@ -450,7 +450,7 @@ async function antibotPassPage(
       if (Object.keys(map).length) {
         hub.mergeSourceCookies(sourceId, map);
         try {
-          fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+          persistSourceCookies();
         } catch {
           /* 落盘失败不影响 */
         }
@@ -518,7 +518,11 @@ const hub = new EngineHub({
   // 共享存储（落盘）：源变量（七猫分组）、发现页输入（infoMap）等按源状态必须跨请求存活。
   // 路径统一走 DATA_DIR（= REPO_ROOT/data，可用 YUEDU_DATA_DIR 覆盖）——REPO_ROOT 由
   // findRepoRoot 按 pnpm-workspace.yaml 定位，不再靠 __dirname 上跳层数（曾落到盘根）。
-  storage: createFileKeyValueStore(process.env.YUEDU_KV_FILE ?? path.join(DATA_DIR, 'kv.json')),
+  // `#616`：登录信息/登录头**落盘加密**（上游 `BaseSource.kt:255-325` 的 AES `userInfo`）；
+  // 包在存储层 ⇒ 引擎侧 6 处读写点无需改动，也不会漏。
+  storage: createVaultStore(
+    createFileKeyValueStore(process.env.YUEDU_KV_FILE ?? path.join(DATA_DIR, 'kv.json')),
+  ),
 });
 hub.registerEngine(new LegadoEngine());
 hub.registerEngine(new MacCmsEngine());
@@ -533,6 +537,43 @@ hub.importSource(
 const COOKIES_FILE = process.env.YUEDU_COOKIES_FILE ?? path.join(DATA_DIR, 'cookies.json');
 
 /**
+ * `#616` **Cookie 落盘加密**：`cookies.json` 里是 `cf_clearance` / 登录 session，
+ * 价值等同密码，明文落盘等于「把钥匙放在门垫下」（备份/分享/目录拷贝一次就漏）。
+ *
+ * 统一收口到这两个函数 —— 之前有 **9 处** `writeFileSync(COOKIES_FILE, JSON.stringify(...))`
+ * 散在各端点，逐处改必漏；现在所有写路径都走 `persistSourceCookies()`。
+ *
+ * 兼容：读到**旧明文文件**时原样返回并就地加密回写一次（迁移），不丢登录态。
+ */
+function persistSourceCookies(): void {
+  try {
+    fs.mkdirSync(path.dirname(COOKIES_FILE), { recursive: true });
+    fs.writeFileSync(COOKIES_FILE, sealJsonFile(hub.exportSourceCookies()));
+  } catch {
+    /* 持久化失败不影响内存态 */
+  }
+}
+function readSourceCookies(): Record<string, string> {
+  try {
+    const text = fs.readFileSync(COOKIES_FILE, 'utf-8');
+    const { data, sealed, failed } = openJsonFile<Record<string, string>>(text);
+    if (failed) {
+      // 换机 / `data/vault.key` 丢失：登录态解不开，只能按没有处理 —— 但**必须留痕**（铁律 3）
+      console.warn(`[yuedu] Cookie 文件解密失败（密钥不匹配？）⇒ 按空登录态启动：${COOKIES_FILE}`);
+      return {};
+    }
+    if (!data) return {};
+    if (!sealed) {
+      // 旧明文 ⇒ 迁移：加密回写一次
+      fs.writeFileSync(COOKIES_FILE, sealJsonFile(data));
+    }
+    return data;
+  } catch {
+    return {};
+  }
+}
+
+/**
  * ★★ `#483`：**Cookie 恢复必须排在源加载之后**（原来在 `hub.loadDir` 之前 ⇒ 全军覆没）。
  *
  * `hub.setSourceCookies()` 的第一行是 `if (!this.sources.has(sourceId)) return false` —— 源还没
@@ -543,7 +584,7 @@ const COOKIES_FILE = process.env.YUEDU_COOKIES_FILE ?? path.join(DATA_DIR, 'cook
 function restoreSourceCookies(): void {
   if (!fs.existsSync(COOKIES_FILE)) return;
   try {
-    const saved = JSON.parse(fs.readFileSync(COOKIES_FILE, 'utf-8')) as Record<string, string>;
+    const saved = readSourceCookies();
     let ok = 0;
     let missed = 0;
     for (const [id, cookie] of Object.entries(saved)) {
@@ -2769,7 +2810,7 @@ app.post<{ Params: { id: string }; Body: { hosts?: string[]; close?: boolean } }
     for (const c of h.cookies) map[c.name] = c.value;
     if (Object.keys(map).length) hub.mergeSourceCookies(req.params.id, map);
     try {
-      fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+      persistSourceCookies();
     } catch {
       /* 落盘失败不影响内存态 */
     }
@@ -2844,7 +2885,7 @@ app.post<{ Params: { id: string }; Body: { cookies?: Array<{ name?: string; valu
     for (const c of picked) map[c.name] = c.value;
     if (Object.keys(map).length) hub.mergeSourceCookies(req.params.id, map);
     try {
-      fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+      persistSourceCookies();
     } catch {
       /* 落盘失败不影响内存态 */
     }
@@ -2989,7 +3030,7 @@ app.post<{ Params: { id: string }; Body: { hosts?: string[]; close?: boolean } }
     if (Object.keys(map).length) {
       hub.mergeSourceCookies(sourceId, map);
       try {
-        fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+        persistSourceCookies();
       } catch {
         /* 落盘失败不影响内存态 */
       }
@@ -3074,7 +3115,7 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id/login', async (req, rep
   const ok = await hub.clearSourceLogin(req.params.id);
   if (!ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
   try {
-    fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+    persistSourceCookies();
     fs.writeFileSync(LOGIN_INFO_FILE, JSON.stringify(hub.exportSourceLoginInfo(), null, 1));
   } catch {
     /* 落盘失败不影响内存态 */
@@ -3112,7 +3153,7 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) =>
    */
   try {
     fs.mkdirSync(path.dirname(COOKIES_FILE), { recursive: true });
-    fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+    persistSourceCookies();
     fs.writeFileSync(LOGIN_INFO_FILE, JSON.stringify(hub.exportSourceLoginInfo(), null, 1));
   } catch {
     /* 落盘失败不影响内存态（与其它端点同口径） */
@@ -5443,7 +5484,7 @@ app.delete('/api/cookies', async () => {
   }
   try {
     fs.mkdirSync(path.dirname(COOKIES_FILE), { recursive: true });
-    fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+    persistSourceCookies();
   } catch {
     /* 持久化失败不影响内存态 */
   }
@@ -5479,7 +5520,7 @@ app.post<{ Params: { id: string }; Body: { cookie?: string } }>(
     if (!ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
     try {
       fs.mkdirSync(path.dirname(COOKIES_FILE), { recursive: true });
-      fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+      persistSourceCookies();
     } catch {
       /* 持久化失败不影响内存态 */
     }
@@ -5601,7 +5642,7 @@ app.post<{
     if (result.cookie) {
       try {
         fs.mkdirSync(path.dirname(COOKIES_FILE), { recursive: true });
-        fs.writeFileSync(COOKIES_FILE, JSON.stringify(hub.exportSourceCookies(), null, 1));
+        persistSourceCookies();
       } catch {
         /* 持久化失败不影响内存态 */
       }

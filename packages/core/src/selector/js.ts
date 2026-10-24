@@ -2238,18 +2238,24 @@ const NATIVE_GLOBALS: Record<string, unknown> = (() => {
  * ⚠️ 已知边界：源库**在自己的函数体里** `new Map(...)` 时，`Map` 走的是它自己的函数声明
  * （词法作用域，不经 `globalThis`）⇒ 仍是源库版。那是源自身矛盾（上游 Rhino 同样如此），不修。
  */
-function hoistStmts(names: Iterable<string>): string {
+/**
+ * @param target 挂到哪个对象上（默认 `globalThis`）。
+ *   `#611` step 1：jsLib 的声明改挂 **`__yueduLibScope`**（本作用域），不再碰宿主 `globalThis`
+ *   —— 上游 `ScriptBindings.chainTo`：jsLib 在独立 bindings 求值，写只落它自己那一层。
+ */
+function hoistStmts(names: Iterable<string>, target = 'globalThis'): string {
   const list = [...names];
   if (!list.length) return '';
+  const T = target;
   return (
     list
       .map((n) =>
         NATIVE_GLOBALS[n]
-          ? `try{if(typeof ${n}!=="undefined")globalThis[${JSON.stringify(n)}]=(function(){var __f=${n};` +
+          ? `try{if(typeof ${n}!=="undefined")${T}[${JSON.stringify(n)}]=(function(){var __f=${n};` +
             `var __N=(globalThis.__yueduNativeGlobals||{})[${JSON.stringify(n)}];if(!__N)return __f;` +
             `var __w=function(){return new.target?new __N(...arguments):__f.apply(this,arguments);};` +
             `try{__w.prototype=__N.prototype;}catch(e){}return __w;})();}catch(e){}`
-          : `try{if(typeof ${n}!=="undefined") globalThis[${JSON.stringify(n)}]=${n};}catch(e){}`,
+          : `try{if(typeof ${n}!=="undefined") ${T}[${JSON.stringify(n)}]=${n};}catch(e){}`,
       )
       .join('') + '\n'
   );
@@ -2551,6 +2557,25 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
    * `YUEDU_JS_LIBSCOPE=0` 走旧路径（对齐 `#491` 纪律：核心 eval 路径必须可回退）。
    * lib 构建失败（源本身语法错）也自动回退，让旧路径按原样报错（错误信息带源码行号，更贴近源）。
    */
+  /**
+   * `#611` **step 1：求值作用域「chainTo」化**（默认关，`YUEDU_JS_CHAINSCOPE=1` 开启）。
+   *
+   * ★ 上游依据：`modules/rhino/.../ScriptBindings.kt:32-46` 的 `chainTo` ——
+   *   jsLib 求值进**独立 bindings**，每次规则求值 `bindings.chainTo(sharedScope)`
+   *   ⇒ **本层独立（写只落本层）+ 父层可读（jsLib 走原型链）**。
+   *
+   * 本仓旧行为：jsLib 的顶层声明 **直接写到真 `globalThis`**（`hoistStmts` 默认目标）
+   * ⇒ 源库的 `function Map(...)` 把宿主内置 `Map` 顶掉 ⇒ `#595`/`#601` 两条事故链（65 个源）。
+   * 现在的止血（`new.target` 双语义 shim）只是把「顶掉」改成「挂个影子」，**污染仍然存在**。
+   *
+   * step 1 只做最小可回退的一步：**jsLib 的声明改挂它自己的作用域对象，不再碰 globalThis**；
+   * 规则求值层再 `Object.create(libScope)` 作为本层（写落本层、读走原型链），
+   * 与上游 `chainTo` 的「父可读 / 写落本层」逐条对齐。
+   *
+   * ⚠️ **默认关**：核心 eval 路径必须可回退（`#491` 纪律）。本轮只保证「开与关两套测试都绿」，
+   *    真源码验收通过后再翻默认（step 2 起做 worker 侧 + 翻默认）。
+   */
+  const chainScope = process.env['YUEDU_JS_CHAINSCOPE'] === '1';
   const libScopeFactory: (() => Record<string, unknown>) | null = (() => {
     if (!opts.lib || !lib) return null;
     if (process.env['YUEDU_JS_LIBSCOPE'] === '0') return null;
@@ -2569,7 +2594,16 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
      */
     const collect = names
       .map((n) => {
-        const pick = NATIVE_GLOBALS[n] ? `globalThis[${JSON.stringify(n)}]` : `${n}.bind(globalThis)`;
+        /**
+         * `#611` step 1：chain 模式下内置名要收 **本次刚挂进 `__yueduLibScope` 的 shim**
+         * （hoist 已先跑），而不是 `globalThis[n]` —— 后者在 chain 模式下是纯原生，
+         * 会让 `new Map()` 走原生、`Map(x)` 走源库 的双语义失效（即 `#601` 的回归）。
+         */
+        const pick = NATIVE_GLOBALS[n]
+          ? `${chainScope ? '__yueduLibScope' : 'globalThis'}[${JSON.stringify(n)}]`
+          : chainScope
+            ? `${n}` // chain 模式：`this` 由下面统一重绑到本次作用域对象（bind 过就不能再改 this）
+            : `${n}.bind(globalThis)`;
         return (
           `try{ if (typeof ${n} !== 'undefined') __yueduLibScope[${JSON.stringify(n)}] =` +
           ` typeof ${n} === 'function' ? ${pick} : ${n}; }catch(e){}`
@@ -2578,8 +2612,11 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       .join('\n');
     try {
       // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      // chain 模式：作用域对象**先声明**（hoist 要写它），再跑 lib、再 hoist
       return new Function(
-        `${lib}${hoistStmts(libFns)}\nvar __yueduLibScope = {};\n${collect}\nreturn __yueduLibScope;`,
+        chainScope
+          ? `var __yueduLibScope = {};\n${lib}${hoistStmts(libFns, '__yueduLibScope')}\n${collect}\nreturn __yueduLibScope;`
+          : `${lib}${hoistStmts(libFns)}\nvar __yueduLibScope = {};\n${collect}\nreturn __yueduLibScope;`,
       ) as unknown as () => Record<string, unknown>;
     } catch (e) {
       console.warn('[js] jsLib 预编译失败，回退逐次编译路径：', e instanceof Error ? e.message : e);
@@ -2740,7 +2777,7 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
         : '';
       // `#509`：lib 已预编译 ⇒ 本次只编译 code（不再把 55KB lib 放进每次的 new Function 源码）
       if (libScopeFactory) {
-        const scope = libScopeFactory.call(g);
+        const libScope = libScopeFactory.call(g);
         /**
          * ★ **`source` 兜底（第二条路径）**：`scope` 是 **jsLib 预编译时缓存**的作用域对象，
          *   它持有的是**那一次**的 bindings —— 若那次 `source` 就是 undefined，
@@ -2749,7 +2786,40 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
          *   `Cannot read properties of undefined`（全量基线 2026-10-24：**65 个源**挂在这）。
          *   ⇒ 这里也要兜：缓存里没有 ⇒ 用本次的（或默认桩）。
          */
-        if (scope['source'] == null) scope['source'] = full['source'] ?? defaultSourceStub;
+        if (libScope['source'] == null) libScope['source'] = full['source'] ?? defaultSourceStub;
+        /**
+         * `#611` step 1：**本层 = `Object.create(libScope)`**（`chainTo` 的「父可读 / 写落本层」）。
+         * 绑定（`java`/`source`/`result`…）必须**同时**在本层有一份 —— 因为 `this` 从 `g` 换成了
+         * 本层对象，而 `this.getHeaderMap()` 走的是**属性查找**（只查 own + 原型链，
+         * 不查作用域链），少了这一步 `this.*` 会全部 undefined。
+         */
+        const scope: Record<string, unknown> = chainScope
+          ? Object.assign(Object.create(libScope) as Record<string, unknown>, full)
+          : libScope;
+        /**
+         * ★★ **jsLib 函数里的 `this` 必须指向「本次求值的作用域对象」**（`#611` step 1 的关键一步）。
+         *
+         * 上游 Rhino：顶层函数 `f()` 的 `this` = 该 bindings 的**全局对象**（它 `chainTo` 共享作用域），
+         * 所以 `readFl()` 里的 `this.Map(...)` 与 `this.getHeaderMap()` 都能取到。
+         * 本仓 V8：`f()` 这种**裸调用**的 `this` 恒为 `globalThis`（非严格模式）⇒ 若不重绑，
+         * `this.Map` 会取到**宿主原生 Map**（chain 模式下我们不再往 globalThis 写 shim）
+         * ⇒ `Constructor Map requires 'new'`（实测：`source-lib-map-shim-601.test.ts` 当场抓获）。
+         *
+         * ⇒ 求值前把 jsLib 的每个函数**重绑**到本次作用域对象（绑定到 `libScope` 上的值，
+         * 经原型链对 `this.xxx` 可见），`this` 语义即与上游一致。
+         */
+        if (chainScope) {
+          for (const k of Object.keys(libScope)) {
+            const v = libScope[k];
+            if (typeof v === 'function') {
+              try {
+                libScope[k] = (v as (...a: unknown[]) => unknown).bind(scope);
+              } catch {
+                /* 个别不可绑（已 bind 过也能绑），失败保持原值 */
+              }
+            }
+          }
+        }
         // eslint-disable-next-line @typescript-eslint/no-implied-eval
         const fnWithLib = new Function(
           '__yueduScope',
@@ -2757,7 +2827,8 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
           `${preassign}with(__yueduScope){\nvar __yueduRet=eval(__yueduCode);\n}` +
             `${hoistStmts(codeVars)}return __yueduRet;`,
         );
-        return fnWithLib.call(g, scope, prepared);
+        // `this` = 本次求值的作用域对象（上游 Rhino：顶层 `this` 就是作用域对象）
+        return fnWithLib.call(chainScope ? scope : g, scope, prepared);
       }
       // eslint-disable-next-line @typescript-eslint/no-implied-eval
       const fn = new Function(
