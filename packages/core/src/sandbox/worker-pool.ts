@@ -351,19 +351,56 @@ const __PACKAGES_NS = (function () {
   JBufferedReader.prototype.readLine = function () { return this.i < this.lines.length ? this.lines[this.i++] : null; };
   JBufferedReader.prototype.close = function () { return undefined; };
   var JInputStreamReader = function (is) { this.__text = is && is.__text != null ? String(is.__text) : (is == null ? '' : String(is)); };
+  /**
+   * java.security.MessageDigest —— **按 Java 公共契约移植**（与宿主 java-bridge.ts 同一组签名）。
+   *
+   * 背景：番茄系 jsLib 写 getInstance('MD5').update(bytes).digest()，而这里此前只有 digest
+   * ⇒ d.update is not a function（全量基线 r2，2 源）。上游 legado 是真 Java 类，整组
+   * update/digest/reset/getAlgorithm/getDigestLength/clone 都在，故按 JDK 契约补齐。
+   * 语义：update 累积；digest() 返回摘要并**自动 reset**；digest(input) = 先 update 再 digest。
+   * 本段在模板串内：禁反引号与美元花括号。
+   */
+  var __mdLen = { md5: 16, sha1: 20, sha256: 32, sha512: 64 };
+  var __makeDigest = function (impl, algo, initial) {
+    var h = initial || createHash(impl);
+    var api = {
+      update: function (input, off, len) {
+        var data = toBytes(input);
+        if (off != null) {
+          var o = Number(off) || 0;
+          data = data.subarray(o, len == null ? data.length : o + (Number(len) || 0));
+        }
+        h.update(Buffer.from(data));
+      },
+      digest: function (input, off, len) {
+        if (input != null) api.update(input, off, len);
+        var out = new Uint8Array(h.digest());
+        h = createHash(impl);
+        return out;
+      },
+      reset: function () { h = createHash(impl); },
+      getAlgorithm: function () { return algo; },
+      getDigestLength: function () { return __mdLen[impl] || 0; },
+      clone: function () { return __makeDigest(impl, algo, h.copy()); }
+    };
+    return api;
+  };
   var javaSecurityNs = {
     MessageDigest: {
       getInstance: function (algo) {
-        var norm = String(algo == null ? '' : algo).toUpperCase().replace('-', '');
+        var norm = String(algo == null ? '' : algo).toUpperCase().replace(/-/g, '');
         var map = { MD5: 'md5', SHA1: 'sha1', SHA256: 'sha256', SHA512: 'sha512' };
         var impl = map[norm];
-        if (!impl) return { digest: function () { return new Uint8Array(0); } };
-        return {
-          digest: function (input) {
-            var d = input == null ? Buffer.alloc(0) : Buffer.from(toBytes(input));
-            return new Uint8Array(createHash(impl).update(d).digest());
-          }
-        };
+        if (!impl) throw new Error('MessageDigest: unsupported algorithm ' + String(algo));
+        return __makeDigest(impl, String(algo == null ? '' : algo));
+      },
+      isEqual: function (a, b) {
+        var x = toBytes(a);
+        var y = toBytes(b);
+        if (x.length !== y.length) return false;
+        var diff = 0;
+        for (var i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+        return diff === 0;
       }
     },
     SecureRandom: function () {
@@ -1676,23 +1713,26 @@ function timeFmt(ms, pattern) {
 }
 
 /**
- * 原生全局快照（worker 启动时一次，早于任何作业，故不会被源库污染）。
- * 用途同宿主 selector/js.ts 的 NATIVE_GLOBALS：内置名要做「new Map() 落原生、Map(x) 落源库」的 shim。
+ * 原生全局快照构建器：按**宿主下发的名字**从 globalThis 取当前值。
+ *
+ * 为什么名单要下发而不是手写（#601 二次踩坑，2026-10-24）：
+ * 这里原手写了一份 28 个内置名，与宿主 BUILTIN_GLOBAL_NAMES（68 个）**漂移** ——
+ * 漏掉 Proxy ⇒ 🎨热辣/包子/MYCOMIC/再漫画 的 header 脚本 var Proxy = Map('代理：')
+ * 被当普通变量 hoist 到 globalThis（字符串），后续任何 new Proxy(...) 直接
+ * 「Proxy is not a constructor」（4 源）。名单必须**单一来源**。
  * 本段在模板串内：禁反引号与美元花括号。
  */
-var __yueduNativeGlobals = (function () {
-  var names = (',Array,Object,Function,String,Number,Boolean,Date,RegExp,Error,TypeError,Map,Set,' +
-    'WeakMap,WeakSet,Promise,JSON,Math,ArrayBuffer,DataView,parseInt,parseFloat,isNaN,isFinite,' +
-    'encodeURIComponent,decodeURIComponent,setTimeout,setInterval,console,').split(',');
+function __yueduBuildNatives(names) {
   var o = {};
+  if (!names || !names.length) return o;
   for (var i = 0; i < names.length; i++) {
     var n = names[i];
-    if (!n) continue;
+    if (typeof n !== 'string' || !n) continue;
     var v = globalThis[n];
     if (typeof v === 'function') o[n] = v;
   }
   return o;
-})();
+}
 
 /**
  * 顶层声明提升（对齐 L1 的 hoistStmts）：把脚本里的顶层声明挂到 globalThis。
@@ -1703,13 +1743,13 @@ var __yueduNativeGlobals = (function () {
  *
  * 注意：本函数体在 String.raw 模板内 —— 不能出现反引号，不要写转义（用 String.fromCharCode）。
  */
-function __yueduHoist(names) {
+function __yueduHoist(names, natives) {
   if (!names || !names.length) return '';
   var out = '';
   for (var i = 0; i < names.length; i++) {
     var n = names[i];
     if (typeof n !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n)) continue;
-    var N = __yueduNativeGlobals[n];
+    var N = natives && natives[n];
     if (typeof N === 'function') {
       // 内置名：new.target 双语义 shim（new 走原生、普通调用走源库版）。与宿主 hoistStmts 同判据。
       //
@@ -1813,6 +1853,9 @@ async function runEval(msg, retried) {
   // 宿主把当前 content 挂在 __yueduRuleContent 里随 bindings 送来 —— 在这里弹出，
   // 既是 ruleState.content 的初始值，也避免它泄漏成脚本可见的全局。
   var __ruleContentPreset = typeof bindings.__yueduRuleContent === 'string' ? bindings.__yueduRuleContent : '';
+  // 内置名清单由宿主下发（与宿主 BUILTIN_GLOBAL_NAMES 单一来源，防两处漂移）；快照就地取当前值。
+  var natives = __yueduBuildNatives(bindings.__yueduNativeNames);
+  if (bindings.__yueduNativeNames !== undefined) delete bindings.__yueduNativeNames;
   if (bindings.__yueduRuleContent !== undefined) delete bindings.__yueduRuleContent;
   // 每次调用独立的变量 / cookie 内存（put 后同脚本内 get 可见）
   // ⚠️ cache **不在这里**：它必须跨调用存活（详见下面 cache 代理的注释），一律经 RPC 回宿主。
@@ -2320,8 +2363,8 @@ async function runEval(msg, retried) {
     // this.M / this.get / this.put / this.setHeaders / this.encode / this.getHeaderMap
     // ——与 L1 的 makeThisScope 逐项一致（此前后者定义了却没接上，导致 worker 里 this.* 全缺）
     ...thisScope,
-    // 原生全局快照（__yueduHoist 的 shim 靠它回落）
-    __yueduNativeGlobals: __yueduNativeGlobals,
+    // 本次作业的原生全局快照（shim 里读 globalThis.__yueduNativeGlobals 回落用）
+    __yueduNativeGlobals: natives,
     java,
     cookie,
     cache,
@@ -2420,7 +2463,7 @@ async function runEval(msg, retried) {
      * 只有首次真抛 Illegal return statement 才会走到这里（retried），正常脚本零额外开销。
      * 本段在模板串内：禁反引号与美元花括号。
      */
-    prepared = __yueduHoist(hoistFns) + (retried ? '(function(){' + String(code) + '\n})()' : String(code));
+    prepared = __yueduHoist(hoistFns, natives) + (retried ? '(function(){' + String(code) + '\n})()' : String(code));
     // 同名 var 预置（与 L1 同逻辑，见 selector/js.ts 的注释）：脚本里写 var result = ... 时
     // V8 会把它提升成 fn 作用域本地变量 → 遮蔽注入的绑定 → 读到 undefined
     // （实测 ⚡📂书荒小说 正文 result.match(...) → Cannot read properties of undefined）。
@@ -2432,7 +2475,7 @@ async function runEval(msg, retried) {
     }
     var __pre = __shadow.length ? 'var ' + __shadow.join(',') + ';' : '';
     const fn = new Function(
-      __pre + 'var __yueduRet=eval(' + JSON.stringify(prepared) + ');' + __yueduHoist(hoistVars) + 'return __yueduRet;',
+      __pre + 'var __yueduRet=eval(' + JSON.stringify(prepared) + ');' + __yueduHoist(hoistVars, natives) + 'return __yueduRet;',
     );
     const value = await fn.call(g);
     let payload;

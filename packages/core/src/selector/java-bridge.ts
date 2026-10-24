@@ -342,19 +342,78 @@ export function makeCipherNs(): Record<string, unknown> {
 }
 
 /* ---- java.security.MessageDigest ---- */
+/**
+ * `Packages.java.security.MessageDigest`（**按 Java 公共契约移植**，不是只留个 digest）。
+ *
+ * ## 为什么必须补齐（2026-10-24 全量基线 r2）
+ * 🍅番茄短剧·漫剧(APP) / 🍅番茄漫画(APP) 的 jsLib：
+ * ```js
+ * function HG_md5(u8){ var d=Packages.java.security.MessageDigest.getInstance('MD5');
+ *   d.update(HG_jb(u8)); return HG_j2u(d.digest()); }
+ * ```
+ * 本仓此前只实现了 `digest(input?)` 一个方法 ⇒ `d.update is not a function`（2 源）。
+ *
+ * ## 上游依据
+ * legado 里这是**真 Java 类**（`java.security.MessageDigest`，Rhino 直通），所以
+ * `update(byte) / update(byte[]) / update(byte[],off,len) / digest() / digest(byte[]) /
+ * digest(byte[],off,len) / reset() / getAlgorithm() / getDigestLength() / clone()` **全都在**。
+ * 移植时按这组签名对齐（`java.security.MessageDigest` JDK 契约）：
+ *  · `update` 累积、返回 void；`digest()` 返回摘要**并自动 reset**（Java 明语义）；
+ *  · `digest(input)` = 先 update 再 digest。
+ */
 export function makeMessageDigestNs(): Record<string, unknown> {
-  const norm = (a: unknown) => String(a ?? '').toUpperCase().replace('-', '');
+  const norm = (a: unknown) => String(a ?? '').toUpperCase().replace(/-/g, '');
   const map: Record<string, string> = { MD5: 'md5', SHA1: 'sha1', SHA256: 'sha256', SHA512: 'sha512' };
+  /** Java `getDigestLength()`：摘要字节数（固定值，不必真算一次） */
+  const lenOf: Record<string, number> = { md5: 16, sha1: 20, sha256: 32, sha512: 64 };
+
+  /** `byte[] buf, int offset, int len` 三元组的切片（Java 的重载语义） */
+  const slice = (data: Uint8Array, off?: unknown, len?: unknown): Uint8Array => {
+    if (off == null) return data;
+    const o = Math.max(0, Number(off) || 0);
+    const n = len == null ? data.length - o : Math.max(0, Number(len) || 0);
+    return data.subarray(o, o + n);
+  };
+
+  const makeDigest = (impl: string, algo: string, initial?: ReturnType<typeof nodeCrypto.createHash>) => {
+    // digest() 之后 Java 会自动 reset ⇒ 用一个可重建的 hash 句柄模拟
+    let h = initial ?? nodeCrypto.createHash(impl);
+    const update = (input?: unknown, off?: unknown, len?: unknown): void => {
+      h.update(Buffer.from(slice(toJavaBytes(input), off, len)));
+    };
+    const digest = (input?: unknown, off?: unknown, len?: unknown): Uint8Array => {
+      if (input != null) update(input, off, len);
+      const out = asBytes(h.digest());
+      h = nodeCrypto.createHash(impl); // Java: digest() 后自动 reset
+      return out;
+    };
+    return {
+      update,
+      digest,
+      reset: (): void => {
+        h = nodeCrypto.createHash(impl);
+      },
+      getAlgorithm: (): string => algo,
+      getDigestLength: (): number => lenOf[impl] ?? 0,
+      /** Java `clone()`：**复制当前累积状态**（Node 的 `hash.copy()` 正好同语义） */
+      clone: () => makeDigest(impl, algo, h.copy()),
+    };
+  };
+
   return {
     getInstance: (algo: unknown) => {
       const impl = map[norm(algo)];
       if (!impl) throw new Error(`MessageDigest: 不支持的算法 ${String(algo)}（已实现 MD5/SHA-1/SHA-256/SHA-512）`);
-      return {
-        digest: (input?: unknown): Uint8Array => {
-          const data = input == null ? new Uint8Array(0) : toJavaBytes(input);
-          return asBytes(nodeCrypto.createHash(impl).update(Buffer.from(data)).digest());
-        },
-      };
+      return makeDigest(impl, String(algo ?? ''));
+    },
+    /** Java `MessageDigest.isEqual(byte[], byte[])`（常量时间比较） */
+    isEqual: (a: unknown, b: unknown): boolean => {
+      const x = toJavaBytes(a);
+      const y = toJavaBytes(b);
+      if (x.length !== y.length) return false;
+      let diff = 0;
+      for (let i = 0; i < x.length; i++) diff |= (x[i] as number) ^ (y[i] as number);
+      return diff === 0;
     },
   };
 }

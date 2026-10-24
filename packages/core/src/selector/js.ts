@@ -2092,6 +2092,9 @@ const JS_RESERVED = new Set([
  * 唯一失去的是 `this.Map(...)` 这种**把源库函数当全局方法调**的写法（语料里 `this.` 后接的
  * 全是 `getHeaderMap/get/put/encode/M` 这些自有名，无一命中内置名），故收益远大于代价。
  */
+/** worker 侧接收内置名清单的键（与 sandbox/worker-pool.ts 的读取处同一字面量） */
+const BUILTIN_NAMES_KEY = '__yueduNativeNames';
+
 const BUILTIN_GLOBAL_NAMES = new Set([
   'Array', 'Object', 'Function', 'String', 'Number', 'Boolean', 'Symbol', 'BigInt',
   'Date', 'RegExp', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError',
@@ -4013,6 +4016,15 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
 
     // 压成可克隆形态：source / infoMap 用描述符表达，worker 侧重建为 RPC 活对象
     const workerBindings: Record<string, unknown> = { ...src };
+    /**
+     * 内置名清单**下发**给 worker（它是字符串数组，可结构化克隆）。
+     *
+     * 为什么不让 worker 自己维护一份：worker 侧曾手写 28 个名字，与这里 68 个**漂移**，
+     * 漏掉 `Proxy` ⇒ 🎨热辣/包子/MYCOMIC/再漫画 的 `var Proxy = Map('代理：')` 被当普通变量
+     * hoist 成字符串 ⇒ 后续 `new Proxy(...)` 报「Proxy is not a constructor」（4 源）。
+     * ⇒ 名单单一来源（本处），worker 用它建快照。
+     */
+    workerBindings[BUILTIN_NAMES_KEY] = [...BUILTIN_GLOBAL_NAMES];
     delete workerBindings[INFOMAP_RAW_KEY];
     // `document` 工厂是函数、且 worker 里没有 DOM（引用它的脚本已在上方被强制留 L1）——
     // 显式删掉，避免把函数塞进 postMessage（结构化克隆不支持函数）。

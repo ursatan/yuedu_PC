@@ -85,3 +85,41 @@ test('worker：同一条 shim 判据', async () => {
     await (pool as unknown as { close?: () => Promise<void> }).close?.();
   }
 });
+
+/**
+ * 反向守卫：源把**内置名当变量名**（🎨热辣/包子/MYCOMIC/再漫画 的 header 脚本
+ * `var Proxy = Map('代理：').split(",")`）时，不能把这个字符串 hoist 到 `globalThis.Proxy`
+ * —— 否则后续任何 `new Proxy(...)` 都报「Proxy is not a constructor」（基线 r2，4 源）。
+ *
+ * 这条同时锁住「内置名清单必须单一来源」：worker 侧原手写 28 个名字、漏了 Proxy，
+ * 宿主 68 个 —— 漂移就复现。现在名单由宿主下发（`__yueduNativeNames`）。
+ */
+const PROXY_POLLUTE_1 = 'var Proxy = "1,2,3";';
+const PROXY_POLLUTE_2 =
+  'JSON.stringify({ p: (function(){ try { new Proxy({}, {}); return "ok"; } catch (e) { return "E:" + e.message; } })() })';
+
+test('L1：`var Proxy = "1,2"` 不得污染 globalThis.Proxy', () => {
+  const savedProxy = globalThis.Proxy;
+  const ev = createJsEvaluator({ variables: createVariableStore() });
+  ev(PROXY_POLLUTE_1, {});
+  const j = parse(ev(PROXY_POLLUTE_2, {}));
+  assert.equal(j['p'], 'ok', '`new Proxy(...)` 必须仍可用');
+  assert.equal(globalThis.Proxy, savedProxy, '求值结束必须还原 Proxy');
+});
+
+test('worker：同一条（名单由宿主下发，不得漂移）', async () => {
+  const pool = createWorkerSandboxPool({ size: 1 });
+  try {
+    const ev = createHybridJsEvaluator({
+      variables: createVariableStore(),
+      pool,
+      http: async () => ({ status: 200, headers: {}, body: '{}' }),
+    }) as (code: string, bindings: Record<string, unknown>) => unknown | Promise<unknown>;
+    await Promise.resolve(ev(PROXY_POLLUTE_1, {}));
+    // 同一条 worker 上再跑一次（globalThis 污染会跨作业留存，正是要防的）
+    const j = parse(await Promise.resolve(ev(PROXY_POLLUTE_2, {})));
+    assert.equal(j['p'], 'ok');
+  } finally {
+    await (pool as unknown as { close?: () => Promise<void> }).close?.();
+  }
+});

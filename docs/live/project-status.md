@@ -108,4 +108,6 @@
 
 | **10-24 第一百一十五批**（`#595`/`#601` 结案） | 上游 legado 对照（`SharedJsScope`+`chainTo` 隔离 vs 本仓改真 globalThis）⇒ `new.target` 双语义 shim：得奇全链路通、晋江发现页 566 条；`#599` 白名单不扩 | — |
 
+| **10-24 第一百一十六批**（引擎欠账盘点） | 先查上游：`#602` 内置名清单漂移（漏 Proxy）· `#603` `MessageDigest` 按 JDK 契约补齐 · 盘点 `#604`~`#607`（缺 java API 41 等） | — |
+
 > 历史快照 `../archive/` · 变更 `../logs/` · 待办 [`backlog.md`](backlog.md)。

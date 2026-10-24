@@ -287,3 +287,50 @@ at Map (jsLib)                    ← 源库自己实现的 function Map(e)
 
 晋江 `content` 仍 0（search/detail/toc 都通）：其正文规则用 `java.startBrowserAwait` 过闸页，
 属**渲染层能力**范畴，与本次三条无关，已在下轮观察名单。
+
+
+---
+
+## 14 · 引擎侧欠账盘点（按新纪律：先查上游）+ `#602`/`#603` 修复
+
+用户确立纪律：**引擎侧问题先查 `F:\legado` 对应实现，按移植做，不自己发明方案**（已写入项目约定）。
+本轮按此执行，并做了一次系统性盘点。
+
+### 盘点方法（可复用）
+
+1. **失败面分类**：r2 基线 737 源 / 395 通 → 342 未通，按 `detail.input` 原文分「网络 / 解析 0 条 / 规则异常 / 不支持」；
+2. **抽证**：对非网络类按类别抽样 30 源，逐源打 `/api/run` 拿**真实异常原文**（`tmp/gaps-probe.json`）；
+3. **上游求差**：以 `JsExtensions.kt`(77) + `JsEncodeUtils.kt`(28) 去重 **104 个 `java.*`** 为基准，
+   用真实求值器 `Object.keys(java)` 探测本仓（74 个）⇒ **缺口 41 个**，再按语料频次排序。
+
+> 坑：只看 `JsExtensions.kt` 会把 `md5Encode`/`aesEncode*` 等**已对齐**的函数误判成「自有扩展」（它们在 `JsEncodeUtils.kt`）⇒ 基准必须取全。
+
+### 本轮修掉的两个（都是引擎侧）
+
+- **`#602` 内置名清单漂移**（4 源）：worker 侧手写了 28 个内置名、宿主 68 个，**漏了 `Proxy`** ⇒
+  🎨热辣/包子/MYCOMIC/再漫画 的 header 脚本 `var Proxy = Map('代理：')` 被当普通变量 hoist 成字符串 ⇒
+  后续 `new Proxy(...)` 报「Proxy is not a constructor」。修法：**名单由宿主下发**（`__yueduNativeNames`，
+  字符串数组可克隆），worker 按名单就地建快照 —— **单一来源，杜绝漂移**。
+- **`#603` `MessageDigest` 只实现 `digest()`**（2 源）：番茄系 jsLib 写 `getInstance('MD5').update(bytes).digest()`
+  ⇒ `d.update is not a function`。上游是真 Java 类，整组方法都在；按 JDK 契约补齐
+  `update(b)/update(byte[],off,len)/digest()/digest(byte[])/reset()/getAlgorithm()/getDigestLength()/clone()/isEqual()`，
+  并守住两条 Java 语义：**`digest()` 后自动 reset**、**`digest(input)` = 先 update 再 digest**（宿主 + worker 两侧同步）。
+
+实机：番茄短剧·漫剧 发现链全通、番茄漫画 search 10 条；`Proxy is not a constructor` 已消失。
+
+### 未解决（详见 `docs/live/engine-gaps-2026-10-24.md`）
+
+| # | 引擎侧缺口 | 影响 | 上游落点 |
+|---|---|---|---|
+| `#604` | `java.*` 缺 41 个 API（7 项有语料：`openUrl` 28 / `getVerificationCode` 22 / `downloadFile` 6 / `openVideoPlayer`·`toURL`·`webViewGetOverrideUrl` 各 4 / `ajaxTestAll` 2） | — | `JsExtensions.kt` |
+| `#605` | Java **类方法**缺失（`new Packages.java.net.URL(u).openConnection()` ⇒ `.openConnection is not a function`） | 番茄漫画 1+ | 真 Java 类 |
+| `#606` | `java.importScript` 拉远端 js 失败（`qyyuapi.com/sy/js/… 内容获取失败或者为空`） | MYCOMIC / 包子漫画 | `importScript` + okHttp/ACache |
+| `#607` | jsLib 未就绪即用（`data is not defined`） | 包子漫画 | `getShareScope()` 先于规则求值 |
+| `#599` | `document.createElement` | 话本小说 1 | 上游无 `document` ⇒ 不实现 |
+
+非引擎侧（不计欠账）：网络 144、解析 0 条 141（**需抽样分类**，混合了站点改版/规则不匹配/渲染层）、响应错误页 4。
+
+### 下一步顺序（按「一处修复带多个源」）
+
+`#606`（可能一处带 MYCOMIC/包子等 qyyuapi 系）→ `#604` 的 `openUrl`/`downloadFile`/`ajaxTestAll` → `#605` 类桥批量补
+→ 解析 0 条 141 抽样分类（不分类就修会白干）。
