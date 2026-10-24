@@ -465,6 +465,16 @@ async function antibotPassPage(
 
 const hub = new EngineHub({
   timeoutMs: 60_000, // Legado callTimeout（HttpHelper.kt:62）
+  /**
+   * `#608` **单个动作的总超时**（默认 120s，可用 `YUEDU_RUN_TIMEOUT_MS` 覆盖）。
+   *
+   * 为什么要有：HTTP 请求必须有界，否则慢源把一次 `/api/run` 挂死几分钟，前端心跳判「服务离线」。
+   * 与上游的差异：上游只有**单请求** `callTimeout=60s`，没有动作总预算 ⇒ 慢源在 App 里能一直等。
+   * 所以这个值是「产品取舍」而不是移植缺失：网络差/慢站多时调大即可（毫秒）。
+   */
+  ...(Number(process.env.YUEDU_RUN_TIMEOUT_MS) > 0
+    ? { runTimeoutMs: Number(process.env.YUEDU_RUN_TIMEOUT_MS) }
+    : {}),
   // M4：worker 池沙箱 —— ctx.sandbox 的 JS 在独立线程执行，硬超时自动 terminate
   sandbox: createWorkerSandboxPool({ size: 4, defaultTimeoutMs: 10_000 }),
   webRenderer,

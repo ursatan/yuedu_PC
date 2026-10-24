@@ -120,3 +120,71 @@ while ((line = rd.readLine()) != null) sb += String(line);
 | 🍅番茄小说(APP) | `NOT_A_FUNCTION` | search 10；detail 仍是 `NULL_DEREF`（源内另一处，未定位） |
 
 测试：`java-net-605.test.ts` **5/5**（URL getter / 惰性发送 + POST body + header / ≥400 抛 / gzip / readLine）。
+
+
+---
+
+## 17 · `#607` jsLib 时序（真因不是时序）+ `#608` 行动预算
+
+### `#607`：从「data is not defined」挖到「jsLib 不落盘」
+
+现象：包子漫画/G站漫画 explore home 报 `RULE_PARSE:NOT_DEFINED:data is not defined`，看着像
+「jsLib 没就绪就用」（时序问题）。实机取证（`action=home` + `YUEDU_DEBUG_JS_FAIL=1`）发现真因是：
+
+```
+[legado] jsLib 远端下载失败：…/jsLib.js · 耗时 60185ms · curl exit=28（508 bytes received）
+[legado] jsLib 远端下载失败：…/js/common.js · 耗时 60179ms · curl exit=28（150897 bytes received）
+[hub] 动作总耗时超 120000ms 上限，提前返回错误
+[legado] exploreUrl 脚本执行失败：Reload is not defined
+```
+
+⇒ **不是时序**：qyyuapi 此刻半死（收到 508 字节后卡住），本仓 jsLib 下载是**同步 curl、60s/库、只存进程内 Map**，
+两个库 = 120s，正好吃光行动预算，规则连 `Reload` 都没定义。
+
+对照上游 `SharedJsScope.evaluateJsLib`（`:231-260`）：下载**写进 ACache 磁盘缓存** ⇒ 一个源只慢一次。
+本仓的移植缺失就是**没有磁盘缓存**。
+
+**修法（三件，全有测试锁）**
+1. **`primeJsLibCached`（新增，`#607`）**：action 入口处（`primeSourceState` 之后）**异步**把 jsLib 灌进
+   `内存 → 磁盘 → 网络` 三处。用 `ctx.http`（异步，不阻塞事件循环），按剩余预算裁剪超时（单库 ≤25s）；
+   落盘键 `jslib:<md5(url)>`（与上游 ACache 文件名同算法）。5 条回归锁住：首次下载+落盘 /
+   **磁盘命中不发请求** / 失败不写盘（不能把一次失败固化成永久空）/ 映射表多库 / 内联不下载。
+2. **同步 curl 兜底超时 60s → 8s**：正常路径已被异步 prime 覆盖，兜底绝不能再吃预算。
+3. **失败显式化**：`Reload is not defined` 现在会追加
+   `（该源 jsLib 未加载成功：包子漫画/jsLib.js、js/common.js —— 源内 Get/Map/Reload 等会未定义…）`，
+   并且**发现页路径也带 hint**（它把错误变成一条 ERROR 分类，原本不经 RULE_PARSE 包装）。
+
+**实机效果**：包子 home 首次 120s → **25.7s**、二次 **0.38s**（负缓存 + 不再重复下载）。
+站点恢复后第一次就能落盘、之后永久秒开。
+
+### `#608`：行动预算 vs 上游「单请求 60s」
+
+上游只有**单请求** `callTimeout=60s`（`HttpHelper.kt:62`），**没有**「一次动作」的总预算 —— 所以慢源在 App 里会一直转圈。本仓为了「HTTP 请求必须有界」设了 `runTimeoutMs`（默认 120s）。
+
+两个真问题：
+1. **超预算错误是对象 input**（`{runTimeout:true,…}`），而前端 `apps/web/src/api.ts:626` 只渲染
+   `typeof detail.input === 'string'` ⇒ 用户只看到「请求失败」，看不出是预算用尽。改成可读中文长句，
+   并说明「上游没有这道闸、可用 `YUEDU_RUN_TIMEOUT_MS` 调整」。
+2. 不可配 ⇒ 加 env `YUEDU_RUN_TIMEOUT_MS`（毫秒）。3 条回归锁：超预算→NETWORK@request 且 input 是字符串 /
+   预算内正常返回 / 缺省 120s。
+
+结论：这不是 bug，是**产品取舍**（取舍本身写进了错误文案，用户能自己调）。
+
+## 18 · legado 全功能比对（两份源码调研 + 编号化清单）
+
+用户要求「从引擎到功能做一次详细评估」。做法：两个调研 agent 分别啃上游**引擎内核**与**引擎外功能面**，
+再拿本仓 `packages/*` + `apps/*` 的模块清点逐项对表。产物 `docs/live/legado-parity-2026-10-24.md`
+（7 节比对表 + 编号化任务清单 + 优先级结论）。要点：
+
+- **状态四分类**：✅ 已实现 / 🔨 需要做 / ⛔ 做不了（Android 端能力）/ ➖ 不需要（产品取舍）；
+  每项再标端属性（🖥 仅浏览器 / 💻 仅 PC/服务端 / 🌐 两端）。
+- **引擎侧还欠的「根」只有一个**：`#611`「每次求值独立 isolate」。上游 `getShareScope()` 每次新建
+  `ScriptBindings` 再 `chainTo`（父可读、写落本层）；本仓 L1/worker 复用宿主作用域，`#595`/`#601`/`#602`/`#606`
+  全是止血（shim / 内置名名单 / 名单下发 / 编码），没有从根上避免污染。
+- **安全两项**：`#612`（Rhino ClassShutter 敏感类可达面审计：反射/Process/File/System）、
+  `#616`（登录态 cookies.json 明文落盘，上游是 AES 加密存 CacheManager）。
+- **明确不做**：Sigma 私有 API（openVideoPlayer/setWebCookie/refreshExplore）、MCP、自动任务调度、
+  墨水屏、媒体按键/磁贴、`androidId`、Canvas 分页 1:1 复刻（Web 有更好形态）。
+- **端能力做不了**：前台服务/通知、SAF、ContentProvider（已转 REST）、系统 TTS（已用 Web Speech/HTTP TTS）。
+- **13 个编号任务**（`#611`~`#623`）按「一处修带多个源 + 安全优先 + 端匹配」排序，
+  详见比对文档 §8。下一轮建议从 `#611`（架构根）与 `#612`/`#616`（安全）开工。

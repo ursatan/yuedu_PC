@@ -1561,7 +1561,25 @@ export class EngineHub {
               new EngineError('NETWORK', 'request', {
                 engine: s.kind,
                 sourceId,
-                input: { runTimeout: true, action, runTimeoutMs: this.runTimeoutMs },
+                /**
+                 * `#608`：`input` **必须是字符串**。
+                 *
+                 * 前端 `apps/web/src/api.ts:626` 只对 `typeof detail.input === 'string'` 取值，
+                 * 所以这里原本给的对象 `{runTimeout:true,…}` 会被前端**整段丢掉** ——
+                 * 用户只看到「请求失败」，完全看不出是「预算用尽」（qyyuapi 系实测如此）。
+                 *
+                 * 语义上这不是网络错误（站点可能好得很，只是这一串请求累计太慢 / 反复重下），
+                 * 但保留 `NETWORK` 码是为不破坏前端与基线的既有分类；真正的判据写进文本。
+                 *
+                 * 与上游的差异（值得写进文案，因为它解释「为什么 App 里能等下去」）：
+                 * 上游只有**单请求** `callTimeout=60s`，没有「一次动作」的总预算，
+                 * 所以慢源在 App 里会一直转圈直到站点回应。
+                 */
+                input:
+                  `动作总预算 ${Math.round(this.runTimeoutMs / 1000)}s 已用尽（action=${action}）——` +
+                  `这不是站点没响应，而是这一串请求累计太慢（常见：慢站点 + 远端 js 反复重下）。` +
+                  `上游 Legado 没有行动预算（只有单请求 60s 超时），同样源在 App 里会继续等；` +
+                  `本仓为了让请求有界设了这道闸。需要更久可调大 YUEDU_RUN_TIMEOUT_MS（毫秒）。`,
                 trace: [],
               }),
             );

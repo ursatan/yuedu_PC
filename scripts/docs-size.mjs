@@ -25,6 +25,20 @@ const DOCS = path.join(ROOT, 'docs');
 export const LIMIT_LIVE = 7500;
 export const LIMIT_LOGS = 12000;
 
+/**
+ * 用户 2026-10-24 拍板：**评估 / 调研 / 比对类报告要详细、全面，不做字数限制**。
+ *
+ * 但「完全不设上限」会让这类文件悄悄长成没人敢改的巨物（`#263` 的教训是阈值要可执行），
+ * 所以给一个**远大于普通 live** 的上限（30000 非空白字符 ≈ 普通 live 的 4 倍）：
+ *  · 足够写完「上游全清单 + 本仓对表 + 编号任务 + 验收标准」（实测需要 15000~25000）；
+ *  · 又仍然是一条能触发轮换/拆分的硬线，不会无限膨胀。
+ * 识别方式：文件名带 `-parity-` / `-gaps-` / `-sample-` / `-audit-` 的 live 文档。
+ * 若哪天真要写超 30000，按日志的惯例**拆成 `-2` / `-3` 续篇**（而不是把上限再抬）。
+ */
+export const LIMIT_REPORT = 30000;
+/** 评估/调研/比对报告的文件名特征（live 目录内生效） */
+export const REPORT_NAME_RE = /-(?:parity|gaps|sample|audit)-/;
+
 /** 非空白字符数 —— 本仓统一口径 */
 export function nonWsChars(s) {
   return s.replace(/\s/g, '').length;
@@ -58,7 +72,7 @@ export function scan() {
     let limit = null;
     let bucket = 'other';
     if (rel.startsWith('docs/live/')) {
-      limit = LIMIT_LIVE;
+      limit = REPORT_NAME_RE.test(path.basename(rel)) ? LIMIT_REPORT : LIMIT_LIVE;
       bucket = 'live';
     } else if (rel.startsWith('docs/logs/')) {
       limit = LIMIT_LOGS;

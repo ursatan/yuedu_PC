@@ -55,7 +55,7 @@
 | **10-20~10-21 第九十二~九十四批**（`#550`~`#553`） | 源医生（doctor）· 源桩唯一实现 · 书源体检报告 · 批量诊断通道 | — |
 | **10-20 第九十一批**（`#536` 调研 + 全量回退） | 七猫目录四方向实测全败 ⇒ 判为站点改版，不做「猜规则」式修补；同日全量回退到稳定基线 | — |
 | **10-19 第九十批**（`#523`） | worker `document`/`window` + 守卫改**成员白名单**：只读 DOM facade（活节点走 `rpc('dom')`）＋ `window`=全局对象；守卫不再「见 `document.` 就留 L1」⇒ **释放 7 源**（全带 `java.ajax`）。锁 3/3 + core **753/753** | — |
-| **10-19 第八十九批**（`#531`） | 找书啦·求书互助**目录 0 章**：worker 回流把 jsoup `Elements` 退化成 `String(v)` ⇒ N 元素塌成 1。修：worker 送描述符 + 宿主按 nid 重建活元素；L1 桥面同补 `clone`/`child`/`attr`(写)/`text`(写)。真机 2 章；core **750/750** | — |
+| **10-19 第八十九批**（`#531`） | 找书啦·求书互助**目录 0 章**：worker 回流把 jsoup `Elements` 退化成 `String(v)` ⇒ N 元素塌成 1。修：worker 送描述符 + 宿主…见 changelog |
 | **10-19 第八十七~八十八批**（`#522`/`#527`~`#529`） | **P2-a 能力补齐**：`un` 族与 DOM 补齐 ⇒ done-index §AU | — |
 | **10-17 第八十三批**（`#495`/`#496`） | 反爬来源留痕（`lastClientOf` + ref=页面 URL；修正 ShelfUpdater 误判）· 后台撞 WAF 不弹有头（`external.background`；待真机确证） | 2a94b81 / ce68233 |
 | **10-19 第八十六批**（`#526`） | **P0-1b 硬桥 + P1-1b 指纹第二层**：worker `JavaImporter` + `Bitmap/Canvas`（句柄＋`rpc('bitmap')`）⇒ 放行 4 源；注入式补 `plugins/mimeTypes/languages/chrome`（只补缺失）。core 741 全绿 | — |
@@ -79,7 +79,7 @@
 | 类型 | 内容 | 影响 / 应对 |
 |-|-|-|
 | **环境限制** | **本机 Node 起不了子进程**（`spawnSync`/`cmd.exe` 均 `EBUSY`，bash `curl` 好）⇒ **L1 `java.ajax` 恒空**（`[ajax:L1] ← 0 len=0`） | 非站点非引擎缺陷。`#159` 已 warnOnce；绕开＝worker 池 `#158` |
-| **安全边界** | 服务端只绑 `127.0.0.1`；CORS 已收紧为白名单（`#154`），但 **`/api` 无鉴权**、`GET /api/sources/<id>/login-info` 返回**未掩码**的源登录凭据 | ⇒ **别把服务端暴露到 LAN/公网**。前端全走相对路径 `/api` ⇒ 合法路径不受影响。离线页 `Origin: null` 残余见 `#155` |
+| **安全边界** | 服务端只绑 127.0.0.1；CORS 白名单（#154）；沙箱 ClassShutter 见 #612 |
 | **代理陷阱** | 本机 `http_proxy` 指向沙箱代理：**curl 走代理、Node fetch 直连** | 「curl 能通」不能证明引擎能通；`/api/diag` 的 `env.proxyMismatch` 标此状态。★ curl 本机端口还要 `--noproxy '*'`，否则 502 |
 | **站点侧不可控** | 域名失效 / 限频 / 验签变更 / DNS 污染 | 属「真不可达」，**不要记成回归**；归因必须走三步流程 |
 | **工具沙箱** | `reg.exe` 拉黑 · PS `Add-Type` 被拦（须 `Out-File` 落盘再读）· 长驻进程被 SIGTERM · **批量删 >50 文件被拦** | 清单见 [`notes-env.md`](notes-env.md)；**别重试绕过**，换通道 |
@@ -113,5 +113,7 @@
 | **10-24 第一百一十七批**（`#606`/`#604`） | `#606` qyyuapi 五层缺陷（未编码/超时/静默/不落盘）· `#604` `openUrl`/`downloadFile`/`ajaxTestAll` ⇒ 兽人小说站 detail 0→全链路通；core 963 | — |
 
 | **10-24 第一百一十八批**（`#605`） | `java.net.URL`+`HttpURLConnection`（JDK 四条硬语义）· 类桥对表（缺 33）⇒ 花花短剧全链路通 | — |
+
+| **10-24 第一百一十九批**（`#607`/`#608` + 比对） | jsLib 落盘（对齐上游 ACache）· 行动预算可配 · legado 全功能比对（`#611`~`#623`）⇒ 根欠账＝求值 isolate 化 | — |
 
 > 历史快照 `../archive/` · 变更 `../logs/` · 待办 [`backlog.md`](backlog.md)。

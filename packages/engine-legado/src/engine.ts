@@ -106,8 +106,11 @@ import {
   evaluateSourceHeaderRuleAsync,
   /** `#606`：交给 curl 之前的 URL percent-encode（非 ASCII → UTF-8，对齐 okHttp `HttpUrl`） */
   encodeUrlForCurl,
+  /** `#607`：jsLib 里需要下载的 URL（映射表取全部 value / 单 URL 取自身） */
+  jsLibUrls,
 } from '@yuedu/core';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as iconv from 'iconv-lite';
 import { detectBookSource, compileBookSource } from './model/book-source';
 import { classifyLoginUrl, extractInlineJs, normalizeLoginField, parseLoginUiText, type LoginField } from './model/login';
@@ -152,6 +155,123 @@ function requestTimeout(ctx: { deadlineAt?: number }, explicit?: unknown): numbe
 
 function emptyList(page = 1): UnifiedListResult {
   return { items: [], page: { page, pageCount: 0, total: 0, hasMore: false } };
+}
+
+/**
+ * `#607` **jsLib 落盘**（对齐上游 `SharedJsScope` 的 `ACache`）。
+ *
+ * ## 真因（2026-10-24，包子漫画/G站漫画）
+ * 上游 `evaluateJsLib` 把下载到的 js **写进 ACache 磁盘缓存**（`aCache.put(fileName, js)`），
+ * 所以一个源**一辈子只慢一次**。本仓此前只有**进程内 `Map`** ⇒ 服务重启后又要重下；
+ * 而 qyyuapi 站点此刻单个 js 要 60s（实测 `curl (28) after 60011ms with 508 bytes received`
+ * —— 收到 508 字节后彻底卡住）⇒ 两个库 = 120s，**正好吃光行动总预算**，
+ * 后续规则连 `Reload` 都没定义 ⇒ 报 `data is not defined` / `Reload is not defined`。
+ * 症状看起来像「jsLib 时序不对」，其实是「下载慢 + 不持久」。
+ *
+ * ## 做法
+ * 入口处（`primeSourceState` 之后）**异步**把 jsLib 灌进三处：内存 → 磁盘 → 网络。
+ * 用 `ctx.http`（异步，不阻塞事件循环）而不是同步 curl，并按剩余预算裁剪超时。
+ * 同步求值面（`resolveLib`）只在内存里取 —— 没有就退化成短超时 curl 兜底，
+ * 绝不再让「一个库 60s」把整次行动拖死。
+ */
+const JSLIB_STORE_PREFIX = 'jslib:';
+
+/** 上游 `MD5Utils.md5Encode(value)` —— 磁盘缓存键（与 ACache 的文件名同算法） */
+function md5Hex(s: string): string {
+  return createHash('md5').update(String(s), 'utf-8').digest('hex');
+}
+
+/** 本进程内「哪个源有哪些库没加载成功」（给错误信息加可操作的 hint 用） */
+const jsLibFailuresBySource = new Map<string, string[]>();
+
+/** `#607`：某源 jsLib 的失败清单（错误包装时追加 hint；没有 ⇒ 空数组） */
+export function jsLibFailuresOf(sourceId: string): string[] {
+  return jsLibFailuresBySource.get(sourceId) ?? [];
+}
+
+/**
+ * `#607`：给 `X is not defined` 这类错误补一句**可操作的 hint**。
+ *
+ * 为什么需要：jsLib 没加载成功时，源规则报的是 `Reload is not defined` / `data is not defined`
+ * —— 看起来像「源的规则写错了」或「jsLib 时序不对」，实际是「库没下下来」。
+ * 排查时被迫从「为什么 Reload 未定义」开始，绕很远（`#607` 就是这么被误判成时序问题的）。
+ */
+function withJsLibHint(ctx: EngineContext, msg: string): string {
+  return withJsLibHintById(ctx.sourceId, msg);
+}
+
+/** 同上，但没有 ctx 的调用点（如 `parseExploreKinds`）用源 id 直接查 */
+function withJsLibHintById(sourceId: string | undefined, msg: string): string {
+  if (!/is not defined/.test(msg)) return msg;
+  const fails = sourceId ? jsLibFailuresOf(sourceId) : [];
+  if (!fails.length) return msg;
+  const names = fails.map((u) => u.split('/').slice(-2).join('/')).join('、');
+  return `${msg}（该源 jsLib 未加载成功：${names} —— 源内 Get/Map/Reload 等会未定义；` +
+    `先查这些地址能否访问，或清缓存后重试）`;
+}
+
+export async function primeJsLibCached(ctx: EngineContext, lib: string | undefined): Promise<void> {
+  const urls = jsLibUrls(String(lib ?? ''));
+  if (!urls.length) return;
+  /** 预算：给 jsLib 的时间不超过「剩余预算 - 5s」，且单库最多 25s（有 2 个库时不至于吃满） */
+  const remain = ctx.deadlineAt ? Math.max(5_000, ctx.deadlineAt - Date.now() - 5_000) : 25_000;
+  const perLib = Math.max(5_000, Math.min(remain, 25_000));
+  const failures: string[] = [];
+  await Promise.all(
+    urls.map(async (u) => {
+      if (jsLibCache.has(u)) return;
+      // ① 磁盘（上游 ACache 等价物，跨进程）
+      try {
+        const stored = await ctx.storage.get(JSLIB_STORE_PREFIX + md5Hex(u));
+        if (typeof stored === 'string' && stored) {
+          jsLibCache.set(u, stored);
+          return;
+        }
+      } catch {
+        /* 存储读失败按「没有」处理，继续走网络 */
+      }
+      // ② 负缓存（5 分钟内不再重试，避免一次行动里反复打同一个死站）
+      const failedAt = jsLibFailedAt.get(u);
+      if (failedAt !== undefined && Date.now() - failedAt < JSLIB_FAIL_TTL_MS) {
+        failures.push(u);
+        return;
+      }
+      // ③ 网络（异步！不像同步 curl 那样堵住事件循环，也不会让别的源陪着等）
+      const t0 = Date.now();
+      try {
+        const resp = await Promise.race([
+          ctx.http.request(encodeUrlForCurl(u), {
+            method: 'GET',
+            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; yuedu/0.1)' },
+          }),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`jsLib 下载超时（>${perLib}ms）`)), perLib).unref?.()),
+        ]);
+        const body = typeof resp.body === 'string' ? resp.body : Buffer.from(resp.body ?? []).toString('utf-8');
+        if (resp.status >= 200 && resp.status < 300 && body) {
+          jsLibCache.set(u, body);
+          jsLibFailedAt.delete(u);
+          try {
+            await ctx.storage.set(JSLIB_STORE_PREFIX + md5Hex(u), body);
+          } catch {
+            /* 落盘失败只是下次要重下，不影响本次 */
+          }
+          return;
+        }
+        throw new Error(`HTTP ${resp.status} / body ${body.length}B`);
+      } catch (e) {
+        jsLibFailedAt.set(u, Date.now());
+        failures.push(u);
+        warnOnce(
+          'jslib-prime',
+          u,
+          `jsLib 预下载失败（按无该库继续，源内 Get/Map/Reload 会未定义）：${u.slice(0, 110)}` +
+            ` · 耗时 ${Date.now() - t0}ms · ${e instanceof Error ? e.message.slice(0, 120) : String(e).slice(0, 120)}`,
+        );
+      }
+    }),
+  );
+  if (failures.length) jsLibFailuresBySource.set(ctx.sourceId, failures);
+  else jsLibFailuresBySource.delete(ctx.sourceId);
 }
 
 /** 远程 jsLib 缓存（Legado 支持 jsLib 为 URL：下载一次，进程内缓存） */
@@ -232,17 +352,17 @@ function resolveLib(lib?: string): string | undefined {
     const target = encodeUrlForCurl(url);
     try {
       /**
-       * 超时 **60s**，对齐上游 okHttp 的 `readTimeout(60)/callTimeout(60)`
-       * （`app/src/main/java/io/legado/app/help/http/HttpHelper.kt:61-62`）。
+       * 超时 **8s**（`#607` 起，原本 60s）。
        *
-       * 原本是 20s：实测 qyyuapi 站点在**本机网络下会慢到 25~30s 才吐完 body**
-       * （curl 实测 `common.js` 三次分别 7.9s / 5.4s / 30s+，最后一次 body 被截断），
-       * 20s 必然判死 ⇒ jsLib 两个库全丢 ⇒ `Reload is not defined`（`#606` 第 2 层）。
-       * jsLib 是**一次性**下载（成功后进程内缓存），慢这一次比整个源长期不可用划算。
+       * 分工变了：正常路径由 `primeJsLibCached`（**异步**、按剩余预算裁剪、落盘）负责；
+       * 这里只是「prime 没跑到/被跳过」时的**同步兜底**，绝不能再用 60s —— 实测 qyyuapi 死站
+       * `curl (28) after 60011ms with 508 bytes received`，两个库就是 120s，把行动预算吃光后
+       * 规则连 `Reload` 都没定义（`#607` 的误导性症状就是从这里来的）。
+       * 8s 足够覆盖「健康站点」（实测 2~8s），慢站交给异步 prime 去等。
        */
       const body = execFileSync(
         'curl',
-        ['-sS', '-L', '--max-time', '60', '-A', 'Mozilla/5.0 (compatible; yuedu/0.1)', target],
+        ['-sS', '-L', '--max-time', '8', '-A', 'Mozilla/5.0 (compatible; yuedu/0.1)', target],
         { encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024, windowsHide: true },
       );
       jsLibCache.set(url, body);
@@ -1410,6 +1530,8 @@ async function parseExploreKinds(
   infoMap: Map<string, string>,
   /** source 绑定（脚本常写 `source.getVariable()` 读分组/历史——七猫「选择分组」就靠它） */
   srcStub?: Record<string, unknown>,
+  /** `#607`：源 id —— 只在「jsLib 没加载成功」时给错误补 hint 用 */
+  sourceId?: string,
 ): Promise<ExploreKind[]> {
   if (!tpl) return [];
   let value: unknown = tpl;
@@ -1454,7 +1576,13 @@ async function parseExploreKinds(
       // 脚本报错时**不静默返回空**，而是产出一条 `ERROR:...` 分类（ExploreKind.type 缺省 = url，
       // 但 url 为空 → 前端渲染为不可点标签）。静默吞错会让用户看到「分类列表空的」却无从排查
       // ——番茄系聚合源 `[a,b]=>` 语法不兼容就是这么暴露出来的。
-      const msg = e instanceof Error ? e.message : String(e);
+      /**
+       * `#607`：这里也要补 jsLib 失败 hint。发现页脚本大量依赖 jsLib（qyyuapi 系第一条就是
+       * `Reload(...)`），jsLib 没下下来时错误是 `Reload is not defined` —— 用户看到的是
+       * 「发现页只有一条 ERROR 分类」，完全看不出真因。hint 只能在这里加，因为这条路径
+       * **不经过** EngineError 的 RULE_PARSE 包装（它把错误变成一条分类条目）。
+       */
+      const msg = withJsLibHintById(sourceId, e instanceof Error ? e.message : String(e));
       console.warn(`[legado] exploreUrl 脚本执行失败（source=${srcStub?.['bookSourceName'] ?? '?'}）：${msg}`);
       return [{ title: `ERROR:${msg}`, type: 'text' }];
     }
@@ -1896,6 +2024,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     const timer = ctx.trace.begin('parse', mode, req.keyword ?? req.filters);
     try {
       await primeSourceState(ctx); // 源变量 + 登录信息 + 登录头（源脚本同步读取用）
+      await primeJsLibCached(ctx, rule.jsLib); // #607：jsLib 落盘（内存→磁盘→网络），避免每次都同步 curl 60s
       const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
       // 发现页交互输入态：请求携带（filters[$input]）→ 合并持久 → 供 exploreUrl 脚本作 infoMap 绑定
       const infoMap = await loadExploreInput(ctx);
@@ -1941,7 +2070,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         if (exploreTplOverride) {
           tpl = exploreTplOverride;
         } else {
-          const kinds = await parseExploreKinds(exploreRaw, env, infoMap, makeSourceStub(ctx, rule as unknown as Record<string, unknown>));
+          const kinds = await parseExploreKinds(exploreRaw, env, infoMap, makeSourceStub(ctx, rule as unknown as Record<string, unknown>), ctx.sourceId);
           const clickable = kinds.filter((k) => k.url);
           // 脚本报错（ERROR:… 分类）时也要把 filters 返回给前端 —— 否则「分类空」无从排查。
           // 此时无任何可点分类，前端只会看到一个不可点标签。
@@ -2119,7 +2248,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       throw new EngineError('RULE_PARSE', 'parse', {
         engine: this.kind,
         sourceId: ctx.sourceId,
-        input: String(e instanceof Error ? e.message : e),
+        input: withJsLibHint(ctx, String(e instanceof Error ? e.message : e)),
         trace: ctx.trace.tail(20),
         cause: causeOf(e),
         retryable: false,
@@ -2708,6 +2837,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     const timer = ctx.trace.begin('parse', 'detail', req.id);
     try {
       await primeSourceState(ctx);
+      await primeJsLibCached(ctx, rule.jsLib); // #607：jsLib 落盘（内存→磁盘→网络），避免每次都同步 curl 60s
       const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
       const payload = readPayload(req.id);
       let bookUrl = payload.bookUrl ?? (typeof req.id === 'string' ? req.id : '');
@@ -3439,7 +3569,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       throw new EngineError('RULE_PARSE', 'parse', {
         engine: this.kind,
         sourceId: ctx.sourceId,
-        input: String(e instanceof Error ? e.message : e),
+        input: withJsLibHint(ctx, String(e instanceof Error ? e.message : e)),
         trace: ctx.trace.tail(20),
         cause: causeOf(e),
         retryable: false,
@@ -3491,6 +3621,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     env.bookData = { bookUrl: rule.bookSourceUrl ?? '', name: '' };
     env.fromBookInfo = true;
     await primeSourceState(ctx);
+    await primeJsLibCached(ctx, rule.jsLib); // #607：jsLib 落盘（内存→磁盘→网络），避免每次都同步 curl 60s
     // 有效登录信息 = storage ⊕ 宿主注入的 ctx.loginInfo（primeSourceState 已合并到变量里）。
     // ⚠️ 不能直接 loadLoginInfo（只读 storage）——测试/宿主只给 ctx.loginInfo 时会被判成「没填过」。
     const existing: Record<string, string> = (() => {
@@ -3917,7 +4048,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       throw new EngineError('RULE_PARSE', 'parse', {
         engine: this.kind,
         sourceId: ctx.sourceId,
-        input: String(e instanceof Error ? e.message : e),
+        input: withJsLibHint(ctx, String(e instanceof Error ? e.message : e)),
         trace: ctx.trace.tail(20),
         cause: causeOf(e),
         retryable: false,
@@ -3978,6 +4109,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     const timer = ctx.trace.begin('parse', 'content', req.id);
     try {
       await primeSourceState(ctx);
+      await primeJsLibCached(ctx, rule.jsLib); // #607：jsLib 落盘（内存→磁盘→网络），避免每次都同步 curl 60s
       const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
       const payload = readPayload(req.id);
       const chapterUrl = payload.chapterUrl ?? (typeof req.id === 'string' ? req.id : '');
@@ -4304,7 +4436,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       throw new EngineError('RULE_PARSE', 'parse', {
         engine: this.kind,
         sourceId: ctx.sourceId,
-        input: String(e instanceof Error ? e.message : e),
+        input: withJsLibHint(ctx, String(e instanceof Error ? e.message : e)),
         trace: ctx.trace.tail(20),
         cause: causeOf(e),
         retryable: false,
@@ -4346,6 +4478,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     const timer = ctx.trace.begin('parse', 'uiAction', req.event ?? 'click');
     try {
       await primeSourceState(ctx);
+      await primeJsLibCached(ctx, rule.jsLib); // #607：jsLib 落盘（内存→磁盘→网络），避免每次都同步 curl 60s
       ctx.variables.delete('__browserUrl');
       const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
       const srcStub = makeSourceStub(ctx, rule as unknown as Record<string, unknown>);
@@ -4404,7 +4537,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       throw new EngineError('RULE_PARSE', 'parse', {
         engine: this.kind,
         sourceId: ctx.sourceId,
-        input: String(e instanceof Error ? e.message : e),
+        input: withJsLibHint(ctx, String(e instanceof Error ? e.message : e)),
         trace: ctx.trace.tail(20),
         cause: causeOf(e),
         retryable: false,
