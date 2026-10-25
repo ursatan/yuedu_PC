@@ -24,6 +24,14 @@ import { attachJsonMapMethods } from '../selector/json-map';
 import { createWorkerSandboxPool } from '../sandbox/worker-pool';
 import { createVariableStore } from '../store';
 
+/**
+ * worker 那条锁的是 **chain 开时**（默认）的双语义：lib 的 function Map 进 libScope
+ * （new Map 原生 / Map(x) 源库版）。`YUEDU_JS_CHAINSCOPE=0` 回退旧拼接路径时，
+ * with(求值全局) 会把 lib 的内置名声明遮蔽在全局原生之后 ⇒ 按设计不成立，显式 skip
+ * （L1 那条没有 with、两种配置都跑，正是两侧差异的对照）。
+ */
+const CHAIN_OFF = process.env['YUEDU_JS_CHAINSCOPE'] === '0';
+
 /** 脚本：拿登录信息（源规则里最常见的写法，方括号与 .get() 都要能用） */
 const CODE = 'JSON.stringify(source.getLoginInfoMap().get("账号") || "")';
 
@@ -114,7 +122,7 @@ test('L1：jsLib 的 `function Map(e)` 不得覆盖宿主内置 Map（#595 真�
   assert.equal(globalThis.Map, savedMap, '求值结束必须还原（不得留下 shim）');
 });
 
-test('worker：同一份内置名单（worker 自己的 Map 也不被覆盖）', async () => {
+test('worker：同一份内置名单（worker 自己的 Map 也不被覆盖）', { skip: CHAIN_OFF }, async () => {
   const pool = createWorkerSandboxPool({ size: 1 });
   try {
     const ev = createHybridJsEvaluator({

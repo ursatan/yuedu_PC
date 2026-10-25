@@ -36,16 +36,22 @@ import { fixRhinoLetSelfRef } from '../selector/js';
 import { resolveUrl } from '../net';
 import { createVariableStore } from '../store';
 
-test('#398b fixRhinoLetSelfRef：仅 jsLib 全局名的 let/const 自引用改写为 globalThis 调用', () => {
+test('#398b fixRhinoLetSelfRef：仅 jsLib 全局名的 let/const 自引用改写为「作用域优先」查找', () => {
   const g = new Set(['start', 'getKey']);
+  /**
+   * `#611` step3 起改写目标不是裸 globalThis：chain 模式下 jsLib 声明已迁到独立作用域
+   * （`__yueduScope` 求值层 / `__yueduLibScope` lib 工厂体），裸 globalThis 会拿不到
+   * ⇒ 统一「作用域优先、回落 globalThis」的四路径同判据查找（见 fixRhinoLetSelfRef 注释）。
+   */
+  const lookup = '(typeof __yueduScope!=="undefined"&&__yueduScope?__yueduScope:globalThis)';
   assert.equal(
     fixRhinoLetSelfRef('let uri=getUrl();let start=start();\nlet ml=getKey();', g),
-    'let uri=getUrl();let start=globalThis["start"]();\nlet ml=getKey();',
-    '自引用名是 jsLib 全局函数 ⇒ RHS 换 globalThis（Rhino 无 let-TDZ 的等价语义）',
+    `let uri=getUrl();let start=${lookup}["start"]();\nlet ml=getKey();`,
+    '自引用名是 jsLib 全局函数 ⇒ RHS 换作用域优先查找（Rhino 无 let-TDZ 的等价语义）',
   );
   assert.equal(
     fixRhinoLetSelfRef('const start=start(1);', g),
-    'const start=globalThis["start"](1);',
+    `const start=${lookup}["start"](1);`,
     'const 同款',
   );
   assert.equal(
@@ -57,6 +63,13 @@ test('#398b fixRhinoLetSelfRef：仅 jsLib 全局名的 let/const 自引用改�
     fixRhinoLetSelfRef('let foo=foo();', g),
     'let foo=foo();',
     '非 jsLib 全局名 ⇒ 原样',
+  );
+  // `#611` step3：lib 自身变体（查找走 __yueduLibScope）
+  const libLookup = '(typeof __yueduLibScope!=="undefined"&&__yueduLibScope?__yueduLibScope:globalThis)';
+  assert.equal(
+    fixRhinoLetSelfRef('let start=start();', g, libLookup),
+    `let start=${libLookup}["start"]();`,
+    '第三参可换查找表达式（jsLib 自身用 __yueduLibScope）',
   );
   assert.equal(
     fixRhinoLetSelfRef('let x = start(1), y=2;', g),

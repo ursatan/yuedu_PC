@@ -66,7 +66,14 @@ test('L1：#595/#601 源库 Map 与宿主 new Map 共存（桩里的 new Map 不
   assert.equal(globalThis.Map, savedMap, '求值结束必须还原宿主 Map');
 });
 
-test('worker：同一条 shim 判据', async () => {
+/**
+ * worker 那条锁的是 **chain 开时**（默认）的双语义（lib 的 function Map 进 libScope）。
+ * `YUEDU_JS_CHAINSCOPE=0` 回退旧拼接路径时 with(求值全局) 遮蔽 lib 声明 ⇒ 按设计
+ * 不成立，显式 skip（L1 那条没有 with、两种配置都跑，正是两侧差异的对照）。
+ */
+const CHAIN_OFF = process.env['YUEDU_JS_CHAINSCOPE'] === '0';
+
+test('worker：同一条 shim 判据', { skip: CHAIN_OFF }, async () => {
   const pool = createWorkerSandboxPool({ size: 1 });
   try {
     const ev = createHybridJsEvaluator({

@@ -43,6 +43,14 @@ const { parentPort } = require('node:worker_threads');
 const { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes, createPrivateKey, createPublicKey, privateDecrypt, publicDecrypt, privateEncrypt, publicEncrypt } = require('node:crypto');
 const { gzipSync, gunzipSync, inflateSync, deflateSync } = require('node:zlib');
 
+// 宿主基础设施用的**原生 Proxy**（模块加载期捕获，此后永不被源脚本污染）。
+// java 桩在每次求值入口构造（见 runEval），若那里写裸 new Proxy，非 vm 模式下
+// 上一条求值经 with(g) 把 globalThis.Proxy 污染成字符串（源脚本 var Proxy = "1,2,3"）
+// 会让构造直接抛 "Proxy is not a constructor" ⇒ 整个 worker 报废
+// （#624 收尾实测：YUEDU_JS_VM=0 下测试 780）。求值全局侧的污染由 runEval finally
+// 的原生复位兜底；这里是第二道防线（宿主基础设施不依赖可被脚本改写的全局）。
+var __yueduHostProxy = Proxy;
+
 // —— URL 构造（Legado AnalyzeUrl 等价）——与宿主 L1 共用同一份源码 ——
 ${URL_PREP_SOURCE}
 
@@ -1834,7 +1842,7 @@ function timeFmt(ms, pattern) {
 }
 
 /**
- * 原生全局快照构建器：按**宿主下发的名字**从 globalThis 取当前值。
+ * 原生全局快照构建器：按**宿主下发的名字**从目标全局取当前值。
  *
  * 为什么名单要下发而不是手写（#601 二次踩坑，2026-10-24）：
  * 这里原手写了一份 28 个内置名，与宿主 BUILTIN_GLOBAL_NAMES（68 个）**漂移** ——
@@ -1842,17 +1850,226 @@ function timeFmt(ms, pattern) {
  * 被当普通变量 hoist 到 globalThis（字符串），后续任何 new Proxy(...) 直接
  * 「Proxy is not a constructor」（4 源）。名单必须**单一来源**。
  * 本段在模板串内：禁反引号与美元花括号。
+ *
+ * #624：target 可以是 vm context 的全局（内置是 context 自己那份，与求值 realm 一致）。
  */
-function __yueduBuildNatives(names) {
+function __yueduBuildNatives(names, target) {
+  var g = target || globalThis;
   var o = {};
   if (!names || !names.length) return o;
   for (var i = 0; i < names.length; i++) {
     var n = names[i];
     if (typeof n !== 'string' || !n) continue;
-    var v = globalThis[n];
+    var v = g[n];
     if (typeof v === 'function') o[n] = v;
   }
   return o;
+}
+
+/**
+ * #624 **真隔离求值 realm**（node:vm）。
+ *
+ * 背景（#612 审计 + 本轮取证 tmp/probe-624-worker-surface.mts）：worker 线程里
+ * require 是 Node **注入**的 ⇒ 书源脚本能 require('os').userInfo().username
+ * （实测返回 SATAN）⇒ 「默认跑 worker 所以无 RCE」这个缓解判断**只对 process.exit()
+ * 成立，对 RCE 是错的**。vm context 内 process/require/Buffer/global 全 undefined，
+ * 且 ({}).constructor('return …')() 逃逸直接 THROW（见 docs/live/vm-isolate-audit-2026-10-25.md）。
+ *
+ * 为什么**按 worker 复用**而不是按求值新建：审计实测 createContext = 2.27ms/次，
+ * 而单次求值总耗时 0.1~0.2ms ⇒ 按求值建就是 20 倍劣化。本 worker 只建一次，
+ * 求值之间靠 reset() 复位。
+ *
+ * ⚠️ **两个实测坑**（tmp/probe-624-keys.mts / node -e 验证）：
+ *  ① contextified 对象（createContext 返回值）**只能看到显式赋值的键** —— 内置
+ *     （Map/JSON…）从外部读是 undefined，只在 context 内部可见 ⇒ 必须取**内部全局**
+ *     （runInContext('globalThis')）当真全局：绑定注入、window、natives 快照都用它；
+ *  ② 脚本的隐式全局（foo=1）也落在内部全局上 ⇒ 复位不能只删「注入键」，要按
+ *     「初始内置键清单 + 值快照」做差集删除与值还原（内置被脚本覆盖也靠它恢复）。
+ *
+ * 返回 { global, reset, compile } 或 null（不可用 ⇒ 调用方回落 worker 全局，旧行为）。
+ * 注意：本段在 String.raw 模板内 —— 禁反引号与美元花括号。
+ */
+var __yueduVmState = null;
+function __yueduVmRealm() {
+  if (__yueduVmState) return __yueduVmState.ok ? __yueduVmState : null;
+  var state = { ok: false };
+  try {
+    var vmmod = require('node:vm');
+    var ctx = vmmod.createContext({});
+    var inner = vmmod.runInContext('globalThis', ctx);
+    /**
+     * ⚠️ 必须用 **getOwnPropertyNames** 而不是 Object.keys：全局内置（Array/Map/
+     * Object/JSON…）在全局对象上是**非枚举**自有属性，Object.keys 一个都不返回
+     * ⇒ keep 会是空数组 ⇒ 复位时把内置也 delete 掉（实测：下一个求值
+     * "Array is not defined"）。非枚举属性同样会被脚本的隐式赋值覆盖/遮蔽，
+     * 所以值快照也要按全量自有属性做。
+     */
+    var keep = Object.getOwnPropertyNames(inner);
+    var vals = keep.map(function (k) { return inner[k]; });
+    var resetFn = vmmod.runInContext(
+      '(function(keep,vals){var ks=Object.getOwnPropertyNames(globalThis);' +
+      'for(var i=0;i<ks.length;i++){if(keep.indexOf(ks[i])<0){try{delete globalThis[ks[i]];}catch(e){}}}' +
+      'for(var j=0;j<keep.length;j++){if(globalThis[keep[j]]!==vals[j]){try{globalThis[keep[j]]=vals[j];}catch(e2){}}}})',
+      ctx,
+    );
+    state = {
+      ok: true,
+      ctx: ctx,
+      global: inner,
+      reset: function () { resetFn(keep, vals); },
+      compile: function (src) { return vmmod.runInContext(src, ctx); },
+    };
+  } catch (e) {
+    state = { ok: false };
+  }
+  __yueduVmState = state;
+  return state.ok ? state : null;
+}
+
+/**
+ * #624 **向 context 注入的「无害 Web/Node 面」**（vm context 里没有，但语料/既有行为要用）。
+ *
+ * 判据（2026-10-25 语料全量扫描 + 全局差集实测 tmp/probe-624-globals.mts）：
+ *  · Buffer / process / require / module / global **坚决不给** —— 那是 #624 要关的面；
+ *  · URL / URLSearchParams / TextEncoder / TextDecoder / atob / btoa / structuredClone
+ *    / performance / crypto ⇒ **纯计算**，无新能力；
+ *  · setTimeout 等计时器 ⇒ 与今天 worker 全局同形态（回调仍是 context 函数，
+ *    自由变量解析不到 require）；AbortController + fetch ⇒ **网络能力类**与 java.ajax
+ *    等价（书源本来就能发任意请求），语料有 1 个源在求值器代码里用 fetch
+ *    （_____2.json 的服务端探测），不给就是静默回归。
+ * URL 用与 L1 逐字相同的「可无 new 调用」shim（Rhino 语义：URL(baseUrl).host）。
+ */
+function __yueduWebGlobals() {
+  var urlShim = Object.assign(function (u) { return new URL(String(u == null ? '' : u)); }, { prototype: URL.prototype });
+  return {
+    URL: urlShim,
+    URLSearchParams: URLSearchParams,
+    TextEncoder: TextEncoder,
+    TextDecoder: TextDecoder,
+    atob: atob,
+    btoa: btoa,
+    structuredClone: structuredClone,
+    performance: performance,
+    crypto: crypto,
+    AbortController: AbortController,
+    fetch: fetch,
+    setTimeout: setTimeout,
+    clearTimeout: clearTimeout,
+    setInterval: setInterval,
+    clearInterval: clearInterval,
+    queueMicrotask: queueMicrotask,
+  };
+}
+
+/**
+ * #611 step3 **jsLib 独立作用域工厂**（对齐 L1 的 libScopeFactory / 上游 ScriptBindings）。
+ *
+ * 形态与 L1 逐字对应：var __yueduLibScope={};Object.setPrototypeOf(它,globalThis);
+ * 接着是 lib 文本、hoist 到 __yueduLibScope 的语句、collect 语句，最后 return __yueduLibScope。
+ *  · 内置名收「new.target 双语义 shim」（new 走原生 / 普通调用走源库版，#601）；
+ *  · 普通函数收原值（返回后由调用方统一重绑到本次求值层）；
+ *  · 非函数收值。
+ * lib 每 worker 只编译一次（Map 缓存；V8 对 vm.runInContext 无编译缓存，
+ * 而 lib 是 55KB 级文本 —— 不缓存就等于每次求值重编译，那正是 #509 在 L1 修掉的坑）。
+ */
+var __yueduLibFactories = new Map();
+function __yueduLibFactorySrc(libText, libFns, natives) {
+  var names = [];
+  for (var i = 0; i < libFns.length; i++) {
+    var n0 = libFns[i];
+    if (typeof n0 === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n0)) names.push(n0);
+  }
+  var hoist = '';
+  var collect = '';
+  for (var j = 0; j < names.length; j++) {
+    var n = names[j];
+    var key = JSON.stringify(n);
+    var isNative = !!(natives && natives[n]);
+    if (isNative) {
+      hoist += 'try{if(typeof ' + n + '!=="undefined")__yueduLibScope[' + key + ']=(function(){var __f=' + n +
+        ';var __N=(globalThis.__yueduNativeGlobals||{})[' + key + '];if(!__N)return __f;' +
+        'var __w=function(){return new.target?new __N(...arguments):__f.apply(this,arguments);};' +
+        'try{__w.prototype=__N.prototype;}catch(e){}return __w;})();}catch(e){}';
+    } else {
+      hoist += 'try{if(typeof ' + n + '!=="undefined") __yueduLibScope[' + key + ']=' + n + ';}catch(e){}';
+    }
+    var pick = isNative ? '__yueduLibScope[' + key + ']' : n;
+    collect += 'try{ if (typeof ' + n + ' !== "undefined") __yueduLibScope[' + key + '] =' +
+      ' typeof ' + n + ' === "function" ? ' + pick + ' : ' + n + '; }catch(e){}';
+  }
+  return 'var __yueduLibScope = {};Object.setPrototypeOf(__yueduLibScope, globalThis);\n' +
+    libText + '\n' + hoist + '\n' + collect + '\nreturn __yueduLibScope;';
+}
+function __yueduLibFactory(libText, libFns, natives, realm) {
+  var cached = __yueduLibFactories.get(libText);
+  if (cached) return cached;
+  var body = __yueduLibFactorySrc(libText, libFns, natives);
+  var factory;
+  try {
+    /**
+     * ⚠️ vm 模式必须包一层函数表达式：工厂体末尾有 return __yueduLibScope，
+     * 而 vm.runInContext 是 **Script 上下文**，顶层 return 直接 SyntaxError
+     * （与 #598 同一条判据）。new Function 是函数体上下文，无需包裹。
+     */
+    factory = realm ? realm.compile('(function(){' + body + '})') : new Function(body);
+  } catch (e) {
+    // 源本身语法错：返回一个「跑起来就抛」的工厂，让错误按原样冒到脚本层（带行号）
+    factory = function () { throw e; };
+  }
+  if (__yueduLibFactories.size > 16) __yueduLibFactories.clear();
+  __yueduLibFactories.set(libText, factory);
+  return factory;
+}
+
+/**
+ * #611 step3 / #624 **求值 runner**（在求值 realm 里编译一次，按求值调用）。
+ *
+ * 四个参数对应今天 worker 里 new Function(__pre + 'var ret=eval(…);' + hoistVars …)
+ * 的四段，拆成参数是为了**runner 只编译一次**（今天整段含 55KB lib 每次重编）：
+ *  · __yueduScope：求值层对象（chain 模式 = Object.create(libScope)+绑定；否则 = realm 全局）
+ *  · __yueduCode ：eval 的源码（顶层 return 由 #598 的 IIFE 重试在 code 里包）
+ *  · __yueduPre  ：同名 var 预置（shadow 保护，先跑）
+ *  · __yueduPost ：顶层 var 回写全局（后跑；两个都是直接 eval ⇒ sloppy 下 var 泄漏可见）
+ * this = 求值层（上游 Rhino：顶层 this 就是作用域对象）。
+ */
+function __yueduRunnerSrc() {
+  return '(function(__yueduScope,__yueduCode,__yueduPre,__yueduPost){' +
+    'var __yueduRet;' +
+    'if(__yueduPre) eval(__yueduPre);' +
+    'with(__yueduScope){__yueduRet=eval(__yueduCode);}' +
+    'if(__yueduPost) eval(__yueduPost);' +
+    'return __yueduRet;})';
+}
+
+/** runner 按 realm 缓存（vm context 一个 / worker 全局一个）；realm 变了才重编译 */
+var __yueduRunnerCache = { realm: null, fn: null };
+function __yueduRunner(realm) {
+  if (__yueduRunnerCache.fn && __yueduRunnerCache.realm === realm) return __yueduRunnerCache.fn;
+  var fn = null;
+  try {
+    /**
+     * ⚠️ 两条编译路径的**返回语义不同**（实测踩坑）：
+     *  · vm.runInContext(源码) 返回脚本的**完成值** ⇒ 传函数表达式源码即可拿到函数；
+     *  · new Function(源码) 把源码当**函数体** ⇒ 表达式语句不 return，必须包一层
+     *    'return ' + 源码，否则 runner 恒为 undefined（legacy 路径全静默失效）。
+     */
+    var src = __yueduRunnerSrc();
+    fn = realm ? realm.compile(src) : new Function('return ' + src)();
+  } catch (e) {
+    fn = null;
+  }
+  __yueduRunnerCache = { realm: realm, fn: fn };
+  return fn;
+}
+
+/**
+ * #624 错误信息**鸭子取值**：vm 上下文抛出的错，在 worker 侧 instanceof Error 是 false
+ * （原型是 context 那一份）⇒ 原来 e instanceof Error ? e.message : String(e) 会整体退化成
+ * "TypeError: xxx" 串，explainJsError 的正则匹配与行号定位都受影响。
+ */
+function __yueduErrMsg(e) {
+  if (e && typeof e === 'object' && typeof e.message === 'string') return e.message;
+  return String(e);
 }
 
 /**
@@ -1862,9 +2079,19 @@ function __yueduBuildNatives(names) {
  * 而 V8 的 eval 里声明只落在 eval 自己作用域 → this.foo 取不到（实测报
  * "this.getData is not a function"）。名单由宿主 scanDecls 扫出，这里只挂载。
  *
+ * @param post true = **回写位**（hoistVars，跑在 code 之后的独立 eval 里，没有 with 包着）。
+ *   该位置对**内置名一律跳过**，原因（#624 收尾取证，测试 780）：
+ *     · 直接 eval 的 var 声明提升到 runner 作用域留下**空绑定**（赋值经 with 写进求值全局）；
+ *     · 回写位的裸名 typeof n 解析到这个空绑定 ⇒ 恒为 undefined ⇒ 旧代码靠
+ *       if(typeof n!=="undefined") 恰好跳过 —— 那是 bug 形态，不是设计；
+ *     · 更要命的是**污染没人还原**：var Proxy = "1,2,3" 把求值全局的 Proxy 顶成字符串，
+ *       跨求值留存 ⇒ 下一条求值入口的 java 桩 new Proxy 直接炸（YUEDU_JS_VM=0 实测）。
+ *   宿主 L1 同位置（hoistStmts(codeVars) 在 new Function 体内）对内置名同样因空绑定
+ *   不可达 ⇒ 这里显式跳过与之对齐；求值全局的污染由 runEval finally 的原生复位兜底。
+ *
  * 注意：本函数体在 String.raw 模板内 —— 不能出现反引号，不要写转义（用 String.fromCharCode）。
  */
-function __yueduHoist(names, natives) {
+function __yueduHoist(names, natives, post) {
   if (!names || !names.length) return '';
   var out = '';
   for (var i = 0; i < names.length; i++) {
@@ -1874,14 +2101,17 @@ function __yueduHoist(names, natives) {
     if (typeof N === 'function') {
       // 内置名：new.target 双语义 shim（new 走原生、普通调用走源库版）。与宿主 hoistStmts 同判据。
       //
-      // ⚠️ worker 与 L1 的差异：这里 lib 与 code 在**同一个 eval 作用域**里（宿主把 lib 拼进 code），
-      // 所以 code 里的 new Map(...) 会解析到 **lib 的函数声明**（词法作用域），绕过 globalThis 的 shim
-      // ⇒ 仍然 new 源库版。故除了挂 globalThis，还要把**本作用域的绑定**回指 shim：
-      // Map = globalThis["Map"]（函数声明绑定在 sloppy 下可赋值）。
-      // 这样 lib 内部的 Map(x) 也走 shim 的普通分支（→ 源库版），语义不变。
+      // ⚠️ worker 与 L1 的差异：legacy 模式（宿主把 lib 拼进 code）下 lib 与 code 在
+      // **同一个 eval 作用域**里，code 里的 new Map(...) 会解析到 lib 的函数声明
+      // （词法作用域），绕过 globalThis 的 shim ⇒ 仍然 new 源库版。故除了挂 globalThis，
+      // 还要把**本作用域的绑定**回指 shim：Map = globalThis["Map"]（函数声明绑定在
+      // sloppy 下可赋值）。这样 lib 内部的 Map(x) 也走 shim 的普通分支（→ 源库版），语义不变。
+      // 回写位（post）对内置名跳过，理由见函数头 @param post。
+      if (post) continue;
       const key = JSON.stringify(n);
       out += 'try{if(typeof ' + n + '!=="undefined"){globalThis[' + key + ']=(function(){var __f=' + n +
-        ';var __N=(globalThis.__yueduNativeGlobals||{})[' + key + '];if(!__N)return __f;' +
+        ';var __N=(globalThis.__yueduNativeGlobals||{})[' + key + '];' +
+        'if(!__N)return __f;' +
         'var __w=function(){return new.target?new __N(...arguments):__f.apply(this,arguments);};' +
         'try{__w.prototype=__N.prototype;}catch(e){}return __w;})();' + n + '=globalThis[' + key + '];}}catch(e){}';
       continue;
@@ -1969,13 +2199,23 @@ async function handle(msg) {
 /** 跑**一个**作业（不发包）：返回 '{ok:true,value}' | '{ok:false,error}'，供单发与批量共用 */
 async function runEval(msg, retried) {
   const { code, bindings = {}, hoistFns = [], hoistVars = [] } = msg;
+  /**
+   * #624 / #611 step3：**求值 realm 与作用域模式**（宿主按开关下发，见 JsSandboxPool.eval）。
+   *  · realm：vm context（process/require/Buffer 对脚本不可见）/ worker 全局（旧行为）；
+   *  · chain：jsLib 进独立作用域（上游 ScriptBindings.chainTo）/ 拼进 code（旧行为）。
+   * 两种开关独立 ⇒ 四种组合，出问题可按开关二分归因。
+   */
+  var realm = msg.vm === true ? __yueduVmRealm() : null;
+  var realmGlobal = realm ? realm.global : globalThis;
+  var useChain = msg.chain === true && typeof msg.lib === 'string' && msg.lib.length > 0;
   // 规则桥预置内容（见 core selector/types.ts 的 RULE_CONTENT_KEY 注释）：
   // 上游 java.getElements() 无 mContent 读 AnalyzeRule 实例当前 content；
   // 宿主把当前 content 挂在 __yueduRuleContent 里随 bindings 送来 —— 在这里弹出，
   // 既是 ruleState.content 的初始值，也避免它泄漏成脚本可见的全局。
   var __ruleContentPreset = typeof bindings.__yueduRuleContent === 'string' ? bindings.__yueduRuleContent : '';
-  // 内置名清单由宿主下发（与宿主 BUILTIN_GLOBAL_NAMES 单一来源，防两处漂移）；快照就地取当前值。
-  var natives = __yueduBuildNatives(bindings.__yueduNativeNames);
+  // 内置名清单由宿主下发（与宿主 BUILTIN_GLOBAL_NAMES 单一来源，防两处漂移）；
+  // 快照取自**求值 realm** 的全局（vm 模式下内置是 context 自己那份，与脚本同世界）。
+  var natives = __yueduBuildNatives(bindings.__yueduNativeNames, realmGlobal);
   if (bindings.__yueduNativeNames !== undefined) delete bindings.__yueduNativeNames;
   if (bindings.__yueduRuleContent !== undefined) delete bindings.__yueduRuleContent;
   // 每次调用独立的变量 / cookie 内存（put 后同脚本内 get 可见）
@@ -1991,7 +2231,10 @@ async function runEval(msg, retried) {
    * —— 第二步不带 mContent，必须能读到第一步设的内容（否则目录恒 0 章，见 #108）。
    */
   const ruleState = { content: __ruleContentPreset };
-  const java = new Proxy(
+  // ⚠️ 用模块加载期捕获的 __yueduHostProxy 而不是裸 Proxy：java 桩是宿主基础设施，
+  // 不能因为上一条求值污染了求值全局的 Proxy（var Proxy = "1,2,3"）就构造失败
+  // （失败 = 整个 worker 报废，测试 780 在 YUEDU_JS_VM=0 下当场抓获）。
+  const java = new __yueduHostProxy(
     {
       log: (...a) => console.log('[sandbox-js]', ...a),
       // java.toast / java.longToast → 宿主（引擎侧收集后回传前端）
@@ -2595,15 +2838,25 @@ async function runEval(msg, retried) {
     });
   }
   /**
-   * #523 window = **全局对象本身**（与宿主 L1 同语义：浏览器里 window 就是 globalThis，
-   * window.Array / window.java / window.document 都取得到）。此前 worker 里没有 window
-   * ⇒ 引用它的脚本在本应走 worker 的路径上直接 ReferenceError（宿主那份守卫只管 document，
-   * window 无人管）。赋值也一致：window.x = 1 落在 globalThis（求值结束由 finally 还原）。
+   * #523 window = **求值 realm 的全局对象本身**（与宿主 L1 同语义：浏览器里 window 就是
+   * globalThis，window.Array / window.java / window.document 都取得到）。此前 worker 里没有
+   * window ⇒ 引用它的脚本在本应走 worker 的路径上直接 ReferenceError（宿主那份守卫只管
+   * document，window 无人管）。赋值也一致：window.x = 1 落在 realm 全局（求值结束复位）。
+   * #624：vm 模式下 realm 全局是 **context 全局**（不是 worker 全局）—— 否则脚本通过
+   * window 就摸到了 worker 世界，隔离出现后门。
    */
-  full.window = g0;
-  // ★ Rhino 全局作用域仿真：绑定挂 worker 的 globalThis 再 eval（this=globalThis
-  //   含全部绑定；jsLib 函数/隐式全局一致）。快照/恢复防跨调用泄漏。
-  const g = globalThis;
+  full.window = realmGlobal;
+  /**
+   * #624 vm 模式：注入「无害 Web/Node 面」（URL/fetch/计时器…）。
+   * Buffer / process / require / module / global **不注入** —— 那是本任务要关死的面
+   * （worker 线程里 require 是 Node 注入的，书源脚本实测能 require('os') ⇒ RCE）。
+   * 判据与逐项理由见 __yueduWebGlobals 的注释。
+   */
+  if (realm) Object.assign(full, __yueduWebGlobals());
+  // ★ Rhino 全局作用域仿真：绑定挂 realm 全局再 eval（this=全局含全部绑定；jsLib
+  //   函数/隐式全局一致）。vm 模式靠「删掉 context 全局全部自有键」复位（contextified
+  //   对象的 ownKeys 只含注入键，内置不在其列）；非 vm 模式沿用快照/恢复。
+  const g = realmGlobal;
   const before = new Set(Reflect.ownKeys(g));
   const saved = new Map();
   for (const k of Object.keys(full)) { saved.set(k, g[k]); g[k] = full[k]; }
@@ -2635,6 +2888,35 @@ async function runEval(msg, retried) {
   // 求值源码（catch 里靠它给出「出错行 + 片段」，所以提到 try 外）
   let prepared = '';
   try {
+    /**
+     * #611 step3 **jsLib 独立作用域**（对齐 L1 libScopeFactory + 上游 ScriptBindings.chainTo）。
+     *
+     *  · libScope = factory.call(realmGlobal) —— lib 顶层照常跑（含 this.java 赋值），
+     *    声明收进它自己的作用域对象（**不再污染 realm 全局**）；
+     *  · 求值层 scope = Object.create(libScope) + 绑定 ⇒ 写落本层、读走原型链；
+     *  · libScope 的每个函数**重绑**到求值层 —— 上游 Rhino 顶层函数的 this 就是作用域对象，
+     *    V8 裸调用的 this 恒是全局（chain 下拿不到本层）⇒ 不重绑就会复现 #601。
+     */
+    var scopeObj = null;
+    if (useChain) {
+      /**
+       * ⚠️ collect 名单必须是 **libFns ∪ libVars**（与 L1 的 names 构造逐字对齐）：
+       * 源库大量把基址/开关写成 var HJ_B='https://…'（黄金屋实测），只收函数声明
+       * 会让规则里的 HJ_B 报 is not defined（#563 锁当场抓获）。
+       */
+      var libNames = (msg.libFns || []).concat(Array.isArray(msg.libVars) ? msg.libVars : []);
+      var libFactory = __yueduLibFactory(msg.lib, libNames, natives, realm);
+      var libScope = libFactory.call(realmGlobal);
+      // 与 L1 同款兜底：工厂那一次若 source 缺失，用本次的（否则 with/原型链上读到 undefined 遮蔽真桩）
+      if (libScope['source'] == null) libScope['source'] = full['source'];
+      scopeObj = Object.assign(Object.create(libScope), full);
+      for (var __lk of Object.keys(libScope)) {
+        var __lv = libScope[__lk];
+        if (typeof __lv === 'function') {
+          try { libScope[__lk] = __lv.bind(scopeObj); } catch (e2) { /* 不可绑：保持原值 */ }
+        }
+      }
+    }
     // 顶层声明提升（对齐 L1）：函数声明**置于 eval 源码内**（它们只在 eval 作用域里）、
     // var 在 eval 之后挂（sloppy 模式下 var 会泄漏到本函数作用域）。
     // ⚠️ code 由宿主做过 Rhino→V8 语法兼容与「var f = function」改写（见 createHybridJsEvaluator）。
@@ -2647,23 +2929,31 @@ async function runEval(msg, retried) {
     // 同名 var 预置（与 L1 同逻辑，见 selector/js.ts 的注释）：脚本里写 var result = ... 时
     // V8 会把它提升成 fn 作用域本地变量 → 遮蔽注入的绑定 → 读到 undefined
     // （实测 ⚡📂书荒小说 正文 result.match(...) → Cannot read properties of undefined）。
+    // #611 step3：chain 模式下 lib 的 var 名也要参与（lib 与 code 此时是两层作用域，
+    // 但绑定只注入在求值层 ⇒ lib 侧同名 var 同样会被「提升成 undefined」遮蔽）。
     // ⚠️ 本注释不得出现反引号：WORKER_SRC 是模板字符串，反引号会截断它（已踩四次）。
     var __shadow = [];
-    for (var __si = 0; __si < hoistVars.length; __si++) {
-      var __sn = hoistVars[__si];
+    var __shadowNames = hoistVars.concat(useChain && Array.isArray(msg.libVars) ? msg.libVars : []);
+    for (var __si = 0; __si < __shadowNames.length; __si++) {
+      var __sn = __shadowNames[__si];
       if (Object.prototype.hasOwnProperty.call(full, __sn)) __shadow.push(__sn + '=globalThis[' + JSON.stringify(__sn) + ']');
     }
     var __pre = __shadow.length ? 'var ' + __shadow.join(',') + ';' : '';
-    const fn = new Function(
-      __pre + 'var __yueduRet=eval(' + JSON.stringify(prepared) + ');' + __yueduHoist(hoistVars, natives) + 'return __yueduRet;',
-    );
-    const value = await fn.call(g);
+    var __post = __yueduHoist(hoistVars, natives, true);
+    /**
+     * #624/#611 step3：runner 在求值 realm 里**只编译一次**（vm 模式经 runInContext），
+     * 每次求值只 eval code 本身 —— 旧实现把 55KB lib 拼进 new Function 源码 ⇒ V8 编译缓存
+     * 按整段源码做键、每章 code 都不同 ⇒ 100% miss（#509 在 L1 修掉的坑，worker 侧一并补上）。
+     */
+    var runner = __yueduRunner(realm);
+    if (!runner) throw new Error('sandbox runner 编译失败（求值 realm 不可用）');
+    var value = await runner.call(useChain ? scopeObj : g, useChain ? scopeObj : g, prepared, __pre, __post);
     let payload;
     try {
       payload = __yueduSendable(value);
       return { ok: true, value: payload };
     } catch (e) {
-      // 兜底：结果仍不可克隆（极少数嵌套函数对象）→ 退化为字符串，绝不让规则因克隆失败而打挂
+      // 兜底：结果仍不可克隆（极少数嵌套函数对象）→ 退化成字符串，绝不让规则因克隆失败而打挂
       return { ok: true, value: value == null ? '' : String(value) };
     }
   } catch (e) {
@@ -2671,10 +2961,31 @@ async function runEval(msg, retried) {
     if (!retried && /Illegal return statement/.test(String(e && e.message ? e.message : e))) {
       return runEval(msg, true);
     }
-    return { ok: false, error: __yueduExplainJsError(e instanceof Error ? e.message : String(e), prepared, e instanceof Error ? e.stack : '') };
+    // #624：vm 上下文抛出的错在 worker 侧 instanceof Error 为 **false**（跨上下文原型）
+    // ⇒ 统一鸭子取值（有 message 就用 message），否则错误链全退化成 String(e)。
+    return { ok: false, error: __yueduExplainJsError(__yueduErrMsg(e), prepared, (e && e.stack) || '') };
   } finally {
-    for (const k of Reflect.ownKeys(g)) if (!before.has(k)) { try { delete g[k]; } catch { /* non-configurable */ } }
-    for (const [k, v] of saved) { try { if (g[k] !== v) g[k] = v; } catch { /* read-only global */ } }
+    if (realm) {
+      // vm：按「初始内置键 + 值快照」复位 —— 删掉本次注入与脚本隐式全局，
+      // 还原被脚本覆盖的内置值（内置是 context 内部属性，外部 delete 不到，必须在
+      // context 内做；见 __yueduVmRealm 的坑②）。
+      realm.reset();
+    } else {
+      for (const k of Reflect.ownKeys(g)) if (!before.has(k)) { try { delete g[k]; } catch { /* non-configurable */ } }
+      for (const [k, v] of saved) { try { if (g[k] !== v) g[k] = v; } catch { /* read-only global */ } }
+      /**
+       * #624 收尾：**内置全局原生复位**（vm 模式由 realm.reset() 等价完成，见上）。
+       *
+       * 为什么必须：非 vm 模式求值全局就是 worker 全局，脚本 var Proxy = "1,2,3" 经
+       * with(g) 的赋值把 g.Proxy 污染成字符串且**跨求值留存** ⇒ 下次求值入口的 java 桩
+       * new Proxy(...) 直接 "Proxy is not a constructor"（YUEDU_JS_VM=0 实测，测试 780；
+       * vm 模式不炸只因污染进 realm 且 reset() 每次还原 —— 同一个 bug 被掩盖）。
+       * 宿主 L1 的求值从不持久改写内置全局（chain 模式写 libScope、legacy 模式没有 with），
+       * 这里按同一不变量复位：natives 是本步求值开始时的快照，而上一步的 finally 已复位
+       * ⇒ 归纳得每步开始都是真原生（shim 不会链式嵌套）。
+       */
+      for (const k of Object.keys(natives)) { try { if (g[k] !== natives[k]) g[k] = natives[k]; } catch { /* read-only global */ } }
+    }
   }
 }
 parentPort.on('message', (msg) => {
@@ -2887,6 +3198,12 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
     bindings: Record<string, unknown>;
     hoistFns: string[];
     hoistVars: string[];
+    /** `#611` step3 / `#624`：jsLib 与作用域/隔离模式（见 JsSandboxPool.eval 注释） */
+    lib?: string;
+    libFns?: string[];
+    libVars?: string[];
+    chain?: boolean;
+    vm?: boolean;
     timeoutMs: number;
     rpc?: (method: string, args: unknown) => Promise<unknown>;
     resolve: (v: unknown) => void;
@@ -3018,7 +3335,9 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
         for (let i = 0; i < jobs.length; i += 1) {
           const r = vals[i];
           if (r && r.ok) jobs[i]!.resolve(r.value as unknown);
-          else jobs[i]!.reject(new Error(r?.error ?? 'sandbox eval failed'));
+          else {
+            jobs[i]!.reject(new Error(r?.error ?? 'sandbox eval failed'));
+          }
         }
       } else if (m.ok) {
         for (const j of jobs) j.resolve(m.value as unknown);
@@ -3038,7 +3357,17 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
     try {
       worker.postMessage({
         id,
-        jobs: jobs.map((j) => ({ code: j.code, bindings: j.bindings, hoistFns: j.hoistFns, hoistVars: j.hoistVars })),
+        jobs: jobs.map((j) => ({
+          code: j.code,
+          bindings: j.bindings,
+          hoistFns: j.hoistFns,
+          hoistVars: j.hoistVars,
+          ...(j.lib !== undefined ? { lib: j.lib } : {}),
+          ...(j.libFns ? { libFns: j.libFns } : {}),
+          ...(j.libVars ? { libVars: j.libVars } : {}),
+          ...(j.chain ? { chain: true } : {}),
+          ...(j.vm ? { vm: true } : {}),
+        })),
       });
     } catch (e) {
       // 绑定里混进了不可克隆的值（函数/Proxy/DOM）——报出**键名**，便于定位是谁
@@ -3072,6 +3401,12 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
       /** 顶层声明提升名单（宿主 scanDecls 扫出）——见 JsSandboxPool.eval 注释 */
       hoistFns?: string[];
       hoistVars?: string[];
+      /** `#611` step3 / `#624`：jsLib 分开下发（chain 模式进独立作用域） */
+      lib?: string;
+      libFns?: string[];
+      libVars?: string[];
+      chain?: boolean;
+      vm?: boolean;
     }): Promise<T> {
       const timeoutMs = evalOpts.timeoutMs ?? defaultTimeoutMs;
       return new Promise<T>((resolve, reject) => {
@@ -3081,6 +3416,11 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
           hoistFns: evalOpts.hoistFns ?? [],
           hoistVars: evalOpts.hoistVars ?? [],
           timeoutMs,
+          ...(evalOpts.lib !== undefined ? { lib: evalOpts.lib } : {}),
+          ...(evalOpts.libFns ? { libFns: evalOpts.libFns } : {}),
+          ...(evalOpts.libVars ? { libVars: evalOpts.libVars } : {}),
+          ...(evalOpts.chain ? { chain: true } : {}),
+          ...(evalOpts.vm ? { vm: true } : {}),
           ...(evalOpts.rpc ? { rpc: evalOpts.rpc } : {}),
           resolve: resolve as (v: unknown) => void,
           reject,

@@ -2343,11 +2343,41 @@ function inlineVarFnHoist(code: string): string {
  */
 const RHINO_LET_SELF_RE = /\b(let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*\2\s*\(/g;
 
-export function fixRhinoLetSelfRef(codeText: string, globalFns: Set<string>): string {
+/**
+ * `#611` step3：jsLib 自身 let 自引用的查找表达式。
+ *
+ * lib 跑在**工厂函数体**里（`var __yueduLibScope={};…${lib}…return __yueduLibScope;`），
+ * 那里没有 `__yueduScope`（求值层参数），只有 `__yueduLibScope`（工厂自己的作用域对象）——
+  * 所以 lib 与 code 用**不同的**首选查找，同一条回落 globalThis（legacy）。
+ */
+const LIB_SELFREF_LOOKUP =
+  '(typeof __yueduLibScope!=="undefined"&&__yueduLibScope?__yueduLibScope:globalThis)';
+
+export function fixRhinoLetSelfRef(
+  codeText: string,
+  globalFns: Set<string>,
+  /**
+   * `#611` step3：自引用查找表达式（四种路径同判据）。
+   *  · 规则代码 ⇒ `__yueduScope`（L1-chain / worker-chain 的求值层参数，原型链落到 libScope）
+   *  · jsLib 自身 ⇒ `__yueduLibScope`（lib 工厂体内的作用域对象；lib 跑在工厂里，没有 __yueduScope）
+   * 两种都回落 globalThis（legacy 路径：声明就在 globalThis 上）。
+   */
+  lookupExpr = '(typeof __yueduScope!=="undefined"&&__yueduScope?__yueduScope:globalThis)',
+): string {
   if (!globalFns.size || !/let|const/.test(codeText)) return codeText;
   RHINO_LET_SELF_RE.lastIndex = 0;
+  /**
+   * `#611` step3 补丁（2026-10-25，实测抓到的**已翻默认回归**）：
+   * 旧形态 `globalThis["NAME"](...)` 在 **chain 模式**下必炸 —— jsLib 声明按
+   * `ScriptBindings.chainTo` 已迁到独立作用域（`__yueduLibScope`），**不在 globalThis 上**
+   * ⇒ `globalThis.start is not a function`（探针 `tmp/probe-let-selfref.mts` 两种模式对拍抓获）。
+   * 改成四种路径同判据的查找：`__yueduScope`（L1-chain / worker-chain 的求值层参数）
+   * 存在就走它（原型链落到 libScope），否则回落 globalThis（L1-legacy / worker-legacy）。
+   * 不能写 `this["NAME"]`：自引用可能出现在**嵌套函数**里，那里 `this` 不是求值层。
+   */
+  const lookup = lookupExpr;
   return codeText.replace(RHINO_LET_SELF_RE, (whole: string, decl: string, name: string) =>
-    globalFns.has(name) ? `${decl} ${name}=globalThis[${JSON.stringify(name)}](` : whole,
+    globalFns.has(name) ? `${decl} ${name}=${lookup}[${JSON.stringify(name)}](` : whole,
   );
 }
 
@@ -2646,9 +2676,15 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
     try {
       // eslint-disable-next-line @typescript-eslint/no-implied-eval
       // chain 模式：作用域对象**先声明**（hoist 要写它），再跑 lib、再 hoist
+      // ★ `#611` step3 补丁：libScope 的原型设成 **globalThis**（实测抓到的第二个已翻默认回归：
+      //   规则代码自己的 `function foo(){}` / `var f=function(){}` 被 hoistStmts 挂到 globalThis，
+      //   而 chain 模式下 `this`=本层对象 ⇒ `this.foo()` 走**属性查找**（own+原型链）拿不到
+      //   globalThis 上的声明 ⇒ `this.foo is not a function`（legacy 模式 this=g 反而能用）。
+      //   上游 Rhino 顶层 `this` 就是**全局作用域对象**（绑定+内置全在里面）⇒ 原型指 globalThis
+      //   正是还原上游语义；读写语义不变（未声明写仍落 globalThis，命中原型与命中全局同目标）。
       return new Function(
         chainScope
-          ? `var __yueduLibScope = {};\n${lib}${hoistStmts(libFns, '__yueduLibScope')}\n${collect}\nreturn __yueduLibScope;`
+          ? `var __yueduLibScope = {};Object.setPrototypeOf(__yueduLibScope, globalThis);\n${lib}${hoistStmts(libFns, '__yueduLibScope')}\n${collect}\nreturn __yueduLibScope;`
           : `${lib}${hoistStmts(libFns)}\nvar __yueduLibScope = {};\n${collect}\nreturn __yueduLibScope;`,
       ) as unknown as () => Record<string, unknown>;
     } catch (e) {
@@ -4544,16 +4580,42 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
      *      V8 的 eval 里声明落在 eval 作用域 → `this.getData is not a function`。
      * 正则/改写逻辑只在宿主这一份，worker 只按名字挂载（避免两处漂移）。
      */
-    const normalized0 = normalizeRhinoSyntax(lib + code);
-    // `#398b`：worker 路径同款 let 自引用窄改写（与 L1 共用一份实现；这里 lib 拼在文本里 ⇒
-    // 直接扫 lib 部分的函数名当全局名单）
+    /**
+     * `#611` step3 / `#624`：**lib 与 code 分开下发**。
+     *
+     * 上游 `ScriptBindings.kt:32-46`：jsLib 求值进独立 bindings，规则求值
+     * `bindings.chainTo(sharedScope)`。本仓 step1/step2 已把 **L1** 改成同语义
+     * （jsLib 声明不再写真 globalThis）；worker 侧此前仍是「宿主把 lib 拼进 code
+     * 同一 eval 作用域」⇒ 带 `java.ajax` 的规则走 worker 时是旧语义 ⇒ step3 补上。
+     *
+     * 两个开关都与 L1 同源（`#491` 纪律：核心 eval 路径必须可回退）：
+     *  · `YUEDU_JS_CHAINSCOPE=0` ⇒ 仍拼在一起（worker 行为与 10-25 前逐字一致）；
+     *  · `YUEDU_JS_VM=0`        ⇒ 不用 `node:vm`，仍在 worker 全局求值（旧行为）。
+     * 四种组合都可跑，便于出问题时按开关二分归因。
+     * （判据与 L1 的 `chainScope` 同式：默认开，显式 `=0` 才关。）
+     */
+    const chainW = process.env['YUEDU_JS_CHAINSCOPE'] !== '0';
+    const vmW = process.env['YUEDU_JS_VM'] !== '0';
     const libFnsW = new Set<string>();
     const libVarsW = new Set<string>();
     if (lib) scanDecls(lib, libFnsW, libVarsW);
-    const normalized = fixRhinoLetSelfRef(normalized0, libFnsW);
+    let sendCode: string;
+    let sendLib = '';
     const hoistFns = new Set<string>();
     const hoistVars = new Set<string>();
-    scanDecls(normalized, hoistFns, hoistVars);
+    if (chainW) {
+      // chain：code 单独 normalize+fix（自引用查找走 `__yueduScope` ⇒ 原型链落到 libScope）；
+      // lib 单独 fix（查找走 `__yueduLibScope` ⇒ lib 工厂体内的作用域对象）。
+      const codeNorm = fixRhinoLetSelfRef(normalizeRhinoSyntax(code), libFnsW);
+      scanDecls(codeNorm, hoistFns, hoistVars);
+      sendCode = inlineVarFnHoist(codeNorm);
+      if (lib) sendLib = fixRhinoLetSelfRef(lib, libFnsW, LIB_SELFREF_LOOKUP);
+    } else {
+      // legacy：与 10-25 前逐字一致（lib 拼进 code、名单扫合并文本）
+      const combined = fixRhinoLetSelfRef(normalizeRhinoSyntax(lib + code), libFnsW);
+      scanDecls(combined, hoistFns, hoistVars);
+      sendCode = inlineVarFnHoist(combined);
+    }
     /**
      * ⚠️ **含同步 HTTP 的脚本必须给更大的求值超时**，否则「把同步 HTTP 超时调到 15s」这条改动
      * 在 worker 路径上**完全无效** —— worker 的默认求值超时（池的 `defaultTimeoutMs`，10s）会先炸，
@@ -4574,12 +4636,16 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
      */
     return pool
       .eval<unknown>({
-        code: inlineVarFnHoist(normalized),
+        code: sendCode,
         bindings: workerBindings,
         // 内置名由 worker 侧 __yueduHoist 用「new.target 双语义 shim」挂（见该函数注释），
         // 所以这里**不过滤**：名字全量下发，是否 shim 由 worker 按原生快照判断。
         hoistFns: [...hoistFns],
         hoistVars: [...hoistVars],
+        ...(sendLib
+          ? { lib: sendLib, libFns: [...libFnsW], libVars: [...libVarsW], chain: chainW }
+          : {}),
+        ...(vmW ? { vm: true } : {}),
         rpc,
         ...(HTTP_API_RE.test(code) ? { timeoutMs: httpTimeoutMs + 5_000 } : {}),
       })

@@ -2,7 +2,7 @@
 
 > ★ **未完成事项的唯一编号源**（报编号即可：`做 #209`）；其它 live 文档只放指针。
 >
-> **下一个可用号 = `#594`**（`#308`~`#593` 已登记；`#492`~`#494` 随 10-17 21:54 回滚作废，号已消耗不复用）· **下一个可用决断号 = `D15`**。
+> **下一个可用号 = `#625`**（`#308`~`#624` 已登记；`#492`~`#494` 随 10-17 21:54 回滚作废，号已消耗不复用）· **下一个可用决断号 = `D15`**。
 >
 > ★ 口径容忍 5000；原文见 [done-index](../archive/backlog-done-index.md)。
 
@@ -137,7 +137,7 @@
 → **10-23 续 6 ✅（`#584`）详情页三区改版**：标题栏固定「书籍详情」只留 刷新/清缓存/关闭；上区 封面:信息=1:2；中区简介 200 字 + 展开；下区目录；遮罩 50% + blur(10px)。
 
 → **10-24 全量基线（737 源×2）✅（`#594`~`#601`）**：`#594` 跑法改造（链 auto · 两档护栏 · 每批 100）。`#595`+`#601` ✅ 同一真因：源库 `function Map` 顶掉宿主 `Map` ⇒ 宿主桩 `new Map` 被劫持；修法＝`new.target` 双语义 shim + collect 收 shim + worker 回指 ⇒ 得奇全链路通、晋江发现页 566 条。`#596` 影视 play 33→0 · `#597` toArray · `#598` 顶层 return（包 IIFE）· `#600` RSS 源变量。**二轮 395/737（54%）· NULL_DEREF 61→2**。`#599` doc.createElement 挂账。
-→ **10-25 第一百二十一批 ✅**：`#611`step2 真源码验收（32 个真实 jsLib 对拍 32/32）+ 翻默认（`=0` 才关；worker＝step3）· `#613`/`#615` java 文件面补齐（`java-file.ts`：getFile/readFile/getTxtInFolder + zip，越界抛「非法路径」）· `#624` vm 真隔离**审计完成不上线**（隔离成立，但 createContext 2.27ms/次 + instanceof 失效 ⇒ 随 `#611` step3 做）
+→ **10-25 第一百二十一批 ✅**：`#611`step2/step3（32 jsLib 对拍 32/32；worker 侧 chainTo 同语义 + `#624` vm 真隔离）+ 翻默认 · `#613`/`#615` java 文件面（getFile/readFile/getTxtInFolder + zip，越界抛「非法路径」）· `#624` **已落地**（按 worker 复用 context；23/32 源真跑 vm 且 require/process/Buffer 全 undefined）⇒ core 999 · engine-legado 262
 → **10-24 第一百二十批 ✅**：chainTo 化 step1（开关默认关）· ClassShutter 黑名单 · 登录态 AES 落盘 ⇒ core 977×2 · facade 93
 → **10-24 引擎欠账 ✅**：`#607` jsLib 落盘（对齐上游 ACache）· `#608` 行动预算可配 `YUEDU_RUN_TIMEOUT_MS` + 错误可读 · `#605` `java.net.URL`。**全功能比对**见 `legado-parity-2026-10-24.md`（12 节 · 13 个编号任务）。
 

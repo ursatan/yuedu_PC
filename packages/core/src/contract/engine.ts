@@ -150,6 +150,27 @@ export interface JsSandboxPool {
     hoistFns?: string[];
     /** 同上，`var` 声明（语句赋值，需在 eval 之后挂） */
     hoistVars?: string[];
+    /**
+     * `#611` step3 / `#624`：jsLib 文本（与 code **分开**下发）。
+     *
+     * 上游 `SharedJsScope.evaluateJsLib` 把 jsLib 求值进**独立 bindings**，规则求值
+     * `bindings.chainTo(sharedScope)`（父可读 / 写落本层）。宿主旧行为是把 lib 拼进
+     * code 同一 eval 作用域 ⇒ lib 与 code 的顶层声明互相覆盖（源库 `function Map`
+     * 顶掉宿主内置就是这条链，`#595`/`#601`）。给了 `lib` 且 `chain=true` 时，
+     * worker 把 lib 编译成独立作用域工厂（对齐 L1 的 `libScopeFactory`）。
+     */
+    lib?: string;
+    /** `lib` 里的函数声明名（宿主 `scanDecls` 扫出，worker 按名挂到 lib 作用域） */
+    libFns?: string[];
+    /** `lib` 里的 var 声明名（用于「同名 var 预置」防绑定被遮蔽） */
+    libVars?: string[];
+    /** `#611` step3：chainTo 作用域模式（默认由宿主 `YUEDU_JS_CHAINSCOPE` 决定） */
+    chain?: boolean;
+    /**
+     * `#624`：在 `node:vm` 独立上下文里求值（process/require/Buffer 对脚本不可见）。
+     * 默认由宿主 `YUEDU_JS_VM` 决定（默认开）；`=0` 回退 worker 全局（旧行为）。
+     */
+    vm?: boolean;
   }): Promise<T>;
 }
 

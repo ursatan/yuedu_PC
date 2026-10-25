@@ -183,7 +183,7 @@
 
 | 编号 | 任务 | 上游依据 | 本仓现状 | 端 | 工作量 | 验收标准 |
 |---|---|---|---|---|---|---|
-| `#611` | **求值器「每次独立 isolate」**（step1+step2 已落地 ⇒ **默认开**；step3＝worker 侧，见 §11）：jsLib 在独立 bindings 求值，规则求值 `chainTo` 到它（父可读、写落本层），替代现在的 shim/内置名名单止血 | `ScriptBindings.kt:32-46` + `SharedJsScope.getScope()` + `preventExtensions` | L1 `with(__yueduScope)`；worker lib 与 code 同 eval 作用域；`#595/#601/#602/#606` 全靠 shim | 💻 | 大 | ① 源库 `function Map` 不再需要 shim 也不污染宿主；② `#594`/`#601` 两条旧锁改为「结构性不可污染」仍全绿；③ core 全量不回归 |
+| `#611` | **求值器「每次独立 isolate」**（step1+step2+step3 **全部落地，默认开**）：jsLib 在独立 bindings 求值，规则求值 `chainTo` 到它（父可读、写落本层），替代现在的 shim/内置名名单止血；step3＝worker 侧同语义 + `node:vm` 真隔离（按 worker 复用 context） | `ScriptBindings.kt:32-46` + `SharedJsScope.getScope()` + `preventExtensions` | L1 `with(__yueduScope)`；worker lib 与 code 同 eval 作用域；`#595/#601/#602/#606` 全靠 shim | 💻 | 大 | ① 源库 `function Map` 不再需要 shim 也不污染宿主；② `#594`/`#601` 两条旧锁改为「结构性不可污染」仍全绿；③ core 全量不回归 |
 | `#612` | **ClassShutter 敏感类可达面审计**（已落地，见 §11）：反射/`ProcessBuilder`/`Runtime`/`File*`/`nio.file`/`System.exit`/`com.script`/dao 在 `java.*` 桩的暴露面 | `RhinoClassShutter.kt:47-191` | `JAVA_NEST_SKIP` 只挡了一部分；未做系统性审计 | 💻 | 中 | 产出「可达面清单」文档 + 对每个可达类给出「实现/挡掉」结论；补 3 条断言「危险类调用抛错而非返回空串」 |
 | `#613` | ✅ **`java.getFile/readFile/getTxtInFolder`（2026-10-25 落地）**：接上 `core/local-book` 与文件层 | `JsExtensions.kt:802-903` | 只有 `importScript/cacheFile/readTxtFile/deleteFile/downloadFile` | 💻 | 小 | 单测覆盖「读本地书 txt/epub」；语料里用到这三个 API 的源从 `is not a function` 前进 |
 | `#614` | 字体三件套 `queryTTF/queryBase64TTF/replaceFont` | `JsExtensions.kt:1052-1166` | 无（漫画源字体反爬现在静默失败） | 🌐 | 中 | 单测「TTF → base64 → 解密映射」；漫画源正文不再静默乱码 |
@@ -203,12 +203,12 @@
 
 | 编号 | 进展 | 开关 / 回退 | 护栏 |
 |---|---|---|---|
-| `#611` | **step 1 落地**：jsLib 顶层声明改挂**自己的作用域对象**（`Object.create` 原型链 = 上游 `chainTo`），不再写真 `globalThis` | `YUEDU_JS_CHAINSCOPE=1`（**默认关**，`#491` 纪律） | core 977 在「开 / 关」两种模式**各跑一遍全绿** |
+| `#611` | **step1/2/3 全落地**：jsLib 顶层声明改挂**自己的作用域对象**（`Object.create` 原型链 = 上游 `chainTo`），不再写真 `globalThis`；step3 把 worker 侧也改成同语义（lib 独立作用域工厂 + runner 缓存 + lib 函数重绑） | `YUEDU_JS_CHAINSCOPE=1`（**默认开**，`=0` 才关）；`YUEDU_JS_VM`（**默认开**） | core 999 默认 + 三种回退配置各一遍全绿；32 真源码对拍 32/32 |
 | `#612` | 已落地：上游 49 全名 + 16 包前缀黑名单（`java-shutter.ts`，宿主 + worker 双侧）+ `System` 三个受保护名抛错 | 无开关（纯补齐语义） | core `java-shutter-612.test.ts` 5/5；完整审计见 `java-shutter-audit-2026-10-24.md` |
 | `#616` | 已落地：`login-info:`/`login-header:` 存 AES-256-GCM（透明加解密包在存储层，引擎 6 处读写点零改动）+ `cookies.json` 信封；兼容旧明文迁移一次 | `YUEDU_VAULT_KEY` / `YUEDU_VAULT_KEY_FILE`；拿不到密钥 fail-open + warn | facade `secret-vault-616.test.ts` 7/7 |
 
 | `#613`/`#615` | 已落地（2026-10-25）：新增 `selector/java-file.ts`，越界路径抛「非法路径」；语料复查 **0 命中**（482 源里没有源用这几个 API）⇒ 属**补齐上游 API 面**，不是修故障 |
-| `#624` | **可行性审计完成、不落地**（2026-10-25）：`node:vm` 隔离成立，但 `createContext` 2.27ms/次 + 跨上下文 `instanceof` 失效 ⇒ 随 `#611` step3 一起做；审计见 `vm-isolate-audit-2026-10-25.md` |
+| `#624` | ✅ **已落地**（2026-10-25 晚，随 `#611` step3）：两个 blocker 均已解（按 worker 复用 context / 错误链路改鸭子取值）；32 源验收 23 个真跑 vm 且 `require`/`process`/`Buffer` 全 undefined；`YUEDU_JS_VM=0` 可回退；落地记录见 `vm-isolate-audit-2026-10-25.md` §6 |
 
 > `#612` 审计另立 **`#624`**：Node 宿主全局（`process` / `Function` / `globalThis`）在 `with(__s)` 仿真沙箱里
 > **仍可达**（实测 `require`/`module`/`process.mainModule` 不可达 ⇒ 无 RCE，但 `process.exit()` = DoS、

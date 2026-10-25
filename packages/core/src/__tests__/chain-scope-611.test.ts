@@ -77,3 +77,43 @@ test('#611 step1 · 开启时：绑定（java / source / result）在作用域�
   // 传入的绑定也要能读到（result 是 Legado 规则链的入口变量）
   assert.equal(ev('String(result)', { result: 'R' }), 'R');
 });
+
+/**
+ * `#611` step3 补丁（2026-10-25）—— step2 翻默认后**实测抓到的两个回归**（探针
+ * `tmp/probe-this-access.mts` / `tmp/probe-let-selfref.mts` 两种模式对拍）：
+ * ① 规则代码**自己**的顶层函数/var-fn 经 `this.` 调用断（legacy 的 this=g 能用，
+ *    chain 的 this=本层对象，属性查找不到 globalThis 上 hoist 的声明）；
+ * ② `#398b` 的 `let start=start()`（Rhino 无 let-TDZ）改写目标是 `globalThis["start"]()`，
+ *    而 chain 模式下 jsLib 声明已不在 globalThis ⇒ 必炸。
+ * 语料两个模式都是 0 命中（482 源 + 已导入源都扫过），但都是**上游 Rhino 语义**，
+ * 且 `#398b` 修过真源 ⇒ 按「语义漂移就是 bug」修 + 上锁，两种模式都测。
+ */
+test('#611 step3 补丁 · 规则代码自身的顶层函数经 this. 调用（两种模式同判据）', () => {
+  for (const chain of [false, true]) {
+    const ev = makeEval(chain);
+    assert.equal(ev('function foo(){ return "F"; }\nthis.foo()', {}), 'F', `chain=${chain} fn decl`);
+    assert.equal(ev('var f = function(){ return "VF"; };\nthis.f()', {}), 'VF', `chain=${chain} var fn`);
+    assert.equal(ev('var g = () => "AF";\nthis.g()', {}), 'AF', `chain=${chain} arrow fn`);
+  }
+});
+
+test('#611 step3 补丁 · #398b let 自引用（jsLib 全局函数）两种模式同判据', () => {
+  const lib2 = 'function start() { return "LIB-START"; }';
+  for (const chain of [false, true]) {
+    const prev = process.env['YUEDU_JS_CHAINSCOPE'];
+    process.env['YUEDU_JS_CHAINSCOPE'] = chain ? '1' : '0';
+    try {
+      const ev = createJsEvaluator({ variables: createVariableStore(), lib: lib2 }) as (
+        code: string,
+        bindings: Record<string, unknown>,
+      ) => unknown;
+      // Rhino 无 let-TDZ：初始化器里的 start 解析到**外层全局函数**（jsLib 入口）
+      assert.equal(ev('let start = start(); start', {}), 'LIB-START', `chain=${chain}`);
+      // 嵌套函数里同样成立（不能用 this["start"] 的理由见 fixRhinoLetSelfRef 注释）
+      assert.equal(ev('function wrap(){ let start = start(); return start; }\nwrap()', {}), 'LIB-START', `chain=${chain} nested`);
+    } finally {
+      if (prev === undefined) delete process.env['YUEDU_JS_CHAINSCOPE'];
+      else process.env['YUEDU_JS_CHAINSCOPE'] = prev;
+    }
+  }
+});
