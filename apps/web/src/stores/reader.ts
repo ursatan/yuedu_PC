@@ -3166,6 +3166,13 @@ export const useReaderStore = defineStore('reader', () => {
     // `#261` 手动规则集
     currentBookManualRuleIds, setBookManualRuleIds,
     effectiveReplaceIds, reloadCurrentChapter,
+    /**
+     * `#620` 净化**唯一实现**对外暴露（导出用）。导出必须与屏幕上的正文一致，
+     * 所以它不能在前端另写一份「导出专用净化」—— 那正是「同一判据两处漂移」。
+     * ⚠️ 调用会改写 `effectiveReplaceIds`（「起效的替换规则」面板的数据源），
+     * 批量调用方（导出）结束后要自行还原。
+     */
+    purify,
     // 界面主题 / 封面配置（`#163`）
     uiTheme, uiIsNight, uiBgIsLight, uiThemeVars, uiCoverParams, activeUiThemeName,
     applyUiTheme, patchUiTheme, saveUiThemeAs, deleteUiTheme, patchCover,

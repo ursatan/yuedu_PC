@@ -31,6 +31,10 @@ export { parseJsonLoose, parseJsonLooseObject } from './json-loose';
 export { looksLikeHtmlDocument } from './net/doc-shape';
 // `#208` 源分享口令（encode/decode 纯函数，零 import —— Web/服务端两端共用）
 export * from './source-share-passphrase';
+// `#625` URL → 书源识别（`bookUrlPattern` 三级反查，pure；服务端/前端/引擎共用同一份判定）
+export * from './source-match';
+// `#620` 导出 txt/epub（上游 `ExportBookService` + `ExportContentSanitizer` 的移植，浏览器安全）
+export * from './export';
 // `#208` 直链上传：规则模型 + 校验 + 内置规则表（纯函数；真正的上传动作在 facade）
 export * from './direct-link-upload';
 // `#208` WebDAV 同步：地址/认证/文件名的纯逻辑；阅读进度的远端形态与「只前进不后退」合并规则

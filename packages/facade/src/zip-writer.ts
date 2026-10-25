@@ -26,12 +26,19 @@
  *
  * ⚠️ 一个必须记住的边界：本实现**不写 ZIP64**。单条目 ≥ 4GiB 时字段会溢出
  * ⇒ 明确抛错，而不是生成一个「看起来是 zip 但解不开」的文件（铁律 3：不静默兜底）。
+ *
+ * ## `#621`：装配实现已收拢到 `@yuedu/core` 的 `assembleZip`
+ * 原先 facade 与 core（`core/src/export/zip-write.ts`，`#620` 为导出 epub 而写）各有一套
+ * 本地头/中央目录/EOCD 的字段装配 —— 两套实现意味着**一处改了另一处没改**就会产出
+ * 「本仓自己都读不回来」的 zip。按 `#247`/`#588` 的教训（同一判据不写两处），
+ * 这里只保留**服务端注入口**：压缩函数用 `node:zlib`，装配交给 core。
+ * 本文件仍导出 `crc32`（core 那份的转发），因为读侧与外部调用方在用它。
  */
 
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { crc32, zipFilesSync } from '@yuedu/core';
 
-/** 单条目 4GiB 上限（ZIP 非 ZIP64 的字段宽度） */
-const MAX_ENTRY_BYTES = 0xffffffff;
+export { crc32 };
 
 export interface ZipEntryInput {
   /** zip 内条目名（**用 `/` 分隔**，不要用 `\`） */
@@ -40,126 +47,21 @@ export interface ZipEntryInput {
 }
 
 export interface ZipWriteOptions {
-  /** 条目时间（写进 DOS 时间字段）；默认当前时间 */
+  /** 条目时间（写进 DOS 时间字段）；默认当前时间（与上游 `ZipOutputStream` 一致） */
   mtime?: Date;
-}
-
-let CRC_TABLE: Uint32Array | null = null;
-
-/** 标准 CRC-32（IEEE 802.3 反射多项式 0xEDB88320） */
-export function crc32(bytes: Uint8Array): number {
-  if (!CRC_TABLE) {
-    const t = new Uint32Array(256);
-    for (let i = 0; i < 256; i += 1) {
-      let c = i;
-      for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-      t[i] = c >>> 0;
-    }
-    CRC_TABLE = t;
-  }
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i += 1) c = CRC_TABLE[(c ^ (bytes[i] as number)) & 0xff]! ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-/** DOS 时间/日期（ZIP 只支持 1980~2107） */
-function dosDateTime(d: Date): { time: number; date: number } {
-  const year = Math.min(2107, Math.max(1980, d.getFullYear()));
-  const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
-  const date = ((year - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
-  return { time, date };
 }
 
 /**
  * 打一个 zip。每个条目**独立**决定用 DEFLATED(8) 还是 STORED(0)（取体积更小者）。
  */
 export function createZip(entries: readonly ZipEntryInput[], opts: ZipWriteOptions = {}): Uint8Array {
-  const enc = new TextEncoder();
-  const { time: dosTime, date: dosDate } = dosDateTime(opts.mtime ?? new Date());
-
-  const locals: Uint8Array[] = [];
-  const centrals: Uint8Array[] = [];
-  let offset = 0;
-
-  for (const entry of entries) {
-    if (!entry.name) throw new Error('zip 条目名不能为空');
-    if (entry.name.includes('\\')) throw new Error(`zip 条目名请用 / 分隔：${entry.name}`);
-    if (entry.data.length > MAX_ENTRY_BYTES) {
-      throw new Error(`zip 条目过大（${entry.data.length} 字节）：本实现不含 ZIP64`);
-    }
-    const nameB = enc.encode(entry.name);
-    const raw = entry.data;
-    const deflated = deflateRawSync(raw, { level: 6 });
-    const useDeflate = deflated.length < raw.length;
-    const method = useDeflate ? 8 : 0;
-    const body = useDeflate ? new Uint8Array(deflated) : raw;
-    const crc = crc32(raw);
-
-    const local = new Uint8Array(30 + nameB.length);
-    const lv = new DataView(local.buffer);
-    lv.setUint32(0, 0x04034b50, true); // 本地文件头签名
-    lv.setUint16(4, 20, true); // 需要的版本 2.0
-    lv.setUint16(6, 0, true); // 通用标志位
-    lv.setUint16(8, method, true);
-    lv.setUint16(10, dosTime, true);
-    lv.setUint16(12, dosDate, true);
-    lv.setUint32(14, crc, true);
-    lv.setUint32(18, body.length, true);
-    lv.setUint32(22, raw.length, true);
-    lv.setUint16(26, nameB.length, true);
-    lv.setUint16(28, 0, true); // 扩展字段长度
-    local.set(nameB, 30);
-
-    const central = new Uint8Array(46 + nameB.length);
-    const cv = new DataView(central.buffer);
-    cv.setUint32(0, 0x02014b50, true); // 中央目录签名
-    cv.setUint16(4, 20, true); // 由 2.0 版本制作
-    cv.setUint16(6, 20, true); // 需要 2.0
-    cv.setUint16(8, 0, true);
-    cv.setUint16(10, method, true);
-    cv.setUint16(12, dosTime, true);
-    cv.setUint16(14, dosDate, true);
-    cv.setUint32(16, crc, true);
-    cv.setUint32(20, body.length, true);
-    cv.setUint32(24, raw.length, true);
-    cv.setUint16(28, nameB.length, true);
-    cv.setUint16(30, 0, true); // 扩展字段
-    cv.setUint16(32, 0, true); // 注释
-    cv.setUint16(34, 0, true); // 起始磁盘号
-    cv.setUint16(36, 0, true); // 内部属性
-    cv.setUint32(38, 0, true); // 外部属性
-    cv.setUint32(42, offset, true); // 本地头偏移
-    central.set(nameB, 46);
-
-    locals.push(local, body);
-    centrals.push(central);
-    offset += local.length + body.length;
-  }
-
-  let centralSize = 0;
-  for (const c of centrals) centralSize += c.length;
-
-  const eocd = new Uint8Array(22);
-  const ev = new DataView(eocd.buffer);
-  ev.setUint32(0, 0x06054b50, true); // EOCD 签名
-  ev.setUint16(4, 0, true);
-  ev.setUint16(6, 0, true);
-  ev.setUint16(8, centrals.length, true);
-  ev.setUint16(10, centrals.length, true);
-  ev.setUint32(12, centralSize, true);
-  ev.setUint32(16, offset, true);
-  ev.setUint16(20, 0, true);
-
-  const all = [...locals, ...centrals, eocd];
-  let total = 0;
-  for (const c of all) total += c.length;
-  const out = new Uint8Array(total);
-  let pos = 0;
-  for (const c of all) {
-    out.set(c, pos);
-    pos += c.length;
-  }
-  return out;
+  return zipFilesSync(
+    entries.map((e) => ({ path: e.name, data: e.data })),
+    (d) => new Uint8Array(deflateRawSync(d, { level: 6 })),
+    // 上游 `ZipOutputStream` 用当前时间；core 默认 1980（为「同输入同字节」），
+    // 所以这里显式把 facade 的既有语义（默认当前时间）喂回去，不改动外部可见行为。
+    { mtime: opts.mtime ?? new Date() },
+  );
 }
 
 /** 单条目 zip —— 对齐上游 `ZipUtils.zipByteArray(bytes, fileName)` */

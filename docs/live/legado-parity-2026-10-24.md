@@ -192,11 +192,12 @@
 | `#617` | 精确搜索 / 详情页直出 | `BookList.kt:62-110`（+`WebBook.kt:536-556`） | ✅ 引擎已实现（`#617 ①`/`①b`） | 🌐 | 小 | ✅ 验收数据见下表（106 源实测命中 0 ⇒ 安全网语义已证实） |
 | `#618` | 多源聚合搜索去重/分级 | `SearchModel.kt:127-224`（`mergeItems`） | ✅ 已落地（web 归并层） | 🌐 | 中 | ✅ 同名同作者合并 / 同名不同作者不合并 / 四档分级，web 16/16 锁 |
 | `#619` | 缓存正文全文搜索 | `SearchContentViewModel.kt` | ✅ **已由 `#146` 实现**（store `runBookSearch` + `utils/book-search.ts` + 阅读器搜索 tab） | 💻 | 小 | ✅ 已满足（差异：上游「替换净化」开关未提供，其默认亦为关） |
-| `#620` | 导出 txt/epub | `ExportBookService.kt:199` + `ExportContentSanitizer` | 无 | 💻 | 中 | 导出文件可用；替换规则在导出时生效（对齐上游） |
-| `#621` | 备份可勾选项 + AES 加密 | `BackupConfig.kt` + `BackupAES.kt` | server 备份是全量、未对齐 | 💻 | 中 | 备份可只含「书源+进度」；加密备份可恢复 |
+| `#620` | ✅ **导出 txt/epub 已落地**（2026-10-25）：`ExportBookService.kt:199` + `ExportContentSanitizer` | `ExportBookService.kt:375-403` / `getAllContents:732-766` / `ExportContentSanitizer` | 无 | 💻 | 中 | ✅ 导出文件可用；替换规则走 `reader.purify()`（与屏幕同一份净化）；epub 用仓内独立解析器反向验收。⚠️ 不下载正文图片 ⇒ `#626` |
+| `#621` | ✅ **备份可勾选项 + AES 已落地**（2026-10-25）：8 项勾选（5 项登记为「本仓无对应物」）+ 口令加密 Cookie/源变量 | `BackupConfig.kt:59-113` + `Backup.kt:60-112/245-262/311-330` + `BackupAES.kt` | server 备份此前是全量、未对齐 | 💻 | 中 | ✅ 备份可只含「书架+书签」；加密备份可恢复；真端到端 25 条通过 |
 | `#622` | 扫码导入书源（getUserMedia） | `QrCodeActivity.kt:17` | 无 | 🖥 | 小 | 摄像头扫码 → 解析书源 JSON → 入库 |
 | `#623` | 书源/搜索调试 WebSocket | `web/socket/*` | 无 | 💻 | 中 | PC 端可实时看单源规则求值日志（替代上游 PC 调试体验） |
-| `#625` | **URL → 书源识别**（粘贴书籍链接自动选源加书架） | `BookshelfViewModel.kt:70-98` + `AddToBookshelfDialog.kt:134`（遍历启用源的 `bookUrlPattern` **整串匹配**） | 无（`bookUrlPattern` 仅编辑器可写） | 🌐 | 小 | 粘贴一只详情页 URL ⇒ 命中源的 `bookUrlPattern` 被选中并直接进详情；无命中时回落「域名匹配」 |
+| `#625` | ✅ **URL → 书源识别已落地**（2026-10-25）：粘贴书籍链接自动选源进详情 | `BookshelfViewModel.kt:70-98` + `AddToBookshelfDialog.kt:134`（三级反查：`,{origin}` → 域名等值 → 遍历 pattern **整串匹配**） | 无（`bookUrlPattern` 仅编辑器可写） | 🌐 | 小 | ✅ 语料自识别 **475/483 = 98.3%**、跨站误判 0 |
+| `#626` | **导出 epub 的正文图片转存**（把 `<img src>` 抓进 OEBPS/images 并改路径） | `ExportBookService` 的图片处理分支 | 现在只保留原 URL ⇒ 离线阅读/换设备后图会挂 | 💻 | 中 | 导出的 epub 在**断网**下能显示插图；图片失败不阻断导出（留痕 + 跳过） |
 
 **依赖关系**：`#611` 完成后，`#612` 的审计面会变简单（isolate 内可达面天然变小）；`#616` 与 `#621` 共用同一套 AES 工具，建议一起做。
 
@@ -212,6 +213,9 @@
 | `#617` | ✅ 已落地（2026-10-25 深夜）：`runList` 在搜索分支判 `bookUrlPattern` **整串匹配**响应 URL ⇒ 用 `ruleBookInfo` 单本直出（复用已抓 body，**不重抓** —— 搜索常是 POST）；另补 `BookList.kt:100` 兜底「列表为空 + 源未配 pattern ⇒ 按详情页解析」。真源对照（106 个带 pattern 的源逐个真跑搜索）：**命中 0/106**（26 个未命中且原列表规则有结果；91 个真跑未抛错）⇒ 该分支是**安全网**而非主路径 | `YUEDU_DEBUG_BOOKURLPATTERN=1` 打 `[bup]` 留痕（判定 + 实际响应 URL） | engine-legado 256/256（`search-bookurlpattern-617.test.ts` 10 条） |
 | `#618` | ✅ 已落地（2026-10-25 深夜）：`aggregatePerSrc` 去重键**恒含作者**（`name+author`，上游判据）+ 四档分级排序（完全命中 > 标签命中 > 包含 > 其余；`precision` 丢末档）；聚合视图与源内搜索对话框都已开 `authorAware` | 无开关（纯对齐语义；`#511` 的 relevance 退为档内次级） | web 550/550（`search-merge.test.ts` 16 条，含「同名不同作者不合并」） |
 | `#624` | ✅ **已落地**（2026-10-25 晚，随 `#611` step3）：两个 blocker 均已解（按 worker 复用 context / 错误链路改鸭子取值）；32 源验收 23 个真跑 vm 且 `require`/`process`/`Buffer` 全 undefined；`YUEDU_JS_VM=0` 可回退；落地记录见 `vm-isolate-audit-2026-10-25.md` §6 |
+| `#620` | ✅ 已落地（2026-10-25 深夜）：core `export/{zip-write,sanitize,txt,epub}`（零依赖、浏览器安全）+ web `utils/book-export.ts`（并发 3/重试 3/保序）+ `ExportBookDialog.vue`。★ 缩进规则经测试纠正为「换行后补 `　　`、首行不缩进」；`mimetype` 第一且 STORED；替换规则复用 `reader.purify()` 不另写一份 | 无开关（`deflate` 钩子缺省则全 STORED，永远能导出） | core `export-620` 13/13 + web `book-export-620` 9/9 |
+| `#621` | ✅ 已落地（2026-10-25 深夜）：`backup-build.ts`（8 勾选项 + 5 项「本仓无」登记）+ `backup-aes.ts`（AES-128-ECB，密钥 = `md5Hex` 前 16 **字符**，已与 openssl 逐字节对齐）+ 端点 `GET /api/backup/options` / `POST /api/webdav/backup` / `restore` 收口令。★ 单条目快照 + `included` 解决「没勾 vs 勾了为空」歧义（否则恢复会写空字段）；★ 全 zip **不加密**（只加密敏感条目），与上游一致 | 口令只影响敏感条目；`YUEDU_VAULT_*` 与 `#616` 无关（备份必须能跨机） | `backup-621` 14/14 + 既有 `webdav-backup` 8/8 + 真端到端 25 条 |
+| `#625` | ✅ 已落地（2026-10-25 深夜）：`core/source-match.ts`（零 import，`urlBaseOf`/`urlBodyOf`/三级反查/steps 留痕）+ `POST /api/shelf/resolve-url` + `AddByUrlDialog.vue`。★ 两处**显式偏离**上游（先用地址本体匹配 pattern、补 `urlBaseOf` 归一化域名比较），理由写在源码头注 | 无开关（纯新增能力） | `source-match-625` 16/16 + 语料 475/483 自识别、跨站误判 0 |
 
 > `#612` 审计另立 **`#624`**：Node 宿主全局（`process` / `Function` / `globalThis`）在 `with(__s)` 仿真沙箱里
 > **仍可达**（实测 `require`/`module`/`process.mainModule` 不可达 ⇒ 无 RCE，但 `process.exit()` = DoS、

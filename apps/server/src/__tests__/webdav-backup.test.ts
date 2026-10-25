@@ -190,11 +190,13 @@ test('#208 恢复：名字不像备份 ⇒ 400 级错误；zip 里没有快照�
   );
 
   // 一个「是 zip 但没有快照条目」的包（比如别的东西压出来的）
+  // `#621`：解包迁到 `backup-build.readBackupArchive`，文案改成「备份里没有 yuedu-snapshot.json
+  // + 手机端格式不同」—— 判据（必须说清为什么解不开）不变，故同步这条断言。
   const { zipSingleFile } = await import('@yuedu/facade');
   const other = zipSingleFile('other.json', new TextEncoder().encode('{}'));
   await assert.rejects(
     () => restoreBackup(store, cfgStore, 'backup2026-10-06.zip', { http: stubRoot({ 'backup2026-10-06.zip': other }).http }),
-    /解不开备份|没有这个条目/,
+    /没有 yuedu-snapshot\.json/,
   );
 
   // 完全不是 zip 的字节 ⇒ 也要说清（不能抛一堆二进制错误）
@@ -203,7 +205,7 @@ test('#208 恢复：名字不像备份 ⇒ 400 级错误；zip 里没有快照�
       restoreBackup(store, cfgStore, 'backup2026-10-06.zip', {
         http: stubRoot({ 'backup2026-10-06.zip': new TextEncoder().encode('这不是zip') }).http,
       }),
-    /解不开备份/,
+    /不是一份有效的备份 zip/,
   );
 });
 

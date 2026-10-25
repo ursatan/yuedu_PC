@@ -58,6 +58,8 @@ import ReplaceRuleDialog from './ReplaceRuleDialog.vue';
 // `#260`：起效的替换规则列表（对齐上游 `EffectiveReplacesDialog`）
 import EffectiveReplacesDialog from './EffectiveReplacesDialog.vue';
 import ManualReplaceRulesDialog from './ManualReplaceRulesDialog.vue';
+// `#620` 导出本书（txt / epub）—— 取正文走本地缓存优先，净化复用阅读链路同一份实现
+import ExportBookDialog from './ExportBookDialog.vue';
 // `#343` 唤起导入链接（legado:// 与 yuedu://）归类/判型的唯一实现
 import { dispatchSchemeImport } from '../utils/scheme-import';
 /* `#448` 正文内跳转的「同站 / 像不像页面」判据 —— 与发现页启动页分流**共用同一份**（utils/source-site.ts） */
@@ -1001,6 +1003,9 @@ const tocEmptyHint = computed(() => {
 
 /** 「刷新中」闸门（两个刷新动作共用 —— 同一时刻只允许一个在飞） */
 const refreshing = ref(false);
+
+/** `#620` 导出对话框（详情页标题栏「⤓ 导出」） */
+const exportOpen = ref(false);
 
 /**
  * ① **详情页刷新 ≠ 阅读页刷新**（用户 2026-09-27 要求两者隔离）。
@@ -3825,6 +3830,13 @@ watch(
             title="清理本书的本地缓存（正文 + 目录本地化）；没有缓存时跳过"
             @click="onClearBookCache()"
           >🧹 清缓存</button>
+          <!-- `#620` 导出本书（txt / epub）；取正文优先读缓存，净化复用阅读链路同一份实现 -->
+          <button
+            class="btn mini" data-tool-detail="exportBook"
+            :disabled="!r.detail?.chapters?.length"
+            :title="r.detail?.chapters?.length ? '导出 TXT / EPUB（可只导已缓存章节）' : '目录还没加载，无法导出'"
+            @click="exportOpen = true"
+          >⤓ 导出</button>
         </template>
         <!-- 可配置的按钮（**仅正文页**；哪些常显由「更多 → 按钮显示设置」决定，没常显的仍在「更多」里） -->
         <template v-else>
@@ -4541,6 +4553,18 @@ watch(
       :source-id="r.sourceId ?? ''"
       @close="siteDlgOpen = false"
       @saved="siteCfg = $event"
+    />
+
+    <!-- `#620` 导出本书（txt / epub） -->
+    <ExportBookDialog
+      v-if="exportOpen && r.detail?.chapters?.length"
+      :source-id="r.sourceId ?? ''"
+      :book-payload="r.it0?.payload"
+      :title="r.detail?.title ?? ''"
+      :author="r.detail?.author"
+      :intro="r.detail?.intro"
+      :chapters="r.detail?.chapters ?? []"
+      @close="exportOpen = false"
     />
 
     <!-- `#260` 起效的替换规则（对齐上游 `EffectiveReplacesDialog`） -->

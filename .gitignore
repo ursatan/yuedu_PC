@@ -50,6 +50,9 @@ data/blobs/
 data/blobs-index.json
 # 登录窗口的浏览器 profile（每个源一份，含 Cookie/登录态凭据，~15MB/源）——绝不入库
 data/browser-profiles/
+# `#621` 收尾发现：某些测试以 `apps/server` 为 cwd 跑起来时，`DATA_DIR` 默认值会落到
+# `apps/server/data/`（含 `vault.key` —— 加密密钥）。它同样不该入库。
+apps/server/data/
 # 其余运行时产物：基线探针输出 / 临时 DB / pid / 备份 / 本地书正文
 data/baseline/
 data/*.db

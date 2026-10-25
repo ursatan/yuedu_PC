@@ -26,6 +26,8 @@ export interface UserSnapshot {
   highlights: unknown[];
   replaceRules: unknown[];
   highlightRules: unknown[];
+  /** `#621`：字典规则（`dict_rules` 表）。`importSnapshot` 早就支持这个字段，导出侧此前漏了 */
+  dictRules: unknown[];
   bookGroups: unknown[];
   readRecords: unknown[];
   prefs: unknown;
@@ -48,6 +50,7 @@ export async function buildSnapshot(store: UserDataStore, opts: BuildSnapshotOpt
     highlights: await store.listHighlights(),
     replaceRules: await store.listReplaceRules(),
     highlightRules: await store.listHighlightRules(),
+    dictRules: await store.listDictRules(),
     bookGroups: await store.listBookGroups(),
     readRecords: await store.listReadRecords(),
     prefs: await store.getReaderPrefs(),

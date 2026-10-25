@@ -21,16 +21,35 @@
  * 恢复是**破坏性**操作（会覆盖同名主键的数据）。一个误触的 POST 不该把书架改写，
  * 所以端点要求显式带 `confirm=1`；这里也把「先备份当前」的动作留给上层决定（不自动做，
  * 自动做会在用户没预期时多占网盘空间并拖慢恢复）。
+ *
+ * ## `#621` 起：备份带「可勾选内容 + 口令」
+ * 打包/解密全部收拢到 `./backup-build.ts`（勾选项语义、AES 参数、`included` 兼容都在那里，
+ * 见该文件头注）。本文件只负责三件事：**取网盘客户端 / 命名 / 把结果转成 HTTP 可说的形状**。
+ * 恢复时：
+ * - 快照按备份声明的 `included` 裁剪后再 `importSnapshot`（不声明的字段绝不动）
+ * - Cookie / 源变量解出来后经注入的回调写回（`hub` 在服务端，这里不直接依赖它）
  */
 
 import { importSnapshot, type ImportResult } from '@yuedu/core';
-import { WebDavClient, readZipEntry, zipSingleFile, type WebDavHttp } from '@yuedu/facade';
+import { WebDavClient, type WebDavHttp } from '@yuedu/facade';
 import type { UserDataStore } from '@yuedu/core';
-import { buildSnapshot } from './user-snapshot';
 import type { WebDavConfigStore } from './webdav-sync';
+import {
+  SNAPSHOT_ENTRY,
+  buildBackup,
+  defaultBackupOptions,
+  filterSnapshotByIncluded,
+  readBackupArchive,
+  type BackupOptionId,
+  type BuildBackupResult,
+  type SensitiveProviders,
+} from './backup-build';
 
-/** zip 里的条目名（**唯一**；恢复时按它找，找不到就明确报错） */
-export const BACKUP_ENTRY_NAME = 'yuedu-snapshot.json';
+/**
+ * zip 里的快照条目名（`#621` 起由 `backup-build.SNAPSHOT_ENTRY` 定义，这里只是别名 ——
+ * 旧调用方/旧测试仍在用这个名字）。
+ */
+export const BACKUP_ENTRY_NAME = SNAPSHOT_ENTRY;
 
 /** 上游：`backup${yyyy-MM-dd}.zip`（本地日期，不是 UTC —— 用户按本地日历找备份） */
 export function backupFileName(now = new Date()): string {
@@ -55,6 +74,12 @@ export interface BackupResult {
   bytes: number;
   /** 快照里的书数（便于界面核对「备份了多少」） */
   books: number;
+  /** `#621`：实际勾选的内容（界面回显「这份备份带了什么」） */
+  included: BackupOptionId[];
+  /** `#621`：zip 里的条目（含加密标记） */
+  entries: BuildBackupResult['entries'];
+  /** `#621`：勾了但本机没数据的敏感项（必须告诉用户，别以为登录态备份上了） */
+  skippedSensitive: BuildBackupResult['skippedSensitive'];
 }
 
 export interface RestoreResult {
@@ -64,6 +89,24 @@ export interface RestoreResult {
    * `added/updated/kept/skipped` + `prefs` 的策略）。界面据此显示「写入了多少」。
    */
   counts: ImportResult;
+  /** `#621`：这份备份声明带了哪些内容（未声明的字段本次**未改动**） */
+  included: BackupOptionId[];
+  /** 这份备份是旧格式（`#208` ④，无 `included`） */
+  legacy: boolean;
+  /** 写回的 Cookie 条数 / 源变量条数（调用方没注入回调时为 0 且 `warnings` 里有说明） */
+  cookiesRestored: number;
+  sourceVariablesRestored: number;
+  /** 恢复过程中的非致命提示（例如「备份带 Cookie 但当前宿主没注入写回能力」） */
+  warnings: string[];
+}
+
+/** 恢复时可注入的「写回能力」（`hub` 在服务端；本模块不直接依赖它，单测才好写） */
+export interface RestoreDeps {
+  http?: WebDavHttp;
+  /** 写回某源的 Cookie（`hub.setSourceCookies`）；返回 false = 该源未注册 */
+  setCookies?: (sourceId: string, cookie: string) => boolean;
+  /** 写回某源的变量（`hub.setSourceVariable`） */
+  setSourceVariable?: (sourceId: string, value: string) => boolean;
 }
 
 function clientOf(store: WebDavConfigStore, http?: WebDavHttp): WebDavClient {
@@ -72,27 +115,59 @@ function clientOf(store: WebDavConfigStore, http?: WebDavHttp): WebDavClient {
   return new WebDavClient(cfg, http ? { http } : {});
 }
 
-/** 造一份备份 zip（不上传 —— 纯产物，便于单测与「先看看多大」） */
+export interface BackupBuildOptions extends SensitiveProviders {
+  /** `#621` 勾选内容；不传 ⇒ 默认勾选（见 `backup-build.defaultBackupOptions`） */
+  options?: readonly string[] | null;
+  /** 备份口令（只有勾了 Cookie/源变量才需要） */
+  password?: string | null;
+  /** `#208` ④ 的旧参数：等价于在 options 里加上 `chapters` */
+  includeChapters?: boolean;
+  /** 固定时间（测试用；同时决定 zip 时间戳与文件名日期） */
+  now?: number;
+}
+
+/**
+ * 造一份备份 zip（不上传 —— 纯产物，便于单测与「先看看多大」）。
+ *
+ * `#621` 起委托给 `backup-build.buildBackup`：勾选项裁剪、AES、条目布局全在那里，
+ * 这里只做「旧参数 `includeChapters` → 新勾选项」的兼容翻译。
+ */
 export async function buildBackupZip(
   store: UserDataStore,
-  opts: { includeChapters?: boolean; now?: number } = {},
-): Promise<{ zip: Uint8Array; books: number }> {
-  const snap = await buildSnapshot(store, opts);
-  const json = JSON.stringify(snap);
-  return { zip: zipSingleFile(BACKUP_ENTRY_NAME, new TextEncoder().encode(json)), books: snap.books.length };
+  opts: BackupBuildOptions = {},
+): Promise<BuildBackupResult> {
+  const options =
+    opts.options !== undefined && opts.options !== null
+      ? opts.options
+      : opts.includeChapters
+        ? [...defaultBackupOptions(), 'chapters']
+        : undefined;
+  return buildBackup(store, options as readonly string[] | undefined, {
+    now: opts.now,
+    password: opts.password,
+    cookies: opts.cookies,
+    sourceVariables: opts.sourceVariables,
+  });
 }
 
 /** 上传一份备份到 WebDAV 根目录 */
 export async function uploadBackup(
   store: UserDataStore,
   configStore: WebDavConfigStore,
-  opts: { http?: WebDavHttp; includeChapters?: boolean; now?: number } = {},
+  opts: BackupBuildOptions & { http?: WebDavHttp } = {},
 ): Promise<BackupResult> {
-  const { zip, books } = await buildBackupZip(store, opts);
+  const built = await buildBackupZip(store, opts);
   const fileName = backupFileName(opts.now === undefined ? new Date() : new Date(opts.now));
   const client = clientOf(configStore, opts.http);
-  await client.upload(`${client.root}${fileName}`, zip, 'application/zip');
-  return { fileName, bytes: zip.length, books };
+  await client.upload(`${client.root}${fileName}`, built.zip, 'application/zip');
+  return {
+    fileName,
+    bytes: built.zip.length,
+    books: built.books,
+    included: built.included,
+    entries: built.entries,
+    skippedSensitive: built.skippedSensitive,
+  };
 }
 
 /** 列出远端所有备份（按时间倒序 —— 最新的在前，界面直接照这个顺序显示） */
@@ -112,37 +187,62 @@ export async function listBackups(
  * 从远端恢复一份备份。
  *
  * @param name 备份文件名（先用 `listBackups` 列出来，别让用户手打）
+ * @param opts.password 备份口令（备份里带了加密的 Cookie/源变量时必须给）
  */
 export async function restoreBackup(
   store: UserDataStore,
   configStore: WebDavConfigStore,
   name: string,
-  opts: { http?: WebDavHttp } = {},
+  opts: RestoreDeps & { password?: string | null } = {},
 ): Promise<RestoreResult> {
   if (!isBackupName(name)) throw new Error(`「${name}」不是备份文件（备份文件名以 backup 开头）`);
   const client = clientOf(configStore, opts.http);
   const bytes = await client.downloadBytes(`${client.root}${name}`);
 
-  let raw: Uint8Array;
-  try {
-    raw = readZipEntry(bytes, BACKUP_ENTRY_NAME);
-  } catch (e) {
-    // ★ 把「为什么解不开」说清楚：只报「恢复失败」用户完全无法自救（铁律 3）
-    const why = e instanceof Error ? e.message : String(e);
-    throw new Error(`解不开备份 ${name}：${why}。若它是手机端 Legado 生成的备份，格式与本仓不同（本仓只认自己导出的 zip）`);
-  }
-
-  let snap: unknown;
-  try {
-    snap = JSON.parse(new TextDecoder('utf-8').decode(raw));
-  } catch {
-    throw new Error(`备份 ${name} 里的 ${BACKUP_ENTRY_NAME} 不是合法 JSON`);
-  }
-  if (!snap || typeof snap !== 'object' || Array.isArray(snap)) {
-    throw new Error(`备份 ${name} 内容不是一份快照对象`);
-  }
+  // ★ 解包/解密全在 `readBackupArchive`：错误信息已经写成「用户能自救」的样子
+  //   （不是备份 zip / 口令不对 / 需要口令 / 手机端格式不同）
+  const read = readBackupArchive(bytes, opts.password);
 
   // ★★ 非累加：`overwrite = true` —— 累加型导入不适合「恢复」（删掉的东西回不来）
-  const result = await importSnapshot(store, snap as never, { overwrite: true });
-  return { fileName: name, counts: result };
+  //    并按 `included` 裁剪：没声明的字段一个都不碰（否则「只备份书签」的恢复会写空书架字段）
+  const payload = filterSnapshotByIncluded(read.snapshot, read.included);
+  const counts = await importSnapshot(store, payload as never, { overwrite: true });
+
+  const warnings: string[] = [];
+  let cookiesRestored = 0;
+  let sourceVariablesRestored = 0;
+
+  if (read.cookies) {
+    if (!opts.setCookies) {
+      warnings.push('备份里有 Cookie，但当前宿主没有提供写回能力 ⇒ 未写入（登录态需要重新登录）');
+    } else {
+      for (const [id, value] of Object.entries(read.cookies)) {
+        if (opts.setCookies(id, value)) cookiesRestored += 1;
+      }
+      if (cookiesRestored < Object.keys(read.cookies).length) {
+        warnings.push(
+          `有 ${Object.keys(read.cookies).length - cookiesRestored} 个源的 Cookie 没能写回（源未注册/已删除）`,
+        );
+      }
+    }
+  }
+  if (read.sourceVariables) {
+    if (!opts.setSourceVariable) {
+      warnings.push('备份里有源变量，但当前宿主没有提供写回能力 ⇒ 未写入');
+    } else {
+      for (const [id, value] of Object.entries(read.sourceVariables)) {
+        if (opts.setSourceVariable(id, value)) sourceVariablesRestored += 1;
+      }
+    }
+  }
+
+  return {
+    fileName: name,
+    counts,
+    included: read.included,
+    legacy: read.legacy,
+    cookiesRestored,
+    sourceVariablesRestored,
+    warnings,
+  };
 }

@@ -30,6 +30,8 @@ import ShelfGroupManager from '../components/ShelfGroupManager.vue';
 import GroupEditDialog from '../components/GroupEditDialog.vue';
 import AddToShelfDialog from '../components/AddToShelfDialog.vue';
 import CoverEditorDialog from '../components/CoverEditorDialog.vue'; /* `#204` 换自定义封面 */
+// `#625` 粘贴链接加书（URL → 书源识别：`,{origin}` → 域名 → `bookUrlPattern`）
+import AddByUrlDialog from '../components/AddByUrlDialog.vue';
 import { toast } from '../toast';
 
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
@@ -50,6 +52,14 @@ const importingLocal = ref(false);
  * 用户 2026-10-02 要求：导入本地书时也走这个对话框，并在其中挑文件（可多选）。
  */
 const importOpen = ref(false);
+
+/**
+ * `#625` 「粘贴链接加书」对话框开关。
+ *
+ * 与「导入本地书」并列的入口：本地文件走 `#202`，**网络书靠一只详情页链接**走这里。
+ * 识别逻辑全在服务端（core 的 `source-match.ts`），本视图只负责开场与「进详情」。
+ */
+const addByUrlOpen = ref(false);
 
 /**
  * `#234` **本地 TXT 的文本编码**。
@@ -556,6 +566,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <button class="empty-btn" :disabled="importingLocal" @click="openLocalImport()">
           {{ importingLocal ? '导入中…' : '＋ 导入本地书' }}
         </button>
+        <!-- `#625` 手里只有一只链接时（多来自浏览器/别人分享）不必先去搜索 -->
+        <button class="empty-btn" @click="addByUrlOpen = true">🔗 粘贴链接加书</button>
       </div>
     </div>
 
@@ -640,6 +652,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <h2>{{ activeGroupName }}</h2>
           <span class="sub">{{ filteredBooks.length }} 本 · 点击封面续读</span>
           <span style="flex: 1"></span>
+          <!-- `#625` 粘贴链接加书（与左栏「导入本地书」并列：本地文件 / 网络链接两条路） -->
+          <button class="bm-btn" title="粘贴书籍详情页链接，自动识别该用哪个书源并进详情" @click="addByUrlOpen = true">🔗 链接加书</button>
           <!-- 5-3：更新当前分组内书籍的详情/目录（写回本地） -->
           <button
             class="bm-btn" :disabled="reader.shelfUpdate.running || !filteredBooks.length"
@@ -775,6 +789,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         </div>
       </div>
     </div>
+
+    <!-- `#625` 粘贴链接加书（URL → 书源识别） -->
+    <AddByUrlDialog v-if="addByUrlOpen" @close="addByUrlOpen = false" />
 
     <!-- 5-3：移入分组（复用「加入书架」对话框的数据层与对话框） -->
     <AddToShelfDialog

@@ -133,6 +133,46 @@ export async function getSources(kind?: string): Promise<SourceInfo[]> {
   return (await getSourcesPayload(kind)).sources;
 }
 
+/**
+ * `#625` URL → 书源识别的命中结果（服务端 `POST /api/shelf/resolve-url` 的每一项）。
+ *
+ * `by` 是上游三级链的哪一级命中的（`source-match.ts`）：`,{origin}` 显式指定 / 域名等值 /
+ * `bookUrlPattern` 整串匹配。界面把它显示出来，用户就知道「为什么给我选这个源」。
+ */
+export interface UrlResolveMatch {
+  sourceId: string;
+  sourceName: string;
+  sourceUrl: string;
+  kind: string;
+  by: 'url-option-origin' | 'base-url' | 'bookUrlPattern';
+  /** 归一化后的 bookUrl（保留 `,{...}` 尾巴 —— 尾巴里可能是 POST/headers 选项） */
+  bookUrl: string;
+  steps: { step: string; tested: number; note: string }[];
+}
+
+export interface UrlResolveItem {
+  url: string;
+  match?: UrlResolveMatch;
+}
+
+/**
+ * `#625` 粘贴链接 ⇒ 反查该用哪个源（纯本地判定，服务端不发请求）。
+ * 多行 / 数组都吃（上游 `bookUrls.split("\n")`）。
+ */
+export async function resolveUrlSource(url: string | string[]): Promise<{ total: number; hit: number; candidates: number; items: UrlResolveItem[] }> {
+  const r = await fetch(`${BASE}/shelf/resolve-url`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  const j = (await r.json().catch(() => null)) as
+    | { total?: number; hit?: number; candidates?: number; items?: UrlResolveItem[]; error?: string; detail?: string }
+    | null;
+  if (!j) throw new Error(`HTTP_${r.status}`);
+  if (j.error) throw new Error(j.detail || j.error);
+  return { total: j.total ?? 0, hit: j.hit ?? 0, candidates: j.candidates ?? 0, items: j.items ?? [] };
+}
+
 /** 恢复已删除（`#269` 选择式）：给 `ids` 只恢复所选；不给 = 清空墓碑（全部恢复） */
 export async function restoreRemoved(ids?: string[]): Promise<{ cleared: number; total: number }> {
   const r = await fetch(`${BASE}/sources/restore-removed`, {
@@ -1093,14 +1133,65 @@ export interface WebDavBackupResult {
   fileName: string;
   bytes: number;
   books: number;
+  /** `#621`：这份备份实际带了哪些内容 */
+  included?: string[];
+  /** `#621`：zip 里的条目（`encrypted=true` 的是 AES 密文） */
+  entries?: Array<{ name: string; bytes: number; encrypted: boolean }>;
+  /** `#621`：勾了但本机没数据的敏感项（要显示给用户，别让他以为登录态存进去了） */
+  skippedSensitive?: Array<{ id: string; why: string }>;
 }
 
-/** 备份当前整库到云端（文件名按上游格式 `backup<yyyy-MM-dd>.zip` ⇒ **同一天会覆盖**） */
-export async function webDavBackup(opts: { includeChapters?: boolean } = {}): Promise<WebDavBackupResult> {
-  const r = await fetchOrExplain(`${BASE}/webdav/backup${opts.includeChapters ? '?chapters=1' : ''}`, { method: 'POST' });
+/**
+ * 备份当前整库到云端（文件名按上游格式 `backup<yyyy-MM-dd>.zip` ⇒ **同一天会覆盖**）。
+ *
+ * `#621`：`options` 不传 ⇒ 服务端用默认勾选；`password` 只有在勾了
+ * 「持久 Cookie」/「源变量」时才必需（服务端会以 400 拒绝并说明原因）。
+ */
+export async function webDavBackup(
+  opts: { includeChapters?: boolean; options?: string[]; password?: string } = {},
+): Promise<WebDavBackupResult> {
+  const qs = opts.includeChapters && !opts.options ? '?chapters=1' : '';
+  const body: Record<string, unknown> = {};
+  if (opts.options) body.options = opts.options;
+  if (opts.password) body.password = opts.password;
+  const r = await fetchOrExplain(`${BASE}/webdav/backup${qs}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
   return j as WebDavBackupResult;
+}
+
+/** `#621` 一个可勾选的备份内容 */
+export interface BackupOptionMeta {
+  id: string;
+  label: string;
+  desc: string;
+  defaultOn: boolean;
+  /** 敏感项：必须给口令，且进 zip 时是 AES 密文 */
+  sensitive?: boolean;
+}
+
+export interface BackupOptionsPayload {
+  options: BackupOptionMeta[];
+  defaultOn: string[];
+  /** 上游有、本仓没有对应物的项（界面可以拿它解释「为什么没有勾选框」） */
+  unsupported: Array<{ upstreamKey: string; label: string; why: string }>;
+}
+
+/**
+ * 取可勾选的备份内容清单。
+ *
+ * ★ 界面**不硬编码**这份清单：写死就是第二份真相源，加一项忘一处就少备份一类数据。
+ * 读不到时调用方按「服务端默认」备份（不猜内容）。
+ */
+export async function getBackupOptions(): Promise<BackupOptionsPayload> {
+  const r = await fetchOrExplain(`${BASE}/backup/options`, { method: 'GET' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return j as BackupOptionsPayload;
 }
 
 /** 从远端备份恢复（**破坏性**：走非累加管线，会覆盖现有数据） */
@@ -1108,13 +1199,21 @@ export interface WebDavRestoreResult {
   fileName: string;
   /** 快照导入的逐实体计数（books/chapters/… 各含 added/updated/kept/skipped） */
   counts: SnapshotImportResult;
+  /** `#621`：这份备份声明带了哪些内容（未声明的字段本次**未改动**） */
+  included?: string[];
+  /** `#621`：旧格式备份（没有 `included`） */
+  legacy?: boolean;
+  cookiesRestored?: number;
+  sourceVariablesRestored?: number;
+  /** `#621`：恢复过程中的非致命提示 */
+  warnings?: string[];
 }
 
-export async function webDavRestore(name: string): Promise<WebDavRestoreResult> {
+export async function webDavRestore(name: string, password?: string): Promise<WebDavRestoreResult> {
   const r = await fetchOrExplain(`${BASE}/webdav/restore?confirm=1`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name }),
+    body: JSON.stringify(password ? { name, password } : { name }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));

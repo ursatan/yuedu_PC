@@ -1054,6 +1054,25 @@ export class EngineHub {
     return out;
   }
 
+  /**
+   * `#621` 导出全部源变量（`sourceId → 变量 JSON 串`），供**备份**用。
+   *
+   * 与 `exportSourceCookies` 对称：都是「敏感但换了设备就没了」的东西。
+   * 上游对应 `appDb.cacheDao.getRuntimeSourceCaches()`（备份到 `runtimeSourceCache.json`，
+   * 且**必须**用口令加密 —— `Backup.kt` 在无口令时直接抛错）。
+   *
+   * 只导出非空值：`setSourceVariable(id, '')` 会留下空串（`hub.ts` 的落盘逻辑不清键），
+   * 空串进备份只会让恢复端多写一次同样的空值。
+   */
+  exportSourceVariables(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [id, value] of this.sourceVariables) {
+      if (!value) continue;
+      out[id] = value;
+    }
+    return out;
+  }
+
   /** 设置源变量（Legado「设置源变量」；source.getVariable() 读取） */
   setSourceVariable(sourceId: string, value: string): boolean {
     if (!this.sources.has(sourceId)) return false;

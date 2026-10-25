@@ -33,7 +33,8 @@ import type { DiagInfo, PatrolConfig, ShelfUpdateStatus } from '../ops-api';
 // `#208` ⑤ UI 集成：WebDAV 同步 + 源分享（直链上传规则）
 import {
   getWebDav, putWebDav, deleteWebDav, testWebDav, syncWebDav,
-  listWebDavBackups, webDavBackup, webDavRestore,
+  listWebDavBackups, webDavBackup, webDavRestore, getBackupOptions,
+  type BackupOptionMeta, type BackupOptionsPayload,
   getDirectLinkState, putDirectLinkRule, resetDirectLinkRule, testDirectLink,
   type WebDavPublicConfig, type WebDavSyncReport, type WebDavBackupItem,
   type DirectLinkState, type DirectLinkTestOutcome,
@@ -829,7 +830,20 @@ const wdBusy = ref('');
 const wdMsg = ref<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
 const syncReport = ref<WebDavSyncReport | null>(null);
 const backups = ref<WebDavBackupItem[]>([]);
-const backupWithChapters = ref(false);
+/**
+ * `#621` 可勾选的备份内容。
+ *
+ * ★ **不硬编码**：清单由服务端 `/api/backup/options` 下发（`BACKUP_OPTIONS` 是唯一真相源）。
+ * 读不到时保持空数组 ⇒ 界面退回「按服务端默认内容备份」，并明确提示，
+ * 而不是自己瞎猜一份清单（猜出来的清单少一项就少备份一类数据）。
+ */
+const backupOptionList = ref<BackupOptionMeta[]>([]);
+const backupPicked = ref<string[]>([]);
+/** 上游有、本仓没有对应物的项（用于「为什么没有封面勾选框」的解释） */
+const backupUnsupported = ref<BackupOptionsPayload['unsupported']>([]);
+/** 备份/恢复口令（只有在勾了敏感项时才必需；恢复加密备份时也要它） */
+const backupPassword = ref('');
+const backupOptionsError = ref('');
 
 function wdSay(kind: 'ok' | 'warn' | 'err', text: string): void {
   wdMsg.value = { kind, text };
@@ -952,11 +966,26 @@ async function loadBackups(quiet = false): Promise<void> {
 }
 
 async function doBackup(): Promise<void> {
+  // 敏感项没口令 ⇒ 前端先拦一次（服务端也会拦，但让用户少走一次网络往返）
+  const needPwd = backupOptionList.value.some((o) => o.sensitive && backupPicked.value.includes(o.id));
+  if (needPwd && !backupPassword.value) {
+    wdSay('err', '勾了「持久 Cookie」/「源变量」⇒ 必须先填备份口令（上游同样要求：这两项必须加密存放）');
+    return;
+  }
   wdBusy.value = 'backup';
   try {
-    const r = await webDavBackup({ includeChapters: backupWithChapters.value });
+    const r = await webDavBackup({
+      options: backupOptionList.value.length ? backupPicked.value : undefined,
+      password: backupPassword.value || undefined,
+    });
     await loadBackups(true); // 先刷新列表（静默），再写结果提示 —— 顺序不能倒，否则提示被覆盖
-    wdSay('ok', `已备份 ${r.fileName}（${fmtBytes(r.bytes)}，含 ${r.books} 本书）`);
+    const labelOf = (id: string) => backupOptionList.value.find((o) => o.id === id)?.label ?? id;
+    const parts = [`已备份 ${r.fileName}（${fmtBytes(r.bytes)}，含 ${r.books} 本书）`];
+    if (r.included?.length) parts.push(`内容：${r.included.map(labelOf).join('、')}`);
+    if (r.skippedSensitive?.length) {
+      parts.push(`⚠️ ${r.skippedSensitive.map((s) => `${labelOf(s.id)}未备份 —— ${s.why}`).join('；')}`);
+    }
+    wdSay('ok', parts.join(' · '));
   } catch (e) {
     wdSay('err', '备份失败：' + (e instanceof Error ? e.message : String(e)));
   } finally {
@@ -965,22 +994,52 @@ async function doBackup(): Promise<void> {
 }
 
 async function doRestore(name: string): Promise<void> {
+  const hint = backupPassword.value
+    ? ''
+    : '\n\n（若这份备份带了加密的 Cookie/源变量，恢复会失败并提示需要口令 —— 在下面口令框里填上再试）';
   const ok = window.confirm(
-    `从「${name}」恢复？\n\n⚠️ 这会用备份里的内容**覆盖现有数据**（走非累加管线 —— 累加型导入会把旧记录再插一遍，而且删掉的东西回不来）。\n建议先点一次「备份到云端」留一份当前状态。\n\n确定继续？`,
+    `从「${name}」恢复？\n\n⚠️ 这会用备份里的内容**覆盖现有数据**（走非累加管线 —— 累加型导入会把旧记录再插一遍，而且删掉的东西回不来）。\n备份里**没带**的内容一个字段都不会动。\n建议先点一次「备份到云端」留一份当前状态。${hint}\n\n确定继续？`,
   );
   if (!ok) return;
   wdBusy.value = 'restore';
   try {
-    const r = await webDavRestore(name);
+    const r = await webDavRestore(name, backupPassword.value || undefined);
     const c = r.counts;
     const line = (label: string, x: { added: number; updated: number; kept: number; skipped: number }) =>
       `${label} 新增${x.added}/更新${x.updated}/保留${x.kept}/跳过${x.skipped}`;
-    wdSay('ok', `已从 ${r.fileName} 恢复 · ${line('书', c.books)} · ${line('目录', c.chapters)} · ${line('书签', c.bookmarks)} · ${line('划线', c.highlights)}`);
+    const tail: string[] = [];
+    if (r.legacy) tail.push('这是旧格式备份（按快照里实际有的字段恢复）');
+    if (r.cookiesRestored) tail.push(`写回 ${r.cookiesRestored} 个源的 Cookie`);
+    if (r.sourceVariablesRestored) tail.push(`写回 ${r.sourceVariablesRestored} 个源的变量`);
+    if (r.warnings?.length) tail.push(`⚠️ ${r.warnings.join('；')}`);
+    wdSay(
+      'ok',
+      `已从 ${r.fileName} 恢复 · ${line('书', c.books)} · ${line('目录', c.chapters)} · ${line('书签', c.bookmarks)} · ${line('划线', c.highlights)}${tail.length ? ' · ' + tail.join(' · ') : ''}`,
+    );
     await refreshAfterImport();
   } catch (e) {
     wdSay('err', '恢复失败：' + (e instanceof Error ? e.message : String(e)));
   } finally {
     wdBusy.value = '';
+  }
+}
+
+/**
+ * `#621` 拉一次可勾选清单（进「数据备份」分区时拉）。
+ *
+ * 失败**不阻塞**备份：`backupOptionList` 留空 ⇒ `doBackup` 传 `options: undefined`
+ * ⇒ 服务端按默认勾选备份。同时把原因写在界面上，不让用户以为「勾选框消失了」。
+ */
+async function loadBackupOptions(): Promise<void> {
+  if (backupOptionList.value.length) return;
+  try {
+    const p = await getBackupOptions();
+    backupOptionList.value = p.options;
+    backupPicked.value = [...p.defaultOn];
+    backupUnsupported.value = p.unsupported;
+    backupOptionsError.value = '';
+  } catch (e) {
+    backupOptionsError.value = e instanceof Error ? e.message : String(e);
   }
 }
 
@@ -1064,6 +1123,9 @@ async function testDirectLinkNow(): Promise<void> {
  *  `immediate: true`：万一以后默认分区改成 backup/share，也不会停在「加载中」。 */
 watch(section, (s) => {
   if (s === 'backup' && !wdLoaded.value) void loadWebDav();
+  // `#621` 可勾选清单也在这里按需拉（不和 `loadWebDav` 合并：清单是纯静态元数据，
+  // 网盘没配置也该显示得出来）
+  if (s === 'backup') void loadBackupOptions();
   if (s === 'share' && !dl.value) void loadDirectLink();
 }, { immediate: true });
 </script>
@@ -1642,8 +1704,42 @@ watch(section, (s) => {
         <div class="sh-sub">
           文件名为上游格式 <code>backup&lt;日期&gt;.zip</code> ⇒ <b>同一天重复备份会覆盖</b>（要留多份请手动改天或加设备名后缀）。
         </div>
+        <!-- `#621` 备份内容勾选：清单来自服务端 `/api/backup/options`（唯一真相源） -->
+        <div v-if="backupOptionList.length" class="bk-opts" data-bk-options>
+          <div class="bk-opts-head">备份内容</div>
+          <label v-for="o in backupOptionList" :key="o.id" class="bk-opt" :class="{ sens: o.sensitive }">
+            <input v-model="backupPicked" type="checkbox" :value="o.id" />
+            <span class="bk-opt-label">{{ o.label }}</span>
+            <span class="bk-opt-desc">{{ o.desc }}</span>
+          </label>
+          <div class="bk-opts-foot">
+            <label class="bk-pwd">
+              <span>备份口令</span>
+              <input
+                v-model="backupPassword"
+                type="password"
+                autocomplete="new-password"
+                placeholder="勾了 Cookie / 源变量时必填"
+                data-bk-password
+              />
+            </label>
+            <span class="hint">
+              口令只用来加密 Cookie 与源变量（AES，与手机端 Legado 同一套参数）；主快照本身是明文。
+              恢复时要用同一个口令。
+            </span>
+          </div>
+          <details v-if="backupUnsupported.length" class="bk-unsup">
+            <summary>为什么没有「封面 / 背景」这些勾选框？</summary>
+            <div v-for="u in backupUnsupported" :key="u.upstreamKey" class="bk-unsup-row">
+              <b>{{ u.label }}</b><span>{{ u.why }}</span>
+            </div>
+          </details>
+        </div>
+        <div v-else-if="backupOptionsError" class="hint" data-bk-options-err>
+          读不到可勾选清单（{{ backupOptionsError }}）⇒ 本次将按<b>服务端默认内容</b>备份。
+        </div>
+
         <div class="wd-actions">
-          <label class="rr-global"><input v-model="backupWithChapters" type="checkbox" />连目录一起备份</label>
           <button class="btn sm primary" data-wd-backup-do :disabled="!!wdBusy || !wdConfigured" @click="doBackup">
             {{ wdBusy === 'backup' ? '⟳ 备份中…' : '⬆ 备份到云端' }}
           </button>
@@ -2202,6 +2298,22 @@ watch(section, (s) => {
 .bk-item:last-child { border-bottom: none; }
 .bk-info b { font-size: 12.5px; display: block; }
 .bk-info span { font-size: 11px; color: var(--muted); }
+/* `#621` 备份内容勾选 */
+.bk-opts { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin: 10px 0 4px; background: var(--bg-0); }
+.bk-opts-head { font-size: 12px; color: var(--muted); margin-bottom: 8px; letter-spacing: .02em; }
+.bk-opt { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; font-size: 12px; cursor: pointer; }
+.bk-opt input { margin: 0; flex-shrink: 0; position: relative; top: 1px; }
+.bk-opt-label { color: var(--text-1); flex-shrink: 0; min-width: 88px; }
+.bk-opt-desc { color: var(--muted); font-size: 11px; line-height: 1.5; }
+.bk-opt.sens .bk-opt-label { color: var(--orange); }
+.bk-opts-foot { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: 5px; }
+.bk-pwd { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.bk-pwd input { flex: 0 1 240px; font-size: 12px; }
+.bk-opts-foot .hint { font-size: 11px; color: var(--muted); line-height: 1.6; }
+.bk-unsup { margin-top: 8px; font-size: 11.5px; color: var(--muted); }
+.bk-unsup summary { cursor: pointer; }
+.bk-unsup-row { display: flex; gap: 8px; padding: 2px 0; font-size: 11px; line-height: 1.5; }
+.bk-unsup-row b { color: var(--text-1); flex-shrink: 0; min-width: 96px; }
 .dl-cur { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--bg-0); margin-bottom: 8px; }
 .dl-cur-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; margin-bottom: 6px; }
 .kv { display: flex; gap: 8px; padding: 3px 0; font-size: 11.5px; }

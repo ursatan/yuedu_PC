@@ -192,6 +192,12 @@ import {
   checkLoginUi,
   makeProbeEnv,
   extractInlineJs,
+  /**
+   * `#625` URL → 书源识别（上游 `BookshelfViewModel.addBookByUrl`：`,{origin}` → 域名 → pattern）。
+   * 纯函数在 core（`source-match.ts`），端点只做「把 registry 里的源投影成候选集」。
+   */
+  resolveSourceByUrls,
+  type UrlSourceCandidate,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 // `#424`：`/api/proxy` 的媒体流式分支要把 undici 的 web ReadableStream 转成 Node 流管道给客户端
@@ -204,6 +210,12 @@ import { WebDavConfigStore, syncBookProgress } from './webdav-sync';
 import { buildSnapshot } from './user-snapshot';
 // `#208` ④ WebDAV 上的整库备份 / 恢复（zip + 非累加导入）
 import { listBackups, restoreBackup, uploadBackup } from './webdav-backup';
+import {
+  BACKUP_OPTIONS,
+  BackupOptionError,
+  UNSUPPORTED_BACKUP_OPTIONS,
+  defaultBackupOptions,
+} from './backup-build';
 
 // 桌面 bundle 中 import.meta.url 会被 esbuild 替换为 __filename（裸路径，非 file URL）→ 双形态兼容；
 // 桌面端也可通过 YUEDU_SERVER_DIR 直接指定目录
@@ -2220,6 +2232,73 @@ app.get('/api/diag', async (req) => {
 });
 
 /* ============================================================================
+ * `#625` URL → 书源识别（粘贴一只书籍链接 ⇒ 自动选出该用哪个源）
+ * ========================================================================== */
+
+/**
+ * 把 registry 里的源投影成识别候选集（上游 `hasBookUrlPattern` 查询的等价物：
+ * 只取「启用」的源，带 `bookUrlPattern` / `customOrder`，其它字段不参与判定）。
+ *
+ * ⚠️ 只走 `hub.listSources()` + `raw`，**不进任何单源引擎**（识别必须是纯本地判定，
+ * 不发请求、不求值规则）——上游同样是纯 DAO 查询 + 正则。
+ */
+function urlMatchCandidates(kind?: string): UrlSourceCandidate[] {
+  // `kind` 只用来限定「书源」（`bookUrlPattern` 是 bookSource 字段，RSS/影视源没有）。
+  // 上游书架只认书源；这里默认也只看书源，只有显式传 kind 才放开。
+  const list = hub.listSources({ enabled: true, ...(kind ? { kind } : {}) });
+  return list.map((s) => {
+    const raw = (s.raw ?? {}) as Record<string, unknown>;
+    const pat = raw['bookUrlPattern'];
+    const order = raw['customOrder'];
+    return {
+      id: s.id,
+      url: typeof raw['bookSourceUrl'] === 'string' ? (raw['bookSourceUrl'] as string) : '',
+      name: s.name,
+      // `#625` 语料里还有源把 pattern 写成 `ruleBookUrlPattern` 旧键（legacy 迁移前）；
+      // 这里两键都读，避免「老源识别不到、新源能识别」的诡异二分。
+      bookUrlPattern:
+        typeof pat === 'string' ? pat : typeof raw['ruleBookUrlPattern'] === 'string' ? (raw['ruleBookUrlPattern'] as string) : undefined,
+      order: typeof order === 'number' ? order : undefined,
+      enabled: s.state?.enabled !== false,
+    } satisfies UrlSourceCandidate;
+  });
+}
+
+/**
+ * `POST /api/shelf/resolve-url` —— 粘贴 URL ⇒ 返回命中源 + 归一化 bookUrl。
+ *
+ * Body: `{ url: string }`（多行 / 数组都吃；上游 `bookUrls.split("\n")`）
+ * 返回: `{ ok, items: [{ url, match?: { sourceId, sourceName, sourceUrl, kind, by, bookUrl, steps } }] }`
+ *
+ * 语义完全由 core 的 `resolveSourceByUrls` 决定（三级链，见 `source-match.ts` 头注）；
+ * 端点不加任何额外判定 —— 这样「界面说命中谁」与「引擎实际用谁」不可能不一致。
+ */
+app.post<{ Body: { url?: string | string[]; kind?: string } }>('/api/shelf/resolve-url', async (req, reply) => {
+  const raw = req.body?.url;
+  const input = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw : '';
+  const lines = (Array.isArray(input) ? input : String(input).split('\n'))
+    .map((s) => String(s ?? '').trim())
+    .filter(Boolean);
+  if (!lines.length) return reply.code(400).send({ error: 'URL_REQUIRED' });
+  const candidates = urlMatchCandidates(req.body?.kind);
+  const items = resolveSourceByUrls(lines, candidates).map((r) => ({
+    url: r.url,
+    match: r.match
+      ? {
+          sourceId: r.match.source.id,
+          sourceName: r.match.source.name ?? '',
+          sourceUrl: r.match.source.url,
+          kind: hub.sources.get(r.match.source.id)?.kind ?? 'legado',
+          by: r.match.by,
+          bookUrl: r.match.bookUrl,
+          steps: r.match.steps,
+        }
+      : undefined,
+  }));
+  return { ok: true, total: items.length, hit: items.filter((i) => i.match).length, candidates: candidates.length, items };
+});
+
+/* ============================================================================
  * `#210` 运维端点：更新书架（调度器在上面） + 崩溃日志
  * ========================================================================== */
 
@@ -3631,45 +3710,112 @@ app.get('/api/webdav/backups', async (_req, reply) => {
 });
 
 /**
- * 备份当前整库到 WebDAV（`?chapters=1` 连目录一起备份）。
+ * 备份当前整库到 WebDAV。
+ *
+ * `#621`：Body 可带勾选内容与口令 ——
+ * ```jsonc
+ * { "options": ["bookshelf","annotations","rules","history","settings"], "password": "***" }
+ * ```
+ * 旧调用方式（`?chapters=1`、无 body）仍然有效：等价于「默认勾选 + 目录」。
+ *
  * 文件名按上游格式 `backup<yyyy-MM-dd>.zip` ⇒ **同一天重复备份会覆盖**（与上游一致，
  * 上游也用日期做名；要留多份就手动改天或用设备名后缀）。
  */
-app.post<{ Querystring: { chapters?: string } }>('/api/webdav/backup', async (req, reply) => {
-  const store = await userStoreOr503(reply);
-  if (!store) return;
-  try {
-    return await uploadBackup(store, webdavConfig, { includeChapters: req.query.chapters === '1' });
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    return reply.code(/还没配置/.test(msg) ? 409 : 502).send({ error: 'WEBDAV_BACKUP_FAILED', message: msg });
-  }
-});
+app.post<{ Querystring: { chapters?: string }; Body: { options?: string[]; password?: string } | null }>(
+  '/api/webdav/backup',
+  async (req, reply) => {
+    const store = await userStoreOr503(reply);
+    if (!store) return;
+    const body = (req.body ?? {}) as { options?: string[]; password?: string };
+    // 勾选内容优先用 body 里的；没给 body 就退回旧的 `?chapters=1` 语义
+    const options = Array.isArray(body.options)
+      ? body.options
+      : req.query.chapters === '1'
+        ? [...defaultBackupOptions(), 'chapters']
+        : undefined;
+    try {
+      return await uploadBackup(store, webdavConfig, {
+        options,
+        password: body.password ?? '',
+        // 敏感项数据来自 hub（内存态 + 落盘）；这里不读文件，避免与 `#616` 的加密层打架
+        cookies: () => hub.exportSourceCookies(),
+        sourceVariables: () => hub.exportSourceVariables(),
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      // `#621`：勾了敏感项但没口令 ⇒ 400（这是**参数问题**，不是网盘问题），
+      // 否则界面会提示「网盘挂了」，用户永远找不到原因
+      const code = e instanceof BackupOptionError
+        ? 400
+        : /还没配置/.test(msg)
+          ? 409
+          : 502;
+      return reply.code(code).send({
+        error: e instanceof BackupOptionError ? e.code : 'WEBDAV_BACKUP_FAILED',
+        message: msg,
+      });
+    }
+  },
+);
 
 /**
  * 从远端备份恢复。**破坏性操作** ⇒ 必须带 `confirm=1`。
  *
  * ⚠️ 走的是**非累加**管线（`importSnapshot` 的 `overwrite`）—— 累加型导入不适合「恢复」：
  * 它会把旧记录再插一遍，而**删掉的东西回不来**。
+ *
+ * `#621`：Body 可带 `password`（备份里含加密的 Cookie/源变量时必需）。
+ * 且恢复按备份声明的 `included` 裁剪 —— 备份里没带的内容**一个字段都不动**。
  */
-app.post<{ Body: { name?: string }; Querystring: { confirm?: string } }>('/api/webdav/restore', async (req, reply) => {
-  const store = await userStoreOr503(reply);
-  if (!store) return;
-  if (req.query.confirm !== '1') {
-    return reply
-      .code(400)
-      .send({ error: 'CONFIRM_REQUIRED', message: '恢复会覆盖现有数据：请带 ?confirm=1 再调用（建议先备份一次）' });
-  }
-  const name = (req.body?.name ?? '').trim();
-  if (!name) return reply.code(400).send({ error: 'NAME_REQUIRED', message: '要指定备份文件名（先用 /api/webdav/backups 列出来）' });
-  try {
-    return await restoreBackup(store, webdavConfig, name);
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    const code = /还没配置/.test(msg) ? 409 : /不是备份文件|不是一份快照|不是合法 JSON/.test(msg) ? 400 : 502;
-    return reply.code(code).send({ error: 'WEBDAV_RESTORE_FAILED', message: msg });
-  }
-});
+app.post<{ Body: { name?: string; password?: string }; Querystring: { confirm?: string } }>(
+  '/api/webdav/restore',
+  async (req, reply) => {
+    const store = await userStoreOr503(reply);
+    if (!store) return;
+    if (req.query.confirm !== '1') {
+      return reply
+        .code(400)
+        .send({ error: 'CONFIRM_REQUIRED', message: '恢复会覆盖现有数据：请带 ?confirm=1 再调用（建议先备份一次）' });
+    }
+    const name = (req.body?.name ?? '').trim();
+    if (!name) return reply.code(400).send({ error: 'NAME_REQUIRED', message: '要指定备份文件名（先用 /api/webdav/backups 列出来）' });
+    try {
+      const r = await restoreBackup(store, webdavConfig, name, {
+        password: req.body?.password ?? '',
+        // 写回登录态：必须先设 Cookie 再落盘，否则重启就回到「没登录」
+        setCookies: (id, cookie) => hub.setSourceCookies(id, cookie),
+        setSourceVariable: (id, value) => hub.setSourceVariable(id, value),
+      });
+      if (r.cookiesRestored > 0) persistSourceCookies();
+      return r;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      // `#621`：口令问题也是 400 —— 用户改口令就能过，不该当成网盘故障
+      const code =
+        e instanceof BackupOptionError
+          ? 400
+          : /还没配置/.test(msg)
+            ? 409
+            : /不是备份文件|不是一份快照|不是合法 JSON/.test(msg)
+              ? 400
+              : 502;
+      return reply.code(code).send({ error: e instanceof BackupOptionError ? e.code : 'WEBDAV_RESTORE_FAILED', message: msg });
+    }
+  },
+);
+
+/**
+ * `#621` 可勾选的备份内容清单。
+ *
+ * 界面**不该自己写死**这份清单（写死等于第二份真相源，加一项忘一处就漏备份）⇒
+ * 由服务端下发，界面照渲染；`unsupported` 也一起给，界面可以拿它解释
+ * 「为什么没有『封面』这个勾选框」。
+ */
+app.get('/api/backup/options', async () => ({
+  options: BACKUP_OPTIONS,
+  defaultOn: [...defaultBackupOptions()],
+  unsupported: UNSUPPORTED_BACKUP_OPTIONS,
+}));
 
 /** 按魔数识别图片类型（解密后的图片上游常给 application/octet-stream） */
 function sniffImageType(b: Uint8Array): string | null {

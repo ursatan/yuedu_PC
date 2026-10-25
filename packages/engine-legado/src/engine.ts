@@ -27,6 +27,12 @@ import {
   resolveSourceState,
   EXPLORE_INPUT_KEY,
   EXPLORE_ACTION_KEY,
+  /**
+   * `#617` 详情页 URL 正则判定；`#625` 起**唯一实现搬到 core**（`source-match.ts`）——
+   * 引擎这里「搜索响应 URL ⇒ 当详情页」与「URL ⇒ 反查书源」必须同一个判据，
+   * 两处各写一份就是漂移的开始（`#588` 的教训）。
+   */
+  matchBookUrlPattern,
   LOGIN_HEADER_PREFIX,
   LOGIN_INFO_PREFIX,
   makeInfoMapBinding,
@@ -1504,18 +1510,6 @@ function makeListItem(o: {
  * 上游会让 `PatternSyntaxException` 冒泡把整条搜索打挂；我们**不**跟着崩 —— 退化成普通
  * 搜索并在调用点 `warnOnce` 留痕（行为更保守，且不影响其它源）。
  */
-function matchBookUrlPattern(pattern: unknown, url: string): 'hit' | 'miss' | 'invalid' | 'none' {
-  if (typeof pattern !== 'string') return 'none';
-  const p = pattern.trim();
-  if (!p || p === 'NONE' || p === 'null') return 'none';
-  if (!url) return 'miss';
-  try {
-    return new RegExp('^(?:' + p + ')$').test(url) ? 'hit' : 'miss';
-  } catch {
-    return 'invalid';
-  }
-}
-
 function readPayload(id: unknown): Record<string, string> {
   if (id == null) return {};
   if (typeof id === 'string') {
