@@ -154,6 +154,20 @@ export interface BookSource {
   jsLib?: string;
   searchUrl?: string;
   exploreUrl?: string;
+  /**
+   * **详情页 URL 正则**（上游 `data/entities/BookSource.kt:43` `var bookUrlPattern: String?`）。
+   *
+   * 语义（`#617`，对齐 `BookList.kt:62-78`）：搜索时若这个正则**整串匹配**响应 URL，
+   * 说明「搜索」拿回来的其实已经是**详情页** ⇒ 不走 `ruleSearch.bookList` 列表规则，
+   * 直接用 `ruleBookInfo` 解析单本（上游 `getInfoItem`）。
+   *
+   * 语料覆盖 `data/sources/book-482`：**106/485** 源带该字段（文本 91 / 图片 15 /
+   * 音频·文件 0）——典型形态是「搜索接口直接回一本书的详情 JSON/HTML」（晋江、
+   * 小米阅读、恋听网、听友M、爱丽丝书屋…），这些源过去被当列表页解析 ⇒ 0 条。
+   *
+   * ⚠️ 迁移键：旧版是 `ruleBookUrlPattern`（见 `legacy/field-map.ts` + `legacy/migrate.ts`）。
+   */
+  bookUrlPattern?: string;
   ruleSearch?: RuleSearch;
   ruleExplore?: RuleExplore;
   ruleBookInfo?: RuleBookInfo;

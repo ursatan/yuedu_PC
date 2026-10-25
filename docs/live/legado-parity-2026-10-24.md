@@ -111,15 +111,15 @@
 | D1 | 书籍信息 / 目录 / 正文解析 | `WebBook.kt:190/270/395` + `BookInfo.kt` + `BookChapterList.kt` | engine-legado 三链（search→detail→toc→content / explore→…） | ✅ |
 | D2 | 目录刷新后定位 | `BookHelp.kt:828`（新旧目录按标题/序号模糊匹配） | server `shelf-updater.ts` | ✅ |
 | D3 | 正文缓存 / 预下载 | `BookHelp.kt:238/684/752` + `WebBook.kt:518`（批量预下载） | server 预缓存 + `#606` 起失败也落盘 | ✅ |
-| D4 | 精确搜索 | `WebBook.kt:536-556`（书名+作者精确匹配单源） | 无（当前是普通搜索） | 🔨 `#617` 🌐 |
-| D5 | 多源聚合搜索 | `SearchModel.kt:37-56`（并发、去重分级、进度回调） | facade search（并发已有，**去重分级未对齐**） | 🔨 `#618` 🌐 |
+| D4 | 精确搜索 / 详情页直出 | `BookList.kt:62-110` | 引擎 `runList` 已实现（+空列表兜底） | ✅ `#617` |
+| D5 | 多源聚合搜索 | `SearchModel.kt:127-224`（去重键 `name+author` + 四档分级） | web 归并层已对齐（并发 + 去重 + 分档） | ✅ `#618` |
 | D6 | 章节级换源 | `ChangeChapterSourceDialog` + `ChangeChapterSourceViewModel.kt:176`（按章节切源并自动匹配后续章节） | 无 | ⛔（依赖书架/进度状态机；PC 端可做但成本高，且语料价值低） |
 | D7 | 书架 UI / 分组 / 排序 / 缓存管理 | `ui/main/bookshelf/*`、`ui/book/group/*`、`CacheActivity` | apps/web `stores/reader` + `shelf-updater` + 前端页面 | ✅（Web 自有形态） |
 | D8 | 书签 / 划线 / 高亮规则 / 词典 | `BookmarkDialog` + `HighlightMatcher.kt` + `HighlightRuleMatcher.kt` + `DictDialog` | `core/highlight-rule-matcher.ts` + web stores（`highlight-rules`/`dict`） | ✅ |
 | D9 | 段评（本章说） | `ReviewRuleParser.kt:20` + `ReviewColumn.kt:37` + `ReviewDetailDialog` | core `uiMarks`（`#583` 源自绘 UI 通道）+ Web 气泡 | ✅ |
 | D10 | 替换净化 | `ReplaceAnalyzer.kt:7` + `ContentProcessor.kt:64` + `ReplaceRule` | core `content/sanitize.ts` + web store `replaceRules` | ✅ |
 | D11 | 简繁转换 | `ChineseConverter.kt:15` | core OpenCC（`java.t2s/s2t`） | ✅ |
-| D12 | 正文全文搜索 | `SearchContentActivity` + `SearchContentViewModel.kt:19`（缓存内关键词） | 无 | 🔨 `#619` 💻 |
+| D12 | 正文全文搜索 | `SearchContentViewModel.kt` | 阅读器「搜索」tab（`#146`：缓存章节 + 正则 + 跳章） | ✅ `#619`（已由 `#146` 覆盖） |
 | D13 | 章节下载服务 | `CacheBookService` + `DownloadService` + `model/Download` | web `downloads` store + server 下载端点 | ✅（形态不同：Web 无前台服务） |
 
 ---
@@ -176,7 +176,7 @@
 
 ---
 
-## 8. 编号化任务清单（下一轮起，`#611`~`#623`）
+## 8. 编号化任务清单（下一轮起，`#611`~`#625`）
 
 > 排序原则：**先根因后症状** → **先安全后功能** → **一处修带多个源** → **端匹配**。
 > 每项都给了验收标准（可独立复核，符合铁律②）。
@@ -189,13 +189,14 @@
 | `#614` | 字体三件套 `queryTTF/queryBase64TTF/replaceFont` | `JsExtensions.kt:1052-1166` | 无（漫画源字体反爬现在静默失败） | 🌐 | 中 | 单测「TTF → base64 → 解密映射」；漫画源正文不再静默乱码 |
 | `#615` | ✅ **zip 三件套已落地**（2026-10-25；rar/7z 无解码器 ⇒ 留痕空） | `JsExtensions.kt:859-1051` | `core/local-book/{zip,archive}` 已有能力但没暴露到 java 面 | 💻 | 小 | 单测覆盖 zip 内文本/字节读取；语料命中源前进 |
 | `#616` | **登录态落盘加密**（已落地，见 §11） | `BaseSource.kt:258-325`（AES 加密存 `userInfo_{key}`） | server `cookies.json` 明文 | 💻 | 中 | ① 落盘内容不再含可读账号/密码；② 兼容读旧明文（迁移一次）；③ 单测「加密→解密往返」 |
-| `#617` | 精确搜索（书名+作者） | `WebBook.kt:536-556` | 无 | 🌐 | 小 | 书源开启 `bookUrlPattern` 时按精确匹配走；命中率有对照数据 |
-| `#618` | 多源聚合搜索去重/分级 | `SearchModel.kt:37-56` | 并发已有，去重分级未对齐 | 🌐 | 中 | 同名书多源结果合并；单测覆盖「同书名不同作者不合并」 |
-| `#619` | 缓存正文全文搜索 | `SearchContent*` | 无 | 💻 | 小 | 能在缓存正文里搜关键词并跳章 |
+| `#617` | 精确搜索 / 详情页直出 | `BookList.kt:62-110`（+`WebBook.kt:536-556`） | ✅ 引擎已实现（`#617 ①`/`①b`） | 🌐 | 小 | ✅ 验收数据见下表（106 源实测命中 0 ⇒ 安全网语义已证实） |
+| `#618` | 多源聚合搜索去重/分级 | `SearchModel.kt:127-224`（`mergeItems`） | ✅ 已落地（web 归并层） | 🌐 | 中 | ✅ 同名同作者合并 / 同名不同作者不合并 / 四档分级，web 16/16 锁 |
+| `#619` | 缓存正文全文搜索 | `SearchContentViewModel.kt` | ✅ **已由 `#146` 实现**（store `runBookSearch` + `utils/book-search.ts` + 阅读器搜索 tab） | 💻 | 小 | ✅ 已满足（差异：上游「替换净化」开关未提供，其默认亦为关） |
 | `#620` | 导出 txt/epub | `ExportBookService.kt:199` + `ExportContentSanitizer` | 无 | 💻 | 中 | 导出文件可用；替换规则在导出时生效（对齐上游） |
 | `#621` | 备份可勾选项 + AES 加密 | `BackupConfig.kt` + `BackupAES.kt` | server 备份是全量、未对齐 | 💻 | 中 | 备份可只含「书源+进度」；加密备份可恢复 |
 | `#622` | 扫码导入书源（getUserMedia） | `QrCodeActivity.kt:17` | 无 | 🖥 | 小 | 摄像头扫码 → 解析书源 JSON → 入库 |
 | `#623` | 书源/搜索调试 WebSocket | `web/socket/*` | 无 | 💻 | 中 | PC 端可实时看单源规则求值日志（替代上游 PC 调试体验） |
+| `#625` | **URL → 书源识别**（粘贴书籍链接自动选源加书架） | `BookshelfViewModel.kt:70-98` + `AddToBookshelfDialog.kt:134`（遍历启用源的 `bookUrlPattern` **整串匹配**） | 无（`bookUrlPattern` 仅编辑器可写） | 🌐 | 小 | 粘贴一只详情页 URL ⇒ 命中源的 `bookUrlPattern` 被选中并直接进详情；无命中时回落「域名匹配」 |
 
 **依赖关系**：`#611` 完成后，`#612` 的审计面会变简单（isolate 内可达面天然变小）；`#616` 与 `#621` 共用同一套 AES 工具，建议一起做。
 
@@ -208,6 +209,8 @@
 | `#616` | 已落地：`login-info:`/`login-header:` 存 AES-256-GCM（透明加解密包在存储层，引擎 6 处读写点零改动）+ `cookies.json` 信封；兼容旧明文迁移一次 | `YUEDU_VAULT_KEY` / `YUEDU_VAULT_KEY_FILE`；拿不到密钥 fail-open + warn | facade `secret-vault-616.test.ts` 7/7 |
 
 | `#613`/`#615` | 已落地（2026-10-25）：新增 `selector/java-file.ts`，越界路径抛「非法路径」；语料复查 **0 命中**（482 源里没有源用这几个 API）⇒ 属**补齐上游 API 面**，不是修故障 |
+| `#617` | ✅ 已落地（2026-10-25 深夜）：`runList` 在搜索分支判 `bookUrlPattern` **整串匹配**响应 URL ⇒ 用 `ruleBookInfo` 单本直出（复用已抓 body，**不重抓** —— 搜索常是 POST）；另补 `BookList.kt:100` 兜底「列表为空 + 源未配 pattern ⇒ 按详情页解析」。真源对照（106 个带 pattern 的源逐个真跑搜索）：**命中 0/106**（26 个未命中且原列表规则有结果；91 个真跑未抛错）⇒ 该分支是**安全网**而非主路径 | `YUEDU_DEBUG_BOOKURLPATTERN=1` 打 `[bup]` 留痕（判定 + 实际响应 URL） | engine-legado 256/256（`search-bookurlpattern-617.test.ts` 10 条） |
+| `#618` | ✅ 已落地（2026-10-25 深夜）：`aggregatePerSrc` 去重键**恒含作者**（`name+author`，上游判据）+ 四档分级排序（完全命中 > 标签命中 > 包含 > 其余；`precision` 丢末档）；聚合视图与源内搜索对话框都已开 `authorAware` | 无开关（纯对齐语义；`#511` 的 relevance 退为档内次级） | web 550/550（`search-merge.test.ts` 16 条，含「同名不同作者不合并」） |
 | `#624` | ✅ **已落地**（2026-10-25 晚，随 `#611` step3）：两个 blocker 均已解（按 worker 复用 context / 错误链路改鸭子取值）；32 源验收 23 个真跑 vm 且 `require`/`process`/`Buffer` 全 undefined；`YUEDU_JS_VM=0` 可回退；落地记录见 `vm-isolate-audit-2026-10-25.md` §6 |
 
 > `#612` 审计另立 **`#624`**：Node 宿主全局（`process` / `Function` / `globalThis`）在 `with(__s)` 仿真沙箱里

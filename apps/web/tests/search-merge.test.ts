@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  aggregatePerSrc, dedupIdOf, normalizeTitleForDedup, type RawSearchItem,
+  aggregatePerSrc, dedupIdOf, normalizeTitleForDedup, searchTier, type RawSearchItem,
 } from '../src/utils/search-merge';
 
 const item = (over: Partial<RawSearchItem> & { title: string }): RawSearchItem => ({
@@ -114,4 +114,73 @@ test('authorAware：缺作者的条目不与有作者的合并（各成卡）', 
     'src-a': { pages: [[item({ title: '书Q', payload: { author: '甲' } })]] },
     'src-b': { pages: [[item({ title: '书Q', payload: {} })]] },
   }).length, 1, '默认关：仍然合并');
+});
+
+/* ---- `#618` 多源聚合：去重键 + 四档分级（对齐上游 SearchModel.mergeItems） ---- */
+
+test('#618 同名同作者跨源合并成一张卡，sources 记全（点进去能换源）', () => {
+  const hits = aggregatePerSrc({
+    'src-a': { pages: [[item({ title: '夜无疆', payload: { author: '辰东', bookUrl: 'https://a/1' } })]] },
+    'src-b': { pages: [[item({ title: '夜无疆', payload: { author: '辰东', bookUrl: 'https://b/9' } })]] },
+  }, 200, { authorAware: true });
+  assert.equal(hits.length, 1, '同书同作者应合并');
+  assert.equal(hits[0].sources.length, 2);
+  // 合并后仍保留各源的 payload（换源要用各自的 bookUrl）
+  assert.deepEqual(
+    hits[0].sources.map((s) => (s.payload as Record<string, string>)['bookUrl']).sort(),
+    ['https://a/1', 'https://b/9'],
+  );
+});
+
+test('#618 同名**不同作者**不合并（上游 name+author 判据）', () => {
+  const hits = aggregatePerSrc({
+    'src-a': { pages: [[item({ title: '同名书', payload: { author: '甲' } })]] },
+    'src-b': { pages: [[item({ title: '同名书', payload: { author: '乙' } })]] },
+    'src-c': { pages: [[item({ title: '同名书', payload: { author: '甲' } })]] },
+  }, 200, { authorAware: true });
+  assert.equal(hits.length, 2, '甲/乙两本书不能并成一张卡');
+  assert.deepEqual(hits.map((h) => h.author).sort(), ['乙', '甲']);
+  assert.deepEqual(hits.map((h) => h.sources.length).sort((a, b) => b - a), [2, 1]);
+});
+
+test('#618 分档：完全同名 > 标签命中 > 包含关键词 > 其余（相关性优先于来源数）', () => {
+  // 「擦边」条目被 3 个源收录，完全同名的只有 1 个源 —— 上游仍让完全同名排第一
+  const hits = aggregatePerSrc({
+    'src-a': { pages: [[item({ title: '诡秘之主' })]] },
+    'src-b': { pages: [[item({ title: '某书', tags: ['诡秘之主同人'] })]] },
+    'src-c': { pages: [[item({ title: '关于诡秘之主的评论' })]] },
+    'src-d': { pages: [[item({ title: '无关书' })]] },
+    'src-e': { pages: [[item({ title: '无关书' })]] },
+    'src-f': { pages: [[item({ title: '无关书' })]] },
+  }, 200, { keyword: '诡秘之主' });
+  assert.deepEqual(hits.map((h) => h.title), ['诡秘之主', '某书', '关于诡秘之主的评论', '无关书']);
+  // 档内仍按来源数降序
+  assert.equal(hits[3].sources.length, 3);
+});
+
+test('#618 作者命中关键词也算「完全命中」档（上游 author == key）', () => {
+  const hits = aggregatePerSrc({
+    'src-a': { pages: [[item({ title: '随便什么书名', payload: { author: '辰东' } })]] },
+    'src-b': { pages: [[item({ title: '辰东新书速递' })]] },
+  }, 200, { keyword: '辰东' });
+  assert.equal(hits[0].title, '随便什么书名', '作者全等属第 0 档，应压过书名包含');
+});
+
+test('#618 precision（上游「精确搜索」偏好）：丢掉完全不沾关键词的档', () => {
+  const perSrc = {
+    'src-a': { pages: [[item({ title: '诡秘之主' }), item({ title: '完全无关' })]] },
+  };
+  assert.equal(aggregatePerSrc(perSrc, 200, { keyword: '诡秘之主' }).length, 2, '默认保留其它档');
+  const strict = aggregatePerSrc(perSrc, 200, { keyword: '诡秘之主', precision: true });
+  assert.equal(strict.length, 1);
+  assert.equal(strict[0].title, '诡秘之主');
+});
+
+test('#618 searchTier：四档编号与边界（空关键词一律 0 档）', () => {
+  assert.equal(searchTier('诡秘之主', '', [], '诡秘之主'), 0);
+  assert.equal(searchTier('别的书名', '诡秘之主', [], '诡秘之主'), 0);
+  assert.equal(searchTier('别的书名', '', ['诡秘之主同人'], '诡秘之主'), 1);
+  assert.equal(searchTier('关于诡秘之主', '', [], '诡秘之主'), 2);
+  assert.equal(searchTier('无关', '', [], '诡秘之主'), 3);
+  assert.equal(searchTier('无关', '', [], ''), 0, '空关键词不分档（退化成来源数优先）');
 });

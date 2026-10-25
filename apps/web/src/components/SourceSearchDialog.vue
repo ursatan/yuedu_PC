@@ -57,7 +57,8 @@ const searchedKw = ref('');
 
 const ids = computed(() => props.scopeIds.slice(0, MAX_SRCS));
 
-const hits = computed<MergedHit[]>(() => aggregatePerSrc(bySrc.value));
+// `#618` 聚合去重键恒含作者（对齐上游 `SearchModel.mergeItems` 的 `name + author` 判据）
+const hits = computed<MergedHit[]>(() => aggregatePerSrc(bySrc.value, 200, { authorAware: true }));
 
 /* ---------------- `#288` 搜索历史（localStorage；平铺 chips + 单删 + 清空，参考上游 legado） ---------------- */
 const HISTORY_KEY = 'yuedu.srcSearchHistory';

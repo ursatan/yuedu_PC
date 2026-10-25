@@ -120,3 +120,83 @@ worker 侧：新增 9 个 rpc 方法搬运到宿主（判据全在宿主）；`g
   ② 跨上下文 `instanceof` 失效 ⇒ 错误链路改鸭子取值（`__yueduErrMsg`），数组判据本来就用 `Array.isArray`。
 - 真源码验收：32 源里 23 个真跑 vm 且安全三元组成立；7 个被路由守卫留 L1（既有设计，已实证）。
 - 回退开关 `YUEDU_JS_VM=0`（与 `YUEDU_JS_CHAINSCOPE` 双独立开关 ⇒ 四种组合可二分归因）。
+
+## 4 · `#617` 精确搜索 / 详情页直出（引擎）+ `#618` 聚合去重分级（web）
+
+### 4.1 `#617`：上游两条语义，都按原样移植
+
+上游 `model/webBook/BookList.kt` 里 `bookUrlPattern` 出现在两个**互补**分支：
+
+```kotlin
+if (isSearch) bookSource.bookUrlPattern?.let {                    // :62-78
+    if (baseUrl.matches(it.toRegex())) { getInfoItem(...); return bookList }
+}
+...
+if (collections.isEmpty() && bookSource.bookUrlPattern.isNullOrEmpty()) {  // :100-110
+    getInfoItem(...)                                               // 列表空 ⇒ 当详情页试
+}
+```
+
+落点 `packages/engine-legado/src/engine.ts`：
+
+- 新增 `parseDetailPageAsItem()`（= 上游 `getInfoItem`）：**复用已抓到的 body**
+  走 `ruleBookInfo`（`init` 先行、String 包装对象取字符串、name/author 不隔离、
+  其余字段各自 try/catch + `warnOnce` 留痕；`wordCount` 只为副作用求值）。
+  ⚠️ **不能转调 `detail()`**：搜索 URL 大量是 POST（`/search.html,{"method":"POST","body":…}`），
+  GET 重抓拿不到同一份内容，还白多一次请求。
+- `runList` 搜索分支：命中 ⇒ 单本直出（1 条）；命中但解不出书名 ⇒ **空列表 + hint**
+  （**不**回落列表规则，否则把详情页当列表页解出垃圾条目）。
+- 列表求值后：`items0` 为空 **且** 源没配 pattern ⇒ 走同一条详情页解析（上游 :100）。
+- `matchBookUrlPattern()`：**Kotlin `String.matches` = 整串匹配** ⇒ JS 侧必须 `^(?:…)$`，
+  否则 `…/book/\d+` 会把 `…/book/123/extra` 也判命中（上游不会）。正则写坏 ⇒ `invalid`
+  （上游会让 `PatternSyntaxException` 冒泡打挂搜索；我们退化成普通搜索 + 留痕）。
+- 模型层 `BookSource.bookUrlPattern` 显式声明（原先只靠索引签名，旧键 `ruleBookUrlPattern` 由 legacy 迁移）。
+- `makeListItem()` 抽出来给两条路径共用 ⇒ `payload.name` 等语义不再两处漂移（`#588` 的教训）。
+- 排障开关 `YUEDU_DEBUG_BOOKURLPATTERN=1` 打 `[bup] <源> <判定> pattern=… resp=<实际响应 URL>`
+  ——「配了 pattern 却没走精确搜索」只看源文件**判断不了**（判据是响应 URL，跳转后与源里的搜索 URL 不同）。
+
+### 4.2 真源对照数据（`tmp/probe-617-hitrate.mts`，真网络）
+
+语料 `data/sources/book-482`：**106/485 源带 `bookUrlPattern`**（文本 91 / 图片 15）。
+逐个真跑一次关键词搜索（`checkKeyWord`），判定口径与引擎同一份：
+
+| 指标 | 数 |
+|---|---|
+| 带 pattern 的源 | 106 |
+| 可编译且带 `searchUrl` | 106 |
+| 真跑未抛错 | 91 |
+| **响应 URL 命中 pattern** | **0** |
+| 未命中但原列表规则有结果 | 26 |
+| pattern 非法 | 0 |
+
+**结论（重要）**：**关键词搜索的响应 URL 从不等于详情页 URL**（0/106）⇒
+`BookList.kt:62` 这条分支在实际语料里是**安全网**，不是主路径。`bookUrlPattern` 的真实价值在
+上游另一处用法 —— **粘贴 URL 时反查书源**（`BookshelfViewModel.kt:70-98` /
+`AddToBookshelfDialog.kt:134`：遍历启用源做整串匹配）。本仓缺这条能力，已登记 **`#625`**。
+
+⚠️ 度量口径的坑（第一版探针踩过）：**不能用「首个请求的响应 URL」代替搜索响应 URL** ——
+源脚本常先取登录页/首页（实测 `⚡📂清风小说网` 首个请求是 `/login.html`），会让命中率系统性偏低；
+必须用引擎内部留痕。
+
+### 4.3 `#618`：`aggregatePerSrc` 去重键 + 四档分级
+
+上游 `SearchModel.mergeItems`（:127-224）三件事，逐条对齐 `apps/web/src/utils/search-merge.ts`：
+
+1. **去重键 = `name + author`**（不是标题相似度）⇒ 聚合视图与源内搜索对话框都传
+   `authorAware: true`。此前只有换源对话框开，聚合视图把「同名不同作者」并成一张卡。
+2. **四档分级**：`name==key || author==key` → `kind.contains(key)` → `name/author.contains(key)`
+   → 其余。排序改 **档位优先** → 档内 `#511` relevance ↓ → 来源数 ↓ → 更新时间 ↓。
+   上游「档位先于来源数」与 `#511`（最佳匹配置顶）同向，两者只是粒度不同，不冲突。
+3. **`precision`**（上游「精确搜索」偏好）⇒ 丢末档（完全不沾关键词的条目）。
+   ⚠️ 开关值本身未接 UI（上游是 `PreferKey.precisionSearch`）；纯函数已就位、有测试。
+
+`#619` 经核查 **已由 `#146` 实现**（store `runBookSearch` + `utils/book-search.ts` + 阅读器「搜索」tab，
+含正则与跳章），本轮只更新文档状态，未改代码。
+
+### 4.4 验收
+
+- engine-legado **256/256**（新增 `search-bookurlpattern-617.test.ts` 10 条：①命中直出且只发 1 次请求 /
+  ②未命中走列表 / ③整串匹配 / ④非法正则退化+留痕 / ⑤命中无书名 ⇒ 空列表+hint / ⑥只搜索生效 /
+  ⑦NONE 视为未配置 / ①b 三条）
+- web **550/550**（`search-merge.test.ts` 16 条，新增 6 条含「同名不同作者不合并」）
+- 5 包 `tsc --noEmit` + `vue-tsc --noEmit` 全干净

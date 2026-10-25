@@ -1449,6 +1449,73 @@ function splitTags(s: string): string[] {  // 净化：源里 kind 规则可能�
     .slice(0, 8);
 }
 
+/**
+ * 组装一条列表卡片（`SearchBook` → `UnifiedItem`）。
+ *
+ * 为什么抽出来：`#617` 让「详情页直出」与普通列表**共用同一套字段语义** —— 尤其是
+ * `payload.name`。`#588` 的教训是 payload 少一个 `name` 就会让详情页把 bookUrl 当书名显示
+ * （详情阶段 `ruleBookInfo.name` 为空时**不覆盖**已有书名，见 `BookInfo.kt:68-73`），
+ * 两处各写一份必然漂移。
+ */
+function makeListItem(o: {
+  id: string;
+  bookSourceType: unknown;
+  title: string;
+  cover?: string;
+  author?: string;
+  lastChapter?: string;
+  /** 已归一化（`formatIntro` / `normalizeIntro`）的简介 */
+  intro?: string;
+  /** 原始 kind 串（`splitTags` 前） */
+  kindStr?: string;
+  bookUrl: string;
+  raw: unknown;
+}): UnifiedItem {
+  return {
+    id: o.id,
+    kind: mapKind(o.bookSourceType as number | undefined),
+    title: o.title,
+    cover: validCover(o.cover),
+    // 契约：`subtitle` = 「作者 / 备注 / 更新至」⇒ 没作者时回落「更新至」
+    subtitle: o.author || o.lastChapter || undefined,
+    summary: o.intro || undefined,
+    tags: o.kindStr ? splitTags(o.kindStr) : undefined,
+    layout: 'grid-card',
+    payload: {
+      bookUrl: o.bookUrl,
+      name: o.title,
+      ...(o.author ? { author: o.author } : {}),
+      ...(o.lastChapter ? { lastChapter: o.lastChapter } : {}),
+    },
+    raw: o.raw,
+  };
+}
+
+/**
+ * `#617` **`bookUrlPattern` 命中判定** —— 对齐上游 `BookList.kt:63`
+ * `if (baseUrl.matches(it.toRegex()))`。
+ *
+ * ⚠️ **Kotlin 的 `String.matches` 是「整串匹配」**，不是「包含」⇒ JS 侧必须用
+ * `^(?:…)$` 包一层。不包的话 `https://xx.com/book/\d+` 会把
+ * `https://xx.com/book/123/extra` 也判命中（上游不会）。
+ *
+ * 返回值区分四种状态，是为了「兜底必须留痕」（铁律 4）：正则写坏在语料里确实存在
+ * （`📚书山聚合` / `💸📚光遇聚合` 这类聚合源的 pattern 含未转义的 `\d`/分组），
+ * 上游会让 `PatternSyntaxException` 冒泡把整条搜索打挂；我们**不**跟着崩 —— 退化成普通
+ * 搜索并在调用点 `warnOnce` 留痕（行为更保守，且不影响其它源）。
+ */
+function matchBookUrlPattern(pattern: unknown, url: string): 'hit' | 'miss' | 'invalid' | 'none' {
+  if (typeof pattern !== 'string') return 'none';
+  const p = pattern.trim();
+  if (!p || p === 'NONE' || p === 'null') return 'none';
+  if (!url) return 'miss';
+  try {
+    return new RegExp('^(?:' + p + ')$').test(url) ? 'hit' : 'miss';
+  } catch {
+    return 'invalid';
+  }
+}
+
 function readPayload(id: unknown): Record<string, string> {
   if (id == null) return {};
   if (typeof id === 'string') {
@@ -2133,6 +2200,80 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       ctx.variables.set('baseUrl', scriptUrl ?? resp.url);
       env.baseUrl = scriptUrl ?? resp.url;
 
+      /**
+       * ## `#617` **精确搜索 / 详情页直出**（对齐 Legado `BookList.kt:62-78`）
+       *
+       * 上游语义（搜索分支，`isSearch == true`）：
+       * ```kotlin
+       * if (isSearch) bookSource.bookUrlPattern?.let {
+       *     if (baseUrl.matches(it.toRegex())) {          // baseUrl = res.url（实际响应 URL）
+       *         getInfoItem(...)                          // 复用**已抓到的 body** 走 ruleBookInfo
+       *         return bookList
+       *     }
+       * }
+       * ```
+       * 也就是说：`bookUrlPattern` 命中时，这次「搜索」拿回来的**本身就是详情页** ⇒
+       * 不走 `ruleSearch.bookList` 列表规则，直接用 `ruleBookInfo` 解出**单本**。
+       *
+       * 语料覆盖（`data/sources/book-482`，2026-10-25 统计）：**106/485** 源带该字段
+       * （文本 91 / 图片 15）。典型形态：
+       *  · 搜索接口直接回一本书的详情 JSON —— 🏷晋江 `app-cdn.jjwxc.net/androidapi/novelbasicinfo`、
+       *    📂小米阅读 `reader.browser.miui.com/api/v2/book/\d+`、🔊听友M `tingyou.fm/albums/\d+`；
+       *  · 搜索 URL 就是书页（重定向后落在书页）—— 🏷飞卢 `b.faloo.com/f/\d+.html`、
+       *    📂露露书屋 `m.lulushuwu.com/\d+_\d+/`、⚡📂笔趣阁 `m.biquge365.net/shu/\d+/`。
+       * 这些源过去一律被当列表页解析 ⇒ `getElements(bookList)` 拿不到条目 ⇒ **0 条**。
+       *
+       * ⚠️ **必须复用已抓到的 `content`**，不能转调 `this.detail()` 重抓：搜索 URL 常是
+       * POST（`/search.html,{"method":"POST","body":...}`），用 GET 重抓拿不到同一份内容，
+       * 而且白多一次请求。上游 `getInfoItem(..., body, baseUrl, ...)` 正是把 body 传进去的。
+       *
+       * ⚠️ `bookUrl` 取 **`resp.url`（实际响应 URL）**：上游在「跟随过跳转」时用 `res.url`，
+       * 未跳转时用构造串 `analyzeUrl.url`；两者在 GET 搜索页场景通常相同，而 `resp.url`
+       * 保证后续 `detail()` 能以 GET 重抓到同一个页面。
+       */
+      if (mode === 'search') {
+        const patState = matchBookUrlPattern(rule.bookUrlPattern, resp.url);
+        /**
+         * 排障开关（`YUEDU_DEBUG_BOOKURLPATTERN=1`）—— 与其它 `YUEDU_DEBUG_*` 同风格。
+         *
+         * 「我的源配了 `bookUrlPattern` 却没走精确搜索」是**只看源文件无法判断**的问题：
+         * 判据是「搜索响应 URL」是否整串匹配，而用户看不到响应 URL（源码只写搜索 URL），
+         * 且跳转后两者不同。这一行把三者并排打出来（pattern / 实际响应 URL / 判定）。
+         */
+        if (process.env['YUEDU_DEBUG_BOOKURLPATTERN'] === '1') {
+          console.log(`[bup] ${ctx.sourceId} ${patState} pattern=${String(rule.bookUrlPattern).slice(0, 90)} resp=${resp.url.slice(0, 130)}`);
+        }
+        if (patState === 'invalid') {
+          warnOnce(
+            'bookurlpattern',
+            ctx.sourceId,
+            `bookUrlPattern 不是合法正则，已退化为普通列表搜索：${String(rule.bookUrlPattern).slice(0, 80)}`,
+          );
+        }
+        if (patState === 'hit') {
+          const single = await this.parseDetailPageAsItem(ctx, env, rule, content, scriptUrl ?? resp.url, resp.url);
+          if (single) {
+            const hitResult: UnifiedListResult = {
+              items: [single],
+              page: { page, pageCount: 1, total: 1, hasMore: false },
+            };
+            await persistSourceState(ctx);
+            timer.end(hitResult);
+            return hitResult;
+          }
+          // 书名没取到 ⇒ 与上游一致：返回**空列表**（不落到列表规则 —— 那会把详情页
+          // 当列表页再解析一遍，产出垃圾条目）。
+          const empty: UnifiedListResult = {
+            items: [],
+            page: { page, pageCount: 0, total: 0, hasMore: false },
+            hint: 'bookUrlPattern 命中详情页但未解析出书名（检查 ruleBookInfo.name）',
+          };
+          await persistSourceState(ctx);
+          timer.end(empty);
+          return empty;
+        }
+      }
+
       // 对齐 Legado BookList.kt:84-88：搜索 → ruleSearch；发现 → ruleExplore.bookList
       // 为空（或整个 ruleExplore 缺失）时**整体回落 ruleSearch**（含 name/bookUrl/coverUrl
       // 等字段级规则）。此前只回落 bookList、info 仍取半空 ruleExplore → 字段全空 → 条目全被
@@ -2156,6 +2297,36 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       // setContent 的第二参就是脚本里的 `baseUrl` 绑定（analyze.ts 的 bindings()）→ 用**未编码**的 scriptUrl
       const ar = new AnalyzeRule(env).setContent(content, scriptUrl ?? resp.url);
       const items0 = await ar.getElements(listRule ?? '');
+      /**
+       * ## `#617 ①b` **列表为空 + 源未配 `bookUrlPattern` ⇒ 按详情页解析**
+       * （对齐 Legado `BookList.kt:100-110`）
+       *
+       * ```kotlin
+       * if (collections.isEmpty() && bookSource.bookUrlPattern.isNullOrEmpty()) {
+       *     Debug.log(…, "└列表为空,按详情页解析")
+       *     getInfoItem(...)
+       * }
+       * ```
+       * 注意这是**互补条件**：配了 pattern 的源已经被上面的精确分支处理掉（未命中就认输，
+       * 见 `#617①`），没配 pattern 的源才走这条「列表空 ⇒ 当详情页试试」的兜底。
+       *
+       * 为什么值得补：语料里有一批源「搜索接口直接回一本书的详情页」却**没有**填 pattern，
+       * 过去一律按列表规则解析 ⇒ `getElements` 空 ⇒ 用户看到「搜索 0 条」，而 App 能出书。
+       * 代价可控：只在**列表为空**时多跑几段 `ruleBookInfo` 规则；解不出书名就照旧返回空
+       * （`getInfoItem` 同样 `if (book.name.isNotBlank())` 才收），不会凭空造条目。
+       */
+      if (items0.length === 0 && matchBookUrlPattern(rule.bookUrlPattern, resp.url) === 'none') {
+        const fb = await this.parseDetailPageAsItem(ctx, env, rule, content, scriptUrl ?? resp.url, resp.url);
+        if (fb) {
+          const fbResult: UnifiedListResult = {
+            items: [fb],
+            page: { page, pageCount: 1, total: 1, hasMore: false },
+          };
+          await persistSourceState(ctx);
+          timer.end(fbResult);
+          return fbResult;
+        }
+      }
       const items: UnifiedItem[] = [];
       for (const item of items0) {
         const ia = new AnalyzeRule(env).setContent(item, scriptUrl ?? resp.url);
@@ -2181,32 +2352,22 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
          */
         const lastChapter = info.lastChapter ? await ia.getString(info.lastChapter) : '';
         if (info.wordCount) await ia.getString(info.wordCount); // 只为副作用（值暂无展示位）
-        items.push({
-          id: String(items.length),
-          kind: mapKind(rule.bookSourceType),
-          title,
-          cover: validCover(await ia.getString(info.coverUrl ?? '', true)),
-          // 契约：`subtitle` = 「作者 / 备注 / 更新至」⇒ 没作者时回落「更新至」
-          subtitle: author || lastChapter || undefined,
-          // Legado `BookList.kt:260`：列表项简介**一律** formatIntro（没有 `<useweb>` 例外——
-        // 那个例外只在详情 `BookInfo.kt:125` 有）。列表卡片空间小，剥掉 HTML 才不会撑破布局。
-        summary: formatIntro(await ia.getString(info.intro ?? '')) || undefined,
-          tags: kindStr ? splitTags(kindStr) : undefined,
-          layout: 'grid-card',
-          // payload = 我们的「Book 身份」（Legado 搜索阶段的 SearchBook 对象）。
-          // ⚠️ 必须带上 name/author：Legado 的 Book 从搜索阶段就带着书名，详情阶段
-          // `ruleBookInfo.name` **为空时不覆盖**（BookInfo.kt:68-73 `book.name.isEmpty()` 才写），
-          // 所以没有 ruleBookInfo 的源（绾书/磨铁/红薯/疯读/武芊…）书名一直是搜索值。
-          // 旧实现 payload 只有 bookUrl，详情页于是把 bookUrl 当书名显示（用户实测的「书名变链接」）。
-          payload: {
+        items.push(
+          makeListItem({
+            id: String(items.length),
+            bookSourceType: rule.bookSourceType,
+            title,
+            cover: await ia.getString(info.coverUrl ?? '', true),
+            author,
+            lastChapter,
+            // Legado `BookList.kt:260`：列表项简介**一律** formatIntro（没有 `<useweb>` 例外——
+            // 那个例外只在详情 `BookInfo.kt:125` 有）。列表卡片空间小，剥掉 HTML 才不会撑破布局。
+            intro: formatIntro(await ia.getString(info.intro ?? '')),
+            kindStr,
             bookUrl,
-            name: title,
-            ...(author ? { author } : {}),
-            // 「更新至」随条目带走：详情页没配 ruleBookInfo.lastChapter 时也能显示（且便于排障）
-            ...(lastChapter ? { lastChapter } : {}),
-          },
-          raw: item,
-        });
+            raw: item,
+          }),
+        );
       }
 
       const result: UnifiedListResult = {
@@ -2254,6 +2415,82 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         retryable: false,
       });
     }
+  }
+
+  /**
+   * `#617` **把「已经抓到的这一页」当详情页解出一本**（上游 `BookList.getInfoItem`）。
+   *
+   * 两条调用路径共用：
+   *  ① `bookUrlPattern` 命中搜索响应 URL（`BookList.kt:62-78`）；
+   *  ② 列表为空且源未配 pattern（`BookList.kt:100-110`）。
+   *
+   * 三处刻意对齐上游的细节：
+   *  · **复用传入的 `content`/`baseUrl`**，不自己发请求（搜索 URL 常是 POST，GET 重抓会拿错）；
+   *  · `init` 先行替换求值内容（`BookInfo.kt:58`），String 包装对象要取字符串；
+   *  · **字段隔离边界**：只隔离 kind/lastChapter/intro/coverUrl/wordCount，
+   *    `name`/`author` 不隔离（源规则写错就该显式失败，别掩盖成「字段为空」）。
+   *
+   * @returns 书名非空才返回条目；否则 undefined（上游 `book.name.isNotBlank()` 才收）
+   */
+  private async parseDetailPageAsItem(
+    ctx: EngineContext,
+    env: AnalyzeEnv,
+    rule: CompiledBookSource,
+    content: unknown,
+    baseUrl: string,
+    bookUrl: string,
+  ): Promise<UnifiedItem | undefined> {
+    const infoRules: RuleBookInfo = rule.ruleBookInfo || {};
+    env.bookData = { bookUrl, type: bookTypeOf(rule) };
+    const br = new AnalyzeRule(env).setContent(content, baseUrl);
+
+    const initRule = typeof infoRules.init === 'string' ? infoRules.init.trim() : '';
+    if (initRule) {
+      try {
+        const iv0 = await br.getElement(initRule);
+        const iv: unknown =
+          iv0 == null ? '' : typeof iv0 === 'string' || iv0 instanceof String ? String(iv0) : iv0;
+        if (iv !== '' && iv != null) br.setContent(iv, baseUrl);
+      } catch {
+        /* init 失败沿用原内容（同 detail：只记日志不阻断） */
+      }
+    }
+
+    const field = async (label: string, r: string, isUrl = false): Promise<string> => {
+      const rs = (r ?? '').trim();
+      if (!rs) return '';
+      try {
+        return await br.getString(r, isUrl);
+      } catch (e) {
+        warnOnce(
+          `bookurlpattern:${label}`,
+          ctx.sourceId,
+          `详情页直出字段「${label}」求值失败，已留空（不影响其它字段）：${errText(e)}`,
+        );
+        return '';
+      }
+    };
+
+    const title = await br.getString(infoRules.name ?? '');
+    if (!title) return undefined;
+    const author = await br.getString(infoRules.author ?? '');
+    // wordCount 暂无展示位，但**必须求值**：源常把「传数据」塞进字段的 JS 里
+    // （`#` 列表阶段同款处理，实测 🔊潇社音乐 靠 `lastChapter` 的 java.put 传目录数据）。
+    await field('wordCount', infoRules.wordCount ?? '');
+    return makeListItem({
+      id: '0',
+      bookSourceType: rule.bookSourceType,
+      title,
+      cover: await field('coverUrl', infoRules.coverUrl ?? '', true),
+      author: author || undefined,
+      lastChapter: await field('lastChapter', infoRules.lastChapter ?? ''),
+      // 详情页直出时简介用 `normalizeIntro`（`<usehtml>` / `<useweb>` 原样保留，
+      // 对齐 `BookInfo.kt:123-133`）；列表口径才是无条件 `formatIntro`。
+      intro: normalizeIntro(await field('intro', infoRules.intro ?? '')),
+      kindStr: await field('kind', infoRules.kind ?? ''),
+      bookUrl,
+      raw: content,
+    });
   }
 
   // ---- 详情 + 目录 ----

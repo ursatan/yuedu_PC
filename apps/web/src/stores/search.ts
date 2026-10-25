@@ -102,8 +102,10 @@ export const useSearchStore = defineStore('search', () => {
   // —— getters ——
   /** 聚合视图 hits：各源各页 flat → dedupId 合并 → 排序 → 截断（`utils/search-merge.ts`） */
   const mergedHits = computed<MergedHit[]>(() =>
-    // `#511` 传「已落地的搜索词」（不是正在输入的 keyword）做匹配度评分
-    aggregatePerSrc(perSrc.value, 200, { keyword: searchedKeyword.value }),
+    // `#511` 传「已落地的搜索词」（不是正在输入的 keyword）做匹配度评分；
+    // `#618` 去重键恒含作者（对齐上游 `SearchModel.mergeItems` 的 name+author 判据）——
+    // 否则「同名不同作者」被并成一张卡，点进去只有其中一家的书。
+    aggregatePerSrc(perSrc.value, 200, { keyword: searchedKeyword.value, authorAware: true }),
   );
 
   /**

@@ -143,16 +143,47 @@ export function rawCountByKind(
 }
 
 /**
+ * `#618` **搜索分档**（对齐 Legado `SearchModel.kt:139-171` 的 `mergeItems` 四档）：
+ * ```
+ * equalData    name == key || author == key      ← 完全命中
+ * tagsData     kind?.contains(key)              ← 标签/分类命中
+ * containsData name.contains(key) || author.contains(key)
+ * otherData    其余（**只在非精确搜索时保留**；`precision=true` 丢档）
+ * ```
+ * 上游是「先分四档，档内按 `origins.size` 降序，再按档拼接」——
+ * 也就是说**相关性优先于来源数**。这与 `#511` 的诉求（最佳匹配要置顶）同向，
+ * 所以这里把它做成**主排序键**，`#511` 的 relevance 评分退为档内次级。
+ *
+ * `keyword` 为空（如打开对话框时的「全部」）⇒ 一律 0 档，退化成「来源数优先」的旧口径。
+ */
+export function searchTier(title: string, author: string, tags: string[], keyword: string): number {
+  const k = strim(keyword);
+  if (!k) return 0;
+  const t = strim(title);
+  const a = strim(author);
+  if (t === k || a === k) return 0;
+  if (tags.some((tag) => tag.includes(k))) return 1;
+  if (t.includes(k) || a.includes(k)) return 2;
+  return 3;
+}
+
+/**
  * 聚合视图：per-src 各页 flat → dedupId 合并 → 排序（sources 数 ↓，updatedAt ↓）→ 截断。
  * 入参兼容两种 scope 形状：`{ pages: RawItem[][] }`（搜索 store）或裸 `RawItem[]`（换源对话框单页）。
  *
  * `#286` `opts.authorAware`：dedup key 追加作者段 —— 「同名书但作者不是一个人」不再被并进
  * 同一张卡（换源场景的关键判据）。作者取 `payload.author`；缺作者的条目各自成卡（不与有作者的合并）。
+ *
+ * `#618` 两处对齐上游 `SearchModel.mergeItems`：
+ *  · **聚合搜索视图默认开 `authorAware`**（上游去重键恒为 `name + author`，不分场景）——
+ *    此前只有换源对话框开，聚合视图会把「同名不同作者」并成一张卡；
+ *  · 排序改为 **档位优先**（{@link searchTier}）→ 档内来源数 ↓ → relevance ↓ → updatedAt ↓；
+ *    `opts.precision` 对应上游「精确搜索」偏好：丢掉第 3 档（完全不沾关键词的条目）。
  */
 export function aggregatePerSrc(
   perSrc: Record<string, { pages?: RawSearchItem[][] } | RawSearchItem[]>,
   maxHits = 200,
-  opts: { authorAware?: boolean; keyword?: string } = {},
+  opts: { authorAware?: boolean; keyword?: string; precision?: boolean } = {},
 ): MergedHit[] {
   const merges = new Map<string, MergedHit>();
   for (const [sourceId, scope] of Object.entries(perSrc)) {
@@ -162,7 +193,9 @@ export function aggregatePerSrc(
         const title = strim(it['title']);
         if (!title) continue;
         const kind = strim(it['kind']) || 'book';
-        const authorSeg = opts.authorAware ? `\u0002${itemAuthorKey(it).toLowerCase()}` : '';
+        const author = itemAuthorKey(it);
+        if (opts.precision && searchTier(title, author, tagsOf(it), opts.keyword ?? '') === 3) continue;
+        const authorSeg = opts.authorAware ? `\u0002${author.toLowerCase()}` : '';
         const id = dedupIdOf(kind, title) + authorSeg;
         const ref = refOf(sourceId, it);
         const hit = merges.get(id);
@@ -171,10 +204,10 @@ export function aggregatePerSrc(
             dedupId: id,
             title,
             kind,
-            author: itemAuthorKey(it) || undefined,
+            author: author || undefined,
             cover: ref.cover,
             summary: it['summary'] ? String(it['summary']) : undefined,
-            tags: Array.isArray(it['tags']) ? [...new Set((it['tags'] as unknown[]).map((t) => String(t)))] : [],
+            tags: tagsOf(it),
             sources: [ref],
             updatedAt: Date.now(),
           });
@@ -189,18 +222,28 @@ export function aggregatePerSrc(
     }
   }
   /**
-   * `#511` 排序键：**匹配度优先** → 来源数 → 更新时间。
+   * 排序键（`#511` + `#618` 合成）：**档位** → 匹配度 → 来源数 → 更新时间。
    *
-   * 为什么匹配度必须首位：用户搜「夜无疆」时，只有 1 个源有这本书（最佳匹配），
+   * `#511`（匹配度必须靠前）：用户搜「夜无疆」时，只有 1 个源有这本书（最佳匹配），
    * 但「来源数优先」会让 3 个源都擦边命中的无关条目压到它上面 —— 那正是用户报的
-   * 「最佳匹配应排首位」。来源数仍然是「同分时的可信度信号」，所以留作次级。
+   * 「最佳匹配应排首位」。
+   * `#618`：上游 `mergeItems` 的四档是更粗的相关性分级，档位必须排在来源数之前
+   * （否则「3 个源擦边」仍会压过「1 个源完全同名」）。档内再按 `#511` 的细分评分，
+   * 以及结果顺序 → 上游按 `origins.size` 降序 —— 三者不冲突，只是粒度从粗到细。
    */
   const kw = opts.keyword ?? '';
+  const tierOf = (h: MergedHit): number => searchTier(h.title, h.author ?? '', h.tags, kw);
   const hits = [...merges.values()].sort(
     (a, b) =>
+      tierOf(a) - tierOf(b) ||
       (kw ? searchRelevance(b.title, b.author ?? '', kw) - searchRelevance(a.title, a.author ?? '', kw) : 0) ||
       b.sources.length - a.sources.length ||
       b.updatedAt - a.updatedAt,
   );
   return hits.length > maxHits ? hits.slice(0, maxHits) : hits;
+}
+
+/** 条目的 tags（去重保序）：聚合卡的 tags 是各源并集，分档判定用得到 */
+function tagsOf(it: RawSearchItem): string[] {
+  return Array.isArray(it['tags']) ? [...new Set((it['tags'] as unknown[]).map((t) => String(t)))] : [];
 }
