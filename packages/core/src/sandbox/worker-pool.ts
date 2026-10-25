@@ -1865,6 +1865,37 @@ function __yueduBuildNatives(names, target) {
   }
   return o;
 }
+/**
+ * #629 **natives 快照按 realm 缓存**（worker 内分段计时实测 natives=0.35ms/次，
+ * 占单次求值 ~12%）。
+ *
+ * 贵的不是那 65 次循环，而是**每次 g[n] 都要跨 vm context 边界**取值。
+ * 宿主下发的名单（BUILTIN_GLOBAL_NAMES）在同一源里恒定 ⇒ 同一 realm 内可安全复用。
+ *
+ * 命中判据：realm 相同 + 名单**逐项同序相等**（数组每次 postMessage 都是新对象，
+ * 不能用引用比较；逐项字符串比较远便宜于跨 context 取值）。
+ */
+var __yueduNativesCache = { realm: null, keys: null, value: null };
+function __yueduNatives(names, target) {
+  var g = target || globalThis;
+  var cachedValue = __yueduNativesCache.value;
+  if (cachedValue && __yueduNativesCache.realm === g && names && __yueduNativesCache.keys) {
+    var ck = __yueduNativesCache.keys;
+    if (ck.length === names.length) {
+      var same = true;
+      for (var i = 0; i < ck.length; i++) {
+        if (ck[i] !== names[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return cachedValue;
+    }
+  }
+  var v = __yueduBuildNatives(names, g);
+  __yueduNativesCache = { realm: g, keys: names ? Array.prototype.slice.call(names) : null, value: v };
+  return v;
+}
 
 /**
  * #624 **真隔离求值 realm**（node:vm）。
@@ -1912,12 +1943,37 @@ function __yueduVmRealm() {
       'for(var j=0;j<keep.length;j++){if(globalThis[keep[j]]!==vals[j]){try{globalThis[keep[j]]=vals[j];}catch(e2){}}}})',
       ctx,
     );
+    /**
+     * #628 **接纳当前 realm 全局里「新增」的键**（把它们并入复位快照，之后不再删）。
+     *
+     * 为什么需要：lib 侧若有无 var 的隐式全局赋值（HJ_BASE = 'https://…'），它们落到
+     * realm 全局上；而 lib 作用域现在要**跨求值长期复用**（对齐上游 SharedJsScope 的
+     * preventExtensions + 从不 reset）⇒ lib 不再重跑，那些隐式全局就再也不会产生，
+     * 却被 reset() 每次删掉 ⇒ 复用的 libScope 里闭包引用它们 ⇒ ReferenceError。
+     *
+     * 这正是本仓上一轮「共享 libScope ⇒ 目录 0 章」的**真正机制**（不是 this.xxx 那条路，
+     * this 指向 scope 只解决了一半）。上游没有这笔问题，因为它的 scope 从不 reset。
+     *
+     * ⚠️ 只在 **lib 首次求值之后调用一次**：脚本（code）求值产生的隐式全局**必须**仍被
+     * reset 删除（那是 #624 隔离语义的核心，防跨求值串味 —— 实测 var Proxy='1,2,3'
+     * 会污染到下次求值的 java 桩）。
+     */
+    var adopt = function () {
+      var ks = Object.getOwnPropertyNames(inner);
+      for (var i = 0; i < ks.length; i++) {
+        if (keep.indexOf(ks[i]) < 0) {
+          keep.push(ks[i]);
+          vals.push(inner[ks[i]]);
+        }
+      }
+    };
     state = {
       ok: true,
       ctx: ctx,
       global: inner,
       reset: function () { resetFn(keep, vals); },
       compile: function (src) { return vmmod.runInContext(src, ctx); },
+      adopt: adopt,
     };
   } catch (e) {
     state = { ok: false };
@@ -1971,6 +2027,18 @@ function __yueduWebGlobals() {
  *  · 非函数收值。
  * lib 每 worker 只编译一次（Map 缓存；V8 对 vm.runInContext 无编译缓存，
  * 而 lib 是 55KB 级文本 —— 不缓存就等于每次求值重编译，那正是 #509 在 L1 修掉的坑）。
+ *
+ * ★ #628 **作用域对象由调用方传入（作为参数 + this）**，不再在函数体里新建。
+ *
+ * 上游依据（app/src/main/java/io/legado/app/model/SharedJsScope.kt:103-124）：
+ * jsLib 是 RhinoScriptEngine.eval(jsLib, scope) —— **lib 就在那个 scope 里求值**，
+ * 于是 lib 顶层的 this.xxx = … 落进 scope 自己；scope 按 md5(jsLib) 进 LruCache(16)
+ * 长期复用，preventExtensions 冻结，**从不 reset**。
+ *
+ * 我们此前的写法是 libFactory.call(realmGlobal)（this = realm 全局）⇒ lib 的
+ * this.xxx 落到 realm 全局上，而 #624 每次求值后 realm.reset() 会把它们抹掉
+ * ⇒ 复用的 scope 里闭包引用的全局消失 ⇒ 只能每次重建（实测「复用 ⇒ 目录 0 章」）。
+ * 把 this 指向 scope 本身后，字节与上游一致：lib 的写入只落 scope，reset 不再影响它。
  */
 var __yueduLibFactories = new Map();
 function __yueduLibFactorySrc(libText, libFns, natives) {
@@ -1997,7 +2065,12 @@ function __yueduLibFactorySrc(libText, libFns, natives) {
     collect += 'try{ if (typeof ' + n + ' !== "undefined") __yueduLibScope[' + key + '] =' +
       ' typeof ' + n + ' === "function" ? ' + pick + ' : ' + n + '; }catch(e){}';
   }
-  return 'var __yueduLibScope = {};Object.setPrototypeOf(__yueduLibScope, globalThis);\n' +
+  /**
+   * ★ #628 作用域对象由**调用方传入**（this 与形参都指向它）：lib 顶层 this.xxx
+   * 因此只落该 scope，不落 realm 全局 —— 复用的 scope 才不会被 realm.reset() 打断。
+   * 见本函数头注的上游依据。
+   */
+  return 'Object.setPrototypeOf(__yueduLibScope, globalThis);\n' +
     libText + '\n' + hoist + '\n' + collect + '\nreturn __yueduLibScope;';
 }
 function __yueduLibFactory(libText, libFns, natives, realm) {
@@ -2010,8 +2083,11 @@ function __yueduLibFactory(libText, libFns, natives, realm) {
      * ⚠️ vm 模式必须包一层函数表达式：工厂体末尾有 return __yueduLibScope，
      * 而 vm.runInContext 是 **Script 上下文**，顶层 return 直接 SyntaxError
      * （与 #598 同一条判据）。new Function 是函数体上下文，无需包裹。
+     * #628：形参 __yueduLibScope 由调用方传入（见 __yueduLibFactorySrc 头注）。
      */
-    factory = realm ? realm.compile('(function(){' + body + '})') : new Function(body);
+    factory = realm
+      ? realm.compile('(function(__yueduLibScope){' + body + '})')
+      : new Function('__yueduLibScope', body);
   } catch (e) {
     // 源本身语法错：返回一个「跑起来就抛」的工厂，让错误按原样冒到脚本层（带行号）
     factory = function () { throw e; };
@@ -2019,6 +2095,158 @@ function __yueduLibFactory(libText, libFns, natives, realm) {
   if (__yueduLibFactories.size > 16) __yueduLibFactories.clear();
   __yueduLibFactories.set(libText, factory);
   return factory;
+}
+
+/**
+ * #628 **worker 内 jsLib 作用域复用**（对齐上游 SharedJsScope.scopeMap）。
+ *
+ * 上游（SharedJsScope.kt:103-124）：key = md5(jsLib) 的 LruCache(16)，
+ * 命中就复用 **同一个 ScriptBindings 对象**，RhinoScriptEngine.eval(jsLib, scope)
+ * 全进程只跑一次，且 **从不 reset**。
+ *
+ * 本仓此前每次求值都要重跑 56KB lib —— 那是「手机端 2~3s vs 我们 15~20s」的主因
+ * （1612 章 × 每次 ~10ms worker CPU）。原因有两条，逐条对齐后才敢复用：
+ *   ① lib 顶层 this.xxx = … 原先落在 **realm 全局**（factory.call(realmGlobal)），
+ *      被 realm.reset() 每次抹掉 ⇒ 本函数改用 factory.call(scope, scope)；
+ *   ② lib 的**隐式全局**（无 var 赋值）也落在 realm 全局，同样被 reset 抹掉
+ *      ⇒ 首次建好后 realm.adopt() 把它们并入复位快照（见 __yueduVmRealm.adopt）。
+ *
+ * **不照抄上游的 preventExtensions**（本仓自有设计，上游无等价前提）：
+ * 上游是「scope 直接作为求值作用域」单层结构，冻结它防污染；
+ * 本仓 #611 step3 是**双层**（本次 bindings 层 scopeObj 原型指向 libScope），
+ * 求值写入默认落 scopeObj 自身属性、**进不了 libScope**，而 lib 自身的延迟赋值
+ * （this.xxx 写在某个函数里而非顶层）会被冻结打成静默失败 ⇒ 冻结风险大于收益。
+ *
+ * 失效条件（任一即重建）：
+ *  · libText 变了（换源 / 源被编辑）；
+ *  · realm 变了（worker 被回收换新，#624 的 realm 是 per-worker 的）；
+ *  · 显式要求回收（__yueduLibScopeClear()，宿主在换源/编辑源时会走新 realm）。
+ */
+var __yueduLibScopeCache = { key: '', realm: null, scope: null };
+function __yueduLibScopeClear() {
+  __yueduLibScopeCache = { key: '', realm: null, scope: null };
+}
+/**
+ * worker 侧读环境变量（worker 全局有没有 process 未经约定，故一律 try 包住、读一次缓存）。
+ * ⚠️ 本段在 WORKER_SRC 模板串内：注释不得出现反引号（已踩五次）。
+ */
+var __yueduEnvMemo = {};
+function __yueduEnvFlag(name, offValue) {
+  if (name in __yueduEnvMemo) return __yueduEnvMemo[name];
+  var v = false;
+  try {
+    v = typeof process !== 'undefined' && !!process.env && process.env[name] === offValue;
+  } catch (e) {
+    v = false;
+  }
+  __yueduEnvMemo[name] = v;
+  return v;
+}
+/**
+ * #629 **worker 侧分段计时**（默认关闭，YUEDU_DEBUG_WORKER_TIME=1 开启；关闭时零开销）。
+ *
+ * 为什么需要：wall time 在本机波动 ±25%，母发生 ±40%，已无法判别差异；而 profile 的 self time
+ * 又被长尾摊薄。这里直接把「单次 eval 在 worker 里的时间构成」累加出来（每 400 次打印一行）：
+ *   pre  = 建 natives / 预置 / 桥接前的准备
+ *   lib  = 取 jsLib 作用域（命中复用时应趋近 0）
+ *   bind = 把 lib 函数 bind 到本次求值层
+ *   run  = 真正执行脚本（含 vm context 切换）
+ *   reset= 求值后复位 realm 全局
+ * 「HOST 端看到的往返 − 上述之和」= 消息序列化 / 排队等待。
+ * ⚠️ 本段在 WORKER_SRC 模板串内：注释不得出现反引号。
+ */
+var __yueduWTN = 0;
+var __yueduWTAcc = null;
+function __yueduWTOn() {
+  return __yueduEnvFlag('YUEDU_DEBUG_WORKER_TIME', '1');
+}
+function __yueduWTMark(w, name) {
+  if (!w) return;
+  var now = performance.now();
+  w.seg[name] = (w.seg[name] ?? 0) + (now - w.last);
+  w.last = now;
+}
+function __yueduWTDone(w) {
+  if (!w) return;
+  __yueduWTMark(w, 'tail');
+  __yueduWTN += 1;
+  if (!__yueduWTAcc) __yueduWTAcc = { pre: 0, lib: 0, bind: 0, run: 0, reset: 0, tail: 0, total: 0 };
+  for (var k in w.seg) __yueduWTAcc[k] = (__yueduWTAcc[k] ?? 0) + w.seg[k];
+  __yueduWTAcc.total += performance.now() - w.t0;
+  // ⚠️ 周期必须 <= RECYCLE_AFTER_EVALS(100)：worker 到点就换新worker，计数随之清零
+  if (__yueduWTN % 50 === 0) {
+    var p = function (x) {
+      return (x / __yueduWTN).toFixed(3);
+    };
+    console.log(
+      '[wt] n=' +
+        __yueduWTN +
+        ' total=' +
+        p(__yueduWTAcc.total) +
+        'ms natives=' +
+        p(__yueduWTAcc.natives ?? 0) +
+        ' pre=' +
+        p(__yueduWTAcc.pre) +
+        ' lib=' +
+        p(__yueduWTAcc.lib) +
+        ' bind=' +
+        p(__yueduWTAcc.bind) +
+        ' run=' +
+        p(__yueduWTAcc.run) +
+        ' reset=' +
+        p(__yueduWTAcc.reset) +
+        ' tail=' +
+        p(__yueduWTAcc.tail),
+    );
+  }
+}
+/**
+ * 取一段脚本里出现过的标识符（YUEDU_JS_LIBBIND=minimal 用）。
+ * 与宿主 selector/js.ts 的 identsOf 同判据；单次 match 而非逐名字 new RegExp（#628 教训）。
+ */
+var __yueduIdentRe = /[A-Za-z_$][\w$]*/g;
+function __yueduIdentsOf(s) {
+  var out = {};
+  __yueduIdentRe.lastIndex = 0;
+  var m = __yueduIdentRe.exec(s);
+  while (m) {
+    out[m[0]] = 1;
+    m = __yueduIdentRe.exec(s);
+  }
+  return out;
+}
+function __yueduLibScopeFor(libText, libFns, natives, realm) {
+  /**
+   * **回退开关 YUEDU_JS_LIBSCOPE_CACHE=0**：关掉复用、每次求值重建 lib 作用域
+   * （#628 归因对照用；也是缓存万一出错时的兜底，语义回到 10-25 之前的行为）。
+   *
+   * **非 vm 模式本身也不缓存**（YUEDU_JS_VM=0 回退路径）：那里求值全局就是 worker 全局，
+   * 隔离靠「求值前 key 快照 + 求值后删除新增键」，而 lib 的隐式全局也走这条路 ⇒
+   * 一旦 lib 不重跑，那些键被删后再也不会回来（等价于缺一个 adopt）。
+   * 回退路径优先保语义不变（它本来就是正确性对照档），perf 收益只在 vm 默认路径要。
+   */
+  var cacheable = !!realm && !__yueduEnvFlag('YUEDU_JS_LIBSCOPE_CACHE', '0');
+  if (cacheable && __yueduLibScopeCache.key === libText && __yueduLibScopeCache.realm === realm && __yueduLibScopeCache.scope) {
+    return __yueduLibScopeCache.scope;
+  }
+  var factory = __yueduLibFactory(libText, libFns, natives, realm);
+  var scope = {};
+  /**
+   * this = scope（不是 realmGlobal）：上游 RhinoScriptEngine.eval(jsLib, scope) 同义 ——
+   * lib 顶层的 this.xxx = … 必须落在 scope 上，这样 scope 才能跨求值复用。
+   */
+  var ret = factory.call(scope, scope);
+  var out = ret && typeof ret === 'object' ? ret : scope;
+  /**
+   * lib 求值完毕后**立刻**把这个 realm 的当前全局并入「复位保留名单」：
+   * lib 产生的隐式全局从此免删（否则下一次 reset 就把它们抹了，而 lib 不再重跑）。
+   * ⚠️ 只此一次：脚本（code）的隐式全局仍必须每次被 reset 删掉（#624 隔离语义）。
+   */
+  if (realm && typeof realm.adopt === 'function') {
+    try { realm.adopt(); } catch (e) { /* 接受失败：退化成「可能丢隐式全局」的既有行为 */ }
+  }
+  __yueduLibScopeCache = { key: libText, realm: realm, scope: out };
+  return out;
 }
 
 /**
@@ -2199,6 +2427,7 @@ async function handle(msg) {
 /** 跑**一个**作业（不发包）：返回 '{ok:true,value}' | '{ok:false,error}'，供单发与批量共用 */
 async function runEval(msg, retried) {
   const { code, bindings = {}, hoistFns = [], hoistVars = [] } = msg;
+  var __wt = __yueduWTOn() ? { t0: performance.now(), last: performance.now(), seg: {} } : null;
   /**
    * #624 / #611 step3：**求值 realm 与作用域模式**（宿主按开关下发，见 JsSandboxPool.eval）。
    *  · realm：vm context（process/require/Buffer 对脚本不可见）/ worker 全局（旧行为）；
@@ -2215,7 +2444,8 @@ async function runEval(msg, retried) {
   var __ruleContentPreset = typeof bindings.__yueduRuleContent === 'string' ? bindings.__yueduRuleContent : '';
   // 内置名清单由宿主下发（与宿主 BUILTIN_GLOBAL_NAMES 单一来源，防两处漂移）；
   // 快照取自**求值 realm** 的全局（vm 模式下内置是 context 自己那份，与脚本同世界）。
-  var natives = __yueduBuildNatives(bindings.__yueduNativeNames, realmGlobal);
+  var natives = __yueduNatives(bindings.__yueduNativeNames, realmGlobal);
+  __yueduWTMark(__wt, 'natives');
   if (bindings.__yueduNativeNames !== undefined) delete bindings.__yueduNativeNames;
   if (bindings.__yueduRuleContent !== undefined) delete bindings.__yueduRuleContent;
   // 每次调用独立的变量 / cookie 内存（put 后同脚本内 get 可见）
@@ -2912,6 +3142,7 @@ async function runEval(msg, retried) {
      */
     var scopeObj = null;
     if (useChain) {
+      __yueduWTMark(__wt, 'pre');
       /**
        * ⚠️ collect 名单必须是 **libFns ∪ libVars**（与 L1 的 names 构造逐字对齐）：
        * 源库大量把基址/开关写成 var HJ_B='https://…'（黄金屋实测），只收函数声明
@@ -2919,23 +3150,48 @@ async function runEval(msg, retried) {
        */
       var libNames = (msg.libFns || []).concat(Array.isArray(msg.libVars) ? msg.libVars : []);
       /**
-       * 注意 这里**不能**缓存复用 libScope（#628 试过，已回退）：
-       * lib 顶层会 this.xxx = ... 写到 realmGlobal，而 #624 的 realm.reset() 每次求值后
-       * 把 realm 全局复位 ⇒ 复用的 libScope 里那些闭包引用的全局已消失，实测**目录直接 0 章**。
-       * 也就是说「每次重跑 56KB lib」是 #624 语义的代价，不是疏漏；要省它就得改 reset 策略，
-       * 那是另一件事。当前保留每次重建（对齐上游「每次求值独立 isolate」的最保守解释）。
+       * #628 **jsLib 作用域按 (libText, realm) 复用**（对齐上游 SharedJsScope.scopeMap）。
+       *
+       * ← 上一轮这里写的是「不能缓存复用 libScope，#628 试过已回退」，那个结论**已被推翻**：
+       *   当时的真因是 ① this 落在 realm 全局 ② lib 隐式全局也落在 realm 全局，两条都被
+       *   realm.reset() 抹掉。现在分别用 factory.call(scope, scope) 与 realm.adopt() 解决，
+       *   上游本来就是「长期复用、从不 reset」。省掉的就是「每章重跑 56KB lib」（主因）。
+       *   详见 __yueduLibScopeFor 头注（本段在 WORKER_SRC 模板串内：禁反引号）。
        */
-      var libFactory = __yueduLibFactory(msg.lib, libNames, natives, realm);
-      var libScope = libFactory.call(realmGlobal);
-      // 与 L1 同款兜底：工厂那一次若 source 缺失，用本次的（否则 with/原型链上读到 undefined 遮蔽真桩）
-      if (libScope['source'] == null) libScope['source'] = full['source'];
-      scopeObj = Object.assign(Object.create(libScope), full);
+      var libScope = __yueduLibScopeFor(msg.lib, libNames, natives, realm);
+      /**
+       * #611 step3 双层作用域：本次求值的 bindings 放**自有属性层**，libScope 作原型。
+       * lib 里的函数统一 bind 到 scopeObj —— 保证 this 落在「能看到本次绑定」的那层
+       * （否则复现 #601：lib 函数经回调/间接调用时 this 丢了 ⇒ 读不到注入的 source/java）。
+       *
+       * ⚠️ **bind 结果必须写在 scopeObj 上，不能写回 libScope**（旧实现写回 libScope）：
+       *  ① libScope 现在跨求值复用 ⇒ 写回会把**第一次求值的 scopeObj** 固化进去，
+       *     后续换书仍在用上一本书的 source/java 桩（真实串味 bug）；
+       *  ② 写回也会被上游那层 preventExtensions 语义拒绝。
+       * 顺序：先铺 bind 后的 lib 函数，再 assign full ⇒ bindings 同名时仍以 full 为准（与旧实现同优先级）。
+       */
+      scopeObj = Object.create(libScope);
+      /**
+       * YUEDU_JS_LIBBIND=minimal：**只 bind 本次 code 里出现过的 lib 函数**（#628 归因/优化开关）。
+       * 默认全 bind（203 个名字 ⇒ 每次求值几十次 Function.prototype.bind）；
+       * minimal 下先扫一遍 code 的标识符，只对交集 bind —— 规则通常只用 lib 的一两个函数。
+       * 正确性：需要 this 的只有「规则代码直接调用」的那些 lib 函数；lib 内部互调走闭包作用域，
+       * 不经过 scope 属性 ⇒ 不在交集中也不受影响。
+       */
+      var minimal = __yueduEnvFlag('YUEDU_JS_LIBBIND', 'minimal');
+      var codeIdents = minimal ? __yueduIdentsOf(String(code)) : null;
       for (var __lk of Object.keys(libScope)) {
         var __lv = libScope[__lk];
-        if (typeof __lv === 'function') {
-          try { libScope[__lk] = __lv.bind(scopeObj); } catch (e2) { /* 不可绑：保持原值 */ }
-        }
+        if (typeof __lv !== 'function') continue;
+        if (codeIdents && !codeIdents[__lk]) continue;
+        try { scopeObj[__lk] = __lv.bind(scopeObj); } catch (e2) { /* 不可绑：保持原型上的原值 */ }
       }
+      Object.assign(scopeObj, full);
+      __yueduWTMark(__wt, 'lib');
+      // 与 L1 同款兜底：工厂那一次若 source 缺失，用本次的（否则 with/原型链上读到 undefined 遮蔽真桩）
+      // ⚠️ 必须写在 scopeObj（每求值层）而不是 libScope —— libScope 是复用的，写进去就永久串味。
+      if (scopeObj['source'] == null) scopeObj['source'] = full['source'];
+      __yueduWTMark(__wt, 'bind');
     }
     // 顶层声明提升（对齐 L1）：函数声明**置于 eval 源码内**（它们只在 eval 作用域里）、
     // var 在 eval 之后挂（sloppy 模式下 var 会泄漏到本函数作用域）。
@@ -2968,6 +3224,7 @@ async function runEval(msg, retried) {
     var runner = __yueduRunner(realm);
     if (!runner) throw new Error('sandbox runner 编译失败（求值 realm 不可用）');
     var value = await runner.call(useChain ? scopeObj : g, useChain ? scopeObj : g, prepared, __pre, __post);
+    __yueduWTMark(__wt, 'run');
     let payload;
     try {
       payload = __yueduSendable(value);
@@ -3006,6 +3263,8 @@ async function runEval(msg, retried) {
        */
       for (const k of Object.keys(natives)) { try { if (g[k] !== natives[k]) g[k] = natives[k]; } catch { /* read-only global */ } }
     }
+    __yueduWTMark(__wt, 'reset');
+    __yueduWTDone(__wt);
   }
 }
 parentPort.on('message', (msg) => {
@@ -3179,8 +3438,23 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
    * worker 回收阈值：脚本在 worker 顶层 eval 里声明的 var/function 会永久留在
    * 该 worker 的全局作用域（每次调用又是独立 bindings，无法清理），常驻池跑久了
    * 全局累积导致 OOM。每次 eval 计数，达到阈值即终止换新——泄漏有界。
+   *
+   * `#629` **默认值按 vm 模式分档**（旧值一律 100）：
+   *  · **vm 模式（默认）**：`#624` 的 `realm.reset()` 每次求值已把 context 全局复位，
+   *    「靠回收兜底泄漏」的必要性很低；而**每回收一次，该 worker 上的 jsLib 作用域、
+   *    natives 快照、V8 JIT 预热全部作废**，换新 worker 还要重编译 35KB WORKER_SRC。
+   *    实测（七猫 1612 章，真网络）：100 → **3.23ms/章**、1000 → 更优，`lib` 段从
+   *    0.4~0.7ms/次降到 ~0.05ms/次 ⇒ 整体提速约 32%。
+   *    内存对照（4000 次 eval）：100 ⇒ ΔRSS 134MB，1000 ⇒ ΔRSS 152MB（heapUsed 均稳定在 ~70MB）
+   *    ⇒ 放宽是安全的。
+   *  · **非 vm 模式（`YUEDU_JS_VM=0` 回退档）**：没有 realm，泄漏只能靠回收 ⇒ 保持 100。
+   * 环境变量 `YUEDU_WORKER_RECYCLE` 可显式覆盖（归因/兜底用）。
    */
-  const RECYCLE_AFTER_EVALS = 100;
+  const RECYCLE_AFTER_EVALS = (() => {
+    const explicit = Number(process.env['YUEDU_WORKER_RECYCLE'] ?? NaN);
+    if (Number.isFinite(explicit) && explicit > 0) return explicit;
+    return process.env['YUEDU_JS_VM'] === '0' ? 100 : 1000;
+  })();
 
   function release(pw: PooledWorker, count = 1): void {
     pw.evals += count;

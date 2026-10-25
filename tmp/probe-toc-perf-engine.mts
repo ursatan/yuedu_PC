@@ -134,7 +134,42 @@ if (process.env['PROBE_TOC_SLICE']) {
 }
 
 const POOL = Math.max(1, Number(process.env['PROBE_POOL'] ?? 4) || 4);
-const sandbox = createWorkerSandboxPool({ size: POOL, defaultTimeoutMs: 10_000 });
+const rawPool = createWorkerSandboxPool({ size: POOL, defaultTimeoutMs: 10_000 });
+/**
+ * 包一层计时：**分别量宿主侧准备工作与 pool.eval 往返**（不动产品代码）。
+ *  · evalMs：await pool.eval 的挂钟（含排队 + worker 执行 + 回传）
+ *  · preMs ：调用 pool.eval 之前宿主已经花掉的时间无法在此处单独剥离，
+ *           故用「两次 eval 起点之间」作为宿主侧的代理指标。
+ */
+const EVAL_STATS: number[] = [];
+/** 各 binding 的粗略规模（只探两层，避免测量本身扰动结果） */
+const BIND_SIZE: Record<string, [number, number]> = {};
+let sizeSample = 0;
+const gauge = (v: unknown): number => {
+  if (v == null) return 0;
+  if (typeof v === 'string') return v.length;
+  if (typeof v !== 'object') return 1;
+  if (Array.isArray(v)) return v.length;
+  return Object.keys(v as Record<string, unknown>).length;
+};
+const sandbox = {
+  ...rawPool,
+  __yueduWorkerPool: rawPool.__yueduWorkerPool,
+  async eval(req: Parameters<typeof rawPool.eval>[0]) {
+    if (sizeSample < 3) {
+      sizeSample += 1;
+      for (const [k, v] of Object.entries((req as { bindings?: Record<string, unknown> }).bindings ?? {})) {
+        BIND_SIZE[k] = [gauge(v), 1];
+      }
+    }
+    const t = performance.now();
+    try {
+      return await rawPool.eval(req);
+    } finally {
+      EVAL_STATS.push(performance.now() - t);
+    }
+  },
+} as unknown as typeof rawPool;
 console.log(`(探针：pool size=${POOL})`);
 const ctx: EngineContext = {
   reqId: 'probe-toc-perf',
@@ -183,5 +218,19 @@ if (g.__hybStat) {
   console.log(`--- hybrid worker 往返：n=${s.n} 累计=${s.ms.toFixed(0)}ms 平均=${(s.ms / s.n).toFixed(2)}ms ---`);
 }
 
-await sandbox.dispose?.();
+if (EVAL_STATS.length) {
+  const s = [...EVAL_STATS].sort((a, b) => a - b);
+  const sum = EVAL_STATS.reduce((a, b) => a + b, 0);
+  const p = (q: number) => s[Math.min(s.length - 1, Math.floor(s.length * q))]!;
+  console.log(
+    `--- pool.eval 往返：n=${EVAL_STATS.length} 累计=${sum.toFixed(0)}ms ` +
+      `平均=${(sum / EVAL_STATS.length).toFixed(2)}ms p50=${p(0.5).toFixed(2)} p95=${p(0.95).toFixed(2)} max=${s[s.length - 1]!.toFixed(2)}ms`,
+  );
+}
+if (Object.keys(BIND_SIZE).length) {
+  console.log('--- 单次 eval 的 bindings 规模（取第 1 次采样，数值=元素/键/长度数）---');
+  const rows = Object.entries(BIND_SIZE).sort((a, b) => b[1][0] - a[1][0]);
+  for (const [k, [n]] of rows) console.log(`  ${k}: ${n}`);
+}
+await rawPool.dispose?.();
 process.exit(0);

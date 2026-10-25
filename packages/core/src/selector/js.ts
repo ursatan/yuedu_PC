@@ -4812,6 +4812,25 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
       const v = src[k];
       if (v instanceof String) workerBindings[k] = String(v);
     }
+    /**
+     * `#629` **`src` 按需下发**（目录/列表热路径的关键优化）。
+     *
+     * 问题：`src` = bridgeDom(content)，而**目录求值里 content 是整份章节表**（七猫 1612 项
+     * ≈ 233KB）。worker 隔离靠结构化克隆 ⇒ **每章都要整份克隆一次** ⇒ O(n²)。
+     * 实测（`tmp/probe-eval-cost-629.mts`，同 lib 同 code，conc=4）：
+     *    小 bindings 1.29ms/次 → 带 1612 项 src **4.60ms/次**（占单次 eval 的 72%）。
+     * 这正是「手机端 2~3s vs 我们 15~20s」的主因之一。
+     *
+     * 上游零成本：`SharedJsScope` 里 `bindings.put("result", obj)` 是**同一 scope 内的引用传递**，
+     * 不拷贝；我们没有这条路（worker 隔离是刻意的：给 `java.ajax` 一个不阻塞主线程的同步语义）。
+     * ⇒ 只能靠裁剪：**脚本没提到 `src` 就不下发**。
+     *
+     * 判据：标识符级（`identsOf`），不是字符串 contains —— `mySrc.xxx` 不算命中 `src`。
+     * 回退：`YUEDU_JS_TRIM_SRC=0`（万一某源靠 `globalThis.src` 动态取值）。
+     */
+    if (process.env['YUEDU_JS_TRIM_SRC'] !== '0' && 'src' in workerBindings) {
+      if (!identsOf(code).has('src')) delete workerBindings['src'];
+    }
     if (rawInfoMap) {
       delete workerBindings['infoMap'];
       workerBindings[INFOMAP_ENTRIES_KEY] = Object.fromEntries(rawInfoMap);

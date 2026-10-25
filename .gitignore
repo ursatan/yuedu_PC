@@ -110,3 +110,8 @@ data/sources/**/*.bak*
 
 # ── 一次性清理/体检报告（文件头自带声明「看完即可删除，不入库」）───────────────────────
 /CLEANUP-*.md
+
+# ── 运行时生成的密钥文件（secret-vault：首次启动生成 data/vault.key，0600）───────────
+# 提交它就是提交 master key；换机器后旧密文也解不开，故不入 Git。
+data/vault.key
+data/*.vault.key
