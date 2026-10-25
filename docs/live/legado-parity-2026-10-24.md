@@ -148,13 +148,13 @@
 |---|---|---|---|---|
 | F1 | 本地书导入 | `LocalBook.kt:114-320` + `ImportBookActivity`（SAF 扫描） | core `local-book/*` + server `local-book-file.ts` | ✅ 💻 |
 | F2 | 外部关联导入（分享打开） | `FileAssociationActivity` + `SharedReceiverActivity` | 无 | ⛔（Intent/分享；Web 可用 File System Access API 近似） |
-| F3 | 导出 txt/epub | `ExportBookService.kt:199`（分卷、范围、epublib）+ `ExportChapterContent`/`ExportContentSanitizer` | 无 | 🔨 `#620` 💻（PC 有文件系统，收益直接） |
+| F3 | 导出 txt/epub | `ExportBookService.kt:199`（分卷、范围、epublib）+ `ExportChapterContent`/`ExportContentSanitizer` + `fixPic`/`setCover` | core `export/*`（`#620`）+ 图片转存/封面（`#626`） | ✅ 💻 |
 | F4 | 备份/恢复 | `Backup.kt:110-155`（可勾选项 + AES + 自动备份）+ `Restore.kt` | server 备份 + webdav（**不可勾选、未对齐 AES**） | 🔨 `#621` 💻 |
 | F5 | WebDAV 同步 | `AppWebDav.kt:41-334` + `lib/webdav/`（sardine 式） | core `webdav.ts` + web `sync` store | ✅ |
 | F6 | 书源导入导出 / 分享口令 | `SourceSharePassphrase.kt` + `BookSourceActivity` | core `source-share-passphrase.ts` + server 端点 + web | ✅ |
 | F7 | 书源校验 | `CheckSource.kt` + `CheckSourceService` + `SourceVerificationHelp.kt:149` | server `doctor-patrol.ts` + `source-caps.ts`（30s 巡检 + 168h 周期） | ✅ |
 | F8 | 规则订阅自动更新 | `RuleSub` + `RuleUpdate.kt:21-26` | server `shelf-updater.ts` | ✅ |
-| F9 | 二维码扫码 | `QrCodeActivity`（ZXing + 相机） | 无 | ⛔ / 🔨 `#622`（Web 可用 getUserMedia 近似，低优先） |
+| F9 | 二维码扫码 | `QrCodeActivity`（ZXing + 相机） | 无 | ➖ **不做**（`#622` 归档：PC 端扫码要 `getUserMedia` + 逐帧解码，而「书源搬 PC」已由分享口令/粘贴覆盖 ⇒ 收益/成本不划算） |
 | F10 | 局域网备份直传 | `LanBackupTransfer.kt` | 无 | ➖（PC 端已有 WebDAV/文件导出） |
 | F11 | 旧数据迁移 | `ImportOldData.kt` | 无 | ➖（一次性迁移工具，语料无关） |
 
@@ -167,7 +167,7 @@
 | G1 | 本地 HTTP + WebSocket | `web/HttpServer.kt:27` + `WebSocketServer.kt:8`（NanoHTTPD 绑本地端口） | apps/server（REST + SSE + 120s 动作闸） | ✅ 💻 |
 | G2 | ContentProvider API | `api/ReaderProvider.kt:21`（封面/目录/正文/刷新） | REST 路由（形态转换：ContentProvider → HTTP） | ✅ 🌐 |
 | G3 | 远程管理 API | `api/controller/{BookSource,RssSource,ReplaceRule,BookSourceCheck,Review}Controller` | server 对应端点（sources / replace / doctor / source-ui 等） | ✅ |
-| G4 | 调试 WebSocket | `web/socket/{BookSourceDebug,BookSearch,RssSourceDebug}WebSocket.kt` | 无 | 🔨 `#623` 💻（书源调试体验直接相关） |
+| G4 | 调试 WebSocket | `web/socket/{BookSourceDebug,BookSearch,RssSourceDebug}WebSocket.kt` | 工坊试跑（`#555`~`#559`：URL 真求值 / 物料自动取 / 0 命中四态诊断 / 留痕开关） | ➖ **等价覆盖**（`#623` 归档：上游那条 WS 的价值是「手机没有调试器，把日志推给 PC」；PC 端本来能看进程日志，再开一条 WS 只是换通道。若要做，正确形态是「试跑面板内的实时日志流」，不是复刻三个 socket） |
 | G5 | MCP 服务 | `service/McpService.kt` + `web/mcp/McpToolServer.kt` | 无 | ➖（Web 定位不需要，除非用户明确要求） |
 | G6 | JS 书源引擎 | `JsSourceEngine.kt:37-208`（JS 单文件源 + 归一化 + 调试格式化） | 无 | ⛔（上游私有形态，语料 0 命中） |
 | G7 | 自动任务 | `AutoTaskRunner` + `AutoTaskJobService`（JobScheduler） | 无 | ➖（PC 端用 cron/计划任务替代，不做进 App） |
@@ -176,7 +176,7 @@
 
 ---
 
-## 8. 编号化任务清单（下一轮起，`#611`~`#625`）
+## 8. 编号化任务清单（`#611`~`#627`，**除 `#622`/`#623` 归档为「不做」外全部落地**）
 
 > 排序原则：**先根因后症状** → **先安全后功能** → **一处修带多个源** → **端匹配**。
 > 每项都给了验收标准（可独立复核，符合铁律②）。
@@ -186,7 +186,7 @@
 | `#611` | **求值器「每次独立 isolate」**（step1+step2+step3 **全部落地，默认开**）：jsLib 在独立 bindings 求值，规则求值 `chainTo` 到它（父可读、写落本层），替代现在的 shim/内置名名单止血；step3＝worker 侧同语义 + `node:vm` 真隔离（按 worker 复用 context） | `ScriptBindings.kt:32-46` + `SharedJsScope.getScope()` + `preventExtensions` | L1 `with(__yueduScope)`；worker lib 与 code 同 eval 作用域；`#595/#601/#602/#606` 全靠 shim | 💻 | 大 | ① 源库 `function Map` 不再需要 shim 也不污染宿主；② `#594`/`#601` 两条旧锁改为「结构性不可污染」仍全绿；③ core 全量不回归 |
 | `#612` | **ClassShutter 敏感类可达面审计**（已落地，见 §11）：反射/`ProcessBuilder`/`Runtime`/`File*`/`nio.file`/`System.exit`/`com.script`/dao 在 `java.*` 桩的暴露面 | `RhinoClassShutter.kt:47-191` | `JAVA_NEST_SKIP` 只挡了一部分；未做系统性审计 | 💻 | 中 | 产出「可达面清单」文档 + 对每个可达类给出「实现/挡掉」结论；补 3 条断言「危险类调用抛错而非返回空串」 |
 | `#613` | ✅ **`java.getFile/readFile/getTxtInFolder`（2026-10-25 落地）**：接上 `core/local-book` 与文件层 | `JsExtensions.kt:802-903` | 只有 `importScript/cacheFile/readTxtFile/deleteFile/downloadFile` | 💻 | 小 | 单测覆盖「读本地书 txt/epub」；语料里用到这三个 API 的源从 `is not a function` 前进 |
-| `#614` | 字体三件套 `queryTTF/queryBase64TTF/replaceFont` | `JsExtensions.kt:1052-1166` | 无（漫画源字体反爬现在静默失败） | 🌐 | 中 | 单测「TTF → base64 → 解密映射」；漫画源正文不再静默乱码 |
+| `#614` | ✅ **字体三件套已落地**（2026-10-25 深夜）：`queryTTF/queryBase64TTF/replaceFont` | `JsExtensions.kt:1052-1166` + `analyzeRule/QueryTTF.java`（1055 行） | 此前无（漫画源字体反爬静默失败） | 🌐 | 中 | ✅ `core/font/ttf.ts`（轮廓点串 ⇄ Unicode）；自造双字体验证「按轮廓匹配」；真本机 `simhei.ttf` 28562 字形 6/6 自反查一致 |
 | `#615` | ✅ **zip 三件套已落地**（2026-10-25；rar/7z 无解码器 ⇒ 留痕空） | `JsExtensions.kt:859-1051` | `core/local-book/{zip,archive}` 已有能力但没暴露到 java 面 | 💻 | 小 | 单测覆盖 zip 内文本/字节读取；语料命中源前进 |
 | `#616` | **登录态落盘加密**（已落地，见 §11） | `BaseSource.kt:258-325`（AES 加密存 `userInfo_{key}`） | server `cookies.json` 明文 | 💻 | 中 | ① 落盘内容不再含可读账号/密码；② 兼容读旧明文（迁移一次）；③ 单测「加密→解密往返」 |
 | `#617` | 精确搜索 / 详情页直出 | `BookList.kt:62-110`（+`WebBook.kt:536-556`） | ✅ 引擎已实现（`#617 ①`/`①b`） | 🌐 | 小 | ✅ 验收数据见下表（106 源实测命中 0 ⇒ 安全网语义已证实） |
@@ -194,10 +194,10 @@
 | `#619` | 缓存正文全文搜索 | `SearchContentViewModel.kt` | ✅ **已由 `#146` 实现**（store `runBookSearch` + `utils/book-search.ts` + 阅读器搜索 tab） | 💻 | 小 | ✅ 已满足（差异：上游「替换净化」开关未提供，其默认亦为关） |
 | `#620` | ✅ **导出 txt/epub 已落地**（2026-10-25）：`ExportBookService.kt:199` + `ExportContentSanitizer` | `ExportBookService.kt:375-403` / `getAllContents:732-766` / `ExportContentSanitizer` | 无 | 💻 | 中 | ✅ 导出文件可用；替换规则走 `reader.purify()`（与屏幕同一份净化）；epub 用仓内独立解析器反向验收。⚠️ 不下载正文图片 ⇒ `#626` |
 | `#621` | ✅ **备份可勾选项 + AES 已落地**（2026-10-25）：8 项勾选（5 项登记为「本仓无对应物」）+ 口令加密 Cookie/源变量 | `BackupConfig.kt:59-113` + `Backup.kt:60-112/245-262/311-330` + `BackupAES.kt` | server 备份此前是全量、未对齐 | 💻 | 中 | ✅ 备份可只含「书架+书签」；加密备份可恢复；真端到端 25 条通过 |
-| `#622` | 扫码导入书源（getUserMedia） | `QrCodeActivity.kt:17` | 无 | 🖥 | 小 | 摄像头扫码 → 解析书源 JSON → 入库 |
-| `#623` | 书源/搜索调试 WebSocket | `web/socket/*` | 无 | 💻 | 中 | PC 端可实时看单源规则求值日志（替代上游 PC 调试体验） |
+| `#622` | ➖ **归档不做**（2026-10-25 定）：扫码导入书源（getUserMedia） | `QrCodeActivity.kt:17` | 无 | 🖥 | 小 | 理由：PC 扫码要摄像头权限 + 逐帧解码（引 zxing-wasm），而「手机书源搬 PC」已由分享口令/粘贴覆盖 ⇒ 收益/成本不划算 |
+| `#623` | ➖ **归档不做**（2026-10-25 定）：书源/搜索调试 WebSocket | `web/socket/*` | 工坊试跑已等价覆盖（`#555`~`#559`） | 💻 | 中 | 理由：上游那条 WS 解决的是「手机没调试器」，PC 端本就能看日志；要做应是「试跑面板内的实时日志流」，不是复刻 socket |
 | `#625` | ✅ **URL → 书源识别已落地**（2026-10-25）：粘贴书籍链接自动选源进详情 | `BookshelfViewModel.kt:70-98` + `AddToBookshelfDialog.kt:134`（三级反查：`,{origin}` → 域名等值 → 遍历 pattern **整串匹配**） | 无（`bookUrlPattern` 仅编辑器可写） | 🌐 | 小 | ✅ 语料自识别 **475/483 = 98.3%**、跨站误判 0 |
-| `#626` | **导出 epub 的正文图片转存**（把 `<img src>` 抓进 OEBPS/images 并改路径） | `ExportBookService` 的图片处理分支 | 现在只保留原 URL ⇒ 离线阅读/换设备后图会挂 | 💻 | 中 | 导出的 epub 在**断网**下能显示插图；图片失败不阻断导出（留痕 + 跳过） |
+| `#626` | ✅ **epub 图片转存已落地**（2026-10-25 深夜）：正文图 + 封面进 `OEBPS/Images/`，章节改相对路径 | `ExportBookService.kt:1065-1097 fixPic()` + `BookHelp.kt:573 getImageSuffix` + `setCover:950` | 此前只保留原 URL | 💻 | 中 | ✅ 真网络端到端 8/8（真 PNG 15770 字节 → zip 内**逐字节相同**）；取不到的图保持原地址不阻断导出 |
 
 **依赖关系**：`#611` 完成后，`#612` 的审计面会变简单（isolate 内可达面天然变小）；`#616` 与 `#621` 共用同一套 AES 工具，建议一起做。
 
@@ -216,6 +216,8 @@
 | `#620` | ✅ 已落地（2026-10-25 深夜）：core `export/{zip-write,sanitize,txt,epub}`（零依赖、浏览器安全）+ web `utils/book-export.ts`（并发 3/重试 3/保序）+ `ExportBookDialog.vue`。★ 缩进规则经测试纠正为「换行后补 `　　`、首行不缩进」；`mimetype` 第一且 STORED；替换规则复用 `reader.purify()` 不另写一份 | 无开关（`deflate` 钩子缺省则全 STORED，永远能导出） | core `export-620` 13/13 + web `book-export-620` 9/9 |
 | `#621` | ✅ 已落地（2026-10-25 深夜）：`backup-build.ts`（8 勾选项 + 5 项「本仓无」登记）+ `backup-aes.ts`（AES-128-ECB，密钥 = `md5Hex` 前 16 **字符**，已与 openssl 逐字节对齐）+ 端点 `GET /api/backup/options` / `POST /api/webdav/backup` / `restore` 收口令。★ 单条目快照 + `included` 解决「没勾 vs 勾了为空」歧义（否则恢复会写空字段）；★ 全 zip **不加密**（只加密敏感条目），与上游一致 | 口令只影响敏感条目；`YUEDU_VAULT_*` 与 `#616` 无关（备份必须能跨机） | `backup-621` 14/14 + 既有 `webdav-backup` 8/8 + 真端到端 25 条 |
 | `#625` | ✅ 已落地（2026-10-25 深夜）：`core/source-match.ts`（零 import，`urlBaseOf`/`urlBodyOf`/三级反查/steps 留痕）+ `POST /api/shelf/resolve-url` + `AddByUrlDialog.vue`。★ 两处**显式偏离**上游（先用地址本体匹配 pattern、补 `urlBaseOf` 归一化域名比较），理由写在源码头注 | 无开关（纯新增能力） | `source-match-625` 16/16 + 语料 475/483 自识别、跨站误判 0 |
+| `#626` | ✅ 已落地（2026-10-25 深夜）：`core/export/images.ts`（嗅魔数定类型 / `,{…}` 尾巴剥离 / 16 位 hex 定名 / 净化后取清单）+ `epub.ts` 出 `OEBPS/Images/`、封面页与 `<meta name="cover">` + web `fetchImage`（经 `imgSrc()` ⇒ 带源 Referer/Cookie/内联解密）。★ 三条判据：**净化与转存同源**（段评图不下载）· **类型以字节为准**（URL 后缀不可信）· **按补全 URL 去重**（同一张图两种写法只下一次，但两个 rawSrc 都改写）。★ 失败只计数不阻断 | `embedImages`（对话框勾选，默认开） | `export-images-626` 8/8 + `book-export-626` 8/8 + 真端到端 8/8（逐字节比对） |
+| `#614` | ✅ 已落地（2026-10-25 深夜）：`core/font/ttf.ts`（1055 行 Java 的移植）+ `java.queryTTF/queryBase64TTF/replaceFont`（L1 直连 + worker 句柄协议）。★ 三条照抄上游：**比较轮廓点串**（不是字形索引）· 坐标是**相对增量**（上游语义，注释写明何时要改绝对）· `glyphId==0` 跳过。★ 新增同步 HTTP **二进制**通路（`binary` + `bytes` + `onBytes`；worker SAB 不解码 / curl 落文件）——返回值仍是字符串，既有 7 个绑定零改动 | 缓存键 = **入参** sha256（`queryTTF(url)` 第二次不下载），内存 8 只；`replaceFont(…, filter)` 第二参形态不变 | `font-614` 5/5 + `java-614` 7/7（含真 worker 池）+ 真本机 `simhei.ttf` 28562 字形验证；⚠️ 上游那只「正确字体」URL 已失效 ⇒ `#627` |
 
 > `#612` 审计另立 **`#624`**：Node 宿主全局（`process` / `Function` / `globalThis`）在 `with(__s)` 仿真沙箱里
 > **仍可达**（实测 `require`/`module`/`process.mainModule` 不可达 ⇒ 无 RCE，但 `process.exit()` = DoS、

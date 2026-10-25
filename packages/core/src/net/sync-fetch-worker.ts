@@ -66,11 +66,12 @@ const BODY_OFF = ${BODY_OFF};
 const M_STATUS = ${M_STATUS}, M_BODY_LEN = ${M_BODY_LEN}, M_HEAD_LEN = ${M_HEAD_LEN}, M_FLAG = ${M_FLAG}, M_GEN = ${M_GEN};
 
 parentPort.on('message', async (m) => {
-  const { sab, gen, method, url, headers, body, timeoutMs, noRedirect } = m;
+  const { sab, gen, method, url, headers, body, timeoutMs, noRedirect, binary } = m;
   const meta = new Int32Array(sab, 0, META_BYTES / 4);
   const head = new Uint8Array(sab, HEAD_OFF, HEAD_CAP);
   const bodyU8 = new Uint8Array(sab, BODY_OFF);
-  let status = 0, out = '', hdrs = {}, setCookie = [], err = '';
+  // #614：binary 时要原始字节（字体/图片），不能 r.text() 解码（非法字节变 U+FFFD，不可逆）
+  let status = 0, out = '', raw = null, hdrs = {}, setCookie = [], err = '';
   try {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), Math.max(1000, timeoutMs));
@@ -80,14 +81,15 @@ parentPort.on('message', async (m) => {
     const r = await fetch(url, init);
     clearTimeout(timer);
     status = r.status;
-    out = await r.text();
+    if (binary) raw = new Uint8Array(await r.arrayBuffer());
+    else out = await r.text();
     hdrs = {};
     for (const [k, v] of r.headers) hdrs[k] = v;
     setCookie = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [];
   } catch (e) {
     err = String((e && (e.name + ': ' + e.message)) || e);
   }
-  const bb = Buffer.from(out || '', 'utf8');
+  const bb = binary ? Buffer.from(raw || new Uint8Array(0)) : Buffer.from(out || '', 'utf8');
   const bl = Math.min(bb.length, bodyU8.length);
   bodyU8.set(bb.subarray(0, bl));
   const hb = Buffer.from(JSON.stringify({ headers: hdrs, setCookie, err, truncated: bb.length > bl }), 'utf8');
@@ -186,6 +188,8 @@ export function workerSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
     timeoutMs: req.timeoutMs,
     // `#387c`：不跟随重定向（java.get/post/head 的 followRedirects(false)）—— worker 内换成 redirect:'manual'
     ...(req.noRedirect ? { noRedirect: true } : {}),
+    // `#614` 要原始字节（字体/图片）：SAB 里本来就是字节，只是**别解码**
+    ...(req.binary ? { binary: true } : {}),
   });
   // 等 worker 发布结果（+5s 余量：worker 内自己有 timeoutMs 的 abort，正常不会先到）
   // `#476` 埋点：这条 `Atomics.wait` 是**主线程同步阻塞**、时长 = 该 HTTP 请求的时长
@@ -210,7 +214,9 @@ export function workerSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
   } catch {
     parsed = {};
   }
-  const body = Buffer.from(s.body.subarray(0, bodyLen)).toString('utf8');
+  const body = req.binary ? '' : Buffer.from(s.body.subarray(0, bodyLen)).toString('utf8');
+  // `#614`：二进制请求把 SAB 里的原始字节原样带回（**不经过任何解码**）
+  const bytes = req.binary ? new Uint8Array(s.body.subarray(0, bodyLen)) : undefined;
   if (parsed.err && process.env.YUEDU_DEBUG_SYNCFETCH) {
     console.error('[syncfetch:worker] 请求失败', req.method, req.url, parsed.err);
   }
@@ -223,6 +229,7 @@ export function workerSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
     headers: parsed.headers ?? {},
     setCookie: parsed.setCookie ?? [],
     body,
+    ...(bytes ? { bytes } : {}),
     // ★ `#152`：worker 侧的截断标记原本到这里就被丢掉（只剩 console.warn）—— 透传给 syncHttp 登记
     ...(parsed.truncated ? { truncated: true } : {}),
   };

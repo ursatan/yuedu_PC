@@ -16,11 +16,17 @@
  * 净化走 `reader.purify()`（复用阅读链路**同一份**实现：书级开关 / 手动规则集 / `@js:` 绑定
  * 全都在里面）。它会把 `effectiveReplaceIds` 改成「本次导出起效的规则」——
  * 那是给阅读中的「起效的替换规则」面板用的，所以导出结束**原样还原**，不污染阅读状态。
+ *
+ * ## `#626` 图片转存为什么要经过 `/api/proxy`
+ * 正文图与封面几乎都在防盗链后面（Referer/UA/Cookie），浏览器直连必 403；而 `imgSrc()`
+ * 已经把「带 `sid` / `r`（Referer）/ 内联 `data:` 走源解密规则」全部编码好了
+ * （`utils/img.ts`，与阅读界面的裂图修复是同一份判据）。这里只负责 `fetch` → `Uint8Array`。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { getCachedChapter } from '../utils/chapter-cache';
 import { fetchBookContent } from '../utils/book-fetch';
 import { exportBook, saveBlob, type ExportDeps, type ExportStats } from '../utils/book-export';
+import { imgSrc } from '../utils/img';
 import { useReaderStore } from '../stores/reader';
 import { toast } from '../toast';
 
@@ -36,6 +42,8 @@ const props = defineProps<{
   title: string;
   author?: string;
   intro?: string;
+  /** `#626` 封面地址（原始地址；转存时经代理取字节） */
+  coverUrl?: string;
   chapters: ChapterLike[];
 }>();
 
@@ -52,9 +60,33 @@ const includeChapterTitle = ref(true);
 const useReplace = ref(r.currentBookUseReplaceRule !== false);
 /** 只导出已缓存（不发请求）—— 「我下载过，只想把它变成文件」是最常见的诉求 */
 const cachedOnly = ref(false);
+/** `#626` 把正文图片转存进 epub（关掉 = 正文保持远程图片地址） */
+const embedImages = ref(true);
+
+/** 目录条目里的章节地址（引擎把 URL 放在 `payload.chapterUrl`） */
+function chapterUrlOf(ch: ChapterLike): string {
+  const p = ch.payload as { chapterUrl?: unknown } | null | undefined;
+  return p && typeof p.chapterUrl === 'string' ? p.chapterUrl : '';
+}
+
+/** `#626` 经代理取一张图的字节（失败返回 null —— 导出不因此中断） */
+async function fetchImageBytes(url: string, referer?: string): Promise<Uint8Array | null> {
+  const proxied = imgSrc(url, { sourceId: props.sourceId, ...(referer ? { referer } : {}) });
+  if (!proxied) return null;
+  const res = await fetch(proxied, { cache: 'force-cache' });
+  if (!res.ok) return null;
+  const buf = await res.arrayBuffer();
+  return buf.byteLength ? new Uint8Array(buf) : null;
+}
 
 const running = ref(false);
-const progress = ref({ done: 0, total: 0, failed: 0 });
+const progress = ref<{
+  done: number;
+  total: number;
+  failed: number;
+  phase?: 'chapters' | 'images';
+  images?: { done: number; total: number; failed: number };
+}>({ done: 0, total: 0, failed: 0 });
 const err = ref('');
 const done = ref<{ stats: ExportStats; filename: string; bytes: number } | null>(null);
 const cancelled = ref(false);
@@ -107,6 +139,15 @@ async function run(): Promise<void> {
           return { title: out.title, used: [...r.effectiveReplaceIds] };
         }
       : undefined,
+    /** `#626` 正文图：经代理取字节（带本源 Referer/Cookie；源有解密规则时服务端也会跑） */
+    fetchImage: async (url, ch) => fetchImageBytes(url, ch.url || undefined),
+    /** `#626` 封面（上游 `setCover`；取不到就不生成封面页，不报错） */
+    fetchCover: props.coverUrl
+      ? async () => {
+          const data = await fetchImageBytes(props.coverUrl!, chapterUrlOf(props.chapters[0] ?? { title: '', payload: null }));
+          return data ? { src: props.coverUrl!, data } : null;
+        }
+      : undefined,
     isCancelled: () => cancelled.value,
   };
 
@@ -117,11 +158,13 @@ async function run(): Promise<void> {
         name: props.title,
         author: props.author,
         intro: props.intro,
-        chapters: props.chapters,
+        // 每章带上地址 ⇒ `#626` 才能把正文里的相对图片补全成绝对地址再取
+        chapters: props.chapters.map((c) => ({ title: c.title, isVolume: c.isVolume, url: chapterUrlOf(c) })),
         from: range.from,
         to: range.to,
         format: format.value,
         includeChapterTitle: includeChapterTitle.value,
+        embedImages: embedImages.value,
       },
       deps,
       (p) => {
@@ -191,6 +234,14 @@ const fmtBytes = (n: number): string => (n < 1024 ? `${n} B` : n < 1048576 ? `${
           <label class="ex-opt" title="不给未缓存的章节发请求；缺的章会被跳过（导出已下载的书最快）">
             <input v-model="cachedOnly" type="checkbox" :disabled="running" /> 只导出已缓存
           </label>
+          <label
+            v-if="format === 'epub'"
+            class="ex-opt"
+            data-export-embed-images
+            title="把正文图片与封面抓进文件（换设备/断网也能看）。取不到的图保持远程地址，不中断导出"
+          >
+            <input v-model="embedImages" type="checkbox" :disabled="running" /> 转存图片
+          </label>
         </div>
 
         <p class="ex-tip">
@@ -199,14 +250,32 @@ const fmtBytes = (n: number): string => (n < 1024 ? `${n} B` : n < 1048576 ? `${
         </p>
 
         <div v-if="running || progress.total" class="ex-progress">
-          <div class="ex-bar"><div class="ex-bar-in" :style="{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }"></div></div>
-          <span class="ex-muted">{{ progress.done }} / {{ progress.total }}<template v-if="progress.failed">（失败 {{ progress.failed }}）</template></span>
+          <div class="ex-bar">
+            <div
+              class="ex-bar-in"
+              :style="{
+                width: `${
+                  progress.phase === 'images' && progress.images?.total
+                    ? (progress.images.done / progress.images.total) * 100
+                    : progress.total
+                      ? (progress.done / progress.total) * 100
+                      : 0
+                }%`,
+              }"
+            ></div>
+          </div>
+          <span v-if="progress.phase === 'images'" class="ex-muted">
+            🖼 图片 {{ progress.images?.done ?? 0 }} / {{ progress.images?.total ?? 0 }}<template v-if="progress.images?.failed">（失败 {{ progress.images.failed }}）</template>
+          </span>
+          <span v-else class="ex-muted">
+            {{ progress.done }} / {{ progress.total }}<template v-if="progress.failed">（失败 {{ progress.failed }}）</template>
+          </span>
         </div>
 
         <div v-if="err" class="ex-err">{{ err }}</div>
 
         <div v-if="done" class="ex-done">
-          ✅ {{ done.filename }} · {{ fmtBytes(done.bytes) }} · 写入 {{ done.stats.written }} 章<template v-if="done.stats.skipped">，跳过 {{ done.stats.skipped }} 章（无正文/失败）</template><template v-if="done.stats.failed">，其中失败 {{ done.stats.failed }} 章</template><template v-if="done.stats.replaceUsed"> · 起效替换规则 {{ done.stats.replaceUsed }} 条</template>
+          ✅ {{ done.filename }} · {{ fmtBytes(done.bytes) }} · 写入 {{ done.stats.written }} 章<template v-if="done.stats.skipped">，跳过 {{ done.stats.skipped }} 章（无正文/失败）</template><template v-if="done.stats.failed">，其中失败 {{ done.stats.failed }} 章</template><template v-if="done.stats.replaceUsed"> · 起效替换规则 {{ done.stats.replaceUsed }} 条</template><template v-if="done.stats.images.embedded"> · 转存图片 {{ done.stats.images.embedded }} 张</template><template v-if="done.stats.images.failed">（{{ done.stats.images.failed }} 张取不到，保留远程地址）</template>
         </div>
       </div>
 

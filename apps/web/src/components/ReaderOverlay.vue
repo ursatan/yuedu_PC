@@ -4563,6 +4563,7 @@ watch(
       :title="r.detail?.title ?? ''"
       :author="r.detail?.author"
       :intro="r.detail?.intro"
+      :cover-url="r.detail?.cover"
       :chapters="r.detail?.chapters ?? []"
       @close="exportOpen = false"
     />

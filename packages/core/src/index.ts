@@ -35,6 +35,8 @@ export * from './source-share-passphrase';
 export * from './source-match';
 // `#620` 导出 txt/epub（上游 `ExportBookService` + `ExportContentSanitizer` 的移植，浏览器安全）
 export * from './export';
+// `#614` 字体反爬（上游 `analyzeRule/QueryTTF.java` 的移植：字形轮廓串 ⇄ Unicode）
+export * from './font';
 // `#208` 直链上传：规则模型 + 校验 + 内置规则表（纯函数；真正的上传动作在 facade）
 export * from './direct-link-upload';
 // `#208` WebDAV 同步：地址/认证/文件名的纯逻辑；阅读进度的远端形态与「只前进不后退」合并规则

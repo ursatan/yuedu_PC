@@ -49,6 +49,10 @@ import { prepareRequest } from '../net/url-prep';
 import { getVarValue } from './rule-analyzer';
 import { withFormEncodedBody } from '../net/form-body';
 import { encodeUrlForCurl } from '../net/url-resolve';
+// `#614`：`java.queryTTF(url)` 要把 `,{…}` 尾巴剥掉（那是给引擎的选项，不是 URL 一部分）
+import { urlBodyOf } from '../source-match';
+// `#614` 字体反爬：TTF 解析 + 轮廓串反查（上游 `analyzeRule/QueryTTF.java` 的移植）
+import { parseTtf, replaceFont as replaceFontImpl, type QueryTtf } from '../font';
 import { wireJavaNetTransport } from './java-net';
 // `D11`：闸页（年满18岁声明）静默过闸 —— 判据唯一实现在 net/gate-pass.ts（L1 与 worker 宿主同源）
 import { planAgeGatePass, applySessionCookie } from '../net/gate-pass';
@@ -451,7 +455,7 @@ const SYNC_HTTP_TIMEOUT_DEFAULT_MS = 15_000;
  * `#411`：`importScript` / `cacheFile` 未命中时也要下载（18AV 登录页会 `importScript` 拉 artplayer.js）
  * —— 不纳入就会吃 10s 池超时被 kill（表现 `JS_TIMEOUT`），而 L1 的同步 HTTP 超时是 15s。
  */
-const HTTP_API_RE = /java\.(ajax|ajaxAll|post|get|connect|head|getStrResponse|importScript|cacheFile)\s*\(/;
+const HTTP_API_RE = /java\.(ajax|ajaxAll|post|get|connect|head|getStrResponse|importScript|cacheFile|queryTTF|queryBase64TTF)\s*\(/;
 let syncBudgetUsed = 0;
 
 /** 同步 HTTP 请求（`syncFetch` 注入点的形状） */
@@ -463,6 +467,11 @@ export interface SyncHttpRequest {
   headers: Record<string, string>;
   /** 期望超时（毫秒）——传输实现自行换算 */
   timeoutMs: number;
+  /**
+   * `#614` 需要**原始字节**（`java.queryTTF(url)` 取字体）。
+   * 给了就在响应里回 `bytes`；不给走原来的文本解码（默认路径，行为完全不变）。
+   */
+  binary?: boolean;
   /**
    * **不跟随重定向**（`#387c`）。
    *
@@ -483,6 +492,14 @@ export interface SyncHttpResponse {
   headers: Record<string, string>;
   setCookie: string[];
   body: string;
+  /**
+   * `#614` 响应体**原始字节**（只有请求带 `binary: true` 时才有）。
+   *
+   * 为什么必须单独开一路：`body` 是 utf-8 解码后的字符串，字体/图片这类二进制
+   * 经它一转就不可逆（非法字节变 U+FFFD）。这条通路只给「明确要字节」的调用方用
+   * （目前只有 `java.queryTTF(url)`），默认不取 ⇒ 不影响既有文本链路。
+   */
+  bytes?: Uint8Array;
   /**
    * 响应体是否被**体积护栏**截断（`#152`）。
    * worker SAB 传输会透传；curl 回落拿不到这个信息（缺省 undefined）。
@@ -539,7 +556,15 @@ export function curlSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
   // `#387c`：`noRedirect` 时不加 `-L`（curl 默认就不跟随）——与 worker 侧 `redirect:'manual'` 对齐
   const args = ['-s', ...(req.noRedirect ? [] : ['-L']), '--max-time', String(secs), '-X', req.method];
   const headerFile = join(tmpdir(), `yuedu-curl-h-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  /**
+   * `#614` 二进制模式：curl 的 stdout 会被当文本解码（非法字节变 U+FFFD，不可逆），
+   * 所以二进制响应**必须落文件再读**。
+   */
+  const outFile = req.binary
+    ? join(tmpdir(), `yuedu-curl-b-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+    : '';
   args.push('-D', headerFile);
+  if (outFile) args.push('-o', outFile);
   for (const [k, v] of Object.entries(req.headers)) {
     const val = v == null ? '' : String(v);
     /**
@@ -572,7 +597,10 @@ export function curlSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
   let body = '';
   const t0 = Date.now();
   try {
-    body = execFileSync('curl', args, { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+    // 二进制走「落文件」，见 outFile 处注释（stdout 直接当 utf-8 会毁字节）
+    body = req.binary
+      ? (execFileSync('curl', args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, maxBuffer: 1024 * 1024 }) as unknown as string) ?? ''
+      : execFileSync('curl', args, { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, windowsHide: true });
   } catch (e) {
     const kind = classifySyncFetchFailure(e);
     if (kind === 'spawn' && !curlSpawnWarned) {
@@ -623,7 +651,17 @@ export function curlSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
   } finally {
     try { rmSync(headerFile, { force: true }); } catch { /* ignore */ }
   }
-  return { status, headers, setCookie, body };
+  let bytes: Uint8Array | undefined;
+  if (outFile) {
+    try {
+      bytes = new Uint8Array(readFileSync(outFile));
+    } catch {
+      bytes = new Uint8Array(0); // 文件没生成（网络失败）⇒ 空字节，调用方按「没取到」处理
+    } finally {
+      try { rmSync(outFile, { force: true }); } catch { /* ignore */ }
+    }
+  }
+  return { status, headers, setCookie, body, ...(bytes ? { bytes } : {}) };
 }
 /**
  * 同步 HTTP。
@@ -655,6 +693,13 @@ function syncHttp(
     timeoutMs?: number;
     /** 不跟随重定向（`#387c`：`java.get/post/head` 用；见 `SyncHttpRequest.noRedirect`） */
     noRedirect?: boolean;
+    /**
+     * `#614` 需要**原始字节**（`java.queryTTF(url)` 拉字体）。给了就要求传输层回 `bytes`，
+     * 并在拿到时回调 `onBytes`。默认 false ⇒ 既有的文本链路一字不变。
+     */
+    binary?: boolean;
+    /** 二进制响应的出口（配合 `binary: true`） */
+    onBytes?: (bytes: Uint8Array) => void;
   },
 ): string {
   const merged: Record<string, unknown> = { ...(defaultHeaders?.() ?? {}), ...(headers ?? {}) };
@@ -699,9 +744,14 @@ function syncHttp(
     timeoutMs: extra?.timeoutMs ?? SYNC_HTTP_TIMEOUT_DEFAULT_MS,
     // `#387c`：不跟随重定向（`java.get/post` 的 followRedirects(false) 语义）
     ...(extra?.noRedirect ? { noRedirect: true } : {}),
+    // `#614`：要原始字节（字体）—— 传输层不做 utf-8 解码
+    ...(extra?.binary ? { binary: true } : {}),
   });
   syncBudgetUsed += Date.now() - t0;
   extra?.onResponse?.(res, String(url));
+  // `#614`：二进制响应**只**经这个回调交给调用方（`syncHttp` 的返回值始终是字符串，
+  // 保持既有 7 个绑定零改动）
+  if (res.bytes) extra?.onBytes?.(res.bytes);
   /**
    * `D11`（B 半）闸页静默过闸 —— 见 `net/gate-pass.ts` 头注（判据唯一实现在那里）。
    * 流程：声明页 → GET 过闸目标（收 Set-Cookie，经 onResponse 写回源 CookieStore）→
@@ -790,6 +840,155 @@ function syncHttp(
     };
   };
   return out;
+}
+
+/**
+ * `#614` **取字节**的同步 HTTP（`java.queryTTF(url)` 用）。
+ *
+ * 为什么不复用 `syncHttpSpec`：它按 Legado `AnalyzeUrl` 语义把 URL 当**页面地址**处理
+ * （`<1,2,3>`、`{{js}}`、`,{options}` 尾巴…），而字体地址就是一只普通 URL —— 多绕一层只会
+ * 引入「字体地址里恰好有 `<` 或 `,{`」的误解析。这里只做三件事：
+ * 剥 `,{…}` 尾巴 → 走同一条源级默认头 → 传输层按二进制取。
+ *
+ * 返回 undefined ⇒ 没取到（网络失败/非 2xx）；调用方按「字体不可用」退化，不抛错。
+ */
+function syncHttpByteArray(
+  url: string,
+  defaultHeaders?: () => Record<string, string>,
+  extra?: { transport?: (req: SyncHttpRequest) => SyncHttpResponse; timeoutMs?: number },
+): Uint8Array | undefined {
+  const target = urlBodyOf(url) || url;
+  let got: Uint8Array | undefined;
+  syncHttp('GET', target, undefined, undefined, defaultHeaders, {
+    ...(extra ?? {}),
+    binary: true,
+    onBytes: (b) => {
+      got = b;
+    },
+  });
+  return got && got.length ? got : undefined;
+}
+
+/* ───────────────────────── `#614` 字体反爬（java.queryTTF 的取字节 + 缓存） ───────────────────────── */
+
+/** 字体缓存上限：一只中文字体 1~10MB，缓存 8 只已能覆盖「同页多章复用同一只字体」 */
+const TTF_CACHE_MAX = 8;
+const ttfCache = new Map<string, QueryTtf>();
+
+/**
+ * `#614` worker 侧的**字体句柄**（见 `hostRpc` 里 `queryTTF` 分支的长注释）。
+ * 上限 16：一次求值里不会用到更多字体；超出按插入序淘汰。
+ */
+const TTF_HANDLE_MAX = 16;
+let ttfHandleSeq = 0;
+const ttfHandles = new Map<string, QueryTtf>();
+
+/** 取字节时可用的注入点（L1 有源级默认头；worker 走宿主 RPC 时没有） */
+interface TtfHooks {
+  baseHeaders?: () => Record<string, string>;
+  sync?: Parameters<typeof syncHttp>[5];
+}
+
+/**
+ * 上游方法名 ⇄ 我们的实现名**两套都给**。
+ *
+ * 为什么不一端一套：源脚本可能调 `qttf.getGlyfByUnicode(cp)`（上游名，语料里少见但存在），
+ * 而我们内部用 `glyfOf`。让同一个对象同时具备两套，调用方就不会因为「名字猜错」拿到 undefined。
+ */
+function toJavaQueryTtf(q: QueryTtf): QueryTtf {
+  const out = Object.create(null) as QueryTtf & Record<string, unknown>;
+  out.glyfIdOf = q.glyfIdOf;
+  out.glyfOf = q.glyfOf;
+  out.unicodeOfGlyf = q.unicodeOfGlyf;
+  out.isBlankUnicode = q.isBlankUnicode;
+  Object.defineProperty(out, 'numGlyphs', { get: () => q.numGlyphs, enumerable: true });
+  Object.defineProperty(out, 'mappedCount', { get: () => q.mappedCount, enumerable: true });
+  // 上游 JsExtensions 的方法名
+  out.getGlyfByUnicode = (cp: unknown) => q.glyfOf(Number(cp));
+  out.getGlyfIdByUnicode = (cp: unknown) => q.glyfIdOf(Number(cp));
+  out.getUnicodeByGlyf = (g: unknown) => q.unicodeOfGlyf(g == null ? null : String(g));
+  return out as QueryTtf;
+}
+
+/** `replaceFont` 的入参归一：不是我们返回的对象 ⇒ null（上游对 null 字体原样返回文本） */
+function asQueryTtf(v: unknown): QueryTtf | null {
+  if (v && typeof v === 'object' && typeof (v as QueryTtf).glyfOf === 'function') return v as QueryTtf;
+  return null;
+}
+
+/**
+ * `java.queryTTF(data, useCache)`：url / base64（含 `data:` 前缀）/ 字节数组三形态。
+ *
+ * 与上游一致的三处：
+ *  ① 缓存键是**字节的 sha256**（不是 URL —— 同一只字体可能从 data: 与 url 两条路来）；
+ *  ② 取不到字体 ⇒ 返回 `null`（上游 `font ?: return null`），**不抛**；
+ *  ③ 解析失败 ⇒ **抛**（上游 catch 后 rethrow），并写清是哪一步失败。
+ */
+export function queryTtfOf(data: unknown, useCache: boolean, hooks: TtfHooks = {}): QueryTtf | null {
+  /**
+   * 缓存键在**下载之前**就要算出来 —— 上游原文是
+   * `key = MessageDigest.getInstance("SHA-256").digest(data.toByteArray())`，
+   * 对 String 入参而言 `data` 是**URL 或 base64 文本本身**（不是字体字节）。
+   * 这意味着 `queryTTF(url)` 第二次调用**不会重新下载**（先命中缓存再发请求）；
+   * 若改成「先下载再按字节算键」，同一只 3MB 字体每章都白下一次 —— 那是实打实的流量与耗时。
+   */
+  const keyOf = (x: string | Uint8Array): string =>
+    createHash('sha256').update(typeof x === 'string' ? Buffer.from(x, 'utf-8') : x).digest('hex');
+
+  let bytes: Uint8Array | undefined;
+  let key = '';
+  if (typeof data === 'string') {
+    const s = data.trim();
+    if (!s) return null;
+    key = useCache ? keyOf(s) : '';
+    if (key) {
+      const hit = ttfCache.get(key);
+      if (hit) return toJavaQueryTtf(hit);
+    }
+    if (/^https?:\/\//i.test(s)) {
+      bytes = syncHttpByteArray(s, hooks.baseHeaders, {
+        ...(hooks.sync?.transport ? { transport: hooks.sync.transport } : {}),
+        ...(hooks.sync?.timeoutMs ? { timeoutMs: hooks.sync.timeoutMs } : {}),
+      });
+      if (!bytes) return null; // 网络失败/非 2xx ⇒ 上游语义：字体不可用
+    } else {
+      const b64 = /^data:[^,]*;base64,/i.test(s) ? s.slice(s.indexOf(',') + 1) : s;
+      if (!/^[A-Za-z0-9+/=\s]+$/.test(b64)) {
+        throw new Error('queryTTF: 入参既不是 http(s) 地址也不是 base64 字体数据');
+      }
+      bytes = new Uint8Array(Buffer.from(b64.replace(/\s+/g, ''), 'base64'));
+    }
+  } else if (data instanceof Uint8Array) {
+    bytes = data;
+    key = useCache ? keyOf(data) : '';
+    if (key) {
+      const hit = ttfCache.get(key);
+      if (hit) return toJavaQueryTtf(hit);
+    }
+  } else if (data instanceof ArrayBuffer) {
+    const u8 = new Uint8Array(data);
+    bytes = u8;
+    key = useCache ? keyOf(u8) : '';
+    if (key) {
+      const hit = ttfCache.get(key);
+      if (hit) return toJavaQueryTtf(hit);
+    }
+  } else {
+    return null; // 上游 `else -> return null`
+  }
+  if (!bytes || bytes.length < 12) {
+    throw new Error(`queryTTF: 字体数据为空或过短（${bytes?.length ?? 0} 字节）`);
+  }
+
+  const parsed = parseTtf(bytes); // 抛错时上游也是抛 —— 但消息要能指认「字体有问题」
+  if (key) {
+    if (ttfCache.size >= TTF_CACHE_MAX) {
+      const oldest = ttfCache.keys().next().value;
+      if (oldest !== undefined) ttfCache.delete(oldest);
+    }
+    ttfCache.set(key, parsed);
+  }
+  return toJavaQueryTtf(parsed);
 }
 
 /**
@@ -1269,6 +1468,33 @@ function makeJavaStub(
     base64Encode: (s: string) => Buffer.from(String(s), 'utf-8').toString('base64'),
     base64Decode: (s: string) => Buffer.from(String(s), 'base64').toString('utf-8'),
     base64DecodeToByteArray: (s: string) => new Uint8Array(Buffer.from(String(s), 'base64')),
+    /**
+     * `#614` **字体反爬**（上游 `JsExtensions.kt:1052-1166` + `analyzeRule/QueryTTF.java`）。
+     *
+     * 用法（语料唯一用例：🔞爱丽丝书屋）：
+     * ```
+     * ct = java.replaceFont(ct,
+     *        java.queryBase64TTF(css里的 ttf;base64,…),   // 站点下发的「错」字体
+     *        java.queryTTF('https://…/SourceHanSansCN-Regular.ttf'),  // 原始「对」字体
+     *        true)                                        // filter：删掉没有轮廓的字符
+     * ```
+     * 三件套的语义与坑见 `core/font/ttf.ts` 头注；这里只负责**取字节 + 缓存**：
+     *  · `data` 支持 url / base64 / ByteArray（上游 `queryTTF(Any?)` 三形态）；
+     *  · 缓存键 = 字节的 sha256（上游 `AppCacheManager.getQueryTTF` 同口径，但**只放内存**：
+     *    字体是 1~10MB 级，落盘得不偿失；一次求值里同一只字体常被调多次）；
+     *  · 取不到/解析失败 ⇒ **抛错**（上游 `queryTTF` 也是 catch 后 rethrow）——
+     *    静默返回 null 会让源作者以为「规则没错、就是字没变」，那是最难查的一类。
+     */
+    queryTTF: (data: unknown, useCache?: unknown) => queryTtfOf(data, useCache !== false && useCache !== 'false', hooks),
+    /** 上游已标 `@Deprecated`（等价 `queryTTF(data)`），保留只为语料兼容 */
+    queryBase64TTF: (data: unknown) => queryTtfOf(data, true, hooks),
+    replaceFont: (text: unknown, errorTtf?: unknown, correctTtf?: unknown, filter?: unknown) =>
+      replaceFontImpl(
+        String(text ?? ''),
+        asQueryTtf(errorTtf),
+        asQueryTtf(correctTtf),
+        filter === true || filter === 'true' || filter === 1,
+      ),
     hexDecodeToString: (s: string) => Buffer.from(hexStrict(String(s)), 'hex').toString('utf-8'),
     hexEncodeToString: (s: string) => Buffer.from(String(s), 'utf-8').toString('hex'),
     md5Encode: (s: string) => createHash('md5').update(String(s)).digest('hex'),
@@ -4116,6 +4342,38 @@ export async function hostRpc(
       fileWarn(`worker:${method}`, `java.${method} 失败：${e instanceof Error ? e.message : String(e)}`);
       return method === 'readFile' || method === 'getZipByteArrayContent' ? null : '';
     }
+  }
+  /**
+   * `#614` —— worker 的 `java.queryTTF / queryBase64TTF / replaceFont`。
+   *
+   * 为什么整个落到宿主：TTF 解析在 `core/font/ttf.ts`（几百行），**不可能**塞进 worker 模板串；
+   * 而且解析结果（字形映射表）是几万个键的对象，逐次回传比解析本身还贵。
+   * 所以 worker 拿到的是**句柄** `{__ttfId}`（与 `#613` 的 `getFile` 退化成路径字符串同一手法，
+   * 都已在本文件头注 §「worker 侧退化」里写明）。两次调用之间句柄在宿主侧存活：
+   *  · `queryTTF(...)` → 句柄；`replaceFont(text, err, corr, filter)` → 宿主按 id 取回真对象。
+   *
+   * ⚠️ 句柄有上限（16 只）：一次求值里字体不会更多；超了按插入序淘汰最早的
+   * （那只字体已被替换过的文本不会再用到，淘汰后若还来 `replaceFont` 会退化成「原样返回」）。
+   */
+  if (method === 'queryTTF' || method === 'queryBase64TTF') {
+    const a = (args ?? {}) as { data?: unknown; useCache?: unknown };
+    const q = queryTtfOf(a.data, a.useCache !== false && a.useCache !== 'false', {
+      ...(defaultHeaders ? { baseHeaders: () => defaultHeaders() ?? {} } : {}),
+    });
+    if (!q) return null;
+    const id = `ttf${++ttfHandleSeq}`;
+    ttfHandles.set(id, q);
+    if (ttfHandles.size > TTF_HANDLE_MAX) {
+      const oldest = ttfHandles.keys().next().value;
+      if (oldest !== undefined) ttfHandles.delete(oldest);
+    }
+    return { __ttfId: id };
+  }
+  if (method === 'replaceFont') {
+    const a = (args ?? {}) as { text?: unknown; errId?: unknown; corrId?: unknown; filter?: unknown };
+    const err = ttfHandles.get(String(a.errId ?? '')) ?? null;
+    const corr = ttfHandles.get(String(a.corrId ?? '')) ?? null;
+    return replaceFontImpl(String(a.text ?? ''), err, corr, a.filter === true || a.filter === 'true');
   }
   /**
    * `#411` —— worker 的 `java.importScript / cacheFile / readTxtFile / deleteFile`。

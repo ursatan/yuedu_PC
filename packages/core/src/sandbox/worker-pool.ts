@@ -2621,6 +2621,19 @@ async function runEval(msg, retried) {
       getFile: (p) => rpc('getFile', { path: String(p == null ? '' : p) }),
       readFile: (p) => rpc('readFile', { path: String(p == null ? '' : p) }),
       getTxtInFolder: (p) => rpc('getTxtInFolder', { path: String(p == null ? '' : p) }),
+      /* #614 字体反爬（宿主实现）：TTF 解析在宿主（core/font/ttf.ts），
+         worker 只拿到句柄 {__ttfId}（与 getFile 退化成路径字符串同一手法）。
+         字节用 structured clone 直传（Uint8Array 可克隆），不额外编码。 */
+      queryTTF: (data, useCache) =>
+        rpc('queryTTF', { data: data, useCache: useCache === undefined ? true : useCache }),
+      queryBase64TTF: (data) => rpc('queryBase64TTF', { data: data }),
+      replaceFont: (text, errTtf, corrTtf, filter) =>
+        rpc('replaceFont', {
+          text: String(text == null ? '' : text),
+          errId: errTtf && errTtf.__ttfId ? errTtf.__ttfId : '',
+          corrId: corrTtf && corrTtf.__ttfId ? corrTtf.__ttfId : '',
+          filter: filter === true || filter === 'true' || filter === 1,
+        }),
       /* #615 zip（宿主实现）：unzipFile 返回相对路径；getZip* 走宿主解码 */
       unzipFile: (p) => rpc('unzipFile', { path: String(p == null ? '' : p) }),
       unArchiveFile: (p) => rpc('unArchiveFile', { path: String(p == null ? '' : p) }),

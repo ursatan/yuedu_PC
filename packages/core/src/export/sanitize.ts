@@ -24,6 +24,15 @@ import { urlOptionText } from '../source-match';
 
 /** 上游 `AppPattern.imgPattern`（**只认双引号 src**，上游如此；单引号插图不会被这里处理） */
 const IMG_PATTERN = /<img[^>]*src="([^"]*(?:"[^>]+\})?)"[^>]*>/g;
+
+/**
+ * 同一只正则 **导出给 `#626`**（图片转存要按 `src` 改写路径）。
+ *
+ * 为什么必须共用而不是各写一条：这条正则的怪样子（`(?:"[^>]+\})?` 那截）是为
+ * 「src 里带 `,{...}` 选项尾巴、内层引号被写成实体」这类真实形态专门调的；
+ * 复制一份改一处忘一处，就会出现「净化剔掉了这张图、转存又去抓它」这种自相矛盾。
+ */
+export const EXPORT_IMG_PATTERN = IMG_PATTERN;
 /** 导出前一律删掉的不可见字符 */
 const INVISIBLE = /[\u200B\uFEFF]/g;
 

@@ -19,15 +19,32 @@
  * 缓存缺失才发请求 —— 语义与上游一致，且「导出已下载的书」不会再打源站。
  */
 
-import { buildEpub, buildTxt, exportFileName, type ExportChapterLike } from '@yuedu/core';
+import {
+  buildEpub,
+  buildTxt,
+  collectExportImages,
+  exportFileName,
+  imageFetchUrlOf,
+  type ExportChapterLike,
+  type ExportImageAsset,
+} from '@yuedu/core';
 
 /** 与 `download-manager.ts` 同值（章内并发 / 重试），改动请两边一起改 */
 export const EXPORT_CONCURRENCY = 3;
 export const EXPORT_RETRY = 3;
+/**
+ * `#626` 图片下载并发。比正文低（3）：图片是「一次几十上百个小响应」，
+ * 高并发容易撞源站的限流（实测漫画站在 6 并发开始返 429）。
+ */
+export const EXPORT_IMAGE_CONCURRENCY = 4;
+/** `#626` 单张图重试次数（图片失败不阻断导出，所以只重试一次即可） */
+export const EXPORT_IMAGE_RETRY = 1;
 
 export interface ExportChapterSource {
   title: string;
   isVolume?: boolean;
+  /** 章节地址（`#626` 用来补全正文图片的相对地址；缺省 ⇒ 相对图片原样保留） */
+  url?: string;
 }
 
 export interface ExportChapterContent {
@@ -51,6 +68,15 @@ export interface ExportDeps {
   ): { paragraphs: string[]; used?: number[] };
   /** 净化章节标题（返回 maybe-used 规则 id 同正文） */
   purifyTitle?(title: string, ch: ExportChapterSource, index: number): { title: string; used?: number[] };
+  /**
+   * `#626` 取一张图片的字节（实现方走 `/api/proxy?u=…&sid=…`，才能带上源的
+   * Referer/UA/Cookie —— 漫画站几乎都防盗链）。返回 null = 这张图没有，导出继续。
+   *
+   * 不给这个依赖 ⇒ 不做图片转存（正文保持远程地址，与 `#620` 行为一致）。
+   */
+  fetchImage?(url: string, ch: ExportChapterSource): Promise<Uint8Array | null>;
+  /** `#626` 取封面字节（不给就导出不生成封面页） */
+  fetchCover?(): Promise<{ src: string; data: Uint8Array } | null>;
   concurrency?: number;
   retry?: number;
   /** 取消信号（导出是长任务，用户可能中途走人） */
@@ -70,6 +96,11 @@ export interface ExportRequest {
   includeChapterTitle?: boolean;
   /** 是否写书头（书名/作者/简介） */
   includeHeader?: boolean;
+  /**
+   * `#626` 是否把正文图片转存进 epub（默认 **true**；仅 epub 有效）。
+   * 关掉 = 正文保持远程图片地址（`#620` 的老行为）。
+   */
+  embedImages?: boolean;
 }
 
 export interface ExportStats {
@@ -83,6 +114,11 @@ export interface ExportStats {
   failed: number;
   /** 起效的净化规则数（去重后；对不上就说明导出没走净化） */
   replaceUsed: number;
+  /**
+   * `#626` 图片统计（txt 恒为 0）。
+   * `failed` 必须上报：图片挂了**不影响导出成功**，用户只能靠这个数字知道「少了几张图」。
+   */
+  images: { total: number; embedded: number; failed: number };
 }
 
 export interface ExportResult {
@@ -120,7 +156,14 @@ export function htmlToPlainParagraphs(html: string): string[] {
 export async function exportBook(
   req: ExportRequest,
   deps: ExportDeps,
-  onProgress?: (p: { done: number; total: number; failed: number }) => void,
+  onProgress?: (p: {
+    done: number;
+    total: number;
+    failed: number;
+    /** `#626`：区分「取正文」与「取图片」两个阶段（进度条文案不同） */
+    phase?: 'chapters' | 'images';
+    images?: { done: number; total: number; failed: number };
+  }) => void,
 ): Promise<ExportResult> {
   const from = Math.max(0, req.from ?? 0);
   const to = Math.min(req.chapters.length - 1, req.to ?? req.chapters.length - 1);
@@ -131,7 +174,14 @@ export async function exportBook(
   }
 
   const out: ExportChapterLike[] = new Array(picked.length);
-  const stats: ExportStats = { total: picked.length, written: 0, skipped: 0, failed: 0, replaceUsed: 0 };
+  const stats: ExportStats = {
+    total: picked.length,
+    written: 0,
+    skipped: 0,
+    failed: 0,
+    replaceUsed: 0,
+    images: { total: 0, embedded: 0, failed: 0 },
+  };
   const usedRules = new Set<string>();
   const concurrency = Math.max(1, deps.concurrency ?? EXPORT_CONCURRENCY);
   const retry = Math.max(0, deps.retry ?? EXPORT_RETRY);
@@ -207,12 +257,80 @@ export async function exportBook(
   const includeChapterTitle = req.includeChapterTitle !== false;
 
   if (req.format === 'epub') {
+    /**
+     * `#626` 图片转存：**先按正文实际内容算清单，再并发取字节**。
+     *
+     * 顺序不能反：清单必须来自**净化后**的段落（`collectExportImages` 内部先跑
+     * `sanitizeExportContent`），否则会去抓那些「导出时注定被剔掉」的段评图
+     * ——在慢源上就是白等几十秒，且 stats 里的数字与正文对不上。
+     */
+    const wantImages = new Map<string, string>(); // 原样 src → 绝对地址
+    if (deps.fetchImage && req.embedImages !== false) {
+      out.forEach((c, i) => {
+        if (!c?.paragraphs?.length) return;
+        const ch = picked[i]!.ch;
+        for (const src of collectExportImages(c.paragraphs)) {
+          if (wantImages.has(src)) continue;
+          wantImages.set(src, imageFetchUrlOf(ch.url ?? '', src).trim());
+        }
+      });
+    }
+    // 同一张图可能在多章出现（相对/绝对两种写法 ⇒ 两个 rawSrc、同一个 URL）⇒ 按 URL 只下一次
+    const uniqUrls = [...new Set([...wantImages.values()].filter(Boolean))];
+    const bytesByUrl = new Map<string, Uint8Array | null>();
+    stats.images.total = uniqUrls.length;
+    if (uniqUrls.length) {
+      let imgCursor = 0;
+      let imgDone = 0;
+      const imgConcurrency = Math.max(1, Math.min(EXPORT_IMAGE_CONCURRENCY, uniqUrls.length));
+      await Promise.all(
+        Array.from({ length: imgConcurrency }, async () => {
+          for (;;) {
+            const i = imgCursor++;
+            if (i >= uniqUrls.length) return;
+            if (deps.isCancelled?.()) throw new Error('EXPORT_CANCELLED');
+            const url = uniqUrls[i]!;
+            let got: Uint8Array | null = null;
+            for (let attempt = 0; attempt <= EXPORT_IMAGE_RETRY; attempt++) {
+              try {
+                got = await deps.fetchImage!(url, picked[0]!.ch);
+                if (got && got.length) break;
+                got = null;
+              } catch {
+                got = null;
+              }
+            }
+            bytesByUrl.set(url, got);
+            if (!got) stats.images.failed += 1;
+            imgDone += 1;
+            onProgress?.({
+              done: stats.total,
+              total: stats.total,
+              failed: stats.failed,
+              phase: 'images',
+              images: { done: imgDone, total: uniqUrls.length, failed: stats.images.failed },
+            });
+          }
+        }),
+      );
+    }
+    const assets: ExportImageAsset[] = [];
+    for (const [src, url] of wantImages) {
+      const data = url ? bytesByUrl.get(url) : null;
+      if (!data || !data.length) continue; // 取不到 ⇒ 正文保留原地址（不阻断导出）
+      assets.push({ src, url: url || src, data });
+      stats.images.embedded += 1;
+    }
+    const coverHit = deps.fetchCover ? await deps.fetchCover().catch(() => null) : null;
+
     const bytes = await buildEpub({
       name: req.name,
       author: req.author,
       intro: req.intro,
       chapters: out,
       includeChapterTitle,
+      ...(assets.length ? { images: assets } : {}),
+      ...(coverHit?.data?.length ? { cover: { src: coverHit.src, data: coverHit.data } } : {}),
     });
     return {
       blob: new Blob([bytes as unknown as BlobPart], { type: 'application/epub+zip' }),

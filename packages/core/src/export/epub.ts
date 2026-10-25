@@ -13,12 +13,13 @@
  * - **段评图剔掉**（`sanitizeExportContent`），普通插图**保留**（txt 才删图）。
  *
  * ## 与上游的已知差异（显式挂账，不假装一致）
- * 上游 `fixPic()` 会**把正文里的图片下载进 epub**（`BookHelp.getImage` → `LazyResourceProvider`）。
- * 本仓 v1 **不下载图片**：正文里的 `<img src>` 保持原地址（远程图）。
- * 原因：下载图片要走源站（带 Referer/防盗链/解密），在浏览器里做会撞 CORS；
- * 放服务端做又与「导出在前端跑、复用 web 替换规则」的架构冲突。影响面：**文本类源几乎无图**，
- * 图片/漫画类源导 epub 会得到「远程图」—— 静读天下等阅读器能显示，部分阅读器会留白。
- * 后续要么在服务端加一次「图片转存」接口，要么复用已有的图片代理缓存，号已挂 `#626`。
+ * `#626` 起**正文图片与封面会转存进 epub**（上游 `fixPic()` / `setCover()` 的等价物），
+ * 但仍有三处差异：
+ *  1. 上游「图片必须已在本机缓存」（`BookHelp.getImage` 只查缓存、不下载）⇒ 我们由调用方
+ *     取字节后传入；**取不到的图保持原 URL**（阅读器联网仍能显示，不阻断导出）。
+ *  2. 上游还有 `Text/intro.html`（简介页）与 `Styles/fonts.css`、`Images/logo.png` 等资源，
+ *     我们只有封面页 + 正文页（简介已写进 `dc:description`）。
+ *  3. 上游按 URL 后缀命名图片，我们**先嗅魔数**再退回后缀（源站后缀常年不可信）。
  *
  * ## 容器结构（EPUB 3 + 兼容 EPUB 2 的 NCX）
  * ```
@@ -28,12 +29,22 @@
  * OEBPS/toc.ncx                  ← EPUB2 阅读器（静读天下老版本）靠它出目录
  * OEBPS/nav.xhtml                ← EPUB3 导航
  * OEBPS/style.css
+ * OEBPS/text/cover.xhtml         ← `#626`：有封面时才有
  * OEBPS/text/chapter-0001.xhtml …
+ * OEBPS/Images/<md5-16>.<ext>    ← `#626`：转存的正文图与封面
  * ```
  */
 
 import { zipFiles, browserDeflate, type DeflateFn, type ZipInputFile } from './zip-write';
 import { sanitizeExportContent } from './sanitize';
+import {
+  imageFileNameOf,
+  imageMediaTypeOf,
+  imageSuffixOf,
+  rewriteImgSrc,
+  sniffImageType,
+  type ExportImageAsset,
+} from './images';
 import type { ExportChapterLike } from './txt';
 
 const enc = new TextEncoder();
@@ -47,7 +58,7 @@ function xmlEscape(s: string): string {
 }
 
 /** 正文段落 → xhtml 片段：图片行原样保留 `<img>`，其余按段落包 `<p>` */
-function paragraphsToXhtml(paragraphs: readonly string[]): string {
+function paragraphsToXhtml(paragraphs: readonly string[], images: ReadonlyMap<string, string>): string {
   const out: string[] = [];
   for (const raw of paragraphs) {
     const p = String(raw ?? '');
@@ -55,11 +66,13 @@ function paragraphsToXhtml(paragraphs: readonly string[]): string {
     // 上游 `sanitizeExportContent`：剔掉段评图（点开是评论，不是内容）
     const clean = sanitizeExportContent(p).trim();
     if (!clean) continue;
-    if (/^\s*<img\b/i.test(clean)) {
+    // `#626`：命中已转存的图片 ⇒ 改写成 `../Images/…`（未命中的保持原地址）
+    const body = images.size ? rewriteImgSrc(clean, images) : clean;
+    if (/^\s*<img\b/i.test(body)) {
       // 整段是一张图（图片/漫画源）⇒ 包一层 div，不做段落缩进
-      out.push(`<div class="img">${clean}</div>`);
+      out.push(`<div class="img">${body}</div>`);
     } else {
-      out.push(`<p>${clean.replace(/\n+/g, '<br/>')}</p>`);
+      out.push(`<p>${body.replace(/\n+/g, '<br/>')}</p>`);
     }
   }
   return out.join('\n');
@@ -90,6 +103,13 @@ export interface EpubBuildInput {
   language?: string;
   /** 出版者（默认 `Legado`，与上游一致） */
   publisher?: string;
+  /**
+   * `#626` 正文图片（已取到字节）。键是正文里 `<img src>` 的**原样值**，
+   * 用 `collectExportImages()` 取（保证与渲染同一条判据）。
+   */
+  images?: readonly ExportImageAsset[];
+  /** `#626` 封面（上游 `setCover`；取不到就别传，不生成封面页） */
+  cover?: ExportImageAsset;
 }
 
 export interface EpubBuildOptions {
@@ -98,9 +118,15 @@ export interface EpubBuildOptions {
 }
 
 /** 单章 → xhtml 文档 */
-function chapterXhtml(title: string, paragraphs: readonly string[], withTitle: boolean, isVolume: boolean): string {
+function chapterXhtml(
+  title: string,
+  paragraphs: readonly string[],
+  withTitle: boolean,
+  isVolume: boolean,
+  images: ReadonlyMap<string, string>,
+): string {
   const h = withTitle && title ? `<h2>${xmlEscape(title)}</h2>` : '';
-  const body = isVolume ? '' : paragraphsToXhtml(paragraphs);
+  const body = isVolume ? '' : paragraphsToXhtml(paragraphs, images);
   return `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh">
@@ -126,7 +152,40 @@ export async function buildEpub(input: EpubBuildInput, opts: EpubBuildOptions = 
   const chapters = input.chapters.filter((c) => c.paragraphs != null || c.isVolume);
   const files: ZipInputFile[] = [];
 
-  // ① mimetype 必须第一个且 STORED（EPUB OCF 规范的硬要求，压缩了就判非法）
+  /**
+   * ① `#626` 图片清单：**先按字节嗅类型再定名**。
+   *
+   * 两个 map 各管一事（别合并）：
+   *  · `imgBySrc` —— 改写正文用，键是正文里的**原样 src**；
+   *  · `imgByHref` —— 落盘用，键是归档内路径（同图不同 src 写法会得到不同 href，
+   *    与上游 `md5Encode16(src)` 的行为一致）。
+   */
+  const imgBySrc = new Map<string, string>();
+  const imgByHref = new Map<string, { data: Uint8Array; mediaType: string }>();
+  for (const a of input.images ?? []) {
+    const src = String(a?.src ?? '');
+    const data = a?.data;
+    if (!src || !data || !data.length || imgBySrc.has(src)) continue;
+    const nameKey = String(a.url ?? '') || src; // 有绝对地址就按它定名（同一张图两种写法只落一份）
+    const t = sniffImageType(data);
+    const href = imageFileNameOf(nameKey, t);
+    imgBySrc.set(src, href);
+    if (!imgByHref.has(href)) imgByHref.set(href, { data, mediaType: imageMediaTypeOf(nameKey, t) });
+  }
+
+  /** 封面（上游 `setCover` 失败是 `runCatching` 静默的 —— 我们同样「没字节就没有封面页」） */
+  const coverData = input.cover?.data;
+  const coverKey = String(input.cover?.url ?? '') || String(input.cover?.src ?? '');
+  const cover =
+    coverData && coverData.length
+      ? (() => {
+          const t = sniffImageType(coverData);
+          const ext = t?.ext ?? imageSuffixOf(coverKey);
+          return { href: `Images/cover.${ext}`, data: coverData, mediaType: imageMediaTypeOf(coverKey, t) };
+        })()
+      : undefined;
+
+  // ② mimetype 必须第一个且 STORED（EPUB OCF 规范的硬要求，压缩了就判非法）
   files.push({ path: 'mimetype', data: enc.encode('application/epub+zip'), store: true });
 
   files.push({
@@ -147,11 +206,29 @@ h2 { font-size: 1.15em; }
 p { margin: 0; text-indent: 2em; }
 div.img { margin: 0.4em 0; text-align: center; }
 div.img img { max-width: 100%; height: auto; }
-body.volume h2 { text-align: center; font-size: 1.4em; margin: 2em 0; }`),
+body.volume h2 { text-align: center; font-size: 1.4em; margin: 2em 0; }
+body.cover { margin: 0; text-align: center; }
+body.cover img { max-width: 100%; max-height: 100vh; }`),
   });
 
-  // ② 章节
+  // ③ 封面页 + 正文图片（两者都 `store: true`：jpg/png 已经是压缩格式，再 deflate 纯粹烧 CPU）
   const spine: { id: string; href: string }[] = [];
+  if (cover) {
+    files.push({ path: `OEBPS/${cover.href}`, data: cover.data, store: true });
+    files.push({
+      path: 'OEBPS/text/cover.xhtml',
+      data: enc.encode(`<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${lang}">
+<head><meta charset="utf-8"/><title>${xmlEscape(input.name)}</title><link rel="stylesheet" type="text/css" href="../style.css"/></head>
+<body class="cover"><div class="img"><img src="../${cover.href}" alt="${xmlEscape(input.name)}"/></div></body>
+</html>`),
+    });
+    spine.push({ id: 'cover', href: 'text/cover.xhtml' });
+  }
+  for (const [href, f] of imgByHref) files.push({ path: `OEBPS/${href}`, data: f.data, store: true });
+
+  // ④ 章节
   const navPoints: { id: string; title: string; href: string }[] = [];
   chapters.forEach((c, i) => {
     const n = String(i + 1).padStart(4, '0');
@@ -159,13 +236,13 @@ body.volume h2 { text-align: center; font-size: 1.4em; margin: 2em 0; }`),
     const href = `text/chapter-${n}.xhtml`;
     files.push({
       path: `OEBPS/${href}`,
-      data: enc.encode(chapterXhtml(c.title, c.paragraphs ?? [], withTitle, !!c.isVolume)),
+      data: enc.encode(chapterXhtml(c.title, c.paragraphs ?? [], withTitle, !!c.isVolume, imgBySrc)),
     });
     spine.push({ id: cid, href });
     navPoints.push({ id: `nav${n}`, title: c.title || `第 ${i + 1} 节`, href });
   });
 
-  // ③ nav.xhtml（EPUB3）
+  // ⑤ nav.xhtml（EPUB3）
   files.push({
     path: 'OEBPS/nav.xhtml',
     data: enc.encode(`<?xml version="1.0" encoding="utf-8"?>
@@ -200,12 +277,22 @@ ${navPoints
 </ncx>`),
   });
 
-  // ⑤ content.opf
+  // ⑥ content.opf
   const manifestItems = [
     '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
     '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>',
     '<item id="css" href="style.css" media-type="text/css"/>',
-    ...spine.map((s) => `<item id="${s.id}" href="${s.href}" media-type="application/xhtml+xml"/>`),
+    ...(cover
+      ? [`<item id="cover-img" href="${cover.href}" media-type="${cover.mediaType}" properties="cover-image"/>`]
+      : []),
+    ...[...imgByHref].map(
+      ([href, f], i) =>
+        `<item id="img${String(i + 1).padStart(3, '0')}" href="${href}" media-type="${f.mediaType}"/>`,
+    ),
+    ...spine
+      .filter((s) => s.id !== 'cover')
+      .map((s) => `<item id="${s.id}" href="${s.href}" media-type="application/xhtml+xml"/>`),
+    ...(cover ? ['<item id="cover" href="text/cover.xhtml" media-type="application/xhtml+xml"/>'] : []),
   ];
   files.push({
     path: 'OEBPS/content.opf',
@@ -218,6 +305,7 @@ ${navPoints
 <dc:language>${xmlEscape(lang)}</dc:language>
 <dc:publisher>${xmlEscape(publisher)}</dc:publisher>
 <dc:description>${xmlEscape(input.intro ?? '')}</dc:description>
+${cover ? '<meta name="cover" content="cover-img"/>' : ''}
 <meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d+Z$/, 'Z')}</meta>
 </metadata>
 <manifest>
