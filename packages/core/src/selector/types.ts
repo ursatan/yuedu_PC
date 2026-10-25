@@ -55,6 +55,21 @@ export const INFOMAP_ENTRIES_KEY = '__yueduInfoMapEntries';
  * `java.getElements('class.comic-contain@amp-img')`）在**空内容**上求值 ⇒ 恒空 ⇒ 正文 0 段。
  */
 export const RULE_CONTENT_KEY = '__yueduRuleContent';
+/**
+ * **JSON 上下文标记**（`#628`，宿主侧路由用，worker 侧不消费）。
+ *
+ * 为什么需要：`documentNeedsL1` 里有一句 `if (!hasContentString) return true` ——
+ * 内容是「非字符串」时无条件留 L1，理由是「HTML 内容可能要靠 `document` 解析」。
+ * 但 **JSON 上下文**（`AnalyzeRule.isJson`，内容已解析成对象）里 `document` 指向的是
+ * 渲染页 DOM，与内容无关，`document` 出现与否都不构成「必须 L1」的理由。
+ *
+ * 实测代价（七猫 3.9.61，1627 章目录）：jsLib 56KB 里 36 处 `document` 全在**段评 UI 的
+ * HTML 载荷字符串**里（`script='<script>…'`，这边永不执行），而 `#536b` 的可达性分析
+ * 本来已能判定「不可达 ⇒ 可进 worker」—— 却被上面那句短路绕过（目录求值的 content 是
+ * JSON 元素）⇒ 1612 章逐章回 L1 ⇒ `l1-eval` 1617 次 / 4.8s，目录 12s。
+ * 带上本标记后，JSON 上下文不再被该短路拦截，改由可达性分析决定。
+ */
+export const JSON_CTX_KEY = '__yueduJsonCtx';
 /** 只给宿主用的原始 infoMap（Map 实例不可克隆，不进 worker，只用来服务 worker 的写入 RPC） */
 export const INFOMAP_RAW_KEY = '__yueduInfoMapRaw';
 

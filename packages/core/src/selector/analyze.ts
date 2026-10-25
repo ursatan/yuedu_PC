@@ -9,7 +9,7 @@
  */
 
 import type { AnalyzeEnv } from './types';
-import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, DOCUMENT_THUNK, RULE_CONTENT_KEY } from './types';
+import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, DOCUMENT_THUNK, RULE_CONTENT_KEY, JSON_CTX_KEY } from './types';
 import { splitSourceRule, resolvePlaceholders, resolvePlaceholdersSync, splitClean, isRuleExpr, getVarValue } from './rule-analyzer';
 import { cssGetString, cssGetElements } from './css';
 import { xpathGetString, xpathGetElements } from './xpath';
@@ -1729,6 +1729,9 @@ export class AnalyzeRule {
       // `document` 的惰性工厂（挂账 #92）：求值器把它定义成 globalThis 上的 getter，
       // **只有脚本真的读 `document`** 时才解析内容（见 DOCUMENT_THUNK 注释与 js.ts 的 l1Eval）。
       [DOCUMENT_THUNK]: () => this.documentOf(running),
+      // `#628` JSON 上下文标记：内容已解析成对象 ⇒ `document`（渲染页 DOM）与内容无关，
+      // 不该因「jsLib 里出现 document」把整条规则锁死在 L1。见 JSON_CTX_KEY 头注。
+      ...(this.isJson ? { [JSON_CTX_KEY]: true } : {}),
     };
   }
 

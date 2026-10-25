@@ -71,7 +71,7 @@ import {
   mimeOfType,
 } from './js-file';
 import type { JsEvaluator } from './types';
-import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY, DOCUMENT_THUNK, RULE_CONTENT_KEY } from './types';
+import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY, DOCUMENT_THUNK, RULE_CONTENT_KEY, JSON_CTX_KEY } from './types';
 
 /**
  * org.jsoup.Jsoup 仿真：parse(html).select(css) → 元素 POJO 数组（带 size/get/text/attr/html/
@@ -4611,67 +4611,160 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     }
     return -1;
   };
-  const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  /** lib 里的名单外 document 用法是否**对当前规则不可达**（true = 可忽略，不锁 L1） */
-  const libDocUsageUnreachable = (libText: string, ruleCode: string): boolean => {
+  /**
+   * lib 的**函数级调用图**（`#628` 起按 libText 缓存）。
+   *
+   * 为什么必须缓存：建图要对 56KB lib 扫 87 个函数体，旧实现还对「每个函数 × 每个函数名」
+   * 各 `new RegExp` 一次（87×87 ≈ 7569 条边）**每次 eval 都重建**。
+   * 七猫 1612 章目录实测：`document` 判定这一步累计 ~1.5s 主线程 CPU（profile 里
+   * `RegExp: function\s+(...)` 579ms + `var\s+(...)` 521ms + `scanDecls` 226ms）。
+   * lib 在同一个求值器生命周期里是不变的 ⇒ 按 libText 缓存，只对 ruleCode 做 seed 闭包。
+   */
+  interface LibDocGraph {
+    names: Set<string>;
+    edges: Map<string, Set<string>>;
+    docFns: Set<string>;
+  }
+  const LIB_DOC_CACHE = new Map<string, LibDocGraph | null>();
+  /** 标识符切分（一次 match 代替「对每个已知函数名各 new RegExp」） */
+  const IDENT_RE = /[A-Za-z_$][\w$]*/g;
+  const identsOf = (s: string): Set<string> => new Set(s.match(IDENT_RE) ?? []);
+  const buildLibDocGraph = (libText: string): LibDocGraph | null => {
     const fns: Array<{ name: string; body: string }> = [];
     const re = /\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g;
     let m: RegExpExecArray | null;
     while ((m = re.exec(libText)) !== null) {
       const open = libText.indexOf('{', m.index);
-      if (open < 0) return false;
+      if (open < 0) return null;
       const close = matchBrace(libText, open);
-      if (close < 0) return false;
+      if (close < 0) return null;
       fns.push({ name: m[1]!, body: libText.slice(open + 1, close) });
     }
-    if (!fns.length) return false;
+    if (!fns.length) return null;
     const names = new Set(fns.map((f) => f.name));
     const stripDoc = (s: string): string => s.replace(DOCUMENT_WORKER_RE, ' ');
     const docFns = new Set(fns.filter((f) => /\bdocument\b/.test(stripDoc(f.body))).map((f) => f.name));
-    if (!docFns.size) return true; // lib 里没有名单外用法（调用方已判过，双保险）
     const edges = new Map<string, Set<string>>();
     for (const f of fns) {
+      const ids = identsOf(f.body);
       const refs = new Set<string>();
       for (const n of names) {
-        if (n === f.name) continue;
-        if (new RegExp(`\\b${escapeRe(n)}\\b`).test(f.body)) refs.add(n);
+        if (n !== f.name && ids.has(n)) refs.add(n);
       }
       edges.set(f.name, refs);
     }
-    const seed = [...names].filter((n) => new RegExp(`\\b${escapeRe(n)}\\b`).test(ruleCode));
+    return { names, edges, docFns };
+  };
+  /** lib 里的名单外 document 用法是否**对当前规则不可达**（true = 可忽略，不锁 L1） */
+  const libDocUsageUnreachable = (libText: string, ruleCode: string): boolean => {
+    let g = LIB_DOC_CACHE.get(libText);
+    if (g === undefined) {
+      g = buildLibDocGraph(libText);
+      // 上限 8：一个进程里同时活跃的 jsLib 不会多（清空而不是 LRU，够用且简单）
+      if (LIB_DOC_CACHE.size >= 8) LIB_DOC_CACHE.clear();
+      LIB_DOC_CACHE.set(libText, g);
+    }
+    // 解析失败（括号配不上等）⇒ 保守按「可达」处理（保持旧行为）
+    if (!g) return false;
+    if (!g.docFns.size) return true; // lib 里没有名单外用法（调用方已判过，双保险）
+    const ids = identsOf(ruleCode);
+    const seed = [...g.names].filter((n) => ids.has(n));
     const seen = new Set(seed);
     const q = [...seed];
     while (q.length) {
       const cur = q.shift()!;
-      for (const nxt of edges.get(cur) ?? []) {
+      for (const nxt of g.edges.get(cur) ?? []) {
         if (!seen.has(nxt)) {
           seen.add(nxt);
           q.push(nxt);
         }
       }
     }
-    return ![...docFns].some((n) => seen.has(n));
+    return ![...g.docFns].some((n) => seen.has(n));
   };
-  const documentNeedsL1 = (libText: string, code: string, hasContentString: boolean): boolean => {
-    if (!/\bdocument\b/.test(libText + code)) return false;
+  /**
+   * `#628`：lib 侧的三个判定（是否含 `document` / 去掉白名单成员后是否还剩 / 是否需类桥）
+   * **一律由调用方预计算后传入，本函数不碰 `lib`**。
+   *
+   * 为什么不能用**默认参数**兜底：默认参数是**调用时**求值，调用方省略一次就白跑一次
+   * 56KB 的 `replace` + `test`（1612 章 = 1612 遍）—— 那正是本批要消掉的开销，
+   * 用默认值会把它悄悄留在原地（注释说已缓存、代码仍在扫，是最难发现的那种漂移）。
+   * 故这里**不给默认值**，漏传即编译期报错。
+   */
+  const documentNeedsL1 = (
+    code: string,
+    hasContentString: boolean,
+    jsonCtx: boolean,
+    libHasDoc: boolean,
+    libDocLeft: boolean,
+  ): boolean => {
+    if (!libHasDoc && !/\bdocument\b/.test(code)) return false;
+    /**
+     * `#628` **JSON 上下文不因 `document` 留 L1**（七猫 1627 章目录 12s → 实测修复）。
+     *
+     * 为什么：下一句 `if (!hasContentString) return true` 把「内容是对象」一律当 L1，理由是
+     * 「HTML 内容可能要靠 document 解析」。但 `AnalyzeRule.isJson` 下内容已解析成对象，
+     * `document` 指向的是渲染页 DOM、与内容无关 ⇒ 它出现与否都不构成 L1 的理由。
+     *
+     * 代价实证：七猫 jsLib 56KB 的 36 处 `document` 全在**段评 UI 的 HTML 载荷字符串**里，
+     * `#536b` 的可达性分析本可判「不可达 ⇒ 进 worker」，却被上述短路绕过（目录 content 是
+     * JSON 元素）⇒ 1612 章逐章 `l1-eval`（实测 1617 次 / 4.8s，总 12s）⇒ 与手机端 2~3s 差 5 倍。
+     */
+    if (jsonCtx) return false;
     if (!hasContentString) return true;
     // 规则代码自身用了名单外成员 ⇒ 留 L1（这条不变）
     if (/\bdocument\b/.test(code.replace(DOCUMENT_WORKER_RE, ' '))) return true;
-    const libLeft = /\bdocument\b/.test(libText.replace(DOCUMENT_WORKER_RE, ' '));
-    if (!libLeft) return false;
+    if (!libDocLeft) return false;
     if (process.env['YUEDU_DOC_REACH'] === '0') return true; // 回退：旧行为
-    return !libDocUsageUnreachable(libText, code);
+    return !libDocUsageUnreachable(lib, code);
   };
+  /**
+   * `#628` **lib 部分的路由判定只算一次**。
+   *
+   * `needsJavaBridgeL1(lib + code)` 会对传入文本跑四组正则（`Packages.` / `JavaImporter` /
+   * `BitmapFactory|Canvas|Bitmap` / `packagesPaths`）。lib 固定而 code 每章变 ⇒ 旧写法把
+   * **56KB jsLib 反复扫了 1612 遍**（profile 实测这几条正则合计 >200ms 主线程 CPU）。
+   *
+   * 语义：lib 单独判为「需要类桥」⇒ 直接 L1（与拼接判定同结论）；否则再看 code。
+   * 唯一差异是「lib 尾 + code 头拼出一个关键词」这种跨界匹配 —— 正则都带 `\b` 且 lib 以
+   * 换行收尾，实际不存在；这个判据本身就只是文本启发式（真判据在 `java-bridge` 的类表）。
+   */
+  const libNeedsJavaBridge = lib ? needsJavaBridgeL1(lib) : false;
+  const libHasDocument = /\bdocument\b/.test(lib);
+  /** `#628`：lib 里「去掉白名单成员后是否还剩 `document`」也只算一次（同上面两个的理由） */
+  const libDocLeft = libHasDocument && /\bdocument\b/.test(lib.replace(DOCUMENT_WORKER_RE, ' '));
+  /**
+   * `#628` **lib 的预处理只在求值器创建时做一次**（原先写在每次求值的闭包里）。
+   *
+   * 为什么要动：`lib` 对同一个求值器是**常量**，但下面三件事原先每章都重跑一遍 ——
+   *   · `scanDecls(lib, …)`：对 56KB 跑 4 条声明扫描正则；
+   *   · `fixRhinoLetSelfRef(lib, …)`：另一遍全文本改写；
+   *   · 名单 `[...libFnsW]` / `[...libVarsW]` 的数组化。
+   * CPU profile 实证（七猫 1612 章目录、主线程 self time）：
+   *   `RegExp: function\s+(…` **577ms** + `RegExp: var\s+(…` **456ms** + `scanDecls` 本体 163ms
+   *   + `RegExp: \b(let|const)…` 115ms + `RegExp: let|const` 91ms ≈ **1.4s**，
+   *   占整段「求值+组装 6.9s」的 ~20% —— 全是**对同一份 lib 的重复劳动**。
+   *
+   * 语义不变：两个开关仍按环境变量读一次（同一次运行内不会被改）；`sendLib` 仍然只在 chain
+   * 模式下产出（legacy 分支本就把 lib 拼进 code，不单独下发）。
+   */
+  const chainW = process.env['YUEDU_JS_CHAINSCOPE'] !== '0';
+  const vmW = process.env['YUEDU_JS_VM'] !== '0';
+  const libFnsW = new Set<string>();
+  const libVarsW = new Set<string>();
+  if (lib) scanDecls(lib, libFnsW, libVarsW);
+  const sendLib = lib && chainW ? fixRhinoLetSelfRef(lib, libFnsW, LIB_SELFREF_LOOKUP) : '';
   return (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
     const src = bindings ?? {};
     // Java 类桥（JavaImporter / Packages.）：**lib + code 一起判** —— 四合一/聚合类源把
     // `JavaImporter`、`Packages.javax.crypto.*` 写在 jsLib，规则代码里只有 `qmXxx.call(this,…)`
     // （语料 11 源桥在 jsLib、7 源代码里零字面量）。只看 code 会判漏 → 落 worker → 类桩缺失 → 静默失败。
-    if (needsJavaBridgeL1(lib + code)) return l1(code, bindings);
+    // `#628`：lib 侧结论已缓存（见 libNeedsJavaBridge 注释），这里只判 code。
+    if (libNeedsJavaBridge || needsJavaBridgeL1(code)) return l1(code, bindings);
     // 引用 `document` 且用到 worker facade 撑不起的成员（或内容不是可下发字符串）⇒ 留 L1。
     // 见 `documentNeedsL1` 注释：改为**成员白名单**后，`document` 只写在 webView 载荷字符串里的源
     // （以及只读白名单成员的源）可落 worker ⇒ 其 `java.ajax` 不再阻塞主线程。
-    if (documentNeedsL1(lib, code, typeof src[RULE_CONTENT_KEY] === 'string')) return l1(code, bindings);
+    if (documentNeedsL1(code, typeof src[RULE_CONTENT_KEY] === 'string', src[JSON_CTX_KEY] === true, libHasDocument, libDocLeft)) return l1(code, bindings);
     const hostDomBound = (['$', 'result', 'src'] as const).some((k) => {
       const v = src[k];
       return v != null && typeof v !== 'string';
@@ -4851,23 +4944,19 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
      *  · `YUEDU_JS_VM=0`        ⇒ 不用 `node:vm`，仍在 worker 全局求值（旧行为）。
      * 四种组合都可跑，便于出问题时按开关二分归因。
      * （判据与 L1 的 `chainScope` 同式：默认开，显式 `=0` 才关。）
+     *
+     * `#628`：`chainW` / `vmW` / `libFnsW` / `libVarsW` / `sendLib` 已提到**求值器创建时**算一次
+     * （见上方 lib 预处理注释）——这里只剩 code 侧的事。
      */
-    const chainW = process.env['YUEDU_JS_CHAINSCOPE'] !== '0';
-    const vmW = process.env['YUEDU_JS_VM'] !== '0';
-    const libFnsW = new Set<string>();
-    const libVarsW = new Set<string>();
-    if (lib) scanDecls(lib, libFnsW, libVarsW);
     let sendCode: string;
-    let sendLib = '';
     const hoistFns = new Set<string>();
     const hoistVars = new Set<string>();
     if (chainW) {
       // chain：code 单独 normalize+fix（自引用查找走 `__yueduScope` ⇒ 原型链落到 libScope）；
-      // lib 单独 fix（查找走 `__yueduLibScope` ⇒ lib 工厂体内的作用域对象）。
+      // lib 单独 fix（查找走 `__yueduLibScope` ⇒ lib 工厂体内的作用域对象）——lib 那半已预计算。
       const codeNorm = fixRhinoLetSelfRef(normalizeRhinoSyntax(code), libFnsW);
       scanDecls(codeNorm, hoistFns, hoistVars);
       sendCode = inlineVarFnHoist(codeNorm);
-      if (lib) sendLib = fixRhinoLetSelfRef(lib, libFnsW, LIB_SELFREF_LOOKUP);
     } else {
       // legacy：与 10-25 前逐字一致（lib 拼进 code、名单扫合并文本）
       const combined = fixRhinoLetSelfRef(normalizeRhinoSyntax(lib + code), libFnsW);

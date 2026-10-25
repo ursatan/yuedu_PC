@@ -2918,6 +2918,13 @@ async function runEval(msg, retried) {
        * 会让规则里的 HJ_B 报 is not defined（#563 锁当场抓获）。
        */
       var libNames = (msg.libFns || []).concat(Array.isArray(msg.libVars) ? msg.libVars : []);
+      /**
+       * 注意 这里**不能**缓存复用 libScope（#628 试过，已回退）：
+       * lib 顶层会 this.xxx = ... 写到 realmGlobal，而 #624 的 realm.reset() 每次求值后
+       * 把 realm 全局复位 ⇒ 复用的 libScope 里那些闭包引用的全局已消失，实测**目录直接 0 章**。
+       * 也就是说「每次重跑 56KB lib」是 #624 语义的代价，不是疏漏；要省它就得改 reset 策略，
+       * 那是另一件事。当前保留每次重建（对齐上游「每次求值独立 isolate」的最保守解释）。
+       */
       var libFactory = __yueduLibFactory(msg.lib, libNames, natives, realm);
       var libScope = libFactory.call(realmGlobal);
       // 与 L1 同款兜底：工厂那一次若 source 缺失，用本次的（否则 with/原型链上读到 undefined 遮蔽真桩）
@@ -3240,19 +3247,47 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
   function flush(): void {
     refill();
     if (queue.length === 0) return;
-    for (const pw of pool) {
-      if (pw.busy || queue.length === 0) continue;
-      // 只与队首**同超时**的作业合批（预算语义必须一致，见上）
-      const timeoutMs = queue[0]!.timeoutMs;
-      const chunk: QueuedJob[] = [];
-      for (let i = 0; i < queue.length && chunk.length < BATCH_MAX; ) {
-        if (queue[i]!.timeoutMs !== timeoutMs) {
-          i += 1;
-          continue;
-        }
-        chunk.push(queue.splice(i, 1)[0]!);
+    /**
+     * `#628` **把批次均分给空闲 worker**（原实现让第一个 worker 吃掉整批 ⇒ 池退化成单线程）。
+     *
+     * 真实缺陷（2026-10-25 实测，真 worker 池）：`size=4` 下发 4 个各耗 100ms 的纯计算脚本，
+     * 总耗时 **400ms** —— 完全串行。原因就是旧实现「第一个空闲 worker 取队首最多 BATCH_MAX(32) 个」：
+     * 目录求值的 in-flight 只有 `YUEDU_TOC_CONC`(4) ⇒ 那 4 个全进了 worker[0] 的批，
+     * worker[1..3] 空转 ⇒ 七猫 1612 章实测 9.8ms/章（≈ 单 worker 串行）。
+     *
+     * `#480-b` 的 bench 没暴露它：那次是「1310 章 + 无界 `Promise.all`」⇒ 队列很深，
+     * 32 个一批自然会摊到 4 个 worker。可一旦调用方**有界并发**（正是 `#480-a` 的要求），
+     * 合批就把并行度吃掉了 —— 两个优化互相抵消。
+     *
+     * 修法：批大小 = `min(BATCH_MAX, ceil(候选数 / 空闲 worker 数))`：
+     *   · 浅队列（4 个 / 4 worker）⇒ 每 worker 1 个 ⇒ 真并行；
+     *   · 深队列（128 个 / 4 worker）⇒ 每 worker 32 个 ⇒ 仍保留合批摊薄往返。
+     * 语义不变：批内顺序执行、同批仍要求 timeoutMs 一致（预算语义必须一致）。
+     */
+    const idle = pool.filter((pw) => !pw.busy);
+    if (idle.length === 0) return;
+    const timeoutMs = queue[0]!.timeoutMs;
+    // 只挑与队首**同超时**的作业（其余留在队列原位，等对应批次）
+    const candidates: QueuedJob[] = [];
+    for (let i = 0; i < queue.length; ) {
+      if (queue[i]!.timeoutMs !== timeoutMs) {
+        i += 1;
+        continue;
       }
-      if (chunk.length) runChunk(pw, chunk, timeoutMs);
+      candidates.push(queue.splice(i, 1)[0]!);
+    }
+    if (candidates.length === 0) return;
+    const per = Math.max(1, Math.min(BATCH_MAX, Math.ceil(candidates.length / idle.length)));
+    let k = 0;
+    for (const pw of idle) {
+      if (k >= candidates.length) break;
+      const chunk = candidates.slice(k, k + per);
+      k += chunk.length;
+      runChunk(pw, chunk, timeoutMs);
+    }
+    if (k < candidates.length) {
+      // 派不完的放回队首（保持原顺序）：worker 一释放就会再 flush，不会饿死
+      queue.unshift(...candidates.slice(k));
     }
   }
 
