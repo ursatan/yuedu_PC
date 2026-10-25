@@ -49,9 +49,9 @@
 | A10 | 源变量 / source 面 | `BaseSource.kt:331-375`（`putVariable/getVariable/setVariable`、`put/get` 键值） | `core/source-stub.ts` + `store.ts` + 引擎 `prime/persistSourceState` | ✅ |
 | A11 | jsLib 三形态 | `SharedJsScope.kt:231-276`：JSON 映射表（逐 URL 下载 → ACache → eval）/ 单 URL / 内联 JS | `selector/js-lib.ts`（`resolveJsLibText`/`jsLibUrls`）+ 引擎 `resolveLib` | ✅ |
 | A12 | **jsLib 落盘（ACache）** | `SharedJsScope.kt:241-252`：`aCache.put(md5(url), js)` ⇒ 一个源只慢一次 | `#607` 新增 `primeJsLibCached`（内存→磁盘→网络三处，异步，键 `jslib:<md5>`） | ✅（本轮补齐） |
-| A13 | 每次求值独立 isolate | `ScriptBindings.chainTo`（`:32-46`，父可读/写落本层）+ `getShareScope()` 每次新建 + `preventExtensions` | L1 `with(__yueduScope)` + worker shim；**本作用域被 jsLib 污染靠 shim/名单止血** | 🔨 `#611` |
+| A13 | 每次求值独立 isolate | `ScriptBindings.chainTo`（`:32-46`，父可读/写落本层）+ `getShareScope()` 每次新建 + `preventExtensions` | `selector/js.ts` 的 `chainTo` 原型链作用域（`#611` step1~3 全落地）+ worker 侧独立 lib 作用域 + `sandbox/worker-pool.ts` 的 `node:vm` 真隔离（`#624`） | ✅ `#611`（默认开；`YUEDU_JS_CHAINSCOPE=0` / `YUEDU_JS_VM=0` 可回退） |
 | A14 | CryptoJS 注入 | `SharedJsScope.kt:55-101`（assets `scripts/cryptojs.min.js` + SecureRandom 补丁） | 不注入 CryptoJS 脚本，直接给 `java-bridge` 的 AES/DES/RSA/HMAC/MD5（Node crypto） | ✅（有意偏离：等价能力、免 200KB 脚本） |
-| A15 | ClassShutter 黑名单 | `RhinoClassShutter.kt:47-191`（禁反射/Runtime/ProcessBuilder/File*/nio.file/android 敏感类/`com.script`/dao；`System` 只暴露 `load/loadLibrary/exit` 之外） | `java-bridge.ts` 的 `JAVA_NEST_SKIP` + 显式类表；未做「可达面审计」 | 🔨 `#612` |
+| A15 | ClassShutter 黑名单 | `RhinoClassShutter.kt:47-191`（禁反射/Runtime/ProcessBuilder/File*/nio.file/android 敏感类/`com.script`/dao；`System` 只暴露 `load/loadLibrary/exit` 之外） | `selector/java-shutter.ts`（49 个全名 + 16 个包前缀，宿主与 worker 双侧）+ `System` 三个受保护名抛错 | ✅ `#612`（完整审计见 `java-shutter-audit-2026-10-24.md`） |
 | A16 | 源级并发限速 | `ConcurrentRateLimiter.kt:9-129`（次数/间隔，`withLimit`/`withLimitBlocking`） | `net/concurrent-rate.ts` | ✅ |
 | A17 | StrResponse 视图 | `StrResponse.kt:16-89`（url/code/message/headers/body/isSuccessful，3 构造） | `makeStrResponse` + `selector/ok-headers.ts` | ✅ |
 | A18 | jsoup 桥 | `JsExtensions.kt:575-654`（`java.get/post/head` 返回 jsoup `Connection.Response`） | `selector/jsoup-dom.ts` 活节点表 + `#529` 防御式取值 | ✅ |
@@ -69,19 +69,19 @@
 | 分组 | 上游函数 | 本仓状态 | 缺口/说明 |
 |---|---|---|---|
 | 网络 | `ajax` `ajaxAll` `ajaxTestAll` `connect` `get` `post` `head` `getStrResponse` | ✅ 全有（`ajaxTestAll` `#604` 补） | — |
-| 文件 | `importScript` `cacheFile` `readTxtFile` `deleteFile` `downloadFile` `getFile` `readFile` `getTxtInFolder` | ✅ 前 5 个（`downloadFile` `#604`） | 🔨 `#613`：`getFile/readFile/getTxtInFolder`（PC 有文件系统，本地书源要用） |
+| 文件 | `importScript` `cacheFile` `readTxtFile` `deleteFile` `downloadFile` `getFile` `readFile` `getTxtInFolder` | ✅ 全有 | `getFile/readFile/getTxtInFolder` 由 `#613` 补齐（`selector/java-file.ts`；越界路径抛「非法路径」）。语料复查 0 命中 ⇒ 属**补齐上游 API 面**而非修故障 |
 | 编解码 | `strToBytes` `bytesToStr` `base64Decode/Encode(+ToByteArray)` `hexDecode/Encode(+ToString)` `encodeURI` `timeFormat(UTC)` `htmlFormat` `t2s` `s2t` `getWebViewUA` `getUserAgent` | ✅ 全有 | — |
 | 加解密 | `md5Encode(16)` `createSymmetricCrypto` `createAsymmetricCrypto` `createSign` `HMacHex/Base64` `digestHex/Base64Str` + 旧版 AES/DES/3DES 直调 | ✅ 全有（`java-bridge.ts`，`#603` 补了 `MessageDigest` 全套） | — |
 | UI/浏览器 | `toast` `longToast` `log` `logType` `openUrl` `showBrowser` `startBrowser` `startBrowserAwait` `webView` `webViewGetSource` `webViewGetOverrideUrl` | ✅ 全有（`openUrl` `#604`） | — |
 | 设备 | `randomUUID` `androidId` | ✅ `randomUUID`；➖ `androidId` | Android 设备号，Web 端无对应物（做了也是假值） |
-| 字体 | `queryBase64TTF` `queryTTF` `replaceFont` | ❌ | 🔨 `#614`（漫画源字体反爬，语料少量但会静默失败） |
-| 解压 | `unzipFile` `un7zFile` `unrarFile` `unArchiveFile` `getZipStringContent` `getRarStringContent` `get7zStringContent` `getZipByteArrayContent` `getRarByteArrayContent` `get7zByteArrayContent` | ⚠️ 能力有（`core/local-book/{zip,archive}`），**没接到 java 面** | 🔨 `#615`（把既有 zip 能力暴露成 java API；rar/7z 看语料再定） |
+| 字体 | `queryBase64TTF` `queryTTF` `replaceFont` | ✅ 全有 | `#614` 落地 `core/font/ttf.ts`（跨字体按**轮廓点串**匹配，不是字形索引）+ 同步 HTTP 二进制通路。⚠️ 上游那只「正确字体」URL 已失效 ⇒ `#627`（源配置问题） |
+| 解压 | `unzipFile` `un7zFile` `unrarFile` `unArchiveFile` `getZipStringContent` `getRarStringContent` `get7zStringContent` `getZipByteArrayContent` `getRarByteArrayContent` `get7zByteArrayContent` | ✅ 全有 | `#615` 把既有 `core/local-book/{zip,archive}` 暴露成 java 面（`selector/java-file.ts`）；rar/7z 无解码器 ⇒ 留痕空 |
 | URL/章节 | `toNumChapter` `toURL` | ✅ `toURL`；➖ `toNumChapter` | Web 端章节序号由前端算 |
 | 阅读配置 | `getReadBookConfig` `getReadBookConfigMap` `getThemeMode` | ❌ | ➖ Web 端阅读配置在前端 store，不经引擎 |
 | 并发原语 | `singleFlight` `lock` `tick` | ❌ | ➖ 单线程求值，无并发需求 |
 | Sigma 私有 | `openVideoPlayer` `cookie.setWebCookie` `source.refreshExplore` `source.refreshJSLib` | ❌ | ⛔ Sigma 分支私有 API，**上游正式版没有**；语料里只被用来做「是不是 Sigma」的特性探测（`#604` 已让探测返回 true，行为与上游一致） |
 
-> 语料侧事实：`Packages.<类>` 共引用 72 个类，其中上游有、本仓没有的已归入 `#613`~`#615`；
+> 语料侧事实：`Packages.<类>` 共引用 72 个类，其中上游有、本仓没有的已归入 `#613`~`#615` 并全部落地；
 > `Socket/InetAddress/SSLSocketFactory`（4 源）**有意不实现** —— 同步 TCP 在 Node 里做不到
 > （`net.Socket` 是异步），硬做只能编造「延迟 0ms、ok=true」。
 
@@ -98,7 +98,7 @@
 | C5 | 反爬重放 | 上游靠 WebView 手动过盾 | server `antibotReplay`（403+WAF ⇒ 该源 CDP 常驻会话重放，cookie 回收） | ✅ **自有**（注释标注：上游无对应） |
 | C6 | 渲染层 | `BackgradeWebView.kt:54`（url/html/js/sourceRegex/overrideUrlRegex/delayTime/cacheFirst，60s） | CDP Chromium（有头/无头）+ 静态抓取降级 + `hls.ts` | ✅ |
 | C7 | ACache / CacheManager | `ACache.kt`（文件缓存，到期时间内嵌）+ `CacheManager.kt:53-165`（内存 LruCache 50M + Room + deadline + putFile/getFile） | storage（sqlite/kv）+ `cache`/`__srcCache`/`jslib:` 前缀（`#607`） | ✅ |
-| C8 | 登录 | `BaseSource.kt:112-325`（loginUi v1/v2、loginCheckJs、`getVerificationCode`、`startBrowserAwait`；登录态 **AES 加密**存 `userInfo_{key}`） | `core/login-model.ts` + `login-flow.ts` + `source-login.ts` + server `browser-login.ts` | ✅（能力）/ 🔨 `#616`（**登录态明文落盘**，上游是 AES） |
+| C8 | 登录 | `BaseSource.kt:112-325`（loginUi v1/v2、loginCheckJs、`getVerificationCode`、`startBrowserAwait`；登录态 **AES 加密**存 `userInfo_{key}`） | `core/login-model.ts` + `login-flow.ts` + `source-login.ts` + server `browser-login.ts`；登录态 AES-256-GCM 落盘（透明加解密包在存储层，引擎 6 处读写点零改动） | ✅ `#616`（兼容旧明文迁移一次） |
 | C9 | 代理 | `HttpHelper.kt:150-197`（HTTP Basic 407 重试 / SOCKS5 自定义 socketFactory+dns） | `net/system-proxy.ts` | ✅ |
 | C10 | DNS 缓存 / Cronet / 解压拦截器 | `HttpHelper.kt:101-106`、`Cronet.kt`、`DecompressInterceptor.kt` | 无（Cronet 是 Android 专有网络栈；DNS 走系统解析） | ⛔ / ➖ |
 
@@ -149,7 +149,7 @@
 | F1 | 本地书导入 | `LocalBook.kt:114-320` + `ImportBookActivity`（SAF 扫描） | core `local-book/*` + server `local-book-file.ts` | ✅ 💻 |
 | F2 | 外部关联导入（分享打开） | `FileAssociationActivity` + `SharedReceiverActivity` | 无 | ⛔（Intent/分享；Web 可用 File System Access API 近似） |
 | F3 | 导出 txt/epub | `ExportBookService.kt:199`（分卷、范围、epublib）+ `ExportChapterContent`/`ExportContentSanitizer` + `fixPic`/`setCover` | core `export/*`（`#620`）+ 图片转存/封面（`#626`） | ✅ 💻 |
-| F4 | 备份/恢复 | `Backup.kt:110-155`（可勾选项 + AES + 自动备份）+ `Restore.kt` | server 备份 + webdav（**不可勾选、未对齐 AES**） | 🔨 `#621` 💻 |
+| F4 | 备份/恢复 | `Backup.kt:110-155`（可勾选项 + AES + 自动备份）+ `Restore.kt` | server `backup-build.ts`（8 勾选项 + 5 项「本仓无」登记）+ `backup-aes.ts`（AES-128-ECB，密钥 = `md5Hex` 前 16 字符）+ `GET /api/backup/options` / `POST /api/webdav/backup`·`restore` | ✅ `#621` 💻（单条目快照 + `included` 解决「没勾 vs 勾了为空」；全 zip 不加密，只加密敏感条目 —— 与上游一致） |
 | F5 | WebDAV 同步 | `AppWebDav.kt:41-334` + `lib/webdav/`（sardine 式） | core `webdav.ts` + web `sync` store | ✅ |
 | F6 | 书源导入导出 / 分享口令 | `SourceSharePassphrase.kt` + `BookSourceActivity` | core `source-share-passphrase.ts` + server 端点 + web | ✅ |
 | F7 | 书源校验 | `CheckSource.kt` + `CheckSourceService` + `SourceVerificationHelp.kt:149` | server `doctor-patrol.ts` + `source-caps.ts`（30s 巡检 + 168h 周期） | ✅ |
@@ -176,7 +176,7 @@
 
 ---
 
-## 8. 编号化任务清单（`#611`~`#627`，**除 `#622`/`#623` 归档为「不做」外全部落地**）
+## 8. 编号化任务清单（`#611`~`#627`，**除 `#622`/`#623` 归档为「不做」、`#627` 挂在源侧待修外全部落地**）
 
 > 排序原则：**先根因后症状** → **先安全后功能** → **一处修带多个源** → **端匹配**。
 > 每项都给了验收标准（可独立复核，符合铁律②）。
@@ -184,7 +184,7 @@
 | 编号 | 任务 | 上游依据 | 本仓现状 | 端 | 工作量 | 验收标准 |
 |---|---|---|---|---|---|---|
 | `#611` | **求值器「每次独立 isolate」**（step1+step2+step3 **全部落地，默认开**）：jsLib 在独立 bindings 求值，规则求值 `chainTo` 到它（父可读、写落本层），替代现在的 shim/内置名名单止血；step3＝worker 侧同语义 + `node:vm` 真隔离（按 worker 复用 context） | `ScriptBindings.kt:32-46` + `SharedJsScope.getScope()` + `preventExtensions` | L1 `with(__yueduScope)`；worker lib 与 code 同 eval 作用域；`#595/#601/#602/#606` 全靠 shim | 💻 | 大 | ① 源库 `function Map` 不再需要 shim 也不污染宿主；② `#594`/`#601` 两条旧锁改为「结构性不可污染」仍全绿；③ core 全量不回归 |
-| `#612` | **ClassShutter 敏感类可达面审计**（已落地，见 §11）：反射/`ProcessBuilder`/`Runtime`/`File*`/`nio.file`/`System.exit`/`com.script`/dao 在 `java.*` 桩的暴露面 | `RhinoClassShutter.kt:47-191` | `JAVA_NEST_SKIP` 只挡了一部分；未做系统性审计 | 💻 | 中 | 产出「可达面清单」文档 + 对每个可达类给出「实现/挡掉」结论；补 3 条断言「危险类调用抛错而非返回空串」 |
+| `#612` | ✅ **ClassShutter 敏感类可达面审计已落地**（2026-10-25）：反射/`ProcessBuilder`/`Runtime`/`File*`/`nio.file`/`System.exit`/`com.script`/dao 在 `java.*` 桩的暴露面 | `RhinoClassShutter.kt:47-191` | 落地前 `JAVA_NEST_SKIP` 只挡了一部分；现为 `selector/java-shutter.ts`（49 全名 + 16 包前缀，宿主 + worker 双侧） | 💻 | 中 | ✅ 可达面清单见 `java-shutter-audit-2026-10-24.md`；危险类调用抛错而非返回空串（`java-shutter-612.test.ts` 5/5） |
 | `#613` | ✅ **`java.getFile/readFile/getTxtInFolder`（2026-10-25 落地）**：接上 `core/local-book` 与文件层 | `JsExtensions.kt:802-903` | 只有 `importScript/cacheFile/readTxtFile/deleteFile/downloadFile` | 💻 | 小 | 单测覆盖「读本地书 txt/epub」；语料里用到这三个 API 的源从 `is not a function` 前进 |
 | `#614` | ✅ **字体三件套已落地**（2026-10-25 深夜）：`queryTTF/queryBase64TTF/replaceFont` | `JsExtensions.kt:1052-1166` + `analyzeRule/QueryTTF.java`（1055 行） | 此前无（漫画源字体反爬静默失败） | 🌐 | 中 | ✅ `core/font/ttf.ts`（轮廓点串 ⇄ Unicode）；自造双字体验证「按轮廓匹配」；真本机 `simhei.ttf` 28562 字形 6/6 自反查一致 |
 | `#615` | ✅ **zip 三件套已落地**（2026-10-25；rar/7z 无解码器 ⇒ 留痕空） | `JsExtensions.kt:859-1051` | `core/local-book/{zip,archive}` 已有能力但没暴露到 java 面 | 💻 | 小 | 单测覆盖 zip 内文本/字节读取；语料命中源前进 |
@@ -198,18 +198,18 @@
 | `#623` | ➖ **归档不做**（2026-10-25 定）：书源/搜索调试 WebSocket | `web/socket/*` | 工坊试跑已等价覆盖（`#555`~`#559`） | 💻 | 中 | 理由：上游那条 WS 解决的是「手机没调试器」，PC 端本就能看日志；要做应是「试跑面板内的实时日志流」，不是复刻 socket |
 | `#625` | ✅ **URL → 书源识别已落地**（2026-10-25）：粘贴书籍链接自动选源进详情 | `BookshelfViewModel.kt:70-98` + `AddToBookshelfDialog.kt:134`（三级反查：`,{origin}` → 域名等值 → 遍历 pattern **整串匹配**） | 无（`bookUrlPattern` 仅编辑器可写） | 🌐 | 小 | ✅ 语料自识别 **475/483 = 98.3%**、跨站误判 0 |
 | `#626` | ✅ **epub 图片转存已落地**（2026-10-25 深夜）：正文图 + 封面进 `OEBPS/Images/`，章节改相对路径 | `ExportBookService.kt:1065-1097 fixPic()` + `BookHelp.kt:573 getImageSuffix` + `setCover:950` | 此前只保留原 URL | 💻 | 中 | ✅ 真网络端到端 8/8（真 PNG 15770 字节 → zip 内**逐字节相同**）；取不到的图保持原地址不阻断导出 |
+| `#627` | ⏸ **挂账（源侧，非引擎缺陷）**：`🔞爱丽丝书屋` 的「正确字体」URL 已失效 | `#614` 验收时实测发现 | 该 URL `alanskycn.gitee.io/teachme/assets/font/Source Han Sans CN Regular.ttf` 实测返回 **HTML** 而非 TTF ⇒ `#614` 补齐后该源仍不还原文字 | 🌐 | 小 | 等源方换 URL / 修规则。本仓已不再静默失败（`describeSfnt` 直接报 `sfntVersion=0x3c68746d`＝`<htm`），**不伪造字体** |
 
 **依赖关系**：`#611` 完成后，`#612` 的审计面会变简单（isolate 内可达面天然变小）；`#616` 与 `#621` 共用同一套 AES 工具，建议一起做。
 
-**本轮已开工三项（`2026-10-24` 当晚）**：
+**落地记录（`#611`~`#626`，按完工顺序；开关 / 护栏列逐项给可复核依据）**：
 
 | 编号 | 进展 | 开关 / 回退 | 护栏 |
 |---|---|---|---|
 | `#611` | **step1/2/3 全落地**：jsLib 顶层声明改挂**自己的作用域对象**（`Object.create` 原型链 = 上游 `chainTo`），不再写真 `globalThis`；step3 把 worker 侧也改成同语义（lib 独立作用域工厂 + runner 缓存 + lib 函数重绑） | `YUEDU_JS_CHAINSCOPE=1`（**默认开**，`=0` 才关）；`YUEDU_JS_VM`（**默认开**） | core 999 默认 + 三种回退配置各一遍全绿；32 真源码对拍 32/32 |
 | `#612` | 已落地：上游 49 全名 + 16 包前缀黑名单（`java-shutter.ts`，宿主 + worker 双侧）+ `System` 三个受保护名抛错 | 无开关（纯补齐语义） | core `java-shutter-612.test.ts` 5/5；完整审计见 `java-shutter-audit-2026-10-24.md` |
 | `#616` | 已落地：`login-info:`/`login-header:` 存 AES-256-GCM（透明加解密包在存储层，引擎 6 处读写点零改动）+ `cookies.json` 信封；兼容旧明文迁移一次 | `YUEDU_VAULT_KEY` / `YUEDU_VAULT_KEY_FILE`；拿不到密钥 fail-open + warn | facade `secret-vault-616.test.ts` 7/7 |
-
-| `#613`/`#615` | 已落地（2026-10-25）：新增 `selector/java-file.ts`，越界路径抛「非法路径」；语料复查 **0 命中**（482 源里没有源用这几个 API）⇒ 属**补齐上游 API 面**，不是修故障 |
+| `#613`/`#615` | 已落地（2026-10-25）：新增 `selector/java-file.ts`，越界路径抛「非法路径」；语料复查 **0 命中**（482 源里没有源用这几个 API）⇒ 属**补齐上游 API 面**，不是修故障 | 无开关 | `java-file-613-615.test.ts` |
 | `#617` | ✅ 已落地（2026-10-25 深夜）：`runList` 在搜索分支判 `bookUrlPattern` **整串匹配**响应 URL ⇒ 用 `ruleBookInfo` 单本直出（复用已抓 body，**不重抓** —— 搜索常是 POST）；另补 `BookList.kt:100` 兜底「列表为空 + 源未配 pattern ⇒ 按详情页解析」。真源对照（106 个带 pattern 的源逐个真跑搜索）：**命中 0/106**（26 个未命中且原列表规则有结果；91 个真跑未抛错）⇒ 该分支是**安全网**而非主路径 | `YUEDU_DEBUG_BOOKURLPATTERN=1` 打 `[bup]` 留痕（判定 + 实际响应 URL） | engine-legado 256/256（`search-bookurlpattern-617.test.ts` 10 条） |
 | `#618` | ✅ 已落地（2026-10-25 深夜）：`aggregatePerSrc` 去重键**恒含作者**（`name+author`，上游判据）+ 四档分级排序（完全命中 > 标签命中 > 包含 > 其余；`precision` 丢末档）；聚合视图与源内搜索对话框都已开 `authorAware` | 无开关（纯对齐语义；`#511` 的 relevance 退为档内次级） | web 550/550（`search-merge.test.ts` 16 条，含「同名不同作者不合并」） |
 | `#624` | ✅ **已落地**（2026-10-25 晚，随 `#611` step3）：两个 blocker 均已解（按 worker 复用 context / 错误链路改鸭子取值）；32 源验收 23 个真跑 vm 且 `require`/`process`/`Buffer` 全 undefined；`YUEDU_JS_VM=0` 可回退；落地记录见 `vm-isolate-audit-2026-10-25.md` §6 |
@@ -264,7 +264,7 @@
 刷新（`refreshBookInfo`/`refreshBookToc`/`refreshContent`）、网络 8、WebView 5、播放器/浏览器 5、验证 1、
 脚本/文件缓存 4、cookie 2、下载 2、jsoup 桥 3、编解码 10、时间/编码 5、文本 5、文件读写 7、解压 10、
 字体 3、URL/章节 2、UI/日志 5、设备 4、并发原语 3、阅读配置 3。
-（本仓已实现面见 §2 表；缺口 = `#613`~`#615` 三项 + 有意 ➖ 的若干。）
+（本仓已实现面见 §2 表；`#613`~`#615` 三项已全部落地，剩余缺口仅为有意 ➖ / ⛔ 的若干项。）
 
 ### 10.3 `JsExtensions.kt` 全函数清单（移植对照表，带上游行号）
 
@@ -284,16 +284,16 @@
 | 编解码 | `:655-734` | `strToBytes` ✅ · `bytesToStr` ✅ · `base64Decode` ✅ · `base64DecodeToByteArray` ✅ · `base64Encode` ✅ · `hexDecodeToByteArray` ✅ · `hexDecodeToString` ✅ · `hexEncodeToString` ✅ |
 | 时间/编码 | `:735-761` | `timeFormatUTC` ✅ · `timeFormat` ✅ · `encodeURI` ✅ |
 | 文本 | `:770-791` | `htmlFormat` ✅ · `t2s` ✅ · `s2t` ✅ · `getWebViewUA` ✅ |
-| 文件读写 | `:802-903` | `getFile` 🔨`#613` · `readFile` 🔨`#613` · `readTxtFile` ✅ · `deleteFile` ✅ · `getTxtInFolder` 🔨`#613` |
-| 解压 | `:859-1051` | `unzipFile` 🔨`#615` · `un7zFile` 🔨`#615` · `unrarFile` 🔨`#615` · `unArchiveFile` 🔨`#615` · `getZipStringContent` 🔨`#615` · `getRarStringContent` 🔨`#615` · `get7zStringContent` 🔨`#615` · `getZipByteArrayContent` 🔨`#615` · `getRarByteArrayContent` 🔨`#615` · `get7zByteArrayContent` 🔨`#615` |
-| 字体 | `:1052-1166` | `queryBase64TTF` 🔨`#614` · `queryTTF` 🔨`#614` · `replaceFont` 🔨`#614` |
+| 文件读写 | `:802-903` | `getFile` ✅`#613` · `readFile` ✅`#613` · `readTxtFile` ✅ · `deleteFile` ✅ · `getTxtInFolder` ✅`#613` |
+| 解压 | `:859-1051` | `unzipFile` ✅`#615` · `un7zFile` ✅`#615` · `unrarFile` ✅`#615` · `unArchiveFile` ✅`#615` · `getZipStringContent` ✅`#615` · `getRarStringContent` ✅`#615` · `get7zStringContent` ✅`#615` · `getZipByteArrayContent` ✅`#615` · `getRarByteArrayContent` ✅`#615` · `get7zByteArrayContent` ✅`#615` |
+| 字体 | `:1052-1166` | `queryBase64TTF` ✅`#614` · `queryTTF` ✅`#614` · `replaceFont` ✅`#614` |
 | URL/章节 | `:1167-1187` | `toNumChapter` ➖ · `toURL` ✅ |
 | UI/日志 | `:1189-1228` | `toast` ✅ · `longToast` ✅ · `log` ✅ · `logType` ✅ |
 | 设备 | `:1229-1267` | `randomUUID` ✅ · `androidId` ➖ · `openUrl` ✅（`#604`） · `showBrowser` ✅ |
 | 并发原语 | `:1305-1358` | `singleFlight` ➖ · `lock` ➖ · `tick` ➖ |
 | 阅读配置 | `:1360-1372` | `getReadBookConfig` ➖ · `getReadBookConfigMap` ➖ · `getThemeMode` ➖ |
 
-> 统计：✅ 76 · 🔨 20（归入 `#613`~`#615`） · ➖ 12 · ⛔ 4（Sigma/Android 专有）。
+> 统计：✅ 96 · 🔨 **0** · ➖ 12 · ⛔ 4（Sigma/Android 专有）。原 🔨 20 项归入 `#613`~`#615`，均已落地（2026-10-25）。
 > 本仓还有上游没有的：`java.net.URL`/`HttpURLConnection`（`#605`，上游是真 JDK 类所以不在 JsExtensions 里）、
 > `MessageDigest.update`（`#603`，补齐 JDK 契约）、`webp`/`Rect`/`Bitmap` 等图形垫片（`#587`）。
 
