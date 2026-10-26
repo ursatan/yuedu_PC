@@ -3557,10 +3557,22 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
             perChapter[i] = { ct, volRaw, urlRaw, tagRaw, vipRaw, payRaw };
           };
           const tocEvalWorker = async (): Promise<void> => {
+            let sinceYield = 0;
             for (;;) {
               const i = tocCursor++;
               if (i >= els.length) return;
               await tocEvalOne(i);
+              /**
+               * `#633` **协作让出**：快路（纯表达式）是**同步**执行 —— 上千章连着跑会把主线程
+               * 按死几秒（实测 `[stall] ms=5206`，同时别的请求/SSE 全部卡住）。
+               * 每 24 章 `setImmediate` 让一次：把最长阻塞压到「24 章 × 单章耗时」
+               * （实测 24×0.33ms ≈ 8ms；满载时 ~24×4ms ≈ 100ms），远低于看门狗阈值。
+               * 成本：1612 章多 67 次 setImmediate，合计 < 2ms。
+               */
+              if (++sinceYield >= 24) {
+                sinceYield = 0;
+                await new Promise<void>((resolve) => setImmediate(resolve));
+              }
             }
           };
 
