@@ -443,15 +443,52 @@ function dedupe(list: Element[]): Element[] {
 }
 
 /**
+ * `#644` **根节点自身是否命中选择器**。
+ *
+ * jsoup 的 `Element.select(query)` = `Selector.select(query, this)`，内部
+ * `NodeTraversor.traverse(root)` **从 root 自己开始** ⇒ 根节点匹配也算命中。
+ * DOM 的 `querySelectorAll` 只搜后代，不等价 —— 必须在外面补这一格。
+ *
+ * 判据刻意收窄成「**裸标签选择器**」（`html` / `body` / `div`…）：
+ *  · 组合选择器（`div p` / `.a .b`…）在 jsoup 里是「**从根自身开始的组合**」，
+ *    语义与本处补 self 的等价性要逐级递推，本轮不做（留挂账）；
+ *  · **只对真元素判定**（`nodeType === 1`）——字符串包装没有 nodeType，
+ *    这样「只调字符串方法」的场景**不会被迫 parseHtml**（那段每次求值约 2MB，见 `#198`）。
+ */
+const BARE_TAG_RE = /^[a-zA-Z][\w-]*$/;
+function rootMatches(root: Element, css: string): boolean {
+  if ((root as unknown as { nodeType?: number })?.nodeType !== 1) return false;
+  if (!BARE_TAG_RE.test(String(css ?? '').trim())) return false;
+  try {
+    return root.matches(css);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * jsoup 语义的 `select`：`root` 的**后代**中匹配者（与 `Element.select` 一致，不含自身）。
  * 无 jsoup 伪类时与 `root.querySelectorAll` 完全等价（零额外开销 / 零行为变化）。
+ *
+ * ★ **更正（`#644`）**：上面那句「不含自身」是**错的**，jsoup 的 `Element.select` 是
+ * **从 `root` 自己开始遍历**（`Collector.collect` 走 `NodeTraversor.traverse(root)`，
+ * 根节点本身也是候选）⇒ 真 jsoup 里 `doc.select("html")` 命中 1 个。
+ * 而我们套的是 DOM `root.querySelectorAll()`，它**只搜后代、永不含自身**
+ * ⇒ `@css:html` 恒 0（搬山人正文规则正是靠这一句判「网页拿到了没」）。
+ *
+ * 修法：`querySelectorAll` 的结果**前面补上「自身是否命中」**（见 rootMatches）。
+ * 只在无 jsoup 伪类时走（另一条路自己逐级走，同样补了自身，见下面 `si === 0` 分支）。
  */
 export function selectJsoup(root: Element, selector: string): Element[] {
   const sel = selector.trim();
   if (!sel) return [];
   const rewritten = rewriteIndexPseudos(sel);
   // 快路径无需抽 `~=`/`!=`（needsJsoupFilter 已排除），只需补引号（类BP）
-  if (!needsJsoupFilter(rewritten)) return Array.from(root.querySelectorAll(quoteAttrValues(rewritten)));
+  if (!needsJsoupFilter(rewritten)) {
+    const q = quoteAttrValues(rewritten);
+    const list = Array.from(root.querySelectorAll(q));
+    return rootMatches(root, q) ? [root, ...list] : list;
+  }
 
   let cur: Element[] = [root];
   const steps = splitSteps(rewritten);
@@ -460,7 +497,10 @@ export function selectJsoup(root: Element, selector: string): Element[] {
     const { css, filters } = stripTextPseudos(st.part);
     const comb = si === 0 ? ' ' : st.comb;
     let picked: Element[];
-    if (comb === ' ') picked = cur.flatMap((e) => Array.from(e.querySelectorAll(css)));
+    // `#644`：第一步的「后代」要**带上 root 自己**（jsoup `Element.select` 语义）
+    if (comb === ' ') {
+      picked = cur.flatMap((e) => (rootMatches(e, css) ? [e, ...Array.from(e.querySelectorAll(css))] : Array.from(e.querySelectorAll(css))));
+    }
     else if (comb === '>') picked = cur.flatMap((e) => Array.from(e.children).filter((c) => c.matches(css)));
     else if (comb === '+') picked = cur.map((e) => e.nextElementSibling).filter((x): x is Element => !!x && x.matches(css));
     else {

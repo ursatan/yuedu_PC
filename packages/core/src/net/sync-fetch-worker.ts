@@ -185,7 +185,8 @@ export function workerSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
     method: req.method,
     url: req.url,
     headers: withDefaultUserAgent(req.headers as unknown as Record<string, string> | undefined),
-    ...(req.body === undefined ? {} : { body: req.body }),
+    // `#644`：只有 POST 带体（上游 GET/HEAD 分支不取 body，见 net/index.ts 同条注释）
+    ...(req.method === 'POST' && req.body !== undefined ? { body: req.body } : {}),
     timeoutMs: req.timeoutMs,
     // `#387c`：不跟随重定向（java.get/post/head 的 followRedirects(false)）—— worker 内换成 redirect:'manual'
     ...(req.noRedirect ? { noRedirect: true } : {}),

@@ -1415,6 +1415,28 @@ function __yueduJsoup() {
     def('hasClass', function (c) { return list.length ? (' ' + (list[0].attrs['class'] || '') + ' ').indexOf(' ' + String(c) + ' ') >= 0 : false; });
     def('toArray', function () { return arr.slice(); });
     def('isEmpty', function () { return list.length === 0; });
+    /**
+     * #644 **Elements.clone()**：jsoup 的 Elements 是 ArrayList 的子类并**重写了 clone**
+ * —— 深拷贝出一批独立元素（源脚本靠它做「在副本上净化」：先克隆，再在克隆上 remove，
+     * 最后读副本的 outerHtml）。
+     *
+     * ⚠️ 若这里返回**同一批 nid**，随后的 .remove() 会删掉**原始 DOM**上的节点
+     * ⇒ 与上游语义正好相反（源会拿到被删空的正文）。
+     * 故逐个走宿主 dom.clone（拿**新 nid 的描述符**）再包一层 ⇒ 与原树彻底脱钩。
+     */
+    def('clone', function () {
+      var out = [];
+      for (var i = 0; i < list.length; i++) {
+        var nid0 = list[i].nid;
+        if (nid0 == null) {
+          out.push({ nid: null, outerHTML: list[i].outerHTML, innerHTML: list[i].innerHTML, text: list[i].text, attrs: list[i].attrs });
+        } else {
+          var d = rpc('dom', { op: 'clone', nid: nid0 });
+          if (d) out.push(d);
+        }
+      }
+      return mkList(out);
+    });
     def('html', function () { return list.length ? list[0].innerHTML : ''; });
     def('outerHtml', function () { return list.length ? list[0].outerHTML : ''; });
     def('toString', function () { return list.map(function (x) { return x.outerHTML; }).join(''); });
@@ -1564,12 +1586,14 @@ function __yueduDomElement(desc) {
     hasAttribute: function (n) { return el.getAttribute(n) !== ''; },
     querySelector: function (s) { var r = __yueduDomPick(nid, s); return r.length ? __yueduDomElement(r[0]) : null; },
     querySelectorAll: function (s) { return __yueduDomCollection(__yueduDomPick(nid, s)); },
+    /**
+     * #644 **含根自身**（浏览器语义：document.getElementsByTagName('html') 命中 1 个）。
+     *
+     * ⚠️ 旧实现在这里手工补 desc（因为那时 dom.select = querySelectorAll，不含根）；
+     *    现在 selectJsoup 已经把根算进去了 ⇒ **这段补偿必须删掉**，否则变成 2 个。
+     */
     getElementsByTagName: function (t) {
-      var want = String(t).toUpperCase();
-      var r = __yueduDomPick(nid, t);
-      var self = want === '*' || tag === want;
-      if (self) r = [desc].concat(r);
-      return __yueduDomCollection(r);
+      return __yueduDomCollection(__yueduDomPick(nid, t));
     },
   };
   return el;
@@ -1602,12 +1626,14 @@ function __yueduDocument(rootNid, rootDesc) {
     get body() { var r = pick('body'); return r.length ? __yueduDomElement(r[0]) : null; },
     get head() { var r = pick('head'); return r.length ? __yueduDomElement(r[0]) : null; },
     get title() { var r = pick('title'); return r.length ? String(r[0].text || '') : ''; },
-    /* 含根语义见头注：宿主 parse 的根就是 documentElement，而 select 不含自身 */
+    /**
+     * #644 **含根自身**（浏览器语义：document.getElementsByTagName('html') 命中 1 个）。
+     *
+     * ⚠️ 旧实现在这里手工补 rootDesc（那时 dom.select = querySelectorAll，不含根）；
+     *    现在 selectJsoup 已把根算进去 ⇒ **补偿删掉**，否则同一个 html 会被数两次。
+     */
     getElementsByTagName: function (t) {
-      var want = String(t).toUpperCase();
-      var r = pick(String(t));
-      if (rootDesc && (want === '*' || __yueduDomElement(rootDesc).tagName === want)) r = [rootDesc].concat(r);
-      return __yueduDomCollection(r);
+      return __yueduDomCollection(pick(String(t)));
     },
     getElementById: function (id) { var r = pick('#' + String(id)); return r.length ? __yueduDomElement(r[0]) : null; },
     querySelector: function (s) { var r = pick(s); return r.length ? __yueduDomElement(r[0]) : null; },

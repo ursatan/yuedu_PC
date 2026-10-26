@@ -479,8 +479,19 @@ async function fetchOnceInner(
   signal: AbortSignal,
   aiaAgent?: unknown,
 ): Promise<Response> {
+  const method = opts.method ?? 'GET';
+  /**
+   * `#644` **只有 POST 才有请求体**。
+   *
+   * 上游 `AnalyzeUrl.kt:302-320` 的 `when (method)`：**POST 分支**取 `body` 填 `fieldMap`，
+   * `else`（GET / HEAD）分支**压根不看 `body`**，转而去拆 URL 的 query。
+   * 我们此前把 `body` 原样递给 fetch ⇒ undici 直接抛
+   * `Request with GET/HEAD method cannot have body.`，整条规则连带失败
+   * （木里聚合 `公益密钥版` 实测：源在 URL 选项里同时写了 method 与 body）。
+   */
+  const body = method === 'POST' ? (opts.body as BodyInit | undefined) : undefined;
   const init: RequestInit & { dispatcher?: unknown } = {
-    method: opts.method ?? 'GET',
+    method,
     /**
      * `#643` **默认 UA**：上游 `java.get/post/head/connect` 走 `Jsoup.connect()`，
      * jsoup 自带浏览器 UA；`java.ajax` 由 `AnalyzeUrl` 补 `source.getUserAgent()`。
@@ -489,7 +500,7 @@ async function fetchOnceInner(
      * 显式给了 UA 的一字不动（详见 `net/user-agent.ts`）。
      */
     headers: withDefaultUserAgent(opts.headers),
-    body: opts.body as BodyInit | undefined,
+    body,
     // `#387c`：缺省 follow；`java.get/post` 传 manual（上游 followRedirects(false)，js 自己拦截 3xx）
     redirect: opts.redirect ?? 'follow',
     signal,
