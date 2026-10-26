@@ -17,7 +17,8 @@
     "./media-extract": "./src/content/media-extract.ts",
     "./diagnose": "./src/diag/diagnose.ts",
     "./self-fetch": "./src/diag/self-fetch.ts",
-    "./site-customize": "./src/site-customize.ts"
+    "./site-customize": "./src/site-customize.ts",
+    "./export": "./src/export/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

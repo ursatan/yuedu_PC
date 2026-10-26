@@ -19,6 +19,12 @@
  * 缓存缺失才发请求 —— 语义与上游一致，且「导出已下载的书」不会再打源站。
  */
 
+/**
+ * ⚠️ **必须走 `@yuedu/core/export` 深路径**（`#631`）：根入口 `@yuedu/core` 会连带
+ * `selector/js.ts → java-net.ts → node:zlib` 与 `dom/index.ts → jsdom` 一起进浏览器图，
+ * 直接让 `vite build` 失败（`gunzipSync is not exported by __vite-browser-external`），
+ * 且即使不报错也会把 jsdom 打进前端包。`export/` 这一层是**零 Node 依赖**的纯函数。
+ */
 import {
   buildEpub,
   buildTxt,
@@ -27,7 +33,7 @@ import {
   imageFetchUrlOf,
   type ExportChapterLike,
   type ExportImageAsset,
-} from '@yuedu/core';
+} from '@yuedu/core/export';
 
 /** 与 `download-manager.ts` 同值（章内并发 / 重试），改动请两边一起改 */
 export const EXPORT_CONCURRENCY = 3;
