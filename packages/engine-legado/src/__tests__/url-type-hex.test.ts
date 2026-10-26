@@ -82,7 +82,7 @@ test('type 选项：响应体按「字节 hex」给出，规则 hexDecodeToStrin
     { action: 'content', id: JSON.stringify({ chapterUrl: url, title: '第1章' }) },
     ctx,
   );
-  assert.equal(reqs[0]?.responseType, 'arraybuffer', 'type 分支必须取二进制（否则拿到的是已解码文本）');
+  assert.equal(reqs.length, 0, 'data: URI 命中字节路径就完全不发网络（上游 getByteArrayIfDataUri）');
   assert.equal(out.paragraphs[0], CID_PAYLOAD, `hex 还原失败：${JSON.stringify(out.paragraphs.slice(0, 2))}`);
 });
 
@@ -106,7 +106,32 @@ test('`type:""`（显式空串）也按 hex 处理 —— 与上游 `type != nul
     { action: 'content', id: JSON.stringify({ chapterUrl: url, title: '第1章' }) },
     ctx,
   );
-  assert.equal(reqs[0]?.responseType, 'arraybuffer', '显式空 type 也必须取二进制（上游 type != null）');
+  assert.equal(reqs.length, 0, 'data: URI 命中字节路径就完全不发网络');
+  assert.equal(out.paragraphs[0], CID_PAYLOAD);
+});
+
+test('普通 http URL + type：传输层必须取二进制（data: 短路不影响这条）', async () => {
+  /**
+   * `#639`：`data:` 短路只覆盖「data: + type」；**普通 URL + type 仍要 `responseType:'arraybuffer'`**
+   * ——否则拿到的是按 charset 解码后的文本，`java.hexDecodeToString` 解的是错的东西。
+   * 这条是原来那句 `reqs[0].responseType === 'arraybuffer'` 断言的搬家：它锁的是**传输契约**，
+   * 而上面两条锁的是「内存里的字节 → hex」，两件事分开测才不会互相掩盖。
+   */
+  const rule = makeSrc({ ruleContent: { content: '@js: java.hexDecodeToString(result)' } });
+  const raw = Buffer.from(CID_PAYLOAD, 'utf-8');
+  const { ctx, reqs } = makeCtx(() => ({
+    status: 200,
+    headers: {},
+    body: raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer,
+    url: `${BASE}/c`,
+  }));
+  const out = await new LegadoEngine().content(
+    rule,
+    { action: 'content', id: JSON.stringify({ chapterUrl: `${BASE}/c,{"type":"qm"}`, title: '第1章' }) },
+    ctx,
+  );
+  assert.equal(reqs.length, 1);
+  assert.equal(reqs[0]?.responseType, 'arraybuffer', 'type 分支必须取二进制（否则拿到的是已解码文本）');
   assert.equal(out.paragraphs[0], CID_PAYLOAD);
 });
 

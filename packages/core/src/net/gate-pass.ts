@@ -89,6 +89,43 @@ export function isAgeGatePage(html: string): boolean {
 }
 
 /**
+ * **类CD（2026-10-26）「JS 下发的 Cookie 闸页」**：站点回一个几百字节的空壳页，
+ * 里面只有 `document.cookie = "k=v; path=/; max-age=…"; window.location.reload();`
+ * ⇒ 浏览器执行脚本、带 Cookie 重载就能拿到真内容。
+ *
+ * 实测（📂智能书库 zzbook，`/go/4/4371/` 详情页 278 字节）：
+ * ```html
+ * <script>document.cookie = "ge_js_validator_20=<ts>@20@<md5>; path=/; max-age=3600;";
+ *         window.location.reload();</script>
+ * ```
+ * 引擎不跑页面脚本 ⇒ 只能拿到这 278 字节空壳 ⇒ 目录 0 / 正文空。
+ *
+ * **上游无对应实现**：Legado 靠 WebView 渲染（它会执行脚本），本仓没有 Android WebView，
+ * 所以用「把脚本要写的 Cookie 直接塞进 Cookie 头重放一次」做等价实现（幂等：重放后不再命中）。
+ *
+ * 触发面从严（防误伤正常页面）：体积 ≤4KB + 必须同时出现 `document.cookie=` 赋值
+ * 与 `location.reload()`；只取**第一段** `k=v`（后续是 path/max-age 属性）。
+ */
+export interface CookieGatePlan {
+  /** 要发送的 `k=v`（不含 path/expires 等属性） */
+  cookie: string;
+}
+
+const MAX_COOKIE_GATE_HTML = 4096;
+
+export function planCookieGatePass(html: string): CookieGatePlan | null {
+  const s = typeof html === 'string' ? html : '';
+  if (!s || s.length > MAX_COOKIE_GATE_HTML) return null;
+  if (!/location\s*\.\s*reload\s*\(/i.test(s)) return null;
+  const m = s.match(/document\s*\.\s*cookie\s*=\s*["']([^"']+)["']/i);
+  if (!m) return null;
+  const first = (m[1] ?? '').split(';')[0]?.trim() ?? '';
+  const eq = first.indexOf('=');
+  if (eq <= 0) return null;
+  return { cookie: first };
+}
+
+/**
  * 「空值的 Cookie 头不遮蔽会话 Cookie」——返回需要写入/改写的 `{key, value}`；`null` = 保持原样。
  *
  * 三种情形：
@@ -97,8 +134,7 @@ export function isAgeGatePage(html: string): boolean {
  *    「我还没登录信息」，不是「显式清空」；不改写就永远发不出登录窗口/过闸拿到的 Cookie）；
  *  · 有 Cookie 且**非空** → 尊重源作者给的值（可能是它自己拼的多段 Cookie）。
  */
-export function sessionCookieOverride(
-  headers: Record<string, string>,
+export function sessionCookieOverride(headers: Record<string, string>,
   storeCookie: string,
 ): { key: string; value: string } | null {
   if (!storeCookie) return null;

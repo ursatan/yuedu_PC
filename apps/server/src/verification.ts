@@ -20,7 +20,7 @@
  *   输入是低频事件，走普通 POST 即可（延迟无感）。
  */
 import { randomUUID } from 'node:crypto';
-import { findFullChromium } from '@yuedu/core';
+import { findFullChromium, harvestHosts } from '@yuedu/core';
 import {
   acquire,
   attachPageSession,
@@ -31,6 +31,7 @@ import {
   sessionKeyOf,
   type BrowserSession,
 } from './browser-session';
+import { harvestLoginCookies } from './browser-login';
 import type { CdpClient } from './browser-session';
 
 export type VerifyPhase = 'starting' | 'challenge' | 'cleared' | 'failed' | 'closed';
@@ -76,11 +77,55 @@ interface Live {
    */
   ready: Promise<void>;
   markReady: () => void;
+  /** 是否已把「清关后」的浏览器 Cookie 收割回引擎（每会话只做一次） */
+  harvested?: boolean;
 }
 
 const lives = new Map<string, Live>();
 /** sourceId → 验证会话 id（同一源只开一个，避免多只浏览器互抢 profile） */
 const bySource = new Map<string, string>();
+
+/**
+ * **类CB（2026-10-26）「过了验证但引擎还是 403/challenge」的收口点**。
+ *
+ * 用户实测（Aff / `asianfanfics.com`）：浮层显示「站点安全验证：已通过验证，正在重试刚才的请求…」
+ * 然后**又回到验证页**，无限循环，同时服务端堆了 8 条 `/api/verify/:id/stream` 永不关闭。
+ *
+ * 真因不是判据错，而是**过了验证之后什么也没做**：浏览器（与登录窗同一 profile）里已经有了
+ * 放行 Cookie，但引擎的源 CookieStore 还是空的 ⇒ 重试原请求又被挑战 ⇒ 又开验证 ⇒ 死循环。
+ * 登录链路早有 `harvestLoginCookies`，验证链路从来没调过 —— 这里补上。
+ *
+ * 解耦方式：verification 不认识 hub，只把收割结果交给注入的 sink（index.ts 注册）。
+ */
+let cookieSink: ((sourceId: string, map: Record<string, string>) => void) | null = null;
+export function setVerifyCookieSink(fn: (sourceId: string, map: Record<string, string>) => void): void {
+  cookieSink = fn;
+}
+
+/** 清关后收割一次 Cookie 回引擎（失败只留痕，不影响浮层） */
+async function harvestAfterCleared(live: Live): Promise<void> {
+  if (live.harvested || !cookieSink) return;
+  live.harvested = true;
+  try {
+    const hosts = harvestHosts([live.meta.url]);
+    const h = await harvestLoginCookies(live.meta.sourceId, hosts);
+    if (!h.ok) {
+      console.warn(`[verify] 清关后收割 Cookie 失败：${h.error}`);
+      return;
+    }
+    const map: Record<string, string> = {};
+    for (const c of h.cookies) map[c.name] = c.value;
+    const n = Object.keys(map).length;
+    if (n) {
+      cookieSink(live.meta.sourceId, map);
+      console.log(`[verify] 清关 ⇒ 已收割 ${n} 个 Cookie 回引擎（${hosts.join(',')}）`);
+    } else {
+      console.log(`[verify] 清关但浏览器里没有匹配 ${hosts.join(',')} 的 Cookie（引擎侧可能仍被挑战）`);
+    }
+  } catch (e) {
+    console.warn(`[verify] 清关后收割异常：${e instanceof Error ? e.message : String(e)}`);
+  }
+}
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -114,7 +159,11 @@ function broadcast(live: Live, e: VerifyEvent): void {
 function setPhase(live: Live, phase: VerifyPhase, extra: { error?: string; url?: string } = {}): void {
   if (live.meta.phase === phase && !extra.error) return;
   live.meta.phase = phase;
-  if (phase === 'cleared') live.meta.clearedAt = Date.now();
+  if (phase === 'cleared') {
+    live.meta.clearedAt = Date.now();
+    // 类CB：清关那一刻就把浏览器 Cookie 收割回引擎（前端随后会重试原请求）
+    void harvestAfterCleared(live);
+  }
   if (extra.error) live.meta.error = extra.error;
   if (extra.url) live.meta.url = extra.url;
   broadcast(live, { type: 'phase', phase, ...(extra.error ? { error: extra.error } : {}), ...(extra.url ? { url: extra.url } : {}) });

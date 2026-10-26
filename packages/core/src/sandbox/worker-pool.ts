@@ -2421,6 +2421,30 @@ function __yueduSendable(v) {
      注意：不能用 instanceof __JStringImpl（它在 __PACKAGES_NS 的 IIFE 内，
      全局不可见 ⇒ ReferenceError）。改用原型上的非枚举标记 __isJString 做鸭子判断。 */
   if (v && typeof v === 'object' && v.__isJString === true && typeof v.text === 'string') return v.text;
+  /**
+   * 类BZ（2026-10-26）：脚本返回 java.util 集合（new Packages.java.util.ArrayList()）
+   * 必须展开成数组 —— 上游 AnalyzeRule.kt:478 的 is List 分支就是这么做的
+   * （Rhino 里 ArrayList 本来就是 java.util.List，逐项成为元素）。
+   * 不展开的后果：整个列表塌成 1 个对象，getElements 只回 1 条
+   * （实测 海棠搜书 每页 100 章 变成 1 章、全站目录 0 章）。
+   * 判据用鸭子类型，与宿主的 expandJavaCollection 同一套（实例方法跨 context 不可 instanceof）。
+   * 但必须先排除两类也带 toArray/size 的非集合值（宿主侧同一处注释有完整实测）：
+   *   - 字符串人格（Object.prototype.toString.call 为 [object String]）；
+   *   - jsoup 元素桥（nodeType 是数字）。
+   * 误展开会让字符串人格失效，纯文本正文变成整页 outerHTML。
+   * 注意：本函数体位于模板串内 —— 注释里不能出现反引号与美元花括号。
+   */
+  if (
+    Object.prototype.toString.call(v) !== '[object String]' &&
+    typeof v.nodeType !== 'number' &&
+    typeof v.toArray === 'function' &&
+    typeof v.size === 'function'
+  ) {
+    try {
+      var __yueduArr = v.toArray();
+      if (Array.isArray(__yueduArr)) return __yueduArr;
+    } catch (e3) { /* 非集合语义的 toArray 则不展开 */ }
+  }
   try {
     structuredClone(v);
     return v;
@@ -2480,10 +2504,10 @@ async function runEval(msg, retried) {
   __yueduWTMark(__wt, 'natives');
   if (bindings.__yueduNativeNames !== undefined) delete bindings.__yueduNativeNames;
   if (bindings.__yueduRuleContent !== undefined) delete bindings.__yueduRuleContent;
-  // 每次调用独立的变量 / cookie 内存（put 后同脚本内 get 可见）
-  // ⚠️ cache **不在这里**：它必须跨调用存活（详见下面 cache 代理的注释），一律经 RPC 回宿主。
+  // 每次调用独立的变量内存（put 后同脚本内 get 可见）
+  // ⚠️ cache / cookie **不在这里**：两者都必须跨调用及跨请求存活（详见下面两个代理的注释），
+  //    一律经 RPC 回宿主（cookie 曾经是本地 Map ⇒ setCookie 静默 no-op，见类CA）。
   const localVars = new Map();
-  const cookieStore = new Map();
   /**
    * 'java.setContent(html)' 的**本次求值内状态**（规则桥缺省内容）。
    *
@@ -2689,6 +2713,12 @@ async function runEval(msg, retried) {
       },
       encodeURI: (s) => encodeURIComponent(String(s)),
       decodeURI: (s) => { try { return decodeURIComponent(String(s)); } catch { return String(s); } },
+      // 类CA（2026-10-26）java.urlEncode / java.urlDecode：上游 JsExtensions.kt 无这两个
+      // （本仓自有扩展），但语料里有源写成 try{java.urlEncode(s)}catch{encodeURIComponent(s)}。
+      // Proxy 兜底是返回空串（不抛）=> 不补就静默把搜索词变空（实测 笔趣阁·恋爱呀 q= 空）。
+      // 语义与 encodeURI 同源（percent-encoding / UTF-8）。注释在模板串内：禁反引号。
+      urlEncode: (s) => encodeURIComponent(String(s == null ? '' : s)),
+      urlDecode: (s) => { try { return decodeURIComponent(String(s == null ? '' : s)); } catch { return String(s == null ? '' : s); } },
       getWebViewUA: () => 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
       /**
        * Legado JsEncodeUtils.kt:188-192 = createSymmetricCrypto(transformation, key, iv).decryptStr(str)。
@@ -2993,18 +3023,33 @@ async function runEval(msg, retried) {
     },
     { get: (t, p) => (p in t ? t[p] : () => '') },
   );
+  /**
+   * 类CA（2026-10-26）：cookie 的**全部读写都回宿主源级 CookieStore**。
+   *
+   * 为什么必须在宿主：worker 里的 Map 既不影响任何一次请求（引擎注入头读的是宿主的
+   * ctx.cookies），也不跨 eval 存活。曾经的实现就是这样一个本地 Map —— 于是
+   * cookie.setCookie 成了静默 no-op（Proxy 兜底返回空串），
+   * 实测 笔趣阁·恋爱呀 设了 waf_challenge 也没带上，第二次请求仍 503、搜索 0 条。
+   * 语料用量：setCookie 16 源 / getCookie 33 源 / removeCookie 71 源。
+   *
+   * 简写 get/set/remove 与 Legado 的 getCookie/setCookie/replaceCookie/removeCookie
+   * 统统走 RPC（判据与落点复用宿主那份，与 L1 的 makeCookieStub 零漂移）。
+   * 注意：本注释位于模板串内，禁反引号与美元花括号。
+   */
   const cookie = new Proxy(
     {
-      get: (k) => cookieStore.get(String(k)) ?? '',
-      set: (k, v) => { cookieStore.set(String(k), String(v)); },
-      remove: (k) => { cookieStore.delete(String(k)); },
-      removeCookie: () => '',
-      getKey: () => '',
+      get: (k) => String(rpc('getCookie', { key: String(k) }) ?? ''),
+      set: (k, v) => { rpc('cookieSet', { cookie: String(k) + '=' + String(v == null ? '' : v) }); },
+      remove: (k) => { rpc('cookieRemoveKey', { key: String(k) }); },
+      header: () => String(rpc('getCookie', {}) ?? ''),
+      getCookie: (_url) => String(rpc('getCookie', {}) ?? ''),
+      setCookie: (_url, ck) => { rpc('cookieSet', { cookie: String(ck == null ? '' : ck) }); },
+      replaceCookie: (_url, ck) => { rpc('cookieSet', { cookie: String(ck == null ? '' : ck) }); },
+      removeCookie: () => { rpc('cookieClear', {}); },
+      getKey: (_url, key) => String(rpc('getCookie', { key: String(key) }) ?? ''),
       // [#410] cookie.setWebCookie(url, cookie)：回宿主写**源级 CookieStore**
       // （与 L1 的 makeCookieStub.setWebCookie 同一判据 + 同一落点；判据唯一实现在
       //  宿主 selector/web-cookie.ts，worker 只发 RPC）。
-      // 旧实现在 worker 落到 Proxy 的「未实现返回空」，源脚本以为设上了 -> 静默失效。
-      // 注意：本注释位于模板串内，禁反引号与美元花括号。
       setWebCookie: (url, cookie) => { rpc('cookieSetWeb', { url: String(url == null ? '' : url), cookie: String(cookie == null ? '' : cookie) }); return ''; },
     },
     { get: (t, p) => (p in t ? t[p] : () => '') },

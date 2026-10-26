@@ -783,6 +783,52 @@ class JavaHashMap {
   keySet(): string[] { return [...this.m.keys()]; }
 }
 
+/**
+ * **类BZ（2026-10-26）`@js:` 返回 `java.util` 集合 ⇒ 必须展开成数组**。
+ *
+ * 上游权威语义（`AnalyzeRule.kt:453-500` `getElements`）：
+ * ```kotlin
+ * Mode.Js -> evalJS(rule, result)          // 返回 Rhino 的真 ArrayList
+ * …
+ * is List<*> -> { if (value.none{it==null}) return value as List<Any> … }
+ * ```
+ * Rhino 里 `new Packages.java.util.ArrayList()` **本身就是 `java.util.List`**，所以
+ * `is List<*>` 命中 ⇒ 逐项成为「元素」。我们的 `JavaArrayList` 只是一个普通 class 实例
+ * （`Array.isArray` 为 false），宿主既认不出也不会展开 ⇒ **整个列表塌成 1 个元素**。
+ *
+ * 实测（📚海棠搜书🔞蓝海搜书，`+@js:` 把 100 个 `<li>` 塞进 ArrayList）：
+ * 页面 100 条、`getElements` 只回 1 条（`ctor=JavaArrayList`），
+ * `getStringList` 更退化成 601 段字符串碎片 ⇒ 目录 0 章。
+ *
+ * 判据取**鸭子类型**：`toArray()` + `size()` 同时存在。这样 worker 侧同一份模板串
+ * （`worker-pool.ts` 的 `__yueduSendable`）可以照抄同样的判断，而 vm realm 里跨上下文
+ * 的实例（`instanceof` 为 false）也能命中。
+ *
+ * ## ⚠️ 必须先排除两类「也带 toArray+size」的非集合值（否则误伤，实测过两次）
+ *  1. **jsoup 字符串人格**（`analyze.ts#strWithJsoup`）：它把 `new String(html)` 挂上 jsoup
+ *     方法（含 `toArray()` / `size()`）再定义 `toString`/`Symbol.toPrimitive` 还原纯文本。
+ *     一旦被当集合展开，返回值就变成 `[root]` 数组 ⇒ 字符串人格失效 ⇒ `String(result)`
+ *     落回 `outerHTML` ⇒ 纯文本正文被包成 `<html><head></head><body>…</body></html>`
+ *     且 `<img …{"style":…}>` 被重排成 `<img …{" style="…>`（HTML 序列化的典型指纹）。
+ *     实测：`#583` 七猫段评（`uiMarks` 全丢、正文出现 `[图]`）。
+ *  2. **jsoup 元素 / Elements 桥**（`nodeType` 是数字）：上游对它们走的是
+ *     `is Elements` / `getElements` 的元素通道，不是 `is List` 的展开通道。
+ */
+export function expandJavaCollection(v: unknown): unknown {
+  if (!v || typeof v !== 'object') return v;
+  // 字符串人格（跨 realm 也适用：`[object String]` 对 String 包装是标准结果）
+  if (Object.prototype.toString.call(v) === '[object String]') return v;
+  const o = v as { toArray?: unknown; size?: unknown; nodeType?: unknown };
+  if (typeof o.nodeType === 'number') return v;
+  if (typeof o.toArray !== 'function' || typeof o.size !== 'function') return v;
+  try {
+    const arr = (o.toArray as () => unknown)();
+    return Array.isArray(arr) ? arr : v;
+  } catch {
+    return v;
+  }
+}
+
 /* ---- 包命名空间（Packages.xxx） ---- */
 export function makeJavaPackages(): Record<string, unknown> {
   const specNs = makeSpecNs();

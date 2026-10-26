@@ -15,7 +15,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, wireOkhttpTransport, needsJavaBridgeL1, setJavaBridgeSourceLabel, nsProxy } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
+import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, wireOkhttpTransport, needsJavaBridgeL1, setJavaBridgeSourceLabel, nsProxy, expandJavaCollection } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
 // #526 worker 侧 android.graphics 的宿主执行端（唯一一份像素实现，worker 只持句柄）
 import { AndroidBitmap, makeAndroidGraphicsNs } from './android-graphics';
 // `#613`/`#615` java 文件面（getFile/readFile/getTxtInFolder/unzipFile/getZip*Content）
@@ -57,6 +57,7 @@ import { parseTtf, replaceFont as replaceFontImpl, type QueryTtf } from '../font
 import { wireJavaNetTransport } from './java-net';
 // `D11`：闸页（年满18岁声明）静默过闸 —— 判据唯一实现在 net/gate-pass.ts（L1 与 worker 宿主同源）
 import { planAgeGatePass, applySessionCookie } from '../net/gate-pass';
+import { relaxLetParamShadow } from './js-compat'; // #639 Rhino↔V8 语法宽松度差异（形参同名 let/const）
 import { selectJsoup } from './jsoup-select';
 // `#333`：jsoup 仿真的唯一 DOM 实现（L1 直连、worker 经 RPC 用 nid 指回同一份）
 import { JsoupDom, type JsoupDesc } from './jsoup-dom';
@@ -820,6 +821,16 @@ function syncHttp(
   // 旧实现给普通对象 ⇒ `values is not a function` ⇒ 整段列表规则失败。
   // 唯一实现在 `selector/ok-headers.ts`（同一份源码也注入 worker，两侧不许各写一份）。
   out.headers = () => okHeaders(respHeaders);
+  /**
+   * `#639` 与 `makeStrResponse` 同一份实现（`cookieItemsOf*`）—— 别在这里再写一份。
+   *
+   * ★ 优先用 `res.setCookie`（传输层把多条 Set-Cookie **单独**存成数组，见 `SyncHttpResponse`
+   *   的注释：合并成一条会被 `Expires` 里的逗号破坏）。实测 `https://t.shuqi.com` 回三条
+   *   （`csrfToken` / `shuqi_token` / `shuqi_user_id`），走 `headers['set-cookie']` 只剩最后一条
+   *   ⇒ `cookies()` 里没有 `shuqi_token` ⇒ 书旗 jsLib 的 `Token()` `.match()` 返回 null ⇒
+   *   `Cannot read properties of null (reading '1')`。
+   */
+  out.cookies = () => (res.setCookie?.length ? cookieItemsOfList(res.setCookie) : cookieItemsOf(respHeaders));
   out.header = (name?: unknown) =>
     name === undefined ? respHeaders : (respHeaders[String(name).toLowerCase()] ?? '');
   out.code = () => res.status;
@@ -1085,6 +1096,57 @@ export interface StrResponseParts {
   headers: Record<string, string>;
 }
 
+/**
+ * `#639` Legado `StrResponse.cookies()`（okhttp `Response` 的 Set-Cookie 视图）。
+ *
+ * ## 为什么必须有（真站取证：书旗听书本地源（同人），用户实测第 4 条）
+ * jsLib 的 `Token()` 用**登录 Cookie 换 token**：
+ * ```js
+ * var token = java.get(origin, {}).cookies().toString().match(/shuqi_token=([^,]*)/)[1];
+ * ```
+ * 本仓两处响应包装此前都没有 `cookies()` ⇒ `TypeError: java.get(...).cookies is not a function`
+ * ⇒ `GetUrl` 抛错 ⇒ `bodyJs` 求值失败 ⇒ **详情/目录/正文全空**（发现页却正常，最容易误判成站点问题）。
+ *
+ * ## 形状（对齐 okhttp3 `Cookie.toString()` = `name=value`）
+ * 返回数组，每项 `{ name, value, toString() }`：
+ *  · `.toString()` ⇒ `"name=value"`，多个用 `,` 连接（`Array.prototype.toString`）
+ *    —— 正好满足上面那条 `/shuqi_token=([^,]*)/` 正则；
+ *  · 每项带 `name`/`value`，供 `cookie.mapToCookie(response.cookies())` 这类用法消费
+ *    （®️爱丽丝书屋（大侠修）的 loginUrl 就是这么写的，见 `mapToCookie` 的数组分支）。
+ *
+ * 多个 Set-Cookie 在本仓头表里以 `\n` 分隔（见 `net/index.ts:545`），这里按 `\n` 拆。
+ * ⚠️ **两份响应包装共用这一份实现**（`makeStrResponse` 与 `syncHttp` 的 String 包装）——
+ * 它们历史上各写一份，已经漂移过一次（`statusCode` / `raw` 都踩过）。
+ */
+interface CookieItem {
+  name: string;
+  value: string;
+  toString: () => string;
+}
+
+/** 把若干条 `Set-Cookie` 原始行转成 okhttp `Cookie` 视图（`toString()` = name=value） */
+function cookieItemsOfList(lines: readonly string[]): CookieItem[] {
+  return lines
+    .map((line) => String(line ?? '').trim())
+    .filter(Boolean)
+    .map((line) => (line.split(';')[0] ?? '').trim())
+    .filter((pair) => pair.includes('='))
+    .map((pair) => {
+      const eq = pair.indexOf('=');
+      const name = pair.slice(0, eq);
+      const value = pair.slice(eq + 1);
+      return { name, value, toString: () => `${name}=${value}` };
+    });
+}
+
+function cookieItemsOf(headers: Record<string, string>): CookieItem[] {
+  let raw = '';
+  for (const [k, v] of Object.entries(headers ?? {})) {
+    if (k.toLowerCase() === 'set-cookie') raw = String(v ?? '');
+  }
+  return cookieItemsOfList(raw.split('\n'));
+}
+
 /** 构造 StrResponse 兼容对象（源脚本的 `result`，或脚本自造返回值） */
 export function makeStrResponse(
   url: string,
@@ -1099,6 +1161,7 @@ export function makeStrResponse(
   // `#409`：这里原本是 okhttp Headers 视图的**第二份实现** —— 改为复用唯一实现
   // （`selector/ok-headers.ts`）；同步 HTTP 出口此前缺这个视图，两边一度只差这一处。
   const headerView = okHeaders(headers);
+  const cookieItems = cookieItemsOf(headers);
   const obj: Record<string, unknown> = {
     url: asValue(url),
     body: asValue(body),
@@ -1109,6 +1172,7 @@ export function makeStrResponse(
     statusCode: () => code,
     message: () => message,
     headers: () => headerView,
+    cookies: () => cookieItems.slice(),
     isSuccessful: () => code >= 200 && code < 300,
     errorBody: () => null,
     callTime: () => 0,
@@ -1542,6 +1606,25 @@ function makeJavaStub(
     encodeURI: (s: unknown) => encodeURIComponent(String(s)),
     decodeURI: (s: unknown) => {
       try { return decodeURIComponent(String(s)); } catch { return String(s); }
+    },
+    /**
+     * **类CA（2026-10-26）`java.urlEncode` / `java.urlDecode`（★ 上游无对应实现）**。
+     *
+     * 上游 `JsExtensions.kt` 只有 `encodeURI`/`decodeURI`，**没有** `urlEncode`；但语料里
+     * 📂笔趣阁·恋爱呀 的 searchUrl / exploreUrl 都写成 `try{java.urlEncode(s)}catch(ex){encodeURIComponent(s)}`
+     * ——作者显然指望「有就用、没有就走 catch」。
+     *
+     * L1 确实走了 catch（`java.urlEncode` 是 undefined ⇒ 调用抛 TypeError），
+     * 而 worker 的 `java` Proxy 兜底是 **`() => ''`** ⇒ 不抛、直接返回空串
+     * ⇒ 搜索词恒为空（实测服务端 `q=` 空、页面 2KB「无结果」；带上正确的
+     * `q=%E5%89%91%E6%9D%A5` 后同一 URL 返回 16KB 真结果页）。
+     *
+     * 语义取 percent-encoding（与 `encodeURI` 同源，UTF-8）。**刻意不照 Java `URLEncoder` 把
+     * 空格变 `+`** ——本仓所有出站编码都走 percent-encoding，混两种语义会让签名类源漂移。
+     */
+    urlEncode: (s: unknown) => encodeURIComponent(String(s ?? '')),
+    urlDecode: (s: unknown) => {
+      try { return decodeURIComponent(String(s ?? '')); } catch { return String(s ?? ''); }
     },
     // 同步 HTTP（对齐 Legado java.ajax / post / get）——统一走 Legado AnalyzeUrl 语义：
     //   `{{内嵌 JS}}` 求值、`<1,2,3>` 页码模式、`,{options}` 尾巴（method/headers/body）、相对路径绝对化。
@@ -2073,7 +2156,25 @@ function makeCookieStub(external?: import('../contract/engine').CookieStore): Re
         for (const [k, v] of r.pairs) setK(k, v);
       },
       cookieToMap: (cookie: unknown) => Object.fromEntries(parsePairs(cookie)),
-      mapToCookie: (map: Record<string, unknown> | Map<string, unknown>) => {
+      /**
+       * `#639` 除了 Map，还要吃 **`response.cookies()` 的返回值**（Cookie 项数组）。
+       *
+       * 🔞爱丽丝书屋（大侠修）loginUrl 的写法就是 `cookie.mapToCookie(response.cookies())`
+       * —— 上游 okhttp 的 `cookies()` 给的是 `List<Cookie>`，不是 Map。
+       * 旧实现只走 `Object.entries(map)` ⇒ 数组会被展开成 `0=[object Object]&1=…`
+       * 这种垃圾 Cookie 头（静默错值）。这里对「数组 + `{name,value}`」单独识别。
+       */
+      mapToCookie: (map: Record<string, unknown> | Map<string, unknown> | unknown[]) => {
+        if (Array.isArray(map)) {
+          return map
+            .map((it) => {
+              if (typeof it === 'string') return it;
+              const o = (it ?? {}) as { name?: unknown; value?: unknown };
+              return o.name != null ? `${String(o.name)}=${String(o.value ?? '')}` : '';
+            })
+            .filter(Boolean)
+            .join('; ');
+        }
         const entries = map instanceof Map ? [...map.entries()] : Object.entries(map ?? {});
         return entries.map(([k, v]) => `${k}=${String(v)}`).join('; ');
       },
@@ -2829,11 +2930,20 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
     },
     headers: () => opts.getSourceHeaders?.() ?? {},
   });
-  const lib = opts.lib ? `${opts.lib}\n` : '';
+  /**
+   * `#639` Rhino↔V8 语法宽松度差异兜底（实现与依据见 `js-compat.ts`）。
+   *
+   * jsLib 里「形参与同名 `let`」在上游 htmlunit-core-js 是**合法遮蔽**，在 V8 是 SyntaxError；
+   * 而 jsLib 是每次求值的前导代码 ⇒ 编不出来 = **每条规则都抛错**（🏷书旗小说 搜索 0 条的真因：
+   * `[url-interp-ERR] Identifier 'sourceUrl' has already been declared` ⇒ `q={{key}}` 原样发出）。
+   * 只放宽这一类（语料 111 个内联 jsLib 里仅 2 个），其余语法错原样上报。
+   */
+  const libText = opts.lib ? relaxLetParamShadow(opts.lib, '源 jsLib') : '';
+  const lib = libText ? `${libText}\n` : '';
   // lib（jsLib）里的函数声明提升到 fn 体顶部 → 前置挂到 globalThis 供 `this.foo()` 使用
   const libFns = new Set<string>();
   const libVarsTmp = new Set<string>();
-  if (opts.lib) scanDecls(opts.lib, libFns, libVarsTmp);
+  if (libText) scanDecls(libText, libFns, libVarsTmp);
   /**
    * `#509` **jsLib 只编译一次**（L1 求值第二刀；用户实测：七猫 712 章目录 → stall 34s）。
    *
@@ -3927,6 +4037,36 @@ export async function hostRpc(
     return cookies ? cookies.header() : '';
   }
   /**
+   * **类CA（2026-10-26）worker 的 `cookie.setCookie` / `replaceCookie` / `removeCookie`**。
+   *
+   * 背景（实测 📂笔趣阁·恋爱呀）：源脚本先 `java.ajax(host)` 拿到 WAF 挑战页里的
+   * `var token='…'`，再 `cookie.setCookie(host, 'waf_challenge=' + token)` 重试请求。
+   * 上游 `CookieStore.setCookie` 写的是**按源持久 CookieStore**（`AnalyzeRule` 的
+   * `cookie` 就是它）⇒ 之后任何请求都带得上。
+   *
+   * 我们的 worker 侧 `cookie` 只是一个**与该 worker 同生死的本地 Map**，
+   * 既不影响宿主发出的请求（引擎注入头读的是 `ctx.cookies`），
+   * 也不跨 eval 存活 ⇒ `setCookie` 等于**静默 no-op**（Proxy 兜底 `() => ''`）。
+   * 结果：设了 waf_challenge 也没带上 → 第二次请求还是 503 → 搜索 0 条。
+   *
+   * 判据/落点与 L1 的 `makeCookieStub` 完全一致：解析用 `parseCookiePairs`（唯一实现），
+   * 落点是源级 CookieStore（`removeCookie` = 整清，与 L1 同语义）。
+   */
+  if (method === 'cookieSet') {
+    const a = (args ?? {}) as { cookie?: unknown };
+    for (const [k, v] of parseCookiePairs(a.cookie)) cookies?.set(k, v);
+    return '';
+  }
+  if (method === 'cookieRemoveKey') {
+    const a = (args ?? {}) as { key?: unknown };
+    cookies?.remove?.(String(a.key ?? ''));
+    return '';
+  }
+  if (method === 'cookieClear') {
+    cookies?.clear?.();
+    return '';
+  }
+  /**
    * `#410` worker 的 `cookie.setWebCookie(url, cookie)` —— 回宿主写**源级 CookieStore**
    * （与 L1 的 `makeCookieStub.setWebCookie` **同一判据 + 同一落点**；判据实现在
    * `selector/web-cookie.ts`，此处只负责写）。
@@ -4679,12 +4819,30 @@ export function cloneableFieldsOf(src: Record<string, unknown> | undefined): Rec
  * 传纯字段快照过去，worker 内部重建成「方法齐全、读写经 RPC 回流宿主」的等价对象。
  */
 export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
-  const l1 = createJsEvaluator(opts);
+  const l1raw = createJsEvaluator(opts);
+  /**
+   * **类BZ（2026-10-26）**：`@js:` 返回 `java.util` 集合（`new Packages.java.util.ArrayList()`）
+   * 必须按上游 `AnalyzeRule.kt:478` 的 `is List<*>` 语义**展开成数组**，否则整列表塌成 1 个元素
+   * （实测 📚海棠搜书 100 章/页 ⇒ 1 章/页、全站目录 0）。判据与实现见
+   * `java-bridge.ts#expandJavaCollection`（worker 侧同一份判断在 `__yueduSendable`）。
+   */
+  const l1: JsEvaluator = (code, bindings) => {
+    const r = l1raw(code, bindings);
+    if (r && typeof (r as Promise<unknown>).then === 'function') {
+      return (r as Promise<unknown>).then(expandJavaCollection);
+    }
+    return expandJavaCollection(r);
+  };
   const pool = opts.pool?.__yueduWorkerPool ? opts.pool : undefined;
   if (!pool) return l1;
   // `#333`：worker 侧 jsoup 的活节点表（与 L1 每 eval 一份同理，随本求值器生命周期回收）
   const jsoupDom = new JsoupDom();
-  const lib = opts.lib ? `${opts.lib}\n` : '';
+  /**
+   * `#639`：worker 侧把 lib 与 code 拼进同一次 eval（宿主负责拼），所以这里必须用**同一份
+   * 兼容处理后的文本** —— 否则 L1 通了、走 worker 的规则照旧 SyntaxError（同一个源两条路两种结果）。
+   * memo 按文本命中，重复调用不重复编译检查。
+   */
+  const lib = opts.lib ? `${relaxLetParamShadow(opts.lib, '源 jsLib(worker)')}\n` : '';
   // 需要 jsoup/DOM API 的脚本（result.toArray()/select()/attr() 等）必须走 L1：
   // worker 内无 jsdom，绑定里的 DOM 桥接对象无法跨 postMessage，字符串 result 也就没有这些 API。
   const DOM_API_RE = /\.(toArray|select|attr|html|text|first|last|children|size|getElements|getElement|getStringList|setContent)\s*\(/;

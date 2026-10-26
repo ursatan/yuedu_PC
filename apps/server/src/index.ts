@@ -80,6 +80,7 @@ import {
   getVerification,
   navigateVerification,
   openVerification,
+  setVerifyCookieSink,
   subscribeVerification,
   verificationForSource,
   verificationInput,
@@ -3039,12 +3040,44 @@ app.post<{ Params: { id: string }; Body: { url?: string; offscreen?: boolean } }
   },
 );
 
+/**
+ * **类CB（2026-10-26）验证清关后把浏览器 Cookie 收进引擎**。
+ *
+ * 用户实测（Aff）：浮层先显示「已通过验证，正在重试刚才的请求…」然后又回到验证页，
+ * 无限循环 + 服务端堆积 8 条永不关闭的 `/api/verify/:id/stream`。
+ * 真因：浏览器 profile 里已有放行 Cookie，但引擎的源 CookieStore 仍为空 ⇒ 重试必再被挑战。
+ * 这里把「收割 → 合并 → 落盘」三步接上（与 `/login/harvest` 同一条落点）。
+ */
+setVerifyCookieSink((sourceId, map) => {
+  if (!Object.keys(map).length) return;
+  hub.mergeSourceCookies(sourceId, map);
+  try {
+    persistSourceCookies();
+  } catch {
+    /* 落盘失败不影响内存态 */
+  }
+});
+
 /** 该源当前有没有在跑的验证会话（前端据此决定是否弹浮层） */
 app.get<{ Params: { id: string } }>('/api/sources/:id/verify', async (req) => {
   return { id: req.params.id, session: verificationForSource(req.params.id) };
 });
 
-/** 帧流（SSE）：`frame` 事件带 JPEG base64（前端直接塞 `<img>` / canvas），`phase` 事件带验证进度 */
+/**
+ * 帧流（SSE）：`frame` 事件带 JPEG base64（前端直接塞 `<img>` / canvas），`phase` 事件带验证进度。
+ *
+ * **类CC（2026-10-26）为什么必须加心跳与寿命上限**：用户实测服务端里堆了 8 条
+ * `/api/verify/:id/stream` 挂着 **8000+ 秒**（2.2 小时）没关，同时 `[stall] inflight=` 把它们全列出来
+ * ——页面刷新/关标签后浏览器悄悄丢掉连接，而我们**从不写任何东西**（帧停了、阶段不变），
+ * 于是 `res.on('close')` 永远不触发、socket 一直占着，前端每次重试再开一条 ⇒ 线性增长。
+ *
+ * 三条收口：
+ *  ① 15s 心跳注释行 —— 既能穿透代理的 idle 超时，又能让**死连接的写失败**暴露出来；
+ *  ② 写失败即退订 + 结束（比等 TCP keepalive 的 2 小时快得多）；
+ *  ③ 绝对寿命上限 10 分钟 —— 兜住「对端半开」这类无法靠写失败发现的情况。
+ */
+const SSE_HEARTBEAT_MS = 15_000;
+const SSE_MAX_LIFETIME_MS = 10 * 60_000;
 app.get<{ Params: { id: string } }>('/api/verify/:id/stream', async (req, reply) => {
   const meta = getVerification(req.params.id);
   if (!meta) return reply.code(404).send({ error: 'VERIFY_NOT_FOUND' });
@@ -3054,35 +3087,65 @@ app.get<{ Params: { id: string } }>('/api/verify/:id/stream', async (req, reply)
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
     Connection: 'keep-alive',
+    // 关掉 Nagle：帧是低频小包，攒包会让画面一顿一顿
+    'X-Accel-Buffering': 'no',
   });
   let closed = false;
   let unsub: (() => void) | undefined;
-  res.on('close', () => {
+  let beat: ReturnType<typeof setInterval> | undefined;
+  let life: ReturnType<typeof setTimeout> | undefined;
+  const teardown = (): void => {
+    if (closed) return;
     closed = true;
+    if (beat) clearInterval(beat);
+    if (life) clearTimeout(life);
+    beat = undefined;
+    life = undefined;
     try {
       unsub?.();
     } catch {
       /* 忽略 */
     }
-  });
+    try {
+      res.end();
+    } catch {
+      /* 已断开 */
+    }
+  };
+  res.on('close', teardown);
+  res.on('error', teardown);
   const send = (e: unknown): void => {
-    if (!closed) res.write(`data: ${JSON.stringify(e)}\n\n`);
+    if (closed) return;
+    try {
+      res.write(`data: ${JSON.stringify(e)}\n\n`);
+    } catch {
+      // 写不出去 = 对端已死（半开连接靠这一条识别，别等 TCP keepalive）
+      teardown();
+    }
   };
   send({ type: 'hello', ...meta });
+  beat = setInterval(() => {
+    if (closed) return;
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      teardown();
+    }
+  }, SSE_HEARTBEAT_MS);
+  // 定时器不该把进程钉住（SSE 是长连接，但默认的 ref 会让测试/退出挂住）
+  beat.unref?.();
+  life = setTimeout(() => {
+    send({ type: 'phase', phase: 'closed', error: 'STREAM_LIFETIME_EXCEEDED' });
+    teardown();
+  }, SSE_MAX_LIFETIME_MS);
+  life.unref?.();
   /**
    * ★ 订阅即起 screencast、退订即停（`subscribeVerification` 内部按订阅者计数）：
    * 浮层一关就停帧，不把带宽与 Chrome 的编码开销白烧在没人看的画面上。
    */
   unsub = subscribeVerification(req.params.id, (e) => {
     send(e);
-    if (e.type === 'closed') {
-      closed = true;
-      try {
-        res.end();
-      } catch {
-        /* 忽略 */
-      }
-    }
+    if (e.type === 'closed') teardown();
   });
 });
 

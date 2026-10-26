@@ -12,6 +12,20 @@ import type { AnalyzeEnv } from './types';
 /**
  * 路径归一（对齐 Legado 的 Jayway JsonPath 语义）。
  *
+ * ## ① 缺根前缀 `$`（`#639`，2026-10-26）
+ * Jayway 允许**省略根标识**：`.[?(@.bookName)]`、`[*]`、`store.book` 都合法（内部补 `$`）。
+ * jsonpath-plus 不补 ⇒ 这些路径**静默返回 0 条**，症状与「站点没数据」完全一致。
+ *
+ * 真站取证（书旗听书本地源（同人）`https___ocean.shuqireader.com`，用户实测第 4 条）：
+ *   `ruleExplore.bookList = ".[?(@.bookName)]||.[?(@.title)]"`，bodyJs 交出 4061 字真书单
+ *   `[{"bookId":"8877673","bookName":"全民：亡灵召唤师…"}, …]`
+ *   · `.[?(@.bookName)]`      → **0 条**（旧）
+ *   · `$.[?(@.bookName)]`     → 2 条
+ *   · `[*]`                   → **0 条**（旧）
+ *   · `$[*]`                  → 3 条
+ * 同一份 body、同一套实现，只差一个 `$` —— 纯归一问题。
+ *
+ * ## ② `$.[` 不是递归下降
  * ⚠️ jsonpath-plus 把 **`$.[`** 当成 `$..`（递归下降）—— `$.[*]` 于是返回「所有后代节点」，
  * 而 Legado/Jayway 里 `$.[*]` 等价于 `$[*]`（只取根数组元素）。
  * 实测（绿柠小说 `ruleToc.chapterList = "$.[*]"`）：我们得到 **2444** 个节点，真实章节只有 **188**
@@ -19,7 +33,13 @@ import type { AnalyzeEnv } from './types';
  * 只修「根处」的 `$.[`：`$..[...]`（真递归）与 `$.a[0]` 不受影响。
  */
 function normalizeJsonPath(path: string): string {
-  return path.startsWith('$.[') ? `$[${path.slice(3)}` : path;
+  let p = path;
+  // ① 省略 `$` 的写法照 Jayway 补齐（`@` 开头的相对路径不动）
+  if (p && !p.startsWith('$') && !p.startsWith('@')) {
+    p = p.startsWith('.') || p.startsWith('[') ? `$${p}` : `$.${p}`;
+  }
+  // ② 根处的 `$.[` → `$[`（jsonpath-plus 的递归下降陷阱）
+  return p.startsWith('$.[') ? `$[${p.slice(3)}` : p;
 }
 
 /**

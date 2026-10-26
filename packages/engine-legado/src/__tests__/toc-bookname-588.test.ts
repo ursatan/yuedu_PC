@@ -97,9 +97,14 @@ test('#588 章名回落 payload.name：data URL bookUrl + init 返空 ⇒ 目录
     { action: 'detail', id: JSON.stringify({ bookUrl: BOOK_URL_DATA, name: '测试书名' }) },
     ctx,
   );
-  // detail 只发了 data URL 一个请求（真页面从未被抓 —— 这本源的设计就是这样）
-  assert.equal(reqs.length, 1, `应只请求 data URL，实际 ${reqs.length}`);
-  assert.equal(reqs[0]?.responseType, 'arraybuffer', '显式空 type 必须走二进制（#578 同判据）');
+  /**
+   * `data:;base64,<href>,{"type":""}` ⇒ 命中「字节路径 + data: 短路」（上游 `getByteArrayIfDataUri`）
+   * ⇒ **一个网络请求都不发**，真页面从未被抓 —— 这本源的设计就是这样。
+   * （`#639` 之前这里断言的是「发了 1 个 data: 请求 + responseType=arraybuffer」，
+   *  那是把 mock 的 base64 解码当成了传输层行为；现在短路发生在传输层之前，
+   *  不变量升级为更强的「零网络」。hex 还原由下面的 chapterUrl 断言继续锁。）
+   */
+  assert.equal(reqs.length, 0, `data: URI 不应发出任何网络请求，实际 ${reqs.length}`);
   assert.equal(out.chapters?.length, 1, `应出 1 章，实际 ${out.chapters?.length}`);
   assert.equal(out.chapters?.[0]?.title, '测试书名', '章名必须回落 payload.name（搜索书名）');
   assert.equal(

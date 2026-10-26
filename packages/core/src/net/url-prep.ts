@@ -120,19 +120,36 @@ function __yueduPrepareUrl(raw) {
   if (m) {
     out.url = probe.slice(0, m.index);
     var optStr = probe.slice(m.index + m[0].length);
+    /**
+     * 解析顺序：**先原样**，解析失败才整体 decodeURIComponent。
+     *
+     * 旧实现是「只要含 %XX 就整体 decode」，与 #639（2026-10-26，书旗听书）撞车：
+     * jsLib 预置的 POST 体是 data=<base64 的 percent-encoded 形态>（%2B / %2F / %2B%2B），
+     * 整体 decode 会把它还原成 + 与 / —— 而 **form-urlencoded 里 + 就是空格** ⇒
+     * 站点解出的密文全坏 ⇒ 500 {"message":"syntax error, po…"}。
+     * 实测（同一 URL 同一 body）：引擎发出 …m7+N9f… → 500；curl 原样 …m7%2BN9f… → 200。
+     *
+     * 判据依据：若尾巴本身是**合法 JSON**，其中的 %XX 必然在**字符串值内部**，
+     * 属于源作者的数据、必须原样保留；只有整条尾巴被百分号编码过（%7B%22…）时
+     * 原样解析才会失败 —— 那时才需要 decode。
+     */
+    var cands = [optStr];
     if (/%[0-9A-Fa-f]{2}/.test(optStr)) {
-      try { optStr = decodeURIComponent(optStr); } catch (e0) { /* 非法转义保持原样 */ }
+      try { cands.push(decodeURIComponent(optStr)); } catch (e0) { /* 非法转义保持原样 */ }
     }
-    try {
-      out.option = JSON.parse(optStr);
-    } catch (e) {
-      // GSON 宽松语义：允许单引号 / 无引号键（Legado 会打日志提示「JSON 格式不规范」）。
-      // ⚠️ 先修「非法转义」再 JSON.parse，**不能直接 eval**：JS 字符串会吃掉未知转义的
-      // 反斜杠（反斜杠 + d 变成 d），把 body 里的 /(\d+)/ 静默改成 /(d+)/
-      // —— 实测源：悦读小说（POST body 变成 bookId=d → 站点返 [] → 目录 0 章）。
-      try { out.option = JSON.parse(__yueduFixEscapes(optStr)); }
-      catch (e2) {
-        try { out.option = eval('(' + optStr + ')'); } catch (e3) { out.option = null; }
+    for (var ci = 0; ci < cands.length && out.option == null; ci++) {
+      var cand = cands[ci];
+      try {
+        out.option = JSON.parse(cand);
+      } catch (e) {
+        // GSON 宽松语义：允许单引号 / 无引号键（Legado 会打日志提示「JSON 格式不规范」）。
+        // ⚠️ 先修「非法转义」再 JSON.parse，**不能直接 eval**：JS 字符串会吃掉未知转义的
+        // 反斜杠（反斜杠 + d 变成 d），把 body 里的 /(\d+)/ 静默改成 /(d+)/
+        // —— 实测源：悦读小说（POST body 变成 bookId=d → 站点返 [] → 目录 0 章）。
+        try { out.option = JSON.parse(__yueduFixEscapes(cand)); }
+        catch (e2) {
+          try { out.option = eval('(' + cand + ')'); } catch (e3) { out.option = null; }
+        }
       }
     }
   }

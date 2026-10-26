@@ -2904,8 +2904,32 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
      * 站点侧对照（同一算法，只改签名用的名字形态）：
      *   · 用原始名算 snk → HTTP 200 / 16628 字节 ✅
      *   · 用编码名算 snk → `非法身份` ❌
+     *
+     * ## `#639` 尾巴必须**留在**脚本可见的 URL 里（2026-10-26）
+     *
+     * 上游给目录/详情脚本的 `baseUrl` 不是 `AnalyzeUrl.url`，而是 **`book.tocUrl` / `book.bookUrl`
+     * 的原样值（含 `,{…}` 选项尾巴）**：
+     * ```kotlin
+     * // BookInfo.kt:157 —— 规则输出原样存，不剥尾巴
+     * book.tocUrl = analyzeRule.getString(infoRule.tocUrl, isUrl = true)
+     * // WebBook.kt:355 —— 目录阶段把它整个作为 baseUrl 绑定
+     * BookChapterList.analyzeChapterList(baseUrl = book.tocUrl, redirectUrl = res.url, body = res.body)
+     * ```
+     * 我们此前传的是**剥掉尾巴**的 url ⇒ 依赖「从 baseUrl 里解析选项 JSON」的源拿不到数据。
+     *
+     * 真站取证（书旗听书本地源（同人）`https___ocean.shuqireader.com`，用户实测第 4 条）：
+     * `tocUrl = "data:;base64,ODg1NDY3MA==,{"type":"audio","bookId":"8854670"}"`，
+     * ruleToc 第一句就是 `var sqTocJsonAt = String(baseUrl).indexOf("{")` /
+     * `sqTocInfo = JSON.parse(baseUrl.substring(sqTocJsonAt))`，靠它取 `bookId` 再去请求
+     * `/webapi/bcspub/openapi/book/chapterlist`（**真正的目录**）。
+     * 尾巴一旦被剥：`sqTocInfo` 恒空 ⇒ 内层 ajax 不跑 ⇒ `src` 还是占位页 ⇒
+     * `data.chargeContUrlPrefix` 读 undefined ⇒ **目录 0 章**。
+     *
+     * 用 `JSON.stringify(reqOpts)` 重排而非保留原文本：源都是 `JSON.parse` 取字段，
+     * 键序/空白不参与语义（原始文本已在上一步 `separateUrlTail` 里解析掉了）。
      */
-    const scriptUrl = url;
+    const tailJson = reqOpts ? JSON.stringify(reqOpts) : '';
+    const scriptUrl = tailJson ? `${url},${tailJson}` : url;
     /**
      * URL 里的非 ASCII 字符百分号编码。
      *
@@ -3073,9 +3097,47 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     // （实测：557 源基线里 68 处网络 TIMEOUT，多数落在客户端预算边界）。语料 484 源里 `retry` 使用 0 处，
     // 即**全部源都应走默认 0 次**。
     const retryTimes = Math.max(0, Math.trunc(Number(reqOpts?.['retry'] ?? 0) || 0));
+    /**
+     * **类CF（`#639`）** `data:` URI 短路（上游 `AnalyzeUrl.kt:680-693` `getByteArrayIfDataUri`）：
+     * ```kotlin
+     * val dataUriRegex = Regex("^data:.*?;base64,(.*)")   // AppPattern.kt:20
+     * private fun getByteArrayIfDataUri(): ByteArray? {
+     *     if (!urlNoQuery.startsWith("data:")) return null
+     *     return Base64.decode(regex.find(urlNoQuery)!!.groupValues[1], Base64.DEFAULT)
+     * }
+     * ```
+     * **命中就完全不发网络** —— 这段字节直接当响应体（`type` 存在时再由上面的分支转成 hex）。
+     *
+     * ⚠️ **只在字节路径短路**（`bodyAsHex`，即 URL 选项有 `type`）：上游 `getByteArrayIfDataUri`
+     * 只被 `getByteArrayAwait` / `getInputStreamAwait` 调用；**字符串路径 `executeStrRequest`
+     * 没有任何 data: 判断**，照旧走 OkHttp。把短路放宽到所有 data: URL 会改变
+     * 「无 type 的 data:」的行为（`#588` / `#578` 那两条回归锁就是这么发现的）。
+     *
+     * 为什么要实现：源把「数据」直接编进 URL（`data:;base64,<bookId>`）当**占位**，
+     * 真正的取数写在规则里的 `java.ajax(...)`；引擎只要给出一个「有体」的响应即可。
+     * 我们的 `fetch('data:...')` 直接抛（Node 不支持 data scheme）⇒ 目录阶段整体失败
+     * （书旗听书本地源（同人）：`tocUrl = "data:;base64,ODg1NDY3MA==,{"type":"audio","bookId":"8854670"}"`）。
+     */
+    const dataUriBody = ((): Buffer | null => {
+      // 与上游 `getByteArrayIfDataUri` 的调用面严格一致：**只有字节路径**（有 `type` 选项）。
+      // 字符串路径不去碰 data:（上游 `executeStrRequest` 无此判断）——放宽会改变
+      // 「无 type 的 data:」语义，`#588`/`#578` 的回归锁会立刻失败。
+      if (!bodyAsHex) return null;
+      const m = /^data:.*?;base64,(.*)/.exec(url);
+      if (!m) return null;
+      try {
+        return Buffer.from(m[1] ?? '', 'base64');
+      } catch {
+        return null;
+      }
+    })();
     for (let attempt = 0; ; attempt++) {
       // 有 `type` → 走「字节 → hex」通道，Legado 里此分支先于 WebView 返回（不做渲染）
-      if (!bodyAsHex && wantWebView && ctx.webRenderer) {
+      if (dataUriBody && !probe) {
+        // 直接给 hex：`type != null` 在上游就是 `HexUtil.encodeHexStr(getByteArrayAwait())`，
+        // 一个函数调用出结果，不必先塞二进制再走下面的 hex 转换。
+        resp = { status: 200, headers: {}, body: dataUriBody.toString('hex'), url };
+      } else if (!bodyAsHex && wantWebView && ctx.webRenderer) {
         const html = await ctx.webRenderer(url, webJs ? { js: webJs } : undefined);
         resp = { status: html ? 200 : 0, headers: {}, body: html, url };
       } else {
@@ -3099,6 +3161,52 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     // `type` 分支的正文：原始字节的 hex 串（Legado `HexUtil.encodeHexStr(bytes)`）
     if (bodyAsHex && typeof resp.body !== 'string') {
       resp = { ...resp, body: Buffer.from(resp.body as ArrayBuffer).toString('hex') };
+    }
+    /**
+     * **类CE（`#639`）** URL 选项 `bodyJs`：**响应体后处理**，不是「生成请求体」。
+     *
+     * ★ 上游依据 `AnalyzeUrl.kt:548-551`（在拿到响应之后、loginCheckJs 之前）：
+     * ```kotlin
+     * } else if (bodyJs != null) {
+     *     val body = evalJS(bodyJs!!, it.body).toString()   // result 绑定 = 原始响应体
+     *     StrResponse(it.raw, body)                          // 返回值**替换**响应体
+     * }
+     * ```
+     * 即：`bodyJs` 的**返回值**成为新的响应体；`result` / `java` / `page` / `key` / `source` 等
+     * 按 `AnalyzeUrl.evalJS`（`:395-419`）绑定。
+     *
+     * ## 为什么必须实现（真站取证：书旗听书本地源（同人），用户实测第 4 条）
+     * 该源把「取数」塞进 bodyJs，URL 只是个**缓存壳**：
+     * ```js
+     * var probeUrl = "https://ocean.shuqireader.com/robots.txt";   // 故意选一个稳定 404 的壳
+     * url = probeUrl + "?sqPage=" + p + '&sqRefresh=' + sqStamp + ',' +
+     *       JSON.stringify({ bodyJs: "var p=1;…; sqListenDiscovery('default','multi',p,false);" });
+     * ```
+     * `sqListenDiscovery()`（jsLib）自己带签名发真请求，末了 `return JSON.stringify(result)`。
+     * 上游：壳返回 404 也没关系，bodyJs 的返回值把响应体换掉 ⇒ 分类页拿到真书单。
+     * 我们旧实现**只认 `body` 不认 `bodyJs`** ⇒ 把 404 外壳
+     * `{"timestamp":…,"path":"/robots.txt","status":404,"error":"Not Found"}` 直接交给规则解析
+     * ⇒ 用户看到的就是「站点返回 robots.txt 404」（其实是**我们回给用户的壳**，不是站点故障）。
+     *
+     * ## 边界
+     *  · `type` 分支（hex）在上游先 return，永不到 bodyJs ⇒ 这里同样跳过；
+     *  · WebView 分支上游也在同一 `else` 之外 ⇒ 只对普通 HTTP 响应生效；
+     *  · 探测模式（`probe`，只看响应头）跳过，避免重复触发源脚本副作用（与 loginCheckJs 同规矩）；
+     *  · 求值失败**保留原始响应体** + 留痕（静默兜底会让下一个排查者重新走一遍本注释）。
+     */
+    const bodyJsOpt = typeof reqOpts?.['bodyJs'] === 'string' ? (reqOpts['bodyJs'] as string).trim() : '';
+    if (!probe && !bodyAsHex && !wantWebView && bodyJsOpt && bodyJsOpt !== 'null' && typeof resp.body === 'string') {
+      try {
+        const out = await new AnalyzeRule(env).runJs(bodyJsOpt, { result: resp.body });
+        const text = out == null ? '' : String(out);
+        if (process.env['YUEDU_DEBUG_DETAIL']) {
+          // eslint-disable-next-line no-console
+          console.log(`[bodyjs] 返回 ${text.length} 字: ${text.slice(0, 160).replace(/\s+/g, ' ')}`);
+        }
+        resp = { ...resp, body: text };
+      } catch (e) {
+        warnOnce('bodyjs', url, `URL 选项 bodyJs 求值失败（保留原始响应体）：${errText(e)}`);
+      }
     }
     // Legado WebBook：每个请求出口都跑 loginCheckJs（「检测书源是否已登录」）
     // `#470②` 探测模式**跳过**：探测只为看响应头，不该重复触发源脚本副作用（loginCheckJs 可能发请求）
