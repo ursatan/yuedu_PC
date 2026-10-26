@@ -23,8 +23,8 @@
 按 §2.3 确认「东西都在」，再读 docs/README.md 与 docs/live/handover-manual.md；
 最后读 docs/live/backlog.md（编号唯一源：任务 #141 起 / 待拍板 D1 起）与
 project-status.md，按 backlog §1 当前主线 + §8 下一批顺序继续开发。
-★ 铁律见 §3：不新建分支（全部工作在 main）· 每轮小步提交 · 支线完成即归档三步
-（project-status 留一行 ⇒ backlog 移已归档 ⇒ logs 追加，写明回主线编号）·
+★ 铁律见 §3：不新建分支（全部工作在 main）· 每轮小步提交 · **每轮新开一个 `docs/rounds/` 文件**
+（只追加不压缩；做完即从 backlog 删行，编号体检 `node scripts/rounds-index.mjs`）·
 汇报口径「症状 → 真因 → 实测数字 → 提交号」。
 ```
 
@@ -35,8 +35,8 @@ project-status.md，按 backlog §1 当前主线 + §8 下一批顺序继续开�
 中断期间别的账号/会话可能已推进 —— 不要假设你记忆里的进度就是现在的进度）：
 1. ★ 先查残留（§2.1）：git status / git stash list / git diff --stat —— 先判「上个账号
    是收尾干净，还是被打断在提交前」；有半成品先补齐验证再提交，别覆盖。
-2. git log --oneline -20 看新账号做了什么；读 docs/logs/agent-changelog-<最新日期>.md
-   （只追加、倒序，先读最新的）。
+2. git log --oneline -20 看新账号做了什么；读 `docs/rounds/` 最新的 2~3 个文件
+   （`node scripts/rounds-index.mjs` 列全量；2026-10-26 前的旧记录在 `docs/logs/`）。
 3. 读 docs/live/backlog.md（编号唯一源：哪些支线已归档、下一个可用号）+ project-status.md
    —— 判主线是否推进、有没有新立项。
 4. 环境复查：§2.2 三条命令 + pnpm --filter web build（确认 3000 上跑的是最新产物）；
@@ -96,7 +96,7 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 |-|-|-|
 | 代码仓库 | `F:\yuedu_PC`（本地 git，**无远端**） | 从备份/上一账号所在磁盘复制整个目录 |
 | 参考源码（只读） | `F:\legado`（Kotlin 上游，**语义以它为准**） | 克隆 `LegadoTeam/legado`。⚠️ 上游源码**不入库** |
-| 语料 · 文档 · 记忆 | `data/sources/book-482/` · `docs/{live,logs,archive,ref}` · `memory/` | **都在仓库内 ✓**（记忆随 git 走） |
+| 语料 · 文档 · 记忆 | `data/sources/book-482/` · `docs/{live,rounds,archive,ref}` · `memory/` | **都在仓库内 ✓**（记忆随 git 走） |
 | **待办与编号** | ★ [`docs/live/backlog.md`](backlog.md)（**编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起） | **「下一步做什么」只看它** |
 | **引擎字段缺口** | [`docs/live/capability-inventory.md`](capability-inventory.md)（`#317` 起；`pnpm check:caps` 对不上 exit 1） | 改引擎字段/能力位前先跑一遍 |
 | 探针 | `tmp/probe-*`（**不在 git 里！**） | 换机器打包拷走（清单 `ref/probe-inventory-20260928.md`） |
@@ -122,7 +122,7 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
   不铺垫。把用户当 0 基础：概念打比方、命令可直接复制、每步有可验证产出。
   **安装类任务重试 2 次仍失败 ⇒ 停手，交给用户本地安装**（给命令或国内镜像链接）。
 - ★ **支线完成即归档（三步 + 回归主线）**：① `project-status.md` 留一行 ② `backlog.md` 移到已归档索引
-  ③ `logs/` 追加一条 ⇒ ④ **写明回到主线的哪一条编号**。全文见 `backlog.md` §0。
+  ③ **本轮 `rounds/` 文件**（含回到主线的哪一条编号）。全文见 `backlog.md` §0。
 
 ### 3.1 接手要知道的几条硬事实
 
@@ -164,7 +164,7 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 ## 5. 本账号日后接手回来（往返交接 = §1.2 场景 B 的详细步骤）
 
 0. ★ 先查残留（§2.1）—— 先判「新账号是收尾干净，还是被打断在提交前」；**有半成品先补齐验证再提交，别覆盖**。
-1. `git log --oneline -20` 看新账号做了什么；读 `docs/logs/agent-changelog-<日期>.md`（**只追加、倒序**）。
+1. `git log --oneline -20` 看新账号做了什么；读 `docs/rounds/` 最新几个文件（**只追加、按日期序**）。
 2. 读 `backlog.md`（编号唯一源）+ `project-status.md` —— 判主线是否推进、支线是否都归档了。
 3. 环境复查：§2.2 三条命令 + `pnpm --filter web build`（确认 3000 上跑的是最新产物）；与用户确认「上次停在哪」，
    再按 `backlog.md` §8 的原则继续。

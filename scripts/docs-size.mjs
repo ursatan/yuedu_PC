@@ -77,6 +77,9 @@ export function scan() {
     } else if (rel.startsWith('docs/logs/')) {
       limit = LIMIT_LOGS;
       bucket = 'logs';
+    } else if (rel.startsWith('docs/rounds/')) {
+      // #632 轮次文件＝历史事实：只追加、永不修改 ⇒ 不设上限（只统计）
+      bucket = 'rounds';
     } else if (rel.startsWith('docs/archive/')) {
       bucket = 'archive';
     }

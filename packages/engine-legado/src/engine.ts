@@ -120,7 +120,7 @@ import { createHash } from 'node:crypto';
 import * as iconv from 'iconv-lite';
 import { detectBookSource, compileBookSource } from './model/book-source';
 import {
-  parseExplicitConc,
+  parseConcMode,
   resolveTocConc,
   TOC_ADAPT_MIN_CHAPTERS,
   type TocConcDecision,
@@ -3539,7 +3539,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
            *  ④ **硬顶 `YUEDU_TOC_CONC_MAX`（默认 16）**：即使将来调高 worker 档，也不许超过它，
            *     防止「收益递减但调度开销继续涨」的区间被打开。
            */
-          const explicitConc = parseExplicitConc(process.env['YUEDU_TOC_CONC']);
+          const concMode = parseConcMode(process.env['YUEDU_TOC_CONC']);
 
           const perChapter: Array<{ ct: string; volRaw: string; urlRaw: string; tagRaw: string; vipRaw: string; payRaw: string }> = new Array(els.length);
           let tocCursor = 0;
@@ -3564,14 +3564,15 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
             }
           };
 
+          const tocT0 = Date.now();
           let decision: TocConcDecision;
           let probeMs = 0;
-          if (explicitConc != null || els.length < TOC_ADAPT_MIN_CHAPTERS) {
-            // 显式指定 / 短目录：都不探测（判定规则见 `model/toc-concurrency.ts`）
-            decision = resolveTocConc({ explicit: explicitConc, chapters: els.length });
+          if (concMode.kind === 'fixed' || els.length < TOC_ADAPT_MIN_CHAPTERS) {
+            // 固定模式（默认）/ 短目录：都不探测（判定规则见 `model/toc-concurrency.ts`）
+            decision = resolveTocConc({ mode: concMode, chapters: els.length });
           } else {
             /**
-             * 探测：先跑第 0 章（游标随之进到 1），看它落在哪条路。
+             * 探测（**仅 `YUEDU_TOC_CONC=auto`**）：先跑第 0 章（游标随之进到 1），看它落在哪条路。
              * ⚠️ 必须用 `tocEvalOne`（**单章**）而不是 `tocEvalWorker`（那是整条流水线，会把全部
              * 章节串行跑完 ⇒ 自适应退化成 conc=1，实测比固定 16 慢一倍）；
              * 也必须**串行**跑完再读计数 —— 并发跑会混进别的章的计数。
@@ -3583,7 +3584,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
             await tocEvalOne(tocCursor++);
             probeMs = Date.now() - probeT0;
             decision = resolveTocConc({
-              explicit: explicitConc,
+              mode: concMode,
               chapters: els.length,
               probe: stats && before ? { l1: stats.l1 - before.l1, worker: stats.worker - before.worker } : undefined,
               maxWorkerConc: process.env['YUEDU_TOC_CONC_MAX'],
@@ -3593,12 +3594,27 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           if (process.env['YUEDU_DEBUG_DETAIL']) {
             // eslint-disable-next-line no-console
             console.log(
-              `[toc] 并发自适应：${decision.reason} ⇒ conc=${TOC_EVAL_CONC}（章数 ${els.length}，探测 ${probeMs}ms）`,
+              `[toc] 选档：${decision.reason} ⇒ conc=${TOC_EVAL_CONC}（章数 ${els.length}，探测 ${probeMs}ms）`,
             );
           }
           await Promise.all(
             Array.from({ length: Math.max(0, Math.min(TOC_EVAL_CONC, els.length - tocCursor)) }, tocEvalWorker),
           );
+          /**
+           * **目录段耗时（常开一行）**：用户报「目录 20~30s」时，cmd 窗口里要能直接看到
+           * 目录本身到底花了多少、以及当前并发档 —— 否则只能靠猜（`#632` 的取证前提）。
+           * 阈值 800ms：短目录不刷屏，长目录每本书一行。
+           */
+          {
+            const tocMs = Date.now() - tocT0;
+            if (tocMs >= 800) {
+              // eslint-disable-next-line no-console
+              console.log(
+                `[toc] ${els.length} 章目录 ${(tocMs / 1000).toFixed(2)}s · conc=${TOC_EVAL_CONC} · ${decision.route}` +
+                  (probeMs ? ` · 探测 ${probeMs}ms` : ''),
+              );
+            }
+          }
           for (const r of perChapter) {
             const ct = r.ct;
             if (!ct) {
