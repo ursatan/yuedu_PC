@@ -99,7 +99,8 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const { rounds, used, dupSeq, legacyMax, open } = report();
   const flag = process.argv[2];
-  const allIds = [...used, legacyMax].filter((n) => n > 0);
+  // 「下一个可用号」必须同时避开：轮次里用过的、历史 changelog 用过的、**backlog 里还开着的**
+  const allIds = [...used, legacyMax, ...open].filter((n) => n > 0);
   const next = Math.max(0, ...allIds) + 1;
 
   if (flag === '--next') {
