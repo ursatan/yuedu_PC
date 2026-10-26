@@ -15,10 +15,34 @@ function nodeToString(node: Node): string {
   return (node.textContent ?? '').trim();
 }
 
+/**
+ * `#640` **前导 `//` 相对化**（`//x` → `.//x`）。
+ *
+ * ## 上游语义（`#640` 用户实测「八叉书库列表标题全串在一起」）
+ * 上游 `AnalyzeByXPath.getResult` 是 `jxNode.sel(xPath)` —— JsoupXpath 的 `JXNode.sel`
+ * 把路径**从该节点出发**求值，所以条目子规则里写 `//div[@class='caption']/a/@title`
+ * 取的是**该条目内部**的 caption（Legado 语料里这就是主流写法：482 源里大量条目规则
+ * 以 `//` 开头）。
+ *
+ * ## 我们此前的问题
+ * `document.evaluate(rule, root, …)` 按 DOM XPath 1.0 规范：**前导 `//` 是绝对路径**
+ * （从文档根开始），context node 不参与。于是「20 个条目的标题规则」每条都拿到
+ * 全部 20 个标题并 `join('\n')` ⇒ 列表每一项的标题都是「整页所有标题拼起来」。
+ *
+ * ## 为什么可以无条件加 `.`
+ * 首层规则（bookList 之类）的 root 是**文档/根元素**，而 `.//x` 与 `//x` 在文档节点上
+ * **结果完全相同**（都是自下而上全部后代）⇒ 加上 `.` 对首层零影响，只修子规则。
+ * 相对路径（`.` / `./` / `(` 开头）与绝对路径（`/html`）不动。
+ */
+function relativeXPath(rule: string): string {
+  const t = rule.trim();
+  return t.startsWith('//') ? `.${t}` : t;
+}
+
 function evalSnapshot(rule: string, root: Node): Node[] {
   const doc = root.ownerDocument ?? (root as Document);
   const result = doc.evaluate(
-    rule,
+    relativeXPath(rule),
     root,
     null,
     // ORDERED_NODE_SNAPSHOT_TYPE

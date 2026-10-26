@@ -25,8 +25,34 @@ export interface HubSource {
   addedAt: number;
 }
 
+/**
+ * 源「身份」串：Legado 语义里 `bookSourceUrl` 就是源的主键
+ * （同 url = 同一个源，改规则不换源），RSS 订阅源对应 `sourceUrl`，CMS 对应 `apiUrl`。
+ * 取不到则返回空串（表示「没有稳定身份」，不参与身份反查）。
+ */
+export function sourceIdentity(raw: unknown): string {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const v = r['bookSourceUrl'] ?? r['sourceUrl'] ?? r['apiUrl'];
+  return typeof v === 'string' ? v.trim() : '';
+}
+
 export class SourceStore {
   private map = new Map<string, HubSource>();
+
+  /**
+   * `#640` **源身份 → id 反查索引**（身份 = `bookSourceUrl`/`sourceUrl`/`apiUrl`）。
+   *
+   * ## 为什么需要（指纹上线后的向后兼容）
+   * `deriveId` 现在会给「含 URL 表外字符」的 `bookSourceUrl` 追加指纹
+   * （`https://八叉书库.luoyacheng.ip-ddns.com` 这类 → 老 id 是 `https_______…`，
+   * 新派生是 `https_______…-ab12cd34ef`）。用户库里的老条目 id 是**老形态**，
+   * 而 `bookSourceUrl` 一个字都没变 —— 若只按新派生查重，用户再导一次同一份源
+   * 就会得到**第二条**（比原来的碰撞更烦人）。
+   *
+   * ⇒ 查重时先按 id，再按**源身份**兜一层：身份相同就用库里原来那个 id。
+   *   `Map` 保持「先到先得」（同一身份出现两条老数据时，以先加载的为准）。
+   */
+  private byIdentity = new Map<string, string>();
 
   add(s: { id: string; kind: string; name?: string; raw: unknown; rule: unknown; state?: SourceState }): HubSource {
     const full: HubSource = {
@@ -39,11 +65,19 @@ export class SourceStore {
       addedAt: Date.now(),
     };
     this.map.set(s.id, full);
+    const ident = sourceIdentity(s.raw);
+    if (ident && !this.byIdentity.has(ident)) this.byIdentity.set(ident, s.id);
     return full;
   }
 
   get(id: string): HubSource | undefined {
     return this.map.get(id);
+  }
+
+  /** `#640` 按源身份（bookSourceUrl/sourceUrl/apiUrl）查库里已有 id；查不到返回 undefined */
+  idForIdentity(identity: string): string | undefined {
+    const k = String(identity ?? '').trim();
+    return k ? this.byIdentity.get(k) : undefined;
   }
 
   has(id: string): boolean {
@@ -85,15 +119,21 @@ export class SourceStore {
     s.rule = rule;
     s.kind = kind;
     if (name !== undefined) s.name = name;
+    // `#640` 身份索引跟着 raw 走：旧身份若指向本 id 就摘掉，再登记新身份
+    for (const [k, v] of this.byIdentity) if (v === id) this.byIdentity.delete(k);
+    const ident = sourceIdentity(raw);
+    if (ident && !this.byIdentity.has(ident)) this.byIdentity.set(ident, id);
     return s;
   }
 
   remove(id: string): boolean {
+    for (const [k, v] of this.byIdentity) if (v === id) this.byIdentity.delete(k);
     return this.map.delete(id);
   }
 
   clear(): void {
     this.map.clear();
+    this.byIdentity.clear();
   }
 
   size(): number {

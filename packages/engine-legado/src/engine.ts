@@ -1659,8 +1659,66 @@ interface ExploreKind {
   action?: string;
 }
 
-/** 分类项归一：字符串 / {title,url,...} 均可 */
-function normalizeKind(raw: unknown): ExploreKind | undefined {
+/**
+ * `#640` **JSON 字符串里的裸控制字符转义**（`exploreUrl` 数组字面量的实测坑）。
+ *
+ * ## 现场（用户实测「八叉书库 未加载分类」）
+ * `exploreUrl` 是一段 JSON 数组字面量，其中某个分类的 url 模板带了**真实换行**：
+ * ```json
+ * {"title":"完本小说","url":"/completed/{{\n\tvar pjstr = 'index.html';\n\tpjstr}}"}
+ * ```
+ * 裸 `\n` / `\t` 出现在 JSON 字符串里**不合法** ⇒ `JSON.parse` 抛
+ * `Bad control character in string literal`；退化到 `jsEval('(' + text + ')')` 也语法错；
+ * 再退化到「按行切分」⇒ 每一行都没有 `::` ⇒ 每个 kind 都是**无 url 的标题**。
+ * 于是「无任何可点分类」⇒ 引擎按旧行为把**整段 JSON 文本当 URL** 去请求
+ * （`GET https://bcshuku.com/[{"title":"分类",…}]` → 404）⇒ 前端显示「未加载分类」。
+ *
+ * ## 为什么这是「对齐上游」而不是替源圆谎
+ * 上游 `BookSourceExtensions.exploreKinds` 走 `GSON.fromJsonArray`，GSON 的 lenient
+ * `JsonReader` **接受字符串里的裸控制字符**（它只在 `strictness=STRICT` 时才拒）。
+ * 同一份源在 Legado 里能出分类、在我们这里不能 ⇒ 是我们的解析比上游严，应当放宽。
+ *
+ * 只处理**字符串字面量内部**的 `\n` `\r` `\t` 与其它 `<0x20` 字符：
+ * 字符串外的换行是合法空白，动了会改变语义（例如本来靠换行切分的文本）。
+ */
+function escapeRawControlCharsInJson(text: string): string {
+  let out = '';
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] as string;
+    const code = text.charCodeAt(i);
+    if (!inStr) {
+      if (ch === '"') inStr = true;
+      out += ch;
+      continue;
+    }
+    if (esc) {
+      esc = false;
+      out += ch;
+      continue;
+    }
+    if (ch === '\\') {
+      esc = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = false;
+      out += ch;
+      continue;
+    }
+    if (code < 0x20) {
+      out +=
+        ch === '\n' ? '\\n' : ch === '\r' ? '\\r' : ch === '\t' ? '\\t' : `\\u${code.toString(16).padStart(4, '0')}`;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** 分类项归一：字符串 / {title,url,...} 均可 */function normalizeKind(raw: unknown): ExploreKind | undefined {
   if (typeof raw === 'string') {
     const s = raw.trim();
     if (!s) return undefined;
@@ -1772,19 +1830,39 @@ async function parseExploreKinds(
   }
   const ruleStr = value == null ? '' : String(value).trim();
   if (!ruleStr) return [];
-  // ② JSON / JS 对象字面量数组串（GSON 宽松：单引号、无引号键、尾逗号）
+  // ② JSON / JS 对象字面量数组串（GSON 宽松：单引号、无引号键、尾逗号、**字符串内裸控制字符**）
+  //
+  // `#640`：这里必须与上游 `BookSourceExtensions.exploreKinds` 同判据 ——
+  //   上游是「`ruleStr.isJsonArray()` 为真 ⇒ 只走 GSON，失败就产 `ERROR:…` 分类」，
+  //   **不会**降级成文本切分。我们此前降级成切分 ⇒ 每个 kind 都无 url ⇒
+  //   引擎再把**整段 JSON 文本当 URL** 请求（八叉书库实测：`GET /[{"title":…}]` → 404
+  //   → 前端只显示「未加载分类」，真因完全不可见）。
   if (ruleStr.startsWith('[')) {
+    const parsed = (() => {
+      try {
+        const arr = JSON.parse(ruleStr) as unknown;
+        if (Array.isArray(arr)) return arr;
+      } catch {
+        /* 落到宽松层 */
+      }
+      try {
+        const arr = JSON.parse(escapeRawControlCharsInJson(ruleStr)) as unknown;
+        if (Array.isArray(arr)) return arr;
+      } catch {
+        /* 落到 JS 字面量层（单引号 / 无引号键） */
+      }
+      return null;
+    })();
+    if (parsed) return parsed.map(normalizeKind).filter((k): k is ExploreKind => !!k);
     try {
-      const arr = JSON.parse(ruleStr) as unknown;
+      const arr = await env.jsEval(`(${ruleStr})`, {});
       if (Array.isArray(arr)) return arr.map(normalizeKind).filter((k): k is ExploreKind => !!k);
     } catch {
-      try {
-        const arr = await env.jsEval(`(${ruleStr})`, {});
-        if (Array.isArray(arr)) return arr.map(normalizeKind).filter((k): k is ExploreKind => !!k);
-      } catch {
-        /* 非数组字面量 → 走文本切分 */
-      }
+      /* 都失败 ⇒ 按上游 onFailure 产 ERROR 分类，别静默 */
     }
+    const msg = 'exploreUrl 是 JSON 数组但解析失败（已试严格 / 宽松 / JS 字面量三层）';
+    console.warn(`[legado] ${msg}（source=${srcStub?.['bookSourceName'] ?? '?'}）`);
+    return [{ title: `ERROR:${msg}`, type: 'text' }];
   }
   // ③ 文本切分：「名称::URL」按 && / 换行
   return ruleStr

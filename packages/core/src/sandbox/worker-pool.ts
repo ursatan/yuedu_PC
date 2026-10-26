@@ -249,6 +249,8 @@ const __ORG_NS = (function () {
   jsoupNs.parser = { Parser: { unescapeEntities: function (text) { return rpc('dom', { op: 'unescapeEntities', text: String(text == null ? '' : text) }); } } };
   /* #528 org.jsoup.select.Elements：new Elements() 造空列表，逐条 add(el)（找书啦 ruleToc） */
   jsoupNs.select = { Elements: function Elements() { return __JSOUP_NS.list([]); } };
+  /* #640 org.jsoup.nodes.Element：new Element(tag) 造游离元素（源里拼卡片用；此前 org.jsoup.nodes 是 undefined） */
+  jsoupNs.nodes = { Element: function Element(tag) { return __JSOUP_NS.element(tag); } };
   /* #529 org.jsoup.Connection.Method.*（源里 org.jsoup.Connection.Method.DELETE；字符串常量对齐 String(Method)） */
   jsoupNs.Connection = { Method: { GET: 'GET', POST: 'POST', DELETE: 'DELETE', PUT: 'PUT', HEAD: 'HEAD', OPTIONS: 'OPTIONS', PATCH: 'PATCH', TRACE: 'TRACE' } };
   return new Proxy(function () { return ''; }, {
@@ -1352,6 +1354,12 @@ function __yueduJsoup() {
         selectFirst: function (s) { var r = pick(s) || []; return r.length ? mkList(r)[0] : null; },
         getAllElements: function () { return mkList(nid == null ? [] : call('selectAll') || []); },
         remove: function () { if (nid != null) call('remove', { nids: [nid] }); return el; },
+        /* #640 jsoup Element.appendChild(child)：把 child 移到本元素末尾（与 L1 makeJsoupElement 同语义） */
+        appendChild: function (c) {
+          var cid = c && c.__nid;
+          if (cid != null && nid != null) call('append', { child: cid });
+          return el;
+        },
       };
       /* #528 内部身份：Elements.add(el) / 列表级 select() 要按 nid 继续查，故留非枚举引用 */
       try {
@@ -1427,6 +1435,12 @@ function __yueduJsoup() {
     parseBodyFragment: parseDoc,
     /* #529 Jsoup.connect(url)：HTTP 客户端构建器（传输复用本文件的同步 httpRpc，与 java.ajax 同一条出口） */
     connect: makeWorkerJsoupConnection,
+    /* #640 new org.jsoup.nodes.Element(tag)：宿主造游离元素，这里再包成可链式元素 */
+    element: function (tag) {
+      var nid2 = rpc('dom', { op: 'create', tag: String(tag == null ? 'div' : tag) });
+      var d = nid2 == null ? null : rpc('dom', { op: 'desc', nid: nid2 });
+      return d ? mkList([d])[0] : null;
+    },
   };
   function parseDoc(html, baseUri) {
     /* #563 baseUri（Jsoup.parse 第二参）必须回传宿主：abs:href 的绝对化基址 */

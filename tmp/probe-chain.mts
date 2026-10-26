@@ -61,6 +61,10 @@ const ctx = {
       const wantBuf = opts?.responseType === 'arraybuffer';
       console.log(`\n→ [${++n}] ${method} ${url.slice(0, 160)}${wantBuf ? '  [responseType=arraybuffer]' : ''}`);
       console.log(`     头(${keys.length}): ${keys.join(', ')}${body !== undefined ? ` | body=${body.slice(0, 120)}` : ''}`);
+      // `HDR=1` 打印头的**值**（签名类排查必须看到值才能逐项重放，见技能 0b）
+      if (process.env.HDR === '1') {
+        for (const k of keys) console.log(`       ${k}: ${String((opts?.headers ?? {})[k]).slice(0, 200)}`);
+      }
       const r = await fetch(url, {
         method,
         headers: (opts?.headers ?? {}) as Record<string, string>,

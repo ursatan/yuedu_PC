@@ -113,9 +113,22 @@ export function jsoupSelect(html: string, selector: string): Array<{ outerHTML: 
  */
 function makeJsoupElement(dom: JsoupDom, e: JsoupDesc): Record<string, unknown> {
   const el: Record<string, unknown> = {
-    // 兼容旧字段（有脚本直接读 `.outerHTML`）
-    outerHTML: e.outerHTML,
-    innerHTML: e.innerHTML,
+    /**
+     * `#640` `outerHTML` / `innerHTML` 必须**实时**读，不能存快照。
+     *
+     * 源里「用 `new org.jsoup.nodes.Element()` 拼卡片、再 `Elements.add(div)` 当 bookList 结果」
+     * 这一整类写法（刺猬书库 jsLib `mkCard`）：元素**创建时是空壳**，内容全靠后续 `appendChild`。
+     * 若存快照，`asNodes` 的 `isElementDescriptor` 会拿到的还是 `<div></div>`
+     * ⇒ `descriptorToNode` 重新 parse 出空壳 ⇒ 条目子规则（`h3 a@text`）全空 ⇒ **列表 0 条**。
+     *
+     * 用 getter 读活节点（`dom.html` 已经是活节点语义），代价只在「取值时序列化一次」。
+     */
+    get outerHTML() {
+      return dom.html(e.nid as number, 'outer');
+    },
+    get innerHTML() {
+      return dom.html(e.nid as number, 'inner');
+    },
     attrs: e.attrs,
     toString: () => dom.html(e.nid as number, 'outer'),
     html: () => dom.html(e.nid as number, 'inner'),
@@ -155,6 +168,19 @@ function makeJsoupElement(dom: JsoupDom, e: JsoupDesc): Record<string, unknown> 
     getAllElements: () => makeElementList(dom, dom.selectAll(e.nid as number)),
     remove: () => {
       dom.remove([e.nid as number]);
+      return el;
+    },
+    /**
+     * `#640` jsoup `Element.appendChild(child)` —— 把 child **移动**到本元素末尾。
+     *
+     * 与 `new org.jsoup.nodes.Element(tag)` 配套（源里「用 DOM 拼卡片再 `toString()` 当 bookList
+     * 的内容」这一整类写法：刺猬书库 jsLib `mkCard`）。child 可以是本方法造出的元素
+     * （带 `__nid`），也可以是 `select()`/`child()` 拿到的活元素。
+     */
+    appendChild: (child: unknown) => {
+      const c = child as { __nid?: unknown; __desc?: { nid?: number } } | null;
+      const cid = typeof c?.__nid === 'number' ? c.__nid : c?.__desc?.nid;
+      if (typeof cid === 'number') dom.append(e.nid as number, cid);
       return el;
     },
   };
@@ -397,6 +423,22 @@ function makeOrgStub(dom: JsoupDom): Record<string, unknown> {
       select: {
         Elements: function Elements() {
           return makeElementList(dom, []);
+        },
+      },
+      /**
+       * `#640` `new org.jsoup.nodes.Element(tag)` —— 上游是真 Java 类可 `new`，源里用它**拼卡片**：
+       * ```js
+       * var div = new org.jsoup.nodes.Element('div'); div.appendChild(h3); … return div.toString();
+       * ```
+       * 此前只补了 `select.Elements`，`org.jsoup.nodes` 是 undefined ⇒
+       * `Cannot read properties of undefined (reading 'Element')`（刺猬书库 jsLib `mkCard`）。
+       * 返回的仍是**可链式元素**（`attr/text/appendChild/outerHtml/toString` 全在）。
+       */
+      nodes: {
+        Element: function Element(tag: unknown) {
+          const nid = dom.createElement(String(tag ?? 'div'));
+          const d = dom.descById(nid);
+          return d ? makeJsoupElement(dom, d) : null;
         },
       },
       /**
@@ -4111,6 +4153,10 @@ export async function hostRpc(
       name?: string;
       value?: string;
       text?: string;
+      /** `#640` `org.jsoup.nodes.Element(tag)` 的标签名 */
+      tag?: string;
+      /** `#640` `appendChild` 的子节点 nid（`nid` 是父节点） */
+      child?: number;
     };
     const t0 = Date.now();
     try {
@@ -4152,6 +4198,10 @@ export async function hostRpc(
         dom.remove((Array.isArray(a.nids) ? a.nids : [a.nid]).map(Number));
         return '';
       }
+      /** `#640` `new org.jsoup.nodes.Element(tag)` → 新元素 nid（游离节点） */
+      if (op === 'create') return dom.createElement(String(a.tag ?? 'div'));
+      /** `#640` `Element.appendChild(child)`（child 走 `child` 字段，`nid` 是父节点） */
+      if (op === 'append') { dom.append(Number(a.nid), Number(a.child)); return ''; }
       return [];
     } finally {
       // 埋点：jsoupSelect 内部走 jsdom，是**同步 CPU**（宿主直接阻塞）—— 量出来才好判断要不要再优化。

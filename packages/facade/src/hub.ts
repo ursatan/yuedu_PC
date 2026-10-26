@@ -56,7 +56,7 @@ import {
   type ImportPreviewItem,
   type ImportRow,
 } from './importer';
-import { SourceStore, type HubSource } from './source-store';
+import { SourceStore, sourceIdentity, type HubSource } from './source-store';
 import { takeTruncatedSince, truncatedMark } from '@yuedu/core';
 import { noopSandbox } from './sandbox';
 
@@ -342,8 +342,10 @@ export class EngineHub {
     const budget = parsed.rows.length > COMPILE_SAMPLE ? COMPILE_SAMPLE : parsed.rows.length;
 
     parsed.rows.forEach((row, i) => {
-      const item: ImportPreviewItem = { index: i, id: row.id, kind: row.kind, name: row.name, group: row.group };
-      const exist = this.sources.get(row.id);
+      // `#640` 先做老 id 兼容（身份相同 ⇒ 沿用库里原 id），再判「新增/更新/重复」
+      const id = this.reuseExistingId(row.id, row.raw);
+      const item: ImportPreviewItem = { index: i, id, kind: row.kind, name: row.name, group: row.group };
+      const exist = this.sources.get(id);
       if (exist) {
         // 同 id：内容等价 ⇒ 重复（什么都不会变）；内容不同 ⇒ 更新（会覆盖）
         if (sameSourceRaw(row.raw, exist.raw)) duplicates.push({ ...item, existingName: exist.name });
@@ -429,18 +431,20 @@ export class EngineHub {
       // 自选导入：没被勾选的行直接跳过（且**不计入 skipped 统计** —— 那是「用户选的重复」的口径，
       // 未勾选是「用户没选」，混在一起会让「已跳过 N 条」莫名变大）
       if (selected && !selected.has(idx)) continue;
-      const exist = this.sources.get(row.id);
+      // `#640` 老 id 兼容：身份（bookSourceUrl）相同 ⇒ 沿用库里原 id
+      const rowId = this.reuseExistingId(row.id, row.raw);
+      const exist = this.sources.get(rowId);
       // 显式选中某行 ⇒ 已存在就覆盖（不再受全局 dedupe 约束）
       const willOverwrite = exist ? (selected ? true : dedupe === 'overwrite') : false;
       if (exist && !willOverwrite) {
         skipped++;
-        results.push({ id: row.id, ok: true, name: row.name, action: 'skipped' });
+        results.push({ id: rowId, ok: true, name: row.name, action: 'skipped' });
         continue;
       }
       try {
         // 覆盖导入保留用户已改的开关（Legado 导入不改动 enabled 的直觉语义）
         const r = this.importSource(row.raw, {
-          id: row.id,
+          id: rowId,
           preferred: row.kind,
           ...(exist ? { state: exist.state } : {}),
         });
@@ -453,26 +457,51 @@ export class EngineHub {
         }
       } catch (e) {
         failed++;
-        results.push({ id: row.id, ok: false, name: row.name, error: String(e instanceof Error ? e.message : e).slice(0, 160) });
+        results.push({ id: rowId, ok: false, name: row.name, error: String(e instanceof Error ? e.message : e).slice(0, 160) });
       }
     }
     return { inserted, updated, skipped, failed, results };
   }
 
-  /** 从目录批量导入（每个 .json 一份源，跳过 _ 开头的汇总文件） */
+  /**
+   * 从目录批量导入（每个 .json 一份源）。
+   *
+   * ## `#640`：**不再按文件名 `_` 前缀过滤**
+   * 原实现是 `!f.startsWith('_')`（本意：跳过 `_index.json` 这类汇总/回归产物），
+   * 但 `safeSourceId` 会把**表外字符折成 `_`** ⇒ 中文 `bookSourceUrl` 派生的文件名
+   * 天然就是 `____.json` 这种形状 ⇒ **真实源被当成汇总文件静默丢弃**。
+   * 实测本仓 `data/sources/book-482` 里有 5 个这样的源从未被加载
+   * （`________.json` 七猫四合一本地版、`_____VIP5.0.json` 大灰狼聚合、
+   *  `_____2.json` 光遇聚合、90 个下划线的 木里聚合、`____.json` 明月书阁）。
+   *
+   * 现在改为「**内容即判据**」：能解析且能编译入库的才是源；
+   * `_index.json`（`{total,unique,categories}`）与 `_regression_*.json`
+   * （`{phase,total,detectOk,…}`）没有源身份字段，`importSource` 编译必抛 ⇒ 自然跳过。
+   */
   loadDir(dir: string): Array<{ id: string; kind: string; name?: string }> {
     if (!fs.existsSync(dir)) return [];
-    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json') && !f.startsWith('_'));
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
     const out: Array<{ id: string; kind: string; name?: string }> = [];
     for (const f of files) {
       try {
         const raw = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
         out.push(this.importSource(raw, { id: f.replace(/\.json$/, '') }));
       } catch {
-        // 跳过坏文件，不阻断其它源
+        // 坏文件 / 汇总文件 / 非源 JSON：跳过，不阻断其它源
       }
     }
     return out;
+  }
+
+  /**
+   * `#640` **老 id 兼容**：`deriveId` 给「含 URL 表外字符」的 `bookSourceUrl` 加了指纹之后，
+   * 库里的老条目 id 仍是老形态（无指纹）⇒ 只按新派生查重会让用户「再导一次就多一条」。
+   * 这里按**源身份**（`bookSourceUrl`）兜一层：身份相同就沿用它原来的 id。
+   */
+  private reuseExistingId(id: string, raw: unknown): string {
+    if (this.sources.has(id)) return id;
+    const found = this.sources.idForIdentity(sourceIdentity(raw));
+    return found && this.sources.has(found) ? found : id;
   }
 
   /** 列出源（可按 kind / enabled 过滤） */

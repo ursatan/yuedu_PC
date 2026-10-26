@@ -11,6 +11,9 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { EngineHub } from '../hub';
 import { detectImportFormat, parseImportText, deriveId, safeSourceId, sameSourceRaw } from '../importer';
 import type { RuleEngine } from '@yuedu/core';
@@ -345,4 +348,83 @@ test('#351 importRows 不传 onlyIndexes 时保持旧行为（dedupe=skip 跳过
     [0, 1],
   );
   assert.equal(hub.importRows(rows, { dedupe: 'overwrite' }).updated, 1);
+});
+
+// ===================== `#640` 源 id 折叠碰撞 / 文件名过滤丢源 =====================
+
+/**
+ * 用户实测：两个源只有 `bookSourceUrl` 的中文不同（`APP小说接口` / `APP短剧接口`），
+ * 导入时被识别成同一个、更新，导入一个把另一个覆盖掉。
+ * 根因 = `safeSourceId` 把表外字符**逐个折成 `_`**（多对一），两者都得到 `APP____`。
+ */
+test('#640 只差中文字符的两个 bookSourceUrl 不得撞成同一个 id', () => {
+  const A = { bookSourceUrl: 'APP小说接口', bookSourceName: '听小说APP[小说_官方本地解密]', ruleSearch: { bookList: '$.data' } };
+  const B = { bookSourceUrl: 'APP短剧接口', bookSourceName: '听小说APP[短剧_官方本地解密]', ruleSearch: { bookList: '$.data' } };
+  const a = deriveId(A, 'legado');
+  const b = deriveId(B, 'legado');
+  assert.notEqual(a, b, `两个不同的源派生出同一个 id：${a}`);
+  assert.match(a, /^[\w.-]+$/, 'id 必须路由安全（不含 / : 等）');
+  assert.match(b, /^[\w.-]+$/, 'id 必须路由安全（不含 / : 等）');
+  // id 必须是 raw 的**纯函数**：同一份源重复派生结果不变，否则去重失效（比碰撞更糟）
+  assert.equal(deriveId({ ...A }, 'legado'), a);
+  assert.equal(deriveId({ bookSourceUrl: 'APP小说接口' }, 'legado'), a, '规则变了但 url 没变 ⇒ id 不变');
+});
+
+test('#640 纯 URL 字符集的候选 id 保持原样（482 个存量源「文件名即 id」不被改写）', () => {
+  assert.equal(deriveId({ bookSourceUrl: 'https://a.example.com' }, 'legado'), 'https___a.example.com');
+  assert.equal(
+    deriveId({ bookSourceUrl: 'https://a.example.com/x?y=1#z' }, 'legado'),
+    'https___a.example.com_x_y_1_z',
+  );
+  assert.equal(safeSourceId('https://书.测试/x?q=1'), 'https____.___x_q_1', 'safeSourceId 本身语义不变（折叠仍会发生）');
+});
+
+test('#640 两个源同批导入 ⇒ 入库 2 条，不再互相覆盖', () => {
+  const hub = makeHub();
+  const A = { bookSourceUrl: 'APP小说接口', bookSourceName: '听小说(小说)', ruleSearch: { bookList: '$.data' } };
+  const B = { bookSourceUrl: 'APP短剧接口', bookSourceName: '听小说(短剧)', ruleSearch: { bookList: '$.data' } };
+  const parsed = parseImportText(JSON.stringify([A, B]));
+  const p = hub.previewImport(JSON.stringify([A, B]));
+  assert.deepEqual([p.valid.length, p.updatable.length, p.duplicates.length], [2, 0, 0], '两条都应是「新增」而不是「更新」');
+  const r = hub.importRows(parsed.rows);
+  assert.deepEqual([r.inserted, r.updated, r.skipped], [2, 0, 0]);
+  assert.equal(hub.sources.size(), 2);
+});
+
+/**
+ * `#640` 另一半：`loadDir` 用 `!f.startsWith('_')` 过滤文件（本意跳过 `_index.json` 汇总），
+ * 但中文 url 派生的文件名天然是 `____.json` 形状 ⇒ 真实源被静默丢弃。
+ * 实测本仓有 5 个这样的源从未加载（七猫四合一本地版 / 大灰狼聚合 / 光遇聚合 / 木里聚合 / 明月书阁）。
+ */
+test('#640 loadDir 不得丢弃「文件名以下划线开头」的真实源，且仍跳过汇总文件', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuedu-loaddir-'));
+  try {
+    fs.writeFileSync(path.join(dir, '____.json'), JSON.stringify({ bookSourceUrl: '明月书阁', ruleSearch: { bookList: '$.x' } }));
+    fs.writeFileSync(path.join(dir, '_index.json'), JSON.stringify({ total: 482, unique: 482, categories: {} }));
+    const hub = makeHub();
+    const loaded = hub.loadDir(dir);
+    assert.deepEqual(loaded.map((x) => x.id), ['____'], '真实源必须加载，汇总文件必须跳过');
+    assert.equal(hub.sources.size(), 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#640 老 id（无指纹）已在库 ⇒ 再导同一份源仍判「重复」，不会多出一条', () => {
+  const hub = makeHub();
+  const A = {
+    bookSourceUrl: 'https://八叉书库.luoyacheng.ip-ddns.com',
+    bookSourceName: '🌈八叉书库',
+    ruleSearch: { bookList: '$.x' },
+  };
+  // 老形态 id：库里已有（文件源 / imported-sources.json 的历史条目）
+  const legacy = 'https_______.luoyacheng.ip-ddns.com';
+  hub.importSource(A, { id: legacy });
+  const p = hub.previewImport(JSON.stringify([A]));
+  assert.equal(p.valid.length, 0, '不得再报「新增」');
+  assert.equal(p.duplicates.length, 1, '应按源身份认出老条目 ⇒ 重复');
+  assert.equal(p.duplicates[0]!.id, legacy, '沿用库里原 id，不改成带指纹的新 id');
+  const r = hub.importRows(parseImportText(JSON.stringify([A])).rows);
+  assert.deepEqual([r.inserted, r.skipped], [0, 1]);
+  assert.equal(hub.sources.size(), 1);
 });

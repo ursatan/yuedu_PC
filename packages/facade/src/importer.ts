@@ -97,16 +97,51 @@ export function safeSourceId(id: string): string {
 }
 
 /**
+ * 「URL 安全字母表」：这些字符过 `safeSourceId` 是**逐字符一一对应**的（不会撞）。
+ *
+ * 表外的字符（中文、空格、`<>{}|^"` 等）会被**折叠**成同一个 `_` ⇒ 多个不同的
+ * `bookSourceUrl` 可能得到**同一个 id**。见 `deriveId` 里的指纹补偿。
+ */
+const URL_SAFE_CHARS = /^[\w.:/?#@!$&'()*+,;=%~[\]-]*$/;
+
+/**
+ * 稳定指纹（`deriveId` 的碰撞补偿用）：FNV-1a + djb2 两个种子拼起来。
+ *
+ * 为什么不用 `Math.random`/递增计数：id 必须是 **raw 的纯函数** ——
+ * 否则「同一个源第二次导入」会得到另一个 id，去重彻底失效（比碰撞更糟）。
+ * 10 位 base36 ≈ 51 bit，几千个源的碰撞概率可忽略。
+ */
+function fingerprint(s: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = (Math.imul(h2, 33) + c) | 0;
+  }
+  return (h1 >>> 0).toString(36).padStart(5, '0') + (h2 >>> 0).toString(36).padStart(5, '0');
+}
+
+/**
  * 源 id 派生（与 hub.importSource 保持一致）：
  * bookSourceUrl / sourceUrl / apiUrl / id / _id，缺失则 JSON 稳定 hash。
  * 字符串候选一律过 `safeSourceId`（对齐文件源「文件名即 id」的规则）。
+ *
+ * ## 为什么安全化之后还要补指纹（`#640`，用户实测）
+ * `safeSourceId` 对**表外字符逐个换成 `_`**，是个**多对一**映射。用户的两个源
+ * 「听小说APP[小说_官方本地解密]」（`APP小说接口`）与「听小说APP[短剧_官方本地解密]」
+ * （`APP短剧接口`）都被折成 `APP____` ⇒ 导入预览显示「更新」，**导入一个把另一个覆盖掉**。
+ *
+ * 补偿规则：候选串**含表外字符**（即安全化会丢信息）时，在安全化结果后追加
+ * `-<10 位指纹>`；纯 URL 字符集的候选（482 个存量源全是这种）**原样不变** ——
+ * 这样既不破坏已有文件名（文件名即 id），又保证不同 url 不再撞。
  */
 export function deriveId(raw: unknown, kind: string): string {
   const r = raw as Record<string, unknown>;
   const cand = r['bookSourceUrl'] ?? r['sourceUrl'] ?? r['apiUrl'] ?? r['id'] ?? r['_id'];
   if (typeof cand === 'string' && cand) {
     const safe = safeSourceId(cand);
-    if (safe) return safe;
+    if (safe) return URL_SAFE_CHARS.test(cand) ? safe : `${safe}-${fingerprint(cand)}`;
   }
   let h = 5381;
   const s = JSON.stringify(raw);

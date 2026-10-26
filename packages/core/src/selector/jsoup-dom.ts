@@ -85,8 +85,49 @@ export class JsoupDom {
     return id;
   }
 
-  private descOf(n: Element): JsoupDesc {
-    const attrs: Record<string, string> = {};
+  /**
+   * `#640` `new org.jsoup.nodes.Element(tag)` —— 造一个**游离元素**（不在任何文档里），返回 nid。
+   *
+   * ## 为什么需要（用户实测「刺猬书库 RULE_PARSE@parse · Cannot read properties of undefined
+   * (reading 'Element')」）
+   * 该源 jsLib 里 `mkCard()` 是标准 jsoup **卡片拼装**套路：
+   * ```js
+   * var div = new org.jsoup.nodes.Element('div');
+   * var h3  = new org.jsoup.nodes.Element('h3');
+   * h3.appendChild(a); div.appendChild(h3);
+   * ```
+   * 上游 `org.jsoup.nodes.Element` 是**真 Java 类**，可以 new；我们只补了
+   * `org.jsoup.select.Elements`（`#528`）没补 `nodes.Element` ⇒ `org.jsoup.nodes` 是 undefined
+   * ⇒ 读 `.Element` 就抛这个错，整条规则挂掉。
+   *
+   * 实现：借 jsdom 解析一个空壳 `<tag></tag>` 再取出该元素（这样它天然带完整 DOM API，
+   * 与 `Jsoup.parse` 造出来的节点同一套语义）。`orig` 不登记 ⇒ `html()` 不会走「脱壳」分支。
+   */
+  createElement(tag: string): number {
+    const t = String(tag ?? 'div').trim().replace(/[^\w:.-]/g, '') || 'div';
+    const root = parseHtml(`<${t}></${t}>`, undefined).root as unknown as Element;
+    const el =
+      (root as unknown as { querySelector?: (s: string) => Element | null }).querySelector?.(t) ?? root;
+    return this.keep(el as Element);
+  }
+
+  /**
+   * `#640` `Element.appendChild(child)` —— 把 child **移动**到 parent 末尾
+   * （DOM/jsoup 同一语义：移动而非复制；child 原先在别处会先被摘下来）。
+   */
+  append(parentNid: number, childNid: number): boolean {
+    const p = this.node(parentNid);
+    const c = this.node(childNid);
+    if (!p || !c) return false;
+    try {
+      (p as unknown as { appendChild?: (n: Node) => void }).appendChild?.(c as unknown as Node);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private descOf(n: Element): JsoupDesc {    const attrs: Record<string, string> = {};
     for (const a of Array.from((n as unknown as { attributes?: NamedNodeMap }).attributes ?? [])) {
       attrs[a.name] = a.value;
     }

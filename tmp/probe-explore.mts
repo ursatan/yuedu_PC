@@ -1,137 +1,101 @@
 /**
- * 发现页（exploreUrl / 分类条 / 分类内容）诊断 —— 支持 HTML 实体还原对照。
+ * 单源**发现页**探针：跑 exploreUrl 脚本，打印分类数量 / 失败原因 / 原始请求。
  *
- * 背景：中文源包常以 HTML 页面形式分发，字段里会出现 `&lt;js&gt;` / `&amp;` / `&quot;`。
- * Legado 的 `<js>` 标记一旦变成 `&lt;js&gt;` 就**不再被识别为内联脚本** → 分类条为空或分类解析失败。
- * 本探针用「同一份源 + 是否做实体还原」两路对照，判定这是**导入容错缺口**还是源侧问题。
+ *   npx tsx tmp/probe-explore.mts <源id>            # 只跑 exploreUrl（默认）
+ *   npx tsx tmp/probe-explore.mts <源id> --cat=3    # 再点第 3 个分类拉列表
  *
- * 用法：pnpm exec tsx tmp/probe-explore.mts <名称片段> [UNESCAPE=1]
+ * 为什么要独立探针：`home` 的失败**不会抛错**——exploreUrl 脚本抛异常时引擎按
+ * `onFailure` 降级成「只有一个 ERROR 选项」或空列表，前端只显示「未加载分类」，
+ * 中间态（异常消息、请求数、返回长度）在日志里看不到。
  */
-import { readFileSync, existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import fs from 'node:fs';
 import { LegadoEngine } from '../packages/engine-legado/src/engine';
 import { compileBookSource } from '../packages/engine-legado/src/model/book-source';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '../packages/core/src/index';
+import { createVariableStore, createMemoryKeyValueStore, createTraceSink } from '../packages/core/src/index';
 
-const want = process.argv[2] ?? '松鹤';
-const doUnescape = process.env['UNESCAPE'] === '1';
-
-function unescapeHtml(s: string): string {
-  const narrow = process.env['NARROW'] === '1';
-  return s
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(narrow ? /$^/ : /&quot;/g, '"')
-    .replace(narrow ? /$^/ : /&#39;/g, "'")
-    .replace(narrow ? /$^/ : /&apos;/g, "'");
+const id = process.argv[2]!;
+const catArg = process.argv.find((a) => a.startsWith('--cat='));
+if (!id) {
+  console.error('用法：npx tsx tmp/probe-explore.mts <源id> [--cat=N]');
+  process.exit(1);
 }
 
-/** 从 overlay（导入源）或语料目录取源 */
-function loadSource(frag: string): Record<string, unknown> {
-  const overlay = JSON.parse(readFileSync('data/imported-sources.json', 'utf8')) as {
-    sources?: Array<{ name?: string; raw?: Record<string, unknown> }>;
-  };
-  const hit = (overlay.sources ?? []).find((s) => String(s.name ?? '').includes(frag));
-  if (hit?.raw) return hit.raw;
-  const dir = 'data/sources/book-482';
-  if (existsSync(dir)) {
-    for (const f of readdirSync(dir)) {
-      const j = JSON.parse(readFileSync(join(dir, f), 'utf8')) as Record<string, unknown>;
-      if (String(j['bookSourceName'] ?? '').includes(frag)) return j;
-    }
+let raw: Record<string, unknown> | undefined;
+for (const f of fs.readdirSync('data').filter((x) => /^imported-sources/.test(x) && !x.endsWith('.bak'))) {
+  const j = JSON.parse(fs.readFileSync('data/' + f, 'utf8'));
+  const list = Array.isArray(j.sources) ? j.sources : Object.values(j.sources ?? {});
+  for (const s of list as any[]) if (s?.id === id) raw = s.raw;
+}
+if (!raw) {
+  try {
+    raw = JSON.parse(fs.readFileSync(`data/sources/book-482/${id}.json`, 'utf8'));
+  } catch {
+    console.error('找不到源', id);
+    process.exit(1);
   }
-  throw new Error(`找不到源：${frag}`);
 }
-
-let raw = loadSource(want);
-console.log('源：', raw['bookSourceName']);
-console.log('HTML 实体还原：', doUnescape ? 'ON' : 'off');
-
-if (doUnescape) {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(raw)) out[k] = typeof v === 'string' ? unescapeHtml(v) : v;
-  raw = out;
-}
-console.log('exploreUrl 前 60：', JSON.stringify(String(raw['exploreUrl'] ?? '').slice(0, 60)));
-
 const compiled = compileBookSource(raw);
-if (!compiled.ok || !compiled.rule) throw new Error('compile 失败');
-const rule = compiled.rule;
+if (!compiled.ok || !compiled.rule) {
+  console.error('compile 失败：', JSON.stringify(compiled.issues));
+  process.exit(1);
+}
+console.log(`源：${raw['bookSourceName']} | ${raw['bookSourceUrl']}`);
 
-const reqs: Array<{ url: string; headers: Record<string, string> }> = [];
-const ctx = {
-  reqId: 'explore',
-  sourceId: String(raw['bookSourceUrl'] ?? ''),
+let n = 0;
+const ctx: any = {
+  reqId: 'probe-explore',
+  sourceId: id,
   signal: new AbortController().signal,
+  storage: createMemoryKeyValueStore(),
+  trace: createTraceSink('probe-explore', { silent: true } as never),
+  variables: createVariableStore(),
   http: {
-    async request(url: string, opts?: { headers?: Record<string, string> }) {
-      reqs.push({ url, headers: { ...(opts?.headers ?? {}) } });
+    async request(url: string, opts?: any) {
+      const method = opts?.method ?? 'GET';
+      console.log(`\n→ [${++n}] ${method} ${String(url).slice(0, 200)}`);
+      const keys = Object.keys(opts?.headers ?? {});
+      if (keys.length) console.log(`     头: ${keys.join(', ')}`);
       try {
-        const r = await fetch(url, { headers: opts?.headers ?? {}, signal: AbortSignal.timeout(20000) });
-        const body = await r.text();
-        console.log(
-          `   [http] ${r.status} ct=${r.headers.get('content-type') ?? ''} len=${body.length} ${url.slice(0, 110)}`,
-        );
-        if (r.status >= 400 || body.trimStart().startsWith('<')) {
-          console.log(`   [http] 非预期响应头 200 字：${body.slice(0, 200).replace(/\s+/g, ' ')}`);
-          console.log(`   [http] 请求头：${JSON.stringify(opts?.headers ?? {}).slice(0, 300)}`);
-        }
-        return { status: r.status, headers: {}, body, url };
+        const r = await fetch(url, {
+          method,
+          headers: (opts?.headers ?? {}) as Record<string, string>,
+          ...(typeof opts?.body === 'string' ? { body: opts.body } : {}),
+          signal: AbortSignal.timeout(25_000),
+          redirect: 'follow',
+        });
+        const t = await r.text();
+        console.log(`     ← ${r.status} len=${t.length} | ${t.slice(0, 160).replace(/\s+/g, ' ')}`);
+        return { status: r.status, headers: Object.fromEntries(r.headers), body: t, url: r.url };
       } catch (e) {
-        const err = e as Error & { cause?: { code?: string } };
-        console.log(`   [http] ${url}\n   [http] 失败：${err.message}${err.cause ? ` cause=${err.cause.code}` : ''}`);
-        return { status: 0, headers: {}, body: '', url };
+        console.log(`     ← 抛错 ${String((e as Error).message).slice(0, 120)}`);
+        throw e;
       }
     },
   },
-  sandbox: { async eval() { return ''; } },
-  trace: createTraceSink(),
-  variables: createVariableStore(),
-  storage: createMemoryKeyValueStore(),
-} as never;
-
-const eng = new LegadoEngine();
-
-/** 引擎会 throw EngineError（server 把它转成 502）；探针里要抓出来打印原文 */
-function showErr(tag: string, e: unknown): void {
-  const err = e as { message?: string; code?: string; detail?: { input?: string; rule?: string; stack?: string } };
-  console.log(`${tag} 抛错：${err.code ?? ''} ${err.message ?? String(e)}`);
-  if (err.detail?.input) console.log(`   input=${String(err.detail.input).slice(0, 240)}`);
-  if (err.detail?.rule) console.log(`   rule=${String(err.detail.rule).slice(0, 160)}`);
-  if (err.detail?.stack) console.log(`   stack=${String(err.detail.stack).split('\n').slice(0, 4).join(' ⏎ ')}`);
-}
-
-let home: {
-  filters?: Array<{ key: string; options: Array<{ name: string; value?: string }> }>;
-  error?: string;
-  detail?: { input?: string };
-  hint?: string;
 };
-try {
-  home = (await eng.home(rule, { action: 'home' }, ctx)) as unknown as never;
-} catch (e) {
-  showErr('发现页', e);
-  home = {};
-}
-const opts = home.filters?.[0]?.options ?? [];
-console.log(`\n分类条：${opts.length} 项 | error=${home.error ?? '无'}${home.detail?.input ? ` | input=${String(home.detail.input).slice(0, 160)}` : ''}`);
-for (const o of opts.slice(0, 6)) console.log(`   - ${String(o.name).slice(0, 60)} → ${String(o.value ?? '').slice(0, 80)}`);
 
-const target = opts.find((o) => !String(o.name).startsWith('ERROR') && o.value);
-if (!target) {
-  console.log('\n（没有可点分类，跳过分类内容测试）');
-} else {
-  console.log(`\n点击分类「${target.name}」→`);
-  try {
-    const cat = (await eng.category(rule, { action: 'home', filters: { explore: String(target.value) } }, ctx)) as unknown as {
-      items?: unknown[];
-    };
-    console.log(`   items=${cat.items?.length ?? 0} | 无错误`);
-  } catch (e) {
-    showErr('   分类内容', e);
-  }
+const engine = new LegadoEngine();
+process.on('unhandledRejection', (e) => {
+  console.log('[unhandledRejection]', String((e as Error)?.message ?? e).slice(0, 300));
+  process.exit(2);
+});
+
+const out = await engine.home(compiled.rule, { mode: 'home', page: 1, filters: {} } as any, ctx);
+console.log('\n[home 返回字段]', Object.keys(out as any).join(','));
+console.log('[filters]', JSON.stringify((out as any).filters)?.slice(0, 900));
+const cats = (out as any).filters?.[0]?.options ?? [];
+console.log(`\n=== 分类/条目 ${cats.length} 个 ===`);
+for (const [i, c] of cats.entries()) {
+  const v = String(c.value ?? '').replace(/\s+/g, ' ');
+  console.log(`  [${i}] ${c.header ? '(标题)' : ''}${c.name}${c.kind ? ' <' + c.kind + '>' : ''} → ${v.slice(0, 70)}`);
 }
-console.log(`\n共发起 ${reqs.length} 次请求：`);
-for (const r of reqs.slice(0, 6)) console.log(`   ${r.url.slice(0, 150)}`);
+
+const catIdx = catArg ? Number(catArg.split('=')[1]) : -1;
+if (catIdx >= 0 && cats[catIdx]) {
+  const c = cats[catIdx];
+  const url = c.value ?? c.url ?? '';
+  console.log(`\n=== 点分类 [${catIdx}] ${c.title} → ${String(url)} ===`);
+  const lr = await engine.category(compiled.rule, { mode: 'category', page: 1, filters: { explore: String(url) } } as any, ctx);
+  console.log(`条目 ${(lr.items ?? []).length} 条`);
+  console.log(JSON.stringify((lr.items ?? []).slice(0, 5), null, 1).slice(0, 1200));
+}

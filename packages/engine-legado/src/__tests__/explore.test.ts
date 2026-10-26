@@ -477,3 +477,54 @@ test('exploreKinds: 脚本报错时返回 ERROR:… 分类（对齐 Legado，不
   assert.match(String(opts[0]?.name), /^ERROR:/);
   assert.equal(opts[0]?.kind, 'text', 'ERROR 标签不可点');
 });
+
+/**
+ * `#640` 用户实测「八叉书库 未加载分类」：
+ * `exploreUrl` 是 JSON 数组字面量，但某个 url 模板里带了**真实换行**（`{{ …pjstr}}` 多行脚本）。
+ * 裸控制字符在 JSON 字符串里非法 ⇒ `JSON.parse` 抛 `Bad control character`，
+ * 退化到 JS 字面量也语法错，再退化到按行切分 ⇒ 每个 kind 都无 url ⇒
+ * 引擎把**整段 JSON 文本当 URL** 去请求（`GET /[{"title":…}]` → 404）⇒ 前端「未加载分类」。
+ *
+ * 上游 `GSON` 的 lenient `JsonReader` 接受字符串内裸控制字符（同一份源在 Legado 能出分类），
+ * 所以我们要放宽；**且数组形态解析失败时必须产 `ERROR:` 分类**（对齐上游 onFailure），
+ * 绝不能把 JSON 文本当 URL 请求。
+ */
+test('#640 exploreKinds：JSON 数组里含裸换行的 url 模板也要解析出来（不得当 URL 请求）', async () => {
+  const seen: string[] = [];
+  const http: HttpClient = {
+    async request(url: string) {
+      seen.push(url);
+      return { status: 200, headers: {}, body: LIST_HTML, url };
+    },
+  };
+  const exploreUrl = `[
+{"title":"分类","url":"","style":{"layout_flexBasisPercent":1}},
+{"title":"长篇","url":"/booklist1/{{page-1}}.html"},
+{"title":"完本小说","url":"/completed/{{
+	var pjstr = 'index.html';
+	if(page!=1)  pjstr='index_'+page+'.html';
+	pjstr}}"}
+]`;
+  const rule = compile({ ...RAW_BASE, exploreUrl });
+  const r = await engine.home(rule, { action: 'home', page: 1 }, makeCtx(http));
+  assert.equal(seen.length, 0, `不得把 JSON 文本当 URL 请求：${JSON.stringify(seen)}`);
+  assert.deepEqual(r.filters?.[0]?.options.map((o) => o.name), ['分类', '长篇', '完本小说']);
+  assert.equal(r.filters?.[0]?.options[0]?.header, true, 'url 为空的第一项是分组标题');
+  assert.equal(r.filters?.[0]?.options[2]?.value?.includes('\n'), true, '多行模板原样保留（后续由 {{}} 求值）');
+});
+
+test('#640 exploreKinds：数组形态彻底解析不了 ⇒ 产出 ERROR 分类（不静默、不假装 URL）', async () => {
+  const seen: string[] = [];
+  const http: HttpClient = {
+    async request(url: string) {
+      seen.push(url);
+      return { status: 200, headers: {}, body: LIST_HTML, url };
+    },
+  };
+  const rule = compile({ ...RAW_BASE, exploreUrl: '[{"title":"坏", "url": }]' });
+  const r = await engine.home(rule, { action: 'home', page: 1 }, makeCtx(http));
+  assert.equal(seen.length, 0, `不得发请求：${JSON.stringify(seen)}`);
+  const names = r.filters?.[0]?.options.map((o) => o.name) ?? [];
+  assert.equal(names.length, 1);
+  assert.match(names[0]!, /^ERROR:/, `应产 ERROR 分类，实际 ${JSON.stringify(names)}`);
+});
