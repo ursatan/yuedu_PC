@@ -3597,20 +3597,31 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
               `[toc] 选档：${decision.reason} ⇒ conc=${TOC_EVAL_CONC}（章数 ${els.length}，探测 ${probeMs}ms）`,
             );
           }
+          const routeBefore = (() => {
+            const s = (env.jsEval as unknown as { __yueduRouteStats?: { l1: number; worker: number } })
+              ?.__yueduRouteStats;
+            return s ? { l1: s.l1, worker: s.worker } : null;
+          })();
           await Promise.all(
             Array.from({ length: Math.max(0, Math.min(TOC_EVAL_CONC, els.length - tocCursor)) }, tocEvalWorker),
           );
           /**
            * **目录段耗时（常开一行）**：用户报「目录 20~30s」时，cmd 窗口里要能直接看到
-           * 目录本身到底花了多少、以及当前并发档 —— 否则只能靠猜（`#632` 的取证前提）。
+           * 目录本身到底花了多少、当前并发档、**以及走的哪条求值路**（L1 同步 / worker 并行）。
            * 阈值 800ms：短目录不刷屏，长目录每本书一行。
            */
           {
             const tocMs = Date.now() - tocT0;
             if (tocMs >= 800) {
+              const s = (env.jsEval as unknown as { __yueduRouteStats?: { l1: number; worker: number } })
+                ?.__yueduRouteStats;
+              // 路由增量：`l1+N` 大 ⇒ 主线程同步求值（并发再高也没用）；`worker+N` 大 ⇒ 真并行
+              const route = routeBefore && s
+                ? `l1=${s.l1 - routeBefore.l1} worker=${s.worker - routeBefore.worker}`
+                : 'route=?';
               // eslint-disable-next-line no-console
               console.log(
-                `[toc] ${els.length} 章目录 ${(tocMs / 1000).toFixed(2)}s · conc=${TOC_EVAL_CONC} · ${decision.route}` +
+                `[toc] ${els.length} 章目录 ${(tocMs / 1000).toFixed(2)}s · conc=${TOC_EVAL_CONC} · ${decision.route} · ${route}` +
                   (probeMs ? ` · 探测 ${probeMs}ms` : ''),
               );
             }
