@@ -461,6 +461,18 @@ function resolveLib(lib?: string): string | undefined {
     }
   };
   const out = resolveJsLibText(lib, fetchJs);
+  /**
+   * `#636` **留痕（按需开）**：jsLib 是「URL 映射表」时，最终拼出来的文本到底含哪几个库、
+   * 里面有没有 `function Get` —— 这一簇源的失败症状（`Get is not defined`）就是「少了一个库」，
+   * 而原来的日志只在**下载失败**时说话，成功但拼错/只拼一半时完全静默。
+   */
+  if (process.env['YUEDU_DEBUG_JSLIB']) {
+    // eslint-disable-next-line no-console
+    console.log(
+      `[jslib] in=${String(lib).slice(0, 30).replace(/\s+/g, ' ')}… → out=${out?.length ?? 'undefined'}` +
+        ` · 含Get=${/function\s+Get\s*\(/.test(out ?? '')} · 含Reload=${/function\s+Reload\s*\(/.test(out ?? '')}`,
+    );
+  }
   // 下载全失败 ⇒ 当无 jsLib 处理（与旧行为一致：resolveLib 返回 undefined）
   return out === undefined ? undefined : out;
 }
