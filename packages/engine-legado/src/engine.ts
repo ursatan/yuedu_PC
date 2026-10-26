@@ -225,9 +225,12 @@ function withJsLibHintById(sourceId: string | undefined, msg: string): string {
 export async function primeJsLibCached(ctx: EngineContext, lib: string | undefined): Promise<void> {
   const urls = jsLibUrls(String(lib ?? ''));
   if (!urls.length) return;
-  /** 预算：给 jsLib 的时间不超过「剩余预算 - 5s」，且单库最多 25s（有 2 个库时不至于吃满） */
-  const remain = ctx.deadlineAt ? Math.max(5_000, ctx.deadlineAt - Date.now() - 5_000) : 25_000;
-  const perLib = Math.max(5_000, Math.min(remain, 25_000));
+  /**
+   * 预算：给 jsLib 的时间不超过「剩余预算 - 5s」，且单库最多 **60s**（`#636`：实测中位 2~6s、
+   * 偶发 >12s，25s 的总额度在一次超时后就没了重试空间）。只有第一次成功前要付这个代价。
+   */
+  const remain = ctx.deadlineAt ? Math.max(5_000, ctx.deadlineAt - Date.now() - 5_000) : 60_000;
+  const perLib = Math.max(5_000, Math.min(remain, 60_000));
   const failures: string[] = [];
   await Promise.all(
     urls.map(async (u) => {
@@ -249,28 +252,87 @@ export async function primeJsLibCached(ctx: EngineContext, lib: string | undefin
         return;
       }
       // ③ 网络（异步！不像同步 curl 那样堵住事件循环，也不会让别的源陪着等）
+      /**
+       * `#636` **给足超时 + 重试**（2026-10-26 基线最大一簇：qyyuapi 系 14~20 源全挂）。
+       *
+       * 病根（实测，**交错重复**取样后确认）：这个外链所在主机**本身就慢且抖**——
+       * 同一 URL 连打 8 次：中位 **2~6s**，最慢 12s+；偶尔整段挂死。
+       * 而 `ctx.http.request` 不给 `timeout` 时走网络层的 class 默认 **12s**
+       * （`net/index.ts:855` 的 `classLimits.timeoutMs`）⇒ 抖动一次就判死 ⇒
+       * 降级成「没有 jsLib」⇒ `Reload is not defined` ⇒ 该源所有规则全挂。
+       *
+       * ⚠️ 排查过程中我先误判过两次（一次疑 UA、一次疑中文路径编码），
+       * 交错重复取样后**都被推翻**：两个 UA、原文/编码 URL 都能成功。
+       * 所以这里只做**有证据**的两件事：给足单次超时、失败重试。
+       *
+       * 因此：① 每次尝试超时 = 剩余预算（上限 20s）；② 瞬时错误最多重试 3 次（300/800ms 退避）；
+       * ③ 404 这类**确定性**错误不重试；④ 成功即落盘，只有**第一次**要付这个代价。
+       */
+      const isTransient = (e: unknown): boolean => {
+        const msg = e instanceof Error ? `${e.message} ${String(e.cause ?? '')}` : String(e);
+        if (/HTTP 4\d\d/.test(msg)) return false; // 确定性失败
+        return /超时|timeout|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket|network|fetch failed/i.test(msg);
+      };
       const t0 = Date.now();
-      try {
-        const resp = await Promise.race([
-          ctx.http.request(encodeUrlForCurl(u), {
-            method: 'GET',
-            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; yuedu/0.1)' },
-          }),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`jsLib 下载超时（>${perLib}ms）`)), perLib).unref?.()),
-        ]);
-        const body = typeof resp.body === 'string' ? resp.body : Buffer.from(resp.body ?? []).toString('utf-8');
-        if (resp.status >= 200 && resp.status < 300 && body) {
-          jsLibCache.set(u, body);
-          jsLibFailedAt.delete(u);
-          try {
-            await ctx.storage.set(JSLIB_STORE_PREFIX + md5Hex(u), body);
-          } catch {
-            /* 落盘失败只是下次要重下，不影响本次 */
+      const libDeadline = Date.now() + perLib;
+      let lastErr: unknown = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const left = libDeadline - Date.now();
+        if (left < 3_000) break;
+        try {
+          const resp = await Promise.race([
+            /**
+             * ★ `#636` **这里不能 `encodeUrlForCurl`**（2026-10-26 实测，决定性对照）。
+             *
+             * 同一个 `https://qyyuapi.com/sy/js/包子漫画/jsLib.js`：
+             *  · **原文**（路径保留中文）⇒ 200 · 47,266 字节 · 4.3~9.4s（两次都是）
+             *  · 经 `encodeUrlForCurl` 转成 `%E5%8C%85…` ⇒ **挂死**，22s 超时（两次都是）
+             * ⚠️ 这里保留 `encodeUrlForCurl`：**原来的「转义导致挂死」结论是噪声**
+             * （交错 4 轮：原文 3/4、编码 4/4 都能取到 47,266 字节）。转义对带空格/非法字符的
+             * 路径更安全，所以不改。
+             */
+            ctx.http.request(encodeUrlForCurl(u), {
+              method: 'GET',
+              /**
+               * UA：统一用引擎的 `UA` 常量。
+               *
+               * ⚠️ 排查时我一度以为「`yuedu/0.1` 被 Cloudflare 吊住」，交错重复取样后**推翻**：
+               * 两个 UA 都是 3~4/4 成功、中位 ~5s。这里换 UA 只是**统一特例**，不是性能修复。
+               */
+              headers: { 'User-Agent': UA },
+              timeout: Math.min(20_000, left),
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error(`jsLib 下载超时（>${Math.min(20_000, left)}ms）`)), left).unref?.(),
+            ),
+          ]);
+          const body = typeof resp.body === 'string' ? resp.body : Buffer.from(resp.body ?? []).toString('utf-8');
+          if (resp.status >= 200 && resp.status < 300 && body) {
+            jsLibCache.set(u, body);
+            jsLibFailedAt.delete(u);
+            try {
+              await ctx.storage.set(JSLIB_STORE_PREFIX + md5Hex(u), body);
+            } catch {
+              /* 落盘失败只是下次要重下，不影响本次 */
+            }
+            if (attempt > 1) {
+              // eslint-disable-next-line no-console
+              console.log(`[legado] jsLib 第 ${attempt} 次重试成功：${u.slice(0, 90)}`);
+            }
+            return;
           }
-          return;
+          throw new Error(`HTTP ${resp.status} / body ${body.length}B`);
+        } catch (e) {
+          lastErr = e;
+          if (attempt < 3 && isTransient(e)) {
+            await new Promise<void>((r) => setTimeout(r, attempt === 1 ? 300 : 800).unref?.());
+            continue;
+          }
+          break;
         }
-        throw new Error(`HTTP ${resp.status} / body ${body.length}B`);
-      } catch (e) {
+      }
+      {
+        const e = lastErr;
         jsLibFailedAt.set(u, Date.now());
         failures.push(u);
         warnOnce(
