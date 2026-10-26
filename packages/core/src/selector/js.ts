@@ -4754,22 +4754,40 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
   const libVarsW = new Set<string>();
   if (lib) scanDecls(lib, libFnsW, libVarsW);
   const sendLib = lib && chainW ? fixRhinoLetSelfRef(lib, libFnsW, LIB_SELFREF_LOOKUP) : '';
-  return (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
+  /**
+   * `#630` **路由计数**：本求值器实际走了 L1 还是 worker，各累计一次。
+   *
+   * 为什么需要：目录求值的并发度必须**按路由分档** —— worker 路是真并行（并发越高越快），
+   * L1 路是**同步**求值（`new Function` 当场跑完），并发一高只是让更多 Promise 在同一根
+   * 主线程排队，把「排队等待」计进每次 eval，主线程被占用成倍增长（`#480-a` 的调度雪崩）。
+   * 实测（`tmp/probe-toc-conc-630.mts`，1612 章强制走 L1，一次扫描 4/16/32）：
+   *   l1-eval 累计 4 ⇒ **11.8s**、16 ⇒ 20.7s、32 ⇒ **26.7s（2.3 倍）**；墙钟 14.2s → 23.3s → 29.0s。
+   * 而只从规则文本猜路由会猜错（判据散落在 4 个分支里）⇒ 直接数实际落点最准。
+   *
+   * 引擎侧用法：跑第 0 章做探测，读 `fn.__yueduRouteStats` 的**增量**决定整批的并发
+   * （实数落点比从规则文本猜路由准得多；`engine.ts` 的目录求值即如此用）。
+   */
+  const routeStats = { l1: 0, worker: 0 };
+  const l1Counted = (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
+    routeStats.l1 += 1;
+    return l1(code, bindings);
+  };
+  const fn = (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
     const src = bindings ?? {};
     // Java 类桥（JavaImporter / Packages.）：**lib + code 一起判** —— 四合一/聚合类源把
     // `JavaImporter`、`Packages.javax.crypto.*` 写在 jsLib，规则代码里只有 `qmXxx.call(this,…)`
     // （语料 11 源桥在 jsLib、7 源代码里零字面量）。只看 code 会判漏 → 落 worker → 类桩缺失 → 静默失败。
     // `#628`：lib 侧结论已缓存（见 libNeedsJavaBridge 注释），这里只判 code。
-    if (libNeedsJavaBridge || needsJavaBridgeL1(code)) return l1(code, bindings);
+    if (libNeedsJavaBridge || needsJavaBridgeL1(code)) return l1Counted(code, bindings);
     // 引用 `document` 且用到 worker facade 撑不起的成员（或内容不是可下发字符串）⇒ 留 L1。
     // 见 `documentNeedsL1` 注释：改为**成员白名单**后，`document` 只写在 webView 载荷字符串里的源
     // （以及只读白名单成员的源）可落 worker ⇒ 其 `java.ajax` 不再阻塞主线程。
-    if (documentNeedsL1(code, typeof src[RULE_CONTENT_KEY] === 'string', src[JSON_CTX_KEY] === true, libHasDocument, libDocLeft)) return l1(code, bindings);
+    if (documentNeedsL1(code, typeof src[RULE_CONTENT_KEY] === 'string', src[JSON_CTX_KEY] === true, libHasDocument, libDocLeft)) return l1Counted(code, bindings);
     const hostDomBound = (['$', 'result', 'src'] as const).some((k) => {
       const v = src[k];
       return v != null && typeof v !== 'string';
     });
-    if (hostDomBound && DOM_ON_BINDING_RE.test(code)) return l1(code, bindings);
+    if (hostDomBound && DOM_ON_BINDING_RE.test(code)) return l1Counted(code, bindings);
     const liveSource = src['source'] as Record<string, unknown> | undefined;
     const rawInfoMap = src[INFOMAP_RAW_KEY] instanceof Map
       ? (src[INFOMAP_RAW_KEY] as Map<string, string>)
@@ -4864,7 +4882,8 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
           (bad.length ? ` 不可克隆=[${bad.join(' ')}]` : ''),
       );
     }
-    if (!cloneable) return l1(code, bindings);
+    if (!cloneable) return l1Counted(code, bindings);
+    routeStats.worker += 1;
     const rpc = async (method: string, args: unknown) => {
       /**
        * worker 的**规则桥**（`java.setContent/getElements/getElement/getStringList`，`#108`）。
@@ -5017,6 +5036,9 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
       })
       .then((v) => rehydrateWorkerJsoup(v, jsoupDom));
   };
+  /** `#630`：把路由统计与「这是混合求值器」一并暴露给调用方（引擎据此决定目录并发）。 */
+  (fn as unknown as Record<string, unknown>)['__yueduRouteStats'] = routeStats;
+  return fn;
 }
 
 /**

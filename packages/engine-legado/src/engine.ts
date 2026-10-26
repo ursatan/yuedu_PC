@@ -119,6 +119,12 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as iconv from 'iconv-lite';
 import { detectBookSource, compileBookSource } from './model/book-source';
+import {
+  parseExplicitConc,
+  resolveTocConc,
+  TOC_ADAPT_MIN_CHAPTERS,
+  type TocConcDecision,
+} from './model/toc-concurrency';
 import { classifyLoginUrl, extractInlineJs, normalizeLoginField, parseLoginUiText, type LoginField } from './model/login';
 import type {
   CompiledBookSource,
@@ -3510,26 +3516,89 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
            * 取 4 而非 1：worker 源仍保留一定并行（4 实测 ≈ 1.6s vs 16 的 1.41s，差 0.2s 可接受），
            * L1 源的 in-flight 从 96 降到 24，调度雪崩消失。可用 `YUEDU_TOC_CONC` 覆盖（调优/回退）。
            */
-          const TOC_EVAL_CONC = Math.max(1, Number(process.env['YUEDU_TOC_CONC'] ?? 4) || 4);
+          /**
+           * `#630` **并发度按路由自适应**（`#509` 的 4 不再一刀切）。
+           *
+           * 判据（`tmp/probe-toc-conc-630.mts`，七猫 1612 章，池 size 4；两组独立测量一致）：
+           *  · **worker 路由**（真并行）：空闲机 4 ⇒ 2.23s、16 ⇒ 1.80s、32 ⇒ 1.60s；
+           *    本轮配对复测（同进程交替跑，排除冷启动）4 ⇒ 3.09/2.61 ms/章、16 ⇒ 2.61/2.46 ms/章
+           *    ⇒ **16 从不差于 4，最好时快 15%**；32 收益已递减 ⇒ 取 **16**。
+           *  · **L1 路由**（同步求值，主线程排队）：**提高并发是负优化**，且随并发单调恶化 ——
+           *    l1-eval 累计 4 ⇒ 11.8s、16 ⇒ 20.7s、32 ⇒ 26.7s（第二轮 14.6s ⇒ 26.7s 同向）；
+           *    墙钟 4 ⇒ 14.2s、16 ⇒ 23.3s、32 ⇒ 29.0s。主线程被占用 2~5 倍，
+           *    正是 `#480-a` 当年 stall 34s 的机制 ⇒ **保持 4**。
+           *
+           * 怎么知道走哪条路：不从规则文本猜（L1 判据散在 4 个分支、会猜错），
+           * 而是**跑第 0 章做探测**，读混合求值器的 `__yueduRouteStats` 增量（js.ts 埋点）。
+           *
+           * ## 安全限制（四条，缺一不可）
+           *  ① **显式 `YUEDU_TOC_CONC` ⇒ 完全禁用自适应**，照用旧值（调优/回退通道）；
+           *  ② **章数 < 32 不探测**：探测本身要花一次单章求值，短目录不划算 ⇒ 用保守默认；
+           *  ③ **拿不到统计**（无混合求值器 / 纯 L1 环境）、或**该章没有 JS 求值**（两个计数都没动，
+           *     判定不了）⇒ 按 L1 处理，取 4（最保守）；
+           *  ④ **硬顶 `YUEDU_TOC_CONC_MAX`（默认 16）**：即使将来调高 worker 档，也不许超过它，
+           *     防止「收益递减但调度开销继续涨」的区间被打开。
+           */
+          const explicitConc = parseExplicitConc(process.env['YUEDU_TOC_CONC']);
+
           const perChapter: Array<{ ct: string; volRaw: string; urlRaw: string; tagRaw: string; vipRaw: string; payRaw: string }> = new Array(els.length);
           let tocCursor = 0;
+          /** 求值**单章**（`#630` 探测要用，必须只跑一章）。 */
+          const tocEvalOne = async (i: number): Promise<void> => {
+            const ea = new AnalyzeRule(env).setContent(els[i] as object, pageBase);
+            const [ct, volRaw, urlRaw, tagRaw, vipRaw, payRaw] = await Promise.all([
+              ea.getString(toc.chapterName ?? ''),
+              ea.getString(toc.isVolume ?? ''),
+              ea.getString(toc.chapterUrl ?? ''),
+              ea.getString(toc.updateTime ?? ''),
+              ea.getString(toc.isVip ?? ''),
+              ea.getString(toc.isPay ?? ''),
+            ] as const);
+            perChapter[i] = { ct, volRaw, urlRaw, tagRaw, vipRaw, payRaw };
+          };
           const tocEvalWorker = async (): Promise<void> => {
             for (;;) {
               const i = tocCursor++;
               if (i >= els.length) return;
-              const ea = new AnalyzeRule(env).setContent(els[i] as object, pageBase);
-              const [ct, volRaw, urlRaw, tagRaw, vipRaw, payRaw] = await Promise.all([
-                ea.getString(toc.chapterName ?? ''),
-                ea.getString(toc.isVolume ?? ''),
-                ea.getString(toc.chapterUrl ?? ''),
-                ea.getString(toc.updateTime ?? ''),
-                ea.getString(toc.isVip ?? ''),
-                ea.getString(toc.isPay ?? ''),
-              ] as const);
-              perChapter[i] = { ct, volRaw, urlRaw, tagRaw, vipRaw, payRaw };
+              await tocEvalOne(i);
             }
           };
-          await Promise.all(Array.from({ length: Math.min(TOC_EVAL_CONC, els.length) }, tocEvalWorker));
+
+          let decision: TocConcDecision;
+          let probeMs = 0;
+          if (explicitConc != null || els.length < TOC_ADAPT_MIN_CHAPTERS) {
+            // 显式指定 / 短目录：都不探测（判定规则见 `model/toc-concurrency.ts`）
+            decision = resolveTocConc({ explicit: explicitConc, chapters: els.length });
+          } else {
+            /**
+             * 探测：先跑第 0 章（游标随之进到 1），看它落在哪条路。
+             * ⚠️ 必须用 `tocEvalOne`（**单章**）而不是 `tocEvalWorker`（那是整条流水线，会把全部
+             * 章节串行跑完 ⇒ 自适应退化成 conc=1，实测比固定 16 慢一倍）；
+             * 也必须**串行**跑完再读计数 —— 并发跑会混进别的章的计数。
+             */
+            const stats = (env.jsEval as unknown as { __yueduRouteStats?: { l1: number; worker: number } })
+              ?.__yueduRouteStats;
+            const before = stats ? { l1: stats.l1, worker: stats.worker } : null;
+            const probeT0 = Date.now();
+            await tocEvalOne(tocCursor++);
+            probeMs = Date.now() - probeT0;
+            decision = resolveTocConc({
+              explicit: explicitConc,
+              chapters: els.length,
+              probe: stats && before ? { l1: stats.l1 - before.l1, worker: stats.worker - before.worker } : undefined,
+              maxWorkerConc: process.env['YUEDU_TOC_CONC_MAX'],
+            });
+          }
+          const TOC_EVAL_CONC = decision.conc;
+          if (process.env['YUEDU_DEBUG_DETAIL']) {
+            // eslint-disable-next-line no-console
+            console.log(
+              `[toc] 并发自适应：${decision.reason} ⇒ conc=${TOC_EVAL_CONC}（章数 ${els.length}，探测 ${probeMs}ms）`,
+            );
+          }
+          await Promise.all(
+            Array.from({ length: Math.max(0, Math.min(TOC_EVAL_CONC, els.length - tocCursor)) }, tocEvalWorker),
+          );
           for (const r of perChapter) {
             const ct = r.ct;
             if (!ct) {
