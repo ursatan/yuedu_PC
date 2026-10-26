@@ -32,6 +32,8 @@ export const TOC_ADAPT_MIN_CHAPTERS = 32;
 export interface TocRouteProbe {
   l1: number;
   worker: number;
+  /** `#633` 快路命中数（纯表达式在宿主按模板缓存执行，7µs 级） */
+  fast?: number;
 }
 
 export type TocConcMode =
@@ -50,7 +52,7 @@ export interface TocConcInput {
   maxWorkerConc?: string | number | undefined;
 }
 
-export type TocConcRoute = 'fixed' | 'short' | 'worker' | 'l1' | 'unknown';
+export type TocConcRoute = 'fixed' | 'short' | 'worker' | 'l1' | 'fast' | 'unknown';
 
 export interface TocConcDecision {
   conc: number;
@@ -108,6 +110,13 @@ export function resolveTocConc(input: TocConcInput): TocConcDecision {
   if (!probe) {
     return { conc: TOC_CONC_L1, route: 'unknown', reason: '无路由统计（非混合求值器）' };
   }
+  /**
+   * `#633` 快路：探测章走的是纯表达式快路（7µs/次，同步但几乎不占时间）
+   * ⇒ 不需要高并发（并发只会在主线程排队），维持 4。
+   */
+  if ((probe.fast ?? 0) > 0 && probe.l1 === 0 && probe.worker === 0) {
+    return { conc: TOC_CONC_L1, route: 'fast', reason: `快路（探测章 fast+${probe.fast}）` };
+  }
   if (probe.worker > 0 && probe.l1 === 0) {
     return {
       conc: parseMaxWorkerConc(input.maxWorkerConc),
@@ -115,7 +124,7 @@ export function resolveTocConc(input: TocConcInput): TocConcDecision {
       reason: `worker 路由（探测章 worker+${probe.worker} / l1+0）`,
     };
   }
-  if (probe.worker === 0 && probe.l1 === 0) {
+  if (probe.worker === 0 && probe.l1 === 0 && (probe.fast ?? 0) === 0) {
     return { conc: TOC_CONC_L1, route: 'unknown', reason: '探测章无 JS 求值，判定不了' };
   }
   return {

@@ -3577,16 +3577,22 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
              * 章节串行跑完 ⇒ 自适应退化成 conc=1，实测比固定 16 慢一倍）；
              * 也必须**串行**跑完再读计数 —— 并发跑会混进别的章的计数。
              */
-            const stats = (env.jsEval as unknown as { __yueduRouteStats?: { l1: number; worker: number } })
+            const stats = (env.jsEval as unknown as { __yueduRouteStats?: { l1: number; worker: number; fast?: number } })
               ?.__yueduRouteStats;
-            const before = stats ? { l1: stats.l1, worker: stats.worker } : null;
+            const before = stats ? { l1: stats.l1, worker: stats.worker, fast: stats.fast ?? 0 } : null;
             const probeT0 = Date.now();
             await tocEvalOne(tocCursor++);
             probeMs = Date.now() - probeT0;
             decision = resolveTocConc({
               mode: concMode,
               chapters: els.length,
-              probe: stats && before ? { l1: stats.l1 - before.l1, worker: stats.worker - before.worker } : undefined,
+              probe: stats && before
+                ? {
+                    l1: stats.l1 - before.l1,
+                    worker: stats.worker - before.worker,
+                    fast: (stats.fast ?? 0) - (before.fast ?? 0),
+                  }
+                : undefined,
               maxWorkerConc: process.env['YUEDU_TOC_CONC_MAX'],
             });
           }
@@ -3598,9 +3604,9 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
             );
           }
           const routeBefore = (() => {
-            const s = (env.jsEval as unknown as { __yueduRouteStats?: { l1: number; worker: number } })
+            const s = (env.jsEval as unknown as { __yueduRouteStats?: { l1: number; worker: number; fast?: number } })
               ?.__yueduRouteStats;
-            return s ? { l1: s.l1, worker: s.worker } : null;
+            return s ? { l1: s.l1, worker: s.worker, fast: s.fast ?? 0 } : null;
           })();
           await Promise.all(
             Array.from({ length: Math.max(0, Math.min(TOC_EVAL_CONC, els.length - tocCursor)) }, tocEvalWorker),
@@ -3608,16 +3614,16 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           /**
            * **目录段耗时（常开一行）**：用户报「目录 20~30s」时，cmd 窗口里要能直接看到
            * 目录本身到底花了多少、当前并发档、**以及走的哪条求值路**（L1 同步 / worker 并行）。
-           * 阈值 800ms：短目录不刷屏，长目录每本书一行。
+           * 阈值 300ms：短目录不刷屏，长目录每本书一行（ 后目录常 <300ms，只在慢时打印）。
            */
           {
             const tocMs = Date.now() - tocT0;
-            if (tocMs >= 800) {
-              const s = (env.jsEval as unknown as { __yueduRouteStats?: { l1: number; worker: number } })
+            if (tocMs >= 300) {
+              const s = (env.jsEval as unknown as { __yueduRouteStats?: { l1: number; worker: number; fast?: number } })
                 ?.__yueduRouteStats;
               // 路由增量：`l1+N` 大 ⇒ 主线程同步求值（并发再高也没用）；`worker+N` 大 ⇒ 真并行
               const route = routeBefore && s
-                ? `l1=${s.l1 - routeBefore.l1} worker=${s.worker - routeBefore.worker}`
+                ? `l1=${s.l1 - routeBefore.l1} worker=${s.worker - routeBefore.worker} fast=${(s.fast ?? 0) - (routeBefore.fast ?? 0)}`
                 : 'route=?';
               // eslint-disable-next-line no-console
               console.log(

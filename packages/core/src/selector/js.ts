@@ -24,6 +24,7 @@ import { makeJavaFileApi } from './java-file';
 import { defaultSyncFetch } from '../net/sync-fetch-worker';
 import { recordTruncatedFetch } from '../net/truncated-log';
 import { explainJsError } from './js-error';
+import { createFastExprRunner, type FastExprResult } from './fast-expr'; // #633 纯表达式快速求值
 // `#522` `org.jsoup.parser.Parser.unescapeEntities` 的权威实体解码（commons-text 表，与 Legado 同源）
 import { unescapeHtml4, formatText } from './html-format';
 // opencc-js：简繁转换（pnpm hoist 到根 node_modules，运行时 require 即可——装不上时降级为原文）
@@ -3174,9 +3175,17 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
   // 埋点：L1 是**同步**求值，脚本内 java.ajax 会阻塞事件循环（curl 子进程）。
   // 记录耗时 + 是否发 HTTP + 脚本片段，用于把「服务假死」精确归因到哪一次求值。
   const HTTP_IN_CODE = /java\.(ajax|ajaxAll|post|get|connect|head|getStrResponse)\s*\(/;
-  return (code: string, bindings: Record<string, unknown>): unknown => {
+  /**
+   * `#633` **纯表达式快速求值**（挂在求值器上，供混合求值器在路由前先试一次）。
+   *
+   * 为什么挂在这里：这段代码要用**同一个 `java` 桩**，否则 `base64Encode` 之类的语义会漂。
+   * 见 `fast-expr.ts` 的边界说明与实测（编译 1.15ms vs 命中 0.007ms）。
+   * 回退：`YUEDU_JS_FASTPATH=0`。
+   */
+  const fastExpr = createFastExprRunner();
+  const evalFn = (code: string, bindings: Record<string, unknown>): unknown => {
     // `#196`：给 java-bridge 的「未实现的 Java 类」这类留痕带上**源身份**。
-    // L1 求值是**同步**的 ⇒ 设/复位不会被并发源插队（worker 路径是另一实例，另有挂账）。
+    // L1 求值是**同步**的 ⇒ 设/复位不会被并发源抢队（worker 路径是另一实例，另有挂账）。
     const resetLabel = setJavaBridgeSourceLabel(opts.sourceLabel ?? '');
     const t0 = Date.now();
     try {
@@ -3186,6 +3195,9 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       resetLabel();
     }
   };
+  (evalFn as unknown as { __yueduFastExpr?: unknown }).__yueduFastExpr = (code: string) =>
+    fastExpr(code, java as unknown as Record<string, unknown>);
+  return evalFn;
 }
 
 /** Rhino `Packages` 命名空间桩：Packages.java.util.ArrayList 等可 new 使用（列表/映射语义） */
@@ -4767,12 +4779,26 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
    * 引擎侧用法：跑第 0 章做探测，读 `fn.__yueduRouteStats` 的**增量**决定整批的并发
    * （实数落点比从规则文本猜路由准得多；`engine.ts` 的目录求值即如此用）。
    */
-  const routeStats = { l1: 0, worker: 0 };
+  const routeStats = { l1: 0, worker: 0, fast: 0 };
   const l1Counted = (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
     routeStats.l1 += 1;
     return l1(code, bindings);
   };
   const fn = (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
+    /**
+     * `#633` **快路优先**：纯表达式（只碰字面量 / 本脚本 `var` / 白名单 `java.*` 纯函数）
+     * 直接在宿主按**模板缓存**编译求值 —— 实测编译 1.15ms、命中 0.007ms，而走 worker 要 1.24ms。
+     * 不满足边界（引用绑定/lib/控制流/java 有副作用方法）⇒ 返回 `{ok:false}`，继续往下走原路由，
+     * 语义零变化。回退：`YUEDU_JS_FASTPATH=0`。
+     */
+    if (process.env['YUEDU_JS_FASTPATH'] !== '0') {
+      const fast = (l1 as unknown as { __yueduFastExpr?: (c: string) => FastExprResult }).__yueduFastExpr;
+      const r = fast?.(code);
+      if (r?.ok) {
+        routeStats.fast += 1;
+        return r.value;
+      }
+    }
     const src = bindings ?? {};
     // Java 类桥（JavaImporter / Packages.）：**lib + code 一起判** —— 四合一/聚合类源把
     // `JavaImporter`、`Packages.javax.crypto.*` 写在 jsLib，规则代码里只有 `qmXxx.call(this,…)`

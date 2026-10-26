@@ -22,6 +22,12 @@ import assert from 'node:assert/strict';
 import { createHybridJsEvaluator } from '../selector/js';
 import { createVariableStore } from '../store';
 
+/**
+ * `#633` 快路会把这些**纯计算**脚本接走（不再进 worker），而本文件断言的是
+ * 「worker 路由下的超时策略」⇒ 必须显式关掉快路，否则测的就不是同一个东西了。
+ */
+process.env['YUEDU_JS_FASTPATH'] = '0';
+
 interface EvalOptions {
   code: string;
   bindings: Record<string, unknown>;
