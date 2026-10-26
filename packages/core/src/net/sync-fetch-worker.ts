@@ -32,6 +32,7 @@ import type { SyncHttpRequest, SyncHttpResponse } from '../selector/js';
 import { curlSyncFetch } from '../selector/js';
 // `#476`：`Atomics.wait` 主线程同步阻塞的埋点（见本文件 wait 处注释）
 import { recordBlock } from '../diag/block-stats';
+import { withDefaultUserAgent } from './user-agent';
 
 /** SAB 布局：`[0..255]` 元数据 · `[4096..+64K)` 头部 JSON · 其后为响应体 */
 const META_BYTES = 256;
@@ -183,7 +184,7 @@ export function workerSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
     gen: myGen,
     method: req.method,
     url: req.url,
-    headers: req.headers,
+    headers: withDefaultUserAgent(req.headers as unknown as Record<string, string> | undefined),
     ...(req.body === undefined ? {} : { body: req.body }),
     timeoutMs: req.timeoutMs,
     // `#387c`：不跟随重定向（java.get/post/head 的 followRedirects(false)）—— worker 内换成 redirect:'manual'

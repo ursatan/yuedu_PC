@@ -49,6 +49,7 @@ import { syncRenderHtml } from '../net/render';
 import { prepareRequest } from '../net/url-prep';
 import { getVarValue } from './rule-analyzer';
 import { withFormEncodedBody } from '../net/form-body';
+import { DEFAULT_UA as UA_DEFAULT } from '../net/user-agent';
 import { encodeUrlForCurl } from '../net/url-resolve';
 // `#614`：`java.queryTTF(url)` 要把 `,{…}` 尾巴剥掉（那是给引擎的选项，不是 URL 一部分）
 import { urlBodyOf } from '../source-match';
@@ -1058,6 +1059,45 @@ export function queryTtfOf(data: unknown, useCache: boolean, hooks: TtfHooks = {
  *  · `url,{"method":"POST","body":"id=12&page=1"}` → 整串当 GET URL（绿柠小说 ajaxAll）；
  *  · `url,{"headers":{…}}`（签名头）→ 签名头根本发不出去（七猫 ruleExplore）。
  */
+/**
+ * `#643` **`java.post/get/head/ajaxAll` 第三参的「头」实参规整**（唯一实现）。
+ *
+ * 上游（`JsExtensions.kt` 的 `post`/`get`/`head`）签名是
+ * `fun post(urlStr: String, body: String?, headers: String?)`，
+ * 内部走 **`GSON.fromJsonObject<MutableMap<String,String>>(headers)`**
+ * ⇒ 源传的是**一个 JSON 字符串**，不是对象。
+ *
+ * 我们此前把第三参直接当 `Record<string, unknown>` 用 ⇒ 字符串被静静忽略，
+ * 症状是「源明明写了 Referer/Content-Type 等头，请求里却一个都没有」。
+ * 实测（`#643` uu书库 `www.uushuk.com` 目录翻页）：源写
+ * `java.post(url, 'data='+enc, '{"Content-Type":"…","Referer":"https://…/book/3UWK.html"}')`
+ * ⇒ 出口头只有 `[User-Agent,Accept,Accept-Language,content-type]`，**Referer 丢了**。
+ *
+ * 兼容三种形态（源作者写法很杂）：
+ *  ① JSON 字符串 → 解析（对齐上游 GSON）；
+ *  ② Java Map（Rhino 桥可能给 Map）→ 转普通对象；
+ *  ③ 已经是对象 → 原样。
+ * 解析失败**不抛**：头是可选装饰，不该因为它让整条规则失败（上游 GSON 会抛，
+ * 但那属于源写错；我们选择「忽略并留痕」，与 `cleanHeaders` 的宽松口径一致）。
+ */
+function normalizeJsHeaderArg(h: unknown): Record<string, unknown> | undefined {
+  if (h === undefined || h === null) return undefined;
+  if (typeof h === 'string') {
+    const t = h.trim();
+    if (!t) return undefined;
+    try {
+      const o = JSON.parse(t) as unknown;
+      if (o && typeof o === 'object' && !Array.isArray(o)) return o as Record<string, unknown>;
+    } catch {
+      /* 不是合法 JSON：当「没给头」，不因它中断整条规则 */
+    }
+    return undefined;
+  }
+  if (h instanceof Map) return Object.fromEntries(h as Map<string, string>);
+  if (typeof h === 'object') return h as Record<string, unknown>;
+  return undefined;
+}
+
 function syncHttpSpec(
   raw: unknown,
   fallback: { method?: 'GET' | 'POST' | 'HEAD'; body?: string; headers?: Record<string, unknown> } = {},
@@ -1085,7 +1125,12 @@ function syncHttpSpec(
       console.log(`[ajax-in] 打印失败: ${String(e).slice(0, 80)}`);
     }
   }
-  const spec = prepareRequest(String(raw ?? ''), fallback);
+  const spec = prepareRequest(String(raw ?? ''), {
+    ...fallback,
+    // `#643` 头实参可能是 **JSON 字符串**（上游 `GSON.fromJsonObject` 语义），在这里统一规整。
+    // 放最外层（而不是各个 java.*）⇒ ajax/get/post/head/ajaxAll 一处覆盖。
+    ...(fallback.headers !== undefined ? { headers: normalizeJsHeaderArg(fallback.headers) } : {}),
+  });
   // `#464` 坏地址**必须抛**（与上游 `Jsoup.connect` 同语义）——见 assertHttpUrl 的说明
   assertHttpUrl(spec.url);
   // spec.headers 已含 URL 自带的 `,{headers}`（覆盖 fallback）；再叠源级默认头（最低优先级）
@@ -3416,7 +3461,11 @@ wireOkhttpTransport((method, url, body, headers) => {
 });
 
 // ---- 自引用桥（base 字面量内不可引用 base，字面量完成后补挂） ----
-const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
+/**
+ * `#643` 收归一处：默认 UA 现在由 `net/user-agent.ts` 定义（出口请求也要用它补缺省头），
+ * 这里改成引用，避免「`java.getUserAgent()` 返回 A、实际发出去的是 B」这种二次漂移。
+ */
+const DEFAULT_UA = UA_DEFAULT;
 
 function attachExtendedJavaApi(
   base: Record<string, unknown>,

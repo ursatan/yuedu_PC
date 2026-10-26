@@ -868,9 +868,36 @@ export class EngineHub {
              */
             const chal = isChallengePage(headText);
             const byStatus = CHALLENGE_STATUS.has(Number(resp.status ?? 0)) && chal.challenge;
-            const wafHit = headText.length > 0 && (((resp.status === 403 || resp.status === 503) && weak) || strong || byStatus);
+            /**
+             * `#643` **重定向到 WAF 验证页**（uu书库 `https___www.uushuk.com` 实测，`#642` 判据漏的第二形态）。
+             *
+             * 形态：站点把目录翻页 POST **307** 到 `/WAF/VERIFY/CAPTCHA?info=…&from=…`，
+             * 该验证页对 POST 直接回 `{"code":-1,"msg":"Error","data":[]}`（**35 字节**）。
+             * ⇒ 内容特征表**永远命中不了**（错误信封里一个 WAF 字样都没有），
+             *   而状态码 403 那一条要求「403 + 高特异特征」也不成立。
+             * 唯一可靠的判据是**最终 URL**：`HttpResponse.url` 是重定向后的地址
+             * （`core/net/index.ts` 的 `finalUrl = res.url || url`），它明晃晃落在 WAF 路径上。
+             *
+             * 判据收窄成「**路径段**等于 waf/verify/captcha/challenge」——不做全文包含，
+             * 否则 `/user/verify-email` 这类正常页会被误判成撞盾（代价是多渲染一次，浪费额度）。
+             */
+            const finalPath = (() => {
+              try {
+                return new URL(String(resp.url ?? url)).pathname;
+              } catch {
+                return '';
+              }
+            })();
+            const wafRedirect = /(?:^|\/)(?:waf|verify|captcha|challenge)(?:\/|$)/i.test(finalPath);
+            const wafHit =
+              wafRedirect ||
+              (headText.length > 0 && (((resp.status === 403 || resp.status === 503) && weak) || strong || byStatus));
             if (!wafHit) return resp;
-            return tryReplay(resp, chal.challenge ? chal.via : undefined);
+            if (wafRedirect && !chal.challenge) {
+              // 低频事件留痕：内容判据没认出，是**最终 URL**认出来的（下次别再漏这一格）
+              console.log(`[hub] 撞 WAF 验证页（按最终 URL 判定）：${sourceId} · ${finalPath.slice(0, 90)}`);
+            }
+            return tryReplay(resp, chal.challenge ? chal.via : 'WAF 验证页（重定向）');
           },
         };
     return {
@@ -1729,7 +1756,20 @@ export class EngineHub {
       };
     }
     // `#480` 浏览类结果入缓存（成功结果；命中判定见 run 开头）。容量超限整表清（LRU 简化）。
-    if (cacheKey && !challenges.length) {
+    /**
+     * `#643` **空列表不入缓存**（aff `www.asianfanfics.com` 实测，`#642` 判据漏的第三形态）。
+     *
+     * 现象：该源分类走 `…,{"webView":true}` ⇒ 请求根本不经过 `ctx.http` 的撞盾闸
+     * （渲染层直接给 HTML），所以 `challenges` 永远是空数组 ⇒ `#642` 的「撞盾不缓存」兜不住。
+     * 而渲染层那次拿到的是 CF 的 `<title>Just a moment…</title>` ⇒ `items: []` 被**钉进缓存 120s**：
+     * 之后盾过了、用户再点分类，13ms 直接命中空结果（实测 13ms / 0 请求），像「源彻底坏了」。
+     *
+     * 修法收在**结果形态**上而不是再枚举原因：`items.length === 0` 一律不缓存。
+     * 代价 = 空分类每次多付一次请求（本来就是失败态，重复请求才有机会自愈）。
+     */
+    const cachedItems = (res as { items?: unknown }).items;
+    const isEmptyList = Array.isArray(cachedItems) && cachedItems.length === 0;
+    if (cacheKey && !challenges.length && !isEmptyList) {
       if (this.browseCache.size >= 800) this.browseCache.clear();
       this.browseCache.set(cacheKey, { at: Date.now(), data: res });
     }

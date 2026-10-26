@@ -57,6 +57,20 @@ const CHALLENGE_SIGNATURES: { via: string; re: RegExp }[] = [
    */
   { via: 'Cloudflare 拦截页（Attention Required / 1020）', re: /attention required|cf-error-details|error 10(?:15|20)\b/i },
   { via: '「请开启 JavaScript 与 Cookie」闸页', re: /enable javascript and cookies to continue/i },
+  /**
+   * `#643` **站点自带 WAF 的人机验证页**（uu书库 `www.uushuk.com` 实测）。
+   *
+   * 形态：目录翻页 POST 被 **307** 到 `/WAF/VERIFY/CAPTCHA?info=…`，该页 `<title>Verify Yourself</title>`
+   * + 一堆 captcha 脚本。（注意：该验证页对 POST 只回 35 字节 JSON 错误信封，
+   * 所以**状态码那条链永远命中不了**，`hub.ts` 另有「最终 URL 落在 waf/verify 路径」的判据。）
+   *
+   * 把 `verify yourself` 收进内容表的价值在**渲染之后**：`antibotReplay` 渲回来的 HTML
+   * 就是这个验证页，`tryReplay` 里的 `isChallengePage(hit.html, via)` 复查靠它判定「还没过盾」。
+   *
+   * ★ 只收这一句完整短语：`verify yourself` / `verify you are human` 都是验证页标题的
+   *   **完整措辞**，正常正文里不会出现（对比：不能收裸 `verify`）。
+   */
+  { via: 'WAF 人机验证页（Verify Yourself）', re: /verify yourself/i },
 ];
 
 /**

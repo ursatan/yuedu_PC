@@ -686,6 +686,25 @@ function startReading(): void {
  * 「替换掉源规则的展示结果」且关掉播放器回不到正文）。播放浮窗是**盖在
  * 阅读浮层之上**的独立界面 ⇒ 关闭即回正文，阅读位置分毫不动。
  */
+/**
+ * `#643` **这本书是否已被「内容形态」确认为音频**（详情阶段的 `kind` 之外的第二判据）。
+ *
+ * 背景：有些听书源把 `bookSourceType` 声明成 **0（文本）**，正文阶段才产出
+ * `media.format === 'audio'`（实测 `#643` 书旗听书本地源（同人）`ocean.shuqireader.com`）。
+ * 而 `isAudio` 原先只认 `detail.kind === 'audio'` ⇒ 这类源会被当**视频源**分流，
+ * 用户看到的就是「明明是听书，却起了视频播放器」。
+ *
+ * 这是 skill 4.5 那条判据的落地：「**UI 分流必须按内容形态，不能只看 kind**」。
+ * 换书必须清零（否则上一本被判定为音频后，下一本文本源也会进音频浮窗）。
+ */
+const audioByContent = ref(false);
+watch(
+  () => r.it0?.payload,
+  () => {
+    audioByContent.value = false;
+  },
+);
+
 function openPlayerAt(i: number): void {
   const d = r.detail;
   if (!d || !r.it0) return;
@@ -763,6 +782,19 @@ function openSniffPlayer(): void {
   }
   const m = r.chapter?.media;
   if (!m?.url) return;
+  /**
+   * `#643` **内容形态是音频 ⇒ 切到音频浮窗**（不是视频播放器）。
+   *
+   * 判据三条同时成立（窄）：`format === 'audio'` + **正文没有文字段落** + 目录多于一章。
+   *  · 为什么要第三条：影视源的「单篇 + 多条备选」也走这里，但它 `format` 是 `m3u8`；
+   *  · 为什么要「无文字段落」：防止把「正文里插了一条背景音乐」的文本源误判成听书。
+   * 命中后记进 `audioByContent`，之后点目录直接进音频浮窗（不必每次都先抓一次正文）。
+   */
+  if (m.format === 'audio' && !(r.chapter?.paragraphs?.length ?? 0)) {
+    audioByContent.value = true;
+    playChapter(r.chapterIdx);
+    return;
+  }
   const d = r.detail;
   const chapters = (d?.chapters ?? []).filter((c) => !c.isVolume);
   /**
@@ -844,7 +876,7 @@ function openSniffPlayer(): void {
  * 必然出现「关掉浮层音乐就停」。所以这里只做**分流**：把详情与目录交给
  * `stores/audio.ts`（全局唯一媒体元素），浮层本身退回目录态。
  */
-const isAudio = computed(() => r.detail?.kind === 'audio');
+const isAudio = computed(() => r.detail?.kind === 'audio' || audioByContent.value);
 /** 当前浮层里的书 == 浮窗正在播的书 */
 const playingThis = computed(() => {
   if (!audio.book || !r.it0) return false;

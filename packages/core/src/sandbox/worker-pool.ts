@@ -134,6 +134,29 @@ function __yueduSymCrypto(transformation, key, iv) {
         };
 }
 
+/**
+ * #643 java.post/get/head/ajaxAll 第三参「头」实参规整（与宿主 L1 的 normalizeJsHeaderArg 同语义）。
+ *
+ * 上游 JsExtensions 的签名是 headers: String?，内部 GSON.fromJsonObject 解析
+ * ⇒ 源传的是 JSON 字符串。此前 worker 把字符串直接当对象用，源写的 Referer 等头被静静丢掉。
+ *
+ * 注意：本注释位于模板串内，禁反引号与美元花括号。
+ */
+function __yueduHeaderArg(h) {
+  if (h === undefined || h === null) return undefined;
+  if (typeof h === 'string') {
+    var t = h.trim();
+    if (!t) return undefined;
+    try {
+      var o = JSON.parse(t);
+      if (o && typeof o === 'object' && !Array.isArray(o)) return o;
+    } catch (e) {}
+    return undefined;
+  }
+  if (typeof h === 'object') return h;
+  return undefined;
+}
+
 function httpRpcSpec(raw, fallback) {
   const p = __yueduPrepareUrl(String(raw == null ? '' : raw));
   // #464 坏地址必须抛（与宿主 L1 的 assertHttpUrl 同语义、同理由）：
@@ -147,7 +170,8 @@ function httpRpcSpec(raw, fallback) {
     p.option,
     (fallback && fallback.method) || 'GET',
     fallback ? fallback.body : undefined,
-    fallback ? fallback.headers : undefined,
+    // #643 头实参可能是 JSON 字符串（上游 GSON 语义），统一在这里规整
+    fallback && fallback.headers !== undefined ? __yueduHeaderArg(fallback.headers) : undefined,
   );
   // #387c：java.get/post 要求不跟随重定向（上游 JsExtensions followRedirects(false)）
   return httpRpc(r.method, p.url, r.body, r.headers, !!(fallback && fallback.noRedirect));

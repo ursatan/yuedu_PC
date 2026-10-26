@@ -65,6 +65,7 @@ import {
   trafficFailCooldown,
 } from './traffic';
 import { recordTruncatedFetch } from './truncated-log';
+import { withDefaultUserAgent } from './user-agent';
 // `#372`：TLS 证书链 AIA 自动补全（缺中间证书的站点，浏览器能开、Node 默认打不开）
 import { CHAIN_INCOMPLETE_TLS_CODES, aiaAgentFor, cachedAiaAgent } from './tls-aia';
 import { parseGatekeeperCfg, parseGatekeeperGuide, solveGatekeeperPowAsync } from './gatekeeper';
@@ -480,7 +481,14 @@ async function fetchOnceInner(
 ): Promise<Response> {
   const init: RequestInit & { dispatcher?: unknown } = {
     method: opts.method ?? 'GET',
-    headers: opts.headers,
+    /**
+     * `#643` **默认 UA**：上游 `java.get/post/head/connect` 走 `Jsoup.connect()`，
+     * jsoup 自带浏览器 UA；`java.ajax` 由 `AnalyzeUrl` 补 `source.getUserAgent()`。
+     * 我们此前一律「源给什么就发什么」⇒ 源没写 UA 时 undici 填 `user-agent: node`，
+     * 站点据此回 403 错误信封而不是挑战页 ⇒ 撞盾判据整格失效（uu书库翻页实例）。
+     * 显式给了 UA 的一字不动（详见 `net/user-agent.ts`）。
+     */
+    headers: withDefaultUserAgent(opts.headers),
     body: opts.body as BodyInit | undefined,
     // `#387c`：缺省 follow；`java.get/post` 传 manual（上游 followRedirects(false)，js 自己拦截 3xx）
     redirect: opts.redirect ?? 'follow',

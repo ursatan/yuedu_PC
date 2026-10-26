@@ -19,6 +19,8 @@ import {
   createJsEvaluator,
   // `#344` jsLib 三形态归一（JSON 映射表 / 单 URL / 内联 JS）—— core 唯一实现
   resolveJsLibText,
+  /** `#643` 渲染层产出的 DOM 也要过一遍撞盾判据（aff 的 CF 挑战页实测） */
+  isChallengePage,
   /**
    * `#636`：`Reload()`/`importScript` 与这里的 jsLib 预下载必须用**同一套「瞬时错误」判词**
    * （唯一实现在 `core/selector/js-file.ts`）—— 两处各写一份正则就是漂移的开始。
@@ -65,6 +67,7 @@ import {
   recordBlock,
   normalizeIntro,
   formatIntro,
+  unescapeHtml4,
   encodeFormBody,
   looksJsonOrXml,
   parseLoginUiV2Render,
@@ -1355,12 +1358,34 @@ function extractFromRaw(
       return `\u0001${uiButtons.length - 1}\u0001`;
     }).out;
   }
-  const readable = textRaw
+  /**
+   * `#643` **对齐上游正文「净化 + 实体解码」两步**（`BookContent.kt:252-255`）：
+   * ```kotlin
+   * content = HtmlFormatter.formatKeepImg(content, rUrl)     // 内含 (&nbsp;)+ → ' ' + 删标签
+   * if (content.indexOf('&') > -1) content = StringEscapeUtils.unescapeHtml4(content)
+   * ```
+   * 我们这条链是自研的（要支持 `[图]` 占位与 `uiMarks` 按钮），但**两步都不能少**：
+   *
+   * ① `(&nbsp;)+` → 空格：上游 `HtmlFormatter.nbspRegex` 在**删标签之前**就合并，
+   *    所以 `&nbsp;&nbsp;&nbsp;&nbsp;正文` 这种「用实体做缩进」的正文才不会留一堆字面量。
+   *    ⚠️ 只在有实体时才跑，避免给每章多一次全量 replace。
+   * ② `unescapeHtml4`：**删完标签之后**解码剩余实体（`&amp;`/`&ldquo;`/`&hellip;`…）。
+   *    必须在删标签之后 —— 否则 `&lt;` 解出的 `<` 会被当成标签删掉。
+   *
+   * 实测（`#643` 笔趣阁·恋爱呀 `https___m.lianaiya.com_`）：修补前整章 2478 字里
+   * **160 处字面 `&nbsp;`** 直接显示在阅读区；修补后为 0（正则 `\u00a0` 再用一次收尾）。
+   */
+  const entityNormalized = /&(?:nbsp|ensp|emsp);/i.test(textRaw)
+    ? textRaw.replace(/(&nbsp;)+/g, ' ').replace(/(&ensp;|&emsp;)/g, ' ')
+    : textRaw;
+  const readable = entityNormalized
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/?(?:p|div|section|article|h[1-6]|li|blockquote|dd|dt)\b[^>]*>/gi, '\n')
     .replace(/<img[^>]*?alt=["']([^"']*)["'][^>]*>/gi, (_m, alt: string) => `[图:${alt}]`)
     .replace(/<img[^>]*>/gi, '[图]')
     .replace(/<[^>]+>/g, '');
+  /** 上游 `BookContent.kt:253-255`：`&` 还在才解码（`unescapeHtml4` 自身也有这个短路） */
+  const decoded = readable.indexOf('&') >= 0 ? unescapeHtml4(readable) : readable;
   const paragraphs: string[] = [];
   const uiMarks: ContentUiMark[] = [];
   /** 把一个哨兵按钮记到段落下标（`-1` = 章末） */
@@ -1376,7 +1401,7 @@ function extractFromRaw(
       ...(b.label ? { label: b.label } : {}),
     });
   };
-  for (const rawLine of readable.split('\n')) {
+  for (const rawLine of decoded.split('\n')) {
     const line = rawLine.replace(/\u00a0/g, ' ').trim();
     if (!line) continue;
     const ids: number[] = [];
@@ -3217,6 +3242,27 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         resp = { status: 200, headers: {}, body: dataUriBody.toString('hex'), url };
       } else if (!bodyAsHex && wantWebView && ctx.webRenderer) {
         const html = await ctx.webRenderer(url, webJs ? { js: webJs } : undefined);
+        /**
+         * `#643` **渲染层拿到的是过闸/验证页时必须留痕**（aff `www.asianfanfics.com` 实测）。
+         *
+         * 该源的 `exploreUrl` 全是 `…,{"webView":true}`（11 个分类都带），`bookList` 规则
+         * `div.border-b.border-border` 在**真页面上是有的**；问题在更前面一步：
+         * 站点挂了 Cloudflare，我们的 dump-dom 渲染器（`buildDumpDomArgs`，刻意不加
+         * `--virtual-time-budget`，见 render.ts 的 hash 路由注释）拿到的是
+         * `<title>Just a moment...</title>`（28KB，`challenge` 出现 17 次），SPA 根本没加载。
+         *
+         * ⇒ 列表 0 条，而**没有任何提示**：用户看到的是「卡片没了」，归因只能靠手抓 HTML。
+         * 上游没有等价日志（它的 WebView 是真 Chrome，CF 的非交互挑战通常自己能过），
+         * 这里是**本仓自有增强**：只加一条 warn，不改行为（不抛错、不重试）。
+         */
+        if (html) {
+          const ch = isChallengePage(html);
+          if (ch.challenge) {
+            console.warn(
+              `[render] 渲染结果仍是过闸/验证页（${ch.via ?? '未知'}）⇒ 列表大概率为空：${ctx.sourceId ?? ''} · ${url.slice(0, 110)}`,
+            );
+          }
+        }
         resp = { status: html ? 200 : 0, headers: {}, body: html, url };
       } else {
         resp = await ctx.http.request(url, httpOpts);
@@ -4036,7 +4082,23 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
             }
           }
         }
-        if (!out.length) return undefined;
+        /**
+         * `#643` **「规则在、命中 0 条」必须回空数组，不能回 `undefined`**。
+         *
+         * 两者在下游完全不同（见 `UnifiedDetail.chapters` / `tocError` 契约注释）：
+         *  · `listRule` 为空 ⇒ `undefined` = **源没配目录规则**（合法的"无目录"形态）；
+         *  · 规则在但取到 0 条 ⇒ **必须** `[]` = "配了、但没解析出章节"。
+         *
+         * 旧实现两者都返 `undefined` ⇒ `JSON.stringify` 直接把 `chapters` 键**丢掉**
+         * ⇒ 前端收到的是一个**没有 chapters 字段**的详情，既不能显示"目录 0 章"，
+         * 也不会走 `tocEmptyHint`/`tocError` 的解释分支 —— 用户看到的就是一页没有目录的详情，
+         * 与「源没配目录」完全无法区分。
+         *
+         * 实测（`#643` 搬山人 `https___www.banshanren.com`）：站点把目录项从
+         * `<li class="volume_chapter">` 改成裸 `<li>`，源的 `.chapter_list li.volume_chapter`
+         * 命中 0 条 ⇒ 响应里**连 `chapters` 键都没有**。改为 `[]` 后前端可如实提示。
+         */
+        if (!out.length) return [];
 
         // —— Legado BookChapterList.kt:124-137 对齐 ——
         // ① 无 `-` 前缀先整体 reverse；② LinkedHashSet 去重（index 此时尚未赋值全为 0，
