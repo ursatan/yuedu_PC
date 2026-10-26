@@ -108,6 +108,7 @@ rem imported sources "missing"). To pin one batch, uncomment and edit:
 rem set YUEDU_BOOK_DIR=F:\yuedu_PC\data\sources\book-482
 set YUEDU_CMS_DIR=F:\yuedu_PC\apps\server\sources\cms
 set YUEDU_COOKIES_FILE=F:\yuedu_PC\data\cookies.json
+set YUEDU_TOC_CONC=auto
 rem NOTE: the web dist dir (apps/web/dist) is auto-detected by the server
 rem (source layout / bundle layout / electron web-dist), so YUEDU_WEB_DIST
 rem is no longer needed here. Only set it if the dist lives elsewhere.

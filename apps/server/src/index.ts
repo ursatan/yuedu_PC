@@ -570,8 +570,36 @@ function readSourceCookies(): Record<string, string> {
     const text = fs.readFileSync(COOKIES_FILE, 'utf-8');
     const { data, sealed, failed } = openJsonFile<Record<string, string>>(text);
     if (failed) {
-      // 换机 / `data/vault.key` 丢失：登录态解不开，只能按没有处理 —— 但**必须留痕**（铁律 3）
-      console.warn(`[yuedu] Cookie 文件解密失败（密钥不匹配？）⇒ 按空登录态启动：${COOKIES_FILE}`);
+      /**
+       * 换机 / `data/vault.key` 丢失：登录态解不开，只能按没有处理 —— 但**必须留痕**（铁律 3）。
+       *
+       * **不能就这么放着**（2026-10-26 实测踩到）：`persistSourceCookies()` 会在下一次写 Cookie 时**直接覆盖**
+       * 这个文件 ⇒ 万一密钥还在别处（备份 / 另一台机 / 旧 `data/` 拷贝），连找回的机会都没了。
+       * 所以这里把它**改名留档**（`cookies.json.bad-<时间戳>`），再按空登录态继续。
+       * 同时把两边的 mtime 打出来 —— 「密钥比 Cookie 文件新」就是最直接的判据
+       * （2026-10-26 实测：cookies 10-25 11:30 / vault.key 10-25 18:59 ⇒ 密钥被重建过）。
+       */
+      const keyFile = process.env['YUEDU_VAULT_KEY_FILE'] ?? path.join(DATA_DIR, 'vault.key');
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19);
+      const bad = `${COOKIES_FILE}.bad-${stamp}`;
+      try {
+        fs.renameSync(COOKIES_FILE, bad);
+      } catch {
+        /* 改名失败也不阻断启动 */
+      }
+      const mt = (p: string): string => {
+        try {
+          return new Date(fs.statSync(p).mtimeMs).toISOString().replace('T', ' ').slice(0, 19);
+        } catch {
+          return '(缺失)';
+        }
+      };
+      console.warn(
+        `[yuedu] Cookie 文件解密失败（密钥不匹配？）⇒ 按空登录态启动；` +
+          `原文件已留档为 ${bad}\n` +
+          `         判据：Cookie 文件 ${mt(bad)} · 密钥文件 ${mt(keyFile)}` +
+          `（密钥比 Cookie 新 ⇒ 密钥被重建过，旧登录态无法找回，需重新登录相关源）`,
+      );
       return {};
     }
     if (!data) return {};
