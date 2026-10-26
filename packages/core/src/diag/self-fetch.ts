@@ -42,7 +42,21 @@ const CHALLENGE_SIGNATURES: { via: string; re: RegExp }[] = [
   { via: '「正在检查您的浏览器」', re: /正在检查您的浏览器|checking your browser/i },
   { via: 'Cloudflare（Just a moment）', re: /just a moment|cf-browser-verification|cf_chl_|turnstile/i },
   { via: 'DDoS-Guard / captcha 拦截页', re: /ddos-guard|ddos guard|_ddg_|captcha-delivery|challenge-platform/i },
-  { via: '人机校验页', re: /verify you are human|verify that you are human/i },
+  { via: '人机校验页', re: /verify you are human|verify that you are human|are you a robot/i },
+  /**
+   * `#642` **Cloudflare 硬拦截页**（不是 JS 挑战，是「不放行」那种）。
+   *
+   * 实测形态（顶点小说 `m.terry-haass.com` 一类）：状态码是 **404/1020**，页面既没有
+   * `Just a moment` 也没有 `challenge-platform`，只有 `Attention Required!` +
+   * `Ray ID` + `cf-error-details`（1020 = Access Denied，1015 = Rate Limited）。
+   * 旧判据完全不认 ⇒ 引擎把它当普通页面解析 ⇒ **静默 0 条**（`#11` 立案的正是这个）。
+   *
+   * ★ 仍然只收**高特异**特征：`attention required` / `cf-error-details` / `error 102x`
+   *   不会出现在正常正文里；不用泛化的 `cloudflare` 字样（CF 前置站点的**成功页**里
+   *   到处都有它，会反向误判 —— `#564` 踩过）。
+   */
+  { via: 'Cloudflare 拦截页（Attention Required / 1020）', re: /attention required|cf-error-details|error 10(?:15|20)\b/i },
+  { via: '「请开启 JavaScript 与 Cookie」闸页', re: /enable javascript and cookies to continue/i },
 ];
 
 /**

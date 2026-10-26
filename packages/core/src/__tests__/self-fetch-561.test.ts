@@ -38,6 +38,28 @@ test('S-③ isChallengePage：按内容特征判定，不看状态码', () => {
   assert.equal(isChallengePage('').challenge, false);
 });
 
+test('S-③c `#642` CF「硬拦截页」也要认（Attention Required / cf-error-details / Error 1020）', () => {
+  // 真实形态（顶点小说 `m.terry-haass.com` 一类）：既无 Just a moment、也无 challenge-platform
+  const block =
+    '<html><head><title>Access denied | www.example.com used Cloudflare</title></head>' +
+    '<body><h1>Attention Required! | Cloudflare</h1>' +
+    '<div id="cf-error-details"><span>Error 1020</span> Ray ID: 8a1b2c3d4e5f</div></body></html>';
+  assert.equal(isChallengePage(block).challenge, true, '不认这一类 ⇒ 引擎把它当正文 ⇒ 静默 0 条（#11 真因）');
+  assert.match(String(isChallengePage(block).via), /Attention Required|1020/);
+  // 只要三者之一即可（各站回的是不同形态）
+  assert.equal(isChallengePage('<title>Attention Required! | Cloudflare</title>').challenge, true);
+  assert.equal(isChallengePage('<div id="cf-error-details">x</div>').challenge, true);
+  assert.equal(isChallengePage('Error 1015 The owner of this website is rate limited').challenge, true);
+  assert.equal(isChallengePage('Please enable JavaScript and cookies to continue').challenge, true);
+  /**
+   * ★ 反向锁：**不能**用泛化的 `cloudflare` 字样判定。
+   * CF 前置站点的**正常正文页**里到处都有 `cloudflare`（脚本域名、`cdn-cgi`），
+   * 认它 ⇒ 每个正常页面都被判成挑战页（`#564` 同类教训）。
+   */
+  const normal = '<html><head><script src="https://cdn.cloudflare.com/x.js"></script></head><body>正常正文</body></html>';
+  assert.equal(isChallengePage(normal).challenge, false, 'cloudflare 域名出现在正文里不算拦截');
+});
+
 test('S-③b `#564` 复查只认最初那条特征（过盾后的正文残留盾方脚本也要算成功）', () => {
   const chal = isChallengePage('<html>Just a moment...</html>');
   assert.equal(chal.challenge, true);

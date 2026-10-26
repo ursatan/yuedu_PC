@@ -6030,15 +6030,42 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
      * 服务端已经自动开了内嵌验证会话（见上面 antibotReplay 的说明），这里把会话信息挂在
      * 响应上 ⇒ 前端据此弹浮层（用户在同一只浏览器的画面里点验证），`phase` 变 `cleared` 后自动重试。
      *
-     * ★ 只在**确实有**验证会话时挂字段：没有就不动响应形状（不污染既有契约）。
+     * `#642`（`#11`）**补上缺失的那一跳**：旧实现只转发「**已经存在**的会话」
+     * （`verificationForSource`），所以「引擎判定撞了挑战页、但重放闸没开窗」的情况
+     * ——典型的 CF 硬拦截页（404 + `Attention Required`）、或开窗本身失败（没找到完整浏览器）
+     * ——前端只会看到「列表 0 条」，用户完全不知道是站点没让进门。
+     * 现在：引擎把未过盾的挑战页记进 `netChallenge`（见 facade `ChallengeHit`）⇒
+     * 这里据此**主动开窗**；开窗失败也留痕（前端退化成一条明确提示，不再是静默空列表）。
+     *
+     * ★ 只在**确实需要**时挂字段：没有会话、也没有 `netChallenge` 就不动响应形状。
      */
-    const needVerification = () => {
-      const v = verificationForSource(String(sourceId ?? ''));
-      return v ? { sessionId: v.id, url: v.url, phase: v.phase } : undefined;
+    const pickChallengeHit = (res: unknown): { url: string; via: string } | null => {
+      const nc = (res as { netChallenge?: { urls?: unknown; via?: unknown } } | null)?.netChallenge;
+      if (!nc || typeof nc !== 'object') return null;
+      const urls = Array.isArray(nc.urls) ? nc.urls : [];
+      const url = typeof urls[0] === 'string' ? urls[0] : '';
+      if (!url) return null;
+      return { url, via: String(nc.via ?? '挑战/拦截页') };
+    };
+    const needVerification = async (res?: unknown) => {
+      const sid = String(sourceId ?? '');
+      const exist = verificationForSource(sid);
+      if (exist) return { sessionId: exist.id, url: exist.url, phase: exist.phase };
+      const hit = pickChallengeHit(res);
+      if (!hit) return undefined;
+      try {
+        const v = await openVerification({ sourceId: sid, url: hit.url });
+        console.warn(`[run] 撞挑战/拦截页（${hit.via}）⇒ 已开内嵌验证窗 ${v.id} · ${sid}`);
+        return { sessionId: v.id, url: v.url, phase: v.phase };
+      } catch (e) {
+        // ⚠️ 不能静默：这是「用户只看到 0 条」的另一半真因（开不出窗就没人告诉他要过验证）
+        console.warn(`[run] 撞挑战页但开验证窗失败：${sid} · ${e instanceof Error ? e.message : String(e)}`);
+        return undefined;
+      }
     };
     try {
       const r = await hub.run(act, sourceId, uReq, undefined, { signal: clientAbort.signal });
-      const need = needVerification();
+      const need = await needVerification(r);
       if (need) (r as unknown as Record<string, unknown>)['needVerification'] = need;
       return r;
     } catch (e) {
@@ -6052,7 +6079,7 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
         runErrLogged.add(logKey);
         console.error(`[run] 源 ${source.name || '(无名)'} · id=${source.id}${source.url ? ` · ${source.url}` : ''} · ${act} 失败：${msg}`);
       }
-      const need = needVerification();
+      const need = await needVerification();
       return reply.code(502).send({
         error: msg,
         source,

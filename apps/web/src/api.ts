@@ -448,6 +448,13 @@ export async function runAction(
     const passed = await requestVerification({ sourceId, sessionId: need.sessionId, url: need.url });
     if (passed) return runAction(sourceId, action, { ...opts, noVerifyRetry: true });
   }
+  /**
+   * `#642` **撞了挑战页但没能开成验证窗**（服务端没有完整浏览器 / 开窗抛错）⇒ 明确说一句。
+   *
+   * 旧行为是「静默 0 条」：用户以为源坏了，实际是站点拦截页。有 `needVerification` 时
+   * 上面的浮层已经说清了，这里不再重复打扰。
+   */
+  if (!need) showNetChallengeNotice(j);
   if (!r.ok) throw new Error(describeRunError(j, r.status));
   showRunToasts(j);
   showNetTruncatedNotice(j);
@@ -671,6 +678,31 @@ export function describeRunError(j: unknown, status: number): string {
     ? '（站点证书链不完整：浏览器会自动补全缺失的中间证书，引擎不做补全 ⇒ 浏览器能开、这里打不开。属站点侧问题）'
     : '';
   return `${tag} · ${reason}${hint}`;
+}
+
+/**
+ * `#642`（`#11`）：`/api/run` 响应带 `netChallenge` —— **本轮撞了挑战/拦截页且没能过盾**。
+ *
+ * 为什么必须有这条提示：站点拦截页没有正文选择器 ⇒ 引擎解析出 0 条 ⇒ 旧实现前后端
+ * 都一声不响，用户只能得出「这个源废了」。服务端若开得出验证窗，前端会先弹浮层让他过；
+ * **开不出窗**（本机没有完整 Chrome / 起浏览器失败）时，至少要说清是「站点要求验证」。
+ */
+function showNetChallengeNotice(j: unknown): void {
+  const c = (j as { netChallenge?: { count?: number; via?: string; urls?: string[] } } | null)?.netChallenge;
+  if (!c || !c.count) return;
+  const host = (() => {
+    const u = (c.urls ?? [])[0];
+    if (!u) return '';
+    try {
+      return new URL(u).host;
+    } catch {
+      return String(u).slice(0, 40);
+    }
+  })();
+  androidToast(
+    `⚠️ 站点要求过验证（${c.via ?? '挑战/拦截页'}${host ? ` · ${host}` : ''}）——` +
+      `本次没拿到正文，所以列表是空的。到源管理里对该源点「登录」过一次验证即可。`,
+  );
 }
 
 /**

@@ -45,6 +45,7 @@ import {
   type UiActionRequest,
   type UiActionResult,
   type WebRendererHook,
+  isChallengePage,
 } from '@yuedu/core';
 import {
   deriveId,
@@ -199,6 +200,25 @@ const ANTIBOT_HTML_TTL_MS = 10 * 60_000;
 const ANTIBOT_HTML_MAX = 200;
 /** 失败冷却：同一 URL 重放失败后 10 分钟内不再尝试（防打爆渲染额度） */
 const ANTIBOT_RETRY_COOLDOWN_MS = 10 * 60_000;
+
+/**
+ * `#642` **本轮撞到、但没能过去的挑战/拦截页**（一次 `run` 内最多记 5 条）。
+ *
+ * 为什么需要它（`#11` 立案）：撞 CF 之后重放失败 ⇒ 旧实现**静默回退**成原始挑战页，
+ * 引擎照常解析 ⇒ 列表 0 条。用户看到的是「这个源没内容」，实际是「站点没让你进门」。
+ * 记下来附在响应上（形如 `netTruncated`），服务端据此**开内嵌验证窗**并回 `needVerification`，
+ * 前端弹浮层让用户过一次验证（`#482` 已有完整链路，缺的只是这一跳）。
+ */
+export interface ChallengeHit {
+  url: string;
+  /** 命中的特征（`isChallengePage` 的 via，或「重放未过盾」） */
+  via: string;
+  /** 触发那一刻的状态码（preflight 合成拦截时是 403） */
+  status: number;
+}
+
+/** 挑战页判据会用的「拦截状态码」：`#642` 之前只看 403/503，CF 硬拦截实际常回 404/429/1020 */
+const CHALLENGE_STATUS = new Set([403, 404, 429, 503, 1020]);
 
 export class EngineHub {
   readonly registry = new EngineRegistry();
@@ -666,12 +686,15 @@ export class EngineHub {
   /**
    * @param background `#496` 后台任务标记（书架定时更新等）⇒ 撞 WAF 时**不起有头**，
    *   由 `antibotReplay(url, sourceId, { background })` 透传给实现方。
+   * @param challenges `#642` 本轮「撞了挑战页但没过去」的收集槽（只有 `run()` 传；
+   *   其它通路传 undefined ⇒ 零开销、零行为变化）。
    */
   private makeContext(
     sourceId: string,
     scope?: HttpClientScopeOptions,
     externalSignal?: AbortSignal,
     background = false,
+    challenges?: ChallengeHit[],
   ): EngineContext {
     const variables = createVariableStore();
     // 注入源变量（Legado source.getVariable() 读取）
@@ -713,10 +736,24 @@ export class EngineHub {
      * 人机验证 / 请开启 JavaScript…）⇒ 调宿主注入的 `antibotReplay`（= CDP 常驻会话渲染）
      * 把渲染 HTML 当作本次响应；cookie 回收由 hook 实现方负责（server 侧 merge 进源 CookieJar）。
      * 护栏：每 URL 10 分钟只重放一次（防 WAF 页打爆渲染额度）；重放失败/不可用 ⇒ 原响应原样返回。
+     *
+     * `#642` 重放失败时**不再静默**：把「这个 URL 没过去」记进 `challenges`（见 ChallengeHit），
+     * 由 `run()` 附在响应上 ⇒ 服务端开内嵌验证窗、前端弹浮层（`#482` 链路）。
      */
     const antibot = this.antibotReplay;
     /** `#519` 见 HubOptions.antibotPreflight */
     const preflight = this.antibotPreflight;
+    /**
+     * `#642` 记一条「撞了挑战页且没过去」。去重 + 上限 5 条：一次 run 只会拿第一条去开验证窗，
+     * 其余只是日志证据（有的源一次发现页要请求好几个 URL）。
+     */
+    const noteChallenge = (url: string, via: string, status: number): void => {
+      if (!challenges || challenges.length >= 5) return;
+      const u = String(url ?? '');
+      if (challenges.some((c) => c.url === u)) return;
+      challenges.push({ url: u, via, status });
+      console.warn(`[hub] 挑战页未过盾 ⇒ 需人工验证：${sourceId} · ${via} · ${u.slice(0, 100)}`);
+    };
     const http: HttpClient = !antibot
       ? http0
       : {
@@ -724,9 +761,19 @@ export class EngineHub {
             /**
              * **重放 + 成功缓存 + 失败冷却**（`#481` / `#518` / `#519` 的唯一实现）。
              * `fallback` = 没有重放机会时要返回的「原响应」（preflight 分支下是合成的 403 占位）。
+             * @param via 已判定的挑战特征；preflight 分支没有响应体可扫，故可省。
              */
-            const tryReplay = async (fallback: HttpResponse): Promise<HttpResponse> => {
+            const tryReplay = async (fallback: HttpResponse, via?: string): Promise<HttpResponse> => {
               const key = `${sourceId}|${url}`;
+              /**
+               * 收窄复查用的特征：`via` 不是已知特征名（如 preflight 合成拦截）时得到空串 ⇒
+               * `isChallengePage(html, '')` 走全量判据（见 core 的 onlyVia 说明）。
+               */
+              const chalVia = via ?? isChallengePage(String(fallback.body ?? '')).via;
+              const giveUp = (why: string): HttpResponse => {
+                noteChallenge(url, chalVia || `挑战/拦截页（${why}）`, Number(fallback.status ?? 0));
+                return fallback;
+              };
               /**
                * `#518` **先查成功缓存**：同一章节页在 TTL 内再次被请求（回看 / 刷新正文）时，
                * 直接返回上次渲染好的 HTML —— 不再被「只重放一次」挡成 403，也不用再等
@@ -740,7 +787,7 @@ export class EngineHub {
                 this.antibotHtml.delete(key);
               }
               const last = this.antibotTried.get(key);
-              if (last && Date.now() - last < ANTIBOT_RETRY_COOLDOWN_MS) return fallback;
+              if (last && Date.now() - last < ANTIBOT_RETRY_COOLDOWN_MS) return giveUp('冷却中，10 分钟内不再重放');
               // 占位：同一 URL 的并发请求不要各起一次渲染（成功后立刻删除，语义见下）
               this.antibotTried.set(key, Date.now());
               if (this.antibotTried.size > 500) this.antibotTried.clear();
@@ -748,7 +795,7 @@ export class EngineHub {
                 const hit = await antibot(url, sourceId, { background });
                 if (!hit?.html) {
                   console.warn(`[hub] antibot-replay 无结果（渲染返回空）：${sourceId} · ${String(url).slice(0, 100)}`);
-                  return fallback;
+                  return giveUp('渲染返回空');
                 }
                 // 低频事件 ⇒ 直接留痕到日志（铁律 3：兜底必须留痕）
                 console.log(`[hub] antibot-replay：${sourceId} · ${String(url).slice(0, 120)} · 渲染 ${hit.html.length} 字节`);
@@ -763,13 +810,22 @@ export class EngineHub {
                   const oldest = this.antibotHtml.keys().next().value;
                   if (oldest !== undefined) this.antibotHtml.delete(oldest);
                 }
+                /**
+                 * `#642` 渲染回来了、但**仍是挑战页**（自定义 hook 没做这一步复查时）：
+                 * 照旧把 HTML 交给引擎（不假装成功也不吞掉），只是额外记一笔「还没过盾」。
+                 * ★ 复查必须收窄到「当初命中的那条特征」（`#564`）：过盾后的正文常残留
+                 *   CF 的 `challenge-platform` 脚本引用，全量复查会把**成功**判成失败。
+                 */
+                if (chalVia && isChallengePage(hit.html, chalVia).challenge) {
+                  noteChallenge(url, chalVia, 200);
+                }
                 return { ...fallback, status: 200, headers: {}, body: hit.html, stream: undefined } as HttpResponse;
               } catch (e) {
                 // ⚠️ 不能静默：首版 catch{} 吞掉了渲染失败，表现为「点击源没有任何响应」
                 console.warn(
                   `[hub] antibot-replay 失败：${sourceId} · ${String(url).slice(0, 100)} · ${e instanceof Error ? e.message : e}`,
                 );
-                return fallback;
+                return giveUp(`重放异常：${e instanceof Error ? e.message : String(e)}`);
               }
             };
 
@@ -794,15 +850,27 @@ export class EngineHub {
             /**
              * 判据（`#481`，13txt.net 实测校准）：CF 挑战页有三种形态 —— 403 / 503 / **200+JS 关卡**。
              *  · 403/503 + 弱特征（captcha/安全验证等普通词也认）⇒ 重放；
-             *  · 任意状态 + **CF 专属强特征** ⇒ 重放。
+             *  · 任意状态 + **CF 专属强特征** ⇒ 重放；
+             *  · `#642` **拦截状态码 + 高特异挑战特征** ⇒ 重放（见下）。
              * 只看前 2KB（挑战页特征都在头部）。
              */
             const headText = String(resp.body ?? '').slice(0, 2048);
             const weak = /just a moment|cloudflare|安全验证|人机验证|请开启.?javascript|访问验证|captcha/i.test(headText);
             const strong = /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(headText);
-            const wafHit = headText.length > 0 && (((resp.status === 403 || resp.status === 503) && weak) || strong);
+            /**
+             * `#642` **Cloudflare 硬拦截页**（顶点小说一类）：恢复 **404 / 1020 / 429** 也算拦截，
+             * 判据换成 core 的高特异特征表（`Attention Required` / `cf-error-details` / `Error 1020`）。
+             *
+             * 为什么不能只靠上面两条：这类页既无 `Just a moment` 也无 `challenge-platform`，
+             * 而旧代码的弱特征只对 **403/503** 生效 ⇒ 404 的拦截页**一个分支都不进**，
+             * 引擎照常解析 ⇒ 列表静默 0 条（`#11` 立案的真因）。
+             * ★ 不用泛化的 `cloudflare` 字样做这一条：CF 前置站点的**成功页**里到处都是它。
+             */
+            const chal = isChallengePage(headText);
+            const byStatus = CHALLENGE_STATUS.has(Number(resp.status ?? 0)) && chal.challenge;
+            const wafHit = headText.length > 0 && (((resp.status === 403 || resp.status === 503) && weak) || strong || byStatus);
             if (!wafHit) return resp;
-            return tryReplay(resp);
+            return tryReplay(resp, chal.challenge ? chal.via : undefined);
           },
         };
     return {
@@ -1547,6 +1615,14 @@ export class EngineHub {
     if (typeof fn !== 'function') {
       throw new EngineError('UNSUPPORTED_ACTION', 'validate', { engine: s.kind, sourceId, rule: action, trace: [] });
     }
+    /**
+     * `#642` **本轮「撞了挑战页但没过去」的收集槽**（`#11`：挑战页升级 needVerification）。
+     *
+     * 由 `ctx.http` 的重放闸填（见 makeContext 里的 `noteChallenge`），请求结束后附到响应上
+     * ⇒ 服务端 `openVerification` 开内嵌验证窗并回 `needVerification` ⇒ 前端弹浮层。
+     * 空数组是常态（绝大多数请求不撞盾），响应形状不变。
+     */
+    const challenges: ChallengeHit[] = [];
     // `#200`：正文走正文池、其余走详情池 —— 两池独立计数，正文洪峰不挤掉交互请求
     const ctx = this.makeContext(
       sourceId,
@@ -1556,6 +1632,7 @@ export class EngineHub {
       },
       external?.signal,
       external?.background === true,
+      challenges,
     );
     /**
      * `java.toast` / `java.longToast` 的**原话收集槽**。
@@ -1570,8 +1647,7 @@ export class EngineHub {
     // `#512` 详情分阶段回调透传给引擎（只有 SSE 请求会带；普通请求零影响）
     if (external?.onPartial) ctx.onPartial = external.onPartial;
     // ★ `#152` 水位：必须在引擎开跑**之前**取（运行期间的截断才算「本次」的）
-    const runMark = truncatedMark();
-    const out = (fn as (rule: unknown, r: UnifiedRequest, c: EngineContext) => Promise<unknown>).call(engine, s.rule, req, ctx) as
+    const runMark = truncatedMark();    const out = (fn as (rule: unknown, r: UnifiedRequest, c: EngineContext) => Promise<unknown>).call(engine, s.rule, req, ctx) as
       Promise<UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay>;
     /**
      * 引擎可能通过 `source.setVariable()` 改了源变量（七猫分组等）：请求结束后同步回 hub 的
@@ -1639,8 +1715,21 @@ export class EngineHub {
     }
     // 只在本轮真有脚本原话时附加字段（不给所有响应都挂一个空数组）
     if (toasts.length) (res as { toasts?: string[] }).toasts = toasts;
+    /**
+     * `#642` **撞了挑战页 ⇒ 附 marker 并跳过浏览缓存**。
+     *
+     * 为什么要跳过缓存：这一轮拿到的不是真内容（是站点拦截页），缓存它会让用户
+     * 过完验证回来还命中旧的空结果；而不缓存只是多付一次请求。
+     */
+    if (challenges.length) {
+      (res as { netChallenge?: { count: number; via: string; urls: string[] } }).netChallenge = {
+        count: challenges.length,
+        via: challenges[0]!.via,
+        urls: challenges.map((c) => c.url).slice(0, 3),
+      };
+    }
     // `#480` 浏览类结果入缓存（成功结果；命中判定见 run 开头）。容量超限整表清（LRU 简化）。
-    if (cacheKey) {
+    if (cacheKey && !challenges.length) {
       if (this.browseCache.size >= 800) this.browseCache.clear();
       this.browseCache.set(cacheKey, { at: Date.now(), data: res });
     }
