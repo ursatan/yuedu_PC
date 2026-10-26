@@ -120,13 +120,32 @@ export interface SourcesPayload {
   sources: SourceInfo[];
   /** 被界面删掉、磁盘上仍有文件的源 id（可「恢复已删除」一键还原） */
   removed: string[];
+  /** `#645` 回收站清单：有名字/删除时间，两种源都在（用户源带 raw，文件源靠磁盘文件） */
+  trash: TrashItem[];
+}
+
+/** `#645` 回收站条目 */
+export interface TrashItem {
+  id: string;
+  name?: string;
+  kind?: string;
+  /** 删除时间戳（0 = 旧墓碑迁移进来的，时间未知） */
+  deletedAt: number;
+  /** true = 文件源（文件仍在磁盘）；false = 用户源（恢复靠服务端存的 raw） */
+  fileBacked: boolean;
+  /** 用户源是否带了 raw（没带就恢复不了，界面要标出来） */
+  hasRaw: boolean;
 }
 
 export async function getSourcesPayload(kind?: string): Promise<SourcesPayload> {
   const url = kind ? `${BASE}/sources?kind=${encodeURIComponent(kind)}` : `${BASE}/sources`;
   const r = await fetch(url);
   const j = await r.json();
-  return { sources: (j.sources ?? []) as SourceInfo[], removed: (j.removed ?? []) as string[] };
+  return {
+    sources: (j.sources ?? []) as SourceInfo[],
+    removed: (j.removed ?? []) as string[],
+    trash: (j.trash ?? []) as TrashItem[],
+  };
 }
 
 export async function getSources(kind?: string): Promise<SourceInfo[]> {
@@ -183,9 +202,19 @@ export async function restoreRemoved(ids?: string[]): Promise<{ cleared: number;
   return r.json();
 }
 
-/** `#269` 清空已删除列表（全部文件源都会被重新扫描回来） */
+/** `#269` 清空已删除列表（`#645` 起语义 = 恢复全部：文件源重扫回来、用户源用 raw 重新入库） */
 export async function clearRemoved(): Promise<{ cleared: number }> {
   const r = await fetch(`${BASE}/sources/clear-removed`, { method: 'POST' });
+  return r.json();
+}
+
+/** `#645` 永久删除：把所选回收站条目真正丢掉（用户源 raw 丢弃；文件源文件不删、不再加载） */
+export async function purgeRemoved(ids: string[]): Promise<{ purged: number }> {
+  const r = await fetch(`${BASE}/sources/purge-removed`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ids }),
+  });
   return r.json();
 }
 

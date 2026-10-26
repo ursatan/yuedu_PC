@@ -6,8 +6,8 @@ import {
 } from '../source-groups';
 import {
   getEngines, getSourcesPayload, setSourceState, deleteSource, validateAll,
-  createSource, verifySource, verifyBatch, restoreRemoved, clearRemoved, setSourceOrder,
-  type SourceInfo, type EngineInfo, type SrcState, type ValidateSummary,
+  createSource, verifySource, verifyBatch, restoreRemoved, clearRemoved, purgeRemoved, setSourceOrder,
+  type SourceInfo, type EngineInfo, type SrcState, type ValidateSummary, type TrashItem,
 } from '../api';
 // `#280` 筛选框字段口径（名称/URL/注释/分组）唯一实现
 import { matchSourceQuery } from '../utils/source-query';
@@ -19,6 +19,8 @@ export const useSourcesStore = defineStore('sources', () => {
   const loaded = ref(false);
   /** 被界面删掉、磁盘上仍有文件的源 id（「恢复已删除」按钮据此显示） */
   const removedIds = ref<string[]>([]);
+  /** `#645` 回收站：两种源都在这里（有名字/时间），恢复入口**永远显示**（空了也能点进去看说明） */
+  const trashItems = ref<TrashItem[]>([]);
 
   // 列表筛选（对齐 Legado 书源管理）
   const srcQuery = ref('');
@@ -329,21 +331,29 @@ export const useSourcesStore = defineStore('sources', () => {
     const payload = await getSourcesPayload();
     sources.value = payload.sources;
     removedIds.value = payload.removed;
+    trashItems.value = payload.trash;
     loaded.value = true;
   }
 
-  /** 恢复已删除：`ids` 给定 ⇒ 只恢复所选（`#269`）；不给 ⇒ 清空墓碑（全部恢复） */
+  /** 恢复已删除：`ids` 给定 ⇒ 只恢复所选（`#269`）；不给 ⇒ 全部恢复 */
   async function doRestoreRemoved(ids?: string[]): Promise<number> {
     const r = await restoreRemoved(ids);
     await loadMeta(true);
     return r.cleared;
   }
 
-  /** `#269` 清空已删除列表（全部文件源会被重新扫描回来） */
+  /** `#269` 恢复全部 */
   async function doClearRemoved(): Promise<number> {
     const r = await clearRemoved();
     await loadMeta(true);
     return r.cleared;
+  }
+
+  /** `#645` 永久删除所选回收站条目（用户源 raw 丢弃；文件源文件不删、不再加载） */
+  async function doPurgeRemoved(ids: string[]): Promise<number> {
+    const r = await purgeRemoved(ids);
+    await loadMeta(true);
+    return r.purged;
   }
 
   async function toggle(id: string, field: keyof SrcState, val: boolean) {
@@ -504,9 +514,11 @@ export const useSourcesStore = defineStore('sources', () => {
     // `#237` 源类型 / 引擎筛选
     SOURCE_TYPES, discSourceType, discKind, wsEngine, wsSourceType, engineOptions, sourceTypeCounts, typeOf,
     removedIds,
+    trashItems,
     loadMeta, toggle, batch, doValidate, doCreate, verifyOne, doBatchVerify, remove, exportSources, kindIcon,
     doRestoreRemoved,
     doClearRemoved,
+    doPurgeRemoved,
     // `#166`：源置顶 / 置底（改上游 `customOrder`）；`#236` 追加 togglePin / isPinned；`#238` 改读服务端名单
     setOrder,
     togglePin,

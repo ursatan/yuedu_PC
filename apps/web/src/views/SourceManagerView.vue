@@ -361,8 +361,10 @@ function startEdit(s: SourceInfo) {
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <button v-if="st.removedIds.length" class="btn sm" data-restore-open @click="openRestore">
-          ↺ 恢复已删除（{{ st.removedIds.length }}）
+        <!-- `#645` 回收站入口**永远显示**：旧版 v-if="removedIds.length" 在列表一空时把整个
+             入口藏掉 —— 用户「删了源却找不到恢复入口」就是它。空回收站也点得进去（对话框里有说明）。 -->
+        <button class="btn sm" data-restore-open @click="openRestore">
+          🗑 回收站{{ st.trashItems.length ? `（${st.trashItems.length}）` : '' }}
         </button>
         <button class="btn sm" :disabled="validating" @click="doValidate">{{ validating ? '校验中…' : '✓ 批量校验（规则）' }}</button>
         <div class="batch-wrap">

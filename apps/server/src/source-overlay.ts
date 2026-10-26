@@ -7,12 +7,25 @@
  *  · **用户源**：界面粘贴 / 文件上传 / URL 导入 / 新建的源，id 常是 URL，**盘上没有文件**
  *    → 只活在内存里，重启即消失；同理「删掉一个文件源」重启后又会回来。
  *
- * 本模块把「用户源」与「删除墓碑」一起写进 `data/imported-sources.json`：
+ * 本模块把「用户源」「回收站」「删除墓碑」一起写进 `data/imported-sources.json`：
  * ```json
- * { "version": 1, "sources": [ {id,kind,name,raw,state,addedAt} ], "removed": ["id"] }
+ * { "version": 1, "sources": [ {id,kind,name,raw,state,addedAt} ],
+ *   "trash": [ {id,name,kind,deletedAt,fileBacked,raw?,state?,addedAt?} ],
+ *   "purged": ["id"], "removed": ["id"] }
  * ```
  * 为什么用**墓碑**而不是直接删文件：删文件不可逆。墓碑只记 id，重启时跳过该 id，
  * 用户随时可以「恢复已删除」一键还原（清空墓碑 + 重新 loadDir）。
+ *
+ * ## `#645` 回收站（用户实测：「删掉的源没进回收站，恢复入口也没了」）
+ * 旧实现里 `forget()` 对**用户源**是 `entries.delete(id)` —— 条目（含整份 `raw`）直接消失，
+ * 磁盘上又没有文件 ⇒ **删掉就真的没了**，且 `removed` 仍是空集 ⇒ 前端
+ * `v-if="st.removedIds.length"` 把整个恢复入口藏起来。
+ *
+ * 现在两种源**都进回收站** `trash`：
+ *  · 用户源：连同 `raw` 一起存 ⇒ 恢复 = 用 `raw` 重新 `importSource`（**不是**只清墓碑）。
+ *  · 文件源：只记 id/name（文件仍在磁盘）⇒ 恢复 = 出栈 + 重扫目录拉回来。
+ * 「永久删除」才把条目从 `trash` 移入 `purged`（用户源的 raw 就此丢弃；文件源的**文件不删**，
+ * 只是不再被扫描加载 —— 删用户磁盘文件不在本模块职责内）。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -61,15 +74,47 @@ interface OverlayEntry {
   addedAt: number;
 }
 
+/**
+ * `#645` 回收站条目。
+ *
+ * `fileBacked` 决定「怎么恢复」：
+ *  · `true`  → 源文件还在磁盘上，恢复 = 出栈 + `loadDir` 重扫（不需要 `raw`）；
+ *  · `false` → 用户源，盘上没有任何副本 ⇒ **必须**带 `raw`，否则这条就再也回不来了。
+ */
+interface TrashEntry {
+  id: string;
+  name?: string;
+  kind?: string;
+  deletedAt: number;
+  fileBacked: boolean;
+  /** 仅用户源：整份源配置（恢复时原样 `importSource`） */
+  raw?: unknown;
+  /** 仅用户源：删除前的三个开关 */
+  state?: SourceState;
+  /** 仅用户源：原 `addedAt`（恢复后排序不变） */
+  addedAt?: number;
+}
+
 interface OverlayFile {
   version: number;
   sources: OverlayEntry[];
   removed: string[];
   /** 文件源的开关状态（raw 里没有 enabled 字段时，用户改的开关也要活过重启） */
   states?: Record<string, SourceState>;
+  /** `#645` 回收站（可恢复） */
+  trash?: TrashEntry[];
+  /** `#645` 已永久删除的 id（用户源 raw 已丢弃 / 文件源不再加载） */
+  purged?: string[];
   /** 分块元数据：sources 拆到 `imported-sources-<i>.json` 时主文件只留这个 */
   chunked?: { count: number; size: number };
 }
+
+/**
+ * `#645` 回收站容量上限。用户源条目带整份 `raw`（单源 10~50KB），
+ * 不设上限会把 6.9MB 的覆盖层文件越写越大（且每次落盘都要复制 `.bak`）。
+ * 触顶按 `deletedAt` **淘汰最旧**并打 warn —— 不静默。
+ */
+const MAX_TRASH = 200;
 
 /**
  * 覆盖层条目硬上限（防失控；分块后正常到不了这里）
@@ -93,7 +138,10 @@ const CHUNK_SIZE = 1000;
 
 export class SourceOverlay {
   private entries = new Map<string, OverlayEntry>();
-  private removed = new Set<string>();
+  /** `#645` 回收站（可恢复）。文件源的 `removed` 在落盘时由它派生（旧版读 `removed` 仍能压住） */
+  private trash = new Map<string, TrashEntry>();
+  /** `#645` 已永久删除（不再出现在回收站，且启动时仍要压住文件源） */
+  private purged = new Set<string>();
   /** 文件源的 state 覆盖（key = 源 id） */
   private states = new Map<string, SourceState>();
 
@@ -127,13 +175,47 @@ export class SourceOverlay {
     });
   }
 
+  /** `#645` 回收站条目入库（坏数据跳过，不阻断整个文件） */
+  private ingestTrash(t: unknown): void {
+    if (!t || typeof t !== 'object') return;
+    const rec = t as {
+      id?: unknown; name?: unknown; kind?: unknown; deletedAt?: unknown;
+      fileBacked?: unknown; raw?: unknown; state?: unknown; addedAt?: unknown;
+    };
+    if (typeof rec.id !== 'string' || !rec.id) return;
+    const id = safeSourceId(rec.id);
+    const fileBacked = rec.fileBacked === true;
+    const raw = fileBacked ? undefined : rec.raw;
+    this.trash.set(id, {
+      id,
+      name: typeof rec.name === 'string' ? rec.name : undefined,
+      kind: typeof rec.kind === 'string' ? rec.kind : undefined,
+      deletedAt: Number(rec.deletedAt ?? 0),
+      fileBacked,
+      ...(raw !== undefined ? { raw } : {}),
+      ...(fileBacked ? {} : { state: rec.state as SourceState | undefined, addedAt: Number(rec.addedAt ?? 0) }),
+    });
+  }
+
   private read(): void {
     try {
       if (fs.existsSync(this.file)) {
         const raw = JSON.parse(fs.readFileSync(this.file, 'utf-8')) as Partial<OverlayFile>;
         for (const e of Array.isArray(raw?.sources) ? raw.sources : []) this.ingestEntry(e);
+        for (const t of Array.isArray(raw?.trash) ? raw.trash : []) this.ingestTrash(t);
+        for (const id of Array.isArray(raw?.purged) ? raw.purged : []) {
+          if (typeof id === 'string' && id) this.purged.add(safeSourceId(id));
+        }
+        /**
+         * 旧版兼容：历史文件里只有 `removed`（裸 id 墓碑，且只可能是文件源 —— 旧版用户源
+         * 删除即丢）。迁移成回收站条目（`fileBacked: true`），用户在界面上还能看到它们。
+         */
         for (const id of Array.isArray(raw?.removed) ? raw.removed : []) {
-          if (typeof id === 'string' && id) this.removed.add(safeSourceId(id));
+          if (typeof id !== 'string' || !id) continue;
+          const nid = safeSourceId(id);
+          if (this.purged.has(nid)) continue;
+          if (this.trash.has(nid)) continue;
+          this.trash.set(nid, { id: nid, deletedAt: 0, fileBacked: true });
         }
         for (const [id, st] of Object.entries(raw?.states ?? {})) {
           if (id && st && typeof st === 'object') {
@@ -164,17 +246,23 @@ export class SourceOverlay {
   }
 
   /**
-   * 启动时应用：先落墓碑（删掉的文件源不再回来），再恢复用户源。
+   * 启动时应用：先压住「已删除」（回收站里的文件源 + 已永久删除的），再恢复用户源。
    * ⚠️ 必须在 loadDir 之后调用 —— 那时 hub 里才有文件源，才能判断 id 冲突。
    */
   apply(): { restored: number; tombstoned: number; failed: number; restated: number } {
     let tombstoned = 0;
-    for (const id of this.removed) if (this.hub.removeSource(id)) tombstoned++;
+    // `#645`：回收站里的文件源 + 永久删除的，启动时都要压住（不进 hub）
+    for (const t of this.trash.values()) {
+      if (t.fileBacked && this.hub.removeSource(t.id)) tombstoned++;
+    }
+    for (const id of this.purged) {
+      if (this.hub.removeSource(id)) tombstoned++;
+    }
 
     let restored = 0;
     let failed = 0;
     for (const e of this.entries.values()) {
-      if (this.removed.has(e.id)) continue;
+      if (this.trash.has(e.id) || this.purged.has(e.id)) continue;
       if (this.hub.sources.has(e.id)) continue; // 文件源优先（或已恢复）
       if (this.isFileBacked(e.id)) continue; // 有文件却不在内存 = 加载失败，不拿旧快照覆盖判断
       try {
@@ -198,7 +286,9 @@ export class SourceOverlay {
   remember(id: string): void {
     const s = this.hub.sources.get(id);
     if (!s) return;
-    this.removed.delete(id); // 重新导入 = 取消墓碑
+    // 重新导入 = 出回收站 / 取消永久删除
+    this.trash.delete(id);
+    this.purged.delete(id);
     if (this.isFileBacked(id)) {
       this.states.set(id, s.state); // 文件源：raw 已写回文件，这里只补开关
       return;
@@ -213,36 +303,112 @@ export class SourceOverlay {
     });
   }
 
-  /** 删除：用户源直接移出覆盖层；文件源加墓碑（文件不删，可一键恢复） */
-  forget(id: string): void {
+  /**
+   * `#645` **删除 → 进回收站**（两种源都进）。
+   *
+   * ⚠️ 调用方（`DELETE /api/sources/:id`）是**先 `hub.removeSource` 再调这里**的 ⇒
+   * 此时 hub 里已经没有这个源了。用户源靠覆盖层 `entries` 里的快照、文件源靠调用方
+   * 在删除**前**传进来的 `snap` 拿到 name/raw —— 拿不到时**只记 id**（恢复入口仍在，
+   * 但用户源没有 raw 就真的恢复不了，所以 index.ts 必须传 snap）。
+   */
+  forget(
+    id: string,
+    snap?: { kind?: string; name?: string; raw?: unknown; state?: SourceState; addedAt?: number },
+  ): void {
+    const e = this.entries.get(id);
+    const fileBacked = this.isFileBacked(id);
+    const raw = fileBacked ? undefined : (e?.raw ?? snap?.raw);
+    const rec: TrashEntry = {
+      id,
+      name: e?.name ?? snap?.name,
+      kind: e?.kind ?? snap?.kind,
+      deletedAt: Date.now(),
+      fileBacked,
+      ...(raw !== undefined ? { raw } : {}),
+      ...(fileBacked ? {} : { state: e?.state ?? snap?.state, addedAt: e?.addedAt ?? snap?.addedAt }),
+    };
     this.entries.delete(id);
     this.states.delete(id);
-    if (this.isFileBacked(id)) this.removed.add(id);
-    else this.removed.delete(id);
-  }
-
-  /** 清空墓碑（「恢复已删除」）——清完由调用方重新 loadDir 把文件源拉回来 */
-  clearRemoved(): number {
-    const n = this.removed.size;
-    this.removed.clear();
-    return n;
+    this.purged.delete(id); // 从永久删除名单里回来 = 重新可恢复
+    this.trash.set(id, rec);
   }
 
   /**
-   * `#269` **按选择恢复**：只从墓碑里移除指定 id（清完由调用方 loadDir 把它们拉回来），
-   * 其余墓碑保留 ⇒ 未被勾选的已删除源仍是「可恢复」状态。
-   * @returns 实际移除的墓碑数（不存在的 id 忽略）
+   * `#645` **永久删除**：从回收站丢弃。用户源的 `raw` 就此消失（不可恢复）；
+   * 文件源**文件不删**，只是进 `purged` 名单 —— 启动时照旧压住、不再出现在回收站。
+   * @returns 实际永久删除的条数（不在回收站的 id 忽略）
    */
-  restoreSome(ids: readonly string[]): number {
+  purgeSome(ids: readonly string[]): number {
     let n = 0;
     for (const id of ids) {
-      if (typeof id === 'string' && id && this.removed.delete(id)) n++;
+      if (typeof id !== 'string' || !id) continue;
+      const t = this.trash.get(id);
+      if (!t) continue;
+      this.trash.delete(id);
+      if (t.fileBacked) this.purged.add(id);
+      n++;
     }
     return n;
   }
 
+  /** `#269` 清空墓碑（恢复全部）——清完由调用方重新 loadDir 把文件源拉回来 */
+  clearRemoved(): number {
+    return this.restoreSome([...this.trash.keys()]);
+  }
+
+  /**
+   * `#269` **按选择恢复**（`#645` 起覆盖两种源）：
+   *  · 文件源：出栈 ⇒ 调用方 `loadDir` 把文件拉回来；
+   *  · 用户源：出栈 + **用 trash 里的 raw 重新 `importSource`** + `remember` 回覆盖层
+   *    （不 remember 的话重启就又没了 —— 这是 `#269` 老实现里不存在的新路径）。
+   * @returns 实际恢复的条数（不在回收站的 id 忽略）
+   */
+  restoreSome(ids: readonly string[]): number {
+    let n = 0;
+    for (const id of ids) {
+      if (typeof id !== 'string' || !id) continue;
+      const t = this.trash.get(id);
+      if (!t) continue;
+      if (!t.fileBacked && !t.raw) continue; // 用户源没有 raw ⇒ 恢复不了，留在回收站里（至少入口还在）
+      this.trash.delete(id);
+      this.purged.delete(id);
+      n++;
+      if (t.fileBacked) continue; // 文件源：交给调用方 loadDir
+      try {
+        this.hub.importSource(t.raw, {
+          id: t.id,
+          preferred: t.kind,
+          ...(t.state ? { state: t.state } : {}),
+          ...(t.name ? { name: t.name } : {}),
+        });
+        this.remember(t.id);
+      } catch (e) {
+        // 恢复失败（raw 编译不过等）：放回回收站，别让用户白白丢了
+        this.trash.set(id, t);
+        n--;
+        console.error('[yuedu] 回收站恢复失败：', t.name ?? t.id, e instanceof Error ? e.message : e);
+      }
+    }
+    return n;
+  }
+
+  /** 兼容旧读法：回收站 + 永久删除的全部 id */
   removedIds(): string[] {
-    return [...this.removed];
+    return [...new Set([...this.trash.keys(), ...this.purged])];
+  }
+
+  /** `#645` 回收站清单（给界面的回收站对话框：有名字、有删除时间、知道是哪种源） */
+  trashList(): Array<{ id: string; name?: string; kind?: string; deletedAt: number; fileBacked: boolean; hasRaw: boolean }> {
+    return [...this.trash.values()]
+      .sort((a, b) => b.deletedAt - a.deletedAt)
+      .map((t) => ({
+        id: t.id,
+        name: t.name,
+        kind: t.kind,
+        deletedAt: t.deletedAt,
+        fileBacked: t.fileBacked,
+        hasRaw: t.raw !== undefined,
+      }));
   }
 
   /** 删除第 `from` 块及之后的分块文件（缩容 / 回退单文件时清旧块） */
@@ -279,9 +445,32 @@ export class SourceOverlay {
         break;
       }
     }
-    // 墓碑只保留「确实不在 hub 里」的（重新导入过的自动失效）
-    const removed = [...this.removed].filter((id) => !this.hub.sources.has(id));
-    this.removed = new Set(removed);
+    /**
+     * `#645` 回收站与墓碑的落盘形态：
+     *  · 回收站条目「源已回到 hub」（重新导入 / 恢复成功）⇒ 出栈（不需要再展示了）；
+     *  · 触顶按 `deletedAt` 淘汰最旧（见 `MAX_TRASH` 注释）；
+     *  · `removed`（旧版字段）= purged ∪ trash 里 fileBacked 的 id，且**过滤掉已回到 hub 的** ——
+     *    旧版程序读到它仍然能正确压住这些文件源。
+     */
+    const trashArr: TrashEntry[] = [];
+    for (const t of this.trash.values()) {
+      if (this.hub.sources.has(t.id)) {
+        this.trash.delete(t.id);
+        continue;
+      }
+      trashArr.push(t);
+    }
+    if (trashArr.length > MAX_TRASH) {
+      trashArr.sort((a, b) => b.deletedAt - a.deletedAt);
+      const drop = trashArr.splice(MAX_TRASH);
+      this.trash = new Map(trashArr.map((t) => [t.id, t]));
+      console.warn(`[yuedu] 源回收站触顶 ${MAX_TRASH}，已淘汰最旧 ${drop.length} 条：`,
+        drop.map((t) => t.name ?? t.id).join('、'));
+    } else {
+      this.trash = new Map(trashArr.map((t) => [t.id, t]));
+    }
+    const removed = [...new Set([...trashArr.filter((t) => t.fileBacked).map((t) => t.id), ...this.purged])]
+      .filter((id) => !this.hub.sources.has(id));
     const states: Record<string, SourceState> = {};
     for (const [id, st] of this.states) {
       if (!this.hub.sources.has(id)) continue;
@@ -291,7 +480,6 @@ export class SourceOverlay {
       states[id] = st;
     }
     this.states = new Map(Object.entries(states));
-
     this.persisting = true;
     const t0 = Date.now();
     const write = async (): Promise<void> => {
@@ -314,12 +502,14 @@ export class SourceOverlay {
           sources: [],
           removed,
           states,
+          trash: trashArr,
+          purged: [...this.purged],
         };
         await writeWithBakAsync(this.file, JSON.stringify(payload, null, 1));
       } else {
         // 单文件态：清掉历史分块（库缩回阈值内）
         this.removeChunksFrom(1);
-        const payload: OverlayFile = { version: 1, sources: alive, removed, states };
+        const payload: OverlayFile = { version: 1, sources: alive, removed, states, trash: trashArr, purged: [...this.purged] };
         await writeWithBakAsync(this.file, JSON.stringify(payload, null, 1));
       }
     };
@@ -364,14 +554,16 @@ export class SourceOverlay {
         if (!src || this.isFileBacked(id)) continue;
         alive.push({ ...e, kind: src.kind, name: src.name, raw: src.raw, state: src.state });
       }
-      const removed = [...this.removed].filter((id) => !this.hub.sources.has(id));
+      const trashArr = [...this.trash.values()].filter((t) => !this.hub.sources.has(t.id));
+      const removed = [...new Set([...trashArr.filter((t) => t.fileBacked).map((t) => t.id), ...this.purged])]
+        .filter((id) => !this.hub.sources.has(id));
       const states: Record<string, SourceState> = {};
       for (const [id, st] of this.states) {
         if (!this.hub.sources.has(id) || !this.isFileBacked(id)) continue;
         if (st.enabled && st.searchEnabled && st.exploreEnabled) continue;
         states[id] = st;
       }
-      const payload: OverlayFile = { version: 1, sources: alive, removed, states };
+      const payload: OverlayFile = { version: 1, sources: alive, removed, states, trash: trashArr, purged: [...this.purged] };
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       try {
         fs.copyFileSync(this.file, this.file + '.bak');

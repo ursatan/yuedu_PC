@@ -701,6 +701,28 @@ function persistRaw(id: string): boolean {
 const loadedBook = hub.loadDir(BOOK_DIR);
 const loadedCms = hub.loadDir(CMS_DIR);
 
+/**
+ * `#645` 从磁盘源文件现读名字（回收站里文件源条目的兜底 —— 墓碑迁移进来的老条目没有 name）。
+ * 带 Map 缓存：回收站通常就几条，且名字不会变（改了也是 `persistRaw` 重写）。
+ */
+const sourceFileNameCache = new Map<string, string | undefined>();
+const nameOfSourceFile = (id: string): string | undefined => {
+  if (sourceFileNameCache.has(id)) return sourceFileNameCache.get(id);
+  const f = fileForSource(id);
+  let name: string | undefined;
+  try {
+    if (f) {
+      const j = JSON.parse(fs.readFileSync(f, 'utf-8')) as Record<string, unknown>;
+      const n = j['bookSourceName'] ?? j['sourceName'] ?? j['name'];
+      if (typeof n === 'string' && n) name = n;
+    }
+  } catch {
+    /* 坏文件：名字就空着 */
+  }
+  sourceFileNameCache.set(id, name);
+  return name;
+};
+
 // ---- 用户源覆盖层（Web 界面导入/新建的源 + 删除墓碑）----
 // 没有它：界面导入的源只活在内存，重启即消失；删掉的文件源重启又回来。
 const IMPORTED_FILE = process.env.YUEDU_IMPORTED_FILE ?? path.join(DATA_DIR, 'imported-sources.json');
@@ -2542,7 +2564,9 @@ app.get('/api/sources', async (req) => {
     enabled: q.enabled === undefined ? undefined : q.enabled === 'true',
   });
   // removed：被界面删掉、但文件仍在磁盘上的源 id（可一键恢复）
-  return { total: list.length, sources: list.map(publicSource), removed: overlay.removedIds() };
+  // trash（`#645`）：回收站清单 —— 有名字/删除时间，文件源的名字从磁盘文件现读（带缓存）
+  const trash = overlay.trashList().map((t) => ({ ...t, name: t.name ?? nameOfSourceFile(t.id) }));
+  return { total: list.length, sources: list.map(publicSource), removed: overlay.removedIds(), trash };
 });
 
 // 取单个源（含原始配置，供编辑）
@@ -3294,13 +3318,22 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id/login', async (req, rep
 });
 
 app.delete<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
+  /**
+   * `#645` **删除前先取快照**：`hub.removeSource` 之后 hub 里就没有这个源了，
+   * 而 `overlay.forget` 要靠它给文件源记名字（用户源自己有 `entries` 快照兜底）。
+   * 拿不到快照的兜底由 `forget` 内部处理（只记 id，恢复入口仍在）。
+   */
+  const before = hub.sources.get(req.params.id);
+  const snap = before
+    ? { kind: before.kind, name: before.name, raw: before.raw, state: before.state, addedAt: before.addedAt }
+    : undefined;
   const isFile = !!fileForSource(req.params.id); // 要在删除前判断
   const ok = hub.removeSource(req.params.id);
   if (!ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
   // `#238` 置顶名单里不能留悬空 id（它会一直占着一个排序位，且 applyPinOrder 会跳过它）
   cleanupPins();
-  // 文件源不删磁盘文件，只记墓碑（可「恢复已删除」一键还原）；用户源直接从覆盖层移除
-  overlay.forget(req.params.id);
+  // `#645`：两种源都进回收站 —— 用户源连 raw 一起存（盘上没有副本），文件源只记 id/name（文件不删）
+  overlay.forget(req.params.id, snap);
   overlay.persist();
   /**
    * **清理该源的运行时数据**（登录信息 / 登录头 / Cookie / 源变量 / 源级 KV / 源缓存）。
@@ -3342,11 +3375,23 @@ app.post<{ Body: { ids?: string[] } }>('/api/sources/restore-removed', async (re
   return { cleared, total: book.length + cms.length };
 });
 
-/** `#269` 清空已删除列表：清空墓碑（**全部文件源都会被重新扫描回来** —— 与全恢复等效，对话框文案写明） */
+/** `#269` 清空已删除列表：`#645` 起语义 = **恢复全部**（旧文案里「清空墓碑⇒全回来」的行为不变） */
 app.post('/api/sources/clear-removed', async () => {
   const cleared = overlay.clearRemoved();
   overlay.persist();
   return { cleared };
+});
+
+/**
+ * `#645` **永久删除**：把所选回收站条目真正丢掉。
+ * 用户源的 `raw` 从此消失（不可恢复）；文件源的**文件不删**，只是不再出现在回收站
+ * （`purged` 名单压住它，重启也不会被扫描回来）。
+ */
+app.post<{ Body: { ids?: string[] } }>('/api/sources/purge-removed', async (req) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter((x) => typeof x === 'string') : [];
+  const purged = ids.length ? overlay.purgeSome(ids) : overlay.purgeSome(overlay.removedIds());
+  overlay.persist();
+  return { purged };
 });
 
 // 批量静态校验（M5）

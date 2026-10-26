@@ -1,18 +1,21 @@
 <script setup lang="ts">
 /**
- * **恢复已删除源**对话框（`#269`，用户 2026-10-04）。
+ * **源回收站**对话框（`#269` 建立，`#645` 重做）。
  *
  * 样式与交互对齐 `ImportSourcesDialog`（导入源）：独立浮层 + `.dlg-head / .dlg-body / .dlg-foot`
  * 三段式，而不是内嵌在设置行里的临时浮层。
  *
- * ## 数据从哪来
- * 已删除源 = 服务端的「墓碑」集合（`GET /api/sources` 的 `removed`），**只有 id**
- * （墓碑不存名字/内容 ⇒ 列表显示 id；上游同理，见 `source-overlay.ts`）。
+ * ## `#645` 为什么重做（用户实测：「删掉的源没进回收站，恢复入口也没了」）
+ *  · 旧版只对**文件源**记墓碑；用户源（界面导入的）删除即从覆盖层丢条目 —— raw 没了 ⇒ 真没了。
+ *  · 旧版入口按钮 `v-if="removedIds.length"` ⇒ 列表一空，整个入口消失。
+ * 现在服务端把两种源都放进 `trash`（用户源连 `raw` 一起存），本对话框读 `st.trashItems`，
+ * 入口按钮**永远显示**（`SourceManagerView`）。
  *
- * ## 两个动作的语义（必须在界面上说清）
- *  · **恢复所选**：只清勾选的墓碑 + 重扫源目录 ⇒ 只有这些源回来；未勾选的仍是「可恢复」。
- *  · **清空已删除**：清掉**整个**墓碑列表 ⇒ 对文件源而言，重扫会把它们**全部**拉回来
- *    （文件还在磁盘上）—— 所以这不是「永久删除」，按钮文案与 confirm 都写明这点。
+ * ## 三个动作的语义（必须在界面上说清）
+ *  · **恢复所选**：文件源 = 出栈 + 重扫目录；用户源 = 用服务端存的 `raw` 重新入库。
+ *  · **恢复全部**：所有条目都恢复。
+ *  · **永久删除所选**：用户源 `raw` 从此丢弃（不可恢复）；文件源**文件不删**，只是不再出现在
+ *    回收站、也不再被扫描加载（要真删文件请去磁盘上删）。
  */
 import { computed, ref } from 'vue';
 import { useSourcesStore } from '../stores/sources';
@@ -20,18 +23,20 @@ import { useSourcesStore } from '../stores/sources';
 const emit = defineEmits<{ (e: 'close'): void; (e: 'restored', n: number): void }>();
 const st = useSourcesStore();
 
+const items = computed(() => st.trashItems);
+
 /** 勾选的 id（默认全选 —— 多数场景就是要全恢复） */
-const checked = ref<Set<string>>(new Set(st.removedIds));
+const checked = ref<Set<string>>(new Set(items.value.map((t) => t.id)));
 const busy = ref(false);
 
-const allChecked = computed(() => st.removedIds.length > 0 && st.removedIds.every((id) => checked.value.has(id)));
-const someChecked = computed(() => st.removedIds.some((id) => checked.value.has(id)));
+const allChecked = computed(() => items.value.length > 0 && items.value.every((t) => checked.value.has(t.id)));
+const someChecked = computed(() => items.value.some((t) => checked.value.has(t.id)));
 function toggleAll(): void {
-  checked.value = allChecked.value ? new Set() : new Set(st.removedIds);
+  checked.value = allChecked.value ? new Set() : new Set(items.value.map((t) => t.id));
 }
 function invert(): void {
   const s = new Set<string>();
-  for (const id of st.removedIds) if (!checked.value.has(id)) s.add(id);
+  for (const t of items.value) if (!checked.value.has(t.id)) s.add(t.id);
   checked.value = s;
 }
 
@@ -41,6 +46,9 @@ function toggle(id: string): void {
   else s.add(id);
   checked.value = s;
 }
+
+const fmtTime = (ts: number): string =>
+  ts > 0 ? new Date(ts).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
 
 async function restoreSelected(): Promise<void> {
   const ids = [...checked.value];
@@ -54,12 +62,25 @@ async function restoreSelected(): Promise<void> {
   }
 }
 
-async function clearAll(): Promise<void> {
-  if (!confirm(`清空已删除列表（${st.removedIds.length} 个）？\n\n注意：这些源的文件仍在磁盘上，清空墓碑后重新扫描会把它们全部恢复回来（不是永久删除）。`)) return;
+async function restoreAll(): Promise<void> {
+  if (!items.value.length) return;
   busy.value = true;
   try {
     const n = await st.doClearRemoved();
     emit('restored', n);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function purgeSelected(): Promise<void> {
+  const ids = [...checked.value];
+  if (!ids.length) return;
+  const names = items.value.filter((t) => checked.value.has(t.id)).map((t) => t.name ?? t.id);
+  if (!confirm(`永久删除 ${ids.length} 个源？\n\n${names.slice(0, 8).join('、')}${names.length > 8 ? ' …' : ''}\n\n· 用户导入的源：配置（raw）从此丢弃，不可恢复\n· 磁盘文件源：文件不删，只是不再加载、不再出现在回收站`)) return;
+  busy.value = true;
+  try {
+    await st.doPurgeRemoved(ids);
   } finally {
     busy.value = false;
   }
@@ -70,8 +91,8 @@ async function clearAll(): Promise<void> {
   <div class="mask" @click.self="emit('close')">
     <div class="dlg card">
       <div class="dlg-head">
-        <b>↺ 恢复已删除的源</b>
-        <span class="sub">删除时文件仍留在磁盘上 ⇒ 勾选要恢复的源，确认后重新扫描回来</span>
+        <b>🗑 源回收站</b>
+        <span class="sub">删除的源都进这里（用户源连配置一起存），随时可恢复</span>
         <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
       </div>
 
@@ -87,29 +108,35 @@ async function clearAll(): Promise<void> {
             <span>全选</span>
           </label>
           <button class="btn sm" data-restore-invert @click="invert">反选</button>
-          <span class="hint">已选 {{ checked.size }} / 共 {{ st.removedIds.length }} 条</span>
+          <span class="hint">已选 {{ checked.size }} / 共 {{ items.length }} 条</span>
         </div>
 
         <div class="tbl-wrap">
           <!-- ★ 只在 checkbox 上绑事件：label 自带「点击文字 ⇒ 触发内部 checkbox」的行为，
                两处都绑会**触发两次**（取消又勾回）—— 探针 V3 实测抓到。 -->
-          <label v-for="id in st.removedIds" :key="id" class="rs-row">
-            <input type="checkbox" class="restore-check" :value="id" :checked="checked.has(id)" @change="toggle(id)" />
-            <span class="mono" :title="id">{{ id }}</span>
+          <label v-for="t in items" :key="t.id" class="rs-row">
+            <input type="checkbox" class="restore-check" :value="t.id" :checked="checked.has(t.id)" @change="toggle(t.id)" />
+            <span class="nm" :title="t.id">{{ t.name || t.id }}</span>
+            <span class="tag" :class="t.fileBacked ? 'tag-file' : 'tag-user'">{{ t.fileBacked ? '文件源' : '用户源' }}</span>
+            <span v-if="!t.fileBacked && !t.hasRaw" class="tag tag-warn" title="删除于旧版本，配置未保存，无法恢复">无法恢复</span>
+            <span class="when">{{ fmtTime(t.deletedAt) }}</span>
           </label>
-          <div v-if="!st.removedIds.length" class="hint" style="padding: 8px">没有已删除的源</div>
+          <div v-if="!items.length" class="empty">
+            回收站是空的 —— 删除的源会出现在这里（包括界面导入的「用户源」）。
+          </div>
         </div>
 
         <div class="note">
-          ⚠️ 「清空已删除」= 清掉整个列表 ⇒ 重新扫描会把这些文件源**全部**恢复回来
-          （<b>不是永久删除</b>；要彻底删请手动删除磁盘上的源文件）。
+          · <b>恢复</b>：文件源重新扫描磁盘文件；用户源用服务端保存的配置重新入库（删除时清掉的登录/缓存**不**还原）。<br />
+          · <b>永久删除</b>：用户源配置从此丢弃；文件源文件不删，只是不再加载。
         </div>
       </div>
 
       <div class="dlg-foot">
-        <button class="btn sm danger" :disabled="busy || !st.removedIds.length" @click="clearAll">清空已删除</button>
+        <button class="btn sm danger" :disabled="busy || !checked.size" @click="purgeSelected">永久删除所选</button>
         <span style="flex: 1"></span>
         <button class="btn sm ghost" @click="emit('close')">取消</button>
+        <button class="btn sm" :disabled="busy || !items.length" @click="restoreAll">恢复全部</button>
         <button
           class="btn sm primary" data-restore-commit
           :disabled="busy || checked.size === 0" @click="restoreSelected"
@@ -126,7 +153,7 @@ async function clearAll(): Promise<void> {
   display: flex; align-items: flex-start; justify-content: center;
   padding: 6vh 16px; overflow: auto;
 }
-.dlg { width: min(640px, 96vw); display: flex; flex-direction: column; box-shadow: var(--shadow); }
+.dlg { width: min(680px, 96vw); display: flex; flex-direction: column; box-shadow: var(--shadow); }
 .dlg-head {
   display: flex; align-items: center; gap: 10px;
   padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 14px;
@@ -144,12 +171,21 @@ async function clearAll(): Promise<void> {
   border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; background: var(--bg-0);
 }
 .rr-all { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; font-size: 12px; color: var(--text-1); }
-.tbl-wrap { max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.tbl-wrap { max-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
 .rs-row {
   display: flex; align-items: center; gap: 8px;
   padding: 6px 10px; border-bottom: 1px solid var(--border); cursor: pointer; font-size: 12px;
 }
 .rs-row:hover { background: var(--bg-2); }
+.nm { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mono { font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.when { flex: none; color: var(--muted); font-size: 11px; }
+.tag {
+  flex: none; font-size: 10.5px; line-height: 1; padding: 3px 6px; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--muted);
+}
+.tag-file { color: var(--text-1); }
+.tag-warn { color: #b45309; border-color: #f59e0b66; }
+.empty { padding: 18px 10px; text-align: center; color: var(--muted); font-size: 12px; }
 .restore-check, .restore-checkbox { accent-color: var(--brand, #6366f1); cursor: pointer; }
 </style>
