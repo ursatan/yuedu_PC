@@ -70,6 +70,10 @@ import {
   downloadFileType,
   decodeDownloadPayload,
   mimeOfType,
+  // `#636` 第二层：外部脚本取数的「重试 + 预算」（唯一实现，策略见 js-file.ts 头注）
+  fetchScriptTextRetry,
+  SCRIPT_FETCH_POLICY,
+  type ScriptFetchAttempt,
 } from './js-file';
 import type { JsEvaluator } from './types';
 import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY, DOCUMENT_THUNK, RULE_CONTENT_KEY, JSON_CTX_KEY } from './types';
@@ -1285,13 +1289,28 @@ function gateWarn(tag: string, msg: string): void {
 function makeScriptFileApi(variables: VariableStore, hooks: NonNullable<Parameters<typeof makeJavaStub>[1]>) {
   const layer = makeCacheOps(variables);
   const fetchText = (url: string): string => syncHttpSpec(url, {}, hooks.baseHeaders, hooks.sync);
+  /**
+   * `#636` 第二层：**L1 不做重试**（有意与 worker 宿主不同）。
+   *
+   * 理由（两条，都不是猜的）：
+   *  ① L1 的同步传输是 curl 子进程 / `execFileSync` —— 重试 3 次 × 15s = 主线程停摆 45s，
+   *     其它源/请求全部陪等，正是 `#480-a` 那条「调度雪崩」的机制（`[stall]` 看门狗观测的也是它）。
+   *  ② `syncHttp` 自带 `SYNC_BUDGET_MS = 20_000` 的预算闸：本次事件循环内的同步 HTTP 累计超 20s 后
+   *     **直接返回空串** ⇒ 第二次「重试」其实是假重试，只会更快地拿到空。
+   * ⇒ 这里只补**失败原因**（旧行为：空串 + 一句「内容获取失败或者为空」，分不清超时/404/站点回空）。
+   *    真正的重试放在 worker 宿主（`fetchScriptTextRetry`），qyyuapi 系（包子/漫画柜/G站/MYCOMIC…）
+   *    全部走那条路（`needsJavaBridgeL1(lib)=false` ⇒ 落 worker，实测见 `docs/rounds/2026-10-26-10`）。
+   */
+  const emptyHint = 'L1 同步传输返回空（L1 单次尝试、不重试：重试会阻塞主线程；见 js-file.ts 头注）';
   return {
     cacheFile: (urlStr: unknown, saveTime?: unknown) => {
       const url = String(urlStr ?? '');
       const key = fileCacheKey(url);
       const hit = readScriptFile(layer, key);
       if (hit != null) return hit;
-      return writeScriptFile(layer, key, fetchText(url), toSaveTime(saveTime));
+      const text = fetchText(url);
+      if (!text) fileWarn(`cf:${url.slice(0, 80)}`, `java.cacheFile('${url.slice(0, 120)}') ${emptyHint}`);
+      return writeScriptFile(layer, key, text, toSaveTime(saveTime));
     },
     readTxtFile: (path: unknown) => {
       const p = String(path ?? '');
@@ -1352,7 +1371,7 @@ function makeScriptFileApi(variables: VariableStore, hooks: NonNullable<Paramete
         const key = fileCacheKey(p);
         const hit = readScriptFile(layer, key);
         const text = hit != null ? hit : writeScriptFile(layer, key, fetchText(p), 0);
-        return importScriptEnsure(text, p);
+        return importScriptEnsure(text, p, text ? undefined : emptyHint);
       }
       const text = readScriptFile(layer, fileCacheKey(p)) ?? '';
       if (!text) fileWarn(`read:${p.slice(0, 80)}`, `java.importScript('${p.slice(0, 120)}') 非 URL 分支未命中（本仓无「阅读私有数据目录」）`);
@@ -3656,6 +3675,15 @@ export interface HybridEvalOptions extends JsEvalOptions {
     headers: Record<string, string>;
     /** `#387c`：不跟随重定向（`java.get/post/head` → 宿主 HttpClient 的 `redirect:'manual'`） */
     redirect?: 'follow' | 'manual';
+    /**
+     * `#636` 第二层：**本次请求的超时（毫秒）**。给了就由注入层用它，而不是「剩余行动预算」。
+     *
+     * 为什么必须有这个字段：注入层此前一律用 `requestTimeout(ctx)`（= 这个源还剩多少预算），
+     * 实测一次 `HEAD` 被给到 **52s** ⇒ `Reload()` 的 etag 探测直接把整个搜索预算吃光，
+     * 后面真正要下载的 `importScript` 只剩 1s（日志里的 `请求超时（>1000ms）`）。
+     * 有了它，`Reload` 的 HEAD 固定 15s、脚本下载每次 20s，失败快、预算留给该做的事。
+     */
+    timeout?: number;
   }) => Promise<{
     status: number;
     headers: Record<string, string>;
@@ -3680,6 +3708,19 @@ export interface HybridEvalOptions extends JsEvalOptions {
    * 不注入 → 返回空（与旧行为一致，不引入新的崩溃点）。
    */
   ruleBridge?: (op: 'elements' | 'strings' | 'object', rule: string, content: string) => Promise<RuleBridgeResult>;
+  /**
+   * `#636` 第二层：**lib 名字镜像到求值 realm 的全局**（默认关；只对远程 jsLib 表的源开）。
+   *
+   * 背景：上游 Rhino 的 `SharedJsScope` 产出**就是**脚本的全局 —— lib 函数任何闭包都够得着。
+   * 本仓 chain 模式把 lib 放在 `with(scopeObj)` 原型层，顶层 eval 够得着；但**源自己**把函数
+   * 定义/挂到全局（qyyuapi 系 `de.js` 混淆自解密后的 `user_Check` 等）时，那些函数的闭包
+   * 只看见全局 ⇒ `Get is not defined`（实测有栈）。
+   *
+   * 为什么默认不开：`#611 step3` 的隔离锁明确「lib 声明不进求值全局」，普通（内联 jsLib）源
+   * 靠它防串味 ⇒ 只有「jsLib 是远程 URL 表」的源（`engine` 侧用 `jsLibUrls(原始jsLib)` 判定）
+   * 才打开。也接受环境变量强制：`YUEDU_JS_LIBGLOBAL_OFF=1` 在 worker 侧整体关闭。
+   */
+  libGlobalNames?: boolean;
 }
 
 /** 规则桥的元素描述符（worker 侧用 `__yueduJsoup().list()` 重建出「带 jsoup 方法的活列表」） */
@@ -3802,6 +3843,20 @@ function bitmapGet(id: unknown): AndroidBitmap {
  * 上限 200 条：批量跑时避免无限增长，超了整表清空（重新开始去重，不丢信息量）。
  */
 const hostHttpFailWarned = new Set<string>();
+
+/**
+ * `#636` 第二层：**HEAD 失败负缓存**（URL → 失败时刻）。
+ *
+ * 用途见 `hostRpc` 的 `http` 分支：`Reload()` 的 etag 探测失败一次后会**每次求值重打**
+ * （它只在成功时写 `etagtime` 保护），而我们根本用不到 etag ⇒ 记住失败、2 分钟内快返回。
+ * 只在「传输层失败 / 超时」时记录：4xx/5xx 是**站点真实回答**，不该被负缓存掩盖。
+ */
+const headFailAt = new Map<string, number>();
+/** 负缓存时长（`YUEDU_HEAD_FAIL_TTL_MS`，默认 120s；0 = 关闭本次优化） */
+const HEAD_FAIL_TTL_MS = ((): number => {
+  const raw = Number(process.env['YUEDU_HEAD_FAIL_TTL_MS']);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 120_000;
+})();
 
 /**
  * 网络异常的一句话摘要（undici / AbortController / TLS 三类各自的判据字段不同）：
@@ -4097,6 +4152,12 @@ export async function hostRpc(
       noRedirect?: boolean;
       /** `#538`：okhttp3 桥的原始字节模式（arrayBuffer + base64 回传，绕开 utf8 解码） */
       raw?: boolean;
+      /**
+       * `#636` 第二层：**本次请求的超时**（毫秒）。不给则按方法取默认（见下）。
+       * 由宿主内部调用点（`importScript`/`cacheFile` 的重试循环）传入
+       * —— worker 里的 `java.ajax/head` 等仍走默认，行为不变。
+       */
+      timeoutMs?: number;
     };
     const controller = new AbortController();
     /**
@@ -4110,8 +4171,39 @@ export async function hostRpc(
      * 为什么不担心撑爆 worker 的 eval 预算：宿主 RPC 期间 worker 侧会**暂停计时**并把
      * 耗时「还」给预算（`worker-pool.ts` 的 `beginHostWork/endHostWork`），
      * 所以这里等多久都不会让 eval 误报 `JS_TIMEOUT`。
+     *
+     * ★ `#636` 两处收敛：
+     *  · 调用方显式给了 `timeoutMs` ⇒ 用它（重试循环按剩余预算收窄每次尝试）；
+     *  · **HEAD 默认 15s**（不是 60s）：HEAD 没有响应体，60s 只可能是「站点吊住」。
+     *    实测 `HEAD …/loginUrl.js` 一次 **25s 未返回**，而 `Reload()` 每次都会先 HEAD 拿 etag
+     *    ⇒ 60s 默认会让一次规则求值卡满一分钟。15s 与 **L1 侧 `java.head` 的实际默认**
+     *    （`SYNC_HTTP_TIMEOUT_DEFAULT_MS`）一致，顺带消掉两个路由的超时漂移。
      */
-    const timer = setTimeout(() => controller.abort(), 60_000);
+    const hostTimeoutMs = ((): number => {
+      const explicit = Number(a.timeoutMs);
+      if (Number.isFinite(explicit) && explicit > 0) return Math.max(1_000, Math.min(180_000, explicit));
+      return a.method === 'HEAD' ? 8_000 : 60_000;
+    })();
+    /**
+     * `#636` 第二层 **HEAD 失败负缓存**（`YUEDU_HEAD_FAIL_TTL_MS`，默认 120s，0 = 关闭）。
+     *
+     * 为什么必须有：`Reload()`（源作者写在 jsLib 里的公共函数）每次都会先 `java.head(url)` 拿 etag，
+     * 而**只有成功才会 `cache.put('etagtime…')`** —— 失败时那条 10 分钟的保护根本不生效
+     * ⇒ 一次失败就变成「每次 eval 都重打一次 HEAD」。实测（包子漫画一次搜索）：
+     * 4 个 `Reload` ⇒ 4 次 HEAD，其中挂住的每次吃掉 8~15s，占了整请求 61s 的绝大部分；
+     * 而 HEAD 拿到的 etag 在本仓**根本没用**（我们的传输不做 `If-None-Match` 重验）。
+     *
+     * 语义安全性：HEAD 失败现在的返回本来就是 `{body:'', headers:{}, code:0}`（不抛），
+     * 调用方已经把「空响应」当失败处理；这里只是把**同一个失败**在 2 分钟内快返回，
+     * 不改变任何分支判定，只省掉重复的网络等待。
+     */
+    if (a.method === 'HEAD') {
+      const failedAt = headFailAt.get(String(a.url ?? ''));
+      if (failedAt !== undefined && Date.now() - failedAt < HEAD_FAIL_TTL_MS) {
+        return { body: '', headers: {}, code: 0 };
+      }
+    }
+    const timer = setTimeout(() => controller.abort(), hostTimeoutMs);
     // 源级默认头（源 header 规则 + 登录头）为基底；worker 传来的 URL 自带头覆盖同名项；
     // Cookie 从源 CookieStore 补（worker 里拿不到宿主 cookie jar）。
     const merged: Record<string, string> = { ...(defaultHeaders?.() ?? {}), ...(a.headers ?? {}) };
@@ -4190,6 +4282,8 @@ export async function hostRpc(
             headers: reqHeaders,
             // `#387c`：worker 的 java.get/post 要求「js 自己拦截 3xx」⇒ 透传 manual
             ...(a.noRedirect ? { redirect: 'manual' as const } : {}),
+            // `#636`：把本分支算好的超时透给注入层（否则它按「剩余行动预算」给，能到 52s）
+            timeout: hostTimeoutMs,
           });
           logResp(r.status, r.body);
           return { body: String(r.body ?? ''), headers: r.headers, code: r.status };
@@ -4197,7 +4291,14 @@ export async function hostRpc(
         const resp = await fetch(a.url, {
           method: httpMethod === 'HEAD' ? 'HEAD' : httpMethod,
           headers: reqHeaders,
-          body: reqBody !== undefined ? reqBody : undefined,
+          /**
+           * `#636` **空串 body 必须转 undefined**：undici 对 `GET/HEAD + body('')` 直接抛
+           * 「Request with GET/HEAD method cannot have body」。
+           * 实测（本轮探针）：`Reload()` 的 `java.head(url)` 在这条 fetch 回退路上 100% 抛，
+           * 于是每次 HEAD 都白跑一次（引擎路径走注入 HttpClient，受不到影响 —— 但探针/单测/
+           * 未注入 http 的调用点会）。`a.raw` 分支早就有这个保护（见上），此处补齐。
+           */
+          body: reqBody ? reqBody : undefined,
           // `#387c`：`manual` 在 Node/undici 下**保留真实 3xx 状态码与 Location**（实测 301 + location），
           //   与 `java.ajax` 的 `follow` 语义分开 —— 前者要脚本自己处理跳转，后者要最终页面。
           redirect: a.noRedirect ? 'manual' : 'follow',
@@ -4219,7 +4320,8 @@ export async function hostRpc(
         if (gate) {
           const once = async (u: string, hdrs: Record<string, string>) => {
             if (http) {
-              const r = await http({ method: 'GET', url: u, headers: hdrs });
+              // `#636`：过闸重放同样是「本分支的请求」，超时延用 hostTimeoutMs
+              const r = await http({ method: 'GET', url: u, headers: hdrs, timeout: hostTimeoutMs });
               logResp(r.status, r.body);
               return { body: String(r.body ?? ''), headers: r.headers, code: r.status };
             }
@@ -4245,6 +4347,16 @@ export async function hostRpc(
           );
         }
       }
+      // `#636`：HEAD 的成败都要维护负缓存 —— 拿到站点真实回答（任何状态码）就清掉失败记录，
+      // 只在「传输层失败（code 0 / 超时）」时记，2 分钟内不再重打（见 headFailAt 注释）。
+      if (a.method === 'HEAD' && HEAD_FAIL_TTL_MS > 0) {
+        const key = String(a.url ?? '');
+        if (Number(first.code) > 0) headFailAt.delete(key);
+        else {
+          if (headFailAt.size > 500) headFailAt.clear();
+          headFailAt.set(key, Date.now());
+        }
+      }
       return first;
     } catch (e) {
       /**
@@ -4256,6 +4368,11 @@ export async function hostRpc(
        * 每个 URL 只报一次（批量时同一地址会请求多次）。
        */
       const key = String(a.url ?? '');
+      // `#636`：超时/DNS 失败同样记入 HEAD 负缓存（`Reload` 的 etag 探测失败后会每次重打）
+      if (a.method === 'HEAD' && HEAD_FAIL_TTL_MS > 0) {
+        if (headFailAt.size > 500) headFailAt.clear();
+        headFailAt.set(key, Date.now());
+      }
       if (!hostHttpFailWarned.has(key)) {
         if (hostHttpFailWarned.size > 200) hostHttpFailWarned.clear();
         hostHttpFailWarned.add(key);
@@ -4430,12 +4547,50 @@ export async function hostRpc(
       return method === 'importScript' ? importScriptEnsure(text, path) : text;
     }
     const key = fileCacheKey(path);
+    /**
+     * `#636` 第二层：**命中即返回；未命中走「重试 + 预算」取数**。
+     *
+     * 为什么必须重试：源里的 `Reload(url)` 就是 `java.importScript(url)`（见 `jsLib` 里的公共函数），
+     * 而这类外链主机慢且抖（实测 GET 中位 ~1s、最坏 9s、偶发整段挂死）。旧实现单次 60s、
+     * 失败一次就把 **空串** 交给 `importScriptEnsure` ⇒ 抛 `内容获取失败或者为空` ⇒ 整个源全挂。
+     * 现在的判据全在 `js-file.ts` 的 `fetchScriptTextRetry`（唯一实现）：
+     * 4xx 不重试、0/5xx/空体重试、单次 20s、总预算 45s。
+     *
+     * 为什么放在这里而不是改 `Reload`：`Reload` 是源作者写在外链 `jsLib` 里的代码，我们改不到；
+     * 但它的下载动作**必须**经过这条宿主 rpc ⇒ 在这一层收口，等于覆盖所有同类源。
+     */
     const hit = readScriptFile(layer, key);
-    const body = hit != null
-      ? hit
-      : (await hostRpc(evalRule, 'http', { url: path }, renderer, cookies, defaultHeaders, http, sourceStub, infoMap, javaScope, dom) as { body?: unknown } | undefined)?.body;
-    const text = hit != null ? hit : writeScriptFile(layer, key, String(body ?? ''), toSaveTime(a.saveTime));
-    return method === 'importScript' ? importScriptEnsure(text, path) : text;
+    if (hit != null) return method === 'importScript' ? importScriptEnsure(hit, path) : hit;
+    const outcome = await fetchScriptTextRetry(async (timeoutMs): Promise<ScriptFetchAttempt> => {
+      const resp = (await hostRpc(
+        evalRule,
+        'http',
+        { url: path, timeoutMs },
+        renderer,
+        cookies,
+        defaultHeaders,
+        http,
+        sourceStub,
+        infoMap,
+        javaScope,
+        dom,
+      )) as { body?: unknown; code?: unknown } | undefined;
+      return { text: String(resp?.body ?? ''), code: Number(resp?.code) || 0 };
+    });
+    if (outcome.attempts > 1 && outcome.text) {
+      // eslint-disable-next-line no-console
+      console.log(
+        `[script] ${method} 第 ${outcome.attempts} 次尝试成功（预算 ${SCRIPT_FETCH_POLICY.totalBudgetMs}ms）：${path.slice(0, 110)}`,
+      );
+    }
+    const text = writeScriptFile(layer, key, outcome.text, toSaveTime(a.saveTime));
+    /**
+     * 失败细节必须带上去：`第 1 次：HTTP 0 空响应；第 2 次：aborted …` 这种一行就够定位
+     * 「超时 / DNS / 404 / 站点回空」，否则只剩一句「内容获取失败或者为空」（`#636` 的教训）。
+     */
+    return method === 'importScript'
+      ? importScriptEnsure(text, path, outcome.failure || undefined)
+      : text;
   }
   /**
    * —— worker 的 `cache.*` 回流宿主 ——
@@ -4761,6 +4916,11 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
    * 模式下产出（legacy 分支本就把 lib 拼进 code，不单独下发）。
    */
   const chainW = process.env['YUEDU_JS_CHAINSCOPE'] !== '0';
+  /**
+   * `#636` 第二层：lib 名字是否镜像到 realm 全局（默认关；只对远程 jsLib 表的源开，见选项注释）。
+   * 环境变量 `YUEDU_JS_LIBGLOBAL=1` 可对**所有**源强制打开（对照实验/应急用）。
+   */
+  const libGlobalW = opts.libGlobalNames === true || process.env['YUEDU_JS_LIBGLOBAL'] === '1';
   const vmW = process.env['YUEDU_JS_VM'] !== '0';
   const libFnsW = new Set<string>();
   const libVarsW = new Set<string>();
@@ -5054,7 +5214,14 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
         hoistFns: [...hoistFns],
         hoistVars: [...hoistVars],
         ...(sendLib
-          ? { lib: sendLib, libFns: [...libFnsW], libVars: [...libVarsW], chain: chainW }
+          ? {
+              lib: sendLib,
+              libFns: [...libFnsW],
+              libVars: [...libVarsW],
+              chain: chainW,
+              // `#636`：只对远程 jsLib 表的源（engine 侧判定）镜像 lib 名到 realm 全局
+              ...(libGlobalW ? { libGlobalNames: true } : {}),
+            }
           : {}),
         ...(vmW ? { vm: true } : {}),
         rpc,

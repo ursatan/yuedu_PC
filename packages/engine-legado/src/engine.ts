@@ -19,6 +19,11 @@ import {
   createJsEvaluator,
   // `#344` jsLib 三形态归一（JSON 映射表 / 单 URL / 内联 JS）—— core 唯一实现
   resolveJsLibText,
+  /**
+   * `#636`：`Reload()`/`importScript` 与这里的 jsLib 预下载必须用**同一套「瞬时错误」判词**
+   * （唯一实现在 `core/selector/js-file.ts`）—— 两处各写一份正则就是漂移的开始。
+   */
+  isTransientScriptFetchError,
   resolveUrl,
   // `#579` `<1,2,3>` 页码模式（与规则工坊 URL 探针同一份实现）
   pickPagePattern,
@@ -268,11 +273,8 @@ export async function primeJsLibCached(ctx: EngineContext, lib: string | undefin
        * 因此：① 每次尝试超时 = 剩余预算（上限 20s）；② 瞬时错误最多重试 3 次（300/800ms 退避）；
        * ③ 404 这类**确定性**错误不重试；④ 成功即落盘，只有**第一次**要付这个代价。
        */
-      const isTransient = (e: unknown): boolean => {
-        const msg = e instanceof Error ? `${e.message} ${String(e.cause ?? '')}` : String(e);
-        if (/HTTP 4\d\d/.test(msg)) return false; // 确定性失败
-        return /超时|timeout|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket|network|fetch failed/i.test(msg);
-      };
+      /** 判词唯一实现见 `core/selector/js-file.ts` 的 `isTransientScriptFetchError`（`#636`） */
+      const isTransient = isTransientScriptFetchError;
       const t0 = Date.now();
       const libDeadline = Date.now() + perLib;
       let lastErr: unknown = null;
@@ -732,10 +734,29 @@ function makeEnv(
     // （L1 的 execFileSync 同步阻塞事件循环 → 并发雪崩，见 roadmap Phase 0.1）
     ...(srcStub ? { sourceFields: cloneableFieldsOf(srcStub) ?? undefined } : {}),
     jsEvalSync: createJsEvaluator(syncEvalOpts),
+    // `#636` 临时留痕：确认按源门控的判据在真链路上取到什么（只读原始 jsLib，无副作用）
+    ...(process.env['YUEDU_DEBUG_JSLIB']
+      ? {
+          // eslint-disable-next-line no-console
+          __jslibDebug: console.log(
+            `[jslib:opt] raw jsLib len=${String(lib ?? '').length} urls=${jsLibUrls(String(lib ?? '')).length}`,
+          ),
+        }
+      : {}),
     jsEval: createHybridJsEvaluator({
       variables: ctx.variables,
       cookies: ctx.cookies,
       lib: resolveLib(lib),
+      /**
+       * `#636` 第二层：**jsLib 是「远程 URL 表」的源 ⇒ lib 名字镜像到 realm 全局**。
+       *
+       * 判据 = `jsLibUrls(原始 jsLib)` 非空（如 qyyuapi 系：`{"包子漫画":"https://…/jsLib.js"}`）。
+       * 为什么只对这些源开：这类源的公共函数库是**远程下发的多文件**（`jsLib.js` + `common.js` +
+       * 规则外链），源作者的架构就假设「lib 作用域 = 全局」—— 外链脚本把函数挂到全局后
+       * 闭包里调 `Get` 必须能解析到（实测有栈：`Get is not defined`，见 rounds/2026-10-26-10）。
+       * 内联 jsLib 的普通源**不开**：`#611 step3` 的隔离锁（lib 声明不进全局）继续生效。
+       */
+      libGlobalNames: jsLibUrls(String(lib ?? '')).length > 0,
       javaExtra,
       // `#196`：L1 回落路径也要带源身份（hybrid 的 L1 实例会透传）
       sourceLabel,
@@ -778,11 +799,21 @@ function makeEnv(
       // L1 同步路径做不到这点（execFileSync 无法 await Promise），故那条路仍用 curl + core 的
       // onResponse 回写 Cookie —— 两条路都补齐了登录态落库，区别只在「是否走注入的 HTTP 栈」。
       http: async (r) => {
+        /**
+         * `#636` 第二层：**worker 侧可以点名超时**（`r.timeout`）。
+         *
+         * 之前这里一律用 `requestTimeout(ctx)`（= 本行动**还剩多少预算**，实测给到过 52s）：
+         * `Reload()` 里那句 `java.head(url)`（只为拿 etag）就把整个搜索预算吃掉，
+         * 真正要下载的脚本只剩 1s ⇒ 全部 `请求超时（>1000ms）`。
+         * 现在：给了 `r.timeout` 就用它，但**仍然不许超过剩余预算**（不然会误伤整体超时语义）。
+         */
+        const asked = Number(r.timeout);
+        const timeout = Number.isFinite(asked) && asked > 0 ? Math.min(asked, requestTimeout(ctx)) : requestTimeout(ctx);
         const resp = await ctx.http.request(r.url, {
           method: r.method,
           headers: r.headers,
           ...(r.body !== undefined ? { body: r.body } : {}),
-          timeout: requestTimeout(ctx),
+          timeout,
           // `#387c`：worker 侧 `java.get/post` 要求不跟随重定向（manual）——必须透到 HttpClient
           ...(r.redirect ? { redirect: r.redirect } : {}),
         });

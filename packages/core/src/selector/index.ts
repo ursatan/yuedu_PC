@@ -14,6 +14,21 @@ export { regexGetString, regexGetElements, compileKotlinRegex } from './regex';
 export { createJsEvaluator, createHybridJsEvaluator, syncRenderEnabled, makeStrResponse, isStrResponse, readStrResponse, makeInfoMapBinding, normalizeRhinoSyntax, cloneableFieldsOf, curlSyncFetch, makeCacheOps } from './js';
 // `#344`：jsLib 三形态解析（JSON 映射表 / 单 URL / 内联 JS）—— 两引擎共用的唯一实现
 export { parseJsLibMap, isAbsUrl, jsLibUrls, resolveJsLibText } from './js-lib';
+/**
+ * `#636` 第二层：**外部脚本取数的「重试 + 预算」**（`Reload()` / `java.importScript` /
+ * `java.cacheFile` 的共用判据，唯一实现在 `js-file.ts`）。
+ * 导出给：① worker 宿主 rpc 用；② `engine-legado` 的 jsLib 预下载复用同一个「瞬时错误」判词，
+ * 避免两处正则各写一套（漂移过一次就算 bug）。
+ */
+export {
+  fetchScriptTextRetry,
+  isTransientScriptFetchError,
+  shouldRetryScriptFetch,
+  isBlankScriptBody,
+  scriptFetchBackoffMs,
+  SCRIPT_FETCH_POLICY,
+} from './js-file';
+export type { ScriptFetchPolicy, ScriptFetchAttempt, ScriptFetchOutcome } from './js-file';
 // `#313`：规则桥的唯一实现（两引擎 + 测试桩共用，消除三处重复）
 export { makeRuleBridge, describeRuleNode } from './rule-bridge';
 /**

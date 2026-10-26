@@ -2215,7 +2215,7 @@ function __yueduIdentsOf(s) {
   }
   return out;
 }
-function __yueduLibScopeFor(libText, libFns, natives, realm) {
+function __yueduLibScopeFor(libText, libFns, natives, realm, libGlobal) {
   /**
    * **回退开关 YUEDU_JS_LIBSCOPE_CACHE=0**：关掉复用、每次求值重建 lib 作用域
    * （#628 归因对照用；也是缓存万一出错时的兜底，语义回到 10-25 之前的行为）。
@@ -2237,6 +2237,38 @@ function __yueduLibScopeFor(libText, libFns, natives, realm) {
    */
   var ret = factory.call(scope, scope);
   var out = ret && typeof ret === 'object' ? ret : scope;
+  /**
+   * #636 第二层 **lib 的名字必须也落在「realm 全局」上**（按源开启：msg.libGlobalNames；
+   * YUEDU_JS_LIBGLOBAL_OFF=1 可整体强制关）。
+   *
+   * 真因（2026-10-26，有栈为证）：qyyuapi 系的 de.js 是**混淆 + 自解密 eval**，
+   * 它解出来的载荷把 user_Check 这类函数**定义在自己的 IIFE 里再挂到全局**。
+   * 这种函数的闭包只看见「全局」，看不见我们挂在 libScope 上的 Get
+   * ⇒ 调用时 Get is not defined（包子漫画/漫画柜/G站/MYCOMIC 全挂在这条）。
+   *
+   * 上游为什么没有这个问题：Rhino 的 SharedJsScope 产出的 scope **就是脚本的全局**
+   * （ScriptBindings.chainTo 把它接到 global），所以任何闭包都能沿全局拿到 lib 函数。
+   * 本仓是「with(scopeObj) 只包住顶层 eval」，一旦代码自己把函数挂到全局就断链了。
+   *
+   * 所以：lib 求值后把它的**自有键**镜像到 realm 全局；随后 realm.adopt() 会把它们并进
+   * 复位保留名单 ⇒ 跨求值存活（与上游 preventExtensions + 从不 reset 同效）。
+   * ⚠️ 只镜像 lib 自己的键（Object.keys(out)），不镜像脚本产生的隐式全局
+   *    —— 脚本那部分必须继续被 realm.reset() 删掉（#624 隔离语义）。
+   *
+   * ★ **默认关**：#611 step3 的隔离锁明确「lib 声明不进求值全局」⇒ 只有宿主判定
+   *   「jsLib 是远程 URL 表」（msg.libGlobalNames）的源才开，普通内联 jsLib 源不受影响。
+   */
+  var __libGlobalOn = libGlobal === true;
+  if (__yueduEnvFlag('YUEDU_JS_LIBGLOBAL_OFF', '1')) __libGlobalOn = false;
+  if (__libGlobalOn) {
+    var __mt = realm && realm.global ? realm.global : typeof globalThis !== 'undefined' ? globalThis : null;
+    if (__mt) {
+      var __mk = Object.keys(out);
+      for (var __mi = 0; __mi < __mk.length; __mi++) {
+        try { __mt[__mk[__mi]] = out[__mk[__mi]]; } catch (e) { /* 只读全局：跳过 */ }
+      }
+    }
+  }
   /**
    * lib 求值完毕后**立刻**把这个 realm 的当前全局并入「复位保留名单」：
    * lib 产生的隐式全局从此免删（否则下一次 reset 就把它们抹了，而 lib 不再重跑）。
@@ -3158,7 +3190,7 @@ async function runEval(msg, retried) {
        *   上游本来就是「长期复用、从不 reset」。省掉的就是「每章重跑 56KB lib」（主因）。
        *   详见 __yueduLibScopeFor 头注（本段在 WORKER_SRC 模板串内：禁反引号）。
        */
-      var libScope = __yueduLibScopeFor(msg.lib, libNames, natives, realm);
+      var libScope = __yueduLibScopeFor(msg.lib, libNames, natives, realm, msg.libGlobalNames);
       /**
        * #611 step3 双层作用域：本次求值的 bindings 放**自有属性层**，libScope 作原型。
        * lib 里的函数统一 bind 到 scopeObj —— 保证 this 落在「能看到本次绑定」的那层
@@ -3187,6 +3219,38 @@ async function runEval(msg, retried) {
         try { scopeObj[__lk] = __lv.bind(scopeObj); } catch (e2) { /* 不可绑：保持原型上的原值 */ }
       }
       Object.assign(scopeObj, full);
+      /**
+       * #636 第二层留痕（YUEDU_DEBUG_JSLIB=1）：**lib 到底有没有进到本次求值的作用域**。
+       *
+       * 为什么需要：宿主日志只能证明「拼出来的 lib 文本里有 Get」，证明不了 worker 侧
+       * Get 是可达的 —— 而 libFns 名单、Object.keys(libScope)、LIBBIND=minimal 的
+       * 标识符交集任何一处漏了，症状都是同一句 Get is not defined（看起来像源规则写错）。
+       * 本段在模板串内：禁反引号与美元花括号。
+       */
+      if (__yueduEnvFlag('YUEDU_DEBUG_JSLIB', '1')) {
+        console.log('[jslib:w] chain=' + useChain + ' libLen=' + String(msg.lib ? msg.lib.length : 0) +
+          ' names=' + libNames.length + ' scopeKeys=' + Object.keys(libScope).length +
+          ' scope.Get=' + (typeof libScope.Get) + ' scope.Reload=' + (typeof libScope.Reload) +
+          ' scoped.Get=' + (typeof scopeObj.Get) + ' minimal=' + minimal);
+        /**
+         * #636 第二层：**求值前**看两个关键名是否已在「求值环境」里。
+         *
+         * 为什么单独打这两个：Get 是 lib 侧公共函数（本应在 scope 上），
+         * user_Check 是源脚本里被调用的另一个函数（谁定义的当时并不清楚）。
+         * 若 user_Check 在**执行之前**就已是 function，说明它是上一条脚本经
+         * 「顶层声明回写全局」漏出来的 —— 那种函数的闭包不含 lib 作用域，
+         * 里面再调 Get 就是 Get is not defined（本次真因）。
+         */
+        var __probeUserCheck = 'n/a';
+        try {
+          var __uc = (useChain ? scopeObj : g)['user_Check'];
+          __probeUserCheck = typeof __uc === 'function' ? 'function:' + String(__uc).replace(/\s+/g, ' ').slice(0, 90) : typeof __uc;
+        } catch (e3) { /* 取不到就算了 */ }
+        console.log('[jslib:w] pre-user_Check=' + __probeUserCheck +
+          ' global-user_Check=' + (typeof (globalThis && globalThis.user_Check)) +
+          ' libGlobalFlag=' + String(msg.libGlobalNames) +
+          ' g.Get=' + (typeof (globalThis && globalThis.Get)));
+      }
       __yueduWTMark(__wt, 'lib');
       // 与 L1 同款兜底：工厂那一次若 source 缺失，用本次的（否则 with/原型链上读到 undefined 遮蔽真桩）
       // ⚠️ 必须写在 scopeObj（每求值层）而不是 libScope —— libScope 是复用的，写进去就永久串味。
@@ -3223,7 +3287,38 @@ async function runEval(msg, retried) {
      */
     var runner = __yueduRunner(realm);
     if (!runner) throw new Error('sandbox runner 编译失败（求值 realm 不可用）');
-    var value = await runner.call(useChain ? scopeObj : g, useChain ? scopeObj : g, prepared, __pre, __post);
+    var value;
+    /**
+     * #636 第二层：**远程库源走「全局作用域 Script」求值**（仅 vm 模式；YUEDU_JS_LIBSCRIPT_OFF=1 关）。
+     *
+     * 为什么还需要这一步（lib 已镜像到全局之后）：qyyuapi 系的 ruleSearch.js 顶层
+     * var data,Headers,… 在函数式 runner（function 包一层 + 直接 eval）里落在**函数作用域**，
+     * 而外链 de.js 自解密出来的函数（间接 eval / Function 构造）闭包只看见**全局**
+     * ⇒ data is not defined（实测有栈；lib 镜像已解掉 Get，这是同一族问题的第二层）。
+     *
+     * 上游语义：Rhino 的脚本（含嵌套 eval）顶层 var 都落在**共享 scope** ⇒ 跨脚本可见。
+     * V8 里唯一能等价做到的是把求值放在 **Script 上下文**（顶层 var ⇒ 全局属性）——
+     * 函数式 runner 无论怎么包都做不到（var 永远落函数作用域）。
+     *
+     * 代价与边界：
+     *  · __yueduP / __yueduRetOut 这两个临时键**不进 adopt 名单** ⇒ 每次 realm.reset()
+     *    都会被删掉（#624 隔离语义不变：脚本顶层 var 落到全局后同样被 reset 清掉）；
+     *  · 只对「jsLib 是远程 URL 表」的源开（msg.libGlobalNames，同 lib 镜像的判据），
+     *    内联 jsLib 的普通源继续走函数式 runner（#611 隔离锁不变）。
+     */
+    if (useChain && msg.libGlobalNames === true && realm && realm.global && !__yueduEnvFlag('YUEDU_JS_LIBSCRIPT_OFF', '1')) {
+      realm.global.__yueduP = { scope: scopeObj, code: prepared, pre: __pre, post: __post };
+      realm.compile(
+        'var __yueduRet;' +
+          'if (__yueduP.pre) eval(__yueduP.pre);' +
+          'with (__yueduP.scope) { __yueduRet = eval(__yueduP.code); }' +
+          'if (__yueduP.post) eval(__yueduP.post);' +
+          'globalThis.__yueduRetOut = __yueduRet;',
+      );
+      value = realm.global.__yueduRetOut;
+    } else {
+      value = await runner.call(useChain ? scopeObj : g, useChain ? scopeObj : g, prepared, __pre, __post);
+    }
     __yueduWTMark(__wt, 'run');
     let payload;
     try {
@@ -3234,6 +3329,18 @@ async function runEval(msg, retried) {
       return { ok: true, value: value == null ? '' : String(value) };
     }
   } catch (e) {
+    /**
+     * #636 第二层留痕（YUEDU_DEBUG_JSLIB=1）：**原始错误 + 栈**。
+     *
+     * 为什么需要：返回给宿主的只有 __yueduExplainJsError 加工过的**一行字符串**，
+     * 栈和真实出错位置都丢了 —— 于是「Get is not defined」到底发生在第几层 eval、
+     * 是哪个文件的第几行，全靠猜（#636 第二轮就卡在这里）。
+     * 本段在模板串内：禁反引号与美元花括号。
+     */
+    if (__yueduEnvFlag('YUEDU_DEBUG_JSLIB', '1')) {
+      console.log('[jslib:err] msg=' + String(__yueduErrMsg(e)).slice(0, 300) +
+        ' || stack=' + String((e && e.stack) || '').replace(/\n/g, ' <- ').slice(0, 600));
+    }
     // #598：顶层 return 在 eval 里非法 ⇒ 包 IIFE 重试一次（见 prepared 处注释）
     if (!retried && /Illegal return statement/.test(String(e && e.message ? e.message : e))) {
       return runEval(msg, true);
@@ -3497,6 +3604,8 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
     libFns?: string[];
     libVars?: string[];
     chain?: boolean;
+    /** `#636` 第二层：lib 名字镜像到 realm 全局（白名单链路：eval opts → QueuedJob → postMessage） */
+    libGlobalNames?: boolean;
     vm?: boolean;
     timeoutMs: number;
     rpc?: (method: string, args: unknown) => Promise<unknown>;
@@ -3688,6 +3797,8 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
           ...(j.libFns ? { libFns: j.libFns } : {}),
           ...(j.libVars ? { libVars: j.libVars } : {}),
           ...(j.chain ? { chain: true } : {}),
+          // `#636`：同上白名单 —— 这条不发，worker 永远收不到（本轮实测踩过）
+          ...(j.libGlobalNames ? { libGlobalNames: true } : {}),
           ...(j.vm ? { vm: true } : {}),
         })),
       });
@@ -3728,6 +3839,12 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
       libFns?: string[];
       libVars?: string[];
       chain?: boolean;
+      /**
+       * `#636` 第二层：lib 名字镜像到 realm 全局（只对「jsLib 是远程 URL 表」的源开）。
+       * ⚠️ 这里是**白名单转发**：不加进类型与下面的 queue.push，字段会被静默丢掉
+       * （本轮就栽在这 —— 宿主发了、worker 收不到，`libGlobalFlag=undefined`）。
+       */
+      libGlobalNames?: boolean;
       vm?: boolean;
     }): Promise<T> {
       const timeoutMs = evalOpts.timeoutMs ?? defaultTimeoutMs;
@@ -3742,6 +3859,7 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
           ...(evalOpts.libFns ? { libFns: evalOpts.libFns } : {}),
           ...(evalOpts.libVars ? { libVars: evalOpts.libVars } : {}),
           ...(evalOpts.chain ? { chain: true } : {}),
+          ...(evalOpts.libGlobalNames ? { libGlobalNames: true } : {}),
           ...(evalOpts.vm ? { vm: true } : {}),
           ...(evalOpts.rpc ? { rpc: evalOpts.rpc } : {}),
           resolve: resolve as (v: unknown) => void,
