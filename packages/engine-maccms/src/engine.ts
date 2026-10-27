@@ -73,11 +73,115 @@ function buildUrl(rule: CmsSource, p: SemanticParams): string {
   if (p.pg !== undefined) q.append(pgP, p.pg);
   if (p.t !== undefined) q.append(tP, p.t);
   if (p.ids !== undefined) q.append(idsP, p.ids);
+  /**
+   * `#653` 每页条数：**只有显式配了 `pageSize` 才发**。
+   *
+   * 为什么默认不发：maccms 各变体对 `limit` 的处理不一致（有的当上限、有的忽略、
+   * 个别把非法 limit 直接 400）。旧版从不发 limit 且工作正常 ⇒ 默认保持旧行为，
+   * 想控页大小的源自己填 `cms.pageSize`（默认参数名 `limit`，可用 `limitParam` 改）。
+   */
+  if (rule.pageSize && rule.pageSize > 0) q.append(rule.limitParam || 'limit', String(rule.pageSize));
   if (rule.extraParams) {
     for (const [k, v] of Object.entries(rule.extraParams)) q.append(k, v);
   }
   const sep = rule.apiUrl.includes('?') ? '&' : '?';
   return `${rule.apiUrl}${sep}${q.toString()}`;
+}
+
+/**
+ * `#653` **分类缓存**（用户要求：分类名/URL 只生成一次，之后加载本地；`刷新分类` 才重拉）。
+ *
+ * 存哪：hub 的持久 KV（`data/kv.json`），键 `cms:cats:<sourceId>` —— 和自学习 ac 同一个存储，
+ * 不额外建表；删源时随 `purgeSourceData` 的源级前缀一起清。
+ * TTL：7 天。过期不是「不用」，而是**下次 home 会重拉并覆盖**（既能自动纠错，又不会每次都打站点）。
+ */
+interface CatsCache {
+  /** 生成时间（ms） */
+  at: number;
+  items: Array<{ label: string; typeId: string; url: string }>;
+}
+
+const CATS_TTL_MS = 7 * 24 * 3600 * 1000;
+
+/** 四接口（对应 OmniFlow 的 searchAc / catAc / contentAc / detailAc） */
+type AcIface = 'search' | 'cat' | 'content' | 'detail';
+
+/**
+ * `#653` **四接口 ac 候选链**。
+ *
+ * 语义（对齐 OmniFlow 的「填了就只试它，空则自动 fallback」）：
+ *  · 用户显式填了该接口的 ac ⇒ **只把它放第一位**，后面仍带内置 fallback
+ *    （OmniFlow 是「填值即可，空时自动 fallback」，我们不比它更激进：显式值失败了还能救回来）；
+ *  · 没填 ⇒ 自学习值（上次成功过的）优先，其次内置顺序：
+ *      search  detail → videolist → list   （ac=list 普遍无封面，所以排最后）
+ *      cat     list → class                （class 不是标准动作，见 fetchClassList 注释）
+ *      content detail → videolist          （分类卡片列表要封面 ⇒ 先 detail）
+ *      detail  detail → videolist
+ */
+const AC_DEFAULTS: Record<AcIface, string[]> = {
+  search: ['detail', 'videolist', 'list'],
+  cat: ['list', 'class'],
+  content: ['detail', 'videolist'],
+  detail: ['detail', 'videolist'],
+};
+
+function explicitAc(rule: CmsSource, iface: AcIface): string | undefined {
+  if (iface === 'search') return rule.searchAc;
+  if (iface === 'cat') return rule.catAc || rule.acClass;
+  if (iface === 'content') return rule.contentAc || rule.acList;
+  return rule.detailAc || rule.acDetail;
+}
+
+/** 自学习键（存在 hub 的持久 KV 里，删源时随 `purgeSourceData` 的前缀清理） */
+function acLearnKey(sourceId: string, iface: AcIface): string {
+  return `cms:ac:${sourceId}:${iface}`;
+}
+
+function acChain(rule: CmsSource, iface: AcIface, learned?: string): string[] {
+  const out: string[] = [];
+  const explicit = explicitAc(rule, iface);
+  if (explicit) out.push(explicit);
+  else if (learned && learned.trim()) out.push(learned.trim());
+  for (const d of AC_DEFAULTS[iface]) if (!out.includes(d)) out.push(d);
+  return out;
+}
+
+/** 网络层错误判定（域名镜像回退只对这些错误重试，4xx/解析错不重试） */
+function isNetworkError(e: unknown): boolean {
+  const msg = e instanceof Error ? `${e.message} ${String((e as { cause?: unknown }).cause ?? '')}` : String(e);
+  return /fetch failed|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|timeout|network/i.test(msg);
+}
+
+/**
+ * `#653` **备用域名**：把 url 的 origin 换成 `siteDomains` 里的每个域名。
+ * 主域永远排第一；没有 siteDomains 或 url 解析失败 ⇒ 原样返回。
+ */
+function mirrorUrls(url: string, rule: CmsSource): string[] {
+  const rawDoms = rule.siteDomains;
+  // 允许数组或「换行/逗号分隔的串」（用户手填 JSON 时两种都常见）
+  const doms: string[] = Array.isArray(rawDoms)
+    ? rawDoms.map((s) => String(s))
+    : typeof rawDoms === 'string'
+      ? rawDoms.split(/[,，\n]+/)
+      : [];
+  if (!doms.length) return [url];
+  let origin: string;
+  let rest: string;
+  try {
+    const u = new URL(url);
+    origin = u.origin;
+    rest = url.slice(origin.length);
+  } catch {
+    return [url];
+  }
+  const out = [url];
+  for (const d of doms) {
+    const clean = String(d).trim().replace(/\/+$/, '');
+    if (!clean || clean === origin) continue;
+    const cand = `${clean}${rest}`;
+    if (!out.includes(cand)) out.push(cand);
+  }
+  return out;
 }
 
 /** 极简 JSONPath 取值（仅覆盖 §6.5 的 $.url 形式） */
@@ -111,6 +215,32 @@ function blacklistOf(rule: CmsSource): Set<string> {
   return new Set(items.map((s) => s.trim()).filter(Boolean));
 }
 
+/**
+ * `#653` **屏蔽 vod_id**（`cms.blackId`）—— 与 `blacklist`（屏蔽**分类**）是两件事：
+ * 前者剔除具体片子（版权/不想看的），后者剔除整个分类。空集合时过滤点短路。
+ */
+/**
+ * `#653` ac 候选链里，**每条都失败**时该抛哪个错。
+ *
+ * 为什么要判：链会把「这个 ac 不支持」和「整个域名反爬/不是 JSON」都吞成一次 continue。
+ * 前者该继续试下一个 ac；后者换 ac 也没用，必须原样抛给上层（否则用户看到的是
+ * 「SELECTOR_MISS」而不是「撞了反爬页」，诊断会完全跑偏 —— `#653` 之前的行为就是直接抛 ANTI_BOT）。
+ */
+function semanticError(e: unknown): unknown {
+  const code = (e as { code?: unknown } | null)?.code;
+  return code === 'ANTI_BOT' || code === 'DECODE' ? e : null;
+}
+
+function blackIdOf(rule: CmsSource): Set<string> {
+  const raw = rule.blackId;
+  const items: string[] = Array.isArray(raw)
+    ? raw.map((s) => String(s).trim())
+    : typeof raw === 'string'
+      ? raw.split(/[,，\n]+/).map((s) => s.trim())
+      : [];
+  return new Set(items.filter(Boolean));
+}
+
 export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
   readonly kind = 'maccms';
   readonly version = '0.1.0';
@@ -129,8 +259,79 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
     return compileCmsSource(rule).issues as ValidationIssue[];
   }
 
+  /**
+   * `#653` 该接口的 ac 候选链：**显式配置 > 自学习 > 内置 fallback**。
+   *
+   * 自学习读的是 hub 的持久 KV（`data/kv.json`），键 `cms:ac:<sourceId>:<iface>`
+   * —— 上一次哪个 ac 成功过，下一次直接先试它，省掉一轮注定失败的请求
+   * （OmniFlow 的「填值即可，空时自动 fallback + 自学习」同义）。
+   */
+  private async chainFor(ctx: EngineContext, rule: CmsSource, iface: AcIface): Promise<string[]> {
+    let learned: string | undefined;
+    const st = ctx.storage;
+    if (st && typeof st.get === 'function') {
+      try {
+        learned = (await st.get(acLearnKey(ctx.sourceId, iface))) ?? undefined;
+      } catch {
+        /* KV 读失败 ⇒ 只用内置链 */
+      }
+    }
+    return acChain(rule, iface, learned);
+  }
+
+  /** 读分类缓存（KV 不可用/坏 JSON ⇒ null，退回网络） */
+  private async readCats(ctx: EngineContext): Promise<CatsCache | null> {
+    const st = ctx.storage;
+    if (!st || typeof st.get !== 'function') return null;
+    try {
+      const raw = await st.get(`cms:cats:${ctx.sourceId}`);
+      if (!raw) return null;
+      const j = JSON.parse(raw) as CatsCache;
+      if (!j || !Array.isArray(j.items) || !j.items.length) return null;
+      return j;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 写分类缓存（失败静默：缓存是增强，写不进去不该影响本次结果） */
+  private writeCats(ctx: EngineContext, items: CatsCache['items']): void {
+    const st = ctx.storage;
+    if (!st || typeof st.set !== 'function' || !items.length) return;
+    const payload = JSON.stringify({ at: Date.now(), items } satisfies CatsCache);
+    void Promise.resolve(st.set(`cms:cats:${ctx.sourceId}`, payload)).catch(() => {});
+  }
+
+  /** 记住让该接口成功的 ac（失败静默：学不到不该影响这次请求） */
+  private learnAc(ctx: EngineContext, iface: AcIface, ac: string): void {
+    const st = ctx.storage;
+    // 测试桩 / 极简 ctx 可能没有 storage —— 自学习是**增强**，不能因此让请求失败
+    if (!st || typeof st.set !== 'function') return;
+    void Promise.resolve(st.set(acLearnKey(ctx.sourceId, iface), ac)).catch(() => {});
+  }
+
   // ---- 公共：请求 + 解析 JSON（带反爬检测） ----
-  private async raw(ctx: EngineContext, url: string): Promise<Record<string, unknown>> {
+  /**
+   * `#653` 带**备用域名**的取数：主域失败且是**网络层**错误时，按 `cms.siteDomains` 顺序重试。
+   * 解析错（非 JSON / 反爬）不重试 —— 换个域名也是同一份坏响应，白白多打请求。
+   */
+  private async raw(ctx: EngineContext, url: string, rule?: CmsSource): Promise<Record<string, unknown>> {
+    const cands = rule ? mirrorUrls(url, rule) : [url];
+    let lastErr: unknown;
+    for (let i = 0; i < cands.length; i++) {
+      try {
+        return await this.fetchJson(ctx, cands[i] as string);
+      } catch (e) {
+        lastErr = e;
+        const more = i + 1 < cands.length;
+        if (!more || !isNetworkError(e)) throw e;
+        ctx.trace.push({ stage: 'request', rule: `mirror→${cands[i + 1]}` });
+      }
+    }
+    throw lastErr;
+  }
+
+  private async fetchJson(ctx: EngineContext, url: string): Promise<Record<string, unknown>> {
     const resp = await ctx.http.request(url, { headers: { 'User-Agent': UA }, method: 'GET' });
     const body = resp.body;
     if (typeof body !== 'string') {
@@ -184,38 +385,6 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
     }
   }
 
-  /**
-   * 请求 T1 接口，primary 失败且无有效内容时尝试 fallback（ac=list 降级）。
-   * 两者都失败则抛 SELECTOR_MISS。
-   */
-  private async fetchT1(
-    ctx: EngineContext,
-    rule: CmsSource,
-    primary: SemanticParams,
-    fallback?: SemanticParams,
-  ): Promise<Record<string, unknown>> {
-    const primaryUrl = buildUrl(rule, primary);
-    let resp = await this.raw(ctx, primaryUrl);
-    if (!hasListContent(resp) && fallback) {
-      const fbUrl = buildUrl(rule, fallback);
-      resp = await this.raw(ctx, fbUrl);
-    }
-    if (!hasListContent(resp)) {
-      const ruleStr = Object.entries(primary)
-        .map(([k, v]) => `${k}=${v}`)
-        .join('&');
-      throw new EngineError('SELECTOR_MISS', 'parse', {
-        engine: this.kind,
-        sourceId: ctx.sourceId,
-        rule: ruleStr,
-        input: resp,
-        trace: ctx.trace.tail(20),
-        retryable: false,
-      });
-    }
-    return resp;
-  }
-
   /** 单条 vod → UnifiedItem */
   private toItem(v: CmsVod): UnifiedItem {
     return {
@@ -246,12 +415,14 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
    */
   private async mapList(ctx: EngineContext, rule: CmsSource, list: CmsVod[] | undefined): Promise<UnifiedItem[]> {
     if (!Array.isArray(list) || list.length === 0) return [];
-    let items = list;
+    /** `#653` 屏蔽 vod_id（`cms.blackId`）：列表/搜索/首页统一在这里剔除，空集合零开销 */
+    const blocked = blackIdOf(rule);
+    let items = blocked.size ? list.filter((v) => !blocked.has(String(v.vod_id ?? ''))) : list;
     if (list.some((v) => !v.vod_pic)) {
       const ids = list.map((v) => String(v.vod_id)).filter(Boolean).join(',');
       if (ids) {
         try {
-          const d = await this.raw(ctx, buildUrl(rule, { ac: rule.acDetail || 'detail', ids }));
+          const d = await this.raw(ctx, buildUrl(rule, { ac: rule.detailAc || rule.acDetail || 'detail', ids }), rule);
           // 整表（不是首条）——多 id 请求会逐条返回
           const detail = normalizeCmsList(d).list;
           if (detail.length) {
@@ -298,25 +469,29 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
    * 全部都不含 class 时返回「最后一个有内容的响应」（保证首页仍有推荐位），一个都没有才抛错。
    */
   private async fetchClassList(ctx: EngineContext, rule: CmsSource): Promise<Record<string, unknown>> {
-    const cands: string[] = [];
-    for (const ac of [rule.acClass, 'list', 'class']) {
-      if (ac && !cands.includes(ac)) cands.push(ac);
-    }
+    // `#653` 候选链：catAc/acClass 显式值 > 自学习 > list → class
+    const cands = await this.chainFor(ctx, rule, 'cat');
     let lastWithContent: Record<string, unknown> | null = null;
-    let lastErr: unknown = null;
+    let firstErr: unknown = null;
+    let semanticErr: unknown = null;
     for (const ac of cands) {
       let resp: Record<string, unknown>;
       try {
-        resp = await this.raw(ctx, buildUrl(rule, { ac }));
+        resp = await this.raw(ctx, buildUrl(rule, { ac }), rule);
       } catch (e) {
-        lastErr = e; // 站点不实现该 ac（404/HTML/反爬）→ 继续下一个候选
+        firstErr ??= e; // 站点不实现该 ac（404/HTML/反爬）→ 继续下一个候选
+        semanticErr ??= semanticError(e);
         continue;
       }
-      if (hasClassContent(resp)) return resp;
+      if (hasClassContent(resp)) {
+        this.learnAc(ctx, 'cat', ac);
+        return resp;
+      }
       if (hasListContent(resp)) lastWithContent = resp;
     }
     if (lastWithContent) return lastWithContent;
-    if (lastErr) throw lastErr;
+    if (semanticErr) throw semanticErr;
+    if (firstErr) throw firstErr;
     throw new EngineError('SELECTOR_MISS', 'parse', {
       engine: this.kind,
       sourceId: ctx.sourceId,
@@ -328,9 +503,44 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
   }
 
   // ---- 首页 / 发现：取分类 + 推荐 ----
-  async home(rule: CmsSource, _req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+  async home(rule: CmsSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
     const state = resolveSourceState(rule.state);
     if (!state.enabled || !state.exploreEnabled) return emptyList();
+
+    /**
+     * `#653` **分类本地化**（用户要求：分类名+URL 生成一次就记下来，刷新分类才重新生成）：
+     *  · 命中缓存 ⇒ **不再做 ac 探测**（省掉 1~3 次请求），只取一页推荐位；
+     *  · 未命中 / 显式刷新（`extra.refreshCategories=true`）/ 超 TTL ⇒ 走原路径生成并写缓存。
+     *
+     * 刷新入口在后端：`POST /api/sources/:id/categories/refresh`。
+     */
+    const refresh = req?.extra?.['refreshCategories'] === true;
+    /**
+     * `categoriesOnly`：只要分类、不要推荐位 —— 工坊/发现页的「分类缓存」接口就传它。
+     * 不传时保持原行为（首页要推荐位）。这样「读本地分类」是**零网络**的。
+     */
+    const catsOnly = req?.extra?.['categoriesOnly'] === true;
+    const cached = refresh ? null : await this.readCats(ctx);
+    if (cached && Date.now() - cached.at < CATS_TTL_MS) {
+      let items: UnifiedItem[] = [];
+      if (!catsOnly) {
+        try {
+          const ac = (await this.chainFor(ctx, rule, 'content'))[0] ?? 'detail';
+          const r = await this.raw(ctx, buildUrl(rule, { ac, pg: '1' }), rule);
+          items = await this.mapList(ctx, rule, normalizeCmsList(r).list);
+        } catch {
+          /* 推荐位取不到不影响分类展示（用户点进分类再取也行） */
+        }
+      }
+      return {
+        items,
+        page: emptyList().page,
+        filters: [
+          { name: '分类', key: 't', options: cached.items.map((i) => ({ name: i.label, value: i.typeId })) },
+        ],
+      };
+    }
+
     const resp = await this.fetchClassList(ctx, rule);
     const n = normalizeCmsList(resp);
     /**
@@ -339,17 +549,21 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
      * 输入兼容：数组（zyfun 形态）或逗号分隔字符串（工坊表单）。
      */
     const black = blacklistOf(rule);
-    const filters: FilterGroup[] | undefined = n.classes.length
-      ? [
-          {
-            name: '分类',
-            key: 't',
-            options: n.classes
-              .map((c) => ({ name: String(c.type_name), value: String(c.type_id) }))
-              .filter((o) => !black.has(o.name) && !black.has(o.value)),
-          },
-        ]
+    const options = n.classes
+      .map((c) => ({ name: String(c.type_name), value: String(c.type_id) }))
+      .filter((o) => !black.has(o.name) && !black.has(o.value));
+    const filters: FilterGroup[] | undefined = options.length
+      ? [{ name: '分类', key: 't', options }]
       : undefined;
+    /**
+     * 生成并缓存「分类名 + 该分类的请求 URL」。
+     * URL 用**内容链的首选 ac**（detail 优先，卡片有封面），和 `category()` 实际请求一致。
+     */
+    const catAc = explicitAc(rule, 'content') ?? AC_DEFAULTS.content[0] ?? 'detail';
+    this.writeCats(
+      ctx,
+      options.map((o) => ({ label: o.name, typeId: o.value, url: buildUrl(rule, { ac: catAc, t: o.value, pg: '1' }) })),
+    );
     const items = await this.mapList(ctx, rule, n.list);
     return { items, page: emptyList().page, filters };
   }
@@ -370,12 +584,40 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
       });
     }
     const page = req.page ?? 1;
-    const resp = await this.fetchT1(
-      ctx,
-      rule,
-      { ac: rule.acList || 'videolist', t: String(tid), pg: String(page) },
-      { ac: rule.acList || 'list', t: String(tid), pg: String(page) },
-    );
+    /**
+     * `#653` **内容分页 ac 链**：contentAc/listAc 显式值 > 自学习 > detail → videolist。
+     * 为什么 detail 排第一：分类卡片要封面，而 `ac=list` 的短列表普遍没有 `vod_pic`（见 mapList 注释）。
+     */
+    const chain = await this.chainFor(ctx, rule, 'content');
+    let resp: Record<string, unknown> | null = null;
+    let firstErr: unknown = null;
+    let semanticErr: unknown = null;
+    for (const ac of chain) {
+      try {
+        const r = await this.raw(ctx, buildUrl(rule, { ac, t: String(tid), pg: String(page) }), rule);
+        if (hasListContent(r)) {
+          this.learnAc(ctx, 'content', ac);
+          resp = r;
+          break;
+        }
+        resp ??= r; // 有响应但没内容（可能是空分类页）：留着兜底
+      } catch (e) {
+        firstErr ??= e;
+        // 语义错误（反爬/解码）优先于「这个 ac 不支持」，见 semanticError 注释
+        semanticErr ??= semanticError(e);
+      }
+    }
+    if (!resp || !hasListContent(resp)) {
+      if (semanticErr) throw semanticErr;
+      throw new EngineError('SELECTOR_MISS', 'parse', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        rule: `ac=${chain.join('|')}&t=${tid}`,
+        input: resp ?? (firstErr instanceof Error ? firstErr.message : firstErr),
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
     const n = normalizeCmsList(resp);
     // `#479` 黑名单同步过滤卡片（type_id 命中即弃；黑名单为空零开销）
     const black = blacklistOf(rule);
@@ -400,24 +642,43 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
       });
     }
     const page = req.page ?? 1;
-    const acList = rule.acList || 'videolist';
-    const acListFb = rule.acList || 'list';
-    // 先发主接口；若被站点禁止搜索 → 优雅返回空（不报错、不降级）
-    const primaryResp = await this.raw(ctx, buildUrl(rule, { ac: acList, wd, pg: String(page) }));
-    if (isSearchForbidden(primaryResp)) return emptyList(page);
-    let resp = primaryResp;
-    // 主接口无有效内容 → 降级 ac=list
-    if (!hasListContent(resp)) {
-      const fbResp = await this.raw(ctx, buildUrl(rule, { ac: acListFb, wd, pg: String(page) }));
-      if (isSearchForbidden(fbResp)) return emptyList(page);
-      resp = fbResp;
+    /**
+     * `#653` **搜索 ac 链**：searchAc 显式值 > 自学习 > detail → videolist → list。
+     * `list` 排最后：多数站 `ac=list` 搜索不返回 `vod_pic`（卡片全空图）。
+     * 站点明确「禁止搜索」（`isSearchForbidden`）⇒ 所有 ac 都别试了，直接空结果。
+     */
+    const chain = await this.chainFor(ctx, rule, 'search');
+    let resp: Record<string, unknown> | null = null;
+    let firstErr: unknown = null;
+    let semanticErr: unknown = null;
+    for (const ac of chain) {
+      try {
+        const r = await this.raw(ctx, buildUrl(rule, { ac, wd, pg: String(page) }), rule);
+        if (isSearchForbidden(r)) return emptyList(page);
+        if (hasListContent(r)) {
+          this.learnAc(ctx, 'search', ac);
+          resp = r;
+          break;
+        }
+        resp ??= r;
+      } catch (e) {
+        firstErr ??= e;
+        // 语义错误（反爬/解码）优先于「这个 ac 不支持」，见 semanticError 注释
+        semanticErr ??= semanticError(e);
+      }
     }
-    if (!hasListContent(resp)) {
+    /**
+     * ⚠️ 「有响应但没内容」也要算失败：mock/真实站点对不支持的 ac 常回 `{}` 或空 list，
+     * 若把它当成兜底响应，就会把「videolist 撞反爬」这种**语义错误**吞成 SELECTOR_MISS
+     * （`#653` 回归锁 `反爬/验证页` 就是抓这个）。
+     */
+    if (!resp || !hasListContent(resp)) {
+      if (semanticErr) throw semanticErr;
       throw new EngineError('SELECTOR_MISS', 'parse', {
         engine: this.kind,
         sourceId: ctx.sourceId,
-        rule: `ac=${acList}&wd=${wd}`,
-        input: resp,
+        rule: `ac=${chain.join('|')}&wd=${wd}`,
+        input: resp ?? (firstErr instanceof Error ? firstErr.message : firstErr),
         trace: ctx.trace.tail(20),
         retryable: false,
       });
@@ -450,21 +711,49 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
         retryable: false,
       });
     }
-    const resp = await this.raw(ctx, buildUrl(rule, { ac: rule.acDetail || 'detail', ids }));
-    const rawV = normalizeCmsDetail(resp);
+    /**
+     * `#653` **详情 ac 链**：detailAc/playAc/acDetail 显式值 > 自学习 > detail → videolist。
+     * `videolist` 兜底是实测来的：有的站 `ac=detail` 只回精简字段（无播放串），
+     * 而 `ac=videolist&ids=` 才给 `vod_play_url`（见下面「0 集兜底」注释）。
+     */
+    const chain = await this.chainFor(ctx, rule, 'detail');
+    let resp: Record<string, unknown> | null = null;
+    let rawV: ReturnType<typeof normalizeCmsDetail> = null;
+    let firstErr: unknown = null;
+    let semanticErr: unknown = null;
+    for (const ac of chain) {
+      try {
+        const r = await this.raw(ctx, buildUrl(rule, { ac, ids }), rule);
+        const v = normalizeCmsDetail(r);
+        if (v) {
+          this.learnAc(ctx, 'detail', ac);
+          resp = r;
+          rawV = v;
+          break;
+        }
+        resp ??= r;
+      } catch (e) {
+        firstErr ??= e;
+        // 语义错误（反爬/解码）优先于「这个 ac 不支持」，见 semanticError 注释
+        semanticErr ??= semanticError(e);
+      }
+    }
     if (!rawV) {
+      if (semanticErr) throw semanticErr;
       throw new EngineError('SELECTOR_MISS', 'parse', {
         engine: this.kind,
         sourceId: ctx.sourceId,
-        rule: `ac=${rule.acDetail || 'detail'}&ids=${ids}`,
-        input: resp,
+        rule: `ac=${chain.join('|')}&ids=${ids}`,
+        input: firstErr instanceof Error ? firstErr.message : (resp ?? firstErr),
         trace: ctx.trace.tail(20),
         retryable: false,
       });
     }
     const split: PlaySplit = rule.playSplit || 'dollar-hash';
+    /** `#653` 线路分隔符可配（默认 `$$$`，个别源用 `$$` / `|||`） */
+    const playOpts = { split, ...(rule.playFromSplit ? { lineSep: rule.playFromSplit } : {}) };
     let v = normalizeCmsPlayFields(rawV);
-    let plays = parsePlayList(v.vod_play_from, v.vod_play_url, { split, vodUrl: v.vod_url });
+    let plays = parsePlayList(v.vod_play_from, v.vod_play_url, { ...playOpts, vodUrl: v.vod_url });
     /**
      * **0 集兜底：改用列表端点再取一次。**
      *
@@ -477,20 +766,24 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
      * 失败不抛：保持「0 集」的原结果，由上层显示提示（不掩盖真正的原因）。
      */
     if (!plays.length && v.vod_id != null) {
-      try {
-        const fb = await this.raw(ctx, buildUrl(rule, { ac: rule.acList || 'videolist', ids: String(v.vod_id) }));
-        const fbV = normalizeCmsDetail(fb);
-        if (fbV) {
+      // `#653`：兜底把 content 链里**没试过的** ac 全试一遍（原来只试 acList 一个值）
+      const fbChain = (await this.chainFor(ctx, rule, 'content')).filter((a) => !chain.includes(a) || a !== chain[0]);
+      for (const ac of fbChain) {
+        try {
+          const fb = await this.raw(ctx, buildUrl(rule, { ac, ids: String(v.vod_id) }), rule);
+          const fbV = normalizeCmsDetail(fb);
+          if (!fbV) continue;
           const nv = normalizeCmsPlayFields(fbV);
-          const fbPlays = parsePlayList(nv.vod_play_from, nv.vod_play_url, { split, vodUrl: nv.vod_url });
+          const fbPlays = parsePlayList(nv.vod_play_from, nv.vod_play_url, { ...playOpts, vodUrl: nv.vod_url });
           if (fbPlays.length) {
             plays = fbPlays;
             // 列表端点的字段更全（封面/简介/演员等），整条替换掉精简版
             v = { ...nv, vod_id: v.vod_id };
+            break;
           }
+        } catch {
+          /* 该 ac 兜底失败 → 试下一个 */
         }
-      } catch {
-        /* 兜底失败 → 保持 0 集 */
       }
     }
     let order = 0;

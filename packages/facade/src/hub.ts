@@ -1627,9 +1627,18 @@ export class EngineHub {
      *  · 不缓存 search/detail/content/play：search 有源变量副作用，detail/content payload 大
      *    且正文/目录常带时效（最新章节），play 与清晰度选择交互。
      */
+    /**
+     * `#653` **缓存键必须带 `extra`**（两个真实后果，都踩过）：
+     *  · `extra.categoriesOnly` 的 home 结果**没有推荐位**，若与普通 home 共用键，
+     *    会把「空 items」写进缓存 ⇒ 发现页 120s 内看不到任何卡片；
+     *  · `extra.refreshCategories` 本意是「忽略缓存重拉」，共用键会直接命中旧结果
+     *    （实测刷新 4ms 返回旧分类）⇒ 显式刷新时**完全不读也不写**。
+     */
+    const extraKey = JSON.stringify(req.extra ?? {});
+    const bypass = req.extra?.['refreshCategories'] === true;
     const cacheKey =
-      action === 'home' || action === 'category'
-        ? `${action}|${sourceId}|${req.page ?? 1}|${JSON.stringify(req.filters ?? {})}`
+      !bypass && (action === 'home' || action === 'category')
+        ? `${action}|${sourceId}|${req.page ?? 1}|${JSON.stringify(req.filters ?? {})}|${extraKey}`
         : null;
     if (cacheKey) {
       const hit = this.browseCache.get(cacheKey);
@@ -1769,7 +1778,8 @@ export class EngineHub {
      */
     const cachedItems = (res as { items?: unknown }).items;
     const isEmptyList = Array.isArray(cachedItems) && cachedItems.length === 0;
-    if (cacheKey && !challenges.length && !isEmptyList) {
+    // `#653`：`categoriesOnly` 的 home 没有推荐位，存进去只会白占内存（键还独立）
+    if (cacheKey && !challenges.length && !isEmptyList && req.extra?.['categoriesOnly'] !== true) {
       if (this.browseCache.size >= 800) this.browseCache.clear();
       this.browseCache.set(cacheKey, { at: Date.now(), data: res });
     }

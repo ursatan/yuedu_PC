@@ -10,7 +10,7 @@
  *  - 字段编辑区双击进入增强编辑（CodeField：高亮/补全/字号/搜索）
  */
 import { computed, onMounted, ref, watch } from 'vue';
-import { updateSource, setSourceState, verifySource, createSource, type SourceInfo, type SrcState } from './api';
+import { updateSource, setSourceState, verifySource, createSource, getCmsCategories, refreshCmsCategories, type SourceInfo, type SrcState } from './api';
 import CodeField from './CodeField.vue';
 import RuleFieldEditor from './RuleFieldEditor.vue';
 import SourceLoginDialog from './components/SourceLoginDialog.vue';
@@ -1188,6 +1188,8 @@ const TYPED_FIELDS: Record<string, 'boolean' | 'number'> = {
   enabled: 'boolean', enabledExplore: 'boolean', enabledCookieJar: 'boolean',
   eventListener: 'boolean', customButton: 'boolean',
   customOrder: 'number', weight: 'number', bookSourceType: 'number',
+  // `#653` CMS 的每页条数是数字（写成字符串会让引擎 `Number()` 出 NaN ⇒ 静默不发 limit）
+  'cms.pageSize': 'number',
   // 订阅源（RssSource）—— WebView 区四个开关 + 列表样式/类型/排序
   singleUrl: 'boolean', enableJs: 'boolean', loadWithBaseUrl: 'boolean',
   showWebLog: 'boolean', cacheFirst: 'boolean', preload: 'boolean',
@@ -1339,6 +1341,37 @@ const MACCMS_TABS: TabDef[] = [
      */
     { path: 'group', label: '分组 (group)' },
   ]},
+  /**
+   * `#653` **CMS 参数**（对齐全仓参考实现 OmniFlow 的 `CmsEndpoint`）。
+   *
+   * 为什么单独一个 tab：这些字段是「调用协议适配」，和「这个源叫什么/地址是什么」不是一类；
+   * 摊在「进阶」里跟黑名单、编码混在一起，用户根本不知道哪个是「某个接口的 ac 值」。
+   *
+   * 语义速记（引擎侧 `AC_DEFAULTS` / `explicitAc`）：
+   *  · 四个 `xxxAc` 填的是 **ac 的值**（`detail` / `videolist` / `list`），不是参数名；
+   *  · 留空 = 自动 fallback（并在成功时自学习记住），填了 = 优先试它；
+   *  · 参数名（acParam…）改名才影响「键叫啥」，不影响「值试哪个」。
+   */
+  { id: 'cms', name: 'CMS 参数', fields: [
+    { path: 'cms.acParam', label: 'ac 参数名（默认 ac；部分 CMS 变体用 action）' },
+    { path: 'cms.wdParam', label: '搜索关键词参数名（默认 wd）' },
+    { path: 'cms.pgParam', label: '分页页码参数名（默认 pg）' },
+    { path: 'cms.typeParam', label: '分类参数名（默认 t）' },
+    { path: 'cms.idsParam', label: '详情 id 参数名（默认 ids）' },
+    { path: 'cms.limitParam', label: '每页条数参数名（默认 limit；不填 pageSize 时不发该参数）' },
+    { path: 'cms.pageSize', label: '每页条数 pageSize（留空 = 不发 limit，保持旧行为）' },
+    { path: 'cms.searchAc', label: '搜索 ac 值 searchAc（空 = detail → videolist → list）' },
+    { path: 'cms.catAc', label: '分类树探测 ac 值 catAc（空 = list → class）' },
+    { path: 'cms.contentAc', label: '内容分页 ac 值 contentAc（空 = detail → videolist，卡片有封面）' },
+    { path: 'cms.detailAc', label: '详情 ac 值 detailAc（空 = detail → videolist）' },
+    { path: 'cms.listAc', label: '兼容别名 listAc（等价于 contentAc，旧源用）' },
+    { path: 'cms.playUrlSplit', label: '选集分格方案 playUrlSplit：dollar-hash / crlf / colon（留空=自动）' },
+    { path: 'cms.playFromSplit', label: '多线路分隔符 playFromSplit（默认 $$$）' },
+    { path: 'cms.brand', label: '品牌 brand（maccms / 10cms / feifeicms，仅备注）' },
+    { path: 'cms.siteDomains', label: '备用域名 siteDomains（每行一个 https://xxx，主域失败时按序重试）', long: true },
+    { path: 'cms.blackId', label: '屏蔽 vod_id (blackId)：逗号分隔，命中的片子不出现在列表', long: true },
+    { path: 'cms.extraParams', label: '附加固定参数 extraParams（JSON，如 {"h":"24"}；留空不传）', long: true },
+  ]},
   { id: 'adv', name: '进阶', fields: [
     { path: 'acClass', label: '分类接口 (acClass)' },
     { path: 'acList', label: '列表接口 (acList)' },
@@ -1426,6 +1459,38 @@ const tabs = computed<TabDef[]>(() =>
     isCms.value ? MACCMS_TABS : isRss.value ? RSS_TABS : LEGADO_TABS,
   ),
 );
+/**
+ * `#653` CMS 分类缓存面板：分类名只**生成一次**（服务端 KV 持久化），
+ * 之后打开这个 tab 就是读本地；「刷新分类」才重新打站点。
+ */
+const cats = ref<Array<{ label: string; typeId: string }>>([]);
+const catsLoading = ref(false);
+const catsError = ref('');
+
+async function loadCats(refresh: boolean): Promise<void> {
+  const id = props.source.id;
+  if (!id) return;
+  catsLoading.value = true;
+  catsError.value = '';
+  try {
+    const r = refresh ? await refreshCmsCategories(id) : await getCmsCategories(id);
+    cats.value = r.items;
+  } catch (e) {
+    catsError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    catsLoading.value = false;
+  }
+}
+
+watch(
+  () => [tab.value, props.source.id] as const,
+  ([t]) => {
+    // 只在该源是 maccms 且真的切到「CMS 参数」时才读（避免每切一个源都打站点）
+    if (t === 'cms' && props.source.kind === 'maccms') void loadCats(false);
+  },
+  { immediate: true },
+);
+
 const curTab = computed(() => tabs.value.find((t) => t.id === tab.value));
 /**
  * `#556` 哪些 tab 值得给「试跑物料」：
@@ -1830,6 +1895,23 @@ defineExpose({ syncJsonToRaw });
       </template>
       <template v-else-if="curTab">
         <div v-if="curTab.note" class="card empty">{{ curTab.note }}</div>
+        <!-- `#653` 分类只生成一次：首次点开 tab 会生成并落本地，「刷新分类」才重拉 -->
+        <div v-if="curTab.id === 'cms'" class="card" style="padding: 10px 12px; margin-bottom: 10px">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+            <b>分类（本地缓存）</b>
+            <span class="we-probe-tip">{{ catsLoading ? '加载中…' : cats.length ? `${cats.length} 个` : '空' }}</span>
+            <span style="flex: 1"></span>
+            <button class="btn sm ghost" :disabled="catsLoading" @click="loadCats(false)">读本地</button>
+            <button class="btn sm" :disabled="catsLoading" @click="loadCats(true)">{{ catsLoading ? '刷新中…' : '刷新分类' }}</button>
+          </div>
+          <div v-if="catsError" class="we-probe-hint" style="color: var(--red)">{{ catsError }}</div>
+          <div v-if="cats.length" class="we-cats-list">
+            <span v-for="c in cats" :key="c.typeId" class="we-cat-chip">{{ c.label }}<i>{{ c.typeId }}</i></span>
+          </div>
+          <div v-else-if="!catsLoading && !catsError" class="we-probe-tip">
+            还没有缓存：点「刷新分类」让服务端生成一次（分类名 + 该分类的请求地址），之后打开就读本地。
+          </div>
+        </div>
         <div v-for="f in curTab.fields" :key="f.path" class="we-field">
           <label>
             {{ f.label }}
@@ -2153,6 +2235,12 @@ defineExpose({ syncJsonToRaw });
 }
 .we-tab.on { color: var(--text-0); border-bottom-color: var(--acc); background: var(--bg-2); }
 .we-body { padding: 14px; overflow: auto; flex: 1; }
+.we-cats-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 180px; overflow: auto; }
+.we-cat-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
+  background: var(--bg-2, rgba(0,0,0,.04)); border: 1px solid var(--line2); font-size: 12px;
+}
+.we-cat-chip i { font-style: normal; opacity: .55; font-size: 11px; }
 .we-field { margin-bottom: 10px; }
 /* `#551`：label 行改成 flex，试跑按钮靠右（诊断点在标题后） */
 .we-field label { display: flex; align-items: center; gap: 0; font-size: 12px; color: var(--muted); margin-bottom: 3px; }

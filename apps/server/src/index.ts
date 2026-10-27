@@ -2612,6 +2612,52 @@ app.get<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
   return { ...publicSource(s), raw: s.raw };
 });
 
+/**
+ * `#653` **CMS 分类（本地缓存）**。
+ *
+ * 用户要求：分类名 + URL 自动生成后就记下来，之后加载本地；只有「刷新分类」才重拉。
+ * 实现：缓存放在引擎里（hub 的持久 KV，键 `cms:cats:<sourceId>`），这里只做两个薄接口：
+ *  · `GET  /api/sources/:id/categories`          → 命中缓存就**不发网络请求**（除了首页推荐位）；
+ *  · `POST /api/sources/:id/categories/refresh`  → 强制重拉并覆盖缓存。
+ *
+ * 为什么不复用 `/api/run`：那条路径会把整份 `UnifiedListResult`（含推荐位）回给前端，
+ * 而工坊/发现页这里只关心「分类清单」；单独收口后也不会跟播放/搜索的埋点混在一起。
+ */
+async function cmsCategoriesFor(id: string, refresh: boolean): Promise<{ count: number; items: Array<{ label: string; typeId: string }> } | null> {
+  const src = hub.sources.get(id);
+  if (!src) return null;
+  if (src.kind !== 'maccms') throw new Error('ONLY_CMS');
+  const res = (await hub.run('home', id, {
+    action: 'home',
+    // `categoriesOnly`：只回答「分类有哪些」，不抓推荐位 ⇒ 命中缓存时**零网络**
+    extra: { categoriesOnly: true, ...(refresh ? { refreshCategories: true } : {}) },
+  })) as { filters?: Array<{ key: string; options: Array<{ name: string; value: string }> }> };
+  const opts = (res.filters ?? []).find((f) => f.key === 't')?.options ?? [];
+  return { count: opts.length, items: opts.map((o) => ({ label: o.name, typeId: o.value })) };
+}
+
+app.get<{ Params: { id: string } }>('/api/sources/:id/categories', async (req, reply) => {
+  try {
+    const r = await cmsCategoriesFor(req.params.id, false);
+    if (!r) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+    return r;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return reply.code(msg === 'ONLY_CMS' ? 400 : 502).send({ error: msg });
+  }
+});
+
+app.post<{ Params: { id: string } }>('/api/sources/:id/categories/refresh', async (req, reply) => {
+  try {
+    const r = await cmsCategoriesFor(req.params.id, true);
+    if (!r) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+    return r;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return reply.code(msg === 'ONLY_CMS' ? 400 : 502).send({ error: msg });
+  }
+});
+
 // 导入一个新源（Web 粘贴 JSON 导入；?preferred= 指定引擎，缺省自动识别）
 // 支持粘贴整个合集（数组）→ 批量导入，返回 {imported, failed, results}
 app.post<{ Querystring: { preferred?: string } }>('/api/sources', async (req, reply) => {

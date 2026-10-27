@@ -202,7 +202,9 @@ function looksLegado(o: Record<string, unknown>): boolean {
 /** 单条是否像 MacCMS 源 */
 function looksMaccms(o: Record<string, unknown>): boolean {
   if (typeof o['bookSourceUrl'] === 'string') return false;
-  const api = o['apiUrl'] ?? o['api'];
+  /** `#653` 与 `detectCmsSource` 同口径：OmniFlow 导出形态把接口根放在 `cms.base` */
+  const cms = o['cms'];
+  const api = o['apiUrl'] ?? o['api'] ?? (cms && typeof cms === 'object' ? (cms as Record<string, unknown>)['base'] : undefined);
   return typeof api === 'string' && api.trim().length > 0;
 }
 

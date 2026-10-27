@@ -38,6 +38,11 @@ export interface ParsedPlaySource {
 export interface ParsePlayOpts {
   /** 选集分隔方案，默认 dollar-hash */
   split?: PlaySplit;
+  /**
+   * `#653` **多线路分隔符**，默认 `$$$`（OmniFlow 的 `playFromSplit`）。
+   * 个别源用 `$$` / `|||` / `@` 之类；不配就保持旧行为（`$$` 及更多个 `$` 都认）。
+   */
+  lineSep?: string;
   /** 单线路 fallback 原始串（vod_url） */
   vodUrl?: string | null;
   /** 是否把 m3u8 线路前置，默认 true */
@@ -55,6 +60,13 @@ export function parsePlayList(
 ): ParsedPlaySource[] {
   const split = opts.split ?? 'dollar-hash';
   const preferM3u8 = opts.preferM3u8 !== false;
+  /**
+   * `#653` 线路分隔：显式配了 `lineSep` 就**按字面串**切；没配保持旧的 `$$+` 正则
+   * （历史数据里有 `$$` 写的源，不能因为改成分隔符就认不出）。
+   */
+  const lineSep = (opts.lineSep ?? '').trim();
+  const hasLineSep = (t: string): boolean => (lineSep ? t.includes(lineSep) : /\$\$+/.test(t));
+  const splitLines = (t: string): string[] => (lineSep ? t.split(lineSep) : t.split(/\$\$+/));
 
   const safeSrc = (urlStr ?? '').trim();
   const vodUrl = (opts.vodUrl ?? '').trim();
@@ -87,11 +99,11 @@ export function parsePlayList(
   // 不强制每段都含 '#'（单集线路 "第1集$url" 合法）。
   if (vodPlayFrom && (safeSrc || vodUrl)) {
     const urlText = safeSrc || vodUrl || '';
-    const hasLineSepFrom = vodPlayFrom.includes('$$$');
-    const hasLineSepUrls = urlText.includes('$$$');
+    const hasLineSepFrom = hasLineSep(vodPlayFrom);
+    const hasLineSepUrls = hasLineSep(urlText);
     if (hasLineSepFrom || hasLineSepUrls) {
-      const fromArr = vodPlayFrom.split('$$$').map((s) => s.trim()).filter(Boolean);
-      const urlArr = urlText.split('$$$').map((s) => s.trim()).filter(Boolean);
+      const fromArr = splitLines(vodPlayFrom).map((s) => s.trim()).filter(Boolean);
+      const urlArr = splitLines(urlText).map((s) => s.trim()).filter(Boolean);
       if (fromArr.length && urlArr.length && fromArr.length === urlArr.length) {
         for (let i = 0; i < fromArr.length; i++) {
           pushLine(fromArr[i] ?? `线路${i + 1}`, splitPairs(urlArr[i] ?? ''));
@@ -111,7 +123,7 @@ export function parsePlayList(
   if (!src) return preferM3u8 ? sortM3u8(out) : out;
 
   // ---- crlf 格式 ----
-  if (split === 'crlf' || (split === 'dollar-hash' && /[\r\n]/.test(src) && !src.includes('$$$') && !src.includes('|||'))) {
+  if (split === 'crlf' || (split === 'dollar-hash' && /[\r\n]/.test(src) && !hasLineSep(src) && !src.includes('|||'))) {
     const groups = src.split(/\r?\n\s*\r?\n/);
     for (const g of groups) {
       const lines = g.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
@@ -153,7 +165,7 @@ export function parsePlayList(
   }
 
   // ---- dollar-hash（默认）----
-  const lines = src.split(/\$\$+/).map((s) => s.trim()).filter(Boolean);
+  const lines = splitLines(src).map((s) => s.trim()).filter(Boolean);
   let i = 0;
   while (i < lines.length) {
     const first = lines[i]!;

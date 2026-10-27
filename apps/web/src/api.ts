@@ -336,6 +336,29 @@ export async function updateSource(
   return j;
 }
 
+/**
+ * `#653` CMS 分类（本地缓存）：GET 命中缓存（无则生成一次），POST 强制重拉。
+ * 返回 `{count, items:[{label, typeId}]}` —— URL 由服务端在缓存里生成，这里不拼。
+ */
+export interface CmsCategoryItem {
+  label: string;
+  typeId: string;
+}
+
+export async function getCmsCategories(id: string): Promise<{ count: number; items: CmsCategoryItem[] }> {
+  const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/categories`);
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j;
+}
+
+export async function refreshCmsCategories(id: string): Promise<{ count: number; items: CmsCategoryItem[] }> {
+  const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/categories/refresh`, { method: 'POST' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j;
+}
+
 export async function deleteSource(id: string): Promise<void> {
   /**
    * `#647` 走 **body 版**（`POST /sources/delete`）。
