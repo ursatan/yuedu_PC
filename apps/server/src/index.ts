@@ -2720,12 +2720,12 @@ app.post<{
 });
 
 // 编辑源：整体替换 raw 并重新编译（M5 源编辑）
-app.put<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
-  const raw = req.body as unknown;
-  if (!raw || typeof raw !== 'object') return reply.code(400).send({ error: 'BAD_BODY' });
+/** `#647` **按 id 保存源**（抽成函数，供两条路由共用）—— 同 `removeSourceById` 的理由：
+ * 超长 id 走路径会 414/400，用户看到的「保存失败」就是这条。 */
+async function replaceSourceById(id: string, raw: unknown, reply: FastifyReply) {
   try {
-    const r = hub.replaceSource(req.params.id, raw);
-    persistSource(req.params.id); // 编辑落盘（异步）
+    const r = hub.replaceSource(id, raw);
+    persistSource(id); // 编辑落盘（异步）
     // `#507` 等落盘完成再响应：保存按钮返回即代表「已进磁盘」，重启不丢
     await overlay.whenIdle();
     return r;
@@ -2733,6 +2733,22 @@ app.put<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
     const msg = e instanceof Error ? e.message : String(e);
     return reply.code(400).send({ error: msg });
   }
+}
+
+/** `#647` 保存源（body 版）：`POST /api/sources/save { id, raw }`。 */
+app.post<{ Body: { id?: string; raw?: unknown } }>('/api/sources/save', async (req, reply) => {
+  const id = String(req.body?.id ?? '');
+  const raw = req.body?.raw;
+  if (!id) return reply.code(400).send({ error: 'ID_REQUIRED' });
+  if (!raw || typeof raw !== 'object') return reply.code(400).send({ error: 'BAD_BODY' });
+  return replaceSourceById(id, raw, reply);
+});
+
+/** `#647` 路径版（保留兼容）。 */
+app.put<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
+  const raw = req.body as unknown;
+  if (!raw || typeof raw !== 'object') return reply.code(400).send({ error: 'BAD_BODY' });
+  return replaceSourceById(req.params.id, raw, reply);
 });
 
 /**
@@ -3317,23 +3333,31 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id/login', async (req, rep
   return { id: req.params.id, cleared: true };
 });
 
-app.delete<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) => {
+/**
+ * `#647` **按 id 删源**（抽成函数，供「路径版」与「body 版」两条路由共用）。
+ *
+ * 为什么必须有 body 版：源 id = `bookSourceUrl` 规范化，而**部分源的 `bookSourceUrl` 是长文本**
+ * （实测 📚木里聚合：120+ 字符，全是项目说明）⇒ 塞进 `DELETE /api/sources/<id>` 的**路径**
+ * 会撞 URL 长度上限 ⇒ 前端收到 **414**（「删除失败 414」）；同一个源点几次都删不掉。
+ * 走 body 没有长度问题；路径版保留给短 id 与旧前端。
+ */
+async function removeSourceById(id: string, reply: FastifyReply) {
   /**
    * `#645` **删除前先取快照**：`hub.removeSource` 之后 hub 里就没有这个源了，
    * 而 `overlay.forget` 要靠它给文件源记名字（用户源自己有 `entries` 快照兜底）。
    * 拿不到快照的兜底由 `forget` 内部处理（只记 id，恢复入口仍在）。
    */
-  const before = hub.sources.get(req.params.id);
+  const before = hub.sources.get(id);
   const snap = before
     ? { kind: before.kind, name: before.name, raw: before.raw, state: before.state, addedAt: before.addedAt }
     : undefined;
-  const isFile = !!fileForSource(req.params.id); // 要在删除前判断
-  const ok = hub.removeSource(req.params.id);
+  const isFile = !!fileForSource(id); // 要在删除前判断
+  const ok = hub.removeSource(id);
   if (!ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
   // `#238` 置顶名单里不能留悬空 id（它会一直占着一个排序位，且 applyPinOrder 会跳过它）
   cleanupPins();
   // `#645`：两种源都进回收站 —— 用户源连 raw 一起存（盘上没有副本），文件源只记 id/name（文件不删）
-  overlay.forget(req.params.id, snap);
+  overlay.forget(id, snap);
   overlay.persist();
   /**
    * **清理该源的运行时数据**（登录信息 / 登录头 / Cookie / 源变量 / 源级 KV / 源缓存）。
@@ -3345,7 +3369,7 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) =>
    * `sourceStorageKeys` 由引擎提供（不让这里拼字符串 —— 前缀漂移会导致「清理看起来执行了、
    * 数据却还在」的静默残留）。
    */
-  const cleared = await hub.purgeSourceData(req.params.id, sourceStorageKeys(req.params.id));
+  const cleared = await hub.purgeSourceData(id, sourceStorageKeys(id));
   /**
    * ⚠️ **必须同步刷新这两份「全量导出」文件** —— 登录信息与 Cookie 各有**两条独立落盘路径**：
    *   ① `hub.storage`（`login-info:<id>` / 源 Cookie，走 kv/DB）
@@ -3361,8 +3385,20 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) =>
   } catch {
     /* 落盘失败不影响内存态（与其它端点同口径） */
   }
-  return { removed: req.params.id, softDeleted: isFile, clearedKeys: cleared };
+  return { removed: id, softDeleted: isFile, clearedKeys: cleared };
+}
+
+/** `#647` 删除源（body 版）：`POST /api/sources/delete { id }` —— 超长 id 不再撞 URL 长度。 */
+app.post<{ Body: { id?: string } }>('/api/sources/delete', async (req, reply) => {
+  const id = String(req.body?.id ?? '');
+  if (!id) return reply.code(400).send({ error: 'ID_REQUIRED' });
+  return removeSourceById(id, reply);
 });
+
+/** `#647` 路径版（保留兼容）：id 短的老前端仍可用。 */
+app.delete<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) =>
+  removeSourceById(req.params.id, reply));
+
 
 /** 恢复已删除（`#269` 改选择式）：body 给 `ids` ⇒ 只恢复所选；不给 ⇒ 清空墓碑（全部恢复）。
  *  恢复 = 从墓碑移除 + 重新扫描源目录（删掉的文件源回来）。 */

@@ -319,10 +319,17 @@ export async function updateSource(
   id: string,
   raw: unknown,
 ): Promise<{ id: string; kind: string; name?: string }> {
-  const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}`, {
-    method: 'PUT',
+  /**
+   * `#647` 走 **body 版**（`POST /sources/save`），不用 `PUT /sources/:id`。
+   *
+   * 原因：源 id = `bookSourceUrl` 规范化，而部分源的 `bookSourceUrl` 是**长文本**
+   * （实测 📚木里聚合：120+ 字符的项目说明）⇒ 塞进路径会撞 URL 长度上限，
+   * 前端只看到 `保存失败：Bad Request` / `414`。
+   */
+  const r = await fetch(`${BASE}/sources/save`, {
+    method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(raw),
+    body: JSON.stringify({ id, raw }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));
@@ -330,7 +337,18 @@ export async function updateSource(
 }
 
 export async function deleteSource(id: string): Promise<void> {
-  const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  /**
+   * `#647` 走 **body 版**（`POST /sources/delete`）。
+   *
+   * 实测（📚木里聚合）：`DELETE /api/sources/<120+ 字符的 id>` ⇒ **HTTP 414**（URI Too Long），
+   * 界面上就是「删除失败 414」，这个源从此删不掉；同一列表里 id 短的源正常。
+   * 服务端已提供 body 版（路径版保留兼容），前端改用它即可，无需关心 id 有多长。
+   */
+  const r = await fetch(`${BASE}/sources/delete`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id }),
+  });
   if (!r.ok) throw new Error('删除失败 ' + r.status);
 }
 

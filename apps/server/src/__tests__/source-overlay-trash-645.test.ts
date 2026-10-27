@@ -94,7 +94,10 @@ test('#645 ②：文件源删除 → 回收站（fileBacked）→ 重启压住 �
   ov.forget('fb-a', { kind: 'legado', name: '名-fb-a' });
   ov.persist();
   await ov.whenIdle();
-  const j = JSON.parse(readFileSync(file, 'utf-8')) as { trash?: Array<{ id: string; fileBacked: boolean }>; removed?: string[] };
+  const j = JSON.parse(readFileSync(file, 'utf-8')) as {
+    trash?: Array<{ id: string; fileBacked: boolean; raw?: unknown }>;
+    removed?: string[];
+  };
   assert.equal(j.trash?.[0]?.fileBacked, true);
   assert.deepEqual(j.removed, ['fb-a'], '旧版 removed 字段仍要写出（旧程序也能压住）');
   assert.equal(j.trash?.[0]?.raw, undefined, '文件源不存 raw（文件在磁盘上）');
