@@ -479,7 +479,18 @@ function attachJsoupMethods<T extends Record<string, unknown>>(
   });
   def('eachText', () => els().map((e) => (e.textContent ?? '').trim()));
   def('html', () => els()[0]?.innerHTML ?? '');
-  def('outerHtml', () => els()[0]?.outerHTML ?? '');
+  /**
+   * `#646` jsoup `Elements.outerHtml()` = **遍历全部元素依次拼接**（上游 `Elements.outerHtml()`：
+   * `for (Element el : this) accum.append(el.outerHtml());`，无分隔符）。
+   *
+   * 旧实现 `els()[0]?.outerHTML` 只给第一个 ⇒ 源规则最后一句 `String(clean.outerHtml())`
+   * 把整章截成一段。实测 搬山人小说网：规则内部 `段落=135`，引擎输出 **1 段 / 51 字**。
+   * worker 侧同一处（`worker-pool.ts` 的 `def('outerHtml')`）同步修。
+   *
+   * ⚠️ 同族的 `html()` 上游也是拼接全部 innerHtml；暂未改（本轮只按实测证据改 outerHtml），
+   *    若后续发现「Elements.html() 只给第一个」的实际故障，按同一判据补。
+   */
+  def('outerHtml', () => els().map((e) => e.outerHTML ?? '').join(''));
   def('data', (k: unknown) => els()[0]?.getAttribute(`data-${String(k)}`) ?? '');
   def('select', (sel: unknown) => bridgeDom(q(sel)));
   def('selectFirst', (sel: unknown) => bridgeDom(q(sel)[0]));

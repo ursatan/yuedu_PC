@@ -22,9 +22,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { JsoupDom } from '../selector/jsoup-dom';
 import { AnalyzeRule } from '../selector/analyze';
-import { selectJsoup } from '../selector/jsoup-select';
 import { createJsEvaluator } from '../selector/js';
 import { createVariableStore } from '../store';
 

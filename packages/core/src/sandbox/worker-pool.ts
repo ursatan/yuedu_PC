@@ -1438,21 +1438,66 @@ function __yueduJsoup() {
       return mkList(out);
     });
     def('html', function () { return list.length ? list[0].innerHTML : ''; });
-    def('outerHtml', function () { return list.length ? list[0].outerHTML : ''; });
-    def('toString', function () { return list.map(function (x) { return x.outerHTML; }).join(''); });
+    /**
+     * #646 jsoup Elements.outerHtml()：**遍历全部元素依次拼接**（上游无分隔符），
+     * 且必须**实时序列化** —— 不能读描述符快照。
+     *
+     * 两层真因（搬山人小说网实测，同一条规则里叠在一起）：
+     *  ① 旧实现只返回 list[0].outerHTML ⇒ 整章截成 1 段（规则内部 135 段，输出 1 段 / 51 字）；
+     *  ② 快照不刷新：源规则 clean = paragraphs.clone() → clean.select('span[class*=count_]').remove()
+     *     删的是**宿主活节点**，而描述符里的 outerHTML 是生成时的字符串 ⇒ 删不掉
+     *     ⇒ 每段末尾残留 <span class="z count_N">0</span> ⇒ 阅读区每段后多一行 0
+     *     （实测 270 段 = 135 段正文 + 135 个 0）。
+     * 单元素路径一直走 call('html',{kind:'outer'})（实时），列表路径没跟上，这就是漂移。
+     *
+     * 性能：**一次 htmlAll 批量取**，不要 135 次 rpc 往返（每往返都计入这次本就 9s 的请求）。
+     * 拿不到（旧宿主/无 nid）就退回快照，行为不变。
+     * 本段在模板串内：禁反引号与美元花括号。
+     */
+    def('outerHtml', function () { return joinOuterHtml(); });
+    def('toString', function () { return joinOuterHtml(); });
+    function joinOuterHtml() {
+      var ids = [], idx = [];
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].nid != null) { ids.push(list[i].nid); idx.push(i); }
+      }
+      var live = null;
+      if (ids.length) {
+        try { live = rpc('dom', { op: 'htmlAll', nids: ids }); } catch (e) { live = null; }
+        if (__yueduEnvFlag('YUEDU_DEBUG_JSLIB', '1')) {
+          console.log('[dom:w] joinOuterHtml 元素=' + list.length + ' 带nid=' + ids.length +
+            ' live=' + (live ? live.length : 'null') +
+            ' 首段含span=' + (live && live[0] ? String(live[0]).indexOf('count_') >= 0 : 'n/a'));
+        }
+      }
+      var liveMap = {};
+      if (live && live.length === ids.length) {
+        for (var j = 0; j < ids.length; j++) liveMap[idx[j]] = live[j];
+      }
+      var out = '';
+      for (var k = 0; k < list.length; k++) {
+        var h = liveMap[k] != null ? liveMap[k] : list[k].outerHTML;
+        if (h != null) out += String(h);
+      }
+      return out;
+    }
     def('select', function (s) {
       var out = [];
+      var __dbgSel = __yueduEnvFlag('YUEDU_DEBUG_JSLIB', '1');
+      if (__dbgSel) console.log('[dom:w] list.select "' + String(s).slice(0, 48) + '" 输入元素=' + list.length + ' 带nid=' + list.filter(function (x) { return x.nid != null; }).length);
       for (var i = 0; i < list.length; i++) {
         var r = (list[i].nid == null
           ? rpc('dom', { op: 'select', html: list[i].outerHTML, sel: String(s) })
           : rpc('dom', { op: 'select', nid: list[i].nid, sel: String(s) })) || [];
         for (var j = 0; j < r.length; j++) out.push(r[j]);
       }
+      if (__dbgSel) console.log('[dom:w] list.select 命中=' + out.length + ' 其中带nid=' + out.filter(function (x) { return x.nid != null; }).length);
       return mkList(out);
     });
     // jsoup Elements.remove()：按身份删全部（宿主活节点，删完 doc.html() 立刻可见）
     def('remove', function () {
       var ids = nids();
+      if (__yueduEnvFlag('YUEDU_DEBUG_JSLIB', '1')) console.log('[dom:w] list.remove 列表=' + list.length + ' 可删nid=' + ids.length);
       if (ids.length) rpc('dom', { op: 'remove', nids: ids });
       return arr;
     });

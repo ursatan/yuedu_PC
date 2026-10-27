@@ -4046,6 +4046,43 @@ function bitmapGet(id: unknown): AndroidBitmap {
 const hostHttpFailWarned = new Set<string>();
 
 /**
+ * `#646` **按 HTML 文本缓存的游离 DOM 树**（每份求值器一份，`WeakMap<dom, Map<html, nid>>`）。
+ *
+ * 为什么不直接用 `jsoupSelect(html, sel)`：那张纯函数每次调用都 `parse` 一棵**新树**，
+ * 元素**没有身份**（描述符无 nid）⇒ 源规则里 `select(...).remove()` 删的是临时树，
+ * 随后 `outerHtml()` 仍然带着被「删掉」的节点。
+ * 实测（搬山人 正文）：135 段正文 + 135 个残留 `<span class="…count_N">0</span>` = 270 段。
+ *
+ * 同一份 html 复用同一棵树 ⇒ 身份稳定，`select → remove → htmlAll` 三步落在同一棵树上，
+ * 与 jsoup「元素是文档里的活对象」的语义一致。
+ * 上限 16 棵：一次规则求值里出现的 html 文本是常数级（正文页 + 可能的片段），超了整表清空。
+ */
+const htmlTreeCache = new WeakMap<object, Map<string, number>>();
+
+/** `op:'select'` 的「无 nid」分支：取（或建）该 html 的缓存树，再按 jsoup 语义选。 */
+function selectOnHtmlTree(dom: JsoupDom, html: string, sel: string): JsoupDesc[] {
+  let m = htmlTreeCache.get(dom as unknown as object);
+  if (!m) {
+    m = new Map<string, number>();
+    htmlTreeCache.set(dom as unknown as object, m);
+  }
+  let nid = m.get(html);
+  if (nid == null) {
+    nid = dom.parse(html);
+    if (m.size >= 16) m.clear();
+    m.set(html, nid);
+  }
+  const hit = dom.select(nid, sel);
+  if (hit.length) return hit;
+  /**
+   * 兜底：`dom.select` 空而纯函数能命中（少数伪类/离奇选择器）时退回旧路径。
+   * 注意这条结果**没有 nid**（后续 remove 对它无效）——只在「新路径一个都没命中」时发生，
+   * 目的只是不让 `#108` 以来的可用性回退。
+   */
+  return jsoupSelect(html, sel) as unknown as JsoupDesc[];
+}
+
+/**
  * `#636` 第二层：**HEAD 失败负缓存**（URL → 失败时刻）。
  *
  * 用途见 `hostRpc` 的 `http` 分支：`Reload()` 的 etag 探测失败一次后会**每次求值重打**
@@ -4219,9 +4256,23 @@ export async function hostRpc(
        */
       if (op === 'unescapeEntities') return unescapeHtml4(String(a.text ?? ''));
       if (op === 'select') {
-        return a.nid == null
-          ? jsoupSelect(String(a.html ?? ''), String(a.sel ?? ''))
-          : dom.select(Number(a.nid), String(a.sel ?? ''));
+        /**
+         * `#646` **无 nid 的列表也要有稳定身份**。
+         *
+         * 病根（搬山人正文，逐层取证）：`java.getElements('@css:html')` 走**规则桥**，
+         * 返回的是 `describeRuleNode` 的**无 nid 描述符**（元素对象在桥里就被序列化掉了）。
+         * 于是 worker 侧 `mkList` 后续所有 `select` 都退回「`jsoupSelect(html, sel)` 重新解析」
+         * —— 每次解析都是一棵**新树** ⇒ 元素身份丢失 ⇒
+         * `clean.select('span[class*=count_]').remove()` 删的是临时树，
+         * `clean.outerHtml()` 里那段 `<span class="…">0</span>` 依然在
+         * （实测：正文 135 段，阅读区每段后多一行 0，共 270 段）。
+         *
+         * 修法：按 **HTML 文本**缓存一棵游离树（同一份 html 复用同一棵树 ⇒ 元素身份稳定），
+         * 之后 `select / remove / html / htmlAll` 都作用在这棵树上，语义与 jsoup 一致。
+         * 缓存上限 16 棵（一次规则求值里 html 文本个数是常数级），超了整表清空。
+         */
+        if (a.nid == null) return selectOnHtmlTree(dom, String(a.html ?? ''), String(a.sel ?? ''));
+        return dom.select(Number(a.nid), String(a.sel ?? ''));
       }
       if (op === 'selectAll') return dom.selectAll(Number(a.nid));
       /** `#528` `Element.clone()` → **新元素描述符**（worker 侧 `mkList([d])[0]` 直接包成元素） */
@@ -4236,6 +4287,21 @@ export async function hostRpc(
        */
       if (op === 'desc') return dom.descById(Number(a.nid)) ?? null;
       if (op === 'html') return dom.html(Number(a.nid), a.kind === 'inner' ? 'inner' : 'outer');
+      /**
+       * `#646` **批量实时 outerHTML**（一次往返取 N 个元素）。
+       *
+       * 为什么需要：worker 侧的 `Elements.outerHtml()` 必须**实时**序列化（源规则会
+       * `clone() → select(坏节点).remove() → outerHtml()`，读快照会把删掉的节点又吐回来），
+       * 而逐个走 `op:'html'` 就是 N 次 RPC（搬山人 135 段 = 135 次）。
+       * 语义与 `op:'html'` 的 outer 完全一致，只是打包成数组。未知/越界 nid 给空串。
+       */
+      if (op === 'htmlAll') {
+        const list = Array.isArray(a.nids) ? (a.nids as unknown[]) : [];
+        return list.map((id) => {
+          const n = Number(id);
+          return Number.isFinite(n) ? dom.html(n, 'outer') : '';
+        });
+      }
       if (op === 'text') return dom.text(Number(a.nid));
       if (op === 'ownText') return dom.ownText(Number(a.nid));
       if (op === 'attr') return dom.attr(Number(a.nid), String(a.name ?? ''));
