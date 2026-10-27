@@ -11,6 +11,8 @@ export class DemoEngine implements RuleEngine<unknown, unknown> {
   readonly kind = 'demo';
   readonly version = '0.0.0';
   readonly capabilities: EngineAction[] = ['search', 'home', 'category', 'detail', 'content'];
+  /** `#652`：本引擎靠 kind 提示认领（`detect` 恒 false 是设计），显式声明给注册表 */
+  readonly preferredOnly = true;
 
   detect(): boolean {
     return false; // 不自动认领任何源；仅通过 preferred 显式注册

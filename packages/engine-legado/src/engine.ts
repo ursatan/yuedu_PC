@@ -230,8 +230,25 @@ function withJsLibHintById(sourceId: string | undefined, msg: string): string {
     `先查这些地址能否访问，或清缓存后重试）`;
 }
 
-export async function primeJsLibCached(ctx: EngineContext, lib: string | undefined): Promise<void> {
-  const urls = jsLibUrls(String(lib ?? ''));
+/**
+ * `#650` **`Malformed URL: undefined/...` 的 hint**（实测：®️爱丽丝书屋（大侠修）探索页）。
+ *
+ * 那条源的 `exploreUrl` 用 `{{GetUL()}}` 拼站源前缀，而 `GetUL()` = `JSON.parse(source.getVariable()).sourl`。
+ * 变量袋里没有 `sourl` 时模板展开成**字面量** `undefined` ⇒ `undefined/all/order/hits+desc.html`
+ * ⇒ `assertHttpUrl` 抛（这条抛错是上游 jsoup 语义，见 `selector/js.ts` 的注释，**不能**改成静默——
+ * 源作者靠它做兜底分支）。
+ *
+ * 真因在源：它的初始化守卫写成 `v === null && typeof v !== 'object' && Array.isArray(v)`
+ * —— 逻辑**永假**，所以「补默认站源」那一步永远不会执行。引擎不替它编变量
+ * （那会覆盖用户已登录的站源），只把真因写进日志，免得下次又从头查一遍。
+ */
+export function exploreFailHint(msg: string): string {
+  if (!/Malformed URL:\s*(undefined|null)/i.test(msg)) return '';
+  return '｜疑似源变量未初始化：脚本拼出的地址以 undefined 开头（如 {{GetUL()}} 依赖 source.getVariable().sourl）'
+    + ' ⇒ 该源需先「初始化/登录」写入变量，或修它自己的初始化守卫（常见写法 `v===null && Array.isArray(v)` 恒假）';
+}
+
+export async function primeJsLibCached(ctx: EngineContext, lib: string | undefined): Promise<void> {  const urls = jsLibUrls(String(lib ?? ''));
   if (!urls.length) return;
   /**
    * 预算：给 jsLib 的时间不超过「剩余预算 - 5s」，且单库最多 **60s**（`#636`：实测中位 2~6s、
@@ -1838,7 +1855,8 @@ async function parseExploreKinds(
        * **不经过** EngineError 的 RULE_PARSE 包装（它把错误变成一条分类条目）。
        */
       const msg = withJsLibHintById(sourceId, e instanceof Error ? e.message : String(e));
-      console.warn(`[legado] exploreUrl 脚本执行失败（source=${srcStub?.['bookSourceName'] ?? '?'}）：${msg}`);
+      const urlHint = exploreFailHint(msg);
+      console.warn(`[legado] exploreUrl 脚本执行失败（source=${srcStub?.['bookSourceName'] ?? '?'}）：${msg}${urlHint}`);
       return [{ title: `ERROR:${msg}`, type: 'text' }];
     }
   }

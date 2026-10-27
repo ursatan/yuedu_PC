@@ -342,6 +342,17 @@ export interface RuleEngine<TRule = unknown, TRaw = unknown> {
   /** 这份配置你能不能认领？facade 靠它分发 */
   detect(raw: TRaw): boolean;
 
+  /**
+   * `#652` **声明「只靠 kind 提示认领」**（默认 `false`）。
+   *
+   * 背景：`detect` 是自动识别判据，但**内置演示引擎**刻意 `detect() => false`
+   * （「不自动认领任何源；仅通过 preferred 显式注册」）。而 `#652` 修的是另一半：
+   * 库里 `kind` 列存错时不能让源永久装不起来 ⇒ `detect(raw, preferred)` 现在**先问 preferred 认不认**。
+   * 这两条要同时成立，就得让「只靠提示认领」的引擎显式声明自己 —— 而不是所有引擎都退回去
+   * 无条件信任 `kind`（那正是 `#652` 的病根）。
+   */
+  readonly preferredOnly?: boolean;
+
   /** 预编译（解析规则字符串、缓存正则），避免每次请求重复解析 */
   compile(raw: TRaw): CompileResult<TRule>;
 

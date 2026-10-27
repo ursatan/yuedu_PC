@@ -44,11 +44,32 @@ export class EngineRegistry {
   /**
    * 自动识别：问每个引擎「这份配置你认不认」，第一个认的接管。
    * 全都不认则抛 SOURCE_INVALID。
+   *
+   * ## `#652` `preferred` 是**提示**，不是**强制**
+   * 旧实现 `if (preferred) { const e = get(preferred); if (e) return e; }` —— 只要库里有这个
+   * kind 就直接返回它，**不看它认不认这份配置**。于是「kind 列存错」的源永远装不起来：
+   * 三条实测（`#652`）的 raw 分别是 RSS / RSS / MacCMS，kind 却是 `legado` ⇒
+   * `RULE_PARSE@validate · 不是 Legado 书源`，报错指向**规则**，把人查偏（用户原话：
+   * 「源库里有 3 条编译失败」，看着像规则坏了）。
+   * 现在：preferred 自己认才用它，不认就继续自动识别（引擎的 `detect` 本来就是唯一判据）。
    */
   detect(raw: unknown, preferred?: string): AnyEngine {
     if (preferred) {
       const e = this.engines.get(preferred);
-      if (e) return e;
+      if (e) {
+        /**
+         * 声明 `preferredOnly` 的引擎（内置演示源）：`detect` 恒 false 是**设计**，
+         * 它本来就只靠 kind 提示认领 ⇒ 尊重提示。
+         */
+        if (e.preferredOnly) return e;
+        let ok = false;
+        try {
+          ok = e.detect(raw);
+        } catch {
+          ok = false; // 该引擎的 detect 自己抛错 ⇒ 当它不认
+        }
+        if (ok) return e;
+      }
     }
     for (const e of this.engines.values()) {
       try {

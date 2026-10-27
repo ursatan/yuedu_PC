@@ -66,20 +66,47 @@ export class SourceDbLayer {
     const { rows, broken } = this.db.loadWithStats();
     let restored = 0;
     let failed = 0;
+    /** `#652` 装载时纠正过 kind 的行（落盘一次，别每次启动都靠兜底） */
+    const retyped: Array<{ id: string; from: string; to: string; name?: string }> = [];
     const failedNames: string[] = [];
     for (const row of rows) {
       try {
-        this.hub.importSource(row.raw, {
+        const got = this.hub.importSource(row.raw, {
           id: row.id,
           preferred: row.kind,
           state: row.state,
           ...(row.name ? { name: row.name } : {}),
         });
         restored++;
+        /**
+         * `#652` **kind 列存错要写回**：`registry.detect` 现在把 `preferred` 当提示（认不出就自动识别），
+         * 于是「kind=legado 但 raw 其实是 RSS/CMS」的源能装起来了 —— 但库里那列仍是错的
+         * （界面显示错引擎、每次启动都要走一次兜底）。这里按实际识别结果回写，
+         * 一条日志说明改了什么（铁律：兜底必须留痕）。
+         */
+        if (got.kind !== row.kind) {
+          this.db.upsert({
+            id: row.id,
+            identity: row.identity,
+            name: row.name,
+            kind: got.kind,
+            raw: row.raw,
+            state: row.state,
+            addedAt: row.addedAt,
+            updatedAt: Date.now(),
+          });
+          retyped.push({ id: row.id, from: row.kind, to: got.kind, ...(row.name ? { name: row.name } : {}) });
+        }
       } catch (e) {
         failed++;
         if (failedNames.length < 10) failedNames.push(`${row.name ?? row.id}: ${e instanceof Error ? e.message.slice(0, 80) : String(e)}`);
       }
+    }
+    if (retyped.length) {
+      console.log(
+        `[yuedu] 源库里 ${retyped.length} 条 kind 与内容不符，已按实际识别写回：` +
+          retyped.map((r) => `${r.name ?? r.id}(${r.from}→${r.to})`).join('、'),
+      );
     }
     if (failed) {
       console.error(`[yuedu] 源库里有 ${failed} 条编译失败，已跳过（不影响其它源）：\n  ` + failedNames.join('\n  '));

@@ -4998,6 +4998,23 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     }
     return expandJavaCollection(r);
   };
+  /**
+   * `#656` **快路入口必须透传到包装层**（`#633` 的快路在此之前一直是死的）。
+   *
+   * `createJsEvaluator` 把 `__yueduFastExpr` 挂在它返回的 `evalFn` 上；这里为了
+   * `expandJavaCollection` 又包了一层箭头函数 ⇒ 属性留在 `l1raw` 上、包装层没有。
+   * 而下面 `fn` 里的判据是 `(l1 as any).__yueduFastExpr` ⇒ **恒 `undefined`** ⇒ 纯表达式
+   * 永远走 worker（实测七猫官方 1695 章目录 `fast=0 worker=1694`，18.7s）。
+   *
+   * 为什么 `#633` 当初没发现：它的实测（1.15ms 编译 / 0.007ms 命中 / 1.24ms worker）是拿
+   * `createJsEvaluator` **单独**跑的，没经过混合求值器 —— 又一次「测的不是生产那条路」。
+   */
+  {
+    const carrier = (l1raw as unknown as { __yueduFastExpr?: (c: string) => FastExprResult }).__yueduFastExpr;
+    if (typeof carrier === 'function') {
+      (l1 as unknown as { __yueduFastExpr?: (c: string) => FastExprResult }).__yueduFastExpr = carrier;
+    }
+  }
   const pool = opts.pool?.__yueduWorkerPool ? opts.pool : undefined;
   if (!pool) return l1;
   // `#333`：worker 侧 jsoup 的活节点表（与 L1 每 eval 一份同理，随本求值器生命周期回收）
