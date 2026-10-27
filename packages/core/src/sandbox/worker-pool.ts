@@ -135,6 +135,64 @@ function __yueduSymCrypto(transformation, key, iv) {
 }
 
 /**
+ * #657 worker 内就地取 JSON 字段（java.getString('$.a.b[0]') 不再回宿主）。
+ *
+ * 目录求值的最大头就在这里：qimao 聚合 MD3 实测 1652 章要 6600+ 次 rpc('evalRule')，
+ * 每次 worker 都卡在 Atomics.wait 等宿主回信 —— 而取一个 JSON 字段既不需要 DOM
+ * 也不需要正则/JS 引擎，宿主那边只是白跑一趟往返。
+ *
+ * 只在**最朴素**的形态下接管（否则返回 undefined，调用方照旧回宿主）：
+ *  · 规则 = $ 后面只跟 .name 与 [n]（不含 ||、##、<js>、@、通配、内嵌 {$.x}）；
+ *  · 值 = 对象，或能 JSON.parse 的字符串（HTML / 纯文本 ⇒ 不接管）。
+ * 取值与转字符串逐条对齐宿主 jsonpath.ts 的 jsonValueToText（对象 ⇒ JSON.stringify）。
+ *
+ * 注意：本段位于模板串内，禁反引号与美元花括号。
+ */
+var __yueduJsonMemoKey = null;
+var __yueduJsonMemoVal = undefined;
+function __yueduJsonPathGetLocal(value, rule) {
+  if (typeof rule !== 'string') return undefined;
+  if (!/^\$(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[\d+\])+$/.test(rule)) return undefined;
+  var obj = value;
+  if (typeof value === 'string') {
+    /* 同一章的 chapterUrl / updateTime 用同一份 $ ⇒ 一槽 memo 省掉第二次 parse */
+    if (__yueduJsonMemoKey === value) {
+      obj = __yueduJsonMemoVal;
+    } else {
+      var head = value.charAt(0);
+      if (head !== '{' && head !== '[') return undefined;
+      try {
+        obj = JSON.parse(value);
+      } catch (e) {
+        return undefined;
+      }
+      __yueduJsonMemoKey = value;
+      __yueduJsonMemoVal = obj;
+    }
+  }
+  if (obj == null || typeof obj !== 'object') return undefined;
+  var cur = obj;
+  var rest = rule.slice(1);
+  var seg = /^\.([A-Za-z_$][A-Za-z0-9_$]*)|^\[(\d+)\]/;
+  while (rest.length) {
+    var m = seg.exec(rest);
+    if (!m) return undefined;
+    if (m[1] !== undefined) cur = cur[m[1]];
+    else cur = cur[Number(m[2])];
+    if (cur == null) return undefined;
+    rest = rest.slice(m[0].length);
+  }
+  if (typeof cur === 'object') {
+    try {
+      return JSON.stringify(cur);
+    } catch (e) {
+      return String(cur);
+    }
+  }
+  return String(cur);
+}
+
+/**
  * #643 java.post/get/head/ajaxAll 第三参「头」实参规整（与宿主 L1 的 normalizeJsHeaderArg 同语义）。
  *
  * 上游 JsExtensions 的签名是 headers: String?，内部 GSON.fromJsonObject 解析
@@ -2774,15 +2832,27 @@ async function runEval(msg, retried) {
         });
         return strResponse(r.body, r.headers || {}, r.code || 0, { url: String(url ?? ''), method: 'GET', body: '', headers: {} });
       },
-      // java.getString(ruleStr, mContent?)：回宿主按规则引擎求值（宿主侧同步、无网络）。
-      // #341：mContent 与 L1 同语义 —— null/undefined =「未传」⇒ 用当前 bindings.$
-      // （上游 AnalyzeRule.kt:322 的 mContent ?: this.content）；显式传非 null 内容才覆盖。
-      // 此前签名只有单参，源脚本 java.getString(rule, content) 的 content 在 worker 被静默丢弃。
-      getString: (ruleStr, mContent) =>
-        rpc('evalRule', {
-          rule: String(ruleStr),
-          value: mContent != null ? mContent : bindings && bindings.$ !== undefined ? bindings.$ : null,
-        }),
+      /**
+       * java.getString(ruleStr, mContent?)：回宿主按规则引擎求值（宿主侧同步、无网络）。
+       * #341：mContent 与 L1 同语义 —— null/undefined =「未传」⇒ 用当前 bindings.$
+       * （上游 AnalyzeRule.kt:322 的 mContent ?: this.content）；显式传非 null 内容才覆盖。
+       * 此前签名只有单参，源脚本 java.getString(rule, content) 的 content 在 worker 被静默丢弃。
+       *
+       * #657 **纯 $.x 取值在 worker 内算，不回宿主**（目录求值的最大头）。
+       *
+       * 实测 qimao 聚合 MD3（1652 章）：[toc] 33.10s · worker · worker=3302（每章 2 次求值、
+       * 每次 1~3 次 java.getString('$.xxx')）⇒ 6600+ 次 Atomics.wait 往返；而 worker 侧的
+       * 计算本身只占 2.6s，其余全在**等宿主回信**（宿主同时还在跑别的请求/求值）。
+       * 取一条 JSON 字段不需要宿主的 DOM/正则/JS 引擎 —— 这里就地算，语义与 jsonGetString
+       * 一致（只接受**最朴素**的 $.a.b[0] 形态，其余一律照旧回宿主，绝不猜）。
+       */
+      getString: (ruleStr, mContent) => {
+        var ruleTxt = String(ruleStr == null ? '' : ruleStr);
+        var val = mContent != null ? mContent : (bindings && bindings.$ !== undefined ? bindings.$ : null);
+        var got = __yueduJsonPathGetLocal(val, ruleTxt);
+        if (got !== undefined) return got;
+        return rpc('evalRule', { rule: ruleTxt, value: val });
+      },
       // —— 对称加密：与 L1 createSymmetricCrypto 全对齐（encrypt/decrypt 返回字节数组、
       //    ByteArray key、nopadding、decryptStr 自动 hex/base64）——此前缺 encrypt/decrypt，
       //    Proxy 兜底返回 '' → 源 header JS（java.createSymmetricCrypto(...).encrypt(body)）

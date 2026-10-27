@@ -79,6 +79,10 @@ interface Live {
   markReady: () => void;
   /** 是否已把「清关后」的浏览器 Cookie 收割回引擎（每会话只做一次） */
   harvested?: boolean;
+  /** `#657` 连续 CDP 失败计数（-1 = 已判定浏览器死亡并收摊） */
+  cdpFails?: number;
+  /** 会话 id（`noteCdpResult` 收摊时用） */
+  id: string;
 }
 
 const lives = new Map<string, Live>();
@@ -169,6 +173,38 @@ function setPhase(live: Live, phase: VerifyPhase, extra: { error?: string; url?:
   broadcast(live, { type: 'phase', phase, ...(extra.error ? { error: extra.error } : {}), ...(extra.url ? { url: extra.url } : {}) });
 }
 
+/**
+ * `#657` **僵尸会话检测**：CDP 连续超时 ⇒ 判浏览器已死，**立刻结束会话并给明确原因**。
+ *
+ * ## 事故（用户实测 Aff）
+ * 日志一整串都是「每个操作各卡 9~10s 然后失败」：
+ *   `[verify] startScreencast 失败：CDP Page.startScreencast 超时`
+ *   `[verify] 导航失败（…/login）：CDP Page.navigate 超时`
+ *   `[yuedu] 浏览器会话仍有未收掉的空白标签（已重试 10 轮）`
+ * 原因：`CdpClient.send` 的超时是 10s，浏览器一旦卡死（zombie），会话**仍然活着**
+ * ⇒ 用户点一次卡 10s、再点再卡 10s，浮层最后报 `VERIFY_NAV_FAILED`「验证会话已结束或
+ * 浏览器不可用」，而真正该做的是**把这只浏览器扔掉重开**。
+ *
+ * 修法：连续 2 次 CDP 失败即收摊（`-1` = 已判定死亡）。用户下一次点开就是一只新浏览器，
+ * 不用再白等两轮 10s。
+ */
+const CDP_DEAD_AFTER = 2;
+function noteCdpResult(live: Live, ok: boolean): void {
+  if (ok) {
+    live.cdpFails = 0;
+    return;
+  }
+  live.cdpFails = (live.cdpFails ?? 0) + 1;
+  if ((live.cdpFails ?? 0) >= CDP_DEAD_AFTER && live.meta.phase !== 'closed' && live.meta.phase !== 'failed') {
+    console.warn(`[verify] 浏览器无响应（CDP 连续 ${live.cdpFails} 次失败）⇒ 结束会话 ${live.id}，下次会重新拉起浏览器`);
+    live.cdpFails = -1;
+    live.meta.phase = 'failed';
+    live.meta.error = '浏览器无响应（已结束会话）— 请重新打开验证窗，会自动拉起新的浏览器';
+    broadcast(live, { type: 'phase', phase: 'failed', error: live.meta.error });
+    void closeVerification(live.id).catch(() => undefined);
+  }
+}
+
 /** 起/停 screencast（订阅者驱动，无人看时不白烧 CPU 与带宽） */
 async function setCasting(live: Live, on: boolean): Promise<void> {
   if (live.casting === on) return;
@@ -189,8 +225,10 @@ async function setCasting(live: Live, on: boolean): Promise<void> {
       await live.cdp.send('Page.stopScreencast', {}, live.cdpSession);
     }
     live.casting = on;
+    noteCdpResult(live, true);
   } catch (e) {
     if (on) console.warn(`[verify] startScreencast 失败：${e instanceof Error ? e.message : String(e)}`);
+    noteCdpResult(live, false);
   }
 }
 
@@ -222,8 +260,9 @@ function startProbe(live: Live): void {
       // 挑战页都很小（CF 的 "Just a moment" 约 10~20KB，且已被上面的特征词拦下）
       if (len > 2000) setPhase(live, 'cleared');
       else if (live.meta.phase === 'starting') setPhase(live, 'challenge');
-    } catch {
-      /* 页面正在导航，下一轮再看 */
+    } catch (e) {
+      /* 页面正在导航，下一轮再看 —— 但「CDP 超时」是浏览器死了，不能无休止地等（#657） */
+      if (e instanceof Error && /超时/.test(e.message)) noteCdpResult(live, false);
     }
   };
   live.timer = setInterval(() => void tick(), 900);
@@ -269,7 +308,8 @@ export async function openVerification(opts: {
     markReady = r;
   });
   // 占位：让 `verificationForSource` / `getVerification` 在浏览器就绪前就有答案（接线用）
-  const shell = { meta, subs: new Set(), unsub: [], ready, markReady } as unknown as Live;
+  // `#657`：带上 `id` 与 `cdpFails`，僵尸检测（noteCdpResult）才能在收摊时定位会话
+  const shell = { id, meta, subs: new Set(), unsub: [], ready, markReady, cdpFails: 0 } as unknown as Live;
   lives.set(id, shell);
   bySource.set(sourceId, id);
 
@@ -399,10 +439,12 @@ export async function navigateVerification(id: string, url: string): Promise<boo
   broadcast(live, { type: 'phase', phase: 'starting', url: u });
   try {
     await live.cdp.send('Page.navigate', { url: u }, live.cdpSession);
+    noteCdpResult(live, true);
     startProbe(live);
     return true;
   } catch (e) {
     console.warn(`[verify] 导航失败（${u.slice(0, 80)}）：${e instanceof Error ? e.message : String(e)}`);
+    noteCdpResult(live, false);
     return false;
   }
 }

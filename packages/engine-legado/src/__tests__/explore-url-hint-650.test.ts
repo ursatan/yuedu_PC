@@ -30,3 +30,10 @@ test('#650 ③：其它错误不染指', () => {
   assert.equal(exploreFailHint('Reload is not defined'), '');
   assert.equal(exploreFailHint(''), '');
 });
+
+/** 同一条源的**登录脚本**：`sgv.urls.length = 0`，而变量袋里没有 `urls` ⇒ 同一个根因 */
+test('#657 ①：`Cannot set properties of undefined` 也要给出源变量 hint', () => {
+  const h = exploreFailHint("Cannot set properties of undefined (setting 'length')");
+  assert.match(h, /源变量未初始化/);
+  assert.match(h, /urls/, '要指向具体缺的键');
+});

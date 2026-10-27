@@ -243,9 +243,21 @@ function withJsLibHintById(sourceId: string | undefined, msg: string): string {
  * （那会覆盖用户已登录的站源），只把真因写进日志，免得下次又从头查一遍。
  */
 export function exploreFailHint(msg: string): string {
-  if (!/Malformed URL:\s*(undefined|null)/i.test(msg)) return '';
-  return '｜疑似源变量未初始化：脚本拼出的地址以 undefined 开头（如 {{GetUL()}} 依赖 source.getVariable().sourl）'
-    + ' ⇒ 该源需先「初始化/登录」写入变量，或修它自己的初始化守卫（常见写法 `v===null && Array.isArray(v)` 恒假）';
+  /**
+   * 形态一（`#650`）：地址以 `undefined` 开头 —— 模板 `{{GetUL()}}` 展开成了字面量。
+   * 形态二（`#657` 同一条源的登录脚本）：`Cannot set properties of undefined (setting 'length')`
+   * —— `sgv.urls.length = 0`，而 `sgv = JSON.parse(source.getVariable())` 里没有 `urls`。
+   * 两条的**根因是同一个**：源的变量袋没被初始化，而它自己的守卫写法恒假。
+   */
+  if (/Malformed URL:\s*(undefined|null)/i.test(msg)) {
+    return '｜疑似源变量未初始化：脚本拼出的地址以 undefined 开头（如 {{GetUL()}} 依赖 source.getVariable().sourl）'
+      + ' ⇒ 该源需先「初始化/登录」写入变量，或修它自己的初始化守卫（常见写法 `v===null && Array.isArray(v)` 恒假）';
+  }
+  if (/Cannot set properties of (undefined|null)/i.test(msg)) {
+    return '｜疑似源变量未初始化：`JSON.parse(source.getVariable())` 取到的对象缺键（如 `urls`）'
+      + ' ⇒ 先执行该源的「初始化/获取站源」，或修它的初始化守卫（常见写法恒假 ⇒ 默认值永远写不进去）';
+  }
+  return '';
 }
 
 export async function primeJsLibCached(ctx: EngineContext, lib: string | undefined): Promise<void> {  const urls = jsLibUrls(String(lib ?? ''));
@@ -701,7 +713,9 @@ function makeEnv(
       warnOnce(
         'header',
         `${baseUrl}`,
-        `源 header 规则异常（java.ajax 源级请求头），已退化为默认 UA：${detail}${frame ? ` |${frame.trim()}` : ''}`,
+        // `#657`：带上源 id —— 用户贴的日志只有这一句话，没有源身份 ⇒ 无法知道是哪条源的
+        // header 脚本产出非法 JSON（排查只能盲猜）。
+        `[源 ${ctx.sourceId} @ ${baseUrl}] header 规则异常（java.ajax 源级请求头），已退化为默认 UA：${detail}${frame ? ` |${frame.trim()}` : ''}`,
       );
     },
   });
