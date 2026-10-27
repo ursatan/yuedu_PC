@@ -1055,7 +1055,9 @@ watch(
       <input v-model="listQuery" class="disc-search src-filter" :placeholder="SOURCE_QUERY_PLACEHOLDER" />
 
       <!-- 分类同步按钮 -->
-      <button class="cat-sync" :disabled="b.loading || !b.sourceId" title="重新拉取分类（含 JS 动态分类），并清除当前分类筛选" @click="disc.onSourceChange(kind)">
+      <!-- `#655` 显式「刷新分类」必须**连引擎的分类缓存一起重探**（`refreshCats`）：
+           只传 force 只是清前端快照，引擎那层 `cms:cats:<源>`（7 天）还在 ⇒ 点完还是老分类。 -->
+      <button class="cat-sync" :disabled="b.loading || !b.sourceId" title="重新拉取分类（含 JS 动态分类与站点侧改动），并清除当前分类筛选" @click="disc.onSourceChange(kind, { refreshCats: true })">
         <span v-if="b.loading">⟳ 刷新分类中…</span>
         <span v-else>↻ 刷新分类（{{ b.filters[0]?.options.length ?? 0 }}）</span>
       </button>

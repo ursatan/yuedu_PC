@@ -98,10 +98,36 @@ function buildUrl(rule: CmsSource, p: SemanticParams): string {
 interface CatsCache {
   /** 生成时间（ms） */
   at: number;
+  /**
+   * `#655` **探针签名**：这套分类是「用哪套接口参数」探出来的。
+   * 用户改了 `apiUrl` / `catAc` / 参数名 / 请求头 / 备用域名之后，旧分类已经不代表这个源了，
+   * 必须重探 —— 否则「改了接口地址，发现页还是老站点的分类」，而且 7 天不自愈。
+   */
+  sig?: string;
   items: Array<{ label: string; typeId: string; url: string }>;
 }
 
 const CATS_TTL_MS = 7 * 24 * 3600 * 1000;
+
+/**
+ * `#655` 参与签名的字段 = **决定「探出来的分类长什么样」的那些**。
+ *
+ * ⚠️ 故意**不含 `blacklist`**：黑名单是「显示时过滤」，不是「探针条件」。
+ * 这样用户改黑名单后点刷新分类是**瞬间生效、零请求**的（缓存里的分类还在，
+ * 只是展示时按名单剔掉）—— 反过来把 blacklist 放进签名，改一次就要重探一次站点。
+ */
+function catsSig(rule: CmsSource): string {
+  return JSON.stringify([
+    rule.apiUrl,
+    rule.catAc ?? rule.acClass ?? '',
+    rule.acParam ?? '',
+    rule.typeParam ?? '',
+    rule.idsParam ?? '',
+    rule.format ?? '',
+    rule.header ?? null,
+    rule.siteDomains ?? null,
+  ]);
+}
 
 /** 四接口（对应 OmniFlow 的 searchAc / catAc / contentAc / detailAc） */
 type AcIface = 'search' | 'cat' | 'content' | 'detail';
@@ -314,10 +340,10 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
   }
 
   /** 写分类缓存（失败静默：缓存是增强，写不进去不该影响本次结果） */
-  private writeCats(ctx: EngineContext, items: CatsCache['items']): void {
+  private writeCats(ctx: EngineContext, rule: CmsSource, items: CatsCache['items']): void {
     const st = ctx.storage;
     if (!st || typeof st.set !== 'function' || !items.length) return;
-    const payload = JSON.stringify({ at: Date.now(), items } satisfies CatsCache);
+    const payload = JSON.stringify({ at: Date.now(), sig: catsSig(rule), items } satisfies CatsCache);
     void Promise.resolve(st.set(`cms:cats:${ctx.sourceId}`, payload)).catch(() => {});
   }
 
@@ -547,7 +573,22 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
      */
     const catsOnly = req?.extra?.['categoriesOnly'] === true;
     const cached = refresh ? null : await this.readCats(ctx);
-    if (cached && Date.now() - cached.at < CATS_TTL_MS) {
+    /**
+     * `#655` 缓存可用判据 = **未过期** 且 **探针签名一致**。
+     *
+     * 用户实测报的 bug 就在这里：`非凡资源` 填了 `cms.blacklist=电影片,连续剧,综艺片`，
+     * 发现页点「刷新分类」后那三个分类**还在**。真因不是黑名单没生效，而是发现页的
+     * 「刷新分类」走 `home`（`discover.ts` 的 `onSourceChange`），命中**分类 KV 缓存**后
+     * 直接 `cached.items.map(...)` 就返回了 —— **命中分支从来没套用黑名单**，
+     * 而缓存是 7 天 TTL、改 blacklist 也不会失效 ⇒ 看起来「填了没用」。
+     *
+     * 修法两条一起：
+     *  ① 命中分支**也**按黑名单过滤（显示时过滤，零请求 ⇒ 改黑名单立刻见效）；
+     *  ② 缓存带 `sig`，探针条件（apiUrl/参数名/请求头/备用域名）变了就视为未命中，
+     *     否则「换了接口地址，分类还是老站点的」。
+     */
+    const sigOk = !!cached && (cached.sig === undefined || cached.sig === catsSig(rule));
+    if (cached && sigOk && Date.now() - cached.at < CATS_TTL_MS) {
       let items: UnifiedItem[] = [];
       if (!catsOnly) {
         try {
@@ -558,12 +599,14 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
           /* 推荐位取不到不影响分类展示（用户点进分类再取也行） */
         }
       }
+      const black = blacklistOf(rule);
+      const options = cached.items
+        .filter((i) => !black.has(i.label) && !black.has(i.typeId))
+        .map((i) => ({ name: i.label, value: i.typeId }));
       return {
         items,
         page: emptyList().page,
-        filters: [
-          { name: '分类', key: 't', options: cached.items.map((i) => ({ name: i.label, value: i.typeId })) },
-        ],
+        filters: [{ name: '分类', key: 't', options }],
       };
     }
 
@@ -584,11 +627,21 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
     /**
      * 生成并缓存「分类名 + 该分类的请求 URL」。
      * URL 用**内容链的首选 ac**（detail 优先，卡片有封面），和 `category()` 实际请求一致。
+     *
+     * ⚠️ `#655` **必须存站点原样（`n.classes`），不能存过滤后的 `options`**：
+     * 缓存里若已经剔掉被屏蔽的分类，用户把黑名单清空后（探针条件没变、签名仍命中）
+     * 那些分类就**再也回不来了**，要等 7 天 TTL 或手动刷新。
+     * 黑名单是「展示层」的事 —— 缓存只负责「这个源现在有哪些分类」这个事实。
      */
     const catAc = explicitAc(rule, 'content') ?? AC_DEFAULTS.content[0] ?? 'detail';
     this.writeCats(
       ctx,
-      options.map((o) => ({ label: o.name, typeId: o.value, url: buildUrl(rule, { ac: catAc, t: o.value, pg: '1' }) })),
+      rule,
+      n.classes.map((c) => ({
+        label: String(c.type_name),
+        typeId: String(c.type_id),
+        url: buildUrl(rule, { ac: catAc, t: String(c.type_id), pg: '1' }),
+      })),
     );
     // `#654` 推荐位卡片同样按分类黑名单过滤（原来只过滤分类 chips，卡片会漏）
     const items = await this.mapList(ctx, rule, filterBlacklist(rule, n.list));

@@ -212,7 +212,18 @@ export const useDiscoverStore = defineStore('discover', () => {
     saveViewMode(mode);
   }
 
-  async function load(kind: string, action?: string, opts: { autoPickFirst?: boolean; force?: boolean } = {}) {
+  async function load(
+    kind: string,
+    action?: string,
+    /**
+     * `refreshCats`（`#655`）：**连引擎的分类缓存一起重探**。
+     *
+     * `force` 只清前端的 `#505` 快照；引擎里还有一层「分类 KV 缓存」（`cms:cats:<源>`，7 天 TTL），
+     * 那层不过期就不打站点 ⇒ 用户点了「刷新分类」，站点新增/改名的分类照样看不见。
+     * 只有「刷新分类 / 重算分类」这两个**显式**入口需要它；切源、首次进入都不传（要快）。
+     */
+    opts: { autoPickFirst?: boolean; force?: boolean; refreshCats?: boolean } = {},
+  ) {
     const b = bucket(kind);
     if (!b.sourceId) return;
     /**
@@ -281,7 +292,12 @@ export const useDiscoverStore = defineStore('discover', () => {
         }
         return;
       }
-      const r = (await runAction(b.sourceId, act, { filters: f, signal: ctrl.signal })) as {
+      const r = (await runAction(b.sourceId, act, {
+        filters: f,
+        signal: ctrl.signal,
+        // `#655` 显式刷新分类 ⇒ 让引擎跳过分类 KV 缓存重新探（切源/首进不传，保持秒开）
+        ...(opts.refreshCats && act === 'home' ? { extra: { refreshCategories: true } } : {}),
+      })) as {
         items?: Array<Record<string, unknown>>;
         filters?: DiscState['filters'];
         hint?: string;
@@ -483,7 +499,7 @@ export const useDiscoverStore = defineStore('discover', () => {
    * 答：**中断**。理由与 Legado 一致（见 `load()` 的注释）—— 上游换源就是重置后重跑，
    * 没有「排队等前一个」这条路径；等只会在慢源上白等好几秒。
    */
-  function onSourceChange(kind: string) {
+  function onSourceChange(kind: string, opts: { refreshCats?: boolean } = {}) {
     const b = bucket(kind);
     b.active = null;
     b.filters = [];
@@ -493,7 +509,7 @@ export const useDiscoverStore = defineStore('discover', () => {
     b.inputs = {}; // 切源/刷新分类：交互输入态重置（Legado 按源独立存 infoMap）
     // `#533`：同一个函数还兼任「↻ 刷新分类」按钮 ⇒ 必须 force（否则命中 `#505` 快照，
     // 源侧刚改的 blackId / exploreUrl 不生效）。切源时 force 也无害：新源本就没有缓存。
-    void load(kind, undefined, { autoPickFirst: true, force: true });
+    void load(kind, undefined, { autoPickFirst: true, force: true, ...(opts.refreshCats ? { refreshCats: true } : {}) });
   }
 
   /**
@@ -616,7 +632,7 @@ export const useDiscoverStore = defineStore('discover', () => {
     if (!b.sourceId) return;
     b.active = null; // 置空 → load 走 home 语义（重跑 exploreUrl），而不是 category
     // `#533`：CatToolbar「↻ 重算分类」与左栏「↻ 刷新分类」是同一条诉求（源定义可能已变）⇒ 同样 force
-    await load(kind, undefined, { force: true });
+    await load(kind, undefined, { force: true, refreshCats: true });
   }
 
   /** 首次进入某发现页：按 kind 选默认源（仅「具备发现能力 + 未禁用发现」的源）并加载 */
