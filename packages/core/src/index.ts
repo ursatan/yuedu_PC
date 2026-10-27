@@ -43,6 +43,8 @@ export * from './direct-link-upload';
 export * from './webdav';
 export * from './book-progress';
 export * from './user-store';
+// `#651` 源库存储：运行时**唯一**的源存储（SQLite，对齐上游 `book_sources` 表）
+export * from './source-store';
 /**
  * `#314`：`loginUrl` 形态识别（上游 `BaseSource.getLoginJs()`，书源/订阅源**共用**一条判据）
  * 与源登录信息族（`getLoginInfoMap` 等的**唯一实现**）。

@@ -17,22 +17,16 @@ import {
 const TARGETS = (process.argv[2] ?? '兽人小说站,Linpx,书旗小说,晋江文学,三五中文,霹雳书屋,点众阅读,禁漫天堂').split(',');
 
 function loadSources() {
-  const dir = 'data/sources/book-482';
+  // `#651`：语料已合并成单个 `data/seed/bookSource.json`（旧 `data/sources/book-482/` 已删）
+  const arr = JSON.parse(readFileSync('data/seed/bookSource.json', 'utf-8'));
   const out = [];
   const seen = new Set();
-  for (const f of readdirSync(dir).filter((x) => x.endsWith('.json'))) {
-    try {
-      const arr = JSON.parse(readFileSync(join(dir, f), 'utf-8'));
-      for (const s of Array.isArray(arr) ? arr : [arr]) {
-        if (!s || !s.bookSourceUrl) continue;
-        const key = String(s.bookSourceUrl) + '|' + String(s.bookSourceName);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(s);
-      }
-    } catch {
-      /* 坏文件跳过 */
-    }
+  for (const s of Array.isArray(arr) ? arr : [arr]) {
+    if (!s || !s.bookSourceUrl) continue;
+    const key = String(s.bookSourceUrl) + '|' + String(s.bookSourceName);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(s);
   }
   return out;
 }

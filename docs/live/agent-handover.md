@@ -96,7 +96,7 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 |-|-|-|
 | 代码仓库 | `F:\yuedu_PC`（本地 git，**无远端**） | 从备份/上一账号所在磁盘复制整个目录 |
 | 参考源码（只读） | `F:\legado`（Kotlin 上游，**语义以它为准**） | 克隆 `LegadoTeam/legado`。⚠️ 上游源码**不入库** |
-| 语料 · 文档 · 记忆 | `data/sources/book-482/` · `docs/{live,rounds,archive,ref}` · `memory/` | **都在仓库内 ✓**（记忆随 git 走） |
+| 语料 · 文档 · 记忆 | `data/seed/bookSource.json` · `docs/{live,rounds,archive,ref}` · `memory/` | **都在仓库内 ✓**（记忆随 git 走） |
 | **待办与编号** | ★ [`docs/live/backlog.md`](backlog.md)（**编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起） | **「下一步做什么」只看它** |
 | **引擎字段缺口** | [`docs/live/capability-inventory.md`](capability-inventory.md)（`#317` 起；`pnpm check:caps` 对不上 exit 1） | 改引擎字段/能力位前先跑一遍 |
 | 探针 | `tmp/probe-*`（**不在 git 里！**） | 换机器打包拷走（清单 `ref/probe-inventory-20260928.md`） |

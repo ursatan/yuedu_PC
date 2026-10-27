@@ -1,7 +1,7 @@
 /**
  * electron-builder 打包前准备：把运行所需资源拷入 apps/desktop。
  *  - web-dist/   前端构建产物（服务端 YUEDU_WEB_DIST 指向）
- *  - book-482/   源工作集（YUEDU_BOOK_DIR）——**仅开发/测试构建**
+ *  - ~~book-482/~~  已退役（）：开发构建也不再拷源，源只存在于 data/yuedu.db
  *  - cms/        CMS 源（YUEDU_CMS_DIR）——**仅开发/测试构建**
  * server-bundle.mjs / xhr-sync-worker.js 由 build-server.sh 产出。
  *
@@ -60,15 +60,23 @@ if (RELEASE) {
   );
   console.log('  ⚠️ 源由用户自行导入/新建；请确认 server/web/PC 三端产物内都搜不到书源文件。');
 } else {
-  // 源工作集（剔除索引等非源文件）
-  copyDir(path.join(root, 'data/sources/book-482'), bookDest);
-  for (const f of fs.readdirSync(bookDest)) {
-    if (f.startsWith('_')) fs.rmSync(path.join(bookDest, f));
+  /**
+   * `#651` **开发模式也不再拷源目录**。
+   *
+   * 源现在只有一处：`data/yuedu.db` 的 `sources` 表；空库时从 `data/seed/bookSource.json`
+   * （单个 Legado JSON 数组）自动铺底。继续拷「1 源 1 文件」目录，等于把已经退役的
+   * **第二种存储形态**又带回产物里 —— 那正是「同一个源两处存、两套 id」的来源。
+   */
+  let cleaned = 0;
+  for (const d of [bookDest, cmsDest]) {
+    if (fs.existsSync(d)) {
+      fs.rmSync(d, { recursive: true, force: true });
+      cleaned += 1;
+    }
   }
-
-  // CMS 源
-  if (fs.existsSync(cmsSrc)) copyDir(cmsSrc, cmsDest);
-
-  console.log('打包资源就绪（开发模式）：web-dist / book-482 / cms 已拷入 apps/desktop');
-  console.log('  ⚠️ 这是**开发/测试**构建，带源！对外发布请用：YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs');
+  console.log(
+    '打包资源就绪（开发模式）：web-dist 已拷入；**不带任何源文件**' +
+      (cleaned ? `（已清掉 ${cleaned} 处旧构建残留的源目录）` : ''),
+  );
+  console.log('  源由 data/yuedu.db 提供；空库时自动从 data/seed/bookSource.json 铺底。');
 }

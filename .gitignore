@@ -39,13 +39,20 @@ legado/
 others/
 
 # ── 运行时数据（含 Cookie 等凭据与用户数据，绝不入库）──────────────────
-# data/sources/ 是源语料（回归测试集），必须入库，故不整体忽略 data/
+# `#651`：源语料已合并成 `data/seed/bookSource.json`（单个 Legado JSON 数组，**要入库**）；
+# 旧的 `data/sources/book-NNN/*.json`（1 源 1 文件）与 `data/imported-sources.json` 已退役。
+# 源运行时唯一存储在 `data/yuedu.db`（下面的 *.db 规则已忽略），**不入库**。
 data/*.json
 data/*.html
 data/*.txt
 data/yuedu.db
 data/yuedu.db-wal
 data/yuedu.db-shm
+# 迁移/改造前的库备份（含用户数据）
+data/yuedu.db.*
+# 迁移前的旧数据留档（`#651` 备份，可能含用户私有源，绝不入库）
+data/backup-651/
+!data/seed/
 data/blobs/
 data/blobs-index.json
 # 登录窗口的浏览器 profile（每个源一份，含 Cookie/登录态凭据，~15MB/源）——绝不入库

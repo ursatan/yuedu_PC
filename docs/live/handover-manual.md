@@ -27,7 +27,7 @@ packages/facade/src/hub.ts    源注册/状态/用户数据/行动调度
 apps/server/src/index.ts      Fastify REST（/api/sources · /api/run · /api/user/* · /api/diag …）
 apps/desktop/                 Electron 外壳 + build-server.sh（打包 server-bundle.mjs）
 apps/web/                     Vue3 + Vite 前端（ReaderOverlay.vue = 阅读浮层）
-scripts/baseline.mjs          全量/定向基线（回归护栏）· data/sources/book-482/ = 语料（484 JSON / 363 带 exploreUrl）
+scripts/baseline.mjs          全量/定向基线（回归护栏）· data/seed/bookSource.json = 语料（485 源）· 源库 = data/yuedu.db
 tmp/                          探针与临时产物（**被 .gitignore 忽略**）
 ```
 
@@ -53,8 +53,7 @@ Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue
 ```
 ```bash
 # ③ 启动（后台）+ ④ 健康检查（★ 别用 curl localhost：本机 http_proxy 会把它拦成 502）
-cd /f/yuedu_PC && PORT=3000 YUEDU_SERVER_DIR=apps/desktop YUEDU_BOOK_DIR=data/sources/book-482 \
-  YUEDU_CMS_DIR=apps/server/sources/cms YUEDU_COOKIES_FILE=data/cookies.json \
+cd /f/yuedu_PC && PORT=3000 YUEDU_SERVER_DIR=apps/desktop YUEDU_COOKIES_FILE=data/cookies.json \
   node --max-old-space-size=4096 apps/desktop/server-bundle.mjs > /f/yuedu_PC/tmp/server-3000.log 2>&1 &
 
 node -e "fetch('http://127.0.0.1:3000/api/sources').then(r=>console.log('HTTP',r.status)).catch(e=>console.log('DOWN',e.message))"

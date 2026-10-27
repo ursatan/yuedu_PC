@@ -14,7 +14,7 @@ Legado 的 `exploreUrl` 有**三种形态**（判据 `classifyExploreRule`，与
 | **JSON / 对象数组** | `[{"title":"都市","url":"/dushi/"}]` | 先 `JSON.parse`，失败回落按 JS 字面量求值（单引号、无引号键都合法） |
 | **文本** | `完结::/wanjie/&&都市::/dushi/` | 按 `&&`/换行切分，每行「名称::URL」 |
 
-三种形态的语料实测（`data/sources/book-482`，364 个有发现页的源）：**json 151 · js 96 · text 117** ——
+三种形态的语料实测（原 `data/sources/book-482`，现 `data/seed/bookSource.json`；364 个有发现页的源）：**json 151 · js 96 · text 117** ——
 所以不能只支持一种。
 
 结果面板给：**形态 · 分类 N 个（可点 M 个）· 每个 title → 首页 / 次页 · 问题 · 可自动纠正项**。

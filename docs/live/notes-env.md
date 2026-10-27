@@ -35,7 +35,7 @@
 - 跨调用长驻进程用 `run_in_background: true`（**别用 `( … & )`**：会被回收）；**能把「启动+探活+探针+杀进程」放进同一次调用最好**。
 - **换端口复核**：旧进程占端口 ⇒ 新实例静默 `EADDRINUSE`、请求全打旧 bundle。
 - ★★ **源目录与数据目录是两套变量，临时实例必须带全四个**（2026-10-06 `#302` 冒烟踩的，代价 ≈1 小时）：
-  `start-server.bat:96-97` 设 `YUEDU_BOOK_DIR=data/sources/book-482` + `YUEDU_CMS_DIR=apps/server/sources/cms`；
+  `start-server.bat` 里 `YUEDU_BOOK_DIR` **已注释**；`#651` 起源只从 `data/yuedu.db` 读，这两个变量只剩「首次迁移」用途；
   而 `index.ts:135-136` 的缺省是**语料目录** `tests/fixtures/sources/book`（**不随 `YUEDU_DATA_DIR` 走**）。
   只设 `YUEDU_DATA_DIR` 的副本实例 ⇒ 源全从语料加载 ⇒ **用户自导的源不存在 ⇒ 书架书 `SOURCE_NOT_FOUND`**，
   症状极像引擎缺陷。**判据**：`/api/sources/:id` 404 + 探针（同代码 importSource）却 200 ⇒ 查启动脚本的环境变量。

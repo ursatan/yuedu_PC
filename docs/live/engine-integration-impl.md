@@ -80,10 +80,14 @@ Rhino 允许**数组解构形参不加括号**（`[['男频','1']].map([title,id
 
 ## 10. 用户源持久化与导入
 
-- **两套源**：文件源（`data/sources/book-482/*.json`，id = 文件名）与用户源（粘贴/上传/URL 导入/新建）。
-- 用户源 + 文件源开关存 `data/imported-sources.json`（`sources` / `removed` 墓碑 / `states`）；启动时在 `loadDir`
-  **之后**回灌（同 id 以文件源优先）。**删除用墓碑**（不删磁盘文件），`POST /api/sources/restore-removed` 一键恢复。
-- **统一落盘入口** `persistSource(id)`：raw 有文件写文件、无文件写覆盖层，**两种情况都记 state**。
+- ★ **`#651` 起只有一处存储**：`data/yuedu.db` 的 `sources` / `sources_trash`（SQLite，对齐上游
+  `book_sources` 表）。**唯一标识 = `identity`（=`bookSourceUrl`）**，部分唯一索引强制同源只有一条；
+  `id` 只是路由别名。旧的「目录 1 源 1 文件（id=文件名）+ `imported-sources.json` 覆盖层」已退役
+  （同源会两处各存一份、id 不同 ⇒ 「按名字找不到源」的根因）。
+- **删除 = 整行进回收站**（raw 一起搬）⇒ 任何源都可 `POST /api/sources/restore-removed` 恢复；
+  不再区分「文件源/用户源」。**统一落盘入口** `persistSource(id)` → `sourceLayer.remember+persist`。
+- 语料：`data/seed/bookSource.json`（单个 Legado 数组）；空库时自动铺底。查找/导出用
+  `npx tsx scripts/src.mts find|show|export`（人和 agent 都走这一条）。
 - 导入解析放**服务端**（`facade/src/importer.ts`，纯函数 + 单测）：预览与入库用**同一份**识别/去重规则（否则
   「预览说 29 条新增、点导入却 0 条」）。支持 Legado 书源 / MacCMS 源 / `name,apiUrl` 清单；**没有 TVBox 引擎**
   故不支持 TVBox 配置，XML/RSS 如实拒绝。

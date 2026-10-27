@@ -13,22 +13,16 @@ import {
 } from '../packages/core/src/index.ts';
 
 const NAME = process.argv[2] ?? '点众阅读';
-const dir = 'data/sources/book-482';
+// `#651`：语料已合并成单个 `data/seed/bookSource.json`（旧 `data/sources/book-482/` 已删）
+const ALL = JSON.parse(readFileSync('data/seed/bookSource.json', 'utf-8'));
 const seen = new Set();
 const list = [];
-for (const f of readdirSync(dir).filter((x) => x.endsWith('.json'))) {
-  try {
-    const arr = JSON.parse(readFileSync(join(dir, f), 'utf-8'));
-    for (const s of Array.isArray(arr) ? arr : [arr]) {
-      if (!s || !String(s.bookSourceName ?? '').includes(NAME)) continue;
-      const key = String(s.bookSourceUrl) + '|' + String(s.bookSourceName);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      list.push(s);
-    }
-  } catch {
-    /* skip */
-  }
+for (const s of Array.isArray(ALL) ? ALL : [ALL]) {
+  if (!s || !String(s.bookSourceName ?? '').includes(NAME)) continue;
+  const key = String(s.bookSourceUrl) + '|' + String(s.bookSourceName);
+  if (seen.has(key)) continue;
+  seen.add(key);
+  list.push(s);
 }
 
 const mk = () => ({

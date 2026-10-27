@@ -63,5 +63,6 @@ test('#646 Elements.outerHtml：拼接全部 + 实时序列化（remove 后不�
   assert.ok(!out.includes('cnt'), `不应残留被 remove 的 span：${out}`);
   assert.ok(!out.includes('>0<'), `不应残留计数文本 0：${out}`);
 
-  await pool.dispose?.();
+  // worker 池的收尾方法不在 `JsSandboxPool` 契约里（只有具体实现有）⇒ 显式窄化，别用 `any`
+  await (pool as unknown as { dispose?: () => Promise<void> }).dispose?.();
 });

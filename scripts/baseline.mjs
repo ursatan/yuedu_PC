@@ -134,30 +134,42 @@ function checkKeyWordUsable(kw) {
  */
 const DEFAULT_KEYWORDS = ['我的'];
 
-/** 源 id → checkKeyWord（文件源从语料读；导入源从 overlay 读） */
+/**
+ * `#651` **源库只有一处**：`data/yuedu.db` 的 `sources` 表（原来是
+ * `data/sources/book-482/*.json` + `data/imported-sources.json` 两处，已退役）。
+ *
+ * 为什么 baseline 也要跟着改：它按 **源 id** 取 `checkKeyWord` / 能力位，
+ * 而旧实现按目录文件名反推 id —— 目录删掉后若不改，基线会静默「0 个源」。
+ * 直接读 SQLite（`node:sqlite` 内置，无需 tsx）。
+ */
+const SOURCE_DB = process.env.YUEDU_SOURCE_DB ?? 'data/yuedu.db';
+function readSourceRows() {
+  try {
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+    const db = new DatabaseSync(SOURCE_DB, { readOnly: true });
+    const rows = db.prepare('SELECT id, raw FROM sources ORDER BY custom_order ASC, id ASC').all();
+    db.close();
+    return rows
+      .map((r) => {
+        try {
+          return { id: String(r.id), raw: JSON.parse(String(r.raw)) };
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  } catch (e) {
+    console.warn('[baseline] ⚠️ 读源库失败（' + SOURCE_DB + '）：' + (e && e.message ? e.message : e));
+    return [];
+  }
+}
+
+/** 源 id → checkKeyWord（全部来自源库） */
 function keywordMap() {
   const m = new Map();
-  const dir = 'data/sources/book-482';
-  if (existsSync(dir)) {
-    for (const f of readdirSync(dir)) {
-      if (!f.endsWith('.json')) continue;
-      try {
-        const j = JSON.parse(readFileSync(join(dir, f), 'utf8'));
-        const kw = j?.ruleSearch?.checkKeyWord;
-        if (checkKeyWordUsable(kw)) m.set(f.replace(/\.json$/, ''), kw);
-      } catch {
-        /* 跳过坏文件 */
-      }
-    }
-  }
-  try {
-    const ov = JSON.parse(readFileSync('data/imported-sources.json', 'utf8'));
-    for (const s of ov.sources ?? []) {
-      const kw = s?.raw?.ruleSearch?.checkKeyWord;
-      if (s?.id && checkKeyWordUsable(kw)) m.set(s.id, kw);
-    }
-  } catch {
-    /* 无 overlay */
+  for (const { id, raw } of readSourceRows()) {
+    const kw = raw?.ruleSearch?.checkKeyWord;
+    if (checkKeyWordUsable(kw)) m.set(id, kw);
   }
   return m;
 }
@@ -220,29 +232,9 @@ if (!['auto', 'search', 'explore', 'both'].includes(CHAIN)) throw new Error(`--c
  */
 function fileCapMap() {
   const m = { search: new Set(), explore: new Set() };
-  const dir = 'data/sources/book-482';
-  if (existsSync(dir)) {
-    for (const f of readdirSync(dir)) {
-      if (!f.endsWith('.json')) continue;
-      try {
-        const j = JSON.parse(readFileSync(join(dir, f), 'utf8'));
-        const id = f.replace(/\.json$/, '');
-        if (String(j?.searchUrl ?? '').trim()) m.search.add(id);
-        if (String(j?.exploreUrl ?? '').trim()) m.explore.add(id);
-      } catch {
-        /* 跳过坏文件 */
-      }
-    }
-  }
-  try {
-    const ov = JSON.parse(readFileSync('data/imported-sources.json', 'utf8'));
-    for (const s of ov.sources ?? []) {
-      if (!s?.id) continue;
-      if (String(s?.raw?.searchUrl ?? '').trim()) m.search.add(s.id);
-      if (String(s?.raw?.exploreUrl ?? '').trim()) m.explore.add(s.id);
-    }
-  } catch {
-    /* 无 overlay */
+  for (const { id, raw } of readSourceRows()) {
+    if (String(raw?.searchUrl ?? '').trim()) m.search.add(id);
+    if (String(raw?.exploreUrl ?? '').trim()) m.explore.add(id);
   }
   return m;
 }

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
 import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
-import { EngineHub, createVaultStore, sealJsonFile, openJsonFile } from '@yuedu/facade';
+import { EngineHub, createVaultStore, sealJsonFile, openJsonFile, deriveId } from '@yuedu/facade';
 import { createDoctorPatrol } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
 // `#560` 书源目录解析（默认值不再指向测试夹具；带来源与告警）
 import { resolveBookDir } from './source-dirs';
@@ -43,6 +43,8 @@ import {
   // `#558` 试跑物料取页链（详情←发现/搜索、目录←详情、正文←目录）+ 物料格式化
   resolveMaterial,
   formatMaterial,
+  // `#651` 源库存储（SQLite）
+  SourceDb,
 } from '@yuedu/core';
 import type { LocalBookImport, SiteCustomize, UnifiedDetail } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
@@ -92,7 +94,9 @@ import { createSiteCustomizeStore } from './site-customize-store';
 import { startStallWatch, trackStart } from './stall-watch';
 // `#476` TTY 日志卸载：控制台写挪到 worker 线程（Windows conhost 同步写是 5s stall 真因）
 import { installOffloadedLogSink } from './log-sink';
-import { SourceOverlay } from './source-overlay';
+// `#651` 源库：运行时唯一的源存储（SQLite，替代旧的 `source-overlay.ts` JSON 覆盖层）
+import { SourceDbLayer } from './source-db';
+import { migrateLegacySources } from './source-migrate';
 // `#310` 能力事实（hasSearch / hasExplore）—— 抽成纯函数以便单测（见 src/source-caps.ts）
 import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStartPage } from './source-caps';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
@@ -676,93 +680,124 @@ if (fs.existsSync(LOGIN_INFO_FILE)) {
   }
 }
 
-// ---- 源持久化（loadDir 以文件名为 id；校验标记 / 手动编辑自动写回磁盘，重启不丢） ----
-const fileForSource = (id: string): string | undefined => {
-  if (!/^[\w.-]+$/.test(id)) return undefined; // 防路径穿越（URL 型 id 天然排除）
-  for (const dir of [BOOK_DIR, CMS_DIR]) {
-    const p = path.join(dir, `${id}.json`);
-    if (fs.existsSync(p)) return p;
+// ---- 源库（`#651` **单一存储**；旧的「文件源目录 + JSON 覆盖层」已退役）----
+/**
+ * `#651` 运行时唯一的源存储 = `data/yuedu.db` 的 `sources` / `sources_trash`。
+ *
+ * 为什么换掉旧的两处（`data/sources/book-482/*.json` + `data/imported-sources.json`）：
+ *  · 同一个源可能在两处各存一份、id 还不一样（实测 速读谷 / 📚木里聚合）⇒ 按名字只翻一处
+ *    就会「找不到源文件」——这正是用户报的原话；
+ *  · 目录形态要求「文件名即 id」，而文件名必须 `safeSourceId` 安全化（多对一）⇒ **身份被文件名绑架**，
+ *    id 会漂移。上游 legado 没有这个概念：`book_sources` 表 + `bookSourceUrl` 主键。
+ * @see ../packages/core/src/source-store/sqlite.ts  （上游逐条对照 + 2000 源实测）
+ * @see ./source-db.ts                                （hub 适配层，方法名与旧覆盖层一一对应）
+ */
+const SOURCE_DB_FILE = process.env.YUEDU_SOURCE_DB ?? path.join(DATA_DIR, 'yuedu.db');
+const sourceDbOpen = SourceDb.open({ file: SOURCE_DB_FILE });
+for (const w of sourceDbOpen.warnings) console.warn(`[yuedu] ⚠️ ${w}`);
+
+const IMPORTED_FILE = process.env.YUEDU_IMPORTED_FILE ?? path.join(DATA_DIR, 'imported-sources.json');
+const SEED_FILE = process.env.YUEDU_SOURCE_SEED ?? path.join(REPO_ROOT, 'data', 'seed', 'bookSource.json');
+
+/**
+ * 首次启动（表空）时从哪儿来，按优先级：
+ *  ① **旧数据**（目录 + 覆盖层）→ 一次性搬迁（幂等；搬完这两个位置就可删，`#651` 已删）；
+ *  ② `data/seed/bookSource.json`（Legado JSON 数组）→ 新机器/新克隆铺底。
+ * 两者都没有 ⇒ 空库启动，但**必须喊出来**（静默空库会让用户以为「源全丢了」）。
+ */
+function seedFromJsonFile(file: string): number {
+  const text = fs.readFileSync(file, 'utf8');
+  const parsed = JSON.parse(text) as unknown;
+  const arr = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray((parsed as { sources?: unknown[] })?.sources)
+      ? ((parsed as { sources: unknown[] }).sources)
+      : [parsed];
+  const rows: Array<Parameters<typeof sourceDbOpen.db.upsert>[0]> = [];
+  const now = Date.now();
+  for (const raw of arr) {
+    if (!raw || typeof raw !== 'object') continue;
+    let kind = 'legado';
+    try {
+      kind = hub.registry.detect(raw).kind;
+    } catch {
+      /* 识别不了：按 legado 存，加载时再判 */
+    }
+    rows.push({ id: deriveId(raw, kind), kind, raw, addedAt: now, updatedAt: now });
   }
-  return undefined;
-};
-function persistRaw(id: string): boolean {
-  const f = fileForSource(id);
-  if (!f) return false;
-  try {
-    const s = hub.sources.get(id);
-    if (!s) return false;
-    fs.writeFileSync(f, JSON.stringify(s.raw, null, 1));
-    return true;
-  } catch {
-    return false;
+  sourceDbOpen.db.upsertMany(rows);
+  return rows.length;
+}
+
+if (sourceDbOpen.db.count() === 0) {
+  /**
+   * ⚠️ **绝不能从测试夹具迁移**（`#560` 事故的复刻点）：
+   * `resolveBookDir` 在 `data/sources` 不存在时会退到 `tests/fixtures/sources/book`
+   * （501 个文件、文件名多为数字）。旧代码靠 `.bat` 里的 `YUEDU_BOOK_DIR` 遮盖，
+   * 现在目录已删除 ⇒ 不设防就会把 501 个夹具源当成「用户的源」搬进库。
+   */
+  const legacyDirs = BOOK_DIR_INFO.origin === 'fixtures' ? [] : [BOOK_DIR, CMS_DIR];
+  const hasLegacy = fs.existsSync(IMPORTED_FILE) || legacyDirs.some((d) => fs.existsSync(d));
+  if (hasLegacy) {
+    /**
+     * 搬迁的**去重规则**（见 `source-migrate.ts` 头注）：同一 `bookSourceUrl` 以目录源为准，
+     * 因为书架 `books.origin` 引用的是目录源的 id（实测速读谷有 9 本书挂在它上面）。
+     */
+    migrateLegacySources({
+      db: sourceDbOpen.db,
+      dirs: legacyDirs,
+      ...(fs.existsSync(IMPORTED_FILE) ? { overlayFile: IMPORTED_FILE } : {}),
+      log: (m) => console.log(`[yuedu] ${m}`),
+    });
+  }
+  if (sourceDbOpen.db.count() === 0 && fs.existsSync(SEED_FILE)) {
+    try {
+      const n = seedFromJsonFile(SEED_FILE);
+      console.log(`[yuedu] 源库为空，已从种子导入 ${n} 条：${SEED_FILE}`);
+    } catch (e) {
+      console.error('[yuedu] 种子导入失败：', e instanceof Error ? e.message : e);
+    }
+  }
+  if (sourceDbOpen.db.count() === 0) {
+    console.warn(
+      `[yuedu] ⚠️ 源库为空（${SOURCE_DB_FILE}）：既没有旧数据可搬，也没有种子文件 ${SEED_FILE}。` +
+        `用界面导入，或 node scripts/src.mts import <文件>。`,
+    );
   }
 }
 
-const loadedBook = hub.loadDir(BOOK_DIR);
-const loadedCms = hub.loadDir(CMS_DIR);
-
-/**
- * `#645` 从磁盘源文件现读名字（回收站里文件源条目的兜底 —— 墓碑迁移进来的老条目没有 name）。
- * 带 Map 缓存：回收站通常就几条，且名字不会变（改了也是 `persistRaw` 重写）。
- */
-const sourceFileNameCache = new Map<string, string | undefined>();
-const nameOfSourceFile = (id: string): string | undefined => {
-  if (sourceFileNameCache.has(id)) return sourceFileNameCache.get(id);
-  const f = fileForSource(id);
-  let name: string | undefined;
-  try {
-    if (f) {
-      const j = JSON.parse(fs.readFileSync(f, 'utf-8')) as Record<string, unknown>;
-      const n = j['bookSourceName'] ?? j['sourceName'] ?? j['name'];
-      if (typeof n === 'string' && n) name = n;
-    }
-  } catch {
-    /* 坏文件：名字就空着 */
-  }
-  sourceFileNameCache.set(id, name);
-  return name;
-};
-
-// ---- 用户源覆盖层（Web 界面导入/新建的源 + 删除墓碑）----
-// 没有它：界面导入的源只活在内存，重启即消失；删掉的文件源重启又回来。
-const IMPORTED_FILE = process.env.YUEDU_IMPORTED_FILE ?? path.join(DATA_DIR, 'imported-sources.json');
-const isFileBacked = (id: string): boolean => !!fileForSource(id);
-const overlay = new SourceOverlay(IMPORTED_FILE, hub, isFileBacked);
-const ov = overlay.apply();
+const sourceLayer = new SourceDbLayer(sourceDbOpen.db, hub);
+const ov = sourceLayer.apply();
 
 // `#483`：源都注册完了才恢复 Cookie（顺序错了会静默全丢，见上面 restoreSourceCookies 的说明）
 restoreSourceCookies();
 
 /**
- * `#560` **起服务第一件事：把「读的是哪个源目录」喊出来**。
- *
- * 事故现场是「源 id 突然全变数字、导入的 v3.9.61 不见了」—— 根因是直接 `node server-bundle.mjs`
- * 起服务时 `BOOK_DIR` 落到了 `tests/fixtures/sources/book`（夹具，499/502 是数字文件名），
- * 而 .bat 里那行 `YUEDU_BOOK_DIR` 遮盖了默认值，于是「走 .bat 正常、手动起就错」且**零提示**。
- * 现在无论走哪条路，启动日志第一行就写明目录、来源与条数；落夹具时额外打一条醒目告警。
+ * `#560` 的教训保留在这里：**起服务必须把「源从哪来、有多少」喊出来**。
+ * 旧版喊的是目录（`BOOK_DIR`），现在喊的是库文件 + 条数 + 回收站条数。
  */
 console.log(
-  `[yuedu] 书源目录：${BOOK_DIR}（${BOOK_DIR_INFO.count} 个 .json · 来源 ` +
-    `${BOOK_DIR_INFO.origin === 'env' ? 'YUEDU_BOOK_DIR' : BOOK_DIR_INFO.origin === 'data' ? 'data/sources 最新批次' : '**测试夹具**'}）`,
-);
-if (BOOK_DIR_INFO.warning) console.warn(`[yuedu] ⚠️ ${BOOK_DIR_INFO.warning}`);
-
-console.log(
-  `[yuedu] 已加载源：${loadedBook.length} 书源 + ${loadedCms.length} CMS 源；` +
-  `用户源覆盖层：恢复 ${ov.restored} 条 / 删除墓碑 ${ov.tombstoned} 条` +
-  (ov.restated ? ` / 开关恢复 ${ov.restated} 条` : '') +
-  (ov.failed ? ` / 失败 ${ov.failed}` : '') +
-  `；引擎：${hub.registry.list().map((e) => e.kind).join(', ')}`,
+  `[yuedu] 源库：${SOURCE_DB_FILE}（${sourceLayer.size} 条 · 回收站 ${sourceLayer.removedIds().length} 条）` +
+    `；本次装载 ${ov.restored} 条` +
+    (ov.failed ? ` / 失败 ${ov.failed}` : '') +
+    `；引擎：${hub.registry.list().map((e) => e.kind).join(', ')}`,
 );
 /**
- * 源改动统一落盘入口（调用方不必关心是文件源还是用户源）：
- *  · raw  → 有磁盘文件就写回文件（persistRaw），没有就存进覆盖层（remember 内部分支）
- *  · state→ **两种源都要记**：raw 里通常没有 enabled 字段，用户改的开关只能靠覆盖层活过重启
+ * 夹具目录告警（`#560` 保留判据）：现在它**不参与装载**，只在「首次迁移」时才是风险，
+ * 而迁移那边已经用 `legacyDirs` 把 fixtures 排除了。所以这里只提示一句、不吓人。
+ */
+if (BOOK_DIR_INFO.origin === 'fixtures') {
+  console.log('[yuedu] 书源目录解析到测试夹具 —— 已忽略（源只从源库读；迁移也不会用夹具）。');
+}
+
+/**
+ * 源改动统一落盘入口（**只有一条路**）：
+ *  · raw  → 整行写回源库（`remember` 排队 + `persist` 一次事务）
+ *  · state→ 同一行三个列，不再有「文件源开关寄存在覆盖层」的第二套映射
  */
 function persistSource(id: string): void {
-  persistRaw(id);
-  overlay.remember(id);
-  overlay.persist();
+  sourceLayer.remember(id);
+  sourceLayer.persist();
 }
 
 // ---------------------------------------------------------------------------
@@ -2563,10 +2598,10 @@ app.get('/api/sources', async (req) => {
     kind: q.kind,
     enabled: q.enabled === undefined ? undefined : q.enabled === 'true',
   });
-  // removed：被界面删掉、但文件仍在磁盘上的源 id（可一键恢复）
-  // trash（`#645`）：回收站清单 —— 有名字/删除时间，文件源的名字从磁盘文件现读（带缓存）
-  const trash = overlay.trashList().map((t) => ({ ...t, name: t.name ?? nameOfSourceFile(t.id) }));
-  return { total: list.length, sources: list.map(publicSource), removed: overlay.removedIds(), trash };
+  // removed：回收站里的 id（可一键恢复）
+  // trash（`#645`/`#651`）：回收站清单 —— 名字/删除时间都在库里，不再需要「从磁盘文件现读」
+  const trash = sourceLayer.trashList();
+  return { total: list.length, sources: list.map(publicSource), removed: sourceLayer.removedIds(), trash };
 });
 
 // 取单个源（含原始配置，供编辑）
@@ -2590,19 +2625,19 @@ app.post<{ Querystring: { preferred?: string } }>('/api/sources', async (req, re
         try {
           const r = hub.importSource(raw, opts);
           imported++;
-          overlay.remember(r.id); // 用户源落盘（重启不丢）
+          sourceLayer.remember(r.id); // 落库（重启不丢）
           results.push({ ok: true, id: r.id, name: r.name });
         } catch (e) {
           results.push({ ok: false, name: String((raw as Record<string, unknown>)?.['bookSourceName'] ?? ''), error: String(e instanceof Error ? e.message : e).slice(0, 120) });
         }
       }
-      overlay.persist();
+      sourceLayer.persist();
       return { imported, failed: body.length - imported, results };
     }
     if (!body || typeof body !== 'object') return reply.code(400).send({ error: 'BAD_BODY' });
     const r = hub.importSource(body, opts);
-    overlay.remember(r.id);
-    overlay.persist();
+    sourceLayer.remember(r.id);
+    sourceLayer.persist();
     return { ...r, state: undefined };
   } catch (e) {
     return reply.code(400).send({ error: String(e instanceof Error ? e.message : e) });
@@ -2693,24 +2728,19 @@ app.post<{
     ...(selectedRows ? { onlyIndexes: selectedRows } : {}),
   });
   /**
-   * `#507` **导入必须分两条路落盘**（用户实测：导入 v3.9.61 后重启即丢，回到旧版）。
+   * `#507` 的老坑（「导入成功但重启即丢，回到旧版」）在 `#651` 之后**结构性消失**：
+   * 旧实现要分两条路落盘（文件源写回同名文件 / 用户源进 JSON 覆盖层），漏一条就丢；
+   * 现在只有一条路 —— 整行写进 `sources` 表，`dedupe: overwrite` 与否都一样。
    *
-   * 真因：当导入的源 id **与已有「文件源」相同**（`dedupe: overwrite` 判定 `updated`）时，
-   * `importRows` 只改了 hub 内存；而 overlay 的 `persist()` 里有
-   * `if (isFileBacked(id)) continue`（文件源不重复进覆盖层，这是对的）⇒
-   * **没有任何代码把改动写回那个文件** ⇒ 内存态有效、磁盘还是旧内容 ⇒ 重启/刷新即还原。
-   *
-   * 文件源 ⇒ `persistRaw`（写回同名文件）；用户源 ⇒ `overlay.remember`（进覆盖层）。
-   * 两者都要，且只 `persist()` 一次（批量导入 N 个源时不重复写 6.8MB 快照）。
+   * 仍然保留「先收集、再一次事务写」：批量导入 2000 条时逐条提交会慢一个数量级。
    */
   for (const r of res.results) {
     if (!r.ok || r.action === 'skipped') continue;
-    persistRaw(r.id);
-    overlay.remember(r.id);
+    sourceLayer.remember(r.id);
   }
-  overlay.persist();
+  sourceLayer.persist();
   // 等落盘完成再响应：否则「导入成功」的提示与磁盘状态不一致（用户重启即丢）
-  await overlay.whenIdle();
+  await sourceLayer.whenIdle();
   return {
     format: parsed.format,
     parsedTotal: parsed.parsedTotal,
@@ -2725,9 +2755,9 @@ app.post<{
 async function replaceSourceById(id: string, raw: unknown, reply: FastifyReply) {
   try {
     const r = hub.replaceSource(id, raw);
-    persistSource(id); // 编辑落盘（异步）
-    // `#507` 等落盘完成再响应：保存按钮返回即代表「已进磁盘」，重启不丢
-    await overlay.whenIdle();
+    persistSource(id); // 编辑落库
+    // `#507` 等落盘完成再响应：保存按钮返回即代表「已进库」，重启不丢
+    await sourceLayer.whenIdle();
     return r;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -3343,22 +3373,20 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id/login', async (req, rep
  */
 async function removeSourceById(id: string, reply: FastifyReply) {
   /**
-   * `#645` **删除前先取快照**：`hub.removeSource` 之后 hub 里就没有这个源了，
-   * 而 `overlay.forget` 要靠它给文件源记名字（用户源自己有 `entries` 快照兜底）。
-   * 拿不到快照的兜底由 `forget` 内部处理（只记 id，恢复入口仍在）。
+   * `#645`/`#651` **删除前先取快照**：`hub.removeSource` 之后 hub 里就没有这个源了。
+   * 库里还有整行（正常路径都由 `forget` 从库里取），快照是「刚 import 还没落库就删」时的兜底。
    */
   const before = hub.sources.get(id);
   const snap = before
     ? { kind: before.kind, name: before.name, raw: before.raw, state: before.state, addedAt: before.addedAt }
     : undefined;
-  const isFile = !!fileForSource(id); // 要在删除前判断
   const ok = hub.removeSource(id);
   if (!ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
   // `#238` 置顶名单里不能留悬空 id（它会一直占着一个排序位，且 applyPinOrder 会跳过它）
   cleanupPins();
-  // `#645`：两种源都进回收站 —— 用户源连 raw 一起存（盘上没有副本），文件源只记 id/name（文件不删）
-  overlay.forget(id, snap);
-  overlay.persist();
+  // `#645`/`#651`：整行进回收站（raw 一起存）⇒ 任何源都可恢复，不再分「文件源/用户源」
+  sourceLayer.forget(id, snap);
+  sourceLayer.persist();
   /**
    * **清理该源的运行时数据**（登录信息 / 登录头 / Cookie / 源变量 / 源级 KV / 源缓存）。
    *
@@ -3385,7 +3413,7 @@ async function removeSourceById(id: string, reply: FastifyReply) {
   } catch {
     /* 落盘失败不影响内存态（与其它端点同口径） */
   }
-  return { removed: id, softDeleted: isFile, clearedKeys: cleared };
+  return { removed: id, softDeleted: true, clearedKeys: cleared };
 }
 
 /** `#647` 删除源（body 版）：`POST /api/sources/delete { id }` —— 超长 id 不再撞 URL 长度。 */
@@ -3404,17 +3432,18 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) =>
  *  恢复 = 从墓碑移除 + 重新扫描源目录（删掉的文件源回来）。 */
 app.post<{ Body: { ids?: string[] } }>('/api/sources/restore-removed', async (req) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter((x) => typeof x === 'string') : undefined;
-  const cleared = ids && ids.length ? overlay.restoreSome(ids) : overlay.clearRemoved();
-  overlay.persist();
-  const book = hub.loadDir(BOOK_DIR);
-  const cms = hub.loadDir(CMS_DIR);
-  return { cleared, total: book.length + cms.length };
+  const cleared = ids && ids.length ? sourceLayer.restoreSome(ids) : sourceLayer.clearRemoved();
+  /**
+   * `#651`：不再需要「重新扫目录把文件源拉回来」—— 回收站里存的是整行 raw，
+   * 恢复 = 搬回 `sources` 表 + 重新 importSource。`total` 仍按 hub 现有条数回，
+   * 前端只用它刷新列表，语义从「扫目录后的总数」变成「真实总数」（更准）。
+   */
+  return { cleared, total: hub.listSources().length };
 });
 
 /** `#269` 清空已删除列表：`#645` 起语义 = **恢复全部**（旧文案里「清空墓碑⇒全回来」的行为不变） */
 app.post('/api/sources/clear-removed', async () => {
-  const cleared = overlay.clearRemoved();
-  overlay.persist();
+  const cleared = sourceLayer.clearRemoved();
   return { cleared };
 });
 
@@ -3425,8 +3454,7 @@ app.post('/api/sources/clear-removed', async () => {
  */
 app.post<{ Body: { ids?: string[] } }>('/api/sources/purge-removed', async (req) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter((x) => typeof x === 'string') : [];
-  const purged = ids.length ? overlay.purgeSome(ids) : overlay.purgeSome(overlay.removedIds());
-  overlay.persist();
+  const purged = ids.length ? sourceLayer.purgeSome(ids) : sourceLayer.purgeSome(sourceLayer.removedIds());
   return { purged };
 });
 
@@ -6566,7 +6594,7 @@ for (const sig of ['SIGINT', 'SIGTERM', 'exit'] as const) {
     // 所以在 'exit' 事件里调用也能跑完；JSON 实现同理（flush 索引）。
     // `#507`：源覆盖层是**异步落盘**（`#478` 为治 3.3s 阻塞改的）⇒ 退出前必须同步补一次，
     // 否则「保存后立刻重启」会丢掉导入/编辑（用户实测：v3.9.61 导入后重启即消失）。
-    try { overlay.flushSync(); } catch (e) { console.error('[yuedu] overlay.flushSync 失败：', e); }
+    try { sourceLayer.flushSync(); } catch (e) { console.error('[yuedu] 源库 flushSync 失败：', e); }
     if (userStoreRef) void userStoreRef.close();
     blobStore.close();
     // `#242`：顺手清掉自己的 PID 文件（重启端点 spawn 出来的那个进程退出时，

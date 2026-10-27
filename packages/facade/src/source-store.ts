@@ -6,7 +6,7 @@
  * 「每个源、每个引擎、每个类型都能启用/禁用」的统一落点。
  */
 import type { SourceState } from '@yuedu/core';
-import { resolveSourceState } from '@yuedu/core';
+import { resolveSourceState, sourceIdentityOf } from '@yuedu/core';
 
 export interface HubSource {
   /** 稳定 ID（默认取 bookSourceUrl / apiUrl，缺失则 hash） */
@@ -29,11 +29,12 @@ export interface HubSource {
  * 源「身份」串：Legado 语义里 `bookSourceUrl` 就是源的主键
  * （同 url = 同一个源，改规则不换源），RSS 订阅源对应 `sourceUrl`，CMS 对应 `apiUrl`。
  * 取不到则返回空串（表示「没有稳定身份」，不参与身份反查）。
+ *
+ * ★ `#651`：判据**唯一实现在 core**（`sourceIdentityOf`）—— 这里只转调。
+ *   此前 core 的源库存储与 facade 各写一份，正是「identity 漂移」的温床。
  */
 export function sourceIdentity(raw: unknown): string {
-  const r = (raw ?? {}) as Record<string, unknown>;
-  const v = r['bookSourceUrl'] ?? r['sourceUrl'] ?? r['apiUrl'];
-  return typeof v === 'string' ? v.trim() : '';
+  return sourceIdentityOf(raw);
 }
 
 export class SourceStore {
