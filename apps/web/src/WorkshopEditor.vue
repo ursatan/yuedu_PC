@@ -3,7 +3,7 @@
  * WorkshopEditor —— 规则工坊嵌入版源编辑器（非浮窗）
  *
  * 三栏中的「中栏」：
- *  - Tab 按引擎类型加载（legado: 基本/搜索/发现/详情/目录/正文/段评；maccms: 基本/进阶；
+ *  - Tab 按引擎类型加载（legado: 基本/搜索/发现/详情/目录/正文/段评；maccms: 基本/CMS 参数；
  *    rss: 基本/启动/列表/WEB_VIEW —— `#330` 对齐上游 RssSourceEditActivity 的四分区）
  *  - JSON 源码（CodeField）+ 可视化字段表单（中文名(englishKey)，textarea）
  *  - 动作条：保存 / 另存为新源 / 导出 / 调试 / 回滚（+ 拷贝/粘贴/Cookie/登录/源变量/校验）
@@ -679,6 +679,12 @@ function probeKindOf(path: string): ProbeKind {
    */
   if (path === 'exploreUrl') return 'explore';
   if (LIST_PATHS.has(path)) return 'elements';
+  /**
+   * `#654` **`cms.*` 一个都不是选择器** —— 全是「调用协议参数」（参数名 / ac 值 / 分隔符 / 黑名单）。
+   * 不拦的话它们会落到默认的 `rule` 分支，白挂一个「▶ 试跑」按钮：点下去是拿
+   * `ac=videolist` 当 JSONPath 去匹配整页，必然报「未命中」，把人往错方向带。
+   */
+  if (path.startsWith('cms.')) return 'none';
   // RSS 扁平行内规则（`ruleTitle` 等）在 `ruleArticles` 的每一项内求值
   if (/^rule(Title|Link|Image|PubDate|Description)$/.test(path)) return 'item';
   if (PLAIN_PATHS.has(path)) return 'none';
@@ -1196,13 +1202,38 @@ const TYPED_FIELDS: Record<string, 'boolean' | 'number'> = {
   articleStyle: 'number', type: 'number', lastUpdateTime: 'number',
 };
 
+/**
+ * `#654` **列表型字段按「分隔符文本」编辑**（逗号 / 换行），而不是 JSON 数组。
+ *
+ * 为什么必须做：`cms.blacklist` / `cms.blackId` 在源 JSON 里可能是 `["电影片"]`，
+ * 通用 `field()` 会把它显示成 `["电影片"]` —— 用户按提示「逗号分隔」改成
+ * `电影片,里番` 后写回的是**字符串**，看起来能用，但同一屏里「数组形态」和「字符串形态」
+ * 来回跳，改一次变一次，很容易以为没保存。这里统一成文本进出、数组落盘。
+ */
+const LIST_TEXT_FIELDS: Record<string, string> = {
+  'cms.blacklist': ',',
+  'cms.blackId': ',',
+  'cms.siteDomains': '\n',
+  // 兼容老源（`#479` 平铺形态）—— 在 JSON tab 里仍可能看到
+  blacklist: ',',
+  categories: ',',
+};
+
 function field(path: string) {
+  const listSep = LIST_TEXT_FIELDS[path];
   return computed<string>({
     get: () => {
       const v = getPath(path);
+      if (listSep && Array.isArray(v)) return v.map((x) => String(x)).join(listSep);
       return v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v);
     },
     set: (v: string) => {
+      // 列表型：文本 ⇄ 数组（空文本写空数组，而不是留下一个 `[""]`）
+      if (listSep) {
+        const arr = v.split(/[,，\n]+/).map((x) => x.trim()).filter(Boolean);
+        setPath(path, arr);
+        return;
+      }
       // ★ `#330`/`#460`：布尔/数字字段按**原类型**写回。表单只能出字符串，直接 setPath 会把
       //   `true` 改写成 `"true"`（数字同理）——保存后引擎读 `raw.singleUrl === true`
       //   之类判据全部失效（类型污染且无报错）。
@@ -1340,52 +1371,48 @@ const MACCMS_TABS: TabDef[] = [
      * ⇒ 补上这个入口。
      */
     { path: 'group', label: '分组 (group)' },
+    /**
+     * `#654` **请求头从「进阶」挪到「基本」**：它跟「这个源怎么连」是同一类事，
+     * 而不是「接口参数怎么拼」。引擎已接通（`parseHeader` + `fetchJson`）——
+     * `#653` 之前这个框是**死字段**（填了引擎不读），是用户实测报「某些源总是反爬页」的隐形原因。
+     */
+    { path: 'header', label: '请求头 header（每行一个 Key: Value，如 Referer: https://站点/；也可直接粘 JSON）', long: true },
   ]},
   /**
    * `#653` **CMS 参数**（对齐全仓参考实现 OmniFlow 的 `CmsEndpoint`）。
+   * `#654` **「进阶」tab 已并入这里并删除** —— 用户实测「进阶的字段和 CMS 参数重复了」：
+   * 其中 `pgParam` 与这里同名、`acClass/acList/acDetail` 是四个 `xxxAc` 的旧别名，
+   * 同时摆两处只会让人不知道该填哪个。
    *
-   * 为什么单独一个 tab：这些字段是「调用协议适配」，和「这个源叫什么/地址是什么」不是一类；
-   * 摊在「进阶」里跟黑名单、编码混在一起，用户根本不知道哪个是「某个接口的 ac 值」。
+   * 取舍：**UI 只留新命名**（`catAc/contentAc/detailAc`），旧别名引擎照样读
+   * （`compileCmsSource` 的 `pick()`），只是不再占表单位置 —— 老源不用改，新源不会填错。
    *
    * 语义速记（引擎侧 `AC_DEFAULTS` / `explicitAc`）：
    *  · 四个 `xxxAc` 填的是 **ac 的值**（`detail` / `videolist` / `list`），不是参数名；
    *  · 留空 = 自动 fallback（并在成功时自学习记住），填了 = 优先试它；
    *  · 参数名（acParam…）改名才影响「键叫啥」，不影响「值试哪个」。
    */
-  { id: 'cms', name: 'CMS 参数', fields: [
-    { path: 'cms.acParam', label: 'ac 参数名（默认 ac；部分 CMS 变体用 action）' },
-    { path: 'cms.wdParam', label: '搜索关键词参数名（默认 wd）' },
-    { path: 'cms.pgParam', label: '分页页码参数名（默认 pg）' },
-    { path: 'cms.typeParam', label: '分类参数名（默认 t）' },
-    { path: 'cms.idsParam', label: '详情 id 参数名（默认 ids）' },
-    { path: 'cms.limitParam', label: '每页条数参数名（默认 limit；不填 pageSize 时不发该参数）' },
+  { id: 'cms', name: 'CMS 参数', note: '四个 xxxAc 填的是「值」（detail / videolist / list），参数名只管「键叫什么」。留空 = 自动回退并自学习记住。', fields: [
+    { path: 'cms.acParam', label: '参数名 · ac（默认 ac；部分 CMS 变体用 action）' },
+    { path: 'cms.wdParam', label: '参数名 · 搜索关键词（默认 wd）' },
+    { path: 'cms.pgParam', label: '参数名 · 分页页码（默认 pg）' },
+    { path: 'cms.typeParam', label: '参数名 · 分类（默认 t）' },
+    { path: 'cms.idsParam', label: '参数名 · 详情 id（默认 ids）' },
+    { path: 'cms.limitParam', label: '参数名 · 每页条数（默认 limit；不填 pageSize 时不发该参数）' },
     { path: 'cms.pageSize', label: '每页条数 pageSize（留空 = 不发 limit，保持旧行为）' },
     { path: 'cms.searchAc', label: '搜索 ac 值 searchAc（空 = detail → videolist → list）' },
     { path: 'cms.catAc', label: '分类树探测 ac 值 catAc（空 = list → class）' },
     { path: 'cms.contentAc', label: '内容分页 ac 值 contentAc（空 = detail → videolist，卡片有封面）' },
     { path: 'cms.detailAc', label: '详情 ac 值 detailAc（空 = detail → videolist）' },
-    { path: 'cms.listAc', label: '兼容别名 listAc（等价于 contentAc，旧源用）' },
     { path: 'cms.playUrlSplit', label: '选集分格方案 playUrlSplit：dollar-hash / crlf / colon（留空=自动）' },
     { path: 'cms.playFromSplit', label: '多线路分隔符 playFromSplit（默认 $$$）' },
+    { path: 'playUrl', label: '播放解析 playUrl（json:<解析接口>?url= 前缀形态；留空=直链直接播）', long: true },
+    { path: 'encode', label: '编码 encode（预留：当前引擎不消费，仅随源导出保留）' },
     { path: 'cms.brand', label: '品牌 brand（maccms / 10cms / feifeicms，仅备注）' },
-    { path: 'cms.siteDomains', label: '备用域名 siteDomains（每行一个 https://xxx，主域失败时按序重试）', long: true },
-    { path: 'cms.blackId', label: '屏蔽 vod_id (blackId)：逗号分隔，命中的片子不出现在列表', long: true },
+    { path: 'cms.siteDomains', label: '备用域名 siteDomains（每行一个 https://xxx，主域网络失败时按序重试）', long: true },
+    { path: 'cms.blacklist', label: '屏蔽分类 blacklist：逗号分隔 分类id 或 分类名（如 里番,39），命中即整类屏蔽', long: true },
+    { path: 'cms.blackId', label: '屏蔽影片 blackId：逗号分隔 vod_id（如 1024,2048），命中的片子不出现在列表', long: true },
     { path: 'cms.extraParams', label: '附加固定参数 extraParams（JSON，如 {"h":"24"}；留空不传）', long: true },
-  ]},
-  { id: 'adv', name: '进阶', fields: [
-    { path: 'acClass', label: '分类接口 (acClass)' },
-    { path: 'acList', label: '列表接口 (acList)' },
-    { path: 'acDetail', label: '详情接口 (acDetail)' },
-    { path: 'pgParam', label: '分页参数名 (pgParam)' },
-    { path: 'playUrl', label: '播放解析 (playUrl)', long: true },
-    { path: 'encode', label: '编码 (encode)' },
-    { path: 'header', label: '请求头 (header)', long: true },
-    /**
-     * `#479` 分类黑名单（对齐 zyfun 的 `categories` 按名排除）：
-     * 逗号/换行分隔的 **分类 id 或分类名**，命中的分类从发现页分类里屏蔽、
-     * 分类卡片列表同步过滤。引擎读 `blacklist`（兼容 `categories` 字段名）。
-     */
-    { path: 'blacklist', label: '分类黑名单 (blackId)：逗号分隔 分类id 或 分类名，命中即屏蔽', long: true },
   ]},
 ];
 
@@ -1496,9 +1523,18 @@ const curTab = computed(() => tabs.value.find((t) => t.id === tab.value));
  * `#556` 哪些 tab 值得给「试跑物料」：
  *  · `JSON 源码` —— 整篇编辑，没有「字段在某份页面上求值」这回事；
  *  · `基本` —— 源名称/分组/类型/请求头/JS 库/登录三件套…**都不需要页面**（连通测试与跑 JS 自成一路）。
- * 其余 tab（搜索/发现/详情/目录/正文、RSS 列表/WEB_VIEW、MacCMS 进阶）各自一份物料。
+ *  · `CMS 参数`（`#654` 起并入原「进阶」）—— 全是**调用协议参数**，没有「在某份页面上求值」这回事。
+ *
+ * 其余 tab（搜索/发现/详情/目录/正文、RSS 列表/WEB_VIEW）各自一份物料。
  */
-const probeAvailable = computed(() => tab.value !== 'json' && tab.value !== 'basic' && (curTab.value?.fields.length ?? 0) > 0);
+const probeAvailable = computed(
+  () =>
+    tab.value !== 'json' &&
+    tab.value !== 'basic' &&
+    // `#654` CMS 参数全是「协议参数」，给页面求值框只会误导
+    tab.value !== 'cms' &&
+    (curTab.value?.fields.length ?? 0) > 0,
+);
 
 // ---- 设置栏开关（SourceState，走 API 实时生效） ----
 async function toggleState(field: keyof SrcState, val: boolean) {

@@ -94,10 +94,15 @@ const legadoSections: SectionTab[] = [
   { id: 'content', name: '正文' },
   { id: 'review', name: '段评' },
 ];
+/**
+ * `#654` CMS 分区：**「进阶」已并入「CMS 参数」并删除**（用户实测「进阶和 CMS 参数重复」）。
+ * 左栏 id 必须与 `WorkshopEditor.MACCMS_TABS` 的 id 一致，否则点了左栏编辑器不跟着切
+ * （`watch([pickedId, sections])` 只负责把失效的 activeSection 拉回 json）。
+ */
 const maccmsSections: SectionTab[] = [
   { id: 'json', name: 'JSON' },
   { id: 'basic', name: '基本' },
-  { id: 'adv', name: '进阶' },
+  { id: 'cms', name: 'CMS 参数' },
 ];
 /** `#330` RSS 订阅源分区 —— 与 `WorkshopEditor.RSS_TABS` 同 id（对齐上游 RssSourceEditActivity 四分区） */
 const rssSections: SectionTab[] = [

@@ -216,9 +216,21 @@ function blacklistOf(rule: CmsSource): Set<string> {
 }
 
 /**
- * `#653` **屏蔽 vod_id**（`cms.blackId`）—— 与 `blacklist`（屏蔽**分类**）是两件事：
- * 前者剔除具体片子（版权/不想看的），后者剔除整个分类。空集合时过滤点短路。
+ * `#654` **分类黑名单过滤**（`blacklist` / zyfun 的 `categories`）。
+ *
+ * 命中判据：`type_id` **或** `type_name` —— 用户按名排除（「里番」）比记 id 自然，
+ * 但有的站分类名会变（「电影片」→「电影」），所以 id 也要认。空黑名单直接短路返回。
+ *
+ * 应用点：home 的分类 chips（`filters`）、分类列表卡片、搜索结果卡片 —— 三处同一判据，
+ * 否则「屏蔽了分类，搜索里还能搜到」就成了漏网（`#479` 只做了前两处）。
  */
+function filterBlacklist(rule: CmsSource, list: CmsVod[] | undefined): CmsVod[] {
+  const arr = Array.isArray(list) ? list : [];
+  const black = blacklistOf(rule);
+  if (!black.size) return arr;
+  return arr.filter((v) => !black.has(String(v.type_id ?? '')) && !black.has(String(v.type_name ?? '')));
+}
+
 /**
  * `#653` ac 候选链里，**每条都失败**时该抛哪个错。
  *
@@ -231,6 +243,13 @@ function semanticError(e: unknown): unknown {
   return code === 'ANTI_BOT' || code === 'DECODE' ? e : null;
 }
 
+/**
+ * `#653` **屏蔽 vod_id**（`cms.blackId`）—— 与 `blacklist`（屏蔽**分类**）是两件事：
+ * 前者剔除具体片子（版权/不想看的），后者剔除整个分类。空集合时过滤点短路。
+ *
+ * ⚠️ 两者**不能合并成一个列表**：分类 id 与 vod_id 都是小整数，混在一起会互相误伤
+ * （屏蔽分类 `1` 会顺手屏蔽 `vod_id=1` 的片子）。`#654` 只把语义写清、字段分开保留。
+ */
 function blackIdOf(rule: CmsSource): Set<string> {
   const raw = rule.blackId;
   const items: string[] = Array.isArray(raw)
@@ -320,7 +339,7 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
     let lastErr: unknown;
     for (let i = 0; i < cands.length; i++) {
       try {
-        return await this.fetchJson(ctx, cands[i] as string);
+        return await this.fetchJson(ctx, cands[i] as string, rule);
       } catch (e) {
         lastErr = e;
         const more = i + 1 < cands.length;
@@ -331,8 +350,15 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
     throw lastErr;
   }
 
-  private async fetchJson(ctx: EngineContext, url: string): Promise<Record<string, unknown>> {
-    const resp = await ctx.http.request(url, { headers: { 'User-Agent': UA }, method: 'GET' });
+  private async fetchJson(ctx: EngineContext, url: string, rule?: CmsSource): Promise<Record<string, unknown>> {
+    /**
+     * `#654` **请求头接通**（源级 `header`，见 `parseHeader`）：
+     *  · 默认 `User-Agent`，源里配了同名键则**覆盖**（很多站按 UA 分流，必须让用户能改）；
+     *  · 其余头原样带上（`Referer` / `X-Token` / `Authorization` …）。
+     * `#653` 之前工坊「进阶」有这个输入框但引擎没读 ⇒ 填了等于没填（死字段）。
+     */
+    const headers: Record<string, string> = { 'User-Agent': UA, ...(rule?.header ?? {}) };
+    const resp = await ctx.http.request(url, { headers, method: 'GET' });
     const body = resp.body;
     if (typeof body !== 'string') {
       throw new EngineError('DECODE', 'request', {
@@ -564,7 +590,8 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
       ctx,
       options.map((o) => ({ label: o.name, typeId: o.value, url: buildUrl(rule, { ac: catAc, t: o.value, pg: '1' }) })),
     );
-    const items = await this.mapList(ctx, rule, n.list);
+    // `#654` 推荐位卡片同样按分类黑名单过滤（原来只过滤分类 chips，卡片会漏）
+    const items = await this.mapList(ctx, rule, filterBlacklist(rule, n.list));
     return { items, page: emptyList().page, filters };
   }
 
@@ -619,10 +646,8 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
       });
     }
     const n = normalizeCmsList(resp);
-    // `#479` 黑名单同步过滤卡片（type_id 命中即弃；黑名单为空零开销）
-    const black = blacklistOf(rule);
-    const list = black.size ? n.list.filter((v) => !black.has(String(v.type_id ?? ''))) : n.list;
-    const items = await this.mapList(ctx, rule, list);
+    // `#479`/`#654` 黑名单同步过滤卡片：`type_id` **或** `type_name` 命中即弃
+    const items = await this.mapList(ctx, rule, filterBlacklist(rule, n.list));
     return { items, page: this.pageInfo(n, page) };
   }
 
@@ -684,7 +709,8 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
       });
     }
     const n = normalizeCmsList(resp);
-    const items = await this.mapList(ctx, rule, n.list);
+    // `#654` 搜索卡片同样过滤分类黑名单（否则「屏蔽了分类，搜索里还能搜到」）
+    const items = await this.mapList(ctx, rule, filterBlacklist(rule, n.list));
     return { items, page: this.pageInfo(n, page) };
   }
 
@@ -838,7 +864,11 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
     const playUrl = rule.playUrl;
     if (playUrl && playUrl.startsWith('json:')) {
       const target = playUrl.replace('json:', '') + encodeURIComponent(raw);
-      const resp = await this.raw(ctx, target);
+      /**
+       * `#654` 这里**只带请求头、不做镜像**：解析服务常常是另一个域名，
+       * 拿 `siteDomains` 去替换它的 origin 只会拼出坏地址。
+       */
+      const resp = await this.fetchJson(ctx, target, rule);
       const url = firstByPath(resp, '$.url');
       if (url != null && String(url).length) {
         return { url: String(url), format: inferFormat(String(url)) };

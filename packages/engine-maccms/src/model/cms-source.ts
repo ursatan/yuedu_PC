@@ -106,6 +106,12 @@ export interface CmsParamsBlock {
   playAc?: string;
   /** 备用域名（`https://origin` 整段），主域网络失败时按序重试 */
   siteDomains?: string[];
+  /**
+   * `#654` **屏蔽分类**（分类 `type_id` 或 `type_name`，逗号/换行分隔或数组）。
+   * 与下面的 `blackId`（屏蔽具体 `vod_id`）是**两件事**，故意不合成一个列表：
+   * 分类 id 与 vod_id 都是小整数，混在一张表里会出现「屏蔽分类 1 ⇒ 顺手屏蔽了 vod_id=1 的片子」。
+   */
+  blacklist?: string[] | string;
   /** 屏蔽的 `vod_id`（逗号分隔或数组） */
   blackId?: string[] | string;
 }
@@ -162,6 +168,15 @@ export interface CmsSource {
   /** 选集分隔方案，默认 'dollar-hash'（可改 crlf/colon） */
   playSplit?: 'dollar-hash' | 'crlf' | 'colon';
   /**
+   * `#654` **请求头**（源级，所有接口请求都带）。
+   *
+   * 为什么必须有：不少 CMS 站点校验 `Referer` / 自定义 `X-Token` / 非默认 `User-Agent`，
+   * 不带就回 HTML 验证页 ⇒ 表现为 `ANTI_BOT`，用户完全看不出是「少了请求头」。
+   * `#653` 之前工坊「进阶」tab 里有 `header` 输入框，但引擎**从未读过它**（死字段），
+   * 现已接通：`fetchJson` 把它并进每次请求（`User-Agent` 可被覆盖）。
+   */
+  header?: Record<string, string>;
+  /**
    * `#479` **分类黑名单**（对齐 zyfun：`source.categories` 按名排除站点分类）。
    * 数组或逗号分隔字符串均可；条目命中 **type_id 或 type_name** 即从发现分类（filters）与
    * 分类卡片列表里屏蔽。兼容 zyfun 的 `categories` 字段名。
@@ -202,6 +217,55 @@ export function detectCmsSource(raw: unknown): boolean {
   const cms = r['cms'];
   const api = r['apiUrl'] ?? r['api'] ?? (cms && typeof cms === 'object' ? (cms as Record<string, unknown>)['base'] : undefined);
   return typeof api === 'string' && api.trim().length > 0;
+}
+
+/**
+ * `#654` **请求头归一**：用户可能在三个地方用三种写法填同一件事，全都认。
+ *
+ *  ① JSON 对象 `{ "Referer": "https://a/" }` —— 原生形态（手改 JSON 源码时）
+ *  ② JSON 字符串 `'{"Referer":"https://a/"}'` —— 工坊表单只能出字符串
+ *  ③ 逐行 `Key: Value`（也认 `Key=Value`）—— 用户从 DevTools「Copy as cURL / 请求头」直接粘
+ *
+ * 解析失败一律返回 `undefined`（当没填），**不抛错**：请求头是增强项，
+ * 用户手滑写错一行不该让整个源连「保存」都过不去（`validate` 会另给告警）。
+ */
+export function parseHeader(v: unknown): Record<string, string> | undefined {
+  const push = (out: Record<string, string>, k: string, val: string): void => {
+    const key = k.trim();
+    if (!key) return;
+    out[key] = val.trim();
+  };
+
+  // ① 已是对象：只收标量值（数组/对象在这里没有语义）
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    const out: Record<string, string> = {};
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+      if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') push(out, k, String(val));
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+  if (typeof v !== 'string' || !v.trim()) return undefined;
+
+  const text = v.trim();
+  // ② JSON 字符串（以 { 开头才试，避免把 `a: b` 拉去 JSON.parse 白跑一趟）
+  if (text.startsWith('{')) {
+    try {
+      const j = JSON.parse(text) as unknown;
+      if (j && typeof j === 'object' && !Array.isArray(j)) return parseHeader(j);
+    } catch {
+      /* 落到 ③ 逐行解析 */
+    }
+  }
+  // ③ 逐行 `Key: Value`
+  const out: Record<string, string> = {};
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t || t.startsWith('#') || t.startsWith('//')) continue;
+    const m = /^([^:=]+)[:=](.*)$/.exec(t);
+    if (!m) continue;
+    push(out, m[1] as string, m[2] as string);
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 /** 预编译：归一化 api 别名 + 静态校验 */
@@ -288,20 +352,14 @@ export function compileCmsSource(raw: unknown): CompileOutcome {
     ...(typeof pick('hasExt') === 'boolean' ? { hasExt: pick('hasExt') as boolean } : {}),
     siteDomains: pickList('siteDomains'),
     blackId: pickList('blackId'),
+    /** `#654` 请求头（`cms.header` 优先，平铺 `header` 兜底；三种写法都认，见 parseHeader） */
+    header: parseHeader(pick('header')),
     ...(Object.keys(cmsRaw).length ? { cms: cmsRaw as CmsParamsBlock } : {}),
     /**
-     * `#479` 分类黑名单（按**分类名/id**屏蔽，和 `blackId` 屏蔽 **vod_id** 是两件事）：
-     * 数组/字符串原样带过，兼容 zyfun 的 `categories` 字段名。
+     * `#479`/`#654` 分类黑名单（按**分类 id 或分类名**屏蔽，和 `blackId` 屏蔽 **vod_id** 是两件事）：
+     * `cms.blacklist` 优先，平铺 `blacklist` / zyfun 的 `categories` 兜底。
      */
-    blacklist: Array.isArray(src['blacklist'])
-      ? (src['blacklist'] as unknown[]).map((s) => String(s))
-      : typeof src['blacklist'] === 'string'
-        ? (src['blacklist'] as string)
-        : Array.isArray(src['categories'])
-          ? (src['categories'] as unknown[]).map((s) => String(s))
-          : typeof src['categories'] === 'string'
-            ? (src['categories'] as string)
-            : undefined,
+    blacklist: pickList('blacklist') ?? pickList('categories'),
     /**
      * `#653` `extraParams` 统一成对象。
      * 工坊表单里它是**文本**（JSON），引擎要对象 ⇒ 这里兼容「JSON 字符串」形态，
