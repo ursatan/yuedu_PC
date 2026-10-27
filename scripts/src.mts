@@ -33,7 +33,6 @@ import { fileURLToPath } from 'node:url';
 
 import { SourceDb } from '../packages/core/src/source-store/sqlite';
 import { migrateLegacySources } from '../apps/server/src/source-migrate';
-import { resolveBookDir } from '../apps/server/src/source-dirs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DB_FILE = process.env['YUEDU_SOURCE_DB'] ?? path.join(REPO_ROOT, 'data', 'yuedu.db');
@@ -318,11 +317,25 @@ switch (cmd) {
      * 幂等：表非空直接跳过。搬完旧位置就可以删（本仓 `#651` 已删）。
      */
     const db = openDb();
-    const info = resolveBookDir({ repoRoot: REPO_ROOT });
+    /**
+     * 只扫**真实旧数据**（`data/sources/book-*`）。`tests/fixtures` 已整体删除，
+     * 所以不存在「把测试夹具当用户源搬进库」的风险（`#560` 那个坑）。
+     */
+    const legacyRoot = path.join(REPO_ROOT, 'data', 'sources');
+    const legacyDirs: string[] = [];
+    try {
+      for (const name of fs.readdirSync(legacyRoot)) {
+        if (/^book(-\d+)?$/.test(name) && fs.statSync(path.join(legacyRoot, name)).isDirectory()) {
+          legacyDirs.push(path.join(legacyRoot, name));
+        }
+      }
+    } catch {
+      /* 没有 data/sources（正常：已迁完并删除） */
+    }
     const overlayFile = path.join(REPO_ROOT, 'data', 'imported-sources.json');
     const res = migrateLegacySources({
       db,
-      dirs: [info.dir, path.join(REPO_ROOT, 'apps', 'server', 'sources', 'cms')],
+      dirs: legacyDirs,
       ...(fs.existsSync(overlayFile) ? { overlayFile } : {}),
       log: (m) => console.log(`  ${m}`),
     });

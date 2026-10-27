@@ -20,18 +20,19 @@ import {
 } from '@yuedu/core';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const BOOK_DIR = path.resolve(here, '../../../tests/fixtures/sources/book');
+/** `#651` 语料只剩 `data/seed/bookSource.json`（原 `tests/` 已整体删除） */
+const CORPUS_FILE = path.resolve(here, '../../../data/seed/bookSource.json');
 const filterWords = process.argv.slice(2);
 
 const noopSandbox: JsSandboxPool = { async eval() { throw new Error('no'); } };
 
-const raws: Array<{ raw: Record<string, unknown>; file: string }> = fs
-  .readdirSync(BOOK_DIR)
-  .filter((f) => f.endsWith('.json') && f !== '_index.json')
-  .map((f) => {
-    try { return { raw: JSON.parse(fs.readFileSync(path.join(BOOK_DIR, f), 'utf-8')), file: f }; } catch { return null as never; }
-  })
-  .filter((x): x is { raw: Record<string, unknown>; file: string } => x != null);
+const raws: Array<{ raw: Record<string, unknown>; file: string }> = (() => {
+  const arr = JSON.parse(fs.readFileSync(CORPUS_FILE, 'utf-8'));
+  const list: unknown[] = Array.isArray(arr) ? arr : [arr];
+  return list
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+    .map((raw, i) => ({ raw, file: `seed[${i}]` }));
+})();
 
 const candidates = raws
   .filter(({ raw: s }) => detectBookSource(s) && (s['searchUrl'] || (s['ruleSearch'] as any)?.searchUrl || (s['ruleSearch'] as any)?.bookList))

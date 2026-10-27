@@ -14,11 +14,12 @@ import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const DIR = 'F:/yuedu_PC/tests/fixtures/sources/rss';
+// `#651` 语料只剩一处：`data/seed/rssSource.json`（原 `tests/fixtures/sources/rss/` 已删）
+const DIR = 'F:/yuedu_PC/data/seed';
 const OUT = join(tmpdir(), 'rss-inventory.txt');
 
 const all = [];
-for (const f of readdirSync(DIR).filter((x) => x.endsWith('.json'))) {
+for (const f of ['rssSource.json']) {
   let raw;
   try {
     raw = JSON.parse(readFileSync(join(DIR, f), 'utf8'));

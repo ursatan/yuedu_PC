@@ -1,9 +1,0 @@
-{
-  "name": "示例 AppleCMS (T1)",
-  "apiUrl": "https://api.example-cms.test/provide/vod/",
-  "playUrl": "",
-  "acList": "videolist",
-  "acDetail": "detail",
-  "acClass": "class",
-  "state": { "enabled": true, "searchEnabled": true, "exploreEnabled": true }
-}

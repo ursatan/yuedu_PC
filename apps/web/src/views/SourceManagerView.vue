@@ -244,10 +244,12 @@ const shareFor = ref<{ id: string; name: string } | null>(null);
 onMounted(() => void st.loadMeta());
 
 /**
- * `#560` 服务实例的源目录：`origin === 'fixtures'` ⇒ 界面上的数字 id 是**测试源**，
- * 用户的源库根本没被读进来。必须显眼提示，否则用户只会以为「我的源丢了」。
+ * `#651` 服务实例读的是哪个源库。**旧版这里是「书源目录 / 是否落在测试夹具」** ——
+ * 那是「1 源 1 文件」时代的判据；目录已删除、源只从 SQLite 读，再报目录就是误导
+ * （用户实测：746 个源明明是从库里读的，页面却红字写着「加载的是测试夹具源」）。
+ * 现在只在**真出问题**（库版本过新 / 打开失败）时用 `warning` 提示。
  */
-const srcPaths = ref<{ bookDir: string; bookDirOrigin: string; bookDirCount: number; sourceCount?: number; batches?: string[]; warning?: string } | null>(null);
+const srcPaths = ref<{ sourceDb: string; sourceCount?: number; trashCount?: number; dataDir?: string; warning?: string } | null>(null);
 onMounted(() => {
   void getDiag()
     .then((d) => {
@@ -322,24 +324,14 @@ function startEdit(s: SourceInfo) {
 
 <template>
   <div>
-    <!-- `#560` 加载了测试夹具源（数字 id）——这是「源突然消失/id 变数字」的唯一成因，必须喊出来 -->
-    <div v-if="srcPaths?.bookDirOrigin === 'fixtures'" class="card src-paths-warn" data-src-fixtures style="margin-bottom: 14px">
-      <b>⚠️ 当前服务加载的是「测试夹具」源，不是你的源库</b>
-      <div style="margin-top: 4px; font-size: 12px; line-height: 1.6">
-        目录 <code>{{ srcPaths.bookDir }}</code>（{{ srcPaths.bookDirCount }} 个，文件名多为数字 ⇒ 列表里的 id 就是数字编号；
-        服务实际读进 <b>{{ srcPaths.sourceCount ?? '—' }}</b> 个源）。
-        你导入的源在 <code>data/sources/book-*</code>，没被读进来，所以看起来「消失了」。
-        <template v-if="srcPaths.batches?.length"><br />检测到的批次：<code>{{ srcPaths.batches.join(' / ') }}</code>。</template>
-        <br />修法：用根目录 <code>start-server.bat</code> 起服务（它会设 <code>YUEDU_BOOK_DIR</code>），
-        或给进程设 <code>YUEDU_BOOK_DIR</code> 指向 <code>data/sources/book-*</code> 后重启。
-      </div>
-    </div>
-    <!-- `#560` 其他来源告警（如 env 指了空目录）也要响 -->
-    <div v-else-if="srcPaths?.warning" class="card src-paths-warn" data-src-paths-warn style="margin-bottom: 14px">
-      <b>⚠️ 书源目录有异常</b>
+    <!-- `#651` 源库（SQLite）异常时才提示。正常情况下不显示任何「源目录」文案：
+         唯一存储就是库文件，目录概念已删除（`data/sources` / `tests/fixtures/sources` 都不存在了）。 -->
+    <div v-if="srcPaths?.warning" class="card src-paths-warn" data-src-paths-warn style="margin-bottom: 14px">
+      <b>⚠️ 源库有异常</b>
       <div style="margin-top: 4px; font-size: 12px; line-height: 1.6">
         {{ srcPaths.warning }}<br />
-        当前目录 <code>{{ srcPaths.bookDir }}</code>（{{ srcPaths.bookDirCount }} 个 · 服务读进 <b>{{ srcPaths.sourceCount ?? '—' }}</b> 个源）。
+        源库 <code>{{ srcPaths.sourceDb }}</code>（读进 <b>{{ srcPaths.sourceCount ?? '—' }}</b> 条 ·
+        回收站 {{ srcPaths.trashCount ?? 0 }} 条）。
       </div>
     </div>
     <!-- 工具栏 -->

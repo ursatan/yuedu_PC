@@ -16,8 +16,6 @@ import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
 import { EngineHub, createVaultStore, sealJsonFile, openJsonFile, deriveId } from '@yuedu/facade';
 import { createDoctorPatrol } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
-// `#560` 书源目录解析（默认值不再指向测试夹具；带来源与告警）
-import { resolveBookDir } from './source-dirs';
 // `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
 import { patrolHours, setPatrolHours, PATROL_HOUR_OPTIONS, PATROL_DEFAULT_HOURS } from './doctor-patrol';
 import { LegadoEngine } from '@yuedu/engine-legado';
@@ -257,12 +255,26 @@ function findRepoRoot(start: string): string {
 }
 const REPO_ROOT = findRepoRoot(__dirname);
 /**
- * `#560` 书源目录：**默认值不再悄悄指向测试夹具**。
- * 事故与判据见 `source-dirs.ts` 头注（用户报「id 变成数字、导入的源没了」）。
+ * `#651` **源只从源库读**：`BOOK_DIR` / `CMS_DIR` / `YUEDU_BOOK_DIR` 全部退役
+ * （历史上它们指向「1 源 1 文件」目录，而文件名被当成 id ⇒ 同源两处存、两套 id）。
+ * 这里只剩一个`legacySourceDirs()`：给**升级上来的老数据**做一次性搬迁扫描，扫不到就是空。
  */
-const BOOK_DIR_INFO = resolveBookDir({ repoRoot: REPO_ROOT, ...(process.env.YUEDU_BOOK_DIR ? { envBookDir: process.env.YUEDU_BOOK_DIR } : {}) });
-const BOOK_DIR = BOOK_DIR_INFO.dir;
-const CMS_DIR = process.env.YUEDU_CMS_DIR ?? path.join(REPO_ROOT, 'apps/server/sources/cms');
+function legacySourceDirs(): string[] {
+  const out: string[] = [];
+  const root = path.join(REPO_ROOT, 'data', 'sources');
+  try {
+    for (const name of fs.readdirSync(root)) {
+      if (/^book(-\d+)?$/.test(name) && fs.statSync(path.join(root, name)).isDirectory()) {
+        out.push(path.join(root, name));
+      }
+    }
+  } catch {
+    /* 没有 data/sources（正常：已迁完并删除） */
+  }
+  const cms = path.join(REPO_ROOT, 'apps', 'server', 'sources', 'cms');
+  if (fs.existsSync(cms)) out.push(cms);
+  return out;
+}
 /** 运行期数据目录（cookies / 用户源覆盖层 / kv）：可用 YUEDU_DATA_DIR 覆盖 */
 const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
 // 登录窗口的浏览器 profile 根目录（每个源一个持久子目录：关窗/重启服务都不丢登录态）
@@ -731,12 +743,10 @@ function seedFromJsonFile(file: string): number {
 
 if (sourceDbOpen.db.count() === 0) {
   /**
-   * ⚠️ **绝不能从测试夹具迁移**（`#560` 事故的复刻点）：
-   * `resolveBookDir` 在 `data/sources` 不存在时会退到 `tests/fixtures/sources/book`
-   * （501 个文件、文件名多为数字）。旧代码靠 `.bat` 里的 `YUEDU_BOOK_DIR` 遮盖，
-   * 现在目录已删除 ⇒ 不设防就会把 501 个夹具源当成「用户的源」搬进库。
+   * 只扫**真实旧数据**（`data/sources/book-*` 与老 CMS 目录）；`tests/` 已整体删除，
+   * 不存在「误把测试夹具当用户源搬进库」的可能了（`#560` 的坑）。
    */
-  const legacyDirs = BOOK_DIR_INFO.origin === 'fixtures' ? [] : [BOOK_DIR, CMS_DIR];
+  const legacyDirs = legacySourceDirs();
   const hasLegacy = fs.existsSync(IMPORTED_FILE) || legacyDirs.some((d) => fs.existsSync(d));
   if (hasLegacy) {
     /**
@@ -782,13 +792,6 @@ console.log(
     (ov.failed ? ` / 失败 ${ov.failed}` : '') +
     `；引擎：${hub.registry.list().map((e) => e.kind).join(', ')}`,
 );
-/**
- * 夹具目录告警（`#560` 保留判据）：现在它**不参与装载**，只在「首次迁移」时才是风险，
- * 而迁移那边已经用 `legacyDirs` 把 fixtures 排除了。所以这里只提示一句、不吓人。
- */
-if (BOOK_DIR_INFO.origin === 'fixtures') {
-  console.log('[yuedu] 书源目录解析到测试夹具 —— 已忽略（源只从源库读；迁移也不会用夹具）。');
-}
 
 /**
  * 源改动统一落盘入口（**只有一条路**）：
@@ -2270,22 +2273,20 @@ app.get('/api/diag', async (req) => {
   return {
     guard: netGuardConfig(),
     /**
-     * `#560` **这个进程到底在读哪些目录** —— 之前「源 id 变数字 / 导入源消失」的排查全靠猜，
-     * 因为接口里看不出实例用的是夹具还是源库。给前端一个能显示的判据。
+     * `#651` **这个进程到底在读什么** —— 源库文件 + 条数 + 回收站。
+     *
+     * 旧版这里报「书源目录 / 是否落在测试夹具（501 个数字 id）」，那是「1 源 1 文件」时代的判据。
+     * 现在唯一存储是 SQLite、目录已删，再报目录只会误导 —— 用户实测仍在源管理页看到
+     * 「当前服务加载的是⚠️测试夹具源」的红字告警，而实际 746 个源就是从库里读的。
      */
     paths: {
-      bookDir: BOOK_DIR,
-      bookDirOrigin: BOOK_DIR_INFO.origin,
-      bookDirCount: BOOK_DIR_INFO.count,
-      ...(BOOK_DIR_INFO.batches?.length ? { batches: BOOK_DIR_INFO.batches } : {}),
-      dataDir: DATA_DIR,
-      cmsDir: CMS_DIR,
-      importedFile: IMPORTED_FILE,
+      sourceDb: SOURCE_DB_FILE,
       // 注意：SourceStore#size 是**方法**（`size(): number`），不是 Map 的 size 属性。
-      // 写成 `hub.sources.size` 会序列化出一个函数（JSON 里被丢掉）⇒ 前端拿到 undefined，
-      // 「服务到底读进多少源」这个判据直接失效 —— #560 刚需，别退化。
+      // 写成 `hub.sources.size` 会序列化出一个函数（JSON 里被丢掉）⇒ 前端拿到 undefined。
       sourceCount: hub.sources.size(),
-      ...(BOOK_DIR_INFO.warning ? { warning: BOOK_DIR_INFO.warning } : {}),
+      trashCount: sourceLayer.removedIds().length,
+      dataDir: DATA_DIR,
+      ...(sourceDbOpen.warnings.length ? { warning: sourceDbOpen.warnings.join('；') } : {}),
     },
     // 进程内存（2026-09-23 加）：定位「跑全量基线到一半 OOM」这类问题。
     // heapUsedMB 贴近 heapLimitMB = 堆触顶前兆；externalMB 是 Buffer / jsdom 之类堆外持有；

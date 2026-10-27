@@ -2,7 +2,7 @@
  * `#307` RSS 完整链路（分类）+ 源图标 —— 真语料端到端冒烟
  *
  * 做的事（全自动：备料 → 起临时实例 → 打 API → 断言 → 收摊）：
- *  1. 从真实语料 `tests/fixtures/sources/rss/*.json` 挑几个**多分类**源，拷进独立源目录；
+ *  1. 从真实语料 `data/seed/rssSource.json` 挑几个**多分类**源，写成种子 JSON（`#651` 起源库为唯一存储）；
  *  2. 起**临时实例**（换端口 3407 + 独立 `YUEDU_DATA_DIR`/`YUEDU_KV_FILE`/`YUEDU_BOOK_DIR`/`YUEDU_CMS_DIR`）；
  *  3. `POST /api/run` 打 `home`：断言分类条 = **源规则解析出的真分类**（与离线解析逐条比），
  *     且**不再出现**旧版注入的 `{name:'最新', value:'feed'}`；
@@ -17,7 +17,7 @@
  * ⚠️ 会起一个临时实例（端口 3407）。不会碰 3000 的数据目录。
  */
 import { spawn } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -25,7 +25,6 @@ const REPO = 'F:/yuedu_PC';
 const PORT = 3407;
 const APP = `http://127.0.0.1:${PORT}`;
 const RUN_TAG = `yuedu-307-${Date.now() % 100000}`;
-const SRC_DIR = path.join(tmpdir(), RUN_TAG + '-sources');
 const CMS_DIR = path.join(tmpdir(), RUN_TAG + '-cms');
 const DATA_DIR = path.join(tmpdir(), RUN_TAG + '-data');
 const KV = path.join(DATA_DIR, 'kv.json');
@@ -56,16 +55,16 @@ function offlineSorts(sortUrl) {
 }
 
 // ---------- 备料：挑多分类真实源 ----------
-const CORPUS = path.join(REPO, 'tests/fixtures/sources/rss');
-const files = readdirSync(CORPUS).filter((f) => f.endsWith('.json'));
-const parsed = [];
-for (const f of files) {
-  try {
-    const o = JSON.parse(readFileSync(path.join(CORPUS, f), 'utf8'));
-    const one = Array.isArray(o) ? o[0] : o;
-    if (one && typeof one.sourceUrl === 'string' && one.sourceUrl) parsed.push({ f, o: one });
-  } catch { /* 跳过坏文件 */ }
-}
+/**
+   * `#651` 语料只剩 `data/seed/rssSource.json`（单数组；原 `tests/fixtures/sources/rss/` 已删除）。
+   * 同时：服务端已改为「源库（SQLite）为唯一存储」⇒ 不再拷单文件进源目录，
+   * 而是写一份**选好的 JSON 数组**当种子（`YUEDU_SOURCE_SEED`），让临时实例自己铺底。
+   */
+  const CORPUS = path.join(REPO, 'data', 'seed', 'rssSource.json');
+  const corpus = JSON.parse(readFileSync(CORPUS, 'utf8'));
+  const parsed = (Array.isArray(corpus) ? corpus : [corpus])
+    .filter((one) => one && typeof one.sourceUrl === 'string' && one.sourceUrl)
+    .map((one, i) => ({ f: String(i), o: one }));
 const picked = [];
 for (const w of WANT) {
   const hit = parsed.find((p) => String(p.o.sourceName ?? '').includes(w) && !/^\s*(@js:|<js>)/i.test(String(p.o.sortUrl ?? '')));
@@ -80,11 +79,11 @@ for (const p of parsed) {
   picked.push(p);
 }
 
-mkdirSync(SRC_DIR, { recursive: true });
 mkdirSync(CMS_DIR, { recursive: true });
 mkdirSync(DATA_DIR, { recursive: true });
-for (let i = 0; i < picked.length; i++) copyFileSync(path.join(CORPUS, picked[i].f), path.join(SRC_DIR, `s${i}.json`));
-console.log(`备料：${picked.length} 个真实 RSS 源 → ${SRC_DIR}`);
+const SEED = path.join(DATA_DIR, 'seed.json');
+writeFileSync(SEED, JSON.stringify(picked.map((x) => x.o), null, 1), 'utf8');
+console.log(`备料：${picked.length} 个真实 RSS 源 → ${SEED}`);
 console.log(`  ${picked.map((p) => p.o.sourceName).join(' · ')}\n`);
 
 // ---------- 起临时实例 ----------
@@ -98,8 +97,8 @@ const srv = spawn(
       PORT: String(PORT),
       YUEDU_DATA_DIR: DATA_DIR,
       YUEDU_KV_FILE: KV,
-      YUEDU_BOOK_DIR: SRC_DIR,
-      YUEDU_CMS_DIR: CMS_DIR,
+      YUEDU_SOURCE_DB: path.join(DATA_DIR, 'yuedu.db'),
+      YUEDU_SOURCE_SEED: SEED,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   },

@@ -98,15 +98,11 @@ exit /b 1
 
 set PORT=3000
 set YUEDU_SERVER_DIR=F:\yuedu_PC\apps\desktop
-rem ---- book source dir (#560) --------------------------------------
-rem NOT hardcoded to one export batch any more: the server picks the
-rem highest-numbered data\sources\book-* automatically (see
-rem apps/server/src/source-dirs.ts) and prints the resolved dir at startup.
-rem Hardcoding one batch here is what made "start via .bat" and
-rem "node server-bundle.mjs" load DIFFERENT source libraries (numeric ids,
-rem imported sources "missing"). To pin one batch, uncomment and edit:
-rem set YUEDU_BOOK_DIR=F:\yuedu_PC\data\sources\book-482
-set YUEDU_CMS_DIR=F:\yuedu_PC\apps\server\sources\cms
+rem ---- source store (#651) ------------------------------------------
+rem Sources live in ONE place now: data\yuedu.db (table sources).
+rem There is NO source directory any more: YUEDU_BOOK_DIR / YUEDU_CMS_DIR
+rem are retired (data\sources + tests\fixtures\sources were both deleted).
+rem Lookup from a shell:  npx tsx scripts\src.mts find <source-name>
 set YUEDU_COOKIES_FILE=F:\yuedu_PC\data\cookies.json
 set YUEDU_TOC_CONC=auto
 rem NOTE: the web dist dir (apps/web/dist) is auto-detected by the server

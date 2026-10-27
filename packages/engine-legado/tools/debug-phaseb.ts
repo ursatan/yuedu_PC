@@ -22,11 +22,14 @@ import {
 } from '@yuedu/core';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-// 支持指定源目录与采样区间：npx tsx tools/debug-phaseb.ts [dir] [offset] [count]
-// 缺省 book/ 前 30；如 tsx tools/debug-phaseb.ts book-1262 30 30 = 第 31~60 个
-const BOOK_DIR = path.resolve(here, '../../../tests/fixtures/sources', process.argv[2] ?? 'book');
-const OFFSET = Number(process.argv[3] ?? 0);
-const COUNT = Number(process.argv[4] ?? 30);
+/**
+ * `#651` 语料只剩一处：`data/seed/bookSource.json`（单数组）。
+ * 原 `tests/fixtures/sources/{book,book-482,book-1262}/` 已随 `tests/` 整体删除。
+ * 用法：npx tsx tools/debug-phaseb.ts [offset] [count]
+ */
+const CORPUS_FILE = path.resolve(here, '../../../data/seed/bookSource.json');
+const OFFSET = Number(process.argv[2] ?? 0);
+const COUNT = Number(process.argv[3] ?? 30);
 
 const noopSandbox: JsSandboxPool = { async eval() { throw new Error('no sandbox'); } };
 
@@ -43,13 +46,12 @@ function makeCtx(sourceId: string, signal: AbortSignal, http: ReturnType<typeof 
   };
 }
 
-const raws: Record<string, unknown>[] = fs
-  .readdirSync(BOOK_DIR)
-  .filter((f) => f.endsWith('.json') && f !== '_index.json')
-  .map((f) => {
-    try { return JSON.parse(fs.readFileSync(path.join(BOOK_DIR, f), 'utf-8')); } catch { return null; }
-  })
-  .filter((x): x is Record<string, unknown> => x != null);
+const raws: Record<string, unknown>[] = (() => {
+  const arr = JSON.parse(fs.readFileSync(CORPUS_FILE, 'utf-8'));
+  return (Array.isArray(arr) ? arr : [arr]).filter(
+    (x): x is Record<string, unknown> => !!x && typeof x === 'object',
+  );
+})();
 
 const candidates = raws
   .filter((s) => detectBookSource(s) && (s['searchUrl'] || (s['ruleSearch'] as any)?.searchUrl || (s['ruleSearch'] as any)?.bookList))

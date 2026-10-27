@@ -43,7 +43,6 @@ copyDir(webDist, path.join(here, 'web-dist'));
 
 const bookDest = path.join(here, 'book-482');
 const cmsDest = path.join(here, 'cms');
-const cmsSrc = path.join(root, 'apps/server/sources/cms');
 
 if (RELEASE) {
   // ①②：不拷源，并清掉上一次开发构建的残留（不清就等于带源发布）

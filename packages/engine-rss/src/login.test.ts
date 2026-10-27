@@ -18,7 +18,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createTraceSink, createVariableStore, parseLoginUiText, LOGIN_UI_RENDER_ACTION, type EngineContext, type UnifiedRequest } from '@yuedu/core';
@@ -137,12 +137,13 @@ test('#314：引擎能力位含 login；登录表单行直接来自 loginUi（�
 });
 
 test('#314：真语料实证 —— select 行的选项**只**在 chars 里（options 恒为空）', () => {
-  const dir = join(import.meta.dirname, '../../../tests/fixtures/sources/rss');
-  const files = readdirSync(dir).filter((f) => f.endsWith('.json') && f !== '_index.json');
+  // `#651`：语料只剩 `data/seed/rssSource.json`（单数组；原 `tests/fixtures/sources/rss/` 已删）
+  const corpusFile = join(import.meta.dirname, '../../../data/seed/rssSource.json');
+  const corpus = JSON.parse(readFileSync(corpusFile, 'utf8')) as Array<Record<string, unknown>>;
   const rows: Array<{ name: string; chars: number; options: number }> = [];
-  for (const f of files) {
-    const arr = JSON.parse(readFileSync(join(dir, f), 'utf8')) as Array<Record<string, unknown>>;
-    for (const raw of Array.isArray(arr) ? arr : [arr]) {
+  {
+    const arr = Array.isArray(corpus) ? corpus : [corpus];
+    for (const raw of arr) {
       const ui = String(raw['loginUi'] ?? '');
       // 宽松匹配（`"type":"select"` / `"type": "select"` 两种写法都要认）
       if (!/"select"/.test(ui)) continue;

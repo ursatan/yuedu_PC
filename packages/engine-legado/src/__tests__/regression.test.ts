@@ -37,7 +37,13 @@ import {
 } from '@yuedu/core';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const BOOK_DIR = path.resolve(here, '../../../../tests/fixtures/sources/book');
+/**
+ * `#651` 语料只剩一处：`data/seed/bookSource.json`（单个 Legado 数组）。
+ * 原 `tests/fixtures/sources/book/`（502 文件）已随 `tests/` 整体删除。
+ */
+const CORPUS_FILE = path.resolve(here, '../../../../data/seed/bookSource.json');
+/** 回归报告落 `tmp/`（原来写回语料目录，会把 `_regression_*.json` 混进源文件里） */
+const REPORT_DIR = path.resolve(here, '../../../../tmp');
 const LIVE = process.env.LIVE === '1';
 
 /** 沙箱桩（L1 引擎不使用 ctx.sandbox，仅满足 EngineContext 类型） */
@@ -48,21 +54,19 @@ const noopSandbox: JsSandboxPool = {
 };
 
 function loadBookSources(): Record<string, unknown>[] {
-  if (!fs.existsSync(BOOK_DIR)) {
-    console.log(`[回归集] 源目录不存在: ${BOOK_DIR}（先跑 tools/fetch_sources.py）`);
+  if (!fs.existsSync(CORPUS_FILE)) {
+    console.log(`[回归集] 语料文件不存在: ${CORPUS_FILE}（源库为空时可由 src.mts export 生成）`);
     return [];
   }
-  return fs
-    .readdirSync(BOOK_DIR)
-    .filter((f) => f.endsWith('.json') && f !== '_index.json')
-    .map((f) => {
-      try {
-        return JSON.parse(fs.readFileSync(path.join(BOOK_DIR, f), 'utf-8'));
-      } catch {
-        return null;
-      }
-    })
-    .filter((x): x is Record<string, unknown> => x != null);
+  try {
+    const arr = JSON.parse(fs.readFileSync(CORPUS_FILE, 'utf-8'));
+    return (Array.isArray(arr) ? arr : [arr]).filter(
+      (x): x is Record<string, unknown> => !!x && typeof x === 'object',
+    );
+  } catch (e) {
+    console.log('[回归集] 语料解析失败：', e instanceof Error ? e.message : e);
+    return [];
+  }
 }
 
 const sources = loadBookSources();
@@ -112,7 +116,8 @@ test(`Phase A: ${sources.length} 个真实书源 detect + compile 矩阵`, () =>
     detectFailSamples: detectFail.slice(0, 10),
     compileFailSamples: compileFail.slice(0, 10),
   };
-  const reportPath = path.join(BOOK_DIR, '_regression_a.json');
+  fs.mkdirSync(REPORT_DIR, { recursive: true });
+  const reportPath = path.join(REPORT_DIR, '_regression_a.json');
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2), 'utf-8');
 
   console.log(`\n[回归集 Phase A] 源总数=${sources.length}`);
@@ -180,7 +185,8 @@ test('Phase B: 实时 search 端到端（需 LIVE=1）', async () => {
 
   const rate = ((ok / candidates.length) * 100).toFixed(1);
   const report = { phase: 'B', sampled: candidates.length, searchOk: ok, searchRate: Number(rate), failSamples: fail.slice(0, 20) };
-  const reportPath = path.join(BOOK_DIR, '_regression_b.json');
+  fs.mkdirSync(REPORT_DIR, { recursive: true });
+  const reportPath = path.join(REPORT_DIR, '_regression_b.json');
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2), 'utf-8');
 
   console.log(`\n[回归集 Phase B] 实时样本=${candidates.length}  search 成功=${ok} (${rate}%)`);

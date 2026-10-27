@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { detectRssSource, compileRssSource, parseRssDefaultXml, htmlToParagraphs, extractImageUrls, fillUrlTemplate } from './index';
@@ -58,21 +58,23 @@ test('compile：webView 字段只进 webViewFeatures 注记（不门控）；sin
 });
 
 test('语料实测：330 个 RSS 源 detect 全命中、compile 不抛', () => {
-  const dir = join(import.meta.dirname, '../../../tests/fixtures/sources/rss');
-  const files = readdirSync(dir).filter((f) => f.endsWith('.json') && f !== '_index.json');
+  /**
+   * `#651` 语料只剩一处：`data/seed/rssSource.json`（单个数组）。
+   * 原来是 `tests/fixtures/sources/rss/*.json`（330 个文件），该目录已随 `tests/` 整体删除。
+   */
+  const corpusFile = join(import.meta.dirname, '../../../data/seed/rssSource.json');
+  const corpus = JSON.parse(readFileSync(corpusFile, 'utf8'));
+  const list = Array.isArray(corpus) ? corpus : [corpus];
   let total = 0;
   let detected = 0;
   const undetected: string[] = [];
-  for (const f of files) {
-    const arr = JSON.parse(readFileSync(join(dir, f), 'utf8'));
-    for (const raw of Array.isArray(arr) ? arr : [arr]) {
-      total++;
-      if (detectRssSource(raw)) {
-        detected++;
-        assert.doesNotThrow(() => compileRssSource(raw as RssSourceRaw));
-      } else {
-        undetected.push(`${f}:${raw.sourceName ?? raw.sourceUrl}`);
-      }
+  for (const raw of list) {
+    total++;
+    if (detectRssSource(raw)) {
+      detected++;
+      assert.doesNotThrow(() => compileRssSource(raw as RssSourceRaw));
+    } else {
+      undetected.push(String(raw?.sourceName ?? raw?.sourceUrl));
     }
   }
   assert.ok(total >= 300, `语料总量异常: ${total}`);
