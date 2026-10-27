@@ -1,0 +1,17 @@
+const APP='http://127.0.0.1:3818', SRC='https___www.banshanren.com';
+const post=async(p,b)=>(await fetch(APP+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)})).json();
+const sr=await post('/api/run',{sourceId:SRC,action:'search',keyword:'剑'});
+const book=(sr.items||[]).find(b=>String(b.title)==='玄媚剑');
+const dt=await post('/api/run',{sourceId:SRC,action:'detail',id:book.payload?.bookUrl??book.bookUrl});
+const ch=dt.chapters[3];
+const chUrl=ch.payload?.chapterUrl??ch.url;
+console.log('chapterUrl:', chUrl);
+const ac=new AbortController(); setTimeout(()=>ac.abort(), 20000);
+const r=await fetch(chUrl,{signal:ac.signal,headers:{'user-agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124'}});
+const html=await r.text();
+console.log('HTTP',r.status,'len',html.length);
+const i=html.indexOf('chapter_content_box');
+console.log('片段:', JSON.stringify(html.slice(i, i+700)));
+const cnt=(html.match(/class="[^"]*count_[^"]*"/g)||[]).length;
+console.log('class*=count_ 出现次数:', cnt);
+console.log('span[onclick^=togglePostComment] 次数:', (html.match(/onclick="togglePostComment/g)||[]).length);

@@ -1,0 +1,16 @@
+const APP='http://127.0.0.1:3818';
+const j=await (await fetch(APP+'/api/sources')).json();
+const arr=Array.isArray(j)?j:(j.sources||[]);
+const real=arr.find(s=>String(s.name||'').includes('木里聚合'));
+const id=String(real.id);
+const post=async(p,b)=>{const r=await fetch(APP+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});return {s:r.status,t:await r.text()};};
+const r1=await post('/api/sources/delete',{id});
+console.log('删除 →', r1.s, r1.t.slice(0,100));
+const after=await (await fetch(APP+'/api/sources')).json();
+const arr2=Array.isArray(after)?after:(after.sources||[]);
+console.log('删后仍在列表?', arr2.some(s=>String(s.id)===id));
+const r2=await post('/api/sources/restore-removed',{ids:[id]});
+console.log('恢复 →', r2.s, r2.t.slice(0,100));
+const arr3=await (await fetch(APP+'/api/sources')).json();
+const l3=Array.isArray(arr3)?arr3:(arr3.sources||[]);
+console.log('恢复后回到列表?', l3.some(s=>String(s.id)===id));

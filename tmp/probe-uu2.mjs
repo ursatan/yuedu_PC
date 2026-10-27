@@ -1,0 +1,15 @@
+const UA={'user-agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124'};
+const home=await (await fetch('https://www.uushuk.com/',{headers:UA})).text();
+const books=[...home.matchAll(/href="(\/book\/[^"]+\.html)"/g)].map(m=>m[1]);
+console.log('首页书链', books.length, '| 例:', books.slice(0,2).join(' '));
+const bu='https://www.uushuk.com'+books[0];
+const page=await (await fetch(bu,{headers:UA})).text();
+console.log('书籍页', bu.slice(0,70), 'len', page.length);
+const m=page.match(/articleid\s*=\s*"([^"]+)"/); console.log('articleid:', m?m[1]:'(无)');
+const seg=page.match(/chapter_page[\s\S]*?<\/select>/);
+const opts=seg? [...seg[0].matchAll(/<option value="(\d+)">/g)].map(x=>Number(x[1])) : [];
+console.log('chapter_page 选项数', opts.length, '| max', opts.length?Math.max(...opts):0, '| 前 5:', opts.slice(0,5).join(','));
+const first=page.match(/chapter_list[\s\S]*?<\/ul>/);
+const links=first? [...first[0].matchAll(/<a href="([^"]+)"/g)].length : 0;
+console.log('首页 chapter_list 链接数', links);
+console.log('→ 预期总章数 ≈', (opts.length?Math.max(...opts):1)*100);

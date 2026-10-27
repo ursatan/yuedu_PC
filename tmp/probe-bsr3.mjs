@@ -1,0 +1,15 @@
+const APP='http://127.0.0.1:3818', SRC='https___www.banshanren.com';
+const post=async(p,b)=>(await fetch(APP+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)})).json();
+const sr=await post('/api/run',{sourceId:SRC,action:'search',keyword:'剑'});
+const book=(sr.items||[]).find(b=>String(b.title)==='玄媚剑');
+const dt=await post('/api/run',{sourceId:SRC,action:'detail',id:book.payload?.bookUrl??book.bookUrl});
+const chs=dt.chapters||[];
+const ch=chs[3]; const chUrl=ch.payload?.chapterUrl??ch.url;
+const t0=Date.now();
+const ct=await post('/api/run',{sourceId:SRC,action:'content',id:chUrl});
+const ps=ct.paragraphs||[];
+console.log('ms=',Date.now()-t0,'paras=',ps.length,'chars=',ps.join('').length);
+ps.slice(0,10).forEach((p,i)=>console.log(String(i).padStart(3),JSON.stringify(String(p).slice(0,70))));
+const uniq=new Set(ps);
+console.log('唯一段=',uniq.size,'| 空段=',ps.filter(p=>!String(p).trim()).length,'| 单字符段=',ps.filter(p=>String(p).trim().length<=1).length);
+console.log('后半是否等于前半:', JSON.stringify(ps.slice(135,270))===JSON.stringify(ps.slice(0,135)));
