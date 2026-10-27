@@ -731,6 +731,26 @@ function makeEnv(
         /* 非 JSON 忽略 */
       }
     }
+    /**
+     * ④ `#658` **过闸会话的 UA 最高优先**（存在才生效）。
+     *
+     * Cloudflare 的 `cf_clearance` 与 UA 绑定：验证窗里用桌面 Chrome 过的闸，源 header 却声明
+     * 移动 UA ⇒ 带着 clearance 也 403。实测 138阅读网：cookie jar 里 `cf_clearance=…-1793144207`
+     * 明明在，正文仍 `HTTP 403`，然后被判定「需要人工」又弹一次内置浏览器 —— 死循环。
+     * 所以这里让「过闸那只浏览器」的 UA 覆盖源 header 的 UA，并留痕说明为什么换。
+     */
+    const sessionUa = ctx.variables.get('__sessionUa');
+    if (typeof sessionUa === 'string' && sessionUa) {
+      const prev = String(out['User-Agent'] ?? '');
+      if (prev !== sessionUa) {
+        warnOnce(
+          'ua',
+          ctx.sourceId ?? '',
+          `[源 ${ctx.sourceId ?? ''}] 该源有已过闸的浏览器会话 ⇒ User-Agent 改用会话 UA（原 ${prev.slice(0, 48)}）`,
+        );
+        out['User-Agent'] = sessionUa;
+      }
+    }
     return out;
   };
   /**
@@ -3273,7 +3293,8 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         // 一个函数调用出结果，不必先塞二进制再走下面的 hex 转换。
         resp = { status: 200, headers: {}, body: dataUriBody.toString('hex'), url };
       } else if (!bodyAsHex && wantWebView && ctx.webRenderer) {
-        const html = await ctx.webRenderer(url, webJs ? { js: webJs } : undefined);
+        // `#658` 用 let：撞盾时宿主过闸通道（renderChallenge）可能换一份更好的 HTML 进来
+        let html = await ctx.webRenderer(url, webJs ? { js: webJs } : undefined);
         /**
          * `#643` **渲染层拿到的是过闸/验证页时必须留痕**（aff `www.asianfanfics.com` 实测）。
          *
@@ -3293,6 +3314,27 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
             console.warn(
               `[render] 渲染结果仍是过闸/验证页（${ch.via ?? '未知'}）⇒ 列表大概率为空：${ctx.sourceId ?? ''} · ${url.slice(0, 110)}`,
             );
+            /**
+             * `#658` **交给宿主的过闸通道**（先前这一步只留痕，然后就放弃了）。
+             *
+             * 无头渲染撞盾时，真正的解法是「有头重放 + 必要时让用户人工过验证」——那是宿主
+             * `antibotReplay` 的职责，而它挂在 `ctx.http` 上、**管不到 webView 这条路**。
+             * 这里把渲染结果回传：宿主返回非空 HTML 就用它（并记一条 trace），返回空 ⇒ 行为与
+             * 修前完全一致（不抛错、不重试）。后台任务由宿主自行决定不起有头（`#496`）。
+             */
+            const hook = ctx.renderChallenge;
+            if (hook) {
+              try {
+                const passed = await hook(url, html, ch.via ?? '');
+                if (passed && passed !== html) {
+                  ctx.trace?.push?.({ stage: 'request', rule: 'renderChallenge', input: url, output: `过闸返回 ${passed.length} 字节（${ch.via ?? ''}）` });
+                  html = passed;
+                }
+              } catch (e) {
+                // 兜底留痕但不影响主流程（与既有「渲染失败不阻断」同口径）
+                console.warn(`[render] 过闸通道失败：${e instanceof Error ? e.message : String(e)}`);
+              }
+            }
           }
         }
         resp = { status: html ? 200 : 0, headers: {}, body: html, url };

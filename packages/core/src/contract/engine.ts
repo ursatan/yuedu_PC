@@ -283,6 +283,25 @@ export interface EngineContext {
    *  opts.js = 页面内注入脚本（Legado webJs，仅 CDP 渲染层支持）；
    *  opts.sourceRegex = 子资源 URL 正则（Legado sourceRegex）。 */
   webRenderer?: WebRendererHook;
+
+  /**
+   * `#658` **渲染撞盾时的回传钩子**：`webRenderer` 拿到的是过闸/验证页 ⇒ 引擎把它交给宿主，
+   * 由宿主决定「有头重放 / 开内嵌验证窗」（返回更好的 HTML 就用它；返回空 ⇒ 引擎照旧用原页面）。
+   *
+   * ## 为什么必须有它（`#643` §3.1 记下、本轮合上的缺口）
+   * 宿主的反爬重放是挂在 **`ctx.http`** 上的（响应体撞盾 ⇒ 有头重放 + 验证窗）。而带
+   * `{"webView":true}` 的源走 `ctx.webRenderer` —— **根本不经过 `ctx.http`** ⇒ 撞了 Cloudflare
+   * 也永远不会触发重放/验证窗。实测：
+   *  · 刺猬书库（`webView:true`）发现页：`[render] 渲染结果仍是过闸/验证页（Cloudflare（Just a moment））`
+   *    然后就到此为止 —— 没有重放、没有验证窗，用户只能看到源自己写的「被 Cloudflare 拦截」提示；
+   *  · Aff（同为 webView）也是这一段，只能靠首页那次 HTTP 请求偶然触发 antibot。
+   * 138 阅读网这类**没有** webView 的源反而能弹浏览器 —— 因为它走 HTTP，撞盾就被重放接管了。
+   *
+   * @param url 渲染的页面地址
+   * @param html 渲染结果（已判定为挑战页）
+   * @param via 挑战页判据（Cloudflare / WAF …），日志用
+   */
+  renderChallenge?: (url: string, html: string, via?: string) => Promise<string | undefined>;
   /** 流式回调，可选 */
   emit?: (evt: EngineEvent) => void;
   /**

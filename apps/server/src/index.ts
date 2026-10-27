@@ -81,6 +81,7 @@ import {
   navigateVerification,
   openVerification,
   setVerifyCookieSink,
+  setVerifyUaSink,
   subscribeVerification,
   verificationForSource,
   verificationInput,
@@ -399,6 +400,13 @@ const looksLikeChallengePage = (h: string): boolean =>
  *   在 load 之后还要 3~8s；分两次渲染无效，每次都是新 tab 从头开始）→ 仍是挑战页 ⇒ 冷启动
  *   再等一轮 → 成功则回收会话 cookie 进源 CookieJar → 仍失败则（可选）开内嵌验证窗让用户人工过。
  */
+/**
+ * `#658` 验证窗**按源冷却**：同一源 2 分钟内不重复开窗（详见调用点注释）。
+ * 用户实测 138阅读网：详情/目录/正文三个不同 URL 轮流撞盾 ⇒ 按 URL 去重等于没去重。
+ */
+const VERIFY_POPUP_COOLDOWN_MS = 120_000;
+const verificationPopupAt = new Map<string, number>();
+
 async function antibotPassPage(
   url: string,
   sourceId: string,
@@ -452,11 +460,26 @@ async function antibotPassPage(
     if (host) clearedHosts.delete(host);
     console.warn(`[hub] antibot-replay 渲染后仍是挑战页（需人工过验证）：${sourceId} · ${String(url).slice(0, 100)}`);
     if (opts.openVerification) {
-      try {
-        const v = await openVerification({ sourceId, url });
-        console.warn(`[hub] antibot-replay ⇒ 已开内嵌验证窗 ${v.id}（前端弹浮层让用户在页内过验证）`);
-      } catch (e) {
-        console.warn(`[hub] antibot-replay ⇒ 开内嵌验证窗失败：${e instanceof Error ? e.message : String(e)}`);
+      /**
+       * `#658` **同一源 2 分钟内只弹一次浮层**（用户实测 138阅读网：点内容卡片弹一次、
+       * 点目录又弹一次、每次都要等一轮渲染 —— 页面被反复盖住，反而进不去详情页）。
+       *
+       * 为什么按源而不是按 URL：用户看到的「弹窗风暴」是**一本书的不同请求轮流撞盾**
+       * （详情页 / 章节目录 / 正文各一个 URL），按 URL 去重等于没去重。
+       * 冷却期内仍然返回空 HTML（调用方照旧降级），只是不再抢焦点开新窗。
+       */
+      const lastPop = verificationPopupAt.get(sourceId) ?? 0;
+      if (Date.now() - lastPop < VERIFY_POPUP_COOLDOWN_MS) {
+        const left = Math.ceil((VERIFY_POPUP_COOLDOWN_MS - (Date.now() - lastPop)) / 1000);
+        console.warn(`[hub] 验证窗冷却中（${left}s 内不重复弹）⇒ 本次不再开窗：${sourceId} · ${String(url).slice(0, 90)}`);
+      } else {
+        verificationPopupAt.set(sourceId, Date.now());
+        try {
+          const v = await openVerification({ sourceId, url });
+          console.warn(`[hub] antibot-replay ⇒ 已开内嵌验证窗 ${v.id}（前端弹浮层让用户在页内过验证）`);
+        } catch (e) {
+          console.warn(`[hub] antibot-replay ⇒ 开内嵌验证窗失败：${e instanceof Error ? e.message : String(e)}`);
+        }
       }
     }
     return { html: '', via: '有头也未过盾' };
@@ -492,7 +515,17 @@ async function antibotPassPage(
   return { html, via: warm ? '有头会话（已清关快路径）' : '有头 Chromium 过盾', cleared: true };
 }
 
+/**
+ * `#658` **过闸会话的 UA**（sourceId → UA；验证清关时由 `setVerifyUaSink` 写入）。
+ *
+ * 为什么放在 hub 之前：`makeContext` 每个请求都要问它（见 HubOptions.sessionUaOf）。
+ * 内存态即可：`cf_clearance` 本身有有效期，重启后用户重新过一次闸即可。
+ */
+const sessionUaBySource = new Map<string, string>();
+const sessionUaOf = (id: string): string | undefined => sessionUaBySource.get(id);
+
 const hub = new EngineHub({
+  sessionUaOf,
   timeoutMs: 60_000, // Legado callTimeout（HttpHelper.kt:62）
   /**
    * `#608` **单个动作的总超时**（默认 120s，可用 `YUEDU_RUN_TIMEOUT_MS` 覆盖）。
@@ -3165,6 +3198,15 @@ app.post<{ Params: { id: string }; Body: { url?: string; offscreen?: boolean } }
  * 真因：浏览器 profile 里已有放行 Cookie，但引擎的源 CookieStore 仍为空 ⇒ 重试必再被挑战。
  * 这里把「收割 → 合并 → 落盘」三步接上（与 `/login/harvest` 同一条落点）。
  */
+/**
+ * `#658` 清关时把**浏览器 UA**也收下来：`cf_clearance` 与 UA 绑定，不换 UA 等于白拿 Cookie
+ * （实测 138阅读网：jar 里有 clearance、正文仍 403 ⇒ 又被判「需要人工」反复弹窗）。
+ */
+setVerifyUaSink((sourceId, ua) => {
+  if (!sourceId || !ua) return;
+  sessionUaBySource.set(sourceId, ua);
+});
+
 setVerifyCookieSink((sourceId, map) => {
   if (!Object.keys(map).length) return;
   hub.mergeSourceCookies(sourceId, map);

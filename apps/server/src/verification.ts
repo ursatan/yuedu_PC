@@ -106,6 +106,34 @@ export function setVerifyCookieSink(fn: (sourceId: string, map: Record<string, s
   cookieSink = fn;
 }
 
+/**
+ * `#658` **过闸那只浏览器的 UA** 也要收割（不只是 Cookie）。
+ *
+ * Cloudflare 的 `cf_clearance` **与 UA 绑定**：验证窗里用桌面 Chrome 过的闸，若引擎随后用
+ * 源 header 里的移动 UA 去请求，clearance 直接作废 ⇒ 403 ⇒ 又被判「需要人工」再弹一次窗。
+ * 实测 138阅读网就是这样死循环（jar 里 `cf_clearance` 明明存在、正文仍 403）。
+ */
+let uaSink: ((sourceId: string, ua: string) => void) | null = null;
+export function setVerifyUaSink(fn: (sourceId: string, ua: string) => void): void {
+  uaSink = fn;
+}
+
+/** 读活动页面的 UA（失败返回空串：宁可不改，也不要写进一个假 UA） */
+async function readSessionUa(live: Live): Promise<string> {
+  if (!live.cdp) return '';
+  try {
+    const r = await live.cdp.send<{ result?: { value?: unknown } }>(
+      'Runtime.evaluate',
+      { expression: 'navigator.userAgent', returnByValue: true },
+      live.cdpSession,
+    );
+    const ua = typeof r.result?.value === 'string' ? r.result.value : '';
+    return ua.trim();
+  } catch {
+    return '';
+  }
+}
+
 /** 清关后收割一次 Cookie 回引擎（失败只留痕，不影响浮层） */
 async function harvestAfterCleared(live: Live): Promise<void> {
   if (live.harvested || !cookieSink) return;
@@ -120,6 +148,15 @@ async function harvestAfterCleared(live: Live): Promise<void> {
     const map: Record<string, string> = {};
     for (const c of h.cookies) map[c.name] = c.value;
     const n = Object.keys(map).length;
+    /**
+     * `#658` UA 与 Cookie 一起收割（顺序：先 UA 后 Cookie，保证下一次请求两者一致）。
+     * 没有 UA 就不写 —— 让引擎继续用源 header 的 UA（宁可 403 也不要假装成别的浏览器）。
+     */
+    const ua = await readSessionUa(live);
+    if (ua && uaSink) {
+      uaSink(live.meta.sourceId, ua);
+      console.log(`[verify] 清关 ⇒ 已收割会话 UA 回引擎（${ua.slice(0, 60)}…）`);
+    }
     if (n) {
       cookieSink(live.meta.sourceId, map);
       console.log(`[verify] 清关 ⇒ 已收割 ${n} 个 Cookie 回引擎（${hosts.join(',')}）`);

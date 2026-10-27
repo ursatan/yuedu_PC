@@ -84,6 +84,16 @@ export interface HubOptions {
    * 不注入 = 行为不变（先请求、撞 WAF 再重放）。
    */
   antibotPreflight?: (url: string, sourceId: string) => boolean;
+  /**
+   * `#658` **该源「过闸那只浏览器」的 UA**（可选；server 侧在验证清关后收割）。
+   *
+   * 为什么必须让引擎跟着换 UA：Cloudflare 的 `cf_clearance` **与 UA 绑定**。实测 138阅读网：
+   * 源 header 写的是移动 UA（`Android 10; K … Mobile Safari`），而验证窗里过闸的是桌面 Chrome
+   * ⇒ 收割回来的 `cf_clearance` 带着也没用，每次请求仍 403 ⇒ 又被当成「需要人工」去弹验证窗，
+   * 用户看到的就是「已经过闸了却总弹内置浏览器、正文 403」。
+   * 所以：**过闸用的 UA 优先于源 header 的 UA**（只有存在清关会话时才注入）。
+   */
+  sessionUaOf?: (sourceId: string) => string | undefined;
   /** 注入到每次请求的默认 HTTP 头（UA 等） */
   httpHeaders?: Record<string, string>;
   /** 单次请求超时毫秒 */
@@ -238,6 +248,8 @@ export class EngineHub {
   private antibotReplay?: (url: string, sourceId: string, ctx?: { background?: boolean }) => Promise<{ html: string } | null>;
   /** `#519` 预判 hook（见 HubOptions.antibotPreflight） */
   private antibotPreflight?: (url: string, sourceId: string) => boolean;
+  /** `#658` 过闸会话的 UA（见 HubOptions.sessionUaOf） */
+  private sessionUaOf?: (sourceId: string) => string | undefined;
   /** `#481` 每 URL 重放去重（10 分钟内同一 URL 只重放一次 —— 防 WAF 页把渲染额度打爆） */
   private antibotTried = new Map<string, number>();
   /**
@@ -283,6 +295,7 @@ export class EngineHub {
     this.webRenderer = opts.webRenderer;
     this.antibotReplay = opts.antibotReplay;
     this.antibotPreflight = opts.antibotPreflight;
+    this.sessionUaOf = opts.sessionUaOf;
     this.httpHeaders = opts.httpHeaders ?? {};
     this.timeoutMs = opts.timeoutMs ?? 60_000; // 对齐 Legado callTimeout=60s（HttpHelper.kt:62；30s 曾把慢站判死）
     this.httpFactory = opts.httpFactory ?? ((o) => createHttpClient(this.httpHeaders, o));
@@ -700,6 +713,13 @@ export class EngineHub {
     // 注入源变量（Legado source.getVariable() 读取）
     const sv = this.sourceVariables.get(sourceId);
     if (sv !== undefined) variables.set('sourceVariable', sv);
+    /**
+     * `#658` 过闸会话的 UA 注入（见 HubOptions.sessionUaOf）。
+     * 只在**有清关会话**时存在；引擎的 `getSourceHeaders` 见到它就覆盖源 header 的 UA ——
+     * 因为 `cf_clearance` 与 UA 绑定，不换 UA 等于白拿 Cookie。
+     */
+    const sessionUa = this.sessionUaOf?.(sourceId);
+    if (sessionUa) variables.set('__sessionUa', sessionUa);
     // 注入 cache 内存层（`cache.putMemory` 的落点；持久层由引擎从 storage prime）
     const mc = this.sourceMemCaches.get(sourceId);
     if (mc !== undefined) variables.set('__memCache', mc);
@@ -914,6 +934,37 @@ export class EngineHub {
       // ★ 这里是唯一注入点：`sourceId` 本就在作用域里，三引擎 / worker 池的 `webRenderer(url, opts)`
       //   调用一个字都不用改（聚合 / 换源各自的 ctx 也会自动带上正确的 sourceId）。
       webRenderer: this.webRenderer ? (url, opts) => this.webRenderer!(url, { ...opts, sourceId }) : undefined,
+      /**
+       * `#658` **渲染撞盾 ⇒ 走宿主的过闸通道**（发现页/详情页带 `{"webView":true}` 的源）。
+       *
+       * 反爬重放（`antibotReplay`）原本只挂在 `ctx.http` 上 —— `webView` 渲染那条路绕过 HTTP，
+       * 撞了 Cloudflare 也不会重放、更不会开验证窗（刺猬书库 / Aff 实测）。这里把它接到渲染出口。
+       *
+       * 复用 HTTP 侧同一套护栏：成功缓存（`antibotHtml`，TTL 内直接给上次渲染好的 HTML）、
+       * 每 URL 冷却（`antibotTried`，防 WAF 页打爆渲染额度）、后台任务不起有头（由
+       * `antibotReplay` 实现方决定，见 `#496`）。
+       */
+      renderChallenge: antibot
+        ? async (url, _html, via) => {
+            const key = String(url ?? '');
+            const cached = this.antibotHtml.get(key);
+            if (cached && Date.now() - cached.at < ANTIBOT_HTML_TTL_MS) return cached.html;
+            const last = this.antibotTried.get(key);
+            if (last && Date.now() - last < ANTIBOT_RETRY_COOLDOWN_MS) return undefined;
+            this.antibotTried.set(key, Date.now());
+            if (this.antibotTried.size > 500) this.antibotTried.clear();
+            if (via) console.warn(`[hub] 无头渲染撞盾（${via}）⇒ 走有头重放：${sourceId} · ${key.slice(0, 100)}`);
+            try {
+              const hit = await antibot(key, sourceId, { background });
+              if (!hit?.html) return undefined;
+              this.antibotHtml.set(key, { html: hit.html, at: Date.now() });
+              return hit.html;
+            } catch (e) {
+              console.warn(`[hub] render-challenge 重放失败：${sourceId} · ${key.slice(0, 100)} · ${e instanceof Error ? e.message : e}`);
+              return undefined;
+            }
+          }
+        : undefined,
       trace: createTraceSink(),
       variables,
       // ★ 共享同一个 storage 实例：源变量 / 发现页输入（infoMap）等「按源状态」必须跨请求存活。
