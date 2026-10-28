@@ -977,7 +977,13 @@ export class EngineHub {
        */
       renderChallenge: antibot
         ? async (url, _html, via) => {
-            const key = String(url ?? '');
+            /**
+             * `#667` **键必须与 HTTP 路径一致**（`${sourceId}|${url}`）。
+             * 之前这里只用 `url` ⇒ 两条路的 `antibotHtml`/`antibotTried` 互不命中：
+             * 同一 URL 会被重放两次（一次从 webView 来、一次从 HTTP 来），
+             * 而且跨源同 URL 还会互相污染缓存。
+             */
+            const key = `${sourceId}|${url}`;
             const cached = this.antibotHtml.get(key);
             if (cached && Date.now() - cached.at < ANTIBOT_HTML_TTL_MS) return cached.html;
             const last = this.antibotTried.get(key);

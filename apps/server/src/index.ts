@@ -383,9 +383,14 @@ function hostOfUrl(u: string): string {
   }
 }
 
-/** 挑战页特征的**服务端**判据（与 core `isChallengePage` 同一语义，这里只扫开头 2KB 够快） */
-const looksLikeChallengePage = (h: string): boolean =>
-  /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(String(h ?? '').slice(0, 2048));
+/**
+ * `#667` 挑战页判据**统一到 core 的 `isChallengePage`**（本文件原有一份「只扫前 2KB」的副本）。
+ *
+ * 副本的问题正是 `#662` 那一类假阳性：它把 `challenge-platform` 当硬特征、又不看体积，
+ * 而大页面的 `<head>` 里就有 CF/Turnstile 脚本 ⇒ 真页被判「仍是挑战页」⇒ 多走一轮重放/弹窗。
+ * core 那份带体积门（泛化特征只在 ≤20KB 时算），语义唯一。性能上多扫几百 KB 可以忽略（毫秒级）。
+ */
+const looksLikeChallengePage = (h: string): boolean => isChallengePage(String(h ?? '')).challenge;
 
 /**
  * `#564` **有头浏览器过盾（唯一实现）** —— 引擎的 antibot 重放与试跑探针共用这一份。

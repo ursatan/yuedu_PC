@@ -236,13 +236,36 @@ function noteCdpResult(live: Live, ok: boolean): void {
     return;
   }
   live.cdpFails = (live.cdpFails ?? 0) + 1;
+  /**
+   * `#667` **判死前做一次「能力探测」**：`Runtime.evaluate('1')` 2s 内能回 ⇒ 浏览器还活着。
+   *
+   * 为什么补这一步：`#665`/`#666` 两次教训都是「用间接信号推断浏览器死活」。
+   * 这里的失败计数同样可能被「页面正在重导航」刷满（导航中 navigate/screencast 都会超时），
+   * 而杀掉一个活着的会话代价很高（用户重新过闸）。
+   */
   if ((live.cdpFails ?? 0) >= CDP_DEAD_AFTER && live.meta.phase !== 'closed' && live.meta.phase !== 'failed') {
+    void (async () => {
+      try {
+        const ok = await Promise.race([
+          live.cdp!.send('Runtime.evaluate', { expression: '1', returnByValue: true }, live.cdpSession),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('probe-timeout')), 2000)),
+        ]);
+        if (ok) {
+          live.cdpFails = 0;
+          console.warn('[verify] 命令连续失败但浏览器仍可应答（Runtime.evaluate 通）⇒ 不判死，计数清零');
+          return;
+        }
+      } catch {
+        /* 探测也失败 ⇒ 继续走判死 */
+      }
+      if (live.meta.phase === 'closed' || live.meta.phase === 'failed') return;
     console.warn(`[verify] 浏览器无响应（CDP 连续 ${live.cdpFails} 次失败）⇒ 结束会话 ${live.id}，下次会重新拉起浏览器`);
-    live.cdpFails = -1;
-    live.meta.phase = 'failed';
-    live.meta.error = '浏览器无响应（已结束会话）— 请重新打开验证窗，会自动拉起新的浏览器';
-    broadcast(live, { type: 'phase', phase: 'failed', error: live.meta.error });
-    void closeVerification(live.id).catch(() => undefined);
+      live.cdpFails = -1;
+      live.meta.phase = 'failed';
+      live.meta.error = '浏览器无响应（已结束会话）— 请重新打开验证窗，会自动拉起新的浏览器';
+      broadcast(live, { type: 'phase', phase: 'failed', error: live.meta.error });
+      void closeVerification(live.id).catch(() => undefined);
+    })();
   }
 }
 

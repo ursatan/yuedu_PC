@@ -2305,8 +2305,30 @@ export const useReaderStore = defineStore('reader', () => {
     }
     contentLoading.value = true;
     detailErr.value = '';
+    /**
+     * `#667` **失败自动重试一次 + 明确提示**（用户实测：键盘翻下一章时章没加载，界面静默停在上一章，
+     * 看起来像快捷键没反应，实际是那一章请求失败）。
+     *
+     * 为什么值得重试：这类失败多来自「站点瞬时限流 / 挑战页正好在过闸」——服务端 `#664`/`#665`/`#666`
+     * 已把大部分收拾掉，剩下的一次抖动重试往往就过了；重试仍失败才把错误交给 `detailErr`（可见提示）。
+     * 只对**抛错**重试（`正文为空` 属于内容结论，不该重试）。
+     */
     try {
-      const r = await fetchContent(sourceId.value, it0.value?.payload, ch);
+      let r: Awaited<ReturnType<typeof fetchContent>> | null = null;
+      let firstErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          r = await fetchContent(sourceId.value, it0.value?.payload, ch);
+          break;
+        } catch (e) {
+          firstErr = e;
+          if (attempt === 0) {
+            // 给服务端一点喘息（也避开「同一 URL 冷却」的边界），再试一次
+            await new Promise((res) => setTimeout(res, 700));
+          }
+        }
+      }
+      if (!r) throw firstErr ?? new Error('正文加载失败');
       // 引擎的 ContentRule.title 会修正章节名（有些站点标题只能在正文页取到）
       const p = purify(r.title ?? ch.title, r.paragraphs ?? []);
       chapter.value = {
@@ -2347,7 +2369,11 @@ export const useReaderStore = defineStore('reader', () => {
         });
       }
     } catch (e) {
-      detailErr.value = '正文加载失败：' + String(e instanceof Error ? e.message : e);
+      /**
+       * `#667` 提示里写明「已自动重试」——否则用户只会看到一句技术错误，
+       * 误以为「快捷键坏了 / 卡在上一章」。
+       */
+      detailErr.value = '正文加载失败（已自动重试一次）：' + String(e instanceof Error ? e.message : e);
     } finally {
       contentLoading.value = false;
     }

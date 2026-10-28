@@ -3308,11 +3308,19 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
          * 上游没有等价日志（它的 WebView 是真 Chrome，CF 的非交互挑战通常自己能过），
          * 这里是**本仓自有增强**：只加一条 warn，不改行为（不抛错、不重试）。
          */
-        if (html) {
+        /**
+         * `#667` **空结果也要进过闸通道**（`#664` 之后这是常态）。
+         *
+         * `#664` 让渲染层在「只拿到挑战页」时返回 `''`（避免上层把挑战页当成功、再渲染一次）。
+         * 但这里原来的条件是 `if (html)` —— 空串直接跳过钩子 ⇒ `resp.status = 0` ⇒
+         * 引擎当成网络失败报 `NETWORK@request`，而**过闸/验证窗一次都不会被触发**。
+         * 判据改成「没有 HTML，或者 HTML 是挑战页」。
+         */
+        {
           const ch = isChallengePage(html);
-          if (ch.challenge) {
+          if (!html || ch.challenge) {
             console.warn(
-              `[render] 渲染结果仍是过闸/验证页（${ch.via ?? '未知'}）⇒ 列表大概率为空：${ctx.sourceId ?? ''} · ${url.slice(0, 110)}`,
+              `[render] ${html ? `渲染结果仍是过闸/验证页（${ch.via ?? '未知'}）` : '渲染无结果（挑战页已被渲染层判失败）'}⇒ 列表大概率为空：${ctx.sourceId ?? ''} · ${url.slice(0, 110)}`,
             );
             /**
              * `#658` **交给宿主的过闸通道**（先前这一步只留痕，然后就放弃了）。
