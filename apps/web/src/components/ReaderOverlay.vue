@@ -4800,6 +4800,12 @@ watch(
    从详情页进阅读时（readerFromDetail）遮罩虽是详情样式，面板不钉高，
    阅读区有自己的高度逻辑（最大化另说）。 */
 .se-mask.se-mask-detail:not(.rd-view) .se-panel { height: 92vh; }
+/**
+ * `#671` **阅读态同样钉 92vh**（用户实测）：正文少或为空时，`.se-panel` 只有 `max-height: 92vh`
+ * 而高度由内容决定 ⇒ 面板缩成一小条（截图里只有约 1/6 屏），侧滑目录跟着变矮、只能看到两三章。
+ * 这里给阅读态一个确定的 `height`（最大化 `.maxed` 仍用 `!important` 覆盖，不受影响）。
+ */
+.se-mask.rd-view .se-panel { height: 92vh; }
 .se-panel {
   /* `position: relative`：**侧滑目录/缓存对话框都是本浮层的子浮层**，绝对定位以这里为边界
      （用户 A：目录不再从窗口右侧滑入，而是从阅读浮层右侧滑入） */
