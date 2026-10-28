@@ -437,7 +437,7 @@ async function antibotPassPage(
   const host = hostOfUrl(url);
   const warm = host ? Date.now() - (clearedHosts.get(host) ?? 0) < CLEARED_TTL_MS : false;
   const waitMs = warm ? 1200 : 6500;
-  let html = await renderWithSession(url, { sourceId, delayMs: waitMs, timeoutMs: warm ? 12_000 : 20_000, activate: false });
+  let html = await renderWithSession(url, { sourceId, delayMs: waitMs, timeoutMs: warm ? 12_000 : 20_000, activate: false, preferVisible: true });
   const tooSmall = (h: string): boolean => !h || h.length < 500;
   /**
    * `#565` **「太短」也是没渲出来**（判据与引擎 antibot 同一条：`!h || h.length < 500`）：
@@ -448,7 +448,7 @@ async function antibotPassPage(
    */
   if (html && (looksLikeChallengePage(html) || tooSmall(html))) {
     await new Promise((r2) => setTimeout(r2, warm ? 3000 : 6000));
-    html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: false });
+    html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: false, preferVisible: true });
   }
   try {
     const sBlank = await getSession(sessionKeyOf(sourceId));

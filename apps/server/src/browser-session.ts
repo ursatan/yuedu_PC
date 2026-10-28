@@ -1428,6 +1428,15 @@ export interface SessionRenderOptions {
    * 「过验证」场景（antibotReplay）传 true：用户也能亲眼看到挑战进度。
    */
   activate?: boolean;
+  /**
+   * `#659` **允许复用/驱动「用户可见的那个标签页」**（过闸场景专用，`antibotPassPage` 传 true）。
+   *
+   * 只读复用（同 URL）永远生效；这里是「同源但不同 URL」时**把可见页导航过去**——
+   * 因为那只页正是过了闸的上下文，而新开 tab 一导航就被 CF 再挑战一次
+   * （用户实测 138阅读网/Aff：chromium 明明加载了详情页，我们却取到 challenge）。
+   * 普通渲染（webRenderer）不传 ⇒ 保持 `#459`「不抢用户正在看的标签」的原行为。
+   */
+  preferVisible?: boolean;
 }
 
 /** 同一键上的渲染串行化（同一只浏览器上并发渲染会互相踩；详见 `renderInSession` 的 tab 策略） */
@@ -1470,8 +1479,7 @@ async function createRenderTarget(s: BrowserSession, cdp: CdpClient, url: string
   }
 }
 
-async function runtimeEval(cdp: CdpClient, sid: string, expression: string): Promise<string> {
-  const r = await cdp.send<{ result?: { value?: unknown; description?: string } }>(
+async function runtimeEval(cdp: CdpClient, sid: string, expression: string): Promise<string> {  const r = await cdp.send<{ result?: { value?: unknown; description?: string } }>(
     'Runtime.evaluate',
     { expression, returnByValue: true, awaitPromise: true },
     sid,
@@ -1511,6 +1519,107 @@ async function loadedResourceUrls(cdp: CdpClient, sid: string): Promise<string[]
     return joined ? joined.split('\n').filter(Boolean) : [];
   } catch {
     return [];
+  }
+}
+
+/**
+ * `#659` **两个 URL 是不是「同一页」**（用于判断可见标签页能否直接复用）。
+ *
+ * 只比 `origin + pathname`，忽略查询串/哈希/末尾斜杠：站点常用 `?page=1`、`#content` 这类
+ * 装饰；把查询串也算进判据会让「刚过闸的详情页」被判不同 ⇒ 又去新开 tab 导航。
+ */
+function samePageUrl(a: string, b: string): boolean {
+  const norm = (u: string): string => {
+    try {
+      const x = new URL(u);
+      return `${x.origin}${x.pathname.replace(/\/+$/, '')}`.toLowerCase();
+    } catch {
+      return '';
+    }
+  };
+  const na = norm(a);
+  const nb = norm(b);
+  return !!na && na === nb;
+}
+
+/**
+ * `#659` **先读「用户眼前那个页面」**（`pageTargetId`），读得到就不新开 tab。
+ *
+ * ## 为什么（用户实测 138阅读网 / Aff）
+ * 日志里同时出现两件事：验证浮层里 **chromium 已经把详情页/目录页渲染出来了**，
+ * 而我们的 `[hub] antibot-replay 渲染后仍是挑战页 / 无结果`。原因在 `#459` 的设计：
+ * 渲染固定**新开一个渲染 tab**（`createRenderTarget`）再 `Page.navigate` —— 用户过闸的是
+ * `pageTargetId` 那个页，新 tab 一导航，Cloudflare 又给一次「Just a moment」
+ * ⇒ 明明已经加载好的内容，我们一次都没读过。
+ *
+ * ## 边界（宁可不用，也不要读错）
+ *  · 只在**没有要求注入 js** 时复用（`opts.js` 的调用方要的是执行结果，不是 DOM）；
+ *  · 可见页的 `location.href` 必须与目标**同源同路径**（`samePageUrl`）；
+ *  · 内容长度 < 500 或就是挑战页 ⇒ 不复用（交给原路径，调用方自己还有一层判据）；
+ *  · 全程只读（attach → Runtime.evaluate → detach），不导航、不改页面。
+ */
+async function readVisiblePage(
+  s: BrowserSession,
+  cdp: CdpClient,
+  url: string,
+  wantJs: boolean,
+  preferVisible = false,
+): Promise<string> {
+  if (wantJs || !s.pageTargetId) return '';
+  let sid = '';
+  try {
+    const att = await cdp.send<{ sessionId?: string }>('Target.attachToTarget', {
+      targetId: s.pageTargetId,
+      flatten: true,
+    });
+    sid = att.sessionId ?? '';
+    if (!sid) return '';
+    const probe = await runtimeEval(
+      cdp,
+      sid,
+      "JSON.stringify({href:String(location.href),len:document.documentElement?document.documentElement.outerHTML.length:0})",
+    );
+    let p: { href?: string; len?: number } = {};
+    try {
+      p = JSON.parse(probe || '{}') as { href?: string; len?: number };
+    } catch {
+      return '';
+    }
+    const href = String(p.href ?? '');
+    const len = Number(p.len ?? 0);
+    let html = '';
+    if (samePageUrl(href, url) && len >= 500) {
+      html = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
+      if (html.length >= 500) {
+        console.log(`[render] 复用可见标签页（已加载 ${html.length} 字节，免导航）：${url.slice(0, 100)}`);
+        return html;
+      }
+    }
+    /**
+     * `#659` **同源不同 URL**：把可见页导航过去（它就是过了闸的那只上下文）。
+     * 前提是当前页**不是**挑战页（否则说明闸还没过，导航过去只会更糟）。
+     */
+    if (!preferVisible || len < 500) return '';
+    try {
+      if (new URL(href).origin !== new URL(url).origin) return '';
+    } catch {
+      return '';
+    }
+    html = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
+    if (html.length < 500 || /just a moment|cf_chl|challenge-platform|checking your browser/i.test(html.slice(0, 4000))) {
+      return '';
+    }
+    await cdp.send('Page.navigate', { url }, sid);
+    await waitForLoad(cdp, sid, 15_000).catch(() => undefined);
+    await sleep(600);
+    const out = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
+    if (typeof out !== 'string' || out.length < 500) return '';
+    console.log(`[render] 用可见标签页导航取页（${out.length} 字节，免开新 tab）：${url.slice(0, 100)}`);
+    return out;
+  } catch {
+    return '';
+  } finally {
+    if (sid) await cdp.send('Target.detachFromTarget', { sessionId: sid }).catch(() => undefined);
   }
 }
 
@@ -1555,6 +1664,12 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
   };
   /** 从「建 tab」到「取 DOM」的**全部**步骤（连 CDP 命令一起受预算约束，见下面的 guard） */
   const run = async (): Promise<string> => {
+    /**
+     * `#659` **能复用就不开新 tab**：用户过闸后可见页里就是目标页时，直接读它。
+     * 见 `readVisiblePage` 的注释（新 tab 一导航就又被 CF 挑战，是「明明加载了却取不到」的真因）。
+     */
+    const reused = await readVisiblePage(s, cdp, url, !!opts.js, opts.preferVisible === true);
+    if (reused) return reused;
     // `#459`：**渲染专用 tab**（不再复用 `s.pageTargetId`）—— 旧实现会把用户正在看的
     // 登录页标签导航走（表现：用户开着登录窗点别的源，登录页被顶掉）
     targetId = await createRenderTarget(s, cdp, url, opts.activate === true);
