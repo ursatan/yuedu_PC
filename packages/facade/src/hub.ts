@@ -282,6 +282,61 @@ export class EngineHub {
    * 清关会话在手时，重试是**便宜的**（直接读可见页，几乎不花时间），没有理由冷却。
    */
   private antibotClearedHosts = new Map<string, number>();
+  /**
+   * `#668` **清关的粒度细化到「host + 首段路径」**（`/list/…` 与 `/420/…` 分开记）。
+   *
+   * 为什么：`#519` 的预检是 host 级 —— 目录页清关过就跳过正文页的直连，多数情况正确，
+   * 但正文页有时**并不需要盾**（直连就能拿），被跳过后白等一轮渲染。
+   * 现在：段级命中才算「这个路径族确定要重放」；host 级只在**该 host 已有多段命中**时兜底
+   * （≥3 段 ⇒ 认定为「整站都有盾」）。
+   */
+  private antibotClearedSegs = new Map<string, Set<string>>();
+
+  /**
+   * `#668` **记一笔「这个 URL 族过了闸」**（host + 首段路径）。
+   * 供内部重放成功时调用，也供 server 侧（`antibotPassPage` 成功）调用 —— 清关状态**只有这一份**。
+   */
+  markCleared(url: string): void {
+    const host = hostKeyOf(url);
+    if (!host) return;
+    this.antibotClearedHosts.set(host, Date.now());
+    if (this.antibotClearedHosts.size > 200) this.antibotClearedHosts.clear();
+    let seg = '';
+    try {
+      seg = (new URL(String(url)).pathname.split('/').filter(Boolean)[0] ?? '').toLowerCase();
+    } catch {
+      seg = '';
+    }
+    if (!seg) return;
+    const set = this.antibotClearedSegs.get(host) ?? new Set<string>();
+    set.add(seg);
+    this.antibotClearedSegs.set(host, set);
+    if (this.antibotClearedSegs.size > 200) this.antibotClearedSegs.clear();
+  }
+
+  /**
+   * `#668` **预检：这个 URL 是否"确定要重放、别浪费一次直连"**。
+   *
+   * 判据（从严到宽）：① 同 host 同首段路径清关过 ⇒ true（最准）；
+   * ② 该 host 已有 ≥3 个不同路径段清关过 ⇒ true（认定整站有盾）。
+   * 只清关过别的段 ⇒ false（让它先直连一次，别为了省事多花一轮渲染）。
+   */
+  isClearedFor(url: string): boolean {
+    const host = hostKeyOf(url);
+    if (!host) return false;
+    const at = this.antibotClearedHosts.get(host);
+    if (!at || Date.now() - at >= ANTIBOT_CLEARED_HOST_TTL_MS) return false;
+    let seg = '';
+    try {
+      seg = (new URL(String(url)).pathname.split('/').filter(Boolean)[0] ?? '').toLowerCase();
+    } catch {
+      seg = '';
+    }
+    const set = this.antibotClearedSegs.get(host);
+    if (seg && set?.has(seg)) return true;
+    return (set?.size ?? 0) >= 3;
+  }
+
   private httpHeaders: Record<string, string>;
   private timeoutMs: number;
   private httpFactory: (opts?: HttpClientScopeOptions) => HttpClient;
@@ -821,7 +876,14 @@ export class EngineHub {
                */
               const cached = this.antibotHtml.get(key);
               if (cached) {
-                if (Date.now() - cached.at < ANTIBOT_HTML_TTL_MS) {
+                /**
+                 * `#668` **命中也要校验内容**：TTL 内站点可能改版/重新立起闸，
+                 * 缓存里那份如果已经是挑战页（或空壳），再返回它等于「用旧结果骗自己」。
+                 * 判据复用 core 的 `isChallengePage`（唯一实现）。
+                 */
+                const fresh = Date.now() - cached.at < ANTIBOT_HTML_TTL_MS;
+                const bad = !cached.html || cached.html.length < 500 || isChallengePage(cached.html).challenge;
+                if (fresh && !bad) {
                   return { ...fallback, status: 200, headers: {}, body: cached.html, stream: undefined } as HttpResponse;
                 }
                 this.antibotHtml.delete(key);
@@ -855,8 +917,7 @@ export class EngineHub {
                 this.antibotTried.delete(key);
                 this.antibotHtml.set(key, { html: hit.html, at: Date.now() });
                 // `#660` 记一笔「这个 host 过闸了」⇒ 后续同 host 的 URL 不再被冷却挡住
-                this.antibotClearedHosts.set(hostKeyOf(url), Date.now());
-                if (this.antibotClearedHosts.size > 200) this.antibotClearedHosts.clear();
+                this.markCleared(url);
                 if (this.antibotHtml.size > ANTIBOT_HTML_MAX) {
                   const oldest = this.antibotHtml.keys().next().value;
                   if (oldest !== undefined) this.antibotHtml.delete(oldest);
@@ -997,7 +1058,7 @@ export class EngineHub {
               const hit = await antibot(key, sourceId, { background });
               if (!hit?.html) return undefined;
               this.antibotHtml.set(key, { html: hit.html, at: Date.now() });
-              this.antibotClearedHosts.set(hostKeyOf(key), Date.now());
+              this.markCleared(url);
               return hit.html;
             } catch (e) {
               console.warn(`[hub] render-challenge 重放失败：${sourceId} · ${key.slice(0, 100)} · ${e instanceof Error ? e.message : e}`);

@@ -373,15 +373,13 @@ console.log(`[yuedu] 渲染层：${webRenderer.layer()}`);
 const lastClientOf = new Map<string, { ua: string; ref: string; act: string; at: number }>();
 
 /** `#483` 主机级「已过 CF」记忆：host → 上次成功重放时刻（见下面 antibotReplay 的说明） */
-const clearedHosts = new Map<string, number>();
-const CLEARED_TTL_MS = 30 * 60_000;
-function hostOfUrl(u: string): string {
-  try {
-    return new URL(String(u)).host.toLowerCase();
-  } catch {
-    return '';
-  }
-}
+/**
+ * `#668` 清关状态**只在 hub 里存一份**（`hub.markCleared / isClearedFor`）。
+ * 本文件原先另有一张 `clearedHosts`，与 hub 的 `antibotClearedHosts` 各自更新 ⇒
+ * 可能出现「预检说已清关、hub 说冷却中」的自相矛盾；而且预检是 host 级、
+ * 目录页清关就跳正文的直连（正文有时本来不需要盾，白等一轮渲染）。
+ * 现在两边都问 hub，粒度是「host + 首段路径」。
+ */
 
 /**
  * `#667` 挑战页判据**统一到 core 的 `isChallengePage`**（本文件原有一份「只扫前 2KB」的副本）。
@@ -439,10 +437,9 @@ async function antibotPassPage(
       console.warn(`[hub] antibot 触发来源：${sourceId} · act=${c.act} · ua=${c.ua || '(无)'} · ref=${c.ref || '(无)'}`);
     }
   }
-  const host = hostOfUrl(url);
-  const warm = host ? Date.now() - (clearedHosts.get(host) ?? 0) < CLEARED_TTL_MS : false;
+  const warm = hub.isClearedFor(url);
   const waitMs = warm ? 1200 : 6500;
-  let html = await renderWithSession(url, { sourceId, delayMs: waitMs, timeoutMs: warm ? 12_000 : 20_000, activate: false, preferVisible: true });
+  let html = await renderWithSession(url, { sourceId, delayMs: waitMs, timeoutMs: warm ? 12_000 : 20_000, activate: false, preferVisible: true, settleMs: warm ? 6_000 : 12_000 });
   const tooSmall = (h: string): boolean => !h || h.length < 500;
   /**
    * `#565` **「太短」也是没渲出来**（判据与引擎 antibot 同一条：`!h || h.length < 500`）：
@@ -453,7 +450,7 @@ async function antibotPassPage(
    */
   if (html && (looksLikeChallengePage(html) || tooSmall(html))) {
     await new Promise((r2) => setTimeout(r2, warm ? 3000 : 6000));
-    html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: false, preferVisible: true });
+    html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: false, preferVisible: true, settleMs: warm ? 6_000 : 12_000 });
   }
   /**
    * `#664` **第三次机会**：实测「瞬时限流」的挑战常在 3~8s 内自己过去，
@@ -462,7 +459,7 @@ async function antibotPassPage(
    */
   if (html && (looksLikeChallengePage(html) || tooSmall(html))) {
     await new Promise((r3) => setTimeout(r3, 1500));
-    html = await renderWithSession(url, { sourceId, delayMs: 4000, timeoutMs: 15_000, activate: false, preferVisible: true });
+    html = await renderWithSession(url, { sourceId, delayMs: 4000, timeoutMs: 15_000, activate: false, preferVisible: true, settleMs: 6_000 });
   }
   try {
     const sBlank = await getSession(sessionKeyOf(sourceId));
@@ -482,15 +479,22 @@ async function antibotPassPage(
      * 判据：该 host 在 `CLEARED_TTL_MS`（30min）内渲染成功过 ⇒ 不再弹窗；
      * 也不删 `clearedHosts`（否则预检失效，后面每个请求又要先吃一次 403）。
      */
-    const hostFresh = host ? Date.now() - (clearedHosts.get(host) ?? 0) < CLEARED_TTL_MS : false;
+    const hostFresh = hub.isClearedFor(url);
     if (hostFresh) {
       console.warn(
         `[hub] antibot-replay 本次未取到（疑似瞬时限流）⇒ 已清关 host 不再弹窗：${sourceId} · ${String(url).slice(0, 100)}`,
       );
       return { html: '', via: '本次未取到（已清关 host，不弹窗）' };
     }
-    if (host) clearedHosts.delete(host);
+    // `#668` 不清清关记忆：瞬时失败不代表闸重新立起来（清了会让后续每个请求白吃一次 403）
     console.warn(`[hub] antibot-replay 渲染后仍是挑战页（需人工过验证）：${sourceId} · ${String(url).slice(0, 100)}`);
+    /**
+     * `#668` **弹窗判定收敛成单一入口 + 显式优先级**（此前三条抑制规则散落在两处，难推理）：
+     *   ① 该 URL 族已清关（`hub.isClearedFor`）⇒ **绝不弹**（本次按瞬时失败处理，上面已 return）；
+     *   ② 该源 2 分钟内弹过 ⇒ 不弹（防「详情/目录/正文」三个 URL 轮流弹出盖住页面）；
+     *   ③ 其余才弹。
+     * 返回值里带上原因，日志与调用方都能直接看出是哪一条生效。
+     */
     if (opts.openVerification) {
       /**
        * `#658` **同一源 2 分钟内只弹一次浮层**（用户实测 138阅读网：点内容卡片弹一次、
@@ -516,7 +520,7 @@ async function antibotPassPage(
     }
     return { html: '', via: '有头也未过盾' };
   }
-  if (host) clearedHosts.set(host, Date.now());
+  hub.markCleared(url);
   // 回收会话 cookie 进源 CookieJar（best-effort）：下次静态请求也带得上
   try {
     const s = await getSession(sessionKeyOf(sourceId));
@@ -556,7 +560,10 @@ async function antibotPassPage(
 const sessionUaBySource = new Map<string, string>();
 const sessionUaOf = (id: string): string | undefined => sessionUaBySource.get(id);
 
-const hub = new EngineHub({
+/** `#668` 先声明后赋值：`antibotPreflight` 要回调 `hub` 自己（清关状态唯一真源），
+ *  直接 `const hub = new EngineHub({ antibotPreflight: () => hub.… })` 会形成类型自引用（TS7022）。 */
+let hub!: EngineHub;
+hub = new EngineHub({
   sessionUaOf,
   timeoutMs: 60_000, // Legado callTimeout（HttpHelper.kt:62）
   /**
@@ -605,10 +612,7 @@ const hub = new EngineHub({
    * 30 分钟内对该 host 的新 URL 不再先发一次注定 403 的 HTTP（实测 Node fetch 对 13txt
    * 恒 403，curl 同期 200 —— 差异是 TLS 指纹），直接进重放，省一次往返。
    */
-  antibotPreflight: (url: string) => {
-    const h = hostOfUrl(url);
-    return !!h && Date.now() - (clearedHosts.get(h) ?? 0) < CLEARED_TTL_MS;
-  },
+  antibotPreflight: (url: string): boolean => hub.isClearedFor(url),
   // 共享存储（落盘）：源变量（七猫分组）、发现页输入（infoMap）等按源状态必须跨请求存活。
   // 路径统一走 DATA_DIR（= REPO_ROOT/data，可用 YUEDU_DATA_DIR 覆盖）——REPO_ROOT 由
   // findRepoRoot 按 pnpm-workspace.yaml 定位，不再靠 __dirname 上跳层数（曾落到盘根）。
@@ -3519,6 +3523,14 @@ async function removeSourceById(id: string, reply: FastifyReply) {
    * 数据却还在」的静默残留）。
    */
   const cleared = await hub.purgeSourceData(id, sourceStorageKeys(id));
+  /**
+   * `#668` **一起清掉两处「过闸记忆」**（此前删源只清 Cookie/变量）：
+   *  · `sessionUaBySource`：该源过闸那只浏览器的 UA —— 留着会让**重新导入的同 id 源**
+   *    带着上一只浏览器的 UA 去请求（`cf_clearance` 早已失效，反而更容易被判定异常）；
+   *  · `verificationPopupAt`：弹窗冷却时间戳 —— 留着会让新导入的源 2 分钟内点不开验证窗。
+   */
+  sessionUaBySource.delete(id);
+  verificationPopupAt.delete(id);
   /**
    * ⚠️ **必须同步刷新这两份「全量导出」文件** —— 登录信息与 Cookie 各有**两条独立落盘路径**：
    *   ① `hub.storage`（`login-info:<id>` / 源 Cookie，走 kv/DB）

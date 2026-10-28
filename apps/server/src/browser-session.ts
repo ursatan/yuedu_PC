@@ -1478,6 +1478,11 @@ export interface SessionRenderOptions {
    * 普通渲染（webRenderer）不传 ⇒ 保持 `#459`「不抢用户正在看的标签」的原行为。
    */
   preferVisible?: boolean;
+  /**
+   * `#668` 「用可见页导航后，最多等多久挑战自己过去」（默认 12s）。
+   * 已清关的 host 常 1~2s 就出内容 ⇒ 调用方传 6s 即可，避免用户体感「每次都慢一拍」。
+   */
+  settleMs?: number;
 }
 
 /** 同一键上的渲染串行化（同一只浏览器上并发渲染会互相踩；详见 `renderInSession` 的 tab 策略） */
@@ -1638,6 +1643,7 @@ async function readVisiblePage(
   url: string,
   wantJs: boolean,
   preferVisible = false,
+  settleMs = 12_000,
 ): Promise<string> {
   if (wantJs || !s.pageTargetId) return '';
   let sid = '';
@@ -1688,15 +1694,16 @@ async function readVisiblePage(
       return '';
     }
     await cdp.send('Page.navigate', { url }, sid);
-    await waitForLoad(cdp, sid, 15_000).catch(() => undefined);
+    const settleBudget = Math.max(2000, settleMs);
+    await waitForLoad(cdp, sid, Math.min(15_000, settleBudget + 3000)).catch(() => undefined);
     await sleep(600);
     /**
      * `#661` **导航后等挑战自己过去**：真浏览器里 CF 的 JS 挑战通常 2~8s 自己放行，
      * 旧实现固定等 600ms 就 dump ⇒ 取到的是 `Just a moment` 空壳（列表 0 条 / 详情 0 章）。
      * 轮询判据与 `verification.ts` 的探针一致：内容不再是挑战页且 ≥500 字节。
      */
-    // 12s 上限（外层 `renderInSession` 的 guard 仍按调用方预算兜底，这里只保证不会太久）
-    const settleDeadline = Date.now() + 12_000;
+    // 上限来自调用方（默认 12s；已清关 host 传 6s）——外层 guard 仍按预算兜底
+    const settleDeadline = Date.now() + settleBudget;
     let out = '';
     for (;;) {
       out = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
@@ -1798,7 +1805,7 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
      * `#659` **能复用就不开新 tab**：用户过闸后可见页里就是目标页时，直接读它。
      * 见 `readVisiblePage` 的注释（新 tab 一导航就又被 CF 挑战，是「明明加载了却取不到」的真因）。
      */
-    const reused = await readVisiblePage(s, cdp, url, !!opts.js, opts.preferVisible === true);
+    const reused = await readVisiblePage(s, cdp, url, !!opts.js, opts.preferVisible === true, opts.settleMs ?? 12_000);
     if (reused) return reused;
     // `#459`：**渲染专用 tab**（不再复用 `s.pageTargetId`）—— 旧实现会把用户正在看的
     // 登录页标签导航走（表现：用户开着登录窗点别的源，登录页被顶掉）

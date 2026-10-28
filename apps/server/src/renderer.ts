@@ -259,6 +259,7 @@ export function createLayeredRenderer(opts: RendererOptions = {}): WebRenderer {
            * 于是每个请求都要「渲染一次→撞盾→有头重放一次」，Web 端因此明显比浏览器慢。
            */
           preferVisible: true,
+          settleMs: 8_000,
           ...(req.js ? { js: req.js } : {}),
           ...(req.sourceRegex ? { sourceRegex: req.sourceRegex } : {}),
           ...(req.delayMs ? { delayMs: req.delayMs } : {}),
