@@ -1530,6 +1530,18 @@ async function loadedResourceUrls(cdp: CdpClient, sid: string): Promise<string[]
  * 只比 `origin + pathname`，忽略查询串/哈希/末尾斜杠：站点常用 `?page=1`、`#content` 这类
  * 装饰；把查询串也算进判据会让「刚过闸的详情页」被判不同 ⇒ 又去新开 tab 导航。
  */
+/**
+ * `#661` **挑战页判据**（本文件内用；特征词与 `index.ts` 的 `looksLikeChallengePage`、
+ * `verification.ts` 的 `CHALLENGE_RE` 保持同一组，改一处要改三处 —— 判据短且稳定）。
+ *
+ * 为什么渲染层必须有它：`#659` 的「复用可见标签页」只看长度（≥500），于是把 **2457 字节的
+ * `Just a moment...` 当真页返回**，上层判定「渲染成功」⇒ 列表 0 条 / 详情 0 章（用户实测 Aff）。
+ */
+const CHALLENGE_HTML_RE = /just a moment|cf_chl|challenge-platform|cf-browser-verification|checking your browser|attention required/i;
+function isChallengeHtml(html: string): boolean {
+  return CHALLENGE_HTML_RE.test(html.slice(0, 4000));
+}
+
 function samePageUrl(a: string, b: string): boolean {
   const norm = (u: string): string => {
     try {
@@ -1592,9 +1604,13 @@ async function readVisiblePage(
     let html = '';
     if (samePageUrl(href, url) && len >= 500) {
       html = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
-      if (html.length >= 500) {
+      if (html.length >= 500 && !isChallengeHtml(html)) {
         console.log(`[render] 复用可见标签页（已加载 ${html.length} 字节，免导航）：${url.slice(0, 100)}`);
         return html;
+      }
+      if (isChallengeHtml(html)) {
+        // 可见页自己就是挑战页 ⇒ 不能复用（否则上层把挑战页当真页，列表恒 0）
+        console.warn(`[render] 可见标签页仍是挑战页（${html.length} 字节）⇒ 不复用：${url.slice(0, 90)}`);
       }
     }
     /**
@@ -1614,8 +1630,23 @@ async function readVisiblePage(
     await cdp.send('Page.navigate', { url }, sid);
     await waitForLoad(cdp, sid, 15_000).catch(() => undefined);
     await sleep(600);
-    const out = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
-    if (typeof out !== 'string' || out.length < 500) return '';
+    /**
+     * `#661` **导航后等挑战自己过去**：真浏览器里 CF 的 JS 挑战通常 2~8s 自己放行，
+     * 旧实现固定等 600ms 就 dump ⇒ 取到的是 `Just a moment` 空壳（列表 0 条 / 详情 0 章）。
+     * 轮询判据与 `verification.ts` 的探针一致：内容不再是挑战页且 ≥500 字节。
+     */
+    // 12s 上限（外层 `renderInSession` 的 guard 仍按调用方预算兜底，这里只保证不会太久）
+    const settleDeadline = Date.now() + 12_000;
+    let out = '';
+    for (;;) {
+      out = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
+      if (out.length >= 500 && !isChallengeHtml(out)) break;
+      if (Date.now() >= settleDeadline) {
+        console.warn(`[render] 可见页导航后仍是挑战/空壳（${out.length} 字节）⇒ 放弃复用：${url.slice(0, 90)}`);
+        return '';
+      }
+      await sleep(700);
+    }
     console.log(`[render] 用可见标签页导航取页（${out.length} 字节，免开新 tab）：${url.slice(0, 100)}`);
     return out;
   } catch {
@@ -1713,7 +1744,24 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
         const first = hits[0] ?? (await loadedResourceUrls(cdp, sid)).find((u) => re && re.test(u));
         return first ?? '';
       }
-      return await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
+      /**
+       * `#661` **空壳 DOM（<500 字节）不算成功**：实测 Aff 的 story 页渲染回来是
+       * `<html><head></head><body></body></html>`（**39 字节**），上层当成「渲染成功」
+       * ⇒ 详情 0 章 / 列表 0 条，且没有任何错误可查。
+       * 处理：补一次等待再取；仍空壳 ⇒ 返回 `''`，交给调用方的重试/降级（`antibotPassPage`
+       * 本来就有 `tooSmall` 复查与 6.5s 重试，`#565`）。
+       */
+      let out = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
+      if (out.length < 500) {
+        await sleep(Math.min(3000, Math.max(0, deadline - Date.now())));
+        const again = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
+        if (again.length > out.length) out = again;
+        if (out.length < 500) {
+          console.warn(`[render] 渲染结果过短（${out.length} 字节，疑似空壳）⇒ 视为失败，交调用方重试：${url.slice(0, 90)}`);
+          return '';
+        }
+      }
+      return out;
     } finally {
       unsub();
     }
@@ -1748,7 +1796,22 @@ export async function render(url: string, opts: SessionRenderOptions = {}): Prom
   if (!s) return '';
   s.lastUsedAt = Date.now();
   try {
-    return await enqueue(key, () => renderInSession(s, url, opts));
+    const html = await enqueue(key, () => renderInSession(s, url, opts));
+    /**
+     * `#661` **受控快照**（只在 `YUEDU_DUMP_RENDER=1` 时落盘）：排查「渲染拿到了，但列表 0 条」时，
+     * 需要看清拿到的到底是真页面还是别的页（登录墙/挑战页/空壳）。默认零开销、不写盘。
+     */
+    if (html && process.env['YUEDU_DUMP_RENDER']) {
+      try {
+        const dir = join(process.cwd(), 'tmp', 'render-dump');
+        mkdirSync(dir, { recursive: true });
+        const safe = url.replace(/[^\w.-]+/g, '_').slice(0, 80);
+        writeFileSync(join(dir, `${Date.now()}-${safe}.html`), html, 'utf-8');
+      } catch {
+        /* 落盘失败不影响渲染 */
+      }
+    }
+    return html;
   } catch {
     return '';
   }
