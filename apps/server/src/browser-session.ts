@@ -358,7 +358,7 @@ export async function cdpAlive(port: number, timeoutMs = 800): Promise<boolean> 
  * 等待 `DevToolsActivePort` 出现（Chromium 用 `--remote-debugging-port=0` 时把实际端口写这里）。
  * 必须**同时探活**：文件可能是上一次运行留下的（陈旧端口）。
  */
-export async function waitForDevToolsPort(profileDir: string, timeoutMs = 20_000): Promise<{ port: number; wsPath: string }> {
+export async function waitForDevToolsPort(profileDir: string, timeoutMs = 10_000): Promise<{ port: number; wsPath: string }> {
   const file = join(profileDir, 'DevToolsActivePort');
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -1487,6 +1487,27 @@ const RENDER_BUDGET_MS = 8_000;
 
 /** 渲染专用 tab 的创建（`background` 不被支持时回落普通创建）；`#459` 见 `renderTargetId` 的说明 */
 async function createRenderTarget(s: BrowserSession, cdp: CdpClient, url: string, activate = false): Promise<string> {
+  /**
+   * `#665` pinned 会话**复用**上一次的渲染 tab（因为 `closeRenderTarget` 对它不关页了）。
+   * 不这样做就会「每渲染一次多一个 tab」（长阅读几百章 = 几百个 tab）。
+   */
+  if (s.pinned && s.renderTargetId) {
+    try {
+      if (await targetAlive(cdp, s.renderTargetId)) {
+        const att = await cdp.send<{ sessionId?: string }>('Target.attachToTarget', {
+          targetId: s.renderTargetId,
+          flatten: true,
+        });
+        if (att.sessionId) {
+          await cdp.send('Page.navigate', { url }, att.sessionId).catch(() => undefined);
+          await cdp.send('Target.detachFromTarget', { sessionId: att.sessionId }).catch(() => undefined);
+          return s.renderTargetId;
+        }
+      }
+    } catch {
+      /* 复用失败 ⇒ 走新建 */
+    }
+  }
   try {
     const c = await cdp.send<{ targetId: string }>(
       'Target.createTarget',
@@ -1686,6 +1707,22 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
     const id = targetId;
     targetId = '';
     if (s.renderTargetId === id) delete s.renderTargetId;
+    /**
+     * `#665` **pinned（过闸/验证）会话不关渲染 tab**。
+     *
+     * 用户实测 138阅读网：每次正文之后都出现
+     * `[yuedu] 浏览器进程退出（code=0 signal=null）` —— **正常退出**，即「最后一个标签页被关掉」。
+     * 关 tab 的两条收尾路径（关渲染 tab / 清空白 tab）在并发下会把页关到一个不剩，
+     * Chromium 随即自行退出；下一次请求要冷启动（`浏览器未在预期时间内开启调试端口`），
+     * 而冷启动的浏览器**没有 clearance** ⇒ 正文 403 —— 正好对上用户的症状。
+     *
+     * 过闸会话是「重开代价最高」的那一只（要人再过一次闸），所以对它**只清登记、不关页**：
+     * 多留一个 tab 的成本远低于让用户重新过闸。
+     */
+    if (s.pinned) {
+      if (process.env['YUEDU_TABS_DEBUG']) console.log('[tabs] pinned 会话保留渲染 tab（不关，避免浏览器空标签退出）');
+      return;
+    }
     try {
       /**
        * ★★ `#483`：关之前先确认「关完还有标签页」——渲染 tab 常常是**唯一**的标签页，
