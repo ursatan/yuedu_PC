@@ -518,8 +518,26 @@ export async function verificationInput(id: string, ev: VerifyInput): Promise<bo
   if (!live.cdp) return false;
   const x = Number(ev.x ?? 0);
   const y = Number(ev.y ?? 0);
+  /**
+   * `#663` **输入回灌必须短超时**（`CdpClient.send` 默认 10s）。
+   *
+   * 用户实测 Aff：在验证浮层里滚动，日志刷了一屏
+   * `[verify] 输入回灌失败（wheel）：CDP Input.dispatchMouseEvent 超时`，
+   * 每条都是 **10 秒**——页面在导航/重绘时输入命令本来就可能迟迟不回，
+   * 而前端每个滚轮事件都挂 10 秒，浮层整个卡住（用户原话「卡住了」）。
+   *
+   * 语义：`move`/`wheel` 是**尽力而为**（丢了无所谓，下一次还有），给 1200ms；
+   * `click`/`text`/`key` 影响正确性，给 4000ms。超时只是**不再等**，
+   * 底层 promise 由 CDP 自己的 10s 兜底（不会泄漏连接）。
+   */
+  const quickSend = (method: string, params: Record<string, unknown>, ms: number): Promise<unknown> =>
+    Promise.race([
+      live.cdp.send(method, params, live.cdpSession),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`输入超时（${ms}ms）`)), ms)),
+    ]);
+  const bestEffort = ev.type === 'move' || ev.type === 'wheel';
   const send = (method: string, params: Record<string, unknown>): Promise<unknown> =>
-    live.cdp.send(method, params, live.cdpSession);
+    quickSend(method, params, bestEffort ? 1200 : 4000);
   try {
     switch (ev.type) {
       case 'move':
@@ -547,7 +565,13 @@ export async function verificationInput(id: string, ev: VerifyInput): Promise<bo
         return false;
     }
   } catch (e) {
-    console.warn(`[verify] 输入回灌失败（${ev.type}）：${e instanceof Error ? e.message : String(e)}`);
+    /**
+     * `#663` **降噪**：`move`/`wheel` 在导航期间高频失败是常态，刷屏会淹掉真问题（用户日志里
+     * 一屏都是它）。这里只让「影响正确性」的类型留痕。
+     */
+    if (!bestEffort) {
+      console.warn(`[verify] 输入回灌失败（${ev.type}）：${e instanceof Error ? e.message : String(e)}`);
+    }
     return false;
   }
 }

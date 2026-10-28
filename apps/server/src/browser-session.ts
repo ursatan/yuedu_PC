@@ -1221,6 +1221,25 @@ async function acquireLocked(key: string, opts: AcquireOptions = {}): Promise<{ 
       lastUsedAt: Date.now(),
     };
     sessions.set(key, s);
+    /**
+     * `#663` **浏览器意外退出必须留痕并清掉会话**。
+     *
+     * 用户实测 Aff：「chromium 突然关闭」，而日志里此前刷了一屏
+     * `CDP Input.dispatchMouseEvent 超时`（每次 10s）。原因之一就是**没人监听进程退出**：
+     * 浏览器死了，`sessions` 里那条记录还在，后续每条 CDP 命令都要白等满 10s 才失败，
+     * 浮层表现为「点了没反应」。
+     *
+     * 这里只做两件事：打一行带 code/signal 的日志、把会话从表里摘掉（profile 保留，
+     * 下次拉起还能带着登录态/clearance）。真正的清理仍交给 `killSession`。
+     */
+    s.child?.on('exit', (code, signal) => {
+      const cur = sessions.get(key);
+      if (cur !== s) return; // 已经被正常回收/替换
+      sessions.delete(key);
+      console.warn(
+        `[yuedu] 浏览器进程退出（code=${String(code)} signal=${String(signal)}）⇒ 已清理会话 ${key}（profile 保留）`,
+      );
+    });
   }
   return finishAcquire(s, reused, opts);
 }
