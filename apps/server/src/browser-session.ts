@@ -1356,13 +1356,15 @@ export function touchSession(key: string): void {
  *
  * 为什么不用 `idleReap` 直接收： antibot/验证会话是 `pinned:true` 的（防 5min TTL 把进程杀掉
  * 导致 `cf_clearance` 这类**会话级** cookie 丢失、又要重新人工过验证）⇒ 需要一条**更长**的
- * 兜底：默认 3min，够覆盖「过完验证后紧接着的几次抓取」，又不会在用户切走后还开着。
+ * 兜底：`#660` 从 **3min 调到 30min** —— 用户实测「还在浏览该源的发现页，chromium 自己关了」
+ * （3 分钟没请求就回收），再点一次又要重新拉起（`浏览器未在预期时间内开启调试端口` ⇒ 正文 403）。
+ * 过盾成本远高于占一只浏览器：宁可多留 30 分钟，也不要让用户反复重新过闸。
  * TTL 到了就 `release`（杀进程、**保留 profile** ⇒ 重新拉起时登录态/持久 cookie 还在）。
  *
  * ⚠️ 判「闲置」用的是 `lastUsedAt`，而 antibot 重放**不经过 acquire** ⇒ 调用方每次重放前要
  * `touchSession`（见 `index.ts` 的 antibotReplay），否则连着读书也会被误回收。
  */
-export async function idleReapPinned(ttlMs = 3 * 60_000): Promise<number> {
+export async function idleReapPinned(ttlMs = 30 * 60_000): Promise<number> {
   const now = Date.now();
   let n = 0;
   for (const [key, s] of [...sessions.entries()]) {

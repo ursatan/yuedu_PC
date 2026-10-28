@@ -222,10 +222,14 @@ function setPhase(live: Live, phase: VerifyPhase, extra: { error?: string; url?:
  * ⇒ 用户点一次卡 10s、再点再卡 10s，浮层最后报 `VERIFY_NAV_FAILED`「验证会话已结束或
  * 浏览器不可用」，而真正该做的是**把这只浏览器扔掉重开**。
  *
- * 修法：连续 2 次 CDP 失败即收摊（`-1` = 已判定死亡）。用户下一次点开就是一只新浏览器，
+ * 修法：连续 3 次 CDP 失败即收摊（`-1` = 已判定死亡）。用户下一次点开就是一只新浏览器，
  * 不用再白等两轮 10s。
+ *
+ * `#660` **判据只认「主动命令」**（`Page.navigate` / `Page.startScreencast`）：
+ * 探针心跳（`Runtime.evaluate`）与输入回灌（`Input.*`）在「页面正在导航」时超时是**正常现象**，
+ * 把它们算进去会在一片正常的翻章过程中把会话杀掉（用户实测就撞上了）。
  */
-const CDP_DEAD_AFTER = 2;
+const CDP_DEAD_AFTER = 3;
 function noteCdpResult(live: Live, ok: boolean): void {
   if (ok) {
     live.cdpFails = 0;
@@ -297,9 +301,18 @@ function startProbe(live: Live): void {
       // 挑战页都很小（CF 的 "Just a moment" 约 10~20KB，且已被上面的特征词拦下）
       if (len > 2000) setPhase(live, 'cleared');
       else if (live.meta.phase === 'starting') setPhase(live, 'challenge');
-    } catch (e) {
-      /* 页面正在导航，下一轮再看 —— 但「CDP 超时」是浏览器死了，不能无休止地等（#657） */
-      if (e instanceof Error && /超时/.test(e.message)) noteCdpResult(live, false);
+    } catch {
+      /**
+       * 页面正在导航，下一轮再看。
+       *
+       * `#660` **不要在这里判死**（`#657` 引入的回归）：探针每 900ms 跑一次 `Runtime.evaluate`，
+       * 而反爬重放会**不停地给可见页导航**（每章一次）—— 导航中的 evaluate 必然超时，
+       * 连续两次就把会话判死。用户实测：正读着书，日志刷一串
+       * `输入回灌失败（wheel）：CDP Input.dispatchMouseEvent 超时` 之后
+       * `浏览器无响应（CDP 连续 2 次失败）⇒ 结束会话`，浏览器被我们自己关掉，
+       * 下一次点击又要重新拉起（甚至 `浏览器未在预期时间内开启调试端口` ⇒ 正文 403）。
+       * 判死的证据只能是**导航/录屏**这类主动命令连续失败，不能是心跳。
+       */
     }
   };
   live.timer = setInterval(() => void tick(), 900);

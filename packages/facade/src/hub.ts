@@ -210,6 +210,17 @@ const ANTIBOT_HTML_TTL_MS = 10 * 60_000;
 const ANTIBOT_HTML_MAX = 200;
 /** 失败冷却：同一 URL 重放失败后 10 分钟内不再尝试（防打爆渲染额度） */
 const ANTIBOT_RETRY_COOLDOWN_MS = 10 * 60_000;
+/** `#660` 「这个 host 已过闸」的有效期（也是复用可见页的隐含前提） */
+const ANTIBOT_CLEARED_HOST_TTL_MS = 30 * 60_000;
+
+/** `#660` 取 host（用于按 host 记录清关状态）；解析失败给空串（不记录，不影响主流程） */
+function hostKeyOf(url: string): string {
+  try {
+    return new URL(String(url)).host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
 
 /**
  * `#642` **本轮撞到、但没能过去的挑战/拦截页**（一次 `run` 内最多记 5 条）。
@@ -262,6 +273,15 @@ export class EngineHub {
    * 用户据此怀疑「为什么新章节能拉、旧章节不能」，质疑完全正确：不是源站，是我们自己的闸门。
    */
   private antibotHtml = new Map<string, { html: string; at: number }>();
+  /**
+   * `#660` **host 级「已经过闸」时间**（key = host，value = 最近一次重放成功的时间）。
+   *
+   * 用途：**已清关的 host 不再受「每 URL 10 分钟只重放一次」的冷却限制**。
+   * 用户实测 138阅读网：正读着书，某章 403 ⇒ 复用/导航可见页本可以立刻取到，
+   * 却被 `冷却中，10 分钟内不再重放` 挡回 ⇒ 正文直接失败、还要重过一次闸。
+   * 清关会话在手时，重试是**便宜的**（直接读可见页，几乎不花时间），没有理由冷却。
+   */
+  private antibotClearedHosts = new Map<string, number>();
   private httpHeaders: Record<string, string>;
   private timeoutMs: number;
   private httpFactory: (opts?: HttpClientScopeOptions) => HttpClient;
@@ -807,7 +827,15 @@ export class EngineHub {
                 this.antibotHtml.delete(key);
               }
               const last = this.antibotTried.get(key);
-              if (last && Date.now() - last < ANTIBOT_RETRY_COOLDOWN_MS) return giveUp('冷却中，10 分钟内不再重放');
+              /**
+               * `#660` 已清关的 host 不受「每 URL 10 分钟冷却」限制（原因见 antibotClearedHosts 注释）。
+               * 冷却本来是为了「别把 WAF 页打爆渲染额度」；清关后重试只读可见页，额度几乎不花。
+               */
+              const hostClearedAt = this.antibotClearedHosts.get(hostKeyOf(url));
+              const hostCleared = !!hostClearedAt && Date.now() - hostClearedAt < ANTIBOT_CLEARED_HOST_TTL_MS;
+              if (!hostCleared && last && Date.now() - last < ANTIBOT_RETRY_COOLDOWN_MS) {
+                return giveUp('冷却中，10 分钟内不再重放');
+              }
               // 占位：同一 URL 的并发请求不要各起一次渲染（成功后立刻删除，语义见下）
               this.antibotTried.set(key, Date.now());
               if (this.antibotTried.size > 500) this.antibotTried.clear();
@@ -826,6 +854,9 @@ export class EngineHub {
                  */
                 this.antibotTried.delete(key);
                 this.antibotHtml.set(key, { html: hit.html, at: Date.now() });
+                // `#660` 记一笔「这个 host 过闸了」⇒ 后续同 host 的 URL 不再被冷却挡住
+                this.antibotClearedHosts.set(hostKeyOf(url), Date.now());
+                if (this.antibotClearedHosts.size > 200) this.antibotClearedHosts.clear();
                 if (this.antibotHtml.size > ANTIBOT_HTML_MAX) {
                   const oldest = this.antibotHtml.keys().next().value;
                   if (oldest !== undefined) this.antibotHtml.delete(oldest);
@@ -950,7 +981,9 @@ export class EngineHub {
             const cached = this.antibotHtml.get(key);
             if (cached && Date.now() - cached.at < ANTIBOT_HTML_TTL_MS) return cached.html;
             const last = this.antibotTried.get(key);
-            if (last && Date.now() - last < ANTIBOT_RETRY_COOLDOWN_MS) return undefined;
+            const clearedAt = this.antibotClearedHosts.get(hostKeyOf(key));
+            const hostCleared = !!clearedAt && Date.now() - clearedAt < ANTIBOT_CLEARED_HOST_TTL_MS;
+            if (!hostCleared && last && Date.now() - last < ANTIBOT_RETRY_COOLDOWN_MS) return undefined;
             this.antibotTried.set(key, Date.now());
             if (this.antibotTried.size > 500) this.antibotTried.clear();
             if (via) console.warn(`[hub] 无头渲染撞盾（${via}）⇒ 走有头重放：${sourceId} · ${key.slice(0, 100)}`);
@@ -958,6 +991,7 @@ export class EngineHub {
               const hit = await antibot(key, sourceId, { background });
               if (!hit?.html) return undefined;
               this.antibotHtml.set(key, { html: hit.html, at: Date.now() });
+              this.antibotClearedHosts.set(hostKeyOf(key), Date.now());
               return hit.html;
             } catch (e) {
               console.warn(`[hub] render-challenge 重放失败：${sourceId} · ${key.slice(0, 100)} · ${e instanceof Error ? e.message : e}`);
