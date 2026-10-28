@@ -409,6 +409,8 @@ const looksLikeChallengePage = (h: string): boolean => isChallengePage(String(h 
  */
 const VERIFY_POPUP_COOLDOWN_MS = 120_000;
 const verificationPopupAt = new Map<string, number>();
+/** `#669` 每个源最近一次「从浏览器收割 Cookie」的时间（节流，见 antibotPassPage） */
+const lastCookieHarvestAt = new Map<string, number>();
 
 async function antibotPassPage(
   url: string,
@@ -521,9 +523,21 @@ async function antibotPassPage(
     return { html: '', via: '有头也未过盾' };
   }
   hub.markCleared(url);
-  // 回收会话 cookie 进源 CookieJar（best-effort）：下次静态请求也带得上
+  /**
+   * `#669` **Cookie 回收节流**（用户问：「每次都回收么？不是过闸时拿到就一直用么？」）。
+   *
+   * 事实：过闸拿到 clearance 后，后续请求确实一直带着同一批 Cookie 在用；
+   * 每章都 `Network.getAllCookies` 再 merge 一遍是**多余的往返**（一次 CDP 调用 + 一次落盘）。
+   * 现在只在三种情况收：① 该源还从没收到过；② 距上次收割 > 90s；③ 本次是「刚清关」（`warm=false`，
+   * 通常正是 clearance 刚拿到那一刻）。
+   */
+  const lastHarvest = lastCookieHarvestAt.get(sourceId) ?? 0;
+  const shouldHarvest = !warm || Date.now() - lastHarvest > 90_000;
+  // 只要这一轮决定收割就登记时间（无论 warm 与否）——否则 warm 路径永远不更新，
+  // 下一章又会因为「距上次 >90s」再收一次，节流形同虚设。
+  if (shouldHarvest) lastCookieHarvestAt.set(sourceId, Date.now());
   try {
-    const s = await getSession(sessionKeyOf(sourceId));
+    const s = shouldHarvest ? await getSession(sessionKeyOf(sourceId)) : null;
     if (s) {
       const all = await readCookiesViaCdp(s);
       const src = hub.sources.get(sourceId);

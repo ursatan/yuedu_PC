@@ -2275,7 +2275,9 @@ export const useReaderStore = defineStore('reader', () => {
     effectiveReplaceIds.value = [];
     const mode = opts.cache ?? 'read';
     if (mode === 'read') {
-      const hit = await getCachedChapter(sourceId.value, ch.payload);
+      // `#669` 先看内存预载（同步命中 ⇒ 切章无等待），未命中再读 IndexedDB
+      const memKey = chapterKey(sourceId.value, ch.payload);
+      const hit = preloadBuf.get(memKey) ?? (await getCachedChapter(sourceId.value, ch.payload));
       /**
        * `#583` **旧缓存自愈**：`uiMarks` 是 10-23 才加的字段，之前写入的章节没有它。
        * 若照旧直接命中 ⇒ 「目录点进去的第一章有本章说，切到第二章就没了」（用户实测）。
@@ -2300,6 +2302,17 @@ export const useReaderStore = defineStore('reader', () => {
         detailErr.value = !hit.paragraphs?.length && !hit.html && !hit.media?.url ? '正文为空' : '';
         contentLoading.value = false;
         saveProgress(ch);
+        /**
+         * `#669` **缓存命中也要推进预缓存窗口**。
+         *
+         * 缺陷形态（用户实测 138阅读网）：开读时缓存了「后 3 章」；接着读的 2~4 章**都命中缓存**
+         * 直接 return ⇒ 从不触发 `schedulePrefetch()` ⇒ 窗口一直停在最初的 2/3/4；
+         * 翻到第 5 章才走网络（卡 1~2s），取回后才又补 6/7/8 ——
+         * 用户看到的就是「读一章、再缓存三章」的突发式，而不是「读一章补一章」的递进。
+         *
+         * 这里补一次（内部 800ms 防抖，命中路径连翻也不会打爆源站）。
+         */
+        schedulePrefetch();
         return;
       }
     }
@@ -2443,8 +2456,42 @@ export const useReaderStore = defineStore('reader', () => {
    * 后台缓到第 25 章时正文就跳成第 25 章了。这个坑原先就存在于「⬇ 离线缓存」的批量路径里
    * （`cacheChapters` 调的是 `openChapter`），5-5 的自动预缓存会让它必现，所以这里拆开。
    */
+  /**
+   * `#669` **内存预载缓冲**（切章不再等 IndexedDB / 网络）。
+   *
+   * 用户实测「切章有一瞬卡顿」：命中磁盘缓存时仍要 `getCachedChapter`（IndexedDB 异步读）
+   * + 反序列化 + `purify`。预缓存窗口本来就已经把**后面几章的正文**取回来了，
+   * 顺手留一份在内存里，切到下一章时**同步就能渲染**。
+   *
+   * 容量 8：只覆盖「往后翻几章」的常见操作；旧的自然淘汰（FIFO），内存占用与一章正文同级。
+   */
+  const PRELOAD_MAX = 8;
+  const preloadBuf = new Map<string, Awaited<ReturnType<typeof getCachedChapter>>>();
+
   async function fetchAndCacheChapter(ch: { title: string; payload: unknown }): Promise<void> {
     const r = await fetchContent(sourceId.value, it0.value?.payload, ch);
+    // `#669` 顺手进内存缓冲（切章同步可读）
+    try {
+      const k = chapterKey(sourceId.value, ch.payload);
+      preloadBuf.set(k, {
+        title: r.title ?? ch.title,
+        paragraphs: r.paragraphs ?? [],
+        ...(r.html ? { html: r.html } : {}),
+        ...(r.htmlBaseUrl ? { htmlBaseUrl: r.htmlBaseUrl } : {}),
+        uiMarks: r.uiMarks ?? [],
+        ...(r.subContent ? { subContent: r.subContent } : {}),
+        ...(r.imageStyle ? { imageStyle: r.imageStyle } : {}),
+        ...(r.media ? { media: r.media } : {}),
+        at: Date.now(),
+      } as never);
+      while (preloadBuf.size > PRELOAD_MAX) {
+        const first = preloadBuf.keys().next().value;
+        if (first === undefined) break;
+        preloadBuf.delete(first);
+      }
+    } catch {
+      /* 缓冲失败不影响写盘 */
+    }
     await putCachedChapter(sourceId.value, ch.payload, {
       ...(r.title ? { title: r.title } : {}),
       paragraphs: r.paragraphs ?? [],
