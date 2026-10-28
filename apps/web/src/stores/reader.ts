@@ -2284,7 +2284,12 @@ export const useReaderStore = defineStore('reader', () => {
        * 判据：**只有字段存在**（哪怕是空数组）才算「这份缓存知道按钮的事」；
        * 缺字段 ⇒ 当作未命中，走网络重拉；该章之后由预缓存 / 显式缓存回写（`read` 模式本身不写盘）。
        */
-      if (hit && hit.uiMarks !== undefined) {
+      /**
+       * `#670` **命中也要看有没有正文**：旧版本把空正文也落了盘（用户第 3 章就是这么坏的），
+       * 这里把「三样全无」的缓存当未命中 ⇒ 直接走网络，下一次成功后就覆盖掉那条坏缓存。
+       */
+      const hitHasContent = !!hit && !!(hit.paragraphs?.length || hit.html || hit.media?.url);
+      if (hit && hit.uiMarks !== undefined && hitHasContent) {
         /**
          * `#144`：缓存里存的是**原文**（净化只在展示时做，见 `utils/replace-rules.ts` 文件头）
          * ⇒ **读缓存这条路径也必须过一遍净化**，否则会变成「第一次读净化了、再读就没有」——
@@ -2350,6 +2355,12 @@ export const useReaderStore = defineStore('reader', () => {
         uiMarks: r.uiMarks, // `#583` 源按钮（段评 / 本章说 / 神评 / 书评）
         subContent: r.subContent, imageStyle: r.imageStyle, imageDecode: r.imageDecode, media: r.media,
       };
+      /**
+       * `#670` **空正文绝不写缓存**（否则会「毒化」：以后每点这一章都命中空缓存、显示「正文为空」，
+       * 而且早先「刷新正文」还绕不过缓存 ⇒ 永远自愈不了）。
+       * 判据与 `正文为空` 一致：paragraphs / html / media 三样全无 ⇒ 不写。
+       */
+      const hasContent = !!(r.paragraphs?.length || r.html || r.media?.url);
       directRead.value = false; // `#344` 首章到位 ⇒ 退出「直达阅读」过渡态（浮层已切正文）
       /**
        * 「正文为空」只在**真的什么都没有**时报。
@@ -2364,9 +2375,31 @@ export const useReaderStore = defineStore('reader', () => {
         detailErr.value = '';
         saveProgress(ch);
       }
+      /**
+       * `#670` **刷新成功要回写缓存**：用户点「刷新正文」的动机就是「这一章坏了」，
+       * 不写回的话，下次再点这一章又会命中那条坏缓存（或每次都重新拉）。
+       * 只在有正文时写（与 ② 同判据）。
+       */
+      if (mode === 'refresh' && hasContent) {
+        try {
+          await putCachedChapter(sourceId.value, ch.payload, {
+            ...(r.title ? { title: r.title } : {}),
+            paragraphs: r.paragraphs ?? [],
+            ...(r.html ? { html: r.html } : {}),
+            ...(r.htmlBaseUrl ? { htmlBaseUrl: r.htmlBaseUrl } : {}),
+            uiMarks: r.uiMarks ?? [],
+            ...(r.subContent ? { subContent: r.subContent } : {}),
+            ...(r.imageStyle ? { imageStyle: r.imageStyle } : {}),
+            ...(r.imageDecode !== undefined ? { imageDecode: r.imageDecode } : {}),
+            ...(r.media ? { media: r.media } : {}),
+          });
+        } catch {
+          /* 写盘失败不影响本次展示 */
+        }
+      }
       // 5-5：真实抓过一章后维护预缓存窗口（只对书架内书籍生效 + 防抖 800ms）
-      if (mode !== 'refresh') schedulePrefetch();
-      if (mode === 'write') {
+      schedulePrefetch();
+      if (mode === 'write' && hasContent) {
         await putCachedChapter(sourceId.value, ch.payload, {
           ...(r.title ? { title: r.title } : {}),
           paragraphs: r.paragraphs ?? [],
@@ -2492,6 +2525,11 @@ export const useReaderStore = defineStore('reader', () => {
     } catch {
       /* 缓冲失败不影响写盘 */
     }
+    /**
+     * `#670` 预抓取同理：**空正文不落盘**（用户第 3 章就是被预缓存写坏的）。
+     * 不写 ⇒ 下一轮窗口还会再试；写了 ⇒ 永远命中空缓存、再也不会重试。
+     */
+    if (!(r.paragraphs?.length || r.html || r.media?.url)) return;
     await putCachedChapter(sourceId.value, ch.payload, {
       ...(r.title ? { title: r.title } : {}),
       paragraphs: r.paragraphs ?? [],

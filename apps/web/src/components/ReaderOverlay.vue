@@ -1072,7 +1072,14 @@ async function reloadChapter(): Promise<void> {
   if (!ch) return;
   refreshing.value = true;
   try {
-    await r.openChapter(ch);
+    /**
+     * `#670` **必须显式传 `cache: 'refresh'`**。
+     *
+     * 缺陷形态（用户实测 138阅读网第 3 章）：预缓存把那一章取成了空正文并落了盘，
+     * 点「↻ 刷新正文」→ 这里调的是 `openChapter(ch)`，默认 `cache: 'read'` ⇒ 命中那份空缓存
+     * ⇒ 直接 return ⇒ 界面毫无变化，看起来就是「刷新没用」。
+     */
+    await r.openChapter(ch, { cache: 'refresh' });
   } finally {
     refreshing.value = false;
   }
