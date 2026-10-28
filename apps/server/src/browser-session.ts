@@ -1710,6 +1710,27 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
       }
       const cr = await cdp.send<{ success?: boolean }>('Target.closeTarget', { targetId: id });
       if (process.env['YUEDU_TABS_DEBUG']) console.log(`[tabs] closeTarget ${id.slice(0, 8)} → success=${String(cr?.success)}`);
+      /**
+       * `#664` **关完再核一次「还有没有页」**。
+       *
+       * 用户实测：`[yuedu] 浏览器进程退出（code=0 signal=null）` —— **正常退出**（不是崩溃）。
+       * 根因是两条收尾路径**并发**：`closeRenderTarget`（关渲染 tab）与 `closeBlankTabs`
+       * （清空白 tab）各自看到「还有 2 个页」都判断可以关，结果各关一个 ⇒ 一个不剩 ⇒
+       * Chromium 在空标签时会自己退出（code=0）。随后所有 CDP 命令白等 10s。
+       * 这里关完补一次探测：没有 page 就补一个 `about:blank`。
+       */
+      try {
+        const after = await cdp.send<{ targetInfos?: Array<{ type: string; browserContextId?: string }> }>('Target.getTargets');
+        const pagesLeft = (after.targetInfos ?? []).filter(
+          (t) => t.type === 'page' && (s.browserContextId ? t.browserContextId === s.browserContextId : true),
+        );
+        if (pagesLeft.length === 0) {
+          await cdp.send('Target.createTarget', targetParams(s, { url: 'about:blank' })).catch(() => undefined);
+          console.warn('[yuedu] 关 tab 后已无页面（会触发 Chromium 退出）⇒ 已补一个 about:blank 保住会话');
+        }
+      } catch {
+        /* 探测失败不影响收尾 */
+      }
     } catch {
       /* 已经没了 */
     }
@@ -1771,6 +1792,23 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
        * 本来就有 `tooSmall` 复查与 6.5s 重试，`#565`）。
        */
       let out = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
+      /**
+       * `#664` **挑战页也算失败**（不只是空壳）。
+       *
+       * 实测 138阅读网：`webRenderer` 在会话存在时会先走 L3 渲染 tab，新 tab 导航**必被挑战**
+       * （clearance 是可见页那只的），拿回 2.4KB 的 `Just a moment` —— 旧实现照原样返回，
+       * 上层判「撞盾」再触发一次有头重放 ⇒ **每个章节都要渲染两次**（Web 端慢的主因之一）。
+       * 现在这里返回 `''`，让分层渲染器继续走到上层重放（只走一次会话取页）。
+       */
+      if (out.length >= 500 && isChallengeHtml(out)) {
+        await sleep(1200);
+        const again2 = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
+        if (again2.length > out.length) out = again2;
+        if (isChallengeHtml(out)) {
+          console.warn(`[render] 渲染 tab 只拿到挑战页（${out.length} 字节）⇒ 视为失败（避免二次渲染）：${url.slice(0, 90)}`);
+          return '';
+        }
+      }
       if (out.length < 500) {
         await sleep(Math.min(3000, Math.max(0, deadline - Date.now())));
         const again = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');

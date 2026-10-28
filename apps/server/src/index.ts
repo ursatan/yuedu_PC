@@ -450,6 +450,15 @@ async function antibotPassPage(
     await new Promise((r2) => setTimeout(r2, warm ? 3000 : 6000));
     html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: false, preferVisible: true });
   }
+  /**
+   * `#664` **第三次机会**：实测「瞬时限流」的挑战常在 3~8s 内自己过去，
+   * 而两次取不到就判「需人工」→ 弹窗 → 用户被挡（日志里同一 URL 几秒后又成功）。
+   * 多给一轮（不再加长等待，只多一次取页），成本约 0.5~2s。
+   */
+  if (html && (looksLikeChallengePage(html) || tooSmall(html))) {
+    await new Promise((r3) => setTimeout(r3, 1500));
+    html = await renderWithSession(url, { sourceId, delayMs: 4000, timeoutMs: 15_000, activate: false, preferVisible: true });
+  }
   try {
     const sBlank = await getSession(sessionKeyOf(sourceId));
     if (sBlank) await closeBlankTabs(sBlank);
@@ -457,6 +466,24 @@ async function antibotPassPage(
     /* 收不收都不影响结果 */
   }
   if (!html || looksLikeChallengePage(html) || tooSmall(html)) {
+    /**
+     * `#664` **已清关的 host 本次失败按「瞬时被限流」处理：不弹窗、不清清关标记。**
+     *
+     * 用户实测 138阅读网：同一 URL 先报 `渲染后仍是挑战页（需人工过验证）` → 弹窗 → `渲染返回空`，
+     * 几秒后**同样的 URL 又成功了**（`133508650` 失败，`133508655/657/659` 之后都取到）。
+     * 也就是说这批失败是「快速连续翻章触发 CF 限流」，不是闸真的重新立起来 ——
+     * 而弹一次窗就把用户正在读的页面盖住，反而更难受。
+     *
+     * 判据：该 host 在 `CLEARED_TTL_MS`（30min）内渲染成功过 ⇒ 不再弹窗；
+     * 也不删 `clearedHosts`（否则预检失效，后面每个请求又要先吃一次 403）。
+     */
+    const hostFresh = host ? Date.now() - (clearedHosts.get(host) ?? 0) < CLEARED_TTL_MS : false;
+    if (hostFresh) {
+      console.warn(
+        `[hub] antibot-replay 本次未取到（疑似瞬时限流）⇒ 已清关 host 不再弹窗：${sourceId} · ${String(url).slice(0, 100)}`,
+      );
+      return { html: '', via: '本次未取到（已清关 host，不弹窗）' };
+    }
     if (host) clearedHosts.delete(host);
     console.warn(`[hub] antibot-replay 渲染后仍是挑战页（需人工过验证）：${sourceId} · ${String(url).slice(0, 100)}`);
     if (opts.openVerification) {

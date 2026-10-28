@@ -253,6 +253,12 @@ export function createLayeredRenderer(opts: RendererOptions = {}): WebRenderer {
       try {
         const out = await renderWithSession(url, {
           sourceId: req.sourceId,
+          /**
+           * `#664` **有会话就优先用「可见页」**（同 URL 直接读、同源不同 URL 导航它），
+           * 而不是新开一个 render tab 重新导航 —— 新 tab 没有 clearance，必然再吃一次挑战，
+           * 于是每个请求都要「渲染一次→撞盾→有头重放一次」，Web 端因此明显比浏览器慢。
+           */
+          preferVisible: true,
           ...(req.js ? { js: req.js } : {}),
           ...(req.sourceRegex ? { sourceRegex: req.sourceRegex } : {}),
           ...(req.delayMs ? { delayMs: req.delayMs } : {}),
