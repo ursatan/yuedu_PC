@@ -23,7 +23,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { findFullChromium } from '@yuedu/core';
+import { findFullChromium, isChallengePage } from '@yuedu/core';
 
 export interface BrowserSession {
   /** 会话键（`'src:' + sourceId`；匿名渲染为 `'anon'`） */
@@ -1531,15 +1531,15 @@ async function loadedResourceUrls(cdp: CdpClient, sid: string): Promise<string[]
  * 装饰；把查询串也算进判据会让「刚过闸的详情页」被判不同 ⇒ 又去新开 tab 导航。
  */
 /**
- * `#661` **挑战页判据**（本文件内用；特征词与 `index.ts` 的 `looksLikeChallengePage`、
- * `verification.ts` 的 `CHALLENGE_RE` 保持同一组，改一处要改三处 —— 判据短且稳定）。
+ * `#661`/`#662` **挑战页判据 = core 的 `isChallengePage`（唯一实现）**。
  *
- * 为什么渲染层必须有它：`#659` 的「复用可见标签页」只看长度（≥500），于是把 **2457 字节的
- * `Just a moment...` 当真页返回**，上层判定「渲染成功」⇒ 列表 0 条 / 详情 0 章（用户实测 Aff）。
+ * 本文件原先自带一份正则（`#661`），与 `core/diag/self-fetch` 的签名表**必然漂移**：
+ * `#662` 实测那次漂移的后果是 —— 84KB/200KB 的**真页**因为脚本里带 `challenge-platform` /
+ * `ddos-guard` 被判成「拦截页」，于是每次取页都先去「过闸」（用户看到的刷屏与反复弹窗）。
+ * core 那份现在带**体积门**（这类泛化特征只在小页上算），这里直接复用，不再维护第二份。
  */
-const CHALLENGE_HTML_RE = /just a moment|cf_chl|challenge-platform|cf-browser-verification|checking your browser|attention required/i;
 function isChallengeHtml(html: string): boolean {
-  return CHALLENGE_HTML_RE.test(html.slice(0, 4000));
+  return isChallengePage(html).challenge;
 }
 
 function samePageUrl(a: string, b: string): boolean {

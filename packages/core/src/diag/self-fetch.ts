@@ -37,11 +37,24 @@ export const SELF_FETCH_PLACEHOLDER = '<!-- self-fetch: 本规则自行请求接
  * （登录页的验证码输入框、安全中心文案）里到处都是 ⇒ 收进来会让「已经过盾的正文」
  * 被误判成挑战页 —— 138阅读网实测踩过：过盾后的正文里仍残留 CF 的脚本引用。
  */
-const CHALLENGE_SIGNATURES: { via: string; re: RegExp }[] = [
+const CHALLENGE_SIGNATURES: { via: string; re: RegExp; maxLen?: number }[] = [
   { via: '__sc_clearance（网站安全校验）', re: /__sc_clearance/i },
   { via: '「正在检查您的浏览器」', re: /正在检查您的浏览器|checking your browser/i },
-  { via: 'Cloudflare（Just a moment）', re: /just a moment|cf-browser-verification|cf_chl_|turnstile/i },
-  { via: 'DDoS-Guard / captcha 拦截页', re: /ddos-guard|ddos guard|_ddg_|captcha-delivery|challenge-platform/i },
+  /**
+   * `#662` `turnstile` 单独拎出来并配体积门：`challenges.cloudflare.com/turnstile/v0/api.js`
+   * 是**正常页面**（登录/评论组件）也常引的脚本；只有「整个页面就是 Turnstile 校验」时才算挑战页
+   * —— 那种页面很小（2~6KB）。旧写法把它并进硬特征里 ⇒ Aff 84KB 正常页被误判。
+   */
+  { via: 'Cloudflare Turnstile 校验页', re: /turnstile/i, maxLen: 20000 },
+  { via: 'Cloudflare（Just a moment）', re: /just a moment|cf-browser-verification|cf_chl_/i },
+  /**
+   * `#662` **必须配体积门**：`ddos-guard` / `challenge-platform` 这类字样会出现在**正常页面**
+   * 的脚本引用里（站点全站挂了 DDoS-Guard 或 Turnstile 组件）——用户实测 Aff 的分类页
+   * **84KB、正文页 200KB+** 都被判成「DDoS-Guard 拦截页」⇒ 引擎以为每次都在撞盾，
+   * 于是一个请求接一个请求去「过闸」，日志刷屏、还反复弹验证窗。
+   * 真正的挑战页只有 2~6KB；用 `maxLen` 把「大页面里的脚本引用」排除掉。
+   */
+  { via: 'DDoS-Guard / captcha 拦截页', re: /ddos-guard|ddos guard|_ddg_|captcha-delivery|challenge-platform/i, maxLen: 20000 },
   { via: '人机校验页', re: /verify you are human|verify that you are human|are you a robot/i },
   /**
    * `#642` **Cloudflare 硬拦截页**（不是 JS 挑战，是「不放行」那种）。
@@ -93,7 +106,8 @@ export function isChallengePage(html: string, onlyVia?: string): { challenge: bo
    * 判据 = 「当初那一条还在不在」，而不是「页面里还有没有别的盾方字样」。
    */
   const list = onlyVia ? CHALLENGE_SIGNATURES.filter((s) => s.via === onlyVia) : CHALLENGE_SIGNATURES;
-  for (const { via, re } of list) {
+  for (const { via, re, maxLen } of list) {
+    if (maxLen !== undefined && h.length > maxLen) continue; // 大页面里的盾方脚本引用不算挑战页
     if (re.test(h)) return { challenge: true, via };
   }
   return { challenge: false };
