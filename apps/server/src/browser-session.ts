@@ -1233,12 +1233,32 @@ async function acquireLocked(key: string, opts: AcquireOptions = {}): Promise<{ 
      * 下次拉起还能带着登录态/clearance）。真正的清理仍交给 `killSession`。
      */
     s.child?.on('exit', (code, signal) => {
-      const cur = sessions.get(key);
-      if (cur !== s) return; // 已经被正常回收/替换
-      sessions.delete(key);
-      console.warn(
-        `[yuedu] 浏览器进程退出（code=${String(code)} signal=${String(signal)}）⇒ 已清理会话 ${key}（profile 保留）`,
-      );
+      void (async () => {
+        const cur = sessions.get(key);
+        if (cur !== s) return; // 已经被正常回收/替换
+        /**
+         * `#666` **先确认真死，再清会话**（`#663` 在这里栽过）。
+         *
+         * Windows 上 `chrome.exe` 经常只是**启动器**：把页面交给「同 profile 的已有实例」后
+         * 自己立刻 `code=0` 退出，浏览器本体还在。旧实现一看到 exit 就 `sessions.delete(key)`,
+         * 于是每次渲染后被误判成「浏览器退出」⇒ 下一次请求冷启动（`调试端口超时`）+
+         * **没有 clearance** ⇒ 正文 403（用户日志里那串 `浏览器进程退出（code=0 signal=null）`
+         * 之后紧跟 403，就是这条误判）。
+         *
+         * 判据只看**调试端口**：还活着 ⇒ 浏览器没死，忽略这次 exit（只留 debug 日志）。
+         */
+        const alive = await cdpAlive(s.port).catch(() => false);
+        if (alive) {
+          if (process.env['YUEDU_TABS_DEBUG']) {
+            console.log(`[yuedu] 启动器进程退出（code=${String(code)}）但调试端口仍在线 ⇒ 忽略：${key}`);
+          }
+          return;
+        }
+        sessions.delete(key);
+        console.warn(
+          `[yuedu] 浏览器进程退出（code=${String(code)} signal=${String(signal)}，端口已关）⇒ 清理会话 ${key}（profile 保留）`,
+        );
+      })();
     });
   }
   return finishAcquire(s, reused, opts);
