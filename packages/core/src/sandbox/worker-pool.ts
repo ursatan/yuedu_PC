@@ -1839,8 +1839,23 @@ function __yueduPrepareBindings(b) {
         const k = String(p);
         const has = (n) => Object.prototype.hasOwnProperty.call(t, String(n));
         const write = (n, v) => { t[String(n)] = v == null ? '' : String(v); rpc('infoMapSet', { k: String(n), v: t[String(n)] }); return v; };
-        if (k === 'get') return (n) => (has(n) ? String(t[String(n)]) : undefined);
-        if (k === 'put' || k === 'set') return write;
+        /**
+         * #672 worker 侧 infoMap 与宿主同语义（上游 InfoMap.kt:26-38）：
+         *  - get() 无参 = 取整个 map（上游有 get(key) 与 get():MutableMap 两个重载）；
+         *  - set(map) 单参 = 整体替换（Map 习惯的 set(k,v) 仍走 write）；
+         *  - save()/saveNow() = 源脚本要求落盘（媚色MM 的 exploreUrl 就调它，缺了整页 0 分类）。
+         */
+        if (k === 'get') return (n) => (n === undefined ? Object.assign({}, t) : (has(n) ? String(t[String(n)]) : undefined));
+        if (k === 'put') return write;
+        if (k === 'set') return (a, b) => {
+          if (b === undefined && a != null && typeof a === 'object' && !Array.isArray(a)) {
+            for (const n of Object.keys(t)) { delete t[n]; rpc('infoMapRemove', { k: n }); }
+            for (const n of Object.keys(a)) write(n, a[n]);
+            return;
+          }
+          return write(a, b);
+        };
+        if (k === 'save' || k === 'saveNow') return () => { rpc('infoMapSave', {}); };
         if (k === 'remove' || k === 'delete') return (n) => { const prev = t[String(n)]; delete t[String(n)]; rpc('infoMapRemove', { k: String(n) }); return prev; };
         if (k === 'containsKey') return has;
         if (k === 'containsValue') return (v) => Object.keys(t).some((n) => String(t[n]) === String(v == null ? '' : v));
@@ -2609,7 +2624,23 @@ function __yueduSendable(v) {
   ) {
     try {
       var __yueduArr = v.toArray();
-      if (Array.isArray(__yueduArr)) return __yueduArr;
+      /**
+       * #672 **展开后还要逐项再转一次**，否则整表在 postMessage 处炸。
+       *
+       * 缺陷形态（用户 2026-10-29，63书阁 目录 0 章）：脚本返回
+       * new Packages.java.util.ArrayList()，里面装的是 mkList 造的 jsoup 元素包装
+       * （方法都是可枚举函数属性 ⇒ 不可 structuredClone）。
+       * 旧实现只 return __yueduArr，**跳过了上面那段 __desc 描述符化** ⇒
+       * postMessage 抛 DataCloneError，而 errors 通道把 message 丢空 ⇒
+       * 宿主只看到 tocError = "Error: "（空消息），完全无从排查。
+       * 修法：逐项走本函数（元素包装就走 __desc 分支）。
+       * 注意：本函数体位于模板串内 —— 注释里不能出现反引号与美元花括号。
+       */
+      if (Array.isArray(__yueduArr)) {
+        var __yueduOut = [];
+        for (var i2 = 0; i2 < __yueduArr.length; i2++) __yueduOut.push(__yueduSendable(__yueduArr[i2]));
+        return __yueduOut;
+      }
     } catch (e3) { /* 非集合语义的 toArray 则不展开 */ }
   }
   try {

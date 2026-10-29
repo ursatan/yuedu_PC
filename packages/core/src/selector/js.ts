@@ -4722,6 +4722,16 @@ export async function hostRpc(
     if (infoMap && a.k !== undefined) infoMap.delete(String(a.k));
     return '';
   }
+  /**
+   * `#672` **worker 侧 `infoMap.save()/saveNow()`**（上游 `InfoMap.kt:26-34`）。
+   *
+   * 上游 `save()` 只置 `needSave` 标志、真正落盘在 `ExploreAdapter.kt:685`；我们这边宿主 Map
+   * 本就是同一份（写入即时生效），落盘时机由调用方（引擎的 explore 段）在求值后比对快照决定。
+   * 所以这里**只需吃掉这次 RPC**（不报「未知方法」），不做额外动作。
+   */
+  if (method === 'infoMapSave') {
+    return '';
+  }
   // —— worker 的 this.getHeaderMap() / java.getHeaderMap() 取源级请求头（与 L1 同面）——
   if (method === 'getSourceHeaders') {
     return defaultHeaders?.() ?? {};
@@ -5586,16 +5596,53 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
  * ⚠️ Proxy 不可结构化克隆 —— 需要它的求值请走进程内同步求值（jsEvalSync），
  *    不要丢进 worker 池（worker 里写入无法回传）。
  */
-export function makeInfoMapBinding(map: Map<string, string>): Record<string, unknown> {
+export function makeInfoMapBinding(
+  map: Map<string, string>,
+  /** `#672` 源脚本调 `infoMap.save()` / `saveNow()` 时通知调用方「该落盘了」（见下方注释） */
+  hooks?: { onSave?: () => void },
+): Record<string, unknown> {
   const toStr = (v: unknown) => (v == null ? '' : String(v));
   return new Proxy({} as Record<string, unknown>, {
     get(_t, prop) {
       if (typeof prop === 'symbol') return undefined;
       const key = String(prop);
       switch (key) {
-        case 'get': return (k: unknown) => map.get(String(k));
-        case 'put':
-        case 'set': return (k: unknown, v: unknown) => { map.set(String(k), toStr(v)); return v; };
+        /**
+         * `#672` **`get()` 无参要返回整个 map** —— 上游 `InfoMap` 同时有
+         * `get(key: String)`（Map 接口）与 `get(): MutableMap` 两个**重载**（`InfoMap.kt:38`）。
+         * 两条都成立：`infoMap.get("排序")` 取单项、`infoMap.get()` 取全部。
+         * 旧实现把无参当成 `get(String(undefined))` ⇒ 恒 `undefined`，源脚本 `JSON.stringify(infoMap.get())` 直接空。
+         */
+        case 'get': return (k?: unknown) => (k === undefined ? Object.fromEntries(map) : map.get(String(k)));
+        /**
+         * `#672` **上游 `InfoMap.save()/saveNow()`**（`InfoMap.kt:26-34`）。
+         *
+         * 用户实测 媚色MM：`exploreUrl` 脚本里有 `infoMap.save()`，而本仓绑定只有 Map 接口 ⇒
+         * `infoMap.save is not a function` ⇒ 整条发现页只剩一条 `ERROR:` 分类（0 内容卡片）。
+         *
+         * 上游语义：`save(time, need)` **只置 `needSave` 标志**（不落盘），真正写缓存在
+         * `ExploreAdapter.kt:685` 列表加载完后调 `saveNow()`。我们这里等价处理：
+         *   · `save()` → 通知调用方「这轮结束请落盘」（不立刻写，对齐上游不打断脚本）；
+         *   · `saveNow()` → 立刻通知（调用方通常直接 `saveExploreInput`）。
+         * 宿主那份 Map 本来就是同一份（写入即时生效，只是持久化时机延后）。
+         */
+        case 'save': return (_time?: unknown, _need?: unknown) => { hooks?.onSave?.(); };
+        case 'saveNow': return () => { hooks?.onSave?.(); };
+        /**
+         * `#672` `set` 要兼容两种调用：`set(k, v)`（Map 习惯）与 `set(map)`（上游
+         * `InfoMap.set(value: Map)` **整体替换**）。旧实现只有前者 ⇒ 单参对象会被写成
+         * `map.set("[object Object]", "")`，把整个 infoMap 污染成一条垃圾键。
+         */
+        case 'put': return (k: unknown, v: unknown) => { map.set(String(k), toStr(v)); return v; };
+        case 'set': return (a: unknown, b?: unknown) => {
+          if (b === undefined && a != null && typeof a === 'object' && !Array.isArray(a)) {
+            map.clear();
+            for (const [k, v] of Object.entries(a as Record<string, unknown>)) map.set(String(k), toStr(v));
+            return;
+          }
+          map.set(String(a), toStr(b));
+          return b;
+        };
         case 'remove':
         case 'delete': return (k: unknown) => { const p = map.get(String(k)); map.delete(String(k)); return p; };
         case 'containsKey': return (k: unknown) => map.has(String(k));

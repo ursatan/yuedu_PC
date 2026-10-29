@@ -253,6 +253,17 @@ export function exploreFailHint(msg: string): string {
     return '｜疑似源变量未初始化：脚本拼出的地址以 undefined 开头（如 {{GetUL()}} 依赖 source.getVariable().sourl）'
       + ' ⇒ 该源需先「初始化/登录」写入变量，或修它自己的初始化守卫（常见写法 `v===null && Array.isArray(v)` 恒假）';
   }
+  /**
+   * 形态三（`#672` 哔咔漫画〔自包含〕）：`Unexpected end of JSON input`。
+   * 源脚本写 `JSON.parse(java.ajax(url))`，而 `java.ajax` 失败时**返回空串**（上游同语义）⇒
+   * `JSON.parse('')` 抛这句。用户日志里紧邻着
+   * `[rpc-http] ⚠️ GET https://picaapi.picacomic.com/categories 失败（已按空 body 继续）：连接超时`
+   * —— 真因是那次请求没成功，不是规则写错。不点明的话，人会去改规则（改不好）。
+   */
+  if (/Unexpected end of (JSON )?input/i.test(msg)) {
+    return '｜源脚本 JSON.parse 了空响应：它自己那次 java.ajax 没拿到内容（超时/被挡）'
+      + ' ⇒ 看同段日志的 `[rpc-http] … 失败` 行确认是哪条请求；网络/线路恢复后重试即可';
+  }
   if (/Cannot set properties of (undefined|null)/i.test(msg)) {
     return '｜疑似源变量未初始化：`JSON.parse(source.getVariable())` 取到的对象缺键（如 `urls`）'
       + ' ⇒ 先执行该源的「初始化/获取站源」，或修它的初始化守卫（常见写法恒假 ⇒ 默认值永远写不进去）';
@@ -2397,7 +2408,21 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         if (exploreTplOverride) {
           tpl = exploreTplOverride;
         } else {
+          /**
+           * `#672` **exploreUrl 脚本写 infoMap ⇒ 求值后落盘**（对齐上游 `InfoMap.save()` +
+           * `ExploreAdapter.kt:685` 的 `saveNow()`）。
+           *
+           * 上游 `infoMap.save()` 只置 `needSave` 标志，真正的写缓存在「列表加载完」那一步做。
+           * 我们此前彻底没有这一步 ⇒ 源脚本对 infoMap 的写入只在**本次求值内**有效：
+           * 切分组、勾选项后重跑脚本时读到的还是旧值（用户会看到「选了没反应」）。
+           * 用**快照对比**判断「这轮有没有改」，比要求每个绑定各自上报更简单，也覆盖 worker 路径
+           * （worker 的写入经 `infoMapSet` RPC 已回流到这份 Map）。
+           */
+          const infoMapBefore = JSON.stringify(Object.fromEntries(infoMap));
           const kinds = await parseExploreKinds(exploreRaw, env, infoMap, makeSourceStub(ctx, rule as unknown as Record<string, unknown>), ctx.sourceId);
+          if (JSON.stringify(Object.fromEntries(infoMap)) !== infoMapBefore) {
+            await saveExploreInput(ctx, infoMap);
+          }
           const clickable = kinds.filter((k) => k.url);
           // 脚本报错（ERROR:… 分类）时也要把 filters 返回给前端 —— 否则「分类空」无从排查。
           // 此时无任何可点分类，前端只会看到一个不可点标签。
@@ -2630,6 +2655,25 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         );
       }
 
+      /**
+       * `#672` **「0 张卡片」必须留痕**（用户实测 花都动漫 / 爱看吧：网站能正常访问、列表 0 条、无任何错误）。
+       *
+       * 这两条的真因都是**站点改版**，与引擎无关：
+       *   · 花都动漫：详情路径从 `/voddetail/12345.html` 变成 `/voddetail12345.html`，
+       *     而源脚本的守卫是 `if (href.indexOf('/voddetail/') < 0) continue` ⇒ 每项都被跳过 ⇒ 返回空数组；
+       *   · 爱看吧：列表从 `ul.box > li` 改成 `div.box > div.row > div.col > dl` ⇒ `class.box@tag.li` 0 命中。
+       * 但旧实现**一点痕迹都不留**（items=0、error 为空），人只能怀疑「网络/引擎坏了」。
+       * 现在打一行：页面多大、用的是哪条列表规则 —— 够判断「取到页了但选择器不匹配」。
+       */
+      if (items.length === 0) {
+        const pageLen = typeof content === 'string' ? content.length : 0;
+        if (pageLen > 500) {
+          console.warn(
+            `[list] 列表解出 0 条（页面 ${pageLen} 字节，列表规则=${String(info.bookList ?? '').replace(/\s+/g, ' ').slice(0, 90)}）`
+              + ` ⇒ 取到页但没命中：多半是站点改版，用规则工坊的「试跑物料」核对选择器 · ${ctx.sourceId ?? ''}`,
+          );
+        }
+      }
       const result: UnifiedListResult = {
         items,
         page: { page, pageCount: 0, total: 0, hasMore: items.length > 0 },

@@ -358,10 +358,27 @@ export async function cdpAlive(port: number, timeoutMs = 800): Promise<boolean> 
  * 等待 `DevToolsActivePort` 出现（Chromium 用 `--remote-debugging-port=0` 时把实际端口写这里）。
  * 必须**同时探活**：文件可能是上一次运行留下的（陈旧端口）。
  */
-export async function waitForDevToolsPort(profileDir: string, timeoutMs = 10_000): Promise<{ port: number; wsPath: string }> {
+export async function waitForDevToolsPort(
+  profileDir: string,
+  timeoutMs = 10_000,
+  /**
+   * `#672` **进程是否还活着**。给了它才区分得开两种「端口没出来」：
+   *   · 进程已经退出 ⇒ 立刻失败（继续等纯属白等）；
+   *   · 进程还活着 ⇒ **慢启动**，多等一会儿（最多 3×timeoutMs，下限 30s）。
+   *
+   * 为什么必须补这一条（用户实测 菠萝猫 验证码页）：`#665` 把默认 20s 降到 10s
+   * 是为了「冷启动别让人干等」，但本机负载高时 Chromium 起来要 10~20s ⇒
+   * 直接报 `浏览器未在预期时间内开启调试端口` ⇒ **验证浮层里既没有画面也没有输入框**
+   * （用户原话「chromium 已加载该页面，但是没有给到我输入界面」）。
+   * 12s 就放弃的代价是整轮过闸失败，远高于多等 10s。
+   */
+  childAlive?: () => boolean,
+): Promise<{ port: number; wsPath: string }> {
   const file = join(profileDir, 'DevToolsActivePort');
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  const softDeadline = Date.now() + timeoutMs;
+  const hardDeadline = Date.now() + Math.max(timeoutMs * 3, 30_000);
+  let slowLogged = false;
+  while (Date.now() < hardDeadline) {
     if (existsSync(file)) {
       try {
         const [portLine, pathLine] = readFileSync(file, 'utf-8').split(/\r?\n/);
@@ -372,6 +389,14 @@ export async function waitForDevToolsPort(profileDir: string, timeoutMs = 10_000
       } catch {
         /* 文件正在写，下一轮再读 */
       }
+    }
+    if (childAlive && !childAlive()) {
+      throw new Error('浏览器进程已退出（未开启调试端口）');
+    }
+    if (!slowLogged && Date.now() > softDeadline) {
+      slowLogged = true;
+      const left = Math.round((hardDeadline - Date.now()) / 1000);
+      console.warn(`[yuedu] 浏览器启动偏慢（>${timeoutMs}ms，进程仍在）⇒ 再等到 ${left}s 上限`);
     }
     await sleep(250);
   }
@@ -491,7 +516,7 @@ export async function spawnBrowser(
   if (opts.extraArgs?.length) args.push(...opts.extraArgs.filter((a) => typeof a === 'string' && a));
   args.push('about:blank');
   const child = spawn(exe, args, { stdio: 'ignore', windowsHide: opts.headless });
-  const { port, wsPath } = await waitForDevToolsPort(profileDir);
+  const { port, wsPath } = await waitForDevToolsPort(profileDir, 10_000, () => child.exitCode === null && !child.killed);
   return { child, port, wsPath };
 }
 
