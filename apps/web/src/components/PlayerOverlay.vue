@@ -223,11 +223,19 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
 <style scoped>
 .pl-mask {
   position: fixed; inset: 0; z-index: 1010;
-  background: rgba(0, 0, 0, 0.62);
+  /**
+   * `#682` **播放页遮罩也换成「50% 压暗 + 高斯模糊」**（用户要求）。
+   * 与详情页/影视详情页同一套：见 `VDetailOverlay.vue` 的 `.vd-mask` 注释。
+   */
+  background: rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   display: flex; align-items: flex-start; justify-content: center;
   padding: 4vh 16px;
 }
+/* `#682` 与影视详情页一致：默认就是 92vh（原来只有 max-height，内容少时面板缩得很小） */
 .pl-panel {
+  height: 92vh;
   width: min(1100px, 100%); max-height: 92vh;
   display: flex; flex-direction: column;
   background: var(--bg-1); border: 1px solid var(--border-strong);

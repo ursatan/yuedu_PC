@@ -834,7 +834,23 @@ function entityStub(real?: Record<string, unknown>): Record<string, unknown> {
   const top = nest() as Record<string, unknown>;
   return new Proxy(top, {
     get: (t, prop: string | symbol) => {
-      if (typeof prop !== 'symbol' && prop in data) return data[prop];
+      if (typeof prop !== 'symbol') {
+        if (prop in data) return data[prop];
+        /**
+         * `#682` **JavaBean getter 兜底**：Legado 的实体（Book / BookChapter / BookSource / RssArticle）
+         * 都是 Kotlin data class，JVM 为每个 `var` 生成 `getXxx()`，源脚本可以 `source.getBookSourceUrl()`、
+         * `book.getBookUrl()` 这样调。这里把「有对应字段」的 `getXxx()` 变成**返回该字段的函数**；
+         * 没有对应字段的（`book.getVariable()` 之类）仍回可调用空桩（返回空串，不炸规则）。
+         */
+        const gm = /^get([A-Z][A-Za-z0-9]*)$/.exec(prop);
+        if (gm) {
+          const name = (gm[1] ?? '').charAt(0).toLowerCase() + (gm[1] ?? '').slice(1);
+          if (name in data) {
+            const v = data[name];
+            return () => v;
+          }
+        }
+      }
       return (t as Record<string, unknown>)[prop as string];
     },
     // Legado 里 book/source 是**活对象**：JS 赋值会真正落到实体上（如 preUpdateJs 的

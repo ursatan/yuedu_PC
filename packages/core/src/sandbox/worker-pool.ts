@@ -1794,6 +1794,21 @@ function __yueduPrepareBindings(b) {
     const call = (m, args) => rpc('sourceCall', { m: m, args: args || [] });
     out.source = Object.assign({}, fields, {
       getKey: () => call('getKey'),
+      /**
+       * #682 JavaBean getter：宿主源桩已经补上（BookSource 是 Kotlin data class，
+       * JVM 自动生成 getXxx），worker 这里要同步给出，否则同一段脚本在 L1 与 worker 下
+       * 行为不同 —— 黄果短剧的 source.getBookSourceUrl() 在 worker 里拿到空串，
+       * 详情/选集 URL 就回落到当前页 baseUrl（404 页「页面不存在或已下架」）。
+       * 注释里不要出现反引号（本函数体在模板串内）。
+       */
+      getBookSourceUrl: () => call('getBookSourceUrl'),
+      getBookSourceName: () => call('getBookSourceName'),
+      getBookSourceGroup: () => call('getBookSourceGroup'),
+      getBookSourceType: () => call('getBookSourceType'),
+      getBookSourceComment: () => call('getBookSourceComment'),
+      getLoginUrl: () => call('getLoginUrl'),
+      getHeader: () => call('getHeader'),
+      getJsLib: () => call('getJsLib'),
       get: (k) => call('get', [String(k)]),
       put: (k, v) => call('put', [String(k), v]),
       getVariable: () => call('getVariable'),

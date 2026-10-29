@@ -279,11 +279,23 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
 <style scoped>
 .vd-mask {
   position: fixed; inset: 0; z-index: 1005;
-  background: rgba(0, 0, 0, 0.6);
+  /**
+   * `#682` **与详情页同一套遮罩**（用户要求）：50% 压暗 + 高斯模糊。
+   * 判据见 `ReaderOverlay.vue` 的 `.se-mask.se-mask-detail`（`#583`）；
+   * `backdrop-filter` 只作用于遮罩**背后**，面板本身仍然清晰。
+   */
+  background: rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   display: flex; align-items: flex-start; justify-content: center;
   padding: 4vh 16px;
 }
+/**
+ * `#682` **默认高度就钉 92vh**（用户要求）：原来只有 `max-height` ⇒ 集数少的时候面板缩成一小条，
+ * 与阅读/详情页（`#590` 的 `.se-mask.se-mask-detail:not(.rd-view) .se-panel { height: 92vh }`）不一致。
+ */
 .vd-panel {
+  height: 92vh;
   width: min(960px, 100%); max-height: 92vh;
   display: flex; flex-direction: column;
   background: var(--bg-1); border: 1px solid var(--border-strong);

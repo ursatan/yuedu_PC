@@ -104,6 +104,25 @@ export function makeSourceStub(
     key: String(rule.bookSourceUrl ?? ''),
     getKey: () => String(rule.bookSourceUrl ?? ''),
     /**
+     * `#682` **JavaBean getter 面**：Legado 的 `BookSource` 是 Kotlin data class，
+     * JVM 会为每个 `var` 生成 `getXxx()`，Rhino 里源脚本可以直接调
+     * `source.getBookSourceUrl()` —— 语料实测用到 `source.getXxx()` 的源有 113 个、556 处
+     * （`getVariable` 261 / `getLoginInfoMap` 144 / `getKey` 68 / … / `getBookSourceUrl` 3）。
+     *
+     * 本仓此前只给了**字段**（`source.bookSourceUrl`），方法面缺 ⇒ 脚本写
+     * `try{root=String(source.getBookSourceUrl())}catch(e){root=''}` 时静默拿到空串
+     * ⇒ 黄果短剧的「线路域名」取不到，详情/选集 URL 回落到当前页 baseUrl
+     * （`…/ai-duanju/1/video/10841/`）⇒ 站点 404 页「页面不存在或已下架」。
+     */
+    getBookSourceUrl: () => String(rule.bookSourceUrl ?? ''),
+    getBookSourceName: () => String(rule.bookSourceName ?? ''),
+    getBookSourceGroup: () => String(rule.bookSourceGroup ?? ''),
+    getBookSourceType: () => Number(rule.bookSourceType ?? 0),
+    getBookSourceComment: () => String(rule.bookSourceComment ?? ''),
+    getLoginUrl: () => String(rule.loginUrl ?? ''),
+    getHeader: () => String(rule.header ?? ''),
+    getJsLib: () => String(rule.jsLib ?? ''),
+    /**
      * `source.get(k)` / `source.put(k, v)` —— Legado `BaseSource.kt:345-356`。
      *
      * ⚠️ **这是一套与 `getVariable/setVariable` 完全不同的命名空间**（2026-09-23 修，缺陷类AN）：
