@@ -162,6 +162,65 @@ function makeJsoupElement(dom: JsoupDom, e: JsoupDesc): Record<string, unknown> 
       const d = dom.child(e.nid as number, Number(i));
       return d ? makeJsoupElement(dom, d) : null;
     },
+    /**
+     * `#673` **jsoup 的 Node 导航面**（`nextSibling` / `previousSibling` / `parent` / `siblingElements`）。
+     *
+     * 此前这个面**一条都没有**（`grep nextSibling` 全仓 0 处），而源脚本用得很自然：
+     * ```js
+     * var viewCount = result.selectFirst("i.fa-eye");
+     * viewCount = viewCount != null ? viewCount.nextSibling().text().trim() : "0";   // 媚色MM
+     * ```
+     * ⇒ `viewCount.nextSibling is not a function` ⇒ 详情整段 `RULE_PARSE@parse`（0 卡片之后
+     * 下一段就炸，属于「修一处冒一处」的典型）。
+     *
+     * 语义照 jsoup：`nextSibling()` 返回 **Node**（可能是**文本节点** —— `<i></i> 1234` 就是），
+     * 文本节点也要能被 `.text()`（jsoup `TextNode.text()`，不 trim）。只取元素的形态另有
+     * `nextElementSibling()`。
+     */
+    nextSibling: () => {
+      const s = dom.siblingNode(e.nid as number, 1);
+      if (!s) return null;
+      if (typeof s.nid === 'number') {
+        const d = dom.descById(s.nid);
+        return d ? makeJsoupElement(dom, d) : null;
+      }
+      return makeTextNodeBridge(String(s.text ?? ''));
+    },
+    previousSibling: () => {
+      const s = dom.siblingNode(e.nid as number, -1);
+      if (!s) return null;
+      if (typeof s.nid === 'number') {
+        const d = dom.descById(s.nid);
+        return d ? makeJsoupElement(dom, d) : null;
+      }
+      return makeTextNodeBridge(String(s.text ?? ''));
+    },
+    nextElementSibling: () => {
+      let s = dom.siblingNode(e.nid as number, 1);
+      // 跳过文本节点继续找下一个兄弟（jsoup 语义：只认元素）
+      let guard = 0;
+      while (s && typeof s.nid !== 'number' && guard++ < 50) {
+        const nid = typeof s.nid === 'number' ? s.nid : undefined;
+        if (nid === undefined) break;
+        s = null;
+      }
+      if (!s || typeof s.nid !== 'number') return null;
+      const d = dom.descById(s.nid);
+      return d ? makeJsoupElement(dom, d) : null;
+    },
+    parent: () => {
+      const pid = dom.parentId(e.nid as number);
+      if (pid === null) return null;
+      const d = dom.descById(pid);
+      return d ? makeJsoupElement(dom, d) : null;
+    },
+    parentNode: () => {
+      const pid = dom.parentId(e.nid as number);
+      if (pid === null) return null;
+      const d = dom.descById(pid);
+      return d ? makeJsoupElement(dom, d) : null;
+    },
+    siblingElements: () => makeElementList(dom, dom.siblingIds(e.nid as number).map((id) => dom.descById(id)).filter((x): x is JsoupDesc => !!x)),
     select: (s: unknown) => makeElementList(dom, dom.select(e.nid as number, String(s))),
     /** jsoup `Element.selectFirst`：命中返回元素，否则 null（次元小镇就是栽在它上面） */
     selectFirst: (s: unknown) => firstElementOf(dom, dom.select(e.nid as number, String(s))),
@@ -189,6 +248,33 @@ function makeJsoupElement(dom: JsoupDom, e: JsoupDesc): Record<string, unknown> 
   Object.defineProperty(el, '__nid', { value: e.nid, enumerable: false });
   Object.defineProperty(el, '__desc', { value: e, enumerable: false });
   return el;
+}
+
+/**
+ * `#673` **文本节点桥**（jsoup `TextNode`）—— `nextSibling()` 撞到文本节点时返回它。
+ *
+ * 只实现源脚本真正会用的那几面：`text()`（原文，不 trim，与 jsoup 一致）、`toString()`、
+ * `outerHtml()`、`nodeValue`；`attr()` 返回空（文本节点没有属性）。其余一律不提供 ——
+ * 让「用错了 API」继续显式报错，而不是静默给假值。
+ */
+function makeTextNodeBridge(text: string): Record<string, unknown> {
+  return {
+    nodeType: 3,
+    nodeValue: text,
+    text: () => text,
+    textNodes: () => [],
+    ownText: () => text,
+    html: () => text,
+    outerHtml: () => text,
+    toString: () => text,
+    val: () => text,
+    data: () => text,
+    attr: () => '',
+    hasAttr: () => false,
+    size: () => 0,
+    children: () => [],
+    childNodes: () => [],
+  };
 }
 
 function makeElementList(dom: JsoupDom, list: JsoupDesc[]): unknown {

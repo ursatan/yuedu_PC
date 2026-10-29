@@ -4008,6 +4008,22 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           let tocCursor = 0;
           /** 求值**单章**（`#630` 探测要用，必须只跑一章）。 */
           const tocEvalOne = async (i: number): Promise<void> => {
+            if (process.env['YUEDU_DBG_TOCNODE'] && i === 0) {
+              const n0 = els[0] as unknown as Record<string, unknown> | undefined;
+              // eslint-disable-next-line no-console
+              console.log('[dbg-tocnode]', JSON.stringify({
+                keys: n0 ? Object.keys(n0).slice(0, 10) : null,
+                tag: n0?.['tagName'],
+                getAttribute: typeof n0?.['getAttribute'],
+                attr: typeof n0?.['attr'],
+                hasDesc: !!n0?.['__desc'],
+                nid: n0?.['__nid'],
+                ctor: n0?.constructor?.name,
+                hrefAttr: typeof n0?.['attr'] === 'function' ? (n0['attr'] as (k: string) => unknown)('href') : null,
+                descAttrs: JSON.stringify((n0?.['__desc'] as { attrs?: unknown } | undefined)?.attrs ?? null).slice(0, 200),
+                outerHead: String(n0?.['outerHTML'] ?? '').slice(0, 80),
+              }));
+            }
             const ea = new AnalyzeRule(env).setContent(els[i] as object, pageBase);
             const [ct, volRaw, urlRaw, tagRaw, vipRaw, payRaw] = await Promise.all([
               ea.getString(toc.chapterName ?? ''),

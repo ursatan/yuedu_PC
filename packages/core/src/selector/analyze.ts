@@ -283,6 +283,77 @@ function legadoToString(v: unknown): string {
   return String(v);
 }
 
+/**
+ * `#673` 规则是否是一个**裸属性名**（`href` / `src` / `title` / `data-id` …）。
+ *
+ * 用来做「选择器 0 命中 ⇒ 按上游语义当属性名再取一次」的回落判据。故意收窄：
+ * 只要出现 CSS/JS/JSONPath/正则的任一记号（`.` `#` `[` `@` `>` `*` 空格 `{` `$` `(`）就**不**回落 ——
+ * 宁可漏回落，也不要把真正的选择器/表达式误当属性名（那会静默返回空串）。
+ */
+/**
+ * `#673` 从**任意形态的元素**上取属性——裸属性名回落用。
+ *
+ * 为什么要三种形态（实测 63书阁 `chapterUrl: "href"`）：
+ *   ① 宿主 jsdom 元素 ⇒ `getAttribute()`；
+ *   ② **jsoup 桥元素**（`@js:` 列表规则经 worker 回来后 rehydrate 的形态）⇒ 只有 `attr()`；
+ *   ③ worker 描述符（`__desc`）⇒ `attrs` 是纯对象。
+ * 只写 ① 会让 ②③ 静默返回空串 —— 而空串在引擎里会触发「章节 URL 回落成目录页 URL」，
+ * 表现成「目录正常、正文全空」，与规则写错难以区分。
+ */
+function attrOfNode(n: unknown, name: string): string {
+  if (!n || typeof n !== 'object') return '';
+  const o = n as {
+    getAttribute?: (k: string) => unknown;
+    attr?: (k: string) => unknown;
+    attrs?: unknown;
+    __desc?: { attrs?: unknown };
+  };
+  if (typeof o.getAttribute === 'function') {
+    const v = o.getAttribute(name);
+    if (v != null && v !== '') return String(v);
+  }
+  if (typeof o.attr === 'function') {
+    const v = o.attr(name);
+    if (v != null && v !== '') return String(v);
+  }
+  const bag = (o.__desc?.attrs ?? o.attrs) as unknown;
+  if (bag && typeof bag === 'object') {
+    const v = (bag as Record<string, unknown>)[name];
+    if (v != null && v !== '') return String(v);
+  }
+  /**
+   * ④ **当前元素没有该属性时，看「后代里第一个带该属性的元素」**。
+   *
+   * 实测（63书阁 `chapterList` 选中 `<ul class=mt0>` 的 `<li>`，而 `chapterUrl: "href"`）：
+   * 真实结构是 `<li><a href="/142/10484.html">第1章 …</a></li>` —— `href` 在**子元素 `a`** 上。
+   * 上游 `getResultLast` 的 `element.attr("href")` 在这种结构下同样为空（App 端这条源
+   * 的正文也是空的），但用户要的是「能读」：裸属性名本来就该是「这条记录的链接」，
+   * 而「链接在子 `a` 上」是列表项的常见形态（li/tr/div > a）。
+   *
+   * 只在**当前元素确实没有该属性**时才找后代，且只取页面里第一个（jsoup 的 `[href]`），
+   * 不会把「有 href 的 li」误改。
+   */
+  const q = (o as { querySelector?: (sel: string) => { getAttribute?: (k: string) => unknown } | null }).querySelector;
+  if (typeof q === 'function') {
+    try {
+      const child = q.call(n, `[${name}]`);
+      const v = child?.getAttribute?.(name);
+      if (v != null && v !== '') return String(v);
+    } catch {
+      /* 属性名不是合法 CSS 时忽略（如 data:xxx） */
+    }
+  }
+  return '';
+}
+
+export function isBareAttrName(rule: string): boolean {
+  const t = rule.trim();
+  if (!t || t.length > 40) return false;
+  if (!/^[a-zA-Z][-a-zA-Z0-9_:]*$/.test(t)) return false;
+  // 上游 `getResultLast` 的四个关键字分支（走到这里说明不是它们，纯保险）
+  return !/^(text|html|all|ownText|textNodes)$/.test(t);
+}
+
 function applyCleanResult(result: unknown, clean: { replaceRegex: string; replacement: string; replaceFirst: boolean }): unknown {
   if (Array.isArray(result)) return result.map((x) => applyClean(legadoToString(x), clean));
   return applyClean(legadoToString(result), clean);
@@ -310,6 +381,54 @@ export { isRuleExpr };
 
 /** Elements API 桥：给 jsdom Element 挂 Legado JS 常用方法（attr/select/text/…）。
  *  直接在元素对象上扩展（jsdom Element 可扩展）；列表时方法作用于全部元素。 */
+/**
+ * `#673` **任意节点**的桥（元素 / 文本 / 注释都行）——给 `nextSibling()` 这类返回 `Node` 的 API 用。
+ *
+ * 为什么需要（用户实测 媚色MM `RULE_PARSE@parse`）：
+ * ```js
+ * var viewCount = result.selectFirst("i.fa-eye");
+ * viewCount = viewCount != null ? viewCount.nextSibling().text().trim() : "0";
+ * ```
+ * jsoup 里 `Element.nextSibling()` 返回的是 **`Node`**（源码 `<i class="fa-eye"></i> 1234` 的下一个
+ * 兄弟是 **TextNode**）。而本仓桥此前**根本没有 `nextSibling`**（core 全域 0 处实现）⇒
+ * `viewCount.nextSibling is not a function` ⇒ 详情 `RULE_PARSE@parse`。
+ *
+ * 文本节点也要能被 `.text()` —— jsoup `TextNode.text()` 是存在的（返回 coreValue，不 trim），
+ * 源脚本普遍再自己 `.trim()`。这里照抄这个语义：`text()` 给原文，不做 trim。
+ */
+function bridgeAnyNode(n: unknown): unknown {
+  if (!n || typeof n !== 'object') return n == null ? null : String(n);
+  const nt = (n as { nodeType?: number }).nodeType;
+  if (nt === 1) return bridgeDom(n);
+  const nodeValue = String((n as { nodeValue?: string | null }).nodeValue ?? '');
+  const self: Record<string, unknown> = {
+    nodeType: nt ?? 0,
+    nodeValue,
+    /** jsoup `TextNode.text()` / `Node.toString()` 的等价物 */
+    text: () => nodeValue,
+    textNodes: () => [],
+    ownText: () => nodeValue,
+    html: () => nodeValue,
+    outerHtml: () => nodeValue,
+    toString: () => nodeValue,
+    val: () => nodeValue,
+    data: () => nodeValue,
+    attr: () => '',
+    hasAttr: () => false,
+    child: () => null,
+    children: () => [],
+    childNodes: () => [],
+    select: () => [],
+    selectFirst: () => null,
+    size: () => 0,
+    nextSibling: () => bridgeAnyNode((n as { nextSibling?: unknown }).nextSibling),
+    previousSibling: () => bridgeAnyNode((n as { previousSibling?: unknown }).previousSibling),
+    parent: () => bridgeAnyNode((n as { parentNode?: unknown }).parentNode),
+    parentNode: () => bridgeAnyNode((n as { parentNode?: unknown }).parentNode),
+  };
+  return self;
+}
+
 function bridgeDom(v: unknown): unknown {
   // 对齐 Legado：JS 段的字符串 result 需「双重人格」——
   //  ①当字符串用（result.replace/match/split——String 原型方法）
@@ -516,6 +635,69 @@ function attachJsoupMethods<T extends Record<string, unknown>>(
     // ⚠️ `children` 是**子元素**集合（不含文本节点），越界返回 null（jsoup 语义）
     const c = (e0.children as HTMLCollection | undefined)?.[Number(i)] ?? null;
     return c ? bridgeDom(c) : null;
+  });
+  /**
+   * `#673` **jsoup 的 Node 导航面**（`nextSibling` / `previousSibling` / `parent` / …）。
+   *
+   * 这三类此前**一条都没有**（core 全域 grep `nextSibling` 为 0 处），而源脚本用得很自然：
+   * ```js
+   * result.selectFirst("i.fa-eye").nextSibling().text().trim()   // 媚色MM 的 viewCount
+   * ```
+   * 报错形如 `viewCount.nextSibling is not a function` ⇒ 详情整段 `RULE_PARSE@parse`。
+   *
+   * 语义照 jsoup：
+   *   · `nextSibling()` / `previousSibling()` 返回 **Node**（可能是文本/注释节点 ⇒ 走 bridgeAnyNode）；
+   *   · `nextElementSibling()` / `previousElementSibling()` 只取**元素**（跳过文本节点）；
+   *   · `parent()` 返回父节点（Element）。
+   * 注意：`siblingElements()` 是 jsoup `Elements`（真数组 + 列表方法），走 bridgeDom 的数组分支。
+   */
+  const firstEl = (): Element | null => els()[0] ?? null;
+  /**
+   * ★ **必须走原型链读原生 getter**，不能直接 `el.nextSibling`。
+   *
+   * `bridgeList()` 的 target **就是 `els()[0]` 那个元素本身**，而下面 `def('nextSibling', …)`
+   * 会在它身上 `defineProperty` 覆盖原生 getter。于是函数体里再写 `el.nextSibling` 读到的是
+   * **我们刚定义的函数自己**（不是兄弟节点）⇒ `bridgeAnyNode(函数)` ⇒ `typeof !== 'object'`
+   * ⇒ 返回 `String(fn)` ⇒ 源脚本拿到一串 `"() => bridgeAnyNode("` 文本，
+   * 而 `.text()` 自然 `is not a function`（实测探针：`sib=string`、`sibStr=() => bridgeAnyNode(`）。
+   */
+  const nativeProp = (el: Element | null, prop: string): unknown => {
+    if (!el) return null;
+    let o: object | null = Object.getPrototypeOf(el) as object | null;
+    while (o) {
+      const d = Object.getOwnPropertyDescriptor(o, prop);
+      if (d && typeof d.get === 'function') return d.get.call(el);
+      if (d && 'value' in d) return d.value;
+      o = Object.getPrototypeOf(o) as object | null;
+    }
+    return null;
+  };
+  def('nextSibling', () => bridgeAnyNode(nativeProp(firstEl(), 'nextSibling')));
+  def('previousSibling', () => bridgeAnyNode(nativeProp(firstEl(), 'previousSibling')));
+  def('nextElementSibling', () => {
+    let n = nativeProp(firstEl(), 'nextSibling') as { nodeType?: number; nextSibling?: unknown } | null;
+    let guard = 0;
+    while (n && n.nodeType !== 1 && guard++ < 200) n = nativeProp(n as unknown as Element, 'nextSibling') as typeof n;
+    return n && n.nodeType === 1 ? bridgeDom(n) : null;
+  });
+  def('previousElementSibling', () => {
+    let n = nativeProp(firstEl(), 'previousSibling') as { nodeType?: number; previousSibling?: unknown } | null;
+    let guard = 0;
+    while (n && n.nodeType !== 1 && guard++ < 200) n = nativeProp(n as unknown as Element, 'previousSibling') as typeof n;
+    return n && n.nodeType === 1 ? bridgeDom(n) : null;
+  });
+  def('parent', () => {
+    const p = nativeProp(firstEl(), 'parentElement') as Element | null;
+    return p ? bridgeDom(p) : null;
+  });
+  def('parentNode', () => {
+    const p = nativeProp(firstEl(), 'parentNode');
+    return p ? bridgeAnyNode(p) : null;
+  });
+  def('siblingElements', () => {
+    const e0 = firstEl();
+    if (!e0?.parentElement) return bridgeDom([]);
+    return bridgeDom([...e0.parentElement.children].filter((c) => c !== e0));
   });
   def('size', () => els().length);
   def('isEmpty', () => els().length === 0);
@@ -1812,6 +1994,25 @@ export class AnalyzeRule {
           const nodes = this.nodesOf(running);
           try {
             const out = cssGetString(rule, nodes, this.env, false);
+            /**
+             * `#673` **裸属性名回落**（用户实测 63书阁：目录 34 章，但每章正文都返回空）。
+             *
+             * 上游语义（`AnalyzeByJSoup.kt:509-517` 的 `SourceRule`）：**只有**以 `@CSS:` 开头的规则
+             * 才走 CSS 分支，其余走 `getResultList`（按 `@` 分段，**最后一段一律当属性名**，
+             * 见 `:280` 的 `else -> element.attr(lastRule)`）。所以 `chapterUrl: "href"` 在 App 里
+             * 等价 `attr("href")`。
+             *
+             * 本仓把裸词当选择器 ⇒ `select("href")` 0 命中 ⇒ 空 ⇒ 章节 URL 回落成**目录页 URL**
+             * ⇒ 正文取到的是目录页 html ⇒ 段落 0（实测 63书阁 `[content] reqUrl=…/dir/220108/`）。
+             *
+             * ⚠️ 有意分叉：上游是「无条件当属性」，这里只在**选择器 0 命中**时回落 ——
+             *    因为 `title`/`style`/`link` 这类词既是属性名又是真实标签名，无条件当属性会
+             *    打断现有依赖 `<title>` 的源。0 命中才回落是上游语义的**超集**，不动已验证面。
+             */
+            if (out === '' && nodes.length > 0 && isBareAttrName(rule)) {
+              const attr = attrOfNode(nodes[0], rule);
+              if (attr) return attr;
+            }
             // 无元素上下文（JSON/字面量场景）时 CSS 无从选择——规则文本即字面量
             if (out === '' && nodes.length === 0) return rule;
             return out;

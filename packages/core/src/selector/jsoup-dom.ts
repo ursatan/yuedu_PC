@@ -272,6 +272,39 @@ export class JsoupDom {
   }
 
   /** `#528` 按 nid 取描述符（`Element.clone()` 造出的新元素要能立刻包装成可链式对象） */
+  /**
+   * `#673` **兄弟节点导航**（jsoup `Element.nextSibling()` / `previousSibling()` 的底座）。
+   *
+   * 返回 `{ nid }`（兄弟是元素，可继续当 Element 用）或 `{ text }`（兄弟是文本/注释节点）。
+   * 为什么必须区分：源码里大量 `selectFirst('i.fa-eye').nextSibling().text()`，
+   * 而 `<i></i> 1234` 的下一个兄弟**是文本节点**（媚色MM 的 viewCount 就这么写）
+   * ⇒ 只支持元素会让整条 §kind 规则 `RULE_PARSE@parse`。
+   */
+  siblingNode(id: number, dir: 1 | -1): { nid?: number; text?: string } | null {
+    const n = this.node(id);
+    if (!n) return null;
+    const s = (dir > 0 ? n.nextSibling : n.previousSibling) as Node | null;
+    if (!s) return null;
+    if (s.nodeType === 1) return { nid: this.idOf(s as Element) };
+    return { text: String(s.nodeValue ?? '') };
+  }
+
+  /** `#673` jsoup `Element.parent()` / `Node.parentNode`：父**元素**的 nid（越界 null） */
+  parentId(id: number): number | null {
+    const p = (this.node(id)?.parentElement ?? null) as Element | null;
+    return p ? this.idOf(p) : null;
+  }
+
+  /** `#673` jsoup `Element.siblingElements()`：同一父下**除自己以外**的元素 */
+  siblingIds(id: number): number[] {
+    const n = this.node(id);
+    const p = (n?.parentElement ?? null) as Element | null;
+    if (!n || !p) return [];
+    return Array.from(p.children as unknown as Element[])
+      .filter((c) => c !== n)
+      .map((c) => this.idOf(c));
+  }
+
   descById(id: number): JsoupDesc | undefined {
     const n = this.node(id);
     return n ? this.descOf(n) : undefined;
