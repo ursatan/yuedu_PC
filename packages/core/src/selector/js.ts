@@ -3985,6 +3985,14 @@ export interface HybridEvalOptions extends JsEvalOptions {
   pool?: import('../contract/engine').JsSandboxPool & { __yueduWorkerPool?: boolean };
   /** JS 渲染器（WebViewProvider）：java.webView/startBrowserAwait 走真渲染；不传降级静态抓取 */
   renderer?: WebRendererHook;
+  /**
+   * `#676` **`java.webView(html, url, js)` 的宿主实现**（异步）：把给定 HTML 当文档、以 url 为 origin
+   * 执行 js，返回 **js 的返回值**。与 `renderer`（按 URL 取渲染后 DOM）是两件事。
+   *
+   * 只能异步：宿主要走 `Page.navigate` → `setDocumentContent` → `Runtime.evaluate` 三段 CDP。
+   * 所以调用方必须保证带 `java.webView` 的脚本**进 worker**（worker 的同步 RPC 会等宿主的异步结果）。
+   */
+  renderHtmlJsAsync?: (html: string, baseUrl: string, js: string) => Promise<string>;
   /** 源级 Cookie（worker 内 java.getCookie 经 RPC 回宿主） */
   cookies?: import('../contract/engine').CookieStore;
   /**
@@ -4265,6 +4273,8 @@ export async function hostRpc(
   },
   /** `#333` worker 侧 jsoup 的宿主 DOM（活节点表）；L1 不需要（自有那份） */
   dom?: JsoupDom,
+  /** `#676` `java.webView(html, url, js)` 的宿主实现（异步三段 CDP），见 HybridEvalOptions 同名注释 */
+  renderHtmlJsAsync?: (html: string, baseUrl: string, js: string) => Promise<string>,
 ): Promise<unknown> {
   if (method === 'browser') {
     // java.startBrowser 的 fire-and-forget 通道：只登记「要打开浏览器」，不做渲染、不返回内容。
@@ -4554,6 +4564,22 @@ export async function hostRpc(
       headers: r?.headers ?? {},
       code: r?.code ?? 0,
     };
+  }
+  /**
+   * `#676` worker 的 `java.webView(html, url, js)` → 宿主异步执行（三段 CDP），返回脚本结果。
+   *
+   * worker 里这个调用是**同步**的（`Atomics.wait` 等宿主回信），所以脚本语义不变；
+   * 宿主这边必须是异步 —— CDP 的 navigate/evaluate 没有同步版本。
+   */
+  if (method === 'renderHtmlJs') {
+    const a = (args ?? {}) as { html?: string; base?: string; js?: string };
+    if (!renderHtmlJsAsync) return { text: '' };
+    try {
+      const text = await renderHtmlJsAsync(String(a.html ?? ''), String(a.base ?? ''), String(a.js ?? ''));
+      return { text };
+    } catch {
+      return { text: '' };
+    }
   }
   // java.webViewGetSource → 渲染 + js 注入 + sourceRegex 取资源 URL（Legado JsExtensions.kt:261-289）
   if (method === 'renderSource') {
@@ -5617,6 +5643,7 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
           cache: makeCacheOps(opts.variables),
         },
         jsoupDom, // `#333`：worker 的 org.jsoup 回到宿主这份活节点表
+        opts.renderHtmlJsAsync, // `#676`：worker 的 java.webView(html,url,js) → 宿主三段 CDP
       );
     };
     /**

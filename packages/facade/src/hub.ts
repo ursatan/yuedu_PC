@@ -68,6 +68,11 @@ export interface HubOptions {
    *  `#453`：可接收 `opts.sourceId`（渲染层据此选该源的常驻浏览器会话）；只写 `(url) => …` 也可赋值。 */
   webRenderer?: WebRendererHook;
   /**
+   * `#676` `java.webView(html, url, js)` 的宿主实现（见 `EngineContext.renderHtmlScript`）。
+   * 实现方（server）用真浏览器三段 CDP：navigate(base) → setDocumentContent → evaluate(returnByValue)。
+   */
+  renderHtmlScript?: (html: string, baseUrl: string, js: string, sourceId: string) => Promise<string>;
+  /**
    * `#481` **反爬自动重放**（可选）：引擎请求撞 403/503 且响应体带 WAF 特征时，
    * hub 用它（通常 = CDP 常驻会话渲染）重放该 URL，把渲染 HTML 当作本次响应；
    * 返回的 cookies 由实现方回收进源 CookieJar（hub 不管持久化）。
@@ -255,6 +260,8 @@ export class EngineHub {
   }
   private sandbox: JsSandboxPool;
   private webRenderer?: WebRendererHook;
+  /** `#676` java.webView(html,url,js) 的宿主通道（见 HubOptions.renderHtmlScript） */
+  private renderHtmlScriptHook?: (html: string, baseUrl: string, js: string, sourceId: string) => Promise<string>;
   /** `#481` 反爬自动重放 hook（实现方注入，见 HubOptions.antibotReplay） */
   private antibotReplay?: (url: string, sourceId: string, ctx?: { background?: boolean }) => Promise<{ html: string } | null>;
   /** `#519` 预判 hook（见 HubOptions.antibotPreflight） */
@@ -368,6 +375,7 @@ export class EngineHub {
   constructor(opts: HubOptions = {}) {
     this.sandbox = opts.sandbox ?? noopSandbox;
     this.webRenderer = opts.webRenderer;
+    this.renderHtmlScriptHook = opts.renderHtmlScript;
     this.antibotReplay = opts.antibotReplay;
     this.antibotPreflight = opts.antibotPreflight;
     this.sessionUaOf = opts.sessionUaOf;
@@ -1026,6 +1034,10 @@ export class EngineHub {
       // ★ 这里是唯一注入点：`sourceId` 本就在作用域里，三引擎 / worker 池的 `webRenderer(url, opts)`
       //   调用一个字都不用改（聚合 / 换源各自的 ctx 也会自动带上正确的 sourceId）。
       webRenderer: this.webRenderer ? (url, opts) => this.webRenderer!(url, { ...opts, sourceId }) : undefined,
+      // `#676` java.webView(html,url,js) → 宿主真浏览器（同样把 sourceId 带上，复用该源的会话）
+      renderHtmlScript: this.renderHtmlScriptHook
+        ? (h: string, b: string, j: string) => this.renderHtmlScriptHook!(h, b, j, sourceId)
+        : undefined,
       /**
        * `#658` **渲染撞盾 ⇒ 走宿主的过闸通道**（发现页/详情页带 `{"webView":true}` 的源）。
        *

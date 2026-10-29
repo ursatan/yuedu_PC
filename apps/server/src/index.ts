@@ -73,6 +73,7 @@ import {
   setBrowserProfileRoot,
   setBrowserContextMode,
   browserContextEnabled,
+  renderHtmlScript,
 } from './browser-session';
 // `#482` Web 端内嵌验证窗（服务端半边：screencast 帧 + 输入回灌 + 清关判据）
 import {
@@ -608,6 +609,13 @@ hub = new EngineHub({
   // M4：worker 池沙箱 —— ctx.sandbox 的 JS 在独立线程执行，硬超时自动 terminate
   sandbox: createWorkerSandboxPool({ size: 4, defaultTimeoutMs: 10_000 }),
   webRenderer,
+  /**
+   * `#676` `java.webView(html, url, js)` → 真浏览器三段 CDP
+   * （navigate(base) → setDocumentContent → evaluate(returnByValue)）。
+   * 这是爱看吧这类「注入脚本 + 同步 XHR」的源能读到正文的唯一通道。
+   */
+  renderHtmlScript: (html: string, baseUrl: string, js: string, sid: string) =>
+    renderHtmlScript(html, baseUrl, js, { sourceId: sid }),
   /**
    * `#481` **反爬自动重放**：引擎请求撞 403/503 + WAF 特征页 ⇒ 用该源的 CDP 常驻会话
    * 渲染重放（同一会话 = 带着登录态/已过的人机验证），并把会话 cookie 回收进源 CookieJar

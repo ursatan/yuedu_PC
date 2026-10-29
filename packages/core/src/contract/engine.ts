@@ -283,6 +283,14 @@ export interface EngineContext {
    *  opts.js = 页面内注入脚本（Legado webJs，仅 CDP 渲染层支持）；
    *  opts.sourceRegex = 子资源 URL 正则（Legado sourceRegex）。 */
   webRenderer?: WebRendererHook;
+  /**
+   * `#676` **`java.webView(html, url, js)` 的宿主实现**（上游 `JsExtensions.kt:279-304`）。
+   *
+   * 语义：把 `html` 当文档、以 `url` 为 origin、执行 `js`，返回 **js 的返回值**。
+   * 必须由宿主用真浏览器实现（`Page.navigate` → `Page.setDocumentContent` → `Runtime.evaluate`）——
+   * 文档没有站点 origin 时，源脚本里的相对路径 XHR 会被浏览器拒发。
+   */
+  renderHtmlScript?: (html: string, baseUrl: string, js: string) => Promise<string>;
 
   /**
    * `#658` **渲染撞盾时的回传钩子**：`webRenderer` 拿到的是过闸/验证页 ⇒ 引擎把它交给宿主，

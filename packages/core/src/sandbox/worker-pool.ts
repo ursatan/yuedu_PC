@@ -2818,7 +2818,23 @@ async function runEval(msg, retried) {
       // webView / startBrowserAwait：回宿主 render 通道（有 WebViewProvider 时真渲染，否则静态抓取）。
       // #374 空地址守卫：站点无播放数据时 url_next 是空串（实测 🎬茶杯狐狸），
       // 空地址进 render 通道会白等整个渲染超时（15s/次）⇒ 立即给空响应。
-      webView: (url) => { const u = String(url ?? '').trim(); if (!u) return strResponse('', {}, 0, { url: '', method: 'GET', body: '', headers: {} }); const r = rpc('render', { url: u, kind: 'cookie' }); return strResponse(r.body, r.headers || {}, r.code || 0, { url: u, method: 'GET', body: '', headers: {} }); },
+      webView: (htmlOrUrl, url, js) => {
+        var a = htmlOrUrl == null ? '' : String(htmlOrUrl);
+        var b = url == null ? '' : String(url);
+        var c = js == null ? '' : String(js);
+        if (!b && !c) {
+          var u = a.trim();
+          if (!u) return strResponse('', {}, 0, { url: '', method: 'GET', body: '', headers: {} });
+          var r0 = rpc('render', { url: u, kind: 'cookie' });
+          return strResponse(r0.body, r0.headers || {}, r0.code || 0, { url: u, method: 'GET', body: '', headers: {} });
+        }
+        /**
+         * #676 三参形态（上游 JsExtensions.kt:279-304）：把 html 当文档、url 当 origin、跑 js 取返回值。
+         * 宿主那条是异步 CDP，这里靠 rpc 的同步等待（Atomics.wait）保持脚本的同步语义。
+         */
+        var rr = rpc('renderHtmlJs', { html: a, base: b, js: c });
+        return rr && typeof rr.text === 'string' ? rr.text : String((rr && rr.body) || '');
+      },
       startBrowserAwait: (url) => { const u = String(url ?? '').trim(); if (!u) return strResponse('', {}, 0, { url: '', method: 'GET', body: '', headers: {} }); const r = rpc('render', { url: u, kind: 'cookie' }); return strResponse(r.body, r.headers || {}, r.code || 0, { url: u, method: 'GET', body: '', headers: {} }); },
       // Legado startBrowser 是 fire-and-forget（startActivity 后立即返回，不等待页面）——
       // 必须用 rpcNoWait：用同步 rpc 去等渲染会把 10s JS 预算吃光（实测麻豆传媒AI 正文）。

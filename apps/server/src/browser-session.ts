@@ -1936,6 +1936,90 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
  * 用该源（或匿名）的**已有**浏览器会话渲染页面。
  * @returns 渲染结果；**没有会话 / 失败**时返回 `''` ⇒ 调用方回落下一层。
  */
+/**
+ * `#676` **载入给定 HTML、以 baseUrl 为 origin 执行 JS、返回 JS 的结果**
+ * （上游 `JsExtensions.webView(html, url, js)` 的宿主实现）。
+ *
+ * 三段 CDP，缺一不可：
+ *   ① `Target.createTarget(baseUrl)` → 新 tab **先真导航到站点**（拿到 origin）；
+ *      ⚠️ 不导航的话文档 origin 是 null，源脚本里的**相对路径 XHR**（`xhr.open('POST','/conapi.php')`）
+ *      会被浏览器直接拒发 —— 这正是爱看吧「html 给了、脚本也跑了、结果空」的原因。
+ *   ② `Page.setDocumentContent(frameId, html)` → 用源给的 html 覆盖文档（保留 origin）；
+ *   ③ `Runtime.evaluate(js, { returnByValue: true, awaitPromise: true })` → 取**脚本返回值**。
+ *
+ * 与 `render()` 的区别：`render()` 是「给个 URL、要渲染后的 DOM」；这里是「给文档、要脚本输出」。
+ * 爱看吧这类源（`res = java.webView(html, baseUrl, script)`）只能走后者。
+ */
+export async function renderHtmlScript(
+  html: string,
+  baseUrl: string,
+  js: string,
+  opts: { sourceId: string; timeoutMs?: number },
+): Promise<string> {
+  const key = sessionKeyOf(opts.sourceId);
+  let s = await getSession(key);
+  if (!s) {
+    try {
+      // 无头 + 不抢前台（这是后台取数据，不该在屏幕上闪一个窗口）
+      s = (await acquire(key, { headless: true, bringToFront: false })).session;
+    } catch (e) {
+      console.warn(`[webview] 开浏览器失败：${e instanceof Error ? e.message : String(e)}`);
+      return '';
+    }
+  }
+  const session = s;
+  session.lastUsedAt = Date.now();
+  const budget = Math.max(3000, opts.timeoutMs ?? 25_000);
+  return enqueue(key, async () => {
+    const cdp = await CdpClient.connect(session.wsUrl);
+    const created = await cdp.send<{ targetId?: string }>(
+      'Target.createTarget',
+      targetParams(session, { url: baseUrl || 'about:blank' }),
+    );
+    const tid = created.targetId ?? '';
+    if (!tid) return '';
+    const att = await cdp.send<{ sessionId?: string }>('Target.attachToTarget', { targetId: tid, flatten: true });
+    const sid = att.sessionId ?? '';
+    if (!sid) {
+      await cdp.send('Target.closeTarget', { targetId: tid }).catch(() => undefined);
+      return '';
+    }
+    try {
+      if (baseUrl) await waitForLoad(cdp, sid, Math.min(10_000, budget)).catch(() => undefined);
+      const tree = await cdp.send<{ frameTree?: { frame?: { id?: string } } }>('Page.getFrameTree', {}, sid);
+      const frameId = tree.frameTree?.frame?.id ?? '';
+      if (!frameId) {
+        console.warn('[webview] 拿不到 frameId ⇒ 放弃（页面可能已崩）');
+        return '';
+      }
+      await cdp.send('Page.setDocumentContent', { frameId, html }, sid);
+      await new Promise((r) => setTimeout(r, 250));
+      const ev = await cdp.send<{
+        result?: { value?: unknown; description?: string };
+        exceptionDetails?: { text?: string; exception?: { description?: string } };
+      }>('Runtime.evaluate', { expression: js, returnByValue: true, awaitPromise: true }, sid);
+      if (ev.exceptionDetails) {
+        const msg = ev.exceptionDetails.exception?.description ?? ev.exceptionDetails.text ?? '脚本抛错';
+        console.warn(`[webview] 脚本执行异常：${String(msg).slice(0, 200)}`);
+        return `ERR:${String(msg).slice(0, 200)}`;
+      }
+      const v = ev.result?.value;
+      if (v == null) return ev.result?.description === 'undefined' ? '' : String(ev.result?.description ?? '');
+      return typeof v === 'string' ? v : String(v);
+    } catch (e) {
+      console.warn(`[webview] 执行失败：${e instanceof Error ? e.message : String(e)}`);
+      return '';
+    } finally {
+      await cdp.send('Target.closeTarget', { targetId: tid }).catch(() => undefined);
+      try {
+        cdp.close();
+      } catch {
+        /* 已断开 */
+      }
+    }
+  });
+}
+
 export async function render(url: string, opts: SessionRenderOptions = {}): Promise<string> {
   const key = sessionKeyOf(opts.sourceId);
   const s = await getSession(key);

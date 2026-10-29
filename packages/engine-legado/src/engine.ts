@@ -811,6 +811,13 @@ function makeEnv(
     jsEval: createHybridJsEvaluator({
       variables: ctx.variables,
       cookies: ctx.cookies,
+      /**
+       * `#676` `java.webView(html, url, js)` 的宿主通道（worker 的同步 RPC 会等这个异步结果）。
+       * 不做就只剩 `WEBVIEW_UNSUPPORTED` —— 爱看吧这类「注入脚本 + 同步 XHR」的源正文永远空。
+       */
+      ...(ctx.renderHtmlScript
+        ? { renderHtmlJsAsync: (h: string, b: string, j: string) => ctx.renderHtmlScript!(h, b, j) }
+        : {}),
       lib: resolveLib(lib),
       /**
        * `#636` 第二层：**jsLib 是「远程 URL 表」的源 ⇒ lib 名字镜像到 realm 全局**。
