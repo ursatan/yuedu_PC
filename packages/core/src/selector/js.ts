@@ -1650,6 +1650,17 @@ function makeJavaStub(
     getCookie?: (tag: string, key?: string) => string;
     /** 同步渲染钩子（宿主可注入；缺省用本机 Chromium `--dump-dom`）——java.webView 系列 */
     renderHtml?: (url: string) => string;
+    /**
+     * `#675` **载入给定 HTML + 执行 JS 并取返回值**（上游 `jsoup? no — JsExtensions.webView`）。
+     *
+     * `webView(html, url, js)` 的语义是「把这个 html 当成文档、以 url 为 origin、跑 js、要 js 的返回值」，
+     * 不是「渲染一个 URL 再取 DOM」。宿主实现应为：
+     *   `Page.navigate(url)` → `Page.setDocumentContent(frameId, html)` →
+     *   `Runtime.evaluate(js, { returnByValue: true, awaitPromise: true })` → 取 result.value。
+     * 为什么要 navigate 一次：源脚本里常是**相对路径 XHR**（`xhr.open('POST','/conapi.php')`），
+     * 文档没有站点 origin 时浏览器直接拒发（data:/file: 的 origin 是 null）。
+     */
+    renderHtmlJs?: (html: string, baseUrl: string, js: string) => string;
     /** 同步「渲染 + sourceRegex 取资源 URL」钩子——java.webViewGetSource */
     renderSource?: (url: string, sourceRegex: string) => string;
     /**
@@ -2072,7 +2083,34 @@ function makeJavaStub(
     // webView / startBrowserAwait / startBrowser：取「JS 执行后的 DOM」。
     // 同步语义 → 同步驱动本机 Chromium（`--dump-dom`，零依赖；找不到浏览器则空串，不炸规则）。
     // 优先用宿主注入的同步渲染钩子（可与 app 层分层渲染器共用实现）。
-    webView: (url: unknown) => renderOrFetch(String(url), hooks, 'cookie'), // `#393` 渲染类 = 可能要浏览器登录态
+    /**
+     * `java.webView([html], url, js)` —— 对齐上游 `JsExtensions.kt:279-304`：
+     * `@param html 直接用 webView 载入的 html，为空则访问 url；url 是相对路径资源的 base；
+     *  js 用来取返回值的语句，没有就返回整页源码；返回 **js 的结果**。`
+     *
+     * ★ `#675` 修的真 bug：本仓此前签名只有 **1 个参数**（当 URL 用），于是爱看吧这种
+     * `java.webView(html, baseUrl, script)` 会把**整段 HTML 当 URL** 交给渲染器
+     * ⇒ 实测 `webView res len=41 head=<html><head></head><body></body></html>`（空壳）
+     * ⇒ 正文恒空，而且看不出错在哪。
+     *
+     * 现在：只要给了 url 或 js 就走「HTML + 脚本」通道；宿主没提供该通道时**明确报错**
+     * （`WEBVIEW_UNSUPPORTED`），不再假装成功返回空壳。
+     */
+    webView: (htmlOrUrl: unknown, url?: unknown, js?: unknown) => {
+      const a = htmlOrUrl == null ? '' : String(htmlOrUrl);
+      const b = url == null ? '' : String(url);
+      const c = js == null ? '' : String(js);
+      if (!b && !c) return renderOrFetch(a, hooks, 'cookie'); // 旧的单参形态（源传 URL）
+      const fn = hooks.renderHtmlJs;
+      if (!fn) {
+        return 'WEBVIEW_UNSUPPORTED: 源要求「WebView 载入给定 HTML 并执行 JS 取返回值」，当前环境未提供该通道';
+      }
+      try {
+        return fn(a, b, c);
+      } catch (e) {
+        return 'WEBVIEW_FAILED: ' + (e instanceof Error ? e.message : String(e));
+      }
+    }, // `#393` 渲染类 = 可能要浏览器登录态
     // startBrowserAwait 在 Legado 里返回 **StrResponse**（JsExtensions.kt:364-391）——
     // 源脚本常写 `result = java.startBrowserAwait(...)`，必须给兼容对象而不是裸字符串，
     // 否则 loginCheckJs 的重写语义接不上（会被当成「随便一个字符串」）。

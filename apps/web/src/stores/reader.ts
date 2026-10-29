@@ -2197,10 +2197,14 @@ export const useReaderStore = defineStore('reader', () => {
     src: string,
     bookPayload: unknown,
     ch: { title?: string; payload: unknown },
+    signal?: AbortSignal,
   ): Promise<{ title?: string; paragraphs?: string[]; html?: string; htmlBaseUrl?: string; uiMarks?: ContentUiMark[]; subContent?: string; imageStyle?: string; imageDecode?: boolean; media?: { url: string; format?: string; alternatives?: string[]; headers?: Record<string, string> } }> {
     return fetchBookContent(
       src, bookPayload, ch,
-      isLocalBookSource(src) ? { localBookUrl: encodeItemKey(itemKey(src, bookPayload)) } : {},
+      {
+        ...(isLocalBookSource(src) ? { localBookUrl: encodeItemKey(itemKey(src, bookPayload)) } : {}),
+        ...(signal ? { signal } : {}),
+      },
     );
   }
 
@@ -2216,6 +2220,8 @@ export const useReaderStore = defineStore('reader', () => {
   async function loadDetail(it: Record<string, unknown>, opts: { force?: boolean } = {}) {
     // `#674` 换书 ⇒ 在途的读章请求全部作废（否则旧书正文会落到新书界面上）
     chapterSeq++;
+    // `#675` 并且**真的中断**它（`#674` 只是不采用结果，请求还在跑、服务端还在抓）
+    contentAbort?.abort();
     const payload = (it.payload ?? {}) as unknown;
     const key = itemKey(sourceId.value, payload);
     const inShelf = shelf.value.some((x) => x.key === key);
@@ -2280,9 +2286,19 @@ export const useReaderStore = defineStore('reader', () => {
    * 所以「旧响应永远不来」不能作为前提 —— 前端必须自己丢弃过期结果。
    */
   let chapterSeq = 0;
+  /** `#675` 在途取正文的控制器（新开一章/换书时 abort 上一次） */
+  let contentAbort: AbortController | null = null;
 
   async function openChapter(ch: { title: string; payload: unknown }, opts: { cache?: 'read' | 'refresh' | 'write' } = {}) {
     const seq = ++chapterSeq;
+    /**
+     * `#675` **切走即中断**：先 abort 上一章的在途请求，再开新的。
+     * 顺序必须是「先 ++seq 再 abort」—— 被 abort 的那次会在 catch 里看到 `stale()` 为真而直接 return，
+     * 不会把 AbortError 当成「正文加载失败」显示给用户。
+     */
+    contentAbort?.abort();
+    const ac = new AbortController();
+    contentAbort = ac;
     /** 本次调用是否已被更新的调用取代（取代后一律不写任何状态） */
     const stale = (): boolean => seq !== chapterSeq;
     const chs = detail.value?.chapters ?? [];
@@ -2354,7 +2370,7 @@ export const useReaderStore = defineStore('reader', () => {
       let firstErr: unknown = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          r = await fetchContent(sourceId.value, it0.value?.payload, ch);
+          r = await fetchContent(sourceId.value, it0.value?.payload, ch, ac.signal);
           break;
         } catch (e) {
           firstErr = e;

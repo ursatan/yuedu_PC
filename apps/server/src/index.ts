@@ -409,6 +409,20 @@ const looksLikeChallengePage = (h: string): boolean => isChallengePage(String(h 
  */
 const VERIFY_POPUP_COOLDOWN_MS = 120_000;
 const verificationPopupAt = new Map<string, number>();
+/**
+ * `#675` **最近一次为某源开出来的验证窗**（sourceId → 会话）。
+ *
+ * 用户实测（菠萝猫小说 v2.2）：点分类时浏览器确实起来了、状态栏能看到验证码页面，
+ * 但 Web 界面**一点反应都没有**（浮层没弹）⇒ 前端根本没收到 `needVerification`。
+ *
+ * 真因在这条链上：反爬重放（`antibotPassPage`）自己开了窗，但随后 `run` 抛错，
+ * 而 `needVerification()` 只查 `verificationForSource()`（`bySource` 索引）——
+ * 一旦会话处于 `failed`/刚被替换/索引没写进去，就返回 undefined ⇒ 前端只会看到一句
+ * 「NETWORK@request」，没人告诉他要过验证。
+ *
+ * 这里多记一份「刚开过的窗」，作为兜底：只要它不是 closed，就照样把 sessionId 交回前端。
+ */
+const lastOpenedVerify = new Map<string, { id: string; url: string; phase: string }>();
 /** `#669` 每个源最近一次「从浏览器收割 Cookie」的时间（节流，见 antibotPassPage） */
 const lastCookieHarvestAt = new Map<string, number>();
 
@@ -514,6 +528,7 @@ async function antibotPassPage(
         verificationPopupAt.set(sourceId, Date.now());
         try {
           const v = await openVerification({ sourceId, url });
+          lastOpenedVerify.set(sourceId, { id: v.id, url: v.url, phase: v.phase });
           console.warn(`[hub] antibot-replay ⇒ 已开内嵌验证窗 ${v.id}（前端弹浮层让用户在页内过验证）`);
         } catch (e) {
           console.warn(`[hub] antibot-replay ⇒ 开内嵌验证窗失败：${e instanceof Error ? e.message : String(e)}`);
@@ -6305,8 +6320,23 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
     };
     const needVerification = async (res?: unknown) => {
       const sid = String(sourceId ?? '');
-      const exist = verificationForSource(sid);
-      if (exist) return { sessionId: exist.id, url: exist.url, phase: exist.phase };
+      const exist = verificationForSource(sid) ?? (() => {
+        /**
+         * `#675` 兜底：`verificationForSource` 只查 `bySource` 索引，而**反爬重放自己开的窗**
+         * 可能没进索引（会话 failed / 被替换 / 索引被清）⇒ 前端拿不到 sessionId，界面毫无反应。
+         * 只要「刚为这个源开过的窗」还没 closed，就照样交回前端（浮层里用户自己能看出死活）。
+         */
+        const last = lastOpenedVerify.get(sid);
+        if (!last) return null;
+        const meta = getVerification(last.id);
+        if (!meta || meta.phase === 'closed') return null;
+        return meta;
+      })();
+      if (exist) {
+        // 诊断用：用户贴「浏览器起来了但界面没反应」时，这一行能说明前端到底有没有拿到会话
+        console.warn(`[run] needVerification → 会话 ${exist.id}（${exist.phase}）· ${sid}`);
+        return { sessionId: exist.id, url: exist.url, phase: exist.phase };
+      }
       const hit = pickChallengeHit(res);
       if (!hit) return undefined;
       try {

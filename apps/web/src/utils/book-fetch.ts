@@ -54,7 +54,14 @@ export async function fetchBookContent(
   src: string,
   _bookPayload: unknown,
   ch: { title?: string; payload: unknown },
-  opts: { localBookUrl?: string } = {},
+  /**
+   * `#675` `signal`：**用户切走/切书时中断这次取正文**。
+   *
+   * 之前只有「结果不再采用」（`#674` 的代次守卫），但请求仍在飞、服务端也在跑真实抓取
+   * （慢源能跑到 60s）。用户切走后立刻 abort，浏览器会断连接、服务端 `clientAbort` 也能
+   * 提前收摊 —— 少一次白跑、也少一次对源站的请求。
+   */
+  opts: { localBookUrl?: string; signal?: AbortSignal } = {},
 ): Promise<BookContent> {
   if (isLocalBookSource(src)) {
     const idx = Number((ch.payload as { index?: number } | undefined)?.index ?? -1);
@@ -67,5 +74,8 @@ export async function fetchBookContent(
     // 阅读器见到 html 即走 iframe 通路（`isHtmlChapter`），详见 `ReaderOverlay.vue`。
     return r.html ? { title: r.title, paragraphs: r.paragraphs, html: r.html } : { title: r.title, paragraphs: r.paragraphs };
   }
-  return (await runAction(src, 'content', { id: JSON.stringify(ch.payload ?? {}) })) as BookContent;
+  return (await runAction(src, 'content', {
+    id: JSON.stringify(ch.payload ?? {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
+  })) as BookContent;
 }
