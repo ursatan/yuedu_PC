@@ -4939,7 +4939,13 @@ app.post<{
  * 「JSON 只重排缩进」「HTML 跳过 script/pre」这两条一旦前端自己实现就会漂移，
  * 而漂移的后果是**改坏物料**（往 `<script>` 里插换行会打断 JS 字符串）。
  */
-app.post<{ Body: { text?: string; kind?: 'html' | 'json' | 'text' } }>('/api/doctor/format', async (req) => {
+app.post<{
+  /**
+   * `#681` `kind` 加了 `css` / `js`：自动判定只认 html/json（见 core `detectMaterialKind` 注释），
+   * CSS/JS 必须由调用方显式指定（物料查看器有「自动/HTML/CSS/JS/JSON」选择）。
+   */
+  Body: { text?: string; kind?: 'html' | 'json' | 'css' | 'js' | 'text' };
+}>('/api/doctor/format', async (req) => {
   const b = req.body ?? {};
   const r = formatMaterial(String(b.text ?? ''), b.kind);
   return { ok: true, text: r.text, kind: r.kind, changed: r.changed, ...(r.note ? { note: r.note } : {}) };

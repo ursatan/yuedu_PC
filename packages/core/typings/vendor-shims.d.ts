@@ -46,3 +46,31 @@ declare module 'pngjs' {
     };
   }
 }
+
+/**
+ * `#681` `js-beautify` 无自带类型 —— 只声明我们用到的三个入口（`html` / `css` / `js`）。
+ *
+ * 包本身是 CJS（`js/index.js` → `src/index`），`esModuleInterop` 下默认导入拿到的是
+ * `module.exports` 整个对象（与 `apps/web` 的 CodeField 用法一致）。
+ * 用到的地方：`src/diag/material-format.ts`。
+ */
+declare module 'js-beautify' {
+  export interface BeautifyOptions {
+    indent_size?: number;
+    indent_char?: string;
+    indent_inner_html?: boolean;
+    wrap_line_length?: number;
+    preserve_newlines?: boolean;
+    max_preserve_newlines?: number;
+    end_with_newline?: boolean;
+    content_unformatted?: string[];
+    extra_liners?: string[];
+    [k: string]: unknown;
+  }
+  const beautify: {
+    html(source: string, opts?: BeautifyOptions): string;
+    css(source: string, opts?: BeautifyOptions): string;
+    js(source: string, opts?: BeautifyOptions): string;
+  };
+  export default beautify;
+}

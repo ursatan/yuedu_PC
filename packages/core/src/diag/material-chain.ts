@@ -25,6 +25,7 @@ import { makeProbeEnv } from './probe';
 import { evalUrlTemplate } from './url-probe';
 import { probeExplore } from './explore-probe';
 import { detectMaterialKind } from './material-format';
+import type { MaterialKind } from './material-format';
 // `#561`/`#562` 自取数占位与挑战页判定（与字段试跑/发现试跑同一份判据）
 import { isSelfFetchingRule, isChallengePage, SELF_FETCH_PLACEHOLDER } from './self-fetch';
 
@@ -73,8 +74,13 @@ export interface MaterialResult {
   url: string;
   content: string;
   status?: number;
-  /** 内容形态（前端据此决定格式化方式） */
-  kind: 'html' | 'json' | 'text';
+  /**
+   * 内容形态（前端据此决定格式化方式）。
+   *
+   * `#681` 起加宽到 `MaterialKind`（多了 `css` / `js`）：判定函数 `detectMaterialKind` 仍只回
+   * html/json/text（见其注释：CSS/JS **不自动判定**），但类型与格式化入口保持同一套取值。
+   */
+  kind: MaterialKind;
   chain: MaterialStep[];
   errors: string[];
   keyword?: string;

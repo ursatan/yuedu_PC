@@ -185,20 +185,24 @@ test('F-② 像 JSON 但解析不了（GSON 单引号）⇒ 原样不动并说�
   assert.match(String(r.note), /保持原样/);
 });
 
-test('F-③ HTML：块级标签断行，但 <script>/<pre> 一个字符都不许动', () => {
+test('F-③ HTML：按层级缩进，`<pre>` 内容原样，`<script>` 内的字符串字面量不被改坏', () => {
   const html = '<html><body><div class="a">文字</div><script>var s = "<div>x</div>";</script><pre>  keep\n  me  </pre></body></html>';
   const r = formatMaterial(html);
   assert.equal(r.kind, 'html');
-  assert.match(r.text, /\n +<div class="a">/, '块级标签前断行（并按层级缩进，`#677`）');
-  assert.ok(r.text.includes('<script>var s = "<div>x</div>";</script>'), '脚本区块必须原样（插换行会改坏 JS 字符串）');
-  assert.ok(r.text.includes('<pre>  keep\n  me  </pre>'), 'pre 区块必须原样');
+  assert.match(r.text, /\n +<div class="a">/, '块级标签前断行（并按层级缩进）');
+  /**
+   * `#681` 起 HTML 走 `js-beautify`：`<script>` 会**被当成 JS 重排**（这是我们要的 —— 好看），
+   * 但它做的是分词后重新拼空白，**不会动字符串字面量里的内容**。
+   * 所以断言从「整块原样」改成「JS 里的 `"<div>x</div>"` 一字不改且引号完整」。
+   */
+  assert.ok(r.text.includes('var s = "<div>x</div>";'), `脚本里的字符串字面量必须一字不改：${r.text}`);
+  assert.ok(r.text.includes('<pre>  keep\n  me  </pre>'), 'pre 区块必须原样（content_unformatted）');
   /**
    * ⚠️ 只断言「包含」是不够的：`split` 用带捕获组的正则时，**保护区块会被复制一份**，
    * 复制出来的那份同样「包含」原文 ⇒ 断言照样绿（实测踩过）。必须数出现次数。
    */
   assert.equal((r.text.match(/<script>/g) ?? []).length, 1, '脚本区块不能被复制');
   assert.equal((r.text.match(/<pre>/g) ?? []).length, 1, 'pre 区块不能被复制');
-  assert.match(String(r.note), /原样保留/);
 });
 
 test('F-④ 文本：折叠多余空行，行内单换行保留', () => {
@@ -221,4 +225,38 @@ test('F-⑤ HTML 缩进：嵌套块级按层级缩进，空元素不多缩一层
   const r2 = formatMaterial('<div><img src="a.jpg"><p>x</p></div>');
   const p = r2.text.split('\n').find((l) => l.includes('<p>')) ?? '';
   assert.ok(p.startsWith('  ') && !p.startsWith('    '), `img 之后的 p 应与 img 同级（只缩一层）：${r2.text}`);
+});
+
+/* `#681` 起 HTML/CSS/JS 走 `js-beautify`（见 `material-format.ts` 头注的实测对比） */
+
+test('F-⑥ CSS：选择器与声明各自成行', () => {
+  const r = formatMaterial('.a{color:red;background:url(x.png)}@media (max-width:600px){.b{display:none}}', 'css');
+  assert.equal(r.kind, 'css');
+  assert.match(r.text, /\.a \{\n {2}color: red;/);
+  assert.match(r.text, /@media \(max-width:600px\) \{\n {2}\.b \{/);
+});
+
+test('F-⑦ JS：**语法不完整的片段也能排**（源规则常是 `return …` 结尾的片段）', () => {
+  const r = formatMaterial('var list=[];const push=(t,u)=>{list.push({title:t,url:u})};return JSON.stringify(list)', 'js');
+  assert.equal(r.kind, 'js');
+  assert.match(r.text, /const push = \(t, u\) => \{\n {2}list\.push/);
+  assert.match(r.text, /return JSON\.stringify\(list\)/, '顶层 return 不该导致失败');
+});
+
+test('F-⑧ 容错：坏输入不抛异常、内容不被改坏', () => {
+  // 缺右括号
+  const bad = formatMaterial('var a = {b:1', 'js');
+  assert.match(bad.text, /var a = \{/, '不抛且尽量排');
+  // `</div>` 出现在 JS 字符串里：不能被当成 HTML 标签
+  const html = formatMaterial('<div><script>var s = "</div>";</script></div>');
+  assert.ok(html.text.includes('var s = "</div>";'), `字符串里的 </div> 不能被当标签：${html.text}`);
+  // 不闭合标签
+  assert.doesNotThrow(() => formatMaterial('<div><ul><li>a<li>b</div>'));
+});
+
+test('F-⑨ 护栏：深层嵌套导致体积膨胀 ⇒ 原样返回并说明', () => {
+  const deep = '<div>'.repeat(3000) + 'x' + '</div>'.repeat(3000);
+  const r = formatMaterial(deep);
+  assert.equal(r.text, deep, '膨胀时保持原样，别把界面卡住');
+  assert.match(String(r.note), /膨胀/, '要说明为什么没动');
 });

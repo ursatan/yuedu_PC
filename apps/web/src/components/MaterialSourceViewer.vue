@@ -30,6 +30,14 @@ const emit = defineEmits<{ (e: 'update:open', v: boolean): void }>();
 
 const MAX_LINES = 8000;
 
+/**
+ * `#681` 格式化语言：自动 / HTML / CSS / JS / JSON。
+ *
+ * 为什么要手动选：自动判定只认 html/json（一段普通文字也「像 JS」，猜错会把它按代码重排），
+ * 而物料里确实可能有 CSS/JS 片段要看。显式选择才是可预期的。
+ */
+const formatKind = ref<'' | 'html' | 'css' | 'js' | 'json'>('');
+
 /** 「格式化」只影响**显示**，不改物料本身（物料是源编辑的数据，不能被查看器悄悄改掉） */
 const viewText = ref('');
 watch(
@@ -68,12 +76,20 @@ async function formatSource(): Promise<void> {
     const r = await fetch('/api/doctor/format', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text: viewText.value }),
+      body: JSON.stringify({
+        text: viewText.value,
+        // 空串 = 自动判定（服务端 core `detectMaterialKind`：只判 html/json）
+        ...(formatKind.value ? { kind: formatKind.value } : {}),
+      }),
     });
     const j = (await r.json()) as { text?: string; kind?: string; changed?: boolean; note?: string };
     if (typeof j.text === 'string' && j.text) {
       viewText.value = j.text;
-      formatNote.value = j.changed ? `已格式化（${j.kind ?? ''}）` : '本来就是规整的，未改动';
+      // 服务端给了 note（原样返回的原因：解析不了 / 体积膨胀 / 全角清洗…）就照实显示，
+      // 否则用户会觉得「点了没反应」。
+      formatNote.value = j.note
+        ? `${j.changed ? '已格式化' : '保持原样'}（${j.kind ?? ''}）：${j.note}`
+        : j.changed ? `已格式化（${j.kind ?? ''}）` : '本来就是规整的，未改动';
     } else {
       formatNote.value = '格式化没有返回内容';
     }
@@ -399,6 +415,14 @@ function close(): void {
       <header class="msv-head">
         <strong>物料源码</strong>
         <span class="msv-meta">{{ lineCount }} 行 · {{ charCount }} 字符 · 只读</span>
+        <!-- `#681` 语言选择：自动只判 html/json（猜 JS 会把普通文字按代码重排），其余靠显式选 -->
+        <select v-model="formatKind" class="msv-kind" title="按哪种语言格式化（自动 = 只判 HTML / JSON）">
+          <option value="">自动</option>
+          <option value="html">HTML</option>
+          <option value="css">CSS</option>
+          <option value="js">JS</option>
+          <option value="json">JSON</option>
+        </select>
         <button class="msv-btn" :disabled="formatting || !viewText.trim()" title="用服务端同一个 formatter 重排（只影响显示，不改物料）" @click="formatSource">
           {{ formatting ? '格式化…' : '🧹 格式化' }}
         </button>
@@ -545,6 +569,15 @@ function close(): void {
   background: var(--bg-2, #f6f6f6);
 }
 .msv-meta { font-size: 11.5px; color: var(--text-2, #666); }
+/* `#681` 格式化语言选择（自动 / HTML / CSS / JS / JSON） */
+.msv-kind {
+  font-size: 11.5px;
+  padding: 2px 4px;
+  border: 1px solid var(--border, #ccc);
+  border-radius: 5px;
+  background: var(--bg-1, #fff);
+  color: var(--text-1, #222);
+}
 .msv-grow { flex: 1; }
 .msv-x {
   border: none;
