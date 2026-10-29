@@ -14,6 +14,7 @@ import { updateSource, setSourceState, verifySource, createSource, getCmsCategor
 import CodeField from './CodeField.vue';
 import RuleFieldEditor from './RuleFieldEditor.vue';
 import SourceLoginDialog from './components/SourceLoginDialog.vue';
+import MaterialSourceViewer from './components/MaterialSourceViewer.vue';
 // `#565` 挑战页判据（`#562` 同一份叶子实现，只看内容特征不看状态码）——
 // 窄子路径引入：主出口连着 node:* 依赖，进浏览器 bundle 会炸 build
 import { isChallengePage } from '@yuedu/core/self-fetch';
@@ -126,6 +127,13 @@ interface ProbeOut {
  * 用的还是搜索页 ⇒ 结论必然「0 命中」，而人以为是规则写错了。
  */
 interface ProbeMaterial { url: string; content: string }
+/**
+ * `#674` 物料源码增强查看器（双击物料框打开）。
+ *
+ * 用户实测：物料那块 textarea 只能看见几行、往下拖不动；他需要的是**只读源码查看**
+ * （行号 / 高亮 / 查找 / 规则定位 + 匹配个数），不是编辑 ⇒ 独立组件、独立浮层。
+ */
+const viewerOpen = ref(false);
 const materials = ref<Record<string, ProbeMaterial>>({});
 function materialOf(id: string): ProbeMaterial {
   let m = materials.value[id];
@@ -1892,7 +1900,20 @@ defineExpose({ syncJsonToRaw });
               }}
             </span>
           </div>
-          <textarea v-model="probeContent" class="we-input we-probe-area" rows="5" placeholder="粘贴 HTML / JSON（不入库，仅本次编辑会话可见）"></textarea>
+          <textarea
+            v-model="probeContent"
+            class="we-input we-probe-area"
+            rows="8"
+            placeholder="粘贴 HTML / JSON（不入库，仅本次编辑会话可见）"
+            title="可直接拖右下角调高；双击进入源码查看器（行号 / 高亮 / 查找 / 规则定位）"
+            @dblclick="viewerOpen = true"
+          ></textarea>
+          <div class="we-probe-row">
+            <button class="btn sm ghost" :disabled="!probeContent.trim()" @click="viewerOpen = true">
+              🔍 源码查看器（行号 / 高亮 / 查找 / 规则定位）
+            </button>
+            <span class="we-probe-tip">双击上面的框也能打开</span>
+          </div>
           <div class="we-probe-row">
             <!-- 用户粘贴的内容也能格式化（自动识别 html/json） -->
             <button class="btn sm ghost" :disabled="formatting || !probeContent.trim()" @click="formatNow">
@@ -1921,6 +1942,13 @@ defineExpose({ syncJsonToRaw });
             已用渲染层取页：{{ renderInfo.ms }}ms · {{ renderInfo.bytes }} 字节 · 可用层 {{ renderInfo.layers }}
           </div>
           <div v-for="(h, i) in renderInfo?.hints ?? []" :key="`ri${i}`" class="we-probe-hint">{{ h }}</div>
+          <MaterialSourceViewer
+            :open="viewerOpen"
+            :text="probeContent"
+            :source-id="props.source.id"
+            :base-url="probeUrl"
+            @update:open="viewerOpen = $event"
+          />
         </div>
       </div>
       <template v-if="tab === 'json'">
@@ -2332,7 +2360,17 @@ defineExpose({ syncJsonToRaw });
   flex: 1; min-width: 0; font-family: var(--font); font-size: 12px; color: var(--text-0);
   background: var(--bg-1); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px;
 }
-.we-probe-area { width: 100%; resize: vertical; font-size: 11.5px; line-height: 1.5; }
+/* `#674` 用户实测「往下拖不动」：`resize: vertical` 本来就有，但高度被 `rows=5` + 父级
+   裁切压死。这里给最小/最大高度，并把 overflow 显式设为 auto（部分浏览器只在非 visible 时出拖拽手柄）。 */
+.we-probe-area {
+  width: 100%;
+  min-height: 120px;
+  max-height: 72vh;
+  resize: vertical;
+  overflow: auto;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
 .we-probe-tip { font-size: 11px; color: var(--faint); }
 /* `#551` 试跑结论 */
 .we-probe-out { margin-top: 4px; padding: 6px 8px; border-radius: 6px; background: var(--bg-2); border: 1px solid var(--border); }

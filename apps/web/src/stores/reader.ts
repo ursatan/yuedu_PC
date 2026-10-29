@@ -2214,6 +2214,8 @@ export const useReaderStore = defineStore('reader', () => {
    *  · 本地读失败/没有 → 回落请求，成功后回写。
    */
   async function loadDetail(it: Record<string, unknown>, opts: { force?: boolean } = {}) {
+    // `#674` 换书 ⇒ 在途的读章请求全部作废（否则旧书正文会落到新书界面上）
+    chapterSeq++;
     const payload = (it.payload ?? {}) as unknown;
     const key = itemKey(sourceId.value, payload);
     const inShelf = shelf.value.some((x) => x.key === key);
@@ -2267,7 +2269,22 @@ export const useReaderStore = defineStore('reader', () => {
    *   · `'write'`  → 请求后**写入缓存**（后台批量缓存用，见 `cacheChapters`）。
    * 只有显式点「离线缓存」才会写盘 —— 不在阅读时偷偷攒缓存（对源站不礼貌、也占用户磁盘）。
    */
+  /**
+   * `#674` **读章代次**（防「正文串了」）。
+   *
+   * 缺陷形态（用户实测）：先开 63书阁一本（站点慢、content 请求挂 9~60s）→ 关阅读、关详情 →
+   * 切到媚色MM 打开卡片 ⇒ 图集/标题混在一起：**书名是新的、章节标题和正文是旧的**。
+   * 真因：两次 `openChapter` 并发，旧请求晚到后照样 `chapter.value = …` 覆盖了新的。
+   *
+   * 服务端那边也会继续重试旧源（日志里 `src:m.63sg.com content 已 9s` 一串），
+   * 所以「旧响应永远不来」不能作为前提 —— 前端必须自己丢弃过期结果。
+   */
+  let chapterSeq = 0;
+
   async function openChapter(ch: { title: string; payload: unknown }, opts: { cache?: 'read' | 'refresh' | 'write' } = {}) {
+    const seq = ++chapterSeq;
+    /** 本次调用是否已被更新的调用取代（取代后一律不写任何状态） */
+    const stale = (): boolean => seq !== chapterSeq;
     const chs = detail.value?.chapters ?? [];
     chapterIdx.value = chs.findIndex((c) => c.payload === ch.payload || JSON.stringify(c.payload) === JSON.stringify(ch.payload));
     // `#260`：「起效的替换规则」是**每章**的结论 ⇒ 换章先清空，
@@ -2278,6 +2295,7 @@ export const useReaderStore = defineStore('reader', () => {
       // `#669` 先看内存预载（同步命中 ⇒ 切章无等待），未命中再读 IndexedDB
       const memKey = chapterKey(sourceId.value, ch.payload);
       const hit = preloadBuf.get(memKey) ?? (await getCachedChapter(sourceId.value, ch.payload));
+      if (stale()) return; // `#674` 期间用户已切到别的章/书 ⇒ 这次结果作废
       /**
        * `#583` **旧缓存自愈**：`uiMarks` 是 10-23 才加的字段，之前写入的章节没有它。
        * 若照旧直接命中 ⇒ 「目录点进去的第一章有本章说，切到第二章就没了」（用户实测）。
@@ -2345,7 +2363,13 @@ export const useReaderStore = defineStore('reader', () => {
             await new Promise((res) => setTimeout(res, 700));
           }
         }
+        /**
+         * `#674` 每次 await 之后都要判代次：用户可能在这一秒里切了书/章
+         * （切走后还继续重试一次 = 白打源站一次请求）。
+         */
+        if (stale()) return;
       }
+      if (stale()) return;
       if (!r) throw firstErr ?? new Error('正文加载失败');
       // 引擎的 ContentRule.title 会修正章节名（有些站点标题只能在正文页取到）
       const p = purify(r.title ?? ch.title, r.paragraphs ?? []);
@@ -2415,13 +2439,16 @@ export const useReaderStore = defineStore('reader', () => {
         });
       }
     } catch (e) {
+      // `#674` 过期请求的失败不该污染当前章（否则新的正文正常、却挂着旧书的报错）
+      if (stale()) return;
       /**
        * `#667` 提示里写明「已自动重试」——否则用户只会看到一句技术错误，
        * 误以为「快捷键坏了 / 卡在上一章」。
        */
       detailErr.value = '正文加载失败（已自动重试一次）：' + String(e instanceof Error ? e.message : e);
     } finally {
-      contentLoading.value = false;
+      // `#674` 只有「最新那次」才有资格结束 loading（否则旧请求一结束就把转圈关掉，新章还在路上）
+      if (!stale()) contentLoading.value = false;
     }
   }
 
