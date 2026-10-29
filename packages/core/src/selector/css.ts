@@ -53,13 +53,25 @@ function getElementsContainingOwnText(root: Element, text: string): Element[] {
 interface IndexState {
   split: string; // '!' 排除 | '.' 选择 | ' ' 全选
   beforeRule: string; // 选择器前缀
-  indexes: Array<number | [number, number, number]>; // 单索引 | [start,end,step]
+  /** 单索引 | `[start, end, step]`（`start`/`end` 为 `null` 表示省略，按 0 / len-1 展开） */
+  indexes: Array<number | [number | null, number | null, number]>;
   indexDefault: number[];
 }
 
 function findIndexSet(rule: string): IndexState {
   const rus = rule.trim();
-  const st: IndexState = { split: ' ', beforeRule: rus, indexes: [], indexDefault: [] };
+  /**
+   * ★ `#679` **默认 split 必须是 `'.'`（包含），不是 `' '`（不过滤）**。
+   *
+   * 上游 `ElementsSingle.split` 的默认值就是 `'.'`（`AnalyzeByJSoup.kt:293`），
+   * 而 `findIndexSet` 里 `[...]` 语法一旦遇到 `[` 就**直接 return**，
+   * 走不到末尾的 `split = ' '` 重置（:508-509）⇒ 于是 `[...]` 天然是「包含」语义。
+   *
+   * 我们之前把它初始化成 `' '`：`li[-1]` 解析出 indexes=[-1]，但 split 是 `' '`
+   * ⇒ 既不排除也不选择 ⇒ **原样返回 3 个元素**（用户实测 `class.clear@tag.li[-1]` 回 3 条，
+   * 上游应只回最后 1 条）。没有索引的规则在两条出口处都会显式写 `' '`，不受影响。
+   */
+  const st: IndexState = { split: '.', beforeRule: rus, indexes: [], indexDefault: [] };
   if (rus.length === 0) return st;
 
   const head = rus[rus.length - 1] === ']';
@@ -71,7 +83,7 @@ function findIndexSet(rule: string): IndexState {
   if (head) {
     len--; // 跳过 ']'
     while (len-- >= 0) {
-      const rl = rus[len] as string;
+      let rl = rus[len] as string;
       if (rl === ' ') continue;
       if (rl >= '0' && rl <= '9') {
         l = rl + l;
@@ -89,14 +101,36 @@ function findIndexSet(rule: string): IndexState {
           if (curInt === null) break; // 是 jsoup 选择器而非索引
           st.indexes.push(curInt);
         } else {
-          const end = curInt ?? (st.indexes.length, len - 1);
-          const step = curList.length === 2 ? (curList[0] as number) : 1;
-          st.indexes.push([curInt ?? 0, end as number, step]);
+          /**
+           * ★ `#679` **区间三元组是 `(start, end, step)`**，别写反。
+           *
+           * 上游：`Triple(curInt, curList.last(), if (curList.size == 2) curList.first() else 1)`
+           * （`AnalyzeByJSoup.kt:444-450`）。逆向扫描时 `curInt` 是**左端**，
+           * `curList` 最后一个是**右端**，两个元素时第一个是**间隔**。
+           *
+           * 旧实现写成 `push([curInt ?? 0, curInt ?? …, step])` —— start/end 都是 `curInt`
+           * ⇒ `li[0:2]` 退化成 `[0,0,1]`，只选出第 1 个（用户实测「区间只回 1 条」的同类现象）。
+           * null 表示「该端省略」，展开时按 0 / len-1 处理（见 `elementsSingle`）。
+           */
+          const startX = curInt;
+          const endX = curList.length ? (curList[curList.length - 1] ?? null) : null;
+          const stepX = curList.length === 2 ? (curList[0] ?? 1) : 1;
+          st.indexes.push([startX, endX, stepX]);
           curList.length = 0;
         }
+        /**
+         * ★ `#679` `[!0:1]`（**排除**写法）：上游在这里把 `rl` **重新读成前一个非空格字符**
+         * （`do { rl = rus[--len] } while (len > 0 && rl == ' ')`，`AnalyzeByJSoup.kt:456-461`），
+         * 紧接着的 `if (rl == '[')` 才能命中并 `return`（返回时 split 保持 `'!'`）。
+         * 旧实现只把 `len` 往回挪、**没有重读 `rl`** ⇒ 下面的 `if (rl === '[')` 判的还是 `'!'`
+         * ⇒ 落到 `break` ⇒ 变成「不过滤、整条当选择器」⇒ `tag.li[!0:1]` 恒空。
+         */
         if (rl === '!') {
           st.split = '!';
-          while (len > 0 && rus[--len] === ' ');
+          let guard = 0;
+          do {
+            rl = rus[--len] as string;
+          } while (len > 0 && rl === ' ' && guard++ < 10_000);
         }
         if (rl === '[') {
           st.beforeRule = rus.substring(0, len);
@@ -107,6 +141,12 @@ function findIndexSet(rule: string): IndexState {
       l = '';
       curMinus = false;
     }
+    /**
+     * 从 while 里 `break` 出来的（不是索引列表，而是 `a[href]` 这种**属性选择器**）
+     * ⇒ 对齐上游「落到末尾重置」：不过滤、前缀就是整条规则。
+     */
+    st.split = ' ';
+    st.beforeRule = rus;
     return st;
   }
 
@@ -215,10 +255,19 @@ function elementsSingle(temp: Element, rule: string): Element[] {
           continue;
         }
         const step = stepX > 0 ? stepX : -stepX < len ? stepX + len : 1;
+        /**
+         * ★ `#679` **反向区间要 `i -= step`**（上游 `start downTo end step step`）。
+         *
+         * 旧实现两个分支都 `i += step`：`end < start` 时（`li[-1:0]`「让列表反向」，
+         * 上游注释明写支持）`i >= end` 恒真 ⇒ **死循环**，实测直接
+         * `RangeError: Set maximum size exceeded`。之前没炸是因为区间三元组本身被写坏
+         * （start/end 都是 curInt ⇒ 恒走 `start === end` 的短路）。
+         */
+        const stp = step > 0 ? step : 1;
         if (end > start) {
-          for (let i = start; i <= end; i += step) indexSet.add(i);
+          for (let i = start; i <= end; i += stp) indexSet.add(i);
         } else {
-          for (let i = start; i >= end; i += step) indexSet.add(i);
+          for (let i = start; i >= end; i -= stp) indexSet.add(i);
         }
       } else {
         const it = item as number;

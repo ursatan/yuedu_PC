@@ -934,6 +934,12 @@ function jsonKeysOf(text: string, n: number): string[] {
   return out.slice(0, n * 3);
 }
 
+/**
+ * `#679` 顶层组合符：`&&`（顺序拼接）/ `||`（第一个非空）/ `%%`（交错）。
+ * 出现在规则里就说明这是**复合规则**，值必须整体交给 `getStringList`，不能自己按 `@` 切。
+ */
+const COMPOSITE_RE = /&&|\|\||%%/;
+
 /** `#678` 末段「取值关键字」集合（与 `selector/css.ts` 的 `GET_RESULT_KEYWORD_RE` 一致） */
 const RESULT_KEYWORD_RE = /^(text|textNodes|ownText|html|all)$/;
 
@@ -1020,6 +1026,34 @@ export async function probeSelector(req: SelectorProbeRequest): Promise<Selector
      * `@js:` 整段是脚本：既不能当选择器、也不能当属性名 ⇒ 交给 `getStringList` 兜底。
      */
     if (req.valueMode) {
+      /**
+       * ★ `#679` **复合规则（`&&` / `||` / `%%`）不能按最后一个 `@` 切**。
+       *
+       * 用户实测：`li>a@text&&li>a@href` 在查看器里回了 **16 条全是 href**，`||` 回 8 条 href。
+       * 真因不是引擎（引擎口径是对的：`&&` = 各段顺序拼接、`||` = 第一个非空、`%%` = 交错），
+       * 而是这里把整条复合规则 `lastIndexOf('@')` 切成 `head='li>a@text&&li>a'` + `tail='href'`，
+       * 再把 `href` 套到 head 选出的每个元素上 ⇒ 全是 href、条数还翻倍。
+       *
+       * 复合规则的「值」只能整体交给 `getStringList`（引擎同一份实现，含三个组合符的合并语义）。
+       * 元素 HTML 与取值的对应关系在组合后本就不唯一（`&&` 是 3+3 条），故 `htmlSamples` 给空。
+       */
+      if (COMPOSITE_RE.test(sel)) {
+        const vals = await ar.getStringList(sel);
+        if (vals.length) {
+          return {
+            ok: true,
+            hitCount: vals.length,
+            samples: vals.slice(0, limit).map((s) => truncate(s.replace(/\s+/g, ' ').trim(), VALUE_MAX).text),
+            htmlSamples: [],
+            candidates: [],
+            ms: nowMs() - t0,
+            note:
+              '组合符口径（上游 `AnalyzeByJSoup.getStringList`）：`&&` = 各段结果**顺序拼接**'
+              + '（`@text` 8 条 + `@href` 8 条 = 16 条，不是去重）；`||` = 取**第一个非空**段；'
+              + '`%%` = 各段**交错**合并。想要「文字+链接」成对，用 `%%`。',
+          };
+        }
+      }
       const pair = splitValueTail(sel);
       if (pair) {
         const headEls = (await ar.getElements(pair.head)) as unknown;
