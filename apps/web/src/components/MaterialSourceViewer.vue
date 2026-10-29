@@ -46,9 +46,6 @@ const lines = computed(() => (truncated.value ? rawLines.value.slice(0, MAX_LINE
 const charCount = computed(() => viewText.value.length);
 const lineCount = computed(() => rawLines.value.length);
 
-/** 压缩空白后的行（定位比较用：样本是压过空白的，源码没有） */
-const normLines = computed(() => lines.value.map((l) => l.replace(/\s+/g, ' ').trim()));
-
 const esc = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -98,13 +95,28 @@ const hitRows = computed(() => {
 });
 const hitAt = ref(0);
 const codeEl = ref<HTMLElement | null>(null);
+/** `#677` 刚跳过去的那一行（闪一下，否则用户「看不出跳没跳」） */
+const flashRow = ref(-1);
+let flashTimer: ReturnType<typeof setTimeout> | null = null;
 
+/**
+ * 滚到某一行并闪一下。
+ *
+ * 用 `getBoundingClientRect` 的相对位移算 `scrollTop`，不用 `scrollIntoView`——
+ * 后者会把**所有祖先滚动容器**一起挪（浮层后面的页面跟着跑）。
+ */
 async function scrollToRow(row: number): Promise<void> {
   await nextTick();
   const box = codeEl.value;
-  if (!box) return;
+  if (!box || row < 0) return;
   const el = box.querySelector<HTMLElement>(`[data-row="${row}"]`);
-  el?.scrollIntoView({ block: 'center' });
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  const br = box.getBoundingClientRect();
+  box.scrollTop += r.top - br.top - box.clientHeight / 2 + r.height / 2;
+  flashRow.value = row;
+  if (flashTimer) clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { flashRow.value = -1; }, 1500);
 }
 watch(hitRows, (v) => {
   hitAt.value = 0;
@@ -123,11 +135,34 @@ const busy = ref(false);
 const errText = ref('');
 const hitCount = ref<number | null>(null);
 const samples = ref<string[]>([]);
+/**
+ * `#677` 每个命中元素的 **outerHTML**（与 `samples` 同序）。
+ *
+ * 值模式下 `samples` 是「取到的值」（`img@src` → `https://…jpg`），
+ * 但**定位源码**与**二次匹配的物料**必须用元素 HTML —— 拿一个 URL 去二次匹配
+ * 是什么都选不中的（用户实测：`img@src` 之后怎么都 0 命中）。
+ */
+const htmlSamples = ref<string[]>([]);
+const candidates = ref<Array<{ selector: string; hitCount: number; why: string }>>([]);
 const ms = ref(0);
 const locateMiss = ref(false);
 
-async function probeWith(selector: string, content: string, maxCandidates: number): Promise<{
-  hitCount: number | null; samples: string[]; ms: number; error: string;
+type ProbeResp = {
+  hitCount?: number;
+  samples?: unknown;
+  htmlSamples?: unknown;
+  candidates?: unknown;
+  ms?: number;
+  error?: string;
+};
+
+async function probeWith(selector: string, content: string): Promise<{
+  hitCount: number | null;
+  samples: string[];
+  htmlSamples: string[];
+  candidates: Array<{ selector: string; hitCount: number; why: string }>;
+  ms: number;
+  error: string;
 }> {
   const r = await fetch('/api/doctor/selector-probe', {
     method: 'POST',
@@ -137,18 +172,33 @@ async function probeWith(selector: string, content: string, maxCandidates: numbe
       content,
       ...(props.baseUrl ? { baseUrl: props.baseUrl } : {}),
       ...(props.sourceId ? { sourceId: props.sourceId } : {}),
-      maxCandidates,
+      /**
+       * `#677` 命中多少要多少（旧默认 3 条 220 字 ⇒ 用户看到「命中 10 项、列表只 3 项」），
+       * 并且要**值模式**：`img@src` / `a@text` 这类取值规则回值，而不是元素 HTML。
+       */
+      valueMode: true,
+      sampleLimit: 1000,
+      sampleMax: 4000,
+      maxCandidates: 12,
     }),
   });
-  const j = (await r.json()) as { hitCount?: number; samples?: unknown; ms?: number; error?: string; candidates?: unknown };
+  const j = (await r.json()) as ProbeResp;
   const arr = Array.isArray(j.samples) ? (j.samples as unknown[]) : [];
-  let out = arr.map((x) => String(x ?? '').replace(/\s+/g, ' ').trim());
-  if (!out.length && Array.isArray(j.candidates)) {
-    out = (j.candidates as unknown[]).map((x) => String(x ?? '').replace(/\s+/g, ' ').trim());
-  }
+  const html = Array.isArray(j.htmlSamples) ? (j.htmlSamples as unknown[]) : [];
+  const cands = Array.isArray(j.candidates) ? (j.candidates as unknown[]) : [];
+  const toStr = (x: unknown): string => (x == null ? '' : String(x));
   return {
     hitCount: typeof j.hitCount === 'number' ? j.hitCount : null,
-    samples: out,
+    // 值不再折叠空白（`src` / `text` 折叠后没意义，还会把多行文本挤成一行）
+    samples: arr.map(toStr),
+    htmlSamples: html.map((x) => toStr(x).replace(/\s+/g, ' ').trim()),
+    candidates: cands
+      .filter((c): c is Record<string, unknown> => !!c && typeof c === 'object')
+      .map((c) => ({
+        selector: String(c['selector'] ?? ''),
+        hitCount: typeof c['hitCount'] === 'number' ? (c['hitCount'] as number) : 0,
+        why: String(c['why'] ?? ''),
+      })),
     ms: typeof j.ms === 'number' ? j.ms : 0,
     error: String(j.error ?? ''),
   };
@@ -160,17 +210,22 @@ async function runRule(): Promise<void> {
   busy.value = true;
   errText.value = '';
   try {
-    // 显示**全部**结果（滚动看）；上限只防极端（列表规则可能上万条）
-    const res = await probeWith(sel, viewText.value, 5000);
+    // 显示**全部**结果（结果区独立滚动）；sampleLimit 已放到 1000（每条 4000 字，够做二次匹配）
+    const res = await probeWith(sel, viewText.value);
     hitCount.value = res.hitCount;
-    samples.value = res.samples.slice(0, 2000);
+    samples.value = res.samples;
+    htmlSamples.value = res.htmlSamples;
+    candidates.value = res.candidates;
     ms.value = res.ms;
     errText.value = res.error;
     subPick.value = 0;
     subHits.value = [];
+    subCount.value = null;
   } catch (e) {
     hitCount.value = null;
     samples.value = [];
+    htmlSamples.value = [];
+    candidates.value = [];
     errText.value = e instanceof Error ? e.message : String(e);
   } finally {
     busy.value = false;
@@ -178,18 +233,109 @@ async function runRule(): Promise<void> {
 }
 
 /**
+ * `#677` **定位索引**：把整篇压成两种形状（懒构建，按文本长度失效）。
+ *
+ * 为什么需要两种（用户实测「点结果，源码没跳转」）：
+ *  · 探针回的样本是 **DOM 重排后**的 HTML：标签之间**没有空白**
+ *    （`</a><div class="itemtxt">`），而源码里那个位置是**换行 + 缩进**；
+ *  · 于是「整篇压空白后找子串」也找不到 —— 源码那边插进了一个空格，样本那边没有。
+ * ⇒ 除了「松排」（空白折叠成一个空格），还要一份「紧排」：把 `>` 与 `<` 之间的空白**全部去掉**，
+ * 并各自保留「字符下标 → 行号」映射，命中后用起始下标反查行号。
+ *
+ * 懒构建的原因：8000 行 × 每行几百字符，两份映射 ≈ 几十万个数字，打开浮层就建是白花的。
+ */
+let locCache: {
+  key: string;
+  tight: string;
+  tightRows: number[];
+  spaced: string;
+  spacedRows: number[];
+} | null = null;
+
+function locator(): NonNullable<typeof locCache> {
+  const key = `${lineCount.value}:${charCount.value}`;
+  if (locCache && locCache.key === key) return locCache;
+  const arr = lines.value;
+  const spacedRows: number[] = [];
+  let spaced = '';
+  for (let i = 0; i < arr.length; i++) {
+    if (i > 0) {
+      spaced += ' ';
+      spacedRows.push(i);
+    }
+    const n = arr[i]!.replace(/\s+/g, ' ').trim();
+    spaced += n;
+    for (let k = 0; k < n.length; k++) spacedRows.push(i);
+  }
+  let tight = '';
+  const tightRows: number[] = [];
+  for (let idx = 0; idx < spaced.length; idx++) {
+    const ch = spaced[idx]!;
+    if (ch === ' ') {
+      let p = tight.length - 1;
+      while (p >= 0 && tight[p] === ' ') p--;
+      let q = idx + 1;
+      while (q < spaced.length && spaced[q] === ' ') q++;
+      // 只在「紧邻 `>` 与 `<` 之间」丢空白：这正是 DOM 序列化不吃的那部分
+      if (tight[p] === '>' && spaced[q] === '<') continue;
+    }
+    tight += ch;
+    tightRows.push(spacedRows[idx] ?? 0);
+  }
+  locCache = { key, tight, tightRows, spaced, spacedRows };
+  return locCache;
+}
+
+/** 逐级缩短的前缀（样本被 `sampleMax` 截断时靠它兜底） */
+function shrinkPrefixes(s: string): string[] {
+  const out: string[] = [];
+  for (const n of [1200, 600, 240, 120, 60, 32, 16]) {
+    if (s.length > n) out.push(s.slice(0, n));
+  }
+  return out;
+}
+
+/**
+ * `#677` 在源码里找一段（**跨行元素也要能命中**）。
+ *
+ * 顺序：① 紧排整段 → ② 紧排前缀 → ③ 松排整段 → ④ 松排前缀
+ * → ⑤ 用 `src`/`href` 属性值定位（源码里的属性值几乎逐字不变）。
+ */
+function locateRow(needleRaw: string): number {
+  const raw = String(needleRaw ?? '').trim();
+  if (!raw) return -1;
+  const loc = locator();
+  const hitIn = (hay: string, rows: number[], needle: string): number => {
+    if (!needle) return -1;
+    const at = hay.indexOf(needle);
+    return at < 0 ? -1 : (rows[at] ?? -1);
+  };
+  const tightNeedle = raw.replace(/>\s+</g, '><').replace(/\s+/g, ' ');
+  for (const n of [tightNeedle, ...shrinkPrefixes(tightNeedle)]) {
+    const row = hitIn(loc.tight, loc.tightRows, n);
+    if (row >= 0) return row;
+  }
+  const spacedNeedle = raw.replace(/\s+/g, ' ');
+  for (const n of [spacedNeedle, ...shrinkPrefixes(spacedNeedle)]) {
+    const row = hitIn(loc.spaced, loc.spacedRows, n);
+    if (row >= 0) return row;
+  }
+  const attr = /\b(?:src|href|data-src|poster|alt)="([^"]{8,})"/.exec(spacedNeedle)?.[1];
+  return attr ? hitIn(loc.spaced, loc.spacedRows, attr) : -1;
+}
+
+/**
  * 点一条结果 ⇒ ①滚到源码对应位置 ②把它设为「二级匹配的物料」。
  *
- * 旧版跳不过去的原因：样本是**压过空白**的（`\s+`→空格），而源码里是原始换行/缩进 ⇒
- * 用原文 `includes` 永远找不到。现在两边都压空白再比。
+ * 物料用 **元素 HTML**（`htmlSamples`）不是显示值：用户点的 `img@src` 那行是 URL，
+ * 拿 URL 当物料做二次匹配必然 0 命中。
  */
 async function pickResult(i: number): Promise<void> {
   subPick.value = i;
   subHits.value = [];
-  const needle = samples.value[i] ?? '';
-  if (!needle) return;
-  const hit = normLines.value.findIndex((l) => l.includes(needle));
-  const row = hit >= 0 ? hit : normLines.value.findIndex((l) => l.includes(needle.slice(0, 24)));
+  subCount.value = null;
+  const mat = htmlSamples.value[i] || samples.value[i] || '';
+  const row = locateRow(mat);
   locateMiss.value = row < 0;
   if (row >= 0) await scrollToRow(row);
 }
@@ -202,7 +348,8 @@ const subHits = ref<string[]>([]);
 const subCount = ref<number | null>(null);
 const subErr = ref('');
 
-const subBase = computed(() => samples.value[subPick.value] ?? '');
+/** 二级匹配的物料 = 选中那条的**元素 HTML**（不是显示值，见 `pickResult` 注释） */
+const subBase = computed(() => htmlSamples.value[subPick.value] || samples.value[subPick.value] || '');
 
 async function runSub(): Promise<void> {
   const sel = subRule.value.trim();
@@ -210,7 +357,7 @@ async function runSub(): Promise<void> {
   subBusy.value = true;
   subErr.value = '';
   try {
-    const res = await probeWith(sel, subBase.value, 2000);
+    const res = await probeWith(sel, subBase.value);
     subCount.value = res.hitCount;
     subHits.value = res.samples;
     subErr.value = res.error;
@@ -221,6 +368,12 @@ async function runSub(): Promise<void> {
   } finally {
     subBusy.value = false;
   }
+}
+
+/** 点一条候选 ⇒ 填进规则框并立刻跑（0 命中时不用手抄规则） */
+function useCandidate(sel: string): void {
+  rule.value = sel;
+  void runRule();
 }
 
 function close(): void {
@@ -255,13 +408,13 @@ function close(): void {
             </template>
           </div>
           <div ref="codeEl" class="msv-code">
-            <div
-              v-for="(ln, i) in lines"
-              :key="i"
-              :data-row="i"
-              class="msv-line"
-              :class="{ 'msv-line-hit': query && hitRows[hitAt] === i, 'msv-line-mark': query && ln.includes(query) }"
-            >
+              <div
+                v-for="(ln, i) in lines"
+                :key="i"
+                :data-row="i"
+                class="msv-line"
+                :class="{ 'msv-line-hit': query && hitRows[hitAt] === i, 'msv-line-mark': query && ln.includes(query), 'msv-line-flash': flashRow === i }"
+              >
               <span class="msv-ln">{{ i + 1 }}</span>
               <!-- eslint-disable-next-line vue/no-v-html -->
               <span class="msv-tx" v-html="highlight(ln)" />
@@ -293,6 +446,14 @@ function close(): void {
               匹配结果<span v-if="samples.length">（{{ samples.length }} 条，滚轮查看；点一条 = 定位 + 设为下方二次匹配的物料）</span>
             </div>
             <div v-if="locateMiss" class="msv-err">这条结果在源码里没有连续出现（多为拼接/去标签后的文本）</div>
+            <!-- `#677` 0 命中时的候选：点一条直接填进规则框并重跑（旧版把对象 stringify 成「[object Object]」） -->
+            <div v-if="candidates.length" class="msv-cands">
+              <div class="msv-cands-title">能命中的候选（点一条直接用）</div>
+              <button v-for="(c, i) in candidates" :key="`c${i}`" class="msv-cand" :title="c.why" @click="useCandidate(c.selector)">
+                <code>{{ c.selector }}</code>
+                <span class="msv-cand-n">{{ c.hitCount }} 项</span>
+              </button>
+            </div>
             <div class="msv-hits-body">
               <div
                 v-for="(s, i) in samples"
@@ -302,10 +463,10 @@ function close(): void {
                 @click="pickResult(i)"
               >
                 <span class="msv-sample-no">{{ i + 1 }}</span>
-                <span class="msv-sample-tx">{{ s }}</span>
+                <span class="msv-sample-tx">{{ s === '' ? '（空值）' : s }}</span>
               </div>
-              <div v-if="!samples.length" class="msv-empty">
-                输入规则后点「匹配」—— 命中项会全部列在这里（列表规则命中成百上千时也只截到 2000 条）
+              <div v-if="!samples.length && !candidates.length" class="msv-empty">
+                输入规则后点「匹配」—— 命中项会全部列在这里（列表规则命中成百上千时最多列 1000 条）
               </div>
             </div>
           </div>
@@ -329,7 +490,7 @@ function close(): void {
             <div class="msv-hits-body msv-sub-body">
               <div v-for="(s, i) in subHits" :key="`s${i}`" class="msv-sample">
                 <span class="msv-sample-no">{{ i + 1 }}</span>
-                <span class="msv-sample-tx">{{ s }}</span>
+                <span class="msv-sample-tx">{{ s === '' ? '（空值）' : s }}</span>
               </div>
               <div v-if="!subHits.length" class="msv-empty">选中一条结果后填规则、点匹配 —— 这里列出它在**该条**内的命中</div>
             </div>
@@ -422,6 +583,8 @@ function close(): void {
 .msv-line { display: flex; gap: 10px; padding: 0 10px 0 0; white-space: pre-wrap; word-break: break-all; }
 .msv-line-mark { background: rgba(255, 214, 0, 0.18); }
 .msv-line-hit { background: rgba(255, 170, 0, 0.4); }
+/* `#677` 点结果跳过去的行闪一下（否则用户看不出到底跳没跳） */
+.msv-line-flash { background: rgba(43, 108, 176, 0.28); transition: background 0.2s; }
 .msv-ln {
   flex: 0 0 3.6em;
   text-align: right;
@@ -453,6 +616,20 @@ function close(): void {
 .msv-sample-no { flex: 0 0 2.4em; color: var(--text-2, #999); text-align: right; }
 .msv-sample-tx { flex: 1; min-width: 0; word-break: break-all; }
 .msv-empty { padding: 12px; font-size: 11.5px; color: var(--text-2, #888); }
+
+/* `#677` 0 命中时的候选条（可点，直接填规则并重跑） */
+.msv-cands { padding: 6px 8px; border-bottom: 1px solid var(--border, #e5e5e5); background: var(--bg-2, #fafafa); }
+.msv-cands-title { font-size: 11px; color: var(--text-2, #666); margin-bottom: 4px; }
+.msv-cand {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 2px 4px; margin-bottom: 2px;
+  border: 1px solid transparent; border-radius: 4px;
+  background: transparent; color: var(--text-1, #222);
+  cursor: pointer; text-align: left; font-size: 11.5px;
+}
+.msv-cand:hover { border-color: var(--border, #ccc); background: var(--bg-1, #fff); }
+.msv-cand code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msv-cand-n { flex: 0 0 auto; color: var(--text-2, #666); }
 
 .msv-sub { border: 1px solid var(--border, #ddd); border-radius: 6px; padding: 8px; background: var(--bg-2, #fafafa); display: flex; flex-direction: column; min-height: 0; }
 .msv-sub-head { font-size: 11.5px; color: var(--text-1, #333); margin-bottom: 6px; }

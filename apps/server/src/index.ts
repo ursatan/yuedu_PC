@@ -4469,7 +4469,12 @@ app.post<{
  *  ② 仍 0 命中 ⇒ 页面统计：HTML 给 class 频次 top N，JSON 给键路径 `$.k` / `$.k[*]`。
  */
 app.post<{
-  Body: { sourceId?: string; selector?: string; content?: string; url?: string; cs?: string; baseUrl?: string; maxCandidates?: number };
+  Body: {
+    sourceId?: string; selector?: string; content?: string; url?: string; cs?: string; baseUrl?: string;
+    maxCandidates?: number;
+    /** `#677` 样本条数 / 每条字符上限 / 值模式（见 core `SelectorProbeRequest`） */
+    sampleLimit?: number; sampleMax?: number; valueMode?: boolean;
+  };
 }>('/api/doctor/selector-probe', async (req, reply) => {
   const b = req.body ?? {};
   const selector = typeof b.selector === 'string' ? b.selector : '';
@@ -4489,6 +4494,14 @@ app.post<{
     ...(baseUrl ? { baseUrl } : {}),
     ...(typeof raw?.['jsLib'] === 'string' ? { lib: raw['jsLib'] as string } : {}),
     ...(typeof b.maxCandidates === 'number' ? { maxCandidates: b.maxCandidates } : {}),
+    /**
+     * `#677` 物料源码查看器：命中多少就回多少（旧默认只回 3 条 220 字，用户实测
+     * 「命中 10 项，下面只显示 3 项」），并且开**值模式**（`img@src` / `a@text` 回取到的值，
+     * 元素 HTML 另放 `htmlSamples` 供定位与二次匹配）。
+     */
+    ...(typeof b.sampleLimit === 'number' ? { sampleLimit: b.sampleLimit } : {}),
+    ...(typeof b.sampleMax === 'number' ? { sampleMax: b.sampleMax } : {}),
+    ...(b.valueMode === true ? { valueMode: true } : {}),
   });
   return { ...r };
 });

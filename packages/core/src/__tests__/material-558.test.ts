@@ -189,7 +189,7 @@ test('F-③ HTML：块级标签断行，但 <script>/<pre> 一个字符都不许
   const html = '<html><body><div class="a">文字</div><script>var s = "<div>x</div>";</script><pre>  keep\n  me  </pre></body></html>';
   const r = formatMaterial(html);
   assert.equal(r.kind, 'html');
-  assert.match(r.text, /\n<div class="a">/, '块级标签前断行');
+  assert.match(r.text, /\n +<div class="a">/, '块级标签前断行（并按层级缩进，`#677`）');
   assert.ok(r.text.includes('<script>var s = "<div>x</div>";</script>'), '脚本区块必须原样（插换行会改坏 JS 字符串）');
   assert.ok(r.text.includes('<pre>  keep\n  me  </pre>'), 'pre 区块必须原样');
   /**
@@ -205,4 +205,20 @@ test('F-④ 文本：折叠多余空行，行内单换行保留', () => {
   const r = formatMaterial('第一行\n第二行\n\n\n\n第三行');
   assert.equal(r.kind, 'text');
   assert.equal(r.text, '第一行\n第二行\n\n第三行');
+});
+
+test('F-⑤ HTML 缩进：嵌套块级按层级缩进，空元素不多缩一层（`#677`）', () => {
+  /**
+   * 用户实测：「格式化后还是没有缩进，看不出来层级关系」——
+   * 旧实现只断行、不缩进。缩进按标签开闭维护深度，`<img>`/`<br>` 这类空元素不算开标签
+   * （否则它后面每一行都会多缩一层，越排越歪）。
+   */
+  const r = formatMaterial('<html><body><ul><li><a href="/1">第1章</a></li></ul></body></html>');
+  const lines = r.text.split('\n');
+  assert.ok(lines.some((l) => /^ {4}<ul>/.test(l)), `ul 应在 body 内（4 空格）：${r.text}`);
+  assert.ok(lines.some((l) => /^ {6}<li>/.test(l)), `li 应在 ul 内（6 空格）：${r.text}`);
+
+  const r2 = formatMaterial('<div><img src="a.jpg"><p>x</p></div>');
+  const p = r2.text.split('\n').find((l) => l.includes('<p>')) ?? '';
+  assert.ok(p.startsWith('  ') && !p.startsWith('    '), `img 之后的 p 应与 img 同级（只缩一层）：${r2.text}`);
 });

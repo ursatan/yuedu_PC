@@ -157,6 +157,29 @@ export interface SelectorProbeRequest {
   pool?: JsSandboxPool & { __yueduWorkerPool?: boolean };
   /** 候选上限（默认 8） */
   maxCandidates?: number;
+  /**
+   * `#677` **样本条数**（默认 `SAMPLE_N` = 3）。
+   *
+   * 用户实测（物料源码查看器）：「命中 10 项，但下面列表还是显示 3 项」——
+   * `samplesOf()` 的默认只回 3 条（那是给「0 命中的候选预览」定的），
+   * 而查看器要的是**全量对照**。这里放开成请求参数，调用方自己决定。
+   */
+  sampleLimit?: number;
+  /** `#677` 每条样本的字符上限（默认 `SAMPLE_MAX` = 220；查看器传 4000） */
+  sampleMax?: number;
+  /**
+   * `#677` **值模式**：`samples` 回落**解出的值**（而不是元素 outerHTML）。
+   *
+   * 为什么需要（用户实测两个现象）：
+   *  · `img@src` 在查看器里「0 命中」—— `getElements('img@src')` 会把 `src` 当**标签名**
+   *    再选一次（上游 `getElements` 的 `@` 分段语义就是这样），必然 0；
+   *    `class.item@tag.a@href` 同理。取值的规则在引擎里走的是 `getStringList`，不是 `getElements`。
+   *  · `a@text` 「显示的是节点，不是节点的 text」—— 元素 outerHTML 确实不是用户要看的字段值。
+   *
+   * 打开后：末段是 `@属性/文本` 的规则 → 逐项取**值**；纯选择器（列表规则）仍给元素 HTML。
+   * 元素 HTML 另外放 `htmlSamples`（定位源码 / 二次匹配要用，不能被值替换掉）。
+   */
+  valueMode?: boolean;
 }
 
 export interface SelectorCandidate {
@@ -170,6 +193,14 @@ export interface SelectorProbeResult {
   ok: boolean;
   hitCount: number;
   samples: string[];
+  /**
+   * `#677` **每个命中元素的 outerHTML**（与 `samples` 同一批、同一顺序）。
+   *
+   * 只在 `valueMode` 下与 `samples` 不同（`samples` 是取到的值，这里仍是元素 HTML）；
+   * 非值模式下两者相同。查看器拿它做「定位源码行」与「二次匹配的物料」——
+   * 用户点 `img@src` 那条值时，二次匹配的物料必须是 `<img …>` 这块 HTML，不是 `https://…jpg`。
+   */
+  htmlSamples?: string[];
   /** 0 命中时的启发式候选（按命中数降序）；命中时为空数组 */
   candidates: SelectorCandidate[];
   ms: number;
@@ -899,6 +930,30 @@ function jsonKeysOf(text: string, n: number): string[] {
 const JSON_RULE_RE = /^(?:\$|@json:)/i;
 
 /**
+ * `#677` 把「取值规则」切成 `head@tail`（`img@src` → `img` + `src`）。
+ *
+ * 只按**最后一个** `@` 切：`class.item@tag.a@href` 的 head 必须是 `class.item@tag.a`
+ * （那是元素定位），tail 才是 `href`（那是取值）。切不出来就返 null，交给调用方走默认路径。
+ *
+ * 不切的情形：
+ *  · 纯脚本（`@js:` / `<js>`）—— `@` 在代码里到处都是，切了就是乱来解释；
+ *  · `@` 后面紧跟 `css/json/xpath/js:`（那是模式前缀，不是属性名）；
+ *  · `@` 在最前面或最后面（`@css:div` / `div@`），没有 head 或没有 tail。
+ */
+function splitValueTail(rule: string): { head: string; tail: string } | null {
+  const t = rule.trim();
+  if (!t) return null;
+  if (/^(?:<js>|@js:)/i.test(t)) return null;
+  const i = t.lastIndexOf('@');
+  if (i <= 0 || i === t.length - 1) return null;
+  const head = t.slice(0, i).trim();
+  const tail = t.slice(i + 1).trim();
+  if (!head || !tail) return null;
+  if (/^(?:css|json|xpath|js):/i.test(tail)) return null;
+  return { head, tail };
+}
+
+/**
  * **C. 选择器探针**：命中数 + 样本 + 0 命中的启发式候选。
  *
  * 顺序：① 原选择器 → ② 语法变体（每个都报真实命中数）→ ③ 仍 0 ⇒ 页面统计候选
@@ -941,13 +996,77 @@ export async function probeSelector(req: SelectorProbeRequest): Promise<Selector
   };
 
   try {
+    const limit = Math.max(1, Math.min(2000, Math.trunc(req.sampleLimit ?? SAMPLE_N)));
+    const maxChars = Math.max(40, Math.min(20_000, Math.trunc(req.sampleMax ?? SAMPLE_MAX)));
+    const htmlOf = (list: unknown[]): string[] =>
+      list.slice(0, limit).map((el) => sampleOf(el, maxChars));
+
+    /**
+     * `#677` **值模式**：末段是 `@属性/@text` 的规则按「取值」走，与引擎 `getStringList` 同口径。
+     *
+     * 判据只看「最后一个 `@` 后面是不是一段『取值/选择续段』」——`@css:`/`@json:`/`@xpath:`
+     * 这类**前缀**不是末段（`@css:a@href` 要切成 head=`@css:a`、tail=`href`）。
+     * `@js:` 整段是脚本：既不能当选择器、也不能当属性名 ⇒ 交给 `getStringList` 兜底。
+     */
+    if (req.valueMode) {
+      const pair = splitValueTail(sel);
+      if (pair) {
+        const headEls = (await ar.getElements(pair.head)) as unknown;
+        const headArr = (Array.isArray(headEls) ? headEls : [headEls]).filter((x) => x != null);
+        if (headArr.length) {
+          const values: string[] = [];
+          for (const item of headArr.slice(0, limit)) {
+            // 每项一个实例：内容不同，`domCache` 单槽会互相挤掉；元素入参本就零解析
+            const sub = new AnalyzeRule(env).setContent(item, req.baseUrl);
+            const v = await sub.getString(pair.tail);
+            const s = typeof v === 'string' ? v : v == null ? '' : String(v);
+            values.push(truncate(s.replace(/\s+/g, ' ').trim(), VALUE_MAX).text);
+          }
+          return {
+            ok: true,
+            hitCount: headArr.length,
+            samples: values,
+            htmlSamples: htmlOf(headArr),
+            candidates: [],
+            ms: nowMs() - t0,
+          };
+        }
+      }
+      /**
+       * 兜底**只给「整条就是取值规则」的形态**（脚本 / JSONPath）：
+       * 纯选择器（`.item`、`div.item`）必须落回元素路径 —— 那是**列表规则**，
+       * 用户要的是卡片 HTML（二次匹配的物料），不是把整张卡片的文字挤成一行。
+       */
+      const isScript = /^(?:<js>|@js:)/i.test(sel.trim());
+      if (isScript || JSON_RULE_RE.test(sel.trim())) {
+        const vals = await ar.getStringList(sel);
+        if (vals.length) {
+          return {
+            ok: true,
+            hitCount: vals.length,
+            samples: vals.slice(0, limit).map((s) => truncate(s.replace(/\s+/g, ' ').trim(), VALUE_MAX).text),
+            htmlSamples: [],
+            candidates: [],
+            ms: nowMs() - t0,
+          };
+        }
+      }
+    }
+
     const els = (await ar.getElements(sel)) as unknown[];
     const arr = (Array.isArray(els) ? els : [els]).filter((x) => x != null);
     const main = arr.length > 0 ? arr.length : JSON_RULE_RE.test(sel.trim()) ? await hitOf(sel) : 0;
     if (main > 0) {
       // JSON 命中「一个值」时 arr 可能是空的（对象/标量不是元素）⇒ 样本从 getElement 取，别给空样本
-      const samples = arr.length ? samplesOf(arr) : [sampleOf(await ar.getElement(sel))];
-      return { ok: true, hitCount: main, samples, candidates: [], ms: nowMs() - t0 };
+      const samples = arr.length ? htmlOf(arr) : [sampleOf(await ar.getElement(sel), maxChars)];
+      return {
+        ok: true,
+        hitCount: main,
+        samples,
+        htmlSamples: samples,
+        candidates: [],
+        ms: nowMs() - t0,
+      };
     }
     // ---- 0 命中：给候选 ----
     const max = Math.max(1, Math.min(20, req.maxCandidates ?? 8));

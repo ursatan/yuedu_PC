@@ -1022,6 +1022,16 @@ const tocList = computed(() => {
  *   字号入口在「设置→阅读」，主题模式入口在「设置→外观」—— 阅读浮层不再重复这两个入口。
  *   正文的取色/排版逻辑没动（`styles/reader-theme.ts`），只是不再需要这里的按钮文案与循环切换。 */
 
+/**
+ * `#677` 目录标题栏里的「加载中…」。
+ *
+ * 覆盖两种用户看得见的等待：**详情/目录在拉**（`detailLoading`）与**点了目录项、
+ * 正文在读**（`contentLoading`）。用户要求这两种提示合成一处，放在
+ * 「目录（N 章）」与「筛选框」之间居中 —— 原来是一整块 `class="empty"` 铺在目录下面，
+ * 既占高度又容易让人以为目录是空的。
+ */
+const tocLoadingNow = computed(() => r.contentLoading || r.detailLoading);
+
 const tocEmptyHint = computed(() => {
   if (tocFilter.value.trim()) return `没有匹配「${tocFilter.value}」的章节`;
   const err = r.detail?.tocError;
@@ -4274,7 +4284,12 @@ watch(
             <span v-if="isAudio && playingThis" class="rd-toc-tip">
               ▶ 正在右下角浮窗播放 · {{ audio.index + 1 }}/{{ audio.tracks.length }}
             </span>
-            <span style="flex: 1"></span>
+            <!-- `#677` 用户要求：「目录加载中」和「点目录后的加载中」都挪到**标题栏中间**
+                 （「目录（N 章）」与右侧筛选框之间），居中显示。
+                 原来它是一整块独立提示（`class="empty"`）铺在目录下方，既占地方又像「目录是空的」。 -->
+            <div class="rd-toc-mid">
+              <span v-if="tocLoadingNow" class="rd-toc-loading">加载中…</span>
+            </div>
             <!-- ③-1 筛选 + 正序/倒序（右侧） -->
             <input
               v-model="tocFilter" class="rd-toc-filter" type="search"
@@ -4315,7 +4330,9 @@ watch(
           </div><!-- /det-wrap -->
         </template>
 
-        <div v-if="r.contentLoading || r.detailLoading" class="empty">加载中…</div>
+        <!-- `#677` 这块「加载中…」只在**没有目录标题栏**时兜底（详情未到手 / directRead 直达阅读）。
+             详情页在时，加载提示已经挪进「目录（N 章）」标题栏中间，见 `.rd-toc-mid`。 -->
+        <div v-if="(r.contentLoading || r.detailLoading) && (!r.detail || r.directRead)" class="empty">加载中…</div>
       </div>
       <!-- ★ 页脚（`#221`）：**固定悬浮**、不随正文滚动；显隐由 `footerMode` 决定。 -->
       <ReaderTipBar
@@ -4953,6 +4970,13 @@ watch(
 /* 目录标题行 + 音频源操作（播放全部 / 正在播放提示） */
 .rd-toc-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .rd-toc-head .rd-chapter { margin: 14px 0 8px; }
+/* `#677` 标题栏中间的加载态（左：目录（N 章）／右：筛选+正序倒序） */
+.rd-toc-mid { flex: 1; display: flex; justify-content: center; min-width: 0; }
+.rd-toc-loading {
+  font-size: 12px; color: var(--muted);
+  animation: rd-toc-pulse 1.2s ease-in-out infinite;
+}
+@keyframes rd-toc-pulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
 .rd-toc-tip { font-size: 11.5px; color: var(--muted); margin-left: auto; }
 .rd-media-go { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; font-size: 12.5px; color: var(--muted); }
 .rd-toolbar { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
