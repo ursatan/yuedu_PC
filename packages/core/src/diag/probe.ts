@@ -27,6 +27,7 @@
 import { createVariableStore } from '../store';
 import { resolveUrl } from '../net/url-resolve';
 import { AnalyzeRule } from '../selector/analyze';
+import { getResultLast } from '../selector/css';
 // `#553` 源桩唯一实现 + 可克隆字段快照（引擎同一份，探针不再自建半套）
 import { makeSourceStub } from '../source-stub';
 import { cloneableFieldsOf, createHybridJsEvaluator } from '../selector/js';
@@ -206,6 +207,13 @@ export interface SelectorProbeResult {
   ms: number;
   error?: string;
   code?: string;
+  /**
+   * `#678` **命中但取值全空**时的解释（值模式）。
+   *
+   * 典型：`h3@a` —— `@` 的最后一段一律当**属性名**（`attr("a")` ⇒ 空），
+   * 要看文字必须写 `h3@a@text`。不说清的话界面上只有一片「（空值）」，看不出该改哪里。
+   */
+  note?: string;
 }
 
 /** 单值展示上限（超长只回前缀，避免把 6MB 页面回灌给前端） */
@@ -926,6 +934,9 @@ function jsonKeysOf(text: string, n: number): string[] {
   return out.slice(0, n * 3);
 }
 
+/** `#678` 末段「取值关键字」集合（与 `selector/css.ts` 的 `GET_RESULT_KEYWORD_RE` 一致） */
+const RESULT_KEYWORD_RE = /^(text|textNodes|ownText|html|all)$/;
+
 /** JSON 规则（`$.…` / `$[…]` / `@json:`）——命中数口径与 CSS 不同，见 `hitOf` 注释 */
 const JSON_RULE_RE = /^(?:\$|@json:)/i;
 
@@ -1016,12 +1027,36 @@ export async function probeSelector(req: SelectorProbeRequest): Promise<Selector
         if (headArr.length) {
           const values: string[] = [];
           for (const item of headArr.slice(0, limit)) {
-            // 每项一个实例：内容不同，`domCache` 单槽会互相挤掉；元素入参本就零解析
-            const sub = new AnalyzeRule(env).setContent(item, req.baseUrl);
-            const v = await sub.getString(pair.tail);
-            const s = typeof v === 'string' ? v : v == null ? '' : String(v);
-            values.push(truncate(s.replace(/\s+/g, ' ').trim(), VALUE_MAX).text);
+            /**
+             * ★ `#678` **末段一律按 `getResultLast` 取值**，不要拿它当选择器再选一次。
+             *
+             * 用户实测反例：`h3@a` 在查看器里显示了「神秘复苏」（文字），而引擎里
+             * `h3@a` = `attr("a")` ⇒ **空**（要看文字得写 `h3@a@text`）。
+             * 根因是值模式里用了 `getString(tail)`：`getString('a')` 是「选 a 再取文本」，
+             * 与「`@` 末段当属性名」完全是两回事。这里改用与引擎同一份 `getResultLast`。
+             */
+            const dom = item as { querySelectorAll?: unknown };
+            let v = '';
+            if (typeof dom?.querySelectorAll === 'function') {
+              v = getResultLast([item as Element], pair.tail)[0] ?? '';
+            } else {
+              // 非 DOM（worker 回来的 jsoup 桥 / 纯文本节点）⇒ 退回同一个 AnalyzeRule 的取值路径
+              const sub = new AnalyzeRule(env).setContent(item, req.baseUrl);
+              const r2 = await sub.getString(pair.tail);
+              v = typeof r2 === 'string' ? r2 : r2 == null ? '' : String(r2);
+            }
+            values.push(truncate(v.replace(/\s+/g, ' ').trim(), VALUE_MAX).text);
           }
+          const allEmpty = values.every((s) => s === '');
+          /**
+           * 全空时给一句话：用户写 `h3@a` 的本意是「h3 里的 a」，但 **`@` 的最后一段是属性名**，
+           * 所以引擎取到的是空。不说清的话，这里只会显示一片「（空值）」，看不出该改成 `@text`。
+           */
+          const note =
+            allEmpty && !RESULT_KEYWORD_RE.test(pair.tail)
+              ? `末段「${pair.tail}」按**属性名**取值，结果全为空：引擎里 \`@\` 的最后一段一律当属性名（不是选择器）`
+                + ` ⇒ 「${sel}」取到的就是空。要文字写 \`@text\`，要链接/属性写 \`@href\` / \`@src\` …`
+              : undefined;
           return {
             ok: true,
             hitCount: headArr.length,
@@ -1029,6 +1064,7 @@ export async function probeSelector(req: SelectorProbeRequest): Promise<Selector
             htmlSamples: htmlOf(headArr),
             candidates: [],
             ms: nowMs() - t0,
+            ...(note ? { note } : {}),
           };
         }
       }

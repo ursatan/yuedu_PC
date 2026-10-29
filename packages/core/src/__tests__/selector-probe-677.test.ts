@@ -63,3 +63,22 @@ test('P-⑥ 值模式：末段是选择续段时按「head 选元素 + tail 继�
   assert.equal(r.hitCount, 3);
   assert.deepEqual(r.samples, ['/399/', '/399/', '/400/']);
 });
+
+test('P-⑦ `h3@a` 在引擎里是**空**（末段当属性名），要文字必须 `@text`（`#678` 用户质疑）', async () => {
+  const html = '<div class="itemtxt"><h3><b>06</b><a href="/220/">神秘复苏</a></h3></div>';
+  /**
+   * 用户看到查看器把 `h3@a` 显示成「神秘复苏」后质疑：不是应该 `h3@a@text` 才取文字么？
+   * 对。上游 `getResultList` 先按 `@` 切，最后一段交给 `getResultLast`：
+   * 非关键字 ⇒ `element.attr(lastRule)` ⇒ `attr("a")` ⇒ 空。
+   */
+  const bare = await probeSelector({ selector: 'h3@a', content: html, valueMode: true });
+  assert.equal(bare.hitCount, 1, '元素命中 1 个（h3）');
+  assert.deepEqual(bare.samples, [''], '值必须为空（旧实现错把它当选择器取文本）');
+  assert.match(String(bare.note), /属性名/, '要对「全空」给出解释：末段一律当属性名');
+
+  const text = await probeSelector({ selector: 'h3@a@text', content: html, valueMode: true });
+  assert.deepEqual(text.samples, ['神秘复苏']);
+
+  const href = await probeSelector({ selector: 'h3@a@href', content: html, valueMode: true });
+  assert.deepEqual(href.samples, ['/220/']);
+});

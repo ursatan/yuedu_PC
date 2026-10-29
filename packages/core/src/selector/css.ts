@@ -243,7 +243,14 @@ function elementsSingle(temp: Element, rule: string): Element[] {
 }
 
 // ---- 属性指令（对齐 getResultLast） ----
-function getResultLast(elements: Element[], lastRule: string): string[] {
+/**
+ * 末段取值的**唯一**实现（对齐上游 `AnalyzeByJSoup.getResultLast`，:236-295）。
+ *
+ * ★ `#678` 导出给选择器探针用：查看器的「值模式」必须和引擎**同一口径**。
+ * 之前探针自己拿 `getString(tail)` 求值 ⇒ 把 `h3@a` 的末段当**选择器**，回了文字
+ * （引擎里 `h3@a` 是 `attr("a")` ⇒ **空**）。用户一眼看出不对：「不是应该 h3@a@text 才匹配到文字么」。
+ */
+export function getResultLast(elements: Element[], lastRule: string): string[] {
   const textS: string[] = [];
   switch (lastRule) {
     case 'text':

@@ -145,6 +145,12 @@ const samples = ref<string[]>([]);
 const htmlSamples = ref<string[]>([]);
 const candidates = ref<Array<{ selector: string; hitCount: number; why: string }>>([]);
 const ms = ref(0);
+/**
+ * `#678` **命中但取值全空**时的解释（探针给的）。
+ * 典型 `h3@a`：`@` 最后一段一律当属性名 ⇒ 引擎取到空，要文字得写 `@text`。
+ * 不显示的话界面只有一片「（空值）」，看不出该改哪里。
+ */
+const ruleNote = ref('');
 const locateMiss = ref(false);
 
 type ProbeResp = {
@@ -154,6 +160,7 @@ type ProbeResp = {
   candidates?: unknown;
   ms?: number;
   error?: string;
+  note?: string;
 };
 
 async function probeWith(selector: string, content: string): Promise<{
@@ -163,6 +170,7 @@ async function probeWith(selector: string, content: string): Promise<{
   candidates: Array<{ selector: string; hitCount: number; why: string }>;
   ms: number;
   error: string;
+  note: string;
 }> {
   const r = await fetch('/api/doctor/selector-probe', {
     method: 'POST',
@@ -201,6 +209,7 @@ async function probeWith(selector: string, content: string): Promise<{
       })),
     ms: typeof j.ms === 'number' ? j.ms : 0,
     error: String(j.error ?? ''),
+    note: String(j.note ?? ''),
   };
 }
 
@@ -218,6 +227,7 @@ async function runRule(): Promise<void> {
     candidates.value = res.candidates;
     ms.value = res.ms;
     errText.value = res.error;
+    ruleNote.value = res.note;
     subPick.value = 0;
     subHits.value = [];
     subCount.value = null;
@@ -226,6 +236,7 @@ async function runRule(): Promise<void> {
     samples.value = [];
     htmlSamples.value = [];
     candidates.value = [];
+    ruleNote.value = '';
     errText.value = e instanceof Error ? e.message : String(e);
   } finally {
     busy.value = false;
@@ -439,6 +450,8 @@ function close(): void {
               </span>
               <span v-if="errText" class="msv-err">{{ errText }}</span>
             </div>
+            <!-- `#678` 命中但取值全空时的一句解释（例：`h3@a` 在引擎里取到空，要文字写 `h3@a@text`） -->
+            <div v-if="ruleNote" class="msv-note">{{ ruleNote }}</div>
           </div>
 
           <div class="msv-hits">
@@ -606,6 +619,17 @@ function close(): void {
 .msv-rule-actions { margin-top: 6px; }
 .msv-rule-stat { font-size: 12px; }
 .msv-err { color: #c0392b; font-size: 11.5px; }
+/* `#678` 取值全空时的解释（提示怎么改规则，不是报错） */
+.msv-note {
+  margin-top: 6px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-1, #333);
+  background: rgba(255, 196, 0, 0.14);
+  border-left: 2px solid #d9a600;
+  border-radius: 4px;
+}
 
 .msv-hits { flex: 1; display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--border, #ddd); border-radius: 6px; overflow: hidden; }
 .msv-hits-head { padding: 6px 8px; font-size: 11.5px; color: var(--text-2, #666); background: var(--bg-2, #f6f6f6); border-bottom: 1px solid var(--border, #e5e5e5); }
