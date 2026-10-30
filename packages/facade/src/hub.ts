@@ -1424,6 +1424,14 @@ export class EngineHub {
        * `exploreInfo/exploreToc/exploreContent` 三段分别落结果。
        */
       checkDiscoveryDeep?: boolean;
+      /**
+       * `#692` **指定发现分类**（规则工坊「发现全链」：用户点哪个分类胶囊就跑哪条）。
+       *
+       * 上游/本仓默认行为是「打第一个有 url 的分类」（`pickFirstExploreUrl`），
+       * 工坊里用户只想验自己正在写的那一条 ⇒ 允许直接指定 `{key, value}`，
+       * 给了它就**跳过 home 与自动挑选**（少一次请求，且结果对应到用户选的分类）。
+       */
+      explorePick?: { key: string; value: string };
       /** 校验失败时：源注释追加 //error 信息 + 分组追加「校验失败」标签（用于筛选） */
       markOnError?: boolean;
       /** `#200` 走哪一档流量限额：单个校验 = instant（默认）；批量校验 = batch */
@@ -1503,8 +1511,15 @@ export class EngineHub {
                           const ch = d.chapters[0] as { payload?: unknown } | undefined;
                           const c = (await this.content(sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope)) as {
                             paragraphs?: unknown[];
+                            media?: { url?: string };
                           };
-                          if (!c.paragraphs || c.paragraphs.length === 0) fail('content', '搜索正文失效');
+                          /**
+                           * `#692` **影视/音频源的「正文」是播放直链**（`media.url`），没有段落
+                           * —— 实测荔枝短剧：`paragraphs=0` 而 `media.url` 是 m3u8，
+                           * 旧判据（`paragraphs.length > 0`）会让这类源**永远在最后一段判红**，
+                           * 而它其实是通的。⇒ 段落或直接链任一非空即算通过。
+                           */
+                          if ((!c.paragraphs || c.paragraphs.length === 0) && !c.media?.url) fail('content', '搜索正文失效');
                           else pass('content');
                         } catch (e) {
                           if (!isSkippable(e)) fail('content', '搜索正文失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
@@ -1534,6 +1549,18 @@ export class EngineHub {
         // `#472` 深校验用卡：home 直接给卡片 > 分类第一张
         let deepExploreCard: { payload?: unknown } | undefined;
         try {
+          /**
+           * `#692` 用户显式指定了分类 ⇒ 直接打它（不再 home + 自动挑第一个）。
+           * 语义与下面分支一致：只认 `items.length > 0`，空则记「发现失效」。
+           */
+          if (opts.explorePick && opts.explorePick.value) {
+            const c = await this.category(sourceId, { [opts.explorePick.key]: opts.explorePick.value }, 1, scope);
+            if (c.items.length === 0) fail('explore', '发现失效（该分类 0 条）');
+            else {
+              pass('explore');
+              deepExploreCard = c.items[0] as { payload?: unknown } | undefined;
+            }
+          } else {
           const r = await this.home(sourceId, 1, scope);
           if (r.items.length > 0) {
             pass('explore');
@@ -1552,6 +1579,7 @@ export class EngineHub {
                 deepExploreCard = c.items[0] as { payload?: unknown } | undefined;
               }
             }
+          }
           }
         } catch (e) {
           if (!isSkippable(e)) fail('explore', '发现失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
@@ -1581,8 +1609,10 @@ export class EngineHub {
                       const ch = d.chapters[0] as { payload?: unknown } | undefined;
                       const c2 = (await this.content(sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope)) as {
                         paragraphs?: unknown[];
+                        media?: { url?: string };
                       };
-                      if (!c2.paragraphs || c2.paragraphs.length === 0) fail('exploreContent', '发现正文失效');
+                      // `#692` 同搜索链：影视/音频源的正文 = `media.url`（没有段落）
+                      if ((!c2.paragraphs || c2.paragraphs.length === 0) && !c2.media?.url) fail('exploreContent', '发现正文失效');
                       else pass('exploreContent');
                     } catch (e) {
                       if (!isSkippable(e)) fail('exploreContent', '发现正文失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));

@@ -846,7 +846,16 @@ export interface VerifyOutcome {
   stages: Partial<Record<string, { ok: boolean; error?: string }>>;
 }
 
-export async function verifySource(id: string, opts: { keyword?: string; markOnError?: boolean } = {}): Promise<VerifyOutcome> {
+/**
+ * `#692` 全链试跑（规则工坊右栏）：
+ *  · `checkSearch`/`checkDiscovery` 二选一 ⇒ 一次只跑一条链（搜索全链 / 发现全链）；
+ *  · `checkDiscoveryDeep` 让发现链继续走 详情→目录→正文；
+ *  · `explorePick` 指定发现分类（点哪个胶囊跑哪条）。
+ */
+export async function verifySource(
+  id: string,
+  opts: { keyword?: string; markOnError?: boolean; checkSearch?: boolean; checkDiscovery?: boolean; checkDiscoveryDeep?: boolean; explorePick?: { key: string; value: string } } = {},
+): Promise<VerifyOutcome> {
   const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/verify`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

@@ -26,6 +26,12 @@ import {
 
 // `#550` 失败归因表（与源医生同一份判据；纯字符串匹配，无 LLM、无网络）
 import { diagnoseFailure } from '@yuedu/core/diagnose'; // 纯字符串匹配，**不走 core 全量**（否则 jsdom/node:vm 进浏览器包）
+/**
+ * `#692` 全链试跑要用到：`runAction`（读 home 拿分类胶囊）与 `verifySource`（跑完整链）。
+ * 注意 `verifySource` 的 types 是 `VerifyOutcome`（含分段 stages），别再自己拼一次请求。
+ */
+import { runAction, verifySource } from '../api';
+import type { VerifyOutcome } from '../api';
 
 const route = useRoute();
 const router = useRouter();
@@ -206,18 +212,7 @@ function pick(id: string) {
 function jumpSection(id: string) {
   activeSection.value = id;
 }
-/**
- * `#691` 「▶ 试跑」按钮：**只把注意力带到右栏，不再自动发请求**。
- *
- * 旧实现是「滚到右栏 + 立刻 `doRun()`」，而 `doRun` 跑的是右栏上次选中的动作
- * （可能是 `content`，需要 bookUrl；也可能是别的源的残留参数）⇒ 用户看到一次莫名其妙的失败，
- * 又不知道它到底跑了什么 —— 这正是「单源调试完全不起作用」的来源。
- * 现在按钮语义收窄成「定位」，真正的执行只有一个入口：右栏的「▶ 运行这个动作」。
- */
-function onDebug() {
-  ss.dbgSourceId = pickedId.value;
-  document.querySelector('.ws-right')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-}
+/* `#692` 「▶ 试跑」按钮已从编辑器移除（各字段自带试跑），这里的 onDebug 随之删除。 */
 function onRenamed(newId: string) {
   // `#268`：占位源保存成功 ⇒ 真源已入库（保存时取的名字），清掉草稿
   st.clearDraft();
@@ -228,6 +223,171 @@ function onRenamed(newId: string) {
 /* ==================================================================
  * `#429` 站点探查（右侧调试区底部折叠区块）
  * ================================================================== */
+
+/* ==================================================================
+ * `#692` 本源试跑：**搜索全链 / 发现全链** 两条链（取代旧的单动作下拉）
+ *
+ * 旧右栏是「动作下拉 + keyword」，而 home/category 返回的是同一坨 JSON、
+ * detail/content 又缺参数直接报错 —— 对「我正在写这条规则对不对」毫无帮助。
+ * 现在一次只跑**一条完整链**（搜索：搜索→详情→目录→正文；发现：发现→详情→目录→正文），
+ * 逐段回 ✓/✗ + 错误，就是 Legado 调试里那条信息流。
+ * 后端能力本来就有（`hub.verifySource` 的 stages），只是此前一次请求把两条链都打了。
+ * ================================================================== */
+type ChainTab = 'search' | 'discover';
+const chainTab = ref<ChainTab>('search');
+const runKeyword = ref('');
+/** 发现链接 / 分类 value（留空 ⇒ 后端按「第一个有 url 的分类」跑） */
+const runExploreValue = ref('');
+const chainRunning = ref(false);
+const chainResult = ref<VerifyOutcome | null>(null);
+const chainError = ref('');
+/** 源的 `ruleSearch.checkKeyWord`（胶囊上要显示它的真实值） */
+const checkKeyword = ref('');
+/** home 返回的、带 url 的分类（胶囊） */
+const exploreCats = ref<Array<{ key: string; value: string; title: string }>>([]);
+const exploreLoading = ref(false);
+const exploreErr = ref('');
+
+const STAGE_NAME: Record<string, string> = {
+  search: '搜索', info: '详情', toc: '目录', content: '正文',
+  explore: '发现', exploreInfo: '详情', exploreToc: '目录', exploreContent: '正文',
+};
+const SEARCH_FLOW = ['search', 'info', 'toc', 'content'] as const;
+const DISCOVER_FLOW = ['explore', 'exploreInfo', 'exploreToc', 'exploreContent'] as const;
+
+/** 信息流：没跑到的段显示「…」（上游短路后后面的段本来就不会有结果） */
+const chainFlow = computed(() => {
+  const r = chainResult.value;
+  const order = chainTab.value === 'search' ? SEARCH_FLOW : DISCOVER_FLOW;
+  if (!r) {
+    return order.map((k) => ({ key: k, name: STAGE_NAME[k] ?? k, state: 'pending' as const, ok: false, error: '' }));
+  }
+  return order.map((k) => {
+    const st = r.stages[k as keyof typeof r.stages];
+    return {
+      key: k,
+      name: STAGE_NAME[k] ?? k,
+      state: st ? (st.ok ? ('pass' as const) : ('fail' as const)) : ('pending' as const),
+      ok: !!st?.ok,
+      error: st && !st.ok ? String(st.error ?? '') : '',
+    };
+  });
+});
+
+/** 切到「发现全链」时才去读分类（避免每次切源都白打一次 home） */
+async function loadExploreCats(): Promise<void> {
+  if (!pickedId.value || pickedId.value.startsWith('draft:')) {
+    exploreCats.value = [];
+    return;
+  }
+  exploreLoading.value = true;
+  exploreErr.value = '';
+  try {
+    /**
+     * 分类名的字段名是 **`name` 不是 `title`**（`UnifiedFilter.options[]` 的契约，
+     * 实测荔枝短剧 58 个分类全是 `{name,value,layout}`；写成 title 会全部显示 undefined）。
+     */
+    const r = (await runAction(pickedId.value, 'home', {})) as {
+      filters?: Array<{ key?: string; options?: Array<{ value?: string; name?: string; title?: string; header?: boolean }> }>;
+    };
+    const out: Array<{ key: string; value: string; title: string }> = [];
+    for (const f of r.filters ?? []) {
+      for (const o of f.options ?? []) {
+        // 与后端 `pickFirstExploreUrl` 同一口径：跳过标题项、跳过没 value 的（控件类）
+        if (!o.value || o.header) continue;
+        out.push({
+          key: String(f.key ?? 'explore'),
+          value: String(o.value),
+          title: String(o.name ?? o.title ?? o.value).slice(0, 18),
+        });
+      }
+      if (out.length >= 6) break;
+    }
+    exploreCats.value = out.slice(0, 6);
+    if (!out.length) exploreErr.value = '该源 home 没有返回可请求的分类';
+  } catch (e) {
+    exploreErr.value = String(e instanceof Error ? e.message : e).slice(0, 120);
+    exploreCats.value = [];
+  } finally {
+    exploreLoading.value = false;
+  }
+}
+
+function onDiscoverTab(): void {
+  chainTab.value = 'discover';
+  if (!exploreCats.value.length && !exploreLoading.value) void loadExploreCats();
+}
+
+/** 搜索全链（keyword 为空 ⇒ 用输入框里的） */
+async function runSearchChain(preset?: string): Promise<void> {
+  const kw = (preset ?? runKeyword.value).trim();
+  if (preset) runKeyword.value = preset;
+  if (!pickedId.value || pickedId.value.startsWith('draft:')) {
+    chainError.value = '先保存这个源（占位源还没入库）';
+    return;
+  }
+  chainRunning.value = true;
+  chainError.value = '';
+  chainResult.value = null;
+  try {
+    chainResult.value = await verifySource(pickedId.value, {
+      keyword: kw || undefined,
+      checkSearch: true,
+      checkDiscovery: false,
+      checkDiscoveryDeep: false,
+    });
+  } catch (e) {
+    chainError.value = String(e instanceof Error ? e.message : e).slice(0, 200);
+  } finally {
+    chainRunning.value = false;
+  }
+}
+
+/** 发现全链（指定分类 ⇒ 只打那一条；留空 ⇒ 后端挑第一个有 url 的分类） */
+async function runDiscoverChain(pick?: { key: string; value: string }): Promise<void> {
+  if (!pickedId.value || pickedId.value.startsWith('draft:')) {
+    chainError.value = '先保存这个源（占位源还没入库）';
+    return;
+  }
+  if (pick) runExploreValue.value = pick.value;
+  const typed = runExploreValue.value.trim();
+  const usePick = pick ?? (typed ? { key: exploreCats.value[0]?.key ?? 'explore', value: typed } : undefined);
+  chainRunning.value = true;
+  chainError.value = '';
+  chainResult.value = null;
+  try {
+    chainResult.value = await verifySource(pickedId.value, {
+      checkSearch: false,
+      checkDiscovery: true,
+      checkDiscoveryDeep: true, // 发现链要继续走 详情→目录→正文，否则只验到「分类有卡片」
+      ...(usePick ? { explorePick: usePick } : {}),
+    });
+  } catch (e) {
+    chainError.value = String(e instanceof Error ? e.message : e).slice(0, 200);
+  } finally {
+    chainRunning.value = false;
+  }
+}
+
+/** 换源 ⇒ 清掉上一条链的结果（别让上个源的结论挂在界面上误导） */
+watch(pickedId, () => {
+  chainResult.value = null;
+  chainError.value = '';
+  exploreCats.value = [];
+  checkKeyword.value = '';
+  if (!pickedId.value || pickedId.value.startsWith('draft:')) return;
+  void (async () => {
+    try {
+      const j = (await (await fetch(`/api/sources/${encodeURIComponent(pickedId.value)}`)).json()) as {
+        raw?: { ruleSearch?: { checkKeyWord?: string } };
+      };
+      checkKeyword.value = String(j.raw?.ruleSearch?.checkKeyWord ?? '').trim();
+    } catch {
+      /* 取不到就不显示这个胶囊 */
+    }
+    if (chainTab.value === 'discover') void loadExploreCats();
+  })();
+});
 
 const reconOpen = ref(false);
 
@@ -662,79 +822,102 @@ async function copyImgRule(): Promise<void> {
         :initial-raw="st.draft?.raw"
         :tab="activeSection"
         @saved="st.loadMeta(true)"
-        @debug="onDebug"
         @renamed="onRenamed"
       />
       <div v-else class="card empty">左侧选择一个源开始编辑。</div>
     </div>
 
-    <!-- 右：单源调试 -->
+    <!-- 右：本源试跑（两条全链）+ 图片工具（`#692`） -->
     <div class="ws-right card">
-      <div class="sec-head" style="padding: 12px 14px 0">
+      <!-- 标题固定不动（sticky）：滚信息流时始终知道「在跑哪个源」 -->
+      <div class="chain-head">
         <h2>本源试跑</h2>
-      </div>
-      <div style="padding: 10px 14px; display: flex; flex-direction: column; gap: 8px">
-        <!--
-          `#691` **去掉右栏自己的源下拉**：它与左栏选中的源重复，默认停在列表第一个源上，
-          用户点「▶ 调试」看到的却是别的源的结果 —— 这就是「单源调试完全不起作用」的由来。
-          现在永远跑**左侧正在编辑的那个源**，标题下面直接写明是谁。
-        -->
-        <div class="ws-meta" style="font-size: 11.5px">
-          跑在：<b>{{ picked ? (picked.name || picked.id) : '（左侧先选一个源）' }}</b>
-        </div>
-        <div class="ws-meta" style="font-size: 11px; line-height: 1.5">
-          动作 = 引擎的一次请求：<code>home</code> 取发现入口、<code>category</code> 取分类列表、
-          <code>search</code> 搜关键词（填在下面）、<code>detail</code>/<code>toc</code>/<code>content</code> 取详情/目录/正文。
-        </div>
-        <div class="toolbar" style="flex-direction: column; align-items: stretch">
-          <select v-model="ss.dbgAction" style="width: 100%">
-            <option v-for="a in st.allActions" :key="a" :value="a">{{ a }}</option>
-          </select>
-          <input v-model="ss.dbgKeyword" placeholder="keyword / id" style="width: 100%" />
-          <button class="btn sm primary" :disabled="ss.dbgRunning || !pickedId" @click="ss.doRun()">
-            {{ ss.dbgRunning ? '运行中…' : '▶ 运行这个动作' }}
-          </button>
-        </div>
-        <div class="ws-channels">
-          <span class="cat-label">通道</span>
-          <span class="tag" v-for="a in st.allActions" :key="a">{{ a }}</span>
-        </div>
-        <!-- `#550` 诊断卡：错误码 → 原因 → 下一步（无 LLM） -->
-        <div v-if="debugDiagnosis" class="diag-card" :class="debugDiagnosis.severity">
-          <div class="diag-head">
-            <span class="diag-code">{{ debugDiagnosis.code }}</span>
-            <span class="diag-title">{{ debugDiagnosis.title }}</span>
-          </div>
-          <div class="diag-cause">{{ debugDiagnosis.cause }}</div>
-          <ol v-if="debugDiagnosis.next.length" class="diag-next">
-            <li v-for="(s, i) in debugDiagnosis.next" :key="i">{{ s }}</li>
-          </ol>
-        </div>
-        <div v-if="ss.dbgError" class="err-text">{{ ss.dbgError }}</div>
-        <pre v-if="ss.dbgOutput" class="dbg-out">{{ ss.dbgOutput }}</pre>
+        <div class="chain-src">跑在：<b>{{ picked ? (picked.name || picked.id) : '（左侧先选一个源）' }}</b></div>
       </div>
 
-      <!-- `#429` 站点探查：折叠区块（默认收起），全部走既有 /api/proxy + 前端纯函数 -->
+      <div class="chain-tabs">
+        <button class="chain-tab" :class="{ on: chainTab === 'search' }" @click="chainTab = 'search'">搜索全链</button>
+        <button class="chain-tab" :class="{ on: chainTab === 'discover' }" @click="onDiscoverTab()">发现全链</button>
+      </div>
+
+      <!-- 搜索全链 -->
+      <div v-if="chainTab === 'search'" class="chain-body">
+        <input
+          v-model="runKeyword" class="chain-in"
+          placeholder="搜索关键词" @keydown.enter="runSearchChain()"
+        />
+        <button class="btn sm primary" :disabled="chainRunning || !pickedId" @click="runSearchChain()">
+          {{ chainRunning ? '全链试跑中…' : '全链试跑' }}
+        </button>
+        <div class="chain-caps">
+          <button
+            class="cap" :disabled="chainRunning || !checkKeyword"
+            :title="checkKeyword ? `用源的校验关键字「${checkKeyword}」跑` : '该源没配 checkKeyWord'"
+            @click="runSearchChain(checkKeyword)"
+          >校验关键字 (checkKeyWord){{ checkKeyword ? `：${checkKeyword}` : '（未配置）' }}</button>
+          <button class="cap" :disabled="chainRunning" @click="runSearchChain('我的')">我的</button>
+        </div>
+      </div>
+
+      <!-- 发现全链 -->
+      <div v-else class="chain-body">
+        <input
+          v-model="runExploreValue" class="chain-in mono"
+          placeholder="发现链接 / 分类 value（留空 = 第一个分类）" @keydown.enter="runDiscoverChain()"
+        />
+        <button class="btn sm primary" :disabled="chainRunning || !pickedId" @click="runDiscoverChain()">
+          {{ chainRunning ? '全链试跑中…' : '全链试跑' }}
+        </button>
+        <div class="chain-caps">
+          <span v-if="exploreLoading" class="chain-hint">读取分类…</span>
+          <template v-else-if="exploreCats.length">
+            <button
+              v-for="c in exploreCats" :key="c.key + c.value"
+              class="cap" :disabled="chainRunning"
+              :title="`跑分类：${c.value}`" @click="runDiscoverChain(c)"
+            >{{ c.title }}</button>
+          </template>
+          <span v-else class="chain-hint">{{ exploreErr || '该源 home 没有返回可请求的分类' }}</span>
+        </div>
+      </div>
+
+      <!-- 信息流（对齐 Legado 调试：一段一结果，失败的段直接把错误贴出来） -->
+      <div class="chain-flow">
+        <div v-if="chainRunning" class="chain-hint">正在跑{{ chainTab === 'search' ? '搜索' : '发现' }}全链…（搜索→详情→目录→正文 逐段返回）</div>
+        <template v-else-if="chainResult">
+          <div class="chain-sum" :class="chainResult.ok ? 'ok' : 'bad'">
+            {{ chainResult.ok ? '✅ 全链通过' : '❌ 全链失败' }} · {{ chainResult.respondTime }}ms
+          </div>
+          <div class="chain-msg">{{ chainResult.message }}</div>
+          <div
+            v-for="(row, i) in chainFlow" :key="row.key"
+            class="chain-stage" :class="{ bad: row.state === 'fail', pending: row.state === 'pending' }"
+          >
+            <span class="chain-no">{{ i + 1 }}</span>
+            <span class="chain-name">{{ row.name }}</span>
+            <span class="chain-mark">{{ row.state === 'pass' ? '✓' : row.state === 'fail' ? '✗' : '…' }}</span>
+            <span v-if="row.error" class="chain-err">{{ row.error }}</span>
+          </div>
+        </template>
+        <div v-else-if="chainError" class="err-text">{{ chainError }}</div>
+        <div v-else class="chain-hint">选一条链，点「全链试跑」（或点下面的胶囊）。</div>
+      </div>
+
+      <!-- 图片工具（原「站点探查」）：只留封面/图片解密这一件事 -->
       <section class="recon">
         <button class="recon-head" @click="reconOpen = !reconOpen">
           <span class="recon-caret" :class="{ on: reconOpen }">▶</span>
-          <span>站点探查</span>
-          <span class="recon-hint">{{ reconOpen ? '收起' : '抓页 · 扫码 · 解码' }}</span>
+          <span>图片工具</span>
+          <span class="recon-hint">{{ reconOpen ? '收起' : '封面/图片解密' }}</span>
         </button>
 
         <div v-if="reconOpen" class="recon-body">
-          <!-- 源 + URL + 抓取：源跟随左侧选中（与「本源试跑」同一个，不再给第二个下拉） -->
           <div class="recon-in" style="display: flex; align-items: center; gap: 6px">
-            <span class="recon-hint">探查源</span>
+            <span class="recon-hint">源</span>
             <b style="font-size: 11.5px">{{ picked ? (picked.name || picked.id) : '（左侧先选一个源）' }}</b>
           </div>
-          <input v-model="reconUrl" class="recon-in mono" placeholder="https://…（默认取源 sourceUrl）" />
-          <button class="btn sm primary" :disabled="reconBusy" @click="reconFetch()">
-            {{ reconBusy ? '抓取中…' : '抓取' }}
-          </button>
-          <div v-if="reconError" class="err-text">{{ reconError }}</div>
 
-          <!-- `#691` 封面解密诊断：直连 vs 代理，看魔数下结论 -->
+          <!-- ① 封面解密诊断：直连 vs 代理，看魔数下结论 -->
           <div class="cv-probe">
             <div class="cv-probe-head">
               <span>封面解密诊断</span>
@@ -772,138 +955,19 @@ async function copyImgRule(): Promise<void> {
             </template>
           </div>
 
-          <!-- 分 Tab -->
-          <div class="recon-tabs">
-            <button
-              v-for="t in RECON_TABS" :key="t.id"
-              class="recon-tab" :class="{ on: reconTab === t.id }"
-              @click="reconTab = t.id"
-            >{{ t.name }}</button>
-          </div>
-
-          <!-- 概览 -->
-          <div v-if="reconTab === 'overview'" class="recon-sec">
-            <div class="recon-kv"><b>状态</b><span>{{ reconStatus ?? '—' }}</span></div>
-            <div class="recon-kv"><b>字节</b><span>{{ reconBytes ?? '—' }}</span></div>
-            <div class="recon-kv"><b>type</b><span class="mono">{{ reconContentType || '—' }}</span></div>
-            <div v-if="hasRecon" class="recon-kv"><b>内联脚本</b><span>{{ reconScripts.inline.length }} 个 · 媒体 {{ reconMedia.length }} 条</span></div>
-            <div v-if="!hasRecon" class="recon-empty">填 URL 后点「抓取」。</div>
-            <pre v-else-if="reconPretty.isJson" class="recon-pre">{{ reconPretty.pretty }}</pre>
-          </div>
-
-          <!-- 脚本 -->
-          <div v-else-if="reconTab === 'scripts'" class="recon-sec">
-            <div v-if="!hasRecon" class="recon-empty">先抓取</div>
-            <template v-else>
-              <div class="recon-title">内联脚本 {{ reconScripts.inline.length }} 个</div>
-              <div v-for="s in reconScripts.inline" :key="s.index" class="recon-item">
-                <div class="recon-meta">#{{ s.index }} · {{ s.length }} 字符</div>
-                <pre class="recon-pre">{{ s.preview }}</pre>
-              </div>
-              <div class="recon-title">外部脚本 {{ reconScripts.external.length }} 个</div>
-              <div v-for="(u, i) in reconScripts.external" :key="i" class="recon-url mono">{{ u }}</div>
-            </template>
-          </div>
-
-          <!-- 全局变量 -->
-          <div v-else-if="reconTab === 'globals'" class="recon-sec">
-            <div v-if="!hasRecon" class="recon-empty">先抓取</div>
-            <template v-else>
-              <div class="recon-title">疑似解码参数 {{ reconDecodeParams.length }} 个</div>
-              <div v-for="p in reconDecodeParams" :key="p.name" class="recon-param">
-                <code>{{ p.name }}</code> = <b>{{ p.value }}</b>
-              </div>
-              <div class="recon-title">声明变量 {{ reconGlobals.length }} 个</div>
-              <div v-for="g in reconGlobals" :key="g.name" class="recon-gv">
-                <code>{{ g.name }}</code><span class="recon-val mono">{{ g.value }}</span>
-              </div>
-            </template>
-          </div>
-
-          <!-- 锚点 -->
-          <div v-else-if="reconTab === 'anchors'" class="recon-sec">
-            <div v-if="!hasRecon" class="recon-empty">先抓取</div>
-            <template v-else>
-              <div class="recon-title">class 频次（前 20）</div>
-              <div class="recon-chips">
-                <span v-for="c in reconAnchors.classes" :key="c.value" class="recon-chip">{{ c.value }} <i>{{ c.count }}</i></span>
-              </div>
-              <div class="recon-title">id 频次（前 20）</div>
-              <div class="recon-chips">
-                <span v-for="c in reconAnchors.ids" :key="c.value" class="recon-chip">{{ c.value }} <i>{{ c.count }}</i></span>
-              </div>
-            </template>
-          </div>
-
-          <!-- 媒体 -->
-          <div v-else-if="reconTab === 'media'" class="recon-sec">
-            <div v-if="!hasRecon" class="recon-empty">先抓取</div>
-            <div v-else-if="!reconMedia.length" class="recon-empty">无媒体命中</div>
-            <template v-else>
-              <div v-for="(h, i) in reconMedia" :key="i" class="recon-media">
-                <span class="tag">{{ h.kind }}</span>
-                <span class="recon-url mono">{{ h.url }}</span>
-              </div>
-            </template>
-          </div>
-
-          <!-- 隐藏通道 -->
-          <div v-else-if="reconTab === 'hidden'" class="recon-sec">
-            <div class="recon-title">URL 本体</div>
-            <div class="recon-url mono">{{ reconHidden.base || '—' }}</div>
-            <template v-if="reconHidden.js !== undefined">
-              <div class="recon-title">JS 段</div>
-              <pre class="recon-pre">{{ reconHidden.js }}</pre>
-            </template>
-            <template v-if="reconHidden.optionsRaw !== undefined">
-              <div class="recon-title">选项 JSON</div>
-              <pre class="recon-pre">{{ reconHidden.optionsOk ? JSON.stringify(reconHidden.options, null, 2) : reconHidden.optionsRaw }}</pre>
-              <div v-if="reconHidden.optionsOk === false" class="err-text">{{ reconHidden.optionsError }}</div>
-            </template>
-            <div v-if="reconHidden.js === undefined && reconHidden.optionsRaw === undefined" class="recon-empty">
-              URL 里没有 @js: 段或 ,{…} 尾巴
-            </div>
-          </div>
-
-          <!-- 解码链（手动台，只读） -->
-          <div v-else-if="reconTab === 'decode'" class="recon-sec">
-            <textarea v-model="dToken" class="recon-in mono" rows="3" placeholder="token（如 40v2kv2b…）"></textarea>
-            <div class="recon-grid">
-              <label>radix<input v-model.number="dRadix" type="number" class="recon-in" /></label>
-              <label>sep<input v-model="dSep" class="recon-in mono" /></label>
-              <label>xor<input v-model.number="dXor" type="number" class="recon-in" /></label>
-            </div>
-            <div class="recon-kv"><b>① 分段</b><span>{{ xorResult.parts.length }} 段</span></div>
-            <div v-if="xorResult.error" class="err-text">{{ xorResult.error }}</div>
-            <div class="recon-title">① 结果（进制 + 异或 → fromCharCode）</div>
-            <pre class="recon-pre">{{ xorResult.text || '（空）' }}</pre>
-            <div class="recon-kv">
-              <b>长度</b>
-              <span>{{ xorResult.text.length }} 字符 · {{ xorIsB64 ? '像 base64 ✅' : '不像 base64 ⚠️' }}</span>
-            </div>
-
-            <div class="recon-title">② AES-CBC 解密（WebCrypto，key/iv 按 UTF-8 字节）</div>
-            <label class="recon-full">key<input v-model="dKey" class="recon-in mono" placeholder="16/24/32 字节" /></label>
-            <label class="recon-full">iv<input v-model="dIv" class="recon-in mono" placeholder="16 字节" /></label>
-            <button class="btn sm" :disabled="aesBusy || !xorResult.text" @click="runAes">
-              {{ aesBusy ? '解密中…' : '解密' }}
-            </button>
-            <template v-if="aesOk === true">
-              <div class="recon-title">明文</div>
-              <pre class="recon-pre">{{ aesOut }}</pre>
-            </template>
-            <div v-if="aesErr" class="err-text">{{ aesErr }}</div>
-          </div>
-
-          <!-- `#443` 图片解密规则生成 -->
-          <div v-else-if="reconTab === 'imgdec'" class="recon-sec">
+          <!--
+            ② **解码链**（＝原「图片解密规则生成」）：封面解密诊断告诉你「该不该解」，
+            这一块告诉你「用什么解」—— 从站点 JS 抽候选 key/iv，拿一张真密文图试解
+            （判据是图片魔数），产出可直接粘进源 `coverDecodeJs` 的规则。
+            目标只有一个：**生成封面/图片解密规则**，所以其余探查能力都撤了。
+          -->
+          <div class="recon-sec">
             <div class="recon-note">
-              用于「站点把图片加密、靠自己的 JS 解密渲染」的源：从站点 JS 抽 key/iv，
-              拿一张真密文图试解（以图片魔数为判据），产出可直接粘进源
-              <b>coverDecodeJs</b> 的规则（封面与正文图都会走它）。
+              站点把图片加密、靠自己的 JS 解密后才渲染时用：填站点 JS 地址 + 一张密文图，
+              自动抽 key/iv 并试解（魔数判据），产出 <b>coverDecodeJs</b>。
             </div>
             <label class="recon-full">JS 地址
-              <input v-model="imgJsUrl" class="recon-in mono" list="imgJsList" placeholder="https://…/js/zzz.js" />
+              <input v-model="imgJsUrl" class="recon-in mono" list="imgJsList" placeholder="https://…/js/xxx.js" />
             </label>
             <datalist id="imgJsList">
               <option v-for="u in reconScriptUrls" :key="u" :value="u"></option>
@@ -929,37 +993,6 @@ async function copyImgRule(): Promise<void> {
               </div>
               <pre class="recon-pre">{{ imgRule }}</pre>
             </template>
-          </div>
-
-          <!-- API 探测 -->
-          <div v-else class="recon-sec">
-            <input v-model="probeUrl" class="recon-in mono" placeholder="API URL" />
-            <div class="recon-row">
-              <select v-model="probeMethod" class="recon-in" style="width: 76px">
-                <option value="GET">GET</option>
-                <option value="POST">POST</option>
-              </select>
-              <button class="btn sm" @click="probeUrl = reconUrl">用上面 URL</button>
-              <button class="btn sm primary" :disabled="probeBusy" @click="runProbe()">
-                {{ probeBusy ? '请求中…' : '发送' }}
-              </button>
-            </div>
-            <textarea
-              v-if="probeMethod === 'POST'" v-model="probeBody"
-              class="recon-in mono" rows="3" placeholder="POST body（text/plain 原文）"
-            ></textarea>
-            <div v-if="probeErr" class="err-text">{{ probeErr }}</div>
-            <div v-if="probeStatus !== null" class="recon-kv"><b>状态</b><span>{{ probeStatus }}</span></div>
-            <pre v-if="probeOut" class="recon-pre">{{ probeOut.slice(0, 20000) }}</pre>
-          </div>
-
-          <!-- 结论块（可复制） -->
-          <div class="recon-report">
-            <div class="recon-title">
-              结论块
-              <button class="btn sm" style="margin-left: auto" @click="copyRecon">{{ reconCopied ? '已复制' : '复制' }}</button>
-            </div>
-            <pre class="recon-pre">{{ reconMd }}</pre>
           </div>
         </div>
       </section>
@@ -1035,7 +1068,50 @@ async function copyImgRule(): Promise<void> {
 .sec-tab.on { background: rgba(108, 124, 255, 0.16); border-color: var(--acc-dim); color: #fff; }
 /* `#691` 中/右两栏与左栏同高（钉死，不随内容变化；内部各自滚动） */
 .ws-mid { min-width: 0; display: flex; flex-direction: column; height: var(--ws-h); min-height: 0; overflow: auto; }
+/* `#692` 编辑器本身撑满中栏：字段少的源也不会只占半截（内容少时高度不变） */
+.ws-mid > * { flex: 1; min-height: 0; }
 .ws-right { position: sticky; top: 0; height: var(--ws-h); overflow: auto; }
+
+/* ── `#692` 本源试跑（两条全链） ────────────────────────────── */
+.chain-head { position: sticky; top: 0; z-index: 2; background: var(--bg-1); padding: 12px 14px 6px; }
+.chain-head h2 { margin: 0; font-size: 13px; }
+.chain-src { margin-top: 4px; font-size: 11px; color: var(--muted); }
+.chain-tabs { display: flex; gap: 6px; padding: 0 14px 8px; }
+.chain-tab {
+  flex: 1; padding: 6px 8px; font-size: 11.5px; cursor: pointer; font-family: var(--font);
+  background: var(--bg-2); color: var(--muted); border: 1px solid var(--line); border-radius: 7px;
+}
+.chain-tab.on { background: rgba(108, 124, 255, 0.16); border-color: var(--acc-dim); color: #fff; }
+.chain-body { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 10px; }
+.chain-in {
+  width: 100%; padding: 6px 8px; font-size: 11.5px; border-radius: 6px;
+  background: var(--bg-0); border: 1px solid var(--line); color: var(--text-0); font-family: var(--font);
+}
+.chain-caps { display: flex; flex-wrap: wrap; gap: 5px; }
+.chain-caps .cap {
+  padding: 3px 9px; font-size: 11px; border-radius: 999px; cursor: pointer;
+  background: var(--bg-2); border: 1px solid var(--line); color: var(--text-1); font-family: var(--font);
+}
+.chain-caps .cap:hover:not(:disabled) { border-color: var(--acc-dim); color: var(--text-0); }
+.chain-caps .cap:disabled { opacity: 0.45; cursor: not-allowed; }
+.chain-hint { font-size: 11px; color: var(--muted); line-height: 1.5; }
+.chain-flow { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border); }
+.chain-sum { font-size: 12px; font-weight: 600; }
+.chain-sum.ok { color: #4ade80; }
+.chain-sum.bad { color: #f87171; }
+.chain-msg { font-size: 11px; color: var(--muted); line-height: 1.5; word-break: break-all; }
+.chain-stage {
+  display: grid; grid-template-columns: 18px 44px 16px minmax(0, 1fr);
+  gap: 6px; align-items: start; font-size: 11.5px;
+  padding: 5px 8px; border-radius: 6px; background: var(--bg-0); border: 1px solid var(--line);
+}
+.chain-stage.bad { border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.08); }
+.chain-stage.pending { opacity: 0.55; }
+.chain-no { color: var(--muted); }
+.chain-name { color: var(--text-0); }
+.chain-mark { text-align: center; font-weight: 700; }
+.chain-stage.bad .chain-mark { color: #f87171; }
+.chain-err { font-size: 11px; color: #fca5a5; line-height: 1.45; word-break: break-all; }
 .ws-channels { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
 .dbg-out {
   background: var(--bg-0); border: 1px solid var(--border); border-radius: 8px;

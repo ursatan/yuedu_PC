@@ -3737,7 +3737,20 @@ app.post<{ Params: { id: string }; Body: { value?: string } }>('/api/sources/:id
 });
 
 // 在线校验（复刻 Legado 书源校验：搜索→发现→详情→目录→正文）
-app.post<{ Params: { id: string }; Body: { keyword?: string; checkDomain?: boolean; checkContent?: boolean; markOnError?: boolean; checkDiscoveryDeep?: boolean } }>(
+// `#692` Body 新增 `checkSearch` / `checkDiscovery`（二选一，一次只跑一条链）与 `explorePick`（指定发现分类）。
+app.post<{
+  Params: { id: string };
+  Body: {
+    keyword?: string;
+    checkDomain?: boolean;
+    checkContent?: boolean;
+    markOnError?: boolean;
+    checkDiscoveryDeep?: boolean;
+    checkSearch?: boolean;
+    checkDiscovery?: boolean;
+    explorePick?: { key: string; value: string };
+  };
+}>(
   '/api/sources/:id/verify',
   async (req, reply) => {
     try {
@@ -3747,6 +3760,20 @@ app.post<{ Params: { id: string }; Body: { keyword?: string; checkDomain?: boole
         checkContent: req.body?.checkContent,
         markOnError: req.body?.markOnError,
         checkDiscoveryDeep: req.body?.checkDiscoveryDeep,
+        /**
+         * `#692` 规则工坊「全链试跑」的三个开关：
+         *  · `checkSearch` / `checkDiscovery` 二选一 —— 搜索全链不跑发现、发现全链不跑搜索
+         *    （旧接口两者默认都开，一次请求打两条链，工坊里看不出到底哪条挂了）；
+         *  · `explorePick` 指定要跑的发现分类（点哪个胶囊跑哪条）。
+         */
+        ...(typeof req.body?.checkSearch === 'boolean' ? { checkSearch: req.body.checkSearch } : {}),
+        ...(typeof req.body?.checkDiscovery === 'boolean' ? { checkDiscovery: req.body.checkDiscovery } : {}),
+        ...(req.body?.explorePick &&
+        typeof req.body.explorePick === 'object' &&
+        typeof (req.body.explorePick as { key?: unknown }).key === 'string' &&
+        typeof (req.body.explorePick as { value?: unknown }).value === 'string'
+          ? { explorePick: req.body.explorePick as { key: string; value: string } }
+          : {}),
       });
       if (req.body?.markOnError) persistSource(req.params.id); // 打标/清标都落盘
       return r;
