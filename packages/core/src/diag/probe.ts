@@ -941,6 +941,25 @@ function jsonKeysOf(text: string, n: number): string[] {
 const COMPOSITE_RE = /&&|\|\||%%/;
 
 /**
+ * `#685` 规则里是否含 **JS 段**（`<js>…</js>` 或 `@js:`），**任意位置都算**。
+ *
+ * 对齐上游 `AnalyzeRule.splitSourceRule`（`:593-636`）：它用 `JS_PATTERN` 在整串里扫，
+ * 扫到前后的文本各自成段 ⇒ `选择器 + 换行 + <js>` 是合法写法（`result` = 前一段输出）。
+ * 探针若把含 JS 段的整串当选择器，必然 0 命中。
+ */
+const HAS_JS_SEGMENT_RE = /<js>[\s\S]*?<\/js>|@js:/i;
+
+/**
+ * `#685` **单 token 规则**（`a` / `title` / `href`）—— 没有 `@`、没有任何选择器符号。
+ *
+ * 它在两处含义不同：**取值位置**当属性名/关键字（`attr("href")`），**列表位置**当元素选择器。
+ * 查看器无从判断用户填在哪儿，只能把两种口径都说明白。
+ */
+const SINGLE_TOKEN_RULE_RE = /^[A-Za-z_][\w-]*$/;
+
+
+
+/**
  * `#684` 从右往左找**括号外**的最后一个 `@`（`[` `]` `(` `)` 内的不算）。
  *
  * 为什么需要：XPath 的 `[@attr="v"]`、CSS 的 `[href="v"]` 都含 `@`，而 `@` 同时也是
@@ -1008,6 +1027,16 @@ function splitValueTail(rule: string): { head: string; tail: string } | null {
   head = head.replace(/\/$/, '').trim();
   if (!head || !tail) return null;
   if (/^(?:css|json|xpath|js):/i.test(tail)) return null;
+  /**
+   * ★ `#685` **末段是「选择器简写」时不是取值段**（`tag.a` / `class.x` / `id.y` / `children` / `text.前缀`）。
+   *
+   * 用户最常见的**列表规则**就长这样：`class.chapter@tag.li`。它作为取值规则会变成
+   * `attr("tag.li")` ⇒ 空（上游确实如此），但没人会这么写取值；
+   * 查看器若按取值走，就会对一条完全正常的列表规则显示「命中 N 项（空值）」—— 误导。
+   * 上游 `ElementsSingle.getElementsSingle` 里这五个前缀本来就是**选择简写**（`AnalyzeByJSoup.kt:305-316`），
+   * 所以这里把它们留给元素路径。
+   */
+  if (/^(?:tag|class|id|children|text)\./i.test(tail) || tail === 'children') return null;
   return { head, tail };
 }
 
@@ -1067,6 +1096,57 @@ export async function probeSelector(req: SelectorProbeRequest): Promise<Selector
      * `@js:` 整段是脚本：既不能当选择器、也不能当属性名 ⇒ 交给 `getStringList` 兜底。
      */
     if (req.valueMode) {
+      /**
+       * `#685` **单 token 且是取值关键字**（`text` / `html` / `all` / `ownText` / `textNodes`）⇒ 取值。
+       *
+       * 旧实现把它丢进元素路径：`getElements("text")` 在本仓会命中「含自有文本的元素」（一串元素），
+       * 而引擎里 `text` 是关键字 ⇒ 当前元素的全部文本。用户看着「`text` 怎么回了一堆 HTML」就是这里。
+       */
+      if (SINGLE_TOKEN_RULE_RE.test(sel) && RESULT_KEYWORD_RE.test(sel)) {
+        const vals = await ar.getStringList(sel);
+        if (vals.length) {
+          return {
+            ok: true,
+            hitCount: vals.length,
+            samples: vals.slice(0, limit).map((s) => truncate(s.replace(/\s+/g, ' ').trim(), VALUE_MAX).text),
+            htmlSamples: [],
+            candidates: [],
+            ms: nowMs() - t0,
+            note: `\`${sel}\` 是**取值关键字**（不是标签名）：取值位置得到当前内容里的${sel === 'text' ? '全部文本' : sel}。`,
+          };
+        }
+      }
+
+      /**
+       * ★ `#685` **规则里任何位置出现 JS 段（`<js>…</js>` / `@js:`）⇒ 整条交 `getStringList`**。
+       *
+       * 用户实测：`script[id="__NUXT_DATA__"]` + 换行 + `<js>…</js>` 在查看器里
+       * 「0 命中 · 选择器没匹配到元素」，而同一条规则喂给引擎 `getString` 能正常解出 m3u8 地址
+       * ⇒ **查看器没按段求值**：它把整串（含 `<js>` 块）当一条 CSS 选择器丢给 `getElements`，必然 0。
+       *
+       * 上游 `AnalyzeRule.splitSourceRule`（`:593-636`）是用 `JS_PATTERN` **在整串里扫** `<js>`/`@js:`，
+       * 前面的文本成为 Default 段、后面成为 Js 段 —— 也就是说「选择器 + 换行 + `<js>`」是合法写法，
+       * 且 `result` 传的就是前一段的输出。查看器必须沿用同一套切分。
+       */
+      if (HAS_JS_SEGMENT_RE.test(sel)) {
+        const vals = await ar.getStringList(sel);
+        if (vals.length) {
+          return {
+            ok: true,
+            hitCount: vals.length,
+            samples: vals.slice(0, limit).map((s) => truncate(s.replace(/\s+/g, ' ').trim(), VALUE_MAX).text),
+            // JS 段可能把元素集合当 `result`，但输出的已经是值 ⇒ 二次匹配没有可用物料
+            htmlSamples: [],
+            candidates: [],
+            ms: nowMs() - t0,
+            note:
+              '这条规则含 JS 段（`<js>…</js>` 或 `@js:`）：按上游口径切成「前面的选择器段 + JS 段」依次求值，'
+              + '`result` 是前一段的输出（选择器段无 `@text` 时给的是文本）。'
+              + '因为结果是脚本算出来的，**不能再拿它做二次匹配的物料**。',
+          };
+        }
+      }
+
       /**
        * ★ `#679` **复合规则（`&&` / `||` / `%%`）不能按最后一个 `@` 切**。
        *
@@ -1195,6 +1275,29 @@ export async function probeSelector(req: SelectorProbeRequest): Promise<Selector
     if (main > 0) {
       // JSON 命中「一个值」时 arr 可能是空的（对象/标量不是元素）⇒ 样本从 getElement 取，别给空样本
       const samples = arr.length ? htmlOf(arr) : [sampleOf(await ar.getElement(sel), maxChars)];
+      /**
+       * `#685` **单 token（`a` / `title` / `href`）是双义的**，必须点明，否则用户会以为
+       * 「`a` 和 `a@text` 结果一样」，或以为「`href` 取不到值」：
+       *
+       * | 用在 | 引擎口径（上游 `AnalyzeByJSoup`） |
+       * |-|-|
+       * | **取值位置**（chapterName / chapterUrl…） | 末段（无 `@` 则整条）是**属性名/关键字**：`attr("a")` ⇒ 空；取不到属性时本仓会回落成「当选择器取文本」 |
+       * | **列表位置**（bookList / chapterList） | 走 `getElements` ⇒ 元素集合（本查看器上面列的就是这个） |
+       *
+       * 所以这里额外把「按取值口径会得到什么」写进 note —— 一条规则到底是元素还是值，
+       * 取决于它被填在哪个字段，查看器无从判断，只能两种都告诉用户。
+       */
+      let note: string | undefined;
+      if (req.valueMode && SINGLE_TOKEN_RULE_RE.test(sel)) {
+        const asValue = (await ar.getString(sel).catch(() => '')) || '';
+        const shown = asValue.trim() === '' ? '（空）' : `「${truncate(asValue.replace(/\s+/g, ' ').trim(), 60).text}」`;
+        note = RESULT_KEYWORD_RE.test(sel)
+          ? `\`${sel}\` 是取值关键字 ⇒ 取值位置得到 ${shown}；列表位置按元素返回（见上）。`
+          : `\`${sel}\` 没有 \`@\` 取值段：**取值位置**（chapterName / chapterUrl 等）会先按**属性名**取 \`attr("${sel}")\`，`
+            + `取不到属性时本仓回落成「当选择器取文本」⇒ 本物料上得到 ${shown}；`
+            + `**列表位置**（bookList / chapterList）按元素返回（就是上面这些）。`
+            + ` 要明确取文本写 \`${sel}@text\`，要元素就别加 \`@\`。`;
+      }
       return {
         ok: true,
         hitCount: main,
@@ -1202,7 +1305,31 @@ export async function probeSelector(req: SelectorProbeRequest): Promise<Selector
         htmlSamples: samples,
         candidates: [],
         ms: nowMs() - t0,
+        ...(note ? { note } : {}),
       };
+    }
+    /**
+     * `#685` **单 token 作为「属性规则」时元素路径会 0 命中**，但它在取值位置完全合法。
+     *
+     * 语料实测：`chapterUrl: "href"`（241 处）、`chapterName: "title"`（69 处）这类写法很多，
+     * 引擎走 `attr("href")` 能出值 —— 查看器用元素路径找 `<href>` 标签必然 0，
+     * 于是显示「0 命中 · 选择器没匹配到元素」，看着像规则坏了。
+     */
+    if (req.valueMode && SINGLE_TOKEN_RULE_RE.test(sel)) {
+      const asValue = (await ar.getString(sel).catch(() => '')) || '';
+      if (asValue.trim() !== '') {
+        return {
+          ok: true,
+          hitCount: 1,
+          samples: [truncate(asValue.replace(/\s+/g, ' ').trim(), VALUE_MAX).text],
+          htmlSamples: [],
+          candidates: [],
+          ms: nowMs() - t0,
+          note:
+            `\`${sel}\` 不是元素名，而是**属性名 / 取值关键字**：取值位置（chapterUrl / chapterName …）按 `
+            + `\`attr("${sel}")\` 取到了值（见上）。它当列表规则用才是 0 命中（页面里没有 \`<${sel}>\` 元素）。`,
+        };
+      }
     }
     // ---- 0 命中：给候选 ----
     const max = Math.max(1, Math.min(20, req.maxCandidates ?? 8));
