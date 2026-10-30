@@ -6,6 +6,7 @@
  */
 
 import { splitCombinator } from './rule-analyzer';
+import { getResultLast } from './css';
 import type { AnalyzeEnv } from './types';
 
 function nodeToString(node: Node): string {
@@ -72,8 +73,15 @@ export function xpathGetElements(rule: string, roots: Element[], _env: AnalyzeEn
   const lists: Element[][] = [];
   for (const part of parts) {
     if (!part) continue;
+    /**
+     * `#686` 取元素路径**忽略** jsoup 风格尾缀（`//li@text` 这类误写）：
+     * 剥掉尾缀照常返回元素，总比整条规则抛「XPath 语法错」让上层判失败好。
+     * 真正的取值请走 `getString` / `getStringList`（`xpathGetStringList` 会按尾缀取值）。
+     */
+    const t = splitXpathTail(part);
+    const xp = t ? t.xp : part;
     const els = roots.flatMap((r) =>
-      evalSnapshot(part, r).filter((n) => n.nodeType === 1) as Element[],
+      evalSnapshot(xp, r).filter((n) => n.nodeType === 1) as Element[],
     );
     if (els.length) {
       lists.push(els);
@@ -89,12 +97,35 @@ export function xpathGetElements(rule: string, roots: Element[], _env: AnalyzeEn
   return lists.flat();
 }
 
+/**
+ * `#686` **XPath + jsoup 风格尾缀**（`//a@text`、`//div[…]@html`）。
+ *
+ * XPath 1.0 里 `@` 只有「属性轴」一种含义，**必须**写成 `/@href`；写成 `@text` 会被当成
+ * 「名为 text 的属性」而语法错（jsdom 报 `Unparsed tokens: @ text`）。
+ * 但书源作者常把 jsoup 的尾缀习惯带到 XPath 上 —— 语料实测确有这种写法
+ * （`🔞腐小说` 的正文规则 `//a[text()="下一页"]/../../../preceding-sibling::div[1]@html`）。
+ *
+ * 上游（`AnalyzeByXPath` → JsoupXpath `sel()`）遇到它同样报错 ⇒ 该源在 App 里也是空正文，
+ * 属**超集**：我们额外支持，且只在规则**确实以 `@名字` 结尾、且 `@` 前不是 `/`** 时才切
+ * （`//a/@href` 是合法 XPath 属性轴，绝不能动）。
+ */
+function splitXpathTail(part: string): { xp: string; tail: string } | null {
+  const m = /([^/])@([A-Za-z_][\w-]*)$/.exec(part.trim());
+  if (!m) return null;
+  const xp = part.trim().slice(0, part.trim().length - (m[2] as string).length - 1).trim();
+  if (!xp) return null;
+  return { xp, tail: m[2] as string };
+}
+
 export function xpathGetStringList(rule: string, roots: Element[], _env: AnalyzeEnv): string[] {
   const { parts, type } = splitCombinator(rule);
   const results: string[][] = [];
   for (const part of parts) {
     if (!part) continue;
-    const strs = roots.flatMap((r) => evalSnapshot(part, r).map(nodeToString).filter(Boolean));
+    const tail = splitXpathTail(part);
+    const strs = tail
+      ? roots.flatMap((r) => getResultLast(evalSnapshot(tail.xp, r).filter((n) => n.nodeType === 1) as Element[], tail.tail))
+      : roots.flatMap((r) => evalSnapshot(part, r).map(nodeToString).filter(Boolean));
     if (strs.length) {
       results.push(strs);
       if (type === '||') break;

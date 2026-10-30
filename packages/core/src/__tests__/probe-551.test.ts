@@ -99,18 +99,26 @@ test('B-⑨ 超长值截断但 length 报真实长度', async () => {
   assert.equal(r.length, 5_000);
 });
 
-test('B-⑩ XPath 写法错（`//h1@text`）⇒ SELECTOR_MISS，不是 UNKNOWN', async () => {
+test('B-⑩ XPath 写坏（谓词里多 `//`、`/`）⇒ SELECTOR_MISS，不是 UNKNOWN', async () => {
   /**
-   * XPath 取文本要写 `/text()`，不是 `@text`。这类笔误此前落到 `UNKNOWN`（「未识别的错误，去看 trace」），
-   * 而它其实一眼能改 —— `#551` 实测时补进归因表的一条判据，这里锁住归属。
+   * 原来这条锁的是 `//h1@text`（XPath 取文本应写 `/text()`）—— `#686` 起本仓**兼容**了
+   * 「XPath + jsoup 风格尾缀」（`xpath.ts` 的 `splitXpathTail`，上游会报错、属超集），
+   * 所以 `//h1@text` 现在能出值，不再适合当「写法错」的样本。
+   *
+   * 换成真正写坏的谓词：`[@//attr/="v"]`（多写 `//` 与 `/`）。这类笔误此前落到 `UNKNOWN`
+   * （「未识别的错误，去看 trace」），`#551` 补进归因表；`#684` 又补了 `xpath` 库的
+   * `Position N: Expected …` 形态，这里锁住归属。
    */
-  const r = await probeField({ rule: '//h1@text', content: '<html><body><h1>标题</h1></body></html>' });
+  const r = await probeField({ rule: '//h1[@//x/="1"]', content: '<html><body><h1>标题</h1></body></html>' });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'SELECTOR_MISS');
-  assert.match(r.error ?? '', /XPath|Unparsed/);
+  assert.match(r.error ?? '', /XPath|Unparsed|Position|nodeTest/);
   // 正确写法能出值（同一份内容 ⇒ 证明不是内容的问题）
   const ok = await probeField({ rule: '//h1/text()', content: '<html><body><h1>标题</h1></body></html>' });
   assert.equal(ok.value, '标题');
+  // `@text` 尾缀：`#686` 起的超集能力，顺带锁住（否则下次有人「统一」掉它，源会静默回空）
+  const tail = await probeField({ rule: '//h1@text', content: '<html><body><h1>标题</h1></body></html>' });
+  assert.equal(tail.value, '标题', 'XPath + jsoup 尾缀属刻意支持的超集（见 #686）');
 });
 
 /* ---------------- C. 选择器探针 ---------------- */
