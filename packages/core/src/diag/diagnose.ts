@@ -135,6 +135,32 @@ const RULES: readonly Rule[] = [
     severity: 'warn',
   },
   {
+    /**
+     * `#688` **规则 JS 的「类型用错」** —— 与「引擎能力缺口」必须分开。
+     *
+     * 实测（橙果短剧 `ruleContent.content`）：规则是 `script[id="__NUXT_DATA__"]` + `<js>result.match(…)…</js>`，
+     * **取值路径**里 `result` 是字符串 ⇒ 正常出 m3u8；**取元素路径**里 `result` 是元素集合
+     * ⇒ `result.match is not a function`。
+     *
+     * 这条错误原来被下面的 `UNSUPPORTED`（`not a function`）吞掉，显示成「引擎能力缺口 / 未实现 API」，
+     * 于是用户会去翻 `capability-inventory` 找一个根本不存在的缺口。真正的改法在规则侧。
+     * 只匹配「`result.xxx` 不是函数」与「读 undefined 的属性」两种，**不碰** `java.xxx is not a function`
+     * （那才是引擎缺口，仍归 `UNSUPPORTED`）。
+     */
+    re: /result\.[A-Za-z_$][\w$]* is not a function|Cannot read propert(?:y|ies) of (?:undefined|null)/i,
+    code: 'JS_RUNTIME',
+    title: '规则 JS 运行期出错（类型用错）',
+    cause:
+      '脚本里对 `result`（或 undefined 上的属性）用了不存在的方法 —— 最常见是 `result` 的类型随路径不同：'
+      + '**取值路径**给的是字符串，**取元素路径 / 列表字段**给的是元素集合（`result.match` 在那边必然报错）',
+    next: [
+      '先用 `String(result)` 或 `result.textContent` 取到字符串，再做正则/字符串操作',
+      '或把这条规则填在**取值字段**（content / chapterName 等），别填列表字段',
+      '查看器里点「匹配」看「值」与「元素」两种口径的差异',
+    ],
+    severity: 'error',
+  },
+  {
     re: /UNSUPPORTED|NOT_IMPLEMENTED|not a function|is not defined/i,
     code: 'UNSUPPORTED',
     title: '引擎能力缺口 / 未实现 API',
@@ -207,4 +233,4 @@ export function diagnoseFailure(input: { error?: string; result?: unknown }): Di
 }
 
 /** 表自检用（测试断言 id 唯一、每条都有下一步） */
-export const DIAGNOSE_CODES: readonly string[] = ['SOURCE_DISABLED', 'SOURCE_INVALID', 'JS_TIMEOUT', 'JS_SYNTAX', 'SELECTOR_MISS', 'EMPTY_CONTENT', 'HTTP_403', 'HTTP_429', 'NETWORK', 'UNSUPPORTED'];
+export const DIAGNOSE_CODES: readonly string[] = ['SOURCE_DISABLED', 'SOURCE_INVALID', 'JS_TIMEOUT', 'JS_SYNTAX', 'SELECTOR_MISS', 'EMPTY_CONTENT', 'HTTP_403', 'HTTP_429', 'NETWORK', 'JS_RUNTIME', 'UNSUPPORTED'];

@@ -24,6 +24,10 @@ test('错误字符串 → code 逐条对拍（表里每一行都要能被命中�
     ['request failed: 403 Forbidden', 'HTTP_403'],
     ['HTTP 429 Too Many Requests', 'HTTP_429'],
     ['fetch failed: ENOTFOUND', 'NETWORK'],
+    // `#688` 规则 JS 的类型用错 ≠ 引擎缺口：橙果短剧正文规则在**取元素路径**下 result 是元素集合
+    ['result.match is not a function', 'JS_RUNTIME'],
+    ["Cannot read properties of undefined (reading 'text')", 'JS_RUNTIME'],
+    // 引擎真缺 API 时仍归 UNSUPPORTED（新规则只认 `result.xxx`，不认别的对象）
     ['doc.selectFirst is not a function', 'UNSUPPORTED'],
   ];
   for (const [err, want] of cases) assert.equal(codeOf(err), want, `${err} 应归到 ${want}`);
