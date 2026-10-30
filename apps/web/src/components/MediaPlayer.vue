@@ -47,6 +47,8 @@ const emit = defineEmits<{
   (e: 'ready'): void;
   /** 播放进度（秒）—— 上层落盘为影视库进度条 / 续播定位（见 reader.recordProgress） */
   (e: 'progress', sec: number, dur: number): void;
+  /** `#689` 本集播完 —— 上层据此决定要不要自动连播下一集 */
+  (e: 'ended'): void;
 }>();
 
 const shell = ref<HTMLDivElement | null>(null);
@@ -115,11 +117,23 @@ let hls: Hls | null = null;
  * 暂停/播完时 `force` 补一次：否则「看到 03:20 就关掉」会丢掉最后那段进度。
  */
 let lastProgAt = 0;
+/**
+ * `#689` **记住最后播放位置**。
+ *
+ * 用户实测「播到一半卡住、过十几二十秒又从头开始」：一次网络抖动被 hls.js 判成 fatal，
+ * 我们旧的 `fail()` 会 `destroy()` + 重建播放器 ⇒ 位置归零，看起来像「自己重播了」。
+ * 任何一个重建路径（软恢复失败后 remount、线路切换）都要能**续上**，否则长视频体验直接崩。
+ */
+let lastPos = 0;
+/** 重建后要跳回的位置（`mount()` 里设，`loadedmetadata` 时用掉一次） */
+let pendingResume = 0;
+
 function reportProgress(force = false): void {
   if (!art) return;
   const d = Number(art.duration);
   const c = Number(art.currentTime);
   if (!(d > 0) || !Number.isFinite(c)) return;
+  lastPos = c;
   const now = Date.now();
   if (!force && now - lastProgAt < 4000) return;
   lastProgAt = now;
@@ -258,6 +272,34 @@ function fail(msg: string): void {
   emit('error', msg);
 }
 
+/**
+ * `#689` **软恢复**：网络抖动 / 解码小问题先就地修，**不重建播放器**（保住进度与已缓冲）。
+ *
+ * 旧实现里 hls.js 的任何一个 `fatal` 都直接 `fail()` ⇒ `destroy()` + 重建 ⇒ 从头播。
+ * 但 hls.js 把「重试耗尽」的错误标成 fatal，其中一大半是**临时性**的：
+ *   · `NETWORK_ERROR`（分片/列表超时、5xx）：`startLoad()` 让它在**当前位置**继续加载即可；
+ *   · `MEDIA_ERROR`（解码/缓冲异常）：`recoverMediaError()` 是 hls.js 官方恢复手段。
+ * 只有这两类之外、或连续软恢复仍失败，才升级到重建/换线路。
+ *
+ * 上限 2 次：真挂的流软恢复多少次都没用，别让用户干等（每次恢复本身也要十几秒）。
+ */
+let softTries = 0;
+function softRecover(type: string): boolean {
+  if (!hls || softTries >= 2) return false;
+  softTries += 1;
+  if (type === Hls.ErrorTypes.MEDIA_ERROR) {
+    errMsg.value = `解码异常，正在恢复（${softTries}/2）…`;
+    hls.recoverMediaError();
+    return true;
+  }
+  if (type === Hls.ErrorTypes.NETWORK_ERROR) {
+    errMsg.value = `网络抖动，正在续传（${softTries}/2）…`;
+    hls.startLoad();
+    return true;
+  }
+  return false;
+}
+
 function mount(): void {
   const container = shell.value;
   const u = playSrc.value;
@@ -265,6 +307,9 @@ function mount(): void {
     if (!u) fail('没有可播放的媒体地址');
     return;
   }
+  // 重建前记下位置（`destroy()` 之后 video 元素就没了）
+  pendingResume = lastPos > 5 ? lastPos : 0;
+  softTries = 0;
   destroy();
   errMsg.value = '';
   watchStage();
@@ -292,8 +337,31 @@ function mount(): void {
           fail('当前浏览器不支持 m3u8（HLS）播放');
           return;
         }
-        hls = new Hls(
-          proxyChildren.value
+        hls = new Hls({
+          /**
+           * `#689` **缓存/重试调优**（用户实测「播到一半不再加载，卡十几二十秒后从头开始」）。
+           *
+           * 旧配置是 hls.js 默认值：`fragLoadingTimeOut` 20s、`fragLoadingMaxRetry` 6、缓冲 60s 上限。
+           * 症状对得上：弱网时一个分片超时 ⇒ 走完重试链（十几秒）⇒ 被判 fatal ⇒ 旧 `fail()`
+           * 重建播放器 ⇒ **从头开始**。这里三件事一起改：
+           *   ① 缓冲给足（30s/60s）+ 限制回看（30s）—— 短剧一集 10 余分钟，缓冲越深越不容易卡；
+           *   ② 重试更密、退避更短（`fragLoadingRetryDelay` 500ms、`MaxRetryTimeout` 8s）；
+           *   ③ `nudgeMaxRetry` —— hls.js 的「卡在缓冲」自救次数（默认 3，这里给 5）。
+           */
+          maxBufferLength: 30,
+          maxMaxBufferLength: 120,
+          backBufferLength: 30,
+          lowLatencyMode: false,
+          manifestLoadingTimeOut: 15000,
+          levelLoadingTimeOut: 15000,
+          fragLoadingTimeOut: 20000,
+          manifestLoadingMaxRetry: 4,
+          levelLoadingMaxRetry: 4,
+          fragLoadingMaxRetry: 6,
+          fragLoadingRetryDelay: 500,
+          fragLoadingMaxRetryTimeout: 8000,
+          nudgeMaxRetry: 5,
+          ...(proxyChildren.value
             ? {
                 /**
                  * 子请求（分片/密钥/子播放列表）也走代理（第 2 级）。
@@ -310,10 +378,16 @@ function mount(): void {
                   );
                 },
               }
-            : {},
-        );
+            : {}),
+        });
+        // 加载成功就把软恢复计数清零（否则一次抖动过后再也不给自救机会）
+        hls.on(Hls.Events.FRAG_LOADED, () => {
+          softTries = 0;
+        });
         hls.on(Hls.Events.ERROR, (_e, data) => {
           if (!data?.fatal) return;
+          // `#689` 先软恢复（保住进度），实在不行才重建/换线路
+          if (softRecover(String(data.type ?? ''))) return;
           fail(`播放失败：${String(data.type)}/${String(data.details)}`);
         });
         // 第 0 级：直连 → 相对地址由 hls.js 原生按上游 URL 解析（最稳）
@@ -354,6 +428,16 @@ function mount(): void {
           nature.value = v.videoWidth / v.videoHeight;
           relayout();
         }
+        /**
+         * `#689` **续播**：重建/换线路后跳回原来位置（只做一次）。
+         * 放在 `loadedmetadata` 之后 —— 此时 `duration` 才可用，
+         * 否则 hls.js 还没解析出时长，`currentTime` 赋值会被丢弃（表现为「还是从头」）。
+         */
+        if (pendingResume > 0 && Number.isFinite(v.duration) && v.duration > pendingResume) {
+          const at = pendingResume;
+          pendingResume = 0;
+          v.currentTime = at;
+        }
       };
       v.addEventListener('loadedmetadata', sync);
       v.addEventListener('resize', sync);
@@ -364,7 +448,11 @@ function mount(): void {
   // 播放进度上报（节流见 reportProgress；暂停/播完强制补一次，避免丢最后一段）
   art.on('video:timeupdate', () => reportProgress());
   art.on('video:pause', () => reportProgress(true));
-  art.on('video:ended', () => reportProgress(true));
+  art.on('video:ended', () => {
+    reportProgress(true);
+    // `#689` 交给上层决定要不要连播（开关在选集列表标题栏）
+    emit('ended');
+  });
 }
 
 onMounted(() => void mount());

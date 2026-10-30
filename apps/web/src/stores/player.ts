@@ -74,6 +74,40 @@ export const usePlayerStore = defineStore('player', () => {
   const alternatives = ref<string[] | undefined>(undefined);
   const referer = ref<string | undefined>(undefined);
 
+  /**
+   * `#689` **自动连播**（本集播完自动切下一集，用户要求放进选集列表标题栏的滑块）。
+   *
+   * 默认开：短剧/影视连看是主场景，关掉比开着更烦。
+   * 持久化到 localStorage —— 这是一条**跨会话的观看偏好**，每次重开都要重新拨一次会很恼人；
+   * key 与 `stores/audio.ts` 的 `yuedu-audio-*` 同一命名法（`yuedu-player-*`）。
+   */
+  const AUTO_NEXT_KEY = 'yuedu-player-autonext';
+  /**
+   * 读偏好：**只认明确的「关」**（`0` / `false`），其余一律按开。
+   *
+   * `localStorage` 的值是外部输入（手改、旧版本、别的项目写脏同一个键），
+   * 这里不能写成 `v === '1'` —— 那样一个 `''` 或 `'true'` 就会被当成「关」，
+   * 用户会觉得「我明明开着，怎么不连播了」。宁可偏向默认值。
+   */
+  function readAutoNext(): boolean {
+    try {
+      const v = localStorage.getItem(AUTO_NEXT_KEY);
+      if (v === '0' || v === 'false') return false;
+      return true;
+    } catch {
+      return true; // 隐私模式 / 存储被禁：按默认开，不影响播放
+    }
+  }
+  const autoNext = ref(readAutoNext());
+  function setAutoNext(v: boolean): void {
+    autoNext.value = v;
+    try {
+      localStorage.setItem(AUTO_NEXT_KEY, v ? '1' : '0');
+    } catch {
+      /* 存不了就只在本次会话生效 */
+    }
+  }
+
   const cur = computed<PlayItem | null>(() => session.value?.items[session.value.index] ?? null);
   const total = computed(() => session.value?.items.length ?? 0);
   const hasPrev = computed(() => (session.value?.index ?? -1) > 0);
@@ -355,6 +389,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   return {
     session, open, listOpen, loading, err, url, format, alternatives, referer,
+    autoNext, setAutoNext,
     cur, total, hasPrev, hasNext,
     openSession, openDirect, followDirect, close, playAt, next, prev, setError,
   };

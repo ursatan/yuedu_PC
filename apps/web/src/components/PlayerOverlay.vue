@@ -83,6 +83,18 @@ watch(
 );
 
 /**
+ * `#689` **本集播完**：开了「自动连播」且有下一集就切过去。
+ *
+ * 为什么放在这一层而不是播放器里：连播要**重新解析下一集直链**（`playAt`），
+ * 那是 store 的职责；播放器只负责说「这一集结束了」（`MediaPlayer` 的 `ended` 事件）。
+ * 关掉开关时**什么都不做**（停在最后一帧，用户自己点选集），也不弹提示 —— 开关状态本身就是答案。
+ */
+function onEnded(): void {
+  if (!p.autoNext) return;
+  if (p.hasNext) p.next();
+}
+
+/**
  * 播放进度 → 观影历史 / 影视收藏（对齐 OmniFlow 的 `progressSec`/`durationSec`）。
  * 仅 `play` 模式（CMS/影视源）有此语义：`content` 模式（Legado 视频源）没有「整部影片」payload。
  * 节流在 `MediaPlayer` 内部做（≥4s 一次 + 暂停/播完强制补）。
@@ -171,6 +183,7 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
             :referer="p.referer"
             @error="p.setError($event)"
             @progress="onProgress"
+            @ended="onEnded"
           />
           <div v-else class="pl-hint">
             <span v-if="p.loading">🔍 解析播放地址中…</span>
@@ -187,6 +200,18 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
             <div class="pl-list-head">
               <span>选集（{{ epShown.length }}/{{ p.total }}）</span>
               <span style="flex: 1"></span>
+              <!-- `#689` 自动连播开关（用户要求放在选集列表标题栏）：
+                   与下方「正序/倒序」同一套 `.pl-switch` 样式，避免出现两种开关长相。 -->
+              <span
+                class="pl-autonext"
+                :title="p.autoNext ? '本集播完自动播放下一集（点击关闭）' : '本集播完停住（点击开启自动连播）'"
+              >
+                <span class="pl-order-label" :class="{ on: p.autoNext }">自动连播</span>
+                <button
+                  class="pl-switch" :class="{ on: p.autoNext }" role="switch" :aria-checked="p.autoNext"
+                  @click="p.setAutoNext(!p.autoNext)"
+                ><span class="pl-knob"></span></button>
+              </span>
               <button class="btn mini" @click="p.listOpen = false">✕</button>
             </div>
             <div class="pl-list-tools">
@@ -281,6 +306,8 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
   padding: 8px 10px; border-bottom: 1px solid var(--border);
 }
 .pl-list-tools { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+/* `#689` 自动连播开关（标题栏右侧）：与「正序/倒序」同款间距与字号 */
+.pl-autonext { display: flex; align-items: center; gap: 5px; flex: none; user-select: none; cursor: pointer; }
 .pl-ep-filter {
   flex: 1 1 auto; min-width: 0; padding: 5px 8px; border-radius: 7px;
   background: var(--bg-3); border: 1px solid var(--line); color: var(--text-0);
