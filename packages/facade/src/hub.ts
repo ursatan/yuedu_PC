@@ -152,9 +152,17 @@ class Channel<T> {
 export type AggregateEvent = EngineEvent;
 
 /** 源校验结果（复刻 Legado CheckOutcome + 分组标签） */
+/**
+ * `#693` 分段结果**带上「这一段到底拿到了什么」**（对齐 Legado 调试信息流的观感）：
+ * 只给一个 ✓ 看不出规则好坏 —— 搜索要看到条数、目录要看到章数、正文要看到字数/直链。
+ */
 export interface VerifyStage {
   ok: boolean;
   error?: string;
+  /** 结果摘要（如 `12 条` / `35 章` / `正文 5231 字`） */
+  detail?: string;
+  /** 本段耗时毫秒（Legado 调试流逐段记时，不是只有总时间） */
+  ms?: number;
 }
 export interface VerifyOutcome {
   ok: boolean;
@@ -1454,9 +1462,12 @@ export class EngineHub {
       ok = false;
       failedNames.push(error);
     };
-    const pass = (stage: keyof VerifyOutcome['stages']) => {
-      stages[stage] = { ok: true };
+    const pass = (stage: keyof VerifyOutcome['stages'], detail?: string, ms?: number) => {
+      stages[stage] = { ok: true, ...(detail ? { detail } : {}), ...(typeof ms === 'number' ? { ms } : {}) };
     };
+    /** 量一段的耗时（Legado 调试流逐段记时） */
+    const t = (): number => Date.now();
+    const since = (from: number): number => Date.now() - from;
     /** SOURCE_DISABLED / SOURCE_NOT_FOUND = 用户开关问题，视为跳过而非失败 */
     const isSkippable = (e: unknown) =>
       e instanceof EngineError && (e.code === 'SOURCE_DISABLED' || e.code === 'SOURCE_NOT_FOUND');
@@ -1488,29 +1499,33 @@ export class EngineHub {
           fail('search', '搜索链接规则为空');
         } else {
           try {
+            const tSearch = t();
             const r = await this.search(sourceId, checkKeyword, 1, scope);
             if (r.items.length === 0) fail('search', '搜索失效');
             else {
-              pass('search');
+              pass('search', `${r.items.length} 条（关键词「${checkKeyword}」）`, since(tSearch));
               // 3. 详情（Legado：取搜索第一本继续）
               if (opts.checkInfo ?? true) {
                 try {
                   const first = r.items[0] as { payload?: unknown };
+                  const tInfo = t();
                   const d = (await this.detail(sourceId, JSON.stringify(first?.payload ?? {}), undefined, scope)) as {
                     chapters?: unknown[];
+                    title?: string;
                   };
-                  pass('info');
+                  pass('info', String(d.title ?? r.items[0]?.title ?? '').slice(0, 24) || '取到详情', since(tInfo));
                   // 4. 目录
                   if (opts.checkCategory ?? true) {
                     if (!d.chapters || d.chapters.length === 0) fail('toc', '搜索目录失效');
                     else {
-                      pass('toc');
+                      pass('toc', `${d.chapters.length} 章`, since(tInfo));
                       // 5. 正文（Legado checkContent 默认开）
                       if (opts.checkContent ?? true) {
                         try {
+                          const tContent = t();
                           const ch = d.chapters[0] as { payload?: unknown } | undefined;
                           const c = (await this.content(sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope)) as {
-                            paragraphs?: unknown[];
+                            paragraphs?: string[];
                             media?: { url?: string };
                           };
                           /**
@@ -1520,7 +1535,11 @@ export class EngineHub {
                            * 而它其实是通的。⇒ 段落或直接链任一非空即算通过。
                            */
                           if ((!c.paragraphs || c.paragraphs.length === 0) && !c.media?.url) fail('content', '搜索正文失效');
-                          else pass('content');
+                          else if (c.media?.url) pass('content', '播放直链 m3u8/mp4', since(tContent));
+                          else {
+                            const chars = (c.paragraphs ?? []).reduce((n, p) => n + String(p ?? '').length, 0);
+                            pass('content', `${(c.paragraphs ?? []).length} 段 · ${chars} 字`, since(tContent));
+                          }
                         } catch (e) {
                           if (!isSkippable(e)) fail('content', '搜索正文失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
                         }
@@ -1548,6 +1567,7 @@ export class EngineHub {
       if ((opts.checkDiscovery ?? true) && typeof rule['exploreUrl'] === 'string' && rule['exploreUrl'] !== '') {
         // `#472` 深校验用卡：home 直接给卡片 > 分类第一张
         let deepExploreCard: { payload?: unknown } | undefined;
+        const tExplore = t();
         try {
           /**
            * `#692` 用户显式指定了分类 ⇒ 直接打它（不再 home + 自动挑第一个）。
@@ -1557,13 +1577,13 @@ export class EngineHub {
             const c = await this.category(sourceId, { [opts.explorePick.key]: opts.explorePick.value }, 1, scope);
             if (c.items.length === 0) fail('explore', '发现失效（该分类 0 条）');
             else {
-              pass('explore');
+              pass('explore', `${c.items.length} 条（指定分类）`, since(tExplore));
               deepExploreCard = c.items[0] as { payload?: unknown } | undefined;
             }
           } else {
           const r = await this.home(sourceId, 1, scope);
           if (r.items.length > 0) {
-            pass('explore');
+            pass('explore', `${r.items.length} 条（home 直接给卡片）`, since(tExplore));
             deepExploreCard = r.items[0] as { payload?: unknown } | undefined;
           } else {
             // 挑第一个「url 类」分类（跳过 header 标题项与 toggle/select 控件，
@@ -1575,7 +1595,7 @@ export class EngineHub {
               const c = await this.category(sourceId, { [picked.key]: picked.value }, 1, scope);
               if (c.items.length === 0) fail('explore', '发现失效');
               else {
-                pass('explore');
+                pass('explore', `${c.items.length} 条（分类 ${String(picked.value).slice(0, 40)}）`, since(tExplore));
                 deepExploreCard = c.items[0] as { payload?: unknown } | undefined;
               }
             }
@@ -1596,24 +1616,31 @@ export class EngineHub {
           const deepCard: unknown = deepExploreCard?.payload;
           if (deepCard !== undefined && deepCard !== null) {
             try {
+              const tExploreInfo = t();
               const d = (await this.detail(sourceId, JSON.stringify(deepCard), undefined, scope)) as {
                 chapters?: unknown[];
+                title?: string;
               };
-              pass('exploreInfo');
+              pass('exploreInfo', String(d.title ?? '').slice(0, 24) || '取到详情', since(tExploreInfo));
               if (opts.checkCategory ?? true) {
                 if (!d.chapters || d.chapters.length === 0) fail('exploreToc', '发现目录失效');
                 else {
-                  pass('exploreToc');
+                  pass('exploreToc', `${d.chapters.length} 章`, since(tExploreInfo));
                   if (opts.checkContent ?? true) {
                     try {
                       const ch = d.chapters[0] as { payload?: unknown } | undefined;
                       const c2 = (await this.content(sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope)) as {
-                        paragraphs?: unknown[];
+                        paragraphs?: string[];
                         media?: { url?: string };
                       };
                       // `#692` 同搜索链：影视/音频源的正文 = `media.url`（没有段落）
+                      const ms2 = since(tExploreInfo);
                       if ((!c2.paragraphs || c2.paragraphs.length === 0) && !c2.media?.url) fail('exploreContent', '发现正文失效');
-                      else pass('exploreContent');
+                      else if (c2.media?.url) pass('exploreContent', '播放直链 m3u8/mp4', ms2);
+                      else {
+                        const chars2 = (c2.paragraphs ?? []).reduce((n: number, p) => n + String(p ?? '').length, 0);
+                        pass('exploreContent', `${(c2.paragraphs ?? []).length} 段 · ${chars2} 字`, ms2);
+                      }
                     } catch (e) {
                       if (!isSkippable(e)) fail('exploreContent', '发现正文失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
                     }

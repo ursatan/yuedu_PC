@@ -1852,7 +1852,7 @@ defineExpose({ syncJsonToRaw });
     </div>
 
     <!-- 编辑区 -->
-    <div class="we-body">
+    <div class="we-body" :class="{ 'we-body-fill': tab === 'json' }">
       <!--
         提示语**整页只留这一条**，放在 tab 内容最上方（2026-09-29 用户实测 ②-a）：
         此前每个字段下面都挂一条（`RuleFieldEditor` 的 `.rfe-tip`），一屏里重复七八遍；
@@ -1953,9 +1953,13 @@ defineExpose({ syncJsonToRaw });
       </div>
       <template v-if="tab === 'json'">
         <!-- `#162`：JSON 源码 tab 单独走 JSON 语法（含折叠 + `jsonParseLinter`），
-             不再拿 JS 语法去糊 JSON；`pos-key` 让它切 tab 回来时接着上次的光标 -->
-        <CodeField v-model="jsonText" :rows="26" lang="json" pos-key="__json_src__" />
-        <div v-if="jsonError" class="err-text" style="margin-top: 6px">{{ jsonError }}</div>
+             不再拿 JS 语法去糊 JSON；`pos-key` 让它切 tab 回来时接着上次的光标。
+             `#693` 加 `fill-h` + 外层 `.we-json` ⇒ 编辑区**撑满剩余高度**
+             （旧实现是固定 26 行 ≈ 400px，下面空一大片）。 -->
+        <div class="we-json">
+          <CodeField v-model="jsonText" :rows="26" lang="json" pos-key="__json_src__" fill-h />
+          <div v-if="jsonError" class="err-text" style="flex: none; margin-top: 6px">{{ jsonError }}</div>
+        </div>
       </template>
       <template v-else-if="curTab">
         <div v-if="curTab.note" class="card empty">{{ curTab.note }}</div>
@@ -2305,6 +2309,12 @@ defineExpose({ syncJsonToRaw });
 }
 .we-tab.on { color: var(--text-0); border-bottom-color: var(--acc); background: var(--bg-2); }
 .we-body { padding: 14px; overflow: auto; flex: 1; }
+/**
+ * `#693` JSON tab：body 不再自己滚（交由编辑器内部滚），改成**撑满的 flex 容器**
+ * —— 否则编辑区高度由 `rows` 决定，下方留一大块空白。
+ */
+.we-body-fill { display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
+.we-json { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .we-cats-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 180px; overflow: auto; }
 .we-cat-chip {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;

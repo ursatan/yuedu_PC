@@ -839,11 +839,21 @@ export async function createSource(
 }
 
 // ---- 在线校验（复刻 Legado 书源校验） ----
+/**
+ * `#693` 分段结果带上**摘要与耗时**（对齐 Legado 调试信息流：不只一个 ✓，
+ * 还要看到这一段拿到了多少东西、花了多久）。
+ */
+export interface VerifyStage {
+  ok: boolean;
+  error?: string;
+  detail?: string;
+  ms?: number;
+}
 export interface VerifyOutcome {
   ok: boolean;
   message: string;
   respondTime: number;
-  stages: Partial<Record<string, { ok: boolean; error?: string }>>;
+  stages: Partial<Record<string, VerifyStage>>;
 }
 
 /**

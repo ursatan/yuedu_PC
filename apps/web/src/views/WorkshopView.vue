@@ -260,16 +260,18 @@ const chainFlow = computed(() => {
   const r = chainResult.value;
   const order = chainTab.value === 'search' ? SEARCH_FLOW : DISCOVER_FLOW;
   if (!r) {
-    return order.map((k) => ({ key: k, name: STAGE_NAME[k] ?? k, state: 'pending' as const, ok: false, error: '' }));
+    return order.map((k) => ({ key: k, name: STAGE_NAME[k] ?? k, state: 'pending' as const, ok: false, error: '', detail: '', ms: undefined }));
   }
   return order.map((k) => {
     const st = r.stages[k as keyof typeof r.stages];
     return {
       key: k,
       name: STAGE_NAME[k] ?? k,
-      state: st ? (st.ok ? ('pass' as const) : ('fail' as const)) : ('pending' as const),
+      state: st ? (st.ok ? ('pass' as const) : ('fail' as const)) : ('skipped' as const),
       ok: !!st?.ok,
       error: st && !st.ok ? String(st.error ?? '') : '',
+      detail: st?.detail ?? '',
+      ms: st?.ms,
     };
   });
 });
@@ -849,12 +851,16 @@ async function copyImgRule(): Promise<void> {
         <button class="btn sm primary" :disabled="chainRunning || !pickedId" @click="runSearchChain()">
           {{ chainRunning ? '全链试跑中…' : '全链试跑' }}
         </button>
+        <!--
+          `#693` 胶囊只显示**真实可用的关键词**：源配了 `checkKeyWord` 就显示那个值（如「仙逆」），
+          没配就**不显示**（旧版显示「校验关键字（checkKeyWord）（未配置）」这种占位文案，
+          既不能点也没信息，纯噪音）。「我的」是兜底关键词，恒显示。
+        -->
         <div class="chain-caps">
           <button
-            class="cap" :disabled="chainRunning || !checkKeyword"
-            :title="checkKeyword ? `用源的校验关键字「${checkKeyword}」跑` : '该源没配 checkKeyWord'"
-            @click="runSearchChain(checkKeyword)"
-          >校验关键字 (checkKeyWord){{ checkKeyword ? `：${checkKeyword}` : '（未配置）' }}</button>
+            v-if="checkKeyword" class="cap" :disabled="chainRunning"
+            :title="`用源的校验关键字「${checkKeyword}」跑`" @click="runSearchChain(checkKeyword)"
+          >{{ checkKeyword }}</button>
           <button class="cap" :disabled="chainRunning" @click="runSearchChain('我的')">我的</button>
         </div>
       </div>
@@ -889,14 +895,23 @@ async function copyImgRule(): Promise<void> {
             {{ chainResult.ok ? '✅ 全链通过' : '❌ 全链失败' }} · {{ chainResult.respondTime }}ms
           </div>
           <div class="chain-msg">{{ chainResult.message }}</div>
-          <div
-            v-for="(row, i) in chainFlow" :key="row.key"
-            class="chain-stage" :class="{ bad: row.state === 'fail', pending: row.state === 'pending' }"
-          >
-            <span class="chain-no">{{ i + 1 }}</span>
-            <span class="chain-name">{{ row.name }}</span>
-            <span class="chain-mark">{{ row.state === 'pass' ? '✓' : row.state === 'fail' ? '✗' : '…' }}</span>
-            <span v-if="row.error" class="chain-err">{{ row.error }}</span>
+          <div class="chain-timeline">
+            <div
+              v-for="(row, i) in chainFlow" :key="row.key"
+              class="tl-row" :class="row.state"
+            >
+              <span class="tl-dot">{{ row.state === 'pass' ? '✓' : row.state === 'fail' ? '✗' : '·' }}</span>
+              <div class="tl-main">
+                <div class="tl-head">
+                  <b>{{ i + 1 }}. {{ row.name }}</b>
+                  <span v-if="typeof row.ms === 'number'" class="tl-ms">{{ row.ms }}ms</span>
+                  <span v-else-if="row.state === 'skipped'" class="tl-ms">未执行</span>
+                  <span v-else class="tl-ms">—</span>
+                </div>
+                <div v-if="row.detail" class="tl-detail">{{ row.detail }}</div>
+                <div v-if="row.error" class="tl-err">{{ row.error }}</div>
+              </div>
+            </div>
           </div>
         </template>
         <div v-else-if="chainError" class="err-text">{{ chainError }}</div>
@@ -1041,7 +1056,11 @@ async function copyImgRule(): Promise<void> {
   font-family: var(--font);
 }
 .ws-newitem:hover { background: var(--bg-3); color: var(--text-0); }
-.src-panel { display: flex; flex-direction: column; max-height: 340px; }
+/**
+ * `#693` **去掉 `max-height: 340px`**：左栏高度已由 `.ws-left` 钉死、列表由 `flex:1` 撑开，
+ * 这条历史限高会让「源列表」固定在 340px ⇒ 下方留一大块空白（用户截图里那块）。
+ */
+.src-panel { display: flex; flex-direction: column; max-height: none; }
 .ws-list { flex: 1; overflow: auto; padding: 8px; }
 /* `#281` 引擎 + 源类型筛选**纵向排列、满宽**（用户：与分组筛选组件宽度相同） */
 .ws-filters { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
@@ -1100,18 +1119,30 @@ async function copyImgRule(): Promise<void> {
 .chain-sum.ok { color: #4ade80; }
 .chain-sum.bad { color: #f87171; }
 .chain-msg { font-size: 11px; color: var(--muted); line-height: 1.5; word-break: break-all; }
-.chain-stage {
-  display: grid; grid-template-columns: 18px 44px 16px minmax(0, 1fr);
-  gap: 6px; align-items: start; font-size: 11.5px;
-  padding: 5px 8px; border-radius: 6px; background: var(--bg-0); border: 1px solid var(--line);
+/*
+ * `#693` 信息流：做成**时间轴**（一段一节点：结果 + 耗时 + 拿到了什么），
+ * 对齐 Legado 调试信息流的观感 —— 只有 ✓ 看不出规则好坏，要看到条数/章数/字数。
+ */
+.chain-timeline { display: flex; flex-direction: column; }
+.tl-row { display: flex; gap: 8px; position: relative; padding-bottom: 8px; }
+/* 竖线（除最后一段） */
+.tl-row:not(:last-child)::before {
+  content: ''; position: absolute; left: 8px; top: 18px; bottom: 0; width: 1px; background: var(--line);
 }
-.chain-stage.bad { border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.08); }
-.chain-stage.pending { opacity: 0.55; }
-.chain-no { color: var(--muted); }
-.chain-name { color: var(--text-0); }
-.chain-mark { text-align: center; font-weight: 700; }
-.chain-stage.bad .chain-mark { color: #f87171; }
-.chain-err { font-size: 11px; color: #fca5a5; line-height: 1.45; word-break: break-all; }
+.tl-dot {
+  flex: none; width: 17px; height: 17px; border-radius: 50%; font-size: 10.5px; line-height: 17px;
+  text-align: center; font-weight: 700; background: var(--bg-2); border: 1px solid var(--line); color: var(--muted);
+}
+.tl-row.pass .tl-dot { background: rgba(34, 197, 94, 0.2); border-color: rgba(34, 197, 94, 0.5); color: #4ade80; }
+.tl-row.fail .tl-dot { background: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.5); color: #f87171; }
+.tl-main { flex: 1; min-width: 0; padding-top: 1px; }
+.tl-head { display: flex; align-items: baseline; gap: 6px; font-size: 11.5px; }
+.tl-head b { color: var(--text-0); font-weight: 600; }
+.tl-ms { margin-left: auto; font-size: 10.5px; color: var(--muted); font-family: var(--mono); }
+.tl-detail { font-size: 11px; color: var(--muted); line-height: 1.5; word-break: break-all; }
+.tl-err { font-size: 11px; color: #fca5a5; line-height: 1.45; word-break: break-all; }
+.tl-row.pending { opacity: 0.5; }
+.tl-row.skipped .tl-detail, .tl-row.skipped .tl-head b { color: var(--muted); }
 .ws-channels { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
 .dbg-out {
   background: var(--bg-0); border: 1px solid var(--border); border-radius: 8px;
