@@ -206,11 +206,17 @@ function pick(id: string) {
 function jumpSection(id: string) {
   activeSection.value = id;
 }
+/**
+ * `#691` 「▶ 试跑」按钮：**只把注意力带到右栏，不再自动发请求**。
+ *
+ * 旧实现是「滚到右栏 + 立刻 `doRun()`」，而 `doRun` 跑的是右栏上次选中的动作
+ * （可能是 `content`，需要 bookUrl；也可能是别的源的残留参数）⇒ 用户看到一次莫名其妙的失败，
+ * 又不知道它到底跑了什么 —— 这正是「单源调试完全不起作用」的来源。
+ * 现在按钮语义收窄成「定位」，真正的执行只有一个入口：右栏的「▶ 运行这个动作」。
+ */
 function onDebug() {
-  // 工坊「调试」按钮：滚到右栏并按当前源跑搜索
   ss.dbgSourceId = pickedId.value;
-  document.querySelector('.ws-right')?.scrollIntoView({ behavior: 'smooth' });
-  void ss.doRun();
+  document.querySelector('.ws-right')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 function onRenamed(newId: string) {
   // `#268`：占位源保存成功 ⇒ 真源已入库（保存时取的名字），清掉草稿
@@ -224,6 +230,92 @@ function onRenamed(newId: string) {
  * ================================================================== */
 
 const reconOpen = ref(false);
+
+/* ------------------------------------------------------------------
+ * `#691` **封面解密诊断**（可视化）：同一张图「直连」与「经代理 cover=1」各取 4 字节，
+ * 用魔数判断「站点到底有没有加密」「我们的 coverDecodeJs 有没有生效」。
+ *
+ * 为什么做成可视化：这两个结论在浏览器里**长得一模一样**（都是乱码横条 / 都是默认封面），
+ * 只能看字节。用户上一轮就是因为分不清这两件事，来回改了三遍规则。
+ * ------------------------------------------------------------------ */
+interface CoverProbe {
+  url: string;
+  direct?: { ok: boolean; size: number; magic: string; kind: string; ms: number; note?: string };
+  viaProxy?: { ok: boolean; size: number; magic: string; kind: string; ms: number; cached: boolean; note?: string };
+}
+const coverUrl = ref('');
+const coverBusy = ref(false);
+const coverProbe = ref<CoverProbe | null>(null);
+
+function magicKind(bytes: Uint8Array): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'JPEG';
+  if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'PNG';
+  if (bytes[0] === 0x52 && bytes[1] === 0x49) return 'WEBP';
+  if (bytes[0] === 0x47 && bytes[1] === 0x49) return 'GIF';
+  return '未知（像密文）';
+}
+function hex4(bytes: Uint8Array): string {
+  return [...bytes.slice(0, 4)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function fetchCoverBytes(url: string, withCover: boolean): Promise<{ ok: boolean; size: number; magic: string; kind: string; ms: number; cached: boolean; note?: string }> {
+  const p = new URLSearchParams({ u: url });
+  if (pickedId.value) p.set('sid', pickedId.value);
+  if (withCover) p.set('cover', '1');
+  const t0 = performance.now();
+  const r = await fetch(`/api/proxy?${p.toString()}`);
+  const buf = new Uint8Array(await r.arrayBuffer());
+  return {
+    ok: r.ok,
+    size: buf.length,
+    magic: hex4(buf),
+    kind: magicKind(buf),
+    ms: Math.round(performance.now() - t0),
+    cached: r.headers.get('x-yuedu-cover-cache') === 'hit',
+    ...(r.ok ? {} : { note: `HTTP ${r.status}` }),
+  };
+}
+
+/**
+ * 跑一次诊断：先直连（不带 cover=1，等于「站点原样返回什么」），再走代理解密。
+ * 直连失败不算错（很多图床有防盗链，浏览器直连本来就会 403）—— 结论看**魔数**。
+ */
+async function probeCover(): Promise<void> {
+  const url = coverUrl.value.trim();
+  if (!url || coverBusy.value) return;
+  coverBusy.value = true;
+  coverProbe.value = { url };
+  try {
+    try {
+      coverProbe.value.direct = await fetchCoverBytes(url, false);
+    } catch (e) {
+      coverProbe.value.direct = { ok: false, size: 0, magic: '', kind: '取不到', ms: 0, note: String(e).slice(0, 60) };
+    }
+    try {
+      coverProbe.value.viaProxy = await fetchCoverBytes(url, true);
+    } catch (e) {
+      coverProbe.value.viaProxy = { ok: false, size: 0, magic: '', kind: '取不到', ms: 0, cached: false, note: String(e).slice(0, 60) };
+    }
+  } finally {
+    coverBusy.value = false;
+  }
+}
+
+/** 一句话结论（用户要的是「所以现在到底行不行」） */
+const coverVerdict = computed(() => {
+  const p = coverProbe.value;
+  if (!p?.viaProxy) return '';
+  const isImg = (k: string): boolean => /JPEG|PNG|WEBP|GIF/.test(k);
+  if (!p.viaProxy.ok) return `代理取图失败（${p.viaProxy.note ?? 'HTTP 错误'}）——先确认 URL 与源的 Referer/UA`;
+  if (isImg(p.viaProxy.kind)) {
+    return p.direct && isImg(p.direct.kind)
+      ? '站点本来就是明文图，代理只是转发（不需要 coverDecodeJs）'
+      : '✅ 解密已生效（直连是密文、代理是图片 ⇒ coverDecodeJs 链路正常）';
+  }
+  return p.direct && !isImg(p.direct.kind)
+    ? '❌ 站点是加密的，但源没有 coverDecodeJs（或规则跑失败）——补解密规则'
+    : '⚠️ 代理返回的不是图片：检查该源的 coverDecodeJs / 是否需要 Referer';
+});
 /** 探查面板的源（复用调试台同一 computed —— 与下方「单源调试」锁定同一个源） */
 const debugSource = computed(() => st.sources.find((s) => s.id === debugSourceId.value) ?? null);
 
@@ -579,19 +671,28 @@ async function copyImgRule(): Promise<void> {
     <!-- 右：单源调试 -->
     <div class="ws-right card">
       <div class="sec-head" style="padding: 12px 14px 0">
-        <h2>单源调试</h2>
+        <h2>本源试跑</h2>
       </div>
       <div style="padding: 10px 14px; display: flex; flex-direction: column; gap: 8px">
+        <!--
+          `#691` **去掉右栏自己的源下拉**：它与左栏选中的源重复，默认停在列表第一个源上，
+          用户点「▶ 调试」看到的却是别的源的结果 —— 这就是「单源调试完全不起作用」的由来。
+          现在永远跑**左侧正在编辑的那个源**，标题下面直接写明是谁。
+        -->
+        <div class="ws-meta" style="font-size: 11.5px">
+          跑在：<b>{{ picked ? (picked.name || picked.id) : '（左侧先选一个源）' }}</b>
+        </div>
+        <div class="ws-meta" style="font-size: 11px; line-height: 1.5">
+          动作 = 引擎的一次请求：<code>home</code> 取发现入口、<code>category</code> 取分类列表、
+          <code>search</code> 搜关键词（填在下面）、<code>detail</code>/<code>toc</code>/<code>content</code> 取详情/目录/正文。
+        </div>
         <div class="toolbar" style="flex-direction: column; align-items: stretch">
-          <select v-model="debugSourceId" style="width: 100%">
-            <option v-for="s in st.sources" :key="s.id" :value="s.id">{{ s.kind }} · {{ s.name || s.id }}</option>
-          </select>
           <select v-model="ss.dbgAction" style="width: 100%">
             <option v-for="a in st.allActions" :key="a" :value="a">{{ a }}</option>
           </select>
           <input v-model="ss.dbgKeyword" placeholder="keyword / id" style="width: 100%" />
-          <button class="btn sm primary" :disabled="ss.dbgRunning || !debugSourceId" @click="ss.doRun()">
-            {{ ss.dbgRunning ? '运行中…' : '▶ 运行' }}
+          <button class="btn sm primary" :disabled="ss.dbgRunning || !pickedId" @click="ss.doRun()">
+            {{ ss.dbgRunning ? '运行中…' : '▶ 运行这个动作' }}
           </button>
         </div>
         <div class="ws-channels">
@@ -622,15 +723,54 @@ async function copyImgRule(): Promise<void> {
         </button>
 
         <div v-if="reconOpen" class="recon-body">
-          <!-- 源 + URL + 抓取 -->
-          <select v-model="debugSourceId" class="recon-in">
-            <option v-for="s in st.sources" :key="s.id" :value="s.id">{{ s.kind }} · {{ s.name || s.id }}</option>
-          </select>
+          <!-- 源 + URL + 抓取：源跟随左侧选中（与「本源试跑」同一个，不再给第二个下拉） -->
+          <div class="recon-in" style="display: flex; align-items: center; gap: 6px">
+            <span class="recon-hint">探查源</span>
+            <b style="font-size: 11.5px">{{ picked ? (picked.name || picked.id) : '（左侧先选一个源）' }}</b>
+          </div>
           <input v-model="reconUrl" class="recon-in mono" placeholder="https://…（默认取源 sourceUrl）" />
           <button class="btn sm primary" :disabled="reconBusy" @click="reconFetch()">
             {{ reconBusy ? '抓取中…' : '抓取' }}
           </button>
           <div v-if="reconError" class="err-text">{{ reconError }}</div>
+
+          <!-- `#691` 封面解密诊断：直连 vs 代理，看魔数下结论 -->
+          <div class="cv-probe">
+            <div class="cv-probe-head">
+              <span>封面解密诊断</span>
+              <span class="recon-hint">直连是密文、代理是图片 ⇒ 解密正常</span>
+            </div>
+            <input
+              v-model="coverUrl" class="recon-in mono"
+              placeholder="粘贴一张封面 URL（发现页卡片上右键复制图片地址）"
+              @keydown.enter="probeCover()"
+            />
+            <button class="btn sm" :disabled="coverBusy || !coverUrl.trim()" @click="probeCover()">
+              {{ coverBusy ? '诊断中…' : '测这张图' }}
+            </button>
+            <template v-if="coverProbe">
+              <div class="cv-row">
+                <span class="cv-k">直连</span>
+                <span v-if="coverProbe.direct" class="cv-v">
+                  <b :class="['cv-badge', /JPEG|PNG|WEBP|GIF/.test(coverProbe.direct.kind) ? 'ok' : 'bad']">{{ coverProbe.direct.kind }}</b>
+                  <code>{{ coverProbe.direct.magic || '—' }}</code>
+                  <span class="recon-hint">{{ coverProbe.direct.size }}B · {{ coverProbe.direct.ms }}ms</span>
+                </span>
+              </div>
+              <div class="cv-row">
+                <span class="cv-k">代理(cover=1)</span>
+                <span v-if="coverProbe.viaProxy" class="cv-v">
+                  <b :class="['cv-badge', /JPEG|PNG|WEBP|GIF/.test(coverProbe.viaProxy.kind) ? 'ok' : 'bad']">{{ coverProbe.viaProxy.kind }}</b>
+                  <code>{{ coverProbe.viaProxy.magic || '—' }}</code>
+                  <span class="recon-hint">
+                    {{ coverProbe.viaProxy.size }}B · {{ coverProbe.viaProxy.ms }}ms
+                    <em v-if="coverProbe.viaProxy.cached">· 缓存命中</em>
+                  </span>
+                </span>
+              </div>
+              <div class="cv-verdict">{{ coverVerdict }}</div>
+            </template>
+          </div>
 
           <!-- 分 Tab -->
           <div class="recon-tabs">
@@ -828,13 +968,33 @@ async function copyImgRule(): Promise<void> {
 </template>
 
 <style scoped>
+/**
+ * `#691` **三列钉成同一个高度**（用户要求：「源编辑区高度固定为目前的最大高度，左侧源列表撑高 ⇒
+ * 编辑分区自适应下移，左侧总高和编辑区总高相同」）。
+ *
+ * 以前是 `align-items: start` + 编辑区 `max-height` ⇒ 编辑区**随内容长短变高变矮**，
+ * 左侧的「编辑分区」按钮组跟着上下跳；切一个源整页抖一次。
+ * 现在用 `height: var(--ws-h)` 把三列一起钉住，各列**内部滚动**：
+ *  · 左栏列表（`.ws-list`）自己滚，编辑分区按钮组贴在左栏底部（不再被长列表顶下去）；
+ *  · 中栏编辑器自己滚（`.we` 里已有 `overflow:auto`）。
+ * 高度取 `calc(100vh - 132px)`：顶栏 + 页面 padding 之后的可用高度（原 `-120px`，
+ * 实测会让最底部动作条压到视口外一点，统一按 132 收）。
+ */
 .workshop {
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr) 300px;
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
+  --ws-h: calc(100vh - 132px);
+  min-height: var(--ws-h);
 }
-.ws-left { display: flex; flex-direction: column; gap: 12px; }
+.ws-left {
+  display: flex; flex-direction: column; gap: 12px;
+  height: var(--ws-h); min-height: 0;
+}
+/* 左栏只有「源列表」这块吃掉剩余高度（其余是固定高的小卡片） */
+.ws-left .src-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ws-left .src-panel .ws-list { flex: 1; min-height: 0; overflow: auto; }
 /* `#268` 新建源按钮条（展示区上方；比左栏略窄） */
 .ws-newbar { margin: 0 6px; }
 .ws-newmenu {
@@ -873,8 +1033,9 @@ async function copyImgRule(): Promise<void> {
 }
 .sec-tab:hover { color: var(--text-0); border-color: var(--line2); }
 .sec-tab.on { background: rgba(108, 124, 255, 0.16); border-color: var(--acc-dim); color: #fff; }
-.ws-mid { min-width: 0; display: flex; flex-direction: column; max-height: calc(100vh - 120px); }
-.ws-right { position: sticky; top: 0; max-height: calc(100vh - 120px); overflow: auto; }
+/* `#691` 中/右两栏与左栏同高（钉死，不随内容变化；内部各自滚动） */
+.ws-mid { min-width: 0; display: flex; flex-direction: column; height: var(--ws-h); min-height: 0; overflow: auto; }
+.ws-right { position: sticky; top: 0; height: var(--ws-h); overflow: auto; }
 .ws-channels { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
 .dbg-out {
   background: var(--bg-0); border: 1px solid var(--border); border-radius: 8px;
@@ -945,6 +1106,16 @@ textarea.recon-in { resize: vertical; line-height: 1.4; }
 .recon-media { display: flex; gap: 6px; align-items: baseline; font-size: 11px; }
 .recon-media .tag { flex: 0 0 auto; }
 .recon-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+/* `#691` 封面解密诊断 */
+.cv-probe { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px dashed var(--line2, #333); border-radius: 8px; }
+.cv-probe-head { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; font-weight: 600; }
+.cv-row { display: flex; gap: 6px; align-items: center; font-size: 11px; }
+.cv-k { flex: none; width: 74px; color: var(--muted); }
+.cv-v { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; min-width: 0; }
+.cv-badge { padding: 1px 6px; border-radius: 4px; font-size: 10.5px; font-weight: 600; }
+.cv-badge.ok { background: rgba(34, 197, 94, 0.18); color: #4ade80; }
+.cv-badge.bad { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+.cv-verdict { font-size: 11.5px; line-height: 1.5; color: var(--text-0); }
 .recon-grid label, .recon-full { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; color: var(--faint); }
 .recon-row { display: flex; gap: 6px; align-items: center; }
 .recon-report {

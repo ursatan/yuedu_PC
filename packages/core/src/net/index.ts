@@ -933,6 +933,21 @@ export function createHttpClient(  _defaultHeaders: Record<string, string> = {},
       const timeoutMs = opts.timeout ?? classLimits.timeoutMs;
       const controller = new AbortController();
       const timer = timeoutMs ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
+      /**
+       * `#691` **外部 signal 必须并进来**（此前 `opts.signal` 声明了却没人消费 ——
+       * 只有内部超时能中断请求）。
+       *
+       * 用户实测（花花短剧）：切走源之后，服务端还挂着一串
+       * `[stall] … req GET /api/proxy?…@337s` —— 浏览器早就放弃那些 `<img>` 了，
+       * 但服务端**不知道**，上游取流继续跑满 20s 超时，期间一直占着并发槽与在飞登记。
+       * 现在 `/api/proxy` 把「客户端断开」转成 abort，经这条链路真正断到 fetch。
+       */
+      const external = opts.signal;
+      const onExternalAbort = (): void => controller.abort();
+      if (external) {
+        if (external.aborted) controller.abort();
+        else external.addEventListener('abort', onExternalAbort, { once: true });
+      }
       const cfg = netGuardConfig();
       let host = '';
       try {
@@ -1017,6 +1032,8 @@ export function createHttpClient(  _defaultHeaders: Record<string, string> = {},
         throw lastWrapped ?? new Error('请求失败');
       } finally {
         if (timer) clearTimeout(timer);
+        // 摘掉外部 signal 监听（长跑的进程里这些监听会累积）
+        opts.signal?.removeEventListener('abort', onExternalAbort);
         if (lease) {
           releaseTraffic(lease);
           noteGlobalPeak(netStats.inFlight);

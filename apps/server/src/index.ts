@@ -5390,6 +5390,53 @@ app.post<{
 // ⚠️ **动图（gif/webp/avif）必须原字节透传**：本路由只做「解密（源要求时）+ content-type 纠正」，
 //    不做任何转码/重编码；解密后的类型用**魔数**判定（`sniffImageType` 已覆盖 gif/webp/avif）
 //    —— 这样封面是动图时浏览器拿到的是原始动图，动画照常播。
+/**
+ * `#691` **封面字节缓存**（只在 `cover=1` 时用）。
+ *
+ * 为什么需要：花花短剧/荔枝那类短剧站把图放在 `media.lizdj009.com`，**单张要 8~9 秒**
+ * （实测 curl 直连两轮都是 8.9s，不是我们的问题）。发现页一屏 30 张 ⇒ 在 6 个并发槽下
+ * 要 40s+，用户切来切去永远在看占位图；而同一批封面在几分钟内会被反复请求（切源回来、
+ * 详情页复用、浏览器重排）。
+ *
+ * 判据与边界（不要放大成「代理全缓存」）：
+ *  · 只缓存 `cover=1` 的**完整 200 响应**（图片）；区段/媒体/HTML/JSON 一律不缓存 ——
+ *    那些带时效签名或体积巨大，缓存会引发更奇怪的故障；
+ *  · 键含 `sid`：同一个图床 URL 在不同源下可能要不同的解密规则；
+ *  · TTL 30 分钟 + 总字节上限 128MB + 条目上限 400（超了按插入顺序淘汰，够用且简单）；
+ *  · **解密后的字节**入库（存的已经是能渲染的图，命中零成本）。
+ */
+interface CoverCacheEntry { buf: Buffer; type: string; at: number }
+const COVER_CACHE = new Map<string, CoverCacheEntry>();
+const COVER_CACHE_TTL_MS = 30 * 60_000;
+const COVER_CACHE_MAX_BYTES = 128 * 1024 * 1024;
+const COVER_CACHE_MAX_ITEMS = 400;
+let coverCacheBytes = 0;
+function coverCacheGet(key: string): CoverCacheEntry | null {
+  const hit = COVER_CACHE.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > COVER_CACHE_TTL_MS) {
+    COVER_CACHE.delete(key);
+    coverCacheBytes -= hit.buf.length;
+    return null;
+  }
+  return hit;
+}
+function coverCachePut(key: string, buf: Buffer, type: string): void {
+  if (buf.length > 8 * 1024 * 1024) return; // 单张 8MB 以上的不进缓存
+  const old = COVER_CACHE.get(key);
+  if (old) coverCacheBytes -= old.buf.length;
+  COVER_CACHE.delete(key);
+  COVER_CACHE.set(key, { buf, type, at: Date.now() });
+  coverCacheBytes += buf.length;
+  while ((COVER_CACHE.size > COVER_CACHE_MAX_ITEMS || coverCacheBytes > COVER_CACHE_MAX_BYTES) && COVER_CACHE.size > 1) {
+    const firstKey = COVER_CACHE.keys().next().value as string | undefined;
+    if (!firstKey) break;
+    const gone = COVER_CACHE.get(firstKey);
+    COVER_CACHE.delete(firstKey);
+    if (gone) coverCacheBytes -= gone.buf.length;
+  }
+}
+
 app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; cs?: string; ty?: string } }>('/api/proxy', async (req, reply) => {
   // `#326` **本路由唯一的 CORS 例外：回显 `Origin: null`**（`/api/*` 白名单判据不动，见 `cors.ts`）。
   //
@@ -5428,6 +5475,20 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     const endTrack = trackStart(`proxy:${String(raw).slice(0, 90)}`);
     reply.raw.on('close', endTrack);
   }
+  /**
+   * `#691` **客户端断开 ⇒ abort 上游**（`/api/proxy` 此前没有这一条）。
+   *
+   * 用户实测（花花短剧切源后）：服务端仍挂着一串
+   * `[stall] … req GET /api/proxy?u=…@337s`。浏览器切页/切源时早就把那些 `<img>` 撤了，
+   * 但服务端只会**等上游超时**（20s，媒体区段 60s）—— 期间并发槽与在飞登记一直被占，
+   * 于是下一次切源要排在这些「尸体请求」后面排队，表现为「切源半天不出图」。
+   *
+   * `writableEnded` 判据：正常写完也会触发 `close`，那种情况不该 abort（响应已发完）。
+   */
+  const clientAbort = new AbortController();
+  reply.raw.on('close', () => {
+    if (!reply.raw.writableEnded) clientAbort.abort();
+  });
   /**
    * `#441` **内联 `data:image/…` 也要能解密**（91视频：封面与正文图片的 `src` 是
    * `data:image/jpeg;base64,<AES-ECB 密文>`，站点靠自己的 JS 解密后才渲染 ⇒ 我们直接渲染
@@ -5507,6 +5568,19 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     srcSite,
     assetOrigin: originOf(raw),
   });
+  /**
+   * `#691` 封面缓存命中：直接回字节（见 `COVER_CACHE` 头注）。
+   * 位置要求：必须在 `range` 判完之后 —— 有 Range 的是媒体，永远不吃封面缓存。
+   */
+  const coverCacheKey = req.query.cover === '1' && sid && !range ? `${sid}|${raw}` : '';
+  if (coverCacheKey) {
+    const hit = coverCacheGet(coverCacheKey);
+    if (hit) {
+      reply.header('content-type', hit.type);
+      reply.header('x-yuedu-cover-cache', 'hit');
+      return reply.send(hit.buf);
+    }
+  }
   let res!: Awaited<ReturnType<typeof proxyHttp.request>>;
   let lastRef = '';
   /**
@@ -5534,6 +5608,8 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     if (ref && /^https?:\/\//i.test(ref)) h['Referer'] = ref;
     res = await proxyHttp.request(raw, {
       headers: h,
+      // `#691`：把「客户端断开」透到 fetch（core 侧 `opts.signal` 已并进内部 controller）
+      signal: clientAbort.signal,
       // `#428`：源侧显式开了「忽略 TLS 校验」⇒ 本代理同源同样放行（否则封面/媒体全裂）
       ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
       // 媒体整包/区段都可能很慢（长音频首包、大图床），区段请求给更宽的超时
@@ -5773,6 +5849,13 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     if (!/^image\//i.test(type)) {
       const sniffed = sniffImageType(buf instanceof Buffer ? new Uint8Array(buf) : buf);
       if (sniffed) type = sniffed;
+    }
+    /**
+     * `#691` **存封面缓存**：只收「完整 200 + 已是图片类型 + 没走 Range」的响应，
+     * 且存的是**解密后**的字节（见 `COVER_CACHE` 头注的判据与边界）。
+     */
+    if (coverCacheKey && !partial && res.status === 200 && /^image\//i.test(type) && Buffer.isBuffer(buf)) {
+      coverCachePut(coverCacheKey, buf, type);
     }
     /**
      * **HLS 播放列表重写**（见 `rewriteHlsPlaylist` 注释）。

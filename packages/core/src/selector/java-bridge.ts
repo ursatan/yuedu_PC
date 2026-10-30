@@ -1132,10 +1132,66 @@ export function makeJavaImporterCtor(): unknown {
       if (target[k] == null) target[k] = (pkg as Record<string, unknown>)[k];
     }
   };
+  /**
+   * `#691` **`importClass` 必须存在**（Rhino 的 `JavaImporter` 实例同时有
+   * `importPackage` 与 `importClass` 两个方法）。
+   *
+   * 实测（自用极品书源 珍藏版 的 jsLib）：它按大类名逐个导入，写法是
+   * ```js
+   * var javaImport = CompatibilityUtils.safeImport(new JavaImporter());
+   * with(javaImport) { … }
+   * // safeImport 内部：javaImport.importClass(eval('Packages.' + className))
+   * ```
+   * 我们此前只给了 `importPackage` ⇒ `importClass is not a function` ⇒ 它的 catch 打出
+   * 一片 `[legado-js] 无法导入类: android.util.Base64 / java.lang.String / java.net.URL /
+   * okhttp3.HttpUrl`，`with` 作用域里一个类都没绑上（后面一用就 `is not defined`）。
+   *
+   * 语义按 Rhino：把类的**简单名**绑到作用域。名字来源三种（按可靠性排序）：
+   * ① 传字符串（`'java.lang.String'`）；② 类对象自带 `__yueduClassName` / `getName()`；
+   * ③ 退化成对象上的 `name`/`displayName`。都不认识就**静默跳过** ——
+   * 与 Rhino 抛 `TypeError` 不同，这里选择不打断脚本（源普遍用 try/catch 包着，抛了反而多一层日志）。
+   */
+  function classSimpleName(cls: unknown): string {
+    if (typeof cls === 'string') return cls.split('.').pop() ?? '';
+    if (cls && typeof cls === 'object') {
+      const o = cls as Record<string, unknown>;
+      const declared = o['__yueduClassName'];
+      if (typeof declared === 'string' && declared) return declared.split('.').pop() ?? '';
+      const gn = o['getName'];
+      if (typeof gn === 'function') {
+        try {
+          const n = String((gn as () => unknown).call(cls));
+          if (n) return n.split('.').pop() ?? '';
+        } catch {
+          /* 忽略：某些类的 getName 需要参数 */
+        }
+      }
+    }
+    const asFn = cls as { name?: string; displayName?: string };
+    if (typeof asFn?.name === 'string' && asFn.name && asFn.name !== 'anonymous') return asFn.name;
+    if (typeof asFn?.displayName === 'string' && asFn.displayName) return asFn.displayName;
+    return '';
+  }
   function JavaImporter(this: Record<string, unknown>, ...pkgs: unknown[]) {
     const self: Record<string, unknown> = this instanceof JavaImporter ? this : {};
     self.importPackage = (...more: unknown[]): void => {
       for (const p of [...pkgs, ...more]) attach(self, p);
+    };
+    self.importClass = (cls: unknown): void => {
+      const name = classSimpleName(cls);
+      if (!name) return;
+      /**
+       * 传**字符串**时（`importClass('java.lang.String')`）只给个字符串毫无用处 ——
+       * Rhino 里它绑的是类。我们的 `Packages.java.lang.String` 这类宿主垫片是**同名全局**
+       * 的包装（`String` / `URL` / `Base64`），因此按名字回落到 `globalThis[name]`；
+       * 找不到就静默跳过（宁可少绑，也不绑一个「一用就炸」的字符串）。
+       */
+      if (typeof cls === 'string') {
+        const g = (globalThis as Record<string, unknown>)[name];
+        if (g !== undefined) self[name] = g;
+        return;
+      }
+      self[name] = cls;
     };
     for (const p of pkgs) attach(self, p);
     return self;
@@ -1487,6 +1543,15 @@ function importerNamespaces(src: string): string[] | null {
 
 export function needsJavaBridgeL1(libPlusCode: string): boolean {
   const hardBridgeOff = workerHardBridgeOff();
+  /**
+   * `#691` **含 `CryptoJS` 的脚本必须留 L1**。
+   *
+   * 上游 App 把 `assets/scripts/cryptojs.min.js` 编译进每次求值的 scope（`SharedJsScope`），
+   * 所以源可以直接用 `CryptoJS.AES.decrypt(...)`。我们的实现（`selector/cryptojs.ts`）
+   * 返回的是**带方法的 WordArray 对象**，不可结构化克隆 ⇒ worker 的绑定传不过去。
+   * 判据与 Bitmap/Canvas 同一类：正确性优先，代价是这段时间占用主线程。
+   */
+  if (/\bCryptoJS\b/.test(libPlusCode)) return true;
   /**
    * `#526` 硬桥（JavaImporter / Bitmap / Canvas）**不再无条件留 L1**：
    *  · `JavaImporter`：worker 侧已实现 ctor + with 作用域（worker-pool 的 __yueduJavaImporterCtor），

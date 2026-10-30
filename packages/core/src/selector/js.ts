@@ -15,6 +15,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { createCryptoJs } from './cryptojs';
 import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, wireOkhttpTransport, needsJavaBridgeL1, setJavaBridgeSourceLabel, nsProxy, expandJavaCollection } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
 // #526 worker 侧 android.graphics 的宿主执行端（唯一一份像素实现，worker 只持句柄）
 import { AndroidBitmap, makeAndroidGraphicsNs } from './android-graphics';
@@ -3290,6 +3291,18 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       key: undefined,
       // Rhino Java 桥桩：源脚本可能引用 Packages.xxx
       Packages: withOrgPackage(javaPackages, orgNs), // Rhino Java 类桥（#77：String.getBytes/javax.crypto/Arrays/Thread…）
+      /**
+       * `#691` **CryptoJS**（上游 App 内置 `app/src/main/assets/scripts/cryptojs.min.js`，
+       * `SharedJsScope` 把它编译进每次求值的 scope）。语料里一批源的 jsLib 直接写
+       * `CryptoJS.enc.Utf8.parse(key)` / `CryptoJS.AES.decrypt(...)`；
+       * 我们此前没有 ⇒ `ReferenceError: CryptoJS is not defined` ⇒ 整条规则第一步就断
+       * （实测 野果短剧：`RULE_PARSE@parse · CryptoJS is not defined`）。
+       *
+       * ⚠️ 必须挂在**求值 scope**（这里），不是 `java` 对象上 —— 源写的是裸 `CryptoJS`。
+       * ⚠️ 只挂 L1：`WordArray` 是带方法的对象（不可结构化克隆）⇒ 传不进 worker，
+       * 故 `needsJavaBridgeL1()` 把含 `CryptoJS` 的脚本路由到本线程（同 Bitmap/Canvas）。
+       */
+      CryptoJS: createCryptoJs(),
       JavaImporter: javaImporterCtor, // with(importer){ 裸类名 } 语义（七猫官方/茄子/星空）
       // URL(...) 函数式调用 shim（Rhino 允许无 new 调用构造器；返回真 URL 实例，instanceof 仍成立）
       URL: Object.assign(function (u: unknown) { return new URL(String(u)); }, { prototype: URL.prototype }),

@@ -2245,12 +2245,26 @@ defineExpose({ syncJsonToRaw });
       <button class="btn sm primary" :disabled="saving" @click="save">{{ saving ? (isDraft ? '创建中…' : '保存中…') : (isDraft ? '💾 创建源' : '💾 保存') }}</button>
       <button v-if="!isDraft" class="btn sm" @click="saveAsNew">另存为新源</button>
       <button class="btn sm" @click="exportSource">导出</button>
-      <button class="btn sm" @click="doDebug">▶ 调试</button>
+      <!--
+        `#691` 按钮语义收敛（用户问「调试」和右栏「运行」各自干嘛、还要不要留着）：
+        这个按钮**不再自己发请求**，只把注意力定位到右栏「本源试跑」，执行只有一个入口
+        （右栏的「▶ 运行这个动作」）—— 两个按钮不再各跑一次、也不会跑到别的源上。
+      -->
+      <button class="btn sm" title="定位到右侧「本源试跑」（不发请求；执行请点那边的「▶ 运行这个动作」）" @click="doDebug">▶ 试跑</button>
       <button class="btn sm" @click="rollback">↩ 回滚</button>
       <span class="v-sep"></span>
       <button class="btn sm ghost" @click="copySource">拷贝源</button>
       <button class="btn sm ghost" @click="pasteSource">粘贴源</button>
-      <button class="btn sm" :disabled="verifying" @click="doVerify">{{ verifying ? '校验中…' : '✓ 校验' }}</button>
+      <!--
+        `#691` 「校验」= **单源全链**（不是双链路）：引擎按 搜索 → 详情 → 目录 → 正文 依次跑，
+        每段结果都回在 `stages` 里（界面上 `search:✓ detail:✓ toc:✗…` 就是它）。
+        关键词目前固定用 `我的`（多数源都能命中），失败会直接把该段的错误贴出来。
+      -->
+      <button
+        class="btn sm" :disabled="verifying"
+        title="全链校验：搜索(关键词「我的」)→ 详情 → 目录 → 正文，逐段回结果；任一环失败会标红"
+        @click="doVerify"
+      >{{ verifying ? '校验中…' : '✓ 全链校验' }}</button>
       <span style="flex: 1"></span>
       <!-- `#550` 源医生体检汇总 -->
       <span v-if="inspecting" class="we-msg">🩺 体检中…</span>
