@@ -6,7 +6,6 @@
  */
 
 import { splitCombinator } from './rule-analyzer';
-import { getResultLast } from './css';
 import type { AnalyzeEnv } from './types';
 
 function nodeToString(node: Node): string {
@@ -40,7 +39,34 @@ function relativeXPath(rule: string): string {
   return t.startsWith('//') ? `.${t}` : t;
 }
 
+/**
+ * `#687` **严格按 XPath 1.0 求值，不做语法上的「宽容兼容」**。
+ *
+ * `@` 后面只能跟**属性名**（`@href` ≡ `attribute::href`），不能跟路径或关键字 ——
+ * 所以 `//a@text`、`//div[@class='x']/@style` 之类在标准 XPath 里就是语法错。
+ * `#686` 一度把 `@text` / `@html` 尾缀当成 jsoup 风格来自动兼容，`#687` 按用户要求**撤回**：
+ *
+ *   · 标准写法是 `/text()`（取文本）与 `/@href`（取属性）；
+ *   · `@text` / `@href` 尾缀是 **jsoup/CSS 侧**的语法，两套各管一段，串味只会让人写错还以为对；
+ *   · 静默兼容「写错的 XPath」= 把错误变成能跑（同 `#685` 的教训），不值得。
+ *
+ * 但报错要能直接照做：`xpath` 库原文 `Unparsed tokens: @ text` 看不出该改哪里，
+ * 这里在求值前识别这个形态并给出改法。
+ */
+function assertStandardXpath(rule: string): void {
+  const m = /([^/])@([A-Za-z_][\w-]*)$/.exec(rule.trim());
+  if (!m) return;
+  const tail = m[2] as string;
+  const isKeyword = /^(text|textNodes|ownText|html|all)$/.test(tail);
+  const fix = isKeyword ? '取文本要写 `/text()`' : `取属性要写 \`/@${tail}\``;
+  throw new Error(
+    `XPath 语法错：末段「@${tail}」不是合法 XPath —— XPath 里 \`@\` 后面只能跟属性名（如 \`@href\`），${fix}。`
+    + `若你本意是 jsoup/CSS 语法，去掉开头的 \`//\`（或改用 \`@css:\` 前缀），那边才有 \`@${tail}\` 这种尾缀。`,
+  );
+}
+
 function evalSnapshot(rule: string, root: Node): Node[] {
+  assertStandardXpath(rule);
   const doc = root.ownerDocument ?? (root as Document);
   const result = doc.evaluate(
     relativeXPath(rule),
@@ -73,15 +99,8 @@ export function xpathGetElements(rule: string, roots: Element[], _env: AnalyzeEn
   const lists: Element[][] = [];
   for (const part of parts) {
     if (!part) continue;
-    /**
-     * `#686` 取元素路径**忽略** jsoup 风格尾缀（`//li@text` 这类误写）：
-     * 剥掉尾缀照常返回元素，总比整条规则抛「XPath 语法错」让上层判失败好。
-     * 真正的取值请走 `getString` / `getStringList`（`xpathGetStringList` 会按尾缀取值）。
-     */
-    const t = splitXpathTail(part);
-    const xp = t ? t.xp : part;
     const els = roots.flatMap((r) =>
-      evalSnapshot(xp, r).filter((n) => n.nodeType === 1) as Element[],
+      evalSnapshot(part, r).filter((n) => n.nodeType === 1) as Element[],
     );
     if (els.length) {
       lists.push(els);
@@ -97,35 +116,12 @@ export function xpathGetElements(rule: string, roots: Element[], _env: AnalyzeEn
   return lists.flat();
 }
 
-/**
- * `#686` **XPath + jsoup 风格尾缀**（`//a@text`、`//div[…]@html`）。
- *
- * XPath 1.0 里 `@` 只有「属性轴」一种含义，**必须**写成 `/@href`；写成 `@text` 会被当成
- * 「名为 text 的属性」而语法错（jsdom 报 `Unparsed tokens: @ text`）。
- * 但书源作者常把 jsoup 的尾缀习惯带到 XPath 上 —— 语料实测确有这种写法
- * （`🔞腐小说` 的正文规则 `//a[text()="下一页"]/../../../preceding-sibling::div[1]@html`）。
- *
- * 上游（`AnalyzeByXPath` → JsoupXpath `sel()`）遇到它同样报错 ⇒ 该源在 App 里也是空正文，
- * 属**超集**：我们额外支持，且只在规则**确实以 `@名字` 结尾、且 `@` 前不是 `/`** 时才切
- * （`//a/@href` 是合法 XPath 属性轴，绝不能动）。
- */
-function splitXpathTail(part: string): { xp: string; tail: string } | null {
-  const m = /([^/])@([A-Za-z_][\w-]*)$/.exec(part.trim());
-  if (!m) return null;
-  const xp = part.trim().slice(0, part.trim().length - (m[2] as string).length - 1).trim();
-  if (!xp) return null;
-  return { xp, tail: m[2] as string };
-}
-
 export function xpathGetStringList(rule: string, roots: Element[], _env: AnalyzeEnv): string[] {
   const { parts, type } = splitCombinator(rule);
   const results: string[][] = [];
   for (const part of parts) {
     if (!part) continue;
-    const tail = splitXpathTail(part);
-    const strs = tail
-      ? roots.flatMap((r) => getResultLast(evalSnapshot(tail.xp, r).filter((n) => n.nodeType === 1) as Element[], tail.tail))
-      : roots.flatMap((r) => evalSnapshot(part, r).map(nodeToString).filter(Boolean));
+    const strs = roots.flatMap((r) => evalSnapshot(part, r).map(nodeToString).filter(Boolean));
     if (strs.length) {
       results.push(strs);
       if (type === '||') break;

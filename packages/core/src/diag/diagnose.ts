@@ -95,7 +95,7 @@ const RULES: readonly Rule[] = [
      * 用户实测的触发写法：`//div[@//data-xpch/="card-list"]//article`（谓词里多写了 `//` 与 `/`）。
      * 这类错误**一眼就能改**，必须直接说「规则语法错」而不是推去看 trace。
      */
-    re: /Unparsed tokens|Invalid XPath|XPath.*(syntax|invalid)|Invalid selector|bad selector|Position \d+:\s*(?:Expected|Unparsed|Invalid)|Expected nodeTest|Unable to parse (?:XPath|expression)/i,
+    re: /Unparsed tokens|Invalid XPath|XPath.*(syntax|invalid)|Invalid selector|bad selector|Position \d+:\s*(?:Expected|Unparsed|Invalid)|Expected nodeTest|Unable to parse (?:XPath|expression)|XPath\s*语法/i,
     code: 'SELECTOR_MISS',
     title: '选择器本身不成立（解析不了）',
     cause: 'XPath/CSS 表达式语法错 ⇒ 一个元素都选不到。常见：XPath 取文本写成 `@text`（应 `/text()`）、取属性写成 `@href`（应 `/@href`）、谓词写坏（`[@attr="v"]` 不要写成 `[@//attr/="v"]`）',

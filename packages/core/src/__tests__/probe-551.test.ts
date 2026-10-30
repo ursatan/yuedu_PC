@@ -116,9 +116,11 @@ test('B-⑩ XPath 写坏（谓词里多 `//`、`/`）⇒ SELECTOR_MISS，不是 
   // 正确写法能出值（同一份内容 ⇒ 证明不是内容的问题）
   const ok = await probeField({ rule: '//h1/text()', content: '<html><body><h1>标题</h1></body></html>' });
   assert.equal(ok.value, '标题');
-  // `@text` 尾缀：`#686` 起的超集能力，顺带锁住（否则下次有人「统一」掉它，源会静默回空）
+  // `@text` 尾缀：`#687` 明确**不兼容**（标准 XPath 只有 `/text()`），但报错要给出改法
   const tail = await probeField({ rule: '//h1@text', content: '<html><body><h1>标题</h1></body></html>' });
-  assert.equal(tail.value, '标题', 'XPath + jsoup 尾缀属刻意支持的超集（见 #686）');
+  assert.equal(tail.ok, false);
+  assert.equal(tail.code, 'SELECTOR_MISS');
+  assert.match(tail.error ?? '', /XPath 语法错|text\(\)/, `要直接教用户改成 /text()：${tail.error}`);
 });
 
 /* ---------------- C. 选择器探针 ---------------- */

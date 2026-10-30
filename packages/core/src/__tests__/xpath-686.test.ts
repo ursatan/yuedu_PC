@@ -50,11 +50,24 @@ test('X-④ XPath 属性轴 `/@href` 与文本轴 `/text()`：都不能被「尾
   assert.equal(await val('//div[@data-xpch="episode-grid"]/a/text()'), '第1集 第2集 第3集');
 });
 
-test('X-⑤ 兼容 jsoup 风格尾缀：`//…/a@text`（上游会报语法错，本仓额外支持）', async () => {
-  assert.equal(await val('//div[@data-xpch="episode-grid"]/a@text'), '第1集 第2集 第3集');
-  assert.equal(await els('//div[@data-xpch="episode-grid"]/a@text'), 3, '取元素路径剥掉尾缀照常回元素');
-  // `@html` 同理（语料里 `🔞腐小说` 正文规则就是这种写法）
-  assert.match(await val('//div[@data-xpch="other"]/a@html'), /^<a href="\/o\/1">/);
+test('X-⑤ 严格 XPath：`//…/a@text` 这类 jsoup 尾缀**不兼容**，报错要给改法（`#687` 撤回了 `#686` 的宽容）', async () => {
+  /**
+   * `#686` 一度把 `@text` / `@html` 尾缀当 jsoup 风格来自动兼容；`#687` 按用户要求撤回：
+   * 标准 XPath 只有 `/text()` 与 `/@href`，`@text` 是 CSS/jsoup 侧的语法，串味会让人写错还以为对。
+   * 但报错必须能照做 —— 原来只有库原文 `Unparsed tokens: @ text`。
+   */
+  await assert.rejects(
+    () => mk().getString('//div[@data-xpch="episode-grid"]/a@text'),
+    /XPath 语法错[\s\S]*\/text\(\)/,
+    '要直接告诉用户改成 /text()',
+  );
+  await assert.rejects(
+    () => mk().getString('//div[@data-xpch="episode-grid"]/a@href'),
+    /XPath 语法错[\s\S]*\/@href/,
+    '属性要告诉用户改成 /@href',
+  );
+  // 标准写法才行
+  assert.equal(await val('//div[@data-xpch="episode-grid"]/a/text()'), '第1集 第2集 第3集');
 });
 
 test('X-⑥ XPath 1.0 语义：`//a[1]` 是「每个父节点下的第一个 a」，不是「全局第一个」', async () => {
@@ -69,4 +82,19 @@ test('X-⑦ 写坏的谓词仍给可读报错（`[@//attr/="v"]` 这类笔误）
     /Expected nodeTest|Unparsed tokens/,
     '要带上库给的位置信息，便于定位是第几个字符写错',
   );
+});
+
+test('X-⑧ `/a` 是**直接子元素**、`//a` 是**任意后代** —— 用户实测「/a 匹配不到、//a 能匹配」就是这条', async () => {
+  /**
+   * 用户的选集页结构是「grid 里还套了一层容器再放 a」：
+   * `<div data-xpch="episode-grid"><div class="wrap"><a …>…</a></div></div>`
+   * 这时 `/a`（直接子）必然是 0，`//a`（后代）才有 —— 这是标准 XPath 语义，不是引擎 bug。
+   */
+  const nested = '<div data-xpch="episode-grid"><div class="wrap"><a href="/p/1">第1集</a></div></div>';
+  const { env } = makeProbeEnv({ content: nested, baseUrl: 'https://x/', vars: {} } as never);
+  const a = () => new AnalyzeRule(env).setContent(nested, 'https://x/');
+  assert.equal(await a().getString('//div[@data-xpch="episode-grid"]/a'), '', '直接子元素：0');
+  assert.equal(await a().getString('//div[@data-xpch="episode-grid"]//a//text()'), '第1集');
+  const els = (await a().getElements('//div[@data-xpch="episode-grid"]//a')) as unknown;
+  assert.equal(Array.isArray(els) ? els.length : 0, 1);
 });
