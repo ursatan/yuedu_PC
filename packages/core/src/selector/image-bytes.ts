@@ -74,7 +74,41 @@ export function asImageStreamResult(bytes: Uint8Array): Uint8Array {
    * 走**独立游标**，不与 `readAllBytes()` 共享读写位置。
    */
   let cursor = 0;
-  def('read', () => (cursor < b.length ? b[cursor++] : -1));
+  /**
+   * `#690` **`read()` 的两种重载都要支持**（Java `InputStream.read(byte[])`）。
+   *
+   * 用户实测 黄果短剧🔞 的 `coverDecodeJs` 就是标准 Java 写法：
+   * ```js
+   * var baos = new Packages.java.io.ByteArrayOutputStream();
+   * var buf  = new Packages.java.lang.String('0'.repeat(32)).getBytes();
+   * var n = result.read(buf);
+   * while (n > 0) { baos.write(buf, 0, n); n = result.read(buf); }
+   * ```
+   * 旧实现只有一个无参 `read()`（返回**一个字节**）：`read(buf)` 传参被忽略 ⇒ `n` 是字节值（9 之类），
+   * 随后 `write(buf,0,n)` 把这 9 个字节写进去 ⇒ 拼出来的「密文」是垃圾 ⇒ 解密后魔数不对 ⇒
+   * 规则返回**原始字节** ⇒ 浏览器裂图。症状与「站点没加密」完全不可分辨。
+   */
+  def('read', (...args: unknown[]) => {
+    if (!args.length) return cursor < b.length ? b[cursor++] : -1;
+    const buf = args[0];
+    const target = buf as { length?: number; set?: unknown };
+    if (!target || typeof target !== 'object' || typeof target.length !== 'number') {
+      return cursor < b.length ? b[cursor++] : -1;
+    }
+    const off = Math.max(0, Number(args[1] ?? 0) || 0);
+    const len = Math.max(0, Math.min(Number(args[2] ?? target.length - off) || 0, target.length - off));
+    const avail = Math.max(0, Math.min(len, b.length - cursor));
+    if (avail === 0) return -1;
+    const chunk = b.subarray(cursor, cursor + avail);
+    if (target instanceof Uint8Array) target.set(chunk, off);
+    else if (Array.isArray(buf)) for (let i = 0; i < avail; i++) (buf as number[])[off + i] = chunk[i] as number;
+    else {
+      const t = buf as Record<number, number>;
+      for (let i = 0; i < avail; i++) t[off + i] = chunk[i] as number;
+    }
+    cursor += avail;
+    return avail;
+  });
   def('skip', (n?: unknown) => {
     const want = Math.max(0, Number(n) || 0);
     const moved = Math.min(want, b.length - cursor);

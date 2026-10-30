@@ -445,13 +445,41 @@ const __PACKAGES_NS = (function () {
   JStringBuilder.prototype.toString = function () { return this.parts.join(''); };
   JStringBuilder.prototype.length = function () { return this.parts.join('').length; };
   var JByteArrayOutputStream = function () { this.buf = []; };
-  JByteArrayOutputStream.prototype.write = function (b) { if (b instanceof Uint8Array || Buffer.isBuffer(b)) { for (var i = 0; i < b.length; i++) this.buf.push(b[i]); } else { this.buf.push(Number(b) & 0xff); } return this; };
+  /**
+   * #690 Java 的 write(byte[], off, len) 三参重载：黄果短剧的 coverDecodeJs 写法是
+   * write(buf, 0, n)，旧实现只认单参，把整个 32 字节缓冲区反复写进去，拼出的密文是垃圾。
+   * 注意：本函数体在 WORKER_SRC 模板串里，注释里不能出现反引号。
+   */
+  JByteArrayOutputStream.prototype.write = function (b, off, len) {
+    if (b instanceof Uint8Array || Buffer.isBuffer(b) || Array.isArray(b)) {
+      var start = (off == null) ? 0 : Number(off) || 0;
+      var end = (len == null) ? b.length : Math.min(b.length, start + (Number(len) || 0));
+      for (var i = start; i < end; i++) this.buf.push(b[i] & 0xff);
+    } else { this.buf.push(Number(b) & 0xff); }
+    return this;
+  };
   JByteArrayOutputStream.prototype.toByteArray = function () { return new Uint8Array(this.buf); };
   JByteArrayOutputStream.prototype.toString = function () { return Buffer.from(this.buf).toString('utf8'); };
   JByteArrayOutputStream.prototype.size = function () { return this.buf.length; };
   JByteArrayOutputStream.prototype.reset = function () { this.buf = []; };
   var JByteArrayInputStream = function (b) { this.b = b == null ? new Uint8Array(0) : (b instanceof Uint8Array ? b : new Uint8Array(Buffer.from(String(b), 'binary'))); this.i = 0; };
-  JByteArrayInputStream.prototype.read = function () { return this.i < this.b.length ? this.b[this.i++] : -1; };
+  /**
+   * #690 同时支持 read() 与 read(byte[], off, len)（Java InputStream 两种重载）。
+   * 后者返回实际读到的字节数，无剩余时返回 -1 —— 黄果的 coverDecodeJs 靠这个返回值判断 EOF。
+   * 本函数体在模板串里，注释不能出现反引号。
+   */
+  JByteArrayInputStream.prototype.read = function (buf, off, len) {
+    if (buf == null) return this.i < this.b.length ? this.b[this.i++] : -1;
+    var target = buf;
+    if (typeof target !== 'object' || typeof target.length !== 'number') return this.i < this.b.length ? this.b[this.i++] : -1;
+    var start = (off == null) ? 0 : Number(off) || 0;
+    var want = (len == null) ? (target.length - start) : (Number(len) || 0);
+    var avail = Math.max(0, Math.min(want, this.b.length - this.i));
+    if (avail === 0) return -1;
+    for (var i = 0; i < avail; i++) target[start + i] = this.b[this.i + i];
+    this.i += avail;
+    return avail;
+  };
   JByteArrayInputStream.prototype.readBytes = function (n) { var out = this.b.subarray(this.i, this.i + n); this.i += out.length; return new Uint8Array(out); };
   JByteArrayInputStream.prototype.available = function () { return this.b.length - this.i; };
   JByteArrayInputStream.prototype.close = function () { return undefined; };
