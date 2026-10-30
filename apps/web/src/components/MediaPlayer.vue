@@ -50,6 +50,59 @@ const emit = defineEmits<{
 }>();
 
 const shell = ref<HTMLDivElement | null>(null);
+/**
+ * `#684` **视频按内容比例自适应**（用户实测两张截图）：
+ *
+ * | 现象 | 原因 | 现在 |
+ * |-|-|-|
+ * | 面板钉 92vh 后，视频下方留一大块黑（截图 1） | `.mp-shell` 恒 `width:100%` + `aspect-ratio:16/9`，高度只由宽度算出，吃不满可用高度 | 先按可用**高度**算，宽度按比例跟随 |
+ * | 窗口很扁时视频高度溢出面板（截图 2） | 同一个原因：宽度优先 ⇒ 高度超过 92vh | 宽高双向夹取，永不超出舞台 |
+ *
+ * 另外按用户要求给最小宽度 = 当前高度的 9/16：内容比 16:9 更「竖」时宽度不再缩成一条缝。
+ */
+const fitStyle = ref<Record<string, string>>({});
+/** 内容的自然宽高比（`loadedmetadata` 后更新；未知时按 16:9） */
+const nature = ref(16 / 9);
+
+/**
+ * 计算视频盒子：先按可用高度定高，宽度按比例跟随；超宽就把宽度收回到可用宽。
+ *
+ * 父容器用 `clientWidth/clientHeight` 拿**内容盒**；父容器没有确定高度时清空内联样式，
+ * 回退到 CSS 默认（`width:100%` + 16:9），保持阅读浮层里的旧行为。
+ */
+function relayout(): void {
+  const host = shell.value?.parentElement;
+  if (!host) return;
+  const availW = host.clientWidth;
+  const availH = host.clientHeight;
+  if (!availW || !availH) {
+    fitStyle.value = {};
+    return;
+  }
+  const ratio = nature.value > 0.1 ? nature.value : 16 / 9;
+  let h = availH;
+  let w = h * ratio;
+  if (w > availW) {
+    w = availW;
+    h = w / ratio;
+  }
+  const minW = (h * 9) / 16;
+  if (w < minW) {
+    w = Math.min(minW, availW);
+    h = w / ratio;
+  }
+  fitStyle.value = { width: `${Math.floor(w)}px`, height: `${Math.floor(h)}px`, 'aspect-ratio': 'auto' };
+}
+
+let ro: ResizeObserver | null = null;
+function watchStage(): void {
+  const host = shell.value?.parentElement;
+  if (!host || typeof ResizeObserver === 'undefined') return;
+  ro?.disconnect();
+  ro = new ResizeObserver(() => relayout());
+  ro.observe(host);
+  relayout();
+}
 const errMsg = ref('');
 /** 当前试到第几条候选（0 = 主地址） */
 const tryIdx = ref(0);
@@ -161,6 +214,8 @@ function revokePlaylistBlob(): void {
 }
 
 function destroy(): void {
+  ro?.disconnect();
+  ro = null;
   if (hls) {
     try {
       hls.destroy();
@@ -212,6 +267,7 @@ function mount(): void {
   }
   destroy();
   errMsg.value = '';
+  watchStage();
   art = new Artplayer({
     container,
     url: u,
@@ -285,7 +341,26 @@ function mount(): void {
   });
   // artplayer 的错误事件（非 HLS 路径：mp4 403/404、编码不支持等）
   art.on('error', () => fail('播放失败：地址无法加载或格式不支持'));
-  art.on('ready', () => emit('ready'));
+  art.on('ready', () => {
+    /**
+     * `#684` 拿到真实画面比例后重算盒子：竖屏短剧（9:16）与横屏（16:9）的盒子完全不同，
+     * 只按 16:9 猜会在竖屏内容上留下一大块黑边。`loadedmetadata` 是唯一可靠的时点
+     * （artplayer 的 ready 早于它，此时 videoWidth 还是 0）。
+     */
+    const v = art?.video;
+    if (v) {
+      const sync = (): void => {
+        if (v.videoWidth > 0 && v.videoHeight > 0) {
+          nature.value = v.videoWidth / v.videoHeight;
+          relayout();
+        }
+      };
+      v.addEventListener('loadedmetadata', sync);
+      v.addEventListener('resize', sync);
+      sync();
+    }
+    emit('ready');
+  });
   // 播放进度上报（节流见 reportProgress；暂停/播完强制补一次，避免丢最后一段）
   art.on('video:timeupdate', () => reportProgress());
   art.on('video:pause', () => reportProgress(true));
@@ -306,7 +381,7 @@ watch(
 </script>
 
 <template>
-  <div class="mp-shell" ref="shell">
+  <div class="mp-shell" ref="shell" :style="fitStyle">
     <div v-if="errMsg" class="mp-err">{{ errMsg }}</div>
   </div>
 </template>

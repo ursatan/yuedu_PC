@@ -10,7 +10,7 @@
  * 与 `ReaderOverlay` / `PlayerOverlay` / `AudioPlayer` 同一形态。
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { runAction } from '../api';
+import { runAction, runDetailStream } from '../api';
 import { useVodStore } from '../stores/vod';
 import { usePlayerStore, type PlayItem } from '../stores/player';
 import CoverImage from './CoverImage.vue'; /* `#163` 封面统一出口 */
@@ -24,6 +24,15 @@ const player = usePlayerStore();
 const reader = useReaderStore();
 
 const loading = ref(false);
+/**
+ * `#684` **目录还在路上**（详情头部已渲染）。
+ *
+ * 用户要求「详情信息和目录信息分开回传、先完成先加载」，与阅读浮层的 `#512` 同一形态：
+ * 服务端 `/api/run/stream` 在**目录开始解析前**推一帧 info（引擎 `ctx.onPartial`），
+ * 这一帧只有标题/封面/作者/简介 —— 够渲染头部；选集区这时显示「目录加载中…」，
+ * 而不是整页一个「加载中…」把详情也一起挡住。
+ */
+const tocPending = ref(false);
 const errMsg = ref('');
 /**
  * 详情返回体（`runAction(..., 'detail')` 的结果）。
@@ -53,8 +62,25 @@ async function load(): Promise<void> {
   loading.value = true;
   errMsg.value = '';
   detail.value = null;
+  tocPending.value = false;
+  const id = JSON.stringify(s.payload ?? {});
   try {
-    const r = (await runAction(s.sourceId, 'detail', { id: JSON.stringify(s.payload ?? {}) })) as VodDetail;
+    /**
+     * `#684` 先拿「只有详情」的那一帧：到了就把头部铺出来（`loading` 归 false），
+     * 目录继续在后台解析，`done` 帧到了再补选集。流式不可用时回退到普通请求。
+     */
+    let r: VodDetail;
+    try {
+      r = (await runDetailStream(s.sourceId, id, (info) => {
+        const d = info as VodDetail;
+        detail.value = { ...d, ...(d.chapters?.length ? { chapters: d.chapters } : {}) };
+        tocPending.value = true;
+        loading.value = false;
+      })) as VodDetail;
+    } catch {
+      r = (await runAction(s.sourceId, 'detail', { id })) as VodDetail;
+    }
+    tocPending.value = false;
     detail.value = r;
     // 观影历史：详情打开即记录
     reader.recordWatch(s.sourceId, s.payload ?? {}, r.title ?? s.title, r.cover ?? s.cover);
@@ -269,6 +295,7 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
             >{{ ep.title }}</button>
             <div v-if="!shownEps.length" class="empty">没有匹配「{{ epFilter }}」的集数</div>
           </div>
+          <div v-else-if="tocPending" class="empty">目录加载中…</div>
           <div v-else-if="!loading" class="err-text">没有解析到选集——该源可能未返回播放列表。</div>
         </template>
       </div>

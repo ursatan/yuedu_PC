@@ -87,11 +87,19 @@ const RULES: readonly Rule[] = [
      * ⚠️ 语料实测：真实书源里 `//…@text` 这种写法 **0 例**（`//script[@src]` 是 XPath 谓词，
      *    不是 `@attr` 后缀）⇒ 它几乎总是用户手写时的笔误，报出来是纯收益。
      */
-    re: /Unparsed tokens|Invalid XPath|XPath.*(syntax|invalid)|Invalid selector|bad selector/i,
+    /**
+     * `#684` 补上 `xpath` 库（jsdom 内置那份）的真实报错形态：它抛的是
+     * `Position 10: Expected nodeTest after axisSpecifier attribute`
+     * —— 旧正则（`Unparsed tokens|Invalid XPath|…`）匹配不到，于是落到 `UNKNOWN`「未识别的错误」。
+     *
+     * 用户实测的触发写法：`//div[@//data-xpch/="card-list"]//article`（谓词里多写了 `//` 与 `/`）。
+     * 这类错误**一眼就能改**，必须直接说「规则语法错」而不是推去看 trace。
+     */
+    re: /Unparsed tokens|Invalid XPath|XPath.*(syntax|invalid)|Invalid selector|bad selector|Position \d+:\s*(?:Expected|Unparsed|Invalid)|Expected nodeTest|Unable to parse (?:XPath|expression)/i,
     code: 'SELECTOR_MISS',
     title: '选择器本身不成立（解析不了）',
-    cause: 'XPath/CSS 表达式语法错 ⇒ 一个元素都选不到（XPath 取文本要写 /text()、取属性要写 /@href，不能写 @text）',
-    next: ['XPath：取文本用 `//h1/text()`、取属性用 `//a/@href`', 'CSS：属性后缀是 `.a@href`，不是 `.a/@href`', '把该条规则单独试跑，看命中数'],
+    cause: 'XPath/CSS 表达式语法错 ⇒ 一个元素都选不到。常见：XPath 取文本写成 `@text`（应 `/text()`）、取属性写成 `@href`（应 `/@href`）、谓词写坏（`[@attr="v"]` 不要写成 `[@//attr/="v"]`）',
+    next: ['XPath：取文本用 `//h1/text()`、取属性用 `//a/@href`、谓词用 `//div[@data-x="1"]`', 'CSS：属性后缀是 `.a@href`，不是 `.a/@href`', '把该条规则单独试跑，看命中数'],
     severity: 'error',
   },
   {

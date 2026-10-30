@@ -253,7 +253,12 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
 .pl-idx { font-size: 11.5px; color: var(--faint); font-family: var(--mono); }
 /* `position: relative`：选集浮层以**播放区**为边界（用户 B：不再挤压视频） */
 .pl-body { position: relative; display: flex; min-height: 0; flex: 1; }
-.pl-stage { flex: 1; min-width: 0; padding: 12px 14px 14px; }
+/* `#684` 舞台**居中**：视频盒子现在由 MediaPlayer 按内容比例算出（不再是 100% 宽），
+   不居中就会贴在左边、右边空一块。padding 保留，`clientHeight` 才是可用高度。 */
+.pl-stage {
+  flex: 1; min-width: 0; padding: 12px 14px 14px;
+  display: flex; align-items: center; justify-content: center;
+}
 .pl-hint { display: flex; align-items: center; justify-content: center; min-height: 220px; font-size: 13px; color: var(--muted); }
 .pl-err { margin-top: 8px; font-size: 12px; color: var(--red); line-height: 1.6; }
 /* 选集浮层：绝对定位盖在播放区右侧（视频宽度不变）。

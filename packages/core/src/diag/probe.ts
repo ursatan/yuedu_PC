@@ -940,6 +940,23 @@ function jsonKeysOf(text: string, n: number): string[] {
  */
 const COMPOSITE_RE = /&&|\|\||%%/;
 
+/**
+ * `#684` 从右往左找**括号外**的最后一个 `@`（`[` `]` `(` `)` 内的不算）。
+ *
+ * 为什么需要：XPath 的 `[@attr="v"]`、CSS 的 `[href="v"]` 都含 `@`，而 `@` 同时也是
+ * 「末段取值」的分隔符。用 `lastIndexOf` 会切进谓词里，把一条合法规则切成两条非法规则。
+ */
+function lastTopLevelAt(rule: string): number {
+  let depth = 0;
+  for (let i = rule.length - 1; i >= 0; i--) {
+    const c = rule[i];
+    if (c === ']' || c === ')') depth++;
+    else if (c === '[' || c === '(') depth = Math.max(0, depth - 1);
+    else if (c === '@' && depth === 0) return i;
+  }
+  return -1;
+}
+
 /** `#678` 末段「取值关键字」集合（与 `selector/css.ts` 的 `GET_RESULT_KEYWORD_RE` 一致） */
 const RESULT_KEYWORD_RE = /^(text|textNodes|ownText|html|all)$/;
 
@@ -961,10 +978,34 @@ function splitValueTail(rule: string): { head: string; tail: string } | null {
   const t = rule.trim();
   if (!t) return null;
   if (/^(?:<js>|@js:)/i.test(t)) return null;
-  const i = t.lastIndexOf('@');
+  /**
+   * ★ `#684` **只在「括号外」的 `@` 上切**。
+   *
+   * 用户实测：`//div[@data-xpch="card-list"]//article` 在查看器里「匹配失败」。
+   * 真因不在 XPath（引擎直跑能出 2 条），而是这里 `lastIndexOf('@')` 切进了谓词里：
+   *   head = `//div[`   tail = `data-xpch="card-list"]//article`
+   * 随后 `getElements('//div[')` 抛「XPath 语法错」→ 整条探针报「探针失败：」（消息为空）。
+   *
+   * XPath 谓词 `[@attr=…]`、CSS 属性选择器 `[href="…"]`、`(…)` 里的 `@` 都不是「取值段的分隔符」。
+   */
+  /**
+   * `#684` XPath 的两种「取值尾段」，与 `@` 写法等价但要单独认：
+   *   · `…/article/@data-xpch` —— `@` 前面是 `/`（属性轴），head 要把这个 `/` 去掉；
+   *   · `…/h3/text()`        —— 没有 `@`，但末尾就是取值（文本节点）。
+   * 不认这两种，前者会被切成 head=`…/article/`（末尾多一个 `/` ⇒ XPath 语法错），
+   * 后者根本切不出来（落到取元素路径 ⇒ `text()` 不是元素 ⇒ 0 命中）。
+   */
+  const xpAttr = /^(.*?)\/@([\w:.-]+)$/.exec(t);
+  if (xpAttr && (xpAttr[1] ?? '').trim()) return { head: (xpAttr[1] ?? '').trim(), tail: (xpAttr[2] ?? '').trim() };
+  const xpText = /^(.*?)\/text\(\)$/.exec(t);
+  if (xpText && (xpText[1] ?? '').trim()) return { head: (xpText[1] ?? '').trim(), tail: 'text' };
+
+  const i = lastTopLevelAt(t);
   if (i <= 0 || i === t.length - 1) return null;
-  const head = t.slice(0, i).trim();
+  let head = t.slice(0, i).trim();
   const tail = t.slice(i + 1).trim();
+  // `…/article@href` 这种（XPath 属性写法漏了 `/`）也要能吃：head 末尾的 `/` 一律去掉
+  head = head.replace(/\/$/, '').trim();
   if (!head || !tail) return null;
   if (/^(?:css|json|xpath|js):/i.test(tail)) return null;
   return { head, tail };
@@ -1056,7 +1097,32 @@ export async function probeSelector(req: SelectorProbeRequest): Promise<Selector
       }
       const pair = splitValueTail(sel);
       if (pair) {
-        const headEls = (await ar.getElements(pair.head)) as unknown;
+        /**
+         * `#684` **切分产物求值失败时不许把整次探针打成「探针失败」**。
+         *
+         * 切分是按文本做的（括号感知也只是启发式），规则里若有点我们没覆盖的语法
+         * （XPath 函数、CSS `:has()` 里的怪写法…），`head` 可能就是非法表达式。
+         * 旧实现在这里抛异常 ⇒ 外层 catch 把整条探针判死，用户看到「探针失败：」
+         * 却拿不到「整条规则其实能跑」这个信息。
+         * 现在：head 抛错就退回引擎的整条取值路径（`getStringList`）—— 那才是规则的真实语义。
+         */
+        let headEls: unknown = null;
+        try {
+          headEls = await ar.getElements(pair.head);
+        } catch {
+          const vals = await ar.getStringList(sel).catch(() => [] as string[]);
+          if (vals.length) {
+            return {
+              ok: true,
+              hitCount: vals.length,
+              samples: vals.slice(0, limit).map((s) => truncate(s.replace(/\s+/g, ' ').trim(), VALUE_MAX).text),
+              htmlSamples: [],
+              candidates: [],
+              ms: nowMs() - t0,
+              note: `值模式按 \`@\` 切成 head=\`${pair.head}\` / tail=\`${pair.tail}\` 后，head 求值失败（语法不接受）⇒ 已改由引擎整条求值。若结果不对，多为规则本身的语法问题。`,
+            };
+          }
+        }
         const headArr = (Array.isArray(headEls) ? headEls : [headEls]).filter((x) => x != null);
         if (headArr.length) {
           const values: string[] = [];
