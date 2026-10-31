@@ -165,6 +165,46 @@ function harvestCookies(ctx: EngineContext, resp: { headers: Record<string, stri
   }
 }
 
+/**
+ * `#698` **订阅源调试信息流的一行**（对齐上游 `Debug.log`，`Debug.kt:66-93`）。
+ *
+ * 为什么放引擎而不是只放在门面：上游 RSS 的调试行**几乎全是解析过程的回执**
+ * （`┌获取列表 / └列表大小:32`、`┌获取标题 / └…`、内容页那份 HTML），
+ * 只有门面知道「摘要」，不知道「规则对哪一段求值出了什么」。
+ *
+ * 落点 `ctx.trace.push({ msg })`：宿主订阅 trace 即可流式推前端；出错时同一批条目
+ * 还会进 `EngineError.trace`。**日志绝不允许影响解析** ⇒ 整体 try/catch。
+ */
+function dlog(ctx: EngineContext | undefined, msg: string, level?: 'warn' | 'error'): void {
+  if (!ctx) return;
+  try {
+    ctx.trace.push({ stage: 'parse', msg, ...(level ? { level } : {}) });
+  } catch {
+    /* 调试通道故障不能改变解析结果 */
+  }
+}
+
+/**
+ * `#698` 日志里显示的「请求 URL」：**上游 RSS 打的是规则求值后的 URL 原样**
+ * （`Rss.kt:83` 的 `analyzeUrl.ruleUrl`，相对路径就显示相对路径）。
+ * 这里：模板本身是相对路径（`/Articles`）⇒ 输出 path+search；否则输出绝对地址。
+ */
+function ruleUrlForLog(tpl: string, resolved: string, sourceUrl: string): string {
+  try {
+    const isRel = !/^https?:\/\//i.test(tpl.trim());
+    if (!isRel) return resolved;
+    const u = new URL(resolved);
+    return `${u.pathname}${u.search}`;
+  } catch {
+    return resolved || sourceUrl;
+  }
+}
+
+/** 截一行里的长串（内容页整篇 HTML 可能上万字；上游原样打印，Web 端要限一下） */
+function clipText(v: string, maxLen: number): string {
+  return v.length > maxLen ? `${v.slice(0, maxLen)}…(共 ${v.length} 字)` : v;
+}
+
 export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   readonly kind = ENGINE;
   readonly version = '0.1.0';
@@ -502,11 +542,17 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     // link 相对补全基准 = 当前 feed URL（对齐 AnalyzeRule.setBaseUrl(sortUrl)）
     env.baseUrl = feed.url;
     const body = await this.fetchText(ctx, rule, feed);
+    /**
+     * `#698` `≡获取成功:<url>`（上游 `Rss.kt:83` 打的是 **`analyzeUrl.ruleUrl`**，
+     * 即**请求时的规则 URL**，可能是相对路径 `/Articles`；不是跟随重定向后的绝对地址）。
+     * 这里按同一口径：模板是相对路径 ⇒ 只打印 path+search，与用户贴的上游日志逐字对得上。
+     */
+    dlog(ctx, `≡获取成功:${ruleUrlForLog(tpl, feed.url, rule.sourceUrl)}`);
     let parsed: { articles: RssArticle[]; nextUrl: string | null };
     /** `#421`：渲染层回落的结论（并进 SELECTOR_MISS 的 message —— 兜底必须留痕，不许静默） */
     let renderNote = '';
     if (rule.ruleArticles) {
-      parsed = await parseRssByRule(body, feed.url, rule, env, sortName);
+      parsed = await parseRssByRule(body, feed.url, rule, env, sortName, (m) => dlog(ctx, m));
       /**
        * ★★ `#421` **JS 单页应用（SPA）回落渲染层**。
        *
@@ -573,6 +619,8 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
           `列表规则解析为 0 条（ruleArticles=${JSON.stringify(rule.ruleArticles)}${renderNote ? `｜${renderNote}` : ''}）`, rule.ruleArticles);
       }
     } else {
+      // 上游 `RssParserByRule.kt:40`：`ruleArticles` 空白 ⇒ 明说回落默认解析器
+      dlog(ctx, '⇒列表规则为空, 使用默认规则解析');
       parsed = parseRssDefaultXml(body, rule.sourceUrl, sortName, rule.type);
       if (!parsed.articles.length) {
         throw err('SELECTOR_MISS', 'parse', rule.sourceUrl,
@@ -894,7 +942,13 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     //   `{{@@…}}` 模板 + `atob()` 拼 `<img>` 的 `<script>`。走 `htmlToParagraphs` 会把
     //   标签/样式/脚本全丢掉 ⇒ 用户看到乱码文本（用户原话：「没有正确处理，加载，显示」）。
     if (body) {
-      return { title: p.title, paragraphs: [], html: this.contentHtml(rule, body), ...this.htmlBase(rule, p) };
+      const out: UnifiedContent = { title: p.title, paragraphs: [], html: this.contentHtml(rule, body), ...this.htmlBase(rule, p) };
+      /**
+       * 上游 `rssContentDebug`：`log(it)` —— 打的是 **`getContent` 的返回值**（规则结果原文），
+       * 不是我们拼出来的最终文档（`contentHtml` 会注入源的 `style`，上游日志里没有那段）。
+       */
+      dlog(ctx, clipText(body, 2000));
+      return out;
     }
     // 无内嵌正文 + ruleContent 为空 ⇒ 上游 webView 渲染 link（`resolveRssReadLoadTarget` 的 Url 分支）。
     // `#305`：本仓渲染层（`ctx.webRenderer`）存在时**真去渲染**；不存在（纯服务端无头环境）才显式报。
@@ -924,7 +978,10 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       if (p.image && !imgs.includes(p.image)) imgs.unshift(p.image);
       return { title: p.title, paragraphs: imgs, imageStyle: 'FULL' };
     }
-    return { title: p.title, paragraphs: [], html: this.contentHtml(rule, src), ...this.htmlBase(rule, p) };
+    const out: UnifiedContent = { title: p.title, paragraphs: [], html: this.contentHtml(rule, src), ...this.htmlBase(rule, p) };
+    // 同上：打规则结果原文（`src`），不是注入样式后的最终文档
+    dlog(ctx, clipText(src, 2000));
+    return out;
   }
 
   /**
@@ -1115,6 +1172,11 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       } as FeedRequest,
       requireOk ? { requireOk: true } : undefined,
     );
+    /**
+     * `#698` `≡获取成功:<url>`（上游 `Rss.kt:211`，正文面打的是**跟随重定向后的绝对地址**
+     * `res.url`，与列表面的 `ruleUrl` 口径不同 —— 两处源码就是这么写的，照搬）。
+     */
+    dlog(ctx, `≡获取成功:${parsedLink.url || url}`);
     // 上游 analyzeContentPage：setBaseUrl(getAbsoluteURL(rssArticle.origin, baseUrl))
     const base = resolveUrl(rule.sourceUrl, parsedLink.url || url);
     const ar = new AnalyzeRule(env).setContent(body, base);
@@ -1124,6 +1186,9 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       // 上游 getStringList(nextContentUrl, isUrl = true)：本仓 getStringList 无 isUrl ⇒ 自行绝对化
       const list = await ar.getStringList(rule.nextContentUrl);
       nexts = list.map((u) => (u ? resolveUrl(base, u) : '')).filter(Boolean);
+      // 上游 `Rss.kt:235-239`：`┌获取正文下一页链接` / `└` + 逗号连接
+      dlog(ctx, '┌获取正文下一页链接');
+      dlog(ctx, `└${nexts.join('，')}`);
     }
     return { chunk, nexts };
   }

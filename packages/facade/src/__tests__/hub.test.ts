@@ -755,16 +755,36 @@ function makeRssEngine(): RuleEngine<unknown, unknown> {
   };
 }
 
-test('#697 ① 订阅源：发现全链不再「0ms 全未执行」（门判据改看 sortUrl）', async () => {
+test('#697/#698 ① 订阅源：发现链只有「列表 + 内容页」两段（上游 RSS 调试口径）', async () => {
   const hub = new EngineHub({ sandbox: noopSandbox });
   hub.registerEngine(makeRssEngine());
   hub.importSource({ __kind: 'rss', sourceName: '订阅A', sourceUrl: 'https://x.test/', sortUrl: '写真::/c/13' }, { id: 'R' });
   assert.equal(hub.sources.get('R')?.kind, 'rss', '前置：源是 rss 类型');
   const out = await hub.verifySource('R', { checkSearch: false, checkDiscovery: true, checkDiscoveryDeep: true });
-  assert.equal(out.stages.explore?.ok, true, `发现段应执行并成功，实际：${out.message}`);
-  assert.equal(out.stages.exploreToc?.ok, true);
-  assert.equal(out.stages.exploreContent?.ok, true, '正文段应通过');
+  assert.equal(out.stages.explore?.ok, true, `列表段应执行并成功，实际：${out.message}`);
+  assert.equal(out.stages.exploreContent?.ok, true, '内容页应通过');
   assert.match(String(out.stages.exploreContent?.detail), /HTML 正文/, '正文形态是 HTML');
+  // ★ 订阅源**没有**详情页/目录页（上游 Debug.kt 的 RSS 分支只有两段）
+  assert.equal(out.stages.exploreInfo, undefined, '不应有「详情」段');
+  assert.equal(out.stages.exploreToc, undefined, '不应有「目录」段');
+});
+
+test('#698 ⑤ 订阅源：信息流顺序与上游一致（⇒访问 → ︾解析 → 列表回执 → ︽列表页解析完成 → ︾内容页 → ︽完成）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeRssEngine());
+  hub.importSource({ __kind: 'rss', sourceName: '订阅A', sourceUrl: 'https://x.test/', sortUrl: '写真::/c/13' }, { id: 'R' });
+  const seen: string[] = [];
+  const out = await hub.verifySource('R', { checkSearch: false, checkDiscovery: true, onLog: (l) => seen.push(l.msg) });
+  assert.equal(out.ok, true, out.message);
+  const iVisit = seen.findIndex((m) => m.startsWith('⇒开始访问分类页:'));
+  const iParse = seen.indexOf('︾开始解析分类页');
+  const iListDone = seen.indexOf('︽列表页解析完成');
+  const iContentStart = seen.indexOf('︾开始解析内容页');
+  const iContentDone = seen.indexOf('︽内容页解析完成');
+  assert.ok(iVisit >= 0 && iParse === iVisit + 1, `⇒必须在︾之前且相邻：${seen.join(' | ')}`);
+  assert.ok(iListDone > iParse && iListDone < iContentStart, '列表完成 → 内容页开始');
+  assert.ok(iContentDone > iContentStart, '内容页完成在后');
+  assert.ok(!seen.some((m) => /︾开始解析详情页|︾开始解析目录页/.test(m)), '订阅源不应出现详情/目录行');
 });
 
 test('#697 ② 订阅源：没配 searchUrl ⇒ 「搜索URL为空」（上游 Debug.kt:388，不是「搜索失效」）', async () => {
@@ -778,7 +798,7 @@ test('#697 ② 订阅源：没配 searchUrl ⇒ 「搜索URL为空」（上游 D
   assert.ok(seen.some((m) => /搜索URL为空/.test(m)), seen.join(' | '));
 });
 
-test('#697 ③ 订阅源：有 searchUrl ⇒ 搜索全链四段都跑', async () => {
+test('#697/#698 ③ 订阅源：有 searchUrl ⇒ 搜索链「列表 + 内容页」两段', async () => {
   const hub = new EngineHub({ sandbox: noopSandbox });
   hub.registerEngine(makeRssEngine());
   hub.importSource(
@@ -788,8 +808,23 @@ test('#697 ③ 订阅源：有 searchUrl ⇒ 搜索全链四段都跑', async ()
   const out = await hub.verifySource('R', { keyword: '美女', checkDiscovery: false });
   assert.equal(out.ok, true, out.message);
   assert.equal(out.stages.search?.ok, true);
-  assert.equal(out.stages.info?.ok, true);
   assert.equal(out.stages.content?.ok, true);
+  assert.equal(out.stages.info, undefined, '订阅源不跑详情页');
+  assert.equal(out.stages.toc, undefined, '订阅源不跑目录页');
+});
+
+test('#698 ⑥ 订阅源：ruleDescription 有值 ⇒ 不解析内容页（上游 Debug.kt:341-350）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeRssEngine());
+  hub.importSource(
+    { __kind: 'rss', sourceName: '订阅A', sourceUrl: 'https://x.test/', searchUrl: '/s?k={{key}}', ruleDescription: '.desc@text' },
+    { id: 'R' },
+  );
+  const seen: string[] = [];
+  const out = await hub.verifySource('R', { keyword: 'a', checkDiscovery: false, onLog: (l) => seen.push(l.msg) });
+  assert.equal(out.stages.search?.ok, true);
+  assert.equal(out.stages.content, undefined, '描述规则已给正文 ⇒ 不跑内容页');
+  assert.ok(seen.includes('⇒存在描述规则，不解析内容页'), seen.join(' | '));
 });
 
 test('#697 ④ 中断信号：opts.signal 透传到引擎 ctx.signal（换源/关页能真的停）', async () => {

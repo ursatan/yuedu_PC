@@ -315,6 +315,21 @@ const STAGE_NAME: Record<string, string> = {
 };
 const SEARCH_FLOW = ['search', 'info', 'toc', 'content'] as const;
 const DISCOVER_FLOW = ['explore', 'exploreInfo', 'exploreToc', 'exploreContent'] as const;
+/**
+ * `#698` **订阅源只有两段**（对齐上游 `Debug.kt` 的 RSS 分支）：列表 + 内容页。
+ * 上游点卡片直接进正文（`ReadRssActivity`），没有详情页/目录页 ——
+ * 所以给订阅源单独一套「段名 + 顺序」，书源那套四段不动。
+ */
+const RSS_SEARCH_FLOW = ['search', 'content'] as const;
+const RSS_DISCOVER_FLOW = ['explore', 'exploreContent'] as const;
+const STAGE_NAME_RSS: Record<string, string> = {
+  search: '搜索列表',
+  explore: '分类列表',
+  content: '内容页',
+  exploreContent: '内容页',
+};
+/** 当前源是不是订阅源（决定试跑信息流用几段、叫什么） */
+const isRssSource = computed(() => picked.value?.kind === 'rss');
 
 /**
  * 信息流：没跑到的段显示「—」；上游短路后后面的段本来就不会有结果。
@@ -323,15 +338,22 @@ const DISCOVER_FLOW = ['explore', 'exploreInfo', 'exploreToc', 'exploreContent']
  */
 const chainFlow = computed(() => {
   const r = chainResult.value;
-  const order = chainTab.value === 'search' ? SEARCH_FLOW : DISCOVER_FLOW;
+  const order = isRssSource.value
+    ? chainTab.value === 'search'
+      ? RSS_SEARCH_FLOW
+      : RSS_DISCOVER_FLOW
+    : chainTab.value === 'search'
+      ? SEARCH_FLOW
+      : DISCOVER_FLOW;
+  const nameOf = (k: string): string => (isRssSource.value ? (STAGE_NAME_RSS[k] ?? k) : (STAGE_NAME[k] ?? k));
   if (!r) {
-    return order.map((k) => ({ key: k, name: STAGE_NAME[k] ?? k, state: 'pending' as const, ok: false, error: '', detail: '', ms: undefined }));
+    return order.map((k) => ({ key: k, name: nameOf(k), state: 'pending' as const, ok: false, error: '', detail: '', ms: undefined }));
   }
   return order.map((k) => {
     const st = r.stages[k as keyof typeof r.stages];
     return {
       key: k,
-      name: STAGE_NAME[k] ?? k,
+      name: nameOf(k),
       state: st
         ? st.ok
           ? ('pass' as const)

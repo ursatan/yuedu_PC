@@ -32,19 +32,27 @@ export async function parseRssByRule(
   source: RssSourceRule,
   env: AnalyzeEnv,
   sortName: string,
+  /** `#698` 调试信息流回调（对齐上游 `RssParserByRule.kt` 的 `Debug.log`，传 undefined = 不记录） */
+  log?: (msg: string) => void,
 ): Promise<RssRuleParseResult> {
   const analyzeRule = new AnalyzeRule(env).setContent(body, sortUrl);
+  // 上游 `RssParserByRule.kt:53-55`：先 `┌获取列表`，取完再 `└列表大小:N`
+  log?.('┌获取列表');
   const collections = (await analyzeRule.getElements(source.ruleArticles!)) as unknown[];
+  log?.(`└列表大小:${collections.length}`);
 
   // 下一页链接（上游 RssParserByRule.kt:56-67）
   let nextUrl: string | null = null;
   if (source.ruleNextPage) {
+    log?.('┌获取下一页链接');
     if (source.ruleNextPage.toUpperCase() === 'PAGE') {
       nextUrl = sortUrl;
     } else {
       const n = await analyzeRule.getString(source.ruleNextPage);
       if (n) nextUrl = resolveUrl(sortUrl, n);
     }
+    // 上游 `└$nextUrl`（空就是空行——「没有下一页」这件事本身也是结论）
+    log?.(`└${nextUrl ?? ''}`);
   }
 
   const articles: RssArticle[] = [];
@@ -69,6 +77,23 @@ export async function parseRssByRule(
       }
     }
     const link = await analyzeRule.getString(source.ruleLink ?? '', true);
+    /**
+     * `#698` 只打**第一条**的字段（上游 `RssParserByRule.kt:107-134` 的 `log` 参数是
+     * `index == 0`）—— 一页几十条各打 5 行会把信息流淹掉，第一条足以证明规则通不通。
+     */
+    if (order === 0) {
+      log?.(`┌获取标题`);
+      log?.(`└${title}`);
+      log?.(`┌获取时间`);
+      log?.(`└${pubDate ?? ''}`);
+      log?.(`┌获取描述`);
+      // 上游原话：描述规则为空时说「将会解析内容页」，否则打印描述本身
+      log?.(`└${source.ruleDescription ? (description ?? '') : '描述规则为空，将会解析内容页'}`);
+      log?.(`┌获取图片url`);
+      log?.(`└${image ?? ''}`);
+      log?.(`┌获取文章链接`);
+      log?.(`└${link}`);
+    }
     articles.push({
       origin: source.sourceUrl,
       sort: sortName,

@@ -182,14 +182,28 @@ export interface RunHooks {
   log?: LogHook;
   onPartial?: (d: UnifiedDetail) => void;
   signal?: AbortSignal;
+  /**
+   * `#698` **跳过浏览缓存**（`#480` 的 home/category 120s 缓存）。
+   *
+   * 试跑必须看**真实的一次执行**：命中缓存时引擎根本不会解析，信息流里自然一条
+   * `┌获取列表 / └列表大小` 都没有，段位耗时还会显示 `1ms` —— 用户会以为「源没跑」。
+   * 实测就踩到了：先手动 curl 一次把分类缓存热了，浏览器里再跑就只有 8 行日志。
+   */
+  noCache?: boolean;
 }
 /** `RunHooks` → `run()` 的 external 参数（空钩子给 undefined，保持零开销） */
-function runExt(h?: RunHooks): { onLog?: LogHook; onPartial?: (d: UnifiedDetail) => void; signal?: AbortSignal } | undefined {
+function runExt(h?: RunHooks): {
+  onLog?: LogHook;
+  onPartial?: (d: UnifiedDetail) => void;
+  signal?: AbortSignal;
+  noCache?: boolean;
+} | undefined {
   if (!h) return undefined;
   const out = {
     ...(h.log ? { onLog: h.log } : {}),
     ...(h.onPartial ? { onPartial: h.onPartial } : {}),
     ...(h.signal ? { signal: h.signal } : {}),
+    ...(h.noCache ? { noCache: true } : {}),
   };
   return Object.keys(out).length ? out : undefined;
 }
@@ -1468,6 +1482,204 @@ export class EngineHub {
    * @param opts.checkKeyword 默认「我的」（Legado CheckSource.keyword）；
    *   源的 ruleSearch.checkKeyWord 非空且不含 http/::/++/-- 时优先（Legado getCheckKeyword）。
    */
+  /**
+   * `#698` **订阅源（rss）试跑**：照上游 `Debug.kt` 的 RSS 分支，只跑 **列表 + 内容页** 两段。
+   *
+   * 为什么不能复用书源那条链（用户 2026-10-31 指出）：
+   *  · 上游 RSS 调试就两个解析段（`︾开始解析分类页` → `︽列表页解析完成` → `︾开始解析内容页` →
+   *    `︽内容页解析完成`），**没有详情页/目录页** —— 点卡片直接进正文（`ReadRssActivity`）；
+   *  · 书源那条链每一段都建立在 `ruleExplore / ruleBookInfo / ruleToc` 上，
+   *    订阅源根本没有这些字段 ⇒ 早先版本会「四步全未执行」还报 `ok`（假通过）。
+   *
+   * 段位键与书源保持同一套命名（`search`/`explore` + `content`/`exploreContent`），
+   * 这样前端只需要按源类型换「段名与顺序」，不用维护两套时间轴。
+   */
+  private async verifyRss(
+    sourceId: string,
+    opts: Parameters<EngineHub['verifySource']>[1] = {},
+  ): Promise<VerifyOutcome> {
+    const s = this.sources.get(sourceId);
+    if (!s) throw new EngineError('SOURCE_NOT_FOUND', 'validate', { engine: '-', sourceId, trace: [] });
+    const rule = (s.rule ?? {}) as Record<string, unknown>;
+    const start = Date.now();
+    const stages: VerifyOutcome['stages'] = {};
+    let ok = true;
+    const failed: string[] = [];
+
+    const say = (msg: string, level?: 'warn' | 'error'): void => {
+      if (!opts.onLog) return;
+      try {
+        opts.onLog({ at: Date.now(), msg, ...(level ? { level } : {}) });
+      } catch {
+        /* 信息流故障不影响校验 */
+      }
+    };
+    const emit = (stage: keyof VerifyOutcome['stages']): void => {
+      try {
+        const v = stages[stage];
+        if (v) opts.onStage?.(stage, v);
+      } catch {
+        /* ignore */
+      }
+    };
+    const pass = (stage: keyof VerifyOutcome['stages'], detail?: string, ms?: number): void => {
+      stages[stage] = { ok: true, ...(detail ? { detail } : {}), ...(typeof ms === 'number' ? { ms } : {}) };
+      emit(stage);
+    };
+    const fail = (stage: keyof VerifyOutcome['stages'], error: string): void => {
+      stages[stage] = { ok: false, error };
+      ok = false;
+      failed.push(error);
+      emit(stage);
+    };
+    const since = (from: number): number => Date.now() - from;
+    const hooks: RunHooks = {
+      ...(opts.onLog ? { log: opts.onLog } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      // 试跑要真实执行（不走 120s 浏览缓存），否则信息流里一条列表回执都没有
+      noCache: true,
+    };
+    const scope = { taskClass: opts.taskClass ?? 'instant' };
+
+    const ruleContent = typeof rule['ruleContent'] === 'string' ? rule['ruleContent'].trim() : '';
+    const ruleDescription = typeof rule['ruleDescription'] === 'string' ? rule['ruleDescription'].trim() : '';
+
+    /** 内容页那一段（列表之后唯一的一段） */
+    const contentStage = async (stage: 'content' | 'exploreContent', item: unknown): Promise<void> => {
+      /**
+       * 上游 `Debug.kt:341-350`：`ruleDescription` 有值 ⇒ **不解析内容页**
+       * （描述本身就是正文）。这不是失败，也不是「未执行」，而是一条结论。
+       */
+      if (ruleDescription) {
+        say('⇒存在描述规则，不解析内容页');
+        return;
+      }
+      if (!ruleContent) say('⇒内容规则为空，默认获取整个网页');
+      say('︾开始解析内容页');
+      const t0 = Date.now();
+      try {
+        const c = (await this.content(sourceId, JSON.stringify(item ?? {}), undefined, scope, hooks)) as {
+          paragraphs?: string[];
+          html?: string;
+          media?: { url?: string };
+        };
+        const paras = c.paragraphs ?? [];
+        if (!paras.length && !c.html && !c.media?.url) {
+          say('︽内容页解析完成（0 段、无直链、无 HTML）', 'error');
+          fail(stage, '内容页解析失败（取到页面但正文为空）');
+          return;
+        }
+        say('︽内容页解析完成');
+        if (c.html) pass(stage, `HTML 正文 · ${c.html.length} 字符`, since(t0));
+        else if (c.media?.url) pass(stage, '播放直链 m3u8/mp4', since(t0));
+        else {
+          const chars = paras.reduce((n, p) => n + String(p ?? '').length, 0);
+          pass(stage, `${paras.length} 段 · ${chars} 字`, since(t0));
+        }
+      } catch (e) {
+        say('︽内容页解析完成（失败）', 'error');
+        fail(stage, '内容页解析失败:' + String(e instanceof Error ? e.message : e).slice(0, 120));
+      }
+    };
+
+    // 2. 搜索链（上游 `Debug.kt:386-393`：没有 searchUrl 直接报「搜索URL为空」）
+    if (opts.checkSearch ?? true) {
+      const searchUrl = typeof rule['searchUrl'] === 'string' ? rule['searchUrl'].trim() : '';
+      if (!searchUrl) {
+        say('⇒搜索URL为空（该订阅源未配置 searchUrl）', 'error');
+        fail('search', '搜索URL为空（订阅源未配置 searchUrl）');
+      } else {
+        const typed = typeof opts.keyword === 'string' ? opts.keyword.trim() : '';
+        const keyword = typed || '我的';
+        say(`⇒开始搜索关键字:${keyword}`);
+        say('︾开始解析搜索页');
+        try {
+          const tSearch = Date.now();
+          const r = await this.search(sourceId, keyword, 1, scope, hooks);
+          if (r.items.length === 0) {
+            // 上游原话（`Debug.kt:334`）：列表解析成功但为空
+            say('⇒列表页解析成功，为空', 'error');
+            fail('search', '搜索失效');
+          } else {
+            say('︽列表页解析完成');
+            pass('search', `${r.items.length} 条（关键词「${keyword}」）`, since(tSearch));
+            await contentStage('content', (r.items[0] as { payload?: unknown })?.payload);
+          }
+        } catch (e) {
+          say('︽列表页解析失败', 'error');
+          fail('search', '搜索失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
+        }
+      }
+    }
+
+    // 6. 发现链（分类列表 → 内容页）
+    const hasDiscovery = String(rule['sortUrl'] ?? '').trim() !== '' || String(rule['sourceUrl'] ?? '').trim() !== '';
+    if ((opts.checkDiscovery ?? true) && hasDiscovery) {
+      const tExplore = Date.now();
+      try {
+        let items: Array<{ payload?: unknown }> = [];
+        if (opts.explorePick && opts.explorePick.value) {
+          /**
+           * 顺序必须与上游一致（`Debug.kt:361-362`）：**先 `⇒开始访问分类页` 再 `︾开始解析分类页`**。
+           * 自动挑分类那条分支也一样 —— 挑 URL 的 `home` 不算「访问分类页」，不能让它把两行挤乱。
+           */
+          say(`⇒开始访问分类页:${opts.explorePick.value}`);
+          say('︾开始解析分类页');
+          const c = await this.category(sourceId, { [opts.explorePick.key]: opts.explorePick.value }, 1, scope, hooks);
+          items = c.items as Array<{ payload?: unknown }>;
+          if (items.length === 0) {
+            say('︽列表页解析完成（该分类 0 条）', 'error');
+            fail('explore', '发现失效（该分类 0 条）');
+          } else {
+            say('︽列表页解析完成');
+            const name = opts.explorePick.name?.trim();
+            pass('explore', `${items.length} 条（分类${name ? `「${name}」` : '（指定）'}）`, since(tExplore));
+          }
+        } else {
+          const r = await this.home(sourceId, 1, scope, hooks);
+          const picked = pickFirstExploreUrl(r.filters);
+          if (!picked) {
+            say('︽列表页解析完成（home 没返回任何可请求的分类）', 'error');
+            fail('explore', '发现规则为空（home 没返回任何可请求的分类）');
+          } else {
+            say(`⇒开始访问分类页:${picked.value}`);
+            say('︾开始解析分类页');
+            const c = await this.category(sourceId, { [picked.key]: picked.value }, 1, scope, hooks);
+            items = c.items as Array<{ payload?: unknown }>;
+            if (items.length === 0) {
+              say('︽列表页解析完成（0 条）', 'error');
+              fail('explore', '发现失效');
+            } else {
+              say('︽列表页解析完成');
+              const label = picked.name ?? String(picked.value).slice(0, 40);
+              pass('explore', `${items.length} 条（分类「${label}」）`, since(tExplore));
+            }
+          }
+        }
+        if (items.length) await contentStage('exploreContent', items[0]?.payload);
+      } catch (e) {
+        say('︽列表页解析失败', 'error');
+        fail('explore', '发现失效:' + String(e instanceof Error ? e.message : e).slice(0, 120));
+      }
+    }
+
+    const outcome: VerifyOutcome = {
+      ok,
+      message: ok ? '校验成功' : '校验失败:' + failed.join('，'),
+      respondTime: Date.now() - start,
+      stages,
+    };
+    if (opts.markOnError) {
+      try {
+        if (!ok) this.markVerifyFailure(sourceId, failed.join(',') || outcome.message);
+        else this.clearVerifyMark(sourceId);
+      } catch {
+        /* 标记失败不影响结论 */
+      }
+    }
+    return outcome;
+  }
+
   async verifySource(
     sourceId: string,
     opts: {
@@ -1527,6 +1739,16 @@ export class EngineHub {
      * 「✅ 全链通过 · 0ms，4 步全未执行」——**通过是假的**，其实什么都没跑。
      */
     const isRss = s.kind === 'rss';
+    /**
+     * `#698` **订阅源有自己的一条调试链**（上游 `Debug.kt` 的 RSS 分支）：
+     *   `⇒开始访问分类页/搜索关键字` → `︾开始解析分类页/搜索页` → 列表回执
+     *   → `︽列表页解析完成` → `︾开始解析内容页` → 内容（HTML 全文）→ `︽内容页解析完成`
+     *
+     * **没有详情页、没有目录页** —— 上游 RSS 点卡片是直接进正文（`ReadRssActivity`），
+     * 本仓阅读器虽走「详情→目录→正文」，但**试跑**是照上游调试口径走的，
+     * 所以这里单独实现，不进书源那条链（那里每一段都带着 `ruleExplore/ruleBookInfo/ruleToc` 的假设）。
+     */
+    if (isRss) return this.verifyRss(sourceId, opts);
 
     const scope = { taskClass: opts.taskClass ?? 'instant' } as const;
     const start = Date.now();
@@ -1632,7 +1854,7 @@ export class EngineHub {
             const tSearch = t();
             say(`⇒开始搜索关键字:${checkKeyword}`);
             say(w('︾开始解析搜索页', '︾开始解析搜索页'));
-            const r = await this.search(sourceId, checkKeyword, 1, scope, { log: opts.onLog, signal: opts.signal });
+            const r = await this.search(sourceId, checkKeyword, 1, scope, { log: opts.onLog, signal: opts.signal, noCache: true });
             if (r.items.length === 0) {
               say(w('︽未获取到书籍（搜索页解析完成，但列表 0 条）', '⇒列表页解析成功，为空'), 'error');
               fail('search', '搜索失效');
@@ -1785,7 +2007,7 @@ export class EngineHub {
             }
           } else {
           say(w('⇒开始访问发现页:home', '⇒开始访问列表页:home'));
-          const r = await this.home(sourceId, 1, scope, { log: opts.onLog, signal: opts.signal });
+          const r = await this.home(sourceId, 1, scope, { log: opts.onLog, signal: opts.signal, noCache: true });
           if (r.items.length > 0) {
             say(w('︽发现页解析完成（home 直接给卡片）', '︽列表页解析完成（home 直接给卡片）'));
             pass('explore', `${r.items.length} 条（home 直接给卡片）`, since(tExplore));
@@ -2074,6 +2296,8 @@ export class EngineHub {
       onPartial?: (d: UnifiedDetail) => void;
       /** `#696` 调试信息流：引擎每写一条 `TraceEntry.msg` 就回调一次（只有工坊全链试跑用） */
       onLog?: LogHook;
+      /** `#698` 跳过浏览缓存（试跑要真实执行，见 `RunHooks.noCache`） */
+      noCache?: boolean;
     },
   ): Promise<UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay> {
     const s = this.sources.get(sourceId);
@@ -2111,7 +2335,7 @@ export class EngineHub {
     const extraKey = JSON.stringify(req.extra ?? {});
     const bypass = req.extra?.['refreshCategories'] === true;
     const cacheKey =
-      !bypass && (action === 'home' || action === 'category')
+      !bypass && !external?.noCache && (action === 'home' || action === 'category')
         ? `${action}|${sourceId}|${req.page ?? 1}|${JSON.stringify(req.filters ?? {})}|${extraKey}`
         : null;
     if (cacheKey) {
