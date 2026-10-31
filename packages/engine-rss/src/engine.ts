@@ -78,6 +78,7 @@ import {
    */
   asImageStreamResult,
 } from '@yuedu/core';
+import type { HttpRedirect, HttpResponse } from '@yuedu/core/contract';
 import { compileRssSource, detectRssSource, type RssSourceRaw, type RssSourceRule } from './model/rss-source';
 import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
 import { parseRssByRule } from './parser/rss-rule';
@@ -203,6 +204,24 @@ function ruleUrlForLog(tpl: string, resolved: string, sourceUrl: string): string
 /** 截一行里的长串（内容页整篇 HTML 可能上万字；上游原样打印，Web 端要限一下） */
 function clipText(v: string, maxLen: number): string {
   return v.length > maxLen ? `${v.slice(0, maxLen)}…(共 ${v.length} 字)` : v;
+}
+
+/**
+ * `#699` **重定向回执**（上游 `Rss.kt:246-254` 的 `checkRedirect`，紧接在 `≡获取成功` 之前）。
+ *
+ * 上游只打「最后一跳」（`response.raw.priorResponse?.let`），我们打**每一跳**：
+ * 单跳时与上游逐字相同；多跳时多出来的几行是真实的（每行带自己的目标），
+ * 能把「301 永久迁移」与「302 被风控弹到验证页」分开 —— 这正是排查「站点换域名」要的信息。
+ *
+ * 数据来源：网络层 `#699` 已改成自己跟链（`net/index.ts` 的 `fetchOnceInner`），
+ * `HttpResponse.redirects` 里带着每跳的 `{status, url, location, target}`。
+ */
+function logRedirects(ctx: EngineContext, res: { redirects?: HttpRedirect[] } | undefined): void {
+  for (const hop of res?.redirects ?? []) {
+    dlog(ctx, `≡检测到重定向(${hop.status})`);
+    dlog(ctx, '┌重定向后地址');
+    dlog(ctx, `└${clipText(hop.target, 240)}`);
+  }
 }
 
 export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
@@ -352,7 +371,18 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
      *  · 列表/发现/登录那条链路上，非 2xx body 常被规则继续解析（反爬挑战页等），
      *    拦了会把大量现有结果从「0 条」变成「NETWORK」⇒ 只拦**正文页**这一条路径。
      */
-    opts?: { requireOk?: boolean },
+    opts?: {
+      requireOk?: boolean;
+      /**
+       * `#699` 由 `fetchText` 自己打 `≡获取成功:<res.url>`（**落地地址**）。
+       *
+       * 为什么需要这个开关：列表面的 `≡获取成功` 打的是**规则 URL**（上游 `Rss.kt:83`
+       * 的 `analyzeUrl.ruleUrl`，可能还是相对路径），而内容页打的是**跟随重定向后的**
+       * `res.url`（`Rss.kt:211`）—— 两处口径不同，源码就是这么写的。
+       * 只有 `fetchText` 手上才有 `res`，所以这一行必须在这里打。
+       */
+      logFetchedUrl?: boolean;
+    },
   ): Promise<string> {
     const r = typeof req === 'string' ? { url: req } as FeedRequest : req;
     const buildHeaders = (): Record<string, string> => {
@@ -397,7 +427,12 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
      * 必须取 `arraybuffer`：否则 HTTP 层按文本解码（`getByteArray` 语义丢失）。
      */
     const bodyAsHex = typeof r.type === 'string' && r.type.trim() !== '';
-    const doRequest = (): Promise<{ status: number | string; headers: Record<string, string>; body: string | ArrayBuffer }> =>
+    /**
+     * 返回类型用 `HttpResponse`（而不是就地写个结构体）：`#699` 起网络层会带
+     * `redirects`（每跳 3xx），就地写死结构体等于把这个字段在类型上抹掉 ——
+     * 下面 `logRedirects(ctx, res)` 会报「没有共同属性」。
+     */
+    const doRequest = (): Promise<HttpResponse> =>
       ctx.http.request(r.url, {
         ...(r.method ? { method: r.method } : {}),
         ...(r.body != null ? { body: r.body } : {}),
@@ -419,6 +454,11 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     if (Number(res.status) >= 400 && afterCookie && afterCookie !== beforeCookie) {
       res = await doRequest();
       harvestCookies(ctx, res);
+    }
+    // `#699` 重定向回执（上游 `Rss.kt:83` 前紧邻 `checkRedirect`）
+    logRedirects(ctx, res);
+    if (opts?.logFetchedUrl) {
+      dlog(ctx, `≡获取成功:${clipText(String(res.url || r.url), 240)}`);
     }
     if (opts?.requireOk && Number(res.status) >= 400) {
       throw err('NETWORK', 'request', rule.sourceUrl,
@@ -1170,13 +1210,17 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
         ...(optCharset ? { charset: optCharset } : {}),
         ...(optType ? { type: optType } : {}),
       } as FeedRequest,
-      requireOk ? { requireOk: true } : undefined,
+      {
+        ...(requireOk ? { requireOk: true } : {}),
+        /**
+         * `#699` `≡获取成功` 交给 `fetchText` 打：上游 `Rss.kt:211` 正文面打的是**落地地址**
+         * `res.url`（列表面打的才是规则 URL）。只有 `fetchText` 里拿得到 `res` ——
+         * 这里若还用 `parsedLink.url`，重定向站点会打出「获取成功:<旧域名>」的怪象
+         * （实测 凹凸吧 `tuao.cc` 301 → `24ao.cc`）。
+         */
+        logFetchedUrl: true,
+      },
     );
-    /**
-     * `#698` `≡获取成功:<url>`（上游 `Rss.kt:211`，正文面打的是**跟随重定向后的绝对地址**
-     * `res.url`，与列表面的 `ruleUrl` 口径不同 —— 两处源码就是这么写的，照搬）。
-     */
-    dlog(ctx, `≡获取成功:${parsedLink.url || url}`);
     // 上游 analyzeContentPage：setBaseUrl(getAbsoluteURL(rssArticle.origin, baseUrl))
     const base = resolveUrl(rule.sourceUrl, parsedLink.url || url);
     const ar = new AnalyzeRule(env).setContent(body, base);

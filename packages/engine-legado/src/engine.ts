@@ -3574,16 +3574,36 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
      * 为什么它最值钱：`#643` 的「aff 0 卡片」「uu书库 只第一页」最后都卡在**请求层**
      * （撞盾 / 被重定向到验证页 / UA 分流），而信息流里只有 `发现失效` —— 看不出是网络还是规则。
      *
-     * ⚠️ 重定向的 **3xx 状态码拿不到**：底层 `fetch` 跟随重定向后只回最终响应
-     * （`HttpResponse` 没有 priorResponse 链，见 core `contract/engine.ts`），所以这里按
-     * 「请求地址 ≠ 落地地址」判定并如实标注，不编造 `(301)` 这种数字。
+     * `#699` **每跳都打，带真实状态码**：网络层已改成自己跟链（`net/index.ts` 的
+     * `fetchOnceInner`），`resp.redirects` 里是 `{status, url, location, target}` 的完整序列。
+     * 上游形制（`Debug.kt` 的 `AnalyzeUrl` 分支）就是「一跳一对」：
+     * ```
+     * ≡检测到重定向(301)
+     * ┌重定向后地址
+     * └https://www.suduguu.com/wanjie/
+     * ```
+     * 为什么值钱：「301 永久迁移」与「302 临时跳」对源维护是两件事
+     * （前者该改 `bookSourceUrl`，后者可能只是被风控弹到验证页），只看落地地址分不出来。
      * 探测模式（只看响应头、不读体）不打 —— 它不是「获取成功」。
      */
     if (!probe) {
       const landed = resp.url || url;
-      if (resp.url && resp.url !== url) {
-        dlog(ctx, '≡检测到重定向（请求地址≠落地地址，3xx 码底层 fetch 不透出）');
-        dlogField(ctx, '重定向后地址', landed, 240);
+      for (const hop of resp.redirects ?? []) {
+        // ⚠️ 不能借 `dlogField`：它会补一个「获取」前缀（`┌获取重定向后地址`），
+        //    上游这一步是 `┌重定向后地址`（`WebBook.kt:584`）—— 形式要逐字对上才好对照。
+        dlog(ctx, `≡检测到重定向(${hop.status})`);
+        dlog(ctx, '┌重定向后地址');
+        dlog(ctx, `└${clip(hop.target, 240)}`);
+      }
+      /**
+       * 兜底：有落地地址变化却**没有**跳跃链 —— 只可能来自 `redirect:'manual'` 之外的
+       * 非标准通路（如代理/桩返回改写过的 `url`）。此时如实说明「拿不到码」，
+       * 不编数字；正常路径（`redirects` 非空）不会走到这里。
+       */
+      if ((resp.redirects?.length ?? 0) === 0 && resp.url && resp.url !== url) {
+        dlog(ctx, '≡检测到重定向（该通路未提供 3xx 码）');
+        dlog(ctx, '┌重定向后地址');
+        dlog(ctx, `└${clip(landed, 240)}`);
       }
       dlog(ctx, `≡获取成功:${clip(landed, 240)}`);
     }

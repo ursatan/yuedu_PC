@@ -48,7 +48,7 @@
  * ④ 暴露"本机有代理 env 但 Node 不读"这一环境事实，避免再把它误判成站点侧。
  */
 
-import type { HttpClient, HttpRequestOptions, HttpResponse } from '../contract/engine';
+import type { HttpClient, HttpRedirect, HttpRequestOptions, HttpResponse } from '../contract/engine';
 import { Semaphore } from './semaphore';
 import {
   type PoolKind,
@@ -473,7 +473,179 @@ async function readBodyLimited(res: Response, maxBodyBytes: number, url: string)
  * `#372`：fetchOnce 的单次请求体（原 `fetch(...)` 调用抽出来）。
  * `aiaAgent` 提供时走带 ca 的 dispatcher（undici Agent），否则与从前完全一致。
  */
+/**
+ * `#699` 跟随重定向的**跳数上限**。取 20 与 fetch 规范 / undici 默认一致 ——
+ * 我们只是把「谁去跟」从 undici 挪到自己手里，**上限不能顺手改**，
+ * 否则同一个站点在 `redirect:'follow'` 与这里的表现会分叉。
+ */
+const MAX_REDIRECT_HOPS = 20;
+
+/** 哪些 3xx 是要跟的（300/304/305/306 不是「换个地址再取一次」） */
+function isFollowableRedirect(status: number): boolean {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+}
+
+/**
+ * `#699` 一跳重定向之后**用什么方法**（fetch 规范 §HTTP-redirect fetch）：
+ *  · `303` 一律变 `GET`（`HEAD` 保持 `HEAD`）；
+ *  · `301`/`302` 且原方法是 `POST` ⇒ 变 `GET`（浏览器/undici 的历史兼容行为，绝大多数站点依赖它）；
+ *  · `307`/`308` **方法不变**（这俩状态码存在的意义就是「保方法保体」）。
+ */
+function redirectMethod(status: number, method: string): string {
+  if (method === 'HEAD') return 'HEAD';
+  if (status === 303) return 'GET';
+  if ((status === 301 || status === 302) && method === 'POST') return 'GET';
+  return method;
+}
+
+/** 同源判定（协议+主机+端口）；跨源时按规范要摘掉凭据头 */
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    const ua = new URL(a);
+    const ub = new URL(b);
+    return ua.protocol === ub.protocol && ua.host === ub.host;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `Location` → 绝对地址。
+ *
+ * 站点写什么的都有：绝对 URL、`/path`、`?page=2`、带空格的中文、甚至 `//host/path`。
+ * 「带空格/中文」的绝对 URL 直接 `new URL()` 能过（会自己编码），但**相对**里带空格时
+ * 某些实现会抛 ⇒ 统一兜一层：失败就返回原串（宁可请求失败也不吞掉站点给的地址）。
+ */
+function resolveRedirectTarget(location: string, base: string): string {
+  const raw = location.trim();
+  try {
+    return new URL(raw, base).toString();
+  } catch {
+    return raw;
+  }
+}
+
+/** 从一条 `Set-Cookie` 里取 `name=value`（其余属性不管）；`Max-Age<=0` 视为删除，返回 null */
+function cookiePairOf(setCookie: string): { name: string; value: string; expired: boolean } | null {
+  const first = setCookie.split(';')[0]?.trim() ?? '';
+  const eq = first.indexOf('=');
+  if (eq <= 0) return null;
+  const name = first.slice(0, eq).trim();
+  const value = first.slice(eq + 1).trim();
+  if (!name) return null;
+  // 过期判定：Max-Age<=0 或 Expires 落在过去（删除 cookie 也是重定向链里常见的一步）
+  let expired = false;
+  for (const attr of setCookie.split(';').slice(1)) {
+    const [k, v] = attr.split('=').map((x) => (x ?? '').trim());
+    const key = (k ?? '').toLowerCase();
+    if (key === 'max-age' && Number(v) <= 0) expired = true;
+    if (key === 'expires' && v) {
+      const t = Date.parse(v);
+      if (!Number.isNaN(t) && t <= Date.now()) expired = true;
+    }
+  }
+  return { name, value, expired };
+}
+
+/**
+ * `#699` **网络层自己跟重定向**（`redirect !== 'manual'` 时）。
+ *
+ * 为什么要放弃 undici 的 `follow`：它只把**最终**响应交回来，中间每一跳的 3xx 码与
+ * `Location` 全部吞掉。后果不是「少一行日志」——
+ *  · 信息流没法复刻上游 `≡检测到重定向(301)` / `┌重定向后地址` / `└…`；
+ *  · 排「站点改域名」这类问题时，只能看到「源写 uushuk.com、落地 rrssk.com」这一条结果，
+ *    看不到**中途跳了几次、每次是哪个状态码**（决定是永久迁移还是临时跳转）。
+ *
+ * 语义必须与 undici 的 `follow` **逐条对齐**（否则等于偷偷改了网络行为）：
+ *  · 跳数上限 20；
+ *  · 303 ⇒ GET；301/302 + POST ⇒ GET；307/308 保方法保体（见 `redirectMethod`）；
+ *  · 跨源重定向摘掉 `authorization` / `cookie` / `proxy-authorization`；
+ *  · 中间跳的 `Set-Cookie` **并进最终响应的 `set-cookie`** —— 上层是拿这个头回收进源 jar 的
+ *    （`harvestCookies`），自己跟链时若不并，站点在 302 上下发的 cookie 就永远丢了。
+ *    同源后续跳也会把这批 cookie 带上（跨源不带上，与浏览器沙箱一致）。
+ *  · 中间响应体一律 `cancel()` —— 不读不取消会一直占着连接（3xx 也带 body）。
+ */
 async function fetchOnceInner(
+  url: string,
+  opts: HttpRequestOptions,
+  signal: AbortSignal,
+  aiaAgent?: unknown,
+): Promise<{ res: Response; redirects: HttpRedirect[]; setCookies: string[] }> {
+  if ((opts.redirect ?? 'follow') === 'manual') {
+    // `java.get/post` 的 `followRedirects(false)`（上游 `JsExtensions.kt:591`）：源脚本自己判 3xx
+    return { res: await rawFetchOnce(url, opts, signal, aiaAgent), redirects: [], setCookies: [] };
+  }
+  const redirects: HttpRedirect[] = [];
+  /** 中间跳下发的 cookie（name → value），只用于**同源**后续跳与最终合并 */
+  const jar = new Map<string, string>();
+  /** 中间跳的原始 `Set-Cookie`（按到达顺序，最终并进响应头） */
+  const setCookies: string[] = [];
+  let curUrl = url;
+  let curOpts = opts;
+  for (let hop = 0; ; hop++) {
+    const res = await rawFetchOnce(curUrl, curOpts, signal, aiaAgent);
+    const hopSetCookie =
+      (res.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.() ?? [];
+    const location = isFollowableRedirect(res.status) ? (res.headers.get('location') ?? '').trim() : '';
+    // 不是重定向 / 3xx 但没 Location（站点拿 3xx 当错误信封）⇒ 这就是最终响应
+    if (!location) return { res, redirects, setCookies };
+    if (hop >= MAX_REDIRECT_HOPS) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        /* 已断开 */
+      }
+      throw new Error(`TOO_MANY_REDIRECTS: 超过 ${MAX_REDIRECT_HOPS} 跳（${url.slice(0, 120)}）`);
+    }
+    const target = resolveRedirectTarget(location, curUrl);
+    redirects.push({ status: res.status, url: curUrl, location, target });
+    for (const sc of hopSetCookie) {
+      setCookies.push(sc);
+      const pair = cookiePairOf(sc);
+      if (!pair) continue;
+      if (pair.expired) jar.delete(pair.name);
+      else jar.set(pair.name, pair.value);
+    }
+    try {
+      // 中间响应体不读也要取消，否则连接被这条 3xx 占着
+      await res.body?.cancel();
+    } catch {
+      /* 已断开 */
+    }
+    const method = (curOpts.method ?? 'GET').toUpperCase();
+    const nextMethod = redirectMethod(res.status, method);
+    const crossOrigin = !sameOrigin(curUrl, target);
+    const nextHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(curOpts.headers ?? {})) {
+      const key = k.toLowerCase();
+      // 跨源摘凭据（fetch 规范的 `CORS non-wildcard request-header name` 处置）
+      if (crossOrigin && (key === 'authorization' || key === 'cookie' || key === 'proxy-authorization')) continue;
+      nextHeaders[k] = v;
+    }
+    if (!crossOrigin && jar.size) {
+      // 同源：把中间跳种下的 cookie 带上（跨源不带 —— 那等于把上一个域的凭据递给新域）
+      const existing = String(nextHeaders['Cookie'] ?? nextHeaders['cookie'] ?? '').trim();
+      const kept = existing
+        ? existing
+            .split(';')
+            .map((x) => x.trim())
+            .filter((x) => x && !jar.has(x.split('=')[0]!.trim()))
+        : [];
+      const merged = [...kept, ...[...jar.entries()].map(([k, v]) => `${k}=${v}`)].join('; ');
+      delete nextHeaders['cookie'];
+      if (merged) nextHeaders['Cookie'] = merged;
+    }
+    curOpts = {
+      ...opts,
+      method: nextMethod as HttpRequestOptions['method'],
+      headers: nextHeaders,
+      ...(nextMethod === method ? {} : { body: undefined }),
+    };
+    curUrl = target;
+  }
+}
+
+async function rawFetchOnce(
   url: string,
   opts: HttpRequestOptions,
   signal: AbortSignal,
@@ -501,8 +673,19 @@ async function fetchOnceInner(
      */
     headers: withDefaultUserAgent(opts.headers),
     body,
-    // `#387c`：缺省 follow；`java.get/post` 传 manual（上游 followRedirects(false)，js 自己拦截 3xx）
-    redirect: opts.redirect ?? 'follow',
+    /**
+     * `#699` **底层 fetch 恒为 `manual`**：跟随这件事已经上移到 `fetchOnceInner` 自己做了。
+     *
+     * 为什么不干脆交给 undici 的 `follow`：它只回最终响应，中间那几跳的 3xx 码与 `Location`
+     * 拿不到（见 `fetchOnceInner` 头注）。而 `rawFetchOnce` 是「只发一次」的原语 ——
+     * 它必须把 3xx **原样**交回来，跟不跟由上层决定：
+     *  · `opts.redirect === 'manual'`（`java.get/post`，上游 `followRedirects(false)`）⇒ 不跟；
+     *  · 其余 ⇒ `fetchOnceInner` 自己按 fetch 规范一跳一跳跟（上限 20、方法改写、跨源摘凭据）。
+     *
+     * 注意这是 **fetch 内部**的策略，跟 `HttpRequestOptions.redirect` 不是同一层的东西 ——
+     * 后者表达的是「这次请求要不要跟随」，前者只是「这一发别替我决定」。
+     */
+    redirect: 'manual',
     signal,
   };
   // `#428`（`D12`=A）：**按源**忽略 TLS 校验（源侧显式开 `allowInsecureTls` 才会走到这里）。
@@ -536,23 +719,32 @@ async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSig
   // · 已补全过的 host 直接走缓存 Agent（首请求就命中，连原始失败都不发生）；
   // · 补不出来（无 AIA / 下载失败）⇒ 抛**原始错误**，行为与从前完全一致（可回退）；
   // · `CERT_HAS_EXPIRED` / 域名不匹配不在补全范围（没有「补」的意义），照旧报错。
-  let res: Response;
+  /**
+   * `#699` `fetchOnceInner` 现在回三样：最终响应 + 重定向跳跃链 + 中间跳的 `Set-Cookie`。
+   * 三样都要往上带 —— `redirects` 进信息流（`≡检测到重定向(301)` 那对），
+   * `setCookies` 并进响应头供 `harvestCookies` 回收（不并就等于丢掉站点在 302 上种的 cookie）。
+   */
+  let fetched: Awaited<ReturnType<typeof fetchOnceInner>>;
   const preAgent = cachedAiaAgent(url);
   if (preAgent) {
     netStats.aiaRetries++;
-    res = await fetchOnceInner(url, opts, signal, preAgent);
+    fetched = await fetchOnceInner(url, opts, signal, preAgent);
   } else {
     try {
-      res = await fetchOnceInner(url, opts, signal);
+      fetched = await fetchOnceInner(url, opts, signal);
     } catch (e) {
       const code = netErrCode(e);
       if (!CHAIN_INCOMPLETE_TLS_CODES.has(code)) throw e;
       const agent = await aiaAgentFor(url, (msg) => warnOnce(`aia:${new URL(url).host}`, msg));
       if (!agent) throw e;
       netStats.aiaRetries++;
-      res = await fetchOnceInner(url, opts, signal, agent);
+      fetched = await fetchOnceInner(url, opts, signal, agent);
     }
   }
+  const res = fetched.res;
+  /** 重定向链（没跳过则是空数组）；`manual` 档恒空 —— 那是源脚本自己要拦的 */
+  const redirects = fetched.redirects;
+  const redirectField = redirects.length ? { redirects } : {};
 
   const headers: Record<string, string> = {};
   res.headers.forEach((v, k) => {
@@ -561,7 +753,14 @@ async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSig
   // Set-Cookie 可能有多条（forEach 会按规范逗号合并，而 Expires 里也有逗号）——
   // 用 getSetCookie() 取原始多值，换行分隔供 cookie jar 逐条解析
   const setCookies = (res.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.();
-  if (setCookies?.length) headers['set-cookie'] = setCookies.join('\n');
+  /**
+   * `#699` **中间跳的 `Set-Cookie` 一并带上**（顺序：先到达的先写，最终响应最后写 ⇒
+   * 同名的以后者为准，与「逐跳处理」的语义一致）。
+   * 不并的后果很具体：站点在 `302` 上下发「放行/会话」cookie、最终页不再下发，
+   * 自己跟链之后上层 `harvestCookies` 就再也看不到它了 —— 下一次请求又得从头撞一遍。
+   */
+  const mergedSetCookies = [...fetched.setCookies, ...(setCookies ?? [])];
+  if (mergedSetCookies.length) headers['set-cookie'] = mergedSetCookies.join('\n');
 
   const finalUrl = res.url || url;
   /**
@@ -578,6 +777,7 @@ async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSig
       headers,
       body: new ArrayBuffer(0),
       url: finalUrl,
+      ...redirectField,
       stream: res.body as ReadableStream<Uint8Array>,
     };
   }
@@ -607,7 +807,7 @@ async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSig
         /* 已断开 ⇒ 忽略 */
       }
       warnMediaBodySkip(finalUrl, finalType);
-      return { status: res.status, headers, body: '', url: finalUrl };
+      return { status: res.status, headers, body: '', url: finalUrl, ...redirectField };
     }
   }
   // 体积上限：`arraybuffer`（媒体/二进制）场景给足 4 倍（但要**显式** opt-in），文本类用默认
@@ -624,6 +824,7 @@ async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSig
       headers,
       body: buf.buffer as ArrayBuffer,
       url: finalUrl,
+      ...redirectField,
       ...(truncated ? { truncated: true } : {}),
     };
   }
@@ -639,7 +840,14 @@ async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSig
    * 「先按上游字符集解码」⇒ GBK 页经代理整页 `����`（详见 `charset.ts` 头注）。
    */
   const bodyText = decodeText(buf, headers['content-type'] ?? '', opts.charset ?? '');
-  return { status: res.status, headers, body: bodyText, url: finalUrl, ...(truncated ? { truncated: true } : {}) };
+  return {
+    status: res.status,
+    headers,
+    body: bodyText,
+    url: finalUrl,
+    ...redirectField,
+    ...(truncated ? { truncated: true } : {}),
+  };
 }
 
 /** `#200` 创建 HTTP 客户端时可选的作用域参数 */

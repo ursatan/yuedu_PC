@@ -28,6 +28,26 @@ import type { TraceSink } from '../trace';
 // 注入给引擎的能力（具体实现在 core 的 net / sandbox / store 模块）
 // ---------------------------------------------------------------------------
 
+/**
+ * `#699` **一次重定向跳**（网络层自己跟链时记下来）。
+ *
+ * 为什么需要：`fetch(url, {redirect:'follow'})` 只把**最终**响应交回来，中间那几跳的
+ * 3xx 状态码与 `Location` 全被 undici 吞掉 ⇒ 信息流里没法复刻上游的
+ * `≡检测到重定向(301)` / `┌重定向后地址` / `└…`（`Debug.kt` 的 `AnalyzeUrl` 分支）。
+ * 现在改成「自己跟」：每跳留一条记录，`status` 是**真实**的状态码，`location` 是原始
+ * `Location` 头，`url` 是解析（相对→绝对）后的目标。
+ */
+export interface HttpRedirect {
+  /** 这一跳的状态码：301 / 302 / 303 / 307 / 308 */
+  status: number;
+  /** 发出这一跳请求的地址（重定向前） */
+  url: string;
+  /** 原始 `Location` 头（站点写什么就是什么，可能是相对路径，也可能是没转义的 UTF-8） */
+  location: string;
+  /** `Location` 按当前地址解析后的绝对目标（实际去请求的那个） */
+  target: string;
+}
+
 export interface HttpResponse {
   status: number;
   headers: Record<string, string>;
@@ -35,6 +55,13 @@ export interface HttpResponse {
   body: string | ArrayBuffer;
   /** 最终 URL（跟随重定向后） */
   url: string;
+  /**
+   * `#699` 跟随重定向的**完整跳跃链**（按发生顺序；没发生重定向则缺省/空数组）。
+   *
+   * 语义边界：只在 `redirect !== 'manual'` 时有值 —— `manual` 是「源脚本自己拦截 3xx」
+   * （`java.get/post` 的 `followRedirects(false)`），那一档就**不该**替它跟。
+   */
+  redirects?: HttpRedirect[];
   /**
    * 响应体是否被**网络护栏**截断（超过 `YUEDU_NET_MAX_BODY_MB`）。
    *
