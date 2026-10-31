@@ -19,6 +19,18 @@ import type { PipelineStage } from './contract/types';
 export interface TraceEntry {
   /** 属于哪个阶段 */
   stage: PipelineStage;
+  /**
+   * `#696` **一行人类可读的调试文本**（对齐 Legado `Debug.log(msg)`）。
+   *
+   * 为什么不是复用 `rule/input/output`：上游调试信息流是**给人看**的一句话
+   * （`┌获取书名` / `└光阴之外` / `︽详情页解析完成`），带层级符号与时间轴；
+   * 而 `rule/input/output` 是**给程序看**的结构化现场（出错时塞进 `EngineError.trace`）。
+   * 两者混用会得到「既不好读也不好查」的东西 —— 所以并存：`msg` 走信息流，
+   * 其余照旧走错误详情。
+   */
+  msg?: string;
+  /** `msg` 的级别（默认 info）：error ⇒ 信息流里标红并终止该段展示 */
+  level?: 'info' | 'warn' | 'error';
   /** 这一步用的规则原文（出错时直接展示给用户，他知道该改哪条） */
   rule?: string;
   /** 输入（截断，避免把整个 HTML 塞进错误信息） */

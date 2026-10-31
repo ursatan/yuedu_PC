@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useSourcesStore } from '../stores/sources';
 import { useSearchStore } from '../stores/search';
@@ -30,7 +30,7 @@ import { diagnoseFailure } from '@yuedu/core/diagnose'; // 纯字符串匹配，
  * `#692` 全链试跑要用到：`runAction`（读 home 拿分类胶囊）与流式校验（跑完整链）。
  * `#695` 改用 `verifySourceStream`：逐段返回，界面边跑边出时间轴。
  */
-import { runAction, verifySourceStream, type VerifyOpts, type VerifyOutcome } from '../api';
+import { runAction, verifySourceStream, type VerifyLogLine, type VerifyOpts, type VerifyOutcome } from '../api';
 
 const route = useRoute();
 const router = useRouter();
@@ -240,6 +240,42 @@ const runExploreValue = ref('');
 const chainRunning = ref(false);
 const chainResult = ref<VerifyOutcome | null>(null);
 const chainError = ref('');
+/**
+ * `#696` 调试信息流（对齐 Legado 书源调试）：`[00:02.275] ≡获取成功:/wanjie/` 那种逐行回执。
+ * 与上面 4 段「时间轴」是两个层次 —— 时间轴回答「哪一段挂了」，信息流回答「为什么」。
+ */
+const chainLog = ref<VerifyLogLine[]>([]);
+/** 信息流容器（跑的时候自动滚到底，别让人追着看） */
+const logBox = ref<HTMLElement | null>(null);
+/**
+ * 长行折叠：简介/正文那两行动辄上千字，全展开会把整条信息流挤成一个屏 ——
+ * 默认折成 3 行，点「展开」看全文（阅读器仍看得到完整正文，这里只求「看得见结构」）。
+ */
+const expandedLog = ref<Set<number>>(new Set());
+function toggleLogRow(i: number): void {
+  const next = new Set(expandedLog.value);
+  if (next.has(i)) next.delete(i);
+  else next.add(i);
+  expandedLog.value = next;
+}
+
+/** `[mm:ss.mmm]`，相对**首行**（服务端时间戳，不受前端接收抖动影响） */
+const logBase = computed(() => chainLog.value[0]?.at ?? 0);
+const logLines = computed(() =>
+  chainLog.value.map((l) => ({
+    ...l,
+    ts:
+      '[' +
+      (() => {
+        const ms = Math.max(0, l.at - logBase.value);
+        const m = Math.floor(ms / 60000);
+        const sec = Math.floor((ms % 60000) / 1000);
+        const milli = ms % 1000;
+        return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(milli).padStart(3, '0')}`;
+      })() +
+      ']',
+  })),
+);
 /** 源的 `ruleSearch.checkKeyWord`（胶囊上要显示它的真实值） */
 const checkKeyword = ref('');
 /** home 返回的、带 url 的分类（胶囊） */
@@ -347,14 +383,27 @@ async function runChain(opts: VerifyOpts): Promise<void> {
   chainError.value = '';
   chainResult.value = null;
   const shell: VerifyOutcome = { ok: true, message: '', respondTime: 0, stages: {} };
+  chainLog.value = [];
   try {
     shell.ok = true;
     chainResult.value = shell;
-    const outcome = await verifySourceStream(id, opts, (stage, stageResult) => {
-      const cur = chainResult.value;
-      if (!cur) return;
-      chainResult.value = { ...cur, stages: { ...cur.stages, [stage]: stageResult } };
-    });
+    const outcome = await verifySourceStream(
+      id,
+      opts,
+      (stage, stageResult) => {
+        const cur = chainResult.value;
+        if (!cur) return;
+        chainResult.value = { ...cur, stages: { ...cur.stages, [stage]: stageResult } };
+      },
+      // `#696` 信息流逐行追加 + 跟着滚到底
+      (line) => {
+        chainLog.value = [...chainLog.value, line];
+        void nextTick(() => {
+          const el = logBox.value;
+          if (el) el.scrollTop = el.scrollHeight;
+        });
+      },
+    );
     chainResult.value = outcome;
   } catch (e) {
     const cur = chainResult.value;
@@ -954,8 +1003,30 @@ async function copyImgRule(): Promise<void> {
             </div>
           </div>
         </template>
-        <div v-else-if="chainError" class="err-text">{{ chainError }}</div>
-        <div v-else-if="!chainRunning" class="chain-hint">选一条链，点「全链试跑」（或点下面的胶囊）。</div>
+        <!-- `#696` 调试信息流（对齐 Legado 书源调试）：每行 = `[mm:ss.mmm] 回执` -->
+        <div v-if="chainLog.length" class="chain-log-wrap">
+          <div class="cl-head">
+            <span>调试信息流</span>
+            <span class="cl-hint">{{ chainLog.length }} 行 · 逐行回执（┌标题 └值 成对、≡网络事实、︾开始/︽完成、⇒访问、◇汇总）</span>
+          </div>
+          <div ref="logBox" class="chain-log">
+            <div
+              v-for="(l, i) in logLines" :key="i"
+              class="cl-row" :class="l.level ?? 'info'"
+            >
+              <span class="cl-ts">{{ l.ts }}</span>
+              <span class="cl-msg" :class="{ clamp: l.msg.length > 220 && !expandedLog.has(i) }">{{ l.msg }}</span>
+              <button
+                v-if="l.msg.length > 220" class="cl-more"
+                @click="toggleLogRow(i)"
+              >{{ expandedLog.has(i) ? '收起' : `展开 ${l.msg.length} 字` }}</button>
+            </div>
+          </div>
+        </div>
+        <div v-if="chainError" class="err-text">{{ chainError }}</div>
+        <div v-if="!chainLog.length && !chainRunning && !chainResult" class="chain-hint">
+          选一条链，点「全链试跑」（或点下面的胶囊）。
+        </div>
       </div>
 
       <!-- 图片工具（原「站点探查」）：只留封面/图片解密这一件事 -->
@@ -1129,7 +1200,8 @@ async function copyImgRule(): Promise<void> {
 .ws-mid { min-width: 0; display: flex; flex-direction: column; height: var(--ws-h); min-height: 0; overflow: auto; }
 /* `#692` 编辑器本身撑满中栏：字段少的源也不会只占半截（内容少时高度不变） */
 .ws-mid > * { flex: 1; min-height: 0; }
-.ws-right { position: sticky; top: 0; height: var(--ws-h); overflow: auto; }
+/* `#696` 右栏改成 flex 列：让「调试信息流」占满剩余高度（原先整栏滚动 ⇒ 信息流只剩一条缝） */
+.ws-right { position: sticky; top: 0; height: var(--ws-h); overflow: hidden; display: flex; flex-direction: column; }
 
 /* ── `#692` 本源试跑（两条全链） ────────────────────────────── */
 .chain-head { position: sticky; top: 0; z-index: 2; background: var(--bg-1); padding: 12px 14px 6px; }
@@ -1154,7 +1226,11 @@ async function copyImgRule(): Promise<void> {
 .chain-caps .cap:hover:not(:disabled) { border-color: var(--acc-dim); color: var(--text-0); }
 .chain-caps .cap:disabled { opacity: 0.45; cursor: not-allowed; }
 .chain-hint { font-size: 11px; color: var(--muted); line-height: 1.5; }
-.chain-flow { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border); }
+/* `#696` 信息流吃掉「试跑区剩下的高度」：外层 flex:1 + 内层 flex:1 + min-height:0 三件套 */
+.chain-flow {
+  flex: 1 1 auto; min-height: 0; overflow: auto;
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border);
+}
 .chain-sum { font-size: 12px; font-weight: 600; }
 .chain-sum.ok { color: #4ade80; }
 .chain-sum.bad { color: #f87171; }
@@ -1187,6 +1263,33 @@ async function copyImgRule(): Promise<void> {
 .tl-row.running .tl-ms { color: #38bdf8; }
 @keyframes tl-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 .tl-row.skipped .tl-detail, .tl-row.skipped .tl-head b { color: var(--muted); }
+/* `#696` 调试信息流：等宽、可滚、缩进看出来（┌/└ 是一对，└ 要缩进一档） */
+.chain-log-wrap {
+  margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 6px;
+  flex: 1 1 auto; min-height: 140px; display: flex; flex-direction: column;
+}
+.cl-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--text-0); font-weight: 600; }
+.cl-hint { font-size: 10px; color: var(--muted); font-weight: 400; }
+.chain-log {
+  margin-top: 4px; flex: 1 1 auto; min-height: 120px; overflow: auto; background: var(--bg-0);
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px;
+  font-family: var(--mono); font-size: 10.5px; line-height: 1.55;
+}
+.cl-row { display: flex; gap: 6px; white-space: pre-wrap; word-break: break-all; color: #a5f3fc; }
+.cl-ts { flex: none; color: #64748b; }
+.cl-msg { flex: 1; min-width: 0; }
+.cl-row.warn .cl-msg { color: #fbbf24; }
+.cl-row.error .cl-msg { color: #f87171; }
+/* 长行折叠（简介/正文）：3 行封顶 + 「展开 N 字」 */
+.cl-msg.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.cl-more {
+  flex: none; align-self: flex-start; margin-left: 4px; padding: 0 4px; font-size: 9.5px;
+  background: transparent; border: 1px solid var(--line); border-radius: 4px;
+  color: var(--muted); cursor: pointer; font-family: var(--font);
+}
+.cl-more:hover { color: var(--text-0); border-color: var(--acc-dim); }
+/* 图片工具那块留在底部，不参与伸缩 */
+.ws-right > .recon { flex: none; }
 .ws-channels { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
 .dbg-out {
   background: var(--bg-0); border: 1px solid var(--border); border-radius: 8px;

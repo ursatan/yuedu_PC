@@ -3811,6 +3811,7 @@ app.post<{
  * 这里把 `verifySource` 的 `onStage` 回调转成 SSE 帧，前端边跑边渲染。
  *
  * 帧格式（与 `/api/run/stream` 同一套纪律，见那里的长注释）：
+ *   `event: log`   → `{ at, msg, level? }`（`#696` 调试信息流，逐行，对齐 Legado `Debug.log`）
  *   `event: stage` → `{ stage, ...VerifyStage }`（每段一帧，顺序即执行顺序）
  *   `event: done`  → 完整 `VerifyOutcome`（末帧必须 `end(frame)`，否则 Windows 下会丢）
  */
@@ -3849,6 +3850,14 @@ app.post<{
       onStage: (stage, stageResult) => {
         if (aborted) return;
         send('stage', { stage, ...stageResult });
+      },
+      /**
+       * `#696` 调试信息流：引擎/门面每写一条回执就推一帧（`event: log`）。
+       * 前端按 `at` 自己算 `[mm:ss.mmm]` —— 时间戳在**服务端**打，比前端收到时刻更接近真实间隔。
+       */
+      onLog: (line) => {
+        if (aborted) return;
+        send('log', line);
       },
     });
     if (req.body?.markOnError) persistSource(req.params.id);

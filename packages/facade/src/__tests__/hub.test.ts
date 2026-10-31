@@ -646,6 +646,73 @@ test('#695 ③ 回调抛异常不影响校验结论（流式通道故障 ≠ 源
   assert.equal(r.stages.content?.ok, true);
 });
 
+// ---- `#696` 调试信息流（对齐 Legado Debug.log）----
+
+test('#696 ① 编排行齐全且顺序正确（⇒访问 → ︾解析 → ︽完成，详情/目录由 onPartial 分段）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeChainEngine());
+  hub.importSource({ __kind: 'echo', name: '源A', searchUrl: '/s/{{key}}' }, { id: 'A' });
+  const seen: Array<{ msg: string; level?: string; at: number }> = [];
+  const r = await hub.verifySource('A', { keyword: '测试', onLog: (l) => seen.push(l) });
+  assert.equal(r.ok, true);
+  const msgs = seen.map((x) => x.msg);
+  for (const want of [
+    '⇒开始搜索关键字:测试',
+    '︾开始解析搜索页',
+    '︽搜索页解析完成',
+    '︾开始解析详情页',
+    '︽详情页解析完成',
+    '︾开始解析目录页',
+    '︽目录页解析完成',
+    '︾开始解析正文页',
+    '︽正文页解析完成',
+  ]) {
+    assert.ok(msgs.includes(want), `缺少信息流行「${want}」，实际：${msgs.join(' | ')}`);
+  }
+  // 详情完成与目录开始必须**相邻**（这是 onPartial 那个分界点的意义，否则两行会排在目录日志之后）
+  assert.equal(msgs.indexOf('︾开始解析目录页'), msgs.indexOf('︽详情页解析完成') + 1);
+  // 时间戳单调不减（前端据此算 [mm:ss.mmm]）
+  for (let i = 1; i < seen.length; i++) assert.ok(seen[i]!.at >= seen[i - 1]!.at);
+});
+
+test('#696 ② 引擎侧 ctx.trace 里带 msg 的条目会变成信息流一行（┌/└ 来自引擎而不是门面）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeChainEngine());
+  hub.importSource({ __kind: 'echo', name: '源A', searchUrl: '/s/{{key}}' }, { id: 'A' });
+  const engine = hub.registry.get('echo')!;
+  const origSearch = engine.search!.bind(engine);
+  (engine as { search?: unknown }).search = async (...args: unknown[]) => {
+    const ctx = args[2] as EngineContext;
+    ctx.trace.push({ stage: 'parse', msg: '┌获取书籍列表' });
+    ctx.trace.push({ stage: 'parse', msg: '└列表大小:1' });
+    return origSearch(...(args as [never, never, never]));
+  };
+  const seen: string[] = [];
+  await hub.verifySource('A', { keyword: '测试', checkInfo: false, onLog: (l) => seen.push(l.msg) });
+  assert.ok(seen.includes('┌获取书籍列表'), seen.join(' | '));
+  assert.ok(seen.includes('└列表大小:1'), seen.join(' | '));
+});
+
+test('#696 ③ 失败也要有结论行（搜索 0 条 ⇒ ︽未获取到书籍 + level=error）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeChainEngine());
+  hub.importSource({ __kind: 'echo', name: '源A', searchUrl: '/s/{{key}}' }, { id: 'A' });
+  const seen: Array<{ msg: string; level?: string }> = [];
+  const r = await hub.verifySource('A', { keyword: '空源', onLog: (l) => seen.push(l) });
+  assert.equal(r.ok, false);
+  const last = seen[seen.length - 1]!;
+  assert.match(last.msg, /未获取到书籍/);
+  assert.equal(last.level, 'error');
+});
+
+test('#696 ④ 不传 onLog ⇒ 零开销（不抛错、结论不变）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeChainEngine());
+  hub.importSource({ __kind: 'echo', name: '源A', searchUrl: '/s/{{key}}' }, { id: 'A' });
+  const r = await hub.verifySource('A', { keyword: '测试' });
+  assert.equal(r.ok, true);
+});
+
 test('verifySources: 批量并发，单源失败不影响其它', async () => {
   const hub = new EngineHub({ sandbox: noopSandbox });
   hub.registerEngine(makeChainEngine());

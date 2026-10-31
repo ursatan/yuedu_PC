@@ -156,6 +156,22 @@ export type AggregateEvent = EngineEvent;
  * `#693` 分段结果**带上「这一段到底拿到了什么」**（对齐 Legado 调试信息流的观感）：
  * 只给一个 ✓ 看不出规则好坏 —— 搜索要看到条数、目录要看到章数、正文要看到字数/直链。
  */
+/**
+ * `#696` **调试信息流的一行**（规则工坊「全链试跑」的信息流，对齐 Legado `Debug.log`）。
+ *
+ * 只带**给人看**的最小集合：时间戳 + 文本 + 级别。
+ * 结构化现场（`rule` / `input` / `output`）留在 `TraceEntry` 里走「错误详情」那条路 ——
+ * 两者的读者不同（人看信息流定位到哪一步，程序读 trace 组装错误），混起来两头都不好用。
+ */
+export interface VerifyLogLine {
+  /** epoch ms（前端自己减起点算 `[mm:ss.mmm]`，避免跨机时钟/网络抖动影响行间隔） */
+  at: number;
+  msg: string;
+  level?: 'info' | 'warn' | 'error';
+}
+/** `#696` 信息流回调（`verifySource` 的 `onLog`） */
+export type LogHook = (e: VerifyLogLine) => void;
+
 export interface VerifyStage {
   ok: boolean;
   error?: string;
@@ -808,6 +824,11 @@ export class EngineHub {
     externalSignal?: AbortSignal,
     background = false,
     challenges?: ChallengeHit[],
+    /**
+     * `#696` 本次 run 的 trace 订阅（调试信息流）。
+     * 只有「全链试跑」会传 —— 引擎侧 `dlog()` 写的每一条都从这里流出去。
+     */
+    onTrace?: (e: { at: number; msg?: string; level?: 'info' | 'warn' | 'error' }) => void,
   ): EngineContext {
     const variables = createVariableStore();
     // 注入源变量（Legado source.getVariable() 读取）
@@ -1095,7 +1116,7 @@ export class EngineHub {
             }
           }
         : undefined,
-      trace: createTraceSink(),
+      trace: createTraceSink(onTrace ? { onEntry: onTrace } : {}),
       variables,
       // ★ 共享同一个 storage 实例：源变量 / 发现页输入（infoMap）等「按源状态」必须跨请求存活。
       //   （此前每请求 new 一个内存 store → 状态请求结束即丢：切换分组后再点二级控件又跳回默认）
@@ -1458,6 +1479,12 @@ export class EngineHub {
        * 顺序即执行顺序；同一段只会回调一次。回调抛异常被吞掉，不影响校验结论。
        */
       onStage?: (stage: keyof VerifyOutcome['stages'], stageResult: VerifyStage) => void;
+      /**
+       * `#696` 调试信息流（对齐 Legado `Debug.log`）：每一条「执行回执」回调一次。
+       * 来源有两处：① 这里打的编排行（`⇒开始访问…` / `︾开始解析…` / `︽…完成`）；
+       * ② 引擎内部的字段级回执（`┌获取书名` / `└光阴之外`、`≡获取成功:<url>` …）经 `ctx.trace` 流出。
+       */
+      onLog?: LogHook;
     } = {},
   ): Promise<VerifyOutcome> {
     const s = this.sources.get(sourceId);
@@ -1471,6 +1498,18 @@ export class EngineHub {
     const stages: VerifyOutcome['stages'] = {};
     let ok = true;
     const failedNames: string[] = [];
+    /**
+     * `#696` 信息流一行。时间戳在这里统一打（引擎那份用自己的 `TraceEntry.at`，同一个进程时钟）。
+     * 编排行与引擎行**混在同一个序列里**，前端按 `at` 排 —— 这就是 Legado 那条时间轴的形态。
+     */
+    const say = (msg: string, level?: 'warn' | 'error'): void => {
+      if (!opts.onLog) return;
+      try {
+        opts.onLog({ at: Date.now(), msg, ...(level ? { level } : {}) });
+      } catch {
+        /* 信息流故障不影响校验 */
+      }
+    };
     /**
      * `#695` **逐段回传**（全链试跑流式化）：每落一段就通知调用方，
      * 服务端据此推 SSE、前端边跑边渲染时间轴 —— 否则发现全链 20s 里界面只知道「正在跑…」。
@@ -1541,24 +1580,53 @@ export class EngineHub {
         } else {
           try {
             const tSearch = t();
-            const r = await this.search(sourceId, checkKeyword, 1, scope);
-            if (r.items.length === 0) fail('search', '搜索失效');
-            else {
+            say(`⇒开始搜索关键字:${checkKeyword}`);
+            say('︾开始解析搜索页');
+            const r = await this.search(sourceId, checkKeyword, 1, scope, opts.onLog);
+            if (r.items.length === 0) {
+              say('︽未获取到书籍（搜索页解析完成，但列表 0 条）', 'error');
+              fail('search', '搜索失效');
+            } else {
+              say('︽搜索页解析完成');
               pass('search', `${r.items.length} 条（关键词「${checkKeyword}」）`, since(tSearch));
               // 3. 详情（Legado：取搜索第一本继续）
               if (opts.checkInfo ?? true) {
                 try {
                   const first = r.items[0] as { payload?: unknown };
                   const tInfo = t();
-                  const d = (await this.detail(sourceId, JSON.stringify(first?.payload ?? {}), undefined, scope)) as {
+                  say('︾开始解析详情页');
+                  /**
+                   * 详情→目录的分段边界。引擎会在「书籍信息就绪、目录尚未解析」时回调 `onPartial`
+                   * （`#512`），这是唯一能把两行打在**正确位置**的时机。
+                   * ⚠️ 但不是每个引擎都实现了它（如 maccms）⇒ 用 `markInfoDone` 兜底：
+                   * 只能保证「有这两行」，位置退化成详情返回之后（仍排在 `︽目录页解析完成` 之前）。
+                   */
+                  let infoDone = false;
+                  const markInfoDone = (): void => {
+                    if (infoDone) return;
+                    infoDone = true;
+                    say('︽详情页解析完成');
+                    say('︾开始解析目录页');
+                  };
+                  const d = (await this.detail(
+                    sourceId,
+                    JSON.stringify(first?.payload ?? {}),
+                    undefined,
+                    scope,
+                    { log: opts.onLog, onPartial: markInfoDone },
+                  )) as {
                     chapters?: unknown[];
                     title?: string;
                   };
+                  markInfoDone();
                   pass('info', String(d.title ?? r.items[0]?.title ?? '').slice(0, 24) || '取到详情', since(tInfo));
                   // 4. 目录
                   if (opts.checkCategory ?? true) {
-                    if (!d.chapters || d.chapters.length === 0) fail('toc', '搜索目录失效');
-                    else {
+                    if (!d.chapters || d.chapters.length === 0) {
+                      say('︽目录页解析完成（0 章）', 'error');
+                      fail('toc', '搜索目录失效');
+                    } else {
+                      say('︽目录页解析完成');
                       /**
                        * `#694` 目录**没有独立耗时**：它就在详情那一次响应里（`detail` 动作一次带回
                        * `chapters`），旧实现照抄 `since(tInfo)` ⇒ 时间轴出现「详情 1360ms / 目录 1360ms」，
@@ -1569,8 +1637,11 @@ export class EngineHub {
                       if (opts.checkContent ?? true) {
                         try {
                           const tContent = t();
+                          say('︾开始解析正文页');
                           const ch = d.chapters[0] as { payload?: unknown } | undefined;
-                          const c = (await this.content(sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope)) as {
+                          const c = (await this.content(
+                            sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope, opts.onLog,
+                          )) as {
                             paragraphs?: string[];
                             media?: { url?: string };
                           };
@@ -1580,9 +1651,15 @@ export class EngineHub {
                            * 旧判据（`paragraphs.length > 0`）会让这类源**永远在最后一段判红**，
                            * 而它其实是通的。⇒ 段落或直接链任一非空即算通过。
                            */
-                          if ((!c.paragraphs || c.paragraphs.length === 0) && !c.media?.url) fail('content', '搜索正文失效');
-                          else if (c.media?.url) pass('content', '播放直链 m3u8/mp4', since(tContent));
+                          if ((!c.paragraphs || c.paragraphs.length === 0) && !c.media?.url) {
+                            say('︽正文页解析完成（0 段、无直链）', 'error');
+                            fail('content', '搜索正文失效');
+                          } else if (c.media?.url) {
+                            say('︽正文页解析完成');
+                            pass('content', '播放直链 m3u8/mp4', since(tContent));
+                          }
                           else {
+                            say('︽正文页解析完成');
                             const chars = (c.paragraphs ?? []).reduce((n, p) => n + String(p ?? '').length, 0);
                             pass('content', `${(c.paragraphs ?? []).length} 段 · ${chars} 字`, since(tContent));
                           }
@@ -1619,9 +1696,16 @@ export class EngineHub {
            * `#692` 用户显式指定了分类 ⇒ 直接打它（不再 home + 自动挑第一个）。
            * 语义与下面分支一致：只认 `items.length > 0`，空则记「发现失效」。
            */
+          say('︾开始解析发现页');
           if (opts.explorePick && opts.explorePick.value) {
-            const c = await this.category(sourceId, { [opts.explorePick.key]: opts.explorePick.value }, 1, scope);
-            if (c.items.length === 0) fail('explore', '发现失效（该分类 0 条）');
+            say(`⇒开始访问发现页:${opts.explorePick.value}`);
+            const c = await this.category(
+              sourceId, { [opts.explorePick.key]: opts.explorePick.value }, 1, scope, opts.onLog,
+            );
+            if (c.items.length === 0) {
+              say('︽发现页解析完成（该分类 0 条）', 'error');
+              fail('explore', '发现失效（该分类 0 条）');
+            }
             else {
               // `#694` 带分类显示名（前端点胶囊时把 `name` 一起送上来）
               const pickName = opts.explorePick.name?.trim();
@@ -1629,8 +1713,10 @@ export class EngineHub {
               deepExploreCard = c.items[0] as { payload?: unknown } | undefined;
             }
           } else {
-          const r = await this.home(sourceId, 1, scope);
+          say('⇒开始访问发现页:home');
+          const r = await this.home(sourceId, 1, scope, opts.onLog);
           if (r.items.length > 0) {
+            say('︽发现页解析完成（home 直接给卡片）');
             pass('explore', `${r.items.length} 条（home 直接给卡片）`, since(tExplore));
             deepExploreCard = r.items[0] as { payload?: unknown } | undefined;
           } else {
@@ -1638,11 +1724,19 @@ export class EngineHub {
             // 与上游 `!it.url.isNullOrBlank()` 同一口径）
             const picked = pickFirstExploreUrl(r.filters);
             if (!picked) {
+              say('︽发现页解析完成（home 没返回任何可请求的分类）', 'error');
               fail('explore', '发现规则为空（home 没返回任何可请求的分类）');
             } else {
-              const c = await this.category(sourceId, { [picked.key]: picked.value }, 1, scope);
-              if (c.items.length === 0) fail('explore', '发现失效');
+              say(`⇒开始访问发现页:${picked.value}`);
+              const c = await this.category(
+                sourceId, { [picked.key]: picked.value }, 1, scope, opts.onLog,
+              );
+              if (c.items.length === 0) {
+                say('︽发现页解析完成（0 条）', 'error');
+                fail('explore', '发现失效');
+              }
               else {
+                say('︽发现页解析完成');
                 // `#694` 显示分类名（拿不到才退回 URL，截 40 字防撑爆时间轴）
                 const label = picked.name ?? String(picked.value).slice(0, 40);
                 pass('explore', `${c.items.length} 条（分类「${label}」）`, since(tExplore));
@@ -1667,30 +1761,57 @@ export class EngineHub {
           if (deepCard !== undefined && deepCard !== null) {
             try {
               const tExploreInfo = t();
-              const d = (await this.detail(sourceId, JSON.stringify(deepCard), undefined, scope)) as {
+              say('︾开始解析详情页');
+              // 同搜索链：`onPartial` 是正确时机，`markInfoDone` 兜引擎没实现它的情形
+              let infoDone = false;
+              const markInfoDone = (): void => {
+                if (infoDone) return;
+                infoDone = true;
+                say('︽详情页解析完成');
+                say('︾开始解析目录页');
+              };
+              const d = (await this.detail(
+                sourceId,
+                JSON.stringify(deepCard),
+                undefined,
+                scope,
+                { log: opts.onLog, onPartial: markInfoDone },
+              )) as {
                 chapters?: unknown[];
                 title?: string;
               };
+              markInfoDone();
               pass('exploreInfo', String(d.title ?? '').slice(0, 24) || '取到详情', since(tExploreInfo));
               if (opts.checkCategory ?? true) {
-                if (!d.chapters || d.chapters.length === 0) fail('exploreToc', '发现目录失效');
-                else {
+                if (!d.chapters || d.chapters.length === 0) {
+                  say('︽目录页解析完成（0 章）', 'error');
+                  fail('exploreToc', '发现目录失效');
+                } else {
+                  say('︽目录页解析完成');
                   // `#694` 同搜索链：目录随详情响应返回，没有独立耗时（旧实现把详情的耗时再报一遍）
                   pass('exploreToc', `${d.chapters.length} 章（随详情返回）`);
                   if (opts.checkContent ?? true) {
                     try {
                       const tExploreContent = t();
+                      say('︾开始解析正文页');
                       const ch = d.chapters[0] as { payload?: unknown } | undefined;
-                      const c2 = (await this.content(sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope)) as {
+                      const c2 = (await this.content(
+                        sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope, opts.onLog,
+                      )) as {
                         paragraphs?: string[];
                         media?: { url?: string };
                       };
                       // `#692` 同搜索链：影视/音频源的正文 = `media.url`（没有段落）
                       // `#694` 计时必须从**这一段自己**起算（旧实现沿用详情的起点 ⇒ 报出累计值）
                       const ms2 = since(tExploreContent);
-                      if ((!c2.paragraphs || c2.paragraphs.length === 0) && !c2.media?.url) fail('exploreContent', '发现正文失效');
-                      else if (c2.media?.url) pass('exploreContent', '播放直链 m3u8/mp4', ms2);
-                      else {
+                      if ((!c2.paragraphs || c2.paragraphs.length === 0) && !c2.media?.url) {
+                        say('︽正文页解析完成（0 段、无直链）', 'error');
+                        fail('exploreContent', '发现正文失效');
+                      } else if (c2.media?.url) {
+                        say('︽正文页解析完成');
+                        pass('exploreContent', '播放直链 m3u8/mp4', ms2);
+                      } else {
+                        say('︽正文页解析完成');
                         const chars2 = (c2.paragraphs ?? []).reduce((n: number, p) => n + String(p ?? '').length, 0);
                         pass('exploreContent', `${(c2.paragraphs ?? []).length} 段 · ${chars2} 字`, ms2);
                       }
@@ -1874,6 +1995,8 @@ export class EngineHub {
       background?: boolean;
       /** `#512` 详情分阶段回调（SSE 用）：info 就绪即回调，目录随后才返回 */
       onPartial?: (d: UnifiedDetail) => void;
+      /** `#696` 调试信息流：引擎每写一条 `TraceEntry.msg` 就回调一次（只有工坊全链试跑用） */
+      onLog?: LogHook;
     },
   ): Promise<UnifiedListResult | UnifiedDetail | UnifiedContent | UnifiedPlay> {
     const s = this.sources.get(sourceId);
@@ -1943,6 +2066,17 @@ export class EngineHub {
       external?.signal,
       external?.background === true,
       challenges,
+      external?.onLog
+        ? (e) => {
+            // 只转发**带 msg** 的条目：stage 计时的条目（begin/end）是结构化现场，不进信息流
+            if (!e.msg) return;
+            try {
+              external.onLog!({ at: e.at, msg: e.msg, ...(e.level ? { level: e.level } : {}) });
+            } catch {
+              /* 信息流推送失败不影响本次 run */
+            }
+          }
+        : undefined,
     );
     /**
      * `java.toast` / `java.longToast` 的**原话收集槽**。
@@ -2079,11 +2213,15 @@ export class EngineHub {
   }
 
   // ---- 便利方法：自动填好 action + 构造 req ----
-  search(sourceId: string, keyword: string, page = 1, scope?: { taskClass?: TaskClass }): Promise<UnifiedListResult> {
-    return this.run('search', sourceId, { action: 'search', keyword, page }, scope) as Promise<UnifiedListResult>;
+  // `#696` 末位 `log`：调试信息流回调（只有「全链试跑」这类需要逐行回执的调用方会传；
+  // 不传 ⇒ ctx.trace 不挂 onEntry，行为与之前完全一致）。
+  search(
+    sourceId: string, keyword: string, page = 1, scope?: { taskClass?: TaskClass }, log?: LogHook,
+  ): Promise<UnifiedListResult> {
+    return this.run('search', sourceId, { action: 'search', keyword, page }, scope, log ? { onLog: log } : undefined) as Promise<UnifiedListResult>;
   }
-  home(sourceId: string, page = 1, scope?: { taskClass?: TaskClass }): Promise<UnifiedListResult> {
-    return this.run('home', sourceId, { action: 'home', page }, scope) as Promise<UnifiedListResult>;
+  home(sourceId: string, page = 1, scope?: { taskClass?: TaskClass }, log?: LogHook): Promise<UnifiedListResult> {
+    return this.run('home', sourceId, { action: 'home', page }, scope, log ? { onLog: log } : undefined) as Promise<UnifiedListResult>;
   }
   category(
     sourceId: string,
@@ -2092,24 +2230,37 @@ export class EngineHub {
     // ★ `#199`：scope 必须能传进来 —— 校验走 `taskClass: 'batch'`（限 RPS），
     //   漏了它就等于让校验请求走 instant 档，批量校验时会把限流绕开。
     scope?: { taskClass?: TaskClass },
+    log?: LogHook,
   ): Promise<UnifiedListResult> {
-    return this.run('category', sourceId, { action: 'category', page, filters }, scope) as Promise<UnifiedListResult>;
+    return this.run('category', sourceId, { action: 'category', page, filters }, scope, log ? { onLog: log } : undefined) as Promise<UnifiedListResult>;
   }
   detail(
     sourceId: string,
     itemId: string,
     extra?: Record<string, unknown>,
     scope?: { taskClass?: TaskClass },
+    /**
+     * `#696` 详情要两个钩子：
+     *  · `log` 信息流；
+     *  · `onPartial` —— 引擎在「书籍信息就绪、目录尚未解析」时回调，**这是唯一能把
+     *    `︽详情页解析完成` / `︾开始解析目录页` 打在正确位置的分界点**（否则这两行只能等
+     *    整个 detail 返回才补打，会排在目录日志后面，反而看不出先后）。
+     */
+    hooks?: { log?: LogHook; onPartial?: (d: UnifiedDetail) => void },
   ): Promise<UnifiedDetail> {
-    return this.run('detail', sourceId, { action: 'detail', id: itemId, extra }, scope) as Promise<UnifiedDetail>;
+    const ext = hooks?.log || hooks?.onPartial
+      ? { ...(hooks?.log ? { onLog: hooks.log } : {}), ...(hooks?.onPartial ? { onPartial: hooks.onPartial } : {}) }
+      : undefined;
+    return this.run('detail', sourceId, { action: 'detail', id: itemId, extra }, scope, ext) as Promise<UnifiedDetail>;
   }
   content(
     sourceId: string,
     itemId: string,
     extra?: Record<string, unknown>,
     scope?: { taskClass?: TaskClass },
+    log?: LogHook,
   ): Promise<UnifiedContent> {
-    return this.run('content', sourceId, { action: 'content', id: itemId, extra }, scope) as Promise<UnifiedContent>;
+    return this.run('content', sourceId, { action: 'content', id: itemId, extra }, scope, log ? { onLog: log } : undefined) as Promise<UnifiedContent>;
   }
   play(sourceId: string, extra: Record<string, unknown>): Promise<UnifiedPlay> {
     return this.run('play', sourceId, { action: 'play', extra }) as Promise<UnifiedPlay>;

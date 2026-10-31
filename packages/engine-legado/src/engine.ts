@@ -1150,6 +1150,60 @@ function warnOnce(stage: string, key: string, msg: string): void {
 }
 
 /**
+ * `#696` **Legado 调试信息流的一行**（对齐上游 `Debug.log(msg)`，`Debug.kt:66-93`）。
+ *
+ * 上游那套日志的形制是固定的：`┌标题` / `└值` 成对、`≡` 表示网络事实、`◇` 汇总、
+ * `︾` 开始解析某页 / `︽` 完成、`⇒` 开始访问某地址。它不是给人「读」的散文，
+ * 而是**规则的执行回执** —— 用户看它主要是确认三件事：
+ *  ① 规则到底对哪个页面求值（URL / 是否被重定向）；
+ *  ② 每个字段取到了什么（空的就该去修那条规则）；
+ *  ③ 走到哪一步停的（哪一步之后没有输出了，问题就在那一步）。
+ *
+ * 落点：`ctx.trace.push({ msg })`（宿主订阅 trace 即可流式推给前端，
+ * 出错时同一批条目还会进 `EngineError.trace`）。**日志绝不允许影响解析** ⇒ 整体 try/catch。
+ */
+function dlog(ctx: EngineContext | undefined, msg: string, level?: 'warn' | 'error'): void {
+  if (!ctx) return;
+  try {
+    ctx.trace.push({ stage: 'parse', msg, ...(level ? { level } : {}) });
+  } catch {
+    /* 调试通道故障不能改变解析结果 */
+  }
+}
+
+/** `#696` 字段名 → 上游信息流里的中文标签（`BookInfo.kt:67-137` / `BookList.kt:219-285`） */
+const FIELD_LABEL: Record<string, string> = {
+  name: '书名',
+  author: '作者',
+  kind: '分类',
+  wordCount: '字数',
+  lastChapter: '最新章节',
+  intro: '简介',
+  coverUrl: '封面链接',
+  tocUrl: '目录链接',
+  bookUrl: '详情页链接',
+};
+
+/**
+ * `#696` 打「┌获取X / └值」这一对（上游就是这么两行，缺一不可：
+ * 只有标题行说明规则抛错了；只有值行看不出这是哪个字段）。
+ * 值超长时（简介/正文）截断 —— 上游原样打印，但 Web 端一次 SSE 帧塞几千字没有意义。
+ */
+function dlogField(ctx: EngineContext | undefined, label: string, value: unknown, maxLen = 300): void {
+  if (!ctx) return;
+  const raw = value === undefined || value === null ? '' : String(value);
+  const v = raw.length > maxLen ? `${raw.slice(0, maxLen)}…(共 ${raw.length} 字)` : raw;
+  dlog(ctx, `┌获取${label}`);
+  dlog(ctx, `└${v}`);
+}
+
+/** 截一行里的长串（URL 尤其长：带签名/`data:;base64,` 的能上 400 字，全打出来信息流就没法看了） */
+function clip(v: string, maxLen: number): string {
+  return v.length > maxLen ? `${v.slice(0, maxLen)}…(${v.length}字)` : v;
+}
+
+
+/**
  * 规则求值的**标准绑定**（对齐 Legado `AnalyzeUrl.kt:377-394` 的 evalJS bindings：
  * java / baseUrl / page / key / result / book / source）。
  *
@@ -2588,6 +2642,8 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
 
       // setContent 的第二参就是脚本里的 `baseUrl` 绑定（analyze.ts 的 bindings()）→ 用**未编码**的 scriptUrl
       const ar = new AnalyzeRule(env).setContent(content, scriptUrl ?? resp.url);
+      // `#696` 对齐 `BookList.kt:97-100`：先报「取列表」，再报条数
+      dlog(ctx, '┌获取书籍列表');
       const items0 = await ar.getElements(listRule ?? '');
       /**
        * ## `#617 ①b` **列表为空 + 源未配 `bookUrlPattern` ⇒ 按详情页解析**
@@ -2608,6 +2664,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
        * （`getInfoItem` 同样 `if (book.name.isNotBlank())` 才收），不会凭空造条目。
        */
       if (items0.length === 0 && matchBookUrlPattern(rule.bookUrlPattern, resp.url) === 'none') {
+        dlog(ctx, '└列表为空,按详情页解析');
         const fb = await this.parseDetailPageAsItem(ctx, env, rule, content, scriptUrl ?? resp.url, resp.url);
         if (fb) {
           const fbResult: UnifiedListResult = {
@@ -2620,10 +2677,24 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         }
       }
       const items: UnifiedItem[] = [];
+      // `#696` 列表条数（Legado `BookList.kt:130`：取完列表就先报大小，再逐本解析字段）
+      if (items0.length > 0) dlog(ctx, `└列表大小:${items0.length}`);
       for (const item of items0) {
         const ia = new AnalyzeRule(env).setContent(item, scriptUrl ?? resp.url);
         const title = await ia.getString(info.name ?? '');
-        if (!title) continue;
+        if (!title) {
+          /**
+           * `#696` **书名取不到必须留痕**：上游 `getSearchItem` 是先打印 `┌获取书名/└空`
+           * 再由调用方决定收不收；我们过去直接 `continue` ⇒ 用户只看到「0 条」，
+           * 而真相是「列表摸到 20 个元素，20 个的书名规则全空」。这两条修法完全不同
+           * （改列表规则 vs 改书名规则）。
+           */
+          if (items.length === 0) {
+            dlogField(ctx, FIELD_LABEL.name!, '');
+            dlog(ctx, '└该条目书名为空，已跳过（检查列表项的书名规则）', 'warn');
+          }
+          continue;
+        }
         // Legado BookList.kt:281-284：bookUrl 按 isUrl 求值，**为空时回落当前（搜索/发现）页 URL**
         const bookUrl = (await ia.getString(info.bookUrl ?? '', true)) || resp.url;
         const kindStr = await ia.getString(info.kind ?? '');
@@ -2643,24 +2714,42 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
          * 这类「借字段副作用传数据」的写法在语料里不止一个源，所以按**类别**补齐。
          */
         const lastChapter = info.lastChapter ? await ia.getString(info.lastChapter) : '';
-        if (info.wordCount) await ia.getString(info.wordCount); // 只为副作用（值暂无展示位）
+        const wordCount = info.wordCount ? await ia.getString(info.wordCount) : ''; // `#696` 也留痕（原仅副作用）
+        const cover = await ia.getString(info.coverUrl ?? '', true);
+        // Legado `BookList.kt:260`：列表项简介**一律** formatIntro（没有 `<useweb>` 例外——
+        // 那个例外只在详情 `BookInfo.kt:125` 有）。列表卡片空间小，剥掉 HTML 才不会撑破布局。
+        const intro = formatIntro(await ia.getString(info.intro ?? ''));
+        /**
+         * `#696` 只打印**第一本**的字段（上游 `BookList.kt:219` 的 `log` 参数就是 `index == 0`）——
+         * 一页 20 本各打 8 行会把信息流淹掉，而第一本足以证明「这套字段规则通不通」。
+         */
+        if (items.length === 0) {
+          dlogField(ctx, FIELD_LABEL.name!, title);
+          dlogField(ctx, FIELD_LABEL.author!, author);
+          dlogField(ctx, FIELD_LABEL.kind!, kindStr);
+          dlogField(ctx, FIELD_LABEL.wordCount!, wordCount);
+          dlogField(ctx, FIELD_LABEL.lastChapter!, lastChapter);
+          dlogField(ctx, FIELD_LABEL.intro!, intro);
+          dlogField(ctx, FIELD_LABEL.coverUrl!, cover);
+          dlogField(ctx, FIELD_LABEL.bookUrl!, bookUrl);
+        }
         items.push(
           makeListItem({
             id: String(items.length),
             bookSourceType: rule.bookSourceType,
             title,
-            cover: await ia.getString(info.coverUrl ?? '', true),
+            cover,
             author,
             lastChapter,
-            // Legado `BookList.kt:260`：列表项简介**一律** formatIntro（没有 `<useweb>` 例外——
-            // 那个例外只在详情 `BookInfo.kt:125` 有）。列表卡片空间小，剥掉 HTML 才不会撑破布局。
-            intro: formatIntro(await ia.getString(info.intro ?? '')),
+            intro,
             kindStr,
             bookUrl,
             raw: item,
           }),
         );
       }
+      // `#696` 书籍总数（Legado `BookList.kt:149`）
+      dlog(ctx, `◇书籍总数:${items.length}`);
 
       /**
        * `#672` **「0 张卡片」必须留痕**（用户实测 花都动漫 / 爱看吧：网站能正常访问、列表 0 条、无任何错误）。
@@ -3478,6 +3567,26 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           `如需整包请调大该环境变量。首个被截断 URL：${url.slice(0, 140)}`,
       );
     }
+    /**
+     * `#696` **网络事实回执**（上游每处 `≡获取成功:<url>`，如 `BookList.kt:53` / `BookInfo.kt:39`；
+     * 重定向那一对见 `Rss.kt:250-253`）。
+     *
+     * 为什么它最值钱：`#643` 的「aff 0 卡片」「uu书库 只第一页」最后都卡在**请求层**
+     * （撞盾 / 被重定向到验证页 / UA 分流），而信息流里只有 `发现失效` —— 看不出是网络还是规则。
+     *
+     * ⚠️ 重定向的 **3xx 状态码拿不到**：底层 `fetch` 跟随重定向后只回最终响应
+     * （`HttpResponse` 没有 priorResponse 链，见 core `contract/engine.ts`），所以这里按
+     * 「请求地址 ≠ 落地地址」判定并如实标注，不编造 `(301)` 这种数字。
+     * 探测模式（只看响应头、不读体）不打 —— 它不是「获取成功」。
+     */
+    if (!probe) {
+      const landed = resp.url || url;
+      if (resp.url && resp.url !== url) {
+        dlog(ctx, '≡检测到重定向（请求地址≠落地地址，3xx 码底层 fetch 不透出）');
+        dlogField(ctx, '重定向后地址', landed, 240);
+      }
+      dlog(ctx, `≡获取成功:${clip(landed, 240)}`);
+    }
     return { resp, url, scriptUrl };
   }
 
@@ -3763,6 +3872,19 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       const coverStr = await field('coverUrl', info.coverUrl ?? '', true);
       const lastChapterStr = await field('lastChapter', info.lastChapter ?? '');
       const wordCountStr = await field('wordCount', info.wordCount ?? '');
+      /**
+       * `#696` 作者：本来在 `baseDetail` 对象里 `await ar.getString(...)`，提到这里只是为了
+       * 按上游的**打印顺序**（书名→作者→分类→字数→最新章节→简介→封面→目录链接，
+       * `BookInfo.kt:67-137`）回执。求值时机不变（仍在目录阶段之前、用的还是详情页那个 `ar`）。
+       */
+      const authorStr = (await ar.getString(info.author ?? '')) || '';
+      dlogField(ctx, FIELD_LABEL.name!, title);
+      dlogField(ctx, FIELD_LABEL.author!, authorStr);
+      dlogField(ctx, FIELD_LABEL.kind!, kindStr);
+      dlogField(ctx, FIELD_LABEL.wordCount!, wordCountStr);
+      dlogField(ctx, FIELD_LABEL.lastChapter!, lastChapterStr);
+      dlogField(ctx, FIELD_LABEL.intro!, introStr);
+      dlogField(ctx, FIELD_LABEL.coverUrl!, coverStr);
 
       const toc: RuleToc = rule.ruleToc || {};
 
@@ -3836,6 +3958,8 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       } else if (tocUrlRule) {
         dbg?.('tocUrl', tocUrlRule, undefined, tocUrlRule);
       }
+      // `#696` `┌获取目录链接` / `└…`（上游 `BookInfo.kt:158-165`：目录链接为空 ⇒ 用详情页本身）
+      dlogField(ctx, FIELD_LABEL.tocUrl!, tocUrlResolved || '（同详情页）');
       /**
        * ★ **把解析后的 tocUrl 回填到 `book`**（缺陷类AU，2026-09-24）。
        *
@@ -3930,7 +4054,10 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         const out: UnifiedChapter[] = [];
         const collect = async (pageContent: unknown, pageBase: string) => {
           const ca = new AnalyzeRule(env).setContent(pageContent, pageBase);
+          // `#696` 对齐 `BookChapterList.kt:206-208`：`┌获取目录列表` / `└列表大小:N`（逐页各一对）
+          dlog(ctx, '┌获取目录列表');
           const els = await ca.getElements(listRule);
+          dlog(ctx, `└列表大小:${els.length}`);
           /**
            * `YUEDU_DEBUG_DETAIL=1`：**目录段留痕**。
            *
@@ -4247,7 +4374,11 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
          * `<li class="volume_chapter">` 改成裸 `<li>`，源的 `.chapter_list li.volume_chapter`
          * 命中 0 条 ⇒ 响应里**连 `chapters` 键都没有**。改为 `[]` 后前端可如实提示。
          */
-        if (!out.length) return [];
+        if (!out.length) {
+          // `#696` 上游 `BookChapterList.kt`：目录空 ⇒ 信息流里直接给结论（否则用户只看到「0 章」）
+          dlog(ctx, '≡没有正文章节（目录规则命中 0 条，或章名规则全为空）', 'error');
+          return [];
+        }
 
         // —— Legado BookChapterList.kt:124-137 对齐 ——
         // ① 无 `-` 前缀先整体 reverse；② LinkedHashSet 去重（index 此时尚未赋值全为 0，
@@ -4295,6 +4426,8 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         out.forEach((ch, i) => {
           ch.order = i + 1;
         });
+        // `#696` 目录总数（Legado `BookChapterList.kt:134`）
+        dlog(ctx, `◇目录总数:${out.length}`);
         return out;
       };
       /**
@@ -4319,7 +4452,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         // 「详情页书名变链接 / 阅读页章节名变链接」全都源于此。bookUrl 仅作最后兜底。
         title: title || payload.name || payload.title || bookUrl,
         cover: validCover(coverStr),
-        subtitle: (await ar.getString(info.author ?? '')) || undefined,
+        subtitle: authorStr || undefined,
         summary: introStr || undefined,
         tags: kindStr ? splitTags(kindStr) : undefined,
         meta: {
@@ -5221,6 +5354,19 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
        * 书籍正文因此丢了阅读样式 / 划词工具 / 高亮 / 分页。现在正文仍是 `paragraphs`，
        * 按钮只在对应段落末尾渲染。
        */
+      /**
+       * `#696` 正文回执（上游 `BookContent.kt:202-205`）：
+       * `┌获取章节名称` / `└第1章 …` → `┌获取正文内容` / `└<正文>`。
+       * 正文按 1200 字截断（上游原样全打，Web 端一帧塞几千字既慢又看不出重点；
+       * 真要看全文去看阅读器，信息流只负责证明「这段规则通了」）。
+       */
+      dlogField(ctx, '章节名称', chapterTitle ?? (typeof payload.title === 'string' ? payload.title : ''), 120);
+      dlogField(
+        ctx,
+        '正文内容',
+        media?.url ? `[直链] ${media.url}` : paragraphs.join('\n'),
+        1200,
+      );
       const result: UnifiedContent = {
         paragraphs,
         nextPayload: undefined,

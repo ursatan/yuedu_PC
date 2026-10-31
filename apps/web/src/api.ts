@@ -828,6 +828,15 @@ export interface VerifyStage {
   detail?: string;
   ms?: number;
 }
+/**
+ * `#696` 调试信息流的一行（服务端 `event: log` 帧）。
+ * `at` 是**服务端**时间戳（epoch ms）⇒ 前端减首行得到 `[mm:ss.mmm]`，不受网络批处理影响。
+ */
+export interface VerifyLogLine {
+  at: number;
+  msg: string;
+  level?: 'info' | 'warn' | 'error';
+}
 export interface VerifyOutcome {
   ok: boolean;
   message: string;
@@ -887,6 +896,8 @@ export async function verifySourceStream(
   id: string,
   opts: VerifyOpts = {},
   onStage?: (stage: string, stageResult: VerifyStage) => void,
+  /** `#696` 调试信息流（对齐 Legado `Debug.log`）：服务端逐行推，这里逐行回调 */
+  onLog?: (line: VerifyLogLine) => void,
 ): Promise<VerifyOutcome> {
   const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/verify/stream`, {
     method: 'POST',
@@ -906,7 +917,10 @@ export async function verifySourceStream(
   }
   let outcome: VerifyOutcome | null = null;
   await readSse(r, (event, data) => {
-    if (event === 'stage') {
+    if (event === 'log') {
+      const line = data as unknown as VerifyLogLine;
+      if (typeof line?.msg === 'string') onLog?.(line);
+    } else if (event === 'stage') {
       const stage = String(data['stage'] ?? '');
       if (!stage) return;
       const { stage: _s, ...rest } = data as unknown as { stage?: string } & VerifyStage;
