@@ -67,7 +67,7 @@ async function main() {
   // ① 选源：按名字过滤后点第一条
   await (async () => {
     await evaluate(`(() => {
-      const inp = document.querySelector('.ws-filters .disc-search');
+      const inp = document.querySelector('.src-panel .disc-search');
       if (!inp) return false;
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       setter.call(inp, ${JSON.stringify(SRC_QUERY)});
@@ -82,6 +82,9 @@ async function main() {
       return el.textContent.trim().slice(0, 40);
     })()`);
     check(!!clicked, '选中源', clicked);
+    // ★ 必须证明「真的筛到了目标源」：过滤框选错位置时 listQuery 是空转，
+    //   点到的仍是列表第一条，后面的断言看着全绿却测的是另一个源（曾踩过）。
+    check(!!clicked && clicked.includes(SRC_QUERY), `选中的源确实是「${SRC_QUERY}」`, clicked);
     await sleep(1200);
   })();
 
@@ -139,7 +142,7 @@ async function main() {
   check(Array.isArray(caps1) && caps1.includes('我的'), '「我的」胶囊恒在', caps1);
   check(!caps1.some((t) => /未配置|checkKeyWord/.test(t)), '无「（未配置）」占位文案', caps1);
   const srcCheck = await evaluate(`(async () => {
-    const inp = document.querySelector('.ws-filters .disc-search');
+    const inp = document.querySelector('.src-panel .disc-search');
     return document.querySelector('.chain-src')?.textContent.trim() ?? null;
   })()`);
   console.log('  chain-src =', srcCheck);

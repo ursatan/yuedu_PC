@@ -607,6 +607,45 @@ test('#694 ⑦ pickFirstExploreUrl 顺带带出分类名（没有 name 时不凭
   assert.deepStrictEqual(pickFirstExploreUrl([{ key: 'k', options: [{ name: '  ', value: 'u1' }] }]), { key: 'k', value: 'u1' });
 });
 
+// ---- `#695` 流式校验：逐段回调 ----
+
+test('#695 ① onStage 按执行顺序逐段回调，且与最终 stages 完全一致', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeChainEngine());
+  hub.importSource({ __kind: 'echo', name: '源A', searchUrl: '/s/{{key}}' }, { id: 'A' });
+  const seen: Array<{ stage: string; ok: boolean; ms?: number; detail?: string }> = [];
+  const r = await hub.verifySource('A', { keyword: '测试', onStage: (stage, s) => seen.push({ stage, ...s }) });
+  assert.deepEqual(seen.map((x) => x.stage), ['search', 'info', 'toc', 'content'], '顺序 = 执行顺序');
+  for (const x of seen) {
+    const final = r.stages[x.stage as keyof typeof r.stages];
+    assert.deepEqual({ ok: x.ok, ms: x.ms, detail: x.detail }, { ok: final?.ok, ms: final?.ms, detail: final?.detail });
+  }
+});
+
+test('#695 ② 失败段也回调（否则界面只能等到最后才知道卡在哪）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeChainEngine());
+  hub.importSource({ __kind: 'echo', name: '源A', searchUrl: '/s/{{key}}' }, { id: 'A' });
+  const seen: string[] = [];
+  const r = await hub.verifySource('A', { keyword: '空源', onStage: (stage) => seen.push(stage) });
+  assert.equal(r.ok, false);
+  assert.deepEqual(seen, ['search'], '搜索就挂了 ⇒ 只该有这一段');
+});
+
+test('#695 ③ 回调抛异常不影响校验结论（流式通道故障 ≠ 源坏了）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeChainEngine());
+  hub.importSource({ __kind: 'echo', name: '源A', searchUrl: '/s/{{key}}' }, { id: 'A' });
+  const r = await hub.verifySource('A', {
+    keyword: '测试',
+    onStage: () => {
+      throw new Error('SSE 写失败');
+    },
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.stages.content?.ok, true);
+});
+
 test('verifySources: 批量并发，单源失败不影响其它', async () => {
   const hub = new EngineHub({ sandbox: noopSandbox });
   hub.registerEngine(makeChainEngine());

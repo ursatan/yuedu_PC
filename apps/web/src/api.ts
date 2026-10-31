@@ -576,35 +576,14 @@ export async function runDetailStream(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sourceId, action: 'detail', id }),
   });
-  if (!r.ok || !r.body) throw new Error(`detail stream unavailable (${r.status})`);
-  const reader = r.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
+  if (!r.ok) throw new Error(`detail stream unavailable (${r.status})`);
+  // `#695` 帧解析收进 `readSse`（原本这里手写一份，与流式校验重复）
   let result: Record<string, unknown> | null = null;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (value) buf += dec.decode(value, { stream: true });
-    // SSE 帧以空行分隔；一次 read 可能带多帧
-    let cut = buf.indexOf('\n\n');
-    while (cut >= 0) {
-      const frame = buf.slice(0, cut);
-      buf = buf.slice(cut + 2);
-      let event = 'message';
-      let data = '';
-      for (const line of frame.split('\n')) {
-        if (line.startsWith('event:')) event = line.slice(6).trim();
-        else if (line.startsWith('data:')) data += line.slice(5).trim();
-      }
-      if (data) {
-        const j = JSON.parse(data) as Record<string, unknown>;
-        if (event === 'info') onInfo(j);
-        else if (event === 'done') result = j;
-        else if (event === 'error') throw new Error(String(j['message'] ?? j['error'] ?? 'detail failed'));
-      }
-      cut = buf.indexOf('\n\n');
-    }
-    if (done) break;
-  }
+  await readSse(r, (event, j) => {
+    if (event === 'info') onInfo(j);
+    else if (event === 'done') result = j;
+    else if (event === 'error') throw new Error(String(j['message'] ?? j['error'] ?? 'detail failed'));
+  });
   if (!result) throw new Error('detail stream ended without done');
   return result;
 }
@@ -856,24 +835,99 @@ export interface VerifyOutcome {
   stages: Partial<Record<string, VerifyStage>>;
 }
 
+export type VerifyOpts = {
+  keyword?: string;
+  markOnError?: boolean;
+  checkSearch?: boolean;
+  checkDiscovery?: boolean;
+  checkDiscoveryDeep?: boolean;
+  /** `#694` `name` = 分类显示名（时间轴据此显示「分类「热血」」而不是一长串 URL） */
+  explorePick?: { key: string; value: string; name?: string };
+};
+
+/**
+ * 逐字读取 SSE 帧（`event:` + `data:`），一次 `read` 可能带多帧 / 半帧。
+ * `#695` 从 `runDetailStream` 里抽出来复用 —— 两处各写一份迟早只在一处修 bug。
+ */
+export async function readSse(
+  res: Response,
+  onEvent: (event: string, data: Record<string, unknown>) => void,
+): Promise<void> {
+  if (!res.body) throw new Error(`SSE 响应没有 body（${res.status}）`);
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (value) buf += dec.decode(value, { stream: true });
+    let cut = buf.indexOf('\n\n');
+    while (cut >= 0) {
+      const frame = buf.slice(0, cut);
+      buf = buf.slice(cut + 2);
+      let event = 'message';
+      let data = '';
+      for (const line of frame.split('\n')) {
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) data += line.slice(5).trim();
+      }
+      if (data) onEvent(event, JSON.parse(data) as Record<string, unknown>);
+      cut = buf.indexOf('\n\n');
+    }
+    if (done) break;
+  }
+}
+
+/**
+ * `#695` **流式全链试跑**：每落一段立刻回调，跑完返回完整结论。
+ *
+ * 一次性接口（`verifySource`）在发现链上要等 10~21s，界面期间只有「正在跑…」；
+ * 这个接口把 `hub.verifySource` 的 `onStage` 转成 SSE，前端边跑边渲染时间轴。
+ */
+export async function verifySourceStream(
+  id: string,
+  opts: VerifyOpts = {},
+  onStage?: (stage: string, stageResult: VerifyStage) => void,
+): Promise<VerifyOutcome> {
+  const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/verify/stream`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(opts),
+  });
+  if (!r.ok) {
+    // 路由层面的错误（源不存在等）还是普通 JSON
+    let msg = String(r.status);
+    try {
+      const j = (await r.json()) as { error?: string };
+      if (j.error) msg = j.error;
+    } catch {
+      /* 非 JSON 就报状态码 */
+    }
+    throw new Error(msg);
+  }
+  let outcome: VerifyOutcome | null = null;
+  await readSse(r, (event, data) => {
+    if (event === 'stage') {
+      const stage = String(data['stage'] ?? '');
+      if (!stage) return;
+      const { stage: _s, ...rest } = data as unknown as { stage?: string } & VerifyStage;
+      onStage?.(stage, rest as VerifyStage);
+    } else if (event === 'done') {
+      outcome = data as unknown as VerifyOutcome;
+    } else if (event === 'error') {
+      throw new Error(String(data['message'] ?? '流式校验失败'));
+    }
+  });
+  if (!outcome) throw new Error('流式校验结束但没有 done 帧');
+  return outcome;
+}
+
 /**
  * `#692` 全链试跑（规则工坊右栏）：
  *  · `checkSearch`/`checkDiscovery` 二选一 ⇒ 一次只跑一条链（搜索全链 / 发现全链）；
  *  · `checkDiscoveryDeep` 让发现链继续走 详情→目录→正文；
  *  · `explorePick` 指定发现分类（点哪个胶囊跑哪条）。
  */
-export async function verifySource(
-  id: string,
-  opts: {
-    keyword?: string;
-    markOnError?: boolean;
-    checkSearch?: boolean;
-    checkDiscovery?: boolean;
-    checkDiscoveryDeep?: boolean;
-    /** `#694` `name` = 分类显示名（时间轴据此显示「分类「热血」」而不是一长串 URL） */
-    explorePick?: { key: string; value: string; name?: string };
-  } = {},
-): Promise<VerifyOutcome> {
+export async function verifySource(id: string, opts: VerifyOpts = {}): Promise<VerifyOutcome> {
   const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/verify`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

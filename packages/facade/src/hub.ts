@@ -1453,6 +1453,11 @@ export class EngineHub {
       markOnError?: boolean;
       /** `#200` 走哪一档流量限额：单个校验 = instant（默认）；批量校验 = batch */
       taskClass?: TaskClass;
+      /**
+       * `#695` 每落一段就回调一次（全链试跑流式化）。
+       * 顺序即执行顺序；同一段只会回调一次。回调抛异常被吞掉，不影响校验结论。
+       */
+      onStage?: (stage: keyof VerifyOutcome['stages'], stageResult: VerifyStage) => void;
     } = {},
   ): Promise<VerifyOutcome> {
     const s = this.sources.get(sourceId);
@@ -1466,13 +1471,28 @@ export class EngineHub {
     const stages: VerifyOutcome['stages'] = {};
     let ok = true;
     const failedNames: string[] = [];
+    /**
+     * `#695` **逐段回传**（全链试跑流式化）：每落一段就通知调用方，
+     * 服务端据此推 SSE、前端边跑边渲染时间轴 —— 否则发现全链 20s 里界面只知道「正在跑…」。
+     * ★ 回调里的异常**绝不能**影响校验本身（调用方是 IO/序列化代码，炸了也只是一帧没发出去）。
+     */
+    const emitStage = (stage: keyof VerifyOutcome['stages'], s: VerifyStage | undefined): void => {
+      if (!s) return;
+      try {
+        opts.onStage?.(stage, s);
+      } catch {
+        /* ignore：流式通道的故障不该改变校验结论 */
+      }
+    };
     const fail = (stage: keyof VerifyOutcome['stages'], error: string) => {
       stages[stage] = { ok: false, error };
       ok = false;
       failedNames.push(error);
+      emitStage(stage, stages[stage]);
     };
     const pass = (stage: keyof VerifyOutcome['stages'], detail?: string, ms?: number) => {
       stages[stage] = { ok: true, ...(detail ? { detail } : {}), ...(typeof ms === 'number' ? { ms } : {}) };
+      emitStage(stage, stages[stage]);
     };
     /** 量一段的耗时（Legado 调试流逐段记时） */
     const t = (): number => Date.now();

@@ -27,11 +27,10 @@ import {
 // `#550` 失败归因表（与源医生同一份判据；纯字符串匹配，无 LLM、无网络）
 import { diagnoseFailure } from '@yuedu/core/diagnose'; // 纯字符串匹配，**不走 core 全量**（否则 jsdom/node:vm 进浏览器包）
 /**
- * `#692` 全链试跑要用到：`runAction`（读 home 拿分类胶囊）与 `verifySource`（跑完整链）。
- * 注意 `verifySource` 的 types 是 `VerifyOutcome`（含分段 stages），别再自己拼一次请求。
+ * `#692` 全链试跑要用到：`runAction`（读 home 拿分类胶囊）与流式校验（跑完整链）。
+ * `#695` 改用 `verifySourceStream`：逐段返回，界面边跑边出时间轴。
  */
-import { runAction, verifySource } from '../api';
-import type { VerifyOutcome } from '../api';
+import { runAction, verifySourceStream, type VerifyOpts, type VerifyOutcome } from '../api';
 
 const route = useRoute();
 const router = useRouter();
@@ -255,7 +254,11 @@ const STAGE_NAME: Record<string, string> = {
 const SEARCH_FLOW = ['search', 'info', 'toc', 'content'] as const;
 const DISCOVER_FLOW = ['explore', 'exploreInfo', 'exploreToc', 'exploreContent'] as const;
 
-/** 信息流：没跑到的段显示「…」（上游短路后后面的段本来就不会有结果） */
+/**
+ * 信息流：没跑到的段显示「—」；上游短路后后面的段本来就不会有结果。
+ * `#695` 流式下再加一态 `running`：正在跑、这一段还没回来（显示「…」），
+ * 不能显示成「未执行」——那会让「跑到第 2 段」看起来像「第 3、4 段被跳过」。
+ */
 const chainFlow = computed(() => {
   const r = chainResult.value;
   const order = chainTab.value === 'search' ? SEARCH_FLOW : DISCOVER_FLOW;
@@ -267,7 +270,13 @@ const chainFlow = computed(() => {
     return {
       key: k,
       name: STAGE_NAME[k] ?? k,
-      state: st ? (st.ok ? ('pass' as const) : ('fail' as const)) : ('skipped' as const),
+      state: st
+        ? st.ok
+          ? ('pass' as const)
+          : ('fail' as const)
+        : chainRunning.value
+          ? ('running' as const)
+          : ('skipped' as const),
       ok: !!st?.ok,
       error: st && !st.ok ? String(st.error ?? '') : '',
       detail: st?.detail ?? '',
@@ -320,29 +329,54 @@ function onDiscoverTab(): void {
   if (!exploreCats.value.length && !exploreLoading.value) void loadExploreCats();
 }
 
-/** 搜索全链（keyword 为空 ⇒ 用输入框里的） */
-async function runSearchChain(preset?: string): Promise<void> {
-  const kw = (preset ?? runKeyword.value).trim();
-  if (preset) runKeyword.value = preset;
-  if (!pickedId.value || pickedId.value.startsWith('draft:')) {
+/**
+ * `#695` 跑一条全链，**逐段返回**（流式）。抽成一个函数是因为搜索/发现两条链
+ * 除了 opts 之外完全一样；以前两份 try/catch 已经漂过一次（一条忘了收窄 `checkDiscovery`）。
+ *
+ * 关键点：先把 `chainResult` 置成「空壳」（`stages: {}`），每收到一段就补进去 ⇒
+ * 时间轴边跑边长；跑完再用完整结论覆盖（拿到 `respondTime` / `message`）。
+ * 失败时**保留已到的段**（这正是流式的价值：12s 拿到「详情」再卡 8s 失败，也能看出卡在哪）。
+ */
+async function runChain(opts: VerifyOpts): Promise<void> {
+  const id = pickedId.value;
+  if (!id || id.startsWith('draft:')) {
     chainError.value = '先保存这个源（占位源还没入库）';
     return;
   }
   chainRunning.value = true;
   chainError.value = '';
   chainResult.value = null;
+  const shell: VerifyOutcome = { ok: true, message: '', respondTime: 0, stages: {} };
   try {
-    chainResult.value = await verifySource(pickedId.value, {
-      keyword: kw || undefined,
-      checkSearch: true,
-      checkDiscovery: false,
-      checkDiscoveryDeep: false,
+    shell.ok = true;
+    chainResult.value = shell;
+    const outcome = await verifySourceStream(id, opts, (stage, stageResult) => {
+      const cur = chainResult.value;
+      if (!cur) return;
+      chainResult.value = { ...cur, stages: { ...cur.stages, [stage]: stageResult } };
     });
+    chainResult.value = outcome;
   } catch (e) {
-    chainError.value = String(e instanceof Error ? e.message : e).slice(0, 200);
+    const cur = chainResult.value;
+    const msg = String(e instanceof Error ? e.message : e).slice(0, 200);
+    // 已到半程的段留着，只把错误贴出来（否则「跑到第 3 段才炸」会被抹成一片空白）
+    chainResult.value = cur && Object.keys(cur.stages).length ? { ...cur, ok: false, message: msg } : null;
+    chainError.value = msg;
   } finally {
     chainRunning.value = false;
   }
+}
+
+/** 搜索全链（keyword 为空 ⇒ 用输入框里的） */
+async function runSearchChain(preset?: string): Promise<void> {
+  const kw = (preset ?? runKeyword.value).trim();
+  if (preset) runKeyword.value = preset;
+  await runChain({
+    keyword: kw || undefined,
+    checkSearch: true,
+    checkDiscovery: false,
+    checkDiscoveryDeep: false,
+  });
 }
 
 /** 发现全链（指定分类 ⇒ 只打那一条；留空 ⇒ 后端挑第一个有 url 的分类） */
@@ -364,21 +398,12 @@ async function runDiscoverChain(pick?: { key: string; value: string; title?: str
     : typed
       ? { key: exploreCats.value[0]?.key ?? 'explore', value: typed, ...(known ? { name: known.title } : {}) }
       : undefined;
-  chainRunning.value = true;
-  chainError.value = '';
-  chainResult.value = null;
-  try {
-    chainResult.value = await verifySource(pickedId.value, {
-      checkSearch: false,
-      checkDiscovery: true,
-      checkDiscoveryDeep: true, // 发现链要继续走 详情→目录→正文，否则只验到「分类有卡片」
-      ...(usePick ? { explorePick: usePick } : {}),
-    });
-  } catch (e) {
-    chainError.value = String(e instanceof Error ? e.message : e).slice(0, 200);
-  } finally {
-    chainRunning.value = false;
-  }
+  await runChain({
+    checkSearch: false,
+    checkDiscovery: true,
+    checkDiscoveryDeep: true, // 发现链要继续走 详情→目录→正文，否则只验到「分类有卡片」
+    ...(usePick ? { explorePick: usePick } : {}),
+  });
 }
 
 /** 换源 ⇒ 清掉上一条链的结果（别让上个源的结论挂在界面上误导） */
@@ -897,14 +922,16 @@ async function copyImgRule(): Promise<void> {
         </div>
       </div>
 
-      <!-- 信息流（对齐 Legado 调试：一段一结果，失败的段直接把错误贴出来） -->
+      <!-- 信息流（对齐 Legado 调试：一段一结果，失败的段直接把错误贴出来；`#695` 逐段返回） -->
       <div class="chain-flow">
-        <div v-if="chainRunning" class="chain-hint">正在跑{{ chainTab === 'search' ? '搜索' : '发现' }}全链…（搜索→详情→目录→正文 逐段返回）</div>
-        <template v-else-if="chainResult">
-          <div class="chain-sum" :class="chainResult.ok ? 'ok' : 'bad'">
+        <div v-if="chainRunning" class="chain-hint">
+          正在跑{{ chainTab === 'search' ? '搜索' : '发现' }}全链…（搜索→详情→目录→正文 逐段返回）
+        </div>
+        <template v-if="chainResult">
+          <div v-if="!chainRunning" class="chain-sum" :class="chainResult.ok ? 'ok' : 'bad'">
             {{ chainResult.ok ? '✅ 全链通过' : '❌ 全链失败' }} · {{ chainResult.respondTime }}ms
           </div>
-          <div class="chain-msg">{{ chainResult.message }}</div>
+          <div v-if="!chainRunning && chainResult.message" class="chain-msg">{{ chainResult.message }}</div>
           <div class="chain-timeline">
             <div
               v-for="(row, i) in chainFlow" :key="row.key"
@@ -916,6 +943,7 @@ async function copyImgRule(): Promise<void> {
                   <b>{{ i + 1 }}. {{ row.name }}</b>
                   <span v-if="typeof row.ms === 'number'" class="tl-ms">{{ row.ms }}ms</span>
                   <span v-else-if="row.state === 'skipped'" class="tl-ms">未执行</span>
+                  <span v-else-if="row.state === 'running'" class="tl-ms">…</span>
                   <!-- `#694` 目录没有独立请求（数据随详情响应返回）⇒ 不再报一个和详情一样的耗时 -->
                   <span v-else-if="row.state === 'pass'" class="tl-ms" title="这一段没有独立请求，数据随上一步的响应返回">随详情</span>
                   <span v-else class="tl-ms">—</span>
@@ -927,7 +955,7 @@ async function copyImgRule(): Promise<void> {
           </div>
         </template>
         <div v-else-if="chainError" class="err-text">{{ chainError }}</div>
-        <div v-else class="chain-hint">选一条链，点「全链试跑」（或点下面的胶囊）。</div>
+        <div v-else-if="!chainRunning" class="chain-hint">选一条链，点「全链试跑」（或点下面的胶囊）。</div>
       </div>
 
       <!-- 图片工具（原「站点探查」）：只留封面/图片解密这一件事 -->
@@ -1154,6 +1182,10 @@ async function copyImgRule(): Promise<void> {
 .tl-detail { font-size: 11px; color: var(--muted); line-height: 1.5; word-break: break-all; }
 .tl-err { font-size: 11px; color: #fca5a5; line-height: 1.45; word-break: break-all; }
 .tl-row.pending { opacity: 0.5; }
+/* `#695` 流式：正在跑、这一段还没回来（脉冲提示「在等它」） */
+.tl-row.running .tl-dot { border-color: rgba(56, 189, 248, 0.5); color: #38bdf8; animation: tl-pulse 1.1s ease-in-out infinite; }
+.tl-row.running .tl-ms { color: #38bdf8; }
+@keyframes tl-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 .tl-row.skipped .tl-detail, .tl-row.skipped .tl-head b { color: var(--muted); }
 .ws-channels { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
 .dbg-out {

@@ -3738,55 +3738,63 @@ app.post<{ Params: { id: string }; Body: { value?: string } }>('/api/sources/:id
 
 // 在线校验（复刻 Legado 书源校验：搜索→发现→详情→目录→正文）
 // `#692` Body 新增 `checkSearch` / `checkDiscovery`（二选一，一次只跑一条链）与 `explorePick`（指定发现分类）。
+type VerifyBody = {
+  keyword?: string;
+  checkDomain?: boolean;
+  checkContent?: boolean;
+  markOnError?: boolean;
+  checkDiscoveryDeep?: boolean;
+  checkSearch?: boolean;
+  checkDiscovery?: boolean;
+  explorePick?: { key: string; value: string; name?: string };
+};
+
+/**
+ * `#695` 请求体 → `hub.verifySource` 选项（**一次性接口与流式接口共用一份映射**）。
+ *
+ * 抽出来的理由：两处如果各写一份，迟早出现「流式那版忘了透传 `explorePick.name`」这种
+ * 只在某一个入口才看的 bug（`#694` 的 name 就是后补的）。
+ */
+function verifyOptsFromBody(body: VerifyBody | undefined): Parameters<EngineHub['verifySource']>[1] {
+  const b = body ?? {};
+  return {
+    keyword: b.keyword,
+    checkDomain: b.checkDomain,
+    checkContent: b.checkContent,
+    markOnError: b.markOnError,
+    checkDiscoveryDeep: b.checkDiscoveryDeep,
+    /**
+     * `#692` 规则工坊「全链试跑」的三个开关：
+     *  · `checkSearch` / `checkDiscovery` 二选一 —— 搜索全链不跑发现、发现全链不跑搜索
+     *    （旧接口两者默认都开，一次请求打两条链，工坊里看不出到底哪条挂了）；
+     *  · `explorePick` 指定要跑的发现分类（点哪个胶囊跑哪条）。
+     */
+    ...(typeof b.checkSearch === 'boolean' ? { checkSearch: b.checkSearch } : {}),
+    ...(typeof b.checkDiscovery === 'boolean' ? { checkDiscovery: b.checkDiscovery } : {}),
+    ...(b.explorePick && typeof b.explorePick.key === 'string' && typeof b.explorePick.value === 'string'
+      /**
+       * `#694` `name` 透传：工坊时间轴要显示「分类「热血」」，而不是被截断的分类 URL。
+       * 只验 `key`/`value` 是字符串，`name` 可选（缺了后端退回「（指定）」）。
+       */
+      ? {
+          explorePick: {
+            key: b.explorePick.key,
+            value: b.explorePick.value,
+            ...(typeof b.explorePick.name === 'string' ? { name: b.explorePick.name } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
 app.post<{
   Params: { id: string };
-  Body: {
-    keyword?: string;
-    checkDomain?: boolean;
-    checkContent?: boolean;
-    markOnError?: boolean;
-    checkDiscoveryDeep?: boolean;
-    checkSearch?: boolean;
-    checkDiscovery?: boolean;
-    explorePick?: { key: string; value: string; name?: string };
-  };
+  Body: VerifyBody;
 }>(
   '/api/sources/:id/verify',
   async (req, reply) => {
     try {
-      const r = await hub.verifySource(req.params.id, {
-        keyword: req.body?.keyword,
-        checkDomain: req.body?.checkDomain,
-        checkContent: req.body?.checkContent,
-        markOnError: req.body?.markOnError,
-        checkDiscoveryDeep: req.body?.checkDiscoveryDeep,
-        /**
-         * `#692` 规则工坊「全链试跑」的三个开关：
-         *  · `checkSearch` / `checkDiscovery` 二选一 —— 搜索全链不跑发现、发现全链不跑搜索
-         *    （旧接口两者默认都开，一次请求打两条链，工坊里看不出到底哪条挂了）；
-         *  · `explorePick` 指定要跑的发现分类（点哪个胶囊跑哪条）。
-         */
-        ...(typeof req.body?.checkSearch === 'boolean' ? { checkSearch: req.body.checkSearch } : {}),
-        ...(typeof req.body?.checkDiscovery === 'boolean' ? { checkDiscovery: req.body.checkDiscovery } : {}),
-        ...(req.body?.explorePick &&
-        typeof req.body.explorePick === 'object' &&
-        typeof (req.body.explorePick as { key?: unknown }).key === 'string' &&
-        typeof (req.body.explorePick as { value?: unknown }).value === 'string'
-          /**
-           * `#694` `name` 透传：工坊时间轴要显示「分类「热血」」，而不是被截断的分类 URL。
-           * 只验 `key`/`value` 是字符串，`name` 可选（缺了后端退回「（指定）」）。
-           */
-          ? {
-              explorePick: {
-                key: (req.body.explorePick as { key: string }).key,
-                value: (req.body.explorePick as { value: string }).value,
-                ...(typeof (req.body.explorePick as { name?: unknown }).name === 'string'
-                  ? { name: String((req.body.explorePick as { name: string }).name) }
-                  : {}),
-              },
-            }
-          : {}),
-      });
+      const r = await hub.verifySource(req.params.id, verifyOptsFromBody(req.body));
       if (req.body?.markOnError) persistSource(req.params.id); // 打标/清标都落盘
       return r;
     } catch (e) {
@@ -3794,6 +3802,61 @@ app.post<{
     }
   },
 );
+
+/**
+ * `#695` **流式校验**（全链试跑逐段返回）。
+ *
+ * 为什么要有它：发现全链实测 10~21s，一次性接口在这段时间里前端只知道「正在跑…」，
+ * 用户完全看不出卡在哪一段（`#692`/`#693` 的时间轴是跑完才一次性出现的）。
+ * 这里把 `verifySource` 的 `onStage` 回调转成 SSE 帧，前端边跑边渲染。
+ *
+ * 帧格式（与 `/api/run/stream` 同一套纪律，见那里的长注释）：
+ *   `event: stage` → `{ stage, ...VerifyStage }`（每段一帧，顺序即执行顺序）
+ *   `event: done`  → 完整 `VerifyOutcome`（末帧必须 `end(frame)`，否则 Windows 下会丢）
+ */
+app.post<{
+  Params: { id: string };
+  Body: VerifyBody;
+}>('/api/sources/:id/verify/stream', async (req, reply) => {
+  const res = reply.raw;
+  reply.hijack();
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+  });
+  res.socket?.setNoDelay?.(true);
+  const send = (event: string, data: unknown): void => {
+    if (res.writableEnded) return;
+    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    if (event === 'done' || event === 'error') {
+      res.end(frame);
+      return;
+    }
+    // 配对 cork/uncork：只 write 会被攒批，单调 uncork 会补 0 长度块（客户端提前 EOF）
+    res.cork();
+    res.write(frame);
+    res.uncork();
+  };
+  // 客户端断开（关标签页/切源）⇒ 不再往已关闭的 socket 写
+  let aborted = false;
+  res.on('close', () => {
+    if (!res.writableEnded) aborted = true;
+  });
+  try {
+    const outcome = await hub.verifySource(req.params.id, {
+      ...verifyOptsFromBody(req.body),
+      onStage: (stage, stageResult) => {
+        if (aborted) return;
+        send('stage', { stage, ...stageResult });
+      },
+    });
+    if (req.body?.markOnError) persistSource(req.params.id);
+    send('done', outcome);
+  } catch (e) {
+    send('error', { message: String(e instanceof Error ? e.message : e) });
+  }
+});
 /**
  * `#200` 批量校验的**异步任务队列**（参考设置第 5 条：「批量任务必须异步队列，
  * **不占用前端 HTTP 线程**」）。
