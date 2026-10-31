@@ -521,6 +521,92 @@ test('verifySource: 正文为空 → 正文失效但目录通过', async () => {
   assert.match(r.message, /正文失效/);
 });
 
+// ---- `#694` 全链试跑的三个口径：关键词优先级 · 分段计时 · 分类显示名 ----
+
+test('#694 ① 工坊调试：用户输入的关键词**优先于**源的 checkKeyWord', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeChainEngine());
+  hub.importSource(
+    { __kind: 'echo', name: '源A', searchUrl: '/s/{{key}}', ruleSearch: { checkKeyWord: '仙逆' } },
+    { id: 'A' },
+  );
+  const r = await hub.verifySource('A', { keyword: '剑来' });
+  // detail 里写的就是**实际用过的关键词**（旧实现把 checkKeyWord 报出来，静态误导）
+  assert.match(String(r.stages.search?.detail), /剑来/);
+  assert.doesNotMatch(String(r.stages.search?.detail), /仙逆/);
+});
+
+test('#694 ② 自动校验：不传 keyword ⇒ 用源自己的 checkKeyWord（上游 getCheckKeyword 语义）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeChainEngine());
+  hub.importSource(
+    { __kind: 'echo', name: '源A', searchUrl: '/s/{{key}}', ruleSearch: { checkKeyWord: '仙逆' } },
+    { id: 'A' },
+  );
+  const r = await hub.verifySource('A', { checkSearch: true, checkInfo: false });
+  assert.match(String(r.stages.search?.detail), /仙逆/);
+});
+
+test('#694 ③ checkKeyWord 不合法（含 `::`/`http`/`++`/`--`）⇒ 回落「我的」，显式关键词仍优先', async () => {
+  for (const bad of ['http://x.com/k', 'a::b', 'a++b', 'a--b']) {
+    const hub = new EngineHub({ sandbox: noopSandbox });
+    hub.registerEngine(makeChainEngine());
+    hub.importSource({ __kind: 'echo', name: '源A', searchUrl: '/s/{{key}}', ruleSearch: { checkKeyWord: bad } }, { id: 'A' });
+    const r = await hub.verifySource('A', { checkInfo: false });
+    assert.match(String(r.stages.search?.detail), /我的/, `checkKeyWord=${bad} 应回落「我的」`);
+  }
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeChainEngine());
+  hub.importSource({ __kind: 'echo', name: '源A', searchUrl: '/s/{{key}}', ruleSearch: { checkKeyWord: 'a::b' } }, { id: 'A' });
+  const r = await hub.verifySource('A', { keyword: '输入词', checkInfo: false });
+  assert.match(String(r.stages.search?.detail), /输入词/);
+});
+
+test('#694 ④ 目录段没有独立请求 ⇒ 不报 ms（否则四段相加 ≠ 汇总耗时）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeChainEngine());
+  hub.importSource({ __kind: 'echo', name: '源A', searchUrl: '/s/{{key}}' }, { id: 'A' });
+  const r = await hub.verifySource('A', { keyword: '测试' });
+  assert.equal(r.stages.toc?.ok, true);
+  assert.equal(typeof r.stages.info?.ms, 'number', '详情段有自己的耗时');
+  assert.equal(r.stages.toc?.ms, undefined, '目录段不能复用详情的耗时');
+  assert.match(String(r.stages.toc?.detail), /随详情返回/);
+});
+
+test('#694 ⑤ 发现链：自动挑选的分类把**显示名**带进结果（不再只给 URL）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeKindsOnlyEngine());
+  hub.importSource({ __kind: 'kinds-only', name: '只回分类的源', exploreUrl: 'https://x.com/c/{{page}}' }, { id: 'K' });
+  const out = await hub.verifySource('K', {
+    checkSearch: false, checkInfo: false, checkContent: false, checkCategory: false, checkDiscoveryDeep: false,
+  });
+  assert.equal(out.stages.explore?.ok, true, out.message);
+  assert.match(String(out.stages.explore?.detail), /分类「玄幻」/);
+});
+
+test('#694 ⑥ 发现链深校验：exploreToc 同搜索链不报 ms；explorePick 带 name 时显示分类名', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeKindsOnlyEngine());
+  hub.importSource({ __kind: 'kinds-only', name: '只回分类的源', exploreUrl: 'https://x.com/c/{{page}}' }, { id: 'K' });
+  const out = await hub.verifySource('K', {
+    checkSearch: false,
+    checkDiscoveryDeep: true,
+    explorePick: { key: '分类', value: 'https://x.com/class/1.html', name: '玄幻' },
+  });
+  assert.equal(out.stages.exploreToc?.ok, true, out.message);
+  assert.equal(out.stages.exploreToc?.ms, undefined);
+  assert.match(String(out.stages.exploreToc?.detail), /随详情返回/);
+  assert.match(String(out.stages.explore?.detail), /分类「玄幻」/);
+});
+
+test('#694 ⑦ pickFirstExploreUrl 顺带带出分类名（没有 name 时不凭空造键）', () => {
+  assert.deepStrictEqual(pickFirstExploreUrl([{ key: 'k', options: [{ name: '热血', value: 'u1' }] }]), {
+    key: 'k', value: 'u1', name: '热血',
+  });
+  assert.deepStrictEqual(pickFirstExploreUrl([{ key: 'k', options: [{ value: 'u1' }] }]), { key: 'k', value: 'u1' });
+  assert.deepStrictEqual(pickFirstExploreUrl([{ key: 'k', options: [{ name: '  ', value: 'u1' }] }]), { key: 'k', value: 'u1' });
+});
+
 test('verifySources: 批量并发，单源失败不影响其它', async () => {
   const hub = new EngineHub({ sandbox: noopSandbox });
   hub.registerEngine(makeChainEngine());

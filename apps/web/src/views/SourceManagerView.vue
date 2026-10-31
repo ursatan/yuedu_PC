@@ -193,7 +193,8 @@ async function runBatch(cmd: BatchCmd) {
       let ok = 0;
       for (const id of ids.slice(0, 20)) {
         try {
-          const r = await verifySource(id, { keyword: '我的', markOnError: true });
+          // `#694` 不传 keyword ⇒ 后端走上游语义「源配了 checkKeyWord 就用它，否则用『我的』」
+          const r = await verifySource(id, { markOnError: true });
           if (r.ok) ok++;
           else results.push(`${id}: ${r.message}`);
         } catch (e) {

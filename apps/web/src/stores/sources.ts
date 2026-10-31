@@ -379,13 +379,19 @@ export const useSourcesStore = defineStore('sources', () => {
   }
 
   async function verifyOne(id: string) {
-    const r = await verifySource(id, { keyword: '我的', markOnError: true });
+    /**
+     * `#694` **不要传 `keyword`**：自动校验走上游 `BookSource.getCheckKeyword(default)`
+     * （`BookSource.kt:216-224`：源配了合法 `checkKeyWord` 就用它，否则用 default '我的'）。
+     * 传 `keyword: '我的'` 会被当成「用户显式输入」而**压掉 checkKeyWord**，
+     * 让原本靠校验关键词才能搜到内容的源突然判失败。
+     */
+    const r = await verifySource(id, { markOnError: true });
     await loadMeta(true); // 失败标记写回了源分组/注释 → 刷新列表
     return r;
   }
 
   async function doBatchVerify(limit: number) {
-    const r = await verifyBatch({ limit, concurrency: 4, keyword: '我的', markOnError: true });
+    const r = await verifyBatch({ limit, concurrency: 4, markOnError: true }); // `#694` 同上：关键词交给源的 checkKeyWord
     await loadMeta(true);
     return r;
   }

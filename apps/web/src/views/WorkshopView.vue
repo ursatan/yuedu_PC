@@ -346,14 +346,24 @@ async function runSearchChain(preset?: string): Promise<void> {
 }
 
 /** 发现全链（指定分类 ⇒ 只打那一条；留空 ⇒ 后端挑第一个有 url 的分类） */
-async function runDiscoverChain(pick?: { key: string; value: string }): Promise<void> {
+async function runDiscoverChain(pick?: { key: string; value: string; title?: string }): Promise<void> {
   if (!pickedId.value || pickedId.value.startsWith('draft:')) {
     chainError.value = '先保存这个源（占位源还没入库）';
     return;
   }
   if (pick) runExploreValue.value = pick.value;
   const typed = runExploreValue.value.trim();
-  const usePick = pick ?? (typed ? { key: exploreCats.value[0]?.key ?? 'explore', value: typed } : undefined);
+  /**
+   * `#694` 把分类**显示名**一起送上去——时间轴只显示 `分类「热血」`，
+   * 不再是一串被截断的分类 URL（`分类 https://liz04.com/api/v1/topic/lizhi-pic…`）。
+   * 手输的 value 若正好命中某个胶囊，也用它的名字。
+   */
+  const known = exploreCats.value.find((c) => c.value === typed);
+  const usePick = pick
+    ? { key: pick.key, value: pick.value, ...(pick.title ? { name: pick.title } : {}) }
+    : typed
+      ? { key: exploreCats.value[0]?.key ?? 'explore', value: typed, ...(known ? { name: known.title } : {}) }
+      : undefined;
   chainRunning.value = true;
   chainError.value = '';
   chainResult.value = null;
@@ -906,6 +916,8 @@ async function copyImgRule(): Promise<void> {
                   <b>{{ i + 1 }}. {{ row.name }}</b>
                   <span v-if="typeof row.ms === 'number'" class="tl-ms">{{ row.ms }}ms</span>
                   <span v-else-if="row.state === 'skipped'" class="tl-ms">未执行</span>
+                  <!-- `#694` 目录没有独立请求（数据随详情响应返回）⇒ 不再报一个和详情一样的耗时 -->
+                  <span v-else-if="row.state === 'pass'" class="tl-ms" title="这一段没有独立请求，数据随上一步的响应返回">随详情</span>
                   <span v-else class="tl-ms">—</span>
                 </div>
                 <div v-if="row.detail" class="tl-detail">{{ row.detail }}</div>

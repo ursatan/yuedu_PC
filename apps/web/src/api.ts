@@ -864,7 +864,15 @@ export interface VerifyOutcome {
  */
 export async function verifySource(
   id: string,
-  opts: { keyword?: string; markOnError?: boolean; checkSearch?: boolean; checkDiscovery?: boolean; checkDiscoveryDeep?: boolean; explorePick?: { key: string; value: string } } = {},
+  opts: {
+    keyword?: string;
+    markOnError?: boolean;
+    checkSearch?: boolean;
+    checkDiscovery?: boolean;
+    checkDiscoveryDeep?: boolean;
+    /** `#694` `name` = 分类显示名（时间轴据此显示「分类「热血」」而不是一长串 URL） */
+    explorePick?: { key: string; value: string; name?: string };
+  } = {},
 ): Promise<VerifyOutcome> {
   const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/verify`, {
     method: 'POST',

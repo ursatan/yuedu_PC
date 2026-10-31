@@ -201,8 +201,11 @@ const DICT_PSEUDO_SOURCE = '__dict__';
  * 症状是「好源突然全被判校验失败」，很难从界面看出来。
  */
 export function pickFirstExploreUrl(
-  filters: ReadonlyArray<{ key: string; options: ReadonlyArray<{ value?: unknown; header?: boolean; kind?: string }> }> | undefined,
-): { key: string; value: string } | null {
+  filters: ReadonlyArray<{
+    key: string;
+    options: ReadonlyArray<{ name?: unknown; value?: unknown; header?: boolean; kind?: string }>;
+  }> | undefined,
+): { key: string; value: string; name?: string } | null {
   for (const g of filters ?? []) {
     if (!g || typeof g.key !== 'string' || g.key === '') continue;
     for (const o of g.options ?? []) {
@@ -211,7 +214,13 @@ export function pickFirstExploreUrl(
       if (o.kind !== undefined && o.kind !== '' && o.kind !== 'url') continue;
       const v = typeof o.value === 'string' ? o.value.trim() : '';
       if (v === '') continue;
-      return { key: g.key, value: v };
+      /**
+       * `#694` 顺带把**分类显示名**带出来：工坊时间轴此前只能显示分类 URL
+       * （`分类 https://liz04.com/api/v1/topic/lizhi-pic…`，被截断后完全看不出是哪个分类）。
+       * 分类名的字段是 `name`（`FilterOption.name`），不是 `title`。
+       */
+      const n = typeof o.name === 'string' ? o.name.trim() : '';
+      return n ? { key: g.key, value: v, name: n } : { key: g.key, value: v };
     }
   }
   return null;
@@ -1439,7 +1448,7 @@ export class EngineHub {
        * 工坊里用户只想验自己正在写的那一条 ⇒ 允许直接指定 `{key, value}`，
        * 给了它就**跳过 home 与自动挑选**（少一次请求，且结果对应到用户选的分类）。
        */
-      explorePick?: { key: string; value: string };
+      explorePick?: { key: string; value: string; name?: string };
       /** 校验失败时：源注释追加 //error 信息 + 分组追加「校验失败」标签（用于筛选） */
       markOnError?: boolean;
       /** `#200` 走哪一档流量限额：单个校验 = instant（默认）；批量校验 = batch */
@@ -1489,10 +1498,22 @@ export class EngineHub {
       // 2. 搜索（Legado checkSearch 默认开）
       if (opts.checkSearch ?? true) {
         const rawCheck = typeof ruleSearch['checkKeyWord'] === 'string' ? (ruleSearch['checkKeyWord'] as string) : '';
-        const checkKeyword =
+        /**
+         * `#694` **关键词优先级要对齐上游两个不同入口**：
+         *  · **自动校验**（源管理「校验」/批量）不传 `opts.keyword` ⇒ 走
+         *    `BookSource.getCheckKeyword(default)`（`BookSource.kt:216-224`：`checkKeyWord` 合法就用它，否则用 default）；
+         *  · **调试页**（工坊「全链试跑」）以用户输入为准 —— 上游 `BookSourceDebugActivity.kt:103-107`
+         *    只是把 `checkKeyWord` 当作「我的」按钮的**默认文案**，点一下才用它搜，输入框始终是自由的。
+         *
+         * 旧实现无条件让 `checkKeyWord` 覆盖 `opts.keyword`：工坊里输入「剑来」实际搜的是源的
+         * 「我在末世变废为宝」，时间轴还把错的那个词报出来（detail 里也照抄），属**静态误导**。
+         */
+        const validCheck =
           rawCheck && !rawCheck.includes('http') && !rawCheck.includes('::') && !rawCheck.includes('++') && !rawCheck.includes('--')
             ? rawCheck
-            : opts.keyword ?? '我的';
+            : '';
+        const typed = typeof opts.keyword === 'string' ? opts.keyword.trim() : '';
+        const checkKeyword = typed || validCheck || '我的';
         const hasSearchRule = typeof rule['searchUrl'] === 'string' && rule['searchUrl'] !== ''
           || (ruleSearch['searchUrl'] !== undefined && ruleSearch['searchUrl'] !== null);
         if (!hasSearchRule && !isJsSource) {
@@ -1518,7 +1539,12 @@ export class EngineHub {
                   if (opts.checkCategory ?? true) {
                     if (!d.chapters || d.chapters.length === 0) fail('toc', '搜索目录失效');
                     else {
-                      pass('toc', `${d.chapters.length} 章`, since(tInfo));
+                      /**
+                       * `#694` 目录**没有独立耗时**：它就在详情那一次响应里（`detail` 动作一次带回
+                       * `chapters`），旧实现照抄 `since(tInfo)` ⇒ 时间轴出现「详情 1360ms / 目录 1360ms」，
+                       * 四段加起来 3641ms 跟汇总的 2282ms 自相矛盾。不传 ms，由界面标「随详情返回」。
+                       */
+                      pass('toc', `${d.chapters.length} 章（随详情返回）`);
                       // 5. 正文（Legado checkContent 默认开）
                       if (opts.checkContent ?? true) {
                         try {
@@ -1577,7 +1603,9 @@ export class EngineHub {
             const c = await this.category(sourceId, { [opts.explorePick.key]: opts.explorePick.value }, 1, scope);
             if (c.items.length === 0) fail('explore', '发现失效（该分类 0 条）');
             else {
-              pass('explore', `${c.items.length} 条（指定分类）`, since(tExplore));
+              // `#694` 带分类显示名（前端点胶囊时把 `name` 一起送上来）
+              const pickName = opts.explorePick.name?.trim();
+              pass('explore', `${c.items.length} 条（分类${pickName ? `「${pickName}」` : '（指定）'}）`, since(tExplore));
               deepExploreCard = c.items[0] as { payload?: unknown } | undefined;
             }
           } else {
@@ -1595,7 +1623,9 @@ export class EngineHub {
               const c = await this.category(sourceId, { [picked.key]: picked.value }, 1, scope);
               if (c.items.length === 0) fail('explore', '发现失效');
               else {
-                pass('explore', `${c.items.length} 条（分类 ${String(picked.value).slice(0, 40)}）`, since(tExplore));
+                // `#694` 显示分类名（拿不到才退回 URL，截 40 字防撑爆时间轴）
+                const label = picked.name ?? String(picked.value).slice(0, 40);
+                pass('explore', `${c.items.length} 条（分类「${label}」）`, since(tExplore));
                 deepExploreCard = c.items[0] as { payload?: unknown } | undefined;
               }
             }
@@ -1625,16 +1655,19 @@ export class EngineHub {
               if (opts.checkCategory ?? true) {
                 if (!d.chapters || d.chapters.length === 0) fail('exploreToc', '发现目录失效');
                 else {
-                  pass('exploreToc', `${d.chapters.length} 章`, since(tExploreInfo));
+                  // `#694` 同搜索链：目录随详情响应返回，没有独立耗时（旧实现把详情的耗时再报一遍）
+                  pass('exploreToc', `${d.chapters.length} 章（随详情返回）`);
                   if (opts.checkContent ?? true) {
                     try {
+                      const tExploreContent = t();
                       const ch = d.chapters[0] as { payload?: unknown } | undefined;
                       const c2 = (await this.content(sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope)) as {
                         paragraphs?: string[];
                         media?: { url?: string };
                       };
                       // `#692` 同搜索链：影视/音频源的正文 = `media.url`（没有段落）
-                      const ms2 = since(tExploreInfo);
+                      // `#694` 计时必须从**这一段自己**起算（旧实现沿用详情的起点 ⇒ 报出累计值）
+                      const ms2 = since(tExploreContent);
                       if ((!c2.paragraphs || c2.paragraphs.length === 0) && !c2.media?.url) fail('exploreContent', '发现正文失效');
                       else if (c2.media?.url) pass('exploreContent', '播放直链 m3u8/mp4', ms2);
                       else {

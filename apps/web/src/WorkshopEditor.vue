@@ -1815,7 +1815,8 @@ async function doVerify() {
   verifying.value = true;
   verifyMsg.value = '';
   try {
-    const r = await verifySource(props.source.id, { keyword: '我的' });
+    // `#694` 不传 keyword：自动校验用源自己的 checkKeyWord（上游 getCheckKeyword 语义）
+    const r = await verifySource(props.source.id);
     const stageText = Object.entries(r.stages)
       .map(([k, v]) => `${k}:${v?.ok ? '✓' : '✗' + (v?.error ?? '')}`)
       .join(' ');

@@ -3748,7 +3748,7 @@ app.post<{
     checkDiscoveryDeep?: boolean;
     checkSearch?: boolean;
     checkDiscovery?: boolean;
-    explorePick?: { key: string; value: string };
+    explorePick?: { key: string; value: string; name?: string };
   };
 }>(
   '/api/sources/:id/verify',
@@ -3772,7 +3772,19 @@ app.post<{
         typeof req.body.explorePick === 'object' &&
         typeof (req.body.explorePick as { key?: unknown }).key === 'string' &&
         typeof (req.body.explorePick as { value?: unknown }).value === 'string'
-          ? { explorePick: req.body.explorePick as { key: string; value: string } }
+          /**
+           * `#694` `name` 透传：工坊时间轴要显示「分类「热血」」，而不是被截断的分类 URL。
+           * 只验 `key`/`value` 是字符串，`name` 可选（缺了后端退回「（指定）」）。
+           */
+          ? {
+              explorePick: {
+                key: (req.body.explorePick as { key: string }).key,
+                value: (req.body.explorePick as { value: string }).value,
+                ...(typeof (req.body.explorePick as { name?: unknown }).name === 'string'
+                  ? { name: String((req.body.explorePick as { name: string }).name) }
+                  : {}),
+              },
+            }
           : {}),
       });
       if (req.body?.markOnError) persistSource(req.params.id); // 打标/清标都落盘
