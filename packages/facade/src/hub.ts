@@ -172,6 +172,28 @@ export interface VerifyLogLine {
 /** `#696` 信息流回调（`verifySource` 的 `onLog`） */
 export type LogHook = (e: VerifyLogLine) => void;
 
+/**
+ * `#697` 一次 run 的**可选钩子**（便利方法末位参数）：
+ *  · `log` 信息流（`#696`）；
+ *  · `onPartial` 详情/目录分段回调（`#512`）；
+ *  · `signal` **外部中断**（`#480` 机制，`#697` 把它接到全链试跑的「换源/关页即取消」上）。
+ */
+export interface RunHooks {
+  log?: LogHook;
+  onPartial?: (d: UnifiedDetail) => void;
+  signal?: AbortSignal;
+}
+/** `RunHooks` → `run()` 的 external 参数（空钩子给 undefined，保持零开销） */
+function runExt(h?: RunHooks): { onLog?: LogHook; onPartial?: (d: UnifiedDetail) => void; signal?: AbortSignal } | undefined {
+  if (!h) return undefined;
+  const out = {
+    ...(h.log ? { onLog: h.log } : {}),
+    ...(h.onPartial ? { onPartial: h.onPartial } : {}),
+    ...(h.signal ? { signal: h.signal } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
+}
+
 export interface VerifyStage {
   ok: boolean;
   error?: string;
@@ -1485,6 +1507,12 @@ export class EngineHub {
        * ② 引擎内部的字段级回执（`┌获取书名` / `└光阴之外`、`≡获取成功:<url>` …）经 `ctx.trace` 流出。
        */
       onLog?: LogHook;
+
+      /**
+       * `#697` **外部中断**：客户端断开（换源/关页）⇒ 服务端 abort ⇒ 透传到每次 `run`，
+       * 在途的抓取立即停止（`#480` 机制），不再「界面已停但引擎还在跑」。
+       */
+      signal?: AbortSignal;
     } = {},
   ): Promise<VerifyOutcome> {
     const s = this.sources.get(sourceId);
@@ -1492,6 +1520,13 @@ export class EngineHub {
     const rule = (s.rule ?? {}) as Record<string, unknown>;
     const ruleSearch = (rule['ruleSearch'] ?? {}) as Record<string, unknown>;
     const isJsSource = typeof rule['mainJs'] === 'string' && rule['mainJs'] !== '';
+    /**
+     * `#697` **订阅源（rss）是另一套规则形状**：没有 `exploreUrl` / `ruleSearch`，
+     * 分类来自 `sortUrl`（`名称::url` 多行），搜索来自 `searchUrl`。
+     * 旧实现只认书源字段 ⇒ 订阅源「发现全链」被整段跳过，界面显示
+     * 「✅ 全链通过 · 0ms，4 步全未执行」——**通过是假的**，其实什么都没跑。
+     */
+    const isRss = s.kind === 'rss';
 
     const scope = { taskClass: opts.taskClass ?? 'instant' } as const;
     const start = Date.now();
@@ -1510,6 +1545,12 @@ export class EngineHub {
         /* 信息流故障不影响校验 */
       }
     };
+    /**
+     * `#697` **订阅源的日志措辞按上游 `Debug.kt` 的 RSS 分支**（`︾开始解析分类页` / `︽列表页解析完成`
+     * / `︾开始解析内容页`），书源继续用「搜索页/发现页/正文页」。
+     * 一套编排、两套词 —— 因为用户对着上游日志排查时，词不对就找不到对应代码。
+     */
+    const w = (bookText: string, rssText: string): string => (isRss ? rssText : bookText);
     /**
      * `#695` **逐段回传**（全链试跑流式化）：每落一段就通知调用方，
      * 服务端据此推 SSE、前端边跑边渲染时间轴 —— 否则发现全链 20s 里界面只知道「正在跑…」。
@@ -1576,18 +1617,27 @@ export class EngineHub {
         const hasSearchRule = typeof rule['searchUrl'] === 'string' && rule['searchUrl'] !== ''
           || (ruleSearch['searchUrl'] !== undefined && ruleSearch['searchUrl'] !== null);
         if (!hasSearchRule && !isJsSource) {
-          fail('search', '搜索链接规则为空');
+          /**
+           * `#697` 订阅源：上游 `Debug.kt:388-393` 是 `⇒搜索URL为空`（**不是**「搜索失效」），
+           * 因为「没配搜索」与「配了但搜不到」是两回事，修法也不同。
+           */
+          if (isRss) {
+            say('⇒搜索URL为空（该订阅源未配置 searchUrl）', 'error');
+            fail('search', '搜索URL为空（订阅源未配置 searchUrl）');
+          } else {
+            fail('search', '搜索链接规则为空');
+          }
         } else {
           try {
             const tSearch = t();
             say(`⇒开始搜索关键字:${checkKeyword}`);
-            say('︾开始解析搜索页');
-            const r = await this.search(sourceId, checkKeyword, 1, scope, opts.onLog);
+            say(w('︾开始解析搜索页', '︾开始解析搜索页'));
+            const r = await this.search(sourceId, checkKeyword, 1, scope, { log: opts.onLog, signal: opts.signal });
             if (r.items.length === 0) {
-              say('︽未获取到书籍（搜索页解析完成，但列表 0 条）', 'error');
+              say(w('︽未获取到书籍（搜索页解析完成，但列表 0 条）', '⇒列表页解析成功，为空'), 'error');
               fail('search', '搜索失效');
             } else {
-              say('︽搜索页解析完成');
+              say(w('︽搜索页解析完成', '︽列表页解析完成'));
               pass('search', `${r.items.length} 条（关键词「${checkKeyword}」）`, since(tSearch));
               // 3. 详情（Legado：取搜索第一本继续）
               if (opts.checkInfo ?? true) {
@@ -1613,7 +1663,7 @@ export class EngineHub {
                     JSON.stringify(first?.payload ?? {}),
                     undefined,
                     scope,
-                    { log: opts.onLog, onPartial: markInfoDone },
+                    { log: opts.onLog, onPartial: markInfoDone, signal: opts.signal },
                   )) as {
                     chapters?: unknown[];
                     title?: string;
@@ -1637,13 +1687,15 @@ export class EngineHub {
                       if (opts.checkContent ?? true) {
                         try {
                           const tContent = t();
-                          say('︾开始解析正文页');
+                          say(w('︾开始解析正文页', '︾开始解析内容页'));
                           const ch = d.chapters[0] as { payload?: unknown } | undefined;
                           const c = (await this.content(
-                            sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope, opts.onLog,
+                            sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope,
+                            { log: opts.onLog, signal: opts.signal },
                           )) as {
                             paragraphs?: string[];
                             media?: { url?: string };
+                            html?: string;
                           };
                           /**
                            * `#692` **影视/音频源的「正文」是播放直链**（`media.url`），没有段落
@@ -1651,15 +1703,24 @@ export class EngineHub {
                            * 旧判据（`paragraphs.length > 0`）会让这类源**永远在最后一段判红**，
                            * 而它其实是通的。⇒ 段落或直接链任一非空即算通过。
                            */
-                          if ((!c.paragraphs || c.paragraphs.length === 0) && !c.media?.url) {
-                            say('︽正文页解析完成（0 段、无直链）', 'error');
+                          /**
+                           * `#697` **正文有三种合法形态**：段落（小说）/ 直链（音视频）/ **HTML 文档**（订阅源）。
+                           * 旧判据只认前两种 ⇒ 订阅源明明取到了 `html`（AI24 实测：`paragraphs:[]` 但
+                           * `html` 是整篇带样式的文档）仍被判「正文失效」。
+                           * 对齐 `UnifiedContent` 契约：`html` 与 `paragraphs` **互斥**，非空即有效。
+                           */
+                          if ((!c.paragraphs || c.paragraphs.length === 0) && !c.media?.url && !c.html) {
+                            say(w('︽正文页解析完成（0 段、无直链）', '︽内容页解析完成（0 段、无直链、无 HTML）'), 'error');
                             fail('content', '搜索正文失效');
                           } else if (c.media?.url) {
-                            say('︽正文页解析完成');
+                            say(w('︽正文页解析完成', '︽内容页解析完成'));
                             pass('content', '播放直链 m3u8/mp4', since(tContent));
+                          } else if (!c.paragraphs || c.paragraphs.length === 0) {
+                            say(w('︽正文页解析完成', '︽内容页解析完成'));
+                            pass('content', `HTML 正文 · ${(c.html ?? '').length} 字符`, since(tContent));
                           }
                           else {
-                            say('︽正文页解析完成');
+                            say(w('︽正文页解析完成', '︽内容页解析完成'));
                             const chars = (c.paragraphs ?? []).reduce((n, p) => n + String(p ?? '').length, 0);
                             pass('content', `${(c.paragraphs ?? []).length} 段 · ${chars} 字`, since(tContent));
                           }
@@ -1687,7 +1748,16 @@ export class EngineHub {
       //   旧实现只打 `home` 并断言 `items > 0`，而多数源的 `home` **只返回分类清单**
       //   （`filters[].options[]`，items 为空）⇒ 发现页好用的源被误判「校验失败」，
       //   再被 `markOnError` 打上「//error」注释 + 分组标签。
-      if ((opts.checkDiscovery ?? true) && typeof rule['exploreUrl'] === 'string' && rule['exploreUrl'] !== '') {
+      /**
+       * `#697` 发现门的判据按源类型分叉：
+       *  · 书源：`exploreUrl` 非空（原判据）；
+       *  · 订阅源：`sortUrl`（分类清单）或 `sourceUrl`（单 URL 源）非空 —— 上游
+       *    `Debug.kt:361-370` 对 RSS 用的就是 `sortUrls()` / `sourceUrl`，与 `exploreUrl` 无关。
+       */
+      const hasDiscoveryRule = isRss
+        ? String(rule['sortUrl'] ?? '').trim() !== '' || String(rule['sourceUrl'] ?? '').trim() !== ''
+        : typeof rule['exploreUrl'] === 'string' && rule['exploreUrl'] !== '';
+      if ((opts.checkDiscovery ?? true) && hasDiscoveryRule) {
         // `#472` 深校验用卡：home 直接给卡片 > 分类第一张
         let deepExploreCard: { payload?: unknown } | undefined;
         const tExplore = t();
@@ -1696,14 +1766,15 @@ export class EngineHub {
            * `#692` 用户显式指定了分类 ⇒ 直接打它（不再 home + 自动挑第一个）。
            * 语义与下面分支一致：只认 `items.length > 0`，空则记「发现失效」。
            */
-          say('︾开始解析发现页');
+          say(w('︾开始解析发现页', '︾开始解析分类页'));
           if (opts.explorePick && opts.explorePick.value) {
-            say(`⇒开始访问发现页:${opts.explorePick.value}`);
+            say(w(`⇒开始访问发现页:${opts.explorePick.value}`, `⇒开始访问分类页:${opts.explorePick.value}`));
             const c = await this.category(
-              sourceId, { [opts.explorePick.key]: opts.explorePick.value }, 1, scope, opts.onLog,
+              sourceId, { [opts.explorePick.key]: opts.explorePick.value }, 1, scope,
+              { log: opts.onLog, signal: opts.signal },
             );
             if (c.items.length === 0) {
-              say('︽发现页解析完成（该分类 0 条）', 'error');
+              say(w('︽发现页解析完成（该分类 0 条）', '︽列表页解析完成（该分类 0 条）'), 'error');
               fail('explore', '发现失效（该分类 0 条）');
             }
             else {
@@ -1713,10 +1784,10 @@ export class EngineHub {
               deepExploreCard = c.items[0] as { payload?: unknown } | undefined;
             }
           } else {
-          say('⇒开始访问发现页:home');
-          const r = await this.home(sourceId, 1, scope, opts.onLog);
+          say(w('⇒开始访问发现页:home', '⇒开始访问列表页:home'));
+          const r = await this.home(sourceId, 1, scope, { log: opts.onLog, signal: opts.signal });
           if (r.items.length > 0) {
-            say('︽发现页解析完成（home 直接给卡片）');
+            say(w('︽发现页解析完成（home 直接给卡片）', '︽列表页解析完成（home 直接给卡片）'));
             pass('explore', `${r.items.length} 条（home 直接给卡片）`, since(tExplore));
             deepExploreCard = r.items[0] as { payload?: unknown } | undefined;
           } else {
@@ -1724,19 +1795,19 @@ export class EngineHub {
             // 与上游 `!it.url.isNullOrBlank()` 同一口径）
             const picked = pickFirstExploreUrl(r.filters);
             if (!picked) {
-              say('︽发现页解析完成（home 没返回任何可请求的分类）', 'error');
+              say(w('︽发现页解析完成（home 没返回任何可请求的分类）', '︽列表页解析完成（没有可用分类）'), 'error');
               fail('explore', '发现规则为空（home 没返回任何可请求的分类）');
             } else {
-              say(`⇒开始访问发现页:${picked.value}`);
+              say(w(`⇒开始访问发现页:${picked.value}`, `⇒开始访问分类页:${picked.value}`));
               const c = await this.category(
-                sourceId, { [picked.key]: picked.value }, 1, scope, opts.onLog,
+                sourceId, { [picked.key]: picked.value }, 1, scope, { log: opts.onLog, signal: opts.signal },
               );
               if (c.items.length === 0) {
-                say('︽发现页解析完成（0 条）', 'error');
+                say(w('︽发现页解析完成（0 条）', '︽列表页解析完成（0 条）'), 'error');
                 fail('explore', '发现失效');
               }
               else {
-                say('︽发现页解析完成');
+                say(w('︽发现页解析完成', '︽列表页解析完成'));
                 // `#694` 显示分类名（拿不到才退回 URL，截 40 字防撑爆时间轴）
                 const label = picked.name ?? String(picked.value).slice(0, 40);
                 pass('explore', `${c.items.length} 条（分类「${label}」）`, since(tExplore));
@@ -1775,7 +1846,7 @@ export class EngineHub {
                 JSON.stringify(deepCard),
                 undefined,
                 scope,
-                { log: opts.onLog, onPartial: markInfoDone },
+                { log: opts.onLog, onPartial: markInfoDone, signal: opts.signal },
               )) as {
                 chapters?: unknown[];
                 title?: string;
@@ -1793,25 +1864,31 @@ export class EngineHub {
                   if (opts.checkContent ?? true) {
                     try {
                       const tExploreContent = t();
-                      say('︾开始解析正文页');
+                      say(w('︾开始解析正文页', '︾开始解析内容页'));
                       const ch = d.chapters[0] as { payload?: unknown } | undefined;
                       const c2 = (await this.content(
-                        sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope, opts.onLog,
+                        sourceId, JSON.stringify(ch?.payload ?? {}), undefined, scope,
+                        { log: opts.onLog, signal: opts.signal },
                       )) as {
                         paragraphs?: string[];
                         media?: { url?: string };
+                        html?: string;
                       };
                       // `#692` 同搜索链：影视/音频源的正文 = `media.url`（没有段落）
                       // `#694` 计时必须从**这一段自己**起算（旧实现沿用详情的起点 ⇒ 报出累计值）
                       const ms2 = since(tExploreContent);
-                      if ((!c2.paragraphs || c2.paragraphs.length === 0) && !c2.media?.url) {
-                        say('︽正文页解析完成（0 段、无直链）', 'error');
+                      if ((!c2.paragraphs || c2.paragraphs.length === 0) && !c2.media?.url && !c2.html) {
+                        say(w('︽正文页解析完成（0 段、无直链）', '︽内容页解析完成（0 段、无直链、无 HTML）'), 'error');
                         fail('exploreContent', '发现正文失效');
                       } else if (c2.media?.url) {
-                        say('︽正文页解析完成');
+                        say(w('︽正文页解析完成', '︽内容页解析完成'));
                         pass('exploreContent', '播放直链 m3u8/mp4', ms2);
+                      } else if (!c2.paragraphs || c2.paragraphs.length === 0) {
+                        // 订阅源：正文是 HTML 文档（`paragraphs` 与 `html` 互斥）
+                        say(w('︽正文页解析完成', '︽内容页解析完成'));
+                        pass('exploreContent', `HTML 正文 · ${(c2.html ?? '').length} 字符`, ms2);
                       } else {
-                        say('︽正文页解析完成');
+                        say(w('︽正文页解析完成', '︽内容页解析完成'));
                         const chars2 = (c2.paragraphs ?? []).reduce((n: number, p) => n + String(p ?? '').length, 0);
                         pass('exploreContent', `${(c2.paragraphs ?? []).length} 段 · ${chars2} 字`, ms2);
                       }
@@ -2216,12 +2293,12 @@ export class EngineHub {
   // `#696` 末位 `log`：调试信息流回调（只有「全链试跑」这类需要逐行回执的调用方会传；
   // 不传 ⇒ ctx.trace 不挂 onEntry，行为与之前完全一致）。
   search(
-    sourceId: string, keyword: string, page = 1, scope?: { taskClass?: TaskClass }, log?: LogHook,
+    sourceId: string, keyword: string, page = 1, scope?: { taskClass?: TaskClass }, hooks?: RunHooks,
   ): Promise<UnifiedListResult> {
-    return this.run('search', sourceId, { action: 'search', keyword, page }, scope, log ? { onLog: log } : undefined) as Promise<UnifiedListResult>;
+    return this.run('search', sourceId, { action: 'search', keyword, page }, scope, runExt(hooks)) as Promise<UnifiedListResult>;
   }
-  home(sourceId: string, page = 1, scope?: { taskClass?: TaskClass }, log?: LogHook): Promise<UnifiedListResult> {
-    return this.run('home', sourceId, { action: 'home', page }, scope, log ? { onLog: log } : undefined) as Promise<UnifiedListResult>;
+  home(sourceId: string, page = 1, scope?: { taskClass?: TaskClass }, hooks?: RunHooks): Promise<UnifiedListResult> {
+    return this.run('home', sourceId, { action: 'home', page }, scope, runExt(hooks)) as Promise<UnifiedListResult>;
   }
   category(
     sourceId: string,
@@ -2230,9 +2307,9 @@ export class EngineHub {
     // ★ `#199`：scope 必须能传进来 —— 校验走 `taskClass: 'batch'`（限 RPS），
     //   漏了它就等于让校验请求走 instant 档，批量校验时会把限流绕开。
     scope?: { taskClass?: TaskClass },
-    log?: LogHook,
+    hooks?: RunHooks,
   ): Promise<UnifiedListResult> {
-    return this.run('category', sourceId, { action: 'category', page, filters }, scope, log ? { onLog: log } : undefined) as Promise<UnifiedListResult>;
+    return this.run('category', sourceId, { action: 'category', page, filters }, scope, runExt(hooks)) as Promise<UnifiedListResult>;
   }
   detail(
     sourceId: string,
@@ -2246,21 +2323,18 @@ export class EngineHub {
      *    `︽详情页解析完成` / `︾开始解析目录页` 打在正确位置的分界点**（否则这两行只能等
      *    整个 detail 返回才补打，会排在目录日志后面，反而看不出先后）。
      */
-    hooks?: { log?: LogHook; onPartial?: (d: UnifiedDetail) => void },
+    hooks?: RunHooks,
   ): Promise<UnifiedDetail> {
-    const ext = hooks?.log || hooks?.onPartial
-      ? { ...(hooks?.log ? { onLog: hooks.log } : {}), ...(hooks?.onPartial ? { onPartial: hooks.onPartial } : {}) }
-      : undefined;
-    return this.run('detail', sourceId, { action: 'detail', id: itemId, extra }, scope, ext) as Promise<UnifiedDetail>;
+    return this.run('detail', sourceId, { action: 'detail', id: itemId, extra }, scope, runExt(hooks)) as Promise<UnifiedDetail>;
   }
   content(
     sourceId: string,
     itemId: string,
     extra?: Record<string, unknown>,
     scope?: { taskClass?: TaskClass },
-    log?: LogHook,
+    hooks?: RunHooks,
   ): Promise<UnifiedContent> {
-    return this.run('content', sourceId, { action: 'content', id: itemId, extra }, scope, log ? { onLog: log } : undefined) as Promise<UnifiedContent>;
+    return this.run('content', sourceId, { action: 'content', id: itemId, extra }, scope, runExt(hooks)) as Promise<UnifiedContent>;
   }
   play(sourceId: string, extra: Record<string, unknown>): Promise<UnifiedPlay> {
     return this.run('play', sourceId, { action: 'play', extra }) as Promise<UnifiedPlay>;

@@ -713,6 +713,103 @@ test('#696 ④ 不传 onLog ⇒ 零开销（不抛错、结论不变）', async 
   assert.equal(r.ok, true);
 });
 
+// ---- `#697` 订阅源（rss）全链 + 中断 + 正文 html 形态 ----
+
+/** mock 订阅源引擎：home 只回分类（sortUrl），category 给文章，detail 单篇，content 给 HTML 文档 */
+function makeRssEngine(): RuleEngine<unknown, unknown> {
+  return {
+    kind: 'rss',
+    version: '0.0.0',
+    capabilities: ['home', 'category', 'search', 'detail', 'content'],
+    detect: (raw: unknown) => (raw as Record<string, unknown>)?.['__kind'] === 'rss',
+    compile: (raw: unknown) => ({ ok: true, rule: raw, issues: [] }),
+    async home(): Promise<UnifiedListResult> {
+      return {
+        items: [],
+        page: { page: 1, pageCount: 1, total: 0, hasMore: false },
+        filters: [{ name: '分类', key: 'explore', options: [{ name: '写真', value: '/c/13' }] }],
+      };
+    },
+    async category(): Promise<UnifiedListResult> {
+      return {
+        items: [{ id: '0', kind: 'article', title: '文章A', layout: 'text-row', payload: { link: '/a/1', title: '文章A' } }],
+        page: { page: 1, pageCount: 1, total: 1, hasMore: false },
+      };
+    },
+    async search(): Promise<UnifiedListResult> {
+      return {
+        items: [{ id: '0', kind: 'article', title: '搜到的文章', layout: 'text-row', payload: { link: '/a/2', title: '搜到的文章' } }],
+        page: { page: 1, pageCount: 1, total: 1, hasMore: false },
+      };
+    },
+    async detail(): Promise<UnifiedDetail> {
+      return {
+        title: '文章A', author: '', meta: {},
+        chapters: [{ title: '文章A', payload: { link: '/a/1' } }],
+      } as unknown as UnifiedDetail;
+    },
+    async content(): Promise<UnifiedContent> {
+      // 订阅源的正文是 **HTML 文档**（`paragraphs` 与 `html` 互斥）
+      return { paragraphs: [], html: '<p>正文</p>' } as unknown as UnifiedContent;
+    },
+  };
+}
+
+test('#697 ① 订阅源：发现全链不再「0ms 全未执行」（门判据改看 sortUrl）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeRssEngine());
+  hub.importSource({ __kind: 'rss', sourceName: '订阅A', sourceUrl: 'https://x.test/', sortUrl: '写真::/c/13' }, { id: 'R' });
+  assert.equal(hub.sources.get('R')?.kind, 'rss', '前置：源是 rss 类型');
+  const out = await hub.verifySource('R', { checkSearch: false, checkDiscovery: true, checkDiscoveryDeep: true });
+  assert.equal(out.stages.explore?.ok, true, `发现段应执行并成功，实际：${out.message}`);
+  assert.equal(out.stages.exploreToc?.ok, true);
+  assert.equal(out.stages.exploreContent?.ok, true, '正文段应通过');
+  assert.match(String(out.stages.exploreContent?.detail), /HTML 正文/, '正文形态是 HTML');
+});
+
+test('#697 ② 订阅源：没配 searchUrl ⇒ 「搜索URL为空」（上游 Debug.kt:388，不是「搜索失效」）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeRssEngine());
+  hub.importSource({ __kind: 'rss', sourceName: '订阅A', sourceUrl: 'https://x.test/', sortUrl: '写真::/c/13' }, { id: 'R' });
+  const seen: string[] = [];
+  const out = await hub.verifySource('R', { keyword: '美女', checkDiscovery: false, onLog: (l) => seen.push(l.msg) });
+  assert.equal(out.ok, false);
+  assert.match(out.message, /搜索URL为空/);
+  assert.ok(seen.some((m) => /搜索URL为空/.test(m)), seen.join(' | '));
+});
+
+test('#697 ③ 订阅源：有 searchUrl ⇒ 搜索全链四段都跑', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeRssEngine());
+  hub.importSource(
+    { __kind: 'rss', sourceName: '订阅A', sourceUrl: 'https://x.test/', searchUrl: '/s?k={{key}}', sortUrl: '写真::/c/13' },
+    { id: 'R' },
+  );
+  const out = await hub.verifySource('R', { keyword: '美女', checkDiscovery: false });
+  assert.equal(out.ok, true, out.message);
+  assert.equal(out.stages.search?.ok, true);
+  assert.equal(out.stages.info?.ok, true);
+  assert.equal(out.stages.content?.ok, true);
+});
+
+test('#697 ④ 中断信号：opts.signal 透传到引擎 ctx.signal（换源/关页能真的停）', async () => {
+  const hub = new EngineHub({ sandbox: noopSandbox });
+  hub.registerEngine(makeRssEngine());
+  hub.importSource({ __kind: 'rss', sourceName: '订阅A', sourceUrl: 'https://x.test/', searchUrl: '/s?k={{key}}' }, { id: 'R' });
+  const engine = hub.registry.get('rss')!;
+  const ac = new AbortController();
+  let seenSignal: AbortSignal | undefined;
+  const origSearch = engine.search!.bind(engine);
+  (engine as { search?: unknown }).search = async (...args: unknown[]) => {
+    seenSignal = (args[2] as EngineContext).signal;
+    ac.abort(); // 模拟「跑的时候用户换源了」
+    return origSearch(...(args as [never, never, never]));
+  };
+  await hub.verifySource('R', { keyword: 'a', checkDiscovery: false, signal: ac.signal }).catch(() => undefined);
+  assert.ok(seenSignal, '引擎侧必须拿到 signal');
+  assert.equal(seenSignal!.aborted, true, '外部 abort 必须传播成 ctx.signal.aborted');
+});
+
 test('verifySources: 批量并发，单源失败不影响其它', async () => {
   const hub = new EngineHub({ sandbox: noopSandbox });
   hub.registerEngine(makeChainEngine());

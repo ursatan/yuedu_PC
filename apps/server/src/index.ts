@@ -3839,10 +3839,20 @@ app.post<{
     res.write(frame);
     res.uncork();
   };
-  // 客户端断开（关标签页/切源）⇒ 不再往已关闭的 socket 写
+  /**
+   * `#697` 客户端断开（换源/关页/中途取消）⇒ **两层都要停**：
+   *  ① 不再往已关闭的 socket 写帧（`aborted`）；
+   *  ② `ac.abort()` 把中断信号透传到 `hub.verifySource` → 每次 `run` → `ctx.signal`
+   *     ⇒ 在途的抓取/渲染立即停止（`#480` 机制）。
+   * 旧实现只有第 ① 层：界面上的「正在跑」停了，引擎却在后台把整条链跑完，
+   * 白占流量槽与域名并发（用户实测「切了源，日志里还在跑上一个源的请求」）。
+   */
+  const ac = new AbortController();
   let aborted = false;
   res.on('close', () => {
-    if (!res.writableEnded) aborted = true;
+    if (res.writableEnded) return;
+    aborted = true;
+    ac.abort();
   });
   try {
     const outcome = await hub.verifySource(req.params.id, {
@@ -3859,6 +3869,7 @@ app.post<{
         if (aborted) return;
         send('log', line);
       },
+      signal: ac.signal,
     });
     if (req.body?.markOnError) persistSource(req.params.id);
     send('done', outcome);

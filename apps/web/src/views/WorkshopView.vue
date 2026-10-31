@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useSourcesStore } from '../stores/sources';
 import { useSearchStore } from '../stores/search';
@@ -191,6 +191,15 @@ const debugSourceId = computed({
   set: (v: string) => { ss.dbgSourceId = v; },
 });
 
+/**
+ * `#697` 离开工坊（切路由 / 关页）⇒ 取消在跑的试跑：
+ * abort 会让 SSE 断开 ⇒ 服务端 `ac.abort()` ⇒ 引擎在途抓取停止。
+ * 不这么做的话「关掉页面，后台还在跑整条链」会白占流量槽（用户实测过）。
+ */
+onUnmounted(() => {
+  abortChain();
+});
+
 onMounted(async () => {
   await st.loadMeta();
   // `#268`：导航栏「+」/ 源管理「新建源」带着 `?new=kind` 跳进来 ⇒ 起占位草稿
@@ -245,6 +254,23 @@ const chainError = ref('');
  * 与上面 4 段「时间轴」是两个层次 —— 时间轴回答「哪一段挂了」，信息流回答「为什么」。
  */
 const chainLog = ref<VerifyLogLine[]>([]);
+/**
+ * `#697` **当前这次试跑的取消器**。换源 / 关页 / 再点一次试跑都会 abort：
+ * 断开 SSE ⇒ 服务端 `ac.abort()` ⇒ 引擎在途抓取立即停止（不是只停界面）。
+ */
+let chainAbort: AbortController | null = null;
+/** 取消正在跑的试跑（幂等） */
+function abortChain(): void {
+  if (chainAbort) {
+    try {
+      chainAbort.abort();
+    } catch {
+      /* 已 aborted */
+    }
+    chainAbort = null;
+  }
+  chainRunning.value = false;
+}
 /** 信息流容器（跑的时候自动滚到底，别让人追着看） */
 const logBox = ref<HTMLElement | null>(null);
 /**
@@ -335,23 +361,37 @@ async function loadExploreCats(): Promise<void> {
      * 实测荔枝短剧 58 个分类全是 `{name,value,layout}`；写成 title 会全部显示 undefined）。
      */
     const r = (await runAction(pickedId.value, 'home', {})) as {
-      filters?: Array<{ key?: string; options?: Array<{ value?: string; name?: string; title?: string; header?: boolean }> }>;
+      filters?: Array<{
+        key?: string;
+        options?: Array<{ value?: string; name?: string; title?: string; header?: boolean; kind?: string }>;
+      }>;
     };
+    /**
+     * `#697` 胶囊只留 **前 3 个「有 url」的分类**：
+     *  · 判据与后端 `pickFirstExploreUrl` 同一口径 —— 跳过标题项（`header`）、跳过空 value、
+     *    跳过 `kind` 非 `url` 的控件（`toggle`/`select`/`button` 要把值靠 `$input` 回传，
+     *    直接当分类请求必然 0 条）。**`kind` 缺省视为 url**（`FilterOption` 只在非 url 时才写 kind）。
+     *  · 上限 3：工坊右栏只有一列宽度，6 个胶囊会换两行把试跑按钮挤下去。
+     */
+    const CAT_MAX = 3;
     const out: Array<{ key: string; value: string; title: string }> = [];
     for (const f of r.filters ?? []) {
       for (const o of f.options ?? []) {
-        // 与后端 `pickFirstExploreUrl` 同一口径：跳过标题项、跳过没 value 的（控件类）
-        if (!o.value || o.header) continue;
+        if (o.header === true) continue;
+        if (o.kind !== undefined && o.kind !== '' && o.kind !== 'url') continue;
+        const v = typeof o.value === 'string' ? o.value.trim() : '';
+        if (!v) continue;
         out.push({
           key: String(f.key ?? 'explore'),
-          value: String(o.value),
-          title: String(o.name ?? o.title ?? o.value).slice(0, 18),
+          value: v,
+          title: String(o.name ?? o.title ?? v).slice(0, 18),
         });
+        if (out.length >= CAT_MAX) break;
       }
-      if (out.length >= 6) break;
+      if (out.length >= CAT_MAX) break;
     }
-    exploreCats.value = out.slice(0, 6);
-    if (!out.length) exploreErr.value = '该源 home 没有返回可请求的分类';
+    exploreCats.value = out;
+    if (!out.length) exploreErr.value = '该源 home 没有返回可请求的分类（只认有 url 的分类项）';
   } catch (e) {
     exploreErr.value = String(e instanceof Error ? e.message : e).slice(0, 120);
     exploreCats.value = [];
@@ -379,11 +419,16 @@ async function runChain(opts: VerifyOpts): Promise<void> {
     chainError.value = '先保存这个源（占位源还没入库）';
     return;
   }
+  // 上一次还在跑 ⇒ 先取消（同一时刻只允许一条链，否则两份帧交错进同一个信息流）
+  abortChain();
+  const ac = new AbortController();
+  chainAbort = ac;
   chainRunning.value = true;
   chainError.value = '';
   chainResult.value = null;
   const shell: VerifyOutcome = { ok: true, message: '', respondTime: 0, stages: {} };
   chainLog.value = [];
+  expandedLog.value = new Set();
   try {
     shell.ok = true;
     chainResult.value = shell;
@@ -391,28 +436,34 @@ async function runChain(opts: VerifyOpts): Promise<void> {
       id,
       opts,
       (stage, stageResult) => {
+        if (ac.signal.aborted) return;
         const cur = chainResult.value;
         if (!cur) return;
         chainResult.value = { ...cur, stages: { ...cur.stages, [stage]: stageResult } };
       },
       // `#696` 信息流逐行追加 + 跟着滚到底
       (line) => {
+        if (ac.signal.aborted) return;
         chainLog.value = [...chainLog.value, line];
         void nextTick(() => {
           const el = logBox.value;
           if (el) el.scrollTop = el.scrollHeight;
         });
       },
+      ac.signal,
     );
+    if (ac.signal.aborted) return; // 已被取消：结论作废，别把半截结果盖上「通过」
     chainResult.value = outcome;
   } catch (e) {
+    if (ac.signal.aborted) return; // 用户取消 ⇒ 静默（不是错误）
     const cur = chainResult.value;
     const msg = String(e instanceof Error ? e.message : e).slice(0, 200);
     // 已到半程的段留着，只把错误贴出来（否则「跑到第 3 段才炸」会被抹成一片空白）
     chainResult.value = cur && Object.keys(cur.stages).length ? { ...cur, ok: false, message: msg } : null;
     chainError.value = msg;
   } finally {
-    chainRunning.value = false;
+    if (chainAbort === ac) chainAbort = null;
+    if (!ac.signal.aborted) chainRunning.value = false;
   }
 }
 
@@ -455,10 +506,17 @@ async function runDiscoverChain(pick?: { key: string; value: string; title?: str
   });
 }
 
-/** 换源 ⇒ 清掉上一条链的结果（别让上个源的结论挂在界面上误导） */
+/**
+ * 换源 ⇒ **取消正在跑的试跑 + 清空上一条链的一切**。
+ * `#697` 修的是用户实测的 bug：「切换其他源，调试信息流还保留着上次试跑信息」——
+ * 旧代码只清了 `chainResult/chainError`，漏了 `chainLog`，于是新源点开就看到上个源的日志。
+ */
 watch(pickedId, () => {
+  abortChain();
   chainResult.value = null;
   chainError.value = '';
+  chainLog.value = [];
+  expandedLog.value = new Set();
   exploreCats.value = [];
   checkKeyword.value = '';
   if (!pickedId.value || pickedId.value.startsWith('draft:')) return;
@@ -971,45 +1029,51 @@ async function copyImgRule(): Promise<void> {
         </div>
       </div>
 
-      <!-- 信息流（对齐 Legado 调试：一段一结果，失败的段直接把错误贴出来；`#695` 逐段返回） -->
+      <!--
+        `#697` **合并成一块「试跑信息」**：结论 + 4 段时间轴 + 逐行回执，同一张卡、同一个滚动区。
+        原先「汇总/时间轴」和「调试信息流」是两块独立区域（各自标题、各自边框），
+        同一件事被切成两半，跑完还得上下扫两遍才对得上「哪一段对应哪几行日志」。
+      -->
       <div class="chain-flow">
         <div v-if="chainRunning" class="chain-hint">
-          正在跑{{ chainTab === 'search' ? '搜索' : '发现' }}全链…（搜索→详情→目录→正文 逐段返回）
+          正在跑{{ chainTab === 'search' ? '搜索' : '发现' }}全链…（逐段返回，可随时换源取消）
         </div>
-        <template v-if="chainResult">
-          <div v-if="!chainRunning" class="chain-sum" :class="chainResult.ok ? 'ok' : 'bad'">
-            {{ chainResult.ok ? '✅ 全链通过' : '❌ 全链失败' }} · {{ chainResult.respondTime }}ms
+        <div v-if="chainResult || chainLog.length" class="try-box">
+          <div class="try-head">
+            <span class="try-title">试跑信息</span>
+            <span class="try-meta">
+              {{ chainLog.length }} 行<template v-if="!chainRunning && chainResult"> · {{ chainResult.respondTime }}ms</template>
+            </span>
           </div>
-          <div v-if="!chainRunning && chainResult.message" class="chain-msg">{{ chainResult.message }}</div>
-          <div class="chain-timeline">
-            <div
-              v-for="(row, i) in chainFlow" :key="row.key"
-              class="tl-row" :class="row.state"
-            >
-              <span class="tl-dot">{{ row.state === 'pass' ? '✓' : row.state === 'fail' ? '✗' : '·' }}</span>
-              <div class="tl-main">
-                <div class="tl-head">
-                  <b>{{ i + 1 }}. {{ row.name }}</b>
-                  <span v-if="typeof row.ms === 'number'" class="tl-ms">{{ row.ms }}ms</span>
-                  <span v-else-if="row.state === 'skipped'" class="tl-ms">未执行</span>
-                  <span v-else-if="row.state === 'running'" class="tl-ms">…</span>
-                  <!-- `#694` 目录没有独立请求（数据随详情响应返回）⇒ 不再报一个和详情一样的耗时 -->
-                  <span v-else-if="row.state === 'pass'" class="tl-ms" title="这一段没有独立请求，数据随上一步的响应返回">随详情</span>
-                  <span v-else class="tl-ms">—</span>
+          <template v-if="chainResult">
+            <div v-if="!chainRunning" class="chain-sum" :class="chainResult.ok ? 'ok' : 'bad'">
+              {{ chainResult.ok ? '✅ 全链通过' : '❌ 全链失败' }} · {{ chainResult.respondTime }}ms
+              <span class="chain-msg-inline">{{ chainResult.message }}</span>
+            </div>
+            <div class="chain-timeline">
+              <div
+                v-for="(row, i) in chainFlow" :key="row.key"
+                class="tl-row" :class="row.state"
+              >
+                <span class="tl-dot">{{ row.state === 'pass' ? '✓' : row.state === 'fail' ? '✗' : '·' }}</span>
+                <div class="tl-main">
+                  <div class="tl-head">
+                    <b>{{ i + 1 }}. {{ row.name }}</b>
+                    <span v-if="typeof row.ms === 'number'" class="tl-ms">{{ row.ms }}ms</span>
+                    <span v-else-if="row.state === 'skipped'" class="tl-ms">未执行</span>
+                    <span v-else-if="row.state === 'running'" class="tl-ms">…</span>
+                    <!-- `#694` 目录没有独立请求（数据随详情响应返回）⇒ 不再报一个和详情一样的耗时 -->
+                    <span v-else-if="row.state === 'pass'" class="tl-ms" title="这一段没有独立请求，数据随上一步的响应返回">随详情</span>
+                    <span v-else class="tl-ms">—</span>
+                  </div>
+                  <div v-if="row.detail" class="tl-detail">{{ row.detail }}</div>
+                  <div v-if="row.error" class="tl-err">{{ row.error }}</div>
                 </div>
-                <div v-if="row.detail" class="tl-detail">{{ row.detail }}</div>
-                <div v-if="row.error" class="tl-err">{{ row.error }}</div>
               </div>
             </div>
-          </div>
-        </template>
-        <!-- `#696` 调试信息流（对齐 Legado 书源调试）：每行 = `[mm:ss.mmm] 回执` -->
-        <div v-if="chainLog.length" class="chain-log-wrap">
-          <div class="cl-head">
-            <span>调试信息流</span>
-            <span class="cl-hint">{{ chainLog.length }} 行 · 逐行回执（┌标题 └值 成对、≡网络事实、︾开始/︽完成、⇒访问、◇汇总）</span>
-          </div>
-          <div ref="logBox" class="chain-log">
+          </template>
+          <!-- 逐行回执（对齐 Legado 书源调试）：`[mm:ss.mmm]` + 标记符 -->
+          <div v-if="chainLog.length" ref="logBox" class="chain-log">
             <div
               v-for="(l, i) in logLines" :key="i"
               class="cl-row" :class="l.level ?? 'info'"
@@ -1263,17 +1327,27 @@ async function copyImgRule(): Promise<void> {
 .tl-row.running .tl-ms { color: #38bdf8; }
 @keyframes tl-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 .tl-row.skipped .tl-detail, .tl-row.skipped .tl-head b { color: var(--muted); }
-/* `#696` 调试信息流：等宽、可滚、缩进看出来（┌/└ 是一对，└ 要缩进一档） */
-.chain-log-wrap {
-  margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 6px;
-  flex: 1 1 auto; min-height: 140px; display: flex; flex-direction: column;
+/*
+ * `#697` 试跑信息（合并块）：结论 + 4 段 + 逐行回执装在同一张卡里。
+ * 整块 `flex:1` 吃掉右栏剩余高度，**日志自己滚**（结论与段位不跟着滚走）。
+ */
+.try-box {
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 6px;
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.015);
 }
-.cl-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--text-0); font-weight: 600; }
-.cl-hint { font-size: 10px; color: var(--muted); font-weight: 400; }
+.try-head { flex: none; display: flex; align-items: baseline; gap: 8px; }
+.try-title { font-size: 11.5px; font-weight: 600; color: var(--text-0); }
+.try-meta { margin-left: auto; font-size: 10px; color: var(--muted); font-family: var(--mono); }
+.chain-msg-inline { margin-left: 6px; font-size: 10.5px; font-weight: 400; color: var(--muted); }
+.chain-timeline { flex: none; }
+/* 逐行回执：等宽、可滚、`[mm:ss.mmm]` 灰掉不抢戏 */
 .chain-log {
-  margin-top: 4px; flex: 1 1 auto; min-height: 120px; overflow: auto; background: var(--bg-0);
-  border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px;
+  flex: 1 1 auto; min-height: 100px; overflow: auto; background: var(--bg-0);
+  border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px;
   font-family: var(--mono); font-size: 10.5px; line-height: 1.55;
+  /* 顶部一条虚线，视觉上把「段位结论」和「逐行回执」分开，但仍是同一张卡 */
+  border-top-style: dashed;
 }
 .cl-row { display: flex; gap: 6px; white-space: pre-wrap; word-break: break-all; color: #a5f3fc; }
 .cl-ts { flex: none; color: #64748b; }

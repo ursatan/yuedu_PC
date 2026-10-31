@@ -898,11 +898,17 @@ export async function verifySourceStream(
   onStage?: (stage: string, stageResult: VerifyStage) => void,
   /** `#696` 调试信息流（对齐 Legado `Debug.log`）：服务端逐行推，这里逐行回调 */
   onLog?: (line: VerifyLogLine) => void,
+  /**
+   * `#697` **中断信号**：换源/关页/再点一次试跑 ⇒ abort。
+   * 断开连接会让服务端 `ac.abort()`，把中断一路透传到引擎抓取（不是只停前端渲染）。
+   */
+  signal?: AbortSignal,
 ): Promise<VerifyOutcome> {
   const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/verify/stream`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(opts),
+    ...(signal ? { signal } : {}),
   });
   if (!r.ok) {
     // 路由层面的错误（源不存在等）还是普通 JSON
