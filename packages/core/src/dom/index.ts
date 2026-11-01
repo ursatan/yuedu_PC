@@ -100,9 +100,102 @@ function expandSelfClosingIn(html: string): string {
   });
 }
 
+/**
+ * `#703` **丢掉「没有对应开标签的 `</p>`」** —— 又一处 jsoup 与 HTML5 规范的差异。
+ *
+ * ## 实测缺陷（精华书阁手机版 V2 详情页）
+ * 站点把标题写成 `<p><a href="/15281/"><h2>剑来</h2></a></p>` —— `<h2>` 是块级元素，
+ * 按 HTML5 规范**会隐式关掉那个 `<p>`**；随后那个 `</p>` 就成了「无匹配开标签」的游离标签。
+ *  · **parse5/jsdom（规范）**：给它补一个空 `<p></p>`（规范明确要求：无 p 在栈上时就地造一个再关上）；
+ *  · **jsoup（上游）**：`InBody.endTagP` 在没有开着的 p 时 `return false`，落到 `anyOtherEndTag`
+ *    —— 找不到匹配元素就**直接忽略**，不造任何节点。
+ *
+ * 后果不是「多一个空标签」这么轻：多出来的那个 `<p>` 会让**后面所有 `p:nth-of-type(n)` 整体错位一格**。
+ * 该源正是这么写的：作者 = `p:nth-of-type(2)`、分类 = `p:nth-of-type(3)`、最新 = `p:nth-of-type(6)`。
+ * 实测（修复前）：作者 → 空、分类 → `作者：烽火戏诸侯`、最新 → `更新：2026-10-27 …`，**每个都偏了正好一行**。
+ *
+ * ## 做法
+ * 解析前把这类「游离 `</p>`」删掉（等价于 jsoup 的忽略）。只删 `</p>`、只删**确定无主**的那一个，
+ * 其余一个字节都不动：
+ *  · 维护一个「开标签栈」，只用来回答一个问题：**此刻栈上还有 `p` 吗**；
+ *  · 块级开标签（`div` / `h1`~`h6` / `ul` / `table` …）按规范先把 `p` 关掉（否则会误判 p 还开着）；
+ *  · 拿不准的情况**一律不删**（宁可与今天一样，也不要凭空吃掉一个合法的 `</p>`）；
+ *  · `<script>` / `<style>` / `<textarea>` / 注释整块跳过（那里的 `</p>` 只是字符串）。
+ */
+/** 会隐式关闭 `<p>` 的块级开标签（HTML5 「close a p element」的那份清单） */
+const P_CLOSING_TAGS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'details', 'div', 'dl', 'fieldset', 'figcaption',
+  'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hgroup', 'hr',
+  'main', 'menu', 'nav', 'ol', 'p', 'pre', 'section', 'table', 'ul',
+]);
+/** 一个标签：注释 / 开标签 / 闭标签（属性里允许引号串） */
+const TAG_RE = /<!--[\s\S]*?-->|<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9:-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
+
+/**
+ * 预扫描：删掉「无主」的 `</p>`（返回值可能**就是原串**，调用方不要假设必然变化）。
+ * 导出的唯一目的是给回归测试与探针用。
+ */
+export function stripOrphanPEnd(html: string): string {
+  // 快路径：一个 `</p>` 都没有就直接返回（绝大多数页面走这里，零开销）
+  if (!/<\/p\s*>/i.test(html)) return html;
+  if (html.length > 4 * 1024 * 1024) return html; // 超大文档不做这层（代价与收益不划算）
+  const stack: string[] = [];
+  let out = '';
+  let last = 0;
+  let dropped = 0;
+  /** 跳过块（脚本/样式/注释）：里面的 `</p>` 是字符串，不是标记 */
+  const skipRanges: Array<[number, number]> = [];
+  for (const m of html.matchAll(PASSTHROUGH_RE)) {
+    skipRanges.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
+  }
+  let skipIdx = 0;
+  for (const m of html.matchAll(TAG_RE)) {
+    const at = m.index ?? 0;
+    // 落在跳过块里 ⇒ 原样保留（并把它当透明，不改栈）
+    while (skipIdx < skipRanges.length && skipRanges[skipIdx]![1] <= at) skipIdx++;
+    const inSkip = skipIdx < skipRanges.length && at >= skipRanges[skipIdx]![0] && at < skipRanges[skipIdx]![1];
+    if (inSkip) continue;
+    const whole = m[0];
+    if (whole.startsWith('<!--')) continue;
+    const isEnd = m[1] === '/';
+    const name = (m[2] ?? '').toLowerCase();
+    if (!name) continue;
+    if (!isEnd) {
+      if (P_CLOSING_TAGS.has(name)) {
+        // 块级开标签先把还开着的 p 关掉（`<p>` 自己也在这份清单里：`<p>a<p>b` 关掉前一个 p）
+        const pi = stack.lastIndexOf('p');
+        if (pi !== -1) stack.length = pi;
+      }
+      if (!VOID_TAGS.has(name) && !/\/>\s*$/.test(whole)) stack.push(name);
+      continue;
+    }
+    if (name === 'p') {
+      const pi = stack.lastIndexOf('p');
+      if (pi === -1) {
+        // 无主的 `</p>`：jsoup 忽略 ⇒ 我们也删掉（只删这个标签本身，前后空白不动）
+        out += html.slice(last, at);
+        last = at + whole.length;
+        dropped += 1;
+      } else {
+        stack.length = pi; // 关掉 p（连同它上面的内联元素一起）
+      }
+      continue;
+    }
+    const idx = stack.lastIndexOf(name);
+    if (idx !== -1) stack.length = idx;
+  }
+  if (!dropped) return html;
+  out += html.slice(last);
+  return out;
+}
+
 export function parseHtml(html: string, baseUrl?: string): DomHandle {
-  // `#188`：jsdom 按解析器语义归一（见上方 normalizeSelfClosing 的注释），单一出口 ⇒ 所有源受益
-  const normalized = expandSelfClosing(html);
+  /**
+   * `#188`：jsdom 按解析器语义归一（见上方 `expandSelfClosing` 的注释），单一出口 ⇒ 所有源受益。
+   * `#703` 再加一层「游离 `</p>`」归一（见 `stripOrphanPEnd`）：jsoup 忽略它、parse5 会补一个空 `<p>`，
+   * 而那个空 `<p>` 会让后面所有 `p:nth-of-type(n)` 整体错位一格。
+   */
+  const normalized = expandSelfClosing(stripOrphanPEnd(html));
   // 诊断钩子（YUEDU_TRACE_PARSE_HTML=1）：jsdom 每次 parse 会**常驻约 1MB**（见
   // tmp/probe-leak5.mts 实测：强 GC 后仍留存 959KB/次），因此**谁在热路径里反复 parse**
   // 是内存问题的第一现场。打开它即可打印调用栈（只在显式开启时执行）。

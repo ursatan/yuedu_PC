@@ -32,14 +32,32 @@ const SEARCH_HTML = `<div class="item"><a href="/167/"><img src="https://a.test/
 const scopeProbe = (rule: string, scopeRule = '.item') =>
   probeField({ rule, content: SEARCH_HTML, field: 'ruleSearch.author', mode: 'list', scopeRule });
 
-test('D-① 自带容器选择器：报 CONTAINER_IN_RULE 并给出「去掉前缀」的写法', async () => {
+/**
+ * `#703` **口径反转**：这条用例原来断言「`@css:.item a img@src` 必 0 命中、应报 CONTAINER_IN_RULE」。
+ *
+ * 那个结论是**修复前**的（我们当时用 `root.querySelectorAll` 求值，把 root 当作用域根，
+ * 于是「容器选择器」`��.item` 既不在项内、也够不着项自身 ⇒ 恒 0）。
+ * 但 `jsoup`（上游）的祖先链是整棵文档的：`.item` 正好是项的**祖先**（就是它自己），
+ * 所以这条规则**本该有值**。实测：精华书阁手机版 V2 的整套 `@css:html > body > …` 行内规则
+ * 全空、整源搜索 0 条，就是同一个根因。
+ *
+ * ⇒ 现在锁「它能解出值」，并且**不再误报** CONTAINER_IN_RULE。
+ */
+test('#703 D-①：容器是项祖先时 `@css:.item a img@src` 应当有值（不再误报 CONTAINER_IN_RULE）', async () => {
   const r = await scopeProbe('@css:.item a img@src');
+  assert.equal(r.ok, true, `应当解出封面地址，实际：${JSON.stringify({ code: r.code, error: r.error })}`);
+  // 每项解出**自己那一个** img（不是把两册的图都算进来）
+  assert.deepEqual(r.values, ['https://a.test/c1.jpg', 'https://a.test/c2.jpg']);
+});
+
+test('D-① 真·解不出时仍给「去掉前缀」的写法（容器存在但选择器落空）', async () => {
+  // `.item` 是项的祖先（能匹配），但 `.nope` 在项里不存在 ⇒ 仍是 0 命中 ⇒ 走同一条提示
+  const r = await scopeProbe('@css:.item .nope@text');
   assert.equal(r.ok, false);
   assert.equal(r.code, 'CONTAINER_IN_RULE');
-  assert.match(r.error ?? '', /带了列表容器选择器/);
   const h = (r.hints ?? []).join('\n');
-  assert.match(h, /项里没有嵌套的「\.item」/);
-  assert.match(h, /a img@src/, '要给出可执行的新写法');
+  assert.match(h, /列表容器选择器/);
+  assert.match(h, /\.nope@text/, '要给出可执行的新写法');
 });
 
 test('D-② :eq(n)：说清是「父元素兄弟序号」，不是「第 n 个同名标签」', async () => {

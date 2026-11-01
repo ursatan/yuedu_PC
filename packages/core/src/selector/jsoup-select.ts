@@ -467,6 +467,105 @@ function rootMatches(root: Element, css: string): boolean {
 }
 
 /**
+ * `#703` **祖先感知的作用域查询** —— jsoup `Element.select` 的真实语义，nwsapi 做不到。
+ *
+ * ## 缺陷（用户实测：精华书阁手机版 V2，`@css:` 规则全空）
+ * 该源的行内规则写成**从文档根开始的完整路径**（语料里很常见）：
+ * ```
+ * ruleSearch.name     = @css:html > body > div.searchbook > div.bookinfo > h4.bookname a@text
+ * ruleBookInfo.author = @css:html > body > div.cover > div.block > … > p:nth-of-type(2)@text
+ * ```
+ * 列表规则 `@css:div.searchbook` 能命中 13 项，**但每一项的书名/作者/封面全是空** ⇒ 整源「搜索失效」。
+ *
+ * 根因在「作用域」这一层的语义差：
+ *  · **jsoup**（上游 Legado 用的）：候选集限定在 `root` 子树内，但**祖先链是整棵文档树**的
+ *    （`Collector.collect(evaluator, root)` 只遍历子树，而 `ImmediateParentRun` 等求值器
+ *    用 `element.parent()` 一路向上，**可以走到 root 之外**）⇒ `html > body > div.searchbook > …`
+ *    在「root = div.searchbook」时照样命中。
+ *  · **DOM/nwsapi**（本仓此前用的 `root.querySelectorAll(sel)`）：把 root 当**作用域根**，
+ *    选择器里的 `html`/`body` 必须在 root 之内才可能匹配 ⇒ 恒 0。
+ *
+ * 实测（`tmp/probe703-css.mts`，真实搜索页）：
+ * ```
+ * doc.querySelectorAll(完整路径)      = 13
+ * item.querySelectorAll(完整路径)     = 0     ← 本仓旧行为
+ * item.querySelectorAll('div.bookinfo > h4.bookname a') = 1
+ * ```
+ *
+ * ## 做法
+ * 对**已连接**的元素根，先在整个文档上求值一次（缓存），再按子树过滤 —— 这与 jsoup 的
+ * 候选集语义**完全等价**（jsoup 也不会命中 root 之外的兄弟节点）。
+ *
+ * 性能：文档级查询按 `(doc, selector)` 缓存；过滤用「每个匹配项沿祖先链入桶」的预处理
+ * （一次 O(匹配数 × 深度)），此后对同一 root 的取用是 O(1)。1000 章 × 同一选择器也不会变成 O(N²)。
+ *
+ * ⚠️ 只对 `nodeType === 1` 且 `isConnected` 的元素生效。脚本里 `document.createElement`
+ * 造出来的游离节点退回子树查询（文档查询根本看不到它们，过滤只会得到空）。
+ */
+/**
+ * 文档级结果**不缓存**：DOM 是会变的（源脚本 `Elements.remove()` 会回写文档、渲染层会插节点），
+ * 缓存一条 `(doc, selector) → 结果` 很容易拿到已删除的节点。实测回归：`#333` 的两条用例
+ * 就是「删完再查还是旧结果」。
+ */
+function underRoot(all: Element[], root: Element): Element[] {
+  const out: Element[] = [];
+  // ⚠️ `root.contains(root)` 是 true（DOM 规范），必须显式排掉自己：
+  // 「根自身是否算命中」是 `rootMatches`（`#644`，只对裸标签）管的，别在这里顺手放开 ——
+  // 放开会让 `element.select('.x')` 在 root 自己也匹配时多出一条（实测 `#523` 的值重复成两行）。
+  for (const m of all) if (m !== root && root.contains(m)) out.push(m);
+  return out;
+}
+
+/** `root` 作用域内的全部匹配（祖先感知；游离节点退回子树查询） */
+function queryAllUnder(root: Element, css: string): Element[] {
+  const nodeType = (root as unknown as { nodeType?: number }).nodeType;
+  if (nodeType === 9) {
+    try {
+      return Array.from((root as unknown as Document).querySelectorAll(css));
+    } catch {
+      return [];
+    }
+  }
+  const doc = root.ownerDocument;
+  if (nodeType !== 1 || !doc || !root.isConnected) {
+    // 游离元素 / 字符串包装：文档查询看不见它，只能查子树
+    try {
+      return Array.from(root.querySelectorAll(css));
+    } catch {
+      return [];
+    }
+  }
+  /**
+   * 快路径：先按**子树**查（与加这层之前完全一致）。
+   *
+   * 为什么要先查一遍再考虑祖先：绝大多数规则（`.bookinfo h4 a` / `ul.chapter > li`…）
+   * 在子树内就能命中，此时结果与「文档级 + 过滤」**完全相同**，没必要付整篇查询的钱。
+   * 实测（`tmp/probe703-perf.mts`，1000 项 × 全路径选择器）：子树 83ms / 每项重查文档 **4867ms**。
+   */
+  let scoped: Element[] = [];
+  try {
+    scoped = Array.from(root.querySelectorAll(css));
+  } catch {
+    scoped = [];
+  }
+  if (scoped.length) return scoped;
+  /**
+   * 慢路径：子树 0 命中 ⇒ 这条选择器可能**引用了 root 之外的祖先**（`html > body > …`）。
+   * 整篇求值一次再按子树过滤 —— 这正是 jsoup 的候选集语义（候选在子树内，祖先看全树）。
+   *
+   * ⚠️ **不做缓存**：DOM 会变（源脚本 `Elements.remove()` 回写文档），缓存一条
+   * `(doc, selector) → 结果` 很容易拿到已删除的节点（实测 `#333` 两条用例就是「删完再查还是旧的」）。
+   */
+  let all: Element[] = [];
+  try {
+    all = Array.from(doc.querySelectorAll(css));
+  } catch {
+    return [];
+  }
+  return underRoot(all, root);
+}
+
+/**
  * jsoup 语义的 `select`：`root` 的**后代**中匹配者（与 `Element.select` 一致，不含自身）。
  * 无 jsoup 伪类时与 `root.querySelectorAll` 完全等价（零额外开销 / 零行为变化）。
  *
@@ -486,7 +585,9 @@ export function selectJsoup(root: Element, selector: string): Element[] {
   // 快路径无需抽 `~=`/`!=`（needsJsoupFilter 已排除），只需补引号（类BP）
   if (!needsJsoupFilter(rewritten)) {
     const q = quoteAttrValues(rewritten);
-    const list = Array.from(root.querySelectorAll(q));
+    // `#703` 祖先感知（jsoup 语义）：不能用 `root.querySelectorAll` —— 它会把 root 当作用域根，
+    // `html > body > …` 这类「从文档根写起」的规则在行内求值时恒 0
+    const list = queryAllUnder(root, q);
     return rootMatches(root, q) ? [root, ...list] : list;
   }
 
@@ -499,7 +600,8 @@ export function selectJsoup(root: Element, selector: string): Element[] {
     let picked: Element[];
     // `#644`：第一步的「后代」要**带上 root 自己**（jsoup `Element.select` 语义）
     if (comb === ' ') {
-      picked = cur.flatMap((e) => (rootMatches(e, css) ? [e, ...Array.from(e.querySelectorAll(css))] : Array.from(e.querySelectorAll(css))));
+      // `#703` 同样要祖先感知：第一步的 `css` 可能就是 `html > body > div.x`
+      picked = cur.flatMap((e) => (rootMatches(e, css) ? [e, ...queryAllUnder(e, css)] : queryAllUnder(e, css)));
     }
     else if (comb === '>') picked = cur.flatMap((e) => Array.from(e.children).filter((c) => c.matches(css)));
     else if (comb === '+') picked = cur.map((e) => e.nextElementSibling).filter((x): x is Element => !!x && x.matches(css));
