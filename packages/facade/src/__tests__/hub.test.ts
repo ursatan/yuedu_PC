@@ -93,6 +93,62 @@ test('#428 SourceState.allowInsecureTls：默认关（安全默认）', () => {
   assert.equal(hub.sources.get('A')?.state.allowInsecureTls, false, '可关回');
 });
 
+/**
+ * `#704` 假页面必须**像真页面的长度**（>500 字节）。
+ *
+ * 这里原来写的是 `'<html>真页面内容</html>'`（18 字符），于是从 `a13045c`（`#668`）起这条用例必红：
+ * 那次治理给「重放成功缓存」加了「内容 <500 字节 ⇒ 视为空壳、丢弃」的守卫（防「渲染出登录页/空壳」
+ * 被当成成功缓存反复返回），18 字符的假页面写进缓存当场被判空壳删掉 ⇒ 第二次请求又重放一次
+ * ⇒ 「同 URL 只渲染一次」永远等于 2。**是假页面不真实，不是缓存坏了**
+ * （对照取证 `tmp/probe704-481-fixture.mts`：18 字符 → 2 次 / 577 字符 → 1 次）。
+ */
+const REPLAY_HTML = `<html><head><title>真页面</title></head><body>${'<p>正文段落占位文字</p>'.repeat(40)}</body></html>`;
+
+/**
+ * `#704` 「403 挑战页 + 重放」骨架：`#481`/`#518` 那组用例共用。
+ * `home` 里连发两次同一个 URL（= 用户回看已读章节 / 点刷新正文），把两次拿到的字节数写进标题。
+ */
+function makeWafHub(replayHtml: string): { hub: EngineHub; calls: string[] } {
+  const calls: string[] = [];
+  const engine: RuleEngine<unknown, unknown> = {
+    kind: 'probe704',
+    version: '0.0.0',
+    capabilities: ['home'],
+    detect: (raw: unknown) => (raw as Record<string, unknown>)?.['__kind'] === 'probe704',
+    compile: (raw: unknown) => ({ ok: true, rule: raw, issues: [] }),
+    async home(_rule: unknown, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+      const r1 = await ctx.http.request('https://x.test/list/1');
+      const r2 = await ctx.http.request('https://x.test/list/1');
+      return {
+        items: [
+          { id: 'x', kind: 'book', title: `b1=${String(r1.body).length} b2=${String(r2.body).length}`, layout: 'grid-card', payload: {} },
+        ],
+        page: { page: req.page ?? 1, pageCount: 1, total: 0, hasMore: false },
+      };
+    },
+  } as unknown as RuleEngine<unknown, unknown>;
+  const hub = new EngineHub({
+    sandbox: noopSandbox,
+    httpFactory: () => ({
+      async request() {
+        return { status: 403, headers: {}, body: '<!DOCTYPE html><title>Just a moment...</title>cloudflare challenge', url: '' } as never;
+      },
+    }),
+    antibotReplay: async (url: string, sourceId: string) => {
+      calls.push(`${sourceId}|${url}`);
+      return { html: replayHtml };
+    },
+  } as unknown as HubOptions);
+  hub.registerEngine(engine);
+  hub.importSource({ __kind: 'probe704', name: 'p' }, { id: 'P' });
+  return { hub, calls };
+}
+
+/** `#704` 白盒通道：成功缓存是私有 Map，改时间戳/内容才能在毫秒级验证 TTL 与内容守卫 */
+function antibotBag(hub: EngineHub): Map<string, { html: string; at: number }> {
+  return (hub as unknown as { antibotHtml: Map<string, { html: string; at: number }> }).antibotHtml;
+}
+
 test('`#481`/`#518` ctx.http：403+WAF ⇒ 重放；**同一 URL 第二次命中成功缓存（不再 403）**', async () => {
   const calls: string[] = [];
   const engine: RuleEngine<unknown, unknown> = {
@@ -124,14 +180,58 @@ test('`#481`/`#518` ctx.http：403+WAF ⇒ 重放；**同一 URL 第二次命中
     }),
     antibotReplay: async (url: string, sourceId: string) => {
       calls.push(`${sourceId}|${url}`);
-      return { html: '<html>真页面内容</html>' };
+      return { html: REPLAY_HTML };
     },
   } as unknown as HubOptions);
   hub.registerEngine(engine);
   hub.importSource({ __kind: 'probe481', name: 'p' }, { id: 'P' });
   const r = (await hub.run('home', 'P', { action: 'home', page: 9 })) as UnifiedListResult;
-    assert.equal(r.items[0]!.title, 'b1=18 b2=18', '两次都拿到 18 字真页面（修复前第二次是 403 挑战页 66 字）');
+  const n = REPLAY_HTML.length;
+  assert.equal(r.items[0]!.title, `b1=${n} b2=${n}`, `两次都拿到 ${n} 字真页面（修复前第二次是 403 挑战页 66 字）`);
   assert.equal(calls.length, 1, '同 URL 只渲染一次（第二次命中成功缓存，不重复消耗渲染额度）');
+});
+
+test('`#704` 成功缓存过了 TTL ⇒ 重新渲染（缓存不能变成永久）', async () => {
+  const { hub, calls } = makeWafHub(REPLAY_HTML);
+  await hub.run('home', 'P', { action: 'home', page: 1 });
+  assert.equal(calls.length, 1, '前置：第一次请求走重放');
+  const key = 'P|https://x.test/list/1';
+  const cur = antibotBag(hub).get(key);
+  assert.ok(cur, '前置：重放成功必须留下成功缓存（否则「回看不再 403」无从谈起）');
+  // 把时间戳推到 TTL 之外（10 分钟），模拟「用户十分钟后回看本章」
+  antibotBag(hub).set(key, { html: cur!.html, at: Date.now() - 11 * 60_000 });
+  /**
+   * ⚠️ 必须 `noCache: true`：`#480` 的**浏览缓存**（home/category 120s）会让第二次 run
+   * 直接返回上次的结果 —— 引擎根本不会再发请求，于是这条用例测到的其实是浏览缓存，
+   * 而不是 `#518` 的重放缓存（第一版就是这么假绿的：calls 卡在 1）。
+   */
+  const r = (await hub.run('home', 'P', { action: 'home', page: 1 }, undefined, { noCache: true })) as UnifiedListResult;
+  assert.equal(calls.length, 2, '过期 ⇒ 必须重新渲染，不能拿过期 HTML 当成功结果');
+  assert.equal(String(r.items[0]!.title), `b1=${REPLAY_HTML.length} b2=${REPLAY_HTML.length}`, '重渲染后仍返回真页面');
+});
+
+test('`#704` 缓存里已是挑战页 ⇒ 丢弃并重渲染（`#668` 守卫，也是上一条假页面必须够长的原因）', async () => {
+  const { hub, calls } = makeWafHub(REPLAY_HTML);
+  await hub.run('home', 'P', { action: 'home', page: 1 });
+  const key = 'P|https://x.test/list/1';
+  assert.equal(calls.length, 1);
+  // 长度够、但内容仍是挑战页：模拟「TTL 内站点重新立闸 / 渲染出验证页」——不能被当成功缓存返回
+  antibotBag(hub).set(key, {
+    html: `<html><head><title>Just a moment...</title></head><body>${'x'.repeat(600)}</body></html>`,
+    at: Date.now(),
+  });
+  /**
+   * ⚠️ 必须 `noCache: true`：`#480` 的**浏览缓存**（home/category 120s）会让第二次 run
+   * 直接返回上次的结果 —— 引擎根本不会再发请求，于是这条用例测到的其实是浏览缓存，
+   * 而不是 `#518` 的重放缓存（第一版就是这么假绿的：calls 卡在 1）。
+   */
+  const r = (await hub.run('home', 'P', { action: 'home', page: 1 }, undefined, { noCache: true })) as UnifiedListResult;
+  assert.equal(calls.length, 2, '缓存内容是挑战页 ⇒ 丢弃并重新渲染');
+  assert.equal(
+    String(r.items[0]!.title),
+    `b1=${REPLAY_HTML.length} b2=${REPLAY_HTML.length}`,
+    '返回给引擎的必须是真页面，不是那份挑战页',
+  );
 });
 
 test('`#519` preflight 命中 ⇒ **跳过 HTTP 直连**，直接走重放', async () => {
