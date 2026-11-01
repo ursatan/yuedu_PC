@@ -64,6 +64,26 @@ export function splitImageUrlTail(url: string): { url: string; referer?: string 
   return { url: head, ...(referer ? { referer } : {}) };
 }
 
+/**
+ * `#702` 图片代理的**另一 origin**（`''` = 同源）。
+ *
+ * 为什么要换：浏览器对**同一个 origin** 只有 6 条 HTTP/1.1 连接，而图片全部走同源
+ * `/api/proxy` ⇒ 一页几十张慢图会把 6 条全占住，心跳 `/api/engines` 连不上
+ * ⇒ 侧栏误报「服务离线」。改由 `localhost`/`127.0.0.1` 这对**同机不同源**的主机名分担，
+ * 图片吃自己那 6 条，接口不受影响。完整论证与自检见 `utils/image-origin.ts`。
+ *
+ * ⚠️ 只影响**图片**（本文件是唯一入口）；`/api/*` 的业务请求一律仍走同源相对地址。
+ */
+let imageProxyOrigin = '';
+/** 设置/清除图片代理 origin（`''` = 同源；由 `resolveImageProxyOrigin()` 在启动时自检后调用） */
+export function setImageProxyOrigin(origin: string): void {
+  imageProxyOrigin = String(origin ?? '').replace(/\/+$/, '');
+}
+/** 当前图片代理 origin（探针/测试用；业务代码不需要读） */
+export function imageProxyOriginValue(): string {
+  return imageProxyOrigin;
+}
+
 export function imgSrc(
   url: unknown,
   opts: { sourceId?: string; referer?: string; cover?: boolean } = {},
@@ -90,5 +110,6 @@ export function imgSrc(
   const referer = opts.referer ?? split.referer;
   if (referer) p.set('r', referer);
   if (opts.cover) p.set('cover', '1');
-  return `/api/proxy?${p.toString()}`;
+  // `#702`：`imageProxyOrigin` 非空时给出**绝对地址**（换 origin，独占另一组连接）
+  return `${imageProxyOrigin}/api/proxy?${p.toString()}`;
 }

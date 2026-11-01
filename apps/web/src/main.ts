@@ -10,6 +10,7 @@ import { useReplaceRulesStore } from './stores/replaceRules';
 import { useDictStore } from './stores/dict';
 import { useReaderStore } from './stores/reader';
 import { useSyncStore } from './stores/sync';
+import { resolveImageProxyOrigin } from './utils/image-origin';
 // `#209` 桌面端（Electron 外壳）能力接线：托盘 / 全局快捷键 / 双击 txt·epub 打开
 import { initDesktopBridge } from './desktop';
 
@@ -68,6 +69,13 @@ void (async () => {
    * 否则首帧渲染时 `online` 还是初始值，界面上会闪一下「离线」。
    */
   sync.start();
+  /**
+   * `#702` **图片代理换 origin**（`127.0.0.1` ↔ `localhost`）：让一页几十张慢图去占
+   * 另一个 origin 的 6 条连接，而不是把本页那 6 条吃满（吃满 ⇒ 心跳排队 ⇒ 误报「服务离线」）。
+   * 内部自带自检（真加载一张 1×1 GIF），失败静默回落到同源，且**不抛错**。
+   * 放在 mount 之前：首屏封面渲染时 `imgSrc()` 就已经拿到正确的 origin。
+   */
+  await resolveImageProxyOrigin();
   createApp(App).use(pinia).use(router).use(ElementPlus).mount('#app');
   /**
    * `#209` 桌面端能力接线（托盘/快捷键/双击打开）。**必须在挂载之后**：
