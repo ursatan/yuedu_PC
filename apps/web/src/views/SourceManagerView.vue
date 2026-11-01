@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useSourcesStore } from '../stores/sources';
 import SourcePinButton from '../components/SourcePinButton.vue';
@@ -40,6 +40,96 @@ const st = useSourcesStore();
  * 收进 ⋯ 菜单。`opsMenuFor` = 当前展开菜单的源 id（空串 = 全收起，一次只开一个）。
  */
 const opsMenuFor = ref('');
+/**
+ * `#701` 「更多操作」菜单改成 **`position: fixed` + 由 JS 按按钮矩形定位**。
+ *
+ * 原来的写法是 `position: absolute; right: 8px; top: calc(100% - 4px)`，两个真问题
+ * （用户 2026-11-01 实测）：
+ *  ① **靠底部的行**：菜单只有一个方向（往下），最后几行弹出后直接落到列表卡片/视口之外
+ *     —— `.sm-list` 是 `overflow: auto` 的滚动盒，绝对定位子元素**会被它裁掉**，看着就是「被遮挡」；
+ *  ② **最后 2~3 行**：绝对定位的菜单算进滚动盒的 `scrollHeight` ⇒ 列表能被它撑高
+ *     （滚动条突然变长、滚到底下面多出一块空白）。
+ * `fixed` 一次性解决两条：不参与滚动盒布局、也不受 `overflow` 裁剪。
+ * 方向仍然按空间自动翻：下面放不下且上面更宽裕 ⇒ 往上弹。
+ */
+/**
+ * ⚠️ 不用 `ref` 拿菜单节点：它写在 `v-for` 里，Vue 的 string ref 在 `v-for` 中会收集成**数组**
+ * （`opsMenuEl.value` 变数组 ⇒ `offsetHeight` 是 undefined ⇒ 位置算成 NaN）。
+ * 菜单按构造同时只有一个（`opsMenuFor` 单值 + `v-if`），直接按类名取即可。
+ */
+function opsMenuNode(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('.src-ops-menu');
+}
+/** 当前菜单的锚点（那个 ⋯ 按钮）—— 列表滚动/resize 时据此重算位置 */
+let opsAnchorEl: HTMLElement | null = null;
+const opsMenuStyle = ref<Record<string, string>>({ top: '0px', left: '0px', visibility: 'hidden' });
+/** 视口留白（菜单不能贴边） */
+const OPS_MARGIN = 8;
+/** 菜单与按钮之间的缝隙 */
+const OPS_GAP = 4;
+
+/**
+ * 按锚点矩形摆放菜单。**必须在菜单渲染后调用**（要量 `offsetHeight` 才知道放不放得下）。
+ * 上下都不够时（小窗口）不再硬塞，而是给 `maxHeight` + 内部滚动 —— 宁可滚菜单，不能溢出。
+ */
+function placeOpsMenu(): void {
+  const el = opsMenuNode();
+  const anchor = opsAnchorEl;
+  if (!el || !anchor || !anchor.isConnected) return;
+  const b = anchor.getBoundingClientRect();
+  const listEl = el.closest('.sm-list');
+  const lb = listEl?.getBoundingClientRect();
+  /**
+   * 锚点已经滚出列表可视区 ⇒ 直接收起。否则菜单会「凭空」挂在一个看不见的按钮旁边
+   * （滚动时 fixed 菜单不会跟着被裁，看起来像没关掉）。
+   */
+  if (lb && (b.bottom < lb.top + 2 || b.top > lb.bottom - 2)) {
+    opsMenuFor.value = '';
+    return;
+  }
+  const h = el.offsetHeight;
+  const w = el.offsetWidth;
+  const spaceBelow = window.innerHeight - b.bottom - OPS_MARGIN;
+  const spaceAbove = b.top - OPS_MARGIN;
+  // 下面放得下就往下；放不下且上面更宽裕就往上（两边都放不下也选更宽的那边，再加 maxHeight）
+  const up = h > spaceBelow && spaceAbove > spaceBelow;
+  const avail = Math.max(0, up ? spaceAbove : spaceBelow);
+  const top = up ? Math.max(OPS_MARGIN, b.top - OPS_GAP - Math.min(h, avail)) : Math.min(b.bottom + OPS_GAP, window.innerHeight - OPS_MARGIN - Math.min(h, avail));
+  // 右对齐按钮（菜单在右列），再夹住左右边界，避免窄窗口下被推出屏幕
+  const left = Math.max(OPS_MARGIN, Math.min(b.right - w, window.innerWidth - OPS_MARGIN - w));
+  opsMenuStyle.value = {
+    top: `${Math.round(top)}px`,
+    left: `${Math.round(left)}px`,
+    visibility: 'visible',
+    ...(h > avail ? { maxHeight: `${Math.round(Math.max(140, avail))}px`, overflowY: 'auto' } : {}),
+  };
+}
+
+/** 点 ⋯：同一行再点 = 收起；换行 = 先收起再开（一次只开一个） */
+async function toggleOpsMenu(s: SourceInfo, ev: MouseEvent): Promise<void> {
+  if (opsMenuFor.value === s.id) {
+    opsMenuFor.value = '';
+    return;
+  }
+  opsAnchorEl = ev.currentTarget as HTMLElement;
+  opsMenuFor.value = s.id;
+  // 先摆到 (0,0) 且不可见 ⇒ 渲染后量到真实高度再定位，避免「先闪在错误位置」
+  opsMenuStyle.value = { top: '0px', left: '0px', visibility: 'hidden' };
+  await nextTick();
+  placeOpsMenu();
+}
+/**
+ * 列表滚动 / 窗口尺寸变化 ⇒ 跟着锚点重新定位（capture：`scroll` 不冒泡，只能捕获）。
+ * 用 rAF 合并：`placeOpsMenu` 要读 `offsetHeight`（强制布局），滚一下触发几十次不划算。
+ */
+let opsRaf = 0;
+function onOpsReposition(): void {
+  if (!opsMenuFor.value || opsRaf) return;
+  opsRaf = requestAnimationFrame(() => {
+    opsRaf = 0;
+    if (opsMenuFor.value) placeOpsMenu();
+  });
+}
 /** `#283` 登录对话框：值非空 = 打开该源的登录 */
 const loginFor = ref<{ id: string; name: string } | null>(null);
 /** `#359` 源变量对话框：值非空 = 打开该源的源变量编辑 */
@@ -96,10 +186,18 @@ function onDocClickForOps(): void {
 }
 onMounted(() => {
   document.addEventListener('click', onDocClickForOps);
+  // `#701` 菜单是 fixed 定位 ⇒ 列表一滚就得重算（否则菜单会钉在原地、跟按钮脱开）
+  document.addEventListener('scroll', onOpsReposition, true);
+  window.addEventListener('resize', onOpsReposition);
   // `#552`：从巡检 toast 的「详情」进来（?doctor=1）⇒ 拉异常源 id 做局部筛选
   if (route.query['doctor'] === '1') void loadDoctorIds();
 });
-onBeforeUnmount(() => document.removeEventListener('click', onDocClickForOps));
+onBeforeUnmount(() => {
+  document.removeEventListener('click', onDocClickForOps);
+  document.removeEventListener('scroll', onOpsReposition, true);
+  window.removeEventListener('resize', onOpsReposition);
+  if (opsRaf) cancelAnimationFrame(opsRaf);
+});
 
 /** `#279` 源类型计数（同工坊规则：池子 = 该引擎下的源 `srcGroupPool`，不受其它筛选影响 —— 计数与过滤必须同池） */
 const srcTypeCounts = computed(() => st.sourceTypeCounts(st.srcGroupPool));
@@ -603,9 +701,10 @@ function startEdit(s: SourceInfo) {
               <SourcePinButton :id="s.id" block @toggle="(id) => st.togglePin(id)" />
               <button
                 class="btn mini" :class="{ on: opsMenuFor === s.id }" title="更多操作"
-                @click.stop="opsMenuFor = opsMenuFor === s.id ? '' : s.id"
+                :data-ops-btn="s.id"
+                @click.stop="toggleOpsMenu(s, $event)"
               >⋯</button>
-              <div v-if="opsMenuFor === s.id" class="src-ops-menu" @click.stop>
+              <div v-if="opsMenuFor === s.id" class="src-ops-menu" :style="opsMenuStyle" @click.stop>
                 <!--
                   `#310`：**能力门 + 源已启用**才给这一项。
                   用户口径（2026-10-07 需求 ③）有两句要一起读：
@@ -712,7 +811,8 @@ function startEdit(s: SourceInfo) {
 .v-sep { width: 1px; height: 18px; background: var(--border-strong); }
 .chk { font-size: 12px; color: var(--muted); display: flex; gap: 4px; align-items: center; cursor: pointer; }
 .src-err { color: var(--gold); margin-left: 4px; cursor: help; }
-/* `#283` 行内「更多」菜单：td 锚定、按钮右对齐弹出，避免把行撑高 */
+/* `#283` 行内「更多」菜单。`#701`：定位交给 JS（`position: fixed` + 内联 top/left），
+   这里只留外观 —— `absolute` 会被 `.sm-list` 的 `overflow:auto` 裁掉、还会撑高它的 scrollHeight。 */
 .src-ops { position: relative; }
 /* `#296`（用户 2026-10-06）操作列三枚按钮「高矮不一 / 颜色不一」的收口。
    ❗根因：三枚按钮来自**两个不同来源** —— `编辑`/`⋯` 是全局 `.btn.mini`
@@ -726,10 +826,12 @@ function startEdit(s: SourceInfo) {
    ⚠️ 不改全局 `.btn.mini`：`btn mini` 在 24 个文件里都在用，全局定高会波及弹窗工具条。 */
 .src-ops > .btn.mini { height: 22px; padding: 0 8px; line-height: 1; vertical-align: middle; }
 .src-ops-menu {
-  position: absolute; right: 8px; top: calc(100% - 4px); z-index: 60;
+  position: fixed; z-index: 60;
   min-width: 118px; padding: 4px; display: flex; flex-direction: column;
   background: var(--bg-2); border: 1px solid var(--border-strong); border-radius: 9px;
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  /* 两侧都不够高时（JS 会同时给 maxHeight）内部滚动，绝不溢出视口 */
+  overscroll-behavior: contain;
 }
 .src-ops-mi {
   display: flex; align-items: center; gap: 6px; text-align: left;
