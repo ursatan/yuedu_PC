@@ -324,7 +324,13 @@ function startEdit(s: SourceInfo) {
 </script>
 
 <template>
-  <div>
+  <!--
+    `#700` 整页改成 **flex 列 + 钉高**：顶部工具区 / 提示条 / 校验结果 `flex: none` 不动，
+    只有下方的源列表卡片吃掉剩余高度并在**卡片内部**滚动（表头吸顶）。
+    此前整页交给 `.omni-content` 那个滚动盒 ⇒ 往下翻几十行，工具区、筛选行、表头全被卷走，
+    每次换个筛选条件都得先滚回顶部。
+  -->
+  <div class="sm-root">
     <!-- `#651` 源库（SQLite）异常时才提示。正常情况下不显示任何「源目录」文案：
          唯一存储就是库文件，目录概念已删除（`data/sources` / `tests/fixtures/sources` 都不存在了）。 -->
     <div v-if="srcPaths?.warning" class="card src-paths-warn" data-src-paths-warn style="margin-bottom: 14px">
@@ -501,7 +507,7 @@ function startEdit(s: SourceInfo) {
       @close="varFor = null"
     />
 
-    <div class="card" style="padding: 4px 12px 10px">
+    <div class="card sm-list">
       <table class="tbl">
         <thead>
           <tr>
@@ -658,6 +664,34 @@ function startEdit(s: SourceInfo) {
 </template>
 
 <style scoped>
+/*
+ * `#700` 布局：只有列表滚，工具区/表头不动。
+ * 三段式 —— `.sm-root`（钉高 flex 列）> 顶部若干卡（`flex: none`）+ `.sm-list`（吃掉剩余）。
+ * `min-height: 0` 是 flex 子项能真正收缩的前提（默认 `auto` 会被内容顶开，滚动条就不出现）。
+ * `.sm-list` 自带 `min-height`：窄屏工具区换行到很高时，宁可整页出现外层滚动，
+ * 也不要把列表压成一条缝（`omni-content` 本身 `overflow: auto`，兜得住）。
+ */
+.sm-root { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.sm-root > :not(.sm-list) { flex: none; }
+.sm-list {
+  flex: 1 1 auto; min-height: 260px;
+  overflow: auto; padding: 4px 12px 10px;
+  /* 滚动发生在卡片内部 ⇒ 表头才有必要吸顶 */
+  overscroll-behavior: contain;
+}
+/*
+ * 表头吸顶。三个细节都不能省：
+ *  · `background` 必须**不透明**（`--bg-2` 是卡片底色）—— 否则下面的行会从表头字缝里透出来；
+ *  · `.tbl` 是 `border-collapse: collapse`，吸顶后 `th` 自己的 `border-bottom` 会跟着滚走
+ *    ⇒ 用 `inset box-shadow` 画那条线（视觉一致，且不占布局）；
+ *  · `z-index` 要压过 `.src-ops-menu`(60) 之外的普通单元格，但**不能**高到盖住操作菜单 ——
+ *    菜单是 `position: absolute` 在 `td` 里、有自己的 60，这里给 2 足够。
+ */
+.sm-list .tbl thead th {
+  position: sticky; top: 0; z-index: 2;
+  background: var(--bg-1); /* = `.card` 的底色（theme.css:91），抄错成 --bg-2 会有色差 */
+  box-shadow: inset 0 -1px 0 var(--border);
+}
 .src-count { margin-left: auto; font-size: 12px; color: var(--muted); }
 /* `#552` 巡检筛选提示条：橙色左边框 + 浅底，与「筛选生效中」的语义对齐 */
 .sm-doctor-bar {
