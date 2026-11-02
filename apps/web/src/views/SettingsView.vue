@@ -13,6 +13,14 @@ import ReplaceRulesPanel from '../components/ReplaceRulesPanel.vue';
 // `#574` 站点定制批量管理：与阅读器/内置浏览器用**同一个编辑器**、**同一份本地配置**
 import SiteCustomizeDialog from '../components/SiteCustomizeDialog.vue';
 import { listSiteCustomize, removeSiteCustomize, onSiteCustomizeChange } from '../site-customize';
+// `#635` 启停（本机偏好）+ 列表展示用纯逻辑（源归属 / 更新时间 / 内容摘要）
+import { isSiteCustomizeEnabled, setSiteCustomizeEnabled } from '../site-customize';
+import {
+  formatSiteUpdatedAt,
+  readDisabledHosts,
+  siteCustomizeSummary,
+  siteSourceRefs,
+} from '../utils/site-customize-manage';
 import type { SiteCustomize } from '@yuedu/core/site-customize';
 // `#201`：用户数据导出/导入（导入后要重新对齐这些 store）
 import { useReplaceRulesStore } from '../stores/replaceRules';
@@ -508,6 +516,12 @@ const siteErr = ref('');
 const siteMsg = ref('');
 /** 正在编辑的条目：`url` 决定默认域名；`current=null` = 新增 */
 const siteEdit = ref<{ url: string; current: SiteCustomize | null; title: string } | null>(null);
+/**
+ * `#635` 停用清单（镜像 localStorage，用于**渲染响应式**）。
+ * `isSiteCustomizeEnabled` 读的是 localStorage（非响应式），所以列表另存一份：
+ * 刷新列表与切换开关时同步赋值，模板只依赖这份 ref。
+ */
+const siteDisabled = ref<string[]>(readDisabledHosts());
 let offSiteChange: (() => void) | null = null;
 
 async function refreshSiteList(): Promise<void> {
@@ -515,6 +529,7 @@ async function refreshSiteList(): Promise<void> {
   siteErr.value = '';
   try {
     siteList.value = await listSiteCustomize();
+    siteDisabled.value = readDisabledHosts();
   } catch (e) {
     siteErr.value = `读取站点定制失败：${e instanceof Error ? e.message : String(e)}`;
   } finally {
@@ -527,10 +542,28 @@ function addSite(): void {
 function editSite(c: SiteCustomize): void {
   siteEdit.value = { url: `https://${c.host.replace(/^\*\./, '')}`, current: c, title: c.host };
 }
+/** 启停：本机偏好（不写配置文件；换浏览器/清缓存后回默认启用） */
+function siteEnabled(host: string): boolean {
+  return !siteDisabled.value.includes(host) && isSiteCustomizeEnabled(host);
+}
+function toggleSite(c: SiteCustomize): void {
+  const next = !siteEnabled(c.host);
+  siteDisabled.value = setSiteCustomizeEnabled(c.host, next);
+  siteMsg.value = next
+    ? `已启用 ${c.host}`
+    : `已停用 ${c.host}（本机偏好：换浏览器 / 清缓存后回默认启用）`;
+}
+/** 该定制域名命中的源（「站点名（#源 id）」；没有 url 的老源无法归属） */
+function siteSourcesOf(c: SiteCustomize): string {
+  const refs = siteSourceRefs(c.host, st.sources);
+  if (!refs.length) return st.sources.length ? '未匹配到源' : '源列表读取中…';
+  return refs.map((r) => `${r.name}（#${r.id}）`).join('、');
+}
 async function deleteSite(c: SiteCustomize): Promise<void> {
   if (!window.confirm(`删除 ${c.host} 的站点定制？（CSS/JS/阅读模式一并删除，站点本身不受影响）`)) return;
   const ok = await removeSiteCustomize(c.host);
   siteMsg.value = ok ? `已删除 ${c.host}` : `删除 ${c.host} 失败（服务端不可达？）`;
+  if (ok) siteDisabled.value = readDisabledHosts();
   await refreshSiteList();
 }
 function onSiteSaved(item: SiteCustomize | null): void {
@@ -540,7 +573,10 @@ function onSiteSaved(item: SiteCustomize | null): void {
 }
 /** 只在停在「站点定制」分区时拉列表（避免设置页一打开就打请求） */
 watch(section, (s) => {
-  if (s === 'site') void refreshSiteList();
+  if (s === 'site') {
+    void st.loadMeta(); // 源归属列要用（`loaded` 后为空操作）
+    void refreshSiteList();
+  }
 });
 onMounted(() => {
   // 别处（阅读器/内置浏览器）改了配置 ⇒ 列表跟着刷新
@@ -2138,22 +2174,45 @@ watch(section, (s) => {
           <button class="btn sm" data-site-add @click="addSite()">＋ 新增站点</button>
           <button class="btn sm" :disabled="siteBusy" data-site-refresh @click="refreshSiteList()">↻ 刷新</button>
           <span class="hint">{{ siteBusy ? '读取中…' : `共 ${siteList.length} 条` }}</span>
+          <span class="hint site-pref">启用开关是本机偏好（不写配置文件）</span>
           <span v-if="siteMsg" class="hint" data-site-msg>{{ siteMsg }}</span>
         </div>
-        <div v-if="siteErr" class="wd-msg err" data-site-err>{{ siteErr }}</div>
-        <div v-else-if="!siteBusy && !siteList.length" class="hint" data-site-empty>
+        <div v-if="siteErr" class="wd-msg err site-err" data-site-err>
+          <span>{{ siteErr }}</span>
+          <button class="btn mini" data-site-retry @click="refreshSiteList()">重试</button>
+        </div>
+        <div v-else-if="siteBusy && !siteList.length" class="hint site-loading" data-site-loading>
+          正在读取站点定制…
+        </div>
+        <div v-else-if="!siteList.length" class="hint" data-site-empty>
           还没有任何站点定制。点「＋ 新增站点」填域名与 CSS/JS；也可以在阅读器里打开网页后点「🎨 定制」。
         </div>
         <table v-else class="kv-table" data-site-table>
           <thead>
-            <tr><th>域名</th><th>CSS</th><th>JS</th><th>阅读模式</th><th style="width: 110px">操作</th></tr>
+            <tr>
+              <th>站点 / 域名</th>
+              <th>源</th>
+              <th style="width: 92px">启用</th>
+              <th style="width: 132px">更新时间</th>
+              <th>内容</th>
+              <th style="width: 110px">操作</th>
+            </tr>
           </thead>
           <tbody>
-            <tr v-for="c in siteList" :key="c.host" :data-site-row="c.host">
+            <tr v-for="c in siteList" :key="c.host" :data-site-row="c.host" :class="{ 'site-off': !siteEnabled(c.host) }">
               <td class="mono">{{ c.host }}</td>
-              <td>{{ c.css ? `${c.css.length} 字符` : '—' }}</td>
-              <td>{{ c.js ? `${c.js.length} 字符` : '—' }}</td>
-              <td>{{ c.readerMode ? '开' : '关' }}</td>
+              <td class="site-src" data-site-source :title="siteSourcesOf(c)">{{ siteSourcesOf(c) }}</td>
+              <td class="site-state">
+                <div
+                  class="switch" :class="{ on: siteEnabled(c.host) }"
+                  :data-site-enabled="siteEnabled(c.host) ? '1' : '0'"
+                  :title="siteEnabled(c.host) ? '点击停用（阅读器/内置浏览器不再注入）' : '点击启用'"
+                  @click="toggleSite(c)"
+                ></div>
+                <span class="site-state-txt">{{ siteEnabled(c.host) ? '启用' : '停用' }}</span>
+              </td>
+              <td class="site-upd" data-site-updated>{{ formatSiteUpdatedAt(c.updatedAt) }}</td>
+              <td class="site-sum" :title="siteCustomizeSummary(c)">{{ siteCustomizeSummary(c) }}</td>
               <td class="site-acts">
                 <button class="btn mini" :data-site-edit="c.host" @click="editSite(c)">编辑</button>
                 <button class="btn mini site-del" :data-site-del="c.host" @click="deleteSite(c)">删除</button>
@@ -2272,6 +2331,18 @@ watch(section, (s) => {
 .site-acts { white-space: nowrap; }
 .site-del { color: var(--red); }
 .site-del:hover { border-color: var(--red); }
+/* `#635` 列表新增列 / 三态 */
+.site-pref { margin-left: auto; }
+.site-err { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 10px; }
+.site-loading { padding: 18px 0; text-align: center; }
+.site-src, .site-sum {
+  max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11.5px; color: var(--muted);
+}
+.site-state { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.site-state-txt { font-size: 11px; color: var(--muted); }
+.site-upd { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.site-off > .mono, .site-off > .site-src, .site-off > .site-sum { opacity: 0.55; }
 .wd-grid {
   display: grid; grid-template-columns: 76px 1fr; gap: 8px 12px;
   align-items: center; margin: 10px 0 12px;

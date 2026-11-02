@@ -8,6 +8,11 @@
  * 保存/删除后清空该 URL 的缓存，并把变更广播给订阅者（阅读器据此重建 iframe）。
  */
 import type { SiteCustomize } from '@yuedu/core/site-customize';
+import {
+  forgetDisabledHost,
+  isSiteCustomizeEnabled as isEnabledPersisted,
+  setSiteCustomizeEnabled as persistEnabled,
+} from './utils/site-customize-manage';
 
 const ENDPOINT = '/api/site-customize';
 
@@ -63,7 +68,9 @@ export async function fetchSiteCustomize(url: string): Promise<SiteCustomize | n
     const r = await fetch(`${ENDPOINT}?url=${encodeURIComponent(key)}`, { cache: 'no-store' });
     if (!r.ok) throw new SiteCustomizeError(`site-customize ${r.status}`, r.status);
     const j = (await readJson(r)) as { match?: SiteCustomize | null } | null;
-    const hit = j?.match ?? null;
+    // `#635` 停用的站点**在唯一读出口过滤**：阅读器 / 内置浏览器都不必各自再判一次
+    // （判据写两处必然漂移；这里返回 null 与「没配置」完全等价，注入逻辑零改动）。
+    const hit = j?.match && isEnabledPersisted(j.match.host) ? j.match : null;
     byUrl.set(key, hit);
     return hit;
   } catch {
@@ -72,16 +79,23 @@ export async function fetchSiteCustomize(url: string): Promise<SiteCustomize | n
   }
 }
 
-/** 全量列表（设置/管理界面用）。 */
+/**
+ * 全量列表（设置/管理界面用）。
+ *
+ * `#635` **失败必须抛错**：旧实现把网络/HTTP 失败吞成 `[]`，设置页就分不出
+ * 「一条都没有」与「服务端没启动」—— 空态与错误态长得一模一样，用户只会以为配置丢了。
+ * 现在由调用方（设置页）把错误显示成可重试的错误态。
+ */
 export async function listSiteCustomize(): Promise<SiteCustomize[]> {
+  let r: Response;
   try {
-    const r = await fetch(ENDPOINT, { cache: 'no-store' });
-    if (!r.ok) throw new SiteCustomizeError(`site-customize ${r.status}`, r.status);
-    const j = (await readJson(r)) as { items?: SiteCustomize[] } | null;
-    return Array.isArray(j?.items) ? j.items : [];
-  } catch {
-    return [];
+    r = await fetch(ENDPOINT, { cache: 'no-store' });
+  } catch (e) {
+    throw new SiteCustomizeError(`无法连接服务端（${e instanceof Error ? e.message : String(e)}）`, 0);
   }
+  if (!r.ok) throw new SiteCustomizeError(`site-customize ${r.status}`, r.status);
+  const j = (await readJson(r)) as { items?: SiteCustomize[] } | null;
+  return Array.isArray(j?.items) ? j.items : [];
 }
 
 /** 保存（空内容 ⇒ 服务端按删除处理）。成功后清缓存并通知订阅者。 */
@@ -104,9 +118,28 @@ export async function removeSiteCustomize(host: string): Promise<boolean> {
     const r = await fetch(`${ENDPOINT}?host=${encodeURIComponent(host)}`, { method: 'DELETE' });
     const j = (await readJson(r)) as { ok?: boolean } | null;
     byUrl.clear();
+    // `#635` 配置已不存在 ⇒ 停用痕迹一并清掉：否则之后重新新增同名站点会「看起来默认是关的」
+    if (j?.ok === true) forgetDisabledHost(host);
     notify();
     return j?.ok === true;
   } catch {
     return false;
   }
+}
+
+/**
+ * `#635` 读该站点的启用态（本机偏好，见 `utils/site-customize-manage.ts` 模块头）。
+ * 设置页用它渲染开关；实际注入路径由 `fetchSiteCustomize` 统一过滤。
+ */
+export const isSiteCustomizeEnabled = isEnabledPersisted;
+
+/**
+ * `#635` 切换启用态。落盘后清缓存并广播，让阅读器/内置浏览器按新状态重建。
+ * 返回落盘后的停用清单（设置页可据此刷新所有行的开关，无需各自再读 localStorage）。
+ */
+export function setSiteCustomizeEnabled(host: string, enabled: boolean): string[] {
+  const list = persistEnabled(host, enabled);
+  byUrl.clear();
+  notify();
+  return list;
 }

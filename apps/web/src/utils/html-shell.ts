@@ -560,6 +560,8 @@ export function buildSourceRunBridge(): string {
  * rollup `copyFileSync is not exported` 构建失败（2026-10-08 实测）。
  */
 import { bodyUsesHls, bodyHasHlsLib, MEDIA_EXT_RE, MEDIA_HINT_RE } from '@yuedu/core/media-shape';
+// `#627` 远端字体失效 ⇒ 本地系统字体栈回落（只对声明了远程 @font-face 的页面注入）
+import { planFontFallback } from './font-fallback';
 export { bodyUsesHls, bodyHasHlsLib, MEDIA_EXT_RE, MEDIA_HINT_RE };
 
 /**
@@ -1582,14 +1584,29 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
   const headInject =
     WRITE_GUARD + META + tag + '<style>' + buildStyle(opts.capTallImages !== false) + '</style>' +
     STORAGE + NAV + LAYERVP + WHEEL + LIVE + HLS + SRUN + OPTIMG + RES + NET + RDR + (opts.extraHead ?? '');
+  /**
+   * `#627` 字体回落件**放在 `</head>` 之前**（页面自带 `<style>` 之后），
+   * 这样本地别名 `@font-face` 才能覆盖页面里失效的远程声明。
+   * 页面没有远程 `@font-face` ⇒ `planFontFallback` 返回 null ⇒ 一字不加。
+   */
+  const fontPlan = planFontFallback(raw);
+  const fontInject = fontPlan
+    ? '<style>' + fontPlan.css + '</style><script>' + fontPlan.script + '<\/script>'
+    : '';
   const tailInject = opts.extraBody ?? '';
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后
-    const withHead = hasHead
+    let withHead = hasHead
       ? raw.replace(/<head([^>]*)>/i, '<head$1>' + headInject)
-      : raw.replace(/<html([^>]*)>/i, '<html$1><head>' + headInject + '</head>');
+      : raw.replace(/<html([^>]*)>/i, '<html$1><head>' + headInject + fontInject + '</head>');
+    if (hasHead && fontInject) {
+      // 正常完整文档：插到 head 末尾；极少数没有 `</head>` 的残缺页则退回插在 head 开头
+      withHead = /<\/head>/i.test(withHead)
+        ? withHead.replace(/<\/head>/i, fontInject + '</head>')
+        : withHead.replace(/<head([^>]*)>/i, '<head$1>' + headInject + fontInject);
+    }
     // 回报脚本插在 body 闭合前；没有就追加到末尾
     return /<\/body>/i.test(withHead) ? withHead.replace(/<\/body>/i, tailInject + '</body>') : withHead + tailInject;
   }
-  return '<!doctype html><html><head>' + headInject + '</head><body>' + raw + tailInject + '</body></html>';
+  return '<!doctype html><html><head>' + headInject + fontInject + '</head><body>' + raw + tailInject + '</body></html>';
 }
