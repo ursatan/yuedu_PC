@@ -1203,7 +1203,8 @@ export function createHttpClient(  _defaultHeaders: Record<string, string> = {},
             const out = await fetchOnce(url, opts, controller.signal);
             if (attempt > 1) netStats.retryRecovered++;
             // `#200`：成功 ⇒ 清零该域名的连续失败计数（熔断器恢复）
-            noteTrafficResult(host, { ok: true });
+            // `#708`：非必需探测（如 Reload 的 HEAD）不计入熔断，见 HttpRequestOptions.countBreaker
+            if (opts.countBreaker !== false) noteTrafficResult(host, { ok: true });
             // ★ `#151`：gatekeeper 挑战自动解证（403+JSON `challenge_required` ⇒ PoW ⇒ 重试一次）；
             //   非 403 / 非该形态的响应原样透传（见 maybeSolveGatekeeper 头注释）
             const gk = await maybeSolveGatekeeper(url, out, opts, controller.signal);
@@ -1220,7 +1221,10 @@ export function createHttpClient(  _defaultHeaders: Record<string, string> = {},
             const aborted = controller.signal.aborted || /abort/i.test((e as Error)?.name ?? '');
             const code = netErrCode(e);
             // `#200`：超时计入熔断（连续 6 次 ⇒ 暂停该域名 40s）
-            if (guardV2Enabled()) noteTrafficResult(host, { ok: false, timedOut: aborted || code === 'ETIMEDOUT' });
+            // `#708`：HEAD 这类「非必需探测」不计入（否则会把同域名下能成功的 GET 一起打死）
+            if (guardV2Enabled() && opts.countBreaker !== false) {
+              noteTrafficResult(host, { ok: false, timedOut: aborted || code === 'ETIMEDOUT' });
+            }
             const retryable = !aborted && RETRYABLE_NET_CODES.has(code);
             if (retryable && attempt < maxAttempts) {
               netStats.retries++;

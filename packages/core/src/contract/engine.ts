@@ -147,6 +147,16 @@ export interface HttpRequestOptions {
    * ⚠️ 开了它 = 该源的请求不再校验服务端身份（可被中间人替换）—— 界面必须给风险提示。
    */
   allowInsecureTls?: boolean;
+  /**
+   * `#708` **本次请求是否计入域名熔断**（缺省 true）。
+   *
+   * 为什么要能关：`Reload()`（源作者写在外链 jsLib 里）每次取脚本前都先 `java.head(url)` 拿
+   * etag，而这类外链主机（qyyuapi 系）的 HEAD 本身很慢、经常超时。HEAD 失败**不影响**后续
+   * GET 的可用性（etag 本仓根本不用于重验），却会把该域名计入「连续 6 次失败 ⇒ 暂停 40s」
+   * —— 于是几个 HEAD 探针就能把同一域名下**本可成功**的 GET（sortUrl/loginUrl）一起打死。
+   * 关掉只对「非必需的探测请求」生效（目前只有 worker `java.head`），GET/POST 仍照常计数。
+   */
+  countBreaker?: boolean;
 }
 
 export interface HttpClient {

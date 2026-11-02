@@ -19,6 +19,10 @@ import {
   netEnvFacts,
   resetNetStats,
   defaultNetGuardConfig,
+  configureTraffic,
+  defaultTrafficConfig,
+  domainBreakerState,
+  resetTraffic,
 } from '../index';
 
 let server: Server;
@@ -267,5 +271,81 @@ test('`#470c` 媒体响应体不按文本读：返回空 body 且不触发截断
     }
   } finally {
     media.close();
+  }
+});
+
+/* ══ `#708`：HEAD 等非必需探测不得计入域名熔断（否则误伤同域 GET） ══
+ *
+ * 实证（用户 Movieffm 日志）：`Reload()` 每次先 `java.head(e)` 取 etag —— 旧实现把 HEAD
+ * 超时也计进熔断计数；外链主机慢时，几次 HEAD 超时 + GET 超时叠到 6 次 ⇒ 域名熔断 40s
+ * ⇒ 后续 sortUrl/loginUrl 全被误伤（日志 `[net-guard] 域名熔断 … 还需 33s`），而 HEAD 的
+ * etag 本仓从不用于重验 —— HEAD 失败说明不了「GET 也不可用」。
+ *
+ * 场景：造一个对 HEAD 必超时、对 GET 正常应答的本地服务器，配置小阈值熔断，验证：
+ *  · `countBreaker:false` 的 HEAD 超时后，同域 GET 不受影响（熔断不触发）；
+ *  · 对照：默认 HEAD（countBreaker=true）会把域名直接熔断（证明选项真的生效）。
+ */
+test('`#708` countBreaker:false 的 HEAD 超时不触发域名熔断；默认 HEAD 会', async () => {
+  const prevV2 = process.env.YUEDU_GUARD_V2;
+  process.env.YUEDU_GUARD_V2 = '1'; // 熔断只在 v2 护栏下生效 ⇒ 本测试必须锁定 v2
+  try {
+    // 小阈值：连续 2 次失败即熔断 120ms（数值与生产不同，语义相同）
+    const baseCfg = defaultTrafficConfig();
+    configureTraffic({
+      ...baseCfg,
+      globalMaxConcurrent: 50,
+      globalRps: 10_000,
+      domainTotal: 10,
+      domainPool: 4,
+      breaker: { consecutiveFailures: 2, cooldownMs: 5000, halfOpenConcurrency: 1, recoverStepMs: 30 },
+      instant: { ...baseCfg.instant, perDomainPool: 4, taskConcurrent: 10, taskRps: 10_000, failCooldownMs: 0 },
+      batch: { ...baseCfg.batch, perDomainPool: 4, taskConcurrent: 10, taskRps: 10_000, failCooldownMs: 0 },
+    });
+
+    // 只对 HEAD 挂起、GET 正常应答的服务器
+    const srv = createServer((req, res) => {
+      if (req.method === 'HEAD') {
+        // 故意不返回：HEAD 永远超时（模拟 Reload 取 etag 卡住的外链主机）
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('ok');
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    // 熔断按 `new URL(url).host` 计数 —— 本机实测时 host 带端口，不能只写 `127.0.0.1`
+    const host = `127.0.0.1:${port}`;
+    try {
+      const http = createHttpClient();
+      assert.equal(domainBreakerState(host).open, false, '初始不应熔断');
+
+      // ① 非必需 HEAD（countBreaker:false）超时两次 ⇒ 不得熔断，GET 照常成功
+      for (let i = 0; i < 2; i++) {
+        await assert.rejects(
+          () => http.request(`${baseUrl}/probe`, { method: 'HEAD', timeout: 120, countBreaker: false }),
+          /超时/,
+        );
+      }
+      assert.equal(domainBreakerState(host).open, false, '非必需 HEAD 失败不得触发熔断（否则 GET 被误伤）');
+      const ok = await http.request(`${baseUrl}/probe`, { timeout: 2000 });
+      assert.equal(ok.status, 200, '同域 GET 必须不受 HEAD 超时影响');
+
+      // ② 对照：默认 HEAD（countBreaker=true）两次超时 ⇒ 域名熔断
+      for (let i = 0; i < 2; i++) {
+        await assert.rejects(
+          () => http.request(`${baseUrl}/probe2`, { method: 'HEAD', timeout: 120 }),
+          /超时/,
+        );
+      }
+      assert.equal(domainBreakerState(host).open, true, '默认 HEAD 仍计入熔断（选项必须真的生效）');
+    } finally {
+      srv.closeAllConnections?.();
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  } finally {
+    if (prevV2 === undefined) delete process.env.YUEDU_GUARD_V2;
+    else process.env.YUEDU_GUARD_V2 = prevV2;
+    resetTraffic();
   }
 });

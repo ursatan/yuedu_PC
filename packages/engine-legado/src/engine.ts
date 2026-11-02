@@ -888,6 +888,8 @@ function makeEnv(
           timeout,
           // `#387c`：worker 侧 `java.get/post` 要求不跟随重定向（manual）——必须透到 HttpClient
           ...(r.redirect ? { redirect: r.redirect } : {}),
+          // `#708`：`Reload()` 的 HEAD 只是 etag 探测，失败不该把同域名下能成功的 GET 一起熔断
+          countBreaker: r.method !== 'HEAD',
         });
         harvestCookies(ctx, resp);
         // HttpResponse.body 可能是 ArrayBuffer（二进制模式）；脚本按字符串用 → UTF-8 解码

@@ -3400,7 +3400,17 @@ app.post<{
     ...(req.body?.deltaY !== undefined ? { deltaY: Number(req.body.deltaY) } : {}),
   });
   if (!ok) {
-    return reply.code(400).send({ ok: false, error: 'VERIFY_INPUT_FAILED', message: '验证会话已结束或浏览器不可用' });
+    /**
+     * `#710` **把真实原因带回前端**：老实现恒定一句「验证会话已结束或浏览器不可用」，
+     * 而实际可能是「验证浏览器启动失败（CDP 连接超时）」。用户看到的两个错误自相矛盾
+     * （浮层标题说启动失败，输入框又说会话结束），日志里也分不清是哪一类。
+     */
+    const meta = getVerification(req.params.id);
+    const message =
+      meta?.phase === 'failed' && meta.error
+        ? `${meta.error}（点「刷新」会重新拉起浏览器）`
+        : '验证会话已结束或浏览器不可用';
+    return reply.code(400).send({ ok: false, error: 'VERIFY_INPUT_FAILED', message });
   }
   return { ok: true };
 });

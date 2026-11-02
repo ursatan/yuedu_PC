@@ -285,20 +285,43 @@ export class CdpClient {
     });
   }
 
-  static async connect(wsUrl: string, timeoutMs = 8000): Promise<CdpClient> {
-    const ws = new WebSocket(wsUrl);
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('CDP 连接超时')), timeoutMs);
-      ws.addEventListener('open', () => {
-        clearTimeout(t);
-        resolve();
-      });
-      ws.addEventListener('error', () => {
-        clearTimeout(t);
-        reject(new Error('CDP 连接失败'));
-      });
-    });
-    return new CdpClient(ws);
+  /**
+   * `#710` 连接**失败即重试一次**。
+   *
+   * 用户实测（Aff）：Chromium 进程起来了（`DevToolsActivePort` 已写、窗口是 about:blank），
+   * 但 `boot` 在 attach 阶段抛错 ⇒ 浮层「验证浏览器启动失败」。
+   * 冷启动（大 profile / 组件更新 / 机械盘）时，调试端口刚开的主线程常常几十秒内都很忙，
+   * 8s 的连接窗口会白丢一次。连接失败**没有副作用**（没建会话、没注入脚本），重试是安全的；
+   * 反倒是把「慢」当「死」，代价是用户重新过闸。
+   */
+  static async connect(wsUrl: string, timeoutMs = 8000, attempts = 2): Promise<CdpClient> {
+    let lastErr = new Error('CDP 连接失败');
+    for (let i = 0; i < Math.max(1, attempts); i += 1) {
+      const ws = new WebSocket(wsUrl);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error('CDP 连接超时')), timeoutMs);
+          ws.addEventListener('open', () => {
+            clearTimeout(t);
+            resolve();
+          });
+          ws.addEventListener('error', () => {
+            clearTimeout(t);
+            reject(new Error('CDP 连接失败'));
+          });
+        });
+        return new CdpClient(ws);
+      } catch (e) {
+        lastErr = e instanceof Error ? e : new Error(String(e));
+        try {
+          ws.close();
+        } catch {
+          /* 已关闭 */
+        }
+        if (i + 1 < attempts) await sleep(600);
+      }
+    }
+    throw lastErr;
   }
 
   send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<T> {
@@ -469,7 +492,16 @@ export function prepareProfile(profileDir: string): void {
 export async function spawnBrowser(
   exe: string,
   profileDir: string,
-  opts: { headless: boolean; extraArgs?: string[] },
+  opts: {
+    headless: boolean;
+    extraArgs?: string[];
+    /**
+     * `#710` 「等调试端口」的软上限（硬上限仍是 `max(3×, 30s)`，见 `waitForDevToolsPort`）。
+     * 有头验证窗传 15s（硬上限 45s）：它前面有浮层的「正在拉起验证浏览器…」，多等不伤体验；
+     * 而一旦判失败，用户要重新过闸 —— 代价远高于多等 20s。
+     */
+    startTimeoutMs?: number;
+  },
 ): Promise<{ child: ChildProcess; port: number; wsPath: string }> {
   prepareProfile(profileDir);
   /**
@@ -516,8 +548,35 @@ export async function spawnBrowser(
   if (opts.extraArgs?.length) args.push(...opts.extraArgs.filter((a) => typeof a === 'string' && a));
   args.push('about:blank');
   const child = spawn(exe, args, { stdio: 'ignore', windowsHide: opts.headless });
-  const { port, wsPath } = await waitForDevToolsPort(profileDir, 10_000, () => child.exitCode === null && !child.killed);
-  return { child, port, wsPath };
+  const startTimeoutMs = opts.startTimeoutMs ?? 10_000;
+  const t0 = Date.now();
+  try {
+    const { port, wsPath } = await waitForDevToolsPort(profileDir, startTimeoutMs, () => child.exitCode === null && !child.killed);
+    // `#710` 启动耗时留痕：慢启动（>软上限）时用户下次贴日志就能直接看出预算是否还够
+    const cost = Date.now() - t0;
+    if (cost > startTimeoutMs) {
+      console.warn(`[yuedu] 浏览器启动耗时 ${cost}ms（软上限 ${startTimeoutMs}ms，硬上限 ${Math.max(startTimeoutMs * 3, 30_000)}ms）`);
+    }
+    return { child, port, wsPath };
+  } catch (e) {
+    /**
+     * `#710` **失败必须收掉这只新进程**。
+     *
+     * 用户实测（Aff）：浮层报「验证浏览器启动失败」，而桌面上留着一个标题为【无标题】的
+     * Chromium 空窗（`about:blank`）—— 就是这里：`spawnBrowser` 抛错后 child 无人管。
+     * 它还会**占着 profile 的单例锁**，让下一次「重新拉起」被启动器合并后退出
+     * （表现为 `浏览器进程已退出（未开启调试端口）`）。
+     */
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn(`[yuedu] 浏览器启动失败（${Date.now() - t0}ms，pid=${String(child.pid)}）：${msg} ⇒ 结束残留进程（避免留下空窗/占锁）`);
+    try {
+      child.kill();
+    } catch {
+      /* 已经退出 */
+    }
+    await reapProfileProcesses(profileDir, 2000).catch(() => 0);
+    throw e;
+  }
 }
 
 /** target 是否还在（复用 tab 前确认，避免对着已关闭的 target 发命令） */
@@ -1142,6 +1201,8 @@ export interface AcquireOptions {
    * 反爬重放 / 内嵌验证窗传 `false`：窗口在屏幕外，抢前台只会让它闪出来。
    */
   bringToFront?: boolean;
+  /** `#710` 等调试端口的软上限（仅新建进程时生效；见 `spawnBrowser`） */
+  startTimeoutMs?: number;
 }
 
 /**
@@ -1224,6 +1285,7 @@ async function acquireLocked(key: string, opts: AcquireOptions = {}): Promise<{ 
       l = await spawnBrowser(exe, profileDir, {
         headless: opts.headless === true,
         ...(opts.extraArgs?.length ? { extraArgs: opts.extraArgs } : {}),
+        ...(opts.startTimeoutMs ? { startTimeoutMs: opts.startTimeoutMs } : {}),
       });
     } catch (e) {
       // 并发/上一只正在退出时 profile 被占用 ⇒ 复查一次：别人已经拉起来了就直接复用

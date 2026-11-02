@@ -16,6 +16,8 @@
  *  - searchUrl 同走 AnalyzeUrl（无 `::` 逻辑）。
  */
 
+import { createHash } from 'node:crypto';
+
 import {
   AnalyzeRule,
   createJsEvaluator,
@@ -31,6 +33,10 @@ import {
   resolveJsLibText,
   // `#381`：映射表/单 URL 的 URL 收集（primeJsLib 预下载用）
   jsLibUrls,
+  // `#708`：外链脚本取数的「重试 + 总预算」——与 worker 的 `java.importScript` 同一份策略
+  fetchScriptTextRetry,
+  SCRIPT_FETCH_POLICY,
+  type ScriptFetchAttempt,
   curlSyncFetch,
   type AnalyzeEnv,
   type EngineContext,
@@ -59,6 +65,23 @@ export function warnOnce(key: string, msg: string): void {
 
 /** jsLib 远程下载缓存（进程内；上游 `SharedJsScope` 也是按 md5(url) 缓存） */
 const jsLibCache = new Map<string, string>();
+
+/**
+ * `#708` **失败负缓存 + 在飞去重**（与 `engine-legado` 的 `jsLibFailedAt` 同语义）。
+ *
+ * 为什么必须有：Movieffm 这类源的 `loginUrl`/`sortUrl` 每个动作都会重建 env 并 prime 一次；
+ * 外链主机慢时，一次用户操作里的 home/category 并发 prime 会对**同一个 URL** 叠出 6 次 12s
+ * 超时 ⇒ 直接触发「同域名连续 6 次失败 ⇒ 全局熔断 40s」⇒ 后续 sortUrl/loginUrl 全被误伤。
+ * 失败负缓存把「一次行动里反复打同一个死站」挡住，在飞去重让并发调用只发一次网络请求。
+ */
+const jsLibFailedAt = new Map<string, number>();
+const JSLIB_FAIL_TTL_MS = 5 * 60_000;
+const jsLibInFlight = new Map<string, Promise<void>>();
+/** 跨进程持久层（与 `engine-legado` 同一前缀/键算法 ⇒ 两引擎共用一份下载结果） */
+const JSLIB_STORE_PREFIX = 'jslib:';
+function jsLibStoreKey(url: string): string {
+  return JSLIB_STORE_PREFIX + createHash('md5').update(String(url), 'utf-8').digest('hex');
+}
 
 /**
  * `#344` jsLib 归一 —— 走 core `resolveJsLibText`（唯一实现），下载器用共用同步取文。
@@ -103,23 +126,71 @@ export async function primeJsLib(ctx: EngineContext, rule: RssSourceRule): Promi
   await Promise.all(
     urls.map(async (u) => {
       if (jsLibCache.has(u)) return;
-      // jsLib 里的 URL 常含**中文路径**（qyyuapi.com/dy/js/剧迷/jsLib.js）——
-      // encodeURI 只编码非 ASCII 与空格，不破坏结构；已编码的 % 序列原样保留。
-      const url = encodeURI(u);
-      try {
-        const resp = await ctx.http.request(url, {
-          method: 'GET',
-          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36' },
-        });
-        const body = typeof resp.body === 'string' ? resp.body : Buffer.from(resp.body).toString('utf-8');
-        if (resp.status >= 200 && resp.status < 300 && body) {
-          jsLibCache.set(u, body);
-        } else {
-          warnOnce(`jslib-prime:${u}`, `jsLib 预下载失败（HTTP ${resp.status}），按无该库处理：${u}`);
+      /**
+       * `#708` **并发去重**：同一个 URL 的多个 prime（home/category/search 并发）共享一次网络请求。
+       * 否则慢主机上 6 次并发超时就会越过熔断阈值，把**别的**请求也一起熔断。
+       */
+      const running = jsLibInFlight.get(u);
+      if (running) return running;
+      const run = (async (): Promise<void> => {
+        // ① 持久层（跨进程；与 engine-legado 共用 `jslib:<md5>`）
+        try {
+          const stored = await ctx.storage.get(jsLibStoreKey(u));
+          if (typeof stored === 'string' && stored) {
+            jsLibCache.set(u, stored);
+            return;
+          }
+        } catch {
+          /* 存储读失败按「没有」处理，继续走网络 */
         }
-      } catch (e) {
-        warnOnce(`jslib-prime:${u}`, `jsLib 预下载异常：${u} · ${e instanceof Error ? e.message : String(e)}`);
-      }
+        // ② 失败负缓存（5 分钟内不再重试）
+        const failedAt = jsLibFailedAt.get(u);
+        if (failedAt !== undefined && Date.now() - failedAt < JSLIB_FAIL_TTL_MS) return;
+        // jsLib 里的 URL 常含**中文路径**（qyyuapi.com/dy/js/剧迷/jsLib.js）——
+        // encodeURI 只编码非 ASCII 与空格，不破坏结构；已编码的 % 序列原样保留。
+        const url = encodeURI(u);
+        /**
+         * `#708` 与 worker `java.importScript` 用**同一份策略**（`SCRIPT_FETCH_POLICY`）：
+         * 单次 20s、最多 3 次、总预算 45s；4xx 不重试。旧实现走 `ctx.http` 默认 12s 且不重试，
+         * 实测 qyyuapi 的 jsLib/common.js 在 12~40s 之间抖动 ⇒ 首次必死 ⇒ 熔断误伤后续请求。
+         */
+        const outcome = await fetchScriptTextRetry(async (timeoutMs): Promise<ScriptFetchAttempt> => {
+          const resp = await ctx.http.request(url, {
+            method: 'GET',
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            },
+            timeout: timeoutMs,
+          });
+          const body = typeof resp.body === 'string' ? resp.body : Buffer.from(resp.body).toString('utf-8');
+          return { text: body, code: resp.status };
+        });
+        if (!outcome.text.trim()) {
+          jsLibFailedAt.set(u, Date.now());
+          /**
+           * 失败必须带上每次的原因（超时/DNS/4xx/空体）——旧日志只有一句「异常」，
+           * #636 卡两轮就是因为「12s 超时」和「站点回空」在日志里长得一样。
+           */
+          warnOnce(`jslib-prime:${u}`, `jsLib 预下载失败（${outcome.failure || '内容为空'}），按无该库处理：${u}`);
+          return;
+        }
+        jsLibCache.set(u, outcome.text);
+        jsLibFailedAt.delete(u);
+        try {
+          await ctx.storage.set(jsLibStoreKey(u), outcome.text);
+        } catch {
+          /* 落盘失败只是下次要重下，不影响本次 */
+        }
+        if (outcome.attempts > 1) {
+          console.log(`[rss] jsLib 第 ${outcome.attempts} 次尝试成功（预算 ${SCRIPT_FETCH_POLICY.totalBudgetMs}ms）：${u.slice(0, 110)}`);
+        }
+      })();
+      const wrapped = run.finally(() => {
+        jsLibInFlight.delete(u);
+      });
+      jsLibInFlight.set(u, wrapped);
+      return wrapped;
     }),
   );
 }
@@ -504,12 +575,26 @@ export function makeRssEnv(
         warn: (m) => warnOnce('rule-bridge', m),
       }),
       http: async (r) => {
+        /**
+         * `#708` **把 worker 点名的超时透到 HttpClient**（本引擎此前漏了这一步，与 legado 漂移）。
+         *
+         * 后果（用户 Movieffm 日志实证）：worker 的 `java.head` 固定 8s、`java.importScript`
+         * 每次尝试 20s，但这条 wrapper 一律落到网络层的 class 默认 **12s** ⇒
+         * `[rpc-http] HEAD … 请求超时（>12000ms）` 与 loginUrl「3 次尝试全空」。
+         * 仍不得超过本次行动的剩余预算（`ctx.deadlineAt`），否则整体超时语义会被打穿。
+         */
+        const asked = Number(r.timeout);
+        const remain = ctx.deadlineAt ? Math.max(1_000, ctx.deadlineAt - Date.now()) : 60_000;
+        const timeout = Number.isFinite(asked) && asked > 0 ? Math.min(asked, remain) : Math.min(60_000, remain);
         const resp = await ctx.http.request(r.url, {
           method: r.method,
           headers: r.headers,
           ...(r.body !== undefined ? { body: r.body } : {}),
+          timeout,
           // `#387c`：worker 侧 `java.get/post` 要求不跟随重定向（manual）——必须透到 HttpClient
           ...(r.redirect ? { redirect: r.redirect } : {}),
+          // `#708`：HEAD 是 Reload 的可选 etag 探测，失败不得把同域名下能成功的 GET 一起熔断
+          countBreaker: r.method !== 'HEAD',
         });
         const body = typeof resp.body === 'string' ? resp.body : Buffer.from(resp.body).toString('utf-8');
         return { status: resp.status, headers: resp.headers, body };

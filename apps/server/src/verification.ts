@@ -28,6 +28,7 @@ import {
   getSession,
   minimizeWindow,
   moveWindowOffscreen,
+  release,
   sessionKeyOf,
   type BrowserSession,
 } from './browser-session';
@@ -83,6 +84,16 @@ interface Live {
   cdpFails?: number;
   /** 会话 id（`noteCdpResult` 收摊时用） */
   id: string;
+  /**
+   * `#710` boot 是否正在跑。
+   * 失败后用户点「刷新」会重新拉起浏览器；这个标志防止「启动中又点刷新」叠出第二只
+   * （同 profile 单例锁会把后来的顶掉，反而更像「启动失败」）。
+   */
+  bootRunning?: boolean;
+  /** `#710` 本次 boot 是否复用了已有浏览器（false = 这次新拉起的进程，失败时要收掉避免空窗） */
+  bootReused?: boolean;
+  /** `#710` 重启中（`rebootLive` 的防重入） */
+  rebooting?: boolean;
 }
 
 const lives = new Map<string, Live>();
@@ -376,42 +387,133 @@ export async function openVerification(opts: {
     height: 720,
     offscreen: false,
   };
-  let markReady = (): void => undefined;
-  const ready = new Promise<void>((r) => {
-    markReady = r;
-  });
   // 占位：让 `verificationForSource` / `getVerification` 在浏览器就绪前就有答案（接线用）
   // `#657`：带上 `id` 与 `cdpFails`，僵尸检测（noteCdpResult）才能在收摊时定位会话
-  const shell = { id, meta, subs: new Set(), unsub: [], ready, markReady, cdpFails: 0 } as unknown as Live;
+  // `#710`：`ready` 门由 `resetReady` 统一建（失败重开时也要能重建）
+  const shell = { id, meta, subs: new Set(), unsub: [], ready: Promise.resolve(), markReady: (): void => undefined, cdpFails: 0 } as unknown as Live;
   lives.set(id, shell);
   bySource.set(sourceId, id);
 
-  void boot(id, { sourceId, url, offscreen: opts.offscreen !== false })
-    .catch((e: unknown) => {
-      const msg = e instanceof Error ? e.message : String(e);
-      meta.phase = 'failed';
-      meta.error = msg;
-      broadcast(shell, { type: 'phase', phase: 'failed', error: msg });
-    })
-    .finally(() => {
-      // 成功/失败都要开门：否则前端会永远等在这扇门上（表现为浮层一直转圈）
-      markReady();
-    });
+  /**
+   * `#710` 启动统一走 `runBoot`：它负责「开门、失败留痕、失败收进程、可重开」。
+   * 老实现把这几件事散在 `openVerification` 与 `boot` 两处 ⇒ 失败路径没人管。
+   */
+  resetReady(shell);
+  void runBoot(shell, { sourceId, url, offscreen: opts.offscreen !== false });
 
   return meta;
 }
 
-async function boot(id: string, opts: { sourceId: string; url: string; offscreen: boolean }): Promise<void> {
-  const shell = lives.get(id);
-  if (!shell) return;
+/** `#710` 重设 boot 完成门（重开时前端可能还挂在旧的 `ready` 上） */
+function resetReady(live: Live): void {
+  let markReady = (): void => undefined;
+  const ready = new Promise<void>((r) => {
+    markReady = r;
+  });
+  live.ready = ready;
+  live.markReady = markReady;
+}
+
+/**
+ * `#710` 跑一次 boot：调度、失败留痕、失败收尾。
+ *
+ * **为什么失败要收掉浏览器**：用户实测（Aff）浮层报「验证浏览器启动失败」时，桌面上还留着一个
+ * 【无标题】空窗（about:blank）。那是这只**新拉起**的进程：boot 抛错后没人再管它。
+ * 它既占屏幕又占 profile 单例锁（下次重开会被启动器合并后退出 ⇒ 又报「未开启调试端口」）。
+ * 复用的旧浏览器（`reused=true`，可能正被反爬重放用着）不动。
+ */
+async function runBoot(live: Live, opts: { sourceId: string; url: string; offscreen: boolean }): Promise<void> {
+  if (live.bootRunning) return;
+  live.bootRunning = true;
+  const t0 = Date.now();
+  try {
+    await bootInto(live, opts, t0);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    live.meta.phase = 'failed';
+    live.meta.error = msg;
+    broadcast(live, { type: 'phase', phase: 'failed', error: msg });
+    console.warn(`[verify] 验证浏览器启动失败（${Date.now() - t0}ms，源 ${opts.sourceId}）：${msg}`);
+    if (live.session && live.bootReused === false) {
+      const key = live.session.key;
+      // 有界收尾：失败路径上最多多等 killSession 的 ~10s（前端此时已经看到 failed 文案）
+      await release(key, { keepProfile: true }).catch(() => undefined);
+      console.warn(`[verify] 已结束本次新拉起的浏览器（避免留下空窗/占锁）：${key}`);
+    }
+  } finally {
+    live.bootRunning = false;
+    // 成功/失败都要开门：否则前端会永远等在这扇门上（表现为浮层一直转圈）
+    live.markReady();
+  }
+}
+
+/**
+ * `#710` 失败态下重新拉起浏览器（复用**同一个会话 id**）。
+ *
+ * 为什么需要：浮层里的「刷新」按钮走的是 `/api/verify/:id/navigate`。失败态下 `live.cdp`
+ * 是 undefined ⇒ 老实现直接 `return false` ⇒ `VERIFY_NAV_FAILED`，用户只能关掉浮层重来。
+ * 这里把「刷新」升级成「重新拉起」：前端不用换 sessionId，画面继续用同一条 SSE。
+ */
+function rebootLive(live: Live, url: string): boolean {
+  if (live.rebooting || live.bootRunning) return true; // 已经在启动/重开 ⇒ 当前端点在语义上已成功
+  live.rebooting = true;
+  live.meta.phase = 'starting';
+  delete live.meta.error;
+  if (url) live.meta.url = url;
+  broadcast(live, { type: 'phase', phase: 'starting', ...(url ? { url } : {}) });
+  void runBoot(live, { sourceId: live.meta.sourceId, url, offscreen: live.meta.offscreen }).finally(() => {
+    live.rebooting = false;
+  });
+  return true;
+}
+
+/** 清掉上一轮的 CDP 句柄/定时器/订阅（重开前必须做，否则会用到僵尸连接与重复事件） */
+function dropBootArtifacts(live: Live): void {
+  if (live.timer) {
+    clearInterval(live.timer);
+    live.timer = undefined;
+  }
+  for (const u of live.unsub) {
+    try {
+      u();
+    } catch {
+      /* 忽略 */
+    }
+  }
+  live.unsub = [];
+  try {
+    live.cdp?.close();
+  } catch {
+    /* 已断开 */
+  }
+  // 运行时各消费点都有 `if (!live.cdp)` 守卫；这里的类型断言只为表达「回到未就绪态」
+  (live as unknown as { cdp?: CdpClient }).cdp = undefined;
+  live.casting = false;
+}
+
+async function bootInto(
+  live: Live,
+  opts: { sourceId: string; url: string; offscreen: boolean },
+  t0: number,
+): Promise<void> {
+  /** `#710` 分阶段耗时留痕：下次用户贴日志时能一眼看出卡在「端口/连接/target/导航」哪一步 */
+  const mark = (stage: string, extra = ''): void => {
+    console.log(`[verify] boot ${stage} +${Date.now() - t0}ms${extra ? ` · ${extra}` : ''}`);
+  };
+  dropBootArtifacts(live);
   const exe = findFullChromium();
   if (!exe) throw new Error('未找到可用的完整浏览器（Chrome/Chromium/Edge）；可设 YUEDU_CHROMIUM_PATH_FULL 指定');
 
   // 与登录窗/反爬重放**同一只**浏览器（同 profile、同 cookie ⇒ 过一次验证，重放就能用）
+  /**
+   * ★ 这里**不传 `url`**（`#710`）：`finishAcquire` 会先开一条 CDP、建 target、导航，
+   * 紧接着下面的 `attachPageSession` 又开一条 CDP 再认领 —— 冷启动时每一步都可能超时。
+   * 页面统一由下面的 `Target.createTarget` 打开（本文件头 a 条：命令行 URL 不可靠），
+   * 少一次连接/导航就少一处失败面。
+   */
   const { session, reused } = await acquire(sessionKeyOf(opts.sourceId), {
     exe,
     headless: false,
-    url: opts.url,
     pinned: true,
     /**
      * `#482` 窗口**生在屏幕外**（用户口径：不要弹独立 Chrome）。
@@ -422,17 +524,25 @@ async function boot(id: string, opts: { sourceId: string; url: string; offscreen
      */
     ...(opts.offscreen ? { extraArgs: ['--window-position=-3200,-2400'] } : {}),
     bringToFront: false,
+    /** `#710` 有头验证窗多给启动预算（软 15s / 硬 45s），慢机器上别把「慢」判成「死」 */
+    startTimeoutMs: 15_000,
   });
+  live.bootReused = reused;
+  mark('acquire', `reused=${reused} port=${session.port}`);
+  session.url = opts.url;
+
   const att = await attachPageSession(session, { createUrl: opts.url });
   const { cdp, sessionId: cdpSession, targetId, created } = att;
-  shell.session = session;
-  shell.cdp = cdp;
-  shell.cdpSession = cdpSession;
-  shell.targetId = targetId;
-  shell.casting = false;
+  mark('attach', `target=${targetId.slice(0, 8)} created=${created}`);
+  live.session = session;
+  live.cdp = cdp;
+  live.cdpSession = cdpSession;
+  live.targetId = targetId;
+  live.casting = false;
 
   if (!created) {
     await cdp.send('Page.navigate', { url: opts.url }, cdpSession).catch(() => undefined);
+    mark('navigate');
   }
   await cdp.send('Page.enable', {}, cdpSession).catch(() => undefined);
   await cdp.send('Runtime.enable', {}, cdpSession).catch(() => undefined);
@@ -443,28 +553,29 @@ async function boot(id: string, opts: { sourceId: string; url: string; offscreen
      * 判据：CDP 移成功 ⇒ true；CDP 没成功但**本次是新建进程** ⇒ 启动参数已把窗口生在屏幕外，
      * 同样算 true。只有「复用已有浏览器 + CDP 也失败」才是真的会弹窗（记为 false）。
      */
-    shell.meta.offscreen = moved || !reused;
+    live.meta.offscreen = moved || !reused;
   }
   // 拉起时自带的 about:blank 收掉（但恒留 ≥1 标签页，见 `#483`）
   await closeBlankTabs(session).catch(() => undefined);
+  mark('ready');
 
-  shell.unsub.push(
+  live.unsub.push(
     cdp.subscribe('Page.screencastFrame', (params, sid) => {
       const p = params as { data?: string; sessionId?: string; metadata?: { deviceWidth?: number; deviceHeight?: number } };
       if (sid && sid !== cdpSession) return;
       const data = String(p.data ?? '');
       if (!data) return;
-      shell.meta.width = Number(p.metadata?.deviceWidth ?? shell.meta.width) || shell.meta.width;
-      shell.meta.height = Number(p.metadata?.deviceHeight ?? shell.meta.height) || shell.meta.height;
-      shell.meta.lastFrameAt = Date.now();
+      live.meta.width = Number(p.metadata?.deviceWidth ?? live.meta.width) || live.meta.width;
+      live.meta.height = Number(p.metadata?.deviceHeight ?? live.meta.height) || live.meta.height;
+      live.meta.lastFrameAt = Date.now();
       // ★ 必须 ack，否则 Chrome 认为上一帧还没被消费，**后续帧全部停发**
       void cdp.send('Page.screencastFrameAck', { sessionId: p.sessionId ?? sid ?? '' }, cdpSession).catch(() => undefined);
-      broadcast(shell, { type: 'frame', data: `data:image/jpeg;base64,${data}`, w: shell.meta.width, h: shell.meta.height });
+      broadcast(live, { type: 'frame', data: `data:image/jpeg;base64,${data}`, w: live.meta.width, h: live.meta.height });
     }),
   );
 
-  startProbe(shell);
-  if (shell.subs.size) await setCasting(shell, true);
+  startProbe(live);
+  if (live.subs.size) await setCasting(live, true);
 }
 
 export function getVerification(id: string): VerifySessionMeta | null {
@@ -503,9 +614,20 @@ export async function navigateVerification(id: string, url: string): Promise<boo
    * `#488` **等 boot 完成**：用户常常在浏览器还没拉起（3~8s）时就点了「刷新」，
    * 老实现在 `live.cdp` 还是 undefined 时直接 return false ⇒ 浮层报 `VERIFY_NAV_FAILED`
    * 且画面永远空白。boot 失败时这扇门也会开（`markReady` 在 finally）⇒ 不会永久挂住。
+   *
+   * `#710` 两处收紧：
+   *  ① 等待有界 3s —— 启动预算已放宽到软 15s/硬 45s，不能让一个 HTTP 请求挂那么久；
+   *  ② **失败态下的「刷新」= 重新拉起浏览器**（同一个 sessionId，前端无需换浮层）。
    */
-  await live.ready.catch(() => undefined);
-  if (!live.cdp) return false;
+  if (live.bootRunning) {
+    await Promise.race([live.ready.catch(() => undefined), sleep(3000)]);
+  }
+  if (live.meta.phase === 'failed' || !live.cdp) {
+    console.warn(
+      `[verify] 会话不可用（phase=${live.meta.phase}${live.meta.error ? ` · ${live.meta.error}` : ''}）⇒ 「刷新」改为重新拉起浏览器`,
+    );
+    return rebootLive(live, u);
+  }
   live.meta.url = u;
   live.meta.phase = 'starting';
   delete live.meta.clearedAt;
@@ -536,8 +658,14 @@ export interface VerifyInput {
 export async function verificationInput(id: string, ev: VerifyInput): Promise<boolean> {
   const live = lives.get(id);
   if (!live) return false;
-  // `#488` 同 `navigateVerification`：boot 未完成时等待，别让早期点击静默失败
-  await live.ready.catch(() => undefined);
+  /**
+   * `#488` 同 `navigateVerification`：boot 未完成时等待，别让早期点击静默失败。
+   * `#710` 但等待必须有界：启动预算已到软 15s/硬 45s，不能让一次点击的 HTTP 请求挂几十秒
+   * （前端本来就只在画面上有帧时才点得到；没帧时它显示的是阶段文案）。
+   */
+  if (live.bootRunning) {
+    await Promise.race([live.ready.catch(() => undefined), sleep(3000)]);
+  }
   if (!live.cdp) return false;
   const x = Number(ev.x ?? 0);
   const y = Number(ev.y ?? 0);
