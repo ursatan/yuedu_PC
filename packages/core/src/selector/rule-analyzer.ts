@@ -22,13 +22,15 @@ const WEBJS_RE = /@webjs:([\w\W]{5,})/gi;
 const PUT_RE = /@put:(\{[^}]+\})/gi;
 // {{...}} 或 @get:{...}   （对齐 AppPattern.evalPattern，带捕获组供复合段用）
 const EVAL_RE = /@get:\{([^}]+)\}|\{\{[\w\W]*?\}\}/gi;
+// `$n` 组引用（对齐 `AnalyzeRule.kt:1030` 的 `regexPattern = "\\$\\d{1,2}"`）
+const GROUP_REF_RE = /\$(\d{1,2})/g;
 
 /** 复合段片段（对齐 Legado SourceRule 的 ruleType/ruleParam 拆分） */
 export type RulePiece =
   | { type: 'text'; value: string }
   | { type: 'js'; value: string }      // {{expr}}
-  | { type: 'get'; value: string };    // @get:{key}
-// $n 组引用仅在 getStringList 的正则组场景出现，暂不建 piece（text 透传，与 Legado 非 list 回退一致）
+  | { type: 'get'; value: string }     // @get:{key}
+  | { type: 'group'; index: number; raw: string };  // $n：取上一级正则结果的第 n 组（`$0` = 整匹配）
 
 export interface Segment {
   mode: RuleMode;
@@ -39,7 +41,7 @@ export interface Segment {
   putMap: Record<string, string>;
   /**
    * M4 复合段片段（对齐 Legado makeUpRule）：存在时整段 mode='Regex'，
-   * 求值 = 依序拼接各片段（文本 / @get 变量 / {{}} JS），再对拼接结果分离 ##。
+   * 求值 = 依序拼接各片段（文本 / @get 变量 / {{}} JS / `$n` 组引用），再对拼接结果分离 ##。
    */
   pieces?: RulePiece[];
 }
@@ -93,7 +95,12 @@ export function splitRule(rule: string, seps: string[]): { parts: string[]; type
 
 /**
  * 复合段片段化（对齐 Legado splitSourceRule 的 evalMatcher 循环 + splitRegex）：
- * 字面文本 → text 片段（内嵌 $n 组引用暂以 text 透传）；@get:{k} → get；{{expr}} → js。
+ * 字面文本 → text 片段；@get:{k} → get；{{expr}} → js；`$n` → group。
+ *
+ * `$n` 规则（`AnalyzeRule.kt:744-771 splitRegex`）：
+ *  - 只扫描**首个 `##` 之前**的文本（`ruleStrArray[0]`）——`##正则##$1` 的 `$1` 属**替换串**
+ *    （JS `String.replace` 语义），必须保持字面量，不能变成组引用；
+ *  - `$n` 其余部分（含 `##…` 尾巴）原样作为 text 片段。
  */
 function buildPieces(rule: string): RulePiece[] {
   const pieces: RulePiece[] = [];
@@ -101,7 +108,20 @@ function buildPieces(rule: string): RulePiece[] {
   let start = 0;
   let m: RegExpExecArray | null;
   const addText = (s: string) => {
-    if (s) pieces.push({ type: 'text', value: s });
+    if (!s) return;
+    const hashAt = s.indexOf('##');
+    const head = hashAt >= 0 ? s.slice(0, hashAt) : s;
+    const tail = hashAt >= 0 ? s.slice(hashAt) : '';
+    const gre = new RegExp(GROUP_REF_RE.source, 'g');
+    let gs = 0;
+    let gm: RegExpExecArray | null;
+    while ((gm = gre.exec(head))) {
+      if (gm.index > gs) pieces.push({ type: 'text', value: head.slice(gs, gm.index) });
+      pieces.push({ type: 'group', index: Number(gm[1]), raw: gm[0] });
+      gs = gre.lastIndex;
+    }
+    if (head.length > gs) pieces.push({ type: 'text', value: head.slice(gs) });
+    if (tail) pieces.push({ type: 'text', value: tail });
   };
   while ((m = re.exec(rule))) {
     if ((m.index ?? 0) > start) addText(rule.slice(start, m.index));
@@ -305,7 +325,18 @@ export function splitSourceRule(ruleStr: string, isContentJson = false): Segment
     const pre = detectMode(rule, isContentJson);
     const evalRe = new RegExp(EVAL_RE.source, 'gi');
     const first = evalRe.exec(rule);
-    if (first && pre.mode !== 'Js' && (first.index === 0 || !rule.slice(0, first.index).includes('##'))) {
+    /**
+     * ★ 纯 `$n` 规则（无 `{{}}`/`@get`）：上游 `splitRegex` 在**首个 `##` 之前**见到 `$n`
+     * 就把 mode 改成 Regex（`AnalyzeRule.kt:750-753`），`getString` 的 Regex 分支是
+     * `else -> rule` ⇒ 结果就是 makeUpRule 替换后的文本。
+     * 语料实测 3 源 5 处（⚡📂️快眼小说 / ⚡📂若夏 的 `chapterName`/`chapterUrl`）——
+     * 其 `chapterList` 是正则，条目内容 = 捕获组列表，`$2` 取第 2 组。
+     */
+    const hasGroupRef = /\$[0-9]{1,2}/.test(rule.split('##')[0] ?? '');
+    if (
+      hasGroupRef ||
+      (first && pre.mode !== 'Js' && (first.index === 0 || !rule.slice(0, first.index).includes('##')))
+    ) {
       segments.push({ mode: 'Regex', rawRule: rule, isCss: false, putMap, pieces: buildPieces(rule) });
       return;
     }

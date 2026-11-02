@@ -1702,6 +1702,14 @@ function makeJavaStub(
     baseHeaders?: () => Record<string, string>;
     /** 同步传输与响应回调（`syncFetch` 注入 + Set-Cookie 回收），透传给每次 syncHttp 调用 */
     sync?: Parameters<typeof syncHttp>[5];
+    /** `java.refreshBookInfo/Toc/Content` —— 宿主发刷新事件（服务端无 UI，由引擎记录/落变量） */
+    onRefreshBook?: (kind: 'info' | 'toc' | 'content') => void;
+    /** `java.canOpenSourceUi()` —— 宿主是否具备打开源网页/视频的能力（缺省 false） */
+    canOpenSourceUi?: () => boolean;
+    /** `java.getSource()` —— 返回源桩（BaseSource，只读快照；缺省用无源兜底桩） */
+    getSource?: () => unknown;
+    /** `java.getTag()` —— 源名（`BookSource.getTag()` = `bookSourceName`） */
+    getTag?: () => string;
   } = {},
 ): Record<string, unknown> {
   // `#411` 文件 API（同一份判据给 java.importScript/cacheFile/readTxtFile/deleteFile 四个键）
@@ -1930,6 +1938,67 @@ function makeJavaStub(
     },
     // 读 Cookie（Legado JsExtensions.kt:449-462 java.getCookie(tag, key?) → CookieStore）
     getCookie: (tag: unknown, key?: unknown) => hooks.getCookie?.(String(tag ?? ''), key == null ? undefined : String(key)) ?? '',
+    /**
+     * `java.getSource()` / `java.getTag()`（上游 `JsExtensions.kt:127-128`）：
+     * `getSource` 返回**当前源对象**（BaseSource），`getTag` 返回 `BookSource.getTag()` = `bookSourceName`。
+     *
+     * 宿主没注入时给「无源兜底桩」——与 `bindings.source` 的缺省形态同一份，
+     * 保证脚本里 `java.getSource().getKey()` 至少不 TypeError（露出的信息为空是正确的：确实没有源）。
+     */
+    getSource: () => {
+      try {
+        return hooks.getSource?.() ?? defaultSourceStub;
+      } catch {
+        return defaultSourceStub;
+      }
+    },
+    getTag: () => {
+      try {
+        return String(hooks.getTag?.() ?? '');
+      } catch {
+        return '';
+      }
+    },
+    /**
+     * `java.canOpenSourceUi()` —— ⚠️ 上游是 `private`（`JsExtensions.kt:1299`），JS 侧其实**调不到**。
+     * 本仓把它作为**可注入能力**暴露，只是为了兼容那些按「有就用、没有就跳过」写的源：
+     * 宿主没注入 ⇒ `false`（宁可让源早退，也不要它以为能弹窗而把流程走死）。
+     */
+    canOpenSourceUi: () => {
+      try {
+        return hooks.canOpenSourceUi?.() === true;
+      } catch {
+        return false;
+      }
+    },
+    /**
+     * `java.refreshBookInfo()` / `refreshBookToc()` / `refreshContent()`（上游 `:157-167`）：
+     * 上游只是 `EventBus.post(REFRESH_*, true)`（通知 App 重拉详情/目录/正文），**返回 Unit、不抛**。
+     * 服务端没有阅读界面 ⇒ 交宿主回调（引擎记事件/落变量），脚本侧保持「调用即成功」。
+     */
+    refreshBookInfo: () => {
+      try { hooks.onRefreshBook?.('info'); } catch { /* 宿主回调不得影响脚本 */ }
+      return '';
+    },
+    refreshBookToc: () => {
+      try { hooks.onRefreshBook?.('toc'); } catch { /* 同上 */ }
+      return '';
+    },
+    refreshContent: () => {
+      try { hooks.onRefreshBook?.('content'); } catch { /* 同上 */ }
+      return '';
+    },
+    /**
+     * `java.getVerificationCode(imageUrl)`（上游 `:442-449`）：弹图片验证码对话框、**阻塞等人输入**，
+     * 用户取消时上游 `check(result is Response)` 抛错。服务端没有交互通道 ⇒ 必须**明确失败**
+     * （不能落 Proxy 兜底静默返回空串 —— 那会让登录脚本把空验证码提交上去，看起来像「密码错」）。
+     * 错误文案里带 API 名：`login-flow` 的 `needBrowserFromError` 靠它把流程改判为「需浏览器」。
+     */
+    getVerificationCode: (_imageUrl: unknown): string => {
+      throw new Error(
+        'java.getVerificationCode 需要浏览器交互（当前非登录通道不支持；请改用 startBrowserAwait 的登录流程）',
+      );
+    },
     /**
      * `#411` —— 脚本文件 API（`JsExtensions.kt:455-493` / `:826-851`）。
      *
@@ -2693,6 +2762,17 @@ export interface JsEvalOptions {
    * 引擎用它记录 URL，登录流程据此把登录页交给前端打开（人工/验证码）。
    */
   onBrowserOpen?: (url: string, kind?: BrowserOpenKind) => void;
+  /**
+   * `java.refreshBookInfo()/refreshBookToc()/refreshContent()` —— 上游只是发 EventBus 刷新事件。
+   * 服务端没有阅读界面：引擎把它记成事件（日志 + 变量袋标记），前端/上层可据此决定重拉。
+   */
+  onRefreshBook?: (kind: 'info' | 'toc' | 'content') => void;
+  /** `java.canOpenSourceUi()` —— 宿主是否具备打开源网页/视频的能力（缺省 false；上游本为 private） */
+  canOpenSourceUi?: () => boolean;
+  /** `java.getSource()` —— 返回当前源桩（BaseSource 只读视图） */
+  getSource?: () => unknown;
+  /** `java.getTag()` —— 源名（上游 `BookSource.getTag()` = `bookSourceName`） */
+  getTag?: () => string;
 }
 
 /**
@@ -3125,6 +3205,10 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
     ...(opts.onBrowserOpen ? { onBrowserOpen: opts.onBrowserOpen } : {}),
     ...(opts.onUpLoginData ? { onUpLoginData: opts.onUpLoginData } : {}),
     ...(opts.onToast ? { onToast: opts.onToast } : {}),
+    ...(opts.onRefreshBook ? { onRefreshBook: opts.onRefreshBook } : {}),
+    ...(opts.canOpenSourceUi ? { canOpenSourceUi: opts.canOpenSourceUi } : {}),
+    ...(opts.getSource ? { getSource: opts.getSource } : {}),
+    ...(opts.getTag ? { getTag: opts.getTag } : {}),
     baseHeaders,
     sync,
     contextValue: () => ctxHolder.value,
@@ -4965,7 +5049,7 @@ export async function hostRpc(
   if (method === 'queryTTF' || method === 'queryBase64TTF') {
     const a = (args ?? {}) as { data?: unknown; useCache?: unknown };
     const q = queryTtfOf(a.data, a.useCache !== false && a.useCache !== 'false', {
-      ...(defaultHeaders ? { baseHeaders: () => defaultHeaders() ?? {} } : {}),
+      ...(defaultHeaders ? { baseHeaders: () => defaultHeaders?.() ?? {} } : {}),
     });
     if (!q) return null;
     const id = `ttf${++ttfHandleSeq}`;
@@ -5628,6 +5712,30 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
           /* 宿主回调不得影响脚本执行 */
         }
         return '';
+      }
+      /**
+       * worker 的 `java.refreshBookInfo/refreshBookToc/refreshContent` 回宿主
+       * （与 L1 的 `makeJavaStub` 走同一条 `opts.onRefreshBook`）。上游是 EventBus 发射即返回。
+       */
+      if (method === 'refreshBook') {
+        const a = (args ?? {}) as { kind?: string };
+        const k = a.kind;
+        if (k === 'info' || k === 'toc' || k === 'content') {
+          try {
+            opts.onRefreshBook?.(k);
+          } catch {
+            /* 同上 */
+          }
+        }
+        return '';
+      }
+      /** worker 的 `java.canOpenSourceUi()` 回宿主（缺省 false） */
+      if (method === 'canOpenSourceUi') {
+        try {
+          return opts.canOpenSourceUi?.() === true;
+        } catch {
+          return false;
+        }
       }
       // worker 里的 java.startBrowser/startBrowserAwait/webView 会走 render RPC —— 在这里
       // 补记录「脚本要求打开浏览器」（L1 路径由 makeJavaStub 的 hooks 直接记录）。

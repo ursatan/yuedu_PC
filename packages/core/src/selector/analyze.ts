@@ -223,6 +223,30 @@ function asString(v: unknown): string {
 }
 
 /**
+ * `$n` 组片段取值（对齐 Legado `makeUpRule` 的组引用分支，`AnalyzeRule.kt:783-792`）：
+ *  - `result` 是数组且索引在范围内 ⇒ 该组（`$0` = 整匹配 —— 见 `AnalyzeByRegex.kt:19`）；
+ *  - `result` 是数组但索引越界 ⇒ **空串**（上游 `if (this.size > regType)` 不成立时不插入）；
+ *  - `result` 不是数组（没有上一级正则结果）⇒ `null`，调用方保留字面量 `$n`
+ *    （上游 `?: infoVal.insert(0, ruleParam[index])`）。
+ */
+function groupRefValue(result: unknown, index: number): string | null {
+  if (!Array.isArray(result)) return null;
+  if (index >= result.length) return '';
+  const v = result[index];
+  return v == null ? '' : asString(v);
+}
+
+/** `@webjs` 降级留痕（同一脚本只打一次，避免逐章刷屏） */
+const webJsWarned = new Set<string>();
+function warnWebJsOnce(js: string, why: string): void {
+  const key = js.slice(0, 80);
+  if (webJsWarned.has(key)) return;
+  webJsWarned.add(key);
+  // eslint-disable-next-line no-console
+  console.warn(`[@webjs degraded] ${why} :: ${js.replace(/\s+/g, ' ').slice(0, 120)}`);
+}
+
+/**
  * 实体解码（`getString` 的收尾步骤，对齐 Legado `AnalyzeRule.getString(..., unescape = true)`）。
  *
  * ⚠️ 此前这里是一张 **只有 6 个实体**的小表（amp/lt/gt/quot/apos/nbsp）——
@@ -1229,6 +1253,7 @@ export class AnalyzeRule {
         for (const p of seg.pieces) {
           if (p.type === 'text') made += p.value;
           else if (p.type === 'get') made += getVarValue(this.env.variables, p.value);
+          else if (p.type === 'group') made += groupRefValue(result, p.index) ?? p.raw;
           else if (isRuleExpr(p.value)) made += this.syncGetString(p.value, false);
           else {
             const v = this.syncEval(p.value, this.bindings(result));
@@ -1271,6 +1296,10 @@ export class AnalyzeRule {
             throw e;
           }
         }
+      } else if (seg.mode === 'WebJs') {
+        // 同步路径没有渲染通道（webJsRender 是异步）⇒ 空串 + 留痕
+        warnWebJsOnce(clean.rule, '同步求值路径无渲染通道');
+        result = '';
       } else if (clean.rule.trim() !== '' || !clean.replaceRegex) {
         // 对齐 Legado AnalyzeRule.kt:343 `if (rule.isNotBlank() || sourceRule.replaceRegex.isEmpty())`：
         // 规则体为空 且 有 replaceRegex 时 **不做 mode 求值** —— 保留当前 result（元素/对象）
@@ -1470,6 +1499,7 @@ export class AnalyzeRule {
         for (const p of seg.pieces) {
           if (p.type === 'text') made += p.value;
           else if (p.type === 'get') made += getVarValue(this.env.variables, p.value);
+          else if (p.type === 'group') made += groupRefValue(result, p.index) ?? p.raw;
           else if (isRuleExpr(p.value)) made += this.syncGetString(p.value, false);
           else {
             const v = this.syncEval(p.value, this.bindings(result));
@@ -1504,6 +1534,10 @@ export class AnalyzeRule {
           { nonPrimitive: 'drop' },
         );
         result = this.syncEval(prepared, this.bindings(result));
+      } else if (seg.mode === 'WebJs') {
+        // 同步路径没有渲染通道（webJsRender 是异步）⇒ 空串 + 留痕，与异步路径同一语义
+        warnWebJsOnce(clean.rule, '同步求值路径无渲染通道');
+        result = '';
       } else if (seg.mode === 'Regex') {
         const res = asString(result);
         result = regexGetElements(clean.rule, res).map((g) => (Array.isArray(g) ? g.join('') : ''));
@@ -1612,6 +1646,7 @@ export class AnalyzeRule {
         for (const p of seg.pieces) {
           if (p.type === 'text') made += p.value;
           else if (p.type === 'get') made += getVarValue(this.env.variables, p.value);
+          else if (p.type === 'group') made += groupRefValue(result, p.index) ?? p.raw;
           else if (isRuleExpr(p.value)) made += await this.getString(p.value, false);
           else {
             const v = await this.env.jsEval(p.value, this.bindings(result));
@@ -1658,7 +1693,8 @@ export class AnalyzeRule {
           }
         }
       } else if (seg.mode === 'WebJs') {
-        throw new Error('WebJs/WebView 不在 L1 范围（需 L4 沙箱）');
+        // 需要真浏览器：走渲染通道，不可用/失败 ⇒ 空串 + `@webjs degraded` 留痕（不抛整段）
+        result = await this.webJsResult(clean.rule, result);
       } else if (clean.rule.trim() !== '' || !clean.replaceRegex) {
         // 同步版说明：Legado AnalyzeRule.kt:343——规则体为空且有 replaceRegex 时跳过 mode 求值
         result = this.dispatchString(seg.mode, clean.rule, result, false);
@@ -1785,6 +1821,7 @@ export class AnalyzeRule {
         for (const p of seg.pieces) {
           if (p.type === 'text') made += p.value;
           else if (p.type === 'get') made += getVarValue(this.env.variables, p.value);
+          else if (p.type === 'group') made += groupRefValue(result, p.index) ?? p.raw;
           else if (isRuleExpr(p.value)) made += await this.getString(p.value, false);
           else {
             const v = await this.env.jsEval(p.value, this.bindings(result));
@@ -1845,7 +1882,8 @@ export class AnalyzeRule {
           }
         }
       } else if (seg.mode === 'WebJs') {
-        throw new Error('WebJs/WebView 不在 L1 范围（需 L4 沙箱）');
+        // 需要真浏览器：走渲染通道，不可用/失败 ⇒ 空串 + `@webjs degraded` 留痕（不抛整段）
+        result = await this.webJsResult(clean.rule, result);
       } else if (seg.mode === 'Regex') {
         const res = asString(result);
         result = regexGetElements(clean.rule, res).map((g) => (Array.isArray(g) ? g.join('') : ''));
@@ -1979,6 +2017,28 @@ export class AnalyzeRule {
     }
     const nodes = this.nodesOf(c);
     return nodes[0]?.ownerDocument ?? null;
+  }
+
+  /**
+   * `@webjs:` 规则求值（对齐 Legado `AnalyzeRule.getWebJsResult`，:180-199）。
+   *
+   * 需要真浏览器（CDP）：走 `env.webJsRender`（引擎注入 `ctx.renderHtmlScript`）。
+   * 渲染器不可用 / 抛错 ⇒ **降级为空串 + 留痕**，不抛整段 —— 「一处能力不支持」不该把
+   * 整条字段规则链炸掉（语料 🔊听友M 的 `ruleContent.content` 就是这个形态）。
+   */
+  private async webJsResult(js: string, result: unknown): Promise<string> {
+    const render = this.env.webJsRender;
+    if (!render) {
+      warnWebJsOnce(js, '没有渲染通道（ctx.renderHtmlScript 未注入）');
+      return '';
+    }
+    try {
+      const out = await render(asString(result), this.baseUrl ?? '', js);
+      return out == null ? '' : String(out);
+    } catch (e) {
+      warnWebJsOnce(js, `渲染失败：${e instanceof Error ? e.message : String(e)}`);
+      return '';
+    }
   }
 
   private dispatchString(mode: string, rule: string, running: unknown, _isUrl: boolean): string {

@@ -270,13 +270,13 @@
 
 | 分组 | 上游行号 | 函数（本仓状态） |
 |---|---|---|
-| 环境/上下文 | `:127-135` | `getSource` ✅ · `getTag` ✅ · `getSourceNavigationContext` ⛔ · `getBatchContext` ⛔ |
-| 批量正文 | `:149` | `cacheContent` ➖（PC 端预缓存已覆盖） |
-| 刷新 | `:157-167` | `refreshBookInfo` ✅ · `refreshBookToc` ✅ · `refreshContent` ✅ |
+| 环境/上下文 | `:127-135` | `getSource` ✅`#723` · `getTag` ✅`#723` · `getSourceNavigationContext` ⛔ · `getBatchContext` ⛔ |
+| 批量正文 | `:149` | `cacheContent` ➖（语料 763 源 0 命中 `contentBatch`/`maxBatchSize`，待拍板） |
+| 刷新 | `:157-167` | `refreshBookInfo` ✅`#723` · `refreshBookToc` ✅`#723` · `refreshContent` ✅`#723`（宿主事件 + 变量标记，不抛） |
 | 网络 | `:176-277` | `ajax` ✅ · `ajaxAll` ✅ · `ajaxTestAll` ✅（`#604`） · `connect` ✅ |
 | WebView | `:279-375` | `webView` ✅ · `webViewGetSource` ✅ · `webViewGetOverrideUrl` ✅ |
 | 播放器/浏览器 | `:378-437` | `openVideoPlayer` ⛔（Sigma） · `startBrowser` ✅ · `startBrowserAwait` ✅ |
-| 验证 | `:442` | `getVerificationCode` ✅（server browser-login） |
+| 验证 | `:442` | `getVerificationCode` ✅`#723`（**降级**：非登录通道明确抛「需浏览器」，不再静默空串） |
 | 脚本/文件缓存 | `:455-493` | `importScript` ✅ · `cacheFile` ✅ |
 | cookie | `:499-504` | `getCookie` ✅ |
 | 下载 | `:518-574` | `downloadFile` ✅（`#604`） |

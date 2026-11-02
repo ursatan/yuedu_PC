@@ -126,6 +126,15 @@ export interface AnalyzeEnv {
    * 会跨阶段/跨请求被 `@get:{k}` 读到（语料里 4 个源正是这种跨请求用法）。
    */
   putVariable?: (key: string, value: string) => void;
+  /**
+   * `@webjs:` 规则模式的渲染通道（对齐 Legado `AnalyzeRule.getWebJsResult`，:180-199）：
+   * 把 `html` 当文档、以 `baseUrl` 为 origin、执行 `js`，返回**脚本返回值**。
+   * 宿主注入时通常复用 `EngineContext.renderHtmlScript`（CDP）。
+   *
+   * 不注入或抛错 ⇒ 该段**降级为空串**并留痕（`@webjs degraded`），不再让整个字段求值炸掉
+   * —— `@webjs:` 需要真浏览器（非 L1 能力范围），但「一处不支持」不该毁掉整条规则。
+   */
+  webJsRender?: (html: string, baseUrl: string, js: string) => Promise<string>;
 }
 
 /** 单条 SourceRule（对齐 Legado 内部类 SourceRule 的关键字段） */

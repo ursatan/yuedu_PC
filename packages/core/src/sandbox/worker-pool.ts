@@ -3242,6 +3242,40 @@ async function runEval(msg, retried) {
       // java.upLoginData(data)：脚本要求实时更新登录界面字段值（Legado SourceLoginJsExtensions.kt:35-37）。
       // 本线程无 UI，回宿主（宿主把它收成 map 随登录结果回传前端回填）——与 L1 走同一条 onUpLoginData。
       upLoginData: (data) => rpc('upLoginData', { data: data === undefined ? null : data }),
+      /**
+       * java.refreshBookInfo / refreshBookToc / refreshContent（上游 JsExtensions.kt:157-167）：
+       * 上游只是 EventBus 发射（通知 App 重拉详情/目录/正文），返回 Unit、不抛。
+       * 本线程无阅读界面 => 回宿主记录（rpcNoWait，不占同步预算），脚本侧保持调用即成功。
+       * 本段在模板串内：注释里禁反引号。
+       */
+      refreshBookInfo: () => { rpcNoWait('refreshBook', { kind: 'info' }); return ''; },
+      refreshBookToc: () => { rpcNoWait('refreshBook', { kind: 'toc' }); return ''; },
+      refreshContent: () => { rpcNoWait('refreshBook', { kind: 'content' }); return ''; },
+      // java.canOpenSourceUi()（上游是 private）：回宿主判据（缺省 false）。
+      canOpenSourceUi: () => rpc('canOpenSourceUi', {}) === true,
+      // java.getSource() / java.getTag()（上游 JsExtensions.kt:127-128）：
+      // getSource 返回源对象；getTag = BookSource.getTag() = bookSourceName。
+      // full 在本函数后面声明，但这两个方法只在求值期被调用（那时已初始化）。
+      getSource: () => full.source,
+      getTag: () => {
+        var s = full.source;
+        if (!s) return '';
+        try {
+          if (typeof s.getBookSourceName === 'function') {
+            var n = s.getBookSourceName();
+            if (n) return String(n);
+          }
+        } catch (e) { /* 源桩异常不致命 */ }
+        return String(s.bookSourceName == null ? '' : s.bookSourceName);
+      },
+      /**
+       * java.getVerificationCode(imageUrl)（上游 :442-449）：上游弹图片验证码框、阻塞等人输入。
+       * 本线程无交互通道 => 必须明确抛错（不能静默返回空串，脚本会把空验证码提交上去）。
+       * 文案带 API 名，login-flow 的 needBrowserFromError 据此改判「需浏览器」。
+       */
+      getVerificationCode: () => {
+        throw new Error('java.getVerificationCode 需要浏览器交互（当前非登录通道不支持；请改用 startBrowserAwait 的登录流程）');
+      },
       ajaxAll: (urls) => {
         var arr = Array.isArray(urls) ? urls : [];
         // 与 L1 同形态：同序 StrResponse 数组（Legado JsExtensions.ajaxAll :154-168）

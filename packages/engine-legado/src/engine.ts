@@ -771,6 +771,26 @@ function makeEnv(
    * id = `bookSourceUrl` 的规范化形态（`https://m.weibo.cn` → `https___m.weibo.cn`）。
    */
   const sourceLabel = `${String(src?.['bookSourceName'] ?? '') || '(无名)'}(${ctx.sourceId})`;
+  const srcStub = makeSourceStub(ctx, src, {
+    sourceHeaders: getSourceHeaders,
+    // `putConcurrent(v)` 上游 = updateConcurrentRate(getKey(), v)（BaseSource.kt:401）；
+    // 桩本身不改限频表，落点由调用方注入（试跑探针不注入 ⇒ 不会顺手改本进程限频）
+    onPutConcurrent: (v) => updateConcurrentRate(ctx.sourceId, v),
+  });
+  /**
+   * `#723` `java.refreshBookInfo/Toc/Content`：上游只是 `EventBus.post(REFRESH_*, true)`
+   * （通知 App 重拉详情/目录/正文）。服务端没有阅读界面 ⇒ 记为变量袋标记 + 留痕，
+   * 上层（apps/server / 客户端）可据此决定是否重拉；脚本侧语义保持「调用即成功、不抛」。
+   */
+  const onRefreshBook = (kind: 'info' | 'toc' | 'content'): void => {
+    const label = kind === 'info' ? '详情' : kind === 'toc' ? '目录' : '正文';
+    ctx.variables.set(`__refresh_book_${kind}`, '1');
+    warnOnce(
+      'refresh-book',
+      `${ctx.sourceId}|${kind}`,
+      `[源 ${sourceLabel}] 脚本请求刷新${label}（服务端无阅读界面 ⇒ 已记 __refresh_book_${kind}=1，由上层决定重拉）`,
+    );
+  };
   const syncEvalOpts = {
     variables: ctx.variables,
     cookies: ctx.cookies,
@@ -780,19 +800,27 @@ function makeEnv(
     onBrowserOpen,
     onToast,
     onUpLoginData,
+    onRefreshBook,
+    // `java.getSource()` 返回源桩；`java.getTag()` = `BookSource.getTag()` = bookSourceName
+    getSource: () => srcStub,
+    getTag: () => String(src?.['bookSourceName'] ?? ''),
+    // 上游 `canOpenSourceUi` 默认 true（仅用户开启「阻止源网页跳转」时才 false）；本仓有前端浏览器通道
+    canOpenSourceUi: () => true,
     getSourceHeaders,
     sourceLabel,
   };
-  const srcStub = makeSourceStub(ctx, src, {
-    sourceHeaders: getSourceHeaders,
-    // `putConcurrent(v)` 上游 = updateConcurrentRate(getKey(), v)（BaseSource.kt:401）；
-    // 桩本身不改限频表，落点由调用方注入（试跑探针不注入 ⇒ 不会顺手改本进程限频）
-    onPutConcurrent: (v) => updateConcurrentRate(ctx.sourceId, v),
-  });
   const env: AnalyzeEnv = {
     baseUrl,
     variables: ctx.variables,
     javaExtra,
+    /**
+     * `#722` `@webjs:` 规则模式（Legado `AnalyzeRule.getWebJsResult`）需要**真浏览器**：
+     * 复用 `#676` 已注入的 CDP 通道（`Page.navigate` → `setDocumentContent` → `Runtime.evaluate`）。
+     * 宿主没注入 ⇒ `env.webJsRender` 缺省 ⇒ `analyze.ts` 降级空串 + `@webjs degraded` 留痕（不抛）。
+     */
+    ...(ctx.renderHtmlScript
+      ? { webJsRender: (h: string, b: string, j: string) => ctx.renderHtmlScript!(h, b, j) }
+      : {}),
     // Legado bindings["source"] = source（规则字段 + BaseSource 方法桩）
     sourceData: srcStub,
     // 同 source 的**可克隆字段快照**：让含 java.ajax 的脚本能进 worker 池执行
@@ -844,6 +872,12 @@ function makeEnv(
       onToast,
       // java.upLoginData —— 登录脚本要求实时更新界面字段值（随登录结果回传前端回填）
       onUpLoginData,
+      // `#723` java.refreshBookInfo/Toc/Content（worker 经 rpc('refreshBook') 回宿主）
+      onRefreshBook,
+      // `#723` java.getSource/getTag/canOpenSourceUi（L1 与 worker 同一份语义）
+      getSource: () => srcStub,
+      getTag: () => String(src?.['bookSourceName'] ?? ''),
+      canOpenSourceUi: () => true,
       // java.ajax 等的源级默认请求头（源 header 规则 ⊕ 登录头；Cookie 由 core 补）
       getSourceHeaders,
       /**
