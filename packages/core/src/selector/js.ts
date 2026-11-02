@@ -79,6 +79,8 @@ import {
   type ScriptFetchAttempt,
 } from './js-file';
 import type { JsEvaluator } from './types';
+// `#732` 外链脚本（jsLib / loginUrl / sortUrl）本地镜像 —— L1 与 worker 宿主两个出口共用
+import { jsMirrorEtag, readJsMirror, writeJsMirror } from '../net/jslib-mirror';
 import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY, DOCUMENT_THUNK, RULE_CONTENT_KEY, JSON_CTX_KEY } from './types';
 
 /**
@@ -1544,9 +1546,13 @@ function makeScriptFileApi(variables: VariableStore, hooks: NonNullable<Paramete
     cacheFile: (urlStr: unknown, saveTime?: unknown) => {
       const url = String(urlStr ?? '');
       const key = fileCacheKey(url);
+      // `#732` 本地镜像优先（用户手工放入的外链脚本应立即生效，不被旧缓存挡住）
+      const mirror = readJsMirror(url);
+      if (mirror) return writeScriptFile(layer, key, mirror.text, toSaveTime(saveTime));
       const hit = readScriptFile(layer, key);
       if (hit != null) return hit;
       const text = fetchText(url);
+      if (text) writeJsMirror(url, text);
       if (!text) fileWarn(`cf:${url.slice(0, 80)}`, `java.cacheFile('${url.slice(0, 120)}') ${emptyHint}`);
       return writeScriptFile(layer, key, text, toSaveTime(saveTime));
     },
@@ -1607,9 +1613,18 @@ function makeScriptFileApi(variables: VariableStore, hooks: NonNullable<Paramete
       const p = String(path ?? '');
       if (/^http/i.test(p)) {
         const key = fileCacheKey(p);
+        // `#732` 本地镜像优先（loginUrl/sortUrl 的 `Reload(url)` 都走这里）
+        const mirror = readJsMirror(p);
+        if (mirror) {
+          writeScriptFile(layer, key, mirror.text, 0);
+          return importScriptEnsure(mirror.text, p);
+        }
         const hit = readScriptFile(layer, key);
-        const text = hit != null ? hit : writeScriptFile(layer, key, fetchText(p), 0);
-        return importScriptEnsure(text, p, text ? undefined : emptyHint);
+        if (hit != null) return importScriptEnsure(hit, p);
+        const fetched = fetchText(p);
+        if (fetched) writeJsMirror(p, fetched);
+        const text = writeScriptFile(layer, key, fetched, 0);
+        return importScriptEnsure(text, p, text ? undefined : `${emptyHint}（本地镜像未命中）`);
       }
       const text = readScriptFile(layer, fileCacheKey(p)) ?? '';
       if (!text) fileWarn(`read:${p.slice(0, 80)}`, `java.importScript('${p.slice(0, 120)}') 非 URL 分支未命中（本仓无「阅读私有数据目录」）`);
@@ -3986,6 +4001,26 @@ function attachExtendedJavaApi(
     const spec = prepareRequest(String(url), { method: 'HEAD', headers: headers as Record<string, unknown> });
     // `#464` 坏地址必须抛（上游 `Jsoup.connect` 语义）—— 18AV「获取网址」靠这个 catch 写默认域名
     assertHttpUrl(spec.url);
+    /**
+     * `#732` **镜像命中 ⇒ HEAD 零网络**。
+     *
+     * 源里的 `Reload(url)` 每次都会先 `java.head(url).header('etag')` 做 etag 探测；
+     * 本机到 qyyuapi 的 HEAD 实测 20s 超时（用户日志 `HEAD …loginUrl.js 失败 | code=20`）。
+     * 镜像里有内容 ⇒ 用内容 sha256 当 etag 直接返回（用户换镜像文件 ⇒ etag 变 ⇒ 源侧重取）。
+     * 只对「镜像里有文件的 URL」生效，其它 HEAD 行为不变。
+     */
+    const mirrorEtag = jsMirrorEtag(spec.url);
+    if (mirrorEtag) {
+      const respHeaders: Record<string, string> = { etag: mirrorEtag, 'x-yuedu-mirror': '1' };
+      const out0 = new String('') as string & Record<string, unknown>;
+      out0.body = () => '';
+      out0.headers = () => respHeaders;
+      out0.header = (n?: unknown) => (n === undefined ? respHeaders : (respHeaders[String(n).toLowerCase()] ?? ''));
+      out0.code = () => 200;
+      out0.statusCode = () => 200;
+      out0.url = () => String(url);
+      return out0;
+    }
     // 优先级：源级默认头（最低）< 调用方 headers < URL 自带 `,{headers}`（spec.headers，最高）
     const plain: Record<string, string> = {};
     for (const [k, v] of Object.entries({
@@ -4807,6 +4842,19 @@ export async function hostRpc(
      * 不改变任何分支判定，只省掉重复的网络等待。
      */
     if (a.method === 'HEAD') {
+      /**
+       * `#732` 镜像命中 ⇒ 直接返回合成响应（同 L1 `java.head`），不做 etag 网络探测；
+       * 这样源侧 `Reload` 不会在「明明有本地文件」的情况下再吃一次 8~20s 超时。
+       */
+      const mirrorEtag = jsMirrorEtag(String(a.url ?? ''));
+      if (mirrorEtag) {
+        return {
+          body: '',
+          headers: { etag: mirrorEtag, 'x-yuedu-mirror': '1' },
+          code: 200,
+          url: String(a.url ?? ''),
+        };
+      }
       const failedAt = headFailAt.get(String(a.url ?? ''));
       if (failedAt !== undefined && Date.now() - failedAt < HEAD_FAIL_TTL_MS) {
         return { body: '', headers: {}, code: 0 };
@@ -5180,6 +5228,16 @@ export async function hostRpc(
      */
     const hit = readScriptFile(layer, key);
     if (hit != null) return method === 'importScript' ? importScriptEnsure(hit, path) : hit;
+    /**
+     * `#732` **本地镜像**：排在「重试 + 预算」之前。
+     * 本机到 qyyuapi 的直连十次里八次挂死，重试只是把 45s 预算烧完还是空；
+     * 命中镜像则零网络、零等待（worker 侧 `Reload(loginUrl/sortUrl)` 也走这条）。
+     */
+    const mirror = readJsMirror(path);
+    if (mirror) {
+      writeScriptFile(layer, key, mirror.text, toSaveTime(a.saveTime));
+      return method === 'importScript' ? importScriptEnsure(mirror.text, path) : mirror.text;
+    }
     const outcome = await fetchScriptTextRetry(async (timeoutMs): Promise<ScriptFetchAttempt> => {
       const resp = (await hostRpc(
         evalRule,
@@ -5202,13 +5260,21 @@ export async function hostRpc(
         `[script] ${method} 第 ${outcome.attempts} 次尝试成功（预算 ${SCRIPT_FETCH_POLICY.totalBudgetMs}ms）：${path.slice(0, 110)}`,
       );
     }
+    if (outcome.text) writeJsMirror(path, outcome.text);
     const text = writeScriptFile(layer, key, outcome.text, toSaveTime(a.saveTime));
     /**
      * 失败细节必须带上去：`第 1 次：HTTP 0 空响应；第 2 次：aborted …` 这种一行就够定位
-     * 「超时 / DNS / 404 / 站点回空」，否则只剩一句「内容获取失败或者为空」（`#636` 的教训）。
+     * 「超时 / DNS / 404 / 站点回空」（`#732` 起还要说明「本地镜像也未命中」），
+     * 否则只剩一句「内容获取失败或者为空」（`#636` 的教训）。
      */
     return method === 'importScript'
-      ? importScriptEnsure(text, path, outcome.failure || undefined)
+      ? importScriptEnsure(
+          text,
+          path,
+          outcome.failure
+            ? `本地镜像未命中；网络：${outcome.failure}`
+            : undefined,
+        )
       : text;
   }
   /**

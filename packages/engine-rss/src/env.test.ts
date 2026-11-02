@@ -9,13 +9,27 @@
  * 语料实证：`24凹凸`/`凹凸吧` 搜索分类 `wd={{String(source.variable) || "美女"}}`
  * 被渲染成 `wd=undefined`。
  */
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs0 from 'node:fs';
+import os0 from 'node:os';
+import path0 from 'node:path';
 
 import { createTraceSink, createVariableStore, type EngineContext } from '@yuedu/core';
 
 import { makeRssEnv } from './env';
 import { compileRssSource, type RssSourceRaw } from './model/rss-source';
+
+/**
+ * `#732` 测试隔离：镜像默认写到 `<cwd>/data/jslib-mirror`，而「必须发网络」的断言
+ * （`#381`/`#708`）依赖「镜像未命中」。若不隔离，第一次跑会把响应回写进仓库目录，
+ * 第二次跑就全部命中镜像 ⇒ 断言 `calls === 2` 变成 `0`（假失败）。
+ */
+if (!process.env['YUEDU_JSLIB_MIRROR_DIR']) {
+  const mirrorTmp = fs0.mkdtempSync(path0.join(os0.tmpdir(), 'rss-mirror-suite-732-'));
+  process.env['YUEDU_JSLIB_MIRROR_DIR'] = mirrorTmp;
+  after(() => fs0.rmSync(mirrorTmp, { recursive: true, force: true }));
+}
 
 function makeCtx(): EngineContext {
   return {
@@ -225,4 +239,114 @@ test('#708 prime：失败后 5 分钟内不再重试（负缓存挡住「一次�
   assert.equal(calls, 1, '404 是确定性失败，不做无谓重试');
   await primeJsLib(ctx2, rule2);
   assert.equal(calls, 1, '失败负缓存（5 分钟）内不得再打同一个死站');
+});
+
+/* ══ `#732` 外链脚本本地镜像：命中不回源 / 未命中回源并回写 / 损坏回退网络 ══
+ *
+ * 实测（2026-11-02，同机 20 次 https.request）：qyyuapi.com 只有 6 次成功，其余 14 次
+ * TCP/TLS 阶段挂死（无状态码）；Node 全局 fetch（undici）0/4 成功。`#708` 的重试/预算
+ * 治不了「十次里八次连不上」⇒ 镜像必须排在持久层/网络之前，网络成功后回写。
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { readJsMirror, writeJsMirror, __resetJsMirrorWarningsForTest } from '@yuedu/core';
+
+function withMirrorDir<T>(fn: (dir: string) => T | Promise<T>): Promise<T> {
+  const prevDir = process.env['YUEDU_JSLIB_MIRROR_DIR'];
+  const prevOn = process.env['YUEDU_JSLIB_MIRROR'];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rss-mirror-731-'));
+  process.env['YUEDU_JSLIB_MIRROR_DIR'] = dir;
+  delete process.env['YUEDU_JSLIB_MIRROR'];
+  __resetJsMirrorWarningsForTest();
+  const restore = () => {
+    if (prevDir === undefined) delete process.env['YUEDU_JSLIB_MIRROR_DIR'];
+    else process.env['YUEDU_JSLIB_MIRROR_DIR'] = prevDir;
+    if (prevOn === undefined) delete process.env['YUEDU_JSLIB_MIRROR'];
+    else process.env['YUEDU_JSLIB_MIRROR'] = prevOn;
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+  try {
+    const out = fn(dir);
+    if (out instanceof Promise) return out.finally(restore);
+    restore();
+    return Promise.resolve(out);
+  } catch (e) {
+    restore();
+    throw e;
+  }
+}
+
+const MIRROR_PREFIX = 'function FromMirror() { return "mirror"; }\n';
+
+test('#732 prime：镜像命中 ⇒ 零网络，且内容直接可用（qyyuapi 抖到连不上也能跑）', async () => {
+  await withMirrorDir(async () => {
+    const url = 'https://t731.test/mirror-hit.js';
+    writeJsMirror(url, MIRROR_PREFIX, 'manual');
+    let calls = 0;
+    const ctx2 = makeCtx();
+    (ctx2 as unknown as { http: { request: unknown } }).http = {
+      request: async () => {
+        calls++;
+        throw new Error('镜像已命中，不应发网络');
+      },
+    };
+    const raw = { sourceUrl: 'https://t731.test', sourceName: '镜像源', jsLib: JSON.stringify({ k: url }) };
+    const rule2 = compileRssSource(raw as RssSourceRaw);
+    await primeJsLib(ctx2, rule2);
+    assert.equal(calls, 0, '镜像命中必须零网络');
+    const out = resolveJsLibText(String(raw.jsLib), (u) => readJsMirror(u)?.text ?? null);
+    assert.equal(out, MIRROR_PREFIX, '镜像内容必须能被 jsLib 归一取到');
+    assert.equal(readJsMirror(url)?.text, MIRROR_PREFIX);
+  });
+});
+
+test('#732 prime：未命中 ⇒ 回源，成功后回写镜像（下次离线命中）', async () => {
+  await withMirrorDir(async (dir) => {
+    const url = 'https://t731.test/network-writeback.js';
+    const body = 'function FromNetwork() { return 1; }\n';
+    let calls = 0;
+    const ctx2 = makeCtx();
+    (ctx2 as unknown as { http: { request: unknown } }).http = {
+      request: async (u: string) => {
+        calls++;
+        return { status: 200, headers: {}, body, url: u };
+      },
+    };
+    const raw = { sourceUrl: 'https://t731.test', sourceName: '回写源', jsLib: JSON.stringify({ k: url }) };
+    const rule2 = compileRssSource(raw as RssSourceRaw);
+    assert.equal(readJsMirror(url), null, '前置：镜像必须未命中');
+    await primeJsLib(ctx2, rule2);
+    assert.equal(calls, 1);
+    assert.equal(readJsMirror(url)?.text, body, '网络成功必须回写镜像');
+    const abs = path.join(dir, 't731.test', 'network-writeback.js');
+    assert.ok(fs.existsSync(abs), '镜像文件必须落在 <host>/<path…>');
+    assert.ok(fs.existsSync(`${abs}.meta.json`), '旁挂 meta 必须落盘（URL/时间/字节数/sha256）');
+  });
+});
+
+test('#732 prime：镜像损坏（与 meta 不一致）⇒ 回退网络并重写镜像', async () => {
+  await withMirrorDir(async (dir) => {
+    const url = 'https://t731.test/corrupt.js';
+    const good = 'function Good() { return 1; }\n';
+    const body = 'function Fresh() { return 2; }\n';
+    writeJsMirror(url, good, 'manual');
+    const abs = path.join(dir, 't731.test', 'corrupt.js');
+    fs.writeFileSync(abs, `${good}// tampered\n`, 'utf-8');
+    assert.equal(readJsMirror(url), null, '前置：损坏镜像必须按未命中');
+    let calls = 0;
+    const ctx2 = makeCtx();
+    (ctx2 as unknown as { http: { request: unknown } }).http = {
+      request: async (u: string) => {
+        calls++;
+        return { status: 200, headers: {}, body, url: u };
+      },
+    };
+    const raw = { sourceUrl: 'https://t731.test', sourceName: '损坏源', jsLib: JSON.stringify({ k: url }) };
+    const rule2 = compileRssSource(raw as RssSourceRaw);
+    await primeJsLib(ctx2, rule2);
+    assert.equal(calls, 1, '损坏镜像必须回源');
+    assert.equal(readJsMirror(url)?.text, body, '回源成功后必须用新内容修复镜像');
+  });
 });

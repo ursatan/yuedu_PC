@@ -26,6 +26,9 @@ import {
    * （唯一实现在 `core/selector/js-file.ts`）—— 两处各写一份正则就是漂移的开始。
    */
   isTransientScriptFetchError,
+  // `#732` 外链脚本本地镜像 / 离线缓存（jsLib 与 java.importScript 的共同出口）
+  readJsMirror,
+  writeJsMirror,
   resolveUrl,
   // `AnalyzeUrl.isLoginHeaderSite`（新版本）：登录头只发给源同站请求
   isLoginHeaderSite,
@@ -285,7 +288,13 @@ export async function primeJsLibCached(ctx: EngineContext, lib: string | undefin
   await Promise.all(
     urls.map(async (u) => {
       if (jsLibCache.has(u)) return;
-      // ① 磁盘（上游 ACache 等价物，跨进程）
+      // ① 本地镜像（`#732`：用户已下载好的外链脚本；优先于持久层，便于手工更新后立即生效）
+      const mirror = readJsMirror(u);
+      if (mirror) {
+        jsLibCache.set(u, mirror.text);
+        return;
+      }
+      // ② 磁盘（上游 ACache 等价物，跨进程）
       try {
         const stored = await ctx.storage.get(JSLIB_STORE_PREFIX + md5Hex(u));
         if (typeof stored === 'string' && stored) {
@@ -295,7 +304,7 @@ export async function primeJsLibCached(ctx: EngineContext, lib: string | undefin
       } catch {
         /* 存储读失败按「没有」处理，继续走网络 */
       }
-      // ② 负缓存（5 分钟内不再重试，避免一次行动里反复打同一个死站）
+      // ③ 负缓存（5 分钟内不再重试，避免一次行动里反复打同一个死站）
       const failedAt = jsLibFailedAt.get(u);
       if (failedAt !== undefined && Date.now() - failedAt < JSLIB_FAIL_TTL_MS) {
         failures.push(u);
@@ -357,6 +366,8 @@ export async function primeJsLibCached(ctx: EngineContext, lib: string | undefin
           if (resp.status >= 200 && resp.status < 300 && body) {
             jsLibCache.set(u, body);
             jsLibFailedAt.delete(u);
+            // `#732` 网络成功 ⇒ 回写本地镜像（下次直接离线命中）
+            writeJsMirror(u, body);
             try {
               await ctx.storage.set(JSLIB_STORE_PREFIX + md5Hex(u), body);
             } catch {
@@ -453,6 +464,12 @@ function resolveLib(lib?: string): string | undefined {
   const fetchJs = (url: string): string | null => {
     const hit0 = jsLibCache.get(url);
     if (hit0 !== undefined) return hit0;
+    // `#732` 本地镜像先于同步 curl（同 RSS 引擎：镜像命中是慢站唯一稳定路径）
+    const mirror = readJsMirror(url);
+    if (mirror) {
+      jsLibCache.set(url, mirror.text);
+      return mirror.text;
+    }
     const failedAt = jsLibFailedAt.get(url);
     if (failedAt !== undefined && Date.now() - failedAt < JSLIB_FAIL_TTL_MS) return null;
     const t0 = Date.now();
@@ -488,6 +505,7 @@ function resolveLib(lib?: string): string | undefined {
       );
       jsLibCache.set(url, body);
       jsLibFailedAt.delete(url);
+      writeJsMirror(url, body);
       return body;
     } catch (e) {
       /**

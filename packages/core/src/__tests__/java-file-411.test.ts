@@ -27,6 +27,13 @@ import { createHybridJsEvaluator, createJsEvaluator } from '../selector/js';
 import { createWorkerSandboxPool } from '../sandbox/worker-pool';
 import { createVariableStore } from '../store';
 
+/**
+ * `#732` 测试隔离：`importScript/cacheFile` 现在「镜像优先」，第一条用例会把手写响应
+ * 回写进 `<cwd>/data/jslib-mirror`；文件内后续用例（如「空内容必须抛」）就会命中镜像
+ * 而不再抛。这里关掉镜像，保持本文件原有语义（镜像能力由 `jslib-mirror-731.test.ts` 覆盖）。
+ */
+process.env['YUEDU_JSLIB_MIRROR'] = '0';
+
 const LIB_URL = 'https://unpkg.com/artplayer/dist/artplayer.js';
 /** 与 `selector/js-file.ts` 的 `fileCacheKey` 同算法（此处独立算一遍，避免自证） */
 const keyOf = (url: string) => createHash('md5').update(url, 'utf-8').digest('hex').slice(8, 24);

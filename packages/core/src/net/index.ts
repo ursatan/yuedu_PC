@@ -1321,6 +1321,16 @@ export {
 } from './gatekeeper';
 export type { GatekeeperCfg, GatekeeperGuide, GatekeeperPow } from './gatekeeper';
 export { applySystemProxy, systemProxyState, validateProxyUrl, __resetSystemProxyForTest } from './system-proxy';
+export {
+  jsMirrorEnabled,
+  jsMirrorRoot,
+  jsMirrorRelPath,
+  readJsMirror,
+  writeJsMirror,
+  jsMirrorEtag,
+  __resetJsMirrorWarningsForTest,
+} from './jslib-mirror';
+export type { JsMirrorHit, JsMirrorMeta } from './jslib-mirror';
 /** `D11`：闸页（年满18岁声明）静默过闸的判据 + 会话 Cookie 前置条件（引擎出口与 java.* 出口共用） */
 export { planAgeGatePass, planCookieGatePass, isAgeGatePage, sessionCookieOverride, applySessionCookie } from './gate-pass';
 export type { AgeGatePlan } from './gate-pass';
