@@ -14,7 +14,7 @@ import { splitSourceRule, resolvePlaceholders, resolvePlaceholdersSync, splitCle
 import { cssGetString, cssGetElements } from './css';
 import { xpathGetString, xpathGetElements } from './xpath';
 import { jsonGetString, jsonGetList, jsonGetObject } from './jsonpath';
-import { regexGetString, regexGetElements, compileKotlinRegex } from './regex';
+import { regexGetString, regexGetElements, regexGetElement, compileKotlinRegex } from './regex';
 import { attachJsonMapMethods } from './json-map';
 import { selectJsoupFrom } from './jsoup-select';
 import { parseHtml } from '../dom';
@@ -1480,7 +1480,7 @@ export class AnalyzeRule {
     } else if (ruleStr.startsWith('+')) {
       ruleStr = ruleStr.slice(1);
     }
-    const ruleList = splitSourceRule(ruleStr, this.isJson);
+    const ruleList = splitSourceRule(ruleStr, this.isJson, true);
     let result: unknown = this.content;
     for (const seg of ruleList) {
       // 末段模式标记（`#313`）：只有 Css/XPath 在上游 `getElement` 里返回**整个列表**。
@@ -1508,7 +1508,14 @@ export class AnalyzeRule {
         }
         const madeClean = splitClean(made);
         const res = asString(result);
-        result = regexGetElements(madeClean.rule, res).map((g) => (Array.isArray(g) ? g.join('') : ''));
+        // 单值入口（getElement）只取首个匹配；列表入口（getElements）取全部匹配
+        const madeGroups = rawJson ? regexGetElement(madeClean.rule, res) : regexGetElements(madeClean.rule, res);
+        /**
+         * `#721` **正则列表必须保留捕获组**（上游 `AnalyzeByRegex.getElements` 返回 `List<List<String>>`）。
+         * 旧实现把每组 `join('')` 成单个字符串 ⇒ 下游 `chapterName: '$2'` 取不到第 2 组
+         * （⚡📂️快眼小说 / ⚡📂若夏 的目录整段失效）。单值入口（rawJson）维持拼接后的字符串。
+         */
+        result = rawJson ? madeGroups.map((g) => (Array.isArray(g) ? g.join('') : '')) : madeGroups;
         if (madeClean.replaceRegex && typeof result === 'string') result = applyClean(result, madeClean);
         continue;
       }
@@ -1540,7 +1547,9 @@ export class AnalyzeRule {
         result = '';
       } else if (seg.mode === 'Regex') {
         const res = asString(result);
-        result = regexGetElements(clean.rule, res).map((g) => (Array.isArray(g) ? g.join('') : ''));
+        const groups = rawJson ? regexGetElement(clean.rule, res) : regexGetElements(clean.rule, res);
+        // `#721`：列表入口保留捕获组（List<List<String>>，上游 getElements），供下游 `$n` 逐项引用
+        result = rawJson ? groups.map((g) => (Array.isArray(g) ? g.join('') : '')) : groups;
       } else if (seg.mode === 'Json') {
         // rawJson ⇒ `jsonGetObject`（上游 `getElement` → `getObject` = ctx.read 原文，对象也算命中）；
         // 否则 `jsonGetList`（只认数组）。
@@ -1800,7 +1809,7 @@ export class AnalyzeRule {
     } else if (ruleStr.startsWith('+')) {
       ruleStr = ruleStr.slice(1);
     }
-    const ruleList = splitSourceRule(ruleStr, this.isJson);
+    const ruleList = splitSourceRule(ruleStr, this.isJson, true);
     let result: unknown = this.content;
     for (const seg of ruleList) {
       // 末段模式标记（`#313`）：只有 Css/XPath 在上游 `getElement` 里返回**整个列表**，
@@ -1830,7 +1839,14 @@ export class AnalyzeRule {
         }
         const madeClean = splitClean(made);
         const res = asString(result);
-        result = regexGetElements(madeClean.rule, res).map((g) => (Array.isArray(g) ? g.join('') : ''));
+        // 单值入口（getElement）只取首个匹配；列表入口（getElements）取全部匹配
+        const madeGroups = rawJson ? regexGetElement(madeClean.rule, res) : regexGetElements(madeClean.rule, res);
+        /**
+         * `#721` **正则列表必须保留捕获组**（上游 `AnalyzeByRegex.getElements` 返回 `List<List<String>>`）。
+         * 旧实现把每组 `join('')` 成单个字符串 ⇒ 下游 `chapterName: '$2'` 取不到第 2 组
+         * （⚡📂️快眼小说 / ⚡📂若夏 的目录整段失效）。单值入口（rawJson）维持拼接后的字符串。
+         */
+        result = rawJson ? madeGroups.map((g) => (Array.isArray(g) ? g.join('') : '')) : madeGroups;
         if (madeClean.replaceRegex && typeof result === 'string') result = applyClean(result, madeClean);
         continue;
       }
@@ -1886,7 +1902,9 @@ export class AnalyzeRule {
         result = await this.webJsResult(clean.rule, result);
       } else if (seg.mode === 'Regex') {
         const res = asString(result);
-        result = regexGetElements(clean.rule, res).map((g) => (Array.isArray(g) ? g.join('') : ''));
+        const groups = rawJson ? regexGetElement(clean.rule, res) : regexGetElements(clean.rule, res);
+        // `#721`：列表入口保留捕获组（List<List<String>>，上游 getElements），供下游 `$n` 逐项引用
+        result = rawJson ? groups.map((g) => (Array.isArray(g) ? g.join('') : '')) : groups;
       } else if (seg.mode === 'Json') {
         // rawJson ⇒ `jsonGetObject`（上游 `getElement` → `getObject` = ctx.read 原文，对象也算命中）
         result = rawJson

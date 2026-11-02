@@ -27,6 +27,8 @@ import {
    */
   isTransientScriptFetchError,
   resolveUrl,
+  // `AnalyzeUrl.isLoginHeaderSite`（新版本）：登录头只发给源同站请求
+  isLoginHeaderSite,
   // `#579` `<1,2,3>` 页码模式（与规则工坊 URL 探针同一份实现）
   pickPagePattern,
   jsonGetString,
@@ -730,11 +732,19 @@ function makeEnv(
       );
     },
   });
-  const getSourceHeaders = (): Record<string, string> => {
+  const getSourceHeaders = (url?: string): Record<string, string> => {
     // ① 默认 UA 基底 → ② 源 header 规则（memo，防重入时为 {}）→ ③ 登录头覆盖同名项
     const out: Record<string, string> = { 'User-Agent': UA, ...headerResolver.get() };
+    /**
+     * 登录头（`source.putLoginHeader`）的对齐口径（2026-11-02，f:\legado @330e606）：
+     *  · `AnalyzeUrl.kt:139-141`：`getHeaderMap(hasLoginHeader && isLoginHeaderSite(mUrl))`
+     *    ⇒ **只给源同站请求**（封面/图床 CDN 跨域不带认证头，避免被风控 + 不外泄登录态）；
+     *  · `BaseSource.getHeaderMap(hasLoginHeader = false)`：**无 URL 的取头**
+     *    （脚本 `source.getHeaderMap()`、worker RPC）默认**不含**登录头。
+     * 所以这里只有「拿到 URL 且判定同站」才合并登录头；无 URL ⇒ 保持上游默认（不含）。
+     */
     const lh = ctx.variables.get('__loginHeader');
-    if (typeof lh === 'string' && lh) {
+    if (typeof lh === 'string' && lh && url && isLoginHeaderSite(url, src?.['bookSourceUrl'] as string | undefined)) {
       try {
         const o = JSON.parse(lh) as Record<string, unknown>;
         for (const [k, v] of Object.entries(o ?? {})) if (v != null) out[k] = String(v);
@@ -3344,10 +3354,16 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     if (optMethod === 'POST' && optBody !== undefined && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
       headers['content-type'] = /^\s*[\{\[]/.test(optBody) ? 'application/json' : 'application/x-www-form-urlencoded';
     }
-    // 登录头注入（Legado `getHeaderMap(hasLoginHeader = true)` —— 在源 header 之后 putAll，
-    // 所以**覆盖**源 header 的同名项；值来自 source.putLoginHeader() 持久化的 JSON）
+    // 登录头注入（Legado `AnalyzeUrl.kt:139-141`：`getHeaderMap(hasLoginHeader && isLoginHeaderSite(mUrl))`
+    // —— 在源 header 之后 putAll，所以**覆盖**源 header 的同名项；值来自 source.putLoginHeader() 持久化的 JSON）。
+    // ⚠️ **只注入源同站请求**：封面/图床/CDN 常托管在第三方域，跨域携带 Cookie/Authorization
+    // 会被对方风控拦（实测常见 403），且等于把登录态发给了第三方。
     const loginHeaderRaw = ctx.variables.get('__loginHeader');
-    if (typeof loginHeaderRaw === 'string' && loginHeaderRaw) {
+    if (
+      typeof loginHeaderRaw === 'string' &&
+      loginHeaderRaw &&
+      isLoginHeaderSite(url, rule.bookSourceUrl)
+    ) {
       try {
         const lh = JSON.parse(loginHeaderRaw) as Record<string, unknown>;
         for (const [k, v] of Object.entries(lh ?? {})) if (v != null) headers[k] = String(v);

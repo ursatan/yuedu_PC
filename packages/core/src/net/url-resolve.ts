@@ -40,6 +40,83 @@ export function resolveUrl(base: string | undefined, url: string): string {
 }
 
 /**
+ * 站点域（eTLD+1）—— 对齐 Legado `NetworkUtils.getSubDomainOrNull`（`PublicSuffixDatabase`）。
+ *
+ * ## 用途
+ * `AnalyzeUrl.isLoginHeaderSite`（`AnalyzeUrl.kt:154-170`）：**登录头只发给源同站请求**。
+ * 封面/图床/CDN 通常在第三方域，带 `Cookie`/`Authorization` 会被风控拦（且等于把登录态外泄）。
+ *
+ * ## 为什么不引 `tldts`
+ * 本模块是**零依赖叶子**（`#374`，前端 bundle 会经窄子路径直接 import），引入 PSL 包会把
+ * 数据表打进浏览器包。这里按「常用多级后缀」判定，覆盖书源实际域名（`.com` / `.cn` /
+ * `.com.cn` / `.co.uk` …）；未收录的后缀退化为「最后两段」——与上游 `?: host` 的兜底同义。
+ * 宁可**少切**也不误切：多级后缀漏收 ⇒ 把 `a.b.com.cn` 判成 `com.cn`（两侧同域）⇒ 放行，
+ * 属「仍附加登录头」的正常行为，不会误拦同站请求。
+ */
+const MULTI_LABEL_SUFFIXES = new Set([
+  // 中国
+  'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'ac.cn', 'mil.cn',
+  'com.hk', 'com.tw', 'com.mo', 'com.sg', 'com.my', 'com.ph', 'com.vn',
+  // 英联邦/日本/韩国/澳新
+  'co.uk', 'org.uk', 'me.uk', 'ac.uk', 'co.jp', 'ne.jp', 'or.jp', 'co.kr', 'or.kr',
+  'com.au', 'net.au', 'org.au', 'co.nz', 'co.in', 'co.za', 'co.il',
+  // 美洲/欧洲常见
+  'com.br', 'com.mx', 'com.ar', 'com.tr', 'com.ru', 'co.id', 'co.th',
+]);
+
+/** IPv4（含 0.0.0.0/127.0.0.1 这类源站调试地址） */
+const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+/**
+ * 取 URL 的站点域；无法判定（非 http(s)、host 为空、畸形）→ `null`。
+ *
+ * 与上游一致：**data URL / 相对地址不参与判定**（调用方据此保持「仍附加登录头」的原行为）。
+ */
+export function siteDomainOf(url: string | null | undefined): string | null {
+  const raw = String(url ?? '').trim();
+  if (!raw) return null;
+  // 源把 data URL 包成 `https://host@js:'data:...'`：先截掉 `@js:` 之后的部分（上游 getBaseUrl 同序）
+  const jsIndex = raw.toLowerCase().indexOf('@js:');
+  const urlToParse = jsIndex >= 0 ? raw.slice(0, jsIndex) : raw;
+  if (!/^http:\/\//i.test(urlToParse) && !/^https:\/\//i.test(urlToParse)) return null;
+  let host: string;
+  try {
+    host = new URL(urlToParse).hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return null;
+  }
+  if (!host) return null;
+  // IPv6 形如 `[::1]`（URL.hostname 保留方括号）—— 整串即站点标识
+  if (host.startsWith('[') || host.includes(':')) return host;
+  if (IPV4_RE.test(host)) return host;
+  const labels = host.split('.').filter(Boolean);
+  if (labels.length <= 2) return host;
+  const last2 = labels.slice(-2).join('.');
+  if (MULTI_LABEL_SUFFIXES.has(last2)) {
+    const last3 = labels.slice(-3).join('.');
+    return labels.length >= 3 ? last3 : host;
+  }
+  return last2;
+}
+
+/**
+ * 请求 URL 是否与源同站（对齐 `AnalyzeUrl.isLoginHeaderSite`）。
+ *
+ * 无法判定任一侧时返回 `true`（上游 `?: return true` 的保守语义：保持旧行为，不误拦）。
+ * 注意上游按**二级域**比对（`www.a.com` 与 `api.a.com` 同站；`m.a.com` 也算）。
+ */
+export function isLoginHeaderSite(
+  targetUrl: string | null | undefined,
+  sourceUrl: string | null | undefined,
+): boolean {
+  const src = siteDomainOf(sourceUrl);
+  if (!src) return true;
+  const tgt = siteDomainOf(targetUrl);
+  if (!tgt) return true;
+  return tgt === src;
+}
+
+/**
  * `#579` **`<1,2,3>` 页码模式**（Legado `AnalyzeUrl.pagePattern`）—— 唯一实现。
  *
  * 语义：`<a,b,c>` 按 `page` 取第 N 项（1 起），**越界取最后一项**；`<单个值>` 不是页码模式，原样保留。

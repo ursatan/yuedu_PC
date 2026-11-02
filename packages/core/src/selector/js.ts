@@ -819,7 +819,7 @@ function syncHttp(
   url: string,
   body?: string,
   headers?: Record<string, unknown>,
-  defaultHeaders?: () => Record<string, string>,
+  defaultHeaders?: (url?: string) => Record<string, string>,
   extra?: {
     /** 同步传输实现（缺省 curl）；宿主/测试可替换 */
     transport?: (req: SyncHttpRequest) => SyncHttpResponse;
@@ -838,7 +838,7 @@ function syncHttp(
     onBytes?: (bytes: Uint8Array) => void;
   },
 ): string {
-  const merged: Record<string, unknown> = { ...(defaultHeaders?.() ?? {}), ...(headers ?? {}) };
+  const merged: Record<string, unknown> = { ...(defaultHeaders?.(String(url)) ?? {}), ...(headers ?? {}) };
   if (syncBudgetUsed > SYNC_BUDGET_MS) return ''; // 预算耗尽：本次事件循环内不再阻塞
   const t0 = Date.now();
   setImmediate(() => { syncBudgetUsed = 0; }); // 事件循环空闲即重置
@@ -907,7 +907,7 @@ function syncHttp(
       const gateRes = once(gate.target, reqHeaders);
       extra?.onResponse?.(gateRes, gate.target);
       // 重算源级默认头（= 源 header 规则 ⊕ 源 CookieStore 的**最新**会话）——不能复用首次那份（那时还没过闸）
-      const replayHeaders: Record<string, string> = { ...(defaultHeaders?.() ?? {}) };
+      const replayHeaders: Record<string, string> = { ...(defaultHeaders?.(String(url)) ?? {}) };
       for (const [k, v] of Object.entries(callerHeaders)) if (v != null) replayHeaders[k] = String(v);
       const replay = once(String(url), replayHeaders);
       extra?.onResponse?.(replay, String(url));
@@ -1000,7 +1000,7 @@ function syncHttp(
  */
 function syncHttpByteArray(
   url: string,
-  defaultHeaders?: () => Record<string, string>,
+  defaultHeaders?: (url?: string) => Record<string, string>,
   extra?: { transport?: (req: SyncHttpRequest) => SyncHttpResponse; timeoutMs?: number },
 ): Uint8Array | undefined {
   const target = urlBodyOf(url) || url;
@@ -1031,7 +1031,7 @@ const ttfHandles = new Map<string, QueryTtf>();
 
 /** 取字节时可用的注入点（L1 有源级默认头；worker 走宿主 RPC 时没有） */
 interface TtfHooks {
-  baseHeaders?: () => Record<string, string>;
+  baseHeaders?: (url?: string) => Record<string, string>;
   sync?: Parameters<typeof syncHttp>[5];
 }
 
@@ -1188,7 +1188,7 @@ function normalizeJsHeaderArg(h: unknown): Record<string, unknown> | undefined {
 function syncHttpSpec(
   raw: unknown,
   fallback: { method?: 'GET' | 'POST' | 'HEAD'; body?: string; headers?: Record<string, unknown> } = {},
-  defaultHeaders?: () => Record<string, string>,
+  defaultHeaders?: (url?: string) => Record<string, string>,
   extra?: Parameters<typeof syncHttp>[5],
 ): string {
   if (process.env['YUEDU_DEBUG_DETAIL']) {
@@ -1457,7 +1457,7 @@ function renderOrFetch(
     renderHtml?: (u: string) => string;
     onBrowserOpen?: (u: string, kind?: BrowserOpenKind) => void;
     /** 源级默认请求头（渲染不可用时的静态兜底抓取要带上，否则拿到的是未登录/无身份的页面） */
-    baseHeaders?: () => Record<string, string>;
+    baseHeaders?: (url?: string) => Record<string, string>;
     /** 同步传输与响应回调（同 makeJavaStub 的 sync） */
     sync?: Parameters<typeof syncHttp>[5];
   },
@@ -1677,7 +1677,7 @@ function makeJavaStub(
      * 由宿主（engine-legado）注入——`header` 规则可能是 `@js:`，只有引擎知道怎么求值。
      * 惰性调用：脚本不发 HTTP 就完全不会产生求值开销。
      */
-    getSourceHeaders?: () => Record<string, string> | undefined;
+    getSourceHeaders?: (url?: string) => Record<string, string> | undefined;
     /** 页面内 JS 注入渲染（Legado webJs；仅 CDP 渲染层支持），缺省返回空串 */
     renderWithJs?: (url: string, js: string) => string;
     /**
@@ -1699,7 +1699,7 @@ function makeJavaStub(
      * `java.ajax/connect/post/get/getStrResponse/ajaxAll` 全部以它为基底发请求
      * —— 对齐 Legado `AnalyzeUrl(url, baseUrl, source)` 的 `source.getHeaderMap()`。
      */
-    baseHeaders?: () => Record<string, string>;
+    baseHeaders?: (url?: string) => Record<string, string>;
     /** 同步传输与响应回调（`syncFetch` 注入 + Set-Cookie 回收），透传给每次 syncHttp 调用 */
     sync?: Parameters<typeof syncHttp>[5];
     /** `java.refreshBookInfo/Toc/Content` —— 宿主发刷新事件（服务端无 UI，由引擎记录/落变量） */
@@ -2733,7 +2733,7 @@ export interface JsEvalOptions {
    * 脚本不发 HTTP 就零开销；L1 与 worker(经 hostRpc) 两条路径都会带上，
    * 对齐 Legado `AnalyzeUrl(url, baseUrl, source)` 的 `source.getHeaderMap()`。
    */
-  getSourceHeaders?: () => Record<string, string> | undefined;
+  getSourceHeaders?: (url?: string) => Record<string, string> | undefined;
   /**
    * 同步 HTTP 传输实现（缺省 curl 子进程，见 `curlSyncFetch`）。
    *
@@ -3156,12 +3156,12 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
   const cookie = makeCookieStub(opts.cookies);
   const cache = makeCacheStub(opts.variables);
   /**
-   * 同步 HTTP 的默认请求头 = 源 `header` 规则 + 源 Cookie。
-   * （登录头 `source.putLoginHeader` 由宿主合进 getSourceHeaders——它与源 header 同源，见 engine.makeEnv）
-   * 惰性：只有脚本真的发请求时才求值。
+   * 同步 HTTP 的默认请求头 = 源 `header` 规则 + 源 Cookie（+ 同站请求才有的登录头）。
+   * （登录头由宿主合进 getSourceHeaders，宿主按 `isLoginHeaderSite` 判定 —— 见 engine 同名注释）
+   * 惰性：只有脚本真的发请求时才求值；`url` 用于登录头的同域判定。
    */
-  const baseHeaders = (): Record<string, string> => {
-    const out: Record<string, string> = { ...(opts.getSourceHeaders?.() ?? {}) };
+  const baseHeaders = (url?: string): Record<string, string> => {
+    const out: Record<string, string> = { ...(opts.getSourceHeaders?.(url) ?? {}) };
     const ck = (cookie['header'] as (() => string) | undefined)?.() ?? '';
     /**
      * 源 CookieStore 的会话 Cookie 必须发得出去。
@@ -3692,7 +3692,7 @@ function attachExtendedJavaApi(
   base: Record<string, unknown>,
   cookie: Record<string, unknown>,
   /** 源级默认请求头（源 header 规则 + 登录头 + 源 Cookie）——与 makeJavaStub 同一份 */
-  baseHeaders?: () => Record<string, string>,
+  baseHeaders?: (url?: string) => Record<string, string>,
   /** 同步传输与响应回调——与 makeJavaStub 同一份 */
   sync?: Parameters<typeof syncHttp>[5],
 ): void {
@@ -3967,7 +3967,7 @@ function attachExtendedJavaApi(
     // 优先级：源级默认头（最低）< 调用方 headers < URL 自带 `,{headers}`（spec.headers，最高）
     const plain: Record<string, string> = {};
     for (const [k, v] of Object.entries({
-      ...(baseHeaders?.() ?? {}),
+      ...(baseHeaders?.(spec.url) ?? {}),
       ...(headers as Record<string, unknown> ?? {}),
       ...spec.headers,
     })) {
@@ -4008,7 +4008,7 @@ function attachExtendedJavaApi(
     const transport = sync?.transport ?? defaultSyncFetch;
     return list.map((item) => {
       const raw = String(item ?? '');
-      const spec = prepareRequest(raw, { method: 'GET', headers: (baseHeaders?.() ?? {}) as Record<string, unknown> });
+      const spec = prepareRequest(raw, { method: 'GET', headers: (baseHeaders?.(raw) ?? {}) as Record<string, unknown> });
       try {
         const res = transport({ method: 'GET', url: spec.url, headers: spec.headers, timeoutMs, noRedirect: false });
         const body = typeof res.body === 'string' ? res.body : Buffer.from(res.body ?? []).toString('utf-8');
@@ -4349,7 +4349,7 @@ export async function hostRpc(
   renderer?: WebRendererHook,
   cookies?: import('../contract/engine').CookieStore,
   /** 源级默认请求头（源 header 规则 ⊕ 登录头）——worker 的 java.ajax 经此补上，与 L1 行为一致 */
-  defaultHeaders?: () => Record<string, string> | undefined,
+  defaultHeaders?: (url?: string) => Record<string, string> | undefined,
   /** 宿主 HTTP 实现（注入的 HttpClient）；缺省用全局 fetch */
   http?: HybridEvalOptions['http'],
   /** 真正的 source 桩（宿主侧那份）——worker 里重建出来的 source 每个调用都回到它 */
@@ -4758,7 +4758,7 @@ export async function hostRpc(
     const timer = setTimeout(() => controller.abort(), hostTimeoutMs);
     // 源级默认头（源 header 规则 + 登录头）为基底；worker 传来的 URL 自带头覆盖同名项；
     // Cookie 从源 CookieStore 补（worker 里拿不到宿主 cookie jar）。
-    const merged: Record<string, string> = { ...(defaultHeaders?.() ?? {}), ...(a.headers ?? {}) };
+    const merged: Record<string, string> = { ...(defaultHeaders?.(String(a.url)) ?? {}), ...(a.headers ?? {}) };
     // 源 CookieStore 的会话 Cookie 补进来（worker 里拿不到宿主 cookie jar）；
     // 与 L1 的 `baseHeaders` **同一份判据**：空值 Cookie 头不得遮蔽真会话（`D11` 的前置条件）。
     applySessionCookie(merged, cookies?.header() ?? '');
@@ -4885,7 +4885,7 @@ export async function hostRpc(
             return { body, headers: h, code: resp.status };
           };
           await once(gate.target, reqHeaders);
-          const replayHeaders: Record<string, string> = { ...(defaultHeaders?.() ?? {}), ...(a.headers ?? {}) };
+          const replayHeaders: Record<string, string> = { ...(defaultHeaders?.(String(a.url)) ?? {}), ...(a.headers ?? {}) };
           applySessionCookie(replayHeaders, cookies?.header() ?? '');
           const replay = await once(String(a.url), replayHeaders);
           // 「重放仍是闸页」也算失败（否则会把闸页当成功结果交给规则 ⇒ 列表 0 条）
@@ -5049,7 +5049,7 @@ export async function hostRpc(
   if (method === 'queryTTF' || method === 'queryBase64TTF') {
     const a = (args ?? {}) as { data?: unknown; useCache?: unknown };
     const q = queryTtfOf(a.data, a.useCache !== false && a.useCache !== 'false', {
-      ...(defaultHeaders ? { baseHeaders: () => defaultHeaders?.() ?? {} } : {}),
+      ...(defaultHeaders ? { baseHeaders: (u?: string) => defaultHeaders?.(u) ?? {} } : {}),
     });
     if (!q) return null;
     const id = `ttf${++ttfHandleSeq}`;

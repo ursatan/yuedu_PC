@@ -284,10 +284,20 @@ export function isRuleExpr(s: string): boolean {
 /**
  * 把规则串切成 Segment 列表（对齐 AnalyzeRule.splitSourceRule）。
  * <js>/@js: → Js 段；@webjs: → WebJs 段；其余文本 → 经 detectMode 识别模式。
+ *
+ * `allInOne`（对齐 `AnalyzeRule.splitSourceRule` 的 `allInOne` 实参，:593-605）：
+ * 规则以 `:` 起头时**整条按 Regex 模式**解析（`:` 本身剥掉）。上游 `getElement`/`getElements`
+ * 传 true；`getString`/`getStringList` 传 false。语料的 `chapterList` 正则形态就用这个前缀
+ * （`⚡📂️快眼小说` = `:正文卷…&&href="([^"]+)">([^<]+)`），此前本仓把它当 CSS 伪类选择器 ⇒ 0 条。
  */
-export function splitSourceRule(ruleStr: string, isContentJson = false): Segment[] {
+export function splitSourceRule(ruleStr: string, isContentJson = false, allInOne = false): Segment[] {
   const segments: Segment[] = [];
   let start = 0;
+  let allInOneRegex = false;
+  if (allInOne && ruleStr.startsWith(':')) {
+    allInOneRegex = true;
+    start = 1;
+  }
 
   /**
    * 文本段入列：先剥 @put，再判「整段即 @get/{...} 或 {{...}}」——
@@ -297,6 +307,11 @@ export function splitSourceRule(ruleStr: string, isContentJson = false): Segment
     const t = text.trim();
     if (!t) return;
     const { rule, putMap } = extractPut(t);
+    // `allInOne`：与上游 `SourceRule(tmp, Mode.Regex)` 一致 —— 整段按 makeUpRule 片段求值
+    if (allInOneRegex) {
+      segments.push({ mode: 'Regex', rawRule: rule, isCss: false, putMap, pieces: buildPieces(rule) });
+      return;
+    }
     const getM = /^@get:\{([^}]+)\}$/i.exec(rule);
     if (getM) {
       segments.push({ mode: 'Get', rawRule: getM[1] ?? '', isCss: false, putMap });

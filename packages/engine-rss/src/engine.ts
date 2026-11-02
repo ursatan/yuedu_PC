@@ -23,6 +23,7 @@ import {
   EngineError,
   AnalyzeRule,
   resolveUrl,
+  isLoginHeaderSite,
   LOGIN_HEADER_PREFIX,
   LOGIN_INFO_PREFIX,
   classifyLoginUrl,
@@ -336,10 +337,13 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
   }
 
   /**
-   * 登录头注入后续所有请求（对齐 Legado `BaseSource.getHeaderMap(hasLoginHeader = true)`：
-   * `putLoginHeader` 写下的头会进**每一个**请求出口）。与源 `header` 规则合并，登录头优先。
+   * 登录头注入后续所有请求（对齐 Legado `AnalyzeUrl.kt:139-141`）：
+   * `getHeaderMap(hasLoginHeader && isLoginHeaderSite(url))` —— **只给源同站请求**，
+   * 跨域（封面/图床/CDN）不带认证头：否则被对方风控拦，且登录态外泄。
+   * 无法判定域名（相对地址/畸形）时保持原行为（仍附加）。
    */
-  private loginHeaders(ctx: EngineContext): Record<string, string> {
+  private loginHeaders(ctx: EngineContext, url?: string, sourceUrl?: string): Record<string, string> {
+    if (!url || !isLoginHeaderSite(url, sourceUrl)) return {};
     const raw = String(ctx.variables.get('__loginHeader') ?? '');
     if (!raw) return {};
     try {
@@ -389,7 +393,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
       const headers: Record<string, string> = {
         'User-Agent': 'Mozilla/5.0 (compatible; EngineHub/0.1)',
         ...sourceHeadersFromCtx(ctx, rule),
-        ...this.loginHeaders(ctx),
+        ...this.loginHeaders(ctx, r.url, rule.sourceUrl),
         ...(r.headers ?? {}),
       };
       /**
