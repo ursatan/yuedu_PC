@@ -540,7 +540,7 @@ async function antibotPassPage(
       } else {
         verificationPopupAt.set(sourceId, Date.now());
         try {
-          const v = await openVerification({ sourceId, url });
+          const v = await openVerification({ sourceId, url, ...(await verificationFingerprint(sourceId)) });
           lastOpenedVerify.set(sourceId, { id: v.id, url: v.url, phase: v.phase });
           console.warn(`[hub] antibot-replay ⇒ 已开内嵌验证窗 ${v.id}（前端弹浮层让用户在页内过验证）`);
         } catch (e) {
@@ -597,9 +597,39 @@ async function antibotPassPage(
  * `#658` **过闸会话的 UA**（sourceId → UA；验证清关时由 `setVerifyUaSink` 写入）。
  *
  * 为什么放在 hub 之前：`makeContext` 每个请求都要问它（见 HubOptions.sessionUaOf）。
- * 内存态即可：`cf_clearance` 本身有有效期，重启后用户重新过一次闸即可。
+ *
+ * `#731` **必须持久化**：旧实现只放内存，服务一重启（用户日常就会重启）UA 就丢了，
+ * 而 `cf_clearance` / `acw_sc__v2` 这类凭据仍留在 cookies.json 里 ⇒ 引擎拿「旧 UA + 有效凭据」
+ * 去请求 ⇒ 指纹不匹配 ⇒ 403 ⇒ 又弹验证窗。落盘文件很小（源 id → UA 一行）。
  */
+const SESSION_UA_FILE = process.env.YUEDU_SESSION_UA_FILE ?? path.join(DATA_DIR, 'session-ua.json');
 const sessionUaBySource = new Map<string, string>();
+function loadSessionUa(): void {
+  try {
+    const o = JSON.parse(fs.readFileSync(SESSION_UA_FILE, 'utf8')) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(o ?? {})) {
+      if (typeof v === 'string' && v.trim()) sessionUaBySource.set(k, v.trim());
+    }
+    console.log(`[yuedu] 已加载 ${sessionUaBySource.size} 条过闸 UA（${SESSION_UA_FILE}）`);
+  } catch {
+    /* 首次运行没有该文件：正常 */
+  }
+}
+function persistSessionUa(): void {
+  try {
+    fs.mkdirSync(path.dirname(SESSION_UA_FILE), { recursive: true });
+    fs.writeFileSync(SESSION_UA_FILE, JSON.stringify(Object.fromEntries(sessionUaBySource), null, 2) + '\n', 'utf8');
+  } catch (e) {
+    console.warn(`[yuedu] 过闸 UA 落盘失败：${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+/** 写入 + 落盘（`setVerifyUaSink` / 验证码回收都走这一条，避免两处各写一遍） */
+function setSessionUa(sourceId: string, ua: string): void {
+  if (!sourceId || !ua) return;
+  sessionUaBySource.set(sourceId, ua);
+  persistSessionUa();
+}
+loadSessionUa();
 const sessionUaOf = (id: string): string | undefined => sessionUaBySource.get(id);
 
 /** `#668` 先声明后赋值：`antibotPreflight` 要回调 `hub` 自己（清关状态唯一真源），
@@ -3283,6 +3313,7 @@ app.post<{ Params: { id: string }; Body: { url?: string; offscreen?: boolean } }
     const meta = await openVerification({
       sourceId: req.params.id,
       url,
+      ...(await verificationFingerprint(req.params.id)),
       ...(req.body?.offscreen === false ? { offscreen: false } : {}),
     });
     return { ok: true, ...meta };
@@ -3303,7 +3334,7 @@ app.post<{ Params: { id: string }; Body: { url?: string; offscreen?: boolean } }
  */
 setVerifyUaSink((sourceId, ua) => {
   if (!sourceId || !ua) return;
-  sessionUaBySource.set(sourceId, ua);
+  setSessionUa(sourceId, ua); // `#731` 内存 + 落盘（重启后仍与凭据同源）
 });
 
 setVerifyCookieSink((sourceId, map) => {
@@ -3323,7 +3354,7 @@ setVerifyCookieSink((sourceId, map) => {
  */
 setVerificationCodeSink((sourceId, map, ua) => {
   if (!sourceId) return;
-  if (ua) sessionUaBySource.set(sourceId, ua);
+  if (ua) setSessionUa(sourceId, ua);
   if (!Object.keys(map).length) return;
   hub.mergeSourceCookies(sourceId, map);
   try {
@@ -3671,6 +3702,7 @@ async function removeSourceById(id: string, reply: FastifyReply) {
    *  · `verificationPopupAt`：弹窗冷却时间戳 —— 留着会让新导入的源 2 分钟内点不开验证窗。
    */
   sessionUaBySource.delete(id);
+  persistSessionUa(); // `#731` 落盘同步（否则重启后已删源的 UA 又「复活」）
   verificationPopupAt.delete(id);
   /**
    * ⚠️ **必须同步刷新这两份「全量导出」文件** —— 登录信息与 Cookie 各有**两条独立落盘路径**：
@@ -4471,6 +4503,33 @@ async function sourceProxyHeaders(sid?: string): Promise<Record<string, string>>
     /* ignore */
   }
   return out;
+}
+
+/**
+ * `#731` **验证会话与引擎请求的 UA 同源**（断点 2）。
+ *
+ * 取值顺序与引擎实际行为对齐：
+ *   ① `sessionUaBySource`（`#658` 过闸后覆盖写入的那一条）—— 这才是引擎**现在**在用的 UA；
+ *   ② 源静态 header 的 `User-Agent` / `Accept-Language`；
+ *   ③ 都没有 ⇒ 返回空对象，由 `bootInto` 反向登记浏览器 UA（让引擎跟随浏览器）。
+ *
+ * 为什么不能直接用「Chrome 默认 UA」：clearance 与 UA 绑定，两边不一致等于白过闸。
+ */
+async function verificationFingerprint(sid: string): Promise<{ ua?: string; acceptLanguage?: string }> {
+  const saved = sessionUaBySource.get(sid);
+  if (saved) return { ua: saved };
+  try {
+    const h = await sourceProxyHeaders(sid);
+    const pick = (name: string): string => {
+      const k = Object.keys(h).find((x) => x.toLowerCase() === name);
+      return k ? String(h[k] ?? '').trim() : '';
+    };
+    const ua = pick('user-agent');
+    const al = pick('accept-language');
+    return { ...(ua ? { ua } : {}), ...(al ? { acceptLanguage: al } : {}) };
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -6676,7 +6735,7 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
       const hit = pickChallengeHit(res);
       if (!hit) return undefined;
       try {
-        const v = await openVerification({ sourceId: sid, url: hit.url });
+        const v = await openVerification({ sourceId: sid, url: hit.url, ...(await verificationFingerprint(sid)) });
         console.warn(`[run] 撞挑战/拦截页（${hit.via}）⇒ 已开内嵌验证窗 ${v.id} · ${sid}`);
         return { sessionId: v.id, url: v.url, phase: v.phase };
       } catch (e) {

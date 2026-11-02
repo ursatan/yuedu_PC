@@ -324,7 +324,52 @@ export interface ChallengeHit {
  * 全站含首页都回 468 + `/.safeline/static/` 挑战页）——不在表里时它走「任意状态」以外的分支，
  * 一个都不命中 ⇒ 拦截页被当正文 ⇒ 列表静默 0 条。
  */
-const CHALLENGE_STATUS = new Set([403, 404, 429, 468, 503, 1020]);
+/**
+ * `#731` **401 也是 WAF 状态码**（用户实测：阿里云 WAF 回 401 + 1055 字节人机页）。
+ *
+ * 只加状态码还不够 —— 必须同时命中 `isChallengePage` 的特征（见 `detectWafHit`）：
+ * 登录失效一类的 **401 JSON** 没有 WAF 特征，不会被误判成挑战页。
+ */
+const CHALLENGE_STATUS = new Set([401, 403, 404, 429, 468, 503, 1020]);
+
+/**
+ * `#731` **WAF/挑战页判据的唯一实现**（纯函数，便于回归锁）。
+ *
+ * 三种命中路径：
+ *  ① 最终 URL 落在 `waf/verify/captcha/challenge` 路径段（重定向型 WAF，见 `#643`）；
+ *  ② `401/403/429/503` + **弱特征**（含阿里云 WAF 专有串）；
+ *  ③ 任意状态 + `isChallengePage` 的高特异特征（CF / DDoS-Guard / SafeLine / 阿里云 WAF）。
+ *
+ * ★ 只看前 2KB（挑战页特征都在头部）；401 JSON 的 `{"code":401,...}` 不会命中任何特征。
+ */
+export function detectWafHit(input: { status: number; body: string; finalUrl?: string }): {
+  hit: boolean;
+  via?: string;
+  redirectPath?: string;
+} {
+  const headText = String(input.body ?? '').slice(0, 2048);
+  const status = Number(input.status ?? 0);
+  const weak =
+    /just a moment|cloudflare|安全验证|人机验证|请开启.?javascript|访问验证|captcha|__wafcaptcha|acw_sc__v2|aliyungf_tc|aliyun|访问频率太高|请输入验证码/i.test(
+      headText,
+    );
+  const strong = /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(headText);
+  const chal = isChallengePage(headText);
+  const byStatus = CHALLENGE_STATUS.has(status) && chal.challenge;
+  const finalPath = (() => {
+    try {
+      return new URL(String(input.finalUrl ?? '')).pathname;
+    } catch {
+      return '';
+    }
+  })();
+  const wafRedirect = /(?:^|\/)(?:waf|verify|captcha|challenge)(?:\/|$)/i.test(finalPath);
+  if (wafRedirect) return { hit: true, ...(chal.via ? { via: chal.via } : {}), redirectPath: finalPath };
+  if (headText.length === 0) return { hit: false };
+  const statusGate = (status === 401 || status === 403 || status === 429 || status === 503) && weak;
+  if (!statusGate && !strong && !byStatus) return { hit: false };
+  return { hit: true, ...(chal.via ? { via: chal.via } : {}) };
+}
 
 export class EngineHub {
   readonly registry = new EngineRegistry();
@@ -962,6 +1007,8 @@ export class EngineHub {
                */
               const chalVia = via ?? isChallengePage(String(fallback.body ?? '')).via;
               const giveUp = (why: string): HttpResponse => {
+                // `#731` 一条链路一条日志的最后一格：识别为 WAF → 尝试过闸 → **仍失败**
+                console.warn(`[hub] WAF 仍失败（${why}）：${sourceId} · ${String(url).slice(0, 90)}`);
                 noteChallenge(url, chalVia || `挑战/拦截页（${why}）`, Number(fallback.status ?? 0));
                 return fallback;
               };
@@ -1063,47 +1110,25 @@ export class EngineHub {
              * 只看前 2KB（挑战页特征都在头部）。
              */
             const headText = String(resp.body ?? '').slice(0, 2048);
-            const weak = /just a moment|cloudflare|安全验证|人机验证|请开启.?javascript|访问验证|captcha/i.test(headText);
-            const strong = /just a moment|cf_chl|challenge-platform|cf-browser-verification/i.test(headText);
             /**
-             * `#642` **Cloudflare 硬拦截页**（顶点小说一类）：恢复 **404 / 1020 / 429** 也算拦截，
-             * 判据换成 core 的高特异特征表（`Attention Required` / `cf-error-details` / `Error 1020`）。
-             *
-             * 为什么不能只靠上面两条：这类页既无 `Just a moment` 也无 `challenge-platform`，
-             * 而旧代码的弱特征只对 **403/503** 生效 ⇒ 404 的拦截页**一个分支都不进**，
-             * 引擎照常解析 ⇒ 列表静默 0 条（`#11` 立案的真因）。
-             * ★ 不用泛化的 `cloudflare` 字样做这一条：CF 前置站点的**成功页**里到处都是它。
+             * `#731` 判据统一走纯函数 `detectWafHit`（`#642` 的「拦截状态码 + 高特异特征」、
+             * `#643` 的「最终 URL 落在 waf/verify 路径」两格都已收进去，401 + 阿里云 WAF 也认）。
+             * `chal` 只用于「过盾后复查」与日志里的特征名，不再在这里手写状态门组合。
              */
             const chal = isChallengePage(headText);
-            const byStatus = CHALLENGE_STATUS.has(Number(resp.status ?? 0)) && chal.challenge;
-            /**
-             * `#643` **重定向到 WAF 验证页**（uu书库 `https___www.uushuk.com` 实测，`#642` 判据漏的第二形态）。
-             *
-             * 形态：站点把目录翻页 POST **307** 到 `/WAF/VERIFY/CAPTCHA?info=…&from=…`，
-             * 该验证页对 POST 直接回 `{"code":-1,"msg":"Error","data":[]}`（**35 字节**）。
-             * ⇒ 内容特征表**永远命中不了**（错误信封里一个 WAF 字样都没有），
-             *   而状态码 403 那一条要求「403 + 高特异特征」也不成立。
-             * 唯一可靠的判据是**最终 URL**：`HttpResponse.url` 是重定向后的地址
-             * （`core/net/index.ts` 的 `finalUrl = res.url || url`），它明晃晃落在 WAF 路径上。
-             *
-             * 判据收窄成「**路径段**等于 waf/verify/captcha/challenge」——不做全文包含，
-             * 否则 `/user/verify-email` 这类正常页会被误判成撞盾（代价是多渲染一次，浪费额度）。
-             */
-            const finalPath = (() => {
-              try {
-                return new URL(String(resp.url ?? url)).pathname;
-              } catch {
-                return '';
-              }
-            })();
-            const wafRedirect = /(?:^|\/)(?:waf|verify|captcha|challenge)(?:\/|$)/i.test(finalPath);
-            const wafHit =
-              wafRedirect ||
-              (headText.length > 0 && (((resp.status === 403 || resp.status === 503) && weak) || strong || byStatus));
-            if (!wafHit) return resp;
-            if (wafRedirect && !chal.challenge) {
+            const det = detectWafHit({
+              status: Number(resp.status ?? 0),
+              body: String(resp.body ?? ''),
+              finalUrl: String(resp.url ?? url),
+            });
+            if (!det.hit) return resp;
+            // 一条链路一条日志：识别为 WAF ⇒（下面 tryReplay 的 antibot-replay / 验证窗）⇒ 仍失败
+            console.warn(
+              `[hub] 识别为 WAF（status=${resp.status}${det.via ? ` · ${det.via}` : ''}${det.redirectPath ? ` · ${det.redirectPath}` : ''}）⇒ 尝试静默过闸：${sourceId} · ${String(url).slice(0, 90)}`,
+            );
+            if (det.redirectPath && !chal.challenge) {
               // 低频事件留痕：内容判据没认出，是**最终 URL**认出来的（下次别再漏这一格）
-              console.log(`[hub] 撞 WAF 验证页（按最终 URL 判定）：${sourceId} · ${finalPath.slice(0, 90)}`);
+              console.log(`[hub] 撞 WAF 验证页（按最终 URL 判定）：${sourceId} · ${det.redirectPath.slice(0, 90)}`);
             }
             return tryReplay(resp, chal.challenge ? chal.via : 'WAF 验证页（重定向）');
           },

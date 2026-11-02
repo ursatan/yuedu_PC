@@ -4690,12 +4690,25 @@ export async function hostRpc(
     }
   }
   if (method === 'render') {
-    const a = (args ?? {}) as { url: string; js?: string };
+    const a = (args ?? {}) as { url: string; js?: string; kind?: 'show' | 'cookie' };
     if (renderer) {
       try {
-        return { body: await renderer(a.url, a.js ? { js: a.js } : undefined), headers: {}, code: 200 };
-      } catch {
-        // `#580` 渲染失败 ⇒ 落到下面的静态抓取，不要直接给空文档
+        return {
+          body: await renderer(a.url, {
+            ...(a.js ? { js: a.js } : {}),
+            ...(a.kind ? { kind: a.kind } : {}),
+          }),
+          headers: {},
+          code: 200,
+        };
+      } catch (e) {
+        /**
+         * `#731` **`kind='cookie'` 不许静默回落**：`startBrowserAwait` / `webView` 的脚本在等
+         * 浏览器里的结果，宿主建不出会话时必须把明确错误抛给脚本 —— 旧实现回落静态抓取
+         * 或给空串，脚本在空文档上继续跑，用户只看到「验证会话已结束或浏览器不可用」。
+         */
+        if (a.kind === 'cookie') throw e instanceof Error ? e : new Error(String(e));
+        // `#580` 其它渲染失败 ⇒ 落到下面的静态抓取，不要直接给空文档
       }
     }
     // 无渲染器 / 渲染失败：降级静态抓取（复用 http 分支语义）；裸 JSON 按浏览器形态包成 <pre>

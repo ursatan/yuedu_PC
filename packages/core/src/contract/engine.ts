@@ -235,7 +235,20 @@ export interface KeyValueStore {
  *  （登录态 / cookie / TLS 指纹都在里面），引擎侧调用点无需改动。 */
 export type WebRendererHook = (
   url: string,
-  opts?: { js?: string; sourceRegex?: string; delayMs?: number; headers?: Record<string, string>; sourceId?: string },
+  opts?: {
+    js?: string;
+    sourceRegex?: string;
+    delayMs?: number;
+    headers?: Record<string, string>;
+    sourceId?: string;
+    /**
+     * `#731` 这次渲染的**目的**（`#393` 的 `BrowserOpenKind`）：
+     *  · `cookie`（`java.startBrowserAwait` / `java.webView`）⇒ 宿主必须保证「有会话」，
+     *    建不出会话就抛明确错误，而不是给空串（否则脚本静默走失败分支）；
+     *  · `show` 是 fire-and-forget，保持「拿不到就回落」的老行为。
+     */
+    kind?: 'show' | 'cookie';
+  },
 ) => Promise<string>;
 
 /** 流式事件（多源聚合搜索时，先返回的先推给前端） */

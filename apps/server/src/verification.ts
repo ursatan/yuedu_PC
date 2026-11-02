@@ -94,6 +94,9 @@ interface Live {
   bootReused?: boolean;
   /** `#710` 重启中（`rebootLive` 的防重入） */
   rebooting?: boolean;
+  /** `#731` 该源请求指纹（重开时沿用，避免每次「刷新」都换 UA 让 clearance 失效） */
+  ua?: string;
+  acceptLanguage?: string;
 }
 
 const lives = new Map<string, Live>();
@@ -188,15 +191,101 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
  *   判据短且稳定，不做花活（新增特征词请同步两处）。
  */
 const CHALLENGE_RE =
-  /just a moment|cf_chl|challenge-platform|cf-browser-verification|attention required|checking your browser|verify you are human|are you a robot|enable javascript and cookies to continue/i;
+  /just a moment|cf_chl|challenge-platform|cf-browser-verification|attention required|checking your browser|verify you are human|are you a robot|enable javascript and cookies to continue|__wafcaptcha|acw_sc__v2|aliyungf_tc|wafcaptcha|访问频率太高|访问过于频繁|请输入验证码|\/\.safeline\//i;
 
 /** 页面探针：一次 `Runtime.evaluate` 拿回「是不是挑战页 + 页面规模 + 当前地址」 */
 const PROBE_EXPR = `JSON.stringify({
   href: String(location.href),
   len: document.documentElement ? document.documentElement.outerHTML.length : 0,
   head: document.documentElement ? document.documentElement.outerHTML.slice(0, 3000) : '',
-  title: String(document.title || '')
+  title: String(document.title || ''),
+  ready: String(document.readyState || '')
 })`;
+
+/**
+ * `#731` **「页面真的到了」的判据**（导出为纯函数供回归锁）。
+ *
+ * 为什么不能只看 `Page.navigate` 返回：慢机器上 `Target.createTarget` 建出 target 后
+ * 页面还在 about:blank / 加载中，旧实现立刻 `mark('ready')` + 起 screencast + 起探针
+ * ⇒ 探针把 about:blank 当挑战页（`len < 2000`）⇒ 浮层永远「正在拉起验证浏览器…」，
+ * 窗口标题也一直是空的（用户看到的「无标题」）。
+ */
+export function isDocReady(state: { url?: string; readyState?: string }): boolean {
+  const u = String(state.url ?? '').trim();
+  const rs = String(state.readyState ?? '').trim();
+  if (!/^https?:/i.test(u)) return false;
+  return rs === 'interactive' || rs === 'complete';
+}
+
+const DOC_EXPR = `JSON.stringify({
+  url: String(location.href),
+  readyState: String(document.readyState || ''),
+  title: String(document.title || ''),
+  len: document.documentElement ? document.documentElement.outerHTML.length : 0
+})`;
+
+/** 读一次目标页状态（导航中会失败 ⇒ 返回 null，由调用方下一轮再读） */
+async function readDocState(live: Live): Promise<{ url: string; readyState: string; title: string; len: number } | null> {
+  if (!live.cdp) return null;
+  try {
+    const r = await live.cdp.send<{ result?: { value?: unknown } }>(
+      'Runtime.evaluate',
+      { expression: DOC_EXPR, returnByValue: true },
+      live.cdpSession,
+    );
+    const raw = r.result?.value;
+    const p = (typeof raw === 'string' ? JSON.parse(raw) : null) as
+      | { url?: string; readyState?: string; title?: string; len?: number }
+      | null;
+    if (!p) return null;
+    return {
+      url: String(p.url ?? ''),
+      readyState: String(p.readyState ?? ''),
+      title: String(p.title ?? ''),
+      len: Number(p.len ?? 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `#731` **有界等「页面真的到了」**：`document.readyState ∈ interactive|complete` 且 URL 是 http(s)。
+ *
+ * 只等「就绪」，不等「清关」：挑战页本身也是就绪的（`readyState=complete`），
+ * 清关判定仍由 `startProbe` 负责（两者语义不同，不能合并）。
+ */
+async function waitDocReady(live: Live, budgetMs: number): Promise<{ url: string; title: string; readyState: string }> {
+  const deadline = Date.now() + Math.max(1000, budgetMs);
+  let last: { url: string; readyState: string; title: string } = { url: '', readyState: '', title: '' };
+  while (Date.now() < deadline) {
+    const st = await readDocState(live);
+    if (st) {
+      last = st;
+      if (isDocReady(st)) return st;
+    }
+    await sleep(250);
+  }
+  throw new Error(
+    `导航未完成（${Math.round(budgetMs / 1000)}s）：最终 url=${last.url || '(空)'} · readyState=${last.readyState || '(空)'} · 标题=${last.title || '(空)'}`,
+  );
+}
+
+/** `#731` target 现场（type/url/title）：窗口「无标题」时一眼看出是不是另一个空 target 被认领了 */
+async function logTargets(live: Live, label: string): Promise<void> {
+  if (!live.cdp) return;
+  try {
+    const r = await live.cdp.send<{
+      targetInfos?: Array<{ targetId: string; type: string; url: string; title: string }>;
+    }>('Target.getTargets');
+    const rows = (r.targetInfos ?? [])
+      .filter((t) => t.type === 'page')
+      .map((t) => `${t.targetId.slice(0, 8)} ${t.url || '(空)'} "${t.title || '(空标题)'}"`);
+    console.log(`[verify] targets@${label}: ${rows.length ? rows.join(' | ') : '(无 page target)'}`);
+  } catch (e) {
+    console.warn(`[verify] targets@${label} 读取失败：${e instanceof Error ? e.message : String(e)}`);
+  }
+}
 
 function broadcast(live: Live, e: VerifyEvent): void {
   for (const cb of live.subs) {
@@ -302,8 +391,19 @@ async function setCasting(live: Live, on: boolean): Promise<void> {
     live.casting = on;
     noteCdpResult(live, true);
   } catch (e) {
-    if (on) console.warn(`[verify] startScreencast 失败：${e instanceof Error ? e.message : String(e)}`);
-    noteCdpResult(live, false);
+    if (on) {
+      console.warn(`[verify] startScreencast 失败（不影响会话存活，稍后可重试）：${e instanceof Error ? e.message : String(e)}`);
+      /**
+       * `#731` **录屏超时不再计入「CDP 连续失败」**。
+       *
+       * 用户实测 Aff（慢机器）：`boot ready +55s` 之后紧跟一条
+       * `startScreencast 失败：CDP Page.startScreencast 超时`，旧实现 `noteCdpResult(false)`
+       * 把它算作一轮失败；紧接着导航/探针也超时 ⇒ 凑满 3 次 ⇒ 能力探测也超时 ⇒
+       * 判「浏览器无响应」并**关掉整个验证会话** ⇒ 前端只剩「验证会话已结束或浏览器不可用」。
+       * 但浏览器其实活着，只是慢。录屏是**可选增强**（没有帧浮层仍可显示阶段文案），
+       * 不能作为判死证据；判死只留给 `Page.navigate` 这类会改变页面状态主动命令。
+       */
+    }
   }
 }
 
@@ -366,9 +466,21 @@ export async function openVerification(opts: {
   url: string;
   /** 窗口移出屏幕（默认 true：这就是「不弹独立 Chrome」的那一半） */
   offscreen?: boolean;
+  /**
+   * `#731` **该源当前请求的 UA**：验证会话必须与引擎请求同源指纹。
+   *
+   * 断点：源 header 写的是移动 UA，验证窗里过闸的是桌面 Chrome ⇒ clearance 与 UA 绑定，
+   * 收割回来也没用（`#658` 的同一类事故）。这里把「引擎正在用的 UA」注入验证会话，
+   * 让两边从一开始就是同一个字符串；不传则**反向**：boot 完成后把浏览器 UA 登记回引擎。
+   */
+  ua?: string;
+  /** `#731` 与 UA 配套的 `Accept-Language`（同样影响指纹） */
+  acceptLanguage?: string;
 }): Promise<VerifySessionMeta> {
   const sourceId = String(opts.sourceId ?? '').trim();
   const url = String(opts.url ?? '').trim();
+  const ua = String(opts.ua ?? '').trim();
+  const acceptLanguage = String(opts.acceptLanguage ?? '').trim();
   const prevId = bySource.get(sourceId);
   const prev = prevId ? lives.get(prevId) : undefined;
   if (prev && prev.meta.phase !== 'closed' && prev.meta.phase !== 'failed') {
@@ -399,7 +511,7 @@ export async function openVerification(opts: {
    * 老实现把这几件事散在 `openVerification` 与 `boot` 两处 ⇒ 失败路径没人管。
    */
   resetReady(shell);
-  void runBoot(shell, { sourceId, url, offscreen: opts.offscreen !== false });
+  void runBoot(shell, { sourceId, url, offscreen: opts.offscreen !== false, ua, acceptLanguage });
 
   return meta;
 }
@@ -422,7 +534,16 @@ function resetReady(live: Live): void {
  * 它既占屏幕又占 profile 单例锁（下次重开会被启动器合并后退出 ⇒ 又报「未开启调试端口」）。
  * 复用的旧浏览器（`reused=true`，可能正被反爬重放用着）不动。
  */
-async function runBoot(live: Live, opts: { sourceId: string; url: string; offscreen: boolean }): Promise<void> {
+interface BootOpts {
+  sourceId: string;
+  url: string;
+  offscreen: boolean;
+  /** `#731` 源当前请求 UA / Accept-Language（不传 = boot 完成后反向登记浏览器 UA） */
+  ua?: string;
+  acceptLanguage?: string;
+}
+
+async function runBoot(live: Live, opts: BootOpts): Promise<void> {
   if (live.bootRunning) return;
   live.bootRunning = true;
   const t0 = Date.now();
@@ -434,7 +555,13 @@ async function runBoot(live: Live, opts: { sourceId: string; url: string; offscr
     live.meta.error = msg;
     broadcast(live, { type: 'phase', phase: 'failed', error: msg });
     console.warn(`[verify] 验证浏览器启动失败（${Date.now() - t0}ms，源 ${opts.sourceId}）：${msg}`);
-    if (live.session && live.bootReused === false) {
+    /**
+     * `#731` 失败回收条件修正：`live.session` 现在在 `acquire` 之后**立刻**赋值（attach 之前），
+     * 所以 attach/导航失败也能收掉这只新进程。
+     * 老实现把赋值放在 attach 之后 ⇒ attach 抛错时条件不成立 ⇒ 桌面上留下一个
+     * 【无标题】的 about:blank 空窗（用户实测的那只），还占着 profile 单例锁。
+     */
+    if (live.session && live.bootReused !== true) {
       const key = live.session.key;
       // 有界收尾：失败路径上最多多等 killSession 的 ~10s（前端此时已经看到 failed 文案）
       await release(key, { keepProfile: true }).catch(() => undefined);
@@ -461,7 +588,13 @@ function rebootLive(live: Live, url: string): boolean {
   delete live.meta.error;
   if (url) live.meta.url = url;
   broadcast(live, { type: 'phase', phase: 'starting', ...(url ? { url } : {}) });
-  void runBoot(live, { sourceId: live.meta.sourceId, url, offscreen: live.meta.offscreen }).finally(() => {
+  void runBoot(live, {
+    sourceId: live.meta.sourceId,
+    url,
+    offscreen: live.meta.offscreen,
+    ...(live.ua ? { ua: live.ua } : {}),
+    ...(live.acceptLanguage ? { acceptLanguage: live.acceptLanguage } : {}),
+  }).finally(() => {
     live.rebooting = false;
   });
   return true;
@@ -488,14 +621,17 @@ function dropBootArtifacts(live: Live): void {
   }
   // 运行时各消费点都有 `if (!live.cdp)` 守卫；这里的类型断言只为表达「回到未就绪态」
   (live as unknown as { cdp?: CdpClient }).cdp = undefined;
+  /**
+   * `#731` **重开前把上一轮的会话引用与「是否复用」清掉**：
+   * 否则 `runBoot` 的失败回收会拿旧会话去 release（旧会话可能是别人正在用的那只会话）。
+   * 新值在 `acquire` 返回后立刻写回（见 `bootInto`）。
+   */
+  (live as unknown as { session?: BrowserSession }).session = undefined;
+  live.bootReused = undefined;
   live.casting = false;
 }
 
-async function bootInto(
-  live: Live,
-  opts: { sourceId: string; url: string; offscreen: boolean },
-  t0: number,
-): Promise<void> {
+async function bootInto(live: Live, opts: BootOpts, t0: number): Promise<void> {
   /** `#710` 分阶段耗时留痕：下次用户贴日志时能一眼看出卡在「端口/连接/target/导航」哪一步 */
   const mark = (stage: string, extra = ''): void => {
     console.log(`[verify] boot ${stage} +${Date.now() - t0}ms${extra ? ` · ${extra}` : ''}`);
@@ -527,22 +663,58 @@ async function bootInto(
     /** `#710` 有头验证窗多给启动预算（软 15s / 硬 45s），慢机器上别把「慢」判成「死」 */
     startTimeoutMs: 15_000,
   });
+  /**
+   * `#731` **acquire 返回就立刻登记会话**（attach 之前）。
+   * attach / 导航失败时 `runBoot` 才收得掉这只新进程 —— 否则桌面上留下【无标题】空窗，
+   * 还占着 profile 单例锁（用户实测的那只就是它）。
+   */
+  live.session = session;
   live.bootReused = reused;
-  mark('acquire', `reused=${reused} port=${session.port}`);
+  live.ua = opts.ua;
+  live.acceptLanguage = opts.acceptLanguage;
+  mark('acquire', `reused=${reused} port=${session.port} ua=${opts.ua ? opts.ua.slice(0, 48) : '(未声明)'}`);
   session.url = opts.url;
 
-  const att = await attachPageSession(session, { createUrl: opts.url });
+  /**
+   * `#731` **注入 UA 时要先开空白页再导航**：`Target.createTarget` 带的 URL 会立刻发出请求，
+   * 那时 `Emulation.setUserAgentOverride` 还没生效 ⇒ 首个请求仍是默认 UA，等于没对齐。
+   */
+  const needUaInject = !!opts.ua;
+  const att = await attachPageSession(session, { createUrl: needUaInject ? 'about:blank' : opts.url });
   const { cdp, sessionId: cdpSession, targetId, created } = att;
-  mark('attach', `target=${targetId.slice(0, 8)} created=${created}`);
-  live.session = session;
   live.cdp = cdp;
   live.cdpSession = cdpSession;
   live.targetId = targetId;
   live.casting = false;
+  mark('attach', `target=${targetId.slice(0, 8)} created=${created}`);
+  await logTargets(live, 'attach');
 
-  if (!created) {
-    await cdp.send('Page.navigate', { url: opts.url }, cdpSession).catch(() => undefined);
-    mark('navigate');
+  if (needUaInject) {
+    /**
+     * `#731` 验证会话与引擎请求**同源指纹**（断点 2）：
+     * UA 对齐到该源当前请求的那一条，`Accept-Language` 一并带上（CF/WAF 的 clearance 与它们绑定）。
+     */
+    await cdp
+      .send('Emulation.setUserAgentOverride', { userAgent: opts.ua, ...(opts.acceptLanguage ? { acceptLanguage: opts.acceptLanguage } : {}) }, cdpSession)
+      .catch((e: unknown) => console.warn(`[verify] 注入 UA 失败：${e instanceof Error ? e.message : String(e)}`));
+    if (opts.acceptLanguage) {
+      await cdp
+        .send('Network.setExtraHTTPHeaders', { headers: { 'Accept-Language': opts.acceptLanguage } }, cdpSession)
+        .catch(() => undefined);
+    }
+    console.log(`[verify] 浏览器 UA 已对齐引擎 UA：${String(opts.ua).slice(0, 70)}`);
+  }
+
+  if (!created || needUaInject) {
+    /**
+     * `#731` **导航失败必须留痕**：`Page.navigate` 的 `errorText`（如 `net::ERR_CERT_*`）
+     * 是「窗口起来了但没加载站点」的唯一直接证据，旧实现 `.catch(() => undefined)` 全吞。
+     */
+    const nav = await cdp
+      .send<{ frameId?: string; errorText?: string }>('Page.navigate', { url: opts.url }, cdpSession)
+      .catch((e: unknown) => ({ errorText: e instanceof Error ? e.message : String(e) }));
+    if (nav?.errorText) console.warn(`[verify] Page.navigate 返回错误：${nav.errorText} · ${opts.url.slice(0, 100)}`);
+    mark('navigate', nav?.errorText ? `error=${nav.errorText}` : 'ok');
   }
   await cdp.send('Page.enable', {}, cdpSession).catch(() => undefined);
   await cdp.send('Runtime.enable', {}, cdpSession).catch(() => undefined);
@@ -557,7 +729,29 @@ async function bootInto(
   }
   // 拉起时自带的 about:blank 收掉（但恒留 ≥1 标签页，见 `#483`）
   await closeBlankTabs(session).catch(() => undefined);
+
+  /**
+   * `#731` **等页面真的到了再算 ready**（旧实现直接 `mark('ready')`）：
+   * 慢机器上这时可能还在 about:blank/加载中 ⇒ 窗口「无标题」、探针把空文档当挑战页。
+   * 有界 15s；到点仍未就绪 ⇒ 抛明确错误（带最终 url/readyState/标题），由 runBoot 收口。
+   */
+  const st = await waitDocReady(live, 15_000);
+  console.log(`[verify] 页面就绪：url=${st.url.slice(0, 100)} · readyState=${st.readyState} · 标题=${st.title || '(空)'}`);
+  if (st.url && st.url !== live.meta.url && /^https?:/i.test(st.url)) live.meta.url = st.url;
+  await logTargets(live, 'ready');
   mark('ready');
+
+  /**
+   * `#731` **源未声明 UA ⇒ 反向对齐**：把验证会话实际用的 UA 登记回引擎（`#658` 的同一语义），
+   * 让后续引擎请求跟着这只浏览器走，而不是两边各用一套指纹。
+   */
+  if (!opts.ua) {
+    const ua = await readSessionUa(live);
+    if (ua && uaSink) {
+      uaSink(opts.sourceId, ua);
+      console.log(`[verify] 源未声明 UA ⇒ 已让引擎跟随浏览器 UA：${ua.slice(0, 70)}`);
+    }
+  }
 
   live.unsub.push(
     cdp.subscribe('Page.screencastFrame', (params, sid) => {

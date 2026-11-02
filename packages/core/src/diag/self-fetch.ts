@@ -85,6 +85,18 @@ const CHALLENGE_SIGNATURES: { via: string; re: RegExp; maxLen?: number }[] = [
    */
   { via: 'WAF 人机验证页（Verify Yourself）', re: /verify yourself/i },
   /**
+   * `#731` **阿里云 WAF 人机验证页**（用户实测：`401` + 1055 字节挑战页）。
+   *
+   * 形态：引擎请求回 **401**，页面里是 `__wafcaptcha` / `acw_sc__v2` / `aliyungf_tc`
+   * 这类阿里云 WAF 专有 cookie/JS 名，正文还有「访问频率太高」「请输入验证码」。
+   * 旧判据（403/503 弱词 / CF 强特征）一条都不命中 ⇒ 挑战页被当正文 ⇒ 列表静默 0 条。
+   *
+   * ★ 体积门：WAF 人机页很小（实测 1KB 级）；「请输入验证码」单看会误伤登录页，
+   *   所以只认**小页面**（6000 字节内），大页面交给 hub 的「401/403/429 + 特征」状态门。
+   */
+  { via: '阿里云 WAF（__wafcaptcha / acw_sc__v2）', re: /__wafcaptcha|acw_sc__v2|aliyungf_tc|aliyun_waf|wafcaptcha/i, maxLen: 20000 },
+  { via: '阿里云 WAF（访问频率太高 / 请输入验证码）', re: /访问频率太高|请输入验证码/i, maxLen: 6000 },
+  /**
    * `#705` **SafeLine（雷池 WAF）人机校验页**（厂长资源 `www.cz4k.com` 实测）。
    *
    * 形态：全站（首页与分类页）回 **HTTP 468** + 14,454 字节挑战页；正文 144 字节处就是

@@ -1600,6 +1600,15 @@ export interface SessionRenderOptions {
    * 已清关的 host 常 1~2s 就出内容 ⇒ 调用方传 6s 即可，避免用户体感「每次都慢一拍」。
    */
   settleMs?: number;
+  /**
+   * `#731` **没有活会话时必须建一个**（`java.startBrowserAwait` / `webView` 的取页语义）。
+   *
+   * 旧实现无会话直接 `return ''` ⇒ 脚本拿到空正文，静默走失败分支，用户只看到
+   * 「验证会话已结束或浏览器不可用」。`kind:'cookie'` 通路传 true：
+   *  · 建不出来 ⇒ **抛明确错误**（`无法创建验证会话：<原因>`），不再让空串冒充成功；
+   *  · 中途会话死亡 ⇒ **抛「验证会话已结束：<原因>」**。
+   */
+  ensureSession?: boolean;
 }
 
 /** 同一键上的渲染串行化（同一只浏览器上并发渲染会互相踩；详见 `renderInSession` 的 tab 策略） */
@@ -2114,7 +2123,27 @@ export async function renderHtmlScript(
 
 export async function render(url: string, opts: SessionRenderOptions = {}): Promise<string> {
   const key = sessionKeyOf(opts.sourceId);
-  const s = await getSession(key);
+  let s = await getSession(key);
+  /**
+   * `#731` `ensureSession`（`kind:'cookie'`）**不能拿空串冒充成功**：
+   * 无会话就按需拉起一只（有头 + 屏幕外，与验证/过闸同一只、同一份 profile），
+   * 建不出来就抛出带原因的错误，让脚本/前端看到「建不出会话」而不是「正文是空的」。
+   */
+  if (!s && opts.ensureSession) {
+    try {
+      const r = await acquire(key, {
+        headless: false,
+        pinned: true,
+        bringToFront: false,
+        extraArgs: ['--window-position=-3200,-2400'],
+        startTimeoutMs: 15_000,
+      });
+      s = r.session;
+      console.log(`[yuedu] 渲染按需拉起会话（ensureSession，reused=${r.reused} port=${s.port}）：${key}`);
+    } catch (e) {
+      throw new Error(`无法创建验证会话：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
   if (!s) return '';
   s.lastUsedAt = Date.now();
   try {
@@ -2133,8 +2162,26 @@ export async function render(url: string, opts: SessionRenderOptions = {}): Prom
         /* 落盘失败不影响渲染 */
       }
     }
+    /**
+     * `#731` 断点 3 的最后一截：`ensureSession` 语义是「这次必须由我建会话并取到页」，
+     * 空壳/挑战页/预算超时都会让 `renderInSession` 回 `''` —— 这里**必须**抛错，
+     * 否则 `java.startBrowserAwait` 又拿空串静默走失败分支（用户只看到「会话已结束」）。
+     */
+    if (!html && opts.ensureSession) {
+      throw new Error(`验证会话已取到空页面（可能仍在挑战/加载或已超时）：${url}`);
+    }
     return html;
-  } catch {
+  } catch (e) {
+    /**
+     * `#731` 会话中途死亡（CDP 断开 / 页面崩）必须**报「已结束」**，而不是退回空串：
+     * 空串会让脚本把「浏览器没了」当成「页面没有内容」。
+     */
+    const msg = e instanceof Error ? e.message : String(e);
+    if (opts.ensureSession) {
+      // 已在上面明确分类的错误原样抛出，不二次包装成「会话已结束」
+      if (/^(无法创建验证会话|验证会话已取到空页面|验证会话已结束)：/.test(msg)) throw e;
+      throw new Error(`验证会话已结束：${msg}`);
+    }
     return '';
   }
 }

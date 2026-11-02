@@ -44,6 +44,11 @@ export interface RenderRequest {
    * 否则沿用原有分层。由 hub 的 `makeContext` 统一注入，引擎侧零改动。
    */
   sourceId?: string;
+  /**
+   * `#731` 渲染目的（与 core `WebRendererHook.kind` 同名同义）：
+   * `cookie` ⇒ 宿主必须保证会话存在（建不出就抛），不许用空串让脚本静默走失败分支。
+   */
+  kind?: 'show' | 'cookie';
 }
 
 export interface WebRenderer {
@@ -254,6 +259,11 @@ export function createLayeredRenderer(opts: RendererOptions = {}): WebRenderer {
         const out = await renderWithSession(url, {
           sourceId: req.sourceId,
           /**
+           * `#731` `startBrowserAwait`/`webView`（`kind:'cookie'`）**没有会话就建一个**，
+           * 而不是返回 '' 让脚本静默失败；建不出（或中途会话死亡）⇒ 抛明确错误（下面 rethrow）。
+           */
+          ...(req.kind === 'cookie' ? { ensureSession: true } : {}),
+          /**
            * `#664` **有会话就优先用「可见页」**（同 URL 直接读、同源不同 URL 导航它），
            * 而不是新开一个 render tab 重新导航 —— 新 tab 没有 clearance，必然再吃一次挑战，
            * 于是每个请求都要「渲染一次→撞盾→有头重放一次」，Web 端因此明显比浏览器慢。
@@ -265,8 +275,13 @@ export function createLayeredRenderer(opts: RendererOptions = {}): WebRenderer {
           ...(req.delayMs ? { delayMs: req.delayMs } : {}),
         });
         if (out) return out;
-      } catch {
-        /* 落到下一层 */
+      } catch (e) {
+        /**
+         * `#731` `kind:'cookie'` 的失败**必须冒泡**（core 的 render 分支会原样抛给脚本）：
+         * 吞掉就退化成「空正文」，正是用户看到的「验证会话已结束或浏览器不可用」。
+         */
+        if (req.kind === 'cookie') throw e instanceof Error ? e : new Error(String(e));
+        /* 其它渲染失败落到下一层 */
       }
     }
     // L3：CDP 渲染（可选依赖）
