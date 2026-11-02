@@ -99,7 +99,7 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 | 语料 · 文档 · 记忆 | `data/seed/bookSource.json` · `docs/{live,rounds,archive,ref}` · `memory/` | **都在仓库内 ✓**（记忆随 git 走） |
 | **待办与编号** | ★ [`docs/live/backlog.md`](backlog.md)（**编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起） | **「下一步做什么」只看它** |
 | **引擎字段缺口** | [`docs/live/capability-inventory.md`](capability-inventory.md)（`#317` 起；`pnpm check:caps` 对不上 exit 1） | 改引擎字段/能力位前先跑一遍 |
-| 探针 | `tmp/probe-*`（**不在 git 里！**） | 换机器打包拷走（清单 `ref/probe-inventory-20260928.md`） |
+| 探针 | `tmp/probe-*`（**不是全部不入库**：`.gitignore` 先 `tmp/*` 忽略，再用 `!tmp/*.mjs` / `!tmp/*.mts` / `!tmp/*.py` 白名单放行脚本 ⇒ 可复用脚本照常提交，`011a5f5`/`b184710`/`764569b` 都有 `tmp/probe*`；日志与一次性产物不入库） | 换机器时仍建议打包拷走未入库的（清单 `ref/probe-inventory-20260928.md`） |
 | 技能（Skill） | `F:\yuedu_PC\skills` | 换 Windows 用户就把整个 `skills` 目录拷过去（见 §2.4） |
 
 ### 2.4 技能清单
