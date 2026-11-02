@@ -69,6 +69,9 @@ hub.renderChallenge  const key = `${sourceId}|${url}`   （缓存键，正确用
 
 1. Aff 有 Cloudflare `Just a moment`：导航修好后**仍需在浮层里人工过一次**（本次本机直连直接出正文，
    未触发挑战；用户环境触发时属正常流程）。
-2. `apps/desktop/server-bundle.mjs` 未重打（他人产物）；纯 Web + server 不依赖它，但**必须重启 3000**。
+2. **用户 3000 跑的是 `apps\desktop\server-bundle.mjs`（bundle），不是源码**：现有 bundle 于
+   **22:33:44** 重打（`#733`，含 `68e150e`），**早于本轮提交 106dc92（23:42）** ⇒ 不重打 bundle
+   则本轮修复**不生效**。本轮不覆盖他人产物，需产物侧再重打一次后重启 `start-server.bat`；
+   临时也可改跑源码 `npx tsx apps/server/src/index.ts` 验证。
 3. 若仍出现 `[verify] boot acquire … reused=true` 且 attach 过慢：按新日志应能看到「重建会话」后成功；
    若重建也失败，把 `[verify]` 全段贴回。
