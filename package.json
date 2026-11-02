@@ -10,7 +10,7 @@
   },
   "scripts": {
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test",
+    "test": "pnpm -r test && pnpm test:scripts",
     "check:release": "node scripts/check-release-clean.mjs",
     "check:probes": "node scripts/check-script-syntax.mjs",
     "clean:probes": "node scripts/clean-tmp-probes.mjs",
@@ -18,7 +18,9 @@
     "check:doctor": "tsx scripts/source-doctor.mts",
     "check:caps": "node scripts/check-capabilities.mjs",
     "check:lint": "tsx scripts/rule-lint.mts",
-    "check:lint:write": "tsx scripts/rule-lint.mts --write --fix-plan"
+    "check:lint:write": "tsx scripts/rule-lint.mts --write --fix-plan",
+    "check:lint:selftest": "tsx scripts/rule-lint.mts --selftest",
+    "test:scripts": "tsx --test scripts/__tests__/rule-lint-715.test.mts"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
