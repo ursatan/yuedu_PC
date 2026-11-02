@@ -1184,7 +1184,13 @@ export class EngineHub {
             if (this.antibotTried.size > 500) this.antibotTried.clear();
             if (via) console.warn(`[hub] 无头渲染撞盾（${via}）⇒ 走有头重放：${sourceId} · ${key.slice(0, 100)}`);
             try {
-              const hit = await antibot(key, sourceId, { background });
+              /**
+               * `#731` **传纯 `url`，不是缓存键 `key`**：`key` 是 `${sourceId}|${url}` 的复合标识，
+               * 传给 `antibotReplay` 会被当成导航地址 ⇒ Chromium 报
+               * `Cannot navigate to invalid URL`、窗口停在空白页（用户 3000 日志的真实现象）。
+               * `key` 只用于本地的 `antibotHtml` / `antibotTried` 缓存。
+               */
+              const hit = await antibot(url, sourceId, { background });
               if (!hit?.html) return undefined;
               this.antibotHtml.set(key, { html: hit.html, at: Date.now() });
               this.markCleared(url);

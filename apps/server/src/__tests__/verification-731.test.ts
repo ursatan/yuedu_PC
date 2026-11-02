@@ -84,3 +84,14 @@ test('#731 ⑥ render 无会话必须按需创建；建不出/中途死亡要抛
   // 明确分类的错误不得被二次包装成「会话已结束」
   assert.match(render, /无法创建验证会话\|验证会话已取到空页面\|验证会话已结束/);
 });
+
+test('#731 ⑦ UA 注入失败要重试并在两次失败后报错；复用实例 attach 过慢要重建', () => {
+  const boot = VERIFY.slice(VERIFY.indexOf('async function bootInto'));
+  // 用户 3000 日志：Emulation.setUserAgentOverride 超时后仍打印「已对齐」⇒ 指纹其实没对上
+  assert.match(boot, /for \(let i = 0; i < 2 && !uaOk; i \+= 1\)/, 'UA 注入必须重试一次');
+  assert.match(boot, /无法对齐验证会话 UA：/, '两次都失败要抛明确错误（不许静默继续）');
+  assert.match(boot, /reused && attachMs > ATTACH_SLOW_MS/, '复用实例 attach 过慢要判半死');
+  assert.match(boot, /重建会话/, '过慢必须重建，不在半死实例上继续');
+  const attachCalls = boot.match(/await attachPageSession\(/g) ?? [];
+  assert.ok(attachCalls.length >= 2, '重建后必须重新 attach（首次 + 重建各一次）');
+});

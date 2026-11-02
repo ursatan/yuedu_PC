@@ -100,6 +100,8 @@ import {
   submitVerificationCode,
 } from './verification-code';
 import { createLayeredRenderer } from './renderer';
+// `#731` 导航 URL 的**唯一清洗入口**（复合键 `sourceKey|`url`` → 纯 URL；非法直接抛）
+import { normalizeNavUrl } from './nav-url';
 // `#568` P3 站点定制：本地配置存储（per-site CSS/JS · 阅读模式开关）
 import { createSiteCustomizeStore } from './site-customize-store';
 // `#460` 卡死取证看门狗（独立线程量主线程心跳；用户报「卡离线 + cmd 无信息」的判据设施）
@@ -163,6 +165,8 @@ import {
   netStats,
   netEnvFacts,
   resetNetStats,
+  // `#732` 外链脚本连续下载失败 ⇒ 设置页「请手动下载」提示（持久化在 data/jslib-mirror/.hints.json）
+  listJsMirrorHints,
   trafficSnapshot,
   blockCounters,
   formatBlocks,
@@ -445,6 +449,12 @@ async function antibotPassPage(
   opts: { openVerification?: boolean; background?: boolean } = {},
 ): Promise<{ html: string; via?: string; cleared?: boolean }> {
   if (opts.background) return { html: '', via: '后台任务（不起有头）' };
+  /**
+   * `#731` 这一层是「有头过盾」的唯一入口，上游既有纯 URL 也有**缓存键**
+   * （`hub.renderChallenge` 曾经把 `${sourceId}|${url}` 传进来）⇒ 先归一化再渲染/导航。
+   * 非法串在这里抛，日志能直接看到原始串，不会再变成 Chromium 的英文 `Cannot navigate to invalid URL`。
+   */
+  url = normalizeNavUrl(url);
   await acquireSession(sessionKeyOf(sourceId), {
     // `#488` 带上要渲染的 URL：不传 ⇒ `finishAcquire` 不会建/不导航 pageTarget ⇒ 窗口里只剩 about:blank
     url,
@@ -2465,6 +2475,12 @@ app.get('/api/diag', async (req) => {
     // 本机网络环境事实：**有代理 env 但 Node 的 fetch 不读它**（`proxyMismatch`）——
     // post8 归因时正是这里最容易误判（curl 通 ≠ 引擎通），所以显式暴露。
     env: netEnvFacts(),
+    /**
+     * `#732` 外链脚本（jsLib / loginUrl / sortUrl）**连续失败到阈值** ⇒ 一条「请手动下载」提示。
+     * 每个 URL 只提示一次（core 用 `.hints.json` 跨进程记标记）；设置页「外链脚本」条目原样渲染。
+     * **不是** `java.toast` 那条通道（那条给源脚本用）。
+     */
+    jslibHints: listJsMirrorHints(),
     net: { ...netStats },
     /**
      * `#200` 流量护栏快照（域名/任务/全局三层 + 熔断）：

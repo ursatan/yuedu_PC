@@ -33,6 +33,7 @@ import {
   type BrowserSession,
 } from './browser-session';
 import { harvestLoginCookies } from './browser-login';
+import { normalizeNavUrl } from './nav-url';
 import type { CdpClient } from './browser-session';
 
 export type VerifyPhase = 'starting' | 'challenge' | 'cleared' | 'failed' | 'closed';
@@ -183,6 +184,13 @@ async function harvestAfterCleared(live: Live): Promise<void> {
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * `#731` **复用实例的 attach 阈值**：正常的 `Target.attachToTarget` 是百毫秒级；
+ * 用户 3000 日志里复用实例 attach 用了 10.5s，紧接着 `Emulation.setUserAgentOverride` 超时
+ * ⇒ 那只实例已经半死。超过这个值就重建会话（判据是同一调用实测耗时，不是进程存活/延时）。
+ */
+const ATTACH_SLOW_MS = 8_000;
 
 /**
  * CF / 常见人机验证页的特征词。
@@ -478,7 +486,11 @@ export async function openVerification(opts: {
   acceptLanguage?: string;
 }): Promise<VerifySessionMeta> {
   const sourceId = String(opts.sourceId ?? '').trim();
-  const url = String(opts.url ?? '').trim();
+  /**
+   * `#731` 入参可能是 `sourceKey|`url``（hub 的缓存键被误当 URL 传进来）⇒
+   * 统一在这里解析成纯 URL；非法就直接抛，不让 Chromium 看到复合串。
+   */
+  const url = normalizeNavUrl(opts.url);
   const ua = String(opts.ua ?? '').trim();
   const acceptLanguage = String(opts.acceptLanguage ?? '').trim();
   const prevId = bySource.get(sourceId);
@@ -647,7 +659,7 @@ async function bootInto(live: Live, opts: BootOpts, t0: number): Promise<void> {
    * 页面统一由下面的 `Target.createTarget` 打开（本文件头 a 条：命令行 URL 不可靠），
    * 少一次连接/导航就少一处失败面。
    */
-  const { session, reused } = await acquire(sessionKeyOf(opts.sourceId), {
+  const acqOpts = {
     exe,
     headless: false,
     pinned: true,
@@ -662,7 +674,8 @@ async function bootInto(live: Live, opts: BootOpts, t0: number): Promise<void> {
     bringToFront: false,
     /** `#710` 有头验证窗多给启动预算（软 15s / 硬 45s），慢机器上别把「慢」判成「死」 */
     startTimeoutMs: 15_000,
-  });
+  };
+  let { session, reused } = await acquire(sessionKeyOf(opts.sourceId), acqOpts);
   /**
    * `#731` **acquire 返回就立刻登记会话**（attach 之前）。
    * attach / 导航失败时 `runBoot` 才收得掉这只新进程 —— 否则桌面上留下【无标题】空窗，
@@ -680,7 +693,30 @@ async function bootInto(live: Live, opts: BootOpts, t0: number): Promise<void> {
    * 那时 `Emulation.setUserAgentOverride` 还没生效 ⇒ 首个请求仍是默认 UA，等于没对齐。
    */
   const needUaInject = !!opts.ua;
-  const att = await attachPageSession(session, { createUrl: needUaInject ? 'about:blank' : opts.url });
+  const attachT0 = Date.now();
+  let att = await attachPageSession(session, { createUrl: needUaInject ? 'about:blank' : opts.url });
+  const attachMs = Date.now() - attachT0;
+  /**
+   * `#731` **复用实例 attach 过慢 ⇒ 重建会话**（用户 3000 日志：`reused=true`、`created=false`、
+   * attach 10.5s、随后 `Emulation.setUserAgentOverride` 超时 ⇒ 该实例已半死）。
+   * 判据只用「同一次 CDP 调用的实测耗时」，不用进程存活/固定延时（`#665`/`#666` 的纪律）。
+   */
+  if (reused && attachMs > ATTACH_SLOW_MS) {
+    console.warn(`[verify] 复用实例 attach 过慢（${attachMs}ms > ${ATTACH_SLOW_MS}ms）⇒ 重建会话`);
+    try {
+      att.cdp.close();
+    } catch {
+      /* 已断开 */
+    }
+    await release(session.key).catch(() => undefined);
+    const fresh = await acquire(sessionKeyOf(opts.sourceId), acqOpts);
+    session = fresh.session;
+    reused = fresh.reused;
+    live.session = session;
+    live.bootReused = reused;
+    mark('rebuild', `attach=${attachMs}ms port=${session.port}`);
+    att = await attachPageSession(session, { createUrl: needUaInject ? 'about:blank' : opts.url });
+  }
   const { cdp, sessionId: cdpSession, targetId, created } = att;
   live.cdp = cdp;
   live.cdpSession = cdpSession;
@@ -693,10 +729,27 @@ async function bootInto(live: Live, opts: BootOpts, t0: number): Promise<void> {
     /**
      * `#731` 验证会话与引擎请求**同源指纹**（断点 2）：
      * UA 对齐到该源当前请求的那一条，`Accept-Language` 一并带上（CF/WAF 的 clearance 与它们绑定）。
+     *
+     * ★ **失败不能静默继续**（用户 3000 日志：`Emulation.setUserAgentOverride 超时` 之后
+     *   仍然打印「已对齐」⇒ 指纹其实没对上，收割回来的 clearance 必然无效）。
+     * 重试一次；两次都失败就抛明确错误，让 runBoot 收口，而不是带着不同指纹去撞 WAF。
      */
-    await cdp
-      .send('Emulation.setUserAgentOverride', { userAgent: opts.ua, ...(opts.acceptLanguage ? { acceptLanguage: opts.acceptLanguage } : {}) }, cdpSession)
-      .catch((e: unknown) => console.warn(`[verify] 注入 UA 失败：${e instanceof Error ? e.message : String(e)}`));
+    let uaOk = false;
+    let uaErr = '';
+    for (let i = 0; i < 2 && !uaOk; i += 1) {
+      try {
+        await cdp.send(
+          'Emulation.setUserAgentOverride',
+          { userAgent: opts.ua, ...(opts.acceptLanguage ? { acceptLanguage: opts.acceptLanguage } : {}) },
+          cdpSession,
+        );
+        uaOk = true;
+      } catch (e) {
+        uaErr = e instanceof Error ? e.message : String(e);
+        console.warn(`[verify] 注入 UA 失败（第 ${i + 1}/2 次）：${uaErr}`);
+      }
+    }
+    if (!uaOk) throw new Error(`无法对齐验证会话 UA：${uaErr || 'setUserAgentOverride 失败'}`);
     if (opts.acceptLanguage) {
       await cdp
         .send('Network.setExtraHTTPHeaders', { headers: { 'Accept-Language': opts.acceptLanguage } }, cdpSession)
@@ -802,8 +855,17 @@ export function subscribeVerification(id: string, cb: (e: VerifyEvent) => void):
 export async function navigateVerification(id: string, url: string): Promise<boolean> {
   const live = lives.get(id);
   if (!live) return false;
-  const u = String(url ?? '').trim();
-  if (!/^https?:\/\//i.test(u)) return false;
+  /**
+   * `#731` 同样走唯一清洗入口：前端/调用方传复合键时解析成纯 URL；
+   * 非法 URL 直接判失败（返回 false ⇒ 浮层 `VERIFY_NAV_FAILED`），不下发给 CDP。
+   */
+  let u: string;
+  try {
+    u = normalizeNavUrl(url);
+  } catch (e) {
+    console.warn(`[verify] 忽略非法导航 URL：${e instanceof Error ? e.message : String(e)}`);
+    return false;
+  }
   /**
    * `#488` **等 boot 完成**：用户常常在浏览器还没拉起（3~8s）时就点了「刷新」，
    * 老实现在 `live.cdp` 还是 undefined 时直接 return false ⇒ 浮层报 `VERIFY_NAV_FAILED`
